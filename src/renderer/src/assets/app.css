@@ -1266,8 +1266,19 @@ select:focus-visible {
 }
 
 /* 多选范围的公共输出口。它只是一个临时操作柄，不创建任何“集合节点”；
-   真正保存到画布的是每个来源节点各自的一条普通数据边。 */
+   真正保存到画布的是每个来源节点各自的一条普通数据边。
+
+   2026-11-30 修复：此前 translate(13px,-50%) 把它放在 selection.right+13px，
+   而选框右缘只比最右节点卡片多 12px（SELECTION_FRAME_OUTSET_PX），节点自身的输出端口
+   中心却在卡片外 24px（NODE_PORT_OUTSET）、命中区半宽 12px，于是白色圆柄正好压在绿色
+   端口点上。现在改为：以选框右缘为基准，先跨过端口命中区（24px）再留 6px 间距，
+   圆柄与端口不再重叠；去掉 scale(0.82)（它会让 12px 数字在圆内偏心），改为真实尺寸 +
+   flex 居中，数字严格落在圆心。间距通过 --batch-port-gap 暴露，便于按规范真值表调整。 */
 .canvas-selection-batch-port {
+  --batch-port-gap: 6px;
+  /* 端口命中区伸出选框右缘的部分 = NODE_PORT_OUTSET + NODE_PORT_SIZE/2 - SELECTION_FRAME_OUTSET_PX
+     = 24 + 12 - 12 = 24px（与 edge-geometry.ts / selection-geometry.ts 保持同步） */
+  --batch-port-port-overhang: 24px;
   position: absolute;
   z-index: 2;
   display: inline-flex;
@@ -1282,17 +1293,25 @@ select:focus-visible {
   color: #18222c;
   font-size: 12px;
   font-weight: 700;
+  font-variant-numeric: tabular-nums;
   line-height: 1;
+  text-align: center;
   pointer-events: auto;
   cursor: default;
-  transform: translate(13px, -50%);
-  scale: 0.82;
+  /* 水平：选框右缘 + 端口外伸 + 间距；垂直：严格居中。不再用 scale 缩放，避免数字偏心。 */
+  transform: translate(calc(var(--batch-port-port-overhang) + var(--batch-port-gap)), -50%);
   opacity: 0.92;
+}
+
+.canvas-selection-batch-port > span {
+  display: block;
+  /* 抵消字形基线留白，让数字在圆内视觉居中 */
+  transform: translateY(-0.5px);
+  line-height: 1;
 }
 
 .canvas-selection-batch-port:hover {
   background: #fff;
-  scale: 0.9;
   opacity: 1;
 }
 
