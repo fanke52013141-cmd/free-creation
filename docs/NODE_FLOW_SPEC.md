@@ -114,12 +114,16 @@ machine-truth: src/shared/composite/*.ts · docs/local-agent-access/generated/co
 
 ## 5. 公开边界
 
-**NF-5.1【现行】公开边界自动推导，不提供手动挑选**（2026-11-11、2026-11-13 两次用户裁决）。推导规则见 `boundary.ts`：
-1. **输入**：每个**没有内部上游**的源节点只公开一个**主输入**。选择顺序：先必填，再按类型优先级 `text > markdown > json > image > video > audio > file > any`，同级按声明顺序。辅助可选端口不自动公开。
-2. 文本源节点公开它的 `in-text`，并以节点正文作为 `defaultValue`。
-3. 所有自动公开的输入都标为 `required: true`，这样运行前缺少输入时会弹出补输入，而不是空跑后在下游失败。
-4. **输出**：每个**没有内部下游**的汇节点只公开一个**主输出**，类型优先级为 `image > video > audio > file > text > markdown > json`（媒体优先）。中间节点的输出不公开。
-5. 端口 ID 冲突时追加 `-2`、`-3`……
+**NF-5.1【现行·2026-11-30 用户裁决】常量在流内，变量在流外；公开输入显式确认**（取代 2026-11-11 / 11-13 的「自动推导、不提供手动挑选」）。规则真值在 `src/shared/composite/input-plan.ts`（纯函数，三入口共用）：
+1. **公开输入以显式定义为真值**（`manifest.inputs`）。GUI 在两处显式确认：封装弹窗「接口与运行方式确认」区块、节点流编辑页「公开输入」弹层；CLI / MCP 一直以显式 `manifest.inputs` 为真值，不另写推导。
+2. **选区内的源素材卡**（image / audio / video-asset / file / text）逐张选择「作为外部输入（剥离）」或「固定内置（常量）」。推荐默认：资产源与空文本 → 外部输入；非空文本 → 固定内置。剥离后该卡不进内部图，其出边目标由一个公开输入接管（`required: true`）；多张剥离源连入同一个 `many` 口时合并为一个多值输入。
+3. **跨界连线**（选区外 → 选区内）的目标口必须公开、不可取消；`required` 继承目标端口。端口缺失或类型不支持时阻断封装。
+4. **可选端口**默认不公开；用户勾选后才公开，`required` 继承端口。必填且无固定来源的端口在编辑页标为「必填未接线」，一键公开。
+5. 只框选处理节点（无源卡、无跨界线、未勾选可选口）→ **0 输入**，实例一键直接运行。
+6. 用户可覆盖每条输入的 `label` / `required` / 基数（仅目标全为 `many` 时可切 `many`）/ `defaultValue`（text / markdown / json）。
+7. 保存只**清理失效 target**（节点或端口缺失、类型不兼容、many → one、单值口被内部线占用），不再按内部图追加推导，也不注入默认正文。
+8. **公开输出仍自动推导**（汇节点主输出，类型优先级 `image > video > audio > file > text > markdown > json > any`）并保留既有 ID。
+9. **剥离阻断**（只能固定内置并显示原因）：剥离后图为空；源卡连着选区外；下游端口缺失 / 不支持；出边类型不一致。
 
 **NF-5.2【现行】** 实例端口 ID 固定为 `in-<公开输入 id>` 和 `out-<公开输出 id>`。
 
@@ -127,7 +131,7 @@ machine-truth: src/shared/composite/*.ts · docs/local-agent-access/generated/co
 - 画布连线、`outputPorts`、升级预检、`run.resubmit` 一律使用**带前缀**的实例端口 ID（`in-<公开输入id>` / `out-<公开输出id>`）；
 - headless 结果里的 `outputs` / `outputValues` 同样带前缀（`out-<公开输出id>`），与画布一致；`resubmit` 提交值使用 `out-<id>`，读取历史裸 id 时归一化后接受（仅兼容旧运行，不再作为新约定）。
 
-**NF-5.4【目标】** 自动推导不能表达的边界（如需要公开第二个输出），**不能靠手动挑选**，只能通过调整内部图实现，例如增加一个汇集节点。这一条是 NF-5.1 的直接推论，写明是为了防止将来有人绕过推导规则。
+**NF-5.4【现行·2026-11-30】** 输入边界只来自 NF-5.1 的显式定义（封装弹窗 / 编辑页「公开输入」弹层 / CLI·MCP 的 `manifest.inputs`），任何入口都不得按内部图静默追加输入。**输出边界仍不可手动挑选**：需要公开第二个输出时通过调整内部图实现（例如增加一个汇集节点），防止绕过输出推导规则。
 
 ---
 
@@ -140,7 +144,7 @@ machine-truth: src/shared/composite/*.ts · docs/local-agent-access/generated/co
 **NF-6.2【现行】必填满足**：每个必填内部输入端口，必须满足以下之一：有内部入边；被公开输入绑定；节点契约认可的固定输入（文本节点非空正文满足 `in-text`；带 `mediaRefs` 的资产节点满足媒体输入）。否则报 `REQUIRED_INPUT_UNBOUND`。
 - **NF-6.2a【现行·BL-13】** 图片、视频和音频固定输入按端口类型匹配 `mediaRefs[].mime`。文件端口可接受任意文件 MIME。
 
-**NF-6.3【现行】公开映射**：公开输入必须映射到存在的输入端口，同一个内部目标不能被两个公开输入占用（`INPUT_DUPLICATE_TARGET`），JSON 公开输入必须有 `schemaRef`；公开输出必须来自存在的输出端口，类型匹配（`OUTPUT_TYPE_MISMATCH`），多值来源不能声明为单值公开输出。
+**NF-6.3【现行】公开映射**：公开输入必须映射到存在的输入端口，同一个内部目标不能被两个公开输入占用（`INPUT_DUPLICATE_TARGET`），JSON 公开输入必须有 `schemaRef`；**单值输入口已有内部入线时不能再绑定公开输入**（`PORT_CARDINALITY`，保存时自动移除该 target 并提示）；公开输出必须来自存在的输出端口，类型匹配（`OUTPUT_TYPE_MISMATCH`），多值来源不能声明为单值公开输出。
 
 **NF-6.4【现行·BL-12】端口兼容判定共用** `portPairCompatible`。节点流内部边、公开映射、画布连线和 FlowGraph 数据边采用相同的方向性类型与 Schema 规则。节点流发布还检查映射基数。
 

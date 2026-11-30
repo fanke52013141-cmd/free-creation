@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest'
 import type { CanvasEdge, CanvasNode, PortDecl } from '../src/shared/types'
-import { buildCompositeManifestFromGraph } from '../src/renderer/src/composite/build-manifest'
+import { defineCompositeInputs, inputPlanGraphFromCanvas } from '../src/shared/composite/input-plan'
+import {
+  buildCompositeManifestFromGraph,
+  type CompositeBuildOptions
+} from '../src/renderer/src/composite/build-manifest'
 
 function port(patch: Partial<PortDecl> & Pick<PortDecl, 'id' | 'dir' | 'type'>): PortDecl {
   return {
@@ -107,10 +111,13 @@ it.each(['iteration', 'camera'] as const)('封装时明确指出不支持的 %s 
   })
   expect(built).toEqual({
     ok: false,
-    issues: [{
-      path: 'graph.nodes.shape:unsupported.ports.out-unsupported',
-      message: expect.stringContaining(type)
-    }]
+    issues: [
+      {
+        path: 'graph.nodes.shape:unsupported.ports.out-unsupported',
+        message: expect.stringContaining(type)
+      }
+    ],
+    warnings: []
   })
 })
 
@@ -163,11 +170,12 @@ describe('组合草稿边界提取（P1）', () => {
     )
   })
 
-  it('AI 处理源节点带文本+JSON 两端口时只公开单个必填文本主输入（单输入黑盒）', () => {
+  it('AI 处理源节点的可选端口默认不公开（0 输入可直接运行）；勾选后只公开勾选的那个端口', () => {
     const ai = node({
       id: 'shape:ai',
       type: 'ai-process',
       title: '整理描述',
+      content: { kind: 'text', text: '固定提示词' },
       ports: [
         port({
           id: 'in-text',
@@ -191,10 +199,36 @@ describe('组合草稿边界提取（P1）', () => {
         port({ id: 'out-image', dir: 'out', type: 'image', name: '人物设计图' })
       ]
     })
-    const result = buildCompositeManifestFromGraph({
-      capabilityId: 'ai-to-image',
-      name: 'AI 处理生图',
-      version: '1.0',
+    const build = (inputPlan?: CompositeBuildOptions['inputPlan']) =>
+      buildCompositeManifestFromGraph({
+        capabilityId: 'ai-to-image',
+        name: 'AI 处理生图',
+        version: '1.0',
+        nodes: [ai, image],
+        edges: [
+          {
+            id: 'e1',
+            from: { nodeId: 'shape:ai', portId: 'out-text' },
+            to: { nodeId: 'shape:image', portId: 'in-prompt' }
+          }
+        ],
+        selectedNodeIds: ['shape:ai', 'shape:image'],
+        ...(inputPlan ? { inputPlan } : {})
+      })
+
+    // 推荐默认：两个可选端口都不公开，正文作为固定常量留在流内 → 0 输入。
+    const byDefault = build()
+    expect(byDefault.ok).toBe(true)
+    if (!byDefault.ok) return
+    expect(byDefault.manifest.inputs).toEqual([])
+    expect(byDefault.manifest.graph.nodes.map((item) => item.nodeType)).toEqual([
+      'ai-process',
+      'image-gen'
+    ])
+    expect(byDefault.warnings).toEqual([])
+
+    // 用户勾选 in-text：只公开它，不按类型优先级多推一个 in-json；必填性继承端口契约。
+    const graph = inputPlanGraphFromCanvas({
       nodes: [ai, image],
       edges: [
         {
@@ -205,15 +239,17 @@ describe('组合草稿边界提取（P1）', () => {
       ],
       selectedNodeIds: ['shape:ai', 'shape:image']
     })
-    expect(result.ok).toBe(true)
-    if (!result.ok) return
-    expect(result.manifest.inputs).toHaveLength(1)
-    expect(result.manifest.inputs[0]).toMatchObject({
+    const picked = build(defineCompositeInputs(graph, { exposedPortKeys: ['shape:ai:in-text'] }))
+    expect(picked.ok).toBe(true)
+    if (!picked.ok) return
+    expect(picked.manifest.inputs).toHaveLength(1)
+    expect(picked.manifest.inputs[0]).toMatchObject({
       type: 'text',
-      required: true,
+      required: false,
+      cardinality: 'many',
       targets: [{ nodeId: 'n1', portId: 'in-text' }]
     })
-    expect(result.manifest.inputs.some((input) => input.targets[0]?.portId === 'in-json')).toBe(
+    expect(picked.manifest.inputs.some((input) => input.targets[0]?.portId === 'in-json')).toBe(
       false
     )
   })

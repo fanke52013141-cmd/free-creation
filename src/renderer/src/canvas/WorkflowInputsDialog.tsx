@@ -54,12 +54,19 @@ function InputsForm({ request }: { request: PendingInputs }): React.JSX.Element 
           <button type="button" className={modalBtn('secondary')} onClick={() => request.finish(null)}>
             取消运行
           </button>
-          <button type="submit" form="workflow-inputs-form" className={modalBtn('primary')} disabled={!canSubmit}>
+          <button
+            type="submit"
+            form="workflow-inputs-form"
+            className={modalBtn('primary')}
+            disabled={!canSubmit}
+            title={canSubmit ? undefined : `还有 ${missingRequired.length} 项必填未填写`}
+          >
             开始运行
           </button>
         </>
       }
     >
+      {/* 2026-11-30 用户裁决：去掉顶部提示句与底部红字；必填状态只靠角标与按钮 title 表达。 */}
       <form
         id="workflow-inputs-form"
         onSubmit={(event) => {
@@ -68,17 +75,17 @@ function InputsForm({ request }: { request: PendingInputs }): React.JSX.Element 
         }}
         onKeyDown={swallowKeys}
       >
-        <p className="workflow-inputs-hint">
-          填写以下必备输入后开始运行；标注「可选」的项可留空跳过。
-        </p>
-        <div className="workflow-inputs-groups">
+        <div className="workflow-inputs-groups scrollbar-hidden">
           {groups.map((group) => (
             <section key={group.nodeId} className="workflow-inputs-group">
-              <header className="workflow-inputs-group-title">{group.title}</header>
+              <header className="workflow-inputs-group-title">
+                {group.title}
+                <span className="workflow-inputs-group-count">{group.gaps.length} 项</span>
+              </header>
               {group.gaps.map((gap) => {
                 const key = keyOf(gap.nodeId, gap.port.id)
                 return (
-                  <label key={key} className="workflow-inputs-row">
+                  <div key={key} className="workflow-inputs-row">
                     <span className="workflow-inputs-label">
                       {gap.port.name}
                       <em className={gap.port.required ? 'is-required' : 'is-optional'}>
@@ -91,17 +98,12 @@ function InputsForm({ request }: { request: PendingInputs }): React.JSX.Element 
                       value={values[key] ?? null}
                       onChange={(value) => setValues((prev) => ({ ...prev, [key]: value }))}
                     />
-                  </label>
+                  </div>
                 )
               })}
             </section>
           ))}
         </div>
-        {!canSubmit && (
-          <div role="alert" className="workflow-input-error">
-            还需填写：{missingRequired.map((gap) => `${gap.title} · ${gap.port.name}`).join('、')}
-          </div>
-        )}
       </form>
     </ModalShell>
   )

@@ -1,5 +1,6 @@
-// 主页左下角「重载界面」开发工具（2026-11-21 用户裁决：只要重载，不做重启）。
-// 源码级门禁：dev 门控、保存冲刷、健康探测、失败诚实提示、诊断事件缺一不可。
+// 主页顶栏「重载界面」工具（2026-11-21 用户裁决：只要重载，不做重启；
+// 2026-11-30 用户裁决：打包版同样显示，本地单用户工具不再区分开发会话）。
+// 源码级门禁：preload 门控、保存冲刷、开发会话健康探测、失败诚实提示、诊断事件缺一不可。
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
@@ -13,9 +14,11 @@ const cssSource = readFileSync(
   'utf8'
 )
 
-describe('主页开发工具「重载界面」', () => {
-  it('仅在真实 Electron 开发会话显示（打包版与浏览器验收页都不渲染）', () => {
-    expect(pageSource).toContain('import.meta.env.DEV && Boolean(window.api)')
+describe('主页工具「重载界面」', () => {
+  it('在 Electron 会话显示（含打包版）；浏览器验收页没有 preload 时不渲染', () => {
+    // 2026-11-30：不再按 import.meta.env.DEV 门控，只看 preload 是否存在。
+    expect(pageSource).toContain('const devReloadAvailable = Boolean(window.api)')
+    expect(pageSource).not.toContain('import.meta.env.DEV && Boolean(window.api)')
     // 2026-11-28 用户裁决：按钮固定放「新建项目」左侧，纯图标样式与左侧 Agent 按钮一致。
     expect(pageSource.indexOf('project-home-dev-reload')).toBeLessThan(
       pageSource.indexOf('project-home-button-primary')

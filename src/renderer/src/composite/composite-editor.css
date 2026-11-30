@@ -451,6 +451,9 @@ body:has(.composite-canvas-overlay) .app-select-content { z-index: 2501; }
 .composite-diff-tag.is-removed { color: #f87171; border-color: rgba(248, 113, 113, 0.4); background: rgba(248, 113, 113, 0.08); }
 .composite-diff-tag.is-changed { color: #fbbf24; border-color: rgba(251, 191, 36, 0.4); background: rgba(251, 191, 36, 0.08); }
 .composite-diff-detail { color: var(--muted); font-size: 11px; }
+/* NF-5.1 发布预览「公开接口」：标签行里的可读名称。 */
+.composite-diff-label { color: var(--txt); font-size: 11px; }
+.composite-diff-tag:not(.is-added):not(.is-removed):not(.is-changed) { color: var(--muted); border-color: var(--line); }
 .composite-issue-list.is-blocking li {
   padding: 8px 10px;
   border-radius: 8px;
@@ -529,4 +532,172 @@ body:has(.composite-canvas-overlay) .app-select-content { z-index: 2501; }
   font-size: 11px;
   line-height: 1.5;
   color: #8f8f8f;
+}
+
+/* NF-5.1 公开输入弹层（2026-11-30）：与运行策略弹层同一视觉语言，宽度放宽以容纳目标描述。
+   列表保留滚动、始终隐藏滚动条（scrollbar-hidden，NODE_UI_STANDARD §6）。 */
+.nf-inputs-pop {
+  position: absolute;
+  right: 16px;
+  bottom: 76px;
+  z-index: 60;
+  width: 460px;
+  max-height: min(560px, calc(100vh - 120px));
+  padding: 14px 16px;
+  border-radius: 12px;
+  background: #111;
+  color: #e9e9e9;
+  border: 1px solid #2a2a2a;
+  box-shadow: 0 18px 48px rgba(0, 0, 0, 0.55);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.nf-inputs-pop header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.nf-inputs-count {
+  margin-left: 4px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: #222;
+  color: #bdbdbd;
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.nf-inputs-note,
+.nf-inputs-empty {
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.5;
+  color: #8f8f8f;
+}
+
+.nf-inputs-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 220px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.nf-input-row,
+.nf-candidate-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: #181818;
+  font-size: 12px;
+}
+
+.nf-input-row:hover,
+.nf-candidate-row:hover {
+  background: #1d1d1d;
+}
+
+.nf-input-label {
+  flex: 1 1 120px;
+  min-width: 0;
+  height: 26px;
+  padding: 0 6px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: #eee;
+  font-size: 12px;
+}
+
+.nf-input-label:hover,
+.nf-input-label:focus {
+  border-color: #333;
+  background: #1b1b1b;
+  outline: none;
+}
+
+.nf-chip {
+  padding: 1px 6px;
+  border: 1px solid #2f2f2f;
+  border-radius: 4px;
+  color: #bdbdbd;
+  font-size: 10px;
+  white-space: nowrap;
+}
+
+.nf-chip.is-warn {
+  border-color: #6b5416;
+  color: #fbbf24;
+}
+
+.nf-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: #bdbdbd;
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.nf-check input {
+  margin: 0;
+  accent-color: #e9e9e9;
+}
+
+.nf-icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: #8f8f8f;
+  cursor: pointer;
+}
+
+.nf-icon-btn:hover {
+  background: #262626;
+  color: #eee;
+}
+
+.nf-input-targets {
+  flex-basis: 100%;
+  color: #8f8f8f;
+  font-size: 10px;
+  line-height: 1.4;
+}
+
+.nf-inputs-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 8px;
+  border-top: 1px solid #222;
+}
+
+.nf-inputs-section h5 {
+  margin: 0;
+  font-size: 11px;
+  font-weight: 600;
+  color: #bdbdbd;
+}
+
+.nf-candidate-label {
+  flex: 1 1 140px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: #e9e9e9;
 }

@@ -8,11 +8,17 @@ import type {
   CompositeInput,
   CompositeManifest,
   CompositeManifestIssue,
-  CompositePort,
-  CompositeOutput
+  CompositeOutput,
+  CompositePort
 } from '@shared/composite/manifest'
 import { parseCompositeManifest } from '@shared/composite/manifest'
-import { primaryInputPort } from '@shared/composite/boundary'
+import {
+  defineCompositeInputs,
+  inputPlanGraphFromCanvas,
+  uniquePublicPortId,
+  type CompositeInputDefinitionPlan,
+  type CompositeInputDraftItem
+} from '@shared/composite/input-plan'
 import { readCompositeInstanceManifest } from '@shared/composite/outputs'
 
 export interface CompositeBuildOptions {
@@ -27,30 +33,16 @@ export interface CompositeBuildOptions {
   selectedNodeIds: readonly string[]
   /** NF-8.4 / NF-8.5：调用方（编辑页策略面板）可覆盖分支失败策略与内部并发。 */
   executionPolicy?: Pick<CompositeExecutionPolicy, 'onBranchFailure' | 'maxConcurrency'>
+  /**
+   * NF-5.1（2026-11-30）：用户在封装弹窗确认过的公开输入定义。缺省时按推荐默认构建
+   * （资产源剥离为外部输入、非空文本固定内置、跨界连线与必填无来源端口公开）。
+   */
+  inputPlan?: CompositeInputDefinitionPlan
 }
 
 export type CompositeBuildResult =
-  { ok: true; manifest: CompositeManifest } | { ok: false; issues: CompositeManifestIssue[] }
-
-function sanitizePublicId(value: string): string {
-  const normalized = value
-    .toLowerCase()
-    .replace(/[^a-z0-9-]+/g, '-')
-    .replace(/-+/g, '-')
-    .replace(/^-|-$/g, '')
-  return (normalized || 'port').slice(0, 64)
-}
-
-function uniquePublicId(base: string, used: Set<string>): string {
-  let candidate = sanitizePublicId(base)
-  let index = 2
-  while (used.has(candidate)) {
-    candidate = `${sanitizePublicId(base).slice(0, 60)}-${index}`
-    index += 1
-  }
-  used.add(candidate)
-  return candidate
-}
+  | { ok: true; manifest: CompositeManifest; warnings: string[] }
+  | { ok: false; issues: CompositeManifestIssue[]; warnings: string[] }
 
 function portSnapshot(ports: readonly PortDecl[]): NonNullable<CompositeGraphNode['ports']> {
   return ports
@@ -70,6 +62,38 @@ function findPort(node: CanvasNode, portId: string): PortDecl | undefined {
   return node.ports.find((port) => port.id === portId)
 }
 
+/**
+ * 固定内置的媒体节点必须带完整 mediaRefs（NF-5.1：常量在流内）。引用不完整或尚未导入
+ * 素材时不能伪造引用，只给告警：运行时该节点会被跳过，下游拿不到固定素材。
+ */
+function fixedMediaRefs(node: CanvasNode, warnings: string[]): CompositeGraphNode['mediaRefs'] {
+  if (node.content.kind !== 'media') return undefined
+  const mediaId = node.content.mediaId
+  const mediaPath = typeof node.params.mediaPath === 'string' ? node.params.mediaPath : ''
+  const mime = typeof node.params.mediaMime === 'string' ? node.params.mediaMime : ''
+  if (mediaId && mediaPath && mime) return [{ mediaId, mediaPath, mime }]
+  warnings.push(
+    mediaId
+      ? `节点「${node.title}」的素材引用不完整，固定内置后运行时没有固定素材`
+      : `节点「${node.title}」还没有导入素材，固定内置后运行时会被跳过`
+  )
+  return undefined
+}
+
+/** 公开输入 ID 以剥离后的内部节点 ID 为基：剥离源 → 源节点 ID；其余 → 目标节点+端口。 */
+function publicInputIdBase(
+  draft: CompositeInputDraftItem,
+  internalIds: ReadonlyMap<string, string>
+): string {
+  const firstTarget = draft.targets[0]
+  const targetInternal = firstTarget ? (internalIds.get(firstTarget.nodeId) ?? 'in') : 'in'
+  if (draft.origin === 'peeled-source' && draft.sourceNodeId) {
+    const sourceInternal = internalIds.get(draft.sourceNodeId) ?? targetInternal
+    return draft.sourceCount && draft.sourceCount > 1 ? `${sourceInternal}-sources` : sourceInternal
+  }
+  return `${targetInternal}-${firstTarget?.portId ?? 'in'}`
+}
+
 /** 从内部组合节点的固定版本快照读取嵌套版本；不解析当前最新版本。
  * W3 引用形态实例的快照缓存在 meta.compositeManifest。 */
 function parseNestedCompositeManifest(node: CanvasNode): CompositeManifest | null {
@@ -80,22 +104,31 @@ function parseNestedCompositeManifest(node: CanvasNode): CompositeManifest | nul
 }
 
 /**
- * 从已选节点 + 真实连线生成组合契约候选（P1 草稿的默认边界）。
+ * 从已选节点 + 真实连线 + 公开输入计划生成组合契约候选（P1 草稿的默认边界）。
+ *
+ * NF-5.1（2026-11-30 用户裁决）：常量在流内，变量在流外。
+ * - 选区内的源节点默认是固定常量并完整保存 mediaRefs / text；用户在封装弹窗把某个源节点
+ *   设为「作为外部输入」时，它从内部图剥离，出边目标直接成为公开输入的 targets。
+ * - 从选区外进入的连线、必填且无来源的端口必须公开；可选端口由用户勾选。
+ * - 不再按节点类型自动推导文本/资产输入，也不再把任何源节点强制公开为必填输入。
+ * - 公开输出仍按「汇节点单个主输出」自动推导（NF-5.1 输出规则不变）。
  *
  * 只做可判定的候选提取；端口存在性、类型兼容、递归与预算由 publish 校验负责。
- * 外部进入选区的边 → 公开输入；选区连向外部或终态输出 → 公开输出；
- * 必填但未接线的输入端口的也列为公开输入候选，避免保存后缺项不可见。
  */
 export function buildCompositeManifestFromGraph(
   options: CompositeBuildOptions
 ): CompositeBuildResult {
   const issues: CompositeManifestIssue[] = []
   const selected = new Set(options.selectedNodeIds)
-  const nodes = options.nodes.filter((node) => selected.has(node.id))
-  if (nodes.length === 0) {
-    return { ok: false, issues: [{ path: 'graph.nodes', message: '至少选择一个节点' }] }
+  const selectedNodes = options.nodes.filter((node) => selected.has(node.id))
+  if (selectedNodes.length === 0) {
+    return {
+      ok: false,
+      issues: [{ path: 'graph.nodes', message: '至少选择一个节点' }],
+      warnings: []
+    }
   }
-  for (const node of nodes) {
+  for (const node of selectedNodes) {
     for (const port of node.ports) {
       if (port.type === 'iteration' || port.type === 'camera') {
         issues.push({
@@ -105,15 +138,27 @@ export function buildCompositeManifestFromGraph(
       }
     }
   }
-  if (issues.length > 0) return { ok: false, issues }
-  const nodeById = new Map(nodes.map((node) => [node.id, node]))
+  if (issues.length > 0) return { ok: false, issues, warnings: [] }
+
+  const planGraph = inputPlanGraphFromCanvas({
+    nodes: options.nodes,
+    edges: options.edges,
+    selectedNodeIds: options.selectedNodeIds
+  })
+  const plan = options.inputPlan ?? defineCompositeInputs(planGraph)
+  const peeled = new Set(plan.peeledNodeIds)
+  const nodeById = new Map(options.nodes.map((node) => [node.id, node]))
+  // 内部 ID 按选区原顺序分配，剥离不改变其余节点的 ID。
   const internalIds = new Map<string, string>()
-  nodes.forEach((node, index) => internalIds.set(node.id, `n${index + 1}`))
+  selectedNodes.forEach((node, index) => internalIds.set(node.id, `n${index + 1}`))
+  const nodes = selectedNodes.filter((node) => !peeled.has(node.id))
+  const warnings = [...plan.warnings]
   const minX = Math.min(...nodes.map((node) => node.x))
   const minY = Math.min(...nodes.map((node) => node.y))
 
   const graphNodes: CompositeGraphNode[] = nodes.map((node) => {
     const internalId = internalIds.get(node.id)!
+    const mediaRefs = fixedMediaRefs(node, warnings)
     return {
       id: internalId,
       nodeType: node.type,
@@ -125,23 +170,24 @@ export function buildCompositeManifestFromGraph(
       h: node.h,
       ...(node.content.kind === 'text' ? { text: node.content.text } : {}),
       ...(typeof node.params.config === 'string' ? { config: node.params.config } : {}),
-      ...(node.content.kind === 'media' ? { mediaRefs: [] } : {}),
+      ...(mediaRefs ? { mediaRefs } : {}),
       ports: portSnapshot(node.ports)
     }
   })
 
   const internalEdges: CompositeGraphEdge[] = []
-  const inputs = new Map<string, CompositeInput>()
+  const inputs: CompositeInput[] = []
   const outputs = new Map<string, CompositeOutput>()
   const usedInputIds = new Set<string>()
   const usedOutputIds = new Set<string>()
-  const incomingExternal = new Set<string>()
-  const outgoingExternal = new Set<string>()
 
   for (const edge of options.edges) {
     const fromSelected = selected.has(edge.from.nodeId)
     const toSelected = selected.has(edge.to.nodeId)
+    const fromPeeled = peeled.has(edge.from.nodeId)
     if (fromSelected && toSelected) {
+      // 剥离源的出边已转成公开输入 targets，不再进入内部图。
+      if (fromPeeled) continue
       const fromInternal = internalIds.get(edge.from.nodeId)!
       const toInternal = internalIds.get(edge.to.nodeId)!
       const fromNode = nodeById.get(edge.from.nodeId)!
@@ -161,10 +207,14 @@ export function buildCompositeManifestFromGraph(
       continue
     }
     if (!fromSelected && toSelected) {
+      // 跨界连线：端口缺失/类型不支持仍要阻断；输入本体由公开输入计划提供。
       const target = nodeById.get(edge.to.nodeId)
       const port = target ? findPort(target, edge.to.portId) : undefined
       if (!target || !port) {
-        issues.push({ path: `inputs.${edge.id}`, message: '有一根来自画布的输入连线，它的连接点已不存在，请删掉这根连线' })
+        issues.push({
+          path: `inputs.${edge.id}`,
+          message: '有一根来自画布的输入连线，它的连接点已不存在，请删掉这根连线'
+        })
         continue
       }
       if (!(COMPOSITE_PORT_TYPES as readonly string[]).includes(port.type)) {
@@ -172,32 +222,24 @@ export function buildCompositeManifestFromGraph(
           path: `inputs.${edge.id}`,
           message: `组合暂不支持 ${port.type} 类型的公开输入`
         })
-        continue
-      }
-      incomingExternal.add(`${edge.to.nodeId}:${edge.to.portId}`)
-      const key = `${edge.to.nodeId}:${edge.to.portId}`
-      if (!inputs.has(key)) {
-        const id = uniquePublicId(`${internalIds.get(target.id)}-${port.id}`, usedInputIds)
-        inputs.set(key, {
-          id,
-          label: port.name,
-          type: port.type as CompositePort['type'],
-          required: port.required,
-          cardinality: port.cardinality,
-          ...(port.description ? { description: port.description } : {}),
-          ...(port.schema
-            ? { schemaRef: { id: port.schema.id, version: port.schema.version } }
-            : {}),
-          targets: [{ nodeId: internalIds.get(target.id)!, portId: port.id }]
-        })
       }
       continue
     }
     if (fromSelected && !toSelected) {
       const source = nodeById.get(edge.from.nodeId)
+      if (fromPeeled) {
+        issues.push({
+          path: `outputs.${edge.id}`,
+          message: `节点「${source?.title ?? edge.from.nodeId}」设为外部输入后，它连向选区外的连线会失去来源；请把它改为固定内置，或删除那根连线`
+        })
+        continue
+      }
       const port = source ? findPort(source, edge.from.portId) : undefined
       if (!source || !port) {
-        issues.push({ path: `outputs.${edge.id}`, message: '有一根输出到画布的连线，它的连接点已不存在，请删掉这根连线' })
+        issues.push({
+          path: `outputs.${edge.id}`,
+          message: '有一根输出到画布的连线，它的连接点已不存在，请删掉这根连线'
+        })
         continue
       }
       if (!(COMPOSITE_PORT_TYPES as readonly string[]).includes(port.type)) {
@@ -207,14 +249,13 @@ export function buildCompositeManifestFromGraph(
         })
         continue
       }
-      outgoingExternal.add(`${edge.from.nodeId}:${edge.from.portId}`)
       const key = `${edge.from.nodeId}:${edge.from.portId}`
       if (!outputs.has(key)) {
-        const id = uniquePublicId(`${internalIds.get(source.id)}-${port.id}`, usedOutputIds)
+        const id = uniquePublicPortId(`${internalIds.get(source.id)}-${port.id}`, usedOutputIds)
         outputs.set(key, {
           id,
           label: port.name,
-          type: port.type as CompositePort['type'],
+          type: port.type as CompositeOutput['type'],
           required: port.required,
           cardinality: port.cardinality,
           ...(port.description ? { description: port.description } : {}),
@@ -227,61 +268,27 @@ export function buildCompositeManifestFromGraph(
     }
   }
 
-  // 边界源节点：没有内部上游。文本节点默认把正文变成公开输入；
-  // 其余源节点只公开一个主输入（primaryInputPort，标必填），辅助可选端口不自动公开。
-  // 多个源节点 → 多个公开输入。外部连线已映射的目标不重复添加。
-  const internalIncoming = new Set(
-    internalEdges.map((edge) => `${edge.to.nodeId}:${edge.to.portId}`)
-  )
-  for (const node of nodes) {
-    const internalId = internalIds.get(node.id)!
-    const hasInternalIncoming = internalEdges.some((edge) => edge.to.nodeId === internalId)
-    if (hasInternalIncoming) continue
-    if (node.type === 'text') {
-      const port = node.ports.find((item) => item.dir === 'in' && item.type === 'text')
-      if (port) {
-        const key = `${node.id}:${port.id}`
-        if (!incomingExternal.has(key)) {
-          const defaultValue = node.content.kind === 'text' ? node.content.text.trim() : ''
-          const id = uniquePublicId(`${internalId}-${port.id}`, usedInputIds)
-          inputs.set(`source-${key}`, {
-            id,
-            label: port.name || '文本输入',
-            type: 'text',
-            required: true,
-            cardinality: 'one',
-            description: '组合的文本输入；未提交时使用默认文本',
-            targets: [{ nodeId: internalId, portId: port.id }],
-            ...(defaultValue ? { defaultValue } : {})
-          })
-          incomingExternal.add(key)
-        }
-      }
-    }
-    const primary = primaryInputPort(
-      node.ports.filter((port) => {
-        if (port.dir !== 'in') return false
-        const key = `${node.id}:${port.id}`
-        return !incomingExternal.has(key) && !internalIncoming.has(`${internalId}:${port.id}`)
-      })
-    )
-    if (primary) {
-      const key = `${node.id}:${primary.id}`
-      const id = uniquePublicId(`${internalId}-${primary.id}`, usedInputIds)
-      inputs.set(`source-port-${key}`, {
-        id,
-        label: primary.name,
-        type: primary.type as CompositePort['type'],
-        required: true,
-        cardinality: primary.cardinality,
-        ...(primary.description ? { description: primary.description } : {}),
-        ...(primary.schema
-          ? { schemaRef: { id: primary.schema.id, version: primary.schema.version } }
-          : {}),
-        targets: [{ nodeId: internalId, portId: primary.id }]
-      })
-      incomingExternal.add(key)
-    }
+  for (const draft of plan.inputs) {
+    const targets = draft.targets.filter((target) => {
+      const node = nodeById.get(target.nodeId)
+      return Boolean(node && !peeled.has(target.nodeId) && findPort(node, target.portId))
+    })
+    if (targets.length === 0) continue
+    const id = uniquePublicPortId(publicInputIdBase(draft, internalIds), usedInputIds)
+    inputs.push({
+      id,
+      label: draft.label,
+      type: draft.type,
+      required: draft.required,
+      cardinality: draft.cardinality,
+      ...(draft.description ? { description: draft.description } : {}),
+      ...(draft.schemaRef ? { schemaRef: draft.schemaRef } : {}),
+      ...(draft.defaultValue !== undefined ? { defaultValue: draft.defaultValue } : {}),
+      targets: targets.map((target) => ({
+        nodeId: internalIds.get(target.nodeId)!,
+        portId: target.portId
+      }))
+    })
   }
 
   // 只公开汇节点（没有内部下游）的单个主输出：媒体优先，其次文本/JSON。
@@ -298,11 +305,11 @@ export function buildCompositeManifestFromGraph(
     if (!primary) continue
     const publicKey = `${node.id}:${primary.id}`
     if (outputs.has(publicKey)) continue
-    const id = uniquePublicId(`${internalId}-${primary.id}`, usedOutputIds)
+    const id = uniquePublicPortId(`${internalId}-${primary.id}`, usedOutputIds)
     outputs.set(publicKey, {
       id,
       label: primary.name,
-      type: primary.type as CompositePort['type'],
+      type: primary.type as CompositeOutput['type'],
       required: primary.required,
       cardinality: primary.cardinality,
       ...(primary.description ? { description: primary.description } : {}),
@@ -314,7 +321,10 @@ export function buildCompositeManifestFromGraph(
   }
 
   if (outputs.size === 0) {
-    issues.push({ path: 'outputs', message: '至少要保留一个「对外输出」，否则发布后没法在别的项目里使用' })
+    issues.push({
+      path: 'outputs',
+      message: '至少要保留一个「对外输出」，否则发布后没法在别的项目里使用'
+    })
   }
 
   const dependencies: CompositeDependency[] = [
@@ -356,7 +366,7 @@ export function buildCompositeManifestFromGraph(
     name: options.name,
     ...(options.description ? { description: options.description } : {}),
     ...(options.tags?.length ? { tags: options.tags } : {}),
-    inputs: [...inputs.values()],
+    inputs,
     outputs: [...outputs.values()],
     graph: { nodes: graphNodes, edges: internalEdges },
     dependencies,
@@ -372,6 +382,6 @@ export function buildCompositeManifestFromGraph(
     }
   }
   const parsed = parseCompositeManifest(manifest)
-  if (!parsed.ok) return { ok: false, issues: [...issues, ...parsed.issues] }
-  return { ok: true, manifest: parsed.manifest }
+  if (!parsed.ok) return { ok: false, issues: [...issues, ...parsed.issues], warnings }
+  return { ok: true, manifest: parsed.manifest, warnings }
 }

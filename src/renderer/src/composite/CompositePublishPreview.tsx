@@ -1,6 +1,7 @@
 import { useMemo } from 'react'
 import type { CompositeManifest } from '@shared/composite/manifest'
 import { planCompositeUpgrade } from '@shared/composite/upgrade'
+import { COMPOSITE_PORT_TYPE_LABELS, countRequiredInputs } from '@shared/composite/input-plan'
 import { ModalShell } from '../components/ModalShell'
 import { modalBtn } from '../components/modal-btn'
 import '../library/library.css'
@@ -60,6 +61,7 @@ export function CompositePublishPreview({
     (dep) => dep.kind === 'capability'
   )
   const blocked = validationIssues.length > 0
+  const requiredInputCount = countRequiredInputs(nextManifest.inputs)
 
   return (
     <ModalShell
@@ -107,6 +109,46 @@ export function CompositePublishPreview({
               {capabilityName}
             </span>
           </div>
+
+          {/* NF-5.1（2026-11-30）：发布前把「实例要喂什么、产出什么」摊开——输入清单即运行形态契约。 */}
+          <section className="composite-modal-section" aria-label="公开接口" data-testid="composite-publish-contract">
+            <h4>公开接口</h4>
+            <p className="composite-modal-empty">
+              {requiredInputCount === 0
+                ? '无必填输入：实例可直接运行'
+                : `运行需 ${requiredInputCount} 个必填输入（可连线或弹窗补充）`}
+              ；{nextManifest.inputs.length} 个输入 · {nextManifest.outputs.length} 个输出 ·{' '}
+              {nextManifest.graph.nodes.length} 个内部节点
+            </p>
+            {nextManifest.inputs.length > 0 && (
+              <ul className="composite-diff-list">
+                {nextManifest.inputs.map((input) => (
+                  <li key={`ci-${input.id}`}>
+                    <span className="composite-diff-tag">{COMPOSITE_PORT_TYPE_LABELS[input.type]}</span>
+                    <code>{input.id}</code>
+                    <span className="composite-diff-label">
+                      {input.label}
+                      {input.required ? ' · 必填' : ''}
+                      {input.cardinality === 'many' ? ' · 多值' : ''}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            )}
+            {nextManifest.outputs.length > 0 && (
+              <ul className="composite-diff-list">
+                {nextManifest.outputs.map((output) => (
+                  <li key={`co-${output.id}`}>
+                    <span className="composite-diff-tag is-added">
+                      {COMPOSITE_PORT_TYPE_LABELS[output.type]}
+                    </span>
+                    <code>{output.id}</code>
+                    <span className="composite-diff-label">{output.label}</span>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </section>
 
           <section className="composite-modal-section">
             <h4>接口差异{impact ? `（${diffCount} 项）` : ''}</h4>

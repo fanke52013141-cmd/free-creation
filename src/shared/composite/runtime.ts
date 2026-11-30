@@ -127,6 +127,23 @@ function defaultValueNodeValue(
 }
 
 /**
+ * 历史 v2 manifest 兼容（2026-11-30 前的推导规则会把文本源节点的正文同时写成公开输入的
+ * defaultValue，而源节点仍留在内部图里）：目标文本节点的正文与默认值相同时，正文已经满足
+ * in-text，不再为该目标注入虚拟上游，否则文本执行器会把同一段文案合并两遍。
+ * 新封装（显式输入定义）不再产生这种形状；这是只针对存量数据的运行兼容，不是新语义。
+ */
+function isRedundantLegacyTextDefault(
+  manifest: CompositeManifest,
+  target: CompositeManifest['inputs'][number]['targets'][number],
+  value: NodeValue
+): boolean {
+  if (value.kind !== 'text' && value.kind !== 'markdown') return false
+  if (target.portId !== 'in-text' || !value.text.trim()) return false
+  const node = manifest.graph.nodes.find((item) => item.id === target.nodeId)
+  return node?.nodeType === 'text' && (node.text ?? '').trim() === value.text.trim()
+}
+
+/**
  * 把本次调用的输入包按公开端口映射为虚拟上游。
  *
  * 输入包顺序即调用顺序；多值端口保留顺序。文本不会直接覆盖内部正文，
@@ -163,6 +180,7 @@ export function planCompositeInputBindings(
         continue
       }
       for (const target of input.targets) {
+        if (isRedundantLegacyTextDefault(manifest, target, defaultValue)) continue
         bindings.push({
           inputId: input.id,
           label: input.label,

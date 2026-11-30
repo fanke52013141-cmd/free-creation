@@ -31,9 +31,9 @@ function unique(base: string, used: Set<string>): string {
 /**
  * 源节点的主输入端口（2026-11-13 用户裁决：节点流默认是单输入单输出黑盒）。
  * 必填端口优先（节点真正赖以运行的输入），其次按内容类型优先级（文本驱动优先），
- * 同级保持声明顺序。组合默认只公开每个源节点的这一个主输入；辅助可选端口
- * （如 ai-process 的 in-json 上下文）不自动公开。多个源节点 → 多个公开输入，
- * 即「多种输入进来才分裂成多个输入端口」，与节点的黑盒心智一致。
+ * 同级保持声明顺序。推导边界时每个源节点只建议这一个主输入；辅助可选端口
+ * （如 ai-process 的 in-json 上下文）不自动建议。2026-11-30 起该结果只作候选建议，
+ * 公开输入以封装/编辑期显式确认的 manifest.inputs 为真值。
  */
 export function primaryInputPort<T extends { dir: string; type: string; required?: boolean }>(
   ports: readonly T[]
@@ -48,15 +48,16 @@ export function primaryInputPort<T extends { dir: string; type: string; required
 }
 
 /**
- * 从固定版本内部图推导默认公开边界（2026-11-13 修正：单主输入黑盒）：
- * - 输入：没有内部上游的边界源节点，每个源节点只公开一个主输入（primaryInputPort），
- *   并标为必填——这样缺输入点运行会触发补输入弹窗，而不是空跑后下游契约失败。
- *   文本节点默认暴露文本输入（带默认正文）；辅助可选端口不自动公开。
- *   多个源节点各自贡献一个主输入 → 多输入。已有内部来源的端口不公开。
- * - 输出：只取没有内部下游的汇节点的单个主输出，媒体优先；
- *   中间节点的多路 text/markdown/json 不再自动公开。
+ * 从固定版本内部图推导默认公开边界。
+ *
+ * 2026-11-30 用户裁决（NF-5.1，取代 2026-11-11/11-13 的「禁止挑选」）：
+ * - 输出：没有内部下游的汇节点各取一个主输出（媒体优先），中间节点的多路
+ *   text/markdown/json 不自动公开。输出边界仍由本函数推导。
+ * - 输入：本函数只给出「候选建议」（每个没有内部上游的源节点一个主输入），不再附带
+ *   默认正文，也不再在保存时覆盖编辑态的显式输入。公开输入的真值是封装/编辑期由
+ *   `input-plan.ts` 推荐并经用户确认后固化的 `manifest.inputs`；留在内部图里的源节点
+ *   是固定常量，不会被自动公开。
  * 该函数只做结构推导，不做类型/连线合法性校验；发布前仍走 validateCompositeManifest。
- * 公开边界始终随内部图自动推导（2026-11-11 裁决），不提供手动挑选。
  */
 export function deriveCompositeBoundary(manifest: CompositeManifest): DerivedBoundary {
   const nodes = manifest.graph.nodes
@@ -72,20 +73,6 @@ export function deriveCompositeBoundary(manifest: CompositeManifest): DerivedBou
   for (const node of nodes as ManifestNode[]) {
     if (hasIncoming.has(node.id)) continue
     const ports = (node.ports ?? []) as NodePort[]
-    const textPort = ports.find((port) => port.dir === 'in' && port.type === 'text')
-    if (node.nodeType === 'text' && textPort) {
-      inputs.push({
-        id: unique(`${node.id}-${textPort.id}`, usedInputIds),
-        label: textPort.name || '文本输入',
-        type: 'text',
-        required: true,
-        cardinality: 'one',
-        description: '组合的文本输入；未提交时使用默认文本',
-        targets: [{ nodeId: node.id, portId: textPort.id }],
-        ...(node.text?.trim() ? { defaultValue: node.text.trim() } : {})
-      })
-      continue
-    }
     const primary = primaryInputPort(
       ports.filter((port) => port.dir === 'in' && !incoming.has(`${node.id}:${port.id}`))
     )

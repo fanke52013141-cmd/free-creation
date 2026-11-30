@@ -1,0 +1,309 @@
+/* 2026-11-30 节点流封装弹窗「接口与运行方式确认」区块（NF-5.1 显式输入定义）。
+   颜色/圆角沿用弹窗既有变量（--txt / --muted / --line / --card / --card-hover / --brand），
+   滚动列表统一 scrollbar-hidden（NODE_UI_STANDARD §6：保留滚动、始终隐藏滚动条）。 */
+
+.wf-inputs {
+  display: grid;
+  gap: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+
+.wf-inputs-shape {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--card-hover);
+  color: var(--txt);
+  font-size: 13px;
+}
+
+.wf-inputs-shape strong {
+  font-weight: 600;
+}
+
+.wf-inputs-count {
+  margin-left: auto;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.wf-inputs-section {
+  display: grid;
+  gap: 8px;
+}
+
+.wf-inputs-section h4 {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.wf-count {
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--card-hover);
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.wf-inputs-hint {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.wf-source-row,
+.wf-input-row {
+  display: grid;
+  gap: 6px;
+  padding: 10px 12px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--card);
+}
+
+.wf-source-row.is-blocked {
+  opacity: 0.72;
+}
+
+.wf-source-meta,
+.wf-input-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  font-size: 13px;
+  color: var(--txt);
+}
+
+.wf-source-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+}
+
+.wf-source-state {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.wf-type-badge,
+.wf-schema-badge,
+.wf-origin,
+.wf-cardinality,
+.wf-optional-required {
+  padding: 1px 6px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  color: var(--muted);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.wf-type-badge {
+  color: var(--txt);
+}
+
+.wf-schema-badge {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 10px;
+}
+
+.wf-segmented {
+  display: inline-grid;
+  grid-auto-flow: column;
+  grid-auto-columns: 1fr;
+  gap: 2px;
+  margin-left: auto;
+  padding: 2px;
+  border-radius: 8px;
+  background: var(--card-hover);
+}
+
+.wf-segmented button {
+  height: 28px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.wf-segmented button:hover:not(:disabled) {
+  color: var(--txt);
+}
+
+.wf-segmented button.is-active {
+  background: var(--card);
+  color: var(--txt);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25);
+}
+
+.wf-segmented button:disabled {
+  cursor: not-allowed;
+}
+
+.wf-source-blocked,
+.wf-warning {
+  margin: 0;
+  color: #fbbf24;
+  font-size: 12px;
+}
+
+.wf-input-label {
+  flex: 1 1 120px;
+  min-width: 0;
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--txt);
+  font-size: 13px;
+}
+
+.wf-input-label:hover,
+.wf-input-label:focus {
+  border-color: var(--line);
+  background: var(--card-hover);
+  outline: none;
+}
+
+.wf-select {
+  height: 24px;
+  padding: 0 4px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--card);
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.wf-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--muted);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.wf-check input {
+  margin: 0;
+  accent-color: var(--brand);
+}
+
+.wf-targets {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.wf-default {
+  height: 30px;
+  padding: 0 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--card);
+  color: var(--txt);
+  font-size: 12px;
+}
+
+.wf-default::placeholder {
+  color: var(--muted);
+}
+
+.wf-default:focus {
+  border-color: var(--brand);
+  outline: none;
+}
+
+.wf-optional summary {
+  color: var(--muted);
+  font-size: 12px;
+  cursor: pointer;
+  user-select: none;
+}
+
+.wf-optional summary:hover {
+  color: var(--txt);
+}
+
+.wf-optional-list {
+  display: grid;
+  gap: 2px;
+  max-height: 168px;
+  margin-top: 6px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.wf-optional-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 30px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  color: var(--txt);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.wf-optional-row:hover {
+  background: var(--card-hover);
+}
+
+.wf-optional-row input {
+  margin: 0;
+  accent-color: var(--brand);
+}
+
+.wf-optional-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.wf-outputs {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.wf-outputs li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 28px;
+  padding: 4px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  font-size: 13px;
+}
+
+.wf-output-label {
+  color: var(--txt);
+}
+
+.wf-output-source {
+  margin-left: auto;
+  color: var(--muted);
+  font-size: 12px;
+}

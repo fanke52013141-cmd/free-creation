@@ -197,6 +197,10 @@ export function validateCompositeManifest(
   if (hasCycle(manifest)) issues.push(issue('CYCLE', 'graph.edges', '内部图存在环，组合必须保持 DAG'))
 
   // 公开输入
+  // 内部入线集合提前计算：公开输入映射与必填满足检查共用（NF-6.3 单值口占用判定）。
+  const internalIncoming = new Set(
+    manifest.graph.edges.map((edge) => `${edge.to.nodeId}:${edge.to.portId}`)
+  )
   const usedTargets = new Set<string>()
   for (const [index, input] of manifest.inputs.entries()) {
     const path = `inputs[${index}]`
@@ -216,13 +220,16 @@ export function validateCompositeManifest(
       if (usedTargets.has(targetKey))
         issues.push(issue('INPUT_DUPLICATE_TARGET', path, `目标端口 ${targetKey} 被多个公开输入占用`))
       usedTargets.add(targetKey)
+      // NF-6.3（2026-11-30）：单值内部端口不能同时被内部连线和公开输入供给；
+      // 多值端口允许内部固定素材与外部输入合并。
+      if (port.cardinality === 'one' && internalIncoming.has(targetKey))
+        issues.push(
+          issue('PORT_CARDINALITY', path, `单值端口 ${target.portId} 已有内部连线，不能同时绑定公开输入`)
+        )
     }
   }
 
   // 必填内部输入：要么有内部连线，要么被公开输入绑定，要么由节点契约认可的固定输入满足。
-  const internalIncoming = new Set(
-    manifest.graph.edges.map((edge) => `${edge.to.nodeId}:${edge.to.portId}`)
-  )
   for (const node of manifest.graph.nodes) {
     for (const port of node.ports ?? []) {
       if (port.dir !== 'in' || !port.required) continue

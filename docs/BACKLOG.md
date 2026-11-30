@@ -59,6 +59,7 @@ sources:
 - **人工任务结果类型**：human-task 已支持 `text / json / image / video`，音频结果类型仍未定义。
 - **人工决定持久草稿**：实时确认已验收；人离开后可稍后采用的持久草稿队列仍是未排期增强，不属于 BL-01 的实时确认验收范围。
 - **门禁后真机复跑**：`scripts/acceptance/agent-flow-human-task-dispatch.cjs` 加入人工确认点击后尚未用真实密钥复跑；现有 `qa/agent-flow-human-task-dispatch/receipt.json` 是 2026-11-13 的旧证据，早于门禁，不能作为门禁后验收。
+- **节点流编辑页渲染期 setState 警告（HEAD 既有，BL-53 验收中定位）**：`shouldMountNodeCardView` → `canvasPerfPolicy` 在 `NodeCardViewportGate` 渲染期调用 `Store.listen`，tldraw 立即冲刷历史并同步触发 `CompositeCanvasEditor` 既有 `editor.store.listen` 回调里的 `setDirty(true)`，React 报「Cannot update a component (`CompositeCanvasEditor`) while rendering a different component (`NodeCardViewportGate`)」。打开编辑页即出现一次（BL-53 改动前路径相同，不打开公开输入弹层也可复现），不影响功能；修复方向是把监听回调里的状态更新移出渲染期（微任务/`requestAnimationFrame`），未排期。
 
 ---
 
@@ -322,6 +323,7 @@ sources:
 | ✅ BL-50 | 空项目首页增加直接创建入口；视频模式自动改写提示一次，浏览器已通过；`run-AwaNQQ` 全量门禁通过 | 组合测试 U-4 |
 | ✅ BL-51 | 节点组合回归与默认端口连接矩阵快照已接入完整发布验收；选跑 `node-combos` 通过 229 项；`run-AwaNQQ` 全量门禁通过 | 组合测试 P3-7 |
 | ✅ BL-52 | **2026-11-26 完成（真实 Vidu 出片）**：用用户提供的 Vidu Token 在隔离数据目录启动桌面宿主，经 `provider.save`/`model.connection.save`/`model.definition.save`/`model.validate`/`model.binding.save` 完成 Vidu Q3（3.2）真实验证（验证任务 `3568669916450355`，1s/1080p 首尾帧真实生成成功），再以 CLI 等价组合 8 路径跑画布视频节点：`node.execute` → `run-mwwsukzg-ddef5c73` completed → `output.get` 返回 `out-video` 引用；成片 **1920×1080 / h264 / 4.04s / 2,048,808 bytes**（ffprobe 实测），证据 `qa/bl52-vidu-combo8/{receipt.json,ffprobe.json,vidu-q3-4s-1080p.mp4}`。Token 仅存本机隔离数据目录（safeStorage 加密），未入 git；临时数据已清理 | 组合测试 P3-8 | S |
+| ✅ BL-53 | **2026-11-30 完成（用户推翻 11-11/11-13「边界自动推导、不手选」裁决，采纳 NF-5.1 新裁决「常量在流内、变量在流外；封装/编辑时显式确认公开输入」）**：①共享核心 `src/shared/composite/input-plan.ts`（候选分析、`defineCompositeInputs`、剥离草稿、`remapInputPlanGraph`、`toCompositeInput`），`boundary.ts` 删除文本特判与默认值注入，`validate.ts` 新增「单值口已有内部入线 + 公开输入 → `PORT_CARDINALITY`」，`runtime.ts` 仅保留历史 v2 文案双倍拼接兼容；②GUI：封装弹窗 `WorkflowSaveDialog` 增加「接口与运行方式确认」（运行形态徽标、源素材「作为外部输入｜固定内置」、输入清单改名/必填/基数/文本默认值、可选端口勾选、输出只读预览），节点流编辑页动作栏新增「公开输入 (N)」弹层（当前清单可改名/改类型/基数/必填/删除，内部端口「公开」，源卡「转为外部输入」），发布预览新增「公开接口」摘要；③规范：[NODE_FLOW_SPEC.md](./NODE_FLOW_SPEC.md) NF-5.1 重写为 9 条、NF-5.4 改现行、NF-6.3 加单值口占用条款；三入口向 CLI/MCP 既有「显式 `manifest.inputs`」模型收敛，无新增 op（`verify:agent-access` 194 operations / 34 active nodes，`guard:agent-parity` 通过）。**证据**：composite 24 文件 + UI 门禁 5 文件共 195 用例、新建 `composite-input-plan`（10）/`composite-explicit-inputs-gui`（9）全绿；真实浏览器 `scripts/accept-composite-explicit-inputs.cjs`（vite + msedge）A/B 双段 `ACCEPTANCE PASS`：A 段两张图合并为 1 个多值图片输入→风格图固定内置仍 1 输入→人物图固定内置得「可直接运行（无外部输入）」→公开 `in-prompt`（`prompt.bundle@1`）改名后发布 manifest 与断言一致；B 段编辑页剥离「人物」为外部输入（内部 2 节点 1 线）+ 公开「提示词包」，草稿 manifest inputs=2。同轮完成三个 UI 遗留：补充运行输入弹窗（去提示句与底部红字、文件选择按钮化、列表 `scrollbar-hidden`）、首页重载按钮打包版可用（门控 `window.api`，`test/home-dev-reload` 同步）、底部搜索框提亮。日志口径见 [LOGGING_COVERAGE.md](./LOGGING_COVERAGE.md) 2026-11-30 条目 | NF-5.1 / 5.4 / 6.3 · 用户裁决 2026-11-30 | L |
 
 ---
 

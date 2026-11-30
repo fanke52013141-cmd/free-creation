@@ -1283,3 +1283,13 @@ GUI 节点流面板条目卡片移除「运行」按钮（运行走画布既有�
 - `composite.execute.wait` 全状态与长超时只改变公开契约和轮询，复用既有 run 记录与诊断；interrupted 恢复继续禁止未结算副作用重放。
 - 输出键以 manifest 消歧，歧义/冲突只返回稳定 code，不记录输出正文。弹窗 FIFO 不再伪记 denied，DESKTOP_LOST 与真实 expire 分开归因。
 - 非 Agent 恢复、失败人工提交替换、optional 有效边、replay/export 与旧 composite 形态均复用既有 command ledger、human.wait、agent.completed 和恢复诊断；真实硬杀只验证 committed 与 unknown，未重放第二次副作用。详见 `docs/local-agent-access/74-second-pass-remediation.md`。
+
+### 2026-11-30 NF-5.1 显式输入定义（BL-53）
+
+- 公开输入改为「常量在流内、变量在流外；封装/编辑时显式确认」：`src/shared/composite/input-plan.ts`、`build-manifest.ts`、`editor-manifest.ts`、`boundary.ts`、`validate.ts`、`runtime.ts` 均为纯函数/草稿重建与校验，不新增诊断事件，不写数据库或快照；草稿保存与发布继续经既有 `composite.draft.*` / `composite.publish` 链路，运行期继续经 `composite.run.*`。
+- 校验消息只引用公开端口 ID / 内部 nodeId / portId 与稳定 code（`PORT_CARDINALITY` 等），不记录用户改名的输入标签、文本默认值、源素材路径或节点正文；`isRedundantLegacyTextDefault` 只影响历史 v2 文案拼接，不新增字段。
+- 编辑页「公开输入」弹层与封装弹窗「接口与运行方式确认」不记录 UI 操作；`editor-manifest` 的 `notes` 以「提示：」并入既有诊断条，不进诊断事件。滚动区统一 `scrollbar-hidden`，不涉及日志。
+- 三入口一致性：CLI/MCP 沿用显式 `manifest.inputs` 模型，无新增 op；`verify:agent-access`（194 operations / 34 active nodes）与 `guard:agent-parity` 通过，`change-impact.json` 已按新文件刷新。
+- 首页重载按钮打包版可用：非 DEV 分支直接 `location.reload()`，沿用 `dev.renderer_reload` 口径，不新增事件。
+- 证据：composite 24 文件 + UI 门禁 5 文件共 195 用例、`composite-input-plan`（10）/`composite-explicit-inputs-gui`（9）全绿；真实浏览器 `scripts/accept-composite-explicit-inputs.cjs`（vite + msedge）A/B 双段 `ACCEPTANCE PASS`，截图 `qa/composite-explicit-inputs/{A-save-dialog,B-editor-pop}.png`。`verify:logging` 通过。
+- 未覆盖：真实 Electron 诊断包字段抽查（本轮验收在浏览器 mock 下完成，未在桌面宿主导出诊断包核对字段）；编辑页渲染期 `setDirty(true)` 为 HEAD 既有 React 警告，已登记 BACKLOG 未闭环边界，不属本次日志范围。

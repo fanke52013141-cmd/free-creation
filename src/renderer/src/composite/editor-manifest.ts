@@ -8,10 +8,7 @@ import type {
 } from '@shared/composite/manifest'
 import { parseCompositeManifest } from '@shared/composite/manifest'
 import { deriveCompositeBoundary } from '@shared/composite/boundary'
-import {
-  readCompositeManifest,
-  readCompositeInstanceRef
-} from '@shared/composite/outputs'
+import { readCompositeManifest, readCompositeInstanceRef } from '@shared/composite/outputs'
 import { portPairCompatible } from '@shared/port-compatibility'
 
 export interface CompositeEditorBuildInput {
@@ -22,12 +19,19 @@ export interface CompositeEditorBuildInput {
   internalIdByShapeId: ReadonlyMap<string, string>
   /** 新加入节点的稳定内部 ID 生成器；不依赖数组下标。 */
   nextInternalId: () => string
+  /**
+   * NF-5.1（2026-11-30）：编辑态维护的显式公开输入（初始为 manifest.inputs，由「公开输入」
+   * 弹层增删改）。缺省沿用 manifest.inputs。保存不再按内部图追加推导输入，只清理失效 target。
+   */
+  explicitInputs?: CompositeManifest['inputs']
 }
 
 export interface CompositeEditorBuildResult {
   manifest: CompositeManifest
   /** 结构性错误（不能保存为草稿）。 */
   issues: CompositeManifestIssue[]
+  /** 保存时被清理的失效公开输入映射；提示用，不阻断保存。 */
+  notes: string[]
 }
 
 function portSnapshot(ports: CanvasNode['ports']): NonNullable<CompositeGraphNode['ports']> {
@@ -136,7 +140,11 @@ function portKey(nodeId: string, portId: string): string {
   return `${nodeId}:${portId}`
 }
 
-function uniqueBoundaryId(base: string, used: ReadonlySet<string>, reserved: ReadonlySet<string>): string {
+function uniqueBoundaryId(
+  base: string,
+  used: ReadonlySet<string>,
+  reserved: ReadonlySet<string>
+): string {
   let candidate = base
   let index = 2
   while (used.has(candidate) || reserved.has(candidate)) {
@@ -146,55 +154,86 @@ function uniqueBoundaryId(base: string, used: ReadonlySet<string>, reserved: Rea
 }
 
 /**
- * 编辑保存不能简单用 deriveCompositeBoundary 覆盖旧契约：合法的手工/API 边界可能包含
- * 一个公开输入广播到多个 targets，或非源/汇节点上的外部端口。这里先保留仍有效的既有
- * 公开端口与 ID，再只为尚未覆盖的源/汇端口补充自动推导边界。
+ * 公开输入的真值是显式定义（封装弹窗确认 / 编辑页「公开输入」弹层 / CLI·MCP 直传），
+ * 保存只做合法性清理（NF-5.1，2026-11-30）：目标节点或端口被删除、类型不再兼容、
+ * 多值输入指向单值口、或单值口已被内部连线占用（NF-6.3）时移除该 target；
+ * target 清空的输入整体移除并给出提示。留在内部图里的源节点是固定常量，
+ * 不会被重新推导成公开输入。历史内联 schema 不能通过编辑保存带入新版本。
  */
-function mergeCompositeBoundary(
-  previous: CompositeManifest,
-  graph: CompositeManifest['graph'],
-  derived: ReturnType<typeof deriveCompositeBoundary>
-): Pick<CompositeManifest, 'inputs' | 'outputs'> {
+function retainExplicitInputs(
+  inputs: CompositeManifest['inputs'],
+  graph: CompositeManifest['graph']
+): { inputs: CompositeManifest['inputs']; notes: string[] } {
   const nodeById = new Map(graph.nodes.map((node) => [node.id, node]))
   const portOf = (
     nodeId: string,
     portId: string
   ): NonNullable<CompositeGraphNode['ports']>[number] | undefined =>
     nodeById.get(nodeId)?.ports?.find((port) => port.id === portId)
+  const internalIncoming = new Set(
+    graph.edges.map((edge) => portKey(edge.to.nodeId, edge.to.portId))
+  )
   const usedInputTargets = new Set<string>()
-  const usedOutputSources = new Set<string>()
-  const reservedInputIds = new Set(previous.inputs.map((input) => input.id))
-  const reservedOutputIds = new Set(previous.outputs.map((output) => output.id))
-  const inputs: CompositeManifest['inputs'] = []
-  const outputs: CompositeManifest['outputs'] = []
-
-  for (const input of previous.inputs) {
-    // 新发布只接受 schemaRef；历史内联 schema 不能通过编辑保存偷偷带入新版本。
+  const notes: string[] = []
+  const retained: CompositeManifest['inputs'] = []
+  for (const input of inputs) {
     if (input.schema !== undefined) continue
     const targets = input.targets.filter((target) => {
       const port = portOf(target.nodeId, target.portId)
       if (!port || port.dir !== 'in') return false
-      if (!portPairCompatible(
-        { type: input.type, schema: input.schemaRef },
-        { type: port.type, schema: port.schemaRef }
-      )) return false
+      if (
+        !portPairCompatible(
+          { type: input.type, schema: input.schemaRef },
+          { type: port.type, schema: port.schemaRef }
+        )
+      )
+        return false
       if (input.cardinality === 'many' && port.cardinality === 'one') return false
       const key = portKey(target.nodeId, target.portId)
+      if (port.cardinality === 'one' && internalIncoming.has(key)) return false
       if (usedInputTargets.has(key)) return false
       usedInputTargets.add(key)
       return true
     })
-    if (targets.length > 0) inputs.push({ ...input, targets })
+    if (targets.length === 0) {
+      notes.push(`公开输入「${input.id}」的目标已不存在、不兼容或已被内部连线占用，已移除`)
+      continue
+    }
+    retained.push({ ...input, targets })
   }
+  return { inputs: retained, notes }
+}
 
-  for (const output of previous.outputs) {
+/**
+ * 输出边界仍自动推导（NF-5.1 输出规则不变）：先保留仍有效的既有公开输出与 ID
+ * （避免无关节点变动破坏下游已绑定连线），再只为尚未覆盖的汇节点补推导主输出。
+ */
+function mergeCompositeOutputs(
+  previous: CompositeManifest['outputs'],
+  derived: CompositeManifest['outputs'],
+  graph: CompositeManifest['graph']
+): CompositeManifest['outputs'] {
+  const nodeById = new Map(graph.nodes.map((node) => [node.id, node]))
+  const portOf = (
+    nodeId: string,
+    portId: string
+  ): NonNullable<CompositeGraphNode['ports']>[number] | undefined =>
+    nodeById.get(nodeId)?.ports?.find((port) => port.id === portId)
+  const usedOutputSources = new Set<string>()
+  const reservedOutputIds = new Set(previous.map((output) => output.id))
+  const outputs: CompositeManifest['outputs'] = []
+
+  for (const output of previous) {
     if (output.schema !== undefined) continue
     const port = portOf(output.source.nodeId, output.source.portId)
     if (!port || port.dir !== 'out') continue
-    if (!portPairCompatible(
-      { type: port.type, schema: port.schemaRef },
-      { type: output.type, schema: output.schemaRef }
-    )) continue
+    if (
+      !portPairCompatible(
+        { type: port.type, schema: port.schemaRef },
+        { type: output.type, schema: output.schemaRef }
+      )
+    )
+      continue
     if (port.cardinality === 'many' && output.cardinality === 'one') continue
     const key = portKey(output.source.nodeId, output.source.portId)
     if (usedOutputSources.has(key)) continue
@@ -202,32 +241,8 @@ function mergeCompositeBoundary(
     outputs.push(output)
   }
 
-  for (const input of inputs) {
-    if (input.defaultValue !== undefined) continue
-    const derivedMatch = derived.inputs.find((candidate) =>
-      candidate.targets.some((target) =>
-        input.targets.some((existing) => portKey(existing.nodeId, existing.portId) === portKey(target.nodeId, target.portId))
-      )
-    )
-    if (derivedMatch?.defaultValue !== undefined) input.defaultValue = derivedMatch.defaultValue
-  }
-
-  const usedInputIds = new Set(inputs.map((input) => input.id))
-  for (const input of derived.inputs) {
-    const targets = input.targets.filter((target) => {
-      const key = portKey(target.nodeId, target.portId)
-      if (usedInputTargets.has(key)) return false
-      usedInputTargets.add(key)
-      return true
-    })
-    if (targets.length === 0) continue
-    const id = uniqueBoundaryId(input.id, usedInputIds, reservedInputIds)
-    usedInputIds.add(id)
-    inputs.push({ ...input, id, targets })
-  }
-
   const usedOutputIds = new Set(outputs.map((output) => output.id))
-  for (const output of derived.outputs) {
+  for (const output of derived) {
     const key = portKey(output.source.nodeId, output.source.portId)
     if (usedOutputSources.has(key)) continue
     usedOutputSources.add(key)
@@ -236,16 +251,17 @@ function mergeCompositeBoundary(
     outputs.push({ ...output, id })
   }
 
-  return { inputs, outputs }
+  return outputs
 }
 
 /**
  * 从全屏编辑画布重建内部图。
  *
- * 关键规则（2026-11-11 用户裁决）：
- * - 内部节点 ID 来自创建时的稳定映射，不按数组下标重新编号；
- * - 公开输入/输出始终按内部图自动推导（源节点输入规范 → 公开输入，
- *   汇节点主输出规范 → 公开输出），不再保留旧边界、也不提供手动挑选；
+ * 关键规则：
+ * - 内部节点 ID 来自创建时的稳定映射，不按数组下标重新编号（2026-11-11 用户裁决）；
+ * - 公开输入以显式定义为真值，保存只清理失效 target，不按内部图追加推导
+ *   （NF-5.1，2026-11-30 用户裁决，取代 2026-11-11 的「禁止挑选」）；
+ * - 公开输出按汇节点主输出自动推导，并保留仍有效的既有 ID（避免破坏下游绑定）；
  * - 类型/连线合法性仍由发布前的 validateCompositeManifest 负责。
  */
 export function buildCompositeManifestFromEditor(
@@ -302,21 +318,22 @@ export function buildCompositeManifestFromEditor(
     }))
 
   const graph = { nodes: graphNodes, edges: graphEdges }
-  // 公开边界随内部图实时推导，但必须保留仍有效的既有 ID/映射（广播 targets、非源汇端口）。
-  const boundary = mergeCompositeBoundary(
-    input.manifest,
-    graph,
-    deriveCompositeBoundary({ ...input.manifest, graph })
+  // 公开输入以显式定义为真值（只清理失效 target）；输出仍按汇节点主输出自动推导并保留既有 ID。
+  const retained = retainExplicitInputs(input.explicitInputs ?? input.manifest.inputs, graph)
+  const outputs = mergeCompositeOutputs(
+    input.manifest.outputs,
+    deriveCompositeBoundary({ ...input.manifest, graph }).outputs,
+    graph
   )
   const manifest: CompositeManifest = {
     ...input.manifest,
     runtimeVersion: 2,
     graph,
-    inputs: boundary.inputs,
-    outputs: boundary.outputs,
+    inputs: retained.inputs,
+    outputs,
     dependencies: rebuildDependencies(input.manifest, graphNodes)
   }
   const parsed = parseCompositeManifest(manifest)
-  if (!parsed.ok) return { manifest, issues: parsed.issues }
-  return { manifest: parsed.manifest, issues: [] }
+  if (!parsed.ok) return { manifest, issues: parsed.issues, notes: retained.notes }
+  return { manifest: parsed.manifest, issues: [], notes: retained.notes }
 }

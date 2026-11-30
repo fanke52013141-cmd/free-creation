@@ -1,0 +1,268 @@
+// NF-5.1 显式输入定义的 GUI 接线门禁 + 编辑页「转为外部输入」闭环（2026-11-30 用户裁决）。
+// 纯函数部分验证行为；源码级门禁防止 GUI 悄悄回到「自动推导、不可挑选」。
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
+import { describe, expect, it } from 'vitest'
+import type { CanvasEdge, CanvasNode, PortDecl } from '../src/shared/types'
+import { compositeInputSchema, type CompositeManifest } from '../src/shared/composite/manifest'
+import {
+  analyzeCompositeInputCandidates,
+  exposablePortsForGraph,
+  inputDraftForPeeledSource,
+  inputPlanGraphFromCanvas,
+  remapInputPlanGraph,
+  toCompositeInput,
+  uniquePublicPortId,
+  toPublicPortId
+} from '../src/shared/composite/input-plan'
+import { buildCompositeManifestFromEditor } from '../src/renderer/src/composite/editor-manifest'
+import { validateCompositeManifest } from '../src/shared/composite/validate'
+
+const read = (path: string): string => readFileSync(resolve(process.cwd(), path), 'utf8')
+
+/** 取 CSS 里某个选择器到右花括号之间的规则体。 */
+function block(css: string, selector: string): string {
+  const start = css.indexOf(selector)
+  expect(start, `缺少规则 ${selector}`).toBeGreaterThan(-1)
+  return css.slice(start, css.indexOf('}', start))
+}
+
+// ---- fixtures（与 composite-input-plan.test.ts 同形） ----
+
+function port(
+  id: string,
+  dir: 'in' | 'out',
+  type: PortDecl['type'],
+  patch: Partial<PortDecl> = {}
+): PortDecl {
+  return { id, name: id, dir, type, required: false, cardinality: 'one', description: id, ...patch }
+}
+
+function node(id: string, type: string, patch: Partial<CanvasNode> = {}): CanvasNode {
+  return {
+    id,
+    type: type as CanvasNode['type'],
+    contractVersion: 3,
+    title: id,
+    x: 0,
+    y: 0,
+    w: 340,
+    h: 260,
+    ports: [],
+    params: {},
+    content: { kind: 'empty' },
+    exec: { status: 'idle' },
+    meta: { source: 'input', createdAt: 0 },
+    ...patch
+  }
+}
+
+function image(id: string, title = id): CanvasNode {
+  return node(id, 'image', {
+    title,
+    ports: [port('out-image', 'out', 'image', { name: '图片' })],
+    content: { kind: 'media', mediaId: `m-${id}` },
+    params: { mediaPath: `media/m-${id}.png`, mediaMime: 'image/png' }
+  })
+}
+
+function gen(id: string, title = id): CanvasNode {
+  return node(id, 'image-gen', {
+    title,
+    ports: [
+      port('in-images', 'in', 'image', { name: '参考图', cardinality: 'many' }),
+      port('in-prompt', 'in', 'text', { name: '提示词' }),
+      port('out-image', 'out', 'image', { name: '生成图' })
+    ],
+    content: { kind: 'text', text: '生成这个人物的三视图' }
+  })
+}
+
+function baseManifest(): CompositeManifest {
+  return {
+    schemaVersion: 1,
+    runtimeVersion: 2,
+    capabilityId: 'peel-demo',
+    version: '1.0',
+    name: '剥离演示',
+    inputs: [],
+    outputs: [
+      {
+        id: 'gen-out-image',
+        label: '生成图',
+        type: 'image',
+        required: true,
+        cardinality: 'one',
+        source: { nodeId: 'n-gen', portId: 'out-image' }
+      }
+    ],
+    graph: {
+      nodes: [
+        {
+          id: 'n-gen',
+          nodeType: 'image-gen',
+          contractVersion: 3,
+          title: '生图',
+          dx: 0,
+          dy: 0,
+          w: 340,
+          h: 260,
+          ports: [
+            port('in-images', 'in', 'image', { cardinality: 'many' }),
+            port('in-prompt', 'in', 'text'),
+            port('out-image', 'out', 'image')
+          ]
+        }
+      ],
+      edges: []
+    },
+    dependencies: [{ kind: 'node', id: 'image-gen', contractVersion: 3 }]
+  }
+}
+
+describe('编辑页「转为外部输入」闭环（常量在流内，变量在流外）', () => {
+  it('remapInputPlanGraph 把形状 ID 换成内部稳定 ID，连线两端同步', () => {
+    const plan = inputPlanGraphFromCanvas({
+      nodes: [image('shape:a'), gen('shape:b')],
+      edges: [
+        {
+          id: 'e1',
+          from: { nodeId: 'shape:a', portId: 'out-image' },
+          to: { nodeId: 'shape:b', portId: 'in-images' }
+        }
+      ],
+      selectedNodeIds: ['shape:a', 'shape:b']
+    })
+    const remapped = remapInputPlanGraph(plan, (id) => (id === 'shape:a' ? 'n-a' : 'n-b'))
+    expect(remapped.nodes.map((item) => item.id)).toEqual(['n-a', 'n-b'])
+    expect(remapped.edges).toEqual([
+      { from: { nodeId: 'n-a', portId: 'out-image' }, to: { nodeId: 'n-b', portId: 'in-images' } }
+    ])
+  })
+
+  it('toCompositeInput 去掉过程字段后能过 strict schema；编辑器用它替换被删的源卡', () => {
+    const plan = inputPlanGraphFromCanvas({
+      nodes: [image('shape:a', '人物'), gen('shape:b')],
+      edges: [
+        {
+          id: 'e1',
+          from: { nodeId: 'shape:a', portId: 'out-image' },
+          to: { nodeId: 'shape:b', portId: 'in-images' }
+        }
+      ],
+      selectedNodeIds: ['shape:a', 'shape:b']
+    })
+    const remapped = remapInputPlanGraph(plan, (id) => (id === 'shape:a' ? 'n-a' : 'n-gen'))
+    const candidate = analyzeCompositeInputCandidates(remapped).peelableSources[0]
+    expect(candidate?.nodeId).toBe('n-a')
+    const draft = inputDraftForPeeledSource(candidate!, [])
+    expect(draft).not.toBeNull()
+    const input = toCompositeInput(draft!)
+    expect('draftKey' in input).toBe(false)
+    expect(compositeInputSchema.safeParse(input).success).toBe(true)
+    expect(input.targets).toEqual([{ nodeId: 'n-gen', portId: 'in-images' }])
+
+    // 编辑器：源卡已删，只剩生图节点；显式输入接管 in-images，发布校验通过。
+    const result = buildCompositeManifestFromEditor({
+      manifest: baseManifest(),
+      nodes: [gen('shape:b')],
+      edges: [],
+      internalIdByShapeId: new Map([['shape:b', 'n-gen']]),
+      nextInternalId: () => 'n-unused',
+      explicitInputs: [input]
+    })
+    expect(result.issues).toEqual([])
+    expect(result.notes).toEqual([])
+    expect(result.manifest.inputs).toEqual([input])
+    expect(validateCompositeManifest(result.manifest, { publication: true })).toEqual({ ok: true, issues: [] })
+  })
+
+  it('exposablePortsForGraph 列出未公开的可选端口；公开后不再重复列出', () => {
+    const plan = inputPlanGraphFromCanvas({
+      nodes: [gen('shape:b')],
+      edges: [],
+      selectedNodeIds: ['shape:b']
+    })
+    const candidates = exposablePortsForGraph(plan, [])
+    expect(candidates.map((item) => item.key)).toEqual(['shape:b:in-images', 'shape:b:in-prompt'])
+    const exposed = candidates.find((item) => item.portId === 'in-prompt')!
+    const input = {
+      id: uniquePublicPortId(toPublicPortId(`${exposed.nodeTitle}-${exposed.portName}`), new Set()),
+      label: exposed.defaultLabel,
+      type: exposed.type,
+      required: exposed.required,
+      cardinality: exposed.cardinality,
+      targets: [{ nodeId: exposed.nodeId, portId: exposed.portId }]
+    }
+    expect(exposablePortsForGraph(plan, [input]).map((item) => item.key)).toEqual([
+      'shape:b:in-images'
+    ])
+  })
+})
+
+describe('GUI 接线门禁（NF-5.1：显式确认，不再是自动推导黑盒）', () => {
+  const saveDialog = read('src/renderer/src/canvas/WorkflowSaveDialog.tsx')
+  const editor = read('src/renderer/src/composite/CompositeCanvasEditor.tsx')
+  const preview = read('src/renderer/src/composite/CompositePublishPreview.tsx')
+  const boundary = read('src/shared/composite/boundary.ts')
+  const validate = read('src/shared/composite/validate.ts')
+  const editorCss = read('src/renderer/src/composite/composite-editor.css')
+  const saveCss = read('src/renderer/src/canvas/workflow-save-inputs.css')
+  const inputsDialog = read('src/renderer/src/canvas/WorkflowInputsDialog.tsx')
+  const portField = read('src/renderer/src/canvas/PortInputField.tsx')
+
+  it('封装弹窗：源卡二选一 + 输入清单 + 可选端口勾选，并把 inputPlan 交给构建器', () => {
+    expect(saveDialog).toContain('analyzeCompositeInputCandidates')
+    expect(saveDialog).toContain('defineCompositeInputs')
+    expect(saveDialog).toContain('inputPlan: plan')
+    expect(saveDialog).toContain("role=\"radiogroup\"")
+    expect(saveDialog).toContain('作为外部输入')
+    expect(saveDialog).toContain('固定内置')
+    expect(saveDialog).toContain('aria-label="接口与运行方式确认"')
+    expect(saveDialog).toContain('countRequiredInputs(draftInputs)')
+  })
+
+  it('编辑页：「公开输入」按钮与弹层，explicitInputs 优先于基准 inputs', () => {
+    expect(editor).toContain('data-testid="nf-inputs-toggle"')
+    expect(editor).toContain('data-testid="nf-inputs-pop"')
+    expect(editor).toContain('explicitInputs: explicitInputs ?? base.inputs')
+    expect(editor).toContain('result.notes.map((note) => `提示：${note}`)')
+    expect(editor).toContain('转为外部输入')
+    expect(editor).toContain('exposablePortsForGraph')
+    expect(editor).toContain('setExplicitInputs(null)')
+  })
+
+  it('发布预览：公开接口摘要先于接口差异', () => {
+    expect(preview.indexOf('data-testid="composite-publish-contract"')).toBeGreaterThan(-1)
+    expect(preview.indexOf('data-testid="composite-publish-contract"')).toBeLessThan(
+      preview.indexOf('<h4>接口差异')
+    )
+  })
+
+  it('推导层不再特判文本源节点；校验层拦住单值口同时被内部线与公开输入占用', () => {
+    expect(boundary).not.toContain("node.nodeType === 'text'")
+    expect(boundary).not.toContain('defaultValue: node.text')
+    expect(validate).toContain('已有内部连线，不能同时绑定公开输入')
+  })
+
+  it('滚动列表保留滚动能力并复用 scrollbar-hidden（overflow:hidden 只允许用于文本截断）', () => {
+    expect(editorCss).toContain('.nf-inputs-pop')
+    expect(editor).toContain('nf-inputs-list scrollbar-hidden')
+    expect(block(editorCss, '.nf-inputs-list {')).toContain('overflow-y: auto')
+    expect(block(saveCss, '.wf-optional-list {')).toContain('overflow-y: auto')
+    expect(saveDialog).toContain('wf-optional-list scrollbar-hidden')
+    // 禁滚写法：滚动容器上出现 overflow:hidden / overflow-y:hidden 即违规。
+    for (const css of [editorCss, saveCss]) {
+      expect(css).not.toMatch(/\.nf-inputs-list[^}]*overflow(-y)?:\s*hidden/)
+      expect(css).not.toMatch(/\.wf-optional-list[^}]*overflow(-y)?:\s*hidden/)
+    }
+  })
+
+  it('补充运行输入弹窗：无顶部提示句、无底部红字；原生文件控件换成按钮外观', () => {
+    expect(inputsDialog).not.toContain('workflow-inputs-hint')
+    expect(inputsDialog).not.toContain('还需填写')
+    expect(inputsDialog).toContain('还有 ${missingRequired.length} 项必填未填写')
+    expect(portField).toContain('className="workflow-input-file-native"')
+    expect(portField).toContain('workflow-input-file-btn')
+  })
+})

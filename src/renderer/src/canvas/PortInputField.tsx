@@ -148,7 +148,9 @@ export function PortInputField({
         </button>
       ) : media ? (
         <label className="workflow-input-file">
+          {/* 原生文件控件只保留能力，视觉上换成与「选择素材」一致的按钮（2026-11-30）。 */}
           <input
+            className="workflow-input-file-native"
             type="file"
             accept={`${kind}/*`}
             disabled={disabled || busy}
@@ -157,7 +159,10 @@ export function PortInputField({
               if (file) void importFile(file)
             }}
           />
-          {busy ? <span>正在导入…</span> : mediaLabel ? <span>已选：{mediaLabel}</span> : null}
+          <span className="btn-ghost workflow-input-file-btn">
+            {busy ? '正在导入…' : mediaLabel ? '重新选择' : kind === 'image' ? '选择图片' : '选择视频'}
+          </span>
+          {mediaLabel && <span className="workflow-input-file-name">{mediaLabel}</span>}
         </label>
       ) : supported ? (
         <textarea

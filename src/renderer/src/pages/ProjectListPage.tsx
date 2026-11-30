@@ -40,10 +40,11 @@ export function ProjectListPage(): React.JSX.Element {
   const projectOpenFailure = useAppStore((s) => s.projectOpenFailure)
   const clearProjectOpenFailure = useAppStore((s) => s.clearProjectOpenFailure)
 
-  // ── 开发模式专属：主页顶栏「重载」按钮（固定放「新建项目」左侧） ──
-  // 改完渲染层代码后一键生效，免去关闭重启。仅在真实 Electron 开发会话显示：
-  // 打包版非 DEV；浏览器验收页没有 preload（window.api 缺失）——两者都不渲染。
-  const devReloadAvailable = import.meta.env.DEV && Boolean(window.api)
+  // ── 主页顶栏「重载」按钮（固定放「新建项目」左侧） ──
+  // 改完渲染层代码后一键生效，免去关闭重启。2026-11-30 用户裁决：打包版同样显示
+  // （本地单用户工具，不再区分「仅开发会话」）；只有浏览器验收页没有 preload
+  // （window.api 缺失）时才不渲染。开发会话先探测 dev server，打包版直接重载。
+  const devReloadAvailable = Boolean(window.api)
   const [devReloading, setDevReloading] = useState(false)
   const [agentGuideCopied, setAgentGuideCopied] = useState(false)
   const agentGuideTimerRef = useRef<number | null>(null)
@@ -90,6 +91,16 @@ export function ProjectListPage(): React.JSX.Element {
       message: '主页开发工具触发界面重载'
     }
     emitDiagnosticsEvent(reloadStartEvent)
+    // 打包版：页面来自本地文件，没有 dev server 可探测；冲刷诊断后直接重载。
+    if (!import.meta.env.DEV) {
+      void Promise.race([
+        drainDiagnosticsEvents(),
+        new Promise<'timeout'>((resolve) => {
+          window.setTimeout(() => resolve('timeout'), 1500)
+        })
+      ]).then(() => window.location.reload())
+      return
+    }
     // 健康探测：dev server 已死（孤儿窗口）时不白屏刷新，给出诚实提示。
     const probeTimeout = new Promise<'timeout'>((resolve) => {
       window.setTimeout(() => resolve('timeout'), 3000)
