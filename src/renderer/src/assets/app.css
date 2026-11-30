@@ -11806,20 +11806,15 @@ select:focus-visible {
   gap: 8px;
   min-height: 38px;
   padding: 4px 10px;
-  /* 2026-11-30 用户裁决：底部搜索框提亮——底色从画布同色改为卡片色，边框与阴影拉开层次。 */
-  border: 1px solid color-mix(in srgb, var(--txt-dim) 28%, transparent);
+  /* 2026-11-30 用户裁决：保持原样式（无填充，与画布同色），仅把边框从白色 8% 提到 14%。 */
+  border: 1px solid #ffffff24;
   border-radius: 10px;
-  background: var(--card);
-  box-shadow: 0 4px 14px rgb(0 0 0 / 18%);
+  background: var(--canvas-surface);
   cursor: text;
 }
 
-.dock-search:hover .search-header {
-  border-color: color-mix(in srgb, var(--txt-dim) 46%, transparent);
-}
-
 .search-header:focus-within {
-  border-color: color-mix(in srgb, var(--txt-dim) 72%, var(--card));
+  border-color: color-mix(in srgb, var(--txt-dim) 70%, var(--canvas-surface));
 }
 
 /* 2026-11-21 用户裁决：放大镜图标与外框同一状态机——待机暗灰，聚焦/有内容才点亮。 */
