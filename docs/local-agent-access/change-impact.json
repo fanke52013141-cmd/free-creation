@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "reason": "View-only batch: waveform bar width halved, backdrop default opacity 25%, chat dialog fullscreen switched to real OS fullscreen via new window-chrome IPC (set-fullscreen + state push). No registry/schema/business-action changes; CLI/MCP unaffected since window chrome is host-only view state.",
+  "reason": "Fix latent runtime TypeError in NoModelHint/InlineNoModelHint: both called non-existent useGatewayStore.openModelSettings; now call existing openSettings (same behavior as ProjectListPage). Remove unused loading state in ProjectListPage. No registry, schema, IPC or business-action change; CLI/MCP unaffected.",
   "declaration": "Registry, transport, persistence, logging and compatibility impact reviewed. See delivery ledger for evidence.",
   "sourceHashes": {
     "scripts/check-agent-access.cjs": "18d4a2cb7c0e33d93d77113c19088f244bbba361455c89110d96c0163ba7dbe4",
@@ -200,7 +200,7 @@
     "src/renderer/src/nodes/specs/bodies/media-thumbnail.tsx": "337fb89462f20c654441e3dfa4c3d7ba89a2b4c701cb8b8b795d640b66b8c6fe",
     "src/renderer/src/nodes/specs/bodies/processor.tsx": "a1c3f2d7a505cfaa98acbe2fa9a5b1fb9951989b9bed2b5a3823a96bc69d7dce",
     "src/renderer/src/nodes/specs/bodies/script.tsx": "9c10bd730549b597bc1789b6218769031db4731b1deb0d0d52a2e3d88cc91d20",
-    "src/renderer/src/nodes/specs/bodies/shared.tsx": "4a7214340366950fa37c0b13dd822a97a3c5c25317d2b94d95736adcfed0ce8f",
+    "src/renderer/src/nodes/specs/bodies/shared.tsx": "721f4b68d80018b13ab9a128415356de31cdffa4c134acd6181e5bfa834ce6a6",
     "src/renderer/src/nodes/specs/bodies/silence-trim.tsx": "820cf208903480defcd4bc8833dceda24334ed245ac9e6d4a40f94dc8ee9836a",
     "src/renderer/src/nodes/specs/bodies/sound-adjust.tsx": "d269f12f9c57def935b2788b3d47bfb99b7405cec99a06ac4091dbca5ddc5542",
     "src/renderer/src/nodes/specs/bodies/speech.tsx": "3c500bdac2c1ef8b58053f501535fbc4f6bc28380d7faaa7228485dcfa4b494f",

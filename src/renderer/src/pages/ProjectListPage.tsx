@@ -25,7 +25,6 @@ function formatDate(ts: number): string {
 
 export function ProjectListPage(): React.JSX.Element {
   const [projects, setProjects] = useState<ProjectMeta[]>([])
-  const [loading, setLoading] = useState(true)
   const [creating, setCreating] = useState(false)
   const [showLibrary, setShowLibrary] = useState(false)
   const [cloning, setCloning] = useState<ProjectMeta | null>(null)
@@ -139,7 +138,6 @@ export function ProjectListPage(): React.JSX.Element {
       const res = await window.api.listProjects()
       if (!cancelled) {
         if (res.ok) setProjects(res.data)
-        setLoading(false)
       }
     })()
     return () => {

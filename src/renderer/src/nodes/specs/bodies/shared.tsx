@@ -176,7 +176,7 @@ export function NoModelHint(): React.JSX.Element {
         onPointerDown={stopEventPropagation}
         onClick={(e) => {
           e.stopPropagation()
-          useGatewayStore.getState().openModelSettings()
+          useGatewayStore.getState().openSettings()
         }}
       >
         模型设置
@@ -199,7 +199,7 @@ export function InlineNoModelHint({
         onPointerDown={stopEventPropagation}
         onClick={(e) => {
           e.stopPropagation()
-          useGatewayStore.getState().openModelSettings()
+          useGatewayStore.getState().openSettings()
         }}
       >
         前往设置
