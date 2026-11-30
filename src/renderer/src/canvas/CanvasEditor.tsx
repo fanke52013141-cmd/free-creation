@@ -42,6 +42,7 @@ import { FlowStageRail } from './FlowStageRail'
 import { AgentStageStudio } from './AgentStageStudio'
 import { useNodePanelStore } from '../stores/nodePanel'
 import { artifactShapeVisibility } from './artifact-grouping'
+import { healOrphanTemplateMembers } from './iteration-lanes'
 import { SearchPalette, type SearchDestination } from './SearchPalette'
 import { CanvasSelectionBackground, GroupOutlineLayer } from './GroupOutlineLayer'
 import { NodeSelectionForeground } from './NodeSelectionForeground'
@@ -3175,6 +3176,11 @@ export function CanvasEditor({
     const migratedGroups = migrateRetiredNodes(editor)
     if (migratedGroups > 0) toast(`已将 ${migratedGroups} 个旧分组迁移为画布分组状态`)
 
+    // 自愈孤儿模板成员（2026-11-30）：模板卡已删、成员仍挂在折叠态 opacity:0 的遗留节点，
+    // 肉眼不可见却可被选中——会莫名撑大选区范围框。恢复为可见的普通节点。
+    const healedOrphans = healOrphanTemplateMembers(editor)
+    if (healedOrphans > 0) toast(`已恢复 ${healedOrphans} 个不可见的遗留节点`)
+
     // 后台仍在生成的视频任务：按持久化 taskId 接回；其余 running 记录标记中断。
     disposers.push(recoverRunningNodes(editor, project.id))
 
@@ -3328,6 +3334,11 @@ export function CanvasEditor({
             orphaned.push(shape.id)
         }
         if (orphaned.length > 0) editor.deleteShapes(orphaned)
+        // 2026-11-30：删除的是循环模板卡时，连带自愈其成员——否则成员停留在
+        // 折叠态 opacity:0 成为"看不见却能被选中"的孤儿，莫名撑大选区范围框。
+        const deletedMeta = deleted.meta as Record<string, unknown> | undefined
+        if (typeof deletedMeta?.iterationTemplateCard === 'string')
+          healOrphanTemplateMembers(editor, deleted.id)
       })
     )
     // 某些 tldraw 原生快捷键路径会在 binding 清理之前提交 shape 删除，导致上面的

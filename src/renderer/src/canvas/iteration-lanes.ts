@@ -4,7 +4,7 @@
 // 节点类型、不动执行契约），通过 meta.iterationLaneRole 在呈现层覆盖身份。
 // 泳道节点是运行投影（溯源关系），不是 DAG 数据边：不参与排序、不会被当成循环体。
 // 排布规范（用户 2026-11-16）：循环居中、分支等距对称；奇数项中间分支与循环居中对齐。
-import { createShapeId, type Editor, type TLShapeId } from 'tldraw'
+import { createShapeId, type Editor, type TLShape, type TLShapeId } from 'tldraw'
 import { getNodeType } from '../nodes/registry'
 import type { NodeCardShape } from './NodeCardShape'
 import { NODE_UI } from './node-ui-tokens'
@@ -606,4 +606,48 @@ export function clearIterationLanes(editor: Editor, loopId: string): void {
     })
     .map((shape) => shape.id)
   if (stale.length > 0) editor.deleteShapes(stale)
+}
+
+/**
+ * 自愈「孤儿模板成员」（2026-11-30 用户反馈）：
+ * 循环模板卡被删除后，成员节点被遗留：身上仍挂 iterationTemplateMember 标记，
+ * 且停留在折叠态的 opacity:0 —— 肉眼完全不可见，但仍占据几何、可被点击/框选选中。
+ * 表现为"点一个节点，选区范围框却莫名撑到远处"（看不见的孤儿被一并选中），
+ * 且用户无法删除看不见的节点。
+ *
+ * 处理：所属模板卡已不存在的成员 → 摘掉模板成员标记、恢复 opacity:1，
+ * 回归为普通节点（位置、内容、运行历史全部保留）。幂等，返回修复数量。
+ *
+ * `excludeTemplateId`：在 afterDelete 回调里调用时传入被删模板卡的 id——
+ * 回调触发瞬间它可能仍留在页面上，不排除会误判为"模板卡还在"。
+ */
+export function healOrphanTemplateMembers(editor: Editor, excludeTemplateId?: TLShapeId): number {
+  const shapes = editor.getCurrentPageShapes()
+  const liveLoopIds = new Set<string>()
+  for (const shape of shapes) {
+    if (excludeTemplateId !== undefined && shape.id === excludeTemplateId) continue
+    const meta = shape.meta as Record<string, unknown> | undefined
+    if (shape.type === 'node-card' && typeof meta?.iterationTemplateCard === 'string') {
+      liveLoopIds.add(meta.iterationTemplateCard)
+    }
+  }
+  const updates: {
+    id: TLShapeId
+    type: 'node-card'
+    opacity: 1
+    meta: TLShape['meta']
+  }[] = []
+  for (const shape of shapes) {
+    if (shape.type !== 'node-card') continue
+    const meta = shape.meta
+    const loopId = meta?.iterationTemplateLoopId
+    if (meta?.iterationTemplateMember !== true || typeof loopId !== 'string') continue
+    if (liveLoopIds.has(loopId)) continue // 模板卡仍在，正常成员
+    const rest: TLShape['meta'] = { ...meta }
+    delete rest.iterationTemplateMember
+    delete rest.iterationTemplateLoopId
+    updates.push({ id: shape.id, type: 'node-card', opacity: 1, meta: rest })
+  }
+  if (updates.length > 0) editor.updateShapes(updates)
+  return updates.length
 }

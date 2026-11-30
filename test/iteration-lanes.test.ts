@@ -11,6 +11,7 @@ import {
   iterationFanoutLayout,
   iterationLaneArtifactPosition,
   iterationLaneOrigin,
+  healOrphanTemplateMembers,
   readIterationSnapshot
 } from '@renderer/canvas/iteration-lanes'
 import type { NodeCardShape } from '@renderer/canvas/NodeCardShape'
@@ -150,5 +151,76 @@ describe('循环分支串行连线', () => {
     expect(pairs).toContainEqual([cards.aiCardId, cards.genCardId])
     // 不允许出现循环直接指向生图快照的箭头
     expect(pairs).not.toContainEqual(['shape:loop', cards.genCardId])
+  })
+})
+
+
+describe('孤儿模板成员自愈（2026-11-30 用户反馈）', () => {
+  // 轻量 Editor：只实现 healOrphanTemplateMembers 用到的两个方法。
+  function editorWith(shapes: Array<Record<string, unknown>>) {
+    const state = { shapes: shapes.map((s) => ({ ...s })) }
+    const updates: unknown[] = []
+    return {
+      state,
+      updates,
+      getCurrentPageShapes: () => state.shapes,
+      updateShapes: (next: unknown[]) => {
+        updates.push(...next)
+        for (const u of next as Array<{ id: string }>) {
+          const target = state.shapes.find((s) => s.id === u.id)
+          if (target) Object.assign(target, u)
+        }
+      }
+    }
+  }
+  const member = (id: string, loopId: string, opacity = 0) => ({
+    id,
+    type: 'node-card',
+    opacity,
+    meta: { iterationTemplateMember: true, iterationTemplateLoopId: loopId, keepMe: 'yes' }
+  })
+
+  it('模板卡已删除：孤儿成员恢复可见并摘掉模板标记，其余 meta 保留', () => {
+    const editor = editorWith([member('shape:gen', 'shape:gone')])
+    const healed = healOrphanTemplateMembers(editor as never)
+    expect(healed).toBe(1)
+    const shape = editor.state.shapes[0] as Record<string, unknown>
+    expect(shape.opacity).toBe(1)
+    const meta = shape.meta as Record<string, unknown>
+    expect(meta.iterationTemplateMember).toBeUndefined()
+    expect(meta.iterationTemplateLoopId).toBeUndefined()
+    // 运行历史等其它元数据不能丢
+    expect(meta.keepMe).toBe('yes')
+  })
+
+  it('模板卡仍在：正常成员不动（折叠态保持 opacity:0）', () => {
+    const editor = editorWith([
+      { id: 'shape:loop', type: 'node-card', opacity: 1, meta: { iterationTemplateCard: 'shape:loop', iterationTemplateExpanded: false } },
+      member('shape:gen', 'shape:loop')
+    ])
+    expect(healOrphanTemplateMembers(editor as never)).toBe(0)
+    expect(editor.updates).toHaveLength(0)
+    expect((editor.state.shapes[1] as Record<string, unknown>).opacity).toBe(0)
+  })
+
+  it('afterDelete 回调：被删模板卡尚在页面时通过 excludeTemplateId 排除', () => {
+    const editor = editorWith([
+      { id: 'shape:loop', type: 'node-card', opacity: 1, meta: { iterationTemplateCard: 'shape:loop' } },
+      member('shape:gen', 'shape:loop')
+    ])
+    // 不排除 → 误判为"模板卡还在"，不处理
+    expect(healOrphanTemplateMembers(editor as never)).toBe(0)
+    // 排除被删的那张 → 正确自愈
+    expect(healOrphanTemplateMembers(editor as never, 'shape:loop' as never)).toBe(1)
+    expect((editor.state.shapes[1] as Record<string, unknown>).opacity).toBe(1)
+  })
+
+  it('幂等：已自愈的成员再次执行不产生更新；非成员节点不受影响', () => {
+    const editor = editorWith([
+      { id: 'shape:plain', type: 'node-card', opacity: 1, meta: { nodeRunHistory: [] } }
+    ])
+    expect(healOrphanTemplateMembers(editor as never)).toBe(0)
+    expect(healOrphanTemplateMembers(editor as never)).toBe(0)
+    expect(editor.updates).toHaveLength(0)
   })
 })
