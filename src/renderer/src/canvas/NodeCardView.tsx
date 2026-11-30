@@ -1274,6 +1274,15 @@ export function NodeCardView({ shape }: { shape: NodeCardShape }): React.JSX.Ele
             shape,
             ...getPointerInfo(editor, event)
           })
+          // 2026-11-30 用户反馈：节点在分组内时，tldraw 的 group 语义会把选中提升到
+          // 整组——点单个节点却出现跨节点的巨大范围框。普通左键下回归「点谁选谁」：
+          // 立即把选中收回到被点的节点本身；分组仍可通过点击画布空白/分组外框
+          // （CanvasEditor 的 hitGroupAtPoint 路径）或 Shift/Ctrl 修饰键选中。
+          const groupParent =
+            shape.parentId && !event.shiftKey && !event.ctrlKey && !event.metaKey
+              ? editor.getShape(shape.parentId)
+              : undefined
+          if (groupParent?.type === 'group') editor.select(shape.id)
         }}
         onFocusCapture={(event) => {
           if (!event.currentTarget.contains(event.target)) return
