@@ -23,8 +23,10 @@ import {
   type InputPlanGraph,
   type InputPlanNode,
   type InputPlanPort,
+  type PeelableSourceCandidate,
   type SourceDisposition
 } from '@shared/composite/input-plan'
+import type { CompositePort } from '@shared/composite/manifest'
 import type { NodeCardShape } from './NodeCardShape'
 import '../library/library.css'
 import './workflow-save-inputs.css'
@@ -44,22 +46,37 @@ interface CompositeSource {
   graph: InputPlanGraph
 }
 
-const ORIGIN_LABELS: Record<CompositeInputDraftItem['origin'], string> = {
-  'peeled-source': '来自源卡',
-  'external-edge': '画布连线',
-  'node-port': '内部端口'
-}
+type SaveKind = 'template' | 'resource' | 'composite'
 
 function isTextLike(item: Pick<CompositeInputDraftItem, 'type'>): boolean {
   return item.type === 'text' || item.type === 'markdown'
 }
 
+function outputMeasureWord(type: CompositePort['type']): string {
+  switch (type) {
+    case 'image':
+      return '张图片'
+    case 'video':
+      return '段视频'
+    case 'audio':
+      return '段音频'
+    case 'text':
+    case 'markdown':
+      return '段文本'
+    case 'json':
+      return '份数据'
+    case 'file':
+      return '个文件'
+    default:
+      return '项内容'
+  }
+}
+
 /**
- * 保存节点弹窗。选择「组合节点」时进入「接口与运行方式确认」
+ * 保存节点弹窗。选择「组合节点」时进入「接口确认」
  * （NF-5.1，2026-11-30 用户裁决：常量在流内，变量在流外）：
- * - 选区内的源素材卡逐张选择「作为外部输入（剥离）」或「固定内置（常量）」，系统按类型给出推荐默认；
- * - 跨界连线与必填无来源的端口必须公开；可选端口按需勾选；
- * - 每次调整都实时重建草稿并即时校验；公开输出只读预览，确认后再保存并发布。
+ * 信息架构按「这是什么 → 以后怎么用（要给什么、会产出什么）→ 有没有问题」组织，
+ * 工程术语降级到行内「设置」；每次调整实时重建草稿并即时校验。
  */
 export function WorkflowSaveDialog({
   editor,
@@ -70,7 +87,7 @@ export function WorkflowSaveDialog({
   const [name, setName] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
-  const [saveKind, setSaveKind] = useState<'template' | 'resource' | 'composite'>('template')
+  const [saveKind, setSaveKind] = useState<SaveKind>('template')
   const [capabilityId, setCapabilityId] = useState('')
   const [version, setVersion] = useState('1.0')
   const [compositeDraft, setCompositeDraft] = useState<CompositeManifest | null>(null)
@@ -136,6 +153,12 @@ export function WorkflowSaveDialog({
     rebuild(source, {})
   }
 
+  const chooseKind = (kind: SaveKind): void => {
+    if (kind === saveKind) return
+    setSaveKind(kind)
+    if (kind === 'composite') enterComposite()
+  }
+
   const setDisposition = (nodeId: string, disposition: SourceDisposition): void => {
     if (!compositeSource) return
     rebuild(compositeSource, {
@@ -199,7 +222,7 @@ export function WorkflowSaveDialog({
         })
         if (!result.ok) throw new Error(result.error.message)
       } else if (saveKind === 'composite') {
-        if (!compositeDraft) throw new Error('组合边界尚未构建，请先检查选区与公开输入设置')
+        if (!compositeDraft) throw new Error('组合边界尚未构建，请先检查选区与输入设置')
         const id = capabilityId.trim() || slugify(title) || `composite-${Date.now()}`
         const edited: CompositeManifest = {
           ...compositeDraft,
@@ -240,33 +263,121 @@ export function WorkflowSaveDialog({
   const source = compositeSource
   const draftInputs = inputPlan?.inputs ?? []
   const requiredCount = countRequiredInputs(draftInputs)
-  const exposedPortKeys = new Set(decisions.exposedPortKeys ?? [])
   const usedTargetKeys = new Set(
     draftInputs.flatMap((item) => item.targets.map((target) => `${target.nodeId}:${target.portId}`))
   )
   const optionalPorts = (analysis?.portCandidates ?? []).filter(
     (candidate) =>
-      !candidate.mustExpose &&
-      !candidate.blockedByInternalEdge &&
-      !usedTargetKeys.has(candidate.key)
+      !candidate.mustExpose && !candidate.blockedByInternalEdge && !usedTargetKeys.has(candidate.key)
   )
   const planNode = (nodeId: string): InputPlanNode | undefined =>
     source?.graph.nodes.find((node) => node.id === nodeId)
   const planPort = (nodeId: string, portId: string): InputPlanPort | undefined =>
     planNode(nodeId)?.ports.find((port) => port.id === portId)
-  const targetLabel = (item: CompositeInputDraftItem): string => {
+  const targetPhrase = (item: CompositeInputDraftItem): string => {
     if (item.targets.length === 1) {
       const [target] = item.targets
-      return `→ ${planNode(target.nodeId)?.title ?? target.nodeId} · ${planPort(target.nodeId, target.portId)?.name ?? target.portId}`
+      return `接到 ${planNode(target.nodeId)?.title ?? target.nodeId} · ${planPort(target.nodeId, target.portId)?.name ?? target.portId}`
     }
-    return `→ ${item.targets.length} 个节点`
+    return `接到 ${item.targets.length} 个节点`
   }
   const canSwitchCardinality = (item: CompositeInputDraftItem): boolean =>
     (item.sourceCount ?? 1) <= 1 &&
     item.targets.length > 0 &&
     item.targets.every((target) => planPort(target.nodeId, target.portId)?.cardinality === 'many')
-  const outputSourceTitle = (internalId: string): string =>
-    compositeDraft?.graph.nodes.find((node) => node.id === internalId)?.title ?? internalId
+  const dispositionOf = (candidate: PeelableSourceCandidate): SourceDisposition =>
+    decisions.dispositions?.[candidate.nodeId] ?? candidate.defaultDisposition
+
+  // 剥离源候选 → 当前对应的草稿输入（合并输入时多个候选共享同一条）。
+  const peelDraftByNode = new Map<string, CompositeInputDraftItem>()
+  for (const item of draftInputs) {
+    if (item.origin !== 'peeled-source') continue
+    for (const candidate of analysis?.peelableSources ?? []) {
+      if (
+        candidate.targets.some((t) =>
+          item.targets.some((it) => it.nodeId === t.nodeId && it.portId === t.portId)
+        )
+      ) {
+        peelDraftByNode.set(candidate.nodeId, item)
+      }
+    }
+  }
+  const otherInputs = draftInputs.filter((item) => item.origin !== 'peeled-source')
+  const resourceEnabled = nodes.every(
+    (node) =>
+      node.props.nodeType === 'text' ||
+      (['image', 'audio', 'video', 'video-asset'].includes(node.props.nodeType) &&
+        Boolean(node.props.mediaId))
+  )
+  const kindOptions: { id: SaveKind; label: string; disabled: boolean }[] = [
+    { id: 'template', label: '流程模板', disabled: false },
+    { id: 'resource', label: '素材资源', disabled: !resourceEnabled },
+    { id: 'composite', label: '组合节点', disabled: nodes.length < 1 }
+  ]
+
+  // 行内「设置」：改名、基数、默认值与工程信息，默认收起但不藏结论。
+  const renderSettings = (item: CompositeInputDraftItem): React.JSX.Element => (
+    <details className="wf-row-settings">
+      <summary>设置</summary>
+      <div className="wf-settings-body">
+        <label className="wf-setting-field">
+          <span>名称</span>
+          <input
+            maxLength={80}
+            value={item.label}
+            disabled={busy}
+            aria-label="输入名称"
+            onChange={(event) => overrideInput(item.draftKey, { label: event.target.value })}
+          />
+        </label>
+        {canSwitchCardinality(item) && (
+          <label className="wf-setting-field">
+            <span>数量</span>
+            <select
+              value={item.cardinality}
+              disabled={busy}
+              aria-label="单值或多值"
+              onChange={(event) =>
+                overrideInput(item.draftKey, {
+                  cardinality: event.target.value === 'many' ? 'many' : 'one'
+                })
+              }
+            >
+              <option value="one">单个</option>
+              <option value="many">可多个</option>
+            </select>
+          </label>
+        )}
+        {isTextLike(item) && (
+          <label className="wf-setting-field wf-setting-wide">
+            <span>默认值</span>
+            <input
+              maxLength={2000}
+              value={item.defaultValue === undefined ? '' : String(item.defaultValue)}
+              disabled={busy}
+              placeholder="不填则每次使用时手动提供"
+              onChange={(event) =>
+                overrideInput(item.draftKey, {
+                  defaultValue: event.target.value === '' ? undefined : event.target.value
+                })
+              }
+            />
+          </label>
+        )}
+        <p className="wf-technical">
+          {item.schemaRef && (
+            <span>
+              数据格式 {item.schemaRef.id}@{item.schemaRef.version}
+            </span>
+          )}
+          <span>
+            内部接线：
+            {item.targets.map((t) => `${t.nodeId}:${t.portId}`).join('，')}
+          </span>
+        </p>
+      </div>
+    </details>
+  )
 
   return (
     <ModalShell
@@ -295,14 +406,12 @@ export function WorkflowSaveDialog({
               : saveKind === 'resource'
                 ? '保存素材资源'
                 : saveKind === 'composite'
-                  ? '保存并发布组合'
+                  ? '保存并发布'
                   : '保存流程模板'}
           </button>
         </>
       }
     >
-      {/* 2026-11-21 弹窗统一：壳换 ModalShell，内容类（library-form-field /
-          workflow-save-*）为无作用域样式原样保留；Enter 提交与按键防护不变。 */}
       <div
         onKeyDown={(event) => {
           event.stopPropagation()
@@ -319,7 +428,7 @@ export function WorkflowSaveDialog({
         }}
       >
         <label className="library-form-field">
-          <span>内容名称</span>
+          <span>名称</span>
           <input
             ref={nameRef}
             maxLength={100}
@@ -331,121 +440,101 @@ export function WorkflowSaveDialog({
             placeholder="例如：角色设定到分镜"
           />
         </label>
-        <fieldset className="workflow-save-options" disabled={busy}>
-          <legend>选择保存方式</legend>
-          <label>
-            <input
-              type="radio"
-              name="reuse-kind"
-              checked={saveKind === 'template'}
-              onChange={() => setSaveKind('template')}
-            />
-            流程模板
-          </label>
-          <label>
-            <input
-              type="radio"
-              name="reuse-kind"
-              checked={saveKind === 'resource'}
-              disabled={
-                !nodes.every(
-                  (node) =>
-                    node.props.nodeType === 'text' ||
-                    (['image', 'audio', 'video', 'video-asset'].includes(node.props.nodeType) &&
-                      Boolean(node.props.mediaId))
-                )
-              }
-              onChange={() => setSaveKind('resource')}
-            />
-            素材资源
-          </label>
-          <label>
-            <input
-              type="radio"
-              name="reuse-kind"
-              checked={saveKind === 'composite'}
-              disabled={nodes.length < 1}
-              onChange={() => {
-                setSaveKind('composite')
-                enterComposite()
-              }}
-            />
-            组合节点
-          </label>
-        </fieldset>
+
+        <div className="wf-kind" role="radiogroup" aria-label="保存方式">
+          {kindOptions.map((option) => (
+            <button
+              key={option.id}
+              type="button"
+              role="radio"
+              data-testid={`wf-kind-${option.id}`}
+              className={saveKind === option.id ? 'is-active' : ''}
+              aria-checked={saveKind === option.id}
+              disabled={busy || option.disabled}
+              onClick={() => chooseKind(option.id)}
+            >
+              {option.label}
+            </button>
+          ))}
+        </div>
+
         {saveKind === 'composite' && (
-          <div className="workflow-save-composite">
-            <div className="workflow-save-composite-fields">
-              <label className="library-form-field">
-                <span>组合 ID（留空由名称生成）</span>
-                <input
-                  maxLength={80}
-                  value={capabilityId}
-                  onChange={(event) => {
-                    setCapabilityId(event.target.value)
-                    setError('')
-                  }}
-                  placeholder="character-design"
-                />
-              </label>
-              <label className="library-form-field">
-                <span>版本</span>
-                <input
-                  maxLength={20}
-                  value={version}
-                  onChange={(event) => setVersion(event.target.value)}
-                  placeholder="1.0"
-                />
-              </label>
-            </div>
+          <div className="wf-composite">
+            <details className="wf-advanced">
+              <summary>高级设置（组合 ID、版本）</summary>
+              <div className="wf-advanced-body">
+                <label className="library-form-field">
+                  <span>组合 ID（留空由名称生成）</span>
+                  <input
+                    maxLength={80}
+                    value={capabilityId}
+                    onChange={(event) => {
+                      setCapabilityId(event.target.value)
+                      setError('')
+                    }}
+                    placeholder="character-design"
+                  />
+                </label>
+                <label className="library-form-field">
+                  <span>版本</span>
+                  <input
+                    maxLength={20}
+                    value={version}
+                    onChange={(event) => setVersion(event.target.value)}
+                    placeholder="1.0"
+                  />
+                </label>
+              </div>
+            </details>
+
             {analysis && compositeDraft && (
-              <section className="wf-inputs" aria-label="接口与运行方式确认">
-                {/* 运行形态摘要：一眼看懂保存后实例要不要喂输入。 */}
-                <div className="wf-inputs-shape" role="status">
-                  {requiredCount === 0 ? (
-                    <strong>可直接运行（无外部输入）</strong>
-                  ) : (
-                    <strong>运行时需 {requiredCount} 个输入（可连线或弹窗补充）</strong>
-                  )}
-                  <span className="wf-inputs-count">{compositeDraft.outputs.length} 个输出</span>
+              <section aria-label="接口确认">
+                {/* 结论：一句话讲清以后怎么用。 */}
+                <div className="wf-summary" role="status" data-testid="wf-summary">
+                  这个组合包含 {nodes.length} 个节点。
+                  {requiredCount === 0
+                    ? '使用时不需要额外提供内容，可直接运行。'
+                    : `使用时需要提供 ${requiredCount} 项内容。`}
+                  {compositeDraft.outputs.length > 0 &&
+                    (compositeDraft.outputs.every(
+                      (o) => o.type === compositeDraft.outputs[0].type
+                    )
+                      ? `会产出 ${compositeDraft.outputs.length} ${outputMeasureWord(compositeDraft.outputs[0].type)}。`
+                      : `会产出 ${compositeDraft.outputs.length} 项内容。`)}
                 </div>
 
-                {/* 区段 A：选区内的源素材——每张卡二选一。 */}
+                {/* 清单一：选区内的每张卡，固定还是传入，一卡一行不重复。 */}
                 {analysis.peelableSources.length > 0 && (
-                  <div className="wf-inputs-section">
-                    <h4>选区内的源素材</h4>
-                    <p className="wf-inputs-hint">
-                      「作为外部输入」会从节点流里移除这张卡，运行实例时再传入；「固定内置」把它当作常量留在流里。
-                    </p>
+                  <div className="wf-block">
+                    <h4>
+                      流程里的内容
+                      <span className="wf-count">{analysis.peelableSources.length}</span>
+                    </h4>
                     {analysis.peelableSources.map((candidate) => {
-                      const disposition =
-                        decisions.dispositions?.[candidate.nodeId] ?? candidate.defaultDisposition
+                      const disposition = dispositionOf(candidate)
                       const blocked = Boolean(candidate.blockedReason)
+                      const draft = peelDraftByNode.get(candidate.nodeId)
                       return (
                         <div
                           key={candidate.nodeId}
-                          className={`wf-source-row${blocked ? ' is-blocked' : ''}`}
+                          className={`wf-card${disposition === 'keep-fixed' ? ' is-fixed' : ''}`}
                           data-testid={`wf-source-${candidate.nodeId}`}
                         >
-                          <div className="wf-source-meta">
+                          <div className="wf-card-head">
                             <span className={`wf-type-badge is-${candidate.nodeType}`}>
                               {PEELABLE_SOURCE_TYPE_LABELS[candidate.nodeType]}
                             </span>
-                            <span className="wf-source-title" title={candidate.title}>
+                            <span className="wf-card-title" title={candidate.title}>
                               {candidate.title}
                             </span>
-                            <span className="wf-source-state">
+                            <span className="wf-card-state">
                               {candidate.hasContent
                                 ? candidate.nodeType === 'text'
                                   ? '已含正文'
                                   : '已含素材'
                                 : '空'}
                             </span>
-                            <div
-                              className="wf-segmented"
-                              role="radiogroup"
-                              aria-label={`${candidate.title} 的处置`}
-                            >
+                            <div className="wf-segmented" role="radiogroup" aria-label={`${candidate.title} 的处置`}>
                               <button
                                 type="button"
                                 role="radio"
@@ -454,7 +543,7 @@ export function WorkflowSaveDialog({
                                 disabled={busy || blocked}
                                 onClick={() => setDisposition(candidate.nodeId, 'expose-as-input')}
                               >
-                                作为外部输入
+                                每次使用时传入
                               </button>
                               <button
                                 type="button"
@@ -464,12 +553,31 @@ export function WorkflowSaveDialog({
                                 disabled={busy}
                                 onClick={() => setDisposition(candidate.nodeId, 'keep-fixed')}
                               >
-                                固定内置
+                                固定在流程里
                               </button>
                             </div>
                           </div>
                           {candidate.blockedReason && (
-                            <p className="wf-source-blocked">{candidate.blockedReason}</p>
+                            <p className="wf-card-note">{candidate.blockedReason}</p>
+                          )}
+                          {disposition === 'expose-as-input' && draft && (
+                            <div className="wf-card-detail" data-cardinality={draft.cardinality}>
+                              <p className="wf-line">
+                                <span className="wf-target">{targetPhrase(draft)}</span>
+                                <label className="wf-check">
+                                  <input
+                                    type="checkbox"
+                                    checked={draft.required}
+                                    disabled={busy}
+                                    onChange={(event) =>
+                                      overrideInput(draft.draftKey, { required: event.target.checked })
+                                    }
+                                  />
+                                  必填
+                                </label>
+                              </p>
+                              {renderSettings(draft)}
+                            </div>
                           )}
                         </div>
                       )
@@ -477,135 +585,108 @@ export function WorkflowSaveDialog({
                   </div>
                 )}
 
-                {/* 区段 B：外部输入端口清单（跨界连线 + 剥离源 + 勾选的内部端口）。 */}
-                <div className="wf-inputs-section">
-                  <h4>
-                    外部输入端口 <span className="wf-count">{draftInputs.length}</span>
-                  </h4>
-                  {draftInputs.length === 0 && (
-                    <p className="wf-inputs-hint">没有公开输入：实例一键直接运行。</p>
-                  )}
-                  {draftInputs.map((item) => (
-                    <div
-                      className="wf-input-row"
-                      key={item.draftKey}
-                      data-testid={`wf-input-${item.draftKey}`}
-                    >
-                      <div className="wf-input-meta">
-                        <input
-                          className="wf-input-label"
-                          maxLength={80}
-                          value={item.label}
-                          aria-label="输入名称"
-                          disabled={busy}
-                          onChange={(event) =>
-                            overrideInput(item.draftKey, { label: event.target.value })
-                          }
-                        />
-                        <span className="wf-type-badge">
-                          {COMPOSITE_PORT_TYPE_LABELS[item.type]}
-                        </span>
-                        {item.schemaRef && (
-                          <span className="wf-schema-badge">
-                            {item.schemaRef.id}@{item.schemaRef.version}
-                          </span>
-                        )}
-                        {canSwitchCardinality(item) ? (
-                          <select
-                            className="wf-select"
-                            aria-label="基数"
-                            value={item.cardinality}
-                            disabled={busy}
-                            onChange={(event) =>
-                              overrideInput(item.draftKey, {
-                                cardinality: event.target.value === 'many' ? 'many' : 'one'
-                              })
-                            }
-                          >
-                            <option value="one">单值</option>
-                            <option value="many">多值</option>
-                          </select>
-                        ) : (
-                          <span className="wf-cardinality">
-                            {item.cardinality === 'many' ? '多值' : '单值'}
-                          </span>
-                        )}
-                        <label className="wf-check">
-                          <input
-                            type="checkbox"
-                            checked={item.required}
-                            disabled={busy}
-                            onChange={(event) =>
-                              overrideInput(item.draftKey, { required: event.target.checked })
-                            }
-                          />
-                          必填
-                        </label>
-                        <span className="wf-targets">{targetLabel(item)}</span>
-                        <span className="wf-origin">{ORIGIN_LABELS[item.origin]}</span>
-                      </div>
-                      {isTextLike(item) && (
-                        <input
-                          className="wf-default"
-                          maxLength={2000}
-                          value={item.defaultValue === undefined ? '' : String(item.defaultValue)}
-                          placeholder="默认值（可选；填了未连线也能直接运行）"
-                          aria-label="默认值"
-                          disabled={busy}
-                          onChange={(event) =>
-                            overrideInput(item.draftKey, {
-                              defaultValue:
-                                event.target.value === '' ? undefined : event.target.value
-                            })
-                          }
-                        />
-                      )}
-                    </div>
-                  ))}
-                  {optionalPorts.length > 0 && (
-                    <details className="wf-optional">
-                      <summary>添加内部节点输入端口（{optionalPorts.length} 个可选）</summary>
-                      <div className="wf-optional-list scrollbar-hidden">
-                        {optionalPorts.map((candidate) => (
-                          <label key={candidate.key} className="wf-optional-row">
-                            <input
-                              type="checkbox"
-                              checked={exposedPortKeys.has(candidate.key)}
-                              disabled={busy}
-                              onChange={(event) => togglePort(candidate.key, event.target.checked)}
-                            />
-                            <span className="wf-optional-label">{candidate.defaultLabel}</span>
-                            <span className="wf-type-badge">
-                              {COMPOSITE_PORT_TYPE_LABELS[candidate.type]}
+                {/* 清单二：画布连线与内部端口产生的输入（非剥离源）。 */}
+                {otherInputs.length > 0 && (
+                  <div className="wf-block">
+                    <h4>
+                      来自连线和内部端口的输入
+                      <span className="wf-count">{otherInputs.length}</span>
+                    </h4>
+                    {otherInputs.map((item) => {
+                      const locked = item.origin === 'external-edge'
+                      const portKey = item.targets
+                        .map((t) => `${t.nodeId}:${t.portId}`)
+                        .join('|')
+                      return (
+                        <div className="wf-card" key={item.draftKey} data-testid={`wf-input-${item.draftKey}`}>
+                          <div className="wf-card-head">
+                            <span className="wf-type-badge">{COMPOSITE_PORT_TYPE_LABELS[item.type]}</span>
+                            <span className="wf-card-title">{item.label}</span>
+                            <span className="wf-card-state">
+                              {locked ? '来自画布连线，必须公开' : '内部端口'}
                             </span>
-                            {candidate.required && (
-                              <span className="wf-optional-required">必填</span>
-                            )}
-                          </label>
-                        ))}
-                      </div>
-                    </details>
-                  )}
+                            <div className="wf-card-actions">
+                              <label className="wf-check">
+                                <input
+                                  type="checkbox"
+                                  checked={item.required}
+                                  disabled={busy || locked}
+                                  onChange={(event) =>
+                                    overrideInput(item.draftKey, { required: event.target.checked })
+                                  }
+                                />
+                                必填
+                              </label>
+                              {!locked && (
+                                <button
+                                  type="button"
+                                  className="wf-remove"
+                                  disabled={busy}
+                                  onClick={() => togglePort(portKey, false)}
+                                >
+                                  移除
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                          <div className="wf-card-detail">
+                            <p className="wf-line">
+                              <span className="wf-target">{targetPhrase(item)}</span>
+                            </p>
+                            {renderSettings(item)}
+                          </div>
+                        </div>
+                      )
+                    })}
+                  </div>
+                )}
+
+                {/* 清单三：可选输入全部可见，不再折叠隐藏。 */}
+                <div className="wf-block">
+                  <h4>
+                    还可以添加的输入
+                    <span className="wf-count">{optionalPorts.length}</span>
+                  </h4>
+                  {optionalPorts.length === 0 && <p className="wf-empty">没有可添加的可选输入。</p>}
+                  <div className="wf-optional-list scrollbar-hidden">
+                    {optionalPorts.map((candidate) => (
+                      <label key={candidate.key} className="wf-optional-row">
+                        <input
+                          type="checkbox"
+                          checked={decisions.exposedPortKeys?.includes(candidate.key) ?? false}
+                          disabled={busy}
+                          onChange={(event) => togglePort(candidate.key, event.target.checked)}
+                        />
+                        <span className="wf-optional-label" title={candidate.defaultLabel}>
+                          {candidate.defaultLabel}
+                        </span>
+                        <span className="wf-type-badge">
+                          {COMPOSITE_PORT_TYPE_LABELS[candidate.type]}
+                        </span>
+                      </label>
+                    ))}
+                  </div>
                 </div>
 
-                {/* 区段 C：公开输出只读预览。 */}
-                <div className="wf-inputs-section">
+                {/* 清单四：会产出的内容（只读）。 */}
+                <div className="wf-block">
                   <h4>
-                    公开输出 <span className="wf-count">{compositeDraft.outputs.length}</span>
+                    会产出的内容
+                    <span className="wf-count">{compositeDraft.outputs.length}</span>
                   </h4>
-                  <ul className="wf-outputs">
+                  <div className="wf-output-list">
                     {compositeDraft.outputs.map((output) => (
-                      <li key={output.id}>
+                      <div className="wf-output-row" key={output.id}>
                         <span className="wf-type-badge">
                           {COMPOSITE_PORT_TYPE_LABELS[output.type]}
                         </span>
-                        <span className="wf-output-label">{output.label}</span>
-                        <span className="wf-output-source">
-                          ← {outputSourceTitle(output.source.nodeId)}
+                        <span className="wf-card-title">{output.label}</span>
+                        <span className="wf-card-state">
+                          来自 {outputSourceTitle(output.source.nodeId)}
                         </span>
-                      </li>
+                      </div>
                     ))}
-                  </ul>
+                  </div>
                 </div>
 
                 {warnings.map((warning) => (
@@ -625,6 +706,10 @@ export function WorkflowSaveDialog({
       </div>
     </ModalShell>
   )
+
+  function outputSourceTitle(internalId: string): string {
+    return compositeDraft?.graph.nodes.find((node) => node.id === internalId)?.title ?? internalId
+  }
 }
 
 let fallbackCapabilitySeq = 0

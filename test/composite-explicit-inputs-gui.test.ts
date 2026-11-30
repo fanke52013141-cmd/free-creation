@@ -211,14 +211,14 @@ describe('GUI 接线门禁（NF-5.1：显式确认，不再是自动推导黑盒
   const inputsDialog = read('src/renderer/src/canvas/WorkflowInputsDialog.tsx')
   const portField = read('src/renderer/src/canvas/PortInputField.tsx')
 
-  it('封装弹窗：源卡二选一 + 输入清单 + 可选端口勾选，并把 inputPlan 交给构建器', () => {
+  it('封装弹窗：源卡二选一 + 输入清单 + 可选端口可见，并把 inputPlan 交给构建器（IA v2 人话文案）', () => {
     expect(saveDialog).toContain('analyzeCompositeInputCandidates')
     expect(saveDialog).toContain('defineCompositeInputs')
     expect(saveDialog).toContain('inputPlan: plan')
     expect(saveDialog).toContain("role=\"radiogroup\"")
-    expect(saveDialog).toContain('作为外部输入')
-    expect(saveDialog).toContain('固定内置')
-    expect(saveDialog).toContain('aria-label="接口与运行方式确认"')
+    expect(saveDialog).toContain('每次使用时传入')
+    expect(saveDialog).toContain('固定在流程里')
+    expect(saveDialog).toContain('aria-label="接口确认"')
     expect(saveDialog).toContain('countRequiredInputs(draftInputs)')
   })
 

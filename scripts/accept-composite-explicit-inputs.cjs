@@ -80,64 +80,83 @@ fs.mkdirSync(outDir, { recursive: true })
     await page.mouse.move(20, 20)
     await page.waitForSelector('[data-tool="node-library"]', { timeout: 10000 })
     await page.click('[data-tool="node-library"]')
-    await page.waitForSelector('input[name="reuse-kind"]')
-    // 进入组合模式：默认两张资产源都「作为外部输入」，合并成一个多值图片输入。
-    await page.locator('input[name="reuse-kind"]').nth(2).click()
-    await page.waitForSelector('.wf-inputs', { timeout: 10000 })
-    const a1 = await page.evaluate(() => ({
-      shape: document.querySelector('.wf-inputs-shape strong')?.textContent ?? '',
-      sources: [...document.querySelectorAll('.wf-source-row [role="radio"][aria-checked="true"]')].map((el) => el.textContent.trim()),
-      inputs: [...document.querySelectorAll('.wf-input-row')].map((row) => ({
-        label: row.querySelector('.wf-input-label').value,
-        chips: [...row.querySelectorAll('.wf-chip, .wf-type-badge, .wf-cardinality')].map((el) => el.textContent.trim()),
-        required: row.querySelector('.wf-check input').checked,
-        targets: row.querySelector('.wf-targets')?.textContent ?? ''
-      })),
-      outputs: [...document.querySelectorAll('.wf-outputs li')].map((li) => li.textContent.trim())
-    }))
-    assert.equal(a1.sources.length, 2)
-    assert.deepEqual(a1.sources, ['作为外部输入', '作为外部输入'])
-    assert.equal(a1.inputs.length, 1, 'two peeled images merge into one many input')
-    assert.match(a1.inputs[0].chips.join(' '), /多值/)
-    assert.equal(a1.inputs[0].required, true)
-    assert.match(a1.shape, /运行时需 1 个输入/)
+    await page.waitForSelector('[data-testid="wf-kind-composite"]')
+    // 进入组合模式：默认两张资产源都「每次使用时传入」，合并成一个多值图片输入。
+    await page.click('[data-testid="wf-kind-composite"]')
+    await page.waitForSelector('.wf-summary', { timeout: 10000 })
+    const a1 = await page.evaluate(() => {
+      const sourceCards = [...document.querySelectorAll('[data-testid^="wf-source-"]')]
+      return {
+        summary: document.querySelector('.wf-summary')?.textContent.trim() ?? '',
+        sources: sourceCards.map((card) => card.querySelector('.wf-segmented [aria-checked="true"]')?.textContent.trim()),
+        exposed: sourceCards.map((card) => ({
+          target: card.querySelector('.wf-target')?.textContent.trim() ?? '',
+          required: card.querySelector('.wf-check input')?.checked ?? false,
+          type: card.querySelector('.wf-type-badge')?.textContent.trim() ?? ''
+        })),
+        outputs: [...document.querySelectorAll('.wf-output-row')].map((row) => row.textContent.trim())
+      }
+    })
+    assert.deepEqual(a1.sources, ['每次使用时传入', '每次使用时传入'])
+    assert.equal(a1.exposed.length, 2)
+    for (const item of a1.exposed) {
+      assert.match(item.target, /生图 · 参考图/)
+      assert.equal(item.required, true)
+      assert.equal(item.type, '图片')
+    }
+    // 合并输入的基数：两张图合并后锁定为多值（界面不渲染切换 select，读卡片钩子属性）。
+    const sourceCards = page.locator('[data-testid^="wf-source-"]')
+    const cardinality = await sourceCards
+      .first()
+      .locator('.wf-card-detail')
+      .getAttribute('data-cardinality')
+    assert.equal(cardinality, 'many')
+    assert.match(a1.summary, /使用时需要提供 1 项内容/, 'two peeled images merge into one input')
     assert.match(a1.outputs.join(' '), /生图/)
-    // 风格图改为固定内置 → 仍 1 个输入（只剩人物），风格图留在流里。
-    await page.locator('.wf-source-row').nth(1).getByRole('radio', { name: '固定内置' }).click()
-    await page.waitForFunction(() => document.querySelectorAll('.wf-source-row')[1]?.querySelector('[role="radio"][aria-checked="true"]')?.textContent.trim() === '固定内置')
+    // 风格图改为固定在流程里 → 仍 1 项输入（只剩人物），风格图留在流里。
+    await sourceCards.nth(1).getByRole('radio', { name: '固定在流程里' }).click()
+    await page.waitForFunction(() => {
+      const cards = document.querySelectorAll('[data-testid^="wf-source-"]')
+      return cards[1].querySelector('.wf-segmented [aria-checked="true"]')?.textContent.trim() === '固定在流程里'
+    })
     const a2 = await page.evaluate(() => ({
-      inputs: document.querySelectorAll('.wf-input-row').length,
-      internal: document.querySelector('.wf-inputs-shape strong')?.textContent ?? ''
+      incoming: [...document.querySelectorAll('[data-testid^="wf-source-"] .wf-segmented [aria-checked="true"]')].filter((el) => el.textContent.trim() === '每次使用时传入').length,
+      summary: document.querySelector('.wf-summary')?.textContent.trim() ?? ''
     }))
-    assert.equal(a2.inputs, 1)
-    // 人物图也固定内置 → 0 输入，可直接运行。
-    await page.locator('.wf-source-row').nth(0).getByRole('radio', { name: '固定内置' }).click()
-    await page.waitForFunction(() => document.querySelectorAll('.wf-input-row').length === 0)
-    const a3 = await page.evaluate(() => document.querySelector('.wf-inputs-shape strong')?.textContent ?? '')
-    assert.match(a3, /可直接运行（无外部输入）/)
-    // 可选端口：勾选「提示词」→ 公开 1 个文本输入。
-    await page.click('.wf-optional summary')
-    await page.waitForSelector('.wf-optional-row input[type="checkbox"]')
-    const promptRow = page.locator('.wf-optional-row', { hasText: '提示词' }).first()
-    // 勾选后该端口立即离开「可选」列表（受控 checkbox 会随行卸载），所以用 click 而不是 check。
+    assert.equal(a2.incoming, 1)
+    assert.match(a2.summary, /使用时需要提供 1 项内容/)
+    // 人物图也固定在流程里 → 0 输入，可直接运行。
+    await sourceCards.nth(0).getByRole('radio', { name: '固定在流程里' }).click()
+    await page.waitForFunction(() => !document.querySelector('[data-testid^="wf-source-"] .wf-target'))
+    const a3 = await page.evaluate(() => document.querySelector('.wf-summary')?.textContent.trim() ?? '')
+    assert.match(a3, /不需要额外提供内容，可直接运行/)
+    // 可选输入全部可见（不再折叠）：勾选「提示词包」→ 公开 1 个 JSON 输入。
+    const promptRow = page.locator('.wf-optional-row', { hasText: '提示词包' }).first()
+    // 勾选后该端口立即离开「可选」列表（受控 checkbox 会随行卸载），用 click 而不是 check。
     await promptRow.locator('input[type="checkbox"]').click()
-    await page.waitForFunction(() => document.querySelectorAll('.wf-input-row').length === 1)
-    const a4 = await page.evaluate(() => ({
-      chips: [...document.querySelectorAll('.wf-input-row:first-of-type .wf-type-badge')].map((el) => el.textContent.trim()),
-      schema: document.querySelector('.wf-input-row .wf-schema-badge')?.textContent.trim() ?? '',
-      targets: document.querySelector('.wf-input-row .wf-targets')?.textContent ?? '',
-      defaultField: !!document.querySelector('.wf-default')
-    }))
-    // 真实生图节点的 in-prompt 是 JSON（prompt.bundle）：显示类型与 schemaRef，JSON 不提供默认值输入框。
-    assert.deepEqual(a4.chips, ['JSON'])
-    assert.match(a4.schema, /^prompt\.bundle@\d+$/)
-    assert.match(a4.targets, /生图/)
+    await page.waitForSelector('[data-testid^="wf-input-port:"]', { timeout: 10000 })
+    const a4 = await page.evaluate(() => {
+      const card = document.querySelector('[data-testid^="wf-input-port:"]')
+      return {
+        type: card.querySelector('.wf-type-badge')?.textContent.trim() ?? '',
+        target: card.querySelector('.wf-target')?.textContent.trim() ?? '',
+        defaultField: !!card.querySelector('.wf-setting-wide'),
+        technical: card.querySelector('.wf-technical')?.textContent.trim() ?? ''
+      }
+    })
+    // 真实生图节点的 in-prompt 是 JSON（prompt.bundle）：类型与数据格式在「设置」里，JSON 无默认值框。
+    assert.equal(a4.type, 'JSON')
+    assert.match(a4.target, /生图/)
     assert.equal(a4.defaultField, false)
-    await page.fill('.wf-input-label', '人物提示词')
+    assert.match(a4.technical, /prompt\.bundle@1/)
+    // 改名在「设置」里进行。
+    const inputCard = page.locator('[data-testid^="wf-input-port:"]')
+    await inputCard.locator('.wf-row-settings summary').click()
+    await inputCard.locator('.wf-setting-field input').first().fill('人物提示词')
     await page.fill('input[placeholder="例如：角色设定到分镜"]', '验收组合')
     await page.screenshot({ path: path.join(outDir, 'A-save-dialog.png') })
     // 保存并发布：draftSave/publish 收到的 manifest 必须与界面一致。
-    await page.getByRole('button', { name: '保存并发布组合' }).click()
+    await page.getByRole('button', { name: '保存并发布' }).click()
     await page.waitForFunction(() => window.__acc.publish.length === 1, null, { timeout: 10000 })
     const published = await page.evaluate(() => {
       const m = window.__acc.publish[0]

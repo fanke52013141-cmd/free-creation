@@ -1,81 +1,127 @@
-/* 2026-11-30 节点流封装弹窗「接口与运行方式确认」区块（NF-5.1 显式输入定义）。
-   颜色/圆角沿用弹窗既有变量（--txt / --muted / --line / --card / --card-hover / --brand），
-   滚动列表统一 scrollbar-hidden（NODE_UI_STANDARD §6：保留滚动、始终隐藏滚动条）。 */
+/* 2026-11-30 保存节点弹窗（NF-5.1 显式输入定义，信息架构 v2）。
+   信息主线：这是什么 → 以后怎么用（要给什么、会产出什么）→ 有没有问题。
+   颜色/圆角沿用 ui-foundation 令牌；滚动列表统一 scrollbar-hidden
+   （NODE_UI_STANDARD §6：保留滚动、始终隐藏滚动条）。 */
 
-.wf-inputs {
+/* ── 保存方式分段控件 ─────────────────────────────────────────────── */
+
+.wf-kind {
   display: grid;
-  gap: 14px;
-  padding-top: 12px;
-  border-top: 1px solid var(--line);
+  grid-auto-flow: column;
+  grid-auto-columns: 1fr;
+  gap: 2px;
+  margin-top: 14px;
+  padding: 3px;
+  border-radius: 10px;
+  background: var(--sunk);
 }
 
-.wf-inputs-shape {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 10px 12px;
-  border-radius: 10px;
+.wf-kind button {
+  height: 34px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.wf-kind button:hover:not(:disabled) {
+  color: var(--txt);
+}
+
+.wf-kind button.is-active {
   background: var(--card-hover);
   color: var(--txt);
-  font-size: 13px;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.3);
 }
 
-.wf-inputs-shape strong {
-  font-weight: 600;
+.wf-kind button:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
 }
 
-.wf-inputs-count {
-  margin-left: auto;
+/* ── 组合区骨架 ──────────────────────────────────────────────────── */
+
+.wf-composite {
+  display: grid;
+  gap: 14px;
+  margin-top: 16px;
+}
+
+.wf-advanced summary {
   color: var(--muted);
   font-size: 12px;
+  cursor: pointer;
+  user-select: none;
 }
 
-.wf-inputs-section {
+.wf-advanced summary:hover {
+  color: var(--txt);
+}
+
+.wf-advanced-body {
+  display: grid;
+  grid-template-columns: 1fr 120px;
+  gap: 12px;
+  margin-top: 10px;
+}
+
+/* 结论面板：品牌色淡 tint，不抢主按钮。 */
+.wf-summary {
+  padding: 12px 14px;
+  border: 1px solid color-mix(in srgb, var(--brand) 28%, transparent);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--brand) 10%, transparent);
+  color: var(--txt);
+  font-size: 13.5px;
+  line-height: 1.7;
+}
+
+.wf-block {
   display: grid;
   gap: 8px;
 }
 
-.wf-inputs-section h4 {
+.wf-block h4 {
   display: flex;
   align-items: center;
-  gap: 6px;
-  margin: 0;
-  font-size: 12px;
+  gap: 7px;
+  margin: 6px 0 0;
+  font-size: 13px;
   font-weight: 600;
   color: var(--muted);
 }
 
 .wf-count {
-  padding: 1px 6px;
+  padding: 1px 7px;
   border-radius: 999px;
-  background: var(--card-hover);
+  background: var(--sunk);
   color: var(--muted);
   font-size: 11px;
+  font-weight: 400;
 }
 
-.wf-inputs-hint {
-  margin: 0;
-  color: var(--muted);
-  font-size: 12px;
-  line-height: 1.5;
-}
+/* ── 卡片行（源卡 / 输入 / 输出共用节奏） ─────────────────────────── */
 
-.wf-source-row,
-.wf-input-row {
+.wf-card {
   display: grid;
-  gap: 6px;
-  padding: 10px 12px;
+  gap: 8px;
+  padding: 12px;
   border: 1px solid var(--line);
   border-radius: 10px;
-  background: var(--card);
+  background: var(--surface-1);
 }
 
-.wf-source-row.is-blocked {
-  opacity: 0.72;
+.wf-card:hover {
+  border-color: var(--border-soft);
 }
 
-.wf-source-meta,
-.wf-input-meta {
+.wf-card.is-fixed {
+  background: var(--sunk);
+}
+
+.wf-card-head {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -85,7 +131,7 @@
   color: var(--txt);
 }
 
-.wf-source-title {
+.wf-card-title {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -93,32 +139,54 @@
   font-weight: 500;
 }
 
-.wf-source-state {
+.wf-card-state {
   color: var(--muted);
   font-size: 12px;
 }
 
-.wf-type-badge,
-.wf-schema-badge,
-.wf-origin,
-.wf-cardinality,
-.wf-optional-required {
-  padding: 1px 6px;
-  border: 1px solid var(--line);
-  border-radius: 4px;
+.wf-card-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  margin-left: auto;
+}
+
+.wf-card-note {
+  margin: 0;
+  color: #fbbf24;
+  font-size: 12px;
+}
+
+.wf-card-detail {
+  display: grid;
+  gap: 8px;
+}
+
+.wf-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  margin: 0;
+  font-size: 12.5px;
+}
+
+.wf-target {
   color: var(--muted);
+}
+
+/* ── 类型徽标 ────────────────────────────────────────────────────── */
+
+.wf-type-badge {
+  padding: 2px 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  color: var(--txt);
   font-size: 11px;
   white-space: nowrap;
 }
 
-.wf-type-badge {
-  color: var(--txt);
-}
-
-.wf-schema-badge {
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 10px;
-}
+/* ── 分段开关（固定 / 传入） ──────────────────────────────────────── */
 
 .wf-segmented {
   display: inline-grid;
@@ -128,12 +196,12 @@
   margin-left: auto;
   padding: 2px;
   border-radius: 8px;
-  background: var(--card-hover);
+  background: var(--sunk);
 }
 
 .wf-segmented button {
   height: 28px;
-  padding: 0 12px;
+  padding: 0 14px;
   border: 0;
   border-radius: 6px;
   background: transparent;
@@ -147,55 +215,22 @@
 }
 
 .wf-segmented button.is-active {
-  background: var(--card);
+  background: var(--card-hover);
   color: var(--txt);
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.28);
 }
 
 .wf-segmented button:disabled {
+  opacity: 0.45;
   cursor: not-allowed;
 }
 
-.wf-source-blocked,
-.wf-warning {
-  margin: 0;
-  color: #fbbf24;
-  font-size: 12px;
-}
-
-.wf-input-label {
-  flex: 1 1 120px;
-  min-width: 0;
-  height: 28px;
-  padding: 0 8px;
-  border: 1px solid transparent;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--txt);
-  font-size: 13px;
-}
-
-.wf-input-label:hover,
-.wf-input-label:focus {
-  border-color: var(--line);
-  background: var(--card-hover);
-  outline: none;
-}
-
-.wf-select {
-  height: 24px;
-  padding: 0 4px;
-  border: 1px solid var(--line);
-  border-radius: 4px;
-  background: var(--card);
-  color: var(--muted);
-  font-size: 11px;
-}
+/* ── 勾选 / 移除 ─────────────────────────────────────────────────── */
 
 .wf-check {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 5px;
   color: var(--muted);
   font-size: 12px;
   cursor: pointer;
@@ -206,46 +241,87 @@
   accent-color: var(--brand);
 }
 
-.wf-targets {
-  color: var(--muted);
-  font-size: 12px;
-}
-
-.wf-default {
-  height: 30px;
-  padding: 0 8px;
+.wf-remove {
+  height: 26px;
+  padding: 0 10px;
   border: 1px solid var(--line);
   border-radius: 6px;
-  background: var(--card);
-  color: var(--txt);
-  font-size: 12px;
-}
-
-.wf-default::placeholder {
+  background: transparent;
   color: var(--muted);
+  font-size: 12px;
+  cursor: pointer;
 }
 
-.wf-default:focus {
-  border-color: var(--brand);
-  outline: none;
+.wf-remove:hover {
+  border-color: var(--border-soft);
+  color: var(--txt);
 }
 
-.wf-optional summary {
+/* ── 行内设置（工程信息降级处） ──────────────────────────────────── */
+
+.wf-row-settings summary {
   color: var(--muted);
   font-size: 12px;
   cursor: pointer;
   user-select: none;
 }
 
-.wf-optional summary:hover {
+.wf-row-settings summary:hover {
   color: var(--txt);
 }
+
+.wf-settings-body {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 12px;
+  margin-top: 10px;
+}
+
+.wf-setting-field {
+  display: grid;
+  gap: 5px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.wf-setting-wide {
+  grid-column: 1 / -1;
+}
+
+.wf-setting-field input,
+.wf-setting-field select {
+  height: 32px;
+  padding: 0 9px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--sunk);
+  color: var(--txt);
+  font-size: 12.5px;
+}
+
+.wf-setting-field input:focus,
+.wf-setting-field select:focus {
+  border-color: var(--brand);
+  outline: none;
+}
+
+.wf-technical {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+  grid-column: 1 / -1;
+  margin: 0;
+  color: var(--txt-dim);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 10.5px;
+}
+
+/* ── 可选输入（全部可见，不折叠） ────────────────────────────────── */
 
 .wf-optional-list {
   display: grid;
   gap: 2px;
-  max-height: 168px;
-  margin-top: 6px;
+  max-height: 172px;
   overflow-y: auto;
   overscroll-behavior: contain;
 }
@@ -253,17 +329,17 @@
 .wf-optional-row {
   display: flex;
   align-items: center;
-  gap: 8px;
-  min-height: 30px;
-  padding: 4px 8px;
-  border-radius: 6px;
+  gap: 9px;
+  min-height: 32px;
+  padding: 4px 10px;
+  border-radius: 7px;
   color: var(--txt);
-  font-size: 12px;
+  font-size: 12.5px;
   cursor: pointer;
 }
 
 .wf-optional-row:hover {
-  background: var(--card-hover);
+  background: var(--sunk);
 }
 
 .wf-optional-row input {
@@ -279,31 +355,35 @@
   white-space: nowrap;
 }
 
-.wf-outputs {
-  display: grid;
-  gap: 4px;
+.wf-empty {
   margin: 0;
-  padding: 0;
-  list-style: none;
+  color: var(--muted);
+  font-size: 12px;
 }
 
-.wf-outputs li {
+/* ── 输出 ───────────────────────────────────────────────────────── */
+
+.wf-output-list {
+  display: grid;
+  gap: 6px;
+}
+
+.wf-output-row {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
-  min-height: 28px;
-  padding: 4px 10px;
+  gap: 9px;
+  padding: 9px 12px;
   border: 1px solid var(--line);
-  border-radius: 8px;
+  border-radius: 9px;
+  background: var(--surface-1);
   font-size: 13px;
 }
 
-.wf-output-label {
-  color: var(--txt);
-}
+/* ── 告警 ───────────────────────────────────────────────────────── */
 
-.wf-output-source {
-  margin-left: auto;
-  color: var(--muted);
-  font-size: 12px;
+.wf-warning {
+  margin: 0;
+  color: #fbbf24;
+  font-size: 12.5px;
 }
