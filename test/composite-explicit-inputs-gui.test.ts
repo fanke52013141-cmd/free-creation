@@ -211,18 +211,25 @@ describe('GUI 接线门禁（NF-5.1：显式确认，不再是自动推导黑盒
   const inputsDialog = read('src/renderer/src/canvas/WorkflowInputsDialog.tsx')
   const portField = read('src/renderer/src/canvas/PortInputField.tsx')
 
-  it('封装弹窗：源卡二选一 + 输入清单 + 可选端口可见，并把 inputPlan 交给构建器（IA v2 人话文案）', () => {
-    expect(saveDialog).toContain('analyzeCompositeInputCandidates')
-    expect(saveDialog).toContain('defineCompositeInputs')
-    expect(saveDialog).toContain('inputPlan: plan')
+  it('封装弹窗（IA v3：保存与设计分离）：只读摘要 + 双出口，不含任何接口编辑控件', () => {
+    expect(saveDialog).toContain('useCanvasEditRequestStore')
+    expect(saveDialog).toContain('requestEdit(summary)')
+    expect(saveDialog).toContain('data-testid="wf-readonly"')
+    expect(saveDialog).toContain('data-testid="wf-save-direct"')
+    expect(saveDialog).toContain('data-testid="wf-save-edit"')
     expect(saveDialog).toContain("role=\"radiogroup\"")
-    expect(saveDialog).toContain('每次使用时传入')
-    expect(saveDialog).toContain('固定在流程里')
-    expect(saveDialog).toContain('aria-label="接口确认"')
-    expect(saveDialog).toContain('countRequiredInputs(draftInputs)')
+    // 旧 IA 的编辑控件必须全部移除。
+    expect(saveDialog).not.toContain('defineCompositeInputs')
+    expect(saveDialog).not.toContain('analyzeCompositeInputCandidates')
+    expect(saveDialog).not.toContain('每次使用时传入')
+    expect(saveDialog).not.toContain('固定在流程里')
+    expect(saveDialog).not.toContain('wf-optional-list')
+    expect(saveCss).toContain('.wf-readonly')
+    expect(saveCss).not.toContain('.wf-optional-list')
+    expect(saveCss).not.toContain('.wf-card')
   })
 
-  it('编辑页：「公开输入」按钮与弹层，explicitInputs 优先于基准 inputs', () => {
+  it('编辑页：「公开输入」按钮与弹层，explicitInputs 优先于基准 inputs；文本输入含默认值框', () => {
     expect(editor).toContain('data-testid="nf-inputs-toggle"')
     expect(editor).toContain('data-testid="nf-inputs-pop"')
     expect(editor).toContain('explicitInputs: explicitInputs ?? base.inputs')
@@ -230,6 +237,8 @@ describe('GUI 接线门禁（NF-5.1：显式确认，不再是自动推导黑盒
     expect(editor).toContain('转为外部输入')
     expect(editor).toContain('exposablePortsForGraph')
     expect(editor).toContain('setExplicitInputs(null)')
+    expect(editor).toContain('nf-input-default')
+    expect(editor).toContain('patchInput(input.id')
   })
 
   it('发布预览：公开接口摘要先于接口差异', () => {
@@ -249,13 +258,8 @@ describe('GUI 接线门禁（NF-5.1：显式确认，不再是自动推导黑盒
     expect(editorCss).toContain('.nf-inputs-pop')
     expect(editor).toContain('nf-inputs-list scrollbar-hidden')
     expect(block(editorCss, '.nf-inputs-list {')).toContain('overflow-y: auto')
-    expect(block(saveCss, '.wf-optional-list {')).toContain('overflow-y: auto')
-    expect(saveDialog).toContain('wf-optional-list scrollbar-hidden')
     // 禁滚写法：滚动容器上出现 overflow:hidden / overflow-y:hidden 即违规。
-    for (const css of [editorCss, saveCss]) {
-      expect(css).not.toMatch(/\.nf-inputs-list[^}]*overflow(-y)?:\s*hidden/)
-      expect(css).not.toMatch(/\.wf-optional-list[^}]*overflow(-y)?:\s*hidden/)
-    }
+    expect(editorCss).not.toMatch(/\.nf-inputs-list[^}]*overflow(-y)?:\s*hidden/)
   })
 
   it('补充运行输入弹窗：无顶部提示句、无底部红字；原生文件控件换成按钮外观', () => {

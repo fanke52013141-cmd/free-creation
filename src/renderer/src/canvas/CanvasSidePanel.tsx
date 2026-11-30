@@ -17,6 +17,7 @@ import { guiWorkflowInputOptions } from '../stores/workflowInput'
 import { runNodeManually } from '../engine/executor'
 import { useGatewayStore } from '../stores/gateway'
 import { useWorkflowStore, type WorkflowTemplate } from '../stores/workflow'
+import { useCanvasEditRequestStore } from '../stores/canvas-edit-request'
 import { addNodeLibraryEntry, insertPublishedNodeFlow } from './node-library'
 import { CompositeVersionDialog } from '../composite/CompositeVersionDialog'
 import { CompositeCanvasEditor } from '../composite/CompositeCanvasEditor'
@@ -1078,6 +1079,22 @@ export function CanvasSidePanel({
     manifest.version = nextVersionLabel(latest)
     setCanvasEdit({ capability, manifest, draftRevision: null })
   }
+  // 保存弹窗「保存并去编辑接口」：发布后通过 store 把能力摘要送过来。
+  // 用订阅（外部 store 模式）而不是在 effect 里同步 setState，避免级联渲染。
+  const consumeEditRequest = useCanvasEditRequestStore((state) => state.consume)
+  const openCanvasEditRef = useRef(openCanvasEdit)
+  useEffect(() => {
+    openCanvasEditRef.current = openCanvasEdit
+  })
+  useEffect(() => {
+    const unsubscribe = useCanvasEditRequestStore.subscribe((state) => {
+      if (!state.request) return
+      const capability = state.request.capability
+      consumeEditRequest()
+      void openCanvasEditRef.current(capability)
+    })
+    return unsubscribe
+  }, [consumeEditRequest])
   const runEntries = useValue(
     'run center entries',
     () =>

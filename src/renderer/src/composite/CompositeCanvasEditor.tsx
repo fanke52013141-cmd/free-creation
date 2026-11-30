@@ -1264,6 +1264,20 @@ export function CompositeCanvasEditor({
                   >
                     <Icon name="close" size={12} />
                   </button>
+                  {(input.type === 'text' || input.type === 'markdown') && (
+                    <input
+                      className="nf-input-default"
+                      data-testid={`nf-input-default-${input.id}`}
+                      maxLength={2000}
+                      value={input.defaultValue === undefined ? '' : String(input.defaultValue)}
+                      placeholder="默认值（不填则每次使用时手动提供）"
+                      onChange={(event) =>
+                        patchInput(input.id, {
+                          defaultValue: event.target.value === '' ? undefined : event.target.value
+                        })
+                      }
+                    />
+                  )}
                   <span className="nf-input-targets">{describeTargets(input)}</span>
                 </div>
               ))}

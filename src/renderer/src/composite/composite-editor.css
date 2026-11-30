@@ -671,6 +671,26 @@ body:has(.composite-canvas-overlay) .app-select-content { z-index: 2501; }
   color: #eee;
 }
 
+.nf-input-default {
+  flex-basis: 100%;
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid #2f2f2f;
+  border-radius: 6px;
+  background: #161616;
+  color: #eee;
+  font-size: 11.5px;
+}
+
+.nf-input-default::placeholder {
+  color: #777;
+}
+
+.nf-input-default:focus {
+  border-color: var(--brand, #42b9f5);
+  outline: none;
+}
+
 .nf-input-targets {
   flex-basis: 100%;
   color: #8f8f8f;
