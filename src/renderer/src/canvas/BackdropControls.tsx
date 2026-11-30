@@ -180,7 +180,7 @@ export function BackdropControls({ shape }: { shape: BackdropShape }): React.JSX
               aria-label={label}
               title={label}
               style={{ backgroundColor: value }}
-              onClick={() => updateColor(value, 0.5)}
+              onClick={() => updateColor(value, 0.25)}
             />
           ))}
         </div>

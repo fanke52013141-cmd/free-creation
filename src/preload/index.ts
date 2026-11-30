@@ -513,6 +513,19 @@ const api = {
   restoreRecoveryCopy: (input: { id: string }): Promise<IpcEnvelope<ProjectFile | null>> =>
     ipcRenderer.invoke(IPC.project.restoreRecoveryCopy, input),
   closeProject: (): Promise<IpcEnvelope<true>> => ipcRenderer.invoke(IPC.project.close),
+  windowChrome: {
+    /** 切换系统全屏；返回切换后的实际全屏状态。仅视图层，不涉及业务数据。 */
+    setFullscreen: (full: boolean): Promise<boolean> =>
+      ipcRenderer.invoke(IPC.windowChrome.setFullscreen, full),
+    /** 订阅系统全屏状态变化（含 F11 等非本应用发起的路径）。返回取消订阅函数。 */
+    onFullscreenChange: (cb: (full: boolean) => void): (() => void) => {
+      const listener = (_e: unknown, full: unknown): void => cb(full === true)
+      ipcRenderer.on(IPC.windowChrome.fullscreenState, listener)
+      return () => {
+        ipcRenderer.off(IPC.windowChrome.fullscreenState, listener)
+      }
+    }
+  },
   onExternalProjectChange: (
     cb: (payload: { projectId: string; graphVersion: number }) => void
   ): (() => void) => {

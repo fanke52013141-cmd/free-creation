@@ -286,6 +286,11 @@ export const IPC = {
     // L05：整流程诊断包导出（manifest/events/summary/coverage）。
     exportBundle: 'diagnostics:export-bundle'
   },
+  // 窗口 chrome：真·系统全屏切换与状态回推（仅视图层，不涉及业务数据）。
+  windowChrome: {
+    setFullscreen: 'window-chrome:set-fullscreen',
+    fullscreenState: 'window-chrome:fullscreen-state'
+  },
   // 授权窗专用通道：仅注册在锁定/未授权状态的隔离窗口（src/main/ipc/license.ipc.ts），
   // 业务窗口与外部 Agent 没有任何授权操作入口（方案 §3.3）。
   license: {

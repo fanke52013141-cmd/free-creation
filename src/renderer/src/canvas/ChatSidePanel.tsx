@@ -219,14 +219,28 @@ export function ChatSidePanel({ editor, shapeId, onClose }: ChatSidePanelProps):
       loaded &&
       !selectedModel &&
       !messages.some((message) => message.images?.length))
-  const dialogStateRef = useRef({ pendingEdit, showSettings, onClose, previewImage })
+  const dialogStateRef = useRef({ pendingEdit, showSettings, onClose, previewImage, fullscreen })
   const selectedModelSupportsReasoning = Boolean(
     selectedModel && isReasoningModelId(selectedModel.model.id)
   )
 
   useEffect(() => {
-    dialogStateRef.current = { pendingEdit, showSettings, onClose, previewImage }
-  }, [pendingEdit, showSettings, onClose, previewImage])
+    dialogStateRef.current = { pendingEdit, showSettings, onClose, previewImage, fullscreen }
+  }, [pendingEdit, showSettings, onClose, previewImage, fullscreen])
+
+  // 全屏 = 真·系统全屏：Windows 会随之隐藏右上角原生窗口按钮，
+  // 弹窗自带的「退出全屏」成为右上角唯一入口。卸载（关闭对话）时恢复窗口化。
+  useEffect(() => {
+    void window.api?.windowChrome?.setFullscreen(fullscreen)
+  }, [fullscreen])
+
+  useEffect(() => {
+    const off = window.api?.windowChrome?.onFullscreenChange((full) => setFullscreen(full))
+    return () => {
+      off?.()
+      void window.api?.windowChrome?.setFullscreen(false)
+    }
+  }, [])
 
   useEffect(() => {
     if (!previewImage) return
@@ -268,6 +282,7 @@ export function ChatSidePanel({ editor, shapeId, onClose }: ChatSidePanelProps):
         if (current.previewImage) setPreviewImage(null)
         else if (current.pendingEdit) setPendingEdit(null)
         else if (current.showSettings) setSettingsPreference('closed')
+        else if (current.fullscreen) setFullscreen(false)
         else current.onClose()
         return
       }

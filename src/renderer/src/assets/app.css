@@ -3785,7 +3785,7 @@ select:focus-visible {
   display: block;
   flex: 1 1 0;
   min-width: 1px;
-  max-width: 4px;
+  max-width: 2px;
   border-radius: 3px;
   background: #65717d;
   opacity: 0.58;
@@ -7580,7 +7580,7 @@ select:focus-visible {
 .asset-wave i {
   flex: 1 1 auto;
   min-height: 2px;
-  max-width: 3px;
+  max-width: 1.5px;
   border-radius: 99px;
   background: linear-gradient(180deg, #8fdcff, #37a4de);
   opacity: 0.82;

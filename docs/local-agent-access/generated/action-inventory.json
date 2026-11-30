@@ -1,15 +1,15 @@
 {
   "schemaVersion": 1,
   "generatedFrom": {
-    "ipcChannels": 205,
+    "ipcChannels": 207,
     "canvasActions": 50,
     "externalOperations": 194
   },
   "totals": {
-    "actions": 255,
+    "actions": 257,
     "byPhase": {
       "external": 209,
-      "excluded": 46
+      "excluded": 48
     }
   },
   "actions": {
@@ -102,6 +102,20 @@
       "gui": "画布状态机节点",
       "phase": "excluded",
       "note": "O1：主→渲染的**内部推送通道**（main 侧 webContents.send，渲染器 onFlowAgentStateProjection 监听），把协调器已核对的可信事实（账本回执/资产登记/审核结论）投影到画布状态机节点 meta.stateMachine，使可见节点随节点完成自动推进。无入站独立业务语义：来源限定 agent（协调器内部 emitTrustedEvent），修订 CAS/去重/合法性由 projectTrustedStateMachineEvent 校验；外部 flowStateMachine.submitEvent 强制 human，不能伪造 agent 投影。因此不设外部等价操作——做成可调用外部动作等于让模型文字直接赋予成功状态，与协同铁律冲突"
+    },
+    "ipc.windowChrome.setFullscreen": {
+      "label": "宿主窗口系统全屏切换",
+      "channel": "window-chrome:set-fullscreen",
+      "gui": "AI 对话等弹窗的「全屏显示/退出全屏」",
+      "phase": "excluded",
+      "note": "呈现层/宿主生命周期：切换操作系统窗口全屏（win.setFullScreen），只改变宿主窗口视图状态，不读写任何项目、画布、节点或模型数据。外部 Agent（CLI/MCP）本就运行在宿主窗口之外，控制宿主窗口 chrome 没有业务语义，也无可交换的结果产物；GUI 与外部不存在能力缺口。因此不设外部等价操作"
+    },
+    "ipc.windowChrome.fullscreenState": {
+      "label": "宿主窗口全屏状态回推",
+      "channel": "window-chrome:fullscreen-state",
+      "gui": "AI 对话等弹窗的全屏状态同步",
+      "phase": "excluded",
+      "note": "主→渲染的**推送通道**（main 侧 enter/leave-full-screen 事件经 webContents.send，渲染器 onFullscreenChange 监听），仅用于把系统全屏状态同步到视图层（如 F11 等非本应用发起的路径）。无入站独立业务语义，不设外部等价操作"
     },
     "ipc.flowAgents.run": {
       "label": "Flow 运行",

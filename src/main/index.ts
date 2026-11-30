@@ -23,6 +23,7 @@ import { registerMediaIpc } from './ipc/media.ipc'
 import { registerGatewayIpc } from './ipc/gateway.ipc'
 import { registerWorkspaceStateIpc } from './ipc/workspace-state.ipc'
 import { registerCompositeIpc } from './ipc/composite.ipc'
+import { registerWindowChromeIpc, forwardWindowFullscreenState } from './ipc/window-chrome.ipc'
 import { settleInterruptedCompositeRuns } from './store/composite-run.repo'
 import { registerModelIpc } from './ipc/models.ipc'
 import { registerDiagnosticsIpc, setDiagnosticsService } from './ipc/diagnostics.ipc'
@@ -297,6 +298,7 @@ function createWindow(): BrowserWindow {
   })
 
   mainWindow.setMenu(null)
+  forwardWindowFullscreenState(mainWindow)
 
   // 右键上下文菜单：可编辑区给剪切/复制/粘贴，有选区给复制，链接/图片给对应复制项。
   mainWindow.webContents.on('context-menu', (_event, params) => {
@@ -652,6 +654,7 @@ app.whenReady().then(async () => {
   registerLibraryIpc()
   registerMediaIpc()
   registerWorkspaceStateIpc()
+  registerWindowChromeIpc(() => mainWindow)
   registerCompositeIpc()
   registerDiagnosticsIpc()
   const modelHost = new SqliteModelHost(database)

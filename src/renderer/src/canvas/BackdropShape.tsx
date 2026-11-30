@@ -83,7 +83,7 @@ export class BackdropShapeUtil extends BaseBoxShapeUtil<BackdropShape> {
       w: 420,
       h: 260,
       color: '#D2DDFE',
-      fillOpacity: 0.5,
+      fillOpacity: 0.25,
       title: '',
       memberIds: [],
       padding: { ...defaultPadding }

@@ -141,6 +141,11 @@ export function installBrowserMock(): void {
   const mockApi: WindowApi = {
     listSkills: async () => ({ ok: true, data: [] }),
     installSkill: async () => notImplementedInDemo('技能库安装（请在桌面应用中使用）'),
+    // 浏览器演示模式没有窗口 chrome：全屏 API 返回未变化状态。
+    windowChrome: {
+      setFullscreen: async () => false,
+      onFullscreenChange: () => () => {}
+    },
     onLocalAgentDesktopRequest: () => () => {},
     replyLocalAgentDesktop: () => {},
     commitLocalAgentDesktop: async () => ({ ok: false }),

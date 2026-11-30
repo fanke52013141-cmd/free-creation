@@ -220,13 +220,15 @@ function Waveform({
 
     const barWidth = w / peaks.length
     const gap = Math.max(0.5, barWidth * 0.15)
+    // 竖条取槽位的一半并居中，保持音波细致观感。
+    const barDrawWidth = (barWidth - gap) / 2
 
     for (let i = 0; i < peaks.length; i++) {
       const x = i * barWidth
       const inRegion = x + barWidth / 2 >= startX && x + barWidth / 2 <= endX
       const amplitude = Math.max(0.5, peaks[i] * (h * 0.42))
       ctx.fillStyle = inRegion ? '#f472b6' : 'rgba(148, 163, 184, 0.3)'
-      ctx.fillRect(x + gap / 2, midY - amplitude, barWidth - gap, amplitude * 2)
+      ctx.fillRect(x + (barWidth - barDrawWidth) / 2, midY - amplitude, barDrawWidth, amplitude * 2)
     }
   }, [peaks, durationMs, startMs, endMs])
 
