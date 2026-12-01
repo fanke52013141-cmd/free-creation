@@ -439,16 +439,12 @@ const PATHS: Record<IconName, React.ReactNode> = {
   ),
   'distribute-horizontal': (
     <>
-      <rect x="4.25" y="6" width="2.5" height="12" rx="1" />
-      <rect x="10.75" y="6" width="2.5" height="12" rx="1" />
-      <rect x="17.25" y="6" width="2.5" height="12" rx="1" />
+      <path d="M5.5 6v12 M12 6v12 M18.5 6v12" />
     </>
   ),
   'distribute-vertical': (
     <>
-      <rect x="6" y="4.25" width="12" height="2.5" rx="1" />
-      <rect x="6" y="10.75" width="12" height="2.5" rx="1" />
-      <rect x="6" y="17.25" width="12" height="2.5" rx="1" />
+      <path d="M6 5.5h12 M6 12h12 M6 18.5h12" />
     </>
   ),
   'gap-horizontal': (
