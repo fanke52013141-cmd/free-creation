@@ -1,23 +1,17 @@
 import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
 import { createShapeId, Tldraw, useValue, type Editor, type TLShapeId } from 'tldraw'
 import type { CompositeCapabilitySummary } from '@shared/composite/types'
-import type { CompositeInput, CompositeManifest } from '@shared/composite/manifest'
+import type { CompositeManifest } from '@shared/composite/manifest'
 import type { CanvasEdge } from '@shared/types'
 import {
-  COMPOSITE_PORT_TYPE_LABELS,
-  PEELABLE_SOURCE_TYPE_LABELS,
   analyzeCompositeInputCandidates,
-  exposablePortsForGraph,
-  inputDraftForPeeledSource,
   inputPlanGraphFromCanvas,
   remapInputPlanGraph,
-  toCompositeInput,
-  toPublicPortId,
-  uniquePublicPortId,
-  type InputPlanGraph,
-  type PeelableSourceCandidate,
-  type PortExposureCandidate
+  type InputPlanGraph
 } from '@shared/composite/input-plan'
+import { CompositeSaveSettings } from './CompositeSaveSettings'
+import { planSaveInputs, type SaveInputChoices } from './save-inputs'
+import { modalBtn } from '../components/modal-btn'
 import { flowInitialConfig } from '@shared/agent-flow/model-defaults'
 import { DEFAULT_PALETTE_CATEGORY_ORDER } from '@shared/palette-menu-order'
 import type { PaletteCategoryId } from '@shared/palette-preferences'
@@ -55,14 +49,9 @@ import {
   compositeEditorPolicyFromManifest,
   type CompositeEditorPolicy
 } from './editor-policy'
-import {
-  CompositePublishPreview,
-  type CompositePublishValidationIssue
-} from './CompositePublishPreview'
+import { CompositePublishImpact } from './CompositePublishImpact'
 import { CompositeVersionSheet } from './CompositeVersionSheet'
 import './composite-editor.css'
-
-const EMPTY_INPUTS: readonly CompositeInput[] = []
 
 const EMPTY_COMPONENTS = {
   Toolbar: null,
@@ -109,12 +98,12 @@ function versionLabel(version: string): string {
 /**
  * 节点流「编辑节点」：与主画布同规格的全屏画布。
  * - 左侧节点面板、底部缩放/小地图坞、双击空白建节点菜单与主画布一致；
- * - 顶栏只显示节点流名称；右下角浮动动作簇：历史版本 / 保存 / 另存为新版本 / 取消；
+ * - 顶栏显示流程名称、状态及保存入口；保存面板确认输入和运行方式。
  * - 取消即退出，不做二次确认（用户裁决 2026-11-11）；
  * - 历史版本从底部弹层查看，可载入旧版本或切换为旧版本；
  * - 编辑期间隐藏窗口标题栏控制钮，退出恢复；
  * - 保存 = 写入草稿（下次编辑自动恢复）；另存为新版本 = 发布不可变版本；
- * - 公开输入/输出随内部图按节点规范自动推导，不提供手动挑选；
+ * - 公开输入按端口显式确认；公开输出从内部图推导。
  * - 节点库条目共用这一页（2026-11-23 用户裁决：节点流的编辑都用专门页面，不在主画布上铺开改）：
  *   没有「历史版本」「另存为新版本」，保存即原位覆盖条目。
  */
@@ -202,8 +191,10 @@ export function CompositeCanvasEditor({
   // 节点右键：与主画布同一份节点操作菜单。
   const [nodeMenu, setNodeMenu] = useState<{ x: number; y: number; ids: TLShapeId[] } | null>(null)
   const [showVersions, setShowVersions] = useState(false)
-  /** NF-8.4 / NF-8.5：可见性与持久编辑值分离；关闭“完成”不丢弃策略草稿。 */
-  const [policyOpen, setPolicyOpen] = useState(false)
+  const [publishedBaseline, setPublishedBaseline] = useState<CompositeManifest | null>(null)
+  const [baselineFailed, setBaselineFailed] = useState(false)
+  const baselineRequest = useRef(0)
+  const [choices, setChoices] = useState<SaveInputChoices>({})
   const [policy, setPolicy] = useState<CompositeEditorPolicy>(() =>
     compositeEditorPolicyFromManifest(target.kind === 'composite' ? target.manifest : null)
   )
@@ -215,23 +206,13 @@ export function CompositeCanvasEditor({
     id: PaletteCategoryId
     top: number
   } | null>(null)
-  const [preview, setPreview] = useState<{
-    base: CompositeManifest | null
-    next: CompositeManifest
-    issues: CompositePublishValidationIssue[]
-  } | null>(null)
   // 当前编辑基准：初始为入口传入的 manifest；「查看」旧版本会替换它。条目没有版本，恒为 null。
   const [base, setBase] = useState<CompositeManifest | null>(
     target.kind === 'composite' ? target.manifest : null
   )
-  // NF-5.1（2026-11-30）：公开输入以显式定义为真值。null = 沿用基准 manifest 的 inputs；
-  // 弹层里的增删改先落在 explicitInputs，保存成功后随 base 落盘并复位。
-  const [explicitInputs, setExplicitInputs] = useState<CompositeInput[] | null>(null)
-  const [inputsOpen, setInputsOpen] = useState(false)
-  const inputsOpenRef = useRef(false)
   // 弹层用：以内部稳定 ID 表示的当前内部图；弹层打开时随用户改动刷新。
-  const [planGraph, setPlanGraph] = useState<InputPlanGraph | null>(null)
-  const [graphVersion, setGraphVersion] = useState(0)
+  const [saveGraph, setSaveGraph] = useState<{ plan: InputPlanGraph; graph: ReturnType<typeof deriveGraph>; internalIds: ReadonlyMap<string, string> } | null>(null)
+  const planGraph = saveGraph?.plan
   const internalIdByShape = useRef(new Map<string, string>())
   const initialized = useRef(false)
   const loadingManifest = useRef(false)
@@ -351,6 +332,25 @@ export function CompositeCanvasEditor({
 
   // 公开输入弹层的数据源：当前内部图，节点以内部稳定 ID 表示。为尚无 ID 的节点预分配，
   // 保证弹层里添加/转换的输入 targets 与保存后的内部图一致（构建器会复用这批 ID）。
+  const loadPublishedBaseline = useCallback(async (): Promise<void> => {
+    const latest = capability?.latestVersion
+    const request = ++baselineRequest.current
+    setBaselineFailed(false)
+    setPublishedBaseline(null)
+    if (!capability || !latest) return
+    try {
+      const result = await window.api.composite.versionGet({ capabilityId: capability.id, version: latest })
+      if (request !== baselineRequest.current) return
+      if (!result.ok || !result.data) {
+        setBaselineFailed(true)
+        return
+      }
+      setPublishedBaseline(result.data.manifest)
+    } catch {
+      if (request === baselineRequest.current) setBaselineFailed(true)
+    }
+  }, [capability])
+
   const refreshPlanGraph = useCallback((): void => {
     if (!editor) return
     const graph = deriveGraph(editor)
@@ -364,14 +364,15 @@ export function CompositeCanvasEditor({
       edges: graph.edges,
       selectedNodeIds: graph.nodes.map((node) => node.id)
     })
-    setPlanGraph(remapInputPlanGraph(plan, (id) => internalIdByShape.current.get(id) ?? id))
-  }, [editor])
-
-  // 弹层打开期间，用户的每次图改动都刷新候选（关闭时不刷新，避免拖动节点时无谓重算）。
-  useEffect(() => {
-    inputsOpenRef.current = inputsOpen
-    if (inputsOpen) refreshPlanGraph()
-  }, [inputsOpen, graphVersion, refreshPlanGraph])
+    const mapped = remapInputPlanGraph(plan, (id) => internalIdByShape.current.get(id) ?? id)
+    setChoices({ dispositions: Object.fromEntries(
+      analyzeCompositeInputCandidates(mapped).peelableSources.map((source) => [source.nodeId, 'keep-fixed'])
+    ) })
+    setPolicy(compositeEditorPolicyFromManifest(base))
+    setIssues([])
+    setSaveGraph({ plan: mapped, graph, internalIds: new Map(internalIdByShape.current) })
+    void loadPublishedBaseline()
+  }, [editor, base, loadPublishedBaseline])
 
   useEffect(() => {
     if (!editor || initialized.current) return
@@ -389,7 +390,6 @@ export function CompositeCanvasEditor({
     const unsubscribeDirty = editor.store.listen(() => {
       if (loadingManifest.current) return
       setDirty(true)
-      if (inputsOpenRef.current) setGraphVersion((value) => value + 1)
     }, {
       scope: 'document',
       source: 'user'
@@ -634,36 +634,38 @@ export function CompositeCanvasEditor({
   const buildManifest = (): {
     manifest: CompositeManifest
     issues: string[]
+    peeledShapes: TLShapeId[]
+    notes: string[]
   } => {
     // 两个调用方（保存草稿/另存为新版本）都先判过 editor；base 为 null 只可能是条目，
     // 而条目没有这两个入口。
     if (!editor || !base) throw new Error('没有可保存的节点流内容')
     if (loadFailed) throw new Error('内部图恢复失败，请修复版本引用或端口后重试')
-    const graph = deriveGraph(editor)
+    if (!saveGraph) throw new Error('请先打开保存设置')
+    const { graph, plan: planGraph, internalIds } = saveGraph
+    const { plan, inputs } = planSaveInputs(planGraph, choices, base.inputs)
+    const peeled = new Set(plan.peeledNodeIds)
+    const peeledShapes = graph.nodes.filter((node) => peeled.has(internalIds.get(node.id) ?? node.id)).map((node) => node.id)
+    const peeledShapeIds = new Set<string>(peeledShapes)
+    const retainedNodes = graph.nodes.filter((node) => !peeledShapeIds.has(node.id))
     const result = buildCompositeManifestFromEditor({
       manifest: base,
-      nodes: graph.nodes,
+      nodes: retainedNodes,
       edges: graph.edges,
-      internalIdByShapeId: internalIdByShape.current,
+      internalIdByShapeId: internalIds,
       nextInternalId: () => `n-${crypto.randomUUID().slice(0, 8)}`,
-      // NF-5.1：弹层里未保存的显式输入优先；否则沿用基准 manifest 的 inputs。
-      explicitInputs: explicitInputs ?? base.inputs
-    })
-    // 把本次分配的稳定 ID 写回会话映射，后续保存不会再次重排。
-    graph.nodes.forEach((node, index) => {
-      const assigned = result.manifest.graph.nodes[index]?.id
-      if (assigned) internalIdByShape.current.set(node.id, assigned)
+      explicitInputs: inputs
     })
     const nextIssues = result.issues.map((item) => `${item.path}: ${item.message}`)
-    // 输入清理说明（目标失效被移除）不阻断保存，但要让用户看见。
-    setIssues([...nextIssues, ...result.notes.map((note) => `提示：${note}`)])
     const manifest = applyCompositeEditorPolicy(
       { ...result.manifest, version },
       policy
     )
     return {
       manifest,
-      issues: nextIssues
+      issues: nextIssues,
+      peeledShapes: peeledShapes as TLShapeId[],
+      notes: [...plan.warnings, ...result.notes]
     }
   }
 
@@ -682,8 +684,9 @@ export function CompositeCanvasEditor({
       setRevision(saved.data.revision)
       // 连续保存必须以最近一次已落盘内容为基准，尤其不能回滚刚保存的运行策略。
       setBase(built.manifest)
-      // 显式输入已随草稿落盘，复位为「沿用基准」。
-      setExplicitInputs(null)
+      setIssues(built.notes)
+      if (built.peeledShapes.length) editor.deleteShapes(built.peeledShapes)
+      setSaveGraph(null)
       setDirty(false)
       topNotice('已保存，下次编辑会自动恢复')
       return built.manifest
@@ -715,7 +718,7 @@ export function CompositeCanvasEditor({
     }
   }
 
-  // 另存为新版本：完整校验 + 发布预览，确认后发布不可变新版本。
+  // 发布前完整校验，失败时在当前保存面板保留已填写的内容。
   const publish = async (): Promise<void> => {
     if (!editor || !capability) return
     setBusy(true)
@@ -723,44 +726,10 @@ export function CompositeCanvasEditor({
     try {
       const built = buildManifest()
       const next = built.manifest
-      if (built.issues.length > 0) throw new Error('内部图存在结构问题，请先修复')
-      const latest = capability.latestVersion
-      if (latest && Number.parseInt(next.version, 10) <= Number.parseInt(latest, 10))
-        throw new Error(`新版本必须高于当前最新发布 v${versionLabel(latest)}`)
+      if (built.issues.length > 0) throw new Error(built.issues.join('；'))
       const validated = await window.api.composite.validate({ manifest: next })
-      const validationIssues: CompositePublishValidationIssue[] = validated.ok
-        ? validated.data.issues
-        : [
-            {
-              code: 'VALIDATE_FAILED',
-              path: 'composite.validate',
-              message: validated.error.message
-            }
-          ]
-      // 发布预览（W2-B）：基准取最新发布快照，差异复用实例升级同一预检函数。
-      let baseManifest: CompositeManifest | null = null
-      if (latest) {
-        const result = await window.api.composite.versionGet({
-          capabilityId: capability.id,
-          version: latest
-        })
-        if (result.ok && result.data) baseManifest = result.data.manifest
-      }
-      setPreview({ base: baseManifest, next, issues: validationIssues })
-    } catch (cause) {
-      const message = cause instanceof Error ? cause.message : String(cause)
-      setIssues((current) => (current.length > 0 ? current : [message]))
-      toast(message)
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  const confirmPublish = async (): Promise<void> => {
-    if (!preview) return
-    setBusy(true)
-    try {
-      const next = preview.next
+      if (!validated.ok) throw new Error(validated.error.message)
+      if (!validated.data.ok) throw new Error(validated.data.issues.map((item) => item.message).join('；'))
       const saved = await window.api.composite.draftSave({
         manifest: next,
         expectedRevision: revision ?? 0
@@ -771,18 +740,14 @@ export function CompositeCanvasEditor({
         manifest: next,
         expectedRevision: saved.data.revision
       })
-      if (!published.ok) throw new Error(published.error.message)
+      if (!published.ok) throw new Error(`新版本暂未发布，修改已保存为草稿。${published.error.message}`)
       setDirty(false)
-      setPreview(null)
-        topNotice(`已另存为「${next.name}」v${versionLabel(next.version)}`)
-        onSaved()
-        onClose()
+      topNotice(`已另存为「${next.name}」v${versionLabel(next.version)}`)
+      onSaved()
+      onClose()
     } catch (cause) {
       const message = cause instanceof Error ? cause.message : String(cause)
-      // 发布失败保留草稿并回到编辑器展示问题。
-      setPreview(null)
-      setIssues((current) => (current.length > 0 ? current : [message]))
-      toast(message)
+      setIssues([message])
     } finally {
       setBusy(false)
     }
@@ -791,63 +756,6 @@ export function CompositeCanvasEditor({
   // 取消 = 立即退出编辑，不做二次确认（用户裁决 2026-11-11）。
   const requestClose = (): void => {
     onClose()
-  }
-
-  // ---- NF-5.1 公开输入弹层：数据与操作 ----
-  const workingInputs = explicitInputs ?? base?.inputs ?? EMPTY_INPUTS
-  const addablePorts = planGraph ? exposablePortsForGraph(planGraph, workingInputs) : []
-  const peelableSources = planGraph ? analyzeCompositeInputCandidates(planGraph).peelableSources : []
-  const describeTargets = (input: CompositeInput): string => {
-    if (!planGraph) return ''
-    return input
-      .targets.map((target) => {
-        const node = planGraph.nodes.find((item) => item.id === target.nodeId)
-        const port = node?.ports.find((item) => item.id === target.portId)
-        return node && port ? `${node.title} · ${port.name}` : '目标已失效（保存时移除）'
-      })
-      .join('；')
-  }
-  const updateInputs = (next: CompositeInput[]): void => {
-    setExplicitInputs(next)
-    setDirty(true)
-  }
-  const patchInput = (
-    id: string,
-    patch: Partial<Pick<CompositeInput, 'label' | 'required' | 'cardinality' | 'defaultValue'>>
-  ): void => {
-    updateInputs(workingInputs.map((input) => (input.id === id ? { ...input, ...patch } : input)))
-  }
-  const removeInput = (id: string): void => {
-    updateInputs(workingInputs.filter((input) => input.id !== id))
-  }
-  const addPortInput = (candidate: PortExposureCandidate): void => {
-    const used = new Set(workingInputs.map((input) => input.id))
-    const input: CompositeInput = {
-      id: uniquePublicPortId(toPublicPortId(`${candidate.nodeTitle}-${candidate.portName}`), used),
-      label: candidate.defaultLabel,
-      type: candidate.type,
-      required: candidate.required,
-      cardinality: candidate.cardinality,
-      ...(candidate.schemaRef ? { schemaRef: { ...candidate.schemaRef } } : {}),
-      targets: [{ nodeId: candidate.nodeId, portId: candidate.portId }]
-    }
-    updateInputs([...workingInputs, input])
-  }
-  // 「转为外部输入」：删掉源卡，把它原来的下游目标交由一个公开输入接管（常量→变量）。
-  const peelSource = (candidate: PeelableSourceCandidate): void => {
-    if (!editor) return
-    const draft = inputDraftForPeeledSource(candidate, workingInputs)
-    if (!draft) {
-      toast('这张源卡没有可接管的下游输入端口，或目标已被其他公开输入占用')
-      return
-    }
-    const shapeEntry = [...internalIdByShape.current.entries()].find(
-      ([, internalId]) => internalId === candidate.nodeId
-    )
-    if (!shapeEntry) return
-    editor.deleteShapes([shapeEntry[0] as TLShapeId])
-    updateInputs([...workingInputs, toCompositeInput(draft)])
-    topNotice(`「${candidate.title}」已转为外部输入「${draft.label}」`)
   }
 
   // 与主画布一致：右键空白弹创建菜单，右键节点弹节点操作菜单。
@@ -915,11 +823,12 @@ export function CompositeCanvasEditor({
     ? nodesForPaletteCategory(allNodeTypes(), activeCategory.id)
     : []
 
-  // 侧栏祖先会形成层叠上下文，fixed overlay 若留在原处会被主顶栏盖住头部按钮；
+  // 侧栏祖先会形成层叠上下文，fixed overlay 若留在原处会被主顶栏盖住；
   // 挂到 body 保证全屏编辑始终位于最上层。
   // 壳走 ModalShell 的全屏档：portal、层级与页内事件隔离沿用统一壳，但真·铺满窗口，
   // 不显示统一标题栏与右上角 X——顶栏是自有的纯黑顶栏（2026-11-23 用户裁决恢复；
   // 11-21 弹窗统一时曾被并进 XL 弹窗档）。取消=立即退出，不做遮罩/Esc 关闭防误退。
+  const savePreview = saveGraph && editor && base ? buildManifest() : null
   const heading = target.kind === 'template' ? target.template.name : (base?.name ?? '')
   return (
     <ModalShell
@@ -934,13 +843,13 @@ export function CompositeCanvasEditor({
     >
       <div className="composite-canvas-overlay" ref={overlayRef} onContextMenu={handleContextMenu}>
         {capability && <span hidden>{capability.id}</span>}
-        {/* 顶栏仅显示名称，其余控件在画布底部（用户裁决 2026-11-11）；整条顶栏纯黑，
-            与窗口右上角按钮连成一色（用户裁决 2026-11-16）。 */}
+
         <header className="composite-canvas-topbar">
           <div className="composite-canvas-heading">
             <h2 id="composite-canvas-title" title={heading}>
               {heading}
             </h2>
+            {capability && <span className="wf-save-hint">{dirty ? '有未保存修改' : revision ? '草稿' : '已发布'}</span>}
           </div>
         </header>
         <div className="composite-canvas-workspace">
@@ -1099,235 +1008,19 @@ export function CompositeCanvasEditor({
             onClose={() => setNodeMenu(null)}
           />
         )}
-        {/* 动作簇与历史弹层挂在 workspace 层：右侧节点面板开合会改变 stage 宽度，
-            若锚定 stage，按钮会在 pointerdown→pointerup 之间位移导致点击落空。 */}
+        {/* 锚定工作区，保持右侧节点面板开合时动作栏位置稳定。 */}
         <div className="nf-action-bar" role="group" aria-label="节点流编辑动作">
           {capability && (
-            <button
-              type="button"
-              className="nf-btn ghost"
-              data-testid="nf-inputs-toggle"
-              aria-expanded={inputsOpen}
-              disabled={busy || !editor}
-              title="定义实例运行时要传入的输入；固定素材留在内部图（NF-5.1：常量在流内，变量在流外）"
-              onClick={() => {
-                setPolicyOpen(false)
-                setInputsOpen(true)
-              }}
-            >
-              <Icon name="upload" size={14} /> 公开输入{workingInputs.length > 0 ? ` (${workingInputs.length})` : ''}
-            </button>
-          )}
-          <button
-            type="button"
-            className="nf-btn ghost"
-            disabled={busy}
-            title="分支失败策略与内部并发（NF-8.4 / NF-8.5）"
-            onClick={() => {
-              setInputsOpen(false)
-              setPolicyOpen(true)
-            }}
-          >
-            <Icon name="settings" size={14} /> 运行策略
-          </button>
-          {capability && (
-            <button
-              type="button"
-              className="nf-btn ghost"
-              disabled={busy}
-              title="查看历史版本，可载入或切换为旧版本"
-              onClick={() => setShowVersions(true)}
-            >
+            <button type="button" className="nf-btn ghost" disabled={busy} onClick={() => setShowVersions(true)}>
               <Icon name="history" size={14} /> 历史版本
             </button>
           )}
-          <button
-            type="button"
-            className="nf-btn ghost"
-            disabled={busy || !editor}
-            title={
-              capability
-                ? '暂存当前内容，下次编辑自动恢复；不产生新版本'
-                : '保存会直接覆盖这个节点流的节点与连线'
-            }
-            onClick={() => void (capability ? saveDraft() : saveTemplateEntry())}
-          >
-            <Icon name="check" size={14} /> 保存
+          <button type="button" className="nf-btn primary" data-testid="nf-save-open" disabled={busy || !editor || loadFailed}
+            onClick={() => capability ? refreshPlanGraph() : void saveTemplateEntry()}>
+            保存
           </button>
-          {capability && (
-            <button
-              type="button"
-              className="nf-btn primary"
-              disabled={busy || !editor}
-              title={`以当前内容发布不可变的新版本 v${versionLabel(version)}`}
-              onClick={() => void publish()}
-            >
-              <Icon name="spark" size={14} />
-              {busy ? '处理中…' : '另存为新版本'}
-            </button>
-          )}
-          <button
-            type="button"
-            className="nf-btn ghost"
-            disabled={busy}
-            title="退出编辑，返回画布"
-            onClick={requestClose}
-          >
-            取消
-          </button>
+          <button type="button" className="nf-btn ghost" disabled={busy} title="退出编辑，返回画布" onClick={requestClose}>取消</button>
         </div>
-        {policyOpen && (
-          <div className="nf-policy-pop" role="dialog" aria-label="运行策略">
-            <header>
-              <strong>运行策略</strong>
-              <button type="button" className="nf-btn ghost" onClick={() => setPolicyOpen(false)}>
-                完成
-              </button>
-            </header>
-            <label>
-              <span>分支失败策略</span>
-              <select
-                value={policy.onBranchFailure}
-                onChange={(event) => {
-                  setPolicy({
-                    ...policy,
-                    onBranchFailure: event.target.value as 'fail-fast' | 'continue'
-                  })
-                  setDirty(true)
-                }}
-              >
-                <option value="fail-fast">fail-fast：任一失败即停止认领新节点</option>
-                <option value="continue">continue：无关分支继续，失败分支下游不调度</option>
-              </select>
-            </label>
-            <label>
-              <span>内部并发</span>
-              <select
-                value={policy.maxConcurrency}
-                onChange={(event) => {
-                  setPolicy({ ...policy, maxConcurrency: Number(event.target.value) })
-                  setDirty(true)
-                }}
-              >
-                {[1, 2, 3, 4].map((value) => (
-                  <option key={value} value={value}>
-                    {value}
-                    {value === 1 ? '（串行）' : ' 路'}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <p>并发只作用于无依赖关系的就绪节点；结果聚合顺序与完成顺序无关。保存或另存后生效。</p>
-          </div>
-        )}
-        {/* NF-5.1 公开输入弹层：显式定义实例运行时要传入的变量；增删改即时生效，保存/另存时落盘。 */}
-        {capability && inputsOpen && (
-          <div className="nf-inputs-pop" role="dialog" aria-label="公开输入" data-testid="nf-inputs-pop">
-            <header>
-              <strong>
-                公开输入 <span className="nf-inputs-count">{workingInputs.length}</span>
-              </strong>
-              <button type="button" className="nf-btn ghost" onClick={() => setInputsOpen(false)}>
-                完成
-              </button>
-            </header>
-            <p className="nf-inputs-note">
-              常量在流内，变量在流外：实例每次运行要更换的图片、文本在这里公开；固定素材留在内部图即可。
-              没有公开输入时实例一键直接运行。
-            </p>
-            <div className="nf-inputs-list scrollbar-hidden" data-testid="nf-inputs-current">
-              {workingInputs.length === 0 && <p className="nf-inputs-empty">暂无公开输入</p>}
-              {workingInputs.map((input) => (
-                <div className="nf-input-row" key={input.id} data-testid={`nf-input-${input.id}`}>
-                  <input
-                    className="nf-input-label"
-                    maxLength={80}
-                    value={input.label}
-                    aria-label="输入名称"
-                    onChange={(event) => patchInput(input.id, { label: event.target.value })}
-                  />
-                  <span className="nf-chip">{COMPOSITE_PORT_TYPE_LABELS[input.type]}</span>
-                  <span className="nf-chip">{input.cardinality === 'many' ? '多值' : '单值'}</span>
-                  <label className="nf-check">
-                    <input
-                      type="checkbox"
-                      checked={input.required}
-                      onChange={(event) => patchInput(input.id, { required: event.target.checked })}
-                    />
-                    必填
-                  </label>
-                  <button
-                    type="button"
-                    className="nf-icon-btn"
-                    aria-label={`删除公开输入 ${input.label}`}
-                    onClick={() => removeInput(input.id)}
-                  >
-                    <Icon name="close" size={12} />
-                  </button>
-                  {(input.type === 'text' || input.type === 'markdown') && (
-                    <input
-                      className="nf-input-default"
-                      data-testid={`nf-input-default-${input.id}`}
-                      maxLength={2000}
-                      value={input.defaultValue === undefined ? '' : String(input.defaultValue)}
-                      placeholder="默认值（不填则每次使用时手动提供）"
-                      onChange={(event) =>
-                        patchInput(input.id, {
-                          defaultValue: event.target.value === '' ? undefined : event.target.value
-                        })
-                      }
-                    />
-                  )}
-                  <span className="nf-input-targets">{describeTargets(input)}</span>
-                </div>
-              ))}
-            </div>
-            {addablePorts.length > 0 && (
-              <section className="nf-inputs-section">
-                <h5>添加内部节点的输入端口</h5>
-                <div className="nf-inputs-list scrollbar-hidden" data-testid="nf-inputs-addable">
-                  {addablePorts.map((candidate) => (
-                    <div className="nf-candidate-row" key={candidate.key}>
-                      <span className="nf-candidate-label" title={`${candidate.nodeTitle} · ${candidate.portName}`}>
-                        {candidate.nodeTitle} · {candidate.portName}
-                      </span>
-                      <span className="nf-chip">{COMPOSITE_PORT_TYPE_LABELS[candidate.type]}</span>
-                      {candidate.mustExpose && <span className="nf-chip is-warn">必填未接线</span>}
-                      <button type="button" className="nf-btn ghost" onClick={() => addPortInput(candidate)}>
-                        公开
-                      </button>
-                    </div>
-                  ))}
-                </div>
-              </section>
-            )}
-            {peelableSources.length > 0 && (
-              <section className="nf-inputs-section">
-                <h5>源卡转为外部输入</h5>
-                <div className="nf-inputs-list scrollbar-hidden" data-testid="nf-inputs-peelable">
-                  {peelableSources.map((candidate) => (
-                    <div className="nf-candidate-row" key={candidate.nodeId}>
-                      <span className="nf-candidate-label" title={candidate.title}>
-                        {candidate.title}
-                      </span>
-                      <span className="nf-chip">{PEELABLE_SOURCE_TYPE_LABELS[candidate.nodeType]}</span>
-                      <span className="nf-chip">{candidate.hasContent ? '有内容' : '空'}</span>
-                      <button
-                        type="button"
-                        className="nf-btn ghost"
-                        disabled={Boolean(candidate.blockedReason)}
-                        title={candidate.blockedReason ?? '从内部图移除这张卡，运行实例时再传入'}
-                        onClick={() => peelSource(candidate)}
-                      >
-                        转为外部输入
-                      </button>
-                    </div>
-                  ))}
-                </div>
-              </section>
-            )}
-          </div>
-        )}
         {capability && showVersions && (
           <CompositeVersionSheet
             capability={capability}
@@ -1337,7 +1030,6 @@ export function CompositeCanvasEditor({
               if (!editor) return
               const nextBase: CompositeManifest = { ...loaded, version }
               setBase(nextBase)
-              setExplicitInputs(null)
               setPolicy(compositeEditorPolicyFromManifest(nextBase))
               setLoadFailed(false)
               void loadManifestIntoEditor(editor, nextBase).catch(reportLoadFailure)
@@ -1359,16 +1051,51 @@ export function CompositeCanvasEditor({
           ))}
         </div>
       )}
-      {preview && (
-        <CompositePublishPreview
-          capabilityName={base?.name ?? ''}
-          baseManifest={preview.base}
-          nextManifest={preview.next}
-          validationIssues={preview.issues}
-          busy={busy}
-          onCancel={() => setPreview(null)}
-          onConfirm={() => void confirmPublish()}
-        />
+      {planGraph && (
+        <ModalShell size="l" className="wf-save-modal" title="保存节点流" ariaLabel="保存节点流" bodyClassName="scrollbar-hidden" onClose={() => !busy && setSaveGraph(null)}
+          closeOnEscape={!busy} closeOnOverlay={!busy}
+          footer={<>
+            <button type="button" className={modalBtn('secondary')} disabled={busy} onClick={() => setSaveGraph(null)}>返回编辑</button>
+            <button type="button" className={modalBtn('secondary')} disabled={busy}
+              title="下次打开编辑时继续" onClick={() => void saveDraft()}>保存草稿</button>
+            <button type="button" className={modalBtn('primary')}
+              disabled={busy || Boolean(capability?.latestVersion && !publishedBaseline && !baselineFailed)}
+              onClick={() => void publish()}>
+              {busy ? '处理中…' : '发布新版本'}
+            </button>
+          </>}>
+          <div className="wf-composite">
+            <CompositeSaveSettings graph={planGraph} existing={base?.inputs} choices={choices} onChoices={setChoices}
+              policy={policy} onPolicy={setPolicy} manifest={savePreview?.manifest} disabled={busy} />
+            {capability && (
+              <section className="wf-save-section" aria-label="版本与标识">
+                <h3>版本与标识</h3>
+                <ul className="wf-save-summary-list">
+                  <li><span>节点流 ID</span><small>{capability.id}</small></li>
+                  <li><span>新版本</span><small>{versionLabel(version)}</small></li>
+                </ul>
+              </section>
+            )}
+            {publishedBaseline && savePreview && (
+              <CompositePublishImpact previous={publishedBaseline} next={savePreview.manifest} />
+            )}
+            {!publishedBaseline && capability?.latestVersion && (
+              <section className="wf-save-section" aria-label="发布影响">
+                <p className="wf-save-hint">
+                  {baselineFailed ? '暂时无法显示升级影响。已有实例继续使用原版本。' : '正在检查新版本的影响…'}
+                </p>
+                {baselineFailed && (
+                  <button type="button" className={modalBtn('secondary')} disabled={busy}
+                    onClick={() => void loadPublishedBaseline()}>重新检查</button>
+                )}
+              </section>
+            )}
+            {savePreview?.notes.map((message) => <p className="wf-warning" key={message}>{message}</p>)}
+            {issues.length > 0 && (
+              <div className="modal-error" role="alert">{[...new Set(issues)].map((message) => <p key={message}>{message}</p>)}</div>
+            )}
+          </div>
+        </ModalShell>
       )}
       </div>
     </ModalShell>

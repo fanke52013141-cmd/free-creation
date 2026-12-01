@@ -6,11 +6,11 @@ import { modalBtn } from '../components/modal-btn'
 import { extractTemplateFromSelection, useWorkflowStore } from '../stores/workflow'
 import { deriveGraph } from './graph'
 import { buildCompositeManifestFromGraph } from '../composite/build-manifest'
-import type { CompositeManifest } from '@shared/composite/manifest'
-import { COMPOSITE_PORT_TYPE_LABELS } from '@shared/composite/input-plan'
-import type { CompositeCapabilitySummary } from '@shared/composite/types'
+import { defineCompositeInputs, inputPlanGraphFromCanvas } from '@shared/composite/input-plan'
+import { CompositeSaveSettings } from '../composite/CompositeSaveSettings'
+import type { SaveInputChoices } from '../composite/save-inputs'
+import { compositeEditorPolicyFromManifest } from '../composite/editor-policy'
 import type { NodeCardShape } from './NodeCardShape'
-import { useCanvasEditRequestStore } from '../stores/canvas-edit-request'
 import { useAppStore } from '../stores/app'
 import '../library/library.css'
 import './workflow-save-inputs.css'
@@ -24,21 +24,6 @@ interface Props {
 
 type SaveKind = 'template' | 'resource' | 'composite'
 
-interface CompositePreview {
-  manifest: CompositeManifest
-  warnings: string[]
-  buildError: string | null
-}
-
-/**
- * 保存节点弹窗（IA v3，2026-11-30：保存与设计接口分离）。
- *
- * 弹窗只负责「命名 + 选择保存方式」：组合节点模式下展示系统按推荐默认生成的
- * 只读接口摘要，不再承载任何接口编辑；剥离源卡、公开端口、改名、必填、基数、
- * 默认值等操作统一收口到全屏编辑器 CompositeCanvasEditor。
- * 两个出口：「直接保存」（默认推荐，一步发布）与「保存并去编辑接口」
- * （发布后经 canvas-edit-request store 打开全屏编辑器）。
- */
 export function WorkflowSaveDialog({
   editor,
   nodeIds,
@@ -51,10 +36,13 @@ export function WorkflowSaveDialog({
   const [saveKind, setSaveKind] = useState<SaveKind>('template')
   const [capabilityId, setCapabilityId] = useState('')
   const [version, setVersion] = useState('1.0')
-  const [preview, setPreview] = useState<CompositePreview | null>(null)
+  const [choices, setChoices] = useState<SaveInputChoices>({})
+  const [policy, setPolicy] = useState(() => compositeEditorPolicyFromManifest(null))
+  const [selection, setSelection] = useState<ReturnType<typeof deriveGraph> | null>(null)
+  const [fallbackId] = useState(nextFallbackCapabilityId)
+  const draftRevision = useRef<{ id: string; revision: number } | null>(null)
   const nameRef = useRef<HTMLInputElement | null>(null)
   const saveWorkflow = useWorkflowStore((state) => state.save)
-  const requestEdit = useCanvasEditRequestStore((state) => state.requestEdit)
   const nodes = useMemo(
     () =>
       nodeIds
@@ -63,52 +51,33 @@ export function WorkflowSaveDialog({
     [editor, nodeIds]
   )
 
-  // 进入组合模式：按推荐默认构建一次（不传 inputPlan，构建器内部走默认决策）。
-  const enterComposite = (): void => {
-    const graph = deriveGraph(editor)
-    const selectedNodeIds = nodes.map((node) => node.id)
-    const built = buildCompositeManifestFromGraph({
-      capabilityId: capabilityId.trim() || slugify(name) || nextFallbackCapabilityId(),
-      name: name.trim() || '未命名组合',
-      version: version.trim() || '1.0',
-      nodes: graph.nodes,
-      edges: graph.edges,
-      selectedNodeIds
-    })
-    setPreview(
-      built.ok
-        ? { manifest: built.manifest, warnings: built.warnings, buildError: null }
-        : {
-            manifest: {} as CompositeManifest,
-            warnings: built.warnings,
-            buildError: built.issues.map((issue) => `${issue.path}: ${issue.message}`).join('；')
-          }
-    )
-  }
+  const selectedNodeIds = nodes.map((node) => node.id)
+  const planGraph = selection && inputPlanGraphFromCanvas({ ...selection, selectedNodeIds })
+  const preview = selection && planGraph && buildCompositeManifestFromGraph({
+    ...selection,
+    selectedNodeIds,
+    capabilityId: capabilityId.trim() || slugify(name) || fallbackId,
+    name: name.trim() || '未命名组合',
+    version: version.trim() || '1.0',
+    executionPolicy: policy,
+    inputPlan: defineCompositeInputs(planGraph, choices)
+  })
 
   const chooseKind = (kind: SaveKind): void => {
     if (kind === saveKind) return
     setSaveKind(kind)
     setError('')
-    if (kind === 'composite') enterComposite()
+    if (kind === 'composite') setSelection(deriveGraph(editor))
   }
 
-  const publishComposite = async (openEditorAfter: boolean): Promise<void> => {
+  const saveComposite = async (): Promise<void> => {
     const title = name.trim()
     if (!title) {
       setError('请填写内容名称')
       return
     }
-    if (!preview || preview.buildError) {
-      setError(preview?.buildError ?? '组合边界尚未构建，请先检查选区')
-      return
-    }
-    const edited: CompositeManifest = {
-      ...preview.manifest,
-      capabilityId: capabilityId.trim() || slugify(title) || nextFallbackCapabilityId(),
-      name: title,
-      version: version.trim() || '1.0'
-    }
+    if (!preview?.ok) return
+    const edited = preview.manifest
     setBusy(true)
     setError('')
     try {
@@ -117,36 +86,20 @@ export function WorkflowSaveDialog({
       if (!validated.data.ok) {
         throw new Error(
           validated.data.issues
-            .map((issue) => `[${issue.code}] ${issue.path}: ${issue.message}`)
+            .map((issue) => issue.message)
             .join('；')
         )
       }
-      const draft = await window.api.composite.draftSave({ manifest: edited })
-      if (!draft.ok) throw new Error(draft.error.message)
-      const published = await window.api.composite.publish({
+      const draft = await window.api.composite.draftSave({
         manifest: edited,
-        expectedRevision: draft.data.revision
+        expectedRevision: draftRevision.current?.id === edited.capabilityId ? draftRevision.current.revision : 0
       })
-      if (!published.ok) throw new Error(published.error.message)
-      if (openEditorAfter) {
-        const summary: CompositeCapabilitySummary = {
-          id: edited.capabilityId,
-          name: edited.name,
-          description: edited.description ?? '',
-          tags: edited.tags ?? [],
-          latestVersion: edited.version,
-          archived: false,
-          createdAt: currentTimestamp(),
-          updatedAt: currentTimestamp()
-        }
-        requestEdit(summary)
-      }
-      toast(
-        openEditorAfter
-          ? `已保存组合节点「${title}」，正在打开接口编辑器`
-          : `已保存组合节点「${title}」`
-      )
-      onSaved('composite', title)
+      if (!draft.ok) throw new Error(draft.error.message)
+      draftRevision.current = { id: edited.capabilityId, revision: draft.data.revision }
+      const published = await window.api.composite.publish({ manifest: edited, expectedRevision: draft.data.revision })
+      if (!published.ok) throw new Error(`节点流暂未发布，修改已保存为草稿。${published.error.message}`)
+      toast(`已保存节点流「${edited.name}」`)
+      onSaved('composite', edited.name)
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause))
     } finally {
@@ -222,16 +175,17 @@ export function WorkflowSaveDialog({
   const kindOptions: { id: SaveKind; label: string; disabled: boolean }[] = [
     { id: 'template', label: '流程模板', disabled: false },
     { id: 'resource', label: '素材资源', disabled: !resourceEnabled },
-    { id: 'composite', label: '组合节点', disabled: nodes.length < 1 }
+    { id: 'composite', label: '节点流', disabled: nodes.length < 1 }
   ]
-  const canPublish = Boolean(preview && !preview.buildError && preview.manifest.outputs?.length)
+  const canPublish = Boolean(preview?.ok && preview.manifest.outputs.length)
 
   return (
     <ModalShell
-      size="m"
+      size={saveKind === 'composite' ? 'l' : 'm'}
       title="保存节点"
-      className="workflow-save-dialog"
+      className={saveKind === 'composite' ? 'workflow-save-dialog wf-save-modal' : 'workflow-save-dialog'}
       ariaLabel="保存节点"
+      bodyClassName="scrollbar-hidden"
       onClose={() => !busy && onClose()}
       closeOnEscape={!busy}
       closeOnOverlay={!busy}
@@ -245,21 +199,12 @@ export function WorkflowSaveDialog({
             </button>
             <button
               type="button"
-              className={modalBtn('secondary')}
-              data-testid="wf-save-edit"
-              disabled={busy || !canPublish}
-              onClick={() => void publishComposite(true)}
-            >
-              {busy ? '保存中…' : '保存并去编辑接口'}
-            </button>
-            <button
-              type="button"
               className={modalBtn('primary')}
               data-testid="wf-save-direct"
               disabled={busy || !canPublish}
-              onClick={() => void publishComposite(false)}
+              onClick={() => void saveComposite()}
             >
-              直接保存
+              {busy ? '保存中…' : '保存节点流'}
             </button>
           </>
         ) : (
@@ -288,14 +233,14 @@ export function WorkflowSaveDialog({
           event.stopPropagation()
           if (
             event.key === 'Enter' &&
+            saveKind !== 'composite' &&
             !busy &&
             event.target instanceof HTMLInputElement &&
-            event.target.type === 'text' &&
+            event.target === nameRef.current &&
             !event.nativeEvent.isComposing
           ) {
             event.preventDefault()
-            if (saveKind === 'composite') void publishComposite(false)
-            else void save()
+            void save()
           }
         }}
       >
@@ -332,11 +277,18 @@ export function WorkflowSaveDialog({
 
         {saveKind === 'composite' && (
           <div className="wf-composite">
-            <details className="wf-advanced">
-              <summary>高级设置（组合 ID、版本）</summary>
+            {planGraph && (
+              <CompositeSaveSettings graph={planGraph} choices={choices} onChoices={setChoices}
+                policy={policy} onPolicy={setPolicy} manifest={preview?.ok ? preview.manifest : undefined} disabled={busy} />
+            )}
+            {preview && !preview.ok && (
+              <div className="modal-error" role="alert">{preview.issues.map((issue) => issue.message).join('；')}</div>
+            )}
+            <section className="wf-save-section" aria-label="版本与标识">
+              <h3>版本与标识</h3>
               <div className="wf-advanced-body">
                 <label className="library-form-field">
-                  <span>组合 ID（留空由名称生成）</span>
+                  <span>节点流 ID（留空由名称生成）</span>
                   <input
                     maxLength={80}
                     value={capabilityId}
@@ -357,62 +309,8 @@ export function WorkflowSaveDialog({
                   />
                 </label>
               </div>
-            </details>
-
-            {preview?.buildError && (
-              <div className="modal-error" role="alert" style={{ marginTop: 12 }}>
-                {preview.buildError}
-              </div>
-            )}
-
-            {preview && !preview.buildError && (
-              <section className="wf-readonly" aria-label="接口摘要" data-testid="wf-readonly">
-                <p className="wf-readonly-hint">
-                  接口按推荐默认生成，只读展示；需要调整请点「保存并去编辑接口」。
-                </p>
-                <div className="wf-ro-line">
-                  <span className="wf-ro-label">内部节点</span>
-                  <span className="wf-ro-value">{preview.manifest.graph.nodes.length} 个</span>
-                </div>
-                <div className="wf-ro-group">
-                  <h4>
-                    使用时需要提供
-                    <span className="wf-count">{preview.manifest.inputs.length}</span>
-                  </h4>
-                  {preview.manifest.inputs.length === 0 && (
-                    <p className="wf-ro-empty">无，可直接运行</p>
-                  )}
-                  {preview.manifest.inputs.map((input) => (
-                    <div className="wf-ro-line" key={input.id} data-testid={`wf-ro-input-${input.id}`}>
-                      <span className="wf-ro-title">{input.label}</span>
-                      <span className="wf-type-badge">
-                        {COMPOSITE_PORT_TYPE_LABELS[input.type]}
-                      </span>
-                      <span className="wf-ro-state">{input.required ? '必填' : '可选'}</span>
-                    </div>
-                  ))}
-                </div>
-                <div className="wf-ro-group">
-                  <h4>
-                    会产出
-                    <span className="wf-count">{preview.manifest.outputs.length}</span>
-                  </h4>
-                  {preview.manifest.outputs.map((output) => (
-                    <div className="wf-ro-line" key={output.id} data-testid={`wf-ro-output-${output.id}`}>
-                      <span className="wf-ro-title">{output.label}</span>
-                      <span className="wf-type-badge">
-                        {COMPOSITE_PORT_TYPE_LABELS[output.type]}
-                      </span>
-                    </div>
-                  ))}
-                </div>
-                {preview.warnings.map((warning) => (
-                  <p className="wf-warning" key={warning}>
-                    {warning}
-                  </p>
-                ))}
-              </section>
-            )}
+            </section>
+            {preview?.warnings.map((warning) => <p className="wf-warning" key={warning}>{warning}</p>)}
           </div>
         )}
         {error && (
@@ -437,8 +335,4 @@ let fallbackCapabilitySeq = 0
 function nextFallbackCapabilityId(): string {
   fallbackCapabilitySeq += 1
   return `composite-${Date.now()}-${fallbackCapabilitySeq}`
-}
-
-function currentTimestamp(): number {
-  return Date.now()
 }

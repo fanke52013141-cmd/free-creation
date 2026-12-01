@@ -1,4 +1,4 @@
-// 节点流编辑页外壳契约（2026-11-23 用户裁决：恢复真·全屏 + 纯黑顶栏，右下角四个按钮全要）。
+// 节点流编辑页外壳契约：真·全屏、纯黑顶栏和右下角的三个编辑动作。
 // 背景：2026-11-11 起编辑页是铺满窗口的全屏页；11-21「弹窗统一」把它并进了 XL 弹窗档
 //（96vw×92vh、圆角、统一标题栏），覆盖掉了 11-11「全屏编辑」与 11-16「纯黑顶栏」两条裁决。
 // 源码级门禁：防再次被并回弹窗壳；「确实铺满窗口」由 scripts/acceptance/nf-user-walkthrough.cjs 真机断言。
@@ -44,7 +44,7 @@ describe('节点流编辑页外壳：真·全屏 + 纯黑顶栏', () => {
     )
   })
 
-  it('自有纯黑顶栏（仅显示名称），不显示统一标题栏与右上角 X', () => {
+  it('自有纯黑顶栏，不显示统一标题栏与右上角 X', () => {
     expect(editorSource).toContain('hideHeader')
     expect(editorSource).toContain('<header className="composite-canvas-topbar">')
     expect(editorSource).toContain('id="composite-canvas-title"')
@@ -52,16 +52,16 @@ describe('节点流编辑页外壳：真·全屏 + 纯黑顶栏', () => {
     expect(editorCssSource).toMatch(/\.composite-canvas-topbar \{[^}]*用户裁决 2026-11-16/)
   })
 
-  it('右下角四个按钮齐全：历史版本 / 保存 / 另存为新版本 / 取消', () => {
-    const barStart = editorSource.indexOf('className="nf-action-bar"')
-    const barEnd = editorSource.indexOf('{capability && showVersions', barStart)
-    expect(barStart).toBeGreaterThan(-1)
-    expect(barEnd).toBeGreaterThan(barStart)
-    const bar = editorSource.slice(barStart, barEnd)
-    for (const label of ['历史版本', '保存', '另存为新版本', '取消']) expect(bar).toContain(label)
-    expect(editorCssSource).toMatch(
-      /\.nf-action-bar \{\s*position: absolute;\s*right: 16px;\s*bottom: 14px;/
-    )
+  it('历史版本、保存和取消在右下角，保存面板区分草稿和发布', () => {
+    const topbar = editorSource.slice(editorSource.indexOf('<header className="composite-canvas-topbar">'), editorSource.indexOf('</header>'))
+    const actionsStart = editorSource.indexOf('<div className="nf-action-bar"')
+    const actions = editorSource.slice(actionsStart, editorSource.indexOf('</div>', actionsStart))
+    expect(topbar).not.toContain('<button')
+    expect(actions.match(/<button\b/g)).toHaveLength(3)
+    for (const label of ['历史版本', '保存', '取消']) expect(actions).toContain(label)
+    expect(editorSource).toContain('>保存草稿</button>')
+    expect(editorSource).toContain('发布新版本')
+    expect(editorCssSource).toMatch(/\.nf-action-bar \{[^}]*position: absolute;[^}]*right: 16px;[^}]*bottom: 14px;/)
   })
 
   it('真机走查断言「确实铺满窗口」与自有顶栏（再被并回弹窗壳会直接失败）', () => {

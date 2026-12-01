@@ -126,7 +126,7 @@ describe('节点流条目卡片：无「运行」按钮，编辑名称入口接�
     expect(editorSource).toContain('useWorkflowStore.getState().update(target.template.id')
     expect(editorSource).toContain('templatePayloadFromGraph(deriveGraph(editor))')
     // 条目没有历史版本与发布：动作栏与版本弹层都以 capability 为门槛。
-    expect(editorSource).toContain('onClick={() => void (capability ? saveDraft() : saveTemplateEntry())}')
+    expect(editorSource).toContain('onClick={() => capability ? refreshPlanGraph() : void saveTemplateEntry()}')
     expect(editorSource).toContain('{capability && showVersions && (')
   })
 

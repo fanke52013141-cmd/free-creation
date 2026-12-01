@@ -1293,3 +1293,12 @@ GUI 节点流面板条目卡片移除「运行」按钮（运行走画布既有�
 - 首页重载按钮打包版可用：非 DEV 分支直接 `location.reload()`，沿用 `dev.renderer_reload` 口径，不新增事件。
 - 证据：composite 24 文件 + UI 门禁 5 文件共 195 用例、`composite-input-plan`（10）/`composite-explicit-inputs-gui`（9）全绿；真实浏览器 `scripts/accept-composite-explicit-inputs.cjs`（vite + msedge）A/B 双段 `ACCEPTANCE PASS`，截图 `qa/composite-explicit-inputs/{A-save-dialog,B-editor-pop}.png`。`verify:logging` 通过。
 - 未覆盖：真实 Electron 诊断包字段抽查（本轮验收在浏览器 mock 下完成，未在桌面宿主导出诊断包核对字段）；编辑页渲染期 `setDirty(true)` 为 HEAD 既有 React 警告，已登记 BACKLOG 未闭环边界，不属本次日志范围。
+
+### 2026-12-01 节点流保存阶段配置
+
+- GUI 可在首次封装或保存已有流程时确认输入与运行策略。草稿、校验和发布沿用既有 `composite.validate`、`composite.draft.save`、`composite.publish` 及仓储 `composite.draft.*` / `composite.publish.*` 诊断，保留修订冲突及版本失败原因。面板内的选择与返回编辑只影响临时状态，不产生仓储事件。日志保持原脱敏边界，节点正文、素材路径和默认值不进入诊断。
+- CLI/MCP 继续用相同 manifest 的 `inputs`、`executionPolicy` 及既有校验/草稿/发布操作，无 Schema 变化。验收覆盖 Edge 隔离夹具中的未确认不发布、取消不写草稿、端口默认值、草稿保存与二次发布，以及既有 Agent 契约和日志门禁。隔离目录的 Electron 验收通过首版发布、草稿落盘与恢复、二次发布及升级，CLI 交叉复核草稿和运行结果。未实测真实供应商执行。
+
+### 2026-12-01 节点流一次保存
+
+- 保存页摘要和升级影响为本地呈现。保存和发布继续复用 composite.validate、composite.draft.save、composite.publish 和仓储诊断；失败或修订冲突仍保留既有原因码，UI 在当前页回显问题。不新增日志事件和运行请求，CLI/MCP 共享 manifest 和操作 Schema 保持兼容。

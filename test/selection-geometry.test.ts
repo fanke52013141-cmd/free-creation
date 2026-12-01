@@ -66,6 +66,7 @@ describe('multi-selection decoration geometry', () => {
     expect(appSource).not.toContain('.canvas-selection-corner')
     expect(surfaceSource).not.toMatch(/\.tl-selection__bg\s*\{[^}]*display:\s*none/)
     expect(appSource).toContain('.tl-selection__bg:not(:has(.canvas-selection-underlay))')
+    expect(appSource).toMatch(/\.canvas-selection-underlay \{[^}]*border: 1px dashed #fff;/)
     expect(appSource).toContain('.tl-corner-handle')
     expect(appSource).toContain('display: none !important;')
     expect(surfaceSource).not.toMatch(

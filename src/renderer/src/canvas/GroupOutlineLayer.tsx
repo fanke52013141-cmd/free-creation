@@ -10,6 +10,7 @@ import {
 import { markUndoPoint } from './history'
 import { beginConnectionDrag } from './connection-drag'
 import { batchConnectionFromSelection } from './batch-connection'
+import { NODE_PORT_OUTSET, NODE_PORT_SIZE } from './edge-geometry'
 import { nodePageIndex } from './node-page-index'
 import {
   collapsedGroupNodeIds,
@@ -62,6 +63,7 @@ interface SelectionOutline {
   height: number
   hostLeft: number
   hostTop: number
+  zoom: number
   batchSource: ConnectionFrom | null
 }
 
@@ -276,6 +278,7 @@ export function GroupOutlineLayer({
         ...geometry,
         hostLeft: hostBounds.left,
         hostTop: hostBounds.top,
+        zoom,
         batchSource: batchConnectionFromSelection(editor, selectedIds)
       }
       setSelection((current) =>
@@ -286,6 +289,7 @@ export function GroupOutlineLayer({
         current.height === nextSelection.height &&
         current.hostLeft === nextSelection.hostLeft &&
         current.hostTop === nextSelection.hostTop &&
+        current.zoom === nextSelection.zoom &&
         batchKey(current.batchSource) === batchKey(nextSelection.batchSource)
           ? current
           : nextSelection
@@ -398,8 +402,12 @@ export function GroupOutlineLayer({
           className="canvas-selection-batch-port"
           aria-label={`批量连接 ${selection.batchSource.memberIds?.length ?? 0} 个节点`}
           style={{
-            left: selection.hostLeft + selection.left + selection.width,
-            top: selection.hostTop + selection.top + selection.height / 2
+            // 选框留白是屏幕像素，输出端口的命中区则随画布缩放。
+            left:
+              selection.hostLeft + selection.left + selection.width +
+              Math.max(0, (NODE_PORT_OUTSET + NODE_PORT_SIZE / 2) * selection.zoom - SELECTION_FRAME_OUTSET_PX),
+            top: selection.hostTop + selection.top + selection.height / 2,
+            ['--batch-port-zoom' as string]: selection.zoom
           }}
           onPointerDown={(event) => {
             event.preventDefault()

@@ -186,11 +186,14 @@ function ok(res, label) {
       const dialog = page.locator('.workflow-save-dialog')
       await dialog.waitFor({ timeout: 10000 })
       await dialog.locator('input').first().fill(name)
-      await dialog.locator('label:has-text("组合节点") input[type="radio"]').check()
+      await dialog.getByTestId('wf-kind-composite').click()
       await dialog.locator('input[placeholder="character-design"]').fill(capabilityId)
+      if (capabilityId === 'gui-copy-polish') {
+        await dialog.getByTestId('save-port-in-text').getByText('运行时提供').click()
+      }
       await sleep(400)
       await shot(`save-dialog-${capabilityId}`)
-      await dialog.locator('button:has-text("保存并发布组合")').click()
+      await dialog.getByRole('button', { name: '保存节点流', exact: true }).click()
       await dialog.waitFor({ state: 'detached', timeout: 30000 })
     }
     await saveSelectionAsComposite('文案整理', 'gui-copy-polish', text1)
@@ -284,9 +287,26 @@ function ok(res, label) {
       await sleep(800)
     }
     await editButton('文案整理')
+    const editActions = page.getByRole('group', { name: '节点流编辑动作' })
+    const editActionLabels = (await editActions.getByRole('button').allTextContents()).map((label) => label.trim())
+    const actionBounds = await editActions.boundingBox()
+    const editorBounds = await page.locator('.composite-canvas-overlay').boundingBox()
+    if (
+      editActionLabels.join('/') !== '历史版本/保存/取消' ||
+      !actionBounds || !editorBounds ||
+      Math.abs(editorBounds.x + editorBounds.width - actionBounds.x - actionBounds.width - 16) > 2 ||
+      Math.abs(editorBounds.y + editorBounds.height - actionBounds.y - actionBounds.height - 14) > 2
+    ) throw new Error(`EDITOR_ACTIONS_NOT_BOTTOM_RIGHT:${JSON.stringify({ editActionLabels, actionBounds, editorBounds })}`)
+    await shot('editor-actions-bottom-right')
+    await editActions.getByRole('button', { name: '历史版本', exact: true }).click()
+    const versionSheet = page.getByRole('dialog', { name: '历史版本', exact: true })
+    await versionSheet.getByRole('button', { name: '关闭历史版本' }).click()
+    await versionSheet.waitFor({ state: 'detached' })
+    check('GUI 编辑动作栏位于右下角，三个入口可见，历史版本正常打开和关闭')
     const innerCard = () => page.locator('.composite-canvas-stage .node-card-wrap:has([data-node-type="text"])').first()
     await typeIntoCard(innerCard(), '内部说明（草稿修改）')
-    await page.click('.nf-action-bar button[title^="暂存当前内容"]')
+    await page.getByTestId('nf-save-open').click()
+    await page.getByRole('dialog', { name: '保存节点流' }).getByRole('button', { name: '保存草稿', exact: true }).last().click()
     await shot('draft-saved')
     // 保存反馈为 toast（无状态元素）：以 CLI 草稿落盘为准轮询复核。
     let draftAfterSave = null
@@ -296,7 +316,7 @@ function ok(res, label) {
       await sleep(400)
     }
     if (!JSON.stringify(draftAfterSave.manifest).includes('草稿修改')) throw new Error('DRAFT_CONTENT_MISSING')
-    await page.click('.nf-action-bar button[title="退出编辑，返回画布"]')
+    await editActions.getByRole('button', { name: '取消', exact: true }).click()
     await page.waitForSelector('.composite-canvas-overlay', { state: 'detached', timeout: 10000 })
     check('GUI 编辑→修改正文→保存草稿→取消关闭（CLI 复核草稿内容）')
 
@@ -309,21 +329,19 @@ function ok(res, label) {
     await shot('draft-restored')
     check('GUI 重新编辑自动恢复草稿（正文与修订号 CLI 复核）')
     // 另存为新版本：版本号自动递增（无手动输入），发布预览后确认。
-    await page.click('.nf-action-bar button[title^="以当前内容发布"]')
-    const previewDialog = page.locator('.composite-publish-preview')
-    await previewDialog.waitFor({ timeout: 20000 })
-    const previewText = await previewDialog.innerText()
-    if (!previewText.includes('基准 v1.0') || !previewText.includes('目标 v2.0'))
-      throw new Error(`PREVIEW_VERSIONS_MISSING:${previewText.slice(0, 200)}`)
-    if (!previewText.includes('接口差异') || !previewText.includes('引用版本'))
-      throw new Error(`PREVIEW_SECTIONS_MISSING:${previewText.slice(0, 200)}`)
-    await shot('publish-preview-2.0')
-    await previewDialog.locator('button:has-text("确认发布")').click()
+    await page.getByTestId('nf-save-open').click()
+    const impact = page.getByTestId('composite-publish-impact')
+    await impact.waitFor({ timeout: 20000 })
+    const previewText = await impact.innerText()
+    if (!previewText.includes('发布 v2.0') || !previewText.includes('当前最新版本是 v1.0'))
+      throw new Error('PUBLISH_IMPACT_VERSIONS_MISSING')
+    await shot('publish-impact-2.0')
+    await page.getByRole('button', { name: '发布新版本', exact: true }).click()
     await page.waitForSelector('.composite-canvas-overlay', { state: 'detached', timeout: 30000 })
     const inner20 = ok(await cli(dir, ['composite', 'get'], { capabilityId: 'gui-copy-polish', version: '2.0' }), 'GET_20')
     if (!JSON.stringify(inner20.manifest).includes('草稿修改')) throw new Error('PUBLISHED_20_CONTENT_MISSING')
     await shot('published-2.0')
-    check('GUI 发布预览（基准/目标版本+接口差异+引用版本）→ 确认发布 2.0')
+    check('GUI 保存页展示版本影响，一次操作发布 2.0')
 
     // ── 6. 旧实例仍固定 1.0：再运行，输出不含草稿修改 ──
     const graphNow = ok(await cli(dir, ['graph', 'get'], { projectId }), 'GRAPH_GET')
@@ -487,7 +505,8 @@ function ok(res, label) {
     // 保存草稿 → 取消关闭 → 草稿持久化。
     await editButton('文案整理')
     await typeIntoCard(innerCard(), '内部说明（临时保存）')
-    await page.click('.nf-action-bar button[title^="暂存当前内容"]')
+    await page.getByTestId('nf-save-open').click()
+    await page.getByRole('dialog', { name: '保存节点流' }).getByRole('button', { name: '保存草稿', exact: true }).last().click()
     let draftSavedClose = null
     for (let i = 0; i < 20; i++) {
       draftSavedClose = ok(await cli(dir, ['composite', 'draft', 'get'], { capabilityId: 'gui-copy-polish' }), 'DRAFT_SAVE_CLOSE')
@@ -495,12 +514,12 @@ function ok(res, label) {
       await sleep(400)
     }
     if (!JSON.stringify(draftSavedClose.manifest).includes('临时保存')) throw new Error('SAVE_NOT_PERSISTED')
-    await page.click('.nf-action-bar button[title="退出编辑，返回画布"]')
+    await editActions.getByRole('button', { name: '取消', exact: true }).click()
     await page.waitForSelector('.composite-canvas-overlay', { state: 'detached', timeout: 10000 })
     // 修改但不保存 → 取消即退出（无确认）→ 草稿不含未保存修改。
     await editButton('文案整理')
     await typeIntoCard(innerCard(), '内部说明（将被放弃）')
-    await page.click('.nf-action-bar button[title="退出编辑，返回画布"]')
+    await editActions.getByRole('button', { name: '取消', exact: true }).click()
     await page.waitForSelector('.composite-canvas-overlay', { state: 'detached', timeout: 10000 })
     await shot('cancel-close-no-confirm')
     const draftDiscard = ok(await cli(dir, ['composite', 'draft', 'get'], { capabilityId: 'gui-copy-polish' }), 'DRAFT_DISCARD')

@@ -1,6 +1,4 @@
-/* 2026-11-30 保存节点弹窗（IA v3：保存与设计接口分离）。
-   弹窗只负责命名与保存方式；组合节点模式展示只读接口摘要，
-   接口编辑统一收口到全屏编辑器。颜色/圆角沿用 ui-foundation 令牌。 */
+/* 保存面板使用公共弹窗与主题令牌。 */
 
 /* ── 保存方式分段控件 ─────────────────────────────────────────────── */
 
@@ -48,123 +46,40 @@
   margin-top: 16px;
 }
 
-.wf-advanced summary {
-  color: var(--muted);
-  font-size: 12px;
-  cursor: pointer;
-  user-select: none;
-}
-
-.wf-advanced summary:hover {
-  color: var(--txt);
-}
-
 .wf-advanced-body {
   display: grid;
   grid-template-columns: 1fr 120px;
   gap: 12px;
-  margin-top: 10px;
 }
-
-/* ── 只读接口摘要 ────────────────────────────────────────────────── */
-
-.wf-readonly {
-  display: grid;
-  gap: 10px;
-  padding: 14px;
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  background: var(--surface-1);
-}
-
-.wf-readonly-hint {
-  margin: 0;
-  color: var(--muted);
-  font-size: 12px;
-  line-height: 1.6;
-}
-
-.wf-ro-group {
-  display: grid;
-  gap: 6px;
-}
-
-.wf-ro-group h4 {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  margin: 4px 0 0;
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--muted);
-}
-
-.wf-count {
-  padding: 1px 7px;
-  border-radius: 999px;
-  background: var(--sunk);
-  color: var(--muted);
-  font-size: 11px;
-  font-weight: 400;
-}
-
-.wf-ro-line {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-  min-height: 30px;
-  padding: 5px 10px;
-  border-radius: 8px;
-  background: var(--sunk);
-  font-size: 12.5px;
-  color: var(--txt);
-}
-
-.wf-ro-label {
-  color: var(--muted);
-}
-
-.wf-ro-value {
-  color: var(--txt);
-}
-
-.wf-ro-title {
-  min-width: 0;
-  flex: 1;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-weight: 500;
-}
-
-.wf-ro-state {
-  color: var(--muted);
-  font-size: 11.5px;
-}
-
-.wf-ro-empty {
-  margin: 0;
-  padding: 5px 10px;
-  color: var(--muted);
-  font-size: 12px;
-}
-
-/* ── 类型徽标 ────────────────────────────────────────────────────── */
-
-.wf-type-badge {
-  padding: 2px 8px;
-  border: 1px solid var(--line);
-  border-radius: 6px;
-  color: var(--txt);
-  font-size: 11px;
-  white-space: nowrap;
-}
-
-/* ── 告警 ───────────────────────────────────────────────────────── */
 
 .wf-warning {
   margin: 0;
   color: #fbbf24;
   font-size: 12.5px;
 }
+.wf-save-settings { display: grid; gap: 14px; padding: 0; margin: 0; border: 0; min-inline-size: 0; }
+.wf-save-section { display: grid; gap: 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface-1); padding: 14px; }
+.wf-save-section h3, .wf-save-node h4, .wf-save-hint { margin: 0; }
+.wf-save-section h3 { font-size: 14px; }
+.wf-save-node h4, .wf-save-hint, .wf-save-section small { color: var(--muted); font-size: 12px; }
+.wf-save-node { border: 1px solid var(--line); border-radius: 8px; }
+.wf-save-node h4 { padding: 8px 10px; }
+.wf-save-columns { display: grid; grid-template-columns: minmax(105px, 2fr) minmax(0, 3fr); gap: 10px; align-items: center; padding: 9px 10px; }
+.wf-save-columns[aria-hidden] { color: var(--muted); font-size: 12px; background: var(--sunk); }
+.wf-save-port { border-top: 1px solid var(--line); font-size: 13px; }
+.wf-save-radio, .wf-save-input-detail { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 14px; }
+.wf-save-radio label, .wf-save-input-detail label { display: inline-flex; align-items: center; gap: 5px; }
+.wf-save-radio input, .wf-save-input-detail input[type='checkbox'] { accent-color: var(--accent, #68d0e6); }
+.wf-save-input-detail { margin: 0 10px 10px; padding: 4px 0 4px 10px; border-left: 2px solid var(--line); color: var(--muted); font-size: 12px; }
+.wf-save-input-detail input:not([type]), .wf-save-section select { min-height: 32px; padding: 4px 8px; border: 1px solid var(--line); border-radius: 7px; background: var(--sunk); color: var(--txt); }
+.wf-save-input-detail input:not([type]) { width: 120px; }
+.wf-save-policy { display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: 13px; }
+.wf-save-policy select { min-width: 150px; }
+
+.modal-shell.wf-save-modal { max-height: min(820px, calc(100vh - 64px)); }
+.wf-save-summary-list { list-style: none; padding: 0; margin: 0; }
+.wf-save-summary-list li { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; padding: 7px 0; }
+.wf-save-summary-list li + li { border-top: 1px solid var(--line); }
+.wf-save-fields { display: grid; gap: 10px; }
+.wf-save-impact-warning { padding: 8px 10px; border-left: 2px solid #dba956; color: var(--txt); font-size: 12px; }
+.wf-save-impact-warning ul { margin: 4px 0 0; padding-left: 18px; }
