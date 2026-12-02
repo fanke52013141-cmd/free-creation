@@ -1,4 +1,5 @@
 import { DesktopAccessError } from './desktop'
+import { unpackAndArchiveComposite } from './composite-unpack-ops'
 import type { CompositeManifest } from '../../shared/composite/manifest'
 import { validateCompositeManifest, validateCompositePublication } from '../../shared/composite/validate'
 import { CompositePublishError } from '../../shared/composite/errors'
@@ -24,6 +25,7 @@ import type { CompositeRunRecord } from '../store/composite-run.repo'
 
 interface CompositeOperationContext {
   diagnostics?: { traceId: string; spanId: string }
+  activeCanvas?: { id: string; graphVersion: number }
 }
 
 function validManifest(value: unknown): CompositeManifest {
@@ -411,6 +413,8 @@ export async function runCompositeOperation(
       return findCompositeReferences(capabilityId)
     }
     case 'composite.delete': {
+      if (input.unpack === true)
+        return unpackAndArchiveComposite(String(input.capabilityId ?? ''), _context.activeCanvas, _context.diagnostics)
       return deleteCompositeCapabilityChecked(String(input.capabilityId ?? ''))
     }
     default:

@@ -674,13 +674,24 @@ export class LocalAccessService {
           activeProjectId: this.options.activeProjectId,
           diagnostics: { traceId: base.traceId, spanId }
         }
+        const activeCompositeProject = operationId === 'composite.delete' && input.unpack === true
+          ? this.options.activeProjectId?.() : null
+        let activeCanvas: { id: string; graphVersion: number } | undefined
+        if (activeCompositeProject) {
+          if (!this.options.desktop) throw new AccessFailure('RESOURCE_BUSY', 'desktop-ownership')
+          const flushed = await this.options.desktop.run({ action: 'flush', projectId: activeCompositeProject })
+          if (this.options.activeProjectId?.() !== activeCompositeProject)
+            throw new DesktopAccessError('DESKTOP_CHANGED', true)
+          activeCanvas = { id: activeCompositeProject, graphVersion: flushed.graphVersion }
+        }
         result = operationId.startsWith('composite.')
           ? operationId === 'composite.upgrade.apply'
             ? await this.applyCompositeUpgrade(input, () => {
                 metadataCommitted = true
               })
             : await runCompositeOperation(operationId, input, {
-                diagnostics: f7Context.diagnostics
+                diagnostics: f7Context.diagnostics,
+                activeCanvas
               })
           : operationId.startsWith('history.')
             ? runHistoryOperation(operationId, input, {
@@ -693,6 +704,7 @@ export class LocalAccessService {
                 ...f7Context,
                 desktop: this.options.desktop
               })
+        if (operationId === 'composite.delete' && input.unpack === true) metadataCommitted = true
       } else if (
         FLOW_AGENT_OPERATION_IDS.has(operationId) ||
         FLOW_ASSET_OPERATION_IDS.has(operationId)

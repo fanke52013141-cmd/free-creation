@@ -2,7 +2,7 @@
 // 节点流用户视角全流程走查（2026-11-11 新 UI）：
 // 画布建节点 → 保存为节点流 1.0 → 面板卡片三按钮 → 编辑节点（加节点/保存/取消）
 // → 恢复草稿 → 另存为新版本 2.0 → 历史版本弹层切换旧版本 → 编辑基础信息（保存/另存为）
-// → 卡片插入实例 → 删除引用保护 → 删除无引用条目。
+// → 卡片插入实例 → 跨项目拆分并移库 → 移除无引用条目。
 // 隔离数据目录 + [TEST] 窗口标题；截图留证 qa/nf-walkthrough/；退出关闭应用并清理临时目录。
 const { _electron } = require('playwright')
 const { spawn } = require('node:child_process')
@@ -13,7 +13,8 @@ const path = require('node:path')
 const { randomUUID } = require('node:crypto')
 
 const root = path.resolve(__dirname, '..', '..')
-const evidenceDir = path.join(root, 'qa', 'nf-walkthrough')
+const unpackOnly = process.argv.includes('--unpack-only')
+const evidenceDir = path.join(root, 'qa', unpackOnly ? 'nf-unpack' : 'nf-walkthrough')
 const key = () => `${Date.now()}:${randomUUID()}`
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
@@ -92,6 +93,94 @@ function ok(res, label) {
     ok(await cli(dir, ['project', 'open'], { projectId }), 'OPEN')
     await page.waitForSelector('.node-palette', { timeout: 30000 })
     await shot('00-canvas-ready')
+
+    if (unpackOnly) {
+      const capabilityId = 'nf-unpack-fixture'
+      const name = '双项目拆分验收'
+      const input = { id: 'in-text', name: '文本', dir: 'in', type: 'text', required: false, cardinality: 'many' }
+      const output = { id: 'out-text', name: '文本', dir: 'out', type: 'text', required: true, cardinality: 'one' }
+      for (const version of ['1.0', '2.0']) {
+        const manifest = {
+          schemaVersion: 1, runtimeVersion: 2, capabilityId, name, version, inputs: [],
+          outputs: [{ id: 'result', label: '文本', type: 'text', cardinality: 'one', required: true, source: { nodeId: 'b', portId: 'out-text' } }],
+          dependencies: [{ kind: 'node', id: 'text', contractVersion: 3 }],
+          graph: {
+            nodes: ['a', 'b'].map((id, index) => ({
+              id, nodeType: 'text', contractVersion: 3, title: `${version}-${id}`, dx: index * 420, dy: 0,
+              w: 340, h: 300, text: id, ports: [input, output]
+            })),
+            edges: [{ from: { nodeId: 'a', portId: 'out-text' }, to: { nodeId: 'b', portId: 'in-text' } }]
+          }
+        }
+        ok(await cli(dir, ['composite', 'publish'], { manifest }), 'UNPACK_FIXTURE_PUBLISH')
+      }
+      const second = ok(await cli(dir, ['project', 'create'], { name: '[TEST] 拆分副本' }), 'UNPACK_FIXTURE_CREATE')
+      const insert = async (id, version) => {
+        ok(await cli(dir, ['project', 'open'], { projectId: id }), 'UNPACK_FIXTURE_OPEN')
+        for (let attempt = 0; attempt < 5; attempt++) {
+          const graph = ok(await cli(dir, ['graph', 'get'], { projectId: id }), 'UNPACK_FIXTURE_GRAPH')
+          const result = await cli(dir, ['graph', 'patch'], {
+            projectId: id, expectedGraphVersion: graph.graphVersion,
+            ops: [{ action: 'node.create', nodeType: 'composite', title: name, x: 260, y: 180, config: { capabilityId, version } }]
+          })
+          if (result.response?.error?.code === 'REVISION_CONFLICT' && attempt < 4) continue
+          ok(result, 'UNPACK_FIXTURE_INSERT')
+          break
+        }
+      }
+      await insert(projectId, '1.0')
+      await insert(second.meta.id, '2.0')
+      ok(await cli(dir, ['project', 'open'], { projectId }), 'UNPACK_FIXTURE_REOPEN')
+      await page.locator('.node-card-wrap [data-node-type="composite"]').waitFor()
+      await page.getByRole('button', { name: '打开节点流' }).click()
+      const card = page.locator('.workflow-panel .asset-card', { has: page.getByText(name, { exact: true }) })
+      await card.hover()
+      await card.getByRole('button', { name: `删除 ${name}` }).click()
+      const confirm = page.getByRole('dialog', { name: `删除节点流「${name}」` })
+      await confirm.getByText('将拆开 2 个项目里的 2 个实例', { exact: false }).waitFor()
+      await shot('unpack-confirm-two-projects')
+      await confirm.getByRole('button', { name: '删除', exact: true }).click()
+      await card.waitFor({ state: 'hidden', timeout: 15000 })
+      await page.locator('.node-card-wrap [data-node-type="text"]').first().waitFor()
+      for (const [id, version] of [[projectId, '1.0'], [second.meta.id, '2.0']]) {
+        const graph = ok(await cli(dir, ['graph', 'get'], { projectId: id }), 'UNPACK_RESULT')
+        if (graph.nodes.map((item) => item.title).sort().join(',') !== `${version}-a,${version}-b` || graph.edges.length !== 1)
+          throw new Error(`UNPACK_RESULT_WRONG:${id}`)
+      }
+      await shot('unpack-finished')
+      check('桌面删除拆开活动与未打开的两个项目；CLI 读取磁盘核对固定版本、节点和连线')
+      const expectNoInstance = async (label) => {
+        const graph = ok(await cli(dir, ['graph', 'get'], { projectId }), label)
+        if (graph.nodes.some((item) => item.type === 'composite')) throw new Error(`INSTANCE_REMAINED:${label}`)
+      }
+      await insert(projectId, '1.0')
+      ok(await cli(dir, ['composite', 'delete'], { capabilityId, unpack: true }), 'CLI_UNPACK')
+      await expectNoInstance('CLI_UNPACK_RESULT')
+      await insert(projectId, '2.0')
+      const { Client } = require('@modelcontextprotocol/sdk/client/index.js')
+      const { StdioClientTransport } = require('@modelcontextprotocol/sdk/client/stdio.js')
+      const mcp = new Client({ name: 'nf-unpack-acceptance', version: '1.0.0' }, { capabilities: {} })
+      await mcp.connect(new StdioClientTransport({
+        command: require('electron'),
+        args: [path.join(root, 'out/main/local-agent.js'), 'mcp', 'serve', '--profile', 'full', '--stdio', '--data-dir', dir],
+        env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
+        stderr: 'pipe'
+      }))
+      try {
+        const result = await mcp.callTool({
+          name: 'composite_delete',
+          arguments: { input: { capabilityId, unpack: true }, idempotencyKey: key() }
+        })
+        if (result.structuredContent?.status !== 'completed' || result.structuredContent?.data?.deleted !== true)
+          throw new Error(`MCP_UNPACK_FAILED:${JSON.stringify(result)}`)
+        await expectNoInstance('MCP_UNPACK_RESULT')
+      } finally {
+        await mcp.close()
+      }
+      check('CLI 和 MCP 分别通过 unpack 模式拆分实例，并从磁盘复查结果')
+      fs.writeFileSync(path.join(evidenceDir, 'unpack-receipt.json'), JSON.stringify({ ok: true, ...receipt }, null, 2))
+      return
+    }
 
     const latestNodes = async () =>
       ok(await cli(dir, ['graph', 'get'], { projectId, view: 'latest', limit: 200 }), 'GRAPH').nodes
@@ -454,14 +543,23 @@ function ok(res, label) {
     await shot('13-instance-inserted')
     check('卡片点击插入实例，固定 v3.0')
 
-    // ── 9. 删除引用保护：有实例 → 阻断 ──
+    // ── 9. 复制含实例的项目，删除时同时拆分活动项目和未打开的副本 ──
+    const copiedProject = ok(await cli(dir, ['project', 'clone'], {
+      projectId, expectedGraphVersion: graphNow.graphVersion, name: '[TEST] 拆分节点流副本'
+    }), 'CLONE_BEFORE_UNPACK')
     await cardAction('角色到分镜·改', '删除')
-    await sleep(900)
-    const blockedToast = await toastText()
-    if (!blockedToast.includes('无法删除')) throw new Error(`DELETE_NOT_BLOCKED:${blockedToast}`)
-    if (!(await libCard('角色到分镜·改').isVisible())) throw new Error('BLOCKED_DELETE_REMOVED_CARD')
-    await shot('14-delete-blocked')
-    check('删除被引用节点流 → 引用检查阻断并提示')
+    const unpackConfirm = confirmDialog()
+    await unpackConfirm.getByText('将拆开 2 个项目里的 2 个实例', { exact: false }).waitFor()
+    await shot('14-unpack-confirm')
+    await unpackConfirm.getByRole('button', { name: '删除', exact: true }).click()
+    await libCard('角色到分镜·改').waitFor({ state: 'hidden', timeout: 15000 })
+    for (const id of [projectId, copiedProject.meta.id]) {
+      const graph = ok(await cli(dir, ['graph', 'get'], { projectId: id }), 'GRAPH_AFTER_UNPACK')
+      if (graph.nodes.some((item) => item.type === 'composite' && item.title === '角色到分镜·改'))
+        throw new Error(`INSTANCE_NOT_UNPACKED:${id}`)
+      if (graph.nodes.length <= graphNow.nodes.length) throw new Error(`UNPACKED_NODES_MISSING:${id}`)
+    }
+    check('GUI 删除拆分两个项目里的实例，CLI 重新读取两份项目快照核对')
 
     // ── 10. 无引用条目：二次确认后删除 ──
     const text2 = await addNode('输入与素材', '文本')

@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest'
 import {
   SELECTION_FRAME_OUTSET_PX,
   selectionBoundsUnion,
+  selectionDecorationScale,
   selectionGeometryFromPageBounds
 } from '../src/renderer/src/canvas/selection-geometry'
 
@@ -22,7 +23,7 @@ const geometrySource = readFileSync(
 )
 
 describe('multi-selection decoration geometry', () => {
-  it('merges only selected node bounds and applies a stable 12px screen-space margin', () => {
+  it('merges only selected node bounds and applies the supplied screen-space margin', () => {
     expect(SELECTION_FRAME_OUTSET_PX).toBe(12)
     expect(
       selectionBoundsUnion([
@@ -34,7 +35,8 @@ describe('multi-selection decoration geometry', () => {
     const geometry = selectionGeometryFromPageBounds(
       { x: 10, y: 20, maxX: 120, maxY: 90 },
       { left: 5, top: 7 },
-      (point) => ({ x: point.x * 2 + 100, y: point.y * 2 + 200 })
+      (point) => ({ x: point.x * 2 + 100, y: point.y * 2 + 200 }),
+      SELECTION_FRAME_OUTSET_PX
     )
     expect(geometry).toEqual({ left: 103, top: 221, width: 244, height: 164 })
     expect(geometrySource).toContain('const topLeft = pageToScreen')
@@ -57,16 +59,26 @@ describe('multi-selection decoration geometry', () => {
       selectionGeometryFromPageBounds(
         { x: 30, y: 10, maxX: 20, maxY: 40 },
         { left: 0, top: 0 },
-        (point) => point
+        (point) => point,
+        SELECTION_FRAME_OUTSET_PX
       )
     ).toBeNull()
+  })
+
+  it('scales selection decorations with a lower and upper bound', () => {
+    expect(selectionDecorationScale(0.1)).toBe(0.4)
+    expect(selectionDecorationScale(0.25)).toBe(0.5)
+    expect(selectionDecorationScale(1)).toBe(1)
+    expect(selectionDecorationScale(4)).toBe(1.5)
   })
 
   it('custom selection frame stays visible without custom resize or rotation points', () => {
     expect(appSource).not.toContain('.canvas-selection-corner')
     expect(surfaceSource).not.toMatch(/\.tl-selection__bg\s*\{[^}]*display:\s*none/)
     expect(appSource).toContain('.tl-selection__bg:not(:has(.canvas-selection-underlay))')
-    expect(appSource).toMatch(/\.canvas-selection-underlay \{[^}]*border: 1px dashed #fff;/)
+    expect(groupOutlineSource).toContain('Math.max(0.9, 1.25 * decorationScale)')
+    expect(groupOutlineSource).toContain('stroke="#a4afb9"')
+    expect(groupOutlineSource).toContain('${6 * decorationScale} ${4 * decorationScale}')
     expect(appSource).toContain('.tl-corner-handle')
     expect(appSource).toContain('display: none !important;')
     expect(surfaceSource).not.toMatch(

@@ -671,6 +671,8 @@ const api = {
       ipcRenderer.invoke(IPC.composite.references, input),
     delete: (input: {
       capabilityId: string
+      unpack?: boolean
+      expectedGraphVersion?: number
     }): Promise<IpcEnvelope<{ capabilityId: string; deleted: boolean }>> =>
       ipcRenderer.invoke(IPC.composite.delete, input),
     verify: (input: {

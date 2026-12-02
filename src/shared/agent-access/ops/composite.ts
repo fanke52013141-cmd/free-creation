@@ -292,8 +292,8 @@ export const COMPOSITE_OPERATIONS = {
     destructive: true,
     cost: 'none',
     description:
-      '物理删除节点流（发布版本+草稿+能力行）。先做同一引用检查，存在画布实例或嵌套引用时返回 CAPABILITY_IN_USE 且不改动数据',
-    input: z.object({ capabilityId }).strict()
+      '默认物理删除无引用的节点流。unpack=true 时按各实例固定版本拆开全部项目中的画布实例，并归档库条目，保留运行历史和嵌套引用。',
+    input: z.object({ capabilityId, unpack: z.boolean().optional() }).strict()
   }
 } as const
 

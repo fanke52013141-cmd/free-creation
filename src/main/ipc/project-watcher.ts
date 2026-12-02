@@ -79,6 +79,10 @@ export class ProjectFileWatcher {
     this.lastKnownGraphVersion = graphVersion
   }
 
+  notifyExternalWrite(): void {
+    this.checkForExternalChange()
+  }
+
   /** 停止监听并清理资源。 */
   stopWatching(): void {
     if (this.debounceTimer) {

@@ -66,7 +66,7 @@ import {
   createEdge
 } from './graph'
 import { mergeUnsavedLocalRecords, countRestorableRecords } from './external-reload'
-import { NODE_PORT_OUTSET } from './edge-geometry'
+import { NODE_PORT_OUTSET, NODE_PORT_SIZE } from './edge-geometry'
 import { assetNodeTypeFor } from './asset-node-type'
 import { planGraphPatch } from './graph-patch'
 import { planChatPatch } from './chat-patch'
@@ -3520,20 +3520,21 @@ export function CanvasEditor({
           event.stopPropagation()
           return
         }
-        // Selection overlays sit above HTML nodes. Reserve the port's screen-space
-        // hit area before tldraw can interpret the same press as an edge resize.
-        // 纯数学命中：不再每次按下扫描全画布 .port-dot + getBoundingClientRect()。
+        // 选中覆盖层可能遮住端口。补偿命中只覆盖卡外的端口，不接管卡片上的按下。
         if (
           event.button === 0 &&
           editorRef.current &&
           target.closest('.tl-container') &&
-          !target.closest('.port-dot')
+          !target.closest('.node-card-wrap, .port-dot')
         ) {
           const editor = editorRef.current
           const zoom = editor.getCamera().z || 1
           const pagePt = editor.screenToPage({ x: event.clientX, y: event.clientY })
-          const hitPort = findPortNearPagePoint(editor, pagePt, 14 / zoom)
-          if (hitPort) {
+          const hitPort = findPortNearPagePoint(editor, pagePt, (NODE_PORT_SIZE / 2) * zoom)
+          if (hitPort && !editor.getShapeAtPoint(pagePt, {
+            hitInside: true,
+            filter: (shape) => shape.type === 'node-card' && shape.opacity !== 0
+          })) {
             const port = wrapRef.current?.querySelector<HTMLElement>(
               `[data-node-id="${hitPort.shapeId}"] .port-dot.${hitPort.side}[data-port-id="${hitPort.portId}"]`
             )

@@ -655,7 +655,7 @@ app.whenReady().then(async () => {
   registerMediaIpc()
   registerWorkspaceStateIpc()
   registerWindowChromeIpc(() => mainWindow)
-  registerCompositeIpc()
+  registerCompositeIpc(projectWatcher)
   registerDiagnosticsIpc()
   const modelHost = new SqliteModelHost(database)
   const importedLegacyModels = await bootstrapLegacyProvidersToCatalog(modelHost)

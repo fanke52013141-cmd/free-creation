@@ -273,6 +273,21 @@ export const DIAGNOSTICS_EVENTS: Record<string, DiagnosticsEventDefinition> = Ob
       code: 'short',
       capabilityId: 'id'
     }),
+    def('composite.unpack.started', 'info', 'main/agent-access/composite-unpack-ops', {
+      phase: 'short',
+      capabilityId: 'id'
+    }),
+    def('composite.unpack.completed', 'info', 'main/agent-access/composite-unpack-ops', {
+      phase: 'short',
+      capabilityId: 'id',
+      projectCount: 'int',
+      instanceCount: 'int'
+    }),
+    def('composite.unpack.failed', 'warn', 'main/agent-access/composite-unpack-ops', {
+      phase: 'short',
+      capabilityId: 'id',
+      code: 'short'
+    }),
     def('canvas.flow_config.applied', 'info', 'renderer/nodes/specs/agentFlow', { phase: 'short' }),
     def('canvas.flow_config.failed', 'error', 'renderer/nodes/specs/agentFlow', {
       phase: 'short',

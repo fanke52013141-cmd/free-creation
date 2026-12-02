@@ -17,6 +17,7 @@ import { guiWorkflowInputOptions } from '../stores/workflowInput'
 import { runNodeManually } from '../engine/executor'
 import { useGatewayStore } from '../stores/gateway'
 import { useWorkflowStore, type WorkflowTemplate } from '../stores/workflow'
+import { useSaveCoordinator } from '../stores/save-coordinator'
 import { addNodeLibraryEntry, insertPublishedNodeFlow } from './node-library'
 import { CompositeVersionDialog } from '../composite/CompositeVersionDialog'
 import { CompositeCanvasEditor } from '../composite/CompositeCanvasEditor'
@@ -98,6 +99,7 @@ function nextVersionLabel(version: string | null): string {
 
 function WorkflowPanel({
   editor,
+  projectId,
   refreshKey,
   initialCapabilityId,
   onEditNodes,
@@ -105,6 +107,7 @@ function WorkflowPanel({
   onEditTemplateNodes
 }: {
   editor: Editor | null
+  projectId: string
   refreshKey: number
   initialCapabilityId?: string
   onEditNodes: (capability: CompositeCapabilitySummary) => void
@@ -150,40 +153,42 @@ function WorkflowPanel({
     refreshComposites()
   }, [refreshKey, refreshComposites])
 
-  // W3 删除：先做与 CLI/MCP 同一份引用检查；有引用则阻断，无引用需二次确认。
   const handleDeleteComposite = async (
     capability: CompositeCapabilitySummary
   ): Promise<boolean> => {
+    await useSaveCoordinator.getState().flush()
+    if (useSaveCoordinator.getState().phase !== 'saved') {
+      toast('当前画布尚未保存，请保存后再移除节点流。')
+      return false
+    }
     const references = await window.api.composite.references({ capabilityId: capability.id })
     if (!references.ok) {
       toast(`引用检查失败：${references.error.message}`)
       return false
     }
-    const { projectInstances, nestedVersions } = references.data
-    if (projectInstances.length > 0 || nestedVersions.length > 0) {
-      const parts: string[] = []
-      if (projectInstances.length > 0) {
-        const projects = [...new Set(projectInstances.map((instance) => instance.projectName))]
-        parts.push(
-          `${projectInstances.length} 个项目正在用它（${projects.slice(0, 3).join('、')}${projects.length > 3 ? ' 等' : ''}）`
-        )
-      }
-      if (nestedVersions.length > 0) {
-        parts.push(`${nestedVersions.length} 个其他节点流还在引用它`)
-      }
-      toast(`无法删除「${capability.name}」：它还在被 ${parts.join('、')} 使用。请先在画布里删掉用到它的节点，再回来删除。`)
-      return false
-    }
+    const { projectInstances } = references.data
+    const projectCount = new Set(projectInstances.map((instance) => instance.projectId)).size
     if (
       !(await useConfirmStore.getState().confirm({
         title: `删除节点流「${capability.name}」`,
-        message: '它的全部历史版本和草稿都会被删除，无法恢复。',
+        message: projectCount
+          ? `将拆开 ${projectCount} 个项目里的 ${projectInstances.length} 个实例，保留节点与连线，再从库中移除。`
+          : '将从库中移除。操作会检查所有项目中的实例。',
         confirmText: '删除',
         danger: true
       }))
     )
       return false
-    const result = await window.api.composite.delete({ capabilityId: capability.id })
+    await useSaveCoordinator.getState().flush()
+    const listed = await window.api.listProjects()
+    const current = listed.ok ? listed.data.find((project) => project.id === projectId) : undefined
+    if (!current || useSaveCoordinator.getState().phase !== 'saved') {
+      toast('当前项目的保存状态无法确认，请重试。')
+      return false
+    }
+    const result = await window.api.composite.delete({
+      capabilityId: capability.id, unpack: true, expectedGraphVersion: current.graphVersion
+    })
     if (!result.ok) {
       toast(`删除失败：${result.error.message}`)
       return false
@@ -387,7 +392,7 @@ function CompositeCard({
       <button
         type="button"
         className="asset-delete"
-        title="删除节点流（先检查引用，再二次确认）"
+        title="拆开各项目的实例并移除节点流"
         aria-label={`删除 ${capability.name}`}
         onPointerDown={(event) => event.stopPropagation()}
         onClick={(event) => {
@@ -1210,6 +1215,7 @@ export function CanvasSidePanel({
                 searchDestination?.kind === 'workflow' ? searchDestination.id : undefined
               }
               editor={editor}
+              projectId={projectId}
               refreshKey={libraryRefreshKey}
               onEditNodes={(capability) => void openCanvasEdit(capability)}
               onEditInfo={(capability) => setSettingsDialog(capability)}

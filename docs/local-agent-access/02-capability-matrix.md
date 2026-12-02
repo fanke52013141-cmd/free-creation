@@ -252,6 +252,7 @@ A1.4 首包接续：[查询交付台账](08-a1-4-read-only-queries.md)。该包�
 | `composite.upgrade.preview` | verified（公共预检；GUI 升级入口 W3） | 按项目实例实际连线输出阻断项；GUI 入口落地后须移除审计例外 |
 | `composite.run.get` / `composite.run.list` | verified | 运行账本只读，含父子运行/失败阶段/输出摘要 |
 | `composite.archive` | implemented（repo/IPC/外部已通，GUI 入口与引用保护 W3） | 软归档；删除前引用检查未实现 |
+| `composite.delete` | 默认保持物理删除保护；可选 `unpack: true` 与 GUI 共用全项目拆分并移库 | 输入字段加性兼容，输出保持原形；先计划、版本锁定并批量保存图与快照，再归档；历史记录不参与资格判断 |
 
 执行路径复用 `graph.patch`（`nodeType:'composite'` 仅限带 manifest 对象插入）+ `node.execute` + `run.wait` / `output.get`。W2 的发布预览/关闭确认为 GUI 呈现与人工步骤，未新增业务动作；差异预检复用 `planCompositeUpgrade`。详见 [W2 交付](../composite/W2_DELIVERY_2026_11_11.md)。
 

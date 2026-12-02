@@ -381,6 +381,71 @@ export function syncGraphSnapshot(
   return { snapshot: resultSnapshot, changed }
 }
 
+/** Apply a planned instance replacement without rebuilding unrelated canvas records. */
+export function syncUnpackedSnapshot(
+  previous: Pick<import('./types').ProjectFile, 'nodes' | 'edges' | 'groups' | 'tldrawSnapshot'>,
+  next: { nodes: CanvasNode[]; edges: CanvasEdge[]; groups: GroupDecl[]; replacements: ReadonlyMap<string, readonly CanvasNode[]> }
+): unknown {
+  const snapshot = previous.tldrawSnapshot
+  if (!isRecord(snapshot) || !isRecord(snapshot.store)) {
+    if (snapshot !== undefined && snapshot !== null) throw new Error('UNPACK_SNAPSHOT_UNSUPPORTED')
+    const generated = syncGraphSnapshot(undefined, next).snapshot as { store: UnknownRecord }
+    for (const edge of next.edges) {
+      if (edge.connectOrder === undefined) continue
+      const shape = generated.store[toShapeId(edge.id)]
+      if (isRecord(shape) && isRecord(shape.meta)) shape.meta.connectOrder = edge.connectOrder
+    }
+    return generated
+  }
+  const { store: before } = snapshot
+  const projected = syncGraphSnapshot(snapshot, next).snapshot as { store: UnknownRecord }
+  const store = { ...before }
+  const removed = new Set([...next.replacements.keys()].map(toShapeId))
+  const edgeIds = new Set<string>()
+  for (const [id, children] of next.replacements) {
+    const oldShape = before[toShapeId(id)]
+    if (!isRecord(oldShape) || oldShape.type !== 'node-card' || typeof oldShape.parentId !== 'string')
+      throw new Error('UNPACK_SHAPE_MISSING')
+    delete store[toShapeId(id)]
+    for (const node of children) {
+      const child = projected.store[toShapeId(node.id)]
+      if (!isRecord(child)) throw new Error('UNPACK_SHAPE_MISSING')
+      store[toShapeId(node.id)] = { ...child, parentId: oldShape.parentId }
+    }
+  }
+  const oldEdges = new Map(previous.edges.map((edge) => [edge.id, edge]))
+  for (const edge of next.edges) {
+    if (oldEdges.get(edge.id) === edge) continue
+    const id = toShapeId(edge.id)
+    const record = projected.store[id]
+    if (!isRecord(record)) throw new Error('UNPACK_ARROW_MISSING')
+    const original = before[id]
+    const source = store[toShapeId(edge.from.nodeId)]
+    const target = store[toShapeId(edge.to.nodeId)]
+    if (!isRecord(source) || !isRecord(target)) throw new Error('UNPACK_SHAPE_MISSING')
+    const parentId = source.parentId === target.parentId ? source.parentId : isRecord(original) ? original.parentId : PAGE_ID
+    if (typeof parentId !== 'string') throw new Error('UNPACK_ARROW_PARENT_MISSING')
+    const meta = isRecord(record.meta) ? { ...record.meta } : {}
+    if (edge.connectOrder !== undefined) meta.connectOrder = edge.connectOrder
+    store[id] = { ...record, parentId, meta }
+    edgeIds.add(id)
+  }
+  // Replace affected arrow bindings only. Hidden provenance or unrelated records are preserved.
+  for (const [key, record] of Object.entries(before)) {
+    if (!isRecord(record) || record.typeName !== 'binding') continue
+    if (typeof record.fromId === 'string' && edgeIds.has(record.fromId)) delete store[key]
+    else if (typeof record.toId === 'string' && removed.has(record.toId)) {
+      // Other canvas relations must be explicitly migrated before removing their target.
+      throw new Error('UNPACK_UNMAPPED_CANVAS_RELATION')
+    }
+  }
+  for (const [key, record] of Object.entries(projected.store)) {
+    if (isRecord(record) && record.typeName === 'binding' &&
+      typeof record.fromId === 'string' && edgeIds.has(record.fromId)) store[key] = record
+  }
+  return { ...snapshot, store }
+}
+
 /** 保证某条 arrow 恰好有一条指向目标节点、指定 terminal 的 binding。 */
 function upsertArrowBinding(
   store: UnknownRecord,

@@ -2030,24 +2030,24 @@
       "note": "W3：GUI 与 CLI/MCP 共用 findCompositeReferences；扫描画布实例（内嵌/引用两形态）与发布版本嵌套依赖"
     },
     "ipc.composite.delete": {
-      "label": "节点流物理删除",
+      "label": "节点流删除或拆分后移库",
       "channel": "composite:delete",
       "gui": "节点库卡片 → 删除",
       "phase": "external",
       "external": [
         "composite.delete"
       ],
-      "note": "W3：同一引用保护，存在引用返回 CAPABILITY_IN_USE 且不改动数据；无引用需 GUI 二次确认"
+      "note": "默认入口维持物理删除保护；unpack=true 复用同一全项目拆分与归档实现，GUI 显示实例数量并确认"
     },
     "canvas.composite.delete": {
-      "label": "节点流删除（引用保护）",
+      "label": "节点流拆分并移库",
       "gui": "节点流卡片 → 删除",
       "phase": "external",
       "external": [
         "composite.references",
         "composite.delete"
       ],
-      "note": "W3：先引用检查后二次确认；阻断时提示引用来源，不改动画布与发布数据"
+      "note": "先展示所有项目的实例数量，确认后调用 composite.delete 的 unpack 模式，拆分成功后从库移除"
     },
     "ipc.app.setTitleBarOverlay": {
       "label": "窗口标题栏覆盖按钮显隐",

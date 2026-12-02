@@ -41,6 +41,8 @@ import {
   deleteCompositeCapabilityChecked
 } from '../agent-access/composite-ops'
 import { newSpanId } from '../../shared/observability'
+import { unpackAndArchiveComposite } from '../agent-access/composite-unpack-ops'
+import type { ProjectFileWatcher } from './project-watcher'
 import type { GatewayDiagnosticsContext } from '../../shared/contracts'
 
 function ok<T>(data: T): IpcEnvelope<T> {
@@ -71,7 +73,7 @@ function runDiagnostics(runId: string): GatewayDiagnosticsContext {
   }
 }
 
-export function registerCompositeIpc(): void {
+export function registerCompositeIpc(watcher?: ProjectFileWatcher): void {
   ipcMain.handle(
     IPC.composite.runStart,
     (_event, input: Parameters<typeof createCompositeRun>[0] & { resume?: boolean }): IpcEnvelope<unknown> => {
@@ -342,10 +344,36 @@ export function registerCompositeIpc(): void {
   // W3：GUI 物理删除与 CLI/MCP composite.delete 共用同一引用保护。
   ipcMain.handle(
     IPC.composite.delete,
-    (_event, input: { capabilityId: string }): IpcEnvelope<unknown> => {
+    (_event, input: { capabilityId: string; unpack?: boolean; expectedGraphVersion?: number }): IpcEnvelope<unknown> => {
       try {
+        if (input?.unpack === true) {
+          const id = watcher?.activeProjectId
+          if (id && typeof input.expectedGraphVersion !== 'number')
+            return { ok: false, error: { code: 'RESOURCE_BUSY', message: '请先保存当前项目。' } }
+          const result = unpackAndArchiveComposite(
+            input.capabilityId,
+            id ? { id, graphVersion: input.expectedGraphVersion! } : undefined
+          )
+          watcher?.notifyExternalWrite()
+          return ok(result)
+        }
         return ok(deleteCompositeCapabilityChecked(input?.capabilityId ?? ''))
       } catch (error) {
+        if (input?.unpack === true && error instanceof Error && 'detail' in error) {
+          const reasons: Record<string, string> = {
+            'legacy-runtime': '存在旧版运行格式的实例',
+            'fixed-version-missing': '某个实例引用的固定版本不可用',
+            'fixed-media-missing': '某个实例使用的固定素材不可用',
+            'project-unreadable': '有项目无法读取',
+            'manual-gate': '节点流包含人工等待，需要保留在原实例中',
+            'active-canvas': '当前画布已变化，请保存并重试'
+          }
+          const reason = typeof error.detail === 'string' ? reasons[error.detail] : undefined
+          return { ok: false, error: {
+            code: compositeErrorCode(error, 'COMPOSITE_UNPACK_FAILED'),
+            message: reason ?? `有实例无法安全拆分（${typeof error.detail === 'string' ? error.detail : 'UNPACK_FAILED'}）。`
+          } }
+        }
         return failure(error)
       }
     }

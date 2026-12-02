@@ -485,12 +485,12 @@ export function listCompositeCapabilities(options: {
   return rows.map(rowToSummary)
 }
 
-export function archiveCompositeCapability(capabilityId: string, archived = true): boolean {
+export function archiveCompositeCapability(capabilityId: string, archived = true, emit = true): boolean {
   const changed =
     getDb()
       .prepare('UPDATE composite_capabilities SET archived = ?, updated_at = ? WHERE id = ?')
       .run(archived ? 1 : 0, Date.now(), capabilityId).changes > 0
-  if (changed) {
+  if (changed && emit) {
     emitGatewayEvent(
       'composite.archive.changed',
       archived ? '节点流已归档，默认发现入口隐藏' : '节点流已恢复归档',

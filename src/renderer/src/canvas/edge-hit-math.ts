@@ -127,7 +127,7 @@ export function distancePointToCubicBezier(
 }
 
 /**
- * 纯数学判断页面坐标是否落在任意节点端口的屏幕半径内（默认 27px）。
+ * 纯数学判断页面坐标是否落在端口范围内。半径入参使用屏幕 CSS px，内部换算为页面坐标。
  * 替代全页 document.querySelectorAll('.port-dot') + getBoundingClientRect() 强制回流。
  */
 export function findPortNearPagePoint(

@@ -1249,26 +1249,18 @@ select:focus-visible {
   display: none;
 }
 
-/* 2026-10-21 快速缩放闪烁修复：本层位于相机变换层内，且尺寸接近视口（实测多选时
-   1404×698），backdrop-filter 会让每个缩放步进都重新采样整屏背景并重算模糊，
-   表现为快速缩放时"整块画布闪"。改为纯半透明底色，视觉差异极小、缩放零重采样。
-   同类先例见 docs/WHEEL_FLICKER_FIX_2026-10-05.md（变换层内大面积材质是闪烁主因）。 */
-/* 2026-11-24 用户反馈：多选范围框此前是实线+浅填充+大阴影，远看像一张巨大的空卡片。
-   按设计注释回归「细虚线范围框」：虚线描边、无填充、无阴影——只表达"选区范围"。 */
+/* 选框在相机变换层内绘制。使用透明底避免大面积背景重采样。 */
 .canvas-selection-underlay {
   position: absolute;
-  box-sizing: border-box;
-  border: 1px dashed #fff;
-  border-radius: 18px;
+  transform-origin: top left;
   background: transparent;
-  box-shadow: none;
   pointer-events: none;
 }
 
 /* 多选范围的公共输出口。它只是一个临时操作柄，不创建任何“集合节点”；
    真正保存到画布的是每个来源节点各自的一条普通数据边。
 
-   GroupOutlineLayer 取选框与端口命中区中更靠右的边界。圆柄、数字和剩余间距随画布等比缩放。 */
+   GroupOutlineLayer 取选框与端口命中区中更靠右的边界。圆柄、数字和间距使用选框的装饰比例。 */
 .canvas-selection-batch-port {
   --batch-port-gap: 6px;
   position: absolute;
@@ -1276,34 +1268,28 @@ select:focus-visible {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: calc(30px * var(--batch-port-zoom, 1));
-  height: calc(30px * var(--batch-port-zoom, 1));
+  width: calc(30px * var(--batch-port-scale, 1));
+  height: calc(30px * var(--batch-port-scale, 1));
   padding: 0;
   border: 0;
   border-radius: 50%;
-  background: rgba(238, 247, 255, 0.94);
+  background: #fff;
   color: #18222c;
-  font-size: calc(12px * var(--batch-port-zoom, 1));
+  font-size: calc(14px * var(--batch-port-scale, 1));
   font-weight: 700;
   font-variant-numeric: tabular-nums;
   line-height: 1;
   text-align: center;
   pointer-events: auto;
   cursor: default;
-  transform: translate(calc(var(--batch-port-gap) * var(--batch-port-zoom, 1)), -50%);
-  opacity: 0.92;
+  transform: translate(calc(var(--batch-port-gap) * var(--batch-port-scale, 1)), -50%);
 }
 
 .canvas-selection-batch-port > span {
   display: block;
   /* 抵消字形基线留白，让数字在圆内视觉居中 */
-  transform: translateY(calc(-0.5px * var(--batch-port-zoom, 1)));
+  transform: translateY(calc(-0.5px * var(--batch-port-scale, 1)));
   line-height: 1;
-}
-
-.canvas-selection-batch-port:hover {
-  background: #fff;
-  opacity: 1;
 }
 
 /* 2026-11-24 用户反馈：光晕/呼吸动效降调——多选时它看起来像页面坏了，静默小圆点即可 */

@@ -707,7 +707,7 @@ export function DataEdgeLayer({
     }
     const scale = editor.getCamera().z || 1
     // 端口可在无可见半圆提示的范围内跟随鼠标。该范围优先属于端口，不属于连线删除。
-    if (findPortNearPagePoint(editor, point, 27 / scale)) {
+    if (findPortNearPagePoint(editor, point, 27)) {
       return null
     }
     // 命中描边恒为屏幕 14px，半宽换算到页面坐标。

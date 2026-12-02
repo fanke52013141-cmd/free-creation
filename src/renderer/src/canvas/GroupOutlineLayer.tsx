@@ -21,6 +21,7 @@ import { Icon } from '../components/Icon'
 import {
   SELECTION_FRAME_OUTSET_PX,
   selectionBoundsUnion,
+  selectionDecorationScale,
   selectionGeometryFromPageBounds
 } from './selection-geometry'
 import type { PageBoundsLike } from './selection-geometry'
@@ -64,12 +65,13 @@ interface SelectionOutline {
   hostLeft: number
   hostTop: number
   zoom: number
+  decorationScale: number
+  framePadding: number
   batchSource: ConnectionFrom | null
 }
 
 /**
- * 多选的磨砂框必须处于节点之下。把它挂到 tldraw 的 SelectionBackground 插槽，
- * 而不是作为 CanvasEditor 的兄弟覆盖层，才能维持正确的渲染顺序。
+ * 选框留在 tldraw 的 SelectionBackground 插槽，绘制在节点下方。
  */
 export function CanvasSelectionBackground({
   bounds: _tldrawSelectionBounds,
@@ -90,19 +92,35 @@ export function CanvasSelectionBackground({
   void _tldrawSelectionRotation
   if (!selectedNodeBounds) return null
 
-  const outset = SELECTION_FRAME_OUTSET_PX / zoom
-  // The current node header is inside the card bounds, so all sides use the same inset.
+  const decorationScale = selectionDecorationScale(zoom)
+  const framePadding = SELECTION_FRAME_OUTSET_PX * decorationScale
+  const outset = framePadding / zoom
+  const width = (selectedNodeBounds.maxX - selectedNodeBounds.x) * zoom + framePadding * 2
+  const height = (selectedNodeBounds.maxY - selectedNodeBounds.y) * zoom + framePadding * 2
+  const strokeWidth = Math.max(0.9, 1.25 * decorationScale)
+  // 位置使用画布坐标，SVG 抵消相机缩放，由装饰比例控制呈现。
   return (
-    <div
+    <svg
       className="canvas-selection-underlay"
       aria-hidden="true"
-      draggable={false}
+      width={width}
+      height={height}
       style={{
-        width: selectedNodeBounds.maxX - selectedNodeBounds.x + outset * 2,
-        height: selectedNodeBounds.maxY - selectedNodeBounds.y + outset * 2,
-        transform: `translate(${selectedNodeBounds.x}px, ${selectedNodeBounds.y}px) translate(${-outset}px, ${-outset}px)`
+        transform: `translate(${selectedNodeBounds.x - outset}px, ${selectedNodeBounds.y - outset}px) scale(${1 / zoom})`
       }}
-    />
+    >
+      <rect
+        x={strokeWidth / 2}
+        y={strokeWidth / 2}
+        width={width - strokeWidth}
+        height={height - strokeWidth}
+        rx={18 * decorationScale}
+        fill="none"
+        stroke="#a4afb9"
+        strokeWidth={strokeWidth}
+        strokeDasharray={`${6 * decorationScale} ${4 * decorationScale}`}
+      />
+    </svg>
   )
 }
 
@@ -267,8 +285,10 @@ export function GroupOutlineLayer({
         return
       }
       const nodeBounds = selectionBoundsForNodes(editor, selectedIds)
-      const geometry = selectionGeometryFromPageBounds(nodeBounds, hostBounds, (point) =>
-        editor.pageToScreen(point)
+      const decorationScale = selectionDecorationScale(zoom)
+      const framePadding = SELECTION_FRAME_OUTSET_PX * decorationScale
+      const geometry = selectionGeometryFromPageBounds(
+        nodeBounds, hostBounds, (point) => editor.pageToScreen(point), framePadding
       )
       if (!geometry) {
         setSelection((current) => (current === null ? current : null))
@@ -279,6 +299,8 @@ export function GroupOutlineLayer({
         hostLeft: hostBounds.left,
         hostTop: hostBounds.top,
         zoom,
+        decorationScale,
+        framePadding,
         batchSource: batchConnectionFromSelection(editor, selectedIds)
       }
       setSelection((current) =>
@@ -402,12 +424,12 @@ export function GroupOutlineLayer({
           className="canvas-selection-batch-port"
           aria-label={`批量连接 ${selection.batchSource.memberIds?.length ?? 0} 个节点`}
           style={{
-            // 选框留白是屏幕像素，输出端口的命中区则随画布缩放。
+            // 圆标跨过选框和输出端口命中区中更靠右的一侧。
             left:
               selection.hostLeft + selection.left + selection.width +
-              Math.max(0, (NODE_PORT_OUTSET + NODE_PORT_SIZE / 2) * selection.zoom - SELECTION_FRAME_OUTSET_PX),
+              Math.max(0, (NODE_PORT_OUTSET + NODE_PORT_SIZE / 2) * selection.zoom - selection.framePadding),
             top: selection.hostTop + selection.top + selection.height / 2,
-            ['--batch-port-zoom' as string]: selection.zoom
+            ['--batch-port-scale' as string]: selection.decorationScale
           }}
           onPointerDown={(event) => {
             event.preventDefault()

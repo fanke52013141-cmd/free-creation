@@ -17,11 +17,13 @@ export interface SelectionGeometry {
   height: number
 }
 
-/**
- * 选择框只给节点几何留出一圈很小的屏幕空间，不承担缩放或旋转操作。
- * 它必须是屏幕像素而不是 page 单位，才能在缩放时保持稳定的视觉留白。
- */
+/** 100% 缩放时的选框留白（屏幕 CSS px）。 */
 export const SELECTION_FRAME_OUTSET_PX = 12
+
+/** 选框装饰和批量连接圆标一起缩放，低倍率保留可读尺寸。 */
+export function selectionDecorationScale(zoom: number): number {
+  return Math.min(1.5, Math.max(0.4, Math.sqrt(zoom)))
+}
 
 function isUsablePageBounds(bounds: PageBoundsLike | null | undefined): bounds is PageBoundsLike {
   return Boolean(
@@ -67,7 +69,8 @@ export function selectionBoundsUnion(
 export function selectionGeometryFromPageBounds(
   bounds: PageBoundsLike | null | undefined,
   hostBounds: Pick<DOMRect, 'left' | 'top'>,
-  pageToScreen: (point: ScreenPoint) => ScreenPoint
+  pageToScreen: (point: ScreenPoint) => ScreenPoint,
+  outset: number
 ): SelectionGeometry | null {
   if (!isUsablePageBounds(bounds)) return null
   const topLeft = pageToScreen({ x: bounds.x, y: bounds.y })
@@ -80,10 +83,10 @@ export function selectionGeometryFromPageBounds(
   ) {
     return null
   }
-  const left = topLeft.x - hostBounds.left - SELECTION_FRAME_OUTSET_PX
-  const top = topLeft.y - hostBounds.top - SELECTION_FRAME_OUTSET_PX
-  const width = bottomRight.x - topLeft.x + SELECTION_FRAME_OUTSET_PX * 2
-  const height = bottomRight.y - topLeft.y + SELECTION_FRAME_OUTSET_PX * 2
+  const left = topLeft.x - hostBounds.left - outset
+  const top = topLeft.y - hostBounds.top - outset
+  const width = bottomRight.x - topLeft.x + outset * 2
+  const height = bottomRight.y - topLeft.y + outset * 2
 
   return { left, top, width, height }
 }

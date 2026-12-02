@@ -757,6 +757,57 @@ export function saveProject(input: {
   }
 }
 
+/** Hold every affected project's normal write lock through the batch and rollback. */
+export function saveProjectGraphBatch(
+  changes: readonly {
+    id: string
+    expectedGraphVersion: number
+    tldrawSnapshot: unknown
+    graph: Pick<ProjectFile, 'nodes' | 'edges' | 'groups'>
+  }[],
+  finalize: () => void
+): void {
+  const ordered = [...changes].sort((left, right) => left.id.localeCompare(right.id))
+  const releases: Array<() => void> = []
+  const original = new Map<string, ProjectFile>()
+  const written: string[] = []
+  const db = getDb()
+  try {
+    for (const change of ordered) {
+      if (original.has(change.id)) throw new Error('DUPLICATE_PROJECT_IN_BATCH')
+      releases.push(acquireProjectWriteLock(projectJsonPath(change.id) + '.write-lock'))
+      const loaded = readProjectSnapshot(change.id)
+      if (!loaded) throw new ProjectSaveStorageError('read-snapshot', false, false, null)
+      if (loaded.file.meta.graphVersion !== change.expectedGraphVersion)
+        throw new GraphVersionConflictError(change.expectedGraphVersion, loaded.file.meta.graphVersion)
+      original.set(change.id, loaded.file)
+    }
+    try {
+      db.transaction(() => {
+        for (const change of ordered) {
+          if (!saveProjectUnlocked(change)) throw new Error('PROJECT_NOT_FOUND_DURING_BATCH')
+          written.push(change.id)
+        }
+        finalize()
+      })()
+    } catch (error) {
+      let rollbackFailed = false
+      for (const id of written.reverse()) {
+        try {
+          const file = original.get(id)!
+          writeProjectSnapshot(id, file, false, () => undefined)
+        } catch {
+          rollbackFailed = true
+        }
+      }
+      if (rollbackFailed) throw new Error('PROJECT_BATCH_ROLLBACK_FAILED', { cause: error })
+      throw error
+    }
+  } finally {
+    for (const release of releases.reverse()) release()
+  }
+}
+
 function saveProjectUnlocked(input: {
   id: string
   tldrawSnapshot?: unknown
