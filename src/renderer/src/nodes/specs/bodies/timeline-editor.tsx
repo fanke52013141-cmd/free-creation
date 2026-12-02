@@ -593,11 +593,12 @@ export function TimelineEditorStage({
             type="button"
             className="tl-editor-close"
             data-node-pointer="control"
-            aria-label="关闭轨道线编辑"
-            title="关闭（Esc）"
+            aria-label="返回画布"
+            title="返回画布（Esc）"
             onClick={onClose}
           >
-            <Icon name="close" size={15} />
+            <Icon name="arrow-left" size={14} />
+            <span>返回画布</span>
           </button>
         </span>
       </header>

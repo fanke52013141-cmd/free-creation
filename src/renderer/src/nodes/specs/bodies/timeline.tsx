@@ -1479,18 +1479,6 @@ export function TimelineBody({ shape }: NodeBodyProps): React.JSX.Element {
     }
   }
 
-  // 轨道线全屏时同步进入系统真全屏：彻底隐藏 Windows 原生标题栏 logo 与最小化/最大化/关闭按钮，
-  // 关闭轨道线或组件卸载时自动退出系统全屏（与 ChatSidePanel 保持一致）。
-  useEffect(() => {
-    void window.api?.windowChrome?.setFullscreen(fullscreen)
-  }, [fullscreen])
-
-  useEffect(() => {
-    return () => {
-      void window.api?.windowChrome?.setFullscreen(false)
-    }
-  }, [])
-
   // 快捷键：选中片段时 Delete/Backspace 只删片段；节点失去选中时片段选中态随之清空，
   // 画布的全局 Delete 恢复原样。作用域判断不参与删除决策——单击片段已经把上下文说清楚了。
   const surfaceRef = useRef<HTMLDivElement | null>(null)

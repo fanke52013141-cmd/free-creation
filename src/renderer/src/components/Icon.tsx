@@ -100,6 +100,7 @@ export type IconName =
   | 'edit'
   | 'move'
   | 'arrow'
+  | 'arrow-left'
   | 'rectangle'
   | 'brush'
   | 'mask'
@@ -639,6 +640,12 @@ const PATHS: Record<IconName, React.ReactNode> = {
     <>
       <path d="M4 18 18 6" />
       <path d="M10 6h8v8" />
+    </>
+  ),
+  'arrow-left': (
+    <>
+      <path d="M19 12H5" />
+      <path d="m12 19-7-7 7-7" />
     </>
   ),
   rectangle: (
