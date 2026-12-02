@@ -98,6 +98,7 @@ export const DETERMINISTIC_PROJECTIONS = {
   'video-clip': projectVideoClipOutputs,
   'sound-adjust': projectSoundAdjustOutputs,
   'silence-trim': projectSilenceTrimOutputs,
+  'asr-subtitle': projectAsrSubtitleOutputs,
   'video-depth': projectVideoAiOutputsShared,
   'video-clay': projectVideoAiOutputsShared,
   // F6：网址节点是纯文档数据（website.link@1），投影与 GUI 同一 readWebsiteLink。
@@ -295,6 +296,33 @@ export function projectSilenceTrimOutputs(shape: NodeShape): RawNodeOutputs {
       ...(shape.props.title ? { name: shape.props.title } : {})
     }
   }
+}
+
+/** 语音转字幕：投影本次运行的 out-subtitle（voice.subtitle@1）与 out-text（全文）。 */
+export function projectAsrSubtitleOutputs(shape: NodeShape): RawNodeOutputs {
+  const outputs: RawNodeOutputs = {}
+  try {
+    const extra = JSON.parse(shape.meta?.nodeExtra ?? '{}')
+    if (
+      extra &&
+      typeof extra === 'object' &&
+      !Array.isArray(extra) &&
+      validateNodeSchema({ id: 'voice.subtitle', version: 1 }, extra['out-subtitle']).ok
+    ) {
+      outputs['out-subtitle'] = { kind: 'json', data: extra['out-subtitle'] }
+      const text = (extra['out-subtitle'] as { text?: unknown }).text
+      if (typeof text === 'string' && text.trim()) {
+        outputs['out-text'] = { kind: 'text', text: text.trim() }
+      }
+    }
+  } catch {
+    // 损坏元数据不伪造输出
+  }
+  if (!outputs['out-text']) {
+    const text = currentTextResult(shape)
+    if (text) outputs['out-text'] = { kind: 'text', text }
+  }
+  return outputs
 }
 
 export function projectTtsOutputs(shape: NodeShape): RawNodeOutputs {

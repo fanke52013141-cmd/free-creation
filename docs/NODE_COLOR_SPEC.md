@@ -85,6 +85,7 @@
 | voice-design | 音色设计 | 藕紫 | `#DDA7EA` |
 | sound-adjust | 声音调整 | 兰紫 | `#AEA0F4` |
 | silence-trim | 去气口 | 洋红紫 | `#B455D6` |
+| asr-subtitle | 语音转字幕 | 玫紫 | `#E26EE5` |
 
 2026-11-25 新增 silence-trim：向紫罗兰带洋红侧取未占用组合（对族内最小 ΔE00 = 8.5，与菜单相邻 sound-adjust ΔE00 = 20，图标前景对卡片对比度 4.0:1），由 CIEDE2000 复算脚本验证（Sharma 标准测试对 8 项锚点自校验通过）。
 

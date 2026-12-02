@@ -19,6 +19,7 @@ export const CONFIG_NODE_TYPES = new Set([
   'video-audio',
   'sound-adjust',
   'silence-trim',
+  'asr-subtitle',
   'vocal-separate',
   'speech',
   'tts',

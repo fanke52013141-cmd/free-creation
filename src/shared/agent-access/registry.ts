@@ -1254,6 +1254,7 @@ export const NODE_ACCESS_DECLARATIONS = [
   'audio',
   'sound-adjust',
   'silence-trim',
+  'asr-subtitle',
   'file',
   'speech',
   'tts',

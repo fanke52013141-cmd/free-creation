@@ -30,6 +30,13 @@ import {
   runFfmpeg,
   runProcess
 } from './ffmpeg-runner'
+import {
+  drawSubtitleOnCanvas,
+  sliceSubtitleIntervals,
+  type SubtitleCanvas2D,
+  type TimedSubtitleItem
+} from '../../shared/subtitle-layout'
+import { ensureCanvasFontsRegistered } from './font-registry'
 
 export interface TimelineComposeClip {
   kind: 'video' | 'image' | 'audio'
@@ -56,6 +63,8 @@ export interface TimelineComposeInput {
   clips: TimelineComposeClip[]
   /** 音频轨，各自按 startMs 对齐混入 */
   audioClips?: TimelineComposeClip[]
+  /** 字幕列表：经 @napi-rs/canvas 渲染透明 PNG 后单流 overlay 烧录到成片。 */
+  subtitles?: TimedSubtitleItem[]
   /** 片段级进度：stage 变化 + done/total + 0..1 */
   onProgress?: (p: {
     stage: 'prepare' | 'render' | 'mux'
@@ -271,8 +280,14 @@ async function composeInTempDir(
     )
   }
 
-  // ── 阶段 3：混音 + 最终封装 ──
+  // ── 阶段 3：混音 + 可选字幕烧录 + 最终封装 ──
   if (isMediaCancelled()) throw new Error(CANCELLED_REASON)
+  const subtitleConcatPath =
+    input.subtitles && input.subtitles.length > 0
+      ? await prepareSubtitleOverlayConcat(input.subtitles, durationMs, width, height, tempDir)
+      : null
+  if (isMediaCancelled()) throw new Error(CANCELLED_REASON)
+
   const args: string[] = ['-i', videoTrackPath]
   const audioInputs: string[] = []
   const filterParts: string[] = []
@@ -296,22 +311,44 @@ async function composeInTempDir(
     mixLabels.push(`[a${index}]`)
   })
 
+  const subInputIndex = audioTracks.length + 1
+  const complexFilters: string[] = []
   if (mixLabels.length > 0) {
     // [0:a] 是视频轨原音（已按时间线顺序排好）；amix 不归一化，保留各轨原始电平。
-    const filter = [
+    complexFilters.push(
       '[0:a]anull[a0]',
       ...filterParts,
       `[a0]${mixLabels.join('')}amix=inputs=${mixLabels.length + 1}:` +
         'duration=longest:dropout_transition=0:normalize=0[aout]'
-    ].join(';')
-    args.push(...audioInputs, '-filter_complex', filter, '-map', '0:v:0', '-map', '[aout]')
+    )
+  }
+  if (subtitleConcatPath) {
+    complexFilters.push(
+      `[0:v][${subInputIndex}:v]overlay=eof_action=pass[vout]`
+    )
+  }
+
+  args.push(...audioInputs)
+  if (subtitleConcatPath) {
+    args.push('-f', 'concat', '-safe', '0', '-i', subtitleConcatPath)
+  }
+  if (complexFilters.length > 0) {
+    args.push('-filter_complex', complexFilters.join(';'))
+  }
+  args.push(
+    '-map',
+    subtitleConcatPath ? '[vout]' : '0:v:0',
+    '-map',
+    mixLabels.length > 0 ? '[aout]' : '0:a:0'
+  )
+
+  if (subtitleConcatPath) {
+    args.push('-c:v', 'libx264', '-crf', '18', '-preset', 'veryfast', '-pix_fmt', 'yuv420p')
   } else {
-    args.push('-map', '0:v:0', '-map', '0:a:0')
+    args.push('-c:v', 'copy')
   }
 
   args.push(
-    '-c:v',
-    'copy',
     '-c:a',
     'aac',
     '-b:a',
@@ -600,4 +637,61 @@ function emitProgress(input: TimelineComposeInput, progress: ComposeProgress): v
   } catch {
     // 进度订阅方异常不能改变合成结果（与「日志失败不改变业务结果」同一原则）。
   }
+}
+
+/**
+ * 将字幕列表渲染为透明 PNG 序列，并生成 FFmpeg concat demuxer 清单。
+ * 单流叠加避免多条字幕撑爆命令行长度与 filter_complex 复杂度，且像素级对齐预览。
+ */
+async function prepareSubtitleOverlayConcat(
+  subtitles: readonly TimedSubtitleItem[],
+  totalDurationMs: number,
+  width: number,
+  height: number,
+  tempDir: string
+): Promise<string | null> {
+  const slices = sliceSubtitleIntervals(subtitles, totalDurationMs)
+  if (slices.length === 0 || slices.every((s) => s.items.length === 0)) return null
+
+  await ensureCanvasFontsRegistered()
+  const { createCanvas } = await import('@napi-rs/canvas')
+  const subsDir = join(tempDir, 'subs')
+  await mkdir(subsDir, { recursive: true })
+
+  const canvas = createCanvas(width, height)
+  const ctx = canvas.getContext('2d') as unknown as SubtitleCanvas2D & {
+    clearRect(x: number, y: number, w: number, h: number): void
+  }
+
+  // 全透明空白帧：所有无字幕区间共用这一张图
+  ctx.clearRect(0, 0, width, height)
+  const blankPath = join(subsDir, 'blank.png')
+  await writeFile(blankPath, canvas.toBuffer('image/png'))
+
+  const lines: string[] = []
+  let lastPath = blankPath
+  let frameIdx = 0
+
+  for (const slice of slices) {
+    if (isMediaCancelled()) throw new Error(CANCELLED_REASON)
+    const durSec = Math.max(0.01, (slice.endMs - slice.startMs) / 1000)
+    let filePath = blankPath
+    if (slice.items.length > 0) {
+      ctx.clearRect(0, 0, width, height)
+      for (const item of slice.items) {
+        drawSubtitleOnCanvas(ctx, item.text, item.style, width, height)
+      }
+      filePath = join(subsDir, `sub-${String(frameIdx++).padStart(4, '0')}.png`)
+      await writeFile(filePath, canvas.toBuffer('image/png'))
+    }
+    lines.push(concatEntry(filePath))
+    lines.push(`duration ${durSec.toFixed(3)}`)
+    lastPath = filePath
+  }
+  // FFmpeg concat demuxer 惯例：末尾重复最后一条 file 以确保其 duration 生效。
+  lines.push(concatEntry(lastPath))
+
+  const concatPath = join(subsDir, 'subs.txt')
+  await writeFile(concatPath, `${lines.join('\n')}\n`, 'utf8')
+  return concatPath
 }

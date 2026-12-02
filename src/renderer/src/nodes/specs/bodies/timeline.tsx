@@ -13,6 +13,8 @@ import {
   TIMELINE_LIMITS,
   addClip,
   addReferences,
+  addSubtitleClip,
+  addSubtitleClipsFromSchema,
   addTrack,
   clipEndMs,
   clipsOfTrack,
@@ -34,10 +36,17 @@ import {
   splitClipKeep,
   timelineDurationMs,
   trimClip,
+  updateSubtitleClipText,
+  updateTimelineSubtitleStyle,
   type TimelineClip,
   type TimelineClipKind,
-  type TimelineData
+  type TimelineData,
+  type TimelineMediaKind,
+  type TimelineSubtitleStyle
 } from '@shared/timeline'
+import type { AsrBackendKind } from '@shared/contracts'
+import type { VoiceSubtitlePayload } from '@shared/subtitle-segmenter'
+import { validateNodeSchema } from '@shared/node-schemas'
 import { TIMELINE_UI } from '../../../canvas/node-ui-tokens'
 import { ModalShell } from '../../../components/ModalShell'
 import { markUndoPoint } from '../../../canvas/history'
@@ -81,17 +90,19 @@ function probeBridge(): MediaProbeBridge {
 const CLIP_KIND_LABEL: Record<TimelineClipKind, string> = {
   video: '视频',
   image: '图片',
-  audio: '音频'
+  audio: '音频',
+  subtitle: '字幕'
 }
 
-const CLIP_KIND_ICON: Record<TimelineClipKind, 'video' | 'image' | 'audio'> = {
+const CLIP_KIND_ICON: Record<TimelineClipKind, 'video' | 'image' | 'audio' | 'asr-subtitle'> = {
   video: 'video',
   image: 'image',
-  audio: 'audio'
+  audio: 'audio',
+  subtitle: 'asr-subtitle'
 }
 
 /** 素材种类：优先用库里的 kind，缺失时按 mime 兜底。 */
-function assetKind(asset: { kind?: string; mime?: string }): TimelineClipKind | null {
+function assetKind(asset: { kind?: string; mime?: string }): TimelineMediaKind | null {
   if (asset.kind === 'image' || asset.kind === 'video' || asset.kind === 'audio') return asset.kind
   const mime = asset.mime ?? ''
   if (mime.startsWith('image/')) return 'image'
@@ -100,10 +111,10 @@ function assetKind(asset: { kind?: string; mime?: string }): TimelineClipKind | 
   return null
 }
 
-/** 只有媒体类 NodeValue 能落到轨道；文本/JSON 连线不参与时间线。 */
+/** 只有媒体类 NodeValue 能落到引用素材池；字幕 JSON 走专门的 in-subtitle 读取。 */
 function mediaValueOf(
   value: NodeValue | null
-): { kind: TimelineClipKind; mediaId: string; mediaPath: string; name?: string } | null {
+): { kind: TimelineMediaKind; mediaId: string; mediaPath: string; name?: string } | null {
   if (!value) return null
   if (value.kind === 'image' || value.kind === 'video' || value.kind === 'audio') {
     return {
@@ -709,7 +720,10 @@ function TimelineSurface({
                     const left = (dragging ? drag.startMs : clip.startMs) * pxPerMs
                     const width = (dragging ? drag.durationMs : clip.durationMs) * pxPerMs
                     const isSelected = clip.id === selectedClipId
-                    const displayName = mediaTitles[clip.mediaId] ?? clip.name
+                    const displayName =
+                      clip.kind === 'subtitle'
+                        ? (clip.text?.trim() || clip.name || '字幕')
+                        : (mediaTitles[clip.mediaId] ?? clip.name)
                     return (
                       <div
                         key={clip.id}
@@ -1361,6 +1375,110 @@ export function TimelineBody({ shape }: NodeBodyProps): React.JSX.Element {
     return out
   }, [data.references, connectedRefs, mediaTitles])
 
+  const [recognizingSubtitles, setRecognizingSubtitles] = useState(false)
+
+  const connectedSubtitles = useMemo<VoiceSubtitlePayload[]>(() => {
+    const connected = readConnectedNodeInputs(editor, shape.id)
+    const found: VoiceSubtitlePayload[] = []
+    for (const input of connected) {
+      if (input.targetPortId !== 'in-subtitle') continue
+      if (
+        input.value?.kind === 'json' &&
+        validateNodeSchema({ id: 'voice.subtitle', version: 1 }, input.value.data).ok
+      ) {
+        found.push(input.value.data as VoiceSubtitlePayload)
+      }
+    }
+    return found
+  }, [editor, shape.id, inputVersion])
+
+  const handleAddSubtitle = (atMs: number): void => {
+    const targetTrack =
+      data.tracks.find((t) => {
+        const tc = clipsOfTrack(data, t.id)
+        return tc.length > 0 && tc.every((c) => c.kind === 'subtitle')
+      }) ??
+      data.tracks.find((t) => clipsOfTrack(data, t.id).length === 0) ??
+      data.tracks[data.tracks.length - 1]
+    if (!targetTrack) return
+    const res = addSubtitleClip(data, {
+      trackId: targetTrack.id,
+      text: '请输入字幕内容',
+      startMs: atMs
+    })
+    if (!res.ok) return toast(res.reason)
+    commit(res.data, 'timeline-add-subtitle')
+    if (res.clipId) setSelectedClipId(res.clipId)
+  }
+
+  const handleUpdateSubtitleText = (clipId: string, text: string): void => {
+    const res = updateSubtitleClipText(data, clipId, text)
+    if (!res.ok) return
+    commit(res.data, 'timeline-edit-subtitle')
+  }
+
+  const handleUpdateSubtitleStyle = (patch: Partial<TimelineSubtitleStyle>): void => {
+    commit(updateTimelineSubtitleStyle(data, patch), 'timeline-subtitle-style')
+  }
+
+  const handleImportUpstreamSubtitles = (): void => {
+    if (connectedSubtitles.length === 0) return toast('未检测到上游字幕输入')
+    let next = data
+    let offset = 0
+    let totalAdded = 0
+    for (const sub of connectedSubtitles) {
+      const res = addSubtitleClipsFromSchema(next, sub, {
+        offsetMs: offset,
+        replaceTrack: totalAdded === 0
+      })
+      next = res.data
+      totalAdded += res.addedCount
+      const maxEnd = sub.sentences.reduce((m, s) => Math.max(m, s.end_time), 0)
+      if (maxEnd > 0) offset += maxEnd
+    }
+    commit(next, 'timeline-import-subtitles')
+    toast(`已同步 ${totalAdded} 条上游字幕到轨道`)
+  }
+
+  const handleRecognizeSubtitles = async (backend: AsrBackendKind): Promise<void> => {
+    if (!project) return toast('请先打开项目')
+    if (recognizingSubtitles) return
+    const audioClips = data.tracks
+      .filter((t) => t.visible && !t.muted)
+      .flatMap((t) => clipsOfTrack(data, t.id))
+      .filter((c) => (c.kind === 'audio' || c.kind === 'video') && Boolean(c.mediaId))
+      .map((c) => ({
+        kind: c.kind as 'audio' | 'video',
+        mediaId: c.mediaId,
+        startMs: c.startMs,
+        durationMs: c.durationMs,
+        inMs: c.inMs,
+        sourceDurationMs: c.sourceDurationMs,
+        volume: c.volume
+      }))
+    if (audioClips.length === 0) {
+      return toast('轨道上还没有可识别的音频或视频片段')
+    }
+    setRecognizingSubtitles(true)
+    try {
+      const res = await window.api?.asrTranscribe?.({
+        projectId: project.id,
+        nodeId: shape.id,
+        timelineAudioClips: audioClips,
+        config: { backend, language: 'auto', maxCharsPerLine: 18, maxDurationMs: 4500 }
+      })
+      if (!res?.ok) {
+        toast(`识别失败：${res?.error.message || '未知错误'}`)
+        return
+      }
+      const added = addSubtitleClipsFromSchema(data, res.data.subtitle, { replaceTrack: true })
+      commit(added.data, 'timeline-asr-subtitles')
+      toast(`已识别并生成 ${added.addedCount} 条字幕`)
+    } finally {
+      setRecognizingSubtitles(false)
+    }
+  }
+
   // 快捷键：选中片段时 Delete/Backspace 只删片段；节点失去选中时片段选中态随之清空，
   // 画布的全局 Delete 恢复原样。作用域判断不参与删除决策——单击片段已经把上下文说清楚了。
   const surfaceRef = useRef<HTMLDivElement | null>(null)
@@ -1538,6 +1656,14 @@ export function TimelineBody({ shape }: NodeBodyProps): React.JSX.Element {
                   onExport={() => void exportComposition()}
                   onClose={() => setFullscreen(false)}
                   exporting={exporting}
+                  selectedClipId={selectedClipId}
+                  onAddSubtitle={handleAddSubtitle}
+                  onUpdateSubtitleText={handleUpdateSubtitleText}
+                  onUpdateSubtitleStyle={handleUpdateSubtitleStyle}
+                  onRecognizeSubtitles={(backend) => void handleRecognizeSubtitles(backend)}
+                  recognizing={recognizingSubtitles}
+                  hasUpstreamSubtitles={connectedSubtitles.length > 0}
+                  onImportUpstreamSubtitles={handleImportUpstreamSubtitles}
                 />
                 <div
                   className="tl-timeline-splitter"

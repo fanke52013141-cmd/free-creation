@@ -231,8 +231,16 @@ const NODE_TABLE: Record<string, Overrides> = {
       N6: C('test/silence-trim-node.test.ts（out-audio 单端口投影与失败不泄漏）')
     }
   },
-  timeline: {
+  'asr-subtitle': {
     contractVersion: 1,
+    family: 'media',
+    extra: {
+      N5: C('test/asr-subtitle.test.ts（双模式 local/volc-flash 调度、互斥输入、断句输出）'),
+      N6: C('test/asr-subtitle.test.ts（out-subtitle voice.subtitle@1 与 out-text 投影）')
+    }
+  },
+  timeline: {
+    contractVersion: 2,
     family: 'media',
     desktop: {
       N2: `${M} §timeline（轨道/片段结构编辑经 text 通道）`,

@@ -11,12 +11,20 @@
 // 4. 同一条视频轨不允许片段重叠；音频轨允许重叠（混音）。
 // 5. 本模块必须是纯函数：不碰 React、不碰 DOM、不碰 IPC，执行器与单元测试共用。
 import type { PortType } from './types'
+import {
+  DEFAULT_SUBTITLE_STYLE,
+  normalizeSubtitleStyle,
+  type TimelineSubtitleStyle
+} from './subtitle-layout'
+import type { VoiceSubtitlePayload, VoiceSubtitleWord } from './subtitle-segmenter'
+
+export type { TimelineSubtitleStyle }
+export { DEFAULT_SUBTITLE_STYLE, normalizeSubtitleStyle }
 
 export const TIMELINE_SCHEMA_VERSION = 1
 
-/** 轨道种类：视频轨承载画面（图片/视频），音频轨承载声音。 */
-/** 片段种类决定合成方式（画面 / 图片静帧 / 音频）；轨道本身不绑定类型。 */
-export type TimelineClipKind = 'video' | 'image' | 'audio'
+/** 片段种类决定合成方式（画面 / 图片静帧 / 音频 / 字幕）；轨道本身不绑定类型。 */
+export type TimelineClipKind = 'video' | 'image' | 'audio' | 'subtitle'
 
 /**
  * 轨道是「通用轨道」：不区分视频轨/音频轨，放进去什么素材就按素材类型处理
@@ -30,11 +38,13 @@ export interface TimelineTrack {
   visible: boolean
 }
 
+export type TimelineMediaKind = 'video' | 'image' | 'audio'
+
 export interface TimelineClip {
   id: string
   trackId: string
   kind: TimelineClipKind
-  /** 媒体引用：必须是独立字符串，供项目包导入时重映射。 */
+  /** 媒体引用：必须是独立字符串，供项目包导入时重映射；字幕片段为空串。 */
   mediaId: string
   mediaPath: string
   name: string
@@ -42,12 +52,18 @@ export interface TimelineClip {
   startMs: number
   /** 在时间线上的长度（毫秒） */
   durationMs: number
-  /** 源素材内的起点（毫秒）；图片恒为 0。 */
+  /** 源素材内的起点（毫秒）；图片/字幕恒为 0。 */
   inMs: number
-  /** 源素材总时长（毫秒）；图片为 0，表示无源时长约束。 */
+  /** 源素材总时长（毫秒）；图片/字幕为 0，表示无源时长约束。 */
   sourceDurationMs: number
   /** 音量 0..1（音频片段与视频原音都适用）。 */
   volume: number
+  /** 仅字幕片段：显示的字幕正文。 */
+  text?: string
+  /** 仅字幕片段：可选字词级时间戳（毫秒），供精准切分使用。 */
+  words?: VoiceSubtitleWord[]
+  /** 仅字幕片段：单条覆盖样式，缺省继承 TimelineData.subtitleStyle。 */
+  styleOverride?: Partial<TimelineSubtitleStyle>
 }
 
 /**
@@ -59,7 +75,7 @@ export interface TimelineReference {
   mediaId: string
   mediaPath: string
   name: string
-  kind: TimelineClipKind
+  kind: TimelineMediaKind
 }
 
 export interface TimelineData {
@@ -70,6 +86,8 @@ export interface TimelineData {
   clips: TimelineClip[]
   /** 引用素材池：只存媒体引用与名称，不产生片段。 */
   references: TimelineReference[]
+  /** 全局默认字幕样式；缺省回退 DEFAULT_SUBTITLE_STYLE。 */
+  subtitleStyle?: TimelineSubtitleStyle
 }
 
 export type TimelineParseResult =
@@ -78,11 +96,13 @@ export type TimelineParseResult =
 
 export const TIMELINE_LIMITS = {
   maxTracks: 12,
-  maxClips: 500,
+  maxClips: 1500,
   maxReferences: 200,
   minClipMs: 100,
   /** 图片片段的默认时长（用户拖入图片时使用） */
   defaultImageClipMs: 4000,
+  /** 手动新建字幕片段的默认时长 */
+  defaultSubtitleClipMs: 3000,
   maxFrameRate: 60,
   minFrameRate: 1
 } as const
@@ -149,12 +169,28 @@ const asBool = (value: unknown, fallback: boolean): boolean =>
 const asString = (value: unknown, fallback = ''): string =>
   typeof value === 'string' ? value : fallback
 
-const CLIP_KINDS: readonly TimelineClipKind[] = ['video', 'image', 'audio']
+const CLIP_KINDS: readonly TimelineClipKind[] = ['video', 'image', 'audio', 'subtitle']
+const MEDIA_KINDS: readonly TimelineMediaKind[] = ['video', 'image', 'audio']
 
-const REFERENCE_KIND_LABEL: Record<TimelineClipKind, string> = {
+const REFERENCE_KIND_LABEL: Record<TimelineMediaKind, string> = {
   video: '视频',
   image: '图片',
   audio: '音频'
+}
+
+function normalizeWords(raw: unknown): VoiceSubtitleWord[] | undefined {
+  if (!Array.isArray(raw)) return undefined
+  const out: VoiceSubtitleWord[] = []
+  for (const item of raw) {
+    if (!isObject(item)) continue
+    const text = asString(item.text).trim()
+    if (!text) continue
+    const start = asInt(item.start_time, -1)
+    const end = asInt(item.end_time, -1)
+    if (start < 0 || end < start) continue
+    out.push({ text, start_time: start, end_time: Math.max(start + 20, end) })
+  }
+  return out.length > 0 ? out : undefined
 }
 
 /**
@@ -195,19 +231,28 @@ export function normalizeTimeline(raw: unknown): TimelineData {
     const sourceDurationMs = Math.max(0, asInt(item.sourceDurationMs, 0))
     const durationMs = Math.max(TIMELINE_LIMITS.minClipMs, asInt(item.durationMs, 1000))
     const inMs = Math.max(0, asInt(item.inMs, 0))
+    const words = kind === 'subtitle' ? normalizeWords(item.words) : undefined
+    const subtitleText = kind === 'subtitle' ? asString(item.text, '') : undefined
+    const styleOverride =
+      kind === 'subtitle' && isObject(item.styleOverride)
+        ? (item.styleOverride as Partial<TimelineSubtitleStyle>)
+        : undefined
     clips.push({
       id,
       trackId,
       kind,
-      mediaId: asString(item.mediaId).trim(),
-      mediaPath: asString(item.mediaPath).trim(),
-      name: asString(item.name, '素材'),
+      mediaId: kind === 'subtitle' ? '' : asString(item.mediaId).trim(),
+      mediaPath: kind === 'subtitle' ? '' : asString(item.mediaPath).trim(),
+      name: asString(item.name, kind === 'subtitle' ? '字幕' : '素材'),
       startMs: Math.max(0, asInt(item.startMs, 0)),
       durationMs,
-      // 图片没有源时长约束；视频/音频按源尾截断。
-      inMs: kind === 'image' ? 0 : inMs,
-      sourceDurationMs: kind === 'image' ? 0 : sourceDurationMs,
-      volume: Math.min(1, Math.max(0, typeof item.volume === 'number' ? item.volume : 1))
+      // 图片/字幕没有源时长约束；视频/音频按源尾截断。
+      inMs: kind === 'image' || kind === 'subtitle' ? 0 : inMs,
+      sourceDurationMs: kind === 'image' || kind === 'subtitle' ? 0 : sourceDurationMs,
+      volume: Math.min(1, Math.max(0, typeof item.volume === 'number' ? item.volume : 1)),
+      ...(subtitleText !== undefined ? { text: subtitleText } : {}),
+      ...(words ? { words } : {}),
+      ...(styleOverride ? { styleOverride } : {})
     })
   }
   const references: TimelineReference[] = []
@@ -216,8 +261,8 @@ export function normalizeTimeline(raw: unknown): TimelineData {
     if (!isObject(item)) continue
     const mediaId = asString(item.mediaId).trim()
     const mediaPath = asString(item.mediaPath).trim()
-    const kind = CLIP_KINDS.includes(item.kind as TimelineClipKind)
-      ? (item.kind as TimelineClipKind)
+    const kind = MEDIA_KINDS.includes(item.kind as TimelineMediaKind)
+      ? (item.kind as TimelineMediaKind)
       : null
     if (!mediaId || !mediaPath || !kind) continue
     if (references.some((reference) => reference.mediaId === mediaId)) continue
@@ -228,6 +273,9 @@ export function normalizeTimeline(raw: unknown): TimelineData {
       name: asString(item.name, REFERENCE_KIND_LABEL[kind])
     })
   }
+  const subtitleStyle = isObject(raw.subtitleStyle)
+    ? normalizeSubtitleStyle(raw.subtitleStyle)
+    : undefined
   return {
     schemaVersion: TIMELINE_SCHEMA_VERSION,
     frameRate: Math.min(
@@ -239,7 +287,8 @@ export function normalizeTimeline(raw: unknown): TimelineData {
     ),
     tracks,
     clips: sortClips(clips),
-    references
+    references,
+    ...(subtitleStyle ? { subtitleStyle } : {})
   }
 }
 
@@ -680,8 +729,8 @@ export function trimClip(
 ): TimelineEditResult {
   const clip = findClip(data, clipId)
   if (!clip) return { ok: false, reason: '片段不存在' }
-  if (clip.kind === 'image') {
-    // 图片没有源时长约束，只能拉长度，不能改变“源内起点”。
+  if (clip.kind === 'image' || clip.kind === 'subtitle') {
+    // 图片与字幕没有源时长约束，只能拉长度，不能改变“源内起点”。
     if (edge === 'start') {
       const end = clipEndMs(clip)
       const nextStart = Math.max(0, Math.min(Math.round(timeMs), end - TIMELINE_LIMITS.minClipMs))
@@ -776,7 +825,29 @@ export function splitClip(data: TimelineData, clipId: string, atMs: number): Tim
     id: timelineId('c'),
     startMs: clip.startMs + offset,
     durationMs: clip.durationMs - offset,
-    inMs: clip.kind === 'image' ? 0 : clip.inMs + offset
+    inMs: clip.kind === 'image' || clip.kind === 'subtitle' ? 0 : clip.inMs + offset
+  }
+  if (clip.kind === 'subtitle' && typeof clip.text === 'string') {
+    const splitAtAbsolute = clip.startMs + offset
+    if (clip.words && clip.words.length >= 2) {
+      const leftWords = clip.words.filter((w) => (w.start_time + w.end_time) / 2 < splitAtAbsolute)
+      const rightWords = clip.words.filter((w) => (w.start_time + w.end_time) / 2 >= splitAtAbsolute)
+      if (leftWords.length > 0 && rightWords.length > 0) {
+        left.words = leftWords
+        left.text = leftWords.map((w) => w.text).join('')
+        left.name = left.text.slice(0, 24) || '字幕'
+        right.words = rightWords
+        right.text = rightWords.map((w) => w.text).join('')
+        right.name = right.text.slice(0, 24) || '字幕'
+      }
+    } else if (clip.text.length >= 2) {
+      const ratio = offset / clip.durationMs
+      const idx = Math.max(1, Math.min(clip.text.length - 1, Math.round(clip.text.length * ratio)))
+      left.text = clip.text.slice(0, idx).trim()
+      left.name = left.text.slice(0, 24) || '字幕'
+      right.text = clip.text.slice(idx).trim()
+      right.name = right.text.slice(0, 24) || '字幕'
+    }
   }
   return {
     ok: true,
@@ -814,7 +885,7 @@ export function splitClipKeep(
           ...clip,
           startMs: clip.startMs + offset,
           durationMs: clip.durationMs - offset,
-          inMs: clip.kind === 'image' ? 0 : clip.inMs + offset
+          inMs: clip.kind === 'image' || clip.kind === 'subtitle' ? 0 : clip.inMs + offset
         }
   return {
     ok: true,
@@ -859,6 +930,7 @@ export function rulerStepMs(pixelsPerSecond: number, minLabelPx = 72): number {
 
 /** 片段 kind → 端口/媒体类型，做连线与素材校验时共用。 */
 export function clipPortType(kind: TimelineClipKind): PortType {
+  if (kind === 'subtitle') return 'json'
   return kind === 'image' ? 'image' : kind === 'audio' ? 'audio' : 'video'
 }
 
@@ -866,11 +938,179 @@ export function clipPortType(kind: TimelineClipKind): PortType {
 export function timelineSummary(data: TimelineData): {
   trackCount: number
   clipCount: number
+  subtitleCount: number
   durationMs: number
 } {
   return {
     trackCount: data.tracks.length,
     clipCount: data.clips.length,
+    subtitleCount: data.clips.filter((c) => c.kind === 'subtitle').length,
     durationMs: timelineDurationMs(data)
+  }
+}
+
+/** 计算某条字幕片段生效的完整样式（全局默认 + 片段覆盖）。 */
+export function effectiveSubtitleStyle(
+  data: TimelineData,
+  clip?: Pick<TimelineClip, 'styleOverride'>
+): TimelineSubtitleStyle {
+  const base = normalizeSubtitleStyle(data.subtitleStyle, DEFAULT_SUBTITLE_STYLE)
+  return clip?.styleOverride ? normalizeSubtitleStyle(clip.styleOverride, base) : base
+}
+
+/** 更新时间线全局默认字幕样式。 */
+export function updateTimelineSubtitleStyle(
+  data: TimelineData,
+  patch: Partial<TimelineSubtitleStyle>
+): TimelineData {
+  const current = normalizeSubtitleStyle(data.subtitleStyle, DEFAULT_SUBTITLE_STYLE)
+  return {
+    ...data,
+    subtitleStyle: normalizeSubtitleStyle({ ...current, ...patch }, current)
+  }
+}
+
+/** 在指定轨道添加一条字幕片段。 */
+export function addSubtitleClip(
+  data: TimelineData,
+  input: {
+    trackId: string
+    text: string
+    startMs: number
+    durationMs?: number
+    words?: VoiceSubtitleWord[]
+    styleOverride?: Partial<TimelineSubtitleStyle>
+  }
+): TimelineEditResult {
+  if (!findTrack(data, input.trackId)) return { ok: false, reason: '目标轨道不存在' }
+  if (data.clips.length >= TIMELINE_LIMITS.maxClips) {
+    return { ok: false, reason: `片段数已达上限（${TIMELINE_LIMITS.maxClips}）` }
+  }
+  const text = input.text.trim()
+  const startMs = Math.max(0, Math.round(input.startMs))
+  const durationMs = Math.max(
+    TIMELINE_LIMITS.minClipMs,
+    Math.round(input.durationMs ?? TIMELINE_LIMITS.defaultSubtitleClipMs)
+  )
+  const clip: TimelineClip = {
+    id: timelineId('c'),
+    trackId: input.trackId,
+    kind: 'subtitle',
+    mediaId: '',
+    mediaPath: '',
+    name: text.slice(0, 24) || '字幕',
+    startMs,
+    durationMs,
+    inMs: 0,
+    sourceDurationMs: 0,
+    volume: 1,
+    text,
+    ...(input.words && input.words.length > 0 ? { words: input.words } : {}),
+    ...(input.styleOverride ? { styleOverride: input.styleOverride } : {})
+  }
+  return {
+    ok: true,
+    clipId: clip.id,
+    data: { ...data, clips: sortClips([...data.clips, clip]) }
+  }
+}
+
+/** 更新字幕片段的正文（同步更新显示名）。 */
+export function updateSubtitleClipText(
+  data: TimelineData,
+  clipId: string,
+  text: string
+): TimelineEditResult {
+  const clip = findClip(data, clipId)
+  if (!clip || clip.kind !== 'subtitle') return { ok: false, reason: '字幕片段不存在' }
+  const cleaned = text.trim()
+  return {
+    ok: true,
+    clipId,
+    data: {
+      ...data,
+      clips: data.clips.map((item) =>
+        item.id === clipId
+          ? { ...item, text: cleaned, name: cleaned.slice(0, 24) || '字幕' }
+          : item
+      )
+    }
+  }
+}
+
+/**
+ * 把标准 voice.subtitle@1 批量铺入指定轨道（若轨道未传或已满则自动选择/新建一条空轨道）。
+ * 支持 replaceTrack 替换该轨道已有字幕片段，或按 offsetMs 追加。
+ */
+export function addSubtitleClipsFromSchema(
+  data: TimelineData,
+  payload: VoiceSubtitlePayload,
+  options: { trackId?: string; offsetMs?: number; replaceTrack?: boolean } = {}
+): { data: TimelineData; trackId: string; addedCount: number } {
+  let next = data
+  let trackId = options.trackId
+  if (!trackId || !findTrack(next, trackId)) {
+    // 优先找一条已专门放字幕的轨道或空轨道
+    const existingSubTrack = next.tracks.find((t) => {
+      const tClips = clipsOfTrack(next, t.id)
+      return tClips.length > 0 && tClips.every((c) => c.kind === 'subtitle')
+    })
+    const emptyTrack = next.tracks.find((t) => clipsOfTrack(next, t.id).length === 0)
+    if (existingSubTrack) {
+      trackId = existingSubTrack.id
+    } else if (emptyTrack) {
+      trackId = emptyTrack.id
+    } else {
+      const created = addTrack(next, '字幕轨')
+      if (created.ok) {
+        next = created.data
+        trackId = next.tracks[next.tracks.length - 1].id
+      } else {
+        trackId = next.tracks[next.tracks.length - 1]?.id ?? ''
+      }
+    }
+  }
+  if (!trackId) return { data: next, trackId: '', addedCount: 0 }
+
+  if (options.replaceTrack) {
+    next = {
+      ...next,
+      clips: next.clips.filter((c) => !(c.trackId === trackId && c.kind === 'subtitle'))
+    }
+  }
+
+  const offsetMs = Math.max(0, Math.round(options.offsetMs ?? 0))
+  const newClips: TimelineClip[] = []
+  for (const sentence of payload.sentences) {
+    const text = sentence.text.trim()
+    if (!text) continue
+    if (next.clips.length + newClips.length >= TIMELINE_LIMITS.maxClips) break
+    const startMs = Math.max(0, Math.round(offsetMs + sentence.start_time))
+    const endMs = Math.max(startMs + TIMELINE_LIMITS.minClipMs, Math.round(offsetMs + sentence.end_time))
+    const words = sentence.words?.map((w) => ({
+      text: w.text,
+      start_time: Math.max(0, Math.round(offsetMs + w.start_time)),
+      end_time: Math.max(Math.round(offsetMs + w.start_time) + 20, Math.round(offsetMs + w.end_time))
+    }))
+    newClips.push({
+      id: timelineId('c'),
+      trackId,
+      kind: 'subtitle',
+      mediaId: '',
+      mediaPath: '',
+      name: text.slice(0, 24) || '字幕',
+      startMs,
+      durationMs: endMs - startMs,
+      inMs: 0,
+      sourceDurationMs: 0,
+      volume: 1,
+      text,
+      ...(words && words.length > 0 ? { words } : {})
+    })
+  }
+  return {
+    data: { ...next, clips: sortClips([...next.clips, ...newClips]) },
+    trackId,
+    addedCount: newClips.length
   }
 }

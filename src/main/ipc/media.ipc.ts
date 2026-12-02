@@ -80,6 +80,14 @@ import {
 import { probeMedia } from '../media/media-probe'
 import { composeTimeline, type TimelineComposeClip } from '../media/timeline-compose'
 import { detectIndexTts, synthesizeWithIndexTts } from '../media/indextts-engine'
+import {
+  ensureCanvasFontsRegistered,
+  importCustomFontFile,
+  readFontBufferByKey
+} from '../media/font-registry'
+import { downloadSenseVoiceModel, getAsrLocalStatus } from '../media/asr-sherpa'
+import { runAsrTranscribe } from '../media/asr-service'
+import type { AsrTranscribeInput, FontListItem } from '../../shared/contracts'
 
 function ok<T>(data: T): IpcEnvelope<T> {
   return { ok: true, data }
@@ -537,7 +545,8 @@ export function registerMediaIpc(): void {
               height: input.height,
               frameRate: input.frameRate,
               clips: resolveTimelineClips(input.clips),
-              audioClips: resolveTimelineClips(input.audioClips ?? [])
+              audioClips: resolveTimelineClips(input.audioClips ?? []),
+              ...(input.subtitles && input.subtitles.length > 0 ? { subtitles: input.subtitles } : {})
             })
             if (!result.ok) throw new Error(result.reason)
             return await saveFileAsset(
@@ -554,6 +563,143 @@ export function registerMediaIpc(): void {
       )
     }
   )
+  ipcMain.handle(
+    IPC.media.listFonts,
+    async (): Promise<IpcEnvelope<FontListItem[]>> => {
+      try {
+        const list = await ensureCanvasFontsRegistered()
+        return ok(
+          list.map((item) => ({
+            family: item.family,
+            label: item.label,
+            source: item.source,
+            ...(item.fileKey ? { fileKey: item.fileKey } : {})
+          }))
+        )
+      } catch (error) {
+        return err('FONT_LIST_FAILED', error instanceof Error ? error.message : '读取字体列表失败')
+      }
+    }
+  )
+  ipcMain.handle(
+    IPC.media.importFont,
+    async (): Promise<IpcEnvelope<FontListItem | null>> => {
+      try {
+        const picked = await dialog.showOpenDialog({
+          title: '选择本地字体文件',
+          properties: ['openFile'],
+          filters: [{ name: '字体文件', extensions: ['ttf', 'otf', 'ttc', 'woff2'] }]
+        })
+        if (picked.canceled || !picked.filePaths[0]) return ok(null)
+        const entry = await importCustomFontFile(picked.filePaths[0])
+        return ok({
+          family: entry.family,
+          label: entry.label,
+          source: entry.source,
+          ...(entry.fileKey ? { fileKey: entry.fileKey } : {})
+        })
+      } catch (error) {
+        return err('FONT_IMPORT_FAILED', error instanceof Error ? error.message : '导入字体失败')
+      }
+    }
+  )
+  ipcMain.handle(
+    IPC.media.readFont,
+    async (_e, input: { fileKey?: string }): Promise<IpcEnvelope<{ base64: string } | null>> => {
+      try {
+        if (!input?.fileKey) return ok(null)
+        const buf = await readFontBufferByKey(input.fileKey)
+        if (!buf) return ok(null)
+        return ok({ base64: buf.toString('base64') })
+      } catch (error) {
+        return err('FONT_READ_FAILED', error instanceof Error ? error.message : '读取字体失败')
+      }
+    }
+  )
+  ipcMain.handle(IPC.media.asrStatus, async () => {
+    try {
+      return ok(await getAsrLocalStatus())
+    } catch (error) {
+      return err('ASR_STATUS_FAILED', error instanceof Error ? error.message : '探测 ASR 状态失败')
+    }
+  })
+  ipcMain.handle(IPC.media.asrDownloadModel, async () => {
+    try {
+      return ok(await downloadSenseVoiceModel())
+    } catch (error) {
+      return err('ASR_MODEL_DOWNLOAD_FAILED', error instanceof Error ? error.message : '下载本地 ASR 模型失败')
+    }
+  })
+  /** 双模式语音转字幕：本地 SenseVoice / 线上火山极速版（日志严格脱敏，不含正文/路径/密钥）。 */
+  ipcMain.handle(
+    IPC.media.asrTranscribe,
+    async (_e, input: AsrTranscribeInput) => {
+      const backend = input?.config?.backend === 'volc-flash' ? 'volc-flash' : 'local'
+      const context = { traceId: newTraceId(), spanId: newSpanId(), projectId: input?.projectId }
+      emitGatewayEvent('media.asr.started', '语音转字幕开始', context, {
+        attributes: { backend }
+      })
+      if (
+        !input?.projectId ||
+        !input?.nodeId ||
+        (!input.sourceMediaId && (!input.timelineAudioClips || input.timelineAudioClips.length === 0))
+      ) {
+        emitGatewayEvent('media.asr.failed', '语音转字幕参数无效', context, {
+          status: 'failed',
+          phase: 'input',
+          attributes: { backend }
+        })
+        return err('INVALID_INPUT', '缺少可识别的音频/视频来源')
+      }
+      try {
+        const outcome = await runCancellableTransform(
+          input,
+          async () => {
+            const sourcePath = input.sourceMediaId
+              ? mediaAbsPathById(input.sourceMediaId) ?? undefined
+              : undefined
+            const timelineAudioClips =
+              input.timelineAudioClips && input.timelineAudioClips.length > 0
+                ? resolveTimelineClips(input.timelineAudioClips)
+                : undefined
+            if (!sourcePath && (!timelineAudioClips || timelineAudioClips.length === 0)) {
+              throw new Error('找不到对应的音频或视频素材文件')
+            }
+            return runAsrTranscribe(input, { sourcePath, timelineAudioClips })
+          },
+          'ASR_TRANSCRIBE_FAILED'
+        )
+        if (!outcome.ok) {
+          if (outcome.error.code !== 'MEDIA_TRANSFORM_CANCELLED') {
+            emitGatewayEvent('media.asr.failed', '语音转字幕失败', context, {
+              status: 'failed',
+              phase: 'execution',
+              attributes: { backend }
+            })
+          }
+          return outcome
+        }
+        emitGatewayEvent('media.asr.completed', '语音转字幕完成', context, {
+          status: 'success',
+          attributes: {
+            backend,
+            chunkCount: outcome.data.chunkCount,
+            sentenceCount: outcome.data.subtitle.sentences.length,
+            durationMs: outcome.data.durationMs
+          }
+        })
+        return outcome
+      } catch (error) {
+        emitGatewayEvent('media.asr.failed', '语音转字幕异常', context, {
+          status: 'failed',
+          phase: 'execution',
+          attributes: { backend }
+        })
+        return err('ASR_TRANSCRIBE_FAILED', error instanceof Error ? error.message : '语音转字幕失败')
+      }
+    }
+  )
+
   ipcMain.handle(
     IPC.media.soundAdjust,
     async (_e, input: SoundAdjustTransformInput): Promise<IpcEnvelope<MediaAsset>> => {

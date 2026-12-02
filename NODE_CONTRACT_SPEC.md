@@ -206,6 +206,20 @@ FFmpeg（优先读取 `CANVAS_STUDIO_FFMPEG_PATH`，否则使用 PATH 中的 `ff
 阈值、最短气口、语音前后保留边距与气口中心保留毫秒数。检测与裁剪只消费源音频，
 始终生成独立新媒体资产，不覆盖源文件；整段皆气口时明确失败，不伪造空产物。
 
+语音转字幕 `asr-subtitle@1` 是独立的双模式语音识别节点：`in-audio`（audio，单值）与
+`in-video`（video，单值）经 `exclusiveGroup: 'source-media'` 互斥二选一 →
+`out-subtitle`（json，`voice.subtitle@1`，可选带字级 `words[]`）+ `out-text`（text，全文）。
+配置保存在 `props.config`：`backend=local|volc-flash`（本地离线 `sherpa-onnx-node` + SenseVoice int8 /
+线上火山引擎豆包录音文件识别极速版，Base64 直传无需 TOS）、`language`、`maxCharsPerLine`、`maxDurationMs`。
+两种后端共用 FFmpeg 16kHz 提取 + `silero_vad.onnx` 静音切段与 `subtitle-segmenter.ts` 断句器；
+若上游未返回有效时间戳须明确失败，不得伪造时间轴。
+
+轨道线 `timeline@2` 在原有 `in-video` / `in-audio` / `in-image` 基础上新增可选多值输入
+`in-subtitle`（json，`voice.subtitle@1`），支持在 `props.text` 中持久化 `kind='subtitle'` 片段与
+`subtitleStyle`，预览 `<canvas>` 与主进程 `@napi-rs/canvas` 共用 `subtitle-layout.ts` 自动断行排版并通过
+FFmpeg 单流 concat 透明 PNG `overlay` 硬烧录到成片；当 `config.assembleMode='auto'` 或手工轨道为空且存在上游
+视频/图片连线时自动按序拼装（不改写用户 `props.text`），并开放给 Agent Flow 自主调度。
+
 **输出数量改变时必须创建独立节点。**例如 `image-split` 不属于 `image-crop` 的模式：
 裁剪固定为 `1 张图片 -> 1 张图片`，而拆分固定为 `1 张图片 -> 1 张当前图片 + 1 个图片
 集合`。拆分节点的 `out-images` 为 `list.items@1`，列表每项是

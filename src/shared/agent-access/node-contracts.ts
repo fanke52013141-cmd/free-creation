@@ -115,6 +115,10 @@ export const NODE_CONFIG_GUIDES: Readonly<Partial<Record<string, NodeConfigGuide
     summary: 'engine 支持 silence（能量阈值 thresholdDb）或 vad（vadThreshold），时长字段均以毫秒计（minGapMs/marginMs/keepGapMs）。',
     example: { version: 1, engine: 'silence', thresholdDb: -35, minGapMs: 300, marginMs: 80, keepGapMs: 120 }
   },
+  'asr-subtitle': {
+    summary: 'backend 支持 local（本地离线 SenseVoice）或 volc-flash（线上火山极速版）；language 支持 auto/zh/en/yue/ja/ko；maxCharsPerLine/maxDurationMs 控制自动断句。',
+    example: { backend: 'local', language: 'auto', maxCharsPerLine: 18, maxDurationMs: 4500 }
+  },
   processor: {
     summary:
       '固定端口为 in-value / out-value。operation 支持 pass（透传）、pick（按 path 提取 JSON 字段）、template（用 {{value}} 占位符拼接文本，注意不是 {{text}}）。',

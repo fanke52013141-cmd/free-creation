@@ -14,11 +14,20 @@ import { stopEventPropagation } from 'tldraw'
 
 import {
   clipsOfTrack,
+  effectiveSubtitleStyle,
   formatTimecode,
   timelineDurationMs,
   type TimelineClip,
-  type TimelineData
+  type TimelineData,
+  type TimelineSubtitleStyle
 } from '@shared/timeline'
+import {
+  SUBTITLE_STYLE_PRESETS,
+  drawSubtitleOnCanvas,
+  type SubtitleCanvas2D
+} from '@shared/subtitle-layout'
+import type { AsrBackendKind, FontListItem } from '@shared/contracts'
+import { importLocalFont, listAvailableFonts } from '../../../canvas/font-loader'
 import { Icon } from '../../../components/Icon'
 import { mediaUrl } from '../../registry'
 import { toast } from '../../../stores/toast'
@@ -54,17 +63,49 @@ function formatClock(ms: number): string {
   return [hours, minutes, seconds].map((value) => String(value).padStart(2, '0')).join(':')
 }
 
-/** 播放头位置上最上层的画面片段（音频不参与预览画面）。 */
+/** 将毫秒格式化为 mm:ss.d（用于字幕检视器区间徽标）。 */
+function formatSubTime(ms: number): string {
+  const sec = Math.max(0, ms) / 1000
+  const m = Math.floor(sec / 60)
+  const s = (sec % 60).toFixed(1).padStart(4, '0')
+  return `${String(m).padStart(2, '0')}:${s}`
+}
+
+/** 判断当前字幕样式是否匹配某个预设（高亮激活态）。 */
+function isPresetActive(
+  current: TimelineSubtitleStyle,
+  patch: Partial<TimelineSubtitleStyle>
+): boolean {
+  return (Object.entries(patch) as Array<[keyof TimelineSubtitleStyle, unknown]>).every(
+    ([key, val]) => current[key] === val
+  )
+}
+
+/** 播放头位置上最上层的画面片段（音频与字幕不参与底图视频预览）。 */
 function visualClipAtPlayhead(data: TimelineData, playheadMs: number): TimelineClip | null {
   for (let index = data.tracks.length - 1; index >= 0; index -= 1) {
     const track = data.tracks[index]
     if (!track.visible) continue
     const clips = clipsOfTrack(data, track.id).filter(
-      (clip) => clip.kind !== 'audio' && clipCovers(clip, playheadMs)
+      (clip) => clip.kind !== 'audio' && clip.kind !== 'subtitle' && clipCovers(clip, playheadMs)
     )
     if (clips.length > 0) return clips[clips.length - 1]
   }
   return null
+}
+
+/** 播放头位置上所有可见的字幕片段。 */
+function subtitleClipsAtPlayhead(data: TimelineData, playheadMs: number): TimelineClip[] {
+  const result: TimelineClip[] = []
+  for (const track of data.tracks) {
+    if (!track.visible) continue
+    for (const clip of clipsOfTrack(data, track.id)) {
+      if (clip.kind === 'subtitle' && clipCovers(clip, playheadMs) && (clip.text ?? '').trim()) {
+        result.push(clip)
+      }
+    }
+  }
+  return result
 }
 
 /** 播放头位置上的音频片段（跳过静音/隐藏轨道）：用于全屏预览的音频播放。 */
@@ -101,6 +142,15 @@ export interface TimelineEditorStageProps {
   onExport: () => void
   onClose: () => void
   exporting: boolean
+  /** 字幕交互扩展（可选，兼容旧单测最小 props）。 */
+  selectedClipId?: string | null
+  onAddSubtitle?: (atMs: number) => void
+  onUpdateSubtitleText?: (clipId: string, text: string) => void
+  onUpdateSubtitleStyle?: (patch: Partial<TimelineSubtitleStyle>) => void
+  onRecognizeSubtitles?: (backend: AsrBackendKind) => void
+  recognizing?: boolean
+  hasUpstreamSubtitles?: boolean
+  onImportUpstreamSubtitles?: () => void
 }
 
 export function TimelineEditorStage({
@@ -115,13 +165,31 @@ export function TimelineEditorStage({
   onImportCanvas,
   onExport,
   onClose,
-  exporting
+  exporting,
+  selectedClipId,
+  onAddSubtitle,
+  onUpdateSubtitleText,
+  onUpdateSubtitleStyle,
+  onRecognizeSubtitles,
+  recognizing = false,
+  hasUpstreamSubtitles = false,
+  onImportUpstreamSubtitles
 }: TimelineEditorStageProps): React.JSX.Element {
   const [filter, setFilter] = useState<'all' | TimelineEditorAsset['kind']>('all')
   const [selectedIds, setSelectedIds] = useState<string[]>([])
   const lastClickedRef = useRef<string | null>(null)
   const [playing, setPlaying] = useState(false)
-  const [aspect, setAspect] = useState('16:9')
+  const [aspect, setAspect] = useState(() => {
+    const match = /(\d+)\s*[×xX]\s*(\d+)/.exec(resolution)
+    if (!match) return '16:9'
+    const w = Number(match[1])
+    const h = Number(match[2])
+    if (!w || !h) return '16:9'
+    if (h > w) return '9:16'
+    if (w === h) return '1:1'
+    if (Math.abs(w / h - 4 / 3) < 0.08) return '4:3'
+    return '16:9'
+  })
   const [volume, setVolume] = useState(80)
   const [layout, setLayout] = useState<'left' | 'right' | 'hidden'>('left')
   const [importMenuOpen, setImportMenuOpen] = useState(false)
@@ -135,6 +203,52 @@ export function TimelineEditorStage({
   const videoRef = useRef<HTMLVideoElement | null>(null)
   const audioRef = useRef<HTMLAudioElement | null>(null)
   const stageRef = useRef<HTMLDivElement | null>(null)
+  const subtitleCanvasRef = useRef<HTMLCanvasElement | null>(null)
+  const [subtitleOpen, setSubtitleOpen] = useState(false)
+  const [asrBackend, setAsrBackend] = useState<AsrBackendKind>('local')
+  const [fonts, setFonts] = useState<FontListItem[]>([])
+  const [fontRevision, setFontRevision] = useState(0)
+
+  useEffect(() => {
+    let alive = true
+    void listAvailableFonts().then((list) => {
+      if (!alive) return
+      setFonts(list)
+      setFontRevision((v) => v + 1)
+    })
+    return () => {
+      alive = false
+    }
+  }, [])
+
+  const activeSubtitles = subtitleClipsAtPlayhead(data, playheadMs)
+  const selectedSubtitleClip =
+    selectedClipId
+      ? data.clips.find((c) => c.id === selectedClipId && c.kind === 'subtitle') ?? null
+      : activeSubtitles[0] ?? null
+  const currentSubStyle = effectiveSubtitleStyle(data)
+
+  // 字幕预览 Canvas：与主进程 @napi-rs/canvas 调用同一份 drawSubtitleOnCanvas，保证字号/换行/位置一致。
+  useEffect(() => {
+    const canvas = subtitleCanvasRef.current
+    if (!canvas) return
+    const w = aspect === '9:16' ? 1080 : aspect === '1:1' ? 1080 : aspect === '4:3' ? 1440 : 1920
+    const h = aspect === '9:16' ? 1920 : 1080
+    if (canvas.width !== w) canvas.width = w
+    if (canvas.height !== h) canvas.height = h
+    const ctx = canvas.getContext('2d')
+    if (!ctx) return
+    ctx.clearRect(0, 0, w, h)
+    for (const sub of activeSubtitles) {
+      drawSubtitleOnCanvas(
+        ctx as unknown as SubtitleCanvas2D,
+        sub.text ?? '',
+        effectiveSubtitleStyle(data, sub),
+        w,
+        h
+      )
+    }
+  }, [activeSubtitles, aspect, data, fontRevision])
   const ghostRef = useRef<{ x: number; y: number; assets: TimelineEditorAsset[] } | null>(null)
   const playStartedAtRef = useRef(0)
   const playBaseRef = useRef(0)
@@ -508,6 +622,11 @@ export function TimelineEditorStage({
                 <p className="tl-preview-empty">没有媒体可供预览</p>
               )}
               <audio ref={audioRef} src={audioUrl ?? undefined} preload="auto" hidden />
+              <canvas
+                ref={subtitleCanvasRef}
+                className="tl-preview-subtitle-canvas"
+                aria-hidden="true"
+              />
             </div>
             <span className="tl-preview-badge">{resolution}</span>
           </div>
@@ -533,6 +652,17 @@ export function TimelineEditorStage({
                 {formatClock(totalMs)}
               </span>
               <span className="tl-transport-spacer" />
+              <button
+                type="button"
+                className={`tl-transport-pill${subtitleOpen ? ' is-active' : ''}`}
+                data-node-pointer="control"
+                title="展开/收起右侧字幕与语音识别面板"
+                aria-pressed={subtitleOpen}
+                onClick={() => setSubtitleOpen((v) => !v)}
+              >
+                <Icon name="asr-subtitle" size={13} />
+                <span>字幕</span>
+              </button>
               <label className="tl-transport-ratio" title="预览比例（只影响预览，不影响成片）">
                 <Icon name="rectangle" size={12} />
                 <select
@@ -578,6 +708,214 @@ export function TimelineEditorStage({
               </button>
           </div>
         </section>
+
+        {subtitleOpen && (
+          <aside
+            className="tl-subtitle-inspector scrollbar-hidden"
+            aria-label="字幕与语音识别检视器"
+            data-node-pointer="control"
+          >
+            <header className="tl-sub-head">
+              <span className="tl-sub-head-title">
+                <Icon name="asr-subtitle" size={14} />
+                <strong>字幕与语音识别</strong>
+              </span>
+              <button
+                type="button"
+                className="tl-sub-close"
+                aria-label="收起字幕面板"
+                title="收起字幕面板"
+                onClick={() => setSubtitleOpen(false)}
+              >
+                <Icon name="close" size={13} />
+              </button>
+            </header>
+
+            <div className="tl-sub-card">
+              <div className="tl-sub-card-head">
+                <span className="tl-sub-card-title">识别引擎与快速操作</span>
+              </div>
+              {onRecognizeSubtitles && (
+                <>
+                  <div className="tl-sub-segmented" role="group" aria-label="语音识别引擎">
+                    <button
+                      type="button"
+                      className={asrBackend === 'local' ? 'is-active' : ''}
+                      onClick={() => setAsrBackend('local')}
+                    >
+                      本地 SenseVoice
+                    </button>
+                    <button
+                      type="button"
+                      className={asrBackend === 'volc-flash' ? 'is-active' : ''}
+                      onClick={() => setAsrBackend('volc-flash')}
+                    >
+                      火山极速版
+                    </button>
+                  </div>
+                  <button
+                    type="button"
+                    className="tl-sub-btn primary is-full"
+                    disabled={recognizing}
+                    onClick={() => onRecognizeSubtitles(asrBackend)}
+                  >
+                    <Icon name="asr-subtitle" size={13} />
+                    <span>{recognizing ? '正在识别音轨字幕…' : '语音识别全轨字幕'}</span>
+                  </button>
+                </>
+              )}
+              <div className="tl-sub-action-grid">
+                <button
+                  type="button"
+                  className="tl-sub-btn"
+                  onClick={() => onAddSubtitle?.(playheadMs)}
+                >
+                  + 播放头加字幕
+                </button>
+                {hasUpstreamSubtitles && onImportUpstreamSubtitles && (
+                  <button
+                    type="button"
+                    className="tl-sub-btn"
+                    onClick={onImportUpstreamSubtitles}
+                  >
+                    同步上游字幕
+                  </button>
+                )}
+              </div>
+            </div>
+
+            <div className="tl-sub-card">
+              <div className="tl-sub-card-head">
+                <span className="tl-sub-card-title">当前字幕文案</span>
+                {selectedSubtitleClip && (
+                  <span className="tl-sub-time-pill">
+                    {formatSubTime(selectedSubtitleClip.startMs)} —{' '}
+                    {formatSubTime(selectedSubtitleClip.startMs + selectedSubtitleClip.durationMs)}
+                  </span>
+                )}
+              </div>
+              {selectedSubtitleClip ? (
+                <>
+                  <textarea
+                    className="tl-sub-textarea scrollbar-hidden"
+                    rows={3}
+                    placeholder="输入当前字幕文案（按字号自动换行排版）"
+                    value={selectedSubtitleClip.text ?? ''}
+                    onChange={(e) =>
+                      onUpdateSubtitleText?.(selectedSubtitleClip.id, e.target.value)
+                    }
+                  />
+                  <div className="tl-sub-card-foot">
+                    <span>{(selectedSubtitleClip.text ?? '').length} 字符 · 按字号自动换行</span>
+                  </div>
+                </>
+              ) : (
+                <p className="tl-sub-empty-hint">
+                  点击下方字幕轨中的字幕条，或将播放头移至字幕区间即可编辑文案。
+                </p>
+              )}
+            </div>
+
+            <div className="tl-sub-card">
+              <div className="tl-sub-card-head">
+                <span className="tl-sub-card-title">风格预设</span>
+              </div>
+              <div className="tl-sub-preset-grid">
+                {SUBTITLE_STYLE_PRESETS.map((preset) => (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    className={`tl-sub-preset${isPresetActive(currentSubStyle, preset.patch) ? ' is-active' : ''}`}
+                    onClick={() => onUpdateSubtitleStyle?.(preset.patch)}
+                  >
+                    {preset.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="tl-sub-card">
+              <div className="tl-sub-card-head">
+                <span className="tl-sub-card-title">字体与排版</span>
+              </div>
+              <div className="tl-sub-font-row">
+                <select
+                  aria-label="字幕字体"
+                  value={currentSubStyle.fontFamily}
+                  onChange={(e) => onUpdateSubtitleStyle?.({ fontFamily: e.target.value })}
+                >
+                  {!fonts.some((f) => f.family === currentSubStyle.fontFamily) && (
+                    <option value={currentSubStyle.fontFamily}>
+                      当前：{currentSubStyle.fontFamily.split(',')[0]}
+                    </option>
+                  )}
+                  {fonts.map((f) => (
+                    <option key={`${f.source}-${f.family}`} value={f.family}>
+                      {f.label}
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  className="tl-sub-btn"
+                  onClick={async () => {
+                    const imported = await importLocalFont()
+                    if (!imported) return
+                    const refreshed = await listAvailableFonts(true)
+                    setFonts(refreshed)
+                    setFontRevision((v) => v + 1)
+                    onUpdateSubtitleStyle?.({ fontFamily: imported.family })
+                    toast(`已导入字体「${imported.family}」`)
+                  }}
+                >
+                  + 导入字体
+                </button>
+              </div>
+
+              <label className="tl-sub-slider">
+                <span className="tl-sub-slider-head">
+                  <span>字号大小</span>
+                  <span className="tl-sub-mono">{currentSubStyle.fontSize} px</span>
+                </span>
+                <input
+                  type="range"
+                  min={20}
+                  max={110}
+                  step={2}
+                  value={currentSubStyle.fontSize}
+                  onChange={(e) => onUpdateSubtitleStyle?.({ fontSize: Number(e.target.value) })}
+                />
+              </label>
+
+              <label className="tl-sub-slider">
+                <span className="tl-sub-slider-head">
+                  <span>垂直位置</span>
+                  <span className="tl-sub-mono">{Math.round(currentSubStyle.positionY * 100)}%</span>
+                </span>
+                <input
+                  type="range"
+                  min={10}
+                  max={94}
+                  step={1}
+                  value={Math.round(currentSubStyle.positionY * 100)}
+                  onChange={(e) =>
+                    onUpdateSubtitleStyle?.({ positionY: Number(e.target.value) / 100 })
+                  }
+                />
+              </label>
+
+              <label className="tl-sub-toggle-row">
+                <span>字幕底框（半透明遮罩）</span>
+                <input
+                  type="checkbox"
+                  className="tl-sub-switch"
+                  checked={currentSubStyle.bgEnabled}
+                  onChange={(e) => onUpdateSubtitleStyle?.({ bgEnabled: e.target.checked })}
+                />
+              </label>
+            </div>
+          </aside>
+        )}
       </div>
 
       {ghost

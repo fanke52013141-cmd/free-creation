@@ -80,6 +80,7 @@ const MEDIA_OUTPUT_NODE_TYPES = new Set([
   'tts',
   'sound-adjust',
   'silence-trim',
+  'asr-subtitle',
   'vocal-separate'
 ])
 

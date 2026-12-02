@@ -227,7 +227,7 @@ function validateVoiceProfile(value: unknown): string[] {
   return errors
 }
 
-/** 字幕时间轴 voice.subtitle@1：句子必须有可用的起止时间与文本。 */
+/** 字幕时间轴 voice.subtitle@1：句子必须有可用的起止时间与文本；可选字级 words[]。 */
 function validateVoiceSubtitle(value: unknown): string[] {
   const data = objectValue(value)
   if (!data) return ['根值必须是对象']
@@ -246,6 +246,30 @@ function validateVoiceSubtitle(value: unknown): string[] {
       }
     }
     if (typeof sentence.text !== 'string') errors.push(`sentences[${index}].text 必须是字符串`)
+    if (sentence.words !== undefined) {
+      if (!Array.isArray(sentence.words)) {
+        errors.push(`sentences[${index}].words 必须是数组`)
+      } else {
+        sentence.words.forEach((wordItem, wordIndex) => {
+          const word = objectValue(wordItem)
+          if (!word) {
+            errors.push(`sentences[${index}].words[${wordIndex}] 必须是对象`)
+            return
+          }
+          if (word.text !== undefined && typeof word.text !== 'string') {
+            errors.push(`sentences[${index}].words[${wordIndex}].text 必须是字符串`)
+          }
+          for (const field of ['start_time', 'end_time'] as const) {
+            if (
+              word[field] !== undefined &&
+              (typeof word[field] !== 'number' || !Number.isFinite(word[field]))
+            ) {
+              errors.push(`sentences[${index}].words[${wordIndex}].${field} 必须是有限数字`)
+            }
+          }
+        })
+      }
+    }
   })
   return errors
 }

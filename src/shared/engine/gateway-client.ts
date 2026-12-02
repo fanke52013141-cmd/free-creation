@@ -116,6 +116,14 @@ export interface GatewayClient {
   silenceTrim(input: SilenceTrimTransformInput): Promise<IpcEnvelope<MediaAsset>>
   /** 时间线合成：把多段视频/图片/音频按时间线合成为一条 MP4 资产。 */
   composeTimeline?(input: TimelineComposeInput): Promise<IpcEnvelope<MediaAsset>>
+  /** 双模式语音转字幕（本地 SenseVoice / 线上火山极速版）。 */
+  asrTranscribe?(
+    input: import('../contracts').AsrTranscribeInput
+  ): Promise<IpcEnvelope<import('../contracts').AsrTranscribeResult>>
+  /** 探测本地 ASR 运行时与模型状态。 */
+  asrStatus?(): Promise<IpcEnvelope<import('../contracts').AsrLocalStatus>>
+  /** 下载本地 SenseVoice 模型。 */
+  asrDownloadModel?(): Promise<IpcEnvelope<import('../contracts').AsrLocalStatus>>
   /** 时间线素材元数据（时长/宽高/音轨）；只读探测，未接线时调用方按未知时长处理。 */
   probeMediaMetadata?(input: MediaMetadataProbeInput): Promise<IpcEnvelope<MediaMetadataProbeResult>>
   separateVocals(input: VocalSeparateInput): Promise<IpcEnvelope<VocalSeparationResult>>

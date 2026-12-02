@@ -90,7 +90,8 @@ export {
   projectImageOutputs,
   projectTextOutputs,
   projectJsonOutputs,
-  projectProcessorOutputs
+  projectProcessorOutputs,
+  projectAsrSubtitleOutputs
 } from '@shared/engine/deterministic-projections'
 
 export const projectWebsiteOutputs = (shape: NodeCardShape): RawNodeOutputs => {

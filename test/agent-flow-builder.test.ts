@@ -92,7 +92,9 @@ function fixture() {
         'image-edit@2',
         'video@7',
         'speech@4',
-        'tts@4'
+        'tts@4',
+        'asr-subtitle@1',
+        'timeline@2'
       ])
       expect(context.topologies).toEqual(['sequential', 'parallel-fork'])
       duringBuild()

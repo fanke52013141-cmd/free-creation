@@ -191,7 +191,7 @@ describe('BL-10 能力目录（节点注册表 + 已发布节点流）', () => {
     expect(byType.get('text')!.carrier).toBeUndefined()
   })
 
-  it('计划面按历史 7 项顺序生成，不维护第二份白名单', () => {
+  it('计划面按共享目录顺序生成，不维护第二份白名单', () => {
     expect(planCapabilityCatalog().map((item) => item.id)).toEqual([
       'text-template@1',
       'text-pass@1',
@@ -199,7 +199,9 @@ describe('BL-10 能力目录（节点注册表 + 已发布节点流）', () => {
       'image-edit@2',
       'video@7',
       'speech@4',
-      'tts@4'
+      'tts@4',
+      'asr-subtitle@1',
+      'timeline@2'
     ])
   })
 

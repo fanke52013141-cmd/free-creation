@@ -165,7 +165,19 @@ export const IPC = {
     /** 本地 IndexTTS 2.5：探测本机运行时。 */
     indexttsDetect: 'media:indextts-detect',
     /** 本地 IndexTTS 2.5：参考音频克隆合成。 */
-    indexttsSynthesize: 'media:indextts-synthesize'
+    indexttsSynthesize: 'media:indextts-synthesize',
+    /** 字幕字体列表（内置免费商用 / 已导入本地字体 / 系统字体）。 */
+    listFonts: 'media:list-fonts',
+    /** 弹出文件框导入用户本地 .ttf/.otf/.ttc/.woff2 字体。 */
+    importFont: 'media:import-font',
+    /** 按 fileKey 读取字体二进制，供 renderer FontFace 注册以对齐导出。 */
+    readFont: 'media:read-font',
+    /** 双模式语音转字幕（本地 SenseVoice / 线上火山极速版）。 */
+    asrTranscribe: 'media:asr-transcribe',
+    /** 探测本地 ASR 运行时与模型可用性。 */
+    asrStatus: 'media:asr-status',
+    /** 下载本地 SenseVoice int8 模型到 userData/models/sense-voice。 */
+    asrDownloadModel: 'media:asr-download-model'
   },
   composite: {
     search: 'composite:search',
@@ -718,6 +730,13 @@ export interface TimelineComposeClipInput {
   volume?: number
 }
 
+export interface TimelineComposeSubtitleInput {
+  startMs: number
+  endMs: number
+  text: string
+  style: import('../subtitle-layout').TimelineSubtitleStyle
+}
+
 export interface TimelineComposeInput {
   projectId: string
   nodeId: string
@@ -728,6 +747,53 @@ export interface TimelineComposeInput {
   clips: TimelineComposeClipInput[]
   /** 音频轨，各自按 startMs 对齐混入 */
   audioClips?: TimelineComposeClipInput[]
+  /** 可选字幕：与预览共用同一排版器渲染透明 PNG 并硬烧录到成片。 */
+  subtitles?: TimelineComposeSubtitleInput[]
+}
+
+export interface FontListItem {
+  family: string
+  label: string
+  source: 'builtin' | 'custom' | 'system'
+  fileKey?: string
+}
+
+export type AsrBackendKind = 'local' | 'volc-flash'
+
+export interface AsrTranscribeConfig {
+  backend: AsrBackendKind
+  /** 线上模式（volc-flash）绑定「模型设置」里的火山供应商 ID（缺省自动取首个 volc-speech / volcengine）。 */
+  providerId?: string
+  language?: 'auto' | 'zh' | 'en' | 'yue' | 'ja' | 'ko'
+  maxCharsPerLine?: number
+  maxDurationMs?: number
+}
+
+export interface AsrTranscribeInput {
+  projectId: string
+  nodeId: string
+  /** 源媒体 ID（audio 或 video），二选一；或传 audioClips 由轨道线一键识别先混音。 */
+  sourceMediaId?: string
+  kind?: 'audio' | 'video'
+  /** 轨道线一键识别：直接传入时间线音轨/带原声视频片段，主进程混成单条 WAV 后识别。 */
+  timelineAudioClips?: TimelineComposeClipInput[]
+  config: AsrTranscribeConfig
+}
+
+export interface AsrTranscribeResult {
+  subtitle: import('../subtitle-segmenter').VoiceSubtitlePayload
+  text: string
+  backend: AsrBackendKind
+  chunkCount: number
+  durationMs: number
+}
+
+export interface AsrLocalStatus {
+  available: boolean
+  addonAvailable: boolean
+  modelAvailable: boolean
+  modelDir: string
+  message: string
 }
 
 /** 时间线素材元数据：一次探测返回时长、尺寸、帧率与音轨信息。 */

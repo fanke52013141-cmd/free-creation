@@ -4,7 +4,7 @@
 > last-verified: 2026-11-26
 > 早期审计基线：`f519ac3` · 2026-08-31。详细审计、连线关系和参考项目差异见 [NODE_PROTOCOL_AUDIT_2026_08_31.md](./NODE_PROTOCOL_AUDIT_2026_08_31.md)。
 
-本表是当前 **34 个可创建节点** 的发布前协议索引；主表 32 行（30 个常规可创建节点 + 2 个历史节点行 `video-audio`、`vocal-separate`，结论「退役」）与下方「C1 配置节点」表 4 行合计覆盖全部 34 个可创建节点。`composite`（节点流）为内部创建节点，只登记在「历史节点」表，不进入普通创建菜单。新增或修改节点前必须同步更新本表、`NODE_CONTRACT_SPEC.md`、契约快照与连线测试；历史节点仅为兼容读取，不进入创建菜单。表中「版本 / 端口 id」以及明确写出的端口类型、基数和 Schema 由 `test/compliance-matrix-doc.test.ts` 与注册契约逐行比对；全文所有「34 个可创建节点」计数、退役行结论与「历史节点」表均由该测试校验，写错、漏行或计数漂移会直接让测试变红。
+本表是当前 **35 个可创建节点** 的发布前协议索引；主表 33 行（31 个常规可创建节点 + 2 个历史节点行 `video-audio`、`vocal-separate`，结论「退役」）与下方「C1 配置节点」表 4 行合计覆盖全部 35 个可创建节点。`composite`（节点流）为内部创建节点，只登记在「历史节点」表，不进入普通创建菜单。新增或修改节点前必须同步更新本表、`NODE_CONTRACT_SPEC.md`、契约快照与连线测试；历史节点仅为兼容读取，不进入创建菜单。表中「版本 / 端口 id」以及明确写出的端口类型、基数和 Schema 由 `test/compliance-matrix-doc.test.ts` 与注册契约逐行比对；全文所有「35 个可创建节点」计数、退役行结论与「历史节点」表均由该测试校验，写错、漏行或计数漂移会直接让测试变红。
 
 | 节点                      | 版本 | 输入端口（类型 / 基数）                                         | 输出端口（类型 / Schema）                                       | 执行与投影                               | 结论 |
 | ------------------------- | ---- | --------------------------------------------------------------- | --------------------------------------------------------------- | ---------------------------------------- | ---- |
@@ -19,7 +19,7 @@
 | 视频资产 `video-asset`    | 2    | 无                                                              | `out-video` video                                               | executor + projectOutputs                | 通过 |
 | 深度视频 `video-depth`    | 1    | `in-video` video / one / 必填                                   | `out-video` video                                               | executor + projectOutputs                | 通过 |
 | 白模视频 `video-clay`     | 1    | `in-video` video / one / 必填                                   | `out-video` video                                               | executor + projectOutputs                | 通过 |
-| 轨道线 `timeline`         | 1    | `in-video` video / many；`in-audio` audio / many；`in-image` image / many | `out-video` video（可选）                              | executor + projectOutputs                | 通过 |
+| 轨道线 `timeline`         | 2    | `in-video` video / many；`in-audio` audio / many；`in-image` image / many；`in-subtitle` json `voice.subtitle@1` / many（可选） | `out-video` video（可选）                              | executor + projectOutputs                | 通过 |
 | 视频取帧 `video-frame`    | 4    | `in-video` video / one / 必填                                   | `out-image` image                                               | executor + projectOutputs                | 通过 |
 | 视频截取 `video-clip`     | 5    | `in-video` video / one / 必填                                   | `out-video` video（可选）；`out-audio` audio（可选）            | executor + projectOutputs                | 通过 |
 | 视频提音 `video-audio`    | 4    | `in-video` video / one / 必填                                   | `out-audio` audio                                               | 历史兼容，不新建                         | 退役 |
@@ -27,6 +27,7 @@
 | 音频资产 `audio`          | 3    | 无                                                              | `out-audio` audio                                               | executor + projectOutputs                | 通过 |
 | 声音调整 `sound-adjust`   | 1    | `in-audio` audio / one；`in-video` video / one（二选一）        | `out-audio` audio（可选）；`out-video` video（可选）            | executor + projectOutputs                | 通过 |
 | 去气口 `silence-trim`     | 1    | `in-audio` audio / one / 必填                                   | `out-audio` audio                                               | executor + projectOutputs                | 通过 |
+| 语音转字幕 `asr-subtitle` | 1    | `in-audio` audio / one；`in-video` video / one（互斥二选一）    | `out-subtitle` json `voice.subtitle@1`；`out-text` text         | executor + projectOutputs                | 通过 |
 | 文件 `file`               | 2    | 无                                                              | `out-file` file；`out-text` text（可选）                        | executor + projectOutputs                | 通过 |
 | 语音合成 `speech`         | 4    | 文本 many；参考输入随供应商动态生成                             | 语音 audio；火山可选字幕时间轴                                  | executor + projectOutputs + resolvePorts | 通过 |
 | 声音克隆 `tts`            | 4    | `in-audio` audio / one                                          | `out-json` json `voice.profile@1`                               | executor + projectOutputs                | 通过 |
@@ -48,7 +49,7 @@
 - `test/node-compliance.test.ts`：Active/Legacy 类型、executor、投影、版本、说明与创建菜单分类。
 - `test/node-contract-snapshot.test.ts`：节点注册、端口命名、Schema 与关键契约快照；历史 `vocal-separate`、`video-audio` 继续保留读取兼容。
 - `test/connection-matrix.test.ts`：端口类型兼容/拒绝矩阵和代表性工作流。
-- `test/compliance-matrix-doc.test.ts`：本表每一行的「版本 / 端口 id」与注册契约逐行比对，并检查每个可创建节点都有一行；同时校验全文每一处「34 个可创建节点」计数、`creatable=false` 节点与「历史节点」表互相对应。
+- `test/compliance-matrix-doc.test.ts`：本表每一行的「版本 / 端口 id」与注册契约逐行比对，并检查每个可创建节点都有一行；同时校验全文每一处「35 个可创建节点」计数、`creatable=false` 节点与「历史节点」表互相对应。
 - `npm run verify`：本项目发布前的统一自动验证命令。
 
 ## C1 配置节点

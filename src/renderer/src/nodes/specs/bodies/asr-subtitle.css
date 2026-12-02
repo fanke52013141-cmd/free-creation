@@ -1,0 +1,167 @@
+/* 字幕识别节点（asr-subtitle@1）精修样式：遵循 Studio Dark Minimalism 与 NODE_UI_STANDARD §6 / §22。 */
+.asr-node-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.asr-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.asr-field-label {
+  color: var(--text-muted, #94a3b8);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.3;
+}
+
+.asr-status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 500;
+  letter-spacing: 0.01em;
+}
+
+.asr-status-pill.is-ready {
+  background: rgb(16 185 129 / 14%);
+  color: #34d399;
+  border: 1px solid rgb(16 185 129 / 28%);
+}
+
+.asr-status-pill.is-warn {
+  background: rgb(245 158 11 / 14%);
+  color: #fbbf24;
+  border: 1px solid rgb(245 158 11 / 28%);
+}
+
+.asr-status-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: currentColor;
+}
+
+.asr-segmented {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px;
+  padding: 3px;
+  border: 1px solid rgb(255 255 255 / 9%);
+  border-radius: 8px;
+  background: rgb(0 0 0 / 26%);
+}
+
+.asr-segmented button {
+  height: 26px;
+  padding: 0 8px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-muted, #94a3b8);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.asr-segmented button:hover:not(.is-active) {
+  background: rgb(255 255 255 / 5%);
+  color: var(--text, #e6edf7);
+}
+
+.asr-segmented button.is-active {
+  border-color: rgb(35 154 211 / 55%);
+  background: rgb(35 154 211 / 20%);
+  color: #84cfff;
+  font-weight: 600;
+}
+
+.asr-grid-2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.asr-field-col {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.asr-notice-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border: 1px solid rgb(245 158 11 / 24%);
+  border-radius: 8px;
+  background: rgb(245 158 11 / 7%);
+  color: #fcd34d;
+  font-size: 11px;
+  line-height: 1.45;
+}
+
+.asr-result-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 10px;
+  border: 1px solid rgb(255 255 255 / 8%);
+  border-radius: 8px;
+  background: rgb(10 14 22 / 72%);
+  max-height: 148px;
+  overflow-y: auto;
+}
+
+.asr-result-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  color: var(--text-muted, #94a3b8);
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.asr-result-lines {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.asr-result-line {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: var(--text, #e6edf7);
+}
+
+.asr-result-time {
+  flex: 0 0 auto;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: rgb(255 255 255 / 6%);
+  color: #84cfff;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+}
+
+.asr-result-more {
+  color: var(--text-muted, #6b7686);
+  font-size: 10.5px;
+  padding-top: 2px;
+}

@@ -27,8 +27,8 @@ describe('循环当前项注入与 any 口的契约覆盖', () => {
         }
       }
     }
-    // 44 = 可创建节点；契约全集含 2 条历史节点（script / video-audio）为 46。
-    expect(count).toBe(44)
+    // 47 = 可创建节点（含 asr-subtitle in-video/in-audio 与 timeline in-subtitle）；契约全集含 2 条历史节点为 49。
+    expect(count).toBe(47)
     const inputTypes = [...new Set([...targets].map((entry) => entry.split(':')[1]))].sort()
     expect(inputTypes).toEqual(['any', 'audio', 'camera', 'file', 'image', 'json', 'video'])
     // 方向规则：iteration 不可能出现在输入端（历史 bug 就是把参数写反）。
@@ -50,8 +50,8 @@ describe('循环当前项注入与 any 口的契约覆盖', () => {
         if (portPairCompatible(out, anyPort!)) pairs += 1
       }
     }
-    // 53 条包含人工任务新增的图片和视频交付端口与去气口的音频端口。
-    expect(pairs).toBe(53)
+    // 55 条包含人工任务交付端口、去气口音频端口以及字幕识别的 out-subtitle / out-text 端口。
+    expect(pairs).toBe(55)
   })
 })
 

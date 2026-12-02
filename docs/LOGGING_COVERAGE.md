@@ -1307,3 +1307,10 @@ GUI 节点流面板条目卡片移除「运行」按钮（运行走画布既有�
 ### 2026-12-01 节点流一次保存
 
 - 保存页摘要和升级影响为本地呈现。保存和发布继续复用 composite.validate、composite.draft.save、composite.publish 和仓储诊断；失败或修订冲突仍保留既有原因码，UI 在当前页回显问题。不新增日志事件和运行请求，CLI/MCP 共享 manifest 和操作 Schema 保持兼容。
+
+### 2026-12-02 字幕轨、自动排版与双模式 ASR（`timeline@2` / `asr-subtitle@1`）
+
+- 诊断事件：在 `src/shared/observability/events.ts` 登记 `media.asr.started`、`media.asr.completed`、`media.asr.failed`，覆盖主进程 `media:asr-transcribe` IPC、火山极速版 HTTP 请求与本地 SenseVoice 模型下载三个网络/异步入口；`timeline@2` 字幕渲染与自动拼装复用 `ctx.trace` 与公共运行器终态，不重复记同一终态。
+- 脱敏边界：日志仅记录 `backend`、`chunkCount`、`sentenceCount`、`durationMs`、`phase` 等结构化计数，严禁记录 API Key、音频二进制/Base64、字幕正文或本地绝对路径。
+- 验证证据：`test/subtitle-layout-and-segmenter.test.ts`（9 项）、`test/asr-subtitle.test.ts`（5 项，含 trace 脱敏断言）、`npm run verify:logging`、`npm run guard:agent-parity`。
+- 未覆盖边界：真实桌面 Electron 下 `sherpa-onnx-node` 本地 SenseVoice 实机推理与火山极速版真实密钥端到端调用尚未在本轮自动化中触发（依赖用户本机下载 230MB 模型或配置火山密钥）。

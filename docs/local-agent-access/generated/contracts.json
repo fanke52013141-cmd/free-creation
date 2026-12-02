@@ -1826,6 +1826,7 @@
                             "audio",
                             "sound-adjust",
                             "silence-trim",
+                            "asr-subtitle",
                             "file",
                             "speech",
                             "tts",
@@ -2854,6 +2855,7 @@
                             "audio",
                             "sound-adjust",
                             "silence-trim",
+                            "asr-subtitle",
                             "file",
                             "speech",
                             "tts",
@@ -7536,6 +7538,7 @@
                         "audio",
                         "sound-adjust",
                         "silence-trim",
+                        "asr-subtitle",
                         "file",
                         "speech",
                         "tts",
@@ -47728,6 +47731,7 @@
               "audio",
               "sound-adjust",
               "silence-trim",
+              "asr-subtitle",
               "file",
               "speech",
               "tts",
@@ -47805,6 +47809,7 @@
                   "audio",
                   "sound-adjust",
                   "silence-trim",
+                  "asr-subtitle",
                   "file",
                   "speech",
                   "tts",
@@ -54500,7 +54505,7 @@
     },
     {
       "typeId": "timeline",
-      "contractVersion": 1,
+      "contractVersion": 2,
       "actions": [
         {
           "actionId": "N1",
@@ -54717,6 +54722,66 @@
           "label": "结果、版本选择、输出投影与物化",
           "status": "contract-tested",
           "evidence": "test/silence-trim-node.test.ts（out-audio 单端口投影与失败不泄漏）"
+        },
+        {
+          "actionId": "N7",
+          "label": "状态、任务、取消、暂停与恢复",
+          "status": "contract-tested",
+          "evidence": "run.get/run.wait/run.cancel 服务级测试（external_runs）"
+        },
+        {
+          "actionId": "N8",
+          "label": "节点库保存/实例化、资源捕获与跨画布复用",
+          "status": "contract-tested",
+          "evidence": "node.library.compose/insert 服务级测试（全类型通用保存）"
+        }
+      ],
+      "summary": {
+        "desktopTested": 0,
+        "contractTested": 8,
+        "planned": 0,
+        "notApplicable": 0
+      }
+    },
+    {
+      "typeId": "asr-subtitle",
+      "contractVersion": 1,
+      "actions": [
+        {
+          "actionId": "N1",
+          "label": "查询类型、默认值、字段、端口与依赖",
+          "status": "contract-tested",
+          "evidence": "node.type.get 读取生成快照（test/node-contracts-export.test.ts 漂移门禁）；含端口/初始配置/执行方式/输出真值来源；动态端口节点导出默认配置结果"
+        },
+        {
+          "actionId": "N2",
+          "label": "创建/读写标题位置尺寸、克隆、删除、组合与排列",
+          "status": "contract-tested",
+          "evidence": "test/local-agent-graph-access.test.ts（创建/读写/连线/删除）"
+        },
+        {
+          "actionId": "N3",
+          "label": "配置、正文、素材、模型与节点专有字段读写",
+          "status": "contract-tested",
+          "evidence": "test/local-agent-graph-access.test.ts（创建/读写/连线/删除）"
+        },
+        {
+          "actionId": "N4",
+          "label": "创建/修改/删除连线与动态端口",
+          "status": "contract-tested",
+          "evidence": "test/local-agent-graph-access.test.ts（创建/读写/连线/删除）"
+        },
+        {
+          "actionId": "N5",
+          "label": "执行、显式发布或作为素材输出",
+          "status": "contract-tested",
+          "evidence": "test/asr-subtitle.test.ts（双模式 local/volc-flash 调度、互斥输入、断句输出）"
+        },
+        {
+          "actionId": "N6",
+          "label": "结果、版本选择、输出投影与物化",
+          "status": "contract-tested",
+          "evidence": "test/asr-subtitle.test.ts（out-subtitle voice.subtitle@1 与 out-text 投影）"
         },
         {
           "actionId": "N7",

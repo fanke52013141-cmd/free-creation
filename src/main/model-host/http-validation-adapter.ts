@@ -126,6 +126,8 @@ function pathFor(operation: ModelOperation, protocol: string): string | null {
     return null
   }
   if (protocol === 'volcengine' && operation === 'speech.synthesize') return '/api/v3/tts/create'
+  if (protocol === 'volcengine' && operation === 'speech.transcribe')
+    return '/api/v3/auc/bigmodel/recognize/flash'
   if (protocol === 'anthropic' && operation === 'text.generate') return '/v1/messages'
   if (protocol === 'toapis' && (operation === 'image.generate' || operation === 'image.edit'))
     return '/images/generations'
@@ -138,6 +140,8 @@ function pathFor(operation: ModelOperation, protocol: string): string | null {
       return '/images/generations'
     case 'speech.synthesize':
       return '/audio/speech'
+    case 'speech.transcribe':
+      return '/audio/transcriptions'
     default:
       return null
   }

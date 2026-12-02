@@ -25,6 +25,7 @@ export type IconName =
   | 'video-audio'
   | 'sound-adjust'
   | 'silence-trim'
+  | 'asr-subtitle'
   | 'speech'
   | 'voice-clone'
   | 'voice-design'
@@ -740,6 +741,13 @@ const PATHS: Record<IconName, React.ReactNode> = {
       <path d="M4 9.5v5M7 7v10M10 5v14" />
       <path d="M17 5v14M20 7v10" />
       <path d="M12.3 9.4l2.4 5.2M14.7 9.4l-2.4 5.2" />
+    </>
+  ),
+  // 语音转字幕：字幕框 + 两行字幕条，表达“语音识别生成时间轴字幕”
+  'asr-subtitle': (
+    <>
+      <rect x="3" y="5" width="18" height="14" rx="2" />
+      <path d="M7 11h4M13 11h4M7 15h6M15 15h2" />
     </>
   ),
   // 语音合成：麦克风 + 两条发射弧；与录音控件 mic 的区别写进 UI_ICON_SYSTEM 语义字典

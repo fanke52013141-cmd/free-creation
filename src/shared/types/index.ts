@@ -26,6 +26,7 @@ export const ACTIVE_NODE_TYPE_IDS = [
   'audio',
   'sound-adjust',
   'silence-trim',
+  'asr-subtitle',
   'file',
   'speech',
   'tts',

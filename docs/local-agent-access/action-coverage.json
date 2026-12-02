@@ -627,6 +627,53 @@
       ],
       "note": "与 sound-adjust 同构：GUI 该动作就是「去气口」节点执行，外部等价路径为 node.execute + output.get；本地确定性执行，服务级测试见 test/silence-trim-node.test.ts 与 test/silence-trim-media.test.ts"
     },
+    "ipc.media.asrTranscribe": {
+      "label": "语音转字幕",
+      "channel": "media:asr-transcribe",
+      "gui": "asr-subtitle 节点执行 / 轨道线一键识别字幕",
+      "phase": "external",
+      "nodeType": "asr-subtitle",
+      "external": [
+        "node.execute",
+        "output.get"
+      ],
+      "note": "与 silence-trim 同构：外部通过创建并执行 asr-subtitle@1 节点（node.execute + output.get）调用同一双模式 ASR 服务（本地 SenseVoice / 线上火山极速版），并可直连 timeline@2.in-subtitle 烧录成片；服务级测试见 test/asr-subtitle.test.ts"
+    },
+    "ipc.media.asrStatus": {
+      "label": "探测本地 ASR 运行时状态",
+      "channel": "media:asr-status",
+      "gui": "asr-subtitle 节点卡片状态提示",
+      "phase": "excluded",
+      "note": "本地离线 ASR 原生绑定与模型文件只读探测，供界面展示是否需下载模型；执行期 node.execute 会在缺失时返回同口径错误提示，无独立业务状态修改"
+    },
+    "ipc.media.asrDownloadModel": {
+      "label": "下载本地 SenseVoice ASR 模型",
+      "channel": "media:asr-download-model",
+      "gui": "asr-subtitle 节点卡片下载本地模型按钮",
+      "phase": "excluded",
+      "note": "用户本机可选离线模型下载（约 230MB 至 userData/models/sense-voice），与 videoEngineInstall 同属本机环境准备，不构成画布项目业务动作"
+    },
+    "ipc.media.listFonts": {
+      "label": "列举可用字幕字体",
+      "channel": "media:list-fonts",
+      "gui": "轨道线字幕样式字体下拉列表",
+      "phase": "excluded",
+      "note": "读取本机内置/已导入/系统字体名供界面下拉选择；外部入口直接在 timeline.props.text.subtitleStyle.fontFamily 或 config.subtitleStyle.fontFamily 指定字体名"
+    },
+    "ipc.media.importFont": {
+      "label": "导入本地字体文件",
+      "channel": "media:import-font",
+      "gui": "轨道线字体面板「导入本地字体」系统文件框",
+      "phase": "excluded",
+      "note": "系统文件选择框复制用户本地 .ttf/.otf 到 userData/fonts，属本机环境字体安装，不涉及项目图数据"
+    },
+    "ipc.media.readFont": {
+      "label": "读取字体二进制供预览注册",
+      "channel": "media:read-font",
+      "gui": "渲染进程 FontFace 注册",
+      "phase": "excluded",
+      "note": "纯渲染进程字体呈现通道，用于对齐预览 Canvas 与主进程 @napi-rs/canvas 字形，无独立业务语义"
+    },
     "ipc.media.videoProbe": {
       "label": "视频探测",
       "channel": "media:video-probe",

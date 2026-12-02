@@ -570,6 +570,20 @@ const api = {
     ipcRenderer.invoke(IPC.media.silenceTrim, input),
   composeTimeline: (input: TimelineComposeInput): Promise<IpcEnvelope<MediaAsset>> =>
     ipcRenderer.invoke(IPC.media.timelineCompose, input),
+  listFonts: (): Promise<IpcEnvelope<import('../shared/contracts').FontListItem[]>> =>
+    ipcRenderer.invoke(IPC.media.listFonts),
+  importFont: (): Promise<IpcEnvelope<import('../shared/contracts').FontListItem | null>> =>
+    ipcRenderer.invoke(IPC.media.importFont),
+  readFont: (fileKey: string): Promise<IpcEnvelope<{ base64: string } | null>> =>
+    ipcRenderer.invoke(IPC.media.readFont, { fileKey }),
+  asrTranscribe: (
+    input: import('../shared/contracts').AsrTranscribeInput
+  ): Promise<IpcEnvelope<import('../shared/contracts').AsrTranscribeResult>> =>
+    ipcRenderer.invoke(IPC.media.asrTranscribe, input),
+  asrStatus: (): Promise<IpcEnvelope<import('../shared/contracts').AsrLocalStatus>> =>
+    ipcRenderer.invoke(IPC.media.asrStatus),
+  asrDownloadModel: (): Promise<IpcEnvelope<import('../shared/contracts').AsrLocalStatus>> =>
+    ipcRenderer.invoke(IPC.media.asrDownloadModel),
   probeMediaMetadata: (
     input: MediaMetadataProbeInput
   ): Promise<IpcEnvelope<MediaMetadataProbeResult>> =>

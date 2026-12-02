@@ -593,9 +593,9 @@ export const GENERATED_NODE_CONTRACTS: NodeContractRecord[] = [
   },
   {
     "typeId": "timeline",
-    "contractVersion": 1,
+    "contractVersion": 2,
     "label": "轨道线",
-    "description": "把图片、视频、音频铺到多条轨道上，分割拖动后合成成片。",
+    "description": "把图片、视频、音频与字幕铺到多条轨道上，自动排版并合成成片。",
     "category": "video",
     "creatable": true,
     "defaultSize": {
@@ -635,6 +635,16 @@ export const GENERATED_NODE_CONTRACTS: NodeContractRecord[] = [
           "cardinality": "many",
           "name": "图片素材",
           "description": "按连线顺序追加到视频轨末端。"
+        },
+        {
+          "id": "in-subtitle",
+          "dir": "in",
+          "type": "json",
+          "required": false,
+          "cardinality": "many",
+          "name": "字幕时间轴",
+          "description": "可选。接收配音或语音转字幕节点产出的字幕时间轴并烧录到成片。",
+          "schema": "voice.subtitle@1"
         }
       ],
       "out": [
@@ -645,7 +655,7 @@ export const GENERATED_NODE_CONTRACTS: NodeContractRecord[] = [
           "required": false,
           "cardinality": "one",
           "name": "合成视频",
-          "description": "按时间线合成出的成片。"
+          "description": "按时间线合成出的成片（含可选烧录字幕）。"
         }
       ]
     }
@@ -777,6 +787,66 @@ export const GENERATED_NODE_CONTRACTS: NodeContractRecord[] = [
           "cardinality": "one",
           "name": "去气口音频",
           "description": "剪掉气口后生成的新音频资产。"
+        }
+      ]
+    }
+  },
+  {
+    "typeId": "asr-subtitle",
+    "contractVersion": 1,
+    "label": "语音转字幕",
+    "description": "识别音视频语音并断句，输出字幕时间轴与全文（本地/火山双模）。",
+    "category": "audio",
+    "creatable": true,
+    "defaultSize": {
+      "w": 340,
+      "h": 300
+    },
+    "sizePolicy": "standard",
+    "executionMode": "auto",
+    "outputSource": "run",
+    "initialConfig": null,
+    "dynamicPorts": false,
+    "ports": {
+      "in": [
+        {
+          "id": "in-audio",
+          "dir": "in",
+          "type": "audio",
+          "required": false,
+          "cardinality": "one",
+          "name": "源音频",
+          "description": "连接一段待识别的音频（与源视频二选一）。"
+        },
+        {
+          "id": "in-video",
+          "dir": "in",
+          "type": "video",
+          "required": false,
+          "cardinality": "one",
+          "name": "源视频",
+          "description": "连接一段待识别的视频，自动提取音轨识别（与源音频二选一）。"
+        }
+      ],
+      "out": [
+        {
+          "id": "out-subtitle",
+          "dir": "out",
+          "type": "json",
+          "required": true,
+          "cardinality": "one",
+          "name": "字幕时间轴",
+          "description": "带起止毫秒与字级时间戳的标准字幕时间轴，可直接连入轨道线。",
+          "schema": "voice.subtitle@1"
+        },
+        {
+          "id": "out-text",
+          "dir": "out",
+          "type": "text",
+          "required": true,
+          "cardinality": "one",
+          "name": "识别全文",
+          "description": "按句合并后的纯文本全文，可连给 AI 节点校对或摘要。"
         }
       ]
     }

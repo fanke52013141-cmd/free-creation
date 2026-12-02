@@ -239,6 +239,45 @@ const MEDIA_ADAPTERS: Record<string, AdapterSpec> = {
     schedulable: true,
     cost: 'certain',
     network: 'required'
+  },
+  'asr-subtitle@1': {
+    plan: {
+      title: '语音转字幕',
+      inputType: 'video',
+      outputType: 'json',
+      instruction: 'optional',
+      template: 'forbidden',
+      reviewable: true
+    },
+    config: JSON.stringify({
+      backend: 'local',
+      language: 'auto',
+      maxCharsPerLine: 18,
+      maxDurationMs: 4500
+    }),
+    inputPort: 'in-video',
+    outputPort: 'out-subtitle',
+    schedulable: true,
+    cost: 'possible',
+    network: 'none'
+  },
+  'timeline@2': {
+    plan: {
+      title: '轨道线拼片与字幕烧录',
+      inputType: 'video',
+      outputType: 'video',
+      instruction: 'optional',
+      template: 'forbidden',
+      reviewable: true
+    },
+    config: JSON.stringify({
+      assembleMode: 'auto'
+    }),
+    inputPort: 'in-video',
+    outputPort: 'out-video',
+    schedulable: true,
+    cost: 'none',
+    network: 'none'
   }
 }
 

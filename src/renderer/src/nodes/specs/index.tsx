@@ -49,6 +49,8 @@ import {
   SoundAdjustSettings,
   SilenceTrimBody,
   SilenceTrimSettings,
+  AsrSubtitleBody,
+  AsrSubtitleSettings,
   VoiceDesignBody,
   VideoBody,
   VideoAudioBody,
@@ -70,6 +72,7 @@ import { aiProcessExecutor } from '../../engine/executors/aiProcess'
 import { speechExecutor } from '../../engine/executors/speech'
 import { soundAdjustExecutor } from '../../engine/executors/soundAdjust'
 import { silenceTrimExecutor } from '../../engine/executors/silenceTrim'
+import { asrSubtitleExecutor } from '@shared/engine/executors/asrSubtitle'
 import { voiceDesignExecutor } from '../../engine/executors/voiceDesign'
 import { ttsExecutor } from '../../engine/executors/tts'
 import { chatExecutor } from '../../engine/executors/chat'
@@ -128,6 +131,7 @@ import {
   projectSpeechOutputs,
   projectSoundAdjustOutputs,
   projectSilenceTrimOutputs,
+  projectAsrSubtitleOutputs,
   projectVoiceDesignOutputs,
   projectVideoOutputs,
   projectVideoAssetOutputs,
@@ -733,6 +737,36 @@ export function registerBaseNodeTypes(): void {
     Body: SilenceTrimBody
   })
   registerNodeType({
+    type: 'asr-subtitle',
+    contractVersion: 1,
+    label: '语音转字幕',
+    icon: 'asr-subtitle',
+    color: NODE_ACCENTS['asr-subtitle'],
+    defaultSize: { w: NODE_UI.width, h: NODE_UI.height.default },
+    description: '识别音视频语音并断句，输出字幕时间轴与全文（本地/火山双模）。',
+    category: 'audio',
+    ports: {
+      in: [
+        input('in-audio', '源音频', 'audio', '连接一段待识别的音频（与源视频二选一）。', {
+          exclusiveGroup: 'source-media'
+        }),
+        input('in-video', '源视频', 'video', '连接一段待识别的视频，自动提取音轨识别（与源音频二选一）。', {
+          exclusiveGroup: 'source-media'
+        })
+      ],
+      out: [
+        output('out-subtitle', '字幕时间轴', 'json', '带起止毫秒与字级时间戳的标准字幕时间轴，可直接连入轨道线。', {
+          schema: VOICE_SUBTITLE
+        }),
+        output('out-text', '识别全文', 'text', '按句合并后的纯文本全文，可连给 AI 节点校对或摘要。')
+      ]
+    },
+    projectOutputs: projectAsrSubtitleOutputs,
+    executor: asrSubtitleExecutor,
+    SettingsPanel: AsrSubtitleSettings,
+    Body: AsrSubtitleBody
+  })
+  registerNodeType({
     type: 'file',
     contractVersion: 2,
     label: '文件',
@@ -1328,7 +1362,7 @@ export function registerExtendedNodeTypes(): void {
   })
   registerNodeType({
     type: 'timeline',
-    contractVersion: 1,
+    contractVersion: 2,
     label: '轨道线',
     icon: 'timeline',
     color: NODE_ACCENTS.timeline,
@@ -1337,7 +1371,7 @@ export function registerExtendedNodeTypes(): void {
     // 不参与内容自适应，也不进入旧尺寸迁移。这是尺寸规范的第二类例外，
     // 机制见 registry 的 sizePolicy（分镜板是 content）。
     sizePolicy: 'free',
-    description: '把图片、视频、音频铺到多条轨道上，分割拖动后合成成片。',
+    description: '把图片、视频、音频与字幕铺到多条轨道上，自动排版并合成成片。',
     category: 'video',
     ports: {
       in: [
@@ -1349,10 +1383,14 @@ export function registerExtendedNodeTypes(): void {
         }),
         input('in-image', '图片素材', 'image', '按连线顺序追加到视频轨末端。', {
           cardinality: 'many'
+        }),
+        input('in-subtitle', '字幕时间轴', 'json', '可选。接收配音或语音转字幕节点产出的字幕时间轴并烧录到成片。', {
+          cardinality: 'many',
+          schema: VOICE_SUBTITLE
         })
       ],
       out: [
-        output('out-video', '合成视频', 'video', '按时间线合成出的成片。', {
+        output('out-video', '合成视频', 'video', '按时间线合成出的成片（含可选烧录字幕）。', {
           required: false
         })
       ]

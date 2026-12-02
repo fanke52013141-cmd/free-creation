@@ -21,6 +21,7 @@ import { imageEditExecutor } from './imageEdit'
 import { audioExecutor } from './audio'
 import { soundAdjustExecutor } from './soundAdjust'
 import { silenceTrimExecutor } from './silenceTrim'
+import { asrSubtitleExecutor } from './asrSubtitle'
 import { speechExecutor } from './speech'
 import { voiceDesignExecutor } from './voiceDesign'
 import { ttsExecutor } from './tts'
@@ -52,6 +53,7 @@ export const EXECUTOR_REGISTRY: Record<string, NodeExecutor> = {
   audio: audioExecutor,
   'sound-adjust': soundAdjustExecutor,
   'silence-trim': silenceTrimExecutor,
+  'asr-subtitle': asrSubtitleExecutor,
   video: videoExecutor,
   // ── 图像处理 ──
   'image-crop': imageCropExecutor,
@@ -104,6 +106,11 @@ export { imageEditExecutor } from './imageEdit'
 export { audioExecutor } from './audio'
 export { soundAdjustExecutor } from './soundAdjust'
 export { silenceTrimExecutor } from './silenceTrim'
+export {
+  asrSubtitleExecutor,
+  parseAsrSubtitleConfig,
+  DEFAULT_ASR_SUBTITLE_CONFIG
+} from './asrSubtitle'
 export { speechExecutor } from './speech'
 export { voiceDesignExecutor } from './voiceDesign'
 export { ttsExecutor } from './tts'

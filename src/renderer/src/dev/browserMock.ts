@@ -450,6 +450,30 @@ export function installBrowserMock(): void {
         ok: false,
         error: { code: 'MOCK', message: '浏览器演示不支持时间线合成' }
       }),
+    listFonts: () => Promise.resolve({ ok: true, data: [] }),
+    importFont: () => Promise.resolve({ ok: true, data: null }),
+    readFont: () => Promise.resolve({ ok: true, data: null }),
+    asrTranscribe: () =>
+      Promise.resolve({
+        ok: false,
+        error: { code: 'MOCK', message: '浏览器演示不支持语音识别' }
+      }),
+    asrStatus: () =>
+      Promise.resolve({
+        ok: true,
+        data: {
+          available: false,
+          addonAvailable: false,
+          modelAvailable: false,
+          modelDir: '',
+          message: '浏览器演示模式'
+        }
+      }),
+    asrDownloadModel: () =>
+      Promise.resolve({
+        ok: false,
+        error: { code: 'MOCK', message: '浏览器演示不支持下载本地模型' }
+      }),
     probeMediaMetadata: () =>
       Promise.resolve({ ok: false, error: { code: 'MOCK', message: '浏览器演示不支持素材探测' } }),
     indexttsDetect: () =>

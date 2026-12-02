@@ -555,6 +555,18 @@ export const DIAGNOSTICS_EVENTS: Record<string, DiagnosticsEventDefinition> = Ob
       engine: 'short',
       phase: 'short'
     }),
+    // media.asr.*：双模式语音转字幕（只记后端、分片数、字幕条数与耗时；严禁记正文、路径或密钥）。
+    def('media.asr.started', 'info', 'main/ipc/media.ipc.ts', { backend: 'short' }),
+    def('media.asr.completed', 'info', 'main/ipc/media.ipc.ts', {
+      backend: 'short',
+      chunkCount: 'int',
+      sentenceCount: 'int',
+      durationMs: 'int'
+    }),
+    def('media.asr.failed', 'error', 'main/ipc/media.ipc.ts', {
+      backend: 'short',
+      phase: 'short'
+    }),
     def('media.buffer_import.started', 'info', 'main/ipc/media.ipc.ts', {
       byteSize: 'int',
       mime: 'short'
