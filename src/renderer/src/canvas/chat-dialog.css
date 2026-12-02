@@ -1287,7 +1287,7 @@
 .chat-dialog-settings .skill-agent-settings > button:not(.skill-help-toggle) { width: auto; margin: 0 6px 6px 0; }
 .chat-dialog-settings .contract-settings-hint { color: #99a6b7; }
 .chat-dialog-parameter-name { display: flex; justify-content: space-between; gap: 8px; }
-.chat-dialog-settings input:is([type='range'], [type='checkbox']) { accent-color: #49bacd; }
+.chat-dialog-settings input[type='checkbox'] { accent-color: #49bacd; }
 .chat-dialog-documents { border-top: 1px solid var(--chat-hairline); padding-top: 14px; }
 .chat-dialog-documents > button { justify-self: start; }
 

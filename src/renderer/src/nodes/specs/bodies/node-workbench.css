@@ -42,7 +42,7 @@
 .video-operations-dialog {
   --accent: #38bdf8;
   --line: rgba(148, 163, 184, 0.18);
-  --panel: #151c28;
+  --panel: var(--canvas-raised-surface);
   --workbench-field: #111824;
   --workbench-raised: #202b3b;
   --workbench-selection: #b7d8ec;
@@ -173,7 +173,7 @@
   overflow: hidden;
   border: 1px solid rgba(255, 255, 255, 0.08);
   border-radius: 13px;
-  background: #07090e;
+  background: var(--panel);
   box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.35);
 }
 
@@ -184,7 +184,7 @@
   padding: 16px;
   border: 0;
   border-radius: 0;
-  background: #07090e;
+  background: var(--panel);
 }
 
 .video-operations-workspace:fullscreen .video-operations-player {
@@ -198,7 +198,7 @@
   flex-direction: column;
   min-height: 200px;
   overflow: hidden;
-  background: #07090e;
+  background: var(--panel);
 }
 
 .video-operations-preview-wrap {
@@ -209,7 +209,7 @@
   width: 100%;
   min-height: 0;
   overflow: hidden;
-  background: #090e16;
+  background: var(--canvas-surface);
 }
 
 .video-operations-preview {
@@ -232,7 +232,7 @@
   overflow: hidden;
   border: 1px solid rgba(255, 255, 255, 0.1);
   border-radius: 6px;
-  background: #000;
+  background: var(--canvas-surface);
   box-shadow: 0 18px 42px rgba(0, 0, 0, 0.55);
 }
 
@@ -366,7 +366,6 @@
   width: 78px;
   height: 22px;
   margin: 0;
-  accent-color: var(--workbench-selection);
   background: transparent;
   cursor: pointer;
   opacity: 0;

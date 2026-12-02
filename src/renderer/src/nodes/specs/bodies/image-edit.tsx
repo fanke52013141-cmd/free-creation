@@ -1,4 +1,5 @@
-﻿import { NodeIdentity, NodePrimaryButton } from '../../../canvas/NodePresentation'
+import { RangeInput } from '../../../components/RangeInput'
+import { NodeIdentity, NodePrimaryButton } from '../../../canvas/NodePresentation'
 import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { stopEventPropagation, useEditor, type Editor } from 'tldraw'
@@ -901,8 +902,7 @@ function ImageEditEditorCore({
           {(tool === 'brush' || tool === 'mask') && (
             <label className="image-edit-size-control">
               <span>{tool === 'mask' ? '遮罩大小' : '画笔粗细'}</span>
-              <input
-                type="range"
+              <RangeInput
                 min={tool === 'mask' ? '0.02' : '1'}
                 max={tool === 'mask' ? '0.3' : '12'}
                 step={tool === 'mask' ? '0.01' : '1'}

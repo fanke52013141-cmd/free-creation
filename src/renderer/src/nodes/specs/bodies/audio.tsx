@@ -1,3 +1,4 @@
+import { RangeInput } from '../../../components/RangeInput'
 import {
   NodeIdentity,
   NodePrimaryButton
@@ -322,15 +323,13 @@ export function AudioBody({ shape, openPreview }: NodeBodyProps): React.JSX.Elem
               >
                 <Icon name={muted || volume === 0 ? 'volume-off' : 'volume'} size={15} />
               </button>
-              <input
+              <RangeInput
                 className="audio-volume-slider"
-                type="range"
                 min={0}
                 max={1}
                 step={0.01}
                 value={muted ? 0 : volume}
                 aria-label="音量"
-                style={{ ['--audio-volume' as string]: `${(muted ? 0 : volume) * 100}%` }}
                 onPointerDown={(event) => stopEventPropagation(event)}
                 onClick={(event) => event.stopPropagation()}
                 onKeyDown={(event) => event.stopPropagation()}

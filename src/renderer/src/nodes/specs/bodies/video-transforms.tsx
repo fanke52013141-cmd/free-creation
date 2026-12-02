@@ -1,3 +1,4 @@
+import { RangeInput } from '../../../components/RangeInput'
 import { NodeIdentity, NodePrimaryButton } from '../../../canvas/NodePresentation'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
@@ -1128,9 +1129,8 @@ export function VideoOperationsWorkbench({
                   >
                     <Icon name={isMuted ? 'volume-off' : 'volume'} size={15} />
                   </button>
-                  <input
+                  <RangeInput
                     className="video-operations-player-volume"
-                    type="range"
                     aria-label="音量"
                     min={0}
                     max={1}

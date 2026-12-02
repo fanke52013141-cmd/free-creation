@@ -11,7 +11,7 @@
   justify-content: space-between;
   gap: 12px;
   padding: 0 14px;
-  background: rgba(19, 23, 32, 0.92);
+  background: var(--canvas-raised-surface);
 
 
   border-bottom: 1px solid #252b36;
@@ -46,7 +46,7 @@
   padding: 0 10px;
   border-radius: 6px;
   border: 1px solid #252b36;
-  background: #161b24;
+  background: var(--canvas-raised-surface);
   color: #8b95a5;
   font-size: 12px;
   cursor: pointer;
@@ -55,7 +55,7 @@
 }
 .flow-stage-pill:hover {
   border-color: #394354;
-  background: #1c222e;
+  background: var(--canvas-raised-surface);
   color: #e7ebf2;
 }
 
@@ -182,7 +182,7 @@
   position: fixed;
   bottom: 58px;
   right: 16px;
-  color: #09131a;
+  color: var(--primary-ink);
   font-size: 12px;
   font-weight: 700;
   cursor: pointer;

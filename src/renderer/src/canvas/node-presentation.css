@@ -284,7 +284,7 @@
   border-color: var(--node-focus);
   box-shadow: none;
 }
-.node-card .node-body :is(input[type='checkbox'], input[type='range']) {
+.node-card .node-body input[type='checkbox'] {
   accent-color: var(--node-focus);
 }
 .node-card .node-body :is(button, a, [role='button'], [contenteditable='true']:not(.node-title)):focus-visible {

@@ -110,4 +110,4 @@
 .video-ai-range { display: grid; gap: 6px; font-size: 12px; }
 .video-ai-range span { display: flex; justify-content: space-between; }
 .video-ai-range b { color: var(--muted); font-weight: 500; }
-.video-ai-range input { width: 100%; accent-color: var(--brand); }
+.video-ai-range input { width: 100%; }

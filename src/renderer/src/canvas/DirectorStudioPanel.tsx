@@ -1,3 +1,4 @@
+import { RangeInput } from '../components/RangeInput'
 // 导演台：独立全屏的预演工作区。它不绕过节点契约；同步输入和发布输出都只通过
 // 明确的 portId 完成。当前版本提供构图/机位/镜头/角色/时间轴和 PNG/WebM 发布，
 // 后续可在同一数据协议上替换为 Three.js 白模视口。
@@ -1051,8 +1052,7 @@ export function DirectorStudioPanel({
                   </div>
                   <label>
                     参考图透明度
-                    <input
-                      type="range"
+                    <RangeInput
                       min="0"
                       max="1"
                       step="0.05"
@@ -1265,8 +1265,7 @@ export function DirectorStudioPanel({
             <Icon name="play" size={14} />
           </button>
           <span>00:{timeline.toFixed(2).padStart(5, '0')}</span>
-          <input
-            type="range"
+          <RangeInput
             aria-label="预演时间轴"
             min="0"
             max={shot.camera.durationSec}

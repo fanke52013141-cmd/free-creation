@@ -651,7 +651,7 @@
 .history-card {
   border-color: rgba(231, 238, 247, 0.11);
   border-radius: 10px;
-  background: rgba(255, 255, 255, 0.025);
+  background: var(--bg);
   box-shadow: none;
   transition:
     border-color 140ms ease,
@@ -1746,7 +1746,7 @@ button {
 :is(.node-card, .side-panel, .node-contract-panel, .chat-side-panel, .gw-panel, .director-studio)
   select
   option {
-  background: #20242a;
+  background: var(--canvas-raised-surface);
   color: #f1f4f7;
 }
 
@@ -5111,7 +5111,7 @@ button {
   padding: 9px 12px;
   border: 1px solid var(--canvas-selection-edge);
   border-radius: 18px;
-  background: var(--node-surface, #151922);
+  background: var(--node-surface, var(--canvas-raised-surface));
   box-shadow: none;
   -webkit-backdrop-filter: none;
   backdrop-filter: none;
@@ -5149,7 +5149,7 @@ button {
 .multiselect-toolbar .ms-group,
 .multiselect-toolbar .ms-ungroup {
   border-color: var(--canvas-selection-edge);
-  background: var(--node-surface, #151922);
+  background: var(--node-surface, var(--canvas-raised-surface));
 }
 
 .multiselect-toolbar .ms-btn:active:not(:disabled) {

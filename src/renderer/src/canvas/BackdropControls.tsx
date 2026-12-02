@@ -1,3 +1,4 @@
+import { RangeInput } from '../components/RangeInput'
 import { useRef, useState } from 'react'
 import { stopEventPropagation, useEditor } from 'tldraw'
 import { Icon } from '../components/Icon'
@@ -224,8 +225,7 @@ export function BackdropControls({ shape }: { shape: BackdropShape }): React.JSX
             <Icon name="gap-horizontal" size={14} />
             横向间距
           </span>
-          <input
-            type="range"
+          <RangeInput
             aria-label="横向间距滑块"
             min={0}
             max={300}
@@ -263,8 +263,7 @@ export function BackdropControls({ shape }: { shape: BackdropShape }): React.JSX
             <Icon name="gap-vertical" size={14} />
             纵向间距
           </span>
-          <input
-            type="range"
+          <RangeInput
             aria-label="纵向间距滑块"
             min={0}
             max={300}

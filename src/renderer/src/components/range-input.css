@@ -1,0 +1,64 @@
+input.ui-range[type='range'] {
+  --range-track: #343f4d;
+  --range-active: #748399;
+  --range-thumb: #a4b0c0;
+  --range-track-height: 3px;
+  --range-thumb-size: 14px;
+  appearance: none;
+  min-height: var(--range-thumb-size);
+  padding: 0;
+  border: 0;
+  background: transparent;
+  box-shadow: none;
+  cursor: pointer;
+}
+
+input.ui-range[type='range']::-webkit-slider-runnable-track {
+  height: var(--range-track-height);
+  border-radius: 99px;
+  background: linear-gradient(
+    to right,
+    var(--range-active) 0 var(--range-fill),
+    var(--range-track) var(--range-fill) 100%
+  );
+}
+
+input.ui-range[type='range']::-webkit-slider-thumb {
+  appearance: none;
+  width: var(--range-thumb-size);
+  height: var(--range-thumb-size);
+  margin-top: calc((var(--range-track-height) - var(--range-thumb-size)) / 2);
+  border: 0;
+  border-radius: 50%;
+  background: var(--range-thumb);
+}
+
+input.ui-range[type='range']::-moz-range-track {
+  height: var(--range-track-height);
+  border-radius: 99px;
+  background: var(--range-track);
+}
+
+input.ui-range[type='range']::-moz-range-progress {
+  height: var(--range-track-height);
+  border-radius: 99px;
+  background: var(--range-active);
+}
+
+input.ui-range[type='range']::-moz-range-thumb {
+  width: var(--range-thumb-size);
+  height: var(--range-thumb-size);
+  border: 0;
+  border-radius: 50%;
+  background: var(--range-thumb);
+}
+
+input.ui-range[type='range']:focus-visible {
+  outline: 1px solid var(--range-thumb);
+  outline-offset: 2px;
+}
+
+input.ui-range[type='range']:disabled {
+  opacity: 0.5;
+  cursor: default;
+}

@@ -247,7 +247,7 @@
   border-radius: 16px;
   padding: 16px;
   /* 与画布节点同一套材质：深蓝黑纵向渐变 + 发丝描边，首页纯黑底上保持一致。 */
-  background: linear-gradient(180deg, #1b202b, #151922 38%);
+  background: var(--canvas-raised-surface);
   box-shadow: 0 2px 8px rgb(0 0 0 / 35%);
   isolation: isolate;
   transition:

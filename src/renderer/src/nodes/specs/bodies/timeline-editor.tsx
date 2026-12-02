@@ -1,3 +1,4 @@
+import { RangeInput } from '../../../components/RangeInput'
 // 轨道线全屏编辑器（2026-11-03）：CapCut / 剪映 形态的「素材库 + 预览 + 时间轴」三段式。
 //
 // 视觉规范来自 Stitch「Calibrated Studio Workspace」：画布 #0E1116 / 面板 #191D24 /
@@ -924,8 +925,7 @@ export function TimelineEditorStage({
                     <span>字号大小</span>
                     <span className="tl-sub-mono">{currentSubStyle.fontSize} px</span>
                   </span>
-                  <input
-                    type="range"
+                  <RangeInput
                     min={20}
                     max={110}
                     step={2}
@@ -1015,8 +1015,7 @@ export function TimelineEditorStage({
                       <span className="tl-sub-xy-unit">px</span>
                     </label>
                   </div>
-                  <input
-                    type="range"
+                  <RangeInput
                     aria-label="调整字幕左右留白"
                     min={minMarginXPx}
                     max={maxMarginXPx}
@@ -1038,8 +1037,7 @@ export function TimelineEditorStage({
                     <span>描边粗细</span>
                     <span className="tl-sub-mono">{currentSubStyle.strokeWidth} px</span>
                   </span>
-                  <input
-                    type="range"
+                  <RangeInput
                     min={0}
                     max={10}
                     step={1}
@@ -1303,8 +1301,7 @@ export function TimelineEditorStage({
               </label>
               <span className="tl-transport-volume">
                 <Icon name={volume === 0 ? 'volume-off' : 'volume'} size={13} />
-                <input
-                  type="range"
+                <RangeInput
                   aria-label="预览音量"
                   data-node-pointer="control"
                   min={0}

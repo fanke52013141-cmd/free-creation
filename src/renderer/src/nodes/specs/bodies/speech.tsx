@@ -1,4 +1,5 @@
-﻿import { NodePrimaryButton, NodeSectionTitle } from '../../../canvas/NodePresentation'
+import { RangeInput } from '../../../components/RangeInput'
+import { NodePrimaryButton, NodeSectionTitle } from '../../../canvas/NodePresentation'
 // 语音合成节点 Body（MiniMax 异步 / 火山引擎语音合成 1.0）。
 //
 // 这里不绕过 executor 调用模型：按钮只把当前配置与正文写回节点，然后交给统一的
@@ -533,19 +534,13 @@ export function SpeechBody({ shape, openPreview }: NodeBodyProps): React.JSX.Ele
           <div className="tts-sliders">
             <div className="speech-range-row">
               <label className="speech-range-label">语速</label>
-              <input
-                type="range"
+              <RangeInput
                 className="speech-range-input"
                 aria-label="语速"
                 min="0.5"
                 max="2"
                 step="0.05"
                 value={config.speed}
-                style={
-                  {
-                    '--fill': `${(((config.speed - 0.5) / 1.5) * 100).toFixed(2)}%`
-                  } as React.CSSProperties
-                }
                 onPointerDown={(e) => e.stopPropagation()}
                 onChange={(e) => updateConfig({ speed: Number(e.target.value) })}
               />
@@ -563,19 +558,13 @@ export function SpeechBody({ shape, openPreview }: NodeBodyProps): React.JSX.Ele
             </div>
             <div className="speech-range-row">
               <label className="speech-range-label">音量</label>
-              <input
-                type="range"
+              <RangeInput
                 className="speech-range-input"
                 aria-label="音量"
                 min="0.01"
                 max="10"
                 step="0.01"
                 value={config.volume}
-                style={
-                  {
-                    '--fill': `${(((config.volume - 0.01) / 9.99) * 100).toFixed(2)}%`
-                  } as React.CSSProperties
-                }
                 onPointerDown={(e) => e.stopPropagation()}
                 onChange={(e) => updateConfig({ volume: Number(e.target.value) })}
               />
@@ -593,19 +582,13 @@ export function SpeechBody({ shape, openPreview }: NodeBodyProps): React.JSX.Ele
             </div>
             <div className="speech-range-row">
               <label className="speech-range-label">音调</label>
-              <input
-                type="range"
+              <RangeInput
                 className="speech-range-input"
                 aria-label="音调"
                 min="-12"
                 max="12"
                 step="1"
                 value={config.pitch}
-                style={
-                  {
-                    '--fill': `${(((config.pitch + 12) / 24) * 100).toFixed(2)}%`
-                  } as React.CSSProperties
-                }
                 onPointerDown={(e) => e.stopPropagation()}
                 onChange={(e) => updateConfig({ pitch: Number(e.target.value) })}
               />
@@ -661,19 +644,13 @@ export function SpeechBody({ shape, openPreview }: NodeBodyProps): React.JSX.Ele
           <div className="tts-sliders">
             <div className="speech-range-row">
               <label className="speech-range-label">语速</label>
-              <input
-                type="range"
+              <RangeInput
                 className="speech-range-input"
                 aria-label="语速"
                 min="-50"
                 max="100"
                 step="1"
                 value={config.speechRate}
-                style={
-                  {
-                    '--fill': `${(((config.speechRate + 50) / 150) * 100).toFixed(2)}%`
-                  } as React.CSSProperties
-                }
                 onPointerDown={(e) => e.stopPropagation()}
                 onChange={(e) => updateConfig({ speechRate: Number(e.target.value) })}
               />
@@ -691,19 +668,13 @@ export function SpeechBody({ shape, openPreview }: NodeBodyProps): React.JSX.Ele
             </div>
             <div className="speech-range-row">
               <label className="speech-range-label">音量</label>
-              <input
-                type="range"
+              <RangeInput
                 className="speech-range-input"
                 aria-label="音量"
                 min="-50"
                 max="100"
                 step="1"
                 value={config.loudnessRate}
-                style={
-                  {
-                    '--fill': `${(((config.loudnessRate + 50) / 150) * 100).toFixed(2)}%`
-                  } as React.CSSProperties
-                }
                 onPointerDown={(e) => e.stopPropagation()}
                 onChange={(e) => updateConfig({ loudnessRate: Number(e.target.value) })}
               />
@@ -721,19 +692,13 @@ export function SpeechBody({ shape, openPreview }: NodeBodyProps): React.JSX.Ele
             </div>
             <div className="speech-range-row">
               <label className="speech-range-label">音调</label>
-              <input
-                type="range"
+              <RangeInput
                 className="speech-range-input"
                 aria-label="音调"
                 min="-12"
                 max="12"
                 step="1"
                 value={config.pitchRate}
-                style={
-                  {
-                    '--fill': `${(((config.pitchRate + 12) / 24) * 100).toFixed(2)}%`
-                  } as React.CSSProperties
-                }
                 onPointerDown={(e) => e.stopPropagation()}
                 onChange={(e) => updateConfig({ pitchRate: Number(e.target.value) })}
               />
@@ -936,8 +901,7 @@ export function SpeechSettings({ shape, editor }: NodeSettingsProps): React.JSX.
           <div className="tts-sliders">
             <div className="tts-slider-row">
               <label className="opt-label">音色修饰 · 音调 {config.voicePitch}</label>
-              <input
-                type="range"
+              <RangeInput
                 aria-label="音色修饰 · 音调"
                 min="-100"
                 max="100"
@@ -948,8 +912,7 @@ export function SpeechSettings({ shape, editor }: NodeSettingsProps): React.JSX.
             </div>
             <div className="tts-slider-row">
               <label className="opt-label">音色修饰 · 强度 {config.voiceIntensity}</label>
-              <input
-                type="range"
+              <RangeInput
                 aria-label="音色修饰 · 强度"
                 min="-100"
                 max="100"
@@ -960,8 +923,7 @@ export function SpeechSettings({ shape, editor }: NodeSettingsProps): React.JSX.
             </div>
             <div className="tts-slider-row">
               <label className="opt-label">音色修饰 · 音色 {config.voiceTimbre}</label>
-              <input
-                type="range"
+              <RangeInput
                 aria-label="音色修饰 · 音色"
                 min="-100"
                 max="100"

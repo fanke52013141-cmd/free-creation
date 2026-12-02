@@ -1,3 +1,4 @@
+import { RangeInput } from '../../../components/RangeInput'
 import { GenerationLoadingOverlay } from '../../../canvas/GenerationLoadingOverlay'
 import { NodeIdentity, NodePrimaryButton } from '../../../canvas/NodePresentation'
 import { Icon } from '../../../components/Icon'
@@ -430,8 +431,7 @@ function RangeField({
           {suffix}
         </b>
       </span>
-      <input
-        type="range"
+      <RangeInput
         min={min}
         max={max}
         step={step}

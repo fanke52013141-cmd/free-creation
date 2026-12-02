@@ -1,7 +1,7 @@
 /* ============================================================
    资源库 Resource Library — 统一视觉体系
    全部 token 对齐 ui-foundation.css：
-     --bg #111419 · --panel #1b2027 · --card #20242a · --sunk #181c22
+     --bg / --sunk #0d0d0d · --panel / --card #131a24
      --line rgba(231,238,247,.1) · --brand #42b9f5
    规则：纯色表面 + 1px 描边建立层级；无网格、无氛围光晕、无大面积渐变。
    注意：全局 button { border:0 !important }，按钮描边一律用 inset box-shadow。
@@ -442,7 +442,7 @@
   gap: 2px;
   width: 210px;
   padding: 5px;
-  background: #1a1f28;
+  background: var(--canvas-raised-surface);
   border: 1px solid #333b48;
   border-radius: 10px;
   box-shadow: 0 14px 34px rgb(0 0 0 / 55%);
@@ -519,7 +519,7 @@
   padding: 0;
   overflow: hidden;
   color: inherit;
-  background: linear-gradient(180deg, #1b202b, #151922 38%);
+  background: var(--canvas-raised-surface);
   border: 1px solid #252b36;
   border-radius: 14px;
   box-shadow: 0 2px 10px rgb(0 0 0 / 35%);
@@ -1817,7 +1817,7 @@
 
 /* Stitch 资源详情：用分区和一致的文字层级组织内容。 */
 .library-detail-scroll { display: flex; flex-direction: column; gap: 14px; }
-.library-detail-section { padding: 16px; border: 1px solid #2a303c; border-radius: 9px; background: #191d26; }
+.library-detail-section { padding: 16px; border: 1px solid #2a303c; border-radius: 9px; background: var(--canvas-raised-surface); }
 .library-detail-section:last-child { border-bottom: 1px solid #2a303c; }
 .library-detail-section-title h3 { font-size: 14px; }
 .library-detail-component-row:last-child { margin-bottom: 0; }

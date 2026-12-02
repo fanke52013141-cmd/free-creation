@@ -1,17 +1,17 @@
 /* v2.2 node presentation authority. Business bodies keep their callbacks and state.
    Layout geometry is supplied by NODE_UI / edge-geometry on the shared wrapper. */
 /* 2026-11-06 visual continuation, reference: desktop "canvas card effects" HTML.
-   Card material uses the navy gradient + teal interaction accent from that reference;
+   Card material uses the shared raised surface and teal interaction accent;
    node identity colours still come from NODE_COLOR_SPEC and are not overridden here. */
 .canvas-page .node-card-wrap {
-  --node-surface: #151922;
-  --node-surface-top: #1b202b;
+  --node-surface: var(--canvas-raised-surface);
+  --node-surface-top: var(--node-surface);
   --node-surface-hover: var(--node-surface-top);
   --node-edge: #252b36;
   --node-edge-strong: #333b48;
   --node-edge-hover: #333b48;
   --node-divider: #252b36;
-  --node-input-bg: #0f131a;
+  --node-input-bg: var(--canvas-surface);
   --node-control-bg: #161b24;
   --node-control-bg-hover: #242b37;
   --node-action-surface: linear-gradient(180deg, #1d2430, #161b24);
@@ -41,7 +41,7 @@
   border-radius: 12px;
   outline: 1px solid var(--node-edge);
   outline-offset: -1px;
-  background: linear-gradient(180deg, var(--node-surface-top), var(--node-surface) 38%);
+  background: var(--node-surface);
   box-shadow: 0 2px 8px rgb(0 0 0 / 35%);
   color: var(--node-text);
 }

@@ -7,14 +7,15 @@
 
 :root {
   --canvas-surface: #0d0d0d;
+  --canvas-raised-surface: #131a24;
   --canvas-drawer-shadow: -6px 3px 18px rgb(0 0 0 / 22%);
-  --bg: #111419;
-  --card: #20242a;
-  --card-hover: #292e36;
-  --sunk: #181c22;
-  --panel: #1b2027;
-  --surface-1: #171b20;
-  --surface-2: #252b33;
+  --bg: var(--canvas-surface);
+  --card: var(--canvas-raised-surface);
+  --card-hover: color-mix(in srgb, var(--canvas-raised-surface) 93%, var(--txt));
+  --sunk: var(--canvas-surface);
+  --panel: var(--canvas-raised-surface);
+  --surface-1: var(--canvas-surface);
+  --surface-2: var(--canvas-raised-surface);
   --line: rgba(231, 238, 247, 0.1);
   --border-soft: rgba(231, 238, 247, 0.12);
   --txt: #f1f4f7;
@@ -29,13 +30,13 @@
   --elevation-1: 0 14px 34px rgba(0, 0, 0, 0.22);
   --elevation-float: 0 18px 48px rgba(0, 0, 0, 0.34);
   /* 节点卡片 v1.5：卡片、分区、控件统一使用中性灰，不再使用节点分类色。 */
-  --node-surface: #151922;
+  --node-surface: var(--canvas-raised-surface);
   --node-surface-hover: #242930;
   --node-edge: #343a43;
   --node-edge-strong: #444c57;
   --node-edge-hover: #4a525d;
   --node-divider: #2b3038;
-  --node-input-bg: #14171d;
+  --node-input-bg: var(--canvas-surface);
   --node-control-bg: #292e36;
   --node-control-bg-hover: #333a43;
   --node-control-bg-active: #242930;
@@ -276,7 +277,7 @@ body {
 .dock-minimap {
   border-color: rgba(231, 238, 247, 0.11);
   /* 固定材质，避免每个滚轮事件切换背景和合成层造成明暗闪动。 */
-  background: #1a1f26;
+  background: var(--canvas-raised-surface);
   box-shadow: var(--elevation-float);
   backdrop-filter: none;
   -webkit-backdrop-filter: none;

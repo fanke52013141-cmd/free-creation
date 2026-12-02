@@ -1,3 +1,4 @@
+import { RangeInput } from '../../../components/RangeInput'
 // 时间线节点 Body（M2）
 //
 // 交互契约（NODE_UI_STANDARD §19）：
@@ -577,8 +578,7 @@ function TimelineSurface({
           >
             <Icon name="zoom-out" size={16} />
           </button>
-          <input
-            type="range"
+          <RangeInput
             aria-label="时间轴缩放"
             min={TIMELINE_UI.pixelsPerSecondMin}
             max={TIMELINE_UI.pixelsPerSecondMax}

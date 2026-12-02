@@ -1,3 +1,4 @@
+import { RangeInput } from '../components/RangeInput'
 import { TEXT_MERGE_SEPARATOR } from '@shared/engine/helpers'
 // AI 对话节点的沉浸式工作区。模型调用仍只通过 registered executor 进行。
 import { isValidElement, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
@@ -714,8 +715,7 @@ export function ChatSidePanel({ editor, shapeId, onClose }: ChatSidePanelProps):
         <span className="chat-dialog-parameter-name">
           温度 <output>{data.temperature.toFixed(2)}</output>
         </span>
-        <input
-          type="range"
+        <RangeInput
           min={0}
           max={2}
           step={0.05}
@@ -727,8 +727,7 @@ export function ChatSidePanel({ editor, shapeId, onClose }: ChatSidePanelProps):
         <span className="chat-dialog-parameter-name">
           最大输出 <output>{data.maxTokens}</output>
         </span>
-        <input
-          type="range"
+        <RangeInput
           min={256}
           max={32768}
           step={256}
