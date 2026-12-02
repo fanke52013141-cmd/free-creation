@@ -793,11 +793,11 @@
   min-height: 0;
 }
 
-/* 左侧素材库 */
+/* 素材与字幕面板 */
 .tl-bin {
   display: flex;
-  width: 296px;
-  flex: 0 0 296px;
+  width: 324px;
+  flex: 0 0 324px;
   flex-direction: column;
   gap: 8px;
   min-height: 0;
@@ -846,14 +846,27 @@
 }
 
 .tl-bin-filter-group button {
-  height: 24px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 26px;
   padding: 0 8px;
   border: 0;
   border-radius: 6px;
   background: transparent;
   color: #8a97a8;
-  font-size: 11px;
+  font-size: 11.5px;
+  font-weight: 500;
+  white-space: nowrap;
   cursor: pointer;
+}
+
+.tl-bin-tab-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 999px;
+  background: #f59e0b;
 }
 
 .tl-bin-filter-group button:hover {
@@ -1195,13 +1208,14 @@
   position: relative;
 }
 
-/* 预览画框：按所选比例居中，媒体铺满画框 */
+/* 预览画框：铺满舞台并由内部媒体与字幕画布统一 object-fit: contain 等比居中，杜绝字体被横向拉扁 */
 .tl-preview-frame {
   position: relative;
   display: flex;
+  width: 100%;
+  height: 100%;
   max-width: 100%;
   max-height: 100%;
-  width: 100%;
   align-items: center;
   justify-content: center;
   overflow: hidden;
@@ -1395,21 +1409,9 @@ body.tl-asset-dragging {
   color: #84cfff;
 }
 
-/* 布局切换：素材库在左 / 在右 / 收起（2026-11-03 用户要求「布局可以变」）；使用 order 保证右侧字幕检视器位置稳定。 */
-.tl-editor-main .tl-bin {
-  order: 1;
-}
-
-.tl-editor-main .tl-preview {
-  order: 2;
-}
-
-.tl-editor-main .tl-subtitle-inspector {
-  order: 3;
-}
-
-.tl-editor-main.is-bin-right .tl-bin {
-  order: 4;
+/* 布局切换：素材与字幕面板在左 / 在右 / 收起 */
+.tl-editor-main.is-bin-right {
+  flex-direction: row-reverse;
 }
 
 .tl-editor-main.is-bin-hidden .tl-bin {
@@ -1702,94 +1704,25 @@ body.tl-asset-dragging {
 .tl-row-btn:hover:not(:disabled) { background: transparent; }
 .tl-editor-glyph { width: auto; height: auto; border: 0; border-radius: 0; background: transparent; box-shadow: none; }
 
-/* ── 字幕预览叠加层与右侧停靠式检视器（Stitch Studio Flow Timeline 精修）── */
+/* ── 字幕预览叠加层与一体化「字幕」Tab 面板（Stitch 精修版）── */
 .tl-preview-subtitle-canvas {
   position: absolute;
   inset: 0;
   width: 100%;
   height: 100%;
+  object-fit: contain;
   pointer-events: none;
   z-index: 3;
 }
 
-.tl-transport-pill {
-  display: inline-flex;
-  height: 26px;
-  align-items: center;
-  gap: 5px;
-  padding: 0 10px;
-  border: 1px solid rgb(255 255 255 / 10%);
-  border-radius: 7px;
-  background: rgb(255 255 255 / 4%);
-  color: #bec8d1;
-  font-size: 12px;
-  font-weight: 500;
-  cursor: pointer;
-  transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
-}
-
-.tl-transport-pill:hover {
-  border-color: rgb(255 255 255 / 20%);
-  background: rgb(255 255 255 / 8%);
-  color: #e6edf7;
-}
-
-.tl-transport-pill.is-active {
-  border-color: rgb(35 154 211 / 65%);
-  background: rgb(35 154 211 / 20%);
-  color: #84cfff;
-}
-
-.tl-subtitle-inspector {
+.tl-sub-panel {
   display: flex;
-  width: 312px;
-  flex: 0 0 312px;
+  flex: 1 1 auto;
   flex-direction: column;
-  gap: 10px;
+  gap: 8px;
   min-height: 0;
-  padding: 10px;
-  border: 1px solid rgb(255 255 255 / 8%);
-  border-radius: 12px;
-  background: #161a22;
   overflow-y: auto;
-}
-
-.tl-sub-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding-bottom: 6px;
-  border-bottom: 1px solid rgb(255 255 255 / 7%);
-}
-
-.tl-sub-head-title {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  color: #e6edf7;
-  font-size: 13px;
-}
-
-.tl-sub-head-title svg {
-  color: #84cfff;
-}
-
-.tl-sub-close {
-  display: inline-flex;
-  width: 24px;
-  height: 24px;
-  align-items: center;
-  justify-content: center;
-  border: 0;
-  border-radius: 6px;
-  background: transparent;
-  color: #8a97a8;
-  cursor: pointer;
-}
-
-.tl-sub-close:hover {
-  background: rgb(255 255 255 / 8%);
-  color: #e6edf7;
+  padding-right: 1px;
 }
 
 .tl-sub-card {
@@ -1799,7 +1732,7 @@ body.tl-asset-dragging {
   padding: 10px;
   border: 1px solid rgb(255 255 255 / 7%);
   border-radius: 10px;
-  background: #11151d;
+  background: #12161e;
 }
 
 .tl-sub-card-head {
@@ -1810,41 +1743,55 @@ body.tl-asset-dragging {
 }
 
 .tl-sub-card-title {
-  color: #94a3b8;
-  font-size: 11px;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: #cbd5e1;
+  font-size: 11.5px;
   font-weight: 600;
-  letter-spacing: 0.02em;
+  letter-spacing: 0.01em;
 }
 
-.tl-sub-time-pill {
-  padding: 2px 6px;
-  border-radius: 5px;
-  background: rgb(245 158 11 / 14%);
-  color: #fcd34d;
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+.tl-sub-card-title.is-dot::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: #f59e0b;
+}
+
+.tl-sub-card-sub {
+  color: #64748b;
   font-size: 10.5px;
-  font-variant-numeric: tabular-nums;
+}
+
+.tl-sub-engine-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
 }
 
 .tl-sub-segmented {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 3px;
-  padding: 3px;
+  display: inline-grid;
+  grid-template-columns: repeat(2, auto);
+  gap: 2px;
+  padding: 2px;
   border: 1px solid rgb(255 255 255 / 8%);
-  border-radius: 8px;
+  border-radius: 7px;
   background: #0b0e14;
 }
 
 .tl-sub-segmented button {
-  height: 26px;
+  height: 24px;
   padding: 0 8px;
   border: 1px solid transparent;
-  border-radius: 6px;
+  border-radius: 5px;
   background: transparent;
   color: #8a97a8;
-  font-size: 11.5px;
+  font-size: 11px;
   font-weight: 500;
+  white-space: nowrap;
   cursor: pointer;
   transition: background 120ms ease, color 120ms ease, border-color 120ms ease;
 }
@@ -1859,6 +1806,16 @@ body.tl-asset-dragging {
   background: rgb(35 154 211 / 20%);
   color: #84cfff;
   font-weight: 600;
+}
+
+.tl-sub-time-pill {
+  padding: 2px 6px;
+  border-radius: 5px;
+  background: rgb(35 154 211 / 14%);
+  color: #84cfff;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
 }
 
 .tl-sub-action-grid {
@@ -1913,6 +1870,21 @@ body.tl-asset-dragging {
   cursor: not-allowed;
 }
 
+.tl-sub-link-btn {
+  border: 0;
+  padding: 2px 4px;
+  background: transparent;
+  color: #38bdf8;
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.tl-sub-link-btn:hover {
+  color: #84cfff;
+  text-decoration: underline;
+}
+
 .tl-sub-textarea {
   width: 100%;
   background: #0a0e16;
@@ -1933,6 +1905,7 @@ body.tl-asset-dragging {
 
 .tl-sub-card-foot {
   display: flex;
+  align-items: center;
   justify-content: space-between;
   color: #6b7686;
   font-size: 10.5px;
@@ -1940,63 +1913,145 @@ body.tl-asset-dragging {
 
 .tl-sub-empty-hint {
   margin: 0;
-  padding: 6px 2px;
+  padding: 4px 2px;
   color: #7c899b;
   font-size: 11.5px;
   line-height: 1.5;
 }
 
-.tl-sub-preset-grid {
-  display: flex;
-  flex-wrap: wrap;
+/* 可视化 2 列字体卡片网格 */
+.tl-sub-font-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 6px;
+  max-height: 176px;
+  overflow-y: auto;
 }
 
-.tl-sub-preset {
-  height: 26px;
-  padding: 0 9px;
-  border: 1px solid rgb(255 255 255 / 10%);
-  border-radius: 6px;
-  background: #1a2130;
-  color: #bec8d1;
-  font-size: 11.5px;
+.tl-sub-font-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 7px 9px;
+  border: 1px solid rgb(255 255 255 / 8%);
+  border-radius: 8px;
+  background: #181d27;
+  color: #e6edf7;
+  text-align: left;
   cursor: pointer;
-  transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
+  transition: border-color 120ms ease, background 120ms ease;
 }
 
-.tl-sub-preset:hover:not(.is-active) {
-  border-color: rgb(255 255 255 / 22%);
-  color: #e6edf7;
+.tl-sub-font-card:hover:not(.is-active) {
+  border-color: rgb(255 255 255 / 20%);
+  background: #1e2533;
 }
 
-.tl-sub-preset.is-active {
+.tl-sub-font-card.is-active {
   border-color: #239ad3;
-  background: rgb(35 154 211 / 22%);
-  color: #84cfff;
-  font-weight: 600;
+  background: rgb(35 154 211 / 14%);
+  box-shadow: inset 0 0 0 1px rgb(35 154 211 / 25%);
 }
 
-.tl-sub-font-row {
-  display: flex;
-  align-items: center;
+.tl-sub-font-name {
+  max-width: calc(100% - 14px);
+  overflow: hidden;
+  color: #f1f5f9;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.25;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tl-sub-font-meta {
+  max-width: 100%;
+  overflow: hidden;
+  color: #7c899b;
+  font-size: 10px;
+  line-height: 1.2;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tl-sub-font-check {
+  position: absolute;
+  top: 6px;
+  right: 7px;
+  color: #38bdf8;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+/* 4 列花字样式预设小卡片 */
+.tl-sub-preset-cards {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 6px;
 }
 
-.tl-sub-font-row select {
-  flex: 1 1 auto;
-  min-width: 0;
-  height: 28px;
-  padding: 0 8px;
-  border: 1px solid rgb(255 255 255 / 12%);
-  border-radius: 7px;
-  background: #0a0e16;
-  color: #e6edf7;
-  font-size: 11.5px;
-  outline: none;
+.tl-sub-preset-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 7px 4px;
+  border: 1px solid rgb(255 255 255 / 9%);
+  border-radius: 8px;
+  background: #181d27;
+  cursor: pointer;
+  transition: border-color 120ms ease, background 120ms ease;
 }
 
-.tl-sub-font-row select:focus {
+.tl-sub-preset-card:hover:not(.is-active) {
+  border-color: rgb(255 255 255 / 22%);
+  background: #202736;
+}
+
+.tl-sub-preset-card.is-active {
   border-color: #239ad3;
+  background: rgb(35 154 211 / 16%);
+}
+
+.tl-sub-preset-sample {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-size: 12px;
+  font-weight: 700;
+  line-height: 1.3;
+}
+
+.tl-sub-preset-card.is-classic-white .tl-sub-preset-sample {
+  color: #ffffff;
+  text-shadow: 0 1px 2px #000, 0 0 2px #000;
+}
+
+.tl-sub-preset-card.is-cinema-yellow .tl-sub-preset-sample {
+  color: #ffe066;
+  text-shadow: 0 1px 2px #000, 0 0 2px #000;
+}
+
+.tl-sub-preset-card.is-dark-pill .tl-sub-preset-sample {
+  background: rgb(0 0 0 / 82%);
+  color: #ffffff;
+}
+
+.tl-sub-preset-card.is-light-pill .tl-sub-preset-sample {
+  background: #f8fafc;
+  color: #111827;
+}
+
+.tl-sub-preset-sub {
+  color: #8a97a8;
+  font-size: 9.5px;
+  line-height: 1.1;
+  white-space: nowrap;
 }
 
 .tl-sub-slider {

@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "reason": "Apply Stitch visual refinement (Studio Flow Timeline 3-column docked subtitle inspector, segmented ASR controls, preset active states, studio CSS polish; no contract changes)",
+  "reason": "Clean up unused var in font-registry sort; fullscreen timeline fill, integrated Subtitle tab, 6 bundled SIL OFL Chinese fonts, canvas aspect-ratio fix",
   "declaration": "Registry, transport, persistence, logging and compatibility impact reviewed. See delivery ledger for evidence.",
   "sourceHashes": {
     "scripts/check-agent-access.cjs": "18d4a2cb7c0e33d93d77113c19088f244bbba361455c89110d96c0163ba7dbe4",
@@ -127,7 +127,7 @@
     "src/main/media/cancellation.ts": "055b9061bc5ae3125c2144227aae8c8abf4122a6544bb6d819fde2a063880c07",
     "src/main/media/document-text.ts": "4109e16e67d46c7ee2a9cb6851b1777d2d1c4077db909d5ddbab1d85070e09e9",
     "src/main/media/ffmpeg-runner.ts": "1424200630e319de3eb5d3fa087f1093351efee0d046e1f8909f38ee17b02dd7",
-    "src/main/media/font-registry.ts": "b9d1ea04912171cc21108d8fe1a3542c1a62c26ae0474cf39024f4bf86cf5808",
+    "src/main/media/font-registry.ts": "dbcff8456b7593bedab6fc0c385356007667163575d798492dbce3427b7e4a8f",
     "src/main/media/image-edit.ts": "85ea2f6be7ac591ce09491effa99b022c7550810858d0756b0ad8b3c815dec03",
     "src/main/media/image-transform.ts": "03225abdbcb1691dea705d8c21764d44059d97898d60c2aa0ea0b0097578cc10",
     "src/main/media/indextts-engine.ts": "cae46d21365f645d8eae50bf72cef525e30c1d7c6b1ee757226b74fc6b49cb08",
@@ -215,8 +215,8 @@
     "src/renderer/src/nodes/specs/bodies/structured.tsx": "0a2c31e8d158c14ac69ba61dff8b07e6032d503316e3d2471b945c1cf321f3c1",
     "src/renderer/src/nodes/specs/bodies/text.tsx": "a467e8d68e37bcc13f6cf0f9c17e9d1adf99630b302b0815d21615378662e25a",
     "src/renderer/src/nodes/specs/bodies/timeline-editor-shared.ts": "f1f39061e851875ba968f5990d99a2c8b86b8fa2fd4e9d97d5590efa141392cd",
-    "src/renderer/src/nodes/specs/bodies/timeline-editor.tsx": "6452cf8f98ca1fed95906fdf70e620fda30cd3178a896400dc323299a2ad45b2",
-    "src/renderer/src/nodes/specs/bodies/timeline.tsx": "056139fdc38f05e7bdc1c0423ed064c4c6befe7b6b4cc69bd4550516b108dd04",
+    "src/renderer/src/nodes/specs/bodies/timeline-editor.tsx": "7934629eef71d8e3f960e7592da810899849f58fe52fd1ca617ebc7905f8040f",
+    "src/renderer/src/nodes/specs/bodies/timeline.tsx": "b26d6be50dcbab395a8d223fe58626a9cb1b84f8d383d05b51062da963707eb2",
     "src/renderer/src/nodes/specs/bodies/tts.tsx": "448568204bf07f46182f3356023372b16984d16b4cb84cc2f2cc84ec40c45223",
     "src/renderer/src/nodes/specs/bodies/video-ai.tsx": "14706419312a3ada777589280b75897850dfdd8a42fc27d089d6fbcf542d8ca2",
     "src/renderer/src/nodes/specs/bodies/video-transforms.tsx": "c0d314313d64e1f28b551df1ec4699f21ace3bd5124e3c288d4fa964315b0e1b",

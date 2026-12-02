@@ -1615,7 +1615,7 @@ export function TimelineBody({ shape }: NodeBodyProps): React.JSX.Element {
       {fullscreen
         ? createPortal(
             <ModalShell
-              size="xl"
+              size="fullscreen"
               title="轨道线"
               ariaLabel="轨道线全屏编辑"
               hideHeader

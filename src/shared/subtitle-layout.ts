@@ -35,7 +35,7 @@ export interface TimelineSubtitleStyle {
 }
 
 export const DEFAULT_SUBTITLE_STYLE: TimelineSubtitleStyle = {
-  fontFamily: 'Microsoft YaHei, PingFang SC, Noto Sans SC, sans-serif',
+  fontFamily: 'NotoSansSC Bold, Microsoft YaHei, PingFang SC, sans-serif',
   fontSize: 48,
   fontWeight: 'bold',
   color: '#FFFFFF',
@@ -288,9 +288,40 @@ export interface SubtitleLayoutResult {
 /**
  * 构造 CSS / Canvas 2D 字体声明串（预览与 @napi-rs/canvas 共用）。
  */
+const GENERIC_FONT_FAMILIES = new Set([
+  'sans-serif',
+  'serif',
+  'monospace',
+  'cursive',
+  'fantasy',
+  'system-ui',
+  'ui-sans-serif',
+  'ui-serif',
+  'ui-monospace'
+])
+
+/** 为包含空格或特殊字符的字体族自动加双引号，确保 Canvas 2D / @napi-rs/canvas 准确命中。 */
+function formatFontFamilyList(raw: string): string {
+  return raw
+    .split(',')
+    .map((part) => part.trim())
+    .filter(Boolean)
+    .map((part) => {
+      if ((part.startsWith('"') && part.endsWith('"')) || (part.startsWith("'") && part.endsWith("'"))) {
+        return part
+      }
+      if (GENERIC_FONT_FAMILIES.has(part.toLowerCase())) return part
+      return /[\s()]/.test(part) ? `"${part.replace(/"/g, '\\"')}"` : part
+    })
+    .join(', ')
+}
+
+/**
+ * 拼装 Canvas 2D `ctx.font` 字符串。
+ */
 export function subtitleFontCss(style: TimelineSubtitleStyle, fontSizePx: number): string {
   const weight = style.fontWeight === 'bold' ? '700' : '400'
-  return `${weight} ${Math.max(8, Math.round(fontSizePx))}px ${style.fontFamily}`
+  return `${weight} ${Math.max(8, Math.round(fontSizePx))}px ${formatFontFamilyList(style.fontFamily)}`
 }
 
 /**

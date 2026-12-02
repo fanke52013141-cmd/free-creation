@@ -40,12 +40,39 @@ const KIND_LABEL: Record<TimelineEditorAsset['kind'], string> = {
   audio: '音频'
 }
 
-const FILTERS: ReadonlyArray<{ id: 'all' | TimelineEditorAsset['kind']; label: string }> = [
+type BinTab = 'all' | TimelineEditorAsset['kind'] | 'subtitle'
+
+const FILTERS: ReadonlyArray<{ id: BinTab; label: string }> = [
   { id: 'all', label: '全部' },
   { id: 'image', label: '图片' },
   { id: 'video', label: '视频' },
-  { id: 'audio', label: '音频' }
+  { id: 'audio', label: '音频' },
+  { id: 'subtitle', label: '字幕' }
 ]
+
+/** 为内置与常见字体生成精简的卡片标题与风格副标。 */
+function formatFontCardMeta(font: FontListItem): { title: string; subtitle: string } {
+  const match = /^([^（(]+)[（(]([^）)]+)[）)]/.exec(font.label)
+  if (match) {
+    return { title: match[1].trim(), subtitle: match[2].trim() }
+  }
+  return {
+    title: font.label,
+    subtitle: font.source === 'builtin' ? '内置商用' : font.source === 'custom' ? '已导入' : '系统字体'
+  }
+}
+
+/** 提取字体族的首选家族名，用于判断高亮匹配与卡片字体预览。 */
+function primaryFontFamily(raw: string): string {
+  return raw.split(',')[0]?.trim().replace(/^["']|["']$/g, '') ?? ''
+}
+
+const PRESET_CARD_META: Readonly<Record<string, { short: string; sub: string }>> = {
+  'classic-white': { short: '经典', sub: '白字黑边' },
+  'cinema-yellow': { short: '电影', sub: '黄字黑边' },
+  'dark-pill': { short: '黑底', sub: '圆角白字' },
+  'light-pill': { short: '胶囊', sub: '浅底黑字' }
+}
 
 const ASPECTS: ReadonlyArray<{ id: string; label: string; ratio: string }> = [
   { id: '16:9', label: '16:9', ratio: '16 / 9' },
@@ -175,7 +202,7 @@ export function TimelineEditorStage({
   hasUpstreamSubtitles = false,
   onImportUpstreamSubtitles
 }: TimelineEditorStageProps): React.JSX.Element {
-  const [filter, setFilter] = useState<'all' | TimelineEditorAsset['kind']>('all')
+  const [filter, setFilter] = useState<BinTab>('all')
   const [selectedIds, setSelectedIds] = useState<string[]>([])
   const lastClickedRef = useRef<string | null>(null)
   const [playing, setPlaying] = useState(false)
@@ -204,14 +231,16 @@ export function TimelineEditorStage({
   const audioRef = useRef<HTMLAudioElement | null>(null)
   const stageRef = useRef<HTMLDivElement | null>(null)
   const subtitleCanvasRef = useRef<HTMLCanvasElement | null>(null)
-  const [subtitleOpen, setSubtitleOpen] = useState(false)
   const [asrBackend, setAsrBackend] = useState<AsrBackendKind>('local')
   const [fonts, setFonts] = useState<FontListItem[]>([])
   const [fontRevision, setFontRevision] = useState(0)
 
   useEffect(() => {
     let alive = true
-    void listAvailableFonts().then((list) => {
+    void listAvailableFonts().then(async (list) => {
+      if (typeof document !== 'undefined' && document.fonts?.ready) {
+        await document.fonts.ready.catch(() => undefined)
+      }
       if (!alive) return
       setFonts(list)
       setFontRevision((v) => v + 1)
@@ -222,11 +251,13 @@ export function TimelineEditorStage({
   }, [])
 
   const activeSubtitles = subtitleClipsAtPlayhead(data, playheadMs)
+  const subtitleCount = data.clips.filter((c) => c.kind === 'subtitle').length
   const selectedSubtitleClip =
     selectedClipId
       ? data.clips.find((c) => c.id === selectedClipId && c.kind === 'subtitle') ?? null
       : activeSubtitles[0] ?? null
   const currentSubStyle = effectiveSubtitleStyle(data)
+  const activePrimaryFont = primaryFontFamily(currentSubStyle.fontFamily).toLowerCase()
 
   // 字幕预览 Canvas：与主进程 @napi-rs/canvas 调用同一份 drawSubtitleOnCanvas，保证字号/换行/位置一致。
   useEffect(() => {
@@ -254,7 +285,10 @@ export function TimelineEditorStage({
   const playBaseRef = useRef(0)
 
   const importedAssets = references
-  const visible = filter === 'all' ? importedAssets : importedAssets.filter((a) => a.kind === filter)
+  const visible =
+    filter === 'all' || filter === 'subtitle'
+      ? importedAssets
+      : importedAssets.filter((a) => a.kind === filter)
   const totalMs = timelineDurationMs(data)
   const clip = visualClipAtPlayhead(data, playheadMs)
   const previewUrl = clip?.mediaPath ? mediaUrl(clip.mediaPath) : null
@@ -489,9 +523,9 @@ export function TimelineEditorStage({
       <div
         className={`tl-editor-main is-bin-${layout}`}
       >
-        <aside className="tl-bin" aria-label="素材库" data-selected-ids={selectedIds.join(',')}>
+        <aside className="tl-bin" aria-label="素材与字幕" data-selected-ids={selectedIds.join(',')}>
           <div className="tl-bin-filters">
-            <div className="tl-bin-filter-group" role="tablist" aria-label="素材类型">
+            <div className="tl-bin-filter-group" role="tablist" aria-label="素材与字幕分类">
               {FILTERS.map((item) => (
                 <button
                   key={item.id}
@@ -500,51 +534,290 @@ export function TimelineEditorStage({
                   aria-selected={filter === item.id}
                   className={filter === item.id ? 'active' : ''}
                   data-node-pointer="control"
-                  onClick={() => setFilter(item.id)}
+                  onClick={() => {
+                    setFilter(item.id)
+                    setImportMenuOpen(false)
+                  }}
                 >
-                  {item.label}
+                  <span>{item.label}</span>
+                  {item.id === 'subtitle' && subtitleCount > 0 ? (
+                    <span className="tl-bin-tab-dot" aria-hidden="true" />
+                  ) : null}
                 </button>
               ))}
             </div>
-            <div className="tl-bin-import-wrap">
-              <button
-                type="button"
-                className="tl-bin-import"
-                data-node-pointer="control"
-                aria-expanded={importMenuOpen}
-                onPointerDown={(event) => stopEventPropagation(event)}
-                onClick={() => setImportMenuOpen((open) => !open)}
-              >
-                <Icon name="add" size={12} />
-                导入
-              </button>
-              {importMenuOpen ? (
-                <div className="tl-import-menu" role="menu" data-node-pointer="control">
+            {filter !== 'subtitle' ? (
+              <div className="tl-bin-import-wrap">
+                <button
+                  type="button"
+                  className="tl-bin-import"
+                  data-node-pointer="control"
+                  aria-expanded={importMenuOpen}
+                  onPointerDown={(event) => stopEventPropagation(event)}
+                  onClick={() => setImportMenuOpen((open) => !open)}
+                >
+                  <Icon name="add" size={12} />
+                  导入
+                </button>
+                {importMenuOpen ? (
+                  <div className="tl-import-menu" role="menu" data-node-pointer="control">
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setImportMenuOpen(false)
+                        onImportLocal()
+                      }}
+                    >
+                      从本地导入
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setImportMenuOpen(false)
+                        onImportCanvas()
+                      }}
+                    >
+                      从画布导入
+                    </button>
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
+          </div>
+
+          {filter === 'subtitle' ? (
+            <div
+              className="tl-sub-panel scrollbar-hidden"
+              aria-label="字幕设置与语音识别"
+              data-node-pointer="control"
+            >
+              <div className="tl-sub-card">
+                {onRecognizeSubtitles && (
+                  <>
+                    <div className="tl-sub-engine-row">
+                      <span className="tl-sub-card-title">语音引擎</span>
+                      <div className="tl-sub-segmented" role="group" aria-label="语音识别引擎">
+                        <button
+                          type="button"
+                          className={asrBackend === 'local' ? 'is-active' : ''}
+                          onClick={() => setAsrBackend('local')}
+                        >
+                          本地 SenseVoice
+                        </button>
+                        <button
+                          type="button"
+                          className={asrBackend === 'volc-flash' ? 'is-active' : ''}
+                          onClick={() => setAsrBackend('volc-flash')}
+                        >
+                          火山极速版
+                        </button>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      className="tl-sub-btn primary is-full"
+                      disabled={recognizing}
+                      onClick={() => onRecognizeSubtitles(asrBackend)}
+                    >
+                      <Icon name="asr-subtitle" size={14} />
+                      <span>{recognizing ? '正在识别音轨字幕…' : '语音识别字幕'}</span>
+                    </button>
+                  </>
+                )}
+                <div className="tl-sub-action-grid">
                   <button
                     type="button"
-                    role="menuitem"
-                    onClick={() => {
-                      setImportMenuOpen(false)
-                      onImportLocal()
-                    }}
+                    className="tl-sub-btn"
+                    onClick={() => onAddSubtitle?.(playheadMs)}
                   >
-                    从本地导入
+                    + 播放头加字幕
                   </button>
+                  {hasUpstreamSubtitles && onImportUpstreamSubtitles && (
+                    <button
+                      type="button"
+                      className="tl-sub-btn"
+                      onClick={onImportUpstreamSubtitles}
+                    >
+                      同步上游字幕
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <div className="tl-sub-card">
+                <div className="tl-sub-card-head">
+                  <span className="tl-sub-card-title is-dot">当前字幕段</span>
+                  {selectedSubtitleClip && (
+                    <span className="tl-sub-time-pill">
+                      {formatSubTime(selectedSubtitleClip.startMs)} —{' '}
+                      {formatSubTime(selectedSubtitleClip.startMs + selectedSubtitleClip.durationMs)}
+                    </span>
+                  )}
+                </div>
+                {selectedSubtitleClip ? (
+                  <>
+                    <textarea
+                      className="tl-sub-textarea scrollbar-hidden"
+                      rows={2}
+                      placeholder="输入当前字幕文案（按字号自动换行排版）"
+                      value={selectedSubtitleClip.text ?? ''}
+                      onChange={(e) =>
+                        onUpdateSubtitleText?.(selectedSubtitleClip.id, e.target.value)
+                      }
+                    />
+                    <div className="tl-sub-card-foot">
+                      <span>按字号自动换行排版</span>
+                      <span className="tl-sub-mono">{(selectedSubtitleClip.text ?? '').length} 字</span>
+                    </div>
+                  </>
+                ) : (
+                  <p className="tl-sub-empty-hint">
+                    点击下方字幕条，或将播放头移至字幕区间即可编辑文案。
+                  </p>
+                )}
+              </div>
+
+              <div className="tl-sub-card">
+                <div className="tl-sub-card-head">
+                  <span className="tl-sub-card-title">字体选择</span>
                   <button
                     type="button"
-                    role="menuitem"
-                    onClick={() => {
-                      setImportMenuOpen(false)
-                      onImportCanvas()
+                    className="tl-sub-link-btn"
+                    onClick={async () => {
+                      const imported = await importLocalFont()
+                      if (!imported) return
+                      const refreshed = await listAvailableFonts(true)
+                      if (typeof document !== 'undefined' && document.fonts?.ready) {
+                        await document.fonts.ready.catch(() => undefined)
+                      }
+                      setFonts(refreshed)
+                      setFontRevision((v) => v + 1)
+                      onUpdateSubtitleStyle?.({ fontFamily: imported.family })
+                      toast(`已导入字体「${imported.family}」`)
                     }}
                   >
-                    从画布导入
+                    + 导入本地字体
                   </button>
                 </div>
-              ) : null}
+                <div className="tl-sub-font-grid scrollbar-hidden">
+                  {fonts.map((font) => {
+                    const meta = formatFontCardMeta(font)
+                    const active = activePrimaryFont === font.family.toLowerCase()
+                    return (
+                      <button
+                        key={`${font.source}-${font.family}`}
+                        type="button"
+                        className={`tl-sub-font-card${active ? ' is-active' : ''}`}
+                        title={font.label}
+                        onClick={() => onUpdateSubtitleStyle?.({ fontFamily: font.family })}
+                      >
+                        <span
+                          className="tl-sub-font-name"
+                          style={{ fontFamily: `"${font.family}", sans-serif` }}
+                        >
+                          {meta.title}
+                        </span>
+                        <span className="tl-sub-font-meta">{meta.subtitle}</span>
+                        {active ? <span className="tl-sub-font-check">✓</span> : null}
+                      </button>
+                    )
+                  })}
+                </div>
+              </div>
+
+              <div className="tl-sub-card">
+                <div className="tl-sub-card-head">
+                  <span className="tl-sub-card-title">花字样式预设</span>
+                  <span className="tl-sub-card-sub">一键套用</span>
+                </div>
+                <div className="tl-sub-preset-cards">
+                  {SUBTITLE_STYLE_PRESETS.map((preset) => {
+                    const meta = PRESET_CARD_META[preset.id] ?? { short: preset.label, sub: '' }
+                    const active = isPresetActive(currentSubStyle, preset.patch)
+                    return (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        className={`tl-sub-preset-card is-${preset.id}${active ? ' is-active' : ''}`}
+                        title={preset.label}
+                        onClick={() => onUpdateSubtitleStyle?.(preset.patch)}
+                      >
+                        <span className="tl-sub-preset-sample">{meta.short}</span>
+                        <span className="tl-sub-preset-sub">{meta.sub}</span>
+                      </button>
+                    )
+                  })}
+                </div>
+              </div>
+
+              <div className="tl-sub-card">
+                <div className="tl-sub-card-head">
+                  <span className="tl-sub-card-title">排版参数</span>
+                </div>
+                <label className="tl-sub-slider">
+                  <span className="tl-sub-slider-head">
+                    <span>字号大小</span>
+                    <span className="tl-sub-mono">{currentSubStyle.fontSize} px</span>
+                  </span>
+                  <input
+                    type="range"
+                    min={20}
+                    max={110}
+                    step={2}
+                    value={currentSubStyle.fontSize}
+                    onChange={(e) => onUpdateSubtitleStyle?.({ fontSize: Number(e.target.value) })}
+                  />
+                </label>
+
+                <label className="tl-sub-slider">
+                  <span className="tl-sub-slider-head">
+                    <span>垂直位置</span>
+                    <span className="tl-sub-mono">{Math.round(currentSubStyle.positionY * 100)}%</span>
+                  </span>
+                  <input
+                    type="range"
+                    min={10}
+                    max={94}
+                    step={1}
+                    value={Math.round(currentSubStyle.positionY * 100)}
+                    onChange={(e) =>
+                      onUpdateSubtitleStyle?.({ positionY: Number(e.target.value) / 100 })
+                    }
+                  />
+                </label>
+
+                <label className="tl-sub-slider">
+                  <span className="tl-sub-slider-head">
+                    <span>描边粗细</span>
+                    <span className="tl-sub-mono">{currentSubStyle.strokeWidth} px</span>
+                  </span>
+                  <input
+                    type="range"
+                    min={0}
+                    max={10}
+                    step={1}
+                    value={currentSubStyle.strokeWidth}
+                    onChange={(e) =>
+                      onUpdateSubtitleStyle?.({ strokeWidth: Number(e.target.value) })
+                    }
+                  />
+                </label>
+
+                <label className="tl-sub-toggle-row">
+                  <span>字幕底框（半透明遮罩）</span>
+                  <input
+                    type="checkbox"
+                    className="tl-sub-switch"
+                    checked={currentSubStyle.bgEnabled}
+                    onChange={(e) => onUpdateSubtitleStyle?.({ bgEnabled: e.target.checked })}
+                  />
+                </label>
+              </div>
             </div>
-          </div>
-          <div className="tl-bin-grid">
+          ) : (
+            <div className="tl-bin-grid">
             {visible.length === 0 ? (
               <p className="tl-bin-empty">
                 还没有引用素材：先点「导入」添加，再直接拖到轨道
@@ -588,6 +861,7 @@ export function TimelineEditorStage({
               })
             )}
           </div>
+          )}
         </aside>
 
         <section className="tl-preview" aria-label="成片预览">
@@ -652,17 +926,6 @@ export function TimelineEditorStage({
                 {formatClock(totalMs)}
               </span>
               <span className="tl-transport-spacer" />
-              <button
-                type="button"
-                className={`tl-transport-pill${subtitleOpen ? ' is-active' : ''}`}
-                data-node-pointer="control"
-                title="展开/收起右侧字幕与语音识别面板"
-                aria-pressed={subtitleOpen}
-                onClick={() => setSubtitleOpen((v) => !v)}
-              >
-                <Icon name="asr-subtitle" size={13} />
-                <span>字幕</span>
-              </button>
               <label className="tl-transport-ratio" title="预览比例（只影响预览，不影响成片）">
                 <Icon name="rectangle" size={12} />
                 <select
@@ -708,214 +971,6 @@ export function TimelineEditorStage({
               </button>
           </div>
         </section>
-
-        {subtitleOpen && (
-          <aside
-            className="tl-subtitle-inspector scrollbar-hidden"
-            aria-label="字幕与语音识别检视器"
-            data-node-pointer="control"
-          >
-            <header className="tl-sub-head">
-              <span className="tl-sub-head-title">
-                <Icon name="asr-subtitle" size={14} />
-                <strong>字幕与语音识别</strong>
-              </span>
-              <button
-                type="button"
-                className="tl-sub-close"
-                aria-label="收起字幕面板"
-                title="收起字幕面板"
-                onClick={() => setSubtitleOpen(false)}
-              >
-                <Icon name="close" size={13} />
-              </button>
-            </header>
-
-            <div className="tl-sub-card">
-              <div className="tl-sub-card-head">
-                <span className="tl-sub-card-title">识别引擎与快速操作</span>
-              </div>
-              {onRecognizeSubtitles && (
-                <>
-                  <div className="tl-sub-segmented" role="group" aria-label="语音识别引擎">
-                    <button
-                      type="button"
-                      className={asrBackend === 'local' ? 'is-active' : ''}
-                      onClick={() => setAsrBackend('local')}
-                    >
-                      本地 SenseVoice
-                    </button>
-                    <button
-                      type="button"
-                      className={asrBackend === 'volc-flash' ? 'is-active' : ''}
-                      onClick={() => setAsrBackend('volc-flash')}
-                    >
-                      火山极速版
-                    </button>
-                  </div>
-                  <button
-                    type="button"
-                    className="tl-sub-btn primary is-full"
-                    disabled={recognizing}
-                    onClick={() => onRecognizeSubtitles(asrBackend)}
-                  >
-                    <Icon name="asr-subtitle" size={13} />
-                    <span>{recognizing ? '正在识别音轨字幕…' : '语音识别全轨字幕'}</span>
-                  </button>
-                </>
-              )}
-              <div className="tl-sub-action-grid">
-                <button
-                  type="button"
-                  className="tl-sub-btn"
-                  onClick={() => onAddSubtitle?.(playheadMs)}
-                >
-                  + 播放头加字幕
-                </button>
-                {hasUpstreamSubtitles && onImportUpstreamSubtitles && (
-                  <button
-                    type="button"
-                    className="tl-sub-btn"
-                    onClick={onImportUpstreamSubtitles}
-                  >
-                    同步上游字幕
-                  </button>
-                )}
-              </div>
-            </div>
-
-            <div className="tl-sub-card">
-              <div className="tl-sub-card-head">
-                <span className="tl-sub-card-title">当前字幕文案</span>
-                {selectedSubtitleClip && (
-                  <span className="tl-sub-time-pill">
-                    {formatSubTime(selectedSubtitleClip.startMs)} —{' '}
-                    {formatSubTime(selectedSubtitleClip.startMs + selectedSubtitleClip.durationMs)}
-                  </span>
-                )}
-              </div>
-              {selectedSubtitleClip ? (
-                <>
-                  <textarea
-                    className="tl-sub-textarea scrollbar-hidden"
-                    rows={3}
-                    placeholder="输入当前字幕文案（按字号自动换行排版）"
-                    value={selectedSubtitleClip.text ?? ''}
-                    onChange={(e) =>
-                      onUpdateSubtitleText?.(selectedSubtitleClip.id, e.target.value)
-                    }
-                  />
-                  <div className="tl-sub-card-foot">
-                    <span>{(selectedSubtitleClip.text ?? '').length} 字符 · 按字号自动换行</span>
-                  </div>
-                </>
-              ) : (
-                <p className="tl-sub-empty-hint">
-                  点击下方字幕轨中的字幕条，或将播放头移至字幕区间即可编辑文案。
-                </p>
-              )}
-            </div>
-
-            <div className="tl-sub-card">
-              <div className="tl-sub-card-head">
-                <span className="tl-sub-card-title">风格预设</span>
-              </div>
-              <div className="tl-sub-preset-grid">
-                {SUBTITLE_STYLE_PRESETS.map((preset) => (
-                  <button
-                    key={preset.id}
-                    type="button"
-                    className={`tl-sub-preset${isPresetActive(currentSubStyle, preset.patch) ? ' is-active' : ''}`}
-                    onClick={() => onUpdateSubtitleStyle?.(preset.patch)}
-                  >
-                    {preset.label}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <div className="tl-sub-card">
-              <div className="tl-sub-card-head">
-                <span className="tl-sub-card-title">字体与排版</span>
-              </div>
-              <div className="tl-sub-font-row">
-                <select
-                  aria-label="字幕字体"
-                  value={currentSubStyle.fontFamily}
-                  onChange={(e) => onUpdateSubtitleStyle?.({ fontFamily: e.target.value })}
-                >
-                  {!fonts.some((f) => f.family === currentSubStyle.fontFamily) && (
-                    <option value={currentSubStyle.fontFamily}>
-                      当前：{currentSubStyle.fontFamily.split(',')[0]}
-                    </option>
-                  )}
-                  {fonts.map((f) => (
-                    <option key={`${f.source}-${f.family}`} value={f.family}>
-                      {f.label}
-                    </option>
-                  ))}
-                </select>
-                <button
-                  type="button"
-                  className="tl-sub-btn"
-                  onClick={async () => {
-                    const imported = await importLocalFont()
-                    if (!imported) return
-                    const refreshed = await listAvailableFonts(true)
-                    setFonts(refreshed)
-                    setFontRevision((v) => v + 1)
-                    onUpdateSubtitleStyle?.({ fontFamily: imported.family })
-                    toast(`已导入字体「${imported.family}」`)
-                  }}
-                >
-                  + 导入字体
-                </button>
-              </div>
-
-              <label className="tl-sub-slider">
-                <span className="tl-sub-slider-head">
-                  <span>字号大小</span>
-                  <span className="tl-sub-mono">{currentSubStyle.fontSize} px</span>
-                </span>
-                <input
-                  type="range"
-                  min={20}
-                  max={110}
-                  step={2}
-                  value={currentSubStyle.fontSize}
-                  onChange={(e) => onUpdateSubtitleStyle?.({ fontSize: Number(e.target.value) })}
-                />
-              </label>
-
-              <label className="tl-sub-slider">
-                <span className="tl-sub-slider-head">
-                  <span>垂直位置</span>
-                  <span className="tl-sub-mono">{Math.round(currentSubStyle.positionY * 100)}%</span>
-                </span>
-                <input
-                  type="range"
-                  min={10}
-                  max={94}
-                  step={1}
-                  value={Math.round(currentSubStyle.positionY * 100)}
-                  onChange={(e) =>
-                    onUpdateSubtitleStyle?.({ positionY: Number(e.target.value) / 100 })
-                  }
-                />
-              </label>
-
-              <label className="tl-sub-toggle-row">
-                <span>字幕底框（半透明遮罩）</span>
-                <input
-                  type="checkbox"
-                  className="tl-sub-switch"
-                  checked={currentSubStyle.bgEnabled}
-                  onChange={(e) => onUpdateSubtitleStyle?.({ bgEnabled: e.target.checked })}
-                />
-              </label>
-            </div>
-          </aside>
-        )}
       </div>
 
       {ghost

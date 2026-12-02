@@ -25,6 +25,16 @@ export interface AvailableFontEntry {
 
 const FONT_EXTS = new Set(['.ttf', '.otf', '.ttc', '.woff2'])
 
+/** 内置免费商用中文字体（SIL OFL 1.1）的友好中文展示名与排序。 */
+const BUILTIN_FONT_META: Readonly<Record<string, { label: string; order: number }>> = {
+  'SmileySans-Oblique.ttf': { label: '得意黑（斜体标题 · 商用）', order: 1 },
+  'NotoSansSC-Bold.ttf': { label: '思源黑体 Bold（现代通用 · 商用）', order: 2 },
+  'ZCOOLQingKeHuangYou-Regular.ttf': { label: '站酷庆科黄油体（综艺圆润 · 商用）', order: 3 },
+  'ZCOOLKuaiLe-Regular.ttf': { label: '站酷快乐体（活力趣味 · 商用）', order: 4 },
+  'ZCOOLXiaoWei-Regular.ttf': { label: '站酷小薇体（电影文艺 · 商用）', order: 5 },
+  'MaShanZheng-Regular.ttf': { label: '马善政毛笔楷书（国风手写 · 商用）', order: 6 }
+}
+
 /** 常见本机中英文字体预设（无需枚举全部 500 个系统字体导致下拉过长）。 */
 const COMMON_SYSTEM_FONTS: ReadonlyArray<{ family: string; label: string }> = [
   { family: 'Microsoft YaHei', label: '微软雅黑（系统）' },
@@ -73,7 +83,7 @@ async function scanFontDir(dir: string, source: 'builtin' | 'custom'): Promise<A
   } catch {
     return []
   }
-  const result: AvailableFontEntry[] = []
+  const result: Array<{ entry: AvailableFontEntry; order: number }> = []
   for (const name of entries.sort()) {
     const ext = extname(name).toLowerCase()
     if (!FONT_EXTS.has(ext)) continue
@@ -81,15 +91,21 @@ async function scanFontDir(dir: string, source: 'builtin' | 'custom'): Promise<A
     const info = await stat(filePath).catch(() => null)
     if (!info?.isFile() || info.size === 0) continue
     const family = familyNameFromFile(name)
+    const builtinMeta = source === 'builtin' ? BUILTIN_FONT_META[name] : undefined
     result.push({
-      family,
-      label: source === 'builtin' ? `${family}（内置）` : `${family}（已导入）`,
-      source,
-      filePath,
-      fileKey: `${source}:${name}`
+      order: builtinMeta?.order ?? 99,
+      entry: {
+        family,
+        label:
+          builtinMeta?.label ?? (source === 'builtin' ? `${family}（内置）` : `${family}（已导入）`),
+        source,
+        filePath,
+        fileKey: `${source}:${name}`
+      }
     })
   }
-  return result
+  result.sort((a, b) => a.order - b.order || a.entry.label.localeCompare(b.entry.label, 'zh-CN'))
+  return result.map((item) => item.entry)
 }
 
 /** 确保 @napi-rs/canvas 已加载系统字体及全部 builtin/custom 字体文件。 */

@@ -19,7 +19,8 @@ export async function ensureFontFaceLoaded(item: FontListItem): Promise<void> {
   if (!res?.ok || !res.data?.base64) return
   try {
     const bytes = base64ToUint8Array(res.data.base64)
-    const face = new FontFace(item.family, bytes.buffer as ArrayBuffer)
+    // 注册宽字重范围（100..900），避免 Canvas 以 700 粗体绘制单字重字体时被回退或合成变形。
+    const face = new FontFace(item.family, bytes.buffer as ArrayBuffer, { weight: '100 900' })
     await face.load()
     document.fonts.add(face)
     loadedFontKeys.add(item.fileKey)
