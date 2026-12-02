@@ -1023,7 +1023,8 @@ export function updateSubtitleClipText(
 ): TimelineEditResult {
   const clip = findClip(data, clipId)
   if (!clip || clip.kind !== 'subtitle') return { ok: false, reason: '字幕片段不存在' }
-  const cleaned = text.trim()
+  // 保留编辑过程中的空格与手动换行，避免打字时被 trim 吞掉；轨道名称仍取去空白摘要。
+  const previewName = text.trim().slice(0, 24) || '字幕'
   return {
     ok: true,
     clipId,
@@ -1031,7 +1032,7 @@ export function updateSubtitleClipText(
       ...data,
       clips: data.clips.map((item) =>
         item.id === clipId
-          ? { ...item, text: cleaned, name: cleaned.slice(0, 24) || '字幕' }
+          ? { ...item, text, name: previewName }
           : item
       )
     }

@@ -1794,6 +1794,110 @@ body.tl-asset-dragging {
   pointer-events: none;
 }
 
+/* 预览画面内单击字幕：原地透明所见即所得直接输入，不弹出额外大框 */
+.tl-sub-inline-editor {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  box-sizing: border-box;
+  border: 1.5px dashed rgb(34 211 238 / 85%);
+  caret-color: #22d3ee;
+  resize: none;
+  outline: none;
+  overflow: hidden;
+  pointer-events: auto;
+  z-index: 6;
+}
+
+/* 调节「左右留白」时在预览画面实时显示双侧安全边距参考线 */
+.tl-sub-margin-guide {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 0;
+  border-left: 1px dashed rgb(34 211 238 / 75%);
+  box-shadow: 0 0 6px rgb(34 211 238 / 35%);
+  pointer-events: none;
+}
+
+.tl-sub-margin-block {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.tl-sub-margin-block input[type='range'] {
+  width: 100%;
+  accent-color: #239ad3;
+  cursor: pointer;
+}
+
+.tl-sub-margin-num {
+  display: inline-flex;
+  height: 22px;
+  align-items: center;
+  gap: 3px;
+  padding: 0 6px;
+  border: 1px solid rgb(255 255 255 / 11%);
+  border-radius: 5px;
+  background: #0a0e16;
+}
+
+.tl-sub-margin-num:focus-within {
+  border-color: var(--brand, #42b9f5);
+}
+
+.tl-sub-margin-num input {
+  width: 44px;
+  border: 0;
+  background: transparent;
+  color: #f1f5f9;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  outline: none;
+}
+
+/* 画布内嵌（最小化）轨道线节点：选中字幕片段时直接提供紧凑单行编辑栏 */
+.tl-inline-sub-bar {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 8px;
+  margin-top: 6px;
+  padding: 5px 8px;
+  border: 1px solid rgb(245 158 11 / 32%);
+  border-radius: 8px;
+  background: rgb(46 32 16 / 55%);
+}
+
+.tl-inline-sub-tag {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 4px;
+  color: #fcd34d;
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.tl-inline-sub-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 24px;
+  padding: 0 8px;
+  border: 1px solid rgb(255 255 255 / 12%);
+  border-radius: 6px;
+  background: rgb(10 14 22 / 85%);
+  color: #f8fafc;
+  font-size: 12px;
+  outline: none;
+}
+
+.tl-inline-sub-input:focus {
+  border-color: var(--brand, #42b9f5);
+}
+
 /* X / Y 像素坐标输入组 */
 .tl-sub-xy-block {
   display: flex;

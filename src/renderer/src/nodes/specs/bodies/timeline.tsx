@@ -1496,7 +1496,20 @@ export function TimelineBody({ shape }: NodeBodyProps): React.JSX.Element {
   // 的框选/拖动异常（用户反馈框选轨道线时选框消失、节点拖不动）。
 
   useEffect(() => {
+    const isEditableTarget = (target: EventTarget | null): boolean => {
+      if (!(target instanceof HTMLElement)) return false
+      const tag = target.tagName
+      return (
+        tag === 'INPUT' ||
+        tag === 'TEXTAREA' ||
+        tag === 'SELECT' ||
+        target.isContentEditable ||
+        Boolean(target.closest('[contenteditable="true"]'))
+      )
+    }
     const onKeyDown = (event: KeyboardEvent): void => {
+      // 正在输入框/文本域内打字或退格时，绝不拦截键盘去删除轨道片段！
+      if (isEditableTarget(event.target) || isEditableTarget(document.activeElement)) return
       const host = surfaceRef.current
       if (!host) return
       if (event.key === 'Delete' || event.key === 'Backspace') {
@@ -1520,11 +1533,12 @@ export function TimelineBody({ shape }: NodeBodyProps): React.JSX.Element {
     return () => window.removeEventListener('keydown', onKeyDown, true)
   })
 
-  // 全屏编辑：Esc 关闭。遮罩挂在 document.body 上，画布自己的 Esc 处理够不到它。
+  // 全屏编辑：Esc 关闭。若画面内联字幕输入框正在编辑，优先退出内联编辑而非关闭全屏。
   useEffect(() => {
     if (!fullscreen) return
     const onKeyDown = (event: KeyboardEvent): void => {
       if (event.key !== 'Escape') return
+      if (document.querySelector('[data-tl-sub-inline-edit="true"]')) return
       event.preventDefault()
       event.stopPropagation()
       setFullscreen(false)
@@ -1599,6 +1613,10 @@ export function TimelineBody({ shape }: NodeBodyProps): React.JSX.Element {
     )
   }
 
+  const embeddedSelectedSubtitle = !fullscreen && selectedClipId
+    ? data.clips.find((c) => c.id === selectedClipId && c.kind === 'subtitle') ?? null
+    : null
+
   return (
     <div className="tl-body" ref={surfaceRef}>
       {fullscreen ? null : (
@@ -1612,6 +1630,34 @@ export function TimelineBody({ shape }: NodeBodyProps): React.JSX.Element {
         />
       )}
       {fullscreen ? null : surface}
+      {embeddedSelectedSubtitle ? (
+        <div
+          className="tl-inline-sub-bar"
+          data-node-pointer="control"
+          onPointerDown={(event) => event.stopPropagation()}
+        >
+          <span className="tl-inline-sub-tag">
+            <Icon name="asr-subtitle" size={12} />
+            字幕
+          </span>
+          <input
+            type="text"
+            className="tl-inline-sub-input"
+            data-node-pointer="control"
+            placeholder="输入字幕内容…"
+            value={embeddedSelectedSubtitle.text ?? ''}
+            onKeyDown={(event) => event.stopPropagation()}
+            onFocus={(event) => {
+              if (event.currentTarget.value === '请输入字幕内容') {
+                event.currentTarget.select()
+              }
+            }}
+            onChange={(event) =>
+              handleUpdateSubtitleText(embeddedSelectedSubtitle.id, event.target.value)
+            }
+          />
+        </div>
+      ) : null}
       {fullscreen
         ? createPortal(
             <ModalShell

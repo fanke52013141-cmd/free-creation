@@ -24,6 +24,7 @@ import {
 import {
   SUBTITLE_STYLE_PRESETS,
   drawSubtitleOnCanvas,
+  layoutSubtitleBlock,
   type SubtitleCanvas2D
 } from '@shared/subtitle-layout'
 import type { AsrBackendKind, FontListItem } from '@shared/contracts'
@@ -261,6 +262,10 @@ export function TimelineEditorStage({
   const canvasH = aspect === '9:16' ? 1920 : 1080
   const posXPx = Math.round((currentSubStyle.positionX ?? 0.5) * canvasW)
   const posYPx = Math.round(currentSubStyle.positionY * canvasH)
+  const maxMarginXPx = Math.round(canvasW * 0.375)
+  const minMarginXPx = Math.round(canvasW * 0.02)
+  const marginXPx = Math.round(((1 - currentSubStyle.maxWidthRatio) / 2) * canvasW)
+  const [showMarginGuides, setShowMarginGuides] = useState(false)
 
   const [subOverlayBox, setSubOverlayBox] = useState<{
     x: number
@@ -271,6 +276,37 @@ export function TimelineEditorStage({
   const [stageSize, setStageSize] = useState<{ width: number; height: number }>({ width: 0, height: 0 })
   const [draggingSub, setDraggingSub] = useState(false)
   const [snappedCenterX, setSnappedCenterX] = useState(false)
+  const [editingSubClipId, setEditingSubClipId] = useState<string | null>(null)
+  const inlineSubEditorRef = useRef<HTMLTextAreaElement | null>(null)
+  const prevSelectedClipIdRef = useRef<string | null>(null)
+
+  // 点击下方轨道中的字幕片段时，自动切到「字幕」Tab 方便直接编辑文案与样式。
+  useEffect(() => {
+    if (selectedClipId && selectedClipId !== prevSelectedClipIdRef.current) {
+      const picked = data.clips.find((c) => c.id === selectedClipId)
+      if (picked?.kind === 'subtitle') {
+        setFilter('subtitle')
+      }
+    }
+    prevSelectedClipIdRef.current = selectedClipId ?? null
+  }, [selectedClipId, data.clips])
+
+  // 打开画面内联字幕编辑框时自动聚焦并自适应高度；若仍是默认占位文案则全选方便直接覆盖。
+  useEffect(() => {
+    if (!editingSubClipId) return
+    const el = inlineSubEditorRef.current
+    if (!el) return
+    el.focus()
+    el.style.height = 'auto'
+    el.style.height = `${el.scrollHeight}px`
+    if (el.value === '请输入字幕内容') {
+      el.select()
+    }
+  }, [editingSubClipId])
+
+  const inlineEditingClip = editingSubClipId
+    ? data.clips.find((c) => c.id === editingSubClipId && c.kind === 'subtitle') ?? null
+    : null
 
   useEffect(() => {
     const el = stageRef.current
@@ -299,7 +335,16 @@ export function TimelineEditorStage({
     }
   })()
 
+  // 原地编辑内容变化时实时贴合文字高度，避免出现多余大框或滚动条。
+  useEffect(() => {
+    const el = inlineSubEditorRef.current
+    if (!el || !inlineEditingClip) return
+    el.style.height = 'auto'
+    el.style.height = `${el.scrollHeight}px`
+  }, [inlineEditingClip, currentSubStyle.fontSize, currentSubStyle.maxWidthRatio, canvasStageRect?.height])
+
   // 字幕预览 Canvas：与主进程 @napi-rs/canvas 调用同一份 drawSubtitleOnCanvas，保证字号/换行/位置一致。
+  // 正在画面内原地编辑的那条字幕跳过 Canvas 绘制，避免与透明原生输入层重影。
   useEffect(() => {
     const canvas = subtitleCanvasRef.current
     if (!canvas) return
@@ -310,10 +355,25 @@ export function TimelineEditorStage({
     ctx.clearRect(0, 0, canvasW, canvasH)
     let primaryBox: { x: number; y: number; width: number; height: number } | null = null
     for (const sub of activeSubtitles) {
+      const style = effectiveSubtitleStyle(data, sub)
+      if (sub.id === editingSubClipId) {
+        const measured = layoutSubtitleBlock(
+          sub.text || ' ',
+          style,
+          canvasW,
+          canvasH,
+          (text, fontCss) => {
+            ctx.font = fontCss
+            return ctx.measureText(text).width
+          }
+        )
+        if (measured) primaryBox = measured.box
+        continue
+      }
       const res = drawSubtitleOnCanvas(
         ctx as unknown as SubtitleCanvas2D,
         sub.text ?? '',
-        effectiveSubtitleStyle(data, sub),
+        style,
         canvasW,
         canvasH
       )
@@ -322,23 +382,30 @@ export function TimelineEditorStage({
       }
     }
     setSubOverlayBox(primaryBox)
-  }, [activeSubtitles, canvasW, canvasH, data, fontRevision, selectedClipId])
+  }, [activeSubtitles, canvasW, canvasH, data, fontRevision, selectedClipId, editingSubClipId])
 
   const beginSubtitleDrag = (event: React.PointerEvent<HTMLDivElement>): void => {
     if (event.button !== 0 || !canvasStageRect || !onUpdateSubtitleStyle) return
     event.preventDefault()
     stopEventPropagation(event)
+    const targetSub = selectedSubtitleClip ?? activeSubtitles[0] ?? null
     const startClientX = event.clientX
     const startClientY = event.clientY
     const startPosX = currentSubStyle.positionX ?? 0.5
     const startPosY = currentSubStyle.positionY
     const drawnW = Math.max(1, canvasStageRect.width)
     const drawnH = Math.max(1, canvasStageRect.height)
-    setDraggingSub(true)
+    let moved = false
 
     const onMove = (moveEvent: PointerEvent): void => {
       const dx = moveEvent.clientX - startClientX
       const dy = moveEvent.clientY - startClientY
+      if (!moved && Math.abs(dx) + Math.abs(dy) <= 4) return
+      if (!moved) {
+        moved = true
+        setDraggingSub(true)
+        setEditingSubClipId(null)
+      }
       let nextX = Math.min(0.98, Math.max(0.02, startPosX + dx / drawnW))
       const nextY = Math.min(0.98, Math.max(0.02, startPosY + dy / drawnH))
       const isCenterSnap = Math.abs(nextX - 0.5) < 0.012
@@ -356,6 +423,11 @@ export function TimelineEditorStage({
       window.removeEventListener('pointermove', onMove)
       window.removeEventListener('pointerup', onUp)
       window.removeEventListener('pointercancel', onUp)
+      // 单击（位移 ≤ 4px）直接进入画面内联文字编辑，同时切到「字幕」Tab！
+      if (!moved && targetSub) {
+        setFilter('subtitle')
+        setEditingSubClipId(targetSub.id)
+      }
     }
 
     window.addEventListener('pointermove', onMove)
@@ -748,6 +820,12 @@ export function TimelineEditorStage({
                       rows={2}
                       placeholder="输入当前字幕文案（按字号自动换行排版）"
                       value={selectedSubtitleClip.text ?? ''}
+                      onKeyDown={(e) => e.stopPropagation()}
+                      onFocus={(e) => {
+                        if (e.currentTarget.value === '请输入字幕内容') {
+                          e.currentTarget.select()
+                        }
+                      }}
                       onChange={(e) =>
                         onUpdateSubtitleText?.(selectedSubtitleClip.id, e.target.value)
                       }
@@ -897,6 +975,7 @@ export function TimelineEditorStage({
                         max={canvasH}
                         step={1}
                         value={posYPx}
+                        onKeyDown={(e) => e.stopPropagation()}
                         onChange={(e) => {
                           const v = Number(e.target.value)
                           if (!Number.isFinite(v)) return
@@ -909,6 +988,49 @@ export function TimelineEditorStage({
                       <span className="tl-sub-xy-unit">px</span>
                     </label>
                   </div>
+                </div>
+
+                <div className="tl-sub-margin-block">
+                  <div className="tl-sub-slider-head">
+                    <span>左右留白</span>
+                    <label className="tl-sub-margin-num">
+                      <input
+                        type="number"
+                        aria-label="字幕左右留白像素"
+                        min={minMarginXPx}
+                        max={maxMarginXPx}
+                        step={4}
+                        value={marginXPx}
+                        onFocus={() => setShowMarginGuides(true)}
+                        onBlur={() => setShowMarginGuides(false)}
+                        onKeyDown={(e) => e.stopPropagation()}
+                        onChange={(e) => {
+                          const v = Number(e.target.value)
+                          if (!Number.isFinite(v)) return
+                          const clamped = Math.min(maxMarginXPx, Math.max(minMarginXPx, v))
+                          const ratio = Math.min(0.96, Math.max(0.25, 1 - (2 * clamped) / canvasW))
+                          onUpdateSubtitleStyle?.({ maxWidthRatio: Number(ratio.toFixed(4)) })
+                        }}
+                      />
+                      <span className="tl-sub-xy-unit">px</span>
+                    </label>
+                  </div>
+                  <input
+                    type="range"
+                    aria-label="调整字幕左右留白"
+                    min={minMarginXPx}
+                    max={maxMarginXPx}
+                    step={4}
+                    value={marginXPx}
+                    onPointerDown={() => setShowMarginGuides(true)}
+                    onPointerUp={() => setShowMarginGuides(false)}
+                    onBlur={() => setShowMarginGuides(false)}
+                    onChange={(e) => {
+                      const clamped = Math.min(maxMarginXPx, Math.max(minMarginXPx, Number(e.target.value)))
+                      const ratio = Math.min(0.96, Math.max(0.25, 1 - (2 * clamped) / canvasW))
+                      onUpdateSubtitleStyle?.({ maxWidthRatio: Number(ratio.toFixed(4)) })
+                    }}
+                  />
                 </div>
 
                 <label className="tl-sub-slider">
@@ -1024,31 +1146,121 @@ export function TimelineEditorStage({
                 className="tl-preview-subtitle-canvas"
                 aria-hidden="true"
               />
-              {canvasStageRect && subOverlayBox && activeSubtitles.length > 0 && (
-                <div
-                  className="tl-sub-drag-layer"
-                  style={{
-                    left: canvasStageRect.left,
-                    top: canvasStageRect.top,
-                    width: canvasStageRect.width,
-                    height: canvasStageRect.height
-                  }}
-                >
-                  {snappedCenterX && <div className="tl-sub-snap-guide-x" aria-hidden="true" />}
+              {canvasStageRect &&
+                (showMarginGuides || inlineEditingClip || (subOverlayBox && activeSubtitles.length > 0)) && (
                   <div
-                    className={`tl-sub-drag-box${draggingSub ? ' is-dragging' : ''}`}
-                    data-node-pointer="control"
-                    title="按住自由拖动字幕位置（靠近中心自动吸附）"
+                    className="tl-sub-drag-layer"
                     style={{
-                      left: `${(subOverlayBox.x / canvasW) * 100}%`,
-                      top: `${(subOverlayBox.y / canvasH) * 100}%`,
-                      width: `${(subOverlayBox.width / canvasW) * 100}%`,
-                      height: `${(subOverlayBox.height / canvasH) * 100}%`
+                      left: canvasStageRect.left,
+                      top: canvasStageRect.top,
+                      width: canvasStageRect.width,
+                      height: canvasStageRect.height
                     }}
-                    onPointerDown={beginSubtitleDrag}
-                  />
-                </div>
-              )}
+                  >
+                    {showMarginGuides && (
+                      <>
+                        <div
+                          className="tl-sub-margin-guide"
+                          style={{ left: `${((1 - currentSubStyle.maxWidthRatio) / 2) * 100}%` }}
+                          aria-hidden="true"
+                        />
+                        <div
+                          className="tl-sub-margin-guide"
+                          style={{ right: `${((1 - currentSubStyle.maxWidthRatio) / 2) * 100}%` }}
+                          aria-hidden="true"
+                        />
+                      </>
+                    )}
+                    {snappedCenterX && <div className="tl-sub-snap-guide-x" aria-hidden="true" />}
+                    {inlineEditingClip ? (() => {
+                      const stageScale = canvasStageRect.height / 1080
+                      const liveFontSize = Math.max(10, currentSubStyle.fontSize * stageScale)
+                      const liveStroke = Math.max(0, currentSubStyle.strokeWidth * stageScale)
+                      const padX = Math.max(4, Math.round(liveFontSize * 0.42))
+                      const padY = Math.max(2, Math.round(liveFontSize * 0.24))
+                      const strokeShadow =
+                        liveStroke > 0
+                          ? `0 0 ${Math.max(1, Math.round(liveStroke * 1.4))}px ${currentSubStyle.strokeColor}, 0 1px ${Math.max(1, Math.round(liveStroke))}px ${currentSubStyle.strokeColor}`
+                          : 'none'
+                      const bgCss = currentSubStyle.bgEnabled
+                        ? currentSubStyle.bgColor
+                        : 'transparent'
+                      const boxLeftPct = Math.max(
+                        4,
+                        Math.min(
+                          96,
+                          subOverlayBox
+                            ? ((subOverlayBox.x + subOverlayBox.width / 2) / canvasW) * 100
+                            : (currentSubStyle.positionX ?? 0.5) * 100
+                        )
+                      )
+                      const boxTopPct = Math.max(
+                        6,
+                        Math.min(
+                          94,
+                          subOverlayBox
+                            ? ((subOverlayBox.y + subOverlayBox.height / 2) / canvasH) * 100
+                            : currentSubStyle.positionY * 100
+                        )
+                      )
+                      const maxBoxPct = currentSubStyle.maxWidthRatio * 100
+                      const tightWidthPct = subOverlayBox
+                        ? Math.min(maxBoxPct, Math.max((subOverlayBox.width / canvasW) * 100 + 2.5, 10))
+                        : Math.min(maxBoxPct, 22)
+                      return (
+                        <textarea
+                          ref={inlineSubEditorRef}
+                          className="tl-sub-inline-editor scrollbar-hidden"
+                          data-node-pointer="control"
+                          data-tl-sub-inline-edit="true"
+                          rows={1}
+                          placeholder="输入字幕…"
+                          value={inlineEditingClip.text ?? ''}
+                          style={{
+                            left: `${boxLeftPct}%`,
+                            top: `${boxTopPct}%`,
+                            width: `${tightWidthPct}%`,
+                            padding: `${padY}px ${padX}px`,
+                            fontFamily: currentSubStyle.fontFamily,
+                            fontSize: `${liveFontSize}px`,
+                            fontWeight: currentSubStyle.fontWeight === 'bold' ? 700 : 400,
+                            lineHeight: currentSubStyle.lineHeight,
+                            color: currentSubStyle.color,
+                            textAlign: currentSubStyle.align,
+                            textShadow: strokeShadow,
+                            background: bgCss,
+                            borderRadius: `${Math.round(currentSubStyle.bgRadius * stageScale)}px`
+                          }}
+                          onPointerDown={(e) => stopEventPropagation(e)}
+                          onKeyDown={(e) => {
+                            e.stopPropagation()
+                            if (e.key === 'Escape') {
+                              e.preventDefault()
+                              setEditingSubClipId(null)
+                            }
+                          }}
+                          onBlur={() => setEditingSubClipId(null)}
+                          onChange={(e) =>
+                            onUpdateSubtitleText?.(inlineEditingClip.id, e.target.value)
+                          }
+                        />
+                      )
+                    })() : subOverlayBox && activeSubtitles.length > 0 ? (
+                      <div
+                        className={`tl-sub-drag-box${draggingSub ? ' is-dragging' : ''}`}
+                        data-node-pointer="control"
+                        aria-label="编辑或拖动字幕"
+                        style={{
+                          left: `${(subOverlayBox.x / canvasW) * 100}%`,
+                          top: `${(subOverlayBox.y / canvasH) * 100}%`,
+                          width: `${(subOverlayBox.width / canvasW) * 100}%`,
+                          height: `${(subOverlayBox.height / canvasH) * 100}%`
+                        }}
+                        onPointerDown={beginSubtitleDrag}
+                      />
+                    ) : null}
+                  </div>
+                )}
             </div>
             <span className="tl-preview-badge">{resolution}</span>
           </div>

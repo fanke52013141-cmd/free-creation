@@ -155,7 +155,7 @@ export function normalizeSubtitleStyle(
     bgRadius: Math.round(num('bgRadius', base.bgRadius, 0, 48)),
     positionX: Number(num('positionX', base.positionX ?? 0.5, 0.02, 0.98).toFixed(4)),
     positionY: Number(num('positionY', base.positionY, 0.02, 0.98).toFixed(4)),
-    maxWidthRatio: Number(num('maxWidthRatio', base.maxWidthRatio, 0.4, 0.95).toFixed(2)),
+    maxWidthRatio: Number(num('maxWidthRatio', base.maxWidthRatio, 0.25, 0.96).toFixed(4)),
     lineHeight: Number(num('lineHeight', base.lineHeight, 1.0, 2.0).toFixed(2)),
     align
   }

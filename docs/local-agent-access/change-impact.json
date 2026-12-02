@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "reason": "Add arrow-left back icon and use it on timeline fullscreen 返回画布 button",
+  "reason": "Fix canvasStageRect declaration order in timeline-editor.tsx for tight in-place WYSIWYG editing and Left/Right margin controls",
   "declaration": "Registry, transport, persistence, logging and compatibility impact reviewed. See delivery ledger for evidence.",
   "sourceHashes": {
     "scripts/check-agent-access.cjs": "18d4a2cb7c0e33d93d77113c19088f244bbba361455c89110d96c0163ba7dbe4",
@@ -215,8 +215,8 @@
     "src/renderer/src/nodes/specs/bodies/structured.tsx": "0a2c31e8d158c14ac69ba61dff8b07e6032d503316e3d2471b945c1cf321f3c1",
     "src/renderer/src/nodes/specs/bodies/text.tsx": "a467e8d68e37bcc13f6cf0f9c17e9d1adf99630b302b0815d21615378662e25a",
     "src/renderer/src/nodes/specs/bodies/timeline-editor-shared.ts": "f1f39061e851875ba968f5990d99a2c8b86b8fa2fd4e9d97d5590efa141392cd",
-    "src/renderer/src/nodes/specs/bodies/timeline-editor.tsx": "151e958c3684ccf45173576d63b9c802585ef54016eac3afd4437649f71d6ffe",
-    "src/renderer/src/nodes/specs/bodies/timeline.tsx": "b26d6be50dcbab395a8d223fe58626a9cb1b84f8d383d05b51062da963707eb2",
+    "src/renderer/src/nodes/specs/bodies/timeline-editor.tsx": "e74159230a0ae466acdce23e229f9803d84f66d0e25e221be1d285217cab09d9",
+    "src/renderer/src/nodes/specs/bodies/timeline.tsx": "dfe5fc23d7d499735508fb82217f5e24e1ca4a6d054ff5739ba74202028f6d24",
     "src/renderer/src/nodes/specs/bodies/tts.tsx": "448568204bf07f46182f3356023372b16984d16b4cb84cc2f2cc84ec40c45223",
     "src/renderer/src/nodes/specs/bodies/video-ai.tsx": "14706419312a3ada777589280b75897850dfdd8a42fc27d089d6fbcf542d8ca2",
     "src/renderer/src/nodes/specs/bodies/video-transforms.tsx": "c0d314313d64e1f28b551df1ec4699f21ace3bd5124e3c288d4fa964315b0e1b",
