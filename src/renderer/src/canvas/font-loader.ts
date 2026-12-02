@@ -29,15 +29,41 @@ export async function ensureFontFaceLoaded(item: FontListItem): Promise<void> {
   }
 }
 
-export async function listAvailableFonts(forceRefresh = false): Promise<FontListItem[]> {
-  if (cachedList && !forceRefresh) return cachedList
+const FALLBACK_SYSTEM_FONTS: FontListItem[] = [
+  { family: 'Microsoft YaHei', label: '微软雅黑（系统）', source: 'system' },
+  { family: 'SimHei', label: '黑体（系统）', source: 'system' },
+  { family: 'SimSun', label: '宋体（系统）', source: 'system' },
+  { family: 'KaiTi', label: '楷体（系统）', source: 'system' }
+]
+
+/**
+ * 获取可用字体清单：立即返回清单供界面渲染字体卡片，
+ * 内置/自定义字体文件在后台并行加载到 document.fonts，完成后触发 onFontsReady 刷新画布。
+ */
+export async function listAvailableFonts(
+  forceRefresh = false,
+  onFontsReady?: () => void
+): Promise<FontListItem[]> {
+  if (cachedList && !forceRefresh) {
+    if (onFontsReady) {
+      const pending = cachedList.filter((item) => item.fileKey && !loadedFontKeys.has(item.fileKey))
+      if (pending.length > 0) {
+        void Promise.all(pending.map((item) => ensureFontFaceLoaded(item))).then(() => onFontsReady())
+      }
+    }
+    return cachedList
+  }
   const res = await window.api?.listFonts?.().catch(() => null)
-  if (!res?.ok || !Array.isArray(res.data)) return cachedList ?? []
+  if (!res?.ok || !Array.isArray(res.data) || res.data.length === 0) {
+    return cachedList ?? FALLBACK_SYSTEM_FONTS
+  }
   cachedList = res.data
-  // 并行预热内置/已导入自定义字体
-  await Promise.all(
-    res.data.filter((item) => item.fileKey).map((item) => ensureFontFaceLoaded(item))
-  )
+  const needLoad = res.data.filter((item) => item.fileKey && !loadedFontKeys.has(item.fileKey))
+  if (needLoad.length > 0) {
+    void Promise.all(needLoad.map((item) => ensureFontFaceLoaded(item))).then(() => {
+      onFontsReady?.()
+    })
+  }
   return res.data
 }
 

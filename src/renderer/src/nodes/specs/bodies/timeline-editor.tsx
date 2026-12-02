@@ -237,10 +237,9 @@ export function TimelineEditorStage({
 
   useEffect(() => {
     let alive = true
-    void listAvailableFonts().then(async (list) => {
-      if (typeof document !== 'undefined' && document.fonts?.ready) {
-        await document.fonts.ready.catch(() => undefined)
-      }
+    void listAvailableFonts(false, () => {
+      if (alive) setFontRevision((v) => v + 1)
+    }).then((list) => {
       if (!alive) return
       setFonts(list)
       setFontRevision((v) => v + 1)
@@ -258,28 +257,111 @@ export function TimelineEditorStage({
       : activeSubtitles[0] ?? null
   const currentSubStyle = effectiveSubtitleStyle(data)
   const activePrimaryFont = primaryFontFamily(currentSubStyle.fontFamily).toLowerCase()
+  const canvasW = aspect === '9:16' ? 1080 : aspect === '1:1' ? 1080 : aspect === '4:3' ? 1440 : 1920
+  const canvasH = aspect === '9:16' ? 1920 : 1080
+  const posXPx = Math.round((currentSubStyle.positionX ?? 0.5) * canvasW)
+  const posYPx = Math.round(currentSubStyle.positionY * canvasH)
+
+  const [subOverlayBox, setSubOverlayBox] = useState<{
+    x: number
+    y: number
+    width: number
+    height: number
+  } | null>(null)
+  const [stageSize, setStageSize] = useState<{ width: number; height: number }>({ width: 0, height: 0 })
+  const [draggingSub, setDraggingSub] = useState(false)
+  const [snappedCenterX, setSnappedCenterX] = useState(false)
+
+  useEffect(() => {
+    const el = stageRef.current
+    if (!el || typeof ResizeObserver === 'undefined') return
+    const update = (): void => {
+      const rect = el.getBoundingClientRect()
+      setStageSize({ width: rect.width, height: rect.height })
+    }
+    update()
+    const observer = new ResizeObserver(update)
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [])
+
+  // 计算 object-fit: contain 后的字幕画布在舞台内的精确投影矩形（保证拖拽 1:1 跟手）。
+  const canvasStageRect = (() => {
+    if (stageSize.width <= 0 || stageSize.height <= 0) return null
+    const scale = Math.min(stageSize.width / canvasW, stageSize.height / canvasH)
+    const width = canvasW * scale
+    const height = canvasH * scale
+    return {
+      left: (stageSize.width - width) / 2,
+      top: (stageSize.height - height) / 2,
+      width,
+      height
+    }
+  })()
 
   // 字幕预览 Canvas：与主进程 @napi-rs/canvas 调用同一份 drawSubtitleOnCanvas，保证字号/换行/位置一致。
   useEffect(() => {
     const canvas = subtitleCanvasRef.current
     if (!canvas) return
-    const w = aspect === '9:16' ? 1080 : aspect === '1:1' ? 1080 : aspect === '4:3' ? 1440 : 1920
-    const h = aspect === '9:16' ? 1920 : 1080
-    if (canvas.width !== w) canvas.width = w
-    if (canvas.height !== h) canvas.height = h
+    if (canvas.width !== canvasW) canvas.width = canvasW
+    if (canvas.height !== canvasH) canvas.height = canvasH
     const ctx = canvas.getContext('2d')
     if (!ctx) return
-    ctx.clearRect(0, 0, w, h)
+    ctx.clearRect(0, 0, canvasW, canvasH)
+    let primaryBox: { x: number; y: number; width: number; height: number } | null = null
     for (const sub of activeSubtitles) {
-      drawSubtitleOnCanvas(
+      const res = drawSubtitleOnCanvas(
         ctx as unknown as SubtitleCanvas2D,
         sub.text ?? '',
         effectiveSubtitleStyle(data, sub),
-        w,
-        h
+        canvasW,
+        canvasH
       )
+      if (res && (!primaryBox || sub.id === selectedClipId)) {
+        primaryBox = res.box
+      }
     }
-  }, [activeSubtitles, aspect, data, fontRevision])
+    setSubOverlayBox(primaryBox)
+  }, [activeSubtitles, canvasW, canvasH, data, fontRevision, selectedClipId])
+
+  const beginSubtitleDrag = (event: React.PointerEvent<HTMLDivElement>): void => {
+    if (event.button !== 0 || !canvasStageRect || !onUpdateSubtitleStyle) return
+    event.preventDefault()
+    stopEventPropagation(event)
+    const startClientX = event.clientX
+    const startClientY = event.clientY
+    const startPosX = currentSubStyle.positionX ?? 0.5
+    const startPosY = currentSubStyle.positionY
+    const drawnW = Math.max(1, canvasStageRect.width)
+    const drawnH = Math.max(1, canvasStageRect.height)
+    setDraggingSub(true)
+
+    const onMove = (moveEvent: PointerEvent): void => {
+      const dx = moveEvent.clientX - startClientX
+      const dy = moveEvent.clientY - startClientY
+      let nextX = Math.min(0.98, Math.max(0.02, startPosX + dx / drawnW))
+      const nextY = Math.min(0.98, Math.max(0.02, startPosY + dy / drawnH))
+      const isCenterSnap = Math.abs(nextX - 0.5) < 0.012
+      if (isCenterSnap) nextX = 0.5
+      setSnappedCenterX(isCenterSnap)
+      onUpdateSubtitleStyle({
+        positionX: Number(nextX.toFixed(4)),
+        positionY: Number(nextY.toFixed(4))
+      })
+    }
+
+    const onUp = (): void => {
+      setDraggingSub(false)
+      setSnappedCenterX(false)
+      window.removeEventListener('pointermove', onMove)
+      window.removeEventListener('pointerup', onUp)
+      window.removeEventListener('pointercancel', onUp)
+    }
+
+    window.addEventListener('pointermove', onMove)
+    window.addEventListener('pointerup', onUp)
+    window.addEventListener('pointercancel', onUp)
+  }
   const ghostRef = useRef<{ x: number; y: number; assets: TimelineEditorAsset[] } | null>(null)
   const playStartedAtRef = useRef(0)
   const playBaseRef = useRef(0)
@@ -595,52 +677,54 @@ export function TimelineEditorStage({
             >
               <div className="tl-sub-card">
                 {onRecognizeSubtitles && (
-                  <>
-                    <div className="tl-sub-engine-row">
-                      <span className="tl-sub-card-title">语音引擎</span>
-                      <div className="tl-sub-segmented" role="group" aria-label="语音识别引擎">
-                        <button
-                          type="button"
-                          className={asrBackend === 'local' ? 'is-active' : ''}
-                          onClick={() => setAsrBackend('local')}
-                        >
-                          本地 SenseVoice
-                        </button>
-                        <button
-                          type="button"
-                          className={asrBackend === 'volc-flash' ? 'is-active' : ''}
-                          onClick={() => setAsrBackend('volc-flash')}
-                        >
-                          火山极速版
-                        </button>
-                      </div>
+                  <div className="tl-sub-engine-row">
+                    <span className="tl-sub-card-title">语音引擎</span>
+                    <div className="tl-sub-segmented" role="group" aria-label="语音识别引擎">
+                      <button
+                        type="button"
+                        className={asrBackend === 'local' ? 'is-active' : ''}
+                        onClick={() => setAsrBackend('local')}
+                      >
+                        本地 SenseVoice
+                      </button>
+                      <button
+                        type="button"
+                        className={asrBackend === 'volc-flash' ? 'is-active' : ''}
+                        onClick={() => setAsrBackend('volc-flash')}
+                      >
+                        火山极速版
+                      </button>
                     </div>
+                  </div>
+                )}
+                <div className="tl-sub-action-row">
+                  {onRecognizeSubtitles && (
                     <button
                       type="button"
-                      className="tl-sub-btn primary is-full"
+                      className="tl-sub-btn primary is-grow"
                       disabled={recognizing}
                       onClick={() => onRecognizeSubtitles(asrBackend)}
                     >
                       <Icon name="asr-subtitle" size={14} />
-                      <span>{recognizing ? '正在识别音轨字幕…' : '语音识别字幕'}</span>
+                      <span>{recognizing ? '识别中…' : '语音识别字幕'}</span>
                     </button>
-                  </>
-                )}
-                <div className="tl-sub-action-grid">
+                  )}
                   <button
                     type="button"
                     className="tl-sub-btn"
+                    title="在当前播放头位置添加一条字幕"
                     onClick={() => onAddSubtitle?.(playheadMs)}
                   >
-                    + 播放头加字幕
+                    + 加字幕
                   </button>
                   {hasUpstreamSubtitles && onImportUpstreamSubtitles && (
                     <button
                       type="button"
                       className="tl-sub-btn"
+                      title="同步上游连线字幕到轨道"
                       onClick={onImportUpstreamSubtitles}
                     >
-                      同步上游字幕
+                      同步上游
                     </button>
                   )}
                 </div>
@@ -771,22 +855,60 @@ export function TimelineEditorStage({
                   />
                 </label>
 
-                <label className="tl-sub-slider">
-                  <span className="tl-sub-slider-head">
-                    <span>垂直位置</span>
-                    <span className="tl-sub-mono">{Math.round(currentSubStyle.positionY * 100)}%</span>
-                  </span>
-                  <input
-                    type="range"
-                    min={10}
-                    max={94}
-                    step={1}
-                    value={Math.round(currentSubStyle.positionY * 100)}
-                    onChange={(e) =>
-                      onUpdateSubtitleStyle?.({ positionY: Number(e.target.value) / 100 })
-                    }
-                  />
-                </label>
+                <div className="tl-sub-xy-block">
+                  <div className="tl-sub-slider-head">
+                    <span>位置坐标</span>
+                    <button
+                      type="button"
+                      className="tl-sub-link-btn"
+                      onClick={() => onUpdateSubtitleStyle?.({ positionX: 0.5, positionY: 0.86 })}
+                    >
+                      重置居中
+                    </button>
+                  </div>
+                  <div className="tl-sub-xy-grid">
+                    <label className="tl-sub-xy-field">
+                      <span className="tl-sub-xy-axis">X</span>
+                      <input
+                        type="number"
+                        aria-label="字幕 X 轴像素位置"
+                        min={0}
+                        max={canvasW}
+                        step={1}
+                        value={posXPx}
+                        onChange={(e) => {
+                          const v = Number(e.target.value)
+                          if (!Number.isFinite(v)) return
+                          const clamped = Math.min(canvasW, Math.max(0, v))
+                          onUpdateSubtitleStyle?.({
+                            positionX: Number(Math.min(0.98, Math.max(0.02, clamped / canvasW)).toFixed(4))
+                          })
+                        }}
+                      />
+                      <span className="tl-sub-xy-unit">px</span>
+                    </label>
+                    <label className="tl-sub-xy-field">
+                      <span className="tl-sub-xy-axis">Y</span>
+                      <input
+                        type="number"
+                        aria-label="字幕 Y 轴像素位置"
+                        min={0}
+                        max={canvasH}
+                        step={1}
+                        value={posYPx}
+                        onChange={(e) => {
+                          const v = Number(e.target.value)
+                          if (!Number.isFinite(v)) return
+                          const clamped = Math.min(canvasH, Math.max(0, v))
+                          onUpdateSubtitleStyle?.({
+                            positionY: Number(Math.min(0.98, Math.max(0.02, clamped / canvasH)).toFixed(4))
+                          })
+                        }}
+                      />
+                      <span className="tl-sub-xy-unit">px</span>
+                    </label>
+                  </div>
+                </div>
 
                 <label className="tl-sub-slider">
                   <span className="tl-sub-slider-head">
@@ -901,6 +1023,31 @@ export function TimelineEditorStage({
                 className="tl-preview-subtitle-canvas"
                 aria-hidden="true"
               />
+              {canvasStageRect && subOverlayBox && activeSubtitles.length > 0 && (
+                <div
+                  className="tl-sub-drag-layer"
+                  style={{
+                    left: canvasStageRect.left,
+                    top: canvasStageRect.top,
+                    width: canvasStageRect.width,
+                    height: canvasStageRect.height
+                  }}
+                >
+                  {snappedCenterX && <div className="tl-sub-snap-guide-x" aria-hidden="true" />}
+                  <div
+                    className={`tl-sub-drag-box${draggingSub ? ' is-dragging' : ''}`}
+                    data-node-pointer="control"
+                    title="按住自由拖动字幕位置（靠近中心自动吸附）"
+                    style={{
+                      left: `${(subOverlayBox.x / canvasW) * 100}%`,
+                      top: `${(subOverlayBox.y / canvasH) * 100}%`,
+                      width: `${(subOverlayBox.width / canvasW) * 100}%`,
+                      height: `${(subOverlayBox.height / canvasH) * 100}%`
+                    }}
+                    onPointerDown={beginSubtitleDrag}
+                  />
+                </div>
+              )}
             </div>
             <span className="tl-preview-badge">{resolution}</span>
           </div>

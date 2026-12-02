@@ -99,29 +99,15 @@
   -webkit-app-region: no-drag;
 }
 
-/* 轨道线全屏工作台顶栏：直接铺满窗口，右侧预留 138px 给 Windows 原生最小化/最大化/关闭按钮，避免冲突。 */
-.desktop-window-overlay .tl-editor-head {
-  position: relative;
-  height: var(--window-caption-height);
-  min-height: var(--window-caption-height);
-  padding-right: calc(var(--window-caption-width) + 12px);
-  -webkit-app-region: drag;
+/* 全屏弹窗（如轨道线/节点流）：从 46px 原生标题栏正下方铺满剩余窗口，
+   避免 Windows 原生最小化/最大化/关闭黑块（titleBarOverlay）遮挡弹窗顶栏按钮。 */
+.desktop-window-overlay .modal-shell-overlay--fullscreen {
+  top: var(--window-caption-height);
+  height: calc(100vh - var(--window-caption-height));
 }
 
-.desktop-window-overlay .tl-editor-head::after {
-  position: absolute;
-  top: 50%;
-  right: var(--window-caption-width);
-  width: 1px;
-  height: 18px;
-  content: '';
-  transform: translateY(-50%);
-  background: rgba(255, 255, 255, 0.13);
-  pointer-events: none;
-}
-
-.desktop-window-overlay .tl-editor-head :is(button, input, a, select, [role='button']) {
-  -webkit-app-region: no-drag;
+.desktop-window-overlay .modal-shell[data-size='fullscreen'] {
+  height: 100%;
 }
 
 /* 详情抽屉从资源库顶栏下方展开，不遮挡系统按钮。 */
@@ -145,15 +131,18 @@
   display: none;
 }
 
+.desktop-window-overlay.is-os-fullscreen .modal-shell-overlay--fullscreen {
+  top: 0;
+  height: 100vh;
+}
+
 .desktop-window-overlay.is-os-fullscreen .canvas-topbar,
-.desktop-window-overlay.is-os-fullscreen .project-home-topbar,
-.desktop-window-overlay.is-os-fullscreen .tl-editor-head {
+.desktop-window-overlay.is-os-fullscreen .project-home-topbar {
   padding-right: 12px;
 }
 
 .desktop-window-overlay.is-os-fullscreen .canvas-topbar::after,
 .desktop-window-overlay.is-os-fullscreen .project-home-topbar::after,
-.desktop-window-overlay.is-os-fullscreen .library-page-header::after,
-.desktop-window-overlay.is-os-fullscreen .tl-editor-head::after {
+.desktop-window-overlay.is-os-fullscreen .library-page-header::after {
   display: none;
 }

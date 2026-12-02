@@ -25,6 +25,8 @@ export interface TimelineSubtitleStyle {
   bgOpacity: number
   /** 1080p 基准底框圆角（px）。 */
   bgRadius: number
+  /** 归一化水平中心位置（0 左侧 .. 1 右侧，默认 0.5 水平居中）。 */
+  positionX?: number
   /** 归一化垂直中心位置（0 顶部 .. 1 底部，默认 0.86 底部安全区）。 */
   positionY: number
   /** 最大单行宽度占画布宽度比例（0.4..0.95，默认 0.86）。 */
@@ -45,6 +47,7 @@ export const DEFAULT_SUBTITLE_STYLE: TimelineSubtitleStyle = {
   bgColor: '#000000',
   bgOpacity: 0.58,
   bgRadius: 10,
+  positionX: 0.5,
   positionY: 0.86,
   maxWidthRatio: 0.86,
   lineHeight: 1.28,
@@ -150,7 +153,8 @@ export function normalizeSubtitleStyle(
     bgColor: isHexColor(input.bgColor) ? input.bgColor.trim() : base.bgColor,
     bgOpacity: Number(num('bgOpacity', base.bgOpacity, 0, 1).toFixed(2)),
     bgRadius: Math.round(num('bgRadius', base.bgRadius, 0, 48)),
-    positionY: Number(num('positionY', base.positionY, 0.05, 0.96).toFixed(3)),
+    positionX: Number(num('positionX', base.positionX ?? 0.5, 0.02, 0.98).toFixed(4)),
+    positionY: Number(num('positionY', base.positionY, 0.02, 0.98).toFixed(4)),
     maxWidthRatio: Number(num('maxWidthRatio', base.maxWidthRatio, 0.4, 0.95).toFixed(2)),
     lineHeight: Number(num('lineHeight', base.lineHeight, 1.0, 2.0).toFixed(2)),
     align
@@ -357,13 +361,22 @@ export function layoutSubtitleBlock(
   const boxHeight = blockHeight + padY * 2
 
   const marginX = (canvasWidth - maxWidth) / 2
+  const posX =
+    typeof style.positionX === 'number' && Number.isFinite(style.positionX)
+      ? clamp(style.positionX, 0.02, 0.98)
+      : 0.5
+  const centerX = canvasWidth * posX
   let boxX: number
   if (style.align === 'left') {
-    boxX = Math.max(8, marginX - padX)
+    boxX = clamp(marginX - padX + (centerX - canvasWidth / 2), 8, Math.max(8, canvasWidth - boxWidth - 8))
   } else if (style.align === 'right') {
-    boxX = Math.min(canvasWidth - boxWidth - 8, canvasWidth - marginX - maxLineWidth - padX)
+    boxX = clamp(
+      canvasWidth - marginX - maxLineWidth - padX + (centerX - canvasWidth / 2),
+      8,
+      Math.max(8, canvasWidth - boxWidth - 8)
+    )
   } else {
-    boxX = (canvasWidth - boxWidth) / 2
+    boxX = clamp(centerX - boxWidth / 2, 8, Math.max(8, canvasWidth - boxWidth - 8))
   }
 
   // 以 positionY 为垂直中心，夹紧在画布安全范围内
