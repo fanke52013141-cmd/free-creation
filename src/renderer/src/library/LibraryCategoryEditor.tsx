@@ -14,6 +14,7 @@ import { AppSelect } from '../components/AppSelect'
 import { ModalShell } from '../components/ModalShell'
 import { modalBtn } from '../components/modal-btn'
 import { useConfirmStore } from '../stores/confirm'
+import { useToastStore } from '../stores/toast'
 
 const newSlot = (nodeType: LibraryNodeType = 'image'): LibraryNodeSlot => ({
   id: `slot-${crypto.randomUUID()}`,
@@ -116,7 +117,9 @@ export function LibraryCategoryEditor({
       if (!result.ok) throw new Error(result.error.message)
       onDeleted(initial.id, result.data)
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause))
+      const message = cause instanceof Error ? cause.message : String(cause)
+      setError(message)
+      useToastStore.getState().show(`删除分类失败：${message}`)
     } finally {
       setBusy(false)
     }
@@ -163,9 +166,6 @@ export function LibraryCategoryEditor({
       {/* 2026-11-21 弹窗统一：壳换 ModalShell，分组/槽位内容类原样保留。 */}
       <section className="library-form-group">
         <header className="library-form-group-head">
-          <span className="library-form-group-index" aria-hidden="true">
-            1
-          </span>
           <div className="library-form-group-title">
             <h3>基本信息</h3>
           </div>
@@ -194,9 +194,6 @@ export function LibraryCategoryEditor({
 
       <section className="library-form-group">
         <header className="library-form-group-head">
-          <span className="library-form-group-index" aria-hidden="true">
-            2
-          </span>
           <div className="library-form-group-title">
             <h3>包含的节点</h3>
             <p>每项内容有明确的节点类型；开启“允许多项”后，每份内容分别创建节点。</p>
