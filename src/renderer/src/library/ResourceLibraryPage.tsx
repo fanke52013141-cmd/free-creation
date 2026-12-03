@@ -40,7 +40,6 @@ function ResourceCard({ resource, onOpen, onDragStart, selected }: { resource: L
       {resource.iconKind && <LibraryCardCover icon={resource.iconKind} path={resource.iconKind === 'video' ? resource.videoPreviewPath : resource.coverPath} />}
       <div className="library-resource-card-body">
         <div className="library-resource-card-title"><strong>{resource.title}</strong></div>
-        {resource.description && <p>{resource.description}</p>}
       </div>
     </button>
   )
@@ -330,6 +329,7 @@ export function ResourceLibraryPage({ onBack }: { onBack: () => void }): React.J
         // 不能在这里把编辑器/页面一起关掉（与 ModalShell 的优先级一致）。
         // Radix 会在 document 层先卸载浮层，所以这里用捕获阶段留下的归属标记判断。
         if (consumeEscapeClaim()) return
+        if (event.defaultPrevented) return
         if (categoryEditor) setCategoryEditor(null)
         else if (formOpen) setFormOpen(false)
         else if (selectedId) setSelectedId(null)
@@ -529,6 +529,16 @@ export function ResourceLibraryPage({ onBack }: { onBack: () => void }): React.J
         setCategoryEditor(null)
         setCategories((current) => [...current.filter((item) => item.id !== category.id), category].sort((a, b) => a.name.localeCompare(b.name)))
         useToastStore.getState().show(`分类「${category.name}」已保存`)
+      }} onDeleted={(id, result) => {
+        setCategoryEditor(null)
+        setCategories((current) => current.filter((item) => item.id !== id))
+        setSelectedId(null)
+        clearBatchSelection()
+        if (categoryId === id) setCategoryId('')
+        else void loadResources()
+        useToastStore.getState().show(result.cleanupFailed
+          ? `已删除分类和 ${result.deletedCount} 项资源，${result.cleanupFailed} 个文件清理失败。`
+          : `已删除分类和 ${result.deletedCount} 项资源。`)
       }} />}
     </div>
   )

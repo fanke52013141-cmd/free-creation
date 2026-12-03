@@ -1,5 +1,7 @@
 # 日志覆盖清单
 
+- 资源分类级联删除复用资源记录删除与无引用文件清理。GUI 记录 `library.category.started/completed/failed`，外部调用沿用 `agent.access` 调度日志，均不记录分类名、文件路径或内容。文件无法清理时回执包含失败数量，界面展示该数量。
+
 ### 2026-12-02 节点流跨项目拆分并移库
 
 - GUI、CLI 和 MCP 的拆分模式复用 `unpackAndArchiveComposite`。操作记录 `composite.unpack.started/completed/failed`，通过同一 trace/span 关联预检与提交。成功仅在项目文件保存和库归档提交后发出，失败携带稳定阶段和原因码；不记录项目内容、节点配置、正文和素材路径。

@@ -746,10 +746,10 @@ export function archiveResource(id: string, archived: boolean): boolean {
  * 事务内清理组件 / 版本 / 蓝图 / 标签 / 集合与目录归属 / 使用记录，随后清理不再被
  * 任何组件引用的 blob 文件；文件清理失败不影响数据库删除结果。
  */
-export function deleteResource(id: string): boolean {
+function deleteResourceRecords(id: string): string[] | null {
   const database = getDb()
   const exists = database.prepare('SELECT id FROM library_resources WHERE id = ?').get(id)
-  if (!exists) return false
+  if (!exists) return null
   const revisionIds = (database.prepare('SELECT id FROM library_revisions WHERE resource_id = ?').all(id) as Array<{ id: string }>)
     .map((row) => row.id)
   const blobIds = revisionIds.length
@@ -757,24 +757,27 @@ export function deleteResource(id: string): boolean {
         `SELECT DISTINCT blob_id FROM library_components WHERE revision_id IN (${revisionIds.map(() => '?').join(',')}) AND blob_id IS NOT NULL`
       ).all(...revisionIds) as Array<{ blob_id: string }>).map((row) => row.blob_id)
     : []
-  database.transaction(() => {
-    if (revisionIds.length) {
-      const marks = revisionIds.map(() => '?').join(',')
-      database.prepare(`DELETE FROM library_components WHERE revision_id IN (${marks})`).run(...revisionIds)
-      database.prepare(`DELETE FROM library_revision_blueprints WHERE revision_id IN (${marks})`).run(...revisionIds)
-    }
-    database.prepare('DELETE FROM library_revisions WHERE resource_id = ?').run(id)
-    database.prepare('DELETE FROM library_tags WHERE resource_id = ?').run(id)
-    database.prepare('DELETE FROM library_collection_items WHERE resource_id = ?').run(id)
-    database.prepare('DELETE FROM library_resource_folders WHERE resource_id = ?').run(id)
-    database.prepare('DELETE FROM library_usages WHERE resource_id = ?').run(id)
-    database.prepare('DELETE FROM library_resources WHERE id = ?').run(id)
-  })()
+  if (revisionIds.length) {
+    const marks = revisionIds.map(() => '?').join(',')
+    database.prepare(`DELETE FROM library_components WHERE revision_id IN (${marks})`).run(...revisionIds)
+    database.prepare(`DELETE FROM library_revision_blueprints WHERE revision_id IN (${marks})`).run(...revisionIds)
+  }
+  database.prepare('DELETE FROM library_revisions WHERE resource_id = ?').run(id)
+  database.prepare('DELETE FROM library_tags WHERE resource_id = ?').run(id)
+  database.prepare('DELETE FROM library_collection_items WHERE resource_id = ?').run(id)
+  database.prepare('DELETE FROM library_resource_folders WHERE resource_id = ?').run(id)
+  database.prepare('DELETE FROM library_usages WHERE resource_id = ?').run(id)
+  database.prepare('DELETE FROM library_resources WHERE id = ?').run(id)
+  return blobIds
+}
+
+function cleanDeletedLibraryBlobs(blobIds: Iterable<string>): number {
+  const database = getDb()
+  let cleanupFailed = 0
   for (const blobId of blobIds) {
     const stillUsed = database.prepare('SELECT 1 FROM library_components WHERE blob_id = ? LIMIT 1').get(blobId)
     if (stillUsed) continue
     const blob = database.prepare('SELECT path FROM library_blobs WHERE id = ?').get(blobId) as { path: string } | undefined
-    database.prepare('DELETE FROM library_blobs WHERE id = ?').run(blobId)
     if (blob?.path) {
       try {
         // blob.path 是相对数据目录的受控路径；历史行若为绝对路径则按原样删除。
@@ -782,14 +785,46 @@ export function deleteResource(id: string): boolean {
         const target = isAbsolute(blob.path) ? blob.path : join(dataDirectory, blob.path)
         // 只允许删除数据目录内的 blob：即使数据库行被篡改，也不能越界删用户文件。
         const inside = relative(dataDirectory, target)
-        if (!inside || inside.startsWith('..') || isAbsolute(inside)) continue
+        if (!inside || inside.startsWith('..') || isAbsolute(inside)) throw new Error('INVALID_BLOB_PATH')
         rmSync(target, { force: true })
       } catch {
-        // 清理失败不改变删除结果；孤儿文件留给后续清理。
+        cleanupFailed++
+        continue
       }
     }
+    database.prepare('DELETE FROM library_blobs WHERE id = ?').run(blobId)
   }
+  return cleanupFailed
+}
+
+export function deleteResource(id: string): boolean {
+  const ids = getDb().transaction(() => deleteResourceRecords(id))()
+  if (!ids) return false
+  cleanDeletedLibraryBlobs(ids)
   return true
+}
+
+export function deleteCategoryWithResources(categoryId: string, expectedVersion: number): {
+  deletedCount: number
+  cleanupFailed: number
+} {
+  if (typeof categoryId !== 'string' || !categoryId || categoryId.startsWith('builtin-'))
+    throw new Error('只能删除自定义分类')
+  const database = getDb()
+  const result = database.transaction(() => {
+    const row = database.prepare('SELECT MAX(version) AS version FROM library_category_versions WHERE category_id = ?')
+      .get(categoryId) as { version: number | null }
+    if (!row.version || row.version !== expectedVersion) throw new Error('分类已变化，请刷新后重试')
+    const resources = database.prepare(
+      'SELECT r.id FROM library_resources r JOIN library_revision_blueprints bp ON bp.revision_id = r.latest_revision_id WHERE bp.category_id = ?'
+    ).all(categoryId) as Array<{ id: string }>
+    const blobs = new Set<string>()
+    for (const resource of resources)
+      for (const blobId of deleteResourceRecords(resource.id) ?? []) blobs.add(blobId)
+    database.prepare('DELETE FROM library_category_versions WHERE category_id = ?').run(categoryId)
+    return { deletedCount: resources.length, blobs }
+  })()
+  return { deletedCount: result.deletedCount, cleanupFailed: cleanDeletedLibraryBlobs(result.blobs) }
 }
 
 /** 资源被哪些项目物化/使用过（只读投影，不含项目媒体 ID 与路径）。 */

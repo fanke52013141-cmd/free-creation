@@ -13,6 +13,7 @@ import { Icon } from '../components/Icon'
 import { AppSelect } from '../components/AppSelect'
 import { ModalShell } from '../components/ModalShell'
 import { modalBtn } from '../components/modal-btn'
+import { useConfirmStore } from '../stores/confirm'
 
 const newSlot = (nodeType: LibraryNodeType = 'image'): LibraryNodeSlot => ({
   id: `slot-${crypto.randomUUID()}`,
@@ -27,11 +28,13 @@ const newSlot = (nodeType: LibraryNodeType = 'image'): LibraryNodeSlot => ({
 export function LibraryCategoryEditor({
   initial,
   onClose,
-  onSaved
+  onSaved,
+  onDeleted
 }: {
   initial?: LibraryCategory
   onClose: () => void
   onSaved: (category: LibraryCategory) => void
+  onDeleted?: (categoryId: string, result: { deletedCount: number; cleanupFailed: number }) => void
 }): React.JSX.Element {
   const [draft, setDraft] = useState<LibraryCategory>(() =>
     initial
@@ -97,6 +100,27 @@ export function LibraryCategoryEditor({
       setBusy(false)
     }
   }
+  const remove = async (): Promise<void> => {
+    if (!initial || busy || !onDeleted) return
+    setBusy(true)
+    setError('')
+    try {
+      const confirmed = await useConfirmStore.getState().confirm({
+        title: `删除分类「${initial.name}」？`,
+        message: '该分类及其中的所有资源和版本都会永久删除，无法恢复。',
+        danger: true,
+        confirmText: '删除分类'
+      })
+      if (!confirmed) return
+      const result = await window.api.deleteLibraryCategory({ categoryId: initial.id, expectedVersion: initial.version })
+      if (!result.ok) throw new Error(result.error.message)
+      onDeleted(initial.id, result.data)
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause))
+    } finally {
+      setBusy(false)
+    }
+  }
   return (
     <ModalShell
       size="l"
@@ -110,6 +134,11 @@ export function LibraryCategoryEditor({
       closeOnEscape={!busy}
       closeOnOverlay={!busy}
       initialFocusRef={nameRef}
+      footerLeft={initial && !initial.id.startsWith('builtin-') && onDeleted && (
+        <button type="button" className={modalBtn('danger')} disabled={busy} onClick={() => void remove()}>
+          删除分类
+        </button>
+      )}
       footer={
         <>
           <button

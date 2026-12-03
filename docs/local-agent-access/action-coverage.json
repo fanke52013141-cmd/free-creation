@@ -1049,6 +1049,13 @@
         "library.category.save"
       ]
     },
+    "ipc.library.deleteCategory": {
+      "label": "删除分类及资源",
+      "channel": "library:categories:delete",
+      "gui": "资源库 → 编辑分类 → 删除分类 → 确认",
+      "phase": "external",
+      "external": ["library.category.delete"]
+    },
     "ipc.library.discardMaterialization": {
       "label": "物化丢弃",
       "channel": "library:materialize:discard",

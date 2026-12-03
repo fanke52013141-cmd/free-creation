@@ -968,6 +968,12 @@ export async function runLibraryOperation(
       return listCategoriesOp()
     case 'library.category.save':
       return saveCategoryOp(input)
+    case 'library.category.delete':
+      try {
+        return ok(library.deleteCategoryWithResources(input.categoryId as string, input.expectedVersion as number))
+      } catch (error) {
+        return failureOf(error, 'DELETE_FAILED', 'library-category')
+      }
     case 'library.resource.materialize':
       return materialize(input, deps)
     case 'library.materialization.discard':

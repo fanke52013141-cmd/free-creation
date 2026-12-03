@@ -40,6 +40,7 @@ import {
 } from '../src/main/store/library-categories.repo'
 import {
   createResource,
+  deleteCategoryWithResources,
   captureProjectNodes,
   getResourceDetail,
   publishRevision,
@@ -125,6 +126,25 @@ const resourceInput = () => ({
       metadata: { librarySlotId: 'prompt' }
     }
   ]
+})
+
+it('deletes a custom category, its assets and exclusive blobs, and retains shared blobs', () => {
+  const exclusive = createResource(resourceInput())
+  const sharedInput = resourceInput()
+  sharedInput.components[0].data = new Uint8Array([4, 5, 6])
+  const shared = createResource(sharedInput)
+  const other = createResource({ ...sharedInput, category: undefined })
+  const exclusivePath = join(state.root, getResourceDetail(exclusive.id)!.components[0].blobPath!)
+  const sharedPath = join(state.root, getResourceDetail(shared.id)!.components[0].blobPath!)
+  expect(() => deleteCategoryWithResources(category.id, 2)).toThrow('分类已变化')
+  expect(existsSync(exclusivePath)).toBe(true)
+  expect(deleteCategoryWithResources(category.id, 1)).toEqual({ deletedCount: 2, cleanupFailed: 0 })
+  expect(listCategories().some((item) => item.id === category.id)).toBe(false)
+  expect(getResourceDetail(exclusive.id)).toBeNull()
+  expect(getResourceDetail(shared.id)).toBeNull()
+  expect(getResourceDetail(other.id)).not.toBeNull()
+  expect(existsSync(exclusivePath)).toBe(false)
+  expect(existsSync(sharedPath)).toBe(true)
 })
 
 describe('library card icon type', () => {

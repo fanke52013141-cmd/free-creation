@@ -1640,6 +1640,7 @@ export class LocalAccessService {
       case 'library.collection.create':
       case 'library.category.list':
       case 'library.category.save':
+      case 'library.category.delete':
       case 'library.resource.materialize':
       case 'library.materialization.discard': {
         const outcome = await runLibraryOperation(operation, input, {

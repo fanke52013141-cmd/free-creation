@@ -220,6 +220,7 @@ export const IPC = {
     previewFiles: 'library:preview-files',
     listCategories: 'library:categories:list',
     saveCategory: 'library:categories:save',
+    deleteCategory: 'library:categories:delete',
     discardMaterialization: 'library:materialize:discard',
     search: 'library:search',
     detail: 'library:detail',

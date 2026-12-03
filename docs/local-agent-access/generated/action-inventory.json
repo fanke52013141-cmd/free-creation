@@ -1,14 +1,14 @@
 {
   "schemaVersion": 1,
   "generatedFrom": {
-    "ipcChannels": 213,
+    "ipcChannels": 214,
     "canvasActions": 50,
-    "externalOperations": 194
+    "externalOperations": 195
   },
   "totals": {
-    "actions": 263,
+    "actions": 264,
     "byPhase": {
-      "external": 210,
+      "external": 211,
       "excluded": 53
     }
   },
@@ -1058,6 +1058,15 @@
       "phase": "external",
       "external": [
         "library.category.save"
+      ]
+    },
+    "ipc.library.deleteCategory": {
+      "label": "删除分类及资源",
+      "channel": "library:categories:delete",
+      "gui": "资源库 → 编辑分类 → 删除分类 → 确认",
+      "phase": "external",
+      "external": [
+        "library.category.delete"
       ]
     },
     "ipc.library.discardMaterialization": {

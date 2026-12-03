@@ -283,6 +283,8 @@ export function installBrowserMock(): void {
     listLibraryCategories: () => Promise.resolve({ ok: true, data: [] }),
     saveLibraryCategory: () =>
       Promise.resolve({ ok: false, error: { code: 'MOCK', message: '请在桌面应用中保存分类' } }),
+    deleteLibraryCategory: () =>
+      Promise.resolve({ ok: false, error: { code: 'MOCK', message: '请在桌面应用中删除分类' } }),
     discardLibraryMaterialization: () => Promise.resolve({ ok: true, data: false }),
     searchLibrary: () => Promise.resolve({ ok: true, data: { items: [], nextCursor: null } }),
     getLibraryResource: () => Promise.resolve({ ok: true, data: null }),

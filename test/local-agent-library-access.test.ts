@@ -461,6 +461,13 @@ describe('分类、文件夹与收藏集归属', () => {
     )
     expect(badVersion.error?.code).toBe('INVALID_INPUT')
     expect(source.version).toBe(1)
+    const categoryId = 'custom-category-delete'
+    expect((await call('library.category.save', {
+      category: { ...next, id: categoryId, version: 1 }, baseVersion: 0
+    }, key())).status).toBe('completed')
+    const deleted = await call('library.category.delete', { categoryId, expectedVersion: 1 }, key())
+    expect(deleted.status).toBe('completed')
+    expect(deleted.data).toEqual({ deletedCount: 0, cleanupFailed: 0 })
   })
 })
 

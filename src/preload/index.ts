@@ -431,6 +431,8 @@ const api = {
     ipcRenderer.invoke(IPC.library.listCategories),
   saveLibraryCategory: (input: SaveLibraryCategoryInput): Promise<IpcEnvelope<LibraryCategory>> =>
     ipcRenderer.invoke(IPC.library.saveCategory, input),
+  deleteLibraryCategory: (input: { categoryId: string; expectedVersion: number }): Promise<IpcEnvelope<{ deletedCount: number; cleanupFailed: number }>> =>
+    ipcRenderer.invoke(IPC.library.deleteCategory, input),
   discardLibraryMaterialization: (input: {
     usageId: string
     projectId: string

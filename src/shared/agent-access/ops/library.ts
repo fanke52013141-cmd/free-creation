@@ -292,6 +292,11 @@ export const LIBRARY_OPERATIONS = {
     description: '按基础版本保存一个新的分类蓝图版本（版本必须为基础版本 +1，防覆盖）',
     input: z.object({ category: categorySchema, baseVersion: z.number().int().min(0) }).strict()
   },
+  'library.category.delete': {
+    effect: 'delete', idempotent: false, destructive: true, cost: 'none',
+    description: '永久删除指定版本的自定义分类和当前归属该分类的资源及其版本，清理无其他引用的库文件',
+    input: z.object({ categoryId: identifier, expectedVersion: z.number().int().positive() }).strict()
+  },
   'library.resource.materialize': {
     effect: 'write',
     idempotent: false,
@@ -525,6 +530,10 @@ export const LIBRARY_OUTPUTS = {
     .object({ total: z.number().int().nonnegative(), categories: z.array(categoryDto).max(200) })
     .strict(),
   'library.category.save': categoryDto,
+  'library.category.delete': z.object({
+    deletedCount: z.number().int().nonnegative(),
+    cleanupFailed: z.number().int().nonnegative()
+  }).strict(),
   'library.resource.materialize': z
     .object({
       projectId: identifier,

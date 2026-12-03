@@ -20,6 +20,7 @@ export function ConfirmDialog(): React.JSX.Element | null {
   return (
     <ModalShell
       size="s"
+      layer="confirm"
       title={options.title}
       icon={options.danger ? 'warning' : 'info'}
       danger={options.danger}

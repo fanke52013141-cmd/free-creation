@@ -628,17 +628,6 @@
   font-variant-numeric: tabular-nums;
   letter-spacing: 0.02em;
 }
-/* 说明只保留一行（用户裁决：不要组件数量/标签等第二行信息）。 */
-.library-resource-card-body p {
-  overflow: hidden;
-  margin: 5px 0 0;
-  color: #94a3b8;
-  font-size: 11.5px;
-  line-height: 1.5;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 .library-load-more {
   display: block;
   margin: 24px auto 0;
@@ -692,7 +681,7 @@
 .library-detail-mask {
   position: fixed;
   inset: 44px 0 0;
-  z-index: 11000;
+  z-index: var(--z-modal);
   display: flex;
   justify-content: flex-end;
   background: rgba(5, 8, 14, 0.58);

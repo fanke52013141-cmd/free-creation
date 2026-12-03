@@ -19,9 +19,10 @@ import { join } from 'path'
 import { getDataDir } from '../store/db'
 import { newTraceId, newSpanId } from '../../shared/observability'
 
-function categoryOperation<T>(operation: 'list' | 'save', action: () => T): IpcEnvelope<T> {
+function categoryOperation<T>(operation: 'list' | 'save' | 'delete', action: () => T): IpcEnvelope<T> {
   const context = { traceId: newTraceId(), spanId: newSpanId() }
   const attributes = { operation }
+  const failureCode = operation === 'list' ? 'READ_FAILED' : operation === 'delete' ? 'DELETE_FAILED' : 'SAVE_FAILED'
   emitDomainEvent('library.category.started', '素材分类操作开始', { context, attributes })
   try {
     const result = action()
@@ -37,15 +38,15 @@ function categoryOperation<T>(operation: 'list' | 'save', action: () => T): IpcE
       attributes: {
         ...attributes,
         phase: 'repository',
-        code: operation === 'list' ? 'READ_FAILED' : 'SAVE_FAILED'
+        code: failureCode
       },
       status: 'failed',
       // Repository validation can contain private labels. Log only this boundary's fixed code.
       error: Object.assign(new Error('素材分类操作未完成'), {
-        code: operation === 'list' ? 'READ_FAILED' : 'SAVE_FAILED'
+        code: failureCode
       })
     })
-    return err(operation === 'list' ? 'READ_FAILED' : 'SAVE_FAILED', error)
+    return err(failureCode, error)
   }
 }
 
@@ -142,6 +143,9 @@ export function registerLibraryIpc(): void {
   ipcMain.handle(IPC.library.saveCategory, (_event, input) => {
     return categoryOperation('save', () => saveCategory(input))
   })
+  ipcMain.handle(IPC.library.deleteCategory, (_event, input: { categoryId: string; expectedVersion: number }) =>
+    categoryOperation('delete', () => library.deleteCategoryWithResources(input?.categoryId, input?.expectedVersion))
+  )
   ipcMain.handle(IPC.library.discardMaterialization, async (_event, input) => {
     try {
       return ok(await discardMaterialization(input))

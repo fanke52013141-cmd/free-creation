@@ -13,6 +13,8 @@ export interface ModalShellProps {
   /** 尺寸档位：s=400 确认 / m=560 表单 / l=760 管理台 / xl=全屏工作台（96vw×92vh）；
    *  fullscreen=真·铺满窗口的工作台（自带顶栏，配 hideHeader 用）；缺省 m */
   size?: ModalShellSize
+  /** 确认操作使用独立层级，可覆盖普通弹窗与抽屉。 */
+  layer?: 'modal' | 'confirm'
   /** 标题（必填，名词短语） */
   title: string
   /** 可选眉题（11px 青色大写，如 WORKFLOW） */
@@ -52,6 +54,7 @@ const FOCUSABLE =
 export function ModalShell(props: ModalShellProps): React.JSX.Element {
   const {
     size = 'm',
+    layer = 'modal',
     title,
     eyebrow,
     icon,
@@ -85,6 +88,7 @@ export function ModalShell(props: ModalShellProps): React.JSX.Element {
     }, 0)
 
     const onKey = (event: KeyboardEvent): void => {
+      if (layer !== 'confirm' && document.querySelector('.modal-shell-overlay--confirm')) return
       if (event.key === 'Escape') {
         // 内层浮层（AppSelect 下拉、菜单）打开时，Esc 属于它：先让它关闭，
         // 不能在这里把整个弹窗关掉（否则下拉里按 Esc 会连弹窗一起消失）。
@@ -128,7 +132,8 @@ export function ModalShell(props: ModalShellProps): React.JSX.Element {
   return createPortal(
     <div
       className={
-        size === 'fullscreen' ? 'modal-shell-overlay modal-shell-overlay--fullscreen' : 'modal-shell-overlay'
+        (size === 'fullscreen' ? 'modal-shell-overlay modal-shell-overlay--fullscreen' : 'modal-shell-overlay') +
+        (layer === 'confirm' ? ' modal-shell-overlay--confirm' : '')
       }
       onPointerDown={(event) => event.stopPropagation()}
       onClick={(event) => {
