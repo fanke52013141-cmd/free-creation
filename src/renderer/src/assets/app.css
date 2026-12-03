@@ -1200,30 +1200,48 @@ select:focus-visible {
   color: #a5e8c8;
 }
 
-/* 折叠组合首位卡的摘要正文：组合内单个节点的信息不再呈现。 */
-.node-combo-summary {
+.node-combo-preview {
   display: flex;
   flex: 1;
   flex-direction: column;
-  align-items: center;
-  /* 2026-10-31 用户裁决：组合名称置于折叠框上部（不再垂直居中）。 */
-  justify-content: flex-start;
-  gap: 6px;
-  padding: 14px 14px 18px;
+  gap: 8px;
+  min-height: 0;
+  overflow: hidden;
+  pointer-events: none;
   user-select: none;
-}
-
-.node-combo-count {
   color: #dfe7f2;
-  font-size: 14px;
-  font-weight: 650;
-  letter-spacing: 0.03em;
 }
 
-.node-combo-hint {
-  color: rgba(148, 163, 184, 0.75);
-  font-size: 11px;
-  letter-spacing: 0.02em;
+.node-combo-preview-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.node-combo-preview-title strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.node-combo-preview :is(img, video) {
+  flex: 1;
+  width: 100%;
+  min-height: 0;
+  object-fit: contain;
+}
+
+.node-combo-preview-text {
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.node-combo-preview-icon {
+  display: grid;
+  flex: 1;
+  place-items: center;
+  color: var(--node-accent, #9aa4b2);
 }
 
 /* 折叠堆叠的成员卡片：隐藏悬浮在卡片上方的标题行，堆叠只露卡片层级边缘。
@@ -1242,8 +1260,7 @@ select:focus-visible {
   visibility: hidden;
 }
 
-/* 折叠首位卡的正文只保留"组合 · N 个节点"摘要：单个节点的 identity
-   大字与底部主操作按钮在此失去意义，一并隐藏。 */
+/* 折叠组合使用一个只读预览，操作按钮集中在组合标题栏。 */
 .node-card-wrap.stack-top .node-standard-identity,
 .node-card-wrap.stack-top .node-standard-action-bar {
   display: none;
@@ -2529,30 +2546,6 @@ select:focus-visible {
   flex-shrink: 0;
 }
 
-.image-edit-inline {
-  display: flex;
-  align-items: stretch;
-  padding: 6px 8px;
-  border-top: 1px solid var(--line);
-  background: rgba(255, 255, 255, 0.02);
-  flex-shrink: 0;
-}
-.image-edit-inline-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  flex: 1;
-  min-width: 0;
-  padding: 4px 6px;
-  border: none;
-  border-radius: 6px;
-  background: none;
-  color: var(--txt-dim);
-  cursor: pointer;
-  font-size: 12px;
-  font-family: inherit;
-  text-align: left;
-}
 
 /* 图片工具节点的关键动作要能一眼看到，避免和说明文字混在一起。
    2026-09-29 统一：空态大按钮收敛到规范区间上限 32px（与 ui-surfaces 空态组一致）。 */
@@ -2562,20 +2555,6 @@ select:focus-visible {
   min-height: 32px;
   padding: 6px 12px;
   font-size: 12px;
-}
-.image-edit-inline-btn:hover {
-  background: rgba(255, 255, 255, 0.05);
-  color: var(--txt);
-}
-.image-edit-inline-btn .image-edit-inline-text {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.image-edit-inline-input {
-  min-height: 52px;
 }
 
 .node-media-next-actions {
@@ -5933,32 +5912,6 @@ select:focus-visible {
   flex: 1 1 220px;
 }
 
-.image-edit-source-compare {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 6px;
-  padding: 6px 8px;
-  border-top: 1px solid var(--line);
-  background: rgba(255, 255, 255, 0.018);
-}
-.image-edit-source-compare figure {
-  min-width: 0;
-  margin: 0;
-}
-.image-edit-source-compare img {
-  display: block;
-  width: 100%;
-  aspect-ratio: 1;
-  object-fit: cover;
-  border: 1px solid var(--line);
-  border-radius: 5px;
-}
-.image-edit-source-compare figcaption {
-  margin-top: 3px;
-  color: var(--muted);
-  font-size: 10px;
-  text-align: center;
-}
 
 .node-text,
 .contract-scroll,

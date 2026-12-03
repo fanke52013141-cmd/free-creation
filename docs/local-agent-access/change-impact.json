@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "reason": "自定义资源分类及其当前资源永久删除，GUI 二次确认，CLI/MCP 共用仓储及文件清理",
+  "reason": "P 图卡片完成后保留工作台入口，移除重复的结果展示和卡内编辑入口；工作台、执行器、独立结果节点、数据存储和 CLI/MCP 契约保持兼容，节点视觉回归测试覆盖成功状态。",
   "declaration": "Registry, transport, persistence, logging and compatibility impact reviewed. See delivery ledger for evidence.",
   "sourceHashes": {
     "scripts/check-agent-access.cjs": "18d4a2cb7c0e33d93d77113c19088f244bbba361455c89110d96c0163ba7dbe4",
@@ -195,7 +195,7 @@
     "src/renderer/src/nodes/specs/bodies/director.tsx": "b36fab43af0402f389dd1713b147458663e8414e73fd4b7192a02c5723ff98b3",
     "src/renderer/src/nodes/specs/bodies/file.tsx": "582dafea842b928665878e6ea04c492c2f1125f0c3f4ede0d338709beb1a76d1",
     "src/renderer/src/nodes/specs/bodies/image-crop.tsx": "e6431c4e0afd092a01d19cee74f4344e7c8d9c8c588cc9d8f3eb267095c1adb4",
-    "src/renderer/src/nodes/specs/bodies/image-edit.tsx": "74810cc1ab7e50b7c7582ed18524a573a1f5c6e06f50015f31b8dd52f75a8c90",
+    "src/renderer/src/nodes/specs/bodies/image-edit.tsx": "5b5912e221e6dddfe9b1f9882e608e353e0fd715f8a79b3118e8f4082ae4db1a",
     "src/renderer/src/nodes/specs/bodies/image-gen.tsx": "952d3141c37c997cdddede162c03f1049d2d9721f5da64337514deb460293775",
     "src/renderer/src/nodes/specs/bodies/image-split.tsx": "6b57f581cdbbb35433e8496e349623b84d20c8361aae61c50c497d5f01fcc8a0",
     "src/renderer/src/nodes/specs/bodies/image.tsx": "4f2994a752ff54b20ea0dd2b3e7ef8fc2ede4e9af69767ea616ce69a0968e2f2",

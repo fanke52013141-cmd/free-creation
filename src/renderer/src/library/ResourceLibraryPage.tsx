@@ -2,7 +2,7 @@ import { TopbarIconButton } from '../components/TopbarIconButton'
 import { DiagnosticsProducer, newProducerId, newSpanId, newTraceId } from '@shared/observability'
 import { emitDiagnosticsEvent } from '../engine/diagnosticsReporter'
 import { GenerationLoadingOverlay } from '../canvas/GenerationLoadingOverlay'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { LibraryResourceDetail, LibraryResourceSummary, CreateLibraryResourceInput, PublishLibraryRevisionInput } from '@shared/library/types'
 import type { LibraryCategory } from '@shared/library/blueprint'
 import { Icon } from '../components/Icon'
@@ -101,10 +101,15 @@ export function ResourceLibraryPage({ onBack }: { onBack: () => void }): React.J
   const [categoryEditor, setCategoryEditor] = useState<{ initial?: LibraryCategory } | null>(null)
   const [query, setQuery] = useState('')
   const [loadedFilter, setLoadedFilter] = useState('')
-  const filter = JSON.stringify([categoryId, query])
+  const [refreshVersion, setRefreshVersion] = useState(0)
+  const filter = JSON.stringify([categoryId, query, refreshVersion])
   const batchReady = loadedFilter === filter
   const filterRef = useRef(filter)
-  useEffect(() => { filterRef.current = filter }, [filter])
+  const requestVersion = useRef(0)
+  useLayoutEffect(() => {
+    filterRef.current = filter
+    requestVersion.current += 1
+  }, [filter])
   const [batchMode, setBatchMode] = useState(false)
   const [batchIds, setBatchIds] = useState(new Set<string>())
   const [batchBusy, setBatchBusy] = useState(false)
@@ -145,8 +150,10 @@ export function ResourceLibraryPage({ onBack }: { onBack: () => void }): React.J
   }, [])
 
   const loadResources = useCallback(async (cursor?: string, append = false): Promise<void> => {
-    const result = await window.api.searchLibrary({ query, categoryId: categoryId || undefined, cursor, limit: 48 })
     if (filterRef.current !== filter) return
+    const version = append ? requestVersion.current : ++requestVersion.current
+    const result = await window.api.searchLibrary({ query, categoryId: categoryId || undefined, cursor, limit: 48 })
+    if (requestVersion.current !== version) return
     if (!result.ok) {
       useToastStore.getState().show(`资源库读取失败：${result.error.message}`)
       return
@@ -302,7 +309,7 @@ export function ResourceLibraryPage({ onBack }: { onBack: () => void }): React.J
       return
     }
     await loadPageData()
-    await loadResources()
+    setRefreshVersion((version) => version + 1)
     useToastStore.getState().show(`已导入 ${result.data.imported} 项资源`)
   }
 
@@ -456,12 +463,12 @@ export function ResourceLibraryPage({ onBack }: { onBack: () => void }): React.J
       </nav>
       <div className="library-workspace">
           <main ref={browserRef} className="library-resource-browser">
-            {resources.length > 0 && (
+            {batchReady && resources.length > 0 && (
               <div className="library-resource-grid">
                 {resources.map((resource) => <ResourceCard key={resource.id} resource={resource} selected={batchMode ? batchIds.has(resource.id) : undefined} onOpen={(event) => { if (batchMode) { if (!batchBusy && batchReady) selectCard(resource.id, event.shiftKey); return } setSelectedId(resource.id); setSelectedRevisionId(resource.latestRevisionId) }} onDragStart={batchMode ? undefined : (event) => event.dataTransfer.setData('application/x-canvas-library-resource', resource.id)} />)}
               </div>
             )}
-            {nextCursor && <div ref={loadMoreRef} className="library-load-more" aria-hidden="true">正在加载更多…</div>}
+            {batchReady && nextCursor && <div ref={loadMoreRef} className="library-load-more" aria-hidden="true">正在加载更多…</div>}
           </main>
         </div>
       {selectedId && (

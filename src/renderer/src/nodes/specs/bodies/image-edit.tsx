@@ -22,7 +22,6 @@ import {
   imageEditSendsMask
 } from '@shared/image-capabilities'
 import { gatherUpstreamMedia } from '../../../canvas/graph'
-import { readNodeConfig } from '../../../canvas/node-persistence'
 import type { NodeCardShape } from '../../../canvas/NodeCardShape'
 import { runNodeManually } from '../../../engine/executor'
 import { guiWorkflowInputOptions } from '../../../stores/workflowInput'
@@ -34,23 +33,12 @@ import { ModalShell } from '../../../components/ModalShell'
 import { AppSelect } from '../../../components/AppSelect'
 import './image-edit-model-row.css'
 import { mediaUrl, type NodeBodyProps, type NodeSettingsProps } from '../../registry'
-import { useMediaDisplayUrl } from '../../../canvas/use-media-display-url'
-import { selectedSuccessMediaResult } from '@shared/engine/deterministic-projections'
 import {
-  clearSelectedMediaHistory,
-  ImageContinuationActions,
-  MediaFileActions,
-  MediaResultGrid,
-  MediaSourceBadge,
   ModelSelect,
   NoModelHint,
-  removeMediaResultFromShape,
-  selectMediaResult,
-  useClickGuard,
   useSourceWiringNotice,
   useStoredNodeConfig
 } from './shared'
-import { markUndoPoint } from '../../../canvas/history'
 import './node-workbench.css'
 
 const COLORS: Array<{ id: ImageEditColor; label: string }> = [
@@ -73,214 +61,29 @@ const TOOLS: Array<{
   { id: 'text', label: '文字', icon: 'text' },
   { id: 'mask', label: '遮罩', icon: 'mask' }
 ]
-export function ImageEditBody({ shape, openPreview }: NodeBodyProps): React.JSX.Element {
-  const guard = useClickGuard()
+export function ImageEditBody({ shape }: NodeBodyProps): React.JSX.Element {
   const editor = useEditor()
-  const source = gatherUpstreamMedia(editor, shape.id, 'in-image', 'image')
   const noSourceLine = useSourceWiringNotice(editor, shape.id, 'in-image', '原图')
-  const [compareSource, setCompareSource] = useState(false)
   const [workbenchOpen, setWorkbenchOpen] = useState(false)
-  const [editing, setEditing] = useState(false)
-  const [draft, setDraft] = useState('')
-  const instruction = parseImageEditConfig(readNodeConfig(shape)).instruction
-  // 操作节点不持久化 mediaPath：卡内结果区读本次成功运行的 nodeResult。
-  const resultMedia = selectedSuccessMediaResult(shape)
-  const outputMediaPath = resultMedia?.mediaPath ?? ''
-  const outputDisplayUrl = useMediaDisplayUrl(outputMediaPath, 680)
 
-  // 卸载时清理 tldraw 编辑态，防止键盘事件被画布扣留。
-  useEffect(() => {
-    return () => {
-      if (editor.getEditingShapeId() === shape.id) editor.setEditingShape(null)
-    }
-  }, [editor, shape.id])
-
-  const enterInlineEdit = (): void => {
-    setDraft(instruction)
-    setEditing(true)
-    editor.setEditingShape(shape.id)
-  }
-  const exitInlineEdit = (): void => {
-    setEditing(false)
-    editor.setEditingShape(null)
-  }
-  const commitInline = (): void => {
-    exitInlineEdit()
-    if (draft === instruction) return
-    editor.updateShape({
-      id: shape.id,
-      type: 'node-card',
-      props: {
-        config: serializeImageEditConfig({
-          ...parseImageEditConfig(readNodeConfig(shape)),
-          instruction: draft.slice(0, 4000)
-        })
-      }
-    })
-    markUndoPoint(editor, 'image-edit-inline-instruction')
-  }
-
-  const workbench = workbenchOpen ? (
-    <ImageEditWorkbench shape={shape} editor={editor} onClose={() => setWorkbenchOpen(false)} />
-  ) : null
-
-  if (!outputMediaPath)
-    return (
-      <NodeIdentity>
-        <span className="node-wiring warn">{noSourceLine}</span>
-        <NodePrimaryButton
-          className="btn-ghost small"
-          onPointerDown={stopEventPropagation}
-          onClick={(e) => {
-            stopEventPropagation(e)
-            setWorkbenchOpen(true)
-          }}
-        >
-          打开工作台
-          <Icon name="edit" size={13} />
-        </NodePrimaryButton>
-        {workbench}
-      </NodeIdentity>
-    )
-  const chooseResult = (item: Parameters<typeof selectMediaResult>[1]): void => {
-    const selected = selectMediaResult(shape, item)
-    editor.updateShape({
-      id: shape.id,
-      type: 'node-card',
-      props: selected.props,
-      meta: { ...(shape.meta ?? {}), nodeResult: selected.nodeResult }
-    })
-    markUndoPoint(editor, 'image-edit-select-result')
-  }
   return (
-    <div className="node-media-wrap">
-      <div
-        className="node-media"
-        data-node-interactive="media-preview"
-        onPointerDown={guard.onPointerDown}
-        onDoubleClick={(e) =>
-          guard.onDoubleClick(e, () =>
-            openPreview({
-              kind: 'image',
-              url: mediaUrl(outputMediaPath),
-              title: shape.props.title
-            })
-          )
-        }
+    <NodeIdentity>
+      <span className="node-wiring warn">{noSourceLine}</span>
+      <NodePrimaryButton
+        className="btn-ghost small"
+        onPointerDown={stopEventPropagation}
+        onClick={(event) => {
+          stopEventPropagation(event)
+          setWorkbenchOpen(true)
+        }}
       >
-        <img
-          src={outputDisplayUrl}
-          alt={shape.props.title}
-          draggable={false}
-          decoding="async"
-          loading="lazy"
-        />
-      </div>
-      <div className="node-media-actions">
-        <button
-          className="btn-ghost small"
-          onPointerDown={stopEventPropagation}
-          onClick={(e) => {
-            stopEventPropagation(e)
-            setWorkbenchOpen(true)
-          }}
-        >
-          <Icon name="edit" size={13} /> 调整修改
-        </button>
-        {source ? (
-          <button
-            className={`btn-ghost small ${compareSource ? 'active' : ''}`}
-            onPointerDown={stopEventPropagation}
-            onClick={(event) => {
-              stopEventPropagation(event)
-              setCompareSource((current) => !current)
-            }}
-          >
-            <Icon name="compare" size={13} /> {compareSource ? '收起对比' : '对比原图'}
-          </button>
-        ) : null}
-        <MediaSourceBadge shape={shape} fallback="P图" />
-        <MediaFileActions shape={shape} />
-      </div>
-      <div className="image-edit-inline">
-        {editing ? (
-          <textarea
-            className="gen-prompt image-edit-inline-input"
-            rows={2}
-            value={draft}
-            placeholder="描述需要修改的内容…"
-            autoFocus
-            onChange={(e) => setDraft(e.target.value)}
-            onBlur={commitInline}
-            onKeyDown={(e) => {
-              if (e.key === 'Escape') {
-                setDraft(instruction)
-                exitInlineEdit()
-              }
-              if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') commitInline()
-            }}
-            onPointerDown={(e) => e.stopPropagation()}
-            onMouseDown={(e) => e.stopPropagation()}
-            onDoubleClick={(e) => e.stopPropagation()}
-            onContextMenu={(e) => e.stopPropagation()}
-          />
-        ) : (
-          <button
-            className="image-edit-inline-btn"
-            onPointerDown={(e) => e.stopPropagation()}
-            onClick={(e) => {
-              e.stopPropagation()
-              enterInlineEdit()
-            }}
-          >
-            <Icon name="edit" size={12} />
-            <span className="image-edit-inline-text">{instruction || '点击输入 P 图说明…'}</span>
-          </button>
-        )}
-      </div>
-      {compareSource && source ? (
-        <div className="image-edit-source-compare" aria-label="原图与修改结果对比">
-          <figure>
-            <img src={mediaUrl(source.mediaPath)} alt="原图" draggable={false} />
-            <figcaption>原图</figcaption>
-          </figure>
-          <figure>
-            <img src={mediaUrl(outputMediaPath)} alt="修改结果" draggable={false} />
-            <figcaption>修改结果</figcaption>
-          </figure>
-        </div>
-      ) : null}
-      <ImageContinuationActions editor={editor} shape={shape} />
-      <MediaResultGrid
-        shape={shape}
-        kind="image"
-        onSelect={chooseResult}
-        onDelete={(item) => {
-          const nodeResult = removeMediaResultFromShape(shape, item)
-          if (!nodeResult) return
-          editor.updateShape({
-            id: shape.id,
-            type: 'node-card',
-            meta: { ...(shape.meta ?? {}), nodeResult }
-          })
-          markUndoPoint(editor, 'image-edit-delete-result')
-        }}
-        onClear={() => {
-          const nodeResult = clearSelectedMediaHistory(shape)
-          if (!nodeResult) return
-          editor.updateShape({
-            id: shape.id,
-            type: 'node-card',
-            meta: { ...(shape.meta ?? {}), nodeResult }
-          })
-          markUndoPoint(editor, 'image-edit-clear-result-history')
-        }}
-        openPreview={(item) =>
-          openPreview({ kind: 'image', url: mediaUrl(item.mediaPath), title: shape.props.title })
-        }
-      />
-      {workbench}
-    </div>
+        打开工作台
+        <Icon name="edit" size={13} />
+      </NodePrimaryButton>
+      {workbenchOpen && (
+        <ImageEditWorkbench shape={shape} editor={editor} onClose={() => setWorkbenchOpen(false)} />
+      )}
+    </NodeIdentity>
   )
 }
 

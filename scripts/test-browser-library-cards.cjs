@@ -34,7 +34,14 @@ async function main() {
         resources.splice(resources.findIndex((item) => item.id === 'resource-1'), 1)
         return { ok: true, data: { deletedCount: 1, cleanupFailed: 0 } }
       }
-      window.api.searchLibrary = async () => ({ ok: true, data: { items: resources, nextCursor: null } })
+      window.api.searchLibrary = async ({ categoryId }) => {
+        if (categoryId === 'test-category') {
+          await new Promise((resolve) => { window.releaseCategorySearch = resolve })
+          return { ok: true, data: { items: resources.filter((item) => item.iconKind === 'image'), nextCursor: null } }
+        }
+        return { ok: true, data: { items: resources, nextCursor: null } }
+      }
+      window.api.importLibrary = async () => ({ ok: true, data: { imported: 1 } })
       window.api.deleteLibraryResource = async ({ resourceId }) => {
         const index = resources.findIndex((item) => item.id === resourceId)
         if (index === -1) return { ok: false, error: { code: 'NOT_FOUND', message: '资源不存在' } }
@@ -45,6 +52,21 @@ async function main() {
       useAppStore.getState().setHome()
     }, video)
     await page.getByRole('button', { name: '资源库', exact: true }).click()
+    await page.getByRole('button', { name: '资源 video', exact: true }).waitFor()
+    await page.getByRole('button', { name: '测试分类', exact: true }).click()
+    await page.waitForFunction(() => typeof window.releaseCategorySearch === 'function')
+    assert.equal(await page.locator('.library-resource-card').count(), 0, '等待新分类查询时隐藏旧分类卡片')
+    await page.evaluate(() => window.releaseCategorySearch())
+    await page.getByRole('button', { name: '资源 image', exact: true }).waitFor()
+    assert.equal(await page.locator('.library-resource-card').count(), 1)
+    await page.evaluate(() => { window.releaseCategorySearch = undefined })
+    await page.getByRole('button', { name: '导入资产包', exact: true }).click()
+    await page.waitForFunction(() => typeof window.releaseCategorySearch === 'function')
+    assert.equal(await page.locator('.library-resource-card').count(), 0, '导入后使用当前分类重新查询')
+    await page.evaluate(() => window.releaseCategorySearch())
+    await page.getByRole('button', { name: '资源 image', exact: true }).waitFor()
+    assert.equal(await page.locator('.library-resource-card').count(), 1)
+    await page.getByRole('button', { name: '未分类', exact: true }).click()
     await page.getByRole('button', { name: '资源 video', exact: true }).waitFor()
     const search = page.getByRole('textbox', { name: '搜索资源' })
     assert.equal(await search.getAttribute('placeholder'), null)

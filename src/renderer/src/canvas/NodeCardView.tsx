@@ -42,6 +42,7 @@ import { NODE_UI, STORYBOARD_UI, resolveNodeHeight } from './node-ui-tokens'
 import { nodeExecLabel } from './node-status'
 import { currentNodeFingerprint, successfulInputFingerprint } from '../engine/resultFreshness'
 import { projectNodeOutputs } from '../nodes/nodeValues'
+import { CollapsedGroupPreview } from './CollapsedGroupPreview'
 import { deriveNodeReadiness } from './node-readiness'
 import { readCompositeInstanceManifest } from '@shared/composite/outputs'
 import { CHAT_FEATURE_KEY } from '@shared/engine/models'
@@ -1502,11 +1503,7 @@ export function NodeCardView({ shape }: { shape: NodeCardShape }): React.JSX.Ele
                 >
                   <div ref={bodyRef} className="node-body">
                     {comboTop ? (
-                      /* 折叠组合的首位卡：组合内单个节点的正文失去意义，
-                         只呈现组合规模与操作提示，具体内容展开后查看。 */
-                      <div className="node-combo-summary">
-                        <span className="node-combo-hint">右上角图标可展开或运行整个组合</span>
-                      </div>
+                      <CollapsedGroupPreview groupId={shape.parentId} />
                     ) : (
                       <>
                         {!hasDedicatedInputSurface && (
