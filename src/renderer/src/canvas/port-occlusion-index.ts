@@ -110,7 +110,7 @@ function computePortOcclusionMap(editor: Editor): Map<TLShapeId, string> {
     if (covers.length === 0) continue
 
     const shape = card.shape
-    const stackMember = (shape.meta as Record<string, unknown> | undefined)?.stackRole === 'member'
+    const stackMember = shape.meta.stackRole === 'member' && editor.getShape(shape.parentId)?.meta.collapsed === true
     const isSnapshot = Boolean(readIterationSnapshot(shape))
     const spec = getNodeType(shape.props.nodeType)
     const ports = spec ? getNodePorts(spec, shape) : { in: [], out: [] }

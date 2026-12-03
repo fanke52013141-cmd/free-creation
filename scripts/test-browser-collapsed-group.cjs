@@ -23,32 +23,66 @@ const { launchQaBrowser } = require('./qa-browser.cjs')
           props: { nodeType, title: nodeType, text: nodeType === 'text' ? '正文预览' : '' }
         })
       }
-      collapseGroup(editor, 'shape:preview-group')
-      editor.setCamera({ x: 0, y: 0, z: 1 }, { immediate: true })
+      editor.setCamera({ x: 0, y: 0, z: 0.6 }, { immediate: true })
+      window.collapseQaGroup = () => collapseGroup(editor, 'shape:preview-group', '测试资产全名')
+      window.readQaGroup = () => ['video', 'image', 'audio', 'processor', 'text'].map((type) => {
+        const shape = editor.getShape('shape:preview-' + type)
+        return { id: shape.id, x: shape.x, y: shape.y, index: shape.index, role: shape.meta.stackRole,
+          w: shape.props.w, h: shape.props.h, parentId: shape.parentId }
+      })
+      window.selectQaGroup = () => { editor.select('shape:preview-group') }
+      window.restoreStaleQaRole = () => {
+        editor.updateShape({ id: 'shape:preview-image', type: 'node-card', meta: { stackRole: 'member' } })
+      }
     })
-    const preview = page.locator('.node-combo-preview')
-    await preview.waitFor()
-    for (const kind of ['video', 'image', 'audio']) {
-      await page.waitForFunction((title) => document.querySelector('.node-combo-preview-title strong')?.textContent === title, kind)
-      assert.equal(await preview.count(), 1)
-      await page.evaluate(async (nodeType) => {
-        const { useEditorStore } = await import('/src/stores/editor.ts')
-        useEditorStore.getState().editor.deleteShape(`shape:preview-${nodeType}`)
-      }, kind)
+    const before = await page.evaluate(() => window.readQaGroup())
+    await page.evaluate(() => window.collapseQaGroup())
+    await page.locator('.canvas-combo-title').getByText('测试资产全名', { exact: true }).waitFor()
+    const front = page.locator('.node-card-wrap.stack-top')
+    await front.locator('[data-node-type="video"]').waitFor()
+    assert.equal(await front.locator('.node-header').isVisible(), true)
+    assert.equal(await front.locator('.node-body').isVisible(), true)
+    assert.equal(await page.locator('.collapsed-stack-layer').count(), 4)
+    const collapsed = await page.evaluate(() => window.readQaGroup())
+    const offsets = collapsed.map((shape) => shape.x).sort((a, b) => a - b)
+    assert.ok(offsets.slice(2).every((x, i) => Math.abs(x - offsets[i + 1] - (offsets[1] - offsets[0])) < 0.001))
+    const expandButton = page.getByRole('button', { name: '展开组合', exact: true })
+    assert.equal(await expandButton.locator('svg').getAttribute('width'), '14')
+    assert.equal(await expandButton.locator('svg rect').count(), 0)
+    await expandButton.click()
+    await front.waitFor({ state: 'detached' })
+    const layout = (shapes) => shapes.map(({ id, x, y, w, h, index }) => ({ id, x, y, w, h, index }))
+    assert.deepEqual(layout(await page.evaluate(() => window.readQaGroup())), layout(before))
+    await page.evaluate(() => window.collapseQaGroup())
+    await front.waitFor()
+    await page.evaluate(() => window.selectQaGroup())
+    await page.getByRole('button', { name: '取消组合', exact: true }).click()
+    await front.waitFor({ state: 'detached' })
+    assert.ok((await page.evaluate(() => window.readQaGroup())).every((shape) => !shape.role && shape.parentId.startsWith('page:')))
+    assert.equal(await page.locator('.collapsed-stack-layer').count(), 0)
+    await page.evaluate(() => window.restoreStaleQaRole())
+    for (const type of ['video', 'image', 'audio', 'processor', 'text']) {
+      await page.locator('[data-node-type="' + type + '"] .node-body').first().waitFor()
     }
-    await page.waitForFunction(() => document.querySelector('.node-combo-preview-text')?.textContent === '正文预览')
-    assert.equal(await page.locator('.node-combo-hint').count(), 0)
     await page.evaluate(async () => {
       const { useEditorStore } = await import('/src/stores/editor.ts')
-      useEditorStore.getState().editor.updateShape({
-        id: 'shape:preview-text', type: 'node-card', props: { nodeType: 'file', title: '其他节点' }
-      })
+      const { insertLibraryResourceById } = await import('/src/library/insertResource.ts')
+      const editor = useEditorStore.getState().editor
+      window.api.getLibraryResource = async () => ({ ok: true, data: {
+        id: 'qa-resource', formPreset: 'custom', selectedTitle: '资产库原始名称',
+        selectedRevisionId: 'qa-revision', selectedRevisionNumber: 1,
+        components: ['a', 'b'].map((id) => ({ id, role: id, valueType: 'text', text: id, metadata: {} }))
+      } })
+      window.api.materializeLibraryResource = async () => ({ ok: true, data: { usageId: 'qa-usage', componentAssets: [] } })
+      await insertLibraryResourceById(editor, 'qa-project', 'qa-resource', { x: 500, y: 400 })
     })
-    await page.waitForFunction(() => document.querySelector('.node-combo-preview-title strong')?.textContent === '其他节点')
-    await page.getByRole('button', { name: '展开组合', exact: true }).click()
-    await preview.waitFor({ state: 'detached' })
-    assert.equal(await page.locator('.node-card-wrap[data-node-id="shape:preview-text"].stack-top').count(), 0)
-    console.log('PASS: collapsed group preview priority, fallback and expand')
+    const assetGroup = page.locator('.canvas-group-outline').filter({ hasText: '资产库原始名称' })
+    await assetGroup.waitFor()
+    const collapseButton = assetGroup.getByRole('button', { name: '折叠组合', exact: true })
+    assert.equal(await collapseButton.locator('svg rect').count(), 3)
+    await collapseButton.click()
+    await page.locator('.canvas-combo-title').getByText('资产库原始名称', { exact: true }).waitFor()
+    console.log('PASS: full priority node, evenly spaced stack, asset name, expansion and cancellation')
   } finally {
     await browser.close()
   }

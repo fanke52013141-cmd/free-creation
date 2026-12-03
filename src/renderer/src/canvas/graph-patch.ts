@@ -1,3 +1,4 @@
+import { ungroupCanvasShapes } from './stack-collapse'
 // 外部 graph.patch 的权威应用层（F2）。
 // main 做结构预检与准入；这里用与 GUI 完全相同的节点 Spec、端口规则和 createEdge
 // 校验整批操作，全部通过后才原子应用（单个撤销步），任何一项失败不改变画布。
@@ -544,7 +545,7 @@ export function planGraphPatch(
       if (!group || group.type !== 'group') return fail(index, 'GROUP_NOT_FOUND', op.groupId)
       applySteps.push((ed) => {
         ed.markHistoryStoppingPoint('agent-group-delete')
-        ed.ungroupShapes([groupId])
+        ungroupCanvasShapes(ed, [groupId])
       })
       continue
     }

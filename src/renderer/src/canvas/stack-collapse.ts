@@ -1,9 +1,11 @@
 // 组合折叠：把分组内的节点卡片在画布上收拢成堆叠呈现。
 // 纯呈现层调整——只改形状位置、z 序和 meta 标记，不改图模型、连线与运行契约。
 // 展开前的布局保存在 group.meta.stackLayout，随画布文档持久化，重载后仍可展开。
-import type { Editor, TLShapeId } from 'tldraw'
+import type { Editor, TLShapeId, IndexKey } from 'tldraw'
 import type { NodeCardShape } from './NodeCardShape'
 import { markUndoPoint } from './history'
+import { getNodeType } from '../nodes/registry'
+import { projectNodeOutputs } from '../nodes/nodeValues'
 
 /** 堆叠时相邻卡片的错位步长（屏幕像素恒定，按 zoom 换算为页单位）。 */
 const STACK_STEP_PX = 20
@@ -16,6 +18,9 @@ type StackLayoutEntry = {
   id: string
   x: number
   y: number
+  w?: number
+  h?: number
+  index?: IndexKey
 }
 
 /** 折叠时被隐藏的组内连线（展开时恢复）。 */
@@ -74,6 +79,40 @@ function arrowsTouchingMembers(editor: Editor, memberIds: Set<TLShapeId>): TLSha
   return ids
 }
 
+const PREVIEW_KINDS = ['video', 'image', 'audio', 'text', 'markdown']
+
+function positionStack(editor: Editor, cards: NodeCardShape[], base: { x: number; y: number }, zoom: number): void {
+  const ranked = cards.slice().reverse().map((card) => ({
+    card,
+    result: Object.values(projectNodeOutputs(card)),
+    outputs: getNodeType(card.props.nodeType)?.ports.out ?? []
+  }))
+  const front = PREVIEW_KINDS.map((kind) =>
+    ranked.find(({ result }) => result.some((value) => value?.kind === kind)) ??
+    ranked.find(({ outputs }) => outputs.some((port) => port.type === kind))
+  ).find(Boolean)?.card ?? cards[cards.length - 1]
+  const highest = cards[cards.length - 1]
+  const stackIndex = (card: NodeCardShape): IndexKey =>
+    card.id === front.id ? highest.index : card.id === highest.id ? front.index : card.index
+  const members = cards.filter((card) => card.id !== front.id).sort((a, b) =>
+    stackIndex(a) < stackIndex(b) ? -1 : 1
+  )
+  const step = STACK_STEP_PX / zoom / members.length
+  editor.updateShapes(cards.map((card) => {
+    const isFront = card.id === front.id
+    const offset = isFront ? 0 : (members.length - members.indexOf(card)) * step
+    return {
+      id: card.id,
+      type: 'node-card' as const,
+      x: base.x + offset,
+      y: base.y + offset,
+      index: stackIndex(card),
+      props: { w: front.props.w, h: front.props.h },
+      meta: { ...card.meta, stackRole: isFront ? 'top' : 'member', stackCount: cards.length }
+    }
+  }))
+}
+
 /** 收拢分组：顶层卡片留在原位，其余成员向右下角逐层错位堆叠，只露最上层完整卡片。 */
 export function collapseGroup(editor: Editor, groupId: TLShapeId, label?: string): void {
   const cards = nodeCardsInGroup(editor, groupId)
@@ -83,40 +122,9 @@ export function collapseGroup(editor: Editor, groupId: TLShapeId, label?: string
 
   markUndoPoint(editor, 'before-collapse-group')
   const zoom = editor.getCamera().z || 1
-  const step = STACK_STEP_PX / zoom
   editor.run(() => {
-    const layout: StackLayoutEntry[] = cards.map((card) => ({ id: card.id, x: card.x, y: card.y }))
-    // getSortedChildIdsForParent 按 index 升序返回（画布从底到顶）。
-    // 首位卡必须是视觉最上层（数组末位，z 序天然最高），否则它会被
-    // 成员卡盖住，"折叠节点"的摘要永远看不见。
-    const topCard = cards[cards.length - 1]
-    const base = cards[0]
-    const members = cards.filter((card) => card.id !== topCard.id)
-    // 2026-11-06 用户裁决：堆叠总错位固定为 20px，节点再多也只在这段距离内插卡，
-    // 不再按成员数线性扩大堆叠范围。
-    const perCardStep = step / Math.max(1, cards.length - 1)
-    editor.updateShapes([
-      ...members.map((card, index) => ({
-        id: card.id,
-        type: 'node-card' as const,
-        x: base.x + (index + 1) * perCardStep,
-        y: base.y + (index + 1) * perCardStep,
-        meta: {
-          ...card.meta,
-          stackRole: 'member',
-          // meta 必须是纯 JSON：undefined 会让 tldraw 校验拒绝整次更新。
-          // 成员卡不消费该值，占位 0 即可。
-          stackCount: card.meta.stackCount ?? 0
-        }
-      })),
-      {
-        id: topCard.id,
-        type: 'node-card' as const,
-        x: base.x,
-        y: base.y,
-        meta: { ...topCard.meta, stackRole: 'top', stackCount: cards.length }
-      }
-    ])
+    const layout: StackLayoutEntry[] = cards.map(({ id, x, y, index, props }) => ({ id, x, y, index, w: props.w, h: props.h }))
+    positionStack(editor, cards, cards[0], zoom)
     // 组内连线整体隐形：折叠态是节点状态，连线两端只剩线头露出，很难看。
     // 原 opacity 记录在 group.meta.stackArrows，展开时恢复。
     const memberIds = new Set(cards.map((card) => card.id))
@@ -142,6 +150,7 @@ export function collapseGroup(editor: Editor, groupId: TLShapeId, label?: string
         stackLayout: layout,
         stackArrows: hiddenArrows,
         stackZoom: zoom,
+        stackPresentation: 2,
         ...(label ? { label } : {})
       }
     })
@@ -150,14 +159,13 @@ export function collapseGroup(editor: Editor, groupId: TLShapeId, label?: string
 }
 
 /** 展开分组：按折叠前保存的布局还原位置，恢复卡片标题与端口。 */
-export function expandGroup(editor: Editor, groupId: TLShapeId): void {
+export function expandGroup(editor: Editor, groupId: TLShapeId, markHistory = true): void {
   const cards = nodeCardsInGroup(editor, groupId)
   const layout = readLayout(editor, groupId)
-  if (cards.length < 2 || layout.length === 0) return
   const group = editor.getShape(groupId)
   if (!group) return
 
-  markUndoPoint(editor, 'before-expand-group')
+  if (markHistory) markUndoPoint(editor, 'before-expand-group')
   editor.run(() => {
     const restore = new Map(layout.map((entry) => [entry.id, entry]))
     editor.updateShapes(
@@ -168,6 +176,8 @@ export function expandGroup(editor: Editor, groupId: TLShapeId): void {
           type: 'node-card' as const,
           x: saved?.x ?? card.x,
           y: saved?.y ?? card.y,
+          index: saved?.index ?? card.index,
+          props: { w: saved?.w ?? card.props.w, h: saved?.h ?? card.props.h },
           // updateShape 的 meta 是合并语义，无法通过缺省键删除字段；显式写失效值。
           meta: { ...card.meta, stackRole: '' }
         }
@@ -189,7 +199,16 @@ export function expandGroup(editor: Editor, groupId: TLShapeId): void {
       )
     }
   })
-  markUndoPoint(editor, 'expand-group')
+  if (markHistory) markUndoPoint(editor, 'expand-group')
+}
+
+export function ungroupCanvasShapes(editor: Editor, groupIds: TLShapeId[]): void {
+  editor.run(() => {
+    for (const id of groupIds) {
+      if (isGroupCollapsed(editor, id)) expandGroup(editor, id, false)
+    }
+    editor.ungroupShapes(groupIds)
+  })
 }
 
 /** 把当前选中的多个节点先打组再收拢（保存为可复用内容后的默认呈现）。 */
@@ -241,6 +260,21 @@ export function reconcileCollapsedStacks(editor: Editor): void {
       (card) => (card.meta as Record<string, unknown> | undefined)?.stackRole === 'member'
     )
     const groupMeta = shape.meta as Record<string, unknown> | undefined
+    if (groupMeta?.stackPresentation !== 2 && members.length > 0) {
+      const layout = readLayout(editor, shape.id)
+      const originals = new Map<string, Pick<StackLayoutEntry, 'index' | 'w' | 'h'>>(
+        cards.map(({ id, index, props }) => [id, { index, w: props.w, h: props.h }])
+      )
+      editor.run(() => {
+        positionStack(editor, cards, top, zoom)
+        editor.updateShape({
+          id: shape.id, type: 'group',
+          meta: { ...shape.meta, stackPresentation: 2, stackZoom: zoom,
+            stackLayout: layout.map((entry) => ({ ...entry, ...originals.get(entry.id) })) }
+        })
+      }, { history: 'ignore' })
+      continue
+    }
     const lastZoom = typeof groupMeta?.stackZoom === 'number' ? groupMeta.stackZoom : zoom
 
     if (Math.abs(lastZoom - zoom) > 0.001) {
@@ -254,15 +288,15 @@ export function reconcileCollapsedStacks(editor: Editor): void {
           const dx = card.x - top.x
           const dy = card.y - top.y
           return (
-            Math.abs(dx - (index + 1) * oldStep) <= tol &&
-            Math.abs(dy - (index + 1) * oldStep) <= tol
+            Math.abs(dx - ((members.length - index) / members.length) * oldStep) <= tol &&
+            Math.abs(dy - ((members.length - index) / members.length) * oldStep) <= tol
           )
         })
         .map(({ card, index }) => ({
           id: card.id,
           type: 'node-card' as const,
-          x: top.x + (index + 1) * newStep,
-          y: top.y + (index + 1) * newStep
+          x: top.x + ((members.length - index) / members.length) * newStep,
+          y: top.y + ((members.length - index) / members.length) * newStep
         }))
       editor.run(
         () => {
@@ -290,8 +324,8 @@ export function reconcileCollapsedStacks(editor: Editor): void {
       const dx = card.x - top.x
       const dy = card.y - top.y
       if (
-        Math.abs(dx - (index + 1) * step) > tol ||
-        Math.abs(dy - (index + 1) * step) > tol
+        Math.abs(dx - ((members.length - index) / members.length) * step) > tol ||
+        Math.abs(dy - ((members.length - index) / members.length) * step) > tol
       ) {
         metaUpdatesForGroup.push({
           id: card.id,

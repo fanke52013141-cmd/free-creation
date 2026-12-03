@@ -7,6 +7,10 @@
 - GUI、CLI 和 MCP 的拆分模式复用 `unpackAndArchiveComposite`。操作记录 `composite.unpack.started/completed/failed`，通过同一 trace/span 关联预检与提交。成功仅在项目文件保存和库归档提交后发出，失败携带稳定阶段和原因码；不记录项目内容、节点配置、正文和素材路径。
 - 隔离文件与 SQLite 测试覆盖两个项目的版本映射、接线与快照重开，以及版本冲突和第二个项目写入失败时的回滚。真实 Electron 定向走查 `node scripts/acceptance/nf-user-walkthrough.cjs --unpack-only` 通过，GUI 确认后用 CLI 重新读取活动和未打开的两个项目，核对节点及连线，随后从 CLI 与 MCP 分别直接调用拆分，并重新读取磁盘核对结果。进程中断和安装包实测仍待覆盖。
 
+## 2026-12-03：画布折叠组合与资产标题
+
+取消折叠组合时，GUI 与桌面 `graph.patch` 的 `group.delete` 共用节点及连线恢复逻辑。复用画布保存、`graph.patch` 开始与终态、资源库读取及物化诊断。标题沿用已读取的资源版本，诊断字段无变化。隔离浏览器验证资产插入、折叠、展开、取消组合和残留折叠标记，图补丁与本地图接入测试通过。此用例未重新验证真实文件复制和磁盘重载。
+
 ## 2026-11-27（续）：外部上帝 Agent 优先优化（MCP core 档位 + 退役内置 builder + graph.patch 幽灵预览方案 A）
 
 - **影响范围**：`src/local-agent/mcp-profile.ts` & `src/local-agent/index.ts`（MCP 分层发现）、`src/main/agent-access/graph-patch-preview.ts` & `service.ts`（`graph.patch.propose` / `graph.patch.confirm` / `graph.patch.discard`）、`src/main/ipc/flow-agents.ipc.ts` & `FlowGraphPreviewPanel.tsx`（GUI 幽灵预览确认与取消）、`agentFlow.tsx` & `FlowBuilderControls.tsx`（退役内置 `builder` 创建入口）。

@@ -211,6 +211,8 @@ export function GroupOutlineLayer({
   useEffect(() => {
     let frame = 0
     let hiddenTimer = 0
+    let disposed = false
+    const attemptedAssetNames = new Set<TLShapeId>()
     let cachedHostBounds: DOMRect | null = hostRef.current?.getBoundingClientRect() ?? null
     const refreshHostBounds = (): void => {
       cachedHostBounds = hostRef.current?.getBoundingClientRect() ?? null
@@ -252,6 +254,24 @@ export function GroupOutlineLayer({
             .getSortedChildIdsForParent(shape.id)
             .filter((id) => editor.getShape(id)?.type === 'node-card')
           if (nodeIds.length < 2) continue
+          if (!label && !attemptedAssetNames.has(shape.id)) {
+            const sources = nodeIds.map((id) => editor.getShape(id)?.meta.librarySource as
+              { resourceId?: string; revisionId?: string; instanceId?: string } | undefined)
+            const source = sources[0]
+            if (source?.resourceId && source.instanceId &&
+                sources.every((item) => item?.instanceId === source.instanceId && item?.resourceId === source.resourceId)) {
+              attemptedAssetNames.add(shape.id)
+              void window.api.getLibraryResource({ resourceId: source.resourceId, revisionId: source.revisionId }).then((result) => {
+                if (disposed || !result.ok || !result.data) return
+                const group = editor.getShape(shape.id)
+                const title = result.data.selectedTitle
+                if (group?.type !== 'group' || group.meta.label || !title) return
+                editor.run(() => {
+                  editor.updateShape({ id: group.id, type: 'group', meta: { label: title } })
+                }, { history: 'ignore' })
+              }, () => {})
+            }
+          }
           if (collapsed) {
             nextCombos.push({
               id: shape.id,
@@ -355,6 +375,7 @@ export function GroupOutlineLayer({
     const offSession = editor.store.listen(update, { scope: 'session' })
     window.addEventListener('resize', onResize)
     return () => {
+      disposed = true
       offDocument()
       offSession()
       resizeObserver?.disconnect()
@@ -487,7 +508,7 @@ export function GroupOutlineLayer({
               toggleGroupCollapse(editor, outline.id)
             }}
           >
-            <Icon name="fold" size={14} />
+            <Icon name="fold" size={16} />
           </button>
         </div>
       ))}

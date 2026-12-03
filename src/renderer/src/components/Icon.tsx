@@ -689,8 +689,9 @@ const PATHS: Record<IconName, React.ReactNode> = {
   ),
   fold: (
     <>
-      <rect x="7.5" y="3.5" width="13" height="9" rx="2" />
-      <rect x="3.5" y="10.5" width="13" height="9" rx="2" />
+      <rect x="7" y="7" width="15" height="14" rx="2" fill="var(--group-icon-card, #171a21)" opacity=".6" />
+      <rect x="4.5" y="4.5" width="15" height="14" rx="2" fill="var(--group-icon-card, #171a21)" />
+      <rect x="2" y="2" width="15" height="14" rx="2" fill="var(--group-icon-card, #171a21)" />
     </>
   ),
   unfold: (

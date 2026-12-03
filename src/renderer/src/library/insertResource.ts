@@ -122,8 +122,11 @@ export async function insertResource(
     editor.run(() => {
       editor.createShapes(shapes)
       const ids: TLShapeId[] = nodes.map((node) => node.id)
-      if (ids.length > 1) editor.groupShapes(ids)
-      else editor.select(...ids)
+      if (ids.length > 1) {
+        const groupId = createShapeId()
+        editor.groupShapes(ids, { groupId })
+        editor.updateShape({ id: groupId, type: 'group', meta: { label: detail.selectedTitle } })
+      } else editor.select(...ids)
     })
     markUndoPoint(editor, 'insert-resource')
     editor.zoomToSelection({ animation: { duration: 200 } })

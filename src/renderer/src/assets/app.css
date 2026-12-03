@@ -1073,28 +1073,38 @@ select:focus-visible {
    图层容器 pointer-events: none，按钮必须显式恢复 auto。 */
 .canvas-group-collapse-btn {
   position: absolute;
-  top: calc(-26px * var(--group-zoom, 1));
+  bottom: calc(100% + 4px);
   right: 0;
+  pointer-events: auto;
+}
+
+.canvas-group-collapse-btn,
+.canvas-combo-frame .canvas-combo-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: calc(24px * var(--group-zoom, 1));
-  height: calc(20px * var(--group-zoom, 1));
+  flex: 0 0 auto;
+  width: 24px;
+  height: 20px;
   padding: 0;
   border: 1px solid rgba(231, 238, 247, 0.16);
   border-radius: 6px;
-  /* 固定淡背景（与卡片同族），悬浮只换图标颜色，不再整块变亮。 */
-  background: rgba(18, 23, 31, 0.72);
-  color: rgba(203, 213, 225, 0.78);
+  background: #171a21;
+  color: #a7b0bd;
   cursor: pointer;
-  pointer-events: auto;
   transition: color 0.15s ease, border-color 0.15s ease;
 }
 
-.canvas-group-collapse-btn:hover {
-  border-color: rgba(148, 197, 240, 0.45);
-  background: rgba(18, 23, 31, 0.72);
-  color: #cfe3f7;
+.canvas-group-collapse-btn:hover,
+.canvas-combo-frame .canvas-combo-btn:hover {
+  border-color: #555e6c;
+  color: #eef2f7;
+}
+
+.canvas-group-collapse-btn:focus-visible,
+.canvas-combo-frame .canvas-combo-btn:focus-visible {
+  outline: 1px solid #c1c9d5;
+  outline-offset: 2px;
 }
 
 /* 折叠组合外框（Stitch 设计稿规格）：细边框 + 微透明填充，
@@ -1167,27 +1177,6 @@ select:focus-visible {
   flex: 1 1 auto;
 }
 
-.canvas-combo-frame .canvas-combo-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 24px;
-  height: 20px;
-  padding: 0;
-  border: 1px solid rgba(231, 238, 247, 0.16);
-  border-radius: 6px;
-  background: rgba(18, 23, 31, 0.72);
-  color: rgba(203, 213, 225, 0.8);
-  cursor: pointer;
-  transition: color 0.15s ease, border-color 0.15s ease;
-}
-
-.canvas-combo-frame .canvas-combo-btn:hover {
-  border-color: rgba(148, 197, 240, 0.45);
-  background: rgba(18, 23, 31, 0.72);
-  color: #cfe3f7;
-}
-
 /* 展开在左、运行在右（标题行内顺序排列）。 */
 .canvas-combo-frame .canvas-combo-btn.canvas-combo-run {
   border-color: rgba(103, 208, 146, 0.36);
@@ -1200,70 +1189,11 @@ select:focus-visible {
   color: #a5e8c8;
 }
 
-.node-combo-preview {
-  display: flex;
-  flex: 1;
-  flex-direction: column;
-  gap: 8px;
-  min-height: 0;
-  overflow: hidden;
+.collapsed-stack-layer {
   pointer-events: none;
-  user-select: none;
-  color: #dfe7f2;
-}
-
-.node-combo-preview-title {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.node-combo-preview-title strong {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.node-combo-preview :is(img, video) {
-  flex: 1;
-  width: 100%;
-  min-height: 0;
-  object-fit: contain;
-}
-
-.node-combo-preview-text {
-  overflow: hidden;
-  overflow-wrap: anywhere;
-  white-space: pre-wrap;
-}
-
-.node-combo-preview-icon {
-  display: grid;
-  flex: 1;
-  place-items: center;
-  color: var(--node-accent, #9aa4b2);
-}
-
-/* 折叠堆叠的成员卡片：隐藏悬浮在卡片上方的标题行，堆叠只露卡片层级边缘。
-   首位卡（stack-top）在折叠态同样隐藏标题行：重叠时名称干脆不显示，
-   组合的标识由外框左上角的"可复用"徽标承担。 */
-.node-card-wrap.stack-member .node-header,
-.node-card-wrap.stack-top .node-header {
-  display: none;
-}
-
-/* 成员卡正文一并隐藏：错位露出的边缘只呈现卡片底面，不泄漏节点内容。
-   action bar 在 shell footer 区（node-body 之外），需一并隐藏。 */
-.node-card-wrap.stack-member .node-body,
-.node-card-wrap.stack-member .node-standard-action-bar,
-.node-card-wrap.stack-member .node-standard-identity {
-  visibility: hidden;
-}
-
-/* 折叠组合使用一个只读预览，操作按钮集中在组合标题栏。 */
-.node-card-wrap.stack-top .node-standard-identity,
-.node-card-wrap.stack-top .node-standard-action-bar {
-  display: none;
+  background: var(--node-card-bg, #151922);
+  border: 1px solid #3a4251;
+  border-radius: 12px;
 }
 
 /* 选框在相机变换层内绘制。使用透明底避免大面积背景重采样。 */

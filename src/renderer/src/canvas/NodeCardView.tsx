@@ -22,7 +22,7 @@ import { GenerationLoadingOverlay } from './GenerationLoadingOverlay'
 import type { NodeRunRecord } from '../engine/runRecord'
 import type { Editor } from 'tldraw'
 // NodeCard 卡片视图：头部（序号/图标/标题/状态灯）+ 类型化内容体 + 端口圆点 + 媒体预览浮层
-import { HTMLContainer, stopEventPropagation, useEditor, useValue, getPointerInfo } from 'tldraw'
+import { HTMLContainer, stopEventPropagation, useEditor, useValue, getPointerInfo, isShapeId } from 'tldraw'
 import { nodeOwnsPointer, nodeSelectableText, nodeTextField } from './node-pointer-policy'
 import { memo, useCallback, useEffect, useRef, useState, useMemo } from 'react'
 import { createPortal } from 'react-dom'
@@ -42,7 +42,6 @@ import { NODE_UI, STORYBOARD_UI, resolveNodeHeight } from './node-ui-tokens'
 import { nodeExecLabel } from './node-status'
 import { currentNodeFingerprint, successfulInputFingerprint } from '../engine/resultFreshness'
 import { projectNodeOutputs } from '../nodes/nodeValues'
-import { CollapsedGroupPreview } from './CollapsedGroupPreview'
 import { deriveNodeReadiness } from './node-readiness'
 import { readCompositeInstanceManifest } from '@shared/composite/outputs'
 import { CHAT_FEATURE_KEY } from '@shared/engine/models'
@@ -841,8 +840,10 @@ export function NodeCardView({ shape }: { shape: NodeCardShape }): React.JSX.Ele
     isSource
   ])
   const stackMeta = shape.meta as Record<string, unknown> | undefined
-  const stackMember = stackMeta?.stackRole === 'member'
-  const comboTop = stackMeta?.stackRole === 'top'
+  const stackRole = isShapeId(shape.parentId) && editor.getShape(shape.parentId)?.meta.collapsed === true
+    ? stackMeta?.stackRole
+    : undefined
+  const stackMember = stackRole === 'member'
   const visibleInPorts = stackMember || iterationSnapshot ? [] : inLayout.ports
   const visibleOutPorts = stackMember || iterationSnapshot ? [] : outLayout.ports
   const visibleInY = inLayout.offsets
@@ -884,6 +885,7 @@ export function NodeCardView({ shape }: { shape: NodeCardShape }): React.JSX.Ele
   )
 
   const autoFitEnabled =
+    !stackRole &&
     !isTemplateCard &&
     !isBoundaryMarker &&
     spec?.sizePolicy !== 'free' &&
@@ -892,6 +894,7 @@ export function NodeCardView({ shape }: { shape: NodeCardShape }): React.JSX.Ele
   // manual 节点不建 Observer，但仍须在旧项目迁移/超界写入时执行一次高度夹取并记录原始高度。
   useEffect(() => {
     if (
+      stackMember ||
       isTemplateCard ||
       isBoundaryMarker ||
       spec?.sizePolicy === 'free' ||
@@ -936,7 +939,8 @@ export function NodeCardView({ shape }: { shape: NodeCardShape }): React.JSX.Ele
     shape.meta.nodeHeightMode,
     shape.props.h,
     shape.props.nodeType,
-    spec?.sizePolicy
+    spec?.sizePolicy,
+    stackMember
   ])
 
   // 全节点统一高度边界；旧尺寸仅迁移几何，不改业务内容。
@@ -1172,16 +1176,20 @@ export function NodeCardView({ shape }: { shape: NodeCardShape }): React.JSX.Ele
     return 'is-flow-spotlight-dim'
   })
 
+  if (stackMember) {
+    return (
+      <HTMLContainer style={{ pointerEvents: 'none' }}>
+        <div className="collapsed-stack-layer" aria-hidden="true" style={{ width: shape.props.w, height: shape.props.h }} />
+      </HTMLContainer>
+    )
+  }
+
   return (
     <HTMLContainer style={{ pointerEvents: shape.opacity === 0 ? 'none' : 'all' }}>
       {/* 外层包一层无裁切的容器：端口圆点要压在卡片边缘外侧，不能被卡片 overflow:hidden 裁掉 */}
       <div
         className={`node-card-wrap ${selected ? 'is-selected' : ''} ${spotlightClass} ${shape.opacity === 0 ? 'is-opacity-hidden' : ''} ${isTemplateCard ? 'iteration-template-card' : ''} ${isBoundaryMarker ? 'iteration-boundary-marker' : ''} ${inTemplateContainer && !isTemplateCard && !isBoundaryMarker ? 'iteration-template-member' : ''} ${
-          (shape.meta as Record<string, unknown> | undefined)?.stackRole === 'member'
-            ? 'stack-member'
-            : ''
-        } ${
-          (shape.meta as Record<string, unknown> | undefined)?.stackRole === 'top'
+          stackRole === 'top'
             ? 'stack-top'
             : ''
         }`}
@@ -1385,7 +1393,7 @@ export function NodeCardView({ shape }: { shape: NodeCardShape }): React.JSX.Ele
               对话节点也必须能查看与其他节点相同的输入输出契约。标题必须和 openNodePanel 的
               去向一致——预演台从卡片按钮进，这里写「打开 3D 预演台」会是假提示。
               折叠组合的首位卡不提供单节点属性入口，组合级操作在右上角图标。 */}
-          {!comboTop && !iterationSnapshot && (
+          {!iterationSnapshot && (
             <button
               className="node-info-btn"
               title="查看输入输出说明"
@@ -1401,7 +1409,7 @@ export function NodeCardView({ shape }: { shape: NodeCardShape }): React.JSX.Ele
           )}
           {/* 弹性占位：运行与状态都固定在标题行的右侧。
               折叠组合的首位卡隐藏单节点状态与运行入口，组合级运行在右上角图标。 */}
-          {!comboTop && !iterationSnapshot && (
+          {!iterationSnapshot && (
             <>
               {shape.meta.nodeHeightMode === 'manual' && (
                 <button
@@ -1502,43 +1510,37 @@ export function NodeCardView({ shape }: { shape: NodeCardShape }): React.JSX.Ele
                   openDescription={openDescription}
                 >
                   <div ref={bodyRef} className="node-body">
-                    {comboTop ? (
-                      <CollapsedGroupPreview groupId={shape.parentId} />
-                    ) : (
-                      <>
-                        {!hasDedicatedInputSurface && (
-                          <ConnectedInputPreview
-                            editor={editor}
-                            shape={shape}
-                            openPreview={openMediaPreview}
-                          />
-                        )}
-                        <div className="node-body-content">
-                          <FlowReviewFeedback shape={shape} />
-                          {isTemplateCard ? (
-                            <div
-                              onDoubleClick={(e) => {
-                                e.stopPropagation()
-                                toggleIterationTemplate(editor, shape)
-                              }}
-                            >
-                              <IterationTemplateBody shape={shape} />
-                            </div>
-                          ) : iterationSnapshot ? (
-                            <IterationSnapshotBody shape={shape} />
-                          ) : readFlowAssetSnapshot(shape) ? (
-                            <FixedFlowAssetBody shape={shape} openPreview={openMediaPreview} />
-                          ) : (
-                            <MemoizedNodeBody
-                              Body={spec.Body}
-                              shape={shape}
-                              openPreview={openMediaPreview}
-                              upstreamToken={readinessState.upstreamRefs}
-                            />
-                          )}
-                        </div>
-                      </>
+                    {!hasDedicatedInputSurface && (
+                      <ConnectedInputPreview
+                        editor={editor}
+                        shape={shape}
+                        openPreview={openMediaPreview}
+                      />
                     )}
+                    <div className="node-body-content">
+                      <FlowReviewFeedback shape={shape} />
+                      {isTemplateCard ? (
+                        <div
+                          onDoubleClick={(e) => {
+                            e.stopPropagation()
+                            toggleIterationTemplate(editor, shape)
+                          }}
+                        >
+                          <IterationTemplateBody shape={shape} />
+                        </div>
+                      ) : iterationSnapshot ? (
+                        <IterationSnapshotBody shape={shape} />
+                      ) : readFlowAssetSnapshot(shape) ? (
+                        <FixedFlowAssetBody shape={shape} openPreview={openMediaPreview} />
+                      ) : (
+                        <MemoizedNodeBody
+                          Body={spec.Body}
+                          shape={shape}
+                          openPreview={openMediaPreview}
+                          upstreamToken={readinessState.upstreamRefs}
+                        />
+                      )}
+                    </div>
                   </div>
                 </NodeCardShell>
               )}

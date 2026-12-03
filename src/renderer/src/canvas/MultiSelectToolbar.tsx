@@ -1,3 +1,4 @@
+import { ungroupCanvasShapes } from './stack-collapse'
 import { createShapeId, type Editor, type TLShapeId } from 'tldraw'
 import { Icon } from '../components/Icon'
 import { applyBackdropAction } from './backdrop-actions'
@@ -125,7 +126,7 @@ export function MultiSelectToolbar({
   const handleUngroup = (): void => {
     if (!selectedGroupIds.length) return
     editor.markHistoryStoppingPoint('ungroup-nodes')
-    editor.ungroupShapes(selectedGroupIds)
+    ungroupCanvasShapes(editor, selectedGroupIds)
   }
 
   return (
