@@ -1112,16 +1112,23 @@ select:focus-visible {
   outline-offset: 2px;
 }
 
-/* 折叠组合容器承载标题与按钮，边界由堆叠卡片和选框呈现。 */
+/* 折叠组合的虚线从标题栏下方开始。 */
 .canvas-combo-frame {
   position: absolute;
   display: flex;
   flex-direction: column;
   border-radius: 14px;
-  /* 折叠组合外框：比画布亮一档、接近卡片材质的实底，堆叠遮挡时仍能读出边界。 */
   background: transparent;
   box-shadow: 0 16px 38px rgba(0, 0, 0, 0.35);
   pointer-events: none;
+}
+
+.canvas-combo-frame::before {
+  content: '';
+  position: absolute;
+  inset: 26px 0 0;
+  border: 1px dashed #a4afb9;
+  border-radius: inherit;
 }
 
 /* 2026-11-06 标题行：左侧沿用原分组名（灰色、可双击改名），右侧展开/运行。 */

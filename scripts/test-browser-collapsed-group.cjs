@@ -63,9 +63,13 @@ const { launchQaBrowser } = require('./qa-browser.cjs')
     await page.evaluate(() => window.collapseQaGroup())
     await front.waitFor()
     await page.evaluate(() => window.selectQaGroup())
-    const dashedSelection = page.locator('.canvas-selection-underlay rect[stroke-dasharray]')
-    await dashedSelection.waitFor()
-    assert.equal(await page.locator('.canvas-combo-frame').evaluate((frame) => getComputedStyle(frame).borderTopStyle), 'none')
+    const comboFrame = page.locator('.canvas-combo-frame')
+    const borders = () => comboFrame.evaluate((frame) => [
+      getComputedStyle(frame).borderTopStyle,
+      getComputedStyle(frame, '::before').borderTopStyle
+    ])
+    assert.deepEqual(await borders(), ['none', 'dashed'])
+    assert.equal(await page.locator('.canvas-selection-underlay').count(), 0)
     await page.getByRole('button', { name: '取消组合', exact: true }).click()
     await front.waitFor({ state: 'detached' })
     assert.ok((await page.evaluate(() => window.readQaGroup())).every((shape) => !shape.role && shape.parentId.startsWith('page:')))

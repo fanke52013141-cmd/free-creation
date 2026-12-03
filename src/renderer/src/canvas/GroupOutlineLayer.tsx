@@ -82,7 +82,13 @@ export function CanvasSelectionBackground({
   // node-card（或所选 group 的直属 node-card 子项）重新计算，避免框选范围吞掉连线。
   const selectedNodeBounds = useValue(
     'selected node-only bounds for selection backdrop',
-    () => selectionBoundsForNodes(editor, selectedNodeIds(editor)),
+    () => {
+      const selected = editor.getSelectedShapes()
+      if (selected.length === 1 && selected[0].type === 'group' && selected[0].meta.collapsed === true) {
+        return null
+      }
+      return selectionBoundsForNodes(editor, selectedNodeIds(editor))
+    },
     [editor]
   )
   const zoom = useValue('selection backdrop zoom', () => editor.getCamera().z || 1, [editor])
