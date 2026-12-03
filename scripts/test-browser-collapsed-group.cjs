@@ -31,14 +31,21 @@ const { launchQaBrowser } = require('./qa-browser.cjs')
           w: shape.props.w, h: shape.props.h, parentId: shape.parentId }
       })
       window.selectQaGroup = () => { editor.select('shape:preview-group') }
+      window.focusQaGroup = (focused) => { editor.setFocusedGroup(focused ? 'shape:preview-group' : null) }
       window.restoreStaleQaRole = () => {
         editor.updateShape({ id: 'shape:preview-image', type: 'node-card', meta: { stackRole: 'member' } })
       }
     })
     const before = await page.evaluate(() => window.readQaGroup())
+    await page.evaluate(() => window.focusQaGroup(true))
+    const nativeOutline = page.locator('.canvas-page .tl-group')
+    await nativeOutline.waitFor({ state: 'attached' })
+    assert.equal(await nativeOutline.isVisible(), false)
+    await page.evaluate(() => window.focusQaGroup(false))
     await page.evaluate(() => window.collapseQaGroup())
     await page.locator('.canvas-combo-title').getByText('测试资产全名', { exact: true }).waitFor()
     const front = page.locator('.node-card-wrap.stack-top')
+    assert.equal(await page.locator('.canvas-combo-frame').evaluate((frame) => getComputedStyle(frame).borderTopWidth), '0px')
     await front.locator('[data-node-type="video"]').waitFor()
     assert.equal(await front.locator('.node-header').isVisible(), true)
     assert.equal(await front.locator('.node-body').isVisible(), true)

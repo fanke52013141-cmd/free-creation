@@ -1025,6 +1025,11 @@ select:focus-visible {
   box-shadow: none;
 }
 
+/* The application draws the group outline, including while editing its members. */
+.canvas-page .tl-group {
+  display: none;
+}
+
 /* 分组名标签：位于框上边缘外 26px 处（与 GroupOutlineLayer 的双击命中带
    LABEL_BAND_TOP=26 对齐），双击进入重命名。 */
 .canvas-group-outline > span {
@@ -1107,13 +1112,11 @@ select:focus-visible {
   outline-offset: 2px;
 }
 
-/* 折叠组合外框（Stitch 设计稿规格）：细边框 + 微透明填充，
-   区别于展开态分组框；本身不占交互，徽标与按钮显式恢复 auto。 */
+/* 折叠组合容器承载标题与按钮，边界由堆叠卡片和选框呈现。 */
 .canvas-combo-frame {
   position: absolute;
   display: flex;
   flex-direction: column;
-  border: 1px solid rgba(140, 160, 190, 0.3);
   border-radius: 14px;
   /* 折叠组合外框：比画布亮一档、接近卡片材质的实底，堆叠遮挡时仍能读出边界。 */
   background: transparent;
