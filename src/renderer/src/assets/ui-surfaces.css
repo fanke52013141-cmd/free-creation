@@ -8,14 +8,15 @@
 
 /* ── P0: theme boundary ────────────────────────────────────────────────── */
 .canvas-theme-light {
+  --control-surface: var(--sunk);
+  --control-hover: #e7ecf1;
+  --control-pressed: #dde4ec;
+  --control-selected: #e1e7ee;
+  --control-edge: #8b96a5;
+  --control-focus: #47788a;
+  --control-danger: #a52835;
+  --surface-divider: #d7dce2;
   --node-identity-strength: 55%;
-  --bg: #f4f0e9;
-  --card: #fffdfa;
-  --card-hover: #f5f1ea;
-  --sunk: #eee9e0;
-  --panel: #faf7f1;
-  --surface-1: #f7f3ec;
-  --surface-2: #ece6dc;
   --line: rgba(42, 55, 67, 0.14);
   --border-soft: rgba(42, 55, 67, 0.18);
   --txt: #17232d;
@@ -25,18 +26,6 @@
   --elevation-float: 0 18px 46px rgba(50, 43, 34, 0.17);
 }
 
-.canvas-theme-light .node-card {
-  border: 1px solid #d7dce2;
-  /* 浅色米黄画布上的悬浮磨砂玻璃：保持既有暖白底，边框统一中性灰。 */
-  background: rgba(252, 249, 243, 0.82);
-  -webkit-backdrop-filter: blur(14px) saturate(1.25);
-  backdrop-filter: blur(14px) saturate(1.25);
-  box-shadow:
-    0 4px 12px -2px rgba(58, 49, 38, 0.08),
-    0 16px 36px -6px rgba(58, 49, 38, 0.16),
-    inset 0 1px 0 rgba(255, 255, 255, 0.8);
-}
-
 .canvas-theme-light .node-title,
 .canvas-theme-light .asset-empty > span,
 .canvas-theme-light .crop-empty > span {
@@ -44,21 +33,21 @@
 }
 
 .canvas-theme-light .node-seq {
-  border-color: color-mix(in srgb, var(--node-accent, var(--brand)) 48%, transparent);
-  background: color-mix(in srgb, var(--node-accent, var(--brand)) 11%, #fffdfa);
-  color: color-mix(in srgb, var(--node-accent, var(--brand)) 78%, #17232d);
+  border-color: color-mix(in srgb, var(--node-accent, #42b9f5) 48%, transparent);
+  background: color-mix(in srgb, var(--node-accent, #42b9f5) 11%, var(--card));
+  color: color-mix(in srgb, var(--node-accent, #42b9f5) 78%, #17232d);
 }
 
 .canvas-theme-light .node-card-wrap.is-selected::after {
-  border-color: color-mix(in srgb, var(--node-accent, var(--brand)) 78%, #17232d);
+  border-color: color-mix(in srgb, var(--node-accent, #42b9f5) 78%, #17232d);
   box-shadow:
-    0 0 0 1px color-mix(in srgb, var(--node-accent, var(--brand)) 18%, transparent),
-    0 0 18px color-mix(in srgb, var(--node-accent, var(--brand)) 15%, transparent);
+    0 0 0 1px color-mix(in srgb, var(--node-accent, #42b9f5) 18%, transparent),
+    0 0 18px color-mix(in srgb, var(--node-accent, #42b9f5) 15%, transparent);
 }
 
 .canvas-theme-light .node-card-wrap:hover .node-info-btn,
 .canvas-theme-light .node-card-wrap.is-selected .node-info-btn {
-  color: color-mix(in srgb, var(--node-accent, var(--brand)) 82%, #17232d);
+  color: color-mix(in srgb, var(--node-accent, #42b9f5) 82%, #17232d);
 }
 
 .canvas-theme-light .node-card textarea,
@@ -103,7 +92,7 @@
 }
 
 .canvas-theme-light .node-status {
-  box-shadow: 0 0 0 2px #fffdfa;
+  box-shadow: 0 0 0 2px var(--card);
 }
 
 .canvas-theme-light .node-card .btn-ghost.small {
@@ -130,7 +119,7 @@
 .node-contract-panel,
 .chat-side-panel {
   border-left-color: rgba(231, 238, 247, 0.12);
-  background: var(--canvas-surface);
+  background: var(--panel);
   opacity: 1;
   backdrop-filter: none;
   -webkit-backdrop-filter: none;
@@ -157,7 +146,7 @@
   height: 20px;
   border: 0;
   background: transparent;
-  color: var(--txt-dim);
+  color: var(--muted);
 }
 
 /* 所有侧栏标题共用同一条垂直中线，SVG 不参与文字基线排版。 */
@@ -254,14 +243,16 @@
   height: 30px;
   border-color: transparent;
   border-radius: 8px;
+  background: var(--control-surface);
+  color: var(--muted);
 }
 
 .side-panel-close:hover,
 .csp-icon-btn:hover,
 .csp-close:hover {
   border-color: rgba(231, 238, 247, 0.12);
-  background: rgba(255, 255, 255, 0.065);
-  color: #edf5fb;
+  background: var(--control-hover);
+  color: var(--txt);
 }
 
 .side-panel-body,
@@ -324,7 +315,7 @@
 
 .side-panel-secondary:hover:not(:disabled) {
   border-color: rgba(105, 208, 255, 0.38);
-  background: rgba(66, 185, 245, 0.09);
+  background: var(--control-hover);
   color: #e9f8ff;
 }
 
@@ -361,7 +352,7 @@
 
 .contract-tabs button.active {
   border-color: rgba(98, 199, 246, 0.2);
-  background: rgba(66, 185, 245, 0.14);
+  background: var(--control-hover);
   color: #c1edff;
 }
 
@@ -444,7 +435,7 @@
 .engine-errors,
 .media-preview-box {
   border-color: rgba(231, 238, 247, 0.13);
-  background: linear-gradient(145deg, rgba(43, 49, 58, 0.98), rgba(22, 26, 32, 0.98));
+  background: var(--card);
   box-shadow: var(--elevation-float);
   backdrop-filter: blur(18px);
 }
@@ -456,8 +447,7 @@
 
 /* 2026-11-21 弹窗统一：遮罩规格见 app.css 主规则 */
 .media-preview-mask {
-  background: rgba(5, 8, 14, 0.62);
-  backdrop-filter: blur(8px);
+  background: var(--canvas-surface);
 }
 
 .media-preview-title {
@@ -507,7 +497,7 @@
   max-width: 100%;
   max-height: 100%;
   border-radius: 8px;
-  background: #05070a;
+  background: var(--card);
   object-fit: contain;
 }
 
@@ -585,7 +575,7 @@
 .gw-panel :is(input, select, textarea):focus {
   outline: none;
   border-color: rgba(99, 202, 249, 0.62);
-  box-shadow: 0 0 0 3px rgba(66, 185, 245, 0.1);
+  box-shadow: 0 0 0 3px var(--control-focus);
 }
 
 .contract-settings-code,
@@ -624,7 +614,7 @@
 .media-result-tile.selected,
 .media-result-tile.compare {
   border-color: rgba(101, 205, 250, 0.78);
-  box-shadow: 0 0 0 2px rgba(66, 185, 245, 0.11);
+  box-shadow: 0 0 0 2px var(--node-edge);
 }
 
 .media-result-tile:hover {
@@ -651,7 +641,7 @@
 .history-card {
   border-color: rgba(231, 238, 247, 0.11);
   border-radius: 10px;
-  background: var(--bg);
+  background: var(--card);
   box-shadow: none;
   transition:
     border-color 140ms ease,
@@ -660,8 +650,7 @@
 }
 
 .asset-card:hover {
-  border-color: rgba(119, 207, 250, 0.32);
-  background: rgba(66, 185, 245, 0.055);
+  border-color: var(--control-edge);
   transform: none;
 }
 
@@ -756,7 +745,7 @@
 .media-result-tile.selected {
   border-color: rgba(130, 219, 255, 0.88);
   box-shadow:
-    0 0 0 1px rgba(66, 185, 245, 0.22),
+    0 0 0 1px var(--node-edge),
     inset 0 1px rgba(255, 255, 255, 0.06);
 }
 
@@ -774,7 +763,7 @@
 }
 
 .canvas-theme-light .node-card-wrap {
-  --node-status-ring: #fffdfa;
+  --node-status-ring: var(--card);
 }
 
 .canvas-theme-light .media-result-summary strong {
@@ -789,19 +778,11 @@
 
 /* 浅色画布必须连同导航层一起切换；不能保留深色孤岛。 */
 .canvas-page.canvas-theme-light {
-  --bg: #f4f0e9;
-  --card: #fffdfa;
-  --card-hover: #f5f1ea;
-  --sunk: #eee9e0;
-  --panel: #faf7f1;
-  --surface-1: #f7f3ec;
-  --surface-2: #ece6dc;
   --line: rgba(42, 55, 67, 0.14);
   --border-soft: rgba(42, 55, 67, 0.18);
   --txt: #17232d;
   --muted: #657382;
   --txt-dim: #7d8a97;
-  background: #f4f0e9;
 }
 
 .canvas-page.canvas-theme-light .canvas-topbar {
@@ -1123,8 +1104,8 @@
   padding: 22px;
   border: 1px solid rgba(148, 163, 184, 0.22);
   border-radius: 20px;
-  color: #e7edf5;
-  background: linear-gradient(155deg, #151b28, #0e121c 72%);
+  color: var(--txt);
+  background: var(--card);
   box-shadow:
     0 24px 80px rgba(0, 0, 0, 0.48),
     inset 0 1px rgba(255, 255, 255, 0.045);
@@ -1727,13 +1708,13 @@ button {
 :is(.node-card, .side-panel, .node-contract-panel, .chat-side-panel, .gw-panel, .director-studio)
   select:hover {
   border-color: rgba(111, 207, 249, 0.42);
-  background-color: rgba(66, 185, 245, 0.08);
+  background-color: var(--control-hover);
 }
 
 :is(.node-card, .side-panel, .node-contract-panel, .chat-side-panel, .gw-panel, .director-studio)
   select:focus {
   border-color: rgba(99, 202, 249, 0.8);
-  box-shadow: 0 0 0 3px rgba(66, 185, 245, 0.14);
+  box-shadow: 0 0 0 3px var(--control-focus);
   outline: none;
 }
 
@@ -1747,14 +1728,13 @@ button {
   select
   option {
   background: var(--canvas-raised-surface);
-  color: #f1f4f7;
+  color: var(--txt);
 }
 
 .canvas-theme-light
   :is(.node-card, .side-panel, .node-contract-panel, .chat-side-panel, .gw-panel, .director-studio)
   select
   option {
-  background: #fffdfa;
   color: #263743;
 }
 
@@ -2365,13 +2345,13 @@ button {
   box-shadow:
     0 8px 24px -4px rgba(0, 0, 0, 0.45),
     0 24px 48px -8px rgba(0, 0, 0, 0.55),
-    0 0 26px color-mix(in srgb, var(--node-accent, var(--brand)) 16%, transparent);
+    0 0 26px color-mix(in srgb, var(--node-accent, #42b9f5) 16%, transparent);
 }
 
 /* 选中框保留轻描边；多选工具栏负责提示操作范围。 */
 .tl-selection__fg__outline {
   fill: none !important;
-  stroke: color-mix(in srgb, var(--brand) 85%, white) !important;
+  stroke: var(--txt) !important;
   stroke-width: 1.5px !important;
   stroke-dasharray: none !important;
   stroke-linecap: round;
@@ -2694,7 +2674,7 @@ button {
 .node-card.type-image-crop .crop-inline-preview {
   border: 0;
   border-radius: 10px;
-  background: #0c1114;
+  background: var(--card);
   box-shadow: inset 0 0 0 1px rgba(134, 239, 172, 0.12);
 }
 
@@ -2760,7 +2740,7 @@ button {
 .node-card.type-file .file-asset-binary {
   border: 0;
   border-radius: 10px;
-  background: #0c1114;
+  background: var(--card);
   box-shadow: inset 0 0 0 1px rgba(103, 232, 249, 0.11);
 }
 
@@ -3499,15 +3479,8 @@ button {
 .canvas-theme-light,
 .canvas-page.canvas-theme-light {
   color-scheme: light;
-  --canvas-surface: #eef2f5;
   --canvas-drawer-shadow: -6px 3px 18px rgb(24 33 45 / 12%);
   --bg: var(--canvas-surface);
-  --card: #ffffff;
-  --card-hover: #f6f8fa;
-  --sunk: #e5eaee;
-  --panel: #f8fafb;
-  --surface-1: #f5f7f9;
-  --surface-2: #e9eef2;
   --line: rgba(35, 52, 66, 0.14);
   --border-soft: rgba(35, 52, 66, 0.18);
   --txt: #17212b;
@@ -3515,7 +3488,6 @@ button {
   --txt-dim: #7a8792;
   --elevation-1: 0 8px 24px rgba(31, 47, 61, 0.1);
   --elevation-float: 0 16px 42px rgba(31, 47, 61, 0.14);
-  background: #eef2f5;
 }
 
 .canvas-theme-light .tl-background {
@@ -3532,14 +3504,6 @@ button {
   border-bottom-color: rgba(35, 52, 66, 0.13);
   background: rgba(255, 255, 255, 0.9);
   box-shadow: 0 4px 18px rgba(31, 47, 61, 0.08);
-}
-
-.canvas-theme-light .node-card {
-  border: 1px solid #d7dce2;
-  background: rgba(255, 255, 255, 0.96);
-  box-shadow: 0 6px 20px rgba(31, 47, 61, 0.11);
-  -webkit-backdrop-filter: none;
-  backdrop-filter: none;
 }
 
 .canvas-theme-light :is(.node-palette, .palette-node-scroll) {
@@ -4316,20 +4280,20 @@ button {
 
 .node-card.type-image-split .image-split-quick-preview {
   border-color: color-mix(in srgb, var(--node-accent) 35%, transparent);
-  background: linear-gradient(145deg, color-mix(in srgb, var(--node-accent) 11%, #202630), #171b23);
+  background: linear-gradient(180deg, var(--card), var(--control-hover));
 }
 
 /* 2026-11-02 用户裁决：拆分节点预览框一律中性白，不使用节点强调色；
    空态已不渲染网格预览（统一身份块），网格线仅存在于有图预览之下，一并去色。 */
 .node-card.type-image-split .image-split-quick-grid {
   border-color: rgba(255, 255, 255, 0.28);
-  background-color: #171c24;
+  background-color: var(--card);
   background-image: none;
 }
 
 .node-card.type-image-split .image-split-quick-controls input {
   border-color: var(--line);
-  background: #1c222b;
+  background: var(--control-surface);
 }
 
 .node-card:is(.type-image-gen, .type-image-edit, .type-video) .gen-panel {
@@ -4364,7 +4328,7 @@ button {
 .node-card:is(.type-image-gen, .type-image-edit, .type-video) :is(.gen-prompt, .gen-textarea) {
   border-color: color-mix(in srgb, var(--node-accent) 22%, var(--line));
   border-radius: 8px;
-  background: #1a1f28;
+  background: var(--card);
 }
 
 /* 视频节点：去掉生成面板外框（用户要求只保留三个分组框），按钮/分组与卡片同宽 */
@@ -4510,11 +4474,7 @@ button {
 .node-card.type-director .director-node-preview {
   border: 1px solid color-mix(in srgb, var(--node-accent) 29%, transparent);
   border-radius: 10px;
-  background: linear-gradient(
-    150deg,
-    color-mix(in srgb, var(--node-accent) 8%, #232832),
-    #171b23 78%
-  );
+  background: linear-gradient(180deg, var(--card), var(--control-hover));
 }
 
 .node-card.type-director .director-node-frame {
@@ -4643,7 +4603,7 @@ button {
   border: 1px solid rgba(51, 65, 85, 0.72);
   border-radius: 8px;
   background: rgba(30, 41, 59, 0.82);
-  color: #e2e8f0;
+  color: var(--txt);
   font-size: 11px;
   font-weight: 550;
   letter-spacing: 0;
@@ -4786,7 +4746,7 @@ button {
 
 .node-card.type-image-crop .crop-inline-preview {
   border-color: color-mix(in srgb, var(--node-accent) 26%, #3c4652);
-  background-color: #161b23;
+  background-color: var(--card);
   background-image:
     linear-gradient(color-mix(in srgb, var(--node-accent) 7%, transparent) 1px, transparent 1px),
     linear-gradient(
@@ -5372,7 +5332,7 @@ button {
   font-variant-numeric: tabular-nums;
 }
 .resource-queue-summary:focus-visible {
-  outline: 2px solid var(--brand);
+  outline: 2px solid var(--control-focus);
   outline-offset: 2px;
 }
 
@@ -5534,12 +5494,17 @@ button {
   border-top: 1px solid var(--line);
 }
 
-.side-panel :is(.asset-filter-tab.active, .assets-toolbar-btn.active, .asset-card.selected),
+.side-panel :is(.asset-filter-tab.active, .assets-toolbar-btn.active),
 .node-contract-panel .contract-tabs button.active,
 .run-card-actions button[aria-expanded='true'] {
-  background: var(--node-surface);
+  background: var(--control-selected);
   color: var(--txt);
-  border-color: var(--border-soft);
+  border-color: var(--muted);
+}
+
+.side-panel .asset-card.selected {
+  background: var(--card);
+  border-color: var(--muted);
 }
 
 .side-panel .asset-filter-tab.active .asset-filter-count {

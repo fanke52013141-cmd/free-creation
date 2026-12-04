@@ -3,8 +3,8 @@
   position: fixed;
   inset: 0;
   z-index: calc(var(--z-modal, 60) - 2);
-  background: var(--canvas-surface);
-  color: #e7ebf2;
+  background: var(--card);
+  color: var(--txt);
   display: flex;
   flex-direction: column;
   overflow: hidden;
@@ -19,7 +19,7 @@
   gap: 12px;
   padding: 0 14px;
   background: var(--canvas-raised-surface);
-  border-bottom: 1px solid #252b36;
+  border-bottom: 1px solid var(--node-edge);
 }
 
 .ass-topbar-left,
@@ -91,7 +91,7 @@
   padding: 2px;
   border-radius: 7px;
   background: var(--canvas-surface);
-  border: 1px solid #252b36;
+  border: 1px solid var(--node-edge);
   overflow-x: auto;
   scrollbar-width: none;
 }
@@ -140,7 +140,7 @@
 }
 .ass-ghost-btn:hover {
   background: #1d2430;
-  color: #e7ebf2;
+  color: var(--txt);
   border-color: #3a4557;
 }
 .ass-ghost-btn.is-active {
@@ -155,7 +155,7 @@
   gap: 12px;
   padding: 8px 16px;
   background: var(--canvas-surface);
-  border-bottom: 1px solid #252b36;
+  border-bottom: 1px solid var(--node-edge);
   font-size: 11.5px;
 }
 .ass-history-label {
@@ -193,7 +193,7 @@
   flex-direction: column;
   min-height: 0;
   background: var(--canvas-surface);
-  border-right: 1px solid #252b36;
+  border-right: 1px solid var(--node-edge);
 }
 
 .ass-io-half {
@@ -203,7 +203,7 @@
 }
 .ass-io-inputs {
   flex: 0 0 44%;
-  border-bottom: 1px solid #252b36;
+  border-bottom: 1px solid var(--node-edge);
 }
 .ass-io-outputs {
   flex: 1 1 0;
@@ -324,7 +324,7 @@
 
 .ass-io-footer {
   padding: 10px 14px 12px;
-  border-top: 1px solid #252b36;
+  border-top: 1px solid var(--node-edge);
   background: var(--canvas-raised-surface);
   flex-shrink: 0;
 }
@@ -399,7 +399,7 @@
   width: 100%;
   padding: 16px;
   border-radius: 10px;
-  border: 1px solid #252b36;
+  border: 1px solid var(--node-edge);
   background: var(--canvas-raised-surface);
   color: #e7ebf2;
   font-size: 13px;
@@ -432,7 +432,7 @@
   flex-direction: column;
   align-items: center;
   gap: 10px;
-  color: #8b95a5;
+  color: var(--muted);
   font-size: 13px;
 }
 .ass-stage-media {
@@ -518,7 +518,7 @@
   gap: 8px;
   padding: 8px 12px;
   background: var(--canvas-raised-surface);
-  border-bottom: 1px solid #252b36;
+  border-bottom: 1px solid var(--node-edge);
 }
 .ass-artifact-title {
   font-size: 12px;
@@ -566,7 +566,7 @@
   gap: 8px;
   padding: 12px 24px 14px;
   background: var(--canvas-raised-surface);
-  border-top: 1px solid #252b36;
+  border-top: 1px solid var(--node-edge);
 }
 .ass-chat-input {
   flex: 1 1 0;
@@ -575,7 +575,7 @@
   border-radius: 8px;
   border: 1px solid #2b3444;
   background: var(--canvas-surface);
-  color: #e7ebf2;
+  color: var(--txt);
   font-size: 12.5px;
   outline: none;
 }
@@ -603,7 +603,7 @@
   display: block;
   font-size: 11.5px;
   font-weight: 600;
-  color: #8b95a5;
+  color: var(--muted);
   margin-bottom: 6px;
 }
 .ass-prompt-input {
@@ -612,7 +612,7 @@
   border-radius: 8px;
   border: 1px solid #252d3b;
   background: var(--canvas-raised-surface);
-  color: #e7ebf2;
+  color: var(--txt);
   font-size: 12.5px;
   line-height: 1.55;
   resize: vertical;

@@ -14,7 +14,7 @@
   background: var(--canvas-raised-surface);
 
 
-  border-bottom: 1px solid #252b36;
+  border-bottom: 1px solid var(--node-edge);
   pointer-events: auto;
 }
 
@@ -45,7 +45,7 @@
   height: 28px;
   padding: 0 10px;
   border-radius: 6px;
-  border: 1px solid #252b36;
+  border: 1px solid var(--node-edge);
   background: var(--canvas-raised-surface);
   color: #8b95a5;
   font-size: 12px;
@@ -146,16 +146,16 @@
   gap: 6px;
   flex-shrink: 0;
   padding-left: 10px;
-  border-left: 1px solid #252b36;
+  border-left: 1px solid var(--node-edge);
 }
 
 .flow-rail-icon-btn {
   width: 28px;
   height: 28px;
   border-radius: 6px;
-  border: 1px solid #252b36;
-  background: #161b24;
-  color: #8b95a5;
+  border: 1px solid var(--node-edge);
+  background: var(--control-surface);
+  color: var(--muted);
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -164,7 +164,7 @@
 }
 .flow-rail-icon-btn:hover {
   border-color: #3d4758;
-  color: #e7ebf2;
+  color: var(--txt);
   background: #1e2532;
 }
 .flow-rail-icon-btn.is-active {

@@ -597,7 +597,7 @@
   cursor: text;
 }
 .ai-process-result-frame:focus-visible {
-  outline: 2px solid var(--brand);
+  outline: 2px solid var(--control-focus);
   outline-offset: -2px;
 }
 
@@ -796,7 +796,7 @@
 }
 
 .number-stepper-input:focus-visible {
-  border-color: color-mix(in srgb, var(--brand) 65%, var(--line));
+  border-color: var(--control-focus);
   outline: none;
 }
 

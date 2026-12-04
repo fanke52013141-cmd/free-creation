@@ -7,21 +7,20 @@
   --node-surface: var(--canvas-raised-surface);
   --node-surface-top: var(--node-surface);
   --node-surface-hover: var(--node-surface-top);
-  --node-edge: #252b36;
-  --node-edge-strong: #333b48;
-  --node-edge-hover: #333b48;
-  --node-divider: #252b36;
+  --node-edge-strong: var(--node-edge);
+  --node-edge-hover: var(--node-edge);
+  --node-divider: var(--surface-divider);
   --node-input-bg: var(--canvas-surface);
-  --node-control-bg: #161b24;
-  --node-control-bg-hover: #242b37;
-  --node-action-surface: linear-gradient(180deg, #1d2430, #161b24);
-  --node-action-hover: linear-gradient(180deg, #242b37, #1c222c);
-  --node-action-border: #333b48;
-  --node-control-bg-active: #24282f;
-  --node-text: #e7ebf2;
-  --node-text-muted: #8b95a5;
-  --node-text-disabled: #5d6675;
-  --node-focus: #3cdde3;
+  --node-control-bg: var(--control-surface);
+  --node-control-bg-hover: var(--control-hover);
+  --node-action-surface: var(--control-surface);
+  --node-action-hover: var(--control-hover);
+  --node-action-border: var(--control-edge);
+  --node-control-bg-active: var(--control-pressed);
+  --node-text: #ffffff;
+  --node-text-muted: var(--ui-secondary-text);
+  --node-text-disabled: var(--node-text);
+  --node-focus: var(--control-focus);
   --node-field-focus: rgb(60 221 227 / 50%);
   --node-accent: #3cdde3;
   --node-accent-hi: #86eef3;
@@ -30,7 +29,7 @@
   --node-selection: #3cdde3;
   --node-selection-light: #86eef3;
   --card: var(--node-surface);
-  --card-hover: var(--node-control-bg);
+  --card-hover: var(--node-control-bg-hover);
   --sunk: var(--node-input-bg);
   --line: var(--node-edge);
   --txt: var(--node-text);
@@ -73,9 +72,6 @@
 
 /* Preserve the existing alternate theme while dark remains the active product theme. */
 .canvas-page.canvas-theme-light .node-card-wrap {
-  --node-surface: #ffffff;
-  --node-surface-top: #ffffff;
-  --node-surface-hover: #ffffff;
   --node-edge: #d7dce2;
   --node-edge-strong: #8b96a5;
   --node-edge-hover: #6b7887;

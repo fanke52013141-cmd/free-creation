@@ -87,9 +87,9 @@
   display: inline-block;
   margin-left: 6px;
   padding: 1px 5px;
-  border: 1px solid rgba(66, 185, 245, 0.35);
+  border: 1px solid var(--node-edge);
   border-radius: 4px;
-  background: rgba(66, 185, 245, 0.12);
+  background: var(--control-hover);
   color: #8bdcff;
   font-size: 10px;
   line-height: 1.4;

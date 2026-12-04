@@ -241,9 +241,9 @@ export function CanvasPage({ projectId }: CanvasPageProps): React.JSX.Element {
                 minHeight: 32,
                 padding: '6px 14px',
                 borderRadius: 7,
-                border: '1px solid rgba(103, 190, 215, 0.38)',
-                background: 'var(--brand)',
-                color: '#0b1726',
+                border: '1px solid var(--node-edge)',
+                background: 'var(--primary-grad)',
+                color: 'var(--primary-ink)',
                 fontSize: 12,
                 fontWeight: 700,
                 cursor: recoveryBusy ? 'wait' : 'pointer'

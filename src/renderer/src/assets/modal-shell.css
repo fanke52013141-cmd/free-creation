@@ -2,7 +2,7 @@
    弹窗统一规范 v1.0 · ModalShell 全局样式（2026-11-21）
    ------------------------------------------------------------
    依据 modal-audit-20261121/弹窗统一规范-v1.0.md：
-   - 遮罩唯一：rgba(5,8,14,.62) + blur 8px
+   - 遮罩统一使用 --canvas-surface
    - 容器：--card / 1px --line / 12px 圆角 / elevation-float 阴影
    - 三段式：52px 标题栏（标题左 + 28×28 关闭右）→ 正文 → 56px 底部操作栏
    - 尺寸档位：S 400（确认）/ M 560（表单）/ L 760（管理台）
@@ -18,19 +18,12 @@
   display: grid;
   place-items: center;
   padding: 24px;
-  background: rgba(5, 8, 14, 0.62);
-  backdrop-filter: blur(8px);
-  animation: modal-shell-fade 0.16s ease;
+  background: var(--canvas-surface);
 }
 
 /* 确认弹窗层：允许叠在普通弹窗之上（如弹窗内再次确认） */
 .modal-shell-overlay--confirm {
   z-index: var(--z-confirm);
-}
-
-@keyframes modal-shell-fade {
-  from { opacity: 0; }
-  to { opacity: 1; }
 }
 
 .modal-shell {
@@ -51,11 +44,9 @@
 @keyframes modal-shell-pop {
   from {
     transform: scale(0.96) translateY(-6px);
-    opacity: 0;
   }
   to {
     transform: scale(1) translateY(0);
-    opacity: 1;
   }
 }
 
@@ -109,7 +100,7 @@
 
 .modal-shell-eyebrow {
   margin: 0 0 2px;
-  color: var(--brand);
+  color: var(--txt);
   font-size: 11px;
   font-weight: 700;
   letter-spacing: 0.14em;
@@ -129,11 +120,11 @@
   flex: 0 0 auto;
   display: grid;
   place-items: center;
-  color: var(--brand);
+  color: var(--txt);
 }
 
 .modal-shell-title-icon.is-danger {
-  color: var(--red);
+  color: var(--control-danger);
 }
 
 .modal-shell-close {
@@ -145,7 +136,7 @@
   padding: 0;
   border: none;
   border-radius: 8px;
-  background: transparent;
+  background: var(--control-surface);
   color: var(--muted);
   cursor: pointer;
   transition:
@@ -154,7 +145,7 @@
 }
 
 .modal-shell-close:hover:not(:disabled) {
-  background: rgba(255, 255, 255, 0.08);
+  background: var(--control-hover);
   color: var(--txt);
 }
 
@@ -272,13 +263,13 @@
 }
 
 .modal-btn-secondary {
-  background: transparent;
-  border-color: var(--line);
+  background: var(--control-surface);
+  border-color: var(--control-edge);
   color: var(--txt);
 }
 
 .modal-btn-secondary:hover:not(:disabled) {
-  background: rgba(255, 255, 255, 0.08);
+  background: var(--control-hover);
 }
 
 .modal-btn-primary {
@@ -293,11 +284,20 @@
 }
 
 .modal-btn-danger {
-  background: var(--red);
-  border-color: var(--red);
-  color: #fff;
+  background: var(--control-surface);
+  border-color: var(--control-edge);
+  color: var(--control-danger);
 }
 
 .modal-btn-danger:hover:not(:disabled) {
-  filter: brightness(1.1);
+  background: var(--control-hover);
+}
+
+.modal-shell :is(.modal-btn, .modal-shell-close):focus-visible {
+  outline: 2px solid var(--control-focus);
+  outline-offset: 2px;
+}
+
+.modal-shell :is(.modal-btn-secondary, .modal-btn-danger, .modal-shell-close):active:not(:disabled) {
+  background: var(--control-pressed);
 }

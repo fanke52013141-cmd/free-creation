@@ -1,25 +1,6 @@
 :root {
   color-scheme: dark;
-  --bg: #141414;
-  --card: #1f1f1f;
-  --card-hover: #2c2c2c;
-  --sunk: #2a2a2a;
-  --line: #ffffff14;
-  --txt: #f7f7f7;
-  --muted: #ffffff80;
-  --brand: #09caf5;
   --red: #e74c3c;
-  --surface-1: #1a1a1a;
-  --surface-2: #242424;
-  --panel: #1b222b;
-  --border-soft: rgba(255, 255, 255, 0.1);
-  /* --node-radius / --node-header-h 的唯一定义在 ui-foundation.css（呈现规范 §8.1 token 边界）
-     注意：--bg/--card/--line/--txt/--muted/--brand/--txt-dim 在 ui-foundation.css :root 有
-     第二份定义且值不同，因加载顺序（app → foundation → surfaces）以后者为准；
-     本块的值仅在 foundation 未覆盖处兜底，勿在此新增与 foundation 冲突的令牌。 */
-  --elevation-1: 0 5px 18px rgba(0, 0, 0, 0.24);
-  /* C1: --txt-dim 原被多处引用却从未定义，始终退回 #9aa4b5，此处显式补齐 */
-  --txt-dim: #9aa4b5;
   /* B1: z-index 语义令牌（自下而上严格递增，替代裸数字，杜绝弹窗/菜单/提示层级倒置） */
   --z-deco: 220;
   --z-palette: 400;
@@ -89,7 +70,7 @@ body {
 }
 
 .boot-eyebrow {
-  color: var(--brand);
+  color: var(--txt);
   font-size: 11px;
   font-weight: 700;
   letter-spacing: 0.12em;
@@ -155,7 +136,7 @@ input:focus {
 button:focus-visible,
 [contenteditable='true']:not(.node-title):focus-visible,
 [tabindex]:focus-visible {
-  outline: 2px solid rgba(231, 238, 247, 0.5);
+  outline: 2px solid var(--control-focus);
   outline-offset: 2px;
 }
 
@@ -222,7 +203,7 @@ select:focus-visible {
 
 .project-card:hover {
   background: var(--card-hover);
-  border-color: var(--brand);
+  border-color: var(--node-edge);
 }
 
 .project-card input {
@@ -303,7 +284,7 @@ select:focus-visible {
 
 .icon-btn:hover {
   color: var(--txt);
-  border-color: var(--brand);
+  border-color: var(--node-edge);
 }
 
 .icon-btn.danger:hover {
@@ -412,7 +393,7 @@ select:focus-visible {
   font-weight: 600;
   border-radius: 9px;
   box-shadow: 0 2px 10px rgba(0, 0, 0, 0.25);
-  caret-color: var(--brand);
+  caret-color: var(--txt);
 }
 
 .title-input:focus,
@@ -511,7 +492,7 @@ select:focus-visible {
 
 .engine-progress-fill {
   height: 100%;
-  background: var(--brand);
+  background: #42b9f5;
   border-radius: 3px;
   transition: width 0.4s ease;
 }
@@ -651,8 +632,8 @@ select:focus-visible {
 
 .topbar-shortcut:hover {
   background: rgba(255, 255, 255, 0.08);
-  color: var(--brand);
-  border-color: color-mix(in srgb, var(--brand) 45%, var(--line));
+  color: var(--txt);
+  border-color: var(--node-edge);
 }
 
 .topbar-shortcut:active {
@@ -677,8 +658,8 @@ select:focus-visible {
 }
 
 .canvas-transfer-trigger:hover:not(:disabled) {
-  color: var(--brand);
-  border-color: color-mix(in srgb, var(--brand) 45%, var(--line));
+  color: var(--txt);
+  border-color: var(--node-edge);
   background: rgba(255, 255, 255, 0.08);
 }
 
@@ -774,19 +755,13 @@ select:focus-visible {
 .tl-corner-handle {
   rx: 999px;
   ry: 999px;
-  fill: var(--brand) !important;
+  fill: var(--txt) !important;
   stroke: rgba(255, 255, 255, 0.9) !important;
   stroke-width: calc(2px * var(--tl-scale)) !important;
   filter: drop-shadow(0 1px 3px rgba(0, 0, 0, 0.3));
 }
 
 /* ── 画布配色：米黄色主题 ── */
-.canvas-theme-light {
-  --canvas-bg: #f5f0e6;
-}
-.canvas-theme-light .tl-background {
-  background: #f5f0e6 !important;
-}
 .canvas-theme-light .tl-canvas {
   background: transparent;
 }
@@ -957,7 +932,7 @@ select:focus-visible {
 }
 
 .palette-item:hover {
-  color: var(--brand);
+  color: var(--txt);
 }
 
 .palette-item:active {
@@ -1007,6 +982,12 @@ select:focus-visible {
   flex-shrink: 0;
 }
 
+.canvas-group-outline,
+.canvas-combo-frame {
+  --group-title-size: calc(13px * var(--group-zoom, 1));
+  --group-title-line-height: calc(20px * var(--group-zoom, 1));
+}
+
 .canvas-group-outline-layer {
   position: absolute;
   inset: 0;
@@ -1041,9 +1022,9 @@ select:focus-visible {
   border-radius: 0;
   background: transparent;
   color: rgba(218, 227, 237, 0.62);
-  font-size: calc(13px * var(--group-zoom, 1));
+  font-size: var(--group-title-size);
   font-weight: 600;
-  line-height: calc(20px * var(--group-zoom, 1));
+  line-height: var(--group-title-line-height);
   cursor: default;
 }
 
@@ -1053,16 +1034,16 @@ select:focus-visible {
   position: absolute;
   left: 0;
   top: calc(-26px * var(--group-zoom, 1));
-  width: 180px;
-  height: 22px;
+  width: calc(180px * var(--group-zoom, 1));
+  height: calc(22px * var(--group-zoom, 1));
   padding: 0;
   border: 0;
   border-radius: 8px;
   background: transparent;
-  color: #eef2f7;
-  font-size: 12.5px;
+  color: var(--txt);
+  font-size: var(--group-title-size);
   font-weight: 600;
-  line-height: 20px;
+  line-height: var(--group-title-line-height);
   outline: none;
   pointer-events: auto;
 }
@@ -1070,15 +1051,14 @@ select:focus-visible {
   position: static;
   left: auto;
   top: auto;
-  width: min(240px, 60%);
-  height: 22px;
+  width: min(calc(240px * var(--group-zoom, 1)), 60%);
 }
 
 /* 分组折叠按钮：展开态分组的标签条右侧，点击重新收拢成堆叠。
    图层容器 pointer-events: none，按钮必须显式恢复 auto。 */
 .canvas-group-collapse-btn {
   position: absolute;
-  bottom: calc(100% + 4px);
+  bottom: calc(100% + 4px * var(--group-zoom, 1));
   right: 0;
   pointer-events: auto;
 }
@@ -1089,21 +1069,27 @@ select:focus-visible {
   align-items: center;
   justify-content: center;
   flex: 0 0 auto;
-  width: 24px;
-  height: 20px;
+  width: calc(24px * var(--group-zoom, 1));
+  height: calc(20px * var(--group-zoom, 1));
   padding: 0;
   border: 1px solid rgba(231, 238, 247, 0.16);
-  border-radius: 6px;
-  background: #171a21;
-  color: #a7b0bd;
+  border-radius: calc(6px * var(--group-zoom, 1));
+  background: var(--control-surface);
+  color: var(--muted);
   cursor: pointer;
   transition: color 0.15s ease, border-color 0.15s ease;
+}
+
+.canvas-group-collapse-btn svg,
+.canvas-combo-frame .canvas-combo-btn svg {
+  width: calc(16px * var(--group-zoom, 1));
+  height: calc(16px * var(--group-zoom, 1));
 }
 
 .canvas-group-collapse-btn:hover,
 .canvas-combo-frame .canvas-combo-btn:hover {
   border-color: #555e6c;
-  color: #eef2f7;
+  color: var(--txt);
 }
 
 .canvas-group-collapse-btn:focus-visible,
@@ -1126,7 +1112,7 @@ select:focus-visible {
 .canvas-combo-frame::before {
   content: '';
   position: absolute;
-  inset: 26px 0 0;
+  inset: var(--combo-header-height) 0 0;
   border: 1px dashed #a4afb9;
   border-radius: inherit;
 }
@@ -1135,9 +1121,9 @@ select:focus-visible {
 .canvas-combo-frame .canvas-combo-header {
   display: flex;
   align-items: center;
-  gap: 6px;
-  height: 26px;
-  padding: 0 8px;
+  gap: calc(6px * var(--group-zoom, 1));
+  height: var(--combo-header-height);
+  padding: 0 calc(8px * var(--group-zoom, 1));
   pointer-events: auto;
 }
 
@@ -1148,7 +1134,8 @@ select:focus-visible {
   overflow: hidden;
   max-width: 70%;
   color: rgba(203, 213, 225, 0.75);
-  font-size: 11px;
+  font-size: var(--group-title-size);
+  line-height: var(--group-title-line-height);
   font-weight: 600;
   letter-spacing: 0.02em;
   white-space: nowrap;
@@ -1201,8 +1188,8 @@ select:focus-visible {
 
 .collapsed-stack-layer {
   pointer-events: none;
-  background: var(--node-card-bg, #151922);
-  border: 1px solid #3a4251;
+  background: linear-gradient(180deg, var(--card), var(--control-hover));
+  border: 1px solid var(--node-edge);
   border-radius: 12px;
 }
 
@@ -1310,7 +1297,7 @@ select:focus-visible {
 .node-menu-category-item:hover,
 .node-menu-category-item.active {
   background: var(--card-hover);
-  color: var(--brand);
+  color: var(--txt);
 }
 
 .node-menu-submenu {
@@ -1368,7 +1355,7 @@ select:focus-visible {
 }
 
 .node-menu-tab.active {
-  color: var(--brand);
+  color: var(--txt);
   background: rgba(103, 202, 250, 0.12);
 }
 
@@ -1566,7 +1553,7 @@ select:focus-visible {
   background: rgba(255, 255, 255, 0.12);
 }
 .node-card-wrap.is-selected .node-info-btn {
-  color: var(--brand);
+  color: var(--txt);
   opacity: 1;
 }
 
@@ -1657,10 +1644,10 @@ select:focus-visible {
   justify-content: center;
 }
 :is(.connected-input-item, .reference-thumb, .reference-more):hover {
-  border-color: var(--brand);
+  border-color: var(--node-edge);
 }
 :is(.connected-input-item, .reference-thumb, .reference-more):focus-visible {
-  outline: 2px solid var(--brand);
+  outline: 2px solid var(--control-focus);
   outline-offset: -2px;
 }
 .reference-fullview {
@@ -1732,7 +1719,7 @@ select:focus-visible {
 }
 .reference-copy:hover {
   color: var(--txt);
-  border-color: var(--brand);
+  border-color: var(--node-edge);
 }
 .reference-detail pre {
   margin: 0;
@@ -1784,7 +1771,7 @@ select:focus-visible {
   align-items: center;
   justify-content: center;
   padding: 8px;
-  background: #081113;
+  background: var(--card);
   /* 2026-11-06 用户反馈：生成中仍能点开节点正文里的选择器。
      遮罩必须吃掉正文点击；标题栏 z-index 更高仍可操作（停止/查看）。 */
   pointer-events: auto;
@@ -2040,7 +2027,7 @@ select:focus-visible {
   overflow: hidden;
   border: 1px solid var(--line);
   border-radius: 8px;
-  background: #10151c;
+  background: var(--card);
 }
 
 .crop-inline-canvas {
@@ -2599,7 +2586,7 @@ select:focus-visible {
 .media-result-tile:hover,
 .media-result-tile.selected,
 .media-result-tile.compare {
-  border-color: var(--brand);
+  border-color: var(--node-edge);
 }
 
 .media-result-tile-actions {
@@ -2695,7 +2682,7 @@ select:focus-visible {
 .structured-field-row code {
   min-width: 0;
   overflow: hidden;
-  color: var(--brand);
+  color: var(--txt);
   font-size: 10px;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -2748,7 +2735,7 @@ select:focus-visible {
   padding: 1px 3px;
   border-radius: 3px;
   background: rgba(0, 0, 0, 0.7);
-  color: var(--brand);
+  color: var(--txt);
   font-size: 8px;
 }
 
@@ -2777,7 +2764,7 @@ select:focus-visible {
   overflow: hidden;
   border: 1px solid rgba(76, 214, 181, 0.38);
   border-radius: 9px;
-  background: #101820;
+  background: var(--card);
   color: var(--txt-dim, #9aa4b5);
   cursor: default;
 }
@@ -2982,7 +2969,7 @@ select:focus-visible {
 }
 
 .media-source-summary-params {
-  color: var(--brand, #5b9fff);
+  color: var(--txt);
   white-space: nowrap;
 }
 
@@ -3084,7 +3071,7 @@ select:focus-visible {
   gap: 8px;
   padding: 18px;
   text-align: center;
-  color: var(--brand);
+  color: var(--txt);
 }
 
 .asset-empty > span {
@@ -3154,7 +3141,7 @@ select:focus-visible {
 }
 
 .audio-tab.active {
-  background: var(--brand);
+  background: var(--control-hover);
   color: #fff;
 }
 
@@ -3193,9 +3180,9 @@ select:focus-visible {
 }
 
 .audio-upload-btn:hover {
-  border-color: var(--brand);
+  border-color: var(--node-edge);
   background: rgba(9, 202, 245, 0.06);
-  color: var(--brand);
+  color: var(--txt);
 }
 
 .audio-upload-icon {
@@ -3375,8 +3362,8 @@ select:focus-visible {
   width: 30px;
   height: 30px;
   border-radius: 8px;
-  background: color-mix(in srgb, var(--brand) 18%, var(--bg));
-  color: var(--brand);
+  background: var(--control-hover);
+  color: var(--txt);
   flex-shrink: 0;
 }
 
@@ -3413,7 +3400,7 @@ select:focus-visible {
 }
 
 .audio-player-wave.playing span {
-  background: var(--brand);
+  background: var(--control-hover);
   opacity: 1;
   animation: audio-wave-bar 0.9s ease-in-out infinite alternate;
 }
@@ -3465,7 +3452,7 @@ select:focus-visible {
   position: absolute;
   inset: 2px;
   border-radius: 22px;
-  background: color-mix(in srgb, var(--brand) 22%, transparent);
+  background: var(--control-hover);
   filter: blur(19px);
   opacity: 0.55;
   transition: opacity 0.18s ease;
@@ -3477,13 +3464,13 @@ select:focus-visible {
   place-items: center;
   width: 68px;
   height: 68px;
-  border: 1px solid color-mix(in srgb, var(--brand) 24%, var(--line));
+  border: 1px solid var(--node-edge);
   border-radius: 19px;
   background: linear-gradient(145deg, #233444, #18212d 70%);
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.08),
     0 8px 24px rgba(0, 0, 0, 0.2);
-  color: var(--brand);
+  color: var(--txt);
 }
 
 .audio-empty-copy {
@@ -3556,11 +3543,11 @@ select:focus-visible {
   height: 48px;
   flex: 0 0 auto;
   overflow: hidden;
-  border: 1px solid color-mix(in srgb, var(--brand) 24%, var(--line));
+  border: 1px solid var(--node-edge);
   border-radius: 13px;
   background: linear-gradient(145deg, #233444, #18212d 70%);
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.07);
-  color: var(--brand);
+  color: var(--txt);
   cursor: pointer;
 }
 
@@ -3568,7 +3555,7 @@ select:focus-visible {
   position: absolute;
   inset: auto 9px 7px;
   height: 1px;
-  background: color-mix(in srgb, var(--brand) 50%, transparent);
+  background: var(--control-hover);
   content: '';
   opacity: 0.55;
 }
@@ -3577,7 +3564,7 @@ select:focus-visible {
   position: absolute;
   inset: 8px;
   border-radius: 50%;
-  background: color-mix(in srgb, var(--brand) 40%, transparent);
+  background: var(--control-hover);
   filter: blur(14px);
   opacity: 0.25;
   pointer-events: none;
@@ -3648,12 +3635,12 @@ select:focus-visible {
 }
 
 .audio-asset-status.is-playing {
-  color: var(--brand);
+  color: #42b9f5;
 }
 
 .audio-asset-status.is-playing .audio-asset-status-dot {
-  background: var(--brand);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--brand) 16%, transparent);
+  background: #42b9f5;
+  box-shadow: 0 0 0 3px color-mix(in srgb, #42b9f5 16%, transparent);
 }
 
 .audio-playback-panel {
@@ -3662,13 +3649,9 @@ select:focus-visible {
   gap: 10px;
   min-width: 0;
   padding: 12px 12px 10px;
-  border: 1px solid color-mix(in srgb, var(--brand) 10%, var(--line));
+  border: 1px solid var(--node-edge);
   border-radius: 12px;
-  background: linear-gradient(
-    145deg,
-    color-mix(in srgb, var(--panel) 94%, var(--brand)),
-    var(--surface-1)
-  );
+  background: var(--control-hover);
 }
 
 .audio-waveform-track {
@@ -3709,8 +3692,8 @@ select:focus-visible {
 }
 
 .audio-waveform-bars span.is-played {
-  background: var(--brand);
-  box-shadow: 0 0 8px color-mix(in srgb, var(--brand) 36%, transparent);
+  background: var(--control-hover);
+  box-shadow: 0 0 8px var(--node-edge);
   opacity: 0.92;
 }
 
@@ -3722,7 +3705,7 @@ select:focus-visible {
   transform: translateX(-50%);
   border-radius: 2px;
   background: #e8fbff;
-  box-shadow: 0 0 9px color-mix(in srgb, var(--brand) 70%, transparent);
+  box-shadow: 0 0 9px var(--node-edge);
   pointer-events: none;
 }
 
@@ -3735,7 +3718,7 @@ select:focus-visible {
   transform: translateX(-50%);
   border: 2px solid #e8fbff;
   border-radius: 50%;
-  background: var(--brand);
+  background: var(--control-hover);
 }
 
 .audio-waveform-playhead-tail {
@@ -3761,8 +3744,8 @@ select:focus-visible {
   width: var(--audio-progress, 0%);
   height: 100%;
   border-radius: inherit;
-  background: var(--brand);
-  box-shadow: 0 0 8px color-mix(in srgb, var(--brand) 65%, transparent);
+  background: #42b9f5;
+  box-shadow: 0 0 8px color-mix(in srgb, #42b9f5 65%, transparent);
 }
 
 .audio-playback-controls {
@@ -3779,10 +3762,10 @@ select:focus-visible {
   width: 30px;
   height: 30px;
   flex: 0 0 auto;
-  border: 1px solid color-mix(in srgb, var(--brand) 25%, var(--line));
+  border: 1px solid var(--node-edge);
   border-radius: 50%;
-  background: color-mix(in srgb, var(--brand) 12%, var(--surface-2));
-  color: var(--brand);
+  background: var(--control-hover);
+  color: var(--txt);
   cursor: pointer;
   transition:
     background-color 0.15s ease,
@@ -3791,7 +3774,7 @@ select:focus-visible {
 
 .audio-playback-toggle:hover {
   transform: scale(1.04);
-  background: color-mix(in srgb, var(--brand) 22%, var(--surface-2));
+  background: var(--control-hover);
 }
 
 .audio-volume-control {
@@ -3854,9 +3837,9 @@ select:focus-visible {
 }
 
 .audio-replace-button:hover {
-  border-color: color-mix(in srgb, var(--brand) 35%, var(--line));
-  background: color-mix(in srgb, var(--brand) 7%, transparent);
-  color: var(--brand);
+  border-color: var(--node-edge);
+  background: var(--control-hover);
+  color: var(--txt);
 }
 
 .audio-player-info {
@@ -3897,7 +3880,7 @@ select:focus-visible {
   height: 32px;
   border: none;
   border-radius: 50%;
-  background: var(--brand);
+  background: var(--control-hover);
   color: #fff;
   font-size: 13px;
   cursor: pointer;
@@ -3918,15 +3901,15 @@ select:focus-visible {
 .node-tts .tts-ref-play {
   width: 36px;
   height: 36px;
-  border: 1px solid color-mix(in srgb, var(--brand) 72%, white);
+  border: 1px solid color-mix(in srgb, var(--node-edge) 72%, white);
   border-radius: 10px;
-  background: var(--brand);
-  box-shadow: 0 3px 10px color-mix(in srgb, var(--brand) 24%, transparent);
+  background: var(--control-hover);
+  box-shadow: 0 3px 10px var(--node-edge);
 }
 
 .node-tts .tts-ref-play:hover {
   opacity: 1;
-  background: color-mix(in srgb, var(--brand) 84%, white);
+  background: var(--control-hover);
   transform: translateY(-1px);
 }
 
@@ -3936,7 +3919,7 @@ select:focus-visible {
 }
 
 .node-tts .tts-ref-play:focus-visible {
-  outline: 2px solid color-mix(in srgb, var(--brand) 62%, white);
+  outline: 2px solid color-mix(in srgb, var(--control-focus) 62%, white);
   outline-offset: 2px;
 }
 
@@ -3952,9 +3935,9 @@ select:focus-visible {
 
 /* 脚本节点「输出结构」切换展开后的激活态：原 .btn-ghost.small.active 未定义，展开/收起外观无差异（L6） */
 .btn-ghost.small.active {
-  background: color-mix(in srgb, var(--brand) 14%, transparent);
-  color: var(--brand);
-  border-color: color-mix(in srgb, var(--brand) 45%, var(--line));
+  background: var(--control-hover);
+  color: var(--txt);
+  border-color: var(--node-edge);
 }
 
 /* ── 项目菜单栏（LibTV 1.4.1：左上角 Logo 弹出项目管理） ── */
@@ -3986,7 +3969,7 @@ select:focus-visible {
   justify-content: center;
   width: 26px;
   height: 26px;
-  background: var(--brand);
+  background: var(--control-hover);
   border-radius: 7px;
   color: #fff;
   font-size: 14px;
@@ -4031,7 +4014,7 @@ select:focus-visible {
 .add-drag-ghost {
   position: fixed;
   padding: 6px 12px;
-  background: var(--brand);
+  background: var(--control-hover);
   color: #fff;
   border-radius: 8px;
   font-size: 12px;
@@ -4248,8 +4231,8 @@ select:focus-visible {
 }
 
 .dock-btn:hover {
-  background: color-mix(in srgb, var(--brand) 15%, transparent);
-  color: var(--brand);
+  background: var(--control-hover);
+  color: var(--txt);
 }
 
 .dock-btn:active {
@@ -4304,8 +4287,8 @@ select:focus-visible {
 }
 
 .ms-btn:hover {
-  background: color-mix(in srgb, var(--brand) 15%, transparent);
-  color: var(--brand);
+  background: var(--control-hover);
+  color: var(--txt);
 }
 
 .ms-btn:active {
@@ -4313,14 +4296,14 @@ select:focus-visible {
 }
 
 .ms-group {
-  color: var(--brand);
+  color: var(--txt);
   /* 2026-11-06：组合/取消组合给固定淡底，避免在深色画布上显得单薄。 */
   background: rgba(255, 255, 255, 0.055);
   border: 1px solid rgba(231, 238, 247, 0.12);
 }
 
 .ms-group:hover {
-  background: color-mix(in srgb, var(--brand) 22%, transparent);
+  background: var(--control-hover);
 }
 
 .ms-ungroup {
@@ -4451,7 +4434,7 @@ select:focus-visible {
 }
 
 .side-panel-secondary:hover:not(:disabled) {
-  border-color: var(--brand);
+  border-color: var(--node-edge);
 }
 
 .side-panel-secondary:disabled {
@@ -4573,8 +4556,8 @@ select:focus-visible {
   background: rgba(255, 255, 255, 0.04);
 }
 .contract-tabs button.active {
-  background: color-mix(in srgb, var(--contract-accent, var(--brand)) 13%, transparent);
-  color: var(--contract-accent, var(--brand));
+  background: var(--control-hover);
+  color: var(--txt);
 }
 
 /* 运行 tab 的状态点：节点非 idle 时提示执行状态。 */
@@ -4657,9 +4640,9 @@ select:focus-visible {
 .contract-rule {
   margin-bottom: 16px;
   padding: 8px;
-  border: 1px solid color-mix(in srgb, var(--brand) 24%, var(--line));
+  border: 1px solid var(--node-edge);
   border-radius: 8px;
-  background: color-mix(in srgb, var(--brand) 6%, transparent);
+  background: var(--control-hover);
   color: #b9dfee;
   font-size: 11px;
   line-height: 1.45;
@@ -5208,8 +5191,8 @@ select:focus-visible {
 }
 
 .video-timeline-btn:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--brand) 12%, var(--bg));
-  border-color: var(--brand);
+  background: var(--control-hover);
+  border-color: var(--node-edge);
 }
 
 .video-timeline-btn:disabled {
@@ -5252,7 +5235,7 @@ select:focus-visible {
 
 .video-timeline-input input:focus {
   outline: none;
-  border-color: var(--brand);
+  border-color: var(--control-focus);
 }
 
 /* 时间码读数 */
@@ -5445,16 +5428,16 @@ select:focus-visible {
 
 .contract-run-actions button {
   min-height: 30px;
-  border: 1px solid color-mix(in srgb, var(--brand) 38%, var(--line));
+  border: 1px solid var(--node-edge);
   border-radius: 7px;
-  background: color-mix(in srgb, var(--brand) 12%, var(--panel));
+  background: var(--control-hover);
   color: #bfefff;
   cursor: pointer;
   font-size: 10px;
 }
 
 .contract-run-actions button:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--brand) 22%, var(--panel));
+  background: var(--control-hover);
 }
 
 .contract-run-actions button:disabled {
@@ -6028,8 +6011,7 @@ select:focus-visible {
   inset: 0;
   z-index: var(--z-modal);
   display: flex;
-  background: rgba(5, 8, 14, 0.62);
-  backdrop-filter: blur(8px);
+  background: var(--canvas-surface);
 }
 .image-edit-workbench {
   display: flex;
@@ -6168,7 +6150,7 @@ select:focus-visible {
   min-width: 0;
   min-height: 0;
   flex-direction: column;
-  background: #12171d;
+  background: var(--card);
   color: #edf2f7;
 }
 .director-topbar {
@@ -6206,7 +6188,7 @@ select:focus-visible {
 .director-publish-state {
   display: inline-block;
   margin-left: 8px;
-  color: #94a3b8;
+  color: var(--muted);
   font-size: 10px;
 }
 .director-publish-state.published {
@@ -6276,7 +6258,7 @@ select:focus-visible {
   min-height: 42px;
   padding: 0 11px;
   border-bottom: 1px solid #ffffff10;
-  color: #e2e8f0;
+  color: var(--txt);
   font-size: 12px;
 }
 .director-panel-head button {
@@ -6358,7 +6340,7 @@ select:focus-visible {
   border: 1px solid #ffffff16;
   border-radius: 4px;
   padding: 3px 5px;
-  background: #1a222b;
+  background: var(--control-surface);
   color: #9eacba;
   cursor: pointer;
   font-size: 9px;
@@ -6721,7 +6703,7 @@ select:focus-visible {
   border: 1px solid #ffffff16;
   border-radius: 5px;
   padding: 5px 7px;
-  background: #10161d;
+  background: var(--control-surface);
   color: #8493a1;
   cursor: pointer;
   font-size: 10px;
@@ -7091,8 +7073,8 @@ select:focus-visible {
   white-space: nowrap;
   border: 1px solid var(--border-soft) !important;
   border-radius: 8px;
-  background: transparent;
-  color: var(--txt-dim);
+  background: var(--control-surface);
+  color: var(--muted);
   cursor: pointer;
   transition:
     color 140ms ease,
@@ -7101,13 +7083,14 @@ select:focus-visible {
 }
 
 .assets-toolbar-btn:hover:not(:disabled) {
+  background: var(--control-hover);
   color: var(--txt);
-  border-color: rgba(105, 208, 255, 0.4) !important;
+  border-color: var(--control-edge) !important;
 }
 
 .assets-toolbar-btn.active {
   border-color: var(--border-soft) !important;
-  background: rgba(66, 185, 245, 0.13);
+  background: var(--control-hover);
   color: #c1edff;
 }
 
@@ -7135,7 +7118,7 @@ select:focus-visible {
 }
 
 .assets-search:focus {
-  border-color: var(--brand);
+  border-color: var(--control-focus);
 }
 
 .assets-filters {
@@ -7161,7 +7144,7 @@ select:focus-visible {
   white-space: nowrap;
   border: 1px solid transparent;
   border-radius: 7px;
-  background: transparent;
+  background: var(--control-surface);
   color: var(--muted);
   cursor: pointer;
   transition:
@@ -7172,12 +7155,12 @@ select:focus-visible {
 
 .asset-filter-tab:hover {
   color: var(--txt);
-  background: rgba(255, 255, 255, 0.05);
+  background: var(--control-hover);
 }
 
 .asset-filter-tab.active {
   border-color: rgba(98, 199, 246, 0.22);
-  background: rgba(66, 185, 245, 0.13);
+  background: var(--control-hover);
   color: #c1edff;
 }
 
@@ -7233,7 +7216,7 @@ select:focus-visible {
 
 .asset-check.on {
   border-color: transparent;
-  background: var(--brand);
+  background: var(--control-hover);
   color: #05222e;
 }
 
@@ -7245,7 +7228,7 @@ select:focus-visible {
   padding: 6px 10px;
   border: 1px solid rgba(98, 199, 246, 0.25);
   border-radius: 8px;
-  background: rgba(66, 185, 245, 0.07);
+  background: var(--control-hover);
 }
 
 .assets-batch-count {
@@ -7263,7 +7246,7 @@ select:focus-visible {
   padding: 0 10px;
   border: 1px solid rgba(105, 208, 255, 0.35);
   border-radius: 6px;
-  background: rgba(66, 185, 245, 0.12);
+  background: var(--control-hover);
   color: #c1edff;
   font-size: 11px;
   font-weight: 600;
@@ -7276,7 +7259,7 @@ select:focus-visible {
 
 .assets-batch-btn:hover:not(:disabled) {
   border-color: rgba(105, 208, 255, 0.6);
-  background: rgba(66, 185, 245, 0.2);
+  background: var(--control-hover);
 }
 
 .assets-batch-btn:disabled {
@@ -7330,7 +7313,7 @@ select:focus-visible {
 }
 
 .assets-advanced-filters .app-select-trigger.assets-filter-select:hover:not(:disabled) {
-  border-color: var(--brand);
+  border-color: var(--node-edge);
   color: var(--txt);
 }
 
@@ -7383,7 +7366,7 @@ select:focus-visible {
 }
 
 .asset-card:hover {
-  border-color: var(--brand);
+  border-color: var(--node-edge);
   transform: translateY(-1px);
 }
 
@@ -7409,8 +7392,7 @@ select:focus-visible {
 /* 音频没有画面：用品牌色渐变 + 波形填补原本的空黑块（渐变取自 Stitch 方案） */
 .asset-thumb.kind-audio {
   background:
-    radial-gradient(130% 100% at 50% 0%, rgba(66, 185, 245, 0.13), transparent 62%),
-    linear-gradient(135deg, #0c2233, #091b29 52%, #06131d);
+    var(--card);
 }
 
 .asset-thumb.kind-video {
@@ -7452,8 +7434,7 @@ select:focus-visible {
 /* 节点库缩略图：无封面，用统一图标占位。 */
 .asset-thumb.kind-workflow {
   background:
-    radial-gradient(130% 100% at 50% 0%, rgba(66, 185, 245, 0.1), transparent 62%),
-    linear-gradient(180deg, #1d232c, #131720);
+    var(--card);
 }
 
 /* 节点库面板：卡片网格随侧栏整体滚动，不再嵌套滚动条。 */
@@ -7534,9 +7515,9 @@ select:focus-visible {
   justify-content: center;
   border: 1px solid rgba(255, 255, 255, 0.12);
   border-radius: 50%;
-  background: rgba(10, 14, 18, 0.72);
+  background: var(--control-surface);
   backdrop-filter: blur(6px);
-  color: #dbe6f0;
+  color: var(--muted);
   cursor: pointer;
   opacity: 0;
   transition:
@@ -7552,8 +7533,9 @@ select:focus-visible {
 }
 
 .asset-locate:hover {
-  background: var(--brand);
+  background: var(--control-hover);
   border-color: transparent;
+  color: var(--txt);
 }
 
 .asset-library-save {
@@ -7563,7 +7545,8 @@ select:focus-visible {
 }
 
 .asset-library-save:hover {
-  background: var(--brand);
+  background: var(--control-hover);
+  color: var(--txt);
   border-color: transparent;
 }
 
@@ -7580,7 +7563,8 @@ select:focus-visible {
 }
 
 .asset-delete:hover {
-  background: rgba(239, 68, 68, 0.92);
+  background: var(--control-hover);
+  color: var(--control-danger);
   border-color: transparent;
 }
 
@@ -7633,7 +7617,7 @@ select:focus-visible {
   justify-content: space-between;
   gap: 8px;
   padding: 6px 8px;
-  border: 1px solid color-mix(in srgb, var(--brand) 38%, var(--line));
+  border: 1px solid var(--node-edge);
   border-radius: 7px;
   color: var(--txt-dim);
   font-size: 10px;
@@ -7642,7 +7626,7 @@ select:focus-visible {
 .runs-focus-note button {
   border: 0;
   background: transparent;
-  color: var(--brand);
+  color: var(--txt);
   cursor: pointer;
   font-size: 10px;
   white-space: nowrap;
@@ -7733,7 +7717,7 @@ select:focus-visible {
 }
 
 .run-status.running {
-  color: var(--brand);
+  color: #42b9f5;
 }
 
 .run-card-actions {
@@ -7816,7 +7800,7 @@ select:focus-visible {
 }
 
 .script-source:focus {
-  border-color: var(--brand);
+  border-color: var(--control-focus);
 }
 
 .script-shots {
@@ -7900,7 +7884,7 @@ select:focus-visible {
 
 .shot-dialogue:focus,
 .shot-duration:focus {
-  border-color: var(--brand);
+  border-color: var(--control-focus);
 }
 
 .shot-ops {
@@ -7992,8 +7976,7 @@ select:focus-visible {
 .media-preview-mask {
   position: fixed;
   inset: 0;
-  background: rgba(5, 8, 14, 0.62);
-  backdrop-filter: blur(8px);
+  background: var(--canvas-surface);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -8312,7 +8295,7 @@ select:focus-visible {
   border: 1px solid rgba(9, 202, 245, 0.25);
   border-radius: 7px;
   background: rgba(9, 202, 245, 0.08);
-  color: var(--brand);
+  color: var(--txt);
   font-size: 11px;
 }
 
@@ -8373,7 +8356,7 @@ select:focus-visible {
   gap: 4px;
   min-width: 0;
   padding: 2px 5px 2px 2px;
-  border: 1px solid rgba(66, 185, 245, 0.22);
+  border: 1px solid var(--node-edge);
   border-radius: 6px;
   background: rgba(10, 30, 42, 0.62);
   color: #bdeaff;
@@ -8565,8 +8548,7 @@ select:focus-visible {
   align-items: center;
   justify-content: center;
   gap: 10px;
-  background: rgba(5, 8, 14, 0.62);
-  backdrop-filter: blur(8px);
+  background: var(--canvas-surface);
   cursor: zoom-out;
 }
 
@@ -8699,7 +8681,7 @@ select:focus-visible {
 }
 
 .gen-seed:focus {
-  border-color: var(--brand);
+  border-color: var(--control-focus);
 }
 
 .gen-seed::placeholder {
@@ -8723,7 +8705,7 @@ select:focus-visible {
 }
 
 .gen-prompt:focus {
-  border-color: var(--brand);
+  border-color: var(--control-focus);
 }
 
 .gen-go {
@@ -8746,7 +8728,7 @@ select:focus-visible {
 .gen-spin {
   display: inline-block;
   font-size: 18px;
-  color: var(--brand);
+  color: var(--txt);
   animation: gen-rotate 1s linear infinite;
 }
 
@@ -8781,7 +8763,7 @@ select:focus-visible {
 }
 
 .chat-sys-btn:hover {
-  color: var(--brand);
+  color: var(--txt);
 }
 
 .chat-system {
@@ -8841,7 +8823,7 @@ select:focus-visible {
 
 .chat-bubble.streaming::after {
   content: '▍';
-  color: var(--brand);
+  color: var(--txt);
   animation: chat-blink 0.8s step-end infinite;
 }
 
@@ -8852,7 +8834,7 @@ select:focus-visible {
 }
 
 .chat-cursor {
-  color: var(--brand);
+  color: var(--txt);
   animation: chat-blink 0.8s step-end infinite;
 }
 
@@ -8879,7 +8861,7 @@ select:focus-visible {
 }
 
 .chat-input:focus {
-  border-color: var(--brand);
+  border-color: var(--control-focus);
 }
 
 /* ── 对话节点紧凑卡片（ChatBody）── */
@@ -8992,7 +8974,7 @@ select:focus-visible {
 
 .csp-close:hover {
   color: var(--txt);
-  border-color: var(--brand);
+  border-color: var(--node-edge);
 }
 
 /* ── 消息列表 ── */
@@ -9038,7 +9020,7 @@ select:focus-visible {
 
 .csp-bubble.streaming::after {
   content: '▍';
-  color: var(--brand);
+  color: var(--txt);
   animation: csp-blink 0.8s step-end infinite;
 }
 
@@ -9049,7 +9031,7 @@ select:focus-visible {
 }
 
 .csp-cursor {
-  color: var(--brand);
+  color: var(--txt);
   animation: csp-blink 0.8s step-end infinite;
 }
 
@@ -9105,7 +9087,7 @@ select:focus-visible {
 }
 
 .csp-markdown a {
-  color: var(--brand);
+  color: var(--txt);
   text-decoration: none;
 }
 
@@ -9168,7 +9150,7 @@ select:focus-visible {
 }
 
 .csp-code-head button:hover {
-  color: var(--brand);
+  color: var(--txt);
 }
 
 .csp-code-block pre {
@@ -9217,7 +9199,7 @@ select:focus-visible {
   width: 7px;
   height: 7px;
   border-radius: 50%;
-  background: var(--brand);
+  background: var(--txt);
   box-shadow: 0 0 0 0 rgba(9, 202, 245, 0.5);
   animation: csp-waiting-pulse 1.25s ease-out infinite;
 }
@@ -9269,7 +9251,7 @@ select:focus-visible {
 }
 
 .csp-input:focus {
-  border-color: var(--brand);
+  border-color: var(--control-focus);
 }
 
 .csp-input::placeholder {
@@ -9368,7 +9350,7 @@ select:focus-visible {
 .csp-value-badge {
   font-size: 11px;
   font-weight: 400;
-  color: var(--brand);
+  color: var(--txt);
   background: rgba(9, 202, 245, 0.1);
   padding: 1px 6px;
   border-radius: 4px;
@@ -9388,7 +9370,7 @@ select:focus-visible {
 }
 
 .csp-select:focus {
-  border-color: var(--brand);
+  border-color: var(--control-focus);
 }
 
 .csp-textarea {
@@ -9407,7 +9389,7 @@ select:focus-visible {
 }
 
 .csp-textarea:focus {
-  border-color: var(--brand);
+  border-color: var(--control-focus);
 }
 
 .csp-textarea::placeholder {
@@ -9430,7 +9412,7 @@ select:focus-visible {
 /* ── 文档上传 + 自动压缩样式 ── */
 .csp-doc-badge {
   font-size: 11px;
-  color: var(--brand);
+  color: var(--txt);
   background: rgba(9, 202, 245, 0.1);
   padding: 2px 6px;
   border-radius: 4px;
@@ -9442,7 +9424,7 @@ select:focus-visible {
   background: rgba(9, 202, 245, 0.06);
   border-bottom: 1px solid var(--line);
   font-size: 11px;
-  color: var(--brand);
+  color: var(--txt);
   flex-shrink: 0;
   white-space: nowrap;
   overflow: hidden;
@@ -9453,7 +9435,7 @@ select:focus-visible {
   padding: 6px 14px;
   background: rgba(9, 202, 245, 0.1);
   font-size: 11px;
-  color: var(--brand);
+  color: var(--txt);
   text-align: center;
   flex-shrink: 0;
   animation: csp-pulse 1.5s ease-in-out infinite;
@@ -9490,8 +9472,8 @@ select:focus-visible {
 }
 
 .csp-attach-btn:hover {
-  border-color: var(--brand);
-  color: var(--brand);
+  border-color: var(--node-edge);
+  color: var(--txt);
 }
 
 /* 开关样式 */
@@ -9529,7 +9511,7 @@ select:focus-visible {
 }
 
 .csp-toggle.on {
-  background: var(--brand);
+  background: var(--control-hover);
 }
 
 .csp-toggle-knob {
@@ -9616,8 +9598,8 @@ select:focus-visible {
 }
 
 .csp-doc-add:hover {
-  border-color: var(--brand);
-  color: var(--brand);
+  border-color: var(--node-edge);
+  color: var(--txt);
 }
 
 
@@ -9669,8 +9651,8 @@ select:focus-visible {
 }
 
 .gw-select-toggle:hover {
-  border-color: var(--brand);
-  color: var(--brand);
+  background: var(--control-hover);
+  color: var(--txt);
 }
 
 .gw-provider-list {
@@ -9692,6 +9674,7 @@ select:focus-visible {
 
 /* 供应商面板固定为「全部展开」高度：型号列表再长也只在此高度内滚动 */
 .modal-shell.gw-provider-shell {
+  background: var(--panel);
   height: min(640px, calc(100vh - 64px));
 }
 
@@ -9867,7 +9850,7 @@ select:focus-visible {
 
 .gw-item.active {
   background: var(--card-hover);
-  border-color: var(--brand);
+  border-color: var(--node-edge);
 }
 
 .gw-item-name {
@@ -9889,7 +9872,7 @@ select:focus-visible {
 
 .gw-item-selectable input {
   margin: 3px 0 0;
-  accent-color: var(--brand);
+  accent-color: var(--txt);
 }
 
 .gw-item-selectable > span {
@@ -9921,8 +9904,8 @@ select:focus-visible {
 }
 
 .gw-add:hover {
-  color: var(--brand);
-  border-color: var(--brand);
+  background: var(--control-hover);
+  color: var(--txt);
 }
 
 .gw-spec-picker {
@@ -9943,8 +9926,8 @@ select:focus-visible {
 }
 
 .gw-spec-btn:hover {
-  border-color: var(--brand);
-  color: var(--brand);
+  background: var(--control-hover);
+  color: var(--txt);
 }
 
 .gw-main {
@@ -10008,7 +9991,7 @@ select:focus-visible {
 }
 
 .gw-input:focus {
-  border-color: var(--brand);
+  border-color: var(--control-focus);
 }
 
 .gw-input.w110 {
@@ -10202,7 +10185,7 @@ select:focus-visible {
   display: flex;
   align-items: center;
   justify-content: center;
-  background: rgba(6, 8, 12, 0.62);
+  background: var(--canvas-surface);
 }
 .gw-model-picker {
   width: min(560px, calc(100% - 32px));
@@ -10463,7 +10446,7 @@ select:focus-visible {
   font-family: 'Cascadia Code', 'Fira Code', monospace;
   font-size: 11px;
   line-height: 1.5;
-  color: #94a3b8;
+  color: var(--muted);
   white-space: pre-wrap;
   word-break: break-word;
 }
@@ -10521,7 +10504,7 @@ select:focus-visible {
 .variable-row select:focus,
 .processor-fallback:focus,
 .processor-mode input:focus {
-  border-color: var(--brand);
+  border-color: var(--control-focus);
 }
 
 .variable-row.input .variable-direction {
@@ -10762,7 +10745,7 @@ select:focus-visible {
 }
 
 .code-param-name:focus {
-  border-color: var(--brand);
+  border-color: var(--control-focus);
 }
 
 .code-param-type {
@@ -10790,11 +10773,11 @@ select:focus-visible {
 }
 
 .code-param-cardinality:focus {
-  border-color: var(--brand);
+  border-color: var(--control-focus);
 }
 
 .code-param-type:focus {
-  border-color: var(--brand);
+  border-color: var(--control-focus);
 }
 
 .code-param-remove {
@@ -11192,7 +11175,7 @@ select:focus-visible {
   box-sizing: border-box;
   resize: vertical;
   padding: 4px;
-  border: 1px solid var(--brand);
+  border: 1px solid var(--node-edge);
   border-radius: 4px;
   background: var(--bg);
   color: var(--txt);
@@ -11270,7 +11253,7 @@ select:focus-visible {
   color: var(--muted);
 }
 .wf-search:focus-within {
-  border-color: var(--brand);
+  border-color: var(--control-focus);
 }
 .wf-search input {
   flex: 1;
@@ -11296,7 +11279,7 @@ select:focus-visible {
 }
 .wf-name-input:focus {
   outline: none;
-  border-color: var(--brand);
+  border-color: var(--control-focus);
 }
 .side-panel-hint {
   padding: 0 12px;
@@ -11318,7 +11301,7 @@ select:focus-visible {
   gap: 8px;
   padding: 8px 10px;
   border-radius: 8px;
-  background: var(--bg);
+  background: var(--card);
   border: 1px solid var(--line);
 }
 .wf-template-info {
@@ -11415,7 +11398,7 @@ select:focus-visible {
   font-family: inherit;
 }
 .gen-textarea:focus {
-  border-color: var(--brand);
+  border-color: var(--control-focus);
 }
 .audio-options {
   display: flex;
@@ -11511,13 +11494,13 @@ select:focus-visible {
 .storyboard-toolbar-actions button:hover,
 .storyboard-card-actions button:hover,
 .storyboard-edit-actions button:hover {
-  border-color: color-mix(in srgb, var(--brand) 55%, var(--line));
-  background: color-mix(in srgb, var(--brand) 12%, transparent);
+  border-color: var(--node-edge);
+  background: var(--control-hover);
   color: var(--txt);
 }
 .storyboard-card.editing {
-  border-color: color-mix(in srgb, var(--brand) 58%, var(--line));
-  background: color-mix(in srgb, var(--brand) 7%, transparent);
+  border-color: var(--node-edge);
+  background: var(--control-hover);
 }
 .storyboard-edit {
   display: grid;
@@ -11555,8 +11538,8 @@ select:focus-visible {
 }
 .storyboard-edit textarea:focus,
 .storyboard-edit input:focus {
-  border-color: var(--brand);
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--brand) 16%, transparent);
+  border-color: var(--control-focus);
+  box-shadow: 0 0 0 2px var(--node-edge);
 }
 .storyboard-edit-actions {
   grid-column: 1 / -1;
@@ -11698,7 +11681,7 @@ select:focus-visible {
   padding: 10px;
   border: 1px solid var(--line);
   border-radius: 10px;
-  background: var(--canvas-surface);
+  background: var(--card);
   box-shadow: 0 5px 16px rgb(0 0 0 / 22%);
 }
 
@@ -11893,7 +11876,7 @@ select:focus-visible {
   font: inherit;
 }
 .website-settings .settings-field input:focus {
-  border-color: var(--brand);
+  border-color: var(--control-focus);
 }
 .website-settings .contract-settings-hint {
   margin: 0;
@@ -11909,14 +11892,14 @@ select:focus-visible {
   justify-content: center;
   gap: 6px;
   min-height: 34px;
-  border: 1px solid color-mix(in srgb, var(--brand) 55%, transparent);
+  border: 1px solid var(--node-edge);
   border-radius: 8px;
-  background: color-mix(in srgb, var(--brand) 14%, transparent);
+  background: var(--control-hover);
   color: var(--txt);
   cursor: pointer;
 }
 .website-settings-save:hover {
-  background: color-mix(in srgb, var(--brand) 24%, transparent);
+  background: var(--control-hover);
 }
 
 .sound-adjust-body {
@@ -11970,8 +11953,8 @@ select:focus-visible {
   cursor: pointer;
 }
 .sound-adjust-mode button.active {
-  border-color: var(--brand);
-  background: color-mix(in srgb, var(--brand) 14%, transparent);
+  border-color: var(--node-edge);
+  background: var(--control-hover);
   color: var(--txt);
 }
 .sound-adjust-settings .settings-field {
@@ -11991,7 +11974,7 @@ select:focus-visible {
   font: inherit;
 }
 .sound-adjust-settings .settings-field input:focus {
-  border-color: var(--brand);
+  border-color: var(--control-focus);
 }
 .sound-adjust-settings .contract-settings-hint {
   margin: 0;
@@ -12007,14 +11990,14 @@ select:focus-visible {
   justify-content: center;
   gap: 6px;
   min-height: 34px;
-  border: 1px solid color-mix(in srgb, var(--brand) 55%, transparent);
+  border: 1px solid var(--node-edge);
   border-radius: 8px;
-  background: color-mix(in srgb, var(--brand) 14%, transparent);
+  background: var(--control-hover);
   color: var(--txt);
   cursor: pointer;
 }
 .sound-adjust-save:hover {
-  background: color-mix(in srgb, var(--brand) 24%, transparent);
+  background: var(--control-hover);
 }
 
 /* ── 去气口节点配置（与声音调整同一布局骨架，容器间距由全局 .node-settings 提供）── */
@@ -12036,8 +12019,8 @@ select:focus-visible {
   cursor: pointer;
 }
 .silence-trim-mode button.active {
-  border-color: var(--brand);
-  background: color-mix(in srgb, var(--brand) 14%, transparent);
+  border-color: var(--node-edge);
+  background: var(--control-hover);
   color: var(--txt);
 }
 .silence-trim-settings .settings-field {
@@ -12058,14 +12041,14 @@ select:focus-visible {
   justify-content: center;
   gap: 6px;
   min-height: 34px;
-  border: 1px solid color-mix(in srgb, var(--brand) 55%, transparent);
+  border: 1px solid var(--node-edge);
   border-radius: 8px;
-  background: color-mix(in srgb, var(--brand) 14%, transparent);
+  background: var(--control-hover);
   color: var(--txt);
   cursor: pointer;
 }
 .silence-trim-save:hover {
-  background: color-mix(in srgb, var(--brand) 24%, transparent);
+  background: var(--control-hover);
 }
 
 /* ── P1-3 历史版本面板 ── */
@@ -12237,7 +12220,7 @@ select:focus-visible {
 }
 .ai-row input:focus,
 .ai-row-num input:focus {
-  border-color: var(--brand);
+  border-color: var(--control-focus);
 }
 .ai-row-num {
   display: flex;
@@ -12293,7 +12276,7 @@ select:focus-visible {
   outline: none;
 }
 .ai-system-edit:focus {
-  border-color: var(--brand);
+  border-color: var(--control-focus);
 }
 /* AI 处理结果区 */
 .ai-process-result {
@@ -12367,7 +12350,7 @@ select:focus-visible {
 /* 循环节点底部摘要 */
 .iterate-summary {
   margin: 0;
-  color: var(--brand);
+  color: var(--txt);
   font-size: 11px;
 }
 .iterate-recovery {
@@ -12389,8 +12372,8 @@ select:focus-visible {
   cursor: pointer;
 }
 .iterate-recovery-btn:hover {
-  border-color: var(--brand);
-  color: var(--brand);
+  border-color: var(--node-edge);
+  color: var(--txt);
 }
 .iterate-recovery-btn.is-failed {
   color: #f87171;
@@ -12412,7 +12395,7 @@ select:focus-visible {
   color: var(--muted);
 }
 .iterate-hint.has-result {
-  color: var(--brand);
+  color: var(--txt);
 }
 
 /* 循环节点：数据流用真实端口 ID 表达，连线缺失在运行前就以警示文案露出 */
@@ -12472,13 +12455,13 @@ select:focus-visible {
 }
 .iterate-progress-fill {
   height: 100%;
-  background: var(--brand);
+  background: #42b9f5;
   border-radius: 3px;
   transition: width 0.3s ease;
 }
 .iterate-progress-text {
   font-size: 10px;
-  color: var(--brand);
+  color: #42b9f5;
   white-space: nowrap;
 }
 
@@ -12706,7 +12689,7 @@ canvas.tl-canvas-indicators {
 }
 
 .node-speech .speech-parameter-panel .tts-section-label svg {
-  color: var(--brand);
+  color: var(--txt);
 }
 
 .node-speech .tts-sliders {
@@ -12729,7 +12712,7 @@ canvas.tl-canvas-indicators {
 }
 
 .speech-range-labels output {
-  color: var(--brand);
+  color: var(--txt);
   font-size: 10px;
   font-variant-numeric: tabular-nums;
   font-weight: 600;
@@ -12772,7 +12755,7 @@ canvas.tl-canvas-indicators {
 }
 
 .tts-inline-toggle input {
-  accent-color: var(--brand);
+  accent-color: var(--txt);
 }
 
 .gen-textarea.tts.short {
@@ -13204,7 +13187,7 @@ canvas.tl-canvas-indicators {
   font-size: 13px;
 }
 .workflow-panel .wf-search:focus-within {
-  border-color: var(--brand);
+  border-color: var(--control-focus);
 }
 .workflow-panel .wf-template-list {
   padding: 0 16px 16px;
@@ -13236,9 +13219,12 @@ canvas.tl-canvas-indicators {
   padding: 0;
   border: 0;
   border-radius: 6px;
+  background: var(--control-surface);
+  color: var(--muted);
 }
 .workflow-panel .wf-action-btn:hover {
-  background: var(--card-hover);
+  background: var(--control-hover);
+  color: var(--txt);
 }
 
 .processor-type-label {
@@ -13335,7 +13321,7 @@ canvas.tl-canvas-indicators {
   width: 100%; resize: vertical; padding: 8px 10px;
   color: var(--txt); background: var(--card-hover); border: 1px solid var(--line); border-radius: 8px;
 }
-.workflow-input-fieldset textarea:focus { border-color: var(--brand); outline: none; }
+.workflow-input-fieldset textarea:focus { border-color: var(--control-focus); outline: none; }
 .workflow-input-fieldset select {
   width: 100%; padding: 6px 8px; color: var(--txt); background: var(--card-hover);
   border: 1px solid var(--line); border-radius: 8px;

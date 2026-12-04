@@ -30,21 +30,23 @@
 
 ## 1. 设计 token（锚定项目现有变量，全部来自 `ui-foundation.css`）
 
+暗色主题配色统一见 [暗色界面配色规范](./UI_DARK_COLOR_STANDARD.md)。
+
 ```
-遮罩        rgba(5, 8, 14, 0.62)  +  backdrop-blur(8px)     ← 全部弹窗唯一遮罩
-容器        var(--card)  #20242a
-描边        1px solid var(--line)  rgba(231,238,247,0.1)
+遮罩        var(--canvas-surface) #0d0d0d
+容器        var(--card)  #11151c
+描边        1px solid var(--line)   #22252b
 圆角        容器 12px；按钮/输入框 8px
 阴影        var(--elevation-float)  0 18px 48px rgba(0,0,0,0.34)
-文字主色    var(--txt)    #f1f4f7
+文字主色    var(--txt)    #ffffff
 文字次要    var(--muted)  #9aa4b2
 主操作      var(--primary-grad)  linear-gradient(100deg,#22d3ee,#5eead4 52%,#38bdf8)
-            文字 var(--primary-ink) #080a0f；glow var(--primary-glow)
-危险操作    var(--red)  #e74c3c  实底白字
-警示        #f59e0b（文案/图标）
-成功        #34d399
-输入框底    var(--sunk)  #181c22
-眉题（eyebrow）11px / 700 / var(--brand) #42b9f5 / 字距 0.14em
+            文字 var(--primary-ink) #0d0d0d；glow var(--primary-glow)
+危险操作    var(--control-surface) #0d0d0d + var(--control-danger) #ffffff
+警示        var(--txt)（文案/图标）
+成功        var(--txt)
+输入框底    var(--sunk)  #0d0d0d
+眉题（eyebrow）11px / 700 / var(--txt) #ffffff / 字距 0.14em
 ```
 
 ## 2. 弹窗解剖结构（自上而下三段式）
@@ -62,9 +64,9 @@
 ```
 
 ### 2.1 标题栏（52px）
-- **标题**：15px / 600 / `--txt` / **左对齐**；可选眉题在标题上方（10–11px 青色，字距 0.14em）
-- **语义图标（可选）**：20px 线性图标，位于标题左侧 8px。危险类 = 红警示、确认类 = 青信息、安全类 = 青锁盾。**图标不是装饰，只用于语义分级**
-- **关闭按钮**：**必须存在**（Esc 与遮罩点击是补充，不是替代）。规格统一：28×28、`padding: 0`、`display: grid; place-items: center`、圆角 8px、透明底、`Icon name="close"` 16px、颜色 `--muted`；hover：白 10% 底 + `--txt`。严禁业务容器 CSS（如 `.xxx-dialog button`）给 `.modal-shell-close` 注入内边距或覆盖对齐方式导致 `×` 偏移。
+- **标题**：15px / 600 / `--txt` / **左对齐**；可选眉题在标题上方（10–11px 白色，字距 0.14em）
+- **语义图标（可选）**：20px 线性图标，位于标题左侧 8px。危险类 = 白色警示图标、确认类 = 青信息、安全类 = 青锁盾。**图标不是装饰，只用于语义分级**
+- **关闭按钮**：**必须存在**（Esc 与遮罩点击是补充，不是替代）。规格统一：28×28、`padding: 0`、`display: grid; place-items: center`、圆角 8px、`--control-surface` 底、`Icon name="close"` 16px、颜色 `--muted`；悬停使用 `--control-hover` 底与 `--txt`。严禁业务容器 CSS（如 `.xxx-dialog button`）给 `.modal-shell-close` 注入内边距或覆盖对齐方式导致 `×` 偏移。
 - 底部 1px `--line` 分隔线；无独立底色
 
 ### 2.2 正文区
@@ -76,7 +78,7 @@
 - 顶部 1px `--line` 分隔线，无底色
 - **按钮右对齐**；顺序固定：`[辅助文字] …… [取消] [主操作]`
 - 按钮规格：高 34px、内边距 0 16px、圆角 8px、间距 8px、字号 13px/600
-- 主操作按语义选型：常规 = `modalBtn('primary')` 青蓝渐变（`var(--primary-grad)`，与全软件「新建项目」「新建资源」主题主按钮保持一致）；破坏性 = `--red` 实底白字。严禁业务容器的裸 `button` 选择器覆盖 `.modal-btn` 导致主按钮降级为灰底。
+- 主操作按语义选型：常规 = `modalBtn('primary')` 青蓝渐变（`var(--primary-grad)`，与全软件「新建项目」「新建资源」主题主按钮保持一致）；破坏性 = 黑底搭配危险文字或图标。严禁业务容器的裸 `button` 选择器覆盖 `.modal-btn` 导致主按钮降级为灰底。
 - **主按钮写具体动作**（「删除项目」「创建副本」「确认导入」），禁止「确定」；取消按钮统一文案「取消」
 
 ## 3. 尺寸档位（4 档）
@@ -126,7 +128,7 @@
 | 正文 | 说清**影响对象 + 后果 + 可逆性** | 「将删除「宣传片 v3」及其 12 个节点，不可恢复」 | 「该操作无法撤销吗？」 |
 | 主按钮 | 动词+宾语，与标题呼应 | 「删除」「创建副本」「验证密码并查看内容」 | 「确定」「OK」「是」 |
 | 取消 | 统一「取消」 | 「取消」 | 「不了」「关闭」 |
-| 危险确认 | 默认聚焦「取消」；按钮红底 | — | 聚焦在危险按钮上 |
+| 危险确认 | 默认聚焦「取消」；危险按钮使用黑底白字 | — | 聚焦在危险按钮上 |
 | 空态 | 说清下一步动作 | 「还没有连接，点「添加连接」开始」 | 「暂无数据」 |
 
 ### 7.1 本轮整改对照表（已改代码，2026-11-21）
@@ -157,7 +159,7 @@
   title="删除项目"            // 必填（含 aria-labelledby）
   eyebrow="PROJECT"          // 可选眉题
   icon="warning"             // 可选语义图标
-  danger                     // 危险态（标题图标红 + 主按钮红）
+  danger                     // 危险态（使用警示图标和明确的按钮文字）
   onClose={fn}               // 渲染右上关闭钮 + Esc + 遮罩点击
   footer={<ModalActions cancel primary="删除" danger />}
 >…正文…</ModalShell>
@@ -187,9 +189,9 @@
 
 ## 10. 验收清单（每个弹窗改完逐项打勾）
 
-- [ ] 遮罩 = rgba(5,8,14,.62)+blur8；容器 = --card / 12px / --line / elevation-float
+- [ ] 遮罩 = --canvas-surface；容器 = --card / 12px / --line / elevation-float
 - [ ] 标题 15px/600 左对齐；右上 28×28 关闭钮（Icon close 16）
-- [ ] footer 56px 分隔线 + 右对齐；主按钮动词化；危险 = 红
+- [ ] footer 56px 分隔线 + 右对齐；主按钮动词化；危险操作用明确的动作文字
 - [ ] Esc / 遮罩点击 / 关闭钮三通道可关；焦点陷阱生效
 - [ ] z-index 引用 --z-* 变量；无魔数
 - [ ] 截图与规范图版并读一致

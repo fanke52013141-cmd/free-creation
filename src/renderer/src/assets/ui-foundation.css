@@ -7,21 +7,29 @@
 
 :root {
   --canvas-surface: #0d0d0d;
-  --canvas-raised-surface: #131a24;
+  --canvas-raised-surface: #11151c;
+  --control-surface: var(--sunk);
+  --control-hover: #22252b;
+  --control-pressed: var(--control-hover);
+  --control-selected: var(--control-hover);
+  --control-edge: var(--node-edge);
+  --control-focus: var(--txt);
+  --control-danger: var(--txt);
+  --surface-divider: var(--node-edge);
   --canvas-drawer-shadow: -6px 3px 18px rgb(0 0 0 / 22%);
   --bg: var(--canvas-surface);
   --card: var(--canvas-raised-surface);
-  --card-hover: color-mix(in srgb, var(--canvas-raised-surface) 93%, var(--txt));
+  --card-hover: var(--control-hover);
   --sunk: var(--canvas-surface);
   --panel: var(--canvas-raised-surface);
   --surface-1: var(--canvas-surface);
   --surface-2: var(--canvas-raised-surface);
-  --line: rgba(231, 238, 247, 0.1);
-  --border-soft: rgba(231, 238, 247, 0.12);
-  --txt: #f1f4f7;
-  --muted: #9aa4b2;
-  --txt-dim: #737f8e;
-  --brand: #42b9f5;
+  --line: var(--surface-divider);
+  --border-soft: var(--surface-divider);
+  --txt: #ffffff;
+  --ui-secondary-text: #9aa4b2;
+  --muted: var(--ui-secondary-text);
+  --txt-dim: var(--muted);
   --node-radius: 12px;
   /* 默认宽度；画布挂载后按顶栏运行按钮左边缘动态计算。 */
   --side-panel-width: 420px;
@@ -31,23 +39,23 @@
   --elevation-float: 0 18px 48px rgba(0, 0, 0, 0.34);
   /* 节点卡片 v1.5：卡片、分区、控件统一使用中性灰，不再使用节点分类色。 */
   --node-surface: var(--canvas-raised-surface);
-  --node-surface-hover: #242930;
-  --node-edge: #343a43;
-  --node-edge-strong: #444c57;
-  --node-edge-hover: #4a525d;
-  --node-divider: #2b3038;
+  --node-surface-hover: var(--control-hover);
+  --node-edge: #252b36;
+  --node-edge-strong: var(--node-edge);
+  --node-edge-hover: var(--node-edge);
+  --node-divider: var(--node-edge);
   --node-input-bg: var(--canvas-surface);
-  --node-control-bg: #292e36;
-  --node-control-bg-hover: #333a43;
-  --node-control-bg-active: #242930;
-  --node-text: #f1f4f7;
-  --node-text-muted: #9aa4b2;
-  --node-focus: #8b96a5;
+  --node-control-bg: var(--control-surface);
+  --node-control-bg-hover: var(--control-hover);
+  --node-control-bg-active: var(--control-pressed);
+  --node-text: var(--txt);
+  --node-text-muted: var(--ui-secondary-text);
+  --node-focus: var(--control-focus);
   /* 主按钮（CTA）统一主题：与主页「新建项目」同源（2026-11-12 用户裁决）。
      所有应用级主按钮（新建/保存/确认/运行/提交）共用这一组令牌，保持整体调性。
      节点内部中性灰控件（--node-control-*）属节点视觉规范，不在此列。 */
   --flow-primary-gradient: linear-gradient(100deg, #6ad6eb, #84ead4 52%, #6cc6f1);
-  --primary-ink: #080a0f;
+  --primary-ink: var(--canvas-surface);
   --primary-grad: linear-gradient(100deg, #22d3ee, #5eead4 52%, #38bdf8);
   --primary-grad-hover: linear-gradient(100deg, #67e8f9, #99f6e4 52%, #7dd3fc);
   --primary-glow: 0 2px 14px rgba(34, 211, 238, 0.3);
@@ -86,10 +94,6 @@ body {
 .canvas-theme-dark.canvas-page {
   background-color: var(--canvas-surface);
   background-image: none;
-}
-
-.canvas-theme-light .tl-background {
-  background: #f2efe9 !important;
 }
 
 /* 2026-10-21 快速缩放闪烁修复（2/2）：滚轮改变相机期间把相机变换层提升为合成层。
@@ -138,9 +142,9 @@ body {
 .logo-mark {
   width: 28px;
   height: 28px;
-  border: 1px solid rgba(66, 185, 245, 0.28);
+  border: 1px solid var(--node-edge);
   border-radius: 8px;
-  background: rgba(66, 185, 245, 0.11);
+  background: var(--control-hover);
   color: #a9e1ff;
 }
 
@@ -243,7 +247,7 @@ body {
 .node-menu,
 .engine-errors {
   border-color: rgba(231, 238, 247, 0.12);
-  background: rgba(30, 35, 42, 0.96);
+  background: var(--card);
   box-shadow: var(--elevation-float);
   backdrop-filter: blur(18px);
 }
@@ -305,9 +309,9 @@ body {
   position: absolute;
   z-index: 7;
   inset: -3px;
-  border: 1px solid color-mix(in srgb, var(--node-accent, var(--brand)) 82%, white);
+  border: 1px solid color-mix(in srgb, var(--node-accent, #42b9f5) 82%, white);
   border-radius: calc(var(--node-radius) + 3px);
-  box-shadow: 0 0 10px color-mix(in srgb, var(--node-accent, var(--brand)) 14%, transparent);
+  box-shadow: 0 0 10px color-mix(in srgb, var(--node-accent, #42b9f5) 14%, transparent);
   opacity: 0.6;
   pointer-events: none;
 }
@@ -338,7 +342,7 @@ body {
   box-shadow:
     0 10px 20px -5px rgba(0, 0, 0, 0.42),
     0 28px 52px -8px rgba(0, 0, 0, 0.54),
-    0 0 26px color-mix(in srgb, var(--node-accent, var(--brand)) 15%, transparent),
+    0 0 26px color-mix(in srgb, var(--node-accent, #42b9f5) 15%, transparent),
     inset 0 1px 0 rgba(255, 255, 255, 0.12);
   /* 仅悬浮时像一张刚从桌面抬起的卡片；选中状态仍完全静止。 */
   transform: translateY(-2px);
@@ -370,14 +374,14 @@ body {
   height: 26px;
   background: linear-gradient(
     135deg,
-    color-mix(in srgb, var(--node-accent, var(--brand)) 74%, white),
-    var(--node-accent, var(--brand)) 54%,
-    color-mix(in srgb, var(--node-accent, var(--brand)) 76%, black)
+    color-mix(in srgb, var(--node-accent, #42b9f5) 74%, white),
+    var(--node-accent, #42b9f5) 54%,
+    color-mix(in srgb, var(--node-accent, #42b9f5) 76%, black)
   );
   clip-path: polygon(0 0, 100% 0, 100% 100%);
   opacity: 0.4;
   filter: drop-shadow(
-    0 0 8px color-mix(in srgb, var(--node-accent, var(--brand)) 44%, transparent)
+    0 0 8px color-mix(in srgb, var(--node-accent, #42b9f5) 44%, transparent)
   );
   pointer-events: none;
   transition:
@@ -389,7 +393,7 @@ body {
 .node-card-wrap.is-selected .node-card::before {
   opacity: 0.4;
   filter: drop-shadow(
-    0 0 11px color-mix(in srgb, var(--node-accent, var(--brand)) 62%, transparent)
+    0 0 11px color-mix(in srgb, var(--node-accent, #42b9f5) 62%, transparent)
   );
 }
 
@@ -431,13 +435,13 @@ body {
   height: 24px;
   flex: 0 0 24px;
   padding: 0 2px;
-  border: 1px solid color-mix(in srgb, var(--node-accent, var(--brand)) 32%, transparent);
+  border: 1px solid color-mix(in srgb, var(--node-accent, #42b9f5) 32%, transparent);
   border-radius: 6px;
-  background: color-mix(in srgb, var(--node-accent, var(--brand)) 12%, var(--surface-2));
+  background: color-mix(in srgb, var(--node-accent, #42b9f5) 12%, var(--surface-2));
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.07),
     0 2px 6px rgba(0, 0, 0, 0.22);
-  color: color-mix(in srgb, var(--node-accent, var(--brand)) 72%, white);
+  color: color-mix(in srgb, var(--node-accent, #42b9f5) 72%, white);
   font-family: ui-monospace, 'Cascadia Code', 'Segoe UI Mono', monospace;
   font-size: 11px;
   font-weight: 700;
@@ -499,16 +503,16 @@ body {
 
 .node-card-wrap:hover .node-info-btn,
 .node-card-wrap.is-selected .node-info-btn {
-  border-color: color-mix(in srgb, var(--node-accent, var(--brand)) 34%, transparent);
-  background: color-mix(in srgb, var(--node-accent, var(--brand)) 12%, transparent);
-  color: color-mix(in srgb, var(--node-accent, var(--brand)) 70%, white);
-  box-shadow: 0 0 12px color-mix(in srgb, var(--node-accent, var(--brand)) 12%, transparent);
+  border-color: color-mix(in srgb, var(--node-accent, #42b9f5) 34%, transparent);
+  background: color-mix(in srgb, var(--node-accent, #42b9f5) 12%, transparent);
+  color: color-mix(in srgb, var(--node-accent, #42b9f5) 70%, white);
+  box-shadow: 0 0 12px color-mix(in srgb, var(--node-accent, #42b9f5) 12%, transparent);
   opacity: 1;
 }
 
 .node-info-btn:focus-visible,
 .node-run-btn:focus-visible {
-  outline: 2px solid color-mix(in srgb, var(--node-accent, var(--brand)) 78%, white);
+  outline: 2px solid color-mix(in srgb, var(--node-accent, #42b9f5) 78%, white);
   outline-offset: 2px;
 }
 
@@ -591,7 +595,7 @@ textarea {
   white-space: nowrap;
   border: 1px solid rgba(255, 255, 255, 0.08);
   border-radius: 8px;
-  background: #181b24;
+  background: var(--card);
   color: #f1f5f9;
   font: inherit;
   font-size: 13px;
@@ -645,7 +649,7 @@ textarea {
   flex: 0 0 14px;
   align-items: center;
   justify-content: center;
-  color: #94a3b8;
+  color: var(--muted);
 }
 
 .app-select-chevron span {
@@ -664,7 +668,7 @@ textarea {
   overflow: hidden;
   border: 1px solid rgba(255, 255, 255, 0.12);
   border-radius: 8px;
-  background: rgba(24, 27, 36, 0.96);
+  background: var(--card);
   color: #f1f5f9;
   box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.5);
   backdrop-filter: blur(16px);
@@ -1139,15 +1143,15 @@ textarea {
 .crop-empty {
   gap: 9px;
   padding: 22px 18px;
-  color: color-mix(in srgb, var(--brand) 82%, #b8dfff);
+  color: var(--txt);
 }
 
 .asset-empty > svg,
 .crop-empty > svg {
   padding: 9px;
-  border: 1px solid color-mix(in srgb, var(--brand) 20%, transparent);
+  border: 1px solid var(--node-edge);
   border-radius: 11px;
-  background: color-mix(in srgb, var(--brand) 9%, transparent);
+  background: var(--control-hover);
   box-sizing: content-box;
 }
 
@@ -1180,7 +1184,7 @@ textarea {
 
 .node-card .btn-ghost.small:hover {
   border-color: rgba(97, 193, 240, 0.34);
-  background: rgba(66, 185, 245, 0.1);
+  background: var(--control-hover);
   color: #e5f6ff;
 }
 
@@ -1319,7 +1323,7 @@ textarea {
 }
 
 .dock-btn:hover {
-  color: var(--brand);
+  color: var(--txt);
 }
 
 .dock-btn:active {
@@ -1337,7 +1341,7 @@ textarea {
   padding: 0;
   border: 1px solid rgba(105, 208, 255, 0.28);
   border-radius: 6px;
-  background: rgba(66, 185, 245, 0.12);
+  background: var(--control-hover);
   color: #8bdcff;
   cursor: pointer;
   transition:
@@ -1349,7 +1353,7 @@ textarea {
 
 .node-run-btn:hover:not(:disabled) {
   border-color: rgba(139, 220, 255, 0.6);
-  background: rgba(66, 185, 245, 0.24);
+  background: var(--control-hover);
   color: #e2f7ff;
   transform: translateY(-1px);
 }
@@ -1361,7 +1365,7 @@ textarea {
 
 .dock-btn:hover,
 .ms-btn:hover {
-  background: rgba(66, 185, 245, 0.1);
+  background: var(--control-hover);
   color: #72cdf8;
 }
 
@@ -1408,7 +1412,7 @@ textarea {
 .node-media-file-actions .icon-btn:hover,
 .media-result-tile-actions .icon-btn:hover,
 .media-preview-actions .icon-btn:hover {
-  border-color: rgba(66, 185, 245, 0.32);
-  background: rgba(66, 185, 245, 0.1);
+  border-color: var(--node-edge);
+  background: var(--control-hover);
   color: #b8e8ff;
 }

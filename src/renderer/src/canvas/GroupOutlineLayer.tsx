@@ -196,7 +196,7 @@ const OUTLINE_SIDE_PAD = 12
 // 标签条带：显示在分组框上边缘外，双击进入重命名（window 捕获命中带，不拦截常规画布交互）
 const LABEL_BAND_TOP = 26
 const LABEL_BAND_HEIGHT = 20
-/** 折叠组合标题行高度：框内顶部一行放「可复用」徽标与展开/运行按钮（固定屏幕像素）。 */
+/** 组合标题栏在画布 100% 时的高度。 */
 const COMBO_HEADER_H = 26
 
 /**
@@ -279,12 +279,13 @@ export function GroupOutlineLayer({
             }
           }
           if (collapsed) {
+            const headerHeight = COMBO_HEADER_H * zoom
             nextCombos.push({
               id: shape.id,
               left: topLeft.x - hostBounds.left - sidePad,
-              top: topLeft.y - hostBounds.top - sidePad - COMBO_HEADER_H,
+              top: topLeft.y - hostBounds.top - sidePad - headerHeight,
               width: bottomRight.x - topLeft.x + sidePad * 2,
-              height: bottomRight.y - topLeft.y + sidePad * 2 + COMBO_HEADER_H,
+              height: bottomRight.y - topLeft.y + sidePad * 2 + headerHeight,
               nodeCount: collapsedGroupNodeIds(editor, shape.id).length,
               label,
               zoom
@@ -421,7 +422,7 @@ export function GroupOutlineLayer({
           x >= combo.left &&
           x <= combo.left + combo.width &&
           y >= combo.top &&
-          y <= combo.top + COMBO_HEADER_H
+          y <= combo.top + COMBO_HEADER_H * combo.zoom
         if (hit) {
           e.preventDefault()
           e.stopPropagation()
@@ -526,7 +527,9 @@ export function GroupOutlineLayer({
             left: combo.left,
             top: combo.top,
             width: combo.width,
-            height: combo.height
+            height: combo.height,
+            ['--group-zoom' as string]: combo.zoom,
+            ['--combo-header-height' as string]: `${COMBO_HEADER_H * combo.zoom}px`
           }}
         >
           {/* 2026-11-06：折叠态标题行沿用原分组名（可双击改名），不再显示「可复用」。 */}

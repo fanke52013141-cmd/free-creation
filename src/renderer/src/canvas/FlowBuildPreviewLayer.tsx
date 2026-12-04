@@ -208,7 +208,7 @@ function FlowBuildPreviewContent({
                   markerHeight={7}
                   orient="auto"
                 >
-                  <path d="M 0 0 L 8 4 L 0 8 Z" fill="var(--brand)" />
+                  <path d="M 0 0 L 8 4 L 0 8 Z" fill="#42b9f5" />
                 </marker>
               </defs>
               {relations.map((relation) => (

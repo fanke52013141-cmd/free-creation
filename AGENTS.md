@@ -23,6 +23,7 @@ renderer 的 `emitDiagnosticsEvent` 和 main 的诊断入口。实际验收范�
 节点内部的空白、图标和字段标题必须可单击选中、拖动移动；可编辑输入控件单击直接聚焦编辑，只读正文和媒体保持双击动作（指针归属以 `src/renderer/src/canvas/node-pointer-policy.ts` 与 [节点 UI 统一规范](./docs/NODE_UI_STANDARD.md) §22 为准）。不要通过整个表单的 `stopPropagation` 保护单个控件；新控件须完成内部区域及拖动验收。
 
 新增或修改节点 UI 前，必须先读 [节点 UI 统一规范](./docs/NODE_UI_STANDARD.md)。
+暗色主题的卡片、侧栏、弹窗、控件与主操作配色遵循 [暗色界面配色规范](./docs/UI_DARK_COLOR_STANDARD.md)。
 现行呈现权威为 [NODE_UI_STANDARD.md](./docs/NODE_UI_STANDARD.md) v3.1（几何/线宽/层级数值以 §27 真值表为准）。原 §13–§21 的历史几何与实施记录已归档到 `docs/archive/NODE_UI_STANDARD-history.md`，只保留追溯价值，不得作为实现依据。
 不得以旧截图、历史验收或节点私有样式豁免。新增节点须复用公共呈现组件、登记 §9 逐节点呈现表并完成对应验收；规则定稿不等于界面已整改。
 

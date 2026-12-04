@@ -46,15 +46,15 @@ describe('统一画布视觉基础', () => {
     expect(foundation).toMatch(/\.node-card\s*\{[\s\S]*?inset 0 1px 0 rgba\(255, 255, 255, 0\.07\)/)
     expect(foundation).toMatch(/\.node-card::before\s*\{[^}]*background:\s*linear-gradient\(/)
     expect(foundation).toMatch(
-      /\.node-card::before\s*\{[^}]*var\(--node-accent,\s*var\(--brand\)\)/
+      /\.node-card::before\s*\{[^}]*var\(--node-accent,\s*#42b9f5\)/
     )
     expect(foundation).toMatch(/\.node-card::before\s*\{[^}]*right:\s*0;/)
     expect(foundation).toMatch(/\.node-card::before\s*\{[^}]*clip-path:\s*polygon\(/)
     expect(foundation).toMatch(
-      /\.node-card-wrap\.is-selected::after\s*\{[^}]*var\(--node-accent,\s*var\(--brand\)\)/
+      /\.node-card-wrap\.is-selected::after\s*\{[^}]*var\(--node-accent,\s*#42b9f5\)/
     )
     expect(foundation).toMatch(
-      /\.node-card-wrap\.is-selected \.node-info-btn\s*\{[^}]*var\(--node-accent,\s*var\(--brand\)\)/
+      /\.node-card-wrap\.is-selected \.node-info-btn\s*\{[^}]*var\(--node-accent,\s*#42b9f5\)/
     )
     // 空闲端口采用节点色；可见点 12px、带环形柔光，透明命中区仍扩到 46px。
     expect(foundation).toMatch(/\.port-dot::after\s*\{[^}]*width:\s*12px;/)
@@ -75,11 +75,9 @@ describe('统一画布视觉基础', () => {
     )
     expect(connectionLayer).not.toContain('radialGradient')
     expect(connectionLayer).not.toContain('conn-cursor-glass')
-    // 浅色主题有对应变体。
+    // 卡面统一，仍保留端口身份呈现的历史主题规则。
     const surfaces = readFileSync(resolve(root, 'src/renderer/src/assets/ui-surfaces.css'), 'utf8')
-    expect(surfaces).toMatch(
-      /\.canvas-theme-light \.node-card\s*\{[\s\S]*?backdrop-filter:\s*blur\(14px\)/
-    )
+    expect(surfaces).not.toMatch(/\.canvas-theme-light \.node-card\s*\{[^}]*background:/)
     expect(surfaces).toMatch(/\.canvas-theme-light \.port-dot::after\s*\{/)
   })
 

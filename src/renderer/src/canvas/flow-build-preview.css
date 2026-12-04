@@ -23,7 +23,7 @@
 }
 
 .flow-build-preview-edge.is-data {
-  stroke: var(--brand);
+  stroke: #42b9f5;
 }
 
 .flow-build-preview-edge.is-control {
@@ -37,7 +37,7 @@
 }
 
 .flow-build-preview-edge.is-gate {
-  stroke: var(--brand);
+  stroke: #42b9f5;
   stroke-dasharray: 3 4;
 }
 
@@ -56,7 +56,7 @@
   gap: 8px;
   overflow: hidden;
   padding: 14px 12px;
-  border: 1px dashed var(--brand);
+  border: 1px dashed var(--node-edge);
   border-radius: var(--node-radius);
   background: var(--card);
   color: var(--txt);

@@ -46,8 +46,8 @@
   background: var(--sunk, #2a2a2a);
 }
 .agent-flow-role-chip.is-coordinator {
-  color: var(--brand, #09caf5);
-  border-color: color-mix(in srgb, var(--brand, #09caf5) 45%, transparent);
+  color: var(--txt);
+  border-color: var(--node-edge);
 }
 .agent-flow-role-chip.is-specialist {
   color: #59d4cd;

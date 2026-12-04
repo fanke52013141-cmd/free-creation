@@ -220,7 +220,7 @@
   flex: 0 1 320px;
   background: rgba(255, 255, 255, 0.035);
   border-color: rgba(255, 255, 255, 0.12);
-  color: #e2e8f0;
+  color: var(--txt);
 }
 
 .project-home-workspace {
@@ -243,10 +243,10 @@
   height: 158px;
   flex-direction: column;
   justify-content: space-between;
-  border: 1px solid #252b36;
+  border: 1px solid var(--node-edge);
   border-radius: 16px;
   padding: 16px;
-  /* 与画布节点同一套材质：深蓝黑纵向渐变 + 发丝描边，首页纯黑底上保持一致。 */
+  /* 与画布节点同一套材质：统一纯色 + 细描边，首页纯黑底上保持一致。 */
   background: var(--canvas-raised-surface);
   box-shadow: 0 2px 8px rgb(0 0 0 / 35%);
   isolation: isolate;
@@ -254,34 +254,7 @@
     transform 0.22s cubic-bezier(0.22, 1, 0.36, 1),
     border-color 0.22s ease,
     box-shadow 0.22s ease;
-}
-
-/* 悬浮柔光：与节点卡同一组颜色与衰减曲线，但整体压得很淡（用户裁决：首页不宜过亮）。 */
-.project-home-card::before {
-  position: absolute;
-  z-index: 0;
-  inset: 0;
-  border-radius: inherit;
-  background: radial-gradient(
-    260px circle at var(--project-card-mx, 50%) var(--project-card-my, 50%),
-    rgb(60 221 227 / 8%) 0%,
-    rgb(60 221 227 / 7.7%) 8%,
-    rgb(60 221 227 / 6.9%) 16%,
-    rgb(60 221 227 / 5.7%) 24%,
-    rgb(60 221 227 / 4.4%) 32%,
-    rgb(60 221 227 / 3.1%) 40%,
-    rgb(60 221 227 / 2%) 48%,
-    rgb(60 221 227 / 1.25%) 56%,
-    rgb(60 221 227 / 0.7%) 64%,
-    rgb(60 221 227 / 0.38%) 72%,
-    rgb(60 221 227 / 0.18%) 80%,
-    rgb(60 221 227 / 0.08%) 88%,
-    transparent 100%
-  );
-  content: '';
-  opacity: 0;
-  pointer-events: none;
-  transition: opacity 0.28s ease;
+  border-color: var(--surface-divider);
 }
 
 /* 1px 边缘光：只在卡边内环，强度同样压淡。 */
@@ -315,7 +288,6 @@
       0 1px 4px rgb(0 0 0 / 24%);
   }
 
-  .project-home-card:hover::before,
   .project-home-card:hover::after {
     opacity: 1;
   }
@@ -379,14 +351,15 @@
   justify-content: center;
   border: 0;
   padding: 0;
-  background: none;
-  color: #94a3b8;
+  background: var(--control-surface);
+  color: var(--muted);
   cursor: pointer;
   transition: color 0.2s ease;
 }
 
 .project-home-icon-button:hover {
-  color: #22d3ee;
+  background: var(--control-hover);
+  color: var(--txt);
 }
 
 .project-home-icon-button-danger:hover {
@@ -397,7 +370,7 @@
   display: block;
   border-top: 1px solid rgba(255, 255, 255, 0.05);
   padding-top: 8px;
-  color: rgba(148, 163, 184, 0.8);
+  color: var(--muted);
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: 11px;
   line-height: 14px;
@@ -413,7 +386,7 @@
   border-radius: 8px;
   padding: 0 10px;
   background: rgba(255, 255, 255, 0.04);
-  color: #f1f5f9;
+  color: var(--txt);
   font-family: inherit;
   font-size: 13px;
   font-weight: 500;

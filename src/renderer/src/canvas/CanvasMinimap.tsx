@@ -394,8 +394,8 @@ export function CanvasBottomDock({ editor }: DockProps): React.JSX.Element {
                   y={vpMini.y}
                   width={vpMini.w}
                   height={vpMini.h}
-                  fill="rgba(9,202,245,0.06)"
-                  stroke="var(--brand)"
+                  fill="none"
+                  stroke="var(--control-focus)"
                   strokeWidth={1.5}
                   strokeDasharray="4 3"
                   rx={3}

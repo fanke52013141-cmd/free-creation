@@ -7,8 +7,8 @@
   z-index: 3;
   overflow: visible;
   /* L3：控制线按语义着色——授权青、观察灰蓝、审核琥珀、返工红。
-     取值走应用主题变量体系（--brand/--txt-dim/--danger），缺省回退固定色。 */
-  --flow-relation-controls: var(--brand, #49d2ea);
+     取值走应用主题变量体系（控制、辅助及危险关系颜色），缺省回退固定色。 */
+  --flow-relation-controls: #42b9f5;
   --flow-relation-observes: var(--txt-dim, #8fa3b8);
   --flow-relation-review: #e8b341;
   --flow-relation-rework: var(--danger, var(--red, #e87979));

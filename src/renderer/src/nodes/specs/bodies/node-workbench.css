@@ -271,7 +271,7 @@
 .video-operations-controls-secondary {
   flex: 0 0 auto;
   gap: 7px;
-  color: #94a3b8;
+  color: var(--muted);
 }
 
 .video-operations-volume-control {
@@ -829,7 +829,7 @@
   border-color: var(--line);
   background: #273140;
   box-shadow: none;
-  color: #94a3b8;
+  color: var(--muted);
 }
 
 @media (max-width: 720px) {

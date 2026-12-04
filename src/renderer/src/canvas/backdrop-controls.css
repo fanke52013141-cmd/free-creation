@@ -72,7 +72,7 @@
   border: 1px solid rgba(231, 238, 247, 0.14);
   border-radius: 6px;
   background: rgba(12, 15, 20, 0.55);
-  color: #9aa4b2;
+  color: var(--muted);
   font-size: 11px;
 }
 

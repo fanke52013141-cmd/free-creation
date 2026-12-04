@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "reason": "P 图卡片完成后保留工作台入口，移除重复的结果展示和卡内编辑入口；工作台、执行器、独立结果节点、数据存储和 CLI/MCP 契约保持兼容，节点视觉回归测试覆盖成功状态。",
+  "reason": "纯界面配色及分组缩放呈现。CanvasPage 的恢复入口仅换按钮材质，恢复回调和项目保存路径未变。分组标题、图标和重命名命中区随画布缩放，折叠、展开和命名的业务动作不变。CLI/MCP Registry、输入输出 Schema、节点契约、持久化和日志路径兼容且无变更。验证证据为浏览器折叠组回归、界面计算色值核对、定向测试及日志门禁。",
   "declaration": "Registry, transport, persistence, logging and compatibility impact reviewed. See delivery ledger for evidence.",
   "sourceHashes": {
     "scripts/check-agent-access.cjs": "18d4a2cb7c0e33d93d77113c19088f244bbba361455c89110d96c0163ba7dbe4",
@@ -230,7 +230,7 @@
     "src/renderer/src/nodes/storyboard-editor.ts": "8b5e31508a4905d6f2638663c05436ea24de0242635cbc3e2c4d0ba354cb4fd4",
     "src/renderer/src/nodes/storyboard-selections.ts": "a460f0cd3af820703392b812a70003d5687f188f132e7fa7d891bc6ae42e5869",
     "src/renderer/src/nodes/structured-data.ts": "1e3c976ad5965a3da616760421189a7e0183c07ed88b69fa555fd63586a05dc4",
-    "src/renderer/src/pages/CanvasPage.tsx": "a4e0ee36233130151db6d32eb8603425a63c5ed92749f91b7d9c0fd1f14ef753",
+    "src/renderer/src/pages/CanvasPage.tsx": "082d3c07dd802d5c30a03954745bdaace4b124b02958b5fbbbb8c31cd20591e7",
     "src/renderer/src/stores/save-coordinator.ts": "2624c5f77e6b45f9603b9d22d738e6b04da610b4e4ee27d366cf8d7006724c24",
     "src/shared/agent-access/chat-ops.ts": "b5ad707991dd5564e338febc7fa669544db6598b4d23f55440cd8cb41b49c397",
     "src/shared/agent-access/connection.ts": "8bb5d31fef7898f652008f6fc052e6d384a6ed06f37fe736c87ede870bd13c5e",

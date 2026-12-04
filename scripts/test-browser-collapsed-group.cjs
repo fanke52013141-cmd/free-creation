@@ -25,6 +25,7 @@ const { launchQaBrowser } = require('./qa-browser.cjs')
       }
       editor.setCamera({ x: 0, y: 0, z: 0.6 }, { immediate: true })
       window.collapseQaGroup = () => collapseGroup(editor, 'shape:preview-group', '测试资产全名')
+      window.zoomQaGroup = (z) => { editor.setCamera({ x: 0, y: 0, z }, { immediate: true }) }
       window.readQaGroup = () => ['video', 'image', 'audio', 'processor', 'text'].map((type) => {
         const shape = editor.getShape('shape:preview-' + type)
         return { id: shape.id, x: shape.x, y: shape.y, index: shape.index, role: shape.meta.stackRole,
@@ -36,6 +37,24 @@ const { launchQaBrowser } = require('./qa-browser.cjs')
         editor.updateShape({ id: 'shape:preview-image', type: 'node-card', meta: { stackRole: 'member' } })
       }
     })
+    async function checkHeaderScale(frameSelector, titleSelector, buttonSelector) {
+      const frame = page.locator(frameSelector)
+      for (const zoom of [0.4, 1, 0.6]) {
+        await page.evaluate((z) => window.zoomQaGroup(z), zoom)
+        await page.waitForFunction(
+          ({ selector, z }) => {
+            const frame = document.querySelector(selector)
+            return frame && Number(getComputedStyle(frame).getPropertyValue('--group-zoom')) === z
+          },
+          { selector: frameSelector, z: zoom }
+        )
+        const fontSize = await frame.locator(titleSelector).evaluate((title) => parseFloat(getComputedStyle(title).fontSize))
+        const icon = await frame.locator(buttonSelector + ' svg').boundingBox()
+        assert.ok(Math.abs(fontSize - 13 * zoom) < 0.1, '标题随画布缩放')
+        assert.ok(icon && Math.abs(icon.width - 16 * zoom) < 0.1, '图标与标题同倍率缩放')
+      }
+    }
+    await checkHeaderScale('.canvas-group-outline', ':scope > span', '.canvas-group-collapse-btn')
     const before = await page.evaluate(() => window.readQaGroup())
     await page.evaluate(() => window.focusQaGroup(true))
     const nativeOutline = page.locator('.canvas-page .tl-group')
@@ -44,6 +63,7 @@ const { launchQaBrowser } = require('./qa-browser.cjs')
     await page.evaluate(() => window.focusQaGroup(false))
     await page.evaluate(() => window.collapseQaGroup())
     await page.locator('.canvas-combo-title').getByText('测试资产全名', { exact: true }).waitFor()
+    await checkHeaderScale('.canvas-combo-frame', '.canvas-combo-title', '.canvas-combo-btn:not(.canvas-combo-run)')
     const front = page.locator('.node-card-wrap.stack-top')
     assert.equal(await page.locator('.canvas-combo-frame').evaluate((frame) => getComputedStyle(frame).borderTopWidth), '0px')
     await front.locator('[data-node-type="video"]').waitFor()

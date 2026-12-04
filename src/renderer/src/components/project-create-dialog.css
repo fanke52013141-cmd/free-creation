@@ -1,5 +1,5 @@
 
-/* 色彩全部走 ui-foundation.css 的全局 token（--panel/--card/--line/--brand 等），
+/* 色彩全部走 ui-foundation.css 的全局 token（--panel/--card/--line/--primary-grad 等），
    与主界面共用同一套深色系；不再维护弹窗自带的独立色板。 */
 /* 2026-11-21 弹窗统一：容器/遮罩样式已并入 ModalShell（modal-shell.css），
    本文件只保留内容样式；.project-create-dialog/.project-create-mask 选择器退役。 */
@@ -58,7 +58,7 @@
 }
 
 .project-create-search > span:first-child > svg {
-  color: var(--brand);
+  color: var(--txt);
 }
 
 .project-create-name input,
@@ -91,7 +91,7 @@
 
 .project-create-name > input:focus,
 .project-create-search-field:focus-within {
-  box-shadow: inset 0 0 0 1px var(--brand);
+  box-shadow: inset 0 0 0 1px var(--node-edge);
 }
 
 .project-create-search-field {
@@ -160,7 +160,7 @@
 .project-create-config-toggle:hover {
   color: var(--txt);
   background: var(--card-hover);
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--brand) 40%, var(--line));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--node-edge) 40%, var(--line));
 }
 
 .project-create-config-icon {
@@ -169,8 +169,8 @@
   display: grid;
   place-items: center;
   flex: 0 0 auto;
-  color: var(--brand);
-  background: color-mix(in srgb, var(--brand) 12%, transparent);
+  color: var(--txt);
+  background: var(--control-hover);
   border-radius: 6px;
 }
 
@@ -204,7 +204,7 @@
 }
 
 .project-create-config-toggle:focus-visible {
-  outline: 2px solid var(--brand);
+  outline: 2px solid var(--control-focus);
   outline-offset: 2px;
 }
 
@@ -220,7 +220,7 @@
 }
 
 .project-create-category {
-  --category-accent: var(--brand);
+  --category-accent: var(--txt);
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -242,7 +242,7 @@
   --category-accent: #c084fc;
 }
 .project-create-category[data-category='ai'] {
-  --category-accent: var(--brand);
+  --category-accent: var(--txt);
 }
 .project-create-category[data-category='data'] {
   --category-accent: #fb923c;
@@ -333,12 +333,12 @@
 }
 
 .project-create-node:has(input:focus-visible) {
-  outline: 2px solid var(--brand);
+  outline: 2px solid var(--control-focus);
   outline-offset: 2px;
 }
 
 .project-create-node.is-highlighted {
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--brand) 40%, transparent);
+  box-shadow: inset 0 0 0 1px var(--node-edge);
 }
 
 .project-create-node input {
@@ -396,7 +396,7 @@
 
 .project-create-node.is-selected .project-create-node-check {
   color: var(--panel);
-  background: var(--brand);
+  background: var(--control-hover);
 }
 
 .project-create-no-results {

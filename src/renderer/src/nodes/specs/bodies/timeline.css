@@ -753,7 +753,7 @@
 }
 
 .tl-editor-brand strong {
-  color: #e6edf7;
+  color: var(--txt);
   font-size: 14px;
   font-weight: 600;
   letter-spacing: -0.01em;
@@ -821,7 +821,7 @@
 .tl-editor-close:hover {
   border-color: rgb(255 255 255 / 18%);
   background: rgb(255 255 255 / 6%);
-  color: #e6edf7;
+  color: var(--txt);
 }
 
 .tl-editor-main {
@@ -867,7 +867,7 @@
 
 .tl-bin-source button.active {
   background: rgb(255 255 255 / 9%);
-  color: #e6edf7;
+  color: var(--txt);
 }
 
 .tl-bin-filters {
@@ -909,7 +909,7 @@
 
 .tl-bin-filter-group button:hover {
   background: rgb(255 255 255 / 5%);
-  color: #e6edf7;
+  color: var(--txt);
 }
 
 .tl-bin-filter-group button.active {
@@ -927,7 +927,7 @@
   border: 1px solid rgb(255 255 255 / 12%);
   border-radius: 7px;
   background: rgb(255 255 255 / 4%);
-  color: #e6edf7;
+  color: var(--txt);
   font-size: 12px;
   cursor: pointer;
 }
@@ -963,7 +963,7 @@
   border: 1px solid transparent;
   border-radius: 9px;
   background: rgb(255 255 255 / 3%);
-  color: #e6edf7;
+  color: var(--txt);
   text-align: left;
   cursor: grab;
 }
@@ -1010,7 +1010,7 @@
   padding: 1px 4px;
   border-radius: 4px;
   background: rgb(0 0 0 / 62%);
-  color: #e6edf7;
+  color: var(--txt);
   font-size: 9px;
   font-variant-numeric: tabular-nums;
 }
@@ -1115,7 +1115,7 @@
 }
 
 .tl-transport-time {
-  color: #e6edf7;
+  color: var(--txt);
   font-size: 12px;
   font-variant-numeric: tabular-nums;
   letter-spacing: 0.02em;
@@ -1148,7 +1148,7 @@
 
 .tl-transport-btn:hover {
   background: rgb(255 255 255 / 8%);
-  color: #e6edf7;
+  color: var(--txt);
 }
 
 .tl-transport-muted {
@@ -1293,7 +1293,7 @@
 .tl-preview-audio-name {
   max-width: 80%;
   overflow: hidden;
-  color: #e6edf7;
+  color: var(--txt);
   font-size: 13px;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1330,7 +1330,7 @@
 
 .tl-preview-fullscreen:hover {
   border-color: rgb(255 255 255 / 22%);
-  color: #e6edf7;
+  color: var(--txt);
 }
 
 .tl-transport-volume {
@@ -1361,7 +1361,7 @@
 .tl-editor-aspect select {
   border: 0;
   background: transparent;
-  color: #e6edf7;
+  color: var(--txt);
   font: inherit;
   font-size: 12px;
   outline: none;
@@ -1370,7 +1370,7 @@
 
 .tl-editor-aspect option {
   background: var(--card);
-  color: #e6edf7;
+  color: var(--txt);
 }
 
 /* 长按拖动中的浮层预览：portal 到 body 并跟随指针（画布有 transform，fixed 在节点内会偏）。
@@ -1387,7 +1387,7 @@
   border: 1px solid rgb(35 154 211 / 55%);
   border-radius: 8px;
   background: rgb(12 15 20 / 94%);
-  color: #e6edf7;
+  color: var(--txt);
   font-size: 11px;
   pointer-events: none;
   text-overflow: ellipsis;
@@ -1473,7 +1473,7 @@ body.tl-asset-dragging {
 
 .tl-editor-layout:hover {
   border-color: rgb(255 255 255 / 20%);
-  color: #e6edf7;
+  color: var(--txt);
 }
 
 /* 引用素材条（2026-11-03）：连线素材先作为引用展示，点选追加、长按拖到轨道。 */
@@ -1511,7 +1511,7 @@ body.tl-asset-dragging {
   border: 1px solid rgb(255 255 255 / 10%);
   border-radius: 7px;
   background: rgb(255 255 255 / 4%);
-  color: #e6edf7;
+  color: var(--txt);
   font-size: 11px;
   cursor: grab;
 }
@@ -1609,7 +1609,7 @@ body.tl-asset-dragging {
 
 .tl-zoom-step:hover {
   background: rgb(255 255 255 / 8%);
-  color: #e6edf7;
+  color: var(--txt);
 }
 
 .tl-clip-thumb-img {
@@ -1687,7 +1687,7 @@ body.tl-asset-dragging {
 .tl-transport-ratio select {
   border: 0;
   background: transparent;
-  color: #e6edf7;
+  color: var(--txt);
   font: inherit;
   font-size: 12px;
   outline: none;
@@ -1696,7 +1696,7 @@ body.tl-asset-dragging {
 
 .tl-transport-ratio option {
   background: var(--card);
-  color: #e6edf7;
+  color: var(--txt);
 }
 
 /* 导入二级菜单：从本地导入 / 从画布导入（2026-11-03 用户裁决） */
@@ -1716,7 +1716,7 @@ body.tl-asset-dragging {
   padding: 4px;
   border: 1px solid rgb(255 255 255 / 12%);
   border-radius: 8px;
-  background: #222730;
+  background: var(--card);
   box-shadow: 0 10px 24px rgb(0 0 0 / 45%);
 }
 
@@ -1725,7 +1725,7 @@ body.tl-asset-dragging {
   border: 0;
   border-radius: 6px;
   background: transparent;
-  color: #e6edf7;
+  color: var(--txt);
   font-size: 12px;
   text-align: left;
   cursor: pointer;
@@ -1840,14 +1840,14 @@ body.tl-asset-dragging {
 }
 
 .tl-sub-margin-num:focus-within {
-  border-color: var(--brand, #42b9f5);
+  border-color: var(--control-focus);
 }
 
 .tl-sub-margin-num input {
   width: 44px;
   border: 0;
   background: transparent;
-  color: #f1f5f9;
+  color: var(--txt);
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: 11px;
   font-variant-numeric: tabular-nums;
@@ -1892,7 +1892,7 @@ body.tl-asset-dragging {
 }
 
 .tl-inline-sub-input:focus {
-  border-color: var(--brand, #42b9f5);
+  border-color: var(--control-focus);
 }
 
 /* X / Y 像素坐标输入组 */
@@ -1916,12 +1916,12 @@ body.tl-asset-dragging {
   padding: 0 8px;
   border: 1px solid rgb(255 255 255 / 11%);
   border-radius: 7px;
-  background: #0a0e16;
+  background: var(--control-surface);
   transition: border-color 120ms ease;
 }
 
 .tl-sub-xy-field:focus-within {
-  border-color: var(--brand, #42b9f5);
+  border-color: var(--control-focus);
 }
 
 .tl-sub-xy-axis {
@@ -1936,7 +1936,7 @@ body.tl-asset-dragging {
   min-width: 0;
   border: 0;
   background: transparent;
-  color: #f1f5f9;
+  color: var(--txt);
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: 11.5px;
   font-variant-numeric: tabular-nums;
@@ -1970,7 +1970,7 @@ body.tl-asset-dragging {
   padding: 10px;
   border: 1px solid rgb(255 255 255 / 7%);
   border-radius: 10px;
-  background: #12161e;
+  background: var(--card);
 }
 
 .tl-sub-card-head {
@@ -2036,7 +2036,7 @@ body.tl-asset-dragging {
 
 .tl-sub-segmented button:hover:not(.is-active) {
   background: rgb(255 255 255 / 5%);
-  color: #e6edf7;
+  color: var(--txt);
 }
 
 .tl-sub-segmented button.is-active {
@@ -2177,8 +2177,8 @@ body.tl-asset-dragging {
   padding: 7px 9px;
   border: 1px solid rgb(255 255 255 / 8%);
   border-radius: 8px;
-  background: #181d27;
-  color: #e6edf7;
+  background: var(--card);
+  color: var(--txt);
   text-align: left;
   cursor: pointer;
   transition: border-color 120ms ease, background 120ms ease;
@@ -2241,7 +2241,7 @@ body.tl-asset-dragging {
   padding: 7px 4px;
   border: 1px solid rgb(255 255 255 / 9%);
   border-radius: 8px;
-  background: #181d27;
+  background: var(--card);
   cursor: pointer;
   transition: border-color 120ms ease, background 120ms ease;
 }
@@ -2304,12 +2304,12 @@ body.tl-asset-dragging {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  color: #94a3b8;
+  color: var(--muted);
   font-size: 11.5px;
 }
 
 .tl-sub-mono {
-  color: #e6edf7;
+  color: var(--txt);
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: 11px;
   font-variant-numeric: tabular-nums;

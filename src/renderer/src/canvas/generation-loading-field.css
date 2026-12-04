@@ -8,7 +8,7 @@
   isolation: isolate;
   overflow: hidden;
   border-color: #3cdde338;
-  background: #081113;
+  background: var(--card);
   padding: 30px 20px 16px;
 }
 
@@ -73,7 +73,7 @@
   padding: 0;
   border-radius: var(--node-radius, 12px);
   overflow: hidden;
-  background: #081113;
+  background: var(--card);
 }
 
 .node-execution-overlay > .generation-loading-card {
@@ -89,7 +89,7 @@
 
 .node-execution-overlay .generation-loading-field {
   inset: 0;
-  background: #081113;
+  background: var(--control-surface);
 }
 
 .node-execution-overlay .generation-loading-copy {
