@@ -62,7 +62,7 @@ import { useGatewayStore } from '../../../stores/gateway'
 import { runNodeManually } from '../../../engine/executor'
 import { guiWorkflowInputOptions } from '../../../stores/workflowInput'
 import { VideoThumb } from './media-thumbnail'
-import { TimelineEditorStage } from './timeline-editor'
+import { TimelineEditorStage, type BinTab } from './timeline-editor'
 import {
   TIMELINE_ASSET_DRAG_TYPE,
   parseTimelineAssetPayload,
@@ -1003,7 +1003,21 @@ export function TimelineBody({ shape }: NodeBodyProps): React.JSX.Element {
   const project = useAppStore((store) => store.currentProject)
   const parsed = useMemo(() => parseTimeline(shape.props.text), [shape.props.text])
   const data = parsed.ok ? parsed.data : createEmptyTimeline()
-  const [selectedClipId, setSelectedClipId] = useState<string | null>(null)
+  const [{ selectedClipId, filter }, setSelection] = useState<{
+    selectedClipId: string | null
+    filter: BinTab
+  }>({ selectedClipId: null, filter: 'all' })
+  const setFilter = (filter: BinTab): void => {
+    setSelection((current) => (current.filter === filter ? current : { ...current, filter }))
+  }
+  const selectClip = (id: string | null, timeline = data): void => {
+    const isSubtitle = id !== null && findClip(timeline, id)?.kind === 'subtitle'
+    setSelection((current) =>
+      current.selectedClipId === id
+        ? current
+        : { selectedClipId: id, filter: isSubtitle ? 'subtitle' : current.filter }
+    )
+  }
   const [playheadMs, setPlayheadMs] = useState(0)
   const [pixelsPerSecond, setPixelsPerSecond] = useState<number>(TIMELINE_UI.defaultPixelsPerSecond)
   const [fullscreen, setFullscreen] = useState(false)
@@ -1235,7 +1249,7 @@ export function TimelineBody({ shape }: NodeBodyProps): React.JSX.Element {
     }
     if (next === data) return
     commit(next, 'timeline-add-asset')
-    setSelectedClipId(firstClipId)
+    selectClip(firstClipId, next)
   }
 
   const addAssetToTrack = (
@@ -1274,7 +1288,7 @@ export function TimelineBody({ shape }: NodeBodyProps): React.JSX.Element {
     const result = splitClip(data, target.id, playheadMs)
     if (!result.ok) return toast(result.reason)
     commit(result.data, 'timeline-split-clip')
-    setSelectedClipId(result.clipId ?? null)
+    selectClip(result.clipId ?? null, result.data)
   }
 
   /** 向左/向右分割：切一刀并删掉另一侧（剪映三态分割）。 */
@@ -1286,7 +1300,7 @@ export function TimelineBody({ shape }: NodeBodyProps): React.JSX.Element {
     const result = splitClipKeep(data, target.id, playheadMs, side)
     if (!result.ok) return toast(result.reason)
     commit(result.data, side === 'left' ? 'timeline-split-keep-left' : 'timeline-split-keep-right')
-    setSelectedClipId(result.clipId ?? null)
+    selectClip(result.clipId ?? null, result.data)
   }
 
   const deleteSelected = (): void => {
@@ -1294,7 +1308,7 @@ export function TimelineBody({ shape }: NodeBodyProps): React.JSX.Element {
     const result = removeClip(data, activeClipId)
     if (!result.ok) return toast(result.reason)
     commit(result.data, 'timeline-remove-clip')
-    setSelectedClipId(null)
+    selectClip(null)
   }
 
   const undo = (): void => {
@@ -1408,7 +1422,7 @@ export function TimelineBody({ shape }: NodeBodyProps): React.JSX.Element {
     })
     if (!res.ok) return toast(res.reason)
     commit(res.data, 'timeline-add-subtitle')
-    if (res.clipId) setSelectedClipId(res.clipId)
+    if (res.clipId) selectClip(res.clipId, res.data)
   }
 
   const handleUpdateSubtitleText = (clipId: string, text: string): void => {
@@ -1572,7 +1586,7 @@ export function TimelineBody({ shape }: NodeBodyProps): React.JSX.Element {
     <TimelineSurface
       data={data}
       selectedClipId={activeClipId}
-      onSelectClip={setSelectedClipId}
+      onSelectClip={selectClip}
       playheadMs={playheadMs}
       onSeek={setPlayheadMs}
       pixelsPerSecond={pixelsPerSecond}
@@ -1588,7 +1602,13 @@ export function TimelineBody({ shape }: NodeBodyProps): React.JSX.Element {
       snapEnabled={snapEnabled}
       onToggleSnap={() => setSnapEnabled((value) => !value)}
       mediaTitles={mediaTitles}
-      onToggleFullscreen={() => setFullscreen((open) => !open)}
+      onToggleFullscreen={() => {
+        if (!fullscreen) {
+          const selected = selectedClipId ? findClip(data, selectedClipId) : undefined
+          setFilter(selected?.kind === 'subtitle' ? 'subtitle' : 'all')
+        }
+        setFullscreen(!fullscreen)
+      }}
       fullscreen={fullscreen}
     />
   )
@@ -1603,7 +1623,7 @@ export function TimelineBody({ shape }: NodeBodyProps): React.JSX.Element {
           data-node-pointer="control"
           onClick={() => {
             commit(createEmptyTimeline(), 'timeline-reset')
-            setSelectedClipId(null)
+            selectClip(null)
             setPlayheadMs(0)
           }}
         >
@@ -1702,6 +1722,8 @@ export function TimelineBody({ shape }: NodeBodyProps): React.JSX.Element {
                   onExport={() => void exportComposition()}
                   onClose={() => setFullscreen(false)}
                   exporting={exporting}
+                  filter={filter}
+                  onFilterChange={setFilter}
                   selectedClipId={selectedClipId}
                   onAddSubtitle={handleAddSubtitle}
                   onUpdateSubtitleText={handleUpdateSubtitleText}

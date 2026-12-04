@@ -42,7 +42,7 @@ const KIND_LABEL: Record<TimelineEditorAsset['kind'], string> = {
   audio: '音频'
 }
 
-type BinTab = 'all' | TimelineEditorAsset['kind'] | 'subtitle'
+export type BinTab = 'all' | TimelineEditorAsset['kind'] | 'subtitle'
 
 const FILTERS: ReadonlyArray<{ id: BinTab; label: string }> = [
   { id: 'all', label: '全部' },
@@ -171,6 +171,8 @@ export interface TimelineEditorStageProps {
   onExport: () => void
   onClose: () => void
   exporting: boolean
+  filter: BinTab
+  onFilterChange: (filter: BinTab) => void
   /** 字幕交互扩展（可选，兼容旧单测最小 props）。 */
   selectedClipId?: string | null
   onAddSubtitle?: (atMs: number) => void
@@ -195,6 +197,8 @@ export function TimelineEditorStage({
   onExport,
   onClose,
   exporting,
+  filter,
+  onFilterChange,
   selectedClipId,
   onAddSubtitle,
   onUpdateSubtitleText,
@@ -204,7 +208,6 @@ export function TimelineEditorStage({
   hasUpstreamSubtitles = false,
   onImportUpstreamSubtitles
 }: TimelineEditorStageProps): React.JSX.Element {
-  const [filter, setFilter] = useState<BinTab>('all')
   const [selectedIds, setSelectedIds] = useState<string[]>([])
   const lastClickedRef = useRef<string | null>(null)
   const [playing, setPlaying] = useState(false)
@@ -279,18 +282,6 @@ export function TimelineEditorStage({
   const [snappedCenterX, setSnappedCenterX] = useState(false)
   const [editingSubClipId, setEditingSubClipId] = useState<string | null>(null)
   const inlineSubEditorRef = useRef<HTMLTextAreaElement | null>(null)
-  const prevSelectedClipIdRef = useRef<string | null>(null)
-
-  // 点击下方轨道中的字幕片段时，自动切到「字幕」Tab 方便直接编辑文案与样式。
-  useEffect(() => {
-    if (selectedClipId && selectedClipId !== prevSelectedClipIdRef.current) {
-      const picked = data.clips.find((c) => c.id === selectedClipId)
-      if (picked?.kind === 'subtitle') {
-        setFilter('subtitle')
-      }
-    }
-    prevSelectedClipIdRef.current = selectedClipId ?? null
-  }, [selectedClipId, data.clips])
 
   // 打开画面内联字幕编辑框时自动聚焦并自适应高度；若仍是默认占位文案则全选方便直接覆盖。
   useEffect(() => {
@@ -426,7 +417,7 @@ export function TimelineEditorStage({
       window.removeEventListener('pointercancel', onUp)
       // 单击（位移 ≤ 4px）直接进入画面内联文字编辑，同时切到「字幕」Tab！
       if (!moved && targetSub) {
-        setFilter('subtitle')
+        onFilterChange('subtitle')
         setEditingSubClipId(targetSub.id)
       }
     }
@@ -691,7 +682,7 @@ export function TimelineEditorStage({
                   className={filter === item.id ? 'active' : ''}
                   data-node-pointer="control"
                   onClick={() => {
-                    setFilter(item.id)
+                    onFilterChange(item.id)
                     setImportMenuOpen(false)
                   }}
                 >

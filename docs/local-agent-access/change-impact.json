@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "reason": "纯界面配色及分组缩放呈现。CanvasPage 的恢复入口仅换按钮材质，恢复回调和项目保存路径未变。分组标题、图标和重命名命中区随画布缩放，折叠、展开和命名的业务动作不变。CLI/MCP Registry、输入输出 Schema、节点契约、持久化和日志路径兼容且无变更。验证证据为浏览器折叠组回归、界面计算色值核对、定向测试及日志门禁。",
+  "reason": "轨道线工作台将字幕选中与素材标签切换合并为一次本地 UI 状态更新。轨道选中、分割和新增仍沿用原模型数据及提交路径，节点版本、操作 Schema、CLI/MCP 调用、持久化与日志行为保持兼容。验证覆盖字幕选择与手动切换以及既有时间轴测试。",
   "declaration": "Registry, transport, persistence, logging and compatibility impact reviewed. See delivery ledger for evidence.",
   "sourceHashes": {
     "scripts/check-agent-access.cjs": "18d4a2cb7c0e33d93d77113c19088f244bbba361455c89110d96c0163ba7dbe4",
@@ -215,8 +215,8 @@
     "src/renderer/src/nodes/specs/bodies/structured.tsx": "0a2c31e8d158c14ac69ba61dff8b07e6032d503316e3d2471b945c1cf321f3c1",
     "src/renderer/src/nodes/specs/bodies/text.tsx": "a467e8d68e37bcc13f6cf0f9c17e9d1adf99630b302b0815d21615378662e25a",
     "src/renderer/src/nodes/specs/bodies/timeline-editor-shared.ts": "f1f39061e851875ba968f5990d99a2c8b86b8fa2fd4e9d97d5590efa141392cd",
-    "src/renderer/src/nodes/specs/bodies/timeline-editor.tsx": "31f47d8e41a696fa5f53ff48fc15c16b8d55a0549bde864bfd946c518e016bb5",
-    "src/renderer/src/nodes/specs/bodies/timeline.tsx": "963ca5c1ef25c0fba1acb2505e46f52191684c9ca2050430d4d063e7d50f1b27",
+    "src/renderer/src/nodes/specs/bodies/timeline-editor.tsx": "61400ffb4fe0bed4794de9deb7c1f0585a25401c2495306b472c0325bbb66b6a",
+    "src/renderer/src/nodes/specs/bodies/timeline.tsx": "87d87ea8fcd2fdcec4031f181f215f9eb761a25c88533e7e4b180b9bca13e918",
     "src/renderer/src/nodes/specs/bodies/tts.tsx": "448568204bf07f46182f3356023372b16984d16b4cb84cc2f2cc84ec40c45223",
     "src/renderer/src/nodes/specs/bodies/video-ai.tsx": "23076608bc74bd15d52ca428499f2a1106a16d2ee740968d49b5a725ce6b50e6",
     "src/renderer/src/nodes/specs/bodies/video-transforms.tsx": "7e0e5e59425d394a38340fb806e1492a466d18331199b25d45d5274c50d1a6ac",
