@@ -30,6 +30,7 @@ import { getNodePorts, getNodeType, nodeIconColor, PORT_TYPE_LABELS } from '../n
 import type { PortDecl, PortSchemaRef, PortType } from '@shared/types'
 import { useConnectionStore } from '../stores/connection'
 import { useNodePanelStore } from '../stores/nodePanel'
+import { useChatFloatingStore } from '../stores/chatFloating'
 import { useFlowFocusStore } from '../stores/flowFocus'
 import { beginConnectionDrag } from './connection-drag'
 import { batchConnectionFromSelection } from './batch-connection'
@@ -504,6 +505,8 @@ export function NodeCardView({ shape }: { shape: NodeCardShape }): React.JSX.Ele
     () => editor.getSelectedShapeIds().includes(shape.id),
     [editor, shape.id]
   )
+  // 悬浮对话窗是否正绑定本节点；选择器返回布尔值，其他节点开合不会让这张卡重渲染。
+  const chatFloatingOpen = useChatFloatingStore((s) => s.shapeId === shape.id)
 
   // 行首 info 图标统一打开节点契约详情；聊天工作区仍由聊天节点选中/工作区入口打开。
   const handleInfoOpen = (e: React.PointerEvent<HTMLButtonElement>): void => {
@@ -1389,6 +1392,23 @@ export function NodeCardView({ shape }: { shape: NodeCardShape }): React.JSX.Ele
           )}
           <span className="node-header-spacer" />
           <span ref={setHeaderActions} className="node-header-file-actions" />
+          {/* 悬浮对话入口：仅对话节点提供，与说明按钮同尺寸同交互。窗口打开期间保持高亮，
+              标明悬浮窗属于这个节点；再次点击收起。 */}
+          {!iterationSnapshot && shape.props.nodeType === 'chat' && (
+            <button
+              className="node-info-btn node-float-chat-btn"
+              title={chatFloatingOpen ? '收起悬浮对话' : '打开悬浮对话'}
+              aria-label={chatFloatingOpen ? '收起悬浮对话' : '打开悬浮对话'}
+              aria-pressed={chatFloatingOpen}
+              onPointerDown={stopEventPropagation}
+              onClick={(e) => {
+                e.stopPropagation()
+                useChatFloatingStore.getState().toggle(shape.id)
+              }}
+            >
+              <Icon name="popout" size={16} />
+            </button>
+          )}
           {/* info 按钮（查看输入输出说明）：点击显式打开右侧契约面板。
               对话节点也必须能查看与其他节点相同的输入输出契约。标题必须和 openNodePanel 的
               去向一致——预演台从卡片按钮进，这里写「打开 3D 预演台」会是假提示。

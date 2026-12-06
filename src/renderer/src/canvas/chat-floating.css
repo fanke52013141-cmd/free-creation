@@ -1,0 +1,1202 @@
+/*
+ * AI 对话节点的悬浮对话窗。
+ * 配色遵循暗色界面配色规范 v1.3，全部取自 ui-foundation.css 的令牌；层级为 --z-floating：
+ * 高于画布内容，低于顶栏与弹窗。本文件是悬浮窗及其节点标题栏入口呈现的唯一权威。
+ */
+
+/* 默认贴画布右下角，但停在底部工具栏与搜索框之上；高度同时为顶栏（56px）留出空间，
+   矮窗口里不会顶进顶栏。用户拖动后改用 left/top 定位。 */
+.chat-float {
+  position: fixed;
+  right: 24px;
+  bottom: 84px;
+  z-index: var(--z-floating);
+  display: flex;
+  width: min(440px, calc(100vw - 32px));
+  height: min(640px, calc(100vh - 156px));
+  min-height: 320px;
+  box-sizing: border-box;
+  flex-direction: column;
+  gap: 12px;
+  padding: 12px 16px 16px;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: var(--card);
+  box-shadow: var(--elevation-float);
+  color: var(--txt);
+  font-size: 14px;
+  animation: chat-float-in 160ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+/* 拖动或缩放过之后改用 left/top/width/height 定位，不再贴右下角。 */
+.chat-float.is-dragged {
+  right: auto;
+  bottom: auto;
+}
+
+/* 最大化：铺满顶栏之下的画布区域，四周留出与默认位置一致的边距。 */
+.chat-float.is-maximized {
+  right: 12px;
+  bottom: 12px;
+  left: 12px;
+  width: auto;
+  height: auto;
+}
+
+/* 手势进行中：窗口内的文字与图片不可被拖选，标题栏保持抓取中的光标。 */
+.chat-float.is-gesturing {
+  user-select: none;
+}
+
+.chat-float.is-gesturing .chat-float-markdown img,
+.chat-float.is-gesturing .chat-float-image-open img {
+  pointer-events: none;
+}
+
+/* ── 八向缩放把手：四条边与四个角，各自有对应的光标 ─────────────────────── */
+.chat-float-resize {
+  position: absolute;
+  z-index: 6;
+  touch-action: none;
+}
+
+.chat-float-resize-n,
+.chat-float-resize-s {
+  right: 14px;
+  left: 14px;
+  height: 6px;
+  cursor: ns-resize;
+}
+
+.chat-float-resize-n {
+  top: -3px;
+}
+
+.chat-float-resize-s {
+  bottom: -3px;
+}
+
+.chat-float-resize-e,
+.chat-float-resize-w {
+  top: 14px;
+  bottom: 14px;
+  width: 6px;
+  cursor: ew-resize;
+}
+
+.chat-float-resize-e {
+  right: -3px;
+}
+
+.chat-float-resize-w {
+  left: -3px;
+}
+
+.chat-float-resize-ne,
+.chat-float-resize-nw,
+.chat-float-resize-se,
+.chat-float-resize-sw {
+  width: 14px;
+  height: 14px;
+}
+
+.chat-float-resize-ne {
+  top: -3px;
+  right: -3px;
+  cursor: nesw-resize;
+}
+
+.chat-float-resize-sw {
+  bottom: -3px;
+  left: -3px;
+  cursor: nesw-resize;
+}
+
+.chat-float-resize-nw {
+  top: -3px;
+  left: -3px;
+  cursor: nwse-resize;
+}
+
+.chat-float-resize-se {
+  right: -3px;
+  bottom: -3px;
+  cursor: nwse-resize;
+}
+
+@keyframes chat-float-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.98);
+  }
+
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+/* ── 标题栏：左侧会话标题胶囊（拖动把手），右侧三个动作 ─────────────────── */
+.chat-float-header {
+  position: relative;
+  display: flex;
+  min-height: 32px;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  touch-action: none;
+  user-select: none;
+  /* 整条标题栏是移动把手：悬浮即显示抓手，提示这里可以拖动 */
+  cursor: grab;
+}
+
+.chat-float.is-gesturing .chat-float-header {
+  cursor: grabbing;
+}
+
+.chat-float-header .chat-float-actions {
+  cursor: default;
+}
+
+/* 把手标识：标题栏正中的六点握柄，与「拖动手柄」的通用认知一致 */
+.chat-float-grip {
+  width: 18px;
+  height: 12px;
+  flex: 0 0 auto;
+  margin: 0 auto;
+  border-radius: 3px;
+  background-image: radial-gradient(circle, var(--muted) 1.2px, transparent 1.4px);
+  background-position: 0 0;
+  background-size: 7px 6px;
+  opacity: 0.55;
+  transition: opacity 140ms ease;
+}
+
+.chat-float-header:hover .chat-float-grip {
+  opacity: 1;
+}
+
+.chat-float-title {
+  display: inline-flex;
+  max-width: min(260px, 100%);
+  height: 32px;
+  align-items: center;
+  gap: 6px;
+  padding: 0 10px 0 14px;
+  border: 0;
+  border-radius: 999px;
+  background: var(--control-hover);
+  color: var(--txt);
+  font: inherit;
+  font-size: 15px;
+  font-weight: 600;
+  /* 标题胶囊既能点击切换历史，也能按住拖动窗口，所以用抓手而不是手型 */
+  cursor: grab;
+  transition: box-shadow 140ms ease;
+}
+
+.chat-float-title:hover,
+.chat-float-title.is-open {
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+
+.chat-float-title > svg {
+  flex: 0 0 auto;
+  color: var(--muted);
+  transition: transform 160ms ease;
+}
+
+.chat-float-title.is-open > svg {
+  transform: rotate(180deg);
+}
+
+.chat-float-title-text {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.chat-float-actions {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 4px;
+}
+
+.chat-float-iconbtn {
+  display: grid;
+  width: 28px;
+  height: 28px;
+  flex: 0 0 auto;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  transition:
+    background 140ms ease,
+    color 140ms ease;
+}
+
+.chat-float-iconbtn:hover:not(:disabled) {
+  background: var(--control-hover);
+  color: var(--txt);
+}
+
+.chat-float-iconbtn:focus-visible {
+  outline: 1px solid var(--txt);
+  outline-offset: 1px;
+}
+
+.chat-float-iconbtn:disabled {
+  cursor: default;
+  opacity: 0.4;
+}
+
+/* ── 历史对话弹层：挂在标题胶囊下方，留在窗口内 ─────────────────────────── */
+.chat-float-history {
+  position: absolute;
+  z-index: 3;
+  top: calc(100% + 8px);
+  left: 0;
+  width: 296px;
+  max-width: 100%;
+  max-height: 328px;
+  padding: 8px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--card);
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.4);
+  animation: chat-float-pop 120ms ease-out;
+}
+
+@keyframes chat-float-pop {
+  from {
+    opacity: 0;
+    transform: translateY(-4px);
+  }
+
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.chat-float-history-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 2px 0 2px 10px;
+}
+
+.chat-float-history-head strong {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.chat-float-history-list {
+  display: grid;
+  gap: 2px;
+  margin: 4px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.chat-float-history-item {
+  display: flex;
+  width: 100%;
+  min-height: 36px;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px 6px 10px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--txt);
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.chat-float-history-item:hover,
+.chat-float-history-item.is-current {
+  background: var(--control-hover);
+}
+
+.chat-float-history-item:focus-visible {
+  outline: 1px solid var(--txt);
+  outline-offset: -1px;
+}
+
+.chat-float-history-title {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.chat-float-history-time {
+  flex: 0 0 auto;
+  color: var(--muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* ── 消息区 ────────────────────────────────────────────────────────────── */
+.chat-float-messages {
+  display: flex;
+  flex: 1 1 auto;
+  min-height: 0;
+  flex-direction: column;
+  gap: 16px;
+  padding: 2px 2px 2px 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+/* 消息少时靠近输入框（最新一条在最下方）；内容超出后仍从顶部正常滚动。 */
+.chat-float-messages > :first-child {
+  margin-top: auto;
+}
+
+.chat-float-summary {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+/* 助手消息：头像 + 通栏正文；用户消息：靠右气泡。第二行是悬停出现的消息操作。 */
+.chat-float-msg {
+  display: grid;
+  grid-template-columns: 24px minmax(0, 1fr);
+  align-items: start;
+  column-gap: 10px;
+  row-gap: 4px;
+}
+
+.chat-float-msg.is-user {
+  grid-template-columns: minmax(0, 1fr) 24px;
+}
+
+.chat-float-avatar {
+  grid-row: 1;
+  grid-column: 1;
+  display: block;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  object-fit: cover;
+}
+
+.chat-float-msg-body {
+  grid-row: 1;
+  grid-column: 2;
+  min-width: 0;
+}
+
+.chat-float-msg.is-user .chat-float-msg-body {
+  grid-column: 1;
+  justify-self: end;
+  max-width: 88%;
+  padding: 9px 13px;
+  border-radius: 12px 12px 4px 12px;
+  background: var(--control-hover);
+}
+
+.chat-float-msg-actions {
+  grid-row: 2;
+  grid-column: 2;
+  display: flex;
+  gap: 2px;
+  justify-self: start;
+  opacity: 0;
+  transition: opacity 120ms ease;
+}
+
+.chat-float-msg.is-user .chat-float-msg-actions {
+  grid-column: 1;
+  justify-self: end;
+}
+
+.chat-float-msg:hover .chat-float-msg-actions,
+.chat-float-msg:focus-within .chat-float-msg-actions {
+  opacity: 1;
+}
+
+.chat-float-msg-actions .chat-float-iconbtn {
+  width: 24px;
+  height: 24px;
+}
+
+.chat-float-thinking .generation-loading-card {
+  width: auto;
+  max-width: 100%;
+}
+
+/* ── 空态：身份图标 + 一句引导 + 起步建议 ───────────────────────────────── */
+.chat-float-empty {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 8px 0 12px;
+}
+
+.chat-float-identity {
+  display: grid;
+  width: 56px;
+  height: 56px;
+  flex: 0 0 auto;
+  place-items: center;
+  border-radius: 16px;
+  background: var(--primary-grad);
+  box-shadow: var(--primary-glow);
+  color: var(--primary-ink);
+}
+
+.chat-float-empty-title {
+  margin: 16px 0 0;
+  color: var(--txt);
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 24px;
+}
+
+.chat-float-suggestions {
+  width: 100%;
+  margin: 20px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.chat-float-suggestion {
+  display: flex;
+  width: 100%;
+  min-height: 40px;
+  align-items: center;
+  gap: 10px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition:
+    background 140ms ease,
+    color 140ms ease;
+}
+
+.chat-float-suggestion > span {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  color: var(--txt);
+  font-size: 13px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.chat-float-suggestion:hover {
+  background: var(--control-hover);
+  color: var(--txt);
+}
+
+.chat-float-suggestion:focus-visible {
+  outline: 1px solid var(--txt);
+  outline-offset: -1px;
+}
+
+.chat-float-suggestion-arrow {
+  flex: 0 0 auto;
+  opacity: 0;
+  transform: translateX(-4px);
+  transition:
+    opacity 120ms ease,
+    transform 120ms ease;
+}
+
+.chat-float-suggestion:hover .chat-float-suggestion-arrow,
+.chat-float-suggestion:focus-visible .chat-float-suggestion-arrow {
+  opacity: 1;
+  transform: none;
+}
+
+/* ── Markdown 正文与代码块 ─────────────────────────────────────────────── */
+.chat-float-markdown {
+  min-width: 0;
+  color: var(--txt);
+  font-size: 14px;
+  line-height: 22px;
+  word-break: break-word;
+}
+
+.chat-float-markdown > :first-child {
+  margin-top: 0;
+}
+
+.chat-float-markdown > :last-child {
+  margin-bottom: 0;
+}
+
+.chat-float-markdown :is(p, ul, ol, blockquote, table) {
+  margin: 0 0 10px;
+}
+
+.chat-float-markdown :is(ul, ol) {
+  padding-left: 20px;
+}
+
+/* 暗色配色规范：应用级强调蓝退出通用界面，链接沿用主文字并以细下划线标识。 */
+.chat-float-markdown a {
+  color: inherit;
+  text-decoration: underline;
+  text-decoration-color: var(--muted);
+  text-underline-offset: 3px;
+}
+
+.chat-float-markdown code:not(pre code) {
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--control-hover);
+  color: var(--txt);
+  font-size: 0.92em;
+}
+
+.chat-float-markdown blockquote {
+  padding-left: 12px;
+  border-left: 2px solid var(--line);
+  color: var(--muted);
+}
+
+.chat-float-markdown table {
+  border-collapse: collapse;
+  font-size: 13px;
+}
+
+.chat-float-markdown :is(th, td) {
+  padding: 4px 8px;
+  border: 1px solid var(--line);
+  text-align: left;
+}
+
+.chat-float-markdown img {
+  max-width: 100%;
+  border-radius: 8px;
+}
+
+.chat-float-code-block {
+  overflow: hidden;
+  margin: 10px 0;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--sunk);
+}
+
+.chat-float-code-block > div {
+  display: flex;
+  min-height: 30px;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 8px 0 12px;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.chat-code-copy {
+  display: inline-flex;
+  min-height: 22px;
+  align-items: center;
+  gap: 4px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  cursor: pointer;
+}
+
+.chat-code-copy:hover {
+  background: var(--control-hover);
+  color: var(--txt);
+}
+
+.chat-float-code-block pre {
+  max-height: 280px;
+  margin: 0;
+  padding: 10px 12px;
+  overflow: auto;
+  color: var(--txt);
+  font-family: 'Cascadia Code', 'Fira Code', ui-monospace, Consolas, monospace;
+  font-size: 12.5px;
+  line-height: 1.6;
+}
+
+/* ── 思考过程：可折叠的次级信息 ─────────────────────────────────────────── */
+.chat-float-reasoning {
+  overflow: hidden;
+  margin-bottom: 10px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--sunk);
+  color: var(--muted);
+}
+
+.chat-float-reasoning-header {
+  display: flex;
+  width: 100%;
+  min-height: 32px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 10px 0 12px;
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  cursor: pointer;
+}
+
+.chat-float-reasoning-header:hover:not(:disabled),
+.chat-float-reasoning-header:focus-visible {
+  color: var(--txt);
+}
+
+.chat-float-reasoning-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.chat-float-reasoning-state strong {
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.chat-float-reasoning-dot {
+  position: relative;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.chat-float-reasoning.is-live .chat-float-reasoning-dot::after {
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  background: currentColor;
+  content: '';
+  animation: chat-float-pulse 1.2s ease-out infinite;
+}
+
+@keyframes chat-float-pulse {
+  from {
+    opacity: 0.6;
+    transform: scale(1);
+  }
+
+  to {
+    opacity: 0;
+    transform: scale(2.4);
+  }
+}
+
+.chat-float-reasoning-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+}
+
+.chat-reasoning-chevron {
+  width: 14px;
+  height: 14px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  transition: transform 200ms ease;
+}
+
+.chat-float-reasoning.is-expanded .chat-reasoning-chevron {
+  transform: rotate(180deg);
+}
+
+.chat-float-reasoning-expand,
+.chat-float-reasoning-collapse {
+  display: none;
+}
+
+.chat-float-reasoning:not(.is-expanded) .chat-float-reasoning-expand,
+.chat-float-reasoning.is-expanded .chat-float-reasoning-collapse {
+  display: inline;
+}
+
+.chat-float-reasoning-content {
+  max-height: 0;
+  padding: 0 12px;
+  overflow: hidden;
+  border-top: 1px solid transparent;
+  opacity: 0;
+  visibility: hidden;
+  transition:
+    max-height 350ms cubic-bezier(0.4, 0, 0.2, 1),
+    padding 350ms cubic-bezier(0.4, 0, 0.2, 1),
+    opacity 250ms ease,
+    border-color 200ms ease,
+    visibility 0s linear 350ms;
+}
+
+.chat-float-reasoning.is-expanded .chat-float-reasoning-content {
+  max-height: 240px;
+  padding: 0 12px 10px;
+  overflow-y: auto;
+  border-color: var(--line);
+  opacity: 1;
+  visibility: visible;
+  transition-delay: 0s;
+}
+
+.chat-float-reasoning-content .chat-float-markdown {
+  margin-top: 10px;
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 20px;
+}
+
+.chat-float-reasoning-placeholder {
+  margin: 10px 0 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+/* 流式输出光标 */
+.chat-float-msg.is-streaming > .chat-float-msg-body > .chat-float-markdown:last-child::after {
+  display: inline-block;
+  width: 2px;
+  height: 1em;
+  margin-left: 3px;
+  border-radius: 1px;
+  background: var(--txt);
+  content: '';
+  vertical-align: -0.15em;
+  animation: chat-float-caret 0.8s step-end infinite;
+}
+
+@keyframes chat-float-caret {
+  50% {
+    opacity: 0;
+  }
+}
+
+/* ── 修改消息 ──────────────────────────────────────────────────────────── */
+.chat-float-edit {
+  display: grid;
+  gap: 8px;
+}
+
+.chat-float-edit textarea {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  outline: none;
+  resize: vertical;
+  background: var(--sunk);
+  color: var(--txt);
+  font: inherit;
+  font-size: 14px;
+  line-height: 21px;
+}
+
+.chat-float-edit-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.chat-float-edit-btn {
+  height: 28px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 8px;
+  background: var(--control-hover);
+  color: var(--txt);
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.chat-float-edit-btn.is-primary:not(:disabled) {
+  background: var(--primary-grad);
+  color: var(--primary-ink);
+}
+
+.chat-float-edit-btn:disabled {
+  cursor: default;
+  opacity: 0.45;
+}
+
+/* ── 输入区：一张圆角卡片，内含附件、文本框与工具行 ─────────────────────── */
+.chat-float-composer {
+  display: flex;
+  flex: 0 0 auto;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 10px 8px 12px;
+  border: 1px solid var(--line);
+  border-radius: 16px;
+  background: var(--sunk);
+  transition: border-color 140ms ease;
+}
+
+.chat-float-composer:focus-within {
+  border-color: color-mix(in srgb, var(--muted) 40%, var(--line));
+}
+
+.chat-float-composer textarea {
+  width: 100%;
+  max-height: 132px;
+  box-sizing: border-box;
+  padding: 2px 0;
+  border: 0;
+  outline: none;
+  resize: none;
+  background: transparent;
+  color: var(--txt);
+  font: inherit;
+  font-size: 14px;
+  line-height: 21px;
+}
+
+.chat-float-composer textarea::placeholder {
+  color: var(--muted);
+}
+
+.chat-float-attachments {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.chat-float-attachment {
+  display: inline-flex;
+  max-width: 100%;
+  height: 26px;
+  align-items: center;
+  gap: 6px;
+  padding: 0 4px 0 8px;
+  border-radius: 999px;
+  background: var(--control-hover);
+  color: var(--txt);
+  font-size: 12px;
+}
+
+.chat-float-attachment > span {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.chat-float-attachment > svg {
+  flex: 0 0 auto;
+  color: var(--muted);
+}
+
+.chat-float-attachment-remove {
+  display: grid;
+  width: 20px;
+  height: 20px;
+  flex: 0 0 auto;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+}
+
+.chat-float-attachment-remove:hover {
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--txt);
+}
+
+.chat-float-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.chat-float-toolbar-spacer {
+  flex: 1 1 auto;
+}
+
+/* 模式与模型选择：无框胶囊，收起时只显示模型名。 */
+.chat-float-select.app-select-trigger {
+  width: auto;
+  max-width: 168px;
+  height: 28px;
+  min-height: 28px;
+  gap: 6px;
+  padding: 0 8px;
+  border-color: transparent;
+  border-radius: 999px;
+  background: var(--control-hover);
+  color: var(--txt);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.chat-float-select.app-select-trigger:hover:not(:disabled),
+.chat-float-select.app-select-trigger[data-state='open'] {
+  border-color: var(--line);
+}
+
+.chat-float-select.app-select-trigger:disabled {
+  opacity: 0.52;
+}
+
+.chat-float-select .app-select-chevron {
+  color: var(--muted);
+}
+
+.chat-float-nomodel {
+  display: inline-flex;
+  height: 28px;
+  align-items: center;
+  padding: 0 10px;
+  border-radius: 999px;
+  background: var(--control-hover);
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.chat-float-send {
+  display: grid;
+  width: 36px;
+  height: 36px;
+  flex: 0 0 auto;
+  place-items: center;
+  margin-left: 2px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: var(--control-hover);
+  color: var(--muted);
+  cursor: pointer;
+  transition:
+    background 140ms ease,
+    box-shadow 140ms ease,
+    color 140ms ease,
+    transform 100ms ease;
+}
+
+.chat-float-send:not(:disabled) {
+  background: var(--primary-grad);
+  box-shadow: var(--primary-glow);
+  color: var(--primary-ink);
+}
+
+.chat-float-send:not(:disabled):hover {
+  background: var(--primary-grad-hover);
+  box-shadow: var(--primary-glow-hover);
+}
+
+.chat-float-send:not(:disabled):active {
+  transform: scale(0.96);
+}
+
+.chat-float-send:disabled {
+  cursor: default;
+}
+
+.chat-float-send:focus-visible {
+  outline: 1px solid var(--txt);
+  outline-offset: 2px;
+}
+
+/* ── 图片预览：铺满悬浮窗 ──────────────────────────────────────────────── */
+.chat-float-preview {
+  position: absolute;
+  z-index: 5;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 12px 16px 16px;
+  border-radius: 16px;
+  background: var(--card);
+}
+
+.chat-float-preview > header {
+  display: flex;
+  min-height: 28px;
+  align-items: center;
+  gap: 8px;
+}
+
+.chat-float-preview-name {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  font-size: 13px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.chat-float-preview-download {
+  display: inline-flex;
+  height: 28px;
+  align-items: center;
+  gap: 4px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 8px;
+  background: var(--control-hover);
+  color: var(--txt);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.chat-float-preview > img {
+  min-height: 0;
+  width: 100%;
+  flex: 1;
+  border-radius: 8px;
+  object-fit: contain;
+}
+
+/* ── 生成的图片卡片：与工作台同一套结构，窗口较窄时铺满正文宽度 ───────── */
+.chat-float-image-gallery {
+  display: grid;
+  gap: 12px;
+  margin-top: 4px;
+}
+
+.chat-float-image {
+  min-width: 0;
+  margin: 0;
+}
+
+.chat-float-image-open {
+  width: 100%;
+  padding: 8px;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--sunk);
+  cursor: zoom-in;
+}
+
+.chat-float-image-open:focus-visible {
+  outline: 1px solid var(--txt);
+  outline-offset: 2px;
+}
+
+/* 悬浮窗较矮：收小图片上限，保证下方操作栏不必滚动就能看到 */
+.chat-float-image-open img {
+  display: block;
+  width: 100%;
+  max-height: 280px;
+  object-fit: contain;
+}
+
+.chat-float-image figcaption {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.chat-float-image figcaption > span {
+  min-width: 0;
+  flex: 1;
+  overflow: hidden;
+  color: var(--muted);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font-size: 12px;
+}
+
+/* 操作栏：预览 / 复制 / 下载，轻量药丸按钮 */
+.chat-float-image-actions {
+  display: flex;
+  flex: 0 0 auto;
+  gap: 4px;
+}
+
+.chat-float-image-actions button {
+  display: inline-flex;
+  height: 28px;
+  align-items: center;
+  gap: 5px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 8px;
+  background: var(--control-hover);
+  color: var(--txt);
+  font: inherit;
+  font-size: 12px;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    box-shadow 140ms ease,
+    color 140ms ease;
+}
+
+.chat-float-image-actions button:hover:not(:disabled) {
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+
+.chat-float-image-actions button:focus-visible {
+  outline: 1px solid var(--txt);
+  outline-offset: 1px;
+}
+
+.chat-float-image-actions button:disabled {
+  cursor: default;
+  opacity: 0.45;
+}
+
+/* ── 节点标题栏的悬浮对话入口：窗口打开期间保持高亮，标明它属于哪个节点 ───── */
+.node-header .node-float-chat-btn[aria-pressed='true'],
+.node-header .node-float-chat-btn[aria-pressed='true']:hover {
+  background: var(--control-hover);
+  color: var(--txt);
+  opacity: 1;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .chat-float,
+  .chat-float-history {
+    animation: none;
+  }
+
+  .chat-float-reasoning,
+  .chat-float-reasoning-content,
+  .chat-float-reasoning-dot::after {
+    transition: none;
+    animation: none;
+  }
+}

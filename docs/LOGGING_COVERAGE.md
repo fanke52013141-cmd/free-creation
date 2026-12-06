@@ -1320,3 +1320,22 @@ GUI 节点流面板条目卡片移除「运行」按钮（运行走画布既有�
 - 脱敏边界：日志仅记录 `backend`、`chunkCount`、`sentenceCount`、`durationMs`、`phase` 等结构化计数，严禁记录 API Key、音频二进制/Base64、字幕正文或本地绝对路径。
 - 验证证据：`test/subtitle-layout-and-segmenter.test.ts`（9 项）、`test/asr-subtitle.test.ts`（5 项，含 trace 脱敏断言）、`npm run verify:logging`、`npm run guard:agent-parity`。
 - 未覆盖边界：真实桌面 Electron 下 `sherpa-onnx-node` 本地 SenseVoice 实机推理与火山极速版真实密钥端到端调用尚未在本轮自动化中触发（依赖用户本机下载 230MB 模型或配置火山密钥）。
+
+### 2026-12-06 AI 对话悬浮对话窗
+
+- 呈现变更：对话节点标题行右侧新增「悬浮对话」图标，打开非模态、可拖动的悬浮对话窗（`src/renderer/src/canvas/ChatFloatingWindow.tsx`）。会话切换、新建、发送、重新生成、改写、附件与模型切换读写同一份节点 `props.text`，与沉浸式工作台和右侧「设置」同源。
+- 日志影响：不新增事件。发送与重新生成经公共运行器 `runNodeManually`，沿用 `node.*` 开始/终态与模型请求、能力解析阶段；附件导入经既有 `importMediaBuffer` / `importMedia`，媒体入库由主进程 `media.*` 记录。窗口拖动、历史弹层开合与空态建议不涉及执行、网络、文件或保存路径。
+- 共享逻辑抽取：Markdown 与思考过程视图、附件导入规则、复制反馈分别移入 `chat-message-view.tsx`、`chat-attachments.ts`、`chat-clipboard.ts`，提示文案与各项限制不变，工作台与悬浮窗共用一套规则。
+- 脱敏边界不变：不记录提示词、回复、思考过程、会话标题或附件文件名。
+- 验证证据：`npm run guard:agent-parity` 三关通过；浏览器回归（Chrome 158，vite 浏览器入口）`test-browser-chat-images`、`test-browser-skill-agent`、`test-browser-node-ui`、`test-browser-node-visual-system` 通过；悬浮窗专项核对覆盖入口开合与高亮、历史排序与切换、模型双向同步（悬浮窗 → 节点数据 → 工作台）、拖动与收起。
+- 既有失败（与本次无关，未修）：`test-browser-node-presentation` 的端口居中偏差、`test-browser-node-standard` 的人工任务主操作数量、`test/node-ui-decisions.test.ts` 的「NoModelHint」一条断言；三者涉及的文件本次均未改动。
+- 未覆盖边界：验证在浏览器 mock 入口完成，真实桌面 Electron 下「收起时回复仍在进行」与真实供应商请求未在实机触发。
+
+### 2026-12-06 对话生图分辨率、图片复制与画布粘贴
+
+- **新增 2 个媒体 IPC**：`media:copy-image`（图片写入系统剪贴板）与 `media:read-clipboard-image`（读剪贴板图片）。与同文件的 `copyPath` 一致，不写结构化日志：属桌面呈现辅助，不触达供应商、不产生计费；失败经返回值由界面 toast 呈现。
+- **画布粘贴**：右键「粘贴」与 Ctrl+V 读到图片后仍走既有 `media.import`（`importMediaBuffer`）落盘并建素材节点，落盘日志与媒体事件沿用原路径，不涉及。
+- **对话生图分辨率**：`chatImageParameters` 仍由 `skill.execution.*` 事件覆盖；本轮仅把选项来源改为能力表，无新增日志点。
+- **图片操作栏「复制」**：调用 `media:copy-image`，同第 1 条，不涉及。
+- **未覆盖边界**：主进程 `clipboard.readImage` 为空时直接返回 `data: null`，无日志（预期行为，非失败）。
+

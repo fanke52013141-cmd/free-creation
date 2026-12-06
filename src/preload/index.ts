@@ -649,6 +649,12 @@ const api = {
     ipcRenderer.invoke(IPC.media.reveal, mediaId),
   copyMediaPath: (mediaId: string): Promise<IpcEnvelope<boolean>> =>
     ipcRenderer.invoke(IPC.media.copyPath, mediaId),
+  // 图片剪贴板：把项目里的图片写入系统剪贴板；读回剪贴板里的位图（PNG 字节），没有则 data 为 null
+  copyMediaImage: (mediaId: string): Promise<IpcEnvelope<boolean>> =>
+    ipcRenderer.invoke(IPC.media.copyImage, mediaId),
+  readClipboardImage: (): Promise<
+    IpcEnvelope<{ mime: 'image/png'; name: string; data: number[] } | null>
+  > => ipcRenderer.invoke(IPC.media.readClipboardImage),
   openMedia: (mediaId: string): Promise<IpcEnvelope<boolean>> =>
     ipcRenderer.invoke(IPC.media.open, mediaId),
   // 批量导出：弹出目录选择，将项目所有或当前筛选出的媒体复制到目标目录。

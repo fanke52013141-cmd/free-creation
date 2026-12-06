@@ -114,6 +114,12 @@ export type IconName =
   | 'link'
   | 'link-off'
   | 'folder'
+  | 'popout'
+  | 'new-chat'
+  | 'minimize'
+  | 'chevron-down'
+  | 'chevron-up'
+  | 'arrow-up'
 
 interface IconProps extends Omit<SVGProps<SVGSVGElement>, 'name'> {
   name: IconName
@@ -841,6 +847,29 @@ const PATHS: Record<IconName, React.ReactNode> = {
       <polygon points="13.9,20.2 16.2,17.7 16.6,20.1" fill="currentColor" stroke="none" />
       <path d="M8.8 19.8A8 8 0 0 1 4.4 6.2" />
       <polygon points="3.5,5.1 5.9,6.7 4.4,8.2" fill="currentColor" stroke="none" />
+    </>
+  ),
+  // 悬浮对话：画中画式外框 + 右下小窗
+  popout: (
+    <>
+      <rect x="3" y="5" width="18" height="14" rx="2.5" />
+      <rect x="12" y="12.5" width="6" height="3.5" rx="1" />
+    </>
+  ),
+  // 新建对话：圆环加号
+  'new-chat': (
+    <>
+      <circle cx="12" cy="12" r="8.5" />
+      <path d="M12 8.5v7M8.5 12h7" />
+    </>
+  ),
+  minimize: <path d="M5.5 12h13" />,
+  'chevron-down': <path d="m6.5 9.5 5.5 5.5 5.5-5.5" />,
+  'chevron-up': <path d="m6.5 14.5 5.5-5.5 5.5 5.5" />,
+  'arrow-up': (
+    <>
+      <path d="M12 19V5" />
+      <path d="m6 11 6-6 6 6" />
     </>
   ),}
 

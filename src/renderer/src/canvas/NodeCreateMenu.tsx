@@ -123,10 +123,11 @@ export function NodeCreateMenu({
     hoverCategory === null
       ? allChoices
       : allChoices.filter((choice) => paletteCategoryForNode(choice.type) === hoverCategory)
-  const showPaste = !source && pasteCount > 0 && !!onPaste
+  // 没有节点可贴时改贴系统剪贴板里的图片，所以非拉线场景下入口始终显示
+  const showPaste = !source && !!onPaste
   const primaryLabels = showTabs
     ? [
-        ...(showPaste ? [`粘贴 ${pasteCount} 个节点`] : []),
+        ...(showPaste ? [pasteCount > 0 ? `粘贴 ${pasteCount} 个节点` : '粘贴'] : []),
         ...categoryOptions.map((category) => category.label),
         ...(source || minimal ? [] : ['剧本 → 分镜', '上传本地文件', '从图库选择'])
       ]
@@ -186,7 +187,7 @@ export function NodeCreateMenu({
         {showPaste && (
           <>
             <button className="node-menu-action" onClick={onPaste}>
-              粘贴 {pasteCount} 个节点
+              {pasteCount > 0 ? `粘贴 ${pasteCount} 个节点` : '粘贴'}
             </button>
             <div className="node-menu-divider" />
           </>

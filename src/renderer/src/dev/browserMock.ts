@@ -548,6 +548,8 @@ export function installBrowserMock(): void {
     listMedia: (projectId: string) => Promise.resolve({ ok: true, data: media.list(projectId) }),
     deleteMedia: (id: string) => Promise.resolve({ ok: true, data: media.remove(id) }),
     revealMedia: () => Promise.resolve({ ok: true, data: true }),
+    copyMediaImage: () => Promise.resolve({ ok: true, data: true }),
+    readClipboardImage: () => Promise.resolve({ ok: true, data: null }),
     copyMediaPath: () => Promise.resolve({ ok: true, data: true }),
     openMedia: () => Promise.resolve({ ok: true, data: true }),
     batchExportMedia: () =>

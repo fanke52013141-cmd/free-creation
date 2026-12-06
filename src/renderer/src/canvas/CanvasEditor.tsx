@@ -36,6 +36,8 @@ import { CanvasBottomDock } from './CanvasMinimap'
 import { MultiSelectToolbar } from './MultiSelectToolbar'
 import { CanvasSidePanel, type SidePanelTab } from './CanvasSidePanel'
 import { ChatSidePanel } from './ChatSidePanel'
+import { ChatFloatingWindow } from './ChatFloatingWindow'
+import { useChatFloatingStore } from '../stores/chatFloating'
 import { NodeContractPanel } from './NodeContractPanel'
 import { DirectorStudioPanel } from './DirectorStudioPanel'
 import { FlowStageRail } from './FlowStageRail'
@@ -380,6 +382,7 @@ export function CanvasEditor({
   >([])
   // 节点剪贴板：Ctrl+C / 右键「复制」暂存节点 props 与相对整体左上角的偏移，粘贴时按原布局重建
   const clipboardRef = useRef<Array<{ props: NodeCardProps; dx: number; dy: number }> | null>(null)
+  const pasteAtRef = useRef<((screenX: number, screenY: number) => Promise<void>) | null>(null)
   // 剪贴板节点数进入 React 状态，让「新建节点」菜单能响应式显示「粘贴」入口
   const [clipboardCount, setClipboardCount] = useState(0)
   const [menu, setMenu] = useState<MenuState | null>(null)
@@ -480,6 +483,8 @@ export function CanvasEditor({
     return () => document.removeEventListener('pointerdown', dismiss, true)
   }, [panelTab, nodePanelKind])
   const nodePanelShapeId = useNodePanelStore((s) => s.shapeId)
+  // 对话节点的悬浮对话窗：非模态，不占用右侧区域，也不与下列详情面板互斥。
+  const chatFloatingShapeId = useChatFloatingStore((s) => s.shapeId)
   // 右侧区域是单例：节点详情请求（info 图标、卡片配置按钮、预演台入口、选中对话节点）
   // 到达时，若资产/工作流/历史/运行中心等侧栏面板正开着，必须先关闭它再渲染详情，
   // 否则打开动作会被静默吞掉（QA-NODE-AUDIT-2026-09-06 P1-2）。
@@ -2621,8 +2626,16 @@ export function CanvasEditor({
         container === active ||
         (container !== null && container.contains(active)) ||
         editor.getSelectedShapeIds().length > 0
-      if (!inCanvas) return
       const mod = e.ctrlKey || e.metaKey
+      // 例外：粘贴剪贴板图片不要求画布有焦点。用户常从别的窗口复制图片后直接按 Ctrl+V，
+      // 此时焦点在页面根节点上，原生 paste 事件到不了画布。弹窗内不触发，避免贴到被遮挡的画布。
+      const pasteImageShortcut =
+        mod &&
+        !e.shiftKey &&
+        (e.key === 'v' || e.key === 'V') &&
+        !(clipboardRef.current && clipboardRef.current.length > 0) &&
+        !(active instanceof HTMLElement && active.closest('[role="dialog"]'))
+      if (!inCanvas && !pasteImageShortcut) return
       if (e.key === 'Delete' || e.key === 'Backspace') {
         // 专用连线选中态优先于画布历史选区：点选一条线后，Delete 必须只断开该线。
         const selectedDataEdge = useEdgeSelectionStore.getState().selectedEdgeId
@@ -2695,6 +2708,17 @@ export function CanvasEditor({
       }
       if (mod && !e.shiftKey && (e.key === 'v' || e.key === 'V')) {
         const items = clipboardRef.current
+        // 焦点不在画布容器内时（例如刚点过顶栏或空白界面），原生 paste 事件到不了画布；
+        // 这里直接读系统剪贴板，把图片贴到视口中心。
+        if (
+          (!items || items.length === 0) &&
+          !(wrapRef.current && wrapRef.current.contains(document.activeElement))
+        ) {
+          e.preventDefault()
+          const center = editor.pageToScreen(editor.getViewportPageBounds().center)
+          void pasteAtRef.current?.(center.x, center.y)
+          return
+        }
         if (items && items.length > 0) {
           e.preventDefault()
           e.stopPropagation()
@@ -3100,6 +3124,34 @@ export function CanvasEditor({
       dropImportInFlightRef.current = false
     }
   }
+
+  // 右键菜单「粘贴」与 Ctrl+V 的统一出口：先贴节点剪贴板；没有节点时贴系统剪贴板里的图片。
+  // 读剪贴板走主进程（media:read-clipboard-image），因此不依赖焦点落在画布容器上。
+  const pasteAt = async (screenX: number, screenY: number): Promise<void> => {
+    const n = pasteClipboardAt(screenX, screenY)
+    if (n > 0) return toast(`已粘贴 ${n} 个节点`)
+    let image: { mime: 'image/png'; name: string; data: number[] } | null = null
+    try {
+      const result = await window.api.readClipboardImage()
+      image = result.ok ? result.data : null
+    } catch {
+      image = null
+    }
+    if (!image) return toast('剪贴板里没有可粘贴的节点或图片')
+    const imported = await window.api.importMediaBuffer({
+      projectId: project.id,
+      mime: image.mime,
+      name: image.name,
+      data: new Uint8Array(image.data)
+    })
+    if (!imported.ok) return toast(`粘贴失败：${imported.error.message}`)
+    createMediaNodes([imported.data], screenX, screenY)
+    void useMediaStore.getState().refresh(project.id)
+  }
+
+  useEffect(() => {
+    pasteAtRef.current = pasteAt
+  })
 
   const handlePaste = async (e: React.ClipboardEvent): Promise<void> => {
     const imageFiles = Array.from(e.clipboardData.items)
@@ -3924,6 +3976,14 @@ export function CanvasEditor({
           onClose={() => useNodePanelStore.getState().close()}
         />
       )}
+      {/* 对话节点的悬浮对话窗（点节点标题栏右上角的悬浮图标打开；可拖动，不遮挡画布操作） */}
+      {editorInstance && chatFloatingShapeId && (
+        <ChatFloatingWindow
+          key={chatFloatingShapeId}
+          editor={editorInstance}
+          shapeId={chatFloatingShapeId}
+        />
+      )}
       {!panelTab && editorInstance && nodePanelKind === 'director' && nodePanelShapeId && (
         <DirectorStudioPanel
           key={nodePanelShapeId}
@@ -3995,8 +4055,7 @@ export function CanvasEditor({
           }}
           pasteCount={clipboardCount}
           onPaste={() => {
-            const n = pasteClipboardAt(menu.x, menu.y)
-            if (n > 0) toast(`已粘贴 ${n} 个节点`)
+            void pasteAt(menu.x, menu.y)
             setMenu(null)
           }}
           onClose={closeMenu}

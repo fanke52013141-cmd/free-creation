@@ -1,11 +1,9 @@
 import { RangeInput } from '../components/RangeInput'
 import { TEXT_MERGE_SEPARATOR } from '@shared/engine/helpers'
 // AI 对话节点的沉浸式工作区。模型调用仍只通过 registered executor 进行。
-import { isValidElement, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import type { Editor, TLShapeId } from 'tldraw'
-import ReactMarkdown, { type Components } from 'react-markdown'
-import remarkGfm from 'remark-gfm'
 import type { NodeCardShape } from './NodeCardShape'
 import { GenerationLoadingOverlay } from './GenerationLoadingOverlay'
 import {
@@ -18,9 +16,11 @@ import {
   serializeChat,
   selectChatConversation,
   updateActiveChatConversation,
-  type ChatData,
-  type ChatDocument
+  type ChatData
 } from '../nodes/chatData'
+import { MarkdownMessage, ReasoningBlock } from './chat-message-view'
+import { copyText } from './chat-clipboard'
+import { importChatAttachments } from './chat-attachments'
 import { modelsByModality, useGatewayStore } from '../stores/gateway'
 import { useAppStore } from '../stores/app'
 import { ChatSkillAgentSettings } from '../nodes/specs/bodies/SkillAgentSettings'
@@ -31,7 +31,13 @@ import { toast } from '../stores/toast'
 import { Icon } from '../components/Icon'
 import { AppSelect } from '../components/AppSelect'
 import { isReasoningModelId } from '@shared/model-reasoning'
-import { parseChatImageSkill } from '@shared/chat-image-skill'
+import { parseChatImageSkill, type ChatImageResolution } from '@shared/chat-image-skill'
+import {
+  chatImageResolutionAfterModelChange,
+  chatImageResolutionLabel,
+  chatImageResolutionOptions
+} from './chat-image-resolution'
+import { useChatFloatingStore } from '../stores/chatFloating'
 import type { ChatImageAttachment } from '@shared/types'
 import { ChatImageGallery } from './ChatImageGallery'
 import { downloadChatImage } from './chat-image-download'
@@ -45,109 +51,6 @@ interface ChatSidePanelProps {
   editor: Editor
   shapeId: TLShapeId
   onClose: () => void
-}
-
-function markdownText(node: ReactNode): string {
-  if (typeof node === 'string' || typeof node === 'number') return String(node)
-  if (Array.isArray(node)) return node.map(markdownText).join('')
-  if (isValidElement<{ children?: ReactNode }>(node)) return markdownText(node.props.children)
-  return ''
-}
-
-function copyText(content: string): void {
-  void navigator.clipboard
-    .writeText(content)
-    .then(() => toast('已复制到剪贴板'))
-    .catch(() => toast('复制失败，请检查系统剪贴板权限'))
-}
-
-function MarkdownPre({ children }: { children?: ReactNode }): React.JSX.Element {
-  const child = isValidElement<{ className?: string }>(children) ? children : null
-  const language = child?.props.className?.match(/language-([\w-]+)/)?.[1] ?? '代码'
-  const content = markdownText(children).replace(/\n$/, '')
-  return (
-    <div className="chat-dialog-code-block">
-      <div>
-        <span>{language}</span>
-        <button type="button" onClick={() => copyText(content)}>
-          <Icon name="copy" size={12} /> 复制
-        </button>
-      </div>
-      <pre>{children}</pre>
-    </div>
-  )
-}
-
-const MARKDOWN_COMPONENTS: Components = {
-  pre: ({ children }) => <MarkdownPre>{children}</MarkdownPre>,
-  a: ({ children, href, ...props }) => (
-    <a {...props} href={href} target="_blank" rel="noreferrer">
-      {children}
-    </a>
-  )
-}
-
-function MarkdownMessage({ content }: { content: string }): React.JSX.Element {
-  return (
-    <div className="chat-dialog-markdown">
-      <ReactMarkdown remarkPlugins={[remarkGfm]} components={MARKDOWN_COMPONENTS}>
-        {content}
-      </ReactMarkdown>
-    </div>
-  )
-}
-
-function ReasoningBlock({
-  content,
-  live = false
-}: {
-  content: string
-  live?: boolean
-}): React.JSX.Element {
-  const wasLive = useRef(live)
-  const [expanded, setExpanded] = useState(live)
-
-  useLayoutEffect(() => {
-    if (wasLive.current !== live) {
-      setExpanded(Boolean(live))
-      wasLive.current = live
-    }
-  }, [live])
-
-  return (
-    <section
-      className={`chat-dialog-reasoning${live ? ' is-live' : ''}${expanded ? ' is-expanded' : ''}`}
-      aria-label={live ? '思考中' : '思考过程'}
-    >
-      <button
-        type="button"
-        className="chat-dialog-reasoning-header"
-        aria-expanded={expanded}
-        aria-label={`${expanded ? '收起' : '展开'}思考过程`}
-        onClick={() => setExpanded((value) => !value)}
-      >
-        <span className="chat-dialog-reasoning-state">
-          <span className="chat-dialog-reasoning-dot" aria-hidden="true" />
-          <Icon name="spark" size={14} />
-          <strong>{live ? '思考中' : '思考过程'}</strong>
-        </span>
-        <span className="chat-dialog-reasoning-toggle" aria-hidden="true">
-          <span className="chat-dialog-reasoning-expand">点击展开</span>
-          <span className="chat-dialog-reasoning-collapse">点击收起</span>
-          <svg viewBox="0 0 24 24" focusable="false">
-            <path d="m6 9 6 6 6-6" />
-          </svg>
-        </span>
-      </button>
-      <div className="chat-dialog-reasoning-content" aria-hidden={!expanded}>
-        {content.trim() ? (
-          <MarkdownMessage content={content} />
-        ) : (
-          <p className="chat-dialog-reasoning-placeholder">等待模型返回思考内容…</p>
-        )}
-      </div>
-    </section>
-  )
 }
 
 function emptyChatData(): ChatData {
@@ -210,6 +113,15 @@ export function ChatSidePanel({ editor, shapeId, onClose }: ChatSidePanelProps):
   const running = localRunning || readNodeRunRecord(shape?.meta?.nodeRun)?.status === 'running'
   const data = shape?.props.text ? parseChat(shape.props.text) : emptyChatData()
   const imageSkill = parseChatImageSkill(data.imageSkill)
+  const resolutionOptions = chatImageResolutionOptions(imageOptions, imageSkill.modelKey)
+  // 所选模型不支持当前档位时（例如存量配置的 1K 遇上即梦 5.0），选择器落到最便宜的合法档。
+  const effectiveResolution = normalize(imageSkill.resolution)
+  function normalize(value: ChatImageResolution): ChatImageResolution {
+    return resolutionOptions.includes(value)
+      ? value
+      : (chatImageResolutionAfterModelChange(imageOptions, imageSkill.modelKey, value) ??
+          resolutionOptions[0])
+  }
   const activeConversation = activeChatConversation(data)
   const conversations = chatConversations(data)
   const messages = activeConversation.messages
@@ -328,91 +240,27 @@ export function ChatSidePanel({ editor, shapeId, onClose }: ChatSidePanelProps):
     editor.updateShape({ id: shapeId, type: 'node-card', props: { text: serializeChat(next) } })
   }
 
+  // 存量配置的档位不被当前模型支持时（如即梦 5.0 + 1K）写回合法档，避免发送时才报错。
+  useEffect(() => {
+    if (!imageSkill.enabled || imageSkill.resolution === effectiveResolution) return
+    editor.updateShape({
+      id: shapeId,
+      type: 'node-card',
+      props: { text: serializeChat({ ...data, imageSkill: { ...imageSkill, resolution: effectiveResolution } }) }
+    })
+  }, [editor, shapeId, imageSkill, effectiveResolution, data])
+
   const handleDocUpload = async (event: React.ChangeEvent<HTMLInputElement>): Promise<void> => {
     const files = Array.from(event.target.files ?? [])
     event.target.value = ''
     if (importingAttachments || running) return
     setImportingAttachments(true)
-    const docs: ChatDocument[] = []
-    const images: ChatImageAttachment[] = []
     try {
-      for (const file of files) {
-        if (['image/png', 'image/jpeg', 'image/webp', 'image/gif'].includes(file.type)) {
-          if (!project) {
-            toast('项目未就绪')
-            continue
-          }
-          if (draftImages.length + images.length >= 4) {
-            toast('每次最多添加 4 张图片')
-            continue
-          }
-          if (file.size > 10 * 1024 * 1024) {
-            toast(`${file.name}：图片不能超过 10MB`)
-            continue
-          }
-          try {
-            const result = await window.api.importMediaBuffer({
-              projectId: project.id,
-              name: file.name,
-              mime: file.type,
-              data: new Uint8Array(await file.arrayBuffer())
-            })
-            if (!result.ok) {
-              toast(`${file.name}：图片导入失败`)
-              continue
-            }
-            images.push({
-              mediaId: result.data.id,
-              mediaPath: result.data.path,
-              name: file.name,
-              mime: result.data.mime
-            })
-          } catch {
-            toast(`${file.name}：图片导入失败`)
-          }
-          continue
-        }
-        if (/\.(pdf|docx|xlsx|pptx)$/i.test(file.name)) {
-          if (!project) {
-            toast('项目未就绪')
-            continue
-          }
-          if (file.size > 50 * 1024 * 1024) {
-            toast(`${file.name}：文档不能超过 50MB`)
-            continue
-          }
-          const path = window.api.getDroppedFilePath(file)
-          if (!path) {
-            toast(`${file.name}：请在桌面版中添加此文档`)
-            continue
-          }
-          try {
-            const result = await window.api.importMedia({ projectId: project.id, paths: [path] })
-            const text = result.ok ? result.data.assets[0]?.textContent : undefined
-            if (!text?.trim()) {
-              toast(`${file.name}：无法提取文字，请确认文件有可读取的文本`)
-              continue
-            }
-            docs.push({ name: file.name, content: text })
-          } catch {
-            toast(`${file.name}：文档读取失败`)
-          }
-          continue
-        }
-        if (!/\.(txt|md|json|csv|log|xml|html?|js|ts|py|ya?ml)$/i.test(file.name)) {
-          toast(`${file.name}：暂不支持此附件格式`)
-          continue
-        }
-        if (file.size > 512 * 1024) {
-          toast(`${file.name}：文件过大（上限 512KB）`)
-          continue
-        }
-        try {
-          docs.push({ name: file.name, content: await file.text() })
-        } catch {
-          toast(`${file.name}：读取失败`)
-        }
-      }
+      const { documents, images } = await importChatAttachments(
+        files,
+        project?.id,
+        draftImages.length
+      )
       const latestShape = editor.getShape(shapeId) as NodeCardShape | undefined
       const latestProject = useAppStore.getState().currentProject
       const latestData = latestShape?.props.text ? parseChat(latestShape.props.text) : null
@@ -421,12 +269,12 @@ export function ChatSidePanel({ editor, shapeId, onClose }: ChatSidePanelProps):
         latestProject?.id !== project?.id ||
         activeChatConversation(latestData).id !== activeConversation.id
       ) {
-        if (docs.length || images.length) toast('对话已切换，请重新添加附件')
+        if (documents.length || images.length) toast('对话已切换，请重新添加附件')
         return
       }
-      if (docs.length) {
-        update({ ...latestData, documents: [...(latestData.documents ?? []), ...docs] })
-        toast(`已添加 ${docs.length} 个附件`)
+      if (documents.length) {
+        update({ ...latestData, documents: [...(latestData.documents ?? []), ...documents] })
+        toast(`已添加 ${documents.length} 个附件`)
       }
       if (images.length) {
         setDraftImages((current) => [...current, ...images])
@@ -682,7 +530,18 @@ export function ChatSidePanel({ editor, shapeId, onClose }: ChatSidePanelProps):
                 aria-label="生图模型"
                 value={imageSkill.modelKey}
                 onChange={(event) =>
-                  update({ ...data, imageSkill: { ...imageSkill, modelKey: event.target.value } })
+                  update({
+                    ...data,
+                    imageSkill: {
+                      ...imageSkill,
+                      modelKey: event.target.value,
+                      resolution: chatImageResolutionAfterModelChange(
+                        imageOptions,
+                        event.target.value,
+                        imageSkill.resolution
+                      )
+                    }
+                  })
                 }
               >
                 <option value="">使用生图功能默认模型</option>
@@ -694,7 +553,7 @@ export function ChatSidePanel({ editor, shapeId, onClose }: ChatSidePanelProps):
               </AppSelect>
             </label>
             <span className="chat-dialog-image-quality">
-              质量：支持时使用最低档；即梦使用模型默认质量，5.0 请选 2K 或 4K
+              质量：支持时使用最低档；分辨率档位由所选图片模型决定（即梦 5.0 为 2K/4K，5.0Pro 另有 1.5K）
             </span>
           </>
         )}
@@ -816,6 +675,20 @@ export function ChatSidePanel({ editor, shapeId, onClose }: ChatSidePanelProps):
             <span id="chat-dialog-title">AI 对话</span>
           </div>
           <div className="chat-dialog-actions">
+            <button
+              type="button"
+              aria-label="转为悬浮对话窗"
+              title="转为悬浮对话窗"
+              onPointerDown={(event) => event.stopPropagation()}
+              onClick={(event) => {
+                event.stopPropagation()
+                // 先收起模态工作台再打开悬浮窗：悬浮窗只在工作台打开时让位，反向不冲突。
+                onClose()
+                useChatFloatingStore.getState().open(shapeId)
+              }}
+            >
+              <Icon name="popout" size={16} />
+            </button>
             <button
               type="button"
               aria-label={fullscreen ? '退出全屏' : '全屏显示'}
@@ -1104,24 +977,20 @@ export function ChatSidePanel({ editor, shapeId, onClose }: ChatSidePanelProps):
                       modal
                       menuSide="top"
                       aria-label="生图分辨率"
-                      value={imageSkill.resolution}
+                      value={effectiveResolution}
                       disabled={running}
                       onChange={(event) =>
                         update({
                           ...data,
-                          imageSkill: {
-                            ...imageSkill,
-                            resolution:
-                              event.target.value === '4k' || event.target.value === '2k'
-                                ? event.target.value
-                                : '1k'
-                          }
+                          imageSkill: { ...imageSkill, resolution: event.target.value as ChatImageResolution }
                         })
                       }
                     >
-                      <option value="1k">1K</option>
-                      <option value="2k">2K</option>
-                      <option value="4k">4K</option>
+                      {resolutionOptions.map((item) => (
+                        <option value={item} key={item}>
+                          {chatImageResolutionLabel(item)}
+                        </option>
+                      ))}
                     </AppSelect>
                   </>
                 )}

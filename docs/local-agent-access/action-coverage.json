@@ -841,6 +841,22 @@
       "reason": "桌面呈现辅助；路径可由媒体引用读取获得",
       "note": "桌面呈现辅助；路径可由媒体引用读取获得"
     },
+    "ipc.media.copyImage": {
+      "label": "复制图片到剪贴板",
+      "channel": "media:copy-image",
+      "gui": "对话生图操作栏",
+      "phase": "excluded",
+      "reason": "桌面呈现辅助；图片文件可由导出/读取接口获得，本操作只写入系统剪贴板",
+      "note": "桌面呈现辅助；图片文件可由导出/读取接口获得，本操作只写入系统剪贴板"
+    },
+    "ipc.media.readClipboardImage": {
+      "label": "读取剪贴板图片",
+      "channel": "media:read-clipboard-image",
+      "gui": "画布右键菜单「粘贴」",
+      "phase": "excluded",
+      "reason": "桌面剪贴板桥接：读到的图片仍经 media.import 落盘，无独立业务语义",
+      "note": "桌面剪贴板桥接：读到的图片仍经 media.import 落盘，无独立业务语义"
+    },
     "ipc.media.open": {
       "label": "系统打开文件",
       "channel": "media:open",
@@ -1054,7 +1070,9 @@
       "channel": "library:categories:delete",
       "gui": "资源库 → 编辑分类 → 删除分类 → 确认",
       "phase": "external",
-      "external": ["library.category.delete"]
+      "external": [
+        "library.category.delete"
+      ]
     },
     "ipc.library.discardMaterialization": {
       "label": "物化丢弃",
@@ -2440,13 +2458,15 @@
       ],
       "note": "AF-05 新增：从指定阶段局部返工，移除该阶段及下游子任务并以新轮次重跑，上游已完成阶段不重跑；旧交付移入历史、下游标过期；返工轮次上限 10，在途 pending/unknown 命令未结算时拒绝；与 GUI 同一宿主 coordinator.reworkStage，经共享端口调用不另建权威；非固定顺序/非主控如实拒绝"
     },
-    "ipc.flowAgents.stageReworkPreview":  {
-        "label":  "Flow 阶段返工影响预览",
-        "channel":  "flow-agents:stage-rework-preview",
-        "gui":  "Agent 主控设置面板阶段「返工」按钮的确认弹窗",
-        "phase":  "external",
-        "external":  [ "flowStage.reworkPreview" ],
-        "note":  "C 组：返工前只读预览影响（将重跑阶段、将作废并移入历史的交付、保留数量、未完成子任务数、是否可返工及原因码）；GUI 确认弹窗与外部预检同一事实来源；零写副作用"
+    "ipc.flowAgents.stageReworkPreview": {
+      "label": "Flow 阶段返工影响预览",
+      "channel": "flow-agents:stage-rework-preview",
+      "gui": "Agent 主控设置面板阶段「返工」按钮的确认弹窗",
+      "phase": "external",
+      "external": [
+        "flowStage.reworkPreview"
+      ],
+      "note": "C 组：返工前只读预览影响（将重跑阶段、将作废并移入历史的交付、保留数量、未完成子任务数、是否可返工及原因码）；GUI 确认弹窗与外部预检同一事实来源；零写副作用"
     },
     "ipc.flowAgents.definitionPublish": {
       "label": "Flow 定义发布",

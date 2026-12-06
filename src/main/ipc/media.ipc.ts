@@ -1,7 +1,7 @@
 import { getDataDir } from '../store/db'
 import { emitDomainEvent } from '../diagnostics/ipc-domain-events'
 // 媒体 IPC：拖拽导入 + 系统对话框选择导入（见《技术框架与规范》§10）
-import { ipcMain, dialog, clipboard, shell } from 'electron'
+import { ipcMain, dialog, clipboard, shell, nativeImage } from 'electron'
 import log from 'electron-log/main'
 import { constants as fsConstants } from 'fs'
 import { copyFile, lstat, mkdtemp, rm } from 'fs/promises'
@@ -1058,6 +1058,31 @@ export function registerMediaIpc(): void {
     clipboard.writeText(abs)
     return ok(true)
   })
+
+  // 把图片本身（位图 + PNG）写入系统剪贴板，可贴到聊天工具、画布等任何接受图片的位置
+  ipcMain.handle(IPC.media.copyImage, (_e, mediaId: string): IpcEnvelope<boolean> => {
+    const abs = resolveAbsPath(mediaId)
+    if (!abs) return err('MEDIA_NOT_FOUND', '媒体文件不存在或路径不合法')
+    const image = nativeImage.createFromPath(abs)
+    if (image.isEmpty()) return err('MEDIA_UNREADABLE', '不是可读取的图片文件')
+    clipboard.writeImage(image)
+    return ok(true)
+  })
+
+  // 读系统剪贴板里的图片：统一转成 PNG 字节交给渲染层走既有 importMediaBuffer 落盘
+  ipcMain.handle(
+    IPC.media.readClipboardImage,
+    (): IpcEnvelope<{ mime: 'image/png'; name: string; data: number[] } | null> => {
+      const image = clipboard.readImage()
+      if (image.isEmpty()) return ok(null)
+      const size = image.getSize()
+      return ok({
+        mime: 'image/png',
+        name: `剪贴板图片 ${size.width}x${size.height}.png`,
+        data: Array.from(image.toPNG())
+      })
+    }
+  )
 
   // 用系统默认程序打开文件
   ipcMain.handle(IPC.media.open, async (_e, mediaId: string): Promise<IpcEnvelope<boolean>> => {

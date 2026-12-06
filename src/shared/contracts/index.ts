@@ -159,6 +159,8 @@ export const IPC = {
     delete: 'media:delete',
     reveal: 'media:reveal',
     copyPath: 'media:copy-path',
+    copyImage: 'media:copy-image',
+    readClipboardImage: 'media:read-clipboard-image',
     open: 'media:open',
     batchExport: 'media:batch-export',
     ttsGenerate: 'media:tts-generate',
