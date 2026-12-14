@@ -11,8 +11,9 @@ export function LibraryCardCover({
   path?: string
   compact?: boolean
 }): React.JSX.Element {
+  const Cover = compact ? 'span' : 'div'
   return (
-    <div className={compact ? 'asset-thumb library-card-cover-compact' : 'library-resource-cover'}>
+    <Cover className={compact ? 'asset-thumb library-card-cover-compact' : 'library-resource-cover'}>
       {icon === 'video' && path ? (
         <>
           <video src={`${mediaUrl(path)}#t=0.001`} preload="metadata" muted playsInline aria-hidden="true" />
@@ -23,6 +24,7 @@ export function LibraryCardCover({
           src={mediaUrl(path)}
           alt=""
           loading="lazy"
+          draggable={compact ? false : undefined}
           onLoad={(event) => {
             const image = event.currentTarget
             if (image.naturalWidth && image.naturalHeight) {
@@ -35,6 +37,6 @@ export function LibraryCardCover({
           <Icon name={icon} size={compact ? 48 : 64} />
         </span>
       )}
-    </div>
+    </Cover>
   )
 }

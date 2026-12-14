@@ -1,6 +1,6 @@
-import { useEffect, useId, useMemo, useRef, useState } from 'react'
+import { useId, useMemo, useRef, useState } from 'react'
 import type { WorkspaceProfile } from '@shared/workspace-profile'
-import { normalizeWorkspaceProfile } from '@shared/workspace-profile'
+import { normalizeWorkspaceProfile, WORKSPACE_NODE_SET_REVISION } from '@shared/workspace-profile'
 import { NODE_CATEGORY_IDS, type PaletteCategoryId } from '@shared/palette-preferences'
 import { allNodeTypes, nodeIconColor } from '../nodes/registry'
 import {
@@ -44,7 +44,7 @@ export function ProjectCreateDialog({
   const [name, setName] = useState(initialName)
   // T03（F03）：默认沿用最近一次成功创建的可见工具配置（localStorage）；
   // initialProfile（工作台偏好入口）仍最优先。节点选择区默认折叠。
-  const lastProfile = (() => {
+  const [lastProfile] = useState(() => {
     try {
       const raw = window.localStorage.getItem('canvas-studio.last-create-profile')
       // 归一化后再用：这份 localStorage 是「上次创建时勾选的节点快照」，
@@ -53,7 +53,7 @@ export function ProjectCreateDialog({
     } catch {
       return null
     }
-  })()
+  })
   const baseProfile = initialProfile ?? lastProfile
   const [preset, setPreset] = useState<WorkspaceProfile['presetId']>(baseProfile?.presetId ?? 'all')
   const [selected, setSelected] = useState<Set<string>>(
@@ -63,6 +63,8 @@ export function ProjectCreateDialog({
   const [highlightedSelected, setHighlightedSelected] = useState<Set<string>>(() => new Set())
   const [keyword, setKeyword] = useState('')
   const [busy, setBusy] = useState(false)
+  const submitting = useRef(false)
+  const [invalid, setInvalid] = useState<'name' | 'tools' | null>(null)
   const [error, setError] = useState('')
   const nodeTypes = useMemo(() => allNodeTypes(), [])
   const filteredTypes = useMemo(() => {
@@ -74,16 +76,9 @@ export function ProjectCreateDialog({
       : nodeTypes
   }, [keyword, nodeTypes])
 
-  useEffect(() => {
-    const onKey = (event: KeyboardEvent): void => {
-      if (event.key === 'Escape' && !busy) onCancel()
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [busy, onCancel])
-
   const toggleNode = (id: string): void => {
     setPreset('custom')
+    if (invalid === 'tools') setInvalid(null)
     const wasSelected = selected.has(id)
     setSelected((current) => {
       const next = new Set(current)
@@ -99,6 +94,7 @@ export function ProjectCreateDialog({
     })
   }
   const toggleCategory = (category: PaletteCategoryId): void => {
+    if (invalid === 'tools') setInvalid(null)
     const ids = nodesForPaletteCategory(filteredTypes, category).map((node) => node.type)
     const allSelected = ids.length > 0 && ids.every((id) => selected.has(id))
     setPreset('custom')
@@ -117,35 +113,43 @@ export function ProjectCreateDialog({
     })
   }
   const submit = async (): Promise<void> => {
+    if (submitting.current) return
+    setError('')
     if (nameRequired && !name.trim()) {
-      setError('请填写项目名称')
+      setInvalid('name')
+      nameRef.current?.focus()
       return
     }
     if (selected.size === 0) {
-      setError('至少选择一个节点')
+      setInvalid('tools')
+      setShowNodeConfig(true)
       return
     }
+    submitting.current = true
     setBusy(true)
-    setError('')
+    setInvalid(null)
     try {
       const profile: WorkspaceProfile = {
         schemaVersion: 1,
+        nodeSetRevision: WORKSPACE_NODE_SET_REVISION,
         presetId: preset,
         visibleNodeTypeIds: [
           ...nodeTypes.filter((node) => selected.has(node.type)).map((node) => node.type),
           ...Array.from(selected).filter((id) => !nodeTypes.some((node) => node.type === id))
         ]
       }
-      // T03：记住本次配置，下次新建默认沿用（不覆盖工作台偏好入口的显式 profile）
+      await onSubmit(name.trim(), profile)
+      // 工作台设置只属于当前项目；失败、取消也不能改写新建默认值。
+      if (!nameRequired) return
       try {
         window.localStorage.setItem('canvas-studio.last-create-profile', JSON.stringify(profile))
       } catch {
         // 隐私模式/容量受限时跳过记忆，创建不受影响
       }
-      await onSubmit(name.trim(), profile)
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause))
     } finally {
+      submitting.current = false
       setBusy(false)
     }
   }
@@ -161,7 +165,7 @@ export function ProjectCreateDialog({
       initialFocusRef={nameRef}
       footerLeft={
         <span className="project-create-error" role="alert">
-          {error}
+          {invalid === 'name' ? '请填写项目名称' : invalid === 'tools' ? '至少选择一个节点' : error}
         </span>
       }
       footer={
@@ -180,7 +184,7 @@ export function ProjectCreateDialog({
             disabled={busy}
             onClick={() => void submit()}
           >
-            {!busy && <Icon name="add" size={15} />}
+            {!busy && nameRequired && <Icon name="add" size={15} />}
             {busy ? '保存中…' : submitLabel}
           </button>
         </>
@@ -197,8 +201,12 @@ export function ProjectCreateDialog({
                   ref={nameRef}
                   maxLength={120}
                   value={name}
+                  aria-invalid={invalid === 'name'}
                   placeholder="给这个项目起个名字"
-                  onChange={(event) => setName(event.currentTarget.value)}
+                  onChange={(event) => {
+                    setName(event.currentTarget.value)
+                    if (invalid === 'name' && event.currentTarget.value.trim()) setInvalid(null)
+                  }}
                   onKeyDown={(event) => {
                     if (event.key === 'Enter' && !busy) void submit()
                   }}
@@ -217,7 +225,9 @@ export function ProjectCreateDialog({
               <span className="project-create-config-copy">
                 <strong>高级：自定义可见工具</strong>
                 <span>
-                  {showNodeConfig
+                  {!nameRequired
+                    ? `当前项目 · 已选 ${selected.size} 项`
+                    : showNodeConfig
                     ? `当前 ${selected.size} 项已选，创建后可随时调整`
                     : `默认沿用上次配置 · 当前 ${selected.size} 项`}
                 </span>

@@ -4,6 +4,7 @@ import {
   NodePrimaryButton
 } from '../../../canvas/NodePresentation'
 // 图片资产节点 Body（路线图 R6：bodies.tsx 拆分）
+import { useState } from 'react'
 import { useEditor } from 'tldraw'
 import { stopEventPropagation } from 'tldraw'
 import { mediaUrl, type NodeBodyProps } from '../../registry'
@@ -19,6 +20,7 @@ export function ImageBody({ shape, openPreview }: NodeBodyProps): React.JSX.Elem
   const editor = useEditor()
   const project = useAppStore((s) => s.currentProject)
   const displayUrl = useMediaDisplayUrl(shape.props.mediaPath, 680)
+  const [failedUrl, setFailedUrl] = useState<string | null>(null)
 
   const chooseAsset = async (): Promise<void> => {
     if (!project) return toast('项目未就绪')
@@ -92,7 +94,14 @@ export function ImageBody({ shape, openPreview }: NodeBodyProps): React.JSX.Elem
           draggable={false}
           decoding="async"
           loading="lazy"
+          onError={() => setFailedUrl(displayUrl)}
+          onLoad={() => setFailedUrl(null)}
         />
+        {displayUrl === failedUrl && (
+          <span className="node-media-unavailable" role="status">
+            图片预览不可用，请检查或替换文件
+          </span>
+        )}
       </div>
       <NodeFooterActions>
         <ImageContinuationActions

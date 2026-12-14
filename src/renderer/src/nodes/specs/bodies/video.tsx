@@ -111,6 +111,7 @@ export function VideoBody({ shape, openPreview }: NodeBodyProps): React.JSX.Elem
   const loaded = useGatewayStore((s) => s.loaded)
   const loadProviders = useGatewayStore((s) => s.load)
   const isAssetNode = shape.props.nodeType === 'video-asset'
+  const [failedPath, setFailedPath] = useState<string | null>(null)
   const [videoOperationsMode, setVideoOperationsMode] = useState<'clip' | 'frame'>('clip')
   const [videoOperationsOpen, setVideoOperationsOpen] = useState(false)
   const chooseAsset = async (): Promise<void> => {
@@ -423,10 +424,27 @@ export function VideoBody({ shape, openPreview }: NodeBodyProps): React.JSX.Elem
               )
             }
           >
-            <video src={mediaUrl(shape.props.mediaPath)} preload="metadata" muted playsInline />
-            <span className="play-badge">
-              <Icon name="play" size={24} />
-            </span>
+            <video
+              src={mediaUrl(shape.props.mediaPath)}
+              preload="metadata"
+              muted
+              playsInline
+              onError={(event) => {
+                if (event.currentTarget.error && event.currentTarget.error.code !== 1) {
+                  setFailedPath(shape.props.mediaPath)
+                }
+              }}
+              onLoadedMetadata={() => setFailedPath(null)}
+            />
+            {failedPath === shape.props.mediaPath ? (
+              <span className="node-media-unavailable" role="status">
+                视频预览不可用，请检查或替换文件
+              </span>
+            ) : (
+              <span className="play-badge">
+                <Icon name="play" size={24} />
+              </span>
+            )}
           </div>
         </div>
         <MediaResultGrid

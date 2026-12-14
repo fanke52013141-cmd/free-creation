@@ -2,7 +2,7 @@ import { RunTimeline } from './RunTimeline'
 // 画布右侧抽屉面板：资产中心 / 节点流 / 历史记录（LibTV 侧栏入口落地）
 // 资产中心：项目级媒体库——导入/搜索/筛选/缩略图预览/点击拖到画布/删除
 // 节点流：列出用户保存的单节点或多节点组合，并允许搜索、添加和删除。
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useValue, type Editor, type TLShapeId } from 'tldraw'
 import type { MediaAsset } from '@shared/types'
 import type { CompositeCapabilitySummary } from '@shared/composite/types'
@@ -51,6 +51,11 @@ import {
   type HumanInboxItem
 } from '@shared/agent-flow/human-inbox'
 import { deriveFlowSteps } from './flow-overview-model'
+import {
+  createInboxOverviewPoller,
+  type InboxOverviewSnapshot
+} from './inbox-overview-poller'
+import './task-inbox.css'
 
 import type { SearchDestination } from './SearchPalette'
 
@@ -609,7 +614,12 @@ function WorkflowRenameDialog({
           value={name}
           onChange={(event) => setName(event.target.value)}
           onKeyDown={(event) => {
-            if (event.key === 'Enter' && trimmed && trimmed !== template.name) onSubmit(trimmed)
+            if (event.key !== 'Enter') return
+            event.stopPropagation()
+            if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return
+            // 卸载弹窗会恢复原按钮焦点；禁止此 Enter 再触发“编辑名称”。
+            event.preventDefault()
+            if (!event.repeat && trimmed && trimmed !== template.name) onSubmit(trimmed)
           }}
           placeholder="输入新的节点流名称"
         />
@@ -1065,13 +1075,37 @@ function HistoryPanel({
   )
 }
 
+function inboxCoordinatorIds(editor: Editor): string[] {
+  const ids: string[] = []
+  for (const shape of editor.getCurrentPageShapes()) {
+    if (shape.type !== 'node-card') continue
+    const card = shape.props as { nodeType?: string; config?: string }
+    if (card.nodeType !== 'agent') continue
+    try {
+      const config = JSON.parse(card.config ?? '{}') as { role?: string } | null
+      if (config?.role === 'coordinator') ids.push(shape.id)
+    } catch {
+      /* 配置损坏的节点跳过，不阻断收件箱 */
+    }
+  }
+  return ids
+}
+
+const EMPTY_INBOX_OVERVIEW: InboxOverviewSnapshot = {
+  items: [], pending: false, staleCount: 0, hasStaleOverview: false
+}
+
+type InboxScope = { editor: Editor; projectId: string; pageId: string }
+
 // O2：只读"待你处理"收件箱——聚合等待人工的节点，点击定位。不改变任何提交交互。
 function TasksPanel({
   editor,
-  items
+  items,
+  overview
 }: {
   editor: Editor | null
   items: HumanInboxItem[]
+  overview: InboxOverviewSnapshot
 }): React.JSX.Element {
   const [viewRole, setViewRole] = useState('')
   const alerts = items.filter((item) => item.kind === 'stalled')
@@ -1125,7 +1159,15 @@ function TasksPanel({
   )
   return (
     <div className="side-panel-body runs-panel">
-      {items.length === 0 && alerts.length === 0 && (
+      {overview.staleCount > 0 ? (
+        <p className="inbox-read-status" role="status">
+          {overview.hasStaleOverview
+            ? '部分流程待办未刷新，已保留上次结果，正在重试。'
+            : '暂未读到部分流程待办，正在重试。'}
+        </p>
+      ) : overview.pending ? (
+        <p className="inbox-read-status" role="status">正在读取流程待办…</p>
+      ) : items.length === 0 && (
         <p className="side-panel-empty" role="status">当前没有待处理事项。</p>
       )}
       {alerts.length > 0 && (
@@ -1135,15 +1177,20 @@ function TasksPanel({
         </section>
       )}
       {groups.size > 1 && (
-        <label>
-          查看角色
-          <select value={selectedRole} onChange={(event) => setViewRole(event.target.value)}>
+        <div className="runs-toolbar inbox-role-filter">
+          <span>查看角色</span>
+          <AppSelect
+            aria-label="查看角色"
+            className="runs-filter-select"
+            value={selectedRole}
+            onChange={(event) => setViewRole(event.target.value)}
+          >
             <option value="">全部角色</option>
             {[...groups].map(([roleId, group]) => (
               <option key={roleId} value={roleId}>{group.name}</option>
             ))}
-          </select>
-        </label>
+          </AppSelect>
+        </div>
       )}
       {items.length > 0 &&
         [...groups]
@@ -1216,59 +1263,61 @@ export function CanvasSidePanel({
         : [],
     [tab, editor]
   )
-  // A1：审核人工复审 / 返工确认等状态在运行事实里（不在画布 meta），
-  // 这里按主控节点轮询运行总览，把 needsYou 的步骤并入收件箱。
-  const [overviewInbox, setOverviewInbox] = useState<HumanInboxItem[]>([])
+  // 审核复审等状态来自主控运行事实，不写画布或改变任务权限。
+  const inboxPageId = useValue(
+    'inbox page',
+    () => tab === 'tasks' && editor ? editor.getCurrentPageId() : null,
+    [tab, editor]
+  )
+  const inboxScope = useMemo<InboxScope | null>(
+    () => editor && projectId && inboxPageId ? { editor, projectId, pageId: inboxPageId } : null,
+    [editor, projectId, inboxPageId]
+  )
+  const inboxCoordinatorKey = useValue(
+    'inbox coordinator membership',
+    () => inboxScope ? JSON.stringify(inboxCoordinatorIds(inboxScope.editor)) : '[]',
+    [inboxScope]
+  )
+  const [inboxRead, setInboxRead] = useState<{
+    scope: InboxScope
+    snapshot: InboxOverviewSnapshot
+  } | null>(null)
+  const inboxRefresh = useRef<(() => void) | null>(null)
+
   useEffect(() => {
-    if (tab !== 'tasks' || !editor || !projectId || !window.api.flowRunOverview) return
-    let disposed = false
-    let timer: ReturnType<typeof setTimeout> | null = null
-    const coordinatorIds = (): string[] => {
-      const ids: string[] = []
-      for (const shape of editor.getCurrentPageShapes()) {
-        if (shape.type !== 'node-card') continue
-        const card = shape.props as { nodeType?: string; config?: string }
-        if (card.nodeType !== 'agent') continue
-        try {
-          const config = JSON.parse(card.config ?? '{}') as { role?: string }
-          if (config.role === 'coordinator') ids.push(shape.id)
-        } catch {
-          /* 配置损坏的节点跳过，不阻断收件箱 */
-        }
-      }
-      return ids
-    }
-    const tick = async (): Promise<void> => {
-      if (disposed) return
-      const items: HumanInboxItem[] = []
-      for (const nodeId of coordinatorIds().slice(0, 4)) {
-        try {
-          const reply = await window.api.flowRunOverview({ projectId, nodeId })
-          if (disposed) return
-          if (reply.ok && reply.data.overview)
-            items.push(
-              ...humanInboxFromOverview(reply.data.overview, deriveFlowSteps(reply.data.overview))
-            )
-        } catch {
-          /* 读取失败保持上一帧，不打断用户 */
-        }
-      }
-      if (disposed) return
-      setOverviewInbox(mergeHumanInbox([], items))
-      timer = setTimeout(() => void tick(), document.hidden ? 5000 : 2000)
-    }
-    void tick()
-    const onTaskUpdated = (): void => {
-      if (timer) clearTimeout(timer)
-      void tick()
-    }
-    window.addEventListener('canvas-agent-task-updated', onTaskUpdated)
+    if (!inboxScope || !window.api.flowRunOverview) return
+    const { editor, projectId, pageId } = inboxScope
+    const poller = createInboxOverviewPoller({
+      activeIds: () => editor.getCurrentPageId() === pageId ? inboxCoordinatorIds(editor) : [],
+      read: async (nodeId) => {
+        const reply = await window.api.flowRunOverview({ projectId, nodeId })
+        if (!reply.ok || reply.data.projectId !== projectId) return null
+        const { overview } = reply.data
+        if (overview === null) return []
+        if (overview?.nodeId !== nodeId) return null
+        return humanInboxFromOverview(overview, deriveFlowSteps(overview))
+      },
+      publish: (snapshot) => setInboxRead({ scope: inboxScope, snapshot }),
+      hidden: () => document.hidden
+    })
+    inboxRefresh.current = poller.refresh
+    window.addEventListener('canvas-agent-task-updated', poller.refresh)
     return () => {
-      disposed = true
-      if (timer) clearTimeout(timer)
-      window.removeEventListener('canvas-agent-task-updated', onTaskUpdated)
+      poller.dispose()
+      inboxRefresh.current = null
+      window.removeEventListener('canvas-agent-task-updated', poller.refresh)
     }
-  }, [tab, editor, projectId])
+  }, [inboxScope])
+
+  useEffect(() => {
+    inboxRefresh.current?.()
+  }, [inboxScope, inboxCoordinatorKey])
+
+  const overviewInbox = inboxRead?.scope === inboxScope
+    ? inboxRead.snapshot
+    : inboxCoordinatorKey === '[]'
+      ? EMPTY_INBOX_OVERVIEW
+      : { ...EMPTY_INBOX_OVERVIEW, pending: true }
   const humanInbox = useValue(
     'human inbox items',
     () =>
@@ -1279,7 +1328,7 @@ export function CanvasSidePanel({
                 .getCurrentPageShapes()
                 .filter((shape): shape is NodeCardShape => shape.type === 'node-card')
             ),
-            overviewInbox
+            overviewInbox.items
           )
         : [],
     [tab, editor, overviewInbox]
@@ -1311,7 +1360,8 @@ export function CanvasSidePanel({
             <strong className="side-panel-title">
               {meta.title}
               {tab === 'runs' && <span className="side-panel-count">（{runEntries.length} 条）</span>}
-              {tab === 'tasks' && <span className="side-panel-count">（{humanInbox.length} 项）</span>}
+              {tab === 'tasks' && (humanInbox.length > 0 || (!overviewInbox.pending && !overviewInbox.staleCount)) &&
+                <span className="side-panel-count">（{humanInbox.length} 项）</span>}
             </strong>
             <button className="side-panel-close" aria-label="关闭面板" onClick={onClose}>
               <Icon name="close" size={15} />
@@ -1353,7 +1403,7 @@ export function CanvasSidePanel({
               onClearFocus={() => setRunFocus(null)}
             />
           )}
-          {tab === 'tasks' && <TasksPanel editor={editor} items={humanInbox} />}
+          {tab === 'tasks' && <TasksPanel editor={editor} items={humanInbox} overview={overviewInbox} />}
           {tab === 'flow' && <FlowOverviewPanel editor={editor} projectId={projectId} onClose={onClose} />}
         </div>
       )}

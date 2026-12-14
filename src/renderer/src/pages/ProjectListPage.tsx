@@ -25,6 +25,8 @@ function formatDate(ts: number): string {
 
 export function ProjectListPage(): React.JSX.Element {
   const [projects, setProjects] = useState<ProjectMeta[]>([])
+  const [listState, setListState] = useState<'loading' | 'ready' | 'failed'>('loading')
+  const listRequest = useRef(0)
   const [creating, setCreating] = useState(false)
   const [showLibrary, setShowLibrary] = useState(false)
   const [cloning, setCloning] = useState<ProjectMeta | null>(null)
@@ -69,8 +71,19 @@ export function ProjectListPage(): React.JSX.Element {
       textarea.style.opacity = '0'
       document.body.appendChild(textarea)
       textarea.select()
-      document.execCommand('copy')
-      document.body.removeChild(textarea)
+      let copied = false
+      try {
+        copied = document.execCommand('copy')
+      } catch {
+        // 无剪贴板权限的窗口也可能禁止兼容复制。
+      } finally {
+        textarea.remove()
+      }
+      if (!copied) {
+        setAgentGuideCopied(false)
+        useToastStore.getState().show('复制失败，请检查剪贴板权限后重试')
+        return
+      }
     }
     setAgentGuideCopied(true)
     if (agentGuideTimerRef.current !== null) window.clearTimeout(agentGuideTimerRef.current)
@@ -138,23 +151,25 @@ export function ProjectListPage(): React.JSX.Element {
       })
   }, [devReloading])
 
-  const refresh = useCallback(async (): Promise<void> => {
-    const res = await window.api.listProjects()
-    if (res.ok) setProjects(res.data)
+  const readProjects = useCallback(async (): Promise<void> => {
+    const request = ++listRequest.current
+    const res = await window.api.listProjects().catch(() => null)
+    if (request !== listRequest.current) return
+    setProjects(res?.ok ? res.data : [])
+    setListState(res?.ok ? 'ready' : 'failed')
   }, [])
 
+  const refresh = (): Promise<void> => {
+    setListState('loading')
+    return readProjects()
+  }
+
   useEffect(() => {
-    let cancelled = false
-    void (async () => {
-      const res = await window.api.listProjects()
-      if (!cancelled) {
-        if (res.ok) setProjects(res.data)
-      }
-    })()
+    void readProjects()
     return () => {
-      cancelled = true
+      listRequest.current += 1
     }
-  }, [])
+  }, [readProjects])
 
   const handleCreate = async (
     name: string,
@@ -316,6 +331,7 @@ export function ProjectListPage(): React.JSX.Element {
               type="button"
               className="project-home-tool-btn project-home-agent-guide"
               aria-label="复制 Agent 对接说明"
+              disabled={listState !== 'ready'}
               onClick={() => void copyExternalAgentGuide()}
             >
               <Icon name={agentGuideCopied ? 'check' : 'agent'} size={16} />
@@ -441,9 +457,24 @@ export function ProjectListPage(): React.JSX.Element {
           </ModalShell>
         )}
 
-        <main className="project-home-workspace">
+        <main className="project-home-workspace" aria-busy={listState === 'loading'}>
+          {listState === 'loading' && (
+            <div className="project-home-empty" role="status">正在读取项目…</div>
+          )}
+          {listState === 'failed' && (
+            <section className="project-open-failure" role="alert">
+              <p>无法读取项目列表，请重试。</p>
+              <button
+                type="button"
+                className="project-home-button project-home-button-quiet"
+                onClick={() => void refresh()}
+              >
+                重新加载
+              </button>
+            </section>
+          )}
           <div className="project-home-grid">
-            {projects.map((p) => (
+            {listState === 'ready' && projects.map((p) => (
               <article
                 key={p.id}
                 className="project-home-card"

@@ -63,6 +63,15 @@ async function patchWithRetry(dir, projectId, ops, label) {
   }
   throw new Error(`${label}:${JSON.stringify(last?.response || last).slice(0, 600)}`)
 }
+async function chooseAppSelect(page, label, value) {
+  const trigger = page.getByRole('combobox', { name: label, exact: true })
+  await trigger.click({ timeout: 15000 })
+  const menu = page.getByRole('listbox')
+  await menu.getByRole('option', { name: value, exact: true }).click()
+  await menu.waitFor({ state: 'hidden' })
+  return trigger
+}
+
 async function runNode(dir, projectId, nodeId) {
   let exec = null
   for (let attempt = 0; attempt < 6; attempt++) {
@@ -143,9 +152,11 @@ async function runNode(dir, projectId, nodeId) {
     const out0 = ok(await cli(dir, ['output', 'get'], { projectId, nodeId: h1 }), 'OUT0')
     assert(!(out0.outputs || []).some((o) => o.portId === 'out-text'), '未提交不产生公开输出（不伪造成功）')
     await page.getByRole('button', { name: '打开待你处理收件箱' }).click()
-    const roleFilter = page.getByLabel('查看角色')
-    await roleFilter.selectOption('reviewer')
-    assert(await roleFilter.inputValue() === 'reviewer', '收件箱已切换到 reviewer 角色')
+    const roleFilter = await chooseAppSelect(page, '查看角色', 'reviewer')
+    const inbox = page.locator('.side-panel--tasks')
+    await inbox.getByText('Reviewer inbox fixture', { exact: true }).waitFor()
+    assert((await roleFilter.innerText()).trim() === 'reviewer' &&
+      await inbox.getByText('人工审核', { exact: true }).count() === 0, '收件箱已切换到 reviewer 角色')
 
     // 外部提交（与 GUI 同一 pending 写入）→ 运行 → 正式交付。
     // BL-01：外部提交会先弹人工确认，必须由人在窗口里点「允许提交」；这里扮演人。
@@ -395,7 +406,7 @@ async function runNode(dir, projectId, nodeId) {
       assert(draftOverview.overview === null && draftOverview.canvasVersion?.diverged === true,
         'CLI reports a divergent canvas before its first run')
       await window.getByRole('button', { name: '打开流程总览', exact: true }).click()
-      await window.locator('.fo-flow-select').selectOption(identity.nodeId)
+      await chooseAppSelect(window, '选择流程', graph.name)
       const firstRestore = window.locator('.flow-overview').getByRole('button', { name: '恢复原定义', exact: true })
       await firstRestore.click({ timeout: 15000 })
       await window.getByRole('dialog').getByRole('button', { name: '恢复原定义', exact: true }).click()
@@ -469,7 +480,7 @@ async function runNode(dir, projectId, nodeId) {
       const refused = await cli(dir, ['flowAgent', 'run'], { ...identity, action: 'start' })
       assert(refused.response?.error?.code === 'FLOW_CANVAS_DIVERGED', 'A new run refuses an unresolved canvas draft')
       await window.getByRole('button', { name: '打开流程总览', exact: true }).click()
-      await window.locator('.fo-flow-select').selectOption(identity.nodeId)
+      await chooseAppSelect(window, '选择流程', graph.name)
       await choose('恢复原定义')
       assert(await window.locator('[data-node-id="' + human.nodeId + '"]').getByText('Human source', { exact: true }).count() > 0,
         'The desktop restore action restores the original stage title')

@@ -45,3 +45,40 @@
   outline-offset: 2px;
   border-radius: 6px;
 }
+
+
+.gw-model-picker-dialog .modal-shell-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.gw-model-picker-dialog .gw-input {
+  flex: none;
+}
+
+.gw-model-picker-dialog .gw-model-picker-list {
+  min-height: 96px;
+  max-height: min(42vh, 420px);
+  overflow-y: auto;
+}
+
+.gw-model-picker-dialog .gw-model-picker-item {
+  overflow-wrap: anywhere;
+}
+
+.gw-model-picker-dialog .gw-model-picker-item input {
+  flex: none;
+}
+
+.gw-provider-error {
+  color: var(--red);
+  overflow-wrap: anywhere;
+}
+
+
+.gw-provider-shell .gw-credential-error {
+  margin: 2px 0 4px;
+  padding-inline-start: 82px;
+  line-height: 1.5;
+}

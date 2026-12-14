@@ -1,3 +1,4 @@
+import { AppSelect } from '../../../components/AppSelect'
 import { RangeInput } from '../../../components/RangeInput'
 // 轨道线全屏编辑器（2026-11-03）：CapCut / 剪映 形态的「素材库 + 预览 + 时间轴」三段式。
 //
@@ -76,12 +77,12 @@ const PRESET_CARD_META: Readonly<Record<string, { short: string; sub: string }>>
   'light-pill': { short: '胶囊', sub: '浅底黑字' }
 }
 
-const ASPECTS: ReadonlyArray<{ id: string; label: string; ratio: string }> = [
-  { id: '16:9', label: '16:9', ratio: '16 / 9' },
-  { id: '9:16', label: '9:16', ratio: '9 / 16' },
-  { id: '1:1', label: '1:1', ratio: '1 / 1' },
-  { id: '4:3', label: '4:3', ratio: '4 / 3' }
-]
+const ASPECTS = [
+  { id: '16:9', width: 1920, height: 1080 },
+  { id: '9:16', width: 1080, height: 1920 },
+  { id: '1:1', width: 1080, height: 1080 },
+  { id: '4:3', width: 1440, height: 1080 }
+] as const
 
 /** 播放条时间码：HH:MM:SS（与剪映一致）。 */
 function formatClock(ms: number): string {
@@ -234,6 +235,7 @@ export function TimelineEditorStage({
   } | null>(null)
   const videoRef = useRef<HTMLVideoElement | null>(null)
   const audioRef = useRef<HTMLAudioElement | null>(null)
+  const fullscreenRef = useRef<HTMLDivElement | null>(null)
   const stageRef = useRef<HTMLDivElement | null>(null)
   const subtitleCanvasRef = useRef<HTMLCanvasElement | null>(null)
   const [asrBackend, setAsrBackend] = useState<AsrBackendKind>('local')
@@ -262,8 +264,8 @@ export function TimelineEditorStage({
       : activeSubtitles[0] ?? null
   const currentSubStyle = effectiveSubtitleStyle(data)
   const activePrimaryFont = primaryFontFamily(currentSubStyle.fontFamily).toLowerCase()
-  const canvasW = aspect === '9:16' ? 1080 : aspect === '1:1' ? 1080 : aspect === '4:3' ? 1440 : 1920
-  const canvasH = aspect === '9:16' ? 1920 : 1080
+  const { width: canvasW, height: canvasH } =
+    ASPECTS.find((item) => item.id === aspect) ?? ASPECTS[0]
   const posXPx = Math.round((currentSubStyle.positionX ?? 0.5) * canvasW)
   const posYPx = Math.round(currentSubStyle.positionY * canvasH)
   const maxMarginXPx = Math.round(canvasW * 0.375)
@@ -440,7 +442,6 @@ export function TimelineEditorStage({
   const previewUrl = clip?.mediaPath ? mediaUrl(clip.mediaPath) : null
   const audioClip = audioClipAtPlayhead(data, playheadMs)
   const audioUrl = audioClip?.mediaPath ? mediaUrl(audioClip.mediaPath) : null
-  const aspectRatio = ASPECTS.find((item) => item.id === aspect)?.ratio ?? '16 / 9'
 
   // 播放推进：以墙钟时间为准，视频只做低频纠偏（避免每帧 seek 造成卡顿）。
   useEffect(() => {
@@ -1099,8 +1100,12 @@ export function TimelineEditorStage({
         </aside>
 
         <section className="tl-preview" aria-label="成片预览">
-          <div className="tl-preview-stage">
-            <div className="tl-preview-frame" style={{ aspectRatio }} ref={stageRef}>
+          <div className="tl-preview-stage" ref={fullscreenRef}>
+            <div
+              className="tl-preview-frame"
+              style={{ ['--tl-preview-aspect' as string]: canvasW / canvasH }}
+              ref={stageRef}
+            >
               {previewUrl && clip ? (
                 clip.kind === 'image' ? (
                   <img
@@ -1275,21 +1280,23 @@ export function TimelineEditorStage({
                 {formatClock(totalMs)}
               </span>
               <span className="tl-transport-spacer" />
-              <label className="tl-transport-ratio" title="预览比例（只影响预览，不影响成片）">
+              <span className="tl-transport-ratio">
                 <Icon name="rectangle" size={12} />
-                <select
+                <AppSelect
+                  modal
                   aria-label="预览比例"
+                  title="预览比例（只影响预览，不影响成片）"
                   data-node-pointer="control"
                   value={aspect}
                   onChange={(event) => setAspect(event.target.value)}
                 >
                   {ASPECTS.map((item) => (
                     <option key={item.id} value={item.id}>
-                      {item.label}
+                      {item.id}
                     </option>
                   ))}
-                </select>
-              </label>
+                </AppSelect>
+              </span>
               <span className="tl-transport-volume">
                 <Icon name={volume === 0 ? 'volume-off' : 'volume'} size={13} />
                 <RangeInput
@@ -1309,7 +1316,7 @@ export function TimelineEditorStage({
                 title="全屏播放预览"
                 aria-label="全屏播放预览"
                 onClick={() => {
-                  const host = stageRef.current
+                  const host = fullscreenRef.current
                   if (!host) return
                   if (document.fullscreenElement) void document.exitFullscreen()
                   else void host.requestFullscreen?.().catch(() => undefined)

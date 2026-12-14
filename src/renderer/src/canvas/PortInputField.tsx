@@ -3,6 +3,7 @@ import type { WorkflowInput } from '@shared/agent-access/run-ops'
 import type { PortDecl } from '@shared/types'
 import { portCompatible } from '../nodes/registry'
 import { useMediaStore } from '../stores/media'
+import { AppSelect } from '../components/AppSelect'
 
 type InputValue = WorkflowInput['value']
 type MediaKind = 'image' | 'video' | 'audio' | 'file'
@@ -119,7 +120,8 @@ export function PortInputField({
   return (
     <div className="workflow-input-fieldset">
       {port.type === 'any' && (
-        <select
+        <AppSelect
+          modal
           aria-label="输入类型"
           value={choice}
           disabled={disabled || busy}
@@ -135,7 +137,7 @@ export function PortInputField({
           <option value="video">视频</option>
           <option value="audio">音频</option>
           <option value="file">文件</option>
-        </select>
+        </AppSelect>
       )}
       {nativePicker ? (
         <button

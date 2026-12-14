@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { shotAspect } from '@renderer/canvas/director-frame'
 import {
   createDirectorProject,
   createDirectorPublishRecord,
@@ -23,6 +24,20 @@ import {
   syncDirectorSequence,
   type DirectorPublishRecord
 } from '@renderer/nodes/director-data'
+
+describe('预演与发布的画幅尺寸', () => {
+  it.each([
+    ['16:9', 1280, 720],
+    ['9:16', 720, 1280],
+    ['4:3', 960, 720],
+    ['3:4', 720, 960]
+  ] as const)('画幅 %s 应保持相机宽高比', (aspectRatio, width, height) => {
+    const camera = { ...createDirectorShot().camera, aspectRatio }
+    const frame = shotAspect(camera)
+    expect(frame).toEqual({ w: width, h: height })
+    expect(frame.w / frame.h).toBe(width / height)
+  })
+})
 
 describe('导演台发布记录', () => {
   it('工程语义编辑会递增修订，纯镜头选择不会使发布结果失效', () => {

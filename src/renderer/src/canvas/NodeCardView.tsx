@@ -1151,6 +1151,7 @@ export function NodeCardView({ shape }: { shape: NodeCardShape }): React.JSX.Ele
           ['--node-spot-radius' as string]:
             Math.max(260, Math.hypot(shape.props.w, shape.props.h) * 0.55) + 'px',
           ['--node-header-h' as string]: `${NODE_UI.header.height}px`,
+          ['--node-standard-action-height' as string]: `${NODE_UI.actionBar.height}px`,
           ['--node-empty-icon-size' as string]: `${NODE_UI.identity.iconSize}px`,
           ['--node-port-outset' as string]: `${NODE_PORT_OUTSET}px`,
           ['--node-port-hit' as string]: `${NODE_PORT_SIZE}px`
@@ -1358,14 +1359,14 @@ export function NodeCardView({ shape }: { shape: NodeCardShape }): React.JSX.Ele
               <Icon name="popout" size={16} />
             </button>
           )}
-          {/* info 按钮（查看输入输出说明）：点击显式打开右侧契约面板。
+          {/* info 按钮：点击打开节点详情面板，默认定位到设置标签。
               对话节点也必须能查看与其他节点相同的输入输出契约。标题必须和 openNodePanel 的
               去向一致——预演台从卡片按钮进，这里写「打开 3D 预演台」会是假提示。
               折叠组合的首位卡不提供单节点属性入口，组合级操作在右上角图标。 */}
           {!iterationSnapshot && (
             <button
               className="node-info-btn"
-              title="查看输入输出说明"
+              title="查看节点详情与设置"
               aria-label="打开节点说明"
               onPointerDown={handleInfoOpen}
               onClick={(e) => {
@@ -1447,8 +1448,7 @@ export function NodeCardView({ shape }: { shape: NodeCardShape }): React.JSX.Ele
           style={{
             ['--node-accent' as string]: identitySpec?.color ?? '#42b9f5',
             ['--node-identity-accent' as string]: identitySpec?.color ?? '#42b9f5',
-            ['--node-action-bottom-inset' as string]: `${NODE_UI.actionBar.bottomInset}px`,
-            ['--node-standard-action-height' as string]: `${NODE_UI.actionBar.height}px`
+            ['--node-action-bottom-inset' as string]: `${NODE_UI.actionBar.bottomInset}px`
           }}
         >
           {isBoundaryMarker ? (

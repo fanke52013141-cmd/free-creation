@@ -58,7 +58,7 @@ export function buildRunIndex(shapes: readonly NodeCardShape[]): IndexedNodeRun[
   return entries.sort((a, b) => b.startedAt - a.startedAt)
 }
 
-/** 运行中心搜索节点标题、节点类型、运行 ID 和端口 ID，不读取输入正文。 */
+/** 运行中心搜索标题、类型、运行 ID 和已记录的输入/输出端口 ID，不读取正文。 */
 export function filterRunIndex(
   entries: readonly IndexedNodeRun[],
   filters: RunIndexFilters
@@ -77,12 +77,16 @@ export function filterRunIndex(
       target,
       ...sources.flatMap((source) => [source.nodeId, source.portId])
     ])
+    const outputPorts = Array.isArray(entry.outputPorts)
+      ? entry.outputPorts.filter((port) => typeof port === 'string')
+      : []
     return [
       entry.runId,
       entry.waitingInput?.runId ?? '',
       entry.nodeTitle,
       entry.nodeType,
-      ...sourcePorts
+      ...sourcePorts,
+      ...outputPorts
     ].some((value) => value.toLocaleLowerCase().includes(keyword))
   })
 }

@@ -20,6 +20,8 @@ import { markUndoPoint } from './history'
 import { revealPanelNode } from './focus-canvas'
 import { ownsPanelAnchor } from './node-pointer-policy'
 import { nodeExecLabel } from './node-status'
+import { nodePageIndex } from './node-page-index'
+import { statusText } from '../engine/error-mapping'
 import { toast } from '../stores/toast'
 import {
   runNodeManually,
@@ -47,7 +49,7 @@ function runSummary(record: NodeRunRecord): string {
     second: '2-digit'
   })
   const duration = typeof record.durationMs === 'number' ? ` · ${record.durationMs} ms` : ''
-  return `${time} · ${record.status}${duration}`
+  return `${time} · ${statusText(record.status)}${duration}`
 }
 
 async function copyRunText(text: string, label: string): Promise<void> {
@@ -125,6 +127,50 @@ function contractPanelTitle(nodeType: string, title: string): string {
   return title
 }
 
+interface PortLink {
+  id: string
+  label: string
+  preview?: string
+}
+
+// 与运行时一致：带接入顺序的边优先，其余遵循画布顺序。按边保留预览，不按文案去重。
+function panelLinks(editor: Editor, id: TLShapeId): {
+  incoming: Map<string, PortLink[]>
+  outgoing: Map<string, PortLink[]>
+} {
+  const index = nodePageIndex(editor)
+  const incoming = new Map<string, PortLink[]>()
+  const outgoing = new Map<string, PortLink[]>()
+  const seen = new Set<string>()
+  for (const edge of index.orderedIncomingByNode.get(id) ?? []) {
+    const { startId, fromPort, toPort } = edge
+    if (!startId || !fromPort || !toPort) continue
+    const source = editor.getShape<NodeCardShape>(startId)
+    if (source?.type !== 'node-card') continue
+    const key = JSON.stringify([startId, fromPort, toPort])
+    if (seen.has(key)) continue
+    seen.add(key)
+    const links = incoming.get(toPort) ?? []
+    const preview = valuePreview(projectNodeOutputs(source)[fromPort])
+    links.push({
+      id: edge.arrowId,
+      label: `${source.props.title} · ${fromPort}`,
+      preview: preview === null ? '等待上游输出' : preview || '空文本'
+    })
+    incoming.set(toPort, links)
+  }
+  for (const edge of index.outgoingByNode.get(id) ?? []) {
+    const { endId, fromPort, toPort } = edge
+    if (!endId || !fromPort || !toPort) continue
+    const target = editor.getShape<NodeCardShape>(endId)
+    if (target?.type !== 'node-card') continue
+    const links = outgoing.get(fromPort) ?? []
+    links.push({ id: edge.arrowId, label: `${target.props.title} · ${toPort}` })
+    outgoing.set(fromPort, links)
+  }
+  return { incoming, outgoing }
+}
+
 function PortRows({
   title,
   ports,
@@ -133,8 +179,8 @@ function PortRows({
 }: {
   title: string
   ports: PortDecl[]
-  connections: Map<string, string[]>
-  previews: Map<string, string>
+  connections: Map<string, PortLink[]>
+  previews?: Map<string, string>
 }): React.JSX.Element {
   return (
     <section className="contract-section">
@@ -144,7 +190,7 @@ function PortRows({
       ) : (
         ports.map((port) => {
           const links = connections.get(port.id) ?? []
-          const preview = previews.get(port.id)
+          const preview = previews?.get(port.id)
           return (
             <div className="contract-port" key={port.id}>
               <span className={links.length > 0 ? 'contract-dot connected' : 'contract-dot'} />
@@ -160,9 +206,16 @@ function PortRows({
                   {port.schema ? ` · ${port.schema.id}@${port.schema.version}` : ''}
                 </code>
                 {links.map((link) => (
-                  <small className="contract-link" key={link}>
-                    {link}
-                  </small>
+                  <div key={link.id}>
+                    <small className="contract-link" title={link.label}>
+                      {link.label}
+                    </small>
+                    {link.preview && (
+                      <small className="contract-preview" title={link.preview}>
+                        当前值：{link.preview}
+                      </small>
+                    )}
+                  </div>
                 ))}
                 {preview && <small className="contract-preview">当前值：{preview}</small>}
               </div>
@@ -241,31 +294,46 @@ function safeConfigPreview(text: string): string {
 /** 保存在节点 config 中的测试输入键名（执行器不会读取此键）。 */
 const TEST_INPUTS_KEY = '_testInputs'
 
-/** 从节点 config 中恢复之前保存的测试输入值。文本节点额外读取 props.text。 */
-function loadTestInputsFromConfig(shape: NodeCardShape): Partial<Record<string, string>> {
-  const result: Partial<Record<string, string>> = {}
+type TestDraft = { type: PortType; value: string }
+
+const TEST_INPUT_TYPES: readonly PortType[] = [
+  'text', 'markdown', 'json', 'camera', 'image', 'video', 'audio', 'file'
+]
+
+/** 恢复保存的类型和值；文本正文即使为空也优先于历史测试草稿。 */
+function loadTestInputsFromConfig(shape: NodeCardShape): Partial<Record<string, TestDraft>> {
+  const result: Partial<Record<string, TestDraft>> = Object.create(null)
   if (shape.props.nodeType === 'text') {
-    result['in-text'] = shape.props.text
+    result['in-text'] = { type: 'text', value: shape.props.text }
   }
   try {
-    const config = shape.props.config ? JSON.parse(shape.props.config) : {}
-    const saved = config[TEST_INPUTS_KEY] as
-      Record<string, { type: string; value: string }> | undefined
-    if (saved) {
-      for (const [portId, input] of Object.entries(saved)) {
-        if (!result[portId]) result[portId] = input.value
+    const saved = JSON.parse(shape.props.config || '{}')?.[TEST_INPUTS_KEY]
+    if (saved && typeof saved === 'object' && !Array.isArray(saved)) {
+      for (const [portId, entry] of Object.entries(saved)) {
+        if (result[portId] || !entry || typeof entry !== 'object') continue
+        const { value, type } = entry as Partial<TestDraft>
+        if (typeof value !== 'string') continue
+        result[portId] = {
+          value,
+          type: type && TEST_INPUT_TYPES.includes(type) ? type : 'text'
+        }
       }
     }
   } catch {
-    // ignore parse errors
+    // 旧项目配置损坏时仍可查看节点，保存时不覆盖原配置。
   }
   return result
 }
 
-type TestDraft = { type: PortType; value: string }
-
-function defaultDraft(port: PortDecl): TestDraft {
-  return { type: port.type === 'any' ? 'text' : port.type, value: '' }
+function parseTestJson(name: string, value: string, type: 'json' | 'camera'): NodeValue {
+  try {
+    const data = JSON.parse(value)
+    return type === 'json' ? { kind: 'json', data } : { kind: 'camera', data }
+  } catch (error) {
+    const match = error instanceof SyntaxError && /line (\d+) column (\d+)/i.exec(error.message)
+    const where = match ? `（第 ${match[1]} 行，第 ${match[2]} 列）` : ''
+    throw new Error(`${name}的 JSON 格式不正确${where}，请检查双引号、逗号和括号。`)
+  }
 }
 
 const SAVE_STATE_LABELS: Record<string, string> = {
@@ -315,11 +383,12 @@ function TestHarness({
     inputs: NodeTestInputs
   ) => Promise<{ status: string; reason?: string; outputs: Record<string, unknown> }>
   onTextInputCommit?: (port: PortDecl, type: PortType, value: string) => void
-  initialTextInputs?: Partial<Record<string, string>>
+  initialTextInputs?: Partial<Record<string, TestDraft>>
 }): React.JSX.Element {
   const assets = useProjectMedia(projectId)
   const loadAssets = useMediaStore((state) => state.load)
   const [drafts, setDrafts] = useState<Record<string, TestDraft>>({})
+  const draftRevision = useRef(0)
   const [running, setRunning] = useState(false)
   const [result, setResult] = useState<{
     status: string
@@ -361,25 +430,37 @@ function TestHarness({
     void loadAssets(projectId)
   }, [loadAssets, projectId])
 
-  const readDraft = (port: PortDecl): TestDraft =>
-    drafts[port.id] ?? { ...defaultDraft(port), value: initialTextInputs[port.id] ?? '' }
+  const readDraft = (port: PortDecl): TestDraft => {
+    const draft = drafts[port.id] ?? initialTextInputs[port.id]
+    return {
+      value: draft?.value ?? '',
+      type: port.type === 'any' ? (draft?.type ?? 'text') : port.type
+    }
+  }
   const updateDraft = (port: PortDecl, patch: Partial<TestDraft>): void => {
-    setDrafts((current) => ({ ...current, [port.id]: { ...readDraft(port), ...patch } }))
+    draftRevision.current++
+    setResult(null)
+    const next = { ...readDraft(port), ...patch }
+    setDrafts((current) => ({ ...current, [port.id]: next }))
   }
   const usableAssets = (type: PortType): MediaAsset[] =>
     assets.filter((asset) => type === 'any' || type === 'file' || asset.kind === type)
 
   const runTest = async (): Promise<void> => {
     const inputs: NodeTestInputs = {}
+    const revision = draftRevision.current
+    setResult(null)
     try {
+      flushPendingCommits()
       for (const port of ports) {
         const draft = readDraft(port)
         const type = port.type === 'any' ? draft.type : port.type
         if (!draft.value) continue
         let value: NodeValue
         if (type === 'text' || type === 'markdown') value = { kind: type, text: draft.value }
-        else if (type === 'json') value = { kind: 'json', data: JSON.parse(draft.value) }
-        else if (type === 'camera') value = { kind: 'camera', data: JSON.parse(draft.value) }
+        else if (type === 'json' || type === 'camera') {
+          value = parseTestJson(port.name, draft.value, type)
+        }
         else {
           const asset = assets.find((item) => item.id === draft.value)
           if (!asset) throw new Error(`${port.name} 请选择一个已导入的资产`)
@@ -392,8 +473,10 @@ function TestHarness({
         inputs[port.id] = [value]
       }
       setRunning(true)
-      setResult(await onRun(inputs))
+      const response = await onRun(inputs)
+      if (revision === draftRevision.current) setResult(response)
     } catch (error) {
+      if (revision !== draftRevision.current) return
       setResult({
         status: 'failed',
         reason: error instanceof Error ? error.message : String(error),
@@ -427,22 +510,15 @@ function TestHarness({
               {port.type === 'any' && (
                 <AppSelect
                   value={draft.type}
-                  onChange={(event) =>
-                    updateDraft(port, { type: event.target.value as PortType, value: '' })
-                  }
+                  onChange={(event) => {
+                    const nextType = event.target.value as PortType
+                    if (draft.type === nextType) return
+                    pendingCommitsRef.current.delete(port.id)
+                    updateDraft(port, { type: nextType, value: '' })
+                    onTextInputCommit?.(port, nextType, '')
+                  }}
                 >
-                  {(
-                    [
-                      'text',
-                      'markdown',
-                      'json',
-                      'camera',
-                      'image',
-                      'video',
-                      'audio',
-                      'file'
-                    ] as PortType[]
-                  ).map((item) => (
+                  {TEST_INPUT_TYPES.map((item) => (
                     <option key={item} value={item}>
                       {item}
                     </option>
@@ -522,6 +598,13 @@ export function NodeContractPanel({
   const [tab, setTab] = useState<InspectorTab>(initialTab)
   const [runningAction, setRunningAction] = useState<'node' | 'subgraph' | null>(null)
   const panelRef = useRef<HTMLElement>(null)
+  const returnFocus = useRef<HTMLElement | null>(null)
+  useEffect(() => {
+    const trigger = document.activeElement
+    returnFocus.current =
+      trigger instanceof HTMLElement && trigger !== document.body &&
+      !panelRef.current?.contains(trigger) ? trigger : null
+  }, [shapeId])
   // 打开/切换节点（或配置类入口改变 initialTab）时，渲染期同步重置 tab，
   // 不用 effect 里 setState（避免级联渲染告警）。
   const [tabAnchor, setTabAnchor] = useState<{
@@ -539,17 +622,25 @@ export function NodeContractPanel({
   // Esc 关闭面板（与其它浮层面板行为统一）
   useEffect(() => {
     const onKey = (e: KeyboardEvent): void => {
-      if (e.key !== 'Escape' || e.defaultPrevented) return
+      const panel = panelRef.current
+      if (!panel || e.key !== 'Escape' || e.defaultPrevented || e.isComposing) return
       // A nested portal consumes its own Escape. Its React handler can run after
       // this native listener; inspect the original event path even if Radix has
       // already detached the listbox and restored trigger focus.
       if (
         e
           .composedPath()
-          .some((target) => target instanceof Element && target.matches('.app-select-content'))
+          .some((target) =>
+            target instanceof Element && (
+              target.matches('.app-select-content') ||
+              (target.matches('[role="dialog"], [role="alertdialog"]') && !target.contains(panel))
+            )
+          )
       )
         return
+      e.preventDefault()
       onClose()
+      if (returnFocus.current?.isConnected) returnFocus.current.focus({ preventScroll: true })
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
@@ -599,6 +690,12 @@ export function NodeContractPanel({
     return () => window.removeEventListener('pointerdown', onPointerDown, true)
   }, [onClose, shapeId, shape])
 
+  const links = useValue(
+    'node inspector port links',
+    () => (shapeId && tab === 'io' ? panelLinks(editor, shapeId) : null),
+    [editor, shapeId, tab]
+  )
+
   if (!shapeId) return null
   // 对话也有真实的 text → markdown 契约；不能因为它另有聊天工作区就隐藏 I/O 说明。
   if (!shape) return null
@@ -614,9 +711,6 @@ export function NodeContractPanel({
     : CONTRACT_TAB_ITEMS
   const nodeExec = shape.props.exec
 
-  const incoming = new Map<string, string[]>()
-  const outgoing = new Map<string, string[]>()
-  const inputPreviews = new Map<string, string>()
   const outputPreviews = new Map<string, string>()
   const ownOutputs = projectNodeOutputs(shape)
   const runRecord = readNodeRunRecord(shape.meta?.nodeRun)
@@ -630,43 +724,6 @@ export function NodeContractPanel({
     const preview = valuePreview(value)
     if (preview) outputPreviews.set(portId, preview)
   }
-  for (const arrow of editor.getCurrentPageShapes()) {
-    if (arrow.type !== 'arrow') continue
-    const bindings = editor.getBindingsFromShape(arrow.id, 'arrow')
-    const start = bindings.find((binding) => binding.props.terminal === 'start')
-    const end = bindings.find((binding) => binding.props.terminal === 'end')
-    if (
-      start &&
-      end?.toId === shape.id &&
-      typeof arrow.meta?.toPort === 'string' &&
-      typeof arrow.meta?.fromPort === 'string'
-    ) {
-      const source = editor.getShape<NodeCardShape>(start.toId)
-      if (source?.type === 'node-card') {
-        const portId = arrow.meta.toPort
-        const links = incoming.get(portId) ?? []
-        links.push(`${source.props.title} · ${arrow.meta.fromPort}`)
-        incoming.set(portId, links)
-        const preview = valuePreview(projectNodeOutputs(source)[arrow.meta.fromPort])
-        if (preview) inputPreviews.set(portId, preview)
-      }
-    }
-    if (
-      end &&
-      start?.toId === shape.id &&
-      typeof arrow.meta?.fromPort === 'string' &&
-      typeof arrow.meta?.toPort === 'string'
-    ) {
-      const target = editor.getShape<NodeCardShape>(end.toId)
-      if (target?.type === 'node-card') {
-        const portId = arrow.meta.fromPort
-        const links = outgoing.get(portId) ?? []
-        links.push(`${target.props.title} · ${arrow.meta.toPort}`)
-        outgoing.set(portId, links)
-      }
-    }
-  }
-
   const run = async (kind: 'node' | 'subgraph'): Promise<void> => {
     setRunningAction(kind)
     try {
@@ -688,6 +745,19 @@ export function NodeContractPanel({
   }
 
   const testNode = async (inputs: NodeTestInputs): ReturnType<typeof runNodeTest> => {
+    // 文本测试框在 blur / flush 时已写入用户正文。不要再把同一份草稿当作上游注入。
+    // 只处理这个测试入口；执行器与真实的多路输入（包括相同文案）保持原样。
+    if (shape.props.nodeType === 'text') {
+      const values = inputs['in-text']
+      if (
+        values?.length === 1 &&
+        values[0].kind === 'text' &&
+        values[0].text === editor.getShape<NodeCardShape>(shape.id)?.props.text
+      ) {
+        inputs = { ...inputs }
+        delete inputs['in-text']
+      }
+    }
     return runNodeTest(editor, projectId, providers, shape.id, inputs)
   }
 
@@ -733,8 +803,6 @@ export function NodeContractPanel({
   }
 
   const syncTextInputOnBlur = (port: PortDecl, type: PortType, value: string): void => {
-    if (type !== 'text' && type !== 'markdown' && type !== 'json') return
-
     // 文本节点的 in-text 直接写入 props.text（节点正文）
     if (shape.props.nodeType === 'text' && port.id === 'in-text') {
       const current = editor.getShape<NodeCardShape>(shape.id)
@@ -744,26 +812,26 @@ export function NodeContractPanel({
       return
     }
 
-    // 其他节点的文本测试输入：持久化到 config._testInputs，下次打开面板自动回填
+    // 按端口写回最新配置，避免批量冲刷时后一项覆盖前一项。不把媒体路径写入草稿。
     try {
-      const config = shape.props.config ? JSON.parse(shape.props.config) : {}
-      const testInputs = (config[TEST_INPUTS_KEY] ?? {}) as Record<
-        string,
-        { type: PortType; value: string }
-      >
-      if (testInputs[port.id]?.value === value) return
-      if (value) {
+      const current = editor.getShape<NodeCardShape>(shape.id)
+      if (!current) return
+      const config = JSON.parse(current.props.config || '{}')
+      if (!config || typeof config !== 'object' || Array.isArray(config)) return
+      const saved = config[TEST_INPUTS_KEY]
+      if (saved != null && (typeof saved !== 'object' || Array.isArray(saved))) return
+      const testInputs = { ...saved } as Record<string, TestDraft>
+      const old = testInputs[port.id]
+      if (value || (port.type === 'any' && type !== 'text')) {
+        if (old?.value === value && old.type === type) return
         testInputs[port.id] = { type, value }
       } else {
+        if (!old) return
         delete testInputs[port.id]
       }
-      const hasInputs = Object.keys(testInputs).length > 0
-      if (hasInputs) config[TEST_INPUTS_KEY] = testInputs
+      if (Object.keys(testInputs).length > 0) config[TEST_INPUTS_KEY] = testInputs
       else delete config[TEST_INPUTS_KEY]
-      const configStr = JSON.stringify(config)
-      const current = editor.getShape<NodeCardShape>(shape.id)
-      if (!current || current.props.config === configStr) return
-      editor.updateShape({ id: shape.id, type: 'node-card', props: { config: configStr } })
+      editor.updateShape({ id: shape.id, type: 'node-card', props: { config: JSON.stringify(config) } })
       markUndoPoint(editor, 'contract-test-input')
     } catch {
       // 配置解析失败时静默跳过，不影响测试本身
@@ -791,7 +859,7 @@ export function NodeContractPanel({
           role="tablist"
           style={{ '--contract-accent': nodeIconColor(spec.color) } as React.CSSProperties}
         >
-          {tabs.map((item) => {
+          {tabs.map((item, index) => {
             const showExecDot = item.id === 'run' && nodeExec !== 'idle'
             return (
               <button
@@ -800,6 +868,23 @@ export function NodeContractPanel({
                 role="tab"
                 id={`contract-tab-${item.id}`}
                 aria-selected={activeTab === item.id}
+                tabIndex={activeTab === item.id ? 0 : -1}
+                onKeyDown={(event) => {
+                  if (event.altKey || event.ctrlKey || event.metaKey || event.nativeEvent.isComposing) return
+                  const count = tabs.length
+                  const nextIndex = {
+                    ArrowRight: (index + 1) % count,
+                    ArrowLeft: (index + count - 1) % count,
+                    Home: 0,
+                    End: count - 1
+                  }[event.key]
+                  if (typeof nextIndex !== 'number') return
+                  event.preventDefault()
+                  event.stopPropagation()
+                  const next = tabs[nextIndex].id
+                  setTab(next)
+                  panelRef.current?.querySelector<HTMLButtonElement>(`#contract-tab-${next}`)?.focus()
+                }}
                 aria-controls={`contract-tabpanel-${item.id}`}
                 data-exec={showExecDot ? nodeExec : undefined}
                 onClick={() => setTab(item.id)}
@@ -810,7 +895,7 @@ export function NodeContractPanel({
             )
           })}
         </nav>
-        <div className="contract-scroll">
+        <div key={JSON.stringify([projectId, shape.id, activeTab])} className="contract-scroll">
           {activeTab === 'collaboration' && collabSupported && (
             <div role="tabpanel" id="contract-tabpanel-collaboration">
               <AgentCollaborationPanel
@@ -860,8 +945,7 @@ export function NodeContractPanel({
               <PortRows
                 title="输入"
                 ports={ports.in}
-                connections={incoming}
-                previews={inputPreviews}
+                connections={links?.incoming ?? new Map()}
               />
               <TestHarness
                 key={shape.id}
@@ -874,7 +958,7 @@ export function NodeContractPanel({
               <PortRows
                 title="输出"
                 ports={ports.out}
-                connections={outgoing}
+                connections={links?.outgoing ?? new Map()}
                 previews={outputPreviews}
               />
               <FlowAssetPanel
@@ -960,7 +1044,7 @@ export function NodeContractPanel({
                           )}
                           {record.error && (
                             <small className="contract-run-error">
-                              {record.error.phase}：{record.error.reason}
+                              {runPhaseLabel(record.error.phase)}：{record.error.reason}
                             </small>
                           )}
                           <RunValueBlock

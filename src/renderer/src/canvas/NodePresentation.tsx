@@ -167,6 +167,7 @@ export function NodePrimaryButton({
             (props.disabled ? '当前不可用，请检查输入、模型配置或运行状态' : undefined))
       }
       type="button"
+      data-allow-while-busy={context?.busy && allowWhileBusy ? 'true' : undefined}
       data-original-action={className}
       data-variant={variant}
       className={`node-standard-primary node-standard-primary--${variant}`}

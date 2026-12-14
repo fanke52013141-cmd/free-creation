@@ -12,7 +12,7 @@ import { nodeSelectableText, nodeTextField, ownsPanelAnchor } from './node-point
 import { ResourceInsertRequest } from '../library/ResourceInsertRequest'
 import { WorkflowSaveDialog } from './WorkflowSaveDialog'
 import { CompositeUpgradeDialog } from '../composite/CompositeUpgradeDialog'
-import { Tldraw, createShapeId, type Editor, type TLShapeId } from 'tldraw'
+import { Box, Tldraw, createShapeId, type Editor, type TLShapeId } from 'tldraw'
 import { localTldrawAssets } from './tldraw-assets'
 import 'tldraw/tldraw.css'
 import { useCallback, useEffect, useRef, useState } from 'react'
@@ -30,6 +30,7 @@ import { CarrierArrowUtil } from './CarrierArrowUtil'
 import { BackdropShapeUtil } from './BackdropShape'
 import { syncBackdropLayouts } from './backdrop-layout'
 import { repairTldrawSnapshot } from './tldrawSnapshotRepair'
+import { enterNodeGroup, navigateNodeGroup } from './node-menu-keyboard'
 import { NodeCreateMenu } from './NodeCreateMenu'
 import { copyNodes, duplicateNodes, pasteNodes, type NodeClipboard } from './node-clipboard'
 import { NodeContextMenu } from './NodeContextMenu'
@@ -55,7 +56,7 @@ import { AgentFlowRelationLayer } from './AgentFlowRelationLayer'
 import { FlowBuildPreviewLayer } from './FlowBuildPreviewLayer'
 import { FlowGraphPreviewPanel } from './FlowGraphPreviewPanel'
 import { useDockMagnify } from './useDockMagnify'
-import { useDragGhostStore } from './drag-to-canvas'
+import { overCanvas, useDragGhostStore } from './drag-to-canvas'
 import {
   setConnectionFinishHandler,
   teardownConnectionDrag,
@@ -353,6 +354,43 @@ function paletteSafeScreenX(editor: Editor): number {
   return palette.getBoundingClientRect().right + 16
 }
 
+/**
+ * 插入后只在新卡或连线出界时调整相机，不改文档坐标，也不把远处旧节点一起缩进来。
+ * 预留两侧端口、顶栏、工具坞和仍然可见的抽屉；能平移解决时保持用户的缩放。
+ */
+function revealInsertedNodes(editor: Editor, ids: TLShapeId[]): void {
+  if (editor.isDisposed || editor.getCameraOptions().isLocked) return
+  const boxes = ids.flatMap((id) => {
+    const bounds = editor.getShapePageBounds(id)
+    return bounds ? [bounds] : []
+  })
+  if (!boxes.length) return
+  const box = Box.Common(boxes)
+  const viewport = editor.getViewportScreenBounds()
+  const host = editor.getContainer().closest('.canvas-host')
+  const panel = host?.querySelector('.side-panel, .node-contract-panel, .chat-side-panel')
+  const dockTops = Array.from(host?.querySelectorAll('.palette-utility, .dock-search, .dock-controls') ?? [])
+    .filter((el) => el.getClientRects().length)
+    .map((el) => el.getBoundingClientRect().top)
+  const gutter = NODE_PORT_OUTSET + NODE_PORT_SIZE / 2
+  const left = Math.max(viewport.x, paletteSafeScreenX(editor)) + gutter
+  const top = Math.max(viewport.y, topbarSafeScreenY(editor))
+  const right = Math.min(viewport.maxX, panel?.getBoundingClientRect().left ?? viewport.maxX) - gutter
+  const bottom = Math.min(viewport.maxY, ...dockTops) - 12
+  if (left >= right || top >= bottom) return
+  const center = editor.pageToScreen(box.center)
+  const current = editor.getCamera().z
+  const zoom = Math.min(current, (right - left) / box.w, (bottom - top) / box.h)
+  const x = Math.max(left + box.w * zoom / 2, Math.min(center.x, right - box.w * zoom / 2))
+  const y = Math.max(top + box.h * zoom / 2, Math.min(center.y, bottom - box.h * zoom / 2))
+  if (zoom === current && x === center.x && y === center.y) return
+  editor.stopCameraAnimation()
+  editor.setCamera(
+    { x: (x - viewport.x) / zoom - box.center.x, y: (y - viewport.y) / zoom - box.center.y, z: zoom },
+    { immediate: true }
+  )
+}
+
 // SAVE_FAILED toast 的重复提示最小间隔：防抖保存失败时避免按 800ms 节奏刷屏。
 const SAVE_FAILED_TOAST_THROTTLE_MS = 30_000
 
@@ -371,6 +409,8 @@ export function CanvasEditor({
   const dropImportInFlightRef = useRef(false)
   // 节点已拖入画布时，浏览器随后仍会派发 click；拦住它以避免再在视口中心创建一份。
   const suppressNodePickRef = useRef(false)
+  const cancelNodeDragRef = useRef<(() => void) | null>(null)
+  useEffect(() => () => cancelNodeDragRef.current?.(), [])
   // 快照恢复失败后置位：跳过一切自动保存，避免把空画布写回覆盖原数据
   const restoreFailedRef = useRef(false)
   const saveSession = useRef(new CanvasSaveSession())
@@ -919,7 +959,6 @@ export function CanvasEditor({
   }, [editorInstance])
 
   // 左侧节点面板：点击在视口中心创建；拖拽到画布在落点创建
-  const SIDEBAR_W = 72
   const visibleNodeTypeIds = workspaceProfile ? new Set(workspaceProfile.visibleNodeTypeIds) : null
   const nodeTypes = allNodeTypes().filter(
     (node) => !visibleNodeTypeIds || visibleNodeTypeIds.has(node.type)
@@ -984,10 +1023,6 @@ export function CanvasEditor({
   // 是「语音克隆」、左侧「数据」而卡片是「JSON」。删除覆盖表后，面板文字、tooltip、
   // aria-label 与新建卡片的标题同源，分叉在结构上不再可能发生。
   const handleNodePick = (type: NodeTypeId): void => {
-    if (suppressNodePickRef.current) {
-      suppressNodePickRef.current = false
-      return
-    }
     // 点击直接在视口中心创建
     const editor = editorRef.current
     if (!editor) return
@@ -997,31 +1032,54 @@ export function CanvasEditor({
   }
 
   const startNodeDrag = (e: React.PointerEvent, type: NodeTypeId): void => {
-    const startX = e.clientX
-    const startY = e.clientY
+    if (e.button !== 0 || !e.isPrimary) return
+    cancelNodeDragRef.current?.()
+    suppressNodePickRef.current = false
+    const { pointerId, clientX: startX, clientY: startY } = e
     let dragged = false
-
     const onMove = (ev: PointerEvent): void => {
-      if (Math.abs(ev.clientX - startX) > 6 || Math.abs(ev.clientY - startY) > 6) {
-        dragged = true
-      }
-      setNodeDrag({ type, x: ev.clientX, y: ev.clientY })
+      if (ev.pointerId !== pointerId) return
+      if (Math.abs(ev.clientX - startX) > 6 || Math.abs(ev.clientY - startY) > 6) dragged = true
+      if (dragged) setNodeDrag({ type, x: ev.clientX, y: ev.clientY })
     }
-    const onUp = (ev: PointerEvent): void => {
+    const cleanup = (): void => {
+      cancelNodeDragRef.current = null
       window.removeEventListener('pointermove', onMove)
       window.removeEventListener('pointerup', onUp)
+      window.removeEventListener('pointercancel', onCancel)
+      window.removeEventListener('blur', cancel)
+      window.removeEventListener('keydown', onKey, true)
       setNodeDrag(null)
-      if (dragged && ev.clientX > SIDEBAR_W) {
-        // 拖到画布区域：以光标落点为中心放置，不触发避让位移
-        suppressNodePickRef.current = true
-        window.setTimeout(() => {
-          suppressNodePickRef.current = false
-        }, 0)
+    }
+    const cancel = (): void => {
+      suppressNodePickRef.current = true
+      cleanup()
+    }
+    const onCancel = (ev: PointerEvent): void => {
+      if (ev.pointerId === pointerId) cancel()
+    }
+    const onKey = (event: KeyboardEvent): void => {
+      if (event.key !== 'Escape') return
+      event.preventDefault()
+      event.stopPropagation()
+      cancel()
+      setActivePaletteCategory(null)
+    }
+    const onUp = (ev: PointerEvent): void => {
+      if (ev.pointerId !== pointerId) return
+      cleanup()
+      if (!dragged) return
+      suppressNodePickRef.current = true
+      if (ev.button === 0 && overCanvas(ev.clientX, ev.clientY)) {
         createNodeAt(type, ev.clientX, ev.clientY, undefined, true)
       }
     }
+    cancelNodeDragRef.current = cancel
     window.addEventListener('pointermove', onMove)
     window.addEventListener('pointerup', onUp)
+    window.addEventListener('pointercancel', onCancel)
+    window.addEventListener('blur', cancel)
+    window.addEventListener('keydown', onKey, true)
   }
 
   // 右键空白画布弹出创建菜单；右键节点则显示节点操作。
@@ -2582,6 +2640,21 @@ export function CanvasEditor({
       // 全屏节点流编辑页（节点流编辑/新建）打开时，主画布不接管键盘：
       // 它这个监听在 window 捕获阶段，会先把 Delete/Backspace 吞掉，
       // 导致编辑页里选中的节点永远删不掉（2026-11-24 用户实测）。
+      // 模态弹窗也可能在画布外的 portal 中；即使画布保留选区也不能改动底层节点。
+      if (e.defaultPrevented || e.isComposing) return
+      if (document.querySelector('[aria-modal="true"]')) {
+        // tldraw 还在 body 注册了另一套快捷键，仅 return 仍会复制或删除底层选区。
+        // 输入框保留原生编辑和组件按键；Esc、Tab、Enter 等仍由最上层弹窗处理。
+        const target = e.target
+        const editing = target instanceof HTMLElement &&
+          (target.matches('input, textarea, select') || target.isContentEditable)
+        const command = (e.ctrlKey || e.metaKey) && /^[acdkvxyz]$/i.test(e.key)
+        if (!editing && (command || e.key === 'Delete' || e.key === 'Backspace')) {
+          e.preventDefault()
+          e.stopPropagation()
+        }
+        return
+      }
       if (document.querySelector('.composite-canvas-overlay')) return
       // 正在编辑文本（节点内文本/标题、顶栏项目名、各类输入框）时不拦截，
       // 避免把画布快捷键误注入到用户的输入上下文
@@ -2776,7 +2849,9 @@ export function CanvasEditor({
     sourceBounds?: { x: number; y: number; maxX: number; maxY: number }
   ): { x: number; y: number } => {
     const minScreenY = topbarSafeScreenY(editor)
-    const minScreenX = paletteSafeScreenX(editor)
+    // 反拉时不能把左侧候选点全部夹到同一个 x，否则上游会被挤到画面下方。
+    // 建线后由相机把两张卡一起带回可操作区。
+    const minScreenX = connectionDirection === 'in' ? -Infinity : paletteSafeScreenX(editor)
     const existing = editor
       .getCurrentPageShapes()
       .filter((shape): shape is NodeCardShape => shape.type === 'node-card')
@@ -2919,6 +2994,7 @@ export function CanvasEditor({
     // 建线失败（类型不兼容等）或无待连线时，节点创建独立成步
     const connected = connectPendingTo(editor, id, preferredTargetPortId)
     if (!connected) markUndoPoint(editor, 'create-node')
+    if (!exactCentered) revealInsertedNodes(editor, connected && pending ? [pending.shapeId, id] : [id])
   }
 
   const createMediaNodes = (assets: MediaAsset[], screenX: number, screenY: number): void => {
@@ -2970,7 +3046,6 @@ export function CanvasEditor({
     const editor = editorRef.current
     if (!editor) return
     const center = editor.screenToPage({ x: screenX, y: screenY })
-    const gap = 400
     const cfg: AiProcessConfig = {
       modelKey: '',
       system:
@@ -2989,7 +3064,10 @@ export function CanvasEditor({
     const textNode = pick('text')
     const aiNode = pick('ai-process')
     const boardNode = pick('storyboard')
+    // 两个端口的命中盒之间仍留一段可见、可点的连线。
+    const gap = Math.max(textNode.w, aiNode.w, boardNode.w) + 2 * (NODE_PORT_OUTSET + NODE_PORT_SIZE)
 
+    markUndoPoint(editor, 'before-template-storyboard')
     editor.run(() => {
       editor.createShape({
         id: textNode.id,
@@ -3028,30 +3106,42 @@ export function CanvasEditor({
           h: boardNode.h
         } satisfies Partial<NodeCardProps>
       })
+      // 两条预连线归本次模板插入所有；普通拖线仍由 createEdge 独立分段。
+      createEdge(
+        editor,
+        { shapeId: textNode.id, portId: 'out-text' },
+        { shapeId: aiNode.id, portId: 'in-text' },
+        false
+      )
+      createEdge(
+        editor,
+        { shapeId: aiNode.id, portId: 'out-json' },
+        { shapeId: boardNode.id, portId: 'in-json' },
+        false
+      )
     })
-    // 预连线；createEdge 内部成组并打撤销点，三条节点的创建与连线合并为一步。
-    createEdge(
-      editor,
-      { shapeId: textNode.id, portId: 'out-text' },
-      { shapeId: aiNode.id, portId: 'in-text' }
-    )
-    createEdge(
-      editor,
-      { shapeId: aiNode.id, portId: 'out-json' },
-      { shapeId: boardNode.id, portId: 'in-json' }
-    )
     markUndoPoint(editor, 'template-storyboard')
+    revealInsertedNodes(editor, [textNode.id, aiNode.id, boardNode.id])
   }
 
-  const reportImport = (errors: { path: string; reason: string }[]): void => {
+  const reportImport = (imported: number, errors: { path: string; reason: string }[]): void => {
     if (errors.length === 0) return
     const first = errors[0]
-    const extra = errors.length > 1 ? ` 等 ${errors.length} 个文件` : ''
-    toast(`导入失败：${first.path.split(/[\\/]/).pop()}（${first.reason}）${extra}`)
+    const extra = !imported && errors.length > 1 ? ` 等 ${errors.length} 个文件` : ''
+    const status = imported ? `已导入 ${imported} 个文件，${errors.length} 个失败` : '导入失败'
+    toast(`${status}：${first.path.split(/[\\/]/).pop()}（${first.reason}）${extra}`)
   }
 
   const handleUpload = async (screenX: number, screenY: number): Promise<void> => {
-    const res = await window.api.pickMedia(project.id)
+    let res: Awaited<ReturnType<typeof window.api.pickMedia>>
+    try {
+      res = await window.api.pickMedia(project.id)
+    } catch {
+      pendingConnectRef.current = null
+      reportCanvasFailure(project.id, 'pick-media')
+      toast('上传失败：未收到文件选择结果，请检查素材库后重试')
+      return
+    }
     if (!res.ok) {
       // 取消/失败都没有新节点，清掉待连线，避免残留到下一次建节点时误连
       pendingConnectRef.current = null
@@ -3064,7 +3154,7 @@ export function CanvasEditor({
       // 用户在系统对话框点了取消（返回空 assets）
       pendingConnectRef.current = null
     }
-    reportImport(res.data.errors)
+    reportImport(res.data.assets.length, res.data.errors)
   }
 
   const handleDrop = async (e: React.DragEvent): Promise<void> => {
@@ -3076,8 +3166,8 @@ export function CanvasEditor({
     if (files.length === 0) return
     if (dropImportInFlightRef.current) return
     dropImportInFlightRef.current = true
-    const paths = files.map((f) => window.api.getDroppedFilePath(f))
     try {
+      const paths = files.map((f) => window.api.getDroppedFilePath(f))
       // Electron 会提供受控的本地路径；浏览器验收页没有路径权限，必须直接把 File
       // 内容送到同一导入 API。这样拖入的视频/音频不会落到“导入失败”或空播放器状态。
       if (paths.every(Boolean)) {
@@ -3087,22 +3177,40 @@ export function CanvasEditor({
           return
         }
         if (res.data.assets.length > 0) createMediaNodes(res.data.assets, e.clientX, e.clientY)
-        reportImport(res.data.errors)
+        reportImport(res.data.assets.length, res.data.errors)
       } else {
         const assets: MediaAsset[] = []
+        const errors: { path: string; reason: string }[] = []
         for (const file of files) {
-          const res = await window.api.importMediaBuffer({
-            projectId: project.id,
-            mime: file.type || 'application/octet-stream',
-            name: file.name || '拖入文件',
-            data: new Uint8Array(await file.arrayBuffer())
-          })
-          if (res.ok) assets.push(res.data)
-          else toast(`导入失败：${file.name || '文件'}（${res.error.message}）`)
+          // 单个文件读取或 IPC 失败不能丢掉同批已成功的素材，也不回显异常中的本地路径。
+          const name = file.name || '拖入文件'
+          let phase: 'read' | 'import' = 'read'
+          try {
+            const data = new Uint8Array(await file.arrayBuffer())
+            phase = 'import'
+            const res = await window.api.importMediaBuffer({
+              projectId: project.id,
+              mime: file.type || 'application/octet-stream',
+              name,
+              data
+            })
+            if (res.ok) assets.push(res.data)
+            else errors.push({ path: name, reason: res.error.message })
+          } catch {
+            reportCanvasFailure(project.id, 'drop-media-' + phase)
+            errors.push({
+              path: name,
+              reason: phase === 'read' ? '无法读取文件' : '未收到导入结果，请检查素材库'
+            })
+          }
         }
         if (assets.length > 0) createMediaNodes(assets, e.clientX, e.clientY)
+        reportImport(assets.length, errors)
         void useMediaStore.getState().refresh(project.id)
       }
+    } catch {
+      reportCanvasFailure(project.id, 'drop-media')
+      toast('导入失败：未能完成文件导入，请检查素材库后重试')
     } finally {
       dropImportInFlightRef.current = false
     }
@@ -3137,6 +3245,7 @@ export function CanvasEditor({
   })
 
   const handlePaste = async (e: React.ClipboardEvent): Promise<void> => {
+    if (document.querySelector('[aria-modal="true"], .composite-canvas-overlay')) return
     const imageFiles = Array.from(e.clipboardData.items)
       .filter((item) => item.kind === 'file' && item.type.startsWith('image/'))
       .map((item) => item.getAsFile())
@@ -3665,6 +3774,9 @@ export function CanvasEditor({
                   className={`palette-item palette-category-item${active ? ' is-active' : ''}`}
                   aria-label={`展开${meta.label}节点`}
                   aria-expanded={active}
+                  onKeyDown={(event) =>
+                    enterNodeGroup(event, () => openPaletteCategory(category, event.currentTarget), () => nodeFlyoutRef.current)
+                  }
                   onPointerEnter={(event) => openPaletteCategory(category, event.currentTarget)}
                   onFocus={(event) => openPaletteCategory(category, event.currentTarget)}
                   onClick={(event) => openPaletteCategory(category, event.currentTarget)}
@@ -3684,6 +3796,12 @@ export function CanvasEditor({
           <div
             className="palette-node-flyout-list"
             ref={nodeFlyoutRef}
+            onFocus={keepPaletteOpen}
+            onKeyDown={(event) => navigateNodeGroup(event, () => {
+              nodeScrollRef.current?.querySelector<HTMLButtonElement>('.palette-category-item.is-active')?.focus()
+              keepPaletteOpen()
+              setActivePaletteCategory(null)
+            })}
             onPointerMove={nodeFlyoutMagnify.onPointerMove}
             onPointerEnter={keepPaletteOpen}
             onPointerLeave={() => {
@@ -3696,8 +3814,9 @@ export function CanvasEditor({
                 key={t.type}
                 className="palette-item palette-node-item"
                 aria-label={`添加${t.label}节点`}
-                onClick={() => {
-                  handleNodePick(t.type)
+                onClick={(event) => {
+                  // 只拦同一次指针手势产生的 click，后续键盘激活和搜索结果不受影响。
+                  if (event.detail === 0 || !suppressNodePickRef.current) handleNodePick(t.type)
                   setActivePaletteCategory(null)
                 }}
                 onPointerDown={(event) => startNodeDrag(event, t.type)}

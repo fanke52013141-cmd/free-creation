@@ -82,8 +82,12 @@ async function refreshStatus(): Promise<void> {
 }
 
 function formatResult(action: string, result: Envelope<unknown>): string {
-  if (result.ok) return `${action}完成`
-  return `${action}失败：${result.error.code}（${result.error.message}）`
+  if (!result.ok) return `${action}失败：${result.error.code}（${result.error.message}）`
+  const data = result.data
+  if (data && typeof data === 'object' && (
+    ('saved' in data && data.saved === false) || ('imported' in data && data.imported === false)
+  )) return `已取消${action}`
+  return `${action}完成`
 }
 
 function wire(buttonId: string, action: string, task: () => Promise<Envelope<unknown>>): void {
@@ -93,9 +97,11 @@ function wire(buttonId: string, action: string, task: () => Promise<Envelope<unk
     try {
       const result = await task()
       showDiagnostic(formatResult(action, result))
+    } catch {
+      showDiagnostic(`${action}失败：本地服务未响应，请重试。`)
     } finally {
       button.disabled = button === exportProofButton && !exportProofButton.dataset.ready
-      await refreshStatus()
+      await refreshStatus().catch(() => setText(stateEl, '服务异常'))
     }
   })
 }
@@ -104,6 +110,7 @@ function showDiagnostic(text: string): void {
   diagnosticEl.hidden = false
   const previous = diagnosticEl.textContent ?? ''
   diagnosticEl.textContent = `${new Date().toLocaleTimeString()} ${text}\n${previous}`.slice(0, 4000)
+  diagnosticEl.scrollTop = 0
 }
 
 wire('btn-export-request', '导出申请', () => window.licenseApi.exportRequest())

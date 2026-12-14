@@ -1,28 +1,48 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { NodeSettingsProps } from '../registry'
 import type { TLShapeId } from 'tldraw'
 import type { NodeCardShape } from '../../canvas/NodeCardShape'
-import type {
-  FlowAgentCollaborationView,
-  FlowAgentCollaboration
-} from '@shared/agent-flow/desktop-tasks'
+import type { FlowAgentCollaboration, FlowAgentCollaborationView } from '@shared/agent-flow/desktop-tasks'
 import type { FlowAssetSummary } from '@shared/agent-flow/assets'
 import { AppSelect } from '../../components/AppSelect'
+import { useSaveCoordinator } from '../../stores/save-coordinator'
 import { ensureCanvasSaved } from '../../canvas/flow-asset-actions'
 import { markUndoPoint } from '../../canvas/history'
+import {
+  collaborationRevision,
+  sameFlowAssetRef,
+  useAgentCollaboration
+} from '../../canvas/use-agent-collaboration'
+
+const HANDOFF_LIMIT_BYTES = 4096
+type CandidatePreview = {
+  key: string
+  state: 'loading' | 'ready' | 'error'
+  text?: string
+}
 
 export function AgentCollaborationPanel({
   shape,
   editor,
   projectId
 }: NodeSettingsProps): React.JSX.Element {
-  const [view, setView] = useState<FlowAgentCollaborationView | null>(null)
+  const { load, reload, replaceView } = useAgentCollaboration(projectId, shape.id)
+  const view = load.state === 'ready' ? load.view : null
   const [text, setText] = useState('')
   const [handoffNote, setHandoffNote] = useState('')
   const [goal, setGoal] = useState(shape.props.text)
   const [output, setOutput] = useState('')
   const [inputs, setInputs] = useState<Record<string, string>>({})
-  const [versions, setVersions] = useState<FlowAssetSummary[]>([])
+  const [materialVersions, setMaterialVersions] = useState<{
+    projectId: string
+    view: FlowAgentCollaborationView
+    versions: FlowAssetSummary[]
+    error: boolean
+  }>()
+  const currentMaterials =
+    materialVersions?.view === view && materialVersions.projectId === projectId ? materialVersions : undefined
+  const versions = currentMaterials?.versions ?? []
+  const versionsError = currentMaterials?.error ?? false
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [feedbackArea, setFeedbackArea] = useState<'discussion' | 'delivery' | 'other'>('other')
@@ -30,40 +50,86 @@ export function AgentCollaborationPanel({
   useEffect(() => {
     if (error) errorNotice.current?.scrollIntoView?.({ block: 'nearest' })
   }, [error, feedbackArea])
-  const [preview, setPreview] = useState('')
+  const [preview, setPreview] = useState<CandidatePreview>()
+  const candidate = view?.candidates.find((ref) => ref.versionId === output)
+  const candidateNumber = view
+    ? [...new Set(view.candidates.map((ref) => ref.versionId))].indexOf(output) + 1
+    : 0
+  const revision = view ? collaborationRevision(view) : ''
+  const candidateKey = JSON.stringify([revision, output])
+  const shownPreview = preview?.key === candidateKey ? preview : undefined
+  const previewRequest = useRef(0)
+  const actionOwner = useRef<{ revision: string; candidateKey: string } | null>(null)
+  const writing = useRef(false)
+  useLayoutEffect(() => {
+    actionOwner.current = { revision, candidateKey }
+    return () => {
+      actionOwner.current = null
+      previewRequest.current++
+    }
+  }, [revision, candidateKey])
+  const noteBytes = new TextEncoder().encode(handoffNote.trim()).length
+  const noteOverLimit = noteBytes > HANDOFF_LIMIT_BYTES
+  const selectionUnavailable = Boolean(output && !candidate)
+  const previewUnconfirmed =
+    shownPreview?.state === 'loading' || shownPreview?.state === 'error'
+
   useEffect(() => {
+    if (!view) return
     let disposed = false
-    void (async () => {
-      const result = await window.api.flowAgentCollaboration({ projectId, nodeId: shape.id })
+    const unique = new Map(
+      view.inputs.map((ref) => [JSON.stringify([ref.sourceNodeId, ref.sourcePortId]), ref])
+    )
+    void Promise.allSettled(
+      [...unique.values()].map((ref) =>
+        window.api.listFlowAssets({
+          projectId,
+          nodeId: ref.sourceNodeId,
+          portId: ref.sourcePortId
+        })
+      )
+    ).then((summaries) => {
       if (disposed) return
-      if (!result.ok) {
-        setError(result.error.message)
-        return
-      }
-      setView(result.data)
-      const unique = new Map(
-        result.data?.inputs.map((ref) => [
-          JSON.stringify([ref.sourceNodeId, ref.sourcePortId]),
-          ref
-        ])
-      )
-      const summaries = await Promise.all(
-        [...unique.values()].map((ref) =>
-          window.api.listFlowAssets({
-            projectId,
-            nodeId: ref.sourceNodeId,
-            portId: ref.sourcePortId
-          })
-        )
-      )
-      if (!disposed) setVersions(summaries.flatMap((reply) => (reply.ok ? reply.data : [])))
-    })().catch(() => {
-      if (!disposed) setError('协作记录读取失败，请重新打开本节点。')
+      setMaterialVersions({
+        projectId,
+        view,
+        versions: summaries.flatMap((r) =>
+          r.status === 'fulfilled' && r.value.ok ? r.value.data : []
+        ),
+        error: summaries.some((r) => r.status === 'rejected' || !r.value.ok)
+      })
     })
     return () => {
       disposed = true
     }
-  }, [projectId, shape.id])
+  }, [projectId, view])
+
+  const readCandidate = async (): Promise<void> => {
+    if (!candidate) return
+    const request = ++previewRequest.current
+    const apply = (change: CandidatePreview): void => {
+      if (previewRequest.current === request && actionOwner.current?.candidateKey === candidateKey)
+        setPreview(change)
+    }
+    apply({ key: candidateKey, state: 'loading' })
+    try {
+      const reply = await window.api.readFlowAsset({ projectId, versionId: candidate.versionId })
+      if (!reply.ok || !reply.data?.ref || !sameFlowAssetRef(reply.data.ref, candidate)) {
+        apply({ key: candidateKey, state: 'error' })
+        return
+      }
+      const value = reply.data.value
+      const summary =
+        value.kind === 'video' || value.kind === 'image' || value.kind === 'audio'
+          ? '媒体成果已保存，可通过成果节点预览'
+          : value.kind === 'json'
+            ? JSON.stringify(value.data, null, 2)
+            : value.text
+      apply({ key: candidateKey, state: 'ready', text: summary })
+    } catch {
+      apply({ key: candidateKey, state: 'error' })
+    }
+  }
   const ready = !busy && view?.task.state === 'waiting' && view.task.waitKind === 'human'
   const canRevise =
     ready || (!busy && view?.task.state === 'blocked' && view.task.code === 'HUMAN_REJECTED')
@@ -71,7 +137,11 @@ export function AgentCollaborationPanel({
     kind: FlowAgentCollaboration['action'],
     accepted?: boolean
   ): Promise<void> => {
-    if (!view) return
+    if (!view || writing.current || (kind === 'submit' && !ready)) return
+    if (kind === 'submit' && accepted && (selectionUnavailable || previewUnconfirmed || noteOverLimit))
+      return
+    writing.current = true
+    const scope = actionOwner.current
     setBusy(true)
     setError('')
     setFeedbackArea(kind === 'discuss' || kind === 'note' ? 'discussion' : kind === 'submit' ? 'delivery' : 'other')
@@ -80,7 +150,8 @@ export function AgentCollaborationPanel({
         markUndoPoint(editor, '采用 Agent 新要求')
         editor.updateShape({ id: shape.id, type: 'node-card', props: { text: goal } })
       }
-      await ensureCanvasSaved()
+      await ensureCanvasSaved(projectId)
+      if (!scope || scope !== actionOwner.current) return
       const result = await window.api.cooperateFlowAgent({
         projectId,
         nodeId: shape.id,
@@ -94,9 +165,7 @@ export function AgentCollaborationPanel({
           ? {
               accepted,
               ...(accepted && handoffNote.trim() ? { handoffNote: handoffNote.trim() } : {}),
-              selectedOutputs: output
-                ? view.candidates.filter((ref) => ref.versionId === output)
-                : []
+              selectedOutputs: candidate ? [candidate] : []
             }
           : {}),
         ...(kind === 'revise'
@@ -108,11 +177,19 @@ export function AgentCollaborationPanel({
           : {})
       })
       if (!result.ok) {
-        setError(result.error.message)
+        if (scope === actionOwner.current) setError(result.error.message)
         return
       }
-      setView(result.data)
       const current = editor.getShape(shape.id)
+      // The existing bridge records the real result; do not write it into another canvas.
+      if (!current || useSaveCoordinator.getState().deps?.projectId !== projectId) return
+      if (scope === actionOwner.current) {
+        replaceView(result.data)
+        setOutput('')
+        setPreview(undefined)
+        if (kind !== 'revise') setText('')
+        if (kind === 'submit' && accepted) setHandoffNote('')
+      }
       window.dispatchEvent(
         new CustomEvent('canvas-agent-task-updated', {
           detail: { projectId, nodeId: shape.id, task: result.data.task }
@@ -123,13 +200,13 @@ export function AgentCollaborationPanel({
         type: 'node-card',
         meta: { ...current?.meta, agentTask: JSON.stringify(result.data.task) }
       })
-      await ensureCanvasSaved()
-      if (kind !== 'revise') setText('')
-      if (kind === 'submit' && accepted) setHandoffNote('')
+      await ensureCanvasSaved(projectId)
     } catch {
-      setError('操作未确认，请重新打开协作记录核对，勿重复执行。')
+      if (scope === actionOwner.current)
+        setError('操作未确认，请重新打开协作记录核对，勿重复执行。')
     } finally {
-      setBusy(false)
+      writing.current = false
+      if (actionOwner.current) setBusy(false)
     }
   }
   const feedback = error ? <p role="alert" ref={errorNotice}>{error}</p> : null
@@ -141,7 +218,16 @@ export function AgentCollaborationPanel({
   return (
     <section className="agent-flow-settings agent-collaboration" aria-label="Agent 节点协作">
       {!view ? (
-        <p>暂无任务。请先启动人机协作 Agent。</p>
+        load.state === 'loading' ? (
+          <p role="status">正在读取协作记录…</p>
+        ) : load.state === 'error' ? (
+          <div className="contract-section">
+            <p role="alert">未能读取协作记录：{load.message}</p>
+            <button type="button" onClick={() => void reload()}>重试读取</button>
+          </div>
+        ) : (
+          <p>暂无任务。请先启动人机协作 Agent。</p>
+        )
       ) : (
         <>
           <p>当前目标：{view.goal}</p>
@@ -195,8 +281,13 @@ export function AgentCollaborationPanel({
             选择交付版本
             <AppSelect
               aria-label="选择交付版本"
-              value={output}
-              onChange={(event) => setOutput(event.target.value)}
+              value={candidate ? output : ''}
+              disabled={busy}
+              onChange={(event) => {
+                previewRequest.current++
+                setPreview(undefined)
+                setOutput(event.target.value)
+              }}
             >
               <option value="">由 Agent 检查真实回执</option>
               {[...new Map(view.candidates.map((ref) => [ref.versionId, ref])).values()].map(
@@ -211,39 +302,43 @@ export function AgentCollaborationPanel({
             </AppSelect>
           </label>
           <button
-            disabled={!output || busy}
-            onClick={() => {
-              setFeedbackArea('delivery')
-              setError('')
-              void window.api
-                .readFlowAsset({ projectId, versionId: output })
-                .then((reply) => {
-                  if (reply.ok)
-                    setPreview(
-                      reply.data.value.kind === 'video' ||
-                        reply.data.value.kind === 'image' ||
-                        reply.data.value.kind === 'audio'
-                        ? '媒体成果已保存，可通过成果节点预览'
-                        : reply.data.value.kind === 'json'
-                          ? JSON.stringify(reply.data.value.data, null, 2)
-                          : reply.data.value.text
-                    )
-                  else setError(reply.error.message)
-                })
-                .catch(() => setError('资产读取未确认，请重试。'))
-            }}
+            type="button"
+            disabled={!candidate || busy || shownPreview?.state === 'loading'}
+            onClick={() => void readCandidate()}
           >
             查看所选版本
           </button>
-          {preview && <pre>{preview}</pre>}
+          {candidate && <p>将交付候选 {candidateNumber}</p>}
+          {selectionUnavailable && (
+            <p role="alert">原选版本已不在本轮候选中，请重新选择。</p>
+          )}
+          {shownPreview?.state === 'loading' && <p role="status">正在读取候选 {candidateNumber}…</p>}
+          {shownPreview?.state === 'error' && (
+            <p role="alert">候选 {candidateNumber} 读取失败，请重试或另选版本。</p>
+          )}
+          {shownPreview?.state === 'ready' && <pre>{shownPreview.text}</pre>}
           <label>
             交接说明（可选）
-            <textarea value={handoffNote} onChange={(event) => setHandoffNote(event.target.value)} maxLength={4096} />
+            <textarea
+              value={handoffNote}
+              onChange={(event) => setHandoffNote(event.target.value)}
+              maxLength={4096}
+              aria-describedby="collaboration-handoff-limit"
+              aria-invalid={noteOverLimit}
+            />
           </label>
-          <button className="agent-flow-accept" disabled={!ready || new TextEncoder().encode(handoffNote.trim()).length > 4096} onClick={() => void action('submit', true)}>
+          <p id="collaboration-handoff-limit" role={noteOverLimit ? 'alert' : undefined}>
+            {noteBytes} / {HANDOFF_LIMIT_BYTES} 字节
+            {noteOverLimit && '，请缩短交接说明后再提交。'}
+          </p>
+          <button
+            className="agent-flow-accept"
+            disabled={!ready || selectionUnavailable || previewUnconfirmed || noteOverLimit}
+            onClick={() => void action('submit', true)}
+          >
             提交意见与选择
           </button>
-          <button className="agent-flow-decline" disabled={!ready} onClick={() => void action('submit', false)}>
+          <button className="agent-flow-decline" disabled={!ready || selectionUnavailable} onClick={() => void action('submit', false)}>
             提交拒绝意见
           </button>
           {feedbackArea === 'delivery' && feedback}
@@ -256,6 +351,7 @@ export function AgentCollaborationPanel({
               onChange={(event) => setGoal(event.target.value)}
             />
           </label>
+          {versionsError && <p role="alert">部分材料版本暂未读到，可继续使用当前已保存材料。</p>}
           {uniqueInputs.map((ref) => {
             const key = JSON.stringify([ref.sourceNodeId, ref.sourcePortId])
             return (

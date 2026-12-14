@@ -6,6 +6,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createShapeId, type Editor, type TLShapeId } from 'tldraw'
 import type { FlowRunOverview } from '@shared/agent-flow/run-overview'
 import { Icon, type IconName } from '../components/Icon'
+import { AppSelect } from '../components/AppSelect'
 import { useNodePanelStore } from '../stores/nodePanel'
 import { useConfirmStore } from '../stores/confirm'
 import { toast } from '../stores/toast'
@@ -431,13 +432,13 @@ ${impact.staleDeliveries.length} 份交付移入历史，保留 ${impact.keptDel
             : { label: '执行中', color: '#fbbf24' }
     : { label: '未运行', color: '#6b7280' }
 
-  if (!loaded) {
-    return <div className="flow-overview fo-empty">正在读取流程总览…</div>
+  if (!loaded && !coordinators.length) {
+    return <div className="flow-overview fo-empty" role="status">正在读取流程总览…</div>
   }
   const flowSelector = (
     coordinators.length > 1 && (
       <div className="fo-header-top">
-        <select
+        <AppSelect
           className="fo-flow-select"
           value={selected ?? ''}
           onChange={(event) => {
@@ -456,7 +457,7 @@ ${impact.staleDeliveries.length} 份交付移入历史，保留 ${impact.keptDel
               {ref.title}
             </option>
           ))}
-        </select>
+        </AppSelect>
       </div>
     )
   )
@@ -479,7 +480,7 @@ ${impact.staleDeliveries.length} 份交付移入历史，保留 ${impact.keptDel
         <header className="fo-header">
           {flowSelector}
           {versionNotice}
-          <p role="status">{refreshFailed ? '读取流程失败，正在重试…' : '流程尚未运行'}</p>
+          <p role="status">{!loaded ? '正在读取流程总览…' : refreshFailed ? '读取流程失败，正在重试…' : '流程尚未运行'}</p>
         </header>
       </div>
     )

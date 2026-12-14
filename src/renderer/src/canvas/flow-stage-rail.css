@@ -18,10 +18,11 @@
   pointer-events: auto;
 }
 
-.flow-stage-rail > select {
+.flow-stage-rail > .flow-stage-rail-select {
   flex: 0 1 210px;
   min-width: 96px;
   max-width: 25%;
+  height: 30px;
   min-height: 30px;
   border: 1px solid var(--node-edge);
   border-radius: 6px;

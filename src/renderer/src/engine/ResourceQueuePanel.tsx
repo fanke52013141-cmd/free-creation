@@ -86,11 +86,11 @@ export function ResourceQueuePanel({ projectId }: { projectId: string }): React.
         </div>
         <div className="resource-queue-list">
           {visible.map((task) => (
-            <div key={task.id} style={{ display: 'flex', gap: 8, marginTop: 8 }}>
+            <div key={task.id} style={{ display: 'flex', alignItems: 'flex-start', gap: 8, marginTop: 8 }}>
               <span style={{ flex: 1, minWidth: 0, overflowWrap: 'anywhere' }}>
                 {task.label} · {task.status === 'queued' ? '等待额度' : '运行中'}
               </span>
-              <button onClick={task.cancel}>
+              <button type="button" className="btn-ghost small" onClick={task.cancel}>
                 {task.resource.startsWith('video-recovery:') ? '停止等待' : '取消'}
               </button>
             </div>

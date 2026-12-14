@@ -1,6 +1,8 @@
 // LibTV 式节点创建菜单：双击空白画布弹出（指南 1.2.1）
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { allNodeTypes, getNodeType, nodeIconColor } from '../nodes/registry'
+import { enterNodeGroup, navigateNodeGroup } from './node-menu-keyboard'
+import './node-menu-interaction.css'
 import { useMenuBounds } from './use-menu-bounds'
 import type { ConnectionFrom } from '../stores/connection'
 import { Icon } from '../components/Icon'
@@ -64,6 +66,11 @@ export function NodeCreateMenu({
   minimal = false
 }: NodeCreateMenuProps): React.JSX.Element {
   const ref = useRef<HTMLDivElement>(null)
+  const submenuRef = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    // 右键打开后，第一次 Tab 从当前菜单开始，而不是落到底层画布。
+    ref.current?.focus({ preventScroll: true })
+  }, [])
   const { left, top, width, height, viewportWidth, viewportHeight } = useMenuBounds(ref, x, y)
   const [hoverCategory, setHoverCategory] = useState<PaletteCategoryId | null>(null)
   const hoverTimer = useRef<number | null>(null)
@@ -73,7 +80,7 @@ export function NodeCreateMenu({
       if (ref.current && !ref.current.contains(e.target as Node)) onClose()
     }
     const onKey = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape') onClose()
+      if (e.key === 'Escape' && !e.defaultPrevented && !e.isComposing) onClose()
     }
     window.addEventListener('mousedown', onDown)
     window.addEventListener('keydown', onKey)
@@ -128,14 +135,15 @@ export function NodeCreateMenu({
         const spec = getNodeType(choice.type)
         return spec ? [spec.label] : []
       })
-  const primaryWidth = menuWidth(primaryLabels, 128, showTabs ? 42 : 52)
+  // 行内边距、图标和间距之外，浮出的二级面板还有两侧边框与内边距。
+  const primaryWidth = menuWidth(primaryLabels, 128, 52)
   const submenuWidth = menuWidth(
     submenuChoices.flatMap((choice) => {
       const spec = getNodeType(choice.type)
       return spec ? [spec.label] : []
     }),
-    128,
-    52
+    142,
+    66
   )
   // Keep the primary target stable as the pointer crosses into the second column.
   const openLeft = left + width + 4 + submenuWidth > viewportWidth - 12
@@ -177,7 +185,7 @@ export function NodeCreateMenu({
   )
 
   return (
-    <div className="node-menu" ref={ref} style={{ left, top }}>
+    <div className="node-menu" ref={ref} tabIndex={-1} style={{ left, top }}>
       <div className="node-menu-main" style={{ width: primaryWidth }}>
         {!source && <div className="node-menu-title">新建节点</div>}
         {showPaste && (
@@ -195,6 +203,10 @@ export function NodeCreateMenu({
                 key={category.id}
                 className={
                   'node-menu-category-item' + (hoverCategory === category.id ? ' active' : '')
+                }
+                aria-expanded={hoverCategory === category.id}
+                onKeyDown={(event) =>
+                  enterNodeGroup(event, () => showCategoryMenu(category.id), () => submenuRef.current)
                 }
                 onMouseEnter={() => showCategoryMenu(category.id)}
                 onFocus={() => showCategoryMenu(category.id)}
@@ -238,6 +250,13 @@ export function NodeCreateMenu({
       </div>
       {showTabs && hoverCategory !== null && (
         <div
+          ref={submenuRef}
+          onKeyDown={(event) => navigateNodeGroup(event, () => {
+            // 先返焦再关闭，覆盖 onFocus 的自动展开。
+            ref.current?.querySelector<HTMLButtonElement>('.node-menu-category-item.active')?.focus()
+            keepCategoryMenu()
+            setHoverCategory(null)
+          })}
           className="node-menu-submenu"
           style={{
             width: submenuWidth,

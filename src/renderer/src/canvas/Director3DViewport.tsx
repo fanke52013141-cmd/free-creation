@@ -27,6 +27,7 @@ import {
   type DirectorShot
 } from '../nodes/director-data'
 import { mediaUrl } from '../nodes/registry'
+import { shotAspect } from './director-frame'
 
 interface RenderContext {
   gl: WebGLRenderer
@@ -66,10 +67,8 @@ interface Director3DViewportProps {
 }
 
 function previewFrameSize(camera: DirectorCamera): { width: number; height: number } {
-  if (camera.aspectRatio === '9:16') return { width: 720, height: 1280 }
-  if (camera.aspectRatio === '4:3') return { width: 960, height: 720 }
-  if (camera.aspectRatio === '3:4') return { width: 720, height: 960 }
-  return { width: 1280, height: 720 }
+  const { w, h } = shotAspect(camera)
+  return { width: w, height: h }
 }
 
 function applyDirectorCamera(activeCamera: PerspectiveCamera, camera: DirectorCamera): void {

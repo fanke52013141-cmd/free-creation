@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { Capability, Connection, ModelDefinition, ModelOperation } from '@free-creation/model-contracts'
 import {
   cliMediaCapabilities,
@@ -79,6 +79,18 @@ export function ModelCatalogPanel(): React.JSX.Element | null {
   const [discovered, setDiscovered] = useState<Array<{ id: string; name: string }>>([])
   const [cliStatus, setCliStatus] = useState('')
   const [busy, setBusy] = useState(false)
+  const [phase, setPhase] = useState<'loading' | 'error' | 'ready'>('loading')
+  const readScope = JSON.stringify([open, requestedConnection])
+  const [observedReadScope, setObservedReadScope] = useState(readScope)
+  if (readScope !== observedReadScope) {
+    setObservedReadScope(readScope)
+    setPhase('loading')
+  }
+  const dataEpoch = useRef({ ready: false })
+  const queryEpoch = useRef(0)
+  const writeLock = useRef(false)
+  const mainRef = useRef<HTMLElement>(null)
+  const formRef = useRef<HTMLElement>(null)
   const lastConnectionId = useRef('')
   const connectionRevision = useRef(0)
   const resetModel = useCallback((): void => {
@@ -94,6 +106,7 @@ export function ModelCatalogPanel(): React.JSX.Element | null {
   // carry a model draft or a key from the previous connection into this one.
   const chooseConnection = useCallback((connection?: Connection): void => {
     connectionRevision.current += 1
+    mainRef.current?.scrollTo({ top: 0 })
     lastConnectionId.current = connection?.id ?? ''
     setConnectionId(lastConnectionId.current)
     setConnectionName(connection?.name ?? '')
@@ -107,41 +120,84 @@ export function ModelCatalogPanel(): React.JSX.Element | null {
     resetModel()
   }, [resetModel])
   const resetConnection = (): void => chooseConnection()
-  const load = async (selectFirst = false): Promise<void> => {
+  const load = useCallback((select: 'keep' | 'first' | 'restore' = 'keep'): Promise<void> => {
+    const epoch = { ready: false }
+    dataEpoch.current = epoch
     const revision = connectionRevision.current
-    const [connectionResult, modelResult] = await Promise.all([window.api.models.listConnections(), window.api.models.listDefinitions()])
-    if (connectionResult.ok) {
-      setConnections(connectionResult.data)
-      if (selectFirst && revision === connectionRevision.current) chooseConnection(connectionResult.data[0])
-    }
-    if (modelResult.ok) setModels(modelResult.data)
-  }
-  useEffect(() => {
-    if (!open) return
-    let active = true
-    const revision = connectionRevision.current
-    void Promise.all([window.api.models.listConnections(), window.api.models.listDefinitions()]).then(
-      ([connectionResult, modelResult]) => {
-        if (!active) return
-        if (connectionResult.ok) {
-          setConnections(connectionResult.data)
-          if (revision === connectionRevision.current) {
-            const saved = connectionResult.data.find((item) => item.id === (requestedConnection ?? lastConnectionId.current))
-            chooseConnection(saved ?? connectionResult.data[0])
-          }
-        }
-        if (modelResult.ok) setModels(modelResult.data)
+    const current = (): boolean => dataEpoch.current === epoch && useGatewayStore.getState().catalogOpen
+    return Promise.resolve().then(() => current()
+      ? Promise.all([window.api.models.listConnections(), window.api.models.listDefinitions()])
+      : undefined
+    ).then((reply) => {
+      if (!reply || !current()) return
+      const [connections, definitions] = reply
+      if (!connections.ok || !definitions.ok) {
+        setPhase('error')
+        return
       }
-    )
-    return () => {
-      active = false
-    }
-  }, [open, chooseConnection, requestedConnection])
+      setConnections(connections.data)
+      setModels(definitions.data)
+      if (revision === connectionRevision.current) {
+        const selected = connections.data.find((item) => item.id === (
+          select === 'restore' ? requestedConnection ?? lastConnectionId.current : lastConnectionId.current
+        ))
+        if (select === 'restore') chooseConnection(selected ?? connections.data[0])
+        else if (select === 'first' || (lastConnectionId.current && !selected))
+          chooseConnection(connections.data[0])
+      }
+      const known = new Set(definitions.data.map((model) => model.id))
+      setSelected((previous) => new Set([...previous].filter((id) => known.has(id))))
+      epoch.ready = true
+      setPhase('ready')
+    }).catch(() => {
+      if (current()) setPhase('error')
+    })
+  }, [chooseConnection, requestedConnection])
+  useLayoutEffect(() => {
+    if (!open) return
+    void load('restore')
+    return () => { dataEpoch.current = { ready: false } }
+  }, [open, load])
+  useLayoutEffect(() => {
+    if (!editingModelId) return
+    formRef.current?.scrollIntoView({ block: 'start' })
+    formRef.current?.querySelector<HTMLElement>('input:not([disabled]), button[role="combobox"]:not([disabled])')?.focus({ preventScroll: true })
+  }, [editingModelId])
+  const refresh = async (select: 'keep' | 'first' | 'restore' = 'keep'): Promise<void> => {
+    setPhase('loading')
+    await load(select)
+  }
+  const canEdit = phase === 'ready' && !busy
+  const capture = (): { epoch: { ready: boolean }; revision: number; query: number } => ({
+    epoch: dataEpoch.current,
+    revision: connectionRevision.current,
+    query: queryEpoch.current
+  })
+  const start = (captured = capture()): boolean => {
+    if (!captured.epoch.ready || captured.epoch !== dataEpoch.current ||
+      captured.revision !== connectionRevision.current || !useGatewayStore.getState().catalogOpen ||
+      writeLock.current) return false
+    writeLock.current = true
+    setBusy(true)
+    return true
+  }
+  const finish = (): void => {
+    writeLock.current = false
+    setBusy(false)
+  }
   const currentConnection = connections.find((x) => x.id === connectionId)
   const cli = isCliMediaProtocol(currentConnection?.protocol) ? currentConnection.protocol : undefined
   const selectedCliModel = cliMediaEntry(cli, modelId)
-  const connectionModels = models.filter((x) => x.connectionId === connectionId)
-  const visibleModels = useMemo(() => { const needle = query.trim().toLowerCase(); return needle ? connectionModels.filter((x) => `${x.name} ${x.modelId}`.toLowerCase().includes(needle)) : connectionModels }, [connectionModels, query])
+  const connectionModels = useMemo(() => models.filter((x) => x.connectionId === connectionId), [models, connectionId])
+  const matches = (item: ModelDefinition, value: string): boolean =>
+    (item.name + ' ' + item.modelId).toLowerCase().includes(value.trim().toLowerCase())
+  const visibleModels = connectionModels.filter((model) => matches(model, query))
+  const updateQuery = (value: string): void => {
+    queryEpoch.current++
+    setQuery(value)
+    const visible = new Set(connectionModels.filter((model) => matches(model, value)).map((model) => model.id))
+    setSelected((prev) => new Set([...prev].filter((id) => visible.has(id))))
+  }
   // Hooks must run in the same order while the catalog opens/closes. Keep this return after
   // all hooks; otherwise the first open adds useMemo and React raises production error #310.
   if (!open) return null
@@ -182,7 +238,7 @@ export function ModelCatalogPanel(): React.JSX.Element | null {
     if (apiKey.trim() || currentConnection.baseUrl !== baseUrl.trim().replace(/\/+$/, ''))
       return toast('请先保存修改后的连接，再检测本机 CLI')
     const revision = connectionRevision.current
-    setBusy(true)
+    if (!start()) return
     setCliStatus('正在检测本机 CLI 和登录状态…')
     try {
       const result = await window.api.gateway.testProvider({
@@ -194,23 +250,46 @@ export function ModelCatalogPanel(): React.JSX.Element | null {
     } catch {
       if (revision === connectionRevision.current) setCliStatus('检测失败，请检查本机 CLI')
     } finally {
-      setBusy(false)
+      finish()
     }
   }
   const saveConnection = async (): Promise<void> => {
     if (!connectionName.trim() || !baseUrl.trim()) return toast('请填写连接名称和 API 地址')
     if (!connectionId && protocol !== 'dreamina-cli' && !apiKey.trim())
       return toast(protocol === 'vidu-cli' ? '请填写 Vidu Token' : '新连接必须填写 API Key')
-    setBusy(true); const result = await window.api.models.saveConnection({ id: connectionId || uuid(), name: connectionName.trim(), baseUrl: baseUrl.trim(), apiKey: apiKey.trim() || undefined, protocol }); setBusy(false)
-    if (!result.ok) return toast(`保存连接失败：${result.error.message}`)
-    chooseConnection(result.data); await Promise.all([load(), useGatewayStore.getState().load(true)]); toast('连接已保存')
+    if (!start()) return
+    try {
+      const result = await window.api.models.saveConnection({ id: connectionId || uuid(), name: connectionName.trim(), baseUrl: baseUrl.trim(), apiKey: apiKey.trim() || undefined, protocol })
+      if (!result.ok) return toast('保存连接失败：' + result.error.message)
+      chooseConnection(result.data)
+      await Promise.all([refresh(), useGatewayStore.getState().load(true)])
+      toast('连接已保存')
+    } catch {
+      toast('保存连接结果未确认，请重新读取后核对。')
+    } finally {
+      finish()
+    }
   }
   const deleteConnection = async (): Promise<void> => {
-    if (!currentConnection) return
-    if (!await useConfirmStore.getState().confirm({ title: `删除连接「${currentConnection.name}」`, message: '该连接下的模型和验证记录会一并删除，「哪些功能用这条连接」的指定也会清除；画布和已生成的素材不受影响。', confirmText: '删除连接', danger: true })) return
-    setBusy(true); const result = await window.api.models.deleteConnection({ connectionId }); setBusy(false)
-    if (!result.ok) return toast(`删除连接失败：${result.error.message}`)
-    resetConnection(); await Promise.all([load(true), useGatewayStore.getState().load(true)]); toast('连接及其模型已删除')
+    if (!canEdit || !currentConnection) return
+    const stamp = capture()
+    if (!await useConfirmStore.getState().confirm({
+      title: '删除连接「' + currentConnection.name + '」',
+      message: '该连接下的模型和验证记录会一并删除，指定此连接的设置也会清除；画布和已生成素材不受影响。',
+      confirmText: '删除连接', danger: true
+    })) return
+    if (!start(stamp)) return toast('连接列表已变化，请重新核对删除对象。')
+    try {
+      const result = await window.api.models.deleteConnection({ connectionId: currentConnection.id })
+      if (!result.ok) return toast('删除连接失败：' + result.error.message)
+      resetConnection()
+      await Promise.all([refresh('first'), useGatewayStore.getState().load(true)])
+      toast('连接及其模型已删除')
+    } catch {
+      toast('删除结果未确认，请重新读取后核对。')
+    } finally {
+      finish()
+    }
   }
   const saveModel = async (): Promise<void> => {
     if (!connectionId || !modelId.trim()) return toast(connectionId ? '请填写模型 ID' : '请先保存或选择一个连接')
@@ -220,18 +299,25 @@ export function ModelCatalogPanel(): React.JSX.Element | null {
     const capabilities = selectedCliModel
       ? cliMediaCapabilities(selectedCliModel)
       : makeCapabilities(category, imageEdit, imageInput, audioInput)
-    setBusy(true)
-    const result = await window.api.models.saveDefinition({
-      id: editingModelId || uuid(), connectionId, modelId: modelId.trim(),
-      name: modelName.trim() || selectedCliModel?.name || modelId.trim(), capabilities,
-      metadata: { category: selectedCliModel?.modality ?? category }
-    })
-    setBusy(false)
-    if (!result.ok) return toast(`保存模型失败：${result.error.message}`)
-    const wasEditing = Boolean(editingModelId); resetModel(); await Promise.all([load(), useGatewayStore.getState().load(true)]); toast(wasEditing ? '模型已更新' : '模型已添加')
+    if (!start()) return
+    try {
+      const result = await window.api.models.saveDefinition({
+        id: editingModelId || uuid(), connectionId, modelId: modelId.trim(),
+        name: modelName.trim() || selectedCliModel?.name || modelId.trim(), capabilities,
+        metadata: { category: selectedCliModel?.modality ?? category }
+      })
+      if (!result.ok) return toast(`保存模型失败：${result.error.message}`)
+      const wasEditing = Boolean(editingModelId); resetModel(); await Promise.all([refresh(), useGatewayStore.getState().load(true)]); toast(wasEditing ? '模型已更新' : '模型已添加')
+    } catch {
+      toast('操作结果未确认，请重新读取后核对。')
+    } finally {
+      finish()
+    }
   }
   const editModel = (model: ModelDefinition): void => { const next = categoryOf(model); setEditingModelId(model.id); setModelId(model.modelId); setModelName(model.name); setCategory(next); setImageEdit(next === 'image' && model.capabilities.some((x) => x.operation === 'image.edit')); setImageInput(next === 'text' && model.capabilities.some((x) => x.operation === 'text.generate' && x.acceptedAssetKinds.includes('image'))); setAudioInput(next === 'text' && model.capabilities.some((x) => x.operation === 'text.generate' && x.acceptedAssetKinds.includes('audio'))) }
   const validateModel = async (model: ModelDefinition, single?: ModelOperation): Promise<void> => {
+    if (!canEdit || model.connectionId !== connectionId) return
+    const stamp = capture()
     if (cli && !single) return
     if (cli && (apiKey.trim() || baseUrl.trim().replace(/\/+$/, '') !== currentConnection?.baseUrl))
       return toast('请先保存连接变更，再验证模型')
@@ -255,28 +341,35 @@ export function ModelCatalogPanel(): React.JSX.Element | null {
       ? previousProof.message + '。再次验证会创建新任务，可能再次扣费。\n\n'
       : ''
     if (!await useConfirmStore.getState().confirm({ title: `验证模型「${model.name}」`, message: previousTaskWarning + confirmationMessage, confirmText: includesVoiceClone ? '合成并验证' : '开始验证', danger: true })) return
-    setBusy(true)
-    const results = await Promise.all(operations.map((operation) => window.api.models.validate({ connectionId: model.connectionId, modelDefinitionId: model.id, operation, allowCost: true })))
-    setBusy(false)
-    await Promise.all([load(), useGatewayStore.getState().load(true)])
-    const pending = results.find((result) => result.ok && result.data.status === 'validating')
-    if (pending?.ok) return toast(pending.data.message || '该模型的此项能力正在验证，未重复提交')
-    const failedIndex = results.findIndex((result) => !result.ok || result.data.status !== 'verified')
-    if (failedIndex >= 0) {
-      const verifiedOperations = results.flatMap((result, index) =>
-        result.ok && result.data.status === 'verified' ? [operations[index]] : []
-      )
-      const failure = results[failedIndex]
-      const failureText = failure.ok ? failure.data.message : failure.error.message
-      return toast(
-        verifiedOperations.length
-          ? `${verifiedOperations.join('、')} 验证通过；${operations[failedIndex]}未通过：${failureText}`
-          : `验证失败：${failureText}`
-      )
+    if (!start(stamp)) return toast('连接列表已变化，请重新核对验证对象。')
+    try {
+      const results = await Promise.all(operations.map((operation) => window.api.models.validate({ connectionId: model.connectionId, modelDefinitionId: model.id, operation, allowCost: true })))
+      await Promise.all([refresh(), useGatewayStore.getState().load(true)])
+      const pending = results.find((result) => result.ok && result.data.status === 'validating')
+      if (pending?.ok) return toast(pending.data.message || '该模型的此项能力正在验证，未重复提交')
+      const failedIndex = results.findIndex((result) => !result.ok || result.data.status !== 'verified')
+      if (failedIndex >= 0) {
+        const verifiedOperations = results.flatMap((result, index) =>
+          result.ok && result.data.status === 'verified' ? [operations[index]] : []
+        )
+        const failure = results[failedIndex]
+        const failureText = failure.ok ? failure.data.message : failure.error.message
+        return toast(
+          verifiedOperations.length
+            ? `${verifiedOperations.join('、')} 验证通过；${operations[failedIndex]}未通过：${failureText}`
+            : `验证失败：${failureText}`
+        )
+      }
+      toast('验证通过；兼容节点现在可以引用该模型')
+    } catch {
+      toast('验证结果未确认，请重新读取后核对，勿重复提交。')
+    } finally {
+      finish()
     }
-    toast('验证通过；兼容节点现在可以引用该模型')
   }
   const validateAgentToolCalling = async (model: ModelDefinition): Promise<void> => {
+    if (!canEdit || model.connectionId !== connectionId) return
+    const stamp = capture()
     if (!model.capabilities.some((capability) => capability.operation === 'text.generate'))
       return toast('Agent 工具调用验证只适用于文本生成模型')
     if (!await useConfirmStore.getState().confirm({
@@ -285,32 +378,62 @@ export function ModelCatalogPanel(): React.JSX.Element | null {
       confirmText: '发送两次验证请求',
       danger: true
     })) return
-    setBusy(true)
-    const result = await window.api.models.validateAgentToolCalling({
-      connectionId: model.connectionId,
-      modelDefinitionId: model.id,
-      allowCost: true
-    })
-    setBusy(false)
-    await Promise.all([load(), useGatewayStore.getState().load(true)])
-    if (!result.ok) return toast(`Agent 工具调用验证失败：${result.error.message}`)
-    toast(result.data.status === 'verified' ? 'Agent 工具调用验证通过' : `Agent 工具调用验证未通过：${result.data.message}`)
+    if (!start(stamp)) return toast('连接列表已变化，请重新核对验证对象。')
+    try {
+      const result = await window.api.models.validateAgentToolCalling({
+        connectionId: model.connectionId,
+        modelDefinitionId: model.id,
+        allowCost: true
+      })
+      await Promise.all([refresh(), useGatewayStore.getState().load(true)])
+      if (!result.ok) return toast(`Agent 工具调用验证失败：${result.error.message}`)
+      toast(result.data.status === 'verified' ? 'Agent 工具调用验证通过' : `Agent 工具调用验证未通过：${result.data.message}`)
+    } catch {
+      toast('验证结果未确认，请重新读取后核对，勿重复提交。')
+    } finally {
+      finish()
+    }
   }
   const discover = async (): Promise<void> => {
     if (!connectionId) return
     const revision = connectionRevision.current
-    setBusy(true); const result = await window.api.models.discover({ connectionId }); setBusy(false)
-    if (revision !== connectionRevision.current) return
-    if (!result.ok) return toast(result.error.message)
-    setDiscovered(result.data)
-    toast(cli ? `当前版本支持 ${result.data.length} 个模型，需按能力验证` : `已拉取 ${result.data.length} 个可用模型`)
+    if (!start()) return
+    try {
+      const result = await window.api.models.discover({ connectionId })
+      if (revision !== connectionRevision.current) return
+      if (!result.ok) return toast(result.error.message)
+      setDiscovered(result.data)
+      toast(cli ? `当前版本支持 ${result.data.length} 个模型，需按能力验证` : `已拉取 ${result.data.length} 个可用模型`)
+    } catch {
+      toast('未能读取模型清单，请重试。')
+    } finally {
+      finish()
+    }
   }
   const deleteModels = async (ids: string[]): Promise<void> => {
-    if (!ids.length) return
-    if (!await useConfirmStore.getState().confirm({ title: ids.length === 1 ? '删除模型' : `删除 ${ids.length} 个模型`, message: '会一并删除这些模型的验证记录，以及「哪些功能指定用这些模型」的设置；画布里已经选好模型的节点不会被自动改动。', confirmText: '删除模型', danger: true })) return
-    setBusy(true); const result = await window.api.models.deleteDefinitions({ modelDefinitionIds: ids }); setBusy(false)
-    if (!result.ok) return toast(`删除模型失败：${result.error.message}`)
-    setSelected(new Set()); resetModel(); await Promise.all([load(), useGatewayStore.getState().load(true)]); toast(`已删除 ${result.data} 个模型`)
+    if (!canEdit || !ids.length) return
+    const targets = visibleModels.filter((model) => ids.includes(model.id))
+    if (targets.length !== ids.length) return
+    const stamp = capture()
+    if (!await useConfirmStore.getState().confirm({
+      title: ids.length === 1 ? '删除模型「' + targets[0].name + '」' : '删除 ' + ids.length + ' 个模型',
+      message: '将删除：' + targets.map((item) => item.name + '（' + item.modelId + '）').join('、') +
+        '\n\n会一并删除验证记录及功能指定；画布中的模型设置不会被自动改动。',
+      confirmText: '删除模型', danger: true
+    })) return
+    if (stamp.query !== queryEpoch.current || !start(stamp))
+      return toast('模型列表已变化，请重新核对删除对象。')
+    try {
+      const result = await window.api.models.deleteDefinitions({ modelDefinitionIds: ids })
+      if (!result.ok) return toast('删除模型失败：' + result.error.message)
+      setSelected(new Set()); resetModel()
+      await Promise.all([refresh(), useGatewayStore.getState().load(true)])
+      toast('已删除 ' + result.data + ' 个模型')
+    } catch {
+      toast('删除结果未确认，请重新读取后核对。')
+    } finally {
+      finish()
+    }
   }
   const toggle = (modelId: string): void => setSelected((current) => { const next = new Set(current); next.has(modelId) ? next.delete(modelId) : next.add(modelId); return next })
   const options = categories.find((x) => x.value === category)!
@@ -320,8 +443,13 @@ export function ModelCatalogPanel(): React.JSX.Element | null {
   return (<ModalShell size="l" title="模型管理" ariaLabel="模型管理" bodyClassName="modal-shell-body--flush" onClose={close}>
     {/* 2026-11-21 弹窗统一：壳换 ModalShell（文字「×」关闭钮随之退役）；说明句移入正文顶部。 */}
     <div className="gw-catalog-shell"><p className="gw-subtitle">连接管理“有什么模型”；节点设置决定“引用哪个模型”。{connectionModels.length > 0 && <span> 已添加 {connectionModels.length} 个模型，向下滚动查看。</span>}</p>
-    <div className="gw-body"><aside className="gw-side gw-connections"><div className="gw-side-head"><b>连接</b><button className="gw-side-add" onClick={resetConnection}>+ 添加连接</button></div>{connections.map((x) => <button key={x.id} className={`gw-item ${connectionId === x.id ? 'active' : ''}`} onClick={() => chooseConnection(x)}><span className="gw-item-name">{x.name}</span><span className="gw-item-sub">{x.protocol === 'dreamina-cli' ? '即梦 · 本机登录' : x.baseUrl}</span></button>)}{!connections.length && <p className="gw-empty">还没有连接</p>}</aside>
-    <main className="gw-main gw-catalog-main">
+    {phase === 'loading' && <p className="gw-subtitle gw-load-state" role="status">正在读取连接与模型…</p>}
+    {phase === 'error' && <div className="gw-subtitle gw-load-state" role="alert">
+      未能读取连接与模型。{connections.length > 0 && '上次的列表只供查看，暂不能操作。'}
+      <button type="button" className="btn-ghost small" disabled={busy} onClick={() => void refresh('restore')}>重新读取</button>
+    </div>}
+    <div className="gw-body"><aside className="gw-side gw-connections"><div className="gw-side-head"><b>连接</b><button className="gw-side-add" disabled={!canEdit} onClick={resetConnection}>+ 添加连接</button></div>{connections.map((x) => <button key={x.id} className={`gw-item ${connectionId === x.id ? 'active' : ''}`} disabled={busy} onClick={() => chooseConnection(x)}><span className="gw-item-name" title={x.name}>{x.name}</span><span className="gw-item-sub" title={x.baseUrl}>{x.protocol === 'dreamina-cli' ? '即梦 · 本机登录' : x.baseUrl}</span></button>)}{phase === 'ready' && !connections.length && <p className="gw-empty">还没有连接</p>}</aside>
+    <main className="gw-main gw-catalog-main" ref={mainRef} aria-busy={phase === 'loading'}>
       <section className="gw-card">
         <div className="gw-card-head">
           <div>
@@ -332,13 +460,13 @@ export function ModelCatalogPanel(): React.JSX.Element | null {
                 ? '新模型建议使用即梦 CLI 1.4.22 或更高版本。首次验证会绑定当前账号，切换账号请新建连接。'
                 : '编辑时 API Key 留空即保留原值。'}</p>
           </div>
-          {connectionId && <button className="btn-ghost small danger" disabled={busy} onClick={() => void deleteConnection()}>删除连接</button>}
+          {connectionId && <button className="btn-ghost small danger gw-delete-connection" disabled={!canEdit} onClick={() => void deleteConnection()}>删除连接</button>}
         </div>
         <div className="gw-grid">
-          <label><span>连接名称</span><input className="gw-input" value={connectionName} onChange={(e) => setConnectionName(e.target.value)} /></label>
+          <label><span>连接名称</span><input className="gw-input" disabled={!canEdit} value={connectionName} onChange={(e) => setConnectionName(e.target.value)} /></label>
           <label>
             <span>服务商类型</span>
-            <AppSelect className="gw-input" value={protocol} disabled={busy || !!cli}
+            <AppSelect className="gw-input" value={protocol} disabled={!canEdit || !!cli}
               onChange={(e) => selectProtocol(e.target.value as Connection['protocol'])}>
               {protocolOptions.map((x) => <option key={x.value} value={x.value}>{x.label}</option>)}
             </AppSelect>
@@ -347,29 +475,29 @@ export function ModelCatalogPanel(): React.JSX.Element | null {
             <label className="wide">
               <span>API 地址</span>
               {protocol === 'vidu-cli'
-                ? <AppSelect className="gw-input" value={baseUrl} onChange={(e) => { setBaseUrl(e.target.value); setApiKey(''); setCliStatus('') }}>
+                ? <AppSelect className="gw-input" disabled={!canEdit} value={baseUrl} onChange={(e) => { setBaseUrl(e.target.value); setApiKey(''); setCliStatus('') }}>
                     <option value={VIDU_BASE_URL}>{VIDU_BASE_URL}</option>
                     <option value="https://service.vidu.com">https://service.vidu.com</option>
                   </AppSelect>
-                : <input className="gw-input" value={baseUrl} placeholder="https://api.example.com/v1" onChange={(e) => setBaseUrl(e.target.value)} />}
+                : <input className="gw-input" disabled={!canEdit} value={baseUrl} placeholder="https://api.example.com/v1" onChange={(e) => setBaseUrl(e.target.value)} />}
             </label>
             <label className="wide">
               <span>{protocol === 'vidu-cli' ? 'Vidu Token' : 'API Key'}</span>
-              <input className="gw-input" type="password" value={apiKey}
+              <input className="gw-input" disabled={!canEdit} type="password" value={apiKey}
                 placeholder={connectionId ? '留空以保留已保存的密钥' : '粘贴密钥，仅加密保存于本机'}
                 onChange={(e) => { setApiKey(e.target.value); setCliStatus('') }} />
             </label>
           </>}
         </div>
-        {protocol === 'dreamina-cli' && <DreaminaSessionControls key={connectionId} disabled={busy} onSessionChange={() => setCliStatus('')} />}
+        {protocol === 'dreamina-cli' && <DreaminaSessionControls key={connectionId} disabled={!canEdit} onSessionChange={() => setCliStatus('')} />}
         <div className="gw-actions">
-          <button className="btn-primary" disabled={busy} onClick={() => void saveConnection()}>保存连接</button>
-          {cli && <button className="btn-ghost" disabled={busy} onClick={() => void probeCli()}>检测本机 CLI</button>}
-          {connectionId && <button className="btn-ghost" disabled={busy} onClick={() => void discover()}>{cli ? '查看支持清单' : '拉取可用模型'}</button>}
+          <button className="btn-primary" disabled={!canEdit} onClick={() => void saveConnection()}>保存连接</button>
+          {cli && <button className="btn-ghost" disabled={!canEdit} onClick={() => void probeCli()}>检测本机 CLI</button>}
+          {connectionId && <button className="btn-ghost" disabled={!canEdit} onClick={() => void discover()}>{cli ? '查看支持清单' : '拉取可用模型'}</button>}
         </div>
         {cliStatus && <p role="status" className="gw-capability">{cliStatus}（仅检测连接，不验证生成能力）</p>}
       </section>
-      {connectionId && <section className="gw-card">
+      {connectionId && <section className="gw-card" ref={formRef}>
         <div className="gw-card-head">
           <div>
             <h2>{editingModelId ? '编辑模型' : '添加模型'}</h2>
@@ -381,20 +509,20 @@ export function ModelCatalogPanel(): React.JSX.Element | null {
           <label>
             <span>{cli ? '模型' : '模型 ID'}</span>
             {cli
-              ? <AppSelect className="gw-input" value={modelId} disabled={!!editingModelId} aria-label="选择 CLI 模型"
+              ? <AppSelect className="gw-input" value={modelId} disabled={!canEdit || !!editingModelId} aria-label="选择 CLI 模型"
                   onChange={(e) => selectDiscovered(e.target.value)}>
                   <option value="" disabled>选择图片或视频模型</option>
                   {cliMediaCatalog(cli).map((entry) =>
                     <option key={entry.id} value={entry.id}>{entry.modality === 'image' ? '图片 · ' : '视频 · '}{entry.name}</option>)}
                 </AppSelect>
-              : <input className="gw-input" value={modelId} placeholder="例如 gpt-image-1" onChange={(e) => setModelId(e.target.value)} />}
+              : <input className="gw-input" disabled={!canEdit} value={modelId} placeholder="例如 gpt-image-1" onChange={(e) => setModelId(e.target.value)} />}
           </label>
-          <label><span>显示名称</span><input className="gw-input" value={modelName} placeholder="默认使用模型 ID" onChange={(e) => setModelName(e.target.value)} /></label>
+          <label><span>显示名称</span><input className="gw-input" disabled={!canEdit} value={modelName} placeholder="默认使用模型 ID" onChange={(e) => setModelName(e.target.value)} /></label>
           {!cli && <>
-            <label><span>模型分类</span><AppSelect className="gw-input" value={category} onChange={(e) => setCategory(e.target.value as Category)}>{categories.map((x) => <option key={x.value} value={x.value}>{x.label}</option>)}</AppSelect></label>
-            {category === 'text' && <label className="gw-check"><input type="checkbox" checked={imageInput} onChange={(e) => setImageInput(e.target.checked)} />支持图片输入（识图）</label>}
-            {category === 'text' && <label className="gw-check"><input type="checkbox" checked={audioInput} onChange={(e) => setAudioInput(e.target.checked)} />支持音频输入（听音）</label>}
-            {category === 'image' && <label className="gw-check"><input type="checkbox" checked={imageEdit} onChange={(e) => setImageEdit(e.target.checked)} />同时支持图片编辑</label>}
+            <label><span>模型分类</span><AppSelect className="gw-input" disabled={!canEdit} value={category} onChange={(e) => setCategory(e.target.value as Category)}>{categories.map((x) => <option key={x.value} value={x.value}>{x.label}</option>)}</AppSelect></label>
+            {category === 'text' && <label className="gw-check"><input type="checkbox" disabled={!canEdit} checked={imageInput} onChange={(e) => setImageInput(e.target.checked)} />支持图片输入（识图）</label>}
+            {category === 'text' && <label className="gw-check"><input type="checkbox" disabled={!canEdit} checked={audioInput} onChange={(e) => setAudioInput(e.target.checked)} />支持音频输入（听音）</label>}
+            {category === 'image' && <label className="gw-check"><input type="checkbox" disabled={!canEdit} checked={imageEdit} onChange={(e) => setImageEdit(e.target.checked)} />同时支持图片编辑</label>}
           </>}
         </div>
         {(!cli || selectedCliModel) && <p className="gw-capability" title={declaredOperations.join('、')}>
@@ -403,7 +531,7 @@ export function ModelCatalogPanel(): React.JSX.Element | null {
           {category === 'text' && audioInput ? ' · 可接收音频（需真实验证）' : ''}
           {selectedCliModel?.operations.includes('image.edit') && ' · 带参考图还需验证图片编辑'}
         </p>}
-        <button className="btn-primary" disabled={busy || (!!cli && !selectedCliModel)} onClick={() => void saveModel()}>{editingModelId ? '保存模型' : '添加模型'}</button>
+        <button className="btn-primary" disabled={!canEdit || (!!cli && !selectedCliModel)} onClick={() => void saveModel()}>{editingModelId ? '保存模型' : '添加模型'}</button>
       </section>}
       {connectionId && discovered.length > 0 && <section className="gw-discovered">
         <div className="gw-card-head">
@@ -413,24 +541,24 @@ export function ModelCatalogPanel(): React.JSX.Element | null {
           <button className="btn-ghost small" onClick={() => setDiscovered([])}>收起</button>
         </div>
         <div className="gw-discovered-list">{discovered.map((x) =>
-          <button key={x.id} className="gw-discovered-row" onClick={() => selectDiscovered(x.id, x.name)}>
+          <button key={x.id} className="gw-discovered-row" disabled={!canEdit} onClick={() => selectDiscovered(x.id, x.name)}>
             <span>{cli ? (cliMediaEntry(cli, x.id)?.modality === 'image' ? '图片 · ' : '视频 · ') : ''}{x.name}</span><em>使用</em>
           </button>)}</div>
       </section>}
-     {connectionId && <section className="gw-model-section"><div className="gw-card-head"><div><h2>已添加的模型</h2><p>{cli ? '每次只验证一项能力，确认后可能扣费。已通过的能力才会出现在节点中。' : '普通能力验证与 Agent 工具调用验证分别记录；文本生成验证本身不代表支持 Agent。'}</p></div><div className="gw-actions"><input className="gw-input gw-search" value={query} aria-label="搜索模型" placeholder="搜索模型" onChange={(e) => setQuery(e.target.value)} />{selected.size > 0 && <button className="btn-ghost small danger" disabled={busy} onClick={() => void deleteModels([...selected])}>删除所选（{selected.size}）</button>}</div></div><div className="gw-models">{visibleModels.map((x) => {
+     {connectionId && <section className="gw-model-section"><div className="gw-card-head"><div><h2>已添加的模型</h2><p>{cli ? '每次只验证一项能力，确认后可能扣费。已通过的能力才会出现在节点中。' : '普通能力验证与 Agent 工具调用验证分别记录；文本生成验证本身不代表支持 Agent。'}</p></div><div className="gw-actions"><input className="gw-input gw-search" value={query} aria-label="搜索模型" placeholder="搜索模型" onChange={(e) => updateQuery(e.target.value)} />{selected.size > 0 && <button className="btn-ghost small danger" disabled={!canEdit} onClick={() => void deleteModels([...selected])}>删除所选（{selected.size}）</button>}</div></div><div className="gw-models">{visibleModels.map((x) => {
   const imageInput = x.capabilities.some((capability) => capability.operation === 'text.generate' && capability.acceptedAssetKinds.includes('image'))
   const audioInput = x.capabilities.some((capability) => capability.operation === 'text.generate' && capability.acceptedAssetKinds.includes('audio'))
   const status = x.capabilities.every((capability) => x.validation[capability.operation]?.status === 'verified') ? 'verified' : x.capabilities.some((capability) => x.validation[capability.operation]?.status === 'failed' || x.validation[capability.operation]?.status === 'unsupported') ? 'failed' : 'pending'
   const toolStatus = x.agentToolCallingValidation?.status === 'verified' ? 'verified' : ['failed', 'unsupported'].includes(x.agentToolCallingValidation?.status ?? '') ? 'failed' : 'pending'
-  return <article className="gw-model-card" key={x.id}><input aria-label={`选择 ${x.name}`} type="checkbox" checked={selected.has(x.id)} onChange={() => toggle(x.id)} /><div className="gw-model-card-main"><strong title={x.name}>{x.name}</strong><span className="gw-model-card-meta">{x.modelId} · {categories.find((item) => item.value === categoryOf(x))?.label}{imageInput ? ' · 可接收图片' : ''}{audioInput ? ' · 可接收音频' : ''}{!cli && <em className={`gw-status gw-status-${status}`}>普通能力：{status === 'verified' ? '已验证' : status === 'failed' ? '验证失败' : '待验证'}</em>}{x.capabilities.some((capability) => capability.operation === 'text.generate') && <em className={`gw-status gw-status-${toolStatus}`}>Agent 工具：{toolStatus === 'verified' ? '已验证' : toolStatus === 'failed' ? '验证失败' : '待验证'}</em>}</span>
+  return <article className="gw-model-card" key={x.id}><input aria-label={`选择 ${x.name}`} type="checkbox" disabled={!canEdit} checked={selected.has(x.id)} onChange={() => toggle(x.id)} /><div className="gw-model-card-main"><strong title={x.name}>{x.name}</strong><span className="gw-model-card-meta">{x.modelId} · {categories.find((item) => item.value === categoryOf(x))?.label}{imageInput ? ' · 可接收图片' : ''}{audioInput ? ' · 可接收音频' : ''}{!cli && <em className={`gw-status gw-status-${status}`}>普通能力：{status === 'verified' ? '已验证' : status === 'failed' ? '验证失败' : '待验证'}</em>}{x.capabilities.some((capability) => capability.operation === 'text.generate') && <em className={`gw-status gw-status-${toolStatus}`}>Agent 工具：{toolStatus === 'verified' ? '已验证' : toolStatus === 'failed' ? '验证失败' : '待验证'}</em>}</span>
     {cli && <div className="gw-model-card-meta">{x.capabilities.map(({ operation }) => {
       const proof = x.validation[operation]?.status
       const label = operationLabels[operation] ?? operation
       const state = proof === 'verified' ? '已验证' : proof === 'failed' || proof === 'unsupported' ? '验证失败' : proof === 'validating' ? '验证中' : '待验证'
-      return <button key={operation} className="btn-ghost small" disabled={busy} title={x.validation[operation]?.message}
+      return <button key={operation} className="btn-ghost small" disabled={!canEdit} title={x.validation[operation]?.message}
         aria-label={`验证 ${x.name} ${label}`} onClick={() => void validateModel(x, operation)}>{label} · {state}</button>
     })}</div>}
-    </div><div className="gw-model-card-actions">{!cli && <button className="gw-icon-action" title="验证已声明能力"  aria-label={`验证模型 ${x.name}`} disabled={busy} onClick={() => void validateModel(x)}><Icon name="check" size={15} /></button>}{x.capabilities.some((capability) => capability.operation === 'text.generate') && <button className="gw-verify-tool-button" aria-label={`验证 Agent 工具调用 ${x.name}`} disabled={busy} onClick={() => void validateAgentToolCalling(x)}>Agent验证</button>}<button className="gw-icon-action" title="编辑" aria-label={`编辑模型 ${x.name}`} disabled={busy} onClick={() => editModel(x)}><Icon name="edit" size={15} /></button><button className="gw-icon-action is-danger" title="删除" aria-label={`删除模型 ${x.name}`} disabled={busy} onClick={() => void deleteModels([x.id])}><Icon name="trash" size={15} /></button></div></article>
+    </div><div className="gw-model-card-actions">{!cli && <button className="gw-icon-action" title="验证已声明能力"  aria-label={`验证模型 ${x.name}`} disabled={!canEdit} onClick={() => void validateModel(x)}><Icon name="check" size={15} /></button>}{x.capabilities.some((capability) => capability.operation === 'text.generate') && <button className="gw-verify-tool-button" aria-label={`验证 Agent 工具调用 ${x.name}`} disabled={!canEdit} onClick={() => void validateAgentToolCalling(x)}>Agent验证</button>}<button className="gw-icon-action" title="编辑" aria-label={`编辑模型 ${x.name}`} disabled={!canEdit} onClick={() => editModel(x)}><Icon name="edit" size={15} /></button><button className="gw-icon-action is-danger" title="删除" aria-label={`删除模型 ${x.name}`} disabled={!canEdit} onClick={() => void deleteModels([x.id])}><Icon name="trash" size={15} /></button></div></article>
 })}{!visibleModels.length && <div className="gw-empty big">{query ? '没有匹配的模型' : cli ? '请选择并添加模型，然后按需验证。' : '还没有模型。可手动添加，或从 URL 拉取可用模型。'}</div>}</div></section>}</main></div>
   </div></ModalShell>)
 }

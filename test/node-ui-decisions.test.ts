@@ -1213,7 +1213,8 @@ describe('v1.2 §16.28 3D 预演台：读文档真值、连线数上按钮、只
     expect(nodeCardView).toContain(".open('contract', shape.id, 'settings')")
     expect(nodeCardView).not.toMatch(/nodeType === 'director'/)
     // 标题与 openNodePanel 的去向必须一致，否则 tooltip 是假提示。
-    expect(nodeCardView).toContain('title="查看输入输出说明"')
+    expect(nodeCardView).toContain('title="查看节点详情与设置"')
+    expect(nodeCardView).toContain('aria-label="打开节点说明"')
     for (const source of [studio, studioCard, studioExecutor, stripComments(nodeCardView)]) {
       expect(source).not.toContain('导演台')
     }

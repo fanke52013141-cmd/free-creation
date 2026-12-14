@@ -1,7 +1,6 @@
 // 模型供应商设置面板：配置 BaseURL / API Key / 模型列表（M4 网关）
 // 配置存主进程 SQLite（providers 表），渲染端只经 IPC 读写，密钥不落渲染层存储
-import { useEffect, useRef, useState } from 'react'
-import { stopEventPropagation } from 'tldraw'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import {
   PROVIDER_SPECS,
   type GatewayModelInfo,
@@ -112,8 +111,28 @@ export function ProviderSettingsPanel(): React.JSX.Element | null {
   const close = useGatewayStore((s) => s.closeSettings)
   const openCatalog = useGatewayStore((s) => s.openCatalog)
   const [providers, setProviders] = useState<ProviderSummary[]>([])
+  const [providerPhase, setProviderPhase] = useState<'loading' | 'ready' | 'error'>('loading')
+  const [previousOpen, setPreviousOpen] = useState(open)
+  if (previousOpen !== open) {
+    setPreviousOpen(open)
+    setProviderPhase('loading')
+  }
+  const [providerError, setProviderError] = useState('')
+  const [credentialIssue, setCredentialError] = useState<{
+    scope: string
+    field: 'url' | 'key'
+    message: string
+  } | null>(null)
+  const urlRef = useRef<HTMLInputElement>(null)
+  const keyRef = useRef<HTMLInputElement>(null)
+  const pickerSearchRef = useRef<HTMLInputElement>(null)
+  const pickerTrigger = useRef<HTMLButtonElement>(null)
+  const draftId = useRef<string | undefined>(undefined)
+  const deleting = useRef(false)
 
   const [draft, setDraft] = useState<Draft | null>(null)
+  const credentialScope = JSON.stringify([draft?.id, draft?.specId])
+  const credentialError = credentialIssue?.scope === credentialScope ? credentialIssue : null
   const [picking, setPicking] = useState(false)
   const [selecting, setSelecting] = useState(false)
   const [selectedProviderIds, setSelectedProviderIds] = useState<Set<string>>(new Set())
@@ -164,10 +183,34 @@ export function ProviderSettingsPanel(): React.JSX.Element | null {
     ) : null
 
   const settingsGeneration = useRef(0)
-  const loadSettingsProviders = async (): Promise<void> => {
+  const providerReady = useRef(false)
+  const loadSettingsProviders = useCallback((): Promise<void> => {
     const generation = ++settingsGeneration.current
-    const result = await window.api.gateway.listProviders()
-    if (result.ok && generation === settingsGeneration.current) setProviders(result.data)
+    providerReady.current = false
+    const current = (): boolean =>
+      generation === settingsGeneration.current && useGatewayStore.getState().settingsOpen
+    return Promise.resolve().then(() => current() ? window.api.gateway.listProviders() : undefined
+    ).then((result) => {
+      if (!result || !current()) return
+      if (!result.ok) {
+        setProviderPhase('error')
+        return
+      }
+      setProviders(result.data)
+      setSelectedProviderIds((ids) => new Set([...ids].filter((id) =>
+        result.data.some((item) => item.id === id &&
+          !(cliProtocolForSpec(item.specId) && item.models.some((model) => !!model.operations?.length)))
+      )))
+      providerReady.current = true
+      setProviderPhase('ready')
+    }).catch(() => {
+      if (current()) setProviderPhase('error')
+    })
+  }, [])
+
+  const refreshSettingsProviders = async (): Promise<void> => {
+    setProviderPhase('loading')
+    await loadSettingsProviders()
   }
 
   const beginProviderTransfer = (mode: 'import' | 'export'): void => {
@@ -224,7 +267,7 @@ export function ProviderSettingsPanel(): React.JSX.Element | null {
           return
         }
         finishProviderTransfer()
-        await loadSettingsProviders()
+        await refreshSettingsProviders()
         void useGatewayStore.getState().load(true)
         toast(`已导入 ${result.data.count} 个供应商（新增 ${result.data.added}，更新 ${result.data.updated}）`)
       }
@@ -235,18 +278,18 @@ export function ProviderSettingsPanel(): React.JSX.Element | null {
     }
   }
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!open) return
-    let active = true
-    void window.api.gateway.listProviders().then((result) => {
-      if (active && result.ok) setProviders(result.data)
-    })
-    // P2：发放入口只对具备 credentials.export 能力的授权（模型密钥发放员）可见。
-    // 配置导入导出不再依赖授权能力：自用/发行版都可直接导出模型配置。
+    void loadSettingsProviders()
     return () => {
-      active = false
+      ++settingsGeneration.current
+      providerReady.current = false
     }
-  }, [open])
+  }, [open, loadSettingsProviders])
+  useLayoutEffect(() => {
+    draftId.current = draft?.id
+  }, [draft?.id])
+
 
   // The shell owns Esc. Clear nested state on any external panel close too;
   // otherwise React can mount a dormant password dialog under its own parent.
@@ -262,9 +305,45 @@ export function ProviderSettingsPanel(): React.JSX.Element | null {
   if (!open) return null
 
   const cliProtocol = draft && cliProtocolForSpec(draft.specId)
+  const controlsLocked = providerPhase !== 'ready' || busy !== null
+  const filteredFetched = fetchedModels.filter((id) =>
+    id.toLowerCase().includes(modelSearch.trim().toLowerCase())
+  )
+  const canAddModel = !cliProtocol || (
+    !draft.models.some((model) => !model.id) &&
+    cliMediaCatalog(cliProtocol).some((entry) => !draft.models.some((model) => model.id === entry.id))
+  )
+  const closeModelPicker = (): void => {
+    setModelPickerOpen(false)
+    window.requestAnimationFrame(() => {
+      const trigger = pickerTrigger.current
+      if (useGatewayStore.getState().settingsOpen && trigger?.isConnected)
+        trigger.focus({ preventScroll: true })
+    })
+  }
+  const checkCredentials = (config: Draft): boolean => {
+    setCredentialError(null)
+    if (driverForSpec(config.specId) === 'local-cli') return true
+    if (!config.baseURL.trim()) {
+      setCredentialError({ scope: credentialScope, field: 'url', message: '请先填写 Base URL。' })
+      urlRef.current?.focus()
+      return false
+    }
+    if (!config.apiKey.trim() && !config.hasApiKey) {
+      setCredentialError({
+        scope: credentialScope,
+        field: 'key',
+        message: config.specId === 'vidu' ? '请先填写 Vidu Token。' : '请先填写 API Key。'
+      })
+      keyRef.current?.focus()
+      return false
+    }
+    return true
+  }
   const patch = (p: Partial<Draft>): void => setDraft((d) => (d ? { ...d, ...p } : d))
 
   const changeSpec = (specId: ProviderSpecId): void => {
+    setCredentialError(null)
     const spec = PROVIDER_SPECS.find((s) => s.id === specId)
     setDraft((d) =>
       d
@@ -284,12 +363,10 @@ export function ProviderSettingsPanel(): React.JSX.Element | null {
   }
 
   const save = async (): Promise<void> => {
-    if (!draft) return
+    if (!draft || controlsLocked || !providerReady.current) return
+    setProviderError('')
     if (!draft.name.trim()) return toast('供应商名称不能为空')
-    // 本机 CLI 通道（即梦）没有 Base URL / API Key，凭据是机器上的登录态。
-    const localCli = driverForSpec(draft.specId) === 'local-cli'
-    if (!localCli && !draft.baseURL.trim()) return toast('Base URL 不能为空')
-    if (!localCli && !draft.apiKey.trim() && !draft.hasApiKey) return toast('API Key 不能为空')
+    if (!checkCredentials(draft)) return
     if (!draft.models.length) return toast('至少添加一个模型')
     const modelsForSave = cliProtocol ? normalizeModelsForSpec(draft.models, draft.specId) : draft.models
     if (cliProtocol && modelsForSave.length !== draft.models.length) return toast('请先选择有效的 CLI 模型')
@@ -311,18 +388,18 @@ export function ProviderSettingsPanel(): React.JSX.Element | null {
       const next = current.filter((provider) => provider.id !== res.data.id)
       return [...next, res.data]
     })
-    void loadSettingsProviders()
+    void refreshSettingsProviders()
     void useGatewayStore.getState().load(true)
     toast(cliProtocol ? '连接已保存。请到「模型管理与验证」单独验证需要的能力。' : '供应商已保存')
   }
 
   const test = async (): Promise<void> => {
-    if (!draft) return
-    const localCli = driverForSpec(draft.specId) === 'local-cli'
-    if (!localCli && (!draft.baseURL.trim() || (!draft.apiKey.trim() && !draft.hasApiKey))) {
-      return toast('请先填写 Base URL 与 API Key')
-    }
+    if (!draft || controlsLocked || !providerReady.current) return
+    setProviderError('')
+    if (!checkCredentials(draft)) return
+    const generation = settingsGeneration.current
     setBusy('test')
+    try {
     setTestMsg('')
     const res = await window.api.gateway.testProvider({
       id: draft.id,
@@ -332,7 +409,7 @@ export function ProviderSettingsPanel(): React.JSX.Element | null {
       apiKey: draft.apiKey.trim() || undefined,
       models: draft.models
     })
-    setBusy(null)
+    if (generation !== settingsGeneration.current || !useGatewayStore.getState().settingsOpen) return
     if (!res.ok) {
       setTestMsg(`测试失败：${res.error.message}`)
       return
@@ -346,6 +423,11 @@ export function ProviderSettingsPanel(): React.JSX.Element | null {
     setPickedModelIds(new Set())
     setModelSearch('')
     setModelPickerOpen(true)
+    } catch {
+      if (generation === settingsGeneration.current) setTestMsg('读取模型列表失败，请重试。')
+    } finally {
+      setBusy(null)
+    }
   }
 
   const addPickedModels = (): void => {
@@ -356,7 +438,7 @@ export function ProviderSettingsPanel(): React.JSX.Element | null {
         ...[...pickedModelIds].map((id) => ({ id, modality: modalitiesForSpec(draft.specId)[0] }))
       ]
     })
-    setModelPickerOpen(false)
+    closeModelPicker()
     setPickedModelIds(new Set())
   }
 
@@ -426,25 +508,40 @@ export function ProviderSettingsPanel(): React.JSX.Element | null {
   }
 
   const remove = async (): Promise<void> => {
-    if (!draft?.id) return
-    if (
-      !(await useConfirmStore.getState().confirm({
-        title: `删除供应商「${draft.name}」`,
-        message: '删除后需重新配置才能使用该供应商。',
-        confirmText: '删除',
-        danger: true
-      }))
-    )
-      return
+    if (!draft?.id || controlsLocked || deleting.current || !providerReady.current) return
+    const targetId = draft.id
+    const generation = settingsGeneration.current
+    if (!(await useConfirmStore.getState().confirm({
+      title: '删除供应商「' + draft.name + '」',
+      message: '删除后需重新配置才能使用该供应商。',
+      confirmText: '删除',
+      danger: true
+    }))) return
+    if (!providerReady.current || generation !== settingsGeneration.current ||
+      draftId.current !== targetId || deleting.current) return
+    deleting.current = true
     setBusy('delete')
-    const res = await window.api.gateway.deleteProvider(draft.id)
-    setBusy(null)
-    if (res.ok) {
-      setDraft(null)
-      setProviders((current) => current.filter((provider) => provider.id !== draft.id))
-      void loadSettingsProviders()
+    setProviderError('')
+    try {
+      const res = await window.api.gateway.deleteProvider(targetId)
+      if (!res.ok || !res.data) {
+        const message = res.ok ? '未删除所选供应商，请重试。' : '删除供应商失败：' + res.error.message
+        setProviderError(message)
+        toast(message)
+        return
+      }
+      if (draftId.current === targetId) setDraft(null)
+      setProviders((current) => current.filter((provider) => provider.id !== targetId))
+      void refreshSettingsProviders()
       void useGatewayStore.getState().load(true)
       toast('供应商已删除')
+    } catch {
+      const message = '删除结果未确认，请重新读取供应商列表后核对。'
+      setProviderError(message)
+      toast(message)
+    } finally {
+      deleting.current = false
+      setBusy(null)
     }
   }
 
@@ -463,7 +560,8 @@ export function ProviderSettingsPanel(): React.JSX.Element | null {
   }
 
   const deleteSelectedProviders = async (): Promise<void> => {
-    if (!selectedProviderIds.size) return
+    if (!selectedProviderIds.size || controlsLocked || deleting.current || !providerReady.current) return
+    const generation = settingsGeneration.current
     if (
       !(await useConfirmStore.getState().confirm({
         title: `删除 ${selectedProviderIds.size} 个供应商`,
@@ -473,15 +571,18 @@ export function ProviderSettingsPanel(): React.JSX.Element | null {
       }))
     )
       return
+    if (generation !== settingsGeneration.current || !providerReady.current || deleting.current) return
+    deleting.current = true
     setBusy('delete')
     const results = await Promise.allSettled(
       [...selectedProviderIds].map((providerId) => window.api.gateway.deleteProvider(providerId))
     )
+    deleting.current = false
     setBusy(null)
     void useGatewayStore.getState().load(true)
     if (results.some((result) => result.status === 'rejected' || !result.value.ok || !result.value.data)) {
       toast('部分供应商删除失败，请重试')
-      void loadSettingsProviders()
+      void refreshSettingsProviders()
       return
     }
     ++settingsGeneration.current
@@ -499,7 +600,7 @@ export function ProviderSettingsPanel(): React.JSX.Element | null {
       ariaLabel="模型供应商"
       className="gw-provider-shell"
       bodyClassName="modal-shell-body--flush"
-      onClose={modelPickerOpen ? () => setModelPickerOpen(false) : close}
+      onClose={close}
       headerActions={
         <button className="btn-ghost small" onClick={openCatalog}>
           模型管理与验证
@@ -517,6 +618,7 @@ export function ProviderSettingsPanel(): React.JSX.Element | null {
                     className="gw-spec-btn"
                     aria-label={s.desc}
                     onClick={() => {
+                      setCredentialError(null)
                       setDraft(newDraft(s.id))
                       setPicking(false)
                       setTestMsg('')
@@ -540,12 +642,13 @@ export function ProviderSettingsPanel(): React.JSX.Element | null {
               </div>
             ) : !selecting ? (
               <div className="gw-side-toolbar gw-side-actions">
-                <button className="gw-add" onClick={() => setPicking(true)}>
+                <button className="gw-add" disabled={controlsLocked} onClick={() => { setPicking(true); setProviderError('') }}>
                   <Icon name="add" size={14} />
                   新建
                 </button>
                 <button
                   className="gw-select-toggle"
+                  disabled={controlsLocked}
                   onClick={() => {
                     setSelecting(true)
                     setSelectedProviderIds(new Set())
@@ -564,14 +667,16 @@ export function ProviderSettingsPanel(): React.JSX.Element | null {
                     <label className="gw-item gw-item-selectable" key={p.id}>
                       <input
                         type="checkbox"
-                        disabled={!!cliProtocolForSpec(p.specId) && p.models.some((model) => !!model.operations?.length)}
+                        disabled={controlsLocked || (!!cliProtocolForSpec(p.specId) && p.models.some((model) => !!model.operations?.length))}
                         checked={selectedProviderIds.has(p.id)}
                         onChange={() => toggleProviderSelection(p.id)}
                       />
                       <span>
-                        <span className="gw-item-name">{p.name}</span>
+                        <span className="gw-item-name" title={p.name}>{p.name}</span>
                         <span className="gw-item-sub">
                           {specLabel(p.specId)} · {p.models.length} 模型
+                          {!!cliProtocolForSpec(p.specId) && p.models.some((model) => !!model.operations?.length) &&
+                            ' · 已验证，请在模型管理与验证中维护'}
                         </span>
                       </span>
                     </label>
@@ -579,19 +684,21 @@ export function ProviderSettingsPanel(): React.JSX.Element | null {
                     <button
                       key={p.id}
                       className={`gw-item ${draft?.id === p.id ? 'active' : ''}`}
+                      disabled={controlsLocked}
                       onClick={() => {
                         if (cliProtocolForSpec(p.specId) && p.models.some((model) => !!model.operations?.length)) {
                           useGatewayStore.getState().openCatalogFor(p.id)
                           return
                         }
                         setDraft(draftFromConfig(p))
+                        setProviderError('')
                         setPicking(false)
                         setTestMsg('')
                         setProbe(null)
                         setExpanded(null)
                       }}
                     >
-                      <span className="gw-item-name">{p.name}</span>
+                      <span className="gw-item-name" title={p.name}>{p.name}</span>
                       <span className="gw-item-sub">
                         {specLabel(p.specId)} · {p.models.length} 模型
                       </span>
@@ -638,7 +745,12 @@ export function ProviderSettingsPanel(): React.JSX.Element | null {
             )}
           </div>
           <div className="gw-main">
-            {selecting ? (
+            {providerPhase === 'loading' && <p role="status" className="gw-load-state">正在读取供应商配置…</p>}
+            {providerPhase === 'error' && <div role="alert" className="gw-load-state">
+              未能读取供应商。{providers.length > 0 && '上次的列表只供查看，暂不能操作。'}
+              <button type="button" className="btn-ghost small" onClick={() => void refreshSettingsProviders()}>重新读取</button>
+            </div>}
+            {providerPhase !== 'ready' ? null : selecting ? (
               <div className="gw-empty big">
                 <p>勾选要管理的供应商</p>
                 <p className="dim">删除会同时清除 API Key 与模型配置。</p>
@@ -676,24 +788,33 @@ export function ProviderSettingsPanel(): React.JSX.Element | null {
                       <label className="gw-row">
                         <span className="gw-label">Base URL</span>
                         <input
+                          ref={urlRef}
                           className="gw-input"
                           value={draft.baseURL}
                           spellCheck={false}
                           placeholder="https://…（以 /v1 结尾）"
-                          onChange={(e) => patch({ baseURL: e.target.value })}
+                          aria-invalid={credentialError?.field === 'url' || undefined}
+                          aria-describedby={credentialError?.field === 'url' ? 'gw-credential-error' : undefined}
+                          onChange={(e) => { setCredentialError(null); patch({ baseURL: e.target.value }) }}
                         />
                       </label>
                       <label className="gw-row">
                         <span className="gw-label">{draft.specId === 'vidu' ? 'Vidu Token' : 'API Key'}</span>
                         <input
+                          ref={keyRef}
                           className="gw-input"
                           type="password"
                           value={draft.apiKey}
                           spellCheck={false}
                           placeholder={draft.hasApiKey ? '留空则保持不变' : draft.specId === 'vidu' ? '粘贴本机 Vidu Token' : 'sk-…'}
-                          onChange={(e) => patch({ apiKey: e.target.value })}
+                          aria-invalid={credentialError?.field === 'key' || undefined}
+                          aria-describedby={credentialError?.field === 'key' ? 'gw-credential-error' : undefined}
+                          onChange={(e) => { setCredentialError(null); patch({ apiKey: e.target.value }) }}
                         />
                       </label>
+                      {credentialError && <p id="gw-credential-error" className="gw-provider-error gw-credential-error" role="alert">
+                        {credentialError.message}
+                      </p>}
                       {draft.hasApiKey && (
                         <p className="gw-key-preview">
                           已保存：<b>{draft.apiKeyPreview ?? '•••••…•••••'}</b>
@@ -708,6 +829,8 @@ export function ProviderSettingsPanel(): React.JSX.Element | null {
                   <span className="gw-label gw-model-count">模型列表 · {draft.models.length}</span>
                   <button
                     className="btn-ghost small"
+                    disabled={controlsLocked || !canAddModel}
+                    title={!canAddModel ? '模型已全部添加，或有一行尚未选择。' : undefined}
                     onClick={() =>
                       patch({
                         models: [
@@ -723,6 +846,9 @@ export function ProviderSettingsPanel(): React.JSX.Element | null {
                     </>
                   </button>
                 </div>
+                {!canAddModel && <p className="gw-capability">
+                  {draft.models.some((model) => !model.id) ? '请先选完当前空行。' : '该 CLI 的可选模型已全部添加。'}
+                </p>}
                 <div className="gw-model-column-head">
                   <span>模型名称</span>
                   <span>显示名称</span>
@@ -890,10 +1016,12 @@ export function ProviderSettingsPanel(): React.JSX.Element | null {
                     </div>
                   )}
 
+                {providerError && <p className="gw-provider-error" role="alert">{providerError}</p>}
                 <div className="gw-foot">
                   <button
+                    ref={pickerTrigger}
                     className="btn-ghost"
-                    disabled={busy !== null}
+                    disabled={controlsLocked}
                     onClick={() => void test()}
                   >
                     {busy === 'test'
@@ -918,8 +1046,8 @@ export function ProviderSettingsPanel(): React.JSX.Element | null {
                     )}
                     {draft.id && (
                       <button
-                        className="btn-ghost danger-text"
-                        disabled={busy !== null}
+                        className="btn-ghost danger-text gw-delete-provider"
+                        disabled={controlsLocked}
                         onClick={() => void remove()}
                       >
                         删除供应商
@@ -927,7 +1055,7 @@ export function ProviderSettingsPanel(): React.JSX.Element | null {
                     )}
                     <button
                       className="btn-primary"
-                      disabled={busy !== null}
+                      disabled={controlsLocked}
                       onClick={() => void save()}
                     >
                       {busy === 'save' ? '保存中…' : '保存'}
@@ -935,75 +1063,48 @@ export function ProviderSettingsPanel(): React.JSX.Element | null {
                   </div>
                 </div>
                 {modelPickerOpen && (
-                  <div
-                    className="gw-model-picker-mask"
-                    role="presentation"
-                    onPointerDown={(event) => stopEventPropagation(event)}
-                    onClick={(event) => {
-                      stopEventPropagation(event)
-                      if (event.target === event.currentTarget) setModelPickerOpen(false)
-                    }}
-                  >
-                    <section
-                      className="gw-model-picker"
-                      role="dialog"
-                      aria-modal="true"
-                      aria-label="选择要添加的模型"
-                    >
-                      <div className="gw-models-head">
-                        <span className="gw-label">选择要添加的模型</span>
-                        <button
-                          className="icon-btn"
-                          onClick={() => setModelPickerOpen(false)}
-                          aria-label="关闭"
-                        >
-                          ×
-                        </button>
-                      </div>
-                      <input
-                        className="gw-input"
-                        autoFocus
-                        aria-label="搜索模型 ID"
-                        value={modelSearch}
-                        placeholder="搜索模型 ID"
-                        onChange={(e) => setModelSearch(e.target.value)}
-                      />
-                      <div className="gw-model-picker-list">
-                        {fetchedModels
-                          .filter((id) =>
-                            id.toLowerCase().includes(modelSearch.trim().toLowerCase())
-                          )
-                          .map((id) => (
-                            <label key={id} className="gw-model-picker-item">
-                              <input
-                                type="checkbox"
-                                checked={pickedModelIds.has(id)}
-                                onChange={() =>
-                                  setPickedModelIds((current) => {
-                                    const next = new Set(current)
-                                    next.has(id) ? next.delete(id) : next.add(id)
-                                    return next
-                                  })
-                                }
-                              />
-                              <span>{id}</span>
-                            </label>
-                          ))}
-                      </div>
-                      <div className="gw-foot">
-                        <button className="btn-ghost" onClick={() => setModelPickerOpen(false)}>
-                          取消
-                        </button>
-                        <button
-                          className="btn-primary"
-                          disabled={!pickedModelIds.size}
-                          onClick={addPickedModels}
-                        >
+                  <ModalShell
+                    size="m"
+                    title="选择要添加的模型"
+                    ariaLabel="选择要添加的模型"
+                    className="gw-model-picker-dialog"
+                    initialFocusRef={pickerSearchRef}
+                    onClose={closeModelPicker}
+                    footer={
+                      <>
+                        <button type="button" className={modalBtn('secondary')} onClick={closeModelPicker}>取消</button>
+                        <button type="button" className={modalBtn('primary')} disabled={!pickedModelIds.size} onClick={addPickedModels}>
                           添加所选（{pickedModelIds.size}）
                         </button>
-                      </div>
-                    </section>
-                  </div>
+                      </>
+                    }
+                  >
+                    <input
+                      ref={pickerSearchRef}
+                      className="gw-input"
+                      aria-label="搜索模型 ID"
+                      value={modelSearch}
+                      placeholder="搜索模型 ID"
+                      onChange={(e) => setModelSearch(e.target.value)}
+                    />
+                    <div className="gw-model-picker-list">
+                      {!filteredFetched.length && <p className="gw-empty" role="status">没有匹配的模型，请换个关键词或清空搜索。</p>}
+                      {filteredFetched.map((id) => (
+                        <label key={id} className="gw-model-picker-item">
+                          <input
+                            type="checkbox"
+                            checked={pickedModelIds.has(id)}
+                            onChange={() => setPickedModelIds((current) => {
+                              const next = new Set(current)
+                              next.has(id) ? next.delete(id) : next.add(id)
+                              return next
+                            })}
+                          />
+                          <span>{id}</span>
+                        </label>
+                      ))}
+                    </div>
+                  </ModalShell>
                 )}
               </>
             ) : (
@@ -1012,7 +1113,7 @@ export function ProviderSettingsPanel(): React.JSX.Element | null {
                 <p className="dim">
                   文本和图片：使用 OpenAI 兼容接口，中转站填写 Base URL。
                   <br />
-                  视频：支持 MiniMax H3 和 Seedance。
+                  本机 CLI：Vidu 用 Vidu Token，即梦使用本机登录态。新增后，到「模型管理与验证」启用所需模型能力。
                 </p>
               </div>
             )}
@@ -1154,7 +1255,7 @@ export function ProviderSettingsPanel(): React.JSX.Element | null {
             mode={keysDialog}
             onClose={() => {
               setKeysDialog(null)
-              void loadSettingsProviders()
+              void refreshSettingsProviders()
               void useGatewayStore.getState().load(true)
             }}
           />

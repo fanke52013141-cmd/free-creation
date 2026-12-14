@@ -50,6 +50,7 @@ export function LibraryCategoryEditor({
         }
   )
   const [error, setError] = useState('')
+  const [nameInvalid, setNameInvalid] = useState(false)
   const [busy, setBusy] = useState(false)
   const nameRef = useRef<HTMLInputElement>(null)
   const updateSlot = (id: string, patch: Partial<LibraryNodeSlot>): void =>
@@ -86,6 +87,15 @@ export function LibraryCategoryEditor({
     }))
   const save = async (): Promise<void> => {
     setError('')
+    if (!draft.name.trim()) {
+      setNameInvalid(true)
+      nameRef.current?.focus()
+      return
+    }
+    if (!draft.blueprint.slots.length) return setError('请至少添加一个节点。')
+    if (draft.blueprint.slots.length > 32) return setError('每个分类最多添加 32 个节点。')
+    const missingLabel = draft.blueprint.slots.findIndex((slot) => !slot.label.trim())
+    if (missingLabel >= 0) return setError(`请填写节点 ${missingLabel + 1} 的内容名称。`)
     try {
       const category = parseCategory(draft)
       setBusy(true)
@@ -175,11 +185,20 @@ export function LibraryCategoryEditor({
             <span>分类名称</span>
             <input
               ref={nameRef}
+              aria-label="分类名称"
               maxLength={100}
+              required
+              aria-invalid={nameInvalid}
+              aria-describedby={nameInvalid ? 'library-category-name-error' : undefined}
               value={draft.name}
-              onChange={(e) => setDraft({ ...draft, name: e.target.value })}
+              onChange={(e) => {
+                const name = e.currentTarget.value
+                if (name.trim()) setNameInvalid(false)
+                setDraft({ ...draft, name })
+              }}
               placeholder="例如：品牌角色卡"
             />
+            {nameInvalid && <small className="modal-error" id="library-category-name-error" role="alert">请填写分类名称</small>}
           </label>
           <label className="library-form-field">
             <span>分类说明</span>

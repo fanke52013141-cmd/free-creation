@@ -123,7 +123,7 @@
   transition: background 0.16s ease, color 0.16s ease;
 }
 .library-page-actions .library-primary { flex: 0 0 auto; white-space: nowrap; }
-.library-header-text-btn:hover {
+.library-header-text-btn:hover:not(:disabled) {
   color: #8bdcff;
   background: var(--control-hover);
 }
@@ -371,6 +371,22 @@
   color: var(--muted);
   font-size: 12px;
   white-space: nowrap;
+}
+.library-category-retry {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--txt);
+}
+.library-tool-group .library-batch-status {
+  margin-inline: 6px;
+}
+.library-tool-btn:disabled,
+.library-header-text-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
 }
 .library-category-tabs button {
   flex: 0 0 auto;
@@ -1324,14 +1340,36 @@
   color: var(--txt-dim);
   font-size: 11px;
 }
-.library-component-format select {
-  height: 30px;
-  padding: 0 9px;
-  color: var(--txt);
-  background: var(--card);
-  border: 1px solid var(--line);
-  border-radius: 7px;
-  font-size: 11px;
+.library-component-format .app-select-trigger {
+  flex: 1;
+  min-width: 0;
+  min-height: 32px;
+  padding-inline: 10px;
+  font-size: 12px;
+}
+.library-component-format .app-select-trigger:disabled {
+  color: var(--muted);
+  opacity: 1;
+}
+.library-category-unmapped .library-component-format {
+  margin-block: 8px 12px;
+}
+.library-category-dialog .modal-shell-body > .library-form-group + .library-form-group {
+  margin-top: 12px;
+}
+.library-category-dialog .library-form-field > .modal-error,
+.library-resource-form-dialog .modal-shell-footer-left .modal-error {
+  color: #ff8585;
+}
+.library-resource-form-dialog .modal-shell-footer-left {
+  min-width: 0;
+}
+.library-resource-form-dialog .modal-shell-footer-left .modal-error {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  overflow: hidden;
+  overflow-wrap: anywhere;
 }
 
 /* 分类槽位 */
@@ -1413,6 +1451,36 @@
 .library-picker .assets-grid {
   flex: 1 1 auto;
   min-height: 0;
+}
+.library-picker .asset-card {
+  padding: 0;
+}
+.library-picker-add {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  min-width: 0;
+  width: 100%;
+  height: 100%;
+  padding: 5px;
+  border: none;
+  border-radius: inherit;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  cursor: inherit;
+}
+.library-picker-add:focus-visible {
+  outline: 2px solid var(--control-focus);
+  outline-offset: -2px;
+}
+.library-picker-more {
+  display: flex;
+  grid-column: 1 / -1;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  color: var(--txt-2);
 }
 .library-picker-search {
   display: flex;
@@ -1848,7 +1916,8 @@ body:has(.resource-library-page) .global-toast {
   bottom: 18px;
 }
 .library-empty-state p { overflow-wrap: anywhere; }
-.library-picker .side-panel-empty {
+.library-picker .side-panel-empty,
+.assets-panel > .side-panel-empty[role="alert"] {
   margin-top: 4px;
   display: grid;
   justify-items: center;

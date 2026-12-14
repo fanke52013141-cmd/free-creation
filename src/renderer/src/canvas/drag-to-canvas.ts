@@ -5,7 +5,7 @@ import { create } from 'zustand'
 import type { IconName } from '../components/Icon'
 
 // 位置阈值无法识别右侧资产面板、工具栏和弹层；以松手时的真实命中区域为准。
-function overCanvas(x: number, y: number): boolean {
+export function overCanvas(x: number, y: number): boolean {
   const target = document.elementFromPoint(x, y)
   return Boolean(target?.closest('.tl-canvas, .canvas-group-outline-layer') &&
     !target.closest('.side-panel, .canvas-dock, .dock-search, .node-palette, [role=dialog], [role=menu]'))
@@ -51,7 +51,7 @@ export function useDragToCanvas(): DragToCanvas {
       onDrop: (x: number, y: number) => void,
       canDrop: (x: number, y: number) => boolean = overCanvas
     ): void => {
-      if (e.button !== 0) return
+      if (e.button !== 0 || !e.isPrimary) return
       cancelRef.current?.()
       const source = e.currentTarget
       const pointerId = e.pointerId
@@ -80,7 +80,15 @@ export function useDragToCanvas(): DragToCanvas {
         window.removeEventListener('pointerup', onUp)
         window.removeEventListener('pointercancel', onCancel)
         window.removeEventListener('blur', cleanup)
+        window.removeEventListener('keydown', onKey, true)
         useDragGhostStore.getState().setGhost(null)
+      }
+      const onKey = (event: KeyboardEvent): void => {
+        if (event.key !== 'Escape') return
+        event.preventDefault()
+        event.stopPropagation()
+        suppressClickRef.current = true
+        cleanup()
       }
       const onCancel = (ev: PointerEvent): void => {
         if (ev.pointerId === pointerId) cleanup()
@@ -99,6 +107,7 @@ export function useDragToCanvas(): DragToCanvas {
       window.addEventListener('pointerup', onUp)
       window.addEventListener('pointercancel', onCancel)
       window.addEventListener('blur', cleanup, { once: true })
+      window.addEventListener('keydown', onKey, true)
     },
     []
   )

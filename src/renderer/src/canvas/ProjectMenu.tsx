@@ -17,6 +17,7 @@ interface ProjectMenuProps {
 export function ProjectMenu({ project, onCreateProject, onConfigureWorkspace }: ProjectMenuProps): React.JSX.Element {
   const [open, setOpen] = useState(false)
   const ref = useRef<HTMLDivElement>(null)
+  const triggerRef = useRef<HTMLButtonElement>(null)
   const setHome = useAppStore((s) => s.setHome)
 
   useEffect(() => {
@@ -40,9 +41,11 @@ export function ProjectMenu({ project, onCreateProject, onConfigureWorkspace }: 
     await returnToProjectList(project.id)
   }
 
-  const createNew = (): void => {
+  const openDialog = (show: (() => void) | undefined): void => {
+    // 菜单项会卸载，让 ModalShell 记录仍然可用的返回入口。
+    triggerRef.current?.focus({ preventScroll: true })
     setOpen(false)
-    onCreateProject?.()
+    show?.()
   }
 
   const removeCurrent = async (): Promise<void> => {
@@ -74,6 +77,7 @@ export function ProjectMenu({ project, onCreateProject, onConfigureWorkspace }: 
   return (
     <div className="project-menu" ref={ref}>
       <button
+        ref={triggerRef}
         className="logo-btn"
         aria-label="项目菜单"
         onClick={() => {
@@ -97,7 +101,7 @@ export function ProjectMenu({ project, onCreateProject, onConfigureWorkspace }: 
             <span>全部项目</span>
           </button>
           <div className="node-menu-divider" />
-          <button className="node-menu-item" onClick={() => void createNew()}>
+          <button className="node-menu-item" onClick={() => openDialog(onCreateProject)}>
             <span className="item-icon">
               <Icon name="add" size={17} />
             </span>
@@ -105,10 +109,7 @@ export function ProjectMenu({ project, onCreateProject, onConfigureWorkspace }: 
           </button>
           <button
             className="node-menu-item"
-            onClick={() => {
-              setOpen(false)
-              onConfigureWorkspace?.()
-            }}
+            onClick={() => openDialog(onConfigureWorkspace)}
           >
             <span className="item-icon"><Icon name="settings" size={17} /></span>
             <span>工作台节点设置</span>

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react'
 import { createShapeId, useValue, type Editor, type TLShapeId } from 'tldraw'
 import type { FlowAgentCollaboration, FlowAgentCollaborationView } from '@shared/agent-flow/desktop-tasks'
 import { admitHumanTaskSubmission } from '@shared/agent-flow/human-task-submission'
@@ -16,6 +16,7 @@ import { ModalShell } from '../components/ModalShell'
 import { humanDeliveryText, pendingHumanDelivery } from './human-delivery'
 import { useNodePanelStore } from '../stores/nodePanel'
 import { useConfirmStore } from '../stores/confirm'
+import { useSaveCoordinator } from '../stores/save-coordinator'
 import { useGatewayStore } from '../stores/gateway'
 import { useMediaStore } from '../stores/media'
 import { toast } from '../stores/toast'
@@ -32,6 +33,13 @@ import {
   restoreArchivedDelivery
 } from './flow-rework-reset'
 import type { NodeCardShape } from './NodeCardShape'
+import {
+  collaborationRevision,
+  sameFlowAssetRef,
+  useAgentCollaboration
+} from './use-agent-collaboration'
+
+type CandidatePreview = { status: 'loading' | 'error' } | { status: 'ready'; value: NodeValue }
 import './agent-stage-studio.css'
 
 interface AgentStageStudioProps {
@@ -297,12 +305,26 @@ export function AgentStageStudio({
     [editor, shapeId, deliveryType, pending?.submissionId]
   )
 
-  const [collabView, setCollabView] = useState<FlowAgentCollaborationView | null>(null)
-  const [candidatePreviews, setCandidatePreviews] = useState<Record<string, NodeValue>>({})
+  const isCollab = Boolean(shape && detectStageMode(shape) === 'collab')
+  const { load: collabLoad, reload: loadCollab, replaceView } = useAgentCollaboration(
+    projectId, shapeId, isCollab
+  )
+  const collabView = collabLoad.state === 'ready' ? collabLoad.view : null
+  const revision = collabView ? collaborationRevision(collabView) : ''
+  const [candidatePreviews, setCandidatePreviews] = useState<{
+    view: FlowAgentCollaborationView
+    entries: Record<string, CandidatePreview>
+  }>()
   const draftKey = JSON.stringify([projectId, shapeId])
   const [selectedCandidateId, setSelectedCandidateId] = useStageDraft(editor, draftKey + '/selectedCandidateId')
   const [chatInput, setChatInput] = useStageDraft(editor, draftKey + '/chatInput')
   const [outputDraft, setOutputDraft] = useStageDraft(editor, draftKey + '/outputDraft')
+  const [draftSource, setDraftSource] = useState<FlowAgentCollaborationView | null>(null)
+  if (draftSource !== collabView) {
+    setDraftSource(collabView)
+    if (!outputDraft && collabView?.workingDraft !== undefined)
+      setOutputDraft(collabView.workingDraft)
+  }
   const humanKey = JSON.stringify([projectId, shapeId, deliveryType, deliveryRevision])
   const [typedDraft, setHumanDraft] = useStageDraft(editor, humanKey + '/humanDraft')
   const humanDraft = pending ? humanDeliveryText(pending.value) : typedDraft
@@ -312,78 +334,49 @@ export function AgentStageStudio({
   const composerRef = useRef<HTMLInputElement>(null)
   const [showHistory, setShowHistory] = useState(false)
 
-  // 加载 Agent 协作视图与多模态候选产物预览
-  const loadCollab = useCallback(async () => {
-    if (!shape || shape.props.nodeType !== 'agent' || !window.api?.flowAgentCollaboration) return
-    try {
-      const reply = await window.api.flowAgentCollaboration({ projectId, nodeId: shape.id })
-      if (!reply.ok || !reply.data) {
-        setCollabView(null)
-        return
-      }
-      setCollabView(reply.data)
-      if (reply.data.workingDraft !== undefined) {
-        setOutputDraft((prev) => (prev ? prev : reply.data!.workingDraft ?? ''))
-      }
-      const uniqueCandidates = [
-        ...new Map(reply.data.candidates.map((ref) => [ref.versionId, ref])).values()
-      ]
-      const loaded = await Promise.all(
-        uniqueCandidates.map(async (ref) => {
-          const asset = await window.api.readFlowAsset({ projectId, versionId: ref.versionId })
-          return asset.ok ? ([ref.versionId, asset.data.value as unknown as NodeValue] as const) : null
-        })
-      )
-      const map: Record<string, NodeValue> = {}
-      for (const entry of loaded) {
-        if (entry) map[entry[0]] = entry[1]
-      }
-      setCandidatePreviews(map)
-    } catch {
-      /* ignore */
+  const collaborationScopeKey = JSON.stringify([projectId, shapeId, collabLoad.state, revision])
+  const previewOwner = useRef<{ key: string } | null>(null)
+  const collabActionPending = useRef(false)
+  useLayoutEffect(() => {
+    previewOwner.current = { key: collaborationScopeKey }
+    return () => {
+      previewOwner.current = null
     }
-  }, [projectId, shape])
+  }, [collaborationScopeKey])
+  const selectedCandidate = collabView?.candidates.find(
+    (ref) => ref.versionId === selectedCandidateId
+  )
+  const currentPreviews =
+    candidatePreviews?.view === collabView ? candidatePreviews.entries : {}
+  const selectedPreview = selectedCandidate ? currentPreviews[selectedCandidate.versionId] : undefined
 
   useEffect(() => {
+    if (!collabView) return
+    const owner = previewOwner.current
     let disposed = false
-    if (!shape || shape.props.nodeType !== 'agent' || !window.api?.flowAgentCollaboration) return
-    void (async () => {
-      try {
-        const reply = await window.api.flowAgentCollaboration({ projectId, nodeId: shape.id })
-        if (disposed) return
-        if (!reply.ok || !reply.data) {
-          setCollabView(null)
-          return
+    const valid = (): boolean => !disposed && previewOwner.current === owner
+    const uniqueCandidates = [...new Map(collabView.candidates.map((ref) => [ref.versionId, ref])).values()]
+    for (const ref of uniqueCandidates) {
+      void (async () => {
+        let preview: CandidatePreview = { status: 'error' }
+        try {
+          const asset = await window.api.readFlowAsset({ projectId, versionId: ref.versionId })
+          if (asset.ok && asset.data?.ref && sameFlowAssetRef(ref, asset.data.ref))
+            preview = { status: 'ready', value: asset.data.value as NodeValue }
+        } catch {
+          // Paint a failed preview, never an unverified asset or old candidate.
         }
-        setCollabView(reply.data)
-        if (reply.data.workingDraft !== undefined) {
-          setOutputDraft((prev) => (prev ? prev : reply.data!.workingDraft ?? ''))
-        }
-        const uniqueCandidates = [
-          ...new Map(reply.data.candidates.map((ref) => [ref.versionId, ref])).values()
-        ]
-        const loaded = await Promise.all(
-          uniqueCandidates.map(async (ref) => {
-            const asset = await window.api.readFlowAsset({ projectId, versionId: ref.versionId })
-            return asset.ok
-              ? ([ref.versionId, asset.data.value as unknown as NodeValue] as const)
-              : null
-          })
-        )
-        if (disposed) return
-        const map: Record<string, NodeValue> = {}
-        for (const entry of loaded) {
-          if (entry) map[entry[0]] = entry[1]
-        }
-        setCandidatePreviews(map)
-      } catch {
-        /* ignore */
-      }
-    })()
+        if (valid())
+          setCandidatePreviews((prior) => ({
+            view: collabView,
+            entries: { ...(prior?.view === collabView ? prior.entries : {}), [ref.versionId]: preview }
+          }))
+      })()
+    }
     return () => {
       disposed = true
     }
-  }, [projectId, shape])
+  }, [collabView, collaborationScopeKey, projectId])
 
   if (!shape) return null
 
@@ -412,10 +405,15 @@ export function AgentStageStudio({
     actionKind: FlowAgentCollaboration['action'],
     accepted?: boolean
   ): Promise<void> => {
-    if (!collabView || busy) return
+    if (!collabView || busy || collabActionPending.current) return
+    if (actionKind === 'submit' && (!collabReady ||
+      (selectedCandidateId && (!selectedCandidate || selectedPreview?.status !== 'ready')))) return
+    const owner = previewOwner.current
+    collabActionPending.current = true
     setBusy(true)
     try {
-      await ensureCanvasSaved()
+      await ensureCanvasSaved(projectId)
+      if (!owner || previewOwner.current !== owner) return
       const textPayload =
         actionKind === 'discuss' || actionKind === 'note'
           ? chatInput.trim()
@@ -432,24 +430,25 @@ export function AgentStageStudio({
         ...(actionKind === 'submit'
           ? {
               accepted,
-              selectedOutputs: selectedCandidateId
-                ? collabView.candidates.filter((c) => c.versionId === selectedCandidateId)
-                : []
+              selectedOutputs: selectedCandidate ? [selectedCandidate] : []
             }
           : {})
       })
       if (!reply.ok) {
-        toast(reply.error.message)
+        if (previewOwner.current === owner) toast(reply.error.message)
         return
       }
-      setCollabView(reply.data)
-      if (actionKind === 'discuss' || actionKind === 'note') setChatInput('')
-      if (actionKind === 'submit' && accepted) {
-        setSelectedCandidateId('')
-        setOutputDraft('')
-        toast('已确认交付')
-      }
       const current = editor.getShape(shape.id)
+      if (!current || useSaveCoordinator.getState().deps?.projectId !== projectId) return
+      if (previewOwner.current === owner) {
+        replaceView(reply.data)
+        if (actionKind === 'discuss' || actionKind === 'note') setChatInput('')
+        if (actionKind === 'submit' && accepted) {
+          setSelectedCandidateId('')
+          setOutputDraft('')
+          toast('已确认交付')
+        }
+      }
       editor.updateShape({
         id: shape.id,
         type: 'node-card',
@@ -460,11 +459,11 @@ export function AgentStageStudio({
           detail: { projectId, nodeId: shape.id, task: reply.data.task }
         })
       )
-      await ensureCanvasSaved()
-      await loadCollab()
+      await ensureCanvasSaved(projectId)
     } catch {
-      toast('操作未确认，请重试')
+      if (previewOwner.current === owner) toast('操作未确认，请核对本轮协作记录')
     } finally {
+      collabActionPending.current = false
       setBusy(false)
       if (actionKind === 'discuss' || actionKind === 'note') {
         requestAnimationFrame(() => {
@@ -567,10 +566,14 @@ export function AgentStageStudio({
 
   // ── 通用单步运行（AI 执行 / 审核） ──
   const runThisStage = async (): Promise<void> => {
-    if (busy) return
+    if (busy || (mode === 'collab' && (collabLoad.state !== 'empty' || collabActionPending.current)))
+      return
+    const owner = previewOwner.current
+    if (mode === 'collab') collabActionPending.current = true
     setBusy(true)
     try {
-      await ensureCanvasSaved()
+      await ensureCanvasSaved(projectId)
+      if (mode === 'collab' && (!owner || previewOwner.current !== owner)) return
       const result = await runNodeManually(
         editor,
         projectId,
@@ -586,6 +589,10 @@ export function AgentStageStudio({
     } catch {
       toast('执行未确认')
     } finally {
+      if (mode === 'collab') {
+        collabActionPending.current = false
+        if (previewOwner.current === owner) void loadCollab()
+      }
       setBusy(false)
     }
   }
@@ -679,6 +686,7 @@ export function AgentStageStudio({
   }
 
   const adoptCandidate = (versionId: string, val?: NodeValue): void => {
+    if (busy) return
     setSelectedCandidateId(versionId)
     if (val) {
       if (val.kind === 'json' || val.kind === 'camera') {
@@ -886,8 +894,18 @@ export function AgentStageStudio({
                   />
                 )
               ) : mode === 'collab' ? (
-                selectedCandidateId && candidatePreviews[selectedCandidateId] ? (
-                  <MultimodalValueView value={candidatePreviews[selectedCandidateId]} />
+                selectedCandidateId ? (
+                  selectedPreview?.status === 'ready' ? (
+                    <MultimodalValueView value={selectedPreview.value} />
+                  ) : (
+                    <div className="ass-empty-slot" role="status">
+                      {!selectedCandidate ? '原选候选已不在本轮，请重新采纳。' :
+                        selectedPreview?.status === 'error' ? '已选候选预览读取失败。' : '正在读取已选候选…'}
+                      <button type="button" className="ass-chip-btn" disabled={busy} onClick={() => setSelectedCandidateId('')}>
+                        清除候选选择
+                      </button>
+                    </div>
+                  )
                 ) : (
                   <textarea
                     className="ass-output-editor"
@@ -931,10 +949,17 @@ export function AgentStageStudio({
                 <button
                   type="button"
                   className="ass-primary-cta is-cyan"
-                  disabled={collabView ? !collabReady : busy}
+                  disabled={
+                    busy ||
+                    (collabView
+                      ? !collabReady || Boolean(selectedCandidateId && selectedPreview?.status !== 'ready')
+                      : collabLoad.state !== 'empty')
+                  }
                   onClick={() => void (collabView ? runCollabAction('submit', true) : runThisStage())}
                 >
-                  {collabView ? '确认交付 →' : '启动本步对话'}
+                  {collabView ? '确认交付 →' :
+                    collabLoad.state === 'error' ? '协作状态未确认' :
+                    collabLoad.state === 'loading' ? '正在读取协作状态…' : '启动本步对话'}
                 </button>
               )}
               {mode === 'ai' && (
@@ -1048,7 +1073,18 @@ export function AgentStageStudio({
             <div className="ass-ws-chat">
               <div className="ass-chat-stream">
                 {!collabView ? (
-                  <div className="ass-chat-empty">等待启动本步对话</div>
+                  collabLoad.state === 'error' ? (
+                    <div className="ass-chat-empty">
+                      <p role="alert">未能读取协作记录：{collabLoad.message}</p>
+                      <button type="button" className="ass-ghost-btn" disabled={busy} onClick={() => void loadCollab()}>
+                        重试读取
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="ass-chat-empty" role="status">
+                      {collabLoad.state === 'empty' ? '等待启动本步对话' : '正在读取协作记录…'}
+                    </div>
+                  )
                 ) : (
                   <>
                     {collabView.workingDraft !== undefined && (
@@ -1066,6 +1102,7 @@ export function AgentStageStudio({
                             <button
                               type="button"
                               className="ass-chip-btn is-adopt"
+                              disabled={busy}
                               onClick={() => {
                                 setSelectedCandidateId('')
                                 setOutputDraft(collabView.workingDraft ?? '')
@@ -1080,7 +1117,27 @@ export function AgentStageStudio({
                       </div>
                     )}
 
-                    {Object.entries(candidatePreviews).map(([versionId, val], idx) => (
+                    {[...new Map(collabView.candidates.map((ref) => [ref.versionId, ref])).values()].map(({ versionId }, idx) => {
+                      const item = currentPreviews[versionId]
+                      if (item?.status !== 'ready') return (
+                        <div className="ass-artifact-card" key={versionId}>
+                          <div className="ass-artifact-head">
+                            <span className="ass-artifact-title">候选 #{idx + 1}</span>
+                          </div>
+                          <div className="ass-artifact-body" role={item?.status === 'error' ? 'alert' : 'status'}>
+                            {item?.status === 'error' ? (
+                              <>
+                                候选预览读取失败。
+                                <button type="button" className="ass-chip-btn" disabled={busy} onClick={() => void loadCollab()}>
+                                  重新读取候选
+                                </button>
+                              </>
+                            ) : '正在读取候选…'}
+                          </div>
+                        </div>
+                      )
+                      const val = item.value
+                      return (
                       <div className="ass-artifact-card" key={versionId}>
                         <div className="ass-artifact-head">
                           <span className="ass-artifact-title">
@@ -1103,6 +1160,7 @@ export function AgentStageStudio({
                             <button
                               type="button"
                               className={`ass-chip-btn is-adopt${selectedCandidateId === versionId ? ' is-picked' : ''}`}
+                              disabled={busy}
                               onClick={() => adoptCandidate(versionId, val)}
                             >
                               {selectedCandidateId === versionId ? '✓ 已采纳' : '↗ 采纳到输出'}
@@ -1113,7 +1171,8 @@ export function AgentStageStudio({
                           <MultimodalValueView value={val} />
                         </div>
                       </div>
-                    ))}
+                      )
+                    })}
 
                     {collabView.messages.map((msg) => (
                       <div className="ass-chat-turn" key={msg.eventId}>
@@ -1137,6 +1196,7 @@ export function AgentStageStudio({
                                 <button
                                   type="button"
                                   className="ass-chip-btn is-adopt"
+                                  disabled={busy}
                                   onClick={() => {
                                     setSelectedCandidateId('')
                                     setOutputDraft(msg.reply ?? '')

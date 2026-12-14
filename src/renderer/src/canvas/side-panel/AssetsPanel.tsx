@@ -123,7 +123,9 @@ export function AssetsPanel({
         .getCurrentPageShapes()
         .filter((shape): shape is NodeCardShape => shape.type === 'node-card')
     : []
-  const indexed = buildMediaAssetIndex(assets, shapes)
+  // 刷新失败后 store 仍保留旧数据供已打开的画布读取，面板不得再操作这份缓存。
+  const ready = loaded && !loadFailed
+  const indexed = buildMediaAssetIndex(ready ? assets : [], shapes)
   const sourceOptions = mediaSourceOptions(indexed)
   const filtered = filterMediaAssets(indexed, {
     filter: typeFilter,
@@ -157,7 +159,19 @@ export function AssetsPanel({
     })
   }
   const visible = focusedMediaId ? indexed.filter((asset) => asset.id === focusedMediaId) : filtered
-  const selectedAssets = indexed.filter((item) => selectedIds.has(item.id))
+  const selectedAssets = visible.filter((item) => selectedIds.has(item.id))
+
+  const clearSelection = (): void => {
+    if (selectedIds.size) setSelectedIds(new Set())
+  }
+
+  // 确认对话框停留期间可能恰好发生异步刷新，不能沿用旧列表确认新数据。
+  const listStillCurrent = (): boolean => {
+    const state = useMediaStore.getState()
+    const current = state.projectId === projectId && state.loaded && !state.loadFailed && state.assets === assets
+    if (!current) useToastStore.getState().show('素材列表已变化，请重新选择。')
+    return current
+  }
 
   const handleDelete = async (asset: IndexedMediaAsset): Promise<void> => {
     const confirmed = await useConfirmStore.getState().confirm({
@@ -166,7 +180,7 @@ export function AssetsPanel({
       confirmText: '删除',
       danger: true
     })
-    if (!confirmed) return
+    if (!confirmed || !listStillCurrent()) return
     const deleted = await remove(projectId, asset.id).catch(() => false)
     useToastStore.getState().show(deleted ? '素材已删除' : '删除素材失败')
   }
@@ -184,7 +198,7 @@ export function AssetsPanel({
         confirmText: '删除所选',
         danger: true
       })
-      if (!confirmed) {
+      if (!confirmed || !listStillCurrent()) {
         emitDiagnosticsEvent(
           batchDiagnostics.build(
             'media.batch_delete_cancelled',
@@ -207,6 +221,7 @@ export function AssetsPanel({
       )
       const deletedIds = new Set<string>()
       for (const asset of selectedAssets) {
+        if (useMediaStore.getState().loadFailed) break
         if (await remove(projectId, asset.id).catch(() => false)) deletedIds.add(asset.id)
       }
       setSelectedIds((ids) => new Set([...ids].filter((id) => !deletedIds.has(id))))
@@ -295,7 +310,7 @@ export function AssetsPanel({
   return (
     <div
       className={`side-panel-body assets-panel${
-        selectionMode ? ' assets-panel-selection-mode' : ''
+        selectionMode && !libraryMode ? ' assets-panel-selection-mode' : ''
       }`}
     >
       <div className="assets-source-switch">
@@ -328,7 +343,10 @@ export function AssetsPanel({
           className="assets-search"
           value={keyword}
           placeholder="搜索素材、来源或模型"
-          onChange={(e) => setKeyword(e.currentTarget.value)}
+          onChange={(e) => {
+            clearSelection()
+            setKeyword(e.currentTarget.value)
+          }}
         />
       </label>
 
@@ -341,7 +359,7 @@ export function AssetsPanel({
           type="button"
           className={`assets-toolbar-btn${selectionMode ? ' active' : ''}`}
           aria-pressed={selectionMode}
-          disabled={deleting}
+          disabled={deleting || !ready}
           onClick={toggleSelectionMode}
         >
           <Icon name="check" size={14} />
@@ -366,10 +384,13 @@ export function AssetsPanel({
             type="button"
             className={`asset-filter-tab${typeFilter === tab.key ? ' active' : ''}`}
             aria-pressed={typeFilter === tab.key}
-            onClick={() => setTypeFilter(tab.key)}
+            onClick={() => {
+              if (tab.key !== typeFilter) clearSelection()
+              setTypeFilter(tab.key)
+            }}
           >
             {tab.label}
-            <i className="asset-filter-count">{formatCount(counts[tab.key] ?? 0)}</i>
+            <i className="asset-filter-count">{ready ? formatCount(counts[tab.key] ?? 0) : '—'}</i>
           </button>
         ))}
       </div>
@@ -378,7 +399,10 @@ export function AssetsPanel({
         <AppSelect
           className="assets-filter-select"
           value={sourceNodeId}
-          onChange={(e) => setSourceNodeId(e.currentTarget.value)}
+          onChange={(e) => {
+            clearSelection()
+            setSourceNodeId(e.currentTarget.value)
+          }}
           title="按来源节点筛选"
         >
           <option value="all" data-trigger-label="来源">
@@ -397,7 +421,10 @@ export function AssetsPanel({
         <AppSelect
           className="assets-filter-select"
           value={runStatus}
-          onChange={(e) => setRunStatus(e.currentTarget.value as MediaRunFilter)}
+          onChange={(e) => {
+            clearSelection()
+            setRunStatus(e.currentTarget.value as MediaRunFilter)
+          }}
           title="按运行状态筛选"
         >
           {RUN_STATUS_OPTIONS.map((option) => (
@@ -413,7 +440,10 @@ export function AssetsPanel({
         <AppSelect
           className="assets-filter-select"
           value={timeRange}
-          onChange={(e) => setTimeRange(e.currentTarget.value as MediaTimeFilter)}
+          onChange={(e) => {
+            clearSelection()
+            setTimeRange(e.currentTarget.value as MediaTimeFilter)
+          }}
           title="按时间筛选"
         >
           {TIME_OPTIONS.map((option) => (
@@ -438,7 +468,7 @@ export function AssetsPanel({
 
       {selectionMode && (
         <div className="assets-batch-bar">
-          <span className="assets-batch-count">已选 {selectedIds.size} 个</span>
+          <span className="assets-batch-count">已选 {selectedAssets.length} 个</span>
           <button
             type="button"
             className="assets-batch-btn"
@@ -474,7 +504,19 @@ export function AssetsPanel({
         </button>
       )}
       {loadFailed ? (
-        <p className="side-panel-empty" role="alert">项目素材读取失败，请重新打开面板。</p>
+        <div className="side-panel-empty" role="alert">
+          <span>项目素材读取失败，请重试。</span>
+          <button
+            type="button"
+            className="side-panel-secondary"
+            onClick={() => {
+              clearSelection()
+              void load(projectId)
+            }}
+          >
+            重试
+          </button>
+        </div>
       ) : visible.length === 0 && (
         <p className="side-panel-empty" role="status">
           {!loaded ? '正在读取项目素材…'
@@ -528,7 +570,6 @@ function AssetCard({
   onDragDrop: (x: number, y: number) => void
 }): React.JSX.Element {
   const { startDrag } = useDragToCanvas()
-  const isVisual = asset.kind === 'image' || asset.kind === 'video'
 
   return (
     <article
@@ -539,7 +580,7 @@ function AssetCard({
           e,
           {
             label: asset.name ?? '',
-            ...(isVisual ? { image: mediaUrl(asset.path) } : { icon: kindIcon(asset.kind) })
+            ...(asset.kind === 'image' ? { image: mediaUrl(asset.path) } : { icon: kindIcon(asset.kind) })
           },
           onDragDrop
         )
@@ -564,7 +605,7 @@ function AssetCard({
 
       <div className={`asset-thumb kind-${asset.kind}`}>
         {asset.kind === 'image' && (
-          <img src={mediaUrl(asset.path)} alt={asset.name} loading="lazy" />
+          <img src={mediaUrl(asset.path)} alt={asset.name} loading="lazy" draggable={false} />
         )}
         {asset.kind === 'video' && (
           <>

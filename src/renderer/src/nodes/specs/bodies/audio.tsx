@@ -58,6 +58,7 @@ export function AudioBody({ shape, openPreview }: NodeBodyProps): React.JSX.Elem
   const [duration, setDuration] = useState(0)
   const [currentTime, setCurrentTime] = useState(0)
   const [playing, setPlaying] = useState(false)
+  const [failedPath, setFailedPath] = useState<string | null>(null)
   const [volume, setVolume] = useState(0.75)
   const [muted, setMuted] = useState(false)
   const waveform =
@@ -197,7 +198,14 @@ export function AudioBody({ shape, openPreview }: NodeBodyProps): React.JSX.Elem
           className="audio-playback-element"
           preload="metadata"
           src={mediaUrl(shape.props.mediaPath)}
+          onError={(event) => {
+            if (event.currentTarget.error && event.currentTarget.error.code !== 1) {
+              setFailedPath(shape.props.mediaPath)
+              setPlaying(false)
+            }
+          }}
           onLoadedMetadata={(event) => {
+            setFailedPath(null)
             const nextDuration = event.currentTarget.duration
             if (Number.isFinite(nextDuration)) setDuration(nextDuration)
           }}
@@ -232,11 +240,17 @@ export function AudioBody({ shape, openPreview }: NodeBodyProps): React.JSX.Elem
           >
             {shape.props.title || '音频文件'}
           </button>
-          <span className="audio-asset-timecode" aria-label="当前播放时间与总时长">
-            <span>{formatAudioTime(currentTime)}</span>
-            <span className="audio-asset-time-divider">/</span>
-            <span className="audio-asset-duration">{formatAudioTime(duration)}</span>
-          </span>
+          {failedPath === shape.props.mediaPath ? (
+            <span className="audio-asset-timecode" role="status" title="请检查或替换文件">
+              音频预览不可用
+            </span>
+          ) : (
+            <span className="audio-asset-timecode" aria-label="当前播放时间与总时长">
+              <span>{formatAudioTime(currentTime)}</span>
+              <span className="audio-asset-time-divider">/</span>
+              <span className="audio-asset-duration">{formatAudioTime(duration)}</span>
+            </span>
+          )}
         </div>
 
         <div className="audio-playback-panel">

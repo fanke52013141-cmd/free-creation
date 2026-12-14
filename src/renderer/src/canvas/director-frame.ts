@@ -35,11 +35,10 @@ function getMediaBridge(): MediaBridge {
 }
 
 export function shotAspect(camera: DirectorCamera): { w: number; h: number } {
-  return camera.aspectRatio === '9:16' || camera.aspectRatio === '3:4'
-    ? { w: 720, h: 960 }
-    : camera.aspectRatio === '4:3'
-      ? { w: 960, h: 720 }
-      : { w: 1280, h: 720 }
+  if (camera.aspectRatio === '9:16') return { w: 720, h: 1280 }
+  if (camera.aspectRatio === '3:4') return { w: 720, h: 960 }
+  if (camera.aspectRatio === '4:3') return { w: 960, h: 720 }
+  return { w: 1280, h: 720 }
 }
 
 export function drawShotFrame(canvas: HTMLCanvasElement, shot: DirectorShot, progress = 0): void {

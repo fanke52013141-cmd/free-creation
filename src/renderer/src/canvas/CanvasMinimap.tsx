@@ -409,6 +409,14 @@ export function CanvasBottomDock({ editor }: DockProps): React.JSX.Element {
       <div className="dock-controls">
         <div className="dock-tool-group">
           <div
+            onKeyDown={(event) => {
+              if (!showMap || event.key !== 'Escape' || event.nativeEvent.isComposing) return
+              event.preventDefault()
+              event.stopPropagation()
+              if (hideMapTimerRef.current !== null) window.clearTimeout(hideMapTimerRef.current)
+              hideMapTimerRef.current = null
+              setShowMap(false)
+            }}
             className="dock-minimap-trigger"
             onPointerEnter={revealMinimap}
             onPointerLeave={hideMinimapSoon}

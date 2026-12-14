@@ -585,7 +585,11 @@
   padding-top: 5px;
 }
 
-.video-operations-dialog .video-timeline-input,
+.video-trim-workbench .video-timeline-controls {
+  gap: 8px;
+}
+
+.video-trim-workbench .video-timeline-input,
 .video-operations-duration-badge {
   display: inline-flex;
   align-items: center;
@@ -599,11 +603,11 @@
   white-space: nowrap;
 }
 
-.video-operations-dialog .video-timeline-input > span {
+.video-trim-workbench .video-timeline-input > span {
   min-width: auto;
 }
 
-.video-operations-dialog .video-timeline-input input,
+.video-trim-workbench .video-timeline-input input,
 .video-operations-duration-badge output {
   box-sizing: border-box;
   width: 132px;
@@ -923,7 +927,7 @@
     font-size: 10px;
   }
 
-  .video-operations-dialog .video-timeline-input input,
+  .video-trim-workbench .video-timeline-input input,
   .video-operations-duration-badge output {
     width: 108px;
     font-size: 11px;

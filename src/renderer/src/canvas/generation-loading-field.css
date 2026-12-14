@@ -76,6 +76,14 @@
   background: var(--card);
 }
 
+/* 只有业务显式允许的忙态操作可见。遮罩仍拦截整个正文，未授权的同排按钮保持 disabled。 */
+.node-card-wrap:has(> .node-card .node-standard-action-bar [data-allow-while-busy='true']:enabled)
+  > .node-execution-overlay {
+  bottom: var(--node-standard-action-height);
+  border-bottom-right-radius: 0;
+  border-bottom-left-radius: 0;
+}
+
 .node-execution-overlay > .generation-loading-card {
   width: 100%;
   height: 100%;

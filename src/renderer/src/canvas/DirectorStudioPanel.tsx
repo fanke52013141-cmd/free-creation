@@ -818,7 +818,10 @@ export function DirectorStudioPanel({
               <div
                 className={`director-camera-monitor aspect-${shot.camera.aspectRatio.replace(':', '-')}`}
               >
-                <canvas ref={previewRef} />
+                <canvas
+                  ref={previewRef}
+                  aria-label={`${shot.name} · ${shot.camera.focalLengthMm}mm · ${shot.camera.aspectRatio}`}
+                />
                 {shot.referenceMediaPaths[0] && (
                   <div
                     className="director-reference-overlay"
@@ -827,18 +830,19 @@ export function DirectorStudioPanel({
                     <img src={mediaUrl(shot.referenceMediaPaths[0])} alt="构图参考图" />
                   </div>
                 )}
-                <div className="director-monitor-label">
-                  CAM 01 · {shot.camera.focalLengthMm}mm · {shot.camera.aspectRatio}
-                </div>
               </div>
             )}
-            <div className="director-scene-summary">
-              {shot.scene || '填写画面描述，建立本镜头的预演意图。'}
-            </div>
-            <div className="director-space-status">
-              <Icon name="grid" size={13} />
-              {project.space.message ??
-                '尚未建立空间；可直接布置人物，或点击“生成空间 / 图片视差”。'}
+            <div className="director-viewport-footer">
+              <div className="director-scene-summary" title={shot.scene}>
+                {shot.scene || '填写画面描述，建立本镜头的预演意图。'}
+              </div>
+              <div className="director-space-status">
+                <Icon name="grid" size={13} />
+                <span title={project.space.message}>
+                  {project.space.message ??
+                    '尚未建立空间；可直接布置人物，或点击“生成空间 / 图片视差”。'}
+                </span>
+              </div>
             </div>
             {shotWarnings[0] && (
               <div className="director-warning" role="status">

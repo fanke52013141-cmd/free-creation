@@ -1547,19 +1547,19 @@ export function TimelineBody({ shape }: NodeBodyProps): React.JSX.Element {
     return () => window.removeEventListener('keydown', onKeyDown, true)
   })
 
-  // 全屏编辑：Esc 关闭。若画面内联字幕输入框正在编辑，优先退出内联编辑而非关闭全屏。
-  useEffect(() => {
-    if (!fullscreen) return
-    const onKeyDown = (event: KeyboardEvent): void => {
-      if (event.key !== 'Escape') return
-      if (document.querySelector('[data-tl-sub-inline-edit="true"]')) return
-      event.preventDefault()
-      event.stopPropagation()
-      setFullscreen(false)
+  // 让 ModalShell 统一处理 Esc 和下拉，避免多个捕获监听同时关掉父工作台。
+  const closeTopTimelineLayer = (): void => {
+    const active = document.activeElement
+    if (active instanceof HTMLTextAreaElement && active.dataset.tlSubInlineEdit === 'true') {
+      active.blur()
+      return
     }
-    window.addEventListener('keydown', onKeyDown, true)
-    return () => window.removeEventListener('keydown', onKeyDown, true)
-  }, [fullscreen])
+    if (document.fullscreenElement?.classList.contains('tl-preview-stage')) {
+      void document.exitFullscreen().catch(() => undefined)
+      return
+    }
+    setFullscreen(false)
+  }
 
   // 全屏编辑：拖动分隔条调整时间轴高度（默认正好三条轨道，范围 1 条轨道 ~ 视口的 62%）。
   const beginTimelineResize = (event: React.PointerEvent<HTMLDivElement>): void => {
@@ -1686,7 +1686,7 @@ export function TimelineBody({ shape }: NodeBodyProps): React.JSX.Element {
               ariaLabel="轨道线全屏编辑"
               hideHeader
               bodyClassName="modal-shell-body--flush"
-              onClose={() => setFullscreen(false)}
+              onClose={closeTopTimelineLayer}
             >
               {/* 2026-11-21 弹窗统一：tl-modal 壳退役（编辑台自带工具栏，hideHeader 模式）。 */}
               <div

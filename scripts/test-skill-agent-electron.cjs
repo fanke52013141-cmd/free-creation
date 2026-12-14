@@ -46,7 +46,7 @@ async function clean(directory) {
     await page.getByRole('button', { name: /添加.*AI 处理.*节点/ }).click()
     for (const type of ['chat', 'ai-process']) {
       const card = page.locator(`[data-node-type="${type}"]`).first()
-      await card.locator('..').getByTitle('查看输入输出说明', { exact: true }).click()
+      await card.locator('..').getByTitle('查看节点详情与设置', { exact: true }).click()
       await page.getByRole('tab', { name: '设置', exact: true }).click()
       if (type === 'chat') {
         await page.getByLabel('上传技能文件', { exact: true }).setInputFiles({ name: 'SKILL.md', mimeType: 'text/markdown',

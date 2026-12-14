@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { NodeCardShape } from '@renderer/canvas/NodeCardShape'
+import { nodeContract } from '@shared/agent-access/node-contracts'
 import { buildRunIndex, filterRunIndex } from '@renderer/engine/run-index'
 
 function shape(id: string, title: string, meta: Record<string, unknown>): NodeCardShape {
@@ -88,5 +89,26 @@ describe('跨节点运行索引', () => {
     expect(
       filterRunIndex(entries, { status: 'all', keyword: '', runId: 'run-success' })
     ).toHaveLength(1)
+  })
+
+  it('能搜索真实文本节点只在输出中出现的端口，不搜索正文或旧记录', () => {
+    const outputId = 'out-text'
+    expect(nodeContract('text')?.ports.out.some((port) => port.id === outputId)).toBe(true)
+    const text = shape('shape:actual-text', '文稿', {
+      nodeRun: {
+        ...successfulRun,
+        inputs: {},
+        outputPorts: [null, outputId],
+        outputValues: { [outputId]: [{ kind: 'text', text: '不参与索引的正文' }] }
+      },
+      nodeRunHistory: [{ runId: 'old-run', status: 'success', startedAt: 100, inputs: {} }]
+    })
+    text.props.nodeType = 'text'
+    const entries = buildRunIndex([text])
+    const search = (keyword: string): string[] =>
+      filterRunIndex(entries, { status: 'all', keyword }).map(({ runId }) => runId)
+    expect(search(' OUT-TEXT ')).toEqual(['run-success'])
+    expect(search('不参与索引的正文')).toEqual([])
+    expect(search('old-run')).toEqual(['old-run'])
   })
 })

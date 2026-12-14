@@ -350,3 +350,54 @@
     grid-column: auto;
   }
 }
+
+
+:is(.gw-catalog-shell, .gw-provider-shell) .gw-item {
+  min-width: 0;
+  max-width: 100%;
+}
+
+:is(.gw-catalog-shell, .gw-provider-shell) :is(.gw-item-name, .gw-item-sub, .gw-item-selectable > span) {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+:is(.gw-catalog-shell, .gw-provider-shell) :is(.gw-delete-connection, .gw-delete-provider) {
+  flex: none;
+  white-space: nowrap;
+}
+
+.gw-catalog-shell .gw-card-head > :first-child {
+  min-width: 0;
+}
+
+:is(.gw-catalog-shell, .gw-provider-shell) .gw-load-state {
+  padding: 6px 12px;
+  line-height: 1.5;
+}
+
+:is(.gw-catalog-shell, .gw-provider-shell) .gw-load-state button {
+  margin-left: 6px;
+}
+
+.gw-catalog-shell .gw-model-card-meta {
+  overflow-wrap: anywhere;
+}
+
+
+:is(.gw-catalog-shell, .gw-provider-shell) .gw-item-name,
+.gw-connections .gw-item-sub {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  overflow: hidden;
+}
+
+:is(.gw-catalog-shell, .gw-provider-shell, .gw-model-picker-dialog)
+  :is(.btn-primary, .btn-ghost, .gw-side-add):disabled {
+  opacity: 0.48;
+  box-shadow: none;
+  cursor: not-allowed;
+}

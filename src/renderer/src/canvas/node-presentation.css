@@ -693,6 +693,23 @@
   object-fit: contain;
   pointer-events: none;
 }
+.node-card .node-media-unavailable {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: 8px;
+  color: #22252b;
+  background: #fff;
+  font-size: 12px;
+  line-height: 1.5;
+  text-align: center;
+  pointer-events: none;
+}
+.node-card .video-thumbnail-wrap .node-media-unavailable {
+  color: var(--node-text);
+  background: var(--node-control-bg);
+}
 .node-card .video-thumbnail-wrap .play-badge {
   display: grid;
   place-items: center;
@@ -918,7 +935,58 @@
   border-radius: 8px;
 }
 
-/* Identity stays centered while its explanatory text appears below. */
+/* 白色结果缩略图不随画布换肤。音频没有封面，图标和格式必须始终使用深色。 */
+.node-card .media-result-audio-tile {
+  display: flex;
+  height: 100%;
+  padding: 22px 2px 2px;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  color: #0d0d0d;
+}
+.node-card .media-result-audio-tile small {
+  max-width: 100%;
+  overflow: hidden;
+  color: inherit;
+  font-size: 11px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* 旧样式同时设置了四个定位边，导致「当前」徽标铺满整格。 */
+.node-card .media-result-tile .media-result-selected {
+  right: auto;
+  bottom: auto;
+  pointer-events: none;
+}
+.node-card .media-result-tile-actions {
+  right: 2px;
+  gap: 2px;
+}
+.node-card .media-result-tile-actions .icon-btn {
+  color: #fff;
+  background: rgb(13 13 13 / 82%);
+}
+.node-card .media-result-tile-actions .icon-btn:hover {
+  background: #22252b;
+}
+.node-card .media-result-tile:is(:hover, :focus-within) .media-result-selected {
+  visibility: hidden;
+}
+
+/* 保留原 16:9 主预览；结果网格只占下半区，较多候选在格内滚动。 */
+.node-card .video-thumbnail-wrap > .media-result-collection {
+  flex: 0 1 auto;
+  max-height: calc(56% - 8px);
+  padding: 0 8px;
+}
+.node-card .media-result-grid {
+  min-height: 0;
+  /* 网格高度不够时让整行滚动，不能压扁轨道让固定比例的方格互相盖住。 */
+  align-content: start;
+  grid-auto-rows: max-content;
+}
 .node-card .video-thumbnail-stage {
   display: grid;
   flex: 1 1 0;

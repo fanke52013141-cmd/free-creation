@@ -1,5 +1,5 @@
 import { AppSelect } from '../components/AppSelect'
-import { useRef, useState } from 'react'
+import { useLayoutEffect, useRef, useState } from 'react'
 // 先加载库级基础样式，再加载本表单的局部视觉层，保证同权重规则以局部样式收口。
 import './library.css'
 import './library-forms.css'
@@ -35,6 +35,8 @@ interface ComponentDraft {
 
 interface LibraryResourceFormProps {
   categories: LibraryCategory[]
+  categoryState?: 'loading' | 'ready' | 'failed'
+  onRetryCategories?: () => Promise<void>
   detail?: LibraryResourceDetail
   onCancel: () => void
   onSave: (input: CreateLibraryResourceInput | PublishLibraryRevisionInput) => Promise<void>
@@ -183,6 +185,8 @@ function recipeMetadata(component: ComponentDraft): Record<string, unknown> {
 
 export function LibraryResourceForm({
   categories,
+  categoryState = 'ready',
+  onRetryCategories,
   detail,
   onCancel,
   onSave
@@ -194,6 +198,13 @@ export function LibraryResourceForm({
     detail?.category ? categoryKey(detail.category) : ''
   )
   const selectedCategory = availableCategories.find((item) => categoryKey(item) === selectedCategoryKey)
+  // 资产包导入可以在编辑期间刷新分类。非空的旧 id@version 不是“自由组合”。
+  const missingCategory = !!selectedCategoryKey && !selectedCategory
+  const categoryBlocked = !!selectedCategoryKey && (missingCategory || categoryState !== 'ready')
+  const currentCategory = useRef({ key: selectedCategoryKey, blocked: categoryBlocked })
+  useLayoutEffect(() => {
+    currentCategory.current = { key: selectedCategoryKey, blocked: categoryBlocked }
+  }, [selectedCategoryKey, categoryBlocked])
   const formPreset = detail?.formPreset ?? 'custom'
   const [title, setTitle] = useState(detail?.selectedTitle ?? '')
   const titleRef = useRef<HTMLInputElement>(null)
@@ -319,7 +330,7 @@ export function LibraryResourceForm({
       if (nextCategory) return current.length === 0
         ? requiredSlotDrafts(nextCategory)
         : mapDraftsAndFillRequiredSlots(current, nextCategory)
-      if (!detail) return []
+      // 返回自由组合仅解除槽位关联；新建和编辑都必须保留已输入的文本与文件。
       return current.map((item) => {
         const metadata = { ...item.metadata }
         delete metadata.librarySlotId
@@ -330,6 +341,7 @@ export function LibraryResourceForm({
   }
 
   const submit = async (): Promise<void> => {
+    if (busy || categoryBlocked) return
     if (!title.trim()) return fail('title', '请填写资源名称')
     if (components.length === 0) return fail('contents', '请至少添加一项内容')
     for (const component of components) {
@@ -395,6 +407,8 @@ export function LibraryResourceForm({
         components: payloadComponents,
         changeNote: changeNote.trim()
       }
+      // 大文件读取期间也可能收到分类刷新，写入前再次检查当前选择。
+      if (currentCategory.current.blocked || currentCategory.current.key !== selectedCategoryKey) return
       await onSave(detail
         ? { ...common, resourceId: detail.id, baseRevisionId: detail.latestRevisionId, sourceRevisionId: detail.selectedRevisionId }
         : common)
@@ -422,11 +436,11 @@ export function LibraryResourceForm({
           {slot?.nodeType === 'text' && (
             <label className="library-component-format">
               <span>内容形式</span>
-              <select value={component.valueType} onChange={(event) => changeTextValueType(component, event.currentTarget.value as LibraryValueType)}>
+              <AppSelect modal aria-label="内容形式" value={component.valueType} onChange={(event) => changeTextValueType(component, event.currentTarget.value as LibraryValueType)}>
                 {LIBRARY_NODE_ADAPTERS.text.values.map((value) => (
                   <option key={value} value={value}>{value === 'text' ? '纯文本' : value === 'markdown' ? 'Markdown' : '提示词配方'}</option>
                 ))}
-              </select>
+              </AppSelect>
             </label>
           )}
           <textarea className="library-component-text" required aria-label={component.role + '内容'}
@@ -461,13 +475,18 @@ export function LibraryResourceForm({
       closeOnEscape={!busy}
       closeOnOverlay={!busy}
       initialFocusRef={titleRef}
-      footerLeft={saveHint}
+      footerLeft={categoryBlocked
+        ? categoryState === 'loading' ? <span role="status">正在核对分类…</span>
+          : <div className="modal-error" role="alert">
+              {categoryState === 'failed' ? '分类读取失败，请重试后再保存。' : '原分类已更新或移除，请重新选择分类或改为自由组合。'}
+            </div>
+        : error ? <div className="modal-error" role="alert" title={error}>{error}</div> : saveHint}
       footer={
         <>
           <button type="button" className={modalBtn('secondary')} disabled={busy} onClick={onCancel}>
             取消
           </button>
-          <button type="button" className={modalBtn('primary')} disabled={busy} onClick={() => void submit()}>
+          <button type="button" className={modalBtn('primary')} disabled={busy || categoryBlocked} onClick={() => void submit()}>
             {busy ? '保存中…' : detail ? '保存为新版本' : '保存资源'}
           </button>
         </>
@@ -475,15 +494,24 @@ export function LibraryResourceForm({
     >
       {/* 2026-11-21 弹窗统一：壳换 ModalShell，资源内容编辑区结构原样保留。 */}
       <div className="library-resource-fields">
+        {categoryState === 'failed' && (
+          <div className="library-category-retry" role="alert">
+            分类读取失败，当前无法切换分类。
+            <button type="button" className="library-secondary" onClick={() => void onRetryCategories?.()}>重试分类</button>
+          </div>
+        )}
         <label className="library-form-field">
           <span>资源分类</span>
           <span className="library-select-frame">
             <AppSelect
               modal
+              disabled={busy || categoryState !== 'ready'}
+              aria-invalid={missingCategory}
               value={selectedCategoryKey}
               onChange={(event) => handleCategoryChange(event.currentTarget.value)}
               aria-label="资源分类"
             >
+              {missingCategory && <option value={selectedCategoryKey} disabled>原分类已变更，请重新选择</option>}
               <option value="">{detail ? '未分类自由组合' : '不选分类，保存为自由组合'}</option>
               {availableCategories.map((category) => (
                 <option key={categoryKey(category)} value={categoryKey(category)}>
@@ -545,24 +573,45 @@ export function LibraryResourceForm({
                 <header><div><strong>待映射内容</strong><span>将每项内容关联到当前分类中的兼容节点槽位</span></div></header>
                 {components.filter((item) => !selectedCategory.blueprint.slots.some((slot) =>
                   slot.id === item.metadata.librarySlotId && acceptsValue(slot, item.valueType)
-                )).map((component, index) => <div key={component.key}>
-                  {renderComponent(component, index)}
-                  <label className="library-component-format"><span>关联分类槽位</span>
-                    <select value={typeof component.metadata.librarySlotId === 'string' ? component.metadata.librarySlotId : ''} onChange={(event) => {
-                      const slotId = event.currentTarget.value
-                      const metadata = { ...component.metadata }
-                      delete metadata.librarySlotId
-                      if (slotId) metadata.librarySlotId = slotId
-                      updateComponent(component.key, { metadata })
-                    }}>
-                      <option value="">选择兼容槽位…</option>
-                      {selectedCategory.blueprint.slots.filter((slot) => acceptsValue(slot, component.valueType)).map((slot) => {
-                        const occupied = !slot.multiple && components.some((item) => item.key !== component.key && item.metadata.librarySlotId === slot.id)
-                        return <option key={slot.id} value={slot.id} disabled={occupied}>{slot.label}{occupied ? '（单项已占用）' : ''}</option>
-                      })}
-                    </select>
-                  </label>
-                </div>)}
+                )).map((component, index) => {
+                  const options = selectedCategory.blueprint.slots
+                    .filter((slot) => acceptsValue(slot, component.valueType))
+                    .map((slot) => ({
+                      slot,
+                      occupied: !slot.multiple && components.some((item) => item.key !== component.key && item.metadata.librarySlotId === slot.id)
+                    }))
+                  const available = options.some(({ occupied }) => !occupied)
+                  const hint = !options.length ? '无兼容槽位，请更换分类或改为自由组合'
+                    : !available ? '兼容槽位已占用，请先移除原内容或改为自由组合' : '选择兼容槽位…'
+                  return (
+                    <div key={component.key}>
+                      {renderComponent(component, index)}
+                      <label className="library-component-format">
+                        <span>关联分类槽位</span>
+                        <AppSelect
+                          modal
+                          aria-label={`${component.role}关联分类槽位`}
+                          disabled={!available}
+                          title={hint}
+                          value=""
+                          onChange={(event) => {
+                            const slotId = event.currentTarget.value
+                            if (slotId) updateComponent(component.key, {
+                              metadata: { ...component.metadata, librarySlotId: slotId }
+                            })
+                          }}
+                        >
+                          <option value="" disabled>{hint}</option>
+                          {options.map(({ slot, occupied }) => (
+                            <option key={slot.id} value={slot.id} disabled={occupied}>
+                              {slot.label}{occupied ? '（单项已占用）' : ''}
+                            </option>
+                          ))}
+                        </AppSelect>
+                      </label>
+                    </div>
+                  )
+                })}
               </section>}
             </div>
           ) : (
@@ -573,7 +622,6 @@ export function LibraryResourceForm({
           )}
 
       {detail && <label className="library-form-field"><span>本次修改说明</span><input maxLength={1000} value={changeNote} onChange={(event) => setChangeNote(event.currentTarget.value)} placeholder="例如：补充侧面参考图并调整人物描述" /></label>}
-      {error && <div className="modal-error" role="alert"><Icon name="warning" size={14} /><span>{error}</span></div>}
     </ModalShell>
   )
 }

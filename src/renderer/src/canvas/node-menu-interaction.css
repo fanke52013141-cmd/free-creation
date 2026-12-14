@@ -1,0 +1,13 @@
+/* 与普通菜单共用颜色和尺寸，只消除未开放操作的可点击暗示。 */
+.node-menu .node-menu-action:disabled {
+  color: var(--muted);
+  background: transparent;
+  cursor: not-allowed;
+}
+
+.node-menu button:focus-visible,
+.palette-node-flyout .palette-node-item:focus-visible,
+.node-palette .palette-category-item:focus-visible {
+  outline: 2px solid var(--control-focus);
+  outline-offset: -2px;
+}

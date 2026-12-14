@@ -110,6 +110,8 @@ interface LibraryPage {
 export function ResourceLibraryPage({ onBack }: { onBack: () => void }): React.JSX.Element {
   const [resources, setResources] = useState<LibraryResourceSummary[]>([])
   const [categories, setCategories] = useState<LibraryCategory[]>([])
+  const [categoryState, setCategoryState] = useState<'loading' | 'ready' | 'failed'>('loading')
+  const categoryRequest = useRef(0)
   const [categoryId, setCategoryId] = useState('')
   const [categoryEditor, setCategoryEditor] = useState<{ initial?: LibraryCategory } | null>(null)
   const [query, setQuery] = useState('')
@@ -151,6 +153,8 @@ export function ResourceLibraryPage({ onBack }: { onBack: () => void }): React.J
   const [batchMode, setBatchMode] = useState(false)
   const [batchIds, setBatchIds] = useState(new Set<string>())
   const [batchBusy, setBatchBusy] = useState(false)
+  const [transfer, setTransfer] = useState<'import' | 'export' | null>(null)
+  const transferLock = useRef(false)
   const batchAnchor = useRef<string | null>(null)
   const clearBatchSelection = (): void => {
     batchAnchor.current = null
@@ -204,14 +208,25 @@ export function ResourceLibraryPage({ onBack }: { onBack: () => void }): React.J
     useToastStore.getState().show(message)
     lastNotice.current = useToastStore.getState().timer
   }
-  useLayoutEffect(() => () => {
+  const dismissNotice = useCallback(() => {
     const toast = useToastStore.getState()
     if (toast.timer && toast.timer === lastNotice.current) toast.clear()
   }, [])
+  useLayoutEffect(() => dismissNotice, [dismissNotice])
   const detailLoading = Boolean(selectedId) && (!detail || detail.id !== selectedId || detail.selectedRevisionId !== selectedRevisionId)
   const loadPageData = useCallback(async (): Promise<void> => {
-    const categoryResult = await window.api.listLibraryCategories()
-    if (categoryResult.ok) setCategories(categoryResult.data)
+    const sequence = ++categoryRequest.current
+    setCategoryState('loading')
+    try {
+      const result = await window.api.listLibraryCategories()
+      if (sequence !== categoryRequest.current) return
+      if (result.ok) {
+        setCategories(result.data)
+        setCategoryState('ready')
+      } else setCategoryState('failed')
+    } catch {
+      if (sequence === categoryRequest.current) setCategoryState('failed')
+    }
   }, [])
 
   const loadResources = useCallback(async (previous?: LibraryPage): Promise<boolean> => {
@@ -328,11 +343,11 @@ export function ResourceLibraryPage({ onBack }: { onBack: () => void }): React.J
 
   const runBatch = async (action: 'delete' | 'export'): Promise<void> => {
     const ids = [...batchIds]
-    if (!ids.length || batchBusy || !batchReady) return
+    if (!ids.length || batchBusy || transferLock.current || !batchReady) return
     setBatchBusy(true)
     try {
       if (action === 'export') {
-        await exportLibrary(ids)
+        await transferLibrary('export', ids)
         return
       }
       const confirmed = await useConfirmStore.getState().confirm({
@@ -380,24 +395,36 @@ export function ResourceLibraryPage({ onBack }: { onBack: () => void }): React.J
     }
   }
 
-  const importLibrary = async (): Promise<void> => {
-    const result = await window.api.importLibrary()
-    if (!result.ok) {
-      if (result.error.code !== 'CANCELLED') notify(`导入失败：${result.error.message}`)
-      return
+  const transferLibrary = async (direction: 'import' | 'export', resourceIds?: string[]): Promise<void> => {
+    if (transferLock.current || (batchBusy && !resourceIds)) return
+    transferLock.current = true
+    dismissNotice()
+    setTransfer(direction)
+    try {
+      if (direction === 'import') {
+        const result = await window.api.importLibrary()
+        if (!result.ok) {
+          if (result.error.code !== 'CANCELLED') notify(`导入失败：${result.error.message}`)
+          return
+        }
+        await loadPageData()
+        clearBatchSelection()
+        setRefreshVersion((version) => version + 1)
+        notify(`已导入 ${result.data.imported} 项资源`)
+      } else {
+        const result = await window.api.exportLibrary({ resourceIds })
+        if (!result.ok) {
+          if (result.error.code !== 'CANCELLED') notify(`导出失败：${result.error.message}`)
+          return
+        }
+        notify(`资产包已导出到 ${result.data.path}`)
+      }
+    } catch {
+      notify(direction === 'import' ? '导入失败，请重试。' : '导出失败，请重试。')
+    } finally {
+      transferLock.current = false
+      setTransfer(null)
     }
-    await loadPageData()
-    setRefreshVersion((version) => version + 1)
-    notify(`已导入 ${result.data.imported} 项资源`)
-  }
-
-  const exportLibrary = async (resourceIds?: string[]): Promise<void> => {
-    const result = await window.api.exportLibrary({ resourceIds })
-    if (!result.ok) {
-      if (result.error.code !== 'CANCELLED') notify(`导出失败：${result.error.message}`)
-      return
-    }
-    notify(`资产包已导出到 ${result.data.path}`)
   }
 
   useEffect(() => {
@@ -455,8 +482,9 @@ export function ResourceLibraryPage({ onBack }: { onBack: () => void }): React.J
         <div className="library-page-actions">
           <label className="library-search library-header-search"><Icon name="search" size={15} /><input ref={searchInputRef} aria-label="搜索资源" placeholder={categoryId ? '搜索当前分类' : '搜索全部资源'} value={query} onChange={(event) => { clearBatchSelection(); setQuery(event.currentTarget.value) }} /></label>
           <div className="library-tool-group" role="group" aria-label="资源库工具">
-            <TopbarIconButton type="button" className="library-tool-btn" aria-label="导入资产包" onClick={() => void importLibrary()}><Icon name="upload" size={16} /></TopbarIconButton>
-            <TopbarIconButton type="button" className="library-tool-btn" aria-label="导出资产包" onClick={() => void exportLibrary()}><Icon name="download" size={16} /></TopbarIconButton>
+            {transfer && <span className="library-batch-status" role="status">{transfer === 'import' ? '导入中…' : '导出中…'}</span>}
+            <TopbarIconButton type="button" className="library-tool-btn" aria-label="导入资产包" disabled={!!transfer || batchBusy} onClick={() => void transferLibrary('import')}><Icon name="upload" size={16} /></TopbarIconButton>
+            <TopbarIconButton type="button" className="library-tool-btn" aria-label="导出资产包" disabled={!!transfer || batchBusy} onClick={() => void transferLibrary('export')}><Icon name="download" size={16} /></TopbarIconButton>
           </div>
           {/* 2026-11-06 用户反馈：进入资源库后找不到返回入口——在系统窗口按钮左侧再放一个固定返回图标。 */}
           <TopbarIconButton type="button" className="library-home-btn" aria-label="返回项目列表" onClick={onBack}>
@@ -466,6 +494,13 @@ export function ResourceLibraryPage({ onBack }: { onBack: () => void }): React.J
       </header>
 
       <nav className="library-filter-row" aria-label="资源分类">
+        {categoryState === 'loading' && <span className="library-batch-status" role="status">正在读取分类…</span>}
+        {categoryState === 'failed' && (
+          <div className="library-category-retry" role="alert">
+            分类读取失败
+            <button type="button" className="library-secondary" onClick={() => void loadPageData()}>重试分类</button>
+          </div>
+        )}
         <div className="library-category-tabs-wrap">
           <div
             ref={tabsRef}
@@ -512,6 +547,7 @@ export function ResourceLibraryPage({ onBack }: { onBack: () => void }): React.J
               <button
                 key={category.id}
                 className={categoryId === category.id ? 'active' : ''}
+                disabled={categoryState !== 'ready'}
                 onClick={() => { clearBatchSelection(); setCategoryId(category.id) }}
                 title={`浏览分类：${category.name}`}
               >
@@ -522,14 +558,14 @@ export function ResourceLibraryPage({ onBack }: { onBack: () => void }): React.J
         </div>
 
         <div className="library-row-actions">
-          <button type="button" className="library-secondary" disabled={batchBusy} aria-pressed={batchMode} onClick={() => { clearBatchSelection(); setBatchMode(!batchMode) }}>
+          <button type="button" className="library-secondary" disabled={batchBusy || !!transfer} aria-pressed={batchMode} onClick={() => { clearBatchSelection(); setBatchMode(!batchMode) }}>
             {batchMode ? '退出批量管理' : '批量管理'}
           </button>
           {batchMode ? (
             <>
               <span className="library-batch-status" role="status">已选 {batchIds.size} 项</span>
-              <button type="button" className="library-secondary" disabled={!batchIds.size || batchBusy || !batchReady} onClick={() => void runBatch('export')}>批量导出</button>
-              <button type="button" className="library-secondary library-batch-delete" disabled={!batchIds.size || batchBusy || !batchReady} onClick={() => void runBatch('delete')}>批量删除</button>
+              <button type="button" className="library-secondary" disabled={!batchIds.size || batchBusy || !!transfer || !batchReady} onClick={() => void runBatch('export')}>批量导出</button>
+              <button type="button" className="library-secondary library-batch-delete" disabled={!batchIds.size || batchBusy || !!transfer || !batchReady} onClick={() => void runBatch('delete')}>批量删除</button>
               <button type="button" className="library-secondary" disabled={!resources.length || batchBusy || !batchReady} onClick={() => {
                 batchAnchor.current = null
                 setBatchIds(allSelected ? new Set() : new Set(resources.map((item) => item.id)))
@@ -537,11 +573,12 @@ export function ResourceLibraryPage({ onBack }: { onBack: () => void }): React.J
             </>
           ) : (
             <>
-              <button type="button" className="library-header-text-btn" onClick={() => setCategoryEditor({})}>
+              <button type="button" className="library-header-text-btn" disabled={categoryState !== 'ready'} onClick={() => setCategoryEditor({})}>
                 <Icon name="add" size={13} />新建分类
               </button>
               <AppSelect
                 className="library-edit-category-select"
+                disabled={categoryState !== 'ready' || !categories.length}
                 value=""
                 aria-label="编辑分类"
                 onChange={(event) => {
@@ -658,7 +695,7 @@ export function ResourceLibraryPage({ onBack }: { onBack: () => void }): React.J
         </div>
       )}
 
-      {formOpen && <LibraryResourceForm categories={categories} detail={selectedId ? detail ?? undefined : undefined} onCancel={() => setFormOpen(false)} onSave={saveResource} />}
+      {formOpen && <LibraryResourceForm categories={categories} categoryState={categoryState} onRetryCategories={loadPageData} detail={selectedId ? detail ?? undefined : undefined} onCancel={() => setFormOpen(false)} onSave={saveResource} />}
       {categoryEditor && <LibraryCategoryEditor initial={categoryEditor.initial} onClose={() => setCategoryEditor(null)} onSaved={(category) => {
         setCategoryEditor(null)
         setCategories((current) => [...current.filter((item) => item.id !== category.id), category].sort((a, b) => a.name.localeCompare(b.name)))

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createShapeId, useValue, type Editor, type TLShapeId } from 'tldraw'
 import type { FlowRunOverview } from '@shared/agent-flow/run-overview'
 import { Icon } from '../components/Icon'
+import { AppSelect } from '../components/AppSelect'
 import { Tooltip } from '../components/Tooltip'
 import { useNodePanelStore } from '../stores/nodePanel'
 import { useFlowFocusStore } from '../stores/flowFocus'
@@ -343,12 +344,19 @@ function FlowStageRailContent({ editor, projectId }: FlowStageRailProps): React.
   return (
     <div className="flow-stage-rail" role="region" aria-label="流程阶段轨">
       {canvasMeta.coordinators.length > 1 && (
-        <select aria-label="当前流程" value={coordinatorId ?? ''} onChange={event => {
-          setFocusedNode(null)
-          setChosenFlow(event.target.value)
-        }}>
-          {canvasMeta.coordinators.map(item => <option key={item.nodeId} value={item.nodeId}>{item.title}</option>)}
-        </select>
+        <AppSelect
+          aria-label="当前流程"
+          className="flow-stage-rail-select"
+          value={coordinatorId ?? ''}
+          onChange={(event) => {
+            setFocusedNode(null)
+            setChosenFlow(event.target.value)
+          }}
+        >
+          {canvasMeta.coordinators.map((item) => (
+            <option key={item.nodeId} value={item.nodeId}>{item.title}</option>
+          ))}
+        </AppSelect>
       )}
       <div className="flow-stage-rail-track" ref={track}>
         {steps.map((step) => {

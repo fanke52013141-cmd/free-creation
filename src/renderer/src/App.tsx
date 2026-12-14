@@ -231,7 +231,8 @@ function Content(): React.JSX.Element {
           )
         ])
         if (cancelled) return
-        if (res.ok && res.data.lastProjectId) {
+        if (!res.ok) throw new Error(res.error.message || '本地服务初始化失败，请重试')
+        if (res.data.lastProjectId) {
           const openRes = await window.api.openProject(res.data.lastProjectId)
           if (openRes.ok && openRes.data) {
             openProject(openRes.data.meta)
@@ -255,7 +256,7 @@ function Content(): React.JSX.Element {
   }, [openProject, setProjectOpenFailure])
 
   if (bootState.kind === 'loading') {
-    return <div className="boot-screen" aria-busy="true" />
+    return <div className="boot-screen" role="status" aria-busy="true">正在启动…</div>
   }
   if (bootState.kind === 'failed') return <StartupFailure message={bootState.message} />
 

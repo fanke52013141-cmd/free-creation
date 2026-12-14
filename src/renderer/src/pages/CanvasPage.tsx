@@ -28,7 +28,7 @@ export function CanvasPage({ projectId }: CanvasPageProps): React.JSX.Element {
   const [file, setFile] = useState<ProjectFile | null>(null)
   const [loading, setLoading] = useState(true)
   const [recoveryPrompt, setRecoveryPrompt] = useState(false)
-  const [recoveryBusy, setRecoveryBusy] = useState(false)
+  const [recoveryBusy, setRecoveryBusy] = useState<'restore' | 'discard' | null>(null)
   const [renaming, setRenaming] = useState(false)
   const [nameDraft, setNameDraft] = useState('')
   const setHome = useAppStore((s) => s.setHome)
@@ -63,7 +63,12 @@ export function CanvasPage({ projectId }: CanvasPageProps): React.JSX.Element {
         const typing =
           active instanceof HTMLElement &&
           (active.tagName === 'INPUT' || active.tagName === 'TEXTAREA' || active.isContentEditable)
-        if (typing) return
+        if (typing || e.defaultPrevented || e.isComposing) return
+        // ModalShell 挂在 portal，不能仅通过焦点是否位于画布判断。
+        if (document.querySelector('.composite-canvas-overlay, [aria-modal="true"]')) {
+          e.preventDefault()
+          return
+        }
         const input = pageRef.current?.querySelector<HTMLInputElement>('.dock-search .search-input')
         if (!input) return
         e.preventDefault()
@@ -109,7 +114,7 @@ export function CanvasPage({ projectId }: CanvasPageProps): React.JSX.Element {
   const isCurrent = (): boolean => useAppStore.getState().currentProject?.id === projectId
   const resolveRecovery = async (useRecovery: boolean): Promise<void> => {
     if (recoveryBusy || !isCurrent()) return
-    setRecoveryBusy(true)
+    setRecoveryBusy(useRecovery ? 'restore' : 'discard')
     try {
       if (useRecovery) {
         const restored = await window.api.restoreRecoveryCopy({ id: projectId })
@@ -128,18 +133,28 @@ export function CanvasPage({ projectId }: CanvasPageProps): React.JSX.Element {
       if (isCurrent())
         toast(useRecovery ? '恢复未完成，未丢弃恢复副本。请检查磁盘与写入权限后重试。' : '未能丢弃恢复副本，请重试。')
     } finally {
-      setRecoveryBusy(false)
+      setRecoveryBusy(null)
     }
   }
 
   const commitRename = async (): Promise<void> => {
     setRenaming(false)
     const name = nameDraft.trim()
-    if (!name || !currentProject || name === currentProject.name) return
-    const res = await window.api.renameProject({ id: currentProject.id, name })
-    if (isCurrent() && res.ok && res.data?.id === projectId) {
-      openProject(res.data)
-      setFile((f) => (f ? { ...f, meta: { ...f.meta, name: res.data!.name } } : f))
+    if (!name || currentProject?.id !== projectId || !isCurrent() || name === currentProject.name) return
+    try {
+      const res = await window.api.renameProject({ id: projectId, name })
+      if (!isCurrent()) return
+      if (!res.ok || res.data?.id !== projectId) {
+        toast(res.ok ? '项目名称未保存，请检查项目是否存在。' : res.error.message)
+        return
+      }
+      const renamed = res.data
+      openProject(renamed)
+      setFile((f) => (f?.meta.id === projectId ? { ...f, meta: { ...f.meta, name: renamed.name } } : f))
+    } catch {
+      // 正常失败回执由主进程记录；只补充未收到回执的异常阶段。
+      reportCanvasFailure(projectId, 'rename-project')
+      if (isCurrent()) toast('项目名称未保存，请稍后重试。')
     }
   }
 
@@ -194,20 +209,20 @@ export function CanvasPage({ projectId }: CanvasPageProps): React.JSX.Element {
               <button
                 type="button"
                 className={modalBtn('primary')}
-                disabled={recoveryBusy}
+                disabled={recoveryBusy !== null}
                 aria-describedby="recovery-copy-hint"
                 onClick={() => void resolveRecovery(true)}
               >
-                {recoveryBusy ? '恢复中…' : '使用恢复副本'}
+                {recoveryBusy === 'restore' ? '恢复中…' : '使用恢复副本'}
               </button>
               <button
                 type="button"
                 className={modalBtn('secondary')}
-                disabled={recoveryBusy}
+                disabled={recoveryBusy !== null}
                 aria-describedby="discard-copy-hint"
                 onClick={() => void resolveRecovery(false)}
               >
-                保留磁盘版本
+                {recoveryBusy === 'discard' ? '正在保留磁盘版本…' : '保留磁盘版本'}
               </button>
             </>
           }
