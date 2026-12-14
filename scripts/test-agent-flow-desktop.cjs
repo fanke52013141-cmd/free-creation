@@ -385,7 +385,7 @@ if (real && (!process.env.CANVAS_AGENT_PROBE_KEY || !process.env.CANVAS_AGENT_PR
           await writeFile(join(evidence, 'pointer-debug.json'), pointerDebug)
           // Fixed-media pointer diagnostics are allowlisted fixture fields. Upload
           // no screenshots, raw DOM, provider content, credentials, or paths.
-          if (video && !real && pointerDebug.length <= 8192)
+          if ((video || rework) && !real && pointerDebug.length <= 8192)
             process.stderr.write(`[fixed-media-pointer] ${pointerDebug}\n`)
         }
         await cp(join(directory,'pointer-failure.png'),join(evidence,'pointer-failure.png')).catch(()=>{})

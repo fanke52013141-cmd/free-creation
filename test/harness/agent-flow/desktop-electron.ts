@@ -1,6 +1,10 @@
 import { deriveFlowPhaseStateMachine } from '../../../src/shared/agent-flow/flow-graph-compiler'
 import { IPC } from '../../../src/shared/contracts'
-import { verifyFixedMediaPointer, withFixedMediaPointerSession } from './fixed-media-pointer'
+import {
+  verifyFixedMediaPointer,
+  verifyReviewFeedbackPointer,
+  withFixedMediaPointerSession
+} from './fixed-media-pointer'
 import { verifyFixedAudioPreview } from './fixed-audio-preview'
 // Isolated, hidden desktop acceptance; never imported by the application.
 import { app, BrowserWindow, dialog, protocol, net } from 'electron'
@@ -389,10 +393,14 @@ if (
       registerWorkspaceStateIpc()
       registerDiagnosticsIpc()
       registerModelIpc(host, createDesktopModelRuntime(host))
+      // These pointer checks also run on CI's compact 1008×655 renderer.
+      // useContentSize prevents native title bars from changing the CSS viewport.
+      const compactPointerFixture = !real && (video || rework)
       window = new BrowserWindow({
         show: false,
-        width: 1900,
-        height: 1050,
+        ...(compactPointerFixture
+          ? { useContentSize: true, width: 1008, height: 655 }
+          : { width: 1900, height: 1050 }),
         webPreferences: {
           preload: resolve(__dirname, '../preload/index.js'),
           contextIsolation: true,
@@ -2158,41 +2166,14 @@ if (
         })()`)
         if (phase === 'execute' && reworkMode !== 'autonomous') {
           const owner = reworkMode === 'manual' ? 'shape:rw-material' : 'shape:rw-first'
-          for (const selector of ['p', 'pre']) {
-            const point = await active.webContents.executeJavaScript(`(async()=>{
-              const editor=(await import('/src/stores/editor.ts')).useEditorStore.getState().editor;
-              const id=${JSON.stringify(owner)};const before=editor.getShape(id);editor.centerOnPoint(editor.getShapePageBounds(id).center,{animation:{duration:0}});
-              for(let i=0;i<100;i++){const element=document.querySelector('[data-node-id="'+id+'"] .flow-review-feedback ${selector}');if(element){const rect=element.getBoundingClientRect();return {x:Math.round(rect.left+Math.min(rect.width/2,80)),y:Math.round(rect.top+rect.height/2),beforeX:before.x,beforeY:before.y};}await new Promise(done=>setTimeout(done,100));}throw new Error('RW_FEEDBACK_UI_MISSING');
-            })()`)
-            active.webContents.sendInputEvent({
-              type: 'mouseDown',
-              x: point.x,
-              y: point.y,
-              button: 'left',
-              clickCount: 1
-            })
-            active.webContents.sendInputEvent({
-              type: 'mouseMove',
-              x: point.x + 30,
-              y: point.y + 20,
-              button: 'left'
-            })
-            active.webContents.sendInputEvent({
-              type: 'mouseUp',
-              x: point.x + 30,
-              y: point.y + 20,
-              button: 'left',
-              clickCount: 1
-            })
-            const moved = await active.webContents.executeJavaScript(
-              `(async()=>{await new Promise(done=>setTimeout(done,100));const editor=(await import('/src/stores/editor.ts')).useEditorStore.getState().editor;const id=${JSON.stringify(owner)},shape=editor.getShape(id);return editor.getSelectedShapeIds().includes(id)&&(Math.abs(shape.x-${point.beforeX})>5||Math.abs(shape.y-${point.beforeY})>5);})()`
-            )
-            if (!moved) throw new Error('RW_FEEDBACK_POINTER_FAILED')
-          }
+          await verifyReviewFeedbackPointer(active.webContents, directory, owner)
           await active.webContents.executeJavaScript(
             "import('/src/canvas/flow-asset-actions.ts').then(module=>module.ensureCanvasSaved())"
           )
-          ;(report as { checks: string[] }).checks.push('feedback label/body select and drag')
+          ;(report as { checks: string[] }).checks.push(
+            'trusted pointer drags review heading',
+            'trusted pointer selects review text without moving the node'
+          )
         }
         if (phase === 'execute') writeFileSync(statePath, JSON.stringify(report))
       } else if (agentOutputSet) {
