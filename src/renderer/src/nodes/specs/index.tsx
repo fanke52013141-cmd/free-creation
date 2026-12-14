@@ -96,6 +96,8 @@ import { processorExecutor } from '../../engine/executors/processor'
 import { scriptExecutor } from '../../engine/executors/script'
 import { storyboardExecutor } from '../../engine/executors/storyboard'
 import { textExecutor } from '../../engine/executors/text'
+import { audioExecutor } from '@shared/engine/executors/audio'
+import { fileExecutor, videoAssetExecutor } from '@shared/engine/executors/assetSources'
 import { websiteExecutor } from '../../engine/executors/website'
 import { videoExecutor } from '../../engine/executors/video'
 import {
@@ -531,10 +533,7 @@ export function registerBaseNodeTypes(): void {
     ports: { in: [], out: [output('out-video', '视频', 'video', '不可变的视频资产引用。')] },
     projectOutputs: projectVideoAssetOutputs,
     outputSource: 'document',
-    executor: (ctx) =>
-      ctx.shape.props.mediaPath
-        ? { status: 'done' }
-        : { status: 'skipped', reason: '未导入视频资产' },
+    executor: videoAssetExecutor,
     Body: VideoBody
   })
   registerNodeType({
@@ -680,10 +679,7 @@ export function registerBaseNodeTypes(): void {
     },
     projectOutputs: projectAudioOutputs,
     outputSource: 'document',
-    executor: (ctx) =>
-      ctx.shape.props.mediaPath
-        ? { status: 'done' }
-        : { status: 'skipped', reason: '未导入音频资产' },
+    executor: audioExecutor,
     Body: AudioBody
   })
   registerNodeType({
@@ -786,10 +782,7 @@ export function registerBaseNodeTypes(): void {
     },
     projectOutputs: projectFileOutputs,
     outputSource: 'document',
-    executor: (ctx) =>
-      ctx.shape.props.mediaPath
-        ? { status: 'done' }
-        : { status: 'skipped', reason: '未导入文件资产' },
+    executor: fileExecutor,
     Body: FileBody
   })
   registerNodeType({
@@ -1258,11 +1251,11 @@ export function registerExtendedNodeTypes(): void {
     icon: 'iterate',
     color: NODE_ACCENTS.iterate,
     defaultSize: { w: NODE_UI.width, h: NODE_UI.height.default },
-    description: '按顺序逐项运行循环体，并汇总结果。',
+    description: '按并发上限逐项运行循环体，按列表顺序汇总结果。',
     category: 'data',
     ports: {
       in: [
-        input('in-list', '列表', 'json', '列表项按顺序逐个运行连接的循环体。', {
+        input('in-list', '列表', 'json', '各列表项独立运行循环体，按输入顺序汇总。', {
           schema: LIST_ITEMS,
           // 契约矩阵把 in-list 记为必填：没有列表时循环体一项都不会跑，
           // 与其让按钮可点、跑完给一句「没有可循环的列表输入」，不如直接标出缺什么。

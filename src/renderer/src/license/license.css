@@ -164,3 +164,59 @@ button.secondary:hover:not(:disabled) {
   word-break: break-all;
   user-select: text;
 }
+
+
+/* Keep all three steps legible inside the shipping 720×640 and 620×560 windows.
+   Additional diagnostics remain keyboard- and wheel-scrollable. */
+.status-card {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+}
+
+.status-row {
+  min-width: 0;
+  gap: 8px;
+}
+
+.status-row .mono {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+button:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
+}
+
+@media (max-height: 760px) {
+  .shell {
+    gap: 12px;
+    padding: 16px 12px;
+  }
+
+  header h1 {
+    margin-bottom: 2px;
+    font-size: 19px;
+  }
+
+  .status-card,
+  .steps li {
+    padding: 10px 14px;
+  }
+
+  .steps ol { gap: 8px; }
+  .step-head { margin-bottom: 6px; }
+  .hint { margin-top: 4px; }
+  button { padding-block: 6px; }
+  .footer { margin-top: 0; }
+  .diagnostic { margin: 0; }
+}
+
+@media (max-width: 650px) {
+  .shell { width: 96vw; }
+  .label { width: 58px; }
+}
+
+@media (max-width: 490px) {
+  .status-card { grid-template-columns: 1fr; }
+}

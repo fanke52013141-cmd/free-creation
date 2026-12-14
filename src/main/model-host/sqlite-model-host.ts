@@ -1,6 +1,7 @@
 // Desktop host for the new model module. It starts from its own tables and never reads or
 // converts the legacy gateway providers table. Provider adapters receive secrets only through
 // readSecretForRequest(); renderer and model catalog callers only receive the redacted Connection shape.
+import { randomUUID } from 'node:crypto'
 import type {
   AssetRef,
   Capability,
@@ -213,6 +214,7 @@ export class SqliteModelHost
       nextHeaders, JSON.stringify(input.metadata ?? {}), input.enabled === false ? 0 : 1,
       existing?.created_at ?? now, now, toolCallingRevision
     )
+    this.db.prepare("DELETE FROM model_validations WHERE connection_id=? AND status='validating'").run(input.id)
     if (connectionChanged) {
       this.db.prepare('DELETE FROM model_validations WHERE connection_id = ?').run(input.id)
       this.db.prepare('DELETE FROM model_feature_bindings WHERE connection_id = ?').run(input.id)
@@ -264,6 +266,7 @@ export class SqliteModelHost
     )
     if (toolCallingDefinitionChanged)
       this.db.prepare('DELETE FROM agent_tool_calling_validations WHERE model_definition_id = ?').run(definitionId)
+    this.db.prepare("DELETE FROM model_validations WHERE model_definition_id=? AND status='validating'").run(definitionId)
     for (const operation of changedOperations) {
       this.db.prepare('DELETE FROM model_validations WHERE model_definition_id = ? AND operation = ?').run(definitionId, operation)
       this.db.prepare('DELETE FROM model_feature_bindings WHERE model_definition_id = ? AND operation = ?').run(definitionId, operation)
@@ -440,7 +443,40 @@ export class SqliteModelHost
     const row = this.db.prepare('SELECT * FROM model_validations WHERE connection_id = ? AND model_definition_id = ? AND operation = ?').get(connectionId, modelDefinitionId, operation) as
       | { status: ValidationRecord['status']; message: string | null; action: string | null; checked_at: string; verified_at: string | null }
       | undefined
-    return row ? { connectionId, modelDefinitionId, operation, status: row.status, message: row.message ?? undefined, action: row.action ?? undefined, checkedAt: row.checked_at, verifiedAt: row.verified_at ?? undefined } : null
+    return row ? { connectionId, modelDefinitionId, operation, status: row.status, message: row.message ?? undefined, action: row.status === 'validating' ? undefined : row.action ?? undefined, checkedAt: row.checked_at, verifiedAt: row.verified_at ?? undefined } : null
+  }
+
+  /**
+   * Mark the new generation *before* the first await. The validating-only action
+   * holds an opaque token; removal/recreation and other host instances invalidate it.
+   * Completion is one SQL CAS, never a stale SELECT followed by an UPSERT.
+   */
+  beginValidation(connectionId: string, modelDefinitionId: string, operation: ModelOperation, checkedAt: string): (record: ValidationRecord) => boolean {
+    const token = randomUUID()
+    const target = [connectionId, modelDefinitionId, operation]
+    const query = `SELECT c.agent_tool_calling_revision AS cr, m.agent_tool_calling_revision AS mr,
+      m.capabilities_json AS capabilities, c.metadata_json AS cm, m.metadata_json AS mm
+      FROM model_connections c JOIN model_definitions m ON c.id=m.connection_id
+      WHERE c.id=? AND m.id=? AND c.enabled=1 AND m.enabled=1`
+    const original = this.db.prepare(query).get(connectionId, modelDefinitionId) as
+      { cr: number; mr: number; capabilities: string; cm: string; mm: string } | undefined
+    if (!original) return () => false
+    this.db.prepare(`INSERT INTO model_validations
+      (connection_id, model_definition_id, operation, status, message, action, checked_at, verified_at)
+      VALUES (?, ?, ?, 'validating', NULL, ?, ?, NULL)
+      ON CONFLICT(connection_id, model_definition_id, operation) DO UPDATE SET
+        status='validating', message=NULL, action=excluded.action, checked_at=excluded.checked_at, verified_at=NULL`)
+      .run(...target, token, checkedAt)
+    return record => {
+      const result = this.db.prepare(`UPDATE model_validations SET status=?, message=?, action=?, verified_at=?
+        WHERE connection_id=? AND model_definition_id=? AND operation=? AND status='validating' AND action=?
+        AND EXISTS (${query} AND c.agent_tool_calling_revision=? AND m.agent_tool_calling_revision=?
+          AND m.capabilities_json=? AND c.metadata_json IS ? AND m.metadata_json IS ?)`)
+        .run(record.status, record.message ?? null, record.action ?? null, record.verifiedAt ?? null,
+          ...target, token, connectionId, modelDefinitionId,
+          original.cr, original.mr, original.capabilities, original.cm, original.mm) as { changes: number }
+      return result.changes === 1
+    }
   }
 
   async saveValidation(record: ValidationRecord): Promise<void> {

@@ -1,3 +1,4 @@
+import { resolveFfmpegBinary, resolveFfprobeBinary } from '../media/ffmpeg-runner'
 import type Database from 'better-sqlite3'
 import { spawn } from 'node:child_process'
 import { createHash } from 'node:crypto'
@@ -159,15 +160,10 @@ async function reviewMediaBytes(
   }
 }
 
-const mediaTools = (): { ffmpeg: string; ffprobe: string } => {
-  const ffmpeg = process.env.CANVAS_STUDIO_FFMPEG_PATH?.trim() || 'ffmpeg'
-  return {
-    ffmpeg,
-    ffprobe: process.env.CANVAS_STUDIO_FFMPEG_PATH?.trim()
-      ? ffmpeg.replace(/ffmpeg(\.exe)?$/i, 'ffprobe$1')
-      : 'ffprobe'
-  }
-}
+const mediaTools = (): { ffmpeg: string; ffprobe: string } => ({
+  ffmpeg: resolveFfmpegBinary(),
+  ffprobe: resolveFfprobeBinary()
+})
 
 async function decodeAudioTrack(
   input: string,
@@ -389,10 +385,7 @@ export async function sampleReviewVideo(
   try {
     const input = join(directory, 'input.mp4')
     await writeFile(input, bytes)
-    const ffmpeg = process.env.CANVAS_STUDIO_FFMPEG_PATH?.trim() || 'ffmpeg'
-    const ffprobe = process.env.CANVAS_STUDIO_FFMPEG_PATH?.trim()
-      ? ffmpeg.replace(/ffmpeg(\.exe)?$/i, 'ffprobe$1')
-      : 'ffprobe'
+    const { ffmpeg, ffprobe } = mediaTools()
     const probe = await decode(
       ffprobe,
       [

@@ -172,7 +172,7 @@ export function WebsiteSettings({ shape, editor }: NodeSettingsProps): React.JSX
           type="text"
           maxLength={100}
           value={draft.name}
-          placeholder="例如：Canvas Studio 官网"
+          placeholder="例如：项目官网"
           onChange={(event) => {
             setDraft((current) => ({ ...current, name: event.target.value }))
             setError('')

@@ -1,6 +1,8 @@
 // LibTV 1.4.1 项目菜单栏：左上角 Logo 弹出项目管理菜单
 import { useEffect, useRef, useState } from 'react'
 import type { ProjectMeta } from '@shared/types'
+import { toast } from '../stores/toast'
+import { prepareCanvasDeparture, returnToProjectList } from './canvas-navigation'
 import { useAppStore } from '../stores/app'
 import { useConfirmStore } from '../stores/confirm'
 import { Icon } from '../components/Icon'
@@ -35,8 +37,7 @@ export function ProjectMenu({ project, onCreateProject, onConfigureWorkspace }: 
 
   const goHome = async (): Promise<void> => {
     setOpen(false)
-    await window.api.closeProject()
-    setHome()
+    await returnToProjectList(project.id)
   }
 
   const createNew = (): void => {
@@ -55,10 +56,18 @@ export function ProjectMenu({ project, onCreateProject, onConfigureWorkspace }: 
       }))
     )
       return
-    const res = await window.api.deleteProject(project.id)
-    if (res.ok) {
+    try {
+      await prepareCanvasDeparture(project.id)
+      const res = await window.api.deleteProject(project.id)
+      if (!res.ok || !res.data) {
+        toast(res.ok ? '项目不存在或已删除' : res.error.message)
+        return
+      }
+      if (useAppStore.getState().currentProject?.id !== project.id) return
       await window.api.closeProject()
-      setHome()
+      if (useAppStore.getState().currentProject?.id === project.id) setHome()
+    } catch (error) {
+      toast(error instanceof Error ? error.message : '删除失败，请重试')
     }
   }
 

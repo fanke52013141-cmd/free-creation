@@ -242,6 +242,7 @@ export function ProjectCreateDialog({
                 <span>
                   <Icon name="search" size={15} />
                   <span>快速定位节点</span>
+                  {!keyword && <span className="project-create-scroll-hint">向下滚动查看更多工具</span>}
                 </span>
                 <span className="project-create-search-field">
                   <Icon name="search" size={16} />

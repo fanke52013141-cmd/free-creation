@@ -56,7 +56,7 @@ describe('verification evidence isolation', () => {
     const directory = mkdtempSync(join(tmpdir(), 'canvas-verification-'))
     directories.push(directory)
     const fixture = join(directory, 'failed-gate.cjs')
-    writeFileSync(fixture, `process.stdout.write('gate evidence'); process.exitCode = 7`)
+    writeFileSync(fixture, `process.stdout.write('gate evidence'); process.stderr.write('gate diagnostic'); process.exitCode = 7`)
     const runner = resolve('scripts/run-verification.cjs')
     // Windows treats env names case-insensitively; npm may provide NPM_EXECPATH.
     const environment = Object.fromEntries(
@@ -80,7 +80,11 @@ describe('verification evidence isolation', () => {
       const report = JSON.parse(readFileSync(join(parent, run, 'status.json'), 'utf8'))
       expect(report.status).toBe('failed')
       expect(report.exitCode).toBe(7)
-      expect(readFileSync(join(parent, run, 'verify.log'), 'utf8')).toBe('gate evidence')
+      // Node may also emit its own environment warnings on stderr. Both
+      // streams must be retained exactly once, regardless of chunk order.
+      const log = readFileSync(join(parent, run, 'verify.log'), 'utf8')
+      expect(log.match(/gate evidence/g)).toHaveLength(1)
+      expect(log.match(/gate diagnostic/g)).toHaveLength(1)
     }
   })
 })

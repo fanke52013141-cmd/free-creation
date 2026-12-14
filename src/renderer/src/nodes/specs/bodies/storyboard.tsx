@@ -203,23 +203,26 @@ export function StoryboardBody({ shape }: NodeBodyProps): React.JSX.Element {
 
   if (editingInput) {
     return (
-      <textarea
-        className="node-textarea code-edit storyboard-json-edit"
-        autoFocus
-        value={draftInput}
-        placeholder='{"shots":[{"scene":"画面描述","dialogue":"","duration":"3s"}]}'
-        onChange={(e) => setDraftInput(e.target.value)}
-        onBlur={commitInput}
-        onKeyDown={(e) => {
-          if (e.key === 'Escape') {
-            setEditingInput(false)
-            setDraftInput(shape.props.text)
-          }
-          if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') commitInput()
-        }}
-        onPointerDown={(e) => stopEventPropagation(e)}
-        spellCheck={false}
-      />
+      <div className="storyboard-json-editor">
+        <p className="storyboard-json-hint">Ctrl/⌘ + Enter 保存 · Esc 取消 · 失焦时提交</p>
+        <textarea
+          className="node-textarea code-edit storyboard-json-edit"
+          autoFocus
+          value={draftInput}
+          placeholder='{"shots":[{"scene":"画面描述","dialogue":"","duration":"3s"}]}'
+          onChange={(e) => setDraftInput(e.target.value)}
+          onBlur={commitInput}
+          onKeyDown={(e) => {
+            if (e.key === 'Escape') {
+              setEditingInput(false)
+              setDraftInput(shape.props.text)
+            }
+            if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') commitInput()
+          }}
+          onPointerDown={(e) => stopEventPropagation(e)}
+          spellCheck={false}
+        />
+      </div>
     )
   }
 

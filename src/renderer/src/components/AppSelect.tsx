@@ -42,7 +42,7 @@ export interface AppSelectProps extends Omit<
   defaultValue?: string
   name?: string
   required?: boolean
-  /** Keep menus in front of a modal and allow them to flip at the viewport edge. */
+  /** Keep menus in front of a modal. All menus avoid viewport edges. */
   modal?: boolean
   menuSide?: 'top' | 'bottom'
   onChange?: (event: AppSelectChangeEvent) => void
@@ -125,6 +125,7 @@ export function AppSelect({
   const initialValue = defaultValue ?? options[0]?.value ?? ''
   const [uncontrolledValue, setUncontrolledValue] = useState(initialValue)
   const [open, setOpen] = useState(false)
+  const [preferredHeight, setPreferredHeight] = useState<number>()
   const owner = useRef(Symbol('app-select'))
   const triggerRef = useRef<HTMLButtonElement>(null)
   const closeOnTriggerClick = useRef(false)
@@ -137,8 +138,25 @@ export function AppSelect({
     setOpen(false)
   }, [])
 
+  // Preserve each control's preferred direction, even for a long list. Only let
+  // Radix flip it when the requested side cannot fit a useful group of rows.
+  const sizeForTrigger = useCallback((): void => {
+    const rect = triggerRef.current?.getBoundingClientRect()
+    if (!rect) return
+    const space = menuSide === 'top' ? rect.top : window.innerHeight - rect.bottom
+    const height = Math.floor(space - 8 - 4 - 2) // edge, trigger offset, rounding
+    setPreferredHeight(height >= 144 ? Math.min(height, 362) : undefined)
+  }, [menuSide])
+
+  useEffect(() => {
+    if (!open) return
+    window.addEventListener('resize', sizeForTrigger)
+    return () => window.removeEventListener('resize', sizeForTrigger)
+  }, [open, sizeForTrigger])
+
   const handleOpenChange = (nextOpen: boolean): void => {
     if (nextOpen) {
+      sizeForTrigger()
       activeAppSelect?.close()
       activeAppSelect = { owner: owner.current, close: () => setOpen(false) }
     } else if (activeAppSelect?.owner === owner.current) {
@@ -227,14 +245,23 @@ export function AppSelect({
       <Select.Portal>
         <Select.Content
           ref={contentRef}
+          style={{ maxHeight: preferredHeight }}
           className={`app-select-content${modal ? ' app-select-content-modal' : ''}`}
           position="popper"
           side={menuSide}
-          avoidCollisions={modal}
+          avoidCollisions
           align="start"
           sideOffset={4}
           collisionPadding={8}
           sticky="partial"
+          onCloseAutoFocus={(event) => {
+            // An option may open a new layer (e.g. 编辑分类). Radix restores
+            // focus asynchronously, after the new dialog has already focused.
+            const confirms = document.querySelectorAll('.modal-shell-overlay--confirm')
+            const layers = confirms.length ? confirms : document.querySelectorAll('.modal-shell-overlay')
+            const top = layers[layers.length - 1]
+            if (top && !top.contains(triggerRef.current)) event.preventDefault()
+          }}
           onPointerDownOutside={(event) => {
             if (event.target instanceof Node && triggerRef.current?.contains(event.target))
               event.preventDefault()
@@ -245,6 +272,9 @@ export function AppSelect({
           onKeyDown={(event) => event.stopPropagation()}
           onWheel={(event) => event.stopPropagation()}
         >
+          <Select.ScrollUpButton className="app-select-scroll-hint" aria-hidden="true">
+            <Icon name="chevron-up" size={14} />
+          </Select.ScrollUpButton>
           <Select.Viewport className="app-select-viewport">
             {options.map((option) => (
               <Select.Item
@@ -261,6 +291,9 @@ export function AppSelect({
               </Select.Item>
             ))}
           </Select.Viewport>
+          <Select.ScrollDownButton className="app-select-scroll-hint" aria-hidden="true">
+            <Icon name="chevron-down" size={14} />
+          </Select.ScrollDownButton>
         </Select.Content>
       </Select.Portal>
       {name && <input type="hidden" name={name} value={selectedValue} disabled={disabled} />}

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import type { NodeSettingsProps } from '../registry'
 import type { TLShapeId } from 'tldraw'
 import type { NodeCardShape } from '../../canvas/NodeCardShape'
@@ -25,6 +25,11 @@ export function AgentCollaborationPanel({
   const [versions, setVersions] = useState<FlowAssetSummary[]>([])
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const [feedbackArea, setFeedbackArea] = useState<'discussion' | 'delivery' | 'other'>('other')
+  const errorNotice = useRef<HTMLParagraphElement>(null)
+  useEffect(() => {
+    if (error) errorNotice.current?.scrollIntoView?.({ block: 'nearest' })
+  }, [error, feedbackArea])
   const [preview, setPreview] = useState('')
   useEffect(() => {
     let disposed = false
@@ -69,6 +74,7 @@ export function AgentCollaborationPanel({
     if (!view) return
     setBusy(true)
     setError('')
+    setFeedbackArea(kind === 'discuss' || kind === 'note' ? 'discussion' : kind === 'submit' ? 'delivery' : 'other')
     try {
       if (kind === 'revise') {
         markUndoPoint(editor, '采用 Agent 新要求')
@@ -126,6 +132,7 @@ export function AgentCollaborationPanel({
       setBusy(false)
     }
   }
+  const feedback = error ? <p role="alert" ref={errorNotice}>{error}</p> : null
   const uniqueInputs = [
     ...new Map(
       view?.inputs.map((ref) => [JSON.stringify([ref.sourceNodeId, ref.sourcePortId]), ref])
@@ -183,6 +190,7 @@ export function AgentCollaborationPanel({
           <button disabled={!ready || !text.trim()} onClick={() => void action('discuss')}>
             与 Agent 讨论
           </button>
+          {feedbackArea === 'discussion' && feedback}
           <label>
             选择交付版本
             <AppSelect
@@ -205,6 +213,8 @@ export function AgentCollaborationPanel({
           <button
             disabled={!output || busy}
             onClick={() => {
+              setFeedbackArea('delivery')
+              setError('')
               void window.api
                 .readFlowAsset({ projectId, versionId: output })
                 .then((reply) => {
@@ -230,12 +240,13 @@ export function AgentCollaborationPanel({
             交接说明（可选）
             <textarea value={handoffNote} onChange={(event) => setHandoffNote(event.target.value)} maxLength={4096} />
           </label>
-          <button disabled={!ready || new TextEncoder().encode(handoffNote.trim()).length > 4096} onClick={() => void action('submit', true)}>
+          <button className="agent-flow-accept" disabled={!ready || new TextEncoder().encode(handoffNote.trim()).length > 4096} onClick={() => void action('submit', true)}>
             提交意见与选择
           </button>
-          <button disabled={!ready} onClick={() => void action('submit', false)}>
+          <button className="agent-flow-decline" disabled={!ready} onClick={() => void action('submit', false)}>
             提交拒绝意见
           </button>
+          {feedbackArea === 'delivery' && feedback}
           <label>
             新目标
             <textarea
@@ -278,7 +289,7 @@ export function AgentCollaborationPanel({
           </button>
         </>
       )}
-      {error && <p role="alert">{error}</p>}
+      {feedbackArea === 'other' && feedback}
     </section>
   )
 }

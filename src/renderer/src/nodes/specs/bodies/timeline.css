@@ -43,6 +43,7 @@
 
 .tl-toolbar {
   display: flex;
+  flex-wrap: wrap;
   flex: 0 0 auto;
   align-items: center;
   gap: 6px;
@@ -53,6 +54,8 @@
 
 .tl-btn {
   display: inline-flex;
+  flex: 0 0 auto;
+  white-space: nowrap;
   align-items: center;
   gap: 4px;
   min-height: 26px;
@@ -77,6 +80,8 @@
 .tl-btn.is-icon { padding: 3px 6px; }
 
 .tl-timecode {
+  flex: 0 0 auto;
+  white-space: nowrap;
   color: var(--muted);
   font-size: 11px;
   font-variant-numeric: tabular-nums;
@@ -1577,6 +1582,8 @@ body.tl-asset-dragging {
 
 .tl-zoom {
   display: inline-flex;
+  flex: 0 1 auto;
+  min-width: 0;
   align-items: center;
   gap: 6px;
   margin-left: 8px;

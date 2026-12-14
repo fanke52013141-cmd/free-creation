@@ -1,8 +1,9 @@
 # 白模视频渲染与验收规范 v2
 
 > status: active
-> last-verified: 2026-11-26
-> baseline-commit: e9b263f2
+> last-verified: 2026-12-13
+> baseline-commit: fa54dd7d
+> verification-evidence: [复核分工、证据与未通过项](./VERIFICATION_2026_12_13.md)
 > verification-scope: video-clay 端口、渲染配置与算法边界的静态核对；未重跑真实视频渲染
 
 

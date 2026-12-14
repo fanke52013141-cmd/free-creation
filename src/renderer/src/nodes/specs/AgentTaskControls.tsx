@@ -149,7 +149,7 @@ export function AgentTaskControls({ shape }: Pick<NodeBodyProps, 'shape'>): Reac
       }
       const result = await runNodeManually(editor, projectId, [], shape.id)
       await ensureCanvasSaved()
-      if (result.status === 'failed') setError(result.reason ?? '任务未完成')
+      if (result.status !== 'done' && !result.waiting) setError(result.reason ?? '任务未完成')
     } catch {
       setError('任务操作未确认，请检查保存状态并核对原任务。')
     } finally {
@@ -204,14 +204,21 @@ export function AgentTaskControls({ shape }: Pick<NodeBodyProps, 'shape'>): Reac
         </p>
       ))}
       {quietControlledSpecialist ? (
-        <NodePrimaryButton allowWhileBusy
+        <NodePrimaryButton
+          allowWhileBusy
+          data-agent-action="open-stage"
           onClick={() => useNodePanelStore.getState().open('stage-studio', shape.id, 'collaboration')}
         >
           {needsHumanAction ? '进入工作台 →' : '进入工作台'}
         </NodePrimaryButton>
       ) : (
         <>
-          <NodePrimaryButton allowWhileBusy disabled={!projectId} onClick={() => void act()}>
+          <NodePrimaryButton
+            allowWhileBusy
+            data-agent-action={running ? 'stop' : 'primary'}
+            disabled={!projectId}
+            onClick={() => void act()}
+          >
             {running
               ? '停止任务'
               : task?.state === 'waiting'
@@ -227,7 +234,9 @@ export function AgentTaskControls({ shape }: Pick<NodeBodyProps, 'shape'>): Reac
                     : '配置专业 Agent'}
           </NodePrimaryButton>
           {['waiting', 'blocked'].includes(task?.state ?? '') && !running && (
-            <NodePrimaryButton onClick={() => void stop()}>停止任务</NodePrimaryButton>
+            <NodePrimaryButton data-agent-action="stop" onClick={() => void stop()}>
+              停止任务
+            </NodePrimaryButton>
           )}
           {task?.state === 'blocked' && task.recovery?.canRestore && !running && (
             <NodePrimaryButton onClick={() => void act(true)}>补呈现已提交成果</NodePrimaryButton>
@@ -235,6 +244,7 @@ export function AgentTaskControls({ shape }: Pick<NodeBodyProps, 'shape'>): Reac
           {role === 'coordinator' && running && (
             <NodePrimaryButton
               allowWhileBusy
+              data-agent-action="pause"
               onClick={() => {
                 if (projectId)
                   void window.api
@@ -250,6 +260,7 @@ export function AgentTaskControls({ shape }: Pick<NodeBodyProps, 'shape'>): Reac
           )}
           {role === 'specialist' && (
             <NodePrimaryButton
+              data-agent-action="open-stage"
               onClick={() =>
                 useNodePanelStore.getState().open('stage-studio', shape.id, 'collaboration')
               }

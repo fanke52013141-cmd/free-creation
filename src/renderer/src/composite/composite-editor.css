@@ -166,7 +166,7 @@
   color: var(--txt);
 }
 .composite-canvas-workspace { display: flex; flex: 1; min-height: 0; position: relative; }
-.composite-canvas-stage { flex: 1; position: relative; min-width: 0; }
+.composite-canvas-stage { flex: 1; position: relative; min-width: 0; margin-bottom: 72px; }
 .composite-fan-in {
   position: absolute;
   top: 16px;

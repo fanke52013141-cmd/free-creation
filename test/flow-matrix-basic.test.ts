@@ -741,6 +741,7 @@ describe('A · 单节点冒烟 · 特殊宿主（stub 网关）', () => {
     })
     try {
       const done = buildFlowEditor([{ id: 'n1', nodeType: 'agent', config: agentConfig }])
+      bindSaveCoordinator('p-a27')
       await runWorkflow(done.editor, 'p-a27', [])
       expect(runStateOf(done.node('n1')).run).toBe('success')
 
@@ -758,6 +759,7 @@ describe('A · 单节点冒烟 · 特殊宿主（stub 网关）', () => {
       })
       try {
         const waiting = buildFlowEditor([{ id: 'n1', nodeType: 'agent', config: agentConfig }])
+        bindSaveCoordinator('p-a27b')
         await runWorkflow(waiting.editor, 'p-a27b', [])
         const state = runStateOf(waiting.node('n1'))
         expect(state.run).toBe('skipped')
@@ -841,6 +843,7 @@ describe('A · 单节点冒烟 · 特殊宿主（stub 网关）', () => {
         { from: 'child', to: 'child', fromPort: 'out-text', toPort: 'in-text' }
       ])
 
+      bindSaveCoordinator('p-a27c')
       await runWorkflow(editor, 'p-a27c', [])
       expect(calls).toEqual(['coordinator'])
       expect(runStateOf(node('free')).run).toBe('success')
@@ -900,6 +903,7 @@ describe('A · 单节点冒烟 · 特殊宿主（stub 网关）', () => {
           }
         }
       ])
+      bindSaveCoordinator('p-a28')
       await runWorkflow(editor, 'p-a28', [])
       const state = runStateOf(node('n1'))
       expect(state.run).toBe('success')

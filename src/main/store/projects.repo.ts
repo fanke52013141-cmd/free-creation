@@ -33,6 +33,8 @@ import {
 } from '../../shared/graph-snapshot-sync'
 import { getDataDir, getDb, getProjectsDir } from './db'
 import { acquireProcessLock } from './process-lock'
+import { deleteLockedProject } from './project-deletion'
+import { validSnapshot, pendingBatch, stageBatchSnapshot, resolveBatch } from './project-batch-journal'
 import { ProjectSaveStorageError, type ProjectSavePhase } from './project-save-error'
 
 interface ProjectRow {
@@ -111,7 +113,8 @@ function acquireProjectFileLock(lockPath: string): number {
   throw new GraphWriteInProgressError()
 }
 
-function acquireProjectWriteLock(lockPath: string): () => void {
+function acquireProjectWriteLock(id: string, movingDirectory = false): () => void {
+  const lockPath = projectJsonPath(id) + '.write-lock'
   const ownership = acquireProcessLock(`project:${lockPath}`)
   let fd: number
   try {
@@ -120,8 +123,11 @@ function acquireProjectWriteLock(lockPath: string): () => void {
     ownership.release()
     throw error
   }
-  return () => {
-    closeSync(fd)
+  // The exclusive file itself (not an open descriptor) is the compatibility
+  // lock. Close it before moving the directory on Windows.
+  if (movingDirectory) closeSync(fd)
+  const release = (): void => {
+    if (!movingDirectory) closeSync(fd)
     ownership.release(() => {
       try {
         if (existsSync(lockPath)) unlinkSync(lockPath)
@@ -129,6 +135,13 @@ function acquireProjectWriteLock(lockPath: string): () => void {
         // Preserve the legacy file and report occupancy on the next attempt.
       }
     })
+  }
+  try {
+    resolveBatch(id, projectJsonPath(id))
+    return release
+  } catch (error) {
+    release()
+    throw error
   }
 }
 
@@ -157,6 +170,12 @@ function readProjectText(p: string, stat: { ino: number; size: number; mtimeMs: 
 
 function readProjectSnapshot(id: string): { file: ProjectFile; fromBackup: boolean } | null {
   const path = projectJsonPath(id)
+  try {
+    const prior = pendingBatch(id, path)
+    if (prior) return { file: prior.original, fromBackup: false }
+  } catch {
+    return null
+  }
   for (const p of [path, path + '.bak']) {
     let stat: { isFile(): boolean; ino: number; size: number; mtimeMs: number }
     try {
@@ -167,17 +186,7 @@ function readProjectSnapshot(id: string): { file: ProjectFile; fromBackup: boole
     if (!stat.isFile()) continue
     try {
       const file = JSON.parse(readProjectText(p, stat)) as ProjectFile
-      if (
-        !file ||
-        !file.meta ||
-        file.meta.id !== id ||
-        !Number.isSafeInteger(file.meta.graphVersion) ||
-        file.meta.graphVersion < 0 ||
-        !Array.isArray(file.nodes) ||
-        !Array.isArray(file.edges) ||
-        !Array.isArray(file.groups)
-      )
-        continue
+      if (!validSnapshot(file, id)) continue
       return { file, fromBackup: p !== path }
     } catch {
       continue
@@ -312,7 +321,9 @@ export function createProject(
 ): ProjectMeta {
   const id = reservedId ?? nanoid(12)
   if (!/^[a-zA-Z0-9_-]{1,80}$/.test(id)) throw new Error('INVALID_PROJECT_ID')
-  if (getProject(id) || existsSync(projectDir(id))) throw new Error('PROJECT_ALREADY_EXISTS')
+  if (getProject(id) || existsSync(projectDir(id)) ||
+      getDb().prepare('SELECT 1 FROM project_deletions WHERE project_id=?').get(id))
+    throw new Error('PROJECT_ALREADY_EXISTS')
   const now = Date.now()
   // 未显式给节点可见集时，与 GUI「新建项目」保持同一默认（预设 all = 全部可创建节点）。
   // 此前这里落到 general 预设（24 类），导致外部 project.create 建的项目打开后
@@ -347,8 +358,7 @@ export function saveWorkspaceProfile(id: string, value: WorkspaceProfile): Proje
   const profile = normalizeWorkspaceProfile(value)
   if (!profile) throw new Error('工作台节点配置无效')
   if (!getProject(id)) return null
-  const path = projectJsonPath(id)
-  const releaseLock = acquireProjectWriteLock(path + '.write-lock')
+  const releaseLock = acquireProjectWriteLock(id)
   try {
     const meta = getProject(id)
     const loaded = readProjectSnapshot(id)
@@ -667,7 +677,7 @@ export function withProjectVersionLock<T>(
   action: (file: ProjectFile, fromBackup: boolean) => T
 ): T | null {
   if (!getProject(id)) return null
-  const release = acquireProjectWriteLock(projectJsonPath(id) + '.write-lock')
+  const release = acquireProjectWriteLock(id)
   try {
     const loaded = readProjectSnapshot(id)
     if (!loaded) throw new ProjectSaveStorageError('read-snapshot', false, false, null)
@@ -679,11 +689,22 @@ export function withProjectVersionLock<T>(
   }
 }
 
-export function deleteProject(id: string): boolean {
-  // 彻底删除：项目行与 projects/<id> 目录（project.json + media）一并移除，不保留最近删除。
-  const result = getDb().prepare('DELETE FROM projects WHERE id = ?').run(id)
-  if (result.changes > 0) purgeProjectFiles(id)
-  return result.changes > 0
+export function deleteProject(id: string, verify: () => void = () => undefined): boolean {
+  if (!getProject(id)) return false
+  const release = acquireProjectWriteLock(id, true)
+  try {
+    // Emergency saves use an independent copy while a normal save is busy.
+    // Deletion needs exclusive access to both, not just to project.json.
+    const copies = acquireProcessLock('project-recovery:' + id)
+    try {
+      deleteLockedProject(id, verify)
+      return true
+    } finally {
+      copies.release()
+    }
+  } finally {
+    release()
+  }
 }
 
 export function getProject(id: string): ProjectMeta | null {
@@ -747,8 +768,7 @@ export function saveProject(input: {
   // project.json 的 rename 是原子的，但“读取版本 → 校验 → 写入”不是跨进程原子。
   // 桌面保存与隔离验收可运行在独立 Electron 进程，所以用同目录的排他锁把整个临界区
   // 包起来。锁文件只在写入期间存在；异常路径也必须释放，避免永久阻塞。
-  const lockPath = projectJsonPath(input.id) + '.write-lock'
-  const releaseLock = acquireProjectWriteLock(lockPath)
+  const releaseLock = acquireProjectWriteLock(input.id)
 
   try {
     return saveProjectUnlocked(input)
@@ -770,12 +790,13 @@ export function saveProjectGraphBatch(
   const ordered = [...changes].sort((left, right) => left.id.localeCompare(right.id))
   const releases: Array<() => void> = []
   const original = new Map<string, ProjectFile>()
-  const written: string[] = []
+  const staged: string[] = []
+  const token = nanoid()
   const db = getDb()
   try {
     for (const change of ordered) {
       if (original.has(change.id)) throw new Error('DUPLICATE_PROJECT_IN_BATCH')
-      releases.push(acquireProjectWriteLock(projectJsonPath(change.id) + '.write-lock'))
+      releases.push(acquireProjectWriteLock(change.id))
       const loaded = readProjectSnapshot(change.id)
       if (!loaded) throw new ProjectSaveStorageError('read-snapshot', false, false, null)
       if (loaded.file.meta.graphVersion !== change.expectedGraphVersion)
@@ -783,25 +804,41 @@ export function saveProjectGraphBatch(
       original.set(change.id, loaded.file)
     }
     try {
+      if (db.inTransaction) throw new Error('PROJECT_BATCH_NESTED_TRANSACTION')
+      for (const [id, file] of original) {
+        staged.push(id)
+        stageBatchSnapshot(projectJsonPath(id), token, file)
+      }
       db.transaction(() => {
+        const commit = db.prepare(
+          'INSERT INTO project_batch_commits (project_id,token) VALUES (?,?) ON CONFLICT(project_id) DO UPDATE SET token=excluded.token'
+        )
         for (const change of ordered) {
+          // Visible here, but only visible to another connection after finalize commits.
+          commit.run(change.id, token)
           if (!saveProjectUnlocked(change)) throw new Error('PROJECT_NOT_FOUND_DURING_BATCH')
-          written.push(change.id)
         }
         finalize()
-      })()
+      }).immediate()
     } catch (error) {
       let rollbackFailed = false
-      for (const id of written.reverse()) {
+      for (const id of staged.reverse()) {
         try {
-          const file = original.get(id)!
-          writeProjectSnapshot(id, file, false, () => undefined)
+          resolveBatch(id, projectJsonPath(id))
         } catch {
           rollbackFailed = true
         }
       }
       if (rollbackFailed) throw new Error('PROJECT_BATCH_ROLLBACK_FAILED', { cause: error })
       throw error
+    }
+    for (const id of staged) {
+      try {
+        resolveBatch(id, projectJsonPath(id))
+      } catch {
+        // SQL committed. Retry sidecar removal under the next write lock;
+        // never report a committed batch as failed or rotate files again.
+      }
     }
   } finally {
     for (const release of releases.reverse()) release()
@@ -813,7 +850,7 @@ function saveProjectUnlocked(input: {
   tldrawSnapshot?: unknown
   graph?: { nodes: unknown[]; edges: unknown[]; groups: unknown[] }
   expectedGraphVersion?: number
-}): { graphVersion: number } | null {
+}, verify?: (file: ProjectFile) => void): { graphVersion: number } | null {
   const meta = getProject(input.id)
   if (!meta) return null
 
@@ -846,6 +883,7 @@ function saveProjectUnlocked(input: {
   file.meta = { ...file.meta, graphVersion: nextVersion, updatedAt: now }
 
   writeProjectSnapshot(input.id, file, loaded.fromBackup, () => {
+    verify?.(file)
     getDb()
       .prepare('UPDATE projects SET updated_at = ?, graph_version = ? WHERE id = ?')
       .run(now, nextVersion, input.id)
@@ -865,8 +903,7 @@ export async function saveProjectAsync(input: {
   graph?: { nodes: unknown[]; edges: unknown[]; groups: unknown[] }
   expectedGraphVersion?: number
 }): Promise<{ graphVersion: number } | null> {
-  const lockPath = projectJsonPath(input.id) + '.write-lock'
-  const releaseLock = acquireProjectWriteLock(lockPath)
+  const releaseLock = acquireProjectWriteLock(input.id)
   try {
     const meta = getProject(input.id)
     if (!meta) return null
@@ -933,6 +970,19 @@ export function saveRecoveryCopySync(input: {
   tldrawSnapshot?: unknown
   graph?: { nodes: unknown[]; edges: unknown[]; groups: unknown[] }
 }): boolean {
+  try {
+    const lock = acquireProcessLock('project-recovery:' + input.id)
+    try {
+      return writeRecoveryCopy(input)
+    } finally {
+      lock.release()
+    }
+  } catch {
+    return false
+  }
+}
+
+function writeRecoveryCopy(input: Parameters<typeof saveRecoveryCopySync>[0]): boolean {
   const meta = getProject(input.id)
   const p = recoveryCopyPath(input.id)
   if (!meta || !p) return false
@@ -975,17 +1025,47 @@ export function saveRecoveryCopySync(input: {
   }
 }
 
+function recoveryShape(file: ProjectFile, id: string): boolean {
+  if (!validSnapshot(file, id) || file.version !== 1 ||
+      !Number.isFinite(file.meta.updatedAt) || !Number.isFinite(file.meta.createdAt)) return false
+  const validId = (key: unknown): key is string => typeof key === 'string' && !!key
+  const record = (value: unknown): value is Record<string, unknown> =>
+    value !== null && typeof value === 'object' && !Array.isArray(value)
+  const nodes = new Set<string>()
+  for (const node of file.nodes) {
+    if (!validId(node?.id) || !validId(node.type) || nodes.has(node.id)) return false
+    nodes.add(node.id)
+  }
+  for (const edge of file.edges) {
+    if (!validId(edge?.id) || !nodes.has(edge.from?.nodeId) || !nodes.has(edge.to?.nodeId) ||
+        !validId(edge.from?.portId) || !validId(edge.to?.portId)) return false
+  }
+  for (const group of file.groups) {
+    if (!validId(group?.id) || !Array.isArray(group.nodeIds) ||
+        !group.nodeIds.every((nodeId) => nodes.has(nodeId))) return false
+  }
+  const snapshot = file.tldrawSnapshot
+  if (snapshot === undefined) return true // older graph-only projects
+  if (!record(snapshot)) return false
+  if (snapshot.store === undefined) return file.nodes.length === 0
+  if (!record(snapshot.store)) return false
+  return Object.entries(snapshot.store).every(([key, entry]) =>
+    record(entry) && (entry.id === undefined || entry.id === key)
+  )
+}
+
 export function readRecoveryCopy(id: string): ProjectFile | null {
   const p = recoveryCopyPath(id)
   if (!p || !existsSync(p)) return null
   try {
-    return JSON.parse(readFileSync(p, 'utf-8')) as ProjectFile
+    const file = JSON.parse(readFileSync(p, 'utf-8')) as ProjectFile
+    return recoveryShape(file, id) ? file : null
   } catch {
     return null
   }
 }
 
-export function discardRecoveryCopy(id: string): boolean {
+function removeRecoveryCopy(id: string): boolean {
   const p = recoveryCopyPath(id)
   if (!p || !existsSync(p)) return false
   try {
@@ -996,6 +1076,15 @@ export function discardRecoveryCopy(id: string): boolean {
   }
 }
 
+export function discardRecoveryCopy(id: string): boolean {
+  const lock = acquireProcessLock('project-recovery:' + id)
+  try {
+    return removeRecoveryCopy(id)
+  } finally {
+    lock.release()
+  }
+}
+
 /**
  * T04：把恢复副本正式落盘（用户在打开项目时选择「使用恢复副本」）。
  * 走 saveProject 正式写路径（写锁 + .bak 轮转 + DB 版本推进），expectedGraphVersion
@@ -1003,21 +1092,34 @@ export function discardRecoveryCopy(id: string): boolean {
  * 成功后删除副本并返回重开后的项目文件；副本缺失/项目缺失返回 null。
  */
 export function restoreRecoveryCopy(id: string): ProjectFile | null {
-  const copy = readRecoveryCopy(id)
-  if (!copy) return null
-  const restored = saveProject({
-    id,
-    tldrawSnapshot: copy.tldrawSnapshot,
-    graph: {
-      nodes: copy.nodes,
-      edges: copy.edges,
-      groups: copy.groups
-    },
-    expectedGraphVersion: undefined
-  })
-  if (!restored) return null
-  discardRecoveryCopy(id)
-  return openProject(id)
+  if (!getProject(id)) return null
+  const release = acquireProjectWriteLock(id)
+  try {
+    const lock = acquireProcessLock('project-recovery:' + id)
+    try {
+      const copy = readRecoveryCopy(id)
+      if (!copy) return null
+      let verified: ProjectFile | null = null
+      const restored = saveProjectUnlocked({
+        id,
+        tldrawSnapshot: copy.tldrawSnapshot,
+        graph: { nodes: copy.nodes, edges: copy.edges, groups: copy.groups }
+      }, (expected) => {
+        // Verify the actual promoted file BEFORE the index update and before
+        // deleting the recovery copy. openProject may fall back to .bak.
+        const promoted = readFileSync(projectJsonPath(id), 'utf-8')
+        if (promoted !== JSON.stringify(expected)) throw new Error('RECOVERY_READBACK_FAILED')
+        verified = expected
+      })
+      if (!restored || !verified) return null
+      removeRecoveryCopy(id)
+      return verified
+    } finally {
+      lock.release()
+    }
+  } finally {
+    release()
+  }
 }
 
 export function purgeProjectFiles(id: string): void {

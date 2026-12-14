@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   mkdtempSync,
   existsSync,
@@ -28,6 +28,7 @@ import {
   ACCESS_OPERATIONS,
   AccessResponseSchema,
   nodeAccessDirectory,
+  operationDirectory,
   toolInputSchema,
   validateAccessRegistry
 } from '../src/shared/agent-access/registry'
@@ -87,8 +88,50 @@ afterEach(() => {
   rmSync(directory, { recursive: true, force: true })
 })
 
+// Never read out/main here: it can be absent in a clean checkout or belong to
+// another revision. Build the real CLI in an isolated folder with its production config.
+let testCliDir: string | undefined
+function diagnostic(stderr: string): string {
+  // Child output can contain local paths, inputs and discovery details. Report
+  // only bounded, allowlisted failure classes, never the data or account name.
+  return /\b(?:ERR_MODULE_NOT_FOUND|MODULE_NOT_FOUND|ENOENT|EACCES|EPERM|ETIMEDOUT|ERR_DLOPEN_FAILED)\b/.exec(stderr)?.[0]
+    ?? (stderr.length ? 'REDACTED_STDERR' : 'NO_STDERR')
+}
+function currentCli(): string {
+  if (!testCliDir) {
+    const root = resolve('qa/verification')
+    mkdirSync(root, { recursive: true })
+    const dir = mkdtempSync(join(root, 'cli-'))
+    const result = spawnSync(process.execPath, ['scripts/build-test-cli.mjs', basename(dir)], {
+      env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
+      encoding: 'utf8', windowsHide: true, timeout: 60000
+    })
+    if (result.status !== 0 || !existsSync(join(dir, 'local-agent.js'))) {
+      rmSync(dir, { recursive: true, force: true })
+      throw new Error('CLI_BUILD_FAILED:' + diagnostic(result.stderr ?? ''))
+    }
+    testCliDir = dir
+  }
+  return join(testCliDir, 'local-agent.js')
+}
+afterAll(() => {
+  if (testCliDir) rmSync(testCliDir, { recursive: true, force: true })
+})
+
 describe('local Agent vertical slice', () => {
+  it('builds a fresh CLI matching the live operation and node contracts without a running application', () => {
+    const result = spawnSync(process.execPath, [currentCli(), 'contracts'], {
+      env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
+      encoding: 'utf8', windowsHide: true, timeout: 30000, maxBuffer: 8 * 1024 * 1024
+    })
+    expect(result.status, 'CLI_CONTRACTS:' + diagnostic(result.stderr ?? '')).toBe(0)
+    expect(JSON.parse(result.stdout)).toEqual(JSON.parse(JSON.stringify({
+      apiVersion: 1, operations: operationDirectory(), nodes: nodeAccessDirectory()
+    })))
+  }, 100000)
+
   it('exposes named skill installation and node-library queries over the actual CLI and MCP transports', async () => {
+    const cliPath = currentCli()
     server = await startLocalAccessServer({
       dataDirectory: directory,
       appVersion: 'test',
@@ -106,12 +149,13 @@ describe('local Agent vertical slice', () => {
     )
     const runCli = (command: string[], file: string) => new Promise<{
       code: number | null
+      detail: string
       output: string
     }>((resolveCall, reject) => {
         const child = spawn(
           process.execPath,
           [
-            resolve('out/main/local-agent.js'),
+            cliPath,
             ...command,
             '--data-dir',
             directory,
@@ -128,16 +172,18 @@ describe('local Agent vertical slice', () => {
         child.stdout.on('data', (chunk) => {
           output += chunk
         })
-        child.once('error', reject)
-        child.once('exit', (code) => resolveCall({ code, output }))
+        let stderr = ''
+        child.stderr.on('data', (chunk) => { stderr = (stderr + chunk).slice(-4096) })
+        child.once('error', (error) => reject(new Error('CLI_SPAWN:' + diagnostic(error.message))))
+        child.once('close', (code) => resolveCall({ code, output, detail: diagnostic(stderr) }))
       })
     const cli = await runCli(['skill', 'install'], inputFile)
-    expect(cli.code).toBe(0)
+    expect(cli.code, 'CLI_SKILL_INSTALL:' + cli.detail).toBe(0)
     expect(JSON.parse(cli.output).data).toMatchObject({ name: 'CLI命名技能', version: 'v1' })
     const client = new Client({ name: 'skill-acceptance', version: '1' }, { capabilities: {} })
     const transport = new StdioClientTransport({
       command: process.execPath,
-      args: [resolve('out/main/local-agent.js'), 'mcp', 'serve', '--profile', 'full', '--data-dir', directory],
+      args: [cliPath, 'mcp', 'serve', '--profile', 'full', '--data-dir', directory],
       env: {
         ...Object.fromEntries(
           Object.entries(process.env).filter(
@@ -193,7 +239,7 @@ describe('local Agent vertical slice', () => {
         name: 'node_library_search',
         arguments: searchInput
       })
-      expect(cliSearch.code).toBe(0)
+      expect(cliSearch.code, 'CLI_LIBRARY_SEARCH:' + cliSearch.detail).toBe(0)
       expect(mcpSearch.isError).toBe(false)
       const cliData = JSON.parse(cliSearch.output).data
       expect(cliData).toMatchObject({ total: 1, items: [{ id: entry.id }] })
@@ -647,6 +693,35 @@ describe('local Agent vertical slice', () => {
       return { graphVersion: 0, result: { nodeCount: 1, missing } }
     } })
     expect((await call('node.runPlan', input)).data).toEqual({ graphVersion: 0, nodeCount: 1, missing })
+  })
+
+  it.each(['single', 'subgraph'])('forwards explicit loop cost consent only after desktop refusal: %s', async (mode) => {
+    const project = createProject('loop acceptance')
+    active = project.id
+    const nodeId = 'shape:loop-acceptance'
+    const saved = saveProject({
+      id: project.id,
+      expectedGraphVersion: 0,
+      graph: { nodes: [{ id: nodeId, type: 'iterate', params: {} }], edges: [], groups: [] }
+    })!
+    const received: boolean[] = []
+    withDesktop({
+      run: async (request) => {
+        expect(request).toMatchObject({ action: 'execute-nodes', mode, nodeIds: [nodeId] })
+        received.push(request.confirmPaidRerun === true)
+        if (!request.confirmPaidRerun)
+          throw new DesktopAccessError('PAID_RERUN_CONFIRM_REQUIRED', false)
+        return { graphVersion: saved.graphVersion }
+      }
+    })
+    const input = {
+      projectId: project.id, expectedGraphVersion: saved.graphVersion, nodeIds: [nodeId], mode
+    }
+    const rejected = await call('node.execute', input, key())
+    expect(rejected.error?.code).toBe('PAID_RERUN_CONFIRM_REQUIRED')
+    const accepted = await call('node.execute', { ...input, confirmPaidRerun: true }, key())
+    expect(accepted.status).toBe('completed')
+    expect(received).toEqual([false, true])
   })
 
   it('routes temporary subgraph inputs to the desktop and requires explicit Dreamina logout consent', async () => {
@@ -1136,7 +1211,20 @@ describe('local Agent vertical slice', () => {
           '-NonInteractive',
           '-EncodedCommand',
           Buffer.from(
-            '$ErrorActionPreference = "Stop"; $acl = Get-Acl -LiteralPath $env:CANVAS_TEST_DESCRIPTOR; $identity = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value; $rules = @($acl.Access); if ($rules.Count -ne 1 -or $rules[0].IdentityReference.Translate([System.Security.Principal.SecurityIdentifier]).Value -ne $identity -or $rules[0].FileSystemRights -ne [System.Security.AccessControl.FileSystemRights]::FullControl -or $rules[0].AccessControlType -ne [System.Security.AccessControl.AccessControlType]::Allow -or -not $acl.AreAccessRulesProtected) { exit 1 }',
+            [
+              '$ErrorActionPreference = "Stop"',
+              '$acl = Get-Acl -LiteralPath $env:CANVAS_TEST_DESCRIPTOR',
+              '$sid = [System.Security.Principal.SecurityIdentifier]',
+              '$identity = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value',
+              '$rules = @($acl.GetAccessRules($true, $true, $sid))',
+              '$owner = $acl.GetOwner($sid).Value -eq $identity',
+              '$principal = $rules.Count -eq 1 -and $rules[0].IdentityReference.Value -eq $identity',
+              '$full = $rules.Count -eq 1 -and $rules[0].FileSystemRights -eq [System.Security.AccessControl.FileSystemRights]::FullControl',
+              '$allow = $rules.Count -eq 1 -and $rules[0].AccessControlType -eq [System.Security.AccessControl.AccessControlType]::Allow',
+              '$protected = $acl.AreAccessRulesProtected',
+              'Write-Output "rules=$($rules.Count) owner=$owner principal=$principal full=$full allow=$allow protected=$protected"',
+              'if (-not ($owner -and $principal -and $full -and $allow -and $protected)) { exit 1 }'
+            ].join('; '),
             'utf16le'
           ).toString('base64')
         ],
@@ -1145,11 +1233,12 @@ describe('local Agent vertical slice', () => {
           encoding: 'utf8',
           timeout: 10_000,
           windowsHide: true,
-          stdio: ['ignore', 'ignore', 'ignore']
+          stdio: ['ignore', 'pipe', 'pipe']
         }
       )
-      expect(acl.error).toBeUndefined()
-      expect(acl.status).toBe(0)
+      const summary = /^(rules=\d+ owner=(?:True|False) principal=(?:True|False) full=(?:True|False) allow=(?:True|False) protected=(?:True|False))$/.exec(acl.stdout?.trim() ?? '')?.[1]
+      expect(acl.status, 'WINDOWS_ACL:' + (summary ?? diagnostic(acl.stderr ?? ''))).toBe(0)
+      expect(summary).toBe('rules=1 owner=True principal=True full=True allow=True protected=True')
     } else {
       expect(statSync(descriptorPath).mode & 0o777).toBe(0o600)
     }

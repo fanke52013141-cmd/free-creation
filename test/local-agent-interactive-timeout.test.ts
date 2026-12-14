@@ -29,7 +29,8 @@ describe('本地 Agent 客户端响应超时口径', () => {
   it('人工决定操作按人工上限等待，不再 15s 误报 OUTCOME_UNKNOWN', () => {
     for (const operationId of HUMAN_DECISION_OPERATIONS) {
       expect(isInteractiveOperation(operationId), operationId).toBe(true)
-      expect(responseTimeoutMs(operationId, 0), operationId).toBe(INTERACTIVE_RESPONSE_TIMEOUT_MS)
+      const budget = operationId === 'flowAgent.run' ? 3_600_000 : 0
+      expect(responseTimeoutMs(operationId, 0), operationId).toBe(INTERACTIVE_RESPONSE_TIMEOUT_MS + budget)
     }
     expect(INTERACTIVE_RESPONSE_TIMEOUT_MS).toBe(HUMAN_DECISION_TIMEOUT_MS + 30_000)
     expect(INTERACTIVE_RESPONSE_TIMEOUT_MS).toBeGreaterThan(HUMAN_DECISION_TIMEOUT_MS)
@@ -69,4 +70,22 @@ describe('本地 Agent 客户端响应超时口径', () => {
     for (const operationId of HUMAN_DECISION_OPERATIONS)
       expect(Object.hasOwn(ACCESS_OPERATIONS, operationId), operationId).toBe(true)
   })
+})
+
+it('A-16: default wait and flowAgent.run both include their interactive transport allowance', () => {
+  expect(responseTimeoutMs('run.wait', 0)).toBe(responseTimeoutMs('run.wait', 30_000))
+  expect(responseTimeoutMs('flowAgent.run', 0)).toBe(3_930_000)
+  expect(ACCESS_OPERATIONS['flowAgent.run'].responseTimeoutMs).toBe(
+    responseTimeoutMs('flowAgent.run', 0)
+  )
+})
+
+it('A-17: discovery and MCP report cooperation as potentially billable', async () => {
+  const { runOpsSchema } = await import('../src/local-agent/mcp-profile')
+  const schema = runOpsSchema({ operationId: 'flowAgent.cooperate' })
+  if (!schema.ok) throw new Error(schema.code)
+  expect(ACCESS_OPERATIONS['flowAgent.cooperate'].cost).toBe('possible')
+  expect(schema.data.cost).toBe('possible')
+  expect(JSON.stringify(schema.data.inputSchema)).toContain('discuss')
+  expect(schema.data.description).toContain('真实调用模型')
 })

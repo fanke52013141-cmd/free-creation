@@ -674,6 +674,8 @@ export interface MediaTransformSourceInput {
   sourceMediaId: string
   /** 发起本次变换的节点 ID；仅用于取消关联，不进入媒体元数据。 */
   nodeId?: string
+  /** Per execution cancellation scope; absent for legacy callers. */
+  executionId?: string
 }
 
 export interface ImageCropTransformInput extends MediaTransformSourceInput {
@@ -743,6 +745,8 @@ export interface TimelineComposeSubtitleInput {
 export interface TimelineComposeInput {
   projectId: string
   nodeId: string
+  /** Per execution cancellation scope; absent for legacy callers. */
+  executionId?: string
   width: number
   height: number
   frameRate: number
@@ -775,6 +779,8 @@ export interface AsrTranscribeConfig {
 export interface AsrTranscribeInput {
   projectId: string
   nodeId: string
+  /** Per execution cancellation scope; absent for legacy callers. */
+  executionId?: string
   /** 源媒体 ID（audio 或 video），二选一；或传 audioClips 由轨道线一键识别先混音。 */
   sourceMediaId?: string
   kind?: 'audio' | 'video'
@@ -845,13 +851,15 @@ export interface VocalSeparateInput extends MediaTransformSourceInput {
 }
 
 /**
- * 运行中停止时终止本地媒体变换。只接受 projectId + nodeId 关联；
+ * 运行中停止时终止本地媒体变换。通过 projectId + nodeId + executionId 关联；
  * 主进程终止该节点名下仍在执行的 ffmpeg/拆分作业，已落盘的半成品按
  * 各变换的回滚规则清理，不产生孤儿资产。
  */
 export interface MediaCancelTransformsInput {
   projectId: string
   nodeId: string
+  /** Per execution cancellation scope; absent for legacy callers. */
+  executionId?: string
 }
 
 export interface MediaCancelTransformsResult {
@@ -1079,7 +1087,21 @@ export interface ChatStartInput {
   diagnostics?: GatewayDiagnosticsContext
 }
 
+/** Business identity; never infer an execution lease from diagnostic labels. */
+export interface IterationIdentity {
+  loopId: string
+  itemId: string
+  itemRunId: string
+}
+export interface GenerationScope {
+  nodeId: string
+  iteration?: IterationIdentity
+  index?: number
+  count?: number
+}
+
 export interface ImageGenerateInput {
+  generation?: GenerationScope
   projectId: string
   providerId: string
   modelId: string
@@ -1103,6 +1125,7 @@ export interface ImageGenerateInput {
 }
 
 export interface ImageEditInput {
+  generation?: GenerationScope
   projectId: string
   sourceMediaId: string
   providerId: string
@@ -1113,6 +1136,7 @@ export interface ImageEditInput {
 }
 
 export interface VideoSubmitInput {
+  iteration?: IterationIdentity
   flowCommand?: import('../agent-flow/commands').CommandLease
   projectId: string
   nodeId: string
@@ -1173,6 +1197,7 @@ export interface AudioGenerateInput {
  * minimax（异步 t2a_async_v2）/ volc（火山语音合成 1.0 tts/create）。
  */
 export interface SpeechGenerateInput {
+  generation?: GenerationScope
   projectId: string
   providerId: string
   modelId: string
@@ -1223,6 +1248,8 @@ export interface IndexTtsRuntimeInfo {
 export interface IndexTtsSynthesizeInput {
   projectId: string
   nodeId: string
+  /** Per execution cancellation scope; absent for legacy callers. */
+  executionId?: string
   /** 已与上游文本合并后的朗读正文。 */
   text: string
   /** 参考音频素材 ID（节点内上传或连线输入二选一，执行器已解析）。 */

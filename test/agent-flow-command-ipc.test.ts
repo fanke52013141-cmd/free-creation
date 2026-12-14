@@ -180,6 +180,62 @@ describe('desktop command IPC lifecycle and recovery', () => {
     expect(f.db.prepare('SELECT COUNT(*) AS n FROM flow_commands').get()).toEqual({ n: 0 })
     expect(f.contents.send).not.toHaveBeenCalled()
   })
+  it('cancels only the matching Agent preflight and does not start a task', async () => {
+    const f = fixture()
+    const agent = (f.file.tldrawSnapshot as { store: Record<string, { props: { config: string } }> })
+      .store['shape:agent']
+    agent.props.config = JSON.stringify({
+      ...JSON.parse(agent.props.config),
+      modelDefinitionId: 'fixture-model'
+    })
+    let entered!: () => void, release!: () => void
+    const admitted = new Promise<void>((done) => { entered = done })
+    const gate = new Promise<void>((done) => { release = done })
+    const model = vi.spyOn(SqliteModelHost.prototype, 'getModel').mockImplementationOnce(async () => {
+      entered()
+      await gate
+      return {
+        enabled: true, connectionId: 'fixture-connection', validation: {},
+        capabilities: [{ operation: 'text.generate' }],
+        agentToolCallingValidation: { status: 'verified' }
+      } as unknown as NonNullable<Awaited<ReturnType<SqliteModelHost['getModel']>>>
+    })
+    const connection = vi.spyOn(SqliteModelHost.prototype, 'getConnection').mockResolvedValue({
+      enabled: true, protocol: 'openai-compatible', baseUrl: 'http://127.0.0.1:5200/v1'
+    } as unknown as NonNullable<Awaited<ReturnType<SqliteModelHost['getConnection']>>>)
+    const secret = vi.spyOn(SqliteModelHost.prototype, 'readSecretForRequest').mockResolvedValue(null)
+    const host = registerFlowAgentsIpc(() => f.window as never, {
+      ledger: f.ledger,
+      isActive: () => true,
+      deliver: async () => { throw new Error('must not deliver') }
+    })
+    const run = vi.spyOn(host, 'run').mockRejectedValue(new Error('must not start'))
+    const stop = vi.spyOn(host, 'stop')
+    const address = { projectId: 'p', nodeId: 'shape:agent' }
+    const raw = { ...address, requestId: 'preflight-owner', action: 'start', traceId: 't', spanId: 's' }
+    const pending = state.handlers.get(IPC.flowAgents.run)!(f.event, raw)
+    await admitted
+    try {
+      await expect(state.handlers.get(IPC.flowAgents.run)!(f.event, raw)).resolves.toMatchObject({
+        ok: false, error: { code: 'AGENT_TASK_BUSY' }
+      })
+      const cancelled = await state.handlers.get(IPC.flowAgents.stop)!(f.event, {
+        ...address, expectedRequestId: raw.requestId
+      })
+      expect(cancelled).toEqual({ ok: true, data: null })
+    } finally { release() }
+    try {
+      await expect(pending).resolves.toMatchObject({ ok: false, error: { code: 'AGENT_CANCELLED' } })
+      expect(run).not.toHaveBeenCalled()
+      expect(stop).not.toHaveBeenCalled()
+      expect(f.db.prepare('SELECT COUNT(*) AS n FROM flow_agent_tasks').get()).toEqual({ n: 0 })
+      expect(f.events).toEqual(expect.arrayContaining([
+        expect.objectContaining({ event: 'agent.desktop.completed', attributes: expect.objectContaining({ cancellation: 'preflight' }) })
+      ]))
+    } finally {
+      model.mockRestore(); connection.mockRestore(); secret.mockRestore(); run.mockRestore(); stop.mockRestore()
+    }
+  })
   it('CFG-03 rejects an unverified text-only model before creating an Agent task or model request', async () => {
     const f = fixture()
     const snapshot = f.file.tldrawSnapshot as {
@@ -352,7 +408,7 @@ describe('desktop command IPC lifecycle and recovery', () => {
     const f = fixture()
     f.call(IPC.flowCommands.prepare, f.command)
     f.db.exec(
-      "CREATE TRIGGER fail_recovery BEFORE UPDATE ON flow_commands WHEN NEW.state = 'unknown' BEGIN SELECT RAISE(ABORT, 'fake-secret-key'); END"
+      "CREATE TRIGGER fail_recovery BEFORE UPDATE ON flow_commands BEGIN SELECT RAISE(ABORT, 'fake-secret-key'); END"
     )
     registerFlowCommandsIpc(() => f.window as never)
     f.call(IPC.flowCommands.attach, { projectId: 'p' })
@@ -366,4 +422,26 @@ describe('desktop command IPC lifecycle and recovery', () => {
     expect(f.contents.send).not.toHaveBeenCalled()
     expect(JSON.stringify(f.events)).not.toContain('fake-secret-key')
   })
+})
+
+it('A-19: an admitted command outlives the handshake timeout, not its parent budget', () => {
+  const f = fixture()
+  const command = { ...f.command, parentDeadlineAt: Date.now() + 600_000 }
+  expect(f.call(IPC.flowCommands.dispatch, command).data?.state).toBe('pending')
+  const grant = f.contents.send.mock.calls.at(-1)?.[1]
+  const lookup = { projectId: 'p', commandId: 'cmd' }
+  expect(f.call(IPC.flowCommands.check, { ...lookup, leaseId: grant.leaseId }).ok).toBe(true)
+  vi.advanceTimersByTime(61_000)
+  expect(f.ledger.lookup(lookup).state).toBe('pending')
+  vi.advanceTimersByTime(538_999)
+  expect(f.ledger.lookup(lookup).state).toBe('pending')
+  vi.advanceTimersByTime(1)
+  expect(f.ledger.lookup(lookup)).toMatchObject({
+    state: 'unknown',
+    code: 'FLOW_RESULT_UNCONFIRMED'
+  })
+  expect(f.contents.send).toHaveBeenCalledTimes(1)
+  expect(
+    f.call(IPC.flowCommands.availability, { projectId: 'p', nodeId: 'shape:target' }).error?.code
+  ).toBe('FLOW_NODE_OCCUPIED')
 })

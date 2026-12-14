@@ -41,6 +41,7 @@ export const imageCropExecutor = async (
           projectId: ctx.projectId,
           sourceMediaId: source.mediaId,
           nodeId: ctx.node.id,
+          ...(ctx.executionId ? { executionId: ctx.executionId } : {}),
           config
         }),
       (envelope) => {

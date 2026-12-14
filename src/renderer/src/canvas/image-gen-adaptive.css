@@ -11,7 +11,7 @@
 .node-card.type-image-gen.type-image-gen .gen-prompt {
   box-sizing: border-box;
   width: 100%;
-  flex: 1 0 auto;
+  flex: 1 1 auto;
   min-height: 72px;
   height: 72px;
   margin: 0;
@@ -20,4 +20,10 @@
   flex: 0 0 auto;
   padding: 0;
   margin: 0 0 8px;
+}
+
+/* 量高用于决定节点档位，达到上限后编辑框自身滚动，不再让最后两行藏在操作栏后。 */
+.node-card.type-image-gen .gen-panel > .image-mention-prompt {
+  min-height: 72px;
+  flex: 1 1 0;
 }

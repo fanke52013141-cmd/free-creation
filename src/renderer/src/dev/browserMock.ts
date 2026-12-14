@@ -9,6 +9,7 @@ import type {
   ImageGenerateInput,
   ImageGenerationTimingSample,
   GenerationTimingSample,
+  SaveProjectInput,
   SaveProviderInput
 } from '@shared/contracts'
 import { createBrowserMedia } from './browserMedia'
@@ -51,8 +52,19 @@ export function installBrowserMock(): void {
     { id: 'demo', name: '浏览器演示项目', createdAt: now, updatedAt: now, graphVersion: 0 }
   ]
   const workspaceProfiles = new Map<string, WorkspaceProfile>([['demo', defaultWorkspaceProfile()]])
-  let snapshot: unknown = readSession(snapshotKey, null)
-  let graphVersion = 0
+  const documents = new Map<string, unknown>([['demo', readSession(snapshotKey, null)]])
+  const recovery = new Map<string, unknown>()
+  const save = (input: SaveProjectInput): IpcEnvelope<{ graphVersion: number } | null> => {
+    const meta = projects.find((p) => p.id === input.id)
+    if (!meta) return { ok: true, data: null }
+    if (input.expectedGraphVersion !== undefined && meta.graphVersion !== input.expectedGraphVersion)
+      return { ok: false, error: { code: 'REVISION_CONFLICT', message: '项目版本已更新' } }
+    documents.set(input.id, input.tldrawSnapshot)
+    if (input.id === 'demo') writeSession(snapshotKey, input.tldrawSnapshot)
+    const graphVersion = meta.graphVersion + 1
+    projects[projects.indexOf(meta)] = { ...meta, graphVersion, updatedAt: Date.now() }
+    return { ok: true, data: { graphVersion } }
+  }
   const defaultProviders: ProviderSummary[] = [
     {
       id: 'mock-toapis',
@@ -244,7 +256,7 @@ export function installBrowserMock(): void {
         name,
         createdAt: Date.now(),
         updatedAt: Date.now(),
-        graphVersion
+        graphVersion: 0
       }
       projects.unshift(p)
       if (workspaceProfile) workspaceProfiles.set(p.id, workspaceProfile)
@@ -263,6 +275,7 @@ export function installBrowserMock(): void {
         graphVersion: 0
       }
       projects.unshift(p)
+      documents.set(p.id, structuredClone(documents.get(sourceId)))
       const profile = workspaceProfiles.get(sourceId)
       if (profile) workspaceProfiles.set(p.id, profile)
       return Promise.resolve({ ok: true, data: p })
@@ -334,6 +347,9 @@ export function installBrowserMock(): void {
       const index = projects.findIndex((p) => p.id === id)
       if (index < 0) return Promise.resolve({ ok: true, data: false })
       projects.splice(index, 1)
+      documents.delete(id)
+      recovery.delete(id)
+      if (id === 'demo') writeSession(snapshotKey, null)
       return Promise.resolve({ ok: true, data: true })
     },
     openProject: (id: string) => {
@@ -345,37 +361,31 @@ export function installBrowserMock(): void {
         nodes: [],
         edges: [],
         groups: [],
-        tldrawSnapshot: snapshot,
+        tldrawSnapshot: documents.get(id),
         workspaceProfile: workspaceProfiles.get(id)
       }
       return Promise.resolve({ ok: true, data: file })
     },
-    saveProject: (input: { tldrawSnapshot?: unknown }) => {
-      snapshot = input.tldrawSnapshot
-      graphVersion += 1
-      writeSession(snapshotKey, snapshot)
-      return Promise.resolve({ ok: true, data: { graphVersion } })
-    },
-    saveProjectSync: (input: { tldrawSnapshot?: unknown }) => {
-      snapshot = input.tldrawSnapshot
-      writeSession(snapshotKey, snapshot)
-      return { ok: true, data: { graphVersion } }
-    },
-    // T04：浏览器演示无磁盘副本概念——保存永远成功（sessionStorage），恢复副本
-    // 语义退化为「已写副本」true，has/read 走同一 snapshot，discard 为无操作。
-    saveRecoveryCopySync: (input: { tldrawSnapshot?: unknown }) => {
-      snapshot = input.tldrawSnapshot
-      writeSession(snapshotKey, snapshot)
+    saveProject: async (input) => save(input),
+    saveProjectSync: save,
+    saveRecoveryCopySync: (input) => {
+      recovery.set(input.id, input.tldrawSnapshot)
       return { ok: true, data: true }
     },
-    hasRecoveryCopy: () => Promise.resolve({ ok: true, data: false }),
-    readRecoveryCopy: () => Promise.resolve({ ok: true, data: null }),
-    discardRecoveryCopy: () => Promise.resolve({ ok: true, data: true }),
-    restoreRecoveryCopy: () =>
-      Promise.resolve({
-        ok: false as const,
-        error: { code: 'DEMO_NOT_IMPLEMENTED', message: '浏览器演示无恢复副本可还原' }
-      }),
+    hasRecoveryCopy: async ({ id }) => ({ ok: true, data: recovery.has(id) }),
+    readRecoveryCopy: async ({ id }) => {
+      const original = await window.api.openProject(id)
+      if (!original.ok || !original.data || !recovery.has(id)) return { ok: true, data: null }
+      return { ok: true, data: { ...original.data, tldrawSnapshot: recovery.get(id) } }
+    },
+    discardRecoveryCopy: async ({ id }) => ({ ok: true, data: recovery.delete(id) }),
+    restoreRecoveryCopy: async ({ id }) => {
+      if (!recovery.has(id)) return { ok: true, data: null }
+      const result = save({ id, tldrawSnapshot: recovery.get(id) })
+      if (!result.ok || !result.data) return { ok: true, data: null }
+      recovery.delete(id)
+      return window.api.openProject(id)
+    },
     closeProject: () => Promise.resolve({ ok: true, data: true }),
     onExternalProjectChange: () => () => undefined,
     exportProject: () =>
@@ -546,7 +556,9 @@ export function installBrowserMock(): void {
     }),
     checkProjectMediaFiles: () => Promise.resolve({ ok: true, data: { missingMediaIds: [] } }),
     listMedia: (projectId: string) => Promise.resolve({ ok: true, data: media.list(projectId) }),
-    deleteMedia: (id: string) => Promise.resolve({ ok: true, data: media.remove(id) }),
+    deleteMedia: (id, projectId) => Promise.resolve({
+      ok: true, data: media.list(projectId).some((asset) => asset.id === id) && media.remove(id)
+    }),
     revealMedia: () => Promise.resolve({ ok: true, data: true }),
     copyMediaImage: () => Promise.resolve({ ok: true, data: true }),
     readClipboardImage: () => Promise.resolve({ ok: true, data: null }),
@@ -658,7 +670,7 @@ export function installBrowserMock(): void {
         const snapshot = {
           ...input,
           id: `snap-${Date.now()}`,
-          createdAt: Date.now()
+          timestamp: Date.now()
         }
         snapshots.unshift(snapshot)
         return Promise.resolve({ ok: true, data: snapshot })

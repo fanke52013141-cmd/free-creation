@@ -1,5 +1,11 @@
 # 日志覆盖清单
 
+## 2026-12-13：独立验收、工作台反馈与离线资源
+
+- 运行本步及卡片按钮仍由原执行器完成准入，跳过和等待不再显示“执行完成”。沿用既有准入拒绝与任务终态，不重复发送，也不把项目内容、提示词或用户输入写入新事件。CMD08 验证四次拒绝时模型请求、任务、命令及审核表新增均为零；REC09 检查保存事件配对、冲突及重开脱敏。
+- 主/复合画布本地资源由 Vite 打包，不新增远程服务、供应商、数据库或业务 IPC。端口遮挡订阅随编辑器挂载和卸载。资源插入仍调用既有物化及失败清理接口。
+- CI 汇总仅保存步骤、退出码、耗时、依赖状态和版本类型；Windows ACL 断言只输出计数与布尔值，CLI 诊断只暴露允许的错误类别；不上传原始输出、路径、令牌、权限主体、测试项目或签名。验证记录见 [分项复核](./VERIFICATION_2026_12_13.md)。
+
 - 资源分类级联删除复用资源记录删除与无引用文件清理。GUI 记录 `library.category.started/completed/failed`，外部调用沿用 `agent.access` 调度日志，均不记录分类名、文件路径或内容。文件无法清理时回执包含失败数量，界面展示该数量。
 
 ### 2026-12-02 节点流跨项目拆分并移库
@@ -1339,3 +1345,58 @@ GUI 节点流面板条目卡片移除「运行」按钮（运行走画布既有�
 - **图片操作栏「复制」**：调用 `media:copy-image`，同第 1 条，不涉及。
 - **未覆盖边界**：主进程 `clipboard.readImage` 为空时直接返回 `data: null`，无日志（预期行为，非失败）。
 
+
+## 2026-12-13：多节点调度、组合等待与续跑
+
+- GUI 及 CLI/MCP `node.execute` 共用工作流执行器。沿用 `workflow.started`、`workflow.task_queued/admitted/cancelled`、`node.*` 与工作流唯一终态；循环项尝试失败留在节点轨迹，整图只汇总最终失败。请求 ID 按 Agent 节点调用隔离，仍按父 trace 归组。
+- 外部组合执行/重试预约使用 `agent.access.*`；worker 领取、等待、步骤失败与终态复用 `composite.run.*`。拒绝旧代写入不触发伪成功事件。M38 的执行代是内部一致性字段，不写入诊断正文；不增加输入、媒体路径、凭据或用户文本。诊断失败与权威台账拒绝分别处理。
+- `test/scheduler-concurrency.test.ts`、`test/composite-concurrency.test.ts` 及 `test/node-flow-e2e-composition.test.ts`：公开渲染层入口、真实 SQLite、LocalAccessService 与隔离 editor，模型及桌面传输为本地替身；不代表外部供应商实际扣费、远端撤销或物理断电恢复验证。
+- S10/S17：候选判就绪先于资产冻结，不新增未分派资产或日志；沿用 `agent.coordination.*` 分派与停滞事件，桌面与 CLI/MCP 等待原因由同一台账只读投影得出。`test/agent-flow-coordinator.test.ts`、`test/local-agent-flow-agents-access.test.ts` 覆盖并发 1/2、人工与排队并存及幂等分派。
+
+## 2026-12-13：多任务结算与项目恢复
+
+- 项目删除由主进程记录 `project.delete.started` 和唯一 `completed` / `failed`；删除被占用、版本/状态变化不会记录为成功。若数据库提交后仍有隔离文件待清理，或事务失败后目录还原需重试，另发 `project.delete.pending`（phase/count）。启动仅按保留令牌重试，绝不把目录、文件名或恢复副本内容发到诊断。
+- 复用 `project.save.*`、`project.watch.failed`、`composite.unpack.*`、`command.operation.*`、`command.recovery.*`、`command.recovered`、`agent.coordination.*` 与 `agent.access.*`；账本已证实的未开始操作标为 skipped。外部报告只在项目、任务和前置状态都命中时发出一次 `agent.access.task_running` / `task_completed` / `task_failed` / `task_cancelled`，登记 `agent.access.runs_settled` 的 count/states。仅记录稳定关联 ID、阶段和枚举，不记录令牌、模型输入、原始错误、输出正文或画布快照。
+- `project-state-repair.test.ts` 通过实库和模拟 IPC 断言错项目、重复终态、取消后迟到零误记，正常三条任务产生六次状态事件。项目及 Agent 的兼容和验收边界见 [修复台账](local-agent-access/2026-12-13-state-repair.md)。
+
+### 2026-12-13 · 普通画布循环账本、依赖计划与安全恢复（ENG-01 至 ENG-13）
+
+- 现有 workflow / node 生命周期和分项 batchId、itemId 仍由原运行器统一记录。循环计划只追加 execution 阶段汇总（总项、待跑、并发上限、无法匹配的失败项计数）；不记录列表正文、提示词、文件路径、外部输入、局部恢复包或原始请求。
+- 费用预检未确认不开始任务；无外部输入、无稳定 ID、体版本不兼容等沿用 input/failed 通道；每项运行标识包含所属循环，成功记录保留原来源。元数据检查点走原画布保存路径，不新增网络、数据库或后台服务。用户看到的是生效并发上限，非对供应商实际排队状态的推断。
+- 离线证据：`test/iterate.test.ts`、`test/iteration-engine-regression.test.ts`、`test/topology.test.ts`；不覆盖真实供应商账单。
+
+- S06/S07：循环失败/取消保留按步骤验证的恢复记录，仅作为项目内执行数据，不写入事件。恢复不再产生重复 `node.started` 或供应商请求；失败原因沿用原节点/循环终态。`test/scheduler-concurrency.test.ts` 覆盖显式恢复、受理未知、损坏记录与项目媒体不匹配，未向外部供应商发送数据。
+
+### 2026-12-13 模型、任务回执与媒体执行（GW01–GW18）
+
+- GUI、桌面命令、CLI 与 MCP 继续复用同一组节点、任务、模型请求及能力验证事件，业务入口和作用域见[交付说明](local-agent-access/provider-remediation.md)。异步生图、改图及 MiniMax 配音通过 `model.request.accepted` 标明受理；重取原单通过 `task.control.started/completed` 标明操作成败，不能据此推断上游已撤单或本地保存成功。完成态以原有任务、节点和媒体入库记录为准。
+- 图片编辑验证用内置探针，上传另记 `model.request.started` 和唯一的 `completed/failed`。模型验证必须返回与操作对应的业务回执；不支持、异常与过时验证不得记录成验证成功。媒体取消和估时继续使用原执行路径，不为 UI 挂载重复采样。
+- 仅增加结构化操作、状态与受控任务标识，不把请求体、凭据、原始响应、签名链接、二进制或路径写到日志。原单凭证只保留绑定摘要及任务号/文件号等核对所需信息。任务占用写入失败不能发起付费请求；诊断失败不替代业务结果。
+- 定向验证：`provider-original-receipts`、`provider-validation-regression`、`video-task-recovery`、`media-cancel`、`chat-image-agent-loop`。隔离模拟响应与本机媒体测试不代替真实供应商、外部客户端及 Windows 安装包测试。
+
+## 2026-12-13：画布、项目、节点与会话的归属（C01–C22）
+
+- 桌面请求按动作交给单个处理方，停止只影响同项目同 taskId 的执行；仍复用 `workflow.*`、`node.*`、`agent.access.*`，不新增外部入口或重复写入终态。删除节点后迟到结果、已替换的项目或会话不再写入。
+- 保存冲突、恢复、离开和关闭的异常沿用 `project.canvas_failed`（phase 区分 restore-copy / discard-copy / conflict-reload / close-recovery-copy / leave-blocked / save-feedback），仅记录状态、错误码和定位 ID，不新增提示词、文件内容或凭据。用户界面保留原有确认与失败反馈。
+- 素材删除由 GUI 和 Agent 共同校验原项目归属；内部 IPC 补齐 projectId，不变更 CLI/MCP 参数。恢复视频轮询用原任务 ID，不重复提交、不把停止等待解释为上游取消成功。
+- 证据：`test/renderer-lifecycle-regression.test.ts`、`test/renderer-media-ownership.test.ts`、`test/recover-video-runs.test.ts`、`scripts/test-renderer-lifecycle.cjs`。本地 mock、SQLite 和磁盘用例不代表真实供应商回执。
+- S12：桌面任务回执在 `composite.run.started` 对应的执行代领取后送出；误拒或丢失的登记回执只允许结算自己的执行代。`test/composite-concurrency.test.ts` 使用真实 headless 接收函数和 SQLite，覆盖接收失败、登记后断线与并发人工等待。
+
+## 2026-12-13：资源库分页及命令重启回归
+
+- 资源库沿用现有检索 IPC，按筛选版本隔离分页，成功提交后才检查下一游标。失败不自旋；不新增业务日志，不记录检索词、配方变量、卡片正文或游标。浏览器脚本只输出计数、合成样本及断言结果；不替代真实文件或供应商验证。
+- 两进程命令验收区分已准入未回执和从未准入，继续检查已保存结果、无结果占用、无重复执行、诊断配对及脱敏。仅增强 QA 夹具，不修改生产命令执行与日志语义。
+
+## 资源库与画布选取交互复核
+
+资源库检索与翻页只接受当前筛选结果；等待、失败、无结果分别显示，读取失败使用原 IPC 重试。画布选取器的配方继续走现有变量预检、文件检查、手动确认和资源物化路径；取消、输入未完成及无效拖放均不产生物化。沿用资源 IPC、搜索读取、画布保存及批量删除已有诊断，不新增业务终态或记录关键词、正文、变量、文件名及路径。焦点、提示位置、引用浮层、镜头取景和剪刀清理仅改变 GUI，不新增 CLI/MCP 动作或改变业务契约。
+
+验证入口：scripts/test-browser-library-{forms,cards,pagination}.cjs、scripts/test-browser-node-references.cjs。浏览器夹具模拟 IPC，核对真实组件、确认与画布写入次数；不代表系统文件对话框、跨进程存储或供应商验收。
+
+
+## 2026-12-14：Agent 自动取消的执行归属
+
+- 自动暂停/取消沿用已有 Agent 操作与终态诊断，补齐当前 requestId 的归属核对。旧请求的迟到取消不改变新任务、续跑或独立审核；匹配前置检查的取消不进入执行宿主。 从已登记审核开始事件核对撤销的派发，不把迟到入场解释为新审核，并沿用原失败诊断。用户主动停止的原入口与 CLI/MCP 对外契约不变。
+- `agent.desktop.completed` 的 stop 属性 `cancellation` 仅记录固定分类 `preflight`、`no-owner` 或 `host`；不记录请求正文、凭证或模型私有内容，也不将供应商已取消当作本机等待停止。
+- 恢复原任务沿用原单查询与恢复终态；查询携带当前已有 traceId，等待归属变化或取消时不进行迟到账本结算和画布投影，不新增供应商请求。
+- 开发证据：`test/agent-flow-agent-executor.test.ts`、`test/agent-flow-command-ipc.test.ts`、`test/agent-flow-coordinator.test.ts`、`test/agent-flow-review.test.ts`、`test/agent-flow-command-ledger.test.ts`。区分真实 SQLite、注册 IPC 处理器、合成模型与未运行原生桌面窗口。

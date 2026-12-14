@@ -10,11 +10,12 @@
  */
 import { watch, type FSWatcher } from 'fs'
 import { readFileSync, existsSync } from 'fs'
-import { join } from 'path'
+import { dirname, join } from 'path'
 import type { BrowserWindow } from 'electron'
 import { IPC } from '../../shared/contracts'
 import type { ProjectFile } from '../../shared/types'
 import { getProjectsDir } from '../store/db'
+import { pendingBatch } from '../store/project-batch-journal'
 import { emitDomainEvent } from '../diagnostics/ipc-domain-events'
 import { newTraceId, newSpanId } from '../../shared/observability'
 
@@ -26,6 +27,7 @@ export interface ExternalChangePayload {
 }
 
 export class ProjectFileWatcher {
+  private epoch = 0
   private watcher: FSWatcher | null = null
   private watchedProjectId: string | null = null
   private lastKnownGraphVersion = -1
@@ -39,7 +41,6 @@ export class ProjectFileWatcher {
     this.watchedProjectId = projectId
 
     const filePath = this.projectJsonPath(projectId)
-    if (!existsSync(filePath)) return
 
     // 记录当前版本号作为基准
     const file = this.readProjectFile(projectId)
@@ -52,8 +53,12 @@ export class ProjectFileWatcher {
       })
 
     try {
-      const watcher = watch(filePath, { persistent: false }, () => {
-        this.scheduleCheck()
+      // Both normal and recovery saves promote a new inode. Watching the old
+      // file would silently stop following the active snapshot after rotation.
+      const watcher = watch(dirname(filePath), { persistent: false }, (_event, name) => {
+        if (this.watcher !== watcher) return
+        if (!name || ['project.json', 'project.json.batch-rollback'].includes(name.toString()))
+          this.scheduleCheck()
       })
       this.watcher = watcher
       watcher.on('error', () => {
@@ -75,8 +80,13 @@ export class ProjectFileWatcher {
    * 渲染进程保存成功后调用，更新已知版本号。
    * 这样 fs.watch 因自身写入触发时不会误报为外部修改。
    */
-  notifySelfSave(graphVersion: number): void {
+  notifySelfSave(graphVersion: number, projectId: string, generation: number | undefined): void {
+    if (this.watchedProjectId !== projectId || this.epoch !== generation) return
     this.lastKnownGraphVersion = graphVersion
+  }
+
+  get generation(): number {
+    return this.epoch
   }
 
   notifyExternalWrite(): void {
@@ -85,6 +95,7 @@ export class ProjectFileWatcher {
 
   /** 停止监听并清理资源。 */
   stopWatching(): void {
+    this.epoch++
     if (this.debounceTimer) {
       clearTimeout(this.debounceTimer)
       this.debounceTimer = null
@@ -122,7 +133,6 @@ export class ProjectFileWatcher {
     if (currentVersion === this.lastKnownGraphVersion) return
 
     // 版本号变化 → 外部写入
-    this.lastKnownGraphVersion = currentVersion
 
     const win = this.getWindow()
     if (win && !win.isDestroyed()) {
@@ -131,6 +141,7 @@ export class ProjectFileWatcher {
         graphVersion: currentVersion
       }
       win.webContents.send(IPC.project.externalChange, payload)
+      this.lastKnownGraphVersion = currentVersion
     }
   }
 
@@ -142,7 +153,11 @@ export class ProjectFileWatcher {
     const path = this.projectJsonPath(projectId)
     if (!existsSync(path)) return null
     try {
-      return JSON.parse(readFileSync(path, 'utf-8')) as ProjectFile
+      const pending = pendingBatch(projectId, path)
+      if (pending) return pending.original
+      const file = JSON.parse(readFileSync(path, 'utf-8')) as ProjectFile
+      if (file?.meta?.id !== projectId || !Number.isSafeInteger(file.meta.graphVersion)) return null
+      return file
     } catch {
       return null
     }

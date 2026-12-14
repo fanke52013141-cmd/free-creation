@@ -238,8 +238,8 @@ describe('D · 循环 iterate 流', () => {
     await runWorkflow(first.editor, 'p-d7b', [])
     const bodyRunsAfterResume = runHistoryLength(first.node('body'))
     // 只重跑失败的第 2 项：历史 +1（resume 去重按 runId，同项同 runId 只留一条）。
-    expect(bodyRunsAfterResume).toBeGreaterThanOrEqual(bodyRunsAfterFirst)
-    expect(bodyRunsAfterResume - bodyRunsAfterFirst).toBeLessThanOrEqual(1)
+    expect(bodyRunsAfterResume).toBe(bodyRunsAfterFirst + 1)
+    expect(iterateItems(first.node('loop'))?.map((item) => item.status)).toEqual(['reused', 'failed', 'reused'])
     const items = iterateItems(first.node('loop')) ?? []
     expect(items).toHaveLength(3)
   })

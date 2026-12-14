@@ -2,6 +2,7 @@
 // 会话、模型与附件都保存在节点 props.text：这里的模型切换、会话切换与沉浸式工作台、
 // 右侧「设置」读写同一份数据，天然保持一致。
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useChatSession } from './chat-session'
 import { createPortal } from 'react-dom'
 import type { Editor, TLShapeId } from 'tldraw'
 import { TEXT_MERGE_SEPARATOR } from '@shared/engine/helpers'
@@ -181,14 +182,9 @@ export function ChatFloatingWindow({
   const imageOptions = modelsByModality(providers, 'image').filter(
     (option) => !option.model.operations || option.model.operations.includes('image.generate')
   )
-  const [, force] = useState(0)
-  const [draft, setDraft] = useState('')
   const [sendMode, setSendMode] = useState<'chat' | 'image'>('chat')
-  const [draftImages, setDraftImages] = useState<ChatImageAttachment[]>([])
   const [importingAttachments, setImportingAttachments] = useState(false)
   const [localRunning, setRunning] = useState(false)
-  const [editingIndex, setEditingIndex] = useState<number | null>(null)
-  const [editingText, setEditingText] = useState('')
   const [historyOpen, setHistoryOpen] = useState(false)
   const [bounds, setBounds] = useState<FloatingBounds | null>(sessionBounds)
   const [maximized, setMaximized] = useState(false)
@@ -203,10 +199,6 @@ export function ChatFloatingWindow({
   const suppressClickRef = useRef(false)
   const previousBoundsRef = useRef<FloatingBounds | null>(sessionBounds)
 
-  useEffect(
-    () => editor.store.listen(() => force((value) => value + 1), { scope: 'document' }),
-    [editor]
-  )
   useEffect(() => {
     if (!loaded) void loadProviders()
   }, [loaded, loadProviders])
@@ -312,6 +304,9 @@ export function ChatFloatingWindow({
   }, [historyOpen])
 
   const data = readChatData(editor, shapeId)
+  const { draft, setDraft, draftImages, setDraftImages, editingIndex, setEditingIndex,
+    editingText, setEditingText, beginEdit, latestEditable
+  } = useChatSession(editor, shapeId, project?.id, data)
   const nodeMissing = data === null
   const running =
     localRunning || readNodeRunRecord(editor.getShape(shapeId)?.meta?.nodeRun)?.status === 'running'
@@ -451,14 +446,14 @@ export function ChatFloatingWindow({
   }
 
   const newConversation = (): void => {
-    setDraftImages([])
+    if (running || importingAttachments) return
     update(createChatConversation(data))
     setHistoryOpen(false)
     focusComposer()
   }
 
   const switchConversation = (id: string): void => {
-    setDraftImages([])
+    if (running || importingAttachments) return
     update(selectChatConversation(data, id))
     setHistoryOpen(false)
     focusComposer()
@@ -513,7 +508,7 @@ export function ChatFloatingWindow({
       })
       if (!confirmed) return
     }
-    const latest = readChatData(editor, shapeId)
+    const latest = latestEditable()
     setEditingIndex(null)
     if (!latest || activeChatConversation(latest).messages[index]?.role !== editedRole)
       return toast('对话已变化，请重新编辑')
@@ -528,6 +523,7 @@ export function ChatFloatingWindow({
   const regenerateFrom = (index: number): Promise<void> => {
     if (!project) return Promise.resolve(toast('项目未就绪'))
     if (running) return Promise.resolve()
+    if (!latestEditable(false)) return Promise.resolve(toast('对话已变化，请重试'))
     const next =
       messages[index]?.role === 'assistant'
         ? prepareChatRegeneration(data, index)
@@ -543,7 +539,7 @@ export function ChatFloatingWindow({
 
   // 空态起步建议：只描述「有什么可做」，点击时由 runSuggestion 统一分发。
   const suggestions: ComposerSuggestion[] = []
-  if (gatherUpstreamText(editor, shapeId)) {
+  if (!messages.length && gatherUpstreamText(editor, shapeId)) {
     suggestions.push({ key: 'summarize', icon: 'document', label: '总结上游节点的文字' })
   }
   suggestions.push({ key: 'attach', icon: 'image', label: '添加图片，看图回答问题' })
@@ -746,7 +742,9 @@ export function ChatFloatingWindow({
                     <button
                       type="button"
                       className={`chat-float-history-item${current ? ' is-current' : ''}`}
+                      title={conversation.title}
                       aria-current={current ? 'true' : undefined}
+                      disabled={running || importingAttachments}
                       onClick={() => switchConversation(conversation.id)}
                     >
                       <span className="chat-float-history-title">{conversation.title}</span>
@@ -909,10 +907,8 @@ export function ChatFloatingWindow({
                           className="chat-float-iconbtn"
                           aria-label="编辑"
                           title="编辑"
-                          onClick={() => {
-                            setEditingIndex(index)
-                            setEditingText(message.content)
-                          }}
+                          disabled={running}
+                          onClick={() => beginEdit(index)}
                         >
                           <Icon name="edit" size={13} />
                         </button>

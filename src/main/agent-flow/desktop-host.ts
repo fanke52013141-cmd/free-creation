@@ -10,6 +10,7 @@ import {
 import {
   FlowAgentRunSchema,
   type FlowAgentRun,
+  type FlowAgentStop,
   type FlowAgentReply,
   type FlowAgentView,
   type FlowAgentCatalog,
@@ -99,6 +100,7 @@ export class FlowAgentDesktopHost {
   private readonly active = new Map<string, AgentRuntime>()
   private readonly admission = new Set<string>()
   private readonly controllers = new Map<string, AbortController>()
+  private readonly activeRequests = new WeakMap<AbortController, string>()
   constructor(
     private readonly db: Database.Database,
     private readonly open: (projectId: string) => ProjectFile | null,
@@ -226,11 +228,16 @@ export class FlowAgentDesktopHost {
     }
     return { ...view(record), reviewFeedback }
   }
-  stop(input: Identity): FlowAgentView | null {
+  stop(input: FlowAgentStop): FlowAgentView | null {
     if (this.coordinator && agentRoleOf(this.saved(input).shape.props.config) === 'coordinator')
       return this.coordinator.stop(input)
     this.saved(input)
-    this.controllers.get(this.key(input))?.abort()
+    const controller = this.controllers.get(this.key(input))
+    if (
+      input.expectedRequestId !== undefined &&
+      (!controller || this.activeRequests.get(controller) !== input.expectedRequestId)
+    ) return null
+    controller?.abort()
     const videoOwner = this.latest(input)
     if (videoOwner) stopAgentVideos(this.db, input.projectId, videoOwner.snapshot.taskId)
     const runtime = this.active.get(this.key(input))
@@ -1098,23 +1105,48 @@ export class FlowAgentDesktopHost {
     }
   }
 
-  async run(raw: unknown, assigned?: AgentTaskSnapshot): Promise<FlowAgentReply> {
-    const input = FlowAgentRunSchema.parse(raw)
-    if (this.coordinator && agentRoleOf(this.saved(input).shape.props.config) === 'coordinator')
-      return this.coordinator.run(raw)
-    if (input.action === 'reconcile' || input.action === 'restore') {
-      let record = this.latest(input)
+  private admitRun(
+    key: string,
+    requestId: string,
+    phase: 'admission' | 'recovery'
+  ): AbortController {
+    if (this.admission.has(key) || this.active.has(key))
+      throw new AgentRuntimeError('AGENT_TASK_BUSY', phase)
+    const controller = new AbortController()
+    this.admission.add(key)
+    this.controllers.set(key, controller)
+    this.activeRequests.set(controller, requestId)
+    return controller
+  }
+
+  private releaseRun(key: string, controller: AbortController): void {
+    if (this.controllers.get(key) !== controller) return
+    this.controllers.delete(key)
+    this.admission.delete(key)
+  }
+
+  private async recover(input: FlowAgentRun): Promise<FlowAgentReply> {
+    const observed = (): AgentTaskRecord => {
+      const record = this.latest(input)
       if (
         !record ||
         record.snapshot.taskId !== input.expectedTaskId ||
         record.waitRevision !== input.expectedWaitRevision
       )
         throw new AgentRuntimeError('RESUME_CONFLICT', 'recovery')
-      if (this.active.has(this.key(input)) || this.admission.has(this.key(input)))
-        throw new AgentRuntimeError('AGENT_TASK_BUSY', 'recovery')
+      return record
+    }
+    let record = observed()
+    const checkedCanvas = (): ReturnType<FlowAgentDesktopHost['saved']> => {
       const saved = this.saved(input)
       if (projectSemanticRevision(saved.file) !== record.snapshot.semanticRevision)
         throw new AgentRuntimeError('FLOW_REVISION_CONFLICT', 'recovery')
+      return saved
+    }
+    const key = this.key(input)
+    const controller = this.admitRun(key, input.requestId, 'recovery')
+    try {
+      let saved = checkedCanvas()
       if (record.state === 'completed') {
         const reply = this.reply(record)
         reply.task.recovery = { reasons: [], canRestore: false }
@@ -1123,14 +1155,44 @@ export class FlowAgentDesktopHost {
       for (const receipt of this.receipts(record).filter((receipt) =>
         ['pending', 'unknown'].includes(receipt.state)
       )) {
+        let video: { id: string } | undefined
         try {
-          const video = this.db
+          video = this.db
             .prepare(
               "SELECT id FROM tasks WHERE project_id=? AND node_id=? AND kind='video' AND json_extract(input,'$.flowCommandId')=?"
             )
             .get(input.projectId, receipt.targetNodeId, receipt.commandId) as
             { id: string } | undefined
-          if (video) await controlVideoTask(video.id)
+        } catch {
+          continue // Missing local facts remain uncertain.
+        }
+        if (video) {
+          const checked = await controlVideoTask(video.id, false, input.traceId).then(
+            () => true,
+            () => false
+          )
+          // A stop, task replacement or canvas edit can arrive even when the query rejects.
+          // Never settle the ledger or restore a projection against the pre-await snapshot.
+          const current = observed()
+          if (
+            current.state === 'cancelled' &&
+            (controller.signal.aborted || record.state !== 'cancelled')
+          )
+            return this.reply(current)
+          if (controller.signal.aborted || this.controllers.get(key) !== controller)
+            throw new AgentRuntimeError('AGENT_CANCELLED', 'recovery')
+          if (
+            current.state !== record.state ||
+            current.waitKind !== record.waitKind ||
+            current.code !== record.code ||
+            current.snapshot.semanticRevision !== record.snapshot.semanticRevision
+          )
+            throw new AgentRuntimeError('RESUME_CONFLICT', 'recovery')
+          record = current
+          saved = checkedCanvas()
+          if (!checked) continue
+        }
+        try {
           this.desktop.ledger.commit({ projectId: input.projectId, commandId: receipt.commandId })
         } catch {
           /* Missing saved facts remain uncertain. */
@@ -1216,7 +1278,16 @@ export class FlowAgentDesktopHost {
         canRestore: !!restorable && record.state !== 'completed'
       }
       return reply
+    } finally {
+      this.releaseRun(key, controller)
     }
+  }
+
+  async run(raw: unknown, assigned?: AgentTaskSnapshot): Promise<FlowAgentReply> {
+    const input = FlowAgentRunSchema.parse(raw)
+    if (this.coordinator && agentRoleOf(this.saved(input).shape.props.config) === 'coordinator')
+      return this.coordinator.run(raw)
+    if (input.action === 'reconcile' || input.action === 'restore') return this.recover(input)
     const owner = new CoordinationStore(this.db).owner(input.projectId, input.nodeId)
     const prior = this.latest(input)
     if (
@@ -1233,10 +1304,7 @@ export class FlowAgentDesktopHost {
     )
       throw new AgentRuntimeError('FLOW_CONTROL_OCCUPIED', 'admission')
     const key = this.key(input)
-    if (this.admission.has(key)) throw new AgentRuntimeError('AGENT_TASK_BUSY', 'admission')
-    this.admission.add(key)
-    const controller = new AbortController()
-    this.controllers.set(key, controller)
+    const controller = this.admitRun(key, input.requestId, 'admission')
     let runtime: AgentRuntime | undefined
     let admittingTaskId: string | undefined
     try {
@@ -1409,8 +1477,7 @@ export class FlowAgentDesktopHost {
       throw error
     } finally {
       if (runtime) this.active.delete(key)
-      this.admission.delete(key)
-      this.controllers.delete(key)
+      this.releaseRun(key, controller)
     }
   }
 }

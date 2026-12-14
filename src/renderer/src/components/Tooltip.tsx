@@ -29,7 +29,8 @@ export function Tooltip({
   children,
   placement = 'auto',
   anchorSelector,
-  allowButton = false
+  allowButton = false,
+  disabled = false
 }: {
   label: string
   children: ReactElement<TooltipChildProps>
@@ -38,6 +39,7 @@ export function Tooltip({
   /** 用子元素里的局部锚点定位，例如左栏只对齐图标而不是图标加标签。 */
   anchorSelector?: string
   allowButton?: boolean
+  disabled?: boolean
 }): React.JSX.Element {
   const tooltipId = useId()
   const [position, setPosition] = useState<{
@@ -95,7 +97,7 @@ export function Tooltip({
   return (
     <>
       {child}
-      {position &&
+      {!disabled && position &&
         createPortal(
           createElement(
             'span',

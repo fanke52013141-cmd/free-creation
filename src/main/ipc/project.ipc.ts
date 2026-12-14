@@ -19,6 +19,8 @@ import * as repo from '../store/projects.repo'
 import { emitDomainEvent } from '../diagnostics/ipc-domain-events'
 import { exportProject, importProject } from '../store/transfer'
 import { exportCanvasStructure, importCanvasStructure } from '../store/canvas-structure-transfer'
+import { AccessFailure } from '../agent-access/access-failure'
+import { assertProjectDeletable } from '../agent-access/project-delete-ops'
 import { ProjectFileWatcher } from './project-watcher'
 import { newTraceId, newSpanId } from '../../shared/observability'
 import { projectSaveFailureDiagnostics } from '../store/project-save-error'
@@ -264,7 +266,24 @@ export function registerProjectIpc(watcher?: ProjectFileWatcher): void {
 
   ipcMain.handle(IPC.project.remove, (_e, id: string): IpcEnvelope<boolean> => {
     if (!id) return err('INVALID_INPUT', '参数不完整')
-    return ok(repo.deleteProject(id))
+    const context = { traceId: newTraceId(), spanId: newSpanId(), projectId: id }
+    emitDomainEvent('project.delete.started', '项目删除开始', { context })
+    try {
+      const removed = repo.deleteProject(id, () => assertProjectDeletable(id))
+      if (removed && watcher?.activeProjectId === id) watcher.stopWatching()
+      emitDomainEvent('project.delete.completed', '项目删除结束', {
+        context, status: removed ? 'success' : 'skipped'
+      })
+      return ok(removed)
+    } catch (error) {
+      const busy = error instanceof AccessFailure || error instanceof GraphWriteInProgressError
+      const code = busy ? 'RESOURCE_BUSY' : 'DELETE_FAILED'
+      emitDomainEvent('project.delete.failed', '项目未删除', {
+        context, status: 'failed', attributes: { code }
+      })
+      if (busy) return err(code, '请先完成保存、停止运行并处理恢复副本，再删除项目')
+      return err(code, '删除失败，请检查文件占用和存储状态后重试')
+    }
   })
 
   ipcMain.handle(IPC.project.open, (_e, id: string): IpcEnvelope<ProjectFile | null> => {
@@ -300,8 +319,9 @@ export function registerProjectIpc(watcher?: ProjectFileWatcher): void {
           return err('INVALID_AGENT_CONFIG', 'Agent 节点配置无效，项目未保存')
         }
         try {
+          const generation = watcher?.generation
           const result = await repo.saveProjectAsync(input)
-          if (result) watcher?.notifySelfSave(result.graphVersion)
+          if (result) watcher?.notifySelfSave(result.graphVersion, input.id, generation)
           emitDomainEvent('project.save.completed', '项目保存完成', {
             context,
             status: 'success',
@@ -471,8 +491,9 @@ export function registerProjectIpc(watcher?: ProjectFileWatcher): void {
       return
     }
     try {
+      const generation = watcher?.generation
       const result = repo.saveProject(input)
-      if (result) watcher?.notifySelfSave(result.graphVersion)
+      if (result) watcher?.notifySelfSave(result.graphVersion, input.id, generation)
       emitDomainEvent('project.save.completed', '项目同步保存完成', {
         context,
         status: 'success',
@@ -564,7 +585,10 @@ export function registerProjectIpc(watcher?: ProjectFileWatcher): void {
       const context = { traceId: newTraceId(), spanId: newSpanId(), projectId: input.id }
       emitDomainEvent('project.save.started', '项目恢复副本正式保存开始', { context })
       try {
+        const generation = watcher?.generation
         const restored = repo.restoreRecoveryCopy(input.id)
+        if (!restored && repo.hasRecoveryCopy(input.id)) throw new Error('恢复副本无效，已保留原件')
+        if (restored) watcher?.notifySelfSave(restored.meta.graphVersion, input.id, generation)
         emitDomainEvent('project.save.completed', '项目恢复副本正式保存完成', {
           context,
           status: restored ? 'success' : 'skipped',

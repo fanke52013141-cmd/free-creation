@@ -94,6 +94,7 @@ function fakeEditor(): {
   run: (fn: () => void) => void
   createShapes: ReturnType<typeof vi.fn>
   groupShapes: ReturnType<typeof vi.fn>
+  updateShape: ReturnType<typeof vi.fn>
   select: ReturnType<typeof vi.fn>
   bailToMark: ReturnType<typeof vi.fn>
 } {
@@ -108,6 +109,7 @@ function fakeEditor(): {
     run: (fn) => fn(),
     createShapes: vi.fn(),
     groupShapes: vi.fn(),
+    updateShape: vi.fn(),
     select: vi.fn(),
     bailToMark: vi.fn()
   }
@@ -166,7 +168,20 @@ describe('whole resource insertion', () => {
       componentId: 'a'
     })
     expect(shapes[0].meta.librarySource.instanceId).toBe(shapes[1].meta.librarySource.instanceId)
-    expect(fake.groupShapes).toHaveBeenCalledWith(shapes.map((shape: { id: string }) => shape.id))
+    expect(fake.groupShapes).toHaveBeenCalledOnce()
+    const ids = shapes.map((shape: { id: string }) => shape.id)
+    const groupId = fake.groupShapes.mock.calls[0][1].groupId
+    expect(groupId).toMatch(/^shape:.+/)
+    expect(ids).not.toContain(groupId)
+    expect(fake.groupShapes).toHaveBeenCalledWith(ids, { groupId })
+    expect(fake.updateShape).toHaveBeenCalledExactlyOnceWith({
+      id: groupId,
+      type: 'group',
+      meta: { label: detail.selectedTitle }
+    })
+    expect(fake.groupShapes.mock.invocationCallOrder[0]).toBeLessThan(
+      fake.updateShape.mock.invocationCallOrder[0]
+    )
     expect(api.materializeLibraryResource.mock.calls[0][0].nodeBindings).toHaveLength(2)
     expect(fake.markHistoryStoppingPoint.mock.calls.map((args) => args[0])).toEqual([
       'before-insert-resource',
@@ -187,6 +202,23 @@ describe('whole resource insertion', () => {
       projectId: 'project',
       usageId: 'usage'
     })
+  })
+  it('rolls back the new group and copied media when naming it fails', async () => {
+    const { editor, fake, api } = setup()
+    fake.updateShape.mockImplementation(() => {
+      throw new Error('group label failed')
+    })
+    await expect(insertResource(editor, 'project', detail, ['a', 'b'])).rejects.toThrow(
+      'group label failed'
+    )
+    expect(fake.groupShapes).toHaveBeenCalledOnce()
+    expect(fake.bailToMark).toHaveBeenCalledWith('mark')
+    expect(api.discardLibraryMaterialization).toHaveBeenCalledWith({
+      projectId: 'project',
+      usageId: 'usage'
+    })
+    expect(fake.zoomToSelection).not.toHaveBeenCalled()
+    expect(state.refresh).not.toHaveBeenCalled()
   })
   it('rejects unavailable contracts before copying media', async () => {
     const { editor, fake, api } = setup()

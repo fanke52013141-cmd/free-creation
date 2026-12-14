@@ -4,11 +4,11 @@ import { startChat } from '../src/main/gateway/chat'
 import { generateImageToAsset } from '../src/main/gateway/image'
 import type { GatewayEvent } from '../src/shared/contracts'
 
-const fixture = vi.hoisted(() => ({ requests: [] as Record<string, unknown>[], plain: false }))
+const fixture = vi.hoisted(() => ({ requests: [] as Record<string, unknown>[], plain: false, duplicate: false }))
 vi.mock('electron', () => ({ app: { getAppPath: () => process.cwd() } }))
 vi.mock('../src/main/gateway/image', () => ({ generateImageToAsset: vi.fn() }))
 vi.mock('../src/main/gateway/factory', () => ({
-  GatewayError: class extends Error {},
+  GatewayError: class extends Error { constructor(public code: string, message: string) { super(message) } },
   requireProvider: () => ({
     specId: 'toapis',
     models: [{ id: 'gpt-image-2-vip', modality: 'image', operations: ['image.generate'] }]
@@ -35,6 +35,9 @@ vi.mock('../src/main/gateway/factory', () => ({
               ]
             }
           : { content: fixture.plain ? '你好。' : '已生成图片。' }
+        if (fixture.duplicate && delta.tool_calls) {
+          delta.tool_calls.push({ ...delta.tool_calls[0], index: 1, id: 'second' })
+        }
         const chunks = [
           {
             id: 'completion',
@@ -62,6 +65,7 @@ vi.mock('../src/main/gateway/factory', () => ({
 beforeEach(() => {
   fixture.requests.length = 0
   fixture.plain = false
+  fixture.duplicate = false
   vi.clearAllMocks()
   vi.mocked(generateImageToAsset).mockResolvedValue({
     id: 'image-1',
@@ -97,7 +101,8 @@ it('真实 AI SDK 多步工具链：文本工具调用→图片附件→最终�
   expect(JSON.stringify(fixture.requests[1])).toContain('"role":"tool"')
   expect(generateImageToAsset).toHaveBeenCalledOnce()
   expect(generateImageToAsset).toHaveBeenCalledWith(
-    expect.objectContaining({ resolution: '1k', prompt: '画一个蓝色圆形' })
+    expect.objectContaining({ resolution: '1k', prompt: '画一个蓝色圆形' }),
+    expect.any(AbortSignal)
   )
   expect(events.find((event) => event.kind === 'chat-image')).toMatchObject({
     image: { mediaId: 'image-1' }
@@ -120,4 +125,12 @@ it('工具失败上报 chat-error，不重发图片请求', async () => {
   expect(events.at(-1)?.kind).toBe('chat-error')
   expect(generateImageToAsset).toHaveBeenCalledOnce()
   expect(events.some((event) => event.kind === 'chat-image')).toBe(false)
+})
+
+it('真实 AI SDK 同轮并发两个工具时，拦截额外调用但保留首个工具的唯一图片和终态', async () => {
+  fixture.duplicate = true
+  const events = await run()
+  expect(generateImageToAsset).toHaveBeenCalledOnce()
+  expect(events.filter(event => event.kind === 'chat-image')).toHaveLength(1)
+  expect(events.at(-1)?.kind).toBe('chat-done')
 })

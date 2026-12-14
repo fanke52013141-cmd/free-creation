@@ -1,3 +1,4 @@
+import { resolveFfmpegBinary } from './ffmpeg-runner'
 import { app } from 'electron'
 import { createHash } from 'crypto'
 import { spawn, type ChildProcess } from 'child_process'
@@ -526,7 +527,7 @@ async function runConversion(mode: Mode, input: {
     ) {
       throw new Error('视频推理器返回了无效的视频信息')
     }
-    const ffmpeg = process.env.CANVAS_STUDIO_FFMPEG_PATH?.trim() || 'ffmpeg'
+    const ffmpeg = resolveFfmpegBinary()
     const args = [
       '-f',
       'rawvideo',

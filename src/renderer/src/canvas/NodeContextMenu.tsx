@@ -1,6 +1,8 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useRef } from 'react'
+import { useMenuBounds } from './use-menu-bounds'
 import type { Editor, TLShapeId } from 'tldraw'
 import { Icon } from '../components/Icon'
+import { duplicateNodes } from './node-clipboard'
 import { markUndoPoint } from './history'
 
 interface NodeContextMenuProps {
@@ -27,7 +29,7 @@ export function NodeContextMenu({
   onClose
 }: NodeContextMenuProps): React.JSX.Element {
   const ref = useRef<HTMLDivElement>(null)
-  const [height, setHeight] = useState(210)
+  const { left, top } = useMenuBounds(ref, x, y)
 
   useEffect(() => {
     const close = (event: MouseEvent): void => {
@@ -44,9 +46,6 @@ export function NodeContextMenu({
     }
   }, [onClose])
 
-  useLayoutEffect(() => setHeight(ref.current?.getBoundingClientRect().height ?? 210), [])
-  const left = Math.max(12, Math.min(x, window.innerWidth - 196))
-  const top = Math.max(12, Math.min(y, window.innerHeight - height - 12))
   const run = (action: () => void): void => {
     action()
     onClose()
@@ -74,8 +73,7 @@ export function NodeContextMenu({
             const copied = onCopy?.() ?? 0
             if (copied === 0) {
               // 画布外未提供剪贴板回调时保持旧行为：原地复制一份
-              markUndoPoint(editor, 'duplicate-nodes')
-              editor.duplicateShapes(ids)
+              duplicateNodes(editor, ids)
             }
           })
         }

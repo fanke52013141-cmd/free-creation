@@ -257,7 +257,9 @@ describe('2026-11-02 视频生成卡片：删提示、模式留空、分组框�
     expect(video).not.toContain('gen-capability-note capability-error')
     // 没有素材时模式下拉留空，不再显示「当前素材组合不可用」把触发器撑成两行。
     expect(video).not.toContain('当前素材组合不可用')
-    expect(video).toContain('{!mode && <option value="" />}')
+    expect(video).toContain('{!mode && capabilities && <option value="" />}')
+    // 未选模型和已选型号但素材不符合不是同一状态；前者保留简短引导，后者继续留空。
+    expect(video).toContain('{!mode && !capabilities && <option value="">先选择模型</option>}')
     // 拦截仍然有效：无效组合仍在提交前被 capabilityIssues 挡下。
     expect(video).toContain('capabilityIssues.length > 0')
   })
@@ -1276,16 +1278,7 @@ describe('2026-11-02 空模型引导统一身份块', () => {
   const bodySource = (name: string): string =>
     read(`src/renderer/src/nodes/specs/bodies/${name}.tsx`)
 
-  // 2026-11-06 用户裁决：模型设置只在项目首页提供。
-  it('NoModelHint 指引项目首页，不在画布打开模型设置', () => {
-    const hint = sharedBodies.slice(sharedBodies.indexOf('export function NoModelHint'))
-    const hintBody = hint.slice(0, hint.indexOf('\n}\n'))
-    expect(hintBody).not.toContain('presetIds')
-    expect(hintBody).not.toContain('gen-empty-presets')
-    expect(hintBody).toContain('<NodeIdentity>')
-    expect(hintBody).not.toContain('<NodePrimaryButton')
-    expect(hintBody).toContain('项目首页的模型设置')
-  })
+  // 现行 §6 的直接打开行为由 no-model-hint.test.tsx 和浏览器验收覆盖。
 
   it('各节点调用点不再传 presetIds', () => {
     for (const name of ['video', 'image-gen', 'image-edit', 'chat', 'aiProcess']) {

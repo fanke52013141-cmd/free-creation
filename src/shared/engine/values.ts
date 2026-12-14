@@ -252,7 +252,16 @@ export function parseStoredIterateResult(stored: string): { items: unknown[] } |
   if (!stored) return null
   try {
     const value = JSON.parse(stored) as { items?: unknown }
-    if (Array.isArray(value.items)) return { items: value.items }
+    if (Array.isArray(value.items)) {
+      // A failed branch may keep partial packets for a later retry. Never make
+      // those uncommitted results or internal fingerprints downstream inputs.
+      for (const entry of value.items) {
+        if (!entry || typeof entry !== 'object') continue
+        delete entry.partialOutputs
+        delete entry.bodyFingerprint
+      }
+      return { items: value.items }
+    }
   } catch {
     // 未产生过有效运行结果。
   }

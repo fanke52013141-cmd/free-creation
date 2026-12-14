@@ -1,0 +1,11 @@
+.chat-node-settings > .settings-row:has(.app-select-trigger) {
+  grid-template-columns: minmax(0, 1fr);
+}
+.node-contract-panel .chat-node-settings .settings-field > textarea.node-textarea {
+  min-height: 120px;
+  line-height: 1.55;
+  resize: vertical;
+}
+.chat-node-settings .ai-process-number-settings {
+  grid-template-columns: auto minmax(0, 1fr);
+}

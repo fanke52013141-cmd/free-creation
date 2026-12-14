@@ -1,8 +1,9 @@
 # 节点分类与图标颜色规范
 
 > status: active
-> last-verified: 2026-11-26
-> baseline-commit: e9b263f2
+> last-verified: 2026-12-13
+> baseline-commit: fa54dd7d
+> verification-evidence: [复核分工、证据与未通过项](./VERIFICATION_2026_12_13.md)
 > verification-scope: 分类、逐 ID 色板与共享节点契约的静态核对；未做全部主题和状态的视觉验收
 
 

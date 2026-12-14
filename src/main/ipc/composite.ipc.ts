@@ -109,7 +109,7 @@ export function registerCompositeIpc(watcher?: ProjectFileWatcher): void {
     IPC.composite.runStep,
     (_event, input: Parameters<typeof recordCompositeRunStep>[0]): IpcEnvelope<boolean> => {
       try {
-        recordCompositeRunStep(input)
+        if (!recordCompositeRunStep(input)) return ok(false)
         if (input.status === 'failed') {
           const context = runDiagnostics(input.runId)
           emitGatewayEvent('composite.run.step_failed', '节点流内部步骤失败', context, {
@@ -166,10 +166,10 @@ export function registerCompositeIpc(watcher?: ProjectFileWatcher): void {
   )
   ipcMain.handle(
     IPC.composite.runWait,
-    (_event, input: { runId: string; stepKey: string; nodeType: string }): IpcEnvelope<boolean> => {
+    (_event, input: Parameters<typeof waitCompositeRun>[0] & { nodeType: string }): IpcEnvelope<boolean> => {
       try {
         const changed = getDb().transaction(() => {
-          if (!waitCompositeRun({ runId: input.runId, stepKey: input.stepKey })) return false
+          if (!waitCompositeRun(input)) return false
           openCompositeRunWait({
             requestId: `${input.runId}:${input.stepKey}`,
             runId: input.runId,
@@ -209,11 +209,10 @@ export function registerCompositeIpc(watcher?: ProjectFileWatcher): void {
     IPC.composite.runStepOutput,
     (
       _event,
-      input: { runId: string; nodeId: string; nodeResult: string | null; nodeExtra?: string; humanTask?: string; nodeRun: unknown }
+      input: Parameters<typeof recordCompositeStepOutput>[0]
     ): IpcEnvelope<boolean> => {
       try {
-        recordCompositeStepOutput(input)
-        return ok(true)
+        return ok(recordCompositeStepOutput(input))
       } catch (error) {
         return failure(error)
       }

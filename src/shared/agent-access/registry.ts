@@ -227,7 +227,7 @@ export const ACCESS_OPERATIONS = {
     destructive: false,
     cost: 'possible',
     description:
-      '向当前打开项目提交节点执行（single=仅该节点读取已持久化上游；subgraph=所选节点及其上游闭包）；subgraph 可传 inputs 补齐缺失端口（媒体使用项目 mediaId）；返回持久任务ID，最终状态以 run.get 为准',
+      '向当前打开项目提交节点执行（single=仅该节点读取已持久化上游；subgraph=所选节点及其上游闭包）；subgraph 可传 inputs 补齐缺失端口（媒体使用项目 mediaId）；计费上游及循环体（含 single 循环）需获用户同意后传 confirmPaidRerun=true；返回持久任务ID，最终状态以 run.get 为准',
     input: revision
       .extend({
         nodeIds: z.array(nodeId).min(1).max(NODE_EXECUTE_MAX_NODES),
@@ -626,6 +626,8 @@ export interface AccessResponse {
     retryable: boolean
     detail?: string
     currentGraphVersion?: number
+    /** Query via run.get instead of resubmitting after a lost handshake. */
+    taskId?: string
   }
 }
 
@@ -648,7 +650,8 @@ export const AccessResponseSchema = z
          * 版本冲突时服务端看到的**当前**图版本（结构化）。
          * 客户端拿到它可以直接用该版本重试，不必解析 detail 文本。
          */
-        currentGraphVersion: z.number().int().nonnegative().optional()
+        currentGraphVersion: z.number().int().nonnegative().optional(),
+        taskId: identifier.optional()
       })
       .strict()
       .optional()

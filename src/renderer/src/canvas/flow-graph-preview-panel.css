@@ -16,6 +16,10 @@
   color: var(--txt);
 }
 
+.flow-stage-rail ~ .flow-graph-preview-panel {
+  top: 56px;
+  max-height: min(60%, calc(100% - 72px));
+}
 .flow-graph-preview-panel-title {
   font-size: 13px;
   font-weight: 650;
@@ -71,13 +75,19 @@
 .flow-graph-preview-confirm {
   border: 1px solid var(--node-edge);
   background: var(--control-hover);
-  color: var(--card);
+  color: var(--txt);
+  font-weight: 600;
 }
 
 .flow-graph-preview-discard {
   border: 1px solid var(--muted);
   background: transparent;
   color: var(--txt);
+}
+
+.flow-graph-preview-confirm:hover:not(:disabled),
+.flow-graph-preview-discard:hover:not(:disabled) {
+  border-color: var(--txt);
 }
 
 .flow-graph-preview-confirm:disabled,

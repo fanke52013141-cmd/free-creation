@@ -15,6 +15,11 @@ const id = z
   .max(128)
   .regex(/^[a-zA-Z0-9_.:-]+$/)
 export const FlowAgentQuerySchema = z.object({ projectId: id, nodeId: id }).strict()
+// Only the trusted desktop transport exposes execution-scoped cancellation.
+export const FlowAgentStopSchema = FlowAgentQuerySchema.extend({
+  expectedRequestId: id.optional()
+})
+export type FlowAgentStop = z.infer<typeof FlowAgentStopSchema>
 export const FlowAgentRunSchema = FlowAgentQuerySchema.extend({
   requestId: id,
   traceId: id,

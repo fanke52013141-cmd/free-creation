@@ -21,8 +21,8 @@ concurrency:
 jobs:
   gate:
     name: typecheck · lint · test · build
-    runs-on: windows-latest
-    timeout-minutes: 60
+    runs-on: windows-2025
+    timeout-minutes: 100
 
     steps:
       - name: 检出代码
@@ -44,5 +44,40 @@ jobs:
       - name: 安装依赖
         run: pnpm install --frozen-lockfile
 
+      # Version and archive digest pinned to the Gyan.FFmpeg.Essentials 7.1.1
+      # manifest in microsoft/winget-pkgs. These are CI fixtures, not release binaries.
+      - name: 准备并校验 FFmpeg / FFprobe
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $zip = Join-Path $env:RUNNER_TEMP 'ffmpeg-7.1.1.zip'
+          $folder = Join-Path $env:RUNNER_TEMP 'canvas-media-tools'
+          Invoke-WebRequest -Uri 'https://github.com/GyanD/codexffmpeg/releases/download/7.1.1/ffmpeg-7.1.1-essentials_build.zip' -OutFile $zip
+          if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne '04861D3339C5EBE38B56C19A15CF2C0CC97F5DE4FA8910E4D47E5E6404E4A2D4') {
+            throw 'CI_MEDIA_ARCHIVE_DIGEST_MISMATCH'
+          }
+          Expand-Archive -Path $zip -DestinationPath $folder
+          $bin = Join-Path $folder 'ffmpeg-7.1.1-essentials_build/bin'
+          foreach ($name in 'ffmpeg', 'ffprobe') {
+            $log = & (Join-Path $bin "$name.exe") -version
+            if ($LASTEXITCODE -ne 0 -or $log[0] -notmatch "^$name version 7\.1\.1(?:-|\s)") {
+              throw "CI_MEDIA_VERSION_MISMATCH:$name"
+            }
+            Write-Host $log[0]
+          }
+          $bin | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
       - name: 统一验证门禁（含 Agent 三关与快速真实验收）
         run: pnpm verify
+
+      - name: 保留分项退出码（不上传用户数据、日志或测试密钥）
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: verification-status
+          path: |
+            qa/verification/run-*/status.json
+            qa/verification/run-*/checks.json
+            qa/verification/run-*/qa/ui-checks.json
+          if-no-files-found: warn
+          retention-days: 14

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useState } from 'react'
 import type { Editor } from 'tldraw'
 import type { LibraryResourceSummary } from '@shared/library/types'
 import { Icon } from '../components/Icon'
@@ -27,41 +27,48 @@ export function LibraryResourcePicker({
   initialResourceId,
   editor
 }: LibraryResourcePickerProps): React.JSX.Element {
-  const [keyword, setKeyword] = useState('')
-  const [resourceId, setResourceId] = useState(initialResourceId)
-  const [resources, setResources] = useState<LibraryResourceSummary[]>([])
-  const [loading, setLoading] = useState(true)
-  const [busyId, setBusyId] = useState<string | null>(null)
-  const debounceRef = useRef<number | null>(null)
+  return <PickerResults key={initialResourceId ?? ''} projectId={projectId} editor={editor} initialResourceId={initialResourceId} />
+}
 
+function PickerResults({ projectId, initialResourceId, editor }: LibraryResourcePickerProps): React.JSX.Element {
+  const [query, setQuery] = useState({ keyword: '', resourceId: initialResourceId })
+  const [result, setResult] = useState<{
+    query: typeof query
+    items: LibraryResourceSummary[]
+    error?: string
+  } | null>(null)
+  const [busyId, setBusyId] = useState<string | null>(null)
+
+  // 用请求对象而不是输入文字关联结果；A → B → A 的旧响应也不能恢复可点击卡片。
+  const current = result?.query === query ? result : null
   useEffect(() => {
     let cancelled = false
-    if (debounceRef.current) window.clearTimeout(debounceRef.current)
-    debounceRef.current = window.setTimeout(() => {
-      void (async (): Promise<void> => {
-        // loading 在异步回调里更新，避免在 effect 同步体触发级联渲染。
-        setLoading(true)
-        if (resourceId) {
-          const result = await window.api.getLibraryResource({ resourceId })
+    const search = async (): Promise<void> => {
+      try {
+        if (query.resourceId) {
+          const response = await window.api.getLibraryResource({ resourceId: query.resourceId })
           if (cancelled) return
-          setResources(result.ok && result.data ? [result.data] : [])
-          setLoading(false)
-          return
+          if (!response.ok) throw new Error(response.error.message)
+          setResult({ query, items: response.data ? [response.data] : [] })
+        } else {
+          const response = await window.api.searchLibrary({
+            query: query.keyword.trim() || undefined,
+            limit: SEARCH_LIMIT
+          })
+          if (cancelled) return
+          if (!response.ok) throw new Error(response.error.message)
+          setResult({ query, items: response.data.items })
         }
-        const result = await window.api.searchLibrary({
-          query: keyword.trim() || undefined,
-          limit: SEARCH_LIMIT
-        })
-        if (cancelled) return
-        if (result.ok) setResources(result.data.items)
-        setLoading(false)
-      })()
-    }, SEARCH_DEBOUNCE_MS)
+      } catch {
+        if (!cancelled) setResult({ query, items: [], error: '资源读取失败，请重试。' })
+      }
+    }
+    const timer = window.setTimeout(() => { void search() }, SEARCH_DEBOUNCE_MS)
     return () => {
       cancelled = true
-      if (debounceRef.current) window.clearTimeout(debounceRef.current)
+      window.clearTimeout(timer)
     }
-  }, [keyword, resourceId])
+  }, [query])
 
   // 点击添加：整份资源加入；拖拽添加时携带光标落点。
   const addResource = async (
@@ -98,7 +105,9 @@ export function LibraryResourcePicker({
     try {
       const result = await window.api.deleteLibraryResource({ resourceId: resource.id })
       if (!result.ok) throw new Error(result.error.message)
-      setResources((current) => current.filter((item) => item.id !== resource.id))
+      setResult((stored) => stored ? {
+        ...stored, items: stored.items.filter((item) => item.id !== resource.id)
+      } : stored)
       useToastStore.getState().show(`已删除资源「${resource.title}」`)
     } catch (error) {
       useToastStore.getState().show(
@@ -115,31 +124,40 @@ export function LibraryResourcePicker({
         <Icon name="search" size={14} />
         <input
           className="assets-search"
-          value={keyword}
+          value={query.keyword}
           placeholder="搜索资源库"
           onChange={(event) => {
-            setResourceId(undefined)
-            setKeyword(event.currentTarget.value)
+            setQuery({ resourceId: undefined, keyword: event.currentTarget.value })
           }}
         />
       </label>
 
-      {loading && resources.length === 0 ? (
-        <div className="side-panel-empty">正在加载资源…</div>
-      ) : resources.length > 0 ? (
+      {!current ? (
+        <div className="side-panel-empty" role="status">正在加载资源…</div>
+      ) : current.error ? (
+        <div className="side-panel-empty" role="alert">
+          <span>{current.error}</span>
+          <button className="side-panel-secondary" onClick={() => setQuery({ ...query })}>重试</button>
+        </div>
+      ) : current.items.length > 0 ? (
         <div className="assets-grid">
-          {resources.map((resource) => (
+          {current.items.map((resource) => (
             <LibraryCard
               key={resource.id}
               resource={resource}
-              busy={busyId === resource.id}
+              busy={busyId !== null}
               onAdd={() => void addResource(resource)}
               onDrop={(x, y) => void addResource(resource, { x, y })}
               onDelete={() => void handleDelete(resource)}
             />
           ))}
         </div>
-      ) : null}
+      ) : (
+        <div className="side-panel-empty" role="status">
+          {query.resourceId ? '所选资源已不存在，请重新搜索。' :
+            query.keyword.trim() ? '没有匹配的资源，请修改关键词。' : '资源库暂无内容，请在主页资源库新建或导入。'}
+        </div>
+      )}
     </div>
   )
 }
@@ -158,12 +176,14 @@ function LibraryCard({
   onDelete: () => void
 }): React.JSX.Element {
   const { startDrag, handleClick } = useDragToCanvas()
+  const timestamp = resourceDate.format(resource.updatedAt).replaceAll('/', '-')
 
   return (
     <article
       className="asset-card"
+      aria-busy={busy}
       onPointerDown={(e) =>
-        startDrag(
+        !busy && startDrag(
           e,
           {
             label: resource.title,
@@ -172,7 +192,7 @@ function LibraryCard({
           onDrop
         )
       }
-      onClick={() => handleClick(onAdd)}
+      onClick={() => !busy && handleClick(onAdd)}
     >
       {resource.iconKind && <LibraryCardCover icon={resource.iconKind} path={resource.iconKind === 'video' ? resource.videoPreviewPath : resource.coverPath} compact />}
 
@@ -180,9 +200,9 @@ function LibraryCard({
         <span className="asset-name" title={resource.title}>
           {resource.title}
         </span>
-        <span className="asset-meta">
-          {resourceDate.format(resource.updatedAt).replaceAll('/', '-')}
-        </span>
+        <time className="asset-meta" title={timestamp} aria-label={timestamp} dateTime={new Date(resource.updatedAt).toISOString()}>
+          {timestamp.slice(5, 10)}
+        </time>
       </div>
 
       <button
@@ -190,6 +210,7 @@ function LibraryCard({
         className="asset-delete"
         aria-label="删除资源"
         disabled={busy}
+        onPointerDown={(event) => event.stopPropagation()}
         onClick={(e) => {
           e.stopPropagation()
           onDelete()

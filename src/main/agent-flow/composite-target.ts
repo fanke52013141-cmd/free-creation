@@ -45,9 +45,9 @@ export function findCompositeCommandWait(
   projectId: string,
   taskId: string,
   nodeId: string
-): { runId: string; requestId: string; stepKey: string; state: string } | undefined {
+): { runId: string; requestId: string; stepKey: string; revision: number; state: string } | undefined {
   return db.prepare(`
-    SELECT r.id AS runId, w.id AS requestId, w.step_key AS stepKey, w.state
+    SELECT r.id AS runId, w.id AS requestId, w.step_key AS stepKey, w.revision, w.state
     FROM composite_runs r
     JOIN flow_commands c ON c.run_id = r.parent_run_id AND c.project_id = r.project_id
     JOIN composite_run_waits w ON w.run_id = r.id
@@ -56,5 +56,5 @@ export function findCompositeCommandWait(
       AND r.status = 'waiting-input' AND w.kind = 'human'
     ORDER BY r.created_at DESC, w.revision DESC LIMIT 1
   `).get(projectId, taskId, nodeId) as
-    { runId: string; requestId: string; stepKey: string; state: string } | undefined
+    { runId: string; requestId: string; stepKey: string; revision: number; state: string } | undefined
 }

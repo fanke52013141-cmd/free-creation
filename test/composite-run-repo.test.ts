@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import Database from 'better-sqlite3'
+import { openCompositeRunWait } from '../src/main/store/composite-run-wait.repo'
+import { migrateDatabase } from '../src/main/store/db-migrations'
 
 const fixture = vi.hoisted(() => ({ db: null as unknown as Database.Database }))
 vi.mock('../src/main/store/db', () => ({ getDb: () => fixture.db }))
@@ -21,22 +23,7 @@ import {
 
 beforeEach(() => {
   fixture.db = new Database(':memory:')
-  fixture.db.exec(`
-    CREATE TABLE composite_runs (
-      id TEXT PRIMARY KEY, project_id TEXT NOT NULL, capability_id TEXT NOT NULL,
-      capability_version TEXT NOT NULL, content_hash TEXT NOT NULL, instance_node_id TEXT,
-      parent_run_id TEXT, failure_phase TEXT, failure_node_id TEXT, failure_port_id TEXT,
-      output_summary TEXT, output_values TEXT,
-      input_values TEXT, retry_of TEXT, manual_submission INTEGER NOT NULL DEFAULT 0,
-      status TEXT NOT NULL, started_at INTEGER NOT NULL, finished_at INTEGER,
-      error_code TEXT, error_message TEXT, created_at INTEGER NOT NULL
-    );
-    CREATE TABLE composite_run_waits (run_id TEXT NOT NULL, revision INTEGER NOT NULL, state TEXT NOT NULL);
-    CREATE TABLE composite_run_steps (
-      run_id TEXT NOT NULL, step_key TEXT NOT NULL, node_type TEXT NOT NULL, status TEXT NOT NULL,
-      started_at INTEGER, finished_at INTEGER, reason TEXT, PRIMARY KEY (run_id, step_key)
-    );
-  `)
+  migrateDatabase(fixture.db)
 })
 afterEach(() => fixture.db.close())
 
@@ -83,7 +70,7 @@ describe('组合运行账本（P3 基础）', () => {
     }
     createCompositeRun(run)
     waitCompositeRun({ runId: run.id, stepKey: 'review' })
-    fixture.db.prepare("INSERT INTO composite_run_waits VALUES (?, 1, 'open')").run(run.id)
+    openCompositeRunWait({ runId: run.id, requestId: 'review-1', stepKey: 'review', kind: 'human', fields: [] })
     expect(settleInterruptedCompositeRuns()).toBe(0)
     expect(getCompositeRun(run.id)?.run.status).toBe('waiting-input')
     expect(beginCompositeResume(run)).toBe(false)

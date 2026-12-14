@@ -8,8 +8,8 @@ An Electron application with React and TypeScript
 
 - [本地开发最新交接](./docs/HANDOFF_2026_10_24_LOCAL_DEVELOPMENT.md) — 已完成、待验收、待开发、最新验证与下一包入口；当前接续优先阅读。
 - [本地功能开发优先级](./docs/LOCAL_FUNCTION_DEVELOPMENT_2026_10_24.md) — 节点编辑、执行、停止、异常恢复与诊断排障；本地使用不以前置安装第三方客户端为条件。
-- [画布原生 Agent Flow 方案](./docs/canvas-agent-flow/README.md) — 当前唯一 Agent Flow 设计：上帝 Agent 构建，主 Agent 协调，专业 Agent 执行；状态机和成果均由画布节点承载。包含节点协同规范，尚未实现。
-- [本地外部 Agent 接入方案](./docs/local-agent-access/README.md) — 整体规范、31 节点目标清单、同步门禁和实施计划；实际支持以交付台账为准。
+- [画布原生 Agent Flow](./docs/AGENT_FLOW_SPEC.md) 已实现画布建图、主控派发、专业节点与交付审核。现行支持边界见[开发台账](./docs/BACKLOG.md)，程序接入以[机器契约](./docs/local-agent-access/generated/contracts.json)为准；已有实现不等于全部场景已实机验收。
+- [本地外部 Agent 接入方案](./docs/local-agent-access/README.md) — 整体规范、节点目标清单、同步门禁和实施计划；实际支持以交付台账为准。
 - [本地 Agent 项目操作台账](./docs/local-agent-access/06-a1-1-desktop-projects.md) — 本机 CLI/MCP、项目打开、活动画布保存/导出和名称更新；实际验证与限制以台账为准。
 - [本地 Agent 查询与后续路线](./docs/local-agent-access/08-a1-4-read-only-queries.md) — A1.4首包的模型/资源库/任务/诊断查询及后续分期；以台账验证记录为准。
 - [Logging and diagnostics specification](./LOGGING_SPEC.md) — required impact assessment for every feature change, with implementation plan and coverage checklist.
@@ -37,6 +37,11 @@ $ pnpm dev
 ```
 
 ### Build
+
+- `pnpm build`：类型检查与生产构建。正式主进程仅保留 `index`、`local-agent` 两个入口，构建后检查两个 preload、两个渲染入口及 QA 隔离。
+- `pnpm run build:qa`：需要运行仓库自带 Electron 专项时先执行，额外生成 7 个测试入口。它会重建 `out/`；验收后重新执行 `pnpm build`，不要把验收目录直接发布。
+- `pnpm run verify:checks`：当前版本完整检查。独立失败不阻止后续测试；缺失 QA 构建时显式标记依赖项受阻。参见[复核、版本与环境边界](./docs/VERIFICATION_2026_12_13.md)。
+- Windows x64 安装包需要预先准备获准分发的 `build/bin/{ffmpeg,ffprobe,dreamina}.exe`。从可信发行记录单独提供 `build/bin/checksums.json`（或环境变量 `CANVAS_WINDOWS_TOOLS_MANIFEST` 指向清单）。结构为 `{"platform":"win32-x64","ffmpeg":{"version":"完整版本标识","sha256":"64位十六进制摘要"},"ffprobe":{...},"dreamina":{...}}`。三个条目均必填，摘要不能从不明待测文件自动信任。FFmpeg 与 FFprobe 版本取各自 `-version` 输出中 `version` 后第一个字段且两者须一致。Windows 本机复测两项版本，跨平台只校验 PE 架构、成对版本与摘要；不启动 Dreamina、不访问账号。运行 `node scripts/check-windows-resources.cjs` 预检，打包后再次核对随包副本。
 
 ```bash
 # For windows

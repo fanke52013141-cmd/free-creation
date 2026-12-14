@@ -19,3 +19,10 @@ export function nodeOwnsPointer(target: Element): boolean {
   )
   return Boolean(control && control.getAttribute('data-node-pointer') !== 'surface')
 }
+
+/** Closing the inspector moves these controls. Let the original click finish first. */
+export function ownsPanelAnchor(target: Element): boolean {
+  return Boolean(
+    target.closest('.palette-utility, .dock-search, .canvas-dock, .agent-flow-control-label')
+  )
+}

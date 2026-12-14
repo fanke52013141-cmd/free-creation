@@ -1,7 +1,9 @@
 # 节点合规矩阵
 
 > status: active
-> last-verified: 2026-11-26
+> last-verified: 2026-12-13
+> baseline-commit: fa54dd7d
+> verification-evidence: [复核分工、证据与未通过项](./VERIFICATION_2026_12_13.md)
 > 早期审计基线：`f519ac3` · 2026-08-31。详细审计、连线关系和参考项目差异见 [NODE_PROTOCOL_AUDIT_2026_08_31.md](./NODE_PROTOCOL_AUDIT_2026_08_31.md)。
 
 本表是当前 **35 个可创建节点** 的发布前协议索引；主表 33 行（31 个常规可创建节点 + 2 个历史节点行 `video-audio`、`vocal-separate`，结论「退役」）与下方「C1 配置节点」表 4 行合计覆盖全部 35 个可创建节点。`composite`（节点流）为内部创建节点，只登记在「历史节点」表，不进入普通创建菜单。新增或修改节点前必须同步更新本表、`NODE_CONTRACT_SPEC.md`、契约快照与连线测试；历史节点仅为兼容读取，不进入创建菜单。表中「版本 / 端口 id」以及明确写出的端口类型、基数和 Schema 由 `test/compliance-matrix-doc.test.ts` 与注册契约逐行比对；全文所有「35 个可创建节点」计数、退役行结论与「历史节点」表均由该测试校验，写错、漏行或计数漂移会直接让测试变红。

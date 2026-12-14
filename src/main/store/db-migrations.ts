@@ -8,7 +8,7 @@ export interface MigrationDatabase {
   pragma(statement: string, options?: { simple?: boolean }): unknown
 }
 
-export const DB_SCHEMA_VERSION = 37
+export const DB_SCHEMA_VERSION = 38
 
 const migrations: ReadonlyArray<(database: MigrationDatabase) => void> = [
   (database) => {
@@ -696,6 +696,26 @@ const migrations: ReadonlyArray<(database: MigrationDatabase) => void> = [
       FROM flow_agent_checkpoint_writes;
       DROP TABLE flow_agent_checkpoint_writes;
       ALTER TABLE flow_agent_checkpoint_writes_new RENAME TO flow_agent_checkpoint_writes;
+    `)
+  },
+  // M38：保留旧命令的严格语义校验；仅新命令按结算指纹容忍无关标题改名。
+  // 文件退回日志以独立提交标记判断方向；删除重试只保存项目 ID 与隔离令牌。
+  // 同一节点流续跑更换执行代；只接受当前代的步骤、检查点和终态。
+  (database) => {
+    database.exec(`
+      ALTER TABLE flow_commands ADD COLUMN settlement_revision TEXT;
+      ALTER TABLE flow_commands ADD COLUMN ever_admitted INTEGER NOT NULL DEFAULT 0;
+      UPDATE flow_commands SET ever_admitted = admitted;
+      CREATE TABLE project_batch_commits (
+        project_id TEXT PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE,
+        token TEXT NOT NULL
+      );
+      CREATE TABLE project_deletions (
+        project_id TEXT PRIMARY KEY,
+        token TEXT NOT NULL
+      );
+      ALTER TABLE composite_runs ADD COLUMN attempt_id TEXT;
+      CREATE INDEX IF NOT EXISTS idx_composite_runs_retry_of ON composite_runs(retry_of);
     `)
   }
 ]

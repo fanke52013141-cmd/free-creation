@@ -70,11 +70,13 @@ export function registerModelIpc(host: SqliteModelHost, runtime: ModelRuntime): 
       if (input.allowCost !== true) throw new Error('模型真实验证可能产生供应商费用，必须显式确认')
       required(input.connectionId, '连接 ID'); required(input.modelDefinitionId, '模型定义 ID')
       const result = await runtime.validateModel(input.connectionId, input.modelDefinitionId, input.operation)
-      emitDomainEvent('configuration.validation_completed', '模型能力验证完成', {
-        status: 'success',
-        connectionId: input.connectionId,
-        attributes: { modelId: input.modelDefinitionId }
-      })
+      const verified = result.status === 'verified'
+      emitDomainEvent(verified ? 'configuration.validation_completed' : 'configuration.validation_failed',
+        verified ? '模型能力验证通过' : '模型能力验证未通过', {
+          status: verified ? 'success' : 'failed',
+          connectionId: input.connectionId,
+          attributes: { modelId: input.modelDefinitionId, operation: input.operation, state: result.status }
+        })
       return ok(result)
     } catch (error) {
       emitDomainEvent('configuration.validation_failed', '模型能力验证失败', {

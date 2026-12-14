@@ -11,25 +11,6 @@ type InputValue = WorkflowInput['value']
 export type Pending = InputRequest & { id: string; finish: (value: InputValue | null) => void }
 export const usePendingInput = create<{ request: Pending | null }>(() => ({ request: null }))
 
-export const requestWorkflowInput: RequestWorkflowInput = (request) =>
-  new Promise((resolve) => {
-    let unsubscribe = (): void => undefined
-    const pending: Pending = {
-      ...request,
-      id: crypto.randomUUID(),
-      finish(value) {
-        if (usePendingInput.getState().request !== pending) return
-        usePendingInput.setState({ request: null })
-        unsubscribe()
-        resolve(value)
-      }
-    }
-    usePendingInput.getState().request?.finish(null)
-    usePendingInput.setState({ request: pending })
-    unsubscribe = request.onCancel(() => pending.finish(null))
-  })
-
-/** 批量汇总补输入：与单端口槽并存，GUI 优先走此路径。 */
 type InputsRequest = Parameters<RequestWorkflowInputs>[0]
 export type PendingInputs = InputsRequest & {
   id: string
@@ -37,22 +18,48 @@ export type PendingInputs = InputsRequest & {
 }
 export const usePendingInputs = create<{ request: PendingInputs | null }>(() => ({ request: null }))
 
+// Both modal variants share one FIFO. A queued cancellation must not dismiss its predecessor.
+type Prompt = Pending | PendingInputs
+const queue: Prompt[] = []
+function showNext(): void {
+  const next = queue[0]
+  usePendingInput.setState({ request: next && 'port' in next ? next : null })
+  usePendingInputs.setState({ request: next && 'gaps' in next ? next : null })
+}
+
+function enqueue<T>(pending: Prompt, resolve: (value: T | null) => void): void {
+  let unsubscribe = (): void => undefined
+  const finish = (value: T | null): void => {
+    const index = queue.indexOf(pending)
+    if (index === -1 || (index !== 0 && value !== null)) return
+    queue.splice(index, 1)
+    unsubscribe()
+    if (index === 0) showNext()
+    resolve(value)
+  }
+  // The concrete wrapper below keeps the two typed user responses separate.
+  Object.assign(pending, { finish })
+  queue.push(pending)
+  unsubscribe = pending.onCancel(() => finish(null))
+  if (!queue.includes(pending)) unsubscribe()
+  else if (queue[0] === pending) showNext()
+}
+
+export function dismissWorkflowInputs(projectId: string): void {
+  for (const prompt of [...queue]) if (prompt.projectId === projectId) prompt.finish(null)
+}
+
+export const requestWorkflowInput: RequestWorkflowInput = (request) =>
+  new Promise((resolve) => {
+    enqueue<InputValue>({ ...request, id: crypto.randomUUID(), finish: () => {} }, resolve)
+  })
+
 export const requestWorkflowInputs: RequestWorkflowInputs = (request) =>
   new Promise((resolve) => {
-    let unsubscribe = (): void => undefined
-    const pending: PendingInputs = {
-      ...request,
-      id: crypto.randomUUID(),
-      finish(values) {
-        if (usePendingInputs.getState().request !== pending) return
-        usePendingInputs.setState({ request: null })
-        unsubscribe()
-        resolve(values)
-      }
-    }
-    usePendingInputs.getState().request?.finish(null)
-    usePendingInputs.setState({ request: pending })
-    unsubscribe = request.onCancel(() => pending.finish(null))
+    enqueue<readonly WorkflowInput[]>(
+      { ...request, id: crypto.randomUUID(), finish: () => {} },
+      resolve
+    )
   })
 
 /** GUI 运行统一补输入选项：汇总表单优先，单端口兜底。Agent/CLI/组合内部路径不使用。 */

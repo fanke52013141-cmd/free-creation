@@ -57,7 +57,7 @@ export async function fetchUpstream(
     const response = await fetch(url, {
       ...init,
       ...(guardRedirect ? { redirect: 'manual' as RequestRedirect } : {}),
-      signal: AbortSignal.timeout(timeoutMs)
+      signal: init.signal ? AbortSignal.any([init.signal, AbortSignal.timeout(timeoutMs)]) : AbortSignal.timeout(timeoutMs)
     })
     if (guardRedirect && response.status >= 300 && response.status < 400 && response.headers.get('location')) {
       emitGatewayEvent('gateway.upstream.redirect_blocked', '携带凭据的上游重定向被拒绝', undefined, {

@@ -1,8 +1,9 @@
 # 节点引用呈现规范
 
 > status: active
-> last-verified: 2026-11-26
-> baseline-commit: e9b263f2
+> last-verified: 2026-12-13
+> baseline-commit: fa54dd7d
+> verification-evidence: [复核分工、证据与未通过项](./VERIFICATION_2026_12_13.md)
 > verification-scope: 单排引用、详情、复制/播放与真实值契约的静态核对；未做全部节点 UI 验收
 
 

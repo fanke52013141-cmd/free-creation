@@ -2,7 +2,7 @@
  * 授权窗页面逻辑：只通过隔离 preload 的 licenseApi 与主进程通信。
  * 不引入 React / tldraw / 业务模块，保持攻击面最小。
  */
-import './license.css'
+export {}
 
 interface LicenseSnapshotView {
   state: string
@@ -132,7 +132,11 @@ async function bootstrap(): Promise<void> {
   await refreshStatus()
   const probe = await window.licenseApi.probeDevice()
   if (probe.ok) {
-    showDiagnostic(`设备探测：${probe.data.detail}`)
+    const detail =
+      !probe.data.available && /powershell(?:\.exe)?[^\n]*ENOENT/i.test(probe.data.detail)
+        ? '当前环境缺少 Windows PowerShell，请在支持的 Windows 设备上完成授权。'
+        : probe.data.detail
+    showDiagnostic(`设备探测：${detail}`)
   }
 }
 

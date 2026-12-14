@@ -305,6 +305,8 @@ export type ProviderSpecId =
   | 'vidu'
 
 export interface ProviderConfig {
+  /** Main-only catalog headers. Never expose them in ProviderSummary. */
+  headers?: Record<string, string>
   id: string
   name: string
   specId: ProviderSpecId

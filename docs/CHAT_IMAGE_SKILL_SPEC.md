@@ -1,8 +1,9 @@
 # AI 对话生图规范
 
 > status: active
-> last-verified: 2026-11-26
-> baseline-commit: e9b263f2
+> last-verified: 2026-12-13
+> baseline-commit: fa54dd7d
+> verification-evidence: [复核分工、证据与未通过项](./VERIFICATION_2026_12_13.md)
 > verification-scope: 对话生图、附件、模型能力与日志契约的静态核对；未重跑真实供应商
 
 

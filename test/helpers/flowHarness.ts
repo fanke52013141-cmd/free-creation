@@ -208,12 +208,13 @@ export function resetEnginePhase(): void {
 }
 
 /** 模拟健康宿主的保存协调器：agent/ai-review 等网关调用前会 ensureCanvasSaved。 */
-export function bindSaveCoordinator(): void {
+export function bindSaveCoordinator(projectId = 'p'): void {
   const coordinator = useSaveCoordinator.getState() as unknown as {
     bind: (deps: unknown) => void
   }
   try {
     coordinator.bind({
+      projectId,
       save: async () => ({ graphVersion: 1 }),
       onConflict: () => undefined,
       onFailure: () => undefined

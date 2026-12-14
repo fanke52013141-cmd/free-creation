@@ -2,8 +2,9 @@
 title: 节点流（composite）规范
 status: active
 version: 1.0
-last-verified: 2026-11-26
-baseline-commit: 57a7e60d
+last-verified: 2026-12-13
+baseline-commit: fa54dd7d
+verification-evidence: ./VERIFICATION_2026_12_13.md
 owner: Canvas Studio 规范组
 supersedes: NODE_CONTRACT_SPEC.md §8.0（单节点契约见 NODE_CONTRACT_SPEC，组合语义以本文为唯一权威）
 machine-truth: src/shared/composite/*.ts · docs/local-agent-access/generated/contracts.json
@@ -222,6 +223,12 @@ machine-truth: src/shared/composite/*.ts · docs/local-agent-access/generated/co
 - `continue`：其他独立分支继续执行。对于必填输出，只要来源分支失败就整体 failed；可选输出照常投影。失败节点本身也进入本次运行的认领终态，**同一节点在同一运行内最多认领一次**，不得在下一轮被重复执行。
 
 **NF-8.5【现行·BL-33，2026-11-25】内部并发**：`executionPolicy.maxConcurrency`（1–4，缺省 1）。并发只发生在无依赖关系的就绪节点之间，结果聚合顺序与并发无关。当前人工等待账本按运行跟踪一个未满足请求，因此每批最多认领一个尚未提交的 `human-task`；已满足人工提交与普通节点仍可并发，续跑逐个满足后再继续。
+
+**NF-8.6【现行】调度与结算**：组合父只持有防重身份，不占用子任务所需的本地资源配额；每个叶子仍按其资源类型受限。停止向本次调用的所有嵌套任务传播，清退未启动的任务；已发出的请求需核对回执，不能把本地取消视为远端已撤销。
+
+- CLI/MCP `composite.execute`、`composite.run.retry` 在桌面应答前原子占用运行记录及根重试名额。兼容既有握手字段 `status: running`；查询以 `composite.execute.wait` 或 `composite.run.get` 持久态为准，worker 领取前可见 `accepted`。桌面仅在台账确认领取执行代后回执受理，不等待全部步骤完成；领取失败或回执丢失时，按执行代清理未启动的记录，不调模型。同端口多值按原序存储与恢复，单值仍兼容原格式。
+- 人工分支就绪时停止派新任务，等待在途兄弟写完检查点并结算才公开 `waiting-input`。续跑按最新已满足的等待修订领取新执行代，旧代不能覆盖步骤、检查点或终态。启动时若发现历史等待仍带在途步骤，标记 `interrupted`，核对前不得自动重放。
+- 创建、步骤准入、检查点、等待和终态均要求台账确认。回执丢失时仅可读取核对，不能重复产生外部效果；不能确认已完成则向调用者返回未确认原因。
 
 ---
 

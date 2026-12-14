@@ -103,7 +103,7 @@ export function buildExternalAgentBrief(projects: readonly BriefProjectSummary[]
     '3. **执行节点 / 节点流并核对真实产物**',
     '   - 调用 `node_execute`（单节点或子图）或 `composite_execute` + `composite_execute_wait`（已发布复合节点流）',
     '   - `node_execute` 后调用 `run_wait` 等待终态，再调用 `output_get` 读取真实输出（文本、JSON 或受控 `mediaId`）',
-    '   - 纯本地确定性节点（`code` / `processor` / `image-crop` / `image-split` / `video-frame` / `video-clip` / `sound-adjust` / `silence-trim`）无需付费重跑确认；若上游含付费模型节点，需征得我同意后传 `confirmPaidRerun: true`。',
+    '   - 纯本地确定性节点（`code` / `processor` / `image-crop` / `image-split` / `video-frame` / `video-clip` / `sound-adjust` / `silence-trim`）无需付费重跑确认；若上游或循环体含付费模型节点，需征得我同意后传 `confirmPaidRerun: true`。',
     '   - **严禁凭猜测宣称成功**：所有结论必须以 `run_wait` / `composite_execute_wait` 终态和 `output_get` 真实结果为准。',
     '',
     '4. **按需发现与调用其余扩展能力**',
@@ -161,7 +161,7 @@ export function buildExternalAgentBrief(projects: readonly BriefProjectSummary[]
     '  - `REVISION_CONFLICT`：读取错误中的 `currentGraphVersion`（或 `graph_get({ view: "latest" })`）后重试；',
     '  - `EDGE_PORT_INVALID` / `PATCH_REFERENCE_INVALID` / `CONFIG_INVALID`：按 `error.detail` 中的合法端口/配置提示或 `node_type_get` 的 `configGuide` 修正；',
     '  - `PATH_NOT_ALLOWED`：`media_import` 文件须先放入 `<数据目录>/agent-exports` 受控目录；',
-    '  - `PAID_RERUN_CONFIRM_REQUIRED`：子图含付费模型上游，征得同意后传 `confirmPaidRerun: true` 或改 `mode: "single"`；',
+    '  - `PAID_RERUN_CONFIRM_REQUIRED`：有计费上游或循环体（含 single 模式的循环），征得同意后传 `confirmPaidRerun: true`；',
     '  - `OUTCOME_UNKNOWN`：先通过 `run_get` / `graph_get` 核对真实状态，切勿盲目重放写操作。'
   ].join('\n')
 }

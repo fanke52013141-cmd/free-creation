@@ -1,6 +1,7 @@
 import { NodePrimaryButton } from '../../canvas/NodePresentation'
 /* eslint-disable react-refresh/only-export-components -- Node spec registration, like specs/index.tsx. */
 import { admitHumanTaskSubmission } from '@shared/agent-flow/human-task-submission'
+import { humanDeliveryText, pendingHumanDelivery } from '../../canvas/human-delivery'
 import { useState } from 'react'
 import { useEditor } from 'tldraw'
 import { HUMAN_TASK_FLOW_PORTS } from '@shared/agent-flow/video-adapter'
@@ -61,10 +62,20 @@ function HumanTaskBody({ shape }: NodeBodyProps): React.JSX.Element {
   const [picking, setPicking] = useState(false)
   const config = configOf(shape)
   const instance = instanceOf(shape)
-  const [draft, setDraft] = useState('')
+  const [edit, setEdit] = useState<string | null>(null)
   const [error, setError] = useState('')
-  const completed = instance?.status === 'completed'
   const revision = instance?.revision ?? 1
+  const pending = pendingHumanDelivery(shape.meta, revision)
+  const completed = instance?.status === 'completed' && instance.result?.kind === config.outputType
+  const receipt = pending?.value ?? (completed ? instance?.result : undefined)
+  const draft = (!pending && edit !== null) ? edit : humanDeliveryText(receipt)
+  const deliveryKey = JSON.stringify([shape.id, config.outputType, revision, pending?.submissionId])
+  const [lastDelivery, setLastDelivery] = useState(deliveryKey)
+  if (lastDelivery !== deliveryKey) {
+    setLastDelivery(deliveryKey)
+    setEdit(null)
+    setError('')
+  }
 
   const mediaKind = config.outputType === 'image' || config.outputType === 'video'
     ? config.outputType
@@ -128,7 +139,7 @@ function HumanTaskBody({ shape }: NodeBodyProps): React.JSX.Element {
         meta: { humanTaskPending: JSON.stringify(submitted.pending) }
       })
     }
-    setDraft('')
+    setEdit(null)
   }
 
   const outputLabel =
@@ -145,7 +156,7 @@ function HumanTaskBody({ shape }: NodeBodyProps): React.JSX.Element {
       <div className="agent-flow-role-row">
         <span className="agent-flow-role-chip is-human">人工</span>
         <span className="agent-flow-deliverable-chip">
-          交付 · {outputLabel} · {completed ? '已交付' : '待提交'}
+          交付 · {outputLabel} · {pending ? '已提交 · 待运行' : completed ? (edit === null ? '已交付' : '新稿待提交') : '待提交'}
         </span>
       </div>
       {config.instructions ? (
@@ -158,7 +169,11 @@ function HumanTaskBody({ shape }: NodeBodyProps): React.JSX.Element {
           rows={3}
           value={draft}
           placeholder={config.outputType === 'json' ? '输入 JSON' : '输入内容'}
-          onChange={(event) => setDraft(event.target.value)}
+          readOnly={Boolean(pending)}
+          onChange={(event) => {
+            setEdit(event.target.value)
+            setError('')
+          }}
         />
       )}
       {error ? (
@@ -168,10 +183,10 @@ function HumanTaskBody({ shape }: NodeBodyProps): React.JSX.Element {
       ) : null}
       <>
         <NodePrimaryButton allowWhileBusy
-          disabled={picking}
+          disabled={picking || Boolean(pending)}
           onClick={() => void submit()}
         >
-          {picking ? '选择中…' : mediaKind ? '上传媒体' : '提交'}
+          {pending ? '运行后应用' : picking ? '选择中…' : mediaKind ? '上传媒体' : '提交'}
         </NodePrimaryButton>
         <NodePrimaryButton allowWhileBusy
           onClick={() => useNodePanelStore.getState().open('stage-studio', shape.id, 'collaboration')}
@@ -185,6 +200,7 @@ function HumanTaskBody({ shape }: NodeBodyProps): React.JSX.Element {
 
 function HumanTaskSettings({ shape, editor }: NodeSettingsProps): React.JSX.Element {
   const config = configOf(shape)
+  const pending = pendingHumanDelivery(shape.meta, instanceOf(shape)?.revision ?? 1)
   const update = (patch: Partial<HumanTaskNodeConfig>): void => {
     markUndoPoint(editor, shape.id)
     editor.updateShape({
@@ -199,6 +215,7 @@ function HumanTaskSettings({ shape, editor }: NodeSettingsProps): React.JSX.Elem
         结果类型
         <AppSelect
           aria-label="结果类型"
+          disabled={pending?.value.kind === config.outputType}
           value={config.outputType}
           onChange={(event) => update({ outputType: event.target.value as HumanTaskNodeConfig['outputType'] })}
         >
@@ -207,6 +224,7 @@ function HumanTaskSettings({ shape, editor }: NodeSettingsProps): React.JSX.Elem
           <option value="image">图片（out-image）</option>
           <option value="video">视频（out-video）</option>
         </AppSelect>
+        {pending && <small>本轮已提交，请先运行节点应用结果。</small>}
       </label>
       <label className="settings-field">
         任务说明

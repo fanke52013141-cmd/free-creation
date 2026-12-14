@@ -114,9 +114,11 @@ export function VideoAiBody({ shape }: NodeBodyProps): React.JSX.Element {
 
 function ClayOptions({
   config,
-  onChange
+  onChange,
+  showLabels = false
 }: {
   config: VideoClayConfig
+  showLabels?: boolean
   onChange: (patch: Partial<VideoClayConfig>) => void
 }): React.JSX.Element {
   if (config.version === 1)
@@ -127,8 +129,9 @@ function ClayOptions({
       </NodePrimaryButton>
     )
   return (
-    <div className="video-clay-options">
+    <div className={showLabels ? "video-clay-options is-settings" : "video-clay-options"}>
       <div className="settings-field">
+        {showLabels && <span>白模效果</span>}
         <AppSelect
           aria-label="白模效果"
           className="gen-select"
@@ -144,6 +147,7 @@ function ClayOptions({
         </AppSelect>
       </div>
       <div className="settings-field">
+        {showLabels && <span>质量</span>}
         <AppSelect
           aria-label="质量"
           className="gen-select"
@@ -274,7 +278,7 @@ export function VideoAiSettings({ shape, editor }: NodeSettingsProps): React.JSX
   return (
     <section className="node-settings video-ai-settings">
       <EngineSetup />
-      {mode === 'clay' && <ClayOptions config={clay} onChange={saveClay} />}
+      {mode === 'clay' && <ClayOptions config={clay} onChange={saveClay} showLabels />}
       <label className="settings-field">
         最大输出分辨率
         <AppSelect

@@ -169,14 +169,16 @@ describe('fixed-version AI review and bounded manual rework', () => {
     expect(f.calls()).toBe(1)
     expect(new FlowReviewStore(f.db).latest('p', 'review')?.decision).toEqual(decision)
   })
-  it('cancels even a model that ignores its signal and never commits a late verdict', async () => {
+  it('only cancels the matching review request and never commits a late verdict', async () => {
+    let modelSignal!: AbortSignal
     let resolve!: (value: ReviewModelVerdict) => void
     let started!: () => void
     const ready = new Promise<void>((done) => {
       started = done
     })
     const f = fixture({
-      review: async () => {
+      review: async (_context, signal) => {
+        modelSignal = signal
         started()
         return new Promise<ReviewModelVerdict>((done) => {
           resolve = done
@@ -186,7 +188,10 @@ describe('fixed-version AI review and bounded manual rework', () => {
     const running = f.host.run(request)
     const rejected = expect(running).rejects.toMatchObject({ code: 'AGENT_CANCELLED_OR_TIMED_OUT' })
     await ready
-    f.host.cancel('p', 'review')
+    f.host.cancel('p', 'review', 'previous-coordination-request')
+    expect(modelSignal.aborted).toBe(false)
+    f.host.cancel('p', 'review', request.requestId)
+    expect(modelSignal.aborted).toBe(true)
     await rejected
     resolve({ passed: true, feedback: 'late', issues: [] })
     await Promise.resolve()

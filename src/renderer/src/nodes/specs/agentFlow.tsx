@@ -167,6 +167,8 @@ function AgentFlowBody({ shape }: NodeBodyProps): React.JSX.Element {
         )}
         {eventOptions.length > 0 && (
           <NodePrimaryButton
+            className="state-machine-submit"
+            title={`提交事件「${chosenEvent}」`}
             onClick={async () => {
               const event = chosenEvent
               if (!event) return
@@ -294,11 +296,51 @@ function AgentFlowBody({ shape }: NodeBodyProps): React.JSX.Element {
   )
 }
 
+function invalidFlowDraft(type: FlowType, draft: Record<string, unknown>): string {
+  if (type === 'state-machine') {
+    const states = Array.isArray(draft.states) ? draft.states : []
+    if (new Set(states).size !== states.length) return '阶段列表有重复名称，请保留一个。'
+    if (!states.includes(draft.initialState)) return '初始阶段必须出现在阶段列表中。'
+    const starts = new Map<string, number>()
+    if (Array.isArray(draft.transitions)) {
+      for (const [index, transition] of draft.transitions.entries()) {
+        const { from, event, to } = transition ?? {}
+        if (typeof event !== 'string' || !event.trim()) return `请填写第 ${index + 1} 条转换的触发事件。`
+        if (!states.includes(from) || !states.includes(to))
+          return `第 ${index + 1} 条转换引用了已移除的阶段，请重新选择起点和终点。`
+        const key = JSON.stringify([from, event])
+        const first = starts.get(key)
+        if (first) return `第 ${index + 1} 条转换与第 ${first} 条重复：${from} 只能有一条「${event}」事件。`
+        starts.set(key, index + 1)
+      }
+    }
+  }
+  if (type === 'agent' && draft.executionMode === 'fixed-order') {
+    if (!Array.isArray(draft.stages) || !draft.stages.length) return '固定顺序需要至少一个阶段。'
+    const index = draft.stages.findIndex((stage) => !stage?.stageKey || !stage.nodeId || !stage.goal || !stage.completion)
+    if (index >= 0) return `请补齐第 ${index + 1} 个阶段的标识、承载节点、目标和完成条件。`
+  }
+  return '配置格式无效，请检查节点 ID、版本、预算和状态转换。'
+}
+
 function AgentFlowSettings({ shape, editor, projectId }: NodeSettingsProps): React.JSX.Element {
   const type = shape.props.nodeType as FlowType
   const [saved, setSaved] = useState(shape.props.config)
   const [draft, setDraft] = useState<Record<string, unknown>>(() => configOf(shape))
   const [error, setError] = useState('')
+  const errorNotice = useRef<HTMLParagraphElement>(null)
+  const [stateLines, setStateLines] = useState<string | null>(null)
+  // Only explicit saves move focus. Reflow the focused warning on a viewport resize;
+  // an automatic save must not scroll the user away from the field being edited.
+  useEffect(() => {
+    if (!error) return
+    const showFocusedWarning = (): void => {
+      const notice = errorNotice.current
+      if (notice && document.activeElement === notice) notice.scrollIntoView?.({ block: 'nearest' })
+    }
+    window.addEventListener('resize', showFocusedWarning)
+    return () => window.removeEventListener('resize', showFocusedWarning)
+  }, [error])
   const [catalog, setCatalog] = useState<FlowAgentCatalog | null>(null)
   const [repairConfirmed, setRepairConfirmed] = useState(false)
   const [contextPreview, setContextPreview] = useState<Record<number, string>>({})
@@ -361,7 +403,7 @@ function AgentFlowSettings({ shape, editor, projectId }: NodeSettingsProps): Rea
     }
     const result = schemas[type].safeParse(draftRef.current)
     if (!result.success) {
-      if (showErrors) setError('配置格式无效，请检查节点 ID、版本、预算和状态转换。')
+      if (showErrors) setError(invalidFlowDraft(type, draftRef.current))
       return false
     }
     const serialized = JSON.stringify(result.data)
@@ -426,6 +468,8 @@ function AgentFlowSettings({ shape, editor, projectId }: NodeSettingsProps): Rea
       setOwnSave(false)
     } else {
       setDraft(configOf(shape))
+      setStateLines(null)
+      setError('')
       setRepairConfirmed(false)
     }
   }
@@ -465,9 +509,11 @@ function AgentFlowSettings({ shape, editor, projectId }: NodeSettingsProps): Rea
       {label}
       <textarea
         aria-label={label}
-        value={Array.isArray(draft[key]) ? (draft[key] as string[]).join('\n') : ''}
+        value={stateLines ?? (Array.isArray(draft[key]) ? (draft[key] as string[]).join('\n') : '')}
+        onBlur={() => setStateLines(null)}
         placeholder="每行一个阶段，例如 draft、working、completed"
-        onChange={(event) =>
+        onChange={(event) => {
+          setStateLines(event.target.value)
           update(
             key,
             event.target.value
@@ -475,7 +521,7 @@ function AgentFlowSettings({ shape, editor, projectId }: NodeSettingsProps): Rea
               .map((item) => item.trim())
               .filter(Boolean)
           )
-        }
+        }}
       />
     </label>
   )
@@ -974,7 +1020,12 @@ function AgentFlowSettings({ shape, editor, projectId }: NodeSettingsProps): Rea
   )
   const save = (): void => {
     // 显式提交：立即校验并提示全部错误；防抖中的自动保存到点后无变化即跳过。
-    attemptSave(true)
+    if (!attemptSave(true)) {
+      requestAnimationFrame(() => {
+        errorNotice.current?.focus({ preventScroll: true })
+        errorNotice.current?.scrollIntoView?.({ block: 'nearest' })
+      })
+    }
   }
   return (
     <section className="node-settings agent-flow-settings">
@@ -1037,16 +1088,18 @@ function AgentFlowSettings({ shape, editor, projectId }: NodeSettingsProps): Rea
                   aria-label="执行模式"
                   value={String(draft.executionMode ?? 'model')}
                   onChange={(event) => {
-                    const mode = event.target.value
-                    if (mode === 'fixed-order') update('executionMode', 'fixed-order')
-                    else {
-                      const next = { ...draft }
+                    const next = { ...draft }
+                    if (event.target.value === 'fixed-order') {
+                      next.executionMode = 'fixed-order'
+                      // The parallelism control disappears in this mode; normalise it in the same draft.
+                      next.maxParallelTasks = 1
+                    } else {
                       delete next.executionMode
                       delete next.stages
-                      setDraft(next)
-                      setError('')
-                      setEditVersion((version) => version + 1)
                     }
+                    setDraft(next)
+                    setError('')
+                    setEditVersion((version) => version + 1)
                   }}
                 >
                   <option value="model">模型协调（自主分派）</option>
@@ -1472,7 +1525,7 @@ function AgentFlowSettings({ shape, editor, projectId }: NodeSettingsProps): Rea
             </div>
           ))}
       {type !== 'state-machine' && textField('模型定义 ID', 'modelDefinitionId')}
-      {error && <p role="alert">{error}</p>}
+      {error && <p ref={errorNotice} tabIndex={-1} role="alert">{error}</p>}
       {(() => {
         const declaration = resolveFlowDeclaration(
           { id: shape.id, type, config: shape.props.config, outputPortIds: [] },

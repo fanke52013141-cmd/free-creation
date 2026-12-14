@@ -1,9 +1,11 @@
+import { blurNodeDraft, finishNodeDraft, NODE_DRAFT_KEYS } from './node-draft'
 import { NodeIdentity, NodePrimaryButton } from '../../../canvas/NodePresentation'
 // JSON 节点 Body（路线图 R6：bodies.tsx 拆分）
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { stopEventPropagation, useEditor } from 'tldraw'
 import { markUndoPoint } from '../../../canvas/history'
 import { toast } from '../../../stores/toast'
+import { copyNodeValue } from './copy-node-value'
 import { Icon } from '../../../components/Icon'
 import { jsonErrorLocation } from './shared'
 import type { NodeBodyProps } from '../../registry'
@@ -114,12 +116,12 @@ export function JsonBody({ shape }: NodeBodyProps): React.JSX.Element {
           ref={textareaRef}
           className="node-textarea code-edit"
           data-node-interactive="json-editor"
+          title={NODE_DRAFT_KEYS}
           value={draft}
           onChange={(e) => setDraft(e.target.value)}
-          onBlur={commit}
-          onKeyDown={(e) => {
-            if (e.key === 'Escape') commit()
-            // Tab key 支持
+          onBlur={(event) => blurNodeDraft(event, commit)}
+          onKeyDownCapture={(e) => {
+            if (finishNodeDraft(e, exitEditing, commit)) return
             if (e.key === 'Tab') {
               e.preventDefault()
               const target = e.currentTarget
@@ -237,12 +239,13 @@ export function JsonBody({ shape }: NodeBodyProps): React.JSX.Element {
             </>
           </button>
           <button
-            className="btn-ghost small"
+            className="icon-btn"
+            title="复制当前 JSON"
             aria-label="复制当前 JSON"
             onPointerDown={(e) => stopEventPropagation(e)}
             onClick={(e) => {
               e.stopPropagation()
-              void navigator.clipboard.writeText(formatted).then(() => toast('已复制 JSON'))
+              void copyNodeValue(formatted, '已复制 JSON')
             }}
           >
             <Icon name="copy" size={14} />

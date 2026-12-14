@@ -17,6 +17,7 @@ import { guiWorkflowInputOptions } from '../stores/workflowInput'
 import { runNodeManually } from '../engine/executor'
 import { useGatewayStore } from '../stores/gateway'
 import { useWorkflowStore, type WorkflowTemplate } from '../stores/workflow'
+import { useAppStore } from '../stores/app'
 import { useSaveCoordinator } from '../stores/save-coordinator'
 import { addNodeLibraryEntry, insertPublishedNodeFlow } from './node-library'
 import { CompositeVersionDialog } from '../composite/CompositeVersionDialog'
@@ -32,7 +33,9 @@ import {
 } from './snapshot-restore'
 import { DiagnosticsProducer, newProducerId, newSpanId, newTraceId } from '@shared/observability'
 import { emitDiagnosticsEvent } from '../engine/diagnosticsReporter'
-import { useHistorySnapshots, type HistorySnapshot } from '../stores/history-snapshots'
+import { assertCanvasIdle } from './canvas-navigation'
+import { invalidateNodeLifetimes } from '../engine/node-lifetime'
+import { ownsSnapshot, useHistorySnapshots, useProjectHistory, type HistorySnapshot } from '../stores/history-snapshots'
 import { Icon, type IconName } from '../components/Icon'
 import { ModalShell } from '../components/ModalShell'
 import { modalBtn } from '../components/modal-btn'
@@ -116,6 +119,10 @@ function WorkflowPanel({
   onEditTemplateNodes: (template: WorkflowTemplate) => void
 }): React.JSX.Element {
   const templates = useWorkflowStore((s) => s.templates)
+  const templatesLoaded = useWorkflowStore((s) => s.loaded)
+  const [templateFailed, setTemplateFailed] = useState(false)
+  const [compositeStatus, setCompositeStatus] = useState<'loading' | 'ready' | 'failed'>('loading')
+  const compositeRequest = useRef(0)
   const wfLoad = useWorkflowStore((s) => s.load)
   const wfRemove = useWorkflowStore((s) => s.remove)
   const wfRename = useWorkflowStore((s) => s.rename)
@@ -140,12 +147,20 @@ function WorkflowPanel({
   })
 
   useEffect(() => {
-    void wfLoad().catch((error) => toast(`加载节点流失败：${String(error)}`))
+    void wfLoad().catch((error) => {
+      setTemplateFailed(true)
+      toast(`加载节点流失败：${String(error)}`)
+    })
   }, [wfLoad])
 
   const refreshComposites = useCallback((): void => {
+    const request = ++compositeRequest.current
     void window.api.composite.search({ query: focusedCapabilityId }).then((result) => {
+      if (request !== compositeRequest.current) return
+      setCompositeStatus(result.ok ? 'ready' : 'failed')
       if (result.ok) setComposites(result.data)
+    }).catch(() => {
+      if (request === compositeRequest.current) setCompositeStatus('failed')
     })
   }, [focusedCapabilityId])
 
@@ -276,6 +291,17 @@ function WorkflowPanel({
             aria-label="搜索节点流"
           />
         </label>
+        {(templateFailed || compositeStatus === 'failed') ? (
+          <p className="side-panel-empty" role="alert">部分节点流读取失败，请重新打开面板。</p>
+        ) : visibleTemplates.length === 0 && visibleComposites.length === 0 && (
+          <p className="side-panel-empty" role="status">
+            {!templatesLoaded || compositeStatus === 'loading'
+              ? '正在读取节点流…'
+              : needle || focusedCapabilityId
+                ? '没有匹配的节点流。'
+                : '右键画布节点，选择“保存节点”即可复用。'}
+          </p>
+        )}
         {(visibleTemplates.length > 0 || visibleComposites.length > 0) && (
           <div className="assets-grid">
             {visibleComposites.map((capability) => (
@@ -650,6 +676,11 @@ function RunsPanel({
           <button onClick={onClearFocus}>查看全部</button>
         </div>
       )}
+      {visible.length === 0 && (
+        <p className="side-panel-empty" role="status">
+          {keyword.trim() || status !== 'all' || focus ? '没有符合条件的运行记录。' : '运行节点后，在这里查看进度和结果。'}
+        </p>
+      )}
       {visible.length > 0 && (
         <div className="runs-list">
           {visible.map((run) => {
@@ -744,7 +775,9 @@ function HistoryPanel({
   projectId: string
   editor: Editor | null
 }): React.JSX.Element {
-  const snapshots = useHistorySnapshots((s) => s.snapshots)
+  const snapshots = useProjectHistory(projectId)
+  const loaded = useHistorySnapshots((s) => s.projectId === projectId && s.loaded)
+  const [failedProject, setFailedProject] = useState<string | null>(null)
   const load = useHistorySnapshots((s) => s.load)
   const add = useHistorySnapshots((s) => s.add)
   const remove = useHistorySnapshots((s) => s.remove)
@@ -759,7 +792,13 @@ function HistoryPanel({
   }, [projectId, editor])
 
   useEffect(() => {
-    void load(projectId).catch((error) => toast(`加载历史版本失败：${String(error)}`))
+    let current = true
+    void load(projectId).catch((error) => {
+      if (!current) return
+      setFailedProject(projectId)
+      toast(`加载历史版本失败：${String(error)}`)
+    })
+    return () => { current = false }
   }, [projectId, load])
 
   // 保存当前画布状态为版本快照
@@ -781,11 +820,13 @@ function HistoryPanel({
   // T05: validate and preview before mutation; protect edits made during any await.
   const handleRestore = async (snap: HistorySnapshot): Promise<void> => {
     if (!editor || restoreBusy.current) return
+    if (!ownsSnapshot(projectId, snap)) return toast('历史版本已失效，请刷新后重试')
     restoreBusy.current = true
     setRestoring(true)
     const context = { projectId, traceId: newTraceId(), spanId: newSpanId() }
     const checkpointLabel = `恢复前检查点 · ${new Date().toLocaleTimeString('zh-CN')}`
     try {
+      assertCanvasIdle(projectId)
       const current = editor.store.getStoreSnapshot()
       const originalContent = JSON.stringify(current)
       const result = await restoreSnapshotSafely({
@@ -810,14 +851,23 @@ function HistoryPanel({
             danger: true
           }),
         saveCheckpoint: async () => {
+          assertCanvasIdle(projectId)
+          if (!ownsSnapshot(projectId, snap)) throw new Error('历史版本已失效')
           await add(projectId, current, snapshotNodeCount(current), checkpointLabel)
         },
         isCurrent: () =>
+          useAppStore.getState().currentProject?.id === projectId &&
           restoreContext.current.mounted &&
           restoreContext.current.projectId === projectId &&
           restoreContext.current.editor === editor,
-        isUnchanged: () => JSON.stringify(editor.store.getStoreSnapshot()) === originalContent,
-        apply: (snapshot) => editor.store.loadStoreSnapshot(snapshot as never),
+        isUnchanged: () => {
+          assertCanvasIdle(projectId)
+          return JSON.stringify(editor.store.getStoreSnapshot()) === originalContent
+        },
+        apply: (snapshot) => {
+          invalidateNodeLifetimes(editor)
+          editor.store.loadStoreSnapshot(snapshot as never)
+        },
         verify: (snapshot) => verifyRestoredSnapshot(snapshot, editor.store.getStoreSnapshot()),
         observe: (event, stage) => {
           const failure = event === 'failed' || event === 'rollback_failed'
@@ -906,18 +956,23 @@ function HistoryPanel({
           <Icon name="history" size={14} /> 保存版本
         </button>
       </div>
+      {snapshots.length === 0 && (
+        <p className="side-panel-empty" role="status">
+          {loaded ? '点击“保存版本”，即可保留当前画布。'
+            : failedProject === projectId ? '读取历史版本失败，请重新打开面板。' : '正在读取历史版本…'}
+        </p>
+      )}
       {snapshots.length > 0 && (
         <div className="history-list">
           {snapshots.map((snap, index) => (
             <div key={snap.id} className="history-card">
               <div className="history-card-info" title={snap.label}>
                 <span className="history-card-label">{snapshots.length - index}.0 版本</span>
-                <time
-                  className="history-card-meta"
-                  dateTime={new Date(snap.timestamp).toISOString()}
-                >
-                  {historyDate.format(snap.timestamp).replaceAll('/', '-')}
-                </time>
+                {Number.isFinite(snap.timestamp) && Number.isFinite(new Date(snap.timestamp).getTime()) ? (
+                  <time className="history-card-meta" dateTime={new Date(snap.timestamp).toISOString()}>
+                    {historyDate.format(snap.timestamp).replaceAll('/', '-')}
+                  </time>
+                ) : <span className="history-card-meta">时间未知</span>}
               </div>
               <div className="history-card-actions">
                 <button
@@ -1007,6 +1062,9 @@ function TasksPanel({
   )
   return (
     <div className="side-panel-body runs-panel">
+      {items.length === 0 && alerts.length === 0 && (
+        <p className="side-panel-empty" role="status">当前没有待处理事项。</p>
+      )}
       {alerts.length > 0 && (
         <section className="runs-list" aria-label="流程">
           <strong>流程</strong>
@@ -1168,7 +1226,7 @@ export function CanvasSidePanel({
     if (!tab) return
     const onKey = (e: KeyboardEvent): void => {
       // 全屏编辑期间 Escape 属于编辑器（取消选中/退出编辑态），不连带收起侧栏。
-      if (canvasEdit || templateEdit) return
+      if (canvasEdit || templateEdit || e.defaultPrevented || document.querySelector('.modal-shell-overlay')) return
       if (e.key === 'Escape') onClose()
     }
     window.addEventListener('keydown', onKey)

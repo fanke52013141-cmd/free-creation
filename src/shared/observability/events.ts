@@ -53,6 +53,12 @@ export const DIAGNOSTICS_EVENTS: Record<string, DiagnosticsEventDefinition> = Ob
     ...['started', 'completed', 'failed'].map((stage) =>
       def(`dreamina.logout.${stage}`, stage === 'failed' ? 'error' : 'info', 'main/ipc/gateway.ipc')
     ),
+    def('project.delete.started', 'info', 'main/ipc/project.ipc.ts'),
+    def('project.delete.completed', 'info', 'main/ipc/project.ipc.ts'),
+    def('project.delete.failed', 'error', 'main/ipc/project.ipc.ts', { code: 'short' }),
+    def('project.delete.pending', 'warn', 'main/store/project-deletion', {
+      phase: 'short', count: 'int'
+    }),
     def('project.watch.failed', 'warn', 'main/ipc/project-watcher', {
       phase: 'short',
       code: 'short'
@@ -63,12 +69,16 @@ export const DIAGNOSTICS_EVENTS: Record<string, DiagnosticsEventDefinition> = Ob
       'failed',
       'unknown',
       'rejected',
+      'task_running',
+      'task_completed',
+      'task_failed',
+      'task_cancelled',
       'server_ready',
       'server_failed'
     ].map((stage) =>
       def(
         `agent.access.${stage}`,
-        stage === 'failed' || stage === 'server_failed' ? 'error' : 'info',
+        stage === 'failed' || stage === 'task_failed' || stage === 'server_failed' ? 'error' : 'info',
         'main/agent-access',
         {
           operation: 'short',
@@ -77,6 +87,10 @@ export const DIAGNOSTICS_EVENTS: Record<string, DiagnosticsEventDefinition> = Ob
         }
       )
     ),
+    def('agent.access.runs_settled', 'warn', 'main/agent-access/server', {
+      count: 'int',
+      states: 'short'
+    }),
     // BL-01 人工决定：外部 Agent 请求的人工决定未生效时的唯一终态
     // （人拒绝 / 超时 / 无桌面 / 目标画布未打开）。只记操作身份、稳定错误码与原因枚举；
     // 确认框里的业务内容、提示词与密钥一律不入日志。
@@ -163,7 +177,7 @@ export const DIAGNOSTICS_EVENTS: Record<string, DiagnosticsEventDefinition> = Ob
         `agent.desktop.${stage}`,
         stage === 'failed' ? 'error' : 'info',
         'main/ipc/flow-agents.ipc',
-        { phase: 'short', code: 'short', action: 'short' }
+        { phase: 'short', code: 'short', action: 'short', cancellation: 'short' }
       )
     ),
     ...['started', 'completed', 'failed'].map((stage) =>

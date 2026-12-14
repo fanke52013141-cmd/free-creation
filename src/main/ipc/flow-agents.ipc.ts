@@ -6,7 +6,8 @@ import { IPC, type IpcEnvelope } from '../../shared/contracts'
 import {
   FlowAgentQuerySchema,
   FlowAgentCollaborationSchema,
-  FlowAgentRunSchema
+  FlowAgentRunSchema,
+  FlowAgentStopSchema
 } from '../../shared/agent-flow/desktop-tasks'
 import { AgentRuntimeError } from '../../shared/agent-flow/runtime-contracts'
 import { flowAgentFailureMessage } from '../../shared/agent-flow/failure-messages'
@@ -321,12 +322,16 @@ export function registerFlowAgentsIpc(
         }
         throw new AgentRuntimeError('FLOW_PUBLICATION_UNCONFIRMED', 'publication')
       },
-      (projectId, nodeId) => review.cancel(projectId, nodeId),
+      (projectId, nodeId, requestId) => review.cancel(projectId, nodeId, requestId),
       async (projectId, stateNodeId, event, expectedRevision, eventId, phaseProjection) => {
         sendStateProjection?.({ projectId, stateNodeId, event, expectedRevision, eventId, phaseProjection })
       }
     )
   )
+  // An in-flight model check is not a host run and cannot stop a different owner.
+  const preflightAdmissions = new Map<string, { cancelled: boolean }>()
+  const preflightKey = (projectId: string, nodeId: string, requestId: string): string =>
+    JSON.stringify([projectId, nodeId, requestId])
   for (const phase of [
     'run',
     'build',
@@ -343,7 +348,8 @@ export function registerFlowAgentsIpc(
   ] as const) {
     ipcMain.handle(IPC.flowAgents[phase], async (event, raw): Promise<IpcEnvelope<unknown>> => {
       const context = { traceId: newTraceId(), spanId: newSpanId() }
-      const query = FlowAgentQuerySchema.safeParse(
+      const stop = phase === 'stop' ? FlowAgentStopSchema.safeParse(raw) : null
+      const query = stop ?? FlowAgentQuerySchema.safeParse(
         [
           'run',
           'cooperate',
@@ -389,12 +395,29 @@ export function registerFlowAgentsIpc(
         )
           throw new AgentRuntimeError('FLOW_SENDER_REJECTED', 'authorize')
         if (!query.success) throw new AgentRuntimeError('AGENT_INPUT_INVALID', 'validation')
+        const expected = stop?.success ? stop.data.expectedRequestId : undefined
+        const preflight = expected
+          ? preflightAdmissions.get(preflightKey(query.data.projectId, query.data.nodeId, expected))
+          : undefined
+        if (preflight) preflight.cancelled = true
         if (phase === 'run') {
           const run = FlowAgentRunSchema.safeParse(raw)
           if (run.success && run.data.runOrigin)
             throw new AgentRuntimeError('AGENT_INPUT_INVALID', 'validation')
-          if (run.success && ['start', 'continue'].includes(run.data.action))
-            await assertAgentScopeToolCalling(run.data.projectId, run.data.nodeId)
+          if (run.success && ['start', 'continue'].includes(run.data.action)) {
+            const key = preflightKey(run.data.projectId, run.data.nodeId, run.data.requestId)
+            if (preflightAdmissions.has(key))
+              throw new AgentRuntimeError('AGENT_TASK_BUSY', 'admission')
+            const admission = { cancelled: false }
+            preflightAdmissions.set(key, admission)
+            try {
+              await assertAgentScopeToolCalling(run.data.projectId, run.data.nodeId)
+              if (admission.cancelled)
+                throw new AgentRuntimeError('AGENT_CANCELLED', 'admission')
+            } finally {
+              preflightAdmissions.delete(key)
+            }
+          }
         } else if (phase === 'cooperate' && collaboration?.success) {
           if (['discuss', 'revise'].includes(collaboration.data.action))
             await assertAgentScopeToolCalling(
@@ -439,7 +462,7 @@ export function registerFlowAgentsIpc(
                       : phase === 'collaboration'
                         ? host.collaboration(query.data)
                         : phase === 'stop'
-                          ? host.stop(query.data)
+                          ? (preflight ? null : host.stop(query.data))
                           : phase === 'pause'
                             ? host.pause(query.data)
                             : phase === 'inspect'
@@ -465,7 +488,13 @@ export function registerFlowAgentsIpc(
         if (log)
           emitGatewayEvent('agent.desktop.completed', '画布 Agent 操作完成', context, {
             status: 'success',
-            attributes: { phase, action }
+            attributes: {
+              phase,
+              action,
+              ...(phase === 'stop'
+                ? { cancellation: preflight ? 'preflight' : !data ? 'no-owner' : 'host' }
+                : {})
+            }
           })
         return { ok: true, data }
       } catch (error) {

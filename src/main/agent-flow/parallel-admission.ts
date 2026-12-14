@@ -5,6 +5,46 @@ import { AgentRuntimeError } from '../../shared/agent-flow/runtime-contracts'
 import { canonicalFlowJson } from '../../shared/agent-flow/semantic-revision'
 import type { CoordinationRun } from './coordination-store'
 
+/**
+ * 在绑定固定资产之前仅根据画布和未完成的写入范围计算就绪集合。
+ * 同一目标的无依赖写入由 assignmentWaves 串行化，不构成互等。
+ * 不能把上一轮已存在的资产当成这轮的上游已交付。
+ */
+export function readyAssignmentIds(
+  file: Pick<ProjectFile, 'edges'>,
+  pendingScopes: ReadonlyMap<string, ReadonlySet<string>>
+): string[] {
+  const writers = new Set<string>()
+  for (const scope of pendingScopes.values()) {
+    for (const id of scope) writers.add(id)
+  }
+  const incoming = new Map<string, string[]>()
+  for (const { from, to } of file.edges) {
+    const sources = incoming.get(to.nodeId) ?? []
+    sources.push(from.nodeId)
+    incoming.set(to.nodeId, sources)
+  }
+  const ready: string[] = []
+  for (const [id, scope] of pendingScopes) {
+    const queue = [...scope]
+    const seen = new Set(scope)
+    let blocked = false
+    for (let i = 0; i < queue.length && !blocked; i++) {
+      for (const source of incoming.get(queue[i]) ?? []) {
+        if (seen.has(source)) continue
+        if (writers.has(source)) {
+          blocked = true
+          break
+        }
+        seen.add(source)
+        queue.push(source)
+      }
+    }
+    if (!blocked) ready.push(id)
+  }
+  return ready
+}
+
 /** Admit the entire batch before saving intents or starting any specialist. */
 export function admitAssignments(
   run: CoordinationRun,

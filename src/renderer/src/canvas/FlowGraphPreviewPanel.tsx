@@ -192,7 +192,7 @@ export function FlowGraphPreviewPanel({
         return (
           <div className="flow-graph-preview-panel-item" key={preview.buildId}>
             <div className="flow-graph-preview-panel-item-head">
-              <strong>{title}</strong>
+              <strong title={title}>{title}</strong>
               <span>{metaText}</span>
             </div>
             <div className="flow-graph-preview-panel-actions">

@@ -223,6 +223,9 @@ export class LocalAccessService {
    * - GLOBAL_LOCK_OPERATIONS（如 project.open）→ 全局锁，因为它改的是应用级活动画布。
    */
   private readonly mutationLocks = new Set<string>()
+  // A running call retains exclusive write ownership, but its own synchronous
+  // pause/stop controls must still reach the host. Preflight is not a live run.
+  private readonly controllingNode = new Map<string, string>()
   private static readonly GLOBAL_MUTATION_LOCK = '*'
 
   constructor(private readonly options: LocalAccessOptions) {
@@ -270,6 +273,7 @@ export class LocalAccessService {
     let ownsMutation = false
     let mutationLock: string | undefined
     let metadataCommitted = false
+    let externalTaskId: string | undefined
     const spanId = newSpanId()
     const diagnostic = (stage: string, code?: string, phase = 'dispatch'): void => {
       emitGatewayEvent(
@@ -347,7 +351,10 @@ export class LocalAccessService {
           result.requestId = request.requestId
           if (old.status !== 'completed' && old.status !== 'failed') {
             result.status = 'unknown'
-            result.error = { code: 'OUTCOME_UNKNOWN', phase: 'reconcile', retryable: false }
+            result.error = {
+              code: 'OUTCOME_UNKNOWN', phase: 'reconcile', retryable: false,
+              ...(result.error?.taskId ? { taskId: result.error.taskId } : {})
+            }
           }
           return result
         }
@@ -372,8 +379,13 @@ export class LocalAccessService {
           id && !GLOBAL_LOCK_OPERATIONS.has(operationId)
             ? id
             : LocalAccessService.GLOBAL_MUTATION_LOCK
-        this.acquireMutationLock(mutationLock)
-        ownsMutation = true
+        const controlsActiveRun =
+          !!id && (operationId === 'flowAgent.pause' || operationId === 'flowAgent.stop') &&
+          this.controllingNode.get(id) === input.nodeId
+        if (!controlsActiveRun) {
+          this.acquireMutationLock(mutationLock)
+          ownsMutation = true
+        }
       }
       // run.cancel 是对在途任务的控制操作，豁免占用检查（否则取消不了自己要停的任务）。
       // history.recovery.resolve 同理：它是"解决恢复副本"的操作，本身必须能在副本存在时执行；
@@ -437,11 +449,25 @@ export class LocalAccessService {
         for (const nodeId of executeNodeIds)
           if (!executeFile.nodes.some((candidate) => candidate.id === nodeId))
             throw new AccessFailure('NODE_NOT_FOUND', 'precheck', nodeId.slice(0, 60))
-        const run = createExternalRun({
-          projectId: id,
-          mode: (input.mode as 'single' | 'subgraph') ?? 'subgraph',
-          nodeIds: executeNodeIds
-        })
+        // Persist a queryable identity before any possible renderer effect.
+        // The same key can recover it even if the process dies during handshake.
+        const run = getDb().transaction(() => {
+          const row = createExternalRun({
+            projectId: id,
+            mode: (input.mode as 'single' | 'subgraph') ?? 'subgraph',
+            nodeIds: executeNodeIds
+          })
+          const pending: AccessResponse = {
+            ...base, status: 'unknown',
+            error: { code: 'OUTCOME_UNKNOWN', phase: 'reconcile', retryable: false, taskId: row.id }
+          }
+          const saved = getDb().prepare(
+            "UPDATE local_agent_operations SET receipt_json=? WHERE idempotency_key=? AND status='pending'"
+          ).run(JSON.stringify(pending), key)
+          if (saved.changes !== 1) throw new AccessFailure('STORAGE_UNAVAILABLE', 'receipt')
+          return row
+        })()
+        externalTaskId = run.id
         try {
           await this.options.desktop.run({
             action: 'execute-nodes',
@@ -726,6 +752,7 @@ export class LocalAccessService {
         // F8（第二批）：Agent 运行控制只经由启动时创建的那一个宿主实例（flow-bridge 窄接口），
         // 外部不新建宿主、不自造运行身份；start/continue 先走与 IPC 入口相同的模型工具调用预检。
         result = await runFlowAgentRunOperation(operationId, input, {
+          onRunning: () => this.controllingNode.set(id!, input.nodeId as string),
           activeProjectId: this.options.activeProjectId,
           desktop: this.options.desktop,
           clientId: request.clientId,
@@ -875,6 +902,7 @@ export class LocalAccessService {
         phase:
           known?.phase ?? (error instanceof DesktopAccessError ? 'desktop-handshake' : 'storage'),
         retryable: false,
+        ...(externalTaskId ? { taskId: externalTaskId } : {}),
         ...(known?.detail ? { detail: known.detail } : {}),
         // 版本冲突：把当前版本结构化回传，客户端可直接用它重试（不必解析 detail 文本）。
         ...(known?.currentGraphVersion !== undefined
@@ -889,7 +917,10 @@ export class LocalAccessService {
           this.finish(key, base)
         } catch {
           base.status = 'unknown'
-          base.error = { code: 'OUTCOME_UNKNOWN', phase: 'receipt', retryable: false }
+          base.error = {
+            code: 'OUTCOME_UNKNOWN', phase: 'receipt', retryable: false,
+            ...(externalTaskId ? { taskId: externalTaskId } : {})
+          }
         }
       }
       diagnostic(
@@ -900,7 +931,10 @@ export class LocalAccessService {
       return base
     } finally {
       // 异常路径也必须释放：否则一次失败的写操作会把该项目的后续写入永久堵死。
-      if (ownsMutation && mutationLock) this.releaseMutationLock(mutationLock)
+      if (ownsMutation && mutationLock) {
+        this.controllingNode.delete(mutationLock)
+        this.releaseMutationLock(mutationLock)
+      }
     }
   }
 
@@ -1086,7 +1120,7 @@ export class LocalAccessService {
         const referenced = file.nodes.filter(
           (node) => node.content.kind === 'media' && node.content.mediaId === asset.id
         ).length
-        const deleted = await deleteMedia(asset.id)
+        const deleted = await deleteMedia(asset.id, id)
         if (!deleted) throw new AccessFailure('MEDIA_NOT_FOUND', 'media-delete')
         return {
           projectId: id,

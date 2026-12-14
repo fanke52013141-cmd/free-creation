@@ -13,7 +13,7 @@
 // 不存在下游节点「已生成则复用」机制，跨运行复用不被假设。
 import { inputJson } from '../inputs'
 import { readNodeConfig } from '../node-config'
-import type { NodeExecutionContext, NodeExecutionResult } from '../executor-types'
+import type { NodeExecutionContext, NodeExecutionResult, SubflowOutput } from '../executor-types'
 
 export interface IterateConfig {
   /** 单项失败策略：skip 跳过继续 / fail 立即中止 / retry 重试后仍失败则跳过。 */
@@ -26,8 +26,7 @@ export interface IterateConfig {
   runMode: 'all' | 'resume' | 'failed' | 'changed'
   /**
    * 并行处理条数 1–4（W2）。只有宿主声明支持并行循环项（ctx.parallelItems）时才
-   * 真正并行；否则自动降级为 1（顺序执行）——renderer 的循环体卡片是逐项复用的
-   * 共享状态，并行会互相覆盖，必须先做循环体虚拟化才能放开。
+   * 真正并行；否则自动降级为 1（顺序执行）。
    */
   concurrency: number
 }
@@ -48,10 +47,16 @@ export interface IterateItemResult {
   status: IterateItemStatus
   /** 循环体所有节点所有输出端口的结构化聚合：{ nodeId: { portId: value } }。 */
   outputs?: Record<string, Record<string, unknown>>
+  /** 仅供同输入的续跑校验，不能当成该项的完整输出提供给下游。 */
+  partialOutputs?: SubflowOutput
+  /** 远端是否受理无法确认时，不在续跑或重试中再次提交。 */
+  remoteUnknown?: true
   /** 失败 / 跳过原因。 */
   error?: string
   /** 本项实际执行时使用的独立运行 ID；复用旧产物时保留原 ID 以便追溯。 */
   runId?: string
+  /** 不把旧版成功记录重新标记成本轮模板的产物。 */
+  bodyFingerprint?: string
   /** 来源追踪：序号 + 可选稳定 id（如镜头 id）。 */
   source: IterateItemSource
 }
@@ -65,15 +70,33 @@ export interface IterateProgress {
   failed: number
   skipped: number
   mode: IterateConfig['runMode']
+  concurrency?: number
+  unmatchedFailures?: number
+}
+
+export interface IterationSlot {
+  /** Null if this slot will not be run. */
+  runId: string | null
+  retainedRunId?: string
+  /** A restored step can still point to a paid artifact from an earlier invocation. */
+  retainedMediaIds?: string[]
+}
+
+export interface IterationCheckpoint {
+  id: string
+  progress: IterateProgress
+  /** One stable page per 32 positions, each cell holds just its own JSON result. */
+  pages: Record<string, Record<string, string>>
 }
 
 export interface IterateResult {
+  checkpointId?: string
   items: IterateItemResult[]
   progress?: IterateProgress
   /**
-   * 循环体指纹：renderer 运行器对循环体节点 type+config+text 的稳定哈希，经
+   * 循环体指纹：renderer 对语义拓扑、输出归属及外部输入的版本摘要，经
    * NodeExecutionContext 注入（shared 侧拿不到循环体节点，headless / 单测路径可能缺省）。
-   * 每轮写入结果头部；resume 时与上轮记录比对，不一致即拒绝续跑。旧记录无此字段时行为不变。
+   * 每轮写入结果头部；resume 时与上轮记录比对，不一致即拒绝续跑。无法校验旧记录时提示完整重跑。
    */
   bodyFingerprint?: string
 }
@@ -120,8 +143,9 @@ function stableSerialize(value: unknown): string {
 /** FNV-1a：足够用于本地运行记录的变更检测，不承担安全或加密用途。 */
 function contentFingerprint(item: Record<string, unknown>): string {
   let hash = 0x811c9dc5
-  for (const char of stableSerialize(item)) {
-    hash ^= char.charCodeAt(0)
+  const encoded = stableSerialize(item)
+  for (let i = 0; i < encoded.length; i += 1) {
+    hash ^= encoded.charCodeAt(i)
     hash = Math.imul(hash, 0x01000193)
   }
   return (hash >>> 0).toString(16).padStart(8, '0')
@@ -135,10 +159,7 @@ function sourceFor(item: Record<string, unknown>, index: number): IterateItemSou
   }
 }
 
-function progressFor(
-  entries: Array<IterateItemResult | undefined>,
-  config: IterateConfig
-): IterateProgress {
+function progressFor(entries: IterateItemResult[], config: IterateConfig): IterateProgress {
   const counts: Record<IterateItemStatus, number> = {
     pending: 0,
     done: 0,
@@ -169,41 +190,52 @@ function isSameItem(
   )
 }
 
-/** 损坏或旧版运行记录不得参与恢复；返回 null 表示该项没有可安全复用的身份。 */
-function resultIdentity(entry: unknown): string | null {
-  if (!entry || typeof entry !== 'object') return null
-  const source = (entry as { source?: unknown }).source
-  if (!source || typeof source !== 'object') return null
-  const { itemId, fingerprint } = source as { itemId?: unknown; fingerprint?: unknown }
-  return typeof itemId === 'string' && typeof fingerprint === 'string'
-    ? `${itemId}:${fingerprint}`
-    : null
-}
-
-export function parseIterateResult(text: string): IterateResult | null {
+/** A checkpoint can only modify the dense baseline created in that same invocation. */
+export function parseIterateResult(text: string, stored?: unknown): IterateResult | null {
   if (!text) return null
   try {
-    const value = JSON.parse(text) as {
-      items?: unknown
-      progress?: unknown
-      bodyFingerprint?: unknown
+    const value = JSON.parse(text) as IterateResult
+    if (!Array.isArray(value.items)) return null
+    const result: IterateResult = {
+      items: value.items,
+      ...(typeof value.checkpointId === 'string' ? { checkpointId: value.checkpointId } : {}),
+      ...(value.progress && typeof value.progress === 'object' ? { progress: value.progress } : {}),
+      ...(typeof value.bodyFingerprint === 'string'
+        ? { bodyFingerprint: value.bodyFingerprint }
+        : {})
     }
-    if (Array.isArray(value.items))
-      return {
-        items: value.items as IterateItemResult[],
-        // progress 必须跟着回来：卡片上的进度条与「续跑 · 4/4 · 成功 4」文案都读它，
-        // 以前只回填 items，进度条因此永远渲染不出来。
-        ...(value.progress && typeof value.progress === 'object'
-          ? { progress: value.progress as IterateProgress }
-          : {}),
-        ...(typeof value.bodyFingerprint === 'string'
-          ? { bodyFingerprint: value.bodyFingerprint }
-          : {})
+    const checkpoint = stored as Partial<IterationCheckpoint> | undefined
+    if (value.checkpointId && checkpoint?.id === value.checkpointId && checkpoint.pages) {
+      for (const page of Object.values(checkpoint.pages)) {
+        for (const [position, cell] of Object.entries(page ?? {})) {
+          const index = Number(position)
+          const baseline = result.items[index]
+          if (!Number.isInteger(index) || !baseline || typeof cell !== 'string') continue
+          try {
+            const entry = JSON.parse(cell) as IterateItemResult
+            if (
+              entry?.source?.index !== index ||
+              entry.bodyFingerprint !== result.bodyFingerprint ||
+              stableSerialize(entry.item) !== stableSerialize(baseline.item)
+            )
+              continue
+            result.items[index] = entry
+          } catch {
+            // One damaged cell must not discard other successful items.
+          }
+        }
       }
+      result.progress = progressFor(
+        result.items,
+        parseIterate(JSON.stringify({ runMode: value.progress?.mode }))
+      )
+      result.progress.concurrency = value.progress?.concurrency
+      result.progress.unmatchedFailures = value.progress?.unmatchedFailures
+    }
+    return result
   } catch {
-    // 忽略
+    return null
   }
-  return null
 }
 
 /**
@@ -243,6 +275,21 @@ function collectAllOutputs(
   return hasAny ? result : undefined
 }
 
+function retainedMediaIds(entry: IterateItemResult): string[] {
+  const values =
+    entry.outputs ?? (entry.partialOutputs && collectAllOutputs(entry.partialOutputs))
+  const ids = new Set<string>()
+  for (const ports of Object.values(values ?? {})) {
+    if (!ports || typeof ports !== 'object') continue
+    for (const output of Object.values(ports)) {
+      for (const value of Array.isArray(output) ? output : [output]) {
+        if (value && typeof value.mediaId === 'string' && value.mediaId) ids.add(value.mediaId)
+      }
+    }
+  }
+  return [...ids]
+}
+
 /** 循环体是否产生了任何可见输出。 */
 function outputEmpty(output: Record<string, unknown>): boolean {
   for (const packets of Object.values(output)) {
@@ -259,10 +306,13 @@ async function runItem(
   item: Record<string, unknown>,
   index: number,
   itemRunId: string,
-  total: number
+  total: number,
+  source: IterateItemSource,
+  itemIdUnique: boolean,
+  submitted: () => void,
+  resumeOutputs?: SubflowOutput
 ): Promise<IterateItemResult> {
-  const source = sourceFor(item, index)
-  const base = { source }
+  const base = { source, ...(ctx.bodyFingerprint ? { bodyFingerprint: ctx.bodyFingerprint } : {}) }
   if (ctx.signal.cancelled) return { item, status: 'skipped', error: '已取消', ...base }
 
   let retries = 0
@@ -278,8 +328,13 @@ async function runItem(
         index,
         itemCount: total,
         itemId: source.itemId,
+        itemIdUnique,
         itemRunId,
-        onRemoteSubmission: () => { remoteSubmitted = true },
+        ...(resumeOutputs ? { resumeOutputs } : {}),
+        onRemoteSubmission: () => {
+          remoteSubmitted = true
+          submitted()
+        },
         iterationNodeId: ctx.node.id,
         itemTargets: targets.map((edge) => ({ nodeId: edge.nodeId, portId: edge.toPortId }))
       })) as Record<string, unknown> | undefined
@@ -287,13 +342,26 @@ async function runItem(
       // 中途取消不是失败：runSubflowForIterate 在取消时抛错而非返回部分输出。
       // 该项必须标记为已取消（不参与 onFailure 重试），resume 模式才不会把
       // 残缺产物当 done 复用（F08）。
-      if (ctx.signal.cancelled) return { item, status: 'skipped', error: '已取消', ...base }
+      const details = e as { partialOutputs?: SubflowOutput; remoteUnknown?: boolean } | undefined
+      const partialOutputs = details?.partialOutputs ?? resumeOutputs
+      const recovery = {
+        ...(partialOutputs ? { partialOutputs } : {}),
+        ...(details?.remoteUnknown ? { remoteUnknown: true as const } : {})
+      }
+      if (ctx.signal.cancelled)
+        return { item, status: 'skipped', error: '已取消', ...base, ...recovery }
       const msg = e instanceof Error ? e.message : String(e)
-      if (!remoteSubmitted && config.onFailure === 'retry' && retries < config.maxRetries) {
+      if (
+        !remoteSubmitted &&
+        !details?.remoteUnknown &&
+        config.onFailure === 'retry' &&
+        retries < config.maxRetries
+      ) {
         retries += 1
+        resumeOutputs = partialOutputs
         continue
       }
-      return { item, status: 'failed', error: msg, runId: itemRunId, ...base }
+      return { item, status: 'failed', error: msg, runId: itemRunId, ...base, ...recovery }
     }
     if (!output) {
       return { item, status: 'skipped', error: '未配置子流程', ...base }
@@ -309,235 +377,265 @@ async function runItem(
   }
 }
 
+/**
+ * Nested item IDs can exceed the 128-character recipe/diagnostic limit. Retain
+ * ordinary IDs verbatim and bind an overlong suffix to both halves of the name.
+ */
+export function boundedIterationId(value: string): string {
+  if (value.length <= 128) return value
+  const suffix = contentFingerprint({ value }) + contentFingerprint({ reversed: [...value].reverse() })
+  return value.slice(0, 105) + ':ref:' + suffix
+}
+
 function itemRunIdFor(ctx: NodeExecutionContext, source: IterateItemSource): string {
   const workflowRunId = ctx.runId || 'workflow'
   const identity = source.itemId
     ? `${source.itemId}:${source.fingerprint ?? 'unknown'}`
     : `index:${source.index}`
-  return `${workflowRunId}:item:${source.index}:${contentFingerprint({ identity })}`
+  return boundedIterationId(
+    `${workflowRunId}:item:${source.index}:${contentFingerprint({ identity })}:${ctx.node.id}`
+  )
+}
+
+/** Duplicate IDs are ambiguous even if the two rows have different contents. */
+function uniqueById(entries: IterateItemResult[]): Map<string, IterateItemResult | null> {
+  const unique = new Map<string, IterateItemResult | null>()
+  for (const entry of entries) {
+    const id = entry?.source?.itemId
+    if (typeof id !== 'string' || !id.trim()) continue
+    unique.set(id, unique.has(id) ? null : entry)
+  }
+  return unique
 }
 
 export const iterateExecutor = async (ctx: NodeExecutionContext): Promise<NodeExecutionResult> => {
   const config = parseIterate(readNodeConfig(ctx.shape))
-  // 循环体指纹由 renderer 运行器算好注入；shared 侧拿不到循环体节点数据，
-  // headless / 单测路径未注入时为 undefined，恢复校验退化为旧行为（R-08）。
-  const bodyFingerprint = (ctx as NodeExecutionContext & { bodyFingerprint?: string })
-    .bodyFingerprint
+  const { bodyFingerprint } = ctx
   const list = inputJson(ctx.inputs, 'in-list')[0]
   if (!Array.isArray(list)) return { status: 'skipped', reason: '没有可循环的列表输入' }
   const bodyTargets = (ctx.outgoing ?? []).filter((edge) => edge.fromPortId === 'out-item')
-  if (!ctx.runSubflow || bodyTargets.length === 0) {
+  if (!ctx.runSubflow || !bodyTargets.length)
     return {
       status: 'skipped',
       reason: '未配置循环体（请从“当前项”端口连接要批量执行的第一个节点）'
     }
-  }
-
-  const items = config.limit > 0 ? list.slice(0, config.limit) : list
-  const results: Array<IterateItemResult | undefined> = new Array(items.length)
+  if (ctx.signal.cancelled) return { status: 'skipped', reason: '已取消' }
   const previous = parseIterateResult(
-    typeof ctx.shape.meta?.nodeResult === 'string' ? ctx.shape.meta.nodeResult : ''
+    ctx.shape.meta?.nodeResult ?? '',
+    ctx.shape.meta?.iterationCheckpoint
   )
-  // resume 前置校验：上轮记录了循环体指纹而本轮指纹不同，说明循环体已被修改，
-  // 续跑会把旧产物静默标成 reused——必须拒绝并要求完整重跑（R-08）。
-  if (
-    (config.runMode === 'resume' || config.runMode === 'changed') &&
-    previous?.bodyFingerprint &&
-    bodyFingerprint &&
-    previous.bodyFingerprint !== bodyFingerprint
-  ) {
+  const compatible =
+    !previous ||
+    (!previous.bodyFingerprint && !bodyFingerprint?.startsWith('iter2:')) ||
+    previous.bodyFingerprint === bodyFingerprint
+  if (config.runMode !== 'all' && !compatible)
     return { status: 'failed', reason: '循环体已修改，不能续跑，请完整重跑' }
-  }
-  const previousById = new Map<string, IterateItemResult | null>()
-  for (const entry of previous?.items ?? []) {
-    const identity = resultIdentity(entry)
-    if (!identity) continue
-    previousById.set(identity, previousById.has(identity) ? null : entry)
-  }
-  const currentIdentities = items.map((item) => {
-    const source = sourceFor(item as Record<string, unknown>, 0)
-    return source.itemId && source.fingerprint ? `${source.itemId}:${source.fingerprint}` : null
-  })
-  const duplicateCurrentIdentities = new Set(
-    currentIdentities.filter(
-      (identity, index, all): identity is string =>
-        Boolean(identity) && all.indexOf(identity) !== index
-    )
-  )
-  let failedAny = false
 
-  const publishProgress = (): void => {
-    const data: IterateResult = {
-      items: results.map(
-        (entry, index) =>
-          entry ?? {
-            item: items[index] as Record<string, unknown>,
-            status: 'pending',
-            source: sourceFor(items[index] as Record<string, unknown>, index)
-          }
-      ),
-      progress: progressFor(results, config),
-      // 头部带上本轮循环体指纹：即使中途取消，resume 也有比对基准（R-08）。
-      ...(bodyFingerprint ? { bodyFingerprint } : {})
+  const items = (config.limit > 0 ? list.slice(0, config.limit) : list) as Record<string, unknown>[]
+  if (items.some((item) => !item || typeof item !== 'object' || Array.isArray(item)))
+    return {
+      status: 'failed',
+      diagnosticPhase: 'input',
+      reason: '循环项必须是对象，请检查列表输入'
     }
-    ctx.updateResult(JSON.stringify(data))
+  const results: IterateItemResult[] = items.map((item, index) => ({
+    item,
+    source: sourceFor(item, index),
+    status: 'pending'
+  }))
+  const current = uniqueById(results)
+  const previousById = uniqueById(compatible ? (previous?.items ?? []) : [])
+  const prior = results.map(({ item, source }) => {
+    const id = source.itemId
+    if (!id || !current.get(id)) return undefined
+    const entry = previousById.get(id) ?? undefined
+    if (!isSameItem(entry, item, source)) return undefined
+    if (
+      (entry.bodyFingerprint || bodyFingerprint?.startsWith('iter2:')) &&
+      entry.bodyFingerprint !== bodyFingerprint
+    )
+      return undefined
+    return entry
+  })
+  if (config.runMode !== 'all' && previous?.items.some((entry) => entry?.remoteUnknown))
+    return {
+      status: 'failed',
+      diagnosticPhase: 'input',
+      reason: '部分请求的远端受理状态未知。请先核实任务和费用，再决定是否全部重跑。'
+    }
+  const reusable = (index: number): IterateItemResult | undefined => {
+    const entry = prior[index]
+    if (!entry || (entry.status !== 'done' && entry.status !== 'reused')) return undefined
+    if (!entry.outputs || !Object.keys(entry.outputs).length) return undefined
+    const { item, source } = results[index]
+    return { ...entry, item, source, status: 'reused' }
   }
-  publishProgress()
-
-  // W2：并行数只在宿主声明 parallelItems 时生效；renderer 循环体卡片是逐项复用
-  // 的共享状态，未虚拟化前必须降级为顺序执行，并留痕说明。
-  const effectiveConcurrency =
-    config.concurrency > 1 && ctx.parallelItems === true ? config.concurrency : 1
-  if (config.concurrency > 1 && effectiveConcurrency === 1) {
+  const slots: IterationSlot[] = []
+  const pending: number[] = []
+  for (let index = 0; index < results.length; index++) {
+    const reuse = config.runMode !== 'all' && reusable(index)
+    if (reuse) {
+      results[index] = reuse
+      slots.push({ runId: null, retainedRunId: reuse.runId, retainedMediaIds: retainedMediaIds(reuse) })
+    } else if (config.runMode === 'failed' && prior[index]?.status !== 'failed') {
+      results[index] = { ...results[index], status: 'skipped', error: '本项没有匹配的失败记录' }
+      slots.push({ runId: null })
+    } else {
+      pending.push(index)
+      // The initial checkpoint must not lose already verified steps on a second interruption.
+      if (config.runMode !== 'all' && prior[index]?.partialOutputs) {
+        results[index].partialOutputs = prior[index]?.partialOutputs
+        if (bodyFingerprint) results[index].bodyFingerprint = bodyFingerprint
+      }
+      slots.push({
+        runId: itemRunIdFor(ctx, results[index].source),
+        ...(results[index].partialOutputs ? { retainedMediaIds: retainedMediaIds(results[index]) } : {})
+      })
+    }
+  }
+  const unmatched =
+    config.runMode === 'failed'
+      ? Math.max(
+          0,
+          (previous?.items.filter((entry) => entry?.status === 'failed').length ?? 0) -
+            pending.length
+        )
+      : 0
+  if (config.runMode === 'failed' && !pending.length) {
+    // No mutations, including canvas projections: keep the last usable ledger intact.
+    return {
+      status: 'failed',
+      diagnosticPhase: 'input',
+      reason: '没有可安全重试的失败项。请检查列表中唯一、非空的字符串 ID 和内容，或选择全部重跑。'
+    }
+  }
+  const concurrency = ctx.parallelItems ? config.concurrency : 1
+  if (config.concurrency > concurrency)
     ctx.trace?.(
       'execution',
       'info',
       `并行数 ${config.concurrency} 需要宿主支持并行循环项（parallelItems），当前按顺序执行`
     )
-  }
+  ctx.trace?.(
+    'execution',
+    'info',
+    `循环计划：${items.length} 项，待运行 ${pending.length} 项，并发上限 ${concurrency}，未匹配失败项 ${unmatched} 项`
+  )
 
-  /** 单个下标的预处理：resume / failed 模式可能直接产出 entry 而无需执行。 */
-  const prepareItem = (
-    idx: number
-  ): { action: 'run' } | { action: 'entry'; entry: IterateItemResult } => {
-    const item = items[idx] as Record<string, unknown>
-    const source = sourceFor(item, idx)
-    const identity =
-      source.itemId && source.fingerprint ? `${source.itemId}:${source.fingerprint}` : ''
-    const prior =
-      (identity && !duplicateCurrentIdentities.has(identity)
-        ? previousById.get(identity)
-        : undefined) ?? undefined
-    if (
-      (config.runMode === 'resume' || config.runMode === 'changed') &&
-      isSameItem(prior, item, source) &&
-      (prior.status === 'done' || prior.status === 'reused')
-    ) {
-      return { action: 'entry', entry: { ...prior, item, status: 'reused', source } }
-    }
-    if (config.runMode === 'failed') {
-      if (!isSameItem(prior, item, source) || prior.status !== 'failed') {
-        return {
-          action: 'entry',
-          entry: {
-            item,
-            status: 'skipped',
-            error: prior ? '不属于上轮失败项' : '没有可重跑的失败项',
-            source
-          }
-        }
-      }
-    }
-    return { action: 'run' }
-  }
-
-  const executeItem = async (idx: number): Promise<void> => {
-    const item = items[idx] as Record<string, unknown>
-    const source = sourceFor(item, idx)
-    const itemRunId = itemRunIdFor(ctx, source)
-    const result = await runItem(ctx, config, item, idx, itemRunId, items.length)
-    results[idx] = result
-    publishProgress()
-    if (result.status === 'failed') failedAny = true
-  }
-
-  if (effectiveConcurrency <= 1) {
-    // 顺序路径（默认）：与历史行为逐字对齐——含 fail 策略的「就地标记剩余项」。
-    for (let idx = 0; idx < items.length; idx += 1) {
-      await ctx.waitForResume?.()
-      if (ctx.signal.cancelled) break
-      const plan = prepareItem(idx)
-      if (plan.action === 'entry') {
-        results[idx] = plan.entry
-        publishProgress()
-        continue
-      }
-      await executeItem(idx)
-      if (failedAny && config.onFailure === 'fail') {
-        for (let i = idx + 1; i < items.length; i += 1) {
-          results[i] = {
-            item: items[i] as Record<string, unknown>,
-            status: 'skipped',
-            source: sourceFor(items[i] as Record<string, unknown>, i)
-          }
-        }
-        publishProgress()
-        break
-      }
-    }
-  } else {
-    // 并行池：有界并发 claim；out-items 始终按原始下标聚合，与完成顺序无关。
-    // fail 策略下停止认领新项，在途项自然完成（结果仍写入各自下标）。
-    let cursor = 0
-    const claimNext = (): number | null => {
-      if (ctx.signal.cancelled) return null
-      if (config.onFailure === 'fail' && failedAny) return null
-      if (cursor >= items.length) return null
-      const idx = cursor
-      cursor += 1
-      return idx
-    }
-    const worker = async (): Promise<void> => {
-      for (;;) {
-        const idx = claimNext()
-        if (idx === null) return
-        await ctx.waitForResume?.()
-        if (ctx.signal.cancelled) return
-        const plan = prepareItem(idx)
-        if (plan.action === 'entry') {
-          results[idx] = plan.entry
-          publishProgress()
-          continue
-        }
-        await executeItem(idx)
-      }
-    }
-    await Promise.all(Array.from({ length: effectiveConcurrency }, () => worker()))
-  }
-
-  // 循环因取消 / 失败提前结束后：未到达项若在上轮已有 done/reused 记录则保留
-  // （刷新 item/source、状态标为 reused），仅当无 prior 时才写 skipped。否则取消
-  // 会把上轮已完成记录抹成 skipped，resume 时 previousById 查不到，全部重新付费
-  // 执行（R-07）。in-flight 项不在本列：它已被 runItem 明确标为 skipped，不得把
-  // 半途产物当完整结果复用（F08）。
-  for (let i = 0; i < results.length; i += 1) {
-    if (results[i]) continue
-    const item = items[i] as Record<string, unknown>
-    const source = sourceFor(item, i)
-    const identity =
-      source.itemId && source.fingerprint ? `${source.itemId}:${source.fingerprint}` : ''
-    const prior =
-      (identity && !duplicateCurrentIdentities.has(identity)
-        ? previousById.get(identity)
-        : undefined) ?? undefined
-    if (
-      prior &&
-      (prior.status === 'done' || prior.status === 'reused') &&
-      isSameItem(prior, item, source)
-    ) {
-      results[i] = { ...prior, item, status: 'reused', source }
-    } else {
-      results[i] = {
-        item,
-        status: 'skipped',
-        error: ctx.signal.cancelled ? '已取消' : '未执行',
-        source
-      }
-    }
+  const progress: IterateProgress = {
+    ...progressFor(results, config),
+    concurrency,
+    ...(unmatched ? { unmatchedFailures: unmatched } : {})
   }
   const data: IterateResult = {
-    items: results as IterateItemResult[],
+    items: results,
+    progress,
     ...(bodyFingerprint ? { bodyFingerprint } : {})
+  }
+  const checkpointId = `${ctx.runId ?? 'workflow'}:${ctx.node.id}`
+  const incremental = Boolean(ctx.updateMeta && ctx.runId && items.length > 16)
+  let pages: IterationCheckpoint['pages'] = {}
+  const persist = (index: number, result: IterateItemResult, paid = false): void => {
+    results[index] = result
+    progress.pending -= 1
+    progress.completed += 1
+    progress[result.status] += 1
+    if (incremental) {
+      // Commit each paid result immediately. Copy one bounded page; never re-encode
+      // all prior prompts/media on every progress tick.
+      const page = Math.floor(index / 32)
+      pages = { ...pages, [page]: { ...pages[page], [index]: JSON.stringify(result) } }
+      ctx.updateMeta!({
+        iterationCheckpoint: { id: checkpointId, pages, progress: { ...progress } }
+      })
+    } else if (
+      paid ||
+      items.length <= 16 ||
+      progress.completed % Math.ceil(items.length / 12) === 0
+    ) {
+      // Minimal hosts without an incremental meta channel: compact local-only
+      // progress, but never defer a result once a remote call has been attempted.
+      ctx.updateResult(JSON.stringify(data))
+    }
+  }
+  ctx.prepareIteration?.(slots)
+  ctx.updateResult(JSON.stringify(incremental ? { ...data, checkpointId } : data))
+  let cursor = 0
+  let failedAny = false
+  let interruptedWrite = false
+  const worker = async (): Promise<void> => {
+    while (
+      !interruptedWrite &&
+      cursor < pending.length &&
+      !ctx.signal.cancelled &&
+      !(failedAny && config.onFailure === 'fail')
+    ) {
+      const index = pending[cursor++]
+      await ctx.waitForResume?.()
+      if (interruptedWrite || ctx.signal.cancelled || (failedAny && config.onFailure === 'fail'))
+        break
+      let paid = false
+      const result = await runItem(
+        ctx,
+        config,
+        items[index],
+        index,
+        slots[index].runId!,
+        items.length,
+        results[index].source,
+        current.get(results[index].source.itemId ?? '') != null,
+        () => {
+          paid = true
+        },
+        results[index].partialOutputs
+      )
+      if (result.status === 'failed') failedAny = true
+      persist(index, result, paid)
+    }
+  }
+  const workers = await Promise.allSettled(
+    Array.from({ length: Math.min(concurrency, pending.length) }, () =>
+      worker().catch((error) => {
+        interruptedWrite = true
+        throw error
+      })
+    )
+  )
+  const interrupted = workers.find((result) => result.status === 'rejected')
+  if (interrupted?.status === 'rejected') throw interrupted.reason
+  for (const index of pending) {
+    if (results[index].status !== 'pending') continue
+    const entry = reusable(index) ?? {
+      ...results[index],
+      status: 'skipped' as const,
+      error: ctx.signal.cancelled ? '已取消' : '未执行'
+    }
+    results[index] = entry
+    progress.pending -= 1
+    progress.completed += 1
+    progress[entry.status] += 1
   }
   ctx.restoreSubflowInputs?.({
     nodeIds: bodyTargets.map((edge) => edge.nodeId),
     iterationNodeId: ctx.node.id
   })
-  ctx.updateProps({ config: JSON.stringify(config) })
-  data.progress = progressFor(results, config)
   ctx.updateResult(JSON.stringify(data))
+  if (incremental || ctx.shape.meta?.iterationCheckpoint)
+    ctx.updateMeta?.({ iterationCheckpoint: '' })
+  ctx.updateProps({ config: JSON.stringify(config) })
   if (ctx.signal.cancelled) return { status: 'skipped', reason: '已取消' }
   if (failedAny && config.onFailure === 'fail')
     return { status: 'failed', reason: '迭代中存在失败项' }
+  if (
+    pending.length > 0 &&
+    progress.done === 0 &&
+    (progress.reused === 0 || config.runMode === 'failed')
+  )
+    return { status: 'failed', reason: '循环未完成任何一项，请检查失败记录' }
+  if (unmatched)
+    return {
+      status: 'failed',
+      reason: `有 ${unmatched} 个失败项无法匹配，请检查稳定 ID 或选择全部重跑`
+    }
   return { status: 'done' }
 }

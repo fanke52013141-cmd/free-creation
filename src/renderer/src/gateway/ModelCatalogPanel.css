@@ -289,3 +289,64 @@
 .gw-discovered-row { display: flex; justify-content: space-between; border: 0; background: transparent; color: var(--txt); cursor: pointer; padding: 5px 2px; text-align: left; }
 .gw-discovered-row:hover, .gw-discovered-row em { color: var(--txt); }
 .gw-search { width: 140px; }
+
+
+/* Compact the existing two-stage form without reducing input or button targets. */
+.gw-catalog-shell .gw-catalog-main {
+  padding: 10px 16px 16px;
+  gap: 14px;
+  scroll-padding-block: 14px;
+}
+
+.gw-catalog-shell .gw-card,
+.gw-catalog-shell .gw-model-section {
+  flex: none;
+}
+
+.gw-catalog-shell .gw-capability {
+  margin: 6px 0 10px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--muted);
+}
+
+.gw-catalog-shell .gw-grid.gw-model-fields {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.gw-catalog-shell .gw-model-fields > label:not(.gw-check) {
+  grid-column: 1 / -1;
+}
+
+.gw-catalog-shell .gw-model-fields > label.gw-check {
+  margin-left: 0;
+  min-height: 26px;
+  gap: 6px;
+  line-height: 1.5;
+}
+
+.gw-catalog-shell .gw-grid input[type='checkbox'] {
+  flex: none;
+}
+
+@media (max-height: 720px) {
+  .gw-catalog-shell .gw-catalog-main {
+    gap: 12px;
+    padding-top: 8px;
+  }
+
+  .gw-catalog-shell .gw-grid {
+    gap: 6px;
+    margin-bottom: 6px;
+  }
+}
+
+/* Fit the two short model identifiers in one row. Keep the endpoint and
+   credential full-width, and retain a single scrolling editor for long lists. */
+@media (min-width: 820px) {
+  .gw-catalog-shell .gw-model-fields > label:nth-child(-n + 2) {
+    grid-column: auto;
+  }
+}

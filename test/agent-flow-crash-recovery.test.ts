@@ -87,7 +87,7 @@ async function subprocess(
 
 describe('C4 real process termination and cross-store receipts', () => {
   it.each([
-    ['prepared', 'unknown', 0, 0, 'FLOW_SAVED_RUN_MISMATCH'],
+    ['prepared', 'skipped', 0, 0, undefined],
     ['admitted', 'unknown', 0, 0, 'FLOW_SAVED_RUN_MISMATCH'],
     ['effect-unsaved', 'unknown', 1, 0, 'FLOW_SAVED_RUN_MISMATCH'],
     ['saved-success', 'committed', 1, 1, undefined],
@@ -121,6 +121,7 @@ describe('C4 real process termination and cross-store receipts', () => {
       }
       const result = JSON.parse(await subprocess(directory, 'recover', false))
       expect(result.receipt.state).toBe(state)
+      if (boundary === 'prepared') expect(result.receipt.code).toBe('FLOW_NOT_STARTED')
       expect(result.replay).toBe(state)
       expect(result.reason).toBe(reason)
       expect(result.occupied).toBe(state === 'unknown')

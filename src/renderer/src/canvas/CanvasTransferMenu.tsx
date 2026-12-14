@@ -1,6 +1,7 @@
 import { TopbarIconButton } from '../components/TopbarIconButton'
 import { useState } from 'react'
 import type { ProjectMeta } from '@shared/types'
+import { leaveCanvas } from './canvas-navigation'
 import { deriveGraph } from './graph'
 import { useEditorStore } from '../stores/editor'
 import { useAppStore } from '../stores/app'
@@ -45,15 +46,16 @@ export function CanvasTransferMenu({ project }: CanvasTransferMenuProps): React.
         if (result.error.code !== 'CANCELLED') toast(`导入失败：${result.error.message}`)
         return
       }
-      await window.api.closeProject()
-      const opened = await window.api.openProject(result.data.id)
-      if (!opened.ok || !opened.data) {
-        await window.api.openProject(project.id)
-        toast(opened.ok ? '导入成功，但新画布无法打开' : `导入成功，但新画布无法打开：${opened.error.message}`)
-        return
-      }
-      useAppStore.getState().openProject(opened.data.meta)
-      toast(`已导入「${opened.data.meta.name}」，当前画布已保留`)
+      await leaveCanvas(project.id, async () => {
+        const opened = await window.api.openProject(result.data.id)
+        if (!opened.ok || opened.data?.meta.id !== result.data.id)
+          throw new Error('导入成功，但新画布无法打开')
+        const meta = opened.data.meta
+        return () => {
+          useAppStore.getState().openProject(meta)
+          toast(`已导入「${meta.name}」，当前画布已保留`)
+        }
+      })
     } catch (error) {
       toast(`导入失败：${error instanceof Error ? error.message : String(error)}`)
     } finally {

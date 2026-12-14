@@ -229,10 +229,7 @@ const api = {
       canvasVersion?: import('../shared/agent-flow/run-overview').FlowRunOverview['canvasVersion']
     }>
   > => ipcRenderer.invoke(IPC.flowAgents.overview, input),
-  stopFlowAgent: (input: {
-    projectId: string
-    nodeId: string
-  }): Promise<IpcEnvelope<import('../shared/agent-flow/desktop-tasks').FlowAgentView | null>> =>
+  stopFlowAgent: (input: import('../shared/agent-flow/desktop-tasks').FlowAgentStop): Promise<IpcEnvelope<import('../shared/agent-flow/desktop-tasks').FlowAgentView | null>> =>
     ipcRenderer.invoke(IPC.flowAgents.stop, input),
   pauseFlowAgent: (input: {
     projectId: string
@@ -642,8 +639,8 @@ const api = {
     ipcRenderer.invoke(IPC.media.checkProjectFiles, projectId),
   listMedia: (projectId: string): Promise<IpcEnvelope<MediaAsset[]>> =>
     ipcRenderer.invoke(IPC.media.list, projectId),
-  deleteMedia: (mediaId: string): Promise<IpcEnvelope<boolean>> =>
-    ipcRenderer.invoke(IPC.media.delete, mediaId),
+  deleteMedia: (mediaId: string, projectId: string): Promise<IpcEnvelope<boolean>> =>
+    ipcRenderer.invoke(IPC.media.delete, mediaId, projectId),
   // 媒体文件操作：资源管理器定位 / 复制绝对路径 / 系统默认程序打开
   revealMedia: (mediaId: string): Promise<IpcEnvelope<boolean>> =>
     ipcRenderer.invoke(IPC.media.reveal, mediaId),
@@ -709,6 +706,8 @@ const api = {
     }): Promise<IpcEnvelope<import('@shared/composite/upgrade').CompositeUpgradePreviewResult>> =>
       ipcRenderer.invoke(IPC.composite.upgradePreview, input),
     runStart: (input: {
+      attemptId?: string
+      resumeWaitRevision?: number
       resume?: boolean
       id: string
       projectId: string
@@ -724,6 +723,7 @@ const api = {
       inputValues?: Record<string, unknown>
     }): Promise<IpcEnvelope<unknown>> => ipcRenderer.invoke(IPC.composite.runStart, input),
     runStep: (input: {
+      attemptId?: string
       runId: string
       stepKey: string
       nodeType: string
@@ -731,6 +731,7 @@ const api = {
       reason?: string
     }): Promise<IpcEnvelope<boolean>> => ipcRenderer.invoke(IPC.composite.runStep, input),
     runFinish: (input: {
+      attemptId?: string
       runId: string
       status: 'completed' | 'failed' | 'cancelled' | 'interrupted' | 'unknown'
       errorCode?: string
@@ -745,11 +746,13 @@ const api = {
       outputValues?: Record<string, unknown>
     }): Promise<IpcEnvelope<boolean>> => ipcRenderer.invoke(IPC.composite.runFinish, input),
     runWait: (input: {
+      attemptId?: string
       runId: string
       stepKey: string
       nodeType: string
     }): Promise<IpcEnvelope<boolean>> => ipcRenderer.invoke(IPC.composite.runWait, input),
     runStepOutput: (input: {
+      attemptId?: string
       runId: string
       nodeId: string
       nodeResult: string | null

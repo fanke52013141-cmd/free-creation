@@ -33,6 +33,7 @@ export const FLOW_AGENT_RUN_OPERATION_IDS: ReadonlySet<AccessOperationId> = new 
 export interface FlowAgentRunContext {
   activeProjectId: () => string | null
   clientId?: string
+  onRunning?: () => void
   /** agent.access 的请求/诊断身份，继续传给 coordination/model 事件，避免链路断裂。 */
   diagnostics: { requestId: string; traceId: string; spanId: string }
   /** BL-01：外部触发的人工决定必须在 GUI 由人确认；缺桌面时 fail-closed。 */
@@ -151,6 +152,7 @@ export async function runFlowAgentRunOperation(
       refuse('INVALID_INPUT', runInput.error.issues[0]?.path.join('.') ?? 'flowAgent.run')
     let reply: unknown
     try {
+      context.onRunning?.()
       reply = await port.run(runInput.data)
     } catch (error) {
       fail(error)
@@ -158,11 +160,13 @@ export async function runFlowAgentRunOperation(
     const shaped = reply as { task?: FlowAgentView; refs?: unknown; outputs?: unknown } | null
     if (!shaped || !shaped.task || typeof shaped.task !== 'object')
       refuse('FLOW_AGENT_REPLY_INVALID', 'host reply missing task view')
+    if (Array.isArray(shaped.refs) && shaped.refs.length > 128)
+      refuse('FLOW_AGENT_REPLY_INVALID', 'too many output references')
     return {
       projectId,
       nodeId,
       task: shaped.task,
-      refs: Array.isArray(shaped.refs) ? shaped.refs.slice(0, 64) : [],
+      refs: Array.isArray(shaped.refs) ? shaped.refs : [],
       outputs:
         shaped.outputs && typeof shaped.outputs === 'object'
           ? (shaped.outputs as Record<string, unknown>)
@@ -170,11 +174,16 @@ export async function runFlowAgentRunOperation(
     }
   }
 
-  // pause / stop：只按 (projectId, nodeId) 定位账本里的那条任务。
+  // A supplied task identity is checked in the same synchronous turn as the control.
   const query = FlowAgentQuerySchema.safeParse({ projectId, nodeId })
   if (!query.success) refuse('INVALID_INPUT', 'projectId/nodeId')
   let view: FlowAgentView | null
   try {
+    if (input.expectedTaskId !== undefined) {
+      const current = port.inspect?.(query.data)
+      if (!current || current.taskId !== input.expectedTaskId)
+        refuse('RESUME_CONFLICT', 'active task changed')
+    }
     view = (operationId === 'flowAgent.pause'
       ? port.pause(query.data)
       : port.stop(query.data)) as FlowAgentView | null

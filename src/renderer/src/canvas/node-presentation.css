@@ -762,7 +762,15 @@
 }
 
 /* 分镜板 JSON 编辑态（2026-11-02 裁决）：编辑框填满正文剩余空间，给足编辑面积。 */
-.node-body-content > .storyboard-json-edit {
+.node-body-content > .storyboard-json-editor {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  gap: 6px;
+  min-width: 0;
+}
+.storyboard-json-hint { margin: 0; color: var(--muted); font-size: 11px; white-space: normal; }
+.storyboard-json-editor > .storyboard-json-edit {
   flex: 1 1 0;
   min-height: 220px;
   height: auto;
@@ -772,6 +780,7 @@
    原生 input[type=number] 的小三角在不同缩放/主题下又小又难点，各节点样式也不一致。
    统一为「输入框 + 右侧上下两个大点击区」：隐藏原生 spin 按钮，点击区覆盖整个右侧。 */
 .number-stepper {
+  --stepper-rail: clamp(18px, 28%, 40px);
   position: relative;
   display: flex;
   width: 100%;
@@ -783,7 +792,8 @@
   box-sizing: border-box;
   width: 100%;
   min-height: 36px;
-  padding: 6px 44px 6px 12px;
+  min-width: 0;
+  padding: 6px calc(var(--stepper-rail) + 6px) 6px 8px;
   border: 1px solid var(--node-edge-strong, var(--line));
   border-radius: 8px;
   background: var(--node-control-bg, rgba(12, 15, 19, 0.34));
@@ -813,7 +823,7 @@
   right: 2px;
   bottom: 2px;
   display: flex;
-  width: 40px;
+  width: var(--stepper-rail);
   flex-direction: column;
   overflow: hidden;
   border-left: none;

@@ -335,3 +335,65 @@ export function prepareChatRegeneration(
 export function serializeChat(data: ChatData): string {
   return JSON.stringify(data)
 }
+
+/** Compare the immutable original session, including message order, content and version. */
+export function sameChatSession(left: ChatConversation, right: ChatConversation): boolean {
+  return left.id === right.id && left.updatedAt === right.updatedAt &&
+    left.createdAt === right.createdAt && left.summary === right.summary &&
+    JSON.stringify(left.messages) === JSON.stringify(right.messages)
+}
+
+/**
+ * A stream is a patch to its originating conversation, not a document replacement.
+ * expectedText is the previous executor snapshot, never a noisy copy of unrelated
+ * conversations. A same-session edit or deletion ends the stream's write authority.
+ */
+export function mergeChatReply(
+  currentText: string, expectedText: string, incomingText: string
+): string | null {
+  if (currentText === expectedText) return incomingText
+  const expected = parseChat(expectedText)
+  const origin = activeChatConversation(expected)
+  const current = parseChat(currentText)
+  const target = chatConversations(current).find((session) => session.id === origin.id)
+  if (!target || !sameChatSession(origin, target)) return null
+  const patch = parseChat(incomingText)
+  const reply = activeChatConversation(patch)
+  if (reply.id !== origin.id) return null
+  const selectedId = activeChatConversation(current).id
+  const merged = updateActiveChatConversation(
+    selectChatConversation(current, origin.id), reply.messages, reply.summary ?? '', reply.updatedAt
+  )
+  return serializeChat(selectChatConversation({
+    ...merged,
+    modelKey: expected.modelKey === current.modelKey ? patch.modelKey : current.modelKey
+  }, selectedId))
+}
+
+/** Only strip declared attachment fields. Ordinary chat prose and configuration are not media. */
+export function withoutChatAttachments(nodeType: string, text: string): string {
+  if (nodeType !== 'chat' || !text || !text.includes('"images"')) return text
+  try {
+    const data = JSON.parse(text)
+    const clear = (messages: unknown): void => {
+      if (!Array.isArray(messages)) return
+      for (const message of messages) {
+        if (message && typeof message === 'object') delete message.images
+      }
+    }
+    clear(data?.messages)
+    if (Array.isArray(data?.conversations)) {
+      for (const conversation of data.conversations) clear(conversation?.messages)
+    }
+    return JSON.stringify(data)
+  } catch {
+    return text
+  }
+}
+
+export function templateWithoutChatAttachments(node: unknown): unknown {
+  if (!node || typeof node !== 'object') return node
+  const entry = node as Record<string, unknown>
+  if (entry.nodeType !== 'chat' || typeof entry.text !== 'string') return node
+  return { ...entry, text: withoutChatAttachments('chat', entry.text) }
+}

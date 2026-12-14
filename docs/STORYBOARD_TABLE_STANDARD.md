@@ -1,8 +1,9 @@
 # 分镜板表格特殊规范
 
 > status: active
-> last-verified: 2026-11-26
-> baseline-commit: e9b263f2
+> last-verified: 2026-12-13
+> baseline-commit: fa54dd7d
+> verification-evidence: [复核分工、证据与未通过项](./VERIFICATION_2026_12_13.md)
 > verification-scope: 分镜板 JSON、表格、端口与执行器契约的静态核对；未做真实 GUI 验收
 
 

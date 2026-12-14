@@ -51,10 +51,12 @@ describe('节点合规门禁', () => {
     }
   })
 
-  it('顺序迭代节点在界面上称为循环，并明确逐项执行方式', () => {
+  it('循环明确区分列表项独立执行和按输入顺序汇总', () => {
     const iterate = getNodeType('iterate')
     expect(iterate?.label).toBe('循环')
-    expect(iterate?.ports.in.find((port) => port.id === 'in-list')?.description).toContain('按顺序')
+    const description = iterate?.ports.in.find((port) => port.id === 'in-list')?.description
+    expect(description).toContain('各列表项独立运行循环体')
+    expect(description).toContain('按输入顺序汇总')
   })
 
   it('历史节点的兼容状态必须显式而非悄然可创建', () => {

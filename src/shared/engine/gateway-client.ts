@@ -61,10 +61,7 @@ export interface GatewayClient {
   buildFlowAgent?(
     input: import('../agent-flow/builder').BuildRequest
   ): Promise<IpcEnvelope<import('../agent-flow/builder').BuildPreview | null>>
-  stopFlowAgent?(input: {
-    projectId: string
-    nodeId: string
-  }): Promise<IpcEnvelope<import('../agent-flow/desktop-tasks').FlowAgentView | null>>
+  stopFlowAgent?(input: import('../agent-flow/desktop-tasks').FlowAgentStop): Promise<IpcEnvelope<import('../agent-flow/desktop-tasks').FlowAgentView | null>>
   runFlowAgent?(
     input: import('../agent-flow/desktop-tasks').FlowAgentRun
   ): Promise<IpcEnvelope<import('../agent-flow/desktop-tasks').FlowAgentReply>>

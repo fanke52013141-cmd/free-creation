@@ -35,6 +35,7 @@ export async function videoFrameExecutor(ctx: NodeExecutionContext): Promise<Nod
           projectId: ctx.projectId,
           sourceMediaId: source.mediaId,
           nodeId: ctx.node.id,
+          ...(ctx.executionId ? { executionId: ctx.executionId } : {}),
           config
         }),
       (envelope) => {
@@ -122,6 +123,7 @@ export async function videoClipExecutor(ctx: NodeExecutionContext): Promise<Node
               projectId: ctx.projectId,
               sourceMediaId: source.mediaId,
               nodeId: ctx.node.id,
+              ...(ctx.executionId ? { executionId: ctx.executionId } : {}),
               config
             }),
           (envelope) => {
@@ -150,6 +152,7 @@ export async function videoClipExecutor(ctx: NodeExecutionContext): Promise<Node
               projectId: ctx.projectId,
               sourceMediaId: source.mediaId,
               nodeId: ctx.node.id,
+              ...(ctx.executionId ? { executionId: ctx.executionId } : {}),
               config: {
                 version: 2,
                 startMs: config.startMs,
@@ -182,6 +185,7 @@ export async function videoClipExecutor(ctx: NodeExecutionContext): Promise<Node
                 projectId: ctx.projectId,
                 sourceMediaId: audioResult.data.id,
                 nodeId: ctx.node.id,
+                ...(ctx.executionId ? { executionId: ctx.executionId } : {}),
                 config: {
                   version: 1,
                   mode: config.vocalMode,
@@ -288,6 +292,7 @@ export async function videoAudioExecutor(ctx: NodeExecutionContext): Promise<Nod
           projectId: ctx.projectId,
           sourceMediaId: source.mediaId,
           nodeId: ctx.node.id,
+          ...(ctx.executionId ? { executionId: ctx.executionId } : {}),
           config
         }),
       (envelope) => {

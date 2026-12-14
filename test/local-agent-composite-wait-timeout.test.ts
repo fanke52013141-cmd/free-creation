@@ -5,6 +5,7 @@ import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 
 const socketState = vi.hoisted(() => ({
+  timer: undefined as ReturnType<typeof setTimeout> | undefined,
   timeoutMs: 0,
   written: '',
   handlers: new Map<string, (arg?: unknown) => void>(),
@@ -13,12 +14,18 @@ const socketState = vi.hoisted(() => ({
 
 vi.mock('node:net', () => ({
   createConnection: () => ({
-    setTimeout: (ms: number) => { socketState.timeoutMs = ms },
+    setTimeout: (ms: number, onTimeout: () => void) => {
+      socketState.timeoutMs = ms
+      if (vi.isFakeTimers()) socketState.timer = setTimeout(onTimeout, ms)
+    },
     on: (event: string, handler: (arg?: unknown) => void) => {
       socketState.handlers.set(event, handler)
     },
     write: (payload: string) => { socketState.written = payload },
-    destroy: socketState.destroy
+    destroy: () => {
+      clearTimeout(socketState.timer)
+      socketState.destroy()
+    }
   })
 }))
 
@@ -67,4 +74,64 @@ describe('composite.execute.wait socket 超时', () => {
       data: { status: 'running' }
     })
   })
+})
+
+it('A-16: the encoded client request stays alive while approval and execution share one budget', async () => {
+  vi.useFakeTimers()
+  try {
+    const pending = callLocalOperation(
+      'flowAgent.run',
+      {
+        input: { projectId: 'p', nodeId: 'shape:agent', action: 'start' }
+      },
+      directory
+    )
+    expect(socketState.timeoutMs).toBe(3_930_000)
+    socketState.handlers.get('connect')?.()
+    const request = JSON.parse(socketState.written).request
+    for (const elapsed of [329_000, 2_000, 300_000]) {
+      vi.advanceTimersByTime(elapsed)
+      expect(socketState.destroy).not.toHaveBeenCalled()
+    }
+    socketState.handlers.get('data')?.(
+      Buffer.from(
+        JSON.stringify({
+          apiVersion: 1,
+          requestId: request.requestId,
+          operationId: 'flowAgent.run',
+          traceId: 'trace',
+          status: 'completed',
+          data: { task: { taskId: 't', state: 'completed' } }
+        }) + '\n'
+      )
+    )
+    await expect(pending).resolves.toMatchObject({ status: 'completed' })
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it('A-13: the client retains a server-provided task ID on an unknown outcome', async () => {
+  const pending = callLocalOperation(
+    'node.execute',
+    {
+      input: { projectId: 'p', expectedGraphVersion: 1, nodeIds: ['shape:a'] }
+    },
+    directory
+  )
+  socketState.handlers.get('connect')?.()
+  const request = JSON.parse(socketState.written).request
+  socketState.handlers.get('data')?.(
+    Buffer.from(
+      JSON.stringify({
+        apiVersion: 1,
+        requestId: request.requestId,
+        operationId: 'node.execute',
+        traceId: 'trace',
+        status: 'unknown',
+        error: { code: 'OUTCOME_UNKNOWN', phase: 'reconcile', retryable: false, taskId: 'run-1' }
+      }) + '\n'
+    )
+  )
+  await expect(pending).resolves.toMatchObject({ status: 'unknown', error: { taskId: 'run-1' } })
 })

@@ -105,9 +105,25 @@ const path = require('node:path')
         await field.click()
         assert.equal(await field.evaluate(element => document.activeElement === element), true, `${type}/${index}: single click must focus the field`)
         const editable = field
-        const inputValue = await editable.getAttribute('type') === 'number' ? '2' : 'qa_value'
+        const numeric = await editable.getAttribute('type') === 'number'
+        // Respect the field's published range. ASR's minimum is 6, so the former
+        // universal test value 2 correctly clamped and falsely failed this pointer gate.
+        const inputValue = numeric ? await editable.evaluate((el) => {
+          const minimum = el.min === '' ? -Infinity : Number(el.min)
+          const maximum = el.max === '' ? Infinity : Number(el.max)
+          const step = Number(el.step) > 0 ? Number(el.step) : 1
+          const base = Number.isFinite(minimum) ? minimum : 0
+          const current = Number(el.value)
+          let next = Math.max(minimum, Math.min(maximum, 2))
+          next = Math.max(minimum, Math.min(maximum, base + Math.round((next - base) / step) * step))
+          if (next === current) {
+            next = current + step <= maximum ? current + step : current - step >= minimum ? current - step : current
+          }
+          return String(Number(next.toFixed(8)))
+        }) : 'qa_value'
         await editable.fill(inputValue)
-        assert.equal(await editable.inputValue(), inputValue, `${type}/${index}: editing accepts input`)
+        if (numeric) assert.equal(Number(await editable.inputValue()), Number(inputValue), `${type}/${index}: editing accepts valid input`)
+        else assert.equal(await editable.inputValue(), inputValue, `${type}/${index}: editing accepts input`)
         await page.keyboard.press('Escape')
         await page.waitForFunction(index => document.activeElement !== document.querySelectorAll('.node-body input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="file"]), .node-body textarea')[index], index)
         tested++

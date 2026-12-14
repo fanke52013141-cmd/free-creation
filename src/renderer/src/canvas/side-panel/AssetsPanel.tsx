@@ -11,7 +11,7 @@ import {
   type MediaRunFilter,
   type MediaTimeFilter
 } from '../../assets/media-index'
-import { useMediaStore } from '../../stores/media'
+import { useProjectMedia, useMediaStore } from '../../stores/media'
 import { Icon, type IconName } from '../../components/Icon'
 import { AppSelect } from '../../components/AppSelect'
 import { mediaUrl } from '../../nodes/registry'
@@ -89,7 +89,9 @@ export function AssetsPanel({
   onImport,
   onDropMedia
 }: AssetsPanelProps): React.JSX.Element {
-  const assets = useMediaStore((s) => s.assets)
+  const assets = useProjectMedia(projectId)
+  const loaded = useMediaStore((s) => s.projectId === projectId && s.loaded)
+  const loadFailed = useMediaStore((s) => s.projectId === projectId && s.loadFailed)
   const keyword = useMediaStore((s) => s.keyword)
   const setKeyword = useMediaStore((s) => s.setKeyword)
   const sourceNodeId = useMediaStore((s) => s.sourceNodeId)
@@ -470,6 +472,16 @@ export function AssetsPanel({
         <button className="btn-ghost small" onClick={() => setFocusedMediaId(undefined)}>
           查看全部素材
         </button>
+      )}
+      {loadFailed ? (
+        <p className="side-panel-empty" role="alert">项目素材读取失败，请重新打开面板。</p>
+      ) : visible.length === 0 && (
+        <p className="side-panel-empty" role="status">
+          {!loaded ? '正在读取项目素材…'
+            : indexed.length > 0 || keyword.trim() || focusedMediaId || typeFilter !== 'all'
+              ? '没有符合条件的素材。'
+              : '还没有项目素材。导入或生成后会显示在这里。'}
+        </p>
       )}
       {visible.length > 0 && (
         <div className="assets-grid">

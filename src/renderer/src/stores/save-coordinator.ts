@@ -24,6 +24,10 @@ export interface SaveCoordinatorState {
 }
 
 export interface SaveCoordinatorDeps {
+  projectId?: string
+  getGraphVersion?: () => number
+  /** Detect synchronous editor changes before tldraw dispatches its batched listener. */
+  hasUncommittedDocument?: () => boolean
   /**
    * 实际保存：读取当前最新状态发起请求。resolve 的 graphVersion 是磁盘新版本号，
    * 仅作诊断记录；确认哪个修改序号以事务出发时的 savingFrom 为准。
@@ -50,6 +54,7 @@ interface SaveCoordinatorActions {
 }
 
 interface CoordinatorInternal extends SaveCoordinatorState, SaveCoordinatorActions {
+  generation: number
   inFlight: boolean
   /** 当前在途事务出发时的 dirtyVersion 快照（响应归属判定用）。 */
   savingFrom: number
@@ -79,9 +84,16 @@ export const useSaveCoordinator = create<CoordinatorInternal>((set, get) => {
     set({ inFlight: true, phase: 'saving', savingFrom, lastError: state.lastError })
     try {
       // graphVersion 由 save 返回但仅作诊断；序号确认以 savingFrom 为准（见头注）。
-      await deps.save(savingFrom)
+      const receipt = await deps.save(savingFrom)
+      if (!Number.isSafeInteger(receipt?.graphVersion) || receipt.graphVersion < 0)
+        throw new Error('画布保存回执无效')
       // A project switch can bind a new saver while the previous project is still committing.
       if (get().deps !== deps) return
+      if (get().generation !== state.generation || get().phase === 'paused') {
+        set({ inFlight: false })
+        if (get().phase === 'dirty') void runSave()
+        return
+      }
       // 不变量②：旧响应只做 max 合并；磁盘版本回退不拉低已确认序号。
       set((s) => ({
         persistedVersion: Math.max(s.persistedVersion, savingFrom),
@@ -99,6 +111,11 @@ export const useSaveCoordinator = create<CoordinatorInternal>((set, get) => {
       deps.onSuccess?.()
     } catch (error) {
       if (get().deps !== deps) return
+      if (get().generation !== state.generation || get().phase === 'paused') {
+        set({ inFlight: false })
+        if (get().phase === 'dirty') void runSave()
+        return
+      }
       set({ inFlight: false })
       const err = error as { code?: string; message?: string }
       if (err?.code === 'REVISION_CONFLICT') {
@@ -113,6 +130,7 @@ export const useSaveCoordinator = create<CoordinatorInternal>((set, get) => {
 
   return {
     phase: 'saved',
+    generation: 0,
     dirtyVersion: 0,
     persistedVersion: 0,
     lastSavedAt: null,
@@ -121,7 +139,8 @@ export const useSaveCoordinator = create<CoordinatorInternal>((set, get) => {
     savingFrom: -1,
     deps: null,
 
-    bind: (deps) => set({ deps, inFlight: false, savingFrom: -1 }),
+    bind: (deps) =>
+      set((s) => ({ deps, generation: s.generation + 1, inFlight: false, savingFrom: -1 })),
     markDirty: () =>
       set((s) => ({
         dirtyVersion: s.dirtyVersion + 1,
@@ -132,10 +151,67 @@ export const useSaveCoordinator = create<CoordinatorInternal>((set, get) => {
       await runSave()
     },
     reset: (persistedVersion) =>
-      set({ persistedVersion, dirtyVersion: persistedVersion, phase: 'saved', lastError: null }),
+      set((s) => ({
+        generation: s.generation + 1,
+        persistedVersion,
+        dirtyVersion: persistedVersion,
+        phase: 'saved',
+        lastError: null
+      })),
     setPaused: (paused) =>
       set((s) => ({
         phase: paused ? 'paused' : s.dirtyVersion > s.persistedVersion ? 'dirty' : 'saved'
       }))
   }
 })
+
+/**
+ * A save barrier belongs to one binding and baseline. A different editor reaching
+ * "saved" can never acknowledge this editor's writes, even for the same project ID.
+ */
+export async function waitForCanvasCommit(projectId?: string): Promise<void> {
+  const initial = useSaveCoordinator.getState()
+  const { deps, generation } = initial
+  if (!deps || initial.phase === 'paused' || (projectId && deps.projectId !== projectId))
+    throw new Error('当前画布无法保存')
+  // Legacy embedders without a document observer still require a force-save.
+  if (deps.hasUncommittedDocument?.() ?? true) initial.markDirty()
+  const target = useSaveCoordinator.getState().dirtyVersion
+  await new Promise<void>((resolve, reject) => {
+    let unsubscribe = (): void => {}
+    let settled = false
+    const finish = (error?: Error): void => {
+      if (settled) return
+      settled = true
+      clearTimeout(timeout)
+      unsubscribe()
+      if (error) reject(error)
+      else resolve()
+    }
+    const timeout = setTimeout(() => finish(new Error('等待画布保存超时，请重试')), 15000)
+    const inspect = (state: CoordinatorInternal): void => {
+      if (state.deps !== deps || state.generation !== generation) {
+        finish(new Error('画布已切换或重新加载，原保存未确认'))
+      } else if (state.phase === 'paused' || (!state.inFlight && state.lastError)) {
+        finish(new Error('画布保存失败或存在版本冲突'))
+      } else if (
+        !state.inFlight &&
+        state.phase === 'saved' &&
+        state.dirtyVersion === state.persistedVersion &&
+        state.persistedVersion >= target
+      ) {
+        try {
+          if (deps.hasUncommittedDocument?.()) {
+            state.markDirty()
+            void state.flush()
+          } else finish()
+        } catch {
+          finish(new Error('当前画布无法保存'))
+        }
+      }
+    }
+    unsubscribe = useSaveCoordinator.subscribe(inspect)
+    void initial.flush()
+    inspect(useSaveCoordinator.getState())
+  })
+}

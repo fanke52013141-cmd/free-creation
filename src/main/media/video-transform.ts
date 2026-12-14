@@ -1,10 +1,9 @@
-import { spawn } from 'child_process'
 import { mkdtemp, readFile, readdir, rm, stat } from 'fs/promises'
 import { tmpdir } from 'os'
 import { join } from 'path'
 import { getDb } from '../store/db'
 import { deleteMedia, getMediaAbsPath, saveFileAsset } from '../store/media.repo'
-import { trackMediaJob } from './cancellation'
+import { resolveFfmpegBinary, resolveFfprobeBinary, runProcess, runFfmpeg, FFPROBE_MISSING_HINT } from './ffmpeg-runner'
 import { probeMedia } from './media-probe'
 import { sileroVadAvailable } from './vad-silero'
 import type {
@@ -51,7 +50,7 @@ export async function getLocalMediaCapabilities(): Promise<LocalMediaCapabilitie
     missingHint: string
   ): Promise<LocalToolCapability> => {
     try {
-      await runProcess(binary, args, missingHint)
+      await runProcess(binary, args, missingHint, { timeoutMs: 30_000 })
       return { available: true, message: '已就绪' }
     } catch (error) {
       return {
@@ -60,13 +59,13 @@ export async function getLocalMediaCapabilities(): Promise<LocalMediaCapabilitie
       }
     }
   }
-  const ffmpegBinary = process.env.CANVAS_STUDIO_FFMPEG_PATH?.trim() || 'ffmpeg'
+  const ffmpegBinary = resolveFfmpegBinary()
   const audioSeparatorBinary =
     process.env.CANVAS_STUDIO_AUDIO_SEPARATOR_PATH?.trim() || 'audio-separator'
   const ffmpegHint = '未找到本机 FFmpeg。请安装并加入 PATH，或设置 CANVAS_STUDIO_FFMPEG_PATH。'
   return {
     ffmpeg: await check(ffmpegBinary, ['-version'], ffmpegHint),
-    ffprobe: await check(getFfprobePath(), ['-version'], ffmpegHint),
+    ffprobe: await check(resolveFfprobeBinary(), ['-version'], FFPROBE_MISSING_HINT),
     audioSeparator: await check(
       audioSeparatorBinary,
       ['--version'],
@@ -77,8 +76,8 @@ export async function getLocalMediaCapabilities(): Promise<LocalMediaCapabilitie
 }
 
 /**
- * 视频变换适配器。只调用用户本机已安装/显式配置的 FFmpeg，不随应用打包 GPL 二进制。
- * 配置路径优先级：CANVAS_STUDIO_FFMPEG_PATH > 系统 PATH 中的 ffmpeg。
+ * 视频变换与探测使用相同的公共 FFmpeg 路径和取消机制。
+ * 配置路径优先级：CANVAS_STUDIO_FFMPEG_PATH > 包内副本 > 系统 PATH 中的 ffmpeg。
  */
 
 // ── 取帧 ──
@@ -544,18 +543,8 @@ function seconds(timeMs: number): string {
   return (Math.max(0, timeMs) / 1000).toFixed(3)
 }
 
-function getFfprobePath(): string {
-  const ffmpegPath = process.env.CANVAS_STUDIO_FFMPEG_PATH?.trim()
-  if (ffmpegPath) return ffmpegPath.replace(/ffmpeg(\.exe)?$/i, 'ffprobe$1')
-  return 'ffprobe'
-}
-
 function runFfprobe(args: string[]): Promise<string> {
-  return runProcess(
-    getFfprobePath(),
-    args,
-    '未找到本机 FFprobe。请安装 FFmpeg 并加入 PATH，或设置 CANVAS_STUDIO_FFMPEG_PATH。'
-  )
+  return runProcess(resolveFfprobeBinary(), args, FFPROBE_MISSING_HINT, { timeoutMs: 60_000 })
 }
 
 /** 只读时长（毫秒），供「输入文件是否在下游接口的允许区间内」这类执行前校验使用。 */
@@ -582,59 +571,4 @@ function runAudioSeparator(args: string[]): Promise<string> {
     args,
     '未找到本机 audio-separator。请安装 audio-separator（含 UVR/MDX 模型），或设置 CANVAS_STUDIO_AUDIO_SEPARATOR_PATH。'
   )
-}
-
-function runProcess(binary: string, args: string[], missingHint: string): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const child = spawn(binary, args, { windowsHide: true })
-    // 运行中停止：把子进程终止句柄登记到当前媒体作用域，停止时由主进程统一 kill。
-    const untrack = trackMediaJob(() => child.kill())
-    let stdout = ''
-    let stderr = ''
-    child.stdout.on('data', (chunk: Buffer) => (stdout += chunk.toString()))
-    child.stderr.on(
-      'data',
-      (chunk: Buffer) => (stderr = `${stderr}${chunk.toString()}`.slice(-4000))
-    )
-    child.once('error', (error) =>
-      reject(
-        new Error((error as NodeJS.ErrnoException).code === 'ENOENT' ? missingHint : error.message)
-      )
-    )
-    child.once('close', (code) => {
-      untrack()
-      code === 0
-        ? resolve(stdout)
-        : reject(new Error(stderr.trim() || `${binary} 退出码 ${code ?? '未知'}`))
-    })
-  })
-}
-
-function runFfmpeg(args: string[]): Promise<void> {
-  return new Promise((resolve, reject) => {
-    const binary = process.env.CANVAS_STUDIO_FFMPEG_PATH?.trim() || 'ffmpeg'
-    const child = spawn(binary, ['-hide_banner', '-loglevel', 'error', ...args], {
-      windowsHide: true
-    })
-    // 运行中停止：同 runProcess，停止时由媒体作用域统一终止子进程。
-    const untrack = trackMediaJob(() => child.kill())
-    let stderr = ''
-    child.stderr.on('data', (chunk: Buffer) => {
-      stderr = `${stderr}${chunk.toString()}`.slice(-4000)
-    })
-    child.once('error', (error) => {
-      untrack()
-      const code = (error as NodeJS.ErrnoException).code
-      const hint =
-        code === 'ENOENT'
-          ? '未找到本机 FFmpeg。请安装 FFmpeg 并加入 PATH，或设置 CANVAS_STUDIO_FFMPEG_PATH。'
-          : error.message
-      reject(new Error(hint))
-    })
-    child.once('close', (code) => {
-      untrack()
-      if (code === 0) resolve()
-      else reject(new Error(`视频处理失败：${stderr.trim() || `FFmpeg 退出码 ${code ?? '未知'}`}`))
-    })
-  })
 }

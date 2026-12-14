@@ -20,6 +20,7 @@ import { useGatewayStore } from '../stores/gateway'
 import { useConfirmStore } from '../stores/confirm'
 import { toast } from '../stores/toast'
 import { Icon } from '../components/Icon'
+import './ProviderSettingsPanel.css'
 import { AppSelect } from '../components/AppSelect'
 import { KeyPackageDialogs, type KeyPackageDialogMode } from './KeyPackageDialogs'
 import { ModalShell } from '../components/ModalShell'
@@ -135,7 +136,12 @@ export function ProviderSettingsPanel(): React.JSX.Element | null {
   const [transferPassword, setTransferPassword] = useState('')
   const [transferPasswordConfirm, setTransferPasswordConfirm] = useState('')
   const [transferProviderIds, setTransferProviderIds] = useState<Set<string>>(new Set())
-  const [transferError, setTransferError] = useState('')
+  const transferConfirmRef = useRef<HTMLInputElement>(null)
+  const transferSelectionRef = useRef<HTMLFieldSetElement>(null)
+  const [transferError, setTransferError] = useState<{
+    field: 'password' | 'confirm' | 'selection' | 'operation'
+    message: string
+  } | null>(null)
   const [transferBusy, setTransferBusy] = useState(false)
   /** 即梦 的设备流登录：pending 时持有授权材料并轮询 checklogin。 */
   const [dreaminaLogin, setDreaminaLogin] = useState<{
@@ -147,9 +153,32 @@ export function ProviderSettingsPanel(): React.JSX.Element | null {
   const [dreaminaLoginBusy, setDreaminaLoginBusy] = useState(false)
   const [dreaminaLoginMsg, setDreaminaLoginMsg] = useState('')
 
+  useEffect(() => {
+    if (!transferError || transferBusy || !transferMode) return
+    if (transferError.field === 'selection') {
+      const group = transferSelectionRef.current
+      ;(group?.querySelector('input') ?? group)?.focus()
+    } else if (transferError.field === 'confirm') {
+      transferConfirmRef.current?.focus()
+    } else if (transferError.field === 'password') {
+      transferPasswordRef.current?.focus()
+    } else {
+      document.getElementById('provider-transfer-error')?.focus()
+    }
+  }, [transferError, transferBusy, transferMode])
+
+  const transferMessage = (field: NonNullable<typeof transferError>['field']): React.JSX.Element | null =>
+    transferError?.field === field ? (
+      <div className="gw-transfer-error" id="provider-transfer-error" tabIndex={-1} role="alert">
+        {transferError.message}
+      </div>
+    ) : null
+
+  const settingsGeneration = useRef(0)
   const loadSettingsProviders = async (): Promise<void> => {
+    const generation = ++settingsGeneration.current
     const result = await window.api.gateway.listProviders()
-    if (result.ok) setProviders(result.data)
+    if (result.ok && generation === settingsGeneration.current) setProviders(result.data)
   }
 
   const beginProviderTransfer = (mode: 'import' | 'export'): void => {
@@ -157,7 +186,7 @@ export function ProviderSettingsPanel(): React.JSX.Element | null {
     setTransferPassword('')
     setTransferPasswordConfirm('')
     setTransferProviderIds(new Set())
-    setTransferError('')
+    setTransferError(null)
   }
 
   const finishProviderTransfer = (): void => {
@@ -165,26 +194,26 @@ export function ProviderSettingsPanel(): React.JSX.Element | null {
     setTransferPassword('')
     setTransferPasswordConfirm('')
     setTransferProviderIds(new Set())
-    setTransferError('')
+    setTransferError(null)
   }
 
   const submitProviderTransfer = async (event: React.FormEvent<HTMLFormElement>): Promise<void> => {
     event.preventDefault()
-    if (!transferMode) return
+    if (!transferMode || transferBusy) return
     if (transferPassword.length < 8) {
-      setTransferError('密码至少需要 8 个字符')
+      setTransferError({ field: 'password', message: '密码至少需要 8 个字符' })
       return
     }
     if (transferMode === 'export' && transferPassword !== transferPasswordConfirm) {
-      setTransferError('两次输入的密码不一致')
+      setTransferError({ field: 'confirm', message: '两次输入的密码不一致' })
       return
     }
     if (transferMode === 'export' && transferProviderIds.size === 0) {
-      setTransferError('请选择需要导出的供应商')
+      setTransferError({ field: 'selection', message: '请选择需要导出的供应商' })
       return
     }
     setTransferBusy(true)
-    setTransferError('')
+    setTransferError(null)
     try {
       if (transferMode === 'export') {
         const result = await window.api.gateway.exportProviders({
@@ -193,7 +222,7 @@ export function ProviderSettingsPanel(): React.JSX.Element | null {
         })
         if (!result.ok) {
           if (result.error.code === 'CANCELLED') return finishProviderTransfer()
-          setTransferError(result.error.message)
+          setTransferError({ field: 'operation', message: result.error.message })
           return
         }
         finishProviderTransfer()
@@ -202,16 +231,16 @@ export function ProviderSettingsPanel(): React.JSX.Element | null {
         const result = await window.api.gateway.importProviders({ password: transferPassword })
         if (!result.ok) {
           if (result.error.code === 'CANCELLED') return finishProviderTransfer()
-          setTransferError(result.error.message)
+          setTransferError({ field: 'operation', message: result.error.message })
           return
         }
         finishProviderTransfer()
         await loadSettingsProviders()
-        void useGatewayStore.getState().load()
+        void useGatewayStore.getState().load(true)
         toast(`已导入 ${result.data.count} 个供应商（新增 ${result.data.added}，更新 ${result.data.updated}）`)
       }
     } catch (error) {
-      setTransferError(String((error as Error).message ?? error))
+      setTransferError({ field: 'operation', message: String((error as Error).message ?? error) })
     } finally {
       setTransferBusy(false)
     }
@@ -230,24 +259,16 @@ export function ProviderSettingsPanel(): React.JSX.Element | null {
     }
   }, [open])
 
+  // The shell owns Esc. Clear nested state on any external panel close too;
+  // otherwise React can mount a dormant password dialog under its own parent.
   useEffect(() => {
-    if (!open) return
-    const onKey = (e: KeyboardEvent): void => {
-      if (e.key !== 'Escape') return
-      if (transferMode) {
-        finishProviderTransfer()
-        return
-      }
-      // 弹层打开时 Esc 只关弹层，不关整个面板
-      if (modelPickerOpen) {
-        setModelPickerOpen(false)
-        return
-      }
-      close()
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [open, close, modelPickerOpen, keysDialog, transferMode])
+    return useGatewayStore.subscribe((next, previous) => {
+      if (!previous.settingsOpen || next.settingsOpen) return
+      finishProviderTransfer()
+      setModelPickerOpen(false)
+      setKeysDialog(null)
+    })
+  }, [])
 
   // 授权在浏览器里完成，面板按固定节奏查询；过期或失败即停止，避免无限轮询。
   useEffect(() => {
@@ -345,7 +366,7 @@ export function ProviderSettingsPanel(): React.JSX.Element | null {
       return [...next, res.data]
     })
     void loadSettingsProviders()
-    void useGatewayStore.getState().load()
+    void useGatewayStore.getState().load(true)
     toast(droppedModels > 0 ? `供应商已保存，已移除 ${droppedModels} 个不可用模型` : '供应商已保存')
   }
 
@@ -534,7 +555,7 @@ export function ProviderSettingsPanel(): React.JSX.Element | null {
       setDraft(null)
       setProviders((current) => current.filter((provider) => provider.id !== draft.id))
       void loadSettingsProviders()
-      void useGatewayStore.getState().load()
+      void useGatewayStore.getState().load(true)
       toast('供应商已删除')
     }
   }
@@ -565,15 +586,17 @@ export function ProviderSettingsPanel(): React.JSX.Element | null {
     )
       return
     setBusy('delete')
-    const results = await Promise.all(
+    const results = await Promise.allSettled(
       [...selectedProviderIds].map((providerId) => window.api.gateway.deleteProvider(providerId))
     )
     setBusy(null)
-    if (results.some((result) => !result.ok || !result.data)) {
+    void useGatewayStore.getState().load(true)
+    if (results.some((result) => result.status === 'rejected' || !result.value.ok || !result.value.data)) {
       toast('部分供应商删除失败，请重试')
       void loadSettingsProviders()
       return
     }
+    ++settingsGeneration.current
     setProviders((current) => current.filter((provider) => !selectedProviderIds.has(provider.id)))
     setDraft(null)
     cancelSelection()
@@ -588,7 +611,7 @@ export function ProviderSettingsPanel(): React.JSX.Element | null {
       ariaLabel="模型供应商"
       className="gw-provider-shell"
       bodyClassName="modal-shell-body--flush"
-      onClose={close}
+      onClose={modelPickerOpen ? () => setModelPickerOpen(false) : close}
       headerActions={
         <button className="btn-ghost small" onClick={openCatalog}>
           模型管理与验证
@@ -1120,8 +1143,9 @@ export function ProviderSettingsPanel(): React.JSX.Element | null {
               <div className="gw-empty big">
                 <p>从左侧选择或新增一个供应商</p>
                 <p className="dim">
-                  文本/图片走 OpenAI 兼容端点（中转站直接填 Base URL）；视频支持 MiniMax H3 与
-                  Seedance
+                  文本和图片：使用 OpenAI 兼容接口，中转站填写 Base URL。
+                  <br />
+                  视频：支持 MiniMax H3 和 Seedance。
                 </p>
               </div>
             )}
@@ -1133,7 +1157,11 @@ export function ProviderSettingsPanel(): React.JSX.Element | null {
             title={transferMode === 'export' ? '导出模型配置' : '导入模型配置'}
             ariaLabel={transferMode === 'export' ? '导出模型配置' : '导入模型配置'}
             initialFocusRef={transferPasswordRef}
-            onClose={finishProviderTransfer}
+            closeOnOverlay={!transferBusy}
+            closeOnEscape={!transferBusy}
+            onClose={() => {
+              if (!transferBusy) finishProviderTransfer()
+            }}
             footer={
               <>
                 <button
@@ -1164,15 +1192,23 @@ export function ProviderSettingsPanel(): React.JSX.Element | null {
             {/* 2026-11-21 弹窗统一：gw-transfer 内联壳退役（盘点补充面）。 */}
             <form
               id="provider-transfer-form"
+              noValidate
               onSubmit={(event) => void submitProviderTransfer(event)}
             >
               {transferMode === 'import' && (
-                <p className="modal-shell-hint" style={{ margin: '0 0 14px' }}>
+                <p className="modal-shell-hint">
                   选择加密配置文件并输入导出时设置的密码。已有同 ID 的供应商将更新，其余配置保留。
                 </p>
               )}
                 {transferMode === 'export' && (
-                  <fieldset className="gw-transfer-selection">
+                  <fieldset
+                    className="gw-transfer-selection"
+                    ref={transferSelectionRef}
+                    tabIndex={-1}
+                    disabled={transferBusy}
+                    aria-invalid={transferError?.field === 'selection'}
+                    aria-describedby={transferError?.field === 'selection' ? 'provider-transfer-error' : undefined}
+                  >
                     <legend>选择要导出的模型配置（含 API 密钥）</legend>
                     {providers
                       .filter((provider) => provider.hasApiKey)
@@ -1188,7 +1224,7 @@ export function ProviderSettingsPanel(): React.JSX.Element | null {
                                 else next.delete(provider.id)
                                 return next
                               })
-                              setTransferError('')
+                              setTransferError(null)
                             }}
                           />
                           <span>{provider.name}</span>
@@ -1199,6 +1235,7 @@ export function ProviderSettingsPanel(): React.JSX.Element | null {
                     )}
                   </fieldset>
                 )}
+                {transferMessage('selection')}
                 <label className="gw-transfer-field">
                   <span>{transferMode === 'export' ? '设置加密密码' : '文件密码'}</span>
                   <input
@@ -1208,10 +1245,17 @@ export function ProviderSettingsPanel(): React.JSX.Element | null {
                     autoComplete="new-password"
                     minLength={8}
                     value={transferPassword}
-                    onChange={(event) => setTransferPassword(event.target.value)}
+                    disabled={transferBusy}
+                    aria-invalid={transferError?.field === 'password'}
+                    aria-describedby={transferError?.field === 'password' ? 'provider-transfer-error' : undefined}
+                    onChange={(event) => {
+                      setTransferPassword(event.target.value)
+                      setTransferError(null)
+                    }}
                     placeholder="至少 8 个字符"
                   />
                 </label>
+                {transferMessage('password')}
                 {transferMode === 'export' && (
                   <label className="gw-transfer-field">
                     <span>再次输入密码</span>
@@ -1220,17 +1264,21 @@ export function ProviderSettingsPanel(): React.JSX.Element | null {
                       type="password"
                       autoComplete="new-password"
                       minLength={8}
+                      ref={transferConfirmRef}
                       value={transferPasswordConfirm}
-                      onChange={(event) => setTransferPasswordConfirm(event.target.value)}
+                      disabled={transferBusy}
+                      aria-invalid={transferError?.field === 'confirm'}
+                      aria-describedby={transferError?.field === 'confirm' ? 'provider-transfer-error' : undefined}
+                      onChange={(event) => {
+                        setTransferPasswordConfirm(event.target.value)
+                        setTransferError(null)
+                      }}
                       placeholder="确认加密密码"
                     />
                   </label>
                 )}
-                {transferError && (
-                  <div className="gw-transfer-error" role="alert">
-                    {transferError}
-                  </div>
-                )}
+                {transferMessage('confirm')}
+                {transferMessage('operation')}
             </form>
           </ModalShell>
         )}
@@ -1240,7 +1288,7 @@ export function ProviderSettingsPanel(): React.JSX.Element | null {
             onClose={() => {
               setKeysDialog(null)
               void loadSettingsProviders()
-              void useGatewayStore.getState().load()
+              void useGatewayStore.getState().load(true)
             }}
           />
         )}

@@ -37,6 +37,33 @@ export function assertProjectHasNoActiveTasks(id: string): void {
   if (isProjectTaskOccupied(id)) throw new AccessFailure('RESOURCE_BUSY', 'task-occupancy')
 }
 
+function deletionOccupied(id: string): boolean {
+  const db = getDb()
+  return !!(
+    db
+      .prepare(
+        "SELECT 1 FROM composite_runs WHERE project_id=? AND status IN ('accepted','running','waiting-input') LIMIT 1"
+      )
+      .get(id) ||
+    db
+      .prepare(
+        "SELECT 1 FROM runs WHERE project_id=? AND status IN ('queued','running','waiting') LIMIT 1"
+      )
+      .get(id) ||
+    db
+      .prepare(
+        "SELECT 1 FROM director_publish_requests WHERE project_id=? AND status='executing' LIMIT 1"
+      )
+      .get(id)
+  )
+}
+
+/** Additional run types block deletion, not ordinary resume operations. */
+export function assertProjectDeletable(id: string): void {
+  assertProjectHasNoActiveTasks(id)
+  if (deletionOccupied(id)) throw new AccessFailure('RESOURCE_BUSY', 'task-occupancy')
+}
+
 function deleteSnapshot(id: string): {
   graphVersion: number
   impact: Record<
@@ -97,7 +124,8 @@ export function runProjectDeletePrecheck(id: string, ctx: ProjectDeleteContext):
   const blockers: Array<'ACTIVE_PROJECT' | 'RECOVERY_COPY' | 'TASK_OCCUPANCY'> = []
   if (ctx.activeProjectId() === id) blockers.push('ACTIVE_PROJECT')
   if (projects.hasRecoveryCopy(id)) blockers.push('RECOVERY_COPY')
-  if (isProjectTaskOccupied(id)) blockers.push('TASK_OCCUPANCY')
+  if (isProjectTaskOccupied(id) || isGuiRunBusy(id) || deletionOccupied(id))
+    blockers.push('TASK_OCCUPANCY')
   if (blockers.length)
     return {
       projectId: id,
@@ -135,24 +163,31 @@ export function runProjectDelete(
   const expiresAt = Number(rawExpiry)
   if (!rawExpiry || !supplied || !Number.isInteger(expiresAt) || Date.now() > expiresAt)
     throw new AccessFailure('IMPACT_TOKEN_INVALID', 'delete-admission')
-  const snapshot = deleteSnapshot(id)
-  const expected = buildImpactToken(
-    ctx.dataStoreId,
-    ctx.hmacKey,
-    id,
-    snapshot.graphVersion,
-    snapshot.impact,
-    expiresAt
-  ).split('.')[1]
-  let signature: Buffer
-  try {
-    signature = Buffer.from(supplied, 'hex')
-  } catch {
-    throw new AccessFailure('IMPACT_TOKEN_INVALID', 'delete-admission')
-  }
-  const reference = Buffer.from(expected, 'hex')
-  if (signature.length !== reference.length || !timingSafeEqual(signature, reference))
-    throw new AccessFailure('IMPACT_TOKEN_INVALID', 'delete-admission')
-  if (!projects.deleteProject(id)) throw new AccessFailure('NOT_FOUND', 'read')
-  return { deleted: true, projectId: id, graphVersion: snapshot.graphVersion }
+  let graphVersion = 0
+  const deleted = projects.deleteProject(id, () => {
+    assertProjectDeletable(id)
+    if (ctx.activeProjectId() === id) throw new AccessFailure('RESOURCE_BUSY', 'desktop-ownership')
+    if (Date.now() > expiresAt) throw new AccessFailure('IMPACT_TOKEN_INVALID', 'delete-admission')
+    const snapshot = deleteSnapshot(id)
+    const expected = buildImpactToken(
+      ctx.dataStoreId,
+      ctx.hmacKey,
+      id,
+      snapshot.graphVersion,
+      snapshot.impact,
+      expiresAt
+    ).split('.')[1]
+    let signature: Buffer
+    try {
+      signature = Buffer.from(supplied, 'hex')
+    } catch {
+      throw new AccessFailure('IMPACT_TOKEN_INVALID', 'delete-admission')
+    }
+    const reference = Buffer.from(expected, 'hex')
+    if (signature.length !== reference.length || !timingSafeEqual(signature, reference))
+      throw new AccessFailure('IMPACT_TOKEN_INVALID', 'delete-admission')
+    graphVersion = snapshot.graphVersion
+  })
+  if (!deleted) throw new AccessFailure('NOT_FOUND', 'read')
+  return { deleted: true, projectId: id, graphVersion }
 }

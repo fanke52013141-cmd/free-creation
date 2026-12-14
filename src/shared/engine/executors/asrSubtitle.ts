@@ -102,6 +102,7 @@ export async function asrSubtitleExecutor(ctx: NodeExecutionContext): Promise<No
       transcribe({
         projectId: ctx.projectId,
         nodeId: ctx.node.id,
+        ...(ctx.executionId ? { executionId: ctx.executionId } : {}),
         sourceMediaId: source.mediaId,
         kind,
         config

@@ -17,6 +17,8 @@ import {
 } from '../engine/runRecord'
 import { readNodeConfig } from './node-persistence'
 import { markUndoPoint } from './history'
+import { revealPanelNode } from './focus-canvas'
+import { ownsPanelAnchor } from './node-pointer-policy'
 import { nodeExecLabel } from './node-status'
 import { toast } from '../stores/toast'
 import {
@@ -25,7 +27,7 @@ import {
   runWorkflowToNode,
   type NodeTestInputs
 } from '../engine/executor'
-import { useMediaStore } from '../stores/media'
+import { useProjectMedia, useMediaStore } from '../stores/media'
 import { guiWorkflowInputOptions } from '../stores/workflowInput'
 import { FlowAssetPanel } from './FlowAssetPanel'
 import { AgentCollaborationPanel } from '../nodes/specs/AgentCollaborationPanel'
@@ -315,7 +317,7 @@ function TestHarness({
   onTextInputCommit?: (port: PortDecl, type: PortType, value: string) => void
   initialTextInputs?: Partial<Record<string, string>>
 }): React.JSX.Element {
-  const assets = useMediaStore((state) => state.assets)
+  const assets = useProjectMedia(projectId)
   const loadAssets = useMediaStore((state) => state.load)
   const [drafts, setDrafts] = useState<Record<string, TestDraft>>({})
   const [running, setRunning] = useState(false)
@@ -559,6 +561,26 @@ export function NodeContractPanel({
     [editor, shapeId]
   )
 
+  // 只在打开面板/切换节点或窗口缩放时避让一次。不订阅相机和节点坐标，
+  // 避免在用户手动平移、拖动或编辑节点后持续把视口拉回去。
+  const visibleId = shape?.id
+  useEffect(() => {
+    const panel = panelRef.current
+    if (!panel || !visibleId) return
+    const reveal = (): void => revealPanelNode(editor, visibleId, panel)
+    reveal()
+    let frame = 0
+    const onResize = (): void => {
+      cancelAnimationFrame(frame)
+      frame = requestAnimationFrame(reveal)
+    }
+    window.addEventListener('resize', onResize)
+    return () => {
+      cancelAnimationFrame(frame)
+      window.removeEventListener('resize', onResize)
+    }
+  }, [editor, visibleId])
+
   // 节点详情是临时侧栏而不是固定页面：点击侧栏以外的位置立即收起。使用捕获阶段，
   // 避免画布先处理选择事件而让关闭动作失效；面板内的控件仍完全不受影响。
   // 同一 store 可能被主画布与全屏节点流编辑同时订阅：只有真正渲染出面板的实例
@@ -570,10 +592,7 @@ export function NodeContractPanel({
       // AppSelect renders its options in a body portal, outside panelRef. Treat that
       // portal as part of the panel so selecting a model does not unmount settings.
       if (event.target instanceof Element && event.target.closest('.app-select-content')) return
-      // A control label opens its owner's settings on click. Closing this panel
-      // on pointerdown resizes the canvas and can move that label before pointerup.
-      if (event.target instanceof Element && event.target.closest('.agent-flow-control-label'))
-        return
+      if (event.target instanceof Element && ownsPanelAnchor(event.target)) return
       onClose()
     }
     window.addEventListener('pointerdown', onPointerDown, true)

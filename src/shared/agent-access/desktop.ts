@@ -108,6 +108,7 @@ export const DesktopRequestSchema = z
     compositeRetryOf: z.string().min(1).max(120).optional(),
     /** AF-07：续跑同一运行（人工等待满足后），复用既有 runId。 */
     compositeResumeRunId: z.string().min(1).max(120).optional(),
+    compositeResumeWaitRevision: z.number().int().positive().optional(),
     /** AF-07：画布起源续跑的原始公开输入包（保留同端口多值顺序）。 */
     compositeResumeInputValues: z
       .array(z.object({ portId: z.string().min(1).max(100), value: z.unknown() }).strict())

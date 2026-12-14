@@ -3,6 +3,7 @@ import type { BrowserWindow } from 'electron'
 import * as fs from 'node:fs'
 import { createRequire } from 'node:module'
 import { join } from 'node:path'
+import { drainInFlightProjectSaves } from '../ipc/project.ipc'
 import { getDb } from './db'
 import { openProject } from './projects.repo'
 
@@ -110,7 +111,9 @@ export async function verifyStorageRecovery(
         throw new Error('R09_FAILED_SAVE_LOST_VERIFIED_SNAPSHOT')
       await drain()
       if (phase === 'write-tmp') await capture('disk-failure.png', true)
-      fault = ''
+      // The editor's debounced save can reach main while the renderer exits.
+      // Keep the fault armed until that renderer and its writes are gone: a
+      // successful retry here would be a real commit, not a recovery failure.
       let timer: ReturnType<typeof setTimeout> | undefined
       try {
         const gone = new Promise<void>((done) =>
@@ -126,6 +129,19 @@ export async function verifyStorageRecovery(
       } finally {
         clearTimeout(timer)
       }
+      await drainInFlightProjectSaves()
+      const index = db.prepare('SELECT graph_version FROM projects WHERE id = ?').get(projectId) as
+        | { graph_version: number }
+        | undefined
+      if (
+        fs.existsSync(path + '.write-lock') ||
+        storedText() !== 'private-save-original' ||
+        fs.readFileSync(path + '.bak', 'utf8') !== verified ||
+        openProject(projectId)!.meta.graphVersion !== baseline ||
+        index?.graph_version !== baseline
+      )
+        throw new Error('R09_CRASH_BOUNDARY_CHANGED_VERIFIED_SNAPSHOT')
+      fault = ''
       await window.loadURL('http://127.0.0.1:5197')
       await waitFor(ready)
       const reopened = await window.webContents.executeJavaScript(
@@ -169,6 +185,7 @@ export async function verifyStorageRecovery(
       rendererRestarts: 4,
       phases: ['write-tmp', 'flush-tmp', 'promote-tmp', 'update-db'],
       verifiedBackupPreserved: true,
+      crashBoundaryIndexPreserved: true,
       failedNotShownAsSaved: true,
       workspaceVersionPreserved: true,
       explicitRetryGraphVersionDelta: 1,

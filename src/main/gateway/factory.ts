@@ -39,6 +39,7 @@ function createCompatible(p: ProviderConfig): ReturnType<typeof createOpenAIComp
     name: p.id,
     baseURL: p.baseURL,
     apiKey: p.apiKey || undefined,
+    headers: p.headers,
     fetch: glmCompatibleFetch
   })
 }

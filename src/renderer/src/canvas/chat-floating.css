@@ -36,6 +36,8 @@
 
 /* 最大化：铺满顶栏之下的画布区域，四周留出与默认位置一致的边距。 */
 .chat-float.is-maximized {
+  top: 64px;
+  min-height: 0;
   right: 12px;
   bottom: 12px;
   left: 12px;
@@ -338,9 +340,9 @@
 .chat-float-history-title {
   min-width: 0;
   flex: 1;
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
+  overflow-wrap: anywhere;
+  white-space: normal;
+  line-height: 1.4;
 }
 
 .chat-float-history-time {

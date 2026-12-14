@@ -1,0 +1,47 @@
+/* 供应商和模型目录的下拉与相邻文本框共用边界，全局按钮去边框不应吞掉它。 */
+:is(.gw-provider-shell, .gw-catalog-main) .gw-input.app-select-trigger {
+  box-shadow: inset 0 0 0 1px var(--line);
+  background: var(--bg);
+  padding-inline: 10px;
+}
+
+:is(.gw-provider-shell, .gw-catalog-main) .gw-input.app-select-trigger:is(:focus-visible, [data-state='open']) {
+  /* 聚焦沿用现行无光晕规则，不改变边框。 */
+  background: var(--control-hover);
+}
+
+.gw-provider-shell .gw-empty.big {
+  padding: 12px;
+  text-wrap: pretty;
+}
+
+.gw-provider-shell .gw-empty.big p {
+  margin-block: 6px;
+}
+
+#provider-transfer-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+#provider-transfer-form .modal-shell-hint {
+  margin-top: 0;
+}
+
+#provider-transfer-form .gw-transfer-error {
+  margin-top: -6px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+#provider-transfer-form [aria-invalid='true'] {
+  border-color: var(--red);
+}
+
+#provider-transfer-form .gw-transfer-option:focus-within,
+#provider-transfer-form .gw-transfer-field input:focus-visible {
+  outline: 1px solid var(--control-focus);
+  outline-offset: 2px;
+  border-radius: 6px;
+}

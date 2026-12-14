@@ -108,7 +108,7 @@ export function ProcessorBody({ shape }: NodeBodyProps): React.JSX.Element {
         )}
       </div>
       {issue && (
-        <div className="processor-mode-hint" role="status">
+        <div className="processor-mode-hint" data-invalid={Boolean(effectiveInput)} role="status">
           {issue}
         </div>
       )}

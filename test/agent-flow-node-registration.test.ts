@@ -6,10 +6,25 @@ import { getNodeType } from '../src/renderer/src/nodes/registry'
 import { deriveGraph, portPairCompatible } from '../src/renderer/src/canvas/graph'
 import type { NodeCardShape } from '../src/renderer/src/canvas/NodeCardShape'
 import type { NodeExecutionContext } from '../src/shared/engine/executor-types'
+import { ACTIVE_NODE_TYPE_IDS, INTERNAL_NODE_TYPE_IDS } from '@shared/types'
 import { getExecutor } from '../src/shared/engine/executors'
 import { deriveNodeReadiness } from '../src/renderer/src/canvas/node-readiness'
 
 beforeAll(registerAllNodeTypes)
+
+it.each([
+  ...ACTIVE_NODE_TYPE_IDS, ...INTERNAL_NODE_TYPE_IDS, 'script', 'video-audio', 'vocal-separate'
+])('shared registry and desktop dispatch use the same executor: %s', (type) => {
+  const executor = getExecutor(type)
+  expect(executor).toBeTypeOf('function')
+  expect(getNodeType(type)?.executor).toBe(executor)
+})
+
+it.each(['group', 'compose', 'unknown', 'toString', '__proto__'])(
+  'never treats non-executable types as executors: %s',
+  (type) => expect(getExecutor(type)).toBeUndefined()
+)
+
 it('C1 configuration is retained in the graph and control relations never become data edges', () => {
   const shapes = ['agent', 'state-machine', 'ai-review'].map((type, index) => {
     const spec = getNodeType(type as 'agent')!

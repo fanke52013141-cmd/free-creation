@@ -175,70 +175,94 @@ export function waitForChat(
   signal: CancelSignal,
   onProgress?: (progress: ChatStreamProgress) => void
 ): Promise<string> {
+  if (signal.cancelled) return Promise.reject(new Error('已取消'))
   return new Promise((resolve, reject) => {
     let taskId = ''
     let text = ''
     let reasoning = ''
     const images: import('../types').ChatImageAttachment[] = []
+    // Electron events may reach the renderer before the invoke reply. Keep only
+    // a small bounded pre-ack buffer; never expose events for a different task.
+    type Event = import('../contracts').GatewayEvent
+    const early: Event[] = []
+    let bufferedChars = 0
     let done = false
-    const finish = (): void => {
+    let stopRequested = false
+    const cancelTask = (): void => {
+      if (!taskId || stopRequested) return
+      stopRequested = true
+      void Promise.resolve().then(() => gateway.chatCancel(taskId)).catch(() => undefined)
+    }
+    let idle: ReturnType<typeof setTimeout>
+    const handles: { total?: ReturnType<typeof setTimeout>; cancel?: ReturnType<typeof setInterval>; off?: () => void } = {}
+    const finish = (error?: Error, cancel = false): void => {
       if (done) return
       done = true
-      off()
-      clearInterval(cancelTimer)
+      early.length = 0
+      clearTimeout(idle)
+      clearTimeout(handles.total)
+      clearInterval(handles.cancel)
+      handles.off?.()
+      if (cancel) cancelTask()
+      if (error) reject(error)
+      else resolve(text)
     }
-    const off = gateway.onEvent((event) => {
-      if (!taskId || event.taskId !== taskId) return
-      if (event.kind === 'chat-delta') {
-        text += event.text
-        onProgress?.({ text, reasoning, ...(images.length ? { images: [...images] } : {}) })
-      }
-      if (event.kind === 'chat-reasoning') {
-        reasoning += event.text
-        onProgress?.({ text, reasoning, ...(images.length ? { images: [...images] } : {}) })
-      }
-      if (event.kind === 'chat-image') {
+    const armIdle = (first = false): void => {
+      clearTimeout(idle)
+      // An image tool may legitimately wait for a 20 min queue and a 5 min download.
+      const limit = input.imageSkill ? 30 * 60_000 : first ? 2 * 60_000 : 5 * 60_000
+      idle = setTimeout(
+        () => finish(new Error(first ? '等待对话首条响应超时' : '对话长时间没有响应'), true),
+        limit
+      )
+    }
+    const receive = (event: Event): void => {
+      if (done || event.taskId !== taskId) return
+      if (signal.cancelled) return finish(new Error('已取消'), true)
+      if (event.kind === 'chat-done') return finish()
+      if (event.kind === 'chat-error') return finish(new Error(event.error))
+      if (event.kind === 'chat-delta') text += event.text
+      else if (event.kind === 'chat-reasoning') reasoning += event.text
+      else if (event.kind === 'chat-image') {
         if (!images.some((image) => image.mediaId === event.image.mediaId)) images.push(event.image)
-        onProgress?.({ text, reasoning, images: [...images] })
+      } else return
+      armIdle()
+      try {
+        onProgress?.({ text, reasoning, ...(images.length ? { images: [...images] } : {}) })
+      } catch (error) {
+        finish(error instanceof Error ? error : new Error('对话进度更新失败'), true)
       }
-      if (event.kind === 'chat-done') {
-        finish()
-        // Reasoning is available in progress only; downstream nodes consume final text.
-        resolve(text)
+    }
+    handles.off = gateway.onEvent((event) => {
+      if (done || !event.kind.startsWith('chat-')) return
+      if (taskId) return receive(event)
+      bufferedChars += 'text' in event ? event.text.length : 'error' in event ? event.error.length : 0
+      if (early.length >= 512 || bufferedChars > 1_000_000) {
+        finish(new Error('对话启动回执延迟，事件缓存已满'), true)
+        return
       }
-      if (event.kind === 'chat-error') {
-        finish()
-        reject(new Error(event.error))
-      }
+      early.push(event)
     })
-    const cancelTimer = setInterval(() => {
-      if (!signal.cancelled) return
-      if (taskId) void gateway.chatCancel(taskId)
-      finish()
-      reject(new Error('已取消'))
+    if (done) return handles.off()
+    handles.cancel = setInterval(() => {
+      if (signal.cancelled) finish(new Error('已取消'), true)
     }, 400)
-    void gateway
-      .chatStart(input)
-      .then((result) => {
-        if (!result.ok) {
-          finish()
-          reject(new Error(result.error.message))
-          return
-        }
+    handles.total = setTimeout(() => finish(new Error('对话等待超时'), true), 45 * 60_000)
+    armIdle(true)
+    const start = async (): Promise<void> => {
+      try {
+        const result = await gateway.chatStart(input)
+        if (!result.ok) return finish(new Error(result.error.message))
         taskId = result.data.taskId
-        // 取消早于 chatStart 返回时 cancelTimer 已被 finish 清掉，这次迟到的赋值
-        // 无人再监听：必须在此补偿取消，否则远端任务照常执行并计费（R-02）。
-        // finish 幂等，先到先拒绝，不会双 reject。
-        if (signal.cancelled) {
-          void gateway.chatCancel(taskId)
-          finish()
-          reject(new Error('已取消'))
-        }
-      })
-      .catch((error) => {
-        finish()
-        reject(error instanceof Error ? error : new Error(String(error)))
-      })
+        if (done) return cancelTask()
+        if (signal.cancelled) return finish(new Error('已取消'), true)
+        for (const event of early) receive(event)
+        early.length = 0
+      } catch (error) {
+        finish(error instanceof Error ? error : new Error(String(error)))
+      }
+    }
+    void start()
   })
 }
 
@@ -249,9 +273,10 @@ export interface VideoMedia {
   mime: string
 }
 
-/** 每 3 秒轮询视频任务状态；成功取媒体，失败/取消走 reject。兜底超时须大于主进程
- * 网关的 30 分钟轮询上限（gateway/video.ts 的 VIDEO_TIMEOUT_MS），否则渲染层会先放弃、
- * 并误取消一个可能已完成（且已计费）的远端任务；多出的 1 分钟让主进程先行报错。 */
+/** A disconnected observer cannot cancel a paid job. The outer budget includes
+ * submission/backoff, up to 30 min polling, four 15 min downloads and local persistence. */
+export const VIDEO_OBSERVER_TIMEOUT_MS = 105 * 60 * 1000
+
 export function waitForVideo(
   gateway: GatewayClient,
   taskId: string,
@@ -272,7 +297,7 @@ export function waitForVideo(
         .then(() => gateway.videoCancel(taskId, traceId))
         .catch(() => undefined)
     }
-    const fail = (error: Error, cancel = true): void => {
+    const fail = (error: Error, cancel = false): void => {
       if (stopped) return
       stop()
       if (cancel) cancelRemote()
@@ -280,16 +305,16 @@ export function waitForVideo(
     }
     const timer = setInterval(() => {
       if (stopped) return
-      if (signal.cancelled) return fail(new Error('已取消'))
+      if (signal.cancelled) return fail(new Error('已取消'), true)
       if (polling) return
       polling = true
       void (async () => {
         try {
           const result = await gateway.videoTask(taskId, traceId)
           if (stopped) return
-          if (signal.cancelled) return fail(new Error('已取消'))
+          if (signal.cancelled) return fail(new Error('已取消'), true)
           if (!result.ok || !result.data) {
-            if (++failures >= 3) fail(new Error('视频任务状态连续查询失败'))
+            if (++failures >= 3) fail(new Error('视频任务状态连续查询失败，请核对原任务；后台任务未主动取消'))
             return
           }
           failures = 0
@@ -309,15 +334,15 @@ export function waitForVideo(
             fail(new Error(result.data.error ?? '视频生成失败'), false)
           }
         } catch {
-          if (!stopped && ++failures >= 3) fail(new Error('视频任务状态连续查询失败'))
+          if (!stopped && ++failures >= 3) fail(new Error('视频任务状态连续查询失败，请核对原任务；后台任务未主动取消'))
         } finally {
           polling = false
         }
       })()
     }, 3_000)
     const timeout = setTimeout(
-      () => fail(new Error('视频生成等待超时（31 分钟仍无结果）')),
-      31 * 60 * 1000
+      () => fail(new Error('视频生成等待超时，请核对原任务；后台任务未主动取消')),
+      VIDEO_OBSERVER_TIMEOUT_MS
     )
   })
 }

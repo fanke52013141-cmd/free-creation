@@ -145,6 +145,7 @@ if (
           editor.createShape({id:'shape:bridge-source',type:'node-card',x:100,y:100,props:{nodeType:'text',title:'人工材料',text:'private-fixture-body-v1'}})
           editor.createShape({id:'shape:bridge-target',type:'node-card',x:1050,y:100,props:{nodeType:'processor',title:'处理资产',config:JSON.stringify({operation:'template',template:'结果：{{value}}'})}})
           editor.createShape({id:'shape:bridge-orphan',type:'node-card',x:1050,y:450,props:{nodeType:'processor',title:'等待核对',config:JSON.stringify({operation:'pass',fallback:'private-fixture-fallback'})}})
+          editor.createShape({id:'shape:bridge-unsent',type:'node-card',x:1050,y:800,props:{nodeType:'processor',title:'尚未准入',config:JSON.stringify({operation:'pass',fallback:'private-fixture-fallback'})}})
           editor.createShape({id:'shape:bridge-image-gen',type:'node-card',x:1550,y:100,props:{nodeType:'image-gen',title:'隔离生图',config:JSON.stringify({count:1,providerKey:'missing',modelKey:'missing'})}})
           editor.createShape({id:'shape:bridge-image-batch',type:'node-card',x:1550,y:400,props:{nodeType:'image-gen',title:'拒绝批量生图',config:JSON.stringify({count:2,providerKey:'missing',modelKey:'missing'})}})
           editor.createShape({id:'shape:bridge-speech',type:'node-card',x:1550,y:700,props:{nodeType:'speech',title:'隔离语音',config:JSON.stringify({backend:'minimax',providerId:'',modelId:''})}})
@@ -152,7 +153,7 @@ if (
           editor.createShape({id:'shape:bridge-image-edit',type:'node-card',x:1050,y:900,props:{nodeType:'image-edit',title:'隔离图片编辑',config:JSON.stringify({version:1,modelKey:'missing',size:'auto',instruction:'private-fixture-image-edit',annotations:[]})}})
           editor.createShape({id:'shape:bridge-audio-source',type:'node-card',x:100,y:1250,props:{nodeType:'audio',title:'固定参考音频',mediaId:fixtureMedia.audio.id,mediaPath:fixtureMedia.audio.path,mediaMime:fixtureMedia.audio.mime}})
           editor.createShape({id:'shape:bridge-tts',type:'node-card',x:1050,y:1250,props:{nodeType:'tts',title:'隔离音色复刻',config:JSON.stringify({version:1,backend:'minimax',modelId:'speech-2.8-turbo'})}})
-          editor.createShape({id:'shape:bridge-agent',type:'node-card',x:100,y:450,props:{nodeType:'agent',title:'执行 Agent',text:'private-fixture-goal',config:JSON.stringify({schemaVersion:1,role:'specialist',interactionMode:'autonomous',skills:[],tools:[],allowedNodeIds:['shape:bridge-target','shape:bridge-orphan','shape:bridge-image-gen','shape:bridge-image-batch','shape:bridge-speech','shape:bridge-image-edit','shape:bridge-tts'],maxSteps:8,relations:[]})}})
+          editor.createShape({id:'shape:bridge-agent',type:'node-card',x:100,y:450,props:{nodeType:'agent',title:'执行 Agent',text:'private-fixture-goal',config:JSON.stringify({schemaVersion:1,role:'specialist',interactionMode:'autonomous',skills:[],tools:[],allowedNodeIds:['shape:bridge-target','shape:bridge-orphan','shape:bridge-unsent','shape:bridge-image-gen','shape:bridge-image-batch','shape:bridge-speech','shape:bridge-image-edit','shape:bridge-tts'],maxSteps:8,relations:[]})}})
           await ensureCanvasSaved()
           window.__bridgePhase='submit-asset'
           let file=value(await window.api.openProject(projectId))
@@ -268,7 +269,13 @@ if (
           await bridge.executeFlowCommandGrant(editor,projectId,[],prepared.grant,value(await window.api.openProject(projectId)))
           await ensureCanvasSaved()
           const orphan=await command('bridge-no-run','shape:bridge-orphan')
-          value(await window.api.prepareFlowCommand(orphan))
+          // Stop after admission, before execution. Without checkFlowCommand a fresh
+          // process can prove this lease never had a side effect (see unsent below).
+          const orphanGrant=value(await window.api.prepareFlowCommand(orphan))
+          if(orphanGrant.state!=='ready')throw new Error('FIXTURE_ORPHAN_GRANT_FAILED')
+          value(await window.api.checkFlowCommand({projectId,commandId:orphan.commandId,leaseId:orphanGrant.grant.leaseId}))
+          const unsent=await command('bridge-unsent','shape:bridge-unsent')
+          if(value(await window.api.prepareFlowCommand(unsent)).state!=='ready')throw new Error('FIXTURE_UNSENT_GRANT_FAILED')
           const snapshot=editor.store.getStoreSnapshot('document')
           window.__bridgePhase='agent-stop-signal'
           const stopCommand=await generatorCommand('bridge-stop-signal','shape:bridge-image-gen',3)
@@ -276,8 +283,8 @@ if (
           if(stopPrepared.state!=='ready')throw new Error('FIXTURE_STOP_GRANT_FAILED')
           queue.setResourceLimit('provider',1)
           window.__bridgeProviderBlockerRelease=await queue.acquireNodeResource({projectId,nodeId:'fixture-provider-blocker',label:'fixture',resource:'provider',cancel:()=>{}})
-          return {stopGrant:stopPrepared.grant,state:{projectId,first,unknown,orphan,historyCount:editor.getShape('shape:bridge-target').meta.nodeRunHistory.length,
-            checks:['real desktop dispatch','manual/command value + fingerprint + asset source parity','saved immutable output receipt','same command replay has no effect','different intent rejected','body injection rejected','image generation and speech use the public command bridge without supplier calls','image edit and TTS use fixed imported media through public command execution without supplier calls','Agent image batch limit rejected before execution','main Agent stop signal cancels queued renderer command and retains unknown receipt','position allowed; semantic edit rejected','failed execution parity; no stale output','queued cancellation parity; no effect','saved-run pending; unsent pending'],fixtureMedia,nodeCount:deriveGraph(editor).nodes.length}}
+          return {stopGrant:stopPrepared.grant,state:{projectId,first,unknown,orphan,unsent,historyCount:editor.getShape('shape:bridge-target').meta.nodeRunHistory.length,
+            checks:['real desktop dispatch','manual/command value + fingerprint + asset source parity','saved immutable output receipt','same command replay has no effect','different intent rejected','body injection rejected','image generation and speech use the public command bridge without supplier calls','image edit and TTS use fixed imported media through public command execution without supplier calls','Agent image batch limit rejected before execution','main Agent stop signal cancels queued renderer command and retains unknown receipt','position allowed; semantic edit rejected','failed execution parity; no stale output','queued cancellation parity; no effect','saved-run pending; admitted without result; unsent pending'],fixtureMedia,nodeCount:deriveGraph(editor).nodes.length}}
         })().catch(error=>({fixtureErrorCode:String(error?.message??'').split(' ').find(value=>value.startsWith('FIXTURE_')||value.startsWith('FLOW_')||value.startsWith('ASSET_'))??'FIXTURE_RENDERER_ERROR',fixturePhase:window.__bridgePhase}))`)
         if (fixtureSetup?.fixtureErrorCode) throw new Error(fixtureSetup.fixtureErrorCode)
         if (!fixtureSetup?.stopGrant || !fixtureSetup?.state || !deliverAgentCommand)
@@ -385,6 +392,10 @@ if (
           const saved=value(await window.api.lookupFlowCommand({projectId:state.projectId,commandId:state.unknown.commandId}))
           const orphan=value(await window.api.lookupFlowCommand({projectId:state.projectId,commandId:state.orphan.commandId}))
           if(saved.state!=='unknown'||orphan.state!=='unknown')throw new Error('FIXTURE_UNKNOWN_RECOVERY_FAILED')
+          const unsent=value(await window.api.lookupFlowCommand({projectId:state.projectId,commandId:state.unsent.commandId}))
+          if(unsent.state!=='skipped'||unsent.code!=='FLOW_NOT_STARTED'||unsent.outputRefs.length)throw new Error('FIXTURE_UNSENT_RECOVERY_FAILED')
+          const unsentReplay=value(await window.api.dispatchFlowCommand(state.unsent))
+          if(unsentReplay.state!=='skipped'||unsentReplay.receipt?.code!=='FLOW_NOT_STARTED'||editor.getShape('shape:bridge-unsent').meta.nodeRun)throw new Error('FIXTURE_UNSENT_REPLAYED')
           const manualBlocked=await (await import('/src/engine/executor.ts')).runNodeManually(editor,state.projectId,[],'shape:bridge-target')
           if(manualBlocked.status!=='skipped')throw new Error('FIXTURE_MANUAL_OCCUPANCY_FAILED')
           await (await import('/src/canvas/flow-asset-actions.ts')).ensureCanvasSaved()
@@ -394,10 +405,11 @@ if (
           const receipt=await bridge.reconcileFlowNodeCommand({projectId:state.projectId,commandId:state.unknown.commandId})
           if(receipt.state!=='committed'||editor.getShape('shape:bridge-target').meta.nodeRunHistory.length!==state.historyCount)throw new Error('FIXTURE_RECONCILE_FAILED')
           const unresolved=await bridge.reconcileFlowNodeCommand({projectId:state.projectId,commandId:state.orphan.commandId})
-          if(unresolved.state!=='unknown')throw new Error('FIXTURE_ORPHAN_REPLAYED')
+          const orphanReplay=value(await window.api.dispatchFlowCommand(state.orphan))
+          if(unresolved.state!=='unknown'||orphanReplay.state!=='unknown'||editor.getShape('shape:bridge-orphan').meta.nodeRun)throw new Error('FIXTURE_ORPHAN_REPLAYED')
           const replay=value(await window.api.dispatchFlowCommand(state.unknown))
           if(replay.state!=='committed')throw new Error('FIXTURE_REOPEN_REPLAY_FAILED')
-          return {checks:['new process pending -> unknown','title run blocked by unknown occupancy','multi-select run blocked by unknown occupancy','manual execution and publication blocked by unknown occupancy','saved-run reconciliation without execution','absent saved run stays unknown','committed receipt replay after restart']}
+          return {checks:['admitted pending -> unknown; never admitted -> skipped/FLOW_NOT_STARTED without replay','title run blocked by unknown occupancy','multi-select run blocked by unknown occupancy','manual execution and publication blocked by unknown occupancy','saved-run reconciliation without execution','absent saved run stays unknown','committed receipt replay after restart']}
         })()`)
       }
     } catch (error) {

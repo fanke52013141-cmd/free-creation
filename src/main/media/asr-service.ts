@@ -24,7 +24,7 @@ import {
   type VoiceSubtitlePayload,
   type VolcUtteranceLike
 } from '../../shared/subtitle-segmenter'
-import { isMediaCancelled } from './cancellation'
+import { isMediaCancelled, trackMediaJob } from './cancellation'
 import { FFPROBE_MISSING_HINT, resolveFfprobeBinary, runFfmpeg, runProcess } from './ffmpeg-runner'
 import { detectSpeechProbabilities, SILERO_VAD_FRAME_MS, sileroVadAvailable } from './vad-silero'
 import { transcribeChunkWithSherpa } from './asr-sherpa'
@@ -307,9 +307,11 @@ async function transcribeChunkWithVolcFlash(
   const base = (provider.baseURL || VOLC_DEFAULT_BASE).replace(/\/+$/, '')
   const url = `${base}/api/v3/auc/bigmodel/recognize/flash`
   const controller = new AbortController()
+  const untrack = trackMediaJob(() => controller.abort())
   const timer = setTimeout(() => controller.abort(), VOLC_ASR_TIMEOUT_MS)
 
   try {
+    controller.signal.throwIfAborted()
     const body = {
       user: { uid: 'canvas-studio-local' },
       audio: {
@@ -396,6 +398,7 @@ async function transcribeChunkWithVolcFlash(
     }
   } finally {
     clearTimeout(timer)
+    untrack()
   }
 }
 

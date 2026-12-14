@@ -40,6 +40,7 @@ import { markUndoPoint } from './history'
 import type { NodeCardShape } from './NodeCardShape'
 import { Icon } from '../components/Icon'
 import { NODE_UI, STORYBOARD_UI, resolveNodeHeight } from './node-ui-tokens'
+import { watchNodeGrowth } from './reveal-node-growth'
 import { nodeExecLabel } from './node-status'
 import { currentNodeFingerprint, successfulInputFingerprint } from '../engine/resultFreshness'
 import { projectNodeOutputs } from '../nodes/nodeValues'
@@ -656,42 +657,7 @@ export function NodeCardView({ shape }: { shape: NodeCardShape }): React.JSX.Ele
     (typeof nodeConfig?.count === 'number' && Number.isFinite(nodeConfig.count)
       ? Math.max(1, Math.min(9, Math.floor(nodeConfig.count)))
       : 1)
-  const timingRecordedRunRef = useRef<string | null>(null)
-
-  useEffect(() => {
-    if (
-      shape.props.nodeType !== 'image-gen' ||
-      imageRun?.status !== 'success' ||
-      !imageRun.runId ||
-      !imageProviderKey ||
-      !imageModelKey ||
-      typeof imageRun.durationMs !== 'number' ||
-      imageRun.durationMs <= 0 ||
-      timingRecordedRunRef.current === imageRun.runId
-    ) {
-      return
-    }
-    timingRecordedRunRef.current = imageRun.runId
-    void window.api.workspace
-      .recordImageGenerationTiming({
-        runId: imageRun.runId,
-        providerKey: imageProviderKey,
-        modelKey: imageModelKey,
-        durationMs: Math.round(imageRun.durationMs / imageCount),
-        recordedAt: imageRun.finishedAt ?? Date.now()
-      })
-      .catch(() => undefined)
-  }, [
-    shape.props.nodeType,
-    imageRun?.runId,
-    imageRun?.status,
-    imageRun?.durationMs,
-    imageRun?.finishedAt,
-    imageProviderKey,
-    imageModelKey,
-    imageCount
-  ])
-
+  // Timing is recorded by the executor, including unmounted/parallel shadow nodes.
   const projectedOutputs = useMemo(
     () => (spec?.projectOutputs?.(shape) ?? {}),
     // eslint-disable-next-line react-hooks/exhaustive-deps -- shape props/meta are immutable
@@ -953,6 +919,7 @@ export function NodeCardView({ shape }: { shape: NodeCardShape }): React.JSX.Ele
     const body = bodyRef.current
     const scroll = body?.closest<HTMLElement>('.node-standard-scroll')
     if (!body || !scroll) return
+    const growth = watchNodeGrowth(editor, body)
     let frame = 0
     let debounceTimer = 0
     let composing = false
@@ -1106,6 +1073,7 @@ export function NodeCardView({ shape }: { shape: NodeCardShape }): React.JSX.Ele
             (focused instanceof HTMLElement && focused.isContentEditable))
         if (next < current && (composing || editingInput)) next = current
         if (next === current) return
+        growth.reveal(next - current)
         editor.run(
           () =>
             editor.updateShape({
@@ -1147,6 +1115,7 @@ export function NodeCardView({ shape }: { shape: NodeCardShape }): React.JSX.Ele
       if (debounceTimer) window.clearTimeout(debounceTimer)
       observer.disconnect()
       mutations.disconnect()
+      growth.dispose()
       scroll.removeEventListener('input', scheduleFit)
       scroll.removeEventListener('focusout', fitHeight)
       scroll.removeEventListener('compositionstart', compositionStart)
@@ -1317,6 +1286,7 @@ export function NodeCardView({ shape }: { shape: NodeCardShape }): React.JSX.Ele
           if (!event.currentTarget.contains(event.target as Node)) return
           if (
             event.key === 'Escape' &&
+            !event.nativeEvent.isComposing &&
             event.target instanceof HTMLElement &&
             event.target.dataset.nodeInlineEditing === 'true'
           ) {

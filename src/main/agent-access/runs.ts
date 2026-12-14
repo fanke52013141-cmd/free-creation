@@ -7,12 +7,7 @@ import { NODE_EXECUTE_MAX_NODES } from '../../shared/agent-access/run-ops'
 // accepted → running → completed|failed|cancelled；cancel-requested 由 run.cancel 写入。
 
 export type ExternalRunState =
-  | 'accepted'
-  | 'running'
-  | 'cancel-requested'
-  | 'completed'
-  | 'failed'
-  | 'cancelled'
+  'accepted' | 'running' | 'cancel-requested' | 'completed' | 'failed' | 'cancelled'
 
 const TERMINAL: ReadonlySet<string> = new Set(['completed', 'failed', 'cancelled'])
 
@@ -55,8 +50,7 @@ export function createExternalRun(input: {
 
 export function getExternalRun(id: string): ExternalRunRow | null {
   const row = getDb().prepare('SELECT * FROM external_runs WHERE id=?').get(id) as
-    | ExternalRunRow
-    | undefined
+    ExternalRunRow | undefined
   return row ?? null
 }
 
@@ -64,7 +58,7 @@ export function getExternalRun(id: string): ExternalRunRow | null {
 export function reportExternalRun(
   id: string,
   next: 'running' | 'completed' | 'failed' | 'cancelled',
-  detail?: { error?: string }
+  detail?: { error?: string; projectId?: string }
 ): ExternalRunRow | null {
   const row = getExternalRun(id)
   if (!row) return null
@@ -76,10 +70,20 @@ export function reportExternalRun(
     failed: [],
     cancelled: []
   }
-  if (!allowed[row.status]?.includes(next)) return row
-  getDb()
-    .prepare('UPDATE external_runs SET status=?, error=?, updated_at=? WHERE id=?')
-    .run(next, detail?.error?.slice(0, 500) ?? row.error, Date.now(), id)
+  if (!allowed[row.status]?.includes(next)) return null
+  const changed = getDb()
+    .prepare(
+      'UPDATE external_runs SET status=?, error=?, updated_at=? WHERE id=? AND project_id=? AND status=?'
+    )
+    .run(
+      next,
+      detail?.error?.slice(0, 500) ?? row.error,
+      Date.now(),
+      id,
+      detail?.projectId ?? row.project_id,
+      row.status
+    )
+  if (changed.changes !== 1) return null
   return getExternalRun(id)
 }
 
@@ -89,8 +93,10 @@ export function requestExternalRunCancel(id: string): ExternalRunRow | null {
   if (TERMINAL.has(row.status)) return row
   if (row.status === 'cancel-requested') return row
   getDb()
-    .prepare("UPDATE external_runs SET status='cancel-requested', updated_at=? WHERE id=?")
-    .run(Date.now(), id)
+    .prepare(
+      "UPDATE external_runs SET status='cancel-requested', updated_at=? WHERE id=? AND project_id=? AND status IN ('accepted','running')"
+    )
+    .run(Date.now(), id, row.project_id)
   return getExternalRun(id)
 }
 

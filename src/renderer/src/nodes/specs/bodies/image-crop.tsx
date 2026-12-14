@@ -180,6 +180,31 @@ function rectCorners(config: ImageCropConfig): NormalizedPoint[] {
   ]
 }
 
+// 存储与执行固定为 TL/TR/BL/BR；仅绘制边界时沿周长依次连接四个顶点。
+function QuadOutline({ points }: { points: ImageCropConfig['points'] }): React.JSX.Element {
+  const [tl, tr, bl, br] = points
+  return (
+    <svg
+      className="crop-quad-overlay"
+      viewBox="0 0 100 100"
+      preserveAspectRatio="none"
+      aria-hidden="true"
+    >
+      <polygon points={[tl, tr, br, bl].map((p) => `${p.x * 100},${p.y * 100}`).join(' ')} />
+    </svg>
+  )
+}
+
+function moveQuadPoint(
+  config: ImageCropConfig,
+  corner: 0 | 1 | 2 | 3,
+  point: NormalizedPoint
+): ImageCropConfig {
+  const points: ImageCropConfig['points'] = [...config.points]
+  points[corner] = point
+  return { ...config, points }
+}
+
 export function ImageCropBody({ shape, openPreview }: NodeBodyProps): React.JSX.Element {
   const guard = useClickGuard()
   const editor = useEditor()
@@ -272,13 +297,14 @@ export function ImageCropBody({ shape, openPreview }: NodeBodyProps): React.JSX.
       )
         return
       const point = pointForInlineEvent(event)
-      const corners = rectCorners(config)
+      const corners = config.mode === 'quad' ? config.points : rectCorners(config)
       const cornerIndex = corners.findIndex(
         (item) => Math.abs(item.x - point.x) < 0.045 && Math.abs(item.y - point.y) < 0.045
       )
       if (cornerIndex >= 0) {
         inlineDrag.current = { kind: 'corner', corner: cornerIndex as 0 | 1 | 2 | 3, base: config }
       } else {
+        if (config.mode === 'quad') return
         const { x, y, width, height } = config.rect
         if (point.x < x || point.x > x + width || point.y < y || point.y > y + height) return
         inlineDrag.current = { kind: 'move', start: point, rect: { ...config.rect } }
@@ -292,15 +318,17 @@ export function ImageCropBody({ shape, openPreview }: NodeBodyProps): React.JSX.
       const next =
         active.kind === 'move'
           ? moveRect(config, active.start, active.rect, point)
-          : IMAGE_CROP_ASPECT_RATIOS[active.base.aspectRatio]
-            ? updateRectWithAspect(
-                active.base,
-                active.corner,
-                point,
-                IMAGE_CROP_ASPECT_RATIOS[active.base.aspectRatio]!,
-                previewAspect
-              )
-            : updateRect(active.base, active.corner, point)
+          : active.base.mode === 'quad'
+            ? moveQuadPoint(active.base, active.corner, point)
+            : IMAGE_CROP_ASPECT_RATIOS[active.base.aspectRatio]
+              ? updateRectWithAspect(
+                  active.base,
+                  active.corner,
+                  point,
+                  IMAGE_CROP_ASPECT_RATIOS[active.base.aspectRatio]!,
+                  previewAspect
+                )
+              : updateRect(active.base, active.corner, point)
       editor.updateShape({
         id: shape.id,
         type: 'node-card',
@@ -319,7 +347,10 @@ export function ImageCropBody({ shape, openPreview }: NodeBodyProps): React.JSX.
             <button
               key={aspectRatio}
               type="button"
-              className={config.aspectRatio === aspectRatio ? 'active' : ''}
+              className={
+                config.mode === 'rect' && config.aspectRatio === aspectRatio ? 'active' : ''
+              }
+              title={config.mode === 'quad' ? '切换至矩形裁剪' : undefined}
               onPointerDown={stopEventPropagation}
               onClick={(event) => {
                 stopEventPropagation(event)
@@ -377,19 +408,41 @@ export function ImageCropBody({ shape, openPreview }: NodeBodyProps): React.JSX.
                 }
               }}
             />
-            <span
-              className="crop-inline-selection"
-              style={{
-                left: `${(cropPreviewMapping.offsetX + config.rect.x * cropPreviewMapping.scaleX) * 100}%`,
-                top: `${(cropPreviewMapping.offsetY + config.rect.y * cropPreviewMapping.scaleY) * 100}%`,
-                width: `${config.rect.width * cropPreviewMapping.scaleX * 100}%`,
-                height: `${config.rect.height * cropPreviewMapping.scaleY * 100}%`
-              }}
-            >
-              {[0, 1, 2, 3].map((corner) => (
-                <i key={corner} className={`crop-inline-handle corner-${corner}`} />
-              ))}
-            </span>
+            {config.mode === 'quad' ? (
+              <div
+                className="crop-inline-quad"
+                aria-label="四角透视"
+                style={{
+                  width: `${cropPreviewMapping.scaleX * 100}%`,
+                  height: `${cropPreviewMapping.scaleY * 100}%`,
+                  left: `${cropPreviewMapping.offsetX * 100}%`,
+                  top: `${cropPreviewMapping.offsetY * 100}%`
+                }}
+              >
+                <QuadOutline points={config.points} />
+                {config.points.map((p, index) => (
+                  <i
+                    key={index}
+                    className="crop-inline-handle"
+                    style={{ left: `${p.x * 100}%`, top: `${p.y * 100}%` }}
+                  />
+                ))}
+              </div>
+            ) : (
+              <span
+                className="crop-inline-selection"
+                style={{
+                  left: `${(cropPreviewMapping.offsetX + config.rect.x * cropPreviewMapping.scaleX) * 100}%`,
+                  top: `${(cropPreviewMapping.offsetY + config.rect.y * cropPreviewMapping.scaleY) * 100}%`,
+                  width: `${config.rect.width * cropPreviewMapping.scaleX * 100}%`,
+                  height: `${config.rect.height * cropPreviewMapping.scaleY * 100}%`
+                }}
+              >
+                {[0, 1, 2, 3].map((corner) => (
+                  <i key={corner} className={`crop-inline-handle corner-${corner}`} />
+                ))}
+              </span>
+            )}
           </div>
         </div>
         <NodeFooterActions>
@@ -507,7 +560,7 @@ export function ImageCropSettings({ shape, editor }: NodeSettingsProps): React.J
   }
   useEffect(() => () => flushPersist(), [flushPersist])
   const pointForEvent = (event: React.PointerEvent): NormalizedPoint | null => {
-    const bounds = previewRef.current?.getBoundingClientRect()
+    const bounds = previewRef.current?.querySelector('img')?.getBoundingClientRect()
     if (!bounds || bounds.width <= 0 || bounds.height <= 0) return null
     return {
       x: clamp((event.clientX - bounds.left) / bounds.width),
@@ -529,11 +582,7 @@ export function ImageCropSettings({ shape, editor }: NodeSettingsProps): React.J
           : updateRect(current, target.corner, point)
       )
     } else {
-      const current = configRef.current
-      const points = current.points.map((item, index) =>
-        index === target.point ? point : item
-      ) as ImageCropConfig['points']
-      save(parseImageCropConfig(JSON.stringify({ ...current, points })))
+      save(moveQuadPoint(configRef.current, target.point, point))
     }
   }
   const finishDrag = (): void => {
@@ -659,13 +708,7 @@ export function ImageCropSettings({ shape, editor }: NodeSettingsProps): React.J
                 }}
               />
             ) : (
-              <svg className="crop-quad-overlay" viewBox="0 0 100 100" preserveAspectRatio="none">
-                <polygon
-                  points={config.points
-                    .map((point) => `${point.x * 100},${point.y * 100}`)
-                    .join(' ')}
-                />
-              </svg>
+              <QuadOutline points={config.points} />
             )}
             {handles.map((point, index) => (
               <button

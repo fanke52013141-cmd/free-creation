@@ -1,13 +1,36 @@
 /* Stitch 极简暗黑工作室规范：两栏环节聚焦工作台（左 320px 上输入/下输出，右 ~72% 主工作台） */
 .ass-overlay {
-  position: fixed;
-  inset: 0;
-  z-index: calc(var(--z-modal, 60) - 2);
   background: var(--card);
   color: var(--txt);
   display: flex;
   flex-direction: column;
   overflow: hidden;
+}
+
+.ass-overlay .ass-shell-body {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  flex: 1 1 auto;
+  overflow: hidden;
+  padding: 0;
+}
+.ass-instructions {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  line-height: 1.55;
+  color: var(--txt);
+}
+.ass-topbar-left {
+  flex: 0 1 auto;
+  max-width: 42%;
+}
+.ass-topbar-right,
+.ass-topbar .ass-ghost-btn,
+.ass-history-item,
+.ass-switch-pill {
+  flex: 0 0 auto;
 }
 
 .ass-topbar {
@@ -85,6 +108,8 @@
 }
 
 .ass-stage-switcher {
+  min-width: 0;
+  flex: 1 1 0;
   display: flex;
   align-items: center;
   gap: 3px;
@@ -457,10 +482,11 @@
   display: flex;
   flex-direction: column;
   gap: 14px;
-  scrollbar-width: none;
+  scrollbar-width: thin;
 }
-.ass-chat-stream::-webkit-scrollbar {
-  display: none;
+.ass-chat-stream > * {
+  flex-shrink: 0;
+  overflow-wrap: anywhere;
 }
 .ass-chat-empty {
   margin: auto;

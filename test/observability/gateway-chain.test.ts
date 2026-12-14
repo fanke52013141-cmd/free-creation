@@ -3,6 +3,7 @@
 // 验收：A04（HTTP 错误码归一化）、A05（首片统计/正文不落日志）、A06（取消与迟到回包）、
 // A07（远端成功但下载失败可区分，不误导为需要重新提交）。
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { createCanvas } from '@napi-rs/canvas'
 import type { GatewayEvent } from '../../src/shared/contracts'
 import { readMediaBuffer } from '../../src/main/store/media.repo'
 import type { DiagnosticsEventInput } from '../../src/shared/observability'
@@ -255,12 +256,10 @@ describe('生图 TOAPIS 链路 task/media 事件（L03）', () => {
         return jsonResponse(200, JSON.stringify(payload))
       }
       if (href.startsWith('https://cdn.example/')) {
-        return {
-          ok: true,
+        return new Response(new Uint8Array(createCanvas(2, 2).toBuffer('image/png')), {
           status: 200,
-          headers: new Headers({ 'content-type': 'image/png' }),
-          arrayBuffer: async () => new Uint8Array([1, 2, 3]).buffer
-        } as unknown as Response
+          headers: { 'content-type': 'image/png' }
+        })
       }
       throw new Error(`unexpected fetch ${href}`)
     })

@@ -9,3 +9,15 @@
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+.flow-asset-panel .contract-run-actions {
+  grid-template-columns: minmax(0, 1fr);
+}
+.flow-asset-panel [role='alert'] {
+  color: var(--txt);
+  padding: 8px 10px;
+  border-left: 3px solid #e0a458;
+  background: var(--control-hover);
+  margin: 0;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}

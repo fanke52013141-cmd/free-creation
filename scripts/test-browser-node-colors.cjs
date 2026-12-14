@@ -148,11 +148,21 @@ function contrast(a, b) {
     })
     await page.locator('.node-menu-category-item').filter({ hasText: '声音创作' }).hover()
     await page.waitForSelector('.node-menu-submenu .item-icon')
-    evidence.entries.createMenu = await page.locator('.node-menu-submenu .node-menu-item').evaluateAll((items) => items.map((el) => ({ label: el.textContent.trim(), color: getComputedStyle(el.querySelector('.item-icon')).color })))
-    assert.equal(evidence.entries.createMenu.length, 6)
-    for (const item of evidence.entries.createMenu) rgb(item.color).forEach((channel, i) => assert.ok(Math.abs(channel - rgb(nodes.find((node) => item.label.startsWith(node.label)).color)[i]) < 1))
+    evidence.entries.createMenu = await page.locator('.node-menu-submenu .node-menu-item').evaluateAll((items) => items.map((el) => ({ label: el.querySelector('.node-menu-label').textContent.trim(), color: getComputedStyle(el.querySelector('.item-icon')).color })))
+    // Count and identify every registered audio node, including newer variants
+    // sharing a label prefix. The old six-item check let mismatches go untested.
+    const expectedAudio = nodes.filter((node) => node.category === 'audio')
+    assert.ok(expectedAudio.length > 0)
+    assert.deepEqual(
+      evidence.entries.createMenu.map((item) => item.label).sort(),
+      expectedAudio.map((node) => node.label).sort()
+    )
+    for (const item of evidence.entries.createMenu) {
+      const expected = expectedAudio.find((node) => node.label === item.label)
+      rgb(item.color).forEach((channel, i) => assert.ok(Math.abs(channel - rgb(expected.color)[i]) < 1))
+    }
     await page.screenshot({ path: `${output}/create-menu.png` })
     fs.writeFileSync(`${output}/evidence.json`, JSON.stringify(evidence, null, 2))
-    console.log(`Node colors passed: ${nodes.length} nodes, two themes, five menus, search, panel, project dialog and create menu. Minimum contrast: ${Math.min(...Object.values(evidence.themes).flat().flatMap((item) => [item.contrast, item.bodyContrast ?? Infinity])).toFixed(2)}:1`)
+    console.log(`Node colors passed: ${nodes.length} nodes, two themes, ${Object.keys(evidence.categories).length} menus, search, panel, project dialog and create menu. Minimum contrast: ${Math.min(...Object.values(evidence.themes).flat().flatMap((item) => [item.contrast, item.bodyContrast ?? Infinity])).toFixed(2)}:1`)
   } finally { await browser.close() }
 })().catch((error) => { console.error(error); process.exitCode = 1 })

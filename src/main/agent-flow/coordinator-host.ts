@@ -16,6 +16,7 @@ import type { AgentTaskSnapshot } from '../../shared/agent-flow/runtime-contract
 import {
   FlowAgentRunSchema,
   type FlowAgentRun,
+  type FlowAgentStop,
   type FlowAgentReply,
   type FlowAgentView
 } from '../../shared/agent-flow/desktop-tasks'
@@ -65,7 +66,8 @@ import { canonicalFlowJson } from '../../shared/agent-flow/semantic-revision'
 import type { AgentModelPort } from './runtime'
 import type { FlowAgentDesktopHost } from './desktop-host'
 import { CoordinationStore, type CoordinationRun } from './coordination-store'
-import { admitAssignments, assignmentWaves } from './parallel-admission'
+import { admitAssignments, assignmentWaves, readyAssignmentIds } from './parallel-admission'
+import { coordinationWaitReason } from './coordination-wait'
 import { FlowAssetStore } from './asset-store'
 import { agentReplyOutputProjection } from '../../shared/agent-flow/agent-outputs'
 import { emitGatewayEvent } from '../diagnostics/gateway-events'
@@ -100,6 +102,8 @@ function shape(
   if (!item) throw new AgentRuntimeError('FLOW_NODE_MISSING', 'scope')
   return item
 }
+const taskKey = (run: Pick<CoordinationRun, 'projectId' | 'taskId'>): string =>
+  JSON.stringify([run.projectId, run.taskId])
 const terminal = (run: CoordinationRun): boolean =>
   ['completed', 'cancelled', 'failed'].includes(run.state)
 
@@ -108,6 +112,7 @@ export class FlowCoordinatorHost {
   readonly store: CoordinationStore
   private readonly assets: FlowAssetStore
   private readonly active = new Map<string, AbortController>()
+  private readonly activeRequests = new WeakMap<AbortController, string>()
   private readonly terminalEvents = new Set<string>()
   private readonly reviews: CoordinatorReviews
   private readonly reports: FlowReviewStore
@@ -121,7 +126,7 @@ export class FlowCoordinatorHost {
       signal: AbortSignal
     ) => Promise<AgentModelPort>,
     private readonly publish: (input: AgentPublication, signal: AbortSignal) => Promise<void>,
-    private readonly cancelReview?: (projectId: string, nodeId: string) => void,
+    private readonly cancelReview?: (projectId: string, nodeId: string, requestId: string) => void,
     /**
      * O1：把协调器已核对的可信事实投影到画布状态机节点（来源 agent，仅内部通道）。
      * best-effort：run.phase 是权威，投影失败/修订竞态不阻断 flow。缺省则不投影（存量兼容）。
@@ -207,8 +212,8 @@ export class FlowCoordinatorHost {
     attributes: { phase?: string; code?: string; resumesTraceId?: string } = {},
     retain = true
   ): void {
-    if (this.terminalEvents.has(run.taskId)) return
-    if (retain) this.terminalEvents.add(run.taskId)
+    if (this.terminalEvents.has(taskKey(run))) return
+    if (retain) this.terminalEvents.add(taskKey(run))
     emitGatewayEvent(
       `agent.coordination.${outcome}`,
       outcome === 'cancelled'
@@ -249,29 +254,8 @@ export class FlowCoordinatorHost {
     this.ensureBudget(run)
     return Math.max(1, run.deadlineAt! - Date.now())
   }
-  /**
-   * A3：等待原因单一判定。此前 view() 把所有 waiting 都报成 waitKind='human'，
-   * 于是"有在途子任务 / 排队待审 / 就绪但不可分派"都被当成人工待办；
-   * 这里按运行事实区分，只有确实在等人（等待中的子任务或未决定的人工阶段）才算 human。
-   */
-  private waitReason(run: CoordinationRun): FlowAgentView['waitReason'] {
-    if (run.state !== 'waiting') return undefined
-    if (run.paused) return 'paused'
-    if (run.code === 'FLOW_CONTEXT_OVER_BUDGET') return 'human'
-    if (run.children.some((child) => ['ready', 'running', 'queued'].includes(child.state)))
-      return 'active-child'
-    if ((run.reviews ?? []).some((review) => review.state === 'pending')) return 'pending-review'
-    if (run.children.some((child) => child.state === 'waiting')) return 'human'
-    const undecided = (run.config.stages ?? []).some((stage) => {
-      if (!stage.requireHumanDecision) return false
-      const delivery = (run.stageDeliveries ?? []).find((item) => item.stageKey === stage.stageKey)
-      return Boolean(delivery && !delivery.humanDecided)
-    })
-    if (undecided) return 'human'
-    return 'blocked'
-  }
   private view(run: CoordinationRun): FlowAgentView {
-    const waitReason = this.waitReason(run)
+    const waitReason = coordinationWaitReason(run)
     return {
       taskId: run.taskId,
       state: run.state,
@@ -299,7 +283,7 @@ export class FlowCoordinatorHost {
     this.file(input)
     const run = this.store.latest(input.projectId, input.nodeId)
     if (!run) return null
-    if (run.state === 'running' && !this.active.has(run.taskId)) {
+    if (run.state === 'running' && !this.active.has(taskKey(run))) {
       run.state = 'blocked'
       run.code = 'AGENT_SESSION_LOST'
       this.store.save(run)
@@ -314,11 +298,16 @@ export class FlowCoordinatorHost {
     this.store.save(run)
     return this.view(run)
   }
-  stop(input: Identity): FlowAgentView | null {
+  stop(input: FlowAgentStop): FlowAgentView | null {
     this.file(input)
     const run = this.store.latest(input.projectId, input.nodeId)
+    const controller = run ? this.active.get(taskKey(run)) : undefined
+    if (
+      input.expectedRequestId !== undefined &&
+      (!controller || this.activeRequests.get(controller) !== input.expectedRequestId)
+    ) return null
     if (!run || terminal(run)) return run ? this.view(run) : null
-    const wasActive = this.active.has(run.taskId)
+    const wasActive = !!controller
     run.state = 'cancelled'
     run.code = 'AGENT_CANCELLED'
     let failure: unknown
@@ -330,9 +319,9 @@ export class FlowCoordinatorHost {
       }
     }
     attempt(() => this.store.save(run))
-    attempt(() => this.active.get(run.taskId)?.abort())
+    attempt(() => controller?.abort())
     for (const review of run.reviews ?? [])
-      attempt(() => this.cancelReview?.(run.projectId, review.nodeId))
+      attempt(() => this.cancelReview?.(run.projectId, review.nodeId, review.requestId))
     for (const child of run.children.filter(
       (c) => !['completed', 'cancelled', 'failed'].includes(c.state)
     )) {
@@ -355,7 +344,7 @@ export class FlowCoordinatorHost {
           )
           child.state = 'completed'
           child.outputs = assignment?.outputRefs ?? []
-        } else {
+        } else if (saved?.taskId === child.taskId) {
           this.specialists.stop({ projectId: run.projectId, nodeId: child.nodeId })
           child.state = 'cancelled'
         }
@@ -553,7 +542,7 @@ export class FlowCoordinatorHost {
       if (run && run.taskId === input.expectedTaskId) {
         const seen = this.store.continuation(run, input.eventId!, input.expectedWaitRevision!)
         if (seen === 'replay') {
-          if (this.active.has(run.taskId))
+          if (this.active.has(taskKey(run)))
             throw new AgentRuntimeError('AGENT_TASK_BUSY', 'coordination')
           return this.reply(run)
         }
@@ -574,16 +563,12 @@ export class FlowCoordinatorHost {
         throw new AgentRuntimeError('FLOW_CONTEXT_MATERIAL_UNEXPECTED', 'resume')
     } else run = this.bind(input)
     const fixed = run!
-    if (this.active.has(fixed.taskId))
+    if (this.active.has(taskKey(fixed)))
       throw new AgentRuntimeError('AGENT_TASK_BUSY', 'coordination')
     const controller = new AbortController()
-    this.active.set(fixed.taskId, controller)
-    this.ensureBudget(fixed)
-    const deadlineTimer = setTimeout(
-      () => controller.abort(new AgentRuntimeError('AGENT_BUDGET_EXHAUSTED', 'coordination')),
-      Math.max(1, fixed.deadlineAt! - Date.now())
-    )
-    deadlineTimer.unref()
+    this.active.set(taskKey(fixed), controller)
+    this.activeRequests.set(controller, input.requestId)
+    let deadlineTimer: ReturnType<typeof setTimeout> | undefined
     const context = {
       projectId: fixed.projectId,
       nodeId: fixed.nodeId,
@@ -595,6 +580,12 @@ export class FlowCoordinatorHost {
       attributes: input.action === 'continue' ? { resumesTraceId: fixed.traceId } : {}
     })
     try {
+      this.ensureBudget(fixed)
+      deadlineTimer = setTimeout(
+        () => controller.abort(new AgentRuntimeError('AGENT_BUDGET_EXHAUSTED', 'coordination')),
+        Math.max(1, fixed.deadlineAt! - Date.now())
+      )
+      deadlineTimer.unref()
       const event = input.action === 'start' ? 'flow.started' : 'human.continue'
       const actorSource = input.humanConfirmed || input.runOrigin !== 'external'
         ? `user:${fixed.config.humanRole ?? 'owner'}` as const
@@ -630,7 +621,7 @@ export class FlowCoordinatorHost {
         .addConditionalEdges('coordinate', (state) => (state.again ? 'coordinate' : END))
         .compile()
       await graph.invoke({}, { recursionLimit: 130 })
-      const current = this.store.latest(fixed.projectId, fixed.nodeId)!
+      const current = this.store.byTask(fixed.projectId, fixed.taskId)!
       if (controller.signal.aborted && current.state !== 'cancelled') {
         const code = controller.signal.reason instanceof AgentRuntimeError
           ? controller.signal.reason.code
@@ -654,7 +645,7 @@ export class FlowCoordinatorHost {
       )
       return this.reply(current)
     } catch (error) {
-      const current = this.store.latest(fixed.projectId, fixed.nodeId)!
+      const current = this.store.byTask(fixed.projectId, fixed.taskId)!
       if (current.state !== 'cancelled') {
         const abortCode = controller.signal.aborted && controller.signal.reason instanceof AgentRuntimeError
           ? controller.signal.reason.code
@@ -678,8 +669,8 @@ export class FlowCoordinatorHost {
       throw error
     } finally {
       clearTimeout(deadlineTimer)
-      this.active.delete(fixed.taskId)
-      this.terminalEvents.delete(fixed.taskId)
+      this.active.delete(taskKey(fixed))
+      this.terminalEvents.delete(taskKey(fixed))
     }
   }
   private async step(
@@ -688,7 +679,7 @@ export class FlowCoordinatorHost {
     model: AgentModelPort | null,
     signal: AbortSignal
   ): Promise<boolean> {
-    const stored = this.store.latest(run.projectId, run.nodeId)!
+    const stored = this.store.byTask(run.projectId, run.taskId)!
     if (signal.aborted || stored.state === 'cancelled') return false
     this.ensureBudget(run)
     this.check(run)
@@ -803,7 +794,7 @@ export class FlowCoordinatorHost {
       } catch (error) {
         pendingFailure ??= error
       }
-      if (signal.aborted || this.store.latest(run.projectId, run.nodeId)!.state === 'cancelled')
+      if (signal.aborted || this.store.byTask(run.projectId, run.taskId)!.state === 'cancelled')
         return false
     }
     if (pendingFailure) throw pendingFailure
@@ -874,9 +865,8 @@ export class FlowCoordinatorHost {
       for (const child of queuedChildren)
         child.state = firstWaveIds.has(child.nodeId) ? 'ready' : 'queued'
       this.store.save(run)
-      const firstWave = queuedChildren.filter((child) => firstWaveIds.has(child.nodeId))
-      const waiting = await this.executeAssignmentWave(run, firstWave, prepared, signal)
-      if (signal.aborted || this.store.latest(run.projectId, run.nodeId)!.state === 'cancelled')
+      const waiting = await this.executeAssignmentWave(run, queuedChildren, prepared, signal)
+      if (signal.aborted || this.store.byTask(run.projectId, run.taskId)!.state === 'cancelled')
         return false
       if (waiting) return this.wait(run, 'human.wait')
       return true
@@ -900,7 +890,14 @@ export class FlowCoordinatorHost {
           }
           return new Set(config.gatedNodeIds ?? [])
         }) ?? []
-    for (const id of run.childIds.filter((id) => !run.children.some((c) => c.nodeId === id))) {
+    const pendingScopes = new Map<string, ReadonlySet<string>>()
+    for (const id of run.childIds) {
+      if (run.children.some((child) => child.nodeId === id && child.state === 'completed')) continue
+      const config = AgentNodeConfigSchema.parse(JSON.parse(shape(scopeFile, id).props.config))
+      pendingScopes.set(id, new Set([id, ...config.allowedNodeIds]))
+    }
+    for (const id of readyAssignmentIds(scopeFile, pendingScopes)) {
+      if (run.children.some((child) => child.nodeId === id)) continue
       if (pendingGates.some((gates) => gates.has(id))) continue
       try {
         const child = this.specialists.describeAssignment(
@@ -908,7 +905,7 @@ export class FlowCoordinatorHost {
             ...input,
             nodeId: id,
             action: 'start',
-            requestId: hash([run.taskId, id])
+            requestId: hash([run.taskId, id, ...(run.reworkRound ? [run.reworkRound] : [])])
           },
           true
         )
@@ -948,9 +945,9 @@ export class FlowCoordinatorHost {
       })
     )
     this.check(run)
-    if (signal.aborted || this.store.latest(run.projectId, run.nodeId)!.state === 'cancelled')
+    if (signal.aborted || this.store.byTask(run.projectId, run.taskId)!.state === 'cancelled')
       return false
-    if (this.store.latest(run.projectId, run.nodeId)!.paused) {
+    if (this.store.byTask(run.projectId, run.taskId)!.paused) {
       run.decisionPending = false
       return this.wait(run, 'flow.paused')
     }
@@ -1080,9 +1077,8 @@ export class FlowCoordinatorHost {
         )
       )
     }
-    const initialWave = children.filter((child) => firstWaveIds.has(child.nodeId))
-    const waiting = await this.executeAssignmentWave(run, initialWave, prepared, signal)
-    if (signal.aborted || this.store.latest(run.projectId, run.nodeId)!.state === 'cancelled')
+    const waiting = await this.executeAssignmentWave(run, children, prepared, signal)
+    if (signal.aborted || this.store.byTask(run.projectId, run.taskId)!.state === 'cancelled')
       return false
     if (waiting) return this.wait(run, 'human.wait')
     return true
@@ -2048,7 +2044,7 @@ export class FlowCoordinatorHost {
       },
       signal
     )
-    if (signal.aborted || this.store.latest(run.projectId, run.nodeId)!.state === 'cancelled')
+    if (signal.aborted || this.store.byTask(run.projectId, run.taskId)!.state === 'cancelled')
       return false
     if (receipt.state === 'skipped' && node.type === 'composite') {
       const pending = findCompositeCommandWait(this.db, run.projectId, taskId, next.nodeId)
@@ -2196,7 +2192,7 @@ export class FlowCoordinatorHost {
         signal
       )
     } catch (error) {
-      if (signal.aborted || this.store.latest(run.projectId, run.nodeId)!.state === 'cancelled') {
+      if (signal.aborted || this.store.byTask(run.projectId, run.taskId)!.state === 'cancelled') {
         child.state = 'cancelled'
         this.store.save(run)
         return false
@@ -2208,7 +2204,7 @@ export class FlowCoordinatorHost {
         'graph-human-task'
       )
     }
-    if (signal.aborted || this.store.latest(run.projectId, run.nodeId)!.state === 'cancelled')
+    if (signal.aborted || this.store.byTask(run.projectId, run.taskId)!.state === 'cancelled')
       return false
     if (receipt.state === 'committed') {
       child.state = 'completed'
@@ -2226,7 +2222,7 @@ export class FlowCoordinatorHost {
     if (receipt.state === 'cancelled') {
       child.state = 'cancelled'
       this.store.save(run)
-      if (signal.aborted || this.store.latest(run.projectId, run.nodeId)!.state === 'cancelled')
+      if (signal.aborted || this.store.byTask(run.projectId, run.taskId)!.state === 'cancelled')
         return false
       throw new AgentRuntimeError(receipt.code ?? 'AGENT_CANCELLED', 'graph-human-task')
     }
@@ -2555,7 +2551,7 @@ export class FlowCoordinatorHost {
       .get(run.projectId, run.taskId) || run.children.some((child) => this.db.prepare(
       "SELECT 1 FROM flow_commands WHERE project_id=? AND task_id=? AND state IN ('pending','unknown') LIMIT 1"
     ).get(run.projectId, child.taskId))
-    const blockedReason = this.active.has(run.taskId)
+    const blockedReason = this.active.has(taskKey(run))
       ? 'AGENT_TASK_BUSY'
       : !['completed', 'waiting', 'blocked'].includes(run.state)
         ? 'FLOW_STAGE_REWORK_BUSY'
@@ -2670,60 +2666,94 @@ export class FlowCoordinatorHost {
     prepared: Map<string, AgentTaskSnapshot>,
     signal: AbortSignal
   ): Promise<boolean> {
-    const replies = await Promise.allSettled(
-      children.map((child) =>
-        AsyncLocalStorageProviderSingleton.runWithConfig(
+    // A full conflict-free wave is independent of the configured execution cap.
+    // Never admit a later overlapping/dependent target until the earlier wave publishes.
+    const independent = new Set(
+      assignmentWaves(children, prepared, this.check(run), 4)[0]?.map((item) => item.nodeId)
+    )
+    const eligible = children.filter((child) => independent.has(child.nodeId))
+    const capacity = Math.max(1, Math.min(4, run.config.maxParallelTasks ?? 1))
+    type Child = CoordinationRun['children'][number]
+    type Settlement = { child: Child; reply: FlowAgentReply } | { child: Child; error: unknown }
+    const active = new Map<string, Promise<Settlement>>()
+    const completed = new Map<string, FlowAgentReply>()
+    const launch = async (child: Child): Promise<Settlement> => {
+      try {
+        const reply = await AsyncLocalStorageProviderSingleton.runWithConfig(
           {},
           () => {
             if (signal.aborted) throw new AgentRuntimeError('AGENT_CANCELLED', 'handoff')
             return this.specialists.runAssignment(
               {
-                projectId: run.projectId,
-                action: 'start',
-                nodeId: child.nodeId,
-                requestId: child.taskId,
-                expectedTaskId: child.taskId,
-                traceId: run.traceId,
-                spanId: run.spanId
+                projectId: run.projectId, action: 'start', nodeId: child.nodeId,
+                requestId: child.taskId, expectedTaskId: child.taskId,
+                traceId: run.traceId, spanId: run.spanId
               },
-              child,
-              run.taskId,
-              prepared.get(child.nodeId)
+              child, run.taskId, prepared.get(child.nodeId)
             )
           },
           true
         )
-      )
-    )
-    if (signal.aborted || this.store.latest(run.projectId, run.nodeId)!.state === 'cancelled')
-      return false
-    let failure: unknown
-    for (const [index, result] of replies.entries()) {
-      const child = children[index]!
-      if (result.status === 'rejected') {
-        child.state = 'blocked'
-        failure ??= result.reason
-        this.store.save(run)
-        continue
+        return { child, reply }
+      } catch (error) {
+        return { child, error }
       }
-      const reply = result.value
-      child.state = reply.task.state
-      child.outputs = reply.refs
+    }
+    let failure: unknown
+    let waiting = false
+    let next = 0
+    const cancelled = (): boolean =>
+      signal.aborted || this.store.byTask(run.projectId, run.taskId)?.state === 'cancelled'
+    do {
+      const stored = this.store.byTask(run.projectId, run.taskId)
+      if (!stored || signal.aborted || stored.state === 'cancelled') return false
+      while (!failure && !waiting && !stored.paused && next < eligible.length && active.size < capacity) {
+        const child = eligible[next++]
+        try {
+          this.ensureBudget(run)
+          this.check(run)
+          if (child.state !== 'ready') {
+            child.state = 'ready'
+            this.store.save(run)
+          }
+          active.set(child.taskId, launch(child))
+        } catch (error) {
+          failure = error
+        }
+      }
+      if (!active.size) break
+      const result = await Promise.race(active.values())
+      if (cancelled()) return false
+      const child = result.child
+      active.delete(child.taskId)
+      if ('error' in result) {
+        child.state = 'blocked'
+        failure ??= result.error ?? new AgentRuntimeError('FLOW_CHILD_BLOCKED', 'handoff')
+      } else {
+        child.state = result.reply.task.state
+        child.outputs = result.reply.refs
+        if (child.state === 'completed') completed.set(child.taskId, result.reply)
+        else if (child.state === 'waiting') waiting = true
+        else failure ??= new AgentRuntimeError(result.reply.task.code ?? 'FLOW_CHILD_BLOCKED', 'handoff')
+      }
       this.store.save(run)
+    } while (active.size || next < eligible.length)
+    // Keep visible publication and state-machine events in declaration order even
+    // when later branches free a slot before a slower earlier branch.
+    for (const child of eligible) {
+      const reply = completed.get(child.taskId)
+      if (!reply) continue
+      if (cancelled()) return false
       try {
-        if (child.state === 'completed') {
-          await this.publishChild(run, child.nodeId, reply, signal)
-          this.emitTrustedEvent(run, `${child.taskId}:completed`, 'agent.completed', run.revision)
-        } else if (child.state !== 'waiting')
-          throw new AgentRuntimeError(reply.task.code ?? 'FLOW_CHILD_BLOCKED', 'handoff')
+        await this.publishChild(run, child.nodeId, reply, signal)
+        if (cancelled()) return false
+        this.emitTrustedEvent(run, `${child.taskId}:completed`, 'agent.completed', run.revision)
       } catch (error) {
         failure ??= error
       }
-      if (signal.aborted || this.store.latest(run.projectId, run.nodeId)!.state === 'cancelled')
-        return false
     }
     if (failure) throw failure
-    return children.some((child) => child.state === 'waiting')
+    return waiting
   }
 
   /** Read saved execution facts first; restoration republishes only already committed results. */
@@ -2735,7 +2765,7 @@ export class FlowCoordinatorHost {
       run.waitRevision !== input.expectedWaitRevision
     )
       throw new AgentRuntimeError('RESUME_CONFLICT', 'recovery')
-    if (this.active.has(run.taskId)) throw new AgentRuntimeError('AGENT_TASK_BUSY', 'recovery')
+    if (this.active.has(taskKey(run))) throw new AgentRuntimeError('AGENT_TASK_BUSY', 'recovery')
     const terminalOnEntry = terminal(run)
     const context = {
       projectId: run.projectId,
@@ -2746,7 +2776,8 @@ export class FlowCoordinatorHost {
     }
     let failed = false
     const controller = new AbortController()
-    this.active.set(run.taskId, controller)
+    this.active.set(taskKey(run), controller)
+    this.activeRequests.set(controller, input.requestId)
     emitGatewayEvent('agent.coordination.started', '主控执行事实核对开始', context, {
       attributes: { phase: input.action, resumesTraceId: run.traceId }
     })
@@ -3019,7 +3050,7 @@ export class FlowCoordinatorHost {
       return this.reply(run)
     } catch (error) {
       failed = true
-      const current = this.store.latest(run.projectId, run.nodeId)
+      const current = this.store.byTask(run.projectId, run.taskId)
       if (current?.state === 'cancelled') {
         this.emitCoordinationTerminal(current, 'cancelled', context, {
           phase: input.action,
@@ -3039,10 +3070,10 @@ export class FlowCoordinatorHost {
       })
       throw error
     } finally {
-      this.active.delete(run.taskId)
-      this.terminalEvents.delete(run.taskId)
+      this.active.delete(taskKey(run))
+      this.terminalEvents.delete(taskKey(run))
       if (!failed && !terminalOnEntry) {
-        const current = this.store.latest(run.projectId, run.nodeId) ?? run
+        const current = this.store.byTask(run.projectId, run.taskId) ?? run
         this.emitCoordinationTerminal(
           current,
           current.state === 'cancelled' ? 'cancelled' : current.state === 'failed' ? 'failed' : 'completed',

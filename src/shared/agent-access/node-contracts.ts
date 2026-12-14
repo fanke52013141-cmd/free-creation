@@ -140,7 +140,7 @@ export const NODE_CONFIG_GUIDES: Readonly<Partial<Record<string, NodeConfigGuide
     example: { system: '你是专业分镜编剧，输出精炼画面描述。', mode: 'text', temperature: 0.7 }
   },
   iterate: {
-    summary: '连入 in-list（JSON 数组）；onFailure 支持 skip/fail/retry，runMode 支持 all/resume/failed/changed，concurrency 1-4。',
+    summary: '连入 in-list（JSON 数组）；onFailure 支持 skip/fail/retry，runMode 支持 all/resume/failed/changed，concurrency 1-4。恢复需唯一非空字符串 id 和兼容版本；计费循环体（含 single）须用户确认。',
     example: { onFailure: 'skip', maxRetries: 1, limit: 0, runMode: 'all', concurrency: 1 }
   },
   speech: {

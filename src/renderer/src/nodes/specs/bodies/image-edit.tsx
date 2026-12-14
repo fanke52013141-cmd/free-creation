@@ -33,12 +33,7 @@ import { ModalShell } from '../../../components/ModalShell'
 import { AppSelect } from '../../../components/AppSelect'
 import './image-edit-model-row.css'
 import { mediaUrl, type NodeBodyProps, type NodeSettingsProps } from '../../registry'
-import {
-  ModelSelect,
-  NoModelHint,
-  useSourceWiringNotice,
-  useStoredNodeConfig
-} from './shared'
+import { ModelSelect, NoModelHint, useSourceWiringNotice, useStoredNodeConfig } from './shared'
 import './node-workbench.css'
 
 const COLORS: Array<{ id: ImageEditColor; label: string }> = [
@@ -227,8 +222,13 @@ function ImageEditEditorCore({
   editor,
   projectId,
   workbench = false,
-  onRunSubmitted
-}: NodeSettingsProps & { workbench?: boolean; onRunSubmitted?: () => void }): React.JSX.Element {
+  onRunSubmitted,
+  onLabelEditing
+}: NodeSettingsProps & {
+  workbench?: boolean
+  onRunSubmitted?: () => void
+  onLabelEditing?: (editing: boolean) => void
+}): React.JSX.Element {
   const previewRef = useRef<HTMLDivElement>(null)
   const textEntryRef = useRef<HTMLInputElement>(null)
   const draft = useRef<ImageEditAnnotation | null>(null)
@@ -247,13 +247,14 @@ function ImageEditEditorCore({
   const config = overlay ?? docConfig
   const [storedTool, setStoredTool] = useState<ImageEditTool>('arrow')
   const [color, setColor] = useState<ImageEditColor>('red')
-  const [aspect, setAspect] = useState(16 / 10)
+  const [loadedImage, setLoadedImage] = useState<{ path: string; aspect: number } | null>(null)
   const [busy, setBusy] = useState(false)
   const [redoAnnotations, setRedoAnnotations] = useState<ImageEditAnnotation[]>([])
   const [textEntry, setTextEntry] = useState<{ point: ImageEditPoint; value: string } | null>(null)
   const [brushSize, setBrushSize] = useState(4)
   const [selectedMoveTarget, setSelectedMoveTarget] = useState<MoveTarget | null>(null)
   const source = gatherUpstreamMedia(editor, shape.id, 'in-image', 'image')
+  const aspect = loadedImage && loadedImage.path === source?.mediaPath ? loadedImage.aspect : null
   const noSourceLine = useSourceWiringNotice(editor, shape.id, 'in-image', '原图')
   const providers = useGatewayStore((s) => s.providers)
   const options = modelsByModality(providers, 'image')
@@ -521,123 +522,168 @@ function ImageEditEditorCore({
       ) : (
         <>
           <div
-            ref={previewRef}
             className={`image-edit-preview tool-${tool}`}
-            style={{ aspectRatio: aspect }}
-            onPointerDown={start}
-            onPointerMove={move}
-            onPointerUp={finish}
-            onPointerCancel={finish}
+            style={{ aspectRatio: aspect ?? 16 / 10 }}
           >
             <img
               src={mediaUrl(source.mediaPath)}
               alt="待修改原图"
               draggable={false}
               onLoad={(e) => {
-                if (e.currentTarget.naturalWidth)
-                  setAspect(e.currentTarget.naturalWidth / e.currentTarget.naturalHeight)
+                const { naturalWidth, naturalHeight } = e.currentTarget
+                if (naturalWidth && naturalHeight)
+                  setLoadedImage({ path: source.mediaPath, aspect: naturalWidth / naturalHeight })
               }}
             />
-            <svg className="image-edit-overlay" viewBox="0 0 100 100" preserveAspectRatio="none">
-              {config.mask?.enabled &&
-                config.mask.strokes.map((stroke, index) => (
-                  <polyline
-                    key={`mask-${index}`}
-                    points={stroke.map((p) => `${p.x * 100},${p.y * 100}`).join(' ')}
-                    className={`image-edit-mask-mark ${sameMoveTarget(selectedMoveTarget, { kind: 'mask', index }) ? 'selected' : ''}`}
-                    style={{ strokeWidth: Math.max(1, (config.mask?.brushSize ?? 0.08) * 100) }}
-                  />
-                ))}
-              {config.annotations.map((a) => {
-                const pts = a.points.map((p) => `${p.x * 100},${p.y * 100}`).join(' ')
-                const selected = sameMoveTarget(selectedMoveTarget, {
-                  kind: 'annotation',
-                  id: a.id
-                })
-                if (a.type === 'rect') {
-                  const rect = normalizedRect(a.points)
-                  if (rect)
-                    return (
-                      <rect
-                        key={a.id}
-                        {...rect}
-                        rx="1.5"
-                        ry="1.5"
-                        className={`image-edit-mark ${a.color} ${selected ? 'selected' : ''}`}
-                        style={{ fill: 'none', strokeWidth: a.strokeWidth ?? 3 }}
-                      />
-                    )
-                }
-                if (a.type === 'text') {
-                  const x = a.points[0].x * 100
-                  const y = a.points[0].y * 100
-                  return (
-                    <g key={a.id} className={`image-edit-text-group ${selected ? 'selected' : ''}`}>
-                      <text x={x} y={y} className={`image-edit-text ${a.color}`}>
-                        {a.text}
-                      </text>
-                    </g>
-                  )
-                }
-                if (a.type === 'arrow') {
-                  const arrowInfo = arrowHead(a.points, a.strokeWidth ?? 3)
-                  return (
-                    <g key={a.id} className={selected ? 'selected' : ''}>
-                      <line
-                        x1={a.points[0].x * 100}
-                        y1={a.points[0].y * 100}
-                        x2={arrowInfo ? arrowInfo.lineEnd.x : a.points[a.points.length - 1].x * 100}
-                        y2={arrowInfo ? arrowInfo.lineEnd.y : a.points[a.points.length - 1].y * 100}
-                        className={`image-edit-mark ${a.color} ${selected ? 'selected' : ''}`}
-                        style={{ strokeWidth: a.strokeWidth ?? 3, strokeLinecap: 'round' }}
-                      />
-                      {arrowInfo ? (
-                        <polygon
-                          points={arrowInfo.polygon}
-                          className={`image-edit-arrow-head ${a.color} ${selected ? 'selected' : ''}`}
+            {/* 与 object-fit:contain 共用实际图像边界。留白不接受起笔，移动时依靠指针捕获在边缘截断。 */}
+            {aspect && (
+              <div className="image-edit-frame">
+                <div
+                  className="image-edit-plane"
+                  ref={previewRef}
+                  style={{
+                    width: `min(100%, calc(100cqh * ${aspect}))`,
+                    height: `min(100%, calc(100cqw / ${aspect}))`
+                  }}
+                  onPointerDown={start}
+                  onPointerMove={move}
+                  onPointerUp={finish}
+                  onPointerCancel={finish}
+                >
+                  <svg
+                    className="image-edit-overlay"
+                    viewBox="0 0 100 100"
+                    preserveAspectRatio="none"
+                  >
+                    {config.mask?.enabled &&
+                      config.mask.strokes.map((stroke, index) => (
+                        <polyline
+                          key={`mask-${index}`}
+                          points={stroke.map((p) => `${p.x * 100},${p.y * 100}`).join(' ')}
+                          className={`image-edit-mask-mark ${sameMoveTarget(selectedMoveTarget, { kind: 'mask', index }) ? 'selected' : ''}`}
+                          style={{
+                            strokeWidth: Math.max(1, (config.mask?.brushSize ?? 0.08) * 100)
+                          }}
                         />
-                      ) : null}
-                    </g>
-                  )
-                }
-                return (
-                  <polyline
-                    key={a.id}
-                    points={pts}
-                    className={`image-edit-mark ${a.color} ${selected ? 'selected' : ''}`}
-                    style={{
-                      strokeWidth: a.strokeWidth ?? 3,
-                      strokeLinecap: 'round',
-                      strokeLinejoin: 'round'
-                    }}
-                  />
-                )
-              })}
-            </svg>
-            {textEntry && (
-              <input
-                ref={textEntryRef}
-                className="image-edit-text-entry"
-                style={{ left: `${textEntry.point.x * 100}%`, top: `${textEntry.point.y * 100}%` }}
-                value={textEntry.value}
-                aria-label="输入图片标注文字"
-                placeholder="输入文字后回车"
-                onPointerDown={(event) => event.stopPropagation()}
-                onChange={(event) =>
-                  setTextEntry((current) =>
-                    current ? { ...current, value: event.target.value.slice(0, 120) } : current
-                  )
-                }
-                onBlur={commitTextEntry}
-                onKeyDown={(event) => {
-                  event.stopPropagation()
-                  if (event.key === 'Enter') {
-                    event.preventDefault()
-                    commitTextEntry()
-                  }
-                  if (event.key === 'Escape') setTextEntry(null)
-                }}
-              />
+                      ))}
+                    {config.annotations.map((a) => {
+                      const pts = a.points.map((p) => `${p.x * 100},${p.y * 100}`).join(' ')
+                      const selected = sameMoveTarget(selectedMoveTarget, {
+                        kind: 'annotation',
+                        id: a.id
+                      })
+                      if (a.type === 'rect') {
+                        const rect = normalizedRect(a.points)
+                        if (rect)
+                          return (
+                            <rect
+                              key={a.id}
+                              {...rect}
+                              rx="1.5"
+                              ry="1.5"
+                              className={`image-edit-mark ${a.color} ${selected ? 'selected' : ''}`}
+                              style={{ fill: 'none', strokeWidth: a.strokeWidth ?? 3 }}
+                            />
+                          )
+                      }
+                      if (a.type === 'text') {
+                        const x = a.points[0].x * 100
+                        const y = a.points[0].y * 100
+                        return (
+                          <g
+                            key={a.id}
+                            className={`image-edit-text-group ${selected ? 'selected' : ''}`}
+                          >
+                            <text x={x} y={y} className={`image-edit-text ${a.color}`}>
+                              {a.text}
+                            </text>
+                          </g>
+                        )
+                      }
+                      if (a.type === 'arrow') {
+                        const arrowInfo = arrowHead(a.points, a.strokeWidth ?? 3)
+                        return (
+                          <g key={a.id} className={selected ? 'selected' : ''}>
+                            <line
+                              x1={a.points[0].x * 100}
+                              y1={a.points[0].y * 100}
+                              x2={
+                                arrowInfo
+                                  ? arrowInfo.lineEnd.x
+                                  : a.points[a.points.length - 1].x * 100
+                              }
+                              y2={
+                                arrowInfo
+                                  ? arrowInfo.lineEnd.y
+                                  : a.points[a.points.length - 1].y * 100
+                              }
+                              className={`image-edit-mark ${a.color} ${selected ? 'selected' : ''}`}
+                              style={{ strokeWidth: a.strokeWidth ?? 3, strokeLinecap: 'round' }}
+                            />
+                            {arrowInfo ? (
+                              <polygon
+                                points={arrowInfo.polygon}
+                                className={`image-edit-arrow-head ${a.color} ${selected ? 'selected' : ''}`}
+                              />
+                            ) : null}
+                          </g>
+                        )
+                      }
+                      return (
+                        <polyline
+                          key={a.id}
+                          points={pts}
+                          className={`image-edit-mark ${a.color} ${selected ? 'selected' : ''}`}
+                          style={{
+                            strokeWidth: a.strokeWidth ?? 3,
+                            strokeLinecap: 'round',
+                            strokeLinejoin: 'round'
+                          }}
+                        />
+                      )
+                    })}
+                  </svg>
+                  {textEntry && (
+                    <input
+                      ref={textEntryRef}
+                      className="image-edit-text-entry"
+                      style={{
+                        left: `clamp(0px, ${textEntry.point.x * 100}%, 100% - 180px)`,
+                        top: `clamp(15px, ${textEntry.point.y * 100}%, 100% - 15px)`
+                      }}
+                      value={textEntry.value}
+                      aria-label="输入图片标注文字"
+                      placeholder="输入文字后回车"
+                      onPointerDown={(event) => event.stopPropagation()}
+                      onChange={(event) =>
+                        setTextEntry((current) =>
+                          current
+                            ? { ...current, value: event.target.value.slice(0, 120) }
+                            : current
+                        )
+                      }
+                      onFocus={() => onLabelEditing?.(true)}
+                      onBlur={() => {
+                        onLabelEditing?.(false)
+                        commitTextEntry()
+                      }}
+                      onKeyDown={(event) => {
+                        event.stopPropagation()
+                        if (event.nativeEvent.isComposing) return
+                        if (event.key === 'Enter') {
+                          onLabelEditing?.(false)
+                          event.preventDefault()
+                          commitTextEntry()
+                        }
+                        if (event.key === 'Escape') {
+                          onLabelEditing?.(false)
+                          setTextEntry(null)
+                        }
+                      }}
+                    />
+                  )}
+                </div>
+              </div>
             )}
           </div>
           <div className="image-edit-tools">
@@ -871,13 +917,8 @@ function ImageEditWorkbench({
   onClose: () => void
 }): React.JSX.Element {
   const projectId = useAppStore((s) => s.currentProject)?.id ?? ''
-  useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent): void => {
-      if (event.key === 'Escape') onClose()
-    }
-    window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
-  }, [onClose])
+  // Esc 由 ModalShell 仲裁：下拉、标注文字编辑、工作台逐层退出。
+  const [editingLabel, setEditingLabel] = useState(false)
   return createPortal(
     <ModalShell
       size="xl"
@@ -885,6 +926,7 @@ function ImageEditWorkbench({
       ariaLabel="P图工作台"
       className="image-edit-workbench"
       bodyClassName="modal-shell-body--flush"
+      closeOnEscape={!editingLabel}
       onClose={onClose}
     >
       {/* 2026-11-21 弹窗统一：壳换 ModalShell（image-edit-workbench 类供 QA 脚本定位）。 */}
@@ -895,6 +937,7 @@ function ImageEditWorkbench({
           projectId={projectId}
           workbench
           onRunSubmitted={onClose}
+          onLabelEditing={setEditingLabel}
         />
       </div>
     </ModalShell>,

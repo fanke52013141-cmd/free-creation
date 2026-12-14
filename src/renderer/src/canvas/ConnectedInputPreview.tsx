@@ -295,15 +295,20 @@ export function ConnectedInputPreview({
           theme.getPropertyValue(name)
         ])
       )
-      // Anchor the bottom edge so asynchronously loaded media always grows upward.
+      // 保留与触发项相邻的边；上方不足时向下展开，避免 +N 列表被压成半行。
+      const limit = imagePreview ? 315 : 420
       const bottomEdge = Math.min(anchor.top - 8, window.innerHeight - 8)
+      const topEdge = Math.max(8, anchor.bottom + 8)
       const spaceAbove = Math.max(0, bottomEdge - 8)
+      const spaceBelow = Math.max(0, window.innerHeight - topEdge - 8)
+      const below = spaceAbove < limit && spaceBelow > spaceAbove
+      const available = below ? spaceBelow : spaceAbove
       setPosition({
         ...colors,
-        '--ref-fullview-max': `${Math.min(imagePreview ? 315 : 420, spaceAbove)}px`,
-        visibility: spaceAbove >= 20 ? 'visible' : 'hidden',
+        '--ref-fullview-max': `${Math.min(limit, available)}px`,
+        visibility: available >= 20 ? 'visible' : 'hidden',
         left: Math.max(8, Math.min(anchor.left, window.innerWidth - panelWidth - 8)),
-        bottom: window.innerHeight - bottomEdge
+        ...(below ? { top: topEdge } : { bottom: window.innerHeight - bottomEdge })
       })
     }
     const observer = new ResizeObserver(place)

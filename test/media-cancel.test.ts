@@ -396,3 +396,36 @@ describe('主进程媒体作业作用域', () => {
     await expect(runWithMediaScope(null, async () => 'legacy')).resolves.toBe('legacy')
   })
 })
+
+describe('parallel media cancellation ownership', () => {
+  it('keeps a scope alive between jobs and kills registrations made after cancellation', async () => {
+    const key = mediaScopeKey('project', 'node')
+    const kill = vi.fn()
+    const late = vi.fn()
+    await runWithMediaScope(key, async () => {
+      await runWithMediaScope(key, async () => {})
+      trackMediaJob(kill)
+      expect(cancelMediaJobs(key)).toBe(1)
+      expect(isMediaCancelled()).toBe(true)
+      trackMediaJob(late)
+    })
+    expect(kill).toHaveBeenCalledOnce()
+    expect(late).toHaveBeenCalledOnce()
+    expect(cancelMediaJobs(key)).toBe(0)
+    await runWithMediaScope(key, async () => expect(isMediaCancelled()).toBe(false))
+  })
+  it('does not signal another execution of the same node', async () => {
+    const a = mediaScopeKey('p', 'node', 'exec-A')
+    const b = mediaScopeKey('p', 'node', 'exec-B')
+    const kill = vi.fn()
+    await runWithMediaScope(a, async () => {
+      trackMediaJob(kill)
+      await runWithMediaScope(b, async () => {
+        expect(cancelMediaJobs(a)).toBe(1)
+        expect(isMediaCancelled()).toBe(false)
+      })
+      expect(isMediaCancelled()).toBe(true)
+    })
+    expect(kill).toHaveBeenCalledOnce()
+  })
+})

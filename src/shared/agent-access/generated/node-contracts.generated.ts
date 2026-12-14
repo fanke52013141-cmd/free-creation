@@ -1416,7 +1416,7 @@ export const GENERATED_NODE_CONTRACTS: NodeContractRecord[] = [
     "typeId": "iterate",
     "contractVersion": 2,
     "label": "循环",
-    "description": "按顺序逐项运行循环体，并汇总结果。",
+    "description": "按并发上限逐项运行循环体，按列表顺序汇总结果。",
     "category": "data",
     "creatable": true,
     "defaultSize": {
@@ -1437,7 +1437,7 @@ export const GENERATED_NODE_CONTRACTS: NodeContractRecord[] = [
           "required": true,
           "cardinality": "one",
           "name": "列表",
-          "description": "列表项按顺序逐个运行连接的循环体。",
+          "description": "各列表项独立运行循环体，按输入顺序汇总。",
           "schema": "list.items@1"
         }
       ],

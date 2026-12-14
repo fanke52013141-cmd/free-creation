@@ -19,3 +19,16 @@
   padding-inline: 8px;
   white-space: nowrap;
 }
+
+/* 侧栏没有工作台的横向空间，不能把模型和另外两项硬塞进一行。 */
+.image-edit-settings:not(.image-edit-settings-workbench) .image-edit-model-row.gen-row {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.image-edit-settings:not(.image-edit-settings-workbench) .image-edit-model-row.gen-row > .gen-select {
+  width: 100%;
+  min-width: 0;
+}
+.image-edit-settings:not(.image-edit-settings-workbench) .image-edit-model-row.gen-row > .gen-select:first-child {
+  grid-column: 1 / -1;
+}

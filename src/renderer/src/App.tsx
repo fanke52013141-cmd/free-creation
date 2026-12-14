@@ -9,101 +9,17 @@ import { TopNotice } from './components/TopNotice'
 import { ConfirmDialog } from './components/ConfirmDialog'
 import { ProviderSettingsPanel } from './gateway/ProviderSettingsPanel'
 import { ModelCatalogPanel } from './gateway/ModelCatalogPanel'
+import { desktopOwner } from './canvas/desktop-routing'
+import { prepareCanvasDeparture } from './canvas/canvas-navigation'
 import { ensureCanvasSaved } from './canvas/flow-asset-actions'
 import { useEditorStore } from './stores/editor'
 import { useSaveCoordinator } from './stores/save-coordinator'
 import { useGatewayStore } from './stores/gateway'
-import { runCompositeIsolated } from './composite/run-composite'
+import { handleHeadlessCompositeExecute } from './composite/headless-execute'
 import { runNodeManually } from './engine/executor'
-import type { ContractInputMap, NodeValuePacket } from '@shared/engine/inputs'
-import type { NodeValue } from '@shared/engine/values'
-import type { PortType } from '@shared/types'
-import type { Editor, TLShapeId } from 'tldraw'
-import type { DesktopRequest } from '@shared/agent-access/desktop'
+import type { TLShapeId } from 'tldraw'
 
 type BootState = { kind: 'loading' } | { kind: 'ready' } | { kind: 'failed'; message: string }
-
-/** NodeValue → 端口类型（headless 输入包构造用）。 */
-function nodeValuePortType(value: NodeValue): PortType {
-  switch (value.kind) {
-    case 'text':
-      return 'text'
-    case 'markdown':
-      return 'markdown'
-    case 'json':
-      return 'json'
-    case 'image':
-      return 'image'
-    case 'video':
-      return 'video'
-    case 'audio':
-      return 'audio'
-    case 'file':
-      return 'file'
-    default:
-      return 'any'
-  }
-}
-
-/**
- * headless 节点流执行受理（脱离项目/画布）：立即回执释放 desktop 写入槽，
- * 隔离 editor 异步运行，终态与输出经运行台账（composite.run.get）回填。
- * 与画布执行共用 runCompositeIsolated，输出契约一致。
- */
-async function handleHeadlessCompositeExecute(request: DesktopRequest): Promise<void> {
-  const reply = (ok: boolean, errorCode?: string): void => {
-    window.api.replyLocalAgentDesktop({
-      requestId: request.requestId,
-      projectId: request.projectId,
-      ok,
-      graphVersion: 0,
-      ...(ok ? {} : { validated: true, ...(errorCode ? { errorCode } : {}) })
-    })
-  }
-  try {
-    if (Date.now() >= request.expiresAt) throw new Error('REQUEST_EXPIRED')
-    const manifest = request.compositeManifest
-    if (!manifest) throw new Error('MANIFEST_MISSING')
-    await useGatewayStore.getState().load()
-    const providers = useGatewayStore.getState().providers
-    const runId = request.ownRunId ?? ''
-    const inputs = new Map<string, NodeValuePacket[]>()
-    for (const entry of request.compositeInputs ?? []) {
-      const value = entry.value as NodeValue
-      const packet: NodeValuePacket = {
-        type: nodeValuePortType(value),
-        value,
-        source: { nodeId: 'headless-input', portId: entry.portId, runId },
-        createdAt: Date.now()
-      }
-      const list = inputs.get(entry.portId) ?? []
-      list.push(packet)
-      inputs.set(entry.portId, list)
-    }
-    reply(true)
-    void runCompositeIsolated(null as unknown as Editor, request.projectId, providers, {
-      manifest,
-      inputs: inputs as ContractInputMap,
-      ownRunId: runId || undefined,
-      headless: true,
-      // W4 受控重试：公开输入值/重试链随运行创建原子落盘。
-      inputValues: request.compositeInputValues,
-      retryOf: request.compositeRetryOf,
-      // AF-07：人工等待续跑——复用 runId、消费已满足提交、跳过已完成步骤。
-      resumeRunId: request.compositeResumeRunId,
-      humanSubmissions: request.compositeHumanSubmissions as
-        | Record<string, import('@shared/agent-flow/node-contracts').HumanTaskValue>
-        | undefined,
-      completedSteps: request.compositeCompletedSteps,
-      stepOutputs: request.compositeStepOutputs as
-        Record<string, { nodeResult: string | null; nodeExtra?: string; humanTask?: string; nodeRun: unknown }> | undefined
-    }).catch(() => {
-      // 失败已由 runCompositeIsolated 写入台账；此处仅兜底未捕获异常。
-    })
-  } catch (error) {
-    reply(false, error instanceof Error ? error.message.slice(0, 80) : 'HEADLESS_EXECUTE_FAILED')
-  }
-}
 
 class AppErrorBoundary extends Component<{ children: ReactNode }, { error: Error | null }> {
   state: { error: Error | null } = { error: null }
@@ -161,15 +77,18 @@ function Content(): React.JSX.Element {
   useEffect(() => {
     if (bootState.kind !== 'ready') return
     return window.api.onLocalAgentDesktopRequest?.((request) => {
+      if (desktopOwner(request.action) !== 'app') return
       if (request.action === 'resume-composite-canvas') {
         void (async () => {
+          let started = false
           const reply = (ok: boolean, errorCode?: string): void => {
             window.api.replyLocalAgentDesktop({
               requestId: request.requestId,
               projectId: request.projectId,
               ok,
-              graphVersion: 0,
-              ...(ok ? {} : { validated: true, ...(errorCode ? { errorCode } : {}) })
+              graphVersion: useSaveCoordinator.getState().deps?.getGraphVersion?.() ?? 0,
+              ...(!started && !ok ? { validated: true } : {}),
+              ...(errorCode ? { errorCode } : {})
             })
           }
           try {
@@ -181,6 +100,16 @@ function Content(): React.JSX.Element {
             if (!request.compositeResumeRunId) throw new Error('COMPOSITE_RESUME_RUN_REQUIRED')
             await useGatewayStore.getState().load()
             const providers = useGatewayStore.getState().providers
+            const validate = (): void => {
+              if (useEditorStore.getState().editor !== editor ||
+                  useAppStore.getState().currentProject?.id !== request.projectId)
+                throw new Error('CANVAS_CHANGED')
+            }
+            validate()
+            await ensureCanvasSaved(request.projectId)
+            validate()
+            if (Date.now() >= request.expiresAt) throw new Error('REQUEST_EXPIRED')
+            started = true
             const result = await runNodeManually(
               editor,
               request.projectId,
@@ -193,6 +122,7 @@ function Content(): React.JSX.Element {
               undefined,
               {
                 resumeRunId: request.compositeResumeRunId,
+                resumeWaitRevision: request.compositeResumeWaitRevision,
                 humanSubmissions: request.compositeHumanSubmissions as
                   | Record<string, import('@shared/agent-flow/node-contracts').HumanTaskValue>
                   | undefined,
@@ -208,7 +138,11 @@ function Content(): React.JSX.Element {
                 | ReadonlyArray<{ portId: string; value: import('@shared/engine/values').NodeValue }>
                 | undefined
             )
-            reply(result.status !== 'failed', result.status === 'failed' ? 'COMPOSITE_RESUME_FAILED' : undefined)
+            validate()
+            await ensureCanvasSaved(request.projectId)
+            validate()
+            if (result.status === 'done') reply(true)
+            else reply(false, result.status === 'skipped' ? 'COMPOSITE_RESUME_SKIPPED' : 'COMPOSITE_RESUME_FAILED')
           } catch (error) {
             reply(false, error instanceof Error ? error.message.slice(0, 80) : 'COMPOSITE_RESUME_FAILED')
           }
@@ -226,10 +160,7 @@ function Content(): React.JSX.Element {
         const previousSaver = useSaveCoordinator.getState().deps
         try {
           if (Date.now() >= request.expiresAt) throw new Error('REQUEST_EXPIRED')
-          if (before) {
-            if (!useEditorStore.getState().editor) throw new Error('CANVAS_NOT_READY')
-            await ensureCanvasSaved()
-          }
+          const flush = before ? await prepareCanvasDeparture(before) : null
           if (useAppStore.getState().currentProject?.id !== before)
             throw new Error('CANVAS_CHANGED')
           if (Date.now() >= request.expiresAt) throw new Error('REQUEST_EXPIRED')
@@ -240,7 +171,8 @@ function Content(): React.JSX.Element {
           })
           if (!admission.ok) throw new Error('PROJECT_SWITCH_NOT_ADMITTED')
           const result = await window.api.openProject(request.projectId)
-          if (!result.ok || !result.data) throw new Error('PROJECT_OPEN_FAILED')
+          if (!result.ok || result.data?.meta.id !== request.projectId) throw new Error('PROJECT_OPEN_FAILED')
+          await flush?.()
           if (
             Date.now() >= request.expiresAt ||
             useAppStore.getState().currentProject?.id !== before

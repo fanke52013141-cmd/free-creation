@@ -36,6 +36,8 @@ export interface SecretPort {
 }
 
 export interface ValidationPort {
+  /** Optional atomic storage gate; hosts with shared storage must fence overlapping probes. */
+  beginValidation?(connectionId: string, modelDefinitionId: string, operation: ModelOperation, checkedAt: string): (record: ValidationRecord) => boolean
   getValidation(connectionId: string, modelDefinitionId: string, operation: ModelOperation): Promise<ValidationRecord | null>
   saveValidation(record: ValidationRecord): Promise<void>
 }

@@ -884,7 +884,7 @@ export function DataEdgeLayer({
           </svg>
         </div>
       </div>
-      {interactive && hoveredEdge && (
+      {interactive && hoveredEdge && edges.some((edge) => edge.id === hoveredEdge.id) && (
         <button
           className="data-edge-scissors"
           type="button"

@@ -1,5 +1,5 @@
 import type { CompositeManifest } from '../src/shared/composite/manifest'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import Database from 'better-sqlite3'
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync, unlinkSync, symlinkSync } from 'node:fs'
 import { join, resolve, basename } from 'node:path'
@@ -25,7 +25,8 @@ import { ACTIVE_NODE_TYPE_IDS } from '../src/shared/types'
 import type { NodeExecuteCommand, FlowCommandGrant } from '../src/shared/agent-flow/commands'
 import { createAgentRuntime } from '../src/main/agent-flow/runtime'
 import { createLedgerToolPort } from '../src/main/agent-flow/ledger-tool'
-import { FlowTaskStore } from '../src/main/agent-flow/task-store'
+import { agentThread, FlowTaskStore } from '../src/main/agent-flow/task-store'
+import * as videoGateway from '../src/main/gateway/video'
 import { FlowSkillStore } from '../src/main/agent-flow/skill-store'
 import { FlowAgentDesktopHost } from '../src/main/agent-flow/desktop-host'
 import {
@@ -1280,6 +1281,187 @@ describe('text-to-video Agent command adapter', () => {
       command
     })
   })
+})
+
+describe('specialist video recovery ownership', () => {
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  function recovering(action: 'reconcile' | 'restore') {
+    const f = videoFixture()
+    const command = f.command()
+    const store = new FlowTaskStore(f.db)
+    const { snapshot } = store.create(
+      {
+        runtimeVersion: 1,
+        projectId: command.projectId,
+        agentNodeId: command.agentNodeId,
+        taskId: command.taskId,
+        semanticRevision: command.expectedSemanticRevision,
+        config: f.agentConfig,
+        goal: 'verify the original video',
+        targets: [{ nodeId: command.targetNodeId, contractVersion: 7, inputs: command.inputs }],
+        traceId: command.traceId,
+        spanId: command.spanId
+      },
+      []
+    )
+    const thread = agentThread(snapshot)
+    const grant = f.prepare(command)
+    f.task('unknown')
+    f.db
+      .prepare(
+        "INSERT INTO media(id,kind,mime,path,size_bytes,created_at) VALUES ('video-media','video','video/mp4','projects/project-a/media/video.mp4',1,0)"
+      )
+      .run()
+    f.saved(grant)
+    f.ledger.unknown({ ...lookup, leaseId: grant.leaseId })
+    if (action === 'restore') store.setState(thread, 'blocked', 'AGENT_SESSION_LOST')
+    else store.wait(thread, 'reconcile')
+    const target = { projectId: command.projectId, nodeId: command.agentNodeId }
+    const input = {
+      ...target,
+      action,
+      requestId: 'recovery-owner',
+      eventId: 'recovery-event',
+      expectedTaskId: command.taskId,
+      expectedWaitRevision: store.read(thread).waitRevision,
+      traceId: 'recovery-trace',
+      spanId: 'recovery-span'
+    }
+    const replay = vi.fn(async (): Promise<never> => {
+      throw new Error('Recovery must not replay a model or execute a command')
+    })
+    const host = new FlowAgentDesktopHost(
+      f.db,
+      f.project,
+      { ledger: f.ledger, isActive: () => true, deliver: replay },
+      replay
+    )
+    let finish!: (succeeded?: boolean) => void
+    const delayed = new Promise<null>((resolve, reject) => {
+      finish = (succeeded = true) => {
+        if (!succeeded) return reject(new Error('query unavailable'))
+        f.db.prepare("UPDATE tasks SET status='success' WHERE id='video-task'").run()
+        resolve(null)
+      }
+    })
+    const control = vi
+      .spyOn(videoGateway, 'controlVideoTask')
+      .mockResolvedValue(null)
+      .mockReturnValueOnce(delayed)
+    const cancel = vi.spyOn(videoGateway, 'cancelVideoTask').mockResolvedValue(true)
+    const commit = vi.spyOn(f.ledger, 'commit')
+    const pending = host.run(input)
+    expect(control).toHaveBeenCalledTimes(1)
+    return {
+      ...f,
+      store,
+      thread,
+      host,
+      target,
+      input,
+      pending,
+      finish,
+      control,
+      cancel,
+      commit,
+      replay
+    }
+  }
+
+  it.each(['reconcile', 'restore'] as const)(
+    '%s accepts only its own stop and does not publish late success',
+    async (action) => {
+      const f = recovering(action)
+      expect(f.host.stop({ ...f.target, expectedRequestId: 'previous' })).toBeNull()
+      expect(f.cancel).not.toHaveBeenCalled()
+      const stopped = f.host.stop({ ...f.target, expectedRequestId: f.input.requestId })
+      f.finish()
+      const reply = await f.pending
+      expect({
+        stop: stopped?.state,
+        lateReply: reply.task.state,
+        published: reply.refs.length
+      }).toEqual({ stop: 'cancelled', lateReply: 'cancelled', published: 0 })
+      expect(stopped?.code).toBe('AGENT_CANCELLED')
+      expect(reply.task).toEqual(stopped)
+      expect(reply.refs).toEqual([])
+      expect(f.host.inspect(f.target)?.state).toBe('cancelled')
+      expect(f.cancel).toHaveBeenCalledTimes(1)
+      expect(f.commit).not.toHaveBeenCalled()
+      expect(f.ledger.lookup(lookup).state).toBe('unknown')
+      expect(f.replay).not.toHaveBeenCalled()
+    }
+  )
+
+  it('manual stop wins even when the outstanding fact query fails', async () => {
+    const f = recovering('reconcile')
+    const stopped = f.host.stop(f.target)
+    f.finish(false)
+    await expect(f.pending).resolves.toMatchObject({ task: stopped, refs: [] })
+    expect(f.host.inspect(f.target)?.state).toBe('cancelled')
+    expect(f.commit).not.toHaveBeenCalled()
+  })
+
+  it.each(['reconcile', 'restore'] as const)(
+    '%s reserves the node against other runs until the original facts are checked',
+    async (action) => {
+      const f = recovering(action)
+      const attempts = await Promise.allSettled(
+        ['start', 'continue', 'reconcile', 'restore'].map((other) =>
+          f.host.run({
+            ...f.input,
+            action: other,
+            requestId: 'competing-' + other,
+            expectedWaitRevision: other === 'continue' ? 1 : f.input.expectedWaitRevision
+          })
+        )
+      )
+      f.finish()
+      const reply = await f.pending
+      expect(
+        attempts.map((attempt) =>
+          attempt.status === 'rejected' ? attempt.reason.code : attempt.value.task.state
+        )
+      ).toEqual(Array(4).fill('AGENT_TASK_BUSY'))
+      expect(f.control).toHaveBeenCalledTimes(1)
+      expect(f.control).toHaveBeenCalledWith('video-task', false, f.input.traceId)
+      expect(f.commit).toHaveBeenCalledTimes(1)
+      expect(f.replay).not.toHaveBeenCalled()
+      expect(reply.task).toMatchObject(
+        action === 'restore'
+          ? { state: 'completed' }
+          : { state: 'waiting', code: 'FLOW_COMMAND_FACTS_VERIFIED' }
+      )
+      expect(f.host.stop({ ...f.target, expectedRequestId: f.input.requestId })).toBeNull()
+      await expect(f.host.run({ ...f.input, requestId: 'later' })).resolves.toMatchObject({
+        task: { state: reply.task.state }
+      })
+    }
+  )
+
+  it.each(['task', 'waitRevision', 'state', 'project'])(
+    'revalidates %s after a delayed query before touching the ledger',
+    async (change) => {
+      const f = recovering('reconcile')
+      if (change === 'task') {
+        f.store.setState(f.thread, 'cancelled', 'AGENT_CANCELLED')
+        f.store.create({ ...f.store.read(f.thread).snapshot, taskId: 'new-owner' }, [])
+      } else if (change === 'waitRevision') f.store.wait(f.thread, 'reconcile')
+      else if (change === 'state') f.store.setState(f.thread, 'running')
+      else f.agent.props.text = 'changed goal'
+      const observed = f.store.read(f.thread)
+      f.finish()
+      await expect(f.pending).rejects.toMatchObject({
+        code: change === 'project' ? 'FLOW_REVISION_CONFLICT' : 'RESUME_CONFLICT'
+      })
+      expect(f.commit).not.toHaveBeenCalled()
+      expect(f.store.read(f.thread)).toEqual(observed)
+      expect(f.host.stop({ ...f.target, expectedRequestId: f.input.requestId })).toBeNull()
+    }
+  )
 })
 
 describe('production durable command ledger', () => {
@@ -2772,4 +2954,119 @@ it('does not require an asset for an optional absent edge outside the effective 
   }
   const prepared = f.ledger.prepare(command)
   expect(prepared.state).toBe('ready')
+})
+
+describe('post-execution identity and recovery boundaries', () => {
+  it.each(['cancel', 'deadline'] as const)(
+    'A-04: %s closes a proven processor result after restart, without publishing it',
+    (cause) => {
+      const f = fixture()
+      const deadline = Date.now() + 60_000
+      const grant = f.prepare({ ...f.command(), parentDeadlineAt: deadline })
+      f.savedRun(grant)
+      if (cause === 'cancel') {
+        f.db
+          .prepare(
+            "INSERT INTO flow_agent_tasks(thread,project_id,task_id,agent_node_id,snapshot_json,skills_json,state) VALUES ('thread-stopped','project-a',?,'shape:agent','{}','[]','cancelled')"
+          )
+          .run(grant.command.taskId)
+      }
+      const clock = vi
+        .spyOn(Date, 'now')
+        .mockReturnValue(cause === 'deadline' ? deadline : deadline - 1)
+      try {
+        const reopened = new FlowCommandLedger(f.db, f.project)
+        expect(reopened.recoverAbandoned()).toMatchObject([{ state: 'unknown' }])
+        const settled = reopened.commit(lookup)
+        expect(settled).toMatchObject({
+          state: cause === 'cancel' ? 'cancelled' : 'failed',
+          code:
+            cause === 'cancel'
+              ? 'FLOW_TASK_STOPPED_RESULT_RECORDED'
+              : 'FLOW_TASK_BUDGET_EXHAUSTED_RESULT_RECORDED',
+          outputRefs: [],
+          nodeExecutionId: 'execution-a'
+        })
+        expect(reopened.commit(lookup)).toEqual(settled)
+        expect(f.assets.list('project-a', f.target.id, 'out-value')).toHaveLength(0)
+        expect(
+          reopened.prepare({ ...f.command(), commandId: 'retry', taskId: 'another' }).state
+        ).toBe('ready')
+      } finally {
+        clock.mockRestore()
+      }
+    }
+  )
+  it.each(['before', 'after', 'settled', 'external', 'resumed', 'lost', 'unsent-unknown', 'admitted-unknown'] as const)(
+    'A-05: restart classifies %s admission without replaying a lease',
+    (when) => {
+      const f = fixture()
+      const prepare = f.ledger.prepare(f.command(), when === 'external' ? 'external' : 'internal')
+      if (prepare.state !== 'ready') throw new Error('expected grant')
+      const lease = { ...lookup, leaseId: prepare.grant.leaseId }
+      if (when === 'after' || when === 'admitted-unknown') f.ledger.check(lease)
+      if (when === 'admitted-unknown' || when === 'unsent-unknown') {
+        expect(f.ledger.unknown(lease).state).toBe('unknown')
+        expect(() => f.ledger.assertNodeAvailable({ projectId: lookup.projectId, nodeId: f.target.id }))
+          .toThrow('FLOW_NODE_OCCUPIED')
+      }
+      if (when === 'resumed') f.db.exec('UPDATE flow_commands SET ever_admitted=1')
+      if (when === 'lost') f.ledger.loseRenderer()
+      if (when === 'settled') {
+        f.savedRun(prepare.grant)
+        f.ledger.commit(lookup)
+      }
+      const reopened = new FlowCommandLedger(f.db, f.project)
+      reopened.recoverAbandoned()
+      expect(reopened.recoverAbandoned()).toEqual([])
+      expect(() => f.ledger.check(lease)).toThrow('FLOW_LEASE_REJECTED')
+      expect(() => reopened.check(lease)).toThrow('FLOW_LEASE_REJECTED')
+      const available = () =>
+        reopened.assertNodeAvailable({ projectId: lookup.projectId, nodeId: f.target.id })
+      if (when === 'before' || when === 'lost' || when === 'unsent-unknown') {
+        expect(reopened.commit(lookup)).toMatchObject({
+          state: 'skipped',
+          code: 'FLOW_NOT_STARTED'
+        })
+        expect(available).not.toThrow()
+      } else if (when === 'settled') {
+        expect(reopened.lookup(lookup)).toMatchObject({ state: 'committed' })
+        expect(available).not.toThrow()
+      } else {
+        expect(reopened.lookup(lookup).state).toBe('unknown')
+        expect(available).toThrow('FLOW_NODE_OCCUPIED')
+        if (when === 'external') expect(reopened.abandonExternal(lookup).state).toBe('skipped')
+      }
+    }
+  )
+  it.each(['caption', 'scope', 'upstream', 'wiring', 'target', 'legacy'] as const)(
+    'A-14: tolerate only independent text captions, not changing %s semantics',
+    (change) => {
+      const f = fixture()
+      const extra = structuredClone(f.source)
+      extra.id = 'shape:unrelated'
+      const node = structuredClone(f.file.nodes[0])
+      node.id = extra.id
+      f.file.nodes.push(node)
+      const snapshot = f.file.tldrawSnapshot as { store: Record<string, typeof extra> }
+      snapshot.store[extra.id] = extra
+      const grant = f.prepare()
+      f.savedRun(grant)
+      extra.props.title = node.title = 'renamed-elsewhere'
+      f.file.meta.graphVersion++
+      if (change === 'scope')
+        f.agent.props.config = JSON.stringify({ ...f.agentConfig, allowedNodeIds: [] })
+      if (change === 'upstream') f.source.props.text = 'other'
+      if (change === 'target') f.target.props.config = '{"operation":"template"}'
+      if (change === 'wiring') f.file.edges[0].from.nodeId = extra.id
+      if (change === 'legacy') f.db.exec('UPDATE flow_commands SET settlement_revision=NULL')
+      if (change === 'caption') {
+        expect(f.ledger.commit(lookup).state).toBe('committed')
+        expect(f.assets.list('project-a', f.target.id, 'out-value')).toHaveLength(1)
+      } else {
+        expect(() => f.ledger.commit(lookup)).toThrow('FLOW_REVISION_CONFLICT')
+        expect(f.assets.list('project-a', f.target.id, 'out-value')).toHaveLength(0)
+      }
+    }
+  )
 })

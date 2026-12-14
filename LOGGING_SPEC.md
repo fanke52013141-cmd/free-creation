@@ -1,8 +1,9 @@
 # 日志与运行诊断规范
 
 > status: active
-> last-verified: 2026-11-26
-> baseline-commit: e9b263f2
+> last-verified: 2026-12-13
+> baseline-commit: fa54dd7d
+> verification-evidence: [复核分工、证据与未通过项](docs/VERIFICATION_2026_12_13.md)
 > verification-scope: 日志规范入口、事件注册表与覆盖清单的静态核对；不代表全部业务路径已覆盖
 
 

@@ -21,7 +21,8 @@ import { supportsSampledVideoReview } from '../../shared/agent-flow/video-review
 import { supportsReviewAudioInput } from '../../shared/agent-flow/media-review'
 import { FlowAgentDesktopHost } from '../agent-flow/desktop-host'
 import { FlowCommandLedger } from '../agent-flow/command-ledger'
-import { CoordinationStore, type CoordinationRun } from '../agent-flow/coordination-store'
+import { CoordinationStore } from '../agent-flow/coordination-store'
+import { coordinationWaitReason } from '../agent-flow/coordination-wait'
 import { FlowGraphSchema, validateFlowGraph } from '../../shared/agent-flow/flow-graph'
 import {
   buildCapabilityCatalog,
@@ -226,24 +227,6 @@ function projectFile(projectId: string): NonNullable<ReturnType<typeof openProje
  * 因此"预检看到的状态"与"宿主读取的状态"不会漂移，不会出现外部把运行中任务
  * 误判为丢失的竞态。预检命中宿主会写账本的分支时直接返回账本事实。
  */
-/** 与 coordinator-host 的 waitReason 判定同源；外部只读投影不能把在途子任务误报为人工待办。 */
-function coordinationWaitReason(run: CoordinationRun): FlowAgentView['waitReason'] {
-  if (run.state !== 'waiting') return undefined
-  if (run.paused) return 'paused'
-  if (run.code === 'FLOW_CONTEXT_OVER_BUDGET') return 'human'
-  if (run.children.some((child) => ['ready', 'running', 'queued'].includes(child.state)))
-    return 'active-child'
-  if ((run.reviews ?? []).some((review) => review.state === 'pending')) return 'pending-review'
-  if (run.children.some((child) => child.state === 'waiting')) return 'human'
-  const undecided = (run.config.stages ?? []).some((stage) => {
-    if (!stage.requireHumanDecision) return false
-    const delivery = (run.stageDeliveries ?? []).find((item) => item.stageKey === stage.stageKey)
-    return Boolean(delivery && !delivery.humanDecided)
-  })
-  if (undecided) return 'human'
-  return 'blocked'
-}
-
 /** C4：协调运行只读投影——与桌面 coordinator.view 同字段口径，但零写副作用。 */
 function inspectCoordinationReadOnly(projectId: string, nodeId: string): FlowAgentView | null {
   const db = getDb()

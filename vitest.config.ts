@@ -21,6 +21,7 @@ export default defineConfig({
   },
   test: {
     environment: 'node',
+    server: { deps: { inline: [/@tldraw[\\/]assets/] } },
     include: ['test/**/*.test.ts', 'test/**/*.test.tsx'],
     globals: true,
     // I/O 密集测试（文件锁、SQLite 事务、fs 读写）在并行全量跑时容易超时。
@@ -33,10 +34,9 @@ export default defineConfig({
         'src/renderer/src/nodes/registry.tsx',
         'src/renderer/src/nodes/nodeValues.ts',
         'src/renderer/src/engine/contracts.ts',
-        'src/renderer/src/engine/executors/shared.ts',
-        'src/renderer/src/engine/executors/json.ts',
-        'src/renderer/src/engine/executors/processor.ts',
-        'src/renderer/src/engine/executors/storyboard.ts'
+        'src/shared/engine/executors/*.ts',
+        'src/renderer/src/engine/{executor,topology,run-plan,iteration-fingerprint}.ts',
+        'src/renderer/src/canvas/{iteration-lanes,iteration-projection}.ts'
       ]
     }
   }

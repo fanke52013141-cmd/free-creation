@@ -320,10 +320,19 @@ export function getMediaAsset(mediaId: string): MediaAsset | null {
 }
 
 // 删除媒体资产（SQLite + 磁盘文件）
-export async function deleteMedia(mediaId: string): Promise<boolean> {
+export async function deleteMedia(mediaId: string, projectId?: string): Promise<boolean> {
+  // Trusted main-process compensation may only have the fresh asset id. Every UI/agent
+  // delete supplies both keys; reject mismatches before touching the filesystem.
   const row = getDb().prepare('SELECT path FROM media WHERE id = ?').get(mediaId) as
     { path: string } | undefined
   if (!row) return false
+  // Project membership uses the same canonical path prefix as listMedia. media has no project_id.
+  if (projectId !== undefined) {
+    const prefix = `projects/${projectId}/media/`
+    if (!/^[a-zA-Z0-9_-]{1,80}$/.test(projectId) || !row.path.startsWith(prefix)) return false
+    const file = row.path.slice(prefix.length)
+    if (!file || file === '.' || file === '..' || /[\\/]/.test(file)) return false
+  }
   const abs = getMediaAbsPath(row.path)
   if (!abs) throw new Error('媒体文件路径无效')
   try {
@@ -332,8 +341,10 @@ export async function deleteMedia(mediaId: string): Promise<boolean> {
     if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error
   }
   getDb().transaction(() => {
+    const result = getDb().prepare('DELETE FROM media WHERE id = ? AND path = ?')
+      .run(mediaId, row.path)
+    if (!result.changes) throw new Error('媒体所有权已改变')
     getDb().prepare('DELETE FROM artifact_recipes WHERE media_id = ?').run(mediaId)
-    getDb().prepare('DELETE FROM media WHERE id = ?').run(mediaId)
   })()
   return true
 }

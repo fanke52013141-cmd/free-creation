@@ -34,18 +34,28 @@ export function createChatImageTool(
     execute: async ({ prompt }) => {
       signal.throwIfAborted()
       if (submitted) throw new GatewayError('SKILL_LIMIT', '本轮已调用生图，请发送新消息后再生成')
-      const provider = await requireProvider(target.providerId)
-      const model = provider.models.find(
-        (item) => item.id === target.modelId && item.modality === 'image'
-      )
-      if (!model || (model.operations && !model.operations.includes('image.generate'))) {
-        throw new GatewayError('INVALID_INPUT', '图片模型不可用或未验证生图能力')
-      }
-      if (!target.projectId || !['1k', '1.5k', '2k', '4k'].includes(target.resolution)) {
-        throw new GatewayError('INVALID_INPUT', '生图项目或分辨率不合法')
-      }
-      const parameters = chatImageParameters(provider.specId, model.id, target.resolution)
+      // Reserve synchronously: AI SDK can dispatch multiple tools from the same response.
+      // A failed preflight is the only point at which it is safe to release this slot.
       submitted = true
+      let provider: Awaited<ReturnType<typeof requireProvider>>
+      let parameters: ReturnType<typeof chatImageParameters>
+      try {
+        provider = await requireProvider(target.providerId)
+        signal.throwIfAborted()
+        const model = provider.models.find(
+          (item) => item.id === target.modelId && item.modality === 'image'
+        )
+        if (!model || (model.operations && !model.operations.includes('image.generate'))) {
+          throw new GatewayError('INVALID_INPUT', '图片模型不可用或未验证生图能力')
+        }
+        if (!target.projectId || !['1k', '1.5k', '2k', '4k'].includes(target.resolution)) {
+          throw new GatewayError('INVALID_INPUT', '生图项目或分辨率不合法')
+        }
+        parameters = chatImageParameters(provider.specId, model.id, target.resolution)
+      } catch (error) {
+        submitted = false
+        throw error
+      }
       const context = {
         ...diagnostics,
         requestId: undefined,
@@ -60,12 +70,18 @@ export function createChatImageTool(
       }
       emitGatewayEvent('skill.execution.started', '对话生图技能开始', context, { attributes })
       try {
-        const asset = await generateImageToAsset({
-          ...target,
-          ...parameters,
-          prompt,
-          diagnostics: context
-        })
+        signal.throwIfAborted()
+        const asset = await generateImageToAsset(
+          {
+            ...target,
+            ...parameters,
+            generation: target.generation ?? { nodeId: 'chat-image' },
+            prompt,
+            diagnostics: context
+          },
+          signal
+        )
+        signal.throwIfAborted()
         const image = {
           mediaId: asset.id,
           mediaPath: asset.path,

@@ -1,8 +1,9 @@
 # 节点详情侧栏统一设计规则
 
 > status: active
-> last-verified: 2026-11-26
-> baseline-commit: 57a7e60d
+> last-verified: 2026-12-13
+> baseline-commit: fa54dd7d
+> verification-evidence: [复核分工、证据与未通过项](./VERIFICATION_2026_12_13.md)
 > verification-scope: 与 NodeContractPanel.tsx 现行精简概览结构、端口与运行页契约核对一致
 
 版本：v1.1（2026-11-07 侧栏简化裁决同步；2026-11-26 核对）

@@ -15,7 +15,7 @@ export type CancellableMediaOutcome<T> =
   | { cancelled: false; value: T }
 
 interface MediaCancelGateway {
-  cancelMediaTransforms?: (input: { projectId: string; nodeId: string }) => Promise<unknown>
+  cancelMediaTransforms?: (input: { projectId: string; nodeId: string; executionId?: string }) => Promise<unknown>
 }
 
 /**
@@ -32,14 +32,21 @@ interface MediaCancelGateway {
  * 避免媒体库里留下与任何节点无关的孤儿。
  */
 export async function runCancellableMedia<T>(
-  ctx: Pick<NodeExecutionContext, 'signal' | 'node' | 'projectId'> & { gateway: MediaCancelGateway },
+  ctx: Pick<NodeExecutionContext, 'signal' | 'node' | 'projectId' | 'executionId'> & { gateway: MediaCancelGateway },
   call: () => Promise<T>,
   onLateArtifact?: (envelope: T) => void
 ): Promise<CancellableMediaOutcome<T>> {
   const { signal, node, projectId, gateway } = ctx
   if (signal.cancelled) return { cancelled: true }
+  let cancellationSent = false
   const cancelJobs = (): void => {
-    void gateway.cancelMediaTransforms?.({ projectId, nodeId: node.id }).catch(() => undefined)
+    if (cancellationSent) return
+    cancellationSent = true
+    void gateway.cancelMediaTransforms?.({
+      projectId,
+      nodeId: node.id,
+      ...(ctx.executionId ? { executionId: ctx.executionId } : {})
+    }).catch(() => undefined)
   }
   const pending = call()
   if (typeof signal.onCancel !== 'function') {

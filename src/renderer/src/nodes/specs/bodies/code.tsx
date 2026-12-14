@@ -1,3 +1,4 @@
+import { blurNodeDraft, finishNodeDraft, NODE_DRAFT_KEYS } from './node-draft'
 import { NodePrimaryButton } from '../../../canvas/NodePresentation'
 // 代码节点 Body（路线图 R6：bodies.tsx 拆分）
 // 支持 Coze 风格 async function main(args) 写法，可用本地工具 `_` 和 `dayjs`
@@ -306,26 +307,17 @@ export function CodeBody({ shape }: NodeBodyProps): React.JSX.Element {
     markUndoPoint(editor, 'code-remove-param')
   }
 
-  const enableMultiOutput = (): void => {
-    updateConfig({
-      ...data,
-      outputMode: 'fields',
-      outputs: [
-        { name: data.outputName, type: data.outputType, portId: outputPortId(data.outputName) }
-      ]
-    })
-    markUndoPoint(editor, 'code-enable-multi-output')
-  }
-
   const addOutput = (): void => {
-    const used = new Set(data.outputs.map((output) => output.name))
-    let name = 'output2'
-    let i = 2
-    while (used.has(name)) name = `output${++i}`
     const outputs =
       data.outputMode === 'fields'
         ? data.outputs
         : [{ name: data.outputName, type: data.outputType, portId: outputPortId(data.outputName) }]
+    // 改名后端口仍保留旧 ID；同时检查显示名和真实端口，避免新字段令现有连线失效。
+    const names = new Set(outputs.map((output) => output.name))
+    const ids = new Set(outputs.map((output) => output.portId || outputPortId(output.name)))
+    let name = 'output2'
+    let i = 2
+    while (names.has(name) || ids.has(outputPortId(name))) name = 'output' + ++i
     updateConfig({
       ...data,
       outputMode: 'fields',
@@ -366,12 +358,14 @@ export function CodeBody({ shape }: NodeBodyProps): React.JSX.Element {
         </div>
         <textarea
           className="node-textarea code-edit with-gutter"
+          wrap="off"
+          title={NODE_DRAFT_KEYS}
           autoFocus
           value={draft}
           onChange={(e) => setDraft(e.target.value)}
-          onBlur={commit}
-          onKeyDown={(e) => {
-            if (e.key === 'Escape') commit()
+          onBlur={(event) => blurNodeDraft(event, commit)}
+          onKeyDownCapture={(e) => {
+            if (finishNodeDraft(e, () => setEditing(false), commit)) return
             if (e.key === 'Tab') {
               e.preventDefault()
               const target = e.currentTarget
@@ -449,6 +443,7 @@ export function CodeBody({ shape }: NodeBodyProps): React.JSX.Element {
                 </AppSelect>
                 <button
                   className="code-param-remove"
+                  aria-label={'删除输入参数 ' + param.name}
                   onPointerDown={(e) => stopEventPropagation(e)}
                   onClick={(e) => {
                     e.stopPropagation()
@@ -475,8 +470,7 @@ export function CodeBody({ shape }: NodeBodyProps): React.JSX.Element {
             onPointerDown={(e) => stopEventPropagation(e)}
             onClick={(e) => {
               e.stopPropagation()
-              if (data.outputMode === 'single') enableMultiOutput()
-              else addOutput()
+              addOutput()
             }}
           >
             添加输出参数

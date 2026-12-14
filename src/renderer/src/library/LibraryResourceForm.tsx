@@ -202,12 +202,38 @@ export function LibraryResourceForm({
   const [components, setComponents] = useState<ComponentDraft[]>(() => detail ? initialDrafts(detail) : [])
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
+  const [invalid, setInvalid] = useState<{ field: string; message: string } | null>(null)
+  const validation = (field: string): React.JSX.Element | null =>
+    invalid?.field === field ? <span className="library-field-error" role="alert">{invalid.message}</span> : null
+  const fail = (field: string, message: string): void => {
+    setError('')
+    setInvalid({ field, message })
+    requestAnimationFrame(() => {
+      const form = titleRef.current?.closest('.library-resource-form-dialog')
+      const group = form?.querySelector<HTMLElement>(`[data-library-field="${CSS.escape(field)}"]`)
+      if (!group) return
+      // 不可用通用的“首个按钮”：组件第一颗按钮是移除。
+      const control = group.querySelector<HTMLElement>(
+        '.library-component-text, .library-component-file input[type=file], .library-component-add-actions button, :scope > header button'
+      ) ?? form?.querySelector<HTMLElement>('.library-category-content-slot > header button')
+      const focus = field === 'title' ? titleRef.current : control
+      focus?.focus({ preventScroll: true })
+      focus?.scrollIntoView({ block: 'nearest' })
+      const issue = group.querySelector('.library-field-error') ?? group
+      issue.scrollIntoView({ block: 'nearest' })
+    })
+  }
+  const saveHint = !title.trim()
+    ? '请先填写资源名称'
+    : !components.length ? '请至少添加一项内容' : ''
 
   const updateComponent = (key: string, patch: Partial<ComponentDraft>): void => {
+    if (invalid?.field === key) setInvalid(null)
     setComponents((items) => items.map((item) => item.key === key ? { ...item, ...patch } : item))
   }
 
   const addSlotComponent = (slot: LibraryNodeSlot): void => {
+    if (invalid?.field !== 'title') setInvalid(null)
     const valueType = valueTypeForSlot(slot)
     setComponents((items) => [
       ...items,
@@ -216,11 +242,13 @@ export function LibraryResourceForm({
   }
 
   const addUnmappedTextComponent = (): void => {
+    if (invalid?.field !== 'title') setInvalid(null)
     setComponents((items) => [...items, basicDraft('说明', 'text')])
   }
 
   const addUnmappedFiles = (files: FileList | null): void => {
     if (!files?.length) return
+    if (invalid?.field === 'contents') setInvalid(null)
     const accepted = Array.from(files).filter((file) => file.size <= MAX_COMPONENT_BYTES)
     if (accepted.length !== files.length) setError('单个文件不能超过 128 MB')
     else setError('')
@@ -240,6 +268,7 @@ export function LibraryResourceForm({
   }
 
   const removeComponent = (key: string): void => {
+    if (invalid?.field === key) setInvalid(null)
     setComponents((items) => items.filter((item) => item.key !== key))
   }
 
@@ -284,6 +313,7 @@ export function LibraryResourceForm({
 
   const handleCategoryChange = (nextKey: string): void => {
     const nextCategory = availableCategories.find((item) => categoryKey(item) === nextKey)
+    if (invalid?.field !== 'title') setInvalid(null)
     setSelectedCategoryKey(nextKey)
     setComponents((current) => {
       if (nextCategory) return current.length === 0
@@ -300,17 +330,17 @@ export function LibraryResourceForm({
   }
 
   const submit = async (): Promise<void> => {
-    if (!title.trim()) return setError('请填写资源名称')
-    if (components.length === 0) return setError('至少填写一个内容槽位')
+    if (!title.trim()) return fail('title', '请填写资源名称')
+    if (components.length === 0) return fail('contents', '请至少添加一项内容')
     for (const component of components) {
       if (TEXT_TYPES.has(component.valueType) && !component.text.trim()) {
-        return setError(`请填写「${component.role}」内容，或移除这个可选槽位`)
+        return fail(component.key, `请填写「${component.role}」内容`)
       }
       if (!TEXT_TYPES.has(component.valueType) && !component.file && !component.reuseComponentId) {
-        return setError(`请为「${component.role}」选择文件，或移除这个可选槽位`)
+        return fail(component.key, `请为「${component.role}」选择文件`)
       }
       if (component.valueType === 'json') {
-        try { JSON.parse(component.text) } catch { return setError(`「${component.role}」不是有效 JSON`) }
+        try { JSON.parse(component.text) } catch { return fail(component.key, `「${component.role}」不是有效 JSON`) }
       }
     }
     if (selectedCategory) {
@@ -318,12 +348,13 @@ export function LibraryResourceForm({
         const count = components.filter((item) =>
           item.metadata.librarySlotId === slot.id && acceptsValue(slot, item.valueType)
         ).length
-        if (slot.required && count === 0) return setError(`请至少添加一个「${slot.label}」`)
-        if (!slot.multiple && count > 1) return setError(`「${slot.label}」只允许一个组件`)
+        if (slot.required && count === 0) return fail(`slot:${slot.id}`, `请至少添加一个「${slot.label}」`)
+        if (!slot.multiple && count > 1) return fail(`slot:${slot.id}`, `「${slot.label}」只允许一个组件`)
       }
     }
 
     setBusy(true)
+    setInvalid(null)
     setError('')
     try {
       const payloadComponents = await Promise.all(components.map(async (component) => {
@@ -375,7 +406,7 @@ export function LibraryResourceForm({
   }
 
   const renderComponent = (component: ComponentDraft, index: number, slot?: LibraryNodeSlot): React.JSX.Element => (
-    <article className="library-component-edit" key={component.key}>
+    <article className="library-component-edit" key={component.key} data-library-field={component.key}>
       <div className="library-component-edit-head">
         <span>内容 {index + 1} · {libraryValueTypeLabel(component.valueType)}</span>
         <button type="button" aria-label={`移除${component.role}`} onClick={() => removeComponent(component.key)}>
@@ -398,7 +429,9 @@ export function LibraryResourceForm({
               </select>
             </label>
           )}
-          <textarea className="library-component-text" value={component.text} onChange={(event) => updateComponent(component.key, { text: event.currentTarget.value })} placeholder={component.valueType === 'recipe' ? '提示词模板，例如：{{subject}}，电影感光线' : component.valueType === 'json' ? '输入有效 JSON' : '输入内容'} />
+          <textarea className="library-component-text" required aria-label={component.role + '内容'}
+            aria-invalid={invalid?.field === component.key} onFocus={(event) => event.currentTarget.scrollIntoView({ block: 'nearest' })} value={component.text} onChange={(event) => updateComponent(component.key, { text: event.currentTarget.value })} placeholder={component.valueType === 'recipe' ? '提示词模板，例如：{{subject}}，电影感光线' : component.valueType === 'json' ? '输入有效 JSON' : '输入内容'} />
+          {validation(component.key)}
           {component.valueType === 'recipe' && <div className="library-recipe-fields">
             <label><span>变量名称 <small>逗号分隔，模板使用 {'{{变量名}}'}</small></span><input value={component.variablesText ?? ''} onChange={(event) => updateComponent(component.key, { variablesText: event.currentTarget.value })} placeholder="subject, mood" /></label>
             <label><span>关联参考组件用途</span><input value={component.referenceRolesText ?? ''} onChange={(event) => updateComponent(component.key, { referenceRolesText: event.currentTarget.value })} placeholder="reference-image, style-board" /></label>
@@ -409,9 +442,10 @@ export function LibraryResourceForm({
         <div className="library-component-file">
           {component.blobPath && component.valueType === 'image' && <img src={mediaUrl(component.blobPath)} alt={component.fileName ?? component.role} />}
           <span>{component.file?.name ?? component.fileName ?? '尚未选择文件'}</span>
-          <label>选择文件<input type="file" accept={acceptForValueType(component.valueType)} onChange={(event) => { replaceFile(component, event.currentTarget.files?.[0]); event.currentTarget.value = '' }} /></label>
+          <label>选择文件<input type="file" aria-invalid={invalid?.field === component.key} accept={acceptForValueType(component.valueType)} onChange={(event) => { replaceFile(component, event.currentTarget.files?.[0]); event.currentTarget.value = '' }} /></label>
         </div>
       )}
+      {!TEXT_TYPES.has(component.valueType) && validation(component.key)}
     </article>
   )
 
@@ -427,6 +461,7 @@ export function LibraryResourceForm({
       closeOnEscape={!busy}
       closeOnOverlay={!busy}
       initialFocusRef={titleRef}
+      footerLeft={saveHint}
       footer={
         <>
           <button type="button" className={modalBtn('secondary')} disabled={busy} onClick={onCancel}>
@@ -439,17 +474,47 @@ export function LibraryResourceForm({
       }
     >
       {/* 2026-11-21 弹窗统一：壳换 ModalShell，资源内容编辑区结构原样保留。 */}
-      <label className="library-form-field"><span>资源分类</span>
-        <AppSelect modal value={selectedCategoryKey} onChange={(event) => handleCategoryChange(event.currentTarget.value)} aria-label="资源分类">
-          <option value="">{detail ? '未分类自由组合' : '不选分类，保存为自由组合'}</option>
-          {availableCategories.map((category) => <option key={categoryKey(category)} value={categoryKey(category)}>{category.name}</option>)}
-        </AppSelect>
-      </label>
-      <label className="library-form-field"><span>资源名称</span><input ref={titleRef} maxLength={180} value={title} onChange={(event) => setTitle(event.currentTarget.value)} placeholder="例如：主角设定" /></label>
+      <div className="library-resource-fields">
+        <label className="library-form-field">
+          <span>资源分类</span>
+          <span className="library-select-frame">
+            <AppSelect
+              modal
+              value={selectedCategoryKey}
+              onChange={(event) => handleCategoryChange(event.currentTarget.value)}
+              aria-label="资源分类"
+            >
+              <option value="">{detail ? '未分类自由组合' : '不选分类，保存为自由组合'}</option>
+              {availableCategories.map((category) => (
+                <option key={categoryKey(category)} value={categoryKey(category)}>
+                  {category.name}
+                </option>
+              ))}
+            </AppSelect>
+          </span>
+        </label>
+        <label className="library-form-field" data-library-field="title">
+          <span>资源名称 <small aria-hidden="true">必填</small></span>
+          <input
+            ref={titleRef}
+            required
+            aria-label="资源名称"
+            aria-invalid={invalid?.field === 'title'}
+            maxLength={180}
+            value={title}
+            onChange={(event) => {
+              setTitle(event.currentTarget.value)
+              if (invalid?.field === 'title') setInvalid(null)
+            }}
+            placeholder="例如：主角设定"
+          />
+          {validation('title')}
+        </label>
+      </div>
           <label className="library-form-field"><span>说明</span><textarea value={description} maxLength={20000} onChange={(event) => setDescription(event.currentTarget.value)} placeholder="记录用途、来源或使用建议" /></label>
 
-          <div className="library-form-components-head">
-            <div><h3>资源内容</h3></div>
+          <div className="library-form-components-head" data-library-field="contents">
+            <div><h3>资源内容 <small>必填</small></h3>{validation('contents')}</div>
             {!selectedCategory && <div className="library-component-add-actions">
               <button type="button" onClick={addUnmappedTextComponent}><Icon name="text" size={14} /> 添加文本</button>
               <label><Icon name="upload" size={14} /> 添加文件<input type="file" multiple onChange={(event) => { addUnmappedFiles(event.currentTarget.files); event.currentTarget.value = '' }} /></label>
@@ -464,7 +529,8 @@ export function LibraryResourceForm({
                 )
                 const canAdd = slot.multiple || slotComponents.length === 0
                 return (
-                  <section className="library-category-content-slot" key={slot.id}>
+                  <section className="library-category-content-slot" key={slot.id} data-library-field={`slot:${slot.id}`}>
+                    {validation(`slot:${slot.id}`)}
                     <header><div><strong>{slot.label}</strong><span>{LIBRARY_NODE_ADAPTERS[slot.nodeType].label}{slot.required ? ' · 必填' : ' · 可选'}{slot.multiple ? ' · 可多项' : ''}</span></div>
                       {canAdd && <button type="button" onClick={() => addSlotComponent(slot)}><Icon name="add" size={13} />添加</button>}
                     </header>

@@ -4,23 +4,14 @@ productName: canvas-studio
 # 导致桌面程序在加载主入口前退出。asar 不是安全边界；本地单机版改为目录打包，
 # 以保证原生模块和入口文件可稳定加载。
 asar: false
-extraFiles:
-  - from: build/canvas-studio-agent.cmd
-    to: canvas-studio-agent.cmd
-extraResources:
-  # 即梦 CLI 随包分发（用户无需自行下载）；CLI 仍会自更新，PATH 上的新版本优先。
-  - from: build/bin/dreamina.exe
-    to: bin/dreamina.exe
-  # FFmpeg/FFprobe 随包分发（gyan.dev essentials 构建），截帧/时间线/媒体处理开箱即用。
-  - from: build/bin/ffmpeg.exe
-    to: bin/ffmpeg.exe
-  - from: build/bin/ffprobe.exe
-    to: bin/ffprobe.exe
+afterPack: scripts/check-windows-resources.cjs
 directories:
   buildResources: build
 files:
   # 运行时白名单；生产依赖由 electron-builder 收集。
   - 'out/**'
+  # Guard against accidental packaging from a stale verification workspace.
+  - '!out/main/{agent-flow-c0,agent-flow-model-probe,agent-flow-assets,agent-flow-commands,agent-flow-desktop,media-local,save-recovery}.js'
   - 'resources/**'
   - 'package.json'
   - '!{test,tests,qa,qa-fixtures,artifacts,docs,results,outputs,scripts,packages,canvas-studio}/**'
@@ -38,6 +29,18 @@ files:
   - from: node_modules/.pnpm/@napi-rs+canvas-win32-x64-msvc@1.0.8/node_modules/@napi-rs/canvas-win32-x64-msvc
     to: node_modules/@napi-rs/canvas-win32-x64-msvc
 win:
+  extraFiles:
+    - from: build/canvas-studio-agent.cmd
+      to: canvas-studio-agent.cmd
+  extraResources:
+    # 即梦 CLI 随包分发（用户无需自行下载）；CLI 仍会自更新，PATH 上的新版本优先。
+    - from: build/bin/dreamina.exe
+      to: bin/dreamina.exe
+    # FFmpeg/FFprobe 随包分发（gyan.dev essentials 构建），截帧/时间线/媒体处理开箱即用。
+    - from: build/bin/ffmpeg.exe
+      to: bin/ffmpeg.exe
+    - from: build/bin/ffprobe.exe
+      to: bin/ffprobe.exe
   executableName: canvas-studio
 nsis:
   artifactName: ${name}-${version}-setup.${ext}

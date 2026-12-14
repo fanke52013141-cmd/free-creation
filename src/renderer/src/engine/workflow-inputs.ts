@@ -28,6 +28,8 @@ export type RequestWorkflowInputs = (request: {
 }) => Promise<readonly WorkflowInput[] | null>
 
 export interface WorkflowInputOptions {
+  /** External task cancellation is scoped to its own run, never the global toolbar. */
+  abortSignal?: AbortSignal
   inputs?: readonly WorkflowInput[]
   requestInput?: RequestWorkflowInput
   /** GUI 优先使用的汇总表单回调；缺省时回退串行 requestInput。 */

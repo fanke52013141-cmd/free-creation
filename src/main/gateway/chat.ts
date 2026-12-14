@@ -161,6 +161,9 @@ export function startChat(send: Send, input: ChatStartInput): string {
           // 兜底的 result.text 只会抛出笼统的「No output generated」（2026-10-05 排查）。
           throw part.error instanceof Error ? part.error : new Error(String(part.error))
         } else if (part.type === 'tool-error') {
+          // A rejected sibling tool call must not abort the valid one, whose
+          // image may still be waiting for credentials or an upstream receipt.
+          if (part.error instanceof GatewayError && part.error.code === 'SKILL_LIMIT') continue
           throw part.error instanceof Error ? part.error : new Error('生图工具执行失败')
         }
       }

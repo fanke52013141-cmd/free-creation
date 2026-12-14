@@ -1,0 +1,18 @@
+/* 调额度与恢复是单独的点击目标，不能把整张卡设为不可拖动。 */
+.node-card.type-iterate .iterate-config .number-stepper {
+  height: 36px;
+  min-height: 36px;
+}
+.node-card.type-iterate .iterate-config .number-stepper-buttons {
+  width: 28px;
+  min-width: 28px;
+}
+.node-card.type-iterate .iterate-config .number-stepper-button {
+  width: 100%;
+  min-height: 17px;
+}
+.node-card.type-iterate .iterate-summary {
+  line-height: 1.45;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}

@@ -18,7 +18,7 @@ interface GatewayState {
   loaded: boolean
   settingsOpen: boolean
   catalogOpen: boolean
-  load: () => Promise<void>
+  load: (forceRefresh?: boolean) => Promise<void>
   openSettings: () => void
   closeSettings: () => void
   openCatalog: () => void
@@ -28,6 +28,7 @@ interface GatewayState {
 // 首屏 N 个模型节点同时看到 loaded=false 会各自调用 load()，
 // 造成 N 对 listProviders+listBindings IPC 并发。共享同一个在途 Promise 去重。
 let loadInFlight: Promise<void> | null = null
+let loadGeneration = 0
 
 export const useGatewayStore = create<GatewayState>((set, get) => ({
   providers: [],
@@ -35,9 +36,10 @@ export const useGatewayStore = create<GatewayState>((set, get) => ({
   loaded: false,
   settingsOpen: false,
   catalogOpen: false,
-  load: () => {
+  load: (forceRefresh = false) => {
     // 已加载后的显式刷新（如保存供应商后）仍发起新请求；只合并首次加载风暴。
-    if (loadInFlight && !get().loaded) return loadInFlight
+    if (!forceRefresh && loadInFlight && !get().loaded) return loadInFlight
+    const generation = ++loadGeneration
     const run = async (): Promise<void> => {
       // The provider manager saves legacy-compatible providers. Nodes must immediately see
       // those saved models so users can select one; a selected model is still checked by the
@@ -48,10 +50,10 @@ export const useGatewayStore = create<GatewayState>((set, get) => ({
         const bindings = await window.api.models.listBindings()
         if (bindings.ok) modelBindings = bindings.data
       }
-      if (res.ok) set({ providers: res.data, modelBindings, loaded: true })
+      if (generation === loadGeneration && res.ok) set({ providers: res.data, modelBindings, loaded: true })
     }
     loadInFlight = run().finally(() => {
-      loadInFlight = null
+      if (generation === loadGeneration) loadInFlight = null
     })
     return loadInFlight
   },

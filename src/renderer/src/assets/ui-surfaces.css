@@ -8,6 +8,13 @@
 
 /* ── P0: theme boundary ────────────────────────────────────────────────── */
 .canvas-theme-light {
+  /* 历史浅色画布沿用白底。派生色在 :root 已计算，须在主题边界一起重置。 */
+  --canvas-surface: #f7f9fb;
+  --canvas-raised-surface: #ffffff;
+  --bg: var(--canvas-surface);
+  --sunk: var(--canvas-surface);
+  --panel: var(--canvas-raised-surface);
+  --card: var(--canvas-raised-surface);
   --control-surface: var(--sunk);
   --control-hover: #e7ecf1;
   --control-pressed: #dde4ec;

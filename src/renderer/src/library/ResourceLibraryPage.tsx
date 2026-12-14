@@ -2,7 +2,7 @@ import { TopbarIconButton } from '../components/TopbarIconButton'
 import { DiagnosticsProducer, newProducerId, newSpanId, newTraceId } from '@shared/observability'
 import { emitDiagnosticsEvent } from '../engine/diagnosticsReporter'
 import { GenerationLoadingOverlay } from '../canvas/GenerationLoadingOverlay'
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { LibraryResourceDetail, LibraryResourceSummary, CreateLibraryResourceInput, PublishLibraryRevisionInput } from '@shared/library/types'
 import type { LibraryCategory } from '@shared/library/blueprint'
 import { Icon } from '../components/Icon'
@@ -56,7 +56,7 @@ function RecipePreview({ component, onCopy }: { component: LibraryResourceDetail
   return (
     <div className="library-recipe-preview">
       <div className="library-recipe-inputs">
-        {variables.map((name) => <label key={name}><span>{name}</span><input value={values[name] ?? ''} onChange={(event) => setValues((current) => ({ ...current, [name]: event.currentTarget.value }))} placeholder={`填写 ${name}`} /></label>)}
+        {variables.map((name) => <label key={name}><span>{name}</span><input value={values[name] ?? ''} onChange={(event) => { const value = event.currentTarget.value; setValues((current) => ({ ...current, [name]: value })) }} placeholder={`填写 ${name}`} /></label>)}
         {variables.length === 0 && <small>这个配方没有变量，可直接查看或复制模板。</small>}
       </div>
       <pre>{preview || '（空提示词模板）'}</pre>
@@ -89,21 +89,59 @@ function ComponentPreview({ component, onCopy }: { component: LibraryResourceDet
         <div className="library-preview-file"><Icon name="document" size={17} /><span>{component.fileName ?? '资源文件'}</span></div>
       )}
       {component.text !== undefined && component.text && <button className="library-copy-text" onClick={() => onCopy(component.text ?? '')}><Icon name="copy" size={13} />复制文本</button>}
-      {component.fileName && <small className="library-component-file-name">{component.fileName}</small>}
+      {component.fileName && (component.text !== undefined || (component.blobPath && ['image', 'audio', 'video'].includes(component.valueType))) && <small className="library-component-file-name">{component.fileName}</small>}
     </article>
   )
+}
+
+interface LibraryFilter {
+  categoryId: string
+  query: string
+  refreshVersion: number
+}
+
+interface LibraryPage {
+  filter: LibraryFilter
+  version: number
+  nextCursor: string | null
+  consumed: ReadonlySet<string>
 }
 
 export function ResourceLibraryPage({ onBack }: { onBack: () => void }): React.JSX.Element {
   const [resources, setResources] = useState<LibraryResourceSummary[]>([])
   const [categories, setCategories] = useState<LibraryCategory[]>([])
-  const [categoryId, setCategoryId] = useState('legacy')
+  const [categoryId, setCategoryId] = useState('')
   const [categoryEditor, setCategoryEditor] = useState<{ initial?: LibraryCategory } | null>(null)
   const [query, setQuery] = useState('')
-  const [loadedFilter, setLoadedFilter] = useState('')
+  const [page, setPage] = useState<LibraryPage | null>(null)
   const [refreshVersion, setRefreshVersion] = useState(0)
-  const filter = JSON.stringify([categoryId, query, refreshVersion])
-  const batchReady = loadedFilter === filter
+  const [readFailure, setReadFailure] = useState<{ filter: LibraryFilter; message: string; more: boolean } | null>(null)
+  const retryPage = useRef<(() => void) | null>(null)
+  const tabsRef = useRef<HTMLDivElement>(null)
+  // 从 Radix 选项进入分类编辑器时，原选项已经卸载。关闭后将焦点还给选择器。
+  useEffect(() => {
+    if (!categoryEditor?.initial) return
+    const trigger = tabsRef.current?.closest('nav')?.querySelector<HTMLButtonElement>('.library-edit-category-select')
+    return () => {
+      if (trigger?.isConnected) trigger.focus({ preventScroll: true })
+    }
+  }, [categoryEditor])
+  useLayoutEffect(() => {
+    const tabs = tabsRef.current
+    if (!tabs) return
+    const reveal = (): void => {
+      tabs.querySelector('.active')?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+    }
+    const observer = new ResizeObserver(reveal)
+    observer.observe(tabs)
+    reveal()
+    return () => observer.disconnect()
+  }, [categoryId, categories])
+  // 切换 A → B → A 时，先前 A 的卡片不能在新结果返回前重新激活。
+  const filter = useMemo(() => ({ categoryId, query, refreshVersion }), [categoryId, query, refreshVersion])
+  const failure = readFailure?.filter === filter ? readFailure : null
+  const batchReady = page?.filter === filter && (!failure || failure.more)
+  const nextCursor = page?.nextCursor
   const filterRef = useRef(filter)
   const requestVersion = useRef(0)
   useLayoutEffect(() => {
@@ -132,64 +170,104 @@ export function ResourceLibraryPage({ onBack }: { onBack: () => void }): React.J
       return next
     })
   }
-  const [nextCursor, setNextCursor] = useState<string | null>(null)
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [selectedRevisionId, setSelectedRevisionId] = useState<string | undefined>()
   const [detail, setDetail] = useState<LibraryResourceDetail | null>(null)
   const [formOpen, setFormOpen] = useState(false)
+  const [detailError, setDetailError] = useState('')
+  const [detailRetry, setDetailRetry] = useState(0)
   const searchInputRef = useRef<HTMLInputElement>(null)
+  const drawerRef = useRef<HTMLElement>(null)
+  const triggerRef = useRef<HTMLElement | null>(null)
+  const openDetail = (resourceId: string, revisionId: string): void => {
+    setDetail(null)
+    setDetailError('')
+    setSelectedId(resourceId)
+    setSelectedRevisionId(revisionId)
+  }
+  // 详情抽屉保留现有布局；上层编辑器及二次确认各自接管焦点。
+  useLayoutEffect(() => {
+    if (!selectedId) {
+      if (triggerRef.current?.isConnected) triggerRef.current.focus({ preventScroll: true })
+      else if (triggerRef.current) searchInputRef.current?.focus()
+      triggerRef.current = null
+      return
+    }
+    if (!formOpen) drawerRef.current?.querySelector<HTMLElement>('.library-icon-button')?.focus()
+  }, [selectedId, formOpen])
   const browserRef = useRef<HTMLElement | null>(null)
   const loadMoreRef = useRef<HTMLDivElement | null>(null)
-  const loadingMoreRef = useRef(false)
-  const nextCursorRef = useRef<string | null>(null)
-  const maybeLoadMoreRef = useRef<() => void>(() => {})
+  // 离开本页只撤下本页仍在展示的消息，不清掉其他任务之后发出的通知。
+  const lastNotice = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const notify = (message: string): void => {
+    if (!browserRef.current?.isConnected) return
+    useToastStore.getState().show(message)
+    lastNotice.current = useToastStore.getState().timer
+  }
+  useLayoutEffect(() => () => {
+    const toast = useToastStore.getState()
+    if (toast.timer && toast.timer === lastNotice.current) toast.clear()
+  }, [])
   const detailLoading = Boolean(selectedId) && (!detail || detail.id !== selectedId || detail.selectedRevisionId !== selectedRevisionId)
   const loadPageData = useCallback(async (): Promise<void> => {
     const categoryResult = await window.api.listLibraryCategories()
     if (categoryResult.ok) setCategories(categoryResult.data)
   }, [])
 
-  const loadResources = useCallback(async (cursor?: string, append = false): Promise<void> => {
-    if (filterRef.current !== filter) return
-    const version = append ? requestVersion.current : ++requestVersion.current
-    const result = await window.api.searchLibrary({ query, categoryId: categoryId || undefined, cursor, limit: 48 })
-    if (requestVersion.current !== version) return
-    if (!result.ok) {
-      useToastStore.getState().show(`资源库读取失败：${result.error.message}`)
-      return
+  const loadResources = useCallback(async (previous?: LibraryPage): Promise<boolean> => {
+    if (filterRef.current !== filter || (previous && previous.version !== requestVersion.current))
+      return false
+    const version = previous?.version ?? ++requestVersion.current
+    const cursor = previous?.nextCursor ?? undefined
+    setReadFailure(null)
+    const result = await window.api.searchLibrary({
+      query, categoryId: categoryId || undefined, cursor, limit: 48
+    }).catch(() => null)
+    if (requestVersion.current !== version) return false
+    if (!result?.ok) {
+      setReadFailure({
+        filter, more: Boolean(previous),
+        message: result ? `资源库读取失败：${result.error.message}` : '资源库读取失败，请重试'
+      })
+      return false
     }
+
+    // 跨页可能收到相同资源（例如列表在滚动时更新）。保留原顺序，摘要取最近结果。
     const items = result.data.items.filter((item) => !item.archivedAt)
-    setResources((current) => append ? [...current, ...items] : items)
-    setNextCursor(result.data.nextCursor)
-    setLoadedFilter(filter)
+    setResources((current) => {
+      const byId = new Map((previous ? current : []).map((item) => [item.id, item]))
+      for (const item of items) byId.set(item.id, item)
+      return [...byId.values()]
+    })
+    const consumed = new Set(previous?.consumed)
+    if (cursor) consumed.add(cursor)
+    const next = result.data.nextCursor
+    setPage({ filter, version, consumed, nextCursor: next && !consumed.has(next) ? next : null })
+    return true
   }, [categoryId, query, filter])
 
-  // 自动加载：滚动接近底部时按 cursor 续页，替代手动「加载更多」按钮。
-  useEffect(() => {
-    maybeLoadMoreRef.current = () => {
-      const sentinel = loadMoreRef.current
-      const cursor = nextCursorRef.current
-      if (!sentinel || !cursor || loadingMoreRef.current) return
-      const viewport = browserRef.current?.clientHeight ?? window.innerHeight
-      if (sentinel.getBoundingClientRect().top > viewport + 480) return
-      loadingMoreRef.current = true
-      void loadResources(cursor, true).finally(() => {
-        loadingMoreRef.current = false
-        maybeLoadMoreRef.current()
-      })
-    }
-  }, [loadResources])
-  useEffect(() => {
-    nextCursorRef.current = nextCursor
-    maybeLoadMoreRef.current()
-  }, [nextCursor])
+  // 只在新页提交后检查下一页；Promise 结束时 DOM 和游标可能仍停在前一页。
   useEffect(() => {
     const container = browserRef.current
-    if (!container) return
-    const onScroll = (): void => maybeLoadMoreRef.current()
-    container.addEventListener('scroll', onScroll, { passive: true })
-    return () => container.removeEventListener('scroll', onScroll)
-  }, [])
+    if (!container || !page?.nextCursor || page.filter !== filter) return
+    let busy = false
+    const maybeLoadMore = (): void => {
+      const sentinel = loadMoreRef.current
+      if (busy || !sentinel || sentinel.getBoundingClientRect().top > container.clientHeight + 480) return
+      busy = true
+      void loadResources(page).then((committed) => {
+        // 失败时等下一次真实滚动重试，不在 finally 中自旋。
+        if (!committed) busy = false
+      })
+    }
+    retryPage.current = maybeLoadMore
+    container.addEventListener('scroll', maybeLoadMore, { passive: true })
+    maybeLoadMore()
+    return () => {
+      retryPage.current = null
+      container.removeEventListener('scroll', maybeLoadMore)
+    }
+  }, [filter, page, loadResources])
 
   useEffect(() => {
     const timer = window.setTimeout(() => { void loadPageData() }, 0)
@@ -205,14 +283,15 @@ export function ResourceLibraryPage({ onBack }: { onBack: () => void }): React.J
     let cancelled = false
     void window.api.getLibraryResource({ resourceId: selectedId, revisionId: selectedRevisionId }).then((result) => {
       if (cancelled) return
-      if (result.ok) {
-        setDetail(result.data)
-      } else {
-        useToastStore.getState().show(`读取资源详情失败：${result.error.message}`)
-      }
+      if (!result.ok) setDetailError(`读取资源详情失败：${result.error.message}`)
+      else if (!result.data || result.data.id !== selectedId || result.data.selectedRevisionId !== selectedRevisionId)
+        setDetailError('所选资源或版本已不存在，请关闭后重新选择。')
+      else setDetail(result.data)
+    }).catch(() => {
+      if (!cancelled) setDetailError('读取资源详情失败，请重试。')
     })
     return () => { cancelled = true }
-  }, [selectedId, selectedRevisionId])
+  }, [selectedId, selectedRevisionId, detailRetry])
 
   const saveResource = async (input: CreateLibraryResourceInput | PublishLibraryRevisionInput): Promise<void> => {
     const isRevision = 'resourceId' in input
@@ -222,11 +301,10 @@ export function ResourceLibraryPage({ onBack }: { onBack: () => void }): React.J
     if (!result.ok) throw new Error(result.error.message)
     setFormOpen(false)
     setCategoryId(result.data.category?.id ?? 'legacy')
-    setSelectedId(result.data.id)
-    setSelectedRevisionId(result.data.latestRevisionId)
+    openDetail(result.data.id, result.data.latestRevisionId)
     await loadResources()
     await loadPageData()
-    useToastStore.getState().show(isRevision ? `已保存「${result.data.title}」为 ${libraryVersionLabel(result.data.revisionNumber)}` : `已保存资源「${result.data.title}」`)
+    notify(isRevision ? `已保存「${result.data.title}」为 ${libraryVersionLabel(result.data.revisionNumber)}` : `已保存资源「${result.data.title}」`)
   }
 
   /** 2026-11-06 用户裁决：资源库不做归档，确认后彻底删除（含全部版本）。 */
@@ -241,11 +319,11 @@ export function ResourceLibraryPage({ onBack }: { onBack: () => void }): React.J
     })
     if (!confirmed) return
     const result = await window.api.deleteLibraryResource({ resourceId: detail.id })
-    if (!result.ok) return useToastStore.getState().show(`删除失败：${result.error.message}`)
+    if (!result.ok) return notify(`删除失败：${result.error.message}`)
     setDetail(null)
     setSelectedId(null)
     await loadResources()
-    useToastStore.getState().show(`已删除资源「${detail.title}」`)
+    notify(`已删除资源「${detail.title}」`)
   }
 
   const runBatch = async (action: 'delete' | 'export'): Promise<void> => {
@@ -285,9 +363,9 @@ export function ResourceLibraryPage({ onBack }: { onBack: () => void }): React.J
         { status: failed ? 'failed' : 'success', attributes: { count, deleted: deleted.size, failed } }
       ))
       if (filterRef.current === filter) await loadResources()
-      useToastStore.getState().show(failed ? `已删除 ${deleted.size} 项，${failed} 项删除失败` : `已删除 ${deleted.size} 项资源`)
+      notify(failed ? `已删除 ${deleted.size} 项，${failed} 项删除失败` : `已删除 ${deleted.size} 项资源`)
     } catch {
-      useToastStore.getState().show(action === 'export' ? '导出资源失败' : '无法刷新资源列表')
+      notify(action === 'export' ? '导出资源失败' : '无法刷新资源列表')
     } finally {
       setBatchBusy(false)
     }
@@ -296,34 +374,58 @@ export function ResourceLibraryPage({ onBack }: { onBack: () => void }): React.J
   const copyText = async (text: string): Promise<void> => {
     try {
       await navigator.clipboard.writeText(text)
-      useToastStore.getState().show('文本已复制')
+      notify('文本已复制')
     } catch {
-      useToastStore.getState().show('无法访问剪贴板，请手动选择文本复制')
+      notify('无法访问剪贴板，请手动选择文本复制')
     }
   }
 
   const importLibrary = async (): Promise<void> => {
     const result = await window.api.importLibrary()
     if (!result.ok) {
-      if (result.error.code !== 'CANCELLED') useToastStore.getState().show(`导入失败：${result.error.message}`)
+      if (result.error.code !== 'CANCELLED') notify(`导入失败：${result.error.message}`)
       return
     }
     await loadPageData()
     setRefreshVersion((version) => version + 1)
-    useToastStore.getState().show(`已导入 ${result.data.imported} 项资源`)
+    notify(`已导入 ${result.data.imported} 项资源`)
   }
 
   const exportLibrary = async (resourceIds?: string[]): Promise<void> => {
     const result = await window.api.exportLibrary({ resourceIds })
     if (!result.ok) {
-      if (result.error.code !== 'CANCELLED') useToastStore.getState().show(`导出失败：${result.error.message}`)
+      if (result.error.code !== 'CANCELLED') notify(`导出失败：${result.error.message}`)
       return
     }
-    useToastStore.getState().show(`资产包已导出到 ${result.data.path}`)
+    notify(`资产包已导出到 ${result.data.path}`)
   }
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent): void => {
+      if (event.defaultPrevented || event.isComposing) return
+      const shortcut = (event.metaKey || event.ctrlKey) && ['n', 'k'].includes(event.key.toLowerCase())
+      if (categoryEditor || formOpen || document.querySelector('.modal-shell-overlay')) {
+        if (shortcut) event.preventDefault()
+        return
+      }
+      if (selectedId) {
+        if (shortcut) event.preventDefault()
+        if (event.key === 'Tab') {
+          const controls = drawerRef.current?.querySelectorAll<HTMLElement>(
+            'button:not(:disabled), input:not(:disabled), audio[controls], video[controls], summary'
+          )
+          if (!controls?.length) return
+          const first = controls[0]
+          const last = controls[controls.length - 1]
+          if (!drawerRef.current?.contains(document.activeElement) ||
+              document.activeElement === (event.shiftKey ? first : last)) {
+            event.preventDefault()
+            const target = event.shiftKey ? last : first
+            target.focus()
+          }
+        }
+        if (event.key !== 'Escape') return
+      }
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'n') {
         event.preventDefault()
         setSelectedId(null)
@@ -336,10 +438,7 @@ export function ResourceLibraryPage({ onBack }: { onBack: () => void }): React.J
         // 不能在这里把编辑器/页面一起关掉（与 ModalShell 的优先级一致）。
         // Radix 会在 document 层先卸载浮层，所以这里用捕获阶段留下的归属标记判断。
         if (consumeEscapeClaim()) return
-        if (event.defaultPrevented) return
-        if (categoryEditor) setCategoryEditor(null)
-        else if (formOpen) setFormOpen(false)
-        else if (selectedId) setSelectedId(null)
+        if (selectedId) setSelectedId(null)
         else onBack()
       }
     }
@@ -354,7 +453,7 @@ export function ResourceLibraryPage({ onBack }: { onBack: () => void }): React.J
           <span className="library-header-label"><Icon name="assets" size={15} />资源库</span>
         </div>
         <div className="library-page-actions">
-          <label className="library-search library-header-search"><Icon name="search" size={15} /><input ref={searchInputRef} aria-label="搜索资源" value={query} onChange={(event) => { clearBatchSelection(); setQuery(event.currentTarget.value) }} /></label>
+          <label className="library-search library-header-search"><Icon name="search" size={15} /><input ref={searchInputRef} aria-label="搜索资源" placeholder={categoryId ? '搜索当前分类' : '搜索全部资源'} value={query} onChange={(event) => { clearBatchSelection(); setQuery(event.currentTarget.value) }} /></label>
           <div className="library-tool-group" role="group" aria-label="资源库工具">
             <TopbarIconButton type="button" className="library-tool-btn" aria-label="导入资产包" onClick={() => void importLibrary()}><Icon name="upload" size={16} /></TopbarIconButton>
             <TopbarIconButton type="button" className="library-tool-btn" aria-label="导出资产包" onClick={() => void exportLibrary()}><Icon name="download" size={16} /></TopbarIconButton>
@@ -369,6 +468,7 @@ export function ResourceLibraryPage({ onBack }: { onBack: () => void }): React.J
       <nav className="library-filter-row" aria-label="资源分类">
         <div className="library-category-tabs-wrap">
           <div
+            ref={tabsRef}
             className="library-category-tabs"
             onPointerDown={(event) => {
               if (event.button !== 0) return
@@ -463,22 +563,49 @@ export function ResourceLibraryPage({ onBack }: { onBack: () => void }): React.J
       </nav>
       <div className="library-workspace">
           <main ref={browserRef} className="library-resource-browser">
-            {batchReady && resources.length > 0 && (
-              <div className="library-resource-grid">
-                {resources.map((resource) => <ResourceCard key={resource.id} resource={resource} selected={batchMode ? batchIds.has(resource.id) : undefined} onOpen={(event) => { if (batchMode) { if (!batchBusy && batchReady) selectCard(resource.id, event.shiftKey); return } setSelectedId(resource.id); setSelectedRevisionId(resource.latestRevisionId) }} onDragStart={batchMode ? undefined : (event) => event.dataTransfer.setData('application/x-canvas-library-resource', resource.id)} />)}
+            {!batchReady && (
+              <div className="library-empty-state" role={failure ? 'alert' : 'status'}>
+                {failure ? <>
+                  <p>{failure.message}</p>
+                  <button className="library-secondary" onClick={() => setRefreshVersion((value) => value + 1)}>重新加载</button>
+                </> : <p>正在加载资源…</p>}
               </div>
             )}
-            {batchReady && nextCursor && <div ref={loadMoreRef} className="library-load-more" aria-hidden="true">正在加载更多…</div>}
+            {batchReady && !resources.length && !nextCursor && (
+              <div className="library-empty-state" role="status">
+                <h2>{query.trim() ? '没有匹配的资源' : categoryId ? '该分类还没有资源' : '资源库暂无内容'}</h2>
+                <p>{query.trim() ? '请修改关键词或清空搜索。' : categoryId ? '可切换分类，或新建资源。' : '可新建资源或导入资产包。'}</p>
+              </div>
+            )}
+            {batchReady && resources.length > 0 && (
+              <div className="library-resource-grid">
+                {resources.map((resource) => <ResourceCard key={resource.id} resource={resource} selected={batchMode ? batchIds.has(resource.id) : undefined} onOpen={(event) => { if (batchMode) { if (!batchBusy && batchReady) selectCard(resource.id, event.shiftKey); return } triggerRef.current = event.currentTarget; openDetail(resource.id, resource.latestRevisionId) }} onDragStart={batchMode ? undefined : (event) => event.dataTransfer.setData('application/x-canvas-library-resource', resource.id)} />)}
+              </div>
+            )}
+            {batchReady && nextCursor && (
+              <div ref={loadMoreRef} className="library-load-more" role={failure ? 'alert' : 'status'}>
+                {failure ? <><span>{failure.message}</span><button className="library-secondary" onClick={() => retryPage.current?.()}>重试</button></> : '正在加载更多…'}
+              </div>
+            )}
           </main>
         </div>
       {selectedId && (
         <div className="library-detail-mask" onMouseDown={(event) => event.target === event.currentTarget && setSelectedId(null)}>
-          <aside className="library-detail-panel" role="dialog" aria-modal="true" aria-label="资源详情">
+          <aside ref={drawerRef} className="library-detail-panel" role="dialog" aria-modal="true" aria-label="资源详情">
             <header className="library-detail-header">
               <h2 className="library-detail-header-title" title={detail?.selectedTitle}>{detailLoading ? '资源详情' : detail?.selectedTitle ?? '资源详情'}</h2>
               <button className="library-icon-button" aria-label="关闭详情" onClick={() => setSelectedId(null)}><Icon name="close" size={17} /></button>
             </header>
-            {detailLoading || !detail ? <GenerationLoadingOverlay title="正在读取资源" compact /> : (
+            {detailError ? (
+              <div className="library-empty-state" role="alert">
+                <p>{detailError}</p>
+                <button className="library-secondary" onClick={() => {
+                  setDetailError('')
+                  setDetailRetry((value) => value + 1)
+                  drawerRef.current?.querySelector<HTMLElement>('.library-icon-button')?.focus()
+                }}>重试</button>
+              </div>
+            ) : detailLoading || !detail ? <GenerationLoadingOverlay title="正在读取资源" compact /> : (
               <>
                 <div className="library-detail-scroll">
                   <div className="library-detail-section">
@@ -500,7 +627,7 @@ export function ResourceLibraryPage({ onBack }: { onBack: () => void }): React.J
                     <div className="library-version-history" role="group" aria-label="资源版本历史">
                       {detail.revisions.map((revision) => {
                         const selected = revision.id === detail.selectedRevisionId
-                        return <button type="button" aria-pressed={selected} key={revision.id} className={`library-version-entry${selected ? ' selected' : ''}`} onClick={() => setSelectedRevisionId(revision.id)}>
+                        return <button type="button" aria-pressed={selected} key={revision.id} className={`library-version-entry${selected ? ' selected' : ''}`} onClick={() => { if (!selected) openDetail(detail.id, revision.id) }}>
                           <span className="library-version-entry-marker" />
                           <span className="library-version-entry-body">
                             <span className="library-version-entry-title">
@@ -535,7 +662,7 @@ export function ResourceLibraryPage({ onBack }: { onBack: () => void }): React.J
       {categoryEditor && <LibraryCategoryEditor initial={categoryEditor.initial} onClose={() => setCategoryEditor(null)} onSaved={(category) => {
         setCategoryEditor(null)
         setCategories((current) => [...current.filter((item) => item.id !== category.id), category].sort((a, b) => a.name.localeCompare(b.name)))
-        useToastStore.getState().show(`分类「${category.name}」已保存`)
+        notify(`分类「${category.name}」已保存`)
       }} onDeleted={(id, result) => {
         setCategoryEditor(null)
         setCategories((current) => current.filter((item) => item.id !== id))
@@ -543,7 +670,7 @@ export function ResourceLibraryPage({ onBack }: { onBack: () => void }): React.J
         clearBatchSelection()
         if (categoryId === id) setCategoryId('')
         else void loadResources()
-        useToastStore.getState().show(result.cleanupFailed
+        notify(result.cleanupFailed
           ? `已删除分类和 ${result.deletedCount} 项资源，${result.cleanupFailed} 个文件清理失败。`
           : `已删除分类和 ${result.deletedCount} 项资源。`)
       }} />}

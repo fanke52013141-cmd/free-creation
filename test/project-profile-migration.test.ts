@@ -70,7 +70,10 @@ describe('打开项目时迁移工作台节点可见集', () => {
       visibleNodeTypeIds: ['text', 'video']
     })
     const file = openProject('p-custom')
-    expect(file!.workspaceProfile?.visibleNodeTypeIds).toContain('timeline')
+    expect(file!.workspaceProfile?.visibleNodeTypeIds).toEqual(
+      expect.arrayContaining(['text', 'video', 'timeline', 'silence-trim', 'asr-subtitle'])
+    )
+    expect(file!.workspaceProfile?.nodeSetRevision).toBe(WORKSPACE_NODE_SET_REVISION)
   })
 
   it('已经带最新版本号的 custom 配置不被反复改写（尊重用户主动隐藏）', () => {
@@ -81,7 +84,7 @@ describe('打开项目时迁移工作台节点可见集', () => {
       nodeSetRevision: WORKSPACE_NODE_SET_REVISION
     })
     const file = openProject('p-custom-hidden')
-    expect(file!.workspaceProfile?.visibleNodeTypeIds).not.toContain('timeline')
+    expect(file!.workspaceProfile?.visibleNodeTypeIds).toEqual(['text'])
   })
 
   it('没有 workspaceProfile 的旧项目保持 undefined（= 显示全部可创建节点）', () => {

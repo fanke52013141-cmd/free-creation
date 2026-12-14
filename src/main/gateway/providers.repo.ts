@@ -26,6 +26,7 @@ interface ProviderRow {
 interface CatalogRow {
   connection_id: string
   definition_id: string
+  headers_json?: string
   name: string
   protocol: string
   base_url: string
@@ -52,7 +53,7 @@ const operationModality: Record<string, GatewayModelInfo['modality'] | undefined
 }
 
 function catalogRows(): CatalogRow[] {
-  return getDb().prepare(`SELECT c.id AS connection_id, m.id AS definition_id, c.name, c.protocol, c.base_url, c.secret_ref, c.created_at,
+  return getDb().prepare(`SELECT c.id AS connection_id, m.id AS definition_id, c.name, c.protocol, c.base_url, c.secret_ref, c.created_at, c.headers_json,
       m.model_id, m.name AS model_name, m.capabilities_json
     FROM model_connections c JOIN model_definitions m ON m.connection_id = c.id
     WHERE c.enabled = 1 AND m.enabled = 1
@@ -122,7 +123,8 @@ async function catalogConfigs(onlyId?: string, targetUrl?: string): Promise<Prov
     if (!models.length) continue
     const current = grouped.get(row.connection_id)
     if (current) { current.models.push(...models); continue }
-    grouped.set(row.connection_id, { id: row.connection_id, name: row.name, specId: catalogSpec(row.protocol), baseURL: row.base_url, apiKey: await readConnectionSecret(row.connection_id, row.secret_ref, row.base_url, targetUrl ?? row.base_url), models, createdAt: Date.parse(row.created_at) || Date.now() })
+    const headers: Record<string, string> = row.headers_json ? JSON.parse(row.headers_json) : {}
+    grouped.set(row.connection_id, { ...(Object.keys(headers).length ? { headers } : {}), id: row.connection_id, name: row.name, specId: catalogSpec(row.protocol), baseURL: row.base_url, apiKey: await readConnectionSecret(row.connection_id, row.secret_ref, row.base_url, targetUrl ?? row.base_url), models, createdAt: Date.parse(row.created_at) || Date.now() })
   }
   return [...grouped.values()].map((p) => ({ ...p, models: p.models.filter((m, i, list) => list.findIndex((x) => x.id === m.id && x.modality === m.modality) === i) }))
 }
@@ -344,17 +346,21 @@ export async function listProviders(): Promise<ProviderSummary[]> {
     .all() as ProviderRow[]
   const legacy = rows.map(toSummary)
   const catalog = (await catalogConfigs()).map(catalogToSummary)
-  // 接管是逐能力完成的：图片已经验收进新目录时，不能把尚未接管的文本/语音档案
-  // 一并藏掉。相同“模型 ID + 模态”则由已验证目录档案取代旧行；其余旧档案保留到
-  // 自己通过真实验收。这样既不出现同一模型的双份选择，也不会在半程接管时断业务。
-  const catalogModelKeys = new Set(
-    catalog.flatMap((provider) => provider.models.map((model) => `${model.id}:${model.modality}`))
-  )
+  // A model name is not a connection identity. Suppress only the matching
+  // migration created by bootstrapLegacyProvidersToCatalog, never another account.
+  const migrated = new Map(catalog.map((provider) => [provider.id, provider]))
   const remainingLegacy = legacy
-    .map((provider) => ({
-      ...provider,
-      models: provider.models.filter((model) => !catalogModelKeys.has(`${model.id}:${model.modality}`))
-    }))
+    .map((provider) => {
+      const target = migrated.get(`legacy-${provider.id}`)
+      if (!target || target.baseURL !== provider.baseURL || target.specId !== provider.specId)
+        return provider
+      return {
+        ...provider,
+        models: provider.models.filter((model) =>
+          !target.models.some((entry) => entry.id === model.id && entry.modality === model.modality)
+        )
+      }
+    })
     .filter((provider) => provider.models.length > 0)
   return [...catalog, ...remainingLegacy]
 }
@@ -369,6 +375,8 @@ export async function getProvider(id: string, targetUrl?: string): Promise<Provi
   // 旧 providers 表可能碰巧有同 ID 的残留行，不能让它覆盖目录连接。
   const catalog = (await catalogConfigs(id, targetUrl)).find((provider) => provider.id === id)
   if (catalog) return catalog
+  const reserved = getDb().prepare('SELECT id AS catalog_id FROM model_connections WHERE id = ?').get(id) as { catalog_id: string } | undefined
+  if (reserved?.catalog_id === id) return null
   const row = getDb().prepare('SELECT * FROM providers WHERE id = ?').get(id) as
     ProviderRow | undefined
   if (!row) return null

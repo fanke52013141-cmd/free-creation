@@ -33,21 +33,28 @@ const forceReloadCanvasShapes = (): Plugin => ({
   }
 })
 
-export default defineConfig({
+// These entry points write test fixtures or exercise real IPC. Only an explicit
+// QA build may emit them; ordinary dev, preview and release builds must not.
+const qaEntries: Record<string, string> = {
+  'agent-flow-c0': resolve('test/harness/agent-flow/c0-electron.ts'),
+  'agent-flow-model-probe': resolve('test/harness/agent-flow/model-probe-electron.ts'),
+  'agent-flow-assets': resolve('test/harness/agent-flow/assets-electron.ts'),
+  'agent-flow-commands': resolve('test/harness/agent-flow/commands-electron.ts'),
+  'agent-flow-desktop': resolve('test/harness/agent-flow/desktop-electron.ts'),
+  'media-local': resolve('src/main/media/local-media-electron.ts'),
+  'save-recovery': resolve('src/main/store/save-recovery-electron.ts')
+}
+
+export default defineConfig(({ mode }) => ({
   main: {
     define: editionDefine,
     build: {
+      emptyOutDir: true,
       rollupOptions: {
         input: {
           index: resolve('src/main/index.ts'),
           'local-agent': resolve('src/local-agent/index.ts'),
-          'agent-flow-c0': resolve('test/harness/agent-flow/c0-electron.ts'),
-          'agent-flow-model-probe': resolve('test/harness/agent-flow/model-probe-electron.ts'),
-          'agent-flow-assets': resolve('test/harness/agent-flow/assets-electron.ts'),
-          'agent-flow-commands': resolve('test/harness/agent-flow/commands-electron.ts'),
-          'agent-flow-desktop': resolve('test/harness/agent-flow/desktop-electron.ts'),
-          'media-local': resolve('src/main/media/local-media-electron.ts'),
-          'save-recovery': resolve('src/main/store/save-recovery-electron.ts')
+          ...(mode === 'qa' ? qaEntries : {})
         }
       }
     },
@@ -63,6 +70,7 @@ export default defineConfig({
   preload: {
     define: editionDefine,
     build: {
+      emptyOutDir: true,
       rollupOptions: {
         input: {
           index: resolve('src/preload/index.ts'),
@@ -81,7 +89,14 @@ export default defineConfig({
   },
   renderer: {
     define: editionDefine,
+    optimizeDeps: { exclude: ['@tldraw/assets'] },
     build: {
+      // en.json is only "{}". Keep translations as files: connect-src 'self'
+      // intentionally excludes data URIs from packaged translation requests.
+      assetsInlineLimit: (file) => file.replaceAll('\\', '/').includes('/@tldraw/assets/translations/')
+        ? false
+        : undefined,
+      emptyOutDir: true,
       rollupOptions: {
         input: {
           index: resolve('src/renderer/index.html'),
@@ -100,4 +115,4 @@ export default defineConfig({
     },
     plugins: [forceReloadCanvasShapes(), react()]
   }
-})
+}))

@@ -214,6 +214,12 @@ export function flowProgress(steps: FlowStep[]): { done: number; total: number; 
 
 /** "当前"横幅：最该被用户看到的一件事（人工阻塞 > 审核返工 > 执行中 > 完成/失败）。 */
 export function deriveNow(overview: FlowRunOverview, steps: FlowStep[]): FlowNow {
+  if (overview.state === 'completed') {
+    return { nodeId: null, title: '流程已完成', detail: '', tone: 'done', action: null }
+  }
+  if (overview.state === 'cancelled') {
+    return { nodeId: null, title: '流程已取消', detail: '', tone: 'idle', action: null }
+  }
   if (overview.state === 'waiting' && overview.contextMaterialWait) {
     const stage = steps.find((step) =>
       step.nodeId === overview.contextMaterialWait?.stageKey
@@ -255,9 +261,6 @@ export function deriveNow(overview: FlowRunOverview, steps: FlowStep[]): FlowNow
       tone: 'running',
       action: 'locate'
     }
-  }
-  if (overview.state === 'completed') {
-    return { nodeId: null, title: '流程已完成', detail: '', tone: 'done', action: null }
   }
   const stalled = steps.find((step) => step.state === 'stalled')
   if (stalled) {

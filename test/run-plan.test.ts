@@ -32,13 +32,7 @@ const graph = [
 describe('deriveRunPlan', () => {
   it('全图计划包含全部非循环体节点并统计生成请求数', () => {
     const plan = deriveRunPlan(graph)
-    expect(plan.willRun.map((e) => e.id)).toEqual([
-      'text',
-      'gen',
-      'edit',
-      'iterate',
-      'loopBody'
-    ])
+    expect(plan.willRun.map((e) => e.id)).toEqual(['text', 'gen', 'edit', 'iterate', 'loopBody'])
     expect(plan.willGenerate.map((e) => e.id)).toEqual(['gen', 'edit', 'loopBody'])
   })
 
@@ -60,4 +54,62 @@ describe('formatRunPlan', () => {
   it('空计划（空画布）不会被确认弹窗调用，但文案仍可读', () => {
     expect(formatRunPlan({ willRun: [], willGenerate: [] })).toContain('0 个节点')
   })
+})
+
+import { compileIterationGraph } from '@renderer/engine/topology'
+
+it('ENG-01 distinguishes local transformations from external generation, speech and transcription', () => {
+  const nodes = [
+    'ai-process',
+    'chat',
+    'tts',
+    'voice-design',
+    'speech',
+    'asr-subtitle',
+    'video',
+    'json',
+    'structured',
+    'website',
+    'processor',
+    'image-crop',
+    'video-depth'
+  ].map((id) => node(id, id))
+  nodes.push({ ...node('local', 'speech'), params: { config: '{"backend":"indextts"}' } })
+  nodes.push({ ...node('cloud', 'asr-subtitle'), params: { config: '{"backend":"volc-flash"}' } })
+  expect(deriveRunPlan(nodes).willGenerate.map((entry) => entry.id)).toEqual([
+    'ai-process',
+    'chat',
+    'tts',
+    'voice-design',
+    'speech',
+    'video',
+    'cloud'
+  ])
+})
+
+it('ENG-01 separates the scheduling list from paid body members, item limits and image counts', () => {
+  const nodes = [node('list', 'structured'), node('loop', 'iterate'), node('gen', 'image-gen')]
+  nodes[0].content = { kind: 'text', text: '[{}, {}, {}, {}]' }
+  nodes[1].params = { config: '{"limit":2,"runMode":"resume"}' }
+  nodes[2].params = { config: '{"count":3}' }
+  const edges = [
+    {
+      id: 'input',
+      from: { nodeId: 'list', portId: 'out-json' },
+      to: { nodeId: 'loop', portId: 'in-list' }
+    },
+    {
+      id: 'body',
+      from: { nodeId: 'loop', portId: 'out-item' },
+      to: { nodeId: 'gen', portId: 'in-images' }
+    }
+  ]
+  const plan = deriveRunPlan(nodes, undefined, compileIterationGraph({ nodes, edges }))
+  expect(plan.willRun.map((entry) => entry.id)).toEqual(['list', 'loop'])
+  expect(plan.willGenerate).toMatchObject([
+    { id: 'gen', loop: { id: 'loop', itemLimit: 2 }, imagesPerVisit: 3 }
+  ])
+  expect(formatRunPlan(plan)).toContain('每轮最多 2 项')
+  expect(formatRunPlan(plan)).toContain('每次最多 3 张')
+  expect(formatRunPlan(plan)).toContain('不重复提交')
 })

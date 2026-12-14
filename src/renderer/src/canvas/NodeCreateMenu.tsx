@@ -1,6 +1,7 @@
 // LibTV 式节点创建菜单：双击空白画布弹出（指南 1.2.1）
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { allNodeTypes, getNodeType, nodeIconColor } from '../nodes/registry'
+import { useMenuBounds } from './use-menu-bounds'
 import type { ConnectionFrom } from '../stores/connection'
 import { Icon } from '../components/Icon'
 import { PALETTE_CATEGORY_META, paletteCategoryForNode } from './palette-categories'
@@ -63,7 +64,7 @@ export function NodeCreateMenu({
   minimal = false
 }: NodeCreateMenuProps): React.JSX.Element {
   const ref = useRef<HTMLDivElement>(null)
-  const [menuHeight, setMenuHeight] = useState(0)
+  const { left, top, width, height, viewportWidth, viewportHeight } = useMenuBounds(ref, x, y)
   const [hoverCategory, setHoverCategory] = useState<PaletteCategoryId | null>(null)
   const hoverTimer = useRef<number | null>(null)
 
@@ -83,21 +84,13 @@ export function NodeCreateMenu({
   }, [onClose])
 
   useLayoutEffect(() => {
-    const update = (): void => {
-      const rect = ref.current?.getBoundingClientRect()
-      const height = rect?.height ?? 0
-      setMenuHeight((current) => (current === height ? current : height))
-      if (rect) onAnchorChange?.({ x: rect.left, y: rect.top + rect.height / 2 })
-    }
-    update()
-    window.addEventListener('resize', update)
-    return () => window.removeEventListener('resize', update)
-  }, [menuHeight, onAnchorChange])
+    if (height) onAnchorChange?.({ x: left, y: top + height / 2 })
+  }, [left, top, height, onAnchorChange])
 
-  // Position against the compact primary menu; the submenu is absolutely positioned
-  // and intentionally does not affect the primary menu's viewport clamping.
-  const menuH = menuHeight || 420
-  const top = Math.max(12, Math.min(y, window.innerHeight - menuH - 12))
+  useEffect(() => () => {
+    if (hoverTimer.current) window.clearTimeout(hoverTimer.current)
+  }, [])
+
   const upstream = source?.direction === 'in'
   const choices: NodeCreateChoice[] = source
     ? upstream
@@ -144,7 +137,10 @@ export function NodeCreateMenu({
     128,
     52
   )
-  const left = Math.max(12, Math.min(x, window.innerWidth - primaryWidth - 24))
+  // Keep the primary target stable as the pointer crosses into the second column.
+  const openLeft = left + width + 4 + submenuWidth > viewportWidth - 12
+  const submenuHeight = Math.min(390, submenuChoices.length * 42) + 14
+  const submenuTop = Math.max(12 - top, Math.min(6, viewportHeight - top - submenuHeight - 12))
   const showCategoryMenu = (category: PaletteCategoryId): void => {
     if (hoverTimer.current) window.clearTimeout(hoverTimer.current)
     setHoverCategory(category)
@@ -243,7 +239,11 @@ export function NodeCreateMenu({
       {showTabs && hoverCategory !== null && (
         <div
           className="node-menu-submenu"
-          style={{ width: submenuWidth }}
+          style={{
+            width: submenuWidth,
+            top: submenuTop,
+            ...(openLeft ? { left: 'auto', right: 'calc(100% + 4px)' } : {})
+          }}
           onMouseEnter={keepCategoryMenu}
           onMouseLeave={hideCategoryMenu}
           onFocus={keepCategoryMenu}

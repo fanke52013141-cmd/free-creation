@@ -180,6 +180,13 @@ export class CoordinationStore {
       insert.run(run.projectId, run.taskId, context.childTaskId, context.manifestJson)
   }
 
+  /** Only admission may ask for latest; async continuations are tied to their original task. */
+  byTask(projectId: string, taskId: string): CoordinationRun | null {
+    const row = this.db
+      .prepare('SELECT body_json FROM flow_coordination_runs WHERE project_id=? AND task_id=?')
+      .get(projectId, taskId) as { body_json: string } | undefined
+    return row ? this.hydrate(JSON.parse(row.body_json) as CoordinationRun) : null
+  }
   latest(projectId: string, nodeId: string): CoordinationRun | null {
     const row = this.db
       .prepare(
@@ -188,15 +195,18 @@ export class CoordinationStore {
       .get(projectId, nodeId, nodeId) as { body_json: string } | undefined
     return row ? this.hydrate(JSON.parse(row.body_json) as CoordinationRun) : null
   }
-  save(run: CoordinationRun, preservePause = true): void {
-    const current = this.latest(run.projectId, run.nodeId)
-    if (current?.taskId === run.taskId) {
+  save(run: CoordinationRun, preservePause = true, expectedRevision = run.revision): void {
+    this.db.transaction(() => {
+      const current = this.byTask(run.projectId, run.taskId)
+      if (!current) throw new AgentRuntimeError('FLOW_RUN_MISSING', 'coordination')
       if (current.state === 'cancelled' && run.state !== 'cancelled')
         throw new AgentRuntimeError('AGENT_CANCELLED', 'coordination')
+      const owner = this.owner(run.projectId, run.nodeId)
+      if (current.nodeId !== run.nodeId || (owner && owner !== run.taskId) ||
+        current.revision !== expectedRevision)
+        throw new AgentRuntimeError('FLOW_STATE_REVISION_CONFLICT', 'coordination')
       if (preservePause && current.paused) run.paused = true
-    }
-    const { bodyJson, contexts } = this.serialize(run)
-    this.db.transaction(() => {
+      const { bodyJson, contexts } = this.serialize(run)
       const updated = this.db
         .prepare('UPDATE flow_coordination_runs SET body_json=? WHERE project_id=? AND task_id=?')
         .run(bodyJson, run.projectId, run.taskId)
@@ -316,7 +326,7 @@ export class CoordinationStore {
         this.db
           .prepare('INSERT INTO flow_coordination_events VALUES (?,?,?,?,?,?)')
           .run(run.projectId, run.taskId, eventId, run.revision, signature, run.phase)
-        this.save(run, resumeRevision === undefined)
+        this.save(run, resumeRevision === undefined, expectedRevision)
       } catch (error) {
         Object.assign(run, previous)
         throw error
@@ -430,13 +440,14 @@ export class CoordinationStore {
       ...(run.skippedNodeIds?.length ? { skippedNodeIds: run.skippedNodeIds } : {}),
       ...(run.stalledNodeIds?.length ? { stalledNodeIds: run.stalledNodeIds } : {}),
       children: run.children.map((child) => {
-        const task = ['waiting', 'running', 'blocked'].includes(child.state)
+        const task = ['ready', 'waiting', 'running', 'blocked'].includes(child.state)
           ? this.db.prepare(
-              'SELECT wait_kind, code FROM flow_agent_tasks WHERE project_id=? AND agent_node_id=? AND task_id=?'
+              'SELECT state, wait_kind, code FROM flow_agent_tasks WHERE project_id=? AND agent_node_id=? AND task_id=?'
             ).get(projectId, child.nodeId, child.taskId) as
-              { wait_kind: 'human' | 'reconcile' | null; code: string | null } | undefined
+              { state: string; wait_kind: 'human' | 'reconcile' | null; code: string | null } | undefined
           : undefined
-        const command = ['waiting', 'running', 'blocked'].includes(child.state)
+        const state = child.state === 'ready' && task ? task.state : child.state
+        const command = ['waiting', 'running', 'blocked'].includes(state)
           ? this.db.prepare(
               "SELECT state, admitted, json_extract(receipt_json, '$.code') AS code FROM flow_commands WHERE project_id=? AND task_id=? AND state IN ('pending','unknown') ORDER BY (state='unknown') DESC LIMIT 1"
             ).get(projectId, child.taskId) as { state: string; admitted: number; code: string | null } | undefined
@@ -444,14 +455,14 @@ export class CoordinationStore {
         const waitKind = task?.wait_kind === 'reconcile' || (command?.state === 'unknown' && command.admitted)
           ? 'reconcile'
           : command?.code === 'FLOW_SESSION_LOST' || task?.code === 'AGENT_SESSION_LOST' || run.code === 'AGENT_SESSION_LOST'
-            ? (['waiting', 'running', 'blocked'].includes(child.state) ? 'host' : undefined)
-            : task?.wait_kind === 'human' && child.state === 'waiting'
+            ? (['waiting', 'running', 'blocked'].includes(state) ? 'host' : undefined)
+            : task?.wait_kind === 'human' && state === 'waiting'
               ? 'human'
               : command?.state === 'pending' && command.admitted ? 'tool' : undefined
         return {
           nodeId: child.nodeId,
           taskId: child.taskId,
-          state: child.state,
+          state,
           goal: child.goal,
           ...(child.compositeWait ? { compositeWait: child.compositeWait } : {}),
           ...(waitKind ? { waitKind } : {})

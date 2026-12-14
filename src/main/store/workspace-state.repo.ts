@@ -1,5 +1,6 @@
 // 本机工作区附属状态：用户工作流模板 + 按项目保存的手动历史版本。
 // 它们只能经主进程 SQLite 访问，渲染进程不使用 localStorage 保存创作数据。
+import { templateWithoutChatAttachments } from '../../shared/engine/chat-data'
 import { nanoid } from 'nanoid'
 import type {
   HistorySnapshotRecord,
@@ -252,7 +253,7 @@ function rowToTemplate(row: TemplateRow): WorkflowTemplateRecord | null {
     id: row.id,
     name: row.name,
     createdAt: row.created_at,
-    nodes: data.nodes,
+    nodes: data.nodes.map(templateWithoutChatAttachments),
     edges: data.edges,
     nodeCount: typeof data.nodeCount === 'number' ? data.nodeCount : data.nodes.length
   }
@@ -274,7 +275,7 @@ export function saveWorkflowTemplate(input: SaveWorkflowTemplateInput): Workflow
     id: nanoid(12),
     name: input.name.trim(),
     createdAt: Date.now(),
-    nodes: input.nodes,
+    nodes: input.nodes.map(templateWithoutChatAttachments),
     edges: input.edges,
     nodeCount: input.nodeCount
   }
@@ -297,7 +298,7 @@ export function updateWorkflowTemplateContent(
   if (!Array.isArray(input.edges)) throw new Error('模板连线格式无效')
   const record: WorkflowTemplateRecord = {
     ...existing,
-    nodes: input.nodes,
+    nodes: input.nodes.map(templateWithoutChatAttachments),
     edges: input.edges,
     nodeCount: input.nodeCount
   }

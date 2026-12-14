@@ -198,6 +198,7 @@ export function AiProcessSettings({ shape, editor }: NodeSettingsProps): React.J
             {AI_SCHEMA_OPTIONS.map((schema) => (
               <option
                 key={`${schema.id}@${schema.version}`}
+                data-trigger-label={schema.label.split('（')[0]}
                 value={`${schema.id}@${schema.version}`}
               >
                 {schema.label}

@@ -105,6 +105,7 @@ export const chatExecutor = async (ctx: NodeExecutionContext): Promise<NodeExecu
     ctx.trace?.('capability', 'info', '已解析对话生图技能与图片模型')
     const result = await ctx.gateway.imageGenerate({
       ...input,
+      generation: { nodeId: ctx.node.id, iteration: ctx.iteration },
       diagnostics: gatewayDiagnostics(ctx)
     })
     if (!result.ok) return { status: 'failed', reason: result.error.message }
@@ -220,7 +221,7 @@ export const chatExecutor = async (ctx: NodeExecutionContext): Promise<NodeExecu
                 ? 'high'
                 : undefined,
             diagnostics: requestDiagnostics,
-            ...(imageSkill ? { imageSkill: imageSkill.target } : {}),
+            ...(imageSkill ? { imageSkill: { ...imageSkill.target, generation: { nodeId: ctx.node.id, iteration: ctx.iteration } } } : {}),
             ...(imageSkill && agent.skills.length ? { toolStepLimit: agent.maxSteps } : {})
           },
           ctx.signal,

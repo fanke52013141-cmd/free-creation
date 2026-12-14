@@ -30,8 +30,6 @@ export function MultiSelectToolbar({
     () => {
       const selected = editor.getSelectedShapes()
       const selectedIds = selected.filter((s) => s.type === 'node-card').map((s) => s.id)
-      const selectedBackdropId =
-        selected.length === 1 && selected[0].type === 'backdrop' ? selected[0].id : null
       const selectedGroupIds = selected
         .filter(
           (s) =>
@@ -41,16 +39,16 @@ export function MultiSelectToolbar({
               .some((id) => editor.getShape(id)?.type === 'node-card')
         )
         .map((s) => s.id)
-      const sig = `${selectedIds.join(',')}|${selectedGroupIds.join(',')}|${selectedBackdropId ?? ''}`
-      return { sig, selectedIds, selectedGroupIds, selectedBackdropId }
+      const sig = `${selectedIds.join(',')}|${selectedGroupIds.join(',')}`
+      return { sig, selectedIds, selectedGroupIds }
     },
     (prev, next) => prev.sig === next.sig,
     [editor]
   )
-  const { selectedIds, selectedGroupIds, selectedBackdropId } = selection
+  const { selectedIds, selectedGroupIds } = selection
 
   // 单选时工具栏没有任何可用操作，不能留下空的灰色圆角岛。
-  if (selectedIds.length < 2 && selectedGroupIds.length === 0 && !selectedBackdropId) return null
+  if (selectedIds.length < 2 && selectedGroupIds.length === 0) return null
 
 
   const getBounds = (): ShapeBounds[] =>
@@ -133,16 +131,6 @@ export function MultiSelectToolbar({
     <div className="multiselect-toolbar">
       <div className="multiselect-toolbar__entrance">
         <div className="multiselect-toolbar__island">
-          {selectedBackdropId && (
-            <button
-              className="ms-btn"
-              aria-label="删除背景板"
-              title="删除背景板，保留节点"
-              onClick={() => applyBackdropAction(editor, { action: 'backdrop.delete', backdropId: selectedBackdropId })}
-            >
-              <Icon name="trash" size={16} />
-            </button>
-          )}
           {selectedIds.length > 1 && (
             <>
               <button

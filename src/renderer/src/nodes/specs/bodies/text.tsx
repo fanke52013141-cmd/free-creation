@@ -1,3 +1,4 @@
+import { blurNodeDraft, finishNodeDraft, NODE_DRAFT_KEYS } from './node-draft'
 import { NodeIdentity, NodePrimaryButton } from '../../../canvas/NodePresentation'
 // 文本节点 Body（路线图 R6：bodies.tsx 拆分）
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
@@ -74,15 +75,12 @@ export function TextBody({ shape }: NodeBodyProps): React.JSX.Element {
         <textarea
           ref={textareaRef}
           className="node-textarea"
+          title={NODE_DRAFT_KEYS}
           value={draft}
           onChange={(e) => setDraft(e.target.value)}
-          onBlur={commit}
-          onKeyDown={(e) => {
-            if (e.key === 'Escape') {
-              setDraft(textRef.current)
-              exitEditing()
-            }
-            if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') commit()
+          onBlur={(event) => blurNodeDraft(event, commit)}
+          onKeyDownCapture={(e) => {
+            finishNodeDraft(e, exitEditing, commit)
           }}
           /* 仅阻止冒泡到 tldraw 画布层，不调用 preventDefault ——
            否则浏览器无法执行 pointerdown 默认行为（聚焦文本框），导致无法输入。 */

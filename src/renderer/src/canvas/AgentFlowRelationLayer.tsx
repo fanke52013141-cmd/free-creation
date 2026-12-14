@@ -189,7 +189,8 @@ function AgentFlowRelationContent({
         <g
           key={line.id}
           role="button"
-          tabIndex={0}
+          tabIndex={isQuiet(line) ? -1 : 0}
+          aria-hidden={isQuiet(line) || undefined}
           aria-label={`配置控制关系：${CONTROL_LABELS[line.kind]}`}
           className={`agent-flow-control-label${isDimmed(line) ? ' is-dimmed' : ''}${isQuiet(line) ? ' is-flow-quiet' : ''}`}
           transform={`translate(${line.labelX},${line.labelY})`}
@@ -206,7 +207,7 @@ function AgentFlowRelationContent({
           <text textAnchor="middle" dominantBaseline="middle">
             {CONTROL_LABELS[line.kind]}
           </text>
-          <title>声明关系，执行尚未接入；点击打开所属节点设置</title>
+          <title>点击打开所属节点设置</title>
         </g>
       ))}
     </svg>

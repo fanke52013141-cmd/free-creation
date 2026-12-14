@@ -29,6 +29,7 @@ export interface NodeShape {
   meta?: {
     nodeRun?: unknown
     nodeResult?: string
+    iterationCheckpoint?: unknown
     /**
      * 一次运行产生的「非媒体」结构化端口值，按端口 ID 存放（JSON 字符串）。
      * 例如配音节点的 out-subtitle 字幕、音色设计节点的 out-json 音色档案。
@@ -50,6 +51,8 @@ export interface NodeShape {
  * 运行器据此更新 shape.meta，执行器不直接改 shape.meta（保持单一写入入口）。
  */
 export interface NodeMetaPatch {
+  /** Per-item copy-on-write pages. Empty string retires a checkpoint after compaction. */
+  iterationCheckpoint?: import('./executors/iterate').IterationCheckpoint | ''
   agentTask?: string
   nodeExtra?: string
   /** C1：文本节点被 Agent 调度执行时，合并结果写 nodeResult（不写回正文，
@@ -57,6 +60,8 @@ export interface NodeMetaPatch {
   nodeResult?: string
   /** 视频供应商任务号：仅供退出/重进后接回后台任务，不属于节点配置意图。 */
   videoTaskId?: string
+  /** Serialized submission identity and source summary; immutable until the next run. */
+  videoTaskOwner?: string
   /** 状态机节点权威实例（仅 stateMachineExecutor 写入）。 */
   stateMachine?: string
   /** 状态机节点待应用人工事件；执行器消费后写空串清除（tldraw meta 浅合并，删键不生效）。 */
@@ -93,7 +98,11 @@ export interface SubflowRequest {
   /** 本轮循环的总项数：呈现层据此把 N 条分支以循环为中心上下对称均分。 */
   itemCount?: number
   itemId?: string
+  /** Only a non-empty string unique within the current batch can survive reordering. */
+  itemIdUnique?: boolean
   itemRunId?: string
+  /** Incomplete attempts may provide verified prior steps; hosts must revalidate them. */
+  resumeOutputs?: Record<string, ContractOutputs>
   /** 一旦子流程发起可能计费的请求，禁止整项自动重放。 */
   onRemoteSubmission?: () => void
   iterationNodeId?: string
@@ -138,6 +147,8 @@ export interface NodeDiagnosticsContext {
  * 直接调用 main/gateway 模块的实现。
  */
 export interface NodeExecutionContext {
+  executionId?: string
+  iteration?: import('../contracts').IterationIdentity
   /** Desktop form submission scoped to the observed coordinator wait. */
   contextMaterial?: { taskId: string; waitRevision: number; text: string }
   node: CanvasNode
@@ -145,6 +156,8 @@ export interface NodeExecutionContext {
   inputs: ContractInputMap
   projectId: string
   runId?: string
+  /** 同一父工作流内的各 Agent 分别拥有一次业务提交身份；重发同一调用时保持不变。 */
+  agentRequestId?: string
   /** Admitted command identity; media submissions bind to this persisted lease. */
   flowCommand?: import('../agent-flow/commands').CommandLease
   humanTaskScope?: string
@@ -211,11 +224,13 @@ export interface NodeExecutionContext {
   }) => Promise<import('../composite/manifest').CompositeManifest | null>
   restoreSubflowInputs?: (request: Pick<SubflowRequest, 'nodeIds' | 'iterationNodeId'>) => void
   /**
-   * 宿主是否支持并行执行循环项（W2）。renderer 的循环体卡片是逐项复用的共享
-   * 状态，未做循环体虚拟化前不能并行——未声明时 iterate 并发配置自动降级为 1。
-   * headless / 未来虚拟化宿主可显式置 true。
+   * 宿主声明按项隔离后可并行；未声明的宿主自动降级为 1。
    */
   parallelItems?: boolean
+  /** Stable execution semantics, including external inputs, computed by the graph host. */
+  bodyFingerprint?: string
+  /** Called after preflight only. A null slot preserves the previous projection. */
+  prepareIteration?: (slots: readonly import('./executors/iterate').IterationSlot[]) => void
 }
 
 export interface ProducedArtifact {

@@ -1,9 +1,9 @@
 import type { NodeCardShape } from './NodeCardShape'
-import { readIterationSnapshot, type IterationLaneStatus } from './iteration-lanes'
+import { iterationRoleLabel, readIterationSnapshot, type IterationLaneStatus } from './iteration-lanes'
 
 const STATUS_LABEL: Record<IterationLaneStatus, string> = {
   pending: '待处理',
-  running: '生成中',
+  running: '处理中',
   done: '已完成',
   failed: '失败',
   skipped: '已跳过'
@@ -25,7 +25,7 @@ export function IterationSnapshotBody({
   return (
     <div className="node-text iteration-snapshot-body" data-node-interactive="text-content">
       <span className="iteration-snapshot-badge">
-        {snapshot.role === 'ai-process' ? 'AI 处理运行快照' : '生图运行快照'} · 镜头{' '}
+        {iterationRoleLabel(snapshot.role)}运行快照 · 镜头{' '}
         {snapshot.index + 1}
         <span className={`iteration-lane-status is-${status}`}>{STATUS_LABEL[status]}</span>
       </span>

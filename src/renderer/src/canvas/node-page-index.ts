@@ -207,7 +207,7 @@ function buildNodePageIndex(editor: Editor, version: number, computeSignature: b
         [...sequence],
         [...arrows].map(([id, items]) => [
           id,
-          items.map((item) => [item.id, item.meta?.fromPort, item.meta?.toPort])
+          items.map((item) => [item.id, item.meta?.fromPort, item.meta?.toPort, item.meta?.connectOrder])
         ]),
         arrowSignatures,
         [...artifacts].map(([id, items]) => [
@@ -324,7 +324,7 @@ interface StoreHistoryAtom {
 }
 
 const incrementalIndexes = new WeakMap<Editor, Computed<NodePageIndex>>()
-const fallbackIndexes = new WeakMap<Editor, Computed<NodePageIndex>>()
+const fallbackIndexes = new WeakMap<Editor, NodePageIndex>()
 
 /**
  * 编辑器级共享拓扑与序号索引。
@@ -333,7 +333,7 @@ const fallbackIndexes = new WeakMap<Editor, Computed<NodePageIndex>>()
  *   并通过 `getDiffSince(lastComputedEpoch)` 增量判断拓扑变更：
  *   纯坐标移动（x/y）、尺寸调整（w/h）、文本编辑、运行状态更新期间 O(1) 返回旧引用，
  *   零全页扫描、零排序、零 JSON.stringify；新增/删除节点或连线则在同 tick 同步可见。
- * - 无 `store.history` 的轻量单测 mock：自动回退 `computed` 路径保持 100% 兼容。
+ * - 无 `store.history` 的轻量编辑器：无法保证存在响应式依赖，重算签名后复用不变的索引。
  */
 export function nodePageIndex(editor: Editor): NodePageIndex {
   const history = (editor.store as unknown as { history?: StoreHistoryAtom } | undefined)?.history
@@ -372,20 +372,11 @@ export function nodePageIndex(editor: Editor): NodePageIndex {
     return index.get()
   }
 
-  let index = fallbackIndexes.get(editor)
-  if (!index) {
-    let version = 0
-    index = computed(
-      'node page relation index',
-      () => {
-        version += 1
-        return buildNodePageIndex(editor, version, true)
-      },
-      { isEqual: (a: NodePageIndex, b: NodePageIndex) => a.signature === b.signature }
-    )
-    fallbackIndexes.set(editor, index)
-  }
-  return index.get()
+  const previous = fallbackIndexes.get(editor)
+  const current = buildNodePageIndex(editor, (previous?.version ?? 0) + 1, true)
+  if (previous?.signature === current.signature) return previous
+  fallbackIndexes.set(editor, current)
+  return current
 }
 
 export function disposeNodePageIndex(editor: Editor): void {

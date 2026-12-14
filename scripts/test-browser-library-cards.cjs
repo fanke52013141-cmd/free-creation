@@ -69,7 +69,7 @@ async function main() {
     await page.getByRole('button', { name: '未分类', exact: true }).click()
     await page.getByRole('button', { name: '资源 video', exact: true }).waitFor()
     const search = page.getByRole('textbox', { name: '搜索资源' })
-    assert.equal(await search.getAttribute('placeholder'), null)
+    assert.equal(await search.getAttribute('placeholder'), '搜索当前分类')
     assert.equal(await page.locator('.library-resource-card-title span').count(), 0)
     assert.equal(await page.locator('.library-resource-card-body p').count(), 0)
     for (const kind of ['video', 'image', 'audio', 'text']) {
@@ -119,6 +119,10 @@ async function main() {
     await page.getByRole('combobox', { name: '编辑分类' }).click()
     await page.getByRole('option', { name: '测试分类' }).click()
     const editor = page.getByRole('dialog', { name: '资源分类编辑器' })
+    await editor.waitFor()
+    // Radix may restore focus to its trigger asynchronously after the dialog has opened.
+    await page.waitForTimeout(180)
+    assert.equal(await editor.evaluate((el) => el.contains(document.activeElement)), true)
     const deleteCategory = editor.getByRole('button', { name: '删除分类', exact: true })
     const categoryConfirmation = page.getByRole('dialog', { name: '删除分类「测试分类」？' })
     await deleteCategory.click()
@@ -128,6 +132,7 @@ async function main() {
     await deleteCategory.click()
     await categoryConfirmation.getByRole('button', { name: '删除分类', exact: true }).click()
     await editor.waitFor({ state: 'hidden' })
+    await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === '编辑分类')
     await page.getByRole('button', { name: '测试分类', exact: true }).waitFor({ state: 'hidden' })
     await page.getByRole('button', { name: '资源 image', exact: true }).waitFor({ state: 'hidden' })
     console.log('PASS: resource cards, delete confirmation foreground, Escape/cancel and confirmed deletion')

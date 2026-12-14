@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState, type Dispatch, type SetStateAction } from 'react'
+import { useCallback, useEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react'
 import { createShapeId, useValue, type Editor, type TLShapeId } from 'tldraw'
 import type { FlowAgentCollaboration, FlowAgentCollaborationView } from '@shared/agent-flow/desktop-tasks'
 import { admitHumanTaskSubmission } from '@shared/agent-flow/human-task-submission'
@@ -12,6 +12,8 @@ import {
 } from '@shared/agent-flow/node-contracts'
 import { Icon } from '../components/Icon'
 import { AppSelect } from '../components/AppSelect'
+import { ModalShell } from '../components/ModalShell'
+import { humanDeliveryText, pendingHumanDelivery } from './human-delivery'
 import { useNodePanelStore } from '../stores/nodePanel'
 import { useConfirmStore } from '../stores/confirm'
 import { useGatewayStore } from '../stores/gateway'
@@ -181,7 +183,12 @@ function MultimodalValueView({
 const studioDrafts = new WeakMap<Editor, Map<string, string>>()
 
 function useStageDraft(editor: Editor, key: string): readonly [string, Dispatch<SetStateAction<string>>] {
+  const [owner, setOwner] = useState({ editor, key })
   const [value, setValue] = useState(() => studioDrafts.get(editor)?.get(key) ?? '')
+  if (owner.editor !== editor || owner.key !== key) {
+    setOwner({ editor, key })
+    setValue(studioDrafts.get(editor)?.get(key) ?? '')
+  }
   useEffect(() => {
     let drafts = studioDrafts.get(editor)
     if (!drafts) {
@@ -262,20 +269,32 @@ export function AgentStageStudio({
     [editor, shapeId]
   )
 
+  const isHuman = shape?.props.nodeType === 'human-task'
+  const humanCfg = isHuman ? parseHumanConfig(shape) : null
+  const humanInst = isHuman ? parseHumanInstance(shape) : null
+  const deliveryType = humanCfg?.outputType
+  const deliveryRevision = humanInst?.revision ?? 1
+  const pending = isHuman ? pendingHumanDelivery(shape.meta, deliveryRevision) : null
   const canvasPickableNodes = useValue(
     'stage-studio-pickable-nodes',
     () => {
       const list: Array<{ id: string; title: string; value: NodeValue }> = []
+      if (!deliveryType || pending) return list
       for (const s of editor.getCurrentPageShapes()) {
         if (s.type !== 'node-card' || s.id === shapeId) continue
         const card = s as NodeCardShape
         const projected = projectNodeOutputs(card)
-        const first = Object.values(projected).find((v) => v !== undefined)
+        const first = Object.values(projected).find((v) => {
+          if (!v) return false
+          if (deliveryType === 'text') return v.kind === 'text' || v.kind === 'markdown'
+          if (deliveryType === 'json') return v.kind === 'json' || v.kind === 'camera'
+          return v.kind === deliveryType && Boolean(v.mediaId)
+        })
         if (first) list.push({ id: card.id, title: card.props.title || card.props.nodeType, value: first })
       }
       return list
     },
-    [editor, shapeId]
+    [editor, shapeId, deliveryType, pending?.submissionId]
   )
 
   const [collabView, setCollabView] = useState<FlowAgentCollaborationView | null>(null)
@@ -284,20 +303,14 @@ export function AgentStageStudio({
   const [selectedCandidateId, setSelectedCandidateId] = useStageDraft(editor, draftKey + '/selectedCandidateId')
   const [chatInput, setChatInput] = useStageDraft(editor, draftKey + '/chatInput')
   const [outputDraft, setOutputDraft] = useStageDraft(editor, draftKey + '/outputDraft')
-  const [humanDraft, setHumanDraft] = useStageDraft(editor, draftKey + '/humanDraft')
-  const [humanMediaId, setHumanMediaId] = useStageDraft(editor, draftKey + '/humanMediaId')
-  const [humanMediaPath, setHumanMediaPath] = useStageDraft(editor, draftKey + '/humanMediaPath')
+  const humanKey = JSON.stringify([projectId, shapeId, deliveryType, deliveryRevision])
+  const [typedDraft, setHumanDraft] = useStageDraft(editor, humanKey + '/humanDraft')
+  const humanDraft = pending ? humanDeliveryText(pending.value) : typedDraft
+  const [humanMediaId, setHumanMediaId] = useStageDraft(editor, humanKey + '/humanMediaId')
+  const [humanMediaPath, setHumanMediaPath] = useStageDraft(editor, humanKey + '/humanMediaPath')
   const [busy, setBusy] = useState(false)
+  const composerRef = useRef<HTMLInputElement>(null)
   const [showHistory, setShowHistory] = useState(false)
-
-  // ESC 退出聚焦工作台
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent): void => {
-      if (e.key === 'Escape') onClose()
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [onClose])
 
   // 加载 Agent 协作视图与多模态候选产物预览
   const loadCollab = useCallback(async () => {
@@ -376,8 +389,6 @@ export function AgentStageStudio({
 
   const mode = detectStageMode(shape)
   const meta = modeMeta(mode)
-  const humanCfg = mode === 'human' ? parseHumanConfig(shape) : null
-  const humanInst = mode === 'human' ? parseHumanInstance(shape) : null
   const archived = readArchivedDeliveries(shape)
   const projectedSelf = projectNodeOutputs(shape)
   const firstSelfOutput = Object.values(projectedSelf).find((v) => v !== undefined)
@@ -455,12 +466,17 @@ export function AgentStageStudio({
       toast('操作未确认，请重试')
     } finally {
       setBusy(false)
+      if (actionKind === 'discuss' || actionKind === 'note') {
+        requestAnimationFrame(() => {
+          if (document.activeElement === document.body) composerRef.current?.focus({ preventScroll: true })
+        })
+      }
     }
   }
 
   // ── 纯人交付提交 ──
   const submitHumanDelivery = async (): Promise<void> => {
-    if (!humanCfg || busy) return
+    if (!humanCfg || busy || pending) return
     setBusy(true)
     try {
       let value: HumanTaskValue
@@ -515,10 +531,14 @@ export function AgentStageStudio({
   }
 
   const pickHumanMedia = async (): Promise<void> => {
-    if (!humanCfg) return
+    if (!humanCfg || pending || busy) return
     const targetKind = humanCfg.outputType === 'video' ? 'video' : 'image'
     const imported = await window.api.pickMedia(projectId)
     if (!imported.ok) return
+    const current = editor.getShape<NodeCardShape>(shape.id)
+    if (!current || current.type !== 'node-card' || parseHumanConfig(current).outputType !== targetKind ||
+        (parseHumanInstance(current)?.revision ?? 1) !== deliveryRevision ||
+        pendingHumanDelivery(current.meta, deliveryRevision)) return
     const asset = imported.data.assets.find((a) => a.kind === targetKind)
     if (!asset) {
       toast(`请选择${targetKind === 'video' ? '视频' : '图片'}文件`)
@@ -540,7 +560,7 @@ export function AgentStageStudio({
       toast(`已载入「${found.title}」`)
     } else if (val.kind === 'image' || val.kind === 'video') {
       if (val.mediaId) setHumanMediaId(val.mediaId)
-      if (val.mediaPath) setHumanMediaPath(val.mediaPath)
+      setHumanMediaPath(val.mediaPath ?? '')
       toast(`已引用「${found.title}」`)
     }
   }
@@ -558,7 +578,9 @@ export function AgentStageStudio({
         shape.id
       )
       await ensureCanvasSaved()
-      if (result.status === 'failed') toast(result.reason ?? '执行失败')
+      if (result.waiting) toast(result.reason ?? '等待人工处理')
+      else if (result.status === 'skipped') toast(result.reason ?? '条件未满足，本步未执行')
+      else if (result.status === 'failed') toast(result.reason ?? '执行失败')
       else toast('本步执行完成')
       window.dispatchEvent(new Event('canvas-agent-task-updated'))
     } catch {
@@ -685,7 +707,15 @@ export function AgentStageStudio({
 
 
   return (
-    <div className="ass-overlay" role="dialog" aria-modal="true" aria-label="环节聚焦工作台">
+    <ModalShell
+      size="fullscreen"
+      title="环节聚焦工作台"
+      ariaLabel="环节聚焦工作台"
+      className="ass-overlay"
+      bodyClassName="modal-shell-body--flush ass-shell-body"
+      hideHeader
+      onClose={onClose}
+    >
       {/* 44px 极简顶栏 */}
       <header className="ass-topbar">
         <div className="ass-topbar-left">
@@ -756,7 +786,10 @@ export function AgentStageStudio({
               <div className="ass-history-item" key={snap.archiveId}>
                 <span>
                   归档 #{archived.length - idx} ·{' '}
-                  {new Date(snap.archivedAt).toLocaleTimeString('zh-CN', {
+                  {new Date(snap.archivedAt).toLocaleString('zh-CN', {
+                    year: 'numeric',
+                    month: '2-digit',
+                    day: '2-digit',
                     hour: '2-digit',
                     minute: '2-digit',
                     second: '2-digit'
@@ -796,6 +829,12 @@ export function AgentStageStudio({
               </span>
             </div>
             <div className="ass-io-scroll">
+              {humanCfg?.instructions && (
+                <div className="ass-io-card">
+                  <div className="ass-io-card-head">任务说明</div>
+                  <p className="ass-instructions">{humanCfg.instructions}</p>
+                </div>
+              )}
               {upstreamItems.length === 0 ? (
                 <div className="ass-empty-slot">无上游输入</div>
               ) : (
@@ -820,6 +859,7 @@ export function AgentStageStudio({
               <span className="ass-io-title">
                 <span className="ass-head-dot is-amber" />
                 输出 · {outputTypeBadge}
+                {pending ? ' · 已提交' : deliveryType === 'json' || deliveryType === 'text' ? ' · 与右侧同步' : ''}
               </span>
             </div>
 
@@ -833,11 +873,13 @@ export function AgentStageStudio({
                       <img className="ass-media-img" src={mediaUrl(humanMediaPath)} alt="待交付媒体" />
                     )
                   ) : (
-                    <div className="ass-empty-slot">待上传{humanCfg.outputType === 'video' ? '视频' : '图片'}</div>
+                    <div className="ass-empty-slot">{pending ? '已提交' : '待上传'}{humanCfg.outputType === 'video' ? '视频' : '图片'}</div>
                   )
                 ) : (
                   <textarea
                     className="ass-output-editor"
+                    aria-label="交付草稿（与右侧同步）"
+                    readOnly={Boolean(pending)}
                     value={humanDraft}
                     placeholder={humanCfg.outputType === 'json' ? '{ }' : '输入交付内容'}
                     onChange={(e) => setHumanDraft(e.target.value)}
@@ -879,10 +921,10 @@ export function AgentStageStudio({
                 <button
                   type="button"
                   className="ass-primary-cta is-cyan"
-                  disabled={busy}
+                  disabled={busy || Boolean(pending)}
                   onClick={() => void submitHumanDelivery()}
                 >
-                  确认交付 →
+                  {pending ? '已提交 · 返回画布运行后应用' : '确认交付 →'}
                 </button>
               )}
               {mode === 'collab' && (
@@ -900,6 +942,7 @@ export function AgentStageStudio({
                   type="button"
                   className="ass-primary-cta is-cyan"
                   disabled={busy}
+                  data-agent-action="run-stage"
                   onClick={() => void runThisStage()}
                 >
                   {busy ? '执行中…' : '运行本步'}
@@ -910,6 +953,7 @@ export function AgentStageStudio({
                   type="button"
                   className="ass-primary-cta is-cyan"
                   disabled={busy}
+                  data-agent-action="run-stage"
                   onClick={() => void runThisStage()}
                 >
                   {busy ? '审核中…' : reviewDecision ? '复审当前版本' : '执行审核'}
@@ -925,6 +969,8 @@ export function AgentStageStudio({
             <div className="ass-ws-scroll ass-ws-human">
               <div className="ass-ws-toolbar">
                 <AppSelect
+                  modal
+                  disabled={busy || pending?.value.kind === humanCfg.outputType}
                   aria-label="交付类型"
                   value={humanCfg.outputType}
                   onChange={(e) => {
@@ -945,7 +991,7 @@ export function AgentStageStudio({
                 </AppSelect>
 
                 {(humanCfg.outputType === 'image' || humanCfg.outputType === 'video') && (
-                  <button type="button" className="ass-ghost-btn" onClick={() => void pickHumanMedia()}>
+                  <button type="button" className="ass-ghost-btn" disabled={Boolean(pending)} onClick={() => void pickHumanMedia()}>
                     <Icon name="upload" size={13} />
                     <span>上传本地{humanCfg.outputType === 'video' ? '视频' : '图片'}</span>
                   </button>
@@ -953,6 +999,7 @@ export function AgentStageStudio({
 
                 {canvasPickableNodes.length > 0 && (
                   <AppSelect
+                    modal
                     aria-label="从画布节点拾取"
                     value=""
                     onChange={(e) => {
@@ -980,13 +1027,15 @@ export function AgentStageStudio({
                   ) : (
                     <div className="ass-dropzone-empty">
                       <Icon name="upload" size={28} />
-                      <span>点击上传{humanCfg.outputType === 'video' ? '视频' : '图片'}</span>
+                      <span>{pending ? '已提交' : '点击上传'}{humanCfg.outputType === 'video' ? '视频' : '图片'}</span>
                     </div>
                   )}
                 </div>
               ) : (
                 <textarea
                   className="ass-ws-editor"
+                  aria-label="人工交付内容"
+                  readOnly={Boolean(pending)}
                   value={humanDraft}
                   placeholder={humanCfg.outputType === 'json' ? '输入或粘贴 JSON…' : '输入或粘贴内容…'}
                   onChange={(e) => setHumanDraft(e.target.value)}
@@ -1109,13 +1158,14 @@ export function AgentStageStudio({
 
               <div className="ass-chat-composer">
                 <input
+                  ref={composerRef}
                   className="ass-chat-input"
                   value={chatInput}
                   placeholder="输入指令与 AI 共创…"
                   disabled={busy || !collabView}
                   onChange={(e) => setChatInput(e.target.value)}
                   onKeyDown={(e) => {
-                    if (e.key === 'Enter' && !e.shiftKey && chatInput.trim()) {
+                    if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && chatInput.trim()) {
                       e.preventDefault()
                       void runCollabAction(collabReady ? 'discuss' : 'note')
                     }
@@ -1208,6 +1258,6 @@ export function AgentStageStudio({
           )}
         </section>
       </div>
-    </div>
+    </ModalShell>
   )
 }

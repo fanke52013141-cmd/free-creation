@@ -336,7 +336,9 @@ function FlowStageRailContent({ editor, projectId }: FlowStageRailProps): React.
         ? '继续流程'
         : coordinatorId
           ? '启动流程'
-          : '打开工作台'
+          : '进入工作台'
+  const studioTarget = attentionNodeId ?? (!coordinatorId ? activeStageId : null)
+  const studioTitle = steps.find((step) => step.nodeId === studioTarget)?.title
 
   return (
     <div className="flow-stage-rail" role="region" aria-label="流程阶段轨">
@@ -390,7 +392,7 @@ function FlowStageRailContent({ editor, projectId }: FlowStageRailProps): React.
           <span>{steps.length} 个环节</span>
           <button type="button" className="flow-rail-icon-btn" aria-label="向后查看阶段" onClick={() => track.current?.scrollBy({ left: track.current.clientWidth * 0.8 })}>›</button>
         </>}
-        {activeStageId && !attentionNodeId && (
+        {coordinatorId && activeStageId && !attentionNodeId && (
           <Tooltip label="进入当前环节工作台">
             <button
               type="button"
@@ -432,6 +434,7 @@ function FlowStageRailContent({ editor, projectId }: FlowStageRailProps): React.
         <button
           type="button"
           className="flow-rail-cta"
+          title={studioTitle ? `进入「${studioTitle}」工作台` : undefined}
           disabled={busy}
           onClick={() => void runPrimaryAction()}
         >

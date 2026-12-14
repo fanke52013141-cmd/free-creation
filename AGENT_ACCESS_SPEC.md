@@ -1,8 +1,9 @@
 # 本地外部 Agent 接入规范
 
 > status: active
-> last-verified: 2026-11-26
-> baseline-commit: 57a7e60d
+> last-verified: 2026-12-13
+> baseline-commit: fa54dd7d
+> verification-evidence: [复核分工、证据与未通过项](docs/VERIFICATION_2026_12_13.md)
 > verification-scope: 文档与静态实现/既有测试证据核对；不代表全部运行路径或安装包验收
 
 2026-11-07 接续：用户要求全软件 GUI 业务能力通过 CLI 与 MCP 等价调用。新增的

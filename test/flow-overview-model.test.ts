@@ -57,6 +57,14 @@ function overview(partial: Partial<FlowRunOverview> = {}): FlowRunOverview {
 }
 
 describe('flow overview model', () => {
+  it.each([['cancelled', '流程已取消'], ['completed', '流程已完成']] as const)(
+    'prefers terminal %s to a previously waiting child',
+    (state, title) => {
+      const run = overview({ state })
+      expect(deriveNow(run, deriveFlowSteps(run))).toMatchObject({ title, nodeId: null, action: null })
+    }
+  )
+
   it('orders steps topologically and maps child/review states', () => {
     const steps = deriveFlowSteps(overview())
     expect(steps.map((step) => step.nodeId)).toEqual([

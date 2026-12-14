@@ -12,13 +12,15 @@ export const MEDIA_TRANSFORM_CANCELLED = 'MEDIA_TRANSFORM_CANCELLED'
 interface MediaJobScope {
   kills: Set<() => void>
   cancelled: boolean
+  active: number
 }
 
 const scopes = new Map<string, MediaJobScope>()
-const current = new AsyncLocalStorage<string>()
+const current = new AsyncLocalStorage<MediaJobScope>()
 
-export function mediaScopeKey(projectId: string | undefined, nodeId: string | undefined): string | null {
+export function mediaScopeKey(projectId: string | undefined, nodeId: string | undefined, executionId?: string): string | null {
   if (!projectId || !nodeId) return null
+  if (executionId) return JSON.stringify([projectId, nodeId, executionId])
   return `${projectId}/${nodeId}`
 }
 
@@ -27,24 +29,27 @@ export async function runWithMediaScope<T>(key: string | null, fn: () => Promise
   if (!key) return fn()
   let scope = scopes.get(key)
   if (!scope) {
-    scope = { kills: new Set(), cancelled: false }
+    scope = { kills: new Set(), cancelled: false, active: 0 }
     scopes.set(key, scope)
   }
+  scope.active++
   try {
-    return await current.run(key, fn)
+    if (scope.cancelled) throw new Error(MEDIA_TRANSFORM_CANCELLED)
+    return await current.run(scope, fn)
   } finally {
-    // 同一节点由资源队列保证串行；计数归零才移除，防止终止信号错过窗口。
-    const live = scopes.get(key)
-    if (live && live.kills.size === 0) scopes.delete(key)
+    // Two IPC operations may overlap while neither has a running subprocess.
+    // A delayed callback retains its own generation, not a replacement map entry.
+    if (--scope.active === 0 && scopes.get(key) === scope) scopes.delete(key)
   }
 }
 
-/** 作用域内注册一个终止句柄（通常是 child.kill）。返回解除注册函数。 */
 export function trackMediaJob(kill: () => void): () => void {
-  const key = current.getStore()
-  if (!key) return () => undefined
-  const scope = scopes.get(key)
+  const scope = current.getStore()
   if (!scope) return () => undefined
+  if (scope.cancelled || !scope.active) {
+    try { kill() } catch { /* best effort */ }
+    return () => undefined
+  }
   scope.kills.add(kill)
   return () => {
     scope.kills.delete(kill)
@@ -53,9 +58,7 @@ export function trackMediaJob(kill: () => void): () => void {
 
 /** 作用域内的变换查询是否已被停止；拆分等分段循环在每个单元之间检查。 */
 export function isMediaCancelled(): boolean {
-  const key = current.getStore()
-  if (!key) return false
-  return scopes.get(key)?.cancelled ?? false
+  return current.getStore()?.cancelled ?? false
 }
 
 /** 终止该节点名下仍在执行的本地媒体作业，返回收到信号的作业数量。 */

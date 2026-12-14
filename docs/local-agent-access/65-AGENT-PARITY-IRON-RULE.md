@@ -1,7 +1,9 @@
 # 铁律：功能变更必须同包同步 Agent 对接
 
 > status: active
-> last-verified: 2026-11-26
+> last-verified: 2026-12-13
+> baseline-commit: fa54dd7d
+> verification-evidence: [复核分工、证据与未通过项](../VERIFICATION_2026_12_13.md)
 
 状态：**立即生效**（2026-11-08 用户明确要求）。本文件是行为规则，不是建议。
 上位规范：[AGENT_PARITY_SPEC.md](../../AGENT_PARITY_SPEC.md)。执行入口：`npm run guard:agent-parity`。

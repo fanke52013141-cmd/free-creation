@@ -101,6 +101,9 @@ importers:
       '@electron-toolkit/tsconfig':
         specifier: ^2.0.0
         version: 2.0.0(@types/node@22.20.1)
+      '@tldraw/assets':
+        specifier: 4.5.12
+        version: 4.5.12
       '@tldraw/tlschema':
         specifier: 4.5.12
         version: 4.5.12(react-dom@19.2.8(react@19.2.8))(react@19.2.8)
@@ -2066,6 +2069,9 @@ packages:
 
   '@tiptap/starter-kit@3.30.2':
     resolution: {integrity: sha512-fJSrhW1CyD4sjYA20evSP4Cp13B/HhbxCdM974K0xpHOVqvCtNU9w2s9hfq9mg2yGoU7MSNHKNYMkJjIi2/Xyw==}
+
+  '@tldraw/assets@4.5.12':
+    resolution: {integrity: sha512-To3WWslMuEZ0+QCxUIgCt/AS8B8jq9nRHXRJ5xOIA1JGS2WJ9nS5w78y96Kxtcqidy1y8GqxptraMy7OLQLOFw==}
 
   '@tldraw/editor@4.5.12':
     resolution: {integrity: sha512-7t5goTeXsf/sH3+IPSJ3eKrkah5wfdRvHyXdAHFRPOrRgQwepCH7BWfzeWDxi26KDUF8wHEIp/yf6PLUWQFjyQ==}
@@ -7259,6 +7265,10 @@ snapshots:
       '@tiptap/extension-underline': 3.30.2(@tiptap/core@3.30.2(@tiptap/pm@3.30.2))
       '@tiptap/extensions': 3.30.2(@tiptap/core@3.30.2(@tiptap/pm@3.30.2))(@tiptap/pm@3.30.2)
       '@tiptap/pm': 3.30.2
+
+  '@tldraw/assets@4.5.12':
+    dependencies:
+      '@tldraw/utils': 4.5.12
 
   '@tldraw/editor@4.5.12(patch_hash=e84e82c11eecd1fdfbde91c2223f2a729e5f753ba9b805fe2fe4a9ee012a4890)(@floating-ui/dom@1.8.0)(@types/react-dom@19.2.4(@types/react@19.2.18))(@types/react@19.2.18)(react-dom@19.2.8(react@19.2.8))(react@19.2.8)':
     dependencies:

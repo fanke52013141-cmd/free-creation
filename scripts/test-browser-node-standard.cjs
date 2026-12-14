@@ -82,7 +82,11 @@ function contrast(first, second) {
     assert.deepEqual(clipped,[],'身份图标和说明不能被私有容器裁掉')
     for (const node of geometry) {
       assert.ok(node.height >= UI.height.default && (node.type === 'storyboard' || node.height <= UI.height.autoMax), `${node.type} height ${node.height}`)
-      assert.ok(node.buttons.length <= (['agent','ai-review','storyboard','tts'].includes(node.type) ? 2 : 1), `${node.type} explicit primary actions`)
+      if (node.type === 'human-task') {
+        assert.deepEqual(node.buttons.map((button) => button.label), ['提交', '进入工作台'])
+      } else {
+        assert.ok(node.buttons.length <= (['agent','ai-review','storyboard','tts'].includes(node.type) ? 2 : 1), `${node.type} explicit primary actions`)
+      }
       for (const button of node.buttons) {
       // v1.5 卡片有 1px 外框：可用正文宽度 = 卡宽 - 2(border) - 24(左右内边距)。
       assert.equal(button.width, node.buttons.length === 1 ? node.width - 24 : (node.width - 24 - 8) / 2, `${node.type} width`)

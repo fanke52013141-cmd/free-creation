@@ -128,8 +128,9 @@
   flex: 1 1 auto;
   min-height: 0;
 }
-.agent-flow-settings textarea {
-  min-height: 72px;
+.node-contract-panel .agent-flow-settings textarea[aria-label] {
+  min-height: 76px;
+  line-height: 1.5;
   resize: vertical;
 }
 .tl-container .node-card .agent-flow-output {
@@ -180,17 +181,16 @@
   min-width: 0;
 }
 .agent-flow-stage-row {
-  display: flex;
-  align-items: center;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 8px;
 }
-.agent-flow-stage-row input,
-.agent-flow-stage-row select {
-  flex: 1 1 0;
+.agent-flow-stage-row :is(input, .app-select-trigger, select) {
+  width: 100%;
   min-width: 0;
 }
-.agent-flow-stage-row button {
-  flex: 0 0 auto;
+.agent-flow-stage-row button:not([role='combobox']) {
+  justify-self: end;
 }
 .agent-flow-stage-conditions {
   display: flex;
@@ -221,4 +221,61 @@
 .agent-collaboration p {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+
+/* Keep the event and recovery actions legible within the standard card frame. */
+.node-card.type-state-machine .node-standard-action-bar button[data-original-action='state-machine-submit'] {
+  flex: 2 1 0;
+  padding-inline: 6px;
+}
+.node-card.type-agent .node-standard-action-bar:has(> :nth-child(4)) {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  flex-basis: 88px;
+  height: 88px;
+}
+
+.node-contract-panel .node-settings.agent-flow-settings textarea[aria-label='阶段列表'] {
+  min-height: 118px;
+  line-height: 19px;
+}
+.agent-flow-settings button:not([role='combobox'], .number-stepper-button, .website-settings-save, .icon-btn) {
+  min-height: 32px;
+  padding: 6px 10px;
+  border: 1px solid var(--node-edge);
+  border-radius: 7px;
+  background: var(--canvas-raised-surface);
+  color: var(--txt);
+  font: inherit;
+  font-size: 12px;
+  line-height: 1.45;
+  cursor: pointer;
+}
+.agent-flow-settings button:not([role='combobox'], .number-stepper-button, .website-settings-save):hover:not(:disabled) {
+  background: var(--control-hover);
+}
+.agent-flow-settings button:disabled:not([role='combobox'], .number-stepper-button) {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+.agent-flow-settings.agent-collaboration button.agent-flow-accept {
+  color: var(--txt);
+  background: rgba(36, 122, 167, 0.17);
+  border-color: rgba(74, 190, 248, 0.44);
+  font-weight: 600;
+}
+.agent-flow-settings.agent-collaboration button.agent-flow-decline {
+  color: color-mix(in srgb, var(--red) 65%, var(--txt));
+  border-color: color-mix(in srgb, var(--red) 55%, var(--node-edge));
+}
+.agent-flow-settings p[role='alert'] {
+  margin: 0;
+  padding: 8px 10px;
+  border-left: 3px solid #e0a458;
+  background: var(--control-hover);
+  color: var(--txt);
+  font-size: 12px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+  scroll-margin-block: 8px;
 }

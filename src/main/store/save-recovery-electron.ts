@@ -26,6 +26,7 @@ import { createDesktopModelRuntime } from '../model-host/runtime'
 import { initDiagnosticsService } from '../diagnostics/service'
 import { setGatewayEventSink } from '../diagnostics/gateway-events'
 import { IPC } from '../../shared/contracts'
+import { WORKSPACE_NODE_SET_REVISION } from '../../shared/workspace-profile'
 import { verifyStorageRecovery } from './save-storage-acceptance'
 import { FlowAgentDesktopHost } from '../agent-flow/desktop-host'
 import { FlowCommandLedger } from '../agent-flow/command-ledger'
@@ -237,7 +238,7 @@ else {
           })
           if (!externalSave) throw new Error('REC09_EXTERNAL_SAVE_FAILED')
           const workspace = await active.webContents.executeJavaScript(
-            `(async()=>{const saved=await window.api.saveWorkspaceProfile({projectId:'${project.id}',workspaceProfile:{schemaVersion:1,presetId:'custom',visibleNodeTypeIds:['agent','text']}});if(!saved.ok||!saved.data)throw new Error('REC09_WORKSPACE_SAVE_FAILED');return saved.data.id})()`
+            `(async()=>{const saved=await window.api.saveWorkspaceProfile({projectId:'${project.id}',workspaceProfile:{schemaVersion:1,presetId:'custom',nodeSetRevision:${WORKSPACE_NODE_SET_REVISION},visibleNodeTypeIds:['agent','text']}});if(!saved.ok||!saved.data)throw new Error('REC09_WORKSPACE_SAVE_FAILED');return saved.data.id})()`
           ) as string
           if (workspace !== project.id) throw new Error('REC09_WORKSPACE_SAVE_FAILED')
           await active.webContents.executeJavaScript(

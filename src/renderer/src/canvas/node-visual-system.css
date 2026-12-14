@@ -184,7 +184,8 @@
 }
 
 .canvas-page .node-header .node-title {
-  justify-content: flex-start;
+  /* 文本需要块级行盒才能应用省略号，inline-flex 只会切掉半个字。 */
+  display: block;
   min-width: 0;
   flex: 0 1 auto;
   color: var(--node-text);

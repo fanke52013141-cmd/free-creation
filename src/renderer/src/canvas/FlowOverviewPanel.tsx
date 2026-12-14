@@ -167,6 +167,18 @@ export function FlowOverviewPanel({ editor, projectId, onClose }: FlowOverviewPa
   const [continuing, setContinuing] = useState(false)
   const [materialDraft, setMaterialDraft] = useState({ key: '', text: '' })
   const [loaded, setLoaded] = useState(false)
+  const [refreshFailed, setRefreshFailed] = useState(false)
+  const [scope, setScope] = useState({ editor, projectId })
+  if (scope.editor !== editor || scope.projectId !== projectId) {
+    setScope({ editor, projectId })
+    setSelected(null)
+    setCoordinators([])
+    setLoaded(false)
+    setOverview(null)
+    setCanvasVersion(undefined)
+    setRefreshFailed(false)
+    setMaterialDraft({ key: '', text: '' })
+  }
   const selectedRef = useRef<string | null>(null)
   useEffect(() => {
     selectedRef.current = selected
@@ -175,8 +187,11 @@ export function FlowOverviewPanel({ editor, projectId, onClose }: FlowOverviewPa
   const locate = useCallback(
     (nodeId: string) => {
       if (!editor) return
-      const shapeId = createShapeId(nodeId)
-      if (!editor.getShape(shapeId)) return
+      const shapeId = (nodeId.startsWith('shape:') ? nodeId : createShapeId(nodeId)) as TLShapeId
+      if (!editor.getShape(shapeId)) {
+        toast('当前画布中找不到该节点')
+        return
+      }
       editor.select(shapeId)
       const bounds = editor.getShapePageBounds(shapeId)
       if (bounds) editor.centerOnPoint(bounds.center, { animation: { duration: 220 } })
@@ -197,8 +212,10 @@ export function FlowOverviewPanel({ editor, projectId, onClose }: FlowOverviewPa
   useEffect(() => {
     let disposed = false
     let timer: ReturnType<typeof setTimeout> | null = null
+    let request = 0
     const tick = async (): Promise<void> => {
       if (disposed) return
+      const currentRequest = ++request
       const refs = discoverCoordinators(editor)
       setCoordinators(refs)
       let active = selectedRef.current
@@ -206,12 +223,16 @@ export function FlowOverviewPanel({ editor, projectId, onClose }: FlowOverviewPa
         active = refs[0]?.nodeId ?? null
         selectedRef.current = active
         setSelected(active)
+        setOverview(null)
+        setCanvasVersion(undefined)
+        setRefreshFailed(false)
       }
       let delay = 3000
       if (active && !document.hidden) {
         try {
           const reply = await window.api.flowRunOverview({ projectId, nodeId: active })
-          if (disposed || selectedRef.current !== active) return
+          if (disposed || currentRequest !== request || selectedRef.current !== active) return
+          setRefreshFailed(!reply.ok)
           if (reply.ok) {
             setOverview(reply.data.overview)
             setCanvasVersion(reply.data.canvasVersion ?? reply.data.overview?.canvasVersion)
@@ -219,7 +240,8 @@ export function FlowOverviewPanel({ editor, projectId, onClose }: FlowOverviewPa
             if (state && ['running', 'waiting', 'ready'].includes(state)) delay = 750
           }
         } catch {
-          /* 读取失败保持上一帧，不打断用户。 */
+          if (disposed || currentRequest !== request || selectedRef.current !== active) return
+          setRefreshFailed(true)
         }
       }
       setLoaded(true)
@@ -389,21 +411,24 @@ ${impact.staleDeliveries.length} 份交付移入历史，保留 ${impact.keptDel
     }
   }
 
+  const canPause = Boolean(overview && ['ready', 'running', 'waiting'].includes(overview.state))
   const pause = useCallback(async () => {
-    if (!selected) return
+    if (!selected || !canPause || refreshFailed) return
     const reply = await window.api.pauseFlowAgent({ projectId, nodeId: selected })
     if (!reply.ok) toast(`暂停失败：${reply.error.message}`)
     else toast(overview?.paused ? '已恢复派发' : '已暂停派发')
-  }, [selected, projectId, overview?.paused])
+  }, [selected, projectId, overview?.paused, canPause, refreshFailed])
 
   const overall = overview
     ? overview.state === 'completed'
       ? { label: '已完成', color: '#34d399' }
       : overview.state === 'failed' || overview.state === 'blocked'
         ? { label: '已阻断', color: '#ff6b6b' }
-        : overview.paused
-          ? { label: '已暂停', color: '#E0A458' }
-          : { label: '执行中', color: '#fbbf24' }
+        : overview.state === 'cancelled'
+          ? { label: '已取消', color: '#9aa4b2' }
+          : overview.paused
+            ? { label: '已暂停', color: '#E0A458' }
+            : { label: '执行中', color: '#fbbf24' }
     : { label: '未运行', color: '#6b7280' }
 
   if (!loaded) {
@@ -418,6 +443,8 @@ ${impact.staleDeliveries.length} 份交付移入历史，保留 ${impact.keptDel
           onChange={(event) => {
             selectedRef.current = event.target.value
             setSelected(event.target.value)
+            setLoaded(false)
+            setRefreshFailed(false)
             setOverview(null)
             setCanvasVersion(undefined)
             window.dispatchEvent(new Event('canvas-agent-task-updated'))
@@ -452,7 +479,7 @@ ${impact.staleDeliveries.length} 份交付移入历史，保留 ${impact.keptDel
         <header className="fo-header">
           {flowSelector}
           {versionNotice}
-          <p>流程尚未运行</p>
+          <p role="status">{refreshFailed ? '读取流程失败，正在重试…' : '流程尚未运行'}</p>
         </header>
       </div>
     )
@@ -493,7 +520,7 @@ ${impact.staleDeliveries.length} 份交付移入历史，保留 ${impact.keptDel
       </div>
       <div className="fo-now-actions">
         {overview.state === 'waiting' && !overview.paused && (
-          <button type="button" className="fo-now-cta" disabled={continuing || materialTooLarge || Boolean(materialKey && !materialText.trim())} onClick={() => void continueFlow()}>
+          <button type="button" className="fo-now-cta" disabled={refreshFailed || continuing || materialTooLarge || Boolean(materialKey && !materialText.trim())} onClick={() => void continueFlow()}>
             {continuing ? '正在继续' : materialKey ? '提交材料并继续' : '继续流程'}
           </button>
         )}
@@ -632,17 +659,22 @@ ${impact.staleDeliveries.length} 份交付移入历史，保留 ${impact.keptDel
 
       <footer className="fo-footer">
         <div className="fo-footer-actions">
-          <button type="button" className="fo-btn" onClick={() => void pause()}>
-            <Icon name={overview.paused ? 'play' : 'pause'} size={12} />
-            {overview.paused ? '恢复派发' : '暂停派发'}
-          </button>
+          {canPause && (
+            <button type="button" disabled={refreshFailed} className="fo-btn" onClick={() => void pause()}>
+              <Icon name={overview.paused ? 'play' : 'pause'} size={12} />
+              {overview.paused ? '恢复派发' : '暂停派发'}
+            </button>
+          )}
           <button type="button" className="fo-btn" onClick={() => selected && locate(selected)}>
             <Icon name="target" size={12} /> 定位主控
           </button>
         </div>
-        <div className="fo-footer-meta">
-          <span className="fo-dot is-live" />
-          实时同步
+        <div className="fo-footer-meta" role="status">
+          {refreshFailed ? (
+            <span className="fo-sync-failed">同步失败，显示上次结果 · 正在重试</span>
+          ) : (
+            <><span className="fo-dot is-live" />实时同步</>
+          )}
         </div>
       </footer>
     </div>

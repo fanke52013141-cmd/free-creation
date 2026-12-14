@@ -203,9 +203,10 @@ async function resolveBinary(): Promise<string> {
 
 async function runJson(
   args: string[],
-  options: { signal?: AbortSignal; timeoutMs?: number } = {}
+  options: { signal?: AbortSignal; timeoutMs?: number; beforeSend?: () => Promise<void> } = {}
 ): Promise<Record<string, unknown>> {
   const binary = await resolveBinary()
+  await options.beforeSend?.()
   const result = await spawnDreamina(binary, args, options.signal, options.timeoutMs)
   if (result.code !== 0) throw failureFrom(result)
   return parseJsonOutput(result.stdout)
@@ -336,7 +337,7 @@ export function withDreaminaSlot<T>(task: () => Promise<T>): Promise<T> {
 /**
  * 文生图 / 图生图。返回远端图片地址，由调用方立刻下载落盘（URL 带签名会过期）。
  */
-export async function generateImageWithDreamina(req: DreaminaImageArgs): Promise<string> {
+export async function generateImageWithDreamina(req: DreaminaImageArgs, signal?: AbortSignal): Promise<string> {
   return withDreaminaSlot(async () => {
     let args: string[]
     try {
@@ -344,7 +345,8 @@ export async function generateImageWithDreamina(req: DreaminaImageArgs): Promise
     } catch (error) {
       toGatewayError(error)
     }
-    const submitted = await runJson(args)
+    signal?.throwIfAborted()
+    const submitted = await runJson(args, { beforeSend: async () => signal?.throwIfAborted() })
     const submitId = typeof submitted.submit_id === 'string' ? submitted.submit_id : ''
     if (!submitId) throw new GatewayError('DREAMINA_BAD_OUTPUT', '即梦生图未返回 submit_id')
     const immediate = classifyDreaminaTask(submitted)
@@ -359,7 +361,7 @@ export async function generateImageWithDreamina(req: DreaminaImageArgs): Promise
  * 视频提交：解析本地媒体路径后交给纯函数组装命令。
  * 不重试——CLI 没有幂等键，超时后重发等于同一支视频扣两次额度。
  */
-export async function submitVideoWithDreamina(input: VideoSubmitInput): Promise<string> {
+export async function submitVideoWithDreamina(input: VideoSubmitInput, beforeSend?: () => Promise<void>): Promise<string> {
   return withDreaminaSlot(async () => {
     const mode = input.mode ?? 'text'
     const params = input.params ?? {}
@@ -419,7 +421,7 @@ export async function submitVideoWithDreamina(input: VideoSubmitInput): Promise<
     } catch (error) {
       toGatewayError(error)
     }
-    const submitted = await runJson(args)
+    const submitted = await runJson(args, { beforeSend })
     const submitId = typeof submitted.submit_id === 'string' ? submitted.submit_id : ''
     if (!submitId) throw new GatewayError('DREAMINA_BAD_OUTPUT', '即梦视频提交未返回 submit_id')
     return submitId
@@ -431,6 +433,8 @@ export async function pollVideoWithDreamina(upstreamId: string): Promise<Dreamin
   return withDreaminaSlot(async () => {
     try {
       const data = await queryTask(upstreamId)
+      if (data.submit_id !== undefined && data.submit_id !== upstreamId)
+        throw new GatewayError('TASK_OUTCOME_UNKNOWN', '即梦返回的任务号与原任务不一致')
       return classifyDreaminaTask(data)
     } catch (error) {
       // 远端还在排队或刚提交时记录可能暂不可查：按"仍在运行"交给外层继续轮询，

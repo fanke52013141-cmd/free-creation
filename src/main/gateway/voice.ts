@@ -23,6 +23,7 @@ import { isSpeechLanguageBoostSupported } from '../../shared/speech'
 import { saveBufferAsset } from '../store/media.repo'
 import { probeMedia } from '../media/media-probe'
 import { getProvider } from './providers.repo'
+import { exactJsonInteger, opaqueId, parseProtocolJson } from './protocol-ids'
 import { GatewayError } from './factory'
 import {
   CONTROL_TIMEOUT_MS,
@@ -72,7 +73,7 @@ export async function uploadMiniMaxFile(
   provider: ProviderConfig,
   purpose: 'voice_clone' | 'prompt_audio',
   file: { buf: Buffer; mime: string; fileName: string }
-): Promise<number> {
+): Promise<number | string> {
   const base = provider.baseURL.replace(/\/+$/, '')
   const form = new FormData()
   form.set('purpose', purpose)
@@ -82,7 +83,7 @@ export async function uploadMiniMaxFile(
     `${base}/v1/files/upload`,
     {
       method: 'POST',
-      headers: { Authorization: `Bearer ${provider.apiKey}` },
+      headers: { ...provider.headers, Authorization: `Bearer ${provider.apiKey}` },
       body: form
     },
     UPLOAD_TIMEOUT_MS,
@@ -92,16 +93,15 @@ export async function uploadMiniMaxFile(
     const detail = await res.text().catch(() => '')
     throw upstreamError(res.status, detail, 'MiniMax 上传音频失败')
   }
-  const payload = (await res.json().catch(() => null)) as MiniMaxEnvelope & {
+  const payload = parseProtocolJson(await res.text()) as MiniMaxEnvelope & {
     file?: { file_id?: number | string }
   }
   assertMiniMaxOk(payload, 'MiniMax 上传音频失败')
-  const fileId = payload?.file?.file_id
-  const numeric = typeof fileId === 'string' ? Number(fileId) : fileId
-  if (typeof numeric !== 'number' || !Number.isFinite(numeric)) {
+  const fileId = opaqueId(payload?.file?.file_id)
+  if (!fileId || !/^[1-9]\d*$/.test(fileId)) {
     throw new GatewayError('UPSTREAM_ERROR', 'MiniMax 未返回有效的 file_id')
   }
-  return numeric
+  return Number.isSafeInteger(Number(fileId)) ? Number(fileId) : fileId
 }
 
 export interface CloneVoiceRequest {
@@ -122,17 +122,17 @@ export interface CloneVoiceRequest {
  * 阈值 0.7，因此为 0 时省略该字段，界面也会显示默认值。
  */
 export function buildVoiceCloneBody(
-  fileId: number,
+  fileId: number | string,
   voiceId: string,
   config: TtsConfig,
-  prompt?: { prompt_audio: number; prompt_text: string } | null
+  prompt?: { prompt_audio: number | string; prompt_text: string } | null
 ): Record<string, unknown> {
   const model = config.modelId || DEFAULT_TTS_CONFIG.modelId
   if (!MINIMAX_VOICE_CLONE_MODELS.includes(model)) {
     throw new GatewayError('INVALID_INPUT', `MiniMax 音色克隆不支持模型 ${model}`)
   }
   return {
-    file_id: fileId,
+    file_id: exactJsonInteger(String(fileId)),
     voice_id: voiceId,
     model,
     ...(config.textValidation.trim()
@@ -149,7 +149,7 @@ export function buildVoiceCloneBody(
     isSpeechLanguageBoostSupported(config.modelId, config.languageBoost)
       ? { language_boost: config.languageBoost }
       : {}),
-    ...(prompt ? { clone_prompt: prompt } : {})
+    ...(prompt ? { clone_prompt: { ...prompt, prompt_audio: exactJsonInteger(String(prompt.prompt_audio)) } } : {})
   }
 }
 
@@ -191,7 +191,7 @@ export async function cloneMiniMaxVoice(request: CloneVoiceRequest): Promise<str
 
   const fileId = await uploadMiniMaxFile(provider, 'voice_clone', request.reference)
 
-  let promptPayload: { prompt_audio: number; prompt_text: string } | undefined
+  let promptPayload: { prompt_audio: number | string; prompt_text: string } | undefined
   if (request.prompt) {
     if (!request.prompt.text.trim()) {
       throw new GatewayError('INVALID_INPUT', '填写克隆提示音后必须同时提供其原文')
@@ -209,7 +209,7 @@ export async function cloneMiniMaxVoice(request: CloneVoiceRequest): Promise<str
       `${base}/v1/voice_clone`,
       {
         method: 'POST',
-        headers: { Authorization: `Bearer ${provider.apiKey}`, 'Content-Type': 'application/json' },
+        headers: { ...provider.headers, Authorization: `Bearer ${provider.apiKey}`, 'Content-Type': 'application/json' },
         body: JSON.stringify(buildVoiceCloneBody(fileId, voiceId, config, promptPayload))
       },
       CONTROL_TIMEOUT_MS,
@@ -281,7 +281,7 @@ export async function designMiniMaxVoice(input: VoiceDesignInput): Promise<Voice
     `${base}/v1/voice_design`,
     {
       method: 'POST',
-      headers: { Authorization: `Bearer ${provider.apiKey}`, 'Content-Type': 'application/json' },
+      headers: { ...provider.headers, Authorization: `Bearer ${provider.apiKey}`, 'Content-Type': 'application/json' },
       body: JSON.stringify(buildVoiceDesignBody(prompt, previewText, requested, config.aigcWatermark))
     },
     // 音色设计同步返回试听音频，按合成请求给预算而不是控制面。

@@ -226,44 +226,58 @@ interface OcclusionEntry {
 
 const occlusionIndexes = new WeakMap<Editor, OcclusionEntry>()
 
-export function nodePortOcclusionSignature(editor: Editor, shapeId: TLShapeId): string {
-  if (typeof editor.store?.listen !== 'function') return ''
-  let entry = occlusionIndexes.get(editor)
-  if (!entry) {
-    const state = atom<Map<TLShapeId, string>>(
-      'node port occlusion map',
-      computePortOcclusionMap(editor)
-    )
-    let frame = 0
-    const schedule = (): void => {
-      if (frame) return
-      frame = requestAnimationFrame(() => {
-        frame = 0
-        const next = computePortOcclusionMap(editor)
-        if (!mapsEqual(state.__unsafe__getWithoutCapture(), next)) {
-          state.set(next)
-        }
-      })
-    }
-    const offDoc = editor.store.listen(
-      (change) => {
-        if (changesAffectGeometry(change.changes)) schedule()
-      },
-      { scope: 'document' }
-    )
-    entry = {
-      state,
-      dispose: () => {
-        offDoc()
-        if (frame) cancelAnimationFrame(frame)
-      }
-    }
-    occlusionIndexes.set(editor, entry)
+// A tldraw listen() call synchronously flushes pending history notifications.
+// Never register the listener during NodeCardView rendering: that would set
+// CanvasTopHistory state inside another component's React render.
+const pendingStates = new WeakMap<Editor, OcclusionEntry['state']>()
+
+function indexState(editor: Editor): OcclusionEntry['state'] {
+  let state = occlusionIndexes.get(editor)?.state ?? pendingStates.get(editor)
+  if (!state) {
+    state = atom<Map<TLShapeId, string>>('node port occlusion map', new Map())
+    pendingStates.set(editor, state)
   }
-  return entry.state.get().get(shapeId) ?? ''
+  return state
+}
+
+export function nodePortOcclusionSignature(editor: Editor, shapeId: TLShapeId): string {
+  return indexState(editor).get().get(shapeId) ?? ''
+}
+
+export function mountPortOcclusionIndex(editor: Editor): void {
+  if (occlusionIndexes.has(editor)) return
+  const state = indexState(editor)
+  pendingStates.delete(editor)
+  const initial = computePortOcclusionMap(editor)
+  if (initial.size) state.set(initial)
+  let frame = 0
+  const schedule = (): void => {
+    if (frame) return
+    frame = requestAnimationFrame(() => {
+      frame = 0
+      const next = computePortOcclusionMap(editor)
+      if (!mapsEqual(state.__unsafe__getWithoutCapture(), next)) {
+        state.set(next)
+      }
+    })
+  }
+  const offDoc = editor.store.listen(
+    (change) => {
+      if (changesAffectGeometry(change.changes)) schedule()
+    },
+    { scope: 'document' }
+  )
+  occlusionIndexes.set(editor, {
+    state,
+    dispose: () => {
+      offDoc()
+      if (frame) cancelAnimationFrame(frame)
+    }
+  })
 }
 
 export function disposePortOcclusionIndex(editor: Editor): void {
+  pendingStates.delete(editor)
   const entry = occlusionIndexes.get(editor)
   if (!entry) return
   entry.dispose()

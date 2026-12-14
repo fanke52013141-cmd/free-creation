@@ -2,7 +2,7 @@
 // 全部新弹窗与分家族迁移的旧弹窗都走这里：三段式（标题栏/正文/底部操作栏）、
 // 统一遮罩/容器/关闭按钮/按钮规格；焦点陷阱与 Esc 关闭在此一处实现。
 // 规范依据：modal-audit-20261121/弹窗统一规范-v1.0.md。
-import { useEffect, useId, useRef, type ReactNode, type RefObject } from 'react'
+import { useEffect, useId, useLayoutEffect, useRef, type ReactNode, type RefObject } from 'react'
 import { createPortal } from 'react-dom'
 import { Icon } from './Icon'
 import { claimEscapeForPopup } from './escape-owner'
@@ -51,6 +51,15 @@ export interface ModalShellProps {
 const FOCUSABLE =
   'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
 
+// Portals are siblings under body. The most recently mounted overlay is on
+// top, except confirmations which have their own higher stacking layer.
+function isTopDialog(dialog: HTMLElement | null): boolean {
+  if (!dialog?.isConnected) return false
+  const overlays = document.querySelectorAll('.modal-shell-overlay--confirm')
+  const stack = overlays.length ? overlays : document.querySelectorAll('.modal-shell-overlay')
+  return stack[stack.length - 1] === dialog.parentElement
+}
+
 export function ModalShell(props: ModalShellProps): React.JSX.Element {
   const {
     size = 'm',
@@ -77,18 +86,26 @@ export function ModalShell(props: ModalShellProps): React.JSX.Element {
   const dialogRef = useRef<HTMLDivElement>(null)
   const previousFocusRef = useRef<HTMLElement | null>(null)
 
+  // Keep the live callbacks/lock without resetting focus on every keystroke.
+  const dismissal = useRef({ closeOnEscape, onClose })
+  useLayoutEffect(() => {
+    dismissal.current = { closeOnEscape, onClose }
+  }, [closeOnEscape, onClose])
+
   // 焦点管理：打开时聚焦指定元素（缺省弹窗容器），Tab 循环不出弹窗，
   // Esc 关闭，关闭后焦点归还触发元素。逻辑自 ConfirmDialog 迁移，全弹窗共用。
   useEffect(() => {
     previousFocusRef.current =
       document.activeElement instanceof HTMLElement ? document.activeElement : null
-    window.setTimeout(() => {
+    const focusTimer = window.setTimeout(() => {
+      if (!isTopDialog(dialogRef.current)) return
       const target = initialFocusRef?.current ?? dialogRef.current
       target?.focus()
     }, 0)
 
     const onKey = (event: KeyboardEvent): void => {
-      if (layer !== 'confirm' && document.querySelector('.modal-shell-overlay--confirm')) return
+      const dialog = dialogRef.current
+      if (event.defaultPrevented || event.isComposing || !dialog || !isTopDialog(dialog)) return
       if (event.key === 'Escape') {
         // 内层浮层（AppSelect 下拉、菜单）打开时，Esc 属于它：先让它关闭，
         // 不能在这里把整个弹窗关掉（否则下拉里按 Esc 会连弹窗一起消失）。
@@ -100,18 +117,25 @@ export function ModalShell(props: ModalShellProps): React.JSX.Element {
           claimEscapeForPopup()
           return
         }
-        if (closeOnEscape) {
+        if (dismissal.current.closeOnEscape) {
           event.preventDefault()
-          onClose()
+          event.stopPropagation()
+          dismissal.current.onClose()
         }
         return
       }
       if (event.key !== 'Tab') return
-      const focusable = dialogRef.current?.querySelectorAll<HTMLElement>(FOCUSABLE)
-      if (!focusable?.length) return
-      const first = focusable[0]
-      const last = focusable[focusable.length - 1]
-      if (event.shiftKey && document.activeElement === first) {
+      if (document.querySelector('[role="listbox"][data-state="open"], [role="menu"][data-state="open"]')) return
+      const focusable = Array.from(dialog.querySelectorAll<HTMLElement>(FOCUSABLE)).filter((node) =>
+        node.tabIndex >= 0 && !node.matches(':disabled') && !node.closest('[hidden], [inert]') &&
+        node.getClientRects().length > 0 && getComputedStyle(node).visibility === 'visible'
+      )
+      const first = focusable[0] ?? dialog
+      const last = focusable[focusable.length - 1] ?? dialog
+      if (document.activeElement === dialog || !dialog.contains(document.activeElement)) {
+        event.preventDefault()
+        ;(event.shiftKey ? last : first).focus()
+      } else if (event.shiftKey && document.activeElement === first) {
         event.preventDefault()
         last.focus()
       } else if (!event.shiftKey && document.activeElement === last) {
@@ -123,7 +147,8 @@ export function ModalShell(props: ModalShellProps): React.JSX.Element {
     window.addEventListener('keydown', onKey, true)
     return () => {
       window.removeEventListener('keydown', onKey, true)
-      previousFocusRef.current?.focus()
+      window.clearTimeout(focusTimer)
+      if (previousFocusRef.current?.isConnected) previousFocusRef.current.focus({ preventScroll: true })
       previousFocusRef.current = null
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps

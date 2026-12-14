@@ -52,12 +52,14 @@ export async function runViduJson(
   credentials: ViduCredentials,
   args: string[],
   signal?: AbortSignal,
-  timeoutMs = 120_000
+  timeoutMs = 120_000,
+  beforeSend?: () => Promise<void>
 ): Promise<Record<string, unknown>> {
   const baseURL = validateViduBaseURL(credentials.baseURL)
   if (!credentials.apiKey.trim()) throw new ViduCliError('PROVIDER_NO_KEY', '请配置 Vidu Token')
   if (signal?.aborted) throw new ViduCliError('CANCELLED', '已停止本地 Vidu 调用；远端任务状态需核对')
   const selected = await resolveViduBinary()
+  await beforeSend?.()
   if (signal?.aborted) throw new ViduCliError('CANCELLED', '已停止本地 Vidu 调用；远端任务状态需核对')
   return new Promise((resolve, reject) => {
     const child = spawn(selected, args, {
@@ -142,9 +144,9 @@ export async function runViduJson(
   })
 }
 
-export async function submitViduWithPaths(credentials: ViduCredentials, input: Parameters<typeof buildViduVideoArgs>[0], signal?: AbortSignal): Promise<string> {
+export async function submitViduWithPaths(credentials: ViduCredentials, input: Parameters<typeof buildViduVideoArgs>[0], signal?: AbortSignal, beforeSend?: () => Promise<void>): Promise<string> {
   // Exactly one submission. Upstream CLI v0.2.33 also disables retries for writes.
-  const data = await runViduJson(credentials, buildViduVideoArgs(input), signal)
+  const data = await runViduJson(credentials, buildViduVideoArgs(input), signal, undefined, beforeSend)
   if (typeof data.task_id !== 'string' || !/^[A-Za-z0-9_-]{1,200}$/.test(data.task_id))
     throw new ViduCliError('VIDU_BAD_OUTPUT', 'Vidu 未返回有效任务 ID，请核对原任务，避免重复提交')
   return data.task_id
@@ -158,7 +160,7 @@ export async function pollVidu(credentials: ViduCredentials, taskId: string, sig
   return classifyViduTask(data)
 }
 
-export async function submitVideoWithVidu(provider: ProviderConfig, input: VideoSubmitInput): Promise<string> {
+export async function submitVideoWithVidu(provider: ProviderConfig, input: VideoSubmitInput, beforeSend?: () => Promise<void>): Promise<string> {
   try {
     if (input.referenceVideoMediaIds?.length || input.referenceVideoMediaId || input.referenceAudioMediaIds?.length)
       throw new ViduCliError('INVALID_INPUT', '当前 Vidu 仅开放图片参考/首帧/首尾帧生视频')
@@ -181,9 +183,10 @@ export async function submitVideoWithVidu(provider: ProviderConfig, input: Video
       modelId: input.modelId, mode: input.mode ?? 'text', prompt: input.prompt,
       duration: input.params?.duration ?? 5, resolution: input.params?.resolution ?? (input.modelId === '3.2' ? '1080p' : '540p'),
       ratio: input.params?.ratio, imagePaths
-    })
+    }, undefined, beforeSend)
   } catch (error) {
     if (error instanceof ViduCliError) throw new GatewayError(error.code, error.message)
+    if (error instanceof GatewayError) throw error
     throw new GatewayError('VIDU_LOCAL_MEDIA_FAILED', 'Vidu 本地素材解析失败')
   }
 }

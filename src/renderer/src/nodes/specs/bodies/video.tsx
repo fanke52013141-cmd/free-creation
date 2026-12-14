@@ -508,6 +508,8 @@ export function VideoBody({ shape, openPreview }: NodeBodyProps): React.JSX.Elem
             <span>生成模式</span>
             <AppSelect
               className="gen-select"
+              aria-label="生成模式"
+              title={!capabilities ? '请先选择视频模型' : !mode ? '请先添加当前模型支持的素材' : undefined}
               value={mode ?? ''}
               disabled={!capabilities || !mode}
               onPointerDown={(event) => event.stopPropagation()}
@@ -529,7 +531,8 @@ export function VideoBody({ shape, openPreview }: NodeBodyProps): React.JSX.Elem
                 })
               }}
             >
-              {!mode && <option value="" />}
+              {!mode && !capabilities && <option value="">先选择模型</option>}
+              {!mode && capabilities && <option value="" />}
               {(modeResolution?.availableModes ?? []).map((candidate) => (
                 <option key={candidate} value={candidate}>
                   {MODE_LABELS[candidate]}

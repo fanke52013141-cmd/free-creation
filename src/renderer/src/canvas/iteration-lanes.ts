@@ -1,11 +1,12 @@
 // 循环扇出泳道：循环节点居扇出纵向正中央，N 项分支上下对称均分。
-// 每条分支呈现完整「AI 处理 → 生图 → 预览」链的观感：两张只读运行快照卡
+// 每条分支按真实处理节点与产出类型显示快照（如「AI 处理 → 生图 → 预览」）：两张只读运行快照卡
 // （以产出节点身份呈现）+ 自动落位的产物卡。快照卡内核仍是文本节点（不新增
 // 节点类型、不动执行契约），通过 meta.iterationLaneRole 在呈现层覆盖身份。
 // 泳道节点是运行投影（溯源关系），不是 DAG 数据边：不参与排序、不会被当成循环体。
 // 排布规范（用户 2026-11-16）：循环居中、分支等距对称；奇数项中间分支与循环居中对齐。
 import { createShapeId, type Editor, type TLShape, type TLShapeId } from 'tldraw'
 import { getNodeType } from '../nodes/registry'
+import type { NodeTypeId } from '@shared/types'
 import type { NodeCardShape } from './NodeCardShape'
 import { NODE_UI } from './node-ui-tokens'
 
@@ -20,7 +21,7 @@ export const ITERATION_LANE_BRANCH_W = NODE_UI.width
 export const ITERATION_LANE_BRANCH_H = NODE_UI.height.default
 
 /** 快照卡身份角色：呈现层据此覆盖图标/身份色/标题语义。 */
-export type IterationSnapshotRole = 'ai-process' | 'image-gen'
+export type IterationSnapshotRole = NodeTypeId
 
 /** 分支项运行状态（预铺骨架→逐项填充→终态），呈现层据此显示状态徽标。 */
 export type IterationLaneStatus = 'pending' | 'running' | 'done' | 'failed' | 'skipped'
@@ -130,6 +131,7 @@ function createLaneArrow(
     },
     meta: {
       iterationProvenance: loopId,
+      artifactRunId: target?.meta.artifactRunId ?? null,
       iterationLaneLoopId: loopId,
       iterationLaneIndex: index
     }
@@ -175,10 +177,18 @@ export function createIterationLane(
   item: Record<string, unknown>,
   runId: string,
   count: number,
-  anchor?: { x: number; y: number; w: number; h: number }
+  anchor?: { x: number; y: number; w: number; h: number },
+  stage?: {
+    head: IterationSnapshotRole
+    tail: IterationSnapshotRole
+    layout: IterationFanoutLayout
+    top: number
+  }
 ): IterationLaneCards {
-  const layout = iterationFanoutLayout(loop, count, anchor)
-  const y = layout.tops[Math.max(0, Math.min(index, layout.tops.length - 1))]
+  const layout = stage?.layout ?? iterationFanoutLayout(loop, count, anchor)
+  const y = stage?.top ?? layout.tops[Math.max(0, Math.min(index, layout.tops.length - 1))]
+  const headRole = stage?.head ?? 'ai-process'
+  const tailRole = stage?.tail ?? 'image-gen'
   const aiCardId = createShapeId()
   const genCardId = createShapeId()
   const genX = layout.originX + ITERATION_LANE_BRANCH_W + ITERATION_LANE_INNER_GAP
@@ -189,12 +199,12 @@ export function createIterationLane(
     y,
     props: {
       nodeType: 'text',
-      title: `AI 处理 · 镜头 ${index + 1}`,
+      title: `${iterationRoleLabel(headRole)} · 镜头 ${index + 1}`,
       text: Object.keys(item).length > 0 ? JSON.stringify(item, null, 2) : '待处理…',
       w: ITERATION_LANE_BRANCH_W,
       h: ITERATION_LANE_BRANCH_H
     },
-    meta: { ...laneMeta(loop, index, runId, 'ai-process'), nodeHeightMode: 'manual' }
+    meta: { ...laneMeta(loop, index, runId, headRole), nodeHeightMode: 'manual' }
   })
   editor.createShape({
     id: genCardId,
@@ -203,12 +213,12 @@ export function createIterationLane(
     y,
     props: {
       nodeType: 'text',
-      title: `生图 · 镜头 ${index + 1}`,
-      text: '等待生成…',
+      title: `${iterationRoleLabel(tailRole)} · 镜头 ${index + 1}`,
+      text: tailRole === 'image-gen' ? '等待生成…' : '等待处理…',
       w: ITERATION_LANE_BRANCH_W,
       h: ITERATION_LANE_BRANCH_H
     },
-    meta: { ...laneMeta(loop, index, runId, 'image-gen'), nodeHeightMode: 'manual' }
+    meta: { ...laneMeta(loop, index, runId, tailRole), nodeHeightMode: 'manual' }
   })
   createLaneArrow(editor, loop, aiCardId, loop.id, index)
   const aiShape = editor.getShape<NodeCardShape>(aiCardId)
@@ -287,6 +297,13 @@ export function iterationLaneArtifactPosition(
   }
 }
 
+export function iterationRoleLabel(role: IterationSnapshotRole): string {
+  if (role === 'iterate') return '循环结果'
+  if (role === 'image-gen') return '生图'
+  if (role === 'ai-process') return 'AI 处理'
+  return getNodeType(role)?.label ?? '处理'
+}
+
 /** 读取快照卡身份角色；非快照卡返回 null。 */
 export function readIterationSnapshot(
   shape: NodeCardShape
@@ -294,9 +311,10 @@ export function readIterationSnapshot(
   if (shape.props.nodeType !== 'text') return null
   const meta = shape.meta as Record<string, unknown> | undefined
   const role = meta?.iterationLaneRole
-  if (role !== 'ai-process' && role !== 'image-gen') return null
+  if (typeof role !== 'string' ||
+    (role !== 'ai-process' && role !== 'image-gen' && !getNodeType(role))) return null
   const index = typeof meta?.iterationLaneIndex === 'number' ? meta.iterationLaneIndex : 0
-  return { role, index }
+  return { role: role as IterationSnapshotRole, index }
 }
 
 /**

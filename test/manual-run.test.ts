@@ -16,6 +16,9 @@ import { useConfirmStore } from '@renderer/stores/confirm'
 import type { NodeCardShape } from '@renderer/canvas/NodeCardShape'
 import { createDirectorProject, createDirectorPublishRecord } from '@renderer/nodes/director-data'
 import { ITERATION_LANE_BRANCH_H, ITERATION_LANE_GAP_V } from '@renderer/canvas/iteration-lanes'
+import {
+  buildFlowEditor, fullModelCatalogApi, installWindowApi, makeChatGatewayApi, stubProviders
+} from './helpers/flowHarness'
 import { registerAllNodeTypes } from './helpers/registerNodes'
 
 beforeAll(() => registerAllNodeTypes())
@@ -696,7 +699,7 @@ describe('runWorkflow · 迭代体输入隔离', () => {
     expect(promptRuns).toHaveLength(2)
     expect(new Set(promptRuns.map((run) => run.runId)).size).toBe(2)
     expect(promptRuns.every((run) => run.runId.includes(':item:'))).toBe(true)
-    // 泳道投影：N 项落 N 条分支，每条含 AI 处理 + 生图两张身份快照卡，上下等距（用户 2026-11-16 裁决）。
+    // 泳道投影：N 项落 N 条分支，每条含真实模板 + 循环结果两张身份快照卡，上下等距（用户 2026-11-16 裁决）。
     const laneCards = Array.from(shapes.values()).filter(
       (shape) =>
         shape.type === 'node-card' &&
@@ -704,60 +707,35 @@ describe('runWorkflow · 迭代体输入隔离', () => {
         typeof (shape.meta as Record<string, unknown>)?.iterationLaneRole === 'string'
     )
     const heads = laneCards
-      .filter((shape) => (shape.meta as Record<string, unknown>).iterationLaneRole === 'ai-process')
+      .filter((shape) => (shape.meta as Record<string, unknown>).iterationLaneRole === 'structured')
       .sort(
         (a, b) =>
           ((a.meta as Record<string, unknown>).iterationLaneIndex as number) -
           ((b.meta as Record<string, unknown>).iterationLaneIndex as number)
       )
     expect(heads).toHaveLength(2)
+    expect(laneCards.some((card) => card.meta.iterationLaneRole === 'image-gen')).toBe(false)
     expect(laneCards).toHaveLength(4)
     expect(heads[1].y - heads[0].y).toBe(ITERATION_LANE_BRANCH_H + ITERATION_LANE_GAP_V)
   })
 })
 
 describe('runWorkflowForNodes · 重跑付费上游前必须确认（R-03）', () => {
-  // json 未声明 outputSource: 'document'，属运行型节点——用它代替「重跑会产生费用」的上游。
+  // 用离线 AI 处理网关验证真实付费上游；本地 JSON 解析不是收费请求。
   function buildPaidUpstreamGraph(): {
     editor: Editor
     source: NodeCardShape
     target: NodeCardShape
   } {
-    const source = node('shape:paid-source', 'json', '{"prompt":"蓝色立方体"}')
-    const target = node('shape:paid-target', 'processor', '')
-    const arrow = {
-      id: 'shape:paid-arrow',
-      type: 'arrow',
-      meta: { fromPort: 'out-json', toPort: 'in-value' }
-    }
-    const shapes = new Map<string, typeof source | typeof target | typeof arrow>([
-      [source.id, source],
-      [target.id, target],
-      [arrow.id, arrow]
+    const h = buildFlowEditor([
+      { id: 'shape:text', nodeType: 'text', text: '蓝色立方体' },
+      { id: 'shape:paid-source', nodeType: 'ai-process' },
+      { id: 'shape:paid-target', nodeType: 'processor' }
+    ], [
+      { from: 'shape:text', to: 'shape:paid-source', fromPort: 'out-text', toPort: 'in-text' },
+      { from: 'shape:paid-source', to: 'shape:paid-target', fromPort: 'out-text', toPort: 'in-value' }
     ])
-    const editor = {
-      getCurrentPageShapes: () => Array.from(shapes.values()),
-      getShape: (id: string) => shapes.get(id),
-      getBindingsFromShape: (id: string) =>
-        id === arrow.id
-          ? [
-              { props: { terminal: 'start' }, toId: source.id },
-              { props: { terminal: 'end' }, toId: target.id }
-            ]
-          : [],
-      updateShape: (patch: {
-        id: string
-        props?: Record<string, unknown>
-        meta?: Record<string, unknown>
-      }) => {
-        const current = shapes.get(patch.id)
-        if (!current || current.type !== 'node-card') return
-        if (patch.props) Object.assign(current.props, patch.props)
-        if (patch.meta) Object.assign(current.meta, patch.meta)
-      },
-      markHistoryStoppingPoint: () => undefined
-    } as unknown as Editor
-    return { editor, source, target }
+    return { editor: h.editor, source: h.node('shape:paid-source')!, target: h.node('shape:paid-target')! }
   }
 
   function stubConfirm(answer: boolean): { calls: Array<{ title: string; message?: string }> } {
@@ -783,7 +761,7 @@ describe('runWorkflowForNodes · 重跑付费上游前必须确认（R-03）', (
 
     expect(calls).toHaveLength(1)
     expect(calls[0].title).toBe('将重新执行上游节点')
-    expect(calls[0].message).toContain('「json」')
+    expect(calls[0].message).toContain('「ai-process」')
     expect(calls[0].message).toContain('费用')
     // 取消后不进入运行：目标与上游都不执行、不留运行记录。
     expect(source.props.exec).toBe('idle')
@@ -796,19 +774,21 @@ describe('runWorkflowForNodes · 重跑付费上游前必须确认（R-03）', (
     const { editor, source, target } = buildPaidUpstreamGraph()
     const originalConfirm = useConfirmStore.getState().confirm
     const { calls } = stubConfirm(true)
+    const restore = installWindowApi({
+      ...makeChatGatewayApi({ reply: '蓝色立方体' }), ...fullModelCatalogApi()
+    })
     try {
-      await runWorkflowForNodes(editor, 'project-1', [], [target.id])
+      await runWorkflowForNodes(editor, 'project-1', stubProviders(), [target.id])
     } finally {
+      restore()
       useConfirmStore.setState({ confirm: originalConfirm })
     }
 
     expect(calls).toHaveLength(1)
     expect(source.props.exec).toBe('success')
     expect(target.props.exec).toBe('success')
-    // pass 模式透传上游 json 值：证明确认后上游结果真实流入了目标。
     expect(JSON.parse(String(target.meta.nodeResult))).toMatchObject({
-      kind: 'json',
-      data: { prompt: '蓝色立方体' }
+      kind: 'text', text: '蓝色立方体'
     })
   })
 })

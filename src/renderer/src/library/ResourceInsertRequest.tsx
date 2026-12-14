@@ -1,12 +1,11 @@
 // 将资源加入画布。2026-11-21 弹窗统一：library-form 壳退役，换 ModalShell M 档；
 // 内容字段沿用无作用域的 library-form-field 样式。
 import { useEffect, useState } from 'react'
-import { useResourceInsertRequest } from './insertRequestStore'
+import { useResourceInsertRequest, type InsertRequest } from './insertRequestStore'
 import type { Editor } from 'tldraw'
 import type { LibraryResourceDetail } from '@shared/library/types'
-import { legacyCategory, planResourceNodes } from '@shared/library/blueprint'
 import { insertResource } from './insertResource'
-import { resourceReusePreview } from './reusePreview'
+import { missingRecipeVariables, resourceReusePreview } from './reusePreview'
 import { useConfirmStore } from '../stores/confirm'
 import { ModalShell } from '../components/ModalShell'
 import { modalBtn } from '../components/modal-btn'
@@ -19,19 +18,27 @@ export function ResourceInsertRequest({
   projectId: string
 }): React.JSX.Element | null {
   const request = useResourceInsertRequest((state) => state.request)
-  const clear = (): void => useResourceInsertRequest.getState().set(null)
+  if (!request || request.projectId !== projectId) return null
+  return <InsertDialog key={JSON.stringify([request.resourceId, request.revisionId])} request={request} editor={editor} />
+}
+
+function InsertDialog({ request, editor }: { request: InsertRequest; editor: Editor }): React.JSX.Element {
+  const { projectId } = request
+  const clear = (): void => {
+    const store = useResourceInsertRequest.getState()
+    if (store.request === request) store.set(null)
+  }
   const [detail, setDetail] = useState<LibraryResourceDetail | null>(null)
   const [values, setValues] = useState<Record<string, Record<string, string>>>({})
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   useEffect(() => {
-    if (!request || request.projectId !== projectId) return
     let cancelled = false
     void window.api
-      .getLibraryResource(request)
+      .getLibraryResource({ resourceId: request.resourceId, revisionId: request.revisionId })
       .then((result) => {
         if (cancelled) return
-        if (result.ok && result.data) setDetail(result.data)
+        if (result.ok && result.data?.id === request.resourceId && result.data.selectedRevisionId === request.revisionId) setDetail(result.data)
         else setError(result.ok ? '资源版本已不存在' : result.error.message)
       })
       .catch((cause) => {
@@ -40,29 +47,20 @@ export function ResourceInsertRequest({
     return () => {
       cancelled = true
     }
-  }, [request, projectId])
-  if (!request || request.projectId !== projectId) return null
-  const current =
-    detail?.id === request.resourceId && detail.selectedRevisionId === request.revisionId
-      ? detail
-      : null
+  }, [request])
+  const current = detail
+  const variables = current ? missingRecipeVariables(current, request.componentIds, {}) : []
   let preview: string[] = []
   let invalid = ''
   if (current) {
     try {
-      preview = planResourceNodes(
-        current.category ?? legacyCategory(current.formPreset, current.components),
-        current.components,
-        current.selectedTitle,
-        request.componentIds,
-        values
-      ).map((node) => node.title)
+      preview = resourceReusePreview(current, request.componentIds, values).nodes.map((node) => node.title)
     } catch (cause) {
       invalid = cause instanceof Error ? cause.message : String(cause)
     }
   }
   const insert = async (): Promise<void> => {
-    if (!current) return
+    if (!current || busy) return
     setBusy(true)
     setError('')
     try {
@@ -82,7 +80,10 @@ export function ResourceInsertRequest({
         }))
       )
         return
-      await insertResource(editor, projectId, current, request.componentIds, values)
+      if (useResourceInsertRequest.getState().request !== request || editor.isDisposed ||
+        (request.pageId && editor.getCurrentPageId() !== request.pageId))
+        throw new Error('画布已切换，请重新选择目标画布')
+      await insertResource(editor, projectId, current, request.componentIds, values, request.dropScreen)
       clear()
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause))
@@ -123,31 +124,19 @@ export function ResourceInsertRequest({
         .map((component) => (
           <div key={component.id}>
             <strong>{component.role}</strong>
-            {[
-              ...new Set(
-                [
-                  ...(Array.isArray(component.metadata.variables)
-                    ? component.metadata.variables
-                        .filter((value): value is string => typeof value === 'string')
-                        .map((name) => [name, name])
-                    : []),
-                  ...(component.text ?? '').matchAll(
-                    /\{\{\s*([A-Za-z_][A-Za-z0-9_-]{0,63})\s*\}\}/g
-                  )
-                ].map((match) => match[1])
-              )
-            ].map((name) => (
+            {variables.filter((item) => item.componentId === component.id).map(({ name }) => (
               <label className="library-form-field" key={name}>
                 <span>{name}</span>
                 <input
                   disabled={busy}
                   value={values[component.id]?.[name] ?? ''}
-                  onChange={(event) =>
+                  onChange={(event) => {
+                    const value = event.currentTarget.value
                     setValues((all) => ({
                       ...all,
-                      [component.id]: { ...all[component.id], [name]: event.target.value }
+                      [component.id]: { ...all[component.id], [name]: value }
                     }))
-                  }
+                  }}
                 />
               </label>
             ))}

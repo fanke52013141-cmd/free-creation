@@ -1,11 +1,11 @@
-// 共享层执行器注册表（P3）
-//
-// 将全部 24 种节点类型的执行器集中注册，供 renderer 运行器和 headless 运行器共用。
-// 契约规范 §6 P3 禁止新增按 nodeType 分发的第二套执行器 switch；运行器只通过此注册表取执行器。
-//
-// 导出策略：
-//   1. EXECUTOR_REGISTRY / getExecutor — 运行器接口
-//   2. 逐文件 re-export — renderer adapter 从此处 re-export 到旧路径，保持向后兼容
+// 共享执行器目录。Renderer 通过含 UI/端口的 NodeTypeSpec.executor 调度；
+// 纯执行宿主可通过 getExecutor 查找同一函数。注册一致性由类型约束和逐项引用测试保证。
+// 仅已退役且不具备执行语义的老容器 group / compose 不出现在这里。
+import type { NodeTypeId } from '../../types'
+import { compositeExecutor } from './composite'
+import { humanTaskExecutor } from './humanTask'
+import { websiteExecutor } from './website'
+import { fileExecutor, videoAssetExecutor } from './assetSources'
 import type { NodeExecutor } from '../executor-types'
 import { agentExecutor, reviewExecutor, stateMachineExecutor } from './agentFlow'
 
@@ -39,10 +39,15 @@ import { videoDepthExecutor, videoClayExecutor } from './videoAi'
 import { timelineExecutor } from './timeline'
 
 /**
- * 全局执行器注册表。key = ActiveNodeTypeId，value = 该节点的执行函数。
+ * 全部活动、内部和仍可执行的历史类型。
  * 运行器通过 getExecutor(nodeType) 获取执行器，找不到时返回 undefined。
  */
-export const EXECUTOR_REGISTRY: Record<string, NodeExecutor> = {
+export const EXECUTOR_REGISTRY = {
+  composite: compositeExecutor,
+  'human-task': humanTaskExecutor,
+  website: websiteExecutor,
+  file: fileExecutor,
+  'video-asset': videoAssetExecutor,
   agent: agentExecutor,
   'state-machine': stateMachineExecutor,
   'ai-review': reviewExecutor,
@@ -83,17 +88,20 @@ export const EXECUTOR_REGISTRY: Record<string, NodeExecutor> = {
   director: directorExecutor,
   // ── 退役节点（保留执行兼容，不再可创建）──
   script: scriptExecutor
-}
+} satisfies Record<Exclude<NodeTypeId, 'group' | 'compose'>, NodeExecutor>
 
 /**
  * 按节点类型取出执行器。未注册的类型返回 undefined；运行器据此标记为「未实现」并跳过。
  */
 export function getExecutor(nodeType: string): NodeExecutor | undefined {
-  return EXECUTOR_REGISTRY[nodeType]
+  return Object.prototype.hasOwnProperty.call(EXECUTOR_REGISTRY, nodeType)
+    ? EXECUTOR_REGISTRY[nodeType as keyof typeof EXECUTOR_REGISTRY]
+    : undefined
 }
 
 // ── 逐文件 re-export（供 renderer adapter 向后兼容）──
 
+export { websiteExecutor, fileExecutor, videoAssetExecutor, compositeExecutor, humanTaskExecutor }
 export { textExecutor } from './text'
 export { jsonExecutor } from './json'
 export { imageExecutor } from './image'

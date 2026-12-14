@@ -4,6 +4,7 @@ import type {
   ProviderValidationFinding,
   ProviderValidationRequest
 } from '@free-creation/model-runtime'
+import { emitDomainEvent } from '../diagnostics/ipc-domain-events'
 import { randomUUID } from 'node:crypto'
 import { DEFAULT_SPEECH_CONFIG } from '../../shared/speech'
 import {
@@ -12,6 +13,8 @@ import {
   MINIMAX_VOICE_CLONE_MODELS
 } from '../../shared/tts'
 import type { ProviderConfig } from '../../shared/types'
+import { decodeImageDataUrl, extractFirstImageValue, receiptId, receiptState, isFailure, isComplete } from '../gateway/image-protocol'
+import { opaqueId, parseProtocolJson } from '../gateway/protocol-ids'
 import { glmRequestBody } from '../gateway/glm-request'
 import { buildMiniMaxAsyncTtsBody, generateMiniMaxAsyncAudioBuffer } from '../gateway/audio'
 import { buildVoiceCloneBody } from '../gateway/voice'
@@ -74,18 +77,9 @@ function authHeaders(request: ProviderValidationRequest): Record<string, string>
     ...request.connection.headers
   }
   // Native Volcengine TTS uses a different scheme; all other supported providers accept Bearer.
-  if (request.connection.protocol === 'google') return headers
-  headers[
-    request.connection.protocol === 'volcengine'
-      ? 'X-Api-Key'
-      : request.connection.protocol === 'anthropic'
-        ? 'x-api-key'
-        : 'Authorization'
-  ] = request.connection.protocol === 'volcengine' ? request.secret : `Bearer ${request.secret}`
-  if (request.connection.protocol === 'anthropic') {
-    headers['x-api-key'] = request.secret
-    headers['anthropic-version'] ??= '2023-06-01'
-  }
+  if (request.connection.protocol === 'volcengine' && request.operation !== 'text.generate')
+    headers['X-Api-Key'] = request.secret
+  else headers.Authorization = 'Bearer ' + request.secret
   return headers
 }
 
@@ -99,6 +93,8 @@ function bodyFor(operation: ModelOperation, model: ModelDefinition): JsonRecord 
       }
     case 'text.embed':
       return { model: model.modelId, input: 'validation' }
+    case 'image.edit':
+      return { model: model.modelId, prompt: 'Change the red square to blue.', n: 1, response_format: 'url' }
     case 'image.generate':
       return { model: model.modelId, prompt: 'A single blue dot on a white background.', n: 1 }
     case 'video.generate':
@@ -119,7 +115,7 @@ function bodyFor(operation: ModelOperation, model: ModelDefinition): JsonRecord 
 
 function pathFor(operation: ModelOperation, protocol: string): string | null {
   if (protocol === 'minimax') {
-    if (operation === 'text.generate') return '/v1/text/chatcompletion_v2'
+    if (operation === 'text.generate') return '/chat/completions'
     if (operation === 'video.generate') return '/v2/video_generation'
     if (operation === 'speech.synthesize') return '/v1/t2a_async_v2'
     if (operation === 'voice.design') return '/v1/voice_design'
@@ -128,7 +124,6 @@ function pathFor(operation: ModelOperation, protocol: string): string | null {
   if (protocol === 'volcengine' && operation === 'speech.synthesize') return '/api/v3/tts/create'
   if (protocol === 'volcengine' && operation === 'speech.transcribe')
     return '/api/v3/auc/bigmodel/recognize/flash'
-  if (protocol === 'anthropic' && operation === 'text.generate') return '/v1/messages'
   if (protocol === 'toapis' && (operation === 'image.generate' || operation === 'image.edit'))
     return '/images/generations'
   switch (operation) {
@@ -169,49 +164,9 @@ function requestFor(request: ProviderValidationRequest): { url: string; body: Js
   }
   const body = bodyFor(request.operation, request.model)
   if (!body) return null
-  if (request.connection.protocol === 'google') {
-    if (request.operation !== 'text.generate') return null
-    if (audio) return null
-    return {
-      url: `${trimUrl(request.connection.baseUrl)}/models/${encodeURIComponent(request.model.modelId)}:generateContent?key=${encodeURIComponent(request.secret)}`,
-      body: {
-        contents: [
-          {
-            parts: vision
-              ? [
-                  { text: VISION_PROBE_QUESTION },
-                  { inlineData: { mimeType: 'image/png', data: VISION_PROBE_PNG } }
-                ]
-              : [{ text: 'Reply with OK.' }]
-          }
-        ]
-      }
-    }
-  }
-  if (request.connection.protocol === 'anthropic' && request.operation === 'text.generate') {
-    if (audio) return null
-    return {
-      url: `${trimUrl(request.connection.baseUrl)}/v1/messages`,
-      body: {
-        model: request.model.modelId,
-        max_tokens: vision ? 32 : 1,
-        messages: [
-          {
-            role: 'user',
-            content: vision
-              ? [
-                  { type: 'text', text: VISION_PROBE_QUESTION },
-                  {
-                    type: 'image',
-                    source: { type: 'base64', media_type: 'image/png', data: VISION_PROBE_PNG }
-                  }
-                ]
-              : 'Reply with OK.'
-          }
-        ]
-      }
-    }
-  }
+  // Normal desktop text execution uses the OpenAI-compatible SDK. A successful
+  // native probe (Google generateContent / Anthropic messages) cannot certify it.
+  if (['google', 'anthropic'].includes(request.connection.protocol)) return null
   const path = pathFor(request.operation, request.connection.protocol)
   if ((vision || audio) && path) {
     const content: JsonRecord[] = [
@@ -251,26 +206,12 @@ function requestFor(request: ProviderValidationRequest): { url: string; body: Js
   return path ? { url: `${trimUrl(request.connection.baseUrl)}${path}`, body } : null
 }
 
-function responseText(body: string, protocol: string): string {
+function responseText(body: string): string {
   let payload: JsonRecord
   try {
     payload = JSON.parse(body) as JsonRecord
   } catch {
     return ''
-  }
-  if (protocol === 'google') {
-    const candidate = (payload.candidates as JsonRecord[] | undefined)?.[0]
-    const content = candidate?.content as JsonRecord | undefined
-    return ((content?.parts as JsonRecord[] | undefined) ?? [])
-      .map((part) => part.text)
-      .filter((part): part is string => typeof part === 'string')
-      .join(' ')
-  }
-  if (protocol === 'anthropic') {
-    return ((payload.content as JsonRecord[] | undefined) ?? [])
-      .map((part) => part.text)
-      .filter((part): part is string => typeof part === 'string')
-      .join(' ')
   }
   const choice = (payload.choices as JsonRecord[] | undefined)?.[0]
   const content = (choice?.message as JsonRecord | undefined)?.content
@@ -286,18 +227,18 @@ function responseText(body: string, protocol: string): string {
 function responseMessage(status: number, body: string): ProviderValidationFinding {
   let payload: JsonRecord | undefined
   try {
-    payload = JSON.parse(body) as JsonRecord
+    payload = parseProtocolJson(body)
   } catch {
-    /* text response is acceptable */
+    // Do not accept a 2xx HTML maintenance page as a successful probe.
   }
   const upstream = payload?.error ?? payload?.message ?? payload?.base_resp
   const detail =
     typeof upstream === 'string' ? upstream : upstream ? JSON.stringify(upstream).slice(0, 240) : ''
   const baseResp = payload?.base_resp
   if (typeof baseResp === 'object' && baseResp !== null) {
-    const code = (baseResp as JsonRecord).status_code
+    const code = Number((baseResp as JsonRecord).status_code)
     const message = (baseResp as JsonRecord).status_msg
-    if (typeof code === 'number' && code !== 0) {
+    if (code !== 0) {
       const reason = typeof message === 'string' && message.trim() ? message : `错误码 ${code}`
       return {
         status: 'failed',
@@ -307,8 +248,11 @@ function responseMessage(status: number, body: string): ProviderValidationFindin
       }
     }
   }
-  if (status >= 200 && status < 300)
+  if (status >= 200 && status < 300) {
+    if (!payload || typeof payload !== 'object' || Array.isArray(payload) || isFailure(receiptState(payload)))
+      return { status: 'failed', message: '上游未返回有效业务回执，无法确认此能力' }
     return { status: 'verified', message: '上游已受理该模型的实际验证请求' }
+  }
   if (status === 401 || status === 403)
     return {
       status: 'failed',
@@ -330,8 +274,7 @@ function responseMessage(status: number, body: string): ProviderValidationFindin
 
 /**
  * A deliberately small HTTP adapter for documented OpenAI-style, ToAPIs, MiniMax and Volcengine
- * routes. A 2xx response is the only success condition: a model is never marked verified merely
- * because its connection or API key happened to respond.
+ * routes. HTTP success is necessary but not sufficient: validate each operation's receipt.
  */
 export class HttpValidationAdapter implements ProviderAdapter {
   readonly id = 'http'
@@ -364,6 +307,10 @@ export class HttpValidationAdapter implements ProviderAdapter {
         action: '使用已验证的 OpenAI 兼容连接，或先实现该协议的正式调用适配'
       }
     }
+    if (['google', 'anthropic'].includes(request.connection.protocol)) return {
+      status: 'unsupported', message: '正式调用只支持 OpenAI 兼容协议，不能用原生协议响应证明可用',
+      action: '请使用同一供应商提供的 OpenAI 兼容连接'
+    }
     const outgoing = requestFor(request)
     if (!outgoing)
       return {
@@ -371,6 +318,42 @@ export class HttpValidationAdapter implements ProviderAdapter {
         message: '此能力必须携带用户素材或自定义验证请求，不能用空请求证明可调用',
         action: '在对应功能中上传素材后执行验证'
       }
+    const timeout = AbortSignal.timeout(90_000)
+    const signal = request.signal ? AbortSignal.any([request.signal, timeout]) : timeout
+    const references = new Set<string>()
+    if (request.operation === 'image.edit') {
+      // The cost gate lives at both GUI and Agent entry points. Use our own test
+      // pixel, not any project media, and the same upload -> reference_images route.
+      const form = new FormData()
+      form.append('file', new Blob([new Uint8Array(Buffer.from(VISION_PROBE_PNG, 'base64'))],
+        { type: 'image/png' }), 'probe.png')
+      const headers = new Headers(authHeaders(request))
+      headers.delete('content-type')
+      const diagnostic = {
+        connectionId: request.connection.id,
+        attributes: { operation: request.operation, modelId: request.model.id }
+      }
+      emitDomainEvent('model.request.started', '开始验证图片编辑参考图上传', diagnostic)
+      try {
+        const upload = await fetch(trimUrl(request.connection.baseUrl) + '/uploads/images', {
+          method: 'POST', headers, body: form, signal, redirect: 'error'
+        })
+        const uploaded = await upload.json().catch(() => null)
+        const url = upload.ok ? extractFirstImageValue(uploaded) : null
+        if (!url || !/^https?:\/\//i.test(url))
+          return { status: 'failed', message: '测试参考图上传失败，未发起图片编辑' }
+        references.add(url)
+        outgoing.body.reference_images = [url]
+      } finally {
+        if (references.size)
+          emitDomainEvent('model.request.completed', '测试参考图已上传', { ...diagnostic, status: 'success' })
+        else
+          emitDomainEvent('model.request.failed', '测试参考图未上传', { ...diagnostic, status: 'failed' })
+      }
+      if (['gpt-image-2-vip', 'gpt-image-2-official'].includes(request.model.modelId))
+        outgoing.body.quality = 'low'
+    }
+    signal.throwIfAborted()
     const bodyWithPolicy = glmRequestBody(outgoing.url, outgoing.body)
     // A one-token probe cannot establish a usable reply from an always-thinking model.
     if (bodyWithPolicy !== outgoing.body) bodyWithPolicy.max_tokens = 256
@@ -378,24 +361,45 @@ export class HttpValidationAdapter implements ProviderAdapter {
       method: 'POST',
       headers: authHeaders(request),
       body: JSON.stringify(bodyWithPolicy),
-      signal: request.signal ?? AbortSignal.timeout(90_000)
+      signal, redirect: 'error'
     })
+    if (response.ok && request.operation === 'speech.synthesize' &&
+        response.headers.get('content-type')?.toLowerCase().startsWith('audio/')) {
+      const bytes = Buffer.from(await response.arrayBuffer())
+      if (bytes.length > 12 && (/^(ID3|RIFF|OggS|fLaC)/.test(bytes.toString('ascii', 0, 4)) ||
+          (bytes[0] === 0xff && (bytes[1] & 0xe0) === 0xe0))) return { status: 'verified', message: '已收到实际音频响应' }
+      return { status: 'failed', message: '未收到可用音频' }
+    }
     const body = await response.text().catch(() => '')
     const finding = responseMessage(response.status, body)
-    if (
-      bodyWithPolicy !== outgoing.body &&
-      finding.status === 'verified' &&
-      !responseText(body, request.connection.protocol).trim()
-    ) {
-      return {
-        status: 'failed',
-        message: '模型未返回可用正文，不能确认此能力已通过验证',
-        action: '检查推理预算、模型输出与连接参数后重试'
-      }
+    if (finding.status !== 'verified') return finding
+    const payload = parseProtocolJson(body)
+    const state = receiptState(payload)
+    const noReceipt = { status: 'failed' as const, message: '模型未返回有效的操作结果或任务号，不能确认此能力' }
+    const accepted = { status: 'verified' as const, message: '上游已受理并返回任务号，未验证最终产物和下载' }
+    if (request.operation === 'image.generate' || request.operation === 'image.edit') {
+      if (request.connection.protocol === 'toapis' && receiptId(payload) && !isComplete(state)) return accepted
+      if (state && !isComplete(state)) return noReceipt
+      const url = extractFirstImageValue(payload, references)
+      const b64 = (payload.data as JsonRecord[] | undefined)?.[0]?.b64_json
+      if (url?.startsWith('data:') || typeof b64 === 'string') {
+        try { await decodeImageDataUrl(url ?? 'data:image/png;base64,' + String(b64)) } catch { return noReceipt }
+      } else if (!url || !URL.canParse(url)) return noReceipt
+      return { status: 'verified', message: '已收到图片结果；远端地址未做下载验证' }
     }
-    if (finding.status !== 'verified')
-      return finding
-    const answer = responseText(body, request.connection.protocol)
+    if (request.operation === 'video.generate' || request.operation === 'speech.synthesize')
+      return opaqueId(payload.task_id ?? payload.taskId ?? payload.id) ? accepted : noReceipt
+    if (request.operation === 'voice.design')
+      return opaqueId(payload.voice_id) ? { status: 'verified', message: '已收到音色标识' } : noReceipt
+    if (request.operation === 'text.embed') {
+      const embedding = (payload.data as JsonRecord[] | undefined)?.[0]?.embedding
+      return Array.isArray(embedding) && embedding.length && embedding.every(Number.isFinite)
+        ? { status: 'verified', message: '已收到向量结果' } : noReceipt
+    }
+    const answer = responseText(body)
+    if (!answer.trim()) return { status: 'failed', message: '模型未返回可用正文，不能确认此能力已通过验证' }
+    if (!wantsImageInput(request.model, request.operation) && !wantsAudioInput(request.model, request.operation))
+      return { status: 'verified', message: '模型已返回非空文本' }
     const visionVerified =
       !wantsImageInput(request.model, request.operation) || /\bred\b|红/iu.test(answer)
     const audioVerified =
@@ -542,13 +546,13 @@ async function runMiniMaxVoiceCloneValidation(
   if (uploadFinding.status !== 'verified') {
     return stageFinding(uploadFinding, '上传临时测试语音失败', request.secret)
   }
-  const uploadedFile = parseJsonRecord(uploadBody)?.file
+  const uploadedFile = parseProtocolJson(uploadBody)?.file
   const rawFileId =
     typeof uploadedFile === 'object' && uploadedFile !== null
       ? (uploadedFile as JsonRecord).file_id
       : undefined
-  const fileId = typeof rawFileId === 'string' ? Number(rawFileId) : rawFileId
-  if (typeof fileId !== 'number' || !Number.isSafeInteger(fileId) || fileId <= 0) {
+  const fileId = opaqueId(rawFileId)
+  if (!fileId || !/^[1-9]\d*$/.test(fileId)) {
     return {
       status: 'failed',
       message: '上传临时测试语音失败：MiniMax 未返回有效的 file_id',

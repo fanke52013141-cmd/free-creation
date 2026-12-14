@@ -4,6 +4,7 @@ import {
   readArchivedDeliveries
 } from '../src/renderer/src/canvas/flow-rework-reset'
 import { useFlowFocusStore } from '../src/renderer/src/stores/flowFocus'
+import { humanDeliveryText, pendingHumanDelivery } from '../src/renderer/src/canvas/human-delivery'
 import type { NodeCardShape } from '../src/renderer/src/canvas/NodeCardShape'
 
 describe('flow-rework-reset DAG dependency & soft archive', () => {
@@ -85,5 +86,27 @@ describe('useFlowFocusStore UI spotlight & relation state', () => {
     expect(useFlowFocusStore.getState().showControlRelations).toBe(true)
     store.toggleSpotlight()
     expect(useFlowFocusStore.getState().spotlightEnabled).toBe(false)
+  })
+})
+
+describe('human delivery projection', () => {
+  const pending = { submissionId: 'check', expectedRevision: 3, value: { kind: 'json', data: { scene: '湖边' } } }
+  const meta = { humanTaskPending: JSON.stringify(pending) }
+
+  it('shows a pending value only for its current revision, never an untrusted record', () => {
+    expect(pendingHumanDelivery(meta, 3)).toEqual(pending)
+    expect(humanDeliveryText(pendingHumanDelivery(meta, 3)?.value)).toBe('{"scene":"湖边"}')
+    expect(pendingHumanDelivery(meta, 4)).toBeNull()
+    expect(pendingHumanDelivery({ humanTaskPending: '{bad' }, 3)).toBeNull()
+    expect(pendingHumanDelivery({ humanTaskPending: '{}' }, 3)).toBeNull()
+  })
+
+  it('does not let legacy or in-flight records unlock a valid pending submission', () => {
+    const run = { runId: 'run', startedAt: 12, inputs: {}, status: 'running' }
+    expect(pendingHumanDelivery({ ...meta, nodeRun: run }, 3)).toEqual(pending)
+    expect(pendingHumanDelivery({ ...meta, nodeRun: { status: 'failed' } }, 3)).toEqual(pending)
+    expect(pendingHumanDelivery({ ...meta, nodeRun: { ...run, status: 'failed' } }, 3)).toBeNull()
+    expect(humanDeliveryText({ kind: 'text', text: '原文' })).toBe('原文')
+    expect(humanDeliveryText({ kind: 'image', mediaId: 'asset' })).toBe('')
   })
 })

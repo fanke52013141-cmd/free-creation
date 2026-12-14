@@ -10,7 +10,8 @@ import { VIDEO_FLOW_MAX_REFERENCES } from '../../shared/agent-flow/video-adapter
 // 任务落 tasks 表（upstreamTaskId 存 input JSON），应用重启后恢复轮询
 import { nanoid } from 'nanoid'
 import { createHash } from 'node:crypto'
-import { queryArkTask } from './video-task-control'
+import { assertMatchingId, opaqueId, parseProtocolJson } from './protocol-ids'
+import { queryArkTask, type RemoteVideoFact } from './video-task-control'
 import { canonicalFlowJson } from '../../shared/agent-flow/semantic-revision'
 import { Readable } from 'stream'
 import { pipeline } from 'stream/promises'
@@ -77,6 +78,7 @@ interface TaskRow {
 }
 
 interface VideoInputState {
+  iterationScope?: string
   flowCommandId?: string
   prompt: string
   mode?: VideoGenerationMode
@@ -104,7 +106,7 @@ const cancelled = new Set<string>()
 const liveRuns = new Map<string, { stopped: boolean }>()
 const controls = new Map<string, Promise<VideoTaskInfo | null>>()
 function credentialHash(p: ProviderConfig): string {
-  return createHash('sha256').update(p.apiKey).digest('hex')
+  return createHash('sha256').update(p.headers ? canonicalFlowJson([p.apiKey, p.headers]) : p.apiKey).digest('hex')
 }
 const UNKNOWN_VIDEO = '远端结果尚未确认；再次执行仅核对原任务，不会重新提交或重复计费'
 function markUnknown(taskId: string): void {
@@ -295,11 +297,12 @@ async function fetchJson(
     const error = describeUpstreamHttpError(res.status, body, context)
     throw new UpstreamStatusError(error.code, error.message, res.status)
   }
-  return (await res.json()) as Record<string, unknown>
+  return parseProtocolJson(await res.text())
 }
 
 function authHeaders(p: ProviderConfig): Record<string, string> {
   return {
+    ...p.headers,
     'Content-Type': 'application/json',
     Authorization: `Bearer ${p.apiKey}`
   }
@@ -530,8 +533,9 @@ export async function buildMiniMaxH3RequestBody(
   return body
 }
 
-async function minimaxSubmit(p: ProviderConfig, input: VideoSubmitInput): Promise<string> {
+async function minimaxSubmit(p: ProviderConfig, input: VideoSubmitInput, beforeSend?: BeforeSend): Promise<string> {
   const body = await buildMiniMaxH3RequestBody(input)
+  await beforeSend?.()
   const res = await fetchJson(
     minimaxApiUrl(p, '/v2/video_generation'),
     {
@@ -543,7 +547,7 @@ async function minimaxSubmit(p: ProviderConfig, input: VideoSubmitInput): Promis
   )
   const rejected = minimaxBaseRespError(res)
   if (rejected) throw new GatewayError('UPSTREAM_ERROR', `MiniMax 提交视频任务失败：${rejected}`)
-  const taskId = res.task_id ?? res.taskId ?? (res as { id?: string }).id
+  const taskId = opaqueId(res.task_id ?? res.taskId ?? res.id)
   if (typeof taskId !== 'string' || !taskId) {
     throw new GatewayError(
       'UPSTREAM_ERROR',
@@ -614,6 +618,9 @@ async function minimaxPoll(p: ProviderConfig, upstreamId: string): Promise<Upstr
     { headers: authHeaders(p) },
     'MiniMax 查询视频任务失败'
   )
+  assertMatchingId(res, upstreamId)
+  if (res.task && typeof res.task === 'object') assertMatchingId(res.task as Record<string, unknown>, upstreamId)
+  if (res.data && typeof res.data === 'object') assertMatchingId(res.data as Record<string, unknown>, upstreamId, ['taskId', 'task_id'])
   return classifyMiniMaxTask(res)
 }
 
@@ -710,8 +717,9 @@ export async function buildSeedanceRequestBody(
   return body
 }
 
-async function seedanceSubmit(p: ProviderConfig, input: VideoSubmitInput): Promise<string> {
+async function seedanceSubmit(p: ProviderConfig, input: VideoSubmitInput, beforeSend?: BeforeSend): Promise<string> {
   const body = await buildSeedanceRequestBody(p, input)
+  await beforeSend?.()
   const res = await fetchJson(
     seedanceTasksUrl(p),
     {
@@ -721,7 +729,7 @@ async function seedanceSubmit(p: ProviderConfig, input: VideoSubmitInput): Promi
     },
     'Seedance 提交视频任务失败'
   )
-  const id = res.id
+  const id = opaqueId(res.id)
   if (typeof id !== 'string' || !id) {
     throw new GatewayError(
       'UPSTREAM_ERROR',
@@ -756,15 +764,17 @@ async function seedancePoll(p: ProviderConfig, upstreamId: string): Promise<Upst
 
 // ── 任务管理 ──
 
+type BeforeSend = () => Promise<void>
+
 function adaptersFor(p: ProviderConfig): {
-  submit: (p: ProviderConfig, input: VideoSubmitInput) => Promise<string>
+  submit: (p: ProviderConfig, input: VideoSubmitInput, beforeSend?: BeforeSend) => Promise<string>
   poll: (p: ProviderConfig, upstreamId: string) => Promise<UpstreamState>
 } {
   if (p.specId === 'vidu') return { submit: submitVideoWithVidu, poll: pollVideoWithVidu }
   // 即梦走本机 CLI：提交与查询都是 spawn 子进程，复用同一套 tasks 表、轮询与恢复链路。
   if (p.specId === 'dreamina')
     return {
-      submit: (_provider, input) => submitVideoWithDreamina(input),
+      submit: (_provider, input, beforeSend) => submitVideoWithDreamina(input, beforeSend),
       poll: (_provider, upstreamId) => pollVideoWithDreamina(upstreamId)
     }
   return p.specId === 'minimax'
@@ -788,17 +798,18 @@ async function requireLiveProvider(providerId: string): Promise<ProviderConfig> 
  * 超时与 5xx 都可能已经创建了任务，重发等于同一支视频扣两次额度。
  */
 async function submitWithBackoff(
-  submit: (p: ProviderConfig, input: VideoSubmitInput) => Promise<string>,
+  submit: (p: ProviderConfig, input: VideoSubmitInput, beforeSend?: BeforeSend) => Promise<string>,
   p: ProviderConfig,
   input: VideoSubmitInput,
-  diagnostics?: GatewayDiagnosticsContext,
-  requestId?: string,
-  shouldStop: () => boolean = () => false
+  diagnostics: GatewayDiagnosticsContext | undefined,
+  requestId: string | undefined,
+  shouldStop: () => boolean,
+  beforeSend: BeforeSend
 ): Promise<string> {
   for (let attempt = 0; ; attempt++) {
-    if (shouldStop()) throw new GatewayError('TASK_OUTCOME_UNKNOWN', UNKNOWN_VIDEO)
+    if (shouldStop()) throw new GatewayError('SUBMISSION_STOPPED', '已在提交前停止')
     try {
-      return await submit(p, input)
+      return await submit(p, input, beforeSend)
     } catch (error) {
       const delay = SUBMIT_RETRY_DELAYS_MS[attempt]
       if (
@@ -1100,15 +1111,25 @@ export async function submitVideoTask(send: Send, input: VideoSubmitInput): Prom
   if (p.specId !== 'minimax' && p.specId !== 'seedance' && p.specId !== 'dreamina' && p.specId !== 'vidu') {
     throw new GatewayError('WRONG_SPEC', '该供应商不支持视频生成')
   }
-  // 同节点在途去重：双击/重放会让同一条视频在上游建两个计费任务。
-  // 只拦 submitted/running；failed/success/cancelled 都允许重投。
+  // 两重身份：槽位防止跨轮重投，itemRunId 对同一轮的重放（含终态）幂等。
+  // 无条目标识的老任务仍占用整个节点；Agent 流程始终按已校验的命令租约处理。
+  const iteration = input.flowCommand ? undefined : input.iteration
+  if (iteration && (!input.nodeId ||
+    [iteration.loopId, iteration.itemId, iteration.itemRunId].some(
+      value => typeof value !== 'string' || !value.trim() || value.length > 2048
+    ))) throw new GatewayError('INVALID_INPUT', '循环视频任务缺少有效条目标识')
+  const digest = (keys: string[]): string =>
+    createHash('sha256').update(JSON.stringify(keys)).digest('hex').slice(0, 40)
+  const scope = iteration ? digest([input.projectId, input.nodeId, iteration.loopId, iteration.itemId]) : null
+  const replayId = iteration && scope ? 'vi-' + digest([scope, iteration.itemRunId]) : null
+  const occupiedSql = "kind = 'video' AND project_id = ? AND node_id = ? " +
+    "AND status IN ('submitted', 'running', 'unknown') AND (? IS NULL OR " +
+    "coalesce(CASE WHEN json_valid(input) THEN json_extract(input, '$.iterationScope') END, ?) = ?)"
+  const occupiedParams = [input.projectId, input.nodeId, scope, scope, scope]
   if (input.nodeId) {
     const inflight = getDb()
-      .prepare(
-        "SELECT id FROM tasks WHERE kind = 'video' AND project_id = ? AND node_id = ? " +
-          "AND status IN ('submitted', 'running', 'unknown') ORDER BY created_at DESC LIMIT 1"
-      )
-      .get(input.projectId, input.nodeId) as { id: string } | undefined
+      .prepare('SELECT id FROM tasks WHERE id = ? OR (' + occupiedSql + ') ORDER BY id = ? DESC, created_at DESC LIMIT 1')
+      .get(replayId, ...occupiedParams, replayId) as { id: string } | undefined
     if (inflight) {
       if (input.flowCommand)
         throw new GatewayError(
@@ -1118,7 +1139,7 @@ export async function submitVideoTask(send: Send, input: VideoSubmitInput): Prom
       const previous = getDb()
         .prepare('SELECT * FROM tasks WHERE id = ?')
         .get(inflight.id) as TaskRow
-      if (previous.status === 'unknown') {
+      if (previous.status === 'unknown' || previous.id === replayId) {
         const old = parseInput(previous.id)
         const keys = [
           'prompt',
@@ -1143,6 +1164,8 @@ export async function submitVideoTask(send: Send, input: VideoSubmitInput): Prom
           referenceAudioMediaIds: uniqueMediaIds(input.referenceAudioMediaIds)
         }
         if (
+          (old.iterationScope ?? null) !== scope ||
+          Boolean(old.flowCommandId) ||
           previous.provider_id !== input.providerId ||
           previous.model_id !== input.modelId ||
           keys.some(
@@ -1154,6 +1177,7 @@ export async function submitVideoTask(send: Send, input: VideoSubmitInput): Prom
             'TASK_OUTCOME_UNKNOWN',
             '原任务结果未知，请恢复原输入后核对，不能提交另一项生成'
           )
+        if (previous.status !== 'unknown') return { taskId: previous.id }
         cancelled.delete(previous.id)
         updateTask(previous.id, { input: JSON.stringify({ ...old, cancelRequested: false }) })
         return { taskId: previous.id }
@@ -1175,9 +1199,10 @@ export async function submitVideoTask(send: Send, input: VideoSubmitInput): Prom
         .update(JSON.stringify([input.projectId, input.flowCommand.commandId]))
         .digest('hex')
         .slice(0, 40)}`
-    : nanoid(10)
+    : replayId ?? nanoid(10)
   const now = Date.now()
   const state: VideoInputState = {
+    ...(scope ? { iterationScope: scope } : {}),
     ...(input.flowCommand ? { flowCommandId: input.flowCommand.commandId } : {}),
     prompt: input.prompt.trim(),
     mode: submittedMode(input),
@@ -1194,10 +1219,12 @@ export async function submitVideoTask(send: Send, input: VideoSubmitInput): Prom
     connection: snapshotProviderConnection(p),
     credentialHash: credentialHash(p)
   }
-  getDb()
+  const inserted = getDb()
     .prepare(
       `INSERT INTO tasks (id, provider_id, model_id, node_id, project_id, kind, status, input, attempts, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, 'video', 'submitted', ?, 0, ?, ?)`
+       SELECT ?, ?, ?, ?, ?, 'video', 'submitted', ?, 0, ?, ?
+       WHERE NOT EXISTS (SELECT 1 FROM tasks WHERE ${occupiedSql})
+       ON CONFLICT DO NOTHING`
     )
     .run(
       taskId,
@@ -1207,8 +1234,11 @@ export async function submitVideoTask(send: Send, input: VideoSubmitInput): Prom
       input.projectId,
       JSON.stringify(state),
       now,
-      now
+      now,
+      ...occupiedParams
     )
+  if (inserted.changes !== 1)
+    throw new GatewayError('TASK_IN_FLIGHT', '该视频任务已由另一执行实例接管，请核对原任务')
 
   // L04：请求边界事件。本地 taskId 与（提交成功后的）upstreamTaskId 区分记录。
   const requestDiagnostics: GatewayDiagnosticsContext = {
@@ -1235,8 +1265,18 @@ async function pollLoop(
   const taskDiag = { ...requestDiagnostics, taskId }
   const run = { stopped: false }
   liveRuns.set(taskId, run)
+  let accepted = false
   try {
+    const snapshot = parseInput(taskId)
+    const checkProvider = (provider: ProviderConfig): void => {
+      if (run.stopped || parseInput(taskId).cancelRequested)
+        throw new GatewayError('SUBMISSION_STOPPED', '已在提交前停止')
+      if (!snapshot.connection || snapshot.credentialHash !== credentialHash(provider) ||
+          providerDriftMessage(snapshot.connection, provider, taskId))
+        throw new GatewayError('PROVIDER_DRIFTED', '供应商连接已变更，未提交视频，请重新确认配置')
+    }
     const p = await requireLiveProvider(input.providerId)
+    checkProvider(p)
     const { submit, poll } = adaptersFor(p)
     const upstreamId = await submitWithBackoff(
       submit,
@@ -1244,8 +1284,10 @@ async function pollLoop(
       input,
       requestDiagnostics,
       requestDiagnostics?.requestId,
-      () => run.stopped
+      () => run.stopped,
+      async () => checkProvider(await requireLiveProvider(input.providerId))
     )
+    accepted = true
     const state = parseInput(taskId)
     updateTask(taskId, {
       input: JSON.stringify({ ...state, upstreamTaskId: upstreamId }),
@@ -1333,7 +1375,12 @@ async function pollLoop(
     // 2026-11-09：Vidu Q4 曾把 client_error（"Q4 should not include transition"）
     // 标成 unknown，用户只看到"远端结果尚未确认"而不知道参数被拒——这里补上。
     const DEFINITIVE_CODES = [
-      'GEN_FAILED',
+      'UPSTREAM_RATE_LIMIT',
+      'UPSTREAM_AUTH',
+      'PROVIDER_NOT_FOUND',
+      'PROVIDER_DRIFTED',
+      'DREAMINA_CLI_MISSING',
+      'DREAMINA_AUTH_REQUIRED',
       'DREAMINA_REFERENCE_AUDIO_INVALID',
       'INVALID_INPUT',
       'VIDU_MODEL_UNSUPPORTED',
@@ -1342,7 +1389,17 @@ async function pollLoop(
       'VIDU_CLI_MISSING',
       'VIDU_CLI_VERSION'
     ]
-    const definitive = e instanceof GatewayError && DEFINITIVE_CODES.includes(e.code)
+    if (!accepted && e instanceof GatewayError && e.code === 'SUBMISSION_STOPPED') {
+      updateTask(taskId, { status: 'cancelled', error: msg })
+      clearCancelled(taskId)
+      emitGatewayEvent('task.state_changed', '已在提交前停止', taskDiag, {
+        status: 'cancelled', attributes: { state: 'cancelled', operation: 'video.generate' }
+      })
+      return
+    }
+    // 收到原单号后，401/429 只说明无法查询，不能释放占用或自动重投。
+    const definitive = e instanceof GatewayError &&
+      (e.code === 'GEN_FAILED' || (!accepted && DEFINITIVE_CODES.includes(e.code)))
     if (definitive) updateTask(taskId, { status: 'failed', error: msg })
     else if (!(e instanceof GraphWriteInProgressError)) markUnknown(taskId)
     clearCancelled(taskId)
@@ -1444,12 +1501,17 @@ export function controlVideoTask(
         return getVideoTask(taskId)
       // Ark DELETE also removes terminal records; a prior query cannot close that
       // race. Local stop only inspects facts until atomic cancellation is supported.
-      const fact = provider.specId === 'vidu'
-        ? await pollVideoWithVidu(provider, state.upstreamTaskId).then((result) =>
-            result.status === 'succeeded' && result.url
-              ? { state: 'succeeded' as const, url: result.url }
-              : { state: result.status === 'running' ? 'running' as const : result.status === 'succeeded' ? 'unknown' as const : result.status })
-        : await queryArkTask(provider, state.upstreamTaskId)
+      if (!opaqueId(state.upstreamTaskId)) return getVideoTask(taskId)
+      let fact: RemoteVideoFact = { state: 'unknown' }
+      if (provider.specId === 'seedance' && !isSeedanceProxy(provider)) {
+        fact = await queryArkTask(provider, state.upstreamTaskId)
+      } else if (['minimax', 'vidu', 'dreamina'].includes(provider.specId) || isSeedanceProxy(provider)) {
+        // Only the original adapter and frozen endpoint may inspect this receipt. No POST/DELETE.
+        const result = await adaptersFor(provider).poll(provider, state.upstreamTaskId)
+        fact = result.status === 'succeeded'
+          ? result.url ? { state: 'succeeded', url: result.url } : { state: 'unknown' }
+          : { state: result.status }
+      }
       outcome = fact.state
       const latest = getDb().prepare('SELECT input FROM tasks WHERE id = ?').get(taskId) as {
         input: string
@@ -1477,7 +1539,14 @@ export function controlVideoTask(
       ) {
         await finalizeVideo(() => {}, taskId, row.project_id, fact.url, [], diag)
       }
-      // queued/running only establish liveness, not permission to submit another task.
+      if (
+        (fact.state === 'queued' || fact.state === 'running') &&
+        !cancel && !liveRuns.has(taskId) && !cancelled.has(taskId) &&
+        !parseInput(taskId).cancelRequested && getVideoTask(taskId)?.status === 'unknown'
+      ) {
+        updateTask(taskId, { status: 'running', error: null })
+        void resumeLoop(() => {}, row, currentProvider, state.upstreamTaskId, state.connection, true)
+      }
       return getVideoTask(taskId)
     } catch (error) {
       outcome = 'unknown'
@@ -1561,7 +1630,8 @@ async function resumeLoop(
   row: TaskRow,
   p: ProviderConfig,
   upstreamId: string,
-  connection?: ProviderConnectionSnapshot
+  connection?: ProviderConnectionSnapshot,
+  alreadyPolled = false
 ): Promise<void> {
   const { poll } = adaptersFor(p)
   const run = { stopped: false }
@@ -1577,6 +1647,11 @@ async function resumeLoop(
     attributes: { state: 'resumed', operation: 'video.generate' }
   })
   try {
+    if (alreadyPolled) {
+      await sleep(POLL_INTERVAL_MS)
+      if (run.stopped) return
+      p = await requireLiveProvider(row.provider_id)
+    }
     for (;;) {
       if (run.stopped) return
 

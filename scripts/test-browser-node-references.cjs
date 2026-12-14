@@ -37,6 +37,10 @@ const fs = require('node:fs')
     await card.locator('.reference-more').hover()
     await page.waitForSelector('.reference-fullview')
     assert.equal(await page.locator('.reference-overflow-item').count(),5)
+    assert.equal(await page.locator('.reference-fullview').evaluate(el => {
+      const { top, bottom } = el.getBoundingClientRect()
+      return top >= 8 && bottom <= innerHeight - 8 && el.clientHeight >= el.scrollHeight - 1
+    }), true, '上沿的 +5 列表有充足下方空间，应一次展开五项')
     await page.locator('.reference-fullview').hover()
     await page.waitForTimeout(220)
     assert.equal(await page.locator('.reference-fullview').count(),1,'可移入详情')

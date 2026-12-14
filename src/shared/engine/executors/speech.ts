@@ -55,6 +55,7 @@ async function runLocalIndexTts(
         ctx.gateway.indexttsSynthesize!({
           projectId: ctx.projectId,
           nodeId: ctx.node.id,
+          ...(ctx.executionId ? { executionId: ctx.executionId } : {}),
           text,
           referenceAudioId,
           pythonPath: config.localPythonPath,
@@ -190,6 +191,7 @@ export const speechExecutor = async (ctx: NodeExecutionContext): Promise<NodeExe
     const requestStartedAt = Date.now()
     ctx.trace?.('request', 'info', `开始请求${effectiveConfig.backend === 'minimax' ? 'MiniMax 异步' : '火山'}语音合成`)
     const result = await ctx.gateway.speechGenerate({
+      generation: { nodeId: ctx.node.id, iteration: ctx.iteration },
       projectId: ctx.projectId,
       providerId: option?.provider.id ?? config.providerId,
       modelId: option?.model.id ?? config.modelId,

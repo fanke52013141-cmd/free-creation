@@ -40,27 +40,18 @@ export function currentNodeFingerprint(editor: Editor, shape: NodeCardShape): st
     Array<{ source: { nodeId: string; portId: string }; value: NodeValue | undefined }>
   >()
   const seen = new Set<string>()
-  // 复用编辑器级共享索引：只遍历与本节点相连的箭头（按保存顺序排序，口径与
-  // 全页排序后过滤完全一致），避免每张卡各自全页扫描造成 O(N²)/帧。
-  const relatedArrows = [...(nodePageIndex(editor).arrows.get(shape.id) ?? [])].sort((a, b) =>
-    String(a.index ?? '').localeCompare(String(b.index ?? ''))
-  )
-  for (const arrow of relatedArrows) {
-    if (arrow.type !== 'arrow') continue
-    const bindings = editor.getBindingsFromShape(arrow.id, 'arrow')
-    const start = bindings.find((binding) => binding.props.terminal === 'start')
-    const end = bindings.find((binding) => binding.props.terminal === 'end')
-    if (!start || end?.toId !== shape.id) continue
-    const portId = String(arrow.meta.toPort ?? '')
-    const sourcePortId = String(arrow.meta.fromPort ?? '')
-    const key = JSON.stringify([start.toId, sourcePortId, portId])
+  // 与执行时的输入包完全同序：显式 connectOrder 优先，再以图层顺序兜底。
+  for (const edge of nodePageIndex(editor).orderedIncomingByNode.get(shape.id) ?? []) {
+    const { startId, fromPort: sourcePortId, toPort: portId } = edge
+    if (!startId || !sourcePortId || !portId) continue
+    const key = JSON.stringify([startId, sourcePortId, portId])
     if (seen.has(key)) continue
     seen.add(key)
-    const source = editor.getShape<NodeCardShape>(start.toId)
+    const source = editor.getShape<NodeCardShape>(startId)
     const value =
       source?.type === 'node-card' ? projectNodeOutputs(source)[sourcePortId] : undefined
     const packets = inputs.get(portId) ?? []
-    packets.push({ source: { nodeId: start.toId, portId: sourcePortId }, value })
+    packets.push({ source: { nodeId: startId, portId: sourcePortId }, value })
     inputs.set(portId, packets)
   }
   return fingerprintNodeInputs(shape, inputs)

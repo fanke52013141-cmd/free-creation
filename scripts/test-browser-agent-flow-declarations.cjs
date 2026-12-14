@@ -98,6 +98,23 @@ const fs = require('node:fs')
       return { configs: Object.fromEntries(graph.nodes.filter(node => ['agent', 'state-machine', 'ai-review'].includes(node.type)).map(node => [node.id, node.params.config])), tasks: Object.fromEntries(graph.nodes.filter(node => node.type === 'agent').map(node => [node.id, node.content])), edges: graph.edges.length }
     })
     assert.deepEqual(restored, snapshot)
+    // A quiet relation is not a control until the user exposes the stage wiring.
+    const wires = page.getByRole('button', { name: '切换编排虚线', exact: true })
+    const gate = page.getByRole('button', { name: '配置控制关系：审核放行', exact: true })
+    assert.equal(await wires.getAttribute('aria-pressed'), 'false')
+    await page.evaluate(async () => {
+      ;(await import('/src/stores/editor.ts')).useEditorStore.getState().editor.selectNone()
+    })
+    const quiet = page.locator('[aria-label="配置控制关系：审核放行"]')
+    await page.waitForFunction(() => document.querySelector('[aria-label="配置控制关系：审核放行"]')?.classList.contains('is-flow-quiet'))
+    assert.equal(await quiet.getAttribute('tabindex'), '-1')
+    assert.equal(await quiet.evaluate((label) => getComputedStyle(label).pointerEvents), 'none')
+    assert.equal(await gate.count(), 0)
+    await wires.click()
+    assert.equal(await wires.getAttribute('aria-pressed'), 'true')
+    await gate.waitFor({ state: 'visible' })
+    assert.equal(await gate.getAttribute('tabindex'), '0')
+    assert.equal(await gate.evaluate((label) => getComputedStyle(label).pointerEvents), 'auto')
     // An underlying data stroke must not capture a control label's pointer event.
     await page.evaluate(() => {
       const label = document.querySelector('[aria-label="配置控制关系：审核放行"]')

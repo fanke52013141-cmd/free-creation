@@ -570,7 +570,7 @@ export const Director3DViewport = forwardRef<Director3DViewportHandle, Director3
           <PrevisScene {...props} />
         </Canvas>
         {!ready && !viewportError ? (
-          <span className="director-3d-loading">正在启动 3D 视口…</span>
+          <span className="director-3d-loading">正在启动 3D 视口… 若长时间未加载，可切换 2D 继续编辑。</span>
         ) : null}
         <span className="director-3d-hint">
           拖拽查看 · 点击人物后拖动坐标轴移动 · 发布始终使用导演机位

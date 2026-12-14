@@ -1,4 +1,6 @@
 import { TopbarIconButton } from '../components/TopbarIconButton'
+import { ModalShell } from '../components/ModalShell'
+import { modalBtn } from '../components/modal-btn'
 import { useEffect, useRef, useState } from 'react'
 import type { ProjectFile } from '@shared/types'
 import type { WorkspaceProfile } from '@shared/workspace-profile'
@@ -6,6 +8,8 @@ import { useAppStore } from '../stores/app'
 import { useEngineStore } from '../engine/store'
 import { usePendingInputs } from '../stores/workflowInput'
 import { ResourceQueuePanel } from '../engine/ResourceQueuePanel'
+import { leaveCanvas, returnToProjectList } from '../canvas/canvas-navigation'
+import { reportCanvasFailure } from '../canvas/canvas-diagnostics'
 import { CanvasEditor } from '../canvas/CanvasEditor'
 import { ProjectMenu } from '../canvas/ProjectMenu'
 import { Icon } from '../components/Icon'
@@ -49,32 +53,6 @@ export function CanvasPage({ projectId }: CanvasPageProps): React.JSX.Element {
   const [showErrors, setShowErrors] = useState(true)
   const [showCreateDialog, setShowCreateDialog] = useState(false)
   const [showWorkspaceDialog, setShowWorkspaceDialog] = useState(false)
-
-  useEffect(() => {
-    const page = pageRef.current
-    const controls = page?.querySelector<HTMLElement>('.engine-controls')
-    const host = page?.querySelector<HTMLElement>('.canvas-host')
-    const topbar = page?.querySelector<HTMLElement>('.canvas-topbar')
-    const anchor = controls?.querySelector<HTMLElement>('.run-btn')
-    if (!page || !controls || !host || !topbar || !anchor) return
-    const align = (): void => {
-      const hostBounds = host.getBoundingClientRect()
-      const searchLeft = anchor.getBoundingClientRect().left
-      const width = hostBounds.right - searchLeft
-      page.style.setProperty('--side-panel-width', `${Math.max(0, width)}px`)
-    }
-    const observer = new ResizeObserver(align)
-    observer.observe(page)
-    observer.observe(controls)
-    observer.observe(topbar)
-    observer.observe(host)
-    window.addEventListener('resize', align)
-    align()
-    return () => {
-      observer.disconnect()
-      window.removeEventListener('resize', align)
-    }
-  }, [file, loading, recoveryPrompt, isRunning, isPaused, enginePhase])
 
   // Ctrl+K 聚焦常驻搜索框
   useEffect(() => {
@@ -128,22 +106,27 @@ export function CanvasPage({ projectId }: CanvasPageProps): React.JSX.Element {
 
   // T04：恢复副本裁决。「使用副本」经主进程正式落盘（推进版本、磁盘旧版进 .bak）；
   // 「丢弃副本」保留磁盘版本，两者都会移除副本文件。
+  const isCurrent = (): boolean => useAppStore.getState().currentProject?.id === projectId
   const resolveRecovery = async (useRecovery: boolean): Promise<void> => {
+    if (recoveryBusy || !isCurrent()) return
     setRecoveryBusy(true)
     try {
       if (useRecovery) {
         const restored = await window.api.restoreRecoveryCopy({ id: projectId })
-        if (restored.ok && restored.data) {
-          setFile(restored.data)
-          openProject(restored.data.meta)
-        } else {
-          toast('恢复副本读取失败，已保留磁盘版本')
-          await window.api.discardRecoveryCopy({ id: projectId }).catch(() => undefined)
-        }
+        if (!isCurrent()) return
+        if (!restored.ok || restored.data?.meta.id !== projectId) throw new Error('RESTORE_FAILED')
+        setFile(restored.data)
+        openProject(restored.data.meta)
       } else {
-        await window.api.discardRecoveryCopy({ id: projectId }).catch(() => undefined)
+        const discarded = await window.api.discardRecoveryCopy({ id: projectId })
+        if (!isCurrent()) return
+        if (!discarded.ok || !discarded.data) throw new Error('DISCARD_FAILED')
       }
       setRecoveryPrompt(false)
+    } catch {
+      reportCanvasFailure(projectId, useRecovery ? 'restore-copy' : 'discard-copy')
+      if (isCurrent())
+        toast(useRecovery ? '恢复未完成，未丢弃恢复副本。请检查磁盘与写入权限后重试。' : '未能丢弃恢复副本，请重试。')
     } finally {
       setRecoveryBusy(false)
     }
@@ -154,17 +137,21 @@ export function CanvasPage({ projectId }: CanvasPageProps): React.JSX.Element {
     const name = nameDraft.trim()
     if (!name || !currentProject || name === currentProject.name) return
     const res = await window.api.renameProject({ id: currentProject.id, name })
-    if (res.ok && res.data) {
+    if (isCurrent() && res.ok && res.data?.id === projectId) {
       openProject(res.data)
       setFile((f) => (f ? { ...f, meta: { ...f.meta, name: res.data!.name } } : f))
     }
   }
 
   const createProject = async (name: string, workspaceProfile: WorkspaceProfile): Promise<void> => {
-    const result = await window.api.createProject({ name, workspaceProfile })
-    if (!result.ok) throw new Error(result.error.message)
-    setShowCreateDialog(false)
-    openProject(result.data)
+    await leaveCanvas(projectId, async () => {
+      const result = await window.api.createProject({ name, workspaceProfile })
+      if (!result.ok) throw new Error(result.error.message)
+      return () => {
+        setShowCreateDialog(false)
+        openProject(result.data)
+      }
+    })
   }
 
   const saveWorkspaceProfile = async (
@@ -173,7 +160,7 @@ export function CanvasPage({ projectId }: CanvasPageProps): React.JSX.Element {
   ): Promise<void> => {
     const result = await window.api.saveWorkspaceProfile({ projectId, workspaceProfile })
     if (!result.ok) throw new Error(result.error.message)
-    if (!result.data) throw new Error('项目不存在，工作台设置未保存')
+    if (!isCurrent() || result.data?.id !== projectId) throw new Error('项目已切换，未更新当前画布')
     setFile((current) =>
       current
         ? {
@@ -194,65 +181,46 @@ export function CanvasPage({ projectId }: CanvasPageProps): React.JSX.Element {
   if (recoveryPrompt && file) {
     return (
       <div className="canvas-loading">
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-label="检测到未保存副本"
-          style={{
-            maxWidth: 460,
-            padding: '20px 22px',
-            border: '1px solid var(--line)',
-            borderRadius: 12,
-            background: 'var(--card)'
-          }}
+        <ModalShell
+          size="m"
+          title="检测到未保存副本"
+          ariaLabel="检测到未保存副本"
+          hideHeader
+          closeOnEscape={false}
+          closeOnOverlay={false}
+          onClose={() => undefined}
+          footer={
+            <>
+              <button
+                type="button"
+                className={modalBtn('primary')}
+                disabled={recoveryBusy}
+                aria-describedby="recovery-copy-hint"
+                onClick={() => void resolveRecovery(true)}
+              >
+                {recoveryBusy ? '恢复中…' : '使用恢复副本'}
+              </button>
+              <button
+                type="button"
+                className={modalBtn('secondary')}
+                disabled={recoveryBusy}
+                aria-describedby="discard-copy-hint"
+                onClick={() => void resolveRecovery(false)}
+              >
+                保留磁盘版本
+              </button>
+            </>
+          }
         >
-          <h2 style={{ margin: '0 0 10px', fontSize: 16 }}>检测到上次关闭时的未保存副本</h2>
-          <p style={{ margin: '0 0 8px', fontSize: 13, lineHeight: 1.6 }}>
-            上次关闭时，本项目的保存与外部修改发生了冲突。你关闭前的画面已保存为
-            <strong> 恢复副本</strong>；电脑里现在保存的是另一份版本（未受影响）。
+          <h2 className="modal-shell-title">检测到上次关闭时的未保存副本</h2>
+          <p className="modal-shell-hint">关闭前的内容与磁盘上的版本不一致，请选择要继续使用的版本。</p>
+          <p className="modal-shell-hint" id="recovery-copy-hint">
+            <strong>使用恢复副本：</strong>先备份磁盘版本，再保存上次关闭前的内容。
           </p>
-          <p style={{ margin: '0 0 16px', fontSize: 12, color: 'var(--muted)' }}>
-            选「使用恢复副本」：把你关闭前的画面正式保存为新版本，现在这份版本会先自动备份一份，随时可以找回。选「保留磁盘版本」：丢弃恢复副本，此操作无法撤销。
+          <p className="modal-shell-hint" id="discard-copy-hint">
+            <strong>保留磁盘版本：</strong>将永久丢弃未保存的副本，无法撤销。
           </p>
-          <div style={{ display: 'flex', gap: 10, justifyContent: 'flex-end' }}>
-            <button
-              type="button"
-              disabled={recoveryBusy}
-              onClick={() => void resolveRecovery(false)}
-              style={{
-                minHeight: 32,
-                padding: '6px 14px',
-                borderRadius: 7,
-                border: '1px solid var(--line)',
-                background: 'var(--card)',
-                color: 'var(--txt)',
-                fontSize: 12,
-                fontWeight: 600,
-                cursor: recoveryBusy ? 'wait' : 'pointer'
-              }}
-            >
-              保留磁盘版本
-            </button>
-            <button
-              type="button"
-              disabled={recoveryBusy}
-              onClick={() => void resolveRecovery(true)}
-              style={{
-                minHeight: 32,
-                padding: '6px 14px',
-                borderRadius: 7,
-                border: '1px solid var(--node-edge)',
-                background: 'var(--primary-grad)',
-                color: 'var(--primary-ink)',
-                fontSize: 12,
-                fontWeight: 700,
-                cursor: recoveryBusy ? 'wait' : 'pointer'
-              }}
-            >
-              {recoveryBusy ? '恢复中…' : '使用恢复副本'}
-            </button>
-          </div>
-        </div>
+        </ModalShell>
       </div>
     )
   }
@@ -377,7 +345,7 @@ export function CanvasPage({ projectId }: CanvasPageProps): React.JSX.Element {
           <TopbarIconButton
             className="topbar-shortcut"
             aria-label="回到主页"
-            onClick={() => void window.api.closeProject().then(() => setHome())}
+            onClick={() => void returnToProjectList(projectId)}
           >
             <Icon name="home" size={16} />
           </TopbarIconButton>

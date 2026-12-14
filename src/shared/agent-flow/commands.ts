@@ -125,6 +125,7 @@ export interface FlowCommandReceipt {
 export interface FlowCommandGrant {
   compositeResume?: {
     resumeRunId: string
+    resumeWaitRevision?: number
     completedSteps: string[]
     stepOutputs: NonNullable<import('../engine/composite-run-contract').CompositeRunRequest['stepOutputs']>
     humanSubmissions: NonNullable<import('../engine/composite-run-contract').CompositeRunRequest['humanSubmissions']>

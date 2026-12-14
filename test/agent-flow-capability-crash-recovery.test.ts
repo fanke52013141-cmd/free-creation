@@ -26,7 +26,7 @@ function isolated(): string {
   return directory
 }
 
-function runtime(directory: string, recovering: boolean) {
+function runtime(directory: string, recovering: boolean, admitBeforeCut = false) {
   const db = new Database(join(directory, 'flow.sqlite'))
   migrateDatabase(db)
   const projectPath = join(directory, 'project.json')
@@ -109,6 +109,8 @@ function runtime(directory: string, recovering: boolean) {
       const targetId = command.targetNodeId
       if (recovering) throw new Error(`UNEXPECTED_REPLAY:${targetId}`)
       if (targetId === 'second') {
+        if (admitBeforeCut)
+          ledger.check({ projectId: command.projectId, commandId: command.commandId, leaseId: grant.leaseId })
         process.stdout.write('cut-ready\n')
         await new Promise(() => undefined)
       }
@@ -160,9 +162,9 @@ function runtime(directory: string, recovering: boolean) {
 }
 
 async function runWorker(directory: string, mode: string): Promise<Record<string, unknown> | undefined> {
-  const f = runtime(directory, mode === 'recover')
+  const f = runtime(directory, mode === 'recover', mode === 'cut-admitted')
   try {
-    if (mode === 'cut') {
+    if (mode === 'cut' || mode === 'cut-admitted') {
       await f.host.run({
         projectId: 'isolated', nodeId: 'main', requestId: 'hard-kill-flow',
         traceId: 'trace', spanId: 'span', action: 'start'
@@ -177,7 +179,7 @@ async function runWorker(directory: string, mode: string): Promise<Record<string
       eventId: 'recover-hard-kill', expectedTaskId: run.taskId,
       expectedWaitRevision: run.waitRevision
     })
-    const commands = f.db.prepare('SELECT task_id,state FROM flow_commands ORDER BY rowid').all()
+    const commands = f.db.prepare('SELECT task_id,state,admitted,receipt_json FROM flow_commands ORDER BY rowid').all()
     return { state: recovered.task.state, commands, executions: f.counts }
   } finally {
     f.db.close()
@@ -254,21 +256,29 @@ async function subprocess(directory: string, mode: string, terminate: boolean): 
 }
 
 describe('capability hard-kill recovery', () => {
-  it('recovers the committed capability and never replays the unknown second effect', async () => {
-    const directory = isolated()
-    await subprocess(directory, 'cut', true)
-    const result = JSON.parse(await subprocess(directory, 'recover', false)) as {
-      state: string
-      commands: Array<{ task_id: string; state: string }>
-      executions: Record<string, number>
-    }
-    expect(result.state).toBe('waiting')
-    expect(result.commands[0].state).toBe('committed')
-    expect(result.commands[1].state).toBe('unknown')
-    // A recovery deliver would throw UNEXPECTED_REPLAY; zero calls proves the
-    // interrupted second effect was not automatically submitted again.
-    expect(result.executions).toEqual({ target: 0, second: 0 })
-  }, 45000)
+  it.each(['cut', 'cut-admitted'] as const)(
+    'A-05: keep the first commit and classify the second capability at %s, with zero replays',
+    async (mode) => {
+      const directory = isolated()
+      await subprocess(directory, mode, true)
+      const result = JSON.parse(await subprocess(directory, 'recover', false)) as {
+        state: string
+        commands: Array<{ task_id: string; state: string; admitted: number; receipt_json: string }>
+        executions: Record<string, number>
+      }
+      expect(result.state).toBe('waiting')
+      expect(result.commands).toHaveLength(2)
+      expect(result.commands[0]).toMatchObject({ state: 'committed', admitted: 1 })
+      const second = result.commands[1]
+      expect(second.admitted).toBe(mode === 'cut' ? 0 : 1)
+      expect(second.state).toBe(mode === 'cut' ? 'skipped' : 'unknown')
+      expect(JSON.parse(second.receipt_json).code).toBe(
+        mode === 'cut' ? 'FLOW_NOT_STARTED' : 'FLOW_SESSION_LOST'
+      )
+      // A recovery delivery would throw UNEXPECTED_REPLAY on either command.
+      expect(result.executions).toEqual({ target: 0, second: 0 })
+    }, 45000
+  )
 })
 
 if (process.argv[2] === 'worker') {

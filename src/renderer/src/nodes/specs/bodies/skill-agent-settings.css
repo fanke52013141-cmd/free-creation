@@ -1,5 +1,6 @@
 .skill-agent-settings {
   grid-column: 1 / -1;
+  min-width: 0;
   margin: 0;
   padding: 10px;
   border: 1px solid var(--line);
@@ -15,6 +16,10 @@
   width: 16px;
   height: 16px;
 }
+.skill-agent-settings .settings-row:has(> .number-stepper) {
+  grid-template-columns: minmax(0, 1fr);
+}
+
 .skill-agent-settings .settings-row span {
   overflow-wrap: anywhere;
 }

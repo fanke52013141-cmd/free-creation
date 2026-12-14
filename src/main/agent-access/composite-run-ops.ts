@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { serializeCompositeInputEntries } from '../../shared/engine/composite-run-contract'
 import type { CompositeManifest } from '../../shared/composite/manifest'
 import { validateCompositeManifest } from '../../shared/composite/validate'
 import { HumanTaskNodeConfigSchema, HumanTaskValueSchema } from '../../shared/agent-flow/node-contracts'
@@ -6,7 +7,8 @@ import { validateNodeSchema } from '../../shared/node-schemas'
 import { getDb } from '../store/db'
 import { getCompositeCapability, getCompositeVersion } from '../store/composite.repo'
 import {
-  countCompositeRetries,
+  reserveCompositeRun,
+  settleCompositeReservation,
   getCompositeRun,
   getCompositeStepOutputs,
   resubmitCompositeRun
@@ -108,6 +110,16 @@ export async function executeCompositeHeadlessOp(
       resolvedInputs.push({ portId: entry.portId, value: entry.value })
     }
   }
+  // 台账只存原端口值（媒体只保留 mediaId），桌面负责消费已解析的输入。
+  const inputValues = serializeCompositeInputEntries(rawInputs)
+  reserveCompositeRun({
+    id: runId,
+    projectId: headlessScope,
+    capabilityId,
+    capabilityVersion: version,
+    contentHash: record.contentHash,
+    inputValues
+  })
   try {
     await ctx.desktop.run({
       action: 'execute-composite-headless',
@@ -115,11 +127,10 @@ export async function executeCompositeHeadlessOp(
       compositeManifest: record.manifest,
       compositeInputs: resolvedInputs,
       ownRunId: runId,
-      compositeInputValues: Object.fromEntries(
-        resolvedInputs.map((entry) => [entry.portId, entry.value])
-      )
+      compositeInputValues: inputValues
     })
   } catch (error) {
+    settleCompositeReservation(runId, !(error instanceof DesktopAccessError) || error.unknownOutcome)
     if (error instanceof DesktopAccessError && !error.unknownOutcome)
       throw new AccessFailure(error.code, 'execute-handshake', error.detail)
     throw error
@@ -179,9 +190,6 @@ export async function executeCompositeRunRetryOp(
   if (existing.status !== 'failed' && existing.status !== 'interrupted')
     throw new AccessFailure('RUN_NOT_RETRYABLE', 'precheck', `status:${existing.status}`)
   const rootRunId = existing.retryOf ?? existing.id
-  const retriesUsed = countCompositeRetries(rootRunId)
-  if (retriesUsed >= 3)
-    throw new AccessFailure('RETRY_LIMIT_EXCEEDED', 'precheck', 'max 3 retries per root run')
   const record = getCompositeVersion(existing.capabilityId, existing.capabilityVersion)
   if (!record || record.contentHash !== existing.contentHash)
     throw new AccessFailure('VERSION_NOT_PUBLISHED', 'precheck', 'published-version')
@@ -202,6 +210,17 @@ export async function executeCompositeRunRetryOp(
     throw new AccessFailure('INPUTS_NOT_RECORDED', 'precheck', 'run predates input persistence')
   const resolvedInputs = restoreCompositeInputs(existing.inputValues, record.manifest)
   const newRunId = randomUUID()
+  const retriesUsed = reserveCompositeRun({
+    id: newRunId,
+    projectId: `headless-${newRunId}`,
+    capabilityId: existing.capabilityId,
+    capabilityVersion: existing.capabilityVersion,
+    contentHash: existing.contentHash,
+    inputValues: existing.inputValues,
+    retryOf: rootRunId
+  })
+  if (retriesUsed === null)
+    throw new AccessFailure('RETRY_LIMIT_EXCEEDED', 'precheck', 'max 3 retries per root run')
   try {
     await ctx.desktop.run({
       action: 'execute-composite-headless',
@@ -209,12 +228,11 @@ export async function executeCompositeRunRetryOp(
       compositeManifest: record.manifest,
       compositeInputs: resolvedInputs,
       ownRunId: newRunId,
-      compositeInputValues: Object.fromEntries(
-        resolvedInputs.map((entry) => [entry.portId, entry.value])
-      ),
+      compositeInputValues: existing.inputValues,
       compositeRetryOf: rootRunId
     })
   } catch (error) {
+    settleCompositeReservation(newRunId, !(error instanceof DesktopAccessError) || error.unknownOutcome)
     if (error instanceof DesktopAccessError && !error.unknownOutcome)
       throw new AccessFailure(error.code, 'execute-handshake', error.detail)
     throw error
@@ -225,7 +243,7 @@ export async function executeCompositeRunRetryOp(
     capabilityId: existing.capabilityId,
     version: existing.capabilityVersion,
     status: 'running',
-    retriesUsed: retriesUsed + 1
+    retriesUsed
   }
 }
 
@@ -333,7 +351,14 @@ export async function executeCompositeRunResumeOp(
   if (!record) throw new AccessFailure('VERSION_NOT_PUBLISHED', 'precheck', 'published-version')
   const validation = validateCompositeManifest(record.manifest)
   if (!validation.ok) throw new AccessFailure('STORAGE_INCONSISTENT', 'read', 'manifest-invalid')
+  const wait = getLatestCompositeRunWait(runId)
+  if (!wait || wait.state !== 'satisfied')
+    throw new AccessFailure('RUN_NOT_WAITING', 'precheck', 'human wait is not satisfied')
   const steps = getCompositeRun(runId)?.steps ?? []
+  if (steps.some((step) => !['completed', 'skipped'].includes(step.status)))
+    throw new AccessFailure(
+      'RUN_RECOVERY_REQUIRES_RECONCILIATION', 'precheck', 'unresolved composite step'
+    )
   const stepOutputs = getCompositeStepOutputs(runId)
   const completedSteps = steps
     .filter(
@@ -358,6 +383,7 @@ export async function executeCompositeRunResumeOp(
             ownRunId: runId
           }),
       compositeResumeRunId: runId,
+      compositeResumeWaitRevision: wait.revision,
       compositeHumanSubmissions: humanSubmissions,
       compositeCompletedSteps: completedSteps,
       compositeStepOutputs: stepOutputs

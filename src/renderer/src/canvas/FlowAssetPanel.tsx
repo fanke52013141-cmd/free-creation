@@ -40,20 +40,26 @@ export function FlowAssetPanel({
   const [error, setError] = useState('')
   const active = useRef(true)
   const pending = useRef<AssetSubmit | null>(null)
+  const errorNotice = useRef<HTMLParagraphElement>(null)
+  useEffect(() => {
+    if (error) errorNotice.current?.scrollIntoView?.({ block: 'nearest' })
+  }, [error])
   useEffect(() => {
     active.current = true
     if (!supported || !window.api.listFlowAssets) return
+    let disposed = false
     void window.api
       .listFlowAssets({ projectId, nodeId: shape.id, portId })
       .then((result) => {
-        if (!active.current) return
+        if (disposed) return
         if (result.ok && result.data) setVersions(result.data)
         else setError('读取资产版本失败，请重新打开面板')
       })
       .catch(() => {
-        if (active.current) setError('读取资产版本失败，请重新打开面板')
+        if (!disposed) setError('读取资产版本失败，请重新打开面板')
       })
     return () => {
+      disposed = true
       active.current = false
     }
   }, [projectId, shape.id, portId, supported])
@@ -130,10 +136,12 @@ export function FlowAssetPanel({
       <h4>资产版本</h4>
       {shape.props.nodeType === 'agent' && (
         <AppSelect
+          disabled={busy}
           aria-label="Agent 资产输出端口"
           value={agentPort}
           onChange={(event) => {
             setAgentPort(event.target.value)
+            setError('')
             setSelected('')
             setVersion(null)
             setVersions([])
@@ -156,6 +164,7 @@ export function FlowAssetPanel({
           提交当前输出为新版本
         </button>
       </div>
+      {error && <p ref={errorNotice} role="alert">{error}</p>}
       {versions.length > 0 && (
         <AppSelect
           aria-label="已提交资产版本"
@@ -203,7 +212,6 @@ export function FlowAssetPanel({
           </div>
         </>
       )}
-      {error && <p role="alert">{error}</p>}
     </section>
   )
 }

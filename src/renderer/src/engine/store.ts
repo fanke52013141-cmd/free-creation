@@ -20,6 +20,8 @@ export interface RunError {
 }
 
 interface EngineState {
+  projectId?: string
+  attachProject: (projectId: string) => void
   phase: EnginePhase
   total: number
   done: number
@@ -52,6 +54,12 @@ interface EngineState {
 }
 
 export const useEngineStore = create<EngineState>((set) => ({
+  attachProject: (projectId) => set((state) =>
+    state.projectId === projectId || state.phase !== 'idle'
+      ? state
+      : { projectId, errors: [], total: 0, done: 0, currentLabel: '', currentNodeId: null,
+          stop: null, pause: null, resume: null }
+  ),
   phase: 'idle',
   total: 0,
   done: 0,

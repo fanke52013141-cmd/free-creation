@@ -105,9 +105,10 @@ describe('Agent shares the registered node executor', () => {
       projectAgentOutputs({ meta: { nodeResult: 'goal prose' } } as NodeExecutionContext['shape'])
     ).toEqual({})
   })
-  it('propagates public workflow cancellation once to the main task while its request is pending', async () => {
+  it.each([false, true])('propagates scoped workflow cancellation once while its request is pending (continue=%s)', async (continuing) => {
     vi.useFakeTimers()
     const f = context()
+    if (continuing) f.shape.meta = { agentTask: JSON.stringify(f.task) }
     let finish!: (reply: { ok: true; data: FlowAgentReply }) => void
     f.runFlowAgent.mockImplementation(
       () =>
@@ -119,6 +120,11 @@ describe('Agent shares the registered node executor', () => {
     f.signal.cancelled = true
     await vi.advanceTimersByTimeAsync(300)
     expect(f.stopFlowAgent).toHaveBeenCalledTimes(1)
+    expect(f.stopFlowAgent).toHaveBeenCalledWith({
+      projectId: 'project',
+      nodeId: 'agent',
+      expectedRequestId: 'run'
+    })
     finish({ ok: true, data: { task: { ...f.task, state: 'cancelled' }, refs: [], outputs: {} } })
     expect((await running).status).toBe('skipped')
     expect(f.updateResult).toHaveBeenCalledWith(null)

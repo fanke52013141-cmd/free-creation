@@ -1,3 +1,4 @@
+import { chatConversations, parseChat } from '@shared/engine/chat-data'
 import { stableInputJson } from '@shared/engine/input-fingerprint'
 import { isDocumentRecordKey } from './external-reload'
 
@@ -16,7 +17,7 @@ export function extractSnapshotMediaIds(snapshot: unknown): string[] {
     }
   }
   // Only inspect declared persistence containers and media reference fields.
-  // Never parse user text, prompts, chat documents or run diagnostic messages.
+  // Free text, prompts, chat documents and diagnostic messages are never scanned.
   const referenceKeys = new Set([
     'mediaId',
     'selectedMediaId',
@@ -50,10 +51,15 @@ export function extractSnapshotMediaIds(snapshot: unknown): string[] {
     if (!record || typeof record !== 'object') continue
     const shape = record as {
       type?: string
-      props?: { mediaId?: unknown; config?: unknown }
+      props?: { nodeType?: string; text?: string; mediaId?: unknown; config?: unknown }
       meta?: { nodeResult?: unknown; nodeExtra?: unknown; pinnedOutput?: unknown }
     }
     if (shape.type !== 'node-card') continue
+    if (shape.props?.nodeType === 'chat' && shape.props.text) {
+      for (const conversation of chatConversations(parseChat(shape.props.text)))
+        for (const message of conversation.messages)
+          for (const image of message.images ?? []) add(image.mediaId)
+    }
     add(shape.props?.mediaId)
     parseContainer(shape.props?.config)
     parseContainer(shape.meta?.nodeResult)

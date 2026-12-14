@@ -144,6 +144,12 @@
 .backdrop-tools > button:hover:not(:disabled) {
   background: #16192266;
 }
+.backdrop-tools > .backdrop-remove {
+  margin-inline-start: 6px;
+}
+.backdrop-tools > .backdrop-remove:hover {
+  color: var(--red);
+}
 .backdrop-arrange:disabled {
   opacity: 0.5;
   cursor: default;

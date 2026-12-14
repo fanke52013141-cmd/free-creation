@@ -10,6 +10,7 @@ import type { NodeBodyProps, NodeSettingsProps } from '../../registry'
 import { useNodePanelStore } from '../../../stores/nodePanel'
 import { ChatSkillAgentSettings } from './SkillAgentSettings'
 import { usePanelAutosave } from '../../../canvas/panel-autosave'
+import './chat-settings.css'
 
 export function ChatBody({ shape }: NodeBodyProps): React.JSX.Element {
   return (

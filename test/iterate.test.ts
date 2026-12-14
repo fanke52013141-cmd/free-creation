@@ -655,8 +655,9 @@ describe('iterate 执行器 · P3.2 恢复与检查点', () => {
     await iterateExecutor(retry.ctx)
     const items = JSON.parse(retry.result.value as string).items
     expect(seen).toEqual([1])
+    expect(items[0].outputs).toEqual(JSON.parse(first.result.value!).items[0].outputs)
     expect(items.map((item: { status: string }) => item.status)).toEqual([
-      'skipped',
+      'reused',
       'done',
       'skipped'
     ])
@@ -840,7 +841,7 @@ describe('T13 分镜局部续跑', () => {
       list: shots,
       runSubflow: async ({ item }) => {
         if (item.id === 'shot-18' || item.id === 'shot-19') throw new Error('temporary')
-        return { body: { 'out-text': { kind: 'text', text: item.scene } } } as SubflowOutput
+        return { body: { 'out-text': { value: { kind: 'text', text: item.scene } } } } as SubflowOutput
       }
     })
     await iterateExecutor(first.ctx)
@@ -851,7 +852,7 @@ describe('T13 分镜局部续跑', () => {
       )
     const run = vi.fn(
       async ({ item }: { item: Record<string, unknown> }) =>
-        ({ body: { 'out-text': { kind: 'text', text: item.scene } } }) as SubflowOutput
+        ({ body: { 'out-text': { value: { kind: 'text', text: item.scene } } } }) as SubflowOutput
     )
     const next = makeCtx({
       text: JSON.stringify({ runMode: 'changed' }),
@@ -1046,4 +1047,199 @@ describe('iterate 执行器 · W2 并发', () => {
         return ports?.['out-text']
       })
   }
+})
+
+describe('ENG-02/06/07/10: recovery and incremental checkpoints', () => {
+  const packet = (value: string): SubflowOutput => ({
+    old: { 'out-json': {
+      value: { kind: 'json', data: value }, type: 'json',
+      source: { nodeId: 'old', portId: 'out-json', runId: 'original' }, createdAt: 42
+    } }
+  })
+
+  it.each([1, 2, 4])('version changes never reuse earlier output after failure or cancellation, limit=%i',
+    async (concurrency) => {
+      const list = Array.from({ length: 8 }, (_, i) => ({ id: String(i) }))
+      const original = makeCtx({ list, runId: 'base', bodyFingerprint: 'iter2:V1',
+        runSubflow: async ({ item }) => packet('V1:' + item.id) })
+      await iterateExecutor(original.ctx)
+      for (const trigger of [0, 1, 4, 7]) {
+        for (const cancellation of [true, false]) {
+          const signal = { cancelled: false }
+          const next = makeCtx({
+            text: JSON.stringify({ concurrency, onFailure: 'fail' }),
+            list, signal, runId: 'interrupted', bodyFingerprint: 'iter2:V2',
+            previousResult: original.result.value!,
+            runSubflow: async ({ index, item }) => {
+              if (index === trigger) {
+                signal.cancelled = cancellation
+                throw new Error('interrupted')
+              }
+              return packet('V2:' + item.id)
+            }
+          })
+          next.ctx.parallelItems = true
+          const stopped = await iterateExecutor(next.ctx)
+          expect(stopped.status).toBe(cancellation ? 'skipped' : 'failed')
+          const fresh = makeCtx({
+            text: JSON.stringify({ concurrency, runMode: 'resume' }),
+            list, runId: 'resumed', bodyFingerprint: 'iter2:V2',
+            previousResult: next.result.value!,
+            runSubflow: async ({ item }) => packet('V2:' + item.id)
+          })
+          fresh.ctx.parallelItems = true
+          expect((await iterateExecutor(fresh.ctx)).status).toBe('done')
+          const rows = parseIterateResult(fresh.result.value!)!.items
+          expect(rows).toHaveLength(list.length)
+          for (const [index, row] of rows.entries()) {
+            expect(row.outputs?.old?.['out-json']).toEqual({ kind: 'json', data: 'V2:' + index })
+            expect(row.bodyFingerprint).toBe('iter2:V2')
+          }
+        }
+      }
+    })
+
+  it('retries only matched failed identities and reports unmatched ones without false success', async () => {
+    const list = [{id:'safe'}, {id:'changed'}, {}, {id:'ok'}]
+    const start = makeCtx({ list, runSubflow: async ({ index }) => index === 3 ? packet('ok') : {} })
+    await iterateExecutor(start.ctx)
+    const calls: number[] = []
+    const retry = makeCtx({ list: [list[3], {}, list[0], {id:'changed', value:1}],
+      previousResult: start.result.value!, text: '{"runMode":"failed"}',
+      runSubflow: async ({ index }) => { calls.push(index); return packet('fixed') } })
+    expect(await iterateExecutor(retry.ctx)).toMatchObject({ status: 'failed', reason: expect.stringContaining('2') })
+    expect(calls).toEqual([2])
+    expect(parseIterateResult(retry.result.value!)!.progress).toMatchObject({
+      failed: 0, reused: 1, skipped: 2, done: 1, unmatchedFailures: 2
+    })
+  })
+
+  it('does not replay unknown remote submissions or expose partial outputs as completed', async () => {
+    const list = [{ id: 'a' }]
+    const first = makeCtx({ list, text: '{"onFailure":"retry","maxRetries":5}' })
+    const send = vi.fn(async (request) => {
+      request.onRemoteSubmission()
+      throw Object.assign(new Error('remote outcome unknown'), {
+        remoteUnknown: true, partialOutputs: packet('prior-step')
+      })
+    })
+    first.ctx.runSubflow = send
+    await iterateExecutor(first.ctx)
+    expect(send).toHaveBeenCalledTimes(1)
+    const row = parseIterateResult(first.result.value!)!.items[0]
+    expect(row.status).toBe('failed')
+    expect(row.outputs).toBeUndefined()
+    expect(row.remoteUnknown).toBe(true)
+    for (const runMode of ['resume', 'changed', 'failed']) {
+      const next = makeCtx({ list, text: JSON.stringify({runMode}), previousResult: first.result.value!,
+        runSubflow: send })
+      expect(await iterateExecutor(next.ctx)).toMatchObject({
+        status: 'failed', reason: expect.stringContaining('远端')
+      })
+      expect(next.resultUpdates).toEqual([])
+    }
+    expect(send).toHaveBeenCalledTimes(1)
+  })
+
+  it('carries partial packets only within a compatible retry and never publishes them as outputs', async () => {
+    const list = [{ id: 'a' }]
+    const partial = packet('paid-step')
+    const failure = makeCtx({ list, bodyFingerprint: 'iter2:one',
+      runSubflow: async () => {
+        throw Object.assign(new Error('downstream interrupted'), { partialOutputs: partial })
+      } })
+    await iterateExecutor(failure.ctx)
+    const resume = makeCtx({ list, bodyFingerprint: 'iter2:one', previousResult: failure.result.value!,
+      text: '{"runMode":"failed"}' })
+    const seen: unknown[] = []
+    resume.ctx.runSubflow = async (request) => {
+      seen.push(request.resumeOutputs)
+      return packet('complete')
+    }
+    await iterateExecutor(resume.ctx)
+    expect(seen).toEqual([partial])
+    const done = parseIterateResult(resume.result.value!)!.items[0]
+    expect(done.status).toBe('done')
+    expect(done.partialOutputs).toBeUndefined()
+  })
+
+  it('16+ rows: an interrupted checkpoint survives JSON round-trip, stale/corrupt cells cannot cross runs',
+    async () => {
+      const list = Array.from({ length: 80 }, (_, i) => ({id: String(i)}))
+      const batch = makeCtx({ list, bodyFingerprint: 'iter2:fixed', runId: 'round1',
+        runSubflow: async ({ item }) => packet('a' + item.id) })
+      let interrupted: unknown
+      batch.ctx.updateMeta = ({ iterationCheckpoint }) => {
+        if (iterationCheckpoint && iterationCheckpoint.progress.completed === 39)
+          interrupted = JSON.parse(JSON.stringify(iterationCheckpoint))
+      }
+      await iterateExecutor(batch.ctx)
+      const baseline = batch.resultUpdates[0]
+      expect(batch.resultUpdates).toHaveLength(2)
+      expect(parseIterateResult(baseline)!.items.every((entry) => entry.status === 'pending')).toBe(true)
+      const saved = interrupted as {id: string; pages:Record<string, Record<string,string>>}
+      expect(parseIterateResult(baseline, saved)!.progress?.done).toBe(39)
+      expect(parseIterateResult(baseline, {...saved,id:'other'})!.progress?.done).toBe(0)
+      saved.pages['0']['0'] = 'damaged'
+      expect(parseIterateResult(baseline, saved)!.progress?.done).toBe(38)
+      const resumed = makeCtx({ list, bodyFingerprint: 'iter2:fixed', runId: 'round2',
+        text: '{"runMode":"resume"}', previousResult:baseline })
+      resumed.ctx.shape.meta!.iterationCheckpoint = saved
+      const requests: number[] = []
+      resumed.ctx.runSubflow = async ({index}) => { requests.push(index); return packet('a' + index) }
+      await iterateExecutor(resumed.ctx)
+      expect(requests).toEqual([0, ...Array.from({length:41},(_,i) => i + 39)])
+      expect(parseIterateResult(resumed.result.value!)!.progress).toMatchObject({done:42,reused:38})
+    })
+
+  it.each([100, 200, 400, 800])('bounded serialization and durable paid checkpoints, n=%i', async (n) => {
+    const list = Array.from({length:n}, (_, i) => ({id:String(i)}))
+    const batch = makeCtx({list,runId:'run1',bodyFingerprint:'iter2:0123456789'})
+    batch.ctx.parallelItems = true
+    batch.ctx.node.id = 'i'
+    batch.ctx.runSubflow = async ({ item, onRemoteSubmission }) => {
+      onRemoteSubmission?.()
+      await Promise.resolve()
+      return packet('V1:' + item.id)
+    }
+    let cells = 0
+    let bytes = 0
+    let cleared = false
+    batch.ctx.updateMeta = ({ iterationCheckpoint }) => {
+      if (!iterationCheckpoint) { cleared = true; return }
+      const index = iterationCheckpoint.progress.completed - 1
+      const cell = iterationCheckpoint.pages[Math.floor(index / 32)][index]
+      expect(cell).toBeTypeOf('string')
+      bytes += Buffer.byteLength(cell)
+      cells++
+    }
+    await iterateExecutor(batch.ctx)
+    expect(cleared).toBe(true)
+    expect(cells).toBe(n)
+    expect(batch.resultUpdates).toHaveLength(2)
+    for (const full of batch.resultUpdates) bytes += Buffer.byteLength(full)
+    const finalBytes = Buffer.byteLength(batch.result.value!)
+    expect(bytes / finalBytes).toBeLessThan(3)
+    expect(parseIterateResult(batch.result.value!)!.items).toHaveLength(n)
+  })
+})
+
+it('ENG-04/GW01 separates long nested run IDs and marks only unique stable IDs', async () => {
+  const seen: Array<{ unique: boolean; runId: string }> = []
+  const common = 'node'.repeat(50)
+  for (const loop of ['first', 'second']) {
+    const batch = makeCtx({
+      list: [{ id: 'A' }, { id: 'duplicate' }, { id: 'duplicate' }, { id: 1 }, {}],
+      runId: 'workflow'.repeat(10)
+    })
+    batch.ctx.node.id = common + loop
+    batch.ctx.runSubflow = async ({ itemRunId, itemIdUnique }) => {
+      seen.push({ unique: !!itemIdUnique, runId: itemRunId! })
+      return {}
+    }
+    await iterateExecutor(batch.ctx)
+  }
+  expect(seen.slice(0, 5).map((row) => row.unique)).toEqual([true, false, false, false, false])
+  expect(seen.every((row) => row.runId.length <= 128)).toBe(true)
+  expect(new Set(seen.map((row) => row.runId)).size).toBe(10)
 })

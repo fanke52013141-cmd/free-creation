@@ -66,6 +66,7 @@ const scope = [
   'src/shared/types/', 'src/shared/engine/', 'src/shared/node-schemas.ts',
   'src/renderer/src/nodes/', 'src/main/agent-flow/', 'src/main/ipc/project', 'src/main/ipc/gateway.ipc.ts',
   'src/main/ipc/media.ipc.ts', 'src/main/media/',
+  'src/main/store/project-deletion.ts', 'src/main/store/project-batch-journal.ts',
   'src/main/store/projects.repo.ts', 'src/main/store/transfer.ts', 'src/main/store/db-migrations.ts',
   'src/main/store/db.ts', 'src/main/store/process-lock.ts',
   'src/main/index.ts', 'src/shared/observability/', 'scripts/check-agent-access.cjs'

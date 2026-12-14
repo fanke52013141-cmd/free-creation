@@ -213,8 +213,8 @@ export const ACCESS_ERROR_CATALOG: readonly { code: string; meaning: string; hin
   },
   {
     code: 'PAID_RERUN_CONFIRM_REQUIRED',
-    meaning: 'subgraph 模式包含可能计费的非本地运行型上游节点，需显式确认重跑',
-    hint: '征得用户同意后传 confirmPaidRerun: true，或改用 mode: "single" 仅执行目标节点'
+    meaning: '可能计费的上游或循环体（含 single 循环）需要明确确认',
+    hint: '先说明可能计费的任务和批量规模，征得用户同意后再传 confirmPaidRerun: true'
   },
   {
     code: 'PATCH_REFERENCE_INVALID',

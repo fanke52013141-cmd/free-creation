@@ -104,6 +104,7 @@ export const imageEditExecutor = async (
   const resultName = imageEditResultName(source.name ?? '', previous?.results.length ?? 0)
   try {
     const result = await ctx.gateway.imageEdit({
+      generation: { nodeId: ctx.node.id, iteration: ctx.iteration },
       projectId: ctx.projectId,
       sourceMediaId: source.mediaId,
       providerId: option.provider.id,

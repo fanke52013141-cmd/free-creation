@@ -1,4 +1,5 @@
 // 节点库条目存储：经主进程 SQLite 保存为本机可复用节点/组合。
+import { withoutChatAttachments } from '@shared/engine/chat-data'
 import { create } from 'zustand'
 import type { CanvasEdge, CanvasNode } from '@shared/types'
 import type { WorkflowTemplateRecord } from '@shared/contracts'
@@ -39,7 +40,7 @@ export function templateNodeProps(node: TemplateNode): Partial<NodeCardShape['pr
     title: node.title,
     w: node.w,
     h: node.h,
-    text: node.text ?? '',
+    text: withoutChatAttachments(node.nodeType, node.text ?? ''),
     config: node.config ?? '',
     mediaId: '',
     mediaPath: '',
@@ -141,7 +142,7 @@ export function extractTemplateFromSelection(
       dy: n.y,
       w: n.props.w,
       h: n.props.h,
-      text: n.props.text,
+      text: withoutChatAttachments(n.props.nodeType, n.props.text),
       config: n.props.config
     }))
   )
@@ -163,7 +164,7 @@ export function templatePayloadFromGraph(graph: { nodes: CanvasNode[]; edges: Ca
       dy: node.y,
       w: node.w,
       h: node.h,
-      text: node.content.kind === 'text' ? node.content.text : '',
+      text: withoutChatAttachments(node.type, node.content.kind === 'text' ? node.content.text : ''),
       config: typeof node.params.config === 'string' ? node.params.config : ''
     }))
   )

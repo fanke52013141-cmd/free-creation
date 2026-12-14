@@ -2,8 +2,9 @@
 title: Agent Flow 规范
 status: active
 version: 0.4
-last-verified: 2026-11-26
-baseline-commit: 57a7e60d
+last-verified: 2026-12-13
+baseline-commit: fa54dd7d
+verification-evidence: ./VERIFICATION_2026_12_13.md
 verification-scope: 文档与静态实现/既有测试证据核对；不代表全部运行路径、真实模型或安装包验收
 owner: Canvas Studio 规范组
 supersedes: |
@@ -254,6 +255,10 @@ machine-truth: src/shared/agent-flow/*.ts · src/main/agent-flow/coordinator-hos
 
 **AF-8.6【现行】** 每一步分派一个就绪节点；多个就绪的 agent 节点（没有循环、没有 capability/human-task 混入）可以一次性 `dispatch-many` 并发，并发数受 `maxParallelTasks`（1–4）约束。审核节点由审核控制环驱动，不经过图分派。
 
+**AF-8.6a【现行 · 2026-12-13】** 模型协调器在调用实际资产绑定前，用未完成子任务的写入范围判断候选是否就绪。存在直接或经中间节点的上游写入时，不能预先冻结旧的输入版本；上游交付后才为本轮分派生成固定版本。仅共享写入目标、没有输入依赖的任务仍按写冲突串行化。返工轮次使用独立分派标识。已准入的分派在恢复时继续使用相同版本。
+
+桌面与 CLI/MCP 共用等待原因判定。存在真实在途子任务时显示 `active-child`，只有待派发兄弟与正在等人的任务时显示 `human`，不能因为有排队项就掩盖人工待办。暂停、上下文超预算与审核等待仍按各自状态区分。
+
 ---
 
 ## 9. 节点三形态（人 / AI / 人+AI）
@@ -351,6 +356,8 @@ machine-truth: src/shared/agent-flow/*.ts · src/main/agent-flow/coordinator-hos
 **AF-14.2【现行】** 应用重启后，未知执行显示为「需核对」；有完成回执的操作不重放；只有被证明可以安全恢复的能力，才开放自动继续。
 
 **AF-14.3【现行】** 暂停只停止新的派发；正在执行的节点按自身能力取消或收尾；迟到的结果保留来源，但不推进已停止的流程。
+
+自动取消属于当前执行请求，而不只是项目、节点或可跨续跑复用的 taskId。仅匹配该次 requestId 的前置检查或已准入执行可被自动取消；旧请求的迟到停止不得影响同节点替换执行、后续继续或独立审核。 协调器已经发布但随后撤销的审核请求，迟到到达审核宿主时不得被解释成独立审核。用户明确执行的节点停止仍沿用既有 GUI、CLI、MCP 业务语义。 恢复原单核对使用同一节点准入生命周期；跨异步查询重新核对任务身份、等待修订、取消状态和画布语义，旧回执不允许写回或恢复画布。
 
 **AF-14.4【现行】** 图修改使用预期 revision 校验；用户已修改时返回冲突，主 Agent 重新读取，不覆盖用户修改；正在执行的节点继续使用原快照；布局移动使用独立的视图修订，不会触发业务重试。
 

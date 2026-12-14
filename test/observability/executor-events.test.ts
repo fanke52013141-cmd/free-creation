@@ -541,7 +541,7 @@ describe('A01 · 3 节点顺序运行共享根 trace', () => {
       }
     )
 
-    await runWorkflow(editor, 'project-1', [])
+    expect(await runWorkflow(editor, 'project-1', [])).toBe('failed')
     await drainDiagnosticsEvents()
 
     const skipped = events.filter((event) => event.event === 'node.skipped')
@@ -553,7 +553,30 @@ describe('A01 · 3 节点顺序运行共享根 trace', () => {
 
     // 失败根因可按阶段定位：无伪造的请求/能力事件。
     expect(events.some((event) => event.event.startsWith('model.request'))).toBe(false)
-    expect(events.some((event) => event.event === 'workflow.completed')).toBe(true)
+    // S13：两个节点都没有产出，图级别不能伪报完成；各节点保留真实 skipped。
+    expect(events.filter((event) => event.event === 'workflow.failed')).toHaveLength(1)
+    expect(events.some((event) => event.event === 'workflow.completed')).toBe(false)
+  })
+
+  it('有固定输入时保留 processor 成功路径且不虚构模型事件（A02）', async () => {
+    const source = node('shape:source', 'processor', '')
+    source.props.config = JSON.stringify({ fallback: 'local-value' })
+    const target = node('shape:target', 'processor', '')
+    const { editor, events } = setupEditor(
+      [source, target, arrow('shape:arrow-source-mid', 'out-value', 'in-value')],
+      {
+        'shape:arrow-source-mid': [
+          { props: { terminal: 'start' }, toId: 'shape:source' },
+          { props: { terminal: 'end' }, toId: 'shape:target' }
+        ]
+      }
+    )
+    expect(await runWorkflow(editor, 'project-1', [])).toBe('completed')
+    await drainDiagnosticsEvents()
+    expect(events.filter((event) => event.event === 'node.completed')).toHaveLength(2)
+    expect(events.filter((event) => event.event === 'workflow.completed')).toHaveLength(1)
+    expect(events.some((event) => event.event === 'workflow.failed')).toBe(false)
+    expect(events.some((event) => event.event.startsWith('model.request'))).toBe(false)
   })
 
   it('敏感 fixture（假密钥/假提示词）不会进入任何事件输出（A15）', async () => {

@@ -51,9 +51,10 @@ async function abortable<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
 }
 
 export class FlowReviewHost {
-  private readonly active = new Map<string, AbortController>()
-  cancel(projectId: string, nodeId: string): void {
-    this.active.get(JSON.stringify([projectId, nodeId]))?.abort()
+  private readonly active = new Map<string, { requestId: string; controller: AbortController }>()
+  cancel(projectId: string, nodeId: string, requestId: string): void {
+    const active = this.active.get(JSON.stringify([projectId, nodeId]))
+    if (active && active.requestId === requestId) active.controller.abort()
   }
   private readonly store: FlowReviewStore
   private readonly assets: FlowAssetStore
@@ -98,6 +99,19 @@ export class FlowReviewHost {
       .get(input.projectId, input.nodeId)
     if (occupied && !controlledReview(this.db, input.projectId, input.nodeId, input.requestId))
       throw new AgentRuntimeError('FLOW_CONTROL_OCCUPIED', 'review')
+    // A published grant can arrive after stop released its scope. Its durable start
+    // event distinguishes it from an independent request without retaining tombstones.
+    if (
+      !occupied &&
+      this.db
+        .prepare(
+          `SELECT 1 FROM flow_coordination_events
+           WHERE project_id=? AND event_id=? AND json_extract(signature, '$.event')='review.started'
+           LIMIT 1`
+        )
+        .get(input.projectId, `${input.requestId}:review.started`)
+    )
+      throw new AgentRuntimeError('AGENT_CANCELLED', 'review')
     if (
       previous?.cycleId === binding.cycleId &&
       !previous.decision.passed &&
@@ -108,7 +122,7 @@ export class FlowReviewHost {
     if (this.active.has(key)) throw new AgentRuntimeError('AGENT_TASK_OCCUPIED', 'review')
     const controller = new AbortController(),
       timer = setTimeout(() => controller.abort(), 30000)
-    this.active.set(key, controller)
+    this.active.set(key, { requestId: input.requestId, controller })
     try {
       const snapshot = (
         file.tldrawSnapshot as {

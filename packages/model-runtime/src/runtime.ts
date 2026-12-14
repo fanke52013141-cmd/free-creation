@@ -26,6 +26,9 @@ const adapterFromConnection = (connection: Connection): string | null =>
       ? 'http'
       : connection.protocol
 
+// The in-memory host has no DB row to fence; share generations across runtimes on that host.
+const pending = new WeakMap<RuntimePorts['validations'], Map<string, symbol>>()
+
 export class ModelRuntime {
   private readonly adapters = new Map<string, ProviderAdapter>()
   private readonly getAdapterId: (connection: Connection) => string | null
@@ -43,22 +46,39 @@ export class ModelRuntime {
 
   async validateModel(connectionId: string, modelDefinitionId: string, operation: ModelOperation, signal?: AbortSignal): Promise<ValidationResult> {
     const checkedAt = this.now().toISOString()
+    const port = this.options.ports.validations
+    const key = JSON.stringify([connectionId, modelDefinitionId, operation])
+    const owner = Symbol()
+    const generations = pending.get(port) ?? new Map<string, symbol>()
+    const persist = port.beginValidation?.(connectionId, modelDefinitionId, operation, checkedAt)
+    pending.set(port, generations)
+    generations.set(key, owner)
+    const record = async (status: ValidationRecord['status'], message: string, action?: string): Promise<ValidationResult> => {
+      const stale = { status: 'failed' as const, checkedAt, message: '验证结果已过期，请查看最新配置和验证状态' }
+      if (generations.get(key) !== owner) return stale
+      generations.delete(key)
+      const result: ValidationRecord = { connectionId, modelDefinitionId, operation, status, message, action, checkedAt, ...(status === 'verified' ? { verifiedAt: checkedAt } : {}) }
+      if (persist) {
+        if (!persist(result)) return stale
+      } else await port.saveValidation(result)
+      return { status, message, action, checkedAt }
+    }
     let resolved: ResolvedWithAdapter
     try { resolved = await this.lookup(connectionId, modelDefinitionId, operation) }
-    catch (error) { return this.record(connectionId, modelDefinitionId, operation, 'failed', this.errorMessage(error), checkedAt) }
+    catch (error) { return record('failed', this.errorMessage(error)) }
     let secret: string | null
     try {
       secret = await this.options.ports.secrets.readSecretForRequest(connectionId, resolved.connection.baseUrl)
     } catch {
-      return this.record(connectionId, modelDefinitionId, operation, 'failed', '模型密钥与当前端点不匹配，请重新保存 API Key', checkedAt, '请在模型设置中重新保存 API Key')
+      return record('failed', '模型密钥与当前端点不匹配，请重新保存 API Key', '请在模型设置中重新保存 API Key')
     }
-    if (!secret) return this.record(connectionId, modelDefinitionId, operation, 'failed', '该连接没有可用 API Key', checkedAt, '保存 API Key 后重新验证')
-    if (!resolved.adapter.supports(operation, resolved.model)) return this.record(connectionId, modelDefinitionId, operation, 'unsupported', '该模型未声明支持此调用能力', checkedAt, '选择支持此能力的模型')
+    if (!secret) return record('failed', '该连接没有可用 API Key', '保存 API Key 后重新验证')
+    if (!resolved.adapter.supports(operation, resolved.model)) return record('unsupported', '该模型未声明支持此调用能力', '选择支持此能力的模型')
     try {
       const finding = await resolved.adapter.validate({ ...resolved, secret, signal })
-      return this.record(connectionId, modelDefinitionId, operation, finding.status, finding.message, checkedAt, finding.action)
+      return record(finding.status, finding.message, finding.action)
     } catch (error) {
-      return this.record(connectionId, modelDefinitionId, operation, 'failed', `验证请求失败：${this.errorMessage(error)}`, checkedAt, '检查网络、Base URL 与 API Key 后重试')
+      return record('failed', `验证请求失败：${this.errorMessage(error)}`, '检查网络、Base URL 与 API Key 后重试')
     }
   }
 
@@ -73,6 +93,9 @@ export class ModelRuntime {
       throw new ModelRuntimeError('invalid-configuration', '模型密钥与当前端点不匹配，请重新保存 API Key', '请在模型设置中重新保存 API Key')
     }
     if (!secret) throw new ModelRuntimeError('invalid-configuration', '模型连接没有可用 API Key')
+    const current = await this.options.ports.validations.getValidation(connectionId, modelDefinitionId, operation)
+    if (current?.status !== 'verified' || current.checkedAt !== validation.checkedAt)
+      throw new ModelRuntimeError('not-verified', '验证状态已变化，请重新确认模型配置')
     return { ...resolved, secret }
   }
 
@@ -81,17 +104,14 @@ export class ModelRuntime {
     if (!connection) throw new ModelRuntimeError('invalid-configuration', `模型连接 ${connectionId} 不存在`)
     if (!connection.enabled) throw new ModelRuntimeError('invalid-configuration', '模型连接已停用')
     if (!model || model.connectionId !== connectionId) throw new ModelRuntimeError('invalid-configuration', '模型目标不存在或不属于该连接')
+    if (model.enabled === false) throw new ModelRuntimeError('invalid-configuration', '模型已停用')
+    if (!model.capabilities.some(capability => capability.operation === operation))
+      throw new ModelRuntimeError('invalid-configuration', '模型未声明此调用能力')
     const target: ModelTarget = { connectionId, modelId: model.modelId, operation }
     const adapterId = this.getAdapterId(connection)
     const adapter = adapterId ? this.adapters.get(adapterId) : undefined
     if (!adapter) throw new ModelRuntimeError('invalid-configuration', '该连接没有已注册的协议适配器')
     return { connection, model, target, operation, adapter }
-  }
-
-  private async record(connectionId: string, modelDefinitionId: string, operation: ModelOperation, status: 'verified' | 'failed' | 'unsupported', message: string, checkedAt: string, action?: string): Promise<ValidationResult> {
-    const record: ValidationRecord = { connectionId, modelDefinitionId, operation, status, message, action, checkedAt, ...(status === 'verified' ? { verifiedAt: checkedAt } : {}) }
-    await this.options.ports.validations.saveValidation(record)
-    return { status, message, action, checkedAt }
   }
 
   private errorMessage(error: unknown): string { return error instanceof Error ? error.message : String(error) }

@@ -404,3 +404,52 @@ describe('local Agent run access', () => {
     expect(getExternalRun(cancelled.id)?.error).toBeNull()
   })
 })
+
+it.each(['orphan', 'late'] as const)(
+  'A-13: preserve a queryable task ID across %s handshake loss and replay',
+  async (mode) => {
+    const p = createProject('handshake')
+    const saved = saveProject({
+      id: p.id,
+      graph: { nodes: [textNode('a', 'text')], edges: [], groups: [] }
+    })!
+    active = p.id
+    const { DesktopAccessError } = await import('../src/main/agent-access/desktop')
+    const same = key()
+    let calls = 0
+    let pendingId = ''
+    withDesktop({
+      run: async (request) => {
+        calls++
+        const row = getDb()
+          .prepare(
+            "SELECT receipt_json FROM local_agent_operations WHERE idempotency_key=? AND status='pending'"
+          )
+          .get(same) as { receipt_json: string }
+        pendingId = JSON.parse(row.receipt_json).error.taskId
+        expect(pendingId).toBe(request.taskId)
+        throw new DesktopAccessError('DESKTOP_TIMEOUT', true)
+      }
+    })
+    const input = {
+      projectId: p.id,
+      expectedGraphVersion: saved.graphVersion,
+      nodeIds: ['shape:a']
+    }
+    const first = await call('node.execute', input, same)
+    const replay = await call('node.execute', input, same)
+    const taskId = first.error?.taskId
+    expect(taskId).toBeTruthy()
+    expect(taskId).toBe(pendingId)
+    expect(replay.error?.taskId).toBe(taskId)
+    expect([first.status, replay.status]).toEqual(['unknown', 'unknown'])
+    expect((await call('node.execute', input, key())).error?.code).toBe('RESOURCE_BUSY')
+    const query = () => call('run.get', { projectId: p.id, taskId })
+    expect((await query()).data).toMatchObject({ state: 'accepted' })
+    if (mode === 'late') reportExternalRun(taskId!, 'completed', { projectId: p.id })
+    settleOrphanedExternalRuns()
+    expect((await query()).data).toMatchObject({ state: mode === 'late' ? 'completed' : 'failed' })
+    expect((await call('node.execute', input, same)).error?.taskId).toBe(taskId)
+    expect(calls).toBe(1)
+  }
+)

@@ -190,7 +190,9 @@ export function WorkflowSaveDialog({
       closeOnEscape={!busy}
       closeOnOverlay={!busy}
       initialFocusRef={nameRef}
-      footerLeft={`${nodes.length} 个节点`}
+      footerLeft={error
+        ? <div className="modal-error wf-save-feedback" role="alert">{error}</div>
+        : `${nodes.length} 个节点`}
       footer={
         saveKind === 'composite' ? (
           <>
@@ -311,11 +313,6 @@ export function WorkflowSaveDialog({
               </div>
             </section>
             {preview?.warnings.map((warning) => <p className="wf-warning" key={warning}>{warning}</p>)}
-          </div>
-        )}
-        {error && (
-          <div className="modal-error" role="alert" style={{ marginTop: 12 }}>
-            {error}
           </div>
         )}
       </div>

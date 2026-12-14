@@ -30,8 +30,10 @@ import type { NodeExecutionContext, NodeExecutionResult, SubflowRequest } from '
 import { readStoredNodeRunStatus } from '@shared/engine/run-status'
 import type { NodeMetaPatch } from '@shared/engine/executor-types'
 import { inputText, iterationItemValue } from '@shared/engine/inputs'
+import { boundedIterationId } from '@shared/engine/executors/iterate'
 import { mergedPrompt } from '@shared/engine/helpers'
-import { rendererGateway } from './rendererGateway'
+import { createExecutionGateway } from './rendererGateway'
+import { checkpointIterationStep, restoreIterationStep } from './iteration-step'
 import {
   preflightAgentDecisionModels,
   preflightReviewDecisionModels
@@ -46,13 +48,19 @@ import { getNodeType } from '../nodes/registry'
 import { projectNodeOutputs, type NodeValue } from '../nodes/nodeValues'
 import { toast } from '../stores/toast'
 import { useConfirmStore } from '../stores/confirm'
-import { deriveRunPlan, formatRunPlan } from './run-plan'
+import { deriveRunPlan, formatRunPlan, paidReruns, type RunPlanEntry } from './run-plan'
+import { compileIterationGraph, type IterationGraphPlan } from './topology'
+import { iterationBodyFingerprint } from './iteration-fingerprint'
+import { ownsLane, prepareIterationProjection, type IterationProjection } from '../canvas/iteration-projection'
 import { useEngineStore } from './store'
-import { acquireNodeResource, hasNodeTask, useResourceQueue } from './resource-queue'
+import { mergeChatReply } from '@shared/engine/chat-data'
+import { nodeLifetime } from './node-lifetime'
+import { acquireNodeResource, hasNodeTask, useResourceQueue, withReleasedSlot } from './resource-queue'
 import {
   appendNodeRunHistory,
   appendNodeRunTrace,
   inputSources,
+  readNodeRunRecord,
   snapshotRunInputs,
   snapshotRunOutputs,
   type NodeRunRecord,
@@ -60,12 +68,8 @@ import {
   type NodeRunStatus
 } from './runRecord'
 import {
-  clearIterationLanes,
-  createIterationLane,
   iterationLaneArtifactPosition,
-  prelayoutIterationLanes,
   setIterationLaneStatus,
-  setupIterationTemplateCard,
   updateIterationLaneGen,
   updateIterationLanePrompt
 } from '../canvas/iteration-lanes'
@@ -79,7 +83,7 @@ import {
   type DiagnosticsStatus
 } from '@shared/observability'
 import { emitDiagnosticsEvent } from './diagnosticsReporter'
-import { captureRunWorkload } from './run-workload'
+import { captureRunWorkload, timingSampleKey } from './run-workload'
 import type { FlowCommandGrant } from '@shared/agent-flow/commands'
 import {
   AgentFlowAssetRefSchema,
@@ -112,6 +116,9 @@ interface RunControl {
 }
 
 interface WorkflowContext {
+  plan?: IterationGraphPlan
+  iteration?: NodeExecutionContext['iteration']
+  ownsNode?: () => boolean
   contextMaterial?: NodeExecutionContext['contextMaterial']
   workflowInputs?: WorkflowInputOptions
   usedWorkflowInputs?: Set<string>
@@ -123,6 +130,9 @@ interface WorkflowContext {
   providers: ProviderSummary[]
   token: RunControl
   graph: { nodes: CanvasNode[]; edges: CanvasEdge[] }
+  /** 与本轮输入/连线一同固定，不在排队后混入后改的参数。 */
+  initialProps: ReadonlyMap<string, NodeCardProps>
+  lifetimes: ReadonlyMap<string, () => boolean>
   /** 运行期累积的输出登记：nodeId -> 端口输出数据包。 */
   outputs: Map<string, ContractOutputs>
   skippedNodes: Set<string>
@@ -142,6 +152,7 @@ interface WorkflowContext {
   /** 当前循环项的独立 runId：并发隔离时资源占用/排队键加此维度，避免各项互踩。 */
   itemRunId?: string
   onRemoteSubmission?: () => void
+  onKnownOutcome?: () => void
   /** 影子隔离时的真实编辑器引用：运行历史（按项 runId 去重、追加安全）仍写真实卡供资产回溯。 */
   realEditor?: Editor
   /** 当前循环项的画布泳道（runSubflowForIterate 创建）；产物落点与提示词注入读它。 */
@@ -149,15 +160,12 @@ interface WorkflowContext {
     loopId: string
     index: number
     laneTextNodeId: TLShapeId
+    runId: string
     genCardId: TLShapeId
     prompt?: string
   }
-  /** 循环节点本轮运行的固定几何锚点：循环卡尺寸随进度变化，泳道等距排布必须用整轮一致的锚点。 */
-  iterationLaneAnchor?: { x: number; y: number; w: number; h: number }
-  /** 运行启动预铺的全部 N 条分支骨架（index → 卡片 id），并发逐项复用，布局整轮固定。 */
-  iterationLanesByIndex?: Map<number, { aiCardId: TLShapeId; genCardId: TLShapeId }>
-  /** 本轮是否已预铺骨架（首个进入的迭代项触发，同步置位避免并发重复预铺）。 */
-  iterationLanesPrelaid?: boolean
+  /** 每次进入循环时创建独立投影：不同循环和尝试不能用同一张下标表。 */
+  projection?: IterationProjection
   /** 独立节点任务不写入前台工作流的进度和错误汇总。 */
   isolated?: boolean
   /** W3：所属节点流运行的祖先上下文（递归/深度/预算守卫），顶层画布执行缺省。 */
@@ -165,13 +173,15 @@ interface WorkflowContext {
   /** 画布起源节点流人工等待续跑：复用原运行、已完成步骤与人工提交。 */
   compositeResume?: Pick<
     CompositeRunRequest,
-    'resumeRunId' | 'humanSubmissions' | 'completedSteps' | 'stepOutputs'
+    'resumeRunId' | 'resumeWaitRevision' | 'humanSubmissions' | 'completedSteps' | 'stepOutputs'
   >
   /** 画布起源续跑使用的原公开输入包；优先于当前画布边，固定本次运行输入。 */
   compositeResumeInputs?: ReadonlyArray<{ portId: string; value: NodeValue }>
 }
 
-const nodeTests = new Set<TLShapeId>()
+const nodeTests = new Set<string>()
+const nodeTestKey = (projectId: string, nodeId: string): string => JSON.stringify([projectId, nodeId])
+let activeWorkflow: RunControl | undefined
 const queuedControls = new Map<string, RunControl>()
 const flowCommandControls = new Map<string, RunControl>()
 const cancelledFlowCommandIds = new Map<string, number>()
@@ -185,13 +195,7 @@ export function cancelFlowCommandExecution(input: { projectId: string; commandId
   const key = flowCommandControlKey(input)
   const control = flowCommandControls.get(key)
   if (control) {
-    control.cancelled = true
-    control.paused = false
-    releasePause(control)
-    fireCancelListeners(control)
-    for (const task of useResourceQueue.getState().tasks) {
-      if (task.status === 'queued' && queuedControls.get(task.key) === control) task.cancel()
-    }
+    cancelRunControl(control)
     return
   }
   const expiresAt = Date.now() + 60_000
@@ -214,7 +218,8 @@ function reportRunError(
   reason: string,
   detail: { nodeId?: string; phase?: 'input' | 'execution' | 'output' }
 ): void {
-  if (!ctx.isolated) useEngineStore.getState().addError(label, reason, detail)
+  // 循环内单次尝试的失败已进入节点轨迹；只由循环执行器上报重试后的最终结果。
+  if (!ctx.isolated && !ctx.batch) useEngineStore.getState().addError(label, reason, detail)
 }
 
 /** L01：工作流级结构化事件（开始/唯一终态由调度入口拥有，节点级由执行器拥有）。 */
@@ -296,37 +301,77 @@ function waitForResume(control: RunControl): Promise<void> {
   return new Promise((resolve) => control.resumeWaiters.push(resolve))
 }
 
-/** 把一次运行的协作式暂停/继续/停止入口注册到顶栏状态。 */
+/** 只收回这个控制对象持有的排队任务；已入场的任务由订阅者/提交前闸门收尾。 */
+function cancelRunControl(control: RunControl, originKey?: string): void {
+  if (control.cancelled) return
+  control.cancelled = true
+  control.paused = false
+  releasePause(control)
+  fireCancelListeners(control)
+  for (const task of useResourceQueue.getState().tasks) {
+    if (task.status === 'queued' && task.key !== originKey && queuedControls.get(task.key) === control)
+      task.cancel()
+  }
+  if (activeWorkflow === control) useEngineStore.getState().setStopping()
+}
+
+function bindAbort(control: RunControl, signal?: AbortSignal): () => void {
+  const stop = (): void => cancelRunControl(control)
+  if (signal?.aborted) stop()
+  else signal?.addEventListener('abort', stop, { once: true })
+  return () => signal?.removeEventListener('abort', stop)
+}
+
+/** 预检前同步取得唯一前台所有权；旧闭包不能停止或清理后续运行。 */
 function registerRunControls(control: RunControl): void {
-  const store = useEngineStore.getState()
-  store.setStop(() => {
-    control.cancelled = true
-    for (const task of useResourceQueue.getState().tasks) {
-      if (task.status === 'queued' && queuedControls.get(task.key) === control) task.cancel()
+  activeWorkflow = control
+  useEngineStore.setState({
+    phase: 'starting',
+    stop: () => {
+      if (activeWorkflow === control) cancelRunControl(control)
+    },
+    pause: () => {
+      if (activeWorkflow !== control || control.cancelled || control.paused ||
+          useEngineStore.getState().phase !== 'running') return
+      control.paused = true
+      useEngineStore.getState().setPaused()
+    },
+    resume: () => {
+      if (activeWorkflow !== control || control.cancelled || !control.paused) return
+      control.paused = false
+      releasePause(control)
+      useEngineStore.getState().setRunning()
     }
-    control.paused = false
-    releasePause(control)
-    fireCancelListeners(control)
-    useEngineStore.getState().setStopping()
-  })
-  store.setPause(() => {
-    if (control.cancelled || control.paused) return
-    control.paused = true
-    useEngineStore.getState().setPaused()
-  })
-  store.setResume(() => {
-    if (control.cancelled || !control.paused) return
-    control.paused = false
-    releasePause(control)
-    useEngineStore.getState().setRunning()
   })
 }
 
-function clearRunControls(): void {
-  const store = useEngineStore.getState()
-  store.setStop(null)
-  store.setPause(null)
-  store.setResume(null)
+function clearRunControls(control: RunControl): void {
+  if (activeWorkflow !== control) return
+  activeWorkflow = undefined
+  useEngineStore.setState({ stop: null, pause: null, resume: null })
+  useEngineStore.getState().endRun()
+}
+
+function executionGateway(
+  control: RunControl,
+  projectId: string,
+  onRemoteSubmission?: () => void,
+  onKnownOutcome?: () => void,
+  ownsNode?: () => boolean
+): NodeExecutionContext['gateway'] {
+  return createExecutionGateway((mayBill) => {
+    if (control.cancelled || (ownsNode && !ownsNode())) throw new Error('已取消')
+    if (mayBill) onRemoteSubmission?.()
+  }, projectId, onKnownOutcome)
+}
+
+function snapshotNodeProps(editor: Editor, nodes: readonly CanvasNode[]): Map<string, NodeCardProps> {
+  const props = new Map<string, NodeCardProps>()
+  for (const node of nodes) {
+    const shape = editor.getShape<NodeCardShape>(node.id as TLShapeId)
+    if (shape) props.set(node.id, { ...shape.props })
+  }
+  return props
 }
 
 /**
@@ -355,9 +400,9 @@ export async function runNodeTest(
   nodeId: TLShapeId,
   testInputs: NodeTestInputs
 ): Promise<NodeTestResult> {
-  if (hasNodeTask(projectId, nodeId) || nodeTests.has(nodeId))
+  if (hasNodeTask(projectId, nodeId) || nodeTests.has(nodeTestKey(projectId, nodeId)))
     return { status: 'skipped', reason: '已有任务正在运行', outputs: {} }
-  nodeTests.add(nodeId)
+  nodeTests.add(nodeTestKey(projectId, nodeId))
   try {
     const graph = deriveGraph(editor)
     const node = graph.nodes.find((item) => item.id === nodeId)
@@ -414,7 +459,7 @@ export async function runNodeTest(
       runId,
       providers,
       signal: token,
-      gateway: rendererGateway,
+      gateway: executionGateway(token, projectId),
       runCode: (source, args) => runCodeTransform(source, args),
       outgoing: graph.edges
         .filter((edge) => edge.from.nodeId === node.id)
@@ -445,9 +490,7 @@ export async function runNodeTest(
         nodeId,
         label: `${node.title || node.type}（测试）`,
         resource: nodeResource(node),
-        cancel: () => {
-          token.cancelled = true
-        }
+        cancel: () => cancelRunControl(token)
       })
       if (!pending) return { status: 'skipped', reason: '当前节点已在运行或排队', outputs: {} }
       const release = await pending
@@ -486,37 +529,8 @@ export async function runNodeTest(
       }
     }
   } finally {
-    nodeTests.delete(nodeId)
+    nodeTests.delete(nodeTestKey(projectId, nodeId))
   }
-}
-
-function topoSort(graph: { nodes: CanvasNode[]; edges: CanvasEdge[] }): CanvasNode[] | null {
-  const byId = new Map(graph.nodes.map((node) => [node.id, node]))
-  const indegree = new Map(graph.nodes.map((node) => [node.id, 0]))
-  const adjacency = new Map<string, string[]>()
-  for (const edge of graph.edges) {
-    if (!byId.has(edge.from.nodeId) || !byId.has(edge.to.nodeId)) continue
-    indegree.set(edge.to.nodeId, (indegree.get(edge.to.nodeId) ?? 0) + 1)
-    const next = adjacency.get(edge.from.nodeId) ?? []
-    next.push(edge.to.nodeId)
-    adjacency.set(edge.from.nodeId, next)
-  }
-  // 用索引指针代替 queue.shift()：shift 是 O(n) 出队，会让整体复杂度退化到 O(n²)。
-  // 用 head 游标在数组上前进，出队变为 O(1)，整体降到 O(V+E)。
-  const queue: string[] = graph.nodes
-    .filter((node) => indegree.get(node.id) === 0)
-    .map((node) => node.id)
-  const ordered: string[] = []
-  let head = 0
-  while (head < queue.length) {
-    const id = queue[head++]
-    ordered.push(id)
-    for (const next of adjacency.get(id) ?? []) {
-      indegree.set(next, (indegree.get(next) ?? 1) - 1)
-      if (indegree.get(next) === 0) queue.push(next)
-    }
-  }
-  return ordered.length === graph.nodes.length ? ordered.map((id) => byId.get(id)!) : null
 }
 
 function parseAgentConfig(
@@ -563,93 +577,18 @@ function withoutAgentFlowControlledNodes(
   }
 }
 
-/**
- * 展开由 iterate.out-item 标记的循环体。
- *
- * 这是端口语义，而不是节点类型猜测：out-item 的目标是循环体入口；其后由真实
- * 数据连线到达的节点都属于同一次 item 运行。来自同一迭代节点 out-items 的目标
- * 则是循环结束后的汇总消费者，不能被纳入循环体。
- */
-function expandIterationBody(
-  graph: { nodes: CanvasNode[]; edges: CanvasEdge[] },
-  rootIds: readonly string[],
-  iterationNodeId?: string
-): string[] {
-  const finalConsumers = new Set(
-    iterationNodeId
-      ? graph.edges
-          .filter(
-            (edge) => edge.from.nodeId === iterationNodeId && edge.from.portId === 'out-items'
-          )
-          .map((edge) => edge.to.nodeId)
-      : []
-  )
-  const included = new Set(rootIds)
-  const pending = [...rootIds]
-  while (pending.length > 0) {
-    const nodeId = pending.pop()!
-    for (const edge of graph.edges) {
-      if (edge.from.nodeId !== nodeId || finalConsumers.has(edge.to.nodeId)) continue
-      if (!included.has(edge.to.nodeId)) {
-        included.add(edge.to.nodeId)
-        pending.push(edge.to.nodeId)
-      }
-    }
-  }
-  const ordered = topoSort(graph) ?? graph.nodes
-  return ordered.filter((node) => included.has(node.id)).map((node) => node.id)
+function executionPlan(ctx: WorkflowContext): IterationGraphPlan {
+  return ctx.plan ??= compileIterationGraph(ctx.graph)
 }
 
-/** 当前图中会由 iterate.out-item 驱动、因此不能再被主工作流重复执行的节点集合。 */
-export function iterationBodyNodeIds(graph: {
-  nodes: CanvasNode[]
-  edges: CanvasEdge[]
-}): Set<string> {
-  const body = new Set<string>()
-  const iterateIds = new Set(
-    graph.edges.filter((edge) => edge.from.portId === 'out-item').map((edge) => edge.from.nodeId)
-  )
-  for (const iterationNodeId of iterateIds) {
-    const roots = graph.edges
-      .filter((edge) => edge.from.nodeId === iterationNodeId && edge.from.portId === 'out-item')
-      .map((edge) => edge.to.nodeId)
-    for (const nodeId of expandIterationBody(graph, roots, iterationNodeId)) body.add(nodeId)
-  }
-  return body
+/** 原有调用方兼容入口；执行器本身复用每轮快照的编译结果。 */
+export function iterationBodyNodeIds(graph: WorkflowContext['graph']): Set<string> {
+  return compileIterationGraph(graph).bodyIds
 }
 
-/**
- * 循环体指纹（R-08）：对循环体内每个节点的 type / 固定配置 / 正文做稳定序列化
- * 哈希。循环体可达性只有 renderer 的图数据算得出来（shared 侧 ctx 不携带循环体
- * 节点），因此只能在这里计算并经 NodeExecutionContext 注入 iterate 执行器，
- * 供 resume 前检测「循环体已修改」；仅用于变更检测，不参与数据拓扑。
- */
-function iterationBodyFingerprint(
-  graph: { nodes: CanvasNode[]; edges: CanvasEdge[] },
-  iterationNodeId: string
-): string {
-  const byId = new Map(graph.nodes.map((node) => [node.id, node]))
-  const roots = graph.edges
-    .filter((edge) => edge.from.nodeId === iterationNodeId && edge.from.portId === 'out-item')
-    .map((edge) => edge.to.nodeId)
-  const descriptions = expandIterationBody(graph, roots, iterationNodeId).map((nodeId) => {
-    const node = byId.get(nodeId)
-    return {
-      type: node?.type ?? '',
-      config: typeof node?.params.config === 'string' ? node.params.config : '',
-      text: node?.content.kind === 'text' ? node.content.text : ''
-    }
-  })
-  // descriptions 的键序固定、节点序来自确定性拓扑排序，JSON.stringify 即稳定。
-  let hash = 0x811c9dc5
-  for (const char of JSON.stringify(descriptions)) {
-    hash ^= char.charCodeAt(0)
-    hash = Math.imul(hash, 0x01000193)
-  }
-  return (hash >>> 0).toString(16).padStart(8, '0')
-}
-
-function setExec(editor: Editor, id: TLShapeId, status: ExecStatus): void {
+function setExec(ctx: WorkflowContext, id: TLShapeId, status: ExecStatus): void {
+  if (ctx.ownsNode && !ctx.ownsNode()) return
+  const { editor } = ctx
   editor.updateShape({ id, type: 'node-card', props: { exec: status } })
 }
 
@@ -743,7 +682,9 @@ export function createShadowEditor(
   }) as Editor
 }
 
-function writeRunRecord(editor: Editor, id: TLShapeId, record: NodeRunRecord): void {
+function writeRunRecord(ctx: WorkflowContext, id: TLShapeId, record: NodeRunRecord): void {
+  if (ctx.ownsNode && !ctx.ownsNode()) return
+  const { editor } = ctx
   const current = editor.getShape<NodeCardShape>(id)
   editor.updateShape({
     id,
@@ -797,6 +738,7 @@ function finishRunRecord(
   detail: Pick<NodeRunRecord, 'outputPorts' | 'error'> = {}
 ): void {
   const current = ctx.editor.getShape<NodeCardShape>(id)
+  if (ctx.ownsNode && !ctx.ownsNode()) return
   const privateValues = nodeDiagnosticRedactions(current)
   const finishedAt = Date.now()
   const finalRecord: NodeRunRecord = {
@@ -881,13 +823,24 @@ function finishRunRecord(
   if (
     status === 'success' &&
     current &&
-    current.props.nodeType !== 'image-gen' &&
     record.estimateFeatures
   ) {
     try {
+      const sampleId = timingSampleKey(record, id)
+      if (current.props.nodeType === 'image-gen') {
+        const count = Math.max(1, record.estimateFeatures.imageCount ?? 1)
+        void window.api.workspace.recordImageGenerationTiming({
+          runId: sampleId,
+          providerKey: record.estimateProviderKey ?? record.target?.providerId ?? 'default',
+          modelKey: record.estimateModelKey ?? record.target?.modelId ?? 'image-gen',
+          durationMs: Math.round((finalRecord.durationMs ?? 0) / count),
+          recordedAt: finishedAt
+        }).catch(() => undefined)
+        return
+      }
       void window.api.workspace
         .recordGenerationTiming({
-          sampleId: `${record.runId}:${id}`,
+          sampleId,
           operation: current.props.nodeType,
           providerKey: record.estimateProviderKey ?? 'default',
           modelKey: record.estimateModelKey ?? current.props.nodeType,
@@ -958,7 +911,7 @@ function recordRunTrace(
     nodeDiagnosticRedactions(ctx.editor.getShape<NodeCardShape>(node.id as TLShapeId))
   )
   record.trace = appendNodeRunTrace(record, phase, level, safeMessage).trace
-  writeRunRecord(ctx.editor, node.id as TLShapeId, record)
+  writeRunRecord(ctx, node.id as TLShapeId, record)
   emitDiagnosticsEvent(
     diagnosticsProducer.build(
       lifecycle?.name ?? 'node.stage',
@@ -1007,11 +960,14 @@ async function invokeExecutor(
 
   const id = shape.id
   const recipeWrites: Array<Promise<boolean>> = []
+  let previousChatWrite = shape.props.text
+  let chatChanged = false
   let submittedRecipe: { prompt: string; paramsJson: string } | undefined
-  const outgoing = ctx.graph.edges
-    .filter((e) => e.from.nodeId === node.id)
+  const outgoing = (executionPlan(ctx).outgoing.get(node.id) ?? [])
     .map((e) => ({ nodeId: e.to.nodeId, fromPortId: e.from.portId, toPortId: e.to.portId }))
   const nodeCtx: NodeExecutionContext = {
+    executionId: record.nodeExecutionId,
+    iteration: ctx.iteration,
     contextMaterial: ctx.contextMaterial,
     resolveHumanTaskMedia: async (kind, mediaId) => {
       const response = await window.api.listMedia(ctx.projectId)
@@ -1025,6 +981,9 @@ async function invokeExecutor(
     inputs,
     projectId: ctx.projectId,
     runId: ctx.runId,
+    // 手动/受控发布已有独立请求 ID；整图/选区的 runId 只能用于归组，不能共用作 Agent 主键。
+    ...((!ctx.isolated || ctx.itemRunId) && (node.type === 'agent' || node.type === 'ai-review')
+      ? { agentRequestId: crypto.randomUUID() } : {}),
     ...(ctx.command
       ? {
           flowCommand: {
@@ -1054,39 +1013,9 @@ async function invokeExecutor(
     trace: (phase, level, message) => recordRunTrace(ctx, node, record, phase, level, message),
     setDiagnosticTarget: (target) => {
       record.target = target
-      writeRunRecord(ctx.editor, id, record)
+      writeRunRecord(ctx, id, record)
     },
-    gateway: recipeGateway({
-      ...rendererGateway,
-      imageGenerate: (request) => {
-        ctx.onRemoteSubmission?.()
-        return rendererGateway.imageGenerate(request)
-      },
-      imageEdit: (request) => {
-        ctx.onRemoteSubmission?.()
-        return rendererGateway.imageEdit(request)
-      },
-      videoSubmit: (request) => {
-        ctx.onRemoteSubmission?.()
-        return rendererGateway.videoSubmit(request)
-      },
-      audioGenerate: (request) => {
-        ctx.onRemoteSubmission?.()
-        return rendererGateway.audioGenerate(request)
-      },
-      speechGenerate: (request) => {
-        ctx.onRemoteSubmission?.()
-        return rendererGateway.speechGenerate(request)
-      },
-      ttsGenerate: (request) => {
-        ctx.onRemoteSubmission?.()
-        return rendererGateway.ttsGenerate(request)
-      },
-      voiceDesign: (request) => {
-        ctx.onRemoteSubmission?.()
-        return rendererGateway.voiceDesign(request)
-      }
-    }, (request) => {
+    gateway: recipeGateway(executionGateway(ctx.token, ctx.projectId, ctx.onRemoteSubmission, ctx.onKnownOutcome, ctx.ownsNode), (request) => {
       submittedRecipe = request
     }),
     runCode: (source, args) => runCodeTransform(source, args),
@@ -1096,12 +1025,25 @@ async function invokeExecutor(
     parallelItems: true,
     outgoing,
     updateProps: (patch) => {
+      if (ctx.token.cancelled || (ctx.ownsNode && !ctx.ownsNode())) return
       if (temporaryText !== undefined && Object.keys(patch).every((key) => key === 'text')) return
       const violation = operationPatchViolation(node.type, patch)
       if (violation) throw new Error(violation)
+      if (node.type === 'chat' && typeof patch.text === 'string') {
+        const current = ctx.editor.getShape<NodeCardShape>(id)
+        if (!current || chatChanged) return
+        const merged = mergeChatReply(current.props.text, previousChatWrite, patch.text)
+        if (merged === null) {
+          chatChanged = true
+          return
+        }
+        previousChatWrite = patch.text
+        patch = { ...patch, text: merged }
+      }
       ctx.editor.updateShape({ id, type: 'node-card', props: patch })
     },
     updateResult: (result) => {
+      if (ctx.token.cancelled || (ctx.ownsNode && !ctx.ownsNode())) return
       const current = ctx.editor.getShape<NodeCardShape>(id)
       ctx.editor.updateShape({
         id,
@@ -1110,6 +1052,7 @@ async function invokeExecutor(
       })
     },
     updateMeta: (patch) => {
+      if (ctx.token.cancelled || (ctx.ownsNode && !ctx.ownsNode())) return
       const current = ctx.editor.getShape<NodeCardShape>(id)
       ctx.editor.updateShape({
         id,
@@ -1153,6 +1096,7 @@ async function invokeExecutor(
             )
         )
       }
+      if (ctx.token.cancelled || (ctx.ownsNode && !ctx.ownsNode())) return
       const current = ctx.editor.getShape<NodeCardShape>(id) ?? shape
       // Agent commands publish from their committed fixed version. Adding an
       // artifact before receipt commit would change the admitted semantic graph.
@@ -1160,6 +1104,7 @@ async function invokeExecutor(
       // 循环项产物落进该项分支：挂在生图快照卡右侧，溯源指向生图快照。
       const lane = ctx.iterationLane
       const genShape = lane ? ctx.editor.getShape<NodeCardShape>(lane.genCardId) : undefined
+      if (lane && !ownsLane(genShape, lane.loopId, lane.runId)) return
       if (lane && genShape) {
         const siblings = ctx.editor
           .getCurrentPageShapes()
@@ -1178,9 +1123,10 @@ async function invokeExecutor(
           materializeArtifact(ctx.editor, current, artifact, ctx.runId, {
             position,
             producerId: lane.genCardId,
-            producerPortId: 'out-image',
+            producerPortId: artifact.portId,
             extraMeta: {
               iterationLaneLoopId: lane.loopId,
+              iterationLaneRunId: lane.runId,
               iterationLaneIndex: lane.index,
               artifactOriginNodeId: node.id,
               artifactOriginPortId: artifact.portId
@@ -1198,6 +1144,7 @@ async function invokeExecutor(
         ...request,
         ...ctx.compositeResume,
         ...ctx.command?.grant.compositeResume,
+        onRemoteSubmission: ctx.onRemoteSubmission,
         signal: ctx.token
       }),
     compositeRunContext: ctx.compositeRunContext,
@@ -1212,11 +1159,39 @@ async function invokeExecutor(
     },
     restoreSubflowInputs: (request) => restoreSubflowStaticInputs(ctx, request)
   }
-  // 只为循环节点附加循环体指纹：shared 执行器据此在 resume 前拒绝「改了循环体的
-  // 续跑」。这里是指纹进入 shared 侧的唯一通道，不做其他逻辑（R-08）。
+  let loop: WorkflowContext | undefined
   if (node.type === 'iterate') {
-    const ctxWithFingerprint = nodeCtx as NodeExecutionContext & { bodyFingerprint?: string }
-    ctxWithFingerprint.bodyFingerprint = iterationBodyFingerprint(ctx.graph, node.id)
+    const plan = executionPlan(ctx)
+    const body = plan.bodies.get(node.id)
+    if (!plan.order || plan.invalidScope)
+      return { status: 'failed', diagnosticPhase: 'input', reason: plan.invalidScope ?? '循环体存在循环依赖' }
+    if (body?.external.some(({ from }) => !ctx.outputs.get(from.nodeId)?.[from.portId]))
+      return { status: 'failed', diagnosticPhase: 'input', reason: '循环体的外部输入尚未就绪，请先运行上游节点' }
+    nodeCtx.bodyFingerprint = iterationBodyFingerprint(plan, node.id, ctx.outputs)
+    const invocation: WorkflowContext = {
+      ...ctx, plan, projection: undefined, subflowBaseInputs: new Map()
+    }
+    loop = invocation
+    nodeCtx.runSubflow = (request) => runSubflowForIterate(invocation, runSubflow, request)
+    nodeCtx.restoreSubflowInputs = (request) => restoreSubflowStaticInputs(invocation, request)
+    nodeCtx.prepareIteration = (slots) => {
+      // 只在账本校验通过且本次确有待运行项时投影。嵌套子项继续沿用父项的产物落点。
+      if (ctx.command || ctx.itemRunId || !body || !slots.some((slot) => slot.runId)) return
+      invocation.projection = prepareIterationProjection(
+        ctx.editor, shape, slots, body.order.map((id) => plan.byId.get(id)!)
+      )
+      const updates = body.order.flatMap((bodyId) => {
+        const template = ctx.editor.getShape<NodeCardShape>(bodyId as TLShapeId)
+        if (!template || isDocumentOutputNode(template.props.nodeType)) return []
+        return [{
+          id: template.id,
+          type: 'node-card' as const,
+          props: { mediaId: '', mediaPath: '', mediaMime: '' },
+          meta: mergeShapeMeta(template.meta, { nodeRun: undefined, nodeResult: undefined })
+        }]
+      })
+      if (updates.length) ctx.editor.updateShapes(updates)
+    }
   }
   let outcome: NodeExecutionResult
   try {
@@ -1224,9 +1199,12 @@ async function invokeExecutor(
   } catch (error) {
     await Promise.all(recipeWrites)
     throw error
+  } finally {
+    loop?.projection?.finish()
   }
   if ((await Promise.all(recipeWrites)).some((saved) => !saved))
     throw new Error('生成来源保存失败；素材已保留，请勿重复生成')
+  if (chatChanged) return { status: 'failed', reason: '原对话已修改或删除，未覆盖新内容' }
   return outcome
 }
 
@@ -1307,12 +1285,12 @@ async function collectNodeInputs(
     })
   }
   if (!injection) {
-    return collectContractInputs(node, ctx.graph.edges, ctx.outputs, {
+    return collectContractInputs(node, executionPlan(ctx).incoming.get(node.id) ?? [], ctx.outputs, {
       skippedNodes: ctx.skippedNodes,
       deferRequiredInputs: node.type === 'composite'
     })
   }
-  const controlEdges = ctx.graph.edges.filter(
+  const controlEdges = (executionPlan(ctx).incoming.get(node.id) ?? []).filter(
     (edge) =>
       edge.from.nodeId === injection.iterationNodeId &&
       edge.from.portId === 'out-item' &&
@@ -1332,7 +1310,7 @@ async function collectNodeInputs(
     targetType,
     media?.ok ? { projectId: ctx.projectId, assets: media.data } : undefined
   )
-  return collectContractInputs(node, ctx.graph.edges, ctx.outputs, {
+  return collectContractInputs(node, executionPlan(ctx).incoming.get(node.id) ?? [], ctx.outputs, {
     skippedNodes: ctx.skippedNodes,
     deferRequiredInputs: node.type === 'composite',
     ignoreEdgeIds: controlEdges.map((edge) => edge.id),
@@ -1374,6 +1352,8 @@ const remoteNodeTypes = new Set([
 function nodeResource(node: CanvasNode): string {
   if (node.type === 'agent') return `agent:${node.id}`
   if (node.type === 'iterate') return `iterate:${node.id}`
+  // 编排父只保留身份占用；其子节点独立竞争真实的 local/media/provider 配额。
+  if (node.type === 'composite') return `composite:${node.id}`
   if (node.type === 'video-depth' || node.type === 'video-clay') return 'gpu'
   if (remoteNodeTypes.has(node.type)) {
     return 'provider'
@@ -1398,46 +1378,54 @@ function agentNeedsDecisionModel(editor: Editor, node: CanvasNode): boolean {
   }
 }
 
+type ScheduledNodeResult = NodeExecutionResult & { optionalSourceSkip?: boolean }
+
 async function executeNodeOnce(
   ctx: WorkflowContext,
   node: CanvasNode,
   runSubflow: (request: SubflowRequest) => Promise<Record<string, ContractOutputs>>,
   injection?: IterationItemInjection
-): Promise<NodeExecutionResult> {
+): Promise<ScheduledNodeResult> {
   if (ctx.token.cancelled) return { status: 'skipped', reason: '任务已取消' }
-  if (nodeTests.has(node.id as TLShapeId)) return { status: 'skipped', reason: '当前节点正在测试' }
+  if (nodeTests.has(nodeTestKey(ctx.projectId, node.id))) return { status: 'skipped', reason: '当前节点正在测试' }
   // 循环项资源键加 itemRunId 维度：各项复用同一套定义卡但彼此隔离，可并发不互判占。
+  const ownsNode = ctx.lifetimes.get(node.id) ?? nodeLifetime(ctx.realEditor ?? ctx.editor, node.id)
+  if (!ownsNode()) return { status: 'skipped', reason: '节点已删除或画布已切换' }
   const resourceNodeId = ctx.itemRunId ? `${node.id}::${ctx.itemRunId}` : node.id
+  const taskKey = `${ctx.projectId}/${resourceNodeId}`
   const pending = acquireNodeResource({
     projectId: ctx.projectId,
     nodeId: resourceNodeId,
+    ownerNodeId: node.id,
     label: node.title || node.type,
     resource: nodeResource(node),
-    cancel: () => {
-      ctx.token.cancelled = true
-      ctx.token.paused = false
-      releasePause(ctx.token)
-      // 同一运行里正在执行的节点可能已订阅取消（本地媒体终止）；
-      // fireCancelListeners 幂等（触发后即清空），提前终止不重复。
-      fireCancelListeners(ctx.token)
-    }
+    cancel: () => cancelRunControl(ctx.token, taskKey)
   })
   if (!pending) return { status: 'skipped', reason: '当前节点已在运行或排队' }
-  const taskKey = `${ctx.projectId}/${resourceNodeId}`
+  // Each invocation owns its own lifetime; loop projections are invocation-scoped.
+  ctx = { ...ctx, ownsNode }
   queuedControls.set(taskKey, ctx.token)
   emitWorkflowEvent('workflow.task_queued', '节点进入资源调度', ctx)
-  setExec(ctx.editor, node.id as TLShapeId, 'queued')
+  if (node.type === 'video') {
+    // An explicit empty task ID also suppresses the legacy config.taskId fallback.
+    const card = ctx.editor.getShape<NodeCardShape>(node.id as TLShapeId)
+    if (card) ctx.editor.updateShape({
+      id: card.id, type: 'node-card',
+      meta: { ...card.meta, videoTaskId: '', videoTaskOwner: null }
+    })
+  }
+  setExec(ctx, node.id as TLShapeId, 'queued')
   const release = await pending
-  queuedControls.delete(taskKey)
+  if (queuedControls.get(taskKey) === ctx.token) queuedControls.delete(taskKey)
   if (!release) {
     emitWorkflowEvent('workflow.task_cancelled', '排队节点已取消', ctx)
-    setExec(ctx.editor, node.id as TLShapeId, 'cancelled')
+    setExec(ctx, node.id as TLShapeId, 'cancelled')
     return { status: 'skipped', reason: '排队任务已取消' }
   }
   try {
     await waitForResume(ctx.token)
     if (ctx.token.cancelled) {
-      setExec(ctx.editor, node.id as TLShapeId, 'cancelled')
+      setExec(ctx, node.id as TLShapeId, 'cancelled')
       return { status: 'skipped', reason: '任务已取消' }
     }
     emitWorkflowEvent('workflow.task_admitted', '节点取得资源额度', ctx)
@@ -1455,13 +1443,13 @@ async function executeNodeOnce(
         })
         .catch(() => ({ ok: false as const }))
       if (ctx.token.cancelled) {
-        setExec(ctx.editor, node.id as TLShapeId, 'cancelled')
+        setExec(ctx, node.id as TLShapeId, 'cancelled')
         return { status: 'skipped', reason: '任务已取消' }
       }
       if (!available.ok) {
         ctx.outputs.delete(node.id)
         ctx.skippedNodes.add(node.id)
-        setExec(ctx.editor, node.id as TLShapeId, node.exec.status)
+        setExec(ctx, node.id as TLShapeId, node.exec.status)
         return {
           status: 'skipped',
           reason:
@@ -1470,7 +1458,7 @@ async function executeNodeOnce(
               available.error.code === 'FLOW_NODE_OCCUPIED')
               ? '该节点由主 Agent 协调，请先停止对应流程'
               : 'error' in available && available.error.code === 'FLOW_REVIEW_NOT_READY'
-                ? '审核节点尚未接入执行，本次运行已跳过'
+                ? '请先完成前置审核节点的审核'
                 : '节点有未确认的命令，请先核对运行记录'
         }
       }
@@ -1486,18 +1474,20 @@ async function executeNodeUnscheduled(
   node: CanvasNode,
   runSubflow: (request: SubflowRequest) => Promise<Record<string, ContractOutputs>>,
   injection?: IterationItemInjection
-): Promise<NodeExecutionResult> {
+): Promise<ScheduledNodeResult> {
   const { editor } = ctx
   const shapeId = node.id as TLShapeId
-  const shape = editor.getShape<NodeCardShape>(shapeId)
-  if (!shape) return { status: 'skipped', reason: '节点已不存在' }
-  // 循环重跑前清掉上一轮泳道投影，避免分支无限堆积（媒体本体保留在素材库）。
-  if (node.type === 'iterate' && !ctx.command) {
-    clearIterationLanes(editor, shapeId)
-    // 固定本轮锚点：循环卡宽高会随进度条变化，若每项各取当前几何，泳道间距会漂移。
-    ctx.iterationLaneAnchor = { x: shape.x, y: shape.y, w: shape.props.w, h: shape.props.h }
+  const current = editor.getShape<NodeCardShape>(shapeId)
+  const initial = ctx.initialProps.get(node.id)
+  if (!current || !initial || current.props.nodeType !== node.type)
+    return { status: 'skipped', reason: '节点已不存在或类型已变化' }
+  // 保留当前运行记录/循环影子媒体，只冻结这次执行原先的业务配置与正文。
+  const shape: NodeCardShape = {
+    ...current,
+    props: ctx.itemRunId
+      ? { ...current.props, text: initial.text, config: initial.config }
+      : { ...initial }
   }
-
   // L01：每次节点调用生成独立执行实例，与根 trace 一起写入运行记录；
   // 同节点重跑与不同迭代项因此不会混淆。
   const record: NodeRunRecord = {
@@ -1516,13 +1506,14 @@ async function executeNodeUnscheduled(
     traceId: ctx.traceId,
     nodeExecutionId: newNodeExecutionId()
   }
-  setExec(editor, shapeId, 'running')
-  writeRunRecord(editor, shapeId, record)
+  setExec(ctx, shapeId, 'running')
+  writeRunRecord(ctx, shapeId, record)
   recordRunTrace(ctx, node, record, 'input', 'info', '开始收集并校验输入端口', {
     name: 'node.started'
   })
   const finishCancelled = (): NodeExecutionResult => {
-    setExec(editor, shapeId, 'cancelled')
+    if (ctx.ownsNode && !ctx.ownsNode()) return { status: 'skipped', reason: '节点已删除' }
+    setExec(ctx, shapeId, 'cancelled')
     recordRunTrace(ctx, node, record, 'execution', 'info', '运行已取消')
     finishRunRecord(ctx, node, shapeId, record, 'cancelled')
     return { status: 'skipped', reason: '已取消' }
@@ -1532,12 +1523,17 @@ async function executeNodeUnscheduled(
     let temporaryText: string | undefined
     let temporaryMedia: Partial<NodeCardProps> | undefined
     const workflowInputs = ctx.workflowInputs
+    const requestInput = <T>(request: () => Promise<T | null>): Promise<T | null> =>
+      withReleasedSlot(
+        ctx.projectId, ctx.itemRunId ? `${node.id}::${ctx.itemRunId}` : node.id,
+        request, ctx.token.onCancel
+      )
     if (workflowInputs && !ctx.command && !injection) {
       let supplied = [...(workflowInputs.inputs ?? [])]
       let missing = missingWorkflowPorts(
         node,
         shape.props.text,
-        ctx.graph.edges,
+        executionPlan(ctx).incoming.get(node.id) ?? [],
         collected.value,
         supplied
       )
@@ -1562,18 +1558,18 @@ async function executeNodeUnscheduled(
           port
         }))
         recordRunTrace(ctx, node, record, 'input', 'info', '等待补充本次运行的输入')
-        const values = await workflowInputs.requestInputs({
+        const values = await requestInput(() => workflowInputs.requestInputs!({
           projectId: ctx.projectId,
           gaps,
           onCancel: ctx.token.onCancel
-        })
+        }))
         if (!values || ctx.token.cancelled) return finishCancelled()
         supplied = [...supplied, ...values]
         // 可选项允许留空跳过：未填的可选端口不再注入，交由执行器自然跳过。
         missing = missingWorkflowPorts(
           node,
           shape.props.text,
-          ctx.graph.edges,
+          executionPlan(ctx).incoming.get(node.id) ?? [],
           collected.value,
           supplied
         ).filter(
@@ -1589,12 +1585,12 @@ async function executeNodeUnscheduled(
         if (!input && workflowInputs.requestInput) {
           recordRunTrace(ctx, node, record, 'input', 'info', '等待补充本次运行的输入')
           input =
-            (await workflowInputs.requestInput({
+            (await requestInput(() => workflowInputs.requestInput!({
               projectId: ctx.projectId,
               title: node.title || node.type,
               port,
               onCancel: ctx.token.onCancel
-            })) ?? undefined
+            }))) ?? undefined
           if (!input) {
             ctx.token.cancelled = true
             return null
@@ -1624,7 +1620,7 @@ async function executeNodeUnscheduled(
         })
       }
       if (injections.length > 0) {
-        collected = collectContractInputs(node, ctx.graph.edges, ctx.outputs, {
+        collected = collectContractInputs(node, executionPlan(ctx).incoming.get(node.id) ?? [], ctx.outputs, {
           injections,
           skippedNodes: ctx.skippedNodes,
           deferRequiredInputs: node.type === 'composite'
@@ -1683,7 +1679,7 @@ async function executeNodeUnscheduled(
     if (collected.skippedRequiredPorts.length > 0) {
       const reason = `必需输入的上游已跳过：${collected.skippedRequiredPorts.join('、')}`
       ctx.skippedNodes.add(node.id)
-      setExec(editor, shapeId, 'idle')
+      setExec(ctx, shapeId, 'idle')
       finishRunRecord(ctx, node, shapeId, record, 'skipped', { error: { phase: 'input', reason } })
       return { status: 'skipped', reason, diagnosticPhase: 'input' }
     }
@@ -1692,7 +1688,7 @@ async function executeNodeUnscheduled(
       record.estimateFeatures = workload.features
       record.estimateProviderKey = workload.providerKey
       record.estimateModelKey = workload.modelKey
-      writeRunRecord(editor, shapeId, record)
+      writeRunRecord(ctx, shapeId, record)
     } catch {
       // Missing metadata must not stop generation.
     }
@@ -1741,7 +1737,7 @@ async function executeNodeUnscheduled(
       } as unknown as NodeCardShape
       const projected = buildOutputPackets(node, projectNodeOutputs(outputShape), ctx.runId)
       if (projected.errors.length > 0) {
-        setExec(editor, shapeId, 'failed')
+        setExec(ctx, shapeId, 'failed')
         reportRunError(
           ctx,
           node.title || node.type,
@@ -1824,6 +1820,7 @@ async function executeNodeUnscheduled(
                       shape.meta.agentAssetVersionId === version.ref.versionId
                   )
                 if (!present) {
+                  if (ctx.token.cancelled || !ctx.ownsNode?.()) return finishCancelled()
                   const placed = placeFlowAsset(editor, version, latest.id)
                   const materialized = editor.getShape(placed)
                   editor.updateShape({
@@ -1864,6 +1861,7 @@ async function executeNodeUnscheduled(
                         shape.meta.agentAssetVersionId === ref.versionId
                     )
                   if (!present) {
+                    if (ctx.token.cancelled || !ctx.ownsNode?.()) return finishCancelled()
                     const placed = placeFlowAsset(editor, version.data, latest.id)
                     const materialized = editor.getShape(placed)
                     editor.updateShape({
@@ -1897,7 +1895,7 @@ async function executeNodeUnscheduled(
         }
       } catch {
         const reason = '文档结果节点创建失败；已生成的内容可在节点运行记录中查看'
-        setExec(editor, shapeId, 'failed')
+        setExec(ctx, shapeId, 'failed')
         reportRunError(ctx, node.title || node.type, reason, { nodeId: node.id, phase: 'output' })
         recordRunTrace(ctx, node, record, 'output', 'error', reason)
         finishRunRecord(ctx, node, shapeId, record, 'failed', {
@@ -1906,7 +1904,7 @@ async function executeNodeUnscheduled(
         return { status: 'failed', reason }
       }
       ctx.outputs.set(node.id, projected.value)
-      setExec(editor, shapeId, 'success')
+      setExec(ctx, shapeId, 'success')
       recordRunTrace(ctx, node, record, 'output', 'info', '输出契约校验通过', {
         name: 'node.output_validated'
       })
@@ -1918,7 +1916,7 @@ async function executeNodeUnscheduled(
     }
     if (result.status === 'failed') {
       const diagnosticPhase = result.diagnosticPhase ?? 'execution'
-      setExec(editor, shapeId, 'failed')
+      setExec(ctx, shapeId, 'failed')
       reportRunError(ctx, node.title || node.type, result.reason ?? '执行失败', {
         nodeId: node.id,
         phase: 'execution'
@@ -1935,7 +1933,7 @@ async function executeNodeUnscheduled(
       })
     } else {
       ctx.skippedNodes.add(node.id)
-      setExec(editor, shapeId, 'idle')
+      setExec(ctx, shapeId, 'idle')
       if (result.reason) {
         recordRunTrace(
           ctx,
@@ -1952,6 +1950,10 @@ async function executeNodeUnscheduled(
           : undefined
       })
     }
+    // 只有执行器明确跳过的空素材/空模板可作为可选分支。占用、缺模型和上游阻塞不可豁免。
+    if (result.status === 'skipped' && !result.waiting && !result.diagnosticPhase &&
+        (isDocumentOutputNode(node.type) || (node.type === 'structured' && !shape.props.text.trim())))
+      return { ...result, optionalSourceSkip: true }
     return result
   } catch (error) {
     if (ctx.token.cancelled) {
@@ -1959,7 +1961,7 @@ async function executeNodeUnscheduled(
     } else {
       const reason = error instanceof Error ? error.message : String(error)
       const phase: 'input' | 'execution' = reason.includes('输入契约') ? 'input' : 'execution'
-      setExec(editor, shapeId, 'failed')
+      setExec(ctx, shapeId, 'failed')
       reportRunError(ctx, node.title || node.type, reason, {
         nodeId: node.id,
         phase
@@ -2027,7 +2029,8 @@ function restoreSubflowStaticInputs(
   request: Pick<SubflowRequest, 'nodeIds' | 'iterationNodeId'>
 ): void {
   const updates: Array<{ id: TLShapeId; type: 'node-card'; props: Partial<NodeCardProps> }> = []
-  for (const nodeId of expandIterationBody(ctx.graph, request.nodeIds, request.iterationNodeId)) {
+  const body = executionPlan(ctx).bodies.get(request.iterationNodeId ?? '')
+  for (const nodeId of body?.order ?? request.nodeIds) {
     const base = ctx.subflowBaseInputs.get(nodeId)
     const shape = ctx.editor.getShape<NodeCardShape>(nodeId as TLShapeId)
     if (!base || !shape) continue
@@ -2036,6 +2039,27 @@ function restoreSubflowStaticInputs(
     }
   }
   if (updates.length > 0) ctx.editor.updateShapes(updates)
+}
+
+/** 只恢复已验明输入及输出契约的步骤，不写回模板、重建资产或再调模型。 */
+async function restoreSubflowStep(
+  ctx: WorkflowContext,
+  node: CanvasNode,
+  injection: IterationItemInjection | undefined,
+  saved: ContractOutputs
+): Promise<ScheduledNodeResult> {
+  const current = ctx.editor.getShape<NodeCardShape>(node.id as TLShapeId)
+  const initial = ctx.initialProps.get(node.id)
+  const collected = await collectNodeInputs(ctx, node, injection)
+  if (
+    !current || !initial || current.props.nodeType !== node.type ||
+    collected.errors.length || collected.skippedRequiredPorts.length
+  ) throw new Error('循环项恢复输入或节点已变化，未自动重提')
+  const inputs = fingerprintNodeInputs({ ...current, props: initial }, collected.value)
+  const outputs = await restoreIterationStep(ctx.projectId, node, ctx.runId, inputs, saved)
+  ctx.outputs.set(node.id, outputs)
+  ctx.skippedNodes.delete(node.id)
+  return { status: 'done' }
 }
 
 /**
@@ -2057,75 +2081,51 @@ async function runSubflowForIterate(
   // 每一项切换到独立 runId。循环体卡片虽然复用，但运行记录和媒体结果不能复用
   // 工作流级 runId，否则 nodeRunHistory 会按相同 runId 去重，资产也无法精确定位。
   // L01：批次关联用稳定 batchId + itemId（有则用），不用数组位置冒充身份。
+  let unconfirmed = 0
   const itemCtx: WorkflowContext = {
     ...ctx,
     onRemoteSubmission: () => {
+      unconfirmed++
       request.onRemoteSubmission?.()
       ctx.onRemoteSubmission?.()
     },
-    ...(request.itemRunId ? { runId: request.itemRunId, itemRunId: request.itemRunId } : {}),
+    onKnownOutcome: () => {
+      unconfirmed = Math.max(0, unconfirmed - 1)
+      ctx.onKnownOutcome?.()
+    },
+    ...(request.itemRunId ? {
+      runId: request.itemRunId,
+      itemRunId: request.itemRunId,
+      iteration: {
+        loopId: request.iterationNodeId ?? 'iterate',
+        // 唯一 ID 随列表重排；重复或缺失 ID 按位置隔离，不能拿走另一项回执。
+        itemId: boundedIterationId(JSON.stringify(
+          request.itemId && request.itemIdUnique === true
+            ? [request.itemId]
+            : [request.itemId ?? '', request.index]
+        )),
+        itemRunId: request.itemRunId
+      }
+    } : {}),
     batch: {
-      batchId: `iter-${request.iterationNodeId ?? 'iterate'}-${ctx.runId}`,
-      itemId: request.itemId
+      batchId: boundedIterationId(`iter-${request.iterationNodeId ?? 'iterate'}-${ctx.runId}`),
+      itemId: request.itemId && boundedIterationId(request.itemId)
     }
   }
-  // 画布泳道：每项一条「AI 处理 → 生图 → 预览」分支，以循环为中心上下对称均分。
-  // Agent 命令执行不建泳道（会改变 admitted 语义图）；headless 隔离画布建了也随运行丢弃。
-  if (!ctx.command && request.iterationNodeId) {
-    const loopShape = ctx.editor.getShape<NodeCardShape>(request.iterationNodeId as TLShapeId)
-    if (loopShape) {
-      const index = request.index ?? 0
-      const count = request.itemCount ?? 1
-      // 预铺：首个进入的迭代项一次性铺满全部 N 条骨架（同步置位，并发不重复预铺）。
-      if (!ctx.iterationLanesPrelaid) {
-        ctx.iterationLanesPrelaid = true
-        ctx.iterationLanesByIndex = prelayoutIterationLanes(
-          ctx.editor,
-          loopShape,
-          count,
-          request.itemRunId ?? ctx.runId,
-          ctx.iterationLaneAnchor
-        )
-      }
-      // 复用本项预铺骨架；缺失时（如旧路径）兜底单项创建。
-      const cards =
-        ctx.iterationLanesByIndex?.get(index) ??
-        createIterationLane(
-          ctx.editor,
-          loopShape,
-          index,
-          request.item,
-          request.itemRunId ?? ctx.runId,
-          count,
-          ctx.iterationLaneAnchor
-        )
-      itemCtx.iterationLane = {
-        loopId: request.iterationNodeId,
-        index,
-        laneTextNodeId: cards.aiCardId,
-        genCardId: cards.genCardId
-      }
-      setIterationLaneStatus(ctx.editor, cards.aiCardId, 'running')
-      setIterationLaneStatus(ctx.editor, cards.genCardId, 'running')
+  const plan = executionPlan(ctx)
+  const nodeIds = plan.bodies.get(request.iterationNodeId ?? '')?.order ?? request.nodeIds
+  const index = request.index ?? 0
+  const cards = ctx.projection?.lanes.get(index)
+  if (cards && request.iterationNodeId && cards.runId === itemCtx.runId) {
+    itemCtx.iterationLane = {
+      loopId: request.iterationNodeId,
+      index,
+      runId: cards.runId,
+      laneTextNodeId: cards.aiCardId,
+      genCardId: cards.genCardId
     }
-  }
-  const nodeIds = expandIterationBody(ctx.graph, request.nodeIds, request.iterationNodeId)
-  // 模板 resting 态：首项落位前清掉循环体定义卡的旧运行态/媒体引用（真实画布），
-  // 定义卡只保留用户静态输入；本轮运行态写影子层、内容承载在分支实例上。保留运行历史。
-  if (!ctx.command && (request.index ?? 0) === 0) {
-    const templateUpdates = nodeIds.flatMap((bodyId) => {
-      const bodyShape = ctx.editor.getShape<NodeCardShape>(bodyId as TLShapeId)
-      if (!bodyShape) return []
-      return [
-        {
-          id: bodyId as TLShapeId,
-          type: 'node-card' as const,
-          props: { mediaId: '', mediaPath: '', mediaMime: '' },
-          meta: mergeShapeMeta(bodyShape.meta, { nodeRun: undefined, nodeResult: undefined })
-        }
-      ]
-    })
-    if (templateUpdates.length > 0) ctx.editor.updateShapes(templateUpdates)
+    setIterationLaneStatus(ctx.editor, cards.aiCardId, 'running')
+    updateIterationLanePrompt(ctx.editor, cards.aiCardId, JSON.stringify(request.item, null, 2))
   }
   // 并发隔离：循环项复用同一套定义卡，运行态写本项影子层、输出用本项独立 Map，
   // 定义卡只保留用户静态输入（模板 resting 态不被运行内容填充）。顺序执行行为不变。
@@ -2135,22 +2135,9 @@ async function runSubflowForIterate(
     itemCtx.outputs = new Map(ctx.outputs)
     itemCtx.skippedNodes = new Set(ctx.skippedNodes)
   }
-  // 首项落位前把循环体定义节点收拢成「循环体 · 模板」组合框置于循环上方（虚线关联），
-  // 本体一份紧凑模具，过程项实例链从循环右侧扇出，让出中心行（奇数项中间分支对齐循环）。
-  if (
-    !ctx.command &&
-    request.iterationNodeId &&
-    (request.index ?? 0) === 0 &&
-    itemCtx.iterationLane
-  ) {
-    const loopShape = ctx.editor.getShape<NodeCardShape>(request.iterationNodeId as TLShapeId)
-    if (loopShape) {
-      setupIterationTemplateCard(ctx.editor, loopShape, nodeIds, ctx.iterationLaneAnchor)
-    }
-  }
   // 循环项资源按项隔离（itemRunId 维度），不互相判占；手动测试占用仍须避让。
   const occupied = nodeIds.some(
-    (id) => nodeTests.has(id as TLShapeId) || (!itemCtx.itemRunId && hasNodeTask(ctx.projectId, id))
+    (id) => nodeTests.has(nodeTestKey(ctx.projectId, id)) || (!itemCtx.itemRunId && hasNodeTask(ctx.projectId, id))
   )
   if (occupied) {
     throw new Error('循环体节点已在运行或排队，不能重置其结果')
@@ -2159,43 +2146,75 @@ async function runSubflowForIterate(
   resetSubflowRunState(itemCtx, nodeIds)
 
   const results: Record<string, ContractOutputs> = {}
-  const byId = new Map(itemCtx.graph.nodes.map((n) => [n.id, n]))
+  const byId = plan.byId
+  let tailStarted = false
+  let tailSkipped = false
+  const partialOutputs: Record<string, ContractOutputs> = { ...request.resumeOutputs }
+  const pendingRestores = new Set(Object.keys(partialOutputs))
+  const incomplete = (reason: string): Error =>
+    Object.assign(new Error(reason), {
+      ...(Object.keys(partialOutputs).length ? { partialOutputs } : {}),
+      ...(unconfirmed > 0 ? { remoteUnknown: true } : {})
+    })
   let failureReason: string | null = null
   for (const nodeId of nodeIds) {
     if (itemCtx.token.cancelled) break
     const node = byId.get(nodeId)
     if (!node) continue
+    if (cards && cards.tailNodeId === nodeId) {
+      tailStarted = true
+      setIterationLaneStatus(itemCtx.editor, cards.aiCardId, 'done')
+      setIterationLaneStatus(itemCtx.editor, cards.genCardId, 'running')
+    }
     const target = request.itemTargets?.find((candidate) => candidate.nodeId === nodeId)
-    const result = await executeNodeOnce(
-      itemCtx,
-      node,
-      runSubflow,
-      target
-        ? {
-            item: request.item,
-            iterationNodeId: request.iterationNodeId ?? 'iterate',
-            targetPortId: target.portId
-          }
-        : undefined
-    )
-    if (itemCtx.token.cancelled) break
-    if (result.status === 'failed') {
-      failureReason = result.reason ?? '迭代体节点执行失败'
+    const injection = target
+      ? {
+          item: request.item,
+          iterationNodeId: request.iterationNodeId ?? 'iterate',
+          targetPortId: target.portId
+        }
+      : undefined
+    const restoring = pendingRestores.delete(nodeId)
+    let result: ScheduledNodeResult
+    try {
+      // 拒绝残缺前缀：不能在尚有后续已完成步骤时擅自重放一个丢失的付费步骤。
+      if (!restoring && pendingRestores.size && !isDocumentOutputNode(node.type) && node.type !== 'structured')
+        throw new Error('循环项缺少已完成步骤，未自动重提')
+      result = restoring
+        ? await restoreSubflowStep(itemCtx, node, injection, partialOutputs[nodeId])
+        : await executeNodeOnce(itemCtx, node, runSubflow, injection)
+    } catch (error) {
+      failureReason = error instanceof Error ? error.message : '循环步骤恢复失败'
       break
     }
-    const latest = itemCtx.editor.getShape<NodeCardShape>(node.id as TLShapeId)
-    if (result.status === 'done' && latest) {
-      // done 路径下 executeNodeOnce 已校验输出契约；这里防御性再检查，不吞错误
-      const projected = buildOutputPackets(node, projectNodeOutputs(latest), itemCtx.runId)
-      if (projected.errors.length > 0) {
-        failureReason = `迭代体节点 ${node.type} 输出契约失败：${projected.errors.join('；')}`
+    if (itemCtx.token.cancelled) break
+    if (result.status === 'failed' || (result.status === 'skipped' && !result.optionalSourceSkip)) {
+      failureReason = result.reason ?? '迭代体必需节点未完成'
+      break
+    }
+    if (result.status === 'skipped' && cards?.tailNodeId === nodeId) tailSkipped = true
+    if (result.status === 'done') {
+      // executeNodeOnce / restoreSubflowStep 均只在完成输出契约校验后填充本项缓存。
+      const outputs = itemCtx.outputs.get(nodeId)
+      if (!outputs || (unconfirmed && !Object.keys(outputs).length)) {
+        failureReason = '循环项缺少已确认的输出，未自动重提'
         break
       }
-      results[node.id] = projected.value
+      if (!restoring && Object.keys(outputs).length) {
+        const latest = itemCtx.editor.getShape<NodeCardShape>(node.id as TLShapeId)
+        const record = readNodeRunRecord(latest?.meta.nodeRun)
+        if (record?.status !== 'success' || record.runId !== itemCtx.runId || !record.inputFingerprint) {
+          failureReason = '循环项缺少本次成功记录，未自动重提'
+          break
+        }
+        partialOutputs[nodeId] = checkpointIterationStep(nodeId, record.inputFingerprint, outputs)
+        unconfirmed = 0
+      }
+      results[node.id] = outputs
       // 循环体第一个文本输出即该项提示词：替换泳道头卡正文，并供产物卡注入。
       const lane = itemCtx.iterationLane
-      if (lane && !lane.prompt) {
-        const textPacket = Object.values(projected.value).find(
+      if (cards && lane && !lane.prompt) {
+        const textPacket = Object.values(outputs).find(
           (packet) => packet?.value.kind === 'text' || packet?.value.kind === 'markdown'
         )
         const textValue = textPacket?.value
@@ -2203,10 +2222,8 @@ async function runSubflowForIterate(
           lane.prompt = textValue.text
           updateIterationLanePrompt(itemCtx.editor, lane.laneTextNodeId, textValue.text)
           // 生图快照卡：该轮提交摘要（模型/画幅/分辨率/数量）+ 提示词正文。
-          const genNode = nodeIds
-            .map((id) => byId.get(id))
-            .find((candidate) => candidate?.type === 'image-gen')
-          const genShape = genNode
+          const genNode = cards.tailNodeId ? byId.get(cards.tailNodeId) : undefined
+          const genShape = genNode?.type === 'image-gen'
             ? itemCtx.editor.getShape<NodeCardShape>(genNode.id as TLShapeId)
             : undefined
           let summary = ''
@@ -2229,21 +2246,33 @@ async function runSubflowForIterate(
       }
     }
   }
-  // 取消优先于失败判定：用户意图是停止，该项必须整体作废（resume 时重跑），
+  // 取消优先于失败判定：该项不能计完成，只有已校验的步骤可进入恢复记录，
   // 绝不能把部分输出当成功结果交回（F08）。
-  const laneCardId = itemCtx.iterationLane?.laneTextNodeId
-  const laneGenCardId = itemCtx.iterationLane?.genCardId
   const markLane = (status: 'done' | 'failed' | 'skipped'): void => {
-    if (laneCardId) setIterationLaneStatus(itemCtx.editor, laneCardId, status)
-    if (laneGenCardId) setIterationLaneStatus(itemCtx.editor, laneGenCardId, status)
+    if (!cards || !request.iterationNodeId) return
+    const owns = (id: TLShapeId): boolean => ownsLane(
+      itemCtx.editor.getShape<NodeCardShape>(id), request.iterationNodeId!, itemCtx.runId
+    )
+    if (owns(cards.aiCardId) && !tailStarted)
+      setIterationLaneStatus(itemCtx.editor, cards.aiCardId, status)
+    if (owns(cards.genCardId)) {
+      const skipped = tailSkipped || (cards.tailNodeId && !tailStarted && status !== 'done')
+      if (skipped || !itemCtx.iterationLane?.prompt || status !== 'done') {
+        const label = skipped ? '此步骤未执行' : status === 'done'
+          ? `已汇总 ${Object.keys(results).length} 个节点的输出`
+          : status === 'failed' ? '处理失败，请查看循环记录' : '处理已取消'
+        updateIterationLaneGen(itemCtx.editor, cards.genCardId, label, '')
+      }
+      setIterationLaneStatus(itemCtx.editor, cards.genCardId, skipped ? 'skipped' : status)
+    }
   }
   if (itemCtx.token.cancelled) {
     markLane('skipped')
-    throw new Error('迭代体执行已取消')
+    throw incomplete('迭代体执行已取消')
   }
   if (failureReason) {
     markLane('failed')
-    throw new Error(failureReason)
+    throw incomplete(failureReason)
   }
   markLane('done')
   return results
@@ -2334,14 +2363,19 @@ export async function runNodeManually(
   compositeResume?: WorkflowContext['compositeResume'],
   compositeResumeInputs?: WorkflowContext['compositeResumeInputs']
 ): Promise<NodeExecutionResult> {
-  if (hasNodeTask(projectId, nodeId) || nodeTests.has(nodeId))
+  if (inputOptions?.abortSignal?.aborted || compositeRunContext?.signal?.cancelled)
+    return { status: 'skipped', reason: '任务已取消' }
+  if (hasNodeTask(projectId, nodeId) || nodeTests.has(nodeTestKey(projectId, nodeId)))
     return { status: 'skipped', reason: '当前节点已在运行或排队' }
 
-  const graph = deriveGraph(editor)
-  const node = graph.nodes.find((item) => item.id === nodeId)
+  const fullGraph = deriveGraph(editor)
+  const node = fullGraph.nodes.find((item) => item.id === nodeId)
   if (!node) return { status: 'skipped', reason: '节点不存在或尚未保存到画布' }
-  if (!command && !publication && !compositeRunContext && agentFlowControlledNodeIds(graph).has(nodeId))
+  if (!command && !publication && !compositeRunContext && agentFlowControlledNodeIds(fullGraph).has(nodeId))
     return { status: 'skipped', reason: '该节点由主 Agent 协调，请运行对应流程' }
+  const graph = node.type === 'iterate' ? workflowScope(fullGraph, [nodeId]).graph : fullGraph
+  const initialProps = snapshotNodeProps(editor, graph.nodes)
+  const lifetimes = new Map(Array.from(initialProps.keys(), (id) => [id, nodeLifetime(editor, id)]))
   if (agentNeedsDecisionModel(editor, node)) {
     const reason = '请在节点设置中选择决策模型。'
     toast(reason)
@@ -2362,6 +2396,17 @@ export async function runNodeManually(
     }
   }
 
+  if (node.type === 'iterate' && !command && !inputOptions?.confirmPaidRerun) {
+    const paid = workflowPaidReruns(fullGraph, [nodeId], 'single')
+    if (paid.length) {
+      const proceed = await useConfirmStore.getState().confirm({
+        title: '运行循环',
+        message: formatRunPlan({ willRun: [], willGenerate: paid }),
+        confirmText: '开始运行'
+      })
+      if (!proceed) return { status: 'skipped', reason: '已取消' }
+    }
+  }
   const token = createRunControl()
   const commandKey = command
     ? flowCommandControlKey({
@@ -2385,6 +2430,9 @@ export async function runNodeManually(
     providers,
     token,
     graph,
+    initialProps,
+    lifetimes,
+    onRemoteSubmission: compositeRunContext?.onRemoteSubmission,
     outputs: new Map<string, ContractOutputs>(),
     skippedNodes: new Set<string>(),
     subflowBaseInputs: new Map(),
@@ -2403,14 +2451,20 @@ export async function runNodeManually(
     workflowInputs: inputOptions
   }
   emitWorkflowEvent('workflow.started', '手动运行单个节点', ctx)
-  seedPersistedOutputs(ctx)
   const runSubflow = (request: SubflowRequest): Promise<Record<string, ContractOutputs>> =>
     runSubflowForIterate(ctx, runSubflow, request)
 
   let result: NodeExecutionResult
+  const unbindAbort = bindAbort(token, inputOptions?.abortSignal)
+  const parentSignal = compositeRunContext?.signal
+  const unsubscribe = parentSignal?.onCancel?.(() => cancelRunControl(token))
   try {
+    if (parentSignal?.cancelled) cancelRunControl(token)
+    seedPersistedOutputs(ctx)
     result = await executeNodeOnce(ctx, node, runSubflow)
   } finally {
+    unsubscribe?.()
+    unbindAbort()
     if (commandKey && flowCommandControls.get(commandKey) === token)
       flowCommandControls.delete(commandKey)
     markUndoPoint(editor, 'node-manual-run')
@@ -2448,37 +2502,15 @@ function workflowScope(
   fullGraph: ReturnType<typeof deriveGraph>,
   targets: readonly string[]
 ): { graph: WorkflowContext['graph']; required: Set<string> } {
-  const required = new Set<string>(targets)
-  const addUpstream = (seeds: readonly string[]): void => {
-    const pending: string[] = [...seeds]
-    while (pending.length > 0) {
-      const nodeId = pending.pop()!
-      for (const edge of fullGraph.edges) {
-        if (edge.to.nodeId === nodeId && !required.has(edge.from.nodeId)) {
-          required.add(edge.from.nodeId)
-          pending.push(edge.from.nodeId)
-        }
-      }
-    }
-  }
-  addUpstream(targets)
-  // 循环体在 out-item 下游，不属于上游闭包，但由循环节点逐项驱动、必须随子图执行；
-  // 只取上游闭包会把循环体裁掉，iterate 拿不到 out-item 边而报「未配置循环体」。
-  // 这里沿 out-item 展开循环体并补齐其自身上游依赖，迭代到稳定（支持嵌套循环）。
-  for (;;) {
-    const before = required.size
-    const iterateIds = [...required].filter((id) =>
-      fullGraph.edges.some((edge) => edge.from.nodeId === id && edge.from.portId === 'out-item')
-    )
-    for (const iterationNodeId of iterateIds) {
-      const roots = fullGraph.edges
-        .filter((edge) => edge.from.nodeId === iterationNodeId && edge.from.portId === 'out-item')
-        .map((edge) => edge.to.nodeId)
-      const body = expandIterationBody(fullGraph, roots, iterationNodeId)
-      for (const id of body) required.add(id)
-      addUpstream(body)
-    }
-    if (required.size === before) break
+  const compiled = compileIterationGraph(fullGraph)
+  const required = new Set<string>()
+  const pending = [...targets]
+  while (pending.length > 0) {
+    const id = pending.pop()!
+    if (required.has(id)) continue
+    required.add(id)
+    for (const edge of compiled.incoming.get(id) ?? []) pending.push(edge.from.nodeId)
+    for (const member of compiled.bodies.get(id)?.members ?? []) pending.push(member)
   }
   const graph = {
     nodes: fullGraph.nodes.filter((node) => required.has(node.id)),
@@ -2489,17 +2521,41 @@ function workflowScope(
   return { graph, required }
 }
 
+/**
+ * GUI 与 CLI/MCP 共用的确认边界。单节点模式不重跑上游，但运行循环仍会驱动整个循环体。
+ */
+export function workflowPaidReruns(
+  graph: ReturnType<typeof deriveGraph>,
+  targets: readonly string[],
+  mode: 'single' | 'subgraph'
+): RunPlanEntry[] {
+  if (mode === 'single' && !graph.nodes.some((node) => node.type === 'iterate' && targets.includes(node.id)))
+    return []
+  const scoped = workflowScope(graph, targets).graph
+  const compiled = compileIterationGraph(scoped)
+  const selected = new Set(targets)
+  const required = new Set(selected)
+  if (mode === 'single') {
+    for (const id of selected)
+      for (const member of compiled.bodies.get(id)?.members ?? []) required.add(member)
+  }
+  return paidReruns(deriveRunPlan(
+    scoped.nodes, mode === 'single' ? required : undefined, compiled
+  ), selected)
+}
+
 function workflowPortGaps(
   editor: Editor,
   graph: WorkflowContext['graph'],
   order: readonly CanvasNode[],
-  supplied: NonNullable<WorkflowInputOptions['inputs']>
+  supplied: NonNullable<WorkflowInputOptions['inputs']>,
+  initialProps?: WorkflowContext['initialProps']
 ): Array<{ nodeId: string; title: string; port: PortDecl }> {
   return order.flatMap((node) => {
-    const shape = editor.getShape<NodeCardShape>(node.id as TLShapeId)
-    if (!shape) return []
-    const ports = missingWorkflowPorts(node, shape.props.text, graph.edges, new Map(), supplied)
-    if (node.type === 'image' && (!shape.props.mediaId || !shape.props.mediaPath)) {
+    const props = initialProps?.get(node.id) ?? editor.getShape<NodeCardShape>(node.id as TLShapeId)?.props
+    if (!props) return []
+    const ports = missingWorkflowPorts(node, props.text, graph.edges, new Map(), supplied)
+    if (node.type === 'image' && (!props.mediaId || !props.mediaPath)) {
       const source = portsOf(node).out.find((port) => port.id === 'out-image')
       if (source) ports.push(source)
     }
@@ -2522,9 +2578,11 @@ export function previewWorkflowInputs(
   if (nodeIds.some((id) => !fullGraph.nodes.some((node) => node.id === id)))
     throw new Error('NODE_NOT_FOUND')
   const { graph } = workflowScope(fullGraph, nodeIds)
-  const order = topoSort(graph)
+  const compiled = compileIterationGraph(graph)
+  const order = compiled.order
+  if (compiled.invalidScope) throw new Error(compiled.invalidScope)
   if (!order) throw new Error('WORKFLOW_CYCLE')
-  const bodies = iterationBodyNodeIds(graph)
+  const bodies = compiled.bodyIds
   const executable = order.filter((node) => !bodies.has(node.id))
   return {
     nodeCount: executable.length,
@@ -2546,7 +2604,7 @@ async function prepareWorkflowInputs(
   if (!options?.requestInput && !options?.requestInputs) return true
   let supplied = [...(options.inputs ?? [])]
   let skipped: Array<{ nodeId: string; portId: string }> = [...(options.skippedPorts ?? [])]
-  const gaps = workflowPortGaps(ctx.editor, ctx.graph, order, supplied)
+  const gaps = workflowPortGaps(ctx.editor, ctx.graph, order, supplied, ctx.initialProps)
   if (gaps.length > 0) {
     if (options.requestInputs) {
       // 汇总表单：一次性列出所有缺口，用户填完返回输入集合。
@@ -2582,6 +2640,23 @@ async function prepareWorkflowInputs(
   return true
 }
 
+/** 跳过不是完成：仅空白可选来源可以豁免，占用/缺模型/必需依赖均要上报。 */
+function recordRequiredSkip(
+  ctx: WorkflowContext,
+  node: CanvasNode,
+  result: ScheduledNodeResult,
+  targeted: boolean
+): void {
+  if (ctx.token.cancelled || result.waiting || result.status !== 'skipped') return
+  ctx.outputs.delete(node.id)
+  ctx.skippedNodes.add(node.id)
+  if (!targeted && result.optionalSourceSkip) return
+  reportRunError(ctx, node.title || node.type, result.reason ?? '节点未执行', {
+    nodeId: node.id,
+    phase: result.diagnosticPhase === 'input' ? 'input' : 'execution'
+  })
+}
+
 export async function runWorkflow(
   editor: Editor,
   projectId: string,
@@ -2589,49 +2664,53 @@ export async function runWorkflow(
   inputOptions?: WorkflowInputOptions
 ): Promise<'completed' | 'failed' | 'cancelled' | 'waiting' | void> {
   const store = useEngineStore.getState()
-  if (store.phase !== 'idle') return
+  if (store.phase !== 'idle' || activeWorkflow) return
   const fullGraph = deriveGraph(editor)
   const graph = withoutAgentFlowControlledNodes(fullGraph)
   if (graph.nodes.length === 0) return toast('画布上没有可执行节点')
-  const order = topoSort(graph)
+  const compiled = compileIterationGraph(graph)
+  const order = compiled.order
+  if (compiled.invalidScope) return toast(compiled.invalidScope)
   if (!order) return toast('工作流存在循环连线，无法执行')
   if (graph.nodes.some((node) => agentNeedsDecisionModel(editor, node)))
     return toast('请在节点设置中选择决策模型。')
-  const agentConfigs = graph.nodes
-    .filter((node) => node.type === 'agent')
-    .map((node) => node.params.config)
-  if (agentConfigs.length > 0) {
-    const modelPreflightError = await preflightAgentDecisionModels(agentConfigs)
-    if (modelPreflightError) return toast(modelPreflightError)
-  }
-  const reviewConfigs = graph.nodes
-    .filter((node) => node.type === 'ai-review')
-    .map((node) => node.params.config)
-  if (reviewConfigs.length > 0) {
-    const reviewPreflightError = await preflightReviewDecisionModels(reviewConfigs)
-    if (reviewPreflightError) return toast(reviewPreflightError)
-  }
-  useEngineStore.setState({ phase: 'starting' })
+  const token = createRunControl()
+  registerRunControls(token)
+  const unbindAbort = bindAbort(token, inputOptions?.abortSignal)
   try {
+    if (token.cancelled) return 'cancelled'
+    const initialProps = snapshotNodeProps(editor, graph.nodes)
+    const lifetimes = new Map(Array.from(initialProps.keys(), (id) => [id, nodeLifetime(editor, id)]))
+    const agentConfigs = graph.nodes
+      .filter((node) => node.type === 'agent')
+      .map((node) => node.params.config)
+    if (agentConfigs.length > 0) {
+      const modelPreflightError = await preflightAgentDecisionModels(agentConfigs)
+      if (token.cancelled) return 'cancelled'
+      if (modelPreflightError) return toast(modelPreflightError)
+    }
+    const reviewConfigs = graph.nodes
+      .filter((node) => node.type === 'ai-review')
+      .map((node) => node.params.config)
+    if (reviewConfigs.length > 0) {
+      const reviewPreflightError = await preflightReviewDecisionModels(reviewConfigs)
+      if (token.cancelled) return 'cancelled'
+      if (reviewPreflightError) return toast(reviewPreflightError)
+    }
     // T07（F07）：全图运行前明确范围与规模。确认弹窗仅在涉及生成模型时出现——
     // 费用提示是弹窗存在的意义；纯本地转换的画布直接运行，也避免测试环境挂起。
-    const planBodies = iterationBodyNodeIds(graph)
-    const plan = deriveRunPlan(
-      graph.nodes.filter((node) => !planBodies.has(node.id)),
-      undefined
-    )
+    const plan = deriveRunPlan(graph.nodes, undefined, compiled)
     if (plan.willGenerate.length > 0) {
       const proceed = await useConfirmStore.getState().confirm({
         title: '运行整个画布',
         message: formatRunPlan(plan),
         confirmText: '开始运行'
       })
+      if (token.cancelled) return 'cancelled'
       if (!proceed) return
     }
 
-    const token = createRunControl()
-    registerRunControls(token)
-    const iterationBodies = iterationBodyNodeIds(graph)
+    const iterationBodies = compiled.bodyIds
     const executableOrder = order.filter((node) => !iterationBodies.has(node.id))
     const ctx: WorkflowContext = {
       editor,
@@ -2640,6 +2719,9 @@ export async function runWorkflow(
       providers,
       token,
       graph,
+      initialProps,
+      plan: compiled,
+      lifetimes,
       outputs: new Map<string, ContractOutputs>(),
       skippedNodes: new Set<string>(),
       subflowBaseInputs: new Map(),
@@ -2647,7 +2729,7 @@ export async function runWorkflow(
       traceId: newTraceId(),
       workflowSpanId: newSpanId()
     }
-    if (!(await prepareWorkflowInputs(ctx, executableOrder))) return
+    if (!(await prepareWorkflowInputs(ctx, executableOrder)) || token.cancelled) return 'cancelled'
     store.beginRun(executableOrder.length)
     emitWorkflowEvent('workflow.started', '工作流开始执行', ctx, {
       attributes: { itemCount: executableOrder.length }
@@ -2662,6 +2744,7 @@ export async function runWorkflow(
       if (token.cancelled) break
       store.setCurrent(node.title || node.type, node.id)
       const result = await executeNodeOnce(ctx, node, runSubflow)
+      recordRequiredSkip(ctx, node, result, executableOrder.length === 1)
       store.nodeDone()
       if (result.waiting) {
         waiting = result
@@ -2670,8 +2753,6 @@ export async function runWorkflow(
     }
 
     const after = useEngineStore.getState()
-    after.endRun()
-    clearRunControls()
     if (waiting) {
       const reason = waiting.reason ?? '节点流等待人工输入'
       toast(reason)
@@ -2699,8 +2780,8 @@ export async function runWorkflow(
       return 'completed'
     }
   } finally {
-    useEngineStore.getState().endRun()
-    clearRunControls()
+    unbindAbort()
+    clearRunControls(token)
   }
 }
 
@@ -2716,9 +2797,12 @@ export async function runWorkflowForNodes(
   inputOptions?: WorkflowInputOptions
 ): Promise<'completed' | 'failed' | 'cancelled' | 'waiting' | void> {
   const store = useEngineStore.getState()
-  if (store.phase !== 'idle') return
-  let phaseStarted = false
+  if (store.phase !== 'idle' || activeWorkflow) return
+  const token = createRunControl()
+  registerRunControls(token)
+  const unbindAbort = bindAbort(token, inputOptions?.abortSignal)
   try {
+    if (token.cancelled) return 'cancelled'
     const fullGraph = deriveGraph(editor)
     const targets = [...new Set(targetNodeIds)].filter((id) =>
       fullGraph.nodes.some((node) => node.id === id)
@@ -2748,15 +2832,20 @@ export async function runWorkflowForNodes(
         throw new Error('已连线的输入由上游提供，不能用临时值覆盖')
       }
     }
-    const order = topoSort(graph)
+    const compiled = compileIterationGraph(graph)
+    const order = compiled.order
+    if (compiled.invalidScope) return toast(compiled.invalidScope)
     if (!order) return toast('所选子图存在循环连线，无法执行')
     if (graph.nodes.some((node) => agentNeedsDecisionModel(editor, node)))
       return toast('请在节点设置中选择决策模型。')
+    const initialProps = snapshotNodeProps(editor, graph.nodes)
+    const lifetimes = new Map(Array.from(initialProps.keys(), (id) => [id, nodeLifetime(editor, id)]))
     const agentConfigs = graph.nodes
       .filter((node) => node.type === 'agent')
       .map((node) => node.params.config)
     if (agentConfigs.length > 0) {
       const modelPreflightError = await preflightAgentDecisionModels(agentConfigs)
+      if (token.cancelled) return 'cancelled'
       if (modelPreflightError) return toast(modelPreflightError)
     }
     const reviewConfigs = graph.nodes
@@ -2764,49 +2853,23 @@ export async function runWorkflowForNodes(
       .map((node) => node.params.config)
     if (reviewConfigs.length > 0) {
       const reviewPreflightError = await preflightReviewDecisionModels(reviewConfigs)
+      if (token.cancelled) return 'cancelled'
       if (reviewPreflightError) return toast(reviewPreflightError)
     }
-    useEngineStore.setState({ phase: 'starting' })
-    phaseStarted = true
-
-    const iterationBodies = iterationBodyNodeIds(graph)
-    // R-03：子图运行对整条依赖闭包全量重跑，`outputs` 从空 Map 开始，没有任何
-    // 「已成功则复用」闸门，跨轮必然重复执行付费生成类上游。这里在 beginRun 之前
-    // 把 targets 之外将被重新执行的「运行型」上游节点（非 document/asset 类，
-    // 复用 isDocumentOutputNode 判定）数出来；N>0 必须经用户确认，取消则直接
-    // 返回，不进入 beginRun。全图 runWorkflow 保持原行为不加闸。
+    const iterationBodies = compiled.bodyIds
     const targetIds = new Set<string>(targets)
-    const nodeById = new Map(fullGraph.nodes.map((node) => [node.id, node]))
-    // 本地免费执行器（代码 / 文本处理 / 本地媒体剪裁与音频处理）重跑不产生费用，不应触发付费确认。
-    const rerunPaidUpstream = [...required].filter((nodeId) => {
-      if (targetIds.has(nodeId)) return false
-      // 循环体成员由循环节点逐项驱动，不单独计入，避免与循环节点双重计数。
-      if (iterationBodies.has(nodeId)) return false
-      const node = nodeById.get(nodeId)
-      return (
-        node !== undefined &&
-        !isDocumentOutputNode(node.type) &&
-        !isFreeLocalExecutionNode(node.type)
-      )
-    })
+    const runPlan = deriveRunPlan(graph.nodes, undefined, compiled)
+    const rerunPaidUpstream = paidReruns(runPlan, targetIds)
     if (rerunPaidUpstream.length > 0 && !inputOptions?.confirmPaidRerun) {
-      // T07（F07）：确认清单带节点名（最多列 6 个，余量计数），不再只给笼统计数。
-      const names = rerunPaidUpstream
-        .map((nodeId) => nodeById.get(nodeId)?.title || nodeId.slice(-4))
-        .slice(0, 6)
-        .map((title) => `「${title}」`)
-      const more =
-        rerunPaidUpstream.length > names.length ? ` 等 ${rerunPaidUpstream.length} 个节点` : ''
       const proceed = await useConfirmStore.getState().confirm({
         title: '将重新执行上游节点',
-        message: `所选流程将一并重新执行 ${names.join('、')}${more}（生成类节点可能产生费用）。是否继续？`,
+        message: formatRunPlan({ ...runPlan, willGenerate: rerunPaidUpstream }),
         confirmText: '继续运行'
       })
+      if (token.cancelled) return 'cancelled'
       if (!proceed) return
     }
 
-    const token = createRunControl()
-    registerRunControls(token)
     const executableOrder = order.filter((node) => !iterationBodies.has(node.id))
     const ctx: WorkflowContext = {
       editor,
@@ -2816,6 +2879,9 @@ export async function runWorkflowForNodes(
       providers,
       token,
       graph,
+      initialProps,
+      plan: compiled,
+      lifetimes,
       outputs: new Map<string, ContractOutputs>(),
       skippedNodes: new Set<string>(),
       subflowBaseInputs: new Map(),
@@ -2823,7 +2889,7 @@ export async function runWorkflowForNodes(
       traceId: newTraceId(),
       workflowSpanId: newSpanId()
     }
-    if (!(await prepareWorkflowInputs(ctx, executableOrder))) {
+    if (!(await prepareWorkflowInputs(ctx, executableOrder)) || token.cancelled) {
       toast('子图运行已停止')
       return 'cancelled'
     }
@@ -2845,17 +2911,7 @@ export async function runWorkflowForNodes(
         store.nodeDone()
         break
       }
-      if (
-        inputOptions &&
-        result.status === 'skipped' &&
-        !token.cancelled &&
-        (!isDocumentOutputNode(node.type) || targetIds.has(node.id))
-      ) {
-        reportRunError(ctx, node.title || node.type, result.reason ?? '节点未执行', {
-          nodeId: node.id,
-          phase: result.diagnosticPhase === 'input' ? 'input' : 'execution'
-        })
-      }
+      recordRequiredSkip(ctx, node, result, targetIds.has(node.id))
       store.nodeDone()
     }
 
@@ -2867,8 +2923,6 @@ export async function runWorkflowForNodes(
       reportRunError(ctx, '临时输入', '存在未使用的临时输入', { phase: 'input' })
     }
     const after = useEngineStore.getState()
-    after.endRun()
-    clearRunControls()
     if (waiting) {
       const reason = waiting.reason ?? '节点流等待人工输入'
       toast(reason)
@@ -2895,10 +2949,8 @@ export async function runWorkflowForNodes(
     markUndoPoint(editor, 'workflow-run-subgraph')
     return token.cancelled ? 'cancelled' : after.errors.length > 0 ? 'failed' : 'completed'
   } finally {
-    if (phaseStarted) {
-      useEngineStore.getState().endRun()
-      clearRunControls()
-    }
+    unbindAbort()
+    clearRunControls(token)
   }
 }
 

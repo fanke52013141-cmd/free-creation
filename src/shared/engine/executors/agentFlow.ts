@@ -24,13 +24,14 @@ export const agentExecutor: NodeExecutor = async (ctx) => {
       reason: '当前支持主控与专业 Agent 执行，请检查配置',
       diagnosticPhase: 'input'
     }
+  const requestId = ctx.agentRequestId ?? ctx.runId ?? crypto.randomUUID()
   if (config.data.role === 'builder') {
     if (!ctx.gateway.buildFlowAgent) return { status: 'failed', reason: '当前宿主未启用建图' }
     const reply = await ctx.gateway.buildFlowAgent({
       projectId: ctx.projectId,
       nodeId: ctx.node.id,
       action: 'propose',
-      requestId: ctx.runId ?? crypto.randomUUID(),
+      requestId,
       traceId: ctx.diagnostics?.traceId ?? newTraceId(),
       spanId: ctx.diagnostics?.spanId ?? newSpanId()
     })
@@ -65,7 +66,7 @@ export const agentExecutor: NodeExecutor = async (ctx) => {
   const input = {
     projectId: ctx.projectId,
     nodeId: ctx.node.id,
-    requestId: ctx.runId ?? crypto.randomUUID(),
+    requestId,
     traceId: ctx.diagnostics?.traceId ?? newTraceId(),
     spanId: ctx.diagnostics?.spanId ?? newSpanId(),
     action,
@@ -74,7 +75,7 @@ export const agentExecutor: NodeExecutor = async (ctx) => {
     // 渲染器宿主发起的继续本身就是人的操作（BL-21 人采用 / BL-40 补料都依赖该可信标记）。
     ...(action === 'continue' ? { humanConfirmed: 'gui' as const } : {}),
     ...(['waiting', 'blocked'].includes(task?.state)
-      ? { eventId: ctx.runId ?? crypto.randomUUID(), expectedWaitRevision: task.waitRevision }
+      ? { eventId: requestId, expectedWaitRevision: task.waitRevision }
       : {})
   }
   let stopRequested = false
@@ -82,7 +83,11 @@ export const agentExecutor: NodeExecutor = async (ctx) => {
     if (ctx.signal.cancelled && !stopRequested && ctx.gateway.stopFlowAgent) {
       stopRequested = true
       void ctx.gateway
-        .stopFlowAgent({ projectId: ctx.projectId, nodeId: ctx.node.id })
+        .stopFlowAgent({
+          projectId: ctx.projectId,
+          nodeId: ctx.node.id,
+          expectedRequestId: requestId
+        })
         .catch(() => {
           ctx.trace?.('execution', 'error', 'Agent 停止未确认，请核对任务状态')
         })
@@ -104,6 +109,7 @@ export const agentExecutor: NodeExecutor = async (ctx) => {
         reply.data.task.state === 'waiting' || reply.data.task.state === 'cancelled'
           ? 'skipped'
           : 'failed',
+      ...(reply.data.task.state === 'waiting' ? { waiting: true } : {}),
       reason:
         reply.data.task.state === 'waiting'
           ? reply.data.task.waitKind === 'human'
@@ -129,7 +135,7 @@ export const reviewExecutor: NodeExecutor = async (ctx) => {
   const reply = await ctx.gateway.reviewFlowAssets({
     projectId: ctx.projectId,
     nodeId: ctx.node.id,
-    requestId: ctx.runId ?? crypto.randomUUID(),
+    requestId: ctx.agentRequestId ?? ctx.runId ?? crypto.randomUUID(),
     traceId: ctx.diagnostics?.traceId ?? newTraceId(),
     spanId: ctx.diagnostics?.spanId ?? newSpanId()
   })

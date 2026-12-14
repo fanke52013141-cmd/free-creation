@@ -2,6 +2,7 @@ import { RangeInput } from '../components/RangeInput'
 import { TEXT_MERGE_SEPARATOR } from '@shared/engine/helpers'
 // AI 对话节点的沉浸式工作区。模型调用仍只通过 registered executor 进行。
 import { useEffect, useRef, useState } from 'react'
+import { useChatSession } from './chat-session'
 import { createPortal } from 'react-dom'
 import type { Editor, TLShapeId } from 'tldraw'
 import type { NodeCardShape } from './NodeCardShape'
@@ -76,10 +77,7 @@ export function ChatSidePanel({ editor, shapeId, onClose }: ChatSidePanelProps):
   const imageOptions = modelsByModality(providers, 'image').filter(
     (option) => !option.model.operations || option.model.operations.includes('image.generate')
   )
-  const [, force] = useState(0)
-  const [draft, setDraft] = useState('')
   const [sendMode, setSendMode] = useState<'chat' | 'image'>('chat')
-  const [draftImages, setDraftImages] = useState<ChatImageAttachment[]>([])
   const [importingAttachments, setImportingAttachments] = useState(false)
   const [fullscreen, setFullscreen] = useState(false)
   const [previewImage, setPreviewImage] = useState<ChatImageAttachment | null>(null)
@@ -90,9 +88,6 @@ export function ChatSidePanel({ editor, shapeId, onClose }: ChatSidePanelProps):
     'automatic'
   )
   const [localRunning, setRunning] = useState(false)
-  const [editingIndex, setEditingIndex] = useState<number | null>(null)
-  const [editingText, setEditingText] = useState('')
-  const [pendingEdit, setPendingEdit] = useState<{ index: number; content: string } | null>(null)
   const dialogRef = useRef<HTMLDivElement>(null)
   const confirmRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLTextAreaElement>(null)
@@ -101,10 +96,6 @@ export function ChatSidePanel({ editor, shapeId, onClose }: ChatSidePanelProps):
   const systemComposingRef = useRef(false)
   const previousFocusRef = useRef<HTMLElement | null>(null)
 
-  useEffect(
-    () => editor.store.listen(() => force((value) => value + 1), { scope: 'document' }),
-    [editor]
-  )
   useEffect(() => {
     if (!loaded) void loadProviders()
   }, [loaded, loadProviders])
@@ -112,6 +103,9 @@ export function ChatSidePanel({ editor, shapeId, onClose }: ChatSidePanelProps):
   const shape = editor.getShape(shapeId) as NodeCardShape | undefined
   const running = localRunning || readNodeRunRecord(shape?.meta?.nodeRun)?.status === 'running'
   const data = shape?.props.text ? parseChat(shape.props.text) : emptyChatData()
+  const { draft, setDraft, draftImages, setDraftImages, editingIndex, setEditingIndex,
+    editingText, setEditingText, beginEdit, latestEditable, pendingEdit, setPendingEdit
+  } = useChatSession(editor, shapeId, project?.id, data)
   const imageSkill = parseChatImageSkill(data.imageSkill)
   const resolutionOptions = chatImageResolutionOptions(imageOptions, imageSkill.modelKey)
   // 所选模型不支持当前档位时（例如存量配置的 1K 遇上即梦 5.0），选择器落到最便宜的合法档。
@@ -346,7 +340,9 @@ export function ChatSidePanel({ editor, shapeId, onClose }: ChatSidePanelProps):
       setPendingEdit({ index: editingIndex, content: editingText })
       return
     }
-    const next = editChatMessage(data, editingIndex, editingText)
+    const current = latestEditable()
+    if (!current) return toast('对话已变化，请重新编辑')
+    const next = editChatMessage(current, editingIndex, editingText)
     if (!next) return
     update(next)
     setEditingIndex(null)
@@ -357,7 +353,13 @@ export function ChatSidePanel({ editor, shapeId, onClose }: ChatSidePanelProps):
   const confirmEdit = async (): Promise<void> => {
     if (!pendingEdit) return
     const editedRole = messages[pendingEdit.index]?.role
-    const next = editChatMessage(data, pendingEdit.index, pendingEdit.content)
+    const current = latestEditable()
+    if (!current) {
+      setPendingEdit(null)
+      setEditingIndex(null)
+      return toast('对话已变化，请重新编辑')
+    }
+    const next = editChatMessage(current, pendingEdit.index, pendingEdit.content)
     if (next) update(next)
     setEditingIndex(null)
     setPendingEdit(null)
@@ -393,7 +395,9 @@ export function ChatSidePanel({ editor, shapeId, onClose }: ChatSidePanelProps):
   const regenerate = async (index: number): Promise<void> => {
     if (!project) return toast('项目未就绪')
     if (running) return
-    const next = prepareChatRegeneration(data, index)
+    const latest = latestEditable(false)
+    if (!latest) return toast('对话已变化，请重试')
+    const next = prepareChatRegeneration(latest, index)
     if (!next) return toast('未找到可用于重新生成的上一条用户消息')
     if (!selectedModel && activeChatConversation(next).messages.at(-1)?.intent !== 'image')
       return toast('请先在设置中选择对话模型')
@@ -418,7 +422,9 @@ export function ChatSidePanel({ editor, shapeId, onClose }: ChatSidePanelProps):
   // 从某条用户消息重新生成：删除它之后的全部回复，用这条及之前的上下文重新提问。
   const regenerateFromUser = async (index: number): Promise<void> => {
     if (running) return
-    const next = updateActiveChatConversation(data, messages.slice(0, index + 1), '')
+    const latest = latestEditable(false)
+    if (!latest) return toast('对话已变化，请重试')
+    const next = updateActiveChatConversation(latest, messages.slice(0, index + 1), '')
     update(next)
     await runModel(next)
   }
@@ -442,8 +448,7 @@ export function ChatSidePanel({ editor, shapeId, onClose }: ChatSidePanelProps):
           aria-label="编辑"
           title="编辑"
           onClick={() => {
-            setEditingIndex(index)
-            setEditingText(messages[index].content)
+            beginEdit(index)
           }}
         >
           <Icon name="edit" size={13} />
@@ -648,7 +653,6 @@ export function ChatSidePanel({ editor, shapeId, onClose }: ChatSidePanelProps):
               disabled={running || importingAttachments}
               value={activeConversation.id}
               onChange={(event) => {
-                setDraftImages([])
                 update(selectChatConversation(data, event.target.value))
               }}
             >
@@ -664,7 +668,6 @@ export function ChatSidePanel({ editor, shapeId, onClose }: ChatSidePanelProps):
               aria-label="新建对话"
               disabled={running || importingAttachments}
               onClick={() => {
-                setDraftImages([])
                 update(createChatConversation(data))
               }}
             >

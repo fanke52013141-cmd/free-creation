@@ -31,6 +31,7 @@ export async function soundAdjustExecutor(ctx: NodeExecutionContext): Promise<No
           projectId: ctx.projectId,
           sourceMediaId: source.mediaId,
           nodeId: ctx.node.id,
+          ...(ctx.executionId ? { executionId: ctx.executionId } : {}),
           kind,
           config
         }),

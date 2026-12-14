@@ -1,10 +1,12 @@
 import { create } from 'zustand'
 
-interface InsertRequest {
+export interface InsertRequest {
   projectId: string
   resourceId: string
   revisionId: string
   componentIds: string[]
+  pageId?: string
+  dropScreen?: { x: number; y: number }
 }
 export const useResourceInsertRequest = create<{
   request: InsertRequest | null

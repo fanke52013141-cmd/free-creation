@@ -1,9 +1,2 @@
-import type { NodeExecutionContext, NodeExecutionResult } from '../executor-types'
-import { readWebsiteLink } from '@shared/website-link'
-
-export const websiteExecutor = (ctx: NodeExecutionContext): NodeExecutionResult => {
-  if (!readWebsiteLink(ctx.shape.props.config)) {
-    return { status: 'skipped', reason: '请先在右侧设置网址名称和有效链接' }
-  }
-  return { status: 'done' }
-}
+// 旧路径保持可用，真实执行器与其他宿主同源。
+export { websiteExecutor } from '@shared/engine/executors/website'

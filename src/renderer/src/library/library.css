@@ -1842,11 +1842,25 @@
 .library-detail-panel {
   border-top: 1px solid var(--line);
 }
-/* The resource grid has a draggable scrollbar for long libraries. */
-.library-resource-browser {
-  scrollbar-width: auto;
-  scrollbar-color: #626c78 #181b20;
-  scrollbar-gutter: stable;
+/* Toast 不覆盖分类导航，空态和翻页错误随各自结果区展示。 */
+body:has(.resource-library-page) .global-toast {
+  top: auto;
+  bottom: 18px;
+}
+.library-empty-state p { overflow-wrap: anywhere; }
+.library-picker .side-panel-empty {
+  margin-top: 4px;
+  display: grid;
+  justify-items: center;
+  gap: 10px;
+  line-height: 1.6;
+}
+.library-load-more[role] {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  cursor: default;
 }
 
 .library-batch-toolbar {
@@ -1878,8 +1892,10 @@
 }
 .library-resource-card[aria-pressed='true'] .library-card-selection {
   background: var(--control-hover);
-  border-color: var(--node-edge);
-  color: #10202a;
+  border-color: var(--txt);
+  color: var(--txt);
+  font-size: 16px;
+  font-weight: 700;
 }
 
 .composite-body {

@@ -1,3 +1,4 @@
+import { blurNodeDraft, finishNodeDraft, NODE_DRAFT_KEYS } from './node-draft'
 import { NodeIdentity, NodePrimaryButton } from '../../../canvas/NodePresentation'
 // 结构数据节点 Body：Schema 选择 + JSON 模板编辑 + 占位符可用性。
 //
@@ -8,7 +9,7 @@ import { stopEventPropagation, useEditor } from 'tldraw'
 import { validateNodeSchema } from '@shared/node-schemas'
 import { markUndoPoint } from '../../../canvas/history'
 import { readNodeConfig } from '../../../canvas/node-persistence'
-import { toast } from '../../../stores/toast'
+import { copyNodeValue } from './copy-node-value'
 import { jsonErrorLocation } from './shared'
 import {
   parseStructuredDataConfig,
@@ -117,12 +118,13 @@ export function StructuredBody({ shape }: NodeBodyProps): React.JSX.Element {
       {editing ? (
         <textarea
           className="node-textarea code-edit"
+          title={NODE_DRAFT_KEYS}
           autoFocus
           value={draft}
           onChange={(event) => setDraft(event.target.value)}
-          onBlur={commit}
-          onKeyDown={(event) => {
-            if (event.key === 'Escape') commit()
+          onBlur={(event) => blurNodeDraft(event, commit)}
+          onKeyDownCapture={(e) => {
+            finishNodeDraft(e, () => setEditing(false), commit)
           }}
           onPointerDown={(event) => stopEventPropagation(event)}
           spellCheck={false}
@@ -162,9 +164,7 @@ export function StructuredBody({ shape }: NodeBodyProps): React.JSX.Element {
               onPointerDown={(event) => stopEventPropagation(event)}
               onClick={(event) => {
                 event.stopPropagation()
-                void navigator.clipboard
-                  .writeText(field.path)
-                  .then(() => toast(`已复制 ${field.path}`))
+                void copyNodeValue(field.path, '已复制字段路径')
               }}
             >
               <code>{field.path}</code>
@@ -176,18 +176,30 @@ export function StructuredBody({ shape }: NodeBodyProps): React.JSX.Element {
         </div>
       )}
       <div className="structured-footer">
-        {option.hint !== '任意 JSON 数据' && <span>{option.hint}</span>}
+        {status?.tone === 'invalid' && status.title ? (
+          <span className="json-status invalid" role="status" title={status.title}>
+            {status.title.split('；')[0]}
+          </span>
+        ) : !status || status.tone === 'valid' ? (
+          option.hint !== '任意 JSON 数据' && <span>{option.hint}</span>
+        ) : null}
         <NodePrimaryButton
           className="btn-ghost small"
-          onPointerDown={(event) => stopEventPropagation(event)}
+          onPointerDown={(event) => {
+            if (editing) event.preventDefault()
+            stopEventPropagation(event)
+          }}
           onClick={(event) => {
             event.stopPropagation()
+            if (editing) {
+              commit()
+              return
+            }
             setDraft(raw)
             setEditing(true)
           }}
         >
-          {hasText ? '编辑' : '输入 JSON'}
-          <Icon name={hasText ? 'edit' : 'json'} size={13} />
+          {editing ? '保存 JSON' : hasText ? '编辑' : '输入 JSON'}
         </NodePrimaryButton>
       </div>
     </div>

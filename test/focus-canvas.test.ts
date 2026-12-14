@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
-import { Box, type Editor } from 'tldraw'
-import { focusCanvas } from '../src/renderer/src/canvas/focus-canvas'
+import { Box, type Editor, type TLShapeId } from 'tldraw'
+import { focusCanvas, revealPanelNode } from '../src/renderer/src/canvas/focus-canvas'
 
 function makeEditor(boxes: Record<string, Box>): Editor {
   return {
@@ -39,5 +39,46 @@ describe('定位画布内容', () => {
     focusCanvas(empty)
     expect(empty.centerOnPoint).toHaveBeenCalledWith({ x: 0, y: 0 }, expect.anything())
     expect(empty.setCamera).not.toHaveBeenCalled()
+  })
+})
+
+describe('节点说明避让', () => {
+  const makeScenario = (x: number, z = 1, locked = false): { editor: Editor; panel: HTMLElement } => {
+    const editor = makeEditor({ 'shape:test': new Box(x, 123, 340, 253) })
+    Object.assign(editor, {
+      getCamera: () => ({ x: 0, y: -12, z }),
+      getCameraOptions: () => ({ isLocked: locked }),
+      pageToScreen: (point: Box) => ({ x: point.x * z }),
+      stopCameraAnimation: vi.fn()
+    })
+    const panel = {
+      getBoundingClientRect: () => ({ left: 676 }),
+      parentElement: {
+        querySelector: () => ({ getBoundingClientRect: () => ({ right: 84 }) })
+      }
+    } as unknown as HTMLElement
+    return { editor, panel }
+  }
+
+  it('保留端口间距，只平移被遮挡的像素，不修改节点位置与缩放', () => {
+    const { editor, panel } = makeScenario(405)
+    revealPanelNode(editor, 'shape:test' as TLShapeId, panel)
+    expect(editor.setCamera).toHaveBeenCalledWith({ x: -93, y: -12, z: 1 }, { immediate: true })
+    expect(editor.getShapePageBounds('shape:test' as TLShapeId)?.x).toBe(405)
+  })
+
+  it('按缩放比例将屏幕位移还原为画布位移，超宽卡片不被推到左侧工具条下面', () => {
+    for (const [x, z, expected] of [[1000, 0.5, -36], [250, 2, -196]]) {
+      const { editor, panel } = makeScenario(x, z)
+      revealPanelNode(editor, 'shape:test' as TLShapeId, panel)
+      expect(editor.setCamera).toHaveBeenCalledWith({ x: expected, y: -12, z }, { immediate: true })
+    }
+  })
+
+  it('卡片已经可见或相机被锁定则保持视口', () => {
+    for (const { editor, panel } of [makeScenario(260), makeScenario(405, 1, true)]) {
+      revealPanelNode(editor, 'shape:test' as TLShapeId, panel)
+      expect(editor.setCamera).not.toHaveBeenCalled()
+    }
   })
 })

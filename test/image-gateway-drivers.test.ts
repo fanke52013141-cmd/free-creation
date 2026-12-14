@@ -78,6 +78,8 @@ async function advancePolling(rounds = 4): Promise<void> {
   }
 }
 
+const validPng = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAAABHNCSVQICAgIfAhkiAAAAAFzUkdCAK7OHOkAAAAvSURBVFiF7c4xAQAwDIAwNv+eWxl9ggHypqbD/uUcAAAAAAAAAAAAAAAAAACgagEw4wI+0ujnJgAAAABJRU5ErkJggg==', 'base64')
+
 describe('image gateway drivers', () => {
   beforeEach(() => {
     vi.useFakeTimers()
@@ -134,7 +136,7 @@ describe('image gateway drivers', () => {
           )
         }
         if (url === OUT_URL) {
-          return new Response(new Uint8Array([9, 9, 9]), {
+          return new Response(new Uint8Array(validPng), {
             status: 200,
             headers: { 'content-type': 'image/png' }
           })
@@ -193,7 +195,7 @@ describe('image gateway drivers', () => {
           })
         }
         if (url === OUT_URL) {
-          return new Response(new Uint8Array([1, 2, 3]), {
+          return new Response(new Uint8Array(validPng), {
             status: 200,
             headers: { 'content-type': 'image/png' }
           })
@@ -221,7 +223,7 @@ describe('image gateway drivers', () => {
       // 结果必须落盘为 out-1 下载内容，而不是参考图
       expect(saveBufferAssetMock).toHaveBeenCalledWith(
         'proj-1',
-        expect.toSatisfy((buf: Buffer) => buf.equals(Buffer.from([1, 2, 3]))),
+        expect.toSatisfy((buf: Buffer) => buf.equals(validPng)),
         '.png',
         expect.any(String)
       )
@@ -262,7 +264,7 @@ describe('image gateway drivers', () => {
           })
         }
         if (url === OUT_URL) {
-          return new Response(new Uint8Array([5, 6, 7]), {
+          return new Response(new Uint8Array(validPng), {
             status: 200,
             headers: { 'content-type': 'image/png' }
           })
@@ -276,7 +278,7 @@ describe('image gateway drivers', () => {
 
       expect(saveBufferAssetMock).toHaveBeenCalledWith(
         'proj-1',
-        expect.toSatisfy((buf: Buffer) => buf.equals(Buffer.from([5, 6, 7]))),
+        expect.toSatisfy((buf: Buffer) => buf.equals(validPng)),
         '.png',
         '未来城市夜景海报'
       )
@@ -296,7 +298,7 @@ describe('image gateway drivers', () => {
           })
         }
         if (url === OUT_URL) {
-          return new Response(new Uint8Array([8, 8, 8]), {
+          return new Response(new Uint8Array(validPng), {
             status: 200,
             headers: { 'content-type': 'image/png' }
           })
@@ -312,7 +314,7 @@ describe('image gateway drivers', () => {
 
       expect(saveBufferAssetMock).toHaveBeenCalledWith(
         'proj-1',
-        expect.toSatisfy((buf: Buffer) => buf.equals(Buffer.from([8, 8, 8]))),
+        expect.toSatisfy((buf: Buffer) => buf.equals(validPng)),
         '.png',
         '未来城市夜景海报'
       )
@@ -321,7 +323,7 @@ describe('image gateway drivers', () => {
 
   describe('openrouter-chat 驱动', () => {
     it('chat 提交带 modalities 与内联参考图；data URL 结果解码落盘', async () => {
-      const dataUrl = `data:image/png;base64,${Buffer.from('openrouter-out').toString('base64')}`
+      const dataUrl = `data:image/png;base64,${validPng.toString('base64')}`
       const fetchMock = vi.fn(async () =>
         jsonResponse({
           choices: [
@@ -356,7 +358,7 @@ describe('image gateway drivers', () => {
       expect(String(body.messages[0].content[1].image_url.url)).toMatch(/^data:image\/png;base64,/)
       expect(saveBufferAssetMock).toHaveBeenCalledWith(
         'proj-1',
-        expect.toSatisfy((buf: Buffer) => buf.equals(Buffer.from('openrouter-out'))),
+        expect.toSatisfy((buf: Buffer) => buf.equals(validPng)),
         '.png',
         expect.any(String)
       )
@@ -367,10 +369,7 @@ describe('image gateway drivers', () => {
     it('兼容中转的 gpt-image-2.6 带参考图时直接提交 Images Edits', async () => {
       const provider = makeProvider('relay')
       requireProviderMock.mockReturnValue(provider)
-      const reference = Buffer.from(
-        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwAFgAIyAIxvhwjaAAAAABJRU5ErkJggg==',
-        'base64'
-      )
+      const reference = validPng
       readMediaBufferMock.mockResolvedValue({ buf: reference, mime: 'image/png' })
       const fetchMock = vi.fn(async (_url: string | URL | Request, _init?: RequestInit) =>
         jsonResponse({ data: [{ b64_json: reference.toString('base64') }] })
@@ -456,7 +455,7 @@ describe('image gateway drivers', () => {
 
     it('OpenAI 官方：只固定带 quality=low，不发 aspectRatio 与 resolution', async () => {
       generateImageMock.mockResolvedValue({
-        images: [{ uint8Array: new Uint8Array([1]), mediaType: 'image/png' }]
+        images: [{ uint8Array: new Uint8Array(validPng), mediaType: 'image/png' }]
       } as never)
       requireProviderMock.mockReturnValue(makeProvider('openai'))
 
@@ -473,7 +472,7 @@ describe('image gateway drivers', () => {
 
     it('relay 中转站：维持旧行为，仅透传 aspectRatio，不带新字段', async () => {
       generateImageMock.mockResolvedValue({
-        images: [{ uint8Array: new Uint8Array([1]), mediaType: 'image/png' }]
+        images: [{ uint8Array: new Uint8Array(validPng), mediaType: 'image/png' }]
       } as never)
       requireProviderMock.mockReturnValue(makeProvider('relay'))
 

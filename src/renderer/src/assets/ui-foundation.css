@@ -31,7 +31,7 @@
   --muted: var(--ui-secondary-text);
   --txt-dim: var(--muted);
   --node-radius: 12px;
-  /* 默认宽度；画布挂载后按顶栏运行按钮左边缘动态计算。 */
+  /* 共用侧栏宽度；主画布在窄窗按实际可用区域收缩。 */
   --side-panel-width: 420px;
   /* 悬浮标题条的唯一高度事实（呈现规范 §3.1；标题悬浮于卡片上方，见 §3.2 附注） */
   --node-header-h: 28px;
@@ -663,8 +663,11 @@ textarea {
 
 .app-select-content {
   z-index: var(--z-popover, var(--z-context-menu, 3500));
-  min-width: var(--radix-select-trigger-width);
-  max-width: min(420px, calc(100vw - 16px));
+  /* 侧栏、弹窗和节点都使用真实可用空间，长英文模型名也不能把勾选标记挤出屏幕。 */
+  --select-max-width: min(420px, calc(100vw - 16px), var(--radix-select-content-available-width));
+  min-width: min(var(--radix-select-trigger-width), var(--select-max-width));
+  max-width: var(--select-max-width);
+  max-height: min(362px, var(--radix-select-content-available-height));
   overflow: hidden;
   border: 1px solid rgba(255, 255, 255, 0.12);
   border-radius: 8px;
@@ -676,8 +679,22 @@ textarea {
   animation: app-select-pop-in 120ms ease-out;
 }
 
+.app-select-scroll-hint {
+  display: flex;
+  flex: 0 0 20px;
+  align-items: center;
+  justify-content: center;
+  color: var(--muted);
+  background: var(--card);
+}
+
+.app-select-scroll-hint:hover {
+  color: var(--txt);
+}
+
 .app-select-viewport {
-  max-height: min(320px, var(--radix-select-content-available-height));
+  min-height: 0;
+  max-height: 320px;
   overflow: auto;
   padding: 4px;
   scrollbar-width: none;
@@ -701,6 +718,12 @@ textarea {
   cursor: pointer;
   outline: none;
   user-select: none;
+}
+
+.app-select-item > span:first-child {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  white-space: normal;
 }
 
 .app-select-item[data-highlighted] {

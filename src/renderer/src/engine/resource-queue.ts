@@ -3,6 +3,7 @@ import { create } from 'zustand'
 export interface ResourceTask {
   id: string
   key: string
+  ownerNodeId: string
   projectId: string
   label: string
   resource: string
@@ -18,6 +19,8 @@ export const useResourceQueue = create<{ tasks: ResourceTask[]; limits: Record<s
 )
 
 interface Entry {
+  suspended?: boolean
+  resume?: (acquired: boolean) => void
   task: ResourceTask
   resolve: (release: (() => void) | null) => void
 }
@@ -36,9 +39,16 @@ function drain(): void {
     const { task } = entry
     const limits = useResourceQueue.getState().limits
     const limit = limits[task.resource] ?? limits[task.resource.split(':')[0]] ?? 1
-    if (task.status !== 'queued' || (used.get(task.resource) ?? 0) >= limit) continue
+    if (entry.suspended || task.status !== 'queued' || (used.get(task.resource) ?? 0) >= limit)
+      continue
     task.status = 'running'
     used.set(task.resource, (used.get(task.resource) ?? 0) + 1)
+    if (entry.resume) {
+      const resumed = entry.resume
+      entry.resume = undefined
+      resumed(true)
+      continue
+    }
     let released = false
     entry.resolve(() => {
       if (released) return
@@ -49,6 +59,36 @@ function drain(): void {
     })
   }
   publish()
+}
+
+// Keep the node reservation but lend its slot to other jobs while a user decides.
+// Re-enter through the same limiter; never resume past cancellation/removal.
+export async function withReleasedSlot<T>(
+  projectId: string,
+  nodeId: string,
+  request: () => Promise<T | null>,
+  onCancel?: (listener: () => void) => () => void
+): Promise<T | null> {
+  const entry = entries.find(
+    ({ task }) => task.key === `${projectId}/${nodeId}` && task.status === 'running'
+  )
+  if (!entry) return null
+  entry.suspended = true
+  entry.task.status = 'queued'
+  drain()
+  const result = await request()
+  if (result === null || !entries.includes(entry)) return null
+  const off = onCancel?.(entry.task.cancel)
+  try {
+    if (!entries.includes(entry)) return null
+    return await new Promise<T | null>((resolve) => {
+      entry.resume = (acquired) => resolve(acquired ? result : null)
+      entry.suspended = false
+      drain()
+    })
+  } finally {
+    off?.()
+  }
 }
 
 export function setResourceLimit(resource: string, limit: number): void {
@@ -65,6 +105,7 @@ export function hasNodeTask(projectId: string, nodeId: string): boolean {
 export function acquireNodeResource(input: {
   projectId: string
   nodeId: string
+  ownerNodeId?: string
   label: string
   resource: string
   cancel: () => void
@@ -75,6 +116,7 @@ export function acquireNodeResource(input: {
     const task: ResourceTask = {
       id: crypto.randomUUID(),
       key,
+      ownerNodeId: input.ownerNodeId ?? input.nodeId,
       projectId: input.projectId,
       label: input.label,
       resource: input.resource,
@@ -83,7 +125,7 @@ export function acquireNodeResource(input: {
         input.cancel()
         if (task.status !== 'queued') return
         const index = entries.findIndex((entry) => entry.task === task)
-        if (index >= 0) entries.splice(index, 1)
+        if (index >= 0) entries.splice(index, 1)[0]?.resume?.(false)
         resolve(null)
         drain()
       }

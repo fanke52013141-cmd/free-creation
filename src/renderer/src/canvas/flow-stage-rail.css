@@ -18,6 +18,19 @@
   pointer-events: auto;
 }
 
+.flow-stage-rail > select {
+  flex: 0 1 210px;
+  min-width: 96px;
+  max-width: 25%;
+  min-height: 30px;
+  border: 1px solid var(--node-edge);
+  border-radius: 6px;
+  padding: 0 8px;
+  color: var(--txt);
+  background-color: var(--control-surface);
+  text-overflow: ellipsis;
+}
+
 .flow-stage-rail-track {
   display: flex;
   align-items: center;
@@ -179,9 +192,7 @@
   border-radius: 6px;
   border: none;
   background: var(--flow-primary-gradient);
-  position: fixed;
-  bottom: 58px;
-  right: 16px;
+  flex: 0 0 auto;
   color: var(--primary-ink);
   font-size: 12px;
   font-weight: 700;

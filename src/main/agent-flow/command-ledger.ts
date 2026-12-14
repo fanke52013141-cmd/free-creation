@@ -46,7 +46,7 @@ import {
   type FlowCommandPrepareResult,
   type FlowCommandGrant
 } from '../../shared/agent-flow/commands'
-import { nodeCommandIntentSignature, projectSemanticRevision } from './command-intent'
+import { nodeCommandIntentSignature, projectSemanticRevision, commandSettlementRevision } from './command-intent'
 import { FlowAssetStore } from './asset-store'
 import { assertFlowMediaInputLimit } from './image-assets'
 import { FlowAssetError } from '../../shared/agent-flow/assets'
@@ -65,6 +65,8 @@ interface Row {
   state: FlowCommandReceipt['state']
   receipt_json: string
   admitted: number
+  ever_admitted: number
+  settlement_revision: string | null
   /** M24：调用主体。既有行与所有内部调用默认 'internal'；外部端口创建的命令为 'external'。 */
   principal: 'internal' | 'external'
 }
@@ -105,20 +107,43 @@ export class FlowCommandLedger {
     this.assets = new FlowAssetStore(db, project)
   }
 
-  /** Startup is conservative: a lost renderer may have performed an effect. Keep occupancy. */
+  /** Only a never-admitted internal lease is provably unstarted after restart.
+   * resumeVideo resets admitted, so also fence on historical admission and on
+   * bound provider records from databases upgraded from an earlier version.
+   */
   recoverAbandoned(): FlowCommandReceipt[] {
     return this.db.transaction(() => {
-      const rows = this.db
-        .prepare("SELECT * FROM flow_commands WHERE state = 'pending' AND owner_session != ?")
-        .all(this.sessionId) as Row[]
-      return rows.map((row) =>
-        this.update(row, {
-          ...JSON.parse(row.receipt_json),
-          state: 'unknown',
-          code: 'FLOW_SESSION_LOST'
-        })
-      )
-    })()
+      const rows = this.db.prepare(`
+        SELECT c.*, CASE WHEN principal = 'internal' AND admitted = 0 AND ever_admitted = 0
+          AND NOT EXISTS (
+            SELECT 1 FROM tasks t WHERE t.project_id=c.project_id AND t.node_id=c.target_node_id
+            AND CASE WHEN json_valid(t.input) THEN json_extract(t.input,'$.flowCommandId')=c.command_id
+                     ELSE 1 END
+          ) THEN 1 ELSE 0 END AS unstarted
+        FROM flow_commands c
+        WHERE c.owner_session != ? AND (c.state='pending' OR (
+          c.state='unknown' AND principal='internal' AND admitted=0 AND ever_admitted=0
+        ))
+      `).all(this.sessionId) as Array<Row & { unstarted: number }>
+      return rows
+        .filter((row) => row.state === 'pending' || row.unstarted)
+        .map((row) =>
+          this.update(row, {
+            ...JSON.parse(row.receipt_json),
+            state: row.unstarted ? 'skipped' : 'unknown',
+            code: row.unstarted ? 'FLOW_NOT_STARTED' : 'FLOW_SESSION_LOST'
+          })
+        )
+    }).immediate()
+  }
+  /** A timer may outlive its renderer, project or original lease. */
+  pendingPhase(input: CommandLease): 'admission' | 'execution' | null {
+    const row = this.db.prepare(
+      "SELECT admitted FROM flow_commands WHERE project_id=? AND command_id=? AND lease_id=? AND owner_session=? AND state='pending'"
+    ).get(input.projectId, input.commandId, input.leaseId, this.sessionId) as
+      | { admitted: number }
+      | undefined
+    return row ? (row.admitted ? 'execution' : 'admission') : null
   }
   loseRenderer(): FlowCommandReceipt[] {
     return this.db.transaction(() => {
@@ -698,7 +723,7 @@ export class FlowCommandLedger {
       }
       this.db
         .prepare(
-          'INSERT INTO flow_commands(project_id, command_id, signature, command_json, target_node_id, task_id, lease_id, owner_session, run_id, state, receipt_json, created_at, principal) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+          'INSERT INTO flow_commands(project_id, command_id, signature, command_json, target_node_id, task_id, lease_id, owner_session, run_id, state, receipt_json, created_at, principal, settlement_revision) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
         )
         .run(
           command.projectId,
@@ -713,7 +738,8 @@ export class FlowCommandLedger {
           'pending',
           JSON.stringify(receipt),
           Date.now(),
-          principal
+          principal,
+          commandSettlementRevision(project, command)
         )
       const wait = savedShape(project, command.targetNodeId).props.nodeType === 'composite'
         ? findCompositeCommandWait(this.db, command.projectId, command.taskId, command.targetNodeId)
@@ -726,6 +752,7 @@ export class FlowCommandLedger {
         if (!humanSubmissions[wait.stepKey]) fail('HUMAN_WAIT_SUBMISSION_INVALID', 'composite-resume')
         grant.compositeResume = {
           resumeRunId: wait.runId,
+          resumeWaitRevision: wait.revision,
           completedSteps: Object.keys(stepOutputs),
           stepOutputs,
           humanSubmissions
@@ -755,7 +782,7 @@ export class FlowCommandLedger {
       if (!task || ['submitted', 'running'].includes(task.status)) return null
       this.db
         .prepare(
-          "UPDATE flow_commands SET state='pending',admitted=0,owner_session=? WHERE project_id=? AND command_id=?"
+          "UPDATE flow_commands SET state='pending',admitted=0,ever_admitted=1,owner_session=? WHERE project_id=? AND command_id=?"
         )
         .run(this.sessionId, command.projectId, command.commandId)
       this.update(row, { ...JSON.parse(row.receipt_json), state: 'pending', code: undefined })
@@ -784,9 +811,10 @@ export class FlowCommandLedger {
       fail('FLOW_TASK_BUDGET_EXHAUSTED', 'admission')
     this.authorize(command, this.file(input.projectId))
     for (const entry of command.inputs) this.assets.resolveInputs(command.projectId, entry.assets)
-    this.db
-      .prepare('UPDATE flow_commands SET admitted = 1 WHERE project_id = ? AND command_id = ?')
-      .run(input.projectId, input.commandId)
+    const admission = this.db.prepare(
+      "UPDATE flow_commands SET admitted=1, ever_admitted=1 WHERE project_id=? AND command_id=? AND owner_session=? AND lease_id=? AND state='pending' AND admitted=0"
+    ).run(input.projectId, input.commandId, this.sessionId, input.leaseId)
+    if (admission.changes !== 1) fail('FLOW_LEASE_REJECTED', 'lease')
   }
   abortUnstarted(raw: CommandLease): FlowCommandReceipt {
     const input = CommandLeaseSchema.parse(raw),
@@ -831,7 +859,7 @@ export class FlowCommandLedger {
       if (receipt.code === 'FLOW_EXTERNAL_ABANDONED' && row.state === 'skipped') return receipt
       if (row.state !== 'pending' && row.state !== 'unknown')
         fail('FLOW_COMMAND_NOT_PENDING', 'abandon')
-      if (row.admitted !== 0) fail('FLOW_COMMAND_ALREADY_ADMITTED', 'abandon')
+      if (row.admitted !== 0 || row.ever_admitted !== 0) fail('FLOW_COMMAND_ALREADY_ADMITTED', 'abandon')
       return this.update(row, {
         ...receipt,
         state: 'skipped',
@@ -852,33 +880,32 @@ export class FlowCommandLedger {
         const command = JSON.parse(row.command_json) as NodeExecuteCommand
         phase = 'saved-project'
         const project = this.file(input.projectId)
-        if (projectSemanticRevision(project) !== command.expectedSemanticRevision)
-          fail('FLOW_REVISION_CONFLICT', 'saved-revision')
         if (
-          command.parentDeadlineAt !== undefined &&
-          Date.now() >= command.parentDeadlineAt
+          projectSemanticRevision(project) !== command.expectedSemanticRevision &&
+          (!row.settlement_revision ||
+            commandSettlementRevision(project, command) !== row.settlement_revision)
         )
-          return this.update(row, {
-            ...previous,
-            state: row.admitted === 1 ? 'unknown' : 'skipped',
-            code:
-              row.admitted === 1
-                ? 'FLOW_TASK_BUDGET_EXHAUSTED_OUTCOME_UNKNOWN'
-                : 'FLOW_TASK_BUDGET_EXHAUSTED',
-            outputRefs: []
-          })
-        if (this.taskStopped(input.projectId, command.taskId, command.parentCoordinatorTaskId))
-          return this.update(row, {
-            ...previous,
-            state: row.admitted === 1 ? 'unknown' : 'skipped',
-            code:
-              row.admitted === 1
-                ? 'FLOW_TASK_STOPPED_OUTCOME_UNKNOWN'
-                : 'FLOW_TASK_STOPPED_BEFORE_ADMISSION',
-            outputRefs: []
-          })
-        phase = 'saved-run'
+          fail('FLOW_REVISION_CONFLICT', 'saved-revision')
+        const expired = command.parentDeadlineAt !== undefined && Date.now() >= command.parentDeadlineAt
+        const stopped = this.taskStopped(input.projectId, command.taskId, command.parentCoordinatorTaskId)
         const shape = savedShape(project, command.targetNodeId)
+        const saved = shape.meta?.nodeRun as { runId?: string } | undefined
+        const localFact =
+          row.admitted === 1 &&
+          shape.props.nodeType === 'processor' &&
+          saved?.runId === row.run_id &&
+          ['success', 'failed', 'cancelled', 'skipped'].includes(readStoredNodeRunStatus(saved) ?? '')
+        if ((expired || stopped) && !localFact) {
+          const uncertain = row.admitted === 1 || row.ever_admitted === 1
+          const cause = expired ? 'FLOW_TASK_BUDGET_EXHAUSTED' : 'FLOW_TASK_STOPPED'
+          return this.update(row, {
+            ...previous,
+            state: uncertain ? 'unknown' : 'skipped',
+            code: uncertain ? `${cause}_OUTCOME_UNKNOWN` : expired ? cause : 'FLOW_TASK_STOPPED_BEFORE_ADMISSION',
+            outputRefs: []
+          })
+        }
+        phase = 'saved-run'
         if (shape.props.nodeType === 'video') {
           const video = this.db
             .prepare(
@@ -1006,6 +1033,16 @@ export class FlowCommandLedger {
             const instance = HumanTaskInstanceSchema.safeParse(JSON.parse(String(shape.meta?.humanTask ?? 'null')))
             if (instance.success && instance.data.status === 'completed' && instance.data.handoffNote)
               receipt.handoffNote = instance.data.handoffNote
+          }
+          // A verified local result may close the lease, never publish after stop.
+          // Uncertain supplier side effects stay reserved in the branch above.
+          if (expired || stopped) {
+            return this.update(row, {
+              ...receipt,
+              state: expired ? 'failed' : 'cancelled',
+              code: expired ? 'FLOW_TASK_BUDGET_EXHAUSTED_RESULT_RECORDED' : 'FLOW_TASK_STOPPED_RESULT_RECORDED',
+              outputRefs: []
+            })
           }
           phase = 'output-version'
           receipt.outputRefs = outputPorts

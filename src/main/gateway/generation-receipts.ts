@@ -1,0 +1,208 @@
+import { createHash } from 'node:crypto'
+import type {
+  ImageEditInput,
+  ImageGenerateInput,
+  SpeechGenerateInput
+} from '../../shared/contracts'
+import type { MediaAsset, ProviderConfig } from '../../shared/types'
+import { canonicalFlowJson } from '../../shared/agent-flow/semantic-revision'
+import { emitGatewayEvent } from '../diagnostics/gateway-events'
+import { getDb } from '../store/db'
+import { getMediaAsset } from '../store/media.repo'
+import { GatewayError } from './factory'
+import { opaqueId } from './protocol-ids'
+
+type Request = ImageEditInput | ImageGenerateInput | SpeechGenerateInput
+type Operation = 'image.generate' | 'image.edit' | 'speech.synthesize'
+
+export interface RemoteReceipt {
+  taskId?: string
+  fileId?: string
+  referenceHashes?: string[]
+}
+
+export interface GenerationJournal {
+  original?: RemoteReceipt
+  reserve(): void
+  accepted(receipt: RemoteReceipt): void
+  rejected(): void
+}
+
+export const digest = (value: unknown): string =>
+  createHash('sha256').update(canonicalFlowJson(value)).digest('hex')
+
+const active = new Set<string>()
+
+/**
+ * Only unresolved intents occupy the queue. Identical requests after a complete
+ * batch are new work. Partial batches retain their completed media IDs. IDs,
+ * connection hashes and reference hashes only: no prompts, audio or signed URLs.
+ */
+export async function withGenerationReceipt(
+  operation: Operation,
+  input: Request,
+  provider: ProviderConfig,
+  execute: (journal?: GenerationJournal) => Promise<MediaAsset>
+): Promise<MediaAsset> {
+  // Low-level protocol probes have neither a node nor an intent to recover.
+  const scope = input.generation
+  if (!scope) return execute()
+  const { iteration, nodeId, index = 0, count = 1 } = scope
+  if (
+    !nodeId ||
+    !Number.isSafeInteger(index) ||
+    !Number.isSafeInteger(count) ||
+    index < 0 ||
+    count <= index ||
+    count > 100
+  )
+    throw new GatewayError('INVALID_INPUT', '无效的生成批次标识')
+  const batch =
+    'rg-' +
+    digest({
+      operation,
+      ...input,
+      diagnostics: undefined,
+      generation: { nodeId, count, loop: iteration?.loopId, item: iteration?.itemId }
+    })
+  const connection = digest([
+    provider.specId,
+    provider.baseURL,
+    provider.apiKey,
+    provider.headers ?? {}
+  ])
+  const id = batch + ':' + index
+  const db = getDb()
+  if (active.has(id)) throw new GatewayError('TASK_IN_FLIGHT', '该生成任务正在执行，请等待原任务')
+  active.add(id)
+  try {
+    const row = db
+      .prepare('SELECT input, output, status FROM tasks WHERE id=? AND project_id=? AND kind=?')
+      .get(id, input.projectId, operation) as
+      { input: string; output: string | null; status: string } | undefined
+    let original: RemoteReceipt | undefined
+    if (row) {
+      const saved = JSON.parse(row.input) as { connection: string; receipt?: RemoteReceipt }
+      if (saved.connection !== connection)
+        throw new GatewayError('PROVIDER_DRIFTED', '原生成任务尚未取回，请恢复原供应商连接后核对')
+      if (row.status === 'success' && row.output) {
+        const asset = getMediaAsset(JSON.parse(row.output).mediaId)
+        if (asset?.path.startsWith('projects/' + input.projectId + '/media/')) return asset
+        throw new GatewayError('MEDIA_NOT_FOUND', '批次中已完成的素材不存在，未重复提交')
+      }
+      original = saved.receipt
+      if (!original || (!opaqueId(original.taskId) && !opaqueId(original.fileId)))
+        throw new GatewayError(
+          'TASK_OUTCOME_UNKNOWN',
+          '原生成请求结果不明且缺少任务号，请到原供应商核对，未重复提交'
+        )
+    }
+    // Only a durable receipt may be exposed as safe to reconcile. A lost POST
+    // before its receipt is always ambiguous, including timeouts and 5xx responses.
+    let reserved = false
+    let recoverable = Boolean(original)
+    let rejected = false
+    if (original)
+      emitGatewayEvent('task.control.started', '按原任务回执恢复取回', undefined, {
+        upstreamTaskId: original.taskId,
+        attributes: { operation, state: 'resuming' }
+      })
+    const journal: GenerationJournal = {
+      original,
+      reserve() {
+        const now = Date.now()
+        const inserted = db
+          .prepare(
+            `INSERT INTO tasks
+          (id,provider_id,model_id,node_id,project_id,kind,status,input,attempts,created_at,updated_at)
+          VALUES (?,?,?,?,?,?,'submitted',?,0,?,?) ON CONFLICT DO NOTHING`
+          )
+          .run(
+            id,
+            input.providerId,
+            input.modelId,
+            nodeId,
+            input.projectId,
+            operation,
+            JSON.stringify({ connection }),
+            now,
+            now
+          )
+        if (inserted.changes !== 1)
+          throw new GatewayError('TASK_IN_FLIGHT', '原生成任务已被接管，未重复提交')
+        reserved = true
+      },
+      accepted(receipt) {
+        const changed = db
+          .prepare(
+            "UPDATE tasks SET input=?,status='running',updated_at=? WHERE id=? AND status='submitted'"
+          )
+          .run(JSON.stringify({ connection, receipt }), Date.now(), id)
+        if (changed.changes !== 1)
+          throw new GatewayError('TASK_OUTCOME_UNKNOWN', '任务回执未能保存，请核对原任务')
+        recoverable = true
+        if (operation === 'speech.synthesize')
+          emitGatewayEvent('model.request.accepted', '配音任务回执已保存', undefined, {
+            upstreamTaskId: receipt.taskId,
+            attributes: { operation, state: 'accepted' }
+          })
+      },
+      rejected() {
+        db.prepare("DELETE FROM tasks WHERE id=? AND status IN ('submitted','running')").run(id)
+        rejected = true
+      }
+    }
+    const asset = await execute(journal).catch((error: unknown) => {
+      if (original)
+        emitGatewayEvent('task.control.completed', '原单取回未完成', undefined, {
+          upstreamTaskId: original.taskId,
+          status: 'failed',
+          attributes: { operation, state: rejected ? 'failed' : 'unknown' }
+        })
+      const detail =
+        error instanceof GatewayError
+          ? error.message
+          : error instanceof Error && error.message.includes('不一致')
+            ? '原任务回执或结果标识不一致'
+            : '未能确认上游响应或产物'
+      if (rejected) throw new GatewayError('GENERATION_REJECTED', detail)
+      if (recoverable)
+        throw new GatewayError(
+          'TASK_RECOVERABLE',
+          detail + '；原任务号已保留，按原输入再次执行只取回此任务'
+        )
+      if (reserved)
+        throw new GatewayError(
+          'TASK_OUTCOME_UNKNOWN',
+          detail + '；未确认受理结果，请先到供应商核对'
+        )
+      throw error
+    })
+    // One local transaction: a crash cannot leave a fully completed batch masking a new intent.
+    db.exec('SAVEPOINT complete_generation_receipt')
+    try {
+      db.prepare("UPDATE tasks SET output=?,status='success',updated_at=? WHERE id=?").run(
+        JSON.stringify({ mediaId: asset.id }),
+        Date.now(),
+        id
+      )
+      db.prepare(
+        `DELETE FROM tasks WHERE id GLOB ? AND status='success' AND
+        (SELECT count(*) FROM tasks WHERE id GLOB ? AND status='success')=?`
+      ).run(batch + ':*', batch + ':*', count)
+      db.exec('RELEASE complete_generation_receipt')
+    } catch (error) {
+      db.exec('ROLLBACK TO complete_generation_receipt; RELEASE complete_generation_receipt')
+      throw error
+    }
+    if (original)
+      emitGatewayEvent('task.control.completed', '原单取回完成', undefined, {
+        upstreamTaskId: original.taskId,
+        status: 'success',
+        attributes: { operation, state: 'success' }
+      })
+    return asset
+  } finally {
+    active.delete(id)
+  }
+}

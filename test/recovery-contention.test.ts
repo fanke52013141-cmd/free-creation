@@ -382,6 +382,10 @@ describe('C4 independent process recovery contention', () => {
         DROP TABLE composite_drafts;
         DROP TABLE composite_versions;
         DROP TABLE composite_capabilities;
+        DROP TABLE project_batch_commits;
+        DROP TABLE project_deletions;
+        ALTER TABLE flow_commands DROP COLUMN settlement_revision;
+        ALTER TABLE flow_commands DROP COLUMN ever_admitted;
         ALTER TABLE history_snapshots DROP COLUMN graph_json;
         ALTER TABLE flow_commands DROP COLUMN principal;
         ALTER TABLE model_connections DROP COLUMN agent_tool_calling_revision;

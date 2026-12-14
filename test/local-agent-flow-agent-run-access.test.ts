@@ -508,3 +508,88 @@ describe('flowAgent 运行控制', () => {
     expect(port.runs).toEqual([])
   })
 })
+
+it('A-01: matching in-flight controls reach the host once and cannot unlock competing writes', async () => {
+  const p = createProject('controls')
+  active = p.id
+  const q = { projectId: p.id, nodeId: 'shape:agent-1' }
+  const wait = Promise.withResolvers<unknown>()
+  const port = publishFakePort({
+    runReply: wait.promise,
+    inspectView: {
+      taskId: 'agent-task-1',
+      state: 'running',
+      waitKind: null,
+      waitRevision: 2,
+      decisions: 1,
+      tools: 1
+    }
+  })
+  const run = write('flowAgent.run', { ...q, action: 'start' })
+  await Promise.resolve()
+  await Promise.resolve()
+  expect(port.runs).toHaveLength(1)
+  const stale = await write('flowAgent.stop', { ...q, expectedTaskId: 'old' })
+  expect(stale.error?.code).toBe('RESUME_CONFLICT')
+  expect(port.stops).toHaveLength(0)
+  const blocked = await write('flowAgent.pause', { ...q, nodeId: 'shape:other' })
+  expect(blocked.error?.code).toBe('RESOURCE_BUSY')
+  const same = key()
+  const pause = await write('flowAgent.pause', q)
+  const expected = { ...q, expectedTaskId: 'agent-task-1' }
+  const stop = await write('flowAgent.stop', expected, same)
+  const replay = await write('flowAgent.stop', expected, same)
+  expect([pause.status, stop.status, replay.status]).toEqual([
+    'completed',
+    'completed',
+    'completed'
+  ])
+  expect(port.pauses).toEqual([q])
+  expect(port.stops).toEqual([q])
+  expect((await write('flowAgent.run', { ...q, action: 'start' })).error?.code).toBe(
+    'RESOURCE_BUSY'
+  )
+  wait.resolve({ task: taskView('cancelled'), refs: [], outputs: {} })
+  expect((await run).status).toBe('completed')
+  expect((await write('flowAgent.run', { ...q, action: 'start' })).status).toBe('completed')
+  expect(port.runs).toHaveLength(2)
+})
+
+it.each([1, 2, 64, 65, 128, 129])(
+  'A-15: keep the exact ordered set of %i references or reject it',
+  async (count) => {
+    const { agentReplyOutputProjection, agentOutputSetMatchesAssets } =
+      await import('../src/shared/agent-flow/agent-outputs')
+    const { CoordinationDecisionSchema } = await import('../src/shared/agent-flow/coordination')
+    const p = createProject('outputs')
+    active = p.id
+    const refs = Array.from({ length: count }, (_, i) => ({
+      assetId: 'a' + i,
+      versionId: 'v' + i,
+      sourceNodeId: 'node' + i,
+      sourcePortId: 'out-text'
+    }))
+    const values = refs.map((_, i) => ({ kind: 'text' as const, text: 'text' + i }))
+    const outputs = agentReplyOutputProjection(refs, values)
+    expect(CoordinationDecisionSchema.safeParse({ kind: 'finish', outputs: refs }).success).toBe(
+      count <= 128
+    )
+    publishFakePort({ runReply: { task: taskView('completed'), refs, outputs } })
+    const result = await write('flowAgent.run', {
+      projectId: p.id,
+      nodeId: 'shape:agent-1',
+      action: 'start'
+    })
+    if (count > 128) {
+      expect(result.error?.code).toBe('FLOW_AGENT_REPLY_INVALID')
+      expect(result.data).toBeUndefined()
+    } else {
+      expect(result.status).toBe('completed')
+      const data = result.data as { refs: typeof refs; outputs: typeof outputs }
+      expect(data.refs).toEqual(refs)
+      expect(data.outputs).toEqual(outputs)
+      if (count > 1)
+        expect(agentOutputSetMatchesAssets(data.outputs['out-json'], data.refs, values)).toBe(true)
+    }
+  }
+)

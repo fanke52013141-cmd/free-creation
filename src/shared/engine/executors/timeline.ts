@@ -323,6 +323,7 @@ export async function timelineExecutor(ctx: NodeExecutionContext): Promise<NodeE
           compose({
             projectId: ctx.projectId,
             nodeId: ctx.node.id,
+            ...(ctx.executionId ? { executionId: ctx.executionId } : {}),
             width: render.width,
             height: render.height,
             frameRate: data.frameRate,

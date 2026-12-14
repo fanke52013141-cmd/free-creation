@@ -39,6 +39,7 @@ function fixture(settings: Record<string, unknown> = {}) {
     }
   }
   const ctx = {
+    node: { id: 'chat-node', type: 'chat' },
     shape: { props: { text: JSON.stringify(data) } },
     inputs: new Map(),
     providers: [provider],

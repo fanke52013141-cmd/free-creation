@@ -81,6 +81,7 @@ async function execute(
   // request.runId 是外层（父）运行，用于父子关联。AF-07 续跑复用既有 runId。
   const resuming = Boolean(request.resumeRunId)
   const runId = request.resumeRunId ?? request.ownRunId ?? crypto.randomUUID()
+  const attemptId = crypto.randomUUID()
   if (request.signal?.cancelled) return { runId, status: 'failed', reason: '节点流运行已取消' }
   // W3 运行期守卫：递归、嵌套深度与展开预算与发布校验同口径拒绝。
   // 拒绝同样写入运行台账（failurePhase=runtime），保证可定位、可审计。
@@ -89,6 +90,8 @@ async function execute(
   const runContext = {
     chain: budget.chain,
     expandedNodes: budget.expandedNodes,
+    signal: request.signal,
+    onRemoteSubmission: request.onRemoteSubmission,
     ...(headless ? { headless: true } : {})
   }
   // request.runId 是外层（父）运行，用于父子关联。
@@ -96,36 +99,52 @@ async function execute(
   const completedSteps = new Set(request.completedSteps ?? [])
   const runtimeVersion = compositeRuntimeVersion(manifest)
   const runEditor = createRunEditor()
-  let ledgerStarted = false
+  let claimSent = false
   let ledgerFinished = false
   let successfulSteps = 0
   let failure: CompositeRunFailure | undefined
   // 记录因缺少输入等被跳过的内部节点，输出缺失时给出可定位的原因。
   const skippedNotes: string[] = []
-  const report = async (fn: () => Promise<unknown>): Promise<void> => {
-    try {
-      await fn()
-    } catch {
-      // 账本失败不能改变节点流业务结果（日志/存储降级）。
-    }
+  const confirm = async (
+    operation: () => Promise<{ ok: boolean; data?: unknown }>,
+    code: string
+  ): Promise<void> => {
+    const receipt = await operation().catch(() => null)
+    if (!receipt?.ok || receipt.data !== true) throw new Error(code)
   }
   const finish = async (
     status: 'completed' | 'failed' | 'cancelled',
-    options: { errorCode?: string; errorMessage?: string; failurePhase?: string } = {}
+    options: {
+      errorCode?: string
+      errorMessage?: string
+      failurePhase?: string
+      outputPorts?: Array<{ portId: string; kind: string }>
+      outputValues?: Record<string, unknown>
+    } = {}
   ): Promise<void> => {
-    if (!ledgerStarted || ledgerFinished) return
+    if (!claimSent || ledgerFinished) return
+    // 终态回执丢失时只核对，不再发起第二次写入，更不能重做节点。
     ledgerFinished = true
-    await report(() =>
-      window.api.composite.runFinish({
+    try {
+      await confirm(() => window.api.composite.runFinish({
         runId,
+        attemptId,
         status,
         ...options,
-        // W4 失败定位：失败时把内存 failure 的结构化节点/端口落库，
-        // 供 run.get/execute.wait 与桌面实例详情精确定位（一处覆盖所有失败点）。
         ...(status === 'failed' && failure?.nodeId ? { failureNodeId: failure.nodeId } : {}),
         ...(status === 'failed' && failure?.portId ? { failurePortId: failure.portId } : {})
-      })
-    )
+      }), 'COMPOSITE_FINISH_UNCONFIRMED')
+    } catch {
+      const checked = await window.api.composite.runGet?.(runId).catch(() => null)
+      const persisted = checked?.ok
+        ? (checked.data as { run?: { id: string; status: string; outputValues?: unknown } } | null)?.run
+        : undefined
+      if (persisted?.id !== runId || persisted.status !== status ||
+        (status === 'completed' &&
+          JSON.stringify(persisted.outputValues) !== JSON.stringify(options.outputValues))) {
+        throw new Error('COMPOSITE_FINISH_UNCONFIRMED：节点流终态未确认，请先核对运行记录，勿重复生成')
+      }
+    }
   }
   const rejectNestedManualGate = async (
     nodeId: string,
@@ -143,6 +162,9 @@ async function execute(
   const shapeByNode = new Map<string, TLShapeId>()
   try {
     const contentHash = await compositeContentHash(manifest)
+    // 领取已落盘但回执丢失时也需按 attemptId 清理，不能留下永远 running 的空壳。
+    // 若该行未认领成功或已被其他执行代接管，终态写入会被归属校验拒绝。
+    claimSent = true
     if (resuming) {
       const claimed = await window.api.composite.runStart({
         id: runId,
@@ -150,14 +172,16 @@ async function execute(
         capabilityId: manifest.capabilityId,
         capabilityVersion: manifest.version,
         contentHash,
+        attemptId,
+        resumeWaitRevision: request.resumeWaitRevision,
         resume: true
       })
       if (!claimed.ok || claimed.data !== true)
         return { runId, status: 'failed', reason: '节点流等待未满足或已被续跑', stepCount: 0 }
     } else {
-      await report(() =>
-        window.api.composite.runStart({
+      const registered = await window.api.composite.runStart({
           id: runId,
+          attemptId,
           projectId,
           capabilityId: manifest.capabilityId,
           capabilityVersion: manifest.version,
@@ -168,9 +192,13 @@ async function execute(
           ...(request.inputValues ? { inputValues: request.inputValues } : {}),
           ...(request.retryOf ? { retryOf: request.retryOf } : {})
         })
-      )
+      if (!registered.ok ||
+        (registered.data !== true && (registered.data as { id?: string } | null)?.id !== runId)) {
+        claimSent = false // 明确拒绝，没有取得执行代，不尝试写终态。
+        throw new Error('COMPOSITE_START_UNCONFIRMED')
+      }
     }
-    ledgerStarted = true
+    request.onAdmitted?.()
     if (budget.issue) {
       failure = { code: budget.issue.code, phase: 'runtime' }
       await finish('failed', {
@@ -460,10 +488,7 @@ async function execute(
       // 由外部 humanTask.submit 满足后经 composite.run.resume 续跑。
       if (nodeType === 'human-task') {
         const value = request.humanSubmissions?.[nodeId]
-        if (!value) {
-          await report(() => window.api.composite.runWait({ runId, stepKey: nodeId, nodeType }))
-          return { outcome: 'waiting' }
-        }
+        if (!value) return { outcome: 'waiting' }
         runEditor.updateShape({
           id: shapeId,
           type: 'node-card',
@@ -476,7 +501,7 @@ async function execute(
           }
         })
       }
-      const admitted = await window.api.composite.runStep({ runId, stepKey: nodeId, nodeType, status: 'running' })
+      const admitted = await window.api.composite.runStep({ runId, attemptId, stepKey: nodeId, nodeType, status: 'running' })
       if (!admitted.ok || admitted.data !== true)
         throw new Error('COMPOSITE_STEP_ADMISSION_UNCONFIRMED')
       const result = await runNodeManually(
@@ -494,6 +519,7 @@ async function execute(
           Record<string, unknown> | undefined
         const checkpoint = await window.api.composite.runStepOutput({
             runId,
+            attemptId,
             nodeId,
             nodeResult: typeof meta?.nodeResult === 'string' ? meta.nodeResult : null,
             ...(typeof meta?.nodeExtra === 'string' ? { nodeExtra: meta.nodeExtra } : {}),
@@ -501,32 +527,35 @@ async function execute(
             nodeRun: meta?.nodeRun ?? null
         }).catch((error) => ({ ok: false as const, error }))
         if (!checkpoint.ok || checkpoint.data !== true) {
-          await report(() =>
+          await confirm(() =>
             window.api.composite.runStep({
               runId,
+              attemptId,
               stepKey: nodeId,
               nodeType,
               status: 'failed',
               reason: 'COMPOSITE_STEP_CHECKPOINT_FAILED'
-            })
+            }), 'COMPOSITE_STEP_CHECKPOINT_UNCONFIRMED'
           )
           throw new Error('COMPOSITE_STEP_CHECKPOINT_UNCONFIRMED')
         }
       }
-      await report(() =>
+      await confirm(() =>
         window.api.composite.runStep({
           runId,
+          attemptId,
           stepKey: nodeId,
           nodeType,
           // W4：skipped 如实记账（此前误记 completed），跳过原因随步骤台账可查。
-          status:
-            result.status === 'failed'
+          status: request.signal?.cancelled
+            ? 'cancelled'
+            : result.status === 'failed'
               ? 'failed'
               : result.status === 'skipped'
                 ? 'skipped'
                 : 'completed',
           ...(result.reason ? { reason: result.reason } : {})
-        })
+        }), 'COMPOSITE_STEP_FINISH_UNCONFIRMED'
       )
       if (result.status === 'failed') {
         return { outcome: 'failed', reason: result.reason ?? `内部节点失败：${nodeId}` }
@@ -625,6 +654,11 @@ async function execute(
       return { runId, status: 'failed', reason: firstFailure.reason, failure, stepCount: successfulSteps }
     }
     if (waitingStepKey) {
+      // 所有已准入的兄弟都已写完检查点并结算，此时才允许外部提交、领取下一代。
+      const stepKey = waitingStepKey
+      await confirm(() => window.api.composite.runWait({
+        runId, attemptId, stepKey, nodeType: 'human-task'
+      }), 'COMPOSITE_WAIT_UNCONFIRMED')
       return {
         runId,
         status: 'waiting',
@@ -638,15 +672,10 @@ async function execute(
       const legacyOutput = collectLegacyMediaOutput(manifest, runEditor, shapeByNode)
       if (legacyOutput) {
         const outputs = legacyMediaOutputValues(manifest, legacyOutput)
-        await report(() =>
-          window.api.composite.runFinish({
-            runId,
-            status: 'completed',
-            outputPorts: compositeOutputSummary(manifest, outputs),
-            outputValues: outputs
-          })
-        )
-        ledgerFinished = true
+        await finish('completed', {
+          outputPorts: compositeOutputSummary(manifest, outputs),
+          outputValues: outputs
+        })
         // 保持旧 GUI 的返回结构不变；公开输出映射只用于台账和 headless 读取。
         return {
           runId,
@@ -687,15 +716,10 @@ async function execute(
       })
       return { runId, status: 'failed', reason, failure, stepCount: successfulSteps }
     }
-    await report(() =>
-      window.api.composite.runFinish({
-        runId,
-        status: 'completed',
-        outputPorts: compositeOutputSummary(manifest, collected.outputs),
-        outputValues: collected.outputs
-      })
-    )
-    ledgerFinished = true
+    await finish('completed', {
+      outputPorts: compositeOutputSummary(manifest, collected.outputs),
+      outputValues: collected.outputs
+    })
     return {
       runId,
       status: 'done',
@@ -706,11 +730,18 @@ async function execute(
   } catch (error) {
     failure = { code: 'COMPOSITE_EXCEPTION', phase: 'runtime' }
     const reason = `节点流隔离执行异常：${error instanceof Error ? error.message : String(error)}`
-    await finish('failed', {
-      errorCode: failure.code,
-      errorMessage: reason,
-      failurePhase: 'runtime'
-    })
+    try {
+      await finish('failed', {
+        errorCode: failure.code,
+        errorMessage: reason,
+        failurePhase: 'runtime'
+      })
+    } catch {
+      return {
+        runId, status: 'failed', failure, stepCount: successfulSteps,
+        reason: '节点流终态未确认，请先核对运行记录，勿重复生成'
+      }
+    }
     return { runId, status: 'failed', reason, failure, stepCount: successfulSteps }
   } finally {
     if (!runEditor.isDisposed) runEditor.dispose()

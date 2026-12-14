@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
 import { createShapeId, Tldraw, useValue, type Editor, type TLShapeId } from 'tldraw'
+import { disposePortOcclusionIndex, mountPortOcclusionIndex } from '../canvas/port-occlusion-index'
+import { localTldrawAssets } from '../canvas/tldraw-assets'
 import type { CompositeCapabilitySummary } from '@shared/composite/types'
 import type { CompositeManifest } from '@shared/composite/manifest'
 import type { CanvasEdge } from '@shared/types'
@@ -42,7 +44,7 @@ import type { ConnectionFrom } from '../stores/connection'
 import { toast } from '../stores/toast'
 
 import { templatePayloadFromGraph, useWorkflowStore, type WorkflowTemplate } from '../stores/workflow'
-import { topNotice } from '../stores/topNotice'
+import { topNotice, useTopNoticeStore } from '../stores/topNotice'
 import { buildCompositeManifestFromEditor, resolveCompositeEditorManifestCache } from './editor-manifest'
 import {
   applyCompositeEditorPolicy,
@@ -214,7 +216,9 @@ export function CompositeCanvasEditor({
   const [saveGraph, setSaveGraph] = useState<{ plan: InputPlanGraph; graph: ReturnType<typeof deriveGraph>; internalIds: ReadonlyMap<string, string> } | null>(null)
   const planGraph = saveGraph?.plan
   const internalIdByShape = useRef(new Map<string, string>())
-  const initialized = useRef(false)
+  const initialized = useRef<Editor | null>(null)
+  const [loadedManifestEditor, setLoadedManifestEditor] = useState<Editor | null>(null)
+  const readyEditor = target.kind === 'template' ? editor : loadedManifestEditor
   const loadingManifest = useRef(false)
   const flyoutTimer = useRef<number | null>(null)
   // 与主画布一致：二级菜单鱼眼特效 + 从二级菜单直接拖出节点。
@@ -375,8 +379,8 @@ export function CompositeCanvasEditor({
   }, [editor, base, loadPublishedBaseline])
 
   useEffect(() => {
-    if (!editor || initialized.current) return
-    initialized.current = true
+    if (!editor || initialized.current === editor) return
+    initialized.current = editor
     if (target.kind === 'template') {
       // 条目按「铺到画布」同一条路径载入：节点属性、媒体清空与旧连线的端口推断都与
       // 画布套用一致——编辑页里看到的就是套用后的样子。不能照搬 manifest 的载入方式：
@@ -384,21 +388,47 @@ export function CompositeCanvasEditor({
       addNodeLibraryEntry(editor, target.template, false)
       resetViewport(editor)
     } else if (base) {
-      void loadManifestIntoEditor(editor, base).catch(reportLoadFailure)
-    }
-    // 初始化完成后才监听用户改动，避免把恢复快照本身记为未保存修改。
-    const unsubscribeDirty = editor.store.listen(() => {
-      if (loadingManifest.current) return
-      setDirty(true)
-    }, {
-      scope: 'document',
-      source: 'user'
-    })
-    return () => {
-      unsubscribeDirty()
+      void loadManifestIntoEditor(editor, base)
+        .then(() => {
+          if (!editor.isDisposed) setLoadedManifestEditor(editor)
+        })
+        .catch(reportLoadFailure)
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps -- 仅在编辑器首次挂载时铺一次初始快照
   }, [editor])
+
+  useEffect(() => {
+    if (!editor) return
+    mountPortOcclusionIndex(editor)
+    return () => { disposePortOcclusionIndex(editor) }
+  }, [editor])
+
+  // store.listen 在订阅时先刷新积压事件。等异步铺图真正完成后再订阅，
+  // 单靠 loading 标记挡不住下一帧才到达的初始化事件。
+  useEffect(() => {
+    if (!readyEditor || readyEditor !== editor) return
+    return editor.store.listen(() => {
+      if (!loadingManifest.current) setDirty(true)
+    }, { scope: 'document', source: 'user' })
+  }, [editor, readyEditor])
+
+  // 仅在仍处于初始视图时随窗口重排，用户已平移或缩放后不抢相机。
+  useEffect(() => {
+    if (!editor || readyEditor !== editor || dirty) return
+    let initial = editor.getCamera()
+    const observer = new ResizeObserver(() => {
+      if (editor.isDisposed) return
+      const camera = editor.getCamera()
+      if (camera.z !== 1 || camera.x !== initial.x || camera.y !== initial.y) {
+        observer.disconnect()
+        return
+      }
+      resetViewport(editor)
+      initial = editor.getCamera()
+    })
+    observer.observe(editor.getContainer())
+    return () => observer.disconnect()
+  }, [editor, readyEditor, dirty])
 
   // 退出编辑时关闭节点面板，避免契约面板状态泄漏回主画布。
   useEffect(() => () => useNodePanelStore.getState().close(), [])
@@ -688,7 +718,7 @@ export function CompositeCanvasEditor({
       if (built.peeledShapes.length) editor.deleteShapes(built.peeledShapes)
       setSaveGraph(null)
       setDirty(false)
-      topNotice('已保存，下次编辑会自动恢复')
+      topNotice('草稿已保存，下次编辑会自动恢复')
       return built.manifest
     } catch (cause) {
       const message = cause instanceof Error ? cause.message : String(cause)
@@ -721,6 +751,8 @@ export function CompositeCanvasEditor({
   // 发布前完整校验，失败时在当前保存面板保留已填写的内容。
   const publish = async (): Promise<void> => {
     if (!editor || !capability) return
+    const notice = useTopNoticeStore.getState()
+    if (notice.msg === '草稿已保存，下次编辑会自动恢复') notice.clear()
     setBusy(true)
     setIssues([])
     try {
@@ -855,6 +887,7 @@ export function CompositeCanvasEditor({
         <div className="composite-canvas-workspace">
         <div className="composite-canvas-stage">
           <Tldraw
+            assetUrls={localTldrawAssets}
             shapeUtils={[NodeCardUtil, CarrierArrowUtil, BackdropShapeUtil]}
             components={EMPTY_COMPONENTS as never}
             onMount={(instance) => {
@@ -1054,6 +1087,11 @@ export function CompositeCanvasEditor({
       {planGraph && (
         <ModalShell size="l" className="wf-save-modal" title="保存节点流" ariaLabel="保存节点流" bodyClassName="scrollbar-hidden" onClose={() => !busy && setSaveGraph(null)}
           closeOnEscape={!busy} closeOnOverlay={!busy}
+          footerLeft={issues.length > 0 && (
+            <div className="modal-error wf-save-feedback" role="alert">
+              {[...new Set(issues)].map((message) => <p key={message}>{message}</p>)}
+            </div>
+          )}
           footer={<>
             <button type="button" className={modalBtn('secondary')} disabled={busy} onClick={() => setSaveGraph(null)}>返回编辑</button>
             <button type="button" className={modalBtn('secondary')} disabled={busy}
@@ -1091,9 +1129,6 @@ export function CompositeCanvasEditor({
               </section>
             )}
             {savePreview?.notes.map((message) => <p className="wf-warning" key={message}>{message}</p>)}
-            {issues.length > 0 && (
-              <div className="modal-error" role="alert">{[...new Set(issues)].map((message) => <p key={message}>{message}</p>)}</div>
-            )}
           </div>
         </ModalShell>
       )}

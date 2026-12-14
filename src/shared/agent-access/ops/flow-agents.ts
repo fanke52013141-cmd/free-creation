@@ -1,9 +1,9 @@
 import { HumanTaskValueSchema } from '../../agent-flow/node-contracts'
 import { HandoffNoteSchema } from '../../agent-flow/stage-contracts'
 import { z } from 'zod'
-import { identifier, nodeId, project, MODEL_RESPONSE_TIMEOUT_MS } from './common'
+import { identifier, nodeId, project, MODEL_RESPONSE_TIMEOUT_MS, INTERACTIVE_RESPONSE_TIMEOUT_MS } from './common'
 import { FlowDefinitionSchema } from '../../agent-flow/flow-definition'
-import { FlowGraphSchema } from '../../agent-flow/flow-graph'
+import { AGENT_FLOW_MAX_ACTIVE_MS, FlowGraphSchema } from '../../agent-flow/flow-graph'
 import { CollaborationActorSchema } from '../../agent-flow/desktop-tasks'
 import { capabilityDescriptorDtoSchema } from '../../agent-flow/capability-catalog'
 
@@ -510,7 +510,7 @@ export const FLOW_AGENTS_OPERATIONS = {
     effect: 'write',
     idempotent: false,
     destructive: false,
-    cost: 'none',
+    cost: 'possible',
     // submit / accepted=true 是人工决定：返回前等人在 GUI 点「允许」。
     interactive: true,
     description:
@@ -539,6 +539,8 @@ export const FLOW_AGENTS_OPERATIONS = {
     idempotent: false,
     destructive: false,
     cost: 'possible',
+    // A continue may wait for approval before using the full active budget.
+    responseTimeoutMs: INTERACTIVE_RESPONSE_TIMEOUT_MS + AGENT_FLOW_MAX_ACTIVE_MS,
     // action=continue 命中人工等待时，返回前等人在 GUI 点「允许继续」。
     interactive: true,
     description:
@@ -561,8 +563,8 @@ export const FLOW_AGENTS_OPERATIONS = {
     destructive: false,
     cost: 'none',
     description:
-      '请求暂停当前打开的 Agent 任务（下一次安全点生效）；任务不存在如实返回 NOT_FOUND，不伪造暂停结果',
-    input: project.extend({ nodeId }).strict()
+      '请求暂停当前打开的 Agent 任务（下一次安全点生效）；任务不存在如实返回 NOT_FOUND，不伪造暂停结果；可带 expectedTaskId 防止误停替代任务',
+    input: project.extend({ nodeId, expectedTaskId: flowId.optional() }).strict()
   },
   'flowAgent.stop': {
     effect: 'write',
@@ -570,8 +572,8 @@ export const FLOW_AGENTS_OPERATIONS = {
     destructive: true,
     cost: 'none',
     description:
-      '停止当前打开的 Agent 任务（与 GUI 停止按钮同一宿主方法）；调用后的终态仍以 flowAgent.inspect 读取的账本事实为准',
-    input: project.extend({ nodeId }).strict()
+      '停止当前打开的 Agent 任务（与 GUI 停止按钮同一宿主方法）；调用后的终态仍以 flowAgent.inspect 读取的账本事实为准；可带 expectedTaskId 绑定原任务',
+    input: project.extend({ nodeId, expectedTaskId: flowId.optional() }).strict()
   },
   // F8 历史兼容：内置上帝 Agent（role=builder）已退役，新外部建图统一走 graph.patch.propose / graph.patch.confirm。
   'flowAgent.build.inspect': {
@@ -1121,7 +1123,7 @@ export const FLOW_AGENTS_OUTPUTS = {
       nodeId,
       task: flowTaskView,
       /** 本次运行产生的固定资产引用（结构与宿主持有的一致，外部只读）。 */
-      refs: z.array(z.json()).max(64),
+      refs: z.array(z.json()).max(128),
       /** out-text / out-json 等端口产物（只读投影，不改画布）。 */
       outputs: z.record(z.string(), z.json())
     })

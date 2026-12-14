@@ -266,17 +266,17 @@ describe('异步网关等待器', () => {
     expect(videoCancel).toHaveBeenCalledWith('task-cancel', undefined)
   })
 
-  it('waitForVideo 31 分钟兜底超时（大于网关 30 分钟上限）放弃等待前先补偿取消远端任务（R-01）', async () => {
+  it('waitForVideo 兜底预算包含下载与落库，观察超时不伪造用户取消（GW13）', async () => {
     const videoCancel = vi.fn().mockResolvedValue({ ok: true })
     installGateway({
       videoTask: vi.fn().mockResolvedValue({ ok: true, data: { status: 'running' } }),
       videoCancel
     })
     const pending = waitForVideo('task-timeout', { cancelled: false })
-    const rejected = expect(pending).rejects.toThrow('视频生成等待超时（31 分钟仍无结果）')
-    await vi.advanceTimersByTimeAsync(31 * 60 * 1000)
+    const rejected = expect(pending).rejects.toThrow('视频生成等待超时，请核对原任务；后台任务未主动取消')
+    await vi.advanceTimersByTimeAsync(105 * 60 * 1000)
     await rejected
-    expect(videoCancel).toHaveBeenCalledWith('task-timeout', undefined)
+    expect(videoCancel).not.toHaveBeenCalled()
   })
 })
 
@@ -397,17 +397,20 @@ describe('chat / audio / video executors with a mocked gateway', () => {
 
   it('script 执行器：取消早于 chatStart 返回时补偿取消远端任务（R-02）', async () => {
     const chatCancel = vi.fn().mockResolvedValue({ ok: true, data: true })
-    let resolveStart: (value: { ok: boolean; data: { taskId: string } }) => void = () => {}
+    let started!: () => void
+    const dispatched = new Promise<void>(resolve => { started = resolve })
+    let resolveStart!: (value: { ok: boolean; data: { taskId: string } }) => void
     installGateway({
-      chatStart: vi
-        .fn()
-        .mockImplementation(() => new Promise((resolve) => void (resolveStart = resolve))),
+      chatStart: vi.fn().mockImplementation(() => new Promise(resolve => {
+        resolveStart = resolve
+        started()
+      })),
       chatCancel,
       onEvent: vi.fn(() => () => undefined)
     })
     const { ctx } = makeContext('script', '', [provider('text')], '夜色中的码头，两人对峙。')
     const pending = scriptExecutor(ctx)
-    await vi.runAllTicks()
+    await dispatched // 恰在请求已发出、任务号尚未返回时停止，不依赖模型解析的微任务数。
     ctx.signal.cancelled = true
     await vi.advanceTimersByTimeAsync(500)
     // 迟到的 chatStart 返回：必须有人补偿取消，否则远端任务照常计费。
@@ -707,7 +710,12 @@ describe('chat / audio / video executors with a mocked gateway', () => {
 
   it('video executor：提交成功后取消 → 补偿取消远端任务再 skipped（R-01）', async () => {
     const videoCancel = vi.fn().mockResolvedValue({ ok: true, data: true })
-    const videoSubmit = vi.fn().mockResolvedValue({ ok: true, data: { taskId: 'video-cancel-me' } })
+    let submitted!: () => void
+    const dispatched = new Promise<void>(resolve => { submitted = resolve })
+    const videoSubmit = vi.fn().mockImplementation(() => {
+      submitted()
+      return Promise.resolve({ ok: true, data: { taskId: 'video-cancel-me' } })
+    })
     installGateway({
       videoSubmit,
       videoTask: vi.fn(),
@@ -720,7 +728,7 @@ describe('chat / audio / video executors with a mocked gateway', () => {
       '猫咪挥爪'
     )
     const pending = videoExecutor(ctx)
-    await vi.runAllTicks()
+    await dispatched
     // 取消恰好在 videoSubmit 返回之后、轮询开始之前抵达。
     ctx.signal.cancelled = true
     await expect(pending).resolves.toEqual({ status: 'skipped', reason: '已取消' })

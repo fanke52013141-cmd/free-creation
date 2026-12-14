@@ -1,6 +1,6 @@
 import { createShapeId, type Editor, type TLShapeId } from 'tldraw'
 import type { FlowAssetVersion, FlowAssetValue } from '@shared/agent-flow/assets'
-import { useSaveCoordinator } from '../stores/save-coordinator'
+import { waitForCanvasCommit } from '../stores/save-coordinator'
 import { getNodeType } from '../nodes/registry'
 import { markUndoPoint } from './history'
 import { findNodeContinuationPlacement } from './node-placement'
@@ -21,31 +21,8 @@ function nextAssetPosition(
   return findNodeContinuationPlacement({ source, existing, targetW: size.w, targetH: size.h })
 }
 
-/** flush() alone may return while an earlier save is still in flight. */
-export async function ensureCanvasSaved(): Promise<void> {
-  const state = useSaveCoordinator.getState()
-  if (!state.deps || state.phase === 'paused') throw new Error('当前画布无法保存')
-  state.markDirty()
-  await new Promise<void>((resolve, reject) => {
-    let unsubscribe = (): void => {}
-    const timeout = setTimeout(() => {
-      unsubscribe()
-      reject(new Error('等待画布保存超时，请重试'))
-    }, 15000)
-    const finish = (error?: Error): void => {
-      clearTimeout(timeout)
-      unsubscribe()
-      if (error) reject(error)
-      else resolve()
-    }
-    unsubscribe = useSaveCoordinator.subscribe((next) => {
-      if (next.phase === 'saved' && !next.inFlight && next.dirtyVersion === next.persistedVersion)
-        finish()
-      else if ((!next.inFlight && next.lastError) || next.phase === 'paused')
-        finish(new Error('画布保存失败或存在版本冲突'))
-    })
-    void state.flush()
-  })
+export async function ensureCanvasSaved(projectId?: string): Promise<void> {
+  await waitForCanvasCommit(projectId)
 }
 
 /** An ordinary text/JSON node with the existing immutable pinned-output protocol. */

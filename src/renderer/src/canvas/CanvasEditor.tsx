@@ -1,18 +1,19 @@
 import { admitHumanTaskSubmission } from '@shared/agent-flow/human-task-submission'
 import { WorkflowInputDialog } from './WorkflowInputDialog'
 import { WorkflowInputsDialog } from './WorkflowInputsDialog'
-import { requestWorkflowInput, requestWorkflowInputs } from '../stores/workflowInput'
+import { dismissWorkflowInputs, requestWorkflowInput, requestWorkflowInputs } from '../stores/workflowInput'
 import { reportCanvasFailure } from './canvas-diagnostics'
 import { ensureCanvasSaved } from './flow-asset-actions'
 import { readNodeRunHistory, readNodeRunRecord } from '../engine/runRecord'
 import { commitFlowBuild, commitFlowGraph } from './flow-build-actions'
 import { applyFlowLayout } from './flow-layout-apply'
 import { useAppStore } from '../stores/app'
-import { nodeSelectableText, nodeTextField } from './node-pointer-policy'
+import { nodeSelectableText, nodeTextField, ownsPanelAnchor } from './node-pointer-policy'
 import { ResourceInsertRequest } from '../library/ResourceInsertRequest'
 import { WorkflowSaveDialog } from './WorkflowSaveDialog'
 import { CompositeUpgradeDialog } from '../composite/CompositeUpgradeDialog'
 import { Tldraw, createShapeId, type Editor, type TLShapeId } from 'tldraw'
+import { localTldrawAssets } from './tldraw-assets'
 import 'tldraw/tldraw.css'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { ProjectMeta, MediaAsset, NodeTypeId } from '@shared/types'
@@ -30,6 +31,7 @@ import { BackdropShapeUtil } from './BackdropShape'
 import { syncBackdropLayouts } from './backdrop-layout'
 import { repairTldrawSnapshot } from './tldrawSnapshotRepair'
 import { NodeCreateMenu } from './NodeCreateMenu'
+import { copyNodes, duplicateNodes, pasteNodes, type NodeClipboard } from './node-clipboard'
 import { NodeContextMenu } from './NodeContextMenu'
 import { ConnectionLayer, PendingConnectionLayer } from './ConnectionLayer'
 import { CanvasBottomDock } from './CanvasMinimap'
@@ -67,7 +69,10 @@ import {
   tryConnectFromInput,
   createEdge
 } from './graph'
-import { mergeUnsavedLocalRecords, countRestorableRecords } from './external-reload'
+import { mergeUnsavedLocalRecords, type StoreSnapshotLike } from './external-reload'
+import { CanvasSaveSession } from './canvas-save-session'
+import { assertCanvasIdle } from './canvas-navigation'
+import { desktopOwner, registerDesktopTask, cancelDesktopTask } from './desktop-routing'
 import { NODE_PORT_OUTSET, NODE_PORT_SIZE } from './edge-geometry'
 import { assetNodeTypeFor } from './asset-node-type'
 import { planGraphPatch } from './graph-patch'
@@ -78,7 +83,7 @@ import { parseDirectorProject } from '../nodes/director-data'
 import { readNodeConfig } from './node-persistence'
 import { publishDirectorOutput } from './director-frame'
 import { toGraphView } from '@shared/agent-access/graph-ops'
-import { GUI_LOCAL_RUN_TASK_PREFIX } from '@shared/agent-access/desktop'
+import { watchCanvasActivity, installNodeRemoval } from './canvas-lifecycle'
 import type { AiProcessConfig } from '../engine/executors/aiProcess'
 import { markUndoPoint } from './history'
 import { collapseSelection } from './stack-collapse'
@@ -111,9 +116,7 @@ import {
   previewWorkflowInputs,
   runNodeManually,
   cancelFlowCommandExecution,
-  iterationBodyNodeIds,
-  isDocumentOutputNode,
-  isFreeLocalExecutionNode
+  workflowPaidReruns
 } from '../engine/executor'
 import { recoverRunningNodes } from '../engine/recoverVideoRuns'
 import {
@@ -133,7 +136,7 @@ import { routeCanvasWheel } from './canvas-wheel-routing'
 import { findPortNearPagePoint } from './edge-hit-math'
 import { disposeNodePageIndex, nodePageIndex } from './node-page-index'
 import { disposeNodeRunDurationIndex } from './node-run-duration-index'
-import { disposePortOcclusionIndex } from './port-occlusion-index'
+import { disposePortOcclusionIndex, mountPortOcclusionIndex } from './port-occlusion-index'
 import {
   canvasPerfPolicy,
   DEFAULT_POLICY,
@@ -370,9 +373,10 @@ export function CanvasEditor({
   const suppressNodePickRef = useRef(false)
   // 快照恢复失败后置位：跳过一切自动保存，避免把空画布写回覆盖原数据
   const restoreFailedRef = useRef(false)
+  const saveSession = useRef(new CanvasSaveSession())
+  const recoveryCleanup = useRef<(() => void) | null>(null)
   // SAVE_FAILED 提示节流：防抖保存持续失败（磁盘满/写锁）时 30 秒内只弹一次 toast，
   // 避免 800ms 防抖节奏的重复失败刷屏；保存成功后复位，新一轮失败立即可见。
-  const saveFailedToastAtRef = useRef(0)
   // 拉线到空白处松手：暂存连线来源，待菜单选定节点类型后自动连线（LibTV 交互）
   const pendingConnectRef = useRef<ConnectionFrom | null>(null)
   // 画布挂载前（tldraw 初始化完成前）的建节点请求：先排队，编辑器就绪后补建。
@@ -381,7 +385,7 @@ export function CanvasEditor({
     Array<{ type: NodeTypeId; screenX: number; screenY: number; preferredTargetPortId?: string }>
   >([])
   // 节点剪贴板：Ctrl+C / 右键「复制」暂存节点 props 与相对整体左上角的偏移，粘贴时按原布局重建
-  const clipboardRef = useRef<Array<{ props: NodeCardProps; dx: number; dy: number }> | null>(null)
+  const clipboardRef = useRef<NodeClipboard | null>(null)
   const pasteAtRef = useRef<((screenX: number, screenY: number) => Promise<void>) | null>(null)
   // 剪贴板节点数进入 React 状态，让「新建节点」菜单能响应式显示「粘贴」入口
   const [clipboardCount, setClipboardCount] = useState(0)
@@ -466,10 +470,17 @@ export function CanvasEditor({
   const [searchDestination, setSearchDestination] = useState<(SearchDestination & { selection: number }) | null>(null)
   // 节点右上角 info 图标显式打开的面板目标（选中不触发；对话节点→聊天，其余→契约窗）
   const nodePanelKind = useNodePanelStore((s) => s.kind)
+  const openSidePanel = (tab: SidePanelTab): void => {
+    // Dismiss the prior inspector on click, not on pointerdown: otherwise
+    // the toolbar jumps under the pointer and the intended click disappears.
+    const inspector = useNodePanelStore.getState()
+    if (inspector.kind === 'contract') inspector.close()
+    setPanelTab(tab)
+  }
   useEffect(() => {
     if (!panelTab && nodePanelKind !== 'contract') return
     const dismiss = (event: PointerEvent): void => {
-      if (!(event.target instanceof Element)) return
+      if (!(event.target instanceof Element) || ownsPanelAnchor(event.target)) return
       if (
         event.target.closest(
           '.side-panel, .node-contract-panel, .app-select-content, [role="dialog"], [role="alertdialog"]'
@@ -621,30 +632,8 @@ export function CanvasEditor({
     }
   }, [project.id, providers])
 
-  // EXT-04：把 GUI 本地运行占用同步给 main。复用既有 task-report 通道，不新增 preload/IPC。
-  // 外部 graph.patch / export / open 在 main 准入时据此 fail-closed；运行终态仍由公共执行器记录。
-  useEffect(() => {
-    const taskId = `${GUI_LOCAL_RUN_TASK_PREFIX}${project.id}`
-    let busy = useEngineStore.getState().phase !== 'idle'
-    const report = (next: boolean): void => {
-      window.api.reportLocalAgentTask?.({
-        taskId,
-        projectId: project.id,
-        status: next ? 'running' : 'completed'
-      })
-    }
-    report(busy)
-    const unsubscribe = useEngineStore.subscribe((state) => {
-      const next = state.phase !== 'idle'
-      if (next === busy) return
-      busy = next
-      report(next)
-    })
-    return () => {
-      unsubscribe()
-      report(false)
-    }
-  }, [project.id])
+  // EXT-04：从真实运行状态推导占用；编辑器解绑不是任务的完成回执。
+  useEffect(() => watchCanvasActivity(project.id), [project.id])
 
   // 调试钩子：本地验收脚本据此确定性地选择/读取画布状态（不参与业务逻辑）。
   useEffect(() => {
@@ -1077,7 +1066,7 @@ export function CanvasEditor({
     expectedGraphVersion: number
   } | null => {
     const editor = editorRef.current
-    if (!editor) return null
+    if (!editor || !saveSession.current.ready || restoreFailedRef.current) return null
     return {
       id: project.id,
       tldrawSnapshot: editor.store.getStoreSnapshot(),
@@ -1086,62 +1075,97 @@ export function CanvasEditor({
     }
   }
 
-  // 保存冲突时从磁盘重载最新数据：外部写入的 node-card/arrow 已同步进快照，
-  // 这里恢复快照即可让 Agent 的新增内容出现在画布上。
-  // 竞态保护：自动保存有 800ms 防抖，重载会把「本地已创建但未落盘」的节点吞掉
-  // （2026-09-06 模型接入审查实锤）。重载前先取本地 document 快照，把磁盘上没有的
-  // shape/binding/asset 记录并入磁盘快照后再加载；相机与选中态一并保留。
+  // Merge against the last acknowledged document, not the document seen before disk I/O.
   const reloadFromDisk = async (): Promise<void> => {
     const editor = editorRef.current
     if (!editor) return
-    const localDocument = editor.store.getStoreSnapshot('document')
-    const camera = editor.getCamera()
-    const selectedIds = editor.getSelectedShapeIds()
-    const res = await window.api.openProject(project.id)
-    if (editorRef.current !== editor || !res.ok || !res.data) return
+    const reloadId = ++saveSession.current.reloadId
+    const isCurrent = (): boolean =>
+      editorRef.current === editor && reloadId === saveSession.current.reloadId &&
+      useAppStore.getState().currentProject?.id === project.id
     try {
-      const repaired = repairTldrawSnapshot(res.data.tldrawSnapshot) as never as {
-        store: Record<string, unknown>
-      }
-      if (!repaired || !repaired.store) {
-        // 磁盘版本没有 tldraw 快照（外部创建或旧格式项目）：没有可合并的磁盘画布
-        // 内容，保留本地编辑并只对齐版本号，让下一次保存恢复正常落盘，而不是把
-        // 「无可合并快照」当成损坏进入永久暂停。
-        graphVersionRef.current = res.data.meta.graphVersion
-        restoreFailedRef.current = false
-        setSavePaused(false)
-        toast('磁盘版本未携带画布快照，已对齐版本号并恢复自动保存', 4000)
+      const res = await window.api.openProject(project.id)
+      if (!isCurrent()) return
+      if (!res.ok || !res.data || res.data.meta.id !== project.id) throw new Error('LOAD_FAILED')
+      const version = res.data.meta.graphVersion
+      if (version < graphVersionRef.current) return
+      // A reload cannot reset a still-running save. Its own conflict handler will retry.
+      if (useSaveCoordinator.getState().inFlight) {
+        await ensureCanvasSaved(project.id)
+        if (isCurrent()) void reloadFromDisk()
         return
       }
-      const merged = mergeUnsavedLocalRecords(
-        repaired,
-        localDocument as {
-          store: Record<string, unknown>
-        }
-      )
-      const restorable = countRestorableRecords(
-        repaired,
-        localDocument as { store: Record<string, unknown> }
-      )
+      const repaired = repairTldrawSnapshot(res.data.tldrawSnapshot) as StoreSnapshotLike | null
+      if (!repaired?.store) {
+        if (res.data.tldrawSnapshot || res.data.nodes.length || restoreFailedRef.current)
+          throw new Error('SNAPSHOT_MISSING')
+        graphVersionRef.current = version
+        saveSession.current.needsInitialization = true
+        useSaveCoordinator.getState().markDirty()
+        void useSaveCoordinator.getState().flush()
+        return
+      }
+      const disk = editor.store.migrateSnapshot(repaired as never)
+      const local = editor.store.getStoreSnapshot('document')
+      const summary = { changed: 0, conflicts: 0 }
+      const merged = mergeUnsavedLocalRecords(disk, local, saveSession.current.baseline, summary)
+      if (summary.conflicts > 0) {
+        const checkpoint = await window.api.workspace.saveSnapshot({
+          projectId: project.id,
+          snapshot: local,
+          nodeCount: editor.getCurrentPageShapes().filter((s) => s.type === 'node-card').length,
+          label: '外部更新冲突前的本地版本'
+        })
+        if (!isCurrent()) return
+        if (!checkpoint.ok || !checkpoint.data) throw new Error('CHECKPOINT_FAILED')
+        // Never apply a stale merge if a later edit arrived while the backup was written.
+        if (useSaveCoordinator.getState().inFlight ||
+            JSON.stringify(local.store) !== JSON.stringify(editor.store.getStoreSnapshot('document').store))
+          throw new Error('CHANGED_DURING_CHECKPOINT')
+        void import('../stores/history-snapshots').then(({ useHistorySnapshots }) => {
+          if (!isCurrent()) return
+          useHistorySnapshots.setState({ loaded: false })
+          void useHistorySnapshots.getState().load(project.id).catch(() => undefined)
+        })
+      }
+      const camera = editor.getCamera()
+      const selectedIds = editor.getSelectedShapeIds()
+      const wasInitialFailure = !saveSession.current.ready
       editor.store.loadStoreSnapshot(editor.store.migrateSnapshot(merged as never))
-      graphVersionRef.current = res.data.meta.graphVersion
-      // W8：重载成功即恢复自动保存。此前 restoreFailedRef 一旦置位整会话不清除，
-      // 用户在「重载成功」后依然处于静默不落盘状态（实测丢过整轮节点）。
+      graphVersionRef.current = version
+      saveSession.current.baseline = summary.changed ? disk : editor.store.getStoreSnapshot('document')
+      saveSession.current.ready = true
+      saveSession.current.needsInitialization = false
       restoreFailedRef.current = false
       setSavePaused(false)
-      // 相机与选中在 loadStoreSnapshot 中被重置，这里恢复重载前的视角
-      editor.setCamera(camera)
-      if (selectedIds.length > 0 && selectedIds.every((id) => editor.getShape(id))) {
-        editor.select(...selectedIds)
+      useSaveCoordinator.getState().reset(version)
+      if (wasInitialFailure) {
+        migrateLegacyImageGenNodes(editor)
+        migrateRetiredNodes(editor)
+        healOrphanTemplateMembers(editor)
+        removeUnsupportedCanvasShapes(editor)
+        migrateLegacyNodeSizes(editor)
       }
-      if (restorable > 0) {
-        toast(`已从磁盘重载，并保留了 ${restorable} 条未保存的新增内容`, 5000)
+      recoveryCleanup.current?.()
+      recoveryCleanup.current = recoverRunningNodes(editor, project.id)
+      editor.setCamera(camera)
+      if (selectedIds.length && selectedIds.every((id) => editor.getShape(id))) editor.select(...selectedIds)
+      if (summary.changed || saveSession.current.hasUncommittedDocument(editor)) {
+        useSaveCoordinator.getState().markDirty()
+        void useSaveCoordinator.getState().flush()
+      }
+      if (summary.conflicts) {
+        toast('发现同一内容的冲突，已在历史版本保留本地副本；冲突项采用磁盘版本', 6000)
+      } else if (summary.changed) {
+        toast(`已重载，并保留 ${summary.changed} 项未保存的新增内容、修改或删除`, 5000)
       } else {
-        toast('画布外有新的修改，已重新加载最新内容', 4000)
+        toast('已重新加载最新内容', 4000)
       }
     } catch {
+      if (!isCurrent()) return
       reportCanvasFailure(project.id, 'conflict-reload')
       restoreFailedRef.current = true
+      useSaveCoordinator.getState().setPaused(true)
       setSavePaused(true)
       toast('外部修改加载失败，已暂停自动保存，以防覆盖原有数据', 6000)
     }
@@ -1151,16 +1175,14 @@ export function CanvasEditor({
   // REVISION_CONFLICT 走重载恢复，不在此列。
   const reportSaveFailure = (reason: string): void => {
     reportCanvasFailure(project.id, 'save-feedback')
-    const now = Date.now()
-    if (now - saveFailedToastAtRef.current < SAVE_FAILED_TOAST_THROTTLE_MS) return
-    saveFailedToastAtRef.current = now
+    if (!saveSession.current.shouldWarn(SAVE_FAILED_TOAST_THROTTLE_MS)) return
     toast(`项目保存失败：${reason}，请检查磁盘空间后重试`, 6000)
   }
 
   useEffect(
     () =>
       window.api.onLocalAgentDesktopRequest?.((request) => {
-        if (request.action === 'open' || request.projectId !== project.id) return
+        if (desktopOwner(request.action) !== 'canvas' || request.projectId !== project.id) return
         void (async () => {
           try {
             if (Date.now() >= request.expiresAt) throw new Error('REQUEST_EXPIRED')
@@ -1232,8 +1254,7 @@ export function CanvasEditor({
               }
               if (saveTimerRef.current) clearTimeout(saveTimerRef.current)
               saveTimerRef.current = null
-              const preSave = useSaveCoordinator.getState()
-              if (preSave.dirtyVersion !== preSave.persistedVersion) await ensureCanvasSaved()
+              await ensureCanvasSaved(project.id)
               if (
                 editorRef.current !== editor ||
                 useAppStore.getState().currentProject?.id !== project.id
@@ -1416,8 +1437,7 @@ export function CanvasEditor({
               // 与 graph.patch 同一提交协议：落未保存内容 → 版本核对 → 准入 → 发布 → 保存屏障。
               if (saveTimerRef.current) clearTimeout(saveTimerRef.current)
               saveTimerRef.current = null
-              const preSave = useSaveCoordinator.getState()
-              if (preSave.dirtyVersion !== preSave.persistedVersion) await ensureCanvasSaved()
+              await ensureCanvasSaved(project.id)
               if (
                 editorRef.current !== editor ||
                 useAppStore.getState().currentProject?.id !== project.id
@@ -1498,8 +1518,7 @@ export function CanvasEditor({
               // flush 兜底（保存后计时器无存在意义）。
               if (saveTimerRef.current) clearTimeout(saveTimerRef.current)
               saveTimerRef.current = null
-              const preSave = useSaveCoordinator.getState()
-              if (preSave.dirtyVersion !== preSave.persistedVersion) await ensureCanvasSaved()
+              await ensureCanvasSaved(project.id)
               if (
                 editorRef.current !== editor ||
                 useAppStore.getState().currentProject?.id !== project.id
@@ -1586,8 +1605,7 @@ export function CanvasEditor({
               }
               if (saveTimerRef.current) clearTimeout(saveTimerRef.current)
               saveTimerRef.current = null
-              const preSave = useSaveCoordinator.getState()
-              if (preSave.dirtyVersion !== preSave.persistedVersion) await ensureCanvasSaved()
+              await ensureCanvasSaved(project.id)
               if (
                 editorRef.current !== editor ||
                 useAppStore.getState().currentProject?.id !== project.id
@@ -1669,8 +1687,7 @@ export function CanvasEditor({
               }
               if (saveTimerRef.current) clearTimeout(saveTimerRef.current)
               saveTimerRef.current = null
-              const preSave = useSaveCoordinator.getState()
-              if (preSave.dirtyVersion !== preSave.persistedVersion) await ensureCanvasSaved()
+              await ensureCanvasSaved(project.id)
               if (
                 editorRef.current !== editor ||
                 useAppStore.getState().currentProject?.id !== project.id
@@ -1781,8 +1798,7 @@ export function CanvasEditor({
               }
               if (saveTimerRef.current) clearTimeout(saveTimerRef.current)
               saveTimerRef.current = null
-              const preSave = useSaveCoordinator.getState()
-              if (preSave.dirtyVersion !== preSave.persistedVersion) await ensureCanvasSaved()
+              await ensureCanvasSaved(project.id)
               if (
                 editorRef.current !== editor ||
                 useAppStore.getState().currentProject?.id !== project.id
@@ -2028,49 +2044,26 @@ export function CanvasEditor({
                 replyFail('NODE_NOT_FOUND', missing[0])
                 return
               }
-              if (executeMode === 'subgraph') {
-                // 与 GUI 多选运行同一份重跑确认规则：付费上游需要显式确认，不静默计费。
-                const targets = new Set(executeNodeIds)
-                const required = new Set<string>(executeNodeIds)
-                const pending = [...executeNodeIds]
-                while (pending.length > 0) {
-                  const current = pending.pop()!
-                  for (const edgeItem of executeGraph.edges) {
-                    if (edgeItem.to.nodeId === current && !required.has(edgeItem.from.nodeId)) {
-                      required.add(edgeItem.from.nodeId)
-                      pending.push(edgeItem.from.nodeId)
-                    }
-                  }
-                }
-                const bodies = iterationBodyNodeIds(executeGraph)
-                const rerunPaid = [...required].filter((id) => {
-                  if (targets.has(id) || bodies.has(id)) return false
-                  const node = executeGraph.nodes.find((candidate) => candidate.id === id)
-                  return (
-                    node !== undefined &&
-                    !isDocumentOutputNode(node.type) &&
-                    !isFreeLocalExecutionNode(node.type)
-                  )
-                })
-                if (rerunPaid.length > 0 && !request.confirmPaidRerun) {
-                  replyFail('PAID_RERUN_CONFIRM_REQUIRED', `upstream=${rerunPaid.length}`)
-                  return
-                }
+              const rerunPaid = workflowPaidReruns(executeGraph, executeNodeIds, executeMode)
+              if (rerunPaid.length > 0 && !request.confirmPaidRerun) {
+                replyFail('PAID_RERUN_CONFIRM_REQUIRED', `upstream=${rerunPaid.length}`)
+                return
+              }
+              const task = registerDesktopTask(project.id, taskId)
+              if (!task) {
+                replyFail('TASK_ALREADY_RUNNING')
+                return
               }
               window.api.reportLocalAgentTask({
                 taskId,
                 projectId: project.id,
                 status: 'running'
               })
-              let sawStopping = false
-              const unsubscribe = useEngineStore.subscribe((state) => {
-                if (state.phase === 'stopping') sawStopping = true
-              })
               const reportTerminal = (
                 status: 'completed' | 'failed' | 'cancelled',
                 error?: string
               ): void => {
-                unsubscribe()
+                task.finish()
                 window.api.reportLocalAgentTask({
                   taskId,
                   projectId: project.id,
@@ -2090,10 +2083,12 @@ export function CanvasEditor({
                       // （gateway store 异步 load 完成后不会重注册）。执行时新鲜读取，
                       // 与 flow command 路径一致，避免组合内部模型节点拿到空目录。
                       useGatewayStore.getState().providers,
-                      executeNodeIds[0] as TLShapeId
+                      executeNodeIds[0] as TLShapeId,
+                      undefined, undefined, undefined,
+                      { inputs: request.inputs, confirmPaidRerun: request.confirmPaidRerun, abortSignal: task.signal }
                     )
                     if (result.status === 'done') outcome = 'completed'
-                    else if (sawStopping) outcome = 'cancelled'
+                    else if (task.signal.aborted) outcome = 'cancelled'
                     else {
                       outcome = 'failed'
                       failureReason = result.reason ?? '节点未执行'
@@ -2105,19 +2100,20 @@ export function CanvasEditor({
                       // 同上：执行时新鲜读取，避免闭包陈旧 providers。
                       useGatewayStore.getState().providers,
                       executeNodeIds as TLShapeId[],
-                      { inputs: request.inputs, confirmPaidRerun: request.confirmPaidRerun }
+                      { inputs: request.inputs, confirmPaidRerun: request.confirmPaidRerun, abortSignal: task.signal }
                     )
-                    const after = useEngineStore.getState()
-                    if (sawStopping || result === 'cancelled') outcome = 'cancelled'
-                    else if (result !== 'completed' || after.errors.length > 0) {
+                    if (result === 'cancelled' || (result !== 'completed' && task.signal.aborted))
+                      outcome = 'cancelled'
+                    else if (result !== 'completed') {
                       outcome = 'failed'
-                      failureReason = after.errors[0]?.reason ?? '子图执行失败'
+                      failureReason = '子图执行失败'
                     } else outcome = 'completed'
                   }
+                  task.committing()
                   // 终态前保存屏障：正式结果落盘后才报告 completed（保存失败如实报 failed）。
                   if (outcome === 'completed') {
                     try {
-                      await ensureCanvasSaved()
+                      await ensureCanvasSaved(project.id)
                     } catch (saveError) {
                       outcome = 'failed'
                       failureReason = `结果保存未完成：${saveError instanceof Error ? saveError.message : '保存失败'}`
@@ -2125,7 +2121,7 @@ export function CanvasEditor({
                   }
                   reportTerminal(outcome, failureReason)
                 } catch (error) {
-                  reportTerminal('failed', error instanceof Error ? error.message : '执行异常')
+                  reportTerminal(task.signal.aborted ? 'cancelled' : 'failed', error instanceof Error ? error.message : '执行异常')
                 }
               })()
               window.api.replyLocalAgentDesktop({
@@ -2136,18 +2132,31 @@ export function CanvasEditor({
               })
               return
             }
-            // ── F3 cancel-run：与顶栏停止按钮同一停止入口 ──
+            // F3：只通知对应任务。并行的单节点和子图不会互相取消。
             if (request.action === 'cancel-run') {
-              useEngineStore.getState().stop?.()
+              const cancelled = cancelDesktopTask(project.id, request.taskId)
               window.api.replyLocalAgentDesktop({
                 requestId: request.requestId,
                 projectId: project.id,
-                ok: true,
+                ok: cancelled,
+                ...(!cancelled ? { validated: true, errorCode: 'TASK_NOT_ACTIVE' } : {}),
                 graphVersion: graphVersionRef.current
               })
               return
             }
-            await ensureCanvasSaved()
+            if (request.action === 'flush') {
+              if (saveTimerRef.current) clearTimeout(saveTimerRef.current)
+              saveTimerRef.current = null
+              await ensureCanvasSaved(project.id)
+              if (editorRef.current !== editor || Date.now() >= request.expiresAt)
+                throw new Error('CANVAS_CHANGED')
+              window.api.replyLocalAgentDesktop({
+                requestId: request.requestId, projectId: project.id, ok: true,
+                graphVersion: graphVersionRef.current
+              })
+              return
+            }
+            await ensureCanvasSaved(project.id)
             if (
               editorRef.current !== editor ||
               useEditorStore.getState().editor !== editor ||
@@ -2262,9 +2271,11 @@ export function CanvasEditor({
             }
             // ── F2 关闭项目：先保存再回项目列表（与项目菜单"返回"同一动作）──
             if (request.action === 'close-project') {
+              assertCanvasIdle(project.id)
               if (saveTimerRef.current) clearTimeout(saveTimerRef.current)
               saveTimerRef.current = null
-              await ensureCanvasSaved()
+              await ensureCanvasSaved(project.id)
+              assertCanvasIdle(project.id)
               window.api.replyLocalAgentDesktop({
                 requestId: request.requestId,
                 projectId: project.id,
@@ -2275,24 +2286,8 @@ export function CanvasEditor({
               useAppStore.getState().setHome()
               return
             }
-            // ── 保存屏障（flush）：main 在外部写操作提交前要求"当前画布已落盘" ──
-            // 此前没有这个分支：未匹配的动作只会回当前已保存版本，于是"画布有未保存编辑"
-            // 时外部拿到的版本号与磁盘内容不一致（project.save/rename/export、固定资产提交、
-            // flow.command.dispatch 都会因此读到旧版本或被渲染器的 revision 校验拒绝）。
-            // 与 graph.patch 的 flush 语义一致：只落盘、不改图内容。
-            if (request.action === 'flush') {
-              if (saveTimerRef.current) clearTimeout(saveTimerRef.current)
-              saveTimerRef.current = null
-              const flushState = useSaveCoordinator.getState()
-              if (flushState.dirtyVersion !== flushState.persistedVersion) await ensureCanvasSaved()
-              window.api.replyLocalAgentDesktop({
-                requestId: request.requestId,
-                projectId: project.id,
-                ok: true,
-                graphVersion: graphVersionRef.current
-              })
-              return
-            }
+            if (request.action !== 'bind-skills' && request.action !== 'rename')
+              throw new Error('UNSUPPORTED_DESKTOP_ACTION')
             window.api.replyLocalAgentDesktop({
               requestId: request.requestId,
               projectId: project.id,
@@ -2312,13 +2307,13 @@ export function CanvasEditor({
   )
 
   const flushSave = (): void => {
-    if (restoreFailedRef.current) return
+    if (restoreFailedRef.current || !editorRef.current ||
+        useSaveCoordinator.getState().deps?.projectId !== project.id) return
     if (saveTimerRef.current) {
       clearTimeout(saveTimerRef.current)
       saveTimerRef.current = null
     }
     // T04：快照收集仍在本组件（需要 editorRef），保存事务与状态迁移全在协调器。
-    useSaveCoordinator.getState().markDirty()
     void useSaveCoordinator.getState().flush()
   }
 
@@ -2329,24 +2324,29 @@ export function CanvasEditor({
     // beforeunload 阶段无法可靠弹出 UI，因此「告诉用户」的方式是：下次打开项目时
     // 检测恢复副本并弹出选择（见 openProject 后的 hasRecoveryCopy 流程）。
     const onBeforeUnload = (): void => {
-      if (restoreFailedRef.current) return
+      if (restoreFailedRef.current || !editorRef.current || !saveSession.current.ready) return
+      if (!saveSession.current.pending && !saveSession.current.hasUncommittedDocument(editorRef.current)) return
       if (saveTimerRef.current) clearTimeout(saveTimerRef.current)
       saveTimerRef.current = null
       const input = collectSaveInput()
       if (!input) return
-      const res = window.api.saveProjectSync(input)
-      if (res && !res.ok && res.error.code === 'REVISION_CONFLICT') {
-        // F01：不再无锁覆盖。本地最后视图进恢复副本，磁盘版保持外部修改。
+      try {
+        const res = window.api.saveProjectSync(input)
+        if (res?.ok && res.data && Number.isSafeInteger(res.data.graphVersion) &&
+            res.data.graphVersion > input.expectedGraphVersion) return
+      } catch {
+        // Preserve the unacknowledged view under a different filename.
+      }
+      try {
         const copy = window.api.saveRecoveryCopySync(input)
         if (!copy?.ok || !copy.data) reportCanvasFailure(project.id, 'close-recovery-copy')
-      } else if (res && !res.ok) {
-        reportCanvasFailure(project.id, 'close-save')
+      } catch {
+        reportCanvasFailure(project.id, 'close-recovery-copy')
       }
     }
     window.addEventListener('beforeunload', onBeforeUnload)
     return () => {
       window.removeEventListener('beforeunload', onBeforeUnload)
-      flushSave()
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [project.id])
@@ -2356,29 +2356,49 @@ export function CanvasEditor({
   // 置于函数声明之后以满足 react-hooks 的声明序检查。
   useEffect(() => {
     useSaveCoordinator.getState().bind({
-      save: () => {
+      projectId: project.id,
+      getGraphVersion: () => graphVersionRef.current,
+      hasUncommittedDocument: () => saveSession.current.hasUncommittedDocument(editorRef.current),
+      save: async () => {
         const input = collectSaveInput()
-        if (!input) return Promise.resolve({ graphVersion: graphVersionRef.current })
-        return window.api.saveProject(input).then((res) => {
-          if (res.ok && res.data) {
-            graphVersionRef.current = res.data.graphVersion
-            return { graphVersion: res.data.graphVersion }
-          }
-          if (!res.ok) {
-            throw Object.assign(new Error(res.error.message), { code: res.error.code })
-          }
-          return { graphVersion: graphVersionRef.current }
-        })
+        const editor = editorRef.current
+        if (!input || !editor) throw new Error('画布不可用，未保存')
+        const snapshot = input.tldrawSnapshot as StoreSnapshotLike
+        const { deps, generation } = useSaveCoordinator.getState()
+        saveSession.current.pending = snapshot
+        try {
+          const res = await window.api.saveProject(input)
+          if (!res.ok) throw Object.assign(new Error(res.error.message), { code: res.error.code })
+          if (!res.data || !Number.isSafeInteger(res.data.graphVersion) ||
+              res.data.graphVersion <= input.expectedGraphVersion) throw new Error('未收到有效的项目保存回执')
+          const current = useSaveCoordinator.getState()
+          if (editorRef.current !== editor || current.deps !== deps || current.generation !== generation ||
+              input.expectedGraphVersion !== graphVersionRef.current)
+            throw new Error('画布已切换，原保存未确认')
+          graphVersionRef.current = res.data.graphVersion
+          saveSession.current.baseline = snapshot
+          saveSession.current.needsInitialization = false
+          return { graphVersion: res.data.graphVersion }
+        } finally {
+          if (saveSession.current.pending === snapshot) saveSession.current.pending = undefined
+        }
       },
       onConflict: () => {
         void reloadFromDisk()
       },
       onFailure: (err) => reportSaveFailure(err?.message ?? '未知原因'),
       onSuccess: () => {
-        saveFailedToastAtRef.current = 0
+        saveSession.current.resetWarning()
       }
     })
+    const bound = useSaveCoordinator.getState().deps
     useSaveCoordinator.getState().reset(project.graphVersion)
+    if (restoreFailedRef.current) useSaveCoordinator.getState().setPaused(true)
+    return () => {
+      ++saveSession.current.reloadId
+      if (useSaveCoordinator.getState().deps === bound)
+        useSaveCoordinator.setState({ deps: null, inFlight: false })
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [project.id])
 
@@ -2388,11 +2408,9 @@ export function CanvasEditor({
   useEffect(() => {
     const unsubscribe = window.api.onExternalProjectChange((payload) => {
       if (payload.projectId !== project.id) return
-      if (saveTimerRef.current) {
-        flushSave()
-      } else {
-        void reloadFromDisk()
-      }
+      if (saveTimerRef.current) clearTimeout(saveTimerRef.current)
+      saveTimerRef.current = null
+      void reloadFromDisk()
     })
     return unsubscribe
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -2541,51 +2559,18 @@ export function CanvasEditor({
 
   // 把选中的 node-card 写入节点剪贴板（保留相对整体左上角的偏移，粘贴时恢复布局）
   const copySelectionToClipboard = useCallback((editor: Editor): number => {
-    const cards = editor
-      .getSelectedShapes()
-      .filter((s): s is NodeCardShape => s.type === 'node-card')
-    const items: Array<{ props: NodeCardProps; dx: number; dy: number }> = []
-    let minX = Infinity
-    let minY = Infinity
-    for (const card of cards) {
-      const bounds = editor.getShapePageBounds(card.id)
-      if (!bounds) continue
-      minX = Math.min(minX, bounds.x)
-      minY = Math.min(minY, bounds.y)
-      items.push({ props: { ...card.props }, dx: bounds.x, dy: bounds.y })
-    }
-    if (items.length === 0) return 0
-    for (const item of items) {
-      item.dx -= minX
-      item.dy -= minY
-    }
-    clipboardRef.current = items
-    setClipboardCount(items.length)
-    return items.length
+    const clipboard = copyNodes(editor, editor.getSelectedShapeIds())
+    if (!clipboard) return 0
+    clipboardRef.current = clipboard
+    setClipboardCount(clipboard.items.length)
+    return clipboard.items.length
   }, [])
 
-  // 把剪贴板节点粘贴到屏幕坐标 (screenX, screenY)：整体左上角对齐该点，保持复制时的相对布局
   const pasteClipboardAt = useCallback((screenX: number, screenY: number): number => {
     const editor = editorRef.current
-    const items = clipboardRef.current
-    if (!editor || !items || items.length === 0) return 0
-    const anchor = editor.screenToPage({ x: screenX, y: screenY })
-    const ids: TLShapeId[] = []
-    for (const item of items) {
-      const id = createShapeId()
-      ids.push(id)
-      editor.createShape({
-        id,
-        type: 'node-card',
-        x: anchor.x + item.dx,
-        y: anchor.y + item.dy,
-        // 粘贴得到的是干净节点：不携带原节点的运行状态
-        props: { ...item.props, exec: 'idle' }
-      })
-    }
-    markUndoPoint(editor, 'paste-nodes')
-    editor.select(...ids)
-    return ids.length
+    const clipboard = clipboardRef.current
+    if (!editor || !clipboard) return 0
+    return pasteNodes(editor, clipboard, editor.screenToPage({ x: screenX, y: screenY }))
   }, [])
 
   // 全局快捷键（window 捕获阶段，先于 tldraw 容器自身的快捷键管线）：
@@ -2619,7 +2604,6 @@ export function CanvasEditor({
         e.stopPropagation()
         return
       }
-      if (typing) return
       // 焦点不在画布且画布上无选中时不接管，避免误伤侧栏/顶栏的快捷键语义
       const container = editor.getContainer()
       const inCanvas =
@@ -2633,7 +2617,7 @@ export function CanvasEditor({
         mod &&
         !e.shiftKey &&
         (e.key === 'v' || e.key === 'V') &&
-        !(clipboardRef.current && clipboardRef.current.length > 0) &&
+        !clipboardRef.current &&
         !(active instanceof HTMLElement && active.closest('[role="dialog"]'))
       if (!inCanvas && !pasteImageShortcut) return
       if (e.key === 'Delete' || e.key === 'Backspace') {
@@ -2707,11 +2691,11 @@ export function CanvasEditor({
         return
       }
       if (mod && !e.shiftKey && (e.key === 'v' || e.key === 'V')) {
-        const items = clipboardRef.current
+        const clipboard = clipboardRef.current
         // 焦点不在画布容器内时（例如刚点过顶栏或空白界面），原生 paste 事件到不了画布；
         // 这里直接读系统剪贴板，把图片贴到视口中心。
         if (
-          (!items || items.length === 0) &&
+          !clipboard &&
           !(wrapRef.current && wrapRef.current.contains(document.activeElement))
         ) {
           e.preventDefault()
@@ -2719,15 +2703,15 @@ export function CanvasEditor({
           void pasteAtRef.current?.(center.x, center.y)
           return
         }
-        if (items && items.length > 0) {
+        if (clipboard) {
           e.preventDefault()
           e.stopPropagation()
           // 粘贴到视口中心：先把锚点从整体左上角回退半个整体尺寸，实现整体居中
           const center = editor.getViewportPageBounds().center
-          const screen = editor.pageToScreen(center)
-          const w = Math.max(...items.map((item) => item.dx + item.props.w))
-          const h = Math.max(...items.map((item) => item.dy + item.props.h))
-          const n = pasteClipboardAt(screen.x - w / 2, screen.y - h / 2)
+          const n = pasteNodes(editor, clipboard, {
+            x: center.x - clipboard.width / 2,
+            y: center.y - clipboard.height / 2
+          })
           if (n > 0) toast(`已粘贴 ${n} 个节点`)
         }
         return
@@ -2740,14 +2724,13 @@ export function CanvasEditor({
         if (sel.length === 0) return
         e.preventDefault()
         e.stopPropagation()
-        markUndoPoint(editor, 'duplicate-nodes')
-        editor.duplicateShapes(sel)
+        duplicateNodes(editor, sel)
       }
     }
     // 捕获阶段监听：在 tldraw 容器处理之前接管 Delete / Ctrl+C / Ctrl+V 等键位语义
     window.addEventListener('keydown', onKey, { capture: true })
     return () => window.removeEventListener('keydown', onKey, { capture: true })
-  }, [copySelectionToClipboard, pasteClipboardAt])
+  }, [copySelectionToClipboard])
 
   // 消费「拉线到空白」的待连线；返回是否成功建线（失败也要打撤销分段点）。
   // out 方向：新建节点作为目标，pending 指向其目标输入；
@@ -3189,14 +3172,6 @@ export function CanvasEditor({
     editorRef.current = editor
     setEditorInstance(editor)
     useEditorStore.getState().setEditor(editor)
-    // 补建挂载前排队的节点：用户在画布初始化完成前的点击不丢失
-    const queued = pendingCreationRef.current.splice(0)
-    if (queued.length > 0) {
-      for (const item of queued) {
-        createNodeAt(item.type, item.screenX, item.screenY, item.preferredTargetPortId)
-      }
-      toast(`画布就绪，已补建 ${queued.length} 个初始化期间请求的节点`)
-    }
     // 不能恢复上一次 tldraw 会话遗留的画笔/文本工具；工作流画布始终从选择工具开始。
     editor.setCurrentTool('select')
     // LibTV 式深色画布（tldraw 默认浅色，与整体 UI 不符）
@@ -3211,14 +3186,21 @@ export function CanvasEditor({
         reportCanvasFailure(project.id, 'mount-restore')
         restoreFailedRef.current = true
         setSavePaused(true)
+        useSaveCoordinator.getState().setPaused(true)
         toast('画布数据恢复失败，已暂停自动保存，以防覆盖原有数据', 6000)
-        return () => {
-          if (editorRef.current === editor) editorRef.current = null
-          if (useEditorStore.getState().editor === editor) useEditorStore.getState().setEditor(null)
-        }
       }
     }
-
+    saveSession.current.ready = !restoreFailedRef.current
+    saveSession.current.baseline = saveSession.current.ready ? editor.store.getStoreSnapshot('document') : undefined
+    saveSession.current.needsInitialization = !initialSnapshot
+    // 补建挂载前排队的节点：用户在画布初始化完成前的点击不丢失
+    const queued = pendingCreationRef.current.splice(0)
+    if (queued.length > 0) {
+      for (const item of queued) {
+        createNodeAt(item.type, item.screenX, item.screenY, item.preferredTargetPortId)
+      }
+      toast(`画布就绪，已补建 ${queued.length} 个初始化期间请求的节点`)
+    }
     // 旧版“图片”兼具资产和生成两种职责：有生成配置或尚无媒体的迁移为“生图”，
     // 已导入的媒体保留为纯图片资产，避免再出现一个节点两种含义。
     const migratedImageGen = migrateLegacyImageGenNodes(editor)
@@ -3234,7 +3216,11 @@ export function CanvasEditor({
     if (healedOrphans > 0) toast(`已恢复 ${healedOrphans} 个不可见的遗留节点`)
 
     // 后台仍在生成的视频任务：按持久化 taskId 接回；其余 running 记录标记中断。
-    disposers.push(recoverRunningNodes(editor, project.id))
+    if (saveSession.current.ready) recoveryCleanup.current = recoverRunningNodes(editor, project.id)
+    disposers.push(() => {
+      recoveryCleanup.current?.()
+      recoveryCleanup.current = null
+    })
 
     // 兼容旧版本由 tldraw 默认粘贴产生的原生 image shape：成功落盘后再替换为图片节点。
     const rawImages = editor.getCurrentPageShapes().filter((shape) => shape.type === 'image')
@@ -3293,6 +3279,7 @@ export function CanvasEditor({
       })
     )
     if (nodePageIndex(editor).counts.backdrops > 0) syncBackdropLayouts(editor)
+    mountPortOcclusionIndex(editor)
     disposers.push(
       () => disposeNodePageIndex(editor),
       () => disposeNodeRunDurationIndex(editor),
@@ -3300,8 +3287,9 @@ export function CanvasEditor({
     )
     disposers.push(
       editor.store.listen(
-        () => {
-          if (restoreFailedRef.current) return
+        ({ changes }) => {
+          if (restoreFailedRef.current || editorRef.current !== editor ||
+              !saveSession.current.hasChanges(changes, editor)) return
           // T04：编辑事件 → 协调器 markDirty（状态徽标即时变「未保存」），800ms 防抖后 flush。
           useSaveCoordinator.getState().markDirty()
           if (saveTimerRef.current) clearTimeout(saveTimerRef.current)
@@ -3356,8 +3344,15 @@ export function CanvasEditor({
               .getSelectedShapeIds()
               .map((id) => editor.getShape<NodeCardShape>(id))
               .filter((shape): shape is NodeCardShape => shape?.type === 'node-card')
-            if (latestSelected.length !== 2) return
-            if (tryAutoConnectNearby(editor, latestSelected[0].id, latestSelected[1].id)) {
+            if (latestSelected.length !== 2 ||
+                !latestSelected.some((shape) => shape.id === first.id) ||
+                !latestSelected.some((shape) => shape.id === second.id)) return
+            const a = editor.getShapePageBounds(first.id)
+            const b = editor.getShapePageBounds(second.id)
+            if (!a || !b || Math.hypot(
+              b.center.x - a.center.x - delta.x, b.center.y - a.center.y - delta.y
+            ) > 0.5) return
+            if (tryAutoConnectNearby(editor, first.id, second.id)) {
               toast('已按兼容端口自动连接两个节点')
             }
           })
@@ -3369,71 +3364,7 @@ export function CanvasEditor({
     const resizedNodes = migrateLegacyNodeSizes(editor)
     if (resizedNodes > 0) toast(`已将 ${resizedNodes} 个旧节点调整为标准尺寸`)
 
-    // 删除节点时级联清理连线：tldraw 在不同删除入口下对 binding 的回收时机不一致；
-    // 有时 arrow 仍保留两条 binding，但其中一条已经指向不存在的 node-card。不能只按
-    // binding 数量判断，否则默认 Delete 会删掉节点却留下可见的孤儿数据线。
-    // 用 afterDelete 同步清理，使快捷键、菜单和 tldraw 原生删除都具有相同的一次性语义。
-    disposers.push(
-      editor.sideEffects.registerAfterDeleteHandler('shape', (deleted) => {
-        if (deleted.type !== 'node-card') return
-        const orphaned: TLShapeId[] = []
-        for (const shape of editor.getCurrentPageShapes()) {
-          if (shape.type !== 'arrow') continue
-          const bindings = editor.getBindingsFromShape(shape.id, 'arrow')
-          const hasDeletedEndpoint = bindings.some((binding) => binding.toId === deleted.id)
-          const hasMissingEndpoint = bindings.some((binding) => !editor.getShape(binding.toId))
-          if (bindings.length < 2 || hasDeletedEndpoint || hasMissingEndpoint)
-            orphaned.push(shape.id)
-        }
-        if (orphaned.length > 0) editor.deleteShapes(orphaned)
-        // 2026-11-30：删除的是循环模板卡时，连带自愈其成员——否则成员停留在
-        // 折叠态 opacity:0 成为"看不见却能被选中"的孤儿，莫名撑大选区范围框。
-        const deletedMeta = deleted.meta as Record<string, unknown> | undefined
-        if (typeof deletedMeta?.iterationTemplateCard === 'string')
-          healOrphanTemplateMembers(editor, deleted.id)
-      })
-    )
-    // 某些 tldraw 原生快捷键路径会在 binding 清理之前提交 shape 删除，导致上面的
-    // side effect 看见的还是旧 binding。再以 document store 的节点集合为真源兜底：
-    // 一旦节点从当前页消失，所有绑定到它的 carrier arrow 都立即移除。这里不依赖
-    // 当前选区，因而鼠标菜单、系统 Delete 与后续批量 API 的语义完全一致。
-    let knownNodeIds = new Set(
-      editor
-        .getCurrentPageShapes()
-        .filter((shape) => shape.type === 'node-card')
-        .map((shape) => shape.id)
-    )
-    let cleaningOrphanArrows = false
-    disposers.push(
-      editor.store.listen(
-        () => {
-          if (cleaningOrphanArrows) return
-          const currentNodeIds = new Set(
-            editor
-              .getCurrentPageShapes()
-              .filter((shape) => shape.type === 'node-card')
-              .map((shape) => shape.id)
-          )
-          const deletedNodeIds = new Set([...knownNodeIds].filter((id) => !currentNodeIds.has(id)))
-          knownNodeIds = currentNodeIds
-          if (deletedNodeIds.size === 0) return
-          const arrows = editor
-            .getCurrentPageShapes()
-            .filter((shape) => {
-              if (shape.type !== 'arrow') return false
-              return editor
-                .getBindingsFromShape(shape.id, 'arrow')
-                .some((binding) => deletedNodeIds.has(binding.toId))
-            })
-            .map((shape) => shape.id)
-          if (arrows.length === 0) return
-          cleaningOrphanArrows = true
-          editor.run(() => editor.deleteShapes(arrows))
-          cleaningOrphanArrows = false
-        },
-        { scope: 'document' }
-      )
-    )
+    disposers.push(installNodeRemoval(editor, project.id, healOrphanTemplateMembers))
     // 即使 tldraw 的隐藏快捷键或外部拖放尝试创建默认图形，也在创建后立刻移除，
     // 形成第二道约束，确保画布只保留可参与真实数据依赖的节点/连线/分组。
     disposers.push(
@@ -3443,7 +3374,8 @@ export function CanvasEditor({
     )
     return () => {
       for (const dispose of disposers) dispose()
-      flushSave()
+      dismissWorkflowInputs(project.id)
+      ++saveSession.current.reloadId
       if (autoConnectFrame !== null) cancelAnimationFrame(autoConnectFrame)
       if (saveTimerRef.current) clearTimeout(saveTimerRef.current)
       saveTimerRef.current = null
@@ -3676,6 +3608,7 @@ export function CanvasEditor({
         </div>
       )}
       <Tldraw
+        assetUrls={localTldrawAssets}
         onMount={handleMount}
         getShapeVisibility={artifactShapeVisibility}
         shapeUtils={[NodeCardUtil, CarrierArrowUtil, BackdropShapeUtil]}
@@ -3812,7 +3745,7 @@ export function CanvasEditor({
               aria-label="打开资产管理"
               onClick={() => {
                 setSearchDestination(null)
-                setPanelTab('assets')
+                openSidePanel('assets')
               }}
             >
               <span className="palette-icon">
@@ -3827,7 +3760,7 @@ export function CanvasEditor({
               aria-label="打开节点流"
               onClick={() => {
                 setSearchDestination(null)
-                setPanelTab('workflow')
+                openSidePanel('workflow')
               }}
             >
               <span className="palette-icon">
@@ -3840,7 +3773,7 @@ export function CanvasEditor({
             <button
               className="palette-item"
               aria-label="打开历史记录"
-              onClick={() => setPanelTab('history')}
+              onClick={() => openSidePanel('history')}
             >
               <span className="palette-icon">
                 <Icon name="history" size={20} />
@@ -3852,7 +3785,7 @@ export function CanvasEditor({
             <button
               className="palette-item"
               aria-label="打开运行中心"
-              onClick={() => setPanelTab('runs')}
+              onClick={() => openSidePanel('runs')}
             >
               <span className="palette-icon">
                 <Icon name="play" size={20} />
@@ -3864,7 +3797,7 @@ export function CanvasEditor({
             <button
               className="palette-item"
               aria-label="打开待你处理收件箱"
-              onClick={() => setPanelTab('tasks')}
+              onClick={() => openSidePanel('tasks')}
             >
               <span className="palette-icon">
                 <Icon name="edit" size={20} />
@@ -3876,7 +3809,7 @@ export function CanvasEditor({
             <button
               className="palette-item"
               aria-label="打开流程总览"
-              onClick={() => setPanelTab('flow')}
+              onClick={() => openSidePanel('flow')}
             >
               <span className="palette-icon">
                 <Icon name="state-machine" size={20} />
@@ -3895,7 +3828,7 @@ export function CanvasEditor({
               ...destination,
               selection: (previous?.selection ?? 0) + 1
             }))
-            setPanelTab(destination.kind === 'workflow' ? 'workflow' : 'assets')
+            openSidePanel(destination.kind === 'workflow' ? 'workflow' : 'assets')
           }}
           onCreateNode={handleNodePick}
           onDropNode={(type, x, y) => createNodeAt(type, x, y, undefined, true)}
@@ -3932,7 +3865,7 @@ export function CanvasEditor({
             }
             setWorkflowSaveSelection(null)
             setSearchDestination(null)
-            setPanelTab(kind === 'resource' ? 'assets' : 'workflow')
+            openSidePanel(kind === 'resource' ? 'assets' : 'workflow')
           }}
         />
       )}

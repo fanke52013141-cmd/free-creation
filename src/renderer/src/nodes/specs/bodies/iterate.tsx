@@ -2,11 +2,11 @@
 //
 // 界面上必须先能看出「有没有列表、有没有循环体」：这两项缺一即整节点跳过，
 // 只给配置下拉而不给连线状态，用户就只能靠猜。
-import { useRef, useState } from 'react'
+import { useMemo, useRef, useState } from 'react'
+import './iterate.css'
 import { stopEventPropagation, useEditor, useValue } from 'tldraw'
 import type { NodeBodyProps } from '../../registry'
 import { readNodeConfig } from '../../../canvas/node-persistence'
-import { deriveGraph } from '../../../canvas/graph'
 import { AppSelect } from '../../../components/AppSelect'
 import { NumberStepper } from '../../../components/NumberStepper'
 import { NodePrimaryButton } from '../../../canvas/NodePresentation'
@@ -19,7 +19,8 @@ import {
   parseIterateResult,
   type IterateConfig,
   type IterateItemResult,
-  type IterateProgress
+  type IterateProgress,
+  type IterationCheckpoint
 } from '../../../engine/executors/iterate'
 
 const ITERATE_FAILURE_OPTIONS: Array<{ value: IterateConfig['onFailure']; label: string }> = [
@@ -48,12 +49,6 @@ function enforceConfig(c: IterateConfig): IterateConfig {
   }
 }
 
-/**
- * W5：计算循环体节点集合（与 renderer executor 的 expandIterationBody 同口径）：
- * 从 out-item 的目标沿真实连线扩展；out-items 的目标是循环结束后的汇总消费者，
- * 不属于循环体。
- */
-
 function summaryFromResults(results: (IterateItemResult | null)[] | undefined): string {
   if (!results) return ''
   const done = results.filter((r) => r?.status === 'done').length
@@ -71,7 +66,8 @@ function summaryFromResults(results: (IterateItemResult | null)[] | undefined): 
   }
   const productSuffix = productCount > 0 ? ` · 产物 ${productCount}` : ''
   const reusedSuffix = reused > 0 ? ` · 复用 ${reused}` : ''
-  return `共 ${results.length} 项 · 成功 ${done} · 失败 ${failed} · 跳过 ${skipped}${reusedSuffix}${productSuffix}`
+  const partial = failed > 0 && (done > 0 || reused > 0) ? '部分完成 · ' : ''
+  return `${partial}共 ${results.length} 项 · 成功 ${done} · 失败 ${failed} · 跳过 ${skipped}${reusedSuffix}${productSuffix}`
 }
 
 function progressLabel(progress: IterateProgress): string {
@@ -89,17 +85,26 @@ function progressLabel(progress: IterateProgress): string {
 export function IterateBody({ shape }: NodeBodyProps): React.JSX.Element {
   const editor = useEditor()
   const hasBody = useValue('循环体连线', () =>
-    deriveGraph(editor).edges.some(
-      (edge) => edge.from.nodeId === shape.id && edge.from.portId === 'out-item'
+    editor.getBindingsToShape(shape.id, 'arrow').some(
+      (binding) => binding.props.terminal === 'start' &&
+        editor.getShape(binding.fromId)?.meta.fromPort === 'out-item' &&
+        editor.getBindingsFromShape(binding.fromId, 'arrow').some((end) =>
+          end.props.terminal === 'end' && !!editor.getShape(end.toId))
     ), [editor, shape.id])
   const missingBodyHint = '请从“当前项”端口连接循环体的第一个节点'
   // 循环节点内容可能超出卡片高度：滚轮落在节点上时在节点内滚动，而非缩放/平移画布。
   const scrollRef = useRef<HTMLDivElement | null>(null)
   const data = parseIterate(readNodeConfig(shape))
   // 运行结果从 meta.nodeResult 读取（配置/结果分离）。
-  const result = parseIterateResult(
-    typeof shape.meta?.nodeResult === 'string' ? shape.meta.nodeResult : ''
-  )
+  // 大批次运行时只更新汇总计数；刷新/崩溃恢复时再合并逐项检查点。
+  const running = shape.props.exec === 'running'
+  const checkpoint = shape.meta.iterationCheckpoint as unknown as IterationCheckpoint | undefined
+  const stored = typeof shape.meta.nodeResult === 'string' ? shape.meta.nodeResult : ''
+  const recovery = running ? undefined : checkpoint
+  const result = useMemo(() => parseIterateResult(stored, recovery), [stored, recovery])
+  const progress = running && checkpoint?.id && checkpoint.id === result?.checkpointId
+    ? checkpoint.progress
+    : result?.progress
   const updateConfig = (next: IterateConfig): void => {
     editor.updateShape({
       id: shape.id,
@@ -135,9 +140,8 @@ export function IterateBody({ shape }: NodeBodyProps): React.JSX.Element {
     updateConfig({ ...data, runMode: mode })
     await run()
   }
-  const resultItems = result?.items ?? []
-  const hasFailed = resultItems.some((item) => item?.status === 'failed')
-  const hasUnfinished = resultItems.some(
+  const hasFailed = !running && result?.items.some((item) => item?.status === 'failed')
+  const hasUnfinished = !running && result?.items.some(
     (item) => item?.status !== 'done' && item?.status !== 'reused'
   )
 
@@ -222,7 +226,7 @@ export function IterateBody({ shape }: NodeBodyProps): React.JSX.Element {
         <label className="ai-row">
           <span
             className="ai-row-label"
-            title="同时处理的列表项数量（1–4）。循环体节点在各项之间复用，画布上会自动按顺序执行；宿主支持并行循环项后此配置生效"
+            title="并发上限为 1–4 项；实际同时运行数还受资源限制，结果按输入顺序汇总"
           >
             并行
           </span>
@@ -239,26 +243,29 @@ export function IterateBody({ shape }: NodeBodyProps): React.JSX.Element {
           />
         </label>
       </div>
-      {result?.progress && (
+      {running && progress && (
         <div className="iterate-progress-wrap" role="status">
           <div className="iterate-progress-bar">
             <div
               className="iterate-progress-fill"
               style={{
                 width: `${
-                  result.progress.total > 0
-                    ? (result.progress.completed / result.progress.total) * 100
+                  progress.total > 0
+                    ? (progress.completed / progress.total) * 100
                     : 0
                 }%`
               }}
             />
           </div>
-          <span className="iterate-progress-text">{progressLabel(result.progress)}</span>
+          <span className="iterate-progress-text">{progressLabel(progress)}</span>
         </div>
       )}
       {result && (
         <p className="iterate-summary" role="status">
-          {shape.props.exec === 'running' ? '正在按顺序处理…' : summaryFromResults(result.items)}
+          {running
+            ? `正在处理 · 并发上限 ${progress?.concurrency ?? data.concurrency} 项`
+            : summaryFromResults(result.items)}
+          {!!progress?.unmatchedFailures && ` · ${progress.unmatchedFailures} 项失败记录未匹配`}
         </p>
       )}
       {!hasBody && <p className="iterate-summary" role="status">{missingBodyHint}</p>}
@@ -270,8 +277,9 @@ export function IterateBody({ shape }: NodeBodyProps): React.JSX.Element {
           {hasUnfinished && (
             <button
               type="button"
+              onPointerDown={stopEventPropagation}
               className="iterate-recovery-btn"
-              title="续跑未完成项，已完成项不重复付费"
+              title="复用 ID 唯一、内容与循环体未变的成功项；其余项可能产生费用"
               onClick={() => void runWithMode('resume')}
             >
               只继续未完成项
@@ -280,8 +288,9 @@ export function IterateBody({ shape }: NodeBodyProps): React.JSX.Element {
           {hasFailed && (
             <button
               type="button"
+              onPointerDown={stopEventPropagation}
               className="iterate-recovery-btn is-failed"
-              title="只重跑上一轮失败的项"
+              title="只重跑内容不变且有唯一非空字符串 ID 的失败项"
               onClick={() => void runWithMode('failed')}
             >
               重试失败项
@@ -289,6 +298,7 @@ export function IterateBody({ shape }: NodeBodyProps): React.JSX.Element {
           )}
           <button
             type="button"
+            onPointerDown={stopEventPropagation}
             className="iterate-recovery-btn"
             title="全部重新运行（可能重复付费）"
             onClick={() => void runWithMode('all')}

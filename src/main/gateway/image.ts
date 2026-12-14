@@ -3,6 +3,19 @@
 //   toapis-task     —— ToAPIS gpt-image-2：异步任务（提交 → 轮询 → 下载落盘），参考图先上传换 URL
 //   openrouter-chat —— OpenRouter：chat-completions modalities 生图，参考图内联 data URL
 // 产物统一走 media 管线 saveBufferAsset 入库，节点侧拿到 MediaAsset 即可展示。
+import {
+  boundedBytes,
+  decodeImageDataUrl,
+  verifiedImage,
+  extractFirstImageValue,
+  hasTerminalFailure,
+  isComplete,
+  isFailure,
+  receiptId,
+  receiptState
+} from './image-protocol'
+import { digest, withGenerationReceipt, type GenerationJournal } from './generation-receipts'
+import { assertMatchingId, parseProtocolJson } from './protocol-ids'
 import { generateImage } from 'ai'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -18,10 +31,7 @@ import { emitGatewayEvent, ensureRequestId } from '../diagnostics/gateway-events
 import type { GatewayDiagnosticsContext } from '../../shared/contracts'
 import { createImageModel, GatewayError, requireProvider } from './factory'
 import { dreaminaMediaPath, generateImageWithDreamina } from './dreamina-cli'
-import {
-  dreaminaUnsupportedModelMessage,
-  isDreaminaImageModel
-} from '../../shared/dreamina-models'
+import { dreaminaUnsupportedModelMessage, isDreaminaImageModel } from '../../shared/dreamina-models'
 
 // 桌面启动后注入 Chromium 网络栈，图片上传/轮询/下载跟随系统代理。
 // 单测未启动 Electron 时保留可模拟的标准 fetch。
@@ -33,12 +43,8 @@ export function setImageNetworkFetch(fetcher: typeof globalThis.fetch | undefine
 const imageFetch: typeof globalThis.fetch = (input, init) =>
   (desktopFetch ?? globalThis.fetch)(input, init)
 
-const EXT_BY_MIME: Record<string, string> = {
-  'image/png': '.png',
-  'image/jpeg': '.jpg',
-  'image/webp': '.webp',
-  'image/gif': '.gif'
-}
+const deadlineSignal = (ms: number, signal?: AbortSignal): AbortSignal =>
+  signal ? AbortSignal.any([signal, AbortSignal.timeout(ms)]) : AbortSignal.timeout(ms)
 
 /** 读取图库原始文件；图生图输入始终引用本地媒体，主进程负责按驱动转换格式。 */
 async function readReferenceMedia(mediaId: string): Promise<{ buf: Buffer; mime: string }> {
@@ -62,9 +68,14 @@ async function errorTail(res: Response, context = ''): Promise<string> {
   return describeUpstreamHttpError(res.status, body, context).message
 }
 
-export async function generateImageToAsset(input: ImageGenerateInput): Promise<MediaAsset> {
+export async function generateImageToAsset(
+  input: ImageGenerateInput,
+  signal?: AbortSignal
+): Promise<MediaAsset> {
+  signal?.throwIfAborted()
   if (!input.prompt?.trim()) throw new GatewayError('INVALID_INPUT', '提示词不能为空')
   const provider = await requireProvider(input.providerId)
+  signal?.throwIfAborted()
   const capabilities = imageCapabilitiesFor(provider.specId, input.modelId)
   const promptChars = input.prompt.trim().length
   if (capabilities.maxPromptChars && promptChars > capabilities.maxPromptChars) {
@@ -89,16 +100,16 @@ export async function generateImageToAsset(input: ImageGenerateInput): Promise<M
     let asset: MediaAsset
     switch (capabilities.driver) {
       case 'toapis-task':
-        asset = await generateWithToapisTask(provider, input, capabilities, diagnostics)
+        asset = await generateWithToapisTask(provider, input, capabilities, diagnostics, signal)
         break
       case 'openrouter-chat':
-        asset = await generateWithOpenRouterChat(provider, input, capabilities)
+        asset = await generateWithOpenRouterChat(provider, input, capabilities, signal)
         break
       case 'dreamina-cli':
-        asset = await generateWithDreaminaCli(provider, input, capabilities, diagnostics)
+        asset = await generateWithDreaminaCli(provider, input, capabilities, diagnostics, signal)
         break
       default:
-        asset = await generateWithOpenAiImages(input, capabilities)
+        asset = await generateWithOpenAiImages(input, capabilities, signal)
     }
     emitGatewayEvent('model.request.completed', '生图请求完成', diagnostics, {
       status: 'success',
@@ -122,7 +133,8 @@ export async function generateImageToAsset(input: ImageGenerateInput): Promise<M
 
 async function generateWithOpenAiImages(
   input: ImageGenerateInput,
-  capabilities: ImageCapabilities
+  capabilities: ImageCapabilities,
+  signal?: AbortSignal
 ): Promise<MediaAsset> {
   const referenceIds = uniqueReferenceIds(input).slice(0, capabilities.maxReferenceImages)
   const referenceImages = await Promise.all(referenceIds.map(readReferenceMedia))
@@ -140,7 +152,8 @@ async function generateWithOpenAiImages(
     referenceImages.map((m) => m.buf),
     Object.keys(providerOptions).length > 0 ? providerOptions : undefined,
     undefined,
-    capabilities
+    capabilities,
+    signal
   )
 }
 
@@ -167,12 +180,15 @@ async function generateImageWithReference(
   referenceImages: readonly Buffer[] = [],
   providerOptions?: Record<string, string | number | boolean>,
   maskImage?: Buffer,
-  capabilities?: ImageCapabilities
+  capabilities?: ImageCapabilities,
+  signal?: AbortSignal
 ): Promise<MediaAsset> {
   const prompt = input.prompt.trim()
   // P 图的存量配置里 size 可能存的是比例串（旧版把画幅镜像进 size），同步接口只接受像素尺寸。
   const pixelSize = /^\d+x\d+$/.test(input.size ?? '') ? input.size : undefined
+  signal?.throwIfAborted()
   const model = await createImageModel(input.providerId, input.modelId)
+  signal?.throwIfAborted()
   const waitTimeoutMs = syncWaitTimeoutMs(capabilities)
   const controller = new AbortController()
   const timeout = setTimeout(() => controller.abort(), waitTimeoutMs)
@@ -180,12 +196,16 @@ async function generateImageWithReference(
   try {
     const result = await generateImage({
       model,
-      abortSignal: controller.signal,
+      abortSignal: signal ? AbortSignal.any([signal, controller.signal]) : controller.signal,
       // POST may already have been accepted by the provider. Keep retry policy at the node boundary.
       maxRetries: 0,
       prompt:
         referenceImages.length > 0
-          ? { text: prompt, images: [...referenceImages], ...(maskImage ? { mask: maskImage } : {}) }
+          ? {
+              text: prompt,
+              images: [...referenceImages],
+              ...(maskImage ? { mask: maskImage } : {})
+            }
           : prompt,
       ...(pixelSize ? { size: pixelSize as `${number}x${number}` } : {}),
       ...(providerOptions && Object.keys(providerOptions).length > 0
@@ -213,12 +233,8 @@ async function generateImageWithReference(
   }
   if (!images?.length) throw new GatewayError('EMPTY_RESULT', '模型未返回图片')
   const img = images[0]
-  return saveBufferAsset(
-    input.projectId,
-    Buffer.from(img.uint8Array),
-    EXT_BY_MIME[img.mediaType] ?? '.png',
-    prompt.slice(0, 24)
-  )
+  const { buf, ext } = await verifiedImage(Buffer.from(img.uint8Array), img.mediaType)
+  return saveBufferAsset(input.projectId, buf, ext, prompt.slice(0, 24))
 }
 
 // ── 驱动二：ToAPIS 异步任务（gpt-image-2） ─────────────────────────────────
@@ -249,50 +265,13 @@ const delay = (ms: number): Promise<void> =>
     setTimeout(resolve, ms)
   })
 
-/**
- * 从未知结构的响应里提取第一个图片值（http(s) URL 或 data:image URL）。
- * 文档未给出任务完成/上传响应的确切结构，按常见字段优先 + 文档序遍历实现，
- * 并排除本次已上传的参考图 URL，避免把回显的输入当结果。
- */
-function extractFirstImageValue(
-  value: unknown,
-  exclude: ReadonlySet<string>,
-  depth = 0
-): string | null {
-  if (depth > 6 || value == null) return null
-  if (typeof value === 'string') {
-    if (exclude.has(value)) return null
-    if (/^https?:\/\//i.test(value) || /^data:image\//i.test(value)) return value
-    return null
-  }
-  if (Array.isArray(value)) {
-    for (const item of value) {
-      const found = extractFirstImageValue(item, exclude, depth + 1)
-      if (found) return found
-    }
-    return null
-  }
-  if (typeof value === 'object') {
-    const obj = value as Record<string, unknown>
-    for (const key of ['url', 'image_url', 'imageUrl', 'images', 'data', 'output', 'result']) {
-      if (key in obj) {
-        const found = extractFirstImageValue(obj[key], exclude, depth + 1)
-        if (found) return found
-      }
-    }
-    for (const item of Object.values(obj)) {
-      const found = extractFirstImageValue(item, exclude, depth + 1)
-      if (found) return found
-    }
-  }
-  return null
-}
-
 /** 上传本地参考图换公开 URL；失败必须给可操作错误，不允许静默丢弃参考图。 */
 async function toapisUploadReference(
   provider: ProviderConfig,
-  media: { buf: Buffer; mime: string }
+  media: { buf: Buffer; mime: string },
+  signal?: AbortSignal
 ): Promise<string> {
+  signal?.throwIfAborted()
   const form = new FormData()
   form.append(
     'file',
@@ -302,9 +281,10 @@ async function toapisUploadReference(
   const base = provider.baseURL.replace(/\/+$/, '')
   const res = await imageFetch(`${base}/uploads/images`, {
     method: 'POST',
-    headers: { Authorization: `Bearer ${provider.apiKey}` },
+    headers: { ...provider.headers, Authorization: `Bearer ${provider.apiKey}` },
     body: form,
-    signal: AbortSignal.timeout(60_000)
+    signal: deadlineSignal(60_000, signal),
+    redirect: 'error'
   }).catch((error: unknown) => {
     throw toapisNetworkError('参考图上传', error)
   })
@@ -345,7 +325,8 @@ function toapisTaskErrorMessage(task: Record<string, unknown>): string {
 async function pollToapisTask(
   provider: ProviderConfig,
   taskId: string,
-  diag?: MediaDiag
+  diag?: MediaDiag,
+  signal?: AbortSignal
 ): Promise<Record<string, unknown>> {
   const deadline = Date.now() + TOAPIS_TIMEOUT_MS
   const base = provider.baseURL.replace(/\/+$/, '')
@@ -358,13 +339,16 @@ async function pollToapisTask(
   let lastSummaryAt = Date.now()
   let transientErrors = 0
   while (Date.now() < deadline) {
+    signal?.throwIfAborted()
     await delay(TOAPIS_POLL_INTERVAL_MS)
+    signal?.throwIfAborted()
     const candidates = knownPath ? [knownPath] : TOAPIS_TASK_QUERY_PATHS
     let notFoundCount = 0
     for (const path of candidates) {
       const res = await imageFetch(`${base}${path}${taskId}`, {
-        headers: { Authorization: `Bearer ${provider.apiKey}` },
-        signal: AbortSignal.timeout(30_000)
+        headers: { ...provider.headers, Authorization: `Bearer ${provider.apiKey}` },
+        signal: deadlineSignal(30_000, signal),
+        redirect: 'error'
       }).catch((error: unknown) => {
         lastNetworkError = toapisNetworkError('任务查询', error).message
         return null
@@ -384,7 +368,7 @@ async function pollToapisTask(
         })
         throw new GatewayError('UPSTREAM_ERROR', await errorTail(res, 'TOAPIS 任务查询失败'))
       }
-      const json: unknown = await res.json().catch(() => null)
+      const json: unknown = parseProtocolJson(await res.text())
       if (!json || typeof json !== 'object') {
         throw new GatewayError('EMPTY_RESULT', 'TOAPIS 任务查询返回了非结构化数据')
       }
@@ -393,12 +377,10 @@ async function pollToapisTask(
         pathResolved = true
       }
       const task = json as Record<string, unknown>
-      const rawStatus = (
-        (typeof task.status === 'string' ? task.status : '') ||
-        (typeof (task.data as Record<string, unknown>)?.status === 'string'
-          ? ((task.data as Record<string, unknown>).status as string)
-          : '')
-      ).toLowerCase()
+      assertMatchingId(task, taskId)
+      if (task.data && !Array.isArray(task.data) && typeof task.data === 'object')
+        assertMatchingId(task.data as Record<string, unknown>, taskId)
+      const rawStatus = receiptState(task)
 
       pollCount += 1
       if (rawStatus && rawStatus !== lastEmittedState) {
@@ -422,19 +404,7 @@ async function pollToapisTask(
       }
 
       const isCompleted =
-        rawStatus === 'completed' ||
-        rawStatus === 'success' ||
-        rawStatus === 'succeeded' ||
-        rawStatus === 'done' ||
-        rawStatus === 'finished' ||
-        (Boolean(extractFirstImageValue(task, new Set())) &&
-          rawStatus !== 'failed' &&
-          rawStatus !== 'error' &&
-          rawStatus !== 'in_progress' &&
-          rawStatus !== 'queued' &&
-          rawStatus !== 'processing' &&
-          rawStatus !== 'pending')
-
+        isComplete(rawStatus) || (!rawStatus && Boolean(extractFirstImageValue(task)))
       if (isCompleted) {
         emitGatewayEvent('task.completed', '远端任务完成', diag?.diagnostics, {
           upstreamTaskId: taskId,
@@ -443,7 +413,9 @@ async function pollToapisTask(
         })
         return task
       }
-      if (rawStatus === 'failed' || rawStatus === 'error') {
+      if (isFailure(rawStatus)) {
+        if (!hasTerminalFailure(task))
+          throw new GatewayError('TOAPIS_QUERY_UNKNOWN', '查询原单时收到异常响应，尚未确认任务失败')
         emitGatewayEvent('task.failed', '远端任务失败', diag?.diagnostics, {
           upstreamTaskId: taskId,
           status: 'failed',
@@ -474,16 +446,10 @@ async function pollToapisTask(
   )
 }
 
-function decodeDataUrl(url: string): { buf: Buffer; ext: string } {
-  const match = /^data:image\/([a-z0-9.+-]+);base64,(.+)$/i.exec(url)
-  if (!match) throw new GatewayError('EMPTY_RESULT', '返回的图片 data URL 无法解析')
-  const ext = EXT_BY_MIME[`image/${match[1].toLowerCase()}`] ?? '.png'
-  return { buf: Buffer.from(match[2], 'base64'), ext }
-}
-
 interface MediaDiag {
   diagnostics?: GatewayDiagnosticsContext
   taskId?: string
+  signal?: AbortSignal
 }
 
 async function downloadImageAsAsset(
@@ -499,7 +465,7 @@ async function downloadImageAsAsset(
   if (/^data:image\//i.test(url)) {
     let asset: MediaAsset
     try {
-      const { buf, ext } = decodeDataUrl(url)
+      const { buf, ext } = await decodeImageDataUrl(url)
       asset = await saveBufferAsset(projectId, buf, ext, name)
     } catch (error) {
       emitGatewayEvent('media.persist_failed', '生成结果入库失败', diag?.diagnostics, {
@@ -516,18 +482,24 @@ async function downloadImageAsAsset(
     return asset
   }
   let buf: Buffer
-  let mime = 'image/png'
+  let mime: string
+  let ext: string
   try {
     const res = await imageFetch(url, {
-      signal: AbortSignal.timeout(IMAGE_DOWNLOAD_TIMEOUT_MS)
+      signal: deadlineSignal(IMAGE_DOWNLOAD_TIMEOUT_MS, diag?.signal)
     }).catch((error: unknown) => {
       throw toapisNetworkError('图片下载', error)
     })
     if (!res.ok) {
       throw new GatewayError('DOWNLOAD_FAILED', `生成图片下载失败：HTTP ${res.status}`)
     }
-    buf = Buffer.from(await res.arrayBuffer())
-    mime = res.headers.get('content-type')?.split(';')[0]?.trim() ?? 'image/png'
+    const verified = await verifiedImage(
+      await boundedBytes(res),
+      res.headers.get('content-type') ?? undefined
+    )
+    buf = verified.buf
+    mime = verified.mime
+    ext = verified.ext
   } catch (error) {
     emitGatewayEvent('media.download_failed', '生成结果下载失败', diag?.diagnostics, {
       ...(diag?.taskId ? { upstreamTaskId: diag.taskId } : {}),
@@ -545,7 +517,7 @@ async function downloadImageAsAsset(
     attributes: { ...mediaAttributes, mime }
   })
   try {
-    const asset = await saveBufferAsset(projectId, buf, EXT_BY_MIME[mime] ?? '.png', name)
+    const asset = await saveBufferAsset(projectId, buf, ext, name)
     emitGatewayEvent('media.persist_completed', '生成结果已入库', diag?.diagnostics, {
       ...(diag?.taskId ? { upstreamTaskId: diag.taskId } : {}),
       attributes: { ...mediaAttributes, mediaId: asset.id, mime: asset.mime }
@@ -565,95 +537,140 @@ async function generateWithToapisTask(
   provider: ProviderConfig,
   input: ImageGenerateInput,
   capabilities: ImageCapabilities,
-  diagnostics?: GatewayDiagnosticsContext
+  diagnostics?: GatewayDiagnosticsContext,
+  signal?: AbortSignal
 ): Promise<MediaAsset> {
   const prompt = input.prompt.trim()
-  const referenceIds = uniqueReferenceIds(input).slice(0, capabilities.maxReferenceImages)
-  const referenceMedia = await Promise.all(referenceIds.map(readReferenceMedia))
-  const referenceUrls: string[] = []
-  for (const media of referenceMedia) {
-    referenceUrls.push(await toapisUploadReference(provider, media))
-  }
+  return withGenerationReceipt('image.generate', input, provider, async (journal) => {
+    if (journal?.original?.taskId)
+      return retrieveToapisResult(
+        provider,
+        input,
+        journal.original.taskId,
+        journal,
+        diagnostics,
+        signal
+      )
+    const referenceIds = uniqueReferenceIds(input).slice(0, capabilities.maxReferenceImages)
+    const referenceMedia = await Promise.all(referenceIds.map(readReferenceMedia))
+    const referenceUrls: string[] = []
+    for (const media of referenceMedia) {
+      referenceUrls.push(await toapisUploadReference(provider, media, signal))
+    }
 
-  // 提交体只带文档化字段：size 为比例串，resolution 与 background 由能力表放行才发送。
-  const body: Record<string, unknown> = {
-    model: input.modelId,
-    prompt,
-    n: 1,
-    response_format: 'url'
-  }
-  if (input.size && input.size !== 'auto') body.size = input.size
-  if (capabilities.resolutions.length > 0 && input.resolution) body.resolution = input.resolution
-  // VIP defaults to medium upstream; quality is deliberately fixed to low, independent of 4K size.
-  if (input.modelId === 'gpt-image-2-vip' || input.modelId === 'gpt-image-2-official') {
-    body.quality = 'low'
-  }
-  if (capabilities.supportsTransparentBackground && input.background === 'transparent')
-    body.background = 'transparent'
-  if (referenceUrls.length > 0) body.reference_images = referenceUrls
-
-  const base = provider.baseURL.replace(/\/+$/, '')
-  log.info('toapis image submit', {
-    model: input.modelId,
-    resolution: body.resolution,
-    quality: body.quality,
-    referenceCount: referenceUrls.length
+    // 提交体只带文档化字段：size 为比例串，resolution 与 background 由能力表放行才发送。
+    const body: Record<string, unknown> = {
+      model: input.modelId,
+      prompt,
+      n: 1,
+      response_format: 'url'
+    }
+    if (input.size && input.size !== 'auto') body.size = input.size
+    if (capabilities.resolutions.length > 0 && input.resolution) body.resolution = input.resolution
+    // VIP defaults to medium upstream; quality is deliberately fixed to low, independent of 4K size.
+    if (input.modelId === 'gpt-image-2-vip' || input.modelId === 'gpt-image-2-official') {
+      body.quality = 'low'
+    }
+    if (capabilities.supportsTransparentBackground && input.background === 'transparent')
+      body.background = 'transparent'
+    if (referenceUrls.length > 0) body.reference_images = referenceUrls
+    return submitToapis(provider, input, body, referenceUrls, journal, diagnostics, signal)
   })
-  const res = await imageFetch(`${base}/images/generations`, {
+}
+
+async function submitToapis(
+  provider: ProviderConfig,
+  input: ImageGenerateInput | ImageEditInput,
+  body: Record<string, unknown>,
+  referenceUrls: string[],
+  journal?: GenerationJournal,
+  diagnostics?: GatewayDiagnosticsContext,
+  signal?: AbortSignal
+): Promise<MediaAsset> {
+  const base = provider.baseURL.replace(/\/+$/, '')
+  signal?.throwIfAborted()
+  journal?.reserve()
+  const res = await imageFetch(base + '/images/generations', {
     method: 'POST',
-    headers: { Authorization: `Bearer ${provider.apiKey}`, 'Content-Type': 'application/json' },
+    headers: {
+      ...provider.headers,
+      Authorization: 'Bearer ' + provider.apiKey,
+      'Content-Type': 'application/json'
+    },
     body: JSON.stringify(body),
-    signal: AbortSignal.timeout(60_000)
+    signal: deadlineSignal(60_000, signal),
+    redirect: 'error'
   }).catch((error: unknown) => {
     throw toapisNetworkError('生图提交', error)
   })
   if (!res.ok) {
-    // 401/429/5xx 在此区分：带上状态码供归一化映射稳定错误码。
+    if ([401, 403, 429].includes(res.status)) journal?.rejected()
     emitGatewayEvent('model.request.attempt_failed', '生图提交失败', diagnostics, {
       error: { code: 'UPSTREAM_ERROR', status: res.status },
       attributes: { operation: 'image.generate' }
     })
     throw new GatewayError('UPSTREAM_ERROR', await errorTail(res, 'TOAPIS 生图提交失败'))
   }
-  const task = (await res.json().catch(() => null)) as Record<string, unknown> | null
-  if (!task || typeof task !== 'object') {
-    throw new GatewayError('EMPTY_RESULT', 'TOAPIS 生图提交未返回有效数据')
-  }
-
-  const immediateUrl = extractFirstImageValue(task, new Set(referenceUrls))
-  if (immediateUrl) {
-    return downloadImageAsAsset(input.projectId, immediateUrl, prompt.slice(0, 24), { diagnostics })
-  }
-
-  const rawTaskId =
-    task.id ??
-    task.task_id ??
-    task.taskId ??
-    (task.data as Record<string, unknown>)?.id ??
-    (task.data as Record<string, unknown>)?.task_id
-  const taskId = typeof rawTaskId === 'string' && rawTaskId.trim() ? rawTaskId.trim() : null
-  if (!taskId) {
-    throw new GatewayError(
-      'EMPTY_RESULT',
-      `TOAPIS 未返回任务 ID（响应：${JSON.stringify(task).slice(0, 150)}）`
-    )
-  }
-
-  // 远端已接受任务：与「本地下载/入库成功」是不同事实，事件分开记录。
-  emitGatewayEvent('model.request.accepted', '远端已接受生图任务', diagnostics, {
-    upstreamTaskId: taskId,
-    attributes: {
-      operation: 'image.generate',
-      providerId: input.providerId,
-      modelId: input.modelId
+  const task = parseProtocolJson(await res.text())
+  const state = receiptState(task)
+  if (isFailure(state)) {
+    if (!hasTerminalFailure(task)) {
+      const unknownId = receiptId(task)
+      if (unknownId)
+        journal?.accepted({ taskId: unknownId, referenceHashes: referenceUrls.map(digest) })
+      throw new GatewayError('TOAPIS_SUBMIT_UNKNOWN', '提交响应异常，尚未确认任务是否受理')
     }
-  })
-  const finished = await pollToapisTask(provider, taskId, { diagnostics, taskId })
+    journal?.rejected()
+    throw new GatewayError('TOAPIS_TASK_FAILED', toapisTaskErrorMessage(task))
+  }
+  const taskId = receiptId(task)
+  if (taskId) {
+    journal?.accepted({ taskId, referenceHashes: referenceUrls.map(digest) })
+    emitGatewayEvent('model.request.accepted', '远端已接受生图任务', diagnostics, {
+      upstreamTaskId: taskId,
+      attributes: {
+        operation: 'image.generate',
+        providerId: input.providerId,
+        modelId: input.modelId
+      }
+    })
+  }
+  // A queued receipt may contain status_url and echoed inputs; it is not an image result.
+  const immediate =
+    isComplete(state) || (!state && !taskId)
+      ? extractFirstImageValue(task, new Set(referenceUrls))
+      : null
+  if (immediate)
+    return downloadImageAsAsset(input.projectId, immediate, input.prompt.trim().slice(0, 24), {
+      diagnostics,
+      signal
+    })
+  if (!taskId) throw new GatewayError('EMPTY_RESULT', 'TOAPIS 未返回有效的任务 ID 或图片结果')
+  return retrieveToapisResult(provider, input, taskId, journal, diagnostics, signal, referenceUrls)
+}
+
+async function retrieveToapisResult(
+  provider: ProviderConfig,
+  input: ImageGenerateInput | ImageEditInput,
+  taskId: string,
+  journal?: GenerationJournal,
+  diagnostics?: GatewayDiagnosticsContext,
+  signal?: AbortSignal,
+  referenceUrls: string[] = []
+): Promise<MediaAsset> {
+  const finished = await pollToapisTask(provider, taskId, { diagnostics, taskId }, signal).catch(
+    (error) => {
+      if (error instanceof GatewayError && error.code === 'TOAPIS_TASK_FAILED') journal?.rejected()
+      throw error
+    }
+  )
   const imageUrl = extractFirstImageValue(finished, new Set(referenceUrls))
-  if (!imageUrl) throw new GatewayError('EMPTY_RESULT', 'TOAPIS 任务完成但未返回图片')
-  return downloadImageAsAsset(input.projectId, imageUrl, prompt.slice(0, 24), {
+  if (!imageUrl || journal?.original?.referenceHashes?.includes(digest(imageUrl)))
+    throw new GatewayError('EMPTY_RESULT', 'TOAPIS 任务完成但未返回图片')
+  return downloadImageAsAsset(input.projectId, imageUrl, input.prompt.trim().slice(0, 24), {
     diagnostics,
-    taskId
+    taskId,
+    signal
   })
 }
 
@@ -674,7 +691,8 @@ async function generateWithDreaminaCli(
   _provider: ProviderConfig,
   input: ImageGenerateInput,
   capabilities: ImageCapabilities,
-  diagnostics?: GatewayDiagnosticsContext
+  diagnostics?: GatewayDiagnosticsContext,
+  signal?: AbortSignal
 ): Promise<MediaAsset> {
   // 白名单外（3.x / 4.x 等）直接拒绝：这些型号已下线，不能因为老配置里还留着就继续提交。
   if (!isDreaminaImageModel(input.modelId))
@@ -691,21 +709,25 @@ async function generateWithDreaminaCli(
       : input.size && input.size !== 'auto'
         ? input.size
         : undefined
-  const imageUrl = await generateImageWithDreamina({
-    modelId: input.modelId,
-    prompt: input.prompt.trim(),
-    ...(ratio ? { ratio } : {}),
-    // --resolution_type 是 CLI 的必填项；能力表已给出最便宜档，这里再兜一层。
-    resolution: input.resolution ?? capabilities.defaultResolution ?? '2k',
-    referencePaths
-  })
-  return downloadImageAsAsset(input.projectId, imageUrl, '即梦生成图片', { diagnostics })
+  const imageUrl = await generateImageWithDreamina(
+    {
+      modelId: input.modelId,
+      prompt: input.prompt.trim(),
+      ...(ratio ? { ratio } : {}),
+      // --resolution_type 是 CLI 的必填项；能力表已给出最便宜档，这里再兜一层。
+      resolution: input.resolution ?? capabilities.defaultResolution ?? '2k',
+      referencePaths
+    },
+    signal
+  )
+  return downloadImageAsAsset(input.projectId, imageUrl, '即梦生成图片', { diagnostics, signal })
 }
 
 async function generateWithOpenRouterChat(
   provider: ProviderConfig,
   input: ImageGenerateInput,
-  capabilities: ImageCapabilities
+  capabilities: ImageCapabilities,
+  signal?: AbortSignal
 ): Promise<MediaAsset> {
   const prompt = input.prompt.trim()
   const referenceIds = uniqueReferenceIds(input).slice(0, capabilities.maxReferenceImages)
@@ -718,15 +740,21 @@ async function generateWithOpenRouterChat(
     })
   }
 
+  signal?.throwIfAborted()
   const res = await imageFetch(`${provider.baseURL}/chat/completions`, {
     method: 'POST',
-    headers: { Authorization: `Bearer ${provider.apiKey}`, 'Content-Type': 'application/json' },
+    headers: {
+      ...provider.headers,
+      Authorization: `Bearer ${provider.apiKey}`,
+      'Content-Type': 'application/json'
+    },
     body: JSON.stringify({
       model: input.modelId,
       modalities: ['image', 'text'],
       messages: [{ role: 'user', content }]
     }),
-    signal: AbortSignal.timeout(180_000)
+    signal: deadlineSignal(180_000, signal),
+    redirect: 'error'
   })
   if (!res.ok) {
     throw new GatewayError('UPSTREAM_ERROR', await errorTail(res, 'OpenRouter 生图失败'))
@@ -737,7 +765,7 @@ async function generateWithOpenRouterChat(
   )?.choices?.[0]?.message
   const imageUrl = extractFirstImageValue(message?.images ?? null, new Set())
   if (!imageUrl) throw new GatewayError('EMPTY_RESULT', '模型未返回图片')
-  return downloadImageAsAsset(input.projectId, imageUrl, prompt.slice(0, 24))
+  return downloadImageAsAsset(input.projectId, imageUrl, prompt.slice(0, 24), { signal })
 }
 
 // ── 图片修改（P图节点）：保持 OpenAI Images 兼容提交，原始图片不被覆写 ──────
@@ -759,25 +787,38 @@ export async function generateImageEditToAsset(
 
   if (capabilities.driver === 'dreamina-cli') {
     if (!isDreaminaImageModel(input.modelId))
-      throw new GatewayError('DREAMINA_MODEL_DISABLED', dreaminaUnsupportedModelMessage(input.modelId))
+      throw new GatewayError(
+        'DREAMINA_MODEL_DISABLED',
+        dreaminaUnsupportedModelMessage(input.modelId)
+      )
     if (!referenceImages.length || referenceImages.length > capabilities.maxReferenceImages)
       throw new GatewayError('INVALID_INPUT', '即梦图片修改需要有效的参考图片。')
     const directory = await mkdtemp(join(tmpdir(), 'canvas-dreamina-edit-'))
     try {
       const referencePaths: string[] = []
       for (const [index, bytes] of referenceImages.entries()) {
-        const ext = bytes[0] === 0xff && bytes[1] === 0xd8 ? 'jpg'
-          : bytes.subarray(0, 4).toString('ascii') === 'RIFF' ? 'webp' : 'png'
+        const ext =
+          bytes[0] === 0xff && bytes[1] === 0xd8
+            ? 'jpg'
+            : bytes.subarray(0, 4).toString('ascii') === 'RIFF'
+              ? 'webp'
+              : 'png'
         const path = join(directory, `reference-${index}.${ext}`)
         await writeFile(path, bytes)
         referencePaths.push(path)
       }
-      const ratio = input.config?.aspectRatio && input.config.aspectRatio !== 'auto'
-        ? input.config.aspectRatio
-        : input.size && input.size !== 'auto' ? input.size : undefined
+      const ratio =
+        input.config?.aspectRatio && input.config.aspectRatio !== 'auto'
+          ? input.config.aspectRatio
+          : input.size && input.size !== 'auto'
+            ? input.size
+            : undefined
       const imageUrl = await generateImageWithDreamina({
-        modelId: input.modelId, prompt, ...(ratio ? { ratio } : {}),
-        resolution: input.config?.resolution ?? capabilities.defaultResolution ?? '2k', referencePaths
+        modelId: input.modelId,
+        prompt,
+        ...(ratio ? { ratio } : {}),
+        resolution: input.config?.resolution ?? capabilities.defaultResolution ?? '2k',
+        referencePaths
       }).catch((error: unknown) => {
         if (error instanceof GatewayError && error.code === 'DREAMINA_CLI_FAILED')
           throw new GatewayError(error.code, '即梦图片修改失败，请检查参考图片和模型后重试。')
@@ -790,70 +831,36 @@ export async function generateImageEditToAsset(
   }
 
   if (capabilities.driver === 'toapis-task') {
-    const referenceUrls: string[] = []
-    for (const buf of referenceImages) {
-      referenceUrls.push(await toapisUploadReference(provider, { buf, mime: 'image/png' }))
-    }
-    const size =
-      input.config?.aspectRatio && input.config.aspectRatio !== 'auto'
-        ? input.config.aspectRatio
-        : input.size && input.size !== 'auto'
-          ? input.size
-          : undefined
+    return withGenerationReceipt('image.edit', input, provider, async (journal) => {
+      if (journal?.original?.taskId)
+        return retrieveToapisResult(provider, input, journal.original.taskId, journal)
+      const referenceUrls: string[] = []
+      for (const buf of referenceImages) {
+        referenceUrls.push(await toapisUploadReference(provider, { buf, mime: 'image/png' }))
+      }
+      const size =
+        input.config?.aspectRatio && input.config.aspectRatio !== 'auto'
+          ? input.config.aspectRatio
+          : input.size && input.size !== 'auto'
+            ? input.size
+            : undefined
 
-    const body: Record<string, unknown> = {
-      model: input.modelId,
-      prompt,
-      n: 1,
-      response_format: 'url'
-    }
-    if (size) body.size = size
-    if (capabilities.resolutions.length > 0 && input.config?.resolution) {
-      body.resolution = input.config.resolution
-    }
-    if (input.modelId === 'gpt-image-2-vip' || input.modelId === 'gpt-image-2-official') {
-      body.quality = 'low'
-    }
-    if (referenceUrls.length > 0) body.reference_images = referenceUrls
-
-    const base = provider.baseURL.replace(/\/+$/, '')
-    const res = await imageFetch(`${base}/images/generations`, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${provider.apiKey}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
-      signal: AbortSignal.timeout(60_000)
+      const body: Record<string, unknown> = {
+        model: input.modelId,
+        prompt,
+        n: 1,
+        response_format: 'url'
+      }
+      if (size) body.size = size
+      if (capabilities.resolutions.length > 0 && input.config?.resolution) {
+        body.resolution = input.config.resolution
+      }
+      if (input.modelId === 'gpt-image-2-vip' || input.modelId === 'gpt-image-2-official') {
+        body.quality = 'low'
+      }
+      if (referenceUrls.length > 0) body.reference_images = referenceUrls
+      return submitToapis(provider, input, body, referenceUrls, journal)
     })
-    if (!res.ok) {
-      throw new GatewayError('UPSTREAM_ERROR', await errorTail(res, 'TOAPIS 图片修改提交失败'))
-    }
-    const task = (await res.json().catch(() => null)) as Record<string, unknown> | null
-    if (!task || typeof task !== 'object') {
-      throw new GatewayError('EMPTY_RESULT', 'TOAPIS 图片修改提交未返回有效数据')
-    }
-
-    const immediateUrl = extractFirstImageValue(task, new Set(referenceUrls))
-    if (immediateUrl) {
-      return downloadImageAsAsset(input.projectId, immediateUrl, prompt.slice(0, 24))
-    }
-
-    const rawTaskId =
-      task.id ??
-      task.task_id ??
-      task.taskId ??
-      (task.data as Record<string, unknown>)?.id ??
-      (task.data as Record<string, unknown>)?.task_id
-    const taskId = typeof rawTaskId === 'string' && rawTaskId.trim() ? rawTaskId.trim() : null
-    if (!taskId) {
-      throw new GatewayError(
-        'EMPTY_RESULT',
-        `TOAPIS 未返回任务 ID（响应：${JSON.stringify(task).slice(0, 150)}）`
-      )
-    }
-
-    const finished = await pollToapisTask(provider, taskId)
-    const imageUrl = extractFirstImageValue(finished, new Set(referenceUrls))
-    if (!imageUrl) throw new GatewayError('EMPTY_RESULT', 'TOAPIS 任务完成但未返回图片')
-    return downloadImageAsAsset(input.projectId, imageUrl, prompt.slice(0, 24))
   }
 
   // 非 TOAPIS 通道：遮罩与画幅都要真正写进请求，否则节点上就不该出现这两个控件。
@@ -866,7 +873,11 @@ export async function generateImageEditToAsset(
     providerOptions.aspectRatio = input.config.aspectRatio
   }
   const diagnostics = { projectId: input.projectId, requestId: ensureRequestId(undefined) }
-  const attributes = { operation: 'image.edit', providerId: input.providerId, modelId: input.modelId }
+  const attributes = {
+    operation: 'image.edit',
+    providerId: input.providerId,
+    modelId: input.modelId
+  }
   const started = Date.now()
   emitGatewayEvent('model.request.started', '图片修改请求开始', diagnostics, { attributes })
   try {

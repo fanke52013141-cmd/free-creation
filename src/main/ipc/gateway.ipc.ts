@@ -99,9 +99,25 @@ export interface GatewayKeysService {
   applyKeyPackageImport(input: { packageText: string; password: string; overwriteConfirmed: boolean }): Promise<{ packageId: string; added: number; updated: number; modelCount: number }>
 }
 
-export function registerGatewayIpc(win: BrowserWindow, keysService?: GatewayKeysService): void {
-  const send = (e: GatewayEvent): void => {
-    if (!win.isDestroyed()) win.webContents.send(IPC.gateway.event, e)
+export function registerGatewayIpc(
+  source: BrowserWindow | (() => BrowserWindow | null),
+  keysService?: GatewayKeysService
+): void {
+  const getWindow = typeof source === 'function' ? source : () => source
+  const currentWindow = (): BrowserWindow => {
+    const win = getWindow()
+    if (!win || win.isDestroyed()) throw new Error('GATEWAY_WINDOW_UNAVAILABLE')
+    return win
+  }
+  // Re-resolve on every admission. Late chunks from a previous window must
+  // never be redirected into an unrelated session after window recreation.
+  const eventSink = (sender?: BrowserWindow['webContents']) => {
+    const owner = currentWindow()
+    if (sender && owner.webContents !== sender) throw new Error('GATEWAY_WINDOW_REPLACED')
+    return (event: GatewayEvent): void => {
+      if (getWindow() === owner && !owner.isDestroyed() && !owner.webContents.isDestroyed?.())
+        owner.webContents.send(IPC.gateway.event, event)
+    }
   }
 
   ipcMain.handle(IPC.gateway.providers, async (): Promise<IpcEnvelope<ProviderSummary[]>> => ok(await listProviders()))
@@ -117,7 +133,7 @@ export function registerGatewayIpc(win: BrowserWindow, keysService?: GatewayKeys
     const startedAt = Date.now()
     try {
       const result = await keysService.exportReceiveCredential()
-      const save = await dialog.showSaveDialog(win, {
+      const save = await dialog.showSaveDialog(currentWindow(), {
         title: '导出接收设备凭证',
         defaultPath: 'device.csdevcred',
         filters: [{ name: '接收设备凭证', extensions: ['csdevcred'] }],
@@ -165,7 +181,7 @@ export function registerGatewayIpc(win: BrowserWindow, keysService?: GatewayKeys
         throw new GatewayError('INVALID_INPUT', '请设置密码并选择要发放的连接')
       }
       phase = 'destination'
-      const opened = await dialog.showOpenDialog(win, {
+      const opened = await dialog.showOpenDialog(currentWindow(), {
         title: '选择接收设备凭证',
         filters: [{ name: '接收设备凭证', extensions: ['csdevcred'] }],
         properties: ['openFile']
@@ -182,7 +198,7 @@ export function registerGatewayIpc(win: BrowserWindow, keysService?: GatewayKeys
         recipientCredentialText,
         connectionIds: input.connectionIds
       })
-      const save = await dialog.showSaveDialog(win, {
+      const save = await dialog.showSaveDialog(currentWindow(), {
         title: '导出密钥包',
         defaultPath: 'device-keys.cskeys',
         filters: [{ name: '密钥包', extensions: ['cskeys'] }],
@@ -215,7 +231,7 @@ export function registerGatewayIpc(win: BrowserWindow, keysService?: GatewayKeys
     if (!keysService) return err('KEYS_SERVICE_MISSING', '密钥包服务未就绪')
     try {
       if (typeof input?.password !== 'string') throw new GatewayError('INVALID_INPUT', '请输入解封密码')
-      const packageText = await readPackageViaDialog(win)
+      const packageText = await readPackageViaDialog(currentWindow())
       if (packageText === null) return err('CANCELLED', '已取消')
       return ok(await keysService.openKeyPackagePreview({ packageText, password: input.password }))
     } catch (error) {
@@ -229,7 +245,7 @@ export function registerGatewayIpc(win: BrowserWindow, keysService?: GatewayKeys
     const startedAt = Date.now()
     try {
       if (typeof input?.password !== 'string') throw new GatewayError('INVALID_INPUT', '请输入解封密码')
-      const packageText = await readPackageViaDialog(win)
+      const packageText = await readPackageViaDialog(currentWindow())
       if (packageText === null) return err('CANCELLED', '已取消')
       const result = await keysService.applyKeyPackageImport({
         packageText,
@@ -284,7 +300,7 @@ export function registerGatewayIpc(win: BrowserWindow, keysService?: GatewayKeys
         return err('INVALID_INPUT', '请选择需要导出的供应商')
       }
       try {
-        const result = await dialog.showSaveDialog(win, {
+        const result = await dialog.showSaveDialog(currentWindow(), {
           title: '导出加密的供应商配置',
           defaultPath: 'Canvas Studio 供应商配置.canvasproviders',
           filters: [{ name: 'Canvas Studio 供应商配置（已加密）', extensions: ['canvasproviders'] }]
@@ -326,7 +342,7 @@ export function registerGatewayIpc(win: BrowserWindow, keysService?: GatewayKeys
       if (typeof input?.password !== 'string' || input.password.length < 8) {
         return err('INVALID_INPUT', '密码至少需要 8 个字符')
       }
-      const result = await dialog.showOpenDialog(win, {
+      const result = await dialog.showOpenDialog(currentWindow(), {
         title: '导入供应商配置',
         properties: ['openFile'],
         filters: [{ name: 'Canvas Studio 供应商配置（已加密）', extensions: ['canvasproviders'] }]
@@ -397,7 +413,7 @@ export function registerGatewayIpc(win: BrowserWindow, keysService?: GatewayKeys
   )
 
   ipcMain.handle(IPC.gateway.chatStart, (_e, input: Parameters<typeof startChat>[1]) =>
-    wrap(() => ({ taskId: startChat(send, input) }))
+    wrap(() => ({ taskId: startChat(eventSink(_e.sender), input) }))
   )
 
   ipcMain.handle(IPC.gateway.chatCancel, (_e, { taskId }: { taskId: string }) =>
@@ -415,7 +431,7 @@ export function registerGatewayIpc(win: BrowserWindow, keysService?: GatewayKeys
   )
 
   ipcMain.handle(IPC.gateway.videoSubmit, (_e, input: Parameters<typeof submitVideoTask>[1]) =>
-    wrapAsync<VideoSubmitResult>(() => submitVideoTask(send, input))
+    wrapAsync<VideoSubmitResult>(() => submitVideoTask(eventSink(_e.sender), input))
   )
 
   ipcMain.handle(
@@ -453,5 +469,5 @@ export function registerGatewayIpc(win: BrowserWindow, keysService?: GatewayKeys
   )
 
   // 启动恢复：重启前仍在途的视频任务继续轮询
-  resumePendingVideoTasks(send)
+  resumePendingVideoTasks(eventSink())
 }

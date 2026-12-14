@@ -1,3 +1,4 @@
+import { readyAssignmentIds } from '../src/main/agent-flow/parallel-admission'
 import { graphCanvasScopeHash } from '../src/main/agent-flow/graph-canvas-version'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { writeFile } from 'node:fs/promises'
@@ -449,7 +450,7 @@ function fixture(
         })
       )
     },
-    (projectId, nodeId) => reviews.cancel(projectId, nodeId)
+    (projectId, nodeId, requestId) => reviews.cancel(projectId, nodeId, requestId)
   )
   const reviews = new FlowReviewHost(
     db,
@@ -727,6 +728,69 @@ describe('C3.3 coordinator sequential handoff', () => {
     expect(f.count().executions).toBe(2)
     expect(f.coordinator.inspect({ projectId: 'p', nodeId: 'main' })?.state).toBe('failed')
   })
+  it('does not stop an independent review while the controlled review is awaiting publication', async () => {
+    const entered = deferred(),
+      finish = deferred(),
+      publishing = deferred(),
+      release = deferred()
+    const f = fixture({
+      review: {
+        manual: true,
+        during: async () => {
+          entered.resolve()
+          await finish.promise
+        }
+      },
+      publicationDuring: async () => {
+        publishing.resolve()
+        await release.promise
+        throw new Error('publication cancelled')
+      }
+    })
+    const independent = f.reviews.run({
+      projectId: input.projectId,
+      nodeId: 'review',
+      requestId: 'independent',
+      traceId: input.traceId,
+      spanId: input.spanId
+    })
+    await Promise.race([entered.promise, independent])
+    const coordinated = f.host.run(input)
+    await Promise.race([publishing.promise, coordinated])
+    const pending = f.coordinator.store.latest('p', 'main')!.reviews![0]
+    expect(pending.state).toBe('pending')
+    expect(pending.requestId).not.toBe('independent')
+    expect(f.host.stop({ projectId: 'p', nodeId: 'main' })?.state).toBe('cancelled')
+    finish.resolve()
+    release.resolve()
+    expect((await coordinated).task.state).toBe('cancelled')
+    expect(await independent).toMatchObject({ passed: false })
+    const store = new FlowReviewStore(f.db)
+    expect(store.forRequest('p', 'independent')).not.toBeNull()
+    expect(store.forRequest('p', pending.requestId)).toBeNull()
+  })
+  it('rejects the original review grant delivered after its coordinator released the scope', async () => {
+    const publishing = deferred(),
+      release = deferred()
+    const model = vi.fn(async () => undefined)
+    const f = fixture({
+      review: { manual: true, during: model },
+      publicationDuring: async () => {
+        publishing.resolve()
+        await release.promise
+      }
+    })
+    const running = f.host.run(input)
+    await Promise.race([publishing.promise, running])
+    const grant = f.coordinator.store.latest('p', 'main')!.reviews![0]
+    expect(grant.state).toBe('pending')
+    expect(f.host.stop({ projectId: 'p', nodeId: 'main' })?.state).toBe('cancelled')
+    expect(f.coordinator.store.owner('p', grant.nodeId)).toBeNull()
+    release.resolve()
+    expect((await running).task.state).toBe('cancelled')
+    expect(model).not.toHaveBeenCalled()
+    expect(new FlowReviewStore(f.db).forRequest('p', grant.requestId)).toBeNull()
+  })
   it('stops an in-flight review without persisting its late verdict or dispatching downstream', async () => {
     let release!: () => void
     let entered!: () => void
@@ -972,6 +1036,26 @@ describe('C3.3 coordinator sequential handoff', () => {
     expect((await f.host.run(input)).refs).toEqual(result.refs)
     expect(f.count().executions).toBe(4)
     expect(JSON.stringify(events)).not.toContain('private-source')
+  })
+  it.each([false, true])('only stops the exact child task referenced by the coordinator (stale=%s)', async (stale) => {
+    const f = fixture({ human: true })
+    expect((await f.host.run(input)).task.state).toBe('waiting')
+    const run = f.coordinator.store.latest('p', 'main')!
+    const child = run.children.find((item) => item.nodeId === 'second')!
+    const address = { projectId: 'p', nodeId: child.nodeId }
+    const actualId = child.taskId
+    expect(f.host.inspect(address)).toMatchObject({ state: 'waiting', taskId: actualId })
+    if (stale) {
+      // A restored coordination snapshot can point to an earlier task on the same node.
+      child.taskId = 'previous-child-task'
+      f.coordinator.store.save(run)
+    }
+    expect(f.host.stop({ projectId: 'p', nodeId: 'main' })?.state).toBe('cancelled')
+    expect(f.host.inspect(address)).toMatchObject({
+      taskId: actualId,
+      state: stale ? 'waiting' : 'cancelled'
+    })
+    expect(f.coordinator.store.owner('p', 'main')).toBeNull()
   })
   it('does not repeat completed specialists while a collaborative child waits for a human', async () => {
     const f = fixture({ human: true })
@@ -1279,6 +1363,70 @@ describe('C3.3 coordinator sequential handoff', () => {
     expect(done.task.decisions).toBe(4)
     expect(f.count().executions).toBe(4)
     expect(availableInputVersions[1]).toEqual(availableInputVersions[0])
+  })
+})
+
+describe('本轮依赖的投递边界', () => {
+  it.each([1, 2])('S10: 并发上限 %i 下，下游在新上游交付前不冻结历史版本', async (limit) => {
+    const offered: string[][] = []
+    const f = fixture({
+      coordinate: async (ctx) => {
+        offered.push(ctx.available.map((step) => step.nodeId))
+        if (!ctx.available.length)
+          return { kind: 'finish', outputs: ctx.completed.find((c) => c.nodeId === 'second')!.outputs }
+        // 有多个候选时故意尝试反序分派；存在依赖时不能同时对模型可见。
+        if (limit === 2 && ctx.available.length > 1) {
+          const decision = await parallelDecision(ctx)
+          if (decision.kind === 'dispatch-many') decision.assignments.reverse()
+          return decision
+        }
+        const x = ctx.available[0]
+        return { kind: 'dispatch', nodeId: x.nodeId, goal: x.goal, completion: '交付', inputs: x.inputs }
+      }
+    })
+    const config = JSON.parse(f.byId.main.props.config)
+    config.maxParallelTasks = limit
+    f.byId.main.props.config = JSON.stringify(config)
+    f.file.nodes.find((node) => node.id === 'main')!.params.config = f.byId.main.props.config
+    expect((await f.host.run(input)).task.state).toBe('completed')
+    f.byId.material.props.text = 'next-input'
+    f.file.nodes.find((node) => node.id === 'material')!.content = { kind: 'text', text: 'next-input' }
+    f.file.meta.graphVersion++
+    offered.length = 0
+    const current = await f.host.run({ ...input, requestId: 'flow-2' })
+    expect(offered).toEqual([['first'], ['second'], []])
+    expect(current.task.state).toBe('completed')
+    for (const key of ['first', 'second']) {
+      expect(String(f.byId[key].meta.nodeResult)).toContain('next-input')
+    }
+    expect(JSON.stringify(current.outputs)).toContain('next-input')
+  })
+
+  it('S10: 经处理器传递的依赖阻断候选；共享目标且无依赖的分支仍可交由队列排队', () => {
+    const edges = [['write-a', 'middle'], ['middle', 'read-b']].map(([from, to]) => ({
+      id: from, from: { nodeId: from, portId: 'out' }, to: { nodeId: to, portId: 'in' }
+    }))
+    const scopes = new Map([
+      ['a', new Set(['a', 'write-a'])],
+      ['b', new Set(['b', 'read-b'])],
+      ['c', new Set(['c', 'write-a'])]
+    ])
+    expect(readyAssignmentIds({ edges }, scopes)).toEqual(['a', 'c'])
+    scopes.delete('a')
+    expect(readyAssignmentIds({ edges }, scopes)).toEqual(['c'])
+    scopes.delete('c')
+    expect(readyAssignmentIds({ edges }, scopes)).toEqual(['b'])
+  })
+
+  it('S19: 两个独立专业节点的提交身份与来源独立', async () => {
+    const f = fixture({ parallel: true })
+    const first = await f.host.run({ ...input, nodeId: 'first', requestId: 'flow-1-first' })
+    const second = await f.host.run({ ...input, nodeId: 'second', requestId: 'flow-1-second' })
+    expect([first.task.state, second.task.state]).toEqual(['completed', 'completed'])
+    const before = f.count()
+    const replay = await f.host.run({ ...input, nodeId: 'second', requestId: 'flow-1-second' })
+    expect(replay.task.taskId).toEqual(second.task.taskId)
+    expect(f.count()).toEqual(before)
   })
 })
 
@@ -1625,6 +1773,7 @@ describe('bounded parallel coordination', () => {
     const waiting = await f.host.run(input)
     expect(waiting.task.state).toBe('waiting')
     expect(waiting.task.children?.map((child) => child.state)).toEqual(['waiting', 'queued'])
+    expect(waiting.task).toMatchObject({ waitReason: 'human', waitKind: 'human' })
     expect(f.count().executions).toBe(2)
     const reconciled = await f.coordinator.run({
       ...input,
@@ -2631,7 +2780,7 @@ describe('O4-P3 graph mode execution（声明式图路由，mock 模型）', () 
     const taskId = f.coordinator.store.latest('p', 'main')!.taskId
     const controller = (f.coordinator as unknown as {
       active: Map<string, AbortController>
-    }).active.get(taskId)!
+    }).active.get(JSON.stringify(['p', taskId]))!
     controller.abort(new Error('deadline'))
     release.resolve()
     const result = await running
@@ -3020,4 +3169,204 @@ describe('O4-P3 graph mode execution（声明式图路由，mock 模型）', () 
     expect(run.code).toBe('FLOW_STALLED')
     expect(run.children.map((child) => child.nodeId)).toEqual(['first'])
   })
+})
+
+it.each([false, true])(
+  'A-02: stale success/error never changes a replacement task (error=%s)',
+  async (throws) => {
+    const enter1 = deferred(),
+      release1 = deferred()
+    const enter2 = deferred(),
+      release2 = deferred()
+    let calls = 0
+    const f = fixture({
+      coordinate: async (ctx) => {
+        calls++
+        if (calls === 1) {
+          enter1.resolve()
+          await release1.promise
+          if (throws) throw new Error('late response')
+        } else if (calls === 2) {
+          enter2.resolve()
+          await release2.promise
+        }
+        return ctx.available.length
+          ? {
+              kind: 'dispatch',
+              nodeId: ctx.available[0].nodeId,
+              goal: 'process',
+              completion: 'done',
+              inputs: ctx.available[0].inputs
+            }
+          : { kind: 'finish', outputs: ctx.completed.at(-1)!.outputs }
+      }
+    })
+    const first = f.host.run(input)
+    await enter1.promise
+    const stopped = f.host.stop({ projectId: input.projectId, nodeId: input.nodeId })
+    expect(stopped?.state).toBe('cancelled')
+    const second = f.host
+      .run({ ...input, requestId: 'replacement' })
+      .catch((e) => ({ error: e.code ?? e.message }))
+    await enter2.promise
+    expect(f.host.stop({ projectId: 'p', nodeId: 'main', expectedRequestId: input.requestId })).toBeNull()
+    const before = f.coordinator.store.latest('p', 'main')!
+    release1.resolve()
+    const old = await first.catch((e) => ({
+      task: { taskId: 'error:' + e.message, state: e.code }
+    }))
+    const after = f.coordinator.store.latest('p', 'main')!
+    const owner = f.coordinator.store.owner('p', 'main')
+    release2.resolve()
+    const newResult = await second
+    expect(old.task).toMatchObject({ taskId: stopped!.taskId, state: 'cancelled' })
+    expect(before.state).toBe('running')
+    expect(after).toMatchObject({ taskId: 'replacement', state: 'running' })
+    expect(owner).toBe('replacement')
+    expect(newResult).toMatchObject({ task: { taskId: 'replacement', state: 'completed' } })
+    expect(f.coordinator.store.owner('p', 'main')).toBeNull()
+  }
+)
+it('scopes an automatic stop to the current invocation of the same continued task', async () => {
+  const entered = deferred(),
+    release = deferred()
+  let calls = 0
+  const f = fixture({
+    coordinate: async () => {
+      if (++calls === 3) {
+        entered.resolve()
+        await release.promise
+      }
+      return { kind: 'wait' }
+    }
+  })
+  const config = JSON.parse(f.byId.main.props.config)
+  config.interactionMode = 'collaborative'
+  f.byId.main.props.config = JSON.stringify(config)
+  f.file.nodes.find((node) => node.id === 'main')!.params.config = f.byId.main.props.config
+  const first = (await f.host.run(input)).task
+  expect(first.state).toBe('waiting')
+  const next = (task: typeof first, requestId: string) =>
+    f.host.run({
+      ...input,
+      action: 'continue',
+      humanConfirmed: 'gui',
+      requestId,
+      eventId: requestId,
+      expectedTaskId: task.taskId,
+      expectedWaitRevision: task.waitRevision
+    })
+  const second = (await next(first, 'continue-a')).task
+  expect(second.state).toBe('waiting')
+  expect(second.taskId).toBe(first.taskId)
+  const current = next(second, 'continue-b')
+  await entered.promise
+  const address = { projectId: input.projectId, nodeId: input.nodeId }
+  try {
+    expect(f.host.stop({ ...address, expectedRequestId: 'continue-a' })).toBeNull()
+    expect(f.host.inspect(address)).toMatchObject({ taskId: first.taskId, state: 'running' })
+    expect(f.host.stop({ ...address, expectedRequestId: 'continue-b' })?.state).toBe('cancelled')
+  } finally {
+    release.resolve()
+  }
+  expect((await current).task.state).toBe('cancelled')
+})
+it.each([0, 1])(
+  'A-03: expired resume releases persistent scope and active owner (+%i ms)',
+  async (offset) => {
+    const f = fixture({ human: true })
+    const first = await f.host.run(input)
+    expect(first.task.state).toBe('waiting')
+    const q = {
+      ...input,
+      action: 'continue' as const,
+      humanConfirmed: 'gui' as const,
+      eventId: 'resume-after-expiry',
+      expectedTaskId: first.task.taskId,
+      expectedWaitRevision: first.task.waitRevision
+    }
+    const fixed = f.coordinator.store.latest('p', 'main')!
+    const now = vi.spyOn(Date, 'now').mockReturnValue(fixed.deadlineAt! + offset)
+    const one = await f.host.run(q).catch((e) => e.code)
+    const two = await f.host.run(q).catch((e) => e.code)
+    const after = f.coordinator.store.latest('p', 'main')!
+    now.mockRestore()
+    const owner = f.coordinator.store.owner('p', 'main')
+    expect(one).toBe('AGENT_BUDGET_EXHAUSTED')
+    expect(two).toBe('RESUME_CONFLICT')
+    expect(after.state).toBe('failed')
+    expect(after.code).toBe('AGENT_BUDGET_EXHAUSTED')
+    expect(owner).toBeNull()
+    expect((f.coordinator as unknown as { active: Map<string, AbortController> }).active.size).toBe(
+      0
+    )
+  }
+)
+it('A-18: refill both spare slots while the first branch is pending and match the live view', async () => {
+  const release = deferred(),
+    entered = deferred()
+  const started: string[] = []
+  let activeCount = 0,
+    peak = 0
+  const f = fixture({
+    parallel: true,
+    coordinate: async (ctx) =>
+      ctx.available.length >= 2
+        ? {
+            kind: 'dispatch-many',
+            assignments: ctx.available.map((item) => ({
+              nodeId: item.nodeId,
+              goal: item.goal,
+              inputs: item.inputs,
+              completion: '完成'
+            }))
+          }
+        : { kind: 'finish', outputs: ctx.completed.at(-1)!.outputs },
+    deliveryDuring: async (nodeId) => {
+      if (!started.includes(nodeId)) started.push(nodeId)
+      peak = Math.max(peak, ++activeCount)
+      if (nodeId === 'process-first') {
+        entered.resolve()
+        await release.promise
+      }
+      activeCount--
+    }
+  })
+  extendParallelFixture(f, 4)
+  const cfg = JSON.parse(f.byId.main.props.config)
+  cfg.maxParallelTasks = 2
+  f.byId.main.props.config = JSON.stringify(cfg)
+  f.file.nodes.find((n) => n.id === 'main')!.params.config = f.byId.main.props.config
+  const run = f.host.run(input)
+  await entered.promise
+  const inspect = () =>
+    f.db
+      .prepare(
+        "SELECT agent_node_id,state FROM flow_agent_tasks WHERE project_id='p' ORDER BY rowid"
+      )
+      .all() as { agent_node_id: string; state: string }[]
+  for (
+    let i = 0;
+    i < 250 && !inspect().some((n) => n.agent_node_id === 'second' && n.state === 'completed');
+    i++
+  )
+    await new Promise((r) => setTimeout(r, 10))
+  await vi.waitFor(() => expect(started).toHaveLength(4))
+  const childStates = inspect(),
+    startedBefore = [...started]
+  const parent = f.coordinator.store.latest('p', 'main')!.children.map((c) => [c.nodeId, c.state])
+  const overview = f.coordinator.store
+    .overview('p', 'main')!
+    .children.map((c) => [c.nodeId, c.state])
+  const inspectLive = f.coordinator
+    .inspect({ projectId: 'p', nodeId: 'main' })
+    ?.children?.map((c) => [c.nodeId, c.state])
+  release.resolve()
+  const result = await run
+  expect(childStates).toContainEqual({ agent_node_id: 'second', state: 'completed' })
+  expect(startedBefore).toHaveLength(4)
+  expect(peak).toBe(2)
+  expect(overview).toEqual(inspectLive)
+  expect(parent[1][1]).toBe('completed')
+  expect(result.task.state).toBe('completed')
 })

@@ -1051,3 +1051,85 @@ describe('C4 supplier facts and conditional cancellation', () => {
     }
   })
 })
+
+describe('parallel video intent and safe original-task recovery', () => {
+  const request = {
+    projectId: 'project', nodeId: 'node', providerId: 'provider',
+    modelId: 'doubao-seedance-2-0', prompt: 'same prompt'
+  }
+  afterEach(() => vi.useRealTimers())
+
+  it('isolates 8 items on one template and never duplicates a replay, even after completion', async () => {
+    fixture.db.exec('CREATE UNIQUE INDEX task_identity ON tasks(id)')
+    const fetcher = vi.fn(async () => new Response('{}', { status: 401 }))
+    vi.stubGlobal('fetch', fetcher)
+    const inputs = Array.from({ length: 8 }, (_, index) => ({
+      ...request, iteration: { loopId: 'loop', itemId: String(index), itemRunId: 'run-' + index }
+    }))
+    const results = await Promise.all([...inputs, ...inputs].map(input => submitVideoTask(vi.fn(), input)))
+    expect(new Set(results.map(task => task.taskId)).size).toBe(8)
+    await vi.waitFor(() => expect(results.every(({ taskId }) => getVideoTask(taskId)?.status === 'failed')).toBe(true))
+    expect(await submitVideoTask(vi.fn(), inputs[0])).toEqual(results[0])
+    await expect(submitVideoTask(vi.fn(), { ...inputs[0], prompt: 'unexpected' }))
+      .rejects.toMatchObject({ code: 'TASK_OUTCOME_UNKNOWN' })
+    expect(fetcher).toHaveBeenCalledTimes(8)
+  })
+
+  it('retains the legacy whole-node reservation when the existing receipt lacks an item', async () => {
+    seed()
+    await expect(submitVideoTask(vi.fn(), {
+      ...request, iteration: { loopId: 'loop', itemId: 'one', itemRunId: 'run' }
+    })).rejects.toMatchObject({ code: 'TASK_OUTCOME_UNKNOWN' })
+  })
+
+  it('releases a definitive 429 rejection, but not a 401 while polling a paid task', async () => {
+    vi.useFakeTimers()
+    const fetcher = vi.fn(async () => new Response('{}', { status: 429 }))
+    vi.stubGlobal('fetch', fetcher)
+    const rejected = await submitVideoTask(vi.fn(), request)
+    await vi.advanceTimersByTimeAsync(21_000)
+    expect(fetcher).toHaveBeenCalledTimes(3)
+    expect(getVideoTask(rejected.taskId)?.status).toBe('failed')
+    fetcher.mockResolvedValueOnce(Response.json({ id: 'accepted' }))
+      .mockResolvedValueOnce(new Response('{}', { status: 401 }))
+    const accepted = await submitVideoTask(vi.fn(), { ...request, prompt: 'fixed' })
+    await vi.advanceTimersByTimeAsync(11_000)
+    expect(getVideoTask(accepted.taskId)?.status).toBe('unknown')
+    expect(await submitVideoTask(vi.fn(), { ...request, prompt: 'fixed' })).toEqual(accepted)
+    expect(fetcher).toHaveBeenCalledTimes(5)
+  })
+
+  it('checks account drift and stop after asynchronous preparation, before any POST', async () => {
+    const fetcher = vi.fn()
+    vi.stubGlobal('fetch', fetcher)
+    const submitted = await submitVideoTask(vi.fn(), request)
+    fixture.provider = { ...fixture.provider, apiKey: 'changed' }
+    await vi.waitFor(() => expect(getVideoTask(submitted.taskId)?.status).toBe('failed'))
+    const next = await submitVideoTask(vi.fn(), request)
+    await cancelVideoTask(next.taskId)
+    await vi.waitFor(() => expect(getVideoTask(next.taskId)?.status).toBe('cancelled'))
+    expect(fetcher).not.toHaveBeenCalled()
+  })
+
+  it('only reattaches running tasks via GET and never redelivers a POST', async () => {
+    vi.useFakeTimers()
+    seed()
+    const fetcher = vi.fn().mockResolvedValueOnce(response('running')).mockResolvedValueOnce(response('failed'))
+    vi.stubGlobal('fetch', fetcher)
+    const [a, b] = await Promise.all([controlVideoTask('local'), controlVideoTask('local')])
+    expect([a?.status, b?.status]).toEqual(['running', 'running'])
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(getVideoTask('local')?.status).toBe('failed')
+    expect(fetcher.mock.calls.map(call => call[1].method ?? 'GET')).toEqual(['GET', 'GET'])
+  })
+
+  it.each(['remote-1', 'wrong'])('checks MiniMax nested receipt identity: %s', async returnedId => {
+    fixture.provider = { ...fixture.provider, specId: 'minimax', baseURL: 'https://example.invalid' }
+    seed()
+    const fetcher = vi.fn().mockResolvedValueOnce(Response.json({ task: { id: returnedId, status: 'failed' } }))
+    vi.stubGlobal('fetch', fetcher)
+    expect((await controlVideoTask('local'))?.status).toBe(returnedId === 'remote-1' ? 'failed' : 'unknown')
+    expect(fetcher).toHaveBeenCalledOnce()
+    expect(fetcher.mock.calls[0][0]).toContain('/v2/query/video_generation/remote-1')
+  })
+})

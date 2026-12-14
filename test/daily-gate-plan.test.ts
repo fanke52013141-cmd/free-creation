@@ -251,31 +251,49 @@ describe('每日门禁计划展示与证据路径', () => {
 
 describe('CI verify:checks 组合', () => {
   const scripts = packageScripts()
-  const commands = scripts['verify:checks'].split('&&').map((command: string) => command.trim())
+  const { steps, runPlan } = require('../scripts/verification-plan.cjs')
+  const names = steps.map((step: { script: string }) => step.script) as string[]
 
-  it('显式包含 Agent 三关守卫与快速真实验收，且各只运行一次', () => {
-    expect(commands.filter((command: string) => command === 'npm run guard:agent-parity')).toHaveLength(1)
-    expect(commands.filter((command: string) => command === 'npm run verify:acceptance:fast')).toHaveLength(1)
-    expect(commands).not.toContain('npm run verify:agent-access')
-    expect(commands).not.toContain('npm run verify:logging')
+  it('keeps every gate executable, without duplicate Agent or parallel checks', () => {
+    expect(scripts['verify:checks']).toBe('node scripts/verification-plan.cjs')
+    expect(names.length).toBe(new Set(names).size)
+    expect(names.filter((name) => !scripts[name])).toEqual([])
+    for (const name of [
+      'guard:agent-parity', 'verify:acceptance:fast', 'test:agent-flow-parallel-media',
+      'test:agent-flow-parallel-queue', 'test:agent-flow-parallel-review',
+      'test:agent-flow-cmd08-gate', 'test:agent-flow-cmd08-unknown-footer',
+      'test:agent-flow-panel-churn', 'test:agent-flow-hum07-pause', 'test:agent-close-conflict'
+    ]) expect(names).toContain(name)
+    expect(names).not.toContain('verify:agent-access')
+    expect(names).not.toContain('verify:logging')
   })
 
-  it('包含关键并行队列、CMD08 与面板抖动回归，并移除重复 parallel-review', () => {
-    for (const script of [
-      'test:agent-flow-parallel-queue',
-      'test:agent-flow-cmd08-gate',
-      'test:agent-flow-cmd08-unknown-footer',
-      'test:agent-flow-panel-churn'
-    ]) {
-      expect(commands).toContain(`npm run ${script}`)
-    }
-    expect(commands).not.toContain('npm run test:agent-flow-parallel-review')
+  it('executes independent review exactly once even if unit tests and spec freshness failed', () => {
+    const calls: string[] = []
+    const { results, exitCode } = runPlan((script: string) => {
+      calls.push(scripts[script])
+      return script === 'test' || script === 'verify:specs' ? 1 : 0
+    })
+    expect(exitCode).toBe(1)
+    expect(calls.filter((cmd) => cmd.endsWith(' --parallel-review'))).toHaveLength(1)
+    expect(calls.filter((cmd) => cmd.endsWith(' --parallel-media'))).toHaveLength(1)
+    expect(calls.filter((cmd) => cmd.includes(' --parallel-queue-media-forced-exit'))).toHaveLength(1)
+    expect(results.at(-1)).toMatchObject({ script: 'build:production', status: 'passed' })
   })
 
-  it('verify:checks 引用的 npm run 脚本都真实存在', () => {
-    const references = [...scripts['verify:checks'].matchAll(/npm run ([\w:-]+)/g)].map((match) => match[1])
-    expect(references.length).toBeGreaterThan(0)
-    expect([...new Set(references)].filter((name) => !scripts[name])).toEqual([])
+  it('never runs a stale desktop build, still checks the release and returns failure', () => {
+    const calls: string[] = []
+    const { results, exitCode } = runPlan((script: string) => {
+      calls.push(script)
+      return script === 'build:qa' ? 1 : 0
+    })
+    expect(exitCode).toBe(1)
+    expect(calls).not.toContain('test:agent-flow-parallel-review')
+    expect(results).toContainEqual(expect.objectContaining({
+      script: 'test:agent-flow-parallel-review', status: 'blocked', blockedBy: 'build:qa'
+    }))
+    expect(calls.at(-1)).toBe('build:production')
+    expect(runPlan(() => 0).exitCode).toBe(0)
   })
 })
 
@@ -289,11 +307,15 @@ describe('规范元数据门禁', () => {
     expect(result.output).toContain('active 规范必须登记 last-verified 日期')
   })
 
-  it('active 规范超过 14 天必须失败', () => {
-    const stale = new Date(Date.now() - 20 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10)
-    const result = runSpecGate({ 'ACTIVE_SPEC.md': spec('active', stale) })
-    expect(result.status).toBe(1)
-    expect(result.output).toContain('距上次验证超过 14 天')
+  it.each([
+    ['active', 14, 0], ['active', 15, 1], ['active', -1, 1], ['historical', 15, 0]
+  ] as const)('checks %s freshness at UTC offset %i days', (status, days, code) => {
+    const verified = new Date(Date.now() - days * 86400000).toISOString().slice(0, 10)
+    const result = runSpecGate({ 'ACTIVE_SPEC.md': spec(status, verified) })
+    expect(result.status).toBe(code)
+    if (days > 14) expect(result.output).toContain('距上次验证超过 14 天')
+    if (days < 0) expect(result.output).toContain('缺少合法的 last-verified')
+    if (status === 'historical') expect(result.output).toContain('historical 仅警告')
   })
 
   it('active 规范使用当天验证日期可通过', () => {

@@ -137,6 +137,13 @@ const assert = require('node:assert/strict')
       for (const [offset, value] of [[20, 1], [22, 1], [32, 2], [34, 16]])
         view.setUint16(offset, value, true)
       window.qaSelectedAudio = 'data:audio/wav;base64,' + btoa(String.fromCharCode(...wave))
+      const picture = document.createElement('canvas')
+      picture.width = 240
+      picture.height = 150
+      const context = picture.getContext('2d')
+      context.fillStyle = '#165a73'
+      context.fillRect(0, 0, picture.width, picture.height)
+      window.qaSelectedImage = picture.toDataURL()
       for (const [index, type] of ['speech', 'voice-design', 'image-edit'].entries()) {
         const mime = type === 'image-edit' ? 'image/png' : 'audio/wav'
         editor.createShape({
@@ -147,7 +154,7 @@ const assert = require('node:assert/strict')
             nodeResult: JSON.stringify({
               kind: 'media-source', version: 1, selectedMediaId: 'picked',
               results: [
-                { mediaId: 'picked', mediaPath: type === 'image-edit' ? 'qa-picked-' + type : window.qaSelectedAudio, mime, createdAt: 1 },
+                { mediaId: 'picked', mediaPath: type === 'image-edit' ? window.qaSelectedImage : window.qaSelectedAudio, mime, createdAt: 1 },
                 { mediaId: 'recent', mediaPath: 'qa-recent-' + type, mime, createdAt: 2 }
               ]
             })
@@ -165,8 +172,39 @@ const assert = require('node:assert/strict')
       }), index)
       assert.deepEqual(played, { selected: true, duration: 1 })
     }
-    const edited = page.locator('[data-node-id="shape:result-image-edit"] img[src*="qa-picked-image-edit"]')
-    await edited.first().waitFor({ state: 'attached' })
+    // NODE_UI_STANDARD：P 图卡始终是工作台入口，结果应在独立图片卡上可见。
+    const editCard = page.locator('[data-node-id="shape:result-image-edit"]')
+    const openEditor = editCard.getByRole('button', { name: '打开工作台', exact: true })
+    await openEditor.waitFor({ state: 'visible' })
+    assert.equal(await editCard.locator('img').count(), 0)
+    const resultCardId = await page.evaluate(async (moduleUrl) => {
+      const editor = (await import('/src/stores/editor.ts')).useEditorStore.getState().editor
+      const { selectedSuccessMediaResult } = await import(moduleUrl)
+      const { materializeArtifact } = await import('/src/canvas/artifact-materializer.ts')
+      const producer = editor.getShape('shape:result-image-edit')
+      const selected = selectedSuccessMediaResult(producer)
+      if (selected?.mediaId !== 'picked' || selected.mediaPath !== window.qaSelectedImage) {
+        throw new Error('P 图成功结果没有选中指定图片')
+      }
+      materializeArtifact(editor, producer, { ...selected, kind: 'image', portId: 'out-image' }, 'qa-result')
+      const produced = editor.getCurrentPageShapes().filter((s) => s.meta.artifactProducerId === producer.id)
+      if (produced.length !== 1 || produced[0].props.nodeType !== 'image' ||
+        produced[0].meta.artifactRunId !== 'qa-result' || produced[0].meta.artifactProducerPortId !== 'out-image') {
+        throw new Error('P 图独立结果卡数量、类型或归属错误')
+      }
+      return produced[0].id
+    }, '/@fs/' + require('node:path').resolve(__dirname, '../src/shared/engine/deterministic-projections.ts').replaceAll('\\', '/'))
+    const resultImage = page.locator('[data-node-id="' + resultCardId + '"] img').first()
+    await resultImage.waitFor({ state: 'visible' })
+    assert.deepEqual(await resultImage.evaluate(async (img) => {
+      await img.decode()
+      return [img.src === window.qaSelectedImage, img.naturalWidth, img.naturalHeight]
+    }), [true, 240, 150])
+    await openEditor.click()
+    const workbench = page.getByRole('dialog', { name: 'P图工作台' })
+    await workbench.waitFor({ state: 'visible' })
+    await workbench.getByRole('button', { name: '关闭', exact: true }).click()
+    await workbench.waitFor({ state: 'hidden' })
     // 在新卡片上固定正文，覆盖只有功能绑定、未手动选供应商的正常入口。
     await page.evaluate(async () => {
       const editor = (await import('/src/stores/editor.ts')).useEditorStore.getState().editor
@@ -255,11 +293,17 @@ const assert = require('node:assert/strict')
     })
     assert.deepEqual(placement, { visible: true, overlaps: false })
     await page.evaluate(async () => {
-      window.api.listProjects = async () => ({ ok: true, data: [] })
+      window.api.listProjects = async () => {
+        window.qaEmptyProjectListRequested = true
+        return { ok: true, data: [] }
+      }
       const { useAppStore } = await import('/src/stores/app.ts')
       useAppStore.getState().setHome()
     })
-    await page.getByRole('button', { name: '创建第一个项目' }).click()
+    await page.waitForFunction(() => window.qaEmptyProjectListRequested)
+    await page.locator('.project-home-workspace').waitFor({ state: 'visible' })
+    assert.equal(await page.locator('.project-home-card').count(), 0)
+    await page.getByRole('button', { name: '新建项目', exact: true }).click()
     await page.getByRole('dialog', { name: '新建项目' }).waitFor()
     console.log('Node refinements browser checks passed')
   } finally { await browser.close() }

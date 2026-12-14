@@ -16,6 +16,7 @@ function run(cmd, args) {
   }
 }
 
+run('node', ['scripts/check-windows-resources.cjs'])
 run('npm', ['run', 'build'])
 run('npx', ['electron-builder', '--win'])
 console.log('\n发行包构建完成：dist/canvas-studio-setup-*.exe（含 win-unpacked/）')

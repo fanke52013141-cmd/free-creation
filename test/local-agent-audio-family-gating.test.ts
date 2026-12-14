@@ -57,7 +57,7 @@ function context(options: {
   const spend = options.spend
   // 只有声明可用的通道才会存在；其余一律 undefined，模拟"本机没有该能力"。
   const gateway: Record<string, unknown> = {
-    // 与真实网关同一形状：{ ok:false } 表示"功能未绑定已验证模型"（不是网络失败）。
+    // 覆盖旧宿主只返回 { ok:false }、没有错误详情的情况。
     resolveModelFeature:
       options.hasFeatureChannel === false
         ? undefined

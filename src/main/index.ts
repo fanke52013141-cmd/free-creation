@@ -9,7 +9,8 @@ import { electronApp, optimizer, is } from '@electron-toolkit/utils'
 import log from 'electron-log/main'
 import icon from '../../resources/icon.png?asset'
 import { drainInFlightProjectSaves, registerProjectIpc } from './ipc/project.ipc'
-import { startLocalAccessServer, type LocalAccessServer } from './agent-access/server'
+import { startLocalAccessServer } from './agent-access/server'
+import { LocalAccessLifecycle } from './agent-access/server-lifecycle'
 import { createAccessDesktop } from './agent-access/desktop'
 import { registerLocalAgentTaskReports } from './agent-access/reports'
 import { publishKeysPackageAccessPort } from './agent-access/keys-bridge'
@@ -18,6 +19,7 @@ import { registerFlowAssetsIpc } from './ipc/flow-assets.ipc'
 import { registerFlowCommandsIpc } from './ipc/flow-commands.ipc'
 import { registerFlowAgentsIpc } from './ipc/flow-agents.ipc'
 import { IPC } from '../shared/contracts'
+import { recoverProjectDeletions } from './store/project-deletion'
 import { ProjectFileWatcher } from './ipc/project-watcher'
 import { registerMediaIpc } from './ipc/media.ipc'
 import { registerGatewayIpc } from './ipc/gateway.ipc'
@@ -89,7 +91,7 @@ log.info('main process starting', {
 // 环境/版本信息随服务写入 session 状态文件，诊断包据此携带。
 let diagnostics: DiagnosticsService | null = null
 let quitting = false
-let localAccessServer: LocalAccessServer | null = null
+let localAccess: LocalAccessLifecycle | null = null
 let desktopDataOwnership: ProcessLock | null = null
 let rendererDiagnosticsComplete = true
 let shutdownDeadlineAt: number | null = null
@@ -569,6 +571,13 @@ app.whenReady().then(async () => {
   await initDiagnostics()
 
   const database = getDb()
+  const pendingDeletes = recoverProjectDeletions()
+  if (pendingDeletes) {
+    emitDomainEvent('project.delete.pending', '项目文件清理或还原待重试', {
+      status: 'failed',
+      attributes: { phase: 'startup', count: pendingDeletes }
+    })
+  }
   settleInterruptedCompositeRuns()
   // 发行版/自用版：预置即梦供应商与模型清单——打开模型设置即可见「即梦（本机 CLI）」，
   // 只需点「登录即梦」完成本机 OAuth 即可使用（CLI 已随包内置，无需下载）。
@@ -651,6 +660,9 @@ app.whenReady().then(async () => {
   const projectWatcher = new ProjectFileWatcher(() => mainWindow)
 
   registerProjectIpc(projectWatcher)
+  app.on('browser-window-focus', (_event, focused) => {
+    if (focused === mainWindow) projectWatcher.notifyExternalWrite()
+  })
   registerLibraryIpc()
   registerMediaIpc()
   registerWorkspaceStateIpc()
@@ -696,8 +708,7 @@ app.whenReady().then(async () => {
       vault.clearMemo()
       if (snapshot.state === 'active') return
       log.warn(`license: 系统恢复后授权失效（${snapshot.reasonCode ?? snapshot.state}），转入授权窗`)
-      localAccessServer?.close()
-      localAccessServer = null
+      localAccess?.disable()
       // 先开授权窗再关业务窗，避免零窗口触发 window-all-closed 退出。
       createLicenseWindow()
       for (const window of BrowserWindow.getAllWindows()) {
@@ -709,6 +720,7 @@ app.whenReady().then(async () => {
         return
       }
       mainWindow = createWindow()
+      if (!quitting) await localAccess?.enable()
       closeLicenseWindow()
     })()
   })
@@ -732,7 +744,7 @@ app.whenReady().then(async () => {
     }
   })
   : null
-  registerGatewayIpc(mainWindow, keysService ?? undefined)
+  registerGatewayIpc(() => mainWindow, keysService ?? undefined)
   // F9 收尾：把**同一个** KeyPackageService 发布给 agent-access（导出/预览侧），
   // 外部入口经 keys-bridge 调用它；不另建实例、不绕开设备绑定与授权门禁。
   if (keysService) publishKeysPackageAccessPort(keysService)
@@ -747,24 +759,29 @@ app.whenReady().then(async () => {
       })
   )
 
-  if (process.argv.includes('--local-agent-access')) {
-    try {
-      registerLocalAgentTaskReports(() => mainWindow)
-      localAccessServer = await startLocalAccessServer({
+  const localAccessEnabled = process.argv.includes('--local-agent-access')
+  const desktop = localAccessEnabled ? createAccessDesktop(() => mainWindow) : undefined
+  // Internal GUI busy reports also protect deletion with external access disabled.
+  registerLocalAgentTaskReports(() => mainWindow, localAccessEnabled)
+  if (desktop) {
+    localAccess = new LocalAccessLifecycle(
+      () => startLocalAccessServer({
         dataDirectory: getDataDir(),
         appVersion: app.getVersion(),
         activeProjectId: () => projectWatcher.activeProjectId,
         diagnostics,
-        desktop: createAccessDesktop(() => mainWindow),
+        desktop,
         settleOrphanedRuns: true
-      })
-      emitDomainEvent('agent.access.server_ready', '本地外部接入已就绪')
-    } catch {
-      emitDomainEvent('agent.access.server_failed', '本地外部接入未启动', {
-        status: 'failed',
-        attributes: { phase: 'startup', code: 'ACCESS_START_FAILED' }
-      })
-    }
+      }),
+      (ready) => {
+        if (ready) emitDomainEvent('agent.access.server_ready', '本地外部接入已就绪')
+        else emitDomainEvent('agent.access.server_failed', '本地外部接入未启动', {
+          status: 'failed',
+          attributes: { phase: 'startup', code: 'ACCESS_START_FAILED' }
+        })
+      }
+    )
+    await localAccess.enable()
   }
 
   app.on('activate', function () {
@@ -781,8 +798,7 @@ app.on('window-all-closed', () => {
 app.on('before-quit', (event) => {
   if (quitting) return
   quitting = true
-  localAccessServer?.close()
-  localAccessServer = null
+  localAccess?.disable()
   event.preventDefault()
   if (shutdownDeadlineAt === null) {
     shutdownDeadlineAt = Date.now() + DIAGNOSTICS_QUIT_FLUSH_TIMEOUT_MS

@@ -270,14 +270,14 @@
 .library-category-dialog .library-category-slot-tools {
   display: inline-flex;
   align-items: center;
-  gap: 2px;
+  gap: 8px;
 }
 .library-category-dialog .library-category-slot-tools .library-slot-icon {
-  width: 26px;
-  height: 26px;
+  width: 32px;
+  height: 32px;
   padding: 0;
-  color: var(--muted);
-  background: transparent;
+  color: var(--txt);
+  background: var(--control-surface);
   border-radius: 7px;
 }
 .library-category-dialog .library-category-slot-tools .library-slot-icon:hover:not(:disabled) {
@@ -291,7 +291,9 @@
   background: rgba(255, 92, 92, 0.12);
 }
 .library-category-dialog .library-category-slot-tools .library-slot-icon:disabled {
-  opacity: 0.35;
+  color: var(--muted);
+  background: transparent;
+  opacity: 0.45;
   cursor: default;
 }
 .library-category-dialog .library-category-slot .library-form-grid {
@@ -368,4 +370,62 @@
   .library-category-dialog .library-form-group-head {
     flex-wrap: wrap;
   }
+}
+
+
+/* 资源表单与固定操作区之间只保留一个正文滚动容器。 */
+.library-resource-fields {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+  align-items: start;
+}
+@media (max-width: 620px) {
+  .library-resource-fields { grid-template-columns: minmax(0, 1fr); }
+}
+/* 按钮按全局规范无边框，输入轮廓属于外层字段，与同排名称控件齐平。 */
+.library-resource-form-dialog .library-resource-fields .library-form-field {
+  min-width: 0;
+  margin-top: 0;
+}
+.library-resource-form-dialog .library-select-frame {
+  display: flex;
+  min-width: 0;
+  height: 36px;
+  box-sizing: border-box;
+  border: 1px solid var(--node-edge);
+  border-radius: 8px;
+  background: var(--control-surface);
+}
+.library-resource-form-dialog .library-select-frame:focus-within { border-color: #69717d; }
+.library-resource-form-dialog .library-select-frame .app-select-trigger {
+  height: 100%;
+  min-height: 0;
+  width: 100%;
+  padding-inline: 11px;
+  border-radius: inherit;
+  background: transparent;
+}
+.library-resource-form-dialog .library-form-field small,
+.library-resource-form-dialog .library-form-components-head small {
+  margin-inline-start: 4px;
+  font-size: 11px;
+  color: var(--muted);
+  font-weight: 400;
+}
+.library-resource-form-dialog .modal-shell-body { scroll-padding-block: 12px; }
+.library-resource-form-dialog .library-form-field > .library-field-error,
+.library-resource-form-dialog .library-field-error {
+  display: block;
+  color: #ff8585;
+  font-size: 12px;
+}
+.library-resource-form-dialog .library-component-file label:focus-within {
+  outline: 1px solid #69717d;
+  color: var(--txt);
+}
+.library-resource-form-dialog [aria-invalid=true] { border-color: #ff8585; }
+@media (max-height: 720px) {
+  .library-resource-form-dialog .modal-shell-body { padding-block: 14px; }
+  .library-resource-form-dialog .modal-shell-body > .library-form-field textarea { min-height: 50px; height: 50px; }
 }

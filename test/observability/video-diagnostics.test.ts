@@ -1,7 +1,7 @@
 // L04 视频链路事件测试：重启恢复（A09）与 429 退避重试（A03）。
 // DB / 供应商仓库 / 媒体入库全部 mock；上游响应用确定性 fetch fixture。
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { mkdtempSync } from 'node:fs'
+import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { DiagnosticsEventInput } from '../../src/shared/observability'
@@ -102,27 +102,47 @@ function fakeDb(): {
       },
       all: () => (sql.includes("status IN ('submitted', 'running')") ? [...runningRows] : []),
       run: (...args: unknown[]) => {
-        if (
-          sql.includes("UPDATE tasks SET status = 'failed'") ||
-          sql.includes("status = 'success'")
-        ) {
-          const id = args[args.length - 1] as string
-          const row = runningRows.find((item) => item.id === id)
-          if (row) row.status = sql.includes('failed') ? 'failed' : 'success'
+        // The admitted row is re-read before each paid POST. A successful
+        // insert must expose both its change count and the connection snapshot.
+        if (sql.includes('INSERT INTO tasks')) {
+          const [id, provider_id, model_id, node_id, project_id, input] = args
+          if (runningRows.some((row) => row.id === id)) return { changes: 0 }
+          runningRows.push({
+            ...TASK_ROW,
+            id,
+            provider_id,
+            model_id,
+            node_id,
+            project_id,
+            input,
+            status: 'submitted'
+          })
+          return { changes: 1 }
         }
-        return undefined
+        if (sql.includes('UPDATE tasks SET')) {
+          const patch = args[0] as Record<string, unknown>
+          const row = runningRows.find((item) => item.id === patch.id)
+          if (row) Object.assign(row, patch)
+          return { changes: row ? 1 : 0 }
+        }
+        throw new Error('Unmocked task write: ' + sql)
       }
     })
   }
 }
 
-function webBody(bytes: Uint8Array): ReadableStream<Uint8Array> {
-  return new ReadableStream<Uint8Array>({
-    start(controller) {
-      controller.enqueue(bytes)
-      controller.close()
-    }
+// Production reads text() to preserve opaque IDs, then streams the artifact.
+// A json-only stub can silently bypass parsing.
+function completedVideo(id: string): Response {
+  return Response.json({
+    id,
+    status: 'succeeded',
+    content: { video_url: 'https://cdn.example/v.mp4' }
   })
+}
+
+function videoBody(): Response {
+  return new Response(new Uint8Array([1, 2, 3]), { headers: { 'content-type': 'video/mp4' } })
 }
 
 describe('L04 视频链路结构化事件', () => {
@@ -134,7 +154,8 @@ describe('L04 视频链路结构化事件', () => {
     events = []
     sendEvents.length = 0
     tempDir = mkdtempSync(join(tmpdir(), 'video-diag-'))
-    process.env.CANVAS_DATA_DIR = tempDir
+    vi.stubEnv('CANVAS_DATA_DIR', tempDir)
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new Error('Unmocked video request')))
     setGatewayEventSink({
       emit: (event) => {
         if (event) events.push(event)
@@ -144,7 +165,10 @@ describe('L04 视频链路结构化事件', () => {
 
   afterEach(() => {
     setGatewayEventSink(null)
+    vi.useRealTimers()
+    vi.unstubAllEnvs()
     vi.unstubAllGlobals()
+    rmSync(tempDir, { recursive: true, force: true })
     vi.restoreAllMocks()
     runningRows = []
   })
@@ -178,36 +202,18 @@ describe('L04 视频链路结构化事件', () => {
   })
 
   it('A09 · 重启恢复：resume_started → 恢复轮询 → 下载入库，绝不重复提交', async () => {
-    runningRows = [TASK_ROW]
+    runningRows = [{ ...TASK_ROW }]
     const fetchMock = vi.fn(async (url: string | URL, init?: RequestInit) => {
       const href = String(url)
-      if (href.includes('/contents/generations/tasks/up-1')) {
-        return {
-          ok: true,
-          status: 200,
-          headers: new Headers(),
-          text: async () => '',
-          json: async () => ({
-            status: 'succeeded',
-            content: { video_url: 'https://cdn.example/v.mp4' }
-          })
-        } as unknown as Response
-      }
-      if (href.startsWith('https://cdn.example/')) {
-        return {
-          ok: true,
-          status: 200,
-          headers: new Headers({ 'content-type': 'video/mp4' }),
-          body: webBody(new Uint8Array([1, 2, 3]))
-        } as unknown as Response
-      }
+      if (href.endsWith('/contents/generations/tasks/up-1')) return completedVideo('up-1')
+      if (href === 'https://cdn.example/v.mp4') return videoBody()
       throw new Error(`unexpected fetch ${href}`)
     })
     vi.stubGlobal('fetch', fetchMock)
 
     const { resumePendingVideoTasks } = await import('../../src/main/gateway/video')
-    resumePendingVideoTasks((event: unknown) => sendEvents.push(event))
-    await new Promise((resolve) => setTimeout(resolve, 120))
+    await resumePendingVideoTasks((event: unknown) => sendEvents.push(event))
+    await vi.waitFor(() => expect(runningRows[0].status).toBe('success'), { timeout: 4000 })
 
     const names = events.map((event) => event.event)
     expect(names).toContain('task.resume_started')
@@ -240,8 +246,7 @@ describe('L04 视频链路结构化事件', () => {
     vi.stubGlobal('fetch', fetchMock)
 
     const { resumePendingVideoTasks } = await import('../../src/main/gateway/video')
-    resumePendingVideoTasks((event: unknown) => sendEvents.push(event))
-    await new Promise((resolve) => setTimeout(resolve, 30))
+    await resumePendingVideoTasks((event: unknown) => sendEvents.push(event))
 
     const blocked = events.filter((event) => event.event === 'task.resume_blocked')
     expect(blocked).toHaveLength(1)
@@ -251,37 +256,21 @@ describe('L04 视频链路结构化事件', () => {
   })
 
   it('A03 · 提交被 429 限流：同 requestId 下 attempt 递增、等待被记录，重试后成功', async () => {
-    // 直接驱动 submitWithBackoff 同款语义：用 submitVideoTask + 恢复型轮询太重，
-    // 这里对准事件契约本身：429 → attempt_failed(RATE_LIMITED) → retry_scheduled(waitMs) → 成功。
     vi.useFakeTimers()
     let calls = 0
     const fetchMock = vi.fn(async (url: string | URL, init?: RequestInit) => {
       if (String(url).endsWith('/contents/generations/tasks') && init?.method === 'POST') {
         calls += 1
-        if (calls === 1) {
-          return {
-            ok: false,
-            status: 429,
-            headers: new Headers(),
-            text: async () => 'rate limited',
-            json: async () => ({})
-          } as unknown as Response
-        }
-        return {
-          ok: true,
-          status: 200,
-          headers: new Headers(),
-          text: async () => '',
-          json: async () => ({ id: 'up-9' })
-        } as unknown as Response
+        if (calls === 1) return new Response('rate limited', { status: 429 })
+        return Response.json({ id: 'up-9' })
       }
+      if (String(url).endsWith('/contents/generations/tasks/up-9')) return completedVideo('up-9')
+      if (String(url) === 'https://cdn.example/v.mp4') return videoBody()
       throw new Error(`unexpected fetch ${String(url)}`)
     })
     vi.stubGlobal('fetch', fetchMock)
 
     const { submitVideoTask } = await import('../../src/main/gateway/video')
-    // 规避在途去重与参考资源校验：直接走 submitWithBackoff 的公开入口不可行，
-    // 使用 submitVideoTask（mock DB 无在途任务、无参考图）。
     const result = await submitVideoTask((event: unknown) => sendEvents.push(event), {
       projectId: 'project-1',
       nodeId: 'shape:video-9',
@@ -291,11 +280,17 @@ describe('L04 视频链路结构化事件', () => {
       diagnostics: { traceId: 'trace-video-1', requestId: 'req-video-1' }
     })
     expect(result.taskId).toBeTruthy()
-    // 第一次提交已被 429 拒绝；驱动退避等待（5s/15s）后第二次提交成功。
-    await vi.advanceTimersByTimeAsync(5_100)
-    // 停止轮询循环继续 sleep：清空 runningRows 让 pollLoop 快速失败退出。
-    runningRows = []
-    await vi.advanceTimersByTimeAsync(30_000)
+    // 退避结束前不能重投；第二次提交后，同一任务应保存回执并完成轮询和下载。
+    await vi.advanceTimersByTimeAsync(4999)
+    expect(calls).toBe(1)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(runningRows).toHaveLength(1)
+    expect(JSON.parse(String(runningRows[0].input)).upstreamTaskId).toBe('up-9')
+    await vi.advanceTimersByTimeAsync(10_000)
+    await vi.waitFor(() => expect(runningRows[0].status).toBe('success'), { timeout: 4000 })
+    expect(sendEvents).toContainEqual(
+      expect.objectContaining({ kind: 'video-done', taskId: result.taskId })
+    )
 
     const attemptFailed = events.find((event) => event.event === 'model.request.attempt_failed')
     expect(attemptFailed).toBeTruthy()
@@ -306,6 +301,8 @@ describe('L04 视频链路结构化事件', () => {
     expect(retry?.attributes?.waitMs).toBeGreaterThan(0)
     // 第二次提交发生在退避之后；两次提交共用同一逻辑请求 ID。
     expect(calls).toBe(2)
-    vi.useRealTimers()
+    expect(events.filter((event) => event.event === 'model.request.accepted')).toMatchObject([
+      { requestId: 'req-video-1', upstreamTaskId: 'up-9' }
+    ])
   })
 })

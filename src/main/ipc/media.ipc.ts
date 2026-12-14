@@ -132,11 +132,11 @@ function resolveTimelineClips(clips: TimelineComposeClipInput[]): TimelineCompos
  * MEDIA_TRANSFORM_CANCELLED 信封。未传 nodeId 保持旧行为。
  */
 async function runCancellableTransform<T>(
-  input: { projectId?: string; nodeId?: string },
+  input: { projectId?: string; nodeId?: string; executionId?: string },
   transform: () => Promise<T>,
   failureCode: string
 ): Promise<IpcEnvelope<T>> {
-  const key = mediaScopeKey(input?.projectId, input?.nodeId)
+  const key = mediaScopeKey(input?.projectId, input?.nodeId, input?.executionId)
   try {
     return ok(
       await runWithMediaScope(key, async () => {
@@ -835,9 +835,9 @@ export function registerMediaIpc(): void {
   /** 运行中停止：终止该节点名下仍在执行的本地媒体变换，返回终止的作业数量。 */
   ipcMain.handle(
     IPC.media.cancelTransforms,
-    async (_e, input: { projectId: string; nodeId: string }) => {
+    async (_e, input: { projectId: string; nodeId: string; executionId?: string }) => {
       if (!input?.projectId || !input.nodeId) return err('INVALID_INPUT', '缺少取消关联参数')
-      const cancelled = cancelMediaJobs(mediaScopeKey(input.projectId, input.nodeId))
+      const cancelled = cancelMediaJobs(mediaScopeKey(input.projectId, input.nodeId, input.executionId))
       if (cancelled > 0) {
         log.info(
           JSON.stringify({
@@ -1028,11 +1028,19 @@ export function registerMediaIpc(): void {
     return ok(listMedia(projectId))
   })
 
-  ipcMain.handle(IPC.media.delete, async (_e, mediaId: string): Promise<IpcEnvelope<boolean>> => {
-    if (!mediaId) return err('INVALID_INPUT', '参数不完整')
-    const deleted = await deleteMedia(mediaId)
-    return ok(deleted)
-  })
+  ipcMain.handle(
+    IPC.media.delete,
+    async (_e, mediaId: string, projectId: string): Promise<IpcEnvelope<boolean>> => {
+      if (typeof mediaId !== 'string' || !mediaId || typeof projectId !== 'string' || !projectId)
+        return err('INVALID_INPUT', '缺少项目或媒体标识')
+      try {
+        const deleted = await deleteMedia(mediaId, projectId)
+        return deleted ? ok(true) : err('MEDIA_NOT_FOUND', '当前项目中没有此素材')
+      } catch {
+        return err('WRITE_FAILED', '删除素材失败，请重试')
+      }
+    }
+  )
 
   // 从 media.db 查绝对路径（mediaId 需有效），返回 null 表示媒体不存在或路径不合法。
   function resolveAbsPath(mediaId: string): string | null {

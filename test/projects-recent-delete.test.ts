@@ -12,23 +12,32 @@ vi.mock('../src/main/store/db', () => ({
   getProjectsDir: () => join(state.root, 'projects'),
   getDb: () => state.database
 }))
-import { cloneProject, createProject, deleteProject, listProjects, openProject } from '../src/main/store/projects.repo'
+import {
+  cloneProject,
+  createProject,
+  deleteProject,
+  listProjects,
+  openProject
+} from '../src/main/store/projects.repo'
 let db: DatabaseSync
 beforeEach(() => {
   state.root = mkdtempSync(join(tmpdir(), 'canvas-hard-delete-'))
   db = new DatabaseSync(':memory:')
   state.database = {
     prepare: (sql: string) => db.prepare(sql),
-    transaction: (fn: () => unknown) => () => {
-      db.exec('BEGIN')
-      try {
-        const result = fn()
-        db.exec('COMMIT')
-        return result
-      } catch (error) {
-        db.exec('ROLLBACK')
-        throw error
+    transaction: (fn: () => unknown) => {
+      const run = () => {
+        db.exec('BEGIN')
+        try {
+          const result = fn()
+          db.exec('COMMIT')
+          return result
+        } catch (error) {
+          db.exec('ROLLBACK')
+          throw error
+        }
       }
+      return Object.assign(run, { immediate: run })
     }
   }
   migrateDatabase({

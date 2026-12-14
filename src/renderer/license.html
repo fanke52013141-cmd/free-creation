@@ -7,6 +7,9 @@
       http-equiv="Content-Security-Policy"
       content="default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'none'"
     />
+    <!-- Keep CSP strict in dev and packaged builds: load CSS as same-origin resources. -->
+    <link rel="stylesheet" href="./src/assets/scrollbars.css" />
+    <link rel="stylesheet" href="./src/license/license.css" />
   </head>
   <body>
     <div class="shell">

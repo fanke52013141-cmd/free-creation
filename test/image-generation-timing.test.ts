@@ -15,6 +15,7 @@ import {
   getImageGenerationTimings,
   recordImageGenerationTiming
 } from '../src/main/store/workspace-state.repo'
+import { timingSampleKey } from '../src/renderer/src/engine/run-workload'
 import { IPC } from '../src/shared/contracts'
 import { estimateImageGenerationDuration, imageGenerationProgressPercent } from '../src/renderer/src/canvas/image-generation-progress'
 
@@ -94,6 +95,17 @@ describe('图片生成耗时统计契约', () => {
     } as unknown as Parameters<typeof recordImageGenerationTiming>[0])
     const raw = [...settings.values()].join(' ')
     expect(raw).not.toContain('must-never-persist')
+  })
+
+  it('retains each card under one workflow but never samples the same completion twice', () => {
+    for (const nodeId of ['a', 'b', 'a']) {
+      recordImageGenerationTiming({
+        runId: timingSampleKey({ runId: 'workflow', nodeExecutionId: 'execution-' + nodeId }, nodeId),
+        providerKey: 'p', modelKey: nodeId, durationMs: 1000, recordedAt: 1_700_000_000_000
+      })
+    }
+    expect(getImageGenerationTimings().map(s => s.runId).sort()).toEqual(['execution-a', 'execution-b'])
+    expect(timingSampleKey({ runId: 'w' }, 'a')).not.toBe(timingSampleKey({ runId: 'w' }, 'b'))
   })
 
   it('同一 runId 幂等去重，重载或重试回调不能重复采样', () => {

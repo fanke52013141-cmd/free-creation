@@ -1,6 +1,6 @@
 import { RangeInput } from '../components/RangeInput'
 import { useRef, useState } from 'react'
-import { stopEventPropagation, useEditor } from 'tldraw'
+import { stopEventPropagation, useEditor, useValue } from 'tldraw'
 import { Icon } from '../components/Icon'
 import { applyBackdropAction } from './backdrop-actions'
 import { arrangeBackdrop, DEFAULT_BACKDROP_GAP } from './backdrop-layout'
@@ -28,6 +28,14 @@ const palette = [
 
 export function BackdropControls({ shape }: { shape: BackdropShape }): React.JSX.Element {
   const editor = useEditor()
+  const selected = useValue(
+    'single selected backdrop',
+    () => {
+      const ids = editor.getSelectedShapeIds()
+      return ids.length === 1 && ids[0] === shape.id
+    },
+    [editor, shape.id]
+  )
   const popover = useRef<HTMLFormElement>(null)
   const colorButton = useRef<HTMLButtonElement>(null)
   const spacingPopover = useRef<HTMLDivElement>(null)
@@ -151,6 +159,18 @@ export function BackdropControls({ shape }: { shape: BackdropShape }): React.JSX
         >
           <span aria-hidden="true" style={{ backgroundColor: color }} />
         </button>
+        {selected && (
+          <button
+            type="button"
+            className="backdrop-arrange backdrop-remove"
+            aria-label="删除背景板"
+            title="删除背景板，保留节点"
+            onPointerDown={stopEventPropagation}
+            onClick={() => applyBackdropAction(editor, { action: 'backdrop.delete', backdropId: shape.id })}
+          >
+            <Icon name="trash" size={16} />
+          </button>
+        )}
       </div>
       <form
         ref={popover}

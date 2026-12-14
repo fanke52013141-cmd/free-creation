@@ -1,5 +1,5 @@
 import type { CompositeManifest } from '../composite/manifest'
-import type { ContractInputMap, NodeValuePacket } from '../engine/inputs'
+import type { ContractInputMap } from '../engine/inputs'
 import type { NodeValue } from '../engine/values'
 import type { CancelSignal } from './executor-types'
 
@@ -15,6 +15,9 @@ export interface CompositeRunChainEntry {
 export interface CompositeRunContext {
   chain: CompositeRunChainEntry[]
   expandedNodes: number
+  /** 仅隔离执行器内传递；不写入台账或跨 IPC 序列化。 */
+  signal?: CancelSignal
+  onRemoteSubmission?: () => void
   /** headless 执行（脱离项目/画布）：跳过 Agent-Flow 占用门禁等画布特有检查。 */
   headless?: boolean
 }
@@ -26,9 +29,12 @@ export interface CompositeRunRequest {
   runId?: string
   /** 调用方指定的本次运行 ID（headless 外部入口预先分配，供台账轮询）；缺省内部生成。 */
   ownRunId?: string
+  /** 仅同一进程内使用：领取执行代后、开始任何内部步骤前发送受理回执。 */
+  onAdmitted?: () => void
   /** 画布上的节点流实例 ID；用于运行记录关联到具体实例。 */
   instanceNodeId?: string
   signal?: CancelSignal
+  onRemoteSubmission?: () => void
   /** 调用方节点流的祖先上下文；顶层调用缺省。 */
   parentContext?: CompositeRunContext
   /** headless 执行标志（脱离项目/画布）；嵌套运行经 parentContext 继承。 */
@@ -39,6 +45,7 @@ export interface CompositeRunRequest {
   retryOf?: string
   /** AF-07：续跑同一运行（人工等待满足后）；复用既有 runId，跳过已完成步骤。 */
   resumeRunId?: string
+  resumeWaitRevision?: number
   /** AF-07：已满足的人工等待提交值（按内部节点 ID），续跑时消费为人工任务输出。 */
   humanSubmissions?: Record<
     string,
@@ -80,10 +87,24 @@ export interface CompositeRunOutcome {
 export function serializeCompositeInputValues(
   inputs: ContractInputMap
 ): Record<string, unknown> {
+  return serializeCompositeInputEntries(
+    [...inputs.entries()].flatMap(([portId, packets]) =>
+      packets.map(({ value }) => ({ portId, value }))
+    )
+  )
+}
+
+/** headless 与画布统一：单值兼容旧记录，同一端口的多值保持原序（包括重复值）。 */
+export function serializeCompositeInputEntries(
+  entries: ReadonlyArray<{ portId: string; value: unknown }>
+): Record<string, unknown> {
+  const grouped = new Map<string, unknown[]>()
+  for (const { portId, value } of entries) {
+    const group = grouped.get(portId)
+    if (group) group.push(value)
+    else grouped.set(portId, [value])
+  }
   return Object.fromEntries(
-    [...inputs.entries()].map(([portId, packets]: [string, readonly NodeValuePacket[]]) => [
-      portId,
-      packets.length === 1 ? packets[0]!.value : packets.map((packet) => packet.value)
-    ])
+    [...grouped].map(([portId, values]) => [portId, values.length === 1 ? values[0] : values])
   )
 }

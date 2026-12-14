@@ -12,6 +12,39 @@ const fingerprint = (value: unknown): string =>
 export const projectSemanticRevision = (project: ProjectFile): string =>
   fingerprint(semanticProjectPayload(project))
 
+/**
+ * This never grants authority. Only a post-execution receipt may ignore a caption
+ * on an isolated text card outside the agent scope. All wiring (including order),
+ * node content, asset versions, permissions and target configuration stay signed.
+ */
+export function commandSettlementRevision(
+  project: ProjectFile,
+  command: NodeExecuteCommand
+): string {
+  const payload = semanticProjectPayload(project) as {
+    nodes: Array<{ id: string; type: string; title?: unknown; config?: string }>
+  }
+  const agent = payload.nodes.find((node) => node.id === command.agentNodeId)
+  let scope: unknown
+  try {
+    scope = JSON.parse(agent?.config ?? '{}').allowedNodeIds
+  } catch {
+    return fingerprint(payload)
+  }
+  if (!Array.isArray(scope)) return fingerprint(payload)
+  const fixed = new Set([
+    command.agentNodeId,
+    command.targetNodeId,
+    ...scope,
+    ...command.inputs.flatMap((input) => input.assets.map((ref) => ref.sourceNodeId)),
+    ...project.edges.flatMap((edge) => [edge.from.nodeId, edge.to.nodeId])
+  ])
+  for (const node of payload.nodes) {
+    if (node.type === 'text' && !fixed.has(node.id)) delete node.title
+  }
+  return fingerprint(payload)
+}
+
 /** Goal and authorized material edits require explicit revision; scope/edges stay fixed. */
 export function collaborationScopeRevision(project: ProjectFile, agentNodeId: string): string {
   const inputs = project.edges.filter((edge) => edge.to.nodeId === agentNodeId)

@@ -408,6 +408,30 @@ describe('flowAgent.inspect', () => {
     })
   })
 
+  it.each([
+    ['queued', 'human', 'human'],
+    ['running', 'active-child', null]
+  ])('S17: 外部协调器只读投影中，人工等待与 %s 兄弟的优先级', async (state, reason, kind) => {
+    const project = createProject('等待原因')
+    const coordinator = node(
+      'shape:coordinator', 'agent', 1, [], '', JSON.stringify({ role: 'coordinator' })
+    )
+    saveProject({ id: project.id, graph: { nodes: [coordinator], edges: [], groups: [] } })
+    active = project.id
+    getDb().prepare(
+      'INSERT INTO flow_coordination_runs(project_id,node_id,task_id,body_json) VALUES (?,?,?,?)'
+    ).run(project.id, coordinator.id, 'task-coordinator', JSON.stringify({
+      taskId: 'task-coordinator', state: 'waiting', paused: false,
+      children: [
+        { nodeId: 'shape:child', taskId: 'task-child', state: 'waiting' },
+        { nodeId: 'shape:sibling', taskId: 'task-sibling', state }
+      ],
+      reviews: [], config: { stages: [] }, waitRevision: 3, decisions: 0, phase: 'running'
+    }))
+    const result = await call('flowAgent.inspect', { projectId: project.id, nodeId: coordinator.id })
+    expect(result.data.task).toMatchObject({ waitReason: reason, waitKind: kind })
+  })
+
   it('returns no task without inventing facts', async () => {
     const { projectId } = seedFlowProject()
     active = projectId

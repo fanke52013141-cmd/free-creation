@@ -4,7 +4,8 @@ import type { LibraryResourceDetail } from '@shared/library/types'
 import { getNodeType } from '../nodes/registry'
 import { markUndoPoint } from '../canvas/history'
 import { useMediaStore } from '../stores/media'
-import { resourceReusePreview } from './reusePreview'
+import { missingRecipeVariables, resourceReusePreview } from './reusePreview'
+import { useResourceInsertRequest } from './insertRequestStore'
 
 export async function insertLibraryResourceById(
   editor: Editor,
@@ -18,15 +19,52 @@ export async function insertLibraryResourceById(
   if (!result.ok) throw new Error(result.error.message)
   if (!result.data) throw new Error('资源详情不存在或已被删除')
   const { data } = result
-  await insertResource(
-    editor,
-    projectId,
-    data,
-    data.components.map((component) => component.id),
-    {},
-    dropScreen
-  )
+  const componentIds = data.components.map((component) => component.id)
+  // 有变量时复用原有的填值、文件检查和确认流程，不能提前复制文件或创建节点。
+  if (missingRecipeVariables(data, componentIds, {}).length) {
+    if (useResourceInsertRequest.getState().request?.projectId === projectId) return 'cancelled'
+    useResourceInsertRequest.getState().set({
+      projectId, resourceId, pageId, componentIds, revisionId: data.selectedRevisionId, dropScreen
+    })
+    return 'success'
+  }
+  await insertResource(editor, projectId, data, componentIds, {}, dropScreen)
   return 'success'
+}
+
+/** 只调整相机：不关闭资产面板、不改变落点或撤销边界。 */
+function revealResource(editor: Editor): void {
+  const host = editor.getContainer?.().closest('.canvas-host')
+  const side = host?.querySelector('.side-panel')?.getBoundingClientRect()
+  const bounds = side && editor.getSelectionPageBounds()
+  const animation = { duration: 200 }
+  if (!side || !host || !bounds) {
+    editor.zoomToSelection({ animation })
+    return
+  }
+  const viewport = editor.getViewportScreenBounds()
+  const rect = (selector: string): DOMRect | undefined =>
+    host.querySelector(selector)?.getBoundingClientRect()
+  const topbar = host.ownerDocument.querySelector('.canvas-topbar')?.getBoundingClientRect()
+  const left = Math.max(viewport.x, rect('.node-palette')?.right ?? 0) + 24
+  const top = Math.max(viewport.y, topbar?.bottom ?? 0) + 72
+  const right = Math.min(viewport.maxX, side.left) - 24
+  const bottom = Math.min(
+    viewport.maxY, rect('.canvas-dock')?.top ?? Infinity, rect('.dock-search')?.top ?? Infinity
+  ) - 24
+  if (right <= left || bottom <= top) {
+    editor.zoomToSelection({ animation })
+    return
+  }
+  const z = Math.min(
+    (right - left) / bounds.w, (bottom - top) / bounds.h,
+    Math.abs(editor.getZoomLevel() - 1) < 0.01 ? 2 : 1
+  )
+  editor.setCamera({
+    x: ((left + right) / 2 - viewport.x) / z - bounds.center.x,
+    y: ((top + bottom) / 2 - viewport.y) / z - bounds.center.y,
+    z
+  }, { animation })
 }
 
 /** Preflight before copying files, then commit all shapes in one undo segment. */
@@ -129,7 +167,7 @@ export async function insertResource(
       } else editor.select(...ids)
     })
     markUndoPoint(editor, 'insert-resource')
-    editor.zoomToSelection({ animation: { duration: 200 } })
+    revealResource(editor)
   } catch (error) {
     if (mark) editor.bailToMark(mark)
     const cleanup = await window.api.discardLibraryMaterialization({

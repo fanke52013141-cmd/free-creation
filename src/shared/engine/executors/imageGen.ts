@@ -111,6 +111,7 @@ export const imageGenExecutor = async (ctx: NodeExecutionContext): Promise<NodeE
       ctx.trace?.('request', 'info', `提交生图请求（第 ${index + 1}/${config.count} 张）`)
       // 网关同时负责提交与取回结果，错误回执无法证明远端未受理。
       const result = await ctx.gateway.imageGenerate({
+        generation: { nodeId: ctx.node.id, iteration: ctx.iteration, index, count: config.count },
         projectId: ctx.projectId,
         providerId: option.provider.id,
         modelId: option.model.id,

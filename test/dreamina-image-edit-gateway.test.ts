@@ -29,7 +29,7 @@ it('即梦 P 图将原图和标注作为本地参考提交，并清理临时文�
     expect(paths[0]).toMatch(/\.jpg$/)
     expect(paths[1]).toMatch(/\.png$/)
     expect(paths.map((path) => readFileSync(path))).toEqual(buffers)
-    return 'data:image/png;base64,iVBORw0KGgo='
+    return 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAAABHNCSVQICAgIfAhkiAAAAAFzUkdCAK7OHOkAAAAvSURBVFiF7c4xAQAwDIAwNv+eWxl9ggHypqbD/uUcAAAAAAAAAAAAAAAAAACgagEw4wI+0ujnJgAAAABJRU5ErkJggg=='
   })
   const result = await generateImageEditToAsset({
     projectId: 'p', sourceMediaId: 'source', providerId: 'dream', modelId: '5.0',

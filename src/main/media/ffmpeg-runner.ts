@@ -42,6 +42,8 @@ export function resolveFfmpegBinary(): string {
 
 /** FFprobe 与 FFmpeg 同目录；配置了 ffmpeg 路径时按文件名替换推导。 */
 export function resolveFfprobeBinary(): string {
+  const probe = process.env.CANVAS_STUDIO_FFPROBE_PATH?.trim()
+  if (probe) return probe
   const configured = process.env.CANVAS_STUDIO_FFMPEG_PATH?.trim()
   if (configured) return configured.replace(/ffmpeg(\.exe)?$/i, 'ffprobe$1')
   return bundledFfmpegPath('ffprobe.exe') ?? 'ffprobe'
@@ -77,6 +79,7 @@ export function runProcess(
   missingHint: string,
   options: RunProcessOptions = {}
 ): Promise<string> {
+  if (isMediaCancelled()) return Promise.reject(new Error('媒体处理已被停止'))
   const captureStdout = options.captureStdout ?? !options.onStdout
   return new Promise((resolve, reject) => {
     const child = spawn(binary, args, { windowsHide: true })
@@ -113,18 +116,21 @@ export function runProcess(
     })
     child.once('close', (code) => {
       finish(() => {
-        if (code === 0) resolve(stdout)
+        if (isMediaCancelled()) reject(new Error('媒体处理已被停止'))
+        else if (code === 0) resolve(stdout)
         else reject(new Error(stderr.trim() || `${binary} 退出码 ${code ?? '未知'}`))
       })
     })
-    if (options.timeoutMs && options.timeoutMs > 0) {
+    const timeoutMs = options.timeoutMs ?? 60 * 60_000
+    if (timeoutMs > 0) {
       const timer = setTimeout(() => {
         try {
           child.kill()
         } catch {
           // 同上：超时也要走统一失败通道。
         }
-      }, options.timeoutMs)
+        finish(() => reject(new Error('本地媒体处理超时')))
+      }, timeoutMs)
       timer.unref?.()
       child.once('close', () => clearTimeout(timer))
     }

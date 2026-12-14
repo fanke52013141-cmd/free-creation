@@ -9,6 +9,7 @@ import {
   FlowCanvasSchema,
   FlowCommandError
 } from '../../shared/agent-flow/commands'
+import { AGENT_FLOW_MAX_ACTIVE_MS } from '../../shared/agent-flow/flow-graph'
 import { FlowAssetError } from '../../shared/agent-flow/assets'
 import { newSpanId, newTraceId } from '../../shared/observability'
 import { emitGatewayEvent } from '../diagnostics/gateway-events'
@@ -53,7 +54,7 @@ export function registerFlowCommandsIpc(
         }
         emitGatewayEvent(
           'command.recovered',
-          '失联命令保留未知，等待核对',
+          receipt.state === 'skipped' ? '已核对失联命令未开始' : '失联命令保留未知，等待核对',
           {
             ...context,
             spanId: newSpanId(),
@@ -84,17 +85,40 @@ export function registerFlowCommandsIpc(
       })
     }
   }
-  function arm(grant: FlowCommandGrant): void {
-    const timer = setTimeout(
-      () =>
+  // 60 s is a delivery deadline only. After admission, the parent's hard
+  // deadline (or the maximum allowed active budget) bounds the same lease.
+  // Retain only identifiers, never the grant's potentially large input values.
+  const timers = new Map<string, NodeJS.Timeout>()
+  function timerKey(input: { projectId: string; commandId: string }): string {
+    return JSON.stringify([input.projectId, input.commandId])
+  }
+  function disarm(input: { projectId: string; commandId: string }): void {
+    const key = timerKey(input)
+    clearTimeout(timers.get(key))
+    timers.delete(key)
+  }
+  function arm({ command, leaseId }: FlowCommandGrant): void {
+    const input = { projectId: command.projectId, commandId: command.commandId, leaseId }
+    const started = Date.now()
+    const hard = Math.min(started + AGENT_FLOW_MAX_ACTIVE_MS, command.parentDeadlineAt ?? Infinity)
+    function schedule(deadline: number): void {
+      disarm(input)
+      const timer = setTimeout(() => {
+        timers.delete(timerKey(input))
         recover('timeout', () => {
-          const input = { projectId: grant.command.projectId, commandId: grant.command.commandId }
-          if (ledger.lookup(input).state !== 'pending') return []
-          return [ledger.unknown({ ...input, leaseId: grant.leaseId })]
-        }),
-      60000
-    )
-    timer.unref()
+          const phase = ledger.pendingPhase(input)
+          if (!phase) return []
+          if (phase === 'execution' && Date.now() < hard) {
+            schedule(hard)
+            return []
+          }
+          return [ledger.unknown(input)]
+        })
+      }, Math.max(0, deadline - Date.now()))
+      timers.set(timerKey(input), timer)
+      timer.unref()
+    }
+    schedule(Math.min(started + 60_000, hard))
   }
   // Renderer loss must stay observable across window rebuilds (macOS activate
   // recreates the window after all windows closed): bind to the current window
@@ -236,14 +260,22 @@ export function registerFlowCommandsIpc(
       receipt: ledger.lookup({ projectId: input.projectId, commandId: input.commandId })
     }
   })
-  handle(IPC.flowCommands.commit, 'saved-receipt', CommandLookupSchema, (input) =>
-    ledger.commit(input)
-  )
+  handle(IPC.flowCommands.commit, 'saved-receipt', CommandLookupSchema, (input) => {
+    const receipt = ledger.commit(input)
+    disarm(input)
+    return receipt
+  })
   handle(IPC.flowCommands.lookup, 'lookup', CommandLookupSchema, (input) => ledger.lookup(input))
-  handle(IPC.flowCommands.unknown, 'unknown', CommandLeaseSchema, (input) => ledger.unknown(input))
-  handle(IPC.flowCommands.abort, 'not-started', CommandLeaseSchema, (input) =>
-    ledger.abortUnstarted(input)
-  )
+  handle(IPC.flowCommands.unknown, 'unknown', CommandLeaseSchema, (input) => {
+    const receipt = ledger.unknown(input)
+    disarm(input)
+    return receipt
+  })
+  handle(IPC.flowCommands.abort, 'not-started', CommandLeaseSchema, (input) => {
+    const receipt = ledger.abortUnstarted(input)
+    disarm(input)
+    return receipt
+  })
   connect?.({
     ledger,
     isActive: (projectId) => activeProjectId === projectId,
@@ -252,16 +284,17 @@ export function registerFlowCommandsIpc(
         throw new FlowCommandError('FLOW_PROJECT_INACTIVE', 'dispatch')
       arm(grant)
       window()!.webContents.send(IPC.flowCommands.grant, grant)
-      const deadline = Date.now() + 60000
       while (true) {
         const receipt = ledger.lookup({
           projectId: grant.command.projectId,
           commandId: grant.command.commandId
         })
-        if (receipt.state !== 'pending') return
+        if (receipt.state !== 'pending') {
+          disarm(grant.command)
+          return
+        }
         if (
           signal.aborted ||
-          Date.now() >= deadline ||
           activeProjectId !== grant.command.projectId
         ) {
           if (signal.aborted) {
@@ -273,6 +306,7 @@ export function registerFlowCommandsIpc(
               })
             stopAgentVideos(getDb(), grant.command.projectId, grant.command.taskId)
           }
+          disarm(grant.command)
           ledger.unknown({
             projectId: grant.command.projectId,
             commandId: grant.command.commandId,

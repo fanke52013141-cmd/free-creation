@@ -18,8 +18,6 @@
   flex-direction: column;
   gap: 20px;
   /* 内边距与滚动由 modal-shell-body 统一提供（弹窗规范 §2.2） */
-  scrollbar-color: #32353d transparent;
-  scrollbar-width: thin;
 }
 
 .project-create-top-config {
@@ -395,7 +393,7 @@
 }
 
 .project-create-node.is-selected .project-create-node-check {
-  color: var(--panel);
+  color: var(--txt);
   background: var(--control-hover);
 }
 
@@ -467,4 +465,29 @@
   .project-create-node-grid {
     grid-template-columns: minmax(0, 1fr);
   }
+}
+
+
+/* 仅压缩短视口中表单留白；所有工具仍在正文内滚动，保存按钮保持可见。 */
+@media (max-height: 720px) {
+  .project-create-body {
+    gap: 12px;
+  }
+  .project-create-top-config,
+  .project-create-categories {
+    gap: 10px;
+  }
+  .project-create-config-toggle {
+    min-height: 48px;
+    padding-block: 6px;
+  }
+  .project-create-category {
+    gap: 6px;
+  }
+}
+
+.project-create-scroll-hint {
+  margin-left: auto;
+  color: var(--muted);
+  font-weight: 400;
 }

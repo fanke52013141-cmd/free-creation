@@ -1256,7 +1256,7 @@ select:focus-visible {
   border: 1px solid var(--line);
   border-radius: 12px;
   padding: 6px;
-  z-index: var(--z-panel);
+  z-index: var(--z-context-menu);
   box-shadow: 0 8px 28px rgba(0, 0, 0, 0.45);
   display: flex;
   flex-direction: column;
@@ -1266,8 +1266,10 @@ select:focus-visible {
 /* The primary menu owns the viewport-limited scroll region. Keeping this wrapper
    separate lets the hover submenu escape the root without pushing actions out. */
 .node-menu-main {
-  max-width: calc(100vw - 24px);
-  overflow: visible;
+  max-width: calc(100vw - 38px);
+  max-height: calc(100vh - 38px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 
 .node-menu-category-list {
@@ -1307,7 +1309,7 @@ select:focus-visible {
   /* 一级与二级菜单保持同一操作组，间距收紧为此前的一半。 */
   left: calc(100% + 4px);
   max-width: min(276px, calc(100vw - 24px));
-  max-height: 388px;
+  max-height: min(404px, calc(100vh - 24px));
   padding: 6px;
   overflow: hidden;
   border: 1px solid var(--line);
@@ -1323,7 +1325,8 @@ select:focus-visible {
 }
 
 .node-menu-submenu .node-menu-list {
-  max-height: 330px;
+  max-height: min(390px, calc(100vh - 38px));
+  overscroll-behavior: contain;
 }
 
 .node-menu-tabs {
@@ -3323,6 +3326,12 @@ select:focus-visible {
   align-items: center;
   gap: 8px;
 }
+.speech-settings .tts-slider-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 5px;
+  min-width: 0;
+}
 
 .tts-slider-row .opt-label {
   min-width: 64px;
@@ -3333,6 +3342,12 @@ select:focus-visible {
 .tts-slider-row input[type='range'] {
   flex: 1;
   height: 4px;
+}
+.speech-settings .tts-slider-row input[type='range'] {
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  height: 16px;
 }
 
 /* 音频播放器 */
@@ -3995,6 +4010,9 @@ select:focus-visible {
 /* 右键节点操作：替代会遮挡画布的常驻纵向按钮栏。 */
 .node-context-menu {
   position: fixed;
+  max-height: calc(100vh - 24px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
   z-index: var(--z-context-menu);
   width: 184px;
   padding: 6px;
@@ -4354,6 +4372,7 @@ select:focus-visible {
 }
 
 .side-panel-title {
+  white-space: nowrap;
   font-size: 15px;
   font-weight: 600;
   color: var(--txt);
@@ -4361,6 +4380,7 @@ select:focus-visible {
 }
 
 .side-panel-close {
+  position: relative;
   width: 28px;
   height: 28px;
   display: flex;
@@ -4372,6 +4392,13 @@ select:focus-visible {
   color: var(--muted);
   font-size: 14px;
   cursor: pointer;
+}
+
+/* 圆角保留，四角也属于按钮，不把指针漏给下层。 */
+.side-panel-close::before {
+  content: '';
+  position: absolute;
+  inset: 0;
 }
 
 .side-panel-close:hover {
@@ -4443,7 +4470,7 @@ select:focus-visible {
 }
 
 .side-panel-empty {
-  margin-top: auto;
+  margin-top: 0;
   padding: 18px 12px;
   text-align: center;
   color: var(--muted);
@@ -4677,12 +4704,13 @@ select:focus-visible {
 
 .crop-mode-row {
   display: grid;
-  grid-template-columns: 1fr 1fr auto;
-  gap: 5px;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 86px), 1fr));
+  gap: 6px;
 }
 
 .crop-mode-row button {
   display: inline-flex;
+  white-space: nowrap;
   align-items: center;
   justify-content: center;
   gap: 4px;
@@ -4693,7 +4721,7 @@ select:focus-visible {
   background: rgba(255, 255, 255, 0.035);
   color: var(--muted);
   font: inherit;
-  font-size: 10px;
+  font-size: 11px;
   cursor: pointer;
 }
 
@@ -4705,7 +4733,7 @@ select:focus-visible {
 
 .crop-aspect-settings {
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr);
+  grid-template-columns: minmax(0, 1fr);
   align-items: center;
   gap: 6px 8px;
   padding: 8px;
@@ -4717,26 +4745,25 @@ select:focus-visible {
 .crop-aspect-label,
 .crop-aspect-more {
   color: var(--muted);
-  font-size: 10px;
+  font-size: 11px;
 }
 
 .crop-aspect-shortcuts {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: flex-end;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(40px, 1fr));
   gap: 4px;
 }
 
 .crop-aspect-shortcuts button {
-  min-width: 34px;
-  min-height: 24px;
-  padding: 2px 6px;
+  min-width: 0;
+  min-height: 28px;
+  padding: 2px 3px;
   border: 1px solid var(--line);
   border-radius: 5px;
   background: rgba(255, 255, 255, 0.035);
   color: var(--muted);
   font: inherit;
-  font-size: 10px;
+  font-size: 11px;
   cursor: pointer;
 }
 
@@ -4766,7 +4793,7 @@ select:focus-visible {
 .crop-aspect-settings > small {
   grid-column: 1 / -1;
   color: var(--muted);
-  font-size: 10px;
+  font-size: 11px;
   line-height: 1.45;
 }
 
@@ -4830,6 +4857,20 @@ select:focus-visible {
       transparent 66.8%
     );
   pointer-events: none;
+}
+
+.crop-quad-overlay {
+  width: 100%;
+  height: 100%;
+}
+
+.crop-inline-quad {
+  position: absolute;
+}
+
+.crop-inline-quad .crop-inline-handle {
+  transform: translate(-50%, -50%);
+  cursor: grab;
 }
 
 .crop-quad-overlay polygon {
@@ -4922,21 +4963,17 @@ select:focus-visible {
 
 .image-split-controls {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  /* 留足三位数和独立的步进操作区；窄栏不要把点击中心压到减号上。 */
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 104px), 1fr));
   gap: 6px;
 }
 
 .image-split-controls label {
   display: grid;
   gap: 4px;
-  color: var(--muted);
-  font-size: 10px;
-}
-
-.image-split-controls input {
   min-width: 0;
-  min-height: 28px;
-  padding: 4px 6px;
+  color: var(--muted);
+  font-size: 12px;
 }
 
 .image-split-percent-input {
@@ -5644,6 +5681,18 @@ select:focus-visible {
   pointer-events: none;
 }
 
+.image-edit-frame {
+  position: absolute;
+  inset: 0;
+  container-type: size;
+}
+
+.image-edit-plane {
+  position: absolute;
+  inset: 0;
+  margin: auto;
+}
+
 .image-edit-overlay {
   position: absolute;
   inset: 0;
@@ -5768,7 +5817,8 @@ select:focus-visible {
 .image-edit-text-entry {
   position: absolute;
   z-index: 3;
-  min-width: 132px;
+  width: min(180px, 100%);
+  min-width: 0;
   min-height: 30px;
   padding: 4px 7px;
   border: 1px solid #60a5fa;
@@ -5776,7 +5826,7 @@ select:focus-visible {
   background: rgba(15, 23, 42, 0.94);
   color: #fff;
   font-size: 13px;
-  transform: translate(4px, -50%);
+  transform: translateY(-50%);
 }
 
 .image-edit-presets > span {
@@ -6690,7 +6740,7 @@ select:focus-visible {
 }
 .director-inspector-group > label {
   display: grid;
-  grid-template-columns: 70px minmax(0, 1fr);
+  grid-template-columns: minmax(92px, auto) minmax(0, 1fr);
   align-items: center;
   gap: 8px;
 }
@@ -6813,10 +6863,11 @@ select:focus-visible {
 .director-keyframes {
   position: relative;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   flex: 1;
-  min-width: 160px;
-  height: 30px;
+  min-width: 0;
+  min-height: 30px;
   gap: 8px;
   padding: 0 9px;
   border-left: 1px solid #ffffff12;
@@ -6837,12 +6888,13 @@ select:focus-visible {
   transform: rotate(45deg);
   background: #fbbf24;
 }
+.director-keyframes span { white-space: nowrap; }
 .director-keyframes span:last-child {
   margin-left: auto;
   color: #6f7c8a;
   font-family: inherit;
 }
-@media (max-width: 920px) {
+@media (max-width: 1120px) {
   .director-main {
     position: relative;
     display: block;
@@ -6915,6 +6967,15 @@ select:focus-visible {
   }
 }
 
+@media (min-width: 921px) and (max-width: 1120px) {
+  .director-topbar { height: auto; flex: 0 0 auto; flex-wrap: wrap; padding: 6px 12px; gap: 6px 12px; }
+  .director-project-title { display: block; flex: 1 1 auto; }
+  .director-top-actions { flex: 0 0 100%; flex-wrap: wrap; }
+  .director-top-actions button { font-size: 11px; padding: 0 7px; white-space: nowrap; }
+  .director-top-actions button.director-close { padding: 0; }
+  .director-timeline { flex-wrap: wrap; }
+  .director-keyframes { flex: 0 0 100%; order: 3; border-left: 0; min-height: 24px; }
+}
 @media (max-width: 620px) {
   .director-topbar {
     height: 48px;
@@ -9736,7 +9797,6 @@ select:focus-visible {
 
 
 
-.gw-transfer-dialog form,
 .gw-transfer-field {
   display: flex;
   flex-direction: column;
@@ -10319,7 +10379,13 @@ select:focus-visible {
 .structured-footer {
   justify-content: space-between;
   color: var(--muted);
-  font-size: 9px;
+  font-size: 11px;
+}
+
+.structured-footer .json-status {
+  font-size: inherit;
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .json-card-list {
@@ -10588,8 +10654,13 @@ select:focus-visible {
 
 .processor-mode-hint {
   color: var(--muted);
-  font-size: 9px;
+  font-size: 12px;
   line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.processor-mode-hint[data-invalid='true'] {
+  color: color-mix(in srgb, var(--danger, #fca5a5) 65%, var(--txt));
 }
 
 .processor-status.warn {
@@ -10722,13 +10793,13 @@ select:focus-visible {
 
 .code-param-row {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 70px 62px 22px;
+  grid-template-columns: minmax(0, 1fr) 88px 74px 22px;
   align-items: center;
   gap: 4px;
 }
 
 .code-output-row {
-  grid-template-columns: minmax(0, 1fr) 70px 22px;
+  grid-template-columns: minmax(0, 1fr) 88px 22px;
 }
 
 .code-param-name {
@@ -10939,6 +11010,7 @@ select:focus-visible {
 
 /* ── 代码节点：编辑器行号 ── */
 .code-editor-wrap {
+  --code-line-height: 18px;
   display: flex;
   overflow: auto;
   min-height: 0;
@@ -10961,13 +11033,17 @@ select:focus-visible {
 
 .code-line-number {
   font-family: 'Cascadia Code', 'Fira Code', monospace;
-  font-size: 11px;
-  line-height: 1.5;
-  color: #475569;
-  min-height: calc(11px * 1.5);
+  font-size: 12px;
+  line-height: var(--code-line-height);
+  color: var(--muted);
+  min-height: var(--code-line-height);
 }
 
 .node-textarea.code-edit.with-gutter {
+  /* 与 gutter 共享逻辑行高，长行在编辑器内横向滚动。 */
+  white-space: pre;
+  overflow-wrap: normal;
+  line-height: var(--code-line-height);
   flex: 1;
   min-width: 0;
   height: auto;
@@ -11112,8 +11188,8 @@ select:focus-visible {
   position: sticky;
   right: 0;
   z-index: 2;
-  min-width: 164px;
-  width: 164px;
+  min-width: 205px;
+  width: 205px;
   max-width: none;
   background: var(--bg-panel, #171923);
 }
@@ -11568,26 +11644,59 @@ select:focus-visible {
   z-index: var(--z-dock);
 }
 
-.canvas-host:has(> .side-panel, > .node-contract-panel) > .dock-search {
-  --search-right: calc(var(--side-panel-width) + 16px);
-  /* 2026-11-21 用户裁决：侧边面板打开时收窄搜索框，避免盖住底部工具坞右侧按钮。 */
-  width: min(188px, calc(100% - var(--search-right) - 12px));
+/* 面板由内容决定宽度，不随顶栏按钮状态缩到 193px。将工具坞、搜索与
+   面板置于互不重叠的区域；独立流程总览有自己的 320px 上限。 */
+.canvas-host {
+  --drawer-space: var(--side-panel-width);
 }
 
-@media (max-width: 1200px) {
-  .canvas-host:has(> .side-panel, > .node-contract-panel) > .dock-search {
-    bottom: 70px;
+@media (max-width: 1235px) {
+  .canvas-host {
+    --side-panel-width: min(420px, max(340px, 34vw), 92vw);
   }
 }
 
-@media (max-width: 950px) {
+.canvas-host:has(> .side-panel--flow) {
+  --drawer-space: min(100%, clamp(280px, 40vw, 320px));
+}
+
+.canvas-host:has(> .flow-stage-rail) > :is(.side-panel, .node-contract-panel, .chat-side-panel) {
+  top: 44px;
+}
+
+.canvas-host:has(> .side-panel, > .node-contract-panel) > .dock-search {
+  --search-right: calc(var(--drawer-space) + 16px);
+  width: min(188px, calc(100% - var(--search-right) - 12px));
+}
+
+.canvas-host:has(> .side-panel, > .node-contract-panel) > .palette-utility {
+  /* 左侧导航约 240px，右侧搜索 188px + 间距。 */
+  left: calc((100% - var(--drawer-space) + 36px) / 2);
+}
+
+@media (max-width: 1250px) {
+  .canvas-host:has(> .side-panel, > .node-contract-panel) > .dock-search {
+    bottom: 70px;
+  }
+  .canvas-host:has(> .side-panel, > .node-contract-panel) > .palette-utility {
+    left: calc((100% - var(--drawer-space) + 240px) / 2);
+  }
+}
+
+@media (max-width: 1000px) {
   .dock-search {
     --search-right: 12px;
     bottom: 70px;
   }
-
   .canvas-host:has(> .side-panel, > .node-contract-panel) > .dock-search {
-    --search-right: min(calc(var(--side-panel-width) + 12px), calc(100vw - 145px));
+    --search-right: min(calc(var(--drawer-space) + 12px), calc(100vw - 145px));
+    bottom: 126px;
+  }
+  .canvas-host:has(> .side-panel, > .node-contract-panel) > .palette-utility {
+    left: calc((100% - var(--drawer-space)) / 2);
+  }
+  .canvas-host:has(> .side-panel, > .node-contract-panel) > .canvas-dock {
+    bottom: 76px;
   }
 }
 
@@ -11941,10 +12050,12 @@ select:focus-visible {
 }
 .sound-adjust-mode {
   display: flex;
+  flex-wrap: wrap;
   gap: 6px;
 }
 .sound-adjust-mode button {
-  flex: 1;
+  flex: 1 0 105px;
+  white-space: nowrap;
   min-height: 34px;
   border: 1px solid var(--line);
   border-radius: 8px;
@@ -12300,6 +12411,18 @@ select:focus-visible {
   color: var(--muted);
   font-style: italic;
 }
+.ai-process-settings > .settings-row:has(.app-select-trigger) {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.node-contract-panel .ai-process-settings > .settings-field > textarea.node-textarea {
+  min-height: 120px;
+}
+
+.ai-process-settings .ai-process-number-settings {
+  grid-template-columns: auto minmax(0, 1fr);
+}
+
 .ai-process-mode {
   margin-top: 2px;
   font-size: 10px;
@@ -12892,13 +13015,13 @@ canvas.tl-canvas-indicators {
   --voice-design-muted: var(--node-text-muted);
   --voice-design-accent: var(--node-edge-hover);
   box-sizing: border-box;
-  gap: 12px;
-  padding: 0;
+  gap: 8px;
+  padding: 0 0 6px;
   color: var(--node-text);
 }
 
 .node-card.type-voice-design .node-voice-design .tts-section {
-  gap: 8px;
+  gap: 6px;
 }
 
 .node-card.type-voice-design .node-voice-design .tts-section-label {
@@ -13332,3 +13455,39 @@ canvas.tl-canvas-indicators {
 .workflow-input-file-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--txt); }
 .workflow-input-unsupported { font-size: 12px; color: var(--muted); }
 .workflow-input-error { font-size: 12px; color: #fca5a5; }
+
+/* 显示大量并行任务时只滚动列表，不让整个画布随任务数增高。 */
+.resource-queue-panel {
+  position: absolute;
+  right: 0;
+  top: calc(100% + 6px);
+  z-index: var(--z-topbar);
+  display: flex;
+  flex-direction: column;
+  width: min(320px, calc(100vw - 24px));
+  max-height: calc(100dvh - var(--canvas-topbar-height, 48px) - 16px);
+  padding: 16px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--card);
+  box-shadow: var(--canvas-drawer-shadow);
+}
+
+.resource-queue-settings {
+  flex: 0 0 auto;
+  max-height: 56dvh;
+}
+
+.resource-queue-settings,
+.resource-queue-list {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.resource-queue-list {
+  min-height: 0;
+}
+
+.resource-queue-list:empty {
+  display: none;
+}

@@ -15,6 +15,7 @@ export interface ChatImageSkillSettings {
 }
 
 export interface ChatImageSkillTarget {
+  generation?: import('./contracts').GenerationScope
   projectId: string
   providerId: string
   modelId: string

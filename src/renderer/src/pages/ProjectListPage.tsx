@@ -191,14 +191,22 @@ export function ProjectListPage(): React.JSX.Element {
     if (
       !(await useConfirmStore.getState().confirm({
         title: `删除项目「${projectName}」`,
-        message: '项目、画布和全部项目素材将被彻底删除，此操作不可恢复。',
+        message: '项目、画布及全部项目素材将永久删除，无法恢复。',
         confirmText: '彻底删除',
         danger: true
       }))
     )
       return
-    const res = await window.api.deleteProject(id)
-    if (res.ok) void refresh()
+    try {
+      const res = await window.api.deleteProject(id)
+      if (!res.ok || !res.data) {
+        useToastStore.getState().show(res.ok ? '项目不存在或已删除' : res.error.message)
+        return
+      }
+      await refresh()
+    } catch (error) {
+      useToastStore.getState().show(error instanceof Error ? error.message : '删除失败，请重试')
+    }
   }
 
   const handleRename = async (): Promise<void> => {

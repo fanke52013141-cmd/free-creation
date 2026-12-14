@@ -96,23 +96,9 @@ export async function resolveFeatureOption(
   operation: ModelOperation,
   selectedModelKey?: string
 ): Promise<ModelOption | null> {
-  if (selectedModelKey) {
-    const selected = providers.flatMap((provider) =>
-      provider.models.map((model) => ({ provider, model, key: `${provider.id}::${model.id}`, label: `${provider.name} · ${model.name || model.id}` }))
-    ).find((option) => option.key === selectedModelKey && (!option.model.operations || option.model.operations.includes(operation)))
-    if (selected) return selected
-  }
-  // Test/headless hosts predating the model catalog do not implement this optional port.
-  // Desktop production always has it, and therefore never takes this compatibility branch.
-  if (!gateway.resolveModelFeature) {
-    const modality: ModelModality | null = operation.startsWith('text.') ? 'text' : operation.startsWith('image.') ? 'image' : operation === 'video.generate' ? 'video' : operation.startsWith('speech.') || operation.startsWith('voice.') ? 'audio' : null
-    return modality ? modelsByModality(providers, modality)[0] ?? null : null
-  }
-  const target = await resolveFeatureModel(gateway, featureKey, operation)
-  if (!target) return null
-  const provider = providers.find((item) => item.id === target.providerId)
-  const model = provider?.models.find((item) => item.id === target.modelId)
-  return provider && model ? { provider, model, key: target.key, label: `${provider.name} · ${model.name || model.id}` } : null
+  return (await resolveFeatureOptionDetailed(
+    gateway, providers, featureKey, operation, selectedModelKey
+  )).option
 }
 
 export interface FeatureOptionResolution {
@@ -129,68 +115,59 @@ export async function resolveFeatureOptionDetailed(
   operation: ModelOperation,
   selectedModelKey?: string
 ): Promise<FeatureOptionResolution> {
-  const selected = selectedModelKey
-    ? providers
-        .flatMap((provider) =>
-          provider.models.map((model) => ({
-            provider,
-            model,
-            key: `${provider.id}::${model.id}`,
-            label: `${provider.name} · ${model.name || model.id}`
-          }))
-        )
-        .find((option) => option.key === selectedModelKey)
-    : undefined
-  if (selected && (!selected.model.operations || selected.model.operations.includes(operation))) {
-    return { option: selected }
+  const modality: ModelModality = operation.startsWith('text.') ? 'text'
+    : operation.startsWith('image.') ? 'image' : operation === 'video.generate' ? 'video' : 'audio'
+  // A single catalog id may advertise multiple modalities with distinct verification states.
+  const compatible = (model: GatewayModelInfo): boolean =>
+    model.modality === modality && (!model.operations || model.operations.includes(operation))
+  if (selectedModelKey) {
+    const candidates = providers.flatMap(provider =>
+      provider.models.filter(model => provider.id + '::' + model.id === selectedModelKey)
+        .map(model => ({ provider, model, key: selectedModelKey, label: provider.name + ' · ' + (model.name || model.id) })))
+    const option = candidates.find(candidate => compatible(candidate.model))
+    if (option) return { option }
+    const reason = candidates.length ? '所选模型未声明 ' + operation + ' 能力' : '节点中指定的模型不在当前供应商列表中'
+    return { option: null, reason: reason + '，请重新选择模型' }
   }
-
-  const selectedIssue = selected
-    ? `所选模型 ${selected.provider.name} / ${selected.model.name || selected.model.id} 未声明 ${operation} 能力`
-    : selectedModelKey
-      ? '节点中指定的模型不在当前供应商列表中'
-      : undefined
-
+  // Test/headless hosts predating the model catalog do not implement this optional port.
   if (!gateway.resolveModelFeature) {
-    const modality: ModelModality | null = operation.startsWith('text.')
-      ? 'text'
-      : operation.startsWith('image.')
-        ? 'image'
-        : operation === 'video.generate'
-          ? 'video'
-          : operation.startsWith('speech.') || operation.startsWith('voice.')
-            ? 'audio'
-            : null
-    const option = modality ? modelsByModality(providers, modality)[0] ?? null : null
-    return option
-      ? { option }
-      : { option: null, reason: selectedIssue ?? `当前运行环境未提供 ${featureKey} 的模型能力绑定` }
+    const option = modelsByModality(providers, modality).find(candidate => compatible(candidate.model))
+    return option ? { option } : { option: null, reason: '当前运行环境未提供 ' + featureKey + ' 的模型能力绑定' }
   }
 
   const result = await gateway.resolveModelFeature({ featureKey, operation })
-  if (!result.ok) {
-    const detail = `${result.error.code}: ${result.error.message}`
-    return { option: null, reason: selectedIssue ? `${selectedIssue}；能力绑定解析失败：${detail}` : `能力绑定解析失败：${detail}` }
+  // Older headless hosts may omit error details. A malformed response must
+  // fail closed, not throw or silently select a different paid model.
+  if (result?.ok !== true) {
+    const error = result?.error
+    const detail = error?.code && error.message
+      ? `${error.code}: ${error.message}`
+      : '未返回已验证的模型绑定'
+    return { option: null, reason: `能力绑定解析失败：${detail}` }
   }
   const target = result.data
+  if (!target?.providerId || !target.modelId) {
+    return { option: null, reason: '能力绑定解析失败：模型绑定信息不完整' }
+  }
   const provider = providers.find((item) => item.id === target.providerId)
   if (!provider) {
     return {
       option: null,
-      reason: `能力绑定指向的供应商 ${target.providerId} 未加载${selectedIssue ? `；${selectedIssue}` : ''}`
+      reason: `能力绑定指向的供应商 ${target.providerId} 未加载`
     }
   }
-  const model = provider.models.find((item) => item.id === target.modelId)
+  const candidates = provider.models.filter((item) => item.id === target.modelId)
+  const model = candidates.find(compatible)
+  if (!candidates.length) {
+    return {
+      option: null,
+      reason: `供应商 ${provider.name} 当前没有模型 ${target.modelId}`
+    }
+  }
   if (!model) {
     return {
       option: null,
-      reason: `供应商 ${provider.name} 当前没有模型 ${target.modelId}${selectedIssue ? `；${selectedIssue}` : ''}`
-    }
-  }
-  if (model.operations && !model.operations.includes(operation)) {
-    return {
-      option: null,
-      reason: `模型 ${provider.name} / ${model.name || model.id} 未声明 ${operation} 能力`
+      reason: `模型 ${provider.name} / ${target.modelId} 未声明 ${operation} 能力`
     }
   }
   return {

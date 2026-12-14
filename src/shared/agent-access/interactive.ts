@@ -31,7 +31,14 @@ export function isInteractiveOperation(operationId: string): boolean {
  */
 export function responseTimeoutMs(operationId: string, requestedWaitMs: number): number {
   if (requestedWaitMs > 0) return requestedWaitMs + 30_000
-  const spec = (ACCESS_OPERATIONS as Record<string, { interactive?: boolean; responseTimeoutMs?: number } | undefined>)[operationId]
-  if (spec?.interactive === true) return INTERACTIVE_RESPONSE_TIMEOUT_MS
+  const spec = (
+    ACCESS_OPERATIONS as Record<
+      string,
+      { interactive?: boolean; responseTimeoutMs?: number } | undefined
+    >
+  )[operationId]
+  if (operationId === 'run.wait') return 60_000 // default 30s wait plus the transport allowance
+  if (spec?.interactive === true)
+    return Math.max(INTERACTIVE_RESPONSE_TIMEOUT_MS, spec.responseTimeoutMs ?? 0)
   return spec?.responseTimeoutMs ?? DEFAULT_RESPONSE_TIMEOUT_MS
 }

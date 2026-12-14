@@ -905,7 +905,35 @@ if (
                 rendererMemoryKB: rendererMetric?.memory.workingSetSize ?? null
               }
             }
+            // Store readiness and compositor readiness are distinct. Keep the original
+            // immediate samples for attribution; evaluate the UI when the new real
+            // card is present, hit-testable and captured, not after an arbitrary nap.
+            const captureMountedCard = async (cycle: number): Promise<number> => {
+              const frame = (await active.webContents.executeJavaScript(
+                `(async () => {
+                  const old = window.__per04DomRefs.at(-1)?.nodeCard
+                  for (let attempt = 0; attempt < 120; attempt++) {
+                    await new Promise(requestAnimationFrame)
+                    const card = document.querySelector('.node-card-wrap[data-node-id="shape:per04-agent"]')
+                    if (!card?.isConnected || card === old?.deref()) continue
+                    const r = card.getBoundingClientRect()
+                    if (r.width < 1 || r.height < 1 || !card.contains(document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2))) continue
+                    return {x: Math.round(r.x), y: Math.round(r.y), width: Math.round(r.width), height: Math.round(r.height)}
+                  }
+                  throw new Error('PER04_CANVAS_NOT_INTERACTIVE')
+                })()`
+              )) as Electron.Rectangle
+              const screenshot = await active.webContents.capturePage(frame)
+              if (screenshot.isEmpty()) throw new Error('PER04_CARD_NOT_PAINTED')
+              const pixels = screenshot.resize({ width: 24, height: 16 }).toBitmap()
+              if (pixels.every((value, index) => value === pixels[index % 4]))
+                throw new Error('PER04_CARD_BLANK')
+              writeFileSync(join(directory, 'panel-churn-card-' + cycle + '.png'), screenshot.toPNG())
+              return (await metric()).JSEventListeners
+            }
             const samples: Array<Record<string, unknown>> = [await sample(0)]
+            const storeReadySamples: Array<Record<string, unknown>> = []
+            const frameListeners: number[] = []
             let projectCycles = 0
             const taskCountBefore = (
               getDb()
@@ -933,12 +961,13 @@ if (
                   `(async()=>{const app=(await import('/src/stores/app.ts')).useAppStore;const editor=(await import('/src/stores/editor.ts')).useEditorStore;const current=app.getState().currentProject;const oldEditor=editor.getState().editor;if(oldEditor)window.__per04EditorRefs.push({ref:new WeakRef(oldEditor),storeCleared:false});const weak=(selector)=>{const element=document.querySelector(selector);return element?new WeakRef(element):null;};window.__per04DomRefs.push({canvasHost:weak('.canvas-host'),tldrawContainer:weak('.tl-container'),nodeCard:weak('.node-card-wrap'),actionBar:weak('.node-standard-action-bar'),textarea:weak('textarea.node-textarea'),queueControl:weak('details.resource-queue-control'),brandIcon:weak('img.canvas-brand-icon')});app.getState().setHome();const delay=()=>new Promise(resolve=>setTimeout(resolve,30));for(let i=0;i<200;i++){if(app.getState().view==='home'&&!document.querySelector('.canvas-host'))break;if(i===199)throw new Error('PER04_CANVAS_UNMOUNT_TIMEOUT');await delay();}if(window.__per04EditorRefs.length)window.__per04EditorRefs[window.__per04EditorRefs.length-1].storeCleared=editor.getState().editor===null;app.getState().openProject(current);for(let i=0;i<200;i++){if(app.getState().view==='canvas'&&editor.getState().editor?.getShape('shape:per04-agent'))break;if(i===199)throw new Error('PER04_CANVAS_REMOUNT_TIMEOUT');await delay();}await (await import('/src/canvas/flow-asset-actions.ts')).ensureCanvasSaved();})();`
                 )
                 projectCycles++
+                storeReadySamples.push(await sample(cycle))
+                frameListeners.push(await captureMountedCard(cycle))
               }
               samples.push(await sample(cycle))
             }
-            // Record a second count after renderer cleanup and weak-reference
-            // processing have had time to settle. The immediate cycle-30
-            // sample remains the acceptance measurement for now.
+            // Keep the idle diagnostic separate: it cannot erase a failed
+            // interactive-card measurement.
             await new Promise<void>((resolve) => setTimeout(resolve, 2_000))
             if (agentPanelChurnForceGc)
               await debuggerSession.sendCommand('HeapProfiler.collectGarbage')
@@ -961,6 +990,10 @@ if (
             writeFileSync(
               join(directory, 'panel-churn-samples.jsonl'),
               samples.map((item) => JSON.stringify(item)).join('\n') + '\n'
+            )
+            writeFileSync(
+              join(directory, 'panel-churn-store-ready.jsonl'),
+              storeReadySamples.map((item) => JSON.stringify(item)).join('\n') + '\n'
             )
             if (agentPanelChurnForceGc && agentPanelChurnHeapSnapshot) {
               await debuggerSession.sendCommand('HeapProfiler.collectGarbage')
@@ -1144,7 +1177,8 @@ if (
               beforePage.activeIntervalCount === null || afterPage.activeIntervalCount === null
                 ? null
                 : afterPage.activeIntervalCount - beforePage.activeIntervalCount
-            const listenerCleanupFailed = listenerDelta > listenerGrowthLimit
+            const listenerCleanupFailed =
+              listenerDelta > listenerGrowthLimit || listenerSettledDelta > listenerGrowthLimit
             const intervalCleanupFailed = intervalDelta !== null && intervalDelta > 0
             const acceptanceStatus =
               listenerCleanupFailed || intervalCleanupFailed ? 'failed' : 'pass'
@@ -1159,6 +1193,13 @@ if (
               taskCount: finalCounts.tasks,
               commandCount: finalCounts.commands,
               listenerStart: beforeMetric.JSEventListeners,
+              listenerStoreReady: storeReadySamples.map(
+                (sample) => (sample.metrics as Record<string, number>).JSEventListeners
+              ),
+              listenerBeforeFrameGc: frameListeners,
+              listenerAfterFrameGc: samples
+                .filter((sample) => Number(sample.cycle) > 0 && Number(sample.cycle) % 5 === 0)
+                .map((sample) => (sample.metrics as Record<string, number>).JSEventListeners),
               listenerEnd: immediateAfterMetric.JSEventListeners,
               listenerSettledEnd: settledMetrics.JSEventListeners,
               listenerDelta,
@@ -1169,20 +1210,20 @@ if (
               activeIntervalsStart: beforePage.activeIntervalCount,
               activeIntervalsEnd: afterPage.activeIntervalCount,
               activeIntervalDelta: intervalDelta,
-              forcedGcSamples: agentPanelChurnForceGc ? samples.length : 0,
+              forcedGcSamples: agentPanelChurnForceGc ? samples.length + storeReadySamples.length : 0,
               warmupIdleMs: 2000,
               acceptance: {
                 status: acceptanceStatus,
                 listenerCleanup: listenerCleanupFailed ? 'failed' : 'pass',
                 intervalCleanup: intervalCleanupFailed ? 'failed' : 'pass',
                 criteria:
-                  'after 30 closed-panel cycles, listeners may grow at most 25% (minimum allowance 100); global active setInterval count must return to its post-warmup baseline',
+                  'after 30 closed-panel cycles at the first hit-testable, captured card and again at idle, listeners may grow at most 25% (minimum allowance 100); global active setInterval count must return to its post-warmup baseline',
                 pollingMeasurement:
                   'global window.setInterval calls made after instrumentation was installed'
               },
               checks: [
                 '30 collaboration-panel open/close cycles',
-                'six project/canvas unmount/remount cycles',
+                'six project/canvas unmount/remount cycles with immediate and interactive-card evidence',
                 'same renderer observed via CDP',
                 'no Agent task or command side effects',
                 'per-cycle CDP listener/node/heap, renderer memory, and active global interval samples',
@@ -1246,9 +1287,46 @@ if (
           })()`)
           await waitForGateFailureCount(1)
           const entries = ['title']
-          for (const entry of ['footer', 'multi-select']) {
+          for (const entry of ['workbench', 'multi-select']) {
             await active.webContents.executeJavaScript(
-              `(async()=>{const editor=(await import('/src/stores/editor.ts')).useEditorStore.getState().editor;const delay=()=>new Promise(r=>setTimeout(r,50));if(${JSON.stringify(entry)}==='footer'){const button=[...document.querySelectorAll('[data-node-id="shape:c3-agent"] .node-standard-primary')].find(node=>node.textContent.trim()==='启动任务');if(!button||button.disabled)throw new Error('CMD08_AGENT_FOOTER_ENTRY_UNAVAILABLE');button.click();return;}editor.select('shape:c3-source','shape:c3-agent');editor.zoomToSelection();for(let i=0;i<40;i++){const button=document.querySelector('[data-tool="run"]');if(button){button.click();return;}await delay();}throw new Error('CMD08_AGENT_MULTISELECT_ENTRY_UNAVAILABLE');})()`
+              `(async()=>{
+                const editor=(await import('/src/stores/editor.ts')).useEditorStore.getState().editor;
+                const delay=()=>new Promise(r=>setTimeout(r,50));
+                if(${JSON.stringify(entry)}==='workbench'){
+                  const button=document.querySelector('[data-node-id="shape:c3-agent"] [data-agent-action="open-stage"]');
+                  if(!button||button.disabled||button.textContent.trim()!=='进入工作台')throw new Error('CMD08_AGENT_WORKBENCH_UNAVAILABLE');
+                  button.click();
+                  const dialog='[role="dialog"][aria-label="环节聚焦工作台"]';
+                  for(let i=0;i<100;i++){
+                    const run=document.querySelector(dialog+' [data-agent-action="run-stage"]');
+                    if(run&&!run.disabled&&run.textContent.trim()==='运行本步'){
+                      run.click();
+                      const {useToastStore}=await import('/src/stores/toast.ts');
+                      for(let n=0;n<100;n++){
+                        const message=useToastStore.getState().msg;
+                        if(message==='本步执行完成')throw new Error('CMD08_SKIPPED_REPORTED_DONE');
+                        if(message?.includes('审核节点')&&!run.disabled){
+                          const back=[...document.querySelectorAll(dialog+' button')].find(b=>b.textContent.trim()==='返回画布');
+                          if(!back||back.disabled)throw new Error('CMD08_AGENT_RETURN_UNAVAILABLE');
+                          back.click();
+                          return;
+                        }
+                        await delay();
+                      }
+                      throw new Error('CMD08_GATE_MESSAGE_MISSING');
+                    }
+                    await delay();
+                  }
+                  throw new Error('CMD08_AGENT_RUN_STAGE_UNAVAILABLE');
+                }
+                editor.select('shape:c3-source','shape:c3-agent');editor.zoomToSelection();
+                for(let i=0;i<40;i++){
+                  const button=document.querySelector('[data-tool="run"]');
+                  if(button&&!button.disabled){button.click();return;}
+                  await delay();
+                }
+                throw new Error('CMD08_AGENT_MULTISELECT_ENTRY_UNAVAILABLE');
+              })()`
             )
             await waitForGateFailureCount(entries.length + 1)
             entries.push(entry)
@@ -1288,7 +1366,7 @@ if (
             modelRequests: await modelRequestCount(),
             checks: [
               'Agent title run enters the shared public admission gate',
-              'Agent footer start enters the shared public admission gate',
+              'Agent workbench run enters the shared public admission gate and explains the skipped step',
               'multi-select run enters the shared public admission gate',
               'direct manual executor returns the same review-gated skip',
               'blocked entries create no Agent task, command, review or model request'
@@ -1308,7 +1386,7 @@ if (
           })()`)
           await waitForGateFailureCount(priorGateFailures + 1)
           const previous = JSON.parse(readFileSync(statePath, 'utf8')) as { entries: string[] }
-          if (previous.entries.join(',') !== 'title,footer,multi-select,manual-api')
+          if (previous.entries.join(',') !== 'title,workbench,multi-select,manual-api')
             throw new Error('CMD08_AGENT_GATE_ENTRY_FACTS_NOT_PERSISTED')
           if (
             (
@@ -1355,7 +1433,11 @@ if (
             const command={schemaVersion:1,kind:'node.execute',commandId:'cmd08-unknown-footer-reservation',projectId,taskId:'cmd08-reservation-task',agentNodeId:'shape:c3-agent',targetNodeId:'shape:c3-worker',contractVersion:1,expectedSemanticRevision:await bridge.canvasSemanticRevision(editor,file),inputs:[{targetPortId:'in-value',assets:[asset.ref]}],traceId:'trace-cmd08-reservation',spanId:'span-cmd08-reservation'};
             const prepared=value(await window.api.prepareFlowCommand(command));
             if(prepared.state!=='ready')throw new Error('CMD08_UNKNOWN_FOOTER_RESERVATION_NOT_PREPARED');
-            const unknown=value(await window.api.markFlowCommandUnknown({projectId,commandId:command.commandId,leaseId:prepared.grant.leaseId}));
+            // Persisted unknown requires an admitted lease. A reservation that never
+            // reached checkFlowCommand is provably unstarted and skipped on restart.
+            const lease={projectId,commandId:command.commandId,leaseId:prepared.grant.leaseId};
+            value(await window.api.checkFlowCommand(lease));
+            const unknown=value(await window.api.markFlowCommandUnknown(lease));
             if(unknown.state!=='unknown')throw new Error('CMD08_UNKNOWN_FOOTER_RESERVATION_NOT_UNKNOWN');
             const beforeHistory=editor.getShape('shape:c3-worker').meta.nodeRunHistory?.length||0;
             const worker=editor.getShape('shape:c3-worker');const beforeExec=worker.props.exec;const beforeResult=worker.meta.nodeResult??null;
@@ -1453,7 +1535,7 @@ if (
             manualAttempt: previous.manualAttempt,
             commandCount: previous.commandCount,
             checks: [
-              'unknown reservation persists after a second process opens the project',
+              'admitted unknown reservation persists after a second process opens the project',
               'reopen does not replay the blocked Agent action'
             ]
           }
@@ -2958,7 +3040,7 @@ if (
           ).length
           await active.webContents.executeJavaScript(`(async()=>{${common}
             const task=await inspect();if(task.state!=='blocked')throw new Error('C4_NOT_INTERRUPTED');
-            for(let i=0;i<100;i++){const button=[...document.querySelectorAll('[data-node-id="shape:c3-agent"] button')].find(button=>button.textContent==='核对执行事实');if(button){button.click();break;}if(i===99)throw new Error('C4_RECONCILE_BUTTON_MISSING');await new Promise(done=>setTimeout(done,100));}
+            for(let i=0;i<100;i++){const button=document.querySelector('[data-node-id="shape:c3-agent"] [data-agent-action="primary"]');if(button&&!button.disabled&&button.textContent.trim()==='核对结果'){button.click();break;}if(i===99)throw new Error('C4_RECONCILE_BUTTON_MISSING');await new Promise(done=>setTimeout(done,100));}
             for(let i=0;i<150;i++){const current=await inspect();if(current.state==='waiting')break;if(current.state==='blocked'&&current.code!=='AGENT_SESSION_LOST')throw new Error(current.code||'C4_RECONCILE_FAILED');if(i===149)throw new Error('C4_RECONCILE_TIMEOUT');await new Promise(done=>setTimeout(done,100));}for(let i=0;editor.getShape('shape:c3-agent').props.exec==='running';i++){if(i>100)throw new Error('C4_RECONCILE_SAVE_TIMEOUT');await new Promise(done=>setTimeout(done,100));}await ensureCanvasSaved();
           })()`)
           await diagnostics.flushNow()
@@ -3002,8 +3084,8 @@ if (
             if(${JSON.stringify(agentHum07Pause)}){
               await until('shape:c3-agent','running');
               const controls=()=>[...document.querySelectorAll('[data-node-id="shape:c3-agent"] button')];
-              const pauseButton=controls().find(button=>button.textContent.trim()==='暂停派发');
-              const runningStop=controls().find(button=>button.textContent.trim()==='停止任务');
+              const pauseButton=controls().find(button=>button.dataset.agentAction==='pause'&&button.textContent.trim()==='暂停派发');
+              const runningStop=controls().find(button=>button.dataset.agentAction==='stop'&&button.textContent.trim()==='停止任务');
               if(!pauseButton||!runningStop||pauseButton===runningStop)throw new Error('HUM07_RUNNING_CONTROLS_NOT_DISTINCT');
               await delay();pauseButton.click();
               const paused=await until('shape:c3-agent','waiting');
@@ -3012,13 +3094,13 @@ if (
               const noDispatch=(!unstartedReply.ok||!unstartedReply.data)&&paused.children?.length===0&&(editor.getShape('shape:c3-p1').meta.nodeRunHistory?.length??0)===0&&(editor.getShape('shape:c3-p2').meta.nodeRunHistory?.length??0)===0;
               if(!noDispatch)throw new Error('HUM07_PAUSE_DISPATCHED_CHILD');
               let resumeButton,waitingStop;
-              for(let i=0;i<40;i++){const waitingControls=controls();resumeButton=waitingControls.find(button=>button.textContent.trim()==='确认并继续');waitingStop=waitingControls.find(button=>button.textContent.trim()==='停止任务');if(resumeButton&&waitingStop)break;await delay();}
+              for(let i=0;i<40;i++){const waitingControls=controls();resumeButton=waitingControls.find(button=>button.dataset.agentAction==='primary'&&!button.disabled&&button.textContent.trim()==='继续执行');waitingStop=waitingControls.find(button=>button.dataset.agentAction==='stop'&&!button.disabled&&button.textContent.trim()==='停止任务');if(resumeButton&&waitingStop)break;await delay();}
               if(!resumeButton||!waitingStop||resumeButton===waitingStop)throw new Error('HUM07_PAUSED_CONTROLS_NOT_DISTINCT');
               resumeButton.click();
               let resumed=false;
               for(let i=0;i<1800;i++){const current=await inspectNode('shape:c3-agent');if(current?.state==='waiting'&&current.waitRevision>paused.waitRevision){resumed=true;break;}if(current&&['blocked','failed','cancelled'].includes(current.state))throw new Error(current.code||'HUM07_CONTINUE_FAILED');await delay();}
               if(!resumed)throw new Error('HUM07_CONTINUE_DID_NOT_ADVANCE');
-              pauseStopAudit={pauseHeldDispatch:true,controlsDistinct:true,continuedAfterPause:true,pauseDecisionCount:paused.decisions,childrenBeforeContinue:paused.children.length,resumeButton:'确认并继续',stopButton:'停止任务'};
+              pauseStopAudit={pauseHeldDispatch:true,controlsDistinct:true,continuedAfterPause:true,pauseDecisionCount:paused.decisions,childrenBeforeContinue:paused.children.length,resumeButton:resumeButton.textContent.trim(),stopButton:waitingStop.textContent.trim()};
             }
             const root=await until('shape:c3-agent','waiting');
             if(root.children?.length!==2||root.children[0].state!=='completed'||root.children[1].state!=='waiting')throw new Error('C33_CHILD_FACTS_INVALID');
@@ -3054,7 +3136,10 @@ if (
           const select=document.querySelector('[aria-label="选择交付版本"]');select.dispatchEvent(new KeyboardEvent("keydown",{key:"ArrowDown",bubbles:true}));for(let i=0;!document.querySelector('[role="option"]');i++){if(i>100)throw new Error("C33_SELECT_OPEN");await delay();}const option=[...document.querySelectorAll('[role="option"]')].find(el=>el.textContent.includes("候选 "+candidates.length));if(!option)throw new Error('C33_VERSION_OPTION');option.click();await delay();
           [...document.querySelectorAll('.agent-collaboration button')].find(b=>b.textContent.trim()==='提交意见与选择').click();
           for(let i=0;(await get()).revision<1;i++){if(i>100)throw new Error('C33_SELECTION_SAVE');await delay();}useNodePanelStore.getState().close();await ensureCanvasSaved();
-          clickNode('shape:c3-second');await until('shape:c3-second','completed');for(let i=0;editor.getShape('shape:c3-second').props.exec==='running';i++){if(i>100)throw new Error('C33_CHILD_SAVE');await delay();}await ensureCanvasSaved();
+          // A controlled specialist's footer opens the studio; explicit resume uses its title action.
+          const runSecond=document.querySelector('[data-node-id="shape:c3-second"] .node-run-btn[aria-label="运行节点"]');
+          if(!runSecond||runSecond.disabled)throw new Error('C33_CHILD_RUN_UNAVAILABLE');
+          runSecond.click();await until('shape:c3-second','completed');for(let i=0;editor.getShape('shape:c3-second').props.exec==='running';i++){if(i>100)throw new Error('C33_CHILD_SAVE');await delay();}await ensureCanvasSaved();
           clickNode('shape:c3-agent');const done=await until('shape:c3-agent','completed');for(let i=0;editor.getShape('shape:c3-agent').props.exec==='running';i++){if(i>100)throw new Error('C33_ROOT_SAVE');await delay();}await ensureCanvasSaved();
           for(const id of ['shape:c3-p1','shape:c3-p2'])if(editor.getShape(id).meta.nodeRunHistory?.length!==2)throw new Error('C33_REPLAY');
           if((await inspectNode('shape:c3-state')).phase!=='completed')throw new Error('C33_STATE_NOT_COMPLETED');

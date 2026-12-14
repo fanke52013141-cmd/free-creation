@@ -21,6 +21,7 @@ import {
   resetEnginePhase,
   stubProviders
 } from './helpers/flowHarness'
+import { setResourceLimit, useResourceQueue } from '@renderer/engine/resource-queue'
 import { registerAllNodeTypes } from './helpers/registerNodes'
 
 beforeAll(() => {
@@ -862,10 +863,17 @@ describe('P4 · 子流即节点（封装后可被其他流调用）', () => {
       { capabilityId: 'e2e-mid', version: '1.0', contentHash: hashMid },
       { capabilityId: 'e2e-top', childOutputPort: 'out-mid' }
     )
-    const outcome = await runFlow(outer, inputMap([['msg', [textValue('三层穿透')]]]), ledger)
-    ledger.restore()
-    expect(outcome.status).toBe('done')
-    expect(outcome.outputs?.final).toEqual({ kind: 'text', text: '三层穿透' })
+    const original = useResourceQueue.getState().limits.local
+    setResourceLimit('local', 1)
+    try {
+      const outcome = await runFlow(outer, inputMap([['msg', [textValue('三层穿透')]]]), ledger)
+      expect(outcome.status).toBe('done')
+      expect(outcome.outputs?.final).toEqual({ kind: 'text', text: '三层穿透' })
+      expect(useResourceQueue.getState().tasks).toHaveLength(0)
+    } finally {
+      ledger.restore()
+      setResourceLimit('local', original)
+    }
   })
 
   it('两个子流互相引用成环 → 运行期 RECURSIVE_COMPOSITE 守卫拒绝', async () => {

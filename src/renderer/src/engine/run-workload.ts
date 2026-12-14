@@ -4,6 +4,11 @@ import { inputJson, inputMedia, inputText } from '@shared/engine/inputs'
 import { mergedPrompt, promptBundleText } from '@shared/engine/helpers'
 import type { NodeCardShape } from '../canvas/NodeCardShape'
 
+// Several cards can finish under the same workflow runId. Dedupe the completion, not the workflow.
+export function timingSampleKey(record: { runId: string; nodeExecutionId?: string }, nodeId: string): string {
+  return record.nodeExecutionId ?? record.runId + ':' + nodeId
+}
+
 export interface RunWorkload {
   features: GenerationTimingFeatures
   providerKey: string

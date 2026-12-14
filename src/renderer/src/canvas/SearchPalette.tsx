@@ -519,6 +519,7 @@ function SearchPaletteInner({
           ref={inputRef}
           className="search-input"
           aria-label="全局搜索关键词"
+          placeholder="搜节点、素材、节点流"
           value={query}
           maxLength={200}
           onFocus={() => activate(query)}

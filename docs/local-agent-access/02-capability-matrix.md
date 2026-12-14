@@ -258,3 +258,14 @@ A1.4 首包接续：[查询交付台账](08-a1-4-read-only-queries.md)。该包�
 
 2026-11-20：生图参考图排序通过共享执行器同步应用于 GUI 与 CLI/MCP 的 `node.execute`。所有有效参考图传入，未点名的优先，出站提示词内编号随请求顺序重映射。请求 Schema、节点契约版本及存量画布引用编号保持兼容。输入框的 @ 菜单为 GUI 交互，CLI/MCP 可直接传编号。
 **W3/W4/AF-07 补登记（2026-11-20 规范审查；2026-11-26 NF-5.3 冻结校准）**：画布内实例执行路径仍如上；**headless 独立路径**（无项目、无画布实例，2026-11-12 起）新增六个操作——`composite.execute`（含 `confirmCost` 计费确认门；inputs 按 `in-<id>` 完整端口 ID，outputs / outputValues / resubmit 统一以 `out-<id>` 为键，旧裸 id 仅读取兼容）、`composite.execute.wait`、`composite.run.retry`（受控重试，上限 3 次）、`composite.run.submitHuman`（人工等待提交）、`composite.run.resume`（续跑，跳过已完成步骤）、`composite.run.resubmit`（人工补交）。其中 `composite.run.submitHuman` / `composite.run.resubmit` 属于人工决定，要求目标项目在桌面打开并人工确认；其余 headless 操作仍可无画布实例。`composite.upgrade.apply/references/delete` 已按 W3 交付（引用保护、固定版本解析）。验收：`scripts/acceptance/headless-execute-acceptance.cjs`（7 项）与 `composite-desktop-acceptance.cjs`（22 项）。
+
+### 2026-12-13 多节点调度兼容复核
+
+`node.execute`（单点、选区）与 GUI 共用同一任务取消、已占用/缺模型阻止和输入快照逻辑；整图和选区保留依赖顺序，独立手工任务与组合的就绪分支仍可并发。`composite.execute`、`composite.execute.wait`、`composite.run.retry`、`composite.run.submitHuman`、`composite.run.resume` 沿用既有 CLI/MCP 输入、输出与费用授权；在桌面应答前预约，按最新已满足的等待修订认领续跑，兼容历史单值台账。新增字段只在宿主内部传递，详见 `NODE_FLOW_SPEC.md` NF-8.6。实际覆盖为隔离 SQLite 及共享执行器测试，非真实在线计费。
+
+
+### 2026-12-13 · 普通画布循环运行与费用确认（ENG-01 至 ENG-13）
+
+- 不新增操作或权限。GUI 的单卡/选区和 CLI、MCP 的 `node.execute` 复用同一图计划。subgraph 包括上游与整个循环体，single 不重跑上游但会执行目标循环体；两种模式都不能省略计费循环体的确认。未确认返回 `PAID_RERUN_CONFIRM_REQUIRED`，说明规模并征得同意后才传 `confirmPaidRerun: true`；最终状态以 `run.get` / `run.wait` 为准。
+- `iterate@2` 端口和可选参数不变；`runMode=failed` 不覆盖已成功的其他项，没有稳定身份或不匹配时不扩大执行范围。旧版账本仍可读，无法核对循环体版本时拒绝续跑并保留既有产物。分项检查点和恢复包为内部元数据，不增加外部可执行载体。
+- 验证：`test/iteration-engine-regression.test.ts`（离线宿主真实引擎入口）、`test/local-agent-access.test.ts`（服务与桌面握手）、`test/agent-flow-node-registration.test.ts`（活动/内部/可执行历史节点逐项比对）。不把替身验证等同于线上计费或真实用户桌面验收。

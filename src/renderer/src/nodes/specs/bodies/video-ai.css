@@ -15,6 +15,7 @@
   gap: 6px;
 }
 
+.video-clay-options.is-settings { grid-template-columns: minmax(0, 1fr); }
 .video-clay-options .settings-field { min-width: 0; }
 
 .video-ai-body-title {

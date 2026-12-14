@@ -1,0 +1,78 @@
+import { expect, it, vi } from 'vitest'
+const mocks = vi.hoisted(() => ({
+  handlers: new Map<string, any>(),
+  emitters: [] as Array<(e: unknown) => void>
+}))
+vi.mock('electron', () => ({
+  ipcMain: { handle: (k: string, f: any) => mocks.handlers.set(k, f) },
+  shell: {},
+  dialog: {},
+  app: {}
+}))
+vi.mock('../src/main/gateway/chat', () => ({
+  startChat: (emit: any) => {
+    mocks.emitters.push(emit)
+    emit({ kind: 'completed' })
+    return 'demo-chat'
+  }
+}))
+vi.mock('../src/main/gateway/video', () => ({ resumePendingVideoTasks: () => {} }))
+vi.mock('../src/main/gateway/providers.repo', () => ({}))
+vi.mock('../src/main/gateway/provider-transfer', () => ({}))
+vi.mock('../src/main/gateway/factory', () => ({ GatewayError: class extends Error {} }))
+vi.mock('../src/main/gateway/provider-check', () => ({}))
+vi.mock('../src/main/gateway/dreamina-cli', () => ({}))
+vi.mock('../src/main/gateway/image', () => ({}))
+vi.mock('../src/main/gateway/audio', () => ({}))
+vi.mock('../src/main/gateway/voice', () => ({}))
+vi.mock('../src/main/media/image-edit', () => ({}))
+import { registerGatewayIpc } from '../src/main/ipc/gateway.ipc'
+import { IPC } from '../src/shared/contracts'
+it('A-20: after window replacement route only the new chat to the new owner', () => {
+  let destroyed = false
+  const a = { isDestroyed: () => destroyed, webContents: { send: vi.fn() } }
+  const b = { isDestroyed: () => false, webContents: { send: vi.fn() } }
+  let current = a
+  registerGatewayIpc(() => current as never)
+  const chat = mocks.handlers.get(IPC.gateway.chatStart)
+  const first = chat({ sender: a.webContents }, {})
+  expect(first.ok).toBe(true)
+  destroyed = true
+  current = b
+  mocks.emitters[0]({ kind: 'late' })
+  expect(chat({ sender: a.webContents }, {}).ok).toBe(false)
+  const next = chat({ sender: b.webContents }, {})
+  expect(next.ok).toBe(true)
+  expect(a.webContents.send).toHaveBeenCalledTimes(1)
+  expect(b.webContents.send).toHaveBeenCalledTimes(1)
+  expect(mocks.emitters).toHaveLength(2)
+})
+
+it('A-20: a disabled pending bind closes before one authorized replacement can start', async () => {
+  const { LocalAccessLifecycle } = await import('../src/main/agent-access/server-lifecycle')
+  const first = Promise.withResolvers<{ close: () => void }>()
+  const old = { close: vi.fn() },
+    next = { close: vi.fn() }
+  const start = vi
+    .fn()
+    .mockImplementationOnce(() => first.promise)
+    .mockImplementationOnce(async () => {
+      expect(old.close).toHaveBeenCalledTimes(1)
+      return next
+    })
+  const report = vi.fn()
+  const lifecycle = new LocalAccessLifecycle(start, report)
+  const initial = lifecycle.enable()
+  expect(lifecycle.enable()).toBe(initial)
+  lifecycle.disable()
+  const reactivated = lifecycle.enable()
+  expect(start).toHaveBeenCalledTimes(1)
+  first.resolve(old)
+  await Promise.all([initial, reactivated])
+  await lifecycle.enable()
+  expect(start).toHaveBeenCalledTimes(2)
+  expect(report.mock.calls).toEqual([[true]])
+  lifecycle.disable()
+  lifecycle.disable()
+  expect(next.close).toHaveBeenCalledTimes(1)
+})

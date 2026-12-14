@@ -34,6 +34,8 @@ import { getDb } from '../store/db'
 import { probeMediaDurationMs } from '../media/video-transform'
 import { looksLikeTar, pickAudioFromTar } from '../media/tar-audio'
 import { getProvider } from './providers.repo'
+import { assertMatchingId, opaqueId, parseProtocolJson } from './protocol-ids'
+import { withGenerationReceipt, type GenerationJournal } from './generation-receipts'
 import { GatewayError } from './factory'
 import { CONTROL_TIMEOUT_MS, SYNTHESIS_TIMEOUT_MS, fetchUpstream } from './upstream-fetch'
 import { describeUpstreamHttpError } from '../../shared/upstream-error'
@@ -259,52 +261,54 @@ async function generateViaMiniMaxAsync(
   p: ProviderConfig,
   input: SpeechGenerateInput
 ): Promise<MediaAsset> {
-  const { audio, format } = await generateMiniMaxAsyncAudioBuffer(p, input)
-  return saveAudioAsset(input.projectId, audio, format, input.text.trim())
+  return withGenerationReceipt('speech.synthesize', input, p, async journal => {
+    const { audio, format } = await generateMiniMaxAsyncAudioBuffer(p, input, journal)
+    return saveAudioAsset(input.projectId, audio, format, input.text.trim())
+  })
 }
 
 /** MiniMax 异步 T2A 的无落盘变体，供模型能力验收复用真实生产请求链路。 */
 export async function generateMiniMaxAsyncAudioBuffer(
   p: ProviderConfig,
-  input: Pick<SpeechGenerateInput, 'modelId' | 'text' | 'voiceId' | 'config'>
+  input: Pick<SpeechGenerateInput, 'modelId' | 'text' | 'voiceId' | 'config'>,
+  journal?: GenerationJournal
 ): Promise<{ audio: Buffer; format: string }> {
   const config = input.config
   const base = p.baseURL.replace(/\/+$/, '')
   const format = MINIMAX_FORMATS.has(config.format) ? config.format : 'mp3'
 
-  const res = await fetchUpstream(
-    `${base}/v1/t2a_async_v2`,
-    {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${p.apiKey}`,
-        'Content-Type': 'application/json'
+  let taskId = journal?.original?.taskId
+  let fileId = journal?.original?.fileId
+  if (!journal?.original) {
+    journal?.reserve()
+    const res = await fetchUpstream(
+      `${base}/v1/t2a_async_v2`,
+      {
+        method: 'POST',
+        headers: {
+          ...p.headers,
+          Authorization: `Bearer ${p.apiKey}`,
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify(buildMiniMaxAsyncTtsBody(input, config))
       },
-      body: JSON.stringify(buildMiniMaxAsyncTtsBody(input, config))
-    },
-    CONTROL_TIMEOUT_MS,
-    'MiniMax 创建语音合成任务'
-  )
+      CONTROL_TIMEOUT_MS,
+      'MiniMax 创建语音合成任务'
+    )
 
-  if (!res.ok) {
-    const body = await res.text().catch(() => '')
-    throw upstreamError(res.status, body, 'MiniMax 创建语音合成任务失败')
+    if (!res.ok) {
+      if ([401, 403, 429].includes(res.status)) journal?.rejected()
+      const body = await res.text().catch(() => '')
+      throw upstreamError(res.status, body, 'MiniMax 创建语音合成任务失败')
+    }
+    const created = parseProtocolJson(await res.text())
+    assertMiniMaxOk(created, 'MiniMax 创建语音合成任务失败')
+    taskId = opaqueId(created.task_id)
+    fileId = opaqueId(created.file_id)
+    if (taskId || fileId) journal?.accepted({ taskId, fileId })
   }
-  const created = (await res.json().catch(() => null)) as MiniMaxEnvelope & {
-    task_id?: string | number
-    file_id?: string | number
-  }
-  assertMiniMaxOk(created, 'MiniMax 创建语音合成任务失败')
-
-  const taskId = created?.task_id !== undefined ? String(created.task_id) : ''
-  // 提交回执里就带着 file_id，但那只是「将来那个文件的号」：实测立刻检索必然得到
-  // `invalid params, file not found`，文件要等任务成功之后才存在。所以只要有 task_id
-  // 就必须先轮询到成功，再按查询回执的 file_id 去检索。
-  const fileId = taskId
-    ? await pollMiniMaxAsyncTask(base, p, taskId)
-    : created?.file_id
-      ? String(created.file_id)
-      : ''
+  // 提交时的 file_id 仅是占位。必须先确认原任务成功，不可直接下载或重投。
+  if (taskId) fileId = await pollMiniMaxAsyncTask(base, p, taskId, journal)
   if (!fileId) {
     throw new GatewayError('EMPTY_RESULT', 'MiniMax 未返回 task_id 或 file_id')
   }
@@ -338,14 +342,15 @@ function assertMiniMaxOk(payload: MiniMaxEnvelope | null, prefix: string): void 
 async function pollMiniMaxAsyncTask(
   base: string,
   p: ProviderConfig,
-  taskId: string
+  taskId: string,
+  journal?: GenerationJournal
 ): Promise<string> {
   const deadline = Date.now() + ASYNC_POLL_TIMEOUT_MS
   let lastStatus = ''
   while (Date.now() < deadline) {
     const res = await fetchUpstream(
       `${base}/v1/query/t2a_async_query_v2?task_id=${encodeURIComponent(taskId)}`,
-      { headers: { Authorization: `Bearer ${p.apiKey}` } },
+      { headers: { ...p.headers, Authorization: `Bearer ${p.apiKey}` } },
       CONTROL_TIMEOUT_MS,
       'MiniMax 查询语音合成任务'
     )
@@ -353,17 +358,15 @@ async function pollMiniMaxAsyncTask(
       const body = await res.text().catch(() => '')
       throw upstreamError(res.status, body, 'MiniMax 查询语音合成任务失败')
     }
-    const payload = (await res.json().catch(() => null)) as MiniMaxEnvelope & {
-      task_id?: string | number
-      status?: string
-      file_id?: string | number
-    }
+    const payload = parseProtocolJson(await res.text())
+    assertMatchingId(payload, taskId)
     assertMiniMaxOk(payload, 'MiniMax 查询语音合成任务失败')
     lastStatus = typeof payload?.status === 'string' ? payload.status : lastStatus
-    const fileId = payload?.file_id ? String(payload.file_id) : ''
-    if (fileId && /success/i.test(lastStatus)) return fileId
+    const fileId = opaqueId(payload.file_id)
+    if (fileId && /^(success|succeeded|completed)$/i.test(lastStatus)) return fileId
     // Success 是实测值；超时/取消的状态不匹配失败就会白轮满 10 分钟，用户以为还在合成。
     if (/fail|error|expired|timeout|cancel/i.test(lastStatus)) {
+      journal?.rejected()
       throw new GatewayError(
         'UPSTREAM_ERROR',
         `MiniMax 语音合成任务失败（状态 ${lastStatus || '未知'}）`
@@ -385,7 +388,7 @@ async function retrieveMiniMaxFileUrl(
 ): Promise<string> {
   const res = await fetchUpstream(
     `${base}/v1/files/retrieve?file_id=${encodeURIComponent(fileId)}`,
-    { headers: { Authorization: `Bearer ${p.apiKey}` } },
+    { headers: { ...p.headers, Authorization: `Bearer ${p.apiKey}` } },
     CONTROL_TIMEOUT_MS,
     'MiniMax 检索合成文件'
   )
@@ -393,9 +396,11 @@ async function retrieveMiniMaxFileUrl(
     const body = await res.text().catch(() => '')
     throw upstreamError(res.status, body, 'MiniMax 检索合成文件失败')
   }
-  const payload = (await res.json().catch(() => null)) as MiniMaxEnvelope & {
-    file?: { download_url?: string }
+  const payload = parseProtocolJson(await res.text()) as MiniMaxEnvelope & {
+    file?: { download_url?: string; file_id?: string }
   }
+  assertMatchingId(payload as Record<string, unknown>, fileId, ['file_id', 'fileId'])
+  if (payload.file) assertMatchingId(payload.file, fileId, ['file_id', 'fileId', 'id'])
   assertMiniMaxOk(payload, 'MiniMax 检索合成文件失败')
   const url = payload?.file?.download_url
   if (!url) throw new GatewayError('EMPTY_RESULT', 'MiniMax 未返回合成文件的下载地址')

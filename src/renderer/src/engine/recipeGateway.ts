@@ -1,9 +1,9 @@
 import type { GatewayClient } from '@shared/engine/gateway-client'
 import { recipeParams } from '@shared/artifact-recipe'
-const MEDIA_REQUESTS = new Set([
+const MEDIA_REQUESTS = new Set<keyof GatewayClient>([
   'imageGenerate',
   'imageEdit',
-  'videoGenerate',
+  'videoSubmit',
   'audioGenerate',
   'speechGenerate',
   'voiceDesign',
@@ -27,7 +27,7 @@ export function recipeGateway(
   return new Proxy(gateway, {
     get(target, key, receiver) {
       const method = Reflect.get(target, key, receiver)
-      if (typeof method !== 'function' || !MEDIA_REQUESTS.has(String(key))) return method
+      if (typeof method !== 'function' || !MEDIA_REQUESTS.has(key as keyof GatewayClient)) return method
       return (...args: unknown[]) => {
         const input = args[0]
         if (input && typeof input === 'object') {

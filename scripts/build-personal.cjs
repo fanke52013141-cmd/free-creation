@@ -17,6 +17,7 @@ function run(cmd, args) {
   }
 }
 
+run('node', ['scripts/check-windows-resources.cjs'])
 run('npm', ['run', 'build'])
 run('npx', [
   'electron-builder',

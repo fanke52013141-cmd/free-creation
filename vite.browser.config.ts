@@ -11,6 +11,8 @@ export default defineConfig({
   root: resolve(__dirname, 'src/renderer'),
   // Keep optimized browser modules inside this checkout when dependencies are shared.
   cacheDir: resolve(__dirname, 'qa/vite-browser-cache'),
+  // Keep the SDK's ?url imports in the Vite asset pipeline, not esbuild prebundling.
+  optimizeDeps: { exclude: ['@tldraw/assets'] },
   plugins: [
     react(),
     {

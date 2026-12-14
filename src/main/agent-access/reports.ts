@@ -17,38 +17,53 @@ const TaskReportSchema = z
   })
   .strict()
 
-export function registerLocalAgentTaskReports(getWindow: () => BrowserWindow | null): void {
-  const initialWindow = getWindow()
-  if (initialWindow) {
-    const clear = (): void => clearGuiRunBusy()
-    initialWindow.webContents.once('destroyed', clear)
-    initialWindow.webContents.once('render-process-gone', clear)
+export function registerLocalAgentTaskReports(
+  getWindow: () => BrowserWindow | null,
+  externalEnabled = true
+): void {
+  let bound: BrowserWindow | null = null
+  function bind(window: BrowserWindow | null): void {
+    if (!window || window === bound) return
+    if (bound) clearGuiRunBusy()
+    bound = window
+    const clear = (): void => {
+      if (bound !== window) return
+      clearGuiRunBusy()
+      bound = null
+    }
+    window.webContents.once('destroyed', clear)
+    window.webContents.once('render-process-gone', clear)
   }
+  bind(getWindow())
   ipcMain.on(ACCESS_TASK_REPORT, (event, raw: unknown) => {
     const window = getWindow()
     if (!window || event.sender !== window.webContents) return
+    bind(window)
     const parsed = TaskReportSchema.safeParse(raw)
     if (!parsed.success) return
     if (parsed.data.taskId.startsWith(GUI_LOCAL_RUN_TASK_PREFIX)) {
       setGuiRunBusy(parsed.data.projectId, parsed.data.status === 'running')
       return
     }
+    if (!externalEnabled) return
     const row = reportExternalRun(parsed.data.taskId, parsed.data.status, {
-      error:
-        parsed.data.status === 'failed'
-          ? externalRunErrorCode(parsed.data.error)
-          : undefined
+      projectId: parsed.data.projectId,
+      error: parsed.data.status === 'failed' ? externalRunErrorCode(parsed.data.error) : undefined
     })
     if (!row || row.project_id !== parsed.data.projectId) return
     emitGatewayEvent(
       `agent.access.task_${parsed.data.status}`,
       '外部执行任务状态',
-      undefined,
+      { projectId: row.project_id, taskId: row.id },
       {
-        upstreamTaskId: parsed.data.taskId,
         ...(parsed.data.status === 'running'
           ? {}
-          : { status: parsed.data.status === 'completed' ? ('success' as const) : (parsed.data.status as 'failed' | 'cancelled') }),
+          : {
+              status:
+                parsed.data.status === 'completed'
+                  ? ('success' as const)
+                  : (parsed.data.status as 'failed' | 'cancelled')
+            }),
         attributes: { operation: 'node.execute', phase: parsed.data.status }
       }
     )

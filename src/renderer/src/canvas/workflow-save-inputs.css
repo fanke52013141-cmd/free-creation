@@ -83,3 +83,35 @@
 .wf-save-fields { display: grid; gap: 10px; }
 .wf-save-impact-warning { padding: 8px 10px; border-left: 2px solid #dba956; color: var(--txt); font-size: 12px; }
 .wf-save-impact-warning ul { margin: 4px 0 0; padding-left: 18px; }
+
+/* 保存反馈与操作同屏；错误较多时只滚动消息区，首条始终可见。 */
+:is(.wf-save-modal, .workflow-save-dialog) .modal-shell-footer-left {
+  min-width: 0;
+  flex: 1 1 0;
+}
+
+:is(.wf-save-modal, .workflow-save-dialog) .modal-shell-footer > .modal-btn {
+  flex: none;
+  white-space: nowrap;
+}
+
+@media (max-width: 580px) {
+  :is(.wf-save-modal, .workflow-save-dialog) .modal-shell-footer {
+    flex-wrap: wrap;
+  }
+
+  :is(.wf-save-modal, .workflow-save-dialog) .modal-shell-footer-left:has(.wf-save-feedback) {
+    flex-basis: 100%;
+  }
+}
+
+.wf-save-feedback {
+  max-height: min(104px, 20vh);
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+  overscroll-behavior: contain;
+}
+
+.wf-save-feedback p {
+  margin: 0;
+}
