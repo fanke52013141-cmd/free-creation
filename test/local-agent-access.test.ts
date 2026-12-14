@@ -14,6 +14,7 @@ import { basename, join, resolve } from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
 import { createConnection } from 'node:net'
 import { spawn, spawnSync } from 'node:child_process'
+import { checkAclProbe, checkWindowsDescriptor } from './helpers/windows-descriptor-acl'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import AdmZip from 'adm-zip'
@@ -1194,6 +1195,53 @@ describe('local Agent vertical slice', () => {
     ).toBe('APP_NOT_RUNNING')
   })
 
+  it('requires a successful ACL probe and an explicit verdict without leaking child output', () => {
+    expect(() => checkAclProbe({ status: 0, stdout: 'VERIFIED\r\n' })).not.toThrow()
+    for (const reason of [
+      'OWNER',
+      'UNPROTECTED',
+      'RULE_COUNT',
+      'INHERITED',
+      'PRINCIPAL',
+      'RIGHTS',
+      'NOT_ALLOW'
+    ]) {
+      expect(() => checkAclProbe({ status: 1, stdout: reason })).toThrow(
+        new Error('WINDOWS_ACL:' + reason)
+      )
+    }
+    const secret = 'sensitive-account-or-path'
+    for (const [status, stdout, expected] of [
+      [0, '', 'BAD_OUTPUT'],
+      [0, 'VERIFIED\n' + secret, 'BAD_OUTPUT'],
+      [1, 'VERIFIED', 'PROCESS'],
+      [1, 'OWNER:' + secret, 'PROCESS'],
+      [null, 'VERIFIED', 'PROCESS'],
+      [2, secret, 'COMPILE'],
+      [3, secret, 'READ']
+    ] as const) {
+      expect(() => checkAclProbe({ status, stdout })).toThrow(new Error('WINDOWS_ACL:' + expected))
+    }
+    const error = Object.assign(new Error(secret), { code: 'ETIMEDOUT' })
+    expect(() => checkAclProbe({ status: null, stdout: secret, error })).toThrow(
+      new Error('WINDOWS_ACL:TIMEOUT')
+    )
+    expect(() =>
+      checkAclProbe({ status: 0, stdout: 'VERIFIED', error: new Error(secret) })
+    ).toThrow(new Error('WINDOWS_ACL:SPAWN'))
+  })
+
+  it('publishes a connection descriptor accessible only to its owner', async () => {
+    server = await startLocalAccessServer({
+      dataDirectory: directory,
+      appVersion: 'test',
+      activeProjectId: () => null
+    })
+    const descriptorPath = join(directory, 'agent-access', 'connection.json')
+    if (process.platform === 'win32') checkWindowsDescriptor(descriptorPath)
+    else expect(statSync(descriptorPath).mode & 0o777).toBe(0o600)
+  })
+
   it('refuses unauthenticated and stale-instance transport messages before business dispatch', async () => {
     server = await startLocalAccessServer({
       dataDirectory: directory,
@@ -1202,50 +1250,13 @@ describe('local Agent vertical slice', () => {
     })
     const descriptorPath = join(directory, 'agent-access', 'connection.json')
     const descriptor = JSON.parse(readFileSync(descriptorPath, 'utf8'))
-    if (process.platform === 'win32') {
-      const acl = spawnSync(
-        'powershell.exe',
-        [
-          '-NoLogo',
-          '-NoProfile',
-          '-NonInteractive',
-          '-EncodedCommand',
-          Buffer.from(
-            [
-              '$ErrorActionPreference = "Stop"',
-              '$acl = Get-Acl -LiteralPath $env:CANVAS_TEST_DESCRIPTOR',
-              '$sid = [System.Security.Principal.SecurityIdentifier]',
-              '$identity = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value',
-              '$rules = @($acl.GetAccessRules($true, $true, $sid))',
-              '$owner = $acl.GetOwner($sid).Value -eq $identity',
-              '$principal = $rules.Count -eq 1 -and $rules[0].IdentityReference.Value -eq $identity',
-              '$full = $rules.Count -eq 1 -and $rules[0].FileSystemRights -eq [System.Security.AccessControl.FileSystemRights]::FullControl',
-              '$allow = $rules.Count -eq 1 -and $rules[0].AccessControlType -eq [System.Security.AccessControl.AccessControlType]::Allow',
-              '$protected = $acl.AreAccessRulesProtected',
-              'Write-Output "rules=$($rules.Count) owner=$owner principal=$principal full=$full allow=$allow protected=$protected"',
-              'if (-not ($owner -and $principal -and $full -and $allow -and $protected)) { exit 1 }'
-            ].join('; '),
-            'utf16le'
-          ).toString('base64')
-        ],
-        {
-          env: { ...process.env, CANVAS_TEST_DESCRIPTOR: descriptorPath },
-          encoding: 'utf8',
-          timeout: 10_000,
-          windowsHide: true,
-          stdio: ['ignore', 'pipe', 'pipe']
-        }
-      )
-      const summary = /^(rules=\d+ owner=(?:True|False) principal=(?:True|False) full=(?:True|False) allow=(?:True|False) protected=(?:True|False))$/.exec(acl.stdout?.trim() ?? '')?.[1]
-      expect(acl.status, 'WINDOWS_ACL:' + (summary ?? diagnostic(acl.stderr ?? ''))).toBe(0)
-      expect(summary).toBe('rules=1 owner=True principal=True full=True allow=True protected=True')
-    } else {
-      expect(statSync(descriptorPath).mode & 0o777).toBe(0o600)
-    }
-    for (const changed of [{ token: 'bad' }, { instanceId: randomUUID() }]) {
-      const reply = await new Promise<string>((resolveReply, reject) => {
+    // Exercise both the length check and a different token of the correct length.
+    const wrongToken = (descriptor.token[0] === '0' ? '1' : '0') + descriptor.token.slice(1)
+    for (const changed of [{ token: 'bad' }, { token: wrongToken }, { instanceId: randomUUID() }]) {
+      const replyBytes = await new Promise<number>((resolveReply, reject) => {
         const socket = createConnection(descriptor.endpoint)
-        let received = ''
+        let sent = false
+        let received = 0
         socket.setTimeout(3000, () => {
           socket.destroy()
           reject(new Error('AUTH_TIMEOUT'))
@@ -1265,16 +1276,26 @@ describe('local Agent vertical slice', () => {
                 idempotencyKey: key(),
                 input: { name: 'unauthorized' }
               }
-            }) + '\n'
+            }) + '\n',
+            (error) => {
+              if (error) reject(new Error('AUTH_WRITE_FAILED'))
+              else sent = true
+            }
           )
         )
         socket.on('data', (chunk) => {
-          received += chunk
+          received += chunk.length
         })
-        socket.on('error', () => {})
-        socket.on('close', () => resolveReply(received))
+        socket.on('error', (error: NodeJS.ErrnoException) => {
+          if (!sent || (error.code !== 'ECONNRESET' && error.code !== 'EPIPE'))
+            reject(new Error('AUTH_TRANSPORT_FAILED'))
+        })
+        socket.on('close', () => {
+          if (!sent) reject(new Error('AUTH_NOT_SENT'))
+          else resolveReply(received)
+        })
       })
-      expect(reply).toBe('')
+      expect(replyBytes).toBe(0)
     }
     expect(((await call('project.list')).data as any).total).toBe(0)
     expect(events.some((e) => e.attributes?.operation === 'project.create')).toBe(false)

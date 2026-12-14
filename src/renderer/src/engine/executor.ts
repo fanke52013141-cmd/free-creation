@@ -2600,7 +2600,7 @@ export async function runNodeManually(
           : result.waiting
             ? 'workflow.waiting'
             : 'workflow.cancelled',
-    result.waiting && !token.cancelled ? '单节点等待人工'
+    result.waiting && !token.cancelled ? '单节点暂停，等待确认或核对'
       : result.reason ? `单节点运行结束：${result.status}` : '单节点运行结束',
     ctx,
     {
@@ -2876,7 +2876,7 @@ export async function runWorkflow(
     if (waiting) {
       const reason = waiting.reason ?? '节点流等待人工输入'
       toast(reason)
-      emitWorkflowEvent('workflow.waiting', reason, ctx)
+      emitWorkflowEvent('workflow.waiting', '工作流暂停，等待确认或核对', ctx)
       markUndoPoint(editor, 'workflow-run-waiting')
       return 'waiting'
     }
@@ -3046,7 +3046,7 @@ export async function runWorkflowForNodes(
     if (waiting) {
       const reason = waiting.reason ?? '节点流等待人工输入'
       toast(reason)
-      emitWorkflowEvent('workflow.waiting', reason, ctx)
+      emitWorkflowEvent('workflow.waiting', '子图暂停，等待确认或核对', ctx)
       markUndoPoint(editor, 'workflow-run-subgraph-waiting')
       return 'waiting'
     }

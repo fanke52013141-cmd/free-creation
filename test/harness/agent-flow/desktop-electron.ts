@@ -1,5 +1,6 @@
 import { deriveFlowPhaseStateMachine } from '../../../src/shared/agent-flow/flow-graph-compiler'
 import { IPC } from '../../../src/shared/contracts'
+import { verifyFixedMediaPointer } from './fixed-media-pointer'
 // Isolated, hidden desktop acceptance; never imported by the application.
 import { app, BrowserWindow, dialog, protocol, net } from 'electron'
 import { execFile } from 'node:child_process'
@@ -1904,91 +1905,11 @@ if (
             frameAssetShapeId?: string
             audioAssetShapeId?: string
           }
-          for (const [assetId, kind] of [
-            [identities.assetShapeId, 'video'],
-            ...(identities.audioAssetShapeId ? [[identities.audioAssetShapeId, 'audio']] : []),
-            ...(identities.frameAssetShapeId ? [[identities.frameAssetShapeId, 'img']] : [])
-          ]) {
-            await active.webContents.executeJavaScript(
-              `(async()=>{const e=(await import('/src/stores/editor.ts')).useEditorStore.getState().editor;e.selectNone();e.centerOnPoint(e.getShapePageBounds(${JSON.stringify(assetId)}).center)})()`
-            )
-            await active.webContents.executeJavaScript(
-              'new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done)))'
-            )
-            active.webContents.invalidate()
-            await new Promise((done) => setTimeout(done, 300))
-            const point = (await active.webContents.executeJavaScript(
-              `(()=>{const box=document.querySelector('[data-node-id="'+${JSON.stringify(assetId)}+'"] [data-node-interactive="media-preview"]').getBoundingClientRect();return {x:Math.round(box.x+box.width/2),y:Math.round(box.y+(${JSON.stringify(kind)}==='audio'?10:box.height/2))}})()`
-            )) as { x: number; y: number }
-            const mouse = (
-              type: 'mouseDown' | 'mouseUp' | 'mouseMove',
-              x: number,
-              y: number,
-              clickCount = 1
-            ): void => active.webContents.sendInputEvent({ type, x, y, button: 'left', clickCount })
-            mouse('mouseMove', point.x, point.y)
-            mouse('mouseDown', point.x, point.y)
-            mouse('mouseUp', point.x, point.y)
-            let selected = false
-            for (let attempt = 0; attempt < 20 && !selected; attempt++) {
-              selected = await active.webContents.executeJavaScript(
-                `import('/src/stores/editor.ts').then(m=>m.useEditorStore.getState().editor.getSelectedShapeIds().includes(${JSON.stringify(assetId)}))`
-              )
-              if (!selected) await new Promise((done) => setTimeout(done, 50))
-            }
-            if (!selected) {
-              writeFileSync(
-                join(directory, 'pointer-failure.png'),
-                (await active.webContents.capturePage()).toPNG()
-              )
-              throw new Error('VIDEO_FIXED_CLICK_FAILED')
-            }
-            const before = await active.webContents.executeJavaScript(
-              `import('/src/stores/editor.ts').then(m=>{const s=m.useEditorStore.getState().editor.getShape(${JSON.stringify(assetId)});return {x:s.x,y:s.y}})`
-            )
-            mouse('mouseDown', point.x, point.y)
-            await new Promise((done) => setTimeout(done, 50))
-            mouse('mouseMove', point.x + 20, point.y + 10)
-            await new Promise((done) => setTimeout(done, 50))
-            mouse('mouseMove', point.x + 45, point.y + 25)
-            mouse('mouseUp', point.x + 45, point.y + 25)
-            await new Promise((done) => setTimeout(done, 100))
-            const moved = await active.webContents.executeJavaScript(
-              `import('/src/stores/editor.ts').then(m=>{const s=m.useEditorStore.getState().editor.getShape(${JSON.stringify(assetId)});return s.x!==${before.x}||s.y!==${before.y}})`
-            )
-            if (!moved) {
-              writeFileSync(
-                join(directory, 'pointer-failure.png'),
-                (await active.webContents.capturePage()).toPNG()
-              )
-              const debug = await active.webContents.executeJavaScript(
-                `import('/src/stores/editor.ts').then(m=>{const e=m.useEditorStore.getState().editor,t=document.elementFromPoint(${point.x},${point.y});return {kind:${JSON.stringify(kind)},point:${JSON.stringify(point)},before:${JSON.stringify(before)},after:{x:e.getShape(${JSON.stringify(assetId)}).x,y:e.getShape(${JSON.stringify(assetId)}).y},state:e.getPath(),target:t?.tagName,classes:t?.className,control:t?.closest('[data-node-pointer=control]')?.tagName}})`
-              )
-              writeFileSync(join(directory, 'pointer-debug.json'), JSON.stringify(debug))
-              throw new Error(`${kind.toUpperCase()}_FIXED_DRAG_FAILED`)
-            }
-            const afterPoint = await active.webContents.executeJavaScript(
-              `(()=>{const box=document.querySelector('[data-node-id="'+${JSON.stringify(assetId)}+'"] [data-node-interactive="media-preview"]').getBoundingClientRect();return {x:Math.round(box.x+box.width/2),y:Math.round(box.y+(${JSON.stringify(kind)}==='audio'?10:box.height/2))}})()`
-            )
-            mouse('mouseMove', afterPoint.x, afterPoint.y)
-            mouse('mouseDown', afterPoint.x, afterPoint.y)
-            mouse('mouseUp', afterPoint.x, afterPoint.y)
-            mouse('mouseDown', afterPoint.x, afterPoint.y, 2)
-            mouse('mouseUp', afterPoint.x, afterPoint.y, 2)
-            await new Promise((done) => setTimeout(done, 150))
-            if (
-              !(await active.webContents.executeJavaScript(
-                `!!document.querySelector('.media-preview-mask ${kind}')`
-              ))
-            ) {
-              writeFileSync(
-                join(directory, 'pointer-failure.png'),
-                (await active.webContents.capturePage()).toPNG()
-              )
-              throw new Error(`${kind.toUpperCase()}_FIXED_PREVIEW_FAILED`)
-            }
-            active.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Escape' })
-            active.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Escape' })
+          const targets: Array<[string, 'video' | 'audio' | 'img']> = [[identities.assetShapeId, 'video']]
+          if (identities.audioAssetShapeId) targets.push([identities.audioAssetShapeId, 'audio'])
+          if (identities.frameAssetShapeId) targets.push([identities.frameAssetShapeId, 'img'])
+          for (const [assetId, kind] of targets) {
+            await verifyFixedMediaPointer(active.webContents, directory, assetId, kind)
             await active.webContents.executeJavaScript(
               "import('/src/canvas/flow-asset-actions.ts').then(m=>m.ensureCanvasSaved())"
             )

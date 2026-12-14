@@ -151,7 +151,7 @@
 | 事件族 | 关键事件 | 负责层 |
 | --- | --- | --- |
 | `app.*` | `session_started`、`session_ended`、`previous_session_unclean`、`process_exited` | main 生命周期 |
-| `workflow.*` | `started`、`completed`、`failed`、`cancelled` | 流程调度器 |
+| `workflow.*` | `started`、`waiting`、`completed`、`failed`、`cancelled` | 流程调度器；waiting 结束本次执行段的记录，不代表业务完成或取消 |
 | `node.*` | `started`、`input_validated`、`capability_resolved`、`output_validated`、`completed/failed/cancelled/skipped` | 公共执行器 |
 | `model.request.*` | `started`、`attempt_started`、`accepted`、`first_chunk`、`attempt_failed`、`retry_scheduled`、`completed/failed/cancelled` | 实际网关调用边界 |
 | `task.*` | `state_changed`、`poll_summary`、`resume_started`、`resume_blocked`、`completed/failed` | 持久任务调度器 |

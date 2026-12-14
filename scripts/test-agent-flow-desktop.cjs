@@ -1,5 +1,6 @@
 /* eslint-disable @typescript-eslint/no-require-imports, @typescript-eslint/explicit-function-return-type */
 const { qaOutputPath } = require('./qa-output.cjs')
+const { auditWorkflowSegments } = require('./agent-flow-workflow-audit.cjs')
 const { spawn } = require('node:child_process')
 const { createServer } = require('node:http')
 const { mkdtemp, mkdir, readFile, writeFile, cp, rm, readdir } = require('node:fs/promises')
@@ -434,8 +435,15 @@ if (real && (!process.env.CANVAS_AGENT_PROBE_KEY || !process.env.CANVAS_AGENT_PR
     if (run06Fault) {
       if (!started.length || started.length !== ended.length || unpairedAgentStarts.length || orphanAgentTerminals.length) throw new Error('RUN06_DESKTOP_LIFECYCLE_INVALID')
     } else if ((!agentGate && !agentPerfMatrix && !agentPanelChurn && !started.length) || started.length !== ended.length || unpairedAgentStarts.length || orphanAgentTerminals.length) throw new Error('AGENT_DESKTOP_LIFECYCLE_FAILED')
+    if (video || videoReview || mediaReview || parallelMedia) {
+      const workflow = auditWorkflowSegments(events)
+      await writeFile(join(evidence, 'workflow-segments.json'), JSON.stringify(workflow, null, 2))
+      if (!workflow.ok) throw new Error('VIDEO_REVIEW_TERMINAL_UNPAIRED_WORKFLOW')
+      // The unknown/reopen fixture must really pause, not record a cancellation instead.
+      if (video && !workflow.pauses) throw new Error('VIDEO_RECONCILE_PAUSE_MISSING')
+    }
     if(videoReview||mediaReview||parallelMedia||multiReference) {
-      for(const [name,terminals] of [['node',['completed','failed','cancelled','skipped']],['workflow',['completed','failed','cancelled']],['model.request',['completed','failed']],['project.save',['completed','failed','conflict']]]) {
+      for(const [name,terminals] of [['node',['completed','failed','cancelled','skipped']],['model.request',['completed','failed']],['project.save',['completed','failed','conflict']]]) {
         const inScope=event=>name!=='model.request'||event.attributes?.operation!=='video.generate'
         const starts=events.filter(event=>event.event===name+'.started'&&inScope(event)), ends=events.filter(event=>terminals.some(terminal=>event.event===name+'.'+terminal)&&inScope(event))
         const same=(start,end)=>name==='model.request'?start.requestId===end.requestId:start.traceId===end.traceId&&start.spanId===end.spanId

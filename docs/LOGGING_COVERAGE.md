@@ -45,7 +45,7 @@
 ## 2026-11-27：节点流深度审查与执行/恢复修复
 
 - **影响范围**：composite 编辑保存/重开、画布等待续跑、公开输出落账；Agent Flow 图路由、协作等待/返工、checkpoint pending writes 迁移 M37。属于执行、数据持久化与恢复路径变更。
-- **复用事件**：节点流与整画布运行继续复用公共 `node.*` / `workflow.*`；新增的结构化人工等待通过已注册的 `workflow.waiting` 表达，不写 `completed`，不记录正文或输入值。Agent Flow 续跑复用 `agent.coordination.*`、`agent.resume*` 与 checkpoint 现有 `checkpoint_saved` / `storage_failed`，只带 projectId/nodeId/taskId/traceId/spanId、阶段与稳定 code。
+- **复用事件**：节点流与整画布运行继续复用公共 `node.*` / `workflow.*`；新增的结构化人工等待通过 `workflow.waiting` 表达，不写 `completed`，不记录正文或输入值。Agent Flow 续跑复用 `agent.coordination.*`、`agent.resume*` 与 checkpoint 现有 `checkpoint_saved` / `storage_failed`，只带 projectId/nodeId/taskId/traceId/spanId、阶段与稳定 code。
 - **失败语义**：composite checkpoint 失败、未知端口、Schema 补交失败、协作返工阻塞、deadline/stop 均保留既有稳定错误码与唯一终态；M37 只改变表约束，不新增业务事件。迁移本身的 `migration_*` 事件缺口维持现状，由迁移测试与 user_version 事务保证覆盖。
 - **脱敏**：不记录节点流正文、提示词、模型回复、协作文本、输入值、checkpoint 内容或原始异常；调试输出已移除。日志写入失败不改变运行结果。
 - **验证**：定向 74 文件/1050 用例通过；composite desktop/GUI、CLI/MCP remediation/legacy/retry 与 Agent Flow capability/parallel/end-to-end/human-task/review/collab/media/queue/recovery 桌面验收通过；`typecheck`、`lint`、`verify:agent-access` 通过。完整 `ELECTRON_DISABLE_SANDBOX=1 npm run verify` 退出码 0（`qa/verification/run-Qd20tV/status.json`，4157 单元通过/7 跳过，model-runtime 6/6，桌面与 R09 链路通过）。
@@ -505,7 +505,7 @@ GLM/C3.3/C4 本批完整 verify 最终串行通过（164 文件、1763 通过、
 | 业务域             | 已有入口/证据                                                                                                                                                                                                                 | 状态   | 待补内容                                                         | 实施责任与任务           |
 | ------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------ | ---------------------------------------------------------------- | ------------------------ |
 | 公共节点执行       | shared/observability schema v1+注册表；executor.ts 注入 traceId/nodeExecutionId、node.started/唯一终态事件；test/observability/executor-events.test.ts（A01/A02/A15）                                                         | 已验收 | runNodeTest 仍不产生运行记录（有意，登记为不涉及）               | 执行器维护者，L01        |
-| 流程/迭代          | workflow.started/completed/failed/cancelled 事件；迭代批次 batchId/itemId 随节点事件携带；run-index.ts                                                                                                                        | 已验收 | item 级部分失败聚合事件（A10 的 100 项基线未跑）                 | 流程维护者，L04          |
+| 流程/迭代          | workflow.started/waiting/completed/failed/cancelled 事件；迭代批次 batchId/itemId 随节点事件携带；run-index.ts                                                                                                                        | 已验收 | item 级部分失败聚合事件（A10 的 100 项基线未跑）                 | 流程维护者，L04          |
 | AI对话/AI处理      | main/gateway/chat.ts 发 model.request.started/first_chunk/completed/failed/cancelled；执行器传 requestId+capability 阶段；test/observability/gateway-chain.test.ts（A04/A05/A06）                                             | 已验收 | 真机流式验收未跑（pnpm model:smoke:text 待记录）                 | 文本网关维护者，L03      |
 | 生图/图像编辑      | main/gateway/image.ts 入口 started/completed/failed + TOAPIS accepted/task.state_changed/poll_summary/download/persist 分阶段；gateway-chain.test.ts（A04/A07）                                                               | 已验收 | openai-images/openrouter 驱动只有入口级事件；真机未跑            | 图像网关维护者，L03/L04  |
 | 长视频             | main/gateway/video.ts 提交/accepted/state_changed/poll_summary/下载/入库/恢复全链事件；429 attempt_failed+retry_scheduled（同 requestId 递增 attempt）；video-diagnostics.test.ts（A03/A09）                                  | 已验收 | MiniMax 适配真机验收未跑；恢复决策 drift 场景未专项测试          | 视频任务维护者，L04      |
@@ -1450,3 +1450,11 @@ GUI 节点流面板条目卡片移除「运行」按钮（运行走画布既有�
 ### 节点流画布升级、等待呈现和库分页（2026-12-14）
 
 升级与下游阻断复用现有保存、graph.patch、节点输入失败和运行台账路径。切换只写固定版本和失效标记，不重放已执行任务、不修改历史记录。单节点实际暂停沿用 `workflow.waiting`，不报作取消；重复点击正在等待的节点读取真实台账，不新增执行代。运行中心、待办、步骤详情和历史弹层为只读投影，复用既有查询，均不新增含正文的诊断事件。分页沿用 SearchPalette 现有 search.read 生命周期；页间不记录词、正文、参数或密钥。验证使用隔离 Chromium、Electron-as-Node IPC 处理器和 SQLite；不包含原生桌面传输、真实模型或付费调用。
+
+### 2026-12-14：线上 CI 回归整改（9768bcec 基线）
+
+- 固定图片、音频和视频文件版本不以路径、inode、文件长度与低精度 mtime 的缓存命中证明内容未变；在既有 `fixedFlowMedia` 完整性校验中依据当下实际文件字节计算摘要，文件大小/路径/项目归属/既有摘要仍需核对。复用现行 `ASSET_IMAGE_CHANGED`、`ASSET_AUDIO_CHANGED`、`ASSET_VIDEO_CHANGED` 完整性失败和上层节点/命令终态；不新增文件内容、完整路径、原始摘要、请求正文或凭据的日志。已受理原任务的参考漂移必须在新请求前拒绝，不用重复供应商 POST 试错。
+- `workflow.waiting` 是一次执行段的暂停结算，必须登记为可接收的事件，供诊断和验收按 traceId/spanId 与 `workflow.started` 一一配对；后续续跑使用其新执行段与既有归属，既不是把等待记为成功，也不是远端撤销。诊断摘要保留 waiting 与真正成功/失败/取消的区别；孤立、缺失和重复记录仍需失败。
+- 本地 Agent Windows ACL 回归将权限检查与未授权/过期实例的实际业务拒绝分开核对；所有者、明确 DACL、继承、SID、完全控制与 Allow 均须实证，错误仅报告受控阶段，不输出连接描述文件、SID、原始 PowerShell 输出或令牌。仅修改测试核对方式不更改产品权限策略。
+- 固定资产的桌面交互夹具使用能够等待回执的原生浏览器输入，以真实点击、拖动、双击及 Esc 的命中和状态为准；夹具不得降低指针、位移、重开、持久化或请求幂等断言。浏览器/隔离数据库证据不冒充 Windows 原生回归；线上 CI 仍应核实完整门禁。
+- 视频任务的原提交诊断身份通过任务输入保存最小受控 `submissionTrace`（traceId/spanId/requestId），下载、入库及原任务恢复沿其上下文；核对/停止操作仍使用该次真实控制调用的 trace。旧任务缺少原提交身份时显式关联缺失，不捏造原请求或补写历史终态。已收件、下载、入库状态及原任务防重逻辑不变；相同回执不会因诊断修复新发供应商请求。

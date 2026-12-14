@@ -27,7 +27,7 @@ import { GraphWriteInProgressError } from '../../shared/graph-snapshot-sync'
 import { CommandLeaseSchema, NodeExecuteCommandSchema } from '../../shared/agent-flow/commands'
 import { GatewayError } from './factory'
 import { emitGatewayEvent, ensureRequestId } from '../diagnostics/gateway-events'
-import { newTraceId, newSpanId } from '@shared/observability'
+import { newTraceId, newSpanId, safeId } from '@shared/observability'
 import type { GatewayDiagnosticsContext } from '../../shared/contracts'
 import {
   CONTROL_TIMEOUT_MS,
@@ -78,6 +78,8 @@ interface TaskRow {
 }
 
 interface VideoInputState {
+  /** Only the originating request's correlation IDs, never the whole IPC payload. */
+  submissionTrace?: VideoSubmissionTrace
   iterationScope?: string
   flowCommandId?: string
   prompt: string
@@ -94,6 +96,28 @@ interface VideoInputState {
   connection?: ProviderConnectionSnapshot
   credentialHash?: string
   cancelRequested?: boolean
+}
+
+interface VideoSubmissionTrace {
+  traceId: string
+  spanId: string
+  requestId: string
+}
+
+// Re-validate on read as well as write. Older receipts do not have these IDs.
+function submissionTrace(context?: GatewayDiagnosticsContext): VideoSubmissionTrace | undefined {
+  const traceId = safeId(context?.traceId)
+  const spanId = safeId(context?.spanId)
+  const requestId = safeId(context?.requestId)
+  if (!traceId || !spanId || !requestId || context?.correlationMissing) return undefined
+  return { traceId, spanId, requestId }
+}
+
+function videoReceiptContext(row: TaskRow, state: VideoInputState): GatewayDiagnosticsContext {
+  const origin = submissionTrace(state.submissionTrace)
+  return origin
+    ? { ...origin, taskId: row.id, projectId: row.project_id, nodeId: row.node_id }
+    : { traceId: newTraceId(), taskId: row.id, correlationMissing: true }
 }
 
 export interface UpstreamState {
@@ -1201,7 +1225,13 @@ export async function submitVideoTask(send: Send, input: VideoSubmitInput): Prom
         .slice(0, 40)}`
     : replayId ?? nanoid(10)
   const now = Date.now()
+  const requestDiagnostics: GatewayDiagnosticsContext = {
+    ...input.diagnostics,
+    spanId: safeId(input.diagnostics?.spanId) ?? newSpanId(),
+    requestId: ensureRequestId(input.diagnostics)
+  }
   const state: VideoInputState = {
+    submissionTrace: submissionTrace(requestDiagnostics),
     ...(scope ? { iterationScope: scope } : {}),
     ...(input.flowCommand ? { flowCommandId: input.flowCommand.commandId } : {}),
     prompt: input.prompt.trim(),
@@ -1241,10 +1271,6 @@ export async function submitVideoTask(send: Send, input: VideoSubmitInput): Prom
     throw new GatewayError('TASK_IN_FLIGHT', '该视频任务已由另一执行实例接管，请核对原任务')
 
   // L04：请求边界事件。本地 taskId 与（提交成功后的）upstreamTaskId 区分记录。
-  const requestDiagnostics: GatewayDiagnosticsContext = {
-    ...input.diagnostics,
-    requestId: ensureRequestId(input.diagnostics)
-  }
   emitGatewayEvent('model.request.started', '视频任务开始提交', requestDiagnostics, {
     attributes: {
       operation: 'video.generate',
@@ -1479,8 +1505,11 @@ export function controlVideoTask(
     let outcome = 'unknown'
     try {
       const state = parseInput(taskId)
+      // The control probe belongs to its caller; materializing the video belongs
+      // to the original supplier submission, even across process restarts.
+      const mediaDiagnostics = videoReceiptContext(row, state)
       if (!cancel && !state.cancelRequested && !cancelled.has(taskId)) {
-        const restored = await recoverVideoAsset(taskId, row.project_id, diag)
+        const restored = await recoverVideoAsset(taskId, row.project_id, mediaDiagnostics)
         if (restored) {
           if (!parseInput(taskId).cancelRequested && !cancelled.has(taskId)) {
             updateTask(taskId, { status: 'success', error: null })
@@ -1537,7 +1566,7 @@ export function controlVideoTask(
         !parseInput(taskId).cancelRequested &&
         !cancelled.has(taskId)
       ) {
-        await finalizeVideo(() => {}, taskId, row.project_id, fact.url, [], diag)
+        await finalizeVideo(() => {}, taskId, row.project_id, fact.url, [], mediaDiagnostics)
       }
       if (
         (fact.state === 'queued' || fact.state === 'running') &&
@@ -1640,8 +1669,7 @@ async function resumeLoop(
   // 拿它当基准会一进循环就误报 TIMEOUT，诱导用户重投已计费的任务。
   const deadline = Date.now() + VIDEO_TIMEOUT_MS
   const pollFailures = { count: 0 }
-  // 恢复续跑的事件：稳定 taskId 关联旧任务；旧 trace 未知标记关联缺失。
-  const resumeDiag = { traceId: newTraceId(), taskId: row.id, correlationMissing: true }
+  const resumeDiag = videoReceiptContext(row, parseInput(row.id))
   emitGatewayEvent('task.state_changed', '恢复轮询开始', resumeDiag, {
     upstreamTaskId: upstreamId,
     attributes: { state: 'resumed', operation: 'video.generate' }

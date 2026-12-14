@@ -240,6 +240,35 @@ describe('L04 视频链路结构化事件', () => {
     ).toBe(true)
   })
 
+  it('keeps concurrent reopened task media on each original trace, never on a new POST', async () => {
+    const origins = ['a', 'b'].map((id) => ({
+      traceId: 'trace-' + id, spanId: 'span-' + id, requestId: 'request-' + id
+    }))
+    runningRows = origins.map((submissionTrace, i) => ({
+      ...TASK_ROW,
+      id: 'restored-' + i,
+      input: JSON.stringify({ upstreamTaskId: 'up-' + i, submissionTrace })
+    }))
+    const fetchMock = vi.fn(async (url: string | URL, init?: RequestInit) => {
+      if (init?.method === 'POST') throw new Error('unexpected new submission')
+      if (String(url) === 'https://cdn.example/v.mp4') return videoBody()
+      return completedVideo(String(url).split('/').at(-1)!)
+    })
+    vi.stubGlobal('fetch', fetchMock)
+    const { resumePendingVideoTasks } = await import('../../src/main/gateway/video')
+    await resumePendingVideoTasks(() => {})
+    await vi.waitFor(() => expect(runningRows.map((r) => r.status)).toEqual(['success', 'success']))
+    expect(fetchMock.mock.calls.some(([,init]) => init?.method === 'POST')).toBe(false)
+    for (const [i, origin] of origins.entries()) {
+      const owned = events.filter((e) => e.taskId === 'restored-' + i)
+      expect(owned.map((e) => e.event)).toEqual(expect.arrayContaining([
+        'task.state_changed', 'media.download_started', 'media.download_completed',
+        'media.persist_started', 'media.persist_completed'
+      ]))
+      for (const e of owned) expect(e).toMatchObject(origin)
+    }
+  })
+
   it('A09 · 缺 upstreamTaskId 的任务恢复被阻断并记录原因', async () => {
     runningRows = [{ ...TASK_ROW, id: 'task-broken', input: JSON.stringify({ prompt: 'x' }) }]
     const fetchMock = vi.fn()
@@ -285,7 +314,13 @@ describe('L04 视频链路结构化事件', () => {
     expect(calls).toBe(1)
     await vi.advanceTimersByTimeAsync(1)
     expect(runningRows).toHaveLength(1)
-    expect(JSON.parse(String(runningRows[0].input)).upstreamTaskId).toBe('up-9')
+    const saved = JSON.parse(String(runningRows[0].input))
+    expect(saved.upstreamTaskId).toBe('up-9')
+    const start = events.find((e) => e.event === 'model.request.started')!
+    expect(start.spanId).toBeTruthy()
+    expect(saved.submissionTrace).toEqual({
+      traceId: 'trace-video-1', spanId: start.spanId, requestId: 'req-video-1'
+    })
     await vi.advanceTimersByTimeAsync(10_000)
     await vi.waitFor(() => expect(runningRows[0].status).toBe('success'), { timeout: 4000 })
     expect(sendEvents).toContainEqual(

@@ -3,7 +3,7 @@
 // 唯一终态；失败节点可定位阶段；敏感 fixture 不进入事件输出。
 import { beforeAll, afterEach, describe, expect, it, vi } from 'vitest'
 import type { Editor } from 'tldraw'
-import { runWorkflow, runNodeManually, runNodeTest } from '@renderer/engine/executor'
+import { runWorkflow, runWorkflowForNodes, runNodeManually, runNodeTest } from '@renderer/engine/executor'
 import {
   drainDiagnosticsEvents,
   diagnosticsTransportDropCount,
@@ -471,6 +471,35 @@ describe('A01 · 3 节点顺序运行共享根 trace', () => {
       expect(ends.filter((end) => end.spanId === start.spanId)).toHaveLength(1)
     }
   })
+  it.each(['manual', 'workflow', 'subgraph'] as const)(
+    '%s waits close just one execution span, without logging the raw reason or claiming completion',
+    async (scope) => {
+      const source = node('shape:paused', 'text', 'fixture')
+      const { editor, events } = setupEditor([source])
+      vi.spyOn(getNodeType('text')!, 'executor').mockResolvedValueOnce({
+        status: 'skipped',
+        waiting: true,
+        reason: 'private-waiting-material'
+      })
+      if (scope === 'manual')
+        expect(await runNodeManually(editor, 'project-paused', [], source.id)).toMatchObject({
+          status: 'skipped', waiting: true
+        })
+      else if (scope === 'workflow')
+        expect(await runWorkflow(editor, 'project-paused', [])).toBe('waiting')
+      else
+        expect(await runWorkflowForNodes(editor, 'project-paused', [], [source.id])).toBe('waiting')
+      await drainDiagnosticsEvents()
+      const spans = events.filter((e) => /^workflow[.](started|completed|cancelled|waiting|failed)$/.test(e.event))
+      expect(spans.map((e) => e.event)).toEqual(['workflow.started', 'workflow.waiting'])
+      expect(spans[0].traceId).toBeTruthy()
+      expect(spans[0].spanId).toBeTruthy()
+      expect(spans[1]).toMatchObject({ traceId: spans[0].traceId, spanId: spans[0].spanId })
+      expect(spans[1].status).toBeUndefined()
+      expect(JSON.stringify(spans)).not.toContain('private-waiting-material')
+    }
+  )
+
   it('workflow.started/completed + 每节点 started/唯一终态，traceId 相同、nodeExecutionId 互不相同', async () => {
     const a = node('shape:source', 'text', '第一段')
     const b = node('shape:mid', 'processor', '')

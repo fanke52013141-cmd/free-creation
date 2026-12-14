@@ -1,6 +1,14 @@
 import type Database from 'better-sqlite3'
 import { createHash } from 'node:crypto'
-import { readFileSync, realpathSync, statSync } from 'node:fs'
+import {
+  closeSync,
+  fstatSync,
+  openSync,
+  readSync,
+  realpathSync,
+  statSync,
+  type BigIntStats
+} from 'node:fs'
 import { resolve, relative, isAbsolute } from 'node:path'
 import { getDataDir } from '../store/db'
 import { FlowAssetError } from '../../shared/agent-flow/assets'
@@ -43,34 +51,40 @@ export function fixedFlowImage(
   return fixedFlowMedia(db, projectId, value)
 }
 
-/** Conservative fixed input budget; generated video outputs retain their existing size support. */
+// Metadata can reject an observed mid-read replacement, never prove the contents.
+// Keep full-width file IDs and timestamps when comparing the pathname and open handle.
+function assertSameFile(before: BigIntStats, after: BigIntStats): void {
+  if (
+    !after.isFile() ||
+    after.dev !== before.dev ||
+    after.ino !== before.ino ||
+    after.size !== before.size ||
+    after.mtimeNs !== before.mtimeNs ||
+    after.ctimeNs !== before.ctimeNs
+  )
+    throw new Error()
+}
 
-// Fixed media is content-addressed and immutable by contract, but every read used
-// to re-hash up to 20 MiB from disk; agent flows re-read the same assets many
-// times per command (prepare/check/commit and each model decision round). The
-// stat triple (file id, size, mtime) invalidates every replace: materialization
-// always writes a new file, and an in-place rewrite updates mtime. DB row,
-// containment and size validation still re-run on every call — only the byte
-// hash of identical bytes is reused.
-const contentHashCache = new Map<string, string>()
-const CONTENT_HASH_CACHE_MAX = 256
-
-function cachedContentSha256(
-  path: string,
-  stat: { ino: number; size: number; mtimeMs: number }
-): string {
-  const key = `${path}|${stat.ino}|${stat.size}|${stat.mtimeMs}`
-  const hit = contentHashCache.get(key)
-  if (hit !== undefined) return hit
-  const bytes = readFileSync(path)
-  if (bytes.length !== stat.size) throw new Error()
-  const digest = createHash('sha256').update(bytes).digest('hex')
-  if (contentHashCache.size >= CONTENT_HASH_CACHE_MAX) {
-    const oldest = contentHashCache.keys().next().value
-    if (oldest !== undefined) contentHashCache.delete(oldest)
+// Equal-size in-place writes can share an inode and mtime, especially on Windows.
+// Hash the current bytes on both freeze and recheck. Bound memory even for 500 MiB outputs.
+function currentContentSha256(path: string, before: BigIntStats): string {
+  const hash = createHash('sha256')
+  let remaining = Number(before.size)
+  const buffer = Buffer.allocUnsafe(Math.min(remaining, 1024 * 1024))
+  const fd = openSync(path, 'r')
+  try {
+    assertSameFile(before, fstatSync(fd, { bigint: true }))
+    while (remaining > 0) {
+      const count = readSync(fd, buffer, 0, Math.min(buffer.length, remaining), null)
+      if (count === 0) throw new Error()
+      hash.update(buffer.subarray(0, count))
+      remaining -= count
+    }
+    assertSameFile(before, fstatSync(fd, { bigint: true }))
+    return hash.digest('hex')
+  } finally {
+    closeSync(fd)
   }
-  contentHashCache.set(key, digest)
-  return digest
 }
 
 export function fixedFlowMedia<K extends 'image' | 'video' | 'audio'>(
@@ -101,11 +115,13 @@ export function fixedFlowMedia<K extends 'image' | 'video' | 'audio'>(
     )
       throw new Error()
     const realRoot = resolve(realpathSync(getDataDir()), 'projects', projectId, 'media')
-    const realChild = relative(realRoot, realpathSync(path))
+    const realPath = realpathSync(path)
+    const realChild = relative(realRoot, realPath)
     if (!realChild || realChild.startsWith('..') || isAbsolute(realChild)) throw new Error()
-    const stat = statSync(path)
-    if (!stat.isFile() || stat.size !== media.size_bytes) throw new Error()
-    const contentSha256 = cachedContentSha256(path, stat)
+    const stat = statSync(realPath, { bigint: true })
+    if (!stat.isFile() || stat.size !== BigInt(media.size_bytes)) throw new Error()
+    const contentSha256 = currentContentSha256(realPath, stat)
+    assertSameFile(stat, statSync(path, { bigint: true }))
     if (value.contentSha256 && value.contentSha256 !== contentSha256) throw new Error()
     return {
       kind: value.kind,

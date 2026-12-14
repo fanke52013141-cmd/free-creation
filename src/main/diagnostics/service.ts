@@ -279,22 +279,38 @@ export async function initDiagnosticsService(
       if (failures.length === 0) summaryLines.push('（范围内没有失败事件）')
       // 未完成按 trace/span 身份配对：总数量会互相抵消（一次范围截断、重跑或
       // 跨范围导出都能让“开始数 == 终态数”掩盖一个真正没有终态的流程）。
-      // 只有同一个 traceId/spanId 既看到开始、又看到唯一终态才算闭合。
+      // 只有同一个 traceId/spanId 既看到开始、又看到唯一段结束才算闭合。
+      // waiting 结束本段而非整个业务任务；续跑必须用独立 span。
       const pairKey = (event: { traceId?: string; spanId?: string }): string =>
         `${event.traceId ?? '-'}/${event.spanId ?? '-'}`
       const startedSpans = new Map<string, DiagnosticsEvent>()
-      for (const event of read.events) {
-        if (event.event === 'workflow.started') startedSpans.set(pairKey(event), event)
-      }
+      const duplicateStarts = new Set<string>()
       const workflowTerminals = new Map<string, number>()
+      const waitingSpans = new Set<string>()
       for (const event of read.events) {
-        if (['workflow.completed', 'workflow.failed', 'workflow.cancelled'].includes(event.event)) {
-          workflowTerminals.set(pairKey(event), (workflowTerminals.get(pairKey(event)) ?? 0) + 1)
+        const key = pairKey(event)
+        if (event.event === 'workflow.started') {
+          if (startedSpans.has(key)) duplicateStarts.add(key)
+          startedSpans.set(key, event)
+        } else if (
+          ['workflow.completed', 'workflow.failed', 'workflow.cancelled', 'workflow.waiting'].includes(
+            event.event
+          )
+        ) {
+          workflowTerminals.set(key, (workflowTerminals.get(key) ?? 0) + 1)
+          if (event.event === 'workflow.waiting') waitingSpans.add(key)
         }
       }
       const unfinishedWorkflows = [...startedSpans.entries()].filter(
-        ([key]) => !workflowTerminals.has(key)
+        ([key]) => duplicateStarts.has(key) || workflowTerminals.get(key) !== 1
       )
+      const pairedWaits = [...waitingSpans].filter(
+        (key) => startedSpans.has(key) && !duplicateStarts.has(key) && workflowTerminals.get(key) === 1
+      )
+      if (pairedWaits.length) {
+        summaryLines.push('', `## 暂停的执行段（${pairedWaits.length} 条，非业务完成或取消）`)
+        for (const key of pairedWaits) summaryLines.push(`- 流程 ${key}：等待确认或核对，续跑另计`)
+      }
       // 终态没有对应开始：通常是范围截断丢掉了开始事件，单独标注，不算“未完成流程”。
       const terminalsWithoutStart = [...workflowTerminals.keys()].filter(
         (key) => !startedSpans.has(key)
@@ -324,6 +340,10 @@ export async function initDiagnosticsService(
           `## 未完成（按 trace/span 配对${read.truncated ? '；事件范围已截断，可能由截断造成' : ''}）`
         )
         for (const [key, event] of unfinishedWorkflows) {
+          if (duplicateStarts.has(key) || (workflowTerminals.get(key) ?? 0) > 1) {
+            summaryLines.push(`- 流程 ${key}：开始或段结束事件重复，无法唯一配对`)
+            continue
+          }
           summaryLines.push(
             `- 流程 ${key} 开始于 ${event.timestamp}：${event.message}（没有观察到终态：可能中断/仍在运行）`
           )

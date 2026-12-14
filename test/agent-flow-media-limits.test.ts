@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import Database from 'better-sqlite3'
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { mkdtempSync, mkdirSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { migrateDatabase } from '../src/main/store/db-migrations'
@@ -37,7 +38,10 @@ describe('AF-08 media input/output limits', () => {
     const mediaDir = join(directory, 'projects', 'project-a', 'media')
     mkdirSync(mediaDir, { recursive: true })
     const filePath = join(mediaDir, 'large.mp4')
-    writeFileSync(filePath, Buffer.alloc(FLOW_MEDIA_INPUT_MAX_BYTES + 1, 1))
+    const bytes = Buffer.alloc(FLOW_MEDIA_INPUT_MAX_BYTES + 1, 1)
+    const time = 1_700_000_000
+    writeFileSync(filePath, bytes)
+    utimesSync(filePath, time, time)
     const relativePath = 'projects/project-a/media/large.mp4'
     db.prepare(
       'INSERT INTO media(id,kind,mime,path,size_bytes,created_at) VALUES (?,?,?,?,?,?)'
@@ -50,9 +54,17 @@ describe('AF-08 media input/output limits', () => {
     }
     expect(() => assertFlowMediaInputLimit(db, value)).toThrow('FLOW_MEDIA_INPUT_TOO_LARGE')
     expect(() => fixedFlowMedia(db, 'project-a', value)).toThrow('ASSET_VIDEO_CHANGED')
-    const fixed = fixedFlowMedia(db, 'project-a', value, {
-      maxBytes: FLOW_VIDEO_OUTPUT_MAX_BYTES
-    })
-    expect(fixed.contentSha256).toMatch(/^[a-f0-9]{64}$/)
+    const output = { maxBytes: FLOW_VIDEO_OUTPUT_MAX_BYTES }
+    const fixed = fixedFlowMedia(db, 'project-a', value, output)
+    expect(fixed.contentSha256).toBe(createHash('sha256').update(bytes).digest('hex'))
+
+    // The final, partial chunk matters even when the file still has the same size and mtime.
+    bytes[bytes.length - 1] = 2
+    writeFileSync(filePath, bytes)
+    utimesSync(filePath, time, time)
+    expect(() => fixedFlowMedia(db, 'project-a', fixed, output)).toThrow('ASSET_VIDEO_CHANGED')
+    expect(fixedFlowMedia(db, 'project-a', value, output).contentSha256).toBe(
+      createHash('sha256').update(bytes).digest('hex')
+    )
   })
 })

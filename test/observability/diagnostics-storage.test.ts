@@ -772,6 +772,16 @@ describe('L05 诊断包导出', () => {
       producer.build('workflow.failed', 'error', '历史流程失败', { traceId: 't3', spanId: 's3' }, {
         status: 'failed'
       }),
+      // W4: pause and resume are independent execution spans under a common trace.
+      producer.build('workflow.started', 'info', '开始', { traceId: 't4', spanId: 'wait' }),
+      producer.build('workflow.waiting', 'info', '等待核对', { traceId: 't4', spanId: 'wait' }),
+      producer.build('workflow.started', 'info', '继续', { traceId: 't4', spanId: 'resume' }),
+      producer.build('workflow.completed', 'info', '完成', { traceId: 't4', spanId: 'resume' }),
+      // W5: a pause plus completion on one span cannot silently pair.
+      producer.build('workflow.started', 'info', '开始', { traceId: 't5', spanId: 'double' }),
+      producer.build('workflow.waiting', 'info', '等待', { traceId: 't5', spanId: 'double' }),
+      producer.build('workflow.completed', 'info', '重复', { traceId: 't5', spanId: 'double' }),
+      producer.build('workflow.waiting', 'info', '孤立', { traceId: 't6', spanId: 'orphan' }),
       // 节点：开始但没有终态，带节点/run 关联。
       producer.build(
         'node.started',
@@ -791,7 +801,12 @@ describe('L05 诊断包导出', () => {
     const AdmZip = (await import('adm-zip')).default
     const zip = new AdmZip(Buffer.from(store.files.get('/data/export/pairing.zip')!, 'latin1'))
     const summary = zip.readAsText('summary.txt')
-    // 旧的总量估算：started=2, terminal=2 → 相互抵消后什么都不报。
+    expect(summary).toContain('暂停的执行段（1 条，非业务完成或取消）')
+    expect(summary).toContain('t4/wait：等待确认或核对')
+    expect(summary.split('## 未完成')[1]).not.toContain('t4/')
+    expect(summary).toContain('t5/double：开始或段结束事件重复')
+    expect(summary).toContain('t6/orphan 没有对应的开始事件')
+    // W1–W3 单看总数时，缺失与孤立事件会彼此抵消。
     // 新的配对逻辑：W2 明确列为未完成，W3 标注孤立终态，节点执行带 nodeId/runId。
     expect(summary).toContain('未完成（按 trace/span 配对')
     expect(summary).toContain('t2/s2')

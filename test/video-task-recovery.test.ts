@@ -1,7 +1,15 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import Database from 'better-sqlite3'
 import { createHash } from 'node:crypto'
-import { mkdtempSync, rmSync, mkdirSync, writeFileSync, unlinkSync } from 'node:fs'
+import {
+  mkdtempSync,
+  rmSync,
+  mkdirSync,
+  statSync,
+  utimesSync,
+  writeFileSync,
+  unlinkSync
+} from 'node:fs'
 import { join, resolve, basename } from 'node:path'
 import { tmpdir } from 'node:os'
 import { createServer } from 'node:http'
@@ -74,6 +82,18 @@ afterEach(() => {
     throw new Error('CLEANUP_REJECTED')
   rmSync(fixture.directory, { recursive: true, force: true })
 })
+// Simulate two in-place writes in one filesystem timestamp tick, independent of OS and test speed.
+function sameStatWriter(fileName: string) {
+  const path = join(fixture.directory, 'projects', 'project', 'media', fileName)
+  const time = 1_700_000_000
+  utimesSync(path, time, time)
+  const { ino, size, mtimeMs } = statSync(path)
+  return (bytes: string) => {
+    writeFileSync(path, bytes)
+    utimesSync(path, time, time)
+    expect(statSync(path)).toMatchObject({ ino, size, mtimeMs })
+  }
+}
 function seed(patch: Record<string, unknown> = {}) {
   const state = {
     prompt: 'private-material',
@@ -255,13 +275,14 @@ describe('C4 supplier facts and conditional cancellation', () => {
   it('recovers the fixed first-frame task without POST and rejects replacement bytes or media IDs', async () => {
     seed({ flowCommandId: 'command', mode: 'first-frame', firstFrameMediaId: 'frame' })
     const input = firstFrameInput(),
+      rewrite = sameStatWriter('frame.png'),
       fetcher = vi.fn()
     vi.stubGlobal('fetch', fetcher)
     expect(await submitVideoTask(() => {}, input)).toEqual({ taskId: 'local' })
     await expect(submitVideoTask(() => {}, { ...input, firstFrameMediaId: 'foreign' })).rejects.toThrow(
       '不匹配固定媒体版本'
     )
-    writeFileSync(join(fixture.directory, 'projects/project/media/frame.png'), 'other-frame')
+    rewrite('other-frame')
     await expect(submitVideoTask(() => {}, input)).rejects.toThrow('ASSET_IMAGE_CHANGED')
     expect(fetcher).not.toHaveBeenCalled()
     expect(fixture.db.prepare('SELECT count(*) AS n FROM tasks').get()).toEqual({ n: 1 })
@@ -495,6 +516,7 @@ describe('C4 supplier facts and conditional cancellation', () => {
         referenceImageMediaIds: withImage ? ['frame'] : []
       })
       const input = audioInput(withImage),
+        rewrite = sameStatWriter('motion.wav'),
         fetcher = vi.fn()
       fixture.db.prepare('UPDATE tasks SET model_id=?').run(input.modelId)
       vi.stubGlobal('fetch', fetcher)
@@ -504,7 +526,7 @@ describe('C4 supplier facts and conditional cancellation', () => {
       await expect(
         submitVideoTask(() => {}, { ...input, mode: 'first-frame', firstFrameMediaId: 'frame' })
       ).rejects.toThrow()
-      writeFileSync(join(fixture.directory, 'projects/project/media/motion.wav'), 'other--bytes')
+      rewrite('other--bytes')
       await expect(submitVideoTask(() => {}, input)).rejects.toThrow('ASSET_AUDIO_CHANGED')
       unlinkSync(join(fixture.directory, 'projects/project/media/motion.wav'))
       await expect(submitVideoTask(() => {}, input)).rejects.toThrow('ASSET_AUDIO_CHANGED')
@@ -567,6 +589,7 @@ describe('C4 supplier facts and conditional cancellation', () => {
         referenceImageMediaIds: withImage ? ['frame'] : []
       })
       const input = motionInput(withImage),
+        rewrite = sameStatWriter('motion.mp4'),
         fetcher = vi.fn()
       fixture.db.prepare('UPDATE tasks SET model_id=?').run(input.modelId)
       vi.stubGlobal('fetch', fetcher)
@@ -574,8 +597,10 @@ describe('C4 supplier facts and conditional cancellation', () => {
       await expect(submitVideoTask(() => {}, { ...input, referenceVideoMediaIds: ['other'] })).rejects.toThrow('不匹配固定媒体版本')
       await expect(submitVideoTask(() => {}, { ...input, referenceVideoMediaIds: ['motion', 'motion'] })).rejects.toThrow()
       await expect(submitVideoTask(() => {}, { ...input, referenceAudioMediaIds: ['audio'] })).rejects.toThrow()
-      writeFileSync(join(fixture.directory, 'projects/project/media/motion.mp4'), 'other--bytes')
+      rewrite('other--bytes')
       await expect(submitVideoTask(() => {}, input)).rejects.toThrow('ASSET_VIDEO_CHANGED')
+      rewrite('motion-bytes')
+      expect(await submitVideoTask(() => {}, input)).toEqual({ taskId: 'local' })
       unlinkSync(join(fixture.directory, 'projects/project/media/motion.mp4'))
       await expect(submitVideoTask(() => {}, input)).rejects.toThrow('ASSET_VIDEO_CHANGED')
       expect(fetcher).not.toHaveBeenCalled()
@@ -921,6 +946,33 @@ describe('C4 supplier facts and conditional cancellation', () => {
     await controlVideoTask('local')
     expect((fixture.db.prepare('SELECT count(*) AS n FROM media').get() as { n: number }).n).toBe(1)
   })
+  it.each(['original', 'legacy', 'invalid'] as const)(
+    'keeps control and media ownership separate when reconciling a %s receipt',
+    async (mode) => {
+      const origin = { traceId: 'trace-origin', spanId: 'span-origin', requestId: 'req-origin' }
+      seed({
+        submissionTrace: mode === 'legacy' ? undefined :
+          mode === 'invalid' ? { ...origin, traceId: 'bad value' } : origin
+      })
+      const fetcher = vi.fn(async (url: string, _init?: RequestInit) =>
+        url.includes('media.example') ? new Response(new Uint8Array([1, 2, 3])) : response('succeeded')
+      )
+      vi.stubGlobal('fetch', fetcher)
+      expect((await controlVideoTask('local', false, 'trace-probe'))?.status).toBe('success')
+      expect(fetcher.mock.calls.map(([, init]) => init?.method ?? 'GET')).toEqual(['GET', 'GET'])
+      const facts = events as Array<{ event: string; traceId?: string; correlationMissing?: boolean }>
+      const control = facts.filter((e) => e.event.startsWith('task.control.'))
+      expect(control.map((e) => e.event)).toEqual(['task.control.started', 'task.control.completed'])
+      for (const e of control) expect(e.traceId).toBe('trace-probe')
+      const media = facts.filter((e) => e.event.startsWith('media.'))
+      expect(media).toHaveLength(4)
+      for (const e of media) {
+        expect(e.traceId).not.toBe('trace-probe')
+        if (mode === 'original') expect(e).toMatchObject(origin)
+        else expect(e.correlationMissing).toBe(true)
+      }
+    }
+  )
   it('logger failure does not change supplier facts', async () => {
     seed()
     setGatewayEventSink({
