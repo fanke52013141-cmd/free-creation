@@ -1,4 +1,7 @@
 import type { LocalAccessServer } from './server'
+import { WindowsDescriptorAclError } from './windows-descriptor-acl'
+
+type AccessStartFailure = { phase: 'descriptor-acl'; code: WindowsDescriptorAclError['code'] }
 
 /**
  * Authorization may change while the local server is binding. An invalidated
@@ -12,7 +15,7 @@ export class LocalAccessLifecycle {
 
   constructor(
     private readonly start: () => Promise<LocalAccessServer>,
-    private readonly report: (ready: boolean) => void
+    private readonly report: (ready: boolean, failure?: AccessStartFailure) => void
   ) {}
 
   enable(): Promise<void> {
@@ -32,8 +35,11 @@ export class LocalAccessLifecycle {
       this.report(true)
     }
     const promise = bind()
-      .catch(() => {
-        if (this.generation === generation) this.report(false)
+      .catch((error: unknown) => {
+        if (this.generation !== generation) return
+        if (error instanceof WindowsDescriptorAclError) {
+          this.report(false, { phase: 'descriptor-acl', code: error.code })
+        } else this.report(false)
       })
       .finally(() => {
         if (this.starting?.generation === generation) this.starting = null

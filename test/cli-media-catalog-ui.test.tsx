@@ -21,7 +21,7 @@ let root: ReturnType<typeof createRoot>
 const ok = <T,>(data: T) => ({ ok: true, data })
 const api = {
   gateway: {
-    testProvider: vi.fn(async () => ok({ models: [], message: '已连接，仅检查登录' })),
+    testProvider: vi.fn(async () => ok({ models: [] as string[], message: '已连接，仅检查登录' })),
     listProviders: vi.fn(async () => ok([
       { id: 'old', specId: 'dreamina', name: 'draft', models: [{ id: '5.0', modality: 'image' }] },
       { id: 'legacy-old', legacyProviderId: 'old', specId: 'dreamina', name: 'verified',
@@ -131,7 +131,10 @@ it('switching accounts clears discovery, status and the old model draft', async 
   await click('查看支持清单')
   await click(document.querySelector<HTMLButtonElement>('.gw-discovered-row')!)
   await click('检测本机 CLI')
+  const scroller = document.querySelector<HTMLElement>('.gw-catalog-main')!
+  scroller.scrollTop = 240
   await click(document.querySelectorAll<HTMLButtonElement>('.gw-item')[1])
+  expect(scroller.scrollTop).toBe(0)
   expect(document.querySelector('.gw-discovered-row')).toBeNull()
   expect(document.body.textContent).not.toContain('已连接，仅检查登录')
   expect(document.querySelector('input[type=password]')).toBeNull()
@@ -169,4 +172,65 @@ it('race with a CLI or MCP validation is shown as in progress, not a failure', a
   await act(async () => useConfirmStore.getState().resolve(true))
   expect(button('验证 HappyWan 视频生成').textContent).toContain('验证中')
   expect(useToastStore.getState().msg).toBe(message)
+})
+
+
+it('the model picker owns its backdrop and returns focus without closing provider settings', async () => {
+  const provider = {
+    id: 'catalog-picker-test',
+    specId: 'dreamina',
+    name: '测试目录',
+    baseURL: DREAMINA_CATALOG_ORIGIN,
+    models: [{ id: '5.0', modality: 'image' }]
+  }
+  api.gateway.listProviders.mockResolvedValueOnce(ok([provider]))
+  api.gateway.testProvider.mockResolvedValueOnce(ok({
+    models: ['seedance2.5'], message: '已读取模拟模型'
+  }))
+  await act(async () => {
+    useGatewayStore.getState().openSettings()
+    root.render(<ProviderSettingsPanel />)
+  })
+  await click(document.querySelector<HTMLButtonElement>('.gw-provider-list .gw-item')!)
+  const settings = document.querySelector<HTMLElement>('.gw-provider-shell')!
+  const trigger = button('检测本机 CLI')
+  trigger.focus()
+  await click(trigger)
+  const picker = document.querySelector<HTMLElement>('.gw-model-picker-dialog')!
+  expect(picker).not.toBeNull()
+  const pickerBackdrop = picker.parentElement!
+  const settingsBackdrop = settings.parentElement!
+  expect(pickerBackdrop).not.toBe(settingsBackdrop)
+  const leaked = vi.fn()
+  window.addEventListener('pointerdown', leaked)
+  const tapSurface = async (element: HTMLElement): Promise<void> => {
+    await act(async () => {
+      element.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true }))
+      element.click()
+    })
+  }
+  try {
+    // Clicking the child body is not equivalent to clicking the backdrop.
+    await tapSurface(picker.querySelector<HTMLInputElement>('input')!)
+    expect(picker.isConnected).toBe(true)
+    expect(settings.isConnected).toBe(true)
+    await tapSurface(pickerBackdrop)
+    expect(picker.isConnected).toBe(false)
+    expect(settings.isConnected).toBe(true)
+    await vi.waitFor(() => expect(document.activeElement).toBe(trigger))
+
+    // The parent obeys the same rule, independently of its former child.
+    await tapSurface(settings)
+    expect(settings.isConnected).toBe(true)
+    await tapSurface(settingsBackdrop)
+    expect(settings.isConnected).toBe(false)
+    expect(useGatewayStore.getState().settingsOpen).toBe(false)
+    expect(leaked).not.toHaveBeenCalled()
+    document.body.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true }))
+    expect(leaked).toHaveBeenCalledTimes(1)
+  } finally {
+    window.removeEventListener('pointerdown', leaked)
+  }
+  expect(api.gateway.saveProvider).not.toHaveBeenCalled()
+  expect(api.models.validate).not.toHaveBeenCalled()
 })

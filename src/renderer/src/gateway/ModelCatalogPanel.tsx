@@ -106,7 +106,7 @@ export function ModelCatalogPanel(): React.JSX.Element | null {
   // carry a model draft or a key from the previous connection into this one.
   const chooseConnection = useCallback((connection?: Connection): void => {
     connectionRevision.current += 1
-    mainRef.current?.scrollTo({ top: 0 })
+    if (mainRef.current) mainRef.current.scrollTop = 0
     lastConnectionId.current = connection?.id ?? ''
     setConnectionId(lastConnectionId.current)
     setConnectionName(connection?.name ?? '')

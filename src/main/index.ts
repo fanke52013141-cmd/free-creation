@@ -773,11 +773,11 @@ app.whenReady().then(async () => {
         desktop,
         settleOrphanedRuns: true
       }),
-      (ready) => {
+      (ready, failure) => {
         if (ready) emitDomainEvent('agent.access.server_ready', '本地外部接入已就绪')
         else emitDomainEvent('agent.access.server_failed', '本地外部接入未启动', {
           status: 'failed',
-          attributes: { phase: 'startup', code: 'ACCESS_START_FAILED' }
+          attributes: failure ?? { phase: 'startup', code: 'ACCESS_START_FAILED' }
         })
       }
     )

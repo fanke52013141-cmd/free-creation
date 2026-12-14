@@ -15,8 +15,8 @@ describe('覆盖层点击外部关闭', () => {
     const provider = read('src/renderer/src/gateway/ProviderSettingsPanel.tsx')
     expect(provider).toContain('<ModalShell')
     expect(provider).toContain('bodyClassName="modal-shell-body--flush"')
-    // 模型选择器的内嵌遮罩仍是自己的遮罩语义
-    expect(provider).toContain('if (event.target === event.currentTarget) setModelPickerOpen(false)')
+    // 模型选择器也由 ModalShell 独自管理遮罩，实际嵌套事件见 cli-media-catalog-ui.test.tsx。
+    expect(provider).toMatch(/<ModalShell\s[^>]*className="gw-model-picker-dialog"[^>]*onClose=\{closeModelPicker\}/)
   })
 
   it('模型目录隔离遮罩点击，底栏搜索只隔离自身的指针事件', () => {

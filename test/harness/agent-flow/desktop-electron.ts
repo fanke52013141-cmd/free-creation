@@ -2932,20 +2932,34 @@ if (
           .run(JSON.stringify(fixture), projectId, stored.task_id)
         const inbox = await active.webContents.executeJavaScript(`(async()=>{
           document.querySelector('[aria-label="打开待你处理收件箱"]').click();
-          const getAlert = () => document.querySelector('.runs-panel section[aria-label="流程"]');
-          let select;
-          for(let i=0;i<100;i++){
-            select=document.querySelector('.runs-panel select');
-            if(getAlert() && select?.querySelector('option[value="writer"]') && select.querySelector('option[value="reviewer"]'))break;
-            await new Promise(done=>setTimeout(done,100));
-          }
-          if(!getAlert()||!select||getAlert().parentElement.firstElementChild!==getAlert())throw new Error('FOV_INBOX_ALERT_ORDER');
-          select.value='writer';
-          select.dispatchEvent(new Event('change',{bubbles:true}));
-          await new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done)));
-          if(!getAlert()||!document.querySelector('.runs-panel section[aria-label="Writer"]')||
-            document.querySelector('.runs-panel section[aria-label="Reviewer"]'))throw new Error('FOV_INBOX_ROLE_FILTER');
-          return { pinned: true, filteredRole: select.value };
+          const waitForInbox = async (read, code) => {
+            for(let i=0;i<100;i++){
+              const found=read();
+              if(found)return found;
+              await new Promise(done=>setTimeout(done,100));
+            }
+            throw new Error(code);
+          };
+          const panel=await waitForInbox(()=>document.querySelector('.side-panel--tasks .runs-panel'),'FOV_INBOX_MISSING');
+          const getAlert=()=>panel.querySelector('section[aria-label="流程"]');
+          await waitForInbox(getAlert,'FOV_INBOX_ALERT_MISSING');
+          if(panel.firstElementChild!==getAlert())throw new Error('FOV_INBOX_ALERT_ORDER');
+          const hasRole=(name)=>Boolean(panel.querySelector('section[aria-label="'+name+'"] .run-card'));
+          const roleFilter=await waitForInbox(()=>{
+            if(!hasRole('Writer')||!hasRole('Reviewer'))return null;
+            return panel.querySelector('button[role="combobox"][aria-label="查看角色"]');
+          },'FOV_INBOX_ROLE_FILTER_MISSING');
+          roleFilter.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowDown',bubbles:true,cancelable:true}));
+          const getOption=(name)=>[...document.querySelectorAll('.app-select-content[role="listbox"] [role="option"]')]
+            .find(option=>option.textContent.trim()===name);
+          const writer=await waitForInbox(()=>getOption('Reviewer')&&getOption('Writer'),'FOV_INBOX_ROLE_CHOICES_MISSING');
+          writer.click();
+          await waitForInbox(
+            ()=>roleFilter.textContent.trim()==='Writer'&&hasRole('Writer')&&!hasRole('Reviewer'),
+            'FOV_INBOX_ROLE_FILTER'
+          );
+          if(!getAlert()||panel.firstElementChild!==getAlert())throw new Error('FOV_INBOX_ALERT_ORDER');
+          return { pinned: true, filteredRole: 'writer' };
         })()`)
         const inboxScreenshot = 'flow-inbox-stalled.png'
         writeFileSync(join(directory, inboxScreenshot), (await active.webContents.capturePage()).toPNG())

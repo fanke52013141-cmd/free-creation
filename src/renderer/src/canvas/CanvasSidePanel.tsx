@@ -1159,6 +1159,12 @@ function TasksPanel({
   )
   return (
     <div className="side-panel-body runs-panel">
+      {alerts.length > 0 && (
+        <section className="runs-list" aria-label="流程">
+          <strong>流程</strong>
+          {alerts.map(renderItem)}
+        </section>
+      )}
       {overview.staleCount > 0 ? (
         <p className="inbox-read-status" role="status">
           {overview.hasStaleOverview
@@ -1169,12 +1175,6 @@ function TasksPanel({
         <p className="inbox-read-status" role="status">正在读取流程待办…</p>
       ) : items.length === 0 && (
         <p className="side-panel-empty" role="status">当前没有待处理事项。</p>
-      )}
-      {alerts.length > 0 && (
-        <section className="runs-list" aria-label="流程">
-          <strong>流程</strong>
-          {alerts.map(renderItem)}
-        </section>
       )}
       {groups.size > 1 && (
         <div className="runs-toolbar inbox-role-filter">

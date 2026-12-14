@@ -75,6 +75,7 @@ import { CanvasSaveSession } from './canvas-save-session'
 import { assertCanvasIdle } from './canvas-navigation'
 import { desktopOwner, registerDesktopTask, cancelDesktopTask } from './desktop-routing'
 import { NODE_PORT_OUTSET, NODE_PORT_SIZE } from './edge-geometry'
+import { NODE_UI } from './node-ui-tokens'
 import { assetNodeTypeFor } from './asset-node-type'
 import { planGraphPatch } from './graph-patch'
 import { planChatPatch } from './chat-patch'
@@ -355,8 +356,8 @@ function paletteSafeScreenX(editor: Editor): number {
 }
 
 /**
- * 插入后只在新卡或连线出界时调整相机，不改文档坐标，也不把远处旧节点一起缩进来。
- * 预留两侧端口、顶栏、工具坞和仍然可见的抽屉；能平移解决时保持用户的缩放。
+ * 插入后只在新卡或连线出界时调整相机。不改文档坐标，不带入视口外的旧节点。
+ * 预留浮层净空，优先平移；需要缩小时，尽量保留原来可操作的旧卡。
  */
 function revealInsertedNodes(editor: Editor, ids: TLShapeId[]): void {
   if (editor.isDisposed || editor.getCameraOptions().isLocked) return
@@ -365,7 +366,7 @@ function revealInsertedNodes(editor: Editor, ids: TLShapeId[]): void {
     return bounds ? [bounds] : []
   })
   if (!boxes.length) return
-  const box = Box.Common(boxes)
+  let box = Box.Common(boxes)
   const viewport = editor.getViewportScreenBounds()
   const host = editor.getContainer().closest('.canvas-host')
   const panel = host?.querySelector('.side-panel, .node-contract-panel, .chat-side-panel')
@@ -378,9 +379,54 @@ function revealInsertedNodes(editor: Editor, ids: TLShapeId[]): void {
   const right = Math.min(viewport.maxX, panel?.getBoundingClientRect().left ?? viewport.maxX) - gutter
   const bottom = Math.min(viewport.maxY, ...dockTops) - 12
   if (left >= right || top >= bottom) return
-  const center = editor.pageToScreen(box.center)
   const current = editor.getCamera().z
-  const zoom = Math.min(current, (right - left) / box.w, (bottom - top) / box.h)
+  const origin = editor.pageToScreen(box)
+  if (
+    origin.x >= left &&
+    origin.y >= top &&
+    origin.x + box.w * current <= right &&
+    origin.y + box.h * current <= bottom
+  ) return
+
+  const fit = (bounds: Box): number =>
+    Math.min(current, (right - left) / bounds.w, (bottom - top) / bounds.h)
+  // 只保留变焦前可操作的节点部分，不因远处节点或隐藏的折叠成员缩小整个画布。
+  const inserted = new Set(ids)
+  const oldTop = Math.max(
+    viewport.y,
+    editor.getContainer().ownerDocument.querySelector('.canvas-topbar')?.getBoundingClientRect()
+      .bottom ?? 0
+  )
+  const inView = editor.getCurrentPageShapes().flatMap((shape) => {
+    if (shape.type !== 'node-card' || inserted.has(shape.id) || editor.isShapeHidden(shape)) return []
+    const bounds = editor.getShapePageBounds(shape.id)
+    if (!bounds) return []
+    const screen = editor.pageToScreen(bounds)
+    const header = Math.min(bounds.h, NODE_UI.header.height)
+    if (
+      screen.x < left ||
+      screen.y < oldTop ||
+      screen.x + bounds.w * current > right ||
+      screen.y + header * current > bottom
+    ) return []
+    return [new Box(bounds.x, bounds.y, bounds.w, Math.min(bounds.h, (bottom - screen.y) / current))]
+  })
+  if (inView.length) {
+    // 仅为旧卡最多缩小当前视图的 1/4；密集场景放不下整卡时，先保住操作栏。
+    // 若新卡组本就需要更小的比例，旧卡不得让它继续缩小。
+    const minContextZoom = Math.min(current * 0.75, fit(box))
+    const withContext = Box.Common([box, ...inView])
+    const withHeaders = Box.Common([
+      box,
+      ...inView.map(
+        (bounds) => new Box(bounds.x, bounds.y, bounds.w, Math.min(bounds.h, NODE_UI.header.height))
+      )
+    ])
+    if (fit(withContext) >= minContextZoom) box = withContext
+    else if (fit(withHeaders) >= minContextZoom) box = withHeaders
+  }
+  const center = editor.pageToScreen(box.center)
+  const zoom = fit(box)
   const x = Math.max(left + box.w * zoom / 2, Math.min(center.x, right - box.w * zoom / 2))
   const y = Math.max(top + box.h * zoom / 2, Math.min(center.y, bottom - box.h * zoom / 2))
   if (zoom === current && x === center.x && y === center.y) return
