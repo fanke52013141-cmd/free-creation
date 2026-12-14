@@ -1,0 +1,151 @@
+# Temporary CI evidence. Never merge this workflow; the product baseline is fixed below.
+name: Windows parallel-media stability probe
+
+on:
+  push:
+    branches: [qa/windows-parallel-stability-17cd27d-20261214]
+    paths: ['.github/workflows/parallel-media-stability-probe.yml']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-parallel-media-stability-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows-parallel-media:
+    name: Exact baseline · parallel-media × 3
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - name: Check out isolated evidence branch
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Confirm the exact product baseline
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $base = '17cd27dc5315172649fde32f2ca6ab4e9286730a'
+          $parent = & git rev-parse HEAD^
+          if ($LASTEXITCODE -ne 0 -or $parent -ne $base) { throw 'PROBE_PARENT_MISMATCH' }
+          $changed = @(& git diff --name-only ${base} HEAD)
+          if ($LASTEXITCODE -ne 0 -or $changed.Count -ne 1 -or $changed[0] -ne '.github/workflows/parallel-media-stability-probe.yml') {
+            throw 'PROBE_PRODUCT_TREE_MISMATCH'
+          }
+
+      - name: 安装 pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          run_install: false
+
+      - name: 配置 Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: 安装依赖
+        run: pnpm install --frozen-lockfile
+
+      # Version and archive digest pinned to the Gyan.FFmpeg.Essentials 7.1.1
+      # manifest in microsoft/winget-pkgs. These are CI fixtures, not release binaries.
+      - name: 准备并校验 FFmpeg / FFprobe
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $zip = Join-Path $env:RUNNER_TEMP 'ffmpeg-7.1.1.zip'
+          $folder = Join-Path $env:RUNNER_TEMP 'canvas-media-tools'
+          Invoke-WebRequest -Uri 'https://github.com/GyanD/codexffmpeg/releases/download/7.1.1/ffmpeg-7.1.1-essentials_build.zip' -OutFile $zip
+          if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne '04861D3339C5EBE38B56C19A15CF2C0CC97F5DE4FA8910E4D47E5E6404E4A2D4') {
+            throw 'CI_MEDIA_ARCHIVE_DIGEST_MISMATCH'
+          }
+          Expand-Archive -Path $zip -DestinationPath $folder
+          $bin = Join-Path $folder 'ffmpeg-7.1.1-essentials_build/bin'
+          foreach ($name in 'ffmpeg', 'ffprobe') {
+            $log = & (Join-Path $bin "$name.exe") -version
+            if ($LASTEXITCODE -ne 0 -or $log[0] -notmatch "^$name version 7\.1\.1(?:-|\s)") {
+              throw "CI_MEDIA_VERSION_MISMATCH:$name"
+            }
+            Write-Host $log[0]
+          }
+          $bin | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: Build the original QA entry points
+        run: pnpm run build:qa
+
+      - name: Run the original parallel-media acceptance three times
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $PSNativeCommandUseErrorActionPreference = $false
+          $root = Join-Path $PWD 'qa/parallel-media-stability-probe'
+          New-Item -Path $root -ItemType Directory -Force | Out-Null
+          foreach ($name in @('CANVAS_AGENT_PROBE_KEY','CANVAS_AGENT_PROBE_MODEL','CANVAS_AGENT_POINTER_VIEWPORT','CANVAS_DATA_DIR','CANVAS_OWNER','CANVAS_DISTRIBUTION','ELECTRON_RUN_AS_NODE')) {
+            Remove-Item -Path "Env:$name" -ErrorAction SilentlyContinue
+          }
+          $summary = [ordered]@{
+            productBaseline = '17cd27dc5315172649fde32f2ca6ab4e9286730a'
+            checkedOutCommit = $env:GITHUB_SHA
+            plannedRuns = 3
+            fixture = 'loopback-only'
+            results = @()
+          }
+          foreach ($iteration in 1..3) {
+            $env:CANVAS_QA_OUTPUT_ROOT = Join-Path $root "fixture-$iteration"
+            $env:CANVAS_AGENT_EVIDENCE_DIR = 'qa/parallel-media'
+            $capture = Join-Path $env:RUNNER_TEMP "parallel-media-probe-$iteration.log"
+            $timer = [Diagnostics.Stopwatch]::StartNew()
+            $code = 125
+            $failure = $null
+            try {
+              & pnpm run test:agent-flow-parallel-media *> $capture
+              $code = [int]$LASTEXITCODE
+            } catch {
+              $failure = 'PROBE_RUNNER_ERROR'
+            }
+            $timer.Stop()
+            $result = [ordered]@{ run = $iteration; exitCode = $code; elapsedMs = $timer.ElapsedMilliseconds }
+            if ($code -ne 0 -and (Test-Path -LiteralPath $capture)) {
+              foreach ($line in Get-Content -LiteralPath $capture -Tail 16) {
+                if ($line -cmatch '^(?:AGENT_(?:EXECUTE|REOPEN)_[A-Z0-9_]{1,100}|(?:AGENT|PARALLEL)_[A-Z0-9_]{1,102})$') {
+                  $failure = $line
+                }
+              }
+            }
+            if ($failure) { $result.failure = $failure }
+            $result.phases = @()
+            foreach ($phase in @('execute', 'reopen')) {
+              $file = Join-Path $env:CANVAS_QA_OUTPUT_ROOT "$env:CANVAS_AGENT_EVIDENCE_DIR/$phase-report.json"
+              if ((Test-Path -LiteralPath $file) -and (Get-Item -LiteralPath $file).Length -le 512KB) {
+                try {
+                  $record = Get-Content -LiteralPath $file -Raw | ConvertFrom-Json
+                  if ($record.status -cin @('pass', 'failed')) {
+                    $result.phases += [ordered]@{ phase = $phase; status = $record.status }
+                  }
+                } catch { }
+              }
+            }
+            if ($result.exitCode -eq 0 -and
+                ($result.phases.Count -ne 2 -or @($result.phases | Where-Object { $_.status -ne 'pass' }).Count -ne 0)) {
+              $result.exitCode = 1
+              $result.failure = 'PROBE_PHASE_EVIDENCE_MISSING'
+            }
+            $summary.results += $result
+            $result | ConvertTo-Json -Depth 5 -Compress | Write-Host
+            $summary | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $root 'status.json') -Encoding utf8
+          }
+          if (@($summary.results | Where-Object { $_.exitCode -ne 0 }).Count -gt 0) { exit 1 }
+          exit 0
+
+      - name: Publish only allowlisted pass/fail evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: parallel-media-probe-status-${{ github.run_attempt }}
+          path: qa/parallel-media-stability-probe/status.json
+          if-no-files-found: warn
+          retention-days: 7
