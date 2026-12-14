@@ -6,6 +6,11 @@ import {
   withFixedMediaPointerSession
 } from './fixed-media-pointer'
 import { verifyFixedAudioPreview } from './fixed-audio-preview'
+import {
+  activateNativePointerWindow,
+  pointerViewport,
+  type NativePointerWindowObservation
+} from './native-pointer-window'
 // Isolated, hidden desktop acceptance; never imported by the application.
 import { app, BrowserWindow, dialog, protocol, net } from 'electron'
 import { execFile } from 'node:child_process'
@@ -160,6 +165,8 @@ if (
     setGatewayEventSink(diagnostics)
     setDiagnosticsService(diagnostics)
     let foreign: BrowserWindow | undefined
+    let nativePointerWindow: NativePointerWindowObservation | undefined
+    const foregroundPointerFixture = !real && (video || (rework && reworkMode !== 'autonomous'))
     let window: BrowserWindow | undefined,
       failed = false,
       report: unknown,
@@ -393,13 +400,15 @@ if (
       registerWorkspaceStateIpc()
       registerDiagnosticsIpc()
       registerModelIpc(host, createDesktopModelRuntime(host))
-      // These pointer checks also run on CI's compact 1008×655 renderer.
-      // useContentSize prevents native title bars from changing the CSS viewport.
-      const compactPointerFixture = !real && (video || rework)
+      const pointerSize = foregroundPointerFixture
+        ? pointerViewport(process.env.CANVAS_AGENT_POINTER_VIEWPORT)
+        : undefined
+      // Open the isolated fixture before navigation: a hidden native window can
+      // expose old CSS hit regions even after the tldraw camera has changed.
       window = new BrowserWindow({
-        show: false,
-        ...(compactPointerFixture
-          ? { useContentSize: true, width: 1008, height: 655 }
+        show: Boolean(pointerSize),
+        ...(pointerSize
+          ? { useContentSize: true, ...pointerSize }
           : { width: 1900, height: 1050 }),
         webPreferences: {
           preload: resolve(__dirname, '../preload/index.js'),
@@ -424,6 +433,10 @@ if (
       )
       stage = 'setup-load'
       await active.loadURL(process.env.CANVAS_AGENT_RENDERER_URL || 'http://127.0.0.1:5199')
+      if (pointerSize) {
+        stage = 'setup-pointer-window'
+        nativePointerWindow = await activateNativePointerWindow(active, pointerSize, directory)
+      }
       stage = 'setup-canvas'
       const deadline = Date.now() + 60000
       while (
@@ -1917,6 +1930,8 @@ if (
           const targets: Array<[string, 'video' | 'audio' | 'img']> = [[identities.assetShapeId, 'video']]
           if (identities.audioAssetShapeId) targets.push([identities.audioAssetShapeId, 'audio'])
           if (identities.frameAssetShapeId) targets.push([identities.frameAssetShapeId, 'img'])
+          if (!pointerSize) throw new Error('NATIVE_POINTER_FIXTURE_REQUIRED')
+          nativePointerWindow = await activateNativePointerWindow(active, pointerSize, directory)
           await withFixedMediaPointerSession(active.webContents, async () => {
             for (const [assetId, kind] of targets) {
               await verifyFixedMediaPointer(
@@ -1942,7 +1957,7 @@ if (
                       ? 'audio-fixed.png'
                       : 'image-fixed.png'
                 ),
-                (await active.webContents.capturePage(undefined, { stayHidden: true })).toPNG()
+                (await active.webContents.capturePage()).toPNG()
               )
             }
           })
@@ -2166,6 +2181,8 @@ if (
         })()`)
         if (phase === 'execute' && reworkMode !== 'autonomous') {
           const owner = reworkMode === 'manual' ? 'shape:rw-material' : 'shape:rw-first'
+          if (!pointerSize) throw new Error('NATIVE_POINTER_FIXTURE_REQUIRED')
+          nativePointerWindow = await activateNativePointerWindow(active, pointerSize, directory)
           await verifyReviewFeedbackPointer(active.webContents, directory, owner)
           await active.webContents.executeJavaScript(
             "import('/src/canvas/flow-asset-actions.ts').then(module=>module.ensureCanvasSaved())"
@@ -3497,6 +3514,7 @@ if (
         JSON.stringify({
           status: failed ? 'failed' : 'pass',
           report,
+          ...(nativePointerWindow ? { nativePointerWindow } : {}),
           model: real ? 'real' : 'fixture'
         })
       )

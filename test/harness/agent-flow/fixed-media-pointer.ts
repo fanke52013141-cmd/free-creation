@@ -1,4 +1,4 @@
-// QA only. Drive trusted Chromium input through the hidden Electron window.
+// QA only. Drive trusted Chromium input through a foreground Electron window.
 // Camera setup may expose the target, but the DOM may not yet reflect that camera.
 // Never send a press until both the DOM and tldraw hit the same intended surface.
 import type { WebContents } from 'electron'
@@ -24,11 +24,10 @@ export async function withFixedMediaPointerSession<T>(
   run: () => Promise<T>
 ): Promise<T> {
   const driver = contents.debugger
-  // Detaching between assets resets CDP focus in native Electron.
+  // Attach the input driver without pretending that a hidden page has focus.
   if (driver.isAttached()) return run()
   driver.attach('1.3')
   try {
-    await driver.sendCommand('Emulation.setFocusEmulationEnabled', { enabled: true })
     return await run()
   } finally {
     if (driver.isAttached()) driver.detach()
@@ -49,7 +48,17 @@ function createPointerProbe(
     const card=()=>document.querySelector('[data-node-id="'+CSS.escape(id)+'"]');
     const surface=()=>card()?.querySelector(selector);
     const preview=surface(),mask=document.querySelector('.media-preview-mask');
-    const canvas=editor.getContainer().querySelector('.tl-canvas');
+    const container=editor.getContainer(),canvas=container.querySelector('.tl-canvas');
+    const wrapper=card()?.closest('[data-shape-id]');
+    const layer=wrapper?.closest('.tl-html-layer')??canvas?.querySelector('.tl-html-layer.tl-shapes');
+    const hasCanvasFocus=()=>document.visibilityState==='visible'&&document.hasFocus()&&editor.getIsFocused();
+    const coordinates=(rect)=>rect?[rect.x,rect.y,rect.width,rect.height].map(n=>Math.round(n*100)/100):null;
+    const matrix=(node,inline=false)=>{
+      if(!node)return null;
+      const raw=inline?node.style.transform:getComputedStyle(node).transform;
+      try{const {a,b,c,d,e,f}=new DOMMatrixReadOnly(raw==='none'?'':raw);return [a,b,c,d,e,f];}
+      catch{return null;}
+    };
     const probe=window.__fixedMediaPointerProbe;
     const target=(el,body=preview)=>{
       if(!el)return 'none';
@@ -71,10 +80,10 @@ function createPointerProbe(
     const seen=(type,match)=>probe?.events.some(event=>event.phase===probe.phase
       && event.type===type && event.trusted && (!match||match(event)));
     const pointerSample=()=>{
-      const cardBox=card()?.closest('[data-shape-id]')?.getBoundingClientRect(),box=preview?.getBoundingClientRect();
+      const cardBox=wrapper?.getBoundingClientRect(),box=preview?.getBoundingClientRect();
       const canvasBox=canvas?.getBoundingClientRect(),screen=editor.getViewportScreenBounds();
       const bounds=editor.getShapePageBounds(id),cam=editor.getCamera();
-      if(!box||box.width<8||box.height<8||!cardBox||!canvasBox||!bounds||mask||!settled())return null;
+      if(!box||box.width<8||box.height<8||!cardBox||!canvasBox||!bounds||mask||!settled()||!hasCanvasFocus())return null;
       const corner=editor.pageToScreen({x:bounds.x,y:bounds.y});
       // Compare the tldraw positioning wrapper, not the animated -3px card lift.
       // The actual visible, possibly lifted surface still owns DOM hit testing.
@@ -181,8 +190,9 @@ function createPointerProbe(
   }
   const prepare = async (): Promise<number> => {
     const clickWindow = await read<number>(`
-      // Navigation and focus emulation only. Selection and movement assertions
-      // must still originate from the trusted input below.
+      // Set up native canvas focus and navigation, not user selection or movement.
+      container.focus({preventScroll:true});
+      editor.focus();
       editor.selectNone();
       if(canvas)editor.updateViewportScreenBounds(canvas);
       const bounds=editor.getShapePageBounds(id);
@@ -216,7 +226,13 @@ function createPointerProbe(
       const shape=editor.getShape(id),box=preview?.getBoundingClientRect(),cam=editor.getCamera();
       const bounds=box?{x:box.x,y:box.y,width:box.width,height:box.height}:null;
       const p=box?{x:box.x+box.width/2,y:box.y+box.height/2}:null;
+      const screen=editor.getViewportScreenBounds(),pageBounds=editor.getShapePageBounds(id);
+      const projected=pageBounds?editor.pageToScreen({x:pageBounds.x,y:pageBounds.y}):null;
       return {kind,phase:probe?.phase,focused:document.hasFocus(),editorFocused:editor.getIsFocused(),
+        documentVisibility:document.visibilityState,canvasFocused:container.contains(document.activeElement),
+        canvas:coordinates(canvas?.getBoundingClientRect()),screen:[screen.x,screen.y,screen.w,screen.h],
+        renderedCard:coordinates(wrapper?.getBoundingClientRect()),projectedCard:projected?[projected.x,projected.y]:null,
+        layerMatrix:matrix(layer),layerInlineMatrix:matrix(layer,true),shapeMatrix:matrix(wrapper),
         state:editor.getPath(),selected:isSelected,selectedCount:selected.length,
         previewOpen:!!mask,hit:p?hit(p):'none',geometryHit:p?geometryHit(p):false,
         bounds,shape:shape?{x:shape.x,y:shape.y}:null,camera:[cam.x,cam.y,cam.z],
@@ -224,7 +240,7 @@ function createPointerProbe(
         events:probe?.events??[]};
     `).catch(() => ({ kind, unavailable: true }))
     writeFileSync(join(directory, 'pointer-debug.json'), JSON.stringify(debug))
-    const screenshot = await contents.capturePage(undefined, { stayHidden: true }).catch(() => null)
+    const screenshot = await contents.capturePage().catch(() => null)
     if (screenshot) writeFileSync(join(directory, 'pointer-failure.png'), screenshot.toPNG())
   }
   const cleanup = (): Promise<void> =>

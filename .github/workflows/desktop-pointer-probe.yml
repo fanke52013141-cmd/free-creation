@@ -1,0 +1,188 @@
+# 快速验证原生点击夹具，不替代也不改变主 CI 的完整验证门禁。
+name: Windows native pointer probe
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - '.github/workflows/desktop-pointer-probe.yml'
+      - 'scripts/test-agent-flow-desktop.cjs'
+      - 'test/harness/agent-flow/**'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-pointer-probe-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  native-pointer-probe:
+    name: Windows · fixed media and rework interactions
+    runs-on: windows-2025
+    timeout-minutes: 100
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: 安装 pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          run_install: false
+
+      - name: 配置 Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: 安装依赖
+        run: pnpm install --frozen-lockfile
+
+      # Version and archive digest pinned to the Gyan.FFmpeg.Essentials 7.1.1
+      # manifest in microsoft/winget-pkgs. These are CI fixtures, not release binaries.
+      - name: 准备并校验 FFmpeg / FFprobe
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $zip = Join-Path $env:RUNNER_TEMP 'ffmpeg-7.1.1.zip'
+          $folder = Join-Path $env:RUNNER_TEMP 'canvas-media-tools'
+          Invoke-WebRequest -Uri 'https://github.com/GyanD/codexffmpeg/releases/download/7.1.1/ffmpeg-7.1.1-essentials_build.zip' -OutFile $zip
+          if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne '04861D3339C5EBE38B56C19A15CF2C0CC97F5DE4FA8910E4D47E5E6404E4A2D4') {
+            throw 'CI_MEDIA_ARCHIVE_DIGEST_MISMATCH'
+          }
+          Expand-Archive -Path $zip -DestinationPath $folder
+          $bin = Join-Path $folder 'ffmpeg-7.1.1-essentials_build/bin'
+          foreach ($name in 'ffmpeg', 'ffprobe') {
+            $log = & (Join-Path $bin "$name.exe") -version
+            if ($LASTEXITCODE -ne 0 -or $log[0] -notmatch "^$name version 7\.1\.1(?:-|\s)") {
+              throw "CI_MEDIA_VERSION_MISMATCH:$name"
+            }
+            Write-Host $log[0]
+          }
+          $bin | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+
+      - name: 构建原生桌面验收入口
+        run: pnpm run build:qa
+
+      - name: 串行执行 9 组真实窗口交互（返工拆 3 个模式）
+        shell: pwsh
+        run: |
+          $env:CANVAS_POINTER_PROBE_INTERACTIVE = [string][Environment]::UserInteractive
+          $env:CANVAS_POINTER_PROBE_SESSION = [string](Get-Process -Id $PID).SessionId
+          @'
+          const { spawnSync } = require('node:child_process')
+          const { mkdirSync, readFileSync, statSync, writeFileSync } = require('node:fs')
+          const { resolve } = require('node:path')
+
+          const output = resolve('qa/desktop-pointer-probe')
+          mkdirSync(output, { recursive: true })
+          const runnerSession = {
+            interactive: process.env.CANVAS_POINTER_PROBE_INTERACTIVE === 'True',
+            sessionId: /^\d+$/.test(process.env.CANVAS_POINTER_PROBE_SESSION || '')
+              ? Number(process.env.CANVAS_POINTER_PROBE_SESSION)
+              : null
+          }
+          console.log(JSON.stringify({ runnerSession }))
+          const checks = [
+            ['rework-autonomous', '--rework', '--rework-mode=autonomous'],
+            ['rework-collaborative', '--rework', '--rework-mode=collaborative'],
+            ['rework-manual', '--rework', '--rework-mode=manual'],
+            ['video', '--video'],
+            ['video-first-frame', '--video-first-frame'],
+            ['video-first-last-frame', '--video-first-last-frame'],
+            ['video-reference', '--video-reference-images'],
+            ['video-motion-reference', '--video-motion-reference'],
+            ['media-transfer', '--media-transfer'],
+            ['video-audio-reference', '--video-audio-reference'],
+            ['video-multi-reference', '--video-multi-reference']
+          ]
+          // The fixture's redacted diagnoses are further narrowed to geometry, focus
+          // booleans and known enums. No raw process output or project files are published.
+          const allowedKeys = new Set([
+            'kind', 'phase', 'focused', 'editorFocused', 'canvasFocused', 'documentVisibility',
+            'state', 'selected', 'selectedCount', 'previewOpen', 'hit', 'geometryHit', 'bounds',
+            'shape', 'camera', 'viewport', 'events', 'unavailable', 'canvas', 'screen',
+            'renderedCard', 'projectedCard', 'layerMatrix', 'layerInlineMatrix', 'shapeMatrix',
+            'expected', 'native', 'renderer', 'visible', 'minimized', 'documentFocused',
+            'webContentsFocused', 'window', 'visibility', 'width', 'height', 'deviceScale',
+            'dpr', 'type', 'trusted', 'detail', 'x', 'y', 'buttons', 'target'
+          ])
+          const enums = new Set([
+            'native-window', 'video', 'img', 'audio', 'review-label', 'review-text',
+            'focus', 'setup', 'click', 'drag', 'preview', 'escape', 'select.idle',
+            'visible', 'hidden', 'none', 'modal', 'control', 'surface', 'same-card',
+            'other-card', 'canvas', 'outside', 'pointerdown', 'pointermove', 'pointerup',
+            'pointercancel', 'lostpointercapture', 'dblclick', 'keydown'
+          ])
+          const safe = (value) => JSON.parse(JSON.stringify(value, (key, item) => {
+            if (key && !allowedKeys.has(key) && !/^\d+$/.test(key)) return undefined
+            return typeof item === 'string' && !enums.has(item) ? undefined : item
+          }))
+          const diagnostics = (processOutput) =>
+            processOutput.split(/\r?\n/).flatMap((line) => {
+              if (line.length > 8500) return []
+              const match = /^\[(fixed-media-pointer|native-pointer-window)\] (\{.+\})$/.exec(line)
+              if (!match) return []
+              try {
+                return [{ source: match[1], payload: safe(JSON.parse(match[2])) }]
+              } catch {
+                return []
+              }
+            }).slice(0, 2)
+
+          const phaseWindows = (env) => ['execute', 'reopen'].flatMap((phase) => {
+            const file = resolve(env.CANVAS_QA_OUTPUT_ROOT, env.CANVAS_AGENT_EVIDENCE_DIR, phase + '-report.json')
+            try {
+              if (statSync(file).size > 512 * 1024) return []
+              const observation = JSON.parse(readFileSync(file, 'utf8')).nativePointerWindow
+              return observation && typeof observation === 'object'
+                ? [{ phase, window: safe(observation) }]
+                : []
+            } catch {
+              return []
+            }
+          })
+
+          const results = []
+          for (const [name, ...args] of checks) {
+            const env = {
+              ...process.env,
+              CANVAS_AGENT_POINTER_VIEWPORT: 'compact',
+              CANVAS_QA_OUTPUT_ROOT: resolve(output, 'private-fixture', name),
+              CANVAS_AGENT_EVIDENCE_DIR: 'qa/native-pointer'
+            }
+            for (const name of [
+              'CANVAS_AGENT_PROBE_KEY', 'CANVAS_AGENT_PROBE_MODEL', 'CANVAS_AGENT_REWORK_MODE',
+              'CANVAS_DATA_DIR', 'CANVAS_OWNER', 'CANVAS_DISTRIBUTION', 'ELECTRON_RUN_AS_NODE'
+            ]) delete env[name]
+            const child = spawnSync(process.execPath, ['scripts/test-agent-flow-desktop.cjs', ...args], {
+              env, encoding: 'utf8', windowsHide: true
+            })
+            const result = {
+              name,
+              exitCode: child.status ?? 1,
+              ...(child.status === null ? { runnerFailure: 'no-child-exit-status' } : {}),
+              nativeWindows: phaseWindows(env),
+              diagnostics: diagnostics(child.stderr || '')
+            }
+            results.push(result)
+            console.log(JSON.stringify(result))
+            writeFileSync(resolve(output, 'status.json'), JSON.stringify({
+              planned: checks.length, runnerSession, results
+            }, null, 2))
+          }
+          process.exitCode = results.some(({ exitCode }) => exitCode !== 0) ? 1 : 0
+          '@ | node
+          exit $LASTEXITCODE
+
+      - name: 保留脱敏诊断和分项退出码
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-pointer-probe-status-${{ github.run_attempt }}
+          path: qa/desktop-pointer-probe/status.json
+          if-no-files-found: warn
+          retention-days: 7
