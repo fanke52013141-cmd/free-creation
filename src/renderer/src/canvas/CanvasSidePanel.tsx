@@ -75,9 +75,12 @@ const TAB_META: Record<SidePanelTab, { title: string; icon: IconName }> = {
   flow: { title: '流程总览', icon: 'state-machine' }
 }
 
+const COMPOSITE_PAGE_SIZE = 100
+
 const RUN_CENTER_FILTERS: { key: RunStatusFilter; label: string }[] = [
   { key: 'all', label: '全部状态' },
   { key: 'running', label: '运行中' },
+  { key: 'waiting-input', label: '等待人工' },
   { key: 'success', label: '成功' },
   { key: 'failed', label: '失败' },
   { key: 'skipped', label: '跳过' },
@@ -121,14 +124,19 @@ function WorkflowPanel({
   const templates = useWorkflowStore((s) => s.templates)
   const templatesLoaded = useWorkflowStore((s) => s.loaded)
   const [templateFailed, setTemplateFailed] = useState(false)
-  const [compositeStatus, setCompositeStatus] = useState<'loading' | 'ready' | 'failed'>('loading')
-  const compositeRequest = useRef(0)
+  const compositeRequest = useRef({ generation: 0 })
+  const [paging, setPaging] = useState(false)
   const wfLoad = useWorkflowStore((s) => s.load)
   const wfRemove = useWorkflowStore((s) => s.remove)
   const wfRename = useWorkflowStore((s) => s.rename)
   const [query, setQuery] = useState('')
   const [focusedCapabilityId, setFocusedCapabilityId] = useState(initialCapabilityId)
-  const [composites, setComposites] = useState<CompositeCapabilitySummary[]>([])
+  const [compositePage, setCompositePage] = useState<{
+    key: string
+    items: CompositeCapabilitySummary[]
+    nextOffset: number | null
+    failed: boolean
+  }>()
   const [renamingTemplate, setRenamingTemplate] = useState<WorkflowTemplate | null>(null)
   const scrollRef = useRef<HTMLDivElement>(null)
   const needle = query.trim().toLocaleLowerCase()
@@ -139,12 +147,11 @@ function WorkflowPanel({
           (value) => value.toLocaleLowerCase().includes(needle)
         )
       )
-  const visibleComposites = composites.filter((capability) => {
-    if (focusedCapabilityId) return capability.id === focusedCapabilityId
-    return [capability.name, capability.id, ...(capability.tags ?? [])].some((value) =>
-      value.toLocaleLowerCase().includes(needle)
-    )
-  })
+  const compositeQuery = focusedCapabilityId ?? query.trim()
+  const compositeKey = JSON.stringify([refreshKey, projectId, focusedCapabilityId, compositeQuery])
+  const activePage = compositePage?.key === compositeKey ? compositePage : undefined
+  const visibleComposites = activePage?.items ?? []
+
 
   useEffect(() => {
     void wfLoad().catch((error) => {
@@ -153,20 +160,60 @@ function WorkflowPanel({
     })
   }, [wfLoad])
 
-  const refreshComposites = useCallback((): void => {
-    const request = ++compositeRequest.current
-    void window.api.composite.search({ query: focusedCapabilityId }).then((result) => {
-      if (request !== compositeRequest.current) return
-      setCompositeStatus(result.ok ? 'ready' : 'failed')
-      if (result.ok) setComposites(result.data)
-    }).catch(() => {
-      if (request === compositeRequest.current) setCompositeStatus('failed')
-    })
-  }, [focusedCapabilityId])
+  const refreshComposites = useCallback((initialOffset = 0): void => {
+    const gate = compositeRequest.current
+    const request = ++gate.generation
+    void (async () => {
+      let offset = initialOffset
+      let previousId: string | undefined
+      try {
+        while (request === gate.generation) {
+          const result = await window.api.composite.search({
+            query: compositeQuery || undefined, limit: COMPOSITE_PAGE_SIZE, offset
+          })
+          if (request !== gate.generation) return
+          if (!result.ok) throw new Error()
+          const nextOffset = result.data.length < COMPOSITE_PAGE_SIZE ||
+            previousId === result.data[0]?.id ? null : offset + result.data.length
+          const items = focusedCapabilityId
+            ? result.data.filter((capability) => capability.id === focusedCapabilityId)
+            : result.data
+          if (focusedCapabilityId && !items.length && nextOffset !== null) {
+            previousId = result.data[0]?.id
+            offset = nextOffset
+            continue
+          }
+          setCompositePage((previous) => {
+            const list = initialOffset > 0 && previous?.key === compositeKey ? previous.items : []
+            const byId = new Map([...list, ...items].map((item) => [item.id, item]))
+            return {
+              key: compositeKey, items: [...byId.values()], failed: false,
+              nextOffset: focusedCapabilityId || (list.length > 0 && byId.size === list.length)
+                ? null : nextOffset
+            }
+          })
+          return
+        }
+      } catch {
+        if (request !== gate.generation) return
+        setCompositePage((previous) => ({
+          key: compositeKey, items: previous?.key === compositeKey ? previous.items : [],
+          nextOffset: initialOffset, failed: true
+        }))
+      } finally {
+        if (request === gate.generation) setPaging(false)
+      }
+    })()
+  }, [compositeKey, compositeQuery, focusedCapabilityId])
 
   useEffect(() => {
-    refreshComposites()
-  }, [refreshKey, refreshComposites])
+    const gate = compositeRequest.current
+    const timer = window.setTimeout(() => refreshComposites(), 100)
+    return () => {
+      window.clearTimeout(timer)
+      ++gate.generation
+    }
+  }, [refreshComposites])
 
   const handleDeleteComposite = async (
     capability: CompositeCapabilitySummary
@@ -287,15 +334,16 @@ function WorkflowPanel({
               setFocusedCapabilityId(undefined)
               setQuery(event.target.value)
             }}
+            maxLength={200}
             placeholder="搜索节点流"
             aria-label="搜索节点流"
           />
         </label>
-        {(templateFailed || compositeStatus === 'failed') ? (
-          <p className="side-panel-empty" role="alert">部分节点流读取失败，请重新打开面板。</p>
+        {(templateFailed || activePage?.failed) ? (
+          <p className="side-panel-empty" role="alert">部分节点流读取失败，请重试。</p>
         ) : visibleTemplates.length === 0 && visibleComposites.length === 0 && (
           <p className="side-panel-empty" role="status">
-            {!templatesLoaded || compositeStatus === 'loading'
+            {!templatesLoaded || !activePage
               ? '正在读取节点流…'
               : needle || focusedCapabilityId
                 ? '没有匹配的节点流。'
@@ -328,6 +376,16 @@ function WorkflowPanel({
               />
             ))}
           </div>
+        )}
+        {activePage?.nextOffset != null && (
+          <button type="button" className="btn-ghost small" disabled={paging}
+            onClick={() => {
+              setPaging(true)
+              refreshComposites(activePage.nextOffset ?? 0)
+            }}
+          >
+            {paging ? '正在读取…' : activePage.failed ? '重试读取节点流' : '加载更多节点流'}
+          </button>
         )}
       </div>
       {renamingTemplate && (
@@ -696,14 +754,19 @@ function RunsPanel({
                       {run.isLatest ? ' · 最近' : ''}
                     </small>
                   </div>
-                  <span className={`run-status ${run.status}`}>{statusText(run.status)}</span>
+                  <span className={`run-status ${run.waitingInput ? 'waiting-input' : run.status}`}>
+                    {run.waitingInput ? '等待人工' : statusText(run.status)}
+                  </span>
                 </div>
-                <small className="run-id">{run.runId}</small>
+                <small className="run-id">{run.waitingInput?.runId ?? run.runId}</small>
                 <p className="run-inputs">输入：{runInputSummary(run)}</p>
                 {run.outputPorts && (
                   <p className="run-outputs">输出：{run.outputPorts.join('、') || '无'}</p>
                 )}
                 {(() => {
+                  if (run.waitingInput) return (
+                    <p className="run-inputs">步骤「{run.waitingInput.stepKey}」待提交。回到节点查看续跑方式。</p>
+                  )
                   const guidance = mapRunError(run.status, run.error)
                   return guidance ? (
                     <div className="run-error">

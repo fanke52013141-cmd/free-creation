@@ -1,3 +1,4 @@
+import { readCompositeWaiting } from '@shared/composite/instance-binding'
 // 跨节点运行中心的只读索引：把各节点 meta 中已持久化的运行记录扁平化为可筛选列表。
 // 输入仅保留 nodeId/portId 来源，不复制正文、媒体二进制、API Key 或完整模型配置。
 import type { NodeCardShape } from '../canvas/NodeCardShape'
@@ -13,9 +14,10 @@ export interface IndexedNodeRun extends NodeRunRecord {
   nodeTitle: string
   nodeType: string
   isLatest: boolean
+  waitingInput?: NonNullable<ReturnType<typeof readCompositeWaiting>>
 }
 
-export type RunStatusFilter = NodeRunStatus | 'all'
+export type RunStatusFilter = NodeRunStatus | 'all' | 'waiting-input'
 
 export interface RunIndexFilters {
   status: RunStatusFilter
@@ -25,11 +27,14 @@ export interface RunIndexFilters {
 }
 
 function entryFor(shape: NodeCardShape, record: NodeRunRecord, isLatest: boolean): IndexedNodeRun {
+  const waitingInput =
+    isLatest && shape.props.nodeType === 'composite' ? readCompositeWaiting(shape.meta) : null
   return {
     ...record,
     nodeId: shape.id,
     nodeTitle: shape.props.title,
     nodeType: shape.props.nodeType,
+    ...(waitingInput ? { waitingInput } : {}),
     isLatest
   }
 }
@@ -60,7 +65,11 @@ export function filterRunIndex(
 ): IndexedNodeRun[] {
   const keyword = filters.keyword.trim().toLocaleLowerCase()
   return entries.filter((entry) => {
-    if (filters.status !== 'all' && entry.status !== filters.status) return false
+    if (
+      filters.status !== 'all' &&
+      (entry.waitingInput ? 'waiting-input' : entry.status) !== filters.status
+    )
+      return false
     if (filters.nodeId && entry.nodeId !== filters.nodeId) return false
     if (filters.runId && entry.runId !== filters.runId) return false
     if (!keyword) return true
@@ -68,8 +77,12 @@ export function filterRunIndex(
       target,
       ...sources.flatMap((source) => [source.nodeId, source.portId])
     ])
-    return [entry.runId, entry.nodeTitle, entry.nodeType, ...sourcePorts].some((value) =>
-      value.toLocaleLowerCase().includes(keyword)
-    )
+    return [
+      entry.runId,
+      entry.waitingInput?.runId ?? '',
+      entry.nodeTitle,
+      entry.nodeType,
+      ...sourcePorts
+    ].some((value) => value.toLocaleLowerCase().includes(keyword))
   })
 }

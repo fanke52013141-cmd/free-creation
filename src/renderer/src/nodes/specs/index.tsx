@@ -1,24 +1,22 @@
 import { PROCESSOR_PORTS, PROCESSOR_CONTRACT_VERSION } from '@shared/agent-flow/processor-contract'
 // 节点 Spec 注册（见《技术框架与规范》§5.1）
 // 端口声明对齐路线图的节点类型表；any 万能口，其余类型需一致才可连
-import type { PortCardinality, PortDecl, PortSchemaRef } from '@shared/types'
+import type { PortDecl, PortSchemaRef } from '@shared/types'
 import { registerAgentFlowNodeTypes } from './agentFlow'
 import { registerHumanTaskNodeType } from './humanTask'
 import { CompositeBody } from '../../composite/CompositeBody'
 import { compositeExecutor } from '@shared/engine/executors/composite'
 import { projectCompositeOutputs } from '@shared/composite/outputs'
-import type { CompositeManifest } from '@shared/composite/manifest'
+import { COMPOSITE_NODE_CONTRACT_VERSION, type CompositeManifest } from '@shared/composite/manifest'
+import { compositeManifestPorts } from '@shared/composite/node-snapshot'
 import { DEFAULT_VIDEO_CLAY_CONFIG, serializeVideoClayConfig } from '@shared/video-conversion'
 import { NODE_ACCENTS, registerNodeType, unregisterNodeType } from '../registry'
 import { readNodeConfig } from '../../canvas/node-persistence'
 import { NODE_UI, STORYBOARD_UI, TIMELINE_UI } from '../../canvas/node-ui-tokens'
-import {
-  parseSpeechConfig,
-  VOLC_REFERENCE_AUDIO_MAX_BYTES,
-  VOLC_REFERENCE_AUDIO_MAX_COUNT,
-  VOLC_REFERENCE_AUDIO_MAX_SECONDS,
-  type SpeechBackend
-} from '@shared/speech'
+import { parseSpeechConfig } from '@shared/speech'
+import { input, output } from '@shared/engine/port-declarations'
+import { speechPorts } from '@shared/engine/speech-ports'
+import { resolveCodePorts } from '@shared/engine/code-ports'
 import {
   AudioBody,
   AiProcessBody,
@@ -76,14 +74,7 @@ import { asrSubtitleExecutor } from '@shared/engine/executors/asrSubtitle'
 import { voiceDesignExecutor } from '../../engine/executors/voiceDesign'
 import { ttsExecutor } from '../../engine/executors/tts'
 import { chatExecutor } from '../../engine/executors/chat'
-import {
-  codeExecutor,
-  codePortConfigErrors,
-  codeParamPortId,
-  mapVarTypeToPortType,
-  outputFieldPortId,
-  parseCodeConfigs
-} from '../../engine/executors/code'
+import { codeExecutor } from '../../engine/executors/code'
 import { imageGenExecutor } from '../../engine/executors/imageGen'
 import { imageExecutor } from '../../engine/executors/image'
 import { imageCropExecutor } from '../../engine/executors/imageCrop'
@@ -146,48 +137,6 @@ import {
 } from './outputProjections'
 import { parseStructuredDataConfig } from '../structured-data'
 
-interface PortOptions {
-  exclusiveGroup?: string
-  required?: boolean
-  cardinality?: PortCardinality
-  schema?: PortSchemaRef
-}
-
-const input = (
-  id: string,
-  name: string,
-  type: PortDecl['type'],
-  description: string,
-  options: PortOptions = {}
-): PortDecl => ({
-  id,
-  name,
-  dir: 'in',
-  ...(options.exclusiveGroup ? { exclusiveGroup: options.exclusiveGroup } : {}),
-  type,
-  description,
-  required: options.required ?? false,
-  cardinality: options.cardinality ?? 'one',
-  schema: options.schema
-})
-
-const output = (
-  id: string,
-  name: string,
-  type: PortDecl['type'],
-  description: string,
-  options: PortOptions = {}
-): PortDecl => ({
-  id,
-  name,
-  dir: 'out',
-  type,
-  description,
-  required: options.required ?? true,
-  cardinality: options.cardinality ?? 'one',
-  schema: options.schema
-})
-
 const JSON_ANY: PortSchemaRef = { id: 'json.any', version: 1 }
 const STORYBOARD_SHOTS: PortSchemaRef = { id: 'storyboard.shots', version: 1 }
 const LIST_ITEMS: PortSchemaRef = { id: 'list.items', version: 1 }
@@ -198,71 +147,6 @@ const PREVIS_PROJECT: PortSchemaRef = { id: 'previs.project', version: 2 }
 const VOICE_PROFILE: PortSchemaRef = { id: 'voice.profile', version: 1 }
 /** 字幕时间轴：火山语音合成 1.0 在开启字幕时产出的结构化结果。 */
 const VOICE_SUBTITLE: PortSchemaRef = { id: 'voice.subtitle', version: 1 }
-
-/**
- * 语音合成节点端口声明。返回两套互斥结构，由 config.backend 决定：
- *   minimax → 朗读文本 + MiniMax 音色档案 → 音频
- *   volc    → 朗读文本 + 可选参考音频 → 音频 + 可选字幕（speaker 在节点参数中填写）
- * 只作为 resolvePorts 的按 backend 取值来源；静态 ports 必须经 speechStaticPorts 取并集。
- */
-function speechPorts(backend: SpeechBackend): {
-  in: PortDecl[]
-  out: PortDecl[]
-} {
-  const inVoice = input(
-    'in-voice',
-    '音色档案',
-    'json',
-    '连接上游 MiniMax 音色设计或语音克隆节点的音色档案；以连线传入的 voice_id 为准。未连接时使用节点内音色 ID，留空时使用系统音色 male-qn-qingse。',
-    { schema: VOICE_PROFILE }
-  )
-  const inAudio = input(
-    'in-audio',
-    '参考音频',
-    'audio',
-    backend === 'indextts'
-      ? '本地 IndexTTS 2.5 的音色参考音频：节点内可上传一段，或连接上游音频；单段不超过 15 秒（超出会被模型截断）。'
-      : `火山引擎语音合成 1.0 的可选参考音频；最多 ${VOLC_REFERENCE_AUDIO_MAX_COUNT} 段，节点上传项追加在连线音频之后；单段不超过 ${VOLC_REFERENCE_AUDIO_MAX_SECONDS} 秒 / ${VOLC_REFERENCE_AUDIO_MAX_BYTES / (1024 * 1024)} MB，支持 wav、mp3、pcm、ogg_opus。speaker ID 可与参考音频同时使用。`,
-    { cardinality: 'many' }
-  )
-  const inText = input(
-    'in-text',
-    '朗读文本',
-    'text',
-    backend === 'minimax'
-      ? '节点正文与上游文本合并后朗读。MiniMax 支持语气词标签和读音纠正；读音纠正格式为“词/(拼音)(拼音)”，例如“重庆/(chong2)(qing4)”，示例已预填在节点配置中。'
-      : '节点正文与一个或多个上游文本合并后进行朗读。',
-    {
-      cardinality: 'many'
-    }
-  )
-  const outAudio = output(
-    'out-audio',
-    '语音',
-    'audio',
-    backend === 'minimax'
-      ? 'MiniMax 异步语音合成（t2a_async_v2，默认通道）；支持语气词标签、音色 ID、情绪、语速、音量和音调。'
-      : backend === 'indextts'
-        ? '本地 IndexTTS 2.5 以参考音频克隆音色合成；输出 22050Hz 单声道 wav，不需要云端供应商与模型配置。'
-        : '火山引擎语音合成 1.0；参考音频可选，可使用 speaker ID，并调节语速、音量和音调；可选返回字幕时间轴。'
-  )
-  const outSubtitle = output(
-    'out-subtitle',
-    '字幕时间轴',
-    'json',
-    '火山语音合成 1.0 在开启字幕时返回的分句时间轴；MiniMax 不产生该输出。',
-    { required: false, schema: VOICE_SUBTITLE }
-  )
-
-  if (backend === 'volc') {
-    return { in: [inText, inAudio], out: [outAudio, outSubtitle] }
-  }
-  // 本地 IndexTTS：参考音频必填（节点内上传或连线二选一），不产生字幕。
-  if (backend === 'indextts') {
-    return { in: [inText, inAudio], out: [outAudio] }
-  }
-  return { in: [inText, inVoice], out: [outAudio] }
-}
 
 /**
  * 静态 ports 必须是各 backend 端口的按 ID 去重并集：拖线新建菜单与连线类型校验
@@ -892,7 +776,7 @@ export function registerBaseNodeTypes(): void {
   // 组合能力节点：非面板新建类型，由“发布组合/节点流插入”创建。
   registerNodeType({
     type: 'composite',
-    contractVersion: 1,
+    contractVersion: COMPOSITE_NODE_CONTRACT_VERSION,
     label: '组合能力',
     icon: 'node-library',
     color: NODE_ACCENTS.composite,
@@ -904,40 +788,12 @@ export function registerBaseNodeTypes(): void {
     category: 'ai',
     ports: { in: [], out: [] },
     resolvePorts: (shape) => {
+      // In the hot canvas path use the snapshot already resolved by the host; the
+      // authoritative publisher and executor validate it outside layout/render.
       try {
-        // W3 引用形态：config 只存固定版本引用，快照缓存在 meta.compositeManifest。
         const parsed = JSON.parse(shape.props.config || '{}') as { manifest?: CompositeManifest }
-        const manifest =
-          parsed.manifest ??
-          ((shape.meta as Record<string, unknown> | undefined)?.compositeManifest as
-            CompositeManifest | undefined)
-        if (!manifest) return { in: [], out: [] }
-        return {
-          in: manifest.inputs.map((input) => ({
-            id: `in-${input.id}`,
-            name: input.label,
-            dir: 'in' as const,
-            type: input.type,
-            required: input.required,
-            cardinality: input.cardinality,
-            description: input.description || input.label,
-            ...(input.type === 'json'
-              ? { schema: input.schemaRef ?? { id: 'json.any', version: 1 } }
-              : {})
-          })),
-          out: manifest.outputs.map((output) => ({
-            id: `out-${output.id}`,
-            name: output.label,
-            dir: 'out' as const,
-            type: output.type,
-            required: output.required,
-            cardinality: output.cardinality,
-            description: output.description || output.label,
-            ...(output.type === 'json'
-              ? { schema: output.schemaRef ?? { id: 'json.any', version: 1 } }
-              : {})
-          }))
-        }
+        const manifest = parsed.manifest ?? (shape.meta?.compositeManifest as CompositeManifest | undefined)
+        return manifest ? compositeManifestPorts(manifest) : { in: [], out: [] }
       } catch {
         return { in: [], out: [] }
       }
@@ -1125,55 +981,7 @@ export function registerExtendedNodeTypes(): void {
         )
       ]
     },
-    resolvePorts: (shape) => {
-      const cfg = parseCodeConfigs(readNodeConfig(shape))
-      const configErrors = codePortConfigErrors(readNodeConfig(shape))
-      // 配置有冲突时不暴露半真半假的动态端口；执行器会提供相同的硬错误。
-      const paramPorts: PortDecl[] = (configErrors.length ? [] : cfg.params).map((p) => {
-        const type = mapVarTypeToPortType(p.type)
-        return {
-          id: codeParamPortId(p),
-          name: p.name,
-          dir: 'in',
-          type,
-          description: `自定义参数：${p.name}（${p.type}）`,
-          required: false,
-          cardinality: p.cardinality ?? 'one',
-          ...(type === 'json' ? { schema: JSON_ANY } : {}),
-          ...(type === 'camera' ? { schema: PREVIS_CAMERA } : {})
-        }
-      })
-      const outputFields = configErrors.length
-        ? []
-        : cfg.outputMode === 'fields'
-          ? cfg.outputs
-          : [{ name: cfg.outputName, type: cfg.outputType }]
-      return {
-        in: [
-          input('in-text', '文本输入', 'text', '代码运行时 input.text 读取的合并文本。', {
-            cardinality: 'many'
-          }),
-          input('in-json', '数据输入', 'json', '代码运行时 input.json 读取的结构化值列表。', {
-            cardinality: 'many',
-            schema: JSON_ANY
-          }),
-          ...paramPorts
-        ],
-        out: outputFields.map((field) => {
-          const type = mapVarTypeToPortType(field.type)
-          return output(
-            outputFieldPortId(field),
-            field.name,
-            type,
-            `代码 return 对象字段 ${field.name}（${field.type}）。`,
-            {
-              ...(type === 'json' ? { schema: JSON_ANY } : {}),
-              ...(type === 'camera' ? { schema: PREVIS_CAMERA } : {})
-            }
-          )
-        })
-      }
-    },
+    resolvePorts: (shape) => resolveCodePorts(readNodeConfig(shape)),
     projectOutputs: projectCodeOutputs,
     executor: codeExecutor,
     Body: CodeBody

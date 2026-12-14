@@ -2,9 +2,12 @@ import type { CanvasEdge, CanvasNode, PortDecl, ProjectFile } from '../types'
 import { portPairCompatible } from '../port-compatibility'
 import { compositeRuntimeVersion, type CompositeManifest } from './manifest'
 import { planCompositeInputBindings } from './runtime'
+import { compositeFanInRanks } from './fan-in-order'
 
 type CanvasGraph = Pick<ProjectFile, 'nodes' | 'edges' | 'groups'>
 type Endpoint = CanvasEdge['from']
+type InputDestination = Endpoint & { afterInternal?: number }
+type BoundLine = { edge: CanvasEdge; afterInternal?: number }
 
 export class CompositeUnpackError extends Error {
   constructor(readonly reason: string) {
@@ -37,11 +40,12 @@ export function planCompositeUnpack(
     string,
     {
       nodes: CanvasNode[]
-      inputs: Map<string, Endpoint[]>
+      inputs: Map<string, InputDestination[]>
       outputs: Map<string, Endpoint>
     }
   >()
   const innerEdges: CanvasEdge[] = []
+  const defaultEdges: BoundLine[] = []
   const touchedIds = new Set<string>()
   const knownIds = new Set([...graph.nodes, ...graph.edges, ...graph.groups].map((item) => item.id))
   const nextId = (): string => {
@@ -108,7 +112,10 @@ export function planCompositeUnpack(
       })
     }
     const inputs = new Map(
-      manifest.inputs.map((input) => [`in-${input.id}`, input.targets.map(internalEndpoint)])
+      manifest.inputs.map((input) => ['in-' + input.id, input.targets.map((target) => ({
+        ...internalEndpoint(target),
+        ...(target.afterInternal !== undefined ? { afterInternal: target.afterInternal } : {})
+      }))])
     )
     const outputs = new Map(
       manifest.outputs.map((output) => [`out-${output.id}`, internalEndpoint(output.source)])
@@ -153,11 +160,14 @@ export function planCompositeUnpack(
         nodes.push(source)
         defaultSources.set(binding.inputId, source)
       }
-      innerEdges.push({
-        id: nextId(),
-        from: { nodeId: source.id, portId: binding.sourcePortId },
-        to: internalEndpoint(binding.target),
-        connectOrder: binding.order
+      defaultEdges.push({
+        edge: {
+          id: nextId(),
+          from: { nodeId: source.id, portId: binding.sourcePortId },
+          to: internalEndpoint(binding.target),
+          connectOrder: binding.order
+        },
+        afterInternal: binding.target.afterInternal
       })
     }
     for (const child of nodes) touchedIds.add(child.id)
@@ -165,22 +175,32 @@ export function planCompositeUnpack(
   }
 
   const nodes = graph.nodes.flatMap((node) => unpacked.get(node.id)?.nodes ?? [node])
-  const edges = graph.edges
-    .flatMap((edge): CanvasEdge[] => {
-      const fromInstance = unpacked.get(edge.from.nodeId)
-      const toInstance = unpacked.get(edge.to.nodeId)
-      if (!fromInstance && !toInstance) return [edge]
-      const from = fromInstance ? fromInstance.outputs.get(edge.from.portId) : edge.from
-      const targets = toInstance ? toInstance.inputs.get(edge.to.portId) : [edge.to]
-      if (!from || !targets?.length) return fail('missing-public-port')
-      return targets.map((to, index) => ({
-        ...edge,
-        id: index === 0 ? edge.id : nextId(),
-        from,
-        to
-      }))
-    })
-    .concat(innerEdges)
+  const outerEdges = graph.edges.flatMap((edge): BoundLine[] => {
+    const fromInstance = unpacked.get(edge.from.nodeId)
+    const toInstance = unpacked.get(edge.to.nodeId)
+    if (!fromInstance && !toInstance) return [{ edge }]
+    const from = fromInstance ? fromInstance.outputs.get(edge.from.portId) : edge.from
+    const targets: InputDestination[] | undefined = toInstance
+      ? toInstance.inputs.get(edge.to.portId)
+      : [edge.to]
+    if (!from || !targets?.length) return fail('missing-public-port')
+    return targets.map(({ afterInternal, ...to }, index) => ({
+      edge: { ...edge, id: index === 0 ? edge.id : nextId(), from, to },
+      afterInternal
+    }))
+  })
+  const supplied = [...outerEdges, ...defaultEdges]
+  const ranks = compositeFanInRanks(
+    innerEdges.map((edge) => ({ to: edge.to, order: edge.connectOrder })),
+    supplied.map(({ edge, afterInternal }) => ({ to: edge.to, order: edge.connectOrder, afterInternal }))
+  )
+  const orderEdge = (edge: CanvasEdge, order: number | undefined): CanvasEdge =>
+    order === undefined ? edge : { ...edge, connectOrder: order }
+  const edges = [
+    ...outerEdges.map(({ edge }, index) => orderEdge(edge, ranks.supplied.get(index))),
+    ...innerEdges.map((edge, index) => orderEdge(edge, ranks.internal.get(index))),
+    ...defaultEdges.map(({ edge }, index) => orderEdge(edge, ranks.supplied.get(outerEdges.length + index)))
+  ]
 
   const byId = new Map(nodes.map((node) => [node.id, node]))
   const incoming = new Map<string, number>()

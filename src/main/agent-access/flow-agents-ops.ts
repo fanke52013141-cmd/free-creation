@@ -23,7 +23,7 @@ import { FlowAgentDesktopHost } from '../agent-flow/desktop-host'
 import { FlowCommandLedger } from '../agent-flow/command-ledger'
 import { CoordinationStore } from '../agent-flow/coordination-store'
 import { coordinationWaitReason } from '../agent-flow/coordination-wait'
-import { FlowGraphSchema, validateFlowGraph } from '../../shared/agent-flow/flow-graph'
+import { FlowGraphSchema, projectFlowGraphErrors, validateFlowGraph } from '../../shared/agent-flow/flow-graph'
 import {
   buildCapabilityCatalog,
   capabilityCatalogDto
@@ -731,7 +731,7 @@ function validateFlowGraphOp(input: Record<string, unknown>): unknown {
   const result = validateFlowGraph(parsed.data, {
     catalog: buildCapabilityCatalog(listAllCompositeVersions())
   })
-  return result.ok ? { ok: true, errors: [] } : { ok: false, errors: result.errors }
+  return result.ok ? { ok: true, errors: [] } : { ok: false, errors: projectFlowGraphErrors(result.errors) }
 }
 
 /** O4-P5：把 FlowGraph 编译为画布图预览（只读，纯函数；不写画布）。非法图返回 ok=false。 */
@@ -765,7 +765,7 @@ function compileFlowGraphOp(input: Record<string, unknown>): unknown {
     }
   } catch (error) {
     if (error instanceof FlowGraphCompileError)
-      return { ok: false, compiled: null, errors: error.errors }
+      return { ok: false, compiled: null, errors: projectFlowGraphErrors(error.errors) }
     throw error
   }
 }

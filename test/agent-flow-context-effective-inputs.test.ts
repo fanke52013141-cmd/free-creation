@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import Database from 'better-sqlite3'
 import { createHash } from 'node:crypto'
+import { canonicalCompositeJson, type CompositeManifest } from '../src/shared/composite/manifest'
 import { FlowCoordinatorHost } from '../src/main/agent-flow/coordinator-host'
 import { migrateDatabase } from '../src/main/store/db-migrations'
 import { FlowGraphSchema, type FlowGraph, type FlowNode } from '../src/shared/agent-flow/flow-graph'
@@ -69,7 +70,7 @@ function fixture(options: { optionalRetained?: boolean; secondTextPort?: boolean
     outputs: [{ id: 'result', label: '结果', type: 'text', required: true, cardinality: 'one', source: { nodeId: 'n1', portId: 'out-text' } }],
     graph: { nodes: [{ id: 'n1', nodeType: 'text', contractVersion: 3, title: 'n1', dx: 0, dy: 0, w: 340, h: 300 }], edges: [] }
   } as const
-  const contentHash = 'c'.repeat(64)
+  const contentHash = createHash('sha256').update(canonicalCompositeJson(manifest as unknown as CompositeManifest)).digest('hex')
   db.prepare("INSERT INTO composite_capabilities (id,name,description,tags,latest_version,archived,created_at,updated_at) VALUES (?,?,?,'[]',?,0,0,0)")
     .run('ctx-cap', 'context fixture', '', '1.0')
   db.prepare('INSERT INTO composite_versions (capability_id,version,manifest,content_hash,published_at,published_by) VALUES (?,?,?,?,0,\'test\')')

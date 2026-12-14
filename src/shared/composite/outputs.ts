@@ -7,6 +7,7 @@ import {
 import { readStoredNodeRunStatus } from '../engine/run-status'
 import type { CompositeManifest } from './manifest'
 import { parseCompositeManifest } from './manifest'
+import { readCompositeCanvasBinding, readCompositeInstanceConfig, type CompositeInstanceRef } from './instance-config'
 import { compositeRuntimeVersion, COMPOSITE_RUNTIME_VERSION_LEGACY } from './manifest'
 import { compositeValueMatchesPort } from './runtime'
 
@@ -23,6 +24,7 @@ export interface CompositeProjectionShape {
   }
   meta?: {
     compositeManifest?: CompositeManifest
+    compositeResultStale?: boolean
     nodeRun?: unknown
     nodeResult?: unknown
     nodeExtra?: unknown
@@ -30,60 +32,32 @@ export interface CompositeProjectionShape {
 }
 
 export function readCompositeManifest(config: string | undefined): CompositeManifest | null {
-  if (!config) return null
-  let parsed: unknown
-  try {
-    parsed = JSON.parse(config) as unknown
-  } catch {
-    return null
-  }
-  const manifest = (parsed as { manifest?: unknown } | null)?.manifest
-  if (!manifest) return null
-  const result = parseCompositeManifest(manifest)
-  return result.ok ? result.manifest : null
+  const binding = readCompositeInstanceConfig(config)
+  return binding?.kind === 'inline' ? binding.manifest : null
 }
 
-/**
- * 实例 manifest 读取（W3 引用形态）：优先 config 内嵌快照（历史实例），
- * 其次 meta.compositeManifest（引用形态实例由宿主解析发布仓库后缓存）。
- * config 只存 {capabilityId, version, contentHash} 引用时不再受 64KiB 配置上限约束。
- */
+/** For display/port projection only. The executor separately verifies the fixed version. */
 export function readCompositeInstanceManifest(shape: {
   props: { config?: string }
   meta?: unknown
 }): CompositeManifest | null {
-  const embedded = readCompositeManifest(shape.props.config)
-  if (embedded) return embedded
+  const binding = readCompositeCanvasBinding(shape.props.config, shape.meta)
+  if (binding?.kind === 'inline') return binding.manifest
+  if (binding?.kind !== 'reference') return null
   const cached = (shape.meta as Record<string, unknown> | undefined)?.compositeManifest
   if (!cached) return null
   const result = parseCompositeManifest(cached)
-  return result.ok ? result.manifest : null
+  if (!result.ok ||
+    result.manifest.capabilityId !== binding.ref.capabilityId ||
+    result.manifest.version !== binding.ref.version
+  ) return null
+  return result.manifest
 }
 
-/** 实例 config 中的固定版本引用（W3）；内嵌 manifest 形态返回 null。 */
-export function readCompositeInstanceRef(
-  config: string | undefined
-): { capabilityId: string; version: string; contentHash?: string } | null {
-  if (!config) return null
-  try {
-    const parsed = JSON.parse(config) as {
-      manifest?: unknown
-      ref?: { capabilityId?: unknown; version?: unknown; contentHash?: unknown }
-      capabilityId?: unknown
-      version?: unknown
-      contentHash?: unknown
-    }
-    if (parsed.manifest) return null
-    const ref = parsed.ref ?? parsed
-    if (typeof ref.capabilityId !== 'string' || typeof ref.version !== 'string') return null
-    return {
-      capabilityId: ref.capabilityId,
-      version: ref.version,
-      ...(typeof ref.contentHash === 'string' ? { contentHash: ref.contentHash } : {})
-    }
-  } catch {
-    return null
-  }
+/** Instance config, not the display cache, identifies a fixed reference. */
+export function readCompositeInstanceRef(config: string | undefined): CompositeInstanceRef | null {
+  const binding = readCompositeInstanceConfig(config)
+  return binding?.kind === 'reference' ? binding.ref : null
 }
 
 function readExtraValues(meta: CompositeProjectionShape['meta']): Record<string, unknown> {
@@ -152,6 +126,7 @@ function legacyMediaValue(shape: CompositeProjectionShape): RawNodeOutputs[strin
  * 保证旧发布版本和已绑定实例的运行结果不变。
  */
 export function projectCompositeOutputs(shape: NodeShape | CompositeProjectionShape): RawNodeOutputs {
+  if (shape.meta?.compositeResultStale === true) return {}
   const runtime = readCompositeInstanceManifest(shape)
   if (!runtime) return {}
   const status = readStoredNodeRunStatus(shape.meta?.nodeRun)

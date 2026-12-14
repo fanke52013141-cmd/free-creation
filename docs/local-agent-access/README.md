@@ -1,43 +1,36 @@
-# 本地外部 Agent 接入：当前入口与状态
+# 本地外部接入：现行入口、权威与证据
 
-> 当前口径（2026-11-26，基线 `8c5c155e`）：GUI／CLI／MCP 业务能力一致是持续维护目标，不代表所有动作均已验收。操作与节点清单的机器真值是 [`generated/contracts.json`](./generated/contracts.json)，运行时枚举以 `capability.list` 为准；本文不手写数量。
+> 2026-12-14 核对开发候选。GUI／CLI／MCP 的业务能力一致是持续维护要求，不等于每个动作均已在真实环境验收。
 
-## 权威与阅读顺序
+| 要完成什么 | 优先看哪里 | 不要从这里推定 |
+| --- | --- | --- |
+| 启动 CLI 或 MCP、建图、执行、读取结果 | [外部调用指南](./EXTERNAL_AGENT_SKILL.md) | 查到已登记工具不代表目标实例、版本、授权、桌面及供应商已可用。 |
+| 查当前运行实例认得的操作 | `app.status`、`capability.list`；节点查 `node.type.list/get`，已发布节点流查 `composite.search/get` | MCP `core` 的直达工具只是第一个入口，未直出不等于未注册。 |
+| 查这个源码提交的精确契约 | [生成操作和节点契约](./generated/contracts.json) | 源码与本机运行的旧安装包不必相同；版本/权限与依赖须另核对。 |
+| 确认有哪些业务动作需要映射 | [生成动作清单](./generated/action-inventory.json)、[人工映射和排除理由](./action-coverage.json) | 动作分母、可见工具数量、服务级回归数和真实三入口通过数不是同一指标。 |
+| 变更业务、Schema 或兼容性 | [一致性规范](../../AGENT_PARITY_SPEC.md)、[接入规范](../../AGENT_ACCESS_SPEC.md)与[一致性铁律](./65-AGENT-PARITY-IRON-RULE.md) | 静态门禁通过不替代三入口实测、失败与恢复验证。 |
+| 查真实支持和仍未验的范围 | [节点流专项](./76-node-flow-reliability-2026-12-14.md)、[测试计划](./66-parity-test-plan.md)、[历史证据索引](./evidence/INDEX.md) | 较早交付、不同提交/宿主的试验不能汇作当前整体验收。 |
 
-| 文件 | 用途 |
-| --- | --- |
-| [一致性规范](../../AGENT_PARITY_SPEC.md) | 完整目标、三个入口同源、后续功能同包维护与发布要求 |
-| [本地外部接入规范](../../AGENT_ACCESS_SPEC.md) | 边界、架构、协议、版本、运行、保存、导出与本地安全 |
-| [能力矩阵](./02-capability-matrix.md) | 业务动作与节点适配的说明；当前可调用集合以机器契约为准 |
-| [同步维护与强制门禁](./03-change-enforcement.md) | 如何避免桌面功能改了、Agent 接入没有跟着改 |
-| [完整开发计划](./15-gui-cli-mcp-parity-plan.md) | 现状、架构、多画布、F0–F10 落地与验收 |
-| [节点动作计划](./16-node-action-coverage.md) | 每个节点必须接入的编辑、执行、结果和专有动作 |
-| [详细测试计划](./66-parity-test-plan.md) | 分层验收、必测场景、故障/人工/付费专项与发布判据 |
+## 如何把能力跑通
 
-## 当前已实现的主路径
+- **普通画布**打开项目并读取版本，必要时走建图预览、真人确认落画布，从 `node.execute` 取得任务号，查 `run.get/wait` 和 `output.get`。
+- **已发布独立节点流**使用 `composite.execute` 返回的 runId 查 `composite.execute.wait` / `composite.run.get`。成本确认和人工决定是两道门；无活动画布可以运行，但确需人工时依然由应用主进程显示本机确认。画布实例和受父 Agent Flow 管理的子运行遵守各自权限及续接路径。
+- **兼容边界**：不新增基础操作 ID。分页 `offset`、公开映射 `afterInternal`、等待/部分输出/失败定位是加性能力；固定老严格 Schema 的客户端应重新取契约。旧运行及旧清单不重写，不得静默删除新字段让旧程序执行。详见[调用指南版本节](./EXTERNAL_AGENT_SKILL.md#5-发布版本与兼容)。
+- **传输区分**：CLI、MCP stdio 与带本机鉴权的 SSE 已实现，均走应用的本地业务桥；没有应用 REST 或 MCP Streamable HTTP 接口。
 
-- **统一契约与入口**：Operation Registry、main Dispatcher、CLI 与 MCP stdio/SSE 适配均已实现；三者派生同一操作目录。应用 REST HTTP API 仍未实现，也不是本目标前提。
-- **项目与传输**：项目查询、新建、打开、元数据修改、保存、重命名、复制、预检删除、导出，以及 `project.import` / `project.importStructure` / `library.import` / `library.export` 已实现。包路径、重映射、凭据剥离、事务与失败边界见[包传输台账](./24-transfer-delivery.md)。
-- **画布与节点**：`graph.get` / `graph.patch` / `graph.validate`、节点创建/读取/更新/删除/连线、`node.execute`、运行查询/等待/取消/核对、输出读取与布局操作已接入；逐节点、逐动作的可用性仍以机器契约和验收记录为准。
-- **Agent Flow 与状态机**：`flowAgent.*`、`flowGraph.*`、`flowGraphDefinition.*`、`humanTask.*` 已接入；`flowStateMachine.submitEvent` / `flowStateMachine.get` 已实现，外部事件与 GUI 提交按钮写入同一待处理事件，不能直接设置状态；外部人工事件需桌面确认。
-- **headless 节点流**：`composite.execute` 等独立路径已实现，不依赖项目或画布实例；`inputs` 使用 `in-<id>`，`outputs` / `outputValues` / `resubmit` 使用 `out-<id>`，旧裸 id 仅读取兼容。`composite.run.submitHuman` / `composite.run.resubmit` 属于人工决定，需目标项目在桌面打开并人工确认。
+## 验收证据如何读
 
-## 交付与证据
+| 证据级别 | 证明什么 | 不证明什么 |
+| --- | --- | --- |
+| 源码、机器契约与门禁 | 已注册操作及字段、声明一致性、动作映射、已检查日志范围 | 真正运行、原生交互、账号和供应商可用 |
+| 生产 handler、SQLite、tldraw、可控桌面桥/模拟网关 | 运行、等待、事务、边界错误、产物投影在隔离环境中的实际逻辑 | 原生跨进程、真人点击、供应商扣费 |
+| 独立 CLI/MCP stdio 进程 | 对相应构建的协议发现、Schema 及试过的输入前置 | 应用所有业务跨本机 Unix socket／Windows 命名管道端到端可用 |
+| 原生桌面专项、安装矩阵、真实供应商 | 只覆盖相同构建、系统、账号和已验证场景 | 不能用别的版本、供应商或开发证据代签 |
 
-| 主题 | 记录 |
-| --- | --- |
-| A0+A1 最小包 | [05 交付台账](./05-a0-a1-minimal-delivery.md) |
-| 桌面项目操作 | [06 台账](./06-a1-1-desktop-projects.md) |
-| 图与节点访问 | [18 台账](./18-graph-access-delivery.md)、[19 运行台账](./19-run-access-delivery.md) |
-| 资源库与包传输 | [23 台账](./23-library-delivery.md)、[24 台账](./24-transfer-delivery.md) |
-| Flow Agent | [28 台账](./28-flow-agents-delivery.md)、[29 命令台账](./29-flow-commands-delivery.md)、[40 运行台账](./40-flow-agent-run-delivery.md)、[41 构建台账](./41-flow-agent-build-delivery.md) |
-| 三入口门禁 | [33 台账](./33-three-entry-parity-gate.md) |
-| 历史能力快照 | [14 号文件](./14-current-capabilities.md)仅保留 2026-11-07 时点内容，不得作为现状 |
+本次节点流专项在开发范围验证；环境对 Unix socket bind 有限制，未完成原生 Electron 桌面传输、Windows 安装、正式授权、GPU 或真实费用验证，不标成已通过。
 
-## 维护规则
+## 历史，保留不替代现行
 
-1. 一份公共业务契约承载 UI、MCP、CLI 以及可选 HTTP；不建设第二份画布或独立 headless 运行器。
-2. 新增 GUI 业务能力必须同包提供 CLI/MCP 契约、实现与验证；不得只新增 `planned` 声明便发布 GUI 功能。
-3. 模型媒体任务复用现有命令账本、租约、固定资产和 unknown 核对；交互型或高风险能力逐项验收。
-4. 接入影响检查、Registry 完整性、生成文件一致性、版本差异、桌面一致性和失败恢复形成发布门禁。
-5. 文档登记、静态门禁和测试数量都不能替代真实用户路径、真实传输、真实模型或安装包验收。
+- [02 能力矩阵](./02-capability-matrix.md)、[03 门禁设计](./03-change-enforcement.md)、[15 开发计划](./15-gui-cli-mcp-parity-plan.md)和[16 节点动作规划](./16-node-action-coverage.md)保留早期阶段、故障和迁移依据；当前完整动作以机器清单及映射为准。
+- [14 能力快照](./14-current-capabilities.md)是 2026-11-07 的记录。历史交付按主题查看：[A0+A1](./05-a0-a1-minimal-delivery.md)、[图与运行](./18-graph-access-delivery.md)、[资源包传输](./24-transfer-delivery.md)、[Flow 命令](./29-flow-commands-delivery.md)、[三入口门禁](./33-three-entry-parity-gate.md)。
+- 保留 [62 人工 runbook](./62-manual-runbook.md) 的原试验范围；新调用按现行指南的幂等、确认、失败/未知规则，不按旧请求样例原封照发。

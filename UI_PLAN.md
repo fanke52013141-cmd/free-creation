@@ -1,4 +1,4 @@
-> 历史文档：本文已过期，仅供历史参考。当前状态以 AGENTS.md、NODE_CONTRACT_SPEC.md、docs/optimization-ledger.md 及源码为准（2026-10-05 标注）。
+> 历史文档：保留 2026-08-31 的诊断与提案，不作为现行开发或验收清单。当前界面规范从 [界面规范索引](docs/UI_DESIGN_GUIDE.md) 和 [节点 UI 现行规范](docs/NODE_UI_STANDARD.md) 查阅；业务契约另见 [节点输入输出规范](NODE_CONTRACT_SPEC.md)。
 
 # Canvas Studio UI 整体优化方案
 

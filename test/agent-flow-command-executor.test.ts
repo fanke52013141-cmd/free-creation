@@ -249,7 +249,7 @@ describe('manual/Agent command shared executor parity', () => {
       } finally {
         release()
       }
-      expect(await running).toEqual({ status: 'skipped', reason: '已取消' })
+      expect(await running).toEqual({ status: 'skipped', reason: '已取消', cancelled: true })
       expect(f.spy).not.toHaveBeenCalled()
       expect(f.target.meta.nodeRun).toMatchObject({ status: 'cancelled' })
       expect(useResourceQueue.getState().tasks).toHaveLength(0)

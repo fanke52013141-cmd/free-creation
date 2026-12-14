@@ -429,6 +429,17 @@ export interface FlowGraphError {
   nodeId?: string
   message: string
 }
+// Public validation transports preserve the error code and locator even for large graphs.
+export const FLOW_GRAPH_ERROR_MESSAGE_LIMIT = 512
+export const FLOW_GRAPH_ERROR_LIMIT = 64
+export function projectFlowGraphErrors(errors: readonly FlowGraphError[]): FlowGraphError[] {
+  return errors.slice(0, FLOW_GRAPH_ERROR_LIMIT).map((error) => ({
+    ...error,
+    message: error.message.length > FLOW_GRAPH_ERROR_MESSAGE_LIMIT
+      ? error.message.slice(0, FLOW_GRAPH_ERROR_MESSAGE_LIMIT - 1) + '…'
+      : error.message
+  }))
+}
 export type FlowGraphValidation = { ok: true } | { ok: false; errors: FlowGraphError[] }
 
 /** 邻接表（data + control 边都构成依赖）。 */
@@ -726,9 +737,6 @@ export function validateFlowGraph(
   const adj = adjacency(graph)
   const nodeById = new Map(graph.nodes.map((node) => [node.nodeId, node]))
   const catalog = options.catalog ?? buildCapabilityCatalog()
-  const availableCapabilities = catalog
-    .map((descriptor) => `${descriptor.capabilityRef.id}@${descriptor.capabilityRef.version}`)
-    .join(', ')
 
   if (graph.exits.includes(graph.entry))
     errors.push({ code: 'ENTRY_IS_EXIT', nodeId: graph.entry, message: 'Entry must not also be an exit' })
@@ -748,7 +756,7 @@ export function validateFlowGraph(
       errors.push({
         code: 'CAPABILITY_UNKNOWN',
         nodeId: node.nodeId,
-        message: `Unknown capability ${ref ? `${ref.id}@${ref.version}` : '(missing)'} (available: ${availableCapabilities})`
+        message: `Unknown capability ${ref ? `${ref.id}@${ref.version}` : '(missing)'}. Check the capability catalog for available versions.`
       })
       continue
     }

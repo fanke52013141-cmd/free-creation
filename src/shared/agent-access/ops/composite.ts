@@ -2,6 +2,18 @@ import { HumanTaskValueSchema } from '../../agent-flow/node-contracts'
 import { z } from 'zod'
 import { compositeManifestSchema, compositeVersionSchema } from '../../composite/manifest'
 
+const compositeWaitingFor = z
+  .object({
+    internalNodeId: z.string().min(1).max(120),
+    reason: z.enum(['HUMAN_INPUT_REQUIRED', 'HUMAN_INPUT_SUBMITTED']),
+    revision: z.number().int().positive(),
+    state: z.enum(['open', 'satisfied']),
+    outputType: z.enum(['text', 'json', 'image', 'video']).optional(),
+    portId: z.string().max(120).optional()
+  })
+  .strict()
+  .optional()
+
 export const COMPOSITE_WAIT_MAX_TIMEOUT_MS = 300_000
 
 const capabilityId = z.string().min(1).max(80)
@@ -46,12 +58,13 @@ export const COMPOSITE_OPERATIONS = {
     idempotent: true,
     destructive: false,
     cost: 'none',
-    description: '按名称/ID/标签搜索已发布的组合能力；返回摘要与固定版本，不含内部图',
+    description: '按名称/ID/标签搜索已发布节点流，纯草稿不在结果中；可按 limit/offset 翻页，total 是本页条数；返回固定版本摘要，不含内部图',
     input: z
       .object({
         query: z.string().max(200).optional(),
         includeArchived: z.boolean().optional(),
-        limit: z.number().int().min(1).max(200).optional()
+        limit: z.number().int().min(1).max(200).optional(),
+        offset: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER).optional()
       })
       .strict()
   },
@@ -149,7 +162,7 @@ export const COMPOSITE_OPERATIONS = {
     idempotent: true,
     destructive: false,
     cost: 'none',
-    description: '读取一次组合运行的状态与内部步骤（固定版本、产物归属、失败原因）',
+    description: '读取一次组合运行的状态与内部步骤（固定版本、产物归属、失败原因）；部分完成标记 partial，失败的可用值仅在 partialOutputs 中供核查',
     input: z.object({ runId: z.string().min(1).max(120) }).strict()
   },
   'composite.run.list': {
@@ -191,7 +204,7 @@ export const COMPOSITE_OPERATIONS = {
     // server 在读取请求前的默认窗口也覆盖 300s 长轮询；client 使用实际 timeoutMs+30s。
     responseTimeoutMs: COMPOSITE_WAIT_MAX_TIMEOUT_MS + 30_000,
     description:
-      '阻塞等待 accepted/running 的 headless 运行变化；到达终态、waiting-input 或超时立即返回当前状态、公开输出与失败原因。waiting-input 需先 submitHuman/resume 后再次等待。outputs 以带前缀的公开输出端口为键（out-<id>，与画布一致）',
+      '阻塞等待 accepted/running 的 headless 运行变化；到达终态、waiting-input 或超时立即返回当前状态、公开输出与失败原因。waiting-input 可查看 waitingFor；人工提交通过后按运行归属继续。outputs 用 out-<id>；completed 且 partial=true 表示必填输出已交付但有分支失败，failed 的可用值只在 partialOutputs 中供核查',
     input: z
       .object({
         runId: z.string().min(1).max(120),
@@ -232,7 +245,7 @@ export const COMPOSITE_OPERATIONS = {
     destructive: false,
     cost: 'possible',
     description:
-      '续跑等待人工的节点流运行：消费已满足的人工提交，跳过已完成步骤（保护已付费任务），从等待节点继续；仅 waiting-input 可续跑；返回 runId，终态经 composite.run.get 读取',
+      '续跑等待人工的节点流运行：消费已满足的人工提交，跳过已完成步骤（保护已付费任务），从等待节点继续；需已满足的等待；重启后的 interrupted 仅在无未核对副作用时可恢复。父 Agent Flow 控制的运行须从父流程继续。返回原 runId，终态经 composite.run.get 读取',
     input: z.object({ runId: z.string().min(1).max(120) }).strict()
   },
   'composite.run.resubmit': {
@@ -418,7 +431,7 @@ export const COMPOSITE_OUTPUTS = {
     .strict(),
   'composite.version.list': z.array(z.unknown()),
   'composite.run.get': z
-    .object({ run: z.unknown(), steps: z.array(z.unknown()) })
+    .object({ run: z.unknown(), steps: z.array(z.unknown()), waitingFor: compositeWaitingFor })
     .strict()
     .nullable(),
   'composite.run.list': z.array(z.unknown()),
@@ -445,13 +458,19 @@ export const COMPOSITE_OUTPUTS = {
         'unknown'
       ]),
       outputs: z.record(z.string(), z.unknown()).optional(),
+      /** Only completed required outputs are formal; partial is a branch warning. */
+      partial: z.literal(true).optional(),
+      /** Failed run: inspection only, never an implicit downstream delivery. */
+      partialOutputs: z.record(z.string(), z.unknown()).optional(),
       reason: z.string().optional(),
+      waitingFor: compositeWaitingFor,
       failure: z
         .object({
           code: z.string(),
           phase: z.string(),
           nodeId: z.string().optional(),
-          portId: z.string().optional()
+          portId: z.string().optional(),
+          publicPortId: z.string().max(120).optional()
         })
         .strict()
         .optional(),

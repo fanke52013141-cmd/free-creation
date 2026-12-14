@@ -1,6 +1,8 @@
 import { graphCanvasVersion } from '../src/main/agent-flow/graph-canvas-version'
 // P5 外部 FlowGraph 建图宿主：proposeGraph/previewGraph/discardGraph/listGraphPreviews。
 // 复用 flow_builds（source=graph）+ committed/CAS；接收外部已生成图，不调模型、不写画布。
+import { createHash } from 'node:crypto'
+import { canonicalCompositeJson, type CompositeManifest } from '../src/shared/composite/manifest'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import Database from 'better-sqlite3'
 import { migrateDatabase } from '../src/main/store/db-migrations'
@@ -394,18 +396,24 @@ describe('P5.3 flowGraph.authorize / confirm（落画布 CAS 与核对）', () =
     } as const
     f.db.prepare("INSERT INTO composite_capabilities (id,name,description,tags,latest_version,archived,created_at,updated_at) VALUES (?,?,?,'[]',?,0,0,0)")
       .run('upgrade-cap', '升级组合', '', '1.1')
-    for (const [version, text, digest] of [['1.0', 'v1', 'a'.repeat(64)], ['1.1', 'v2', 'b'.repeat(64)]] as const) {
-      f.db.prepare('INSERT INTO composite_versions (capability_id,version,manifest,content_hash,published_at,published_by) VALUES (?,?,?,?,0,\'test\')')
-        .run('upgrade-cap', version, JSON.stringify({ ...manifest, version, graph: { ...manifest.graph, nodes: [{ ...manifest.graph.nodes[0], text }] } }), digest)
+    const versions = (['1.0', '1.1'] as const).map((version, index) => {
+      const snapshot: CompositeManifest = {
+        ...manifest, version, inputs: [...manifest.inputs].map((port) => ({ ...port, targets: [...port.targets] })),
+        outputs: [...manifest.outputs],
+        graph: { edges: [], nodes: [{ ...manifest.graph.nodes[0], text: index === 0 ? 'v1' : 'v2' }] }
+      }
+      return {
+        capabilityId: snapshot.capabilityId, version, manifest: snapshot,
+        contentHash: createHash('sha256').update(canonicalCompositeJson(snapshot)).digest('hex'),
+        publishedAt: 0
+      }
+    })
+    for (const { version, manifest: snapshot, contentHash } of versions) {
+      f.db.prepare(`INSERT INTO composite_versions
+        (capability_id,version,manifest,content_hash,published_at,published_by) VALUES (?,?,?,?,0,'test')`)
+        .run('upgrade-cap', version, JSON.stringify(snapshot), contentHash)
     }
-    catalogOverrides.versions = (['1.0', '1.1'] as const).map((version, index) => ({
-      capabilityId: 'upgrade-cap',
-      version,
-      manifest: { ...manifest, version, graph: { ...manifest.graph, nodes: [{ ...manifest.graph.nodes[0], text: index === 0 ? 'v1' : 'v2' }] } },
-      contentHash: index === 0 ? 'a'.repeat(64) : 'b'.repeat(64),
-      publishedAt: 0,
-      publishedBy: 'test'
-    }))
+    catalogOverrides.versions = versions
     const graph = FlowGraphSchema.parse({
       ...seqGraph,
       nodes: [...seqGraph.nodes.slice(0, 2), {
@@ -453,7 +461,7 @@ describe('P5.3 flowGraph.authorize / confirm（落画布 CAS 与核对）', () =
     // Key order intentionally differs from the compiler: committed compares
     // canonical business config, not incidental JSON serialization order.
     upgraded.props.config = JSON.stringify({
-      version: '1.1', capabilityId: 'upgrade-cap', contentHash: 'b'.repeat(64)
+      version: '1.1', capabilityId: 'upgrade-cap', contentHash: versions[1].contentHash
     })
     const coordinator = store[proposed.coordinatorNodeId]
     const coordinatorConfig = JSON.parse(coordinator.props.config as string)

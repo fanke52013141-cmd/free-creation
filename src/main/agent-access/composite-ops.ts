@@ -1,15 +1,18 @@
 import { DesktopAccessError } from './desktop'
 import { unpackAndArchiveComposite } from './composite-unpack-ops'
 import type { CompositeManifest } from '../../shared/composite/manifest'
-import { validateCompositeManifest, validateCompositePublication } from '../../shared/composite/validate'
+import { validateCompositeManifest } from '../../shared/composite/validate'
 import { CompositePublishError } from '../../shared/composite/errors'
-import { readCompositeManifest } from '../../shared/composite/outputs'
+import { readCompositeCanvasBinding } from '../../shared/composite/instance-config'
 import { compositeRuntimeVersion } from '../../shared/composite/manifest'
 import { planCompositeUpgrade, type CompositeConnectedPort } from '../../shared/composite/upgrade'
 import type { CompositeReferenceReport } from '../../shared/composite/types'
 import * as projects from '../store/projects.repo'
 import {
   archiveCompositeCapability,
+  compositeInstanceHasActiveRun,
+  compositeVersionIntact,
+  getVerifiedCompositeVersion,
   deleteCompositeCapability,
   getCompositeCapability,
   getCompositeDraft,
@@ -18,9 +21,10 @@ import {
   listCompositeVersions,
   listNestedCompositeReferences,
   publishCompositeVersion,
-  saveCompositeDraft
+  saveCompositeDraft,
+  validateStoredCompositePublication
 } from '../store/composite.repo'
-import { getCompositeRun, listCompositeRuns, countCompositeRunsForCapability } from '../store/composite-run.repo'
+import { getCompositeRun, listCompositeRuns, countCompositeRunsForCapability, projectCompositeWaitingFor } from '../store/composite-run.repo'
 import type { CompositeRunRecord } from '../store/composite-run.repo'
 
 interface CompositeOperationContext {
@@ -69,7 +73,9 @@ export function normalizeCompositeOutputPortId(
  * Manifest-aware run output projection. Current storage keys are bare declared ids;
  * canonical out- keys are accepted only as an unambiguous legacy fallback.
  */
-export function projectCompositeRunRecord(run: CompositeRunRecord): CompositeRunRecord {
+export function projectCompositeRunRecord(
+  run: CompositeRunRecord
+): CompositeRunRecord & { partialOutputs?: Record<string, unknown> } {
   if (run.outputValues === null && run.outputSummary.length === 0) return run
   const version = getCompositeVersion(run.capabilityId, run.capabilityVersion)
   if (!version || version.contentHash !== run.contentHash) {
@@ -123,6 +129,11 @@ export function projectCompositeRunRecord(run: CompositeRunRecord): CompositeRun
       : output.type
     return [{ portId: publicId, kind }]
   })
+  if (run.status === 'failed') {
+    // Keep incomplete records readable without making legacy clients treat them
+    // as formal outputs (outputValues remains reserved for completed records).
+    return { ...run, outputSummary, outputValues: null, partialOutputs: outputValues }
+  }
   return { ...run, outputSummary, outputValues }
 }
 
@@ -186,24 +197,32 @@ export function previewCompositeUpgrade(
   if (!node) throw new DesktopAccessError('NODE_NOT_FOUND', false, nodeId.slice(0, 60))
   if (node.type !== 'composite')
     throw new DesktopAccessError('INVALID_INPUT', false, 'target-node-is-not-composite')
-  const previous = readCompositeManifest(
-    typeof node.params.config === 'string' ? node.params.config : ''
-  ) ?? readInstanceManifestMeta(node.meta)
-  if (!previous)
+  const config = typeof node.params.config === 'string' ? node.params.config : undefined
+  const binding = readCompositeCanvasBinding(config, node.meta)
+  const reference = binding?.kind === 'reference' ? binding.ref : null
+  const fixed = reference
+    ? getVerifiedCompositeVersion(reference.capabilityId, reference.version)
+    : null
+  const previous = binding?.kind === 'inline' ? binding.manifest : fixed?.manifest
+  if (!previous || (reference?.contentHash !== undefined && reference.contentHash !== fixed?.contentHash))
     throw new DesktopAccessError('STORAGE_INCONSISTENT', true, 'composite-instance-manifest')
-  // 预检也走发布校验：下一版本本身不合法时直接返回问题，而不是给出可升级假象。
-  const validation = validateCompositeManifest(next)
-  if (!validation.ok) {
-    return {
-      previousVersion: previous.version,
-      nextVersion: next.version,
-      ok: false,
-      issues: validation.issues,
-      impact: null,
-      previousManifest: previous,
-      nextManifest: next
-    }
-  }
+
+  const block = (
+    code: string, path: string, message: string
+  ): ReturnType<typeof previewCompositeUpgrade> => ({
+    previousVersion: previous.version,
+    nextVersion: next.version,
+    ok: false as const,
+    issues: [{ code, path, message }],
+    impact: null,
+    previousManifest: previous,
+    nextManifest: next
+  })
+  if (previous.capabilityId !== next.capabilityId)
+    return block('COMPOSITE_CAPABILITY_MISMATCH', 'capabilityId', '只能切换当前节点流的已发布版本，不能替换成另一项能力。')
+  if (compositeInstanceHasActiveRun(projectId, nodeId))
+    return block('RESOURCE_BUSY', 'runtime', '节点流还在运行或等待输入，请先结束本次运行再切换版本。')
+
   const plan = planCompositeUpgrade(previous, next, connectedPorts(projectId, nodeId, previous))
   return {
     previousVersion: previous.version,
@@ -216,79 +235,58 @@ export function previewCompositeUpgrade(
   }
 }
 
-/** 引用形态实例把快照缓存在 meta.compositeManifest（config 只存固定版本引用）。 */
-function readInstanceManifestMeta(meta: unknown): CompositeManifest | null {
-  const cached = (meta as Record<string, unknown> | undefined)?.compositeManifest
-  if (!cached) return null
-  const result = validateCompositeManifest(cached)
-  return result.ok ? (cached as CompositeManifest) : null
-}
-
 /**
- * 引用检查（W3，GUI/CLI/MCP 共用）：扫描全部项目画布的节点流实例
- * （内嵌 manifest 与固定版本引用两种形态）+ 其他能力发布版本的嵌套依赖。
- * 归档不阻断引用（已绑定实例按固定版本继续运行）；物理删除前必须无引用。
+ * References must match the interpretation used by the executor and unpacker.
+ * A project that cannot be inspected is not proof that a version is unreferenced.
  */
 export function findCompositeReferences(capabilityId: string): CompositeReferenceReport {
   const projectInstances: CompositeReferenceReport['projectInstances'] = []
   for (const meta of projects.listProjects()) {
-    const file = projects.openProject(meta.id)
-    if (!file) continue
+    const file = projects.inspectProjectForCompositeMutation(meta.id)
+    if (!file) throw new DesktopAccessError('STORAGE_INCONSISTENT', true, 'project-unreadable')
     for (const node of file.nodes) {
       if (node.type !== 'composite') continue
-      const config = typeof node.params.config === 'string' ? node.params.config : ''
-      const embedded = readCompositeManifest(config)
-      if (embedded) {
-        if (embedded.capabilityId === capabilityId) {
-          projectInstances.push({
-            projectId: meta.id,
-            projectName: meta.name,
-            nodeId: node.id,
-            version: embedded.version
-          })
-        }
-        continue
-      }
-      let ref: { capabilityId?: unknown; version?: unknown } = {}
-      try {
-        ref = JSON.parse(config) as typeof ref
-      } catch {
-        continue
-      }
-      if (ref.capabilityId === capabilityId) {
-        const cached = readInstanceManifestMeta(node.meta)
+      const binding = readCompositeCanvasBinding(
+        typeof node.params.config === 'string' ? node.params.config : undefined, node.meta
+      )
+      if (!binding) throw new DesktopAccessError('STORAGE_INCONSISTENT', true, 'invalid-instance')
+      const identity = binding.kind === 'inline' ? binding.manifest : binding.ref
+      if (identity.capabilityId === capabilityId) {
         projectInstances.push({
           projectId: meta.id,
           projectName: meta.name,
           nodeId: node.id,
-          version: typeof ref.version === 'string' ? ref.version : (cached?.version ?? '')
+          version: identity.version
         })
       }
     }
   }
-  return {
-    capabilityId,
-    projectInstances,
-    nestedVersions: listNestedCompositeReferences(capabilityId)
+  try {
+    return { capabilityId, projectInstances, nestedVersions: listNestedCompositeReferences(capabilityId) }
+  } catch (error) {
+    if (error instanceof SyntaxError || (error instanceof Error && error.message === 'PUBLISHED_COMPOSITE_UNREADABLE'))
+      throw new DesktopAccessError('STORAGE_INCONSISTENT', true, 'published-composite-unreadable')
+    throw error
   }
 }
 
-/** 物理删除（W3）：与 GUI 同一引用检查；存在引用时拒绝且不改动任何数据。 */
+/** Publish and physical delete acquire the same SQLite write lock before checking references. */
 export function deleteCompositeCapabilityChecked(capabilityId: string): { capabilityId: string; deleted: boolean } {
-  if (!getCompositeCapability(capabilityId))
-    throw new DesktopAccessError('NOT_FOUND', false, 'capability')
-  const references = findCompositeReferences(capabilityId)
-  const instanceCount = references.projectInstances.length
-  const nestedCount = references.nestedVersions.length
-  const runCount = countCompositeRunsForCapability(capabilityId)
-  if (instanceCount > 0 || nestedCount > 0 || runCount > 0) {
-    throw new DesktopAccessError(
-      'CAPABILITY_IN_USE',
-      false,
-      `instances:${instanceCount},nested:${nestedCount},runs:${runCount}`
-    )
-  }
-  const deleted = deleteCompositeCapability(capabilityId)
+  const deleted = deleteCompositeCapability(capabilityId, () => {
+    if (!getCompositeCapability(capabilityId))
+      throw new DesktopAccessError('NOT_FOUND', false, 'capability')
+    const references = findCompositeReferences(capabilityId)
+    const instanceCount = references.projectInstances.length
+    const nestedCount = references.nestedVersions.length
+    const runCount = countCompositeRunsForCapability(capabilityId)
+    if (instanceCount > 0 || nestedCount > 0 || runCount > 0) {
+      throw new DesktopAccessError(
+        'CAPABILITY_IN_USE',
+        false,
+        `instances:${instanceCount},nested:${nestedCount},runs:${runCount}`
+      )
+    }
+  }, (error) => error instanceof DesktopAccessError ? error.code : 'DELETE_FAILED')
   if (!deleted) throw new DesktopAccessError('STORAGE_INCONSISTENT', true, 'composite-delete')
   return { capabilityId, deleted }
 }
@@ -305,7 +303,8 @@ export async function runCompositeOperation(
       const items = listCompositeCapabilities({
         query: typeof input.query === 'string' ? input.query : undefined,
         includeArchived: input.includeArchived === true,
-        limit: typeof input.limit === 'number' ? input.limit : undefined
+        limit: typeof input.limit === 'number' ? input.limit : undefined,
+        ...(typeof input.offset === 'number' ? { offset: input.offset } : {})
       })
       return { total: items.length, items }
     }
@@ -319,7 +318,7 @@ export async function runCompositeOperation(
       const record = getCompositeVersion(capabilityId, version)
       if (!record) throw new DesktopAccessError('NOT_FOUND', false, 'published-version')
       const validation = validateCompositeManifest(record.manifest)
-      if (!validation.ok)
+      if (!validation.ok || !compositeVersionIntact(record))
         throw new DesktopAccessError('STORAGE_INCONSISTENT', true, 'manifest-invalid')
       return {
         capabilityId: record.capabilityId,
@@ -349,14 +348,11 @@ export async function runCompositeOperation(
       }
     }
     case 'composite.validate': {
-      return validateCompositePublication(input.manifest, {
-        getCapability: (id, version) => getCompositeVersion(id, version)?.manifest ?? null
-      })
+      return validateStoredCompositePublication(input.manifest)
     }
     case 'composite.publish': {
-      const manifest = validManifest(input.manifest)
       try {
-        const result = await publishCompositeVersion(manifest, {
+        const result = await publishCompositeVersion(input.manifest, {
           expectedRevision:
             typeof input.expectedRevision === 'number' ? input.expectedRevision : undefined
         })
@@ -390,7 +386,8 @@ export async function runCompositeOperation(
     case 'composite.run.get': {
       const record = getCompositeRun(String(input.runId ?? ''))
       if (!record) throw new DesktopAccessError('NOT_FOUND', false, 'composite-run')
-      return { ...record, run: projectCompositeRunRecord(record.run) }
+      const waitingFor = projectCompositeWaitingFor(record.run)
+      return { ...record, run: projectCompositeRunRecord(record.run), ...(waitingFor ? { waitingFor } : {}) }
     }
     case 'composite.run.list': {
       return listCompositeRuns(

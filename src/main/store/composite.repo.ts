@@ -1,11 +1,13 @@
+import { createHash } from 'node:crypto'
 import type { CompositeManifest } from '../../shared/composite/manifest'
 import type {
   CompositeCapabilitySummary,
   CompositeDraftRecord,
   CompositeVersionRecord
 } from '../../shared/composite/types'
-import { compositeContentHash, parseCompositeManifest } from '../../shared/composite/manifest'
-import { validateCompositePublication } from '../../shared/composite/validate'
+import { canonicalCompositeJson, compositeContentHash, parseCompositeManifest } from '../../shared/composite/manifest'
+import { validateCompositePublication, type CompositeValidationIssue, type CompositeValidationResult } from '../../shared/composite/validate'
+import { readCompositeInstanceConfig } from '../../shared/composite/instance-config'
 import { planCompositeUpgrade } from '../../shared/composite/upgrade'
 import { CompositePublishError, compositeErrorCode } from '../../shared/composite/errors'
 import { newSpanId, newTraceId } from '../../shared/observability'
@@ -77,37 +79,43 @@ function rowToDraft(row: DraftRow): CompositeDraftRecord {
   }
 }
 
-function assertPublishManifest(value: unknown): CompositeManifest {
-  // 已发布版本可同步读取，用于嵌套依赖环/深度/展开预算校验。
-  const getCapability = (capabilityId: string, version: string): CompositeManifest | null => {
-    const row = getDb()
-      .prepare('SELECT manifest FROM composite_versions WHERE capability_id = ? AND version = ?')
-      .get(capabilityId, version) as { manifest: string } | undefined
-    if (!row) return null
-    try {
-      return JSON.parse(row.manifest) as CompositeManifest
-    } catch {
-      return null
-    }
+function publicationFailure(issues: readonly CompositeValidationIssue[]): CompositePublishError {
+  return new CompositePublishError(
+    'PUBLISH_INVALID',
+    `组合契约无效：${issues.map((issue) => `[${issue.code}] ${issue.path}: ${issue.message}`).join('；')}`,
+    { issues }
+  )
+}
+
+/** Both adapters and the writer resolve exactly the same stored version, including its digest. */
+export function validateStoredCompositePublication(
+  manifest: unknown,
+  db = getDb()
+): CompositeValidationResult {
+  const versions = new Map<string, CompositeVersionRecord | null>()
+  const getCapabilityVersion = (id: string, version: string): CompositeVersionRecord | null => {
+    const key = JSON.stringify([id, version])
+    if (!versions.has(key)) versions.set(key, getVerifiedCompositeVersion(id, version, db))
+    return versions.get(key) ?? null
   }
-  const result = validateCompositePublication(value, {
-    getCapability,
-    hasCapability: (capabilityId, version) => getCapability(capabilityId, version) !== null
-  })
-  if (!result.ok) {
-    throw new CompositePublishError(
-      'PUBLISH_INVALID',
-      `组合契约无效：${result.issues.map((issue) => `[${issue.code}] ${issue.path}: ${issue.message}`).join('；')}`,
-      {
-        issues: result.issues.map((issue) => ({
-          code: issue.code,
-          path: issue.path,
-          message: issue.message
-        }))
-      }
-    )
+  return validateCompositePublication(manifest, { getCapabilityVersion })
+}
+
+/** Parse/normalize once, including optional undefined fields that SQLite JSON will drop. */
+function durablePublishManifest(value: unknown): CompositeManifest {
+  const parsed = parseCompositeManifest(value)
+  if (!parsed.ok)
+    throw publicationFailure(parsed.issues.map((issue) => ({ ...issue, code: 'MANIFEST_SCHEMA' })))
+  try {
+    const durable = JSON.parse(JSON.stringify(parsed.manifest))
+    const result = parseCompositeManifest(durable)
+    if (result.ok) return durable as CompositeManifest
+  } catch {
+    // Non-JSON values (for example a cycle inside defaultValue) must not become a partial version.
   }
-  return value as CompositeManifest
+  throw publicationFailure([
+    { code: 'MANIFEST_SCHEMA', path: '$', message: '组合契约必须能完整保存为 JSON' }
+  ])
 }
 
 function assertManifest(value: unknown): CompositeManifest {
@@ -120,6 +128,12 @@ function assertManifest(value: unknown): CompositeManifest {
   return result.manifest
 }
 
+function currentDraftRevision(id: string): number {
+  const row = getDb().prepare('SELECT revision FROM composite_drafts WHERE capability_id=?')
+    .get(id) as { revision: number } | undefined
+  return row?.revision ?? 0
+}
+
 function compareSemver(left: string, right: string): number {
   const a = left.split('.').map(Number)
   const b = right.split('.').map(Number)
@@ -130,96 +144,72 @@ function compareSemver(left: string, right: string): number {
   return 0
 }
 
-function upsertCapabilityRow(manifest: CompositeManifest, now: number): void {
-  const existing = getDb()
-    .prepare('SELECT * FROM composite_capabilities WHERE id = ?')
-    .get(manifest.capabilityId) as CapabilityRow | undefined
-  const tags = JSON.stringify(manifest.tags ?? [])
-  if (!existing) {
-    getDb()
-      .prepare(
-        `INSERT INTO composite_capabilities (id, name, description, tags, latest_version, archived, created_at, updated_at)
-         VALUES (?, ?, ?, ?, NULL, 0, ?, ?)`
-      )
-      .run(
-        manifest.capabilityId,
-        manifest.name,
-        manifest.description ?? '',
-        tags,
-        now,
-        now
-      )
-    return
-  }
-  getDb()
-    .prepare(
-      `UPDATE composite_capabilities SET name = ?, description = ?, tags = ?, updated_at = ? WHERE id = ?`
-    )
-    .run(manifest.name, manifest.description ?? '', tags, now, manifest.capabilityId)
+function upsertCapabilityRow(
+  manifest: CompositeManifest,
+  now: number,
+  publishing: boolean
+): void {
+  getDb().prepare(
+    `INSERT INTO composite_capabilities
+       (id, name, description, tags, latest_version, archived, created_at, updated_at)
+     VALUES (?, ?, ?, ?, NULL, 0, ?, ?)
+     ON CONFLICT(id) DO UPDATE SET
+       name=excluded.name, description=excluded.description, tags=excluded.tags, updated_at=excluded.updated_at
+     WHERE ? = 1 OR composite_capabilities.latest_version IS NULL`
+  ).run(manifest.capabilityId, manifest.name, manifest.description ?? '',
+    JSON.stringify(manifest.tags ?? []), now, now, publishing ? 1 : 0)
 }
 
-/** 保存草稿：同 capabilityId 覆盖，revision 自增；expectedRevision 用于并发保护。 */
+/** Read, compare and advance revision under one cross-process SQLite writer transaction. */
 export async function saveCompositeDraft(
   manifestInput: unknown,
   expectedRevision?: number
 ): Promise<CompositeDraftRecord> {
-  const manifest = assertManifest(manifestInput)
-  const now = Date.now()
-  const db = getDb()
-  const existing = db
-    .prepare('SELECT * FROM composite_drafts WHERE capability_id = ?')
-    .get(manifest.capabilityId) as DraftRow | undefined
-  const currentRevision = existing?.revision ?? 0
-  if (expectedRevision !== undefined && expectedRevision !== currentRevision) {
-    emitGatewayEvent(
-      'composite.draft.save_failed',
-      '节点流草稿修订冲突，保留原草稿',
-      { traceId: newTraceId(), spanId: newSpanId() },
-      {
-        phase: 'repository',
-        attributes: {
-          code: 'DRAFT_REVISION_CONFLICT',
-          capabilityId: manifest.capabilityId,
-          ...(expectedRevision === undefined ? {} : { expectedRevision })
-        }
+  const trace = { traceId: newTraceId(), spanId: newSpanId() }
+  let manifest: CompositeManifest | undefined
+  try {
+    const draft = assertManifest(manifestInput)
+    manifest = draft
+    const now = Date.now()
+    const db = getDb()
+    const revision = db.transaction(() => {
+      const currentRevision = currentDraftRevision(draft.capabilityId)
+      if (expectedRevision !== undefined && expectedRevision !== currentRevision) {
+        throw new CompositePublishError(
+          'DRAFT_REVISION_CONFLICT',
+          `草稿修订冲突：期望 ${expectedRevision}，当前 ${currentRevision}`,
+          { capabilityId: draft.capabilityId, expectedRevision, currentRevision }
+        )
       }
-    )
-    throw new CompositePublishError(
-      'DRAFT_REVISION_CONFLICT',
-      `草稿修订冲突：期望 ${expectedRevision}，当前 ${currentRevision}`,
-      {
-        capabilityId: manifest.capabilityId,
-        expectedRevision,
-        currentRevision
-      }
-    )
-  }
-  const revision = currentRevision + 1
-  upsertCapabilityRow(manifest, now)
-  db.prepare(
-    `INSERT INTO composite_drafts (capability_id, manifest, revision, updated_at)
-     VALUES (?, ?, ?, ?)
-     ON CONFLICT(capability_id) DO UPDATE SET
-       manifest = excluded.manifest, revision = excluded.revision, updated_at = excluded.updated_at`
-  ).run(manifest.capabilityId, JSON.stringify(manifest), revision, now)
-  emitGatewayEvent(
-    'composite.draft.saved',
-    '节点流草稿已保存',
-    { traceId: newTraceId(), spanId: newSpanId() },
-    {
+      const next = currentRevision + 1
+      upsertCapabilityRow(draft, now, false)
+      db.prepare(
+        `INSERT INTO composite_drafts (capability_id, manifest, revision, updated_at)
+         VALUES (?, ?, ?, ?)
+         ON CONFLICT(capability_id) DO UPDATE SET
+           manifest=excluded.manifest, revision=excluded.revision, updated_at=excluded.updated_at`
+      ).run(draft.capabilityId, JSON.stringify(draft), next, now)
+      return next
+    }).immediate()
+    emitGatewayEvent('composite.draft.saved', '节点流草稿已保存', trace, {
       phase: 'repository',
       attributes: {
-        capabilityId: manifest.capabilityId,
+        capabilityId: draft.capabilityId,
         revision,
         ...(expectedRevision === undefined ? {} : { expectedRevision })
       }
-    }
-  )
-  return {
-    capabilityId: manifest.capabilityId,
-    manifest,
-    revision,
-    updatedAt: now
+    })
+    return { capabilityId: draft.capabilityId, manifest: draft, revision, updatedAt: now }
+  } catch (error) {
+    emitGatewayEvent('composite.draft.save_failed', '节点流草稿未保存，保留原记录', trace, {
+      phase: 'repository',
+      attributes: {
+        code: compositeErrorCode(error, manifest ? 'DRAFT_SAVE_FAILED' : 'MANIFEST_SCHEMA'),
+        ...(manifest ? { capabilityId: manifest.capabilityId } : {}),
+        ...(expectedRevision === undefined ? {} : { expectedRevision })
+      }
+    })
+    throw error
   }
 }
 
@@ -261,167 +251,105 @@ export async function publishCompositeVersion(
     typeof publishedByOrOptions === 'string'
       ? { publishedBy: publishedByOrOptions }
       : publishedByOrOptions
-  const manifest = assertPublishManifest(manifestInput)
-  const contentHash = await compositeContentHash(manifest)
-  const db = getDb()
-  const traceId = newTraceId()
-  const spanId = newSpanId()
-  emitGatewayEvent(
-    'composite.publish.started',
-    '节点流发布开始',
-    { traceId, spanId },
-    {
-      phase: 'repository',
-      attributes: {
-        capabilityId: manifest.capabilityId,
-        version: manifest.version,
-        ...(options.expectedRevision === undefined
-          ? {}
-          : { expectedRevision: options.expectedRevision })
-      }
-    }
-  )
+  const trace = { traceId: newTraceId(), spanId: newSpanId() }
+  let manifest: CompositeManifest | undefined
+  const attributes = (): Record<string, string | number> => ({
+    ...(manifest ? { capabilityId: manifest.capabilityId, version: manifest.version } : {}),
+    ...(options.expectedRevision === undefined ? {} : { expectedRevision: options.expectedRevision })
+  })
+  const announce = (): void => emitGatewayEvent('composite.publish.started', '节点流发布开始', trace, {
+    phase: 'repository', attributes: attributes()
+  })
   try {
-    if (options.expectedRevision !== undefined) {
-      const draft = db
-        .prepare('SELECT * FROM composite_drafts WHERE capability_id = ?')
-        .get(manifest.capabilityId) as DraftRow | undefined
-      const currentRevision = draft?.revision ?? 0
-      if (currentRevision !== options.expectedRevision) {
+    const snapshot = durablePublishManifest(manifestInput)
+    manifest = snapshot
+    announce()
+    const contentHash = await compositeContentHash(snapshot)
+    const db = getDb()
+    // Hashing can yield; all reads that authorize writes occur strictly inside the same write lock.
+    const published = db.transaction(() => {
+      if (options.expectedRevision !== undefined) {
+        const currentRevision = currentDraftRevision(snapshot.capabilityId)
+        if (currentRevision !== options.expectedRevision) {
+          throw new CompositePublishError(
+            'DRAFT_REVISION_CONFLICT',
+            `草稿修订冲突：期望 ${options.expectedRevision}，当前 ${currentRevision}`,
+            { capabilityId: snapshot.capabilityId, version: snapshot.version,
+              expectedRevision: options.expectedRevision, currentRevision }
+          )
+        }
+      }
+
+      const existing = getCompositeVersion(snapshot.capabilityId, snapshot.version, db)
+      if (existing) {
+        if (existing.contentHash === contentHash && compositeVersionIntact(existing))
+          return { record: existing, created: false }
         throw new CompositePublishError(
-          'DRAFT_REVISION_CONFLICT',
-          `草稿修订冲突：期望 ${options.expectedRevision}，当前 ${currentRevision}`,
-          {
-            capabilityId: manifest.capabilityId,
-            version: manifest.version,
-            expectedRevision: options.expectedRevision,
-            currentRevision
-          }
+          'VERSION_IMMUTABLE',
+          `版本 ${snapshot.capabilityId}@${snapshot.version} 已发布且不可覆盖；请发布新版`,
+          { capabilityId: snapshot.capabilityId, version: snapshot.version,
+            existingHash: existing.contentHash, incomingHash: contentHash }
         )
       }
-    }
 
-    const now = Date.now()
-    const existing = db
-      .prepare('SELECT * FROM composite_versions WHERE capability_id = ? AND version = ?')
-      .get(manifest.capabilityId, manifest.version) as VersionRow | undefined
-    if (existing) {
-      if (existing.content_hash === contentHash) {
-        emitGatewayEvent(
-          'composite.publish.completed',
-          '节点流发布幂等返回，未新增版本',
-          { traceId, spanId },
-          {
-            phase: 'repository',
-            attributes: {
-              capabilityId: manifest.capabilityId,
-              version: manifest.version,
-              created: false
-            }
-          }
+      const latestVersion = getCompositeCapability(snapshot.capabilityId)?.latestVersion
+      if (latestVersion && compareSemver(snapshot.version, latestVersion) <= 0) {
+        throw new CompositePublishError(
+          'VERSION_NOT_NEWER',
+          `版本 ${snapshot.version} 不高于当前最新发布 ${latestVersion}；新版本必须递增`,
+          { capabilityId: snapshot.capabilityId, version: snapshot.version, latestVersion }
         )
-        return { record: rowToVersion(existing), created: false }
       }
-      throw new CompositePublishError(
-        'VERSION_IMMUTABLE',
-        `版本 ${manifest.capabilityId}@${manifest.version} 已发布且不可覆盖；请发布新的主版本`,
-        {
-          capabilityId: manifest.capabilityId,
-          version: manifest.version,
-          existingHash: existing.content_hash,
-          incomingHash: contentHash
-        }
-      )
-    }
 
-    const capability = db
-      .prepare('SELECT * FROM composite_capabilities WHERE id = ?')
-      .get(manifest.capabilityId) as CapabilityRow | undefined
-    if (
-      capability?.latest_version &&
-      compareSemver(manifest.version, capability.latest_version) <= 0
-    ) {
-      throw new CompositePublishError(
-        'VERSION_NOT_NEWER',
-        `版本 ${manifest.version} 不高于当前最新发布 ${capability.latest_version}；新版本必须递增`,
-        {
-          capabilityId: manifest.capabilityId,
-          version: manifest.version,
-          latestVersion: capability.latest_version
-        }
-      )
-    }
+      const validation = validateStoredCompositePublication(snapshot, db)
+      if (!validation.ok) throw publicationFailure(validation.issues)
 
-    if (capability?.latest_version &&
-        compareSemver(manifest.version.split('.')[0], capability.latest_version.split('.')[0]) === 0) {
-      const previous = getCompositeVersion(manifest.capabilityId, capability.latest_version)
-      if (previous) {
-        const { impact } = planCompositeUpgrade(previous.manifest, manifest, [])
-        if (impact.removedInputs.length || impact.removedOutputs.length ||
-            impact.typeChanged.length || impact.schemaChanged.length ||
-            impact.cardinalityChanged.length || impact.requiredChanged.length ||
-            impact.addedRequiredInputs.length) {
-          const message = '公开端口存在不兼容变更，请递增主版本号'
-          throw new CompositePublishError('PUBLISH_INVALID', message, {
-            capabilityId: manifest.capabilityId,
-            version: manifest.version,
-            latestVersion: capability.latest_version,
-            issues: [{ code: 'MAJOR_VERSION_REQUIRED', path: 'version', message }]
-          })
+      if (latestVersion && snapshot.version.split('.')[0] === latestVersion.split('.')[0]) {
+        const previous = getCompositeVersion(snapshot.capabilityId, latestVersion, db)
+        if (previous) {
+          const { impact } = planCompositeUpgrade(previous.manifest, snapshot, [])
+          if (impact.removedInputs.length || impact.removedOutputs.length ||
+              impact.typeChanged.length || impact.schemaChanged.length ||
+              impact.cardinalityChanged.length || impact.requiredChanged.length ||
+              impact.addedRequiredInputs.length) {
+            const message = '公开端口存在不兼容变更，请递增主版本号'
+            throw new CompositePublishError('PUBLISH_INVALID', message, {
+              capabilityId: snapshot.capabilityId,
+              version: snapshot.version,
+              latestVersion,
+              issues: [{ code: 'MAJOR_VERSION_REQUIRED', path: 'version', message }]
+            })
+          }
         }
       }
-    }
 
-    const transaction = db.transaction(() => {
-      upsertCapabilityRow(manifest, now)
+      const now = Date.now()
+      upsertCapabilityRow(snapshot, now, true)
       db.prepare(
         `INSERT INTO composite_versions
            (capability_id, version, manifest, content_hash, published_at, published_by)
          VALUES (?, ?, ?, ?, ?, ?)`
-      ).run(
-        manifest.capabilityId,
-        manifest.version,
-        JSON.stringify(manifest),
-        contentHash,
-        now,
-        options.publishedBy ?? 'local'
-      )
+      ).run(snapshot.capabilityId, snapshot.version, JSON.stringify(snapshot), contentHash,
+        now, options.publishedBy ?? 'local')
       db.prepare(
         `UPDATE composite_capabilities SET latest_version = ?, archived = 0, updated_at = ? WHERE id = ?`
-      ).run(manifest.version, now, manifest.capabilityId)
-    })
-    transaction()
-    const saved = db
-      .prepare('SELECT * FROM composite_versions WHERE capability_id = ? AND version = ?')
-      .get(manifest.capabilityId, manifest.version) as VersionRow
-    emitGatewayEvent(
-      'composite.publish.completed',
-      '节点流新版本已发布',
-      { traceId, spanId },
-      {
-        phase: 'repository',
-        attributes: {
-          capabilityId: manifest.capabilityId,
-          version: manifest.version,
-          created: true
-        }
+      ).run(snapshot.version, now, snapshot.capabilityId)
+      return {
+        record: { capabilityId: snapshot.capabilityId, version: snapshot.version,
+          manifest: snapshot, contentHash, publishedAt: now },
+        created: true
       }
-    )
-    return { record: rowToVersion(saved), created: true }
+    }).immediate()
+    emitGatewayEvent('composite.publish.completed',
+      published.created ? '节点流新版本已发布' : '节点流发布幂等返回，未新增版本', trace, {
+        phase: 'repository', attributes: { ...attributes(), created: published.created }
+      })
+    return published
   } catch (error) {
-    emitGatewayEvent(
-      'composite.publish.failed',
-      '节点流发布失败，草稿与既有版本保留',
-      { traceId, spanId },
-      {
-        phase: 'repository',
-        attributes: {
-          code: compositeErrorCode(error, 'PUBLISH_FAILED'),
-          capabilityId: manifest.capabilityId,
-          version: manifest.version
-        }
-      }
-    )
+    if (!manifest) announce()
+    emitGatewayEvent('composite.publish.failed', '节点流发布失败，草稿与既有版本保留', trace, {
+      phase: 'repository', attributes: { ...attributes(), code: compositeErrorCode(error, 'PUBLISH_FAILED') }
+    })
     throw error
   }
 }
@@ -435,6 +363,29 @@ export function getCompositeVersion(
     .prepare('SELECT * FROM composite_versions WHERE capability_id = ? AND version = ?')
     .get(capabilityId, version) as VersionRow | undefined
   return row ? rowToVersion(row) : null
+}
+
+/** Verify the persisted body, not just a caller's equality check against the stored digest. */
+export function compositeVersionIntact(record: CompositeVersionRecord): boolean {
+  return record.manifest?.capabilityId === record.capabilityId &&
+    record.manifest?.version === record.version &&
+    parseCompositeManifest(record.manifest).ok &&
+    createHash('sha256').update(canonicalCompositeJson(record.manifest), 'utf8').digest('hex') ===
+      record.contentHash
+}
+
+export function getVerifiedCompositeVersion(
+  capabilityId: string,
+  version: string,
+  db = getDb()
+): CompositeVersionRecord | null {
+  try {
+    const record = getCompositeVersion(capabilityId, version, db)
+    return record && compositeVersionIntact(record) ? record : null
+  } catch (error) {
+    if (error instanceof SyntaxError) return null
+    throw error
+  }
 }
 
 export function getCompositeCapability(capabilityId: string): CompositeCapabilitySummary | null {
@@ -458,31 +409,49 @@ export function listAllCompositeVersions(limit?: number): CompositeVersionRecord
     : getDb()
         .prepare('SELECT * FROM composite_versions ORDER BY published_at DESC LIMIT ?')
         .all(Math.max(1, Math.min(2000, limit)))
-  return (rows as VersionRow[]).map(rowToVersion)
+  return (rows as VersionRow[]).flatMap((row) => {
+    try {
+      const record = rowToVersion(row)
+      return compositeVersionIntact(record) ? [record] : []
+    } catch (error) {
+      if (error instanceof SyntaxError) return []
+      throw error
+    }
+  })
 }
 
 export function listCompositeCapabilities(options: {
   query?: string
   includeArchived?: boolean
   limit?: number
+  offset?: number
 } = {}): CompositeCapabilitySummary[] {
   const query = options.query?.trim() ?? ''
-  const limit = Math.max(1, Math.min(200, options.limit ?? 100))
-  const clauses = [options.includeArchived ? '1 = 1' : 'archived = 0']
+  const limit = Number.isSafeInteger(options.limit) ? Math.max(1, Math.min(200, options.limit!)) : 100
+  const offset = Number.isSafeInteger(options.offset) ? Math.max(0, options.offset!) : 0
+  const clauses = ['latest_version IS NOT NULL', ...(options.includeArchived ? [] : ['archived = 0'])]
   const params: Array<string | number> = []
   if (query) {
-    clauses.push('(id LIKE ? OR name LIKE ? OR description LIKE ? OR tags LIKE ?)')
-    const pattern = `%${query}%`
-    params.push(pattern, pattern, pattern, pattern)
+    clauses.push(`(instr(lower(id), lower(?)) > 0 OR instr(lower(name), lower(?)) > 0
+      OR instr(lower(description), lower(?)) > 0 OR instr(lower(tags), lower(?)) > 0)`)
+    params.push(query, query, query, query)
   }
-  params.push(limit)
+  params.push(limit, offset)
   const rows = getDb()
     .prepare(
       `SELECT * FROM composite_capabilities WHERE ${clauses.join(' AND ')}
-       ORDER BY archived ASC, updated_at DESC LIMIT ?`
+       ORDER BY archived ASC, updated_at DESC, id ASC LIMIT ? OFFSET ?`
     )
     .all(...params) as CapabilityRow[]
   return rows.map(rowToSummary)
+}
+
+/** Do not rebind an instance while its pinned version still owns a run or wait. */
+export function compositeInstanceHasActiveRun(projectId: string, nodeId: string): boolean {
+  return !!getDb().prepare(
+    `SELECT 1 FROM composite_runs WHERE project_id=? AND instance_node_id=?
+       AND status IN ('accepted','running','waiting-input') LIMIT 1`
+  ).get(projectId, nodeId)
 }
 
 export function archiveCompositeCapability(capabilityId: string, archived = true, emit = true): boolean {
@@ -516,40 +485,50 @@ export function listNestedCompositeReferences(
     .all(capabilityId) as Array<{ capability_id: string; version: string; manifest: string }>
   const references: Array<{ capabilityId: string; version: string; refVersion: string }> = []
   for (const row of rows) {
-    let manifest: CompositeManifest
-    try {
-      manifest = JSON.parse(row.manifest) as CompositeManifest
-    } catch {
-      continue
-    }
-    for (const dependency of manifest.dependencies ?? []) {
-      if (dependency.kind === 'capability' && dependency.id === capabilityId) {
-        references.push({
-          capabilityId: row.capability_id,
-          version: row.version,
-          refVersion: dependency.version ?? ''
-        })
+    const parsed = parseCompositeManifest(JSON.parse(row.manifest))
+    if (!parsed.ok) throw new Error('PUBLISHED_COMPOSITE_UNREADABLE')
+    const pending = [parsed.manifest]
+    const versions = new Set<string>()
+    while (pending.length) {
+      const snapshot = pending.pop()!
+      for (const dep of snapshot.dependencies ?? []) {
+        if (dep.kind === 'capability' && dep.id === capabilityId) versions.add(dep.version ?? '')
+      }
+      for (const node of snapshot.graph.nodes) {
+        if (node.nodeType !== 'composite') continue
+        const binding = readCompositeInstanceConfig(node.config)
+        if (!binding) throw new Error('PUBLISHED_COMPOSITE_UNREADABLE')
+        const identity = binding.kind === 'inline' ? binding.manifest : binding.ref
+        if (identity.capabilityId === capabilityId) versions.add(identity.version)
+        if (binding.kind === 'inline') pending.push(binding.manifest)
       }
     }
+    for (const refVersion of versions)
+      references.push({ capabilityId: row.capability_id, version: row.version, refVersion })
   }
   return references
 }
 
 /**
- * 物理删除节点流（W3）：调用方必须先完成引用检查（画布实例 + 嵌套引用）。
- * 同一事务删除发布版本、草稿与能力行；失败保留全部数据。
+ * 物理删除节点流（W3）：引用检查与删除共享同一 SQLite 写事务。
+ * 发布提交在同一写事务内核对子依赖，不能同时产生孤儿版本。
  */
-export function deleteCompositeCapability(capabilityId: string): boolean {
+export function deleteCompositeCapability(
+  capabilityId: string,
+  checkReferences: () => void,
+  failureCode: (error: unknown) => string = (error) => compositeErrorCode(error, 'DELETE_FAILED')
+): boolean {
   const db = getDb()
   const traceId = newTraceId()
   const spanId = newSpanId()
   try {
     const transaction = db.transaction(() => {
+      checkReferences()
       db.prepare('DELETE FROM composite_versions WHERE capability_id = ?').run(capabilityId)
       db.prepare('DELETE FROM composite_drafts WHERE capability_id = ?').run(capabilityId)
       return db.prepare('DELETE FROM composite_capabilities WHERE id = ?').run(capabilityId).changes > 0
     })
-    const deleted = transaction()
+    const deleted = transaction.immediate()
     if (deleted) {
       emitGatewayEvent(
         'composite.delete.completed',
@@ -566,7 +545,7 @@ export function deleteCompositeCapability(capabilityId: string): boolean {
       { traceId, spanId },
       {
         phase: 'repository',
-        attributes: { code: compositeErrorCode(error, 'DELETE_FAILED'), capabilityId }
+        attributes: { code: failureCode(error), capabilityId }
       }
     )
     throw error
@@ -578,10 +557,15 @@ export async function verifyCompositeVersion(
   capabilityId: string,
   version: string
 ): Promise<{ ok: boolean; reason?: string }> {
-  const record = getCompositeVersion(capabilityId, version)
-  if (!record) return { ok: false, reason: '版本不存在' }
-  const parsed = parseCompositeManifest(record.manifest)
-  if (!parsed.ok) return { ok: false, reason: '版本 manifest 已损坏' }
-  const hash = await compositeContentHash(parsed.manifest)
-  return hash === record.contentHash ? { ok: true } : { ok: false, reason: '内容摘要不一致' }
+  try {
+    const record = getCompositeVersion(capabilityId, version)
+    if (!record) return { ok: false, reason: '版本不存在' }
+    if (!parseCompositeManifest(record.manifest).ok) return { ok: false, reason: '版本 manifest 已损坏' }
+    return compositeVersionIntact(record)
+      ? { ok: true }
+      : { ok: false, reason: '内容摘要不一致' }
+  } catch (error) {
+    if (error instanceof SyntaxError) return { ok: false, reason: '版本 manifest 已损坏' }
+    throw error
+  }
 }

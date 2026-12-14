@@ -1,7 +1,7 @@
 // W3：实例升级预检（引用形态实例）与执行器固定版本引用解析。
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import Database from 'better-sqlite3'
-import type { CompositeManifest } from '../src/shared/composite/manifest'
+import { compositeContentHash, type CompositeManifest } from '../src/shared/composite/manifest'
 import type { ProjectFile } from '../src/shared/types'
 
 const fixture = vi.hoisted(() => ({
@@ -116,24 +116,36 @@ beforeEach(() => {
       capability_id TEXT PRIMARY KEY, manifest TEXT NOT NULL,
       revision INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL
     );
+    CREATE TABLE composite_runs (
+      project_id TEXT NOT NULL, instance_node_id TEXT, status TEXT NOT NULL
+    );
   `)
 })
 afterEach(() => fixture.db.close())
 
 describe('W3 升级预检 · 引用形态实例', () => {
-  it('config 只存引用时从 meta 快照读取当前版本并给出兼容结论', async () => {
-    await runCompositeOperation('composite.publish', { manifest: manifest() }, {})
+  it('config 只存引用时按真实发布版本读取，不要求或信任 meta 缓存', async () => {
+    const published = await runCompositeOperation('composite.publish', { manifest: manifest() }, {}) as { contentHash: string }
     const next = manifest({ version: '2.0' })
     await runCompositeOperation('composite.publish', { manifest: next }, {})
     fixture.project = projectWithInstance(
-      JSON.stringify({ capabilityId: 'copy-polish', version: '1.0', contentHash: 'x' }),
-      { compositeManifest: manifest() }
+      JSON.stringify({ ref: { capabilityId: 'copy-polish', version: '1.0', contentHash: published.contentHash } }),
+      { compositeManifest: { ...next, name: '过期/错误缓存' } }
     )
     const preview = previewCompositeUpgrade('p1', 'shape:inst', next)
     expect(preview.previousVersion).toBe('1.0')
     expect(preview.nextVersion).toBe('2.0')
     expect(preview.ok).toBe(true)
     expect(preview.impact?.addedInputs).toEqual([])
+    expect(preview.previousManifest.name).not.toBe('过期/错误缓存')
+    const wrongCapability = manifest({ capabilityId: 'other-capability', version: '2.0' })
+    expect(previewCompositeUpgrade('p1', 'shape:inst', wrongCapability)).toMatchObject({
+      ok: false, issues: [{ code: 'COMPOSITE_CAPABILITY_MISMATCH' }]
+    })
+    fixture.db.prepare('INSERT INTO composite_runs VALUES(?,?,?)').run('p1', 'shape:inst', 'waiting-input')
+    expect(previewCompositeUpgrade('p1', 'shape:inst', next)).toMatchObject({
+      ok: false, issues: [{ code: 'RESOURCE_BUSY' }]
+    })
   })
 
   it('新增必填输入对引用形态实例同样阻断', async () => {
@@ -211,19 +223,25 @@ describe('W3 执行器 · 固定版本引用解析', () => {
     expect(failed.reason).toContain('引用无法解析')
   })
 
-  it('meta 缓存快照优先于仓库解析；内嵌 manifest 历史实例不受影响', async () => {
+  it('固定引用优先信任已验证解析而非旧 meta；历史内嵌快照不受影响', async () => {
     const cached = manifest({ name: '缓存版本' })
-    const resolve = vi.fn(async () => manifest())
-    const context = ctx(JSON.stringify({ capabilityId: 'copy-polish', version: '1.0' }), {
-      resolveCompositeManifest: resolve
-    })
+    const next = manifest({ version: '2.0', name: '已发布新版' })
+    const resolve = vi.fn(async () => next)
+    const context = ctx(JSON.stringify({
+      ref: { capabilityId: next.capabilityId, version: next.version, contentHash: await compositeContentHash(next) }
+    }), { resolveCompositeManifest: resolve })
     ;(context.shape as { meta: Record<string, unknown> }).meta = { compositeManifest: cached }
     const outcome = await compositeExecutor(context)
     expect(outcome.status).toBe('done')
-    expect(resolve).not.toHaveBeenCalled()
-    expect((context.runComposite as ReturnType<typeof vi.fn>).mock.calls[0][0].manifest.name).toBe(
-      '缓存版本'
-    )
+    expect(resolve).toHaveBeenCalledTimes(1)
+    expect((context.runComposite as ReturnType<typeof vi.fn>).mock.calls[0][0].manifest).toEqual(next)
+
+    const invalid = ctx(context.shape.props.config, {
+      resolveCompositeManifest: async () => cached,
+      shape: context.shape
+    })
+    expect(await compositeExecutor(invalid)).toMatchObject({ status: 'failed', diagnosticPhase: 'input' })
+    expect(invalid.runComposite).not.toHaveBeenCalled()
 
     const legacy = ctx(JSON.stringify({ manifest: manifest({ name: '历史内嵌' }) }))
     const legacyOutcome = await compositeExecutor(legacy)
@@ -235,8 +253,7 @@ describe('W3 执行器 · 固定版本引用解析', () => {
 
   it('嵌套调用传递祖先上下文（递归/深度/预算守卫入口）', async () => {
     const parentContext = {
-      chain: [{ capabilityId: 'outer', version: '1.0' }],
-      expandedNodes: 3
+      chain: [{ capabilityId: 'outer', version: '1.0' }]
     }
     const context = ctx(JSON.stringify({ manifest: manifest() }), {
       compositeRunContext: parentContext

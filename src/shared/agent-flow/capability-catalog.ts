@@ -1,6 +1,8 @@
 import { z } from 'zod'
 import { GENERATED_NODE_CONTRACTS } from '../agent-access/generated/node-contracts.generated'
 import type { NodeContractRecord } from '../agent-access/node-contracts'
+import { validateCompositeExpansion } from '../composite/expansion'
+import { readCompositeInstanceConfig } from '../composite/instance-config'
 import type { CompositeVersionRecord } from '../composite/types'
 import { hasCompositeManualGate } from '../composite/manifest'
 import type { FlowParticipation } from './flow-graph'
@@ -402,20 +404,6 @@ function compositeParticipation(record: CompositeVersionRecord): 'autonomous' | 
     : 'autonomous'
 }
 
-/** 只读固定引用；不导入 composite/outputs，避免经运行器回到 node-contracts/flow-graph 的运行时环。 */
-function readNestedCompositeRef(config: string | undefined): { capabilityId: string; version: string } | null {
-  if (!config) return null
-  try {
-    const value = JSON.parse(config) as { capabilityId?: unknown; version?: unknown; manifest?: unknown }
-    if (value.manifest) return null
-    return typeof value.capabilityId === 'string' && typeof value.version === 'string'
-      ? { capabilityId: value.capabilityId, version: value.version }
-      : null
-  } catch {
-    return null
-  }
-}
-
 /** 直接节点与嵌套固定版本的保守 economics 汇总。未知/循环引用按 possible + required。 */
 function compositeEconomics(
   record: CompositeVersionRecord,
@@ -442,10 +430,15 @@ function compositeEconomics(
     const byType = new Map(cachedNodeCapabilities().map((item) => [item.capabilityRef.id, item]))
     for (const node of record.manifest.graph.nodes) {
       if (node.nodeType === 'composite') {
-        const ref = readNestedCompositeRef(node.config)
-        const nested = ref
+        const binding = readCompositeInstanceConfig(node.config)
+        const ref = binding?.kind === 'reference' ? binding.ref : undefined
+        const inline = binding?.kind === 'inline' ? binding.manifest : undefined
+        const matching = ref
           ? records.get(capabilityRefKey({ kind: 'composite', id: ref.capabilityId, version: ref.version }))
           : undefined
+        const nested = inline ? { ...record, capabilityId: inline.capabilityId, version: inline.version, manifest: inline }
+          : matching && (ref?.contentHash === undefined || ref.contentHash === matching.contentHash)
+            ? matching : undefined
         if (nested) {
           const economics = compositeEconomics(nested, records, visiting)
           merge(economics.cost, economics.network)
@@ -479,6 +472,9 @@ export function compositeCapabilityDescriptor(
     item
   ]))
   const economics = compositeEconomics(record, records)
+  const expansion = validateCompositeExpansion(manifest, (ref) =>
+    records.get(capabilityRefKey({ kind: 'composite', id: ref.capabilityId, version: ref.version }))
+  )
   return {
     capabilityRef: {
       kind: 'composite',
@@ -508,18 +504,20 @@ export function compositeCapabilityDescriptor(
     participation,
     cost: economics.cost,
     network: economics.network,
-    agentSchedulable: true,
-    carrier: {
-      type: 'composite',
-      contractVersion: 1,
-      config: JSON.stringify({
-        capabilityId: record.capabilityId,
-        version: record.version,
-        contentHash: record.contentHash
-      }),
-      inputPort: '',
-      outputPort: ''
-    },
+    agentSchedulable: expansion.ok,
+    ...(expansion.ok ? {
+      carrier: {
+        type: 'composite',
+        contractVersion: 1,
+        config: JSON.stringify({
+          capabilityId: record.capabilityId,
+          version: record.version,
+          contentHash: record.contentHash
+        }),
+        inputPort: '',
+        outputPort: ''
+      }
+    } : { reason: expansion.issue.message.slice(0, 500) }),
     contentHash: record.contentHash
   }
 }

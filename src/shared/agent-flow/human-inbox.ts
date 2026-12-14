@@ -7,6 +7,7 @@
 //  3) 主控 Agent（任务 waiting 且 waitReason=human，即阶段待人工采用或人工确认）。
 // A3 引入的 waitReason 优先于旧 waitKind：'active-child'/'pending-review'/'blocked'/'paused'
 // 都不是人工待办，不能出现在收件箱里，否则人会一直被迫盯着"假待办"。
+import { readCompositeWaiting } from '../composite/instance-binding'
 import { AgentNodeConfigSchema, HumanTaskInstanceSchema, HumanTaskNodeConfigSchema } from './node-contracts'
 
 export interface HumanInboxShape {
@@ -155,6 +156,16 @@ export function deriveHumanInbox(shapes: readonly HumanInboxShape[]): HumanInbox
   const items: HumanInboxItem[] = []
   for (const shape of shapes) {
     const title = shape.props.title?.trim() || shape.id
+    if (shape.props.nodeType === 'composite') {
+      const waiting = readCompositeWaiting(shape.meta)
+      if (waiting) items.push({
+        nodeId: shape.id,
+        title,
+        kind: 'human-task',
+        reason: `节点流等待人工步骤「${waiting.stepKey}」，回到节点查看如何续跑`
+      })
+      continue
+    }
     if (shape.props.nodeType === 'human-task') {
       const parsed = HumanTaskInstanceSchema.safeParse(parseJson(shape.meta?.humanTask))
       // 无实例视为尚未提交（pending）；已完成不进入收件箱。

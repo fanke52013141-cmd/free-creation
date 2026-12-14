@@ -13,11 +13,21 @@ sources:
 
 # Canvas Studio 待开发清单
 
+## 当前接续与证据入口
+
+| 事项 | 到哪里确认 | 差距如何处理 |
+| --- | --- | --- |
+| 现行规则、工作树和测试环境 | [研发规范与验收指南](ENGINEERING_GUIDE.md)、[仓库约束](../AGENTS.md) | 下方批次是相应日期及 SHA 的记录；不作为当前候选、完整发布或远端同步的证明 |
+| 这版节点流与 Agent 路由 | [节点流规范](NODE_FLOW_SPEC.md)、[Agent Flow 规范](AGENT_FLOW_SPEC.md)和与实际 SHA 对应的测试结果 | 重点复验真实父子归属、回执失联、并发与撤销、人工续跑、版本升级与既有数据；实现了不等于已验收全部场景 |
+| GUI／CLI／MCP 的接入范围 | [三入口一致性](../AGENT_PARITY_SPEC.md)、[接入地图](local-agent-access/README.md)、生成机器契约 | 单个 UI/CLI 成功或注册表绿不代表三入口齐全；分别标为通过、失败、环境受阻或未运行 |
+| 存储、授权、日志与发行 | [工程及安全基线](ENGINEERING_GUIDE.md#4-持久化恢复与安全基线)、[日志覆盖清单](LOGGING_COVERAGE.md)；[已有复核](VERIFICATION_2026_12_13.md) | 物理故障、真实供应商、原生授权、安装和发布需单独证据；当前开发验收不启动 Windows 安装与发布任务，也不宣告它们通过 |
+
+
 ## 使用约定
 
 - 每一项都有稳定 ID（`BL-xx`）。提交信息里要引用 ID，例如 `fix(agent-flow): BL-03 dead-path elimination`。
 - **完成标准** = 验收项全部满足 + 门禁全绿 + 对应规范条款从【目标】改为【现行】（同一个提交完成）。
-- 每一项默认要求：日志影响检查（`LOGGING_SPEC`）、GUI/CLI/MCP 三入口一致（`guard:agent-parity`）、`npm run verify`。下文不再逐项重复。
+- 业务项默认要求：日志影响检查（`LOGGING_SPEC`）、GUI/CLI/MCP 三入口一致（`guard:agent-parity`）、`pnpm run verify` 及针对性回归。自用与默认版证据分开，环境阻塞不算绿，见[验收层级](ENGINEERING_GUIDE.md#3-工程命令与证据层级)。纯文档和样式注明实际影响。
 - 状态：⬜ 未开始 · 🟡 进行中 · ✅ 完成（附 hash）· ⏸ 延期（附原因和期限）。
 - 规模：S（≤1 天）· M（2–4 天）· L（≥1 周）。
 
@@ -45,9 +55,9 @@ sources:
 >   3. **方案 A 全节点幽灵预览**：新增 `graph.patch.propose` / `graph.patch.confirm`（BL-01 人工决定门禁）/ `graph.patch.discard`，复用 `flow_builds(source='patch')`、`FlowBuildPreviewLayer` 与 `FlowGraphPreviewPanel`，解锁全部 34 种节点与复合节点流的“幽灵预览 → 人工确认 → 单撤销步原子落盘”；
 >   4. **外部接入指引**：新增 [外部 Agent 接入指南](<local-agent-access/EXTERNAL_AGENT_SKILL.md>)。
 
-## 当前未闭环边界（基线 `57a7e60d`）
+## 历史基线未闭环边界（`57a7e60d`）
 
-以下事项仍然真实未完成，不因 BL 系列已完成而关闭：
+以下是该基线记录的差距。当前同类事项若没有较新且同范围的证据，不因其他 BL 项完成而关闭；存在较新局部验证也不能替代当时未覆盖的另一环境或另一条路径。
 
 - **R09 / R11 / R12**：R09 本地可注入边界（5400 秒 soak、renderer 崩溃、存储故障、恢复与三次重开）与 R11 Vidu Q3 单次真实付费链路已通过；R09 的物理掉电/真实磁盘硬件故障/目录耐久/跨介质原子性/远端撤回、R11 的付费 `model.validate`/审核质量/远端取消/其他供应商、R12 的最终发布门禁与线上同步仍未闭环。证据见 [R09/R11 真实验收报告](<canvas-agent-flow/audits/r09-r11-acceptance-2026-11-26.md>)。
 - **真实产品验收**：真实 GUI 鼠标端到端、Windows 安装包/完整打包版、干净 GitHub runner 实跑仍未完成；现有 Electron 自动驱动不等于完整产品验收。

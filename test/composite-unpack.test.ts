@@ -8,6 +8,7 @@ import type { CompositeManifest } from '../src/shared/composite/manifest'
 import { planCompositeUnpack } from '../src/shared/composite/unpack'
 import { syncGraphSnapshot } from '../src/shared/graph-snapshot-sync'
 import { migrateDatabase } from '../src/main/store/db-migrations'
+import { createCompositeRun, finishCompositeRun, getCompositeRun, waitCompositeRun } from '../src/main/store/composite-run.repo'
 import { runCompositeOperation } from '../src/main/agent-access/composite-ops'
 import {
   createProject,
@@ -16,6 +17,7 @@ import {
   saveProject
 } from '../src/main/store/projects.repo'
 import {
+  getCompositeCapability,
   getCompositeVersion,
   listCompositeCapabilities,
   publishCompositeVersion
@@ -255,15 +257,15 @@ describe('multi-project composite removal', () => {
         })
         await publishCompositeVersion(fixed)
       }
-      const createFixture = (id: string, version: string): void => {
+      const createFixture = (id: string, version: string, format: 'ref' | 'wrapped' | 'inline'): void => {
         const project = createProject(id, undefined, id)
         const upstream = node('shape:upstream')
         const instance = node('shape:instance', 'composite')
-        instance.params.config = JSON.stringify({
-          capabilityId: 'example',
-          version,
-          contentHash: getCompositeVersion('example', version)?.contentHash
-        })
+        const record = getCompositeVersion('example', version)!
+        const ref = { capabilityId: record.capabilityId, version, contentHash: record.contentHash }
+        instance.params.config = JSON.stringify(
+          format === 'inline' ? { manifest: record.manifest } : format === 'wrapped' ? { ref } : ref
+        )
         const graph = {
           nodes: [upstream, instance],
           edges: [edge('shape:input', upstream.id, 'out-text', instance.id, 'in-prompt', 1)],
@@ -276,8 +278,9 @@ describe('multi-project composite removal', () => {
           tldrawSnapshot: syncGraphSnapshot(undefined, graph).snapshot
         })
       }
-      createFixture('unpack-first', '1.0')
-      createFixture('unpack-second', '2.0')
+      createFixture('unpack-first', '1.0', 'ref')
+      createFixture('unpack-second', '2.0', 'wrapped')
+      createFixture('unpack-inline', '1.0', 'inline')
       const before = openProject('unpack-first')!
       await expect(
         runCompositeOperation(
@@ -293,6 +296,21 @@ describe('multi-project composite removal', () => {
         true
       )
       expect(listCompositeCapabilities().map((item) => item.id)).toContain('example')
+      const historical = createCompositeRun({
+        id: 'waiting-history',
+        projectId: 'unpack-first',
+        instanceNodeId: 'shape:instance',
+        capabilityId: 'example',
+        capabilityVersion: '1.0',
+        contentHash: getCompositeVersion('example', '1.0')!.contentHash
+      })
+      expect(waitCompositeRun({ runId: historical.id, stepKey: 'qa-wait' })).toBe(true)
+      await expect(
+        runCompositeOperation('composite.delete', { capabilityId: 'example', unpack: true }, {})
+      ).rejects.toMatchObject({ code: 'COMPOSITE_UNPACK_FAILED', detail: 'active-instance-run' })
+      expect(getCompositeCapability('example')?.archived).toBe(false)
+      expect(openProject('unpack-first')?.nodes).toEqual(before.nodes)
+      expect(finishCompositeRun({ runId: historical.id, status: 'cancelled' })).toBe(true)
       const blockedWrite = projectJsonPath('unpack-second') + '.tmp'
       mkdirSync(blockedWrite)
       try {
@@ -318,7 +336,8 @@ describe('multi-project composite removal', () => {
       ).resolves.toEqual({ capabilityId: 'example', deleted: true })
       for (const [id, version] of [
         ['unpack-first', '1.0'],
-        ['unpack-second', '2.0']
+        ['unpack-second', '2.0'],
+        ['unpack-inline', '1.0']
       ]) {
         const saved = openProject(id)!
         expect(saved.nodes.map((item) => item.title)).toEqual([
@@ -336,6 +355,10 @@ describe('multi-project composite removal', () => {
           expect(store[item.id]?.meta?.connectOrder).toBe(item.connectOrder)
       }
       expect(listCompositeCapabilities()).toEqual([])
+      expect(getCompositeCapability('example')?.archived).toBe(true)
+      expect(getCompositeVersion('example', '1.0')).not.toBeNull()
+      expect(getCompositeVersion('example', '2.0')).not.toBeNull()
+      expect(getCompositeRun(historical.id)?.run.status).toBe('cancelled')
     } finally {
       state.db.close()
       const root = resolve(state.root)

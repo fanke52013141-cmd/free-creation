@@ -1,4 +1,13 @@
 import { getDb } from './db'
+import type { CompositeRunReceiptQuery, CompositeRunReceiptRead } from '../../shared/engine/composite-run-contract'
+import { getLatestCompositeRunWait } from './composite-run-wait.repo'
+import { getVerifiedCompositeVersion } from './composite.repo'
+import { flowDeclaredOutputPort } from '../../shared/agent-flow/video-adapter'
+import { compositeRuntimeVersion } from '@shared/composite/manifest'
+import { compositeValueMatchesPort } from '@shared/composite/runtime'
+import { parseStoredNodeValue } from '@shared/engine/values'
+import { PARTIAL_BRANCH_FAILURE } from '@shared/engine/composite-run-contract'
+import { validCompositeJson } from '@shared/composite/public-values'
 
 export type CompositeRunStatus =
   | 'accepted'
@@ -20,6 +29,8 @@ export interface CompositeRunRecord {
   /** 外层运行 ID；节点流嵌套调用时用于父子关联。 */
   parentRunId: string | null
   status: CompositeRunStatus
+  /** A completed required contract, with at least one independently failed branch. */
+  partial?: true
   startedAt: number
   finishedAt: number | null
   errorCode: string | null
@@ -30,9 +41,10 @@ export interface CompositeRunRecord {
   failureNodeId: string | null
   /** W4 失败定位：失败的内部端口 ID；无则为 null。 */
   failurePortId: string | null
+  failurePublicPortId: string | null
   /** 已产生的公开输出摘要：[{portId, kind}]，不含正文。 */
   outputSummary: Array<{ portId: string; kind: string }>
-  /** headless 执行的完整公开输出（按公开端口 ID 的 NodeValue）；画布执行为 null。 */
+  /** 运行保存的输出（裸端口 ID）；失败运行的可用结果只允许显式读台账。 */
   outputValues: Record<string, unknown> | null
   /** W4 受控重试：headless 执行的公开输入值（按公开端口 ID）；未记录为 null。 */
   inputValues: Record<string, unknown> | null
@@ -69,6 +81,7 @@ interface RunRow {
   failure_phase: string | null
   failure_node_id: string | null
   failure_port_id: string | null
+  failure_public_port_id: string | null
   output_summary: string | null
   output_values: string | null
   input_values: string | null
@@ -128,6 +141,9 @@ function rowToRun(row: RunRow): CompositeRunRecord {
     instanceNodeId: row.instance_node_id,
     parentRunId: row.parent_run_id ?? null,
     status: row.status as CompositeRunStatus,
+    ...(row.status === 'completed' && row.error_code === PARTIAL_BRANCH_FAILURE
+      ? { partial: true as const }
+      : {}),
     startedAt: row.started_at,
     finishedAt: row.finished_at,
     errorCode: row.error_code,
@@ -135,6 +151,7 @@ function rowToRun(row: RunRow): CompositeRunRecord {
     failurePhase: row.failure_phase ?? null,
     failureNodeId: row.failure_node_id ?? null,
     failurePortId: row.failure_port_id ?? null,
+    failurePublicPortId: row.failure_public_port_id ?? null,
     outputSummary: parseOutputSummary(row.output_summary),
     outputValues: parseOutputValues(row.output_values),
     inputValues: parseOutputValues(row.input_values),
@@ -208,6 +225,55 @@ export function reserveCompositeRun(input: Omit<CompositeRunStart, 'attemptId'>)
   }).immediate()
 }
 
+/** Match the exact command run, project and target, never just a mutable canvas node ID. */
+export function compositeCommandOwnerStopped(
+  run: Pick<CompositeRunRecord, 'projectId' | 'parentRunId' | 'instanceNodeId'>,
+  db = getDb()
+): boolean {
+  if (!run.parentRunId || !run.instanceNodeId) return false
+  return Boolean(db.prepare(`
+    SELECT 1
+    FROM flow_commands c
+    LEFT JOIN flow_coordination_runs p
+      ON p.project_id=c.project_id
+      AND p.task_id=COALESCE(json_extract(c.command_json, '$.parentCoordinatorTaskId'), c.task_id)
+    LEFT JOIN flow_agent_tasks a ON a.project_id=c.project_id AND a.task_id=c.task_id
+    WHERE c.project_id=? AND c.run_id=? AND c.target_node_id=?
+      AND (json_extract(p.body_json, '$.state') IN ('cancelled','failed','completed')
+        OR a.state IN ('cancelled','failed','completed'))
+    LIMIT 1
+  `).get(run.projectId, run.parentRunId, run.instanceNodeId))
+}
+
+export function cancelWaitingCompositeRun(runId: string, projectId: string, db = getDb()): boolean {
+  return db.transaction(() => {
+    const changed = db.prepare(`
+      UPDATE composite_runs SET status='cancelled', finished_at=?, error_code='COMPOSITE_WAIT_REVOKED',
+        error_message='本次人工待办已撤回'
+      WHERE id=? AND project_id=? AND status='waiting-input'
+    `).run(Date.now(), runId, projectId).changes
+    if (!changed) return false
+    db.prepare("UPDATE composite_run_waits SET state='cancelled' WHERE run_id=? AND state='open'")
+      .run(runId)
+    return true
+  }).immediate()
+}
+
+export function cancelCoordinatorCompositeWaits(
+  db: ReturnType<typeof getDb>,
+  projectId: string,
+  taskId: string
+): CompositeRunRecord[] {
+  const rows = db.prepare(`
+    SELECT DISTINCT r.* FROM composite_runs r
+    JOIN flow_commands c ON c.project_id=r.project_id AND c.run_id=r.parent_run_id
+      AND c.target_node_id=r.instance_node_id
+    WHERE r.project_id=? AND r.status='waiting-input'
+      AND json_extract(c.command_json, '$.parentCoordinatorTaskId')=?
+  `).all(projectId, taskId) as RunRow[]
+  return rows.map(rowToRun).filter((run) => cancelWaitingCompositeRun(run.id, projectId, db))
+}
+
 /** 握手错误不能回写已经被 worker 接管的运行。 */
 export function settleCompositeReservation(runId: string, uncertain: boolean): void {
   getDb().prepare(`
@@ -219,6 +285,10 @@ export function settleCompositeReservation(runId: string, uncertain: boolean): v
 export function createCompositeRun(input: CompositeRunStart): CompositeRunRecord {
   const db = getDb()
   return db.transaction(() => {
+    if (compositeCommandOwnerStopped({
+      projectId: input.projectId, parentRunId: input.parentRunId ?? null,
+      instanceNodeId: input.instanceNodeId ?? null
+    }, db)) throw new Error('COMPOSITE_WAIT_REVOKED')
     const claimed = db.prepare(`
       UPDATE composite_runs SET status = 'running', started_at = ?, attempt_id = ?
       WHERE id = ? AND status = 'accepted' AND project_id = ? AND capability_id = ?
@@ -268,26 +338,53 @@ export function countCompositeRetries(rootRunId: string): number {
  * W4 人工补交：仅 failed/interrupted 的运行可补交；补交后状态 completed 但
  * manual_submission=1 如实标记（不伪造自动成功）。输出值由调用方按公开端口校验后传入。
  */
+interface CompositeTerminalSnapshot {
+  attemptId: string | null
+  status: 'failed' | 'interrupted'
+  finishedAt: number | null
+}
+
+/** Capture the exact terminal incarnation that the human is being asked to replace. */
+export function compositeTerminalSnapshot(runId: string): CompositeTerminalSnapshot | null {
+  const row = getDb().prepare(`
+    SELECT attempt_id AS attemptId, status, finished_at AS finishedAt
+    FROM composite_runs WHERE id=? AND status IN ('failed','interrupted')
+  `).get(runId) as CompositeTerminalSnapshot | undefined
+  return row ?? null
+}
+
 export function resubmitCompositeRun(input: {
   runId: string
   outputPorts: Array<{ portId: string; kind: string }>
   outputValues: Record<string, unknown>
+  expected?: CompositeTerminalSnapshot
 }): boolean {
-  return (
-    getDb()
-      .prepare(
-        `UPDATE composite_runs SET status = 'completed', finished_at = ?, error_code = NULL,
-           error_message = NULL, failure_phase = NULL, failure_node_id = NULL, failure_port_id = NULL,
-           output_summary = ?, output_values = ?, manual_submission = 1
-         WHERE id = ? AND status IN ('failed','interrupted')`
-      )
-      .run(
-        Date.now(),
-        JSON.stringify(input.outputPorts.slice(0, 32)),
-        JSON.stringify(input.outputValues),
-        input.runId
-      ).changes > 0
-  )
+  const db = getDb()
+  return db.transaction(() => {
+    const now = Date.now()
+    const changed = db.prepare(
+      `UPDATE composite_runs SET status = 'completed', finished_at = ?, error_code = NULL,
+         error_message = NULL, failure_phase = NULL, failure_node_id = NULL, failure_port_id = NULL,
+         failure_public_port_id = NULL, output_summary = ?, output_values = ?, manual_submission = 1
+       WHERE id = ? AND status IN ('failed','interrupted')
+         AND (? IS NULL OR (status=? AND attempt_id IS ? AND finished_at IS ?))`
+    ).run(
+      now,
+      JSON.stringify(input.outputPorts.slice(0, 32)),
+      JSON.stringify(input.outputValues),
+      input.runId,
+      input.expected?.status ?? null,
+      input.expected?.status ?? null,
+      input.expected?.attemptId ?? null,
+      input.expected?.finishedAt ?? null
+    ).changes
+    if (changed) {
+      // The new delivery was explicitly approved, not evidence that an in-flight
+      // effect was recalled or that the original executor ever completed.
+      settleUnconfirmedCompositeSteps(input.runId, 'failed', now, db)
+    }
+    return changed > 0
+  }).immediate()
 }
 
 interface CompositeAttempt {
@@ -334,6 +431,52 @@ export function recordCompositeRunStep(input: CompositeAttempt & {
   }).immediate()
 }
 
+function settleUnconfirmedCompositeSteps(
+  runId: string,
+  status: 'failed' | 'cancelled',
+  now: number,
+  db: ReturnType<typeof getDb>
+): void {
+  db.prepare(`
+    UPDATE composite_run_steps SET status=?, finished_at=?, reason=COALESCE(reason,?)
+    WHERE run_id=? AND status='running'
+  `).run(status, now, 'STEP_OUTCOME_UNCONFIRMED', runId)
+}
+
+/**
+ * Preserve the old completed guard. Only continue-mode with a valid fixed version,
+ * real unsuccessful step, and validated outputs may opt into partial completion.
+ */
+function validatesPartialRun(
+  input: CompositeAttempt & {
+    failureNodeId?: string
+    outputValues?: Record<string, unknown>
+  },
+  completed: boolean
+): boolean {
+  const detail = getCompositeRun(input.runId)
+  const version = detail && getVerifiedCompositeVersion(detail.run.capabilityId, detail.run.capabilityVersion)
+  if (!detail || !version || version.contentHash !== detail.run.contentHash) return false
+  const manifest = version.manifest
+  if (compositeRuntimeVersion(manifest) !== 2 ||
+      manifest.executionPolicy?.onBranchFailure !== 'continue') return false
+  const steps = new Map(detail.steps.map((step) => [step.stepKey, step.status]))
+  if (steps.get(input.failureNodeId ?? '') !== 'failed' &&
+      steps.get(input.failureNodeId ?? '') !== 'cancelled') return false
+  const outputs = input.outputValues
+  if (!outputs || Object.keys(outputs).length === 0) return false
+  const checkpoint = getCompositeStepOutputs(input.runId)
+  for (const [id, raw] of Object.entries(outputs)) {
+    const port = manifest.outputs.find((output) => output.id === id)
+    const value = parseStoredNodeValue(JSON.stringify(raw))
+    if (!port || !value || !compositeValueMatchesPort(value, port.type) ||
+        steps.get(port.source.nodeId) !== 'completed' ||
+        !Object.hasOwn(checkpoint, port.source.nodeId)) return false
+    if (value.kind === 'json' && !validCompositeJson(port, value.data)) return false
+  }
+  return !completed || manifest.outputs.every((output) => !output.required || Object.hasOwn(outputs, output.id))
+}
+
 export function finishCompositeRun(input: CompositeAttempt & {
   status: Extract<
     CompositeRunStatus,
@@ -345,50 +488,67 @@ export function finishCompositeRun(input: CompositeAttempt & {
   /** W4 失败定位：失败内部节点/端口 ID（只存 ID）。 */
   failureNodeId?: string
   failurePortId?: string
+  failurePublicPortId?: string
   outputPorts?: Array<{ portId: string; kind: string }>
   outputValues?: Record<string, unknown>
 }): boolean {
-  return (
-    getDb()
-      .prepare(
+  const db = getDb()
+  const partial = input.status === 'completed' && input.errorCode === PARTIAL_BRANCH_FAILURE
+  const outputCheck = partial || (input.status === 'failed' && input.outputValues !== undefined)
+  return db.transaction(() => {
+    if (outputCheck && (!ownsCompositeRun(input) || !validatesPartialRun(input, partial)))
+      return false
+    const now = Date.now()
+    const changed = db.prepare(
         `UPDATE composite_runs SET status = ?, finished_at = ?, error_code = ?, error_message = ?,
-           failure_phase = ?, failure_node_id = ?, failure_port_id = ?, output_summary = ?, output_values = ?
+           failure_phase = ?, failure_node_id = ?, failure_port_id = ?, failure_public_port_id = ?,
+           output_summary = ?, output_values = ?
          WHERE id = ? AND attempt_id IS ?
            AND (status = 'running' OR (attempt_id IS NULL AND status = 'waiting-input'))
            AND (? <> 'completed' OR NOT EXISTS (
              SELECT 1 FROM composite_run_steps WHERE run_id = composite_runs.id
-             AND status IN ('running','failed','cancelled')
+             AND (status = 'running' OR (? = 0 AND status IN ('failed','cancelled')))
            ))`
       )
       .run(
         input.status,
-        Date.now(),
+        now,
         input.errorCode ?? null,
         input.errorMessage?.slice(0, 500) ?? null,
         input.failurePhase?.slice(0, 40) ?? null,
         input.failureNodeId?.slice(0, 120) ?? null,
         input.failurePortId?.slice(0, 120) ?? null,
+        input.failurePublicPortId?.slice(0, 120) ?? null,
         input.outputPorts?.length ? JSON.stringify(input.outputPorts.slice(0, 32)) : null,
         input.outputValues ? JSON.stringify(input.outputValues) : null,
         input.runId,
         input.attemptId ?? null,
-        input.status
-      ).changes > 0
-  )
+        input.status,
+        partial ? 1 : 0
+      ).changes
+    if (changed && (input.status === 'failed' || input.status === 'cancelled')) {
+      // A missing receipt must never strand a running child inside a terminal run.
+      // This records local settlement only, not an upstream cancellation/refund.
+      settleUnconfirmedCompositeSteps(input.runId, input.status, now, db)
+    }
+    return changed > 0
+  }).immediate()
 }
 
 /** AF-07：人工等待——运行停在 waiting-input，记录等待步骤（不伪造完成）。 */
 export function waitCompositeRun(input: CompositeAttempt & { stepKey: string }): boolean {
-  return (
-    getDb()
-      .prepare(
+  const db = getDb()
+  return db.transaction(() => {
+    const run = getCompositeRun(input.runId)?.run
+    if (!run || compositeCommandOwnerStopped(run, db)) return false
+    return db.prepare(
         `UPDATE composite_runs SET status = 'waiting-input'
          WHERE id = ? AND attempt_id IS ? AND status = 'running'
            AND NOT EXISTS (SELECT 1 FROM composite_run_steps
              WHERE run_id = composite_runs.id AND status IN ('running','failed','cancelled'))`
       )
       .run(input.runId, input.attemptId ?? null).changes > 0
-  )
+  }).immediate()
 }
 
 /** AF-07：持久化已完成内部节点的运行结果（续跑回放，跳过重跑）。只存节点结果，不存媒体路径。 */
@@ -446,6 +606,62 @@ export function getCompositeRun(runId: string): {
   return { run: rowToRun(row), steps: steps.map(rowToStep) }
 }
 
+interface CompositeWaitingFor {
+  internalNodeId: string
+  reason: 'HUMAN_INPUT_REQUIRED' | 'HUMAN_INPUT_SUBMITTED'
+  revision: number
+  state: 'open' | 'satisfied'
+  outputType?: 'text' | 'json' | 'image' | 'video'
+  portId?: string
+}
+
+/** Safe public, read-only description of the current expected input; never return its value. */
+export function projectCompositeWaitingFor(run: CompositeRunRecord): CompositeWaitingFor | undefined {
+  if (run.status !== 'waiting-input' || compositeCommandOwnerStopped(run)) return undefined
+  const wait = getLatestCompositeRunWait(run.id)
+  if (wait?.kind !== 'human' || !wait.stepKey || (wait.state !== 'open' && wait.state !== 'satisfied'))
+    return undefined
+  const field = wait.fields.find((item) => item.fieldId === 'result')
+  // Published definition takes precedence over older wait rows that always recorded text.
+  const published = getVerifiedCompositeVersion(run.capabilityId, run.capabilityVersion)
+  const node = published?.contentHash === run.contentHash
+    ? published.manifest.graph.nodes.find((item) => item.id === wait.stepKey)
+    : undefined
+  const outputPort = node?.nodeType === 'human-task' ? flowDeclaredOutputPort(node.nodeType, node.config) : null
+  const portId = outputPort ?? field?.target?.portId
+  const type = outputPort?.slice(4) ?? field?.type
+  return {
+    internalNodeId: wait.stepKey,
+    reason: wait.state === 'open' ? 'HUMAN_INPUT_REQUIRED' : 'HUMAN_INPUT_SUBMITTED',
+    revision: wait.revision,
+    state: wait.state,
+    ...(portId ? { portId } : {}),
+    ...(type === 'text' || type === 'json' || type === 'image' || type === 'video' ? { outputType: type } : {})
+  }
+}
+
+export function readCompositeReceipt(input: CompositeRunReceiptQuery): CompositeRunReceiptRead | null {
+  const db = getDb()
+  return db.transaction(() => {
+    const row = db.prepare("SELECT * FROM composite_runs WHERE id=? AND attempt_id=?")
+      .get(input.runId, input.attemptId) as RunRow | undefined
+    if (!row) return null
+    const step = input.stepKey ? db.prepare(
+      'SELECT * FROM composite_run_steps WHERE run_id=? AND step_key=?'
+    ).get(input.runId, input.stepKey) as StepRow | undefined : undefined
+    const checkpoints = input.stepKey ? getCompositeStepOutputs(input.runId, db) : null
+    const checkpoint = input.stepKey && checkpoints && Object.hasOwn(checkpoints, input.stepKey)
+      ? checkpoints[input.stepKey] : null
+    const wait = row.status === 'waiting-input' ? getLatestCompositeRunWait(input.runId) : null
+    return {
+      run: { id: row.id, status: row.status, outputValues: parseOutputValues(row.output_values), errorCode: row.error_code },
+      step: step ? { status: step.status, nodeType: step.node_type } : null,
+      checkpoint,
+      wait: wait ? { stepKey: wait.stepKey, revision: wait.revision, state: wait.state } : null
+    }
+  })()
+}
+
 export function listCompositeRuns(projectId: string, limit = 20): CompositeRunRecord[] {
   const rows = getDb()
     .prepare('SELECT * FROM composite_runs WHERE project_id = ? ORDER BY started_at DESC LIMIT ?')
@@ -466,10 +682,17 @@ export function beginCompositeResume(input: Pick<
   Parameters<typeof createCompositeRun>[0],
   'id' | 'projectId' | 'capabilityId' | 'capabilityVersion' | 'contentHash' | 'attemptId' | 'resumeWaitRevision'
 >): boolean {
-  return getDb().prepare(`
-    UPDATE composite_runs SET status = 'running', attempt_id = ?
+  const db = getDb()
+  return db.transaction(() => {
+    const run = getCompositeRun(input.id)?.run
+    if (!run || compositeCommandOwnerStopped(run, db)) return false
+    return db.prepare(`
+    UPDATE composite_runs SET status = 'running', attempt_id = ?, finished_at = NULL,
+      error_code = NULL, error_message = NULL, failure_phase = NULL, failure_node_id = NULL,
+      failure_port_id = NULL, failure_public_port_id = NULL
     WHERE id = ? AND project_id = ? AND capability_id = ? AND capability_version = ?
-      AND content_hash = ? AND status = 'waiting-input'
+      AND content_hash = ?
+      AND (status = 'waiting-input' OR (status = 'interrupted' AND error_code = 'HOST_RESTARTED'))
       AND NOT EXISTS (SELECT 1 FROM composite_run_steps WHERE run_id = composite_runs.id
         AND status IN ('running','failed','cancelled'))
       AND (attempt_id IS NULL OR (? IS NOT NULL AND attempt_id <> ?))
@@ -482,18 +705,29 @@ export function beginCompositeResume(input: Pick<
     input.contentHash, input.attemptId ?? null, input.attemptId ?? null,
     input.resumeWaitRevision ?? null, input.resumeWaitRevision ?? null
   ).changes > 0
+  }).immediate()
 }
 
 /** App 启动时调用：上次进程遗留的 running 组合明确标为 interrupted，不伪造成功。 */
 export function settleInterruptedCompositeRuns(): number {
-  return getDb()
-    .prepare(
+  const db = getDb()
+  return db.transaction(() => {
+    // Reconcile orphaned waits left by older builds, without reopening a revoked gate.
+    const waiting = db.prepare(
+      "SELECT * FROM composite_runs WHERE status='waiting-input' AND parent_run_id IS NOT NULL"
+    ).all() as RunRow[]
+    for (const run of waiting.map(rowToRun)) {
+      if (compositeCommandOwnerStopped(run, db)) cancelWaitingCompositeRun(run.id, run.projectId, db)
+    }
+    return db.prepare(
       `UPDATE composite_runs SET status = 'interrupted', finished_at = ?, error_code = 'HOST_RESTARTED',
         error_message = '应用关闭或重启中断了组合运行，请核对后重试'
        WHERE status IN ('accepted','running')
          OR (status = 'waiting-input' AND EXISTS (
-           SELECT 1 FROM composite_run_steps WHERE run_id = composite_runs.id AND status = 'running'
+           SELECT 1 FROM composite_run_steps WHERE run_id = composite_runs.id
+             AND status IN ('running','failed','cancelled')
          ))`
     )
     .run(Date.now()).changes
+  }).immediate()
 }

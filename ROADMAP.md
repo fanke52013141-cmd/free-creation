@@ -1,4 +1,4 @@
-> 历史文档：本文已过期，仅供历史参考。当前状态以 AGENTS.md、NODE_CONTRACT_SPEC.md、docs/optimization-ledger.md 及源码为准（2026-10-05 标注）。
+> **历史规划（归档阅读）**。本文保留 2026-08 的 R0–R4 等顺序与当时的验收设想；以下“当前”“完成”“待收尾”只对当时快照成立。接续从[研发规范与验收指南](docs/ENGINEERING_GUIDE.md)与[当前开发台账](docs/BACKLOG.md)开始，领域规则读相应规范。不用旧路线判断当前支持范围或授权发行。
 
 # Canvas Studio 后续开发路线图
 

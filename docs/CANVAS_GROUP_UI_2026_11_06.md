@@ -1,5 +1,8 @@
 # 2026-11-06 画布组合/分组交互与视觉修正
 
+> status: historical
+> 当时的实施或验收记录，不授权沿用旧尺寸、标签或覆盖范围。现行规则见 [规范入口](./NODE_CANVAS_PRESENTATION_SPEC.md)。
+
 ## 背景
 
 用户反馈：

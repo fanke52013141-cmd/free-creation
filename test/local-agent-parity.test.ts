@@ -105,7 +105,7 @@ describe('运行时目录与 Registry 一致', () => {
     expect(data.limitations).toContain('DESKTOP_HANDSHAKE_REQUIRED')
   })
 
-  it('node.type.list 覆盖全部 32 类 Active 节点并给出逐动作状态与证据', async () => {
+  it('node.type.list 覆盖全部 Active 节点并给出逐动作状态与证据', async () => {
     const response = await call('node.type.list')
     expect(response.status).toBe('completed')
     const data = response.data as {

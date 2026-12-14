@@ -8,7 +8,7 @@ export interface MigrationDatabase {
   pragma(statement: string, options?: { simple?: boolean }): unknown
 }
 
-export const DB_SCHEMA_VERSION = 38
+export const DB_SCHEMA_VERSION = 39
 
 const migrations: ReadonlyArray<(database: MigrationDatabase) => void> = [
   (database) => {
@@ -717,6 +717,10 @@ const migrations: ReadonlyArray<(database: MigrationDatabase) => void> = [
       ALTER TABLE composite_runs ADD COLUMN attempt_id TEXT;
       CREATE INDEX IF NOT EXISTS idx_composite_runs_retry_of ON composite_runs(retry_of);
     `)
+  },
+  // M39：公开端口与内部端口是两个独立的失败定位维度。
+  (database) => {
+    database.exec('ALTER TABLE composite_runs ADD COLUMN failure_public_port_id TEXT')
   }
 ]
 

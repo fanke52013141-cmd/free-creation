@@ -1,3 +1,4 @@
+import { primaryCompositeOutputPort } from '@shared/composite/boundary'
 import type { CanvasEdge, CanvasNode, PortDecl } from '@shared/types'
 import { COMPOSITE_PORT_TYPES, hasCompositeManualGate } from '@shared/composite/manifest'
 import type {
@@ -146,6 +147,8 @@ export function buildCompositeManifestFromGraph(
     selectedNodeIds: options.selectedNodeIds
   })
   const plan = options.inputPlan ?? defineCompositeInputs(planGraph)
+  if (plan.issues.length) return { ok: false, issues: plan.issues, warnings: plan.warnings }
+  const routed = new Set(plan.routedNodeIds)
   const peeled = new Set(plan.peeledNodeIds)
   const nodeById = new Map(options.nodes.map((node) => [node.id, node]))
   // 内部 ID 按选区原顺序分配，剥离不改变其余节点的 ID。
@@ -168,7 +171,7 @@ export function buildCompositeManifestFromGraph(
       dy: Math.round(node.y - minY),
       w: node.w,
       h: node.h,
-      ...(node.content.kind === 'text' ? { text: node.content.text } : {}),
+      ...(node.content.kind === 'text' && !routed.has(node.id) ? { text: node.content.text } : {}),
       ...(typeof node.params.config === 'string' ? { config: node.params.config } : {}),
       ...(mediaRefs ? { mediaRefs } : {}),
       ports: portSnapshot(node.ports)
@@ -286,22 +289,20 @@ export function buildCompositeManifestFromGraph(
       ...(draft.defaultValue !== undefined ? { defaultValue: draft.defaultValue } : {}),
       targets: targets.map((target) => ({
         nodeId: internalIds.get(target.nodeId)!,
-        portId: target.portId
+        portId: target.portId,
+        ...(target.afterInternal !== undefined ? { afterInternal: target.afterInternal } : {})
       }))
     })
   }
 
   // 只公开汇节点（没有内部下游）的单个主输出：媒体优先，其次文本/JSON。
   // 中间节点的多路输出不再自动公开，用户可在边界编辑器显式添加。
-  const primaryTypes = ['image', 'video', 'audio', 'file', 'text', 'markdown', 'json'] as const
   for (const node of nodes) {
     const internalId = internalIds.get(node.id)!
     if (internalEdges.some((edge) => edge.from.nodeId === internalId)) continue
-    const candidates = node.ports.filter((port) => port.dir === 'out')
-    const primary =
-      [...candidates].sort(
-        (a, b) => primaryTypes.indexOf(a.type as never) - primaryTypes.indexOf(b.type as never)
-      )[0] ?? candidates[0]
+    const primary = primaryCompositeOutputPort(
+      node.type, typeof node.params.config === 'string' ? node.params.config : undefined, node.ports
+    )
     if (!primary) continue
     const publicKey = `${node.id}:${primary.id}`
     if (outputs.has(publicKey)) continue
@@ -381,6 +382,7 @@ export function buildCompositeManifestFromGraph(
       ...(requiresManualGate ? { requiresManualGate: true } : {})
     }
   }
+  if (issues.length) return { ok: false, issues, warnings }
   const parsed = parseCompositeManifest(manifest)
   if (!parsed.ok) return { ok: false, issues: [...issues, ...parsed.issues], warnings }
   return { ok: true, manifest: parsed.manifest, warnings }

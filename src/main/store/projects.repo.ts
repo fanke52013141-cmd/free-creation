@@ -750,6 +750,15 @@ export function openProject(id: string): ProjectFile | null {
 }
 
 /**
+ * Destructive reference checks must not treat backup fallback as the latest graph.
+ * Pending batch journals still expose the correct side of their transaction.
+ */
+export function inspectProjectForCompositeMutation(id: string): ProjectFile | null {
+  const snapshot = readProjectSnapshot(id)
+  return snapshot && !snapshot.fromBackup ? snapshot.file : null
+}
+
+/**
  * 保存项目（图写入事务）。
  *
  * - expectedGraphVersion 提供原子乐观锁：以 project.json 内的 meta.graphVersion

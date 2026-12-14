@@ -1,5 +1,7 @@
 # 发给执行 Agent 的任务指令
 
+> **历史档案，不作为新开发依据。** 本页记录当次方案、指令或验收，文中的“现行”“下一步”和旧接口只对当时有效。新开发请看[节点流规范](../NODE_FLOW_SPEC.md)、[节点输入输出契约](../../NODE_CONTRACT_SPEC.md)及[本轮协议复核](../NODE_PROTOCOL_REVIEW_2026_12_14.md)。
+
 以下内容可直接转发。详细规则和 W1 的逐步验收见[节点流执行方案](WORKFLOW_IMPLEMENTATION_PLAN.md)。
 
 ---

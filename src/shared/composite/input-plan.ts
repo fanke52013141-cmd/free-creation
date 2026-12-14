@@ -1,6 +1,8 @@
 import type { CanvasEdge, CanvasNode, PortDecl } from '@shared/types'
 import { COMPOSITE_PORT_TYPES } from './manifest'
-import type { CompositeInput, CompositeManifest, CompositePort, CompositeTarget } from './manifest'
+import type {
+  CompositeInput, CompositeInputTarget, CompositeManifest, CompositeManifestIssue, CompositePort
+} from './manifest'
 
 /**
  * 节点流公开输入的显式定义（NF-5.1，2026-11-30 用户裁决，取代 2026-11-11/11-13 的「禁止挑选」）。
@@ -68,6 +70,8 @@ export interface InputPlanNode {
 export interface InputPlanEdge {
   from: { nodeId: string; portId: string }
   to: { nodeId: string; portId: string }
+  order?: number
+  sequence?: number
 }
 
 export interface InputPlanGraph {
@@ -75,7 +79,7 @@ export interface InputPlanGraph {
   /** 图内连线（封装期 = 选区内连线）。 */
   edges: readonly InputPlanEdge[]
   /** 从图外进入的连线（封装期 = 跨选区边界）：来源在图外，目标在图内。 */
-  externalEdges: readonly { to: { nodeId: string; portId: string } }[]
+  externalEdges: readonly Pick<InputPlanEdge, 'to' | 'order' | 'sequence'>[]
   /** 从图内离开的连线（封装期 = 连向选区外）。 */
   leavingEdges: readonly { from: { nodeId: string; portId: string } }[]
 }
@@ -107,16 +111,17 @@ export function inputPlanGraphFromCanvas(options: {
       title: node.title,
       ports: node.ports.map(toPlanPort),
       ...(node.content.kind === 'text' ? { text: node.content.text } : {}),
-      ...(node.content.kind === 'media' && node.content.mediaId
+      ...(node.content.kind === 'media' && node.content.mediaId && node.params.mediaPath
         ? { mediaMimes: [String(node.params.mediaMime ?? '')] }
         : {})
     }))
-  const edges = options.edges
-    .filter((edge) => selected.has(edge.from.nodeId) && selected.has(edge.to.nodeId))
-    .map((edge) => ({ from: edge.from, to: edge.to }))
-  const externalEdges = options.edges
+  const withOrder = options.edges.map((edge, sequence) => ({
+    from: edge.from, to: edge.to, ...(edge.connectOrder !== undefined ? { order: edge.connectOrder } : {}), sequence
+  }))
+  const edges = withOrder.filter((edge) => selected.has(edge.from.nodeId) && selected.has(edge.to.nodeId))
+  const externalEdges = withOrder
     .filter((edge) => !selected.has(edge.from.nodeId) && selected.has(edge.to.nodeId))
-    .map((edge) => ({ to: edge.to }))
+    .map(({ to, order, sequence }) => ({ to, ...(order !== undefined ? { order } : {}), sequence }))
   const leavingEdges = options.edges
     .filter((edge) => selected.has(edge.from.nodeId) && !selected.has(edge.to.nodeId))
     .map((edge) => ({ from: edge.from }))
@@ -134,8 +139,8 @@ export function remapInputPlanGraph(
   })
   return {
     nodes: graph.nodes.map((node) => ({ ...node, id: mapId(node.id) })),
-    edges: graph.edges.map((edge) => ({ from: target(edge.from), to: target(edge.to) })),
-    externalEdges: graph.externalEdges.map((edge) => ({ to: target(edge.to) })),
+    edges: graph.edges.map((edge) => ({ ...edge, from: target(edge.from), to: target(edge.to) })),
+    externalEdges: graph.externalEdges.map((edge) => ({ ...edge, to: target(edge.to) })),
     leavingEdges: graph.leavingEdges.map((edge) => ({ from: target(edge.from) }))
   }
 }
@@ -148,7 +153,7 @@ export function toCompositeInput(draft: CompositeInputDraftItem): CompositeInput
     type: draft.type,
     required: draft.required,
     cardinality: draft.cardinality,
-    targets: draft.targets.map((target) => ({ nodeId: target.nodeId, portId: target.portId }))
+    targets: draft.targets.map((target) => ({ ...target }))
   }
   if (draft.description !== undefined) input.description = draft.description
   if (draft.schemaRef) input.schemaRef = { ...draft.schemaRef }
@@ -176,7 +181,7 @@ export function inputPlanGraphFromManifest(graph: CompositeManifest['graph']): I
   }))
   return {
     nodes,
-    edges: graph.edges.map((edge) => ({ from: edge.from, to: edge.to })),
+    edges: graph.edges.map((edge) => ({ from: edge.from, to: edge.to, order: edge.order })),
     externalEdges: [],
     leavingEdges: []
   }
@@ -356,7 +361,7 @@ export function analyzeCompositeInputCandidates(graph: InputPlanGraph): Composit
     if (!blocked && targets.length === 0) blocked = '没有可接管的内部目标'
     const inferredType = (types.size > 0 ? [...types][0] : 'text') as CompositePort['type']
     const hasContent =
-      nodeType === 'text' ? Boolean(node.text?.trim()) : (node.mediaMimes?.length ?? 0) > 0
+      nodeType === 'text' ? Boolean(node.text?.trim()) : Boolean(node.mediaMimes?.some((mime) => mime.trim()))
     if (blocked) {
       peelableSources.push({
         nodeId: node.id,
@@ -472,13 +477,17 @@ export interface CompositeInputDefinitionPlan {
   peeledNodeIds: string[]
   /** 固定内置的源节点 ID。 */
   keepFixedNodeIds: string[]
+  /** 冲突中的文本源保留原连线；公开值接入空文本中继，不再使用原正文。 */
+  routedNodeIds: string[]
   inputs: CompositeInputDraftItem[]
   warnings: string[]
+  /** 现有 manifest 无法无损表达，不能生成可发布快照。 */
+  issues: CompositeManifestIssue[]
 }
 
 function peeledSourceItem(
   items: readonly PeelableSourceCandidate[],
-  targets: CompositeTarget[]
+  targets: CompositeInputTarget[]
 ): CompositeInputDraftItem {
   const first = items[0]
   const targetPort = items[0].targets.find(
@@ -507,23 +516,25 @@ function peeledSourceItem(
 /**
  * 根据候选与用户决策生成公开输入定义（顺序：跨界连线 → 剥离源 → 显式公开端口）。
  *
- * 目标去重：同一个 `nodeId:portId` 只属于一个公开输入；多个剥离源连向同一个多值口时合并为
- * 一个多值输入；单值口已被保留节点的内部连线占用时不能接管，该源退回固定内置并给出告警。
+ * 每个目标只接受一个连续的公开输入批次。相同目标集、相同顺序的来源可合并；
+ * 不同广播范围用内部文本中继保留旧边，无法无损保留的非文本来源退回固定或阻止保存。
  */
 export function defineCompositeInputs(
   graph: InputPlanGraph,
-  decisions: CompositeInputDecisions = {}
+  decisions: CompositeInputDecisions = {},
+  existingTargets: ReadonlySet<string> = new Set()
 ): CompositeInputDefinitionPlan {
   const candidates = analyzeCompositeInputCandidates(graph)
   const nodeById = new Map(graph.nodes.map((node) => [node.id, node]))
   const portOf = (nodeId: string, portId: string): InputPlanPort | undefined =>
     nodeById.get(nodeId)?.ports.find((port) => port.id === portId)
   const warnings: string[] = []
+  const issues: CompositeManifestIssue[] = []
   const inputs: CompositeInputDraftItem[] = []
   const ownerOfTarget = new Map<string, CompositeInputDraftItem>()
   const claim = (
     item: Omit<CompositeInputDraftItem, 'targets'>,
-    targets: CompositeTarget[]
+    targets: CompositeInputTarget[]
   ): void => {
     const claimed: CompositeInputDraftItem = { ...item, targets }
     inputs.push(claimed)
@@ -532,77 +543,165 @@ export function defineCompositeInputs(
 
   const peelSet = new Set<string>()
   const keepFixed = new Set<string>()
+  const routed = new Set<string>()
   for (const candidate of candidates.peelableSources) {
     const disposition = decisions.dispositions?.[candidate.nodeId] ?? candidate.defaultDisposition
     if (disposition === 'expose-as-input' && !candidate.blockedReason) peelSet.add(candidate.nodeId)
     else keepFixed.add(candidate.nodeId)
   }
 
-  // 1. 跨界连线：真实存在的连线必须保留为公开输入；同一目标端口只产生一个输入。
+  type Incoming = { source?: string; order?: number; sequence: number }
+  const incoming = new Map<string, Incoming[]>()
+  const append = (edge: Pick<InputPlanEdge, 'to' | 'order' | 'sequence'>, index: number, source?: string): void => {
+    const key = portKey(edge.to.nodeId, edge.to.portId)
+    const rows = incoming.get(key) ?? []
+    rows.push({ source, order: edge.order, sequence: edge.sequence ?? index })
+    incoming.set(key, rows)
+  }
+  graph.edges.forEach((edge, index) => append(edge, index, edge.from.nodeId))
+  graph.externalEdges.forEach((edge, index) => append(edge, graph.edges.length + index))
+  for (const rows of incoming.values())
+    rows.sort((a, b) => ((a.order ?? Infinity) - (b.order ?? Infinity)) || a.sequence - b.sequence)
+
+  const targetsOf = (source: PeelableSourceCandidate): string[] =>
+    source.targets.map((target) => portKey(target.nodeId, target.portId))
+  const sortedKey = (source: PeelableSourceCandidate): string =>
+    JSON.stringify(targetsOf(source).sort())
+  const requested = candidates.peelableSources.filter((source) => peelSet.has(source.nodeId))
+  const requestedByTarget = new Map<string, Set<string>>()
+  const groupOf = new Map<string, string>()
+  const peersOf = new Map<string, Set<string>>()
+  for (const source of requested) {
+    const group = sortedKey(source)
+    groupOf.set(source.nodeId, group)
+    const peers = peersOf.get(group) ?? new Set()
+    peers.add(source.nodeId)
+    peersOf.set(group, peers)
+    for (const key of targetsOf(source)) {
+      const groups = requestedByTarget.get(key) ?? new Set()
+      groups.add(group)
+      requestedByTarget.set(key, groups)
+    }
+  }
+  const inputFed = (nodeId: string): boolean => {
+    const own = nodeById.get(nodeId)?.ports ?? []
+    return own.some((port) => port.dir === 'in' && existingTargets.has(portKey(nodeId, port.id)))
+  }
+  const fallback = (source: PeelableSourceCandidate, explanation: string): void => {
+    peelSet.delete(source.nodeId)
+    keepFixed.add(source.nodeId)
+    if (source.hasContent || inputFed(source.nodeId)) {
+      warnings.push('「' + source.title + '」' + explanation + '，已改为固定内置或保留既有公开输入，原连线不变')
+    } else {
+      issues.push({
+        path: 'graph.nodes.' + source.nodeId,
+        message: '「' + source.title + '」' + explanation + '。请添加固定素材，或先调整连线再保存'
+      })
+    }
+  }
+  for (const source of requested) {
+    if (inputFed(source.nodeId)) {
+      fallback(source, '已由一个公开输入提供内容，不能再移除该节点')
+      continue
+    }
+    const keys = targetsOf(source)
+    if (source.targets.some((target) => target.cardinality === 'one' &&
+      ((incoming.get(portKey(target.nodeId, target.portId))?.length ?? 0) > 1 ||
+       existingTargets.has(portKey(target.nodeId, target.portId))))) {
+      fallback(source, '的单值目标已经被另一来源占用')
+      continue
+    }
+    const peers = peersOf.get(groupOf.get(source.nodeId)!)!
+    const peerOrder = keys.map((key) => {
+      const rows = incoming.get(key) ?? []
+      const matches = rows.flatMap((row, index) => row.source && peers.has(row.source) ? [index] : [])
+      return matches.length !== peers.size || matches.at(-1)! - matches[0]! + 1 !== matches.length
+        ? null : JSON.stringify(matches.map((index) => rows[index]?.source))
+    })
+    const conflict = keys.some((key) =>
+      existingTargets.has(key) || incoming.get(key)?.some((row) => !row.source) ||
+      (requestedByTarget.get(key)?.size ?? 0) > 1
+    ) || peerOrder.some((value) => value === null || value !== peerOrder[0])
+    if (!conflict) continue
+    if (source.nodeType === 'text' && portOf(source.nodeId, 'in-text')?.type === 'text') {
+      peelSet.delete(source.nodeId)
+      routed.add(source.nodeId)
+      warnings.push('「' + source.title + '」与其他来源共用输入，已保留为文本输入中继，原连线及顺序不变')
+    } else {
+      fallback(source, '与其他来源的连线无法无损合并为一个公开输入')
+    }
+  }
+
+  // One public target cannot represent a batch split by fixed internal sources. Never
+  // merge different source/target sets (it would broadcast an unrelated value).
+  const mapTarget = (
+    target: Pick<CompositeInputTarget, 'nodeId' | 'portId'>,
+    belongs: (source: string | undefined) => boolean
+  ): CompositeInputTarget => {
+    const key = portKey(target.nodeId, target.portId)
+    const active = (incoming.get(key) ?? []).filter((row) =>
+      belongs(row.source) || (row.source !== undefined && !peelSet.has(row.source))
+    )
+    const first = active.findIndex((row) => belongs(row.source))
+    if (first < 0) return target
+    let last = active.length - 1
+    while (last >= first && !belongs(active[last]?.source)) last--
+    if (active.slice(first, last + 1).some((row) => !belongs(row.source))) {
+      issues.push({
+        path: 'inputs.' + key,
+        message: '公开输入与固定连线交错，无法保留这个端口的来源顺序。请将外部来源放在一起再保存'
+      })
+    }
+    return active.some((row) => !belongs(row.source)) ? { ...target, afterInternal: first } : target
+  }
+
+  // 1. Original outside connections belong only to their own target.
   for (const external of graph.externalEdges) {
     const node = nodeById.get(external.to.nodeId)
     const port = portOf(external.to.nodeId, external.to.portId)
-    // 端口缺失/类型不支持由 build-manifest 另行报错，这里不伪造输入。
     if (!node || !port || !portTypeAllowed(port.type)) continue
     const key = portKey(external.to.nodeId, external.to.portId)
-    if (ownerOfTarget.has(key)) continue
+    if (ownerOfTarget.has(key) || existingTargets.has(key)) continue
     claim(
       {
-        draftKey: `ext:${key}`,
+        draftKey: 'ext:' + key,
         origin: 'external-edge',
-        id: `${external.to.nodeId}-${port.id}`,
-        label: port.name || `${COMPOSITE_PORT_TYPE_LABELS[port.type]}输入`,
+        id: external.to.nodeId + '-' + port.id,
+        label: port.name || COMPOSITE_PORT_TYPE_LABELS[port.type] + '输入',
         type: port.type,
         required: port.required,
         cardinality: port.cardinality,
         ...(port.schema ? { schemaRef: port.schema } : {})
       },
-      [{ nodeId: external.to.nodeId, portId: external.to.portId }]
+      [mapTarget(external.to, (source) => source === undefined)]
     )
   }
 
-  // 2. 剥离源：按目标集合分组合并；单值口被保留节点占用或已被跨界输入占用时放弃该目标。
-  const groups = new Map<string, { items: PeelableSourceCandidate[]; targets: CompositeTarget[] }>()
-  for (const candidate of candidates.peelableSources) {
-    if (!peelSet.has(candidate.nodeId)) continue
-    const targets = candidate.targets.filter((target) => {
-      const key = portKey(target.nodeId, target.portId)
-      if (ownerOfTarget.has(key)) return false
-      if (target.cardinality === 'many') return true
-      const occupied = graph.edges.some(
-        (edge) =>
-          edge.to.nodeId === target.nodeId &&
-          edge.to.portId === target.portId &&
-          edge.from.nodeId !== candidate.nodeId &&
-          !peelSet.has(edge.from.nodeId)
-      )
-      return !occupied
-    })
-    if (targets.length === 0) {
-      peelSet.delete(candidate.nodeId)
-      keepFixed.add(candidate.nodeId)
-      warnings.push(`「${candidate.title}」的目标端口已有其他来源，已改为固定内置`)
-      continue
+  // 2. Retain input relays for text; only equivalent source sets may be grouped together.
+  const groups = new Map<string, PeelableSourceCandidate[]>()
+  for (const source of requested) {
+    if (routed.has(source.nodeId)) {
+      const targets = [{ nodeId: source.nodeId, portId: 'in-text' }]
+      claim({ ...peeledSourceItem([source], targets), type: 'text' }, targets)
+    } else if (peelSet.has(source.nodeId)) {
+      const key = groupOf.get(source.nodeId)!
+      const items = groups.get(key) ?? []
+      items.push(source)
+      groups.set(key, items)
     }
-    const groupKey = targets
-      .map((target) => portKey(target.nodeId, target.portId))
-      .sort()
-      .join('|')
-    const group = groups.get(groupKey) ?? {
-      items: [],
-      targets: targets.map((t) => ({ nodeId: t.nodeId, portId: t.portId }))
-    }
-    group.items.push(candidate)
-    groups.set(groupKey, group)
   }
-  for (const group of groups.values()) {
-    claim(peeledSourceItem(group.items, group.targets), group.targets)
+  for (const items of groups.values()) {
+    const sources = new Set(items.map((source) => source.nodeId))
+    const targets = items[0]!.targets.map(({ nodeId, portId }) =>
+      mapTarget({ nodeId, portId }, (source) => source !== undefined && sources.has(source))
+    )
+    claim(peeledSourceItem(items, targets), targets)
   }
 
   // 3. 显式公开端口：必填无来源的端口必须公开（锁定），可选端口按勾选。
   const exposed = new Set(decisions.exposedPortKeys ?? [])
   for (const candidate of candidates.portCandidates) {
-    if (ownerOfTarget.has(candidate.key) || candidate.blockedByInternalEdge) continue
+    if (ownerOfTarget.has(candidate.key) || existingTargets.has(candidate.key) || candidate.blockedByInternalEdge) continue
     if (!(candidate.mustExpose || exposed.has(candidate.key))) continue
     claim(
       {
@@ -647,7 +746,7 @@ export function defineCompositeInputs(
     }
   }
 
-  return { peeledNodeIds: [...peelSet], keepFixedNodeIds: [...keepFixed], inputs, warnings }
+  return { peeledNodeIds: [...peelSet], keepFixedNodeIds: [...keepFixed], routedNodeIds: [...routed], inputs, warnings, issues }
 }
 
 /** 编辑页「转为外部输入」：把画布内一张可剥离源卡转成公开输入（调用方负责删除该卡）。 */
@@ -661,9 +760,8 @@ export function inputDraftForPeeledSource(
       input.targets.map((target) => portKey(target.nodeId, target.portId))
     )
   )
-  const targets = candidate.targets
-    .filter((target) => !used.has(portKey(target.nodeId, target.portId)))
-    .map((target) => ({ nodeId: target.nodeId, portId: target.portId }))
+  if (candidate.targets.some((target) => used.has(portKey(target.nodeId, target.portId)))) return null
+  const targets = candidate.targets.map((target) => ({ nodeId: target.nodeId, portId: target.portId }))
   if (targets.length === 0) return null
   return peeledSourceItem([candidate], targets)
 }

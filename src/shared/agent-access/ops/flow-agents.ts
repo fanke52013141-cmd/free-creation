@@ -3,7 +3,7 @@ import { HandoffNoteSchema } from '../../agent-flow/stage-contracts'
 import { z } from 'zod'
 import { identifier, nodeId, project, MODEL_RESPONSE_TIMEOUT_MS, INTERACTIVE_RESPONSE_TIMEOUT_MS } from './common'
 import { FlowDefinitionSchema } from '../../agent-flow/flow-definition'
-import { AGENT_FLOW_MAX_ACTIVE_MS, FlowGraphSchema } from '../../agent-flow/flow-graph'
+import { AGENT_FLOW_MAX_ACTIVE_MS, FLOW_GRAPH_ERROR_LIMIT, FLOW_GRAPH_ERROR_MESSAGE_LIMIT, FlowGraphSchema } from '../../agent-flow/flow-graph'
 import { CollaborationActorSchema } from '../../agent-flow/desktop-tasks'
 import { capabilityDescriptorDtoSchema } from '../../agent-flow/capability-catalog'
 
@@ -919,11 +919,11 @@ export const FLOW_AGENTS_OUTPUTS = {
             .object({
               code: z.string().max(80),
               nodeId: flowId.optional(),
-              message: z.string().max(512)
+              message: z.string().max(FLOW_GRAPH_ERROR_MESSAGE_LIMIT)
             })
             .strict()
         )
-        .max(64)
+        .max(FLOW_GRAPH_ERROR_LIMIT)
     })
     .strict(),
   'flowGraph.compile': z
@@ -968,11 +968,11 @@ export const FLOW_AGENTS_OUTPUTS = {
             .object({
               code: z.string().max(80),
               nodeId: flowId.optional(),
-              message: z.string().max(512)
+              message: z.string().max(FLOW_GRAPH_ERROR_MESSAGE_LIMIT)
             })
             .strict()
         )
-        .max(64)
+        .max(FLOW_GRAPH_ERROR_LIMIT)
     })
     .strict(),
   'flowGraph.propose': z

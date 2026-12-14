@@ -46,6 +46,8 @@ export interface CompositeSearchInput {
   query?: string
   includeArchived?: boolean
   limit?: number
+  /** Continue reading the ordered catalog; omitted means first page. */
+  offset?: number
 }
 
 /** 删除前引用检查（W3）：画布实例 + 其他节点流发布版本的嵌套引用。 */

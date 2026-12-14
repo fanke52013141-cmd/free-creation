@@ -65,7 +65,7 @@ function gen(id: string, title = id): CanvasNode {
     title,
     ports: [
       port('in-images', 'in', 'image', { name: '参考图', cardinality: 'many' }),
-      port('in-prompt', 'in', 'text', { name: '提示词' }),
+      port('in-prompt', 'in', 'json', { name: '提示词包', schema: { id: 'prompt.bundle', version: 1 } }),
       port('out-image', 'out', 'image', { name: '生成图' })
     ],
     content: { kind: 'text', text: '生成这个人物的三视图' }
@@ -130,7 +130,7 @@ describe('编辑页「转为外部输入」闭环（常量在流内，变量在�
     const remapped = remapInputPlanGraph(plan, (id) => (id === 'shape:a' ? 'n-a' : 'n-b'))
     expect(remapped.nodes.map((item) => item.id)).toEqual(['n-a', 'n-b'])
     expect(remapped.edges).toEqual([
-      { from: { nodeId: 'n-a', portId: 'out-image' }, to: { nodeId: 'n-b', portId: 'in-images' } }
+      { from: { nodeId: 'n-a', portId: 'out-image' }, to: { nodeId: 'n-b', portId: 'in-images' }, sequence: 0 }
     ])
   })
 

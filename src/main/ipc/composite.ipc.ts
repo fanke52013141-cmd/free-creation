@@ -1,6 +1,8 @@
 import { getDb } from '../store/db'
 import { ipcMain } from 'electron'
 import { IPC } from '../../shared/contracts'
+import { flowDeclaredOutputPort } from '../../shared/agent-flow/video-adapter'
+import type { CompositeRunReceiptQuery } from '../../shared/engine/composite-run-contract'
 import type { IpcEnvelope } from '../../shared/contracts'
 import type {
   CompositeCapabilitySummary,
@@ -10,16 +12,17 @@ import type {
   CompositeSearchInput,
   CompositeVersionRecord
 } from '../../shared/composite/types'
-import { validateCompositePublication } from '../../shared/composite/validate'
 import type { CompositeValidationResult } from '../../shared/composite/validate'
 import {
   archiveCompositeCapability,
   listCompositeVersions,
   getCompositeDraft,
   getCompositeVersion,
+  getVerifiedCompositeVersion,
   listCompositeCapabilities,
   publishCompositeVersion,
   saveCompositeDraft,
+  validateStoredCompositePublication,
   verifyCompositeVersion
 } from '../store/composite.repo'
 import {
@@ -29,6 +32,8 @@ import {
   waitCompositeRun,
   recordCompositeStepOutput,
   getCompositeRun,
+  projectCompositeWaitingFor,
+  readCompositeReceipt,
   listCompositeRuns,
   recordCompositeRunStep
 } from '../store/composite-run.repo'
@@ -40,6 +45,7 @@ import {
   findCompositeReferences,
   deleteCompositeCapabilityChecked
 } from '../agent-access/composite-ops'
+import { DesktopAccessError } from '../agent-access/desktop'
 import { newSpanId } from '../../shared/observability'
 import { unpackAndArchiveComposite } from '../agent-access/composite-unpack-ops'
 import type { ProjectFileWatcher } from './project-watcher'
@@ -53,7 +59,9 @@ function failure(error: unknown): IpcEnvelope<never> {
   return {
     ok: false,
     error: {
-      code: compositeErrorCode(error, 'COMPOSITE_ERROR'),
+      code: error instanceof DesktopAccessError
+        ? error.code
+        : compositeErrorCode(error, 'COMPOSITE_ERROR'),
       message: error instanceof Error ? error.message : String(error)
     }
   }
@@ -143,7 +151,9 @@ export function registerCompositeIpc(watcher?: ProjectFileWatcher): void {
                 : 'composite.run.failed'
           emitGatewayEvent(
             event,
-            input.status === 'completed' ? '节点流运行完成' : '节点流运行结束',
+            input.status === 'completed'
+              ? record?.partial ? '节点流部分完成' : '节点流运行完成'
+              : '节点流运行结束',
             context,
             {
               phase: input.failurePhase ?? 'run',
@@ -153,6 +163,9 @@ export function registerCompositeIpc(watcher?: ProjectFileWatcher): void {
                 ...(record?.capabilityVersion
                   ? { capabilityVersion: record.capabilityVersion }
                   : {}),
+                ...(record?.failureNodeId ? { failureNodeId: record.failureNodeId } : {}),
+                ...(record?.failurePortId ? { failurePortId: record.failurePortId } : {}),
+                ...(record?.failurePublicPortId ? { failurePublicPortId: record.failurePublicPortId } : {}),
                 outputPortCount: input.outputPorts?.length ?? 0
               }
             }
@@ -166,10 +179,29 @@ export function registerCompositeIpc(watcher?: ProjectFileWatcher): void {
   )
   ipcMain.handle(
     IPC.composite.runWait,
-    (_event, input: Parameters<typeof waitCompositeRun>[0] & { nodeType: string }): IpcEnvelope<boolean> => {
+    (_event, input: Parameters<typeof waitCompositeRun>[0] & {
+      nodeType: string
+      inlineOutputType?: 'text' | 'json' | 'image' | 'video'
+    }): IpcEnvelope<boolean> => {
       try {
         const changed = getDb().transaction(() => {
-          if (!waitCompositeRun(input)) return false
+          if (input.nodeType !== 'human-task' || !waitCompositeRun(input)) return false
+          const run = getCompositeRun(input.runId)?.run
+          if (!run) throw new Error('COMPOSITE_WAIT_UNCONFIRMED')
+          const stored = getCompositeVersion(run.capabilityId, run.capabilityVersion)
+          const published = stored && getVerifiedCompositeVersion(run.capabilityId, run.capabilityVersion)
+          const node = published?.contentHash === run.contentHash
+            ? published.manifest.graph.nodes.find((item) => item.id === input.stepKey)
+            : undefined
+          const publicPortId = node?.nodeType === 'human-task'
+            ? flowDeclaredOutputPort(node.nodeType, node.config) : null
+          // Legacy inline canvas instances do not have a registry row; use their validated local contract.
+          const inlineType = !stored && !!run.instanceNodeId && !run.projectId.startsWith('headless-')
+            && (input.inlineOutputType === 'text' || input.inlineOutputType === 'json' ||
+              input.inlineOutputType === 'image' || input.inlineOutputType === 'video')
+            ? input.inlineOutputType : undefined
+          const type = publicPortId?.slice(4) ?? inlineType
+          if (!type) throw new Error('COMPOSITE_WAIT_CONTRACT_UNRESOLVED')
           openCompositeRunWait({
             requestId: `${input.runId}:${input.stepKey}`,
             runId: input.runId,
@@ -179,10 +211,10 @@ export function registerCompositeIpc(watcher?: ProjectFileWatcher): void {
               {
                 fieldId: 'result',
                 label: '人工任务结果',
-                type: 'text',
+                type,
                 required: true,
                 cardinality: 'one',
-                target: { nodeId: input.stepKey, portId: 'out-text' }
+                target: { nodeId: input.stepKey, portId: publicPortId ?? `out-${type}` }
               }
             ]
           })
@@ -218,9 +250,17 @@ export function registerCompositeIpc(watcher?: ProjectFileWatcher): void {
       }
     }
   )
-  ipcMain.handle(IPC.composite.runGet, (_event, runId: string): IpcEnvelope<unknown> => {
+  ipcMain.handle(IPC.composite.runGet, (_event, input: string | CompositeRunReceiptQuery): IpcEnvelope<unknown> => {
     try {
-      return ok(getCompositeRun(runId ?? ''))
+      if (typeof input === 'string') {
+        const record = getCompositeRun(input)
+        const waitingFor = record ? projectCompositeWaitingFor(record.run) : undefined
+        return ok(record && waitingFor ? { ...record, waitingFor } : record)
+      }
+      if (typeof input?.runId !== 'string' || typeof input?.attemptId !== 'string' || !input.attemptId ||
+        (input.stepKey !== undefined && typeof input.stepKey !== 'string'))
+        return ok(null)
+      return ok(readCompositeReceipt(input))
     } catch (error) {
       return failure(error)
     }
@@ -270,9 +310,7 @@ export function registerCompositeIpc(watcher?: ProjectFileWatcher): void {
     IPC.composite.validate,
     (_event, input: { manifest: unknown }): IpcEnvelope<CompositeValidationResult> => {
       try {
-        return ok(validateCompositePublication(input?.manifest, {
-          getCapability: (id, version) => getCompositeVersion(id, version)?.manifest ?? null
-        }))
+        return ok(validateStoredCompositePublication(input?.manifest))
       } catch (error) {
         return failure(error)
       }
@@ -303,7 +341,7 @@ export function registerCompositeIpc(watcher?: ProjectFileWatcher): void {
       input: { capabilityId: string; version: string }
     ): IpcEnvelope<CompositeVersionRecord | null> => {
       try {
-        return ok(getCompositeVersion(input?.capabilityId ?? '', input?.version ?? ''))
+        return ok(getVerifiedCompositeVersion(input?.capabilityId ?? '', input?.version ?? ''))
       } catch (error) {
         return failure(error)
       }
@@ -361,6 +399,10 @@ export function registerCompositeIpc(watcher?: ProjectFileWatcher): void {
         if (input?.unpack === true && error instanceof Error && 'detail' in error) {
           const reasons: Record<string, string> = {
             'legacy-runtime': '存在旧版运行格式的实例',
+            'invalid-instance': '有实例的固定版本配置无法读取',
+            'active-instance-run': '有实例仍在运行或等待输入，请先结束本次运行',
+            'instances-remain': '项目中的实例在拆分期间发生变化，原图已保留，请重新检查',
+            'contract-version': '有嵌套节点流或历史节点无法恢复成可编辑节点',
             'fixed-version-missing': '某个实例引用的固定版本不可用',
             'fixed-media-missing': '某个实例使用的固定素材不可用',
             'project-unreadable': '有项目无法读取',

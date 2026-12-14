@@ -6,27 +6,26 @@ import {
   Editor,
   type TLShapeId
 } from 'tldraw'
-import type { CompositeManifest } from '@shared/composite/manifest'
-import { compositeRuntimeVersion } from '@shared/composite/manifest'
-import {
-  compositeNestedCandidates,
-  findNestedCompositeManualGate,
-  type CompositeNestedCapabilityRef
-} from '@shared/composite/manual-gate'
+import { compositeContentHash, compositeRuntimeVersion, type CompositeManifest } from '@shared/composite/manifest'
+import { compositeVersionKey, preflightCompositeExpansion } from '@shared/composite/expansion'
 import type {
+  CompositeRunContext,
   CompositeRunFailure,
   CompositeRunOutcome,
+  CompositeRunReceiptRead,
   CompositeRunRequest
 } from '@shared/engine/composite-run-contract'
+import { canonicalFlowJson } from '@shared/agent-flow/semantic-revision'
+import { flowDeclaredOutputPort } from '@shared/agent-flow/video-adapter'
 import { parseMediaResultCollection } from '@shared/engine/values'
-import { compositeContentHash } from '@shared/composite/manifest'
 import {
-  checkCompositeRunBudget,
   collectCompositeOutputs,
   compositeOutputSummary,
   planCompositeInputBindings,
   preflightCompositeRequiredInputs
 } from '@shared/composite/runtime'
+import { compositeFanInRanks } from '@shared/composite/fan-in-order'
+import { verifyCompositeSnapshotTree } from '@shared/composite/node-snapshot'
 import {
   compositeDownstreamOf,
   compositePredecessors,
@@ -40,6 +39,9 @@ import { BackdropShapeUtil } from '../canvas/BackdropShape'
 import { createEdge } from '../canvas/graph'
 import { runNodeManually } from '../engine/executor'
 import { projectNodeOutputs } from '../nodes/nodeValues'
+import { PARTIAL_BRANCH_FAILURE } from '@shared/engine/composite-run-contract'
+import { COMPOSITE_DISPATCH_STOPPED, createCompositeDispatchGate } from './dispatch-gate'
+import { readStoredNodeRunStatus } from '@shared/engine/run-status'
 
 /**
  * 节点流隔离执行：每次调用创建一个独立 tldraw store/editor，内部节点只写这份快照。
@@ -60,14 +62,15 @@ export function runCompositeIsolated(
 }
 
 function findRunFailure(
-  issues: ReadonlyArray<{ code: string; phase: string; nodeId?: string; portId?: string }>
+  issues: ReadonlyArray<{ code: string; phase: string; nodeId?: string; portId?: string; publicPortId?: string }>
 ): CompositeRunFailure {
   const first = issues[0]
   return {
     code: first?.code ?? 'COMPOSITE_RUN_FAILED',
     phase: (first?.phase as CompositeRunFailure['phase']) ?? 'runtime',
     ...(first?.nodeId ? { nodeId: first.nodeId } : {}),
-    ...(first?.portId ? { portId: first.portId } : {})
+    ...(first?.portId ? { portId: first.portId } : {}),
+    ...(first?.publicPortId ? { publicPortId: first.publicPortId } : {})
   }
 }
 
@@ -78,39 +81,45 @@ async function execute(
 ): Promise<CompositeRunOutcome> {
   const { manifest } = request
   // 每次调用独立运行 ID；request.ownRunId 由 headless 外部入口预分配（供台账轮询）；
-  // request.runId 是外层（父）运行，用于父子关联。AF-07 续跑复用既有 runId。
+  // 只有真实祖先组合或已准入的 Agent Flow 命令拥有父关联；普通画布执行没有父记录。
   const resuming = Boolean(request.resumeRunId)
   const runId = request.resumeRunId ?? request.ownRunId ?? crypto.randomUUID()
   const attemptId = crypto.randomUUID()
   if (request.signal?.cancelled) return { runId, status: 'failed', reason: '节点流运行已取消' }
-  // W3 运行期守卫：递归、嵌套深度与展开预算与发布校验同口径拒绝。
-  // 拒绝同样写入运行台账（failurePhase=runtime），保证可定位、可审计。
-  const budget = checkCompositeRunBudget(manifest, request.parentContext)
   const headless = request.headless ?? request.parentContext?.headless ?? false
-  const runContext = {
-    chain: budget.chain,
-    expandedNodes: budget.expandedNodes,
-    signal: request.signal,
-    onRemoteSubmission: request.onRemoteSubmission,
-    ...(headless ? { headless: true } : {})
-  }
-  // request.runId 是外层（父）运行，用于父子关联。
-  const parentRunId = request.runId
+  const runEditor = createRunEditor()
+  const dispatch = createCompositeDispatchGate(request.parentContext?.dispatchGate)
+  const parentRunId = request.parentContext?.compositeRunId ?? request.parentCommandRunId
   const completedSteps = new Set(request.completedSteps ?? [])
   const runtimeVersion = compositeRuntimeVersion(manifest)
-  const runEditor = createRunEditor()
   let claimSent = false
   let ledgerFinished = false
   let successfulSteps = 0
   let failure: CompositeRunFailure | undefined
   // 记录因缺少输入等被跳过的内部节点，输出缺失时给出可定位的原因。
   const skippedNotes: string[] = []
+  const readReceipt = async (stepKey?: string): Promise<CompositeRunReceiptRead | null> => {
+    try {
+      const response = await window.api.composite.runGet?.({ runId, attemptId, ...(stepKey ? { stepKey } : {}) })
+      return response?.ok ? response.data as CompositeRunReceiptRead | null : null
+    } catch {
+      return null
+    }
+  }
   const confirm = async (
     operation: () => Promise<{ ok: boolean; data?: unknown }>,
-    code: string
+    code: string,
+    verify?: (proof: CompositeRunReceiptRead) => boolean,
+    stepKey?: string
   ): Promise<void> => {
     const receipt = await operation().catch(() => null)
-    if (!receipt?.ok || receipt.data !== true) throw new Error(code)
+    if (receipt?.ok && receipt.data === true) return
+    // A definitive refusal isn't a lost reply; do not reclaim or override a step.
+    if ((!receipt || !receipt.ok) && verify) {
+      const proof = await readReceipt(stepKey)
+      if (proof?.run.id === runId && verify(proof)) return
+    }
+    throw new Error(code)
   }
   const finish = async (
     status: 'completed' | 'failed' | 'cancelled',
@@ -125,40 +134,21 @@ async function execute(
     if (!claimSent || ledgerFinished) return
     // 终态回执丢失时只核对，不再发起第二次写入，更不能重做节点。
     ledgerFinished = true
-    try {
-      await confirm(() => window.api.composite.runFinish({
-        runId,
-        attemptId,
-        status,
-        ...options,
-        ...(status === 'failed' && failure?.nodeId ? { failureNodeId: failure.nodeId } : {}),
-        ...(status === 'failed' && failure?.portId ? { failurePortId: failure.portId } : {})
-      }), 'COMPOSITE_FINISH_UNCONFIRMED')
-    } catch {
-      const checked = await window.api.composite.runGet?.(runId).catch(() => null)
-      const persisted = checked?.ok
-        ? (checked.data as { run?: { id: string; status: string; outputValues?: unknown } } | null)?.run
-        : undefined
-      if (persisted?.id !== runId || persisted.status !== status ||
-        (status === 'completed' &&
-          JSON.stringify(persisted.outputValues) !== JSON.stringify(options.outputValues))) {
-        throw new Error('COMPOSITE_FINISH_UNCONFIRMED：节点流终态未确认，请先核对运行记录，勿重复生成')
-      }
-    }
+    await confirm(() => window.api.composite.runFinish({
+      runId,
+      attemptId,
+      status,
+      ...options,
+      ...((status === 'failed' || options.errorCode === PARTIAL_BRANCH_FAILURE) && failure?.nodeId ? { failureNodeId: failure.nodeId } : {}),
+      ...((status === 'failed' || options.errorCode === PARTIAL_BRANCH_FAILURE) && failure?.portId ? { failurePortId: failure.portId } : {}),
+      ...((status === 'failed' || options.errorCode === PARTIAL_BRANCH_FAILURE) && failure?.publicPortId ? { failurePublicPortId: failure.publicPortId } : {})
+    }), 'COMPOSITE_FINISH_UNCONFIRMED', ({ run }) =>
+      run.status === status && run.errorCode === (options.errorCode ?? null) &&
+      (options.outputValues === undefined ||
+        canonicalFlowJson(run.outputValues) === canonicalFlowJson(options.outputValues ?? null))
+    )
   }
-  const rejectNestedManualGate = async (
-    nodeId: string,
-    nested: CompositeManifest
-  ): Promise<CompositeRunOutcome> => {
-    failure = { code: 'NESTED_MANUAL_GATE_UNSUPPORTED', phase: 'input', nodeId }
-    const reason = `暂不支持嵌套包含人工门的节点流（${nested.capabilityId}@${nested.version}）；请将人工任务放到最外层节点流`
-    await finish('failed', {
-      errorCode: failure.code,
-      errorMessage: reason,
-      failurePhase: failure.phase
-    })
-    return { runId, status: 'failed', reason, failure, stepCount: 0 }
-  }
+
   const shapeByNode = new Map<string, TLShapeId>()
   try {
     const contentHash = await compositeContentHash(manifest)
@@ -199,21 +189,12 @@ async function execute(
       }
     }
     request.onAdmitted?.()
-    if (budget.issue) {
-      failure = { code: budget.issue.code, phase: 'runtime' }
-      await finish('failed', {
-        errorCode: failure.code,
-        errorMessage: budget.issue.message,
-        failurePhase: failure.phase
-      })
-      return {
-        runId,
-        status: 'failed',
-        reason: budget.issue.message,
-        failure,
-        stepCount: 0
-      }
-    }
+    // Include admission preflight in the active segment, not time waiting for a human.
+    const timeoutMs = manifest.executionPolicy?.timeoutMs
+    const ownDeadline = timeoutMs === undefined ? undefined : performance.now() + timeoutMs
+    const inheritedDeadline = request.parentContext?.deadlineAt
+    const deadlineAt = ownDeadline === undefined ? inheritedDeadline
+      : Math.min(ownDeadline, inheritedDeadline ?? Number.POSITIVE_INFINITY)
     const planned = runtimeVersion === 1
       ? { bindings: [], issues: preflightCompositeRequiredInputs(manifest, request.inputs) }
       : planCompositeInputBindings(manifest, request.inputs)
@@ -226,101 +207,53 @@ async function execute(
       })
       return { runId, status: 'failed', reason: planned.issues[0]!.message, failure, stepCount: 0 }
     }
-    // W3：引用形态的内部组合节点必须先解析固定版本快照并缓存到 meta，
-    // 否则 resolvePorts 推导不出公开端口，内部连线与输入绑定会失败。
-    // 与主画布 graph.patch 的 meta.compositeManifest 缓存同口径。
-    const nestedManifests = new Map<string, CompositeManifest>()
-    const resolvedCapabilities = new Map<string, CompositeManifest>()
-    const preloadVisited = new Set<string>()
-    const preloadNestedCapabilities = async (current: CompositeManifest): Promise<void> => {
-      const candidates = compositeNestedCandidates(current)
-      for (const inline of candidates.inline) {
-        const key = `inline:${inline.capabilityId}@${inline.version}`
-        if (preloadVisited.has(key)) continue
-        preloadVisited.add(key)
-        await preloadNestedCapabilities(inline)
-      }
-      for (const ref of candidates.references) {
-        const key = `ref:${ref.capabilityId}@${ref.version}`
-        if (preloadVisited.has(key)) continue
-        preloadVisited.add(key)
-        try {
-          const result = await window.api.composite.versionGet({
-            capabilityId: ref.capabilityId,
-            version: ref.version
-          })
-          if (
-            !result.ok ||
-            !result.data ||
-            (ref.contentHash && result.data.contentHash !== ref.contentHash)
-          )
-            continue
-          resolvedCapabilities.set(`${ref.capabilityId}@${ref.version}`, result.data.manifest)
-          await preloadNestedCapabilities(result.data.manifest)
-        } catch {
-          // 直接内部引用仍由下面的既有准入报告精确错误；深层引用在实际执行到该层时报告。
-        }
-      }
-    }
-    // H10：与发布校验共用递归候选和人工门查找；预解析只读取固定版本，不执行任何内部节点。
-    await preloadNestedCapabilities(manifest)
-    const cachedCapability = (capabilityId: string, version: string): CompositeManifest | null =>
-      resolvedCapabilities.get(`${capabilityId}@${version}`) ?? null
-    for (const node of manifest.graph.nodes) {
-      if (node.nodeType !== 'composite') continue
-      let parsed: {
-        manifest?: CompositeManifest
-        ref?: CompositeNestedCapabilityRef
-        capabilityId?: string
-        version?: string
-        contentHash?: string
-      }
+    // 整棵固定依赖树必须在任一内部步骤开始前准入；已核验版本仅在本次调用链缓存。
+    const expansion = await preflightCompositeExpansion(manifest, async ({ capabilityId, version }) => {
+      // 已获准的父运行用冻结快照执行，不再逐个子节点重读仓储。
+      if (request.parentContext?.preflightVersions) return null
       try {
-        parsed = JSON.parse(node.config || '{}')
+        const result = await window.api.composite.versionGet({ capabilityId, version })
+        if (!result.ok || !result.data ||
+          await compositeContentHash(result.data.manifest) !== result.data.contentHash) return null
+        return result.data
       } catch {
-        parsed = {}
+        return null
       }
-      if (parsed.manifest) {
-        const gate = findNestedCompositeManualGate(parsed.manifest, cachedCapability, {
-          includeCurrent: true
-        })
-        if (gate) return rejectNestedManualGate(node.id, gate)
-        continue
+    }, {
+      ancestors: request.parentContext?.chain,
+      versions: request.parentContext?.preflightVersions
+    })
+    if (!expansion.ok) {
+      const { code, phase, nodeId, message } = expansion.issue
+      failure = { code, phase, ...(nodeId ? { nodeId } : {}) }
+      await finish('failed', { errorCode: code, errorMessage: message, failurePhase: phase })
+      return { runId, status: 'failed', reason: message, failure, stepCount: 0 }
+    }
+    const nestedManifests = expansion.direct
+    const cachedCapability = (capabilityId: string, version: string): CompositeManifest | null =>
+      expansion.versions.get(compositeVersionKey(capabilityId, version))?.manifest ?? null
+    const runContext: CompositeRunContext = {
+      compositeRunId: runId,
+      dispatchGate: dispatch.gate,
+      chain: [...(request.parentContext?.chain ?? []), { capabilityId: manifest.capabilityId, version: manifest.version }],
+      preflightVersions: expansion.versions,
+      deadlineAt,
+      signal: request.signal,
+      onRemoteSubmission: request.onRemoteSubmission,
+      ...(headless ? { headless: true } : {})
+    }
+    // The frozen expansion already bounds/validates dependencies. Check every
+    // reachable v2 node contract before a sibling can submit external work.
+    const violation = verifyCompositeSnapshotTree(manifest, cachedCapability)
+    if (violation) {
+      failure = {
+        code: violation.code, phase: 'input', nodeId: violation.nodeId,
+        ...(violation.portId ? { portId: violation.portId } : {})
       }
-      const ref =
-        parsed.ref ??
-        (parsed.capabilityId
-          ? {
-              capabilityId: parsed.capabilityId,
-              version: parsed.version,
-              contentHash: parsed.contentHash
-            }
-          : undefined)
-      if (!ref?.capabilityId || !ref.version) continue
-      const result = await window.api.composite.versionGet({
-        capabilityId: ref.capabilityId,
-        version: ref.version
+      await finish('failed', {
+        errorCode: violation.code, errorMessage: violation.message, failurePhase: 'input'
       })
-      if (
-        !result.ok ||
-        !result.data ||
-        (ref.contentHash && result.data.contentHash !== ref.contentHash)
-      ) {
-        failure = { code: 'COMPOSITE_REF_NOT_RESOLVED', phase: 'input', nodeId: node.id }
-        const reason = `内部组合节点固定版本引用无法解析：${ref.capabilityId}@${ref.version}`
-        await finish('failed', {
-          errorCode: failure.code,
-          errorMessage: reason,
-          failurePhase: failure.phase
-        })
-        return { runId, status: 'failed', reason, failure, stepCount: 0 }
-      }
-      resolvedCapabilities.set(`${ref.capabilityId}@${ref.version}`, result.data.manifest)
-      const gate = findNestedCompositeManualGate(result.data.manifest, cachedCapability, {
-        includeCurrent: true
-      })
-      if (gate) return rejectNestedManualGate(node.id, gate)
-      nestedManifests.set(node.id, result.data.manifest)
+      return { runId, status: 'failed', reason: violation.message, failure, stepCount: 0 }
     }
     for (const node of manifest.graph.nodes) {
       const id = createShapeId()
@@ -348,6 +281,9 @@ async function execute(
       } as never)
     }
 
+    const fanInRanks = compositeFanInRanks(manifest.graph.edges, planned.bindings.map((binding) => ({
+      to: binding.target, order: binding.order, afterInternal: binding.target.afterInternal
+    })))
     if (runtimeVersion === 1) {
       const legacy = applyLegacyInputs(runEditor, manifest, request, shapeByNode)
       if (legacy) {
@@ -360,7 +296,7 @@ async function execute(
         return { runId, status: 'failed', reason: legacy, failure, stepCount: 0 }
       }
     } else {
-      for (const binding of planned.bindings) {
+      for (const [index, binding] of planned.bindings.entries()) {
         const targetId = shapeByNode.get(binding.target.nodeId)
         const targetShape = targetId ? runEditor.getShape<NodeCardShape>(targetId) : undefined
         if (!targetShape) {
@@ -386,7 +322,7 @@ async function execute(
             { shapeId: sourceId, portId: binding.sourcePortId },
             { shapeId: targetShape.id, portId: binding.target.portId },
             false,
-            binding.order
+            fanInRanks.supplied.get(index) ?? binding.order
           )
         ) {
           failure = {
@@ -406,7 +342,7 @@ async function execute(
       }
     }
 
-    for (const edge of manifest.graph.edges) {
+    for (const [index, edge] of manifest.graph.edges.entries()) {
       const from = shapeByNode.get(edge.from.nodeId)
       const to = shapeByNode.get(edge.to.nodeId)
       if (!from || !to) {
@@ -425,7 +361,7 @@ async function execute(
           { shapeId: from, portId: edge.from.portId },
           { shapeId: to, portId: edge.to.portId },
           false,
-          edge.order
+          fanInRanks.internal.get(index) ?? edge.order
         )
       ) {
         failure = {
@@ -468,16 +404,43 @@ async function execute(
     }
 
     const executionPolicy = resolveCompositeExecutionPolicy(manifest.executionPolicy)
+    const deadlineReached = (): boolean =>
+      runContext.deadlineAt !== undefined && performance.now() >= runContext.deadlineAt
     const nodeOrder = topologicalOrder(manifest)
     const nodeTypeById = new Map(manifest.graph.nodes.map((node) => [node.id, node.nodeType]))
     const predecessors = compositePredecessors(manifest)
     const settled = new Set<string>()
+    const succeeded = new Set<string>()
     const blocked = new Set<string>()
-    type StepOutcome = 'ok' | 'skipped' | 'failed' | 'waiting'
+    type StepOutcome = 'ok' | 'skipped' | 'failed' | 'waiting' | 'dispatch-stopped' | 'cancelled'
     const running = new Map<string, Promise<{ nodeId: string; outcome: StepOutcome; reason?: string }>>()
     let stopScheduling = false
     let waitingStepKey: string | null = null
-    let firstFailure: { nodeId: string; reason: string } | null = null
+    let unconfirmedStep = false
+    const first: { failure?: { nodeId: string; reason: string; code: string } } = {}
+    const noteFailure = (nodeId: string, reason?: string, cancelled = false): void => {
+      first.failure ??= {
+        nodeId,
+        reason: reason ?? `内部节点${cancelled ? '已取消' : '失败'}：${nodeId}`,
+        code: cancelled ? 'COMPOSITE_STEP_CANCELLED' : 'NODE_FAILED'
+      }
+      const failFast = executionPolicy.onBranchFailure === 'fail-fast'
+      if (failFast) {
+        stopScheduling = true
+        dispatch.stop()
+      }
+      // If a child is already certain to fail, notify the parent's own admission
+      // gate now, not after the child writes its terminal ledger and frees its leaf
+      // slot. A continue child with only optional loss must not stop its parent.
+      const downstream = !failFast && runtimeVersion !== 1
+        ? new Set(compositeDownstreamOf(nodeId, predecessors))
+        : null
+      if (failFast || runtimeVersion === 1 || manifest.outputs.some((output) =>
+        output.required && (output.source.nodeId === nodeId || downstream?.has(output.source.nodeId))
+      )) {
+        request.parentContext?.onStepFailure?.(reason)
+      }
+    }
 
     const runOneNode = async (nodeId: string): Promise<{ outcome: StepOutcome; reason?: string }> => {
       const shapeId = shapeByNode.get(nodeId)
@@ -501,9 +464,12 @@ async function execute(
           }
         })
       }
-      const admitted = await window.api.composite.runStep({ runId, attemptId, stepKey: nodeId, nodeType, status: 'running' })
-      if (!admitted.ok || admitted.data !== true)
-        throw new Error('COMPOSITE_STEP_ADMISSION_UNCONFIRMED')
+      await confirm(() => window.api.composite.runStep({
+        runId, attemptId, stepKey: nodeId, nodeType, status: 'running'
+      }), 'COMPOSITE_STEP_ADMISSION_UNCONFIRMED',
+        // Admission was not seen by this worker. Read only; never dispatch the node on ambiguity.
+        () => false, nodeId
+      )
       const result = await runNodeManually(
         runEditor,
         projectId,
@@ -511,52 +477,43 @@ async function execute(
         shapeId,
         undefined,
         undefined,
-        runContext
+        {
+          ...runContext,
+          onStepFailure: (reason, cancelled) => {
+            if (!request.signal?.cancelled) noteFailure(nodeId, reason, cancelled)
+          }
+        }
       )
       // 续跑回放完成或跳过的事实，避免重跑后改变下游看到的缺席原因。
-      if (!request.signal?.cancelled && result.status !== 'failed') {
+      if (!request.signal?.cancelled && !result.cancelled && !result.dispatchStopped &&
+        result.status !== 'failed') {
         const meta = runEditor.getShape<NodeCardShape>(shapeId)?.meta as
           Record<string, unknown> | undefined
-        const checkpoint = await window.api.composite.runStepOutput({
-            runId,
-            attemptId,
-            nodeId,
-            nodeResult: typeof meta?.nodeResult === 'string' ? meta.nodeResult : null,
-            ...(typeof meta?.nodeExtra === 'string' ? { nodeExtra: meta.nodeExtra } : {}),
-            ...(typeof meta?.humanTask === 'string' ? { humanTask: meta.humanTask } : {}),
-            nodeRun: meta?.nodeRun ?? null
-        }).catch((error) => ({ ok: false as const, error }))
-        if (!checkpoint.ok || checkpoint.data !== true) {
-          await confirm(() =>
-            window.api.composite.runStep({
-              runId,
-              attemptId,
-              stepKey: nodeId,
-              nodeType,
-              status: 'failed',
-              reason: 'COMPOSITE_STEP_CHECKPOINT_FAILED'
-            }), 'COMPOSITE_STEP_CHECKPOINT_UNCONFIRMED'
-          )
-          throw new Error('COMPOSITE_STEP_CHECKPOINT_UNCONFIRMED')
+        const checkpoint = {
+          nodeResult: typeof meta?.nodeResult === 'string' ? meta.nodeResult : null,
+          ...(typeof meta?.nodeExtra === 'string' ? { nodeExtra: meta.nodeExtra } : {}),
+          ...(typeof meta?.humanTask === 'string' ? { humanTask: meta.humanTask } : {}),
+          nodeRun: meta?.nodeRun ?? null
         }
+        await confirm(() => window.api.composite.runStepOutput({
+          runId, attemptId, nodeId, ...checkpoint
+        }), 'COMPOSITE_STEP_CHECKPOINT_UNCONFIRMED', (proof) =>
+          proof.run.status === 'running' && proof.step?.status === 'running' &&
+          proof.step.nodeType === nodeType && proof.checkpoint !== null &&
+          canonicalFlowJson(proof.checkpoint) === canonicalFlowJson(checkpoint),
+        nodeId)
       }
-      await confirm(() =>
-        window.api.composite.runStep({
-          runId,
-          attemptId,
-          stepKey: nodeId,
-          nodeType,
-          // W4：skipped 如实记账（此前误记 completed），跳过原因随步骤台账可查。
-          status: request.signal?.cancelled
-            ? 'cancelled'
-            : result.status === 'failed'
-              ? 'failed'
-              : result.status === 'skipped'
-                ? 'skipped'
-                : 'completed',
-          ...(result.reason ? { reason: result.reason } : {})
-        }), 'COMPOSITE_STEP_FINISH_UNCONFIRMED'
-      )
+      // W4：skipped 如实记账（此前误记 completed），跳过原因随步骤台账可查。
+      const stepStatus = request.signal?.cancelled || result.cancelled ? 'cancelled'
+        : result.status === 'failed' ? 'failed' : result.status === 'skipped' ? 'skipped' : 'completed'
+      await confirm(() => window.api.composite.runStep({
+        runId, attemptId, stepKey: nodeId, nodeType, status: stepStatus,
+        ...(result.reason ? { reason: result.reason } : {})
+      }), 'COMPOSITE_STEP_FINISH_UNCONFIRMED', (proof) =>
+        proof.run.status === 'running' && proof.step?.nodeType === nodeType && proof.step.status === stepStatus,
+      nodeId)
+      if (result.dispatchStopped) return { outcome: 'dispatch-stopped', reason: result.reason }
+      if (result.cancelled) return { outcome: 'cancelled', reason: result.reason }
       if (result.status === 'failed') {
         return { outcome: 'failed', reason: result.reason ?? `内部节点失败：${nodeId}` }
       }
@@ -572,20 +529,22 @@ async function execute(
         (nodeType !== 'human-task' || request.stepOutputs?.[nodeId]?.humanTask)
       ) {
         settled.add(nodeId)
+        if (readStoredNodeRunStatus(request.stepOutputs?.[nodeId]?.nodeRun) !== 'skipped')
+          succeeded.add(nodeId)
         successfulSteps += 1
       }
     }
 
     // NF-8.4 / NF-8.5：按依赖就绪批次调度；maxConcurrency 只作用于互不依赖的节点，
-    // fail-fast 在首个失败后不再认领新节点（已在运行的节点自然结束），
-    // continue 只阻塞失败节点的传递下游，无关分支继续执行，整体仍以失败结束。
+    // fail-fast 关闭尚未执行或提交的任务；已经发送的请求自然结算。
+    // continue 阻塞失败节点的传递下游，独立支路继续交付。
     while (true) {
       if (request.signal?.cancelled) {
         await Promise.allSettled([...running.values()])
         await finish('cancelled')
         return { runId, status: 'failed', reason: '节点流运行已取消', stepCount: successfulSteps }
       }
-      if (!stopScheduling) {
+      if (!stopScheduling && !dispatch.gate.stopped && !deadlineReached()) {
         const slots = executionPolicy.maxConcurrency - running.size
         const ready =
           slots > 0
@@ -610,31 +569,36 @@ async function execute(
         for (const nodeId of batch) {
           const task = runOneNode(nodeId)
             .then((result) => ({ nodeId, ...result }))
-            .catch((error: unknown) => ({
-              nodeId,
-              outcome: 'failed' as StepOutcome,
-              reason: `节点流隔离执行异常：${error instanceof Error ? error.message : String(error)}`
-            }))
+            .catch((error: unknown) => {
+              const unconfirmed = error instanceof Error &&
+                /^COMPOSITE_STEP_(ADMISSION|CHECKPOINT|FINISH)_UNCONFIRMED$/.test(error.message)
+              if (unconfirmed) unconfirmedStep = true
+              const reason = unconfirmed
+                ? '节点流步骤状态未确认，请先核对运行记录，勿重复生成'
+                : '内部节点执行异常，请检查运行记录'
+              if (!request.signal?.cancelled) noteFailure(nodeId, reason)
+              return { nodeId, outcome: 'failed' as StepOutcome, reason }
+            })
           running.set(nodeId, task)
         }
       }
       if (running.size === 0) break
       const done = await Promise.race([...running.values()])
       running.delete(done.nodeId)
-      if (done.outcome === 'failed') {
-        firstFailure ??= { nodeId: done.nodeId, reason: done.reason ?? `内部节点失败：${done.nodeId}` }
-        failure = { code: 'NODE_FAILED', phase: 'step', nodeId: done.nodeId }
-        // H01：失败也是本次运行的认领终态；continue 只重试无关分支，绝不重跑失败节点。
+      if (done.outcome === 'failed' || done.outcome === 'cancelled') {
+        noteFailure(done.nodeId, done.reason, done.outcome === 'cancelled')
         blocked.add(done.nodeId)
-        if (executionPolicy.onBranchFailure === 'fail-fast') stopScheduling = true
-        else {
+        if (executionPolicy.onBranchFailure === 'continue') {
           for (const downstream of compositeDownstreamOf(done.nodeId, predecessors)) blocked.add(downstream)
         }
+      } else if (done.outcome === 'dispatch-stopped') {
+        blocked.add(done.nodeId)
       } else if (done.outcome === 'waiting') {
         waitingStepKey = done.nodeId
         stopScheduling = true
       } else {
         settled.add(done.nodeId)
+        if (done.outcome === 'ok') succeeded.add(done.nodeId)
         if (done.outcome === 'skipped') {
           skippedNotes.push(
             `内部节点「${nodeTypeById.get(done.nodeId) || done.nodeId}」被跳过${done.reason ? `：${done.reason}` : '（缺少必要输入）'}`
@@ -644,21 +608,58 @@ async function execute(
       }
     }
 
-    if (firstFailure) {
-      failure = { code: 'NODE_FAILED', phase: 'step', nodeId: firstFailure.nodeId }
-      await finish('failed', {
-        errorCode: 'NODE_FAILED',
-        errorMessage: firstFailure.reason,
-        failurePhase: 'step'
-      })
-      return { runId, status: 'failed', reason: firstFailure.reason, failure, stepCount: successfulSteps }
+    if (deadlineReached()) {
+      failure = { code: 'COMPOSITE_TIMEOUT', phase: 'runtime' }
+      const reason = '节点流已达到本段执行时限；已开始的步骤已结算，请先核对结果，勿重复生成'
+      await finish('failed', { errorCode: failure.code, errorMessage: reason, failurePhase: failure.phase })
+      return { runId, status: 'failed', reason, failure, stepCount: successfulSteps }
     }
-    if (waitingStepKey) {
+
+    const firstFailure = first.failure
+    const failBranch = async (
+      partialOutputs?: Record<string, import('@shared/engine/values').NodeValue>
+    ): Promise<CompositeRunOutcome> => {
+      const branch = firstFailure!
+      failure = { code: branch.code, phase: 'step', nodeId: branch.nodeId }
+      const hasPartial = partialOutputs && Object.keys(partialOutputs).length > 0
+      await finish('failed', {
+        errorCode: branch.code,
+        errorMessage: branch.reason,
+        failurePhase: 'step',
+        ...(hasPartial ? {
+          outputPorts: compositeOutputSummary(manifest, partialOutputs),
+          outputValues: partialOutputs
+        } : {})
+      })
+      return {
+        runId, status: 'failed', reason: branch.reason, failure, stepCount: successfulSteps,
+        ...(hasPartial ? { partialOutputs } : {})
+      }
+    }
+    if (firstFailure && (unconfirmedStep || executionPolicy.onBranchFailure === 'fail-fast' || runtimeVersion === 1))
+      return await failBranch()
+    if (dispatch.gate.stopped && !firstFailure) {
+      await finish('cancelled')
+      return {
+        runId, status: 'failed', reason: COMPOSITE_DISPATCH_STOPPED,
+        dispatchStopped: true, stepCount: successfulSteps
+      }
+    }
+    if (waitingStepKey && !firstFailure) {
       // 所有已准入的兄弟都已写完检查点并结算，此时才允许外部提交、领取下一代。
       const stepKey = waitingStepKey
+      const node = manifest.graph.nodes.find((item) => item.id === stepKey)
+      const port = flowDeclaredOutputPort('human-task', node?.config)
+      const type = port?.slice(4)
+      if (type !== 'text' && type !== 'json' && type !== 'image' && type !== 'video')
+        throw new Error('COMPOSITE_WAIT_CONTRACT_UNRESOLVED')
       await confirm(() => window.api.composite.runWait({
-        runId, attemptId, stepKey, nodeType: 'human-task'
-      }), 'COMPOSITE_WAIT_UNCONFIRMED')
+        runId, attemptId, stepKey, nodeType: 'human-task', inlineOutputType: type
+      }), 'COMPOSITE_WAIT_UNCONFIRMED', (proof) =>
+        proof.run.status === 'waiting-input' && proof.wait?.stepKey === stepKey &&
+        proof.wait.revision > (request.resumeWaitRevision ?? 0) &&
+        (proof.wait.state === 'open' || proof.wait.state === 'satisfied'),
+      stepKey)
       return {
         runId,
         status: 'waiting',
@@ -698,12 +699,38 @@ async function execute(
       nodeId: string,
       portId: string
     ): import('@shared/engine/values').NodeValue | undefined => {
+      // Static text and other deterministic projections can exist before a step
+      // runs; they are not a delivered result of a blocked/failed branch.
+      if (!succeeded.has(nodeId)) return undefined
       const shapeId = shapeByNode.get(nodeId)
       const shape = shapeId ? runEditor.getShape<NodeCardShape>(shapeId) : undefined
       if (!shape) return undefined
       return projectNodeOutputs(shape)[portId]
     }
     const collected = collectCompositeOutputs(manifest, read)
+    if (firstFailure) {
+      // Successful optional/independent outputs are preserved for inspection even
+      // when a required output is missing. Only a verified complete required
+      // contract is eligible for downstream projection.
+      if (waitingStepKey || collected.issues.length > 0 || Object.keys(collected.outputs).length === 0)
+        return await failBranch(collected.outputs)
+      failure = { code: PARTIAL_BRANCH_FAILURE, phase: 'step', nodeId: firstFailure.nodeId }
+      await finish('completed', {
+        errorCode: PARTIAL_BRANCH_FAILURE,
+        errorMessage: firstFailure.reason,
+        failurePhase: 'step',
+        outputPorts: compositeOutputSummary(manifest, collected.outputs),
+        outputValues: collected.outputs
+      })
+      return {
+        runId,
+        status: 'done',
+        partial: failure,
+        ...(collected.media ? { media: collected.media } : {}),
+        outputs: collected.outputs,
+        stepCount: successfulSteps
+      }
+    }
     if (collected.issues.length > 0) {
       failure = findRunFailure(collected.issues)
       const outputReason = collected.issues.map((issue) => issue.message).join('；')
@@ -729,7 +756,9 @@ async function execute(
     }
   } catch (error) {
     failure = { code: 'COMPOSITE_EXCEPTION', phase: 'runtime' }
-    const reason = `节点流隔离执行异常：${error instanceof Error ? error.message : String(error)}`
+    const reason = error instanceof Error && error.message === 'COMPOSITE_FINISH_UNCONFIRMED'
+      ? '节点流终态未确认，请先核对运行记录，勿重复生成'
+      : '节点流执行异常，请检查运行记录'
     try {
       await finish('failed', {
         errorCode: failure.code,
@@ -744,6 +773,7 @@ async function execute(
     }
     return { runId, status: 'failed', reason, failure, stepCount: successfulSteps }
   } finally {
+    dispatch.dispose()
     if (!runEditor.isDisposed) runEditor.dispose()
   }
 }

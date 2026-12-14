@@ -15727,7 +15727,7 @@
       "idempotent": true,
       "destructive": false,
       "cost": "none",
-      "description": "按名称/ID/标签搜索已发布的组合能力；返回摘要与固定版本，不含内部图",
+      "description": "按名称/ID/标签搜索已发布节点流，纯草稿不在结果中；可按 limit/offset 翻页，total 是本页条数；返回固定版本摘要，不含内部图",
       "interactive": false,
       "responseTimeoutMs": 15000,
       "openWorld": false,
@@ -15747,6 +15747,11 @@
             "type": "integer",
             "minimum": 1,
             "maximum": 200
+          },
+          "offset": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
           }
         },
         "additionalProperties": false
@@ -16105,6 +16110,11 @@
                                 "type": "string",
                                 "minLength": 1,
                                 "maxLength": 80
+                              },
+                              "afterInternal": {
+                                "type": "integer",
+                                "minimum": 0,
+                                "maximum": 500
                               }
                             },
                             "required": [
@@ -16828,6 +16838,11 @@
                                     "type": "string",
                                     "minLength": 1,
                                     "maxLength": 80
+                                  },
+                                  "afterInternal": {
+                                    "type": "integer",
+                                    "minimum": 0,
+                                    "maximum": 500
                                   }
                                 },
                                 "required": [
@@ -17506,6 +17521,11 @@
                             "type": "string",
                             "minLength": 1,
                             "maxLength": 80
+                          },
+                          "afterInternal": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 500
                           }
                         },
                         "required": [
@@ -18226,6 +18246,11 @@
                             "type": "string",
                             "minLength": 1,
                             "maxLength": 80
+                          },
+                          "afterInternal": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 500
                           }
                         },
                         "required": [
@@ -18957,6 +18982,11 @@
                             "type": "string",
                             "minLength": 1,
                             "maxLength": 80
+                          },
+                          "afterInternal": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 500
                           }
                         },
                         "required": [
@@ -19693,6 +19723,11 @@
                             "type": "string",
                             "minLength": 1,
                             "maxLength": 80
+                          },
+                          "afterInternal": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 500
                           }
                         },
                         "required": [
@@ -20684,6 +20719,11 @@
                             "type": "string",
                             "minLength": 1,
                             "maxLength": 80
+                          },
+                          "afterInternal": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 500
                           }
                         },
                         "required": [
@@ -21391,7 +21431,7 @@
       "idempotent": true,
       "destructive": false,
       "cost": "none",
-      "description": "读取一次组合运行的状态与内部步骤（固定版本、产物归属、失败原因）",
+      "description": "读取一次组合运行的状态与内部步骤（固定版本、产物归属、失败原因）；部分完成标记 partial，失败的可用值仅在 partialOutputs 中供核查",
       "interactive": false,
       "responseTimeoutMs": 15000,
       "openWorld": false,
@@ -21449,6 +21489,55 @@
                   "steps": {
                     "type": "array",
                     "items": {}
+                  },
+                  "waitingFor": {
+                    "type": "object",
+                    "properties": {
+                      "internalNodeId": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 120
+                      },
+                      "reason": {
+                        "type": "string",
+                        "enum": [
+                          "HUMAN_INPUT_REQUIRED",
+                          "HUMAN_INPUT_SUBMITTED"
+                        ]
+                      },
+                      "revision": {
+                        "type": "integer",
+                        "exclusiveMinimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "state": {
+                        "type": "string",
+                        "enum": [
+                          "open",
+                          "satisfied"
+                        ]
+                      },
+                      "outputType": {
+                        "type": "string",
+                        "enum": [
+                          "text",
+                          "json",
+                          "image",
+                          "video"
+                        ]
+                      },
+                      "portId": {
+                        "type": "string",
+                        "maxLength": 120
+                      }
+                    },
+                    "required": [
+                      "internalNodeId",
+                      "reason",
+                      "revision",
+                      "state"
+                    ],
+                    "additionalProperties": false
                   }
                 },
                 "required": [
@@ -21869,7 +21958,7 @@
       "idempotent": true,
       "destructive": false,
       "cost": "none",
-      "description": "阻塞等待 accepted/running 的 headless 运行变化；到达终态、waiting-input 或超时立即返回当前状态、公开输出与失败原因。waiting-input 需先 submitHuman/resume 后再次等待。outputs 以带前缀的公开输出端口为键（out-<id>，与画布一致）",
+      "description": "阻塞等待 accepted/running 的 headless 运行变化；到达终态、waiting-input 或超时立即返回当前状态、公开输出与失败原因。waiting-input 可查看 waitingFor；人工提交通过后按运行归属继续。outputs 用 out-<id>；completed 且 partial=true 表示必填输出已交付但有分支失败，failed 的可用值只在 partialOutputs 中供核查",
       "interactive": false,
       "responseTimeoutMs": 330000,
       "openWorld": false,
@@ -21951,8 +22040,68 @@
                 },
                 "additionalProperties": {}
               },
+              "partial": {
+                "type": "boolean",
+                "const": true
+              },
+              "partialOutputs": {
+                "type": "object",
+                "propertyNames": {
+                  "type": "string"
+                },
+                "additionalProperties": {}
+              },
               "reason": {
                 "type": "string"
+              },
+              "waitingFor": {
+                "type": "object",
+                "properties": {
+                  "internalNodeId": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 120
+                  },
+                  "reason": {
+                    "type": "string",
+                    "enum": [
+                      "HUMAN_INPUT_REQUIRED",
+                      "HUMAN_INPUT_SUBMITTED"
+                    ]
+                  },
+                  "revision": {
+                    "type": "integer",
+                    "exclusiveMinimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "state": {
+                    "type": "string",
+                    "enum": [
+                      "open",
+                      "satisfied"
+                    ]
+                  },
+                  "outputType": {
+                    "type": "string",
+                    "enum": [
+                      "text",
+                      "json",
+                      "image",
+                      "video"
+                    ]
+                  },
+                  "portId": {
+                    "type": "string",
+                    "maxLength": 120
+                  }
+                },
+                "required": [
+                  "internalNodeId",
+                  "reason",
+                  "revision",
+                  "state"
+                ],
+                "additionalProperties": false
               },
               "failure": {
                 "type": "object",
@@ -21968,6 +22117,10 @@
                   },
                   "portId": {
                     "type": "string"
+                  },
+                  "publicPortId": {
+                    "type": "string",
+                    "maxLength": 120
                   }
                 },
                 "required": [
@@ -22406,7 +22559,7 @@
       "idempotent": false,
       "destructive": false,
       "cost": "possible",
-      "description": "续跑等待人工的节点流运行：消费已满足的人工提交，跳过已完成步骤（保护已付费任务），从等待节点继续；仅 waiting-input 可续跑；返回 runId，终态经 composite.run.get 读取",
+      "description": "续跑等待人工的节点流运行：消费已满足的人工提交，跳过已完成步骤（保护已付费任务），从等待节点继续；需已满足的等待；重启后的 interrupted 仅在无未核对副作用时可恢复。父 Agent Flow 控制的运行须从父流程继续。返回原 runId，终态经 composite.run.get 读取",
       "interactive": false,
       "responseTimeoutMs": 15000,
       "openWorld": true,

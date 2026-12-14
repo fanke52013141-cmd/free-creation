@@ -1,5 +1,8 @@
 # Canvas Studio 工程约束
 
+先按 [研发规范与验收指南](./docs/ENGINEERING_GUIDE.md) 找所属规范、工作区和验证层。
+本文件是仓库协作约束；业务条款以各自现行规范为准，日期旧的交接/路线图不代表当前实现或待办。
+
 本项目是本地单用户 Electron 软件：不实现登录、团队、权限或云端项目依赖。
 
 ## 日志是功能交付的一部分
@@ -22,14 +25,14 @@ renderer 的 `emitDiagnosticsEvent` 和 main 的诊断入口。实际验收范�
 
 节点内部的空白、图标和字段标题必须可单击选中、拖动移动；可编辑输入控件单击直接聚焦编辑，只读正文和媒体保持双击动作（指针归属以 `src/renderer/src/canvas/node-pointer-policy.ts` 与 [节点 UI 统一规范](./docs/NODE_UI_STANDARD.md) §22 为准）。不要通过整个表单的 `stopPropagation` 保护单个控件；新控件须完成内部区域及拖动验收。
 
-新增或修改节点 UI 前，必须先读 [节点 UI 统一规范](./docs/NODE_UI_STANDARD.md)。
+新增或修改节点 UI 前，先从 [UI 设计与验收入口](./docs/UI_DESIGN_GUIDE.md) 确认领域权威，并阅读 [节点 UI 统一规范](./docs/NODE_UI_STANDARD.md)。
 暗色主题的卡片、侧栏、弹窗、控件与主操作配色遵循 [暗色界面配色规范](./docs/UI_DARK_COLOR_STANDARD.md)。
 现行呈现权威为 [NODE_UI_STANDARD.md](./docs/NODE_UI_STANDARD.md) v3.1（几何/线宽/层级数值以 §27 真值表为准）。原 §13–§21 的历史几何与实施记录已归档到 `docs/archive/NODE_UI_STANDARD-history.md`，只保留追溯价值，不得作为实现依据。
 不得以旧截图、历史验收或节点私有样式豁免。新增节点须复用公共呈现组件、登记 §9 逐节点呈现表并完成对应验收；规则定稿不等于界面已整改。
 
 新增或修改引用呈现前，必须遵守 [节点引用呈现规范](./docs/NODE_REFERENCE_SPEC.md)：整个引用区只显示一排，完整内容通过统一详情查看；该规范取代旧版逐条换行规则，实施状态以其迁移清单为准。
 
-所有滚动区域必须遵守 [节点 UI 统一规范](./docs/NODE_UI_STANDARD.md) §6 的全局规则：保留滚动能力，始终隐藏横向/纵向滚动条及自绘滑块，悬停和聚焦不得恢复显示。复用 `assets/scrollbars.css`，不得用 `overflow:hidden` 禁止滚动或另设可见滚动条。
+所有滚动区域必须遵守 [节点 UI 统一规范](./docs/NODE_UI_STANDARD.md) §6：保留滚动能力，默认隐藏横向/纵向滚动条及自绘滑块，悬停和聚焦不得恢复显示；仅限该节写明的专项例外，不扩大到同类页面。一般路径复用 `assets/scrollbars.css`，不得用 `overflow:hidden` 禁止滚动。
 
 新增或修改节点图标、分类、身份色前，必须阅读并遵循
 [节点分类与图标颜色规范](./docs/NODE_COLOR_SPEC.md)。分类色板为 v2 起的六族色相带 × 逐节点 ID 固定变体（2026-11-02 裁决；
@@ -44,7 +47,7 @@ renderer 的 `emitDiagnosticsEvent` 和 main 的诊断入口。实际验收范�
 4. 使用 `props.config` 保存固定配置，使用 `props.text` 保存用户正文，使用
    `meta.nodeRun` / `meta.nodeResult` 保存运行记录和结果；
 5. 契约、连线、输出、失败路径与持久化测试；
-6. `test/node-compliance.test.ts` 和全量 `npm run verify` 通过。
+6. `test/node-compliance.test.ts`、相关针对性测试和全量 `pnpm run verify` 通过；报告区分自用验收、默认生产构建和安装/发布，具体见[命令与证据层级](./docs/ENGINEERING_GUIDE.md#3-工程命令与证据层级)。环境阻塞照实记录，不改门禁放行。
 
 不得在 React 组件中绕过 executor 调用模型，不得按上游节点标题或类型猜测输入，不得用
 快捷按钮隐式产生未声明的业务输出。任何新处理能力必须是独立节点或明确的工作流模板。
@@ -78,15 +81,15 @@ renderer 的 `emitDiagnosticsEvent` 和 main 的诊断入口。实际验收范�
 > 且须用户明确接受范围与期限并记入例外清单。
 
 新增功能、修改业务/执行/数据路径或修复故障前，必须阅读 `AGENT_PARITY_SPEC.md`（先看 §0 铁律）、`AGENT_ACCESS_SPEC.md`，
-核对 `docs/local-agent-access/02-capability-matrix.md`，并完成
-`docs/templates/AGENT_ACCESS_CHANGE_TEMPLATE.md` 的影响检查。
+核对[外部接入现行文档地图](./docs/local-agent-access/README.md)、[动作覆盖清单](./docs/local-agent-access/action-coverage.json)及生成契约，再完成
+`docs/templates/AGENT_ACCESS_CHANGE_TEMPLATE.md` 的影响检查；历史分期能力矩阵不作为当前开放操作的清单。
 今后新增GUI业务能力或节点专有动作，必须同包提供CLI和MCP调用、公共契约与三入口一致性验证；
 不得只新增planned声明便发布GUI功能。既有欠账按完整计划迁移；特殊例外须用户明确接受范围及期限。
 不涉及业务语义的样式/静态文案可说明不涉及；确认、审核、版本、占用及授权规则在三个入口保持一致。
 受影响操作与节点须同包更新公共契约、支持状态、Schema、兼容说明、测试、日志覆盖和文档；
 纯样式或文案可说明“不涉及”。不得在 MCP/CLI/API 中另写执行器、直写项目快照/数据库，
 或绕过占用、版本、审核、固定资产和人工门禁。
-运行 `npm run verify:agent-access`；受保护源码变化时，以明确的影响说明刷新契约快照和
+运行 `pnpm run verify:agent-access`；受保护源码变化时，以明确的影响说明刷新契约快照和
 `docs/local-agent-access/change-impact.json`，审查实际行为和测试证据，不能只刷新 hash 放行。
 接口Schema变化需明确兼容结论；没有接入声明、生成文件过期或声明与Active清单不一致应阻断。
 当前仅有登记/生成/影响确认门禁，完整版本差异、全部节点适配和外部执行仍按台账推进；
@@ -105,6 +108,9 @@ renderer 的 `emitDiagnosticsEvent` 和 main 的诊断入口。实际验收范�
 
 项目导入导出不得包含 API Key。导入时必须重映射所有媒体 ID 和相对路径，包括
 `tldrawSnapshot`、`meta.nodeResult` 与导演台引用；临时目录和数据库事务成功后才可显示项目。
+工程、QA、迁移均在独立数据根验证，不操作真实库。遵守版本、项目与执行代归属；
+未知结果先用既有运行号/幂等键核对，不能重放可能付费的动作。具体见[持久化、恢复与安全基线](./docs/ENGINEERING_GUIDE.md#4-持久化恢复与安全基线)。
+
 
 ## 参考项目
 

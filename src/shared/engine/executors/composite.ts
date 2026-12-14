@@ -1,6 +1,8 @@
 import type { NodeExecutor, NodeExecutionContext } from '../executor-types'
 import { appendMediaResult, serializeMediaResultCollection } from '../values'
 import type { NodeValue } from '../values'
+import { readCompositeCanvasBinding } from '../../composite/instance-config'
+import { parseCompositeManifest, type CompositeManifest } from '../../composite/manifest'
 import { serializeCompositeInputValues } from '../composite-run-contract'
 
 /**
@@ -19,65 +21,54 @@ export const compositeExecutor: NodeExecutor = async (
   if (!ctx.runComposite) {
     return { status: 'failed', reason: '组合执行服务未注册（请在桌面宿主中运行）' }
   }
-  let manifest: import('../../composite/manifest').CompositeManifest
-  try {
-    const parsed = JSON.parse(ctx.shape.props.config || '{}') as {
-      manifest?: import('../../composite/manifest').CompositeManifest
-      ref?: { capabilityId?: string; version?: string; contentHash?: string }
-      capabilityId?: string
-      version?: string
-      contentHash?: string
-    }
-    if (parsed.manifest) {
-      manifest = parsed.manifest
-    } else {
-      // W3 引用形态：config 只存固定版本引用；优先用宿主缓存在 meta 的快照，
-      // 否则经宿主从发布仓库解析并核对摘要。历史内嵌 manifest 实例不受影响。
-      const cached = (ctx.shape.meta as Record<string, unknown> | undefined)?.compositeManifest
-      const ref =
-        parsed.ref ??
-        (parsed.capabilityId
-          ? {
-              capabilityId: parsed.capabilityId,
-              version: parsed.version,
-              contentHash: parsed.contentHash
-            }
-          : undefined)
-      if (cached) {
-        manifest = cached as import('../../composite/manifest').CompositeManifest
-      } else if (ref?.capabilityId && ref.version && ctx.resolveCompositeManifest) {
-        const resolved = await ctx.resolveCompositeManifest({
-          capabilityId: ref.capabilityId,
-          version: ref.version,
-          ...(ref.contentHash ? { contentHash: ref.contentHash } : {})
-        })
-        if (!resolved) {
-          return {
-            status: 'failed',
-            reason: '组合固定版本引用无法解析（版本不存在或摘要不符）',
-            diagnosticPhase: 'input'
-          }
-        }
-        manifest = resolved
-      } else {
-        return { status: 'failed', reason: '组合节点缺少固定版本 manifest' }
+  const binding = readCompositeCanvasBinding(ctx.shape.props.config, ctx.shape.meta)
+  let manifest: CompositeManifest
+  if (binding?.kind === 'inline') {
+    // Historical inline instances carry their exact stored execution definition.
+    manifest = binding.manifest
+  } else if (binding?.kind === 'reference') {
+    const { ref } = binding
+    const resolved = await ctx.resolveCompositeManifest?.(ref).catch(() => null)
+    if (!resolved ||
+      resolved.capabilityId !== ref.capabilityId || resolved.version !== ref.version ||
+      !parseCompositeManifest(resolved).ok) {
+      return {
+        status: 'failed',
+        reason: `组合固定版本引用无法解析：${ref.capabilityId}@${ref.version}`,
+        diagnosticPhase: 'input'
       }
     }
-  } catch {
-    return { status: 'failed', reason: '组合节点 manifest 已损坏' }
+    manifest = resolved
+  } else {
+    return { status: 'failed', diagnosticPhase: 'input', reason: '组合节点缺少有效的固定版本' }
   }
   const outcome = await ctx.runComposite({
     manifest,
     inputs: ctx.inputs,
     inputValues: serializeCompositeInputValues(ctx.inputs),
-    runId: ctx.runId,
     instanceNodeId: String(ctx.node.id),
     signal: ctx.signal,
     ...(ctx.compositeRunContext ? { parentContext: ctx.compositeRunContext } : {}),
     ...(ctx.compositeRunContext?.headless ? { headless: true } : {})
   })
+  if (outcome.dispatchStopped) {
+    ctx.updateMeta?.({
+      compositeRunId: outcome.runId,
+      compositeCanvasRunId: ctx.runId ?? '',
+      compositeWaiting: false,
+      compositePartial: '',
+      nodeExtra: ''
+    })
+    return { status: 'skipped', reason: outcome.reason, dispatchStopped: true }
+  }
   if (outcome.status === 'failed') {
-    ctx.updateMeta?.({ compositeRunId: outcome.runId })
+    ctx.updateMeta?.({
+      compositeRunId: outcome.runId,
+      compositeCanvasRunId: ctx.runId ?? '',
+      compositeWaiting: false,
+      compositePartial: '',
+      nodeExtra: ''
+    })
     const phase =
       outcome.failure?.phase === 'input'
         ? 'input'
@@ -90,12 +81,21 @@ export const compositeExecutor: NodeExecutor = async (
       diagnosticPhase: phase,
       // W4 失败定位：把内部失败节点/端口透传到执行器结果，不再在此边界丢弃。
       ...(outcome.failure?.nodeId ? { failureNodeId: outcome.failure.nodeId } : {}),
-      ...(outcome.failure?.portId ? { failurePortId: outcome.failure.portId } : {})
+      ...(outcome.failure?.portId ? { failurePortId: outcome.failure.portId } : {}),
+      ...(outcome.failure?.publicPortId ? { failurePublicPortId: outcome.failure.publicPortId } : {})
     }
   }
 
   if (outcome.status === 'waiting') {
-    ctx.updateMeta?.({ compositeRunId: outcome.runId })
+    ctx.updateMeta?.({
+      compositeRunId: outcome.runId,
+      compositeCanvasRunId: ctx.runId ?? '',
+      compositeWaiting: outcome.waitingStepKey
+        ? { runId: outcome.runId, stepKey: outcome.waitingStepKey }
+        : false,
+      compositePartial: '',
+      nodeExtra: ''
+    })
     // AF-07：节点流内部停在人工等待不是失败，也不是完成——运行记录保持 waiting-input，
     // 由外部 humanTask 提交 + composite.run.resume 续跑；节点执行按暂停（skipped）记账。
     // 若落到输出投影，会把「等人」误报成「输出契约校验失败」。
@@ -147,7 +147,11 @@ export const compositeExecutor: NodeExecutor = async (
   // 本次运行没有公开输出时必须清空旧 nodeExtra，避免把上一轮结果冒充本轮结果。
   ctx.updateMeta?.({
     compositeRunId: outcome.runId,
-    nodeExtra: Object.keys(extraOutputs).length > 0 ? JSON.stringify(extraOutputs) : undefined
+    compositeCanvasRunId: ctx.runId ?? '',
+    compositeWaiting: false,
+    compositeResultStale: false,
+    compositePartial: outcome.partial ? JSON.stringify(outcome.partial) : '',
+    nodeExtra: Object.keys(extraOutputs).length > 0 ? JSON.stringify(extraOutputs) : ''
   })
 
   const media = outcome.media ?? firstMedia(mediaOutputs)

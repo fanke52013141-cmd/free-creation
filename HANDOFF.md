@@ -1,3 +1,11 @@
+# Free Creation 接续与历史交接
+
+**现在接手**：先读 [研发规范与验收指南](docs/ENGINEERING_GUIDE.md)、[仓库工程约束](AGENTS.md)及[开发台账](docs/BACKLOG.md)。定位本次实际工作树与验收证据：不要根据下面的旧日期、旧 SHA、“已推送”或“全部通过”推断今天的线上、安装包和系统状态。要查发布或同步请另核对实际远端和所属验证口径。
+
+## 以下为保留的历史交接
+
+以下“最新／当前”、测试、发布步骤和工具命令仅说明各记录当时的情况，不作为当下的执行指令。尤其不应因为历史脚本、密钥探测或发布命令在这里出现就自动运行。
+
 > **2026-11-22 最新交接入口**：[规范审查 → 两份新权威规范 → P0 修复](docs/HANDOFF_2026_11_22_SPEC_P0.md)。待办唯一来源见 [BACKLOG](docs/BACKLOG.md)；权威规范见 [AGENT_FLOW_SPEC](docs/AGENT_FLOW_SPEC.md)、[NODE_FLOW_SPEC](docs/NODE_FLOW_SPEC.md)。
 
 > 2026-10-24 本地开发最新交接：[已完成与后续工作](docs/HANDOFF_2026_10_24_LOCAL_DEVELOPMENT.md)。优先阅读该文；本文后续历史记录不能替代最新交付与验证状态。

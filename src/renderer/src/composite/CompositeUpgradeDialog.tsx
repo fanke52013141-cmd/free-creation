@@ -1,9 +1,18 @@
 import { useEffect, useMemo, useState } from 'react'
 import type { Editor, TLShapeId } from 'tldraw'
 import type { CompositeManifest } from '@shared/composite/manifest'
-import type { CompositeUpgradePreviewResult } from '@shared/composite/upgrade'
+import {
+  planCompositeUpgrade,
+  type CompositeConnectedPort,
+  type CompositeUpgradePreviewResult
+} from '@shared/composite/upgrade'
+import { deriveGraph } from '../canvas/graph'
 import type { CompositeVersionRecord } from '@shared/composite/types'
 import { readCompositeInstanceManifest } from '@shared/composite/outputs'
+import {
+  isCompositeBindingBusy,
+  planCompositeInstanceBinding
+} from '@shared/composite/instance-binding'
 import { ensureCanvasSaved } from '../canvas/flow-asset-actions'
 import type { NodeCardShape } from '../canvas/NodeCardShape'
 import { toast } from '../stores/toast'
@@ -32,8 +41,22 @@ export function CompositeUpgradeDialog({
   shapeId,
   onClose
 }: Props): React.JSX.Element {
-  const shape = editor.getShape<NodeCardShape>(shapeId)
+  // One dialog owns one committed baseline. An optimistic shape change during
+  // apply/rollback must not start a competing preflight or save for the new version.
+  // The actual current binding and links are checked again just before applying.
+  const [origin] = useState(() => ({
+    editor,
+    projectId,
+    shapeId,
+    shape: editor.getShape<NodeCardShape>(shapeId)
+  }))
+  const shape =
+    origin.editor === editor && origin.projectId === projectId && origin.shapeId === shapeId
+      ? origin.shape
+      : undefined
   const current = shape ? readCompositeInstanceManifest(shape) : null
+  const currentCapabilityId = current?.capabilityId
+  const currentVersion = current?.version
   const [versions, setVersions] = useState<CompositeVersionRecord[]>([])
   const [targetVersion, setTargetVersion] = useState('')
   const [applying, setApplying] = useState(false)
@@ -48,19 +71,31 @@ export function CompositeUpgradeDialog({
   } | null>(null)
 
   useEffect(() => {
-    if (!current) return
-    void window.api.composite.versionList(current.capabilityId).then((list) => {
-      if (list.ok) {
-        setVersions(list.data)
-        const [major, minor] = current.version.split('.').map(Number)
-        const newer = list.data.find(({ version }) => {
-          const [candidateMajor, candidateMinor] = version.split('.').map(Number)
-          return candidateMajor > major || (candidateMajor === major && candidateMinor > minor)
-        })
-        if (newer) setTargetVersion(newer.version)
-      }
-    })
-  }, [current?.capabilityId, current?.version])
+    if (!currentCapabilityId || !currentVersion) return
+    let cancelled = false
+    void window.api.composite
+      .versionList(currentCapabilityId)
+      .then((list) => {
+        if (cancelled) return
+        if (list.ok) {
+          setVersions(list.data)
+          const [major, minor] = currentVersion.split('.').map(Number)
+          const newer = list.data.find(({ version }) => {
+            const [candidateMajor, candidateMinor] = version.split('.').map(Number)
+            return candidateMajor > major || (candidateMajor === major && candidateMinor > minor)
+          })
+          if (newer) setTargetVersion(newer.version)
+        } else {
+          setApplyError('读取节点流版本失败，请重新打开升级。')
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setApplyError('读取节点流版本失败，请重新打开升级。')
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [currentCapabilityId, currentVersion])
 
   const requestKey =
     current && targetVersion ? `${current.capabilityId}@${current.version}->${targetVersion}` : ''
@@ -71,12 +106,12 @@ export function CompositeUpgradeDialog({
   const error = applyError || active?.error || ''
 
   useEffect(() => {
-    if (!current || !targetVersion) return
-    const key = `${current.capabilityId}@${current.version}->${targetVersion}`
+    if (!currentCapabilityId || !currentVersion || !targetVersion) return
+    const key = `${currentCapabilityId}@${currentVersion}->${targetVersion}`
     let cancelled = false
     void (async () => {
       const record = await window.api.composite.versionGet({
-        capabilityId: current.capabilityId,
+        capabilityId: currentCapabilityId,
         version: targetVersion
       })
       if (cancelled) return
@@ -84,6 +119,8 @@ export function CompositeUpgradeDialog({
         setResult({ key, preview: null, record: null, error: '读取目标版本失败' })
         return
       }
+      await ensureCanvasSaved(projectId)
+      if (cancelled) return
       const previewResult = await window.api.composite.upgradePreview({
         projectId,
         nodeId: String(shapeId),
@@ -107,7 +144,7 @@ export function CompositeUpgradeDialog({
     return () => {
       cancelled = true
     }
-  }, [current?.capabilityId, current?.version, targetVersion, projectId, shapeId])
+  }, [currentCapabilityId, currentVersion, targetVersion, projectId, shapeId])
 
   const impact = preview?.impact ?? null
   const diffSummary = useMemo(() => {
@@ -155,25 +192,55 @@ export function CompositeUpgradeDialog({
     setApplying(true)
     setApplyError('')
     const next: CompositeManifest = targetRecord.manifest
+    const latest = editor.getShape<NodeCardShape>(shapeId)
+    if (!latest || latest.props.config !== shape.props.config || isCompositeBindingBusy(latest)) {
+      setApplying(false)
+      setApplyError('节点流仍在运行或正在等待人工，或版本已变化。请处理当前运行后重新打开升级。')
+      return
+    }
+    const connected: CompositeConnectedPort[] = []
+    for (const edge of deriveGraph(editor).edges) {
+      if (edge.from.nodeId === shapeId) {
+        const port = current.outputs.find(({ id }) => `out-${id}` === edge.from.portId)
+        if (port)
+          connected.push({
+            dir: 'out',
+            portId: edge.from.portId,
+            type: port.type,
+            cardinality: port.cardinality,
+            nodeId: edge.to.nodeId,
+            edgeId: edge.id
+          })
+      }
+      if (edge.to.nodeId === shapeId) {
+        const port = current.inputs.find(({ id }) => `in-${id}` === edge.to.portId)
+        if (port)
+          connected.push({
+            dir: 'in',
+            portId: edge.to.portId,
+            type: port.type,
+            cardinality: port.cardinality,
+            nodeId: edge.from.nodeId,
+            edgeId: edge.id
+          })
+      }
+    }
+    if (!planCompositeUpgrade(current, next, connected).ok) {
+      setApplying(false)
+      setApplyError('当前连线与目标版本不兼容，请重新打开升级检查。')
+      return
+    }
     const mark = editor.markHistoryStoppingPoint('composite-upgrade')
-    const existingMeta = (editor.getShape(shapeId)?.meta as Record<string, unknown>) ?? {}
     try {
       editor.updateShape({
         id: shapeId,
         type: 'node-card',
-        props: {
-          config: JSON.stringify({
-            capabilityId: next.capabilityId,
-            version: next.version,
-            contentHash: targetRecord.contentHash
-          })
-        },
-        meta: { ...existingMeta, compositeManifest: next }
+        ...planCompositeInstanceBinding(latest, next, targetRecord.contentHash)
       } as never)
-      await ensureCanvasSaved()
+      await ensureCanvasSaved(projectId)
     } catch {
       editor.bailToMark(mark)
-      await ensureCanvasSaved().catch(() => undefined)
+      await ensureCanvasSaved(projectId).catch(() => undefined)
       setApplyError('升级未保存，已恢复画布中的原版本。请重试。')
       return
     } finally {
@@ -189,12 +256,17 @@ export function CompositeUpgradeDialog({
       title="升级节点流"
       className="composite-publish-preview"
       ariaLabel="升级节点流"
-      onClose={() => !busy && onClose()}
-      closeOnEscape={!busy}
-      closeOnOverlay={!busy}
+      onClose={() => !applying && onClose()}
+      closeOnEscape={!applying}
+      closeOnOverlay={!applying}
       footer={
         <>
-          <button type="button" className={modalBtn('secondary')} disabled={busy} onClick={onClose}>
+          <button
+            type="button"
+            className={modalBtn('secondary')}
+            disabled={applying}
+            onClick={onClose}
+          >
             取消
           </button>
           <button
@@ -228,7 +300,7 @@ export function CompositeUpgradeDialog({
             <select
               aria-label="目标版本"
               value={targetVersion}
-              disabled={busy}
+              disabled={applying}
               onChange={(event) => {
                 setApplyError('')
                 setTargetVersion(event.target.value)
@@ -269,7 +341,12 @@ export function CompositeUpgradeDialog({
             <section className="composite-modal-section">
               <h4>检查结果</h4>
               {preview.ok ? (
-                <p className="composite-modal-pass">检查通过，可以直接升级，现有连线都会保留。</p>
+                <>
+                  <p className="composite-modal-pass">检查通过，可以直接升级，现有连线都会保留。</p>
+                  <p className="composite-modal-empty">
+                    升级不会自动运行。历史结果会保留，但如需在下游使用新版本的输出，请先运行这个节点。
+                  </p>
+                </>
               ) : (
                 <ul className="composite-issue-list is-blocking">
                   {(preview.impact?.breaking ?? []).map((item, index) => (

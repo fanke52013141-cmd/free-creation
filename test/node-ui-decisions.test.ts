@@ -8,6 +8,7 @@ import { resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { PROVIDER_SPECS } from '@shared/types'
 import { TEXT_MERGE_SEPARATOR, mergedPrompt } from '@shared/engine/helpers'
+import { speechPorts } from '@shared/engine/speech-ports'
 
 const root = resolve(__dirname, '..')
 const read = (path: string): string => readFileSync(resolve(root, path), 'utf8')
@@ -568,7 +569,7 @@ describe('v1.3 §16.32 AI 节点详情与可关闭浮层', () => {
 describe('v1.2 §16.15 语音节点：控件只在所选后端真会发送该字段时才呈现', () => {
   const tts = read('src/renderer/src/nodes/specs/bodies/tts.tsx')
   const speech = read('src/renderer/src/nodes/specs/bodies/speech.tsx')
-  const speechContracts = read('src/renderer/src/nodes/specs/index.tsx')
+  const speechContracts = read('src/shared/engine/speech-ports.ts')
   const speechConfig = read('src/shared/speech.ts')
 
   it('音色克隆只呈现 MiniMax 参数', () => {
@@ -704,7 +705,7 @@ describe('v1.2 §16.16 媒体 / 剧本节点：判据是真实连线，不是卡
 
 describe('v1.2 §16.17 火山语音合成 1.0：表单按同步接口请求体呈现参数', () => {
   const speech = read('src/renderer/src/nodes/specs/bodies/speech.tsx')
-  const speechContracts = read('src/renderer/src/nodes/specs/index.tsx')
+  const speechContracts = read('src/shared/engine/speech-ports.ts')
   const gateway = read('src/main/gateway/audio.ts')
   const executor = read('src/shared/engine/executors/speech.ts')
 
@@ -733,8 +734,13 @@ describe('v1.2 §16.17 火山语音合成 1.0：表单按同步接口请求体�
   })
 
   it('火山端口接文本和参考音频，MiniMax 音色档案只接到 MiniMax', () => {
-    expect(specs).toContain('return { in: [inText, inAudio], out: [outAudio, outSubtitle] }')
-    expect(specs).toContain('return { in: [inText, inVoice], out: [outAudio] }')
+    expect(specs).toContain('resolvePorts: (shape) => speechPorts(')
+    expect(speechContracts).toContain('return { in: [inText, inAudio], out: [outAudio, outSubtitle] }')
+    expect(speechContracts).toContain('return { in: [inText, inVoice], out: [outAudio] }')
+    expect(speechPorts('volc').in.map((port) => port.id)).toEqual(['in-text', 'in-audio'])
+    expect(speechPorts('volc').out.map((port) => port.id)).toEqual(['out-audio', 'out-subtitle'])
+    expect(speechPorts('minimax').in.map((port) => port.id)).toEqual(['in-text', 'in-voice'])
+    expect(speechPorts('minimax').out.map((port) => port.id)).toEqual(['out-audio'])
   })
 
   it('网关使用 /api/v3/tts/create、X-Api-Key 和文档字段', () => {

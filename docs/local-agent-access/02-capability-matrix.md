@@ -2,10 +2,12 @@
 
 > status: historical
 > last-verified: 2026-11-26
-> **唯一现行真值声明**：本文为 A0–A4 阶段规划基线与演进记录。当前已开放操作、Schema、运输面与逐节点 N1–N8 动作状态一律以 [`generated/contracts.json`](./generated/contracts.json)、[`generated/action-inventory.json`](./generated/action-inventory.json) 和运行时 `capability.list` / `node.type.list` 为唯一真值，严禁用下表历史 `planned` 单元格或早期阶段节点计数替代机器真值。
+> **历史档案，不用于选工具或判定完成。** 当前入口见 [README](./README.md)。[生成契约](./generated/contracts.json)是本提交的操作、节点、版本和 Schema 快照；`capability.list`、`node.type.list` 读取目标实例。业务分母与映射见[动作清单](./generated/action-inventory.json)与[覆盖声明](./action-coverage.json)，不能作为实测粒度或已完成比例。以下 A0–A4 表格和“已验证/计划”是当时记录。
 
 2026-11-07 完整目标接续：[一致性规范](../../AGENT_PARITY_SPEC.md)、[F0–F10开发计划](15-gui-cli-mcp-parity-plan.md)
 和[节点动作表](16-node-action-coverage.md)补齐当前全软件范围。项目包、结构包和资源包导入/导出已实现，边界见[包传输台账](24-transfer-delivery.md)。
+
+2026-12-14 节点流生命周期修复：GUI 的校验、保存、固定版本读取、升级预检和跨项目拆分，与 CLI/MCP 共同复用仓库校验、项目读取保护与提交语义；已有 `composite.*` 命令不分裂执行实现。纯草稿仍能通过 `composite.draft.get` 读取，不作为已发布结果。已归档的固定历史和运行记录保留；错摘要、未锁定依赖、不可读项目、仍执行/等待的实例会阻止受影响的写入。隔离 SQLite 与注册 IPC/Agent 服务级回归覆盖，未重新验证原生桌面传输、Windows 安装或模型供应商。
 
 2026-11-20：画布底部全局搜索将当前画布、当前项目素材、本机资源库和节点流合并展示。CLI 与 MCP 可组合现有 `graph.get`、`media.list`、`library.search` / `library.resource.get`、`node.library.search`、`composite.search` / `composite.get` / `composite.draft.get` 读取对应来源。节点库摘要搜索增加正文匹配，入参与出参结构保持兼容。桌面搜索可见当前编辑中的画布，外部图查询仍以现有项目快照规则为准。未新增合并查询命令。搜索结果拖放复用现有画布移动、节点创建、节点库模板插入、固定版本组合与素材添加，外部入口沿用 graph.patch、node.library.insert、composite.get 和 library.resource.materialize 等已有操作。证据为真实 CLI 与 MCP 传输测试、节点库服务测试和浏览器模拟数据验收。
 
@@ -62,13 +64,13 @@ A1.1接续：当前Registry为11项操作，project.open/update及活动画布�
 
 适配层只能调用 main 进程中的公共 service/repository、命令账本和既有桌面执行桥。它不得读取/写入 `project.json`、SQLite、媒体目录，不能调用 React、DOM 或自行实现 headless 图运行器。此约束来自历史缺陷：旧 headless 曾发生 config/text 映射、输出投影、取消恢复与多输入持久化不一致（[历史评审](../HANDOFF_2026_09_15_CODE_REVIEW.md) F05–F09）。
 
-## 2. 能力矩阵
+## 2. 历史能力矩阵（不作为当前目录）
 
 ### 2.1 项目
 
 项目的真实事务拥有者是 [projects.repo.ts](../../src/main/store/projects.repo.ts)，保存具有 `expectedGraphVersion` 乐观锁、写锁、备份与索引校准。对外适配器必须复用它。
 
-| 能力             | 建议 `operationId` | 阶段 | 当前外部状态 | 风险与约束                                                                                             | 验收                                                  |
+| 能力             | 建议 `operationId` | 阶段 | 当时外部状态 | 风险与约束                                                                                             | 验收                                                  |
 | ---------------- | ------------------ | ---- | ------------ | ------------------------------------------------------------------------------------------------------ | ----------------------------------------------------- |
 | 列出项目         | `project.list`     | A1   | verified（CLI/MCP，见[台账05](05-a0-a1-minimal-delivery.md)） | 只返回受控摘要；不回传本地绝对路径或 API Key                                                           | 空库/多项目排序/字段脱敏                              |
 | 读取项目语义 DTO | `project.get`      | A1   | verified（CLI/MCP，见[台账05](05-a0-a1-minimal-delivery.md)） | 按 projectId 返回受控语义 DTO，不对外给任意原始快照                                                    | 旧快照、缺失媒体、只读不改版本                        |
@@ -94,7 +96,7 @@ A1.1接续：当前Registry为11项操作，project.open/update及活动画布�
 
 2026-11-07：桌面资源摘要增加可选的 `iconKind`，根据最新修订组件按视频、图片、音频、文本顺序计算，文件归入文本。外部 `library.search` 仍经字段白名单输出原有摘要，输入输出 Schema 与版本不变，旧资源按已有组件读取，无迁移。视频工作台轨道复用本地缩略图 IPC，不新增 Agent 执行入口。节点库拖拽落点变更的桌面验证与边界见 [侧栏卡片记录](../SIDE_PANEL_CARDS_2026_11_07.md)。 后续侧栏优化只调整运行及历史记录的呈现。素材批量删除仍调用现有桌面媒体删除 IPC，未新增外部 Agent 操作、Schema 或存储格式。
 
-| 能力               | 建议 `operationId`                                      | 阶段        | 当前外部状态 | 风险与约束                                                                    | 验收                         |
+| 能力               | 建议 `operationId`                                      | 阶段        | 当时外部状态 | 风险与约束                                                                    | 验收                         |
 | ------------------ | ------------------------------------------------------- | ----------- | ------------ | ----------------------------------------------------------------------------- | ---------------------------- |
 | 搜索/列出/读取资源 | `library.search` / `library.get`                        | A1          | search摘要implemented；get planned      | 分页、字段白名单、正文按需读取                                                | 权限外路径不可泄露、分页稳定 |
 | 创建资源与文件夹   | `library.create_resource` / `library.create_folder`     | A2          | create_resource implemented（CLI/MCP，见[台账12](12-library-create-resource.md)）；create_folder planned | 单图图片资源（一张图片+名称）；媒体走本机已存在文件路径，经扩展名/大小校验，不接收网络地址或二进制报文 | 幂等、失败不留半成品         |
@@ -108,7 +110,7 @@ A1.1接续：当前Registry为11项操作，project.open/update及活动画布�
 
 图是唯一可编辑流程定义，不能通过 Agent 侧保存第二份任务拓扑。操作使用声明端口 ID，不根据节点标题或类型猜测数据。
 
-| 能力                 | 建议 `operationId`                          | 阶段  | 当前外部状态 | 风险与约束                                                                         | 验收                                       |
+| 能力                 | 建议 `operationId`                          | 阶段  | 当时外部状态 | 风险与约束                                                                         | 验收                                       |
 | -------------------- | ------------------------------------------- | ----- | ------------ | ---------------------------------------------------------------------------------- | ------------------------------------------ |
 | 读取图与契约目录     | `graph.get` / `node.type.list`              | A1–A2 | implemented/verified（见[台账18](18-graph-access-delivery.md)） | 返回稳定 nodeId/type/contractVersion/ports/schema 引用；具体字段以机器契约为准 | 与注册表快照一致 |
 | 受控原子图写         | `graph.patch`                               | A2    | implemented/verified（见[台账18](18-graph-access-delivery.md)） | 显式 add/update/remove node/edge 与关系类型；不接收任意快照覆盖；autoLayout 可选智能整理 | 全成或全拒绝、修订冲突、关系类型校验 |
@@ -126,7 +128,7 @@ A1.4 首包接续：[查询交付台账](08-a1-4-read-only-queries.md)。该包�
 
 ### 2.4 模型、媒体和运行诊断
 
-| 能力                    | 建议 `operationId`                                                                  | 阶段                   | 当前外部状态 | 风险与约束                                                                            | 验收                                     |
+| 能力                    | 建议 `operationId`                                                                  | 阶段                   | 当时外部状态 | 风险与约束                                                                            | 验收                                     |
 | ----------------------- | ----------------------------------------------------------------------------------- | ---------------------- | ------------ | ------------------------------------------------------------------------------------- | ---------------------------------------- |
 | 列出已验证模型能力      | `model.list`                                                                        | A1                     | implemented（首包）      | 只给连接 ID、模型 ID、能力和状态；绝不返回密钥/完整 URL                               | 脱敏、离线/失效状态                      |
 | 受控媒体接入            | `media.import` / `media.list` / `media.delete`                                     | A3                     | implemented（见[台账21](21-media-access-delivery.md)） | 目录授权、大小/MIME/内容校验、临时落盘后提交；不得读取任意文件正文 | 失败回滚、媒体 ID/相对路径重映射、越界路径拒绝 |
@@ -245,7 +247,7 @@ A1.4 首包接续：[查询交付台账](08-a1-4-read-only-queries.md)。该包�
 
 | operation | 状态 | 说明 |
 | --- | --- | --- |
-| `composite.search` / `composite.get` / `composite.version.list` | verified（W1 桌面 CLI/MCP） | 只读摘要与固定版本 manifest，不含正文诊断 |
+| `composite.search` / `composite.get` / `composite.version.list` | verified（W1 桌面 CLI/MCP） | 只读摘要与固定版本 manifest，不含正文诊断；`search` 可选 `offset` 分页，省略保持首屏，`total` 保持本页项数 |
 | `composite.draft.get` / `composite.draft.save` | verified（W1/W2 桌面） | revision 乐观并发，冲突 `DRAFT_REVISION_CONFLICT` 保留草稿 |
 | `composite.validate` | verified | 与 GUI 发布同一校验 |
 | `composite.publish` | verified | 不可变：`VERSION_IMMUTABLE` / `VERSION_NOT_NEWER`，可带 `expectedRevision` |
@@ -262,6 +264,8 @@ A1.4 首包接续：[查询交付台账](08-a1-4-read-only-queries.md)。该包�
 ### 2026-12-13 多节点调度兼容复核
 
 `node.execute`（单点、选区）与 GUI 共用同一任务取消、已占用/缺模型阻止和输入快照逻辑；整图和选区保留依赖顺序，独立手工任务与组合的就绪分支仍可并发。`composite.execute`、`composite.execute.wait`、`composite.run.retry`、`composite.run.submitHuman`、`composite.run.resume` 沿用既有 CLI/MCP 输入、输出与费用授权；在桌面应答前预约，按最新已满足的等待修订认领续跑，兼容历史单值台账。新增字段只在宿主内部传递，详见 `NODE_FLOW_SPEC.md` NF-8.6。实际覆盖为隔离 SQLite 及共享执行器测试，非真实在线计费。
+
+**NF-8 调度修复兼容性（2026-12-14）**：GUI、CLI 和 MCP 继续共用同一运行器与状态枚举，费用确认不变。运行有失败分支但必填已合法交付时，`composite.run.get` 与 `composite.execute.wait` 在既有 completed 上附加 `partial: true`，输出仍使用既有字段与 `out-<id>` 键。必填缺失时保留 failed，仍可核查的值仅通过可选 `partialOutputs` 字段读取，不出现在正式输出字段中。不增加 IPC 动作或必填字段，不改数据库结构。验证：`test/composite-dispatch-regression.test.ts` 以真实 SQLite、共享渲染器执行路径与模拟网关核对输出来历及失败语义；未覆盖真实供应商或安装包。
 
 
 ### 2026-12-13 · 普通画布循环运行与费用确认（ENG-01 至 ENG-13）

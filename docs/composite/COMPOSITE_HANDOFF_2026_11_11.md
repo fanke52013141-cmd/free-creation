@@ -1,5 +1,7 @@
 # 组合能力版本编辑与端口推导 Handoff（2026-11-11）
 
+> **历史档案，不作为新开发依据。** 本页记录当次方案、指令或验收，文中的“现行”“下一步”和旧接口只对当时有效。新开发请看[节点流规范](../NODE_FLOW_SPEC.md)、[节点输入输出契约](../../NODE_CONTRACT_SPEC.md)及[本轮协议复核](../NODE_PROTOCOL_REVIEW_2026_12_14.md)。
+
 > 2026-11-11 接续：[节点流规范与执行方案](WORKFLOW_IMPLEMENTATION_PLAN.md) · [执行 Agent 指令](WORKFLOW_AGENT_INSTRUCTIONS.md) · [本次交付备注](WORKFLOW_DELIVERY_NOTES.md)。后续先做 W1 文本调用闭环。下文记录原组合实现，历史版本覆盖规则由新方案在 W1 实施时迁移。
 
 > 2026-11-11 修订：用户明确否决“窄侧栏 + 流程条”编辑方式。现已改为

@@ -260,7 +260,7 @@ export function CompositeSaveSettings({
             <div className="wf-save-node">
               <h4>流程内的来源</h4>
               {groupedSources.map((source) => {
-                const runtime = plan.peeledNodeIds.includes(source.nodeId)
+                const runtime = plan.peeledNodeIds.includes(source.nodeId) || plan.routedNodeIds.includes(source.nodeId)
                 const choose = (value: 'keep-fixed' | 'expose-as-input'): void =>
                   onChoices({
                     ...choices,
@@ -315,6 +315,9 @@ export function CompositeSaveSettings({
           )}
         </div>
       </section>
+      {plan.warnings.length > 0 && (
+        <p className="wf-warning" role="status">{plan.warnings.join('；')}</p>
+      )}
       <section className="wf-save-section" aria-label="输出">
         <h3>输出</h3>
         {outputs.length > 0 ? (

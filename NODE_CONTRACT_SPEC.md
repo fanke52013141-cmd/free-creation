@@ -1,12 +1,13 @@
 # 节点输入输出契约规范
 
 > status: active
-> last-verified: 2026-12-13
-> baseline-commit: fa54dd7d
-> verification-evidence: [复核分工、证据与未通过项](docs/VERIFICATION_2026_12_13.md)
+> last-verified: 2026-12-14
+> baseline-commit: 14b91caf
+> verification-evidence: [节点与节点流协议复核](docs/NODE_PROTOCOL_REVIEW_2026_12_14.md)
+> verification-scope: 固定代码树、机器契约与已有回归证据；不是供应商或发布验收
 > [变更历史](docs/CHANGELOG-node-contract.md)
 
-AI 对话生图补充：消息可保存图片附件（媒体 ID、项目相对路径、名称、MIME），用户消息可保存显式生图意图；旧项目没有这些字段仍可读取。图片在对话工作区展示并保存为项目媒体，既有 `out-text` 仍输出最后一条助手回复的 TXT，不输出图片二进制或隐含图片端口。默认 1K、可选 4K、固定最低质量，详见 [对话生图规范](./docs/CHAT_IMAGE_SKILL_SPEC.md)。
+**阅读边界**：本文规定单节点数据协议；节点流的发布、边界、调度和恢复见 [节点流规范](./docs/NODE_FLOW_SPEC.md)，Agent Flow 的控制与授权见 [Agent Flow 规范](./docs/AGENT_FLOW_SPEC.md)。除明确标记为【目标】或【历史】外，条款是当前维护约束；已登记的实现差距不因文档复核变为“已支持”。
 
 > 输入引用的布局、类型摘要与悬浮详情必须遵守 [节点引用呈现规范](./docs/NODE_REFERENCE_SPEC.md)。引用只展示真实端口投影；单排折叠不得改变输入类型、基数、顺序或执行值。
 
@@ -14,7 +15,7 @@ AI 对话生图补充：消息可保存图片附件（媒体 ID、项目相对�
 
 > 版本：2.1
 > 代码入口：`src/shared/types/index.ts`、`src/shared/node-schemas.ts`、`src/renderer/src/nodes/registry.tsx`  
-> 节点定义：`src/renderer/src/nodes/specs/index.tsx`
+> 节点定义：`src/renderer/src/nodes/specs/index.tsx`；机器契约：`src/shared/agent-access/generated/node-contracts.generated.ts`。Active 类型、可创建、可被 Agent 调度是三个不同维度；`composite` 是固定版本实例载体，不是可直接新建的空白卡；退役类型只供历史读取及已有兼容执行。
 > 契约运行时核心：`src/shared/engine/inputs.ts` 定义数据包和取值函数，`src/renderer/src/engine/contracts.ts` 收集与校验画布输入。输出投影入口是 `src/renderer/src/nodes/nodeValues.ts`，共享确定性投影位于 `src/shared/engine/deterministic-projections.ts`，执行器位于 `src/shared/engine/executors/`。
 > 操作计数口径：节点清单、操作总数等"当前共 N 项"一律以机器真值为准（`ActiveNodeTypeId`、`docs/local-agent-access/generated/contracts.json`），本文不维护手工计数
 
@@ -40,16 +41,16 @@ sourceNode.outputs[sourcePortId]
 5. JSON 必须有结构标识和版本，不能只写一个含糊的 `json`。
 6. 复合业务优先做成工作流模板；只有满足 §8.0 “组合节点”全部条件时，才允许把一组节点发布为单一的 `composite` 节点。禁止把多个未梳理步骤藏进巨型 Config 节点。
 7. 右侧契约面板是调试与理解入口；节点卡片默认保持简洁。
-8. 所有可创建节点的初始尺寸以 `STANDARD_NODE_SIZE` 为准；复杂配置进入右侧详情或节点内滚动区域，不能以不同默认卡片尺寸破坏画布节奏。代码以 `STANDARD_NODE_SIZE` 在注册阶段强制校验，历史默认尺寸仅做一次保守迁移，绝不覆盖用户手动调整的大小。
+8. `sizePolicy` 区分常规、内容自适应与自由尺寸。常规节点受 `STANDARD_NODE_SIZE` 校验；已声明的非常规节点不套用常规尺寸迁移。几何、外观与交互以 [节点 UI 统一规范](./docs/NODE_UI_STANDARD.md) 为准，本文不另定数值。
 9. 连线是可撤销的真实数据依赖：点选连线后按 `Delete/Backspace` 只删除该连线，不删除节点；删除节点时会级联清理它的悬空连线。若同一选区同时含节点/分组与连线，`Delete/Backspace` 必须优先一次性删除节点/分组及其关联连线，绝不能要求用户先删线再删节点。
 10. 运行必须明确范围：单选运行只执行当前节点并读取已持久化的上游结果；多选运行执行“所选节点及其全部上游依赖”的闭包，不运行其他分支。工作流模板只保存所选节点、持久化配置与这些节点之间的真实连线，绝不复制媒体资产或制造超级节点。
 11. 音频职责必须分开：`audio` 只表示音频资产；`speech` 只表示通用文本配音；`tts` 只表示需要参考音色的语音克隆。不能在同一节点里用“上传/生成”模式切换两种业务身份。
 12. 代码节点必须离线可复跑：运行器不得从 CDN、动态模块或任意网络地址加载库；外部数据只能经声明的输入端口传入。Worker 必须禁用网络与动态执行入口，渲染进程 CSP 不得给代码 Worker 放开外部网络或脚本来源。默认时钟固定为 Unix epoch，`Math.random()` 必须由“源码 + 输入”稳定派生；内置帮助函数若不是完整第三方库，必须明确其支持范围。代码 Worker 不是安全沙箱，绝不能获得 Electron/Node 能力或密钥。
-13. 画布基础交互必须有单一视觉来源：正式连线默认中性，端口承担类型提示，只有悬浮、选中、运行或拖拽时才可高亮；端口、连线、下拉框和 Tooltip 不得在各节点私自复制不同规则。高频选择控件使用统一 `AppSelect`，提示使用可避让边界的 Portal Tooltip；新节点只能复用这些基础组件或扩展其公开变体。
+13. 表现与数据语义分离：连线颜色、端口图标和选择控件遵循节点 UI 规范，不能改变连接类型或实际输入。
 14. 多选连接是临时画布手势，不是新的业务节点：可由任一已选节点输出端口或选框外的公共连接点发起；系统必须为每个来源节点创建一条真实数据边，并且只允许连接到声明 `many` 的输入端口。不得把“节点集合”保存成隐藏的中间节点、把多项输入折叠为首项，或在校验失败时只创建一部分连线。
-15. 节点标题的可用空间必须由卡片宽度减去固定的序号、图标、说明、状态和运行操作区得到；标题超出时统一单行省略。不得依赖某个节点类型的标题长度、插入空白弹簧或缩小操作图标来挤出空间。
+15. 节点标题和样式不参加协议寻址，不改变输入、输出或固定版本。
 16. 一般节点同一方向的同一种 `PortType` 至多出现一次；代码节点与组合能力（composite）的动态公开端口等明确声明的受控例外可重复（`registry.getNodePorts` 只对这两类放行同类型重复命名端口，composite 公开端口同样允许多输入/多输出同类型，每个端口仍有独立稳定 ID）。多个同类输入合并为一个 `many` 端口；多个同类结果使用一个集合输出或物化为关联资产节点。受控例外一：代码节点的**具名输入参数和具名输出字段**各自生成端口，可有相同类型，但字段名与稳定端口 ID 必须唯一，它们是函数的字段映射，不能充当通用素材入口。受控例外二：composite 节点的公开端口由不可变 manifest 投影（`in-<id>`/`out-<id>`），同一方向可有多个同类型端口。
-17. 节点标题是用户可编辑的节点属性：单击只选中节点，双击标题进入重命名，`Enter` 或失焦提交。重命名不得改变 `nodeType`、端口 ID、执行配置或已产生资产的来源关系。
+17. 重命名仅改展示属性，不得改变 `nodeType`、端口 ID、执行配置或已产生资产的来源关系；手势以节点 UI 规范为准。
 
 ### 1.1 节点、附加功能与快捷操作的判定
 
@@ -110,16 +111,15 @@ sourceNode.outputs[sourcePortId]
 
 | 能力           | 归属                   | 最小契约               | 说明                                                   |
 | -------------- | ---------------------- | ---------------------- | ------------------------------------------------------ |
-| 图片网格切分   | 独立“图片切分”节点     | `image -> image(many)` | 一张图片产生多张正式资产；行、列和单格缩放属于节点配置 |
+| 图片网格切分   | 独立“图片切分”节点     | `in-image → out-image + out-images(list.items@1)` | 当前格为单张图片，合集为一个 JSON 列表值；行、列和单格缩放属于配置 |
 | 矩形或四角裁剪 | 独立“图片裁剪”节点     | `image -> image`       | 拖动控制点是附加编辑 UI，应用后产生新图片              |
 | 视频时间轴预览 | 视频相关节点的附加功能 | 无新增端口             | 只改变预览位置，不产生资产                             |
 | 截取视频帧     | 独立“视频取帧”节点     | `video -> image`       | 输出类型发生变化                                       |
-| 截取视频片段   | 独立“视频截取”节点     | `video -> video`       | 起止时间需要保存、复跑和追溯                           |
-| 提取视频音频   | 独立“音频提取”节点     | `video -> audio`       | 输出类型和错误语义独立                                 |
+| 截取视频画面或音频 | “视频截取”`video-clip@5` | `in-video → out-video? / out-audio?` | 模式选择确定本次产物；旧 `video-audio` 仅兼容历史 |
 
 媒体参数必须使用无歧义、与分辨率无关的单位：裁剪点和矩形使用 `0–1` 归一化坐标；网格 `scalePercent: 90` 表示每格**面积**以中心缩放到原格的 90%，对应边长比例为 `sqrt(0.9)`；视频时间点和范围保存为 `timeMs/startMs/endMs`。
 
-多个节点可以共享媒体处理引擎、时间轴、播放器和选区组件，但共享底层实现不等于合并节点。尤其禁止用一个动态“视频处理”节点根据模式切换图片、视频和音频输出；输出类型不同的能力应保持独立契约。
+共享媒体处理引擎不等于合并业务。通用“视频处理”模式不能改换同一端口的类型。经确认的 `video-clip@5` 仍是同一截取职责：画面、音频各用事先声明的可选端口，视频取帧保持独立。
 
 交互式参数遵守以下持久化边界：拖动过程中的预览位置属于组件临时状态；用户确认的裁剪区域、网格、时间点和起止范围写入 `props.config`；运行状态写入 `meta.nodeRun`，正式结果写入 `meta.nodeResult` 并落盘为媒体资产。视频定位统一保存毫秒时间，界面可以显示帧序号，但不能只持久化不稳定的帧号。
 
@@ -132,11 +132,11 @@ sourceNode.outputs[sourcePortId]
 | `json`      | 结构化值         | 对象、数组、分镜数据、参数                                                                    |
 | `iteration` | 循环临时作用域   | 普通项注入 JSON；明确标记的媒体资产项可注入同类媒体输入，不是项目级输出                       |
 | `camera`    | 机位参数对象     | `NodeValue` 为 `{ kind: 'camera', data: Partial<DirectorCamera> }`；按 `previs.camera@1` 校验 |
-| `image`     | 图片资产引用     | 传 `mediaId/path/mime`，不传二进制                                                            |
+| `image`     | 图片资产引用     | 传 `mediaId/mediaPath/mime`，不传二进制                                                            |
 | `video`     | 视频资产引用     | 同上                                                                                          |
 | `audio`     | 音频资产引用     | 同上                                                                                          |
 | `file`      | 通用文件资产引用 | 无法归入具体媒体类型的文件                                                                    |
-| `any`       | 显式声明的动态值 | 仅通用处理/代码类节点使用，业务节点禁止滥用                                                   |
+| `any`       | 显式声明的动态值 | 通用处理、具名代码端口与组合边界的显式兜底；业务节点不得滥用                                                   |
 
 业务 JSON Schema 按结构和版本注册。`website.link@1` 表示可点击网址，结构为
 `{ name: string, url: string }`；`url` 必须是无凭据的有效 HTTP 或 HTTPS 地址。网址节点
@@ -144,9 +144,9 @@ sourceNode.outputs[sourcePortId]
 
 兼容矩阵：
 
-- 相同类型可以直连。
+- 同类型通过基础类型检查；`json`、`camera` 还需校验 Schema。具体 JSON 要求同 ID 同版本；只有显式 `json.any@1` 参与通用兼容，不可省略引用。机位要求同一机位 Schema。
 - `text` 与 `markdown` 可以直连，数据仍保留原始语义类型。
-- `any` 可以和所有类型连接，但目标节点仍必须在执行阶段验证实际值。
+- `any` 是连线阶段的显式通配，不能强制转换实际值或跳过目标 Schema。
 - `iteration` 可连接到 JSON、机位或媒体输入；运行时普通对象作为 JSON，符合 `previs.camera@1` 的对象还原为机位值。媒体项须与当前项目媒体索引中的 ID、类型、路径和 MIME 一致，且路径须为项目媒体目录下的规范文件路径，才还原为资产。`camera` 只可连接到同类机位输入。
 - `json -> text`、`text -> json` 不自动转换，必须通过处理、解析或格式化节点。
 - 图片、视频、音频和文件默认严格匹配。
@@ -165,15 +165,18 @@ interface NodeTypeSpec {
     in: PortDecl[]
     out: PortDecl[]
   }
-  projectOutputs(shape): RawNodeOutputs
+  projectOutputs?: (shape: NodeCardShape) => RawNodeOutputs
+  executor?: NodeExecutor
+  resolvePorts?: (shape: NodeCardShape) => { in: PortDecl[]; out: PortDecl[] }
+  outputSource?: 'run' | 'document'
   executionMode?: 'auto' | 'manual-publish' | 'display-only'
-  // icon、Body 等 UI 字段略；可创建节点 defaultSize 固定为 STANDARD_NODE_SIZE
+  // 仅示意协议字段；真实注册还需提供 UI、分类与尺寸等必需声明
 }
 ```
 
 `projectOutputs` 是“节点已持久化状态 → 正式输出端口”的唯一投影入口。只要节点
 声明了输出端口，就必须注册它；禁止在运行器或公共工具里新增按 `nodeType` 判断的
-输出 `switch`。新增节点必须自行提供 Spec、Body、Executor 与投影函数。
+输出 `switch`。可创建节点必须注册自己的 Executor；只保留在历史目录或可显示的节点不因此可新建、可执行或可由 Agent 调度。
 
 复杂配置的 UI 应由节点自己通过 `SettingsPanel` 扩展右侧详情面板；公共面板不得因
 某个节点的业务逻辑新增 `nodeType` 分支。图片裁剪是参考实现：`image-crop` 的
@@ -189,8 +192,8 @@ interface NodeTypeSpec {
 FFmpeg（优先读取 `CANVAS_STUDIO_FFMPEG_PATH`，否则使用 PATH 中的 `ffmpeg`），不随
 应用打包 GPL 二进制；找不到时必须给出可操作的安装/配置错误。
 
-音频相关节点的标准边界为：`audio` 使用 `audio -> audio` 承接或导入素材；`speech`
-使用 `text many -> audio` 生成通用配音；`tts` 使用 `in-audio`（audio，单值，可选）登记
+音频相关节点的标准边界为：`audio` 没有输入端口，仅投影已导入的 `out-audio`；`speech`
+消费多值文本，按显式协议配置生成配音；`tts` 使用 `in-audio`（audio，单值，可选）登记
 参考语音，经 `out-json`（json，`voice.profile@1`）输出可复用的音色档案，交给 `speech`
 节点的 `in-voice` 消费——它不直接产出音频。人声提取是视频操作中的可选输出处理，不再创建独立画布节点；历史 `vocal-separate`
 节点仍注册以读取旧项目。任何快捷入口只能创建这些
@@ -213,14 +216,9 @@ FFmpeg（优先读取 `CANVAS_STUDIO_FFMPEG_PATH`，否则使用 PATH 中的 `ff
 `out-subtitle`（json，`voice.subtitle@1`，可选带字级 `words[]`）+ `out-text`（text，全文）。
 配置保存在 `props.config`：`backend=local|volc-flash`（本地离线 `sherpa-onnx-node` + SenseVoice int8 /
 线上火山引擎豆包录音文件识别极速版，Base64 直传无需 TOS）、`language`、`maxCharsPerLine`、`maxDurationMs`。
-两种后端共用 FFmpeg 16kHz 提取 + `silero_vad.onnx` 静音切段与 `subtitle-segmenter.ts` 断句器；
-若上游未返回有效时间戳须明确失败，不得伪造时间轴。
+两种后端共用 FFmpeg 单声道 16 kHz 预处理和字幕分段；长音频优先利用 Silero VAD 静音边界，不可用时按固定长度切段。没有有效语音分句时明确失败；不能将近似时间冒充供应商返回的真实字级时间。`volc-flash` 按模型额度准入，本地识别占本地资源，静音裁剪占媒体资源。
 
-轨道线 `timeline@2` 在原有 `in-video` / `in-audio` / `in-image` 基础上新增可选多值输入
-`in-subtitle`（json，`voice.subtitle@1`），支持在 `props.text` 中持久化 `kind='subtitle'` 片段与
-`subtitleStyle`，预览 `<canvas>` 与主进程 `@napi-rs/canvas` 共用 `subtitle-layout.ts` 自动断行排版并通过
-FFmpeg 单流 concat 透明 PNG `overlay` 硬烧录到成片；当 `config.assembleMode='auto'` 或手工轨道为空且存在上游
-视频/图片连线时自动按序拼装（不改写用户 `props.text`），并开放给 Agent Flow 自主调度。
+轨道线的端口、自动拼装、字幕和成片见 §8.3。Agent Flow 调度是否可用以能力目录与固定配置准入为准，不从单节点可执行推断。
 
 **输出数量改变时必须创建独立节点。**例如 `image-split` 不属于 `image-crop` 的模式：
 裁剪固定为 `1 张图片 -> 1 张图片`，而拆分固定为 `1 张图片 -> 1 张当前图片 + 1 个图片
@@ -264,10 +262,11 @@ interface PortDecl {
   dir: 'in' | 'out'
   type: PortType
   required: boolean
-  /** 对输入端口：允许 1 条或多条上游连线；对输出端口固定为 one。 */
+  /** 输入的连线基数；普通输出为 one，节点流兼容声明见下文。 */
   cardinality: 'one' | 'many'
   description: string
   schema?: { id: string; version: number }
+  exclusiveGroup?: string // 同组输入合计恰好一个有效值
 }
 ```
 
@@ -284,8 +283,7 @@ interface PortDecl {
 每个已声明输出字段都映射到同名 `return` 对象属性和独立输出端口。媒体输出只能引用本节点
 已接收的资产，不能从代码里伪造文件或读取二进制；需要实际转换图片/音视频时使用对应媒体节点。
 
-JSON 节点优先使用 `in-json`：一条连线保留该值原样（包括数组），多条连线按顺序汇总为 JSON 数组；
-只有没有 JSON 输入时才解析 `in-text`，两类同时连接时忽略文本；两类输入都没有时使用本地 JSON 正文。
+JSON 节点优先使用 `in-json`：单个 JSON 值原样传递，包括字符串、零、false、null、对象和数组；不得对已解码的字符串再做 `JSON.parse`。多条有值输入按顺序组成 JSON 数组，不展平。只有没有 JSON 输入时才解析 `in-text`；两类都无值时解析本地 JSON 正文。
 数据处理节点固定接收一个值，`pass` 保留实际 `NodeValue` 类型，`pick` 从 JSON 中取出字符串或 JSON，
 `template` 始终输出文本。分镜板的表格列来自镜头对象的字段并集，未识别的字段必须原样保留。
 
@@ -316,11 +314,11 @@ JSON 节点优先使用 `in-json`：一条连线保留该值原样（包括数�
 
 规范分别用 `fanIn` 描述输入允许连接的来源数量，用 `valueShape` 描述单个值的结构，例如 JSON 对象或数组。当前类型仍通过 `PortDecl.cardinality` 表达 `fanIn`，通过端口类型和 Schema 表达 `valueShape`。
 
-`PortDecl.exclusiveGroup` 声明同组输入合计必须恰好一个。声音调整的音频和视频端口共用 `source-media` 组，输入收集与界面预检均检查此规则。
+`PortDecl.exclusiveGroup` 声明同组输入合计必须恰好一个。声音调整与语音转字幕都用 `source-media`；普通节点校验实际值。节点流的端口快照目前不保存组级约束，见 [NF-6.8](./docs/NODE_FLOW_SPEC.md#6-内部图校验发布门禁) 的前置覆盖缺口，不能把逐口基数当作整组有效。
 
 - `one`：输入端口最多接一条上游连线。
 - `many`：输入端口可以接多条上游连线。契约收集层保留按画布连线记录顺序排列的数据包；执行器按各自的读取方式决定合并规则。
-- 输出端口固定为 `one`：一次执行对一个输出端口最多产生一个 `NodeValue`。该值可以是 JSON 数组；输出端口也可以分叉连接多个下游。**受控例外：composite 公开输出端口允许声明 `many`**——节点流的公开输出来自不可变 manifest 的显式映射（`src/shared/composite/manifest.ts` 的 compositeOutputSchema 继承 one|many），发布校验只拒绝反方向（多值来源声明为单值公开输出）；普通节点的输出端口仍固定 `one`。
+- 输出端口固定为 `one`：一次执行对一个输出端口最多产生一个 `NodeValue`。该值可以是 JSON 数组；输出端口也可以分叉连接多个下游。**受控例外：composite 公开输出的历史/显式契约可声明 `many`**；发布检查来源基数，多值来源不可变成单值声明。当前每个公开输出仍映射一个内部端口、投影一个 `NodeValue`，不会复制成多个包。集合结果显式使用列表 Schema。普通节点输出固定为 `one`。
 - 多值连线与数组值不同：一条 JSON 连线即使传 `[1, 2]`，仍是一个数据包，不会因为值是数组而变成多条连线。
 - `inputJson` 和媒体读取会将每条数据包的值按顺序组成 JavaScript 数组，且不会压平值本身的内层数组。`inputText` 则把非空文本按稳定分隔符 `\n$$$\n` 拼成字符串；该合并只适用于明确声明为 `many` 的文本输入。
 - 代码节点具名参数会直接映射为函数参数：`one` 得到单个值，`many` 得到按连线顺序排列的数组。
@@ -344,8 +342,8 @@ schema: {
 - 列表批处理使用 `list.items@1`：根值必须是数组，每个元素必须是对象（建议带稳定 id）。迭代/批处理节点的输入输出用它，使批量结果仍是可连接的结构化列表，而不是把几十个生成资产藏进一个不可连接的节点内部。
 - P2 已注册 `character.profile@1`、`scene.definition@1`、`shot.definition@1`、`prompt.bundle@1`；字段定义、校验错误和模板用法见 [docs/STRUCTURED_CREATIVE_DATA.md](./docs/STRUCTURED_CREATIVE_DATA.md)。
 - Batch C 新增语音相关 Schema：
-  - `voice.profile@1`：音色档案。`voice_id` 必填（非空字符串）；`provider`、`source`、`label`、`preview_media_id` 可选。它只携带标识与来源，**不含音频二进制**。生产者是音色设计节点（`voice_design`）与语音克隆节点（`tts`），消费者是配音节点的 `in-voice`。
-  - `voice.subtitle@1`：字幕时间轴。`text` 必填；`sentences` 必须是数组，每项含有限的 `start_time` / `end_time` 数字与字符串 `text`，`words` 可选。只有火山引擎语音合成 1.0 在 `enable_subtitle` 打开时才产出该输出，其他协议不产生空字幕。
+  - `voice.profile@1`：音色档案。`voice_id` 必填（非空字符串）；`provider`、`source`、`label`、`preview_media_id` 可选。它只携带标识与来源，**不含音频二进制**。生产者是音色设计节点（`voice-design`）与语音克隆节点（`tts`），消费者是配音节点的 `in-voice`。
+  - `voice.subtitle@1`：字幕时间轴。`text` 必填；`sentences` 必须是数组，每项含有限的 `start_time` / `end_time` 数字与字符串 `text`，`words` 可选，时间字段使用毫秒。`asr-subtitle` 本地/线上识别均可产出该协议；在 `speech` 节点中，只有支持并启用 `enable_subtitle` 的火山语音合成路径才交付字幕。未产出不得伪造空字幕。
 - Schema 的字段定义必须集中到共享目录，并在运行前后执行实际校验。
 
 #### 模型驱动端口的声明原则（配音节点）
@@ -388,7 +386,7 @@ schema: {
 
 循环体由 `out-item` 的入口向下沿数据边展开；同一迭代节点 `out-items` 的目标是边界外的汇总消费者，不会在每项中重复运行。循环节点本身不会把 `out-item` 持久化为“最后一项”的普通输出，避免画布外部错误消费不确定的单项状态。
 
-运行器对动态注入仍执行目标端口的类型、Schema、基数和必填校验。禁止把当前项硬编码注入某个叫 `in-json` 的端口；循环体入口可以是任何已声明且兼容的 JSON、camera 或媒体输入。图片拆分列表中的每项包含 `kind: "image"` 与完整资产引用，因此可把 `out-item` 接到生图、图片编辑等图片端口。
+运行器对动态注入仍执行目标端口的类型、Schema、基数和必填校验。禁止把当前项硬编码注入某个叫 `in-json` 的端口；循环体入口可以是任何已声明且兼容的 JSON、camera 或媒体输入。图片拆分列表中的每项包含 `kind: "image"` 与完整资产引用，因此可把 `out-item` 接到生图、图片编辑等图片端口。普通画布上的循环体也可以调用固定版本节点流；反过来不能把 `iterate` 或含 `camera` 端口的节点封装进新节点流（NF-6.5），也不能用伪造的 JSON 端口代替迭代作用域。
 
 **循环体作用域与并发（2026-12-13 修订）**：运行器按图快照编译循环体和依赖；允许已连线的外部上下文（例如风格要点）。全图/子图先运行外部上游；单卡只读取已持久化的上游，不会擅自补跑。外部输入缺失时先拒绝整个循环，独立循环不得共享同一个可变循环体。Renderer 已按项隔离运行状态、结果和资源，支持 `parallelItems`；`concurrency` 为 1–4，默认 2，未声明并行能力的宿主降级为 1。实际并发仍受资源限制；`out-items` 始终按输入顺序聚合。失败中止时不再领取新项，等待在途项结束。至少一项成功时 skip 可继续；全部失败不得报成功。
 
@@ -406,8 +404,8 @@ AI 处理节点的 config 支持 `retry: { maxRetries: 0–5, backoffMs: 500–3
 
 每个 NodeTypeSpec 可声明 `outputSource: 'run' | 'document'`（缺省 `'run'`，见 `src/renderer/src/nodes/registry.tsx`）。它决定「上一次运行没成功」时下游还能不能读到输出：
 
-- `run`（缺省）：输出只是最近一次成功运行的产物。运行失败或被跳过时不得向下游暴露，否则上游卡片留着旧产物、下游却按它继续算，等于把旧结果伪装成新结果。
-- `document`：props 本身就是真值（文本节点的正文、资产节点的 mediaId/mediaPath、JSON/分镜板的表格），用户改完即生效，不需要先跑一次；这类节点的运行只做校验与审计。**只有 projectOutputs 完全不读 `meta.nodeResult` / `meta.nodeExtra` 的节点才允许声明 document**。具体类型以节点注册表的 outputSource 声明为准。
+- `run`（缺省）：输出只来自当前有效的成功运行。失败、取消、跳过、等待或已过期时不得向下游暴露旧值，否则上游卡片留着旧产物、下游却按它继续算，等于把旧结果伪装成新结果。
+- `document`：props 本身就是真值（文本节点的正文、资产节点的 mediaId/mediaPath、JSON/分镜板的表格），用户改完即生效，不需要先跑一次；这类节点的运行只做校验与审计。**只有 projectOutputs 完全不读 `meta.nodeResult` / `meta.nodeExtra` 的节点才允许声明 document**。具体类型以节点注册表的 `outputSource` 声明为准。文档源例外不授权节点流把未执行或失败的内部节点当成本次正式产物；节点流按 NF-7.8/7.9 判定。
 
 **双源同步门禁**：main 进程 `output.get` 使用共享确定性投影镜像（`src/shared/engine/deterministic-projections.ts` 的 `DETERMINISTIC_PROJECTIONS` + `src/shared/agent-access/run-ops.ts` 的 `DETERMINISTIC_OUTPUT_SOURCES`）。两张表必须与 renderer 注册表同口径——一致性由 `test/output-source-parity.test.ts` 把守（条目对齐、投影齐备、document 不读运行记录、Active 类型全覆盖，chat 显式豁免走 chat.read/chat.messages）。新增节点时必须同包更新：specs 注册、DETERMINISTIC_OUTPUT_SOURCES 登记、（如投影非共享实现）镜像投影函数。
 
@@ -433,7 +431,7 @@ AI 处理节点的 config 支持 `retry: { maxRetries: 0–5, backoffMs: 500–3
 
 ## 6. 统一执行协议
 
-目标执行流程：
+当前执行主路径（示意，字段以共享类型为准）：
 
 ```text
 读取入边
@@ -446,7 +444,7 @@ AI 处理节点的 config 支持 `retry: { maxRetries: 0–5, backoffMs: 500–3
 -> 提供给下游
 ```
 
-目标数据包：
+当前数据包：
 
 ```ts
 interface NodeValuePacket {
@@ -464,7 +462,7 @@ interface NodeValuePacket {
 }
 ```
 
-执行器不得继续增加 `if (nodeType === ...)` 式的输入采集分支。节点专属逻辑属于节点执行器；收集输入、验证契约、保存输出属于统一运行时。
+禁止新增按节点标题或类型猜业务输入的分发。公共运行器负责调度、契约、关联、持久化和投影；循环注入、组合/审核/人工任务等已有宿主协调，不是普通业务节点增加类型特判的理由。执行器的 `done / failed / skipped` 是内部回执，取消、未发送、等人须区分 `cancelled / dispatchStopped / waiting`；它们不能与画布状态或持久任务状态按名称直接等同。
 
 ### 6.1 已连接端口的缺席原因
 
@@ -480,7 +478,7 @@ interface NodeValuePacket {
 
 ## 7. 右侧契约面板
 
-节点卡片默认只保留标题、状态和端口圆点。选中节点或点击标题栏的详情按钮后，右侧面板显示：
+右侧面板负责解释真实端口、取值来源和运行诊断；呈现位置与操作以节点 UI 规范为准。业务摘要应覆盖：
 
 ### 概览
 
@@ -505,7 +503,7 @@ interface NodeValuePacket {
 ### 运行信息
 
 - 本次运行 ID、耗时、缓存状态。
-- 校验错误、执行错误和模型原始错误摘要。
+- 契约/执行的失败阶段、稳定错误码与可安全展示的摘要；不照搬供应商请求、响应或异常正文。
 - 记录输入来源的 `nodeId + portId` 与本次实际输出端口，但不得复制 API Key、完整敏感正文或媒体二进制到运行记录。
 - 不显示伪造的思考过程；只展示供应商真实返回且允许展示的 reasoning 数据。
 
@@ -537,7 +535,7 @@ interface NodeValuePacket {
 
 1. 公开输入/输出端口、类型、必填性与基数来自不可变 manifest，不从节点名称猜测；
 2. 每次发布是固定版本；画布实例绑定版本，旧实例不因新发布而改变；
-3. 内部语义图、显式端口映射、依赖和版本可随时展开查看，能定位到内部失败节点；
+3. 在固定版本检查入口查看内部图、端口映射和依赖，用真实节点/端口 ID 定位失败；不得承诺能执行或展开损坏历史快照；
 4. 内部节点继续走公共 executor、模型/媒体服务和运行账本，不得另写执行器；
 5. 内部运行记录可追踪到父调用与固定版本，失败/取消/等待输入有真实状态；
 6. 发布必须校验映射、连线、类型、基数、递归、依赖和展开预算，坏映射 fail-closed；
@@ -609,30 +607,22 @@ interface NodeValuePacket {
 `out-image` 结果后，应用必须创建真实连线，并只在提示词中插入可读的“图片 N”标记。
 标记本身不是数据来源，也不能在没有连线时生效。
 
-模型能力必须由供应商能力描述驱动。MiniMax H3 支持首/尾帧和图像、视频、音频多模态
-参考；Seedance 2.0 使用 `reference_*` 素材角色和 `adaptive` 画幅，但不应在 UI 中
-伪装为首尾帧硬约束。执行器必须把真实 `mediaId` 交给网关；网关要么如实提交，要么返回
-明确的供应商能力错误，不能静默忽略任何已连接的参考端口。
+模型能力以所选供应商、模型的 `src/shared/video-capabilities.ts` 与实际网关适配为准，不把模型名称或历史示例变成永久保证。首/尾帧与普通参考素材是不同语义，不能把运动参考当作首尾帧硬约束。执行器必须把真实 `mediaId` 交给网关；不支持的已连参考端口须明确报错，不能静默丢弃。
 
 ### 8.3 轨道线（`timeline`）与自由尺寸节点
 
-轨道线是复合编辑节点（contractVersion 1），用于把图片、视频、音频摆到多条
-轨道上，分割拖动后合成为一条成片。它不属于 §8.1 的 3D 预演台，也不复用导演台的发布语义。
+轨道线 `timeline@2` 是独立的媒体合成节点。多轨编辑是该节点的配置与预览，不是子流程；它不属于 3D 预演台，也不复用导演台的人工发布或 `composite` 版本语义。
 
-**尺寸策略**：`NodeTypeSpec.sizePolicy` 有三档——`standard`（缺省，`STANDARD_NODE_SIZE` 与固定高度档位）、
-`content`（分镜板：默认尺寸见 `STORYBOARD_UI`，宽高随内容自适应）、`free`（轨道线：默认尺寸见 `TIMELINE_UI`，现行 `880×291`，宽高由用户自由控制且受 `minWidth/minHeight` 保护）。
-`content`/`free` 节点都豁免旧尺寸迁移与高度夹取；新增节点需要非常规尺寸时必须声明策略，
-不得在 `NodeCardShape.onResize` 或 `NodeCardView.fitHeight` 里再加按类型判断的白名单。
+**尺寸策略**：`sizePolicy: 'free'`，初始值来自 `TIMELINE_UI`。自由尺寸和内容尺寸不适用常规高度迁移；数值和操作以节点 UI 规范为准。
 
 **轨道语义**：轨道是**通用轨道**，不区分视频轨/音频轨——同一轨道可以放
 图片、视频、音频，合成时按**片段自己的 kind** 分流（画面/静帧进画面轨，音频进混音）。因此：
 `TimelineTrack` 没有 `kind` 字段（旧数据里的 `kind` 读入即丢弃），`addTrack()` 不再接收类型；
-同轨重叠约束只针对画面片段（视频/图片），音频片段允许重叠（混音）。默认三条通用轨道（`TIMELINE_UI.trackCount = 3`，打开旧项目时补齐），
-默认尺寸以 `TIMELINE_UI` 为准（现行 `880×291`）。
+同轨重叠约束只针对画面片段（视频/图片），音频片段允许重叠（混音）。打开旧项目时按 `TIMELINE_UI.trackCount` 补齐通用轨道。
 
 **数据真值**：轨道线内容存放在 `props.text` 的 JSON（`schemaVersion=1`，字段见
 `src/shared/timeline.ts`），不新增 tldraw shape prop。`props.config` 只放渲染配置
-（`render.width/render.height`，缺省 1920×1080）。片段的媒体引用必须是独立字符串字段
+（`render.width/render.height`、`assembleMode` 和可选默认字幕样式，缺省尺寸见 `TIMELINE_DEFAULT_RENDER`）。片段的媒体引用必须是独立字符串字段
 `mediaId` / `mediaPath`，否则项目包导入的重映射（`src/shared/media-reference-remap.ts`）命中不到。
 
 **端口语义**：
@@ -642,7 +632,10 @@ interface NodeValuePacket {
 | `in-video` | video many | 上游视频素材，追加到通用轨道（首次连线/首次运行导入，不覆盖用户已编辑内容） |
 | `in-audio` | audio many | 上游音频素材，追加到通用轨道（合成时进入混音） |
 | `in-image` | image many | 上游图片素材，追加到通用轨道末端 |
+| `in-subtitle` | json many；`voice.subtitle@1` | 可选字幕时间轴；按端口包顺序串接，不替换手工轨道中已编排的字幕 |
 | `out-video` | video（可选） | 合成成片；只在最近一次成功运行后投影，失败/跳过时为空 |
+
+**自动拼装**：自动模式有视频/图片输入，或手工轨道为空且有视觉输入时，按各素材端口的连线顺序形成临时轨道，不覆盖 `props.text`。手工轨道已有字幕片段时以其为准，没有字幕时可按顺序附加上游字幕。预览与成片共用字幕版式，成片由 FFmpeg 叠加烧录。
 
 **执行与产物**：`outputSource: 'run'`。执行器先做本机 FFmpeg 预检（缺失时返回显式失败原因，
 不进入执行），再经 `media:timeline-compose` 交给主进程合成；产物**不回写本节点的
@@ -653,71 +646,14 @@ mediaId/mediaPath**（`node-invariants`），必须 `emitArtifact` 成独立视�
 不复制媒体文件；同一条通用轨道内画面片段（视频/图片）不允许时间重叠，音频片段允许重叠做混音；`inMs + durationMs`
 超过源时长时按源尾截断而不是报错。
 
-## 9. 分阶段改造方案
+## 9. 实施与验收入口
 
-### P0：契约基础（已完成）
+早期 P0–P6 是交付路线，不是新开发步骤。旧计划的空 Schema 占位或过期宿主能力不能替代现行协议；历史记录见 [节点契约变更历史](docs/CHANGELOG-node-contract.md)。
 
-- 扩展 `PortDecl`：说明、必填、数量、Schema。
-- 增加节点 `contractVersion`。
-- 注册阶段执行硬校验。
-- 文本与 Markdown 分型。
-- 单值输入在连线阶段拒绝第二条上游。
-
-完成标准：任何缺少契约字段的新节点都无法注册。
-
-### P1：Schema 仓库与真实校验（基础能力已完成）
-
-- 已建立 `src/shared/node-schemas.ts` 版本化注册表。
-- 已注册 `json.any@1`、`storyboard.shots@1` 与 `website.link@1`；字幕、角色、镜头参数在对应节点进入开发时再注册，禁止预埋空 Schema。
-- 已在连线时校验 Schema ID/版本兼容。
-- 已在节点运行前验证输入、运行后验证输出。
-
-完成标准：错误结构无法悄悄进入下游，错误信息能指出具体端口和字段。
-
-### P2：统一数据包与执行上下文（已完成）
-
-- 已引入带 `type/schema/source/runId/createdAt` 的 `NodeValuePacket`。
-- 执行结果按 `nodeId + portId` 保存，输入只按目标 `portId` 收集。
-- 全局执行使用统一收集器；卡片内手动触发使用同一个节点输出投影，不再按上游节点类型猜值。
-- 多值文本按画布连线的稳定顺序用 `\n$$$\n` 合并，JSON 多值保留为数组。
-
-完成标准：新增节点不需要修改全局输入收集分支。
-
-### P3：节点执行器解耦（已完成）
-
-- 每个节点在 Spec 中通过 `executor` 字段注册自己的执行器。
-- 执行器统一为函数类型别名 `NodeExecutor = (ctx) => result`，定义在 `engine/executor-types.ts`。
-- 执行器拿到 `NodeExecutionContext`（节点、shape、已校验输入、供应商、取消信号、`updateProps` / `updateResult` / `emitArtifact` 写回入口），返回 `{ status, reason? }`。
-- 全局运行器 `engine/executor.ts` 只保留拓扑排序、输入收集、契约校验、取消、状态、输出投影与登记；不再含按 `nodeType` 分发的主 switch。
-- 各节点执行逻辑迁移到 `engine/executors/<node>.ts`，共享工具集中在 `engine/executors/shared.ts`。
-
-完成标准：新增普通节点只新增 Spec（注入执行器）、Body 和执行器文件，不修改核心运行器。`executor.ts` 中不再出现节点类型分支。
-
-### P4：右侧契约与运行检查器
-
-- 展示完整端口契约。
-- 展示真实上下游映射。
-- 展示固定值、实际输入、实际输出和错误。
-- 在节点标题栏增加轻量详情按钮；默认不展开。
-
-完成标准：无需读代码即可回答“这个值从哪里来、到哪里去、是什么结构”。
-
-### P5：模板化复合流程
-
-- 脚本改为“文本 -> 处理/AI -> JSON -> 分镜”的模板。
-- 宫格生图、批量分镜生图改为模板或批处理编排。
-- 保留旧复合节点的只读兼容与迁移。
-
-完成标准：复合流程中的每一步都可以单独替换、调试和复用。
-
-### P6：测试与发布门禁
-
-- 为每个节点生成契约快照测试。
-- 测试所有允许和禁止的类型组合。
-- 测试单值/多值、必填、Schema 版本和旧快照迁移。
-- CI 中运行节点注册校验、类型检查和工作流样例。
-
-完成标准：修改端口导致不兼容时，测试必须在发布前失败。
+- 注册与生成门禁：`test/node-compliance.test.ts`、`test/output-source-parity.test.ts` 与 `npm run guard:agent-parity`。核对 Active、内部/退役区分、端口和内容来源，不用手写数量证明全量覆盖。
+- 数据面：覆盖真实连线、类型与 Schema 正反例、固定值、空值/缺席、多值有序与旧配置可读；动态配置变化需核对连接点、所选协议与实际投影。
+- 执行与持久化：有副作用时测试执行前拒绝、取消/unknown 不重复提交、资产所有权、保存重开、运行归属与失败阶段。界面可见或模拟响应，不代表真实供应商或桌面链路已验收。
+- 涉及节点流时加 NF-17 的预算、隔离、混合扇入、失败调度、人工等待与升级用例；日志按 [日志规范](./LOGGING_SPEC.md) 和覆盖清单同步验收。
 
 ## 10. 新增节点检查清单
 
@@ -744,13 +680,13 @@ mediaId/mediaPath**（`node-invariants`），必须 `emitArtifact` 成独立视�
 节点有两类完全不同的状态，二者不得混写：
 
 1. **定义状态**：`nodeType`、标题、固定配置、端口契约和用户正文。它决定节点是“生图”还是“裁剪”，一次运行前后必须保持不变。
-2. **运行状态**：`idle / running / success / failed`、本次输入摘要和结果历史。它可以变化，但不得改变节点的语义或把操作节点改造成资产节点。
+2. **运行状态**：按真实执行、结果校验及持久化推进；初始、执行、成功、失败、跳过与取消不能互相冒充，组合人工等待另有权威台账。运行可记录输入摘要、结果与来源，不因此改变节点身份。以共享运行记录为准，不能从卡片上的旧缩略图判断成功。
 
 所有会产生图片、视频或音频的操作节点必须遵守下列规则：
 
-- 运行成功时通过 `emitArtifact` 创建一个新的独立资产节点；**禁止**用 `updateProps` 向操作节点写入 `mediaId`、`mediaPath`、`mediaMime` 或运行产物标题。
+- 画布中，新产生的图片、视频、音频通过公共 `emitArtifact` 机制物化为独立资产节点；headless 不造画布节点，正式交付是经校验且持久的媒体引用。禁止用 `updateProps` 向操作节点写入产物自己的 `mediaId`、`mediaPath`、`mediaMime` 或标题。
 - 每次“生成 / 再次生成”都新增一个产物节点，既有产物不可覆盖；操作节点始终保留原配置，可直接再次运行。
-- 操作节点的 `out-*` 端口可投影本次最近成功结果，以支持预先连好的工作流；独立资产节点的 `out-*` 端口则固定指向该资产，便于选择某一次历史结果继续处理。
+- 操作节点的 `out-*` 只投影当前有效运行中已验证的结果。独立资产节点的 `out-*` 固定指向该资产，可继续使用明确选择的历史结果，但不能用它替代操作节点当前失败、等待或过期的结果。
 - 生产关系只用于溯源展示（虚线），不是数据边，不能参与拓扑排序、输入收集或自动执行。
 - 资产节点只负责预览、选择与输出；它不能通过接收上游媒体而改写自己为另一个资产。需要继续处理时，应创建对应的操作节点并建立真实数据边。
 - Body 不得依据“操作节点是否已有 `mediaPath`”切换为资产模式；操作节点应持续展示可编辑配置和运行状态，历史结果由独立资产节点承载。
@@ -770,7 +706,7 @@ mediaId/mediaPath**（`node-invariants`），必须 `emitArtifact` 成独立视�
 
 ```ts
 registerNodeType({
-  type: 'example',
+  type: 'example', // 示意：真实新节点须先登记 ActiveNodeTypeId
   contractVersion: 1,
   label: '示例',
   description: '把一段文本转换为结构化数据。',
@@ -795,11 +731,11 @@ registerNodeType({
         required: true,
         cardinality: 'one',
         description: '解析并校验后的字段对象。',
-        schema: { id: 'example.result', version: 1 }
+        schema: { id: 'json.any', version: 1 } // 实际业务结构应使用注册后的专属 Schema
       }
     ]
   }
-  // 其他 UI/执行字段略
+  // 其他字段，尤其 executor 与 projectOutputs，不可从真实注册中省略
 })
 ```
 
@@ -807,6 +743,6 @@ registerNodeType({
 
 分镜板支持可选 titles 对象（字段键到列标题的字符串映射），执行与编辑必须保留；该字段不改变 shots 的字段名和现有端口契约。
 
-AI 对话新增 out-text（text，最后回复 TXT）：取当前活动会话最后一条 assistant.content，原样输出文本，不含用户消息、系统提示或 reasoning；无回复/空回复不输出。已有 out-markdown 保留兼容，不修改已有连线。
+AI 对话的 `out-text` 取活动会话最后一条助手回复文本，不含用户消息、系统提示或 reasoning；无回复或空回复不输出。旧 `out-markdown` 保持兼容。图片附件在会话中保存真实项目媒体引用，不新增隐式图片端口；分辨率与模型能力只在 [AI 对话生图规范](./docs/CHAT_IMAGE_SKILL_SPEC.md) 维护。
 
 数据处理前置校验：卡片与执行器共用有效输入解析和字段路径校验；连线值优先固定值，不按节点标题猜测类型。`pick` 只接受 JSON 且要求存在的非空路径；`template` 支持任意值。新节点保持默认字段提取，旧 `pass` 配置保持兼容；UI 不自动切换处理模式。

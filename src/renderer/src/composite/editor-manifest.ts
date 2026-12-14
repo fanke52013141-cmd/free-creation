@@ -7,7 +7,7 @@ import type {
   CompositePort
 } from '@shared/composite/manifest'
 import { parseCompositeManifest } from '@shared/composite/manifest'
-import { deriveCompositeBoundary } from '@shared/composite/boundary'
+import { compositeOutputCandidates, deriveCompositeBoundary } from '@shared/composite/boundary'
 import { readCompositeManifest, readCompositeInstanceRef } from '@shared/composite/outputs'
 import { portPairCompatible } from '@shared/port-compatibility'
 
@@ -170,9 +170,11 @@ function retainExplicitInputs(
     portId: string
   ): NonNullable<CompositeGraphNode['ports']>[number] | undefined =>
     nodeById.get(nodeId)?.ports?.find((port) => port.id === portId)
-  const internalIncoming = new Set(
-    graph.edges.map((edge) => portKey(edge.to.nodeId, edge.to.portId))
-  )
+  const internalIncoming = new Map<string, number>()
+  for (const edge of graph.edges) {
+    const key = portKey(edge.to.nodeId, edge.to.portId)
+    internalIncoming.set(key, (internalIncoming.get(key) ?? 0) + 1)
+  }
   const usedInputTargets = new Set<string>()
   const notes: string[] = []
   const retained: CompositeManifest['inputs'] = []
@@ -199,7 +201,13 @@ function retainExplicitInputs(
       notes.push(`公开输入「${input.id}」的目标已不存在、不兼容或已被内部连线占用，已移除`)
       continue
     }
-    retained.push({ ...input, targets })
+    const positioned = targets.map((target) => {
+      const count = internalIncoming.get(portKey(target.nodeId, target.portId)) ?? 0
+      if (target.afterInternal === undefined || target.afterInternal <= count) return target
+      notes.push('「' + input.label + '」的固定入线已删除，公开输入移到剩余入线之后')
+      return { ...target, afterInternal: count }
+    })
+    retained.push({ ...input, targets: positioned })
   }
   return { inputs: retained, notes }
 }
@@ -221,12 +229,15 @@ function mergeCompositeOutputs(
     nodeById.get(nodeId)?.ports?.find((port) => port.id === portId)
   const usedOutputSources = new Set<string>()
   const reservedOutputIds = new Set(previous.map((output) => output.id))
+  const coveredSinkIds = new Set<string>()
   const outputs: CompositeManifest['outputs'] = []
 
   for (const output of previous) {
     if (output.schema !== undefined) continue
+    const node = nodeById.get(output.source.nodeId)
+    if (!node) continue
     const port = portOf(output.source.nodeId, output.source.portId)
-    if (!port || port.dir !== 'out') continue
+    if (!port || !compositeOutputCandidates(node.nodeType, node.config, node.ports ?? []).includes(port)) continue
     if (
       !portPairCompatible(
         { type: port.type, schema: port.schemaRef },
@@ -238,13 +249,14 @@ function mergeCompositeOutputs(
     const key = portKey(output.source.nodeId, output.source.portId)
     if (usedOutputSources.has(key)) continue
     usedOutputSources.add(key)
+    coveredSinkIds.add(output.source.nodeId)
     outputs.push(output)
   }
 
   const usedOutputIds = new Set(outputs.map((output) => output.id))
   for (const output of derived) {
     const key = portKey(output.source.nodeId, output.source.portId)
-    if (usedOutputSources.has(key)) continue
+    if (usedOutputSources.has(key) || coveredSinkIds.has(output.source.nodeId)) continue
     usedOutputSources.add(key)
     const id = uniqueBoundaryId(output.id, usedOutputIds, reservedOutputIds)
     usedOutputIds.add(id)

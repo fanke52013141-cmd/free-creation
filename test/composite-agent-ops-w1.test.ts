@@ -81,6 +81,9 @@ beforeEach(() => {
       published_by TEXT NOT NULL DEFAULT 'local',
       PRIMARY KEY (capability_id, version)
     );
+    CREATE TABLE composite_runs (
+      project_id TEXT NOT NULL, instance_node_id TEXT, status TEXT NOT NULL
+    );
     CREATE TABLE composite_drafts (
       capability_id TEXT PRIMARY KEY, manifest TEXT NOT NULL,
       revision INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL

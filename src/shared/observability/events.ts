@@ -227,6 +227,9 @@ export const DIAGNOSTICS_EVENTS: Record<string, DiagnosticsEventDefinition> = Ob
           capabilityVersion: 'short',
           parentRunId: 'id',
           instanceNodeId: 'id',
+          failureNodeId: 'id',
+          failurePortId: 'id',
+          failurePublicPortId: 'id',
           stepCount: 'int',
           outputPortCount: 'int'
         }

@@ -1,5 +1,7 @@
 # 节点流优化接续与本次提交备注
 
+> **历史档案，不作为新开发依据。** 本页记录当次方案、指令或验收，文中的“现行”“下一步”和旧接口只对当时有效。新开发请看[节点流规范](../NODE_FLOW_SPEC.md)、[节点输入输出契约](../../NODE_CONTRACT_SPEC.md)及[本轮协议复核](../NODE_PROTOCOL_REVIEW_2026_12_14.md)。
+
 2026-11-11。后续以[节点流执行方案](WORKFLOW_IMPLEMENTATION_PLAN.md)和[执行 Agent 指令](WORKFLOW_AGENT_INSTRUCTIONS.md)为入口。此前[组合编辑交接](COMPOSITE_HANDOFF_2026_11_11.md)及[发布备注](RELEASE_NOTES_2026_11_11.md)保留为已实现基线。
 
 ## W1 文本调用闭环（2026-11-11）

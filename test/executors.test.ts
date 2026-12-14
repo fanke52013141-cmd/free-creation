@@ -182,7 +182,8 @@ describe('jsonExecutor · 运行时分支', () => {
     })
     const r = jsonExecutor(ctx)
     expect(r.status).toBe('failed')
-    expect(r.reason).toContain('1e3')
+    expect(r.reason).toContain('数字文本解析后会改写原文')
+    expect(r.reason).not.toContain('1e3') // Failure advice stays useful without leaking input text.
     expect(r.reason).toContain('引号')
   })
 

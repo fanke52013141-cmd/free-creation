@@ -68,6 +68,8 @@ import type { FlowAgentDesktopHost } from './desktop-host'
 import { CoordinationStore, type CoordinationRun } from './coordination-store'
 import { admitAssignments, assignmentWaves, readyAssignmentIds } from './parallel-admission'
 import { coordinationWaitReason } from './coordination-wait'
+import { cancelCoordinatorCompositeWaits, cancelWaitingCompositeRun } from '../store/composite-run.repo'
+import { newSpanId } from '../../shared/observability'
 import { FlowAssetStore } from './asset-store'
 import { agentReplyOutputProjection } from '../../shared/agent-flow/agent-outputs'
 import { emitGatewayEvent } from '../diagnostics/gateway-events'
@@ -318,8 +320,23 @@ export class FlowCoordinatorHost {
         failure ??= error
       }
     }
-    attempt(() => this.store.save(run))
+    // Same commit: stopping this parent revokes its exact child waits before a stale
+    // approval can return from the desktop. Independent runs of the same node are untouched.
+    const revoked = this.db.transaction(() => {
+      this.store.save(run)
+      return cancelCoordinatorCompositeWaits(this.db, run.projectId, run.taskId)
+    }).immediate()
     attempt(() => controller?.abort())
+    for (const child of revoked) {
+      attempt(() => emitGatewayEvent(
+        'composite.run.cancelled',
+        '父流程停止，节点流待办已撤回',
+        { traceId: child.id, spanId: newSpanId(), projectId: child.projectId,
+          ...(child.instanceNodeId ? { nodeId: child.instanceNodeId } : {}) },
+        { phase: 'step', attributes: { code: 'COMPOSITE_WAIT_REVOKED', capabilityId: child.capabilityId,
+          capabilityVersion: child.capabilityVersion, ...(child.parentRunId ? { parentRunId: child.parentRunId } : {}) } }
+      ))
+    }
     for (const review of run.reviews ?? [])
       attempt(() => this.cancelReview?.(run.projectId, review.nodeId, review.requestId))
     for (const child of run.children.filter(
@@ -2629,14 +2646,8 @@ export class FlowCoordinatorHost {
     run.waitRevision++
     this.db.transaction(() => {
       this.store.reoccupy(run, run.scopeIds)
-      for (const childRunId of invalidatedWaits) {
-        this.db.prepare(
-          "UPDATE composite_run_waits SET state='cancelled' WHERE run_id=? AND state='open'"
-        ).run(childRunId)
-        this.db.prepare(
-          "UPDATE composite_runs SET status='cancelled', finished_at=? WHERE id=? AND project_id=? AND status='waiting-input'"
-        ).run(Date.now(), childRunId, run.projectId)
-      }
+      for (const childRunId of invalidatedWaits)
+        cancelWaitingCompositeRun(childRunId, run.projectId, this.db)
       this.emitTrustedEvent(run, `${run.taskId}:rework:${run.reworkRound}`, 'flow.rework', run.revision)
     })()
     emitGatewayEvent(

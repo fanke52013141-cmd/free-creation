@@ -1,11 +1,20 @@
 import type { CompositeManifest, CompositeManifestIssue } from './manifest'
 import { hasCompositeManualGate, parseCompositeManifest } from './manifest'
-import { findNestedCompositeManualGate, compositeGraphCapabilityRefs } from './manual-gate'
+import {
+  compositeGraphCapabilityRefs,
+  validateCompositeExpansion,
+  type CompositeExpansionVersion
+} from './expansion'
 import { resolveCompositeBudget } from './budget'
 import { portCompatible, portPairCompatible } from '../port-compatibility'
+import { nodeSchemaRegistered } from '../node-schemas'
+import { compositeDefaultInputValue } from './public-values'
+import { verifyCompositeNodeSnapshot, type CompositeSnapshotIssue } from './node-snapshot'
 
 export type CompositeValidationCode =
+  | CompositeSnapshotIssue['code']
   | 'MANIFEST_SCHEMA'
+  | 'COMPOSITE_REF_NOT_RESOLVED'
   | 'NODE_REF_MISSING'
   | 'PORT_MISSING'
   | 'PORT_TYPE_MISMATCH'
@@ -26,6 +35,8 @@ export type CompositeValidationCode =
   | 'OUTPUT_TYPE_MISMATCH'
   | 'NO_BUSINESS_OUTPUT'
   | 'SCHEMA_UNREGISTERED'
+  | 'INPUT_DEFAULT_INVALID'
+  | 'OUTPUT_DEFAULT_UNSUPPORTED'
   | 'DEPENDENCY_MISSING'
   | 'DEPENDENCY_MISMATCH'
   | 'BUDGET_EXCEEDED'
@@ -47,6 +58,8 @@ export interface CompositeValidationDeps {
   hasCapability?: (capabilityId: string, version: string) => boolean
   /** 解析固定版本 manifest，用于嵌套深度/依赖环校验。 */
   getCapability?: (capabilityId: string, version: string) => CompositeManifest | null
+  /** 生产发布/预览使用真实仓储返回的版本快照与摘要。 */
+  getCapabilityVersion?: (capabilityId: string, version: string) => CompositeExpansionVersion | null
 }
 
 export function validateCompositePublication(
@@ -105,7 +118,7 @@ export function validateCompositeManifest(
   }
   const manifest = parsed.manifest
   const issues: CompositeValidationIssue[] = []
-  let requiresManualGate = hasCompositeManualGate(manifest.graph)
+  const requiresManualGate = hasCompositeManualGate(manifest.graph)
   if (deps.publication) {
     if (!/^\d+\.\d+$/.test(manifest.version)) {
       issues.push(issue('VERSION_FORMAT_INVALID', 'version', '新发布版本必须使用 major.minor'))
@@ -157,6 +170,46 @@ export function validateCompositeManifest(
       }
     }
   }
+  if (deps.publication) {
+    for (const [index, input] of manifest.inputs.entries()) {
+      if (input.defaultValue !== undefined && !compositeDefaultInputValue(input))
+        issues.push(issue(
+          'INPUT_DEFAULT_INVALID', 'inputs[' + index + '].defaultValue', '默认值不符合公开输入端口的类型或 Schema'
+        ))
+    }
+    for (const [index, output] of manifest.outputs.entries()) {
+      if (output.defaultValue !== undefined)
+        issues.push(issue(
+          'OUTPUT_DEFAULT_UNSUPPORTED', 'outputs[' + index + '].defaultValue', '公开输出不能设置兜底默认值'
+        ))
+    }
+    for (const direction of ['inputs', 'outputs'] as const) {
+      for (const [index, port] of manifest[direction].entries()) {
+        if (
+          (port.type === 'json' && !port.schemaRef) ||
+          (port.schemaRef && !nodeSchemaRegistered(port.schemaRef))
+        ) issues.push(issue(
+          'SCHEMA_UNREGISTERED', direction + '[' + index + '].schemaRef',
+          'JSON 公开端口必须声明已注册的 Schema 引用'
+        ))
+      }
+    }
+    for (const [nodeIndex, node] of manifest.graph.nodes.entries()) {
+      // Publish with the real active contract; serialized labels do not authorize custom ports.
+      for (const { code, path, message } of verifyCompositeNodeSnapshot(
+        node, 'graph.nodes[' + nodeIndex + ']', deps.getCapability
+      )) issues.push(issue(code, path, message))
+      for (const [portIndex, port] of (node.ports ?? []).entries()) {
+        if (
+          (port.type === 'json' && !port.schemaRef) ||
+          (port.schemaRef && !nodeSchemaRegistered(port.schemaRef))
+        ) issues.push(issue(
+          'SCHEMA_UNREGISTERED', 'graph.nodes[' + nodeIndex + '].ports[' + portIndex + '].schemaRef',
+          'JSON 内部端口必须引用已注册的 Schema'
+        ))
+      }
+    }
+  }
   const nodeById = new Map(manifest.graph.nodes.map((node) => [node.id, node]))
   const portOf = (
     nodeId: string,
@@ -205,7 +258,7 @@ export function validateCompositeManifest(
   for (const [index, input] of manifest.inputs.entries()) {
     const path = `inputs[${index}]`
     if (input.targets.length === 0) issues.push(issue('INPUT_NO_TARGET', path, '公开输入没有映射目标'))
-    if (input.type === 'json' && !input.schemaRef)
+    if (!deps.publication && input.type === 'json' && !input.schemaRef)
       issues.push(issue('SCHEMA_UNREGISTERED', path, 'JSON 公开输入缺少 schemaRef'))
     for (const target of input.targets) {
       const port = portOf(target.nodeId, target.portId)
@@ -220,6 +273,8 @@ export function validateCompositeManifest(
       if (usedTargets.has(targetKey))
         issues.push(issue('INPUT_DUPLICATE_TARGET', path, `目标端口 ${targetKey} 被多个公开输入占用`))
       usedTargets.add(targetKey)
+      if (target.afterInternal !== undefined && target.afterInternal > (outgoingCount.get(targetKey) ?? 0))
+        issues.push(issue('PORT_CARDINALITY', path, '公开输入排序位超过该端口的固定入线数量'))
       // NF-6.3（2026-11-30）：单值内部端口不能同时被内部连线和公开输入供给；
       // 多值端口允许内部固定素材与外部输入合并。
       if (port.cardinality === 'one' && internalIncoming.has(targetKey))
@@ -261,8 +316,8 @@ export function validateCompositeManifest(
       const matches = manifest.graph.nodes.some(
         (node) =>
           node.nodeType === dependency.id &&
-          (dependency.contractVersion === undefined ||
-            node.contractVersion === dependency.contractVersion)
+          (node.contractVersion === dependency.contractVersion ||
+            (!deps.publication && dependency.contractVersion === undefined))
       )
       if (!matches)
         issues.push(issue('DEPENDENCY_MISSING', path, `内部图缺少依赖节点 ${dependency.id}@${dependency.contractVersion ?? '?'}`))
@@ -281,7 +336,8 @@ export function validateCompositeManifest(
       (dependency) =>
         dependency.kind === 'node' &&
         dependency.id === node.nodeType &&
-        (dependency.contractVersion === undefined || dependency.contractVersion === node.contractVersion)
+        (dependency.contractVersion === node.contractVersion ||
+          (!deps.publication && dependency.contractVersion === undefined))
     )
     if (!listed)
       issues.push(
@@ -289,65 +345,42 @@ export function validateCompositeManifest(
       )
   }
 
-  // 嵌套依赖：环、深度、展开节点预算（注入 resolver 时才可判定）。
-  const getCapability = deps.getCapability
-  if (
-    deps.publication &&
-    findNestedCompositeManualGate(manifest, (id, version) => getCapability?.(id, version) ?? null)
-  ) {
-    // H10：与运行准入共用递归展开；旧快照没有 requiresManualGate 传播也不能漏检。
-    issues.push(issue(
-      'NESTED_MANUAL_GATE_UNSUPPORTED',
-      'dependencies',
-      '暂不支持嵌套包含人工门的节点流；请将人工任务放到最外层节点流后再发布'
-    ))
-  }
-  if (getCapability) {
-    const { maxDepth, maxExpandedNodes: maxNodes } = resolveCompositeBudget(manifest.executionPolicy)
-    const walk = (
-      current: CompositeManifest,
-      depth: number,
-      path: string[],
-      counter: { nodes: number }
-    ): void => {
-      counter.nodes += current.graph.nodes.length
-      if (counter.nodes > maxNodes) {
-        issues.push(issue('BUDGET_EXCEEDED', 'executionPolicy.maxExpandedNodes', `嵌套展开节点数超过预算 ${maxNodes}`))
-        return
+  // 预算及引用完整性由实际 composite 调用实例决定，而非可去重的依赖索引。
+  if (deps.publication || deps.getCapability || deps.getCapabilityVersion) {
+    const expanded = validateCompositeExpansion(manifest, ({ capabilityId, version }) => {
+      if (deps.getCapabilityVersion) return deps.getCapabilityVersion(capabilityId, version)
+      if (deps.getCapability) {
+        const nested = deps.getCapability(capabilityId, version)
+        return nested ? { manifest: nested } : null
       }
-      if (depth > maxDepth) {
-        issues.push(issue('BUDGET_EXCEEDED', 'executionPolicy.maxDepth', `嵌套深度超过预算 ${maxDepth}`))
-        return
-      }
-      for (const dependency of current.dependencies ?? []) {
-        if (dependency.kind !== 'capability' || !dependency.version) continue
-        if (path.includes(dependency.id)) {
-          issues.push(issue('DEPENDENCY_CYCLE', 'dependencies', `组合依赖存在环：${[...path, dependency.id].join(' -> ')}`))
-          continue
-        }
-        const nested = getCapability(dependency.id, dependency.version)
-        if (!nested) {
-          issues.push(issue('DEPENDENCY_MISSING', 'dependencies', `依赖组合 ${dependency.id}@${dependency.version} 不存在`))
-          continue
-        }
-        if (nested.executionPolicy?.requiresManualGate || hasCompositeManualGate(nested.graph))
-          requiresManualGate = true
-        walk(nested, depth + 1, [...path, dependency.id], counter)
-      }
+      return undefined
+    }, {
+      allowUnresolved: !deps.getCapabilityVersion,
+      allowNestedManualGate: !deps.publication,
+      verifyEmbeddedVersion: !!deps.publication
+    })
+    if (!expanded.ok) {
+      const { code, path, message, directCycle } = expanded.issue
+      const validationCode: CompositeValidationCode =
+        code === 'DEPTH_EXCEEDED' || code === 'EXPANSION_BUDGET_EXCEEDED' ? 'BUDGET_EXCEEDED'
+          : code === 'RECURSIVE_COMPOSITE' ? (directCycle ? 'SELF_RECURSION' : 'DEPENDENCY_CYCLE')
+            : code
+      if (!issues.some((existing) => existing.code === validationCode && existing.path === path))
+        issues.push(issue(validationCode, path, message))
     }
-    walk(manifest, 1, [manifest.capabilityId], { nodes: 0 })
   }
   if (deps.publication && requiresManualGate && manifest.executionPolicy?.requiresManualGate !== true)
     issues.push(issue('MANUAL_GATE_UNDECLARED', 'executionPolicy.requiresManualGate',
-      '内部或固定版本依赖包含人工门，发布时必须声明'))
+      '内部图包含人工门，发布时必须声明'))
 
-  const { maxExpandedNodes: budgetNodes, maxExpandedEdges: budgetEdges } = resolveCompositeBudget(
-    manifest.executionPolicy
-  )
-  if (manifest.graph.nodes.length > budgetNodes)
-    issues.push(issue('BUDGET_EXCEEDED', 'executionPolicy.maxExpandedNodes', `节点数 ${manifest.graph.nodes.length} 超过预算 ${budgetNodes}`))
-  if (manifest.graph.edges.length > budgetEdges)
-    issues.push(issue('BUDGET_EXCEEDED', 'executionPolicy.maxExpandedEdges', `连线数 ${manifest.graph.edges.length} 超过预算 ${budgetEdges}`))
+  if (!deps.publication && !deps.getCapability && !deps.getCapabilityVersion) {
+    // 无版本仓储的历史读取仍保留本图大小校验；运行准入另查完整闭包。
+    const { maxExpandedNodes, maxExpandedEdges } = resolveCompositeBudget(manifest.executionPolicy)
+    if (manifest.graph.nodes.length > maxExpandedNodes)
+      issues.push(issue('BUDGET_EXCEEDED', 'executionPolicy.maxExpandedNodes', `节点数 ${manifest.graph.nodes.length} 超过预算 ${maxExpandedNodes}`))
+    if (manifest.graph.edges.length > maxExpandedEdges)
+      issues.push(issue('BUDGET_EXCEEDED', 'executionPolicy.maxExpandedEdges', `连线数 ${manifest.graph.edges.length} 超过预算 ${maxExpandedEdges}`))
+  }
 
   return { ok: issues.length === 0, issues }
 }

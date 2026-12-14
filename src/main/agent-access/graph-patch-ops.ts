@@ -3,11 +3,11 @@ import {
   type CompositeResolutionMap,
   type GraphPatchOp
 } from '../../shared/agent-access/graph-ops'
-import { compositeContentHash } from '../../shared/composite/manifest'
+import { canonicalCompositeJson, parseCompositeManifest } from '../../shared/composite/manifest'
 import { getDb } from '../store/db'
 import * as projects from '../store/projects.repo'
 import { listMedia } from '../store/media.repo'
-import { getCompositeVersion } from '../store/composite.repo'
+import { getVerifiedCompositeVersion } from '../store/composite.repo'
 import { AccessFailure, type AccessDiagnosticsContext } from './access-failure'
 import { previewCompositeUpgrade } from './composite-ops'
 import type { AccessDesktop } from './desktop'
@@ -44,14 +44,16 @@ export async function applyCompositeUpgradeOp(
       (preview.impact?.breaking ?? [])
         .map((item) => item.portId)
         .slice(0, 8)
-        .join(',') || 'invalid-next-manifest'
+        .join(',') || preview.issues?.[0]?.code || 'invalid-next-manifest'
     throw new AccessFailure('UPGRADE_BLOCKED', 'precheck', detail)
   }
   const next = preview.nextManifest
-  const record = getCompositeVersion(next.capabilityId, next.version)
+  const record = getVerifiedCompositeVersion(next.capabilityId, next.version)
   if (!record) throw new AccessFailure('NOT_FOUND', 'precheck', 'published-version')
-  const hash = await compositeContentHash(next)
-  if (hash !== record.contentHash)
+  const requested = parseCompositeManifest(next)
+  const stored = parseCompositeManifest(record.manifest)
+  if (!requested.ok || !stored.ok ||
+    canonicalCompositeJson(requested.manifest) !== canonicalCompositeJson(stored.manifest))
     throw new AccessFailure('INVALID_INPUT', 'precheck', 'next-manifest-not-published-snapshot')
   const patch = (await executeGraphPatchOp(
     ctx,
@@ -148,7 +150,7 @@ export function proposeGraphPatchOp(
             : current.nodes.find((node) => node.id === op.nodeId)?.type === 'composite'
         if (!isComposite)
           throw new AccessFailure('INVALID_INPUT', 'precheck', 'composite-ref-on-non-composite')
-        const record = getCompositeVersion(cfg.capabilityId, cfg.version)
+        const record = getVerifiedCompositeVersion(cfg.capabilityId, cfg.version)
         if (!record) throw new AccessFailure('NOT_FOUND', 'precheck', 'published-version')
         if (typeof cfg.contentHash === 'string' && cfg.contentHash !== record.contentHash)
           throw new AccessFailure('INVALID_INPUT', 'precheck', 'composite-content-hash-mismatch')
@@ -159,7 +161,7 @@ export function proposeGraphPatchOp(
     ops: patchOps,
     currentFile: current,
     resolveCompositeManifest: (capabilityId, version) =>
-      getCompositeVersion(capabilityId, version)?.manifest
+      getVerifiedCompositeVersion(capabilityId, version)?.manifest
   })
   if (!precheck.ok) {
     throw new AccessFailure(precheck.issue.code, 'precheck', precheck.issue.detail)
@@ -354,7 +356,7 @@ export async function executeGraphPatchOp(
         : current.nodes.find((node) => node.id === op.nodeId)?.type === 'composite'
     if (!isComposite)
       throw new AccessFailure('INVALID_INPUT', 'precheck', 'composite-ref-on-non-composite')
-    const record = getCompositeVersion(cfg.capabilityId, cfg.version)
+    const record = getVerifiedCompositeVersion(cfg.capabilityId, cfg.version)
     if (!record) throw new AccessFailure('NOT_FOUND', 'precheck', 'published-version')
     if (typeof cfg.contentHash === 'string' && cfg.contentHash !== record.contentHash)
       throw new AccessFailure('INVALID_INPUT', 'precheck', 'composite-content-hash-mismatch')

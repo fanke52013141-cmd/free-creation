@@ -1,39 +1,22 @@
 import { randomUUID } from 'node:crypto'
 import { nodeContract } from '../../shared/agent-access/node-contracts'
-import { readCompositeManifest } from '../../shared/composite/outputs'
+import { readCompositeCanvasBinding, type CompositeInstanceConfig } from '../../shared/composite/instance-config'
 import { CompositeUnpackError, planCompositeUnpack } from '../../shared/composite/unpack'
 import { syncUnpackedSnapshot } from '../../shared/graph-snapshot-sync'
 import { newSpanId, newTraceId } from '../../shared/observability'
-import type { CanvasNode, PortDecl } from '../../shared/types'
+import type { CanvasNode, PortDecl, ProjectFile } from '../../shared/types'
 import { emitGatewayEvent } from '../diagnostics/gateway-events'
 import {
   archiveCompositeCapability,
+  compositeInstanceHasActiveRun,
   getCompositeCapability,
-  getCompositeVersion
+  getVerifiedCompositeVersion
 } from '../store/composite.repo'
 import { getMediaAsset, getMediaAbsPath } from '../store/media.repo'
 import { existsSync } from 'node:fs'
 import * as projects from '../store/projects.repo'
 import { DesktopAccessError } from './desktop'
 import { assertProjectHasNoActiveTasks } from './project-delete-ops'
-
-function reference(
-  node: CanvasNode
-): { capabilityId?: string; version?: string; contentHash?: string } | null {
-  if (node.type !== 'composite' || typeof node.params.config !== 'string') return null
-  try {
-    const value = JSON.parse(node.params.config) as Record<string, unknown> | null
-    return value && typeof value.capabilityId === 'string'
-      ? {
-          capabilityId: value.capabilityId,
-          version: typeof value.version === 'string' ? value.version : undefined,
-          contentHash: typeof value.contentHash === 'string' ? value.contentHash : undefined
-        }
-      : null
-  } catch {
-    return null
-  }
-}
 
 function resolvePorts(
   typeId: string
@@ -73,24 +56,35 @@ export function unpackAndArchiveComposite(
       throw new DesktopAccessError('NOT_FOUND', false, 'capability')
     const now = Date.now()
     let instanceCount = 0
-    const changes = projects.listProjects().flatMap(({ id }) => {
-      const file = projects.openProject(id)
+    const planned = new Map<string, string[]>()
+    const assertNoActiveInstance = (projectId: string, ids: readonly string[]): void => {
+      if (ids.some((id) => compositeInstanceHasActiveRun(projectId, id)))
+        throw new CompositeUnpackError('active-instance-run')
+    }
+    const inspect = (id: string): ProjectFile => {
+      const file = projects.inspectProjectForCompositeMutation(id)
       if (!file) throw new CompositeUnpackError('project-unreadable')
+      return file
+    }
+    const targetInstances = (nodes: readonly CanvasNode[]): Array<{ node: CanvasNode; binding: CompositeInstanceConfig }> => nodes.flatMap((node) => {
+      if (node.type !== 'composite') return []
+      const binding = readCompositeCanvasBinding(
+        typeof node.params.config === 'string' ? node.params.config : undefined, node.meta
+      )
+      if (!binding) throw new CompositeUnpackError('invalid-instance')
+      const identity = binding.kind === 'inline' ? binding.manifest : binding.ref
+      return identity.capabilityId === capabilityId ? [{ node, binding }] : []
+    })
+    const changes = projects.listProjects().flatMap(({ id }) => {
+      const file = inspect(id)
       if (activeCanvas?.id === id && activeCanvas.graphVersion !== file.meta.graphVersion)
         throw new DesktopAccessError('REVISION_CONFLICT', true, 'active-canvas')
-      const instances = file.nodes.flatMap((node) => {
-        const ref = reference(node)
-        if (ref?.capabilityId !== capabilityId) {
-          const cache = node.meta?.compositeManifest as { capabilityId?: unknown } | undefined
-          if (!ref && node.type === 'composite' && cache?.capabilityId === capabilityId)
-            throw new CompositeUnpackError('invalid-instance')
-          return []
-        }
-        const inline = readCompositeManifest(String(node.params.config))
-        const fixed = ref.version ? getCompositeVersion(capabilityId, ref.version) : null
-        if (!inline && (!fixed || (ref.contentHash && ref.contentHash !== fixed.contentHash)))
+      const instances = targetInstances(file.nodes).map(({ node, binding }) => {
+        const ref = binding.kind === 'reference' ? binding.ref : null
+        const fixed = ref ? getVerifiedCompositeVersion(capabilityId, ref.version) : null
+        const manifest = binding.kind === 'inline' ? binding.manifest : fixed?.manifest
+        if (!manifest || (ref?.contentHash !== undefined && ref.contentHash !== fixed?.contentHash))
           throw new CompositeUnpackError('fixed-version-missing')
-        const manifest = inline ?? fixed!.manifest
         for (const internal of manifest.graph.nodes) {
           for (const media of internal.mediaRefs ?? []) {
             const registered = getMediaAsset(media.mediaId)
@@ -99,10 +93,13 @@ export function unpackAndArchiveComposite(
               throw new CompositeUnpackError('fixed-media-missing')
           }
         }
-        return [{ node, manifest }]
+        return { node, manifest }
       })
       if (!instances.length) return []
       assertProjectHasNoActiveTasks(id)
+      const ids = instances.map(({ node }) => node.id)
+      assertNoActiveInstance(id, ids)
+      planned.set(id, ids)
       instanceCount += instances.length
       const plan = planCompositeUnpack(file, instances, {
         now,
@@ -122,6 +119,12 @@ export function unpackAndArchiveComposite(
     })
     phase = 'commit'
     projects.saveProjectGraphBatch(changes, () => {
+      // Recheck under the same commit barrier, including any project not listed
+      // in the plan. If an instance remains, restore the entire batch.
+      for (const { id } of projects.listProjects()) {
+        assertNoActiveInstance(id, planned.get(id) ?? [])
+        if (targetInstances(inspect(id).nodes).length) throw new CompositeUnpackError('instances-remain')
+      }
       if (!archiveCompositeCapability(capabilityId, true, false))
         throw new DesktopAccessError('NOT_FOUND', false, 'capability')
     })

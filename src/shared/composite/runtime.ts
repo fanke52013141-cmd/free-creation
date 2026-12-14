@@ -1,8 +1,7 @@
 import type { CompositeInput, CompositeManifest, CompositeOutput } from './manifest'
 import type { ContractInputMap } from '../engine/inputs'
 import type { NodeValue } from '../engine/values'
-import type { CompositeRunContext } from '../engine/composite-run-contract'
-import { resolveCompositeBudget } from './budget'
+import { compositeDefaultInputValue, validCompositeJson } from './public-values'
 
 /**
  * 节点流运行时的纯规划/收集逻辑（W1）。
@@ -38,7 +37,7 @@ export interface CompositeInputBinding {
   /** 公开输入端口 ID（不含 in- 前缀）。 */
   inputId: string
   label: string
-  target: { nodeId: string; portId: string }
+  target: { nodeId: string; portId: string; afterInternal?: number }
   value: NodeValue
   /** 多值端口内的先后顺序，从 1 开始。 */
   order: number
@@ -116,16 +115,6 @@ function sourceForValue(
   return null
 }
 
-function defaultValueNodeValue(
-  input: CompositeManifest['inputs'][number]
-): NodeValue | null {
-  if (input.defaultValue === undefined) return null
-  if (input.type === 'text') return { kind: 'text', text: String(input.defaultValue) }
-  if (input.type === 'markdown') return { kind: 'markdown', text: String(input.defaultValue) }
-  if (input.type === 'json') return { kind: 'json', data: input.defaultValue }
-  return null
-}
-
 /**
  * 历史 v2 manifest 兼容（2026-11-30 前的推导规则会把文本源节点的正文同时写成公开输入的
  * defaultValue，而源节点仍留在内部图里）：目标文本节点的正文与默认值相同时，正文已经满足
@@ -154,10 +143,11 @@ export function planCompositeInputBindings(
   inputs: ContractInputMap
 ): CompositeInputPlan {
   const bindings: CompositeInputBinding[] = []
-  const issues = preflightCompositeRequiredInputs(manifest, inputs)
+  const issues: CompositeRuntimeIssue[] = []
+  const declared = new Set(manifest.inputs.map(({ id }) => 'in-' + id))
   for (const portId of inputs.keys()) {
     const publicId = portId.startsWith('in-') ? portId.slice(3) : portId
-    if (!manifest.inputs.some((input) => input.id === publicId)) {
+    if (!declared.has(portId)) {
       issues.push(
         issue('INPUT_PORT_UNKNOWN', 'input', `未知公开输入端口「${publicId}」`, {
           publicPortId: publicId
@@ -165,11 +155,18 @@ export function planCompositeInputBindings(
       )
     }
   }
+  issues.push(...preflightCompositeRequiredInputs(manifest, inputs))
   for (const input of manifest.inputs) {
     const packets = inputs.get(`in-${input.id}`) ?? []
     if (packets.length === 0) {
-      const defaultValue = defaultValueNodeValue(input)
-      if (!defaultValue) continue
+      if (input.defaultValue === undefined) continue
+      const defaultValue = compositeDefaultInputValue(input)
+      if (!defaultValue) {
+        issues.push(issue('INPUT_VALUE_INVALID', 'input', '公开输入的默认值不符合端口契约', {
+          publicPortId: input.id
+        }))
+        continue
+      }
       const source = sourceForValue(defaultValue, input.type)
       if (!source) {
         issues.push(
@@ -184,7 +181,7 @@ export function planCompositeInputBindings(
         bindings.push({
           inputId: input.id,
           label: input.label,
-          target: { nodeId: target.nodeId, portId: target.portId },
+          target: { ...target },
           value: defaultValue,
           order: 0,
           sourceNodeType: source.nodeType,
@@ -216,6 +213,12 @@ export function planCompositeInputBindings(
         )
         continue
       }
+      if (packet.value.kind === 'json' && !validCompositeJson(input, packet.value.data)) {
+        issues.push(issue('INPUT_VALUE_INVALID', 'input', '公开输入的 JSON 值不符合端口契约', {
+          publicPortId: input.id
+        }))
+        continue
+      }
       const source = sourceForValue(packet.value, input.type)
       if (!source) {
         issues.push(
@@ -232,7 +235,7 @@ export function planCompositeInputBindings(
         bindings.push({
           inputId: input.id,
           label: input.label,
-          target: { nodeId: target.nodeId, portId: target.portId },
+          target: { ...target },
           value: packet.value,
           order: index + 1,
           sourceNodeType: source.nodeType,
@@ -300,6 +303,12 @@ export function collectCompositeOutputs(
       )
       continue
     }
+    if (value.kind === 'json' && !validCompositeJson(output, value.data)) {
+      issues.push(issue('OUTPUT_VALUE_INVALID', 'output', '公开输出的 JSON 值不符合端口契约', {
+        publicPortId: output.id, nodeId: output.source.nodeId, portId: output.source.portId
+      }))
+      continue
+    }
     outputs[output.id] = value
     if (
       value.kind === 'image' ||
@@ -338,60 +347,4 @@ export function findCompositeInput(
 ): CompositeInput | undefined {
   const bare = portId.startsWith('in-') ? portId.slice(3) : portId
   return manifest.inputs.find((input) => input.id === bare)
-}
-
-export type CompositeRunBudgetCode =
-  | 'RECURSIVE_COMPOSITE'
-  | 'DEPTH_EXCEEDED'
-  | 'EXPANSION_BUDGET_EXCEEDED'
-
-export interface CompositeRunBudgetCheck {
-  /** 含当前节点流自身的完整调用链。 */
-  chain: CompositeRunContext['chain']
-  /** 祖先链 + 当前内部图的累计展开节点数。 */
-  expandedNodes: number
-  issue: { code: CompositeRunBudgetCode; message: string } | null
-}
-
-/**
- * 运行期递归/深度/展开预算守卫（W3），与发布校验同口径：
- * 同一 capabilityId 再次进入即递归；深度与展开节点数取当前 manifest 的
- * executionPolicy（缺省见 budget.ts，与发布校验同一来源）。纯函数，GUI 隔离执行与测试共用。
- */
-export function checkCompositeRunBudget(
-  manifest: CompositeManifest,
-  parentContext?: CompositeRunContext
-): CompositeRunBudgetCheck {
-  const parentChain = parentContext?.chain ?? []
-  const chain = [
-    ...parentChain,
-    { capabilityId: manifest.capabilityId, version: manifest.version }
-  ]
-  const expandedNodes = (parentContext?.expandedNodes ?? 0) + manifest.graph.nodes.length
-  const { maxDepth, maxExpandedNodes } = resolveCompositeBudget(manifest.executionPolicy)
-  if (parentChain.some((entry) => entry.capabilityId === manifest.capabilityId)) {
-    return {
-      chain,
-      expandedNodes,
-      issue: { code: 'RECURSIVE_COMPOSITE', message: `节点流递归调用：${manifest.capabilityId}` }
-    }
-  }
-  if (chain.length > maxDepth) {
-    return {
-      chain,
-      expandedNodes,
-      issue: { code: 'DEPTH_EXCEEDED', message: `节点流嵌套深度超过上限 ${maxDepth}` }
-    }
-  }
-  if (expandedNodes > maxExpandedNodes) {
-    return {
-      chain,
-      expandedNodes,
-      issue: {
-        code: 'EXPANSION_BUDGET_EXCEEDED',
-        message: `节点流展开节点数超过上限 ${maxExpandedNodes}`
-      }
-    }
-  }
-  return { chain, expandedNodes, issue: null }
 }

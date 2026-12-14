@@ -1,5 +1,19 @@
 # 日志覆盖清单
 
+本文件区分现行诊断边界与逐批历史证据；下方每个日期的测试和计数只对当时的快照、范围和环境有效。事件名及属性以[注册表](../src/shared/observability/events.ts)为准；行为约束见[日志规范](../LOGGING_SPEC.md)。变更的定位/日志入口与业务真值不是同一回事。
+
+## 当前定位表（执行、持久化与恢复）
+
+| 要核对什么 | 现行诊断和业务真值 | 可复跑证据 / 缺口 |
+| --- | --- | --- |
+| 节点流的创建、失败、等待、子任务撤销 | `main/ipc/composite.ipc` 只在 SQLite 真正更新时发 `composite.run.*`；失败阶段、code、节点/内部端口/公开端口按实际记录投影。等待只记 stepKey，撤销只关联所属的子运行；未知回执仍查原运行号和 SQLite，不由日志重派发 | [运行事件脱敏](../test/composite-diagnostics.test.ts)、[回执和恢复](../test/composite-receipt-recovery.test.ts)、[派发与父链](../test/composite-dispatch-regression.test.ts)。没有证明真实供应商取消或费用 |
+| Agent Flow 命令、继续与拒绝 | `agent.access.*` 跟踪外部操作，`agent.human_decision.rejected` 跟踪未生效的人工决定，流程及节点分别负责自己的开始/终态。许可证/确认/不足条件不应触发副作用；命令与项目归属核对不能由 UI 使用的普通运行 ID 替代 | [命令账本](../test/agent-flow-command-ledger.test.ts)、[协调器](../test/agent-flow-coordinator.test.ts)、[人工作业脱敏](../test/human-decision-diagnostics.test.ts)。传输受阻或没有原生确认的测试不算真实桌面授权 |
+| 项目保存、导入与回滚 | 项目版本、磁盘文件、操作日志和 SQLite 组合核对；保存冲突与写入失败分开记录。导入导出和资源库只允许登记的 ID/阶段/数量，禁止文件内容、凭据和原始路径 | [保存失败](../test/project-save-storage-failure.test.ts)、[进程中断](../test/project-save-crash-recovery.test.ts)、[资产包诊断](../test/observability/library-transfer-diagnostics.test.ts)。不证明物理掉电或跨介质原子性 |
+| 诊断包和退出 | 独立诊断队列、轮转与退出去尾；只导出所选范围及覆盖、截断状态。事件 ACK 不等于诊断文件已落盘 | [诊断存储](../test/observability/diagnostics-storage.test.ts)、[退出](../test/observability/renderer-shutdown.test.ts)、[环境标识](../test/observability/bundle-environment.test.ts)。磁盘拒写和末尾丢失不补造记录 |
+
+单用户环境的复跑必须使用独立数据根与合成凭据；真实模型、授权设备、安装包、原生 IPC 等未跑场景另记，不用静态门禁或历史成功替代。压缩包、事件文本及允许字段也须在分享前实际检查。以下各条属于具体批次的验证记录。
+
+
 ## 2026-12-13：独立验收、工作台反馈与离线资源
 
 - 运行本步及卡片按钮仍由原执行器完成准入，跳过和等待不再显示“执行完成”。沿用既有准入拒绝与任务终态，不重复发送，也不把项目内容、提示词或用户输入写入新事件。CMD08 验证四次拒绝时模型请求、任务、命令及审核表新增均为零；REC09 检查保存事件配对、冲突及重开脱敏。
@@ -97,6 +111,8 @@ unknown 分支恢复到 `waiting/reconcile`。**不新增诊断事件**：修复
 | 事件 | 级别 | 触发点 | 允许属性 |
 | --- | --- | --- | --- |
 | `agent.access.runs_settled` | info | 启动结算且存在遗留行 | `count`、`states`（来源状态名集合） |
+
+本条为当时登记。现行注册表使用 `warn` 级别，宿主启动结算时只记录来源状态与数量；不把 `info` 的历史标注传播到新事件。
 
 - **不含**项目/节点/任务 ID、路径、正文、提示词或运行细节；只在结算条数 >0 时发一次。
 - **不重复终态**：该事件只记录"启动时结算无宿主遗留行"这一事实；被结算任务原本就没有终态回执
@@ -1060,6 +1076,12 @@ node.runPlan 为只读预检，复用 Agent 请求诊断，返回端口元数据
 
 新增 `composite.run.started/completed/failed/cancelled`、`composite.run.step_failed`、`composite.draft.saved/save_failed`、`composite.publish.started/completed/failed`。运行事件由 `main/ipc/composite.ipc` 在运行账本入口发射：每次调用一次 started，`runFinish` 只在状态真正转换时记一次终态；`traceId` 使用节点流自身 runId，`parentRunId` 关联外层调用，`instanceNodeId` / `projectId` 定位实例，`outputPortCount` / `stepCount` 为计数。步骤失败记 `composite.run.step_failed`，只带 stepKey、nodeType 与稳定 code。草稿/发布事件由 `main/store/composite.repo` 发射：记录 capabilityId、version、revision、expectedRevision、created 与稳定错误码；幂等发布记 completed(created=false)，覆盖/版本倒序/修订冲突记 failed，不复制异常正文。禁止项：不记录节点正文、提示词、模型回复、媒体路径、原始请求/响应、密钥；失败事件不写 message 原文。日志 sink 缺失或写入失败时业务返回不变。证据：`test/composite-*`（运行时、仓储、运行账本、Agent 入口、编辑 manifest）通过，`test/observability/*` 全绿，`npm run verify:logging` 通过。未覆盖：真实 Electron 诊断包导出后的字段抽查、真实 CLI/MCP 进程执行段；桌面 GUI/CLI/MCP 端到端仍待 W2 验收，不能以服务级测试宣称全链路完成。详见 [W1 交付](composite/W1_DELIVERY_2026_11_11.md)。
 
+## 2026-12-14 节点流生命周期完整性
+
+- 发布与子引用删除共享 SQLite 写事务：异步摘要计算后，发布重新在事务中核对修订、版本及依赖；删除在同一写锁下扫描项目/运行/发布版本。复用 `composite.publish.started/completed/failed`、`composite.delete.completed/failed`；即使发布被格式、摘要或引用条件拒绝，也有一对同 trace 的开始/终态，删除引用拒绝携带稳定 code。草稿同时提交修订与目录元数据，复用 `composite.draft.saved/save_failed` 覆盖修订冲突与存储失败。
+- 固定执行先验证发布快照及摘要，不信任展示缓存；预检拒绝沿用公共执行失败诊断。本地拆分保留 `composite.unpack.*` 预检/提交阶段：不使用来源不明的备份代替最新图，遇到残余实例或仍在运行/等待的目标均拒绝并保留原图。历史保留，日志不写节点正文、配置、媒体路径、完整摘要或原始异常。读取目录/升级预检不产生重复写入事件。
+- 验证：`test/composite-diagnostics.test.ts`、`test/composite-repo.test.ts`、`test/composite-reference-protection.test.ts`、`test/composite-unpack.test.ts`、`test/composite-w3-upgrade.test.ts`。专项使用真 SQLite、多进程 WAL 和隔离项目文件，未验证原生 IPC 传输、诊断包输出、机器断电或正式模型调用。
+
 ## 2026-11-11 节点流 W3（多类型、实例升级、引用保护、固定版本引用）
 
 新增 `composite.archive.changed`（capabilityId、archived 开关）、`composite.delete.completed`（capabilityId）、`composite.delete.failed`（capabilityId、稳定 code），均由 `main/store/composite.repo` 在归档开关真正变化/删除事务提交或失败时发射，phase=repository。引用保护阻断（CAPABILITY_IN_USE）走 delete.failed 的稳定 code，不记引用明细正文。运行期守卫（RECURSIVE_COMPOSITE / DEPTH_EXCEEDED / EXPANSION_BUDGET_EXCEEDED）沿用 W1 运行终态事件，failurePhase=runtime，不新增事件。实例升级（composite.upgrade.apply）复用 graph.patch 写口与既有运行事件，不新增事件；发布预览/升级预检为只读，不产生事件。脱敏红线不变：不记正文、提示词、媒体路径、原始异常。证据：定向 24 文件 186 项、桌面 CLI/MCP 22 项（qa/w3-desktop-acceptance）、GUI 13 项（qa/w2-gui-acceptance，自动化驱动）通过，`npm run verify:logging` 通过。未覆盖：人工点击、诊断包字段抽查、真实模型运行（W4）。详见 [W3 交付](composite/W3_DELIVERY_2026_11_11.md)。
@@ -1098,6 +1120,12 @@ node.runPlan 为只读预检，复用 Agent 请求诊断，返回端口元数据
 2026-11-20 三节点链修复：思考事件只进入流式进度，正式正文为空时由现有节点执行器记录失败终态，日志不写思考或正文。自用版发现已有设备密钥库时复用原设备适配器，启动日志只记录接入动作，生图失败仍走既有请求诊断。定向测试覆盖正文为空及正文与思考并存、引用拼接和卡内滚动；真实供应商请求未重放。
 
 2026-11-21 节点引用与 AI 处理正文修复：引用复用公共详情，拖选与复制走浏览器原生交互；无新增执行、存储、网络或诊断事件，引用内容及剪贴板内容不写日志。
+### 2026-12-14 节点流并发验收修复（NF-7.6、NF-8.4、NF-8.6）
+
+- 不新增诊断事件：组合父链沿用 `composite.run.started.attributes.parentRunId`，值为已落盘的父组合运行 ID，根不填；独立步骤失效沿用 `composite.run.step_failed` 和工作流资源调度的排队、撤回事件。部分完成仍只写一次 `composite.run.completed`，消息为「节点流部分完成」，携带 code=`PARTIAL_BRANCH_FAILURE` 及有效端口个数；失败步骤与可用部分结果只存在业务台账，事件不写用户正文、结果、密钥或原始请求/响应。
+- 对话取消只核对本地任务 ID 和本地取消回执，既有主进程 `model.request.cancelled` 继续明确远端结果未知；没有新增真实费用或网络路径。
+- 验证：`test/composite-dispatch-regression.test.ts`、`test/provider-chat-stream-order.test.ts`、`test/composite-diagnostics.test.ts`。SQLite 和节点流执行器是真实路径；供应商与 IPC 传输边界使用替身，未验证真实远端撤销。
+
 ## 2026-11-20 规范审查补登记（AF-02～07、web.search、composite.run.waiting 覆盖断档修补）
 
 核对 `src/shared/observability/events.ts` 白名单与本文条目后发现以下事件**已注册并实际发射**但本文漏登（2026-11-13 AF-01 之后断档），现按既有格式补登，不新增事件、不改发射行为：
@@ -1208,6 +1236,12 @@ GUI 节点流面板条目卡片移除「运行」按钮（运行走画布既有�
 ### BL-23 卡片媒体预览
 
 - 配音、音色设计和图片编辑从已有媒体结果集合读取选中项，旧集合回退到末项。此调整仅影响卡片显示与试听的媒体来源。定向测试覆盖已选、旧记录、运行失败与空结果。Edge 验收通过实际播放和时长确认两个音频卡片均解码了选中的一秒 WAV，并核对图片卡片的预览来源。
+
+### 节点流公开契约复验
+
+- 输入格式、默认值与公开 JSON Schema 失败仍由现有运行入口记录 started 与唯一 failed，失败阶段为 input；公开输出违约在写完成前记录 output 失败，不投影错误数据。新增 failurePublicPortId 仅写业务账本和状态回执，不新增事件属性，不记录输入正文、原始验证数据或素材内容。
+- 固定契约和边界保序共用发布/运行守卫；封装无损不可行时沿现有保存提示反馈，不触发实际运行。CLI / MCP / IPC 使用同一稳定发布错误码与现有接入诊断；错误消息有长度上限，不得将目录长度误报为存储故障。
+- 证据：test/composite-public-boundary.test.ts 使用真实 SQLite、公开 IPC 回调和隔离执行器，覆盖发布、错误阶段定位、保序及防串线；Electron 跨进程与真实供应商不在此次专项验证内。
 
 ### BL-33 节点流扇入顺序
 
@@ -1400,3 +1434,19 @@ GUI 节点流面板条目卡片移除「运行」按钮（运行走画布既有�
 - `agent.desktop.completed` 的 stop 属性 `cancellation` 仅记录固定分类 `preflight`、`no-owner` 或 `host`；不记录请求正文、凭证或模型私有内容，也不将供应商已取消当作本机等待停止。
 - 恢复原任务沿用原单查询与恢复终态；查询携带当前已有 traceId，等待归属变化或取消时不进行迟到账本结算和画布投影，不新增供应商请求。
 - 开发证据：`test/agent-flow-agent-executor.test.ts`、`test/agent-flow-command-ipc.test.ts`、`test/agent-flow-coordinator.test.ts`、`test/agent-flow-review.test.ts`、`test/agent-flow-command-ledger.test.ts`。区分真实 SQLite、注册 IPC 处理器、合成模型与未运行原生桌面窗口。
+
+
+## 节点流实际展开准入（NF-6.7 / NF-10.2）
+
+- 发布/预览与运行复用 `src/shared/composite/expansion.ts`；固定引用无法解析与嵌套人工门走既有 input 阶段失败，递归、节点/连线/深度越界走既有 runtime 阶段失败。运行领取后仍用 `composite.run.started` + 唯一的失败终态，无任何内部 `runStep`、模型调用或输出检查点。发布失败使用现有 `composite.publish.failed`，不增加新的诊断事件。
+- 台账沿用 `failureNodeId` 定位相关的外层子节点，失败摘要为固定模板、稳定 ID/版本、维度和上限；不记录节点配置、输入、正文、完整异常或依赖摘要。成功快照缓存仅存在本轮内存，未改变运行或诊断协议。
+- 验证：`test/composite-budget-parity.test.ts`、`test/node-flow-e2e-composition.test.ts`，以及隔离 SQLite/模拟供应商的深层读取故障与历史超预算验收。真实付费与跨进程传输不在本轮证据范围。
+
+## 节点流运行回执与人工待办恢复
+
+- 节点流终态沿用 `composite.run.completed/failed/cancelled`，按台账真实转换发出。失败事件带稳定阶段、原因码与可用的 `failureNodeId/failurePortId/failurePublicPortId`，不记任务正文。失联读回不重复写终态、不重复调用模型；主进程查询操作沿用 `agent.access.*` 的未知结果诊断。
+- 父协调器按准入命令运行号撤回子等待，真正的嵌套子流使用祖先组合运行号，普通画布运行不设父关联。撤回落盘后发同一子运行的 `composite.run.cancelled`（`COMPOSITE_WAIT_REVOKED`，带父运行和能力版本），不是远端撤回保证。活动执行到期不准入新步骤；已发出的步骤自然结算，随后按稳定 `COMPOSITE_TIMEOUT` 记父失败。人工授权与拒绝沿用既有诊断，旧弹窗返回后的状态冲突由外部操作失败阶段说明。
+- 验证：`test/composite-receipt-recovery.test.ts` 与节点流专项真实磁盘 WAL / 合成模型回归，覆盖中段/最终回执丢失、独立进程强退、延迟人工确认、输出失败定位及不记正文。未通过真实供应商或原生系统确认框验证，不将局部环境测试等同真实扣费或远端取消证明。
+### 节点流画布升级、等待呈现和库分页（2026-12-14）
+
+升级与下游阻断复用现有保存、graph.patch、节点输入失败和运行台账路径。切换只写固定版本和失效标记，不重放已执行任务、不修改历史记录。单节点实际暂停沿用 `workflow.waiting`，不报作取消；重复点击正在等待的节点读取真实台账，不新增执行代。运行中心、待办、步骤详情和历史弹层为只读投影，复用既有查询，均不新增含正文的诊断事件。分页沿用 SearchPalette 现有 search.read 生命周期；页间不记录词、正文、参数或密钥。验证使用隔离 Chromium、Electron-as-Node IPC 处理器和 SQLite；不包含原生桌面传输、真实模型或付费调用。

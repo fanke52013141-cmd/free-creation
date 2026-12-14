@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import {
   ACCESS_OPERATIONS,
+  advertisedJsonSchema,
   operationResponseSchema,
   operationSpec,
   toolInputSchema,
@@ -11,10 +12,8 @@ import { OPERATION_REQUIREMENTS } from '../shared/agent-access/metadata'
 export type McpProfile = 'core' | 'full'
 
 /**
- * 外部上帝 Agent 高频核心工具集（MCP 默认 core 档位）。
- * 控制在 24 个以内 + 3 个元工具（共 ≤27 个），兼容 Cursor（40-80 上限）与 OpenAI（128 上限），
- * 并将 tools/list 初始载荷从 ~1.76 MB 压缩到 ~30 KB（下降 >98%）。
- * 其余 170+ 低频管理/库/历史/配置操作通过 canvas_ops_search → canvas_ops_schema → canvas_ops_call 按需调用。
+ * 外部 Agent 的默认轻量工具集。core 优先提供常用入口，其余由元工具渐进发现。
+ * 工具数量和初始载荷由目录与回归测试约束，不能代替目标应用的当前能力清单。
  */
 export const MCP_CORE_OPERATION_IDS: readonly string[] = [
   // 项目生命周期
@@ -22,7 +21,7 @@ export const MCP_CORE_OPERATION_IDS: readonly string[] = [
   'project.open',
   'project.create',
   'project.save',
-  // 画布读写与全 34 节点幽灵预览建图（方案 A 主路径）
+  // 画布读写与幽灵预览建图
   'graph.get',
   'graph.patch',
   'graph.patch.propose',
@@ -59,10 +58,12 @@ export const MCP_META_TOOL_NAMES = {
 export const MCP_SERVER_INSTRUCTIONS = [
   'Canvas Studio Local Agent MCP Server.',
   'Required envelope rule: every non-read tool requires top-level idempotencyKey matching "<13-digit-ms-timestamp>:<lowercase-uuid-v4>" (e.g. "1764244200000:550e8400-e29b-41d4-a716-446655440000").',
-  'Recommended external workflow (all 34 node types + published composites):',
+  'Recommended external workflow. Discover available operations with capability_list and node contracts with node_type_list / node_type_get; do not infer availability from a fixed count.',
   '1. Discover: call project_list / project_open, then graph_get (prefer view="latest" when the project is open to get the freshest graphVersion) and node_type_get (includes ports & configGuide examples). For local file import, place files under <dataDirectory>/agent-exports before calling media_import.',
   '2. Build with human preview (preferred): call graph_patch_propose with typed ops (node.create / edge.create / etc.) and autoLayout=true to validate ports/configs and display ghost nodes & edges on the user canvas without mutating it; then let the user click confirm in the canvas preview panel or call graph_patch_confirm (triggers desktop human approval). Note: video node image port is "in-images" (not in-first-frame); processor ports are "in-value"/"out-value" with "{{value}}" template placeholder.',
-  '3. Execute & verify: call node_execute (or composite_execute + composite_execute_wait) -> run_wait -> output_get. Pure local nodes (code/processor/image-crop/image-split/video-frame/video-clip/sound-adjust/silence-trim) do not require confirmPaidRerun; paid upstreams and paid loop bodies (including single-mode loops) require explicit user consent and confirmPaidRerun=true. Never assume success without checking run status and outputs.',
+  '3a. Canvas execution: call node_execute, use its taskId with run_wait / run_get, then use output_get for formal outputs. Local-only processing does not itself require confirmPaidRerun; paid upstream or loop work requires explicit user consent and confirmPaidRerun=true.',
+  '3b. Published node flow: call composite_execute with explicit user consent and confirmCost=true, pass in-<id> input port names, and use its runId with composite_execute_wait (or discover composite.run.get). Use this flow query, not the ordinary canvas task endpoints. Read out-<id> outputs only when formally delivered; a partialOutputs payload is for inspection.',
+  '3c. For human waits, respect the application confirmation and ownership checks. If a mutating command returns OUTCOME_UNKNOWN, reconcile the original receipt with the same key and intent; query the returned taskId or runId if available. Never use a new key to silently rerun an unknown outcome.',
   '4. Extended operations: for library, history, providers, diagnostics, node.runPlan, director, or legacy flowAgent operations not listed directly, use canvas_ops_search -> canvas_ops_schema -> canvas_ops_call.'
 ].join('\n')
 
@@ -95,7 +96,7 @@ function buildOperationTool(id: AccessOperationId, includeOutputSchema: boolean)
       spec.cost === 'none'
         ? spec.description
         : `${spec.description}（费用：${{ possible: '可能产生费用', certain: '会产生费用' }[spec.cost]}）`,
-    inputSchema: z.toJSONSchema(toolInputSchema(id)) as {
+    inputSchema: advertisedJsonSchema(toolInputSchema(id)) as {
       type: 'object'
       [key: string]: unknown
     },
@@ -165,8 +166,8 @@ export function buildMcpToolsList(profile: McpProfile): McpToolDefinition[] {
     {
       name: MCP_META_TOOL_NAMES.search,
       description:
-        '按关键词或命名空间检索 Canvas Studio 其余 170+ 扩展操作（库、历史、模型配置、诊断、导演台、旧 Flow 等），返回操作 ID、说明与前置条件。',
-      inputSchema: z.toJSONSchema(searchInputSchema) as { type: 'object'; [key: string]: unknown },
+        '按关键词或命名空间检索 Canvas Studio 其余已注册的扩展操作（库、历史、模型配置、诊断、导演台、旧 Flow 等），返回操作 ID、说明与前置条件。',
+      inputSchema: advertisedJsonSchema(searchInputSchema) as { type: 'object'; [key: string]: unknown },
       annotations: {
         readOnlyHint: true,
         destructiveHint: false,
@@ -178,7 +179,7 @@ export function buildMcpToolsList(profile: McpProfile): McpToolDefinition[] {
       name: MCP_META_TOOL_NAMES.schema,
       description:
         '按需获取单个扩展操作的精确 JSON inputSchema（用于调用 canvas_ops_call 前确认必填字段与类型）。',
-      inputSchema: z.toJSONSchema(schemaInputSchema) as { type: 'object'; [key: string]: unknown },
+      inputSchema: advertisedJsonSchema(schemaInputSchema) as { type: 'object'; [key: string]: unknown },
       annotations: {
         readOnlyHint: true,
         destructiveHint: false,
@@ -190,7 +191,7 @@ export function buildMcpToolsList(profile: McpProfile): McpToolDefinition[] {
       name: MCP_META_TOOL_NAMES.call,
       description:
         '按 operationId 调用任意已注册的 Canvas Studio 操作（与直接暴露工具走完全相同的校验、权限、人工确认门禁与结构化返回）。',
-      inputSchema: z.toJSONSchema(callInputSchema) as { type: 'object'; [key: string]: unknown },
+      inputSchema: advertisedJsonSchema(callInputSchema) as { type: 'object'; [key: string]: unknown },
       annotations: {
         readOnlyHint: false,
         destructiveHint: true,
@@ -298,7 +299,7 @@ export function runOpsSchema(rawArgs: unknown): {
       idempotent: spec.idempotent,
       requirements: OPERATION_REQUIREMENTS[id] ?? [],
       description: spec.description,
-      inputSchema: z.toJSONSchema(toolInputSchema(id))
+      inputSchema: advertisedJsonSchema(toolInputSchema(id))
     }
   }
 }

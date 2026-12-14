@@ -2,7 +2,7 @@ import type { CompositeManifest } from '../../shared/composite/manifest'
 import type Database from 'better-sqlite3'
 import type { PortDecl } from '../../shared/types'
 import { readCompositeInstanceManifest, readCompositeInstanceRef } from '../../shared/composite/outputs'
-import { getCompositeVersion } from '../store/composite.repo'
+import { getVerifiedCompositeVersion } from '../store/composite.repo'
 
 export function resolveCompositeTarget(
   db: Database.Database,
@@ -12,8 +12,8 @@ export function resolveCompositeTarget(
   const ref = readCompositeInstanceRef(config)
   let manifest: CompositeManifest | null = null
   if (ref) {
-    const version = getCompositeVersion(ref.capabilityId, ref.version, db)
-    if (!version || (ref.contentHash && version.contentHash !== ref.contentHash)) return null
+    const version = getVerifiedCompositeVersion(ref.capabilityId, ref.version, db)
+    if (!version || (ref.contentHash !== undefined && version.contentHash !== ref.contentHash)) return null
     manifest = version.manifest
   } else {
     // Historical inline definitions and cached snapshots are immutable facts; they

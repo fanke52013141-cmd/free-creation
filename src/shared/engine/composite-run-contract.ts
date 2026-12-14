@@ -1,4 +1,5 @@
 import type { CompositeManifest } from '../composite/manifest'
+import type { CompositeExpansionVersion } from '../composite/expansion'
 import type { ContractInputMap } from '../engine/inputs'
 import type { NodeValue } from '../engine/values'
 import type { CancelSignal } from './executor-types'
@@ -9,14 +10,29 @@ export interface CompositeRunChainEntry {
 }
 
 /**
- * 嵌套运行的祖先上下文（W3）：chain 含调用方节点流自身，expandedNodes 为
- * 祖先链累计展开的内部节点数。顶层调用缺省；递归/深度/预算在运行期与发布期同口径拒绝。
+ * 嵌套运行的上下文：chain 含调用方节点流自身；根运行准入已核验整棵实际调用树。
  */
+/** Local admission gate shared by all descendants of a fail-fast composite. */
+export interface CompositeDispatchGate {
+  readonly stopped: boolean
+  onStop(listener: () => void): () => void
+}
+
+export const PARTIAL_BRANCH_FAILURE = 'PARTIAL_BRANCH_FAILURE'
+
 export interface CompositeRunContext {
+  /** 仅真实的节点流运行 ID；普通节点 executionId 不是台账父运行。 */
+  compositeRunId?: string
+  dispatchGate?: CompositeDispatchGate
+  /** 在释放失败步骤资源额度前关闭该节点流的未发任务闸门。 */
+  onStepFailure?: (reason?: string, cancelled?: boolean) => void
   chain: CompositeRunChainEntry[]
-  expandedNodes: number
+  /** 仅当前调用链共享的固定版本快照；不得写入台账或跨 IPC 传输。 */
+  preflightVersions?: ReadonlyMap<string, CompositeExpansionVersion | null>
   /** 仅隔离执行器内传递；不写入台账或跨 IPC 序列化。 */
   signal?: CancelSignal
+  /** Monotonic renderer clock; prevents new executor side effects after the segment deadline. */
+  deadlineAt?: number
   onRemoteSubmission?: () => void
   /** headless 执行（脱离项目/画布）：跳过 Agent-Flow 占用门禁等画布特有检查。 */
   headless?: boolean
@@ -25,8 +41,6 @@ export interface CompositeRunContext {
 export interface CompositeRunRequest {
   manifest: CompositeManifest
   inputs: ContractInputMap
-  /** 外层运行 ID（父运行）；节点流自身每次调用拥有独立 runId。 */
-  runId?: string
   /** 调用方指定的本次运行 ID（headless 外部入口预先分配，供台账轮询）；缺省内部生成。 */
   ownRunId?: string
   /** 仅同一进程内使用：领取执行代后、开始任何内部步骤前发送受理回执。 */
@@ -37,6 +51,8 @@ export interface CompositeRunRequest {
   onRemoteSubmission?: () => void
   /** 调用方节点流的祖先上下文；顶层调用缺省。 */
   parentContext?: CompositeRunContext
+  /** 已准入的 Agent Flow 命令运行号；普通画布运行无此字段。 */
+  parentCommandRunId?: string
   /** headless 执行标志（脱离项目/画布）；嵌套运行经 parentContext 继承。 */
   headless?: boolean
   /** 公开输入值（创建运行时原子落盘，供人工等待续跑与受控重试恢复原输入）。 */
@@ -57,6 +73,19 @@ export interface CompositeRunRequest {
   stepOutputs?: Record<string, { nodeResult: string | null; nodeExtra?: string; humanTask?: string; nodeRun: unknown }>
 }
 
+export interface CompositeRunReceiptQuery {
+  runId: string
+  attemptId: string
+  stepKey?: string
+}
+
+export interface CompositeRunReceiptRead {
+  run: { id: string; status: string; outputValues: unknown; errorCode: string | null }
+  step: { status: string; nodeType: string } | null
+  checkpoint: NonNullable<CompositeRunRequest['stepOutputs']>[string] | null
+  wait: { stepKey: string | null; revision: number; state: string } | null
+}
+
 export interface CompositeRunFailure {
   /** 稳定错误码：INPUT_REQUIRED / REQUIRED_OUTPUT_MISSING / NODE_FAILED / ... */
   code: string
@@ -65,6 +94,8 @@ export interface CompositeRunFailure {
   /** 可定位的内部节点与端口（没有则为空）。 */
   nodeId?: string
   portId?: string
+  /** 公开输入/交付端口 ID（不含 in-/out- 前缀）。 */
+  publicPortId?: string
 }
 
 export interface CompositeRunOutcome {
@@ -81,6 +112,12 @@ export interface CompositeRunOutcome {
   /** 内部运行摘要，供诊断/未来持久化使用，不进入公开端口。 */
   stepCount?: number
   failure?: CompositeRunFailure
+  /** 必填输出完整且有可用产物，明确说明有分支未完成。 */
+  partial?: CompositeRunFailure
+  /** 失败时仅供台账查询，不能连接到下游。 */
+  partialOutputs?: Record<string, NodeValue>
+  /** Parent fail-fast stopped this subflow before it could dispatch remaining work. */
+  dispatchStopped?: true
 }
 
 /** 将画布/headless 共用的输入包 Map 序列化为运行台账记录；多值端口保留顺序。 */

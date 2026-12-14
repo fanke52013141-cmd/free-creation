@@ -12,6 +12,8 @@ import type { PortCardinality, PortType } from '../types'
  * 类型是否兼容由 renderer 的 validateCompositeAgainstSpecs() 完成（P1 后续实现）。
  */
 export const COMPOSITE_SCHEMA_VERSION = 1
+/** 固定组合执行器的节点契约版本（不等同 manifest 或运行语义版本）。 */
+export const COMPOSITE_NODE_CONTRACT_VERSION = 1
 
 /**
  * 运行语义版本（W1）：
@@ -82,10 +84,15 @@ export const compositePortSchema = z
   })
   .strict()
 
+const compositeInputTargetSchema = compositeTargetSchema.extend({
+  /** Public packets form one contiguous group after this many retained internal lines. */
+  afterInternal: z.number().int().nonnegative().max(500).optional()
+})
+
 export const compositeInputSchema = compositePortSchema
   .extend({
     /** 一个公开输入可以广播给多个兼容内部目标（第一版允许）。 */
-    targets: z.array(compositeTargetSchema).min(1)
+    targets: z.array(compositeInputTargetSchema).min(1)
   })
   .strict()
 
@@ -217,6 +224,7 @@ export const compositeManifestSchema = z
   .strict()
 
 export type CompositeTarget = z.infer<typeof compositeTargetSchema>
+export type CompositeInputTarget = z.infer<typeof compositeInputTargetSchema>
 export type CompositePort = z.infer<typeof compositePortSchema>
 export type CompositeInput = z.infer<typeof compositeInputSchema>
 export type CompositeOutput = z.infer<typeof compositeOutputSchema>

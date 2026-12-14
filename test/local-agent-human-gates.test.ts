@@ -93,6 +93,22 @@ function dispatch(service: LocalAccessService, operationId: string, input: Recor
 }
 
 describe('外部人工决定门禁', () => {
+  it('省略计费确认不启动已发布节点流，也不能因省略网络确认而探测供应商', async () => {
+    await publishCompositeVersion(humanManifest())
+    let dispatches = 0
+    const service = new LocalAccessService({
+      instanceId: 'optional-schema-gates', appVersion: 'test',
+      exportDirectory: join(directory, 'exports'), activeProjectId: () => null,
+      desktop: { async run() { dispatches++; return {} } }
+    })
+    const flow = await dispatch(service, 'composite.execute', { capabilityId: 'human-gate' })
+    expect(flow.error?.code).toBe('COST_CONFIRM_REQUIRED')
+    expect(dispatches).toBe(0)
+    expect(getDb().prepare('SELECT count(*) AS n FROM composite_runs').get()).toEqual({ n: 0 })
+    const network = await dispatch(service, 'provider.testConnection', { providerId: 'fixture' })
+    expect(network.error?.code).toBe('NETWORK_CONFIRM_REQUIRED')
+  })
+
   it('composite.run.submitHuman 拒绝时不满足人工等待', async () => {
     const { record } = await publishCompositeVersion(humanManifest())
     const runId = randomUUID()

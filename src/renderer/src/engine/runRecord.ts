@@ -51,6 +51,7 @@ export interface NodeRunRecord {
     /** W4 失败定位：组合等嵌套执行失败的内部节点/端口 ID（只存 ID，不存正文）。 */
     failureNodeId?: string
     failurePortId?: string
+    failurePublicPortId?: string
   }
   target?: NodeExecutionTarget
   estimateFeatures?: GenerationTimingFeatures

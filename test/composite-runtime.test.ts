@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { CompositeManifest } from '../src/shared/composite/manifest'
+import { validateCompositeExpansion } from '../src/shared/composite/expansion'
 import {
-  checkCompositeRunBudget,
   collectCompositeOutputs,
   compositeValueMatchesPort,
   planCompositeInputBindings
@@ -325,47 +325,62 @@ describe('节点流 W1 运行时（文本闭环）', () => {
   })
 })
 
-describe('checkCompositeRunBudget · W3 运行期递归/深度/展开预算', () => {
-  it('顶层运行通过并登记自身链与展开节点数', () => {
-    const check = checkCompositeRunBudget(copyManifest())
-    expect(check.issue).toBeNull()
-    expect(check.chain).toEqual([{ capabilityId: 'copy-polish', version: '1.0' }])
-    expect(check.expandedNodes).toBe(1)
+describe('节点流准入 · 运行期递归/深度/展开预算', () => {
+  const manifests = new Map<string, CompositeManifest>()
+  const resolver = ({ capabilityId }: { capabilityId: string }) => {
+    const manifest = manifests.get(capabilityId)
+    return manifest ? { manifest } : null
+  }
+  function wrap(child: CompositeManifest, name: string, policy?: CompositeManifest['executionPolicy']) {
+    manifests.set(child.capabilityId, child)
+    const { capabilityId, version } = child
+    const root = copyManifest({ capabilityId: name, executionPolicy: policy })
+    root.graph.nodes.push({
+      ...root.graph.nodes[0], id: 'nested', nodeType: 'composite', contractVersion: 1,
+      config: JSON.stringify({ ref: { capabilityId, version } })
+    })
+    return root
+  }
+
+  it('顶层运行通过并登记展开节点与边数', () => {
+    expect(validateCompositeExpansion(copyManifest(), resolver)).toMatchObject({
+      ok: true, totals: { depth: 1, nodes: 1, edges: 0 }
+    })
   })
 
   it('同一 capabilityId 再次进入即递归拒绝（版本不同也拒绝）', () => {
-    const parent = { chain: [{ capabilityId: 'copy-polish', version: '2.0' }], expandedNodes: 1 }
-    const check = checkCompositeRunBudget(copyManifest(), parent)
-    expect(check.issue?.code).toBe('RECURSIVE_COMPOSITE')
+    const ancestors = [{ capabilityId: 'copy-polish', version: '2.0' }]
+    expect(validateCompositeExpansion(copyManifest(), resolver, { ancestors })).toMatchObject({
+      ok: false, issue: { code: 'RECURSIVE_COMPOSITE' }
+    })
   })
 
-  it('嵌套深度超过 executionPolicy.maxDepth（缺省 8）拒绝', () => {
-    const chain = Array.from({ length: 8 }, (_, i) => ({
-      capabilityId: `cap-${i}`,
-      version: '1.0'
-    }))
-    expect(checkCompositeRunBudget(copyManifest(), { chain, expandedNodes: 8 }).issue?.code).toBe(
-      'DEPTH_EXCEEDED'
-    )
-    expect(
-      checkCompositeRunBudget(copyManifest(), { chain: chain.slice(0, 7), expandedNodes: 7 }).issue
-    ).toBeNull()
-    const strict = copyManifest({ executionPolicy: { maxDepth: 2 } })
-    expect(
-      checkCompositeRunBudget(strict, { chain: chain.slice(0, 2), expandedNodes: 2 }).issue?.code
-    ).toBe('DEPTH_EXCEEDED')
+  it('真实八层兼容；九层或局部策略限制更严均拒绝', () => {
+    let chain = copyManifest()
+    for (let i = 2; i <= 8; i++) chain = wrap(chain, 'dep-' + i)
+    expect(validateCompositeExpansion(chain, resolver)).toMatchObject({
+      ok: true, totals: { depth: 8, nodes: 15 }
+    })
+    expect(validateCompositeExpansion(wrap(chain, 'dep-9'), resolver)).toMatchObject({
+      ok: false, issue: { code: 'DEPTH_EXCEEDED' }
+    })
+    const strict = wrap(chain, 'strict', { maxDepth: 2 })
+    expect(validateCompositeExpansion(strict, resolver)).toMatchObject({
+      ok: false, issue: { code: 'DEPTH_EXCEEDED' }
+    })
   })
 
-  it('累计展开节点数超过 maxExpandedNodes（缺省 200）拒绝', () => {
-    expect(
-      checkCompositeRunBudget(copyManifest(), { chain: [], expandedNodes: 200 }).issue?.code
-    ).toBe('EXPANSION_BUDGET_EXCEEDED')
-    expect(
-      checkCompositeRunBudget(copyManifest(), { chain: [], expandedNodes: 199 }).issue
-    ).toBeNull()
-    const strict = copyManifest({ executionPolicy: { maxExpandedNodes: 3 } })
-    expect(
-      checkCompositeRunBudget(strict, { chain: [], expandedNodes: 3 }).issue?.code
-    ).toBe('EXPANSION_BUDGET_EXCEEDED')
+  it('已占满自身 1 层/1 节点额度的子流可以被合法外层引用', () => {
+    const leaf = copyManifest({ executionPolicy: { maxDepth: 1, maxExpandedNodes: 1 } })
+    expect(validateCompositeExpansion(wrap(leaf, 'local-budget'), resolver)).toMatchObject({
+      ok: true, totals: { depth: 2, nodes: 3 }
+    })
+  })
+
+  it('超过子树局部额度即拒绝，即使整图未超过根额度', () => {
+    const tight = wrap(copyManifest(), 'tight', { maxExpandedNodes: 1 })
+    expect(validateCompositeExpansion(wrap(tight, 'parent'), resolver)).toMatchObject({
+      ok: false, issue: { code: 'EXPANSION_BUDGET_EXCEEDED', nodeId: 'nested' }
+    })
   })
 })

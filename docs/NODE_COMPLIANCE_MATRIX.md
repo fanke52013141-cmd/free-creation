@@ -1,12 +1,12 @@
 # 节点合规矩阵
 
 > status: active
-> last-verified: 2026-12-13
-> baseline-commit: fa54dd7d
-> verification-evidence: [复核分工、证据与未通过项](./VERIFICATION_2026_12_13.md)
+> last-verified: 2026-12-14
+> baseline-commit: 14b91caf
+> verification-evidence: [节点与节点流协议复核](./NODE_PROTOCOL_REVIEW_2026_12_14.md)
 > 早期审计基线：`f519ac3` · 2026-08-31。详细审计、连线关系和参考项目差异见 [NODE_PROTOCOL_AUDIT_2026_08_31.md](./NODE_PROTOCOL_AUDIT_2026_08_31.md)。
 
-本表是当前 **35 个可创建节点** 的发布前协议索引；主表 33 行（31 个常规可创建节点 + 2 个历史节点行 `video-audio`、`vocal-separate`，结论「退役」）与下方「C1 配置节点」表 4 行合计覆盖全部 35 个可创建节点。`composite`（节点流）为内部创建节点，只登记在「历史节点」表，不进入普通创建菜单。新增或修改节点前必须同步更新本表、`NODE_CONTRACT_SPEC.md`、契约快照与连线测试；历史节点仅为兼容读取，不进入创建菜单。表中「版本 / 端口 id」以及明确写出的端口类型、基数和 Schema 由 `test/compliance-matrix-doc.test.ts` 与注册契约逐行比对；全文所有「35 个可创建节点」计数、退役行结论与「历史节点」表均由该测试校验，写错、漏行或计数漂移会直接让测试变红。
+本表是节点契约索引。受 `test/compliance-matrix-doc.test.ts` 断言约束的常规开发注册口径：**35 个可创建节点**。新增或退役时由注册表校验此索引，不用表格行数代替运行时枚举，也不等同发布版、已配置模型或 Agent 可调度清单。`composite` 是内部固定版本载体，不是旧节点；在下方的兼容分类表单列，不能直接在新增节点菜单创建。结论“通过”仅表示表内契约核对，不宣称所有运行路径或供应商都已验收。
 
 | 节点                      | 版本 | 输入端口（类型 / 基数）                                         | 输出端口（类型 / Schema）                                       | 执行与投影                               | 结论 |
 | ------------------------- | ---- | --------------------------------------------------------------- | --------------------------------------------------------------- | ---------------------------------------- | ---- |
@@ -14,10 +14,10 @@
 | 图片资产 `image`          | 3    | 无                                                              | `out-image` image                                               | executor + projectOutputs                | 通过 |
 | 图片裁剪 `image-crop`     | 2    | `in-image` image / one / 必填                                   | `out-image` image                                               | executor + projectOutputs                | 通过 |
 | 图片拆分 `image-split`    | 3    | `in-image` image / one / 必填                                   | `out-image` image；`out-images` json `list.items@1`             | executor + projectOutputs                | 通过 |
-| 图片生成 `image-gen`      | 3    | 图片单张/多参考图、提示词包 JSON、文本多输入                    | `out-image` image                                               | executor + projectOutputs                | 通过 |
+| 图片生成 `image-gen`      | 3    | `in-images` image / many；`in-prompt` json `prompt.bundle@1`；`in-text` text / many                    | `out-image` image                                               | executor + projectOutputs                | 通过 |
 | 图片编辑 `image-edit`     | 2    | `in-image` image / one / 必填；`in-text` text / many            | `out-image` image                                               | executor + projectOutputs                | 通过 |
 | 网址节点 `website`        | 1    | 无                                                              | `out-website` json `website.link@1`                             | executor + projectOutputs（document）    | 通过 |
-| 视频生成 `video`          | 7    | 首帧、尾帧、参考图/视频/音频、提示词包、文本                    | `out-video` video                                               | executor + projectOutputs                | 通过 |
+| 视频生成 `video`          | 7    | 图像、参考视频/音频、提示词包与文本；首尾帧取真实素材顺序和模型模式，不是额外图片端口                    | `out-video` video                                               | executor + projectOutputs                | 通过 |
 | 视频资产 `video-asset`    | 2    | 无                                                              | `out-video` video                                               | executor + projectOutputs                | 通过 |
 | 深度视频 `video-depth`    | 1    | `in-video` video / one / 必填                                   | `out-video` video                                               | executor + projectOutputs                | 通过 |
 | 白模视频 `video-clay`     | 1    | `in-video` video / one / 必填                                   | `out-video` video                                               | executor + projectOutputs                | 通过 |
@@ -41,7 +41,7 @@
 | 代码 `code`               | 3    | `in-text` text / many；`in-json` json `json.any@1` / many       | 动态输出端口（实例声明）                                        | executor + projectOutputs + resolvePorts | 通过 |
 | 分镜 `storyboard`         | 1    | `in-json` json `storyboard.shots@1` / one；`in-text` text / one | `out-json` json `storyboard.shots@1`；`out-text` text（可选）   | executor + projectOutputs                | 通过 |
 | AI 处理 `ai-process`      | 1    | `in-text` text / many；`in-json` json `json.any@1` / one        | `out-text` / `out-markdown` / `out-json json.any@1`（互斥）     | executor + projectOutputs                | 通过 |
-| 循环 `iterate`            | 2    | `in-list` json `list.items@1` / one / 必填；按顺序逐项运行      | `out-item` iteration（循环体）；`out-items` json `list.items@1` | executor + projectOutputs                | 通过 |
+| 循环 `iterate`            | 2    | `in-list` json `list.items@1` / one / 必填；各项独立执行，按输入顺序汇总      | `out-item` iteration（循环体）；`out-items` json `list.items@1` | executor + projectOutputs                | 通过 |
 | 导演台 `director`         | 3    | 分镜 JSON、参考图多输入、机位 camera                            | 帧、预演视频、机位 camera、工程摘要                             | manual-publish + projectOutputs          | 通过 |
 
 语音合成节点的后端配置（`props.config.backend`）决定动态端口：MiniMax（`minimax`）使用 `in-text`、`in-voice`（接收 `voice.profile@1`）；火山引擎（`volc`）使用 `in-text`、可选 `in-audio` 参考音频；本地 IndexTTS 2.5（`indextts`）使用 `in-text`、`in-audio` 参考音频克隆。三种通道都输出 `out-audio`，只有火山引擎在开启字幕时可选输出 `out-subtitle` (`voice.subtitle@1`)。
@@ -56,7 +56,7 @@
 
 ## C1 配置节点
 
-C1 新增配置节点（2026-11-20 校准：三类节点自 C2/C3.x 起已接入真实执行器与权威投影，"执行待接入"为历史表述）：
+以下节点已注册实际执行器和投影；任何 Agent 自动调度、控制与人工权限仍以当前 Agent Flow 规范及机器目录为准，不能从表中“已接入”推断所有场景。
 
 | 节点                   | 版本 | 输入端口（类型 / 基数）                                                                                                                                     | 输出端口（类型 / Schema）                                  | 执行与投影                                | 结论                |
 | ---------------------- | ---- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------- | ----------------------------------------- | ------------------- |

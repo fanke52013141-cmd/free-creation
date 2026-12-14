@@ -86,14 +86,26 @@ function characterDesign(patch: Partial<CompositeManifest> = {}): CompositeManif
   }
 }
 
+function linkFixedVersion(parent: CompositeManifest, nested: CompositeManifest): void {
+  parent.graph.nodes.push({
+    id: 'child', nodeType: 'composite', contractVersion: 1, title: '固定子流',
+    dx: 0, dy: 0, w: 340, h: 260,
+    config: JSON.stringify({ ref: { capabilityId: nested.capabilityId, version: nested.version } })
+  })
+  parent.dependencies = [...(parent.dependencies ?? []),
+    { kind: 'node', id: 'composite', contractVersion: 1 },
+    { kind: 'capability', id: nested.capabilityId, version: nested.version }
+  ]
+}
+
 describe('组合能力 manifest（P1 契约）', () => {
   it('H10：发布明确拒绝直接或间接嵌套人工门，顶层人工门仍可声明', () => {
     const outer = characterDesign({ capabilityId: 'outer', version: '1.2' })
     const inner = characterDesign({ capabilityId: 'inner', version: '1.2' })
     const leaf = characterDesign({ capabilityId: 'leaf', version: '1.2' })
     leaf.executionPolicy = { requiresManualGate: true }
-    outer.dependencies.push({ kind: 'capability', id: 'inner', version: '1.2' })
-    inner.dependencies.push({ kind: 'capability', id: 'leaf', version: '1.2' })
+    linkFixedVersion(outer, inner)
+    linkFixedVersion(inner, leaf)
     const deps = {
       getCapability: (id: string, version: string) =>
         [inner, leaf].find((item) => item.capabilityId === id && item.version === version) ?? null
@@ -103,7 +115,7 @@ describe('组合能力 manifest（P1 契约）', () => {
       const issues = validateCompositePublication(outer, deps).issues
       expect(issues).toContainEqual(expect.objectContaining({
         code: 'NESTED_MANUAL_GATE_UNSUPPORTED',
-        path: 'dependencies'
+        path: 'graph.nodes.child.graph.nodes.child'
       }))
       if (executionPolicy)
         expect(issues).not.toContainEqual(expect.objectContaining({ code: 'MANUAL_GATE_UNDECLARED' }))
@@ -276,16 +288,9 @@ describe('组合能力 manifest（P1 契约）', () => {
 
     const a = characterDesign()
     a.capabilityId = 'a'
-    a.dependencies = [
-      ...(a.dependencies ?? []),
-      { kind: 'capability', id: 'b', version: '1.0' }
-    ]
-    const b = characterDesign()
-    b.capabilityId = 'b'
-    b.dependencies = [
-      ...(b.dependencies ?? []),
-      { kind: 'capability', id: 'a', version: '1.0' }
-    ]
+    const b = characterDesign({ capabilityId: 'b' })
+    linkFixedVersion(a, b)
+    linkFixedVersion(b, a)
     const result = validateCompositeManifest(a, {
       getCapability: (id) => (id === 'a' ? a : id === 'b' ? b : null)
     })

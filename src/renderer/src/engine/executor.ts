@@ -10,6 +10,7 @@
 // 节点卡片内的手动生成与全局运行共用同一输出投影（nodes/nodeValues.ts），
 // 因此执行器只需把运行结果写回 shape props / meta，投影交给运行器统一处理。
 import type { Editor, TLShapeId } from 'tldraw'
+import { compositeVersionKey } from '@shared/composite/expansion'
 import { runCompositeIsolated } from '../composite/run-composite'
 import type { CanvasEdge, CanvasNode, ExecStatus, PortDecl, ProviderSummary } from '@shared/types'
 import type { FlowAssetVersion } from '@shared/agent-flow/assets'
@@ -33,6 +34,8 @@ import { inputText, iterationItemValue } from '@shared/engine/inputs'
 import { boundedIterationId } from '@shared/engine/executors/iterate'
 import { mergedPrompt } from '@shared/engine/helpers'
 import { createExecutionGateway } from './rendererGateway'
+import { parseAsrSubtitleConfig } from '@shared/engine/executors/asrSubtitle'
+import { COMPOSITE_DISPATCH_STOPPED } from '../composite/dispatch-gate'
 import { checkpointIterationStep, restoreIterationStep } from './iteration-step'
 import {
   preflightAgentDecisionModels,
@@ -119,6 +122,8 @@ interface WorkflowContext {
   plan?: IterationGraphPlan
   iteration?: NodeExecutionContext['iteration']
   ownsNode?: () => boolean
+  checkDispatch?: (mayBill: boolean) => boolean
+  dispatchWasBlocked?: () => boolean
   contextMaterial?: NodeExecutionContext['contextMaterial']
   workflowInputs?: WorkflowInputOptions
   usedWorkflowInputs?: Set<string>
@@ -357,10 +362,12 @@ function executionGateway(
   projectId: string,
   onRemoteSubmission?: () => void,
   onKnownOutcome?: () => void,
-  ownsNode?: () => boolean
+  ownsNode?: () => boolean,
+  checkDispatch?: (mayBill: boolean) => boolean
 ): NodeExecutionContext['gateway'] {
   return createExecutionGateway((mayBill) => {
     if (control.cancelled || (ownsNode && !ownsNode())) throw new Error('已取消')
+    if (checkDispatch && !checkDispatch(mayBill)) throw new Error(COMPOSITE_DISPATCH_STOPPED)
     if (mayBill) onRemoteSubmission?.()
   }, projectId, onKnownOutcome)
 }
@@ -489,7 +496,7 @@ export async function runNodeTest(
         projectId,
         nodeId,
         label: `${node.title || node.type}（测试）`,
-        resource: nodeResource(node),
+        resource: nodeResource(node, projectId),
         cancel: () => cancelRunControl(token)
       })
       if (!pending) return { status: 'skipped', reason: '当前节点已在运行或排队', outputs: {} }
@@ -1015,7 +1022,7 @@ async function invokeExecutor(
       record.target = target
       writeRunRecord(ctx, id, record)
     },
-    gateway: recipeGateway(executionGateway(ctx.token, ctx.projectId, ctx.onRemoteSubmission, ctx.onKnownOutcome, ctx.ownsNode), (request) => {
+    gateway: recipeGateway(executionGateway(ctx.token, ctx.projectId, ctx.onRemoteSubmission, ctx.onKnownOutcome, ctx.ownsNode, ctx.checkDispatch), (request) => {
       submittedRecipe = request
     }),
     runCode: (source, args) => runCodeTransform(source, args),
@@ -1144,17 +1151,29 @@ async function invokeExecutor(
         ...request,
         ...ctx.compositeResume,
         ...ctx.command?.grant.compositeResume,
+        // A coordinator owns the wait through the admitted command's run ID,
+        // not the generic editor execution ID or the coordinator task ID.
+        parentCommandRunId: ctx.command?.grant.runId,
         onRemoteSubmission: ctx.onRemoteSubmission,
         signal: ctx.token
       }),
     compositeRunContext: ctx.compositeRunContext,
     resolveCompositeManifest: async (ref) => {
+      // A subtree preflight already pinned each exact version against the repository.
+      // Do not consult an arbitrary meta cache, or re-fetch each repeated instance.
+      const versions = ctx.compositeRunContext?.preflightVersions
+      const key = compositeVersionKey(ref.capabilityId, ref.version)
+      if (versions?.has(key)) {
+        const record = versions.get(key)
+        return record && (ref.contentHash === undefined || record.contentHash === ref.contentHash)
+          ? record.manifest : null
+      }
       const result = await window.api.composite.versionGet({
         capabilityId: ref.capabilityId,
         version: ref.version
       })
       if (!result.ok || !result.data) return null
-      if (ref.contentHash && result.data.contentHash !== ref.contentHash) return null
+      if (ref.contentHash !== undefined && result.data.contentHash !== ref.contentHash) return null
       return result.data.manifest
     },
     restoreSubflowInputs: (request) => restoreSubflowStaticInputs(ctx, request)
@@ -1349,16 +1368,20 @@ const remoteNodeTypes = new Set([
   'voice-design',
   'script'
 ])
-function nodeResource(node: CanvasNode): string {
+function nodeResource(node: CanvasNode, projectId: string): string {
   if (node.type === 'agent') return `agent:${node.id}`
   if (node.type === 'iterate') return `iterate:${node.id}`
   // 编排父只保留身份占用；其子节点独立竞争真实的 local/media/provider 配额。
-  if (node.type === 'composite') return `composite:${node.id}`
+  if (node.type === 'composite') return `composite:${JSON.stringify([projectId, node.id])}`
+  if (node.type === 'asr-subtitle') {
+    return parseAsrSubtitleConfig(String(node.params.config ?? '')).backend === 'volc-flash' ? 'provider' : 'local'
+  }
   if (node.type === 'video-depth' || node.type === 'video-clay') return 'gpu'
   if (remoteNodeTypes.has(node.type)) {
     return 'provider'
   }
-  if (/image|video|audio|sound|vocal/.test(node.type)) return 'media'
+  if (node.type === 'silence-trim' ||
+      /image|video|audio|sound|vocal/.test(node.type)) return 'media'
   return 'local'
 }
 
@@ -1380,17 +1403,57 @@ function agentNeedsDecisionModel(editor: Editor, node: CanvasNode): boolean {
 
 type ScheduledNodeResult = NodeExecutionResult & { optionalSourceSkip?: boolean }
 
+function compositeDeadlineExceeded(ctx: WorkflowContext): boolean {
+  const deadline = ctx.compositeRunContext?.deadlineAt
+  return deadline !== undefined && performance.now() >= deadline
+}
+
+function stopUnsentCompositeStep(): ScheduledNodeResult {
+  return { status: 'skipped', reason: COMPOSITE_DISPATCH_STOPPED, dispatchStopped: true }
+}
+
 async function executeNodeOnce(
   ctx: WorkflowContext,
   node: CanvasNode,
   runSubflow: (request: SubflowRequest) => Promise<Record<string, ContractOutputs>>,
   injection?: IterationItemInjection
 ): Promise<ScheduledNodeResult> {
-  if (ctx.token.cancelled) return { status: 'skipped', reason: '任务已取消' }
+  if (ctx.token.cancelled) return { status: 'skipped', reason: '任务已取消', cancelled: true }
+  const dispatchGate = ctx.compositeRunContext?.dispatchGate
+  if (dispatchGate?.stopped) return stopUnsentCompositeStep()
+  if (compositeDeadlineExceeded(ctx)) return { status: 'skipped', reason: '节点流执行超时，未启动该步骤' }
   if (nodeTests.has(nodeTestKey(ctx.projectId, node.id))) return { status: 'skipped', reason: '当前节点正在测试' }
   // 循环项资源键加 itemRunId 维度：各项复用同一套定义卡但彼此隔离，可并发不互判占。
   const ownsNode = ctx.lifetimes.get(node.id) ?? nodeLifetime(ctx.realEditor ?? ctx.editor, node.id)
   if (!ownsNode()) return { status: 'skipped', reason: '节点已删除或画布已切换' }
+  // A human pause already owns this instance. Read the durable ledger instead of
+  // trusting the old visual "skipped" status, and do not replace its run/outputs.
+  // Approved resumes carry an explicit resumeRunId and are claimed by the main process.
+  const current = node.type === 'composite'
+    ? ctx.editor.getShape<NodeCardShape>(node.id as TLShapeId)
+    : undefined
+  const existingCompositeRunId = current?.meta?.compositeRunId
+  if (
+    current &&
+    typeof existingCompositeRunId === 'string' && existingCompositeRunId &&
+    readStoredNodeRunStatus(current.meta?.nodeRun) === 'skipped' &&
+    !ctx.compositeResume?.resumeRunId && !ctx.command?.grant.compositeResume?.resumeRunId
+  ) {
+    const reply = await window.api.composite?.runGet(existingCompositeRunId).catch(() => null)
+    const existing = reply?.ok
+      ? reply.data as { run?: { status?: string; projectId?: string; instanceNodeId?: string }; waitingFor?: { state?: string } } | null
+      : undefined
+    if (ctx.token.cancelled || !ownsNode())
+      return { status: 'skipped', reason: '已取消' }
+    if (existing?.run?.status === 'waiting-input' && existing.run.projectId === ctx.projectId &&
+        existing.run.instanceNodeId === node.id &&
+        !['cancelled', 'expired'].includes(existing.waitingFor?.state ?? '')) {
+      return { status: 'skipped', waiting: true, reason: '此节点流正在等待人工。请继续原运行，不要重新开始。' }
+    }
+    if (!reply?.ok && current.meta?.compositeWaiting) {
+      return { status: 'skipped', waiting: true, reason: '暂时无法确认人工等待状态，请稍后查看运行步骤。' }
+    }
+  }
   const resourceNodeId = ctx.itemRunId ? `${node.id}::${ctx.itemRunId}` : node.id
   const taskKey = `${ctx.projectId}/${resourceNodeId}`
   const pending = acquireNodeResource({
@@ -1398,13 +1461,33 @@ async function executeNodeOnce(
     nodeId: resourceNodeId,
     ownerNodeId: node.id,
     label: node.title || node.type,
-    resource: nodeResource(node),
+    resource: nodeResource(node, ctx.projectId),
     cancel: () => cancelRunControl(ctx.token, taskKey)
   })
   if (!pending) return { status: 'skipped', reason: '当前节点已在运行或排队' }
   // Each invocation owns its own lifetime; loop projections are invocation-scoped.
-  ctx = { ...ctx, ownsNode }
+  let dispatchWasBlocked = false
+  let hasDispatched = false
+  // Check again at the real effect boundary. An executor may already hold a slot but
+  // still be resolving its model or media configuration. Do not cancel sent work.
+  ctx = {
+    ...ctx,
+    ownsNode,
+    checkDispatch: (mayBill) => {
+      if ((!dispatchGate?.stopped && !compositeDeadlineExceeded(ctx)) || (hasDispatched && !mayBill)) {
+        hasDispatched = true
+        return true
+      }
+      dispatchWasBlocked = true
+      return false
+    },
+    dispatchWasBlocked: () => dispatchWasBlocked
+  }
   queuedControls.set(taskKey, ctx.token)
+  const stopQueued = dispatchGate?.onStop(() => {
+    if (queuedControls.get(taskKey) !== ctx.token) return
+    useResourceQueue.getState().tasks.find((task) => task.key === taskKey && task.status === 'queued')?.cancel()
+  })
   emitWorkflowEvent('workflow.task_queued', '节点进入资源调度', ctx)
   if (node.type === 'video') {
     // An explicit empty task ID also suppresses the legacy config.taskId fallback.
@@ -1416,17 +1499,24 @@ async function executeNodeOnce(
   }
   setExec(ctx, node.id as TLShapeId, 'queued')
   const release = await pending
+  stopQueued?.()
   if (queuedControls.get(taskKey) === ctx.token) queuedControls.delete(taskKey)
   if (!release) {
-    emitWorkflowEvent('workflow.task_cancelled', '排队节点已取消', ctx)
+    emitWorkflowEvent(
+      'workflow.task_cancelled',
+      dispatchGate?.stopped ? '节点流停止派发，撤回排队节点' : '排队节点已取消',
+      ctx
+    )
     setExec(ctx, node.id as TLShapeId, 'cancelled')
-    return { status: 'skipped', reason: '排队任务已取消' }
+    if (dispatchGate?.stopped) return stopUnsentCompositeStep()
+    ctx.compositeRunContext?.onStepFailure?.('排队任务已取消', true)
+    return { status: 'skipped', reason: '排队任务已取消', cancelled: true }
   }
   try {
     await waitForResume(ctx.token)
     if (ctx.token.cancelled) {
       setExec(ctx, node.id as TLShapeId, 'cancelled')
-      return { status: 'skipped', reason: '任务已取消' }
+      return { status: 'skipped', reason: '任务已取消', cancelled: true }
     }
     emitWorkflowEvent('workflow.task_admitted', '节点取得资源额度', ctx)
     if (
@@ -1444,7 +1534,7 @@ async function executeNodeOnce(
         .catch(() => ({ ok: false as const }))
       if (ctx.token.cancelled) {
         setExec(ctx, node.id as TLShapeId, 'cancelled')
-        return { status: 'skipped', reason: '任务已取消' }
+        return { status: 'skipped', reason: '任务已取消', cancelled: true }
       }
       if (!available.ok) {
         ctx.outputs.delete(node.id)
@@ -1463,7 +1553,16 @@ async function executeNodeOnce(
         }
       }
     }
-    return await executeNodeUnscheduled(ctx, node, runSubflow, injection)
+    if (dispatchGate?.stopped) return stopUnsentCompositeStep()
+    const result = await executeNodeUnscheduled(ctx, node, runSubflow, injection)
+    // Notify before release() synchronously drains the provider queue. Notifying
+    // the outer Promise.race is too late: its siblings may already have sent.
+    if (result.status === 'failed' || result.cancelled)
+      ctx.compositeRunContext?.onStepFailure?.(result.reason, result.cancelled)
+    return result
+  } catch (error) {
+    ctx.compositeRunContext?.onStepFailure?.()
+    throw error
   } finally {
     release()
   }
@@ -1512,11 +1611,19 @@ async function executeNodeUnscheduled(
     name: 'node.started'
   })
   const finishCancelled = (): NodeExecutionResult => {
-    if (ctx.ownsNode && !ctx.ownsNode()) return { status: 'skipped', reason: '节点已删除' }
+    if (ctx.ownsNode && !ctx.ownsNode()) return { status: 'skipped', reason: '节点已删除', cancelled: true }
     setExec(ctx, shapeId, 'cancelled')
     recordRunTrace(ctx, node, record, 'execution', 'info', '运行已取消')
     finishRunRecord(ctx, node, shapeId, record, 'cancelled')
-    return { status: 'skipped', reason: '已取消' }
+    return { status: 'skipped', reason: '已取消', cancelled: true }
+  }
+  const finishDispatchStopped = (): NodeExecutionResult => {
+    const result = stopUnsentCompositeStep()
+    setExec(ctx, shapeId, 'idle')
+    finishRunRecord(ctx, node, shapeId, record, 'skipped', {
+      error: { phase: 'execution', reason: COMPOSITE_DISPATCH_STOPPED }
+    })
+    return result
   }
   try {
     let collected = await collectNodeInputs(ctx, node, injection)
@@ -1697,6 +1804,13 @@ async function executeNodeUnscheduled(
     if (ctx.token.cancelled) return finishCancelled()
     if (ctx.command) await ctx.command.beforeExecutor()
     if (ctx.token.cancelled) return finishCancelled()
+    if (compositeDeadlineExceeded(ctx)) {
+      const reason = '节点流执行超时，未启动该步骤'
+      setExec(ctx, shapeId, 'idle')
+      finishRunRecord(ctx, node, shapeId, record, 'skipped', { error: { phase: 'execution', reason } })
+      return { status: 'skipped', reason }
+    }
+    if (ctx.compositeRunContext?.dispatchGate?.stopped) return finishDispatchStopped()
     recordRunTrace(ctx, node, record, 'execution', 'info', '开始调用节点执行器')
     const runtimeShape = temporaryMedia
       ? { ...shape, props: { ...shape.props, ...temporaryMedia } }
@@ -1720,6 +1834,7 @@ async function executeNodeUnscheduled(
     if (ctx.token.cancelled) {
       return finishCancelled()
     }
+    if (ctx.dispatchWasBlocked?.()) return finishDispatchStopped()
     if (result.status === 'done') {
       if (!latest) throw new Error('节点执行后已不存在')
       // 执行器刚刚把本次产物写入 shape，但 nodeRun 仍处于 running，直到输出契约也
@@ -1928,7 +2043,8 @@ async function executeNodeUnscheduled(
           reason: result.reason ?? '执行失败',
           // W4 失败定位：组合内部失败节点/端口随顶层节点运行记录持久化。
           ...(result.failureNodeId ? { failureNodeId: result.failureNodeId } : {}),
-          ...(result.failurePortId ? { failurePortId: result.failurePortId } : {})
+          ...(result.failurePortId ? { failurePortId: result.failurePortId } : {}),
+          ...(result.failurePublicPortId ? { failurePublicPortId: result.failurePublicPortId } : {})
         }
       })
     } else {
@@ -1956,20 +2072,15 @@ async function executeNodeUnscheduled(
       return { ...result, optionalSourceSkip: true }
     return result
   } catch (error) {
-    if (ctx.token.cancelled) {
-      return finishCancelled()
-    } else {
-      const reason = error instanceof Error ? error.message : String(error)
-      const phase: 'input' | 'execution' = reason.includes('输入契约') ? 'input' : 'execution'
-      setExec(ctx, shapeId, 'failed')
-      reportRunError(ctx, node.title || node.type, reason, {
-        nodeId: node.id,
-        phase
-      })
-      recordRunTrace(ctx, node, record, phase, 'error', reason)
-      finishRunRecord(ctx, node, shapeId, record, 'failed', { error: { phase, reason } })
-    }
-    return { status: 'failed', reason: error instanceof Error ? error.message : String(error) }
+    if (ctx.token.cancelled) return finishCancelled()
+    if (ctx.dispatchWasBlocked?.()) return finishDispatchStopped()
+    const reason = error instanceof Error ? error.message : String(error)
+    const phase: 'input' | 'execution' = reason.includes('输入契约') ? 'input' : 'execution'
+    setExec(ctx, shapeId, 'failed')
+    reportRunError(ctx, node.title || node.type, reason, { nodeId: node.id, phase })
+    recordRunTrace(ctx, node, record, phase, 'error', reason)
+    finishRunRecord(ctx, node, shapeId, record, 'failed', { error: { phase, reason } })
+    return { status: 'failed', reason }
   }
 }
 
@@ -2364,7 +2475,8 @@ export async function runNodeManually(
   compositeResumeInputs?: WorkflowContext['compositeResumeInputs']
 ): Promise<NodeExecutionResult> {
   if (inputOptions?.abortSignal?.aborted || compositeRunContext?.signal?.cancelled)
-    return { status: 'skipped', reason: '任务已取消' }
+    return { status: 'skipped', reason: '任务已取消', cancelled: true }
+  if (compositeRunContext?.dispatchGate?.stopped) return stopUnsentCompositeStep()
   if (hasNodeTask(projectId, nodeId) || nodeTests.has(nodeTestKey(projectId, nodeId)))
     return { status: 'skipped', reason: '当前节点已在运行或排队' }
 
@@ -2470,8 +2582,11 @@ export async function runNodeManually(
     markUndoPoint(editor, 'node-manual-run')
   }
 
-  if (result.status === 'done') toast(`${node.title || node.type} 已完成`)
-  else if (result.status === 'failed') {
+  if (result.status === 'done') {
+    const partial = node.type === 'composite' &&
+      Boolean(editor.getShape<NodeCardShape>(nodeId)?.meta.compositePartial)
+    toast(`${node.title || node.type} ${partial ? '部分完成，请查看运行步骤' : '已完成'}`)
+  } else if (result.status === 'failed') {
     const detail = result.reason?.trim() ?? ''
     toast(`${node.title || node.type} 执行失败${detail ? `：${detail}` : ''}`)
   } else if (result.reason) toast(result.reason)
@@ -2482,8 +2597,11 @@ export async function runNodeManually(
         ? 'workflow.failed'
         : result.status === 'done'
           ? 'workflow.completed'
-          : 'workflow.cancelled',
-    result.reason ? `单节点运行结束：${result.status}` : '单节点运行结束',
+          : result.waiting
+            ? 'workflow.waiting'
+            : 'workflow.cancelled',
+    result.waiting && !token.cancelled ? '单节点等待人工'
+      : result.reason ? `单节点运行结束：${result.status}` : '单节点运行结束',
     ctx,
     {
       status: token.cancelled
@@ -2492,7 +2610,9 @@ export async function runNodeManually(
           ? 'failed'
           : result.status === 'done'
             ? 'success'
-            : 'cancelled'
+            : result.waiting
+              ? undefined
+              : 'cancelled'
     }
   )
   return result

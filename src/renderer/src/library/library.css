@@ -1933,6 +1933,21 @@ body:has(.resource-library-page) .global-toast {
   line-height: 1.6;
 }
 .composite-body-meta { color: var(--txt-secondary, var(--muted)); }
+.composite-body-notice {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+  padding: 6px 8px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  color: var(--txt);
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.composite-body-notice span,
+.composite-body-notice small { color: var(--txt-secondary, var(--muted)); }
+
 .composite-body-failure {
   display: grid;
   gap: 2px;

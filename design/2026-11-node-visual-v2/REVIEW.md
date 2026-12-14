@@ -1,6 +1,10 @@
 # 节点视觉 v2.2 实施与审查记录
 
-2026-11-04。状态：源码已实施，等待用户视觉复核；未替换正在运行的安装版。
+> status: historical
+> archived-on: 2026-12-14
+> 仅保留 2026-11 的设计与迭代追溯。实施与验收以 [现行界面规范索引](../../docs/UI_DESIGN_GUIDE.md) 和 [节点 UI 统一规范](../../docs/NODE_UI_STANDARD.md) 为准。本目录的 `tokens.json` 为候选稿，不能复制成运行时令牌。
+
+2026-11-04。时点记录：当时源码已实施、等待视觉复核，未替换正在运行的安装版。
 
 ## 本轮实际改变
 
@@ -15,17 +19,17 @@
 
 ## 审查图
 
-真实renderer截图（浏览器隔离演示数据，无真实收费请求），不是生成效果图：
+当时的真实 renderer 截图清单（独立浏览器演示数据，无收费请求）。原图是本地 QA 产物，不随仓库提交；保留原文件名供追溯，不做可点击验收链接：
 
-- [图片节点](../../qa/node-visual-v22-1793803996555/image-initial.png)
-- [输入与素材](../../qa/node-visual-v22-1793803996555/input-initial.png)
-- [视频节点](../../qa/node-visual-v22-1793803996555/video-initial.png)
-- [声音节点](../../qa/node-visual-v22-1793803996555/audio-initial.png)
-- [AI节点](../../qa/node-visual-v22-1793803996555/ai-initial.png)
-- [数据节点](../../qa/node-visual-v22-1793803996555/data-initial.png)
-- [图片有内容与文件工具](../../qa/node-visual-v22-1793803996555/image-content.png)
-- [混合引用](../../qa/node-visual-v22-1793803996555/mixed-references.png)
-- [P图对比与历史](../../qa/node-visual-v22-1793803996555/p-edit-history-compare.png)
+- 图片节点：`qa/node-visual-v22-1793803996555/image-initial.png`
+- 输入与素材：`qa/node-visual-v22-1793803996555/input-initial.png`
+- 视频节点：`qa/node-visual-v22-1793803996555/video-initial.png`
+- 声音节点：`qa/node-visual-v22-1793803996555/audio-initial.png`
+- AI节点：`qa/node-visual-v22-1793803996555/ai-initial.png`
+- 数据节点：`qa/node-visual-v22-1793803996555/data-initial.png`
+- 图片有内容与文件工具：`qa/node-visual-v22-1793803996555/image-content.png`
+- 混合引用：`qa/node-visual-v22-1793803996555/mixed-references.png`
+- P图对比与历史：`qa/node-visual-v22-1793803996555/p-edit-history-compare.png`
 
 
 
@@ -49,7 +53,7 @@
 
 ## 验证表
 
-| 检查 | 当前结果 |
+| 检查 | 当时结果 |
 | --- | --- |
 | TypeScript node/web | 通过 |
 | 定向116项单测 | 通过 |
@@ -62,7 +66,7 @@
 
 本次按用户截图和桌面参考 HTML 调整鼠标跟随面光、边缘光、选中流光。流光采用中性灰紫，减少动态效果时关闭。可见端口直径由 8 调至 12，命中区与连线圆心不动，净距相应为 18。公共文本字段去掉强制白边。网址摘要居中，底部修改/打开各半。裁剪加入 21:9，主操作为纯文字裁剪。拆分新产物标题和资产名称直接拼接「图N原图名」。
 
-AppSelect 禁止翻转，统一向下。Vidu 默认及创作时长下限改为4秒，公共执行器和UI均通过现有归一化处理旧1秒配置。即梦2.5的4–30秒和2.0系列的4–15秒保持能力表的实际区分。
+当时建议 AppSelect 禁止翻转、统一向下（已被现行选择器避让规则替代）。Vidu 默认及创作时长下限改为4秒，公共执行器和UI均通过现有归一化处理旧1秒配置。即梦2.5的4–30秒和2.0系列的4–15秒保持能力表的实际区分。
 
 续接定位先检查右侧相邻空位，使用 page bounds 处理分组坐标，再按占用避让。复制提示走公共顶部 toast。运行、数据端口和媒体保存沿用原公共路径，日志检查见 LOGGING_COVERAGE。
 

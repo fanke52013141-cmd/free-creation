@@ -1,3 +1,4 @@
+import { ModalShell } from '../components/ModalShell'
 // 节点流全屏编辑器的「历史版本」底部弹层：查看旧版本（载入画布）或切换为旧版本。
 // 行样式复用应用历史记录面板（history-card），整体走应用主题变量。
 // 已发布版本不可变：切换 = 以旧版本内容发布新的主版本；历史与已绑定实例全部保留。
@@ -41,10 +42,20 @@ export function CompositeVersionSheet({
   const targetVersion = nextVersion(capability.latestVersion)
 
   useEffect(() => {
-    void window.api.composite.versionList(capability.id).then((result) => {
-      if (result.ok) setVersions(result.data)
-      else setError('读取版本历史失败')
-    })
+    let disposed = false
+    void window.api.composite
+      .versionList(capability.id)
+      .then((result) => {
+        if (disposed) return
+        if (result.ok) setVersions(result.data)
+        else setError('读取版本历史失败')
+      })
+      .catch(() => {
+        if (!disposed) setError('读取版本历史失败')
+      })
+    return () => {
+      disposed = true
+    }
   }, [capability.id])
 
   const loadVersion = async (record: CompositeVersionRecord): Promise<void> => {
@@ -107,73 +118,77 @@ export function CompositeVersionSheet({
   }
 
   return (
-    <div
-      className="nf-sheet-mask"
-      onMouseDown={(event) => event.target === event.currentTarget && !busy && onClose()}
+    <ModalShell
+      title="历史版本"
+      ariaLabel="历史版本"
+      className="nf-sheet"
+      bodyClassName="nf-sheet-layout"
+      hideHeader
+      closeOnEscape={!busy}
+      closeOnOverlay={!busy}
+      onClose={onClose}
     >
-      <section className="nf-sheet" role="dialog" aria-modal="true" aria-label="历史版本">
-        <header className="nf-sheet-header">
-          <Icon name="history" size={15} />
-          <strong>历史版本</strong>
-          <span className="nf-sheet-count">{versions.length} 个版本</span>
-          <button
-            type="button"
-            className="nf-sheet-close"
-            aria-label="关闭历史版本"
-            disabled={busy}
-            onClick={onClose}
-          >
-            <Icon name="close" size={15} />
-          </button>
-        </header>
-        <div className="nf-sheet-body scrollbar-hidden">
-          {versions.length === 0 && !error && <p className="nf-sheet-empty">暂无历史版本</p>}
-          {versions.map((record) => {
-            const isCurrent = record.version === capability.latestVersion
-            return (
-              <div
-                className={`history-card nf-version-row${isCurrent ? ' is-current' : ''}`}
-                key={record.version}
-              >
-                <div className="history-card-info">
-                  <span className="history-card-label">
-                    v{versionLabel(record.version)}
-                    {isCurrent && <em className="nf-version-current">当前版本</em>}
-                  </span>
-                  <time className="history-card-meta">
-                    {new Date(record.publishedAt).toLocaleString('zh-CN', { hour12: false })}
-                  </time>
-                </div>
-                {!isCurrent && (
-                  <div className="history-card-actions">
-                    <button
-                      type="button"
-                      className="btn-ghost small"
-                      disabled={busy}
-                      onClick={() => void loadVersion(record)}
-                    >
-                      查看
-                    </button>
-                    <button
-                      type="button"
-                      className="btn-ghost small"
-                      disabled={busy}
-                      onClick={() => void switchToVersion(record)}
-                    >
-                      切换为此版本
-                    </button>
-                  </div>
-                )}
+      <header className="nf-sheet-header">
+        <Icon name="history" size={15} />
+        <strong>历史版本</strong>
+        <span className="nf-sheet-count">{versions.length} 个版本</span>
+        <button
+          type="button"
+          className="nf-sheet-close"
+          aria-label="关闭历史版本"
+          disabled={busy}
+          onClick={onClose}
+        >
+          <Icon name="close" size={15} />
+        </button>
+      </header>
+      <div className="nf-sheet-body scrollbar-hidden">
+        {versions.length === 0 && !error && <p className="nf-sheet-empty">暂无历史版本</p>}
+        {versions.map((record) => {
+          const isCurrent = record.version === capability.latestVersion
+          return (
+            <div
+              className={`history-card nf-version-row${isCurrent ? ' is-current' : ''}`}
+              key={record.version}
+            >
+              <div className="history-card-info">
+                <span className="history-card-label">
+                  v{versionLabel(record.version)}
+                  {isCurrent && <em className="nf-version-current">当前版本</em>}
+                </span>
+                <time className="history-card-meta">
+                  {new Date(record.publishedAt).toLocaleString('zh-CN', { hour12: false })}
+                </time>
               </div>
-            )
-          })}
-          {error && (
-            <p className="nf-sheet-error" role="alert">
-              {error}
-            </p>
-          )}
-        </div>
-      </section>
-    </div>
+              {!isCurrent && (
+                <div className="history-card-actions">
+                  <button
+                    type="button"
+                    className="btn-ghost small"
+                    disabled={busy}
+                    onClick={() => void loadVersion(record)}
+                  >
+                    查看
+                  </button>
+                  <button
+                    type="button"
+                    className="btn-ghost small"
+                    disabled={busy}
+                    onClick={() => void switchToVersion(record)}
+                  >
+                    切换为此版本
+                  </button>
+                </div>
+              )}
+            </div>
+          )
+        })}
+        {error && (
+          <p className="nf-sheet-error" role="alert">
+            {error}
+          </p>
+        )}
+      </div>
+    </ModalShell>
   )
 }

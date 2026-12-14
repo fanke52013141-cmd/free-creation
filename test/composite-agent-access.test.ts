@@ -57,7 +57,7 @@ function manifest(): CompositeManifest {
         {
           id: 'n1',
           nodeType: 'text',
-          contractVersion: 1,
+          contractVersion: 3,
           title: '人物要求',
           dx: 0,
           dy: 0,
@@ -85,7 +85,7 @@ function manifest(): CompositeManifest {
         {
           id: 'n3',
           nodeType: 'image-gen',
-          contractVersion: 1,
+          contractVersion: 3,
           title: '生成人物图',
           dx: 380,
           dy: 0,
@@ -93,7 +93,7 @@ function manifest(): CompositeManifest {
           h: 260,
           ports: [
             {
-              id: 'in-prompt',
+              id: 'in-text',
               name: '提示词',
               dir: 'in',
               type: 'text',
@@ -114,13 +114,13 @@ function manifest(): CompositeManifest {
       edges: [
         {
           from: { nodeId: 'n1', portId: 'out-text' },
-          to: { nodeId: 'n3', portId: 'in-prompt' }
+          to: { nodeId: 'n3', portId: 'in-text' }
         }
       ]
     },
     dependencies: [
-      { kind: 'node', id: 'text', contractVersion: 1 },
-      { kind: 'node', id: 'image-gen', contractVersion: 1 }
+      { kind: 'node', id: 'text', contractVersion: 3 },
+      { kind: 'node', id: 'image-gen', contractVersion: 3 }
     ]
   }
 }
@@ -275,7 +275,7 @@ describe('组合能力 Agent 契约（P1 对等）', () => {
         nodes: [textManifest.graph.nodes[0]],
         edges: []
       }
-      textManifest.dependencies = [{ kind: 'node', id: 'text', contractVersion: 1 }]
+      textManifest.dependencies = [{ kind: 'node', id: 'text', contractVersion: 3 }]
       const { record } = await publishCompositeVersion(textManifest)
       const service = new LocalAccessService({
         instanceId: 'composite-keys-test',
@@ -459,10 +459,11 @@ describe('组合能力 Agent 契约（P1 对等）', () => {
         id: ambiguousId, projectId: `headless-${ambiguousId}`, capabilityId: record.capabilityId,
         capabilityVersion: record.version, contentHash: record.contentHash
       })
-      finishCompositeRun({
-        runId: ambiguousId, status: 'failed', failurePhase: 'step',
-        outputValues: { 'out-foo': { kind: 'text', text: 'ambiguous legacy value' } }
-      })
+      finishCompositeRun({ runId: ambiguousId, status: 'failed', failurePhase: 'step' })
+      // Simulate pre-validation historical rows; modern failure writes reject invalid values.
+      getDb().prepare('UPDATE composite_runs SET output_values=? WHERE id=?').run(
+        JSON.stringify({ 'out-foo': { kind: 'text', text: 'ambiguous legacy value' } }), ambiguousId
+      )
       const ambiguous = await dispatch('composite.run.get', { runId: ambiguousId })
       expect(ambiguous.error?.code).toBe('OUTPUT_KEY_AMBIGUOUS')
       const ambiguousSubmit = await dispatch('composite.run.resubmit', {
@@ -480,10 +481,10 @@ describe('组合能力 Agent 契约（P1 对等）', () => {
         id: unknownId, projectId: `headless-${unknownId}`, capabilityId: record.capabilityId,
         capabilityVersion: record.version, contentHash: record.contentHash
       })
-      finishCompositeRun({
-        runId: unknownId, status: 'failed', failurePhase: 'step',
-        outputValues: { rogue: { kind: 'text', text: 'not declared' } }
-      })
+      finishCompositeRun({ runId: unknownId, status: 'failed', failurePhase: 'step' })
+      getDb().prepare('UPDATE composite_runs SET output_values=? WHERE id=?').run(
+        JSON.stringify({ rogue: { kind: 'text', text: 'not declared' } }), unknownId
+      )
       const unknown = await dispatch('composite.run.get', { runId: unknownId })
       expect(unknown.error?.code).toBe('OUTPUT_KEY_UNKNOWN')
     } finally {
@@ -612,7 +613,7 @@ describe('组合能力 Agent 契约（P1 对等）', () => {
                   type: 'json',
                   required: true,
                   cardinality: 'one',
-                  schemaRef: { id: 'list.items', version: 1 }
+                  schemaRef: { id: 'json.any', version: 1 }
                 }
               ]
             }

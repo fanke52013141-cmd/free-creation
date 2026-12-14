@@ -3,14 +3,17 @@ import { serializeCompositeInputEntries } from '../../shared/engine/composite-ru
 import type { CompositeManifest } from '../../shared/composite/manifest'
 import { validateCompositeManifest } from '../../shared/composite/validate'
 import { HumanTaskNodeConfigSchema, HumanTaskValueSchema } from '../../shared/agent-flow/node-contracts'
-import { validateNodeSchema } from '../../shared/node-schemas'
+import { validCompositeJson } from '../../shared/composite/public-values'
 import { getDb } from '../store/db'
-import { getCompositeCapability, getCompositeVersion } from '../store/composite.repo'
+import { getCompositeCapability, getVerifiedCompositeVersion } from '../store/composite.repo'
 import {
   reserveCompositeRun,
   settleCompositeReservation,
   getCompositeRun,
   getCompositeStepOutputs,
+  compositeCommandOwnerStopped,
+  compositeTerminalSnapshot,
+  projectCompositeWaitingFor,
   resubmitCompositeRun
 } from '../store/composite-run.repo'
 import {
@@ -18,7 +21,7 @@ import {
   getSatisfiedHumanSubmissions,
   satisfyCompositeRunWait
 } from '../store/composite-run-wait.repo'
-import { getMediaAsset, listMedia } from '../store/media.repo'
+import { getMediaAsset } from '../store/media.repo'
 import { AccessFailure, type AccessDiagnosticsContext } from './access-failure'
 import { normalizeCompositeOutputPortId, projectCompositeRunRecord } from './composite-ops'
 import { DesktopAccessError, type AccessDesktop } from './desktop'
@@ -27,6 +30,16 @@ import { previewValue, requestHumanDecision } from './human-decision'
 export interface CompositeRunOpsContext {
   activeProjectId: () => string | null
   desktop?: AccessDesktop
+  /** Atomically associate an optional reservation with the pending external receipt. */
+  bindReservation?: (runId: string, reserve: () => number | null) => number | null
+}
+
+function reserveExternalCompositeRun(
+  ctx: CompositeRunOpsContext,
+  input: Parameters<typeof reserveCompositeRun>[0]
+): number | null {
+  const reserve = (): number | null => reserveCompositeRun(input)
+  return ctx.bindReservation ? ctx.bindReservation(input.id, reserve) : reserve()
 }
 
 function restoreCompositeInputs(
@@ -82,7 +95,7 @@ export async function executeCompositeHeadlessOp(
   if (!capability) throw new AccessFailure('NOT_FOUND', 'read', 'capability')
   const version = typeof input.version === 'string' ? input.version : capability.latestVersion
   if (!version) throw new AccessFailure('NOT_FOUND', 'read', 'published-version')
-  const record = getCompositeVersion(capabilityId, version)
+  const record = getVerifiedCompositeVersion(capabilityId, version)
   if (!record) throw new AccessFailure('NOT_FOUND', 'read', 'published-version')
   const validation = validateCompositeManifest(record.manifest)
   if (!validation.ok) throw new AccessFailure('STORAGE_INCONSISTENT', 'read', 'manifest-invalid')
@@ -112,7 +125,7 @@ export async function executeCompositeHeadlessOp(
   }
   // 台账只存原端口值（媒体只保留 mediaId），桌面负责消费已解析的输入。
   const inputValues = serializeCompositeInputEntries(rawInputs)
-  reserveCompositeRun({
+  reserveExternalCompositeRun(ctx, {
     id: runId,
     projectId: headlessScope,
     capabilityId,
@@ -141,22 +154,26 @@ export async function executeCompositeHeadlessOp(
 export async function waitCompositeHeadlessOp(input: Record<string, unknown>): Promise<unknown> {
   const runId = String(input.runId ?? '')
   const timeoutMs = typeof input.timeoutMs === 'number' ? input.timeoutMs : 30000
-  const deadline = Date.now() + timeoutMs
+  const deadline = performance.now() + timeoutMs
   let record = getCompositeRun(runId)?.run
   while (
     record &&
     (record.status === 'accepted' || record.status === 'running') &&
-    Date.now() < deadline
+    performance.now() < deadline
   ) {
-    await new Promise((resolve) => setTimeout(resolve, 500))
+    await new Promise((resolve) => setTimeout(resolve, Math.min(500, Math.max(0, deadline - performance.now()))))
     record = getCompositeRun(runId)?.run
   }
   if (!record) throw new AccessFailure('NOT_FOUND', 'read', 'composite-run')
   const projected = projectCompositeRunRecord(record)
+  const waitingFor = projectCompositeWaitingFor(record)
   return {
     runId,
     status: projected.status,
+    ...(waitingFor ? { waitingFor } : {}),
+    ...(projected.partial ? { partial: true } : {}),
     ...(projected.outputValues ? { outputs: projected.outputValues } : {}),
+    ...(projected.partialOutputs ? { partialOutputs: projected.partialOutputs } : {}),
     ...(record.errorMessage ? { reason: record.errorMessage } : {}),
     ...(record.manualSubmission ? { manualSubmission: true } : {}),
     ...(record.retryOf ? { retryOf: record.retryOf } : {}),
@@ -166,7 +183,8 @@ export async function waitCompositeHeadlessOp(input: Record<string, unknown>): P
             code: record.errorCode ?? 'FAILED',
             phase: record.failurePhase,
             ...(record.failureNodeId ? { nodeId: record.failureNodeId } : {}),
-            ...(record.failurePortId ? { portId: record.failurePortId } : {})
+            ...(record.failurePortId ? { portId: record.failurePortId } : {}),
+            ...(record.failurePublicPortId ? { publicPortId: record.failurePublicPortId } : {})
           }
         }
       : {})
@@ -190,7 +208,7 @@ export async function executeCompositeRunRetryOp(
   if (existing.status !== 'failed' && existing.status !== 'interrupted')
     throw new AccessFailure('RUN_NOT_RETRYABLE', 'precheck', `status:${existing.status}`)
   const rootRunId = existing.retryOf ?? existing.id
-  const record = getCompositeVersion(existing.capabilityId, existing.capabilityVersion)
+  const record = getVerifiedCompositeVersion(existing.capabilityId, existing.capabilityVersion)
   if (!record || record.contentHash !== existing.contentHash)
     throw new AccessFailure('VERSION_NOT_PUBLISHED', 'precheck', 'published-version')
   const preExecutionFailure =
@@ -210,7 +228,7 @@ export async function executeCompositeRunRetryOp(
     throw new AccessFailure('INPUTS_NOT_RECORDED', 'precheck', 'run predates input persistence')
   const resolvedInputs = restoreCompositeInputs(existing.inputValues, record.manifest)
   const newRunId = randomUUID()
-  const retriesUsed = reserveCompositeRun({
+  const retriesUsed = reserveExternalCompositeRun(ctx, {
     id: newRunId,
     projectId: `headless-${newRunId}`,
     capabilityId: existing.capabilityId,
@@ -258,10 +276,12 @@ export async function executeCompositeSubmitHumanOp(
   if (!existing) throw new AccessFailure('NOT_FOUND', 'read', 'composite-run')
   if (existing.status !== 'waiting-input')
     throw new AccessFailure('RUN_NOT_WAITING', 'precheck', `status:${existing.status}`)
+  if (compositeCommandOwnerStopped(existing))
+    throw new AccessFailure('WAIT_CLOSED', 'precheck', 'parent run has ended')
   const wait = getLatestCompositeRunWait(runId)
   if (!wait || wait.stepKey !== nodeId)
     throw new AccessFailure('HUMAN_WAIT_NOT_FOUND', 'precheck', `node:${nodeId}`)
-  const version = getCompositeVersion(existing.capabilityId, existing.capabilityVersion)
+  const version = getVerifiedCompositeVersion(existing.capabilityId, existing.capabilityVersion)
   const node = version?.manifest.graph.nodes.find((step) => step.id === nodeId)
   if (!version || version.contentHash !== existing.contentHash || node?.nodeType !== 'human-task')
     throw new AccessFailure('VERSION_NOT_PUBLISHED', 'precheck', 'published-human-task')
@@ -269,19 +289,20 @@ export async function executeCompositeSubmitHumanOp(
   const value = HumanTaskValueSchema.parse(input.value)
   if (!config.success || value.kind !== config.data.outputType)
     throw new AccessFailure('INVALID_INPUT', 'precheck', 'human-task-output-type-mismatch')
-  if (
-    (value.kind === 'image' || value.kind === 'video') &&
-    !listMedia(existing.projectId).some(
-      (asset) => asset.id === value.mediaId && asset.kind === value.kind
-    )
-  )
-    throw new AccessFailure('INVALID_INPUT', 'precheck', 'human-task-project-media-required')
+  const validateOwnedMedia = (): void => {
+    if (value.kind !== 'image' && value.kind !== 'video') return
+    const asset = getMediaAsset(value.mediaId)
+    if (asset?.kind !== value.kind || !asset.path.startsWith(`projects/${existing.projectId}/media/`))
+      throw new AccessFailure('INVALID_INPUT', 'precheck', 'human-task-project-media-required')
+  }
+  validateOwnedMedia()
+  const headless = existing.instanceNodeId === null && existing.parentRunId === null
   const decision = await requestHumanDecision({
     operation: 'composite.run.submitHuman',
     desktop: ctx.desktop,
     projectId: existing.projectId,
     activeProjectId: ctx.activeProjectId(),
-    headless: existing.instanceNodeId === null && existing.parentRunId === null,
+    headless,
     prompt: {
       title: '外部 Agent 请求代你提交节点流人工结果',
       message: `外部 Agent 想为节点流「${version.manifest.name}」的运行 ${runId} 提交人工节点「${node.title}」的结果。只有你点「允许提交」才会生效。\\n\\n内容：${previewValue(value)}`,
@@ -290,12 +311,22 @@ export async function executeCompositeSubmitHumanOp(
     diagnostics
   })
   if (!decision.ok) throw new AccessFailure(decision.code, 'human-decision', decision.detail)
-  const satisfied = satisfyCompositeRunWait({
-    requestId: wait.requestId,
-    revision: wait.revision,
-    value,
-    submittedBy: 'external'
-  })
+  if (!headless && ctx.activeProjectId() !== existing.projectId)
+    throw new AccessFailure('ACTIVE_PROJECT_REQUIRED', 'precheck', 'approval no longer refers to the active project')
+
+  const satisfied = getDb().transaction(() => {
+    const current = getCompositeRun(runId)?.run
+    if (!current || current.status !== 'waiting-input' || compositeCommandOwnerStopped(current))
+      throw new AccessFailure('WAIT_CLOSED', 'precheck', 'run or parent is no longer waiting')
+    validateOwnedMedia()
+    // Deferred human approval cannot satisfy a superseded revision or a revoked wait.
+    return satisfyCompositeRunWait({
+      requestId: wait.requestId,
+      revision: wait.revision,
+      value,
+      submittedBy: 'external'
+    })
+  }).immediate()
   if (!satisfied.ok)
     throw new AccessFailure(satisfied.reason ?? 'HUMAN_WAIT_REJECTED', 'precheck', 'wait')
   return { runId, nodeId, satisfied: true }
@@ -325,35 +356,22 @@ export async function executeCompositeRunResumeOp(
       .get(existing.parentRunId, existing.projectId, existing.instanceNodeId)
   )
     throw new AccessFailure('PARENT_RESUME_REQUIRED', 'precheck', 'continue the parent Agent Flow')
-  if (existing.status === 'interrupted') {
-    const restored = getDb()
-      .prepare(
-        `
-        UPDATE composite_runs
-        SET status='waiting-input', finished_at=NULL, error_code=NULL, error_message=NULL
-        WHERE id=? AND status='interrupted' AND error_code='HOST_RESTARTED'
-          AND (SELECT state FROM composite_run_waits WHERE run_id=composite_runs.id
-            ORDER BY revision DESC LIMIT 1)='satisfied'
-          AND NOT EXISTS (SELECT 1 FROM composite_run_steps
-            WHERE run_id=composite_runs.id AND status='running')
-      `
-      )
-      .run(runId).changes
-    if (!restored) {
-      throw new AccessFailure(
-        'RUN_RECOVERY_REQUIRES_RECONCILIATION',
-        'precheck',
-        'interrupted run needs a satisfied wait and no unresolved running step'
-      )
-    }
-  }
-  const record = getCompositeVersion(existing.capabilityId, existing.capabilityVersion)
-  if (!record) throw new AccessFailure('VERSION_NOT_PUBLISHED', 'precheck', 'published-version')
+  if (existing.status === 'interrupted' && existing.errorCode !== 'HOST_RESTARTED')
+    throw new AccessFailure(
+      'RUN_RECOVERY_REQUIRES_RECONCILIATION', 'precheck', 'run has unresolved effects'
+    )
+  const record = getVerifiedCompositeVersion(existing.capabilityId, existing.capabilityVersion)
+  if (!record || record.contentHash !== existing.contentHash)
+    throw new AccessFailure('VERSION_NOT_PUBLISHED', 'precheck', 'published-version')
   const validation = validateCompositeManifest(record.manifest)
   if (!validation.ok) throw new AccessFailure('STORAGE_INCONSISTENT', 'read', 'manifest-invalid')
   const wait = getLatestCompositeRunWait(runId)
   if (!wait || wait.state !== 'satisfied')
-    throw new AccessFailure('RUN_NOT_WAITING', 'precheck', 'human wait is not satisfied')
+    throw new AccessFailure(
+      existing.status === 'interrupted' ? 'RUN_RECOVERY_REQUIRES_RECONCILIATION' : 'RUN_NOT_WAITING',
+      'precheck',
+      'human wait is not satisfied'
+    )
   const steps = getCompositeRun(runId)?.steps ?? []
   if (steps.some((step) => !['completed', 'skipped'].includes(step.status)))
     throw new AccessFailure(
@@ -366,8 +384,14 @@ export async function executeCompositeRunResumeOp(
     )
     .map((step) => step.stepKey)
   const humanSubmissions = getSatisfiedHumanSubmissions(runId)
+  if (wait.kind === 'human' && (!wait.stepKey || !Object.hasOwn(humanSubmissions, wait.stepKey)))
+    throw new AccessFailure(
+      'RUN_RECOVERY_REQUIRES_RECONCILIATION', 'precheck', 'human submission is not recoverable'
+    )
   const resolvedInputs = restoreCompositeInputs(existing.inputValues ?? {}, record.manifest)
   const canvasResume = Boolean(existing.instanceNodeId)
+  // The renderer claims the exact wait revision in one CAS. No intermediate waiting state.
+  ctx.bindReservation?.(runId, () => 0)
   try {
     await ctx.desktop.run({
       action: canvasResume ? 'resume-composite-canvas' : 'execute-composite-headless',
@@ -411,8 +435,13 @@ export async function executeCompositeRunResubmitOp(
   if (!existing) throw new AccessFailure('NOT_FOUND', 'read', 'composite-run')
   if (existing.status !== 'failed' && existing.status !== 'interrupted')
     throw new AccessFailure('RUN_NOT_RESUBMITTABLE', 'precheck', `status:${existing.status}`)
-  const record = getCompositeVersion(existing.capabilityId, existing.capabilityVersion)
-  if (!record) throw new AccessFailure('VERSION_NOT_PUBLISHED', 'precheck', 'published-version')
+  if (compositeCommandOwnerStopped(existing))
+    throw new AccessFailure('WAIT_CLOSED', 'precheck', 'parent run has ended')
+  const expected = compositeTerminalSnapshot(runId)
+  if (!expected) throw new AccessFailure('RUN_NOT_RESUBMITTABLE', 'precheck', 'state-race')
+  const record = getVerifiedCompositeVersion(existing.capabilityId, existing.capabilityVersion)
+  if (!record || record.contentHash !== existing.contentHash)
+    throw new AccessFailure('VERSION_NOT_PUBLISHED', 'precheck', 'published-version')
   const outputs = (
     (input.outputs ?? []) as Array<{
       portId: string
@@ -443,19 +472,17 @@ export async function executeCompositeRunResubmitOp(
       port.type === 'any' || port.type === kind || (port.type === 'text' && kind === 'markdown')
     if (!compatible)
       throw new AccessFailure('OUTPUT_TYPE_INVALID', 'precheck', `${entry.portId}:${port.type}`)
-    if (kind === 'json' && port.schemaRef) {
-      const validation = validateNodeSchema(port.schemaRef, entry.value.data)
-      if (!validation.ok)
-        throw new AccessFailure('OUTPUT_VALUE_INVALID', 'precheck', `${entry.portId}:schema`)
-    }
+    if (kind === 'json' && !validCompositeJson(port, entry.value.data))
+      throw new AccessFailure('OUTPUT_VALUE_INVALID', 'precheck', entry.portId + ':schema')
     outputValues[entry.portId] = entry.value
   }
+  const headless = existing.instanceNodeId === null && existing.parentRunId === null
   const decision = await requestHumanDecision({
     operation: 'composite.run.resubmit',
     desktop: ctx.desktop,
     projectId: existing.projectId,
     activeProjectId: ctx.activeProjectId(),
-    headless: existing.instanceNodeId === null && existing.parentRunId === null,
+    headless,
     prompt: {
       title: '外部 Agent 请求补交节点流输出',
       message: `外部 Agent 想为节点流「${record.manifest.name}」的运行 ${runId} 补交正式输出。只有你点「允许补交」才会生效。\\n\\n输出：${previewValue(outputValues)}`,
@@ -464,14 +491,21 @@ export async function executeCompositeRunResubmitOp(
     diagnostics
   })
   if (!decision.ok) throw new AccessFailure(decision.code, 'human-decision', decision.detail)
-  const changed = resubmitCompositeRun({
-    runId,
-    outputPorts: declared.map((port) => ({
-      portId: port.id,
-      kind: outputValues[port.id] ? (outputValues[port.id] as { kind: string }).kind : 'text'
-    })),
-    outputValues
-  })
+  if (!headless && ctx.activeProjectId() !== existing.projectId)
+    throw new AccessFailure('ACTIVE_PROJECT_REQUIRED', 'precheck', 'approval no longer refers to the active project')
+  const changed = getDb().transaction(() => {
+    if (compositeCommandOwnerStopped(existing))
+      throw new AccessFailure('WAIT_CLOSED', 'precheck', 'parent run has ended')
+    return resubmitCompositeRun({
+      runId,
+      expected,
+      outputPorts: declared.map((port) => ({
+        portId: port.id,
+        kind: outputValues[port.id] ? (outputValues[port.id] as { kind: string }).kind : 'text'
+      })),
+      outputValues
+    })
+  }).immediate()
   if (!changed) throw new AccessFailure('RUN_NOT_RESUBMITTABLE', 'precheck', 'state-race')
   return {
     runId,

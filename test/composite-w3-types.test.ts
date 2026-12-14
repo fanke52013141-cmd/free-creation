@@ -386,9 +386,22 @@ describe('W3 执行器写回与下游投影 · 媒体可消费', () => {
     expect(Object.keys(extra)).toEqual(['out-poster'])
   })
 
-  it('本次无任何公开输出时清空 nodeExtra', async () => {
+  it('本次无任何公开输出时显式覆盖 nodeExtra，旧产物不投影', async () => {
     const ctx = executorContext({ outputs: {} })
-    await compositeExecutor(ctx)
-    expect(vi.mocked(ctx.updateMeta).mock.calls[0][0].nodeExtra).toBeUndefined()
+    const result = await compositeExecutor(ctx)
+    expect(result.status).toBe('done')
+    const patch = vi.mocked(ctx.updateMeta).mock.calls[0][0]
+    expect(patch.nodeExtra).toBe('')
+    const prior = {
+      props: { config: JSON.stringify({ manifest: multiManifest() }) },
+      meta: {
+        nodeExtra: JSON.stringify({ 'out-caption': { kind: 'text', text: '上一轮文案' } }),
+        nodeRun: { runId: 'r1', status: 'success', startedAt: 1, inputs: {} }
+      }
+    }
+    expect(projectCompositeOutputs(prior)).toEqual({
+      'out-caption': { kind: 'text', text: '上一轮文案' }
+    })
+    expect(projectCompositeOutputs({ ...prior, meta: { ...prior.meta, ...patch } })).toEqual({})
   })
 })

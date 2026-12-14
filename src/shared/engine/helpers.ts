@@ -165,6 +165,8 @@ export interface ChatStreamProgress {
   images?: import('../types').ChatImageAttachment[]
 }
 
+export const CHAT_CANCEL_SETTLEMENT_MS = 3000
+
 /**
  * 发起一轮流式对话并等待完成；持有取消令牌，取消时主动 chatCancel。
  * 通过参数注入 GatewayClient，不再直接访问 window.api。
@@ -188,14 +190,21 @@ export function waitForChat(
     let bufferedChars = 0
     let done = false
     let stopRequested = false
-    const cancelTask = (): void => {
+    const cancelTask = (): Promise<unknown> | undefined => {
       if (!taskId || stopRequested) return
       stopRequested = true
-      void Promise.resolve().then(() => gateway.chatCancel(taskId)).catch(() => undefined)
+      return Promise.resolve().then(() => gateway.chatCancel(taskId)).catch(() => undefined)
     }
     let idle: ReturnType<typeof setTimeout>
-    const handles: { total?: ReturnType<typeof setTimeout>; cancel?: ReturnType<typeof setInterval>; off?: () => void } = {}
-    const finish = (error?: Error, cancel = false): void => {
+    let started = false
+    let settleStop: (() => void) | undefined
+    const handles: {
+      total?: ReturnType<typeof setTimeout>
+      cancel?: ReturnType<typeof setInterval>
+      off?: () => void
+      unsubscribe?: () => void
+    } = {}
+    const finish = (error?: Error, cancel = false, waitForLocalReceipt = false): void => {
       if (done) return
       done = true
       early.length = 0
@@ -203,7 +212,21 @@ export function waitForChat(
       clearTimeout(handles.total)
       clearInterval(handles.cancel)
       handles.off?.()
-      if (cancel) cancelTask()
+      handles.unsubscribe?.()
+      const cancellation = cancel ? cancelTask() : undefined
+      if (error && waitForLocalReceipt && started) {
+        // Do not lend this provider slot immediately while this request is still
+        // awaiting its task ID / local abort. A lost IPC reply cannot hold it
+        // forever; any ID that arrives after the bound still gets one abort.
+        const deadline = setTimeout(() => settleStop?.(), CHAT_CANCEL_SETTLEMENT_MS)
+        settleStop = () => {
+          clearTimeout(deadline)
+          settleStop = undefined
+          reject(error)
+        }
+        if (cancellation) void cancellation.then(() => settleStop?.())
+        return
+      }
       if (error) reject(error)
       else resolve(text)
     }
@@ -218,7 +241,7 @@ export function waitForChat(
     }
     const receive = (event: Event): void => {
       if (done || event.taskId !== taskId) return
-      if (signal.cancelled) return finish(new Error('已取消'), true)
+      if (signal.cancelled) return finish(new Error('已取消'), true, true)
       if (event.kind === 'chat-done') return finish()
       if (event.kind === 'chat-error') return finish(new Error(event.error))
       if (event.kind === 'chat-delta') text += event.text
@@ -244,22 +267,37 @@ export function waitForChat(
       early.push(event)
     })
     if (done) return handles.off()
+    const stop = (): void => finish(new Error('已取消'), true, true)
+    handles.unsubscribe = signal.onCancel?.(stop)
+    if (done) {
+      handles.unsubscribe?.()
+      return
+    }
     handles.cancel = setInterval(() => {
-      if (signal.cancelled) finish(new Error('已取消'), true)
+      if (signal.cancelled) stop()
     }, 400)
     handles.total = setTimeout(() => finish(new Error('对话等待超时'), true), 45 * 60_000)
     armIdle(true)
     const start = async (): Promise<void> => {
       try {
+        started = true
         const result = await gateway.chatStart(input)
-        if (!result.ok) return finish(new Error(result.error.message))
+        if (!result.ok) {
+          if (done) return settleStop?.()
+          return finish(new Error(result.error.message))
+        }
         taskId = result.data.taskId
-        if (done) return cancelTask()
-        if (signal.cancelled) return finish(new Error('已取消'), true)
+        if (done) {
+          const cancellation = cancelTask()
+          if (cancellation) void cancellation.then(() => settleStop?.())
+          return
+        }
+        if (signal.cancelled) return finish(new Error('已取消'), true, true)
         for (const event of early) receive(event)
         early.length = 0
       } catch (error) {
-        finish(error instanceof Error ? error : new Error(String(error)))
+        if (done) settleStop?.()
+        else finish(error instanceof Error ? error : new Error(String(error)))
       }
     }
     void start()

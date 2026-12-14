@@ -91,9 +91,9 @@ describe('composite executor（P2）', () => {
     })
     await compositeExecutor(ctx)
     expect(vi.mocked(ctx.runComposite).mock.calls[0]?.[0]).toMatchObject({
-      inputValues: { 'in-copy': { kind: 'text', text: '原文' } },
-      runId: 'outer-run'
+      inputValues: { 'in-copy': { kind: 'text', text: '原文' } }
     })
+    expect(vi.mocked(ctx.runComposite).mock.calls[0]?.[0]).not.toHaveProperty('runId')
   })
 
   it('公开媒体输出经 emitArtifact 落为独立资产节点（画布可见产物）', async () => {
@@ -184,7 +184,11 @@ describe('composite executor（P2）', () => {
       waiting: true,
       reason: '节点流等待人工任务「hn1」提交后续跑'
     })
-    expect(ctx.updateMeta).toHaveBeenCalledWith({ compositeRunId: 'composite-run-1' })
+    expect(ctx.updateMeta).toHaveBeenCalledWith(expect.objectContaining({
+      compositeRunId: 'composite-run-1',
+      compositePartial: '',
+      compositeWaiting: { runId: 'composite-run-1', stepKey: 'hn1' }
+    }))
     // 等待不是完成：不能写产物，也不能落成失败。
     expect(ctx.updateResult).not.toHaveBeenCalled()
   })

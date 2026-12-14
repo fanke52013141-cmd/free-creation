@@ -1,3 +1,4 @@
+import { HumanTaskNodeConfigSchema } from '../agent-flow/node-contracts'
 import type { CompositeManifest } from './manifest'
 
 type ManifestNode = CompositeManifest['graph']['nodes'][number]
@@ -8,7 +9,16 @@ export interface DerivedBoundary {
   outputs: CompositeManifest['outputs']
 }
 
-const OUTPUT_PRIORITY = ['image', 'video', 'audio', 'file', 'text', 'markdown', 'json'] as const
+const OUTPUT_PRIORITY: readonly string[] = [
+  'image',
+  'video',
+  'audio',
+  'file',
+  'text',
+  'markdown',
+  'json',
+  'any'
+]
 const INPUT_PRIORITY = [
   'text',
   'markdown',
@@ -45,6 +55,36 @@ export function primaryInputPort<T extends { dir: string; type: string; required
     return (port.required ? 0 : 1) * 100 + (typeRank < 0 ? 99 : typeRank)
   }
   return [...inputs].sort((a, b) => rank(a) - rank(b))[0]
+}
+
+type BoundaryPort = { id: string; dir: string; type: string }
+
+/** Static ports describe the capability, not every result a fixed configuration can produce. */
+export function compositeOutputCandidates<T extends BoundaryPort>(
+  nodeType: string,
+  config: string | undefined,
+  ports: readonly T[]
+): T[] {
+  const outputs = ports.filter((port) => port.dir === 'out' && OUTPUT_PRIORITY.includes(port.type))
+  if (nodeType !== 'human-task') return outputs
+  try {
+    const parsed = HumanTaskNodeConfigSchema.safeParse(JSON.parse(config || '{}'))
+    if (!parsed.success) return []
+    return outputs.filter((port) => port.id === `out-${parsed.data.outputType}`)
+  } catch {
+    return []
+  }
+}
+
+/** Media first; a genuine any output is a fallback, not an unknown type with rank -1. */
+export function primaryCompositeOutputPort<T extends BoundaryPort>(
+  nodeType: string,
+  config: string | undefined,
+  ports: readonly T[]
+): T | undefined {
+  return compositeOutputCandidates(nodeType, config, ports).sort(
+    (a, b) => OUTPUT_PRIORITY.indexOf(a.type) - OUTPUT_PRIORITY.indexOf(b.type)
+  )[0]
 }
 
 /**
@@ -91,10 +131,7 @@ export function deriveCompositeBoundary(manifest: CompositeManifest): DerivedBou
 
   for (const node of nodes as ManifestNode[]) {
     if (hasOutgoing.has(node.id)) continue
-    const ports = ((node.ports ?? []) as NodePort[]).filter((port) => port.dir === 'out')
-    const primary = [...ports].sort(
-      (a, b) => OUTPUT_PRIORITY.indexOf(a.type as never) - OUTPUT_PRIORITY.indexOf(b.type as never)
-    )[0]
+    const primary = primaryCompositeOutputPort(node.nodeType, node.config, node.ports ?? [])
     if (!primary) continue
     outputs.push({
       id: unique(`${node.id}-${primary.id}`, usedOutputIds),

@@ -1,5 +1,7 @@
 # Sprint 2：全节点协议与能力审计
 
+> **历史档案，不作为新开发依据。** 本页记录当次方案、指令或验收，文中的“现行”“下一步”和旧接口只对当时有效。新开发请看[节点流规范](./NODE_FLOW_SPEC.md)、[节点输入输出契约](./../NODE_CONTRACT_SPEC.md)及[本轮协议复核](./NODE_PROTOCOL_REVIEW_2026_12_14.md)。
+
 > 审计日期：2026-08-31
 > 本地基线：`f519ac3`（工作区干净、与 `origin/main` 同步）
 > 规范依据：[NODE_CONTRACT_SPEC.md](../NODE_CONTRACT_SPEC.md) v1.8

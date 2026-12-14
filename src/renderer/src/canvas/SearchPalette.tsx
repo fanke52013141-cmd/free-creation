@@ -189,18 +189,24 @@ function SearchPaletteInner({
       })
       .finally(onSourceSettled)
     const loadFlows = async (): Promise<void> => {
-      const result = await window.api.composite.search({ limit: 200 })
-      if (cancelled) return
-      if (!result.ok) {
-        finishFlows('failed')
-        return report('节点流')
+      const limit = 100
+      const byId = new Map<string, PublishedFlow>()
+      for (let offset = 0; !cancelled;) {
+        const result = await window.api.composite.search({ limit, offset })
+        if (cancelled) return
+        if (!result.ok) {
+          finishFlows('failed')
+          return report('节点流')
+        }
+        const priorSize = byId.size
+        for (const flow of result.data) byId.set(flow.id, {
+          id: flow.id, title: flow.name, tags: flow.tags ?? [], version: flow.latestVersion
+        })
+        if (result.data.length < limit || byId.size === priorSize) break
+        offset += result.data.length
       }
-      const entries = result.data.map((flow) => ({
-        id: flow.id,
-        title: flow.name,
-        tags: flow.tags ?? [],
-        version: flow.latestVersion
-      }))
+      if (cancelled) return
+      const entries = [...byId.values()]
       setFlows(entries)
       // Limit concurrent version reads when the workspace has many published flows.
       const indexed: PublishedFlow[] = []

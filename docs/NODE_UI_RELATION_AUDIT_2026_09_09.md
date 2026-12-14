@@ -1,5 +1,8 @@
 # 全节点 UI 与关系审查报告（2026-09-09）
 
+> status: historical
+> 当时的实施或验收记录，不授权沿用旧尺寸、标签或覆盖范围。现行规则见 [规范入口](./NODE_CANVAS_PRESENTATION_SPEC.md)。
+
 > 审查版本：`main` 工作区（2026-09-09 优化完成后复测），浏览器验收地址 `http://127.0.0.1:3123/`
 > 范围：23 个可创建 Active 节点；节点空态、默认尺寸、端口、动态高度、真实连线关系、输入读取路径和已有自动化覆盖。
 > 初检截图：本地 `artifacts/node-ui-audit-2026-09-09-final/`；复测截图：`artifacts/node-ui-audit-2026-09-09-postfix/`。均由 `scripts/audit-node-ui.cjs` 在隔离 browserMock 上逐节点创建和截取。该脚本不读写桌面项目。

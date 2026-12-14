@@ -1,3 +1,4 @@
+import type { CompositeRunReceiptQuery } from '../shared/engine/composite-run-contract'
 import { DiagnosticsProducer, newProducerId, newTraceId, newSpanId } from '../shared/observability'
 import type { LibraryCategory, SaveLibraryCategoryInput } from '../shared/library/blueprint'
 import type { CompositeValidationResult } from '../shared/composite/validate'
@@ -740,6 +741,7 @@ const api = {
       /** W4 失败定位：失败内部节点/端口 ID（只存 ID，不存正文）。 */
       failureNodeId?: string
       failurePortId?: string
+      failurePublicPortId?: string
       /** 已产生的公开输出端口（只记 portId/kind，不记正文）。 */
       outputPorts?: Array<{ portId: string; kind: string }>
       /** headless 执行的完整公开输出（按公开端口 ID 的 NodeValue）。 */
@@ -750,6 +752,7 @@ const api = {
       runId: string
       stepKey: string
       nodeType: string
+      inlineOutputType?: 'text' | 'json' | 'image' | 'video'
     }): Promise<IpcEnvelope<boolean>> => ipcRenderer.invoke(IPC.composite.runWait, input),
     runStepOutput: (input: {
       attemptId?: string
@@ -760,8 +763,8 @@ const api = {
       humanTask?: string
       nodeRun: unknown
     }): Promise<IpcEnvelope<boolean>> => ipcRenderer.invoke(IPC.composite.runStepOutput, input),
-    runGet: (runId: string): Promise<IpcEnvelope<unknown>> =>
-      ipcRenderer.invoke(IPC.composite.runGet, runId),
+    runGet: (input: string | CompositeRunReceiptQuery): Promise<IpcEnvelope<unknown>> =>
+      ipcRenderer.invoke(IPC.composite.runGet, input),
     runList: (input: { projectId: string; limit?: number }): Promise<IpcEnvelope<unknown>> =>
       ipcRenderer.invoke(IPC.composite.runList, input)
   },

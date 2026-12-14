@@ -148,6 +148,28 @@ const compositeCapabilityNode = (id: string): FlowGraph['nodes'][number] => ({
 })
 
 describe('BL-10 能力目录（节点注册表 + 已发布节点流）', () => {
+  it('保留旧目录条目，但内层固定摘要不符时不可编排；命中精确摘要后恢复可编排', () => {
+    const child = record()
+    const buildParent = (contentHash: string): CompositeVersionRecord => {
+      const capabilityId = 'parent-flow'
+      const parent = manifest({ capabilityId })
+      const call = parent.graph.nodes[0]
+      call.nodeType = 'composite'
+      call.contractVersion = 1
+      call.config = JSON.stringify({ ref: {
+        capabilityId: child.capabilityId, version: child.version, contentHash
+      } })
+      return { ...child, capabilityId, manifest: parent }
+    }
+    const ref = { kind: 'composite' as const, id: 'parent-flow', version: '1.0' }
+    const wrong = findCapability(buildCapabilityCatalog([child, buildParent('f'.repeat(64))]), ref)
+    expect(wrong?.agentSchedulable).toBe(false)
+    expect(wrong?.carrier).toBeUndefined()
+    expect(wrong?.reason).toContain(child.capabilityId)
+    expect(findCapability(buildCapabilityCatalog([child, buildParent(child.contentHash)]), ref))
+      .toMatchObject({ agentSchedulable: true, carrier: { type: 'composite' } })
+  })
+
   it('每个 Active 节点类型都有一条能力描述，契约版本与导出快照一致', () => {
     const descriptors = nodeCapabilityDescriptors()
     const byId = new Map(descriptors.map((descriptor) => [descriptor.capabilityRef.id, descriptor]))

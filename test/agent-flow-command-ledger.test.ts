@@ -1,4 +1,5 @@
-import type { CompositeManifest } from '../src/shared/composite/manifest'
+import { createHash } from 'node:crypto'
+import { canonicalCompositeJson, type CompositeManifest } from '../src/shared/composite/manifest'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import Database from 'better-sqlite3'
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync, unlinkSync, symlinkSync } from 'node:fs'
@@ -2703,7 +2704,7 @@ it('commits both public outputs of a pinned published node flow', () => {
   const manifest = compositeManifest()
   manifest.inputs[0].id = 'value'
   manifest.outputs.push({ ...manifest.outputs[0], id: 'second' })
-  const digest = 'a'.repeat(64)
+  const digest = createHash('sha256').update(canonicalCompositeJson(manifest)).digest('hex')
   f.db
     .prepare(
       "INSERT INTO composite_capabilities (id,name,description,tags,latest_version,archived,created_at,updated_at) VALUES (?,?,?,'[]',?,0,0,0)"
@@ -2836,7 +2837,7 @@ it('commits required composite material with a retained in-voice fixed input', (
       }
     ]
   })
-  const digest = 'b'.repeat(64)
+  const digest = createHash('sha256').update(canonicalCompositeJson(manifest)).digest('hex')
   f.db
     .prepare(
       "INSERT INTO composite_capabilities (id,name,description,tags,latest_version,archived,created_at,updated_at) VALUES (?,?,?,'[]',?,0,0,0)"

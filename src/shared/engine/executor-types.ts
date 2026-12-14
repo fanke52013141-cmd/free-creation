@@ -28,6 +28,7 @@ export interface NodeShape {
   }
   meta?: {
     nodeRun?: unknown
+    compositeResultStale?: boolean
     nodeResult?: string
     iterationCheckpoint?: unknown
     /**
@@ -72,6 +73,13 @@ export interface NodeMetaPatch {
   humanTaskPending?: string
   /** 节点流实例的真实子运行 ID，供运行步骤台账查询。 */
   compositeRunId?: string
+  /** 本次节点流部分完成的安全诊断，只存代码和定位。 */
+  compositePartial?: string
+  /** Outer node execution epoch whose details are displayed by this instance. */
+  compositeCanvasRunId?: string
+  /** Waiting presentation tracks the persisted composite ledger, not a generic skip. */
+  compositeWaiting?: { runId: string; stepKey: string } | false
+  compositeResultStale?: boolean
 }
 
 /** 运行控制信号。暂停在当前原子任务结束后生效；停止会解除暂停等待。 */
@@ -248,12 +256,17 @@ export interface ProducedArtifact {
 export interface NodeExecutionResult {
   status: 'done' | 'skipped' | 'failed'
   reason?: string
+  /** 用户取消不是一般缺席；节点流不能把该步骤记成可供下游执行的跳过。 */
+  cancelled?: true
+  /** fail-fast 已关闭提交闸门，此步骤未执行。 */
+  dispatchStopped?: true
   /** 节点流内部停在人工等待：不是完成，也不是普通 skipped。 */
   waiting?: boolean
   diagnosticPhase?: NodeExecutionPhase
   /** W4 失败定位：组合等嵌套执行失败时，可定位的内部节点/端口 ID（只存 ID）。 */
   failureNodeId?: string
   failurePortId?: string
+  failurePublicPortId?: string
   /** Materialize these validated document outputs as independent canvas result nodes. */
   artifactOutputPorts?: readonly string[]
 }

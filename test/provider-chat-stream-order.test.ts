@@ -1,7 +1,7 @@
 import { beforeEach, afterEach, it, expect, vi } from 'vitest'
 import type { GatewayClient } from '../src/shared/engine/gateway-client'
 import type { GatewayEvent } from '../src/shared/contracts'
-import { waitForChat } from '../src/shared/engine/helpers'
+import { CHAT_CANCEL_SETTLEMENT_MS, waitForChat } from '../src/shared/engine/helpers'
 
 beforeEach(() => vi.useFakeTimers())
 afterEach(() => vi.useRealTimers())
@@ -81,4 +81,34 @@ it('releases subscriptions after idle and hard time limits', async () => {
     expect(test.off).toHaveBeenCalledOnce()
     expect(vi.getTimerCount()).toBe(0)
   }
+})
+
+it('an explicit cancel keeps the local admission until a delayed start reply is settled', async () => {
+  const test = setup()
+  let settled = false
+  void test.pending.catch(() => {
+    settled = true
+  })
+  test.signal.cancelled = true
+  await vi.advanceTimersByTimeAsync(400)
+  expect(settled).toBe(false)
+  expect(test.off).toHaveBeenCalledOnce()
+  test.ack()
+  await expect(test.pending).rejects.toThrow('已取消')
+  expect(test.chatCancel.mock.calls).toEqual([['mine']])
+  expect(vi.getTimerCount()).toBe(0)
+})
+
+it('an unresolved cancel receipt cannot stall the provider slot forever; a late ID is still cancelled', async () => {
+  const test = setup()
+  const rejected = expect(test.pending).rejects.toThrow('已取消')
+  test.signal.cancelled = true
+  await vi.advanceTimersByTimeAsync(400 + CHAT_CANCEL_SETTLEMENT_MS)
+  await rejected
+  expect(test.chatCancel).not.toHaveBeenCalled()
+  test.ack()
+  await vi.advanceTimersByTimeAsync(0)
+  expect(test.chatCancel.mock.calls).toEqual([['mine']])
+  expect(test.off).toHaveBeenCalledOnce()
+  expect(vi.getTimerCount()).toBe(0)
 })

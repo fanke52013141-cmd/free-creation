@@ -290,7 +290,7 @@ export const ACCESS_ERROR_CATALOG: readonly { code: string; meaning: string; hin
     meaning: '同一幂等键被用于不同请求',
     hint: '每次新请求用新幂等键'
   },
-  { code: 'IDEMPOTENCY_EXPIRED', meaning: '幂等记录已过期', hint: '用新幂等键重试' },
+  { code: 'IDEMPOTENCY_EXPIRED', meaning: '幂等键已过期', hint: '先核对原任务与持久结果；只有确认过的新意图才使用新键，不盲目补发' },
   {
     code: 'OUTCOME_UNKNOWN',
     meaning: '已准入但结果未知（不能假定失败）',

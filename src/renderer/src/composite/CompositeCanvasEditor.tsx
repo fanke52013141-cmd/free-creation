@@ -665,6 +665,8 @@ export function CompositeCanvasEditor({
     manifest: CompositeManifest
     issues: string[]
     peeledShapes: TLShapeId[]
+    routedShapes: TLShapeId[]
+    inputPlanIssues: string[]
     notes: string[]
   } => {
     // 两个调用方（保存草稿/另存为新版本）都先判过 editor；base 为 null 只可能是条目，
@@ -677,7 +679,10 @@ export function CompositeCanvasEditor({
     const peeled = new Set(plan.peeledNodeIds)
     const peeledShapes = graph.nodes.filter((node) => peeled.has(internalIds.get(node.id) ?? node.id)).map((node) => node.id)
     const peeledShapeIds = new Set<string>(peeledShapes)
+    const routed = new Set(plan.routedNodeIds)
     const retainedNodes = graph.nodes.filter((node) => !peeledShapeIds.has(node.id))
+      .map((node) => routed.has(internalIds.get(node.id) ?? node.id)
+        ? { ...node, content: { kind: 'empty' as const } } : node)
     const result = buildCompositeManifestFromEditor({
       manifest: base,
       nodes: retainedNodes,
@@ -686,7 +691,8 @@ export function CompositeCanvasEditor({
       nextInternalId: () => `n-${crypto.randomUUID().slice(0, 8)}`,
       explicitInputs: inputs
     })
-    const nextIssues = result.issues.map((item) => `${item.path}: ${item.message}`)
+    const inputPlanIssues = plan.issues.map((item) => item.message)
+    const nextIssues = [...plan.issues, ...result.issues].map((item) => `${item.path}: ${item.message}`)
     const manifest = applyCompositeEditorPolicy(
       { ...result.manifest, version },
       policy
@@ -695,6 +701,8 @@ export function CompositeCanvasEditor({
       manifest,
       issues: nextIssues,
       peeledShapes: peeledShapes as TLShapeId[],
+      routedShapes: graph.nodes.filter((node) => routed.has(internalIds.get(node.id) ?? node.id)).map((node) => node.id as TLShapeId),
+      inputPlanIssues,
       notes: [...plan.warnings, ...result.notes]
     }
   }
@@ -705,6 +713,7 @@ export function CompositeCanvasEditor({
     setBusy(true)
     try {
       const built = buildManifest()
+      if (built.inputPlanIssues.length) throw new Error(built.inputPlanIssues.join('；'))
       // 草稿允许未接完的图，但结构必须可解析；可运行的完整校验留给另存为新版本。
       const saved = await window.api.composite.draftSave({
         manifest: built.manifest,
@@ -716,6 +725,10 @@ export function CompositeCanvasEditor({
       setBase(built.manifest)
       setIssues(built.notes)
       if (built.peeledShapes.length) editor.deleteShapes(built.peeledShapes)
+      if (built.routedShapes.length)
+        editor.updateShapes(built.routedShapes.map((id) => ({
+          id, type: 'node-card' as const, props: { text: '' }
+        })))
       setSaveGraph(null)
       setDirty(false)
       topNotice('草稿已保存，下次编辑会自动恢复')

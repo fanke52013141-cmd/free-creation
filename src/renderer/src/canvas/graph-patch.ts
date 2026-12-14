@@ -1,3 +1,4 @@
+import { isCompositeBindingBusy, planCompositeInstanceBinding } from '@shared/composite/instance-binding'
 import { ungroupCanvasShapes } from './stack-collapse'
 // 外部 graph.patch 的权威应用层（F2）。
 // main 做结构预检与准入；这里用与 GUI 完全相同的节点 Spec、端口规则和 createEdge
@@ -57,6 +58,7 @@ interface SimNode {
   config: string
   text: string
   exists: boolean
+  compositeBindingBusy?: boolean
   /** W3 引用形态：宿主解析发布仓库后缓存的固定版本快照（存 meta，不占 config 配额）。 */
   compositeManifest?: CompositeManifest
 }
@@ -167,6 +169,7 @@ export function planGraphPatch(
       config: card.props.config ?? '',
       text: card.props.text ?? '',
       exists: true,
+      compositeBindingBusy: card.props.nodeType === 'composite' && isCompositeBindingBusy(card),
       compositeManifest: (card.meta as Record<string, unknown> | undefined)?.compositeManifest as
         | CompositeManifest
         | undefined
@@ -297,6 +300,8 @@ export function planGraphPatch(
       const updateResolution = updateRef
         ? compositeResolutions?.[`node:${op.nodeId}`]
         : undefined
+      if (updateResolution && node.compositeBindingBusy)
+        return fail(index, 'RESOURCE_BUSY', 'composite-instance-running-or-waiting')
       if (updateRef && !updateResolution)
         return fail(index, 'COMPOSITE_REF_NOT_RESOLVED', `${updateRef.capabilityId}@${updateRef.version}`)
       let nextConfig = node.config
@@ -350,14 +355,14 @@ export function planGraphPatch(
           props.mediaPath = updateMedia.mediaPath
           props.mediaMime = updateMedia.mediaMime
         }
-        if (Object.keys(props).length) ed.updateShape({ id, type: 'node-card', props } as never)
         if (updateResolution) {
-          const current = ed.getShape(id)
-          ed.updateShape({
-            id,
-            type: 'node-card',
-            meta: { ...((current?.meta as Record<string, unknown>) ?? {}), compositeManifest: updateResolution.manifest }
-          } as never)
+          const current = ed.getShape<NodeCardShape>(id)
+          if (!current || isCompositeBindingBusy(current))
+            throw new Error('COMPOSITE_INSTANCE_BUSY')
+          const binding = planCompositeInstanceBinding(current, updateResolution.manifest, updateResolution.contentHash)
+          ed.updateShape({ id, type: 'node-card', props: { ...props, ...binding.props }, meta: binding.meta } as never)
+        } else if (Object.keys(props).length) {
+          ed.updateShape({ id, type: 'node-card', props } as never)
         }
         if (op.x !== undefined || op.y !== undefined) {
           const shape = ed.getShape(id)

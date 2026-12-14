@@ -13,11 +13,12 @@ const fixture = vi.hoisted(() => ({
 vi.mock('../src/main/store/db', () => ({ getDb: () => fixture.db }))
 vi.mock('../src/main/store/projects.repo', () => ({
   listProjects: () => fixture.projects.map((entry) => entry.meta),
-  openProject: (id: string) => fixture.projects.find((entry) => entry.meta.id === id)?.file ?? null
+  openProject: (id: string) => fixture.projects.find((entry) => entry.meta.id === id)?.file ?? null,
+  inspectProjectForCompositeMutation: (id: string) =>
+    fixture.projects.find((entry) => entry.meta.id === id)?.file ?? null
 }))
 
 import {
-  deleteCompositeCapability,
   getCompositeCapability,
   getCompositeDraft,
   getCompositeVersion,
@@ -307,14 +308,42 @@ describe('W3 删除保护 · 三入口同一实现', () => {
     expect(report).toEqual({ capabilityId: 'copy-polish', projectInstances: [], nestedVersions: [] })
   })
 
-  it('repo 层直接删除不做引用检查（保护在统一入口）', async () => {
+  it('历史 {ref: ...} 包装与普通引用共享删除保护，项目不可读则保留版本', async () => {
     const inner = textManifest('copy-polish', '文案整理')
-    await publishCompositeVersion(inner)
-    addProject('p1', '项目一', [instanceNode('shape:a', JSON.stringify({ manifest: inner }))])
-    // 仓库函数只负责事务删除；引用保护由 deleteCompositeCapabilityChecked 统一承担。
-    expect(deleteCompositeCapability('copy-polish')).toBe(true)
-    expect(getCompositeCapability('copy-polish')).toBeNull()
+    const { record } = await publishCompositeVersion(inner)
+    addProject('p1', '项目一', [
+      instanceNode('shape:inst', JSON.stringify({ ref: {
+        capabilityId: inner.capabilityId, version: inner.version, contentHash: record.contentHash
+      } }))
+    ])
+    expect(findCompositeReferences(inner.capabilityId).projectInstances).toMatchObject([
+      { projectId: 'p1', nodeId: 'shape:inst', version: '1.0' }
+    ])
+    expect(() => deleteCompositeCapabilityChecked(inner.capabilityId)).toThrowError(
+      expect.objectContaining({ code: 'CAPABILITY_IN_USE' })
+    )
+    fixture.projects[0].file = null as unknown as ProjectFile
+    expect(() => deleteCompositeCapabilityChecked(inner.capabilityId)).toThrowError(
+      expect.objectContaining({ code: 'STORAGE_INCONSISTENT', detail: 'project-unreadable' })
+    )
+    expect(getCompositeVersion(inner.capabilityId, inner.version)).toEqual(record)
   })
+
+  it('并发发布与物理删除不会留下已发布的父流引用悬空版本', async () => {
+    for (let i = 0; i < 8; i++) {
+      const inner = textManifest('copy-polish', '文案整理')
+      await publishCompositeVersion(inner)
+      const [parent, deleted] = await Promise.allSettled([
+        publishOuterWithNested(inner),
+        runCompositeOperation('composite.delete', { capabilityId: inner.capabilityId }, {})
+      ])
+      expect(parent.status).toBe('rejected')
+      expect(deleted.status).toBe('fulfilled')
+      expect(getCompositeVersion('title-polish', '1.0')).toBeNull()
+      expect(getCompositeVersion(inner.capabilityId, inner.version)).toBeNull()
+    }
+  })
+
 })
 
 describe('W3 归档 · 隐藏发现入口但绑定实例不受影响', () => {

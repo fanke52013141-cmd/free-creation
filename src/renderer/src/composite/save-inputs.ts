@@ -13,12 +13,12 @@ export function planSaveInputs(
   choices: SaveInputChoices,
   existing: readonly CompositeInput[] = []
 ): { plan: ReturnType<typeof defineCompositeInputs>; inputs: CompositeInput[] } {
-  const plan = defineCompositeInputs(graph, choices)
   const retained = existing.flatMap((input) => {
     const targets = input.targets.filter((target) => !choices.internalPortKeys?.includes(targetKey(target)))
     return targets.length ? [{ ...input, ...choices.overrides?.[`existing:${input.id}`], targets }] : []
   })
   const claimed = new Set(retained.flatMap((input) => input.targets.map(targetKey)))
+  const plan = defineCompositeInputs(graph, choices, claimed)
   const occupiedIds = new Set(existing.map((input) => input.id))
   const added = plan.inputs.flatMap((draft) => {
     const input = toCompositeInput(draft)

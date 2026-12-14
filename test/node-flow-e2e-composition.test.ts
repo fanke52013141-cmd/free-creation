@@ -38,13 +38,14 @@ beforeEach(() => {
 type LedgerCall = { op: string; payload: Record<string, unknown> }
 
 /** 台账桩：记录全部调用（runStart/runStep/runFinish…），支持登记已发布版本。 */
-function installLedger(): {
+function installLedger(maxReadsPerVersion = Number.POSITIVE_INFINITY): {
   calls: LedgerCall[]
   publish: (manifest: CompositeManifest, contentHash: string) => void
   restore: () => void
 } {
   const calls: LedgerCall[] = []
   const versions = new Map<string, { manifest: CompositeManifest; contentHash: string }>()
+  const readCounts = new Map<string, number>()
   const record =
     (op: string): ((payload: Record<string, unknown>) => Promise<{ ok: true; data: true }>) =>
     async (payload) => {
@@ -60,7 +61,10 @@ function installLedger(): {
       runFinish: record('runFinish'),
       versionGet: async (payload: { capabilityId: string; version: string }) => {
         calls.push({ op: 'versionGet', payload })
-        const hit = versions.get(`${payload.capabilityId}@${payload.version}`)
+        const key = `${payload.capabilityId}@${payload.version}`
+        const reads = (readCounts.get(key) ?? 0) + 1
+        readCounts.set(key, reads)
+        const hit = reads <= maxReadsPerVersion ? versions.get(key) : undefined
         return hit
           ? { ok: true, data: hit }
           : { ok: false, error: { code: 'COMPOSITE_VERSION_NOT_FOUND', message: '版本不存在' } }
@@ -479,10 +483,10 @@ describe('P2 · 串行组合（多节点依赖链）', () => {
         {
           id: 'result',
           label: '结果',
-          type: 'text',
+          type: 'image',
           required: true,
           cardinality: 'one',
-          source: { nodeId: 'n2', portId: 'out-item' }
+          source: { nodeId: 'n2', portId: 'out-image' }
         }
       ],
       graph: {
@@ -500,9 +504,10 @@ describe('P2 · 串行组合（多节点依赖链）', () => {
           },
           {
             id: 'n2',
-            nodeType: 'iterate',
+            // 使用受支持的必填输入节点验证 skipped 传播；迭代专用端口不允许封装。
+            nodeType: 'image-crop',
             contractVersion: 2,
-            title: '循环',
+            title: '裁剪',
             dx: 0,
             dy: 0,
             w: 340,
@@ -510,12 +515,12 @@ describe('P2 · 串行组合（多节点依赖链）', () => {
           }
         ],
         edges: [
-          { from: { nodeId: 'n1', portId: 'out-value' }, to: { nodeId: 'n2', portId: 'in-list' } }
+          { from: { nodeId: 'n1', portId: 'out-value' }, to: { nodeId: 'n2', portId: 'in-image' } }
         ]
       },
       dependencies: [
         { kind: 'node', id: 'processor', contractVersion: 1 },
-        { kind: 'node', id: 'iterate', contractVersion: 2 }
+        { kind: 'node', id: 'image-crop', contractVersion: 2 }
       ],
       executionPolicy: { maxConcurrency: 1 }
     }
@@ -835,7 +840,7 @@ describe('P4 · 子流即节点（封装后可被其他流调用）', () => {
   )
 
   it('三层嵌套：A→B→C 逐层贯通，输出仍按公开端口稳定投影', async () => {
-    const ledger = installLedger()
+    const ledger = installLedger(1)
     const inner = echoManifest()
     const hashInner = await compositeContentHash(inner)
     ledger.publish(inner, hashInner)
@@ -869,12 +874,79 @@ describe('P4 · 子流即节点（封装后可被其他流调用）', () => {
       const outcome = await runFlow(outer, inputMap([['msg', [textValue('三层穿透')]]]), ledger)
       expect(outcome.status).toBe('done')
       expect(outcome.outputs?.final).toEqual({ kind: 'text', text: '三层穿透' })
+      expect(ledger.calls.filter(({ op }) => op === 'versionGet')).toHaveLength(2)
       expect(useResourceQueue.getState().tasks).toHaveLength(0)
     } finally {
       ledger.restore()
       setResourceLimit('local', original)
     }
   })
+
+  it.each(['missing', 'wrong-content'] as const)(
+    '缺失或损坏的孙流（%s）在独立分支开始前结束整个运行',
+    async (mode) => {
+      const ledger = installLedger()
+      try {
+        const grandchild = echoManifest()
+        const hash = await compositeContentHash(grandchild)
+        if (mode === 'wrong-content') {
+          // 读取源携带原摘要，但正文已改变；不能仅比较返回的两个摘要字段。
+          ledger.publish({ ...grandchild, name: '不同快照' }, hash)
+        }
+        const child = nestedOuterManifest({ ...grandchild, contentHash: hash }, {
+          capabilityId: 'e2e-middle'
+        })
+        const childHash = await compositeContentHash(child)
+        ledger.publish(child, childHash)
+        const root = nestedOuterManifest({ ...child, contentHash: childHash }, {
+          capabilityId: 'e2e-top', childOutputPort: 'out-final'
+        })
+        root.executionPolicy = { maxConcurrency: 4 }
+        root.graph.nodes.unshift(textNode('independent', '不应执行'))
+        const result = await runFlow(root, inputMap([['msg', [textValue('闭包预检')]]]), ledger)
+        expect(result).toMatchObject({
+          status: 'failed', stepCount: 0,
+          failure: { code: 'COMPOSITE_REF_NOT_RESOLVED', phase: 'input', nodeId: 'c1' }
+        })
+        expect(ledger.calls.filter(({ op }) => op === 'runStep')).toHaveLength(0)
+        expect(finishCall(ledger.calls)).toMatchObject({
+          status: 'failed', errorCode: 'COMPOSITE_REF_NOT_RESOLVED', failureNodeId: 'c1'
+        })
+      } finally {
+        ledger.restore()
+      }
+    }
+  )
+
+  it.each([[5, 40], [25, 200]])(
+    '历史超预算节点流 %i 个子实例，额度 %i，0 内部步骤',
+    async (repeats, limit) => {
+      const ledger = installLedger()
+      try {
+        const child = echoManifest()
+        child.graph.nodes.push(...Array.from({ length: 7 }, (_, i) => textNode('extra-' + i, '样例')))
+        const hash = await compositeContentHash(child)
+        ledger.publish(child, hash)
+        const root = nestedOuterManifest({ ...child, contentHash: hash })
+        root.executionPolicy = { maxExpandedNodes: limit, maxConcurrency: 4 }
+        const prototype = root.graph.nodes[0]
+        for (let i = 2; i <= repeats; i++) {
+          const id = 'c' + i
+          root.graph.nodes.push({ ...prototype, id })
+          root.inputs[0].targets.push({ nodeId: id, portId: 'in-msg' })
+        }
+        const result = await runFlow(root, inputMap([['msg', [textValue('旧发布快照')]]]), ledger)
+        expect(result).toMatchObject({
+          status: 'failed', stepCount: 0,
+          failure: { code: 'EXPANSION_BUDGET_EXCEEDED', phase: 'runtime' }
+        })
+        expect(ledger.calls.filter(({ op }) => op === 'runStep')).toHaveLength(0)
+        expect(ledger.calls.filter(({ op }) => op === 'versionGet')).toHaveLength(1)
+      } finally {
+        ledger.restore()
+      }
+    }
+  )
 
   it('两个子流互相引用成环 → 运行期 RECURSIVE_COMPOSITE 守卫拒绝', async () => {
     const ledger = installLedger()

@@ -13,6 +13,7 @@ import {
   acquireNodeResource
 } from '@renderer/engine/resource-queue'
 import { getNodeType } from '@renderer/nodes/registry'
+import type { CompositeRunReceiptQuery, CompositeRunReceiptRead } from '@shared/engine/composite-run-contract'
 import {
   currentNodeFingerprint,
   successfulInputFingerprint
@@ -167,16 +168,35 @@ it.each(['runStart', 'runStep', 'runStepOutput', 'runFinish'])(
 )
 it('S11: 终态响应丢失但台账状态和输出均一致时只读核对，不再重复写入', async () => {
   const { editor } = composites(1)
-  let saved: Record<string, unknown> | undefined
+  let saved: { query: CompositeRunReceiptQuery; proof: CompositeRunReceiptRead } | undefined
   const { composite, calls } = ledger({
-    runFinish: (p: Record<string, unknown>) => {
-      saved = { ...p, id: p.runId }
+    runFinish: (p: {
+      runId: string; attemptId: string; status: string; outputValues?: unknown; errorCode?: string
+    }) => {
+      saved = {
+        query: { runId: p.runId, attemptId: p.attemptId },
+        proof: {
+          run: { id: p.runId, status: p.status, outputValues: p.outputValues ?? null, errorCode: p.errorCode ?? null },
+          step: null, checkpoint: null, wait: null
+        }
+      }
       throw new Error('lost response')
     }
   })
-  api({ composite: { ...composite, runGet: async () => ({ ok: true, data: { run: saved } }) } })
+  const runGet = vi.fn(async (query: CompositeRunReceiptQuery) => ({
+    ok: true,
+    data: saved?.query.runId === query.runId && saved.query.attemptId === query.attemptId
+      ? saved.proof
+      : null
+  }))
+  api({ composite: { ...composite, runGet } })
   expect((await runNodeManually(editor, 'p', [], 'parent0' as never)).status).toBe('done')
   expect(calls.filter(([name]) => name === 'runFinish')).toHaveLength(1)
+  expect(runGet).toHaveBeenCalledOnce()
+  expect(runGet).toHaveBeenCalledWith({
+    runId: saved?.query.runId,
+    attemptId: expect.any(String)
+  })
 })
 it('S05: 整图预检期间选区启动被互斥，唯一停止入口保持到运行结束', async () => {
   const config = {

@@ -274,6 +274,25 @@ export class LocalAccessService {
     let mutationLock: string | undefined
     let metadataCommitted = false
     let externalTaskId: string | undefined
+    // Bind the operation receipt and reservation before a renderer can produce any effect.
+    // A null reservation means the retry limit was reached and has no task identity to persist.
+    const bindCompositeReservation = (runId: string, reserve: () => number | null): number | null => {
+      const result = getDb().transaction(() => {
+        const reserved = reserve()
+        if (reserved === null) return null
+        const pending: AccessResponse = {
+          ...base, status: 'unknown',
+          error: { code: 'OUTCOME_UNKNOWN', phase: 'reconcile', retryable: false, taskId: runId }
+        }
+        const saved = getDb().prepare(
+          "UPDATE local_agent_operations SET receipt_json=? WHERE idempotency_key=? AND status='pending'"
+        ).run(JSON.stringify(pending), key)
+        if (saved.changes !== 1) throw new AccessFailure('STORAGE_UNAVAILABLE', 'receipt')
+        return reserved
+      }).immediate()
+      if (result !== null) externalTaskId = runId
+      return result
+    }
     const spanId = newSpanId()
     const diagnostic = (stage: string, code?: string, phase = 'dispatch'): void => {
       emitGatewayEvent(
@@ -499,11 +518,11 @@ export class LocalAccessService {
           state: after.status === 'running' ? 'running' : 'accepted'
         }
       } else if (operationId === 'composite.execute') {
-        result = await executeCompositeHeadlessOp(this.options, input)
+        result = await executeCompositeHeadlessOp({ ...this.options, bindReservation: bindCompositeReservation }, input)
       } else if (operationId === 'composite.execute.wait') {
         result = await waitCompositeHeadlessOp(input)
       } else if (operationId === 'composite.run.retry') {
-        result = await executeCompositeRunRetryOp(this.options, input)
+        result = await executeCompositeRunRetryOp({ ...this.options, bindReservation: bindCompositeReservation }, input)
       } else if (operationId === 'composite.run.resubmit') {
         result = await executeCompositeRunResubmitOp(this.options, input, {
           requestId: request.requestId,
@@ -517,7 +536,7 @@ export class LocalAccessService {
           spanId
         })
       } else if (operationId === 'composite.run.resume') {
-        result = await executeCompositeRunResumeOp(this.options, input)
+        result = await executeCompositeRunResumeOp({ ...this.options, bindReservation: bindCompositeReservation }, input)
       } else if (operationId === 'run.cancel') {
         const row = getExternalRun(input.taskId as string)
         if (!row || row.project_id !== id)

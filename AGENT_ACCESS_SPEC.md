@@ -1,32 +1,15 @@
 # 本地外部 Agent 接入规范
 
 > status: active
-> last-verified: 2026-12-13
-> baseline-commit: fa54dd7d
-> verification-evidence: [复核分工、证据与未通过项](docs/VERIFICATION_2026_12_13.md)
-> verification-scope: 文档与静态实现/既有测试证据核对；不代表全部运行路径或安装包验收
+> last-verified: 2026-12-14
+> baseline-commit: cdef32cc
+> verification-evidence: [本地外部接入现行入口与证据](docs/local-agent-access/README.md)
+> verification-scope: 源码和机器契约核对、开发阶段专项证据；不代表原生传输、安装包、正式授权或付费供应商全链路通过
 
-2026-11-07 接续：用户要求全软件 GUI 业务能力通过 CLI 与 MCP 等价调用。新增的
-[一致性规范](AGENT_PARITY_SPEC.md)、[完整开发计划](docs/local-agent-access/15-gui-cli-mcp-parity-plan.md)
-与[节点动作表](docs/local-agent-access/16-node-action-coverage.md)是当前完整目标及后续维护要求。
-本文保留早期 A0–A4 设计和历史范围；有冲突时以新一致性规范为准。
-
-**2026-11-26 规范审查校准（重要）**：
-- **操作清单的机器真值**是 [`docs/local-agent-access/generated/contracts.json`](docs/local-agent-access/generated/contracts.json)，运行时枚举以 `capability.list` 为准，由 `check-agent-access` 门禁把守；本文不手写当前操作数或节点数。
-- **headless 节点流六操作已登记进 Registry 并有验收**（2026-11-12 起）：`composite.execute`（含 `confirmCost` 计费确认门）、`composite.execute.wait`、`composite.run.retry`、`composite.run.submitHuman`、`composite.run.resume`、`composite.run.resubmit`。键约定：inputs 按完整公开端口 ID（`in-<id>`）喂值；outputs / outputValues / resubmit 统一以 **`out-<id>`** 为键，旧裸 id 仅读取兼容。执行语义不经过 `graph.patch + node.execute`；其中 `composite.run.submitHuman` / `composite.run.resubmit` 属于人工决定，要求目标项目在桌面打开并人工确认，其余 headless 操作仍可无画布实例。
-- **已实现的外部主路径**包括：`project.import` / `project.importStructure` / `library.import` / `library.export`、统一 Registry / Dispatcher、CLI 与 MCP stdio/SSE 传输、`graph.patch`、`node.execute`、`flowStateMachine.submitEvent`（外部人工事件需桌面确认）/ `flowStateMachine.get`。应用 REST HTTP API 仍未实现，也不是本目标前提。
-- **MCP 注解口径**：`readOnlyHint / destructiveHint / idempotentHint / openWorldHint` 由 `OperationSpec` 逐操作如实派生并经 `validateAccessRegistry()` 校验不变量——`read` 操作必为 `idempotent: true, destructive: false, cost: 'none'`；`export` 操作不覆盖现有文件，必为 `destructive: false`；`delete` 操作必为 `destructive: true`；`write / execute` 仅在涉及物理删除、丢弃、中止、退出登录、归档或不可逆覆盖历史时标 `destructive: true`，常规新建/保存/重命名/可撤销编辑标 `false`（计费与联网风险由 `cost` 和 `openWorld` 独立表达，避免客户端对常规编辑产生确认麻木）。写操作请求级去重统一通过 `idempotencyKey` 保障。
-- 本文“仍待开发”的历史段落不能覆盖后续交付；当前可调用集合与限制以机器契约、交付台账和实际测试为准。
-
-日期：2026-10-24。适用：Canvas Studio 本地单用户 Electron 软件。
-
-A1.1接续：项目打开、名称更新及活动画布保存/导出采用桌面握手，最新实际实现/验证见[接续台账](docs/local-agent-access/06-a1-1-desktop-projects.md)。本规范的未实施历史描述不能替代该台账。
-
-**本文件规定完整设计目标，不代表全部接口、门禁或节点适配已经实现。** 按 [实施计划](docs/local-agent-access/04-implementation-plan.md) 逐包交付，真实状态以交付台账为准；不得直接恢复旧 CLI/MCP/headless 代码。
-
-2026-10-24 接续：用户已授权先实现A0+A1最小纵向包；[实际交付与使用边界](docs/local-agent-access/05-a0-a1-minimal-delivery.md)优先于本文件历史现状描述。本规范仍是完整目标，不能将最小包等同全部A0/A1或全部节点支持。
-
-“必须 / 禁止”为方案生效后的强制要求；“建议”为可调整的实现选择。人工审查要求与自动检查的实际落地状态必须分开报告。
+本规范定义本地外部接入的协议和安全边界；[三入口一致性规范](AGENT_PARITY_SPEC.md) 定义必须同步维护和验收的业务范围，两者不替代[调用指南](docs/local-agent-access/EXTERNAL_AGENT_SKILL.md)。
+- **运行时**：在目标应用实例以 `capability.list` 发现 Registry 操作，`node.type.list` / `node.type.get` 查节点契约；开通、在线、授权、已发布版本和依赖由实际调用校验。
+- **静态**：本提交的[生成机器契约](docs/local-agent-access/generated/contracts.json)锁定操作、节点、版本和 Schema；[动作覆盖映射](docs/local-agent-access/action-coverage.json)与[生成动作清单](docs/local-agent-access/generated/action-inventory.json)保证审查分母，不是通过数量。历史 A0–A4 计划、交付台账和旧 CLI/MCP 下线记录不覆盖现行契约。
+- **证据**：服务级、真实协议、原生桌面、安装/权限、真实供应商分开记录；以[入口和状态地图](docs/local-agent-access/README.md)所列证据为准，不以登记或测试数量宣称全部运行通过。
 
 ## 1. 目标、范围与名词
 
@@ -55,19 +38,19 @@ A1.1接续：项目打开、名称更新及活动画布保存/导出采用桌面
 | 已有节点契约、共享 executor、各类型输出投影                    | [节点规范](NODE_CONTRACT_SPEC.md)、[执行上下文](src/shared/engine/executor-types.ts)、[执行器表](src/shared/engine/executors/index.ts)                    | 外部调用必须复用契约与输出投影                       |
 | 项目操作已有 main IPC/repo，导出 IPC 带文件对话框              | [项目 IPC](src/main/ipc/project.ipc.ts)、[项目仓库](src/main/store/projects.repo.ts)、[传输实现](src/main/store/transfer.ts)                              | 抽出公共业务入口，交互式对话框由 UI 适配器处理       |
 | 内部 Flow 命令已有账本、租约、语义修订及 unknown 恢复          | [命令契约](src/shared/agent-flow/commands.ts)、[命令账本](src/main/agent-flow/command-ledger.ts)、[桌面桥](src/main/ipc/flow-commands.ipc.ts)             | 扩展准入，不绕过账本或假造回执                       |
-| 普通执行仍依赖桌面运行宿主，main 账本不是通用节点运行器        | [桌面桥](src/main/ipc/flow-commands.ipc.ts)、[命令账本](src/main/agent-flow/command-ledger.ts)                                                            | 首版要求应用和执行宿主可用，不声称纯 headless        |
-| 内部普通 target adapter 覆盖部分类型，另有 Agent/审核专用协议 | [目标适配器](src/shared/agent-flow/video-adapter.ts)、[协同规范](docs/canvas-agent-flow/05-node-coordination-standard.md)                                 | 有 executor 不等于可被 Agent 自动协调                |
+| 普通执行仍依赖桌面运行宿主，main 账本不是通用节点运行器        | [桌面桥](src/main/ipc/flow-commands.ipc.ts)、[命令账本](src/main/agent-flow/command-ledger.ts)                                                            | 应用及其执行宿主仍须可用；独立节点流无需活动画布        |
+| 内部普通 target adapter 覆盖部分类型，另有 Agent/审核专用协议 | [目标适配器](src/shared/agent-flow/video-adapter.ts)、[协同规范](docs/AGENT_FLOW_SPEC.md)                                 | 有 executor 不等于可被 Agent 自动协调                |
 | 旧外部接口已撤下，曾发生配置、输出、正文、取消和多路输入不一致 | [历史审查 F05–F09](docs/HANDOFF_2026_09_15_CODE_REVIEW.md)                                                                                                | 历史代码不作恢复基线，必须有桌面与外部入口一致性验收 |
 
-部分旧文档开头的“尚未实现”和源码中的 headless 注释早于后续实现，不能作为当前支持状态的唯一证据。当前内部交付证据参见[开发台账](docs/canvas-agent-flow/archive/08-development-ledger.md)和[后续完成计划](docs/canvas-agent-flow/archive/38-agent-completion-plan.md)。2026-11-26 只做静态文档核对，没有重新运行这些历史验收。
+历史“尚未实现”说明不能覆盖现行 Registry；旧交付证据只代表对应提交和环境。当前内部业务按 [Agent Flow 规范](docs/AGENT_FLOW_SPEC.md) 区分登记、编排准入和实际交付。
 
 ## 3. 总体架构：一份业务契约，多个薄入口
 
 ```text
 外部 Agent / 本地脚本
-    ├─ MCP stdio 适配器 ─┐
-    ├─ CLI JSON 适配器 ──┼─ 本地连接边界 ─ 统一 Operation Registry / Dispatcher
-    └─ 可选 HTTP API ────┘                         │
+    ├─ MCP stdio / SSE 适配器 ─┐
+    └─ CLI JSON 适配器 ────────┴─ 本地连接边界 ─ 统一 Operation Registry / Dispatcher
+                                                  │
 桌面 UI ─ 现有 IPC 适配器 ────────────────────────┤
                                                ├─ 项目 / 资源库 / 导出公共服务
                                                ├─ 画布图操作服务
@@ -93,37 +76,34 @@ A1.1接续：项目打开、名称更新及活动画布保存/导出采用桌面
 
 ### 3.2 桌面驻留与本地连接
 
-- 首版以应用正在运行、对应项目运行宿主可用为前提。未运行返回 `APP_NOT_RUNNING`；宿主未就绪返回 `HOST_NOT_READY`，不能由适配器自行接管执行。
-- CLI 可提供显式启动选项，启动同一安装版本的应用，再等待就绪；默认不因为一次查询隐式打开项目窗口。后台驻留模式在独立验收之前不列为支持。
-- 每个项目同一时刻只有一个图写入/执行拥有者；切换、关闭、重载项目必须与命令占用协调。运行中的项目不能被另一客户端悄悄替换。
-- Windows 优先建议本机命名管道连接 CLI/MCP 代理与应用；其他平台采用等价的本机 socket。实施阶段核验打包与账户隔离能力后锁定。IPC framing 与凭据验证属于内部连接协议，不等于直接对外暴露 Electron IPC。
-- 连接必须绑定 `instanceId/dataStoreId/appVersion`。存在多个隔离实例时要求显式选择；不能默认连接“最近打开的项目库”。
-- 客户端退出只关闭客户端连接；不得顺带终止用户的软件。应用关闭时，已受理业务任务按账本处理，不能将断线伪装成取消或成功。
+- 应用需显式启用本地接入（以 `--local-agent-access` 启动），客户端使用与应用相同的数据目录。CLI/MCP 不隐式启动应用、替代桌面宿主或默认选择最近打开的项目。未连到已启用的应用时可返回 `APP_NOT_RUNNING`，宿主或目标画布不可用时以操作的阶段错误为准。
+- Windows 本机命名管道、其他平台本机 Unix socket 承载内部 framing 和连接鉴权，不直接对外暴露 Electron IPC。描述文件绑定 `instanceId / dataStoreId / appVersion`，凭据限于本地账户，不发到其它进程/服务器或日志。运行实例识别与公共查询用 `app.status`，实例的数据目录可显式指定。
+- 同项目写入/执行服从权威宿主的占用检查；不同项目能否并行，取决于操作、宿主和配额，不承诺所有写握手并发。普通画布业务需要指定项目；已发布的独立节点流可无活动项目执行，但依然使用应用宿主。
+- 客户端退出只关闭连接；请求发出后断开可能是 `OUTCOME_UNKNOWN`，不是取消、失败无副作用或成功。
 
-### 3.3 三种入口的顺序
+### 3.3 入口和传输
 
-| 入口          | 定位                       | 建议交付顺序               | 要求                                                               |
-| ------------- | -------------------------- | -------------------------- | ------------------------------------------------------------------ |
-| MCP stdio     | 本机 Agent 发现和调用能力  | A1 与 CLI 共用首条用户路径 | 标准 SDK；stdout 只写 MCP 消息；不承载业务实现                     |
-| CLI           | 本机脚本、调试、可重复验收 | A1                         | JSON 输出、稳定退出码、`--input-file` 输入、可等待任务；stdin 输入尚未实现 |
-| 本地 HTTP API | 需要 HTTP 的本机工具       | A4 可选                    | 仅 loopback、随机凭据、来源/Host 校验、请求限额；复用相同 Registry |
+| 入口 | 当前实现 | 使用边界 |
+| --- | --- | --- |
+| CLI | 层级命令或稳定 operation ID，`--input-file` 或有界 stdin | stdout 输出一个 JSON 回执；退出码 0 表示本次操作完成/受理，2 失败，3 结果未知。 |
+| MCP stdio | 默认 `core` 近端工具 + 渐进发现；可选 `full` | stdout 仅写 MCP 消息；`core` 未直出的操作仍可查询及按 ID 调用。 |
+| MCP SSE | 显式 `--transport sse`，仅 loopback | 使用本进程生成的 Bearer 凭据，经同一本机应用连接执行业务。不是 Streamable HTTP，也不是 REST。 |
+| 应用 REST / Streamable HTTP | 未提供 | 不是三入口一致性的前提，不从 SSE 的 HTTP 接口推知支持。 |
 
-API 首先指稳定的应用操作契约，不要求第一阶段就开放 HTTP 监听。MCP 的 Streamable HTTP 与应用 REST API 是不同协议，只有明确需要时才增加对应适配器，不能混用。
-
-MCP 协议版本和 SDK 必须锁定并建立客户端兼容表。2026-10-24 核对的官方当前版本为 `2026-07-28`；旧版 `2025-11-25` 及更早版本存在不同连接/握手语义。是否提供兼容层由实际目标客户端验证决定，不能仅安装“最新 SDK”就宣称兼容。官方依据见 §11。
+SDK 版本由依赖与锁文件确定，协议版本在 MCP 初始化时协商。`tools/list` 是当前 profile 的工具呈现，不等于全部操作、桌面授权或端到端兼容证明。实际启用和交互例子见[调用指南](docs/local-agent-access/EXTERNAL_AGENT_SKILL.md)，验收边界见[入口与证据](docs/local-agent-access/README.md)。
 
 ## 4. 统一操作与节点能力声明
 
 ### 4.1 OperationSpec（基础结构已实现，元数据尚未全覆盖）
 
-每个对外操作必须注册唯一声明。当前 Registry 已提供操作身份、版本、严格输入/输出 Schema、效果、前置条件、幂等/并发与暴露信息；`executionMode`、`resultPolicy`、完整 `diagnostics`、`evidence`、`status`、`owner` 等仍是规范要求，不能据本文认定已全部机器化。目标全集如下：
+每个对外操作必须注册唯一声明。已生成的字段、版本及 Schema 以[机器契约](docs/local-agent-access/generated/contracts.json)为准。`executionMode`、`resultPolicy`、完整 `diagnostics`、`evidence`、`status`、`owner` 等是维护要求，不能据此认定已全部机器化。MCP 的 readOnly / destructive / idempotent / openWorld 提示由已注册操作派生；读操作不计费、不破坏，删除报破坏，导出不覆盖文件。联网、费用、确认和请求去重各有独立含义，提示不能替代门禁。目标全集如下：
 
 | 字段                             | 语义                                               |
 | -------------------------------- | -------------------------------------------------- |
 | `operationId / operationVersion` | 稳定业务 ID 与独立接口版本，如 `project.export@1`  |
 | `inputSchema / outputSchema`     | 严格输入、输出 Schema；拒绝未声明字段和原型污染键  |
 | `handler`                        | 指向唯一公共业务实现；适配器不得注册另一份同名业务 |
-| `effect`                         | read / write / execute / export / destructive      |
+| `effect`                         | read / write / execute / export / delete；`destructive` 独立标注      |
 | `preconditions`                  | 宿主、项目、版本、模型能力、审核和占用要求         |
 | `idempotency / concurrency`      | 幂等边界、作用域、写范围及冲突处理                 |
 | `executionMode`                  | 同步或持久任务；可取消、可核对、可恢复的实际能力   |
@@ -132,7 +112,7 @@ MCP 协议版本和 SDK 必须锁定并建立客户端兼容表。2026-10-24 核
 | `exposure`                       | UI/CLI/MCP/HTTP 是否开放及未开放原因               |
 | `tests / status / owner`         | 证据、状态、维护模块；不把计划当通过               |
 
-Registry 是 Schema、CLI 参数描述、MCP 工具描述、HTTP 契约与覆盖报告的公共来源。可生成的内容必须生成；节点私有配置不能靠手写多份参数表长期维护。
+Registry 是 Schema、CLI 参数、MCP 工具描述与覆盖报告的公共来源；将来新增传输也须使用它。可生成的内容必须生成；节点私有配置不能靠手写多份参数表长期维护。
 
 节点契约已生成到 shared，renderer 的 `NodeTypeSpec` 复用并补充 UI 呈现；main、外部目录与能力目录从同一机器契约生成。禁止为方便接入将 React/Editor/DOM 依赖带入 main，也不能再手抄一份端口。
 
@@ -158,48 +138,39 @@ MCP 工具名可以将点号映射为下划线；CLI 映射为层级命令。映
 
 ### 5.1 统一请求上下文
 
-- 客户端传业务参数、操作版本、`requestId`；写/执行/导出/删除还必须传 `idempotencyKey`。
-- 所有项目内操作显式指定 `projectId`；禁止依赖 UI 当前项目隐式决定写入对象。
-- 写图操作携带 `expectedGraphVersion`；节点执行/控制操作携带适用的 `expectedSemanticRevision`、契约版本和固定输入引用。两个版本的含义不同，不能互换或统一成一个含糊的 version。
-- 服务端生成/验证 trace/span，绑定可信本地连接主体和来源。不能相信客户端自报“人工”“内部管理员”或伪造业务终态。
-- `timeoutMs` 仅限制本次等待；业务任务是否取消由单独的取消请求决定。
+- CLI 和 MCP 工具参数使用严格对象 `{input, requestId?, idempotencyKey?}`，非只读请求顶层必带 `idempotencyKey`。未给 `requestId` 由入口生成；主机连接信封另带 `apiVersion` / `operationVersion`、目标数据仓和来源标识，不要把这些字段塞进工具业务对象。当前薄适配器使用本构建约定的协议/操作版本。
+- 项目内操作按 Schema 明确 `projectId`、节点、权限和预期修订；纯独立节点流由固定能力引用定位，没有项目参数。不得依赖 UI 当前项目隐式决定写入对象。
+- 图版本、语义修订、固定节点契约版本、节点流发布版本和人工等待修订是不同事实；按对应操作 Schema 提交，不猜值、不互换。
+- `timeoutMs` 仅限制本次等待；服务端关联 trace/span 和可信本地连接。客户端不能自报人工权威，或直接设置业务终态。
 
 | 版本/确认字段              | 适用操作                                                                   | 不能替代什么                                                                    |
 | -------------------------- | -------------------------------------------------------------------------- | ------------------------------------------------------------------------------- |
 | `expectedGraphVersion`     | graph/node写入、保存、复制、导出源版本；重命名/删除使用仓库权威修订        | 不能替代执行语义修订；元数据若未推进现有graphVersion，须补独立CAS修订并公开含义 |
 | `expectedSemanticRevision` | 节点执行、Flow命令准入及语义冲突检查                                       | 不能代替磁盘保存成功，也不能用相机/摆放版本推算                                 |
-| `taskWaitRevision`         | 等待选择、resume、人工/AI继续的乐观核对                                    | 不能用最初提交时的项目版本代替                                                  |
+| `expectedWaitRevision` 等   | 等待选择、resume、人工/AI继续的乐观核对                                    | 不能用最初提交时的项目版本代替                                                  |
 | `impactToken`              | 删除等明确破坏性操作，绑定实例、目标ID、源修订、影响摘要、有效期与调用主体 | 不是幂等键，也不是人工授权凭据；真实人工门禁另由可信宿主确认                    |
 
-`project.rename/delete/export` 的具体CAS读取/推进规则必须在A0定义、A1测试；不能因为现有rename函数没有CAS就宣称已支持并发安全。调用方不提供猜测版本，先查询权威修订或操作预检。
+对重命名、删除和导出，先查操作的权威修订或预检，不从旧版计划推定并发保证、可用版本字段或许可。
 
 ### 5.2 统一响应
 
-所有入口返回同一业务传输信封（`AccessResponse`）：`apiVersion / requestId / traceId / operationId / status / data / error`（写操作另回传 `idempotencyKey`、提交版本与 `saved` 事实）。MCP 外层仍遵守其协议结果格式；HTTP 状态码和 CLI 退出码只是映射，不代替业务结果。
+CLI/MCP 的业务信封为 `AccessResponse`：`apiVersion / requestId / traceId / operationId / status / data / error`，非只读操作有幂等回执。GUI IPC 由自身 `ok/data/error` 信封包裹同一业务事实，不要求外层 JSON 一样。MCP 的协议结果含 `structuredContent`（以及文本兼容载荷）；协议成功、退出码或连接成功均不能代替运行载荷。
 
-现行传输层 `AccessResponse.status` 固定为三态：`completed | failed | unknown`（`completed` 表示本次命令已按契约完成或持久受理）；长任务的细粒度运行状态（`ready / running / waiting / blocked / completed / failed / cancelled`）位于 `run.get`、`run.wait`、`flowAgent.inspect` 等任务载荷中，不混入外层传输信封。
+外层只有 `completed | failed | unknown`。提交长任务时 `completed` 只表示命令受理或完成了该操作；读取命令完成不代表读取到的任务成功。任务状态由各操作的 `data` 报告。失败以稳定的 `error.code / error.phase / error.retryable` 判断；`taskId`、当前图版本、安全详情等字段按需返回。传输正常而任务失败时，读取调用仍可 `completed`，任务失败阶段/端口以载荷的结构化字段为准。
 
-`waiting/blocked/unknown` 必须带稳定 `stateReason`、有限枚举 `allowedActions`、适用的当前图/语义/等待修订和 `reconcileRequired`。无权限或不适用的动作不能出现在列表中；`HUMAN_REQUIRED` 不因客户端传入 `confirmed=true` 就解除。
-
-失败的 `error` 至少给出稳定 `code`、`phase`、安全摘要、`retryable` 和适用的当前版本。不能以中文文案作为机器协议，不能返回原始异常、请求或供应商响应。
-
-最低错误集合（新规范目标，并非当前已有）：
-
-`APP_NOT_RUNNING / HOST_NOT_READY / INSTANCE_MISMATCH / UNSUPPORTED_OPERATION / UNSUPPORTED_CONTRACT / INVALID_INPUT / NOT_FOUND / REVISION_CONFLICT / RESOURCE_BUSY / IDEMPOTENCY_CONFLICT / IDEMPOTENCY_EXPIRED / MODEL_UNAVAILABLE / HUMAN_REQUIRED / OUTCOME_UNKNOWN / CANCEL_NOT_CONFIRMED / EXPORT_INCOMPLETE / PATH_NOT_ALLOWED`。
-
-现有 Flow 错误码保留可追溯映射，不能吞掉根因。`retryable=true` 只表示满足规定条件后可重试，不能指导 Agent 对有未知副作用的操作直接重发。
+结构化等待原因、可用动作、修订和核对提示应由有该状态的操作明示，不假定每种任务存在统一字段名。不要解析中文，也不要把 `HUMAN_REQUIRED`、占用或 `unknown` 当成无条件重试许可。客户端只应解析有声明的字段与枚举，对未来可选字段保持容忍。
 
 ### 5.3 幂等与并发
 
 1. 幂等记录必须先于副作用持久化，绑定数据实例、操作、目标项目、规范化意图及操作版本；规范化不得把敏感正文写进诊断日志。
 2. 同一 key、同一意图返回原任务/原结果；同一 key、不同意图拒绝。MCP 和 CLI 使用同一 key 时也必须去重。
 3. 先预留稳定 projectId/commandId 等业务身份，提交时与业务事实关联。断电后如无法判定是否生效，标记 unknown，不能因记录不完整重建一个新操作。
-4. 幂等记录保留期、任务/删除墓碑及过期行为必须在 A0 锁定。默认建议完整回执至少 30 天；过期 key 返回 `IDEMPOTENCY_EXPIRED`，不得静默当新请求；新意图必须使用新 key。
+4. 现行使用 13 位毫秒时间戳加小写 UUIDv4；建议由 CLI 的 `key` 生成。服务按键中的时间戳拒绝超过 30 天的旧键（`IDEMPOTENCY_EXPIRED`）或超出 5 分钟未来偏差的键。失效不证明旧业务没发生，不能自动改键重发；确认原意图结算后，真正的新意图才使用新键。
 5. 幂等只防重复，不代替 expected revision；写冲突返回当前版本，Agent 重新读取后生成新意图。
 6. 图写入与现有 UI 自动保存共用写入协调器，保留尚未保存的用户改动。禁止“外部打开磁盘快照后全量覆盖”在线画布。
 7. 批量图修改预检全部 action、Schema、连线及限制后原子提交；任何一项失败不留下半张图。模型调用不属于数据库原子事务，不承诺批量生成可整体回滚。
 
-幂等key需绑定可验证的有效期/服务端操作票据，或保留足够的拒绝元信息；不得在删除完整回执后把旧key重新当新请求。具体保留上限和过期识别机制在A0落地，不承诺无限保存完整结果。
+当前键的登记、重放和有效期见[服务](src/main/agent-access/service.ts)。同一数据仓范围内，CLI、MCP 不按客户端名各生成一份副作用；收到 `OUTCOME_UNKNOWN` 时用相同键和相同规范化意图查回执，尽量按返回的执行身份只读对账。未查清之前不以新键重新触发。
 
 ### 5.4 何时算完成
 
@@ -209,24 +180,16 @@ MCP 工具名可以将点号映射为下划线；CLI 映射为层级命令。映
 
 ## 6. 运行、等待、取消与恢复
 
-| 操作族                                                    | 唯一职责与主身份                                                                                |
-| --------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
-| `node.execute`                                            | 提交普通节点执行，返回持久业务 `taskId`                                                         |
-| `run.get/list/wait/cancel/reconcile`、适用的 `run.resume` | 对已存在的业务 `taskId` 查询/等待/取消/核对/继续；关联内部runId、commandId与upstreamTaskId      |
-| `flow.start/get/stop/resume/reconcile`                    | 内部Agent Flow的控制操作，绑定真实主控节点/Flow任务和范围；复用其子任务事实，不新建同义任务账本 |
-| `review.get/continue`                                     | 读取审核事实或提交协议允许的AI继续；不替代人工确认                                              |
+| 业务入口 | 身份与查询路径 |
+| --- | --- |
+| 普通画布 `node.execute` | 返回 `taskId`；依 schema 使用 `run.get` / `run.wait` 查询，`output.get` 读取正式结果；取消/核对操作按适用的 `run.*` 声明。 |
+| 已发布的独立 `composite.execute` | 指定能力及发布版本；须显式 `confirmCost:true`，返回独立 `runId`。使用 `composite.execute.wait` / `composite.run.get`，不转用普通节点任务号或 `output.get`。 |
+| 画布上声明的 Agent Flow | 对应的 `flowAgent.*` / `flowRun.*` 等，遵守[协同规范](docs/AGENT_FLOW_SPEC.md)的范围、确认与任务账本；内部节点流受父任务约束。 |
 
-`runId` 保留现有执行/诊断含义，不能代替 `taskId`。普通运行控制和Flow控制共享状态来源；Flow的停止/继续处理其声明控制范围，不能只取消一个传输等待请求。
-
-- 长操作先持久受理，再返回 `accepted + taskId`；查询/等待/事件读取作为公共能力。MCP 的传输请求 ID、应用 taskId、内部 Flow commandId、供应商 taskId 必须分开关联。
-- 查询任务是所有客户端的最低兼容路径；实时事件是可选加速。事件有游标和保留边界，过期后要求重新取快照，不宣称无限回放。
-- 客户端断开、CLI 等待超时、MCP 子进程退出，不自动重发或取消已受理业务任务。
-- `run.cancel` 先记录取消请求，再核对本地与供应商事实。未确认远端取消时返回真实状态；不得把 cancel requested 当作 cancelled。
-- renderer 崩溃、切换项目、命令租约丢失或远端受理结果不明时，保持占用并进入 unknown/blocked；通过 `run.reconcile` 核对原命令，禁止重放未知操作。
-- 支持 resume 的任务必须绑定 task/wait revision、固定输入、原命令身份与适用预算；不支持的类型明确拒绝。
-- 人工等待包含 `waitingReason`、允许动作和当前修订。外部 Agent 可提供建议或执行已授权的 AI 继续；需要真实人工确认、审核或导演台发布的步骤不能由 Agent 冒充。
-- Agent/状态机/审核采用 [节点协同规范](docs/canvas-agent-flow/05-node-coordination-standard.md)；控制边、状态关系与普通数据边分开。质量拒绝与技术失败不是同一状态。
-- 外部 Agent 驱动内部 Agent Flow 时，仅能控制声明范围，避免形成两个不受约束的嵌套调度器；预算、总步数、返工轮次与并发上限仍由可信宿主裁决。
+- 等待超时、客户端退出、连接中断均不自动取消或重发业务；取消请求也不等于远端确认取消。当前不可核实远端受理时，保留原任务与账本，只读对账。
+- 独立节点流启动、重试或续跑如果结果未知、且已保留身份，回执的 `error.taskId` 是该操作的 **runId**，交给节点流查询读取。若丢的是整条响应，先用原键和原意图取得账本回执；没有身份时不得猜测或盲目新开。
+- 人工等待仅返回安全字段/修订，不泄露提交内容。纯独立 headless 由应用主进程显示本机原生确认，无需打开目标画布；画布运行须由活动目标画布承接确认。父 Agent Flow 子运行满足人工输入后在父流程继续，不能用直接 resume 越过父任务权威。
+- `composite.run.retry`、`composite.run.resume`、`composite.run.resubmit` 各有不同作用。已执行但副作用不明的任务先核对；人工补交有独立确认及 `manualSubmission` 标记，不等于自动执行成功。详细状态分支、字段位置、输入输出端口名、兼容性见[节点流外部调用](docs/local-agent-access/EXTERNAL_AGENT_SKILL.md#4-已发布节点流执行查询和恢复)。
 
 ## 7. 节点与产物一致性
 
@@ -267,7 +230,7 @@ MCP 工具名可以将点号映射为下划线；CLI 映射为层级命令。映
 - 资源库优先开放检索、详情、版本、采集/发布、分类/集合管理、引用与导出；归档/删除采用显式范围和引用检查。
 - 媒体登记校验允许根目录、类型、体积与实际文件；返回项目受控 mediaId，不能将任意绝对路径注入节点。
 - 结果接口默认返回摘要、端口、Schema、固定资产/媒体引用及分页信息。正文是显式读取的数据，不能进入日志；大媒体按文件引用或受控读取输出，避免 base64 撑满 Agent 上下文。
-- 不开放密钥读取、任意模型配置写入和任意文件系统浏览。模型查询仅返回去敏的本地连接身份、能力、参数限制和可用状态。
+- 不开放密钥读取、任意模型配置写入或任意文件系统浏览。登记的 provider/model 专用写操作只收指定字段，凭据迁移须经受控包与适用确认；查询只返回去敏摘要，不把明文写入命令示例、日志或项目包。
 
 ### 8.4 项目与资源包传输
 
@@ -291,18 +254,10 @@ MCP 工具名可以将点号映射为下划线；CLI 映射为层级命令。映
 
 新增节点缺失 NodeAccessSpec、既有操作修改未更新声明、破坏兼容但未升版本、声明支持而无适配/证据、生成产物过期，均属于阻断项。文档勾选不代替自动门禁；静态检查也不代替运行验收。
 
-可执行检查设计、例外处理、建议写入 AGENTS.md 的条款见 [同步维护规范](docs/local-agent-access/03-change-enforcement.md)；逐包用户路径和验收见 [实施计划](docs/local-agent-access/04-implementation-plan.md)；变更记录使用 [接入检查模板](docs/templates/AGENT_ACCESS_CHANGE_TEMPLATE.md)。
+提交前以[一致性铁律](docs/local-agent-access/65-AGENT-PARITY-IRON-RULE.md)的 `npm run guard:agent-parity` 为统一入口；受影响操作另跑真实可达、前置拒绝、结果/重开、断线/重试等专项。受保护源码或 Schema 变化按[接入检查模板](docs/templates/AGENT_ACCESS_CHANGE_TEMPLATE.md)说明用户影响、重新生成契约与影响声明；不以静态通过替代真实测试。早期门禁设计见[历史档案](docs/local-agent-access/03-change-enforcement.md)。
 
 ## 11. 外部协议资料与核验范围
 
-2026-10-24 阅读的官方资料：
+[MCP 官方规范入口](https://modelcontextprotocol.io/specification)与[版本说明](https://modelcontextprotocol.io/specification/versioning)用于理解传输与协商，不用任何网页版本号推断本应用已通过该协议、客户端或安装包验收。当前锁文件、初始化协商结果及对应测试是兼容性证据；传输只定义消息协议，不承诺应用业务“恰好一次”。断线后的业务事实由持久账本和原任务读取核对。
 
-- [MCP 协议版本](https://modelcontextprotocol.io/specification/versioning)：当前版本与旧协议兼容边界。
-- [MCP 传输概览](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports)：stdio 与 Streamable HTTP。
-- [MCP stdio](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/stdio)：消息 framing、stdout 与子进程生命周期。
-- [MCP Streamable HTTP](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/streamable-http)：本地绑定、来源验证及新旧传输差异。
-- [MCP Tools](https://modelcontextprotocol.io/specification/2026-07-28/server/tools)：输入/输出 Schema 与结构化结果。
-
-MCP 传输文档只约束协议请求，不承诺应用业务的“恰好执行一次”。断线后的业务是否已执行由本项目持久账本核对，不能因协议允许重试而自动重发计费任务。
-
-最初规范编写的日志影响不涉及；后续最小包已改变本地调用、文件/数据库和诊断路径，适用的日志覆盖、验证及未支持边界见[交付台账](docs/local-agent-access/05-a0-a1-minimal-delivery.md)。
+本次文档修订不改日志/协议实现。实际日志审查口径见[覆盖清单](docs/LOGGING_COVERAGE.md)，节点流开发阶段的业务与环境范围见[可靠性台账](docs/local-agent-access/76-node-flow-reliability-2026-12-14.md)。

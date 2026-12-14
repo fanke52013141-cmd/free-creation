@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import { afterEach, describe, expect, it } from 'vitest'
 import Database from 'better-sqlite3'
 import { migrateDatabase } from '../src/main/store/db-migrations'
@@ -7,7 +8,7 @@ import { resolveCompositeTarget } from '../src/main/agent-flow/composite-target'
 import { projectSemanticRevision } from '../src/main/agent-flow/command-intent'
 import { computeInputFingerprint } from '../src/shared/engine/input-fingerprint'
 import type { ProjectFile, CanvasNode } from '../src/shared/types'
-import type { CompositeManifest } from '../src/shared/composite/manifest'
+import { canonicalCompositeJson, type CompositeManifest } from '../src/shared/composite/manifest'
 import type { NodeExecuteCommand, FlowCommandGrant } from '../src/shared/agent-flow/commands'
 
 const dbs: Database.Database[] = []
@@ -38,7 +39,7 @@ function fixture(kind: 'inline' | 'meta' | 'flat' | 'ref') {
   dbs.push(db)
   migrateDatabase(db)
   db.prepare('INSERT INTO projects(id,name,created_at,updated_at) VALUES (?,?,0,0)').run('p', 'fixture')
-  const digest = 'a'.repeat(64)
+  const digest = createHash('sha256').update(canonicalCompositeJson(manifest)).digest('hex')
   if (kind === 'flat' || kind === 'ref') {
     db.prepare("INSERT INTO composite_capabilities (id,name,description,tags,latest_version,archived,created_at,updated_at) VALUES (?,?,?,'[]',?,0,0,0)")
       .run(manifest.capabilityId, manifest.name, '', manifest.version)
@@ -145,4 +146,12 @@ describe('composite target immutable shapes', () => {
     f.command.expectedSemanticRevision = projectSemanticRevision(f.file)
     expect(() => f.ledger.prepare(f.command)).toThrow('FLOW_TYPE_UNSUPPORTED')
   })
+  it('拒绝同版本正文与数据库摘要不匹配，不使用旧 meta 替代', () => {
+    const f = fixture('ref')
+    f.target.meta.compositeManifest = manifest
+    f.db.prepare('UPDATE composite_versions SET manifest=? WHERE capability_id=? AND version=?')
+      .run(JSON.stringify({ ...manifest, name: '不在原快照内' }), manifest.capabilityId, manifest.version)
+    expect(resolveCompositeTarget(f.db, f.target.props.config, f.target.meta)).toBeNull()
+  })
+
 })
