@@ -4,6 +4,8 @@
 // window.api.gateway.*（模型网关）和 window.api.*（本地媒体处理）的直接调用。
 // 签名与 preload 一致；有运行上下文时，在真正发出提交前同步检查取消/登记远端副作用。
 import type { GatewayClient } from '@shared/engine/gateway-client'
+import { generationRoute, generationTextUnits, videoTimingRoute } from '@shared/generation-timing'
+import { imageRoute, observeGeneration, type GenerationObserver } from './generation-observer'
 import { ensureCanvasSaved } from '../canvas/flow-asset-actions'
 
 // 明确拒绝只解除“结果未知”的限制，不能解除整项自动重试的禁令。
@@ -32,7 +34,8 @@ const EXPLICIT_RECOVERY_CODES = new Set([
 export function createExecutionGateway(
   beforeSubmit?: (mayBill: boolean) => void,
   projectId?: string,
-  onKnownOutcome?: () => void
+  onKnownOutcome?: () => void,
+  observer?: GenerationObserver
 ): GatewayClient {
   // 先检查取消，再登记可能已提交。查询、事件、取消、清理不受此门禁影响。
   const submit = async <T>(send: () => Promise<T>, mayBill = true): Promise<T> => {
@@ -62,16 +65,95 @@ export function createExecutionGateway(
     resolveModelFeature: (input) => window.api.models.resolveBinding(input),
     chatStart: (input) => submit(() => window.api.gateway.chatStart(input)),
     chatCancel: (taskId) => window.api.gateway.chatCancel(taskId),
-    imageGenerate: (input) => submit(() => window.api.gateway.imageGenerate(input)),
-    imageEdit: (input) => submit(() => window.api.gateway.imageEdit(input)),
-    videoSubmit: (input) => submit(() => window.api.gateway.videoSubmit(input)),
+    imageGenerate: (input) =>
+      submit(() =>
+        observeGeneration(
+          observer,
+          input.projectId,
+          () => imageRoute(input, observer?.providers),
+          () => window.api.gateway.imageGenerate(input)
+        )
+      ),
+    imageEdit: (input) =>
+      submit(() =>
+        observeGeneration(
+          observer,
+          input.projectId,
+          () => imageRoute(input, observer?.providers),
+          () => window.api.gateway.imageEdit(input)
+        )
+      ),
+    videoSubmit: (input) =>
+      submit(() =>
+        observeGeneration(
+          observer,
+          input.projectId,
+          () => videoTimingRoute(input),
+          () => window.api.gateway.videoSubmit(input)
+        )
+      ),
     videoCancel: (taskId, traceId) => window.api.gateway.videoCancel(taskId, traceId),
     videoTask: (taskId, traceId) => window.api.gateway.videoTask(taskId, traceId),
-    audioGenerate: (input) => submit(() => window.api.gateway.audioGenerate(input)),
-    speechGenerate: (input) => submit(() => window.api.gateway.speechGenerate(input)),
+    audioGenerate: (input) =>
+      submit(() =>
+        observeGeneration(
+          observer,
+          input.projectId,
+          () =>
+            generationRoute('speech', input.providerId, input.modelId, {
+              textUnits: generationTextUnits(input.text),
+              mode: 'audio'
+            }),
+          () => window.api.gateway.audioGenerate(input)
+        )
+      ),
+    speechGenerate: (input) =>
+      submit(() =>
+        observeGeneration(
+          observer,
+          input.projectId,
+          () =>
+            generationRoute('speech', input.providerId, input.modelId, {
+              textUnits: generationTextUnits(input.text),
+              mode: input.config.backend
+            }),
+          () => window.api.gateway.speechGenerate(input)
+        )
+      ),
     indexttsRuntime: () => window.api.indexttsDetect(),
-    indexttsSynthesize: (input) => submit(() => window.api.indexttsSynthesize(input), false),
-    voiceDesign: (input) => submit(() => window.api.gateway.voiceDesign(input)),
+    indexttsSynthesize: (input) =>
+      submit(
+        () =>
+          observeGeneration(
+            observer,
+            input.projectId,
+            () =>
+              generationRoute('speech', 'local', 'indextts-2.5', {
+                textUnits: generationTextUnits(input.text),
+                mode: 'indextts'
+              }),
+            () => window.api.indexttsSynthesize(input)
+          ),
+        false
+      ),
+    voiceDesign: (input) =>
+      submit(() =>
+        observeGeneration(
+          observer,
+          input.projectId,
+          () =>
+            generationRoute(
+              'voice-design',
+              input.providerId,
+              input.config.modelId || 'voice-design',
+              {
+                textUnits:
+                  generationTextUnits(input.prompt) + generationTextUnits(input.config.previewText)
+              }
+            ),
+          () => window.api.gateway.voiceDesign(input)
+        )
+      ),
     onEvent: (cb) => window.api.gateway.onEvent(cb),
 
     // ── 本地媒体处理 ──
@@ -96,9 +178,25 @@ export function createExecutionGateway(
     probeMediaMetadata: (input) => window.api.probeMediaMetadata(input),
     separateVocals: (input) => submit(() => window.api.separateVocals(input), false),
     // Compensation is tied to the issuing project, never to whichever tab is now visible.
-    ...(projectId ? { deleteMedia: (mediaId: string) => window.api.deleteMedia(mediaId, projectId) } : {}),
+    ...(projectId
+      ? { deleteMedia: (mediaId: string) => window.api.deleteMedia(mediaId, projectId) }
+      : {}),
     cancelMediaTransforms: (input) => window.api.cancelMediaTransforms(input),
-    ttsGenerate: (input) => submit(() => window.api.ttsGenerate(input))
+    ttsGenerate: (input) =>
+      submit(() =>
+        observeGeneration(
+          observer,
+          input.projectId,
+          () =>
+            generationRoute('tts', input.config.providerId, input.config.modelId, {
+              ...(observer?.sourceDurationSec
+                ? { sourceDurationSec: observer.sourceDurationSec }
+                : {}),
+              textUnits: generationTextUnits(input.config.promptText || '')
+            }),
+          () => window.api.ttsGenerate(input)
+        )
+      )
   }
 }
 

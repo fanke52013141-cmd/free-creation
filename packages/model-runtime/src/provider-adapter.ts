@@ -18,6 +18,12 @@ export interface ProviderValidationRequest {
   operation: ModelOperation
   secret: string
   signal?: AbortSignal
+  /** Local paid CLI validation: call again immediately before the one upstream write. */
+  beforeSubmit?: () => Promise<void>
+  /** Persist the original provider ID once received, before polling or downloading. */
+  recordAccepted?: (taskId: string) => void
+  /** Internal SQLite ownership; never include in an external request or response. */
+  admissionToken?: string
 }
 
 /** A successful result proves the concrete connection + model + operation can be called. */

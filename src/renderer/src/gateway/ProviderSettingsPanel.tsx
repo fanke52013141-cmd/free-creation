@@ -15,7 +15,8 @@ import type {
   SaveProviderInput
 } from '@shared/contracts'
 import { driverForSpec, guessModelModality } from '@shared/provider-driver'
-import { isDreaminaModelSupported } from '@shared/dreamina-models'
+import { cliMediaCatalog, cliMediaEntry, cliProtocolForSpec } from '@shared/cli-media-catalog'
+import { DreaminaSessionControls } from './DreaminaSessionControls'
 import { useGatewayStore } from '../stores/gateway'
 import { useConfirmStore } from '../stores/confirm'
 import { toast } from '../stores/toast'
@@ -66,7 +67,7 @@ const modalitiesForSpec = (specId: ProviderSpecId): GatewayModelInfo['modality']
   if (specId === 'seedance') return ['video']
   if (specId === 'minimax') return ['video', 'audio']
   // 即梦一个实例同时提供图片模型（5.0 / 5.0Pro / 4.x）与视频模型（seedance*）。
-  if (specId === 'dreamina') return ['image', 'video']
+  if (cliProtocolForSpec(specId)) return ['image', 'video']
   if (specId === 'volc-speech') return ['audio']
   return ['text']
 }
@@ -76,10 +77,12 @@ const normalizeModelsForSpec = (
   specId: ProviderSpecId
 ): GatewayModelInfo[] => {
   const allowed = modalitiesForSpec(specId)
-  // 即梦只保留白名单内的型号：切换规格或加载历史配置时直接剔除已禁用项。
-  const scoped =
-    specId === 'dreamina' ? models.filter((model) => isDreaminaModelSupported(model.id)) : models
-  return scoped.map((model) =>
+  const protocol = cliProtocolForSpec(specId)
+  if (protocol) return models.flatMap((model) => {
+    const entry = cliMediaEntry(protocol, model.id)
+    return entry ? [{ ...model, id: entry.id, name: model.name ?? entry.name, modality: entry.modality }] : []
+  })
+  return models.map((model) =>
     allowed.includes(model.modality) ? model : { ...model, modality: allowed[0] }
   )
 }
@@ -97,11 +100,7 @@ function draftFromConfig(p: ProviderSummary): Draft {
     specId: p.specId,
     baseURL: p.baseURL,
     apiKey: '',
-    // 历史实例里可能残留已禁用的即梦型号：打开面板时就过滤掉，避免看起来"没禁干净"。
-    models: (p.specId === 'dreamina'
-      ? p.models.filter((model) => isDreaminaModelSupported(model.id))
-      : p.models
-    ).map((m) => ({ ...m })),
+    models: cliProtocolForSpec(p.specId) ? normalizeModelsForSpec(p.models, p.specId) : p.models.map((model) => ({ ...model })),
     createdAt: p.createdAt,
     hasApiKey: p.hasApiKey,
     apiKeyPreview: p.apiKeyPreview
@@ -143,16 +142,6 @@ export function ProviderSettingsPanel(): React.JSX.Element | null {
     message: string
   } | null>(null)
   const [transferBusy, setTransferBusy] = useState(false)
-  /** 即梦 的设备流登录：pending 时持有授权材料并轮询 checklogin。 */
-  const [dreaminaLogin, setDreaminaLogin] = useState<{
-    verificationUri?: string
-    userCode?: string
-    deviceCode: string
-    expiresAt?: string
-  } | null>(null)
-  const [dreaminaLoginBusy, setDreaminaLoginBusy] = useState(false)
-  const [dreaminaLoginMsg, setDreaminaLoginMsg] = useState('')
-
   useEffect(() => {
     if (!transferError || transferBusy || !transferMode) return
     if (transferError.field === 'selection') {
@@ -270,48 +259,9 @@ export function ProviderSettingsPanel(): React.JSX.Element | null {
     })
   }, [])
 
-  // 授权在浏览器里完成，面板按固定节奏查询；过期或失败即停止，避免无限轮询。
-  useEffect(() => {
-    const deviceCode = dreaminaLogin?.deviceCode
-    if (!deviceCode) return
-    let stopped = false
-    let checking = false
-    const timer = window.setInterval(() => {
-      if (checking) return
-      checking = true
-      void (async () => {
-        const res = await window.api.gateway.dreaminaLoginCheck(deviceCode)
-        if (stopped) return
-        if (!res.ok) {
-          setDreaminaLoginMsg(`检查登录失败：${res.error.message}`)
-          return
-        }
-        if (res.data.status === 'success') {
-          window.clearInterval(timer)
-          setDreaminaLogin(null)
-          setDreaminaLoginMsg('即梦登录成功，点「检测本机 CLI」刷新状态')
-          toast('即梦登录成功')
-          return
-        }
-        if (res.data.status === 'expired' || res.data.status === 'failed') {
-          window.clearInterval(timer)
-          setDreaminaLogin(null)
-          setDreaminaLoginMsg(res.data.message)
-          return
-        }
-        setDreaminaLoginMsg(res.data.message)
-      })().catch(() => {
-        if (!stopped) setDreaminaLoginMsg('暂时无法检查登录状态')
-      }).finally(() => { checking = false })
-    }, 2500)
-    return () => {
-      stopped = true
-      window.clearInterval(timer)
-    }
-  }, [dreaminaLogin])
-
   if (!open) return null
 
+  const cliProtocol = draft && cliProtocolForSpec(draft.specId)
   const patch = (p: Partial<Draft>): void => setDraft((d) => (d ? { ...d, ...p } : d))
 
   const changeSpec = (specId: ProviderSpecId): void => {
@@ -322,12 +272,12 @@ export function ProviderSettingsPanel(): React.JSX.Element | null {
             ...d,
             specId,
             baseURL: spec?.baseURL ?? '',
-            models: d.models.length
-              ? normalizeModelsForSpec(d.models, specId)
-              : (spec?.suggestions ?? []).map((id) => ({
-                  id,
-                  modality: guessModelModality(id, specId)
-                }))
+            apiKey: '',
+            hasApiKey: false,
+            apiKeyPreview: undefined,
+            models: cliProtocolForSpec(specId) || cliProtocolForSpec(d.specId) || !d.models.length
+              ? newDraft(specId).models
+              : normalizeModelsForSpec(d.models, specId)
           }
         : d
     )
@@ -341,14 +291,10 @@ export function ProviderSettingsPanel(): React.JSX.Element | null {
     if (!localCli && !draft.baseURL.trim()) return toast('Base URL 不能为空')
     if (!localCli && !draft.apiKey.trim() && !draft.hasApiKey) return toast('API Key 不能为空')
     if (!draft.models.length) return toast('至少添加一个模型')
-    // 即梦只允许白名单模型：保存时清掉已禁用的历史行，避免"能选但一跑就卡/失败"。
-    const modelsForSave =
-      draft.specId === 'dreamina'
-        ? draft.models.filter((model) => isDreaminaModelSupported(model.id))
-        : draft.models
-    if (!modelsForSave.length)
-      return toast('即梦只支持 5.0 / 5.0Pro 与 2.5 / 2.0_vip / 2.0fast_vip / 2.0mini')
-    const droppedModels = draft.models.length - modelsForSave.length
+    const modelsForSave = cliProtocol ? normalizeModelsForSpec(draft.models, draft.specId) : draft.models
+    if (cliProtocol && modelsForSave.length !== draft.models.length) return toast('请先选择有效的 CLI 模型')
+    if (cliProtocol && new Set(modelsForSave.map((model) => model.id)).size !== modelsForSave.length)
+      return toast('同一模型只能添加一次')
     setBusy('save')
     const res = await window.api.gateway.saveProvider({
       id: draft.id,
@@ -367,7 +313,7 @@ export function ProviderSettingsPanel(): React.JSX.Element | null {
     })
     void loadSettingsProviders()
     void useGatewayStore.getState().load(true)
-    toast(droppedModels > 0 ? `供应商已保存，已移除 ${droppedModels} 个不可用模型` : '供应商已保存')
+    toast(cliProtocol ? '连接已保存。请到「模型管理与验证」单独验证需要的能力。' : '供应商已保存')
   }
 
   const test = async (): Promise<void> => {
@@ -394,70 +340,12 @@ export function ProviderSettingsPanel(): React.JSX.Element | null {
     // Never add a remote list implicitly: users choose a searchable subset first.
     const known = new Set(draft.models.map((m) => m.id))
     const fresh = res.data.models.filter((id) => !known.has(id))
-    setTestMsg(`测试成功：${res.data.message}`)
+    setTestMsg(res.data.message)
     if (!fresh.length) return
     setFetchedModels(fresh)
     setPickedModelIds(new Set())
     setModelSearch('')
     setModelPickerOpen(true)
-  }
-
-  /**
-   * 一键登录：主进程发起设备流并把浏览器打开，这里只负责展示材料与轮询结果。
-   * 登录态由 CLI 自己持久化，应用不接触任何 token。
-   */
-  const startDreaminaLogin = async (): Promise<void> => {
-    setDreaminaLoginBusy(true)
-    setDreaminaLoginMsg('')
-    const res = await window.api.gateway.dreaminaLoginStart()
-    setDreaminaLoginBusy(false)
-    if (!res.ok) {
-      setDreaminaLoginMsg(`发起登录失败：${res.error.message}`)
-      return
-    }
-    if (res.data.status === 'already') {
-      setDreaminaLogin(null)
-      setDreaminaLoginMsg(`${res.data.message}，无需重复授权`)
-      toast('本机已有有效登录态')
-      return
-    }
-    if (res.data.status !== 'pending' || !res.data.deviceCode) {
-      setDreaminaLogin(null)
-      setDreaminaLoginMsg(res.data.message)
-      return
-    }
-    setDreaminaLogin({
-      ...(res.data.verificationUri ? { verificationUri: res.data.verificationUri } : {}),
-      ...(res.data.userCode ? { userCode: res.data.userCode } : {}),
-      ...(res.data.expiresAt ? { expiresAt: res.data.expiresAt } : {}),
-      deviceCode: res.data.deviceCode
-    })
-    setDreaminaLoginMsg('已打开浏览器，请在页面中完成授权（本面板会自动检测结果）')
-  }
-
-  const exitDreaminaLogin = async (): Promise<void> => {
-    setDreaminaLoginBusy(true)
-    setDreaminaLogin(null)
-    try {
-      const result = await window.api.gateway.dreaminaLogout()
-      if (result.ok) setTestMsg('')
-      setDreaminaLoginMsg(result.ok ? '已退出即梦，可以重新登录其他账号' : result.error.message)
-    } catch {
-      setDreaminaLoginMsg('退出即梦失败，请重试')
-    } finally {
-      setDreaminaLoginBusy(false)
-    }
-  }
-
-  const copyDreaminaLink = (value: string): void => {
-    if (!navigator.clipboard) {
-      toast('当前环境不支持剪贴板，请手动复制')
-      return
-    }
-    void navigator.clipboard.writeText(value).then(
-      () => toast('已复制'),
-      () => toast('复制失败，请手动选择文本')
-    )
   }
 
   const addPickedModels = (): void => {
@@ -676,6 +564,7 @@ export function ProviderSettingsPanel(): React.JSX.Element | null {
                     <label className="gw-item gw-item-selectable" key={p.id}>
                       <input
                         type="checkbox"
+                        disabled={!!cliProtocolForSpec(p.specId) && p.models.some((model) => !!model.operations?.length)}
                         checked={selectedProviderIds.has(p.id)}
                         onChange={() => toggleProviderSelection(p.id)}
                       />
@@ -691,6 +580,10 @@ export function ProviderSettingsPanel(): React.JSX.Element | null {
                       key={p.id}
                       className={`gw-item ${draft?.id === p.id ? 'active' : ''}`}
                       onClick={() => {
+                        if (cliProtocolForSpec(p.specId) && p.models.some((model) => !!model.operations?.length)) {
+                          useGatewayStore.getState().openCatalogFor(p.id)
+                          return
+                        }
                         setDraft(draftFromConfig(p))
                         setPicking(false)
                         setTestMsg('')
@@ -777,55 +670,7 @@ export function ProviderSettingsPanel(): React.JSX.Element | null {
                     </AppSelect>
                   </label>
                   {driverForSpec(draft.specId) === 'local-cli' ? (
-                    <>
-                      <div className="gw-row">
-                        <span className="gw-label">本机通道</span>
-                        <span className="gw-empty">
-                          即梦 CLI 不需要 Base URL 与 API Key，直接使用本机登录态
-                        </span>
-                      </div>
-                      <div className="gw-row">
-                        <span className="gw-label">登录</span>
-                        <button
-                          className="btn-ghost small"
-                          disabled={dreaminaLoginBusy}
-                          onClick={() => void startDreaminaLogin()}
-                        >
-                          登录即梦
-                        </button>
-                        <button
-                          className="btn-ghost small"
-                          disabled={dreaminaLoginBusy}
-                          onClick={() => void exitDreaminaLogin()}
-                        >
-                          退出登录
-                        </button>
-                      </div>
-                      {dreaminaLogin && (
-                        <div className="gw-empty">
-                          已打开浏览器；若未自动跳转请手动打开
-                          {dreaminaLogin.verificationUri ? (
-                            <>
-                              {' '}
-                              <code>{dreaminaLogin.verificationUri}</code>{' '}
-                              <button
-                                className="btn-ghost small"
-                                onClick={() => copyDreaminaLink(dreaminaLogin.verificationUri!)}
-                              >
-                                复制链接
-                              </button>
-                            </>
-                          ) : null}
-                          {dreaminaLogin.userCode ? (
-                            <>
-                              {' '}
-                              并输入设备码 <code>{dreaminaLogin.userCode}</code>
-                            </>
-                          ) : null}
-                        </div>
-                      )}
-                      {dreaminaLoginMsg && <div className="gw-empty">{dreaminaLoginMsg}</div>}
-                    </>
+                    <DreaminaSessionControls onSessionChange={() => setTestMsg('')} />
                   ) : (
                     <>
                       <label className="gw-row">
@@ -839,13 +684,13 @@ export function ProviderSettingsPanel(): React.JSX.Element | null {
                         />
                       </label>
                       <label className="gw-row">
-                        <span className="gw-label">API Key</span>
+                        <span className="gw-label">{draft.specId === 'vidu' ? 'Vidu Token' : 'API Key'}</span>
                         <input
                           className="gw-input"
                           type="password"
                           value={draft.apiKey}
                           spellCheck={false}
-                          placeholder={draft.hasApiKey ? '留空则保持不变' : 'sk-…'}
+                          placeholder={draft.hasApiKey ? '留空则保持不变' : draft.specId === 'vidu' ? '粘贴本机 Vidu Token' : 'sk-…'}
                           onChange={(e) => patch({ apiKey: e.target.value })}
                         />
                       </label>
@@ -886,6 +731,26 @@ export function ProviderSettingsPanel(): React.JSX.Element | null {
                 <div className="gw-models">
                   {draft.models.map((m, i) => (
                     <div className="gw-model-row" key={i}>
+                      {cliProtocol ? (
+                        <AppSelect
+                          className="gw-input grow"
+                          value={m.id}
+                          aria-label={`模型 ID（第 ${i + 1} 行）`}
+                          onChange={(e) => {
+                            const entry = cliMediaEntry(cliProtocol, e.target.value)
+                            if (entry) patch({ models: draft.models.map((x, j) => j === i
+                              ? { ...x, id: entry.id, name: entry.name, modality: entry.modality } : x) })
+                          }}
+                        >
+                          <option value="" disabled>选择模型</option>
+                          {cliMediaCatalog(cliProtocol).map((entry) => (
+                            <option key={entry.id} value={entry.id}
+                              disabled={draft.models.some((x, j) => j !== i && x.id === entry.id)}>
+                              {entry.name}
+                            </option>
+                          ))}
+                        </AppSelect>
+                      ) : (
                       <input
                         className="gw-input grow"
                         value={m.id}
@@ -900,6 +765,7 @@ export function ProviderSettingsPanel(): React.JSX.Element | null {
                           })
                         }
                       />
+                      )}
                       <input
                         className="gw-input w110"
                         value={m.name ?? ''}
@@ -917,6 +783,7 @@ export function ProviderSettingsPanel(): React.JSX.Element | null {
                       <AppSelect
                         className="gw-input w86"
                         value={m.modality}
+                        disabled={!!cliProtocol}
                         aria-label={`模型类别（第 ${i + 1} 行）`}
                         onChange={(e) =>
                           patch({
@@ -1031,7 +898,7 @@ export function ProviderSettingsPanel(): React.JSX.Element | null {
                   >
                     {busy === 'test'
                       ? '测试中…'
-                      : driverForSpec(draft.specId) === 'local-cli'
+                      : cliProtocol
                         ? '检测本机 CLI'
                         : '测试并拉取模型'}
                   </button>

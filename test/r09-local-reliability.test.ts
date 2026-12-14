@@ -33,7 +33,7 @@ beforeAll(async () => {
     bundle: true,
     platform: 'node',
     format: 'cjs',
-    external: ['better-sqlite3', 'electron', 'onnxruntime-node'],
+    external: ['better-sqlite3', 'electron', 'onnxruntime-node', '@napi-rs/canvas'],
     alias: {
       '@shared': resolve('src/shared'),
       '@free-creation/model-contracts': resolve('packages/model-contracts/src/index.ts'),

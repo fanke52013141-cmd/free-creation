@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { stopEventPropagation, useEditor, type Editor } from 'tldraw'
 import {
+  imageEditOutputIssue,
   parseImageEditConfig,
   serializeImageEditConfig,
   validateImageEditConfig,
@@ -16,8 +17,11 @@ import {
   type ImageEditResolution
 } from '@shared/image-edit'
 import { resolveImageModelOption } from '@shared/engine/models'
+import { parseJsonObj } from '@shared/engine/helpers'
+import { GenerationImageOptions } from './generation-image-options'
 import {
   imageCapabilitiesFor,
+  imageCapabilityIssues,
   imageEditSendsAspectRatio,
   imageEditSendsMask
 } from '@shared/image-capabilities'
@@ -242,7 +246,8 @@ function ImageEditEditorCore({
   } | null>(null)
   // 卡片上可以直接改「修改说明」，弹窗工作台与设置面板也是同一份配置的两份视图，所以
   // 这里读文档而不是拷一份挂载时的镜像；overlay 只活在一次绘制手势里（见 save/finish）。
-  const docConfig = parseImageEditConfig(useStoredNodeConfig(editor, shape.id))
+  const rawConfig = useStoredNodeConfig(editor, shape.id)
+  const docConfig = parseImageEditConfig(rawConfig)
   const [overlay, setOverlay] = useState<ImageEditConfig | null>(null)
   const config = overlay ?? docConfig
   const [storedTool, setStoredTool] = useState<ImageEditTool>('arrow')
@@ -257,7 +262,9 @@ function ImageEditEditorCore({
   const aspect = loadedImage && loadedImage.path === source?.mediaPath ? loadedImage.aspect : null
   const noSourceLine = useSourceWiringNotice(editor, shape.id, 'in-image', '原图')
   const providers = useGatewayStore((s) => s.providers)
-  const options = modelsByModality(providers, 'image')
+  const options = modelsByModality(providers, 'image').filter(
+    ({ model }) => !model.operations || model.operations.includes('image.edit')
+  )
   const loaded = useGatewayStore((s) => s.loaded)
   const load = useGatewayStore((s) => s.load)
   useEffect(() => {
@@ -275,11 +282,16 @@ function ImageEditEditorCore({
     })
   }
 
-  const selectedOption =
-    options.find((item) => item.key === config.modelKey) ?? resolveImageModelOption(options, config)
+  const selectedOption = resolveImageModelOption(options, config, {
+    fallbackToDefault: !config.modelKey
+  })
   const capabilities = selectedOption
-    ? imageCapabilitiesFor(selectedOption.provider.specId, selectedOption.model.id)
+    ? imageCapabilitiesFor(selectedOption.provider.specId, selectedOption.model.id, {
+        hasReferences: true,
+        outputFormat: config.outputFormat
+      })
     : null
+  const gif = config.outputFormat === 'gif' && capabilities?.outputFormats?.includes('gif')
   // 控件是否呈现由「网关会不会把这个字段发出去」决定（NODE_UI_SPEC §16.15）：TOAPIS 的
   // 异步任务端点没有 mask 字段，也不接收画幅遮罩，所以那条通道上连遮罩工具都不出现。
   const sendsMask = capabilities ? imageEditSendsMask(capabilities) : false
@@ -481,7 +493,25 @@ function ImageEditEditorCore({
     setRedoAnnotations(rest)
     save({ ...config, annotations: [...config.annotations, next].slice(-64) }, true)
   }
-  const validationError = validateImageEditConfig(config)
+  const cliIssue =
+    capabilities?.referenceMode === 'local-path'
+      ? imageCapabilityIssues(capabilities, {
+          prompt: config.instruction,
+          referenceImageCount: 2,
+          resolution: config.resolution,
+          aspectRatio:
+            config.aspectRatio === 'auto' && capabilities.driver === 'dreamina-cli'
+              ? undefined
+              : config.aspectRatio,
+          outputFormat: config.outputFormat,
+          gifPreset: config.gifPreset
+        })[0]
+      : undefined
+  const validationError =
+    imageEditOutputIssue(parseJsonObj(rawConfig)) ||
+    validateImageEditConfig(config) ||
+    cliIssue ||
+    (config.modelKey && !selectedOption ? '所选图片编辑模型不可用或未验证，请重新选择' : null)
   const run = async (): Promise<void> => {
     if (validationError) {
       toast(validationError)
@@ -836,11 +866,49 @@ function ImageEditEditorCore({
         <ModelSelect
           // 未显式选择模型时下拉直接落在解析出的默认模型上（ToAPIS 优先），
           // 用户 2026-09-18 拍板：图片节点默认就是 TOAPIS。
-          value={config.modelKey || (selectedOption?.key ?? '')}
+          ariaLabel="P图模型"
+          value={selectedOption?.key ?? config.modelKey}
           options={options}
-          onChange={(modelKey) => save({ ...config, modelKey })}
+          onChange={(modelKey) => {
+            const next = options.find((item) => item.key === modelKey)
+            if (!next) return
+            const caps = imageCapabilitiesFor(next.provider.specId, next.model.id, {
+              hasReferences: true
+            })
+            const keepFormat =
+              config.outputFormat && caps.outputFormats?.includes(config.outputFormat)
+            save({
+              ...config,
+              modelKey,
+              size: 'auto',
+              aspectRatio: caps.ratios.includes(config.aspectRatio ?? 'auto')
+                ? config.aspectRatio
+                : (caps.ratios[0] ?? 'auto'),
+              resolution:
+                config.resolution && caps.resolutions.includes(config.resolution)
+                  ? config.resolution
+                  : caps.defaultResolution,
+              ...(keepFormat ? {} : { outputFormat: undefined, gifPreset: undefined })
+            })
+          }}
         />
-        {sendsRatio && (
+        {capabilities && selectedOption && (
+          <GenerationImageOptions
+            modelKey={selectedOption.key}
+            capabilities={capabilities}
+            value={config}
+            labelPrefix="P图"
+            onChange={(patch) =>
+              save({
+                ...config,
+                ...patch,
+                size: patch.size ?? 'auto',
+                aspectRatio: patch.aspectRatio ?? 'auto'
+              })
+            }
+          />
+        )}
+        {sendsRatio && !gif && (
           <AppSelect
             className="gen-select w92"
             value={currentRatio}
@@ -858,7 +926,7 @@ function ImageEditEditorCore({
             ))}
           </AppSelect>
         )}
-        {capabilities && capabilities.resolutions.length > 0 && (
+        {capabilities && !gif && capabilities.resolutions.length > 0 && (
           <AppSelect
             className="gen-select w86"
             value={config.resolution ?? capabilities.resolutions[0]}
@@ -868,7 +936,7 @@ function ImageEditEditorCore({
           >
             {capabilities.resolutions.map((res) => (
               <option key={res} value={res}>
-                {res}
+                {capabilities.driver === 'vidu-cli' && res === '1k' ? '1080p' : res}
               </option>
             ))}
           </AppSelect>

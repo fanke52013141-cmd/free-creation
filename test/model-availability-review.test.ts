@@ -17,6 +17,8 @@ it('相同供应商内容共享在途检查，完成后允许刷新功能绑定'
   ] as unknown as ProviderSummary[]
   const copy = JSON.parse(JSON.stringify(providers)) as ProviderSummary[]
   expect(providerAvailabilityKey(providers)).toBe(providerAvailabilityKey(copy))
+  const migrated = [{ ...providers[0], legacyProviderId: 'previous-account' }]
+  expect(providerAvailabilityKey(migrated)).not.toBe(providerAvailabilityKey(copy))
   let finish!: (value: unknown) => void
   resolveFeatureOption.mockImplementation(
     () =>

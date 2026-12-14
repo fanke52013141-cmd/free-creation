@@ -131,8 +131,9 @@ describe('receipt recovery with the real gateway and SQLite', () => {
     state.credential = 'private-credential'
     disconnected = false
     expect(await run(0, 'b')).toEqual(first)
-    await run(1, 'b')
-    await run(2, 'b')
+    // Re-fetching the accepted original has no trustworthy new generation duration.
+    expect((await run(1, 'b')).generationRecovered).toBe(true)
+    expect((await run(2, 'b')).generationRecovered).toBeUndefined()
     expect(posts).toBe(3)
     expect(state.files.size).toBe(3)
     expect(calls.some((url) => url.includes('/status'))).toBe(false)

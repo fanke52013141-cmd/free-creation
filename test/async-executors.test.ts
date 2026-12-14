@@ -831,6 +831,29 @@ describe('chat / audio / video executors with a mocked gateway', () => {
     )
   })
 
+  it.each(['first-frame', 'first-last-frame', 'reference'] as const)(
+    '非 CLI 节点显式模式 %s 不会因输入断开或混接自动跨组',
+    async (mode) => {
+      const videoSubmit = vi.fn()
+      installGateway({ videoSubmit })
+      const { ctx } = makeContext('video', JSON.stringify({
+        modelKey: 'provider-1::MiniMax-H3', mode, params: {}
+      }), [minimaxVideoProvider()], '转身')
+      if (mode === 'reference') {
+        // A reference group may use the supported text protocol when empty, not
+        // when wired beyond its declared reference limit.
+        const refs = Array.from({ length: 10 }, (_, i) => ({
+          type: 'image', value: { kind: 'image', mediaId: 'ref-' + i, mime:'image/png',
+            mediaPath: 'projects/p/ref-' + i + '.png' },
+          source: { nodeId: 'source-' + i, portId: 'out-image', runId: 'r' }, createdAt: Date.now()
+        })) as NodeValuePacket[]
+        ;(ctx.inputs as Map<string, NodeValuePacket[]>).set('in-images',refs)
+      }
+      expect(await videoExecutor(ctx)).toMatchObject({status:'skipped'})
+      expect(videoSubmit).not.toHaveBeenCalled()
+    }
+  )
+
   it('视频执行器不会把历史遗留的文生模式带入已连接图片的请求', async () => {
     const videoSubmit = vi.fn().mockResolvedValue({ ok: true, data: { taskId: 'video-mode-task' } })
     installGateway({

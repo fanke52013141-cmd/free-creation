@@ -19,6 +19,7 @@ import type { Capability, ModelOperation } from '@free-creation/model-contracts'
 import { ModelRuntimeError, type ModelRuntime, type ResolvedModelTarget } from '@free-creation/model-runtime'
 import type { AccessOperationId } from '../../shared/agent-access/registry'
 import type { VideoEngineStatus } from '../../shared/contracts'
+import { getProvider } from '../gateway/providers.repo'
 import { createDesktopModelRuntime } from '../model-host/runtime'
 import { SqliteModelHost } from '../model-host/sqlite-model-host'
 import { detectIndexTts } from '../media/indextts-engine'
@@ -286,6 +287,11 @@ async function resolveBinding(input: Record<string, unknown>): Promise<unknown> 
   // 与 GUI 执行器相同的优先级：节点显式 selectedModelKey 优先，其次才是功能绑定。
   if (explicitKey) {
     const target = splitModelKey(explicitKey)
+    if (!(await host.getConnection(target.connectionId))) {
+      const migrated = await getProvider('legacy-' + target.connectionId)
+      if (migrated?.legacyProviderId === target.connectionId)
+        target.connectionId = migrated.id
+    }
     const definition = host
       .listModels(target.connectionId)
       .find((candidate) => candidate.modelId === target.modelId)

@@ -250,19 +250,21 @@ describe('v1.2 §16.5 媒体后续动作按钮只放文字', () => {
   })
 })
 
-describe('2026-11-02 视频生成卡片：删提示、模式留空、分组框不套外框', () => {
-  it('能力错误横幅删除，生成模式无素材时留空而不是两行占位文案', () => {
+describe('视频生成卡片：两种入口、真实素材角色、分组框不套外框', () => {
+  it('只展示多参考和首尾帧；能力错误不占据触发器，未就绪与超限可见且禁止提交', () => {
     const video = stripComments(videoBody)
-    // 用户裁决：这行提示不需要，卡片上不再渲染能力错误横幅。
-    expect(video).not.toContain('请更换模型')
+    expect(video).toContain("reference: '多参考'")
+    expect(video).toContain("'first-last-frame': '首尾帧'")
+    expect(video).not.toContain("'first-frame': '首帧生视频'")
+    expect(video).not.toContain("text: '文生视频'")
     expect(video).not.toContain('gen-capability-note capability-error')
-    // 没有素材时模式下拉留空，不再显示「当前素材组合不可用」把触发器撑成两行。
-    expect(video).not.toContain('当前素材组合不可用')
-    expect(video).toContain('{!mode && capabilities && <option value="" />}')
-    // 未选模型和已选型号但素材不符合不是同一状态；前者保留简短引导，后者继续留空。
-    expect(video).toContain('{!mode && !capabilities && <option value="">先选择模型</option>}')
-    // 拦截仍然有效：无效组合仍在提交前被 capabilityIssues 挡下。
-    expect(video).toContain('capabilityIssues.length > 0')
+    expect(video).not.toContain('视频模式自动调整为')
+    expect(video).toContain('resolveVideoNodeMode(')
+    expect(video).toContain('aria-label="使用尾帧"')
+    expect(video).toContain('value={nodeMode}')
+    expect(video).toContain('data-issue="true" role="status"')
+    expect(video).toContain('disabled={submitting || engineBusy || Boolean(blocked)}')
+    expect(video).toContain('if (blocked) return toast(blocked)')
   })
 
   it('生成面板不再套外框，提示词分组吃掉剩余高度、与主按钮保持规范 8px', () => {
@@ -674,8 +676,11 @@ describe('v1.2 §16.16 媒体 / 剧本节点：判据是真实连线，不是卡
     expect(stripComments(script)).not.toContain('AI 拆解请使用')
   })
 
-  it('@图片 引用上限跟随能力表，而不是写死 4 张', () => {
-    expect(imageGen).toContain('.slice(0, capabilities.maxReferenceImages)')
+  it('@图片 不截断已连素材，超限按模型显式拦截，不写死 4 张', () => {
+    expect(imageGen).not.toContain('.slice(0, capabilities.maxReferenceImages)')
+    expect(imageGen).toContain('imageGenerationIssues(capabilities, data,')
+    expect(imageGen).toContain('referenceImageCount: references.length')
+    expect(imageGen).toContain('if (blocked) return toast(blocked)')
     expect(imageGen).toContain('references={references}')
     expect(stripComments(imageGen)).not.toContain('slice(0, 4)')
   })
@@ -851,7 +856,9 @@ describe('v1.2 §16.23 图片族：遮罩与画幅按网关真实发送字段呈
     )
     expect(editBody).toContain('const visibleTools = sendsMask ? TOOLS : TOOLS.filter(')
     expect(editBody).toContain('{sendsMask && (')
-    expect(editBody).toContain('{sendsRatio && (')
+    expect(editBody).toContain('{sendsRatio && !gif && (')
+    expect(editBody).toContain('{capabilities && !gif && capabilities.resolutions.length > 0 && (')
+    expect(editBody).toContain('<GenerationImageOptions')
     // 隐藏控件不能把用户已经画好的遮罩变成静默失效。
     expect(editBody).toContain('当前模型通道不接收遮罩字段')
   })

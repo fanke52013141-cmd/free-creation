@@ -1,5 +1,17 @@
 import type { ProviderSpecId } from './types'
 import { parseRetryConfig } from './engine/retry'
+import { DREAMINA_IMAGE_RATIOS, dreaminaImageProfile } from './dreamina-models'
+import {
+  isViduImageModel,
+  viduImageFormats,
+  VIDU_IMAGE_MAX_PROMPT_CHARS,
+  VIDU_IMAGE_MAX_REFERENCES,
+  VIDU_DEFAULT_GIF_PRESET,
+  VIDU_GIF_PRESETS
+} from './vidu-models'
+
+export type ImageOutputFormat = 'png' | 'gif'
+export type ImageGifPreset = (typeof VIDU_GIF_PRESETS)[number]
 
 /** 图片生成的稳定配置；比例是用户意图，尺寸是当前模型的实际落点。 */
 export type ImageResolution = '1k' | '1.5k' | '2k' | '4k'
@@ -35,15 +47,12 @@ export const IMAGE_GENERATION_ASPECT_RATIOS: readonly ImageAspectRatio[] = [
 
 /** 读回存量配置时的取值域判定：P 图的比例不再有第二份清单，所以只能按这份全集校验。 */
 export function isImageAspectRatio(value: unknown): value is ImageAspectRatio {
-  return (ALL_IMAGE_ASPECT_RATIOS as readonly string[]).includes(String(value))
+  return typeof value === 'string' && (ALL_IMAGE_ASPECT_RATIOS as readonly string[]).includes(value)
 }
 
-/** 网关提交驱动：OpenAI Images 兼容 / TOAPIS 异步任务 / OpenRouter chat 生图 / 即梦本机 CLI。 */
+/** 网关提交驱动：OpenAI Images 兼容 / TOAPIS 异步任务 / OpenRouter chat 生图 / 即梦或 Vidu 本机 CLI。 */
 export type ImageGatewayDriver =
-  | 'openai-images'
-  | 'toapis-task'
-  | 'openrouter-chat'
-  | 'dreamina-cli'
+  'openai-images' | 'toapis-task' | 'openrouter-chat' | 'dreamina-cli' | 'vidu-cli'
 
 /** 参考图提交方式：二进制内联 / 先上传供应商换 URL / chat 消息内联 data URL / 本机文件路径。 */
 export type ImageReferenceMode = 'binary' | 'upload-url' | 'chat-inline' | 'local-path'
@@ -56,6 +65,8 @@ export interface ImageSizeOption {
 
 export interface ImageCapabilities {
   ratios: ImageAspectRatio[]
+  outputFormats?: ImageOutputFormat[]
+  gifPresets?: ImageGifPreset[]
   sizeOptions: ImageSizeOption[]
   supportsSeed: boolean
   supportsReferenceImages: boolean
@@ -93,6 +104,8 @@ export interface ImageGenerationConfig {
   providerKey?: string
   size: string
   aspectRatio: ImageAspectRatio
+  outputFormat?: ImageOutputFormat
+  gifPreset?: ImageGifPreset
   /** 分辨率是用户意图；当前供应商不支持时仅不发送，配置保留以便切回。 */
   resolution?: ImageResolution
   /** 透明背景开关；供应商不支持时仅在网关不发送，配置保留以便切回。 */
@@ -231,69 +244,42 @@ const SAFE_OPENAI_COMPAT_CAPABILITIES: ImageCapabilities = {
   referenceMode: 'binary'
 }
 
-/**
- * 即梦 CLI：画幅只收比例串（无 auto），分辨率随 model_version 变化；且 text2image 与
- * image2image 支持的模型集合不同——3.0/3.1 只能文生图，所以它们的参考图上限必须是 0，
- * 让执行器在连线阶段就给出可操作错误，而不是提交后被上游拒绝。
- */
-const DREAMINA_IMAGE_RATIOS: ImageAspectRatio[] = [
-  '21:9',
-  '16:9',
-  '3:2',
-  '4:3',
-  '1:1',
-  '3:4',
-  '2:3',
-  '9:16'
-]
-
-function dreaminaImageCapabilities(
+/** Provider-specific local CLI profiles. Missing IDs never fall back to OpenAI. */
+function cliImageCapabilities(
+  driver: 'dreamina-cli' | 'vidu-cli',
+  ratios: ImageAspectRatio[],
   resolutions: ImageResolution[],
   maxReferenceImages: number
 ): ImageCapabilities {
   return {
-    ratios: DREAMINA_IMAGE_RATIOS,
-    // 即梦只接受比例串，size 与画幅是同一个值，UI 仍然只有"画幅"一个概念。
-    sizeOptions: DREAMINA_IMAGE_RATIOS.map((ratio) => ({ value: ratio, label: ratio, ratio })),
+    ratios,
+    sizeOptions: ratios.map((ratio) =>
+      ratio === 'auto' ? AUTO_SIZE_OPTION : { value: ratio, label: ratio, ratio }
+    ),
     supportsSeed: false,
     supportsReferenceImages: maxReferenceImages > 0,
     maxReferenceImages,
-    // CLI 确实接受独立的 --ratio，因此执行器可以把 aspectRatio 传给网关。
     forwardsAspectRatio: true,
     resolutions,
     defaultResolution: cheapestImageResolution(resolutions),
     supportsQuality: false,
     supportsTransparentBackground: false,
-    driver: 'dreamina-cli',
+    driver,
     referenceMode: 'local-path'
   }
 }
 
-/**
- * 键统一小写；CLI 的模型名形如 5.0 / 5.0Pro。
- * 只登记白名单内的型号：3.x / 4.x 已按产品决策下线，网关会在执行前拒绝它们
- * （见 shared/dreamina-models），这里不再提供任何"看起来能跑"的能力集。
- */
-const DREAMINA_IMAGE_CAPABILITIES: Record<string, ImageCapabilities> = {
-  '5.0': dreaminaImageCapabilities(['2k', '4k'], 10),
-  '5.0pro': dreaminaImageCapabilities(['1.5k', '2k', '4k'], 10)
+export interface ImageCapabilityContext {
+  hasReferences?: boolean
+  outputFormat?: ImageOutputFormat
 }
 
-/**
- * 白名单外的即梦模型：只用于让 UI 不崩，执行前会被网关拒绝。
- * 刻意清空分辨率与参考图上限，避免任何调用方误以为它可以提交。
- */
-const DREAMINA_DISABLED_IMAGE_CAPABILITIES: ImageCapabilities = {
-  ...dreaminaImageCapabilities([], 0),
-  ratios: [],
-  sizeOptions: []
-}
-
-/**
- * 图片模型能力的单一入口。画幅选项是稳定的用户意图，实际像素由供应商能力决定。
- * 选中哪个供应商就按哪张能力表提交参数、呈现 UI；未知模型一律使用保守集合。
- */
-export function imageCapabilitiesFor(specId: ProviderSpecId, modelId = ''): ImageCapabilities {
+/** The same provider + immutable model ID drives the node, external API and gateway. */
+export function imageCapabilitiesFor(
+  specId: ProviderSpecId,
+  modelId = '',
+  context: ImageCapabilityContext = {}
+): ImageCapabilities {
   switch (specId) {
     case 'toapis':
       return TOAPIS_CAPABILITIES
@@ -301,15 +287,140 @@ export function imageCapabilitiesFor(specId: ProviderSpecId, modelId = ''): Imag
       return OPENAI_IMAGE_CAPABILITIES
     case 'openrouter':
       return OPENROUTER_IMAGE_CAPABILITIES
-    case 'dreamina':
-      // 分辨率随模型变，所以这里必须真正启用 modelId 维度；白名单外的型号返回空能力集。
-      return (
-        DREAMINA_IMAGE_CAPABILITIES[(modelId || '').trim().toLowerCase()] ??
-        DREAMINA_DISABLED_IMAGE_CAPABILITIES
-      )
+    case 'dreamina': {
+      const profile = dreaminaImageProfile(modelId)
+      return profile
+        ? cliImageCapabilities(
+            'dreamina-cli',
+            [...DREAMINA_IMAGE_RATIOS],
+            [...profile.resolutions],
+            profile.maxReferenceImages
+          )
+        : cliImageCapabilities('dreamina-cli', [], [], 0)
+    }
+    case 'vidu': {
+      if (!isViduImageModel(modelId)) return cliImageCapabilities('vidu-cli', [], [], 0)
+      const outputFormats = viduImageFormats(modelId)
+      const gif = context.outputFormat === 'gif' && outputFormats.includes('gif')
+      return {
+        ...cliImageCapabilities(
+          'vidu-cli',
+          gif ? ['1:1'] : [...ALL_IMAGE_ASPECT_RATIOS],
+          gif ? ['1k'] : [...IMAGE_RESOLUTIONS],
+          VIDU_IMAGE_MAX_REFERENCES
+        ),
+        maxPromptChars: VIDU_IMAGE_MAX_PROMPT_CHARS,
+        outputFormats,
+        ...(outputFormats.includes('gif') ? { gifPresets: [...VIDU_GIF_PRESETS] } : {})
+      }
+    }
     default:
       return SAFE_OPENAI_COMPAT_CAPABILITIES
   }
+}
+
+export interface ImageCapabilityRequest {
+  prompt?: string
+  resolution?: string
+  aspectRatio?: string
+  referenceImageCount?: number
+  outputFormat?: string
+  gifPreset?: string
+}
+
+/** Validate the requested intent before applying model defaults or sending any media. */
+export function imageCapabilityIssues(
+  caps: ImageCapabilities,
+  request: ImageCapabilityRequest
+): string[] {
+  const issues: string[] = []
+  const count = request.referenceImageCount ?? 0
+  if (!caps.ratios.length) return ['当前图片模型不可用，请重新选择']
+  if (caps.maxPromptChars && Array.from(request.prompt?.trim() ?? '').length > caps.maxPromptChars)
+    issues.push(`当前图片模型的提示词不能超过 ${caps.maxPromptChars} 个字符`)
+  if (count > caps.maxReferenceImages)
+    issues.push(
+      caps.maxReferenceImages
+        ? `当前图片模型最多支持 ${caps.maxReferenceImages} 张参考图，已连接 ${count} 张`
+        : '当前图片模型只支持文生图，请移除参考图或切换模型'
+    )
+  if (
+    request.outputFormat !== undefined &&
+    !caps.outputFormats?.some((f) => f === request.outputFormat)
+  )
+    issues.push('当前图片模型不支持所选输出格式')
+  if (
+    request.gifPreset !== undefined &&
+    (request.outputFormat !== 'gif' || !caps.gifPresets?.some((p) => p === request.gifPreset))
+  )
+    issues.push('动图规格仅适用于支持的 GIF 格式，请核对输出格式和规格')
+  if (
+    request.outputFormat === 'gif' &&
+    ((request.resolution !== undefined && request.resolution !== '1k') ||
+      (request.aspectRatio !== undefined && request.aspectRatio !== '1:1'))
+  )
+    issues.push('GIF 仅支持 1:1 画幅和 1k 档位，请核对所选参数')
+  if (request.resolution !== undefined && !caps.resolutions.some((v) => v === request.resolution))
+    issues.push('当前图片模型不支持所选分辨率')
+  if (request.aspectRatio !== undefined && !caps.ratios.some((v) => v === request.aspectRatio))
+    issues.push('当前图片模型不支持所选画幅')
+  return issues
+}
+
+/**
+ * Read unnormalized node settings: a malformed value must not quietly become a
+ * provider default. Both manual and externally scheduled runs use this preflight.
+ */
+export function imageGenerationIssues(
+  caps: ImageCapabilities,
+  raw: Partial<ImageGenerationConfig> | Record<string, unknown>,
+  context: { prompt?: string; referenceImageCount: number; operations?: readonly string[] }
+): string[] {
+  const cli = caps.referenceMode === 'local-path'
+  if (!cli && raw.outputFormat === undefined && raw.gifPreset === undefined) return []
+  const ratio = raw.aspectRatio ?? (isImageAspectRatio(raw.size) ? raw.size : undefined)
+  const issues = imageCapabilityIssues(caps, {
+    prompt: context.prompt,
+    resolution: raw.resolution as string | undefined,
+    aspectRatio: (ratio === 'auto' && caps.driver === 'dreamina-cli' ? undefined : ratio) as
+      string | undefined,
+    referenceImageCount: context.referenceImageCount,
+    outputFormat: raw.outputFormat as string | undefined,
+    gifPreset: raw.gifPreset as string | undefined
+  })
+  if (cli) {
+    if (
+      context.referenceImageCount &&
+      context.operations &&
+      !context.operations.includes('image.edit')
+    )
+      issues.push('此模型尚未验证参考图生成（image.edit），请先在模型设置验证或移除参考图')
+    if (
+      raw.count !== undefined &&
+      (typeof raw.count !== 'number' ||
+        !Number.isInteger(raw.count) ||
+        raw.count < 1 ||
+        raw.count > 9)
+    )
+      issues.push('生图数量必须为 1 到 9 的整数')
+    if (raw.background !== undefined) issues.push('此 CLI 不支持指定透明背景')
+    if (raw.seed !== undefined) issues.push('此 CLI 不支持指定种子参数')
+    if (
+      raw.size !== undefined &&
+      !isImageAspectRatio(raw.size) &&
+      !['1024x1024', '1536x1024', '1024x1536'].includes(String(raw.size))
+    )
+      issues.push('当前图片模型不支持所选尺寸')
+    if (
+      raw.aspectRatio &&
+      raw.aspectRatio !== 'auto' &&
+      isImageAspectRatio(raw.size) &&
+      raw.size !== 'auto' &&
+      raw.size !== raw.aspectRatio
+    )
+      issues.push('图片画幅和尺寸参数不一致')
+  }
+  return issues
 }
 
 export function sizesForImageAspectRatio(
@@ -328,11 +439,7 @@ export function imageAspectRatioForSize(
 
 function defaultImageAspectRatio(capabilities: ImageCapabilities): ImageAspectRatio {
   const ratios = imageGenerationRatios(capabilities)
-  return (
-    DEFAULT_IMAGE_ASPECT_RATIOS.find((ratio) => ratios.includes(ratio)) ??
-    ratios[0] ??
-    'auto'
-  )
+  return DEFAULT_IMAGE_ASPECT_RATIOS.find((ratio) => ratios.includes(ratio)) ?? ratios[0] ?? 'auto'
 }
 
 function imageGenerationRatios(capabilities: ImageCapabilities): ImageAspectRatio[] {
@@ -347,7 +454,7 @@ function imageGenerationRatios(capabilities: ImageCapabilities): ImageAspectRati
  * mask，因此那条通道上遮罩既不发、也不许在界面上出现（NODE_UI_SPEC §16.15）。
  */
 export function imageEditSendsMask(capabilities: ImageCapabilities): boolean {
-  return capabilities.driver !== 'toapis-task'
+  return capabilities.driver !== 'toapis-task' && capabilities.referenceMode !== 'local-path'
 }
 
 /** P 图画幅的落点：TOAPIS 把比例串写进 size，兼容网关写进 aspectRatio，其余驱动不接收。 */
@@ -378,7 +485,9 @@ export function normalizeImageGenerationConfig(
     legacySizeRatio[input.size ?? ''] ?? imageAspectRatioForSize(capabilities, input.size ?? '')
   const preferredRatio = legacyInputRatio ?? legacyRatio
   const requestedRatio =
-    preferredRatio === 'auto' && ratios.some((ratio) => ratio !== 'auto')
+    preferredRatio === 'auto' &&
+    ratios.some((ratio) => ratio !== 'auto') &&
+    !(capabilities.driver === 'vidu-cli' && (input.aspectRatio === 'auto' || input.size === 'auto'))
       ? defaultImageAspectRatio(capabilities)
       : ratios.includes(preferredRatio)
         ? preferredRatio
@@ -391,7 +500,10 @@ export function normalizeImageGenerationConfig(
   // defaultResolution 只由"该参数必填"的供应商（即梦 CLI）声明：其余供应商保持历史
   // 行为（用户没选就不发送），不改变既有项目重跑时的默认出图档位。
   const resolution =
-    ALL_IMAGE_RESOLUTIONS.find((item) => item === input.resolution) ?? capabilities.defaultResolution
+    (capabilities.referenceMode === 'local-path'
+      ? capabilities.resolutions
+      : ALL_IMAGE_RESOLUTIONS
+    ).find((item) => item === input.resolution) ?? capabilities.defaultResolution
   const rawCount = typeof input.count === 'number' ? input.count : Number(input.count)
   const count = Number.isFinite(rawCount) ? Math.max(1, Math.min(9, Math.trunc(rawCount))) : 1
   return {
@@ -405,6 +517,12 @@ export function normalizeImageGenerationConfig(
     size: requestedSize,
     aspectRatio: requestedRatio,
     ...(resolution ? { resolution } : {}),
+    ...(input.outputFormat === 'png' || input.outputFormat === 'gif'
+      ? { outputFormat: input.outputFormat }
+      : {}),
+    ...(input.outputFormat === 'gif'
+      ? { gifPreset: input.gifPreset ?? VIDU_DEFAULT_GIF_PRESET }
+      : {}),
     // 与分辨率同理：配置层保留用户意图，发送与否由能力表在网关决定（parseImageGen 用保守表归一化）。
     ...(input.background === 'transparent' ? { background: 'transparent' as const } : {}),
     ...(typeof input.seed === 'number' && Number.isFinite(input.seed) ? { seed: input.seed } : {}),

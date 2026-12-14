@@ -7,6 +7,14 @@ import type { SaveProviderInput } from '../../shared/contracts'
 import { getDb } from '../store/db'
 import { decryptSecret, encryptionAvailable, encryptSecret, isEncryptedSecret, parseVaultRef, vaultRef } from './keycrypto'
 import { getActiveVault } from '../security/keystore/vault'
+import {
+  cliMediaCapabilities,
+  cliMediaEntry,
+  cliProtocolForSpec,
+  DREAMINA_CATALOG_ORIGIN,
+  isCliMediaProtocol
+} from '../../shared/cli-media-catalog'
+import { validateViduBaseURL } from '../../shared/vidu-cli'
 import { driverForSpec } from '../../shared/provider-driver'
 import { apiKeyPreview } from '../../shared/security/api-key-preview'
 import { originOf } from '@free-creation/model-runtime'
@@ -27,6 +35,7 @@ interface CatalogRow {
   connection_id: string
   definition_id: string
   headers_json?: string
+  metadata_json?: string
   name: string
   protocol: string
   base_url: string
@@ -39,6 +48,7 @@ interface CatalogRow {
 
 const catalogSpec = (protocol: string): ProviderConfig['specId'] => {
   if (protocol === 'vidu-cli') return 'vidu'
+  if (protocol === 'dreamina-cli') return 'dreamina'
   if (protocol === 'minimax') return 'minimax'
   if (protocol === 'toapis') return 'toapis'
   if (protocol === 'volcengine') return 'volc-speech'
@@ -53,7 +63,7 @@ const operationModality: Record<string, GatewayModelInfo['modality'] | undefined
 }
 
 function catalogRows(): CatalogRow[] {
-  return getDb().prepare(`SELECT c.id AS connection_id, m.id AS definition_id, c.name, c.protocol, c.base_url, c.secret_ref, c.created_at, c.headers_json,
+  return getDb().prepare(`SELECT c.id AS connection_id, m.id AS definition_id, c.name, c.protocol, c.base_url, c.secret_ref, c.created_at, c.headers_json, c.metadata_json,
       m.model_id, m.name AS model_name, m.capabilities_json
     FROM model_connections c JOIN model_definitions m ON m.connection_id = c.id
     WHERE c.enabled = 1 AND m.enabled = 1
@@ -66,10 +76,12 @@ function catalogModels(row: CatalogRow): GatewayModelInfo[] {
   let capabilities: Array<{ operation?: string }> = []
   try { capabilities = JSON.parse(row.capabilities_json) as Array<{ operation?: string }> } catch { /* invalid rows stay invisible */ }
   const verified = new Set((getDb().prepare(`SELECT operation FROM model_validations WHERE connection_id = ? AND model_definition_id = ? AND status = 'verified'`).all(row.connection_id, row.definition_id) as Array<{ operation: string }>).map((v) => v.operation))
+  const cliEntry = cliMediaEntry(row.protocol, row.model_id)
   const byModality = new Map<GatewayModelInfo['modality'], string[]>()
   for (const capability of capabilities) {
     const operation = capability.operation
     if (!operation || !verified.has(operation)) continue
+    if (isCliMediaProtocol(row.protocol) && !cliEntry?.operations.some((op) => op === operation)) continue
     const modality = operationModality[operation]
     if (modality) byModality.set(modality, [...(byModality.get(modality) ?? []), operation])
   }
@@ -115,6 +127,27 @@ async function readProviderSecret(id: string, ref: string | null, currentBaseUrl
   return decryptSecret(ref)
 }
 
+function dreaminaFingerprint(metadata: string | undefined): string | undefined {
+  if (!metadata) return
+  try {
+    const parsed = JSON.parse(metadata)?.dreaminaAccountFingerprint
+    if (typeof parsed === 'string' && /^[a-f0-9]{64}$/.test(parsed)) return parsed
+  } catch { /* Never execute an unbound or corrupt local account. */ }
+  return undefined
+}
+
+/** An old node key may follow only its own migrated connection, never a similarly named model. */
+async function migratedCliId(config: ProviderConfig): Promise<string | undefined> {
+  if (!cliProtocolForSpec(config.specId) || !config.id.startsWith('legacy-')) return
+  const legacyId = config.id.slice('legacy-'.length)
+  const row = getDb().prepare(`SELECT * FROM providers WHERE id = ?
+    AND NOT EXISTS (SELECT 1 FROM model_connections WHERE id = ?)`).get(legacyId, legacyId) as ProviderRow | undefined
+  if (!row || row.spec_id !== config.specId) return
+  if (config.specId === 'dreamina') return config.dreaminaAccountFingerprint ? legacyId : undefined
+  if (!config.apiKey || config.baseURL !== row.base_url) return
+  return await readProviderSecret(legacyId, row.api_key_ref, row.base_url, config.baseURL) === config.apiKey ? legacyId : undefined
+}
+
 async function catalogConfigs(onlyId?: string, targetUrl?: string): Promise<ProviderConfig[]> {
   const grouped = new Map<string, ProviderConfig>()
   for (const row of catalogRows()) {
@@ -124,9 +157,42 @@ async function catalogConfigs(onlyId?: string, targetUrl?: string): Promise<Prov
     const current = grouped.get(row.connection_id)
     if (current) { current.models.push(...models); continue }
     const headers: Record<string, string> = row.headers_json ? JSON.parse(row.headers_json) : {}
-    grouped.set(row.connection_id, { ...(Object.keys(headers).length ? { headers } : {}), id: row.connection_id, name: row.name, specId: catalogSpec(row.protocol), baseURL: row.base_url, apiKey: await readConnectionSecret(row.connection_id, row.secret_ref, row.base_url, targetUrl ?? row.base_url), models, createdAt: Date.parse(row.created_at) || Date.now() })
+    const fingerprint = row.protocol === 'dreamina-cli' ? dreaminaFingerprint(row.metadata_json) : undefined
+    if (row.protocol === 'dreamina-cli' && !fingerprint) continue
+    const config: ProviderConfig = {
+      ...(Object.keys(headers).length ? { headers } : {}),
+      ...(fingerprint ? { dreaminaAccountFingerprint: fingerprint } : {}),
+      id: row.connection_id, name: row.name, specId: catalogSpec(row.protocol), baseURL: row.base_url,
+      apiKey: row.protocol === 'dreamina-cli' ? '' : await readConnectionSecret(row.connection_id, row.secret_ref, row.base_url, targetUrl ?? row.base_url),
+      models, createdAt: Date.parse(row.created_at) || Date.now()
+    }
+    const migrated = await migratedCliId(config)
+    if (migrated) config.legacyProviderId = migrated
+    grouped.set(row.connection_id, config)
   }
   return [...grouped.values()].map((p) => ({ ...p, models: p.models.filter((m, i, list) => list.findIndex((x) => x.id === m.id && x.modality === m.modality) === i) }))
+}
+
+/** For user-initiated, read-only CLI probes only. Never used to resolve an executable model. */
+export async function getCliProviderForProbe(id: string): Promise<ProviderConfig | null> {
+  const row = getDb().prepare(`SELECT id, name, protocol, base_url, enabled, created_at, metadata_json
+    FROM model_connections WHERE id=?`).get(id) as {
+      id: string; name: string; protocol: string; base_url: string; enabled: number
+      created_at: string; metadata_json: string
+    } | undefined
+  if (!row) {
+    const legacy = await getProvider(id)
+    return legacy && cliProtocolForSpec(legacy.specId) ? legacy : null
+  }
+  if (!row.enabled || !isCliMediaProtocol(row.protocol)) return null
+  const fingerprint = row.protocol === 'dreamina-cli' ? dreaminaFingerprint(row.metadata_json) : undefined
+  const host = new SqliteModelHost(getDb())
+  return {
+    id, name: row.name, specId: catalogSpec(row.protocol), baseURL: row.base_url,
+    apiKey: row.protocol === 'vidu-cli' ? await host.readSecretForRequest(id, row.base_url) ?? '' : '',
+    ...(fingerprint ? { dreaminaAccountFingerprint: fingerprint } : {}),
+    models: [], createdAt: Date.parse(row.created_at)
+  }
 }
 
 export interface LegacyCatalogEntry {
@@ -140,11 +206,16 @@ export interface LegacyCatalogEntry {
 /**
  * 旧供应商面板曾直接写 providers 表，而当前节点运行要求模型能力通过真实验证。
  * 把旧配置同步到目录连接供用户验证；保留旧记录，配置或模型清单变化时清掉过期验证，
- * 绝不把“已保存”冒充为“已验证”。
+ * 绝不把“已保存”冒充为“已验证”。已有 Vidu 连接的凭据由目录管理，只有明确通过
+ * 旧设置为对应连接提交新 Token 时，才允许与旧表重新同步。
  */
-export async function bootstrapLegacyProvidersToCatalog(host: SqliteModelHost): Promise<LegacyCatalogEntry[]> {
+export async function bootstrapLegacyProvidersToCatalog(
+  host: SqliteModelHost,
+  explicitViduCredentialProviderId?: string
+): Promise<LegacyCatalogEntry[]> {
   const protocolFor = (specId: ProviderConfig['specId']): Connection['protocol'] => {
-    if (specId === 'vidu') return 'vidu-cli'
+    const cli = cliProtocolForSpec(specId)
+    if (cli) return cli
     if (specId === 'minimax') return 'minimax'
     if (specId === 'toapis') return 'toapis'
     if (specId === 'volc-speech') return 'volcengine'
@@ -152,6 +223,8 @@ export async function bootstrapLegacyProvidersToCatalog(host: SqliteModelHost): 
     return 'openai-compatible'
   }
   const operationsFor = (provider: ProviderConfig, model: GatewayModelInfo): ModelOperation[] => {
+    const cli = cliProtocolForSpec(provider.specId)
+    if (cli) return [...(cliMediaEntry(cli, model.id)?.operations ?? [])]
     if (model.modality === 'text') return ['text.generate']
     // ToAPIS gpt-image-2 的生产驱动使用同一异步任务接口完成图生图；将两个能力
     // 一起登记，但 image.edit 仍须独立真实验收后才能被功能键绑定。
@@ -177,23 +250,47 @@ export async function bootstrapLegacyProvidersToCatalog(host: SqliteModelHost): 
 
   const entries: LegacyCatalogEntry[] = []
   const legacyRows = getDb()
-    .prepare('SELECT id FROM providers ORDER BY created_at ASC')
-    .all() as Array<{ id: string }>
+    .prepare('SELECT * FROM providers ORDER BY created_at ASC')
+    .all() as ProviderRow[]
   for (const row of legacyRows) {
-    const provider = await getProvider(row.id)
-    if (!provider?.apiKey) continue
+    const provider = toConfig(row, await readProviderSecret(row.id, row.api_key_ref, row.base_url, row.base_url))
+    if (!provider.apiKey && provider.specId !== 'dreamina') continue
     const connectionId = `legacy-${provider.id}`
     const protocol = protocolFor(provider.specId)
+    const cli = isCliMediaProtocol(protocol)
+    const baseUrl = protocol === 'dreamina-cli' ? DREAMINA_CATALOG_ORIGIN : provider.baseURL
+    if (protocol === 'vidu-cli') {
+      // Do not migrate a token to an assumed origin or block startup on an invalid legacy draft.
+      try { validateViduBaseURL(baseUrl) } catch { continue }
+    }
+    if (cli) provider.models = provider.models.flatMap((model) => {
+      const entry = cliMediaEntry(protocol, model.id)
+      return entry ? [{ ...model, id: entry.id, modality: entry.modality }] : []
+    })
     const currentConnection = getDb()
       .prepare('SELECT protocol, base_url, secret_ref FROM model_connections WHERE id = ?')
       .get(connectionId) as
       | { protocol: Connection['protocol']; base_url: string; secret_ref: string | null }
       | undefined
-    const secretChanged =
+    // Never overwrite a manually configured CLI connection from an unrelated
+    // old provider, nor transfer an API secret into a local OAuth session.
+    if (currentConnection && currentConnection.protocol !== protocol &&
+        (cli || isCliMediaProtocol(currentConnection.protocol))) continue
+    const endpointChanged = Boolean(currentConnection && currentConnection.base_url !== baseUrl)
+    const secretChanged = protocol !== 'dreamina-cli' && (
       !currentConnection || (await readConnectionSecret(connectionId, currentConnection.secret_ref, currentConnection.base_url, currentConnection.base_url)) !== provider.apiKey
+    )
+    // Startup (and edits that do not carry a new Token) must never revert a
+    // deliberate catalog change or attach old model settings to a new account.
+    if (protocol === 'vidu-cli' && currentConnection && (endpointChanged || secretChanged) &&
+        explicitViduCredentialProviderId !== provider.id) continue
     const currentModels = host.listModels(connectionId)
     const nextModelIds = new Set(provider.models.map((model) => model.id))
-    const currentModelIds = new Set(currentModels.map((model) => model.modelId))
+    // Explicit catalog additions are not owned by the compatibility panel. A
+    // restart must not delete them or reset sibling model verifications.
+    const managedModelId = (id: string): string => `legacy-${provider.id}-${id}`.replace(/[^a-zA-Z0-9_-]/g, '_')
+    const managedModels = currentModels.filter((model) => !cli || model.id === managedModelId(model.modelId))
+    const currentModelIds = new Set(managedModels.map((model) => model.modelId))
     const modelListChanged =
       currentModelIds.size !== nextModelIds.size ||
       [...currentModelIds].some((modelId) => !nextModelIds.has(modelId))
@@ -209,36 +306,40 @@ export async function bootstrapLegacyProvidersToCatalog(host: SqliteModelHost): 
     const connectionChanged =
       Boolean(currentConnection) &&
       (currentConnection!.protocol !== protocol ||
-        currentConnection!.base_url !== provider.baseURL ||
+        endpointChanged ||
         secretChanged ||
-        modelListChanged ||
-        changedCapabilityModelIds.size > 0)
+        (!cli && (modelListChanged || changedCapabilityModelIds.size > 0)))
     if (connectionChanged) {
       getDb().prepare('DELETE FROM model_feature_bindings WHERE connection_id = ?').run(connectionId)
       getDb().prepare('DELETE FROM model_validations WHERE connection_id = ?').run(connectionId)
     }
-    await host.saveConnection({
+    if (!cli || !currentConnection || connectionChanged) await host.saveConnection({
       id: connectionId,
       name: provider.name,
       protocol,
-      baseUrl: provider.baseURL,
-      ...(secretChanged ? { apiKey: provider.apiKey } : {})
+      baseUrl,
+      ...(secretChanged || (protocol === 'vidu-cli' && endpointChanged) ? { apiKey: provider.apiKey } : {})
     })
-    for (const model of currentModels) {
-      if (!nextModelIds.has(model.modelId) || changedCapabilityModelIds.has(model.modelId)) {
+    for (const model of managedModels) {
+      if (!nextModelIds.has(model.modelId) || (!cli && changedCapabilityModelIds.has(model.modelId))) {
         host.deleteModel(model.id)
       }
     }
     for (const model of provider.models) {
       const operations = operationsFor(provider, model)
       if (!operations.length) continue
-      const modelDefinitionId = `legacy-${provider.id}-${model.id}`.replace(/[^a-zA-Z0-9_-]/g, '_')
-      const capabilities = capabilitiesFor(operations)
-      host.saveModel({
+      const previous = cli ? currentModels.find((item) => item.modelId === model.id) : undefined
+      const modelDefinitionId = previous?.id ?? managedModelId(model.id)
+      const entry = cliMediaEntry(protocol, model.id)
+      const capabilities = entry ? cliMediaCapabilities(entry).map((capability) =>
+        previous?.capabilities.find((old) => old.operation === capability.operation) ?? capability
+      ) : capabilitiesFor(operations)
+      if (!previous || changedCapabilityModelIds.has(model.id)) host.saveModel({
         id: modelDefinitionId,
         connectionId,
         modelId: model.id,
-        name: model.name || model.id,
+        name: previous?.name || model.name || entry?.name || model.id,
+        ...(previous ? { enabled: previous.enabled, metadata: previous.metadata } : {}),
         capabilities
       })
       entries.push({
@@ -329,6 +430,7 @@ function catalogToSummary(p: ProviderConfig): ProviderSummary {
   const preview = apiKeyPreview(p.apiKey)
   return {
     id: p.id,
+    ...(p.legacyProviderId ? { legacyProviderId: p.legacyProviderId } : {}),
     name: p.name,
     specId: p.specId,
     baseURL: p.baseURL,
@@ -352,8 +454,15 @@ export async function listProviders(): Promise<ProviderSummary[]> {
   const remainingLegacy = legacy
     .map((provider) => {
       const target = migrated.get(`legacy-${provider.id}`)
-      if (!target || target.baseURL !== provider.baseURL || target.specId !== provider.specId)
-        return provider
+      if (!target || target.specId !== provider.specId) return provider
+      if (cliProtocolForSpec(provider.specId)) {
+        // Never return a partial editable CLI draft. Saving just the unverified
+        // remainder would remove the already-verified siblings on migration.
+        if (target.legacyProviderId !== provider.id) return provider
+        const allMigrated = provider.models.every((model) => target.models.some((item) => item.id === model.id))
+        return allMigrated ? { ...provider, models: [] } : provider
+      }
+      if (target.baseURL !== provider.baseURL) return provider
       return {
         ...provider,
         models: provider.models.filter((model) =>
@@ -386,10 +495,23 @@ export async function getProvider(id: string, targetUrl?: string): Promise<Provi
 }
 
 export async function saveProvider(input: SaveProviderInput): Promise<ProviderSummary> {
-  const models = input.models.map(normalizeModel).filter((m): m is GatewayModelInfo => m !== null)
+  const protocol = cliProtocolForSpec(input.specId)
+  const models = input.models.map(normalizeModel).filter((m): m is GatewayModelInfo => m !== null).map((model) => {
+    if (!protocol) return model
+    const entry = cliMediaEntry(protocol, model.id)
+    if (!entry) throw new Error('本机 CLI 不支持该模型，请从模型目录选择')
+    return { ...model, id: entry.id, name: model.name || entry.name, modality: entry.modality }
+  })
+  if (protocol && new Set(models.map((model) => model.id)).size !== models.length)
+    throw new Error('同一 CLI 连接中不能重复添加相同模型')
   const id = input.id ?? nanoid(10)
   const baseURL = input.baseURL.trim().replace(/\/+$/, '')
   const apiKey = input.apiKey?.trim() ?? ''
+  if (protocol === 'vidu-cli') validateViduBaseURL(baseURL)
+  if (protocol === 'dreamina-cli' && (apiKey || (baseURL && baseURL !== DREAMINA_CATALOG_ORIGIN)))
+    throw new Error('即梦使用本机 CLI 登录态，不接受自定义地址或 API Key')
+  if (protocol && input.id && getDb().prepare('SELECT id FROM model_connections WHERE id=?').get(input.id))
+    throw new Error('该连接由模型目录管理，请在模型管理与验证中编辑')
   const existingRow = input.id
     ? (getDb().prepare('SELECT * FROM providers WHERE id = ?').get(id) as ProviderRow | undefined)
     : undefined
@@ -454,12 +576,16 @@ export async function saveProvider(input: SaveProviderInput): Promise<ProviderSu
     ...toSummary(saved),
     ...(preview ? { apiKeyPreview: preview } : {})
   }
-  await bootstrapLegacyProvidersToCatalog(new SqliteModelHost(getDb()))
+  await bootstrapLegacyProvidersToCatalog(
+    new SqliteModelHost(getDb()),
+    protocol === 'vidu-cli' && apiKey ? id : undefined
+  )
   return summary
 }
 
 export async function deleteProvider(id: string): Promise<boolean> {
   const res = getDb().prepare('DELETE FROM providers WHERE id = ?').run(id)
+  if (!res.changes) return false
   new SqliteModelHost(getDb()).deleteConnection(`legacy-${id}`)
   const vault = getActiveVault()
   if (vault) {

@@ -52,7 +52,7 @@ export function averageNodeExecutionDuration(
 export function nodeExecutionProgressPercent(elapsedMs: number, estimateMs: number): number {
   if (!Number.isFinite(elapsedMs) || elapsedMs <= 0) return 0
   const safeEstimate = Number.isFinite(estimateMs)
-    ? Math.min(MAX_NODE_EXECUTION_ESTIMATE_MS, Math.max(MIN_NODE_EXECUTION_ESTIMATE_MS, estimateMs))
+    ? Math.min(MAX_NODE_EXECUTION_ESTIMATE_MS, Math.max(100, estimateMs))
     : DEFAULT_NODE_EXECUTION_ESTIMATE_MS
-  return Math.max(1, Math.min(99, Math.floor((elapsedMs / safeEstimate) * 100)))
+  return Math.min(99, Math.floor((elapsedMs / safeEstimate) * 100))
 }

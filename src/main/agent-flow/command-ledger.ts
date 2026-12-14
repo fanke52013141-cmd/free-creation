@@ -14,7 +14,6 @@ import {
   flowTargetContract,
   splitFlowConfigValid,
   flowTargetPorts,
-  videoFlowInputsValid,
   videoFlowAssetValid,
   imageGenFlowInputsValid,
   imageGenFlowConfigValid,
@@ -48,6 +47,7 @@ import {
 } from '../../shared/agent-flow/commands'
 import { nodeCommandIntentSignature, projectSemanticRevision, commandSettlementRevision } from './command-intent'
 import { FlowAssetStore } from './asset-store'
+import { admittedVideoFlowInputs } from './video-input-policy'
 import { assertFlowMediaInputLimit } from './image-assets'
 import { FlowAssetError } from '../../shared/agent-flow/assets'
 import { FlowReviewStore } from './review-store'
@@ -436,7 +436,8 @@ export class FlowCommandLedger {
   }
   private resolveInputs(
     command: NodeExecuteCommand,
-    project: ProjectFile
+    project: ProjectFile,
+    originalGrant = false
   ): FlowCommandGrant['inputs'] {
     const shape = savedShape(project, command.targetNodeId)
     // Resolve each input once: the video mode precheck and the per-input checks
@@ -484,12 +485,16 @@ export class FlowCommandLedger {
         fail('FLOW_INPUT_CONTRACT_INVALID', 'input')
       }
       if (
-        !videoFlowInputsValid(
-          (config as { mode?: unknown }).mode,
+        !admittedVideoFlowInputs(
+          this.db,
+          config,
+          shape.props.text,
           resolved.map(({ input, versions }) => ({
             targetPortId: input.targetPortId,
-            kinds: versions.map((version) => version.value.kind)
-          }))
+            values: versions.map((version) => version.value)
+          })),
+          command.contextMaterial,
+          originalGrant
         )
       )
         fail('FLOW_INPUT_CONTRACT_INVALID', 'video-input')
@@ -790,7 +795,7 @@ export class FlowCommandLedger {
         command,
         leaseId: row.lease_id,
         runId: row.run_id,
-        inputs: this.resolveInputs(command, project)
+        inputs: this.resolveInputs(command, project, true)
       }
     })()
   }
@@ -958,7 +963,7 @@ export class FlowCommandLedger {
         const state = status === 'success' ? 'committed' : status
         if (!record.inputFingerprint) fail('FLOW_SAVED_RUN_MISMATCH', 'saved-input')
         phase = 'saved-input'
-        const resolved = this.resolveInputs(command, project)
+        const resolved = this.resolveInputs(command, project, true)
         const material = command.contextMaterial
         const expectedSources: Record<
           string,

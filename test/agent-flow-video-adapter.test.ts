@@ -222,18 +222,22 @@ describe('video scheduling contract and fixed preview', () => {
     expect(projectNodeOutputs(shape)).toEqual({ 'out-audio': value })
   })
   it('admits only image-only reference manifests within the hard bound, preserving text cardinality', () => {
-    for (const count of [1, 3, 9, 30])
+    for (const count of [1, 3, 9, 30, 50])
       expect(
         videoFlowInputsValid('reference', [
           { targetPortId: 'in-images', kinds: Array(count).fill('image') }
         ])
       ).toBe(true)
-    for (const kinds of [[], Array(31).fill('image'), ['image', 'video'], ['audio']])
+    for (const kinds of [[], Array(51).fill('image'), ['image', 'video'], ['audio']])
       expect(videoFlowInputsValid('reference', [{ targetPortId: 'in-images', kinds }])).toBe(false)
     expect(videoFlowInputsValid('text', [{ targetPortId: 'in-images', kinds: ['image'] }])).toBe(
       false
     )
+    // Unproven reference-only callers still need media. The trusted caller
+    // must establish a verified text-capable model before granting zero references.
     expect(videoFlowInputsValid('reference', [])).toBe(false)
+    expect(videoFlowInputsValid('reference', [], () => true)).toBe(true)
+    expect(videoFlowInputsValid('first-last-frame', [], () => true)).toBe(false)
     expect(
       videoFlowInputsValid('reference', [
         { targetPortId: 'in-images', kinds: ['image'] },

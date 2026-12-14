@@ -5,6 +5,7 @@ import {
   isSeedanceGatewayProxy,
   normalizeVideoGenParams,
   resolveVideoMode,
+  resolveVideoNodeMode,
   videoCapabilitiesFor,
   videoCapabilityIssues,
   videoInputHints,
@@ -12,12 +13,15 @@ import {
 } from '@shared/video-capabilities'
 
 describe('视频供应商能力描述', () => {
-  it('Vidu 按官方 CLI 支持 4–16 秒档位，默认仍为 4 秒', () => {
+  it('Vidu Q3/Q4 多参考开放 1–16 秒，默认最短；Q4 单首帧从 3 秒开始', () => {
     for (const model of ['3.2', '3.4']) {
       const caps = videoCapabilitiesFor('vidu', model)
-      expect(caps.durations).toEqual([4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16])
-      expect(normalizeVideoGenParams(caps, { duration: 1 }).duration).toBe(4)
+      expect(caps.durations).toEqual(Array.from({ length: 16 }, (_, i) => i + 1))
+      expect(normalizeVideoGenParams(caps, { duration: 1 }).duration).toBe(1)
     }
+    const q4 = videoCapabilitiesFor('vidu', '3.4', { mode: 'first-frame' })
+    expect(q4.durations).toEqual(Array.from({ length: 14 }, (_, i) => i + 3))
+    expect(q4.defaultDuration).toBe(3)
   })
 
   it('统一模型标识并在模型切换后回退到已声明的安全配置', () => {
@@ -246,5 +250,73 @@ describe('视频供应商能力描述', () => {
     expect(v25.maxReferenceVideos).toBe(10)
     expect(v20.resolutions).toContain('4k')
     expect(v20.durations.at(-1)).toBe(15)
+  })
+})
+
+describe('CLI 两个视频能力组', () => {
+  it('历史 text 的自动接图只保留给原先已支持此行为的非 CLI 节点', () => {
+    const legacy = { mode: 'text' as const, imageCount: 1 }
+    expect(resolveVideoNodeMode(videoCapabilitiesFor('minimax', 'MiniMax-H3'), legacy).mode).toBe(
+      'reference'
+    )
+    expect(
+      resolveVideoNodeMode(videoCapabilitiesFor('minimax', 'MiniMax-H3-Max'), legacy).mode
+    ).toBe('first-frame')
+    expect(
+      resolveVideoNodeMode(videoCapabilitiesFor('seedance', 'seedance-2-5'), legacy).mode
+    ).toBe('reference')
+    expect(resolveVideoNodeMode(videoCapabilitiesFor('vidu', '3.2'), legacy).issue).toBeTruthy()
+    expect(
+      resolveVideoNodeMode(videoCapabilitiesFor('dreamina', 'seedance2.5'), legacy).issue
+    ).toBeTruthy()
+  })
+  it('双帧与单首图是显式协议，断线不切换投递目标', () => {
+    const caps = videoCapabilitiesFor('dreamina', 'seedance2.5')
+    expect(resolveVideoNodeMode(caps, { mode: 'first-last-frame', imageCount: 1 })).toMatchObject({
+      nodeMode: 'first-last-frame',
+      availableNodeModes: ['reference', 'first-last-frame'],
+      issue: expect.stringContaining('2 张图片')
+    })
+    expect(resolveVideoNodeMode(caps, { mode: 'first-frame', imageCount: 1 })).toMatchObject({
+      nodeMode: 'first-last-frame',
+      mode: 'first-frame'
+    })
+    expect(resolveVideoNodeMode(caps, { mode: 'first-frame', imageCount: 2 }).issue).toContain(
+      '尾帧'
+    )
+    expect(
+      resolveVideoNodeMode(caps, {
+        mode: 'first-last-frame',
+        imageCount: 2,
+        referenceAudioCount: 1
+      }).issue
+    ).toContain('不能混用')
+  })
+  it('多参考零素材只能走明确允许的文生；未知模型不回退', () => {
+    expect(
+      resolveVideoNodeMode(videoCapabilitiesFor('vidu', '3.2'), { mode: 'reference' }).mode
+    ).toBe('text')
+    for (const id of ['3.4', 'happywan', 'unknown']) {
+      const state = resolveVideoNodeMode(videoCapabilitiesFor('vidu', id), { mode: 'reference' })
+      expect(state.issue).toBeTruthy()
+      expect(state.mode).not.toBe('text')
+    }
+    expect(videoCapabilitiesFor('dreamina', 'seedance2.5-fake').modes).toEqual([])
+  })
+  it('按 Unicode 码点计数，拒绝错误档位、超总额和不支持的音频开关', () => {
+    const happy = videoCapabilitiesFor('vidu', 'happywan')
+    const raw = { mode: 'reference' as const, referenceAudioCount: 1 }
+    expect(videoCapabilityIssues(happy, { ...raw, prompt: '🎨'.repeat(15000) })).toEqual([])
+    expect(videoCapabilityIssues(happy, { ...raw, prompt: '🎨'.repeat(15001) })).toHaveLength(1)
+    expect(
+      videoCapabilityIssues(happy, { ...raw, params: { duration: 46, generateAudio: false } })
+    ).toHaveLength(2)
+    expect(
+      videoCapabilityIssues(videoCapabilitiesFor('dreamina', 'seedance2.0'), {
+        ...raw,
+        referenceImageCount: 9,
+        referenceVideoCount: 3
+      }).join('')
+    ).toContain('12')
   })
 })

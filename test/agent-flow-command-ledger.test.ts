@@ -1221,6 +1221,39 @@ describe('fixed first-frame Agent adapter', () => {
     }))
 })
 
+/** Build only trusted local metadata; no supplier execution or secret reads. */
+function catalogVideo(
+  f: ReturnType<typeof videoFixture>,
+  connection: string,
+  model: string,
+  options: {
+    protocol?: 'vidu-cli' | 'dreamina-cli'
+    verified?: boolean
+    boundAccount?: boolean
+  } = {}
+): string {
+  const { protocol = 'vidu-cli', verified = true, boundAccount = true } = options
+  const id = connection + ':video'
+  const fingerprint = protocol === 'dreamina-cli' && boundAccount
+    ? { dreaminaAccountFingerprint: 'a'.repeat(64) } : {}
+  f.db.prepare(`INSERT INTO model_connections
+    (id,name,protocol,base_url,metadata_json,created_at,updated_at)
+    VALUES (?,?,?,?,?,'now','now')`).run(
+      connection, connection, protocol,
+      protocol === 'vidu-cli' ? 'https://service.vidu.com' : 'https://jimeng.jianying.com',
+      JSON.stringify(fingerprint)
+    )
+  f.db.prepare(`INSERT INTO model_definitions
+    (id,connection_id,model_id,name,capabilities_json,created_at,updated_at)
+    VALUES (?,?,?,?,?,'now','now')`).run(
+      id, connection, model, model, '[{"operation":"video.generate"}]'
+    )
+  f.db.prepare(`INSERT INTO model_validations
+    (connection_id,model_definition_id,operation,status,checked_at)
+    VALUES (?,?,'video.generate',?,'now')`).run(connection, id, verified ? 'verified' : 'failed')
+  return id
+}
+
 describe('text-to-video Agent command adapter', () => {
   it('commits a trusted fixed video version once, retaining native media type and JSON agent reference', () => {
     const f = videoFixture(),
@@ -1259,6 +1292,103 @@ describe('text-to-video Agent command adapter', () => {
     f.target.props.config = '{"mode":"text"}'
     f.file.edges[0].to.portId = 'in-images'
     expect(() => f.prepare(f.command())).toThrow('FLOW_INPUT_MANIFEST_INCOMPLETE')
+  })
+  it.each([
+    ['vidu-cli', '3.2'],
+    ['dreamina-cli', 'seedance2.5']
+  ] as const)('admits a prompt-only reference group for the exact verified %s model', (protocol, id) => {
+    const f = videoFixture()
+    catalogVideo(f, 'video-account', id, { protocol })
+    f.target.props.config = JSON.stringify({ mode: 'reference', modelKey: 'video-account::' + id })
+    expect(f.prepare(f.command()).inputs[0].versions[0].value).toMatchObject({ kind: 'text' })
+  })
+  it('does not grant an empty reference on unsupported, unverified, or unrelated account proof', () => {
+    const f = videoFixture()
+    catalogVideo(f, 'text-capable', '3.2')
+    catalogVideo(f, 'reference-only', 'happywan')
+    catalogVideo(f, 'unverified', '3.2', { verified: false })
+    catalogVideo(f, 'unbound', 'seedance2.5', { protocol: 'dreamina-cli', boundAccount: false })
+    for (const modelKey of [
+      undefined, 'reference-only::happywan', 'unverified::3.2', 'unbound::seedance2.5', 'wrong::3.2'
+    ]) {
+      f.target.props.config = JSON.stringify({ mode: 'reference', modelKey })
+      expect(() => f.prepare(f.command())).toThrow('FLOW_INPUT_CONTRACT_INVALID')
+    }
+    expect(f.db.prepare('SELECT COUNT(*) AS n FROM flow_commands').get()).toEqual({ n: 0 })
+  })
+  it('validates the current feature binding, a non-blank prompt and declared wires before granting', () => {
+    const f = videoFixture()
+    const model = catalogVideo(f, 'bound', '3.2')
+    f.db.prepare(`INSERT INTO model_feature_bindings
+      (feature_key,connection_id,model_definition_id,operation,updated_at)
+      VALUES ('canvas.video','bound',?,'video.generate','now')`).run(model)
+    f.target.props.config = JSON.stringify({ mode: 'reference', featureKey: 'canvas.video' })
+    // Unmentioned attached media must never silently become pure text.
+    f.file.edges.push({ ...f.file.edges[0], id: 'hidden', to: { nodeId: f.target.id, portId: 'in-images' } })
+    expect(() => f.prepare(f.command())).toThrow('FLOW_INPUT_MANIFEST_INCOMPLETE')
+    f.file.edges = []
+    const command = () => ({ ...f.command(), inputs: [] })
+    f.target.props.text = '   '
+    expect(() => f.prepare(command())).toThrow('FLOW_INPUT_CONTRACT_INVALID')
+    f.target.props.text = 'A clear instruction'
+    f.db.prepare("UPDATE model_feature_bindings SET enabled=0 WHERE feature_key='canvas.video'").run()
+    expect(() => f.prepare(command())).toThrow('FLOW_INPUT_CONTRACT_INVALID')
+    f.db.prepare("UPDATE model_feature_bindings SET enabled=1 WHERE feature_key='canvas.video'").run()
+    expect(f.prepare(command()).inputs).toEqual([])
+  })
+  it('allows only original-task recovery after revoking a formerly valid text capability', () => {
+    const f = videoFixture()
+    catalogVideo(f, 'original', '3.2')
+    f.target.props.config = '{"mode":"reference","modelKey":"original::3.2"}'
+    const command = f.command()
+    const grant = f.prepare(command)
+    f.task('unknown')
+    f.ledger.unknown({ ...lookup, leaseId: grant.leaseId })
+    f.db.prepare("UPDATE model_connections SET enabled=0 WHERE id='original'").run()
+
+    expect(f.ledger.resumeVideo(command)).toMatchObject({
+      command, runId: grant.runId, leaseId: grant.leaseId
+    })
+    const row = f.db.prepare('SELECT id, status FROM tasks').all()
+    expect(row).toEqual([{ id: 'video-task', status: 'unknown' }])
+    expect(f.db.prepare('SELECT COUNT(*) AS n FROM flow_commands').get()).toEqual({ n: 1 })
+
+    f.db.prepare("UPDATE tasks SET status='success' WHERE id='video-task'").run()
+    f.db.prepare(`INSERT INTO media (id,kind,mime,path,size_bytes,created_at)
+      VALUES ('video-media','video','video/mp4','projects/project-a/media/video.mp4',1,0)`).run()
+    f.saved(grant)
+    expect(f.ledger.commit(lookup)).toMatchObject({ state: 'committed' })
+    expect(() => f.prepare({ ...f.command(), commandId: 'new-request' })).toThrow('FLOW_INPUT_CONTRACT_INVALID')
+  })
+  it('the desktop Agent admission uses the same persisted capability gate before creating a task', async () => {
+    const f = videoFixture()
+    f.agent.props.config = JSON.stringify({
+      ...f.agentConfig,
+      interactionMode: 'collaborative',
+      modelDefinitionId: 'agent-fixture',
+      tools: [{ id: 'node.execute', version: '1' }]
+    })
+    const model = vi.fn(async () => ({
+      decide: async () => ({ kind: 'wait' as const })
+    }))
+    const deliver = vi.fn()
+    const host = new FlowAgentDesktopHost(
+      f.db, f.project, { ledger: f.ledger, isActive: () => true, deliver }, model
+    )
+    const request = {
+      projectId: 'project-a', nodeId: f.agent.id, requestId: 'reference-check',
+      traceId: 'trace-video', spanId: 'span-video', action: 'start' as const
+    }
+    catalogVideo(f, 'reference-only', 'happywan')
+    f.target.props.config = '{"mode":"reference","modelKey":"reference-only::happywan"}'
+    await expect(host.run(request)).rejects.toMatchObject({ code: 'AGENT_INPUT_TYPE_UNSUPPORTED' })
+    expect(model).not.toHaveBeenCalled()
+    expect(f.db.prepare('SELECT COUNT(*) AS n FROM flow_agent_tasks').get()).toEqual({ n: 0 })
+    catalogVideo(f, 'text-capable', '3.2')
+    f.target.props.config = '{"mode":"reference","modelKey":"text-capable::3.2"}'
+    await expect(host.run(request)).resolves.toMatchObject({ task: { state: 'waiting' } })
+    expect(model).toHaveBeenCalledTimes(1)
+    expect(deliver).not.toHaveBeenCalled()
   })
   it('rejects a saved media result without matching authoritative task and media rows', () => {
     const f = videoFixture(),

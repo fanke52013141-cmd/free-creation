@@ -1,4 +1,4 @@
-import { canonicalVideoModelId } from './video-capabilities'
+import { canonicalVideoModelId, videoCapabilitiesFor } from './video-capabilities'
 
 export type VideoReferenceKind = 'image' | 'video' | 'audio'
 
@@ -39,7 +39,17 @@ export function videoReferenceAssetIssues(
   inputs: VideoReferenceAssetInput[],
   assetsById: ReadonlyMap<string, VideoReferenceAsset>
 ): string[] {
-  if (!supportsH3ReferenceLimits(specId, modelId)) return []
+  const h3 = supportsH3ReferenceLimits(specId, modelId)
+  const cli =
+    specId === 'vidu' || specId === 'dreamina' ? videoCapabilitiesFor(specId, modelId) : undefined
+  if (!h3 && !cli) return []
+  const limits = cli
+    ? {
+        image: cli.maxReferenceImageBytes,
+        video: cli.maxReferenceVideoBytes,
+        audio: cli.maxReferenceAudioBytes
+      }
+    : H3_MAX_BYTES
 
   const issues: string[] = []
   let totalBytes = 0
@@ -58,15 +68,19 @@ export function videoReferenceAssetIssues(
     }
     if (seen.has(asset.id)) continue
     seen.add(asset.id)
-    const maxBytes = H3_MAX_BYTES[input.expectedKind]
-    if (asset.sizeBytes > maxBytes) {
+    const maxBytes = limits[input.expectedKind]
+    if (maxBytes !== undefined && asset.sizeBytes > maxBytes) {
+      const limit =
+        maxBytes % MIB === MIB - 1
+          ? `须小于 ${(maxBytes + 1) / MIB} MiB`
+          : `超过 ${maxBytes / MIB}MB 上限`
       issues.push(
-        `参考${input.expectedKind === 'image' ? '图片' : input.expectedKind === 'video' ? '视频' : '音频'} ${asset.id} 超过 ${maxBytes / MIB}MB 上限`
+        `参考${input.expectedKind === 'image' ? '图片' : input.expectedKind === 'video' ? '视频' : '音频'} ${asset.id} ${limit}`
       )
     }
     totalBytes += asset.sizeBytes
   }
-  if (totalBytes > H3_RAW_TOTAL_BUDGET_BYTES) {
+  if (h3 && totalBytes > H3_RAW_TOTAL_BUDGET_BYTES) {
     issues.push('MiniMax H3 的参考素材合计不能超过 46MB，以预留 Data URL 编码后的 64MB 请求体空间')
   }
   return issues

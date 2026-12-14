@@ -20,6 +20,7 @@ import type {
   ConfigurationPort,
   SecretPort,
   TaskPort,
+  ValidationAttempt,
   ValidationPort,
   ValidationRecord,
   VoicePort
@@ -28,15 +29,20 @@ import { endpointBindingChanged, originOf } from '@free-creation/model-runtime'
 import { decryptSecret, encryptSecret, parseVaultRef, vaultRef } from '../gateway/keycrypto'
 import { assertLicenseActive } from '../security/license/gate'
 import { getActiveVault } from '../security/keystore/vault'
+import { cliMediaCapabilities, cliMediaEntry, DREAMINA_CATALOG_ORIGIN, isCliMediaProtocol } from '../../shared/cli-media-catalog'
+import { validateViduBaseURL } from '../../shared/vidu-cli'
+import { GraphWriteInProgressError } from '../../shared/graph-snapshot-sync'
+import { acquireProcessLock, type ProcessLock, type ProcessLockDatabase } from '../store/process-lock'
+import { opaqueId } from '../gateway/protocol-ids'
 import type { AccessOutput } from '../../shared/agent-access/registry'
 
 interface Statement {
   get(...values: unknown[]): unknown
   all(...values: unknown[]): unknown
-  run(...values: unknown[]): unknown
+  run(...values: unknown[]): { changes: number }
 }
 
-export interface ModelHostDatabase {
+export interface ModelHostDatabase extends ProcessLockDatabase {
   prepare(sql: string): Statement
 }
 
@@ -159,10 +165,28 @@ export class SqliteModelHost
     // 授权守卫：密钥写入只在有效授权下放行。
     assertLicenseActive('model.secret.write')
     const now = new Date().toISOString()
-    const existing = this.db.prepare('SELECT secret_ref, created_at, protocol, base_url, headers_json, agent_tool_calling_revision FROM model_connections WHERE id = ?').get(input.id) as { secret_ref: string | null; created_at: string; protocol: string; base_url: string; headers_json: string; agent_tool_calling_revision: number } | undefined
-    const nextUrl = input.baseUrl.replace(/\/+$/, '')
+    const existing = this.db.prepare('SELECT secret_ref, created_at, protocol, base_url, headers_json, metadata_json, agent_tool_calling_revision FROM model_connections WHERE id = ?').get(input.id) as { secret_ref: string | null; created_at: string; protocol: string; base_url: string; headers_json: string; metadata_json: string; agent_tool_calling_revision: number } | undefined
+    const nextUrl = input.baseUrl.trim().replace(/\/+$/, '')
     const nextHeaders = JSON.stringify(input.headers ?? {})
     const nextApiKey = input.apiKey?.trim()
+    const metadata = { ...input.metadata }
+    // Only the signed-in local CLI can establish an account identity. It is not
+    // caller-controlled metadata, and a rename must not silently unbind it.
+    delete metadata.dreaminaAccountFingerprint
+    if (isCliMediaProtocol(input.protocol)) {
+      if (Object.keys(input.headers ?? {}).length || metadata.adapterId !== undefined)
+        throw new Error('本机 CLI 不接受自定义请求头或协议适配器')
+      if (input.protocol === 'vidu-cli') {
+        validateViduBaseURL(nextUrl)
+      } else {
+        if (nextApiKey || nextUrl !== DREAMINA_CATALOG_ORIGIN)
+          throw new Error('即梦使用本机登录态，不填写 API Key；目录地址必须为 ' + DREAMINA_CATALOG_ORIGIN)
+        if (existing?.protocol === input.protocol) {
+          const fingerprint = json<Record<string, unknown>>(existing.metadata_json, {}).dreaminaAccountFingerprint
+          if (fingerprint) metadata.dreaminaAccountFingerprint = fingerprint
+        }
+      }
+    }
     const secretBindingChanged = Boolean(existing && endpointBindingChanged(
       {
         protocol: existing.protocol as Connection['protocol'],
@@ -211,7 +235,7 @@ export class SqliteModelHost
         enabled=excluded.enabled, updated_at=excluded.updated_at,
         agent_tool_calling_revision=excluded.agent_tool_calling_revision`).run(
       input.id, input.name.trim(), input.protocol, nextUrl, secret,
-      nextHeaders, JSON.stringify(input.metadata ?? {}), input.enabled === false ? 0 : 1,
+      nextHeaders, JSON.stringify(metadata), input.enabled === false ? 0 : 1,
       existing?.created_at ?? now, now, toolCallingRevision
     )
     this.db.prepare("DELETE FROM model_validations WHERE connection_id=? AND status='validating'").run(input.id)
@@ -224,12 +248,23 @@ export class SqliteModelHost
 
   saveModel(input: ModelCatalogModelInput): ModelDefinition {
     if (!input.capabilities.length) throw new Error('模型至少需要声明一项调用能力')
-    const connection = this.db.prepare('SELECT id FROM model_connections WHERE id = ?').get(input.connectionId)
+    const connection = this.db.prepare('SELECT id, protocol FROM model_connections WHERE id = ?').get(input.connectionId) as { id: string; protocol: string } | undefined
     if (!connection) throw new Error('模型连接不存在')
+    if (isCliMediaProtocol(connection.protocol)) {
+      const entry = cliMediaEntry(connection.protocol, input.modelId)
+      if (!entry || input.capabilities.some(({ operation }) => !entry.operations.includes(operation)))
+        throw new Error('本机 CLI 不支持该模型或能力，请按对应服务商的模型目录选择')
+      if (new Set(input.capabilities.map(({ operation }) => operation)).size !== input.capabilities.length)
+        throw new Error('同一项调用能力不能重复声明')
+      const requested = new Set(input.capabilities.map(({ operation }) => operation))
+      input = { ...input, modelId: entry.id, capabilities: cliMediaCapabilities(entry).filter(({ operation }) => requested.has(operation)) }
+    }
     const now = new Date().toISOString()
     // A model is one configured target that may implement several operations. The UI adds
     // capabilities incrementally, so locate by the stable connection+upstream-model key first.
     const existing = this.db.prepare('SELECT id, connection_id, model_id, created_at, capabilities_json, agent_tool_calling_revision FROM model_definitions WHERE id = ? OR (connection_id = ? AND model_id = ?)').get(input.id, input.connectionId, input.modelId.trim()) as { id: string; connection_id: string; model_id: string; created_at: string; capabilities_json: string; agent_tool_calling_revision: number } | undefined
+    if (existing && existing.connection_id !== input.connectionId)
+      throw new Error('模型定义已属于另一条连接，请使用独立的定义 ID')
     const previousCapabilities = existing ? json<Capability[]>(existing.capabilities_json, []) : []
     // Editing an existing definition replaces its declared capabilities. Adding an already
     // configured upstream model merges operations, with the incoming declaration taking precedence.
@@ -249,7 +284,11 @@ export class SqliteModelHost
     if (existing) {
       for (const old of previousCapabilities) {
         const next = mergedCapabilities.find((item) => item.operation === old.operation)
-        if (!next || JSON.stringify(next) !== JSON.stringify(old) || existing.connection_id !== input.connectionId || existing.model_id !== input.modelId.trim()) changedOperations.add(old.operation)
+        // CLI controls come from the shipped profile, never the caller. Enriching
+        // old Vidu 3.2/3.4 declarations during a rename must not drop a paid proof.
+        const changedControls = !isCliMediaProtocol(connection.protocol) && JSON.stringify(next) !== JSON.stringify(old)
+        if (!next || changedControls || existing.connection_id !== input.connectionId || existing.model_id !== input.modelId.trim())
+          changedOperations.add(old.operation)
       }
       for (const next of mergedCapabilities) {
         if (!previousCapabilities.some((old) => old.operation === next.operation)) changedOperations.add(next.operation)
@@ -328,6 +367,8 @@ export class SqliteModelHost
   }
 
   private connectionFromRow(row: ConnectionRow): Connection {
+    const metadata = json<Record<string, JsonValue>>(row.metadata_json, {})
+    delete metadata.dreaminaAccountFingerprint
     return {
       id: row.id,
       name: row.name,
@@ -337,7 +378,7 @@ export class SqliteModelHost
       auth: { type: 'none' },
       headers: json(row.headers_json, {}),
       enabled: Boolean(row.enabled),
-      metadata: json(row.metadata_json, {}),
+      metadata,
       createdAt: row.created_at,
       updatedAt: row.updated_at
     }
@@ -447,35 +488,116 @@ export class SqliteModelHost
   }
 
   /**
-   * Mark the new generation *before* the first await. The validating-only action
-   * holds an opaque token; removal/recreation and other host instances invalidate it.
-   * Completion is one SQL CAS, never a stale SELECT followed by an UPSERT.
+   * Called only by the paid-validation adapter after a live, read-only identity
+   * check. Atomically pin the first account, never replace an existing binding.
+   * A concurrent save/delete removes the validating row and prevents admission.
    */
-  beginValidation(connectionId: string, modelDefinitionId: string, operation: ModelOperation, checkedAt: string): (record: ValidationRecord) => boolean {
+  claimDreaminaAccount(
+    connectionId: string,
+    modelDefinitionId: string,
+    operation: ModelOperation,
+    fingerprint: string,
+    admissionToken?: string
+  ): boolean {
+    if (!/^[a-f0-9]{64}$/.test(fingerprint) || !admissionToken) return false
+    const result = this.db.prepare(`UPDATE model_connections
+      SET metadata_json=json_set(metadata_json, '$.dreaminaAccountFingerprint', ?)
+      WHERE id=? AND enabled=1 AND protocol='dreamina-cli'
+        AND COALESCE(json_extract(metadata_json, '$.dreaminaAccountFingerprint'), ?) = ?
+        AND EXISTS (SELECT 1 FROM model_validations v
+          WHERE v.connection_id=model_connections.id AND v.model_definition_id=?
+            AND v.operation=? AND v.status='validating' AND v.action=?)`)
+      .run(fingerprint, connectionId, fingerprint, fingerprint, modelDefinitionId, operation, admissionToken)
+    return result.changes === 1
+  }
+
+  /**
+   * Mark the new generation before the first await. Keep the paid local-CLI
+   * attempt separate from its editable validation row: even a model save/delete
+   * cannot evict a still-running supplier submission. SQLite and PID ownership
+   * cover independent GUI and agent hosts, with safe reclaim only after exit.
+   */
+  beginValidation(
+    connectionId: string,
+    modelDefinitionId: string,
+    operation: ModelOperation,
+    checkedAt: string
+  ): ValidationAttempt | null {
     const token = randomUUID()
     const target = [connectionId, modelDefinitionId, operation]
-    const query = `SELECT c.agent_tool_calling_revision AS cr, m.agent_tool_calling_revision AS mr,
-      m.capabilities_json AS capabilities, c.metadata_json AS cm, m.metadata_json AS mm
+    // The private write-once account binding is the only metadata field allowed
+    // to appear during validation. All caller-controlled metadata stays fenced.
+    const publicMetadata = `CASE WHEN c.protocol='dreamina-cli'
+      THEN json_remove(c.metadata_json, '$.dreaminaAccountFingerprint') ELSE c.metadata_json END`
+    const query = `SELECT c.protocol, m.model_id AS model, c.agent_tool_calling_revision AS cr, m.agent_tool_calling_revision AS mr,
+      m.capabilities_json AS capabilities, ${publicMetadata} AS cm, m.metadata_json AS mm
       FROM model_connections c JOIN model_definitions m ON c.id=m.connection_id
       WHERE c.id=? AND m.id=? AND c.enabled=1 AND m.enabled=1`
-    const original = this.db.prepare(query).get(connectionId, modelDefinitionId) as
-      { cr: number; mr: number; capabilities: string; cm: string; mm: string } | undefined
+    type Snapshot = { protocol: Connection['protocol']; model: string; cr: number; mr: number; capabilities: string; cm: string; mm: string }
+    const snapshot = (): Snapshot | undefined =>
+      this.db.prepare(query).get(connectionId, modelDefinitionId) as Snapshot | undefined
+    let original = snapshot()
     if (!original) return () => false
-    this.db.prepare(`INSERT INTO model_validations
-      (connection_id, model_definition_id, operation, status, message, action, checked_at, verified_at)
-      VALUES (?, ?, ?, 'validating', NULL, ?, ?, NULL)
-      ON CONFLICT(connection_id, model_definition_id, operation) DO UPDATE SET
-        status='validating', message=NULL, action=excluded.action, checked_at=excluded.checked_at, verified_at=NULL`)
-      .run(...target, token, checkedAt)
-    return record => {
-      const result = this.db.prepare(`UPDATE model_validations SET status=?, message=?, action=?, verified_at=?
-        WHERE connection_id=? AND model_definition_id=? AND operation=? AND status='validating' AND action=?
-        AND EXISTS (${query} AND c.agent_tool_calling_revision=? AND m.agent_tool_calling_revision=?
-          AND m.capabilities_json=? AND c.metadata_json IS ? AND m.metadata_json IS ?)`)
-        .run(record.status, record.message ?? null, record.action ?? null, record.verifiedAt ?? null,
-          ...target, token, connectionId, modelDefinitionId,
-          original.cr, original.mr, original.capabilities, original.cm, original.mm) as { changes: number }
-      return result.changes === 1
+    let lock: ProcessLock | undefined
+    if (isCliMediaProtocol(original.protocol)) {
+      try {
+        lock = acquireProcessLock('cli-model-validation:' + JSON.stringify([connectionId, original.model, operation]), this.db)
+      } catch (error) {
+        if (error instanceof GraphWriteInProgressError) return null
+        throw error
+      }
+    }
+    try {
+      if (lock) {
+        const current = snapshot()
+        if (!current || current.protocol !== original.protocol || current.model !== original.model) {
+          lock.release()
+          return () => false
+        }
+        original = current
+      }
+      this.db.prepare(`INSERT INTO model_validations
+        (connection_id, model_definition_id, operation, status, message, action, checked_at, verified_at)
+        VALUES (?, ?, ?, 'validating', NULL, ?, ?, NULL)
+        ON CONFLICT(connection_id, model_definition_id, operation) DO UPDATE SET
+          status='validating', message=NULL, action=excluded.action, checked_at=excluded.checked_at, verified_at=NULL`)
+        .run(...target, token, checkedAt)
+      const where = `WHERE connection_id=? AND model_definition_id=? AND operation=? AND status='validating' AND action=?
+        AND EXISTS (${query} AND c.protocol=? AND m.model_id=? AND c.agent_tool_calling_revision=? AND m.agent_tool_calling_revision=?
+          AND m.capabilities_json=? AND ${publicMetadata} IS ? AND m.metadata_json IS ?)`
+      const parameters = [
+        ...target, token, connectionId, modelDefinitionId, original.protocol, original.model,
+        original.cr, original.mr, original.capabilities, original.cm, original.mm
+      ]
+      const attempt: ValidationAttempt = record => {
+        const result = this.db.prepare(`UPDATE model_validations SET status=?, message=?, action=?, verified_at=? ${where}`)
+          .run(record.status, record.message ?? null, record.action ?? null, record.verifiedAt ?? null, ...parameters)
+        return result.changes === 1
+      }
+      if (lock) {
+        const owned = lock
+        attempt.admissionToken = token
+        attempt.release = () => owned.release()
+        attempt.isCurrent = () => {
+          try {
+            owned.assertOwned()
+          } catch (error) {
+            if (error instanceof GraphWriteInProgressError) return false
+            throw error
+          }
+          return Boolean(this.db.prepare(`SELECT 1 FROM model_validations ${where}`).get(...parameters))
+        }
+        attempt.recordAccepted = taskId => {
+          const id = opaqueId(taskId)
+          if (!id) return
+          this.db.prepare(`UPDATE model_validations SET message=? ${where} AND message IS NULL`)
+            .run('已受理原任务 ' + id + '，正在验证产物，请勿重复提交', ...parameters)
+        }
+      }
+      return attempt
+    } catch (error) {
+      lock?.release()
+      throw error
     }
   }
 

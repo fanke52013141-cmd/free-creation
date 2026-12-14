@@ -4,7 +4,7 @@ import type { ModelOperation } from '@free-creation/model-contracts'
 import { nodePageIndex } from './node-page-index'
 import { nodePortOcclusionSignature } from './port-occlusion-index'
 import { useComputedValue } from './use-computed-value'
-import type { GenerationTimingSample } from '@shared/contracts'
+import { isGenerationOperation } from '@shared/generation-timing'
 import { nodeRunDurationIndex } from './node-run-duration-index'
 import {
   averageNodeExecutionDuration,
@@ -12,12 +12,13 @@ import {
   DEFAULT_NODE_EXECUTION_ESTIMATES_MS,
   nodeExecutionProgressPercent
 } from './node-execution-progress'
+import { imageGenerationProgressPercent } from './image-generation-progress'
 import {
-  DEFAULT_IMAGE_GENERATION_ESTIMATE_MS,
-  estimateImageGenerationDuration,
-  imageGenerationProgressPercent
-} from './image-generation-progress'
-import { estimateGenerationDuration } from './generation-time-estimate'
+  dispatchedGenerationEstimate,
+  estimateGenerationDuration,
+  generationEstimateKey,
+  timingHistoryAt
+} from './generation-time-estimate'
 import { GenerationLoadingOverlay } from './GenerationLoadingOverlay'
 import type { NodeRunRecord } from '../engine/runRecord'
 import type { Editor } from 'tldraw'
@@ -129,63 +130,23 @@ function NodeExecutionOverlay({
   imageModelKey: string
   imageCount: number
 }): React.JSX.Element {
-  const imageRunActive = shape.props.nodeType === 'image-gen' && nodeRun?.status === 'running'
-  const [imageTimingEstimateMs, setImageTimingEstimateMs] = useState(
-    DEFAULT_IMAGE_GENERATION_ESTIMATE_MS
-  )
+  const operation = nodeRun?.estimateOperation ?? shape.props.nodeType
+  const generation = isGenerationOperation(operation)
+  const startedAt = nodeRun?.estimateStartedAt ?? (nodeRun?.estimateOperation ? undefined : nodeRun?.startedAt)
+  const running = nodeRun?.status === 'running' && startedAt !== undefined
+  const provider = nodeRun?.estimateProviderKey ?? (operation === 'image-gen' ? imageProviderKey : configuredProviderKey)
+  const model = nodeRun?.estimateModelKey ?? (operation === 'image-gen' ? imageModelKey : configuredModelKey)
+  const features = nodeRun?.estimateFeatures
+  const executionKey = generationEstimateKey(shape.id, nodeRun?.nodeExecutionId ?? nodeRun?.runId, startedAt, operation)
+  const savedEstimateMs = nodeRun?.estimateDurationMs
+  const [estimate, setEstimate] = useState<{ key: string; durationMs: number }>()
   const [executionElapsedMs, setExecutionElapsedMs] = useState(0)
-  const [generationTimingSamples, setGenerationTimingSamples] = useState<GenerationTimingSample[]>(
-    []
-  )
-
-  useEffect(() => {
-    if (nodeRun?.status !== 'running') return
-    const startedAt = nodeRun.startedAt
-    const refreshElapsed = (): void => setExecutionElapsedMs(Math.max(0, Date.now() - startedAt))
-    const frame = window.requestAnimationFrame(refreshElapsed)
-    const timer = window.setInterval(refreshElapsed, 500)
-    let current = true
-    if (shape.props.nodeType === 'image-gen' && imageProviderKey && imageModelKey) {
-      void window.api.workspace
-        .getImageGenerationTimings()
-        .then((response) => {
-          if (!current || !response.ok) return
-          setImageTimingEstimateMs(
-            estimateImageGenerationDuration(
-              response.data,
-              imageProviderKey,
-              imageModelKey,
-              imageCount
-            )
-          )
-        })
-        .catch(() => undefined)
-    } else {
-      void window.api.workspace
-        .getGenerationTimings()
-        .then((response) => {
-          if (current && response.ok) setGenerationTimingSamples(response.data)
-        })
-        .catch(() => undefined)
-    }
-    return () => {
-      current = false
-      window.cancelAnimationFrame(frame)
-      window.clearInterval(timer)
-    }
-  }, [
-    nodeRun?.runId,
-    nodeRun?.status,
-    nodeRun?.startedAt,
-    shape.props.nodeType,
-    imageProviderKey,
-    imageModelKey,
-    imageCount
-  ])
 
   const nodeRunDurationEstimateMs = useValue(
     'node execution average duration',
     () => {
+      // A copied node or a resumed wall clock is not a provider measurement.
+      if (generation) return DEFAULT_NODE_EXECUTION_ESTIMATES_MS[operation] ?? DEFAULT_NODE_EXECUTION_ESTIMATE_MS
       const runs = nodeRunDurationIndex(editor).samples.get(shape.props.nodeType) ?? []
       const exactModelRuns = configuredModelKey
         ? runs.filter(
@@ -209,27 +170,45 @@ function NodeExecutionOverlay({
           DEFAULT_NODE_EXECUTION_ESTIMATE_MS
       )
     },
-    [editor, shape.props.nodeType, configuredProviderKey, configuredModelKey]
+    [editor, shape.props.nodeType, configuredProviderKey, configuredModelKey, generation, operation]
   )
 
-  const executionEstimateMs = imageRunActive
-    ? imageTimingEstimateMs
-    : estimateGenerationDuration(
-        shape.props.nodeType,
-        nodeRun?.estimateFeatures,
-        nodeRun?.estimateProviderKey ?? configuredProviderKey,
-        nodeRun?.estimateModelKey ?? configuredModelKey,
-        generationTimingSamples,
-        nodeRunDurationEstimateMs
-      )
+  useEffect(() => {
+    if (!running || startedAt === undefined) return
+    const refreshElapsed = (): void => setExecutionElapsedMs(Math.max(0, Date.now() - startedAt))
+    const timer = window.setInterval(refreshElapsed, 500)
+    let current = true
+    const resolveEstimate = async (): Promise<number> => {
+      if (generation) {
+        if (savedEstimateMs && Number.isFinite(savedEstimateMs) && savedEstimateMs > 0) return savedEstimateMs
+        return dispatchedGenerationEstimate(editor, executionKey, {
+          operation,
+          features: operation === 'image-gen' ? { ...features, imageCount: features?.imageCount ?? imageCount } : (features ?? {}),
+          providerKey: provider, modelKey: model
+        }, startedAt)
+      }
+      const samples = await timingHistoryAt(() => window.api.workspace.getGenerationTimings(), startedAt)
+      return estimateGenerationDuration(operation, features, provider, model, samples, nodeRunDurationEstimateMs)
+    }
+    const pending = resolveEstimate()
+    void pending.catch(() => nodeRunDurationEstimateMs).then((durationMs) => {
+      if (!current) return
+      refreshElapsed()
+      setEstimate({ key: executionKey, durationMs })
+    })
+    return () => {
+      current = false
+      window.clearInterval(timer)
+    }
+  }, [editor, executionKey, features, generation, imageCount, model,
+    nodeRunDurationEstimateMs, operation, provider, running, savedEstimateMs, startedAt])
 
-  const executionProgress =
-    nodeRun?.status === 'running'
-      ? shape.props.nodeType === 'image-gen'
-        ? imageGenerationProgressPercent(executionElapsedMs, executionEstimateMs)
-        : nodeExecutionProgressPercent(executionElapsedMs, executionEstimateMs)
-      : 0
-
+  const ready = running && estimate?.key === executionKey
+  const executionEstimateMs = ready ? estimate.durationMs : nodeRunDurationEstimateMs
+  const executionProgress = !ready ? 0 :
+    operation === 'image-gen'
+      ? imageGenerationProgressPercent(executionElapsedMs, executionEstimateMs)
+      : nodeExecutionProgressPercent(executionElapsedMs, executionEstimateMs)
   const remainingEstimateMs = executionEstimateMs - executionElapsedMs
   const executionTitle = EXECUTION_LABELS[shape.props.nodeType] ?? '节点执行中'
 
@@ -239,7 +218,7 @@ function NodeExecutionOverlay({
         title={executionTitle}
         progress={executionProgress}
         remainingMs={remainingEstimateMs}
-        waiting={nodeRun?.status !== 'running'}
+        waiting={!ready}
       />
     </div>
   )

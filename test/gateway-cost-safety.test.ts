@@ -15,7 +15,7 @@ import {
   snapshotProviderConnection
 } from '../src/shared/provider-connection'
 import { GatewayError } from '../src/main/gateway/factory'
-import { UpstreamStatusError } from '../src/main/gateway/upstream-fetch'
+import { DOWNLOAD_TIMEOUT_MS, UpstreamStatusError } from '../src/main/gateway/upstream-fetch'
 import type { UpstreamState } from '../src/main/gateway/video'
 
 // pollUpstream 的行为测试只需要注入 poll；video.ts 顶层的 store 依赖一律 mock 掉
@@ -165,13 +165,46 @@ describe('视频任务链路的接线', () => {
 
   it('提交/轮询/下载全部走有界 fetch，不再有裸 fetch', () => {
     expect(video).toContain('fetchUpstream(url, init, CONTROL_TIMEOUT_MS, context)')
-    expect(video).toContain('fetchUpstream(url, {}, DOWNLOAD_TIMEOUT_MS')
-    // 唯一允许的 'await fetch(' 字样只出现在历史注释里，不能出现在代码行上
+    const download = video.slice(
+      video.indexOf('export async function downloadToTempFile('),
+      video.indexOf('function clearCancelled(')
+    )
+    expect(download).toMatch(/fetchUpstream\(\s*url,\s*\{[\s\S]*?\},\s*DOWNLOAD_TIMEOUT_MS/)
+    expect(download).toMatch(/Readable\.fromWeb\(res\.body/)
+    expect(download).toMatch(/received > maxBytes/)
+    expect(download).toMatch(/pipeline\(nodeStream, bounded, createWriteStream\(tmpAbs\), \{ signal \}\)/)
+    const upstream = read('src/main/gateway/upstream-fetch.ts')
+    expect(upstream).toMatch(/signal:[^\n]+AbortSignal\.timeout\(timeoutMs\)/)
+    // 注释可以提历史写法，真实提交/查询/下载不能回退到裸 fetch 或整文件缓存。
     const codeLines = video
       .split('\n')
       .filter((line) => !/^\s*(\/\/|\*|\/\*)/.test(line))
       .join('\n')
-    expect(codeLines).not.toContain('await fetch(')
+    expect(codeLines).not.toMatch(/\bfetch\s*\(/)
+    const downloadCode = download.split('\n').filter((line) => !/^\s*(\/\/|\*|\/\*)/.test(line)).join('\n')
+    expect(downloadCode).not.toMatch(/\.arrayBuffer\s*\(/)
+  })
+
+  it('视频下载读取真正生效的上游截止信号，无响应也会结束', async () => {
+    const { downloadToTempFile } = await import('../src/main/gateway/video')
+    const deadline = new AbortController()
+    const timeout = vi.spyOn(AbortSignal, 'timeout').mockReturnValue(deadline.signal)
+    const network = vi.fn((_url: string, init?: RequestInit) =>
+      new Promise<Response>((_resolve, reject) =>
+        init?.signal?.addEventListener('abort', () => reject(init.signal?.reason), { once: true })
+      )
+    )
+    vi.stubGlobal('fetch', network)
+    try {
+      const pending = downloadToTempFile('https://example.invalid/response-test')
+      expect(timeout).toHaveBeenCalledWith(DOWNLOAD_TIMEOUT_MS)
+      expect(network.mock.calls[0][1]?.signal).toBe(deadline.signal)
+      deadline.abort(new DOMException('deadline elapsed', 'TimeoutError'))
+      await expect(pending).rejects.toMatchObject({ code: 'TIMEOUT' })
+    } finally {
+      timeout.mockRestore()
+      vi.unstubAllGlobals()
+    }
   })
 
   it('提交前拒绝同节点在途任务，错误里带在途 taskId', () => {

@@ -134,15 +134,25 @@ const path = require('node:path')
     assert.ok(lateSpeed > earlySpeed * 1.8, 'stars accelerate from ' + earlySpeed + ' to ' + lateSpeed)
     const dots = loadingCard.locator('.generation-loading-dots > span')
     const dotOrder = await dots.evaluateAll(elements => {
-      const animations = elements.map(element => element.getAnimations()[0])
-      animations.forEach(animation => animation.pause())
-      const brightest = [144, 324, 504].map(time => {
-        animations.forEach(animation => { animation.currentTime = time })
-        const opacity = elements.map(element => Number(getComputedStyle(element).opacity))
-        return opacity.indexOf(Math.max(...opacity))
-      })
-      animations.forEach(animation => animation.play())
-      return brightest
+      // Pause/seek copies: the Web Animations API's play() detaches the original
+      // CSS animation from media-query cancellation on Chromium.
+      const source = elements[0].parentElement
+      const copy = source.cloneNode(true)
+      copy.style.position = 'absolute'
+      copy.style.visibility = 'hidden'
+      source.parentElement.appendChild(copy)
+      try {
+        const probes = [...copy.children]
+        const animations = probes.map(element => element.getAnimations()[0])
+        animations.forEach(animation => animation.pause())
+        return [144, 324, 504].map(time => {
+          animations.forEach(animation => { animation.currentTime = time })
+          const opacity = probes.map(element => Number(getComputedStyle(element).opacity))
+          return opacity.indexOf(Math.max(...opacity))
+        })
+      } finally {
+        copy.remove()
+      }
     })
     assert.deepEqual(dotOrder, [0, 1, 2], 'the dots brighten from left to right')
     await page.screenshot({ path: path.join(output, 'image-generation-running.png') })

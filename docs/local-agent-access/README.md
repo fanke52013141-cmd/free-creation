@@ -18,6 +18,10 @@
 - **兼容边界**：不新增基础操作 ID。分页 `offset`、公开映射 `afterInternal`、等待/部分输出/失败定位是加性能力；固定老严格 Schema 的客户端应重新取契约。旧运行及旧清单不重写，不得静默删除新字段让旧程序执行。详见[调用指南版本节](./EXTERNAL_AGENT_SKILL.md#5-发布版本与兼容)。
 - **传输区分**：CLI、MCP stdio 与带本机鉴权的 SSE 已实现，均走应用的本地业务桥；没有应用 REST 或 MCP Streamable HTTP 接口。
 
+## 原生媒体 CLI 模型接入（2026-12-14）
+
+Vidu、即梦是模型供应商的本机 CLI 协议，与 Free Creation 对外 CLI/MCP 是两层不同的接口。使用 `model.connection.save` 建立连接（新加性枚举 `dreamina-cli`），`model.discover` 的模型记录新增可选 `modality` 和 `capabilities` 描述；旧字段/操作ID不移除。调用 `model.validate` 仍需明确网络与费用确认，模型目录或登录探测不能代替每项实际生成验证。节点执行、美术参数和两模式组按共同配置/端口及模型能力检验；公开底层 `text`、`first-frame`、`first-last-frame`、`reference` 语义保留，不能暗改已保存请求的意图。模型参数与当前产品限制：[Vidu](../VIDU_CLI_PARAMETERS.md)、[即梦](../DREAMINA_CLI_PARAMETERS.md)。
+
 ## 验收证据如何读
 
 | 证据级别 | 证明什么 | 不证明什么 |

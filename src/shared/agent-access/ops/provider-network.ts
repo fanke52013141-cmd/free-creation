@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { CapabilitySchema } from '@free-creation/model-contracts'
 import { identifier, LONG_RESPONSE_TIMEOUT_MS, MODEL_RESPONSE_TIMEOUT_MS } from './common'
 
 /**
@@ -19,7 +20,7 @@ export const PROVIDER_NETWORK_OPERATIONS = {
     cost: 'none',
     responseTimeoutMs: LONG_RESPONSE_TIMEOUT_MS,
     description:
-      '测试已保存供应商连接是否可用（向供应商 /models 发一次请求）；必须显式 confirmNetwork=true 才执行，否则拒绝且不发任何请求；外部只给供应商 id，密钥与地址由 main 从设备密钥库读取；回执只给可用性与模型数量',
+      '测试已保存供应商连接是否可用（本机 CLI 只读检测环境和身份，不等于实际模型验证）；必须显式 confirmNetwork=true 才执行，否则拒绝且不发任何请求；外部只给供应商 id，密钥与地址由 main 从设备密钥库读取；回执只给可用性与模型数量',
     input: z
       .object({
         providerId: identifier,
@@ -52,7 +53,7 @@ export const PROVIDER_NETWORK_OPERATIONS = {
     cost: 'none',
     responseTimeoutMs: LONG_RESPONSE_TIMEOUT_MS,
     description:
-      '拉取某个已保存连接在供应商侧的可用模型列表（与 GUI「拉取可用模型」同一实现：同一端点绑定校验、同一诊断事件）；会向供应商发请求，必须显式 confirmNetwork=true 才执行；外部只给 connectionId，不提供密钥或地址',
+      '发现某个已保存连接的模型（与 GUI 共用）。本机 CLI 返回版本支持的本地清单及参数，不代表已安装、已登录或已验证；其他协议可能向供应商发请求。均须显式 confirmNetwork=true，只给 connectionId，不提供密钥或地址',
     input: z.object({ connectionId: identifier, confirmNetwork: z.boolean().optional() }).strict()
   },
   'model.validateAgentToolCalling': {
@@ -97,7 +98,11 @@ export const PROVIDER_NETWORK_OUTPUTS = {
     .object({
       connectionId: identifier,
       models: z
-        .array(z.object({ id: z.string().max(200), name: z.string().max(200) }).strict())
+        .array(z.object({
+          id: z.string().max(200), name: z.string().max(200),
+          modality: z.enum(['image', 'video']).optional(),
+          capabilities: z.array(CapabilitySchema).max(8).optional()
+        }).strict())
         .max(500),
       total: z.number().int().nonnegative()
     })

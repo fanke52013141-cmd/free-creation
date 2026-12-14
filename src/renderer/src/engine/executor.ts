@@ -87,6 +87,9 @@ import {
 } from '@shared/observability'
 import { emitDiagnosticsEvent } from './diagnosticsReporter'
 import { captureRunWorkload, timingSampleKey } from './run-workload'
+import { isGenerationOperation } from '@shared/generation-timing'
+import type { GenerationObserver } from './generation-observer'
+import { dispatchedGenerationEstimate, generationEstimateKey } from '../canvas/generation-time-estimate'
 import type { FlowCommandGrant } from '@shared/agent-flow/commands'
 import {
   AgentFlowAssetRefSchema,
@@ -363,13 +366,17 @@ function executionGateway(
   onRemoteSubmission?: () => void,
   onKnownOutcome?: () => void,
   ownsNode?: () => boolean,
-  checkDispatch?: (mayBill: boolean) => boolean
+  checkDispatch?: (mayBill: boolean) => boolean,
+  timing?: Omit<GenerationObserver,'active'>
 ): NodeExecutionContext['gateway'] {
   return createExecutionGateway((mayBill) => {
     if (control.cancelled || (ownsNode && !ownsNode())) throw new Error('已取消')
     if (checkDispatch && !checkDispatch(mayBill)) throw new Error(COMPOSITE_DISPATCH_STOPPED)
     if (mayBill) onRemoteSubmission?.()
-  }, projectId, onKnownOutcome)
+  }, projectId, onKnownOutcome, {
+    ...timing,
+    active: () => !control.cancelled && (!ownsNode || ownsNode())
+  })
 }
 
 function snapshotNodeProps(editor: Editor, nodes: readonly CanvasNode[]): Map<string, NodeCardProps> {
@@ -827,24 +834,12 @@ function finishRunRecord(
       }
     )
   )
-  if (
-    status === 'success' &&
-    current &&
-    record.estimateFeatures
-  ) {
+  // A successful leaf request has already been measured (video: main receipt).
+  // Keep the old node-duration path only for unrelated local operations.
+  if (status === 'success' && current && record.estimateFeatures &&
+      !isGenerationOperation(current.props.nodeType) && !record.estimateOperation) {
     try {
       const sampleId = timingSampleKey(record, id)
-      if (current.props.nodeType === 'image-gen') {
-        const count = Math.max(1, record.estimateFeatures.imageCount ?? 1)
-        void window.api.workspace.recordImageGenerationTiming({
-          runId: sampleId,
-          providerKey: record.estimateProviderKey ?? record.target?.providerId ?? 'default',
-          modelKey: record.estimateModelKey ?? record.target?.modelId ?? 'image-gen',
-          durationMs: Math.round((finalRecord.durationMs ?? 0) / count),
-          recordedAt: finishedAt
-        }).catch(() => undefined)
-        return
-      }
       void window.api.workspace
         .recordGenerationTiming({
           sampleId,
@@ -1022,7 +1017,34 @@ async function invokeExecutor(
       record.target = target
       writeRunRecord(ctx, id, record)
     },
-    gateway: recipeGateway(executionGateway(ctx.token, ctx.projectId, ctx.onRemoteSubmission, ctx.onKnownOutcome, ctx.ownsNode, ctx.checkDispatch), (request) => {
+    gateway: recipeGateway(executionGateway(ctx.token, ctx.projectId, ctx.onRemoteSubmission, ctx.onKnownOutcome, ctx.ownsNode, ctx.checkDispatch, {
+      providers: ctx.providers,
+      nodeExecutionId: record.nodeExecutionId,
+      sourceDurationSec: record.estimateFeatures?.sourceDurationSec,
+      start: (route, startedAt) => {
+        // Sequential image requests share one progress bar, but have distinct samples.
+        if (record.estimateStartedAt !== undefined) return
+        record.estimateStartedAt = startedAt
+        record.estimateOperation = route.operation
+        record.estimateProviderKey = route.providerKey
+        record.estimateModelKey = route.modelKey
+        record.estimateFeatures = route.features
+        writeRunRecord(ctx, id, record)
+        const key = generationEstimateKey(id, record.nodeExecutionId ?? record.runId, startedAt, route.operation)
+        // This lookup is bounded, shared with the overlay and never delays the supplier.
+        // Ignore late reads after cancellation, replacement, deletion or a terminal update.
+        void dispatchedGenerationEstimate(ctx.editor, key, route, startedAt).then((durationMs) => {
+          if (ctx.token.cancelled || (ctx.ownsNode && !ctx.ownsNode())) return
+          const current = ctx.editor.getShape<NodeCardShape>(id)
+          const running = readNodeRunRecord(current?.meta.nodeRun)
+          if (current?.props.exec !== 'running' || running?.status !== 'running' ||
+              running.nodeExecutionId !== record.nodeExecutionId ||
+              running.estimateStartedAt !== startedAt || running.runId !== record.runId) return
+          record.estimateDurationMs = durationMs
+          writeRunRecord(ctx, id, { ...running, estimateDurationMs: durationMs })
+        }).catch(() => undefined)
+      }
+    }), (request) => {
       submittedRecipe = request
     }),
     runCode: (source, args) => runCodeTransform(source, args),
@@ -1599,6 +1621,7 @@ async function executeNodeUnscheduled(
         }
       : {}),
     status: 'running',
+    ...(isGenerationOperation(node.type) ? { estimateOperation: node.type } : {}),
     startedAt: Date.now(),
     inputs: {},
     trace: [],

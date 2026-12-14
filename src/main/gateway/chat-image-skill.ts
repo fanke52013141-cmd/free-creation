@@ -8,6 +8,7 @@ import { chatImageParameters, type ChatImageResolution } from '../../shared/chat
 import type { ChatImageAttachment } from '../../shared/types'
 import type { GatewayDiagnosticsContext } from '../../shared/contracts'
 import { generateImageToAsset } from './image'
+import { recordChatImageTiming } from './generation-timing'
 import { requireProvider, GatewayError } from './factory'
 import { nanoid } from 'nanoid'
 import { emitGatewayEvent } from '../diagnostics/gateway-events'
@@ -71,6 +72,7 @@ export function createChatImageTool(
       emitGatewayEvent('skill.execution.started', '对话生图技能开始', context, { attributes })
       try {
         signal.throwIfAborted()
+        const startedAt = Date.now()
         const asset = await generateImageToAsset(
           {
             ...target,
@@ -89,6 +91,11 @@ export function createChatImageTool(
           mime: asset.mime
         }
         onImage(image)
+        recordChatImageTiming(
+          { ...target, resolution: parameters.resolution ?? parameters.size },
+          asset,
+          startedAt
+        )
         emitGatewayEvent('skill.execution.completed', '对话生图技能完成，图片已保存', context, {
           status: 'success',
           attributes: { ...attributes, mediaId: image.mediaId }

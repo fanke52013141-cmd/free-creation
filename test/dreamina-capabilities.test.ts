@@ -2,7 +2,7 @@
 //
 // 两条不变量：
 //   1. 分辨率必须可选，且默认停在最便宜档（成本由用户主动加档才增加）；
-//   2. 白名单外的型号（3.x/4.x 图片、1.x/2.0/2.0fast 视频）必须能力全空 + 执行期被拒，
+//   2. CLI 帮助之外的型号必须能力全空 + 执行期被拒，
 //      不能因为老配置里还留着就"看起来能跑"。
 import { describe, expect, it } from 'vitest'
 import { PROVIDER_SPECS } from '@shared/types'
@@ -18,6 +18,8 @@ import {
   videoRatioIsDerivedByFrames
 } from '@shared/video-capabilities'
 import {
+  DREAMINA_IMAGE_MODELS,
+  DREAMINA_VIDEO_MODELS,
   dreaminaUnsupportedModelMessage,
   isDreaminaImageModel,
   isDreaminaModelSupported,
@@ -43,9 +45,9 @@ describe('即梦图片能力表', () => {
   })
 
   it('归一化会给即梦补上默认分辨率（CLI 该参数必填）', () => {
-    expect(normalizeImageGenerationConfig({}, imageCapabilitiesFor('dreamina', '5.0')).resolution).toBe(
-      '2k'
-    )
+    expect(
+      normalizeImageGenerationConfig({}, imageCapabilitiesFor('dreamina', '5.0')).resolution
+    ).toBe('2k')
     expect(
       normalizeImageGenerationConfig({}, imageCapabilitiesFor('dreamina', '5.0Pro')).resolution
     ).toBe('1.5k')
@@ -62,8 +64,25 @@ describe('即梦图片能力表', () => {
     expect(cheapestImageResolution(['1.5k', '4k'])).toBe('1.5k')
   })
 
-  it('已下线的 3.x / 4.x 返回空能力集，不提供任何可提交组合', () => {
-    for (const model of ['3.0', '3.1', '4.0', '4.5', '4.7']) {
+  it('3.0 / 3.1 只支持文生图；4.x 支持编辑且可选 2k 或 4k', () => {
+    for (const model of ['3.0', '3.1']) {
+      const caps = imageCapabilitiesFor('dreamina', model)
+      expect(caps.resolutions).toEqual(['1k', '2k'])
+      expect(caps.maxReferenceImages).toBe(0)
+      expect(caps.supportsReferenceImages).toBe(false)
+      expect(caps.defaultResolution).toBe('1k')
+    }
+    for (const model of ['4.0', '4.1', '4.5', '4.6', '4.7']) {
+      const caps = imageCapabilitiesFor('dreamina', model)
+      expect(caps.resolutions).toEqual(['2k', '4k'])
+      expect(caps.maxReferenceImages).toBe(10)
+      expect(caps.supportsReferenceImages).toBe(true)
+      expect(caps.defaultResolution).toBe('2k')
+    }
+  })
+
+  it('未知型号不暴露可提交能力', () => {
+    for (const model of ['3.2', '4.2', '5.0ProPlus', 'image2.6']) {
       const caps = imageCapabilitiesFor('dreamina', model)
       expect(caps.resolutions).toEqual([])
       expect(caps.ratios).toEqual([])
@@ -136,8 +155,23 @@ describe('即梦视频能力表', () => {
     expect(params.ratio).toBe('16:9')
   })
 
-  it('已禁用的视频型号不提供任何生成模式', () => {
-    for (const model of ['seedance2.0', 'seedance2.0fast', 'seedance1.5pro', 'seedance1.0fast']) {
+  it('首帧和双帧按真实 CLI 能力开放，不为 1.x 虚构多参考', () => {
+    for (const model of ['seedance1.0fast', 'seedance1.5pro']) {
+      const caps = videoCapabilitiesFor('dreamina', model)
+      const fast = model === 'seedance1.0fast'
+      expect(caps.modes).toEqual(fast ? ['first-frame'] : ['first-frame', 'first-last-frame'])
+      expect(caps.resolutions).toEqual(['720p'])
+      expect(caps.maxReferenceImages).toBe(0)
+      expect(caps.maxReferenceVideos).toBe(0)
+      expect(caps.maxReferenceAudios).toBe(0)
+      expect(caps.defaultDuration).toBe(5)
+      expect(Math.max(...caps.durations)).toBe(fast ? 10 : 12)
+      expect(videoRatioIsDerivedByFrames('dreamina', model, true)).toBe(true)
+    }
+  })
+
+  it('未知型号不可运行，不能回落到费用不同的默认模型', () => {
+    for (const model of ['seedance2.5vip', 'seedance2.5abc', 'seedance1.0', 'Happywan']) {
       const caps = videoCapabilitiesFor('dreamina', model)
       expect(caps.modes).toEqual([])
       expect(caps.maxReferenceImages).toBe(0)
@@ -146,59 +180,49 @@ describe('即梦视频能力表', () => {
   })
 })
 
-describe('可用模型白名单', () => {
-  it('图片只认 5.0 与 5.0Pro', () => {
-    expect(isDreaminaImageModel('5.0')).toBe(true)
-    expect(isDreaminaImageModel('5.0Pro')).toBe(true)
+describe('CLI 目录与能力表同源', () => {
+  it('严格区分型号、大小写变体与不受支持的型号', () => {
     expect(isDreaminaImageModel('5.0pro')).toBe(true)
-    expect(isDreaminaImageModel('4.7')).toBe(false)
-    expect(isDreaminaImageModel('3.0')).toBe(false)
-  })
-
-  it('视频只认 2.5 / 2.0_vip / 2.0fast_vip / 2.0mini', () => {
-    for (const model of ['seedance2.5', 'seedance2.0_vip', 'seedance2.0fast_vip', 'seedance2.0mini'])
-      expect(isDreaminaVideoModel(model)).toBe(true)
-    for (const model of ['seedance2.0', 'seedance2.0fast', 'seedance1.5pro'])
-      expect(isDreaminaVideoModel(model)).toBe(false)
-  })
-
-  it('禁用型号的错误文案要给出可用清单', () => {
-    const message = dreaminaUnsupportedModelMessage('seedance2.0fast')
-    expect(message).toContain('已禁用')
+    expect(isDreaminaVideoModel('Seedance2.0FAST_VIP')).toBe(true)
+    for (const id of DREAMINA_IMAGE_MODELS) {
+      expect(isDreaminaImageModel(id)).toBe(true)
+      expect(isDreaminaVideoModel(id)).toBe(false)
+    }
+    for (const id of DREAMINA_VIDEO_MODELS) {
+      expect(isDreaminaVideoModel(id)).toBe(true)
+      expect(isDreaminaImageModel(id)).toBe(false)
+    }
+    for (const model of ['5.0-', '3.01', 'seedance2.0fast_bad', ''])
+      expect(isDreaminaModelSupported(model)).toBe(false)
+    const message = dreaminaUnsupportedModelMessage('unknown')
+    expect(message).toContain('不支持')
     expect(message).toContain('seedance2.5')
     expect(message).toContain('5.0Pro')
   })
 
-  it('isDreaminaModelSupported 对两类都放行、对禁用项拒绝', () => {
-    expect(isDreaminaModelSupported('5.0')).toBe(true)
-    expect(isDreaminaModelSupported('seedance2.0mini')).toBe(true)
-    expect(isDreaminaModelSupported('seedance2.0fast')).toBe(false)
-    expect(isDreaminaModelSupported('')).toBe(false)
-  })
-})
-
-describe('新建即梦实例时预置的模型清单', () => {
-  const suggestions = PROVIDER_SPECS.find((spec) => spec.id === 'dreamina')?.suggestions ?? []
-
-  it('图片只预置 5.0 与 5.0Pro', () => {
-    const imageModels = suggestions.filter((id) => !/^seedance/i.test(id))
-    expect(imageModels).toEqual(['5.0', '5.0Pro'])
-  })
-
-  it('视频只预置四个可用型号，且默认项是 2.5', () => {
-    const videoModels = suggestions.filter((id) => /^seedance/i.test(id))
-    expect(videoModels).toEqual([
+  it('新建即梦实例预置九款图片、八款视频，保留原有默认首项', () => {
+    const suggestions = PROVIDER_SPECS.find((spec) => spec.id === 'dreamina')?.suggestions ?? []
+    expect(DREAMINA_IMAGE_MODELS).toEqual([
+      '5.0',
+      '5.0Pro',
+      '4.7',
+      '4.6',
+      '4.5',
+      '4.1',
+      '4.0',
+      '3.1',
+      '3.0'
+    ])
+    expect(DREAMINA_VIDEO_MODELS).toEqual([
       'seedance2.5',
       'seedance2.0_vip',
       'seedance2.0fast_vip',
-      'seedance2.0mini'
+      'seedance2.0mini',
+      'seedance2.0',
+      'seedance2.0fast',
+      'seedance1.5pro',
+      'seedance1.0fast'
     ])
-    // 视频节点在未显式选模型时取第一个视频模型，所以顺序即默认值。
-    expect(videoModels[0]).toBe('seedance2.5')
-  })
-
-  it('排队极慢的 2.0fast / 2.0 基础款不得出现在任何预置位置', () => {
-    expect(suggestions).not.toContain('seedance2.0fast')
-    expect(suggestions).not.toContain('seedance2.0')
+    expect(suggestions).toEqual([...DREAMINA_IMAGE_MODELS, ...DREAMINA_VIDEO_MODELS])
   })
 })

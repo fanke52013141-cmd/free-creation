@@ -4,11 +4,13 @@
 // provider-check.probeProvider、KeyPackageService.applyKeyPackageImport（经 keys-bridge）、
 // provider-transfer.importProviders、dreamina-cli.startDreaminaLogin/checkDreaminaLogin。
 // 本模块只做边界：确认闸门、人工确认、去敏回执。
+import { cliMediaEntry, cliProtocolForSpec } from '../../shared/cli-media-catalog'
 import type { AccessOperationId } from '../../shared/agent-access/registry'
 import { readFileSync, existsSync } from 'node:fs'
 import { join } from 'node:path'
 import {
   deleteProvider,
+  getCliProviderForProbe,
   getProvider,
   saveProvider
 } from '../gateway/providers.repo'
@@ -82,6 +84,7 @@ export async function runProviderAdminOperation(
 ): Promise<unknown> {
   if (operationId === 'provider.save') {
     const id = (input.id as string | undefined) ?? `acc-${Date.now().toString(36)}`
+    const cliProtocol = cliProtocolForSpec(input.specId as string)
     const saved = await saveProvider({
       id,
       name: input.name as string,
@@ -89,7 +92,10 @@ export async function runProviderAdminOperation(
       baseURL: input.baseUrl as string,
       ...(typeof input.apiKey === 'string' ? { apiKey: input.apiKey } : {}),
       models: ((input.models as Array<{ id: string; name?: string }> | undefined) ?? []).map(
-        (model) => ({ id: model.id, name: model.name ?? model.id, modality: 'text' })
+        (model) => {
+          const entry = cliMediaEntry(cliProtocol, model.id)
+          return { id: model.id, name: model.name ?? entry?.name ?? model.id, modality: entry?.modality ?? 'text' }
+        }
       ) as never
     })
     // hasApiKey 以 getProvider 为准：P2 起密钥写入设备绑定 vault，
@@ -118,7 +124,7 @@ export async function runProviderAdminOperation(
     if (input.confirmNetwork !== true)
       refuse('NETWORK_CONFIRM_REQUIRED', 'pass confirmNetwork: true to allow supplier requests')
     const providerId = input.providerId as string
-    const provider = await getProvider(providerId)
+    const provider = await getProvider(providerId) ?? await getCliProviderForProbe(providerId)
     if (!provider) refuse('NOT_FOUND', providerId)
     // 只对已保存供应商探测：外部无法借这里探测任意地址；allowCost 恒 false（不发起计费调用）。
     const result = await probeProvider({
@@ -132,9 +138,16 @@ export async function runProviderAdminOperation(
     const items = (result?.items ?? []).slice(0, 100).map((item) => ({
       id: String(item.id ?? '').slice(0, 120),
       label: String(item.label ?? '').slice(0, 200),
-      outcome: String(item.probe ?? 'unknown').slice(0, 60),
+      outcome: String(item.probe?.status ?? 'unknown').slice(0, 60),
       ...(item.cost ? { cost: String(item.cost).slice(0, 20) } : {})
     }))
+    // CLI has a single read-only identity check and no HTTP endpoint rows.
+    if (cliProtocolForSpec(provider.specId) && !items.length) {
+      return {
+        providerId, probeSupported: true, summary: safeMessage(result.summary),
+        items: [{ id: 'cli-identity', label: '本机 CLI 账号（不验证生成能力）', outcome: 'pass', cost: 'free' }]
+      }
+    }
     // 空结果必须说清楚：分不清"探测通过但无项目"和"该供应商根本不支持探测"会让调用方误判。
     const summary = items.length
       ? safeMessage(result?.summary ?? '')

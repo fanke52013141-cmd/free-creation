@@ -15,6 +15,7 @@ import {
   normalizePalettePreferences,
   type PalettePreferences
 } from '../../shared/palette-preferences'
+import { VIDU_GIF_PRESETS } from '../../shared/vidu-models'
 import { getDb, getSetting, setSetting } from './db'
 import { openProject } from './projects.repo'
 
@@ -169,7 +170,7 @@ export function compactGenerationTimingSamples(value: unknown): GenerationTiming
     .sort((a, b) => b.recordedAt - a.recordedAt)) {
     if (sampleIds.has(sample.sampleId)) continue
     sampleIds.add(sample.sampleId)
-    const key = `${sample.operation}\u0000${sample.providerKey}\u0000${sample.modelKey}`
+    const key = [sample.operation, sample.providerKey, sample.modelKey, sample.resolution, sample.mode].join('\u0000')
     const group = groups.get(key)
     if (group) {
       if (group.length < 20) group.push(sample)
@@ -180,7 +181,7 @@ export function compactGenerationTimingSamples(value: unknown): GenerationTiming
   return [...groups.values()].flat()
 }
 
-/** 仅接受无敏感正文的五字段历史记录；损坏/旧设置不会阻断工作区启动。 */
+/** 只读取白名单；兼容无 resolution/imageCount 的旧记录。损坏/旧设置不会阻断工作区启动。 */
 export function parseImageGenerationTimingSamples(value: unknown): ImageGenerationTimingSample[] {
   if (!Array.isArray(value)) return []
   return value.flatMap((item) => {
@@ -189,6 +190,8 @@ export function parseImageGenerationTimingSamples(value: unknown): ImageGenerati
     return isTimingKey(sample.runId) &&
       isTimingKey(sample.providerKey) &&
       isTimingKey(sample.modelKey) &&
+      (sample.resolution === undefined || isTimingResolution(sample.resolution)) &&
+      (sample.imageCount === undefined || isTimingImageCount(sample.imageCount)) &&
       isTimingDuration(sample.durationMs) &&
       isTimingRecordedAt(sample.recordedAt)
       ? [
@@ -196,6 +199,8 @@ export function parseImageGenerationTimingSamples(value: unknown): ImageGenerati
             runId: sample.runId,
             providerKey: sample.providerKey,
             modelKey: sample.modelKey,
+            ...(sample.resolution !== undefined ? { resolution: sample.resolution } : {}),
+            ...(sample.imageCount !== undefined ? { imageCount: sample.imageCount } : {}),
             durationMs: sample.durationMs,
             recordedAt: sample.recordedAt
           }
@@ -205,7 +210,7 @@ export function parseImageGenerationTimingSamples(value: unknown): ImageGenerati
 }
 
 /**
- * 每个 provider/model 只保留最近 20 条，同时限制最多 100 组，避免任意 IPC 写入
+ * 每个 provider/model/分辨率/单次张数 只保留最近 20 条，同时限制最多 100 组，避免任意 IPC 写入
  * 将 settings 记录无限膨胀。按时间降序输出，查询与持久化都使用相同的稳定顺序。
  */
 export function compactImageGenerationTimingSamples(
@@ -216,7 +221,7 @@ export function compactImageGenerationTimingSamples(
   for (const sample of [...samples].sort((a, b) => b.recordedAt - a.recordedAt)) {
     if (runIds.has(sample.runId)) continue
     runIds.add(sample.runId)
-    const key = `${sample.providerKey}\u0000${sample.modelKey}`
+    const key = [sample.providerKey, sample.modelKey, sample.resolution, sample.imageCount ?? 1].join('\u0000')
     const group = groups.get(key)
     if (group) {
       if (group.length < MAX_IMAGE_GENERATION_TIMING_SAMPLES_PER_MODEL) group.push(sample)
@@ -225,6 +230,17 @@ export function compactImageGenerationTimingSamples(
     }
   }
   return [...groups.values()].flat()
+}
+
+function isTimingResolution(value: unknown): value is string {
+  return typeof value === 'string' && (
+    /^(?:[1-9]\d?(?:\.\d)?k|[1-9]\d{2,4}p|[1-9]\d{1,4}x[1-9]\d{1,4})$/.test(value) ||
+    VIDU_GIF_PRESETS.some((preset) => value === 'gif:' + preset)
+  )
+}
+
+function isTimingImageCount(value: unknown): value is number {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= 100
 }
 
 function assertTimingKeys(input: { runId: unknown; providerKey: unknown; modelKey: unknown }): void {
@@ -489,11 +505,13 @@ export function getImageGenerationTimings(): ImageGenerationTimingSample[] {
   return readImageGenerationTimingSamples()
 }
 
-/** 在 SQLite settings 中记录单张生成耗时；runId 幂等，不接受 prompt/API Key/媒体信息。 */
+/** 在 SQLite settings 中记录单次生图请求耗时；runId 幂等，不接受 prompt/API Key/媒体信息。 */
 export function recordImageGenerationTiming(
   input: ImageGenerationTimingSample
 ): ImageGenerationTimingSample[] {
   assertTimingKeys(input)
+  if (input.resolution !== undefined && !isTimingResolution(input.resolution)) throw new Error('图片分辨率格式无效')
+  if (input.imageCount !== undefined && !isTimingImageCount(input.imageCount)) throw new Error('图片张数无效')
   if (!isTimingDuration(input.durationMs)) {
     throw new Error(
       `图片生成耗时必须是 ${MIN_IMAGE_GENERATION_DURATION_MS} 到 ${MAX_IMAGE_GENERATION_DURATION_MS} 毫秒之间的整数`
@@ -508,6 +526,8 @@ export function recordImageGenerationTiming(
     runId: input.runId,
     providerKey: input.providerKey,
     modelKey: input.modelKey,
+    ...(input.resolution !== undefined ? { resolution: input.resolution } : {}),
+    ...(input.imageCount !== undefined ? { imageCount: input.imageCount } : {}),
     durationMs: input.durationMs,
     recordedAt: input.recordedAt
   }

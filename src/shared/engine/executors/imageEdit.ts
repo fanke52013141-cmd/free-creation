@@ -2,8 +2,14 @@ import { inputMedia, inputText } from '../inputs'
 import type { NodeExecutionContext, NodeExecutionResult } from '../executor-types'
 import { featureKeyOf, modelKeyOf, resolveFeatureOptionDetailed } from '../models'
 import { readNodeConfig } from '../node-config'
-import { imageCapabilitiesFor, imageEditSendsMask } from '@shared/image-capabilities'
+import { parseJsonObj } from '../helpers'
 import {
+  imageCapabilitiesFor,
+  imageEditSendsMask,
+  imageGenerationIssues
+} from '@shared/image-capabilities'
+import {
+  imageEditOutputIssue,
   parseImageEditConfig,
   validateImageEditConfig,
   type ImageEditAnnotation,
@@ -66,8 +72,9 @@ export const imageEditExecutor = async (
 ): Promise<NodeExecutionResult> => {
   const source = inputMedia(ctx.inputs, 'in-image', 'image')[0]
   if (!source) return { status: 'skipped', reason: '请连接一张图片到“原图”输入' }
-  const config = parseImageEditConfig(readNodeConfig(ctx.shape))
-  const invalid = validateImageEditConfig(config)
+  const raw = readNodeConfig(ctx.shape)
+  const config = parseImageEditConfig(raw)
+  const invalid = imageEditOutputIssue(parseJsonObj(raw)) || validateImageEditConfig(config)
   if (invalid) return { status: 'skipped', reason: invalid }
   const resolution = await resolveFeatureOptionDetailed(
     ctx.gateway,
@@ -82,9 +89,11 @@ export const imageEditExecutor = async (
   const annotationLines = annotationInstructionLines(config.annotations)
   // 遮罩提示词必须与网关的实际行为一致：TOAPIS 那条异步任务通道没有 mask 字段，
   // 画了遮罩也不会发送，此时再写「请仅修改遮罩指定区域」就是让模型猜一个不存在的输入。
-  const sendsMask = imageEditSendsMask(
-    imageCapabilitiesFor(option.provider.specId, option.model.id)
-  )
+  const caps = imageCapabilitiesFor(option.provider.specId, option.model.id, {
+    hasReferences: true,
+    outputFormat: config.outputFormat
+  })
+  const sendsMask = imageEditSendsMask(caps)
   const prompt = [
     config.instruction.trim(),
     inputText(ctx.inputs, 'in-text').trim(),
@@ -97,6 +106,12 @@ export const imageEditExecutor = async (
     .filter(Boolean)
     .join('\n\n')
   if (!prompt) return { status: 'skipped', reason: '请填写修改说明或添加标注' }
+  const issues = imageGenerationIssues(caps, parseJsonObj(raw) ?? {}, {
+    prompt,
+    referenceImageCount: 2,
+    operations: option.model.operations
+  })
+  if (issues.length) return { status: 'skipped', reason: issues.join('；') }
   if (ctx.signal.cancelled) return { status: 'skipped', reason: '已取消' }
   const previous = parseMediaResultCollection(
     typeof ctx.shape.meta?.nodeResult === 'string' ? ctx.shape.meta.nodeResult : ''

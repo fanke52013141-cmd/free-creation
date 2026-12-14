@@ -10,8 +10,9 @@ export function providerAvailabilityKey(providers: ProviderSummary[]): string {
   const cached = providerKeyCache.get(providers)
   if (cached !== undefined) return cached
   const key = JSON.stringify(
-    providers.map(({ id, baseURL, specId, hasApiKey, models }) => ({
+    providers.map(({ id, legacyProviderId, baseURL, specId, hasApiKey, models }) => ({
       id,
+      legacyProviderId,
       baseURL,
       specId,
       hasApiKey,

@@ -6,7 +6,9 @@
 // - 外部不提供密钥/地址，只给已保存 id；
 // - 回执去敏（不含地址、密钥、请求/响应正文）。
 import type { AccessOperationId } from '../../shared/agent-access/registry'
-import { getProvider } from '../gateway/providers.repo'
+import { cliProtocolForSpec } from '../../shared/cli-media-catalog'
+import { freeConnectionMessage } from '../gateway/provider-check'
+import { getCliProviderForProbe, getProvider } from '../gateway/providers.repo'
 import { testProvider } from '../gateway/factory'
 import { createDesktopModelRuntime } from '../model-host/runtime'
 import { discoverConnectionModels } from '../model-host/discovery'
@@ -53,8 +55,13 @@ export async function runProviderNetworkOperation(
     const providerId = input.providerId as string
     try {
       // 只传 id：密钥由 main 从设备密钥库读取，外部无法借此探测或注入密钥。
-      const provider = await getProvider(providerId)
+      const provider = await getProvider(providerId) ?? await getCliProviderForProbe(providerId)
       if (!provider) throw new Error('PROVIDER_NOT_FOUND')
+      if (cliProtocolForSpec(provider.specId)) {
+        const message = await freeConnectionMessage(provider)
+        // CLI identity probes never enumerate or verify a single entitled model.
+        return { providerId, reachable: true, modelCount: 0, message: safeMessage(message) }
+      }
       const result = await testProvider({
         id: provider.id,
         name: provider.name,
@@ -116,7 +123,8 @@ export async function runProviderNetworkOperation(
         connectionId,
         models: models.slice(0, 500).map((model) => ({
           id: String(model.id).slice(0, 200),
-          name: String(model.name).slice(0, 200)
+          name: String(model.name).slice(0, 200),
+          ...(model.modality ? { modality: model.modality, capabilities: model.capabilities } : {})
         })),
         total: models.length
       }

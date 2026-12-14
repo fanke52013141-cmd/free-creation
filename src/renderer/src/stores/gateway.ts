@@ -1,6 +1,7 @@
 // 模型网关渲染端状态：供应商配置缓存 + 设置面板开关
 import { create } from 'zustand'
 import type { GatewayModelInfo, ModelModality, ProviderSummary } from '@shared/types'
+import { cliProtocolForSpec } from '@shared/cli-media-catalog'
 import { guessModelModality } from '@shared/provider-driver'
 import type { FeatureBinding } from '@free-creation/model-contracts'
 
@@ -18,6 +19,8 @@ interface GatewayState {
   loaded: boolean
   settingsOpen: boolean
   catalogOpen: boolean
+  catalogConnectionId?: string
+  openCatalogFor: (id: string) => void
   load: (forceRefresh?: boolean) => Promise<void>
   openSettings: () => void
   closeSettings: () => void
@@ -41,16 +44,22 @@ export const useGatewayStore = create<GatewayState>((set, get) => ({
     if (!forceRefresh && loadInFlight && !get().loaded) return loadInFlight
     const generation = ++loadGeneration
     const run = async (): Promise<void> => {
-      // The provider manager saves legacy-compatible providers. Nodes must immediately see
-      // those saved models so users can select one; a selected model is still checked by the
-      // real provider request rather than being silently treated as absent.
+      // Legacy HTTP settings remain compatible. A local CLI draft, installed
+      // binary or signed-in session does not prove a concrete generation operation.
       const res = await window.api.gateway.listProviders()
       let modelBindings: FeatureBinding[] = []
       if (window.api.models?.listBindings) {
         const bindings = await window.api.models.listBindings()
         if (bindings.ok) modelBindings = bindings.data
       }
-      if (generation === loadGeneration && res.ok) set({ providers: res.data, modelBindings, loaded: true })
+      if (generation === loadGeneration && res.ok) {
+        const providers = res.data.flatMap((provider) => {
+          if (!cliProtocolForSpec(provider.specId)) return [provider]
+          const models = provider.models.filter((model) => model.operations?.length)
+          return models.length ? [{ ...provider, models }] : []
+        })
+        set({ providers, modelBindings, loaded: true })
+      }
     }
     loadInFlight = run().finally(() => {
       if (generation === loadGeneration) loadInFlight = null
@@ -61,7 +70,8 @@ export const useGatewayStore = create<GatewayState>((set, get) => ({
   openSettings: () => set({ settingsOpen: true, catalogOpen: false }),
   closeSettings: () => set({ settingsOpen: false }),
   // The model catalog owns capability verification used by the new node selectors.
-  openCatalog: () => set({ settingsOpen: false, catalogOpen: true }),
+  openCatalog: () => set({ settingsOpen: false, catalogOpen: true, catalogConnectionId: undefined }),
+  openCatalogFor: (id) => set({ settingsOpen: false, catalogOpen: true, catalogConnectionId: id }),
   closeCatalog: () => set({ catalogOpen: false })
 }))
 

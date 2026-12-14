@@ -4,6 +4,7 @@
 // 不再直接访问 window.api 和 window.setInterval。
 import type { ChatMessage, ProviderSummary, VideoGenerationMode, VideoGenParams } from '../types'
 import type { GatewayClient } from './gateway-client'
+import { videoParamsShapeIssue } from '../video-capabilities'
 import { modelsByModality, type ModelOption } from './models'
 import type { CancelSignal } from './executor-types'
 
@@ -423,6 +424,15 @@ export function parseVideoGen(text: string): VideoGenData {
     }
   }
   return { modelKey: '', params: {}, taskId: '' }
+}
+
+export function videoConfigIssue(rawConfig: string, data: VideoGenData): string | undefined {
+  // Parsed config may omit malformed values. Do not pay for a substituted default.
+  const raw = parseJsonObj(rawConfig)
+  if (!raw && rawConfig.trim()) return '视频配置不是有效的 JSON 对象'
+  if (raw?.mode !== undefined && raw.mode !== data.mode)
+    return '未知视频模式，请重新选择多参考或首尾帧'
+  return videoParamsShapeIssue(raw?.params)
 }
 
 /** 在全部供应商里按 key 查文本模型；allowDefault 为真时可回落到第一个可用选项。 */

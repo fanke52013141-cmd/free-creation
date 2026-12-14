@@ -1,0 +1,172 @@
+// @vitest-environment jsdom
+import * as React from 'react'
+import { act } from 'react'
+import { createRoot } from 'react-dom/client'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { ModelCatalogPanel } from '../src/renderer/src/gateway/ModelCatalogPanel'
+import { ProviderSettingsPanel } from '../src/renderer/src/gateway/ProviderSettingsPanel'
+import { useGatewayStore } from '../src/renderer/src/stores/gateway'
+import { useConfirmStore } from '../src/renderer/src/stores/confirm'
+import { useToastStore } from '../src/renderer/src/stores/toast'
+import { cliMediaCatalog, DREAMINA_CATALOG_ORIGIN, type CliMediaProtocol } from '../src/shared/cli-media-catalog'
+import { VIDU_BASE_URL } from '../src/shared/vidu-cli'
+import type { ModelDefinition } from '@free-creation/model-contracts'
+
+const connections = [
+  { id: 'a', name: 'Vidu account', protocol: 'vidu-cli' as const, baseUrl: VIDU_BASE_URL },
+  { id: 'b', name: 'Dreamina account', protocol: 'dreamina-cli' as const, baseUrl: DREAMINA_CATALOG_ORIGIN }
+]
+let definitions: ModelDefinition[]
+let root: ReturnType<typeof createRoot>
+const ok = <T,>(data: T) => ({ ok: true, data })
+const api = {
+  gateway: {
+    testProvider: vi.fn(async () => ok({ models: [], message: '已连接，仅检查登录' })),
+    listProviders: vi.fn(async () => ok([
+      { id: 'old', specId: 'dreamina', name: 'draft', models: [{ id: '5.0', modality: 'image' }] },
+      { id: 'legacy-old', legacyProviderId: 'old', specId: 'dreamina', name: 'verified',
+        models: [{ id: '5.0', modality: 'image', operations: ['image.generate'] }] }
+    ])),
+    saveProvider: vi.fn(async (input) => ok(input)),
+    dreaminaLoginStart: vi.fn(async () => ok({ status: 'already', message: '已登录' }))
+  },
+  models: {
+    listConnections: vi.fn(async () => ok(connections)),
+    listDefinitions: vi.fn(async () => ok(definitions)),
+    listBindings: vi.fn(async () => ok([])),
+    discover: vi.fn(async ({ connectionId }) => ok(cliMediaCatalog(
+      connections.find((c) => c.id === connectionId)!.protocol as CliMediaProtocol
+    ))),
+    saveDefinition: vi.fn(async (input: ModelDefinition) => {
+      const model = { ...input, validation: {} }
+      definitions = [...definitions, model]
+      return ok(model)
+    }),
+    validate: vi.fn(async ({ modelDefinitionId, operation }) => {
+      definitions = definitions.map((model) => model.id !== modelDefinitionId ? model :
+        { ...model, validation: { ...model.validation, [operation]: { status: 'verified' } } })
+      return ok({ status: 'verified' })
+    })
+  }
+}
+
+beforeEach(() => {
+  definitions = []
+  vi.stubGlobal('api', api)
+  vi.stubGlobal('React', React)
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  vi.stubGlobal('fetch', vi.fn(() => { throw new Error('offline test') }))
+  root = createRoot(document.createElement('div'))
+})
+
+afterEach(() => {
+  act(() => root.unmount())
+  useGatewayStore.setState(useGatewayStore.getInitialState(), true)
+  useConfirmStore.setState(useConfirmStore.getInitialState(), true)
+  useToastStore.getState().clear()
+  expect(fetch).not.toHaveBeenCalled()
+  vi.clearAllMocks()
+  vi.unstubAllGlobals()
+})
+function button(label: string): HTMLButtonElement {
+  const match = Array.from(document.querySelectorAll('button')).find((item) =>
+    item.textContent?.trim() === label || item.getAttribute('aria-label') === label
+  )
+  expect(match, label).toBeDefined()
+  return match!
+}
+async function click(target: string | HTMLElement) {
+  await act(async () => { (typeof target === 'string' ? button(target) : target).click() })
+}
+
+it.each([
+  ['a', 'Image 2.6 Fast', 'vidu-image-3.2_image_2_6_fast', 'image', '图片生成', 'image.generate'],
+  ['a', 'HappyWan', 'happywan', 'video', '视频生成', 'video.generate'],
+  ['b', '即梦 5.0Pro', '5.0Pro', 'image', '图片编辑', 'image.edit'],
+  ['b', 'Seedance 2.5', 'seedance2.5', 'video', '视频生成', 'video.generate']
+])('catalog %s → %s: choose, save, cancel, then verify precisely one operation', async (
+  connectionId, name, modelId, category, label, operation
+) => {
+  await act(async () => {
+    useGatewayStore.getState().openCatalogFor(connectionId)
+    root.render(<ModelCatalogPanel />)
+  })
+  expect(document.querySelector('input[type=password]') !== null).toBe(connectionId === 'a')
+  if (connectionId === 'b') {
+    await click('登录即梦')
+    expect(api.gateway.dreaminaLoginStart).toHaveBeenCalledTimes(1)
+  }
+  await click('检测本机 CLI')
+  expect(api.gateway.testProvider).toHaveBeenCalledWith(expect.objectContaining({ id: connectionId }))
+  expect(document.body.textContent).toContain('仅检测连接，不验证生成能力')
+  await click('查看支持清单')
+  const rows = Array.from(document.querySelectorAll<HTMLButtonElement>('.gw-discovered-row'))
+  expect(rows).toHaveLength(17)
+  await click(rows.find((item) => item.textContent?.includes(name))!)
+  await click('添加模型')
+  expect(api.models.saveDefinition).toHaveBeenCalledWith(expect.objectContaining({
+    connectionId, modelId, name, metadata: { category }
+  }))
+  expect(api.models.validate).not.toHaveBeenCalled()
+  expect(useGatewayStore.getState().providers.map((p) => p.id)).toEqual(['legacy-old'])
+  const verify = '验证 ' + name + ' ' + label
+  await click(verify)
+  expect(useConfirmStore.getState().options?.message).toContain('可能扣费')
+  await act(async () => useConfirmStore.getState().resolve(false))
+  expect(api.models.validate).not.toHaveBeenCalled()
+  await click(verify)
+  await act(async () => useConfirmStore.getState().resolve(true))
+  expect(api.models.validate).toHaveBeenCalledTimes(1)
+  expect(api.models.validate).toHaveBeenCalledWith(expect.objectContaining({ allowCost: true, operation, connectionId }))
+  expect(button(verify).textContent).toContain('已验证')
+  if (category === 'image') {
+    expect(button('验证 ' + name + (label === '图片编辑' ? ' 图片生成' : ' 图片编辑')).textContent).toContain('待验证')
+  }
+})
+it('switching accounts clears discovery, status and the old model draft', async () => {
+  await act(async () => {
+    useGatewayStore.getState().openCatalogFor('a')
+    root.render(<ModelCatalogPanel />)
+  })
+  await click('查看支持清单')
+  await click(document.querySelector<HTMLButtonElement>('.gw-discovered-row')!)
+  await click('检测本机 CLI')
+  await click(document.querySelectorAll<HTMLButtonElement>('.gw-item')[1])
+  expect(document.querySelector('.gw-discovered-row')).toBeNull()
+  expect(document.body.textContent).not.toContain('已连接，仅检查登录')
+  expect(document.querySelector('input[type=password]')).toBeNull()
+  expect(button('添加模型').disabled).toBe(true)
+})
+it('legacy provider manager routes CLI catalog entries to the correct account instead of shadow-saving them', async () => {
+  await act(async () => {
+    useGatewayStore.getState().openSettings()
+    root.render(<><ProviderSettingsPanel /><ModelCatalogPanel /></>)
+  })
+  const verified = Array.from(document.querySelectorAll<HTMLButtonElement>('.gw-item'))
+    .find((item) => item.textContent?.includes('verified'))
+  await click(verified!)
+  expect(useGatewayStore.getState()).toMatchObject({ catalogOpen: true, settingsOpen: false, catalogConnectionId: 'legacy-old' })
+  expect(api.gateway.saveProvider).not.toHaveBeenCalled()
+})
+
+
+it('race with a CLI or MCP validation is shown as in progress, not a failure', async () => {
+  await act(async () => {
+    useGatewayStore.getState().openCatalogFor('a')
+    root.render(<ModelCatalogPanel />)
+  })
+  await click('查看支持清单')
+  const model = Array.from(document.querySelectorAll<HTMLButtonElement>('.gw-discovered-row'))
+    .find((item) => item.textContent?.includes('HappyWan'))!
+  await click(model)
+  await click('添加模型')
+  const message = '该模型的此项能力正在验证，未重复提交'
+  api.models.validate.mockImplementationOnce(async () => {
+    definitions = definitions.map((item) => ({ ...item, validation: { 'video.generate': { status: 'validating', message } } }))
+    return ok({ status: 'validating', message })
+  })
+  await click('验证 HappyWan 视频生成')
+  await act(async () => useConfirmStore.getState().resolve(true))
+  expect(button('验证 HappyWan 视频生成').textContent).toContain('验证中')
+  expect(useToastStore.getState().msg).toBe(message)
+})

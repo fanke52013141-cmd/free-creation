@@ -33,6 +33,17 @@ export const digest = (value: unknown): string =>
 
 const active = new Set<string>()
 
+export function generationConnectionDigest(provider: ProviderConfig): string {
+  return digest([
+    provider.specId,
+    provider.baseURL,
+    provider.apiKey,
+    provider.headers ?? {},
+    ...(provider.dreaminaAccountFingerprint ? [provider.dreaminaAccountFingerprint] : [])
+  ])
+}
+
+
 /**
  * Only unresolved intents occupy the queue. Identical requests after a complete
  * batch are new work. Partial batches retain their completed media IDs. IDs,
@@ -65,12 +76,7 @@ export async function withGenerationReceipt(
       diagnostics: undefined,
       generation: { nodeId, count, loop: iteration?.loopId, item: iteration?.itemId }
     })
-  const connection = digest([
-    provider.specId,
-    provider.baseURL,
-    provider.apiKey,
-    provider.headers ?? {}
-  ])
+  const connection = generationConnectionDigest(provider)
   const id = batch + ':' + index
   const db = getDb()
   if (active.has(id)) throw new GatewayError('TASK_IN_FLIGHT', '该生成任务正在执行，请等待原任务')
@@ -201,7 +207,7 @@ export async function withGenerationReceipt(
         status: 'success',
         attributes: { operation, state: 'success' }
       })
-    return asset
+    return original ? { ...asset, generationRecovered: true } : asset
   } finally {
     active.delete(id)
   }

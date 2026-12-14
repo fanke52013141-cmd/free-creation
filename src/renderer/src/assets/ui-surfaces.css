@@ -3231,8 +3231,31 @@ button {
 }
 
 .video-gen-panel .video-model-mode-row {
-  grid-template-columns: minmax(0, 1.25fr) minmax(100px, 0.9fr);
+  grid-template-columns: minmax(92px, 0.8fr) minmax(0, 1.4fr);
   gap: 7px;
+}
+
+/* 单行使用真实上限，风险提示可换行；不挤占下拉值与箭头的点击区。 */
+.node-card .gen-panel .generation-input-note {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 2px 6px;
+  min-width: 0;
+  color: var(--node-text-muted);
+  font-size: 11px;
+  line-height: 1.4;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+.node-card .gen-panel .generation-input-note[data-issue] {
+  color: var(--node-text);
+}
+
+.node-card.type-image-gen .gen-options-row > .gen-select.gen-gif-preset {
+  flex-grow: 2.2;
 }
 
 .video-gen-panel .video-model-mode-row > label {
@@ -3301,12 +3324,12 @@ button {
   font-size: 11px;
 }
 
-.video-gen-panel .video-param-grid > .gen-capability-note {
-  align-self: stretch;
+.node-card.type-video .video-param-grid > .gen-capability-note {
+  align-self: center;
   justify-content: center;
-  min-height: 42px;
-  padding: 6px;
-  font-size: 9px;
+  min-height: 28px;
+  padding: 4px;
+  font-size: 11px;
 }
 
 .video-gen-panel .video-advanced-row {
@@ -3316,8 +3339,10 @@ button {
 }
 
 .video-gen-panel .video-checkbox {
+  min-height: 24px;
   color: var(--ui-text, #f5f8fc);
-  font-size: 10px;
+  font-size: 12px;
+  cursor: pointer;
 }
 
 .video-gen-panel .video-checkbox input {
@@ -3326,7 +3351,7 @@ button {
 
 .video-gen-panel .video-output-settings > .gen-capability-note {
   padding: 6px 7px;
-  font-size: 9px;
+  font-size: 11px;
 }
 
 .video-gen-panel .video-gen-submit {

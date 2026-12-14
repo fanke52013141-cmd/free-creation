@@ -32,7 +32,10 @@ import {
 } from '../../shared/video-capabilities'
 import { describeUpstreamHttpError, extractUpstreamMessage } from '../../shared/upstream-error'
 import { GatewayError } from './factory'
-import { getProvider } from './providers.repo'
+import { getCliProviderForProbe, getProvider } from './providers.repo'
+import { DREAMINA_CATALOG_ORIGIN, cliProtocolForSpec } from '../../shared/cli-media-catalog'
+import { VIDU_BASE_URL, validateViduBaseURL, ViduCliError } from '../../shared/vidu-cli'
+import { runViduJson } from './vidu-cli'
 import { buildMiniMaxAsyncTtsBody, buildVolcSpeechBody } from './audio'
 import {
   buildMiniMaxH3RequestBody,
@@ -41,7 +44,6 @@ import {
   seedanceTasksUrl
 } from './video'
 import { buildVoiceDesignBody } from './voice'
-import { driverForSpec } from '../../shared/provider-driver'
 import { probeDreamina } from './dreamina-cli'
 
 /** 只读查询探测用的假任务号：查不到才是预期结果，且一定不产生费用。 */
@@ -427,6 +429,8 @@ async function runPaidProbe(
 
 export async function probeProvider(input: ProbeProviderInput): Promise<ProbeProviderResult> {
   const p = await draftToConfig(input)
+  if (cliProtocolForSpec(p.specId))
+    return { items: [], summary: await freeConnectionMessage(p) }
   const specs = await buildProbeSpecs(p)
   const items: ProviderProbeItem[] = []
 
@@ -466,7 +470,26 @@ export async function probeProvider(input: ProbeProviderInput): Promise<ProbePro
 export async function freeConnectionMessage(p: ProviderConfig): Promise<string> {
   // 本机 CLI 通道：探测 = 二进制可执行 + 版本 + 登录态 + 余额，零计费、不发起生成。
   // 它没有 HTTP 端点可探测，不能走下面的 buildProbeSpecs。
-  if (driverForSpec(p.specId) === 'local-cli') return (await probeDreamina()).message
+  if (p.specId === 'dreamina') {
+    const result = await probeDreamina()
+    if (!result.loggedIn || !result.accountFingerprint)
+      throw new GatewayError('DREAMINA_AUTH_REQUIRED', '无法确认即梦账号，请在本机登录后再检测')
+    if (p.dreaminaAccountFingerprint && p.dreaminaAccountFingerprint !== result.accountFingerprint)
+      throw new GatewayError('PROVIDER_DRIFTED', '即梦已切换账号，请切回原账号后再检测')
+    return `即梦 CLI ${result.version} 已登录，仅确认账号连接，未验证模型生成权限`
+  }
+  if (p.specId === 'vidu') {
+    try {
+      const status = await runViduJson(p, ['quota', 'credit'])
+      if (typeof status.credits !== 'number' || !Number.isFinite(status.credits))
+        throw new GatewayError('VIDU_BAD_OUTPUT', '无法确认 Vidu 账号，请检查 CLI 版本及登录状态')
+      return 'Vidu CLI 账号已连接；未生成素材，未验证具体模型权限'
+    } catch (error) {
+      if (error instanceof GatewayError) throw error
+      const code = error instanceof ViduCliError ? error.code : 'VIDU_CLI_FAILED'
+      throw new GatewayError(code, 'Vidu 账号只读检测未通过，请检查 CLI 版本、地址及 Token')
+    }
+  }
   const specs = await buildProbeSpecs(p)
   const free = specs.filter((spec) => spec.item.cost === 'free')
   if (!free.length) {
@@ -487,11 +510,35 @@ function authHeaderFor(p: ProviderConfig): string {
 /** 面板里未保存的草稿也要能自检，因此密钥解析规则与 testProvider 完全一致。 */
 export async function draftToConfig(input: SaveProviderInput): Promise<ProviderConfig> {
   const baseURL = input.baseURL.trim().replace(/\/+$/, '')
-  // 本机 CLI 通道（即梦）没有 Base URL 与 API Key，草稿也要能直接探测。
-  const localCli = driverForSpec(input.specId) === 'local-cli'
-  if (!baseURL && !localCli) throw new GatewayError('PROVIDER_NO_URL', 'Base URL 不能为空')
+  // Only a probe may see enabled CLI drafts that have no verified model yet.
+  // Never apply an existing credential to a different protocol or endpoint.
+  if (cliProtocolForSpec(input.specId)) {
+    const saved = input.id ? await getCliProviderForProbe(input.id) : undefined
+    if (input.id && (!saved || saved.specId !== input.specId))
+      throw new GatewayError('PROVIDER_NOT_FOUND', '对应 CLI 连接不存在、已停用或协议已变化')
+    if (input.specId === 'dreamina') {
+      if (baseURL && baseURL !== DREAMINA_CATALOG_ORIGIN)
+        throw new GatewayError('INVALID_INPUT', '即梦 CLI 不接受自定义服务地址')
+      return {
+        id: input.id ?? 'draft', name: input.name, specId: input.specId,
+        baseURL: baseURL || DREAMINA_CATALOG_ORIGIN, apiKey: '',
+        models: input.models, createdAt: 0,
+        ...(saved?.dreaminaAccountFingerprint
+          ? { dreaminaAccountFingerprint: saved.dreaminaAccountFingerprint } : {})
+      }
+    }
+    const endpoint = validateViduBaseURL(baseURL || VIDU_BASE_URL)
+    const savedEndpoint = saved?.baseURL?.trim().replace(/\/+$/, '') || VIDU_BASE_URL
+    const token = input.apiKey?.trim() || (savedEndpoint === endpoint ? saved?.apiKey : '')
+    if (!token) throw new GatewayError('PROVIDER_NO_KEY', '请为此服务地址配置 Vidu Token')
+    return {
+      id: input.id ?? 'draft', name: input.name, specId: input.specId,
+      baseURL: endpoint, apiKey: token, models: input.models, createdAt: 0
+    }
+  }
+  if (!baseURL) throw new GatewayError('PROVIDER_NO_URL', 'Base URL 不能为空')
   const apiKey = input.apiKey?.trim() || (input.id ? ((await getProvider(input.id, baseURL))?.apiKey ?? '') : '')
-  if (!apiKey && !localCli) throw new GatewayError('PROVIDER_NO_KEY', 'API Key 不能为空')
+  if (!apiKey) throw new GatewayError('PROVIDER_NO_KEY', 'API Key 不能为空')
   return {
     id: input.id ?? 'draft',
     name: input.name,

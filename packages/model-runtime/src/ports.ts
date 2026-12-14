@@ -35,9 +35,18 @@ export interface SecretPort {
   readSecretForRequest(connectionId: string, targetUrl: string): Promise<string | null>
 }
 
+/** A storage-owned validation attempt. HTTP adapters can still use a plain CAS callback. */
+export type ValidationAttempt = ((record: ValidationRecord) => boolean) & {
+  /** Private ownership token only for a guarded local CLI attempt. */
+  admissionToken?: string
+  isCurrent?(): boolean
+  recordAccepted?(taskId: string): void
+  release?(): void
+}
+
 export interface ValidationPort {
-  /** Optional atomic storage gate; hosts with shared storage must fence overlapping probes. */
-  beginValidation?(connectionId: string, modelDefinitionId: string, operation: ModelOperation, checkedAt: string): (record: ValidationRecord) => boolean
+  /** null means an active paid verification already owns this exact target. */
+  beginValidation?(connectionId: string, modelDefinitionId: string, operation: ModelOperation, checkedAt: string): ValidationAttempt | null
   getValidation(connectionId: string, modelDefinitionId: string, operation: ModelOperation): Promise<ValidationRecord | null>
   saveValidation(record: ValidationRecord): Promise<void>
 }

@@ -4,22 +4,32 @@ import {
   NodePrimaryButton
 } from '../../../canvas/NodePresentation'
 // 视频节点 Body（路线图 R6：bodies.tsx 拆分）
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { stopEventPropagation, useEditor } from 'tldraw'
+import { CLI_FLOW_PINNED_MAX_BYTES } from '@shared/cli-media-catalog'
 import { useComputedValue } from '../../../canvas/use-computed-value'
-import type { VideoGenerationMode, VideoGenParams } from '@shared/types'
+import type { VideoGenerationMode } from '@shared/types'
+import { parseVideoGen, videoConfigIssue, type VideoGenData } from '@shared/engine/helpers'
+import { matchesModelKey, type ModelOption } from '@shared/engine/models'
+import { resolveVideoPromptReferences } from '@shared/engine/executors/video'
 import {
   isSeedanceGatewayProxy,
   normalizeVideoGenParams,
   videoCapabilitiesFor,
   videoCapabilityIssues,
-  resolveVideoMode,
-  videoRatioIsDerivedByFrames
+  resolveVideoNodeMode,
+  videoRatioIsDerivedByFrames,
+  type VideoCapabilities,
+  type VideoNodeMode
 } from '@shared/video-capabilities'
 import { mediaUrl, type NodeBodyProps } from '../../registry'
 import { toast } from '../../../stores/toast'
 import { markUndoPoint } from '../../../canvas/history'
-import { gatherUpstreamMediaList, gatherUpstreamMediaSources } from '../../../canvas/graph'
+import {
+  countIncomingConnections,
+  gatherUpstreamMediaList,
+  gatherUpstreamMediaSources
+} from '../../../canvas/graph'
 import { readNodeConfig } from '../../../canvas/node-persistence'
 import { runNodeManually } from '../../../engine/executor'
 import { guiWorkflowInputOptions } from '../../../stores/workflowInput'
@@ -28,6 +38,7 @@ import { modelsByModality, useGatewayStore } from '../../../stores/gateway'
 import { Icon } from '../../../components/Icon'
 import { AppSelect } from '../../../components/AppSelect'
 import { ImageMentionPrompt } from './ImageMentionPrompt'
+import { useGenerationPrompt } from './generation-prompt'
 import { canonicalizeMediaMentions, type PromptMediaReference } from './media-mentions'
 import {
   MediaFileActions,
@@ -38,62 +49,58 @@ import {
   NoModelHint,
   pickImportedAsset,
   selectMediaResult,
-  useClickGuard,
-  parseJsonProp
+  useClickGuard
 } from './shared'
 import { VideoOperationsWorkbench } from './video-transforms'
 
-interface VideoGenData {
-  modelKey: string
-  mode?: VideoGenerationMode
-  params: VideoGenParams
+const MODE_LABELS: Record<VideoNodeMode, string> = {
+  reference: '多参考',
+  'first-last-frame': '首尾帧'
 }
 
-const MODE_LABELS: Record<VideoGenerationMode, string> = {
-  text: '文生视频',
-  'first-frame': '首帧生视频',
-  'first-last-frame': '首尾帧生视频',
-  reference: '多参模式'
+interface VideoChoice {
+  option: ModelOption
+  capabilities: VideoCapabilities
+  groups: VideoNodeMode[]
+  gatewayProxy: boolean
 }
 
-function parseVideoGen(text: string): VideoGenData {
-  return parseJsonProp<VideoGenData>(
-    text,
-    (v) => {
-      const o = v as Record<string, unknown>
-      if (typeof o === 'object' && o !== null) {
-        const params = (typeof o.params === 'object' && o.params !== null ? o.params : {}) as {
-          ratio?: unknown
-          duration?: unknown
-          resolution?: unknown
-          generateAudio?: unknown
-          seed?: unknown
-          watermark?: unknown
-        }
-        return {
-          modelKey: typeof o.modelKey === 'string' ? o.modelKey : '',
-          mode:
-            o.mode === 'text' ||
-            o.mode === 'first-frame' ||
-            o.mode === 'first-last-frame' ||
-            o.mode === 'reference'
-              ? o.mode
-              : undefined,
-          params: {
-            ratio: typeof params.ratio === 'string' ? params.ratio : undefined,
-            duration: typeof params.duration === 'number' ? params.duration : undefined,
-            resolution: typeof params.resolution === 'string' ? params.resolution : undefined,
-            generateAudio:
-              typeof params.generateAudio === 'boolean' ? params.generateAudio : undefined,
-            seed: typeof params.seed === 'number' ? params.seed : undefined,
-            watermark: typeof params.watermark === 'boolean' ? params.watermark : undefined
-          }
-        }
-      }
-      return null
-    },
-    { modelKey: '', params: {} }
-  )
+function videoChoice(option: ModelOption): VideoChoice {
+  const { provider, model } = option
+  const gatewayProxy = isSeedanceGatewayProxy(provider.specId, provider.baseURL)
+  const capabilities = videoCapabilitiesFor(provider.specId, model.id, { gatewayProxy })
+  return {
+    option,
+    capabilities,
+    groups: resolveVideoNodeMode(capabilities, {}).availableNodeModes,
+    gatewayProxy
+  }
+}
+
+/** 只在用户主动切换时根据连线选择初始角色。双帧任务断开尾帧后不得降为单帧。 */
+function frameMode(choice: VideoChoice | undefined, imageEdges: number): VideoGenerationMode {
+  const modes = choice?.capabilities.modes
+  return modes?.includes('first-frame') && (imageEdges < 2 || !modes.includes('first-last-frame'))
+    ? 'first-frame'
+    : 'first-last-frame'
+}
+
+function referenceSummary(
+  caps: VideoCapabilities,
+  imageCount: number,
+  videoCount: number,
+  audioCount: number
+): string {
+  if (!caps.modes.includes('reference')) return '仅支持文字输入'
+  const limits = [
+    caps.maxReferenceImages && `图片 ${imageCount}/${caps.maxReferenceImages}`,
+    caps.maxReferenceVideos && `视频 ${videoCount}/${caps.maxReferenceVideos}`,
+    caps.maxReferenceAudios && `音频 ${audioCount}/${caps.maxReferenceAudios}`
+  ]
+  const limit = caps.maxReferenceTotal
+  if (limit && limit < caps.maxReferenceImages + caps.maxReferenceVideos + caps.maxReferenceAudios)
+    limits.push(`合计 ≤${limit}`)
+  return limits.filter(Boolean).join(' · ')
 }
 
 export function VideoBody({ shape, openPreview }: NodeBodyProps): React.JSX.Element {
@@ -135,12 +142,25 @@ export function VideoBody({ shape, openPreview }: NodeBodyProps): React.JSX.Elem
     }
   }
 
-  const options = modelsByModality(providers, 'video')
-  const data = parseVideoGen(readNodeConfig(shape))
-  const [draft, setDraft] = useState(shape.props.text)
+  const choices = useMemo(
+    () =>
+      modelsByModality(providers, 'video')
+        .filter(({ model }) => !model.operations || model.operations.includes('video.generate'))
+        .map(videoChoice)
+        .filter((choice) => choice.groups.length > 0),
+    [providers]
+  )
+  const rawConfig = readNodeConfig(shape)
+  const data = parseVideoGen(rawConfig)
+  const { draft, setDraft, commitText, combinedPrompt } = useGenerationPrompt(editor, shape)
   const [submitting, setSubmitting] = useState(false)
   // 视频的所有图片只占一个绿色端口；模式决定连接顺序的协议角色。
-  const sameMediaSources = <T extends { source: { id: string; props: { title: string } }; value: { mediaId: string; mediaPath: string } }>(
+  const sameMediaSources = <
+    T extends {
+      source: { id: string; props: { title: string } }
+      value: { mediaId: string; mediaPath: string }
+    }
+  >(
     prev: T[],
     next: T[]
   ): boolean =>
@@ -170,158 +190,176 @@ export function VideoBody({ shape, openPreview }: NodeBodyProps): React.JSX.Elem
     () => gatherUpstreamMediaList(editor, shape.id, 'in-reference-audio', 'audio'),
     (prev, next) =>
       prev.length === next.length &&
-      prev.every((item, i) => item.mediaId === next[i].mediaId && item.mediaPath === next[i].mediaPath),
+      prev.every(
+        (item, i) => item.mediaId === next[i].mediaId && item.mediaPath === next[i].mediaPath
+      ),
     [editor, shape.id]
   )
-  // 图片引用按多值输入端口的连接顺序传入，提示词使用相同顺序。
-  const opt = options.find((o) => o.key === data.modelKey)
-  // 兼容网关代理属于供应商接入事实，统一收在能力层；UI 只读取结构化能力。
-  const gatewayProxy = Boolean(
-    opt && isSeedanceGatewayProxy(opt.provider.specId, opt.provider.baseURL)
+  const edges = useComputedValue(
+    'video input connections',
+    () => ({
+      image: countIncomingConnections(editor, shape.id, 'in-images'),
+      video: countIncomingConnections(editor, shape.id, 'in-reference-video'),
+      audio: countIncomingConnections(editor, shape.id, 'in-reference-audio')
+    }),
+    (a, b) => a.image === b.image && a.video === b.video && a.audio === b.audio,
+    [editor, shape.id]
   )
+  const waitingForMedia =
+    edges.image > images.length ||
+    edges.video > motionReferences.length ||
+    edges.audio > audioReferences.length
+  const counts = {
+    imageCount: images.length,
+    referenceVideoCount: motionReferences.length,
+    referenceAudioCount: audioReferences.length
+  }
+  const current = choices.find(({ option }) => matchesModelKey(option, data.modelKey))
+  const resolution = current
+    ? resolveVideoNodeMode(current.capabilities, { ...counts, mode: data.mode })
+    : undefined
+  const availableModes = (Object.keys(MODE_LABELS) as VideoNodeMode[]).filter((candidate) =>
+    choices.some((choice) => choice.groups.includes(candidate))
+  )
+  const nodeMode =
+    resolution?.nodeMode ??
+    (data.mode === 'first-frame' || data.mode === 'first-last-frame'
+      ? 'first-last-frame'
+      : (availableModes[0] ?? 'reference'))
+  const frameGroup = nodeMode === 'first-last-frame'
+  const options = choices
+    .filter(({ groups }) => groups.includes(nodeMode))
+    .map(({ option }) => option)
+  const selection = current?.groups.includes(nodeMode) ? current : undefined
+  const opt = selection?.option
+  const mode = resolution?.mode
   const capabilities = opt
-    ? videoCapabilitiesFor(opt.provider.specId, opt.model.id, { gatewayProxy })
-    : null
-  const modeResolution = capabilities
-    ? resolveVideoMode(capabilities, {
-        mode: data.mode,
-        imageCount: images.length,
-        referenceVideoCount: motionReferences.length,
-        referenceAudioCount: audioReferences.length
+    ? videoCapabilitiesFor(opt.provider.specId, opt.model.id, {
+        gatewayProxy: selection?.gatewayProxy,
+        mode: mode ?? nodeMode
       })
-    : null
-  const mode = modeResolution?.mode
-  const mentionImageCount =
-    mode === 'reference'
-      ? Math.min(images.length, capabilities?.maxReferenceImages ?? 0)
-      : mode === 'first-frame' || mode === 'first-last-frame'
-        ? images.length
-        : 0
+    : undefined
+  const single = Boolean(capabilities?.modes.includes('first-frame'))
+  const dual = Boolean(capabilities?.modes.includes('first-last-frame'))
+  const withTail = (mode ?? data.mode) === 'first-last-frame'
+  const framesDetermineRatio = Boolean(
+    opt && videoRatioIsDerivedByFrames(opt.provider.specId, opt.model.id, frameGroup)
+  )
+  const params = capabilities
+    ? normalizeVideoGenParams(capabilities, data.params, { framesDetermineRatio })
+    : data.params
+
+  // 保留全部编号，超限、混接、已连未产出都显式阻断，不截断或私自重排素材。
   const references: PromptMediaReference[] = [
-    ...images.slice(0, mentionImageCount).map(({ source, value }, index) => ({
+    ...images.map(({ source, value }, index) => ({
       ...value,
       title: source.props.title,
       token: `@图${index + 1}`
     })),
-    ...(mode === 'reference'
-      ? motionReferences.slice(0, capabilities?.maxReferenceVideos ?? 0)
-      : []
-    ).map(({ source, value }, index) => ({
+    ...motionReferences.map(({ source, value }, index) => ({
       ...value,
       title: source.props.title,
       token: `@视频${index + 1}`
     }))
   ]
-  const firstFrame = mode === 'first-frame' || mode === 'first-last-frame' ? images[0] : undefined
-  const lastFrame = mode === 'first-last-frame' ? images[1] : undefined
-  const framesDetermineRatio = Boolean(
-    opt &&
-    videoRatioIsDerivedByFrames(opt.provider.specId, opt.model.id, Boolean(firstFrame || lastFrame))
+  const text = canonicalizeMediaMentions(draft, references)
+  const prompt = resolveVideoPromptReferences(
+    combinedPrompt(text),
+    images.length,
+    motionReferences.length
   )
-  const params = capabilities
-    ? normalizeVideoGenParams(capabilities, data.params, { framesDetermineRatio })
-    : data.params
-  const capabilityIssues = !opt
-    ? ['请选择视频模型']
-    : !mode || !capabilities
-      ? ['当前模型不支持已连接的参考素材组合']
-      : videoCapabilityIssues(capabilities, {
-          prompt: draft,
-          params,
-          mode,
-          hasFirstFrame: Boolean(firstFrame),
-          hasLastFrame: Boolean(lastFrame),
-          imageCount: images.length,
-          referenceImageCount: mode === 'reference' ? images.length : 0,
-          referenceVideoCount: motionReferences.length,
-          referenceAudioCount: audioReferences.length
-        })
+  const cli = opt?.provider.specId === 'vidu' || opt?.provider.specId === 'dreamina'
+  const configIssue =
+    data.params.duration === -1 && capabilities && !capabilities.durations.includes(-1)
+      ? '当前模型不支持自动时长'
+      : cli
+        ? videoConfigIssue(rawConfig, data)
+        : undefined
+  const capabilityIssues =
+    !opt || !capabilities
+      ? [data.modelKey ? `请重新选择支持${MODE_LABELS[nodeMode]}的模型` : '请选择视频模型']
+      : waitingForMedia
+        ? ['部分参考素材尚未就绪，请先完成上游节点']
+        : resolution?.issue || !mode
+          ? [resolution?.issue ?? '当前模型不支持已连接的参考素材组合']
+          : videoCapabilityIssues(capabilities, {
+              ...counts,
+              prompt,
+              params: cli ? data.params : params,
+              mode,
+              hasFirstFrame: frameGroup && images.length > 0,
+              hasLastFrame: withTail && images.length > 1,
+              referenceImageCount: mode === 'reference' ? images.length : 0
+            })
+  const issue = configIssue ?? capabilityIssues[0]
+  const hasInvalidParams =
+    cli &&
+    issue &&
+    Object.entries(data.params).some(([key, value]) => params[key as keyof typeof params] !== value)
+  const blocked = issue || (!prompt.trim() ? '请填写视频描述或连接上游文本' : undefined)
+  const engineBusy = ['queued', 'running', 'pending'].includes(shape.props.exec)
 
   useEffect(() => {
     if (!loaded) void loadProviders()
   }, [loaded, loadProviders])
 
-  const notifiedModeChange = useRef('')
-  // 连接素材或切换模型后，修复不再有效的已保存模式。共享解析器也用于 executor，
-  // 因而不会出现 UI 显示一种模式、提交时采用另一种模式的分歧。
-  useEffect(() => {
-    if (!mode || data.mode === mode) {
-      notifiedModeChange.current = ''
-      return
-    }
-    if (capabilities) {
-      const transition = `${data.mode}:${mode}`
-      if (data.mode && notifiedModeChange.current !== transition) {
-        notifiedModeChange.current = transition
-        toast(`视频模式自动调整为「${MODE_LABELS[mode]}」`)
-      }
-      editor.updateShape({
-        id: shape.id,
-        type: 'node-card',
-        props: { config: JSON.stringify({ ...data, mode, params }) }
-      })
-    }
-  }, [capabilities, data, editor, images.length, mode, params, shape.id])
-
   const update = (next: VideoGenData): void => {
     editor.updateShape({
       id: shape.id,
       type: 'node-card',
-      props: { config: JSON.stringify(next) }
+      props: { config: JSON.stringify({ ...next, taskId: next.taskId || undefined }) }
     })
   }
 
-  const updateText = (text: string): void => {
-    if (text !== shape.props.text)
-      editor.updateShape({ id: shape.id, type: 'node-card', props: { text } })
-  }
-
-  const updateModel = (modelKey: string): void => {
-    const next = options.find((option) => option.key === modelKey)
-    const nextCapabilities = next
-      ? videoCapabilitiesFor(next.provider.specId, next.model.id, {
-          gatewayProxy: isSeedanceGatewayProxy(next.provider.specId, next.provider.baseURL)
-        })
-      : null
-    const nextMode = nextCapabilities
-      ? resolveVideoMode(nextCapabilities, {
-          mode: data.mode,
-          imageCount: images.length,
-          referenceVideoCount: motionReferences.length,
-          referenceAudioCount: audioReferences.length
-        }).mode
-      : undefined
-    const nextFrames = nextMode === 'first-frame' || nextMode === 'first-last-frame'
-    if (data.mode && nextMode && data.mode !== nextMode)
-      toast(`视频模式自动调整为「${MODE_LABELS[nextMode]}」`)
+  const select = (choice: VideoChoice | undefined, nextMode: VideoGenerationMode): void => {
+    if (!choice) {
+      // 保留原有模型绑定，不自动换账号或触发默认收费模型。
+      update({ ...data, mode: nextMode })
+      return
+    }
+    const { provider, model, key } = choice.option
+    const wire = resolveVideoNodeMode(choice.capabilities, { ...counts, mode: nextMode })
+    const caps = videoCapabilitiesFor(provider.specId, model.id, {
+      gatewayProxy: choice.gatewayProxy,
+      mode: wire.mode ?? nextMode
+    })
     update({
       ...data,
-      modelKey,
+      modelKey: key,
       mode: nextMode,
-      params: nextCapabilities
-        ? normalizeVideoGenParams(nextCapabilities, data.params, {
-            framesDetermineRatio: Boolean(
-              nextFrames &&
-              images.length > 0 &&
-              next &&
-              videoRatioIsDerivedByFrames(next.provider.specId, next.model.id, true)
-            )
-          })
-        : data.params
+      params: normalizeVideoGenParams(caps, data.params, {
+        framesDetermineRatio: videoRatioIsDerivedByFrames(
+          provider.specId,
+          model.id,
+          wire.nodeMode === 'first-last-frame'
+        )
+      })
     })
+  }
+  const updateModel = (modelKey: string): void => {
+    const next = choices.find(({ option }) => option.key === modelKey)
+    if (!next || !next.groups.includes(nodeMode)) return
+    const nextMode = frameGroup
+      ? selection &&
+        (data.mode === 'first-frame' || data.mode === 'first-last-frame') &&
+        next.capabilities.modes.includes(data.mode)
+        ? data.mode
+        : frameMode(next, edges.image)
+      : 'reference'
+    select(next, nextMode)
+  }
+  const updateMode = (group: VideoNodeMode): void => {
+    const choice = current?.groups.includes(group) ? current : undefined
+    select(choice, group === 'reference' ? 'reference' : frameMode(choice, edges.image))
   }
 
   const submit = async (): Promise<void> => {
     if (!project) return toast('项目未就绪')
+    if (blocked) return toast(blocked)
     if (!mode || !capabilities) return toast('请选择支持当前素材的模型')
-    if (capabilityIssues.length > 0) return toast(capabilityIssues[0])
-    // 配置先落盘，再由统一运行器读取真实端口输入、校验契约并调用视频执行器。
-    update({
-      ...data,
-      mode,
-      params: normalizeVideoGenParams(capabilities, data.params, { framesDetermineRatio })
-    })
-    updateText(canonicalizeMediaMentions(draft, references))
+    // 多参考无素材的协议可能是 text，不能把这一瞬时传输方式覆盖为用户模式。
+    update({ ...data, mode: data.mode ?? (mode === 'first-frame' ? mode : nodeMode), params })
+    commitText(text)
     setSubmitting(true)
     try {
       await runNodeManually(
@@ -480,102 +518,171 @@ export function VideoBody({ shape, openPreview }: NodeBodyProps): React.JSX.Elem
     )
   }
 
-  if (!options.length) return <NoModelHint />
+  if (!choices.length) return <NoModelHint />
+
+  const canToggleTail = single && dual
+  const frameHint = canToggleTail
+    ? '第 1 张为首帧，第 2 张为可选尾帧'
+    : single
+      ? '只支持首帧，尾帧不可用'
+      : '第 1 张为首帧，第 2 张为必填尾帧'
+  const mediaHint =
+    capabilities && !frameGroup
+      ? referenceSummary(
+          capabilities,
+          images.length,
+          motionReferences.length,
+          audioReferences.length
+        )
+      : undefined
+  const timingHint =
+    capabilities?.referenceBudgetNote ??
+    (capabilities?.maxReferenceDuration
+      ? `音视频每段 ${capabilities.minReferenceDuration ?? 0}–${capabilities.maxReferenceDuration} 秒，每类总时长不超过 ${capabilities.maxReferenceDuration} 秒`
+      : undefined)
+  const sizeHint = (name: string, bytes: number | undefined): string | undefined => {
+    if (!bytes) return undefined
+    const mib = 1024 * 1024
+    return (bytes + 1) % mib === 0
+      ? `${name}小于 ${(bytes + 1) / mib} MiB`
+      : `${name}上限 ${bytes / mib} MiB`
+  }
+  const limitHint = capabilities
+    ? [
+        cli && `Agent 节点流固定素材另限每份 ${CLI_FLOW_PINNED_MAX_BYTES / (1024 * 1024)} MiB`,
+        !frameGroup && timingHint,
+        sizeHint('图片', capabilities.maxReferenceImageBytes),
+        !frameGroup && sizeHint('视频', capabilities.maxReferenceVideoBytes),
+        !frameGroup && sizeHint('音频', capabilities.maxReferenceAudioBytes)
+      ]
+        .filter(Boolean)
+        .join('；')
+    : undefined
+  const noReferences = images.length + motionReferences.length + audioReferences.length === 0
 
   return (
     <div className="gen-panel video-gen-panel">
-      {opt?.provider.specId === 'dreamina' && audioReferences.length > 0 && (
-        <p className="gen-capability-note">即梦参考音频须为 2–30 秒，提交前会检查时长。</p>
-      )}
-      {capabilities?.parameterTransport === 'gateway-compatibility' && (
-        <div className="gen-capability-note">
-          <Icon name="info" size={13} />
-          <span>
-            当前模型经兼容网关提交；画幅、时长与清晰度会按网关兼容格式传递，以任务回执为准。
-          </span>
-        </div>
-      )}
       <section className="video-gen-section video-gen-source" aria-label="生成配置">
-        <div className="video-gen-section-heading">
-          <span>生成配置</span>
-        </div>
         <div className="video-model-mode-row">
-          <label>
-            <span>模型</span>
-            <ModelSelect value={data.modelKey} options={options} onChange={updateModel} />
-          </label>
           <label>
             <span>生成模式</span>
             <AppSelect
               className="gen-select"
               aria-label="生成模式"
-              title={!capabilities ? '请先选择视频模型' : !mode ? '请先添加当前模型支持的素材' : undefined}
-              value={mode ?? ''}
-              disabled={!capabilities || !mode}
-              onPointerDown={(event) => event.stopPropagation()}
-              onChange={(event) => {
-                if (!capabilities) return
-                const nextMode = event.target.value as VideoGenerationMode
-                const nextFrames = nextMode === 'first-frame' || nextMode === 'first-last-frame'
-                update({
-                  ...data,
-                  mode: nextMode,
-                  params: normalizeVideoGenParams(capabilities, data.params, {
-                    framesDetermineRatio: Boolean(
-                      nextFrames &&
-                      images.length > 0 &&
-                      opt &&
-                      videoRatioIsDerivedByFrames(opt.provider.specId, opt.model.id, true)
-                    )
-                  })
-                })
-              }}
+              value={nodeMode}
+              onPointerDown={stopEventPropagation}
+              onChange={(event) => updateMode(event.target.value as VideoNodeMode)}
             >
-              {!mode && !capabilities && <option value="">先选择模型</option>}
-              {!mode && capabilities && <option value="" />}
-              {(modeResolution?.availableModes ?? []).map((candidate) => (
-                <option key={candidate} value={candidate}>
+              {(Object.keys(MODE_LABELS) as VideoNodeMode[]).map((candidate) => (
+                <option
+                  key={candidate}
+                  value={candidate}
+                  disabled={!availableModes.includes(candidate)}
+                >
                   {MODE_LABELS[candidate]}
                 </option>
               ))}
             </AppSelect>
           </label>
+          <label>
+            <span>模型</span>
+            <ModelSelect
+              ariaLabel="视频模型"
+              value={opt?.key ?? ''}
+              options={options}
+              onChange={updateModel}
+            />
+          </label>
         </div>
+        {capabilities && (
+          <small className="generation-input-note" title={limitHint || undefined}>
+            <span>{frameGroup ? frameHint : mediaHint}</span>
+            {frameGroup && canToggleTail && (
+              <label className="video-checkbox" onPointerDown={stopEventPropagation}>
+                <input
+                  type="checkbox"
+                  aria-label="使用尾帧"
+                  checked={withTail}
+                  onPointerDown={stopEventPropagation}
+                  onChange={(event) =>
+                    select(selection, event.target.checked ? 'first-last-frame' : 'first-frame')
+                  }
+                />
+                使用尾帧
+              </label>
+            )}
+            {capabilities.fixedGeneratedAudio && <span>默认有声</span>}
+            {capabilities.maxPromptChars && (
+              <span>
+                {[...prompt.trim()].length} / {capabilities.maxPromptChars} 字
+              </span>
+            )}
+            {mode === 'text' && noReferences && capabilities.modes.includes('reference') && (
+              <span>无参考时按描述生成</span>
+            )}
+          </small>
+        )}
+        {issue && data.modelKey && (
+          <small className="generation-input-note" data-issue="true" role="status">
+            {issue}
+            {(configIssue || hasInvalidParams) && selection && (
+              <button
+                type="button"
+                className="btn-ghost small"
+                onPointerDown={stopEventPropagation}
+                onClick={() =>
+                  select(
+                    selection,
+                    data.mode ?? (frameGroup ? frameMode(selection, edges.image) : 'reference')
+                  )
+                }
+              >
+                按当前模型调整
+              </button>
+            )}
+            {data.mode === 'text' &&
+              capabilities?.modes.includes('reference') &&
+              images.length + motionReferences.length + audioReferences.length > 0 && (
+                <button
+                  type="button"
+                  className="btn-ghost small"
+                  onPointerDown={stopEventPropagation}
+                  onClick={() => updateMode('reference')}
+                >
+                  改用多参考
+                </button>
+              )}
+            {frameGroup && single && !dual && withTail && (
+              <button
+                type="button"
+                className="btn-ghost small"
+                onPointerDown={stopEventPropagation}
+                onClick={() => select(selection, 'first-frame')}
+              >
+                只用首帧
+              </button>
+            )}
+          </small>
+        )}
       </section>
       <section className="video-gen-section video-prompt-section" aria-label="视频描述">
-        <div className="video-gen-section-heading">
-          <span>视频描述</span>
-          {capabilities?.maxPromptChars && (
-            <span className="video-prompt-meta">
-              {draft.length} / {capabilities.maxPromptChars} 字
-            </span>
-          )}
-        </div>
         <ImageMentionPrompt
           className="gen-prompt video-gen-prompt"
           references={references}
           value={draft}
           rows={5}
           spellCheck={false}
-          maxLength={capabilities?.maxPromptChars}
           placeholder="描述视频内容、镜头与氛围…"
           onValueChange={setDraft}
-          onCommit={(text) => {
-            setDraft(text)
-            update({ ...data, params })
-            updateText(text)
-          }}
+          onCommit={commitText}
           onPointerDown={(e) => e.stopPropagation()}
         />
       </section>
       {capabilities && (
         <section className="video-gen-section video-output-settings" aria-label="视频输出参数">
-          <div className="video-gen-section-heading">
-            <span>输出参数</span>
-          </div>
           <div className="video-param-grid">
             {framesDetermineRatio ? (
-              <span className="gen-capability-note">画幅由首/尾帧决定</span>
+              <span className="gen-capability-note">画幅跟随首帧</span>
             ) : (
               <label>
                 <span>画幅</span>
@@ -597,12 +704,10 @@ export function VideoBody({ shape, openPreview }: NodeBodyProps): React.JSX.Elem
               </label>
             )}
             <label>
-              <span>
-                时长 {Math.min(...capabilities.durations)}–{Math.max(...capabilities.durations)}s
-              </span>
+              <span>时长</span>
               <AppSelect
                 className="gen-select"
-                title="时长按秒计费，超出模型支持范围的取值会自动回到最短档"
+                title="生成时长"
                 aria-label="视频时长"
                 value={String(params.duration ?? capabilities.defaultDuration)}
                 onPointerDown={(e) => e.stopPropagation()}
@@ -612,7 +717,7 @@ export function VideoBody({ shape, openPreview }: NodeBodyProps): React.JSX.Elem
               >
                 {capabilities.durations.map((d) => (
                   <option key={d} value={d}>
-                    {d}s
+                    {d === -1 ? '自动' : `${d} 秒`}
                   </option>
                 ))}
               </AppSelect>
@@ -621,7 +726,7 @@ export function VideoBody({ shape, openPreview }: NodeBodyProps): React.JSX.Elem
               <span>分辨率</span>
               <AppSelect
                 className="gen-select"
-                title="分辨率按档位计费，默认已选该模型最低档；要成片质量再手动调高"
+                title="输出分辨率"
                 aria-label="视频分辨率"
                 value={params.resolution ?? capabilities.defaultResolution}
                 onPointerDown={(e) => e.stopPropagation()}
@@ -652,7 +757,7 @@ export function VideoBody({ shape, openPreview }: NodeBodyProps): React.JSX.Elem
               </label>
             </div>
           )}
-          {gatewayProxy && (
+          {capabilities.parameterTransport === 'gateway-compatibility' && (
             <small className="gen-capability-note">
               当前兼容网关仅提交已验证的画幅、时长与清晰度参数；不展示未经验证的音频/种子开关。
             </small>
@@ -661,21 +766,15 @@ export function VideoBody({ shape, openPreview }: NodeBodyProps): React.JSX.Elem
       )}
       <NodePrimaryButton
         className="btn-primary small gen-go video-gen-submit"
-        disabled={submitting || capabilityIssues.length > 0}
+        disabled={submitting || engineBusy || Boolean(blocked)}
+        title={engineBusy ? '当前节点已在运行或排队' : blocked}
         onPointerDown={(e) => stopEventPropagation(e)}
         onClick={(e) => {
           e.stopPropagation()
           void submit()
         }}
       >
-        {submitting ? (
-          '提交中…'
-        ) : (
-          <>
-            <Icon name="video" size={14} />
-            生成视频
-          </>
-        )}
+        {submitting ? '提交中…' : engineBusy ? '节点执行中，稍候…' : '生成视频'}
       </NodePrimaryButton>
     </div>
   )

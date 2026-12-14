@@ -55,6 +55,11 @@ export interface NodeRunRecord {
   }
   target?: NodeExecutionTarget
   estimateFeatures?: GenerationTimingFeatures
+  /** Frozen at first actual dispatch, independently of run/queue start. */
+  estimateStartedAt?: number
+  /** Set at most once, only while this exact execution is still active. */
+  estimateDurationMs?: number
+  estimateOperation?: string
   estimateProviderKey?: string
   estimateModelKey?: string
   /** L01 结构化诊断关联：根 trace 与本次节点执行实例（持久化到 meta 便于运行中心跳转）。 */

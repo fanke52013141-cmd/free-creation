@@ -24,9 +24,13 @@ function exited(pid: number): boolean {
 /** Persistent ownership, not a time-expiring lease: paused live processes cannot
  * be evicted. Immediate SQLite transactions only cover claim/release, never I/O
  * or network awaits. PID reuse conservatively delays recovery. */
-export function acquireProcessLock(resource: string): ProcessLock {
-  const db = getDb(),
-    token = randomUUID()
+export interface ProcessLockDatabase {
+  prepare(sql: string): { get(...args: unknown[]): unknown; run(...args: unknown[]): { changes: number } }
+  transaction(callback: () => void): { immediate(): void }
+}
+
+export function acquireProcessLock(resource: string, db: ProcessLockDatabase = getDb()): ProcessLock {
+  const token = randomUUID()
   const read = (): Owner | undefined =>
     db.prepare('SELECT token,pid FROM process_locks WHERE resource=?').get(resource) as
       Owner | undefined

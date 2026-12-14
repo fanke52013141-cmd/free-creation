@@ -32,7 +32,7 @@ export const voiceDesignExecutor = async (
       projectId: ctx.projectId,
       providerId: option?.provider.id ?? config.providerId,
       prompt,
-      config
+      config: option ? { ...config, providerId: option.provider.id, modelId: option.model.id } : config
     })
     if (ctx.signal.cancelled) return { status: 'skipped', reason: '已取消' }
     if (!result.ok) return { status: 'failed', reason: result.error.message }

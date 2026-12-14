@@ -12,8 +12,8 @@
   min-width: 72px;
 }
 .image-edit-model-row.gen-row > .gen-select.w86 {
-  flex: 0 0 64px;
-  min-width: 64px;
+  flex: 0 0 86px;
+  min-width: 86px;
 }
 .image-edit-model-row.gen-row > .gen-select:is(.w92, .w86) {
   padding-inline: 8px;
@@ -25,10 +25,34 @@
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
 }
-.image-edit-settings:not(.image-edit-settings-workbench) .image-edit-model-row.gen-row > .gen-select {
+.image-edit-settings:not(.image-edit-settings-workbench)
+  .image-edit-model-row.gen-row
+  > .gen-select {
   width: 100%;
   min-width: 0;
 }
-.image-edit-settings:not(.image-edit-settings-workbench) .image-edit-model-row.gen-row > .gen-select:first-child {
+.image-edit-settings:not(.image-edit-settings-workbench)
+  .image-edit-model-row.gen-row
+  > .gen-select:first-child {
+  grid-column: 1 / -1;
+}
+
+/* PNG/GIF and the combined preset must not squeeze the model name out of view. */
+.image-edit-model-row.gen-row:has(.gen-format) {
+  flex-wrap: wrap;
+}
+.image-edit-model-row.gen-row:has(.gen-format) > .gen-select:first-child {
+  flex-basis: 155px;
+}
+.image-edit-model-row.gen-row > .gen-format {
+  flex: 0 0 80px;
+  min-width: 80px;
+}
+.image-edit-model-row.gen-row > .gen-gif-preset {
+  flex: 1 0 153px;
+}
+.image-edit-settings:not(.image-edit-settings-workbench)
+  .image-edit-model-row.gen-row
+  > .gen-gif-preset {
   grid-column: 1 / -1;
 }

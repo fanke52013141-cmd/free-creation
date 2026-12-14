@@ -46,7 +46,7 @@ export const MODEL_ADMIN_OPERATIONS = {
     destructive: false,
     cost: 'none',
     description:
-      '创建或更新模型供应商连接；可选写入 API Key（写入设备绑定密钥库，明文不回传、不进日志）。连接协议/地址/头或密钥发生变化会清除该连接的模型验证与功能绑定，回执如实标记',
+      '创建或更新模型供应商连接；可选写入 API Key（写入设备绑定密钥库，明文不回传、不进日志）。连接协议/地址/头或密钥变化会清除验证与绑定。vidu-cli 使用 https://service.vidu.cn 或 https://service.vidu.com 和本机 Token；dreamina-cli 的目录标识固定为 https://jimeng.jianying.com，使用本机登录态，不接受 API Key',
     input: z
       .object({
         id: connectionId,
@@ -84,7 +84,7 @@ export const MODEL_ADMIN_OPERATIONS = {
     destructive: false,
     cost: 'none',
     description:
-      '创建或更新模型定义（必须绑定既有连接，能力声明非空）；不涉及凭据；能力变化会清除对应验证与绑定',
+      '创建或更新模型定义（必须绑定既有连接，能力声明非空）；不涉及凭据；能力变化会清除对应验证与绑定。本机 CLI 请使用 model.discover 返回的精确 id 和 capabilities。Vidu 图片 id 以 vidu-image- 开头，视频 id 不加前缀',
     input: z
       .object({
         id: definitionId,

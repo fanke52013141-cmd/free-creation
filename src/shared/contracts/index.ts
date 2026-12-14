@@ -508,6 +508,9 @@ export interface DiscoverModelDefinitionsInput {
 export interface DiscoveredModel {
   id: string
   name: string
+  /** Local CLI declarations, not proof of account access or validation. */
+  modality?: 'image' | 'video'
+  capabilities?: Capability[]
 }
 
 export interface ValidateModelDefinitionInput {
@@ -963,14 +966,18 @@ export interface SaveHistorySnapshotInput {
 export type { PalettePreferences }
 
 /**
- * 单张图片生成的本机耗时样本。它刻意不包含 prompt、项目 ID、媒体 ID 或供应商密钥：
+ * 单次图片生成请求的本机耗时样本。它刻意不包含 prompt、项目 ID、媒体 ID 或供应商密钥：
  * 这份数据只用于估算同一供应商/模型的完成进度，且不随项目导入导出。
  */
 export interface ImageGenerationTimingSample {
-  /** 同一次节点运行的稳定 ID；主进程以它幂等去重，重载界面不会重复采样。 */
+  /** 一次生图请求的稳定匿名 ID；主进程以它幂等去重，重载界面不会重复采样。 */
   runId: string
   providerKey: string
   modelKey: string
+  /** v1 旧记录无档位。缺失不代表 1K。 */
+  resolution?: string
+  /** 一次请求的真实输出张数；逐张请求各记录一次，不用整个节点的总时长除张数。 */
+  imageCount?: number
   durationMs: number
   recordedAt: number
 }
@@ -987,7 +994,7 @@ export interface GenerationTimingFeatures {
 }
 
 export interface GenerationTimingSample extends GenerationTimingFeatures {
-  /** 工作流中的每个节点各有一条样本，用 runId + shapeId 幂等去重。 */
+  /** 成功操作的匿名幂等键；按资产、视频原任务或独立执行实例去重，不能直接用工作流 runId。 */
   sampleId: string
   operation: string
   providerKey: string
@@ -1116,7 +1123,10 @@ export interface ImageGenerateInput {
   seed?: number
   /** 宽高比（部分供应商支持） */
   aspectRatio?: string
-  /** 分辨率档位（1k/2k/4k）；仅当供应商能力表声明支持时由网关提交 */
+  /** Vidu Image 2.6 only; GIF presets determine geometry and frame count. */
+  outputFormat?: import('../image-capabilities').ImageOutputFormat
+  gifPreset?: import('../image-capabilities').ImageGifPreset
+  /** 分辨率档位（1k/1.5k/2k/4k）；仅当供应商能力表声明支持时由网关提交 */
   resolution?: string
   /** 透明背景；仅能力表声明 supportsTransparentBackground 的供应商会携带该字段 */
   background?: 'transparent'

@@ -44,7 +44,7 @@ describe('buildImageArgs', () => {
     expect(args.some((arg) => arg.startsWith('--ratio='))).toBe(false)
   })
 
-  it('分辨率缺失时不会静默编造（由调用方保证必填）', () => {
+  it('分辨率与单值节点输出数量明确传递，不静默编造', () => {
     const args = buildImageArgs({
       modelId: '5.0',
       prompt: 'x',
@@ -52,6 +52,33 @@ describe('buildImageArgs', () => {
       referencePaths: []
     })
     expect(args).toContain('--resolution_type=2k')
+    expect(args).toContain('--generate_num=1')
+  })
+
+  it('含逗号与双引号的图生图路径作为单个 CSV 项，不能被当成多张图', () => {
+    const args = buildImageArgs({
+      modelId: '5.0pro',
+      prompt: 'x',
+      resolution: '1.5k',
+      referencePaths: ['/tmp/a,"b".png']
+    })
+    expect(args).toContain('--images="/tmp/a,""b"".png"')
+    expect(args).toContain('--model_version=5.0Pro')
+  })
+
+  it('模型、画幅、清晰度和编辑能力逐一拒绝错误值', () => {
+    const base = { modelId: '3.0', prompt: 'x', resolution: '1k', referencePaths: [] }
+    for (const invalid of [
+      { modelId: '3.2' },
+      { resolution: '4k' },
+      { ratio: 'auto' },
+      { ratio: '16:9,9:16' },
+      { resolution: '' },
+      { prompt: ' ' },
+      { referencePaths: ['x'] },
+      { modelId: '4.6', resolution: '2k', referencePaths: Array(11).fill('x') }
+    ])
+      expect(() => buildImageArgs({ ...base, ...invalid })).toThrow(DreaminaCliError)
   })
 })
 
@@ -140,19 +167,111 @@ describe('buildVideoArgs', () => {
   })
 })
 
+describe('即梦双入口边界', () => {
+  const base = { modelId: 'seedance2.0', prompt: 'p', resolution: '720p' }
+  const reference = { ...base, mode: 'reference' as const, referenceImagePaths: ['a'] }
+  const frames = {
+    ...base,
+    mode: 'first-last-frame' as const,
+    firstFramePath: 'a',
+    lastFramePath: 'b'
+  }
+
+  it('1.0fast 只允许单首帧；1.5pro 双帧跟首帧比例，均不能做多参考', () => {
+    const fast = 'seedance1.0fast'
+    const pro = 'seedance1.5pro'
+    expect(
+      buildVideoArgs({
+        ...base,
+        modelId: fast,
+        mode: 'first-frame',
+        firstFramePath: 'a',
+        duration: 10
+      })[0]
+    ).toBe('image2video')
+    expect(buildVideoArgs({ ...frames, modelId: pro, ratio: '9:16', duration: 12 })).not.toContain(
+      '--ratio=9:16'
+    )
+    expect(() => buildVideoArgs({ ...frames, modelId: fast })).toThrow(DreaminaCliError)
+    for (const modelId of [fast, pro]) {
+      expect(() => buildVideoArgs({ ...reference, modelId })).toThrow(DreaminaCliError)
+      expect(() => buildVideoArgs({ ...base, modelId, mode: 'text' })).toThrow(DreaminaCliError)
+    }
+  })
+
+  it('六种 2.x 区分时长、精度、双帧比例与纯音频，均可多参考', () => {
+    for (const modelId of [
+      'seedance2.0',
+      'seedance2.0fast',
+      'seedance2.0_vip',
+      'seedance2.0fast_vip',
+      'seedance2.0mini',
+      'seedance2.5'
+    ]) {
+      const is25 = modelId === 'seedance2.5'
+      const firstLast = buildVideoArgs({ ...frames, modelId, ratio: '9:16' })
+      expect(firstLast[0]).toBe('frames2video')
+      expect(firstLast.includes('--ratio=9:16')).toBe(!is25)
+      expect(buildVideoArgs({ ...reference, modelId, prompt: '' })[0]).toBe('multimodal2video')
+      const audio = () =>
+        buildVideoArgs({ ...base, modelId, mode: 'reference', referenceAudioPaths: ['a'] })
+      if (is25) expect(audio()).toContain('--audio=a')
+      else expect(audio).toThrow(DreaminaCliError)
+      const max = is25 ? 30 : 15
+      expect(buildVideoArgs({ ...reference, modelId, duration: max })).toContain(
+        `--duration=${max}`
+      )
+      for (const duration of [3, 4.5, max + 1, NaN])
+        expect(() => buildVideoArgs({ ...reference, modelId, duration })).toThrow(DreaminaCliError)
+      const fourK = () => buildVideoArgs({ ...reference, modelId, resolution: '4k' })
+      if (modelId === 'seedance2.0_vip') expect(fourK()).toContain('--video_resolution=4k')
+      else expect(fourK).toThrow(DreaminaCliError)
+    }
+  })
+
+  it('不接受空多参考、混用首尾帧、未知模型、未知画幅和越限的混合素材', () => {
+    for (const invalid of [
+      { modelId: 'seedance2.50' },
+      { firstFramePath: 'x' },
+      { ratio: 'adaptive' },
+      { referenceImagePaths: [] },
+      { referenceImagePaths: Array(10).fill('a') },
+      { referenceVideoPaths: Array(4).fill('v') },
+      { referenceAudioPaths: Array(4).fill('a') },
+      {
+        referenceImagePaths: Array(9).fill('a'),
+        referenceVideoPaths: ['b', 'c'],
+        referenceAudioPaths: ['d', 'e']
+      }
+    ])
+      expect(() => buildVideoArgs({ ...reference, ...invalid })).toThrow(DreaminaCliError)
+    const atLimit = buildVideoArgs({
+      ...reference,
+      modelId: 'seedance2.5',
+      referenceImagePaths: Array(30).fill('a'),
+      referenceVideoPaths: Array(10).fill('v'),
+      referenceAudioPaths: Array(10).fill('s')
+    })
+    expect(atLimit.filter((a) => /^--(image|video|audio)=/.test(a))).toHaveLength(50)
+    expect(() => buildVideoArgs({ ...frames, referenceImagePaths: ['x'] })).toThrow(
+      DreaminaCliError
+    )
+  })
+})
+
 describe('classifyDreaminaTask', () => {
-  it('success 时取视频地址', () => {
+  it('success 只传达可下载状态，不转发签名预览地址', () => {
     const state = classifyDreaminaTask({
       submit_id: 'x',
       gen_status: 'success',
       result_json: { videos: [{ video_url: 'https://cdn/v.mp4' }], images: [] }
     })
-    expect(state).toEqual({ status: 'succeeded', url: 'https://cdn/v.mp4' })
+    expect(state).toEqual({ status: 'succeeded' })
   })
 
-  it('success 但没有产物地址时判失败，不能当成成功', () => {
+  it('success 没有预览地址时仍可通过正式下载目录取回结果', () => {
     const state = classifyDreaminaTask({ gen_status: 'success', result_json: { videos: [] } })
-    expect(state.status).toBe('failed')
+    expect(state.status).toBe('succeeded')
   })
 
   it('fail 时带出 fail_reason', () => {
@@ -162,7 +281,8 @@ describe('classifyDreaminaTask', () => {
 
   it('querying 视为仍在运行', () => {
     expect(classifyDreaminaTask({ gen_status: 'querying' }).status).toBe('running')
-    expect(classifyDreaminaTask({}).status).toBe('running')
+    expect(classifyDreaminaTask({}).status).toBe('unknown')
+    expect(classifyDreaminaTask({ status: 'success' }).status).toBe('unknown')
   })
 })
 

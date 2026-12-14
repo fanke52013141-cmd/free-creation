@@ -192,7 +192,7 @@ export const GENERATED_NODE_CONTRACTS: NodeContractRecord[] = [
           "required": false,
           "cardinality": "many",
           "name": "参考图",
-          "description": "唯一的图片输入；可连接 1～4 张图片，按真实连线顺序作为图片 1～4 提交给模型。"
+          "description": "按连线顺序为参考图编号。是否允许参考图、可用数量和参数由所选图片模型决定。"
         },
         {
           "id": "in-prompt",
@@ -334,7 +334,7 @@ export const GENERATED_NODE_CONTRACTS: NodeContractRecord[] = [
           "required": false,
           "cardinality": "many",
           "name": "图片",
-          "description": "可选的多张图片。按连线顺序读取：第 1 张作为主图/首帧，其余作为有序参考图；全部都连接到同一个绿色端口。"
+          "description": "多参考按连线顺序为图片编号；首尾帧按顺序使用第 1 张作首帧、第 2 张作尾帧。尾帧是否可选由模型决定。"
         },
         {
           "id": "in-reference-video",
@@ -343,7 +343,7 @@ export const GENERATED_NODE_CONTRACTS: NodeContractRecord[] = [
           "required": false,
           "cardinality": "many",
           "name": "运动参考",
-          "description": "可选的真实参考视频。预演台白模视频可在此传入，模型是否接受由供应商实际响应决定。"
+          "description": "多参考模式下可连接真实参考视频（含预演台白模视频），数量与时长按模型校验。首尾帧不接收视频。"
         },
         {
           "id": "in-reference-audio",
@@ -352,7 +352,7 @@ export const GENERATED_NODE_CONTRACTS: NodeContractRecord[] = [
           "required": false,
           "cardinality": "many",
           "name": "参考音频",
-          "description": "可选的参考音频；仅在当前模型支持时按真实输入提交，不能替代生成音频设置。"
+          "description": "多参考模式下可连接参考音频，数量与时长按模型校验；不替代生成音频设置。首尾帧不接收音频。"
         },
         {
           "id": "in-prompt",

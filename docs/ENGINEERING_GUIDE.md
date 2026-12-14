@@ -9,6 +9,7 @@
 | 开始或移交开发 | [仓库工程约束](../AGENTS.md)；本指南的工作流 |
 | UI、节点形态、边线、滚动、键盘、弹窗 | [UI 设计与验收入口](UI_DESIGN_GUIDE.md)；[节点 UI 统一规范](NODE_UI_STANDARD.md)；[暗色配色](UI_DARK_COLOR_STANDARD.md)、[弹窗](UI_MODAL_STANDARD.md)、[引用](NODE_REFERENCE_SPEC.md)、[节点分类与颜色](NODE_COLOR_SPEC.md) 各管其专项。运行状态及待办行为须与真实台账一致 |
 | 单节点输入、配置、执行器、输出和协议迁移 | [节点契约](../NODE_CONTRACT_SPEC.md)；[节点符合性矩阵](NODE_COMPLIANCE_MATRIX.md) 是对照表，不是新规范 |
+| Vidu、即梦原生 CLI 模型、参数与产品能力边界 | [Vidu CLI 参数](VIDU_CLI_PARAMETERS.md)、[即梦 CLI 参数](DREAMINA_CLI_PARAMETERS.md)，配合公共模型连接、验证和执行器；历史交接不作为最新模型清单 |
 | 节点流封装、固定版本、串并联、等待、预算与升级 | [节点流规范](NODE_FLOW_SPEC.md)；嵌套和 Agent 接入同时查相应边界 |
 | 画布原生 Agent Flow、协作、审核与状态 | [Agent Flow 规范](AGENT_FLOW_SPEC.md)；[开发台账](BACKLOG.md) 查现状和遗留事项 |
 | 外部 CLI／MCP、业务动作同步、兼容与支持范围 | [外部接入文档地图](local-agent-access/README.md)、[接入规范](../AGENT_ACCESS_SPEC.md)、[三入口一致性](../AGENT_PARITY_SPEC.md)。机器定义以[生成契约](local-agent-access/generated/contracts.json)和本机 `capability.list` 为准，枚举不等于真实可用 |

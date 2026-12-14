@@ -8,7 +8,6 @@ import type { Connection, ModelDefinition } from '@free-creation/model-contracts
 import { SqliteModelHost } from '../model-host/sqlite-model-host'
 import { discoverConnectionModels } from '../model-host/discovery'
 import { validateAgentToolCallingOnHost } from '../model-host/agent-tool-calling'
-import { validateViduBaseURL } from '../gateway/vidu-cli'
 
 const ok = <T>(data: T): IpcEnvelope<T> => ({ ok: true, data })
 const fail = (error: unknown): IpcEnvelope<never> => ({ ok: false, error: { code: 'MODEL_CONFIGURATION_ERROR', message: error instanceof Error ? error.message : String(error) } })
@@ -30,7 +29,6 @@ export function registerModelIpc(host: SqliteModelHost, runtime: ModelRuntime): 
   ipcMain.handle(IPC.models.saveConnection, async (_event, input: SaveModelConnectionInput): Promise<IpcEnvelope<Connection>> => {
     try {
       required(input.id, '连接 ID'); required(input.name, '连接名称'); required(input.baseUrl, 'Base URL')
-      if (input.protocol === 'vidu-cli') validateViduBaseURL(input.baseUrl)
       return ok(await host.saveConnection(input))
     } catch (error) { return fail(error) }
   })
@@ -70,6 +68,9 @@ export function registerModelIpc(host: SqliteModelHost, runtime: ModelRuntime): 
       if (input.allowCost !== true) throw new Error('模型真实验证可能产生供应商费用，必须显式确认')
       required(input.connectionId, '连接 ID'); required(input.modelDefinitionId, '模型定义 ID')
       const result = await runtime.validateModel(input.connectionId, input.modelDefinitionId, input.operation)
+      // A different entry point already owns this attempt. Its eventual
+      // result is authoritative; do not emit a fabricated failed terminal.
+      if (result.status === 'validating') return ok(result)
       const verified = result.status === 'verified'
       emitDomainEvent(verified ? 'configuration.validation_completed' : 'configuration.validation_failed',
         verified ? '模型能力验证通过' : '模型能力验证未通过', {

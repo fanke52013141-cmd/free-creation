@@ -49050,7 +49050,7 @@
       "idempotent": false,
       "destructive": false,
       "cost": "none",
-      "description": "创建或更新模型供应商连接；可选写入 API Key（写入设备绑定密钥库，明文不回传、不进日志）。连接协议/地址/头或密钥发生变化会清除该连接的模型验证与功能绑定，回执如实标记",
+      "description": "创建或更新模型供应商连接；可选写入 API Key（写入设备绑定密钥库，明文不回传、不进日志）。连接协议/地址/头或密钥变化会清除验证与绑定。vidu-cli 使用 https://service.vidu.cn 或 https://service.vidu.com 和本机 Token；dreamina-cli 的目录标识固定为 https://jimeng.jianying.com，使用本机登录态，不接受 API Key",
       "interactive": false,
       "responseTimeoutMs": 15000,
       "openWorld": false,
@@ -49080,6 +49080,7 @@
               "openrouter",
               "toapis",
               "vidu-cli",
+              "dreamina-cli",
               "custom"
             ]
           },
@@ -49208,6 +49209,7 @@
                   "openrouter",
                   "toapis",
                   "vidu-cli",
+                  "dreamina-cli",
                   "custom"
                 ]
               },
@@ -49575,7 +49577,7 @@
       "idempotent": false,
       "destructive": false,
       "cost": "none",
-      "description": "创建或更新模型定义（必须绑定既有连接，能力声明非空）；不涉及凭据；能力变化会清除对应验证与绑定",
+      "description": "创建或更新模型定义（必须绑定既有连接，能力声明非空）；不涉及凭据；能力变化会清除对应验证与绑定。本机 CLI 请使用 model.discover 返回的精确 id 和 capabilities。Vidu 图片 id 以 vidu-image- 开头，视频 id 不加前缀",
       "interactive": false,
       "responseTimeoutMs": 15000,
       "openWorld": false,
@@ -51931,7 +51933,7 @@
       "idempotent": false,
       "destructive": false,
       "cost": "none",
-      "description": "测试已保存供应商连接是否可用（向供应商 /models 发一次请求）；必须显式 confirmNetwork=true 才执行，否则拒绝且不发任何请求；外部只给供应商 id，密钥与地址由 main 从设备密钥库读取；回执只给可用性与模型数量",
+      "description": "测试已保存供应商连接是否可用（本机 CLI 只读检测环境和身份，不等于实际模型验证）；必须显式 confirmNetwork=true 才执行，否则拒绝且不发任何请求；外部只给供应商 id，密钥与地址由 main 从设备密钥库读取；回执只给可用性与模型数量",
       "interactive": false,
       "responseTimeoutMs": 120000,
       "openWorld": true,
@@ -52233,7 +52235,7 @@
       "idempotent": false,
       "destructive": false,
       "cost": "none",
-      "description": "拉取某个已保存连接在供应商侧的可用模型列表（与 GUI「拉取可用模型」同一实现：同一端点绑定校验、同一诊断事件）；会向供应商发请求，必须显式 confirmNetwork=true 才执行；外部只给 connectionId，不提供密钥或地址",
+      "description": "发现某个已保存连接的模型（与 GUI 共用）。本机 CLI 返回版本支持的本地清单及参数，不代表已安装、已登录或已验证；其他协议可能向供应商发请求。均须显式 confirmNetwork=true，只给 connectionId，不提供密钥或地址",
       "interactive": false,
       "responseTimeoutMs": 120000,
       "openWorld": true,
@@ -52304,6 +52306,91 @@
                     "name": {
                       "type": "string",
                       "maxLength": 200
+                    },
+                    "modality": {
+                      "type": "string",
+                      "enum": [
+                        "image",
+                        "video"
+                      ]
+                    },
+                    "capabilities": {
+                      "maxItems": 8,
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "operation": {
+                            "type": "string",
+                            "enum": [
+                              "text.generate",
+                              "text.embed",
+                              "image.generate",
+                              "image.edit",
+                              "video.generate",
+                              "speech.synthesize",
+                              "speech.transcribe",
+                              "voice.clone",
+                              "voice.design"
+                            ]
+                          },
+                          "asynchronous": {
+                            "default": false,
+                            "type": "boolean"
+                          },
+                          "streaming": {
+                            "default": false,
+                            "type": "boolean"
+                          },
+                          "acceptedAssetKinds": {
+                            "default": [],
+                            "type": "array",
+                            "items": {
+                              "type": "string",
+                              "enum": [
+                                "image",
+                                "video",
+                                "audio",
+                                "document",
+                                "binary"
+                              ]
+                            }
+                          },
+                          "producedAssetKinds": {
+                            "default": [],
+                            "type": "array",
+                            "items": {
+                              "type": "string",
+                              "enum": [
+                                "image",
+                                "video",
+                                "audio",
+                                "document",
+                                "binary"
+                              ]
+                            }
+                          },
+                          "controls": {
+                            "default": {},
+                            "type": "object",
+                            "propertyNames": {
+                              "type": "string"
+                            },
+                            "additionalProperties": {
+                              "$ref": "#/$defs/__schema0"
+                            }
+                          }
+                        },
+                        "required": [
+                          "operation",
+                          "asynchronous",
+                          "streaming",
+                          "acceptedAssetKinds",
+                          "producedAssetKinds",
+                          "controls"
+                        ],
+                        "additionalProperties": false
+                      }
                     }
                   },
                   "required": [
@@ -52367,7 +52454,44 @@
           "traceId",
           "status"
         ],
-        "additionalProperties": false
+        "additionalProperties": false,
+        "$defs": {
+          "__schema0": {
+            "anyOf": [
+              {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "number"
+                  },
+                  {
+                    "type": "boolean"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/__schema0"
+                }
+              },
+              {
+                "type": "object",
+                "propertyNames": {
+                  "type": "string"
+                },
+                "additionalProperties": {
+                  "$ref": "#/$defs/__schema0"
+                }
+              }
+            ]
+          }
+        }
       },
       "transports": [
         "cli",
@@ -52720,7 +52844,7 @@
       "idempotent": false,
       "destructive": false,
       "cost": "none",
-      "description": "新建或更新供应商连接（与 GUI 设置页同一 saveProvider）：id 缺省=新建；更新时 apiKey 留空表示保留已保存密钥；回执只给 id/名称/协议/模型数/是否有密钥，**不回显密钥**",
+      "description": "新建或更新供应商连接（与 GUI 设置页同一 saveProvider）：id 缺省=新建；更新时 apiKey 留空表示保留已保存密钥；本机 CLI 的 specId 为 vidu 或 dreamina，即梦 baseUrl 用 https://jimeng.jianying.com 且不传 API Key。回执**不回显密钥**，保存不等于能力验证",
       "interactive": false,
       "responseTimeoutMs": 15000,
       "openWorld": false,

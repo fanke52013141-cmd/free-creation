@@ -13,6 +13,13 @@ export interface ModelOption {
   label: string
 }
 
+/** Resolve a pre-catalog key only when main proved the specific migration and account. */
+export function matchesModelKey(option: ModelOption, key: string | undefined): boolean {
+  return option.key === key || (
+    !!option.provider.legacyProviderId && key === option.provider.legacyProviderId + '::' + option.model.id
+  )
+}
+
 /** 全部供应商里指定模态的模型，展平成下拉选项 */
 export function modelsByModality(
   providers: ProviderSummary[],
@@ -122,8 +129,8 @@ export async function resolveFeatureOptionDetailed(
     model.modality === modality && (!model.operations || model.operations.includes(operation))
   if (selectedModelKey) {
     const candidates = providers.flatMap(provider =>
-      provider.models.filter(model => provider.id + '::' + model.id === selectedModelKey)
-        .map(model => ({ provider, model, key: selectedModelKey, label: provider.name + ' · ' + (model.name || model.id) })))
+      provider.models.map(model => ({ provider, model, key: provider.id + '::' + model.id, label: provider.name + ' · ' + (model.name || model.id) }))
+        .filter(candidate => matchesModelKey(candidate, selectedModelKey)))
     const option = candidates.find(candidate => compatible(candidate.model))
     if (option) return { option }
     const reason = candidates.length ? '所选模型未声明 ' + operation + ' 能力' : '节点中指定的模型不在当前供应商列表中'
@@ -191,12 +198,12 @@ export function resolveImageModelOption(
   { fallbackToDefault = true }: { fallbackToDefault?: boolean } = {}
 ): ModelOption | undefined {
   if (config.modelKey) {
-    const found = options.find((item) => item.key === config.modelKey)
+    const found = options.find((item) => matchesModelKey(item, config.modelKey))
     if (found) return found
   }
   if (!fallbackToDefault) return undefined
   if (config.providerKey) {
-    const byProvider = options.find((item) => item.provider.id === config.providerKey)
+    const byProvider = options.find((item) => item.provider.id === config.providerKey || item.provider.legacyProviderId === config.providerKey)
     if (byProvider) return byProvider
   }
   const preferred = options.find(

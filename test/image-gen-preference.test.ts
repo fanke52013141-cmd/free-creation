@@ -56,6 +56,27 @@ describe('生图供应商选择记忆', () => {
     })
   })
 
+  it('已验证的同一旧账号按精确别名恢复；不同账号、仅 P 图权限都不能借用', () => {
+    rememberImageGenSelection({ providerKey: 'old', modelKey: 'old::gpt-image-2.6' })
+    const migrated: ProviderSummary = {
+      ...providers[0],
+      id: 'mc_verified',
+      legacyProviderId: 'old',
+      models: [{ ...providers[0].models[0], operations: ['image.generate'] }]
+    }
+    const other = { ...migrated, id: 'mc_other', legacyProviderId: 'other' }
+    expect(imageGenInitialConfig([other])).toBeUndefined()
+    expect(JSON.parse(imageGenInitialConfig([other, migrated]) ?? '{}')).toEqual({
+      providerKey: 'mc_verified',
+      modelKey: 'mc_verified::gpt-image-2.6'
+    })
+    expect(
+      imageGenInitialConfig([
+        { ...migrated, models: [{ ...migrated.models[0], operations: ['image.edit'] }] }
+      ])
+    ).toBeUndefined()
+  })
+
   it('记忆的供应商/模型已不在目录时回退默认', () => {
     rememberImageGenSelection({ providerKey: 'gone', modelKey: 'gone::m' })
     expect(imageGenInitialConfig(providers)).toBeUndefined()

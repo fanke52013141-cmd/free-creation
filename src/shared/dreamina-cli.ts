@@ -4,6 +4,14 @@
 //   1. main 侧只有一份实现（gateway/dreamina-cli.ts 负责 spawn 与落盘）；
 //   2. 参数组装可以被单测直接覆盖，不需要真的起子进程、也不消耗额度。
 
+import {
+  DREAMINA_IMAGE_RATIOS,
+  DREAMINA_VIDEO_RATIOS,
+  dreaminaImageProfile,
+  dreaminaVideoProfile,
+  dreaminaUnsupportedModelMessage
+} from './dreamina-models'
+
 export class DreaminaCliError extends Error {
   code: string
   constructor(code: string, message: string) {
@@ -37,42 +45,84 @@ export interface DreaminaVideoArgs {
   referenceAudioPaths?: string[]
 }
 
-/** 与 video.ts 的 UpstreamState 结构一致，因此可直接交给既有轮询链路。 */
+/** 不传递 image_url / video_url：这些是预览地址，不能替代正式产物。 */
 export interface DreaminaTaskState {
   status: 'running' | 'succeeded' | 'failed' | 'cancelled' | 'unknown'
-  url?: string
   error?: string
+  estimatedSeconds?: number
 }
 
-/** seedance2.5 在图生/首尾帧下显式拒绝 --ratio：画幅只能跟首帧走。 */
-export function isSeedance25(modelId: string): boolean {
-  return /seedance\s*2[._-]?5/i.test(modelId)
+function invalid(message: string): never {
+  throw new DreaminaCliError('INVALID_INPUT', message)
 }
 
-/**
- * 文生图 / 图生图：由"是否连了参考图"决定子命令，不新增任何节点配置项。
- */
+function requirePrompt(prompt: string, optional = false): void {
+  if (typeof prompt !== 'string' || prompt.includes('\0') || (!optional && !prompt.trim()))
+    invalid('请填写有效的即梦提示词')
+}
+
+function requirePath(path: string): void {
+  if (typeof path !== 'string' || !path.trim() || /[\0\r\n]/.test(path))
+    invalid('即梦引用的本地媒体文件路径无效')
+}
+
+function validateSelection(value: string, allowed: readonly string[], label: string): void {
+  if (!allowed.includes(value)) invalid(`即梦当前模型的${label}仅支持 ${allowed.join(' / ')}`)
+}
+
+/** --images 是 pflag 的 StringSlice（CSV），与多参考的 StringArray 不同。 */
+function imagePathArg(path: string): string {
+  requirePath(path)
+  return /[,"]/.test(path) ? '"' + path.replace(/"/g, '""') + '"' : path
+}
+
+/** 现有画布一次提交只对应一张图；不要代用户扩张为 CLI 的 1–10 张批量生成。 */
 export function buildImageArgs(req: DreaminaImageArgs): string[] {
-  const args = req.referencePaths.length > 0 ? ['image2image'] : ['text2image']
-  args.push(
+  const model = dreaminaImageProfile(req.modelId)
+  if (!model) invalid(dreaminaUnsupportedModelMessage(req.modelId))
+  requirePrompt(req.prompt)
+  validateSelection(req.resolution, model.resolutions, '清晰度')
+  if (req.ratio !== undefined) validateSelection(req.ratio, DREAMINA_IMAGE_RATIOS, '画幅')
+  if (req.referencePaths.length > model.maxReferenceImages)
+    invalid(model.maxReferenceImages === 0 ? '即梦此模型只支持文生图' : '即梦最多支持 10 张参考图')
+  const args = [
+    req.referencePaths.length ? 'image2image' : 'text2image',
     `--prompt=${req.prompt}`,
-    `--model_version=${req.modelId}`,
+    `--model_version=${model.id}`,
     `--resolution_type=${req.resolution}`,
+    '--generate_num=1',
     '--session=0',
-    // 不让 CLI 内部阻塞：外层自己轮询，才能响应取消并记录 submit_id。
     '--poll=0'
-  )
+  ]
   if (req.ratio) args.push(`--ratio=${req.ratio}`)
-  for (const path of req.referencePaths) args.push(`--images=${path}`)
+  for (const path of req.referencePaths) args.push(`--images=${imagePathArg(path)}`)
   return args
 }
 
-/**
- * 按既有 VideoGenerationMode 组装子命令，四条路径与 video 节点的 mode 一一对应。
- */
+/** 新入口为多参考和首尾帧；保留历史文生视频和单首帧请求，不能静默丢弃任一输入。 */
 export function buildVideoArgs(args: DreaminaVideoArgs): string[] {
+  const model = dreaminaVideoProfile(args.modelId)
+  if (!model) invalid(dreaminaUnsupportedModelMessage(args.modelId))
+  requirePrompt(args.prompt, args.mode === 'reference')
+  validateSelection(args.resolution, model.resolutions, '清晰度')
+  if (args.ratio !== undefined) validateSelection(args.ratio, DREAMINA_VIDEO_RATIOS, '画幅')
+  if (
+    args.duration !== undefined &&
+    (!Number.isInteger(args.duration) ||
+      args.duration < model.minDuration ||
+      args.duration > model.maxDuration)
+  )
+    invalid(`即梦当前模型的视频时长应为 ${model.minDuration}–${model.maxDuration} 整秒`)
+  const images = args.referenceImagePaths ?? []
+  const videos = args.referenceVideoPaths ?? []
+  const audios = args.referenceAudioPaths ?? []
+  const total = images.length + videos.length + audios.length
+  const framesMode = args.mode === 'first-frame' || args.mode === 'first-last-frame'
+  if (args.mode !== 'reference' && total) invalid('参考素材只能用于即梦多参考模式')
+  if (!framesMode && (args.firstFramePath || args.lastFramePath))
+    invalid('请勿混用即梦首尾帧和其他模式')
   const common = [
-    `--model_version=${args.modelId}`,
+    `--model_version=${model.id}`,
     `--video_resolution=${args.resolution}`,
     '--session=0',
     '--poll=0'
@@ -80,11 +130,12 @@ export function buildVideoArgs(args: DreaminaVideoArgs): string[] {
   let command: string[]
   switch (args.mode) {
     case 'text':
+      if (!model.supportsText) invalid('即梦此视频模型需要首帧图片')
       command = ['text2video', `--prompt=${args.prompt}`, ...common]
       break
     case 'first-frame':
-      if (!args.firstFramePath)
-        throw new DreaminaCliError('INVALID_INPUT', '首帧模式缺少首帧图片')
+      if (!args.firstFramePath || args.lastFramePath) invalid('单首帧模式只接受一张首帧图片')
+      requirePath(args.firstFramePath)
       command = [
         'image2video',
         `--image=${args.firstFramePath}`,
@@ -93,8 +144,10 @@ export function buildVideoArgs(args: DreaminaVideoArgs): string[] {
       ]
       break
     case 'first-last-frame':
-      if (!args.firstFramePath || !args.lastFramePath)
-        throw new DreaminaCliError('INVALID_INPUT', '首尾帧模式需要首帧与尾帧两张图片')
+      if (!model.supportsFirstLastFrames) invalid('即梦此视频模型只支持单张首帧图片')
+      if (!args.firstFramePath || !args.lastFramePath) invalid('首尾帧模式需要首帧与尾帧两张图片')
+      requirePath(args.firstFramePath)
+      requirePath(args.lastFramePath)
       command = [
         'frames2video',
         `--first=${args.firstFramePath}`,
@@ -104,55 +157,73 @@ export function buildVideoArgs(args: DreaminaVideoArgs): string[] {
       ]
       break
     case 'reference': {
+      if (!model.supportsReference) invalid('即梦此视频模型不支持多参考')
+      if (!total) invalid('即梦多参考至少需要一份素材')
+      if (model.requiresVisual && !images.length && !videos.length)
+        invalid('即梦此视频模型至少需要 1 张图片或 1 段视频')
+      if (
+        images.length > model.maxReferenceImages ||
+        videos.length > model.maxReferenceVideos ||
+        audios.length > model.maxReferenceAudios ||
+        total > model.maxReferenceTotal
+      )
+        invalid(
+          `即梦此模型至多使用 ${model.maxReferenceImages} 张图、${model.maxReferenceVideos} 段视频、${model.maxReferenceAudios} 段音频，合计不超过 ${model.maxReferenceTotal} 份`
+        )
       command = ['multimodal2video']
-      for (const path of args.referenceImagePaths ?? []) command.push(`--image=${path}`)
-      for (const path of args.referenceVideoPaths ?? []) command.push(`--video=${path}`)
-      for (const path of args.referenceAudioPaths ?? []) command.push(`--audio=${path}`)
+      for (const [flag, paths] of [
+        ['image', images],
+        ['video', videos],
+        ['audio', audios]
+      ] as const) {
+        for (const path of paths) {
+          requirePath(path)
+          command.push(`--${flag}=${path}`)
+        }
+      }
       if (args.prompt) command.push(`--prompt=${args.prompt}`)
       command.push(...common)
       break
     }
     default:
-      throw new DreaminaCliError('INVALID_INPUT', '即梦不支持该视频生成模式')
+      invalid('即梦不支持该视频生成模式')
   }
-  const framesMode = args.mode === 'first-frame' || args.mode === 'first-last-frame'
-  const ratioAllowed = !(framesMode && isSeedance25(args.modelId))
-  if (ratioAllowed && args.ratio) command.push(`--ratio=${args.ratio}`)
-  if (typeof args.duration === 'number') command.push(`--duration=${args.duration}`)
+  // 2.5 禁止显式 --ratio；1.x 只允许与首帧一致。均交给 CLI 从首帧推断。
+  if (!(framesMode && model.frameRatioDerived) && args.ratio) command.push(`--ratio=${args.ratio}`)
+  if (args.duration !== undefined) command.push(`--duration=${args.duration}`)
   return command
 }
 
-export function pickMediaUrl(item: unknown): string | undefined {
-  if (!item || typeof item !== 'object') return undefined
-  const record = item as Record<string, unknown>
-  const value = record.video_url ?? record.image_url ?? record.url
-  return typeof value === 'string' && value ? value : undefined
+/** 只白名单映射可公开的原因；fail_reason 可能回显 URL、素材路径、命令或凭据。 */
+export function dreaminaFailureMessage(reason: unknown): string {
+  if (typeof reason !== 'string') return '即梦生成失败，请在即梦端查看任务详情'
+  if (/AigcComplianceConfirmationRequired/.test(reason))
+    return '该模型首次使用需要先在即梦网页端完成授权'
+  if (/ExceedConcurrencyLimit|并发上限/.test(reason)) return '即梦并发已达上限，请等待其他任务结束'
+  if (/额度不足|积分不足|insufficient.credit/i.test(reason)) return '额度不足'
+  if (/审核|违禁|内容违规/.test(reason)) return '即梦内容审核未通过'
+  return '即梦生成失败，请在即梦端查看任务详情'
 }
 
 /**
- * CLI 的 gen_status 是唯一权威：提交成功只代表受理，不代表产物已就绪。
- * 认不出的状态一律按"还在跑"处理，由外层继续轮询直到超时。
+ * gen_status=success 仅代表可用 query_result --download_dir 提取正式产物。
+ * JSON 内可以没有预览 URL；未匹配的通用 status / 业务错误不应误判上游终态。
  */
 export function classifyDreaminaTask(data: Record<string, unknown>): DreaminaTaskState {
-  const status = String(data.gen_status ?? data.status ?? '')
+  const status = String(data.gen_status ?? '')
     .trim()
     .toLowerCase()
-  const result = (data.result_json ?? {}) as Record<string, unknown>
-  if (status === 'success') {
-    const videos = Array.isArray(result.videos) ? result.videos : []
-    const images = Array.isArray(result.images) ? result.images : []
-    const url = pickMediaUrl(videos[0]) ?? pickMediaUrl(images[0])
-    return url
-      ? { status: 'succeeded', url }
-      : { status: 'failed', error: '即梦任务成功但未返回产物地址' }
-  }
-  if (status === 'fail' || status === 'failed') {
-    const reason = String(data.fail_reason ?? data.error ?? '').trim()
-    return { status: 'failed', error: reason || '即梦生成失败（未返回具体原因）' }
-  }
+  if (status === 'success') return { status: 'succeeded' }
+  if (status === 'fail' || status === 'failed')
+    return { status: 'failed', error: dreaminaFailureMessage(data.fail_reason ?? data.error) }
   if (status === 'cancelled' || status === 'canceled') return { status: 'cancelled' }
-  // querying / running / queued / 空状态都按"还在跑"处理。
-  return { status: 'running' }
+  if (['querying', 'running', 'queued', 'pending'].includes(status)) {
+    const estimate = data.estimated_remaining_seconds
+    return typeof estimate === 'number' && Number.isFinite(estimate) && estimate > 0
+      ? { status: 'running', estimatedSeconds: estimate }
+      : { status: 'running' }
+  }
+  return { status: 'unknown' }
 }
 
 // ── OAuth 设备流登录 ────────────────────────────────────────────────
@@ -201,7 +272,7 @@ export function parseLoginMaterial(raw: string): DreaminaLoginMaterialResult {
   // 没有设备码但提示已复用登录态：视为已登录，不需要用户再授权。
   if (/已复用当前本地\s*OAuth|已登录/i.test(text))
     return { status: 'already', message: '本机已有有效登录态' }
-  return { status: 'failed', message: text.slice(-200) }
+  return { status: 'failed', message: '无法识别即梦授权结果' }
 }
 
 /**
@@ -215,12 +286,12 @@ export function classifyLoginCheck(
   exitCode: number | null
 ): { status: 'pending' | 'success' | 'expired' | 'failed'; message: string } {
   const text = raw.trim()
-  if (exitCode === 0) return { status: 'success', message: text || '登录成功' }
+  if (exitCode === 0) return { status: 'success', message: '登录成功' }
   if (/已过期|过期|expired/i.test(text))
     return { status: 'expired', message: '授权已过期，请重新点击「登录即梦」' }
   if (/无效|失败|错误|invalid|denied|拒绝/i.test(text))
-    return { status: 'failed', message: text.slice(-200) || '登录检查失败' }
+    return { status: 'failed', message: '登录检查失败' }
   if (/尚未授权|等待授权|未完成授权|authorization_pending|slow_down/i.test(text))
     return { status: 'pending', message: '浏览器中尚未完成授权' }
-  return { status: 'pending', message: text.slice(-200) || '等待浏览器授权' }
+  return { status: 'pending', message: '等待浏览器授权' }
 }

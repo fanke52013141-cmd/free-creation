@@ -1,5 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { Capability, Connection, ModelDefinition, ModelOperation } from '@free-creation/model-contracts'
+import {
+  cliMediaCapabilities,
+  cliMediaCatalog,
+  cliMediaEntry,
+  DREAMINA_CATALOG_ORIGIN,
+  isCliMediaProtocol
+} from '@shared/cli-media-catalog'
+import { VIDU_BASE_URL } from '@shared/vidu-cli'
+import { DreaminaSessionControls } from './DreaminaSessionControls'
 import { useGatewayStore } from '../stores/gateway'
 import { toast } from '../stores/toast'
 import { useConfirmStore } from '../stores/confirm'
@@ -28,6 +37,7 @@ const operationLabels: Partial<Record<ModelOperation, string>> = {
 }
 const protocolOptions: Array<{ value: Connection['protocol']; label: string }> = [
   { value: 'vidu-cli', label: 'Vidu（本机 CLI）' },
+  { value: 'dreamina-cli', label: '即梦（本机 CLI）' },
   { value: 'openai-compatible', label: 'OpenAI 兼容（中转站 / 自定义）' }, { value: 'openai', label: 'OpenAI 官方' }, { value: 'openrouter', label: 'OpenRouter' }, { value: 'google', label: 'Google Gemini' }, { value: 'anthropic', label: 'Anthropic Claude' }, { value: 'minimax', label: 'MiniMax' }, { value: 'volcengine', label: '火山引擎 / 豆包' }, { value: 'toapis', label: 'ToAPIs' }, { value: 'custom', label: '其他自定义协议' }
 ]
 const uuid = (): string => crypto.randomUUID()
@@ -48,6 +58,7 @@ const makeCapabilities = (category: Category, imageEdit: boolean, imageInput: bo
 
 export function ModelCatalogPanel(): React.JSX.Element | null {
   const open = useGatewayStore((s) => s.catalogOpen)
+  const requestedConnection = useGatewayStore((s) => s.catalogConnectionId)
   const close = useGatewayStore((s) => s.closeCatalog)
   const [connections, setConnections] = useState<Connection[]>([])
   const [models, setModels] = useState<ModelDefinition[]>([])
@@ -66,6 +77,7 @@ export function ModelCatalogPanel(): React.JSX.Element | null {
   const [query, setQuery] = useState('')
   const [selected, setSelected] = useState<Set<string>>(new Set())
   const [discovered, setDiscovered] = useState<Array<{ id: string; name: string }>>([])
+  const [cliStatus, setCliStatus] = useState('')
   const [busy, setBusy] = useState(false)
   const lastConnectionId = useRef('')
   const connectionRevision = useRef(0)
@@ -88,6 +100,7 @@ export function ModelCatalogPanel(): React.JSX.Element | null {
     setBaseUrl(connection?.baseUrl ?? 'https://api.openai.com/v1')
     setProtocol(connection?.protocol ?? 'openai-compatible')
     setApiKey('')
+    setCliStatus('')
     setDiscovered([])
     setSelected(new Set())
     setQuery('')
@@ -113,7 +126,7 @@ export function ModelCatalogPanel(): React.JSX.Element | null {
         if (connectionResult.ok) {
           setConnections(connectionResult.data)
           if (revision === connectionRevision.current) {
-            const saved = connectionResult.data.find((item) => item.id === lastConnectionId.current)
+            const saved = connectionResult.data.find((item) => item.id === (requestedConnection ?? lastConnectionId.current))
             chooseConnection(saved ?? connectionResult.data[0])
           }
         }
@@ -123,19 +136,74 @@ export function ModelCatalogPanel(): React.JSX.Element | null {
     return () => {
       active = false
     }
-  }, [open, chooseConnection])
+  }, [open, chooseConnection, requestedConnection])
   const currentConnection = connections.find((x) => x.id === connectionId)
+  const cli = isCliMediaProtocol(currentConnection?.protocol) ? currentConnection.protocol : undefined
+  const selectedCliModel = cliMediaEntry(cli, modelId)
   const connectionModels = models.filter((x) => x.connectionId === connectionId)
   const visibleModels = useMemo(() => { const needle = query.trim().toLowerCase(); return needle ? connectionModels.filter((x) => `${x.name} ${x.modelId}`.toLowerCase().includes(needle)) : connectionModels }, [connectionModels, query])
   // Hooks must run in the same order while the catalog opens/closes. Keep this return after
   // all hooks; otherwise the first open adds useMemo and React raises production error #310.
   if (!open) return null
+  const selectProtocol = (next: Connection['protocol']): void => {
+    if (next === protocol) return
+    if (connectionId && (isCliMediaProtocol(next) || isCliMediaProtocol(protocol))) {
+      toast('请添加独立的 CLI 连接，避免覆盖已有账号或模型')
+      return
+    }
+    setApiKey('')
+    setDiscovered([])
+    setCliStatus('')
+    resetModel()
+    setProtocol(next)
+    if (next === 'vidu-cli') {
+      setBaseUrl(VIDU_BASE_URL)
+      setConnectionName('Vidu')
+    } else if (next === 'dreamina-cli') {
+      setBaseUrl(DREAMINA_CATALOG_ORIGIN)
+      setConnectionName('即梦')
+    } else if (isCliMediaProtocol(protocol)) {
+      setBaseUrl('')
+      setConnectionName('')
+    }
+  }
+  const selectDiscovered = (id: string, name?: string): void => {
+    const entry = cliMediaEntry(cli, id)
+    resetModel()
+    setModelId(id)
+    setModelName(name ?? entry?.name ?? id)
+    if (entry) {
+      setCategory(entry.modality)
+      setImageEdit(entry.operations.includes('image.edit'))
+    }
+  }
+  const probeCli = async (): Promise<void> => {
+    if (!cli || !currentConnection) return
+    if (apiKey.trim() || currentConnection.baseUrl !== baseUrl.trim().replace(/\/+$/, ''))
+      return toast('请先保存修改后的连接，再检测本机 CLI')
+    const revision = connectionRevision.current
+    setBusy(true)
+    setCliStatus('正在检测本机 CLI 和登录状态…')
+    try {
+      const result = await window.api.gateway.testProvider({
+        id: currentConnection.id, name: currentConnection.name, baseURL: currentConnection.baseUrl,
+        specId: cli === 'vidu-cli' ? 'vidu' : 'dreamina', models: []
+      })
+      if (revision === connectionRevision.current)
+        setCliStatus(result.ok ? result.data.message : result.error.message)
+    } catch {
+      if (revision === connectionRevision.current) setCliStatus('检测失败，请检查本机 CLI')
+    } finally {
+      setBusy(false)
+    }
+  }
   const saveConnection = async (): Promise<void> => {
     if (!connectionName.trim() || !baseUrl.trim()) return toast('请填写连接名称和 API 地址')
-    if (!connectionId && !apiKey.trim()) return toast('新连接必须填写 API Key')
+    if (!connectionId && protocol !== 'dreamina-cli' && !apiKey.trim())
+      return toast(protocol === 'vidu-cli' ? '请填写 Vidu Token' : '新连接必须填写 API Key')
     setBusy(true); const result = await window.api.models.saveConnection({ id: connectionId || uuid(), name: connectionName.trim(), baseUrl: baseUrl.trim(), apiKey: apiKey.trim() || undefined, protocol }); setBusy(false)
     if (!result.ok) return toast(`保存连接失败：${result.error.message}`)
-    chooseConnection(result.data); await load(); toast('连接已保存')
+    chooseConnection(result.data); await Promise.all([load(), useGatewayStore.getState().load(true)]); toast('连接已保存')
   }
   const deleteConnection = async (): Promise<void> => {
     if (!currentConnection) return
@@ -146,18 +214,34 @@ export function ModelCatalogPanel(): React.JSX.Element | null {
   }
   const saveModel = async (): Promise<void> => {
     if (!connectionId || !modelId.trim()) return toast(connectionId ? '请填写模型 ID' : '请先保存或选择一个连接')
-    if (currentConnection?.protocol === 'vidu-cli' && (category !== 'video' || !['3.4', '3.2'].includes(modelId.trim()))) return toast('Vidu 仅支持 3.4（Q4 图片参考）与 3.2（Q3 首尾帧），请选择视频模型分类')
-    setBusy(true); const result = await window.api.models.saveDefinition({ id: editingModelId || uuid(), connectionId, modelId: modelId.trim(), name: modelName.trim() || modelId.trim(), capabilities: makeCapabilities(category, imageEdit, imageInput, audioInput), metadata: { category } }); setBusy(false)
+    if (cli && !selectedCliModel) return toast('请从 CLI 支持清单中选择模型')
+    if (cli && !editingModelId && connectionModels.some((model) => model.modelId === modelId))
+      return toast('当前连接已有这个模型，请直接在下方验证或编辑')
+    const capabilities = selectedCliModel
+      ? cliMediaCapabilities(selectedCliModel)
+      : makeCapabilities(category, imageEdit, imageInput, audioInput)
+    setBusy(true)
+    const result = await window.api.models.saveDefinition({
+      id: editingModelId || uuid(), connectionId, modelId: modelId.trim(),
+      name: modelName.trim() || selectedCliModel?.name || modelId.trim(), capabilities,
+      metadata: { category: selectedCliModel?.modality ?? category }
+    })
+    setBusy(false)
     if (!result.ok) return toast(`保存模型失败：${result.error.message}`)
-    const wasEditing = Boolean(editingModelId); resetModel(); await load(); toast(wasEditing ? '模型已更新' : '模型已添加')
+    const wasEditing = Boolean(editingModelId); resetModel(); await Promise.all([load(), useGatewayStore.getState().load(true)]); toast(wasEditing ? '模型已更新' : '模型已添加')
   }
   const editModel = (model: ModelDefinition): void => { const next = categoryOf(model); setEditingModelId(model.id); setModelId(model.modelId); setModelName(model.name); setCategory(next); setImageEdit(next === 'image' && model.capabilities.some((x) => x.operation === 'image.edit')); setImageInput(next === 'text' && model.capabilities.some((x) => x.operation === 'text.generate' && x.acceptedAssetKinds.includes('image'))); setAudioInput(next === 'text' && model.capabilities.some((x) => x.operation === 'text.generate' && x.acceptedAssetKinds.includes('audio'))) }
-  const validateModel = async (model: ModelDefinition): Promise<void> => {
-    const operations = model.capabilities.map((capability) => capability.operation)
+  const validateModel = async (model: ModelDefinition, single?: ModelOperation): Promise<void> => {
+    if (cli && !single) return
+    if (cli && (apiKey.trim() || baseUrl.trim().replace(/\/+$/, '') !== currentConnection?.baseUrl))
+      return toast('请先保存连接变更，再验证模型')
+    const operations = single ? [single] : model.capabilities.map((capability) => capability.operation)
     const includesVoiceClone = operations.includes('voice.clone')
     const includesImageInput = model.capabilities.some((capability) => capability.operation === 'text.generate' && capability.acceptedAssetKinds.includes('image'))
     const includesAudioInput = model.capabilities.some((capability) => capability.operation === 'text.generate' && capability.acceptedAssetKinds.includes('audio'))
-    const confirmationMessage = includesVoiceClone
+    const confirmationMessage = cli && single
+      ? `将使用已保存的「${currentConnection?.name}」执行一次${operationLabels[single]}，使用内置测试素材，不上传项目内容。供应商可能扣费，账号或会员权限不足时可能失败。验证不会自动运行其他能力。`
+      : includesVoiceClone
       ? `将验证 ${operations.join('、')}。语音克隆会先合成约 20 秒的机器测试语音，再上传并登记临时音色，之后用该音色合成一句短文本；其他已声明能力也会分别发起真实请求。MiniMax 可能按各项请求收费，临时音色会保留在 MiniMax 账号中，最长 7 天未调用后由服务端清理。验证通过后，语音克隆节点即可选择此模型。`
       : includesImageInput && includesAudioInput
         ? '将发送内置红色测试图片和 440Hz 测试音调，分别确认图像识别和音频输入。供应商可能收费。'
@@ -166,11 +250,17 @@ export function ModelCatalogPanel(): React.JSX.Element | null {
       : includesAudioInput
         ? '将发送内置 440Hz 测试音调，验证模型确实能接收并识别音频。供应商可能收费。'
       : `将对 ${operations.join('、')} 发起最低成本的真实请求，供应商可能收费。验证只证明该能力可调用，不会把它自动指定给任何节点。`
-    if (!await useConfirmStore.getState().confirm({ title: `验证模型「${model.name}」`, message: confirmationMessage, confirmText: includesVoiceClone ? '合成并验证' : '开始验证', danger: true })) return
+    const previousProof = cli && single ? model.validation[single] : undefined
+    const previousTaskWarning = previousProof?.status === 'failed' && previousProof.message?.includes('原任务')
+      ? previousProof.message + '。再次验证会创建新任务，可能再次扣费。\n\n'
+      : ''
+    if (!await useConfirmStore.getState().confirm({ title: `验证模型「${model.name}」`, message: previousTaskWarning + confirmationMessage, confirmText: includesVoiceClone ? '合成并验证' : '开始验证', danger: true })) return
     setBusy(true)
     const results = await Promise.all(operations.map((operation) => window.api.models.validate({ connectionId: model.connectionId, modelDefinitionId: model.id, operation, allowCost: true })))
     setBusy(false)
     await Promise.all([load(), useGatewayStore.getState().load(true)])
+    const pending = results.find((result) => result.ok && result.data.status === 'validating')
+    if (pending?.ok) return toast(pending.data.message || '该模型的此项能力正在验证，未重复提交')
     const failedIndex = results.findIndex((result) => !result.ok || result.data.status !== 'verified')
     if (failedIndex >= 0) {
       const verifiedOperations = results.flatMap((result, index) =>
@@ -208,9 +298,12 @@ export function ModelCatalogPanel(): React.JSX.Element | null {
   }
   const discover = async (): Promise<void> => {
     if (!connectionId) return
+    const revision = connectionRevision.current
     setBusy(true); const result = await window.api.models.discover({ connectionId }); setBusy(false)
+    if (revision !== connectionRevision.current) return
     if (!result.ok) return toast(result.error.message)
-    setDiscovered(result.data); toast(`已拉取 ${result.data.length} 个可用模型`)
+    setDiscovered(result.data)
+    toast(cli ? `当前版本支持 ${result.data.length} 个模型，需按能力验证` : `已拉取 ${result.data.length} 个可用模型`)
   }
   const deleteModels = async (ids: string[]): Promise<void> => {
     if (!ids.length) return
@@ -221,22 +314,123 @@ export function ModelCatalogPanel(): React.JSX.Element | null {
   }
   const toggle = (modelId: string): void => setSelected((current) => { const next = new Set(current); next.has(modelId) ? next.delete(modelId) : next.add(modelId); return next })
   const options = categories.find((x) => x.value === category)!
-  const declaredOperations = options.operations.filter(
+  const declaredOperations = selectedCliModel?.operations ?? options.operations.filter(
     (operation) => category !== 'image' || imageEdit || operation !== 'image.edit'
   )
   return (<ModalShell size="l" title="模型管理" ariaLabel="模型管理" bodyClassName="modal-shell-body--flush" onClose={close}>
     {/* 2026-11-21 弹窗统一：壳换 ModalShell（文字「×」关闭钮随之退役）；说明句移入正文顶部。 */}
     <div className="gw-catalog-shell"><p className="gw-subtitle">连接管理“有什么模型”；节点设置决定“引用哪个模型”。{connectionModels.length > 0 && <span> 已添加 {connectionModels.length} 个模型，向下滚动查看。</span>}</p>
-    <div className="gw-body"><aside className="gw-side gw-connections"><div className="gw-side-head"><b>连接</b><button className="gw-side-add" onClick={resetConnection}>+ 添加连接</button></div>{connections.map((x) => <button key={x.id} className={`gw-item ${connectionId === x.id ? 'active' : ''}`} onClick={() => chooseConnection(x)}><span className="gw-item-name">{x.name}</span><span className="gw-item-sub">{x.baseUrl}</span></button>)}{!connections.length && <p className="gw-empty">还没有连接</p>}</aside>
-    <main className="gw-main gw-catalog-main"><section className="gw-card"><div className="gw-card-head"><div><h2>{connectionId ? '编辑连接' : '添加连接'}</h2><p>{protocol === 'vidu-cli' ? 'Q4：图片参考生视频；Q3：首尾帧。Token 仅加密保存于本机，留空保留原值。' : '编辑时 API Key 留空即保留原值。'}</p></div>{connectionId && <button className="btn-ghost small danger" disabled={busy} onClick={() => void deleteConnection()}>删除连接</button>}</div><div className="gw-grid"><label><span>连接名称</span><input className="gw-input" value={connectionName} onChange={(e) => setConnectionName(e.target.value)} /></label><label><span>服务商类型</span><AppSelect className="gw-input" value={protocol} onChange={(e) => { const next = e.target.value as Connection['protocol']; setProtocol(next); if (next === 'vidu-cli') { setBaseUrl('https://service.vidu.cn'); setConnectionName('Vidu'); setCategory('video'); setModelId('3.4'); setModelName('Vidu Q4（图片参考生视频）') } }}>{protocolOptions.map((x) => <option key={x.value} value={x.value}>{x.label}</option>)}</AppSelect></label><label className="wide"><span>API 地址</span><input className="gw-input" value={baseUrl} placeholder="https://api.example.com/v1" onChange={(e) => setBaseUrl(e.target.value)} /></label><label className="wide"><span>{protocol === 'vidu-cli' ? 'Vidu Token' : 'API Key'}</span><input className="gw-input" type="password" value={apiKey} placeholder={connectionId ? '留空以保留已保存的 API Key' : '粘贴 API Key，仅加密保存于本机'} onChange={(e) => setApiKey(e.target.value)} /></label></div><div className="gw-actions"><button className="btn-primary" disabled={busy} onClick={() => void saveConnection()}>保存连接</button>{connectionId && <button className="btn-ghost" disabled={busy} onClick={() => void discover()}>拉取可用模型</button>}</div></section>
-    {connectionId && <section className="gw-card"><div className="gw-card-head"><div><h2>{editingModelId ? '编辑模型' : '添加模型'}</h2><p>按输出类型选择分类。文本模型还可接收图片和音频。</p></div>{editingModelId && <button className="btn-ghost small" onClick={resetModel}>取消编辑</button>}</div><div className="gw-grid gw-model-fields"><label><span>模型 ID</span><input className="gw-input" value={modelId} placeholder="例如 gpt-image-1" onChange={(e) => setModelId(e.target.value)} /></label><label><span>显示名称</span><input className="gw-input" value={modelName} placeholder="默认使用模型 ID" onChange={(e) => setModelName(e.target.value)} /></label><label><span>模型分类</span><AppSelect className="gw-input" value={category} onChange={(e) => setCategory(e.target.value as Category)}>{categories.map((x) => <option key={x.value} value={x.value}>{x.label}</option>)}</AppSelect></label>{category === 'text' && <label className="gw-check"><input type="checkbox" checked={imageInput} onChange={(e) => setImageInput(e.target.checked)} />支持图片输入（识图）</label>}{category === 'text' && <label className="gw-check"><input type="checkbox" checked={audioInput} onChange={(e) => setAudioInput(e.target.checked)} />支持音频输入（听音）</label>}{category === 'image' && <label className="gw-check"><input type="checkbox" checked={imageEdit} onChange={(e) => setImageEdit(e.target.checked)} />同时支持图片编辑</label>}</div><p className="gw-capability" title={declaredOperations.join('、')}>声明能力：{declaredOperations.map((operation) => operationLabels[operation] ?? operation).join('、')}{category === 'text' && imageInput ? ' · 可接收图片（需真实验证）' : ''}{category === 'text' && audioInput ? ' · 可接收音频（需真实验证）' : ''}</p><button className="btn-primary" disabled={busy} onClick={() => void saveModel()}>{editingModelId ? '保存模型' : '添加模型'}</button></section>}
-    {connectionId && discovered.length > 0 && <section className="gw-discovered"><div className="gw-card-head"><div><h2>可使用模型</h2><p>从当前 URL 拉取；点击“使用”后补充分类并保存。</p></div><button className="btn-ghost small" onClick={() => setDiscovered([])}>收起</button></div><div className="gw-discovered-list">{discovered.map((x) => <button key={x.id} className="gw-discovered-row" onClick={() => { resetModel(); setModelId(x.id); setModelName(x.name); if (currentConnection?.protocol === 'vidu-cli') setCategory('video') }}><span>{x.name}</span><em>使用</em></button>)}</div></section>}
-     {connectionId && <section className="gw-model-section"><div className="gw-card-head"><div><h2>已添加的模型</h2><p>普通能力验证与 Agent 工具调用验证分别记录；文本生成验证本身不代表支持 Agent。</p></div><div className="gw-actions"><input className="gw-input gw-search" value={query} aria-label="搜索模型" placeholder="搜索模型" onChange={(e) => setQuery(e.target.value)} />{selected.size > 0 && <button className="btn-ghost small danger" disabled={busy} onClick={() => void deleteModels([...selected])}>删除所选（{selected.size}）</button>}</div></div><div className="gw-models">{visibleModels.map((x) => {
+    <div className="gw-body"><aside className="gw-side gw-connections"><div className="gw-side-head"><b>连接</b><button className="gw-side-add" onClick={resetConnection}>+ 添加连接</button></div>{connections.map((x) => <button key={x.id} className={`gw-item ${connectionId === x.id ? 'active' : ''}`} onClick={() => chooseConnection(x)}><span className="gw-item-name">{x.name}</span><span className="gw-item-sub">{x.protocol === 'dreamina-cli' ? '即梦 · 本机登录' : x.baseUrl}</span></button>)}{!connections.length && <p className="gw-empty">还没有连接</p>}</aside>
+    <main className="gw-main gw-catalog-main">
+      <section className="gw-card">
+        <div className="gw-card-head">
+          <div>
+            <h2>{connectionId ? '编辑连接' : '添加连接'}</h2>
+            <p>{protocol === 'vidu-cli'
+              ? 'Vidu Token 加密保存在本机。新模型需 CLI 0.2.47 或更高版本。'
+              : protocol === 'dreamina-cli'
+                ? '新模型建议使用即梦 CLI 1.4.22 或更高版本。首次验证会绑定当前账号，切换账号请新建连接。'
+                : '编辑时 API Key 留空即保留原值。'}</p>
+          </div>
+          {connectionId && <button className="btn-ghost small danger" disabled={busy} onClick={() => void deleteConnection()}>删除连接</button>}
+        </div>
+        <div className="gw-grid">
+          <label><span>连接名称</span><input className="gw-input" value={connectionName} onChange={(e) => setConnectionName(e.target.value)} /></label>
+          <label>
+            <span>服务商类型</span>
+            <AppSelect className="gw-input" value={protocol} disabled={busy || !!cli}
+              onChange={(e) => selectProtocol(e.target.value as Connection['protocol'])}>
+              {protocolOptions.map((x) => <option key={x.value} value={x.value}>{x.label}</option>)}
+            </AppSelect>
+          </label>
+          {protocol !== 'dreamina-cli' && <>
+            <label className="wide">
+              <span>API 地址</span>
+              {protocol === 'vidu-cli'
+                ? <AppSelect className="gw-input" value={baseUrl} onChange={(e) => { setBaseUrl(e.target.value); setApiKey(''); setCliStatus('') }}>
+                    <option value={VIDU_BASE_URL}>{VIDU_BASE_URL}</option>
+                    <option value="https://service.vidu.com">https://service.vidu.com</option>
+                  </AppSelect>
+                : <input className="gw-input" value={baseUrl} placeholder="https://api.example.com/v1" onChange={(e) => setBaseUrl(e.target.value)} />}
+            </label>
+            <label className="wide">
+              <span>{protocol === 'vidu-cli' ? 'Vidu Token' : 'API Key'}</span>
+              <input className="gw-input" type="password" value={apiKey}
+                placeholder={connectionId ? '留空以保留已保存的密钥' : '粘贴密钥，仅加密保存于本机'}
+                onChange={(e) => { setApiKey(e.target.value); setCliStatus('') }} />
+            </label>
+          </>}
+        </div>
+        {protocol === 'dreamina-cli' && <DreaminaSessionControls key={connectionId} disabled={busy} onSessionChange={() => setCliStatus('')} />}
+        <div className="gw-actions">
+          <button className="btn-primary" disabled={busy} onClick={() => void saveConnection()}>保存连接</button>
+          {cli && <button className="btn-ghost" disabled={busy} onClick={() => void probeCli()}>检测本机 CLI</button>}
+          {connectionId && <button className="btn-ghost" disabled={busy} onClick={() => void discover()}>{cli ? '查看支持清单' : '拉取可用模型'}</button>}
+        </div>
+        {cliStatus && <p role="status" className="gw-capability">{cliStatus}（仅检测连接，不验证生成能力）</p>}
+      </section>
+      {connectionId && <section className="gw-card">
+        <div className="gw-card-head">
+          <div>
+            <h2>{editingModelId ? '编辑模型' : '添加模型'}</h2>
+            <p>{cli ? '清单仅表示版本支持，实际可用性取决于登录、额度和模型权限。' : '按输出类型选择分类。文本模型还可接收图片和音频。'}</p>
+          </div>
+          {editingModelId && <button className="btn-ghost small" onClick={resetModel}>取消编辑</button>}
+        </div>
+        <div className="gw-grid gw-model-fields">
+          <label>
+            <span>{cli ? '模型' : '模型 ID'}</span>
+            {cli
+              ? <AppSelect className="gw-input" value={modelId} disabled={!!editingModelId} aria-label="选择 CLI 模型"
+                  onChange={(e) => selectDiscovered(e.target.value)}>
+                  <option value="" disabled>选择图片或视频模型</option>
+                  {cliMediaCatalog(cli).map((entry) =>
+                    <option key={entry.id} value={entry.id}>{entry.modality === 'image' ? '图片 · ' : '视频 · '}{entry.name}</option>)}
+                </AppSelect>
+              : <input className="gw-input" value={modelId} placeholder="例如 gpt-image-1" onChange={(e) => setModelId(e.target.value)} />}
+          </label>
+          <label><span>显示名称</span><input className="gw-input" value={modelName} placeholder="默认使用模型 ID" onChange={(e) => setModelName(e.target.value)} /></label>
+          {!cli && <>
+            <label><span>模型分类</span><AppSelect className="gw-input" value={category} onChange={(e) => setCategory(e.target.value as Category)}>{categories.map((x) => <option key={x.value} value={x.value}>{x.label}</option>)}</AppSelect></label>
+            {category === 'text' && <label className="gw-check"><input type="checkbox" checked={imageInput} onChange={(e) => setImageInput(e.target.checked)} />支持图片输入（识图）</label>}
+            {category === 'text' && <label className="gw-check"><input type="checkbox" checked={audioInput} onChange={(e) => setAudioInput(e.target.checked)} />支持音频输入（听音）</label>}
+            {category === 'image' && <label className="gw-check"><input type="checkbox" checked={imageEdit} onChange={(e) => setImageEdit(e.target.checked)} />同时支持图片编辑</label>}
+          </>}
+        </div>
+        {(!cli || selectedCliModel) && <p className="gw-capability" title={declaredOperations.join('、')}>
+          声明能力：{declaredOperations.map((operation) => operationLabels[operation] ?? operation).join('、')}
+          {category === 'text' && imageInput ? ' · 可接收图片（需真实验证）' : ''}
+          {category === 'text' && audioInput ? ' · 可接收音频（需真实验证）' : ''}
+          {selectedCliModel?.operations.includes('image.edit') && ' · 带参考图还需验证图片编辑'}
+        </p>}
+        <button className="btn-primary" disabled={busy || (!!cli && !selectedCliModel)} onClick={() => void saveModel()}>{editingModelId ? '保存模型' : '添加模型'}</button>
+      </section>}
+      {connectionId && discovered.length > 0 && <section className="gw-discovered">
+        <div className="gw-card-head">
+          <div><h2>{cli ? '版本支持清单' : '可使用模型'}</h2>
+            <p>{cli ? '选择后保存到此连接。未发起生成，不代表已验证。' : '从当前 URL 拉取；点击“使用”后补充分类并保存。'}</p>
+          </div>
+          <button className="btn-ghost small" onClick={() => setDiscovered([])}>收起</button>
+        </div>
+        <div className="gw-discovered-list">{discovered.map((x) =>
+          <button key={x.id} className="gw-discovered-row" onClick={() => selectDiscovered(x.id, x.name)}>
+            <span>{cli ? (cliMediaEntry(cli, x.id)?.modality === 'image' ? '图片 · ' : '视频 · ') : ''}{x.name}</span><em>使用</em>
+          </button>)}</div>
+      </section>}
+     {connectionId && <section className="gw-model-section"><div className="gw-card-head"><div><h2>已添加的模型</h2><p>{cli ? '每次只验证一项能力，确认后可能扣费。已通过的能力才会出现在节点中。' : '普通能力验证与 Agent 工具调用验证分别记录；文本生成验证本身不代表支持 Agent。'}</p></div><div className="gw-actions"><input className="gw-input gw-search" value={query} aria-label="搜索模型" placeholder="搜索模型" onChange={(e) => setQuery(e.target.value)} />{selected.size > 0 && <button className="btn-ghost small danger" disabled={busy} onClick={() => void deleteModels([...selected])}>删除所选（{selected.size}）</button>}</div></div><div className="gw-models">{visibleModels.map((x) => {
   const imageInput = x.capabilities.some((capability) => capability.operation === 'text.generate' && capability.acceptedAssetKinds.includes('image'))
   const audioInput = x.capabilities.some((capability) => capability.operation === 'text.generate' && capability.acceptedAssetKinds.includes('audio'))
   const status = x.capabilities.every((capability) => x.validation[capability.operation]?.status === 'verified') ? 'verified' : x.capabilities.some((capability) => x.validation[capability.operation]?.status === 'failed' || x.validation[capability.operation]?.status === 'unsupported') ? 'failed' : 'pending'
   const toolStatus = x.agentToolCallingValidation?.status === 'verified' ? 'verified' : ['failed', 'unsupported'].includes(x.agentToolCallingValidation?.status ?? '') ? 'failed' : 'pending'
-  return <article className="gw-model-card" key={x.id}><input aria-label={`选择 ${x.name}`} type="checkbox" checked={selected.has(x.id)} onChange={() => toggle(x.id)} /><div className="gw-model-card-main"><strong title={x.name}>{x.name}</strong><span className="gw-model-card-meta">{x.modelId} · {categories.find((item) => item.value === categoryOf(x))?.label}{imageInput ? ' · 可接收图片' : ''}{audioInput ? ' · 可接收音频' : ''}<em className={`gw-status gw-status-${status}`}>普通能力：{status === 'verified' ? '已验证' : status === 'failed' ? '验证失败' : '待验证'}</em>{x.capabilities.some((capability) => capability.operation === 'text.generate') && <em className={`gw-status gw-status-${toolStatus}`}>Agent 工具：{toolStatus === 'verified' ? '已验证' : toolStatus === 'failed' ? '验证失败' : '待验证'}</em>}</span></div><div className="gw-model-card-actions"><button className="gw-icon-action" title="验证已声明能力" aria-label={`验证模型 ${x.name}`} disabled={busy} onClick={() => void validateModel(x)}><Icon name="check" size={15} /></button>{x.capabilities.some((capability) => capability.operation === 'text.generate') && <button className="gw-verify-tool-button" aria-label={`验证 Agent 工具调用 ${x.name}`} disabled={busy} onClick={() => void validateAgentToolCalling(x)}>Agent验证</button>}<button className="gw-icon-action" title="编辑" aria-label={`编辑模型 ${x.name}`} disabled={busy} onClick={() => editModel(x)}><Icon name="edit" size={15} /></button><button className="gw-icon-action is-danger" title="删除" aria-label={`删除模型 ${x.name}`} disabled={busy} onClick={() => void deleteModels([x.id])}><Icon name="trash" size={15} /></button></div></article>
-})}{!visibleModels.length && <div className="gw-empty big">{query ? '没有匹配的模型' : '还没有模型。可手动添加，或从 URL 拉取可用模型。'}</div>}</div></section>}</main></div>
+  return <article className="gw-model-card" key={x.id}><input aria-label={`选择 ${x.name}`} type="checkbox" checked={selected.has(x.id)} onChange={() => toggle(x.id)} /><div className="gw-model-card-main"><strong title={x.name}>{x.name}</strong><span className="gw-model-card-meta">{x.modelId} · {categories.find((item) => item.value === categoryOf(x))?.label}{imageInput ? ' · 可接收图片' : ''}{audioInput ? ' · 可接收音频' : ''}{!cli && <em className={`gw-status gw-status-${status}`}>普通能力：{status === 'verified' ? '已验证' : status === 'failed' ? '验证失败' : '待验证'}</em>}{x.capabilities.some((capability) => capability.operation === 'text.generate') && <em className={`gw-status gw-status-${toolStatus}`}>Agent 工具：{toolStatus === 'verified' ? '已验证' : toolStatus === 'failed' ? '验证失败' : '待验证'}</em>}</span>
+    {cli && <div className="gw-model-card-meta">{x.capabilities.map(({ operation }) => {
+      const proof = x.validation[operation]?.status
+      const label = operationLabels[operation] ?? operation
+      const state = proof === 'verified' ? '已验证' : proof === 'failed' || proof === 'unsupported' ? '验证失败' : proof === 'validating' ? '验证中' : '待验证'
+      return <button key={operation} className="btn-ghost small" disabled={busy} title={x.validation[operation]?.message}
+        aria-label={`验证 ${x.name} ${label}`} onClick={() => void validateModel(x, operation)}>{label} · {state}</button>
+    })}</div>}
+    </div><div className="gw-model-card-actions">{!cli && <button className="gw-icon-action" title="验证已声明能力"  aria-label={`验证模型 ${x.name}`} disabled={busy} onClick={() => void validateModel(x)}><Icon name="check" size={15} /></button>}{x.capabilities.some((capability) => capability.operation === 'text.generate') && <button className="gw-verify-tool-button" aria-label={`验证 Agent 工具调用 ${x.name}`} disabled={busy} onClick={() => void validateAgentToolCalling(x)}>Agent验证</button>}<button className="gw-icon-action" title="编辑" aria-label={`编辑模型 ${x.name}`} disabled={busy} onClick={() => editModel(x)}><Icon name="edit" size={15} /></button><button className="gw-icon-action is-danger" title="删除" aria-label={`删除模型 ${x.name}`} disabled={busy} onClick={() => void deleteModels([x.id])}><Icon name="trash" size={15} /></button></div></article>
+})}{!visibleModels.length && <div className="gw-empty big">{query ? '没有匹配的模型' : cli ? '请选择并添加模型，然后按需验证。' : '还没有模型。可手动添加，或从 URL 拉取可用模型。'}</div>}</div></section>}</main></div>
   </div></ModalShell>)
 }

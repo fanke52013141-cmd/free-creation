@@ -711,11 +711,14 @@ export function installBrowserMock(): void {
           runId: input.runId,
           providerKey: input.providerKey,
           modelKey: input.modelKey,
+          ...(input.resolution ? { resolution: input.resolution } : {}),
+          ...(input.imageCount ? { imageCount: input.imageCount } : {}),
           durationMs: input.durationMs,
           recordedAt: input.recordedAt
         })
         const sameModel = imageGenerationTimings.filter(
-          (sample) => sample.providerKey === input.providerKey && sample.modelKey === input.modelKey
+          (sample) => sample.providerKey === input.providerKey && sample.modelKey === input.modelKey &&
+            sample.resolution === input.resolution && (sample.imageCount ?? 1) === (input.imageCount ?? 1)
         )
         if (sameModel.length > 20) {
           const oldest = sameModel[20]

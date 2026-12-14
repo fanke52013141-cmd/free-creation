@@ -1,9 +1,11 @@
-// 图片生成链路：按供应商能力表分发到三个驱动（能力契约见 shared/image-capabilities.ts）
+// 图片生成链路：按供应商能力表分发（能力契约见 shared/image-capabilities.ts）
 //   openai-images   —— AI SDK generateImage（OpenAI Images 兼容端点，官方/中转站直接可用）
 //   toapis-task     —— ToAPIS gpt-image-2：异步任务（提交 → 轮询 → 下载落盘），参考图先上传换 URL
 //   openrouter-chat —— OpenRouter：chat-completions modalities 生图，参考图内联 data URL
+//   vidu-cli / dreamina-cli —— 本机 CLI 提交、按原回执取回，不走 OpenAI 或备用供应商。
 // 产物统一走 media 管线 saveBufferAsset 入库，节点侧拿到 MediaAsset 即可展示。
 import {
+  assertImageOutput,
   boundedBytes,
   decodeImageDataUrl,
   verifiedImage,
@@ -14,7 +16,7 @@ import {
   receiptId,
   receiptState
 } from './image-protocol'
-import { digest, withGenerationReceipt, type GenerationJournal } from './generation-receipts'
+import { digest, generationConnectionDigest, withGenerationReceipt, type GenerationJournal } from './generation-receipts'
 import { assertMatchingId, parseProtocolJson } from './protocol-ids'
 import { generateImage } from 'ai'
 import { mkdtemp, rm, writeFile } from 'node:fs/promises'
@@ -23,7 +25,7 @@ import { join } from 'node:path'
 import log from 'electron-log/main'
 import type { ImageEditInput, ImageGenerateInput } from '../../shared/contracts'
 import { IMAGE_EDIT_SIZES } from '../../shared/image-edit'
-import { imageCapabilitiesFor, type ImageCapabilities } from '../../shared/image-capabilities'
+import { imageCapabilitiesFor, imageCapabilityIssues, type ImageCapabilities } from '../../shared/image-capabilities'
 import type { MediaAsset, ProviderConfig } from '../../shared/types'
 import { describeUpstreamHttpError } from '../../shared/upstream-error'
 import { readMediaBuffer, saveBufferAsset } from '../store/media.repo'
@@ -31,7 +33,9 @@ import { emitGatewayEvent, ensureRequestId } from '../diagnostics/gateway-events
 import type { GatewayDiagnosticsContext } from '../../shared/contracts'
 import { createImageModel, GatewayError, requireProvider } from './factory'
 import { dreaminaMediaPath, generateImageWithDreamina } from './dreamina-cli'
-import { dreaminaUnsupportedModelMessage, isDreaminaImageModel } from '../../shared/dreamina-models'
+import { viduMediaPath, generateImageWithVidu } from './vidu-cli'
+import { requireVerifiedCliOperation } from './cli-media-contract'
+import { isViduImage26 } from '../../shared/vidu-models'
 
 // 桌面启动后注入 Chromium 网络栈，图片上传/轮询/下载跟随系统代理。
 // 单测未启动 Electron 时保留可模拟的标准 fetch。
@@ -76,8 +80,14 @@ export async function generateImageToAsset(
   if (!input.prompt?.trim()) throw new GatewayError('INVALID_INPUT', '提示词不能为空')
   const provider = await requireProvider(input.providerId)
   signal?.throwIfAborted()
-  const capabilities = imageCapabilitiesFor(provider.specId, input.modelId)
-  const promptChars = input.prompt.trim().length
+  const capabilities = imageCapabilitiesFor(provider.specId, input.modelId, {
+    hasReferences: Boolean(input.referenceMediaId || input.referenceMediaIds?.length),
+    outputFormat: input.outputFormat
+  })
+  if (capabilities.referenceMode !== 'local-path' &&
+      (input.outputFormat !== undefined || input.gifPreset !== undefined))
+    throw new GatewayError('INVALID_INPUT', '当前图片模型不支持指定输出格式')
+  const promptChars = Array.from(input.prompt.trim()).length
   if (capabilities.maxPromptChars && promptChars > capabilities.maxPromptChars) {
     throw new GatewayError(
       'INVALID_INPUT',
@@ -106,7 +116,8 @@ export async function generateImageToAsset(
         asset = await generateWithOpenRouterChat(provider, input, capabilities, signal)
         break
       case 'dreamina-cli':
-        asset = await generateWithDreaminaCli(provider, input, capabilities, diagnostics, signal)
+      case 'vidu-cli':
+        asset = await generateWithImageCli(provider, input, capabilities, diagnostics, signal)
         break
       default:
         asset = await generateWithOpenAiImages(input, capabilities, signal)
@@ -447,6 +458,8 @@ async function pollToapisTask(
 }
 
 interface MediaDiag {
+  outputFormat?: ImageGenerateInput['outputFormat']
+  gifPreset?: ImageGenerateInput['gifPreset']
   diagnostics?: GatewayDiagnosticsContext
   taskId?: string
   signal?: AbortSignal
@@ -465,8 +478,10 @@ async function downloadImageAsAsset(
   if (/^data:image\//i.test(url)) {
     let asset: MediaAsset
     try {
-      const { buf, ext } = await decodeImageDataUrl(url)
-      asset = await saveBufferAsset(projectId, buf, ext, name)
+      const verified = await decodeImageDataUrl(url)
+      assertImageOutput(verified, diag?.outputFormat, diag?.gifPreset)
+      diag?.signal?.throwIfAborted()
+      asset = await saveBufferAsset(projectId, verified.buf, verified.ext, name)
     } catch (error) {
       emitGatewayEvent('media.persist_failed', '生成结果入库失败', diag?.diagnostics, {
         ...(diag?.taskId ? { upstreamTaskId: diag.taskId } : {}),
@@ -497,6 +512,8 @@ async function downloadImageAsAsset(
       await boundedBytes(res),
       res.headers.get('content-type') ?? undefined
     )
+    assertImageOutput(verified, diag?.outputFormat, diag?.gifPreset)
+    diag?.signal?.throwIfAborted()
     buf = verified.buf
     mime = verified.mime
     ext = verified.ext
@@ -683,44 +700,120 @@ interface OpenRouterImagePart {
 }
 
 /**
- * 驱动四：即梦本机 CLI。
- * 参考图直接传本地绝对路径（CLI 不收 base64），产物是带 x-expires 签名的 CDN URL，
- * 必须立刻下载落盘——URL 会过期，绝不能写进运行记录。
+ * Both CLI drivers use the existing batch journal: reserve immediately before
+ * submission, durably save the ID, and never resubmit an ambiguous request.
+ * Reconciliation does not need a second authorization to upload reference files.
  */
-async function generateWithDreaminaCli(
-  _provider: ProviderConfig,
-  input: ImageGenerateInput,
+async function generateWithImageCli(
+  provider: ProviderConfig,
+  input: ImageGenerateInput | ImageEditInput,
   capabilities: ImageCapabilities,
   diagnostics?: GatewayDiagnosticsContext,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  editReferences?: readonly Buffer[]
 ): Promise<MediaAsset> {
-  // 白名单外（3.x / 4.x 等）直接拒绝：这些型号已下线，不能因为老配置里还留着就继续提交。
-  if (!isDreaminaImageModel(input.modelId))
-    throw new GatewayError(
-      'DREAMINA_MODEL_DISABLED',
-      dreaminaUnsupportedModelMessage(input.modelId)
-    )
-  const referenceIds = uniqueReferenceIds(input).slice(0, capabilities.maxReferenceImages)
-  const referencePaths = referenceIds.map((id) => dreaminaMediaPath(id, '参考图'))
-  // 画幅是用户意图；CLI 只接受比例串，size 与 aspectRatio 在即梦能力表里是同一个值。
-  const ratio =
-    input.aspectRatio && input.aspectRatio !== 'auto'
-      ? input.aspectRatio
-      : input.size && input.size !== 'auto'
-        ? input.size
-        : undefined
-  const imageUrl = await generateImageWithDreamina(
-    {
-      modelId: input.modelId,
-      prompt: input.prompt.trim(),
-      ...(ratio ? { ratio } : {}),
-      // --resolution_type 是 CLI 的必填项；能力表已给出最便宜档，这里再兜一层。
-      resolution: input.resolution ?? capabilities.defaultResolution ?? '2k',
-      referencePaths
-    },
-    signal
-  )
-  return downloadImageAsAsset(input.projectId, imageUrl, '即梦生成图片', { diagnostics, signal })
+  const edit = 'sourceMediaId' in input
+  const operation = edit ? 'image.edit' : 'image.generate'
+  const vidu = provider.specId === 'vidu'
+  const settings = edit ? input.config : input
+  if (!edit && (input.seed !== undefined || input.background !== undefined))
+    throw new GatewayError('INVALID_INPUT', '所选 CLI 不支持指定种子或透明背景')
+  if (!edit && (input.referenceMediaIds !== undefined &&
+      (!Array.isArray(input.referenceMediaIds) || input.referenceMediaIds.some(
+        (id) => typeof id !== 'string' || !id.trim())) ||
+      input.referenceMediaId !== undefined &&
+        (typeof input.referenceMediaId !== 'string' || !input.referenceMediaId.trim())))
+    throw new GatewayError('INVALID_INPUT', '无效的参考图片标识')
+  const ids = edit ? [] : uniqueReferenceIds(input)
+  const refCount = edit ? editReferences?.length ?? 0 : ids.length
+  if (edit && !refCount) throw new GatewayError('INVALID_INPUT', '图片修改需要有效的原图')
+  const ratio = settings.aspectRatio && settings.aspectRatio !== 'auto'
+    ? settings.aspectRatio
+    : input.size && input.size !== 'auto' ? input.size : undefined
+  if (!edit && ratio && input.size && input.size !== 'auto' && input.size !== ratio)
+    throw new GatewayError('INVALID_INPUT', '图片画幅和尺寸参数不一致')
+  const issues = imageCapabilityIssues(capabilities, {
+    prompt: input.prompt,
+    resolution: settings.resolution,
+    aspectRatio: ratio,
+    referenceImageCount: refCount,
+    outputFormat: settings.outputFormat,
+    gifPreset: settings.gifPreset
+  })
+  if (issues.length) throw new GatewayError('INVALID_INPUT', issues.join('；'))
+  const authorize = (p: ProviderConfig): void => {
+    requireVerifiedCliOperation(p, input.modelId, operation)
+    if (!edit && refCount) requireVerifiedCliOperation(p, input.modelId, 'image.edit')
+  }
+  return withGenerationReceipt(operation, input, provider, async (journal) => {
+    const original = journal?.original?.taskId
+    if (journal?.original && !original)
+      throw new GatewayError('TASK_OUTCOME_UNKNOWN', '原单号不可用，未重复提交')
+    if (!original) authorize(provider)
+    const beforeSend = async (): Promise<void> => {
+      const current = await requireProvider(input.providerId)
+      if (current.id !== provider.id ||
+          generationConnectionDigest(current) !== generationConnectionDigest(provider))
+        throw new GatewayError('PROVIDER_DRIFTED', '供应商连接已变更，未提交图片，请重新确认配置')
+      authorize(current)
+      signal?.throwIfAborted()
+      journal?.reserve()
+    }
+    const onAccepted = (taskId: string): void => {
+      journal?.accepted({ taskId })
+      emitGatewayEvent('model.request.accepted', '远端已接受图片任务', diagnostics, {
+        upstreamTaskId: taskId,
+        attributes: { operation, providerId: input.providerId, modelId: input.modelId }
+      })
+    }
+    const onRejected = (): void => journal?.rejected()
+    let directory: string | undefined
+    try {
+      const referencePaths: string[] = []
+      if (!original && editReferences) {
+        directory = await mkdtemp(join(tmpdir(), 'canvas-cli-edit-'))
+        for (const [index, bytes] of editReferences.entries()) {
+          const ext = bytes[0] === 0xff && bytes[1] === 0xd8 ? 'jpg'
+            : bytes.subarray(0, 4).toString('ascii') === 'RIFF' ? 'webp'
+            : bytes.subarray(0, 3).toString('ascii') === 'GIF' ? 'gif' : 'png'
+          const path = join(directory, `reference-${index}.${ext}`)
+          await writeFile(path, bytes)
+          referencePaths.push(path)
+        }
+      } else if (!original) {
+        for (const id of ids)
+          referencePaths.push(vidu
+            ? viduMediaPath(id, 'image', input.projectId)
+            : dreaminaMediaPath(id, '参考图', input.projectId, 'image'))
+      }
+      const args = {
+        modelId: input.modelId,
+        prompt: input.prompt.trim(),
+        ...(ratio ? { ratio } : {}),
+        resolution: settings.resolution ?? capabilities.defaultResolution!,
+        referencePaths
+      }
+      const imageUrl = vidu
+        ? await generateImageWithVidu(provider, {
+            ...args, outputFormat: settings.outputFormat, gifPreset: settings.gifPreset
+          }, signal, onAccepted, original, beforeSend, onRejected)
+        : await generateImageWithDreamina(args, signal, onAccepted, original,
+            beforeSend, onRejected, provider.dreaminaAccountFingerprint)
+      signal?.throwIfAborted()
+      const name = (vidu ? 'Vidu' : '即梦') + (edit ? '修改图片' : '生成图片')
+      return await downloadImageAsAsset(input.projectId, imageUrl, name, {
+        diagnostics, signal, taskId: original,
+        outputFormat: settings.outputFormat ?? (vidu && isViduImage26(input.modelId) ? 'png' : undefined),
+        gifPreset: settings.gifPreset
+      })
+    } catch (error) {
+      if (edit && error instanceof GatewayError && error.code === 'DREAMINA_CLI_FAILED')
+        throw new GatewayError(error.code, '即梦图片修改失败，请检查参考图片和模型后重试。')
+      throw error
+    } finally {
+      if (directory) await rm(directory, { recursive: true, force: true }).catch(() => undefined)
+    }
+  })
 }
 
 async function generateWithOpenRouterChat(
@@ -778,58 +871,21 @@ export async function generateImageEditToAsset(
 ): Promise<MediaAsset> {
   const prompt = input.prompt?.trim() ?? ''
   if (!prompt) throw new GatewayError('INVALID_INPUT', '修改说明不能为空')
-  if (prompt.length > 8000) throw new GatewayError('INVALID_INPUT', '修改说明超过 8000 字')
+  if (Array.from(prompt).length > 8000) throw new GatewayError('INVALID_INPUT', '修改说明超过 8000 字')
   if (input.size && !IMAGE_EDIT_SIZES.includes(input.size as (typeof IMAGE_EDIT_SIZES)[number])) {
     throw new GatewayError('INVALID_INPUT', '图片修改尺寸不受支持')
   }
   const provider = await requireProvider(input.providerId)
-  const capabilities = imageCapabilitiesFor(provider.specId, input.modelId)
+  const capabilities = imageCapabilitiesFor(provider.specId, input.modelId, {
+    hasReferences: true, outputFormat: input.config.outputFormat
+  })
+  if (capabilities.referenceMode === 'local-path')
+    return generateWithImageCli(provider, input, capabilities, undefined, undefined, referenceImages)
+  if (input.config.outputFormat !== undefined || input.config.gifPreset !== undefined)
+    throw new GatewayError('INVALID_INPUT', '当前图片编辑模型不支持指定输出格式')
 
-  if (capabilities.driver === 'dreamina-cli') {
-    if (!isDreaminaImageModel(input.modelId))
-      throw new GatewayError(
-        'DREAMINA_MODEL_DISABLED',
-        dreaminaUnsupportedModelMessage(input.modelId)
-      )
-    if (!referenceImages.length || referenceImages.length > capabilities.maxReferenceImages)
-      throw new GatewayError('INVALID_INPUT', '即梦图片修改需要有效的参考图片。')
-    const directory = await mkdtemp(join(tmpdir(), 'canvas-dreamina-edit-'))
-    try {
-      const referencePaths: string[] = []
-      for (const [index, bytes] of referenceImages.entries()) {
-        const ext =
-          bytes[0] === 0xff && bytes[1] === 0xd8
-            ? 'jpg'
-            : bytes.subarray(0, 4).toString('ascii') === 'RIFF'
-              ? 'webp'
-              : 'png'
-        const path = join(directory, `reference-${index}.${ext}`)
-        await writeFile(path, bytes)
-        referencePaths.push(path)
-      }
-      const ratio =
-        input.config?.aspectRatio && input.config.aspectRatio !== 'auto'
-          ? input.config.aspectRatio
-          : input.size && input.size !== 'auto'
-            ? input.size
-            : undefined
-      const imageUrl = await generateImageWithDreamina({
-        modelId: input.modelId,
-        prompt,
-        ...(ratio ? { ratio } : {}),
-        resolution: input.config?.resolution ?? capabilities.defaultResolution ?? '2k',
-        referencePaths
-      }).catch((error: unknown) => {
-        if (error instanceof GatewayError && error.code === 'DREAMINA_CLI_FAILED')
-          throw new GatewayError(error.code, '即梦图片修改失败，请检查参考图片和模型后重试。')
-        throw error
-      })
-      return await downloadImageAsAsset(input.projectId, imageUrl, '即梦修改图片')
-    } finally {
-      await rm(directory, { recursive: true, force: true }).catch(() => undefined)
-    }
-  }
-
+  if (input.config.resolution === '1.5k' && !capabilities.resolutions.includes('1.5k'))
+    throw new GatewayError('INVALID_INPUT', '当前图片编辑模型不支持 1.5k 分辨率')
   if (capabilities.driver === 'toapis-task') {
     return withGenerationReceipt('image.edit', input, provider, async (journal) => {
       if (journal?.original?.taskId)

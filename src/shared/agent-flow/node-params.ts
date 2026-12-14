@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { VIDU_GIF_PRESETS } from '../vidu-models'
 
 /**
  * BL-11 / G7：FlowGraph 节点的 `params` 公开配置子集。
@@ -21,15 +22,21 @@ const bindingModelKey = modelKey.refine((value) => {
   return parts.length === 2 && parts.every((part) => part.length > 0)
 }, 'modelKey must have exactly one :: separator and non-empty provider/model ids')
 
+const imageOutputFields = {
+  resolution: z.enum(['1k', '1.5k', '2k', '4k']).optional(),
+  outputFormat: z.enum(['png', 'gif']).optional(),
+  gifPreset: z.enum(VIDU_GIF_PRESETS).optional()
+}
+
 const imageGeneration = z
   .object({
     featureKey: featureKey.optional(),
     modelKey: modelKey.optional(),
     size: z.string().trim().min(1).max(40).optional(),
     aspectRatio: z.string().trim().min(1).max(20).optional(),
-    resolution: z.enum(['1k', '1.5k', '2k', '4k']).optional(),
+    ...imageOutputFields,
     background: z.enum(['transparent']).optional(),
-    count: z.number().int().min(1).max(4).optional()
+    count: z.number().int().min(1).max(9).optional()
     // providerKey / seed / retry：当前生图执行链不能逐项兑现，明确拒绝。
   })
   .strict()
@@ -42,7 +49,7 @@ const videoGeneration = z
     params: z
       .object({
         ratio: z.string().trim().min(1).max(20).optional(),
-        duration: z.number().positive().max(120).optional(),
+        duration: z.union([z.literal(-1), z.number().positive().max(120)]).optional(),
         resolution: z.string().trim().min(1).max(20).optional(),
         generateAudio: z.boolean().optional(),
         seed: z.number().int().optional(),
@@ -60,6 +67,7 @@ const imageEdit = z
     modelKey: modelKey.optional(),
     size: z.string().trim().min(1).max(40).optional(),
     aspectRatio: z.string().trim().min(1).max(20).optional(),
+    ...imageOutputFields,
     instruction: z.string().max(4000).optional()
     // providerKey：P 图执行器只按 featureKey/modelKey 解析，明确拒绝。
   })
@@ -159,6 +167,24 @@ export function resolveNodeParams(
     }
   }
   const value = parsed.data as Record<string, unknown>
+  if (typeId === 'image-gen' || typeId === 'image-edit') {
+    if (value.gifPreset !== undefined && value.outputFormat !== 'gif') {
+      return {
+        ok: false,
+        code: 'CAPABILITY_PARAMS_INVALID',
+        message: 'gifPreset requires outputFormat=gif'
+      }
+    }
+    if (value.outputFormat === 'gif') {
+      if (
+        (value.resolution !== undefined && value.resolution !== '1k') ||
+        (value.aspectRatio !== undefined && value.aspectRatio !== '1:1') ||
+        (value.size !== undefined && value.size !== '1:1')
+      )
+        return { ok: false, code: 'CAPABILITY_PARAMS_INVALID', message: 'GIF requires 1:1 and 1k' }
+      return { ok: true, params: { ...value, aspectRatio: '1:1', resolution: '1k' } }
+    }
+  }
   if (typeId === 'processor' && value.template !== undefined && value.operation !== 'template') {
     let defaultOperation: unknown
     try {

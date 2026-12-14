@@ -1,5 +1,6 @@
 import type { ProviderSpecId, VideoGenParams, VideoGenerationMode } from './types'
-import { VIDU_Q4_MODEL, VIDU_Q3_MODEL, VIDU_MODELS, VIDU_RATIOS, VIDU_RESOLUTIONS } from './vidu-cli'
+import { viduVideoProfile } from './vidu-models'
+import { dreaminaVideoProfile, DREAMINA_VIDEO_RATIOS } from './dreamina-models'
 
 /** Shared model profiles used by the UI and both video adapters. */
 export interface VideoCapabilities {
@@ -24,6 +25,20 @@ export interface VideoCapabilities {
   maxReferenceImages: number
   maxReferenceVideos: number
   maxReferenceAudios: number
+  /** Total payload budget; image, video and audio have independent ceilings too. */
+  maxReferenceTotal?: number
+  minReferenceImages?: number
+  /** Some adapters have additional format/slot and aggregate-duration checks. */
+  minReferenceDuration?: number
+  maxReferenceDuration?: number
+  maxReferenceImageBytes?: number
+  maxReferenceVideoBytes?: number
+  maxReferenceAudioBytes?: number
+  /** Legacy cloud nodes originally stored text even when connected images chose the wire mode. */
+  legacyAutoText?: boolean
+  frameRatioDerived?: boolean
+  referenceBudgetNote?: string
+  fixedGeneratedAudio?: boolean
   /**
    * reference 模式是否必须有图像或视频锚点。即梦 2.0 家族要求至少 1 张图或 1 段视频，
    * 2.5 允许纯音频；未声明时沿用原有校验（不做额外限制）。
@@ -35,6 +50,7 @@ export interface VideoCapabilities {
 
 export interface VideoCapabilityContext {
   gatewayProxy?: boolean
+  mode?: VideoGenerationMode
 }
 
 export interface VideoCapabilityRequest {
@@ -79,6 +95,7 @@ const H3_RESOLUTIONS = ['768P', '2K']
 const H3_MAX_RESOLUTIONS = ['480P', '768P']
 
 const H3: VideoCapabilities = {
+  legacyAutoText: true,
   parameterTransport: 'structured',
   ratios: ['21:9', '16:9', '4:3', '1:1', '3:4', '9:16'],
   durations: range(4, 15),
@@ -123,6 +140,7 @@ const seedance = (
   durations: number[],
   overrides: Partial<VideoCapabilities> = {}
 ): VideoCapabilities => ({
+  legacyAutoText: true,
   parameterTransport: overrides.parameterTransport ?? 'structured',
   ratios: ['adaptive', '16:9', '4:3', '1:1', '3:4', '9:16', '21:9'],
   durations,
@@ -174,115 +192,64 @@ const FALLBACK: VideoCapabilities = {
   maxReferenceAudios: 0
 }
 
-/**
- * 即梦本机 CLI 的视频能力。与 HTTP 版 seedance 的差别有三处，必须进能力表而不能只靠
- * UI 隐藏：① 2.5 在图生/首尾帧下拒绝 --ratio；② 2.0 家族参考模式禁止纯音频；
- * ③ 没有 seed / watermark / 生成音频参数。
- */
-const DREAMINA_VIDEO_RATIOS = ['1:1', '3:4', '16:9', '4:3', '9:16', '21:9']
-
-const dreaminaVideo = (
-  resolutions: string[],
-  durations: number[],
-  overrides: Partial<VideoCapabilities> = {}
-): VideoCapabilities => ({
-  parameterTransport: 'structured',
-  ratios: DREAMINA_VIDEO_RATIOS,
-  durations,
-  resolutions,
-  defaultRatio: '16:9',
-  defaultDuration: Math.min(...durations),
-  defaultResolution: cheapestResolution(resolutions),
-  modes: ['text', 'first-frame', 'first-last-frame', 'reference'],
-  supportsFirstLastFrames: true,
-  supportsReferenceImages: true,
-  supportsReferenceVideo: true,
-  supportsReferenceAudio: true,
-  supportsGeneratedAudio: false,
-  supportsSeed: false,
-  supportsWatermark: false,
-  maxReferenceImages: 9,
-  maxReferenceVideos: 3,
-  maxReferenceAudios: 3,
-  requiresVisualReference: true,
-  ...overrides
-})
-
-const DREAMINA_SEEDANCE_25 = dreaminaVideo(['480p', '720p', '1080p'], range(4, 30), {
-  maxReferenceImages: 30,
-  maxReferenceVideos: 10,
-  maxReferenceAudios: 10,
-  requiresVisualReference: false
-})
-const DREAMINA_SEEDANCE_20_VIP = dreaminaVideo(['720p', '1080p', '4k'], range(4, 15))
-/** 2.0fast_vip / 2.0mini：CLI 对除 2.0_vip 外的型号只开放 720p。 */
-const DREAMINA_SEEDANCE_20 = dreaminaVideo(['720p'], range(4, 15))
-/**
- * 白名单外的即梦型号（1.0fast / 1.5pro / 2.0 / 2.0fast 等）：不提供任何模式。
- * 执行前会被网关拒绝并给出可用模型清单，这里只保证 UI 不会把它们当成可用能力。
- */
-const DREAMINA_DISABLED_VIDEO: VideoCapabilities = {
-  ...dreaminaVideo(['720p'], [4]),
+/** Never turn an unknown or stale CLI ID into a paid default model. */
+const UNSUPPORTED_CLI_VIDEO: VideoCapabilities = {
+  ...FALLBACK,
   modes: [],
-  supportsReferenceImages: false,
-  supportsReferenceVideo: false,
-  supportsReferenceAudio: false,
-  maxReferenceImages: 0,
-  maxReferenceVideos: 0,
-  maxReferenceAudios: 0,
-  requiresVisualReference: false
+  durations: [],
+  resolutions: [],
+  ratios: [],
+  defaultResolution: '',
+  defaultRatio: ''
+}
+
+function dreaminaVideo(modelId: string): VideoCapabilities {
+  const profile = dreaminaVideoProfile(modelId)
+  if (!profile) return UNSUPPORTED_CLI_VIDEO
+  const modes: VideoGenerationMode[] = []
+  if (profile.supportsText) modes.push('text')
+  if (profile.supportsFirstFrame) modes.push('first-frame')
+  if (profile.supportsFirstLastFrames) modes.push('first-last-frame')
+  if (profile.supportsReference) modes.push('reference')
+  return {
+    ...FALLBACK,
+    modes,
+    ratios: [...DREAMINA_VIDEO_RATIOS],
+    durations: range(profile.minDuration, profile.maxDuration),
+    resolutions: [...profile.resolutions],
+    defaultDuration: profile.minDuration,
+    defaultResolution: cheapestResolution([...profile.resolutions]),
+    frameRatioDerived: profile.frameRatioDerived,
+    supportsFirstLastFrames: profile.supportsFirstLastFrames,
+    supportsReferenceImages: profile.supportsReference,
+    supportsReferenceVideo: profile.supportsReference,
+    supportsReferenceAudio: profile.supportsReference,
+    maxReferenceImages: profile.maxReferenceImages,
+    maxReferenceVideos: profile.maxReferenceVideos,
+    maxReferenceAudios: profile.maxReferenceAudios,
+    maxReferenceTotal: profile.maxReferenceTotal,
+    requiresVisualReference: profile.requiresVisual,
+    ...(profile.supportsReference
+      ? { minReferenceDuration: 2, maxReferenceDuration: profile.maxReferenceDuration }
+      : {})
+  }
 }
 
 export function isSeedanceGatewayProxy(specId: ProviderSpecId, baseURL: string): boolean {
   return specId === 'seedance' && baseURL.includes('/gateway/ark/')
 }
 
-function profileFor(specId: ProviderSpecId, modelId: string): VideoCapabilities {
+function profileFor(
+  specId: ProviderSpecId,
+  modelId: string,
+  mode?: VideoGenerationMode
+): VideoCapabilities {
   const model = canonicalVideoModelId(modelId)
-  if (specId === 'vidu') {
-    const isQ4 = modelId === VIDU_Q4_MODEL
-    const isQ3 = modelId === VIDU_Q3_MODEL
-    // 官方 vidu-cli 0.2.36 文档：
-    // - 3.2（Q3）支持 text2video / img2video（首帧）/ headtailimg2video（首尾帧）/
-    //   character2video（1–7 张参考图），时长 1–16s，分辨率 1080p；
-    // - 3.4（Q4）只开放 character2video（参考生视频，可带参考音频），540p–4k、1–16s。
-    return {
-      ...FALLBACK,
-      ratios: [...VIDU_RATIOS],
-      resolutions: isQ4 ? [...VIDU_RESOLUTIONS] : isQ3 ? ['1080p'] : [],
-      // 官方支持 1–16s；界面沿用既有最短 4s 的产品档位，避免默认时长跳变。
-      durations: VIDU_MODELS.includes(modelId) ? range(4, 16) : [],
-      defaultDuration: 4,
-      defaultResolution: isQ3 ? '1080p' : '540p',
-      modes: isQ4
-        ? ['reference']
-        : isQ3
-          ? ['text', 'first-frame', 'first-last-frame', 'reference']
-          : [],
-      supportsFirstLastFrames: isQ3,
-      supportsReferenceImages: isQ3 || isQ4,
-      maxReferenceImages: isQ3 || isQ4 ? 7 : 0,
-      // Q4 的 character2video 至少需要一个参考素材；Q3 允许纯文生视频。
-      requiresVisualReference: isQ4
-    }
-  }
+  if (specId === 'vidu') return viduVideoProfile(modelId, mode) ?? UNSUPPORTED_CLI_VIDEO
+  if (specId === 'dreamina') return dreaminaVideo(modelId)
   if (specId === 'minimax') {
     if (model === 'minimax-h3-max') return H3_MAX
     if (model === 'minimax-h3') return H3
-  }
-  if (specId === 'dreamina') {
-    // canonicalVideoModelId 只把空格与下划线归一成 '-'：seedance2.0_vip -> seedance2.0-vip
-    if (model.includes('seedance2.5') || model.includes('seedance-2-5')) return DREAMINA_SEEDANCE_25
-    if (model.includes('seedance2.0-vip')) return DREAMINA_SEEDANCE_20_VIP
-    // 2.0fast_vip / 2.0mini 仍走 720p 档；其余型号（1.x / 2.0 / 2.0fast）已禁用。
-    if (
-      model.includes('seedance2.0fast-vip') ||
-      model.includes('seedance2.0fast_vip') ||
-      model.includes('seedance2.0mini') ||
-      model.includes('seedance2.0-mini')
-    )
-      return DREAMINA_SEEDANCE_20
-    return DREAMINA_DISABLED_VIDEO
   }
   if (specId === 'seedance') {
     if (model.includes('seedance-2-5') || model.includes('seedance-2.5')) return SEEDANCE_25
@@ -300,7 +267,7 @@ export function videoCapabilitiesFor(
   modelId = '',
   context: VideoCapabilityContext = {}
 ): VideoCapabilities {
-  const capabilities = profileFor(specId, modelId)
+  const capabilities = profileFor(specId, modelId, context.mode)
   return context.gatewayProxy && specId === 'seedance'
     ? {
         ...capabilities,
@@ -318,12 +285,11 @@ export function videoRatioIsDerivedByFrames(
   hasFirstOrLastFrame: boolean
 ): boolean {
   if (!hasFirstOrLastFrame) return false
+  if (specId === 'vidu' || specId === 'dreamina')
+    return Boolean(profileFor(specId, modelId, 'first-last-frame').frameRatioDerived)
   return (
     specId === 'minimax' ||
-    specId === 'vidu' ||
-    (specId === 'seedance' && canonicalVideoModelId(modelId).includes('seedance-2-5')) ||
-    // 即梦 CLI 的 seedance2.5 在图生/首尾帧下显式拒绝 --ratio，画幅只能跟首帧走。
-    (specId === 'dreamina' && canonicalVideoModelId(modelId).includes('seedance2.5'))
+    (specId === 'seedance' && canonicalVideoModelId(modelId).includes('seedance-2-5'))
   )
 }
 
@@ -358,49 +324,96 @@ export function normalizeVideoGenParams(
   }
 }
 
+const VIDEO_PARAM_TYPES = {
+  ratio: 'string',
+  resolution: 'string',
+  duration: 'number',
+  seed: 'number',
+  generateAudio: 'boolean',
+  watermark: 'boolean'
+} as const
+
+/** IPC input is untrusted. Validate raw values before the normalizer drops them. */
+export function videoParamsShapeIssue(params: unknown): string | undefined {
+  if (params === undefined) return undefined
+  if (
+    !params ||
+    typeof params !== 'object' ||
+    Array.isArray(params) ||
+    Object.entries(params).some(
+      ([key, value]) =>
+        !Object.hasOwn(VIDEO_PARAM_TYPES, key) ||
+        (value !== undefined &&
+          typeof value !== VIDEO_PARAM_TYPES[key as keyof typeof VIDEO_PARAM_TYPES]) ||
+        (typeof value === 'number' && !Number.isSafeInteger(value))
+    )
+  )
+    return '视频参数格式不正确，请核对时长、画幅和清晰度'
+  return undefined
+}
+
 export function videoCapabilityIssues(
   capabilities: VideoCapabilities,
   request: VideoCapabilityRequest
 ): string[] {
   const params = request.params ?? {}
   const mode = request.mode ?? 'text'
-  const imageCount = request.imageCount ?? 0
-  const referenceImageCount = request.referenceImageCount ?? 0
+  const imageCount = request.imageCount ?? request.referenceImageCount ?? 0
+  const referenceImageCount = request.referenceImageCount ?? (mode === 'reference' ? imageCount : 0)
   const videoCount = request.referenceVideoCount ?? 0
   const audioCount = request.referenceAudioCount ?? 0
   const issues: string[] = []
   if (
     capabilities.maxPromptChars &&
-    (request.prompt?.trim().length ?? 0) > capabilities.maxPromptChars
+    Array.from(request.prompt?.trim() ?? '').length > capabilities.maxPromptChars
   )
     issues.push(`当前模型的提示词不能超过 ${capabilities.maxPromptChars} 个字符`)
   if (!capabilities.modes.includes(mode)) issues.push('当前模型不支持此视频生成模式')
-  if (params.ratio && !capabilities.ratios.includes(params.ratio))
+  if (
+    (mode === 'first-frame' || mode === 'first-last-frame') &&
+    capabilities.frameRatioDerived &&
+    params.ratio !== undefined
+  )
+    issues.push('当前模型的首尾帧按首图决定画幅，请移除自定义画幅')
+  if (params.ratio !== undefined && !capabilities.ratios.includes(params.ratio))
     issues.push(`当前模型不支持画幅 ${params.ratio}`)
-  if (typeof params.duration === 'number' && !capabilities.durations.includes(params.duration))
+  if (params.duration !== undefined && !capabilities.durations.includes(params.duration))
     issues.push(`当前模型不支持时长 ${params.duration}s`)
-  if (params.resolution && !capabilities.resolutions.includes(params.resolution))
+  if (params.resolution !== undefined && !capabilities.resolutions.includes(params.resolution))
     issues.push(`当前模型不支持清晰度 ${params.resolution}`)
-  if (mode === 'first-frame' && (!request.hasFirstFrame || imageCount !== 1))
+  if (
+    mode === 'first-frame' &&
+    (!request.hasFirstFrame || request.hasLastFrame || imageCount !== 1)
+  )
     issues.push('首帧模式需要连接 1 张图片')
   if (
     mode === 'first-last-frame' &&
     (!request.hasFirstFrame || !request.hasLastFrame || imageCount !== 2)
   )
     issues.push('首尾帧模式需要按顺序连接 2 张图片')
-  if (mode === 'text' && imageCount > 0)
+  if (mode === 'text' && (imageCount > 0 || request.hasFirstFrame || request.hasLastFrame))
     issues.push('文生视频模式不能连接图片，请改用首帧、首尾帧或参考模式')
   if (mode !== 'reference' && referenceImageCount > 0) issues.push('首尾帧模式与多模态参考不能混用')
   if (mode !== 'reference' && (videoCount > 0 || audioCount > 0))
     issues.push('首尾帧模式与多模态参考不能混用')
   if (mode === 'reference' && (request.hasFirstFrame || request.hasLastFrame))
     issues.push('参考模式不能混用首帧或尾帧')
+  if (mode === 'reference' && imageCount !== referenceImageCount)
+    issues.push('图片总数与参考图数量不一致')
+  if (mode === 'reference' && capabilities.maxReferenceTotal !== undefined) {
+    const total = referenceImageCount + videoCount + audioCount
+    if (!total) issues.push('当前模型的多参考模式至少需要一个参考素材')
+    if (total > capabilities.maxReferenceTotal)
+      issues.push(`当前模型全部参考素材最多 ${capabilities.maxReferenceTotal} 个`)
+  }
+  if (mode === 'reference' && referenceImageCount < (capabilities.minReferenceImages ?? 0))
+    issues.push(`当前模型至少需要 ${capabilities.minReferenceImages} 张参考图`)
   if (mode === 'reference' && referenceImageCount > capabilities.maxReferenceImages)
     issues.push(`当前模型最多支持 ${capabilities.maxReferenceImages} 张参考图`)
   if (
     capabilities.requiresVisualReference &&
     mode === 'reference' &&
-    imageCount === 0 &&
+    referenceImageCount === 0 &&
     videoCount === 0
   )
     issues.push('当前模型的参考模式至少需要 1 张图片或 1 段视频，不能只用音频')
@@ -408,7 +421,11 @@ export function videoCapabilityIssues(
     issues.push(`当前模型最多支持 ${capabilities.maxReferenceVideos} 段参考视频`)
   if (audioCount > capabilities.maxReferenceAudios)
     issues.push(`当前模型最多支持 ${capabilities.maxReferenceAudios} 段参考音频`)
-  if (params.generateAudio && !capabilities.supportsGeneratedAudio)
+  if (
+    params.generateAudio !== undefined &&
+    !capabilities.supportsGeneratedAudio &&
+    (params.generateAudio || capabilities.maxReferenceTotal !== undefined)
+  )
     issues.push('当前模型不支持生成同步音频')
   if (typeof params.seed === 'number' && !capabilities.supportsSeed)
     issues.push('当前模型不支持种子参数')
@@ -422,6 +439,82 @@ export interface VideoInputState {
   imageCount?: number
   referenceVideoCount?: number
   referenceAudioCount?: number
+}
+
+/** Product modes. The two former choices remain wire formats, not extra UI modes. */
+export type VideoNodeMode = 'reference' | 'first-last-frame'
+export interface VideoNodeModeResolution {
+  nodeMode: VideoNodeMode
+  availableNodeModes: VideoNodeMode[]
+  mode?: VideoGenerationMode
+  issue?: string
+}
+
+/**
+ * Never change an explicit role to make bad wiring look valid. Empty multi-reference
+ * means text only on models which explicitly publish that protocol. A single-frame
+ * option is saved as first-frame; the dual-frame protocol always requires a tail.
+ */
+export function resolveVideoNodeMode(
+  capabilities: VideoCapabilities,
+  state: VideoInputState
+): VideoNodeModeResolution {
+  const modes = capabilities.modes
+  const availableNodeModes: VideoNodeMode[] = []
+  if (modes.includes('reference') || modes.includes('text')) availableNodeModes.push('reference')
+  if (modes.includes('first-frame') || modes.includes('first-last-frame'))
+    availableNodeModes.push('first-last-frame')
+  const imageCount = state.imageCount ?? 0
+  const videoCount = state.referenceVideoCount ?? 0
+  const audioCount = state.referenceAudioCount ?? 0
+  const noMedia = imageCount + videoCount + audioCount === 0
+  // Only old MiniMax/Ark canvases treated a saved text value as "automatic".
+  // New explicit frame and reference choices never change groups on a connection.
+  const selected =
+    state.mode === 'text' && !noMedia && capabilities.legacyAutoText ? undefined : state.mode
+  const nodeMode: VideoNodeMode =
+    selected === 'first-frame' || selected === 'first-last-frame'
+      ? 'first-last-frame'
+      : selected
+        ? 'reference'
+        : !modes.includes('reference') &&
+            (imageCount || !modes.includes('text')) &&
+            availableNodeModes.includes('first-last-frame')
+          ? 'first-last-frame'
+          : 'reference'
+  const result = { nodeMode, availableNodeModes }
+  if (!availableNodeModes.length) return { ...result, issue: '当前视频模型不可用，请重新选择' }
+  if (!availableNodeModes.includes(nodeMode))
+    return { ...result, issue: '当前模型不支持所选模式，请切换模型或模式' }
+  let mode = selected ?? nodeMode
+  if (mode === 'reference' && noMedia && modes.includes('text')) mode = 'text'
+  if (
+    !selected &&
+    mode === 'first-last-frame' &&
+    modes.includes('first-frame') &&
+    (imageCount < 2 || !modes.includes('first-last-frame'))
+  )
+    mode = 'first-frame'
+  if (!modes.includes(mode))
+    return {
+      ...result,
+      issue:
+        mode === 'first-last-frame'
+          ? '当前模型不支持尾帧，请改用仅首帧或切换模型'
+          : '当前模型不支持所选视频生成方式，请核对模型和素材'
+    }
+  if (mode === 'first-frame' && imageCount > 1 && modes.includes('first-last-frame'))
+    return { ...result, mode, issue: '已连多张图片，请勾选使用尾帧或移除多余图片' }
+  const issues = videoCapabilityIssues(capabilities, {
+    mode,
+    imageCount,
+    referenceVideoCount: videoCount,
+    referenceAudioCount: audioCount,
+    referenceImageCount: mode === 'reference' ? imageCount : 0,
+    hasFirstFrame: nodeMode === 'first-last-frame' && imageCount > 0,
+    hasLastFrame: mode === 'first-last-frame' && imageCount > 1
+  })
+  return issues.length ? { ...result, mode, issue: issues.join('；') } : { ...result, mode }
 }
 
 export interface VideoModeResolution {

@@ -2,7 +2,7 @@
 // 后续新建的生图节点默认沿用该选择（用户裁决 2026-11-16）。
 // 仅影响新建节点的初始配置，不回写任何已有节点。
 import type { ProviderSummary } from '@shared/types'
-import { modelsByModality } from '@shared/engine/models'
+import { matchesModelKey, modelsByModality } from '@shared/engine/models'
 
 const STORAGE_KEY = 'canvas.image-gen.last-selection'
 
@@ -37,8 +37,12 @@ export function imageGenInitialConfig(providers: ProviderSummary[]): string | un
   const selection = readImageGenSelection()
   if (!selection) return undefined
   const hit = modelsByModality(providers, 'image').find(
-    (option) => option.provider.id === selection.providerKey && option.key === selection.modelKey
+    (option) =>
+      (option.provider.id === selection.providerKey ||
+        option.provider.legacyProviderId === selection.providerKey) &&
+      matchesModelKey(option, selection.modelKey) &&
+      (!option.model.operations || option.model.operations.includes('image.generate'))
   )
   if (!hit) return undefined
-  return JSON.stringify({ providerKey: selection.providerKey, modelKey: selection.modelKey })
+  return JSON.stringify({ providerKey: hit.provider.id, modelKey: hit.key })
 }

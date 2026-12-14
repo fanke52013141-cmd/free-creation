@@ -198,7 +198,7 @@ beforeAll(async () => {
     platform: 'node',
     tsconfig: resolve('tsconfig.node.json'),
     format: 'cjs',
-    external: ['better-sqlite3', 'electron', 'onnxruntime-node', 'vitest'],
+    external: ['better-sqlite3', 'electron', 'onnxruntime-node', '@napi-rs/canvas', 'vitest'],
     alias: {
       '@shared': resolve('src/shared'),
       '@free-creation/model-runtime': resolve('packages/model-runtime/src/index.ts')

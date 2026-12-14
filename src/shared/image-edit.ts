@@ -1,5 +1,11 @@
 /** 图片修改节点的稳定配置：标注是配置，不是隐藏的数据端口。 */
-import { type ImageAspectRatio, isImageAspectRatio } from './image-capabilities'
+import {
+  type ImageAspectRatio,
+  type ImageGifPreset,
+  type ImageOutputFormat,
+  isImageAspectRatio
+} from './image-capabilities'
+import { VIDU_GIF_PRESETS, VIDU_DEFAULT_GIF_PRESET } from './vidu-models'
 
 export type ImageEditAnnotationType = 'arrow' | 'rect' | 'brush' | 'text'
 /** orange 仅用于兼容旧项目；读取时会迁移为蓝色标注。 */
@@ -33,7 +39,7 @@ export interface ImageEditAnnotation {
  */
 export type ImageEditAspectRatio = ImageAspectRatio
 
-export const IMAGE_EDIT_RESOLUTIONS = ['1k', '2k', '4k'] as const
+export const IMAGE_EDIT_RESOLUTIONS = ['1k', '1.5k', '2k', '4k'] as const
 export type ImageEditResolution = (typeof IMAGE_EDIT_RESOLUTIONS)[number]
 
 export const IMAGE_EDIT_SIZES = [
@@ -58,6 +64,8 @@ export interface ImageEditConfig {
   size: string
   aspectRatio?: ImageEditAspectRatio
   resolution?: ImageEditResolution
+  outputFormat?: ImageOutputFormat
+  gifPreset?: ImageGifPreset
   instruction: string
   annotations: ImageEditAnnotation[]
   mask?: ImageEditMask
@@ -109,6 +117,28 @@ function mask(value: unknown): ImageEditMask | undefined {
     brushSize: Math.min(0.5, Math.max(0.01, rawSize)),
     invert: raw.invert === true
   }
+}
+
+// Legacy annotation parsing is deliberately tolerant. An explicit output request,
+// however, must not turn into a different billable generation when parsed.
+export function imageEditOutputIssue(value: unknown): string | undefined {
+  if (!value || typeof value !== 'object') return undefined
+  const raw = value as Record<string, unknown>
+  if (raw.outputFormat !== undefined && raw.outputFormat !== 'png' && raw.outputFormat !== 'gif')
+    return '图片编辑不支持所选输出格式'
+  if (
+    raw.gifPreset !== undefined &&
+    (raw.outputFormat !== 'gif' || !VIDU_GIF_PRESETS.some((preset) => preset === raw.gifPreset))
+  )
+    return '动图规格无效，请选择支持的 GIF 格式和规格'
+  if (
+    raw.outputFormat === 'gif' &&
+    ((raw.aspectRatio !== undefined && raw.aspectRatio !== '1:1') ||
+      (raw.size !== undefined && raw.size !== 'auto' && raw.size !== '1:1') ||
+      (raw.resolution !== undefined && raw.resolution !== '1k'))
+  )
+    return 'GIF 仅支持 1:1 画幅和 1k 档位'
+  return undefined
 }
 
 export function parseImageEditConfig(text: string): ImageEditConfig {
@@ -166,7 +196,8 @@ export function parseImageEditConfig(text: string): ImageEditConfig {
     }
   return {
     version: 1,
-    featureKey: typeof raw.featureKey === 'string' ? raw.featureKey.trim().slice(0, 200) : undefined,
+    featureKey:
+      typeof raw.featureKey === 'string' ? raw.featureKey.trim().slice(0, 200) : undefined,
     modelKey: typeof raw.modelKey === 'string' ? raw.modelKey.trim().slice(0, 200) : '',
     // 旧版本把比例镜像进 size；现在比例只有 aspectRatio 一个来源，读回时把比例串从 size 收敛掉。
     size:
@@ -174,16 +205,28 @@ export function parseImageEditConfig(text: string): ImageEditConfig {
       !IMAGE_EDIT_SIZES.includes((raw.size ?? '') as ImageEditSize)
         ? 'auto'
         : (raw.size as string),
-    aspectRatio: isImageAspectRatio(raw.aspectRatio)
-      ? raw.aspectRatio
-      : isImageAspectRatio(raw.size)
-        ? raw.size
-        : 'auto',
+    aspectRatio:
+      raw.outputFormat === 'gif' && raw.aspectRatio === undefined
+        ? '1:1'
+        : isImageAspectRatio(raw.aspectRatio)
+          ? raw.aspectRatio
+          : isImageAspectRatio(raw.size)
+            ? raw.size
+            : 'auto',
     resolution:
       typeof raw.resolution === 'string' &&
       IMAGE_EDIT_RESOLUTIONS.includes(raw.resolution as ImageEditResolution)
         ? (raw.resolution as ImageEditResolution)
         : undefined,
+    ...(raw.outputFormat === 'png' || raw.outputFormat === 'gif'
+      ? { outputFormat: raw.outputFormat }
+      : {}),
+    ...(raw.outputFormat === 'gif'
+      ? {
+          gifPreset:
+            VIDU_GIF_PRESETS.find((preset) => preset === raw.gifPreset) ?? VIDU_DEFAULT_GIF_PRESET
+        }
+      : {}),
     instruction:
       typeof raw.instruction === 'string'
         ? raw.instruction.slice(0, MAX_IMAGE_EDIT_INSTRUCTION)

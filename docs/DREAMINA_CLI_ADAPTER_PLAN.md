@@ -1,5 +1,7 @@
 # 即梦（Dreamina）CLI 生成能力接入方案 v1.1
 
+> **历史方案，仅供追溯。** 当前模型、两个视频入口和正式产物下载规则请以[即梦 CLI 参数表](./DREAMINA_CLI_PARAMETERS.md)为准。
+
 > 状态：**方案待评审**。需求来源：用户 2026-10-21 确认范围（图片 2 项 + 视频 4 项）。
 > 关联规范：[NODE_CONTRACT_SPEC.md](../NODE_CONTRACT_SPEC.md)、[LOGGING_SPEC.md](../LOGGING_SPEC.md)、
 > [IMAGE_PROVIDER_GATEWAY_PLAN.md](./IMAGE_PROVIDER_GATEWAY_PLAN.md)（同类先例，本方案沿用其结构）。

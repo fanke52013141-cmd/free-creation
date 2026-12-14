@@ -9,6 +9,8 @@ import { readNodeConfig } from '../node-config'
 import { appendMediaResult, serializeMediaResultCollection } from '../values'
 import {
   imageCapabilitiesFor,
+  imageGenerationIssues,
+  isImageAspectRatio,
   normalizeImageGenerationConfig,
   type ImageGenerationConfig
 } from '@shared/image-capabilities'
@@ -17,10 +19,12 @@ export type ImageGenData = ImageGenerationConfig
 
 export function parseImageGen(text: string): ImageGenData {
   const value = parseJsonObj(text)
-  if (value) {
-    return normalizeImageGenerationConfig(value, imageCapabilitiesFor('relay'))
-  }
-  return normalizeImageGenerationConfig({}, imageCapabilitiesFor('relay'))
+  const parsed = normalizeImageGenerationConfig(value ?? {}, imageCapabilitiesFor('relay'))
+  // Do not flatten valid CLI ratios (3:2 / 2:3 / auto) through the relay preset.
+  if (isImageAspectRatio(value?.aspectRatio)) parsed.aspectRatio = value.aspectRatio
+  else if (isImageAspectRatio(value?.size)) parsed.aspectRatio = value.size
+  if (isImageAspectRatio(value?.size)) parsed.size = value.size
+  return parsed
 }
 
 // 文内编号按画布连线解释。请求将未点名的图提前，再按请求顺序重写文内编号。
@@ -52,7 +56,8 @@ function orderImageReferences(
 }
 
 export const imageGenExecutor = async (ctx: NodeExecutionContext): Promise<NodeExecutionResult> => {
-  const data = parseImageGen(readNodeConfig(ctx.shape))
+  const rawConfig = readNodeConfig(ctx.shape)
+  const data = parseImageGen(rawConfig)
   // W1：retry 配置与生图参数同源（props.config），缺省为关闭（maxRetries=0）。
   // 供应商/模型解析与 Body 共用同一套逻辑；未明确指定时回退到默认可用模型（如 ToAPIS）。
   const option = await resolveFeatureOption(
@@ -74,12 +79,6 @@ export const imageGenExecutor = async (ctx: NodeExecutionContext): Promise<NodeE
     modelName: option.model.name
   })
   const batchId = `img-${ctx.node.id}-${ctx.runId ?? ''}`
-  const capabilities = imageCapabilitiesFor(option.provider.specId, option.model.id)
-  const config = normalizeImageGenerationConfig(data, capabilities)
-  // 用户选了当前模型不支持的档位（例如切换模型后残留的即梦专属 1.5k）：不发送给供应商，
-  // 但留一条安全诊断，不静默假装按用户档位出图。
-  if (config.resolution && !capabilities.resolutions.includes(config.resolution))
-    ctx.trace?.('capability', 'info', `分辨率 ${config.resolution} 不被当前模型支持，本次不发送`)
   const bundlePrompt = promptBundleText(inputJson(ctx.inputs, 'in-prompt')[0])
   const merged = mergedPrompt(
     ctx.shape.props.text,
@@ -87,10 +86,25 @@ export const imageGenExecutor = async (ctx: NodeExecutionContext): Promise<NodeE
   )
   // 以真实连线顺序给画布中的引用编号，同一张图只上传一次。
   const referenceImages = inputMedia(ctx.inputs, 'in-images', 'image')
-  const { prompt, referenceMediaIds } = orderImageReferences(
-    merged,
-    [...new Set(referenceImages.map((image) => image.mediaId))]
-  )
+  const { prompt, referenceMediaIds } = orderImageReferences(merged, [
+    ...new Set(referenceImages.map((image) => image.mediaId))
+  ])
+  const capabilities = imageCapabilitiesFor(option.provider.specId, option.model.id, {
+    hasReferences: referenceMediaIds.length > 0,
+    outputFormat: data.outputFormat
+  })
+  const raw = parseJsonObj(rawConfig)
+  if (!raw && rawConfig.trim() && capabilities.referenceMode === 'local-path')
+    return { status: 'failed', reason: '图片配置不是有效的 JSON 对象，请重新选择模型和参数' }
+  const issues = imageGenerationIssues(capabilities, raw ?? {}, {
+    prompt,
+    referenceImageCount: referenceMediaIds.length,
+    operations: option.model.operations
+  })
+  if (issues.length) return { status: 'failed', reason: issues.join('；') }
+  const config = normalizeImageGenerationConfig(data, capabilities)
+  if (config.resolution && !capabilities.resolutions.includes(config.resolution))
+    ctx.trace?.('capability', 'info', `分辨率 ${config.resolution} 不被当前模型支持，本次不发送`)
   if (referenceMediaIds.length > capabilities.maxReferenceImages)
     return {
       status: 'failed',
@@ -99,7 +113,11 @@ export const imageGenExecutor = async (ctx: NodeExecutionContext): Promise<NodeE
   if (!prompt.trim()) return { status: 'skipped', reason: '无提示词' }
   if (ctx.signal.cancelled) return { status: 'skipped', reason: '已取消' }
   if (referenceMediaIds.length) {
-    ctx.trace?.('capability', 'info', `已整理 ${referenceMediaIds.length} 张参考图，未点名的图片优先提交`)
+    ctx.trace?.(
+      'capability',
+      'info',
+      `已整理 ${referenceMediaIds.length} 张参考图，未点名的图片优先提交`
+    )
   }
   try {
     // 不把“多张”偷偷折叠成某个供应商私有的 n 参数：每张都是一次明确的模型请求、
@@ -117,6 +135,8 @@ export const imageGenExecutor = async (ctx: NodeExecutionContext): Promise<NodeE
         modelId: option.model.id,
         prompt,
         size: config.size,
+        ...(config.outputFormat ? { outputFormat: config.outputFormat } : {}),
+        ...(config.gifPreset ? { gifPreset: config.gifPreset } : {}),
         ...(capabilities.forwardsAspectRatio && config.aspectRatio !== 'auto'
           ? { aspectRatio: config.aspectRatio }
           : {}),

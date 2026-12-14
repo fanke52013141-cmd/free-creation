@@ -10,10 +10,11 @@
 //   1. 凭据是本机 OAuth 登录态（~/.dreamina_cli），没有 Base URL / API Key；
 //   2. stdout 的 JSON 是唯一协议（无版本契约），必须严格解析；
 //   3. 提交即扣会员额度且没有幂等键——提交阶段绝不能重试（见 video.ts W1 特例）；
-//   4. 产物是带 x-expires 签名的 CDN URL，必须立刻下载落盘，不能存进运行记录。
+//   4. 只用 query_result --download_dir 提取正式产物，签名地址与本地路径不出适配器。
 import { spawn } from 'node:child_process'
-import { existsSync } from 'node:fs'
+import { createHash } from 'node:crypto'
 import { join } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
 import { app } from 'electron'
 import {
   buildImageArgs,
@@ -23,19 +24,24 @@ import {
   DreaminaCliError,
   parseLoginMaterial,
   type DreaminaImageArgs,
+  type DreaminaVideoArgs,
   type DreaminaLoginMaterialResult,
   type DreaminaTaskState
 } from '../../shared/dreamina-cli'
 import type { VideoSubmitInput } from '../../shared/contracts'
 import type { DreaminaLoginCheckResult } from '../../shared/contracts'
+import { dreaminaImageProfile, dreaminaVideoProfile } from '../../shared/dreamina-models'
 import {
-  dreaminaUnsupportedModelMessage,
-  isDreaminaVideoModel
-} from '../../shared/dreamina-models'
-import { getDb } from '../store/db'
-import { getMediaAbsPath } from '../store/media.repo'
-import { probeMediaDurationMs } from '../media/video-transform'
+  downloadDreaminaImage,
+  downloadDreaminaVideo,
+  dreaminaMediaPath,
+  validateDreaminaClips,
+  validateDreaminaImages
+} from './dreamina-media'
 import { GatewayError } from './factory'
+import { opaqueId } from './protocol-ids'
+
+export { dreaminaMediaPath }
 
 const VERSION_TIMEOUT_MS = 20_000
 const RUN_TIMEOUT_MS = 120_000
@@ -47,8 +53,7 @@ const INSTALL_HINT =
   '未找到即梦 CLI。请先安装：curl -s https://jimeng.jianying.com/cli | bash（Windows 需在 Git Bash 中执行），' +
   '或设置环境变量 CANVAS_STUDIO_DREAMINA_PATH 指向 dreamina 可执行文件。'
 
-const LOGIN_HINT =
-  '即梦尚未登录：请先执行 dreamina login 完成 OAuth 授权，再回到画布重试。'
+const LOGIN_HINT = '即梦尚未登录：请先执行 dreamina login 完成 OAuth 授权，再回到画布重试。'
 
 interface RunResult {
   stdout: string
@@ -59,12 +64,12 @@ interface RunResult {
 /**
  * 二进制探测顺序：环境变量 → 打包内副本 → PATH → 安装脚本的默认落点。
  * 发行安装包把即梦 CLI 放在 resources/bin（extraResources），用户无需自行下载；
- * CLI 仍会自更新，PATH/默认落点的新版本优先级更高（打包副本只是开箱兜底）。
+ * 显式指定时只使用该程序，不悄悄切到另一账号或另一版本。
  */
 function binaryCandidates(): string[] {
   const candidates: string[] = []
   const override = process.env.CANVAS_STUDIO_DREAMINA_PATH?.trim()
-  if (override) candidates.push(override)
+  if (override) return [override]
   const exe = process.platform === 'win32' ? 'dreamina.exe' : 'dreamina'
   try {
     if (app.isPackaged) candidates.push(join(process.resourcesPath, 'bin', exe))
@@ -92,14 +97,13 @@ function spawnDreamina(
   return new Promise<RunResult>((resolve, reject) => {
     let child: ReturnType<typeof spawn>
     try {
-      child = spawn(binary, args, { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] })
-    } catch (error) {
-      reject(
-        new GatewayError(
-          'DREAMINA_CLI_FAILED',
-          error instanceof Error ? error.message : String(error)
-        )
-      )
+      child = spawn(binary, args, {
+        windowsHide: true,
+        shell: false,
+        stdio: ['ignore', 'pipe', 'pipe']
+      })
+    } catch {
+      reject(new GatewayError('DREAMINA_CLI_FAILED', '即梦 CLI 启动失败'))
       return
     }
     let stdout = ''
@@ -113,32 +117,40 @@ function spawnDreamina(
       if (error) reject(error)
       else resolve(result as RunResult)
     }
-    const onAbort = (): void => {
-      child.kill()
-      finish(new GatewayError('CANCELLED', '已取消'))
+    let interrupted: GatewayError | undefined
+    const stop = (error: GatewayError): void => {
+      if (settled || interrupted) return
+      interrupted = error
+      // 等 close 再释放串行槽与下载目录，否则被终止的 CLI 可能继续写入。
+      child.kill('SIGKILL')
     }
+    const onAbort = (): void => stop(new GatewayError('CANCELLED', '已取消'))
     const timer = setTimeout(() => {
-      child.kill()
-      finish(
+      stop(
         new GatewayError('DREAMINA_TIMEOUT', `即梦 CLI 调用超过 ${Math.round(timeoutMs / 1000)} 秒`)
       )
     }, timeoutMs)
     signal?.addEventListener('abort', onAbort, { once: true })
-    child.stdout?.on('data', (chunk: Buffer | string) => {
-      stdout += String(chunk)
+    if (signal?.aborted) onAbort()
+    child.stdout?.setEncoding('utf8')
+    child.stderr?.setEncoding('utf8')
+    child.stdout?.on('data', (chunk: string) => {
+      if (stdout.length + chunk.length > 4 * 1024 * 1024)
+        stop(new GatewayError('DREAMINA_BAD_OUTPUT', '即梦 CLI 返回内容过大'))
+      else stdout += chunk
     })
-    child.stderr?.on('data', (chunk: Buffer | string) => {
-      stderr += String(chunk)
+    child.stderr?.on('data', (chunk: string) => {
+      stderr = (stderr + chunk).slice(-64 * 1024)
     })
     child.on('error', (error: NodeJS.ErrnoException) => {
       finish(
         new GatewayError(
           error.code === 'ENOENT' ? 'DREAMINA_CLI_MISSING' : 'DREAMINA_CLI_FAILED',
-          error.code === 'ENOENT' ? INSTALL_HINT : error.message
+          error.code === 'ENOENT' ? INSTALL_HINT : '即梦 CLI 运行失败'
         )
       )
     })
-    child.on('close', (code) => finish(null, { stdout, stderr, code }))
+    child.on('close', (code) => finish(interrupted ?? null, { stdout, stderr, code }))
   })
 }
 
@@ -147,7 +159,12 @@ function parseJsonOutput(stdout: string): Record<string, unknown> {
   if (!text) return {}
   const parse = (candidate: string): Record<string, unknown> | null => {
     try {
-      const value = JSON.parse(candidate) as unknown
+      const value = JSON.parse(candidate, (key, item, context?: { source?: string }) => {
+        // Go JSON 可能直接输出超出 Number 安全范围的整型用户 / 任务 ID。
+        if ((key !== 'user_id' && key !== 'submit_id') || typeof item !== 'number') return item
+        const exact = context?.source ?? (Number.isSafeInteger(item) ? String(item) : '')
+        return /^\d+$/.test(exact) ? exact : null
+      }) as unknown
       return value && typeof value === 'object' && !Array.isArray(value)
         ? (value as Record<string, unknown>)
         : null
@@ -164,11 +181,16 @@ function parseJsonOutput(stdout: string): Record<string, unknown> {
     const nested = parse(text.slice(start, end + 1))
     if (nested) return nested
   }
-  throw new GatewayError('DREAMINA_BAD_OUTPUT', `即梦 CLI 返回无法解析：${text.slice(0, 200)}`)
+  throw new GatewayError('DREAMINA_BAD_OUTPUT', '即梦 CLI 返回无法解析')
 }
 
 function failureFrom(result: RunResult): GatewayError {
   const text = `${result.stderr}\n${result.stdout}`.trim()
+  if (/ExceedConcurrencyLimit|ret["\s:=]+1310\b/i.test(text))
+    return new GatewayError(
+      'DREAMINA_CONCURRENCY_LIMIT',
+      '即梦并发已达上限，请等待其他任务结束，未自动重投'
+    )
   if (text.includes('AigcComplianceConfirmationRequired'))
     return new GatewayError(
       'DREAMINA_COMPLIANCE_REQUIRED',
@@ -176,10 +198,13 @@ function failureFrom(result: RunResult): GatewayError {
     )
   if (text.includes('未检测到有效登录态') || /please\s+log\s*in|not\s+logged/i.test(text))
     return new GatewayError('DREAMINA_AUTH_REQUIRED', LOGIN_HINT)
-  return new GatewayError(
-    'DREAMINA_CLI_FAILED',
-    `即梦 CLI 执行失败（exit ${result.code ?? '?'}）：${text.slice(-300) || '无输出'}`
+  if (
+    /ret["\s:=]+1015\b|get_history_by_ids failed|ECONNRESET|ETIMEDOUT|timeout|EOF|\b50[234]\b/i.test(
+      text
+    )
   )
+    return new GatewayError('DREAMINA_TRANSIENT', '即梦 CLI 暂时无法查询任务')
+  return new GatewayError('DREAMINA_CLI_FAILED', `即梦 CLI 执行失败（exit ${result.code ?? '?'}）`)
 }
 
 async function resolveBinary(): Promise<string> {
@@ -189,6 +214,11 @@ async function resolveBinary(): Promise<string> {
     try {
       const result = await spawnDreamina(candidate, ['--version'], undefined, VERSION_TIMEOUT_MS)
       if (result.code === 0) {
+        try {
+          cachedVersion = parseVersion(parseJsonOutput(result.stdout))
+        } catch {
+          cachedVersion = undefined
+        }
         cachedBinary = candidate
         return candidate
       }
@@ -201,15 +231,77 @@ async function resolveBinary(): Promise<string> {
   throw new GatewayError('DREAMINA_CLI_MISSING', INSTALL_HINT)
 }
 
-async function runJson(
-  args: string[],
-  options: { signal?: AbortSignal; timeoutMs?: number; beforeSend?: () => Promise<void> } = {}
-): Promise<Record<string, unknown>> {
+function parseVersion(info: Record<string, unknown>): string | undefined {
+  if (typeof info.version !== 'string') return undefined
+  return /^v?(\d{1,6}\.\d{1,6}\.\d{1,6})$/i.exec(info.version)?.[1]
+}
+
+function hasCurrentCli(): boolean {
+  if (!cachedVersion) return false
+  const [major, minor, patch] = cachedVersion.split('.').map(Number)
+  return major > 1 || (major === 1 && (minor > 4 || (minor === 4 && patch >= 22)))
+}
+
+// 历史六款继续兼容原客户端；扩展目录的最低版本是本次实际核过命令帮助的版本，
+// 不是声称更早版本一定不支持。恢复原单不走此门槛。
+const LEGACY_MODELS = new Set([
+  '5.0',
+  '5.0Pro',
+  'seedance2.0_vip',
+  'seedance2.0fast_vip',
+  'seedance2.0mini',
+  'seedance2.5'
+])
+
+function checkCancelled(signal?: AbortSignal): void {
+  if (signal?.aborted) throw new GatewayError('CANCELLED', '已取消')
+}
+
+interface RunOptions {
+  signal?: AbortSignal
+  timeoutMs?: number
+  beforeSend?: () => void | Promise<void>
+  submitModel?: string
+}
+
+async function runJson(args: string[], options: RunOptions = {}): Promise<Record<string, unknown>> {
+  checkCancelled(options.signal)
   const binary = await resolveBinary()
-  await options.beforeSend?.()
-  const result = await spawnDreamina(binary, args, options.signal, options.timeoutMs)
-  if (result.code !== 0) throw failureFrom(result)
-  return parseJsonOutput(result.stdout)
+  if (options.submitModel && !LEGACY_MODELS.has(options.submitModel) && !hasCurrentCli())
+    throw new GatewayError(
+      'DREAMINA_CLI_VERSION',
+      '此模型需要可识别的即梦 CLI 1.4.22 或更高版本，请先更新本机 CLI'
+    )
+  checkCancelled(options.signal)
+  if (options.beforeSend) await options.beforeSend()
+  checkCancelled(options.signal)
+  // 提交已经记账后不 kill，优先收回 submit_id。取消只终止后续查询，不能丢失可恢复的上游 ID。
+  const result = await spawnDreamina(
+    binary,
+    args,
+    options.submitModel ? undefined : options.signal,
+    options.timeoutMs
+  )
+  let data: Record<string, unknown>
+  try {
+    data = parseJsonOutput(result.stdout)
+  } catch (error) {
+    if (result.code !== 0) throw failureFrom(result)
+    throw error
+  }
+  // 进程退码与协议状态不是一回事。有 ID 的付费提交即便进程退码非零也须保存原单。
+  if (
+    options.submitModel &&
+    (opaqueId(data.submit_id) || classifyDreaminaTask(data).status === 'failed')
+  )
+    return data
+  if (
+    result.code !== 0 ||
+    (data.ret !== undefined && String(data.ret) !== '0') ||
+    (data.error && !data.gen_status)
+  )
+    throw failureFrom(result)
+  return data
 }
 
 /** 纯协议层抛的是 DreaminaCliError；在 main 边界统一收敛成网关错误码。 */
@@ -224,100 +316,101 @@ function toGatewayError(error: unknown): never {
  */
 export function isTransientQueryError(error: unknown): boolean {
   if (!(error instanceof GatewayError)) return false
-  if (error.code === 'CANCELLED' || error.code === 'DREAMINA_AUTH_REQUIRED') return false
-  return /ret=1015|get_history_by_ids failed|ECONNRESET|ETIMEDOUT|timeout|EOF|502|503|504/i.test(
-    `${error.code} ${error.message}`
+  return (
+    error.code === 'DREAMINA_TRANSIENT' ||
+    error.code === 'DREAMINA_TIMEOUT' ||
+    (error.code === 'DREAMINA_CLI_FAILED' &&
+      /ret=1015|get_history_by_ids failed|ECONNRESET|ETIMEDOUT|timeout|EOF|502|503|504/i.test(
+        error.message
+      ))
   )
 }
 
 export interface DreaminaProbe {
-  binary: string
   version: string
   loggedIn: boolean
-  userId?: number
+  accountFingerprint?: string
   vipLevel?: string
   credit?: number
   message: string
 }
 
-/**
- * 只读探测：版本 + 登录态 + 余额。不发起任何生成，不消耗额度。
- * 设置面板的"检测"按钮与运行前校验共用这一份实现。
- */
-export async function probeDreamina(): Promise<DreaminaProbe> {
-  const binary = await resolveBinary()
-  const versionInfo = await runJson(['--version'], { timeoutMs: VERSION_TIMEOUT_MS })
-  const version = typeof versionInfo.version === 'string' ? versionInfo.version : 'unknown'
-  cachedVersion = version
-  let loggedIn = false
-  let userId: number | undefined
-  let vipLevel: string | undefined
-  let credit: number | undefined
+async function readCredit(): Promise<Omit<DreaminaProbe, 'version' | 'message'>> {
+  const info = await runJson(['user_credit'], { timeoutMs: VERSION_TIMEOUT_MS })
+  const userId = opaqueId(info.user_id)
+  const credit =
+    typeof info.total_credit === 'number' && Number.isFinite(info.total_credit)
+      ? info.total_credit
+      : undefined
+  if (!userId && credit === undefined)
+    throw new GatewayError('DREAMINA_BAD_OUTPUT', '无法确认即梦账号状态，请检查 CLI 版本与登录状态')
+  return {
+    loggedIn: true,
+    ...(userId
+      ? {
+          accountFingerprint: createHash('sha256')
+            .update('dreamina:' + userId)
+            .digest('hex')
+        }
+      : {}),
+    ...(credit !== undefined ? { credit } : {}),
+    ...(typeof info.vip_level === 'string' && /^[\p{L}\d _-]{1,24}$/u.test(info.vip_level)
+      ? { vipLevel: info.vip_level }
+      : {})
+  }
+}
+
+/** 不读取 OAuth 凭据文件。余额或版本会变，禁止将其用作账号身份。 */
+async function checkAccountInSlot(expected?: string): Promise<string> {
+  const { accountFingerprint } = await readCredit()
+  if (!accountFingerprint)
+    throw new GatewayError(
+      'DREAMINA_BAD_OUTPUT',
+      '即梦 CLI 未提供可用于校验的账号标识，请检查版本或重新登录'
+    )
+  if (expected !== undefined && expected !== accountFingerprint)
+    throw new GatewayError('PROVIDER_DRIFTED', '即梦已切换账号，请切回原账号后继续')
+  return accountFingerprint
+}
+
+/** 付费前的只读检查失败与已发单但回执损坏必须分开，前者可安全提示用户重新检查。 */
+async function checkSubmissionAccount(expected?: string): Promise<void> {
+  if (expected === undefined) return
   try {
-    const creditInfo = await runJson(['user_credit'], { timeoutMs: VERSION_TIMEOUT_MS })
-    loggedIn = true
-    if (typeof creditInfo.user_id === 'number') userId = creditInfo.user_id
-    if (typeof creditInfo.vip_level === 'string') vipLevel = creditInfo.vip_level
-    if (typeof creditInfo.total_credit === 'number') credit = creditInfo.total_credit
+    await checkAccountInSlot(expected)
   } catch (error) {
-    if (!(error instanceof GatewayError) || error.code !== 'DREAMINA_AUTH_REQUIRED') throw error
+    if (
+      error instanceof GatewayError &&
+      ['PROVIDER_DRIFTED', 'DREAMINA_CLI_MISSING', 'DREAMINA_AUTH_REQUIRED'].includes(error.code)
+    )
+      throw error
+    throw new GatewayError(
+      'DREAMINA_ACCOUNT_UNVERIFIED',
+      '暂时无法核对即梦登录账号，未提交生成任务'
+    )
   }
-  const message = loggedIn
-    ? `即梦 CLI ${version} · 已登录${vipLevel ? `（${vipLevel}）` : ''}${credit !== undefined ? `，额度 ${credit}` : ''}`
-    : `即梦 CLI ${version} · 未登录，请先执行 dreamina login 完成授权`
-  return { binary, version, loggedIn, userId, vipLevel, credit, message }
 }
 
-/**
- * 本机媒体相对路径 → CLI 可用的绝对路径。
- * 媒体库只登记项目相对路径，CLI 只收本地路径，转换点必须唯一。
- */
-export function dreaminaMediaPath(mediaId: string | undefined, label: string): string {
-  if (!mediaId) throw new GatewayError('INVALID_INPUT', `${label}缺失`)
-  const row = getDb().prepare('SELECT path FROM media WHERE id = ?').get(mediaId) as
-    | { path: string }
-    | undefined
-  if (!row?.path) throw new GatewayError('MEDIA_NOT_FOUND', `${label}媒体不存在：${mediaId}`)
-  const absolute = getMediaAbsPath(row.path)
-  if (!absolute || !existsSync(absolute))
-    throw new GatewayError('MEDIA_NOT_FOUND', `${label}的本地文件不存在：${row.path}`)
-  return absolute
+export function assertDreaminaAccount(expected?: string): Promise<string> {
+  return withDreaminaSlot(() => checkAccountInSlot(expected))
 }
 
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms))
-}
-
-async function queryTask(submitId: string): Promise<Record<string, unknown>> {
-  return runJson([`query_result`, `--submit_id=${submitId}`], { timeoutMs: RUN_TIMEOUT_MS })
-}
-
-async function waitForMediaUrl(submitId: string): Promise<string> {
-  const deadline = Date.now() + POLL_TIMEOUT_MS
-  // 刚提交的一瞬间记录可能还没进可查范围，先让一跳再开始轮询。
-  await sleep(POLL_INTERVAL_MS)
-  for (;;) {
-    let data: Record<string, unknown>
+/** 只读探测版本、登录态、余额；历史 CLI 缺少 user_id 时只展示状态，不构造绑定。 */
+export function probeDreamina(): Promise<DreaminaProbe> {
+  return withDreaminaSlot(async () => {
+    cachedVersion = parseVersion(await runJson(['--version'], { timeoutMs: VERSION_TIMEOUT_MS }))
+    const version = cachedVersion ?? 'unknown'
     try {
-      data = await queryTask(submitId)
+      const account = await readCredit()
+      const { vipLevel, credit } = account
+      const hint = hasCurrentCli() ? '' : '；扩展模型需即梦 CLI 1.4.22 或以上'
+      const message = `即梦 CLI ${version} · 已登录${vipLevel ? `（${vipLevel}）` : ''}${credit !== undefined ? `，额度 ${credit}` : ''}${hint}`
+      return { version, ...account, message }
     } catch (error) {
-      if (!isTransientQueryError(error)) throw error
-      if (Date.now() > deadline) throw error
-      await sleep(POLL_INTERVAL_MS)
-      continue
+      if (!(error instanceof GatewayError) || error.code !== 'DREAMINA_AUTH_REQUIRED') throw error
+      return { version, loggedIn: false, message: `即梦 CLI ${version} · ${LOGIN_HINT}` }
     }
-    const state = classifyDreaminaTask(data)
-    if (state.status === 'succeeded' && state.url) return state.url
-    if (state.status === 'failed')
-      throw new GatewayError('DREAMINA_TASK_FAILED', state.error ?? '即梦生成失败')
-    if (state.status === 'cancelled') throw new GatewayError('CANCELLED', '已取消')
-    if (Date.now() > deadline)
-      throw new GatewayError(
-        'DREAMINA_TIMEOUT',
-        `即梦任务等待超时（submit_id: ${submitId}），可稍后用该 ID 复查，不要重复提交以免重复计费`
-      )
-    await sleep(POLL_INTERVAL_MS)
-  }
+  })
 }
 
 /**
@@ -334,115 +427,268 @@ export function withDreaminaSlot<T>(task: () => Promise<T>): Promise<T> {
   return result
 }
 
-/**
- * 文生图 / 图生图。返回远端图片地址，由调用方立刻下载落盘（URL 带签名会过期）。
- */
-export async function generateImageWithDreamina(req: DreaminaImageArgs, signal?: AbortSignal): Promise<string> {
-  return withDreaminaSlot(async () => {
-    let args: string[]
-    try {
-      args = buildImageArgs(req)
-    } catch (error) {
-      toGatewayError(error)
-    }
-    signal?.throwIfAborted()
-    const submitted = await runJson(args, { beforeSend: async () => signal?.throwIfAborted() })
-    const submitId = typeof submitted.submit_id === 'string' ? submitted.submit_id : ''
-    if (!submitId) throw new GatewayError('DREAMINA_BAD_OUTPUT', '即梦生图未返回 submit_id')
-    const immediate = classifyDreaminaTask(submitted)
-    if (immediate.status === 'succeeded' && immediate.url) return immediate.url
-    if (immediate.status === 'failed')
-      throw new GatewayError('DREAMINA_TASK_FAILED', immediate.error ?? '即梦生图失败')
-    return waitForMediaUrl(submitId)
-  })
-}
-
-/**
- * 视频提交：解析本地媒体路径后交给纯函数组装命令。
- * 不重试——CLI 没有幂等键，超时后重发等于同一支视频扣两次额度。
- */
-export async function submitVideoWithDreamina(input: VideoSubmitInput, beforeSend?: () => Promise<void>): Promise<string> {
-  return withDreaminaSlot(async () => {
-    const mode = input.mode ?? 'text'
-    const params = input.params ?? {}
-    // 白名单外（1.x / 2.0 / 2.0fast 等）直接拒绝：实测排队数小时或无法出片。
-    if (!isDreaminaVideoModel(input.modelId))
-      throw new GatewayError(
-        'DREAMINA_MODEL_DISABLED',
-        dreaminaUnsupportedModelMessage(input.modelId)
-      )
-    if (!params.resolution)
-      throw new GatewayError('INVALID_INPUT', '即梦视频必须指定清晰度（video_resolution）')
-    if (mode !== 'text' && mode !== 'first-frame' && mode !== 'first-last-frame' && mode !== 'reference')
-      throw new GatewayError('INVALID_INPUT', '即梦不支持该视频生成模式')
-    const referenceAudioPaths = (input.referenceAudioMediaIds ?? []).map((id) =>
-      dreaminaMediaPath(id, '参考音频')
+function taskId(value: unknown): string {
+  const id = opaqueId(value)
+  if (!id)
+    throw new GatewayError(
+      'DREAMINA_BAD_OUTPUT',
+      '即梦未返回有效任务号，请先在即梦端核对任务，勿重复提交'
     )
-    for (const path of referenceAudioPaths) {
-      const durationMs = await probeMediaDurationMs(path).catch(() => {
-        throw new GatewayError('DREAMINA_REFERENCE_AUDIO_INVALID', '无法读取参考音频时长，请检查音频文件与本机 FFprobe。')
-      })
-      if (durationMs < 2000 || durationMs > 30000)
-        throw new GatewayError('DREAMINA_REFERENCE_AUDIO_INVALID', '即梦参考音频时长须为 2–30 秒，请调整音频后重试。')
-    }
-    let args: string[]
-    try {
-      args = buildVideoArgs({
-        modelId: input.modelId,
-        mode,
-        prompt: input.prompt.trim(),
-        resolution: params.resolution,
-        ...(params.ratio ? { ratio: params.ratio } : {}),
-        ...(typeof params.duration === 'number' ? { duration: params.duration } : {}),
-        ...(input.firstFrameMediaId
-          ? { firstFramePath: dreaminaMediaPath(input.firstFrameMediaId, '首帧') }
-          : {}),
-        ...(input.lastFrameMediaId
-          ? { lastFramePath: dreaminaMediaPath(input.lastFrameMediaId, '尾帧') }
-          : {}),
-        ...(input.referenceImageMediaIds?.length
-          ? {
-              referenceImagePaths: input.referenceImageMediaIds.map((id) =>
-                dreaminaMediaPath(id, '参考图')
-              )
-            }
-          : {}),
-        ...(input.referenceVideoMediaIds?.length
-          ? {
-              referenceVideoPaths: input.referenceVideoMediaIds.map((id) =>
-                dreaminaMediaPath(id, '参考视频')
-              )
-            }
-          : {}),
-        ...(referenceAudioPaths.length
-          ? { referenceAudioPaths }
-          : {})
-      })
-    } catch (error) {
-      toGatewayError(error)
-    }
-    const submitted = await runJson(args, { beforeSend })
-    const submitId = typeof submitted.submit_id === 'string' ? submitted.submit_id : ''
-    if (!submitId) throw new GatewayError('DREAMINA_BAD_OUTPUT', '即梦视频提交未返回 submit_id')
-    return submitId
-  })
+  return id
 }
 
-/** 轮询即梦远端任务，归一化为既有 UpstreamState，复用 video.ts 的下载与恢复链路。 */
-export async function pollVideoWithDreamina(upstreamId: string): Promise<DreaminaTaskState> {
-  return withDreaminaSlot(async () => {
-    try {
-      const data = await queryTask(upstreamId)
-      if (data.submit_id !== undefined && data.submit_id !== upstreamId)
-        throw new GatewayError('TASK_OUTCOME_UNKNOWN', '即梦返回的任务号与原任务不一致')
+/** 每个子进程独占本机 OAuth 槽；排队等待时不占槽，避免长任务堵住所有其他节点。 */
+async function queryTask(
+  submitId: string,
+  expectedAccount?: string,
+  signal?: AbortSignal,
+  directory?: string
+): Promise<DreaminaTaskState> {
+  const id = taskId(submitId)
+  try {
+    return await withDreaminaSlot(async () => {
+      checkCancelled(signal)
+      if (expectedAccount !== undefined) await checkAccountInSlot(expectedAccount)
+      const args = ['query_result', `--submit_id=${id}`]
+      if (directory) args.push(`--download_dir=${directory}`)
+      const data = await runJson(args, { signal })
+      if (opaqueId(data.submit_id) !== id)
+        throw new GatewayError('TASK_OUTCOME_UNKNOWN', '即梦回执任务号缺失或不一致，请续查原任务')
       return classifyDreaminaTask(data)
+    })
+  } catch (error) {
+    if (error instanceof GatewayError && ['CANCELLED', 'TASK_OUTCOME_UNKNOWN'].includes(error.code))
+      throw error
+    if (!directory && isTransientQueryError(error)) return { status: 'running' }
+    // 上游已经受理，账号漂移或查询失败不能把任务写为确定失败或触发重新计费。
+    const reason =
+      error instanceof GatewayError &&
+      ['PROVIDER_DRIFTED', 'DREAMINA_AUTH_REQUIRED'].includes(error.code)
+        ? '请确认即梦登录状态并切回原账号'
+        : '即梦任务暂时无法确认'
+    throw new GatewayError('TASK_OUTCOME_UNKNOWN', reason + '，请续查原任务，勿重复提交')
+  }
+}
+
+async function downloadTask(
+  id: string,
+  directory: string,
+  expectedAccount?: string,
+  signal?: AbortSignal
+): Promise<void> {
+  const state = await queryTask(id, expectedAccount, signal, directory)
+  if (state.status !== 'succeeded')
+    throw new GatewayError('DOWNLOAD_FAILED', '即梦正式产物尚未就绪，请续查原任务，勿重复提交')
+  checkCancelled(signal)
+}
+
+async function pollImage(
+  id: string,
+  initial: DreaminaTaskState | undefined,
+  signal?: AbortSignal,
+  onRejected?: () => void,
+  expectedAccount?: string
+): Promise<string> {
+  const deadline = Date.now() + POLL_TIMEOUT_MS
+  let state = initial ?? (await queryTask(id, expectedAccount, signal))
+  for (;;) {
+    checkCancelled(signal)
+    if (state.status === 'succeeded')
+      return downloadDreaminaImage((directory) =>
+        downloadTask(id, directory, expectedAccount, signal)
+      )
+    if (state.status === 'failed') {
+      onRejected?.()
+      throw new GatewayError('DREAMINA_TASK_FAILED', state.error ?? '即梦生图失败')
+    }
+    if (state.status === 'cancelled') throw new GatewayError('CANCELLED', '即梦任务已取消')
+    if (state.status === 'unknown' || Date.now() > deadline)
+      throw new GatewayError('TASK_OUTCOME_UNKNOWN', '即梦任务结果未确认，请续查原任务，勿重复提交')
+    // 尊重供应商的排队估计，但不要把估计时间误当终态；取消无需等待下个轮询周期。
+    const waitMs = Math.min(
+      30_000,
+      Math.max(POLL_INTERVAL_MS, (state.estimatedSeconds ?? 0) * 1000)
+    )
+    await delay(waitMs, undefined, { signal }).catch((error: unknown) => {
+      checkCancelled(signal)
+      throw error
+    })
+    state = await queryTask(id, expectedAccount, signal)
+  }
+}
+
+/** 回调次序为：记账 → 唯一一次提交 → 保存原单 ID。续查绕开提交及原素材的读取。 */
+export async function generateImageWithDreamina(
+  req: DreaminaImageArgs,
+  signal?: AbortSignal,
+  onAccepted?: (taskId: string) => void,
+  resumeTaskId?: string,
+  beforeSend?: () => void | Promise<void>,
+  onRejected?: () => void,
+  expectedAccountFingerprint?: string
+): Promise<string> {
+  checkCancelled(signal)
+  if (resumeTaskId !== undefined)
+    return pollImage(
+      taskId(resumeTaskId),
+      undefined,
+      signal,
+      onRejected,
+      expectedAccountFingerprint
+    )
+  let args: string[]
+  try {
+    args = buildImageArgs(req)
+  } catch (error) {
+    toGatewayError(error)
+  }
+  await validateDreaminaImages(req.referencePaths)
+  const submitted = await withDreaminaSlot(async () => {
+    checkCancelled(signal)
+    await checkSubmissionAccount(expectedAccountFingerprint)
+    try {
+      return await runJson(args, {
+        signal,
+        beforeSend,
+        submitModel: dreaminaImageProfile(req.modelId)!.id
+      })
     } catch (error) {
-      // 远端还在排队或刚提交时记录可能暂不可查：按"仍在运行"交给外层继续轮询，
-      // 而不是把排队中的任务误判为失败（视频排队可能长达数十分钟）。
-      if (isTransientQueryError(error)) return { status: 'running' }
+      if (
+        error instanceof GatewayError &&
+        [
+          'DREAMINA_CONCURRENCY_LIMIT',
+          'DREAMINA_COMPLIANCE_REQUIRED',
+          'DREAMINA_AUTH_REQUIRED'
+        ].includes(error.code)
+      )
+        onRejected?.()
       throw error
     }
   })
+  const state = classifyDreaminaTask(submitted)
+  if (state.status === 'failed' && !opaqueId(submitted.submit_id)) {
+    onRejected?.()
+    throw new GatewayError('DREAMINA_TASK_FAILED', state.error ?? '即梦生图失败')
+  }
+  const id = taskId(submitted.submit_id)
+  onAccepted?.(id)
+  // 部分提交只回任务号；有号无状态也只查询原单。
+  return pollImage(
+    id,
+    state.status === 'unknown' ? undefined : state,
+    signal,
+    onRejected,
+    expectedAccountFingerprint
+  )
+}
+
+/**
+ * Main 内部也供用户明确确认的单项模型验证使用，验证方传临时合成素材，不写入媒体库。
+ * 此函数不接受 IPC 调用；画布、Agent 和节点流必须先用下方的项目级 mediaId 接口。
+ */
+export async function submitDreaminaVideoWithPaths(
+  req: DreaminaVideoArgs,
+  signal?: AbortSignal,
+  expectedAccountFingerprint?: string,
+  beforeSend?: () => Promise<void>
+): Promise<string> {
+  checkCancelled(signal)
+  let args: string[]
+  try {
+    args = buildVideoArgs(req)
+  } catch (error) {
+    toGatewayError(error)
+  }
+  const profile = dreaminaVideoProfile(req.modelId)!
+  await validateDreaminaImages([
+    ...(req.firstFramePath ? [req.firstFramePath] : []),
+    ...(req.lastFramePath ? [req.lastFramePath] : []),
+    ...(req.referenceImagePaths ?? [])
+  ])
+  await validateDreaminaClips(req.referenceVideoPaths ?? [], 'video', profile.maxReferenceDuration)
+  await validateDreaminaClips(req.referenceAudioPaths ?? [], 'audio', profile.maxReferenceDuration)
+  return withDreaminaSlot(async () => {
+    checkCancelled(signal)
+    await checkSubmissionAccount(expectedAccountFingerprint)
+    const submitted = await runJson(args, { signal, beforeSend, submitModel: profile.id })
+    const state = classifyDreaminaTask(submitted)
+    // 一旦有 ID，交给统一视频任务管线记录并按该 ID 确认终态。
+    if (state.status === 'failed' && !opaqueId(submitted.submit_id))
+      throw new GatewayError('DREAMINA_TASK_FAILED', state.error ?? '即梦视频生成失败')
+    return taskId(submitted.submit_id)
+  })
+}
+
+export async function submitVideoWithDreamina(
+  input: VideoSubmitInput,
+  beforeSend?: () => Promise<void>,
+  expectedAccountFingerprint?: string
+): Promise<string> {
+  const { projectId, params } = input
+  const videos = [
+    ...new Set([
+      ...(input.referenceVideoMediaIds ?? []),
+      ...(input.referenceVideoMediaId ? [input.referenceVideoMediaId] : [])
+    ])
+  ]
+  const images = input.referenceImageMediaIds ?? []
+  const audios = input.referenceAudioMediaIds ?? []
+  const mode =
+    input.mode ??
+    (input.lastFrameMediaId
+      ? 'first-last-frame'
+      : input.firstFrameMediaId
+        ? 'first-frame'
+        : images.length + audios.length + videos.length
+          ? 'reference'
+          : 'text')
+  if (!params?.resolution) throw new GatewayError('INVALID_INPUT', '即梦视频必须指定清晰度')
+  return submitDreaminaVideoWithPaths(
+    {
+      modelId: input.modelId,
+      mode,
+      prompt: input.prompt.trim(),
+      resolution: params.resolution,
+      ratio: params.ratio,
+      duration: params.duration,
+      ...(input.firstFrameMediaId
+        ? {
+            firstFramePath: dreaminaMediaPath(input.firstFrameMediaId, '首帧', projectId, 'image')
+          }
+        : {}),
+      ...(input.lastFrameMediaId
+        ? {
+            lastFramePath: dreaminaMediaPath(input.lastFrameMediaId, '尾帧', projectId, 'image')
+          }
+        : {}),
+      referenceImagePaths: images.map((id) => dreaminaMediaPath(id, '参考图', projectId, 'image')),
+      referenceVideoPaths: videos.map((id) =>
+        dreaminaMediaPath(id, '参考视频', projectId, 'video')
+      ),
+      referenceAudioPaths: audios.map((id) => dreaminaMediaPath(id, '参考音频', projectId, 'audio'))
+    },
+    undefined,
+    expectedAccountFingerprint,
+    beforeSend
+  )
+}
+
+type DreaminaVideoState = DreaminaTaskState & { downloadTo?: (target: string) => Promise<void> }
+
+/** 只在视频统一入库路径拿到锁和暂存位置后才下载，恢复时绝不重新提交。 */
+export async function pollVideoWithDreamina(
+  upstreamId: string,
+  expectedAccountFingerprint?: string
+): Promise<DreaminaVideoState> {
+  const state = await queryTask(upstreamId, expectedAccountFingerprint)
+  if (state.status !== 'succeeded') return state
+  return {
+    status: 'succeeded',
+    downloadTo: (target) =>
+      downloadDreaminaVideo(target, (directory) =>
+        downloadTask(upstreamId, directory, expectedAccountFingerprint)
+      )
+  }
 }
 
 /** 供诊断/设置面板展示当前 CLI 版本；未探测过时为 undefined。 */
@@ -486,7 +732,7 @@ async function startDreaminaLoginInSlot(): Promise<DreaminaLoginMaterialResult> 
   if (result.code === 0) return parsed
   return {
     status: 'failed',
-    message: text.trim().slice(-300) || '即梦登录发起失败'
+    message: '即梦登录发起失败，请检查本机 CLI'
   }
 }
 

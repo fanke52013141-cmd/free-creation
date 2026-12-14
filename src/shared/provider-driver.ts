@@ -2,6 +2,8 @@
 // 此前它只写在主进程 factory 里，渲染层要判断该不该展示协议自检只能再按 specId
 // 猜一遍——两份判定早晚会对不上。
 import type { ModelModality, ProviderSpecId } from './types'
+import { isViduImageModel } from './vidu-models'
+import { isDreaminaVideoModel } from './dreamina-models'
 
 export type ProviderDriver = 'openai-compatible' | 'video' | 'native-speech' | 'local-cli' | 'vidu-cli'
 
@@ -28,10 +30,9 @@ const MINIMAX_LLM_ID_RE = /(^|[^a-z])m[12]([^a-z]|$)|abab|minimax-(text|characte
  * 语音节点只列 audio 模型，所以猜错模态等于该模型在节点里选不到。
  */
 export function guessModelModality(id: string, specId: ProviderSpecId): ModelModality {
-  if (specId === 'vidu') return 'video'
-  // 即梦一个实例同时挂图片与视频模型，而图片模型名形如 5.0 / 5.0Pro，不含 image 字样，
-  // 只能按 seedance 前缀把视频挑出来，其余一律按图片建模。
-  if (specId === 'dreamina') return /^seedance/i.test(id.trim()) ? 'video' : 'image'
+  if (specId === 'vidu') return isViduImageModel(id) ? 'image' : 'video'
+  // 两个 CLI 都有纯数字 ID，模态必须按对应提供商的真实目录解析。
+  if (specId === 'dreamina') return isDreaminaVideoModel(id) ? 'video' : 'image'
   // 火山语音合成使用 /api/v3/tts/create，模型 ID 形如 seed-audio-1.0，
   // 不能仅靠一般的模型名正则推断模态。
   if (specId === 'volc-speech') return 'audio'

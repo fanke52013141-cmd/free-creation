@@ -1,4 +1,5 @@
 import type { CanvasNode, PortDecl } from '../types'
+import { VIDU_IMAGE_MAX_REFERENCES } from '../vidu-models'
 import type { FlowAssetValue } from './assets'
 import { validateNodeSchema } from '../node-schemas'
 import { PROCESSOR_PORTS } from './processor-contract'
@@ -17,6 +18,8 @@ import { HumanTaskNodeConfigSchema } from './node-contracts'
 
 /** Structural ceiling; the selected provider's lower reference limits also apply. */
 export const VIDEO_FLOW_MAX_REFERENCES = 30
+/** HappyWan image references can exceed the legacy 30-item media ceiling. */
+export const VIDEO_FLOW_MAX_IMAGES = 50
 
 /** Validate structured prompt content at both task and command admission. */
 export function videoFlowAssetValid(portId: string, value: FlowAssetValue): boolean {
@@ -213,7 +216,7 @@ export function imageGenFlowInputsValid(inputs: FlowInputValues[]): boolean {
     if (targetPortId === 'in-images')
       return (
         values.length > 0 &&
-        values.length <= 6 &&
+        values.length <= VIDU_IMAGE_MAX_REFERENCES &&
         values.every((value) => value.kind === 'image' && Boolean(value.contentSha256)) &&
         new Set(values.map((value) => (value.kind === 'image' ? value.mediaId : ''))).size ===
           values.length
@@ -872,7 +875,8 @@ export function flowTargetPorts(node: CanvasNode): PortDecl[] {
 /** One text/bundle source and bounded, ordered media lists in reference mode. */
 export function videoFlowInputsValid(
   mode: unknown,
-  inputs: { targetPortId: string; kinds: string[] }[]
+  inputs: { targetPortId: string; kinds: string[] }[],
+  allowsEmptyReference: () => boolean = () => false
 ): boolean {
   if (!['text', 'first-frame', 'first-last-frame', 'reference'].includes(String(mode))) return false
   if (new Set(inputs.map((input) => input.targetPortId)).size !== inputs.length) return false
@@ -891,7 +895,7 @@ export function videoFlowInputsValid(
               )
             : input.targetPortId !== 'in-images' ||
               (mode === 'reference'
-                ? input.kinds.length < 1 || input.kinds.length > VIDEO_FLOW_MAX_REFERENCES
+                ? input.kinds.length < 1 || input.kinds.length > VIDEO_FLOW_MAX_IMAGES
                 : input.kinds.length !== (mode === 'first-last-frame' ? 2 : 1)) ||
               input.kinds.some((kind) => kind !== 'image')
     )
@@ -900,5 +904,7 @@ export function videoFlowInputsValid(
   const hasMedia = inputs.some((input) =>
     ['in-images', 'in-reference-video', 'in-reference-audio'].includes(input.targetPortId)
   )
-  return mode === 'text' ? !hasMedia : hasMedia
+  // Keep legacy structural admission strict by default. Only trusted model
+  // metadata plus a non-blank prompt can authorize reference → text.
+  return mode === 'text' ? !hasMedia : hasMedia || (mode === 'reference' && allowsEmptyReference())
 }

@@ -2,7 +2,8 @@
 
 import type { WorkspaceProfile } from '../workspace-profile'
 import { DREAMINA_IMAGE_MODELS, DREAMINA_VIDEO_MODELS } from '../dreamina-models'
-import { VIDU_MODELS } from '../vidu-cli'
+import { VIDU_BASE_URL } from '../vidu-cli'
+import { VIDU_IMAGE_MODELS, VIDU_VIDEO_MODELS } from '../vidu-models'
 
 /**
  * 能在新画布中创建、维护并完整执行的节点类型。
@@ -213,6 +214,8 @@ export interface ProjectFile {
 }
 
 export interface MediaAsset {
+  /** Transient gateway hint: retrieval of a prior job has no trustworthy new generation time. */
+  generationRecovered?: boolean
   id: string
   kind: MediaKind
   mime: string
@@ -305,6 +308,10 @@ export type ProviderSpecId =
   | 'vidu'
 
 export interface ProviderConfig {
+  /** Exact, verified migrated connection only. Never match accounts by model name. */
+  legacyProviderId?: string
+  /** Main-only OAuth identity binding; never project to a renderer, export or log. */
+  dreaminaAccountFingerprint?: string
   /** Main-only catalog headers. Never expose them in ProviderSummary. */
   headers?: Record<string, string>
   id: string
@@ -321,6 +328,7 @@ export interface ProviderConfig {
  * UI 仅需知道密钥是否已配置，以及一段用于辨认的脱敏预览（首尾各 5 位）。
  */
 export interface ProviderSummary {
+  legacyProviderId?: string
   id: string
   name: string
   specId: ProviderSpecId
@@ -370,14 +378,12 @@ export const PROVIDER_SPECS: ProviderSpec[] = [
     suggestions: [...DREAMINA_IMAGE_MODELS, ...DREAMINA_VIDEO_MODELS]
   },
   {
-    // 2026-10-31 修复：a13a29c 引入 vidu-cli 通道时漏加了本模板条目，导致「添加供应商」
-    // 列表里看不到 Vidu（用户无法重新添加）。驱动与能力表此前已完整。
     id: 'vidu',
     label: 'Vidu（本机 CLI）',
-    desc: 'Vidu 本机 CLI 通道：参考图生视频（3.4）与首尾帧过渡（3.2），凭据为本机 Vidu Token',
-    baseURL: '',
+    desc: 'Vidu 本机 CLI 通道：生图、多参考与首尾帧视频；需要 Vidu Token，具体能力以所选模型为准',
+    baseURL: VIDU_BASE_URL,
     modality: 'video',
-    suggestions: [...VIDU_MODELS]
+    suggestions: [...VIDU_VIDEO_MODELS, ...VIDU_IMAGE_MODELS]
   },
   {
     id: 'openrouter',

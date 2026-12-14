@@ -62,17 +62,17 @@ export interface NodeContractRecord {
 export const NODE_CONFIG_GUIDES: Readonly<Partial<Record<string, NodeConfigGuide>>> = {
   'image-gen': {
     summary:
-      '提示词放 props.text 或连入 in-text；参考图统一按顺序连入 in-images。config 支持 modelKey（可选，留空走默认绑定）、aspectRatio、resolution（1k/1.5k/2k/4k）、count（1-4）、background（transparent）。',
+      '提示词放 props.text 或连入 in-text；参考图统一按顺序连入 in-images。config 支持 modelKey（可选，留空走默认绑定）、aspectRatio、resolution（1k/1.5k/2k/4k）、count（普通画布 1–9 张，逐张独立提交和计费；Agent Flow 自动执行仅限 1 张、不可自动重试）、background（transparent，仅支持透明背景的模型）。Agent Flow 固定素材每份最多 20 MiB，模型限制另计。CLI 带参考需另验 image.edit；Vidu Image 2.6 可选 outputFormat=png/gif，GIF 仅 1:1、1k，gifPreset=896x896_9 或 640x640_16。',
     example: { aspectRatio: '16:9', resolution: '2k', count: 1 }
   },
   video: {
     summary:
-      '提示词放 props.text 或连入 in-text；所有参考图/首尾帧统一按顺序连入 in-images（不存在 in-first-frame）。mode 支持 text / first-frame / first-last-frame / reference；params 支持 ratio / duration / resolution / generateAudio / seed / watermark。',
-    example: { mode: 'first-frame', params: { ratio: '16:9', duration: 5, generateAudio: false } }
+      '提示词放 props.text 或连入 in-text；仅两组模式：多参考 mode=reference，图片/视频/音频按顺序连入 in-images、in-reference-video、in-reference-audio；零素材仅支持文生的模型可用（兼容 text）。首尾帧通过 in-images 接图，首尾两图 mode=first-last-frame，仅首图为 first-frame；不得混接音视频。Agent Flow 固定素材每份最多 20 MiB，模型限制另计。params 的 ratio/duration/resolution/generateAudio/seed/watermark 以所选模型及模式为准。',
+    example: { mode: 'reference', params: { duration: 5 } }
   },
   'image-edit': {
     summary:
-      '必须连入 in-image 原图；修改说明放 config.instruction 或连入 in-text。支持 modelKey、size / aspectRatio、resolution（1k/2k/4k）。',
+      '必须连入 in-image 原图；修改说明放 config.instruction 或连入 in-text。支持 modelKey、size / aspectRatio、resolution（1k/1.5k/2k/4k）；Vidu Image 2.6 可选 outputFormat=png/gif，GIF 规格同生图。',
     example: { size: 'auto', instruction: '将天空调整为黄昏暖色调，保持主体人物不变' }
   },
   'image-crop': {

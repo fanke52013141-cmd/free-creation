@@ -1,6 +1,6 @@
 import { fixedFlowMedia, type FlowMediaRef } from '../agent-flow/image-assets'
 import { videoReworkPrompt } from '../agent-flow/video-rework'
-import { VIDEO_FLOW_MAX_REFERENCES } from '../../shared/agent-flow/video-adapter'
+import { VIDEO_FLOW_MAX_IMAGES, VIDEO_FLOW_MAX_REFERENCES } from '../../shared/agent-flow/video-adapter'
 // 视频生成任务管理：MiniMax H3 与 Seedance 的统一任务式适配
 // 两家 API 均为 content[] 多模态 + 异步任务 + 轮询（见调研报告 §3.3）：
 //   MiniMax  POST {base}/v2/video_generation            → task_id
@@ -13,7 +13,7 @@ import { createHash } from 'node:crypto'
 import { assertMatchingId, opaqueId, parseProtocolJson } from './protocol-ids'
 import { queryArkTask, type RemoteVideoFact } from './video-task-control'
 import { canonicalFlowJson } from '../../shared/agent-flow/semantic-revision'
-import { Readable } from 'stream'
+import { Readable, Transform } from 'stream'
 import { pipeline } from 'stream/promises'
 import { createWriteStream } from 'fs'
 import { unlink } from 'fs/promises'
@@ -23,9 +23,12 @@ import type { ProviderConfig, VideoGenerationMode, VideoTaskInfo } from '../../s
 import { getDb, getDataDir } from '../store/db'
 import { readMediaBuffer } from '../store/media.repo'
 import { materializeVideoAsset, recoverVideoAsset } from './video-materialization'
+import { recordVerifiedVideoTiming } from './generation-timing'
 import { GraphWriteInProgressError } from '../../shared/graph-snapshot-sync'
 import { CommandLeaseSchema, NodeExecuteCommandSchema } from '../../shared/agent-flow/commands'
 import { GatewayError } from './factory'
+import { CLI_VIDEO_LIMIT, validateCliVideoArtifact } from './cli-video-artifact'
+import { requireVerifiedCliOperation } from './cli-media-contract'
 import { emitGatewayEvent, ensureRequestId } from '../diagnostics/gateway-events'
 import { newTraceId, newSpanId, safeId } from '@shared/observability'
 import type { GatewayDiagnosticsContext } from '../../shared/contracts'
@@ -46,6 +49,8 @@ import {
 } from '../../shared/provider-connection'
 import {
   canonicalVideoModelId,
+  normalizeVideoGenParams,
+  videoParamsShapeIssue,
   videoCapabilitiesFor,
   videoCapabilityIssues,
   isSeedanceGatewayProxy
@@ -123,14 +128,26 @@ function videoReceiptContext(row: TaskRow, state: VideoInputState): GatewayDiagn
 export interface UpstreamState {
   status: 'running' | 'succeeded' | 'failed' | 'cancelled' | 'unknown'
   url?: string
+  /** Deferred official download. Never persist a preview URL as the final video. */
+  downloadTo?: (target: string) => Promise<void>
   error?: string
 }
 
 const cancelled = new Set<string>()
-const liveRuns = new Map<string, { stopped: boolean }>()
+interface LiveVideoRun {
+  stopped: boolean
+  generationStartedAt?: number
+  /** Effective CLI defaults belong to this original dispatch, not the request identity. */
+  dispatchedParams?: VideoSubmitInput['params']
+}
+const liveRuns = new Map<string, LiveVideoRun>()
 const controls = new Map<string, Promise<VideoTaskInfo | null>>()
 function credentialHash(p: ProviderConfig): string {
-  return createHash('sha256').update(p.headers ? canonicalFlowJson([p.apiKey, p.headers]) : p.apiKey).digest('hex')
+  // Preserve pre-upgrade credential hashes for connections without an identity binding.
+  const identity = p.dreaminaAccountFingerprint
+    ? canonicalFlowJson([p.apiKey, p.headers ?? {}, p.dreaminaAccountFingerprint])
+    : p.headers ? canonicalFlowJson([p.apiKey, p.headers]) : p.apiKey
+  return createHash('sha256').update(identity).digest('hex')
 }
 const UNKNOWN_VIDEO = '远端结果尚未确认；再次执行仅核对原任务，不会重新提交或重复计费'
 function markUnknown(taskId: string): void {
@@ -150,6 +167,7 @@ function submittedMode(input: VideoSubmitInput): VideoGenerationMode {
   if (
     input.referenceImageMediaIds?.length ||
     input.referenceVideoMediaIds?.length ||
+    input.referenceVideoMediaId ||
     input.referenceAudioMediaIds?.length
   )
     return 'reference'
@@ -174,7 +192,8 @@ function validateReferenceLimits(p: ProviderConfig, input: VideoSubmitInput): vo
   ])
   const audios = uniqueMediaIds(input.referenceAudioMediaIds)
   const capabilities = videoCapabilitiesFor(p.specId, input.modelId, {
-    gatewayProxy: isSeedanceGatewayProxy(p.specId, p.baseURL)
+    gatewayProxy: isSeedanceGatewayProxy(p.specId, p.baseURL),
+    mode: submittedMode(input)
   })
   const issues = videoCapabilityIssues(capabilities, {
     prompt: input.prompt,
@@ -205,28 +224,33 @@ function validateReferenceLimits(p: ProviderConfig, input: VideoSubmitInput): vo
   }
 }
 
-function validateVideoCapabilities(p: ProviderConfig, input: VideoSubmitInput): void {
-  const capabilities = videoCapabilitiesFor(p.specId, input.modelId, {
-    gatewayProxy: isSeedanceGatewayProxy(p.specId, p.baseURL)
-  })
-  const issues = videoCapabilityIssues(capabilities, {
-    prompt: input.prompt,
-    params: input.params,
-    mode: submittedMode(input),
-    hasFirstFrame: Boolean(input.firstFrameMediaId),
-    hasLastFrame: Boolean(input.lastFrameMediaId),
-    imageCount:
-      uniqueMediaIds(input.referenceImageMediaIds).length +
-      Number(Boolean(input.firstFrameMediaId)) +
-      Number(Boolean(input.lastFrameMediaId)),
-    referenceImageCount: uniqueMediaIds(input.referenceImageMediaIds).length,
-    referenceVideoCount: uniqueMediaIds([
-      ...(input.referenceVideoMediaIds ?? []),
-      ...(input.referenceVideoMediaId ? [input.referenceVideoMediaId] : [])
-    ]).length,
-    referenceAudioCount: uniqueMediaIds(input.referenceAudioMediaIds).length
-  })
-  if (issues.length > 0) throw new GatewayError('INVALID_INPUT', issues.join('；'))
+function cliVideoInput(p: ProviderConfig, input: VideoSubmitInput): VideoSubmitInput {
+  if (p.specId !== 'vidu' && p.specId !== 'dreamina') return input
+  if (input.mode !== undefined && input.mode !== submittedMode(input))
+    throw new GatewayError('INVALID_INPUT', '未知的视频生成模式')
+  const shapeIssue = videoParamsShapeIssue(input.params)
+  if (shapeIssue) throw new GatewayError('INVALID_INPUT', shapeIssue)
+  for (const id of [input.firstFrameMediaId, input.lastFrameMediaId, input.referenceVideoMediaId]) {
+    if (id !== undefined && (typeof id !== 'string' || !id.trim()))
+      throw new GatewayError('INVALID_INPUT', '空白或无效的帧或参考视频标识')
+  }
+  if (input.referenceVideoMediaId && Array.isArray(input.referenceVideoMediaIds) && input.referenceVideoMediaIds.length &&
+      !input.referenceVideoMediaIds.includes(input.referenceVideoMediaId))
+    throw new GatewayError('INVALID_INPUT', '单项和多项参考视频标识不一致')
+  for (const refs of [input.referenceImageMediaIds, input.referenceVideoMediaIds,
+    input.referenceAudioMediaIds]) {
+    if (refs !== undefined && (!Array.isArray(refs) ||
+      refs.some((id) => typeof id !== 'string' || !id.trim()) ||
+      new Set(refs).size !== refs.length))
+      throw new GatewayError('INVALID_INPUT', '请检查空白、无效或重复的参考素材')
+  }
+  const mode = submittedMode(input)
+  const empty = !input.firstFrameMediaId && !input.lastFrameMediaId &&
+    !input.referenceImageMediaIds?.length && !input.referenceVideoMediaIds?.length &&
+    !input.referenceVideoMediaId && !input.referenceAudioMediaIds?.length
+  const sendText = mode === 'reference' && empty &&
+    videoCapabilitiesFor(p.specId, input.modelId).modes.includes('text')
+  return { ...input, mode: sendText ? 'text' : mode }
 }
 
 /**
@@ -358,12 +382,35 @@ async function mediaToDataUrl(
  * 落盘，几百 MB 成片会让主进程内存尖峰。这里用 pipeline 把响应流直接写到磁盘，
  * 内存占用恒定。调用方负责把返回的临时文件交给 saveFileAsset（登记后即被移走）。
  */
-export async function downloadToTempFile(url: string, destination?: string): Promise<string> {
+export async function downloadToTempFile(
+  url: string,
+  destination?: string,
+  signal?: AbortSignal,
+  redirect?: RequestRedirect,
+  maxBytes?: number
+): Promise<string> {
   // 下载是长传输（数百 MB 级、受服务端出网带宽主导），不能套用控制面的 60s 窗口；
   // 上界独立且更宽（DOWNLOAD_TIMEOUT_MS），但同样必须有界。
-  const res = await fetchUpstream(url, {}, DOWNLOAD_TIMEOUT_MS, '下载成片失败')
+  const res = await fetchUpstream(url, {
+    ...(signal ? { signal } : {}), ...(redirect ? { redirect } : {})
+  }, DOWNLOAD_TIMEOUT_MS, '下载成片失败')
   if (!res.ok || !res.body) {
     throw new GatewayError('DOWNLOAD_FAILED', `下载成片失败：HTTP ${res.status}`)
+  }
+  const limitError = (): GatewayError =>
+    new GatewayError('DOWNLOAD_SIZE_LIMIT', '视频超出媒体库大小限制，未写入项目')
+  if (maxBytes !== undefined && Number(res.headers.get('content-length')) > maxBytes) {
+    await res.body.cancel().catch(() => undefined)
+    throw limitError()
+  }
+  if (maxBytes !== undefined) {
+    // A CDN may serve a generic binary body, but never trust a conflicting MIME.
+    const type = res.headers.get('content-type')?.split(';', 1)[0]?.trim().toLowerCase()
+    if (type && !['video/mp4', 'application/mp4', 'video/x-m4v',
+      'application/octet-stream', 'binary/octet-stream'].includes(type)) {
+      await res.body.cancel().catch(() => undefined)
+      throw new GatewayError('DOWNLOAD_MEDIA_TYPE', '服务器返回的内容不是 MP4 视频')
+    }
   }
   const tmpAbs = destination ?? join(getDataDir(), `tmp-video-${nanoid(10)}.mp4`)
   // 必须用路径流：FileHandle.createWriteStream() 把 fd 交给流之后，pipeline 结束即关闭
@@ -373,7 +420,19 @@ export async function downloadToTempFile(url: string, destination?: string): Pro
   // 运行时两者兼容，这里用双重断言绕过 TS 的不透明类型不匹配。
   const nodeStream = Readable.fromWeb(res.body as unknown as import('stream/web').ReadableStream)
   try {
-    await pipeline(nodeStream, createWriteStream(tmpAbs))
+    if (maxBytes === undefined) await pipeline(nodeStream, createWriteStream(tmpAbs), { signal })
+    else {
+      // Content-Length can be omitted, inaccurate or reflect compressed bytes.
+      let received = 0
+      const bounded = new Transform({
+        transform(chunk: Buffer, _encoding, next) {
+          received += chunk.byteLength
+          if (received > maxBytes) next(limitError())
+          else next(null, chunk)
+        }
+      })
+      await pipeline(nodeStream, bounded, createWriteStream(tmpAbs), { signal })
+    }
   } catch (error) {
     // 中途断流/超时留下的半截 tmp-video-* 必须就地清掉：反复失败不能蚕食数据盘
     await unlink(tmpAbs).catch(() => undefined)
@@ -399,12 +458,15 @@ async function downloadWithRetry(
   url: string,
   taskId: string,
   retryDelays: readonly number[],
-  destination?: string
+  destination?: string,
+  maxBytes?: number
 ): Promise<string> {
   for (let attempt = 0; ; attempt++) {
     try {
-      return await downloadToTempFile(url, destination)
+      return await downloadToTempFile(url, destination, undefined, undefined, maxBytes)
     } catch (error) {
+      if (error instanceof GatewayError &&
+          ['DOWNLOAD_SIZE_LIMIT', 'DOWNLOAD_MEDIA_TYPE'].includes(error.code)) throw error
       const delay = retryDelays[attempt]
       if (delay === undefined) {
         // 成片 URL 是已付费的成果，静默丢弃等于逼用户重投再扣一次费
@@ -428,7 +490,7 @@ export async function finalizeVideo(
   send: Send,
   taskId: string,
   projectId: string,
-  url: string,
+  source: string | NonNullable<UpstreamState['downloadTo']>,
   retryDelays: readonly number[] = DOWNLOAD_RETRY_DELAYS_MS,
   diagnostics?: GatewayDiagnosticsContext
 ): Promise<void> {
@@ -445,7 +507,18 @@ export async function finalizeVideo(
           attributes: { operation: 'video.generate' }
         })
         try {
-          await downloadWithRetry(url, taskId, retryDelays, target)
+          if (typeof source === 'function') await source(target)
+          else if (parseInput(taskId).connection?.specId === 'vidu') {
+            // Do not publish a login/maintenance page, an audio-only MP4, or partial bytes.
+            // Fail before marking the receipt prepared; keep the original upstream ID.
+            try {
+              await downloadWithRetry(source, taskId, retryDelays, target, CLI_VIDEO_LIMIT)
+              await validateCliVideoArtifact(target)
+            } catch {
+              await unlink(target).catch(() => undefined)
+              throw new GatewayError('DOWNLOAD_FAILED', 'Vidu 成片下载或视频校验失败，请续查原任务，勿重复提交')
+            }
+          } else await downloadWithRetry(source, taskId, retryDelays, target)
           emitGatewayEvent('media.download_completed', '成片下载完成', taskDiag, {
             attributes: { operation: 'video.generate' }
           })
@@ -457,13 +530,16 @@ export async function finalizeVideo(
           throw error
         }
       },
-      () => Boolean(parseInput(taskId).cancelRequested || cancelled.has(taskId))
+      () => Boolean(parseInput(taskId).cancelRequested || cancelled.has(taskId)),
+      liveRuns.get(taskId)?.generationStartedAt,
+      liveRuns.get(taskId)?.dispatchedParams
     )
     const stopped = parseInput(taskId).cancelRequested || cancelled.has(taskId)
     updateTask(taskId, {
       status: stopped ? 'unknown' : 'success',
       error: stopped ? UNKNOWN_VIDEO : null
     })
+    if (!stopped) recordVerifiedVideoTiming(taskId, asset)
     emitGatewayEvent('media.persist_completed', '成片已入库', taskDiag, {
       status: 'success',
       attributes: { operation: 'video.generate', mediaId: asset.id, mime: asset.mime }
@@ -790,16 +866,41 @@ async function seedancePoll(p: ProviderConfig, upstreamId: string): Promise<Upst
 
 type BeforeSend = () => Promise<void>
 
-function adaptersFor(p: ProviderConfig): {
+// Resolve only absent values, after strict validation and without changing the stored
+// request identity: a replay must find the same receipt across CLI version changes.
+function withCliVideoDefaults(p: ProviderConfig, input: VideoSubmitInput): VideoSubmitInput {
+  const mode = submittedMode(input)
+  const caps = videoCapabilitiesFor(p.specId, input.modelId, { mode })
+  return {
+    ...input,
+    params: normalizeVideoGenParams(caps, input.params, {
+      framesDetermineRatio: Boolean(caps.frameRatioDerived &&
+        (mode === 'first-frame' || mode === 'first-last-frame'))
+    })
+  }
+}
+
+function adaptersFor(p: ProviderConfig, run?: LiveVideoRun): {
   submit: (p: ProviderConfig, input: VideoSubmitInput, beforeSend?: BeforeSend) => Promise<string>
   poll: (p: ProviderConfig, upstreamId: string) => Promise<UpstreamState>
 } {
-  if (p.specId === 'vidu') return { submit: submitVideoWithVidu, poll: pollVideoWithVidu }
+  const cliInput = (provider: ProviderConfig, input: VideoSubmitInput): VideoSubmitInput => {
+    const sent = withCliVideoDefaults(provider, input)
+    if (run) run.dispatchedParams = sent.params
+    return sent
+  }
+  if (p.specId === 'vidu') return {
+    submit: (provider, input, beforeSend) =>
+      submitVideoWithVidu(provider, cliInput(provider, input), beforeSend),
+    poll: pollVideoWithVidu
+  }
   // 即梦走本机 CLI：提交与查询都是 spawn 子进程，复用同一套 tasks 表、轮询与恢复链路。
   if (p.specId === 'dreamina')
     return {
-      submit: (_provider, input, beforeSend) => submitVideoWithDreamina(input, beforeSend),
-      poll: (_provider, upstreamId) => pollVideoWithDreamina(upstreamId)
+      submit: (provider, input, beforeSend) =>
+        submitVideoWithDreamina(cliInput(provider, input), beforeSend, provider.dreaminaAccountFingerprint),
+      poll: (provider, upstreamId) =>
+        pollVideoWithDreamina(upstreamId, provider.dreaminaAccountFingerprint)
     }
   return p.specId === 'minimax'
     ? { submit: minimaxSubmit, poll: minimaxPoll }
@@ -943,7 +1044,7 @@ function commandFrames(
     !['first-frame', 'first-last-frame', 'reference'].includes(input.mode ?? '') ||
     (input.mode === 'reference'
       ? images.length + videos.length + audios.length < 1 ||
-        images.length > 30 ||
+        images.length > VIDEO_FLOW_MAX_IMAGES ||
         videos.length > VIDEO_FLOW_MAX_REFERENCES ||
         audios.length > VIDEO_FLOW_MAX_REFERENCES ||
         audios.length !== (input.referenceAudioMediaIds?.length ?? 0) ||
@@ -1077,7 +1178,8 @@ export async function submitVideoTask(send: Send, input: VideoSubmitInput): Prom
       const provider = await getProvider(input.providerId)
       if (!provider) throw new GatewayError('PROVIDER_NOT_FOUND', '供应商不存在')
       const caps = videoCapabilitiesFor(provider.specId, input.modelId, {
-        gatewayProxy: isSeedanceGatewayProxy(provider.specId, provider.baseURL)
+        gatewayProxy: isSeedanceGatewayProxy(provider.specId, provider.baseURL),
+        mode: input.mode
       })
       if (
         !caps.modes.includes('reference') ||
@@ -1135,6 +1237,7 @@ export async function submitVideoTask(send: Send, input: VideoSubmitInput): Prom
   if (p.specId !== 'minimax' && p.specId !== 'seedance' && p.specId !== 'dreamina' && p.specId !== 'vidu') {
     throw new GatewayError('WRONG_SPEC', '该供应商不支持视频生成')
   }
+  input = cliVideoInput(p, input)
   // 两重身份：槽位防止跨轮重投，itemRunId 对同一轮的重放（含终态）幂等。
   // 无条目标识的老任务仍占用整个节点；Agent 流程始终按已校验的命令租约处理。
   const iteration = input.flowCommand ? undefined : input.iteration
@@ -1213,7 +1316,7 @@ export async function submitVideoTask(send: Send, input: VideoSubmitInput): Prom
     }
   }
   validateReferenceLimits(p, input)
-  validateVideoCapabilities(p, input)
+  requireVerifiedCliOperation(p, input.modelId, 'video.generate')
   validateReferenceAssets(p, input)
 
   // The existing tasks primary key is the final cross-process submission fence.
@@ -1289,7 +1392,7 @@ async function pollLoop(
   requestDiagnostics?: GatewayDiagnosticsContext
 ): Promise<void> {
   const taskDiag = { ...requestDiagnostics, taskId }
-  const run = { stopped: false }
+  const run = { stopped: false, generationStartedAt: Date.now() }
   liveRuns.set(taskId, run)
   let accepted = false
   try {
@@ -1300,10 +1403,11 @@ async function pollLoop(
       if (!snapshot.connection || snapshot.credentialHash !== credentialHash(provider) ||
           providerDriftMessage(snapshot.connection, provider, taskId))
         throw new GatewayError('PROVIDER_DRIFTED', '供应商连接已变更，未提交视频，请重新确认配置')
+      requireVerifiedCliOperation(provider, input.modelId, 'video.generate')
     }
     const p = await requireLiveProvider(input.providerId)
     checkProvider(p)
-    const { submit, poll } = adaptersFor(p)
+    const { submit, poll } = adaptersFor(p, run)
     const upstreamId = await submitWithBackoff(
       submit,
       p,
@@ -1369,12 +1473,13 @@ async function pollLoop(
           }
         })
       }
-      if (st.status === 'succeeded' && st.url) {
+      const source = st.downloadTo ?? st.url
+      if (st.status === 'succeeded' && source) {
         await finalizeVideo(
           send,
           taskId,
           input.projectId,
-          st.url,
+          source,
           DOWNLOAD_RETRY_DELAYS_MS,
           taskDiag
         )
@@ -1405,7 +1510,16 @@ async function pollLoop(
       'UPSTREAM_AUTH',
       'PROVIDER_NOT_FOUND',
       'PROVIDER_DRIFTED',
+      'MODEL_NOT_VERIFIED',
+      'MEDIA_NOT_FOUND',
       'DREAMINA_CLI_MISSING',
+      'DREAMINA_CLI_VERSION',
+      'DREAMINA_CONCURRENCY_LIMIT',
+      'DREAMINA_COMPLIANCE_REQUIRED',
+      'DREAMINA_ACCOUNT_UNVERIFIED',
+      'DREAMINA_TASK_FAILED',
+      'DREAMINA_MODEL_DISABLED',
+      'DREAMINA_REFERENCE_VIDEO_INVALID',
       'DREAMINA_AUTH_REQUIRED',
       'DREAMINA_REFERENCE_AUDIO_INVALID',
       'INVALID_INPUT',
@@ -1513,6 +1627,7 @@ export function controlVideoTask(
         if (restored) {
           if (!parseInput(taskId).cancelRequested && !cancelled.has(taskId)) {
             updateTask(taskId, { status: 'success', error: null })
+            recordVerifiedVideoTiming(taskId, restored)
             outcome = 'local_asset_verified'
           }
           return getVideoTask(taskId)
@@ -1531,15 +1646,18 @@ export function controlVideoTask(
       // Ark DELETE also removes terminal records; a prior query cannot close that
       // race. Local stop only inspects facts until atomic cancellation is supported.
       if (!opaqueId(state.upstreamTaskId)) return getVideoTask(taskId)
-      let fact: RemoteVideoFact = { state: 'unknown' }
+      let fact: RemoteVideoFact | {
+        state: 'succeeded'
+        downloadTo: NonNullable<UpstreamState['downloadTo']>
+      } = { state: 'unknown' }
       if (provider.specId === 'seedance' && !isSeedanceProxy(provider)) {
         fact = await queryArkTask(provider, state.upstreamTaskId)
       } else if (['minimax', 'vidu', 'dreamina'].includes(provider.specId) || isSeedanceProxy(provider)) {
         // Only the original adapter and frozen endpoint may inspect this receipt. No POST/DELETE.
         const result = await adaptersFor(provider).poll(provider, state.upstreamTaskId)
-        fact = result.status === 'succeeded'
-          ? result.url ? { state: 'succeeded', url: result.url } : { state: 'unknown' }
-          : { state: result.status }
+        if (result.status !== 'succeeded') fact = { state: result.status }
+        else if (result.downloadTo) fact = { state: 'succeeded', downloadTo: result.downloadTo }
+        else if (result.url) fact = { state: 'succeeded', url: result.url }
       }
       outcome = fact.state
       const latest = getDb().prepare('SELECT input FROM tasks WHERE id = ?').get(taskId) as {
@@ -1566,7 +1684,8 @@ export function controlVideoTask(
         !parseInput(taskId).cancelRequested &&
         !cancelled.has(taskId)
       ) {
-        await finalizeVideo(() => {}, taskId, row.project_id, fact.url, [], mediaDiagnostics)
+        const source = 'downloadTo' in fact ? fact.downloadTo : fact.url
+        await finalizeVideo(() => {}, taskId, row.project_id, source, [], mediaDiagnostics)
       }
       if (
         (fact.state === 'queued' || fact.state === 'running') &&
@@ -1690,12 +1809,13 @@ async function resumeLoop(
         throw new GatewayError('TASK_OUTCOME_UNKNOWN', UNKNOWN_VIDEO)
       const st = await pollUpstream(poll, p, connection, upstreamId, pollFailures)
       if (run.stopped) return
-      if (st.status === 'succeeded' && st.url) {
+      const source = st.downloadTo ?? st.url
+      if (st.status === 'succeeded' && source) {
         await finalizeVideo(
           send,
           row.id,
           row.project_id,
-          st.url,
+          source,
           DOWNLOAD_RETRY_DELAYS_MS,
           resumeDiag
         )

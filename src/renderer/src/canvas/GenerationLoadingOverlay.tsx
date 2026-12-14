@@ -13,8 +13,9 @@ interface GenerationLoadingOverlayProps {
 
 function formatRemainingTime(milliseconds: number): string {
   if (milliseconds >= 60_000) {
-    const minutes = Math.floor(milliseconds / 60_000)
-    const seconds = Math.ceil((milliseconds % 60_000) / 1000)
+    const totalSeconds = Math.ceil(milliseconds / 1000)
+    const minutes = Math.floor(totalSeconds / 60)
+    const seconds = totalSeconds % 60
     return seconds ? `${minutes}分${seconds}秒` : `${minutes}分钟`
   }
   return `${Math.max(0, milliseconds / 1000).toFixed(1)}s`
@@ -31,7 +32,7 @@ export function GenerationLoadingOverlay({
   const normalizedProgress = progress === undefined ? undefined : Math.max(0, Math.min(99, Math.floor(progress)))
   const estimateLabel = waiting
     ? '等待开始'
-    : remainingMs !== undefined && remainingMs < 0
+    : remainingMs !== undefined && remainingMs <= 0
       ? '已超出预估'
       : remainingMs === undefined ? '' : formatRemainingTime(remainingMs)
 
@@ -65,7 +66,7 @@ export function GenerationLoadingOverlay({
             <span>预计进度 <b>{normalizedProgress}%</b></span>
             {remainingMs !== undefined && <span className="generation-loading-eta">
               <Icon name="reset" size={13} />
-              {!waiting && remainingMs >= 0 && <span>预估剩余</span>}
+              {!waiting && remainingMs > 0 && <span>预估剩余</span>}
               <b>{estimateLabel}</b>
             </span>}
           </div>

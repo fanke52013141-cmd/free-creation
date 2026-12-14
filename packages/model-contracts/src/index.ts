@@ -72,6 +72,7 @@ export const ConnectionProtocolSchema = z.enum([
   'openrouter',
   'toapis',
   'vidu-cli',
+  'dreamina-cli',
   'custom'
 ])
 export type ConnectionProtocol = z.infer<typeof ConnectionProtocolSchema>

@@ -7,6 +7,7 @@ import { featureKeyOf, modelKeyOf, resolveFeatureOption } from '../models'
 import {
   mergedPrompt,
   parseVideoGen,
+  videoConfigIssue,
   promptBundleText,
   waitForVideo
 } from '../helpers'
@@ -17,7 +18,7 @@ import {
   normalizeVideoGenParams,
   videoCapabilitiesFor,
   videoCapabilityIssues,
-  resolveVideoMode,
+  resolveVideoNodeMode,
   videoRatioIsDerivedByFrames
 } from '@shared/video-capabilities'
 
@@ -25,18 +26,26 @@ import {
  * 图片和视频编号分别按各自输入端口的连接顺序解析，从 1 开始。
  * 提交前将有效编号转换成面向模型的参考素材描述，无效编号保留原文。
  */
-export function resolveVideoPromptReferences(prompt: string, imageCount: number, videoCount = 0): string {
-  return prompt.replace(/@(图片|图|视频)\s*(\d{1,3})(?!\d)/g, (token, type: string, digits: string) => {
-    const n = Number(digits)
-    const video = type === '视频'
-    if (n < 1 || n > (video ? videoCount : imageCount)) return token
-    return video ? `第${n}段参考视频` : `第${n}张参考图`
-  })
+export function resolveVideoPromptReferences(
+  prompt: string,
+  imageCount: number,
+  videoCount = 0
+): string {
+  return prompt.replace(
+    /@(图片|图|视频)\s*(\d{1,3})(?!\d)/g,
+    (token, type: string, digits: string) => {
+      const n = Number(digits)
+      const video = type === '视频'
+      if (n < 1 || n > (video ? videoCount : imageCount)) return token
+      return video ? `第${n}段参考视频` : `第${n}张参考图`
+    }
+  )
 }
 
 export const videoExecutor = async (ctx: NodeExecutionContext): Promise<NodeExecutionResult> => {
   if (ctx.signal.cancelled) return { status: 'skipped', reason: '已取消' }
-  const data = parseVideoGen(readNodeConfig(ctx.shape))
+  const rawConfig = readNodeConfig(ctx.shape)
+  const data = parseVideoGen(rawConfig)
   const option = await resolveFeatureOption(
     ctx.gateway,
     ctx.providers,
@@ -45,7 +54,13 @@ export const videoExecutor = async (ctx: NodeExecutionContext): Promise<NodeExec
     modelKeyOf(data)
   )
   if (ctx.signal.cancelled) return { status: 'skipped', reason: '已取消' }
-  if (!option) return { status: 'skipped', reason: data.modelKey ? '所选视频模型不可用或未验证，请重新选择' : '功能 video.generate 尚未绑定已验证视频模型' }
+  if (!option)
+    return {
+      status: 'skipped',
+      reason: data.modelKey
+        ? '所选视频模型不可用或未验证，请重新选择'
+        : '功能 video.generate 尚未绑定已验证视频模型'
+    }
   const bundlePrompt = promptBundleText(inputJson(ctx.inputs, 'in-prompt')[0])
   const merged = mergedPrompt(
     ctx.shape.props.text,
@@ -58,19 +73,27 @@ export const videoExecutor = async (ctx: NodeExecutionContext): Promise<NodeExec
   const motionReferences = inputMedia(ctx.inputs, 'in-reference-video', 'video')
   const prompt = resolveVideoPromptReferences(merged, images.length, motionReferences.length)
   const audioReferences = inputMedia(ctx.inputs, 'in-reference-audio', 'audio')
-  const capabilities = videoCapabilitiesFor(option.provider.specId, option.model.id, {
-    gatewayProxy: isSeedanceGatewayProxy(option.provider.specId, option.provider.baseURL)
-  })
-  // 不支持 seed 时必须在归一化删字段之前拒绝；支持时才由 normalize 保留并提交。
-  if (typeof data.params.seed === 'number' && !capabilities.supportsSeed)
-    return { status: 'skipped', reason: '当前模型不支持种子参数' }
-  const { mode } = resolveVideoMode(capabilities, {
+  const { specId, baseURL } = option.provider
+  const cli = specId === 'vidu' || specId === 'dreamina'
+  const gatewayProxy = isSeedanceGatewayProxy(specId, baseURL)
+  const base = videoCapabilitiesFor(specId, option.model.id, { gatewayProxy })
+  const state = {
     mode: data.mode,
     imageCount: images.length,
     referenceVideoCount: motionReferences.length,
     referenceAudioCount: audioReferences.length
-  })
+  }
+  const configIssue = cli && videoConfigIssue(rawConfig, data)
+  if (configIssue) return { status: 'skipped', reason: configIssue }
+  const resolved = resolveVideoNodeMode(base, state)
+  if (resolved.issue) return { status: 'skipped', reason: resolved.issue }
+  const mode = resolved.mode
   if (!mode) return { status: 'skipped', reason: '当前模型不支持已连接的参考素材组合' }
+  const capabilities = videoCapabilitiesFor(specId, option.model.id, { gatewayProxy, mode })
+  if (data.params.duration === -1 && !capabilities.durations.includes(-1))
+    return { status: 'skipped', reason: '当前模型不支持自动时长' }
+  if (typeof data.params.seed === 'number' && !capabilities.supportsSeed)
+    return { status: 'skipped', reason: '当前模型不支持种子参数' }
   const firstFrame = mode === 'first-frame' || mode === 'first-last-frame' ? images[0] : undefined
   const lastFrame = mode === 'first-last-frame' ? images[1] : undefined
   const referenceImages = mode === 'reference' ? images : []
@@ -84,7 +107,8 @@ export const videoExecutor = async (ctx: NodeExecutionContext): Promise<NodeExec
   if (!prompt.trim()) return { status: 'skipped', reason: '无提示词' }
   const inputIssues = videoCapabilityIssues(capabilities, {
     prompt,
-    params,
+    // Explicit CLI arguments are checked before normalization can change cost/intent.
+    params: cli ? data.params : params,
     mode,
     hasFirstFrame: Boolean(firstFrame),
     hasLastFrame: Boolean(lastFrame),
@@ -124,7 +148,9 @@ export const videoExecutor = async (ctx: NodeExecutionContext): Promise<NodeExec
     if (ctx.signal.cancelled) {
       // 提交已成功而取消先到：远端任务必须补偿取消，否则主进程轮询独立继续，
       // 任务会完成入库并计费，而节点已被标为 skipped（R-01）。
-      void ctx.gateway.videoCancel(submitted.data.taskId, ctx.diagnostics?.traceId).catch(() => undefined)
+      void ctx.gateway
+        .videoCancel(submitted.data.taskId, ctx.diagnostics?.traceId)
+        .catch(() => undefined)
       return { status: 'skipped', reason: '已取消' }
     }
     // 任务号持久化到节点 meta：退出项目/返回首页后主进程仍会继续轮询，

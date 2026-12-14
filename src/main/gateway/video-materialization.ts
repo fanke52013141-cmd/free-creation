@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import { createReadStream } from 'node:fs'
 import { mkdir, rename, stat } from 'node:fs/promises'
 import { join } from 'node:path'
-import type { MediaAsset } from '../../shared/types'
+import type { MediaAsset, VideoGenParams } from '../../shared/types'
 import { getDataDir, getDb } from '../store/db'
 import { emitGatewayEvent } from '../diagnostics/gateway-events'
 import type { GatewayDiagnosticsContext } from '../../shared/contracts'
@@ -13,6 +13,13 @@ interface Receipt {
   version: 1
   identity: string
   phase: 'reserved' | 'prepared' | 'committed'
+  /** Only an uninterrupted original request can supply this, not a restart/reconcile. */
+  timing?: {
+    durationMs: number
+    recordedAt: number
+    resolution?: string
+    targetDurationSec?: number
+  }
   digest?: string
   size?: number
 }
@@ -239,7 +246,9 @@ export function materializeVideoAsset(
   taskId: string,
   projectId: string,
   download: (target: string) => Promise<void>,
-  shouldStop: () => boolean = () => false
+  shouldStop: () => boolean = () => false,
+  generationStartedAt?: number,
+  dispatchedParams?: VideoGenParams
 ): Promise<MediaAsset> {
   const key = JSON.stringify([projectId, taskId])
   const pending = active.get(key)
@@ -270,7 +279,27 @@ export function materializeVideoAsset(
       const latest = task(taskId, projectId)
       lock.assertOwned()
       if (identity(latest) !== value.identity) return fail()
-      const prepared: Receipt = { ...value, phase: 'prepared', ...found }
+      const recordedAt = Date.now()
+      const stopped = shouldStop()
+      const prepared: Receipt = {
+        ...value,
+        phase: 'prepared',
+        ...found,
+        ...(generationStartedAt !== undefined && !stopped
+          ? {
+              timing: {
+                recordedAt,
+                durationMs: recordedAt - generationStartedAt,
+                ...(dispatchedParams?.resolution
+                  ? { resolution: dispatchedParams.resolution }
+                  : {}),
+                ...(dispatchedParams?.duration && dispatchedParams.duration > 0
+                  ? { targetDurationSec: dispatchedParams.duration }
+                  : {})
+              }
+            }
+          : {})
+      }
       getDb()
         .prepare('UPDATE tasks SET output=? WHERE id=? AND project_id=?')
         .run(
@@ -278,7 +307,7 @@ export function materializeVideoAsset(
           taskId,
           projectId
         )
-      if (shouldStop()) throw new Error('VIDEO_MATERIALIZATION_STOPPED')
+      if (stopped) throw new Error('VIDEO_MATERIALIZATION_STOPPED')
       return await commit(taskId, projectId, prepared, lock)
     } finally {
       lock.release()

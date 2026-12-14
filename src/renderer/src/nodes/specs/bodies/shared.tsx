@@ -121,10 +121,12 @@ export function pickImportedAsset(options: {
 
 // 节点内模型选择下拉（按模态过滤全部供应商的模型）
 export function ModelSelect({
+  ariaLabel,
   value,
   options,
   onChange
 }: {
+  ariaLabel?: string
   value: string
   options: ReturnType<typeof modelsByModality>
   onChange: (key: string) => void
@@ -143,6 +145,7 @@ export function ModelSelect({
   return (
     <AppSelect
       className="gen-select"
+      aria-label={ariaLabel}
       value={value}
       title={current ? current.provider.name : undefined}
       onPointerDown={(e) => stopEventPropagation(e)}

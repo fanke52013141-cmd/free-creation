@@ -9,10 +9,18 @@
 | 节点流的创建、失败、等待、子任务撤销 | `main/ipc/composite.ipc` 只在 SQLite 真正更新时发 `composite.run.*`；失败阶段、code、节点/内部端口/公开端口按实际记录投影。等待只记 stepKey，撤销只关联所属的子运行；未知回执仍查原运行号和 SQLite，不由日志重派发 | [运行事件脱敏](../test/composite-diagnostics.test.ts)、[回执和恢复](../test/composite-receipt-recovery.test.ts)、[派发与父链](../test/composite-dispatch-regression.test.ts)。没有证明真实供应商取消或费用 |
 | Agent Flow 命令、继续与拒绝 | `agent.access.*` 跟踪外部操作，`agent.human_decision.rejected` 跟踪未生效的人工决定，流程及节点分别负责自己的开始/终态。许可证/确认/不足条件不应触发副作用；命令与项目归属核对不能由 UI 使用的普通运行 ID 替代 | [命令账本](../test/agent-flow-command-ledger.test.ts)、[协调器](../test/agent-flow-coordinator.test.ts)、[人工作业脱敏](../test/human-decision-diagnostics.test.ts)。传输受阻或没有原生确认的测试不算真实桌面授权 |
 | 项目保存、导入与回滚 | 项目版本、磁盘文件、操作日志和 SQLite 组合核对；保存冲突与写入失败分开记录。导入导出和资源库只允许登记的 ID/阶段/数量，禁止文件内容、凭据和原始路径 | [保存失败](../test/project-save-storage-failure.test.ts)、[进程中断](../test/project-save-crash-recovery.test.ts)、[资产包诊断](../test/observability/library-transfer-diagnostics.test.ts)。不证明物理掉电或跨介质原子性 |
+| 本机生成耗时与预计进度 | GUI、CLI/MCP 节点运行复用 `node.started`、各节点唯一终态和现有 `model.request.*`、`media.persist_*`、`task.control.*`、`skill.execution.*`。按 trace、执行实例、原任务和素材回执核对失败/取消/恢复；本机耗时是成功样本，不是事件或计费凭证。不增加频繁进度事件、业务动作、授权、外部 Schema 或重试。统计 IPC 超时/拒写只影响下次估算，不改变原结果 | [实现口径](./IMAGE_GENERATION_PROGRESS_PLAN.md)、[匿名样本与恢复](../test/generation-timing-routing.test.ts)、[执行器事件](../test/observability/executor-events.test.ts)、[浏览器进度层](../scripts/test-browser-generation-timing.cjs)。只存允许字段、计数及匿名去重键，不保存正文、凭据、原始媒体 ID、路径或 URL；离线间隔不倒推。外部客户端、付费模型和安装包没有在本专项实测 |
 | 诊断包和退出 | 独立诊断队列、轮转与退出去尾；只导出所选范围及覆盖、截断状态。事件 ACK 不等于诊断文件已落盘 | [诊断存储](../test/observability/diagnostics-storage.test.ts)、[退出](../test/observability/renderer-shutdown.test.ts)、[环境标识](../test/observability/bundle-environment.test.ts)。磁盘拒写和末尾丢失不补造记录 |
 
 单用户环境的复跑必须使用独立数据根与合成凭据；真实模型、授权设备、安装包、原生 IPC 等未跑场景另记，不用静态门禁或历史成功替代。压缩包、事件文本及允许字段也须在分享前实际检查。以下各条属于具体批次的验证记录。
 
+
+## 2026-12-14：Vidu／即梦 CLI 模型能力、真实产物与验证幂等
+
+- 适用范围：图片生成、编辑、视频生成与各模式、模型目录发现/连接/验证、供应商命令及原任务查询、下载和项目媒体落库。GUI、Free Creation CLI/MCP 复用现有操作入口和共享执行器，不新增独立执行入口。
+- 复用原有 `node.*`、`workflow.*`、`model.request.*`、`task.*`、`media.download_*`、`media.persist_*` 及 `agent.access.*` 关联。CLI 请求仍有明确提交前拒绝、受理未知和原单恢复区别；正式文件校验/落库失败不能声明成功。发现/登录状态探测不等于付费模型验证。连接和账号变化清除关联证明；并发同键验证避免重复付费请求。
+- 只记录既有允许列表的关联 ID、稳定 code/phase 与结果状态；供应商命令行、stdio 原文、提示词、账号凭据、签名 URL、真实路径及媒体字节不写诊断。失败清理受控暂存文件，不能删除旧成果或重发已接受的任务。已有事件负责唯一终态，日志失败不改变业务结果。
+- 模型与限制的第一方证据：[Vidu CLI 参数](VIDU_CLI_PARAMETERS.md)、[即梦 CLI 参数](DREAMINA_CLI_PARAMETERS.md)。隔离本地测试涵盖真实 CLI 的 Vidu 环回、模拟即梦 CLI、FFmpeg/FFprobe 与 SQLite，正常生成以及 HTML、损坏文件、纯音轨、不支持参数、原单下载失败/恢复和错误账号均有专项负例。真实供应商任务、实际账号权限、真实扣费及安装/发布未在本次验收范围内；详见[接入交付记录](local-agent-access/77-cli-media-models-2026-12-14.md)。
 
 ## 2026-12-13：独立验收、工作台反馈与离线资源
 
@@ -1458,3 +1466,9 @@ GUI 节点流面板条目卡片移除「运行」按钮（运行走画布既有�
 - 本地 Agent Windows ACL 回归将权限检查与未授权/过期实例的实际业务拒绝分开核对；所有者、明确 DACL、继承、SID、完全控制与 Allow 均须实证，错误仅报告受控阶段，不输出连接描述文件、SID、原始 PowerShell 输出或令牌。仅修改测试核对方式不更改产品权限策略。
 - 固定资产的桌面交互夹具使用能够等待回执的原生浏览器输入，以真实点击、拖动、双击及 Esc 的命中和状态为准；夹具不得降低指针、位移、重开、持久化或请求幂等断言。浏览器/隔离数据库证据不冒充 Windows 原生回归；线上 CI 仍应核实完整门禁。
 - 视频任务的原提交诊断身份通过任务输入保存最小受控 `submissionTrace`（traceId/spanId/requestId），下载、入库及原任务恢复沿其上下文；核对/停止操作仍使用该次真实控制调用的 trace。旧任务缺少原提交身份时显式关联缺失，不捏造原请求或补写历史终态。已收件、下载、入库状态及原任务防重逻辑不变；相同回执不会因诊断修复新发供应商请求。
+
+### 本机媒体 CLI 的同目标付费验证准入
+
+- GUI、CLI、MCP 的 `model.validate` 共用 SQLite 验证占用，以连接、原供应商模型 ID、操作为键。重复进入仅返回正在验证，不建立新供应商请求或记录新的验证成败；不同连接或操作互不占用。改写/重建本地配置不会释放活进程的占用，也不会使旧验证覆盖新的事实。
+- 确认执行归属与配置后才会提交一次；受理时复用 `model.request.accepted`，验证台账仅留不透明原任务 ID 和受控状态供核对。不记录锁令牌、凭据、素材、提示词、签名链接或响应正文。已受理后的停止等待/产物失败不自动重发，保留原 ID 核对；确认原进程已退出后方可收回遗留占用，且不会自动发起付费验证。
+- 开发证据：`test/cli-validation-admission.test.ts` 两个独立 SQLite WAL 连接与合成上游，验证同键只提交一次、不同键独立、配置漂移、取消与原单回执保留；`test/provider-validation-regression.test.ts` 核对 HTTP 验证原有并发与版本行为。未连接或扣费于真实供应商。

@@ -1,5 +1,7 @@
 import { loadImage } from '@napi-rs/canvas'
 import { opaqueId } from './protocol-ids'
+import type { ImageGifPreset, ImageOutputFormat } from '../../shared/image-capabilities'
+import { VIDU_DEFAULT_GIF_PRESET } from '../../shared/vidu-models'
 
 export const MAX_IMAGE_BYTES = 64 * 1024 * 1024
 const EXTENSIONS: Record<string, string> = {
@@ -131,4 +133,51 @@ export async function decodeImageDataUrl(url: string): ReturnType<typeof verifie
   const match = /^data:(image\/[a-z0-9.+-]+);base64,([a-z0-9+/]+={0,2})$/i.exec(url)
   if (!match) throw new Error('返回的图片 data URL 无法解析')
   return verifiedImage(Buffer.from(match[2], 'base64'), match[1])
+}
+
+/** The image decoder validates raster data but decodes only the first GIF frame.
+ * Walk frame descriptors and length-prefixed subblocks (not byte-pattern matches)
+ * so neither a static preview nor the wrong paid preset counts as success. */
+export function assertImageOutput(
+  image: { buf: Buffer; mime: string; ext: string },
+  format?: ImageOutputFormat,
+  preset: ImageGifPreset = VIDU_DEFAULT_GIF_PRESET
+): void {
+  if (!format) return
+  if (image.mime !== 'image/' + format || image.ext !== '.' + format)
+    throw new Error('生成图片与指定的输出格式不一致，未入库')
+  if (format !== 'gif') return
+  const { buf } = image
+  const [width, height, frames] = preset.split(/[x_]/).map(Number)
+  const invalid = (): never => { throw new Error('GIF 画幅或帧数与指定规格不一致，未入库') }
+  if (buf.length < 14 || buf.readUInt16LE(6) !== width || buf.readUInt16LE(8) !== height)
+    invalid()
+  const palette = (packed: number): number => packed & 0x80 ? 3 * (2 << (packed & 7)) : 0
+  let offset = 13 + palette(buf[10])
+  let count = 0
+  while (offset < buf.length) {
+    const block = buf[offset++]
+    if (block === 0x3b) {
+      if (count !== frames || offset !== buf.length) invalid()
+      return
+    }
+    if (block === 0x21) {
+      offset++ // Extension label
+    } else if (block === 0x2c) {
+      if (++count > frames || offset + 10 >= buf.length) invalid()
+      const w = buf.readUInt16LE(offset + 4)
+      const h = buf.readUInt16LE(offset + 6)
+      if (!w || !h || buf.readUInt16LE(offset) + w > width ||
+          buf.readUInt16LE(offset + 2) + h > height) invalid()
+      offset += 9 + palette(buf[offset + 8])
+      if (buf[offset] < 2 || buf[offset] > 8 || !buf[offset + 1]) invalid()
+      offset++ // LZW minimum code size
+    } else invalid()
+    while (offset < buf.length) {
+      const size = buf[offset++]
+      if (!size) break
+      offset += size
+    }
+  }
+  invalid()
 }

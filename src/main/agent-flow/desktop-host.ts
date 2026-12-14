@@ -22,6 +22,7 @@ import { FlowSkillStore, BUILTIN_FLOW_SKILLS } from './skill-store'
 import { BUILTIN_CONTENT_SKILLS } from '../../shared/skill-agent'
 import { FlowTaskStore, agentThread, type AgentTaskRecord } from './task-store'
 import { FlowAssetStore } from './asset-store'
+import { admittedVideoFlowInputs } from './video-input-policy'
 import { assertFlowMediaInputLimit } from './image-assets'
 import { agentReplyOutputProjection } from '../../shared/agent-flow/agent-outputs'
 import { createAgentRuntime, type AgentRuntime, type AgentModelPort } from './runtime'
@@ -32,7 +33,6 @@ import { getProvider } from '../gateway/providers.repo'
 import { stopAgentVideos } from './video-tasks'
 import { controlVideoTask } from '../gateway/video'
 import {
-  videoFlowInputsValid,
   videoFlowAssetValid,
   imageGenFlowInputsValid,
   imageGenFlowConfigValid,
@@ -385,30 +385,25 @@ export class FlowAgentDesktopHost {
           .filter((edge) => edge.to.portId === targetPortId)
           .map((edge) => freeze(edge.from, `task:${raw.requestId}:${versions.size}`))
       }))
+      const targetProps = (
+        file.tldrawSnapshot as { store: Record<string, { props: { config: string; text: string } }> }
+      ).store[nodeId]?.props
       let targetConfig: unknown = {}
       try {
-        targetConfig = JSON.parse(
-          String(
-            (file.tldrawSnapshot as { store: Record<string, { props: { config: string } }> }).store[
-              nodeId
-            ].props.config || '{}'
-          )
-        )
+        if (!targetProps) throw new Error('missing target props')
+        targetConfig = JSON.parse(String(targetProps.config || '{}'))
       } catch {
         throw new AgentRuntimeError('AGENT_INPUT_INVALID', 'admission')
       }
       if (
         node.type === 'video' &&
-        !videoFlowInputsValid(
-          JSON.parse(
-            String(
-              (file.tldrawSnapshot as { store: Record<string, { props: { config: string } }> })
-                .store[nodeId].props.config || '{}'
-            )
-          ).mode,
+        !admittedVideoFlowInputs(
+          this.db,
+          targetConfig,
+          targetProps.text || '',
           inputs.map((input) => ({
             targetPortId: input.targetPortId,
-            kinds: this.assets.resolveInputs(raw.projectId, input.assets).map((version) => {
+            values: this.assets.resolveInputs(raw.projectId, input.assets).map((version) => {
               if (!videoFlowAssetValid(input.targetPortId, version.value))
                 throw new AgentRuntimeError('AGENT_INPUT_TYPE_INVALID', 'admission')
               if (
@@ -423,7 +418,7 @@ export class FlowAgentDesktopHost {
                 (version.value.kind === 'video' || version.value.kind === 'audio')
               )
                 assertFlowMediaInputLimit(this.db, version.value)
-              return version.value.kind
+              return version.value
             })
           }))
         )

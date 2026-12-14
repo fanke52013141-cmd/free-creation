@@ -4,12 +4,16 @@
 // 走同一份代码：同一端点绑定校验（密钥来源必须与目标 URL 一致）、同一错误文案、
 // 同一诊断事件。IPC 与 agent-access 都调用这里，不各写一份。
 import { emitGatewayEvent } from '../diagnostics/gateway-events'
+import type { Capability } from '@free-creation/model-contracts'
+import { cliMediaCapabilities, cliMediaCatalog, isCliMediaProtocol } from '../../shared/cli-media-catalog'
 import { newTraceId } from '../../shared/observability'
 import type { SqliteModelHost } from './sqlite-model-host'
 
 export interface DiscoveredModelSummary {
   id: string
   name: string
+  modality?: 'image' | 'video'
+  capabilities?: Capability[]
 }
 
 /** 支持统一 `/models` 列表接口的协议。 */
@@ -25,7 +29,7 @@ export const DISCOVERABLE_PROTOCOLS = [
  * 拉取某连接的可用模型列表。
  *
  * 行为与 GUI 完全一致：
- * - `vidu-cli` 返回固定的两档版本（本地 CLI 没有 /models）；
+ * - 本机 CLI 返回当前版本支持的命令清单，不探测账号、不代表已验证；
  * - 其余协议必须允许且有密钥；密钥经 `readSecretForRequest(connectionId, modelsUrl)`
  *   取得（P2 端点绑定：目标来源必须与密钥绑定来源一致才释放凭据）；
  * - 失败写 `model.discovery.failed` 诊断事件并抛带 HTTP 状态的错误。
@@ -37,11 +41,10 @@ export async function discoverConnectionModels(
   if (!connectionId) throw new Error('连接 ID 不能为空')
   const connection = await host.getConnection(connectionId)
   if (!connection) throw new Error('连接不存在')
-  if (connection.protocol === 'vidu-cli') {
-    return [
-      { id: '3.4', name: 'Vidu Q4（图片参考生视频）' },
-      { id: '3.2', name: 'Vidu Q3（文生/首帧/首尾帧/参考生视频）' }
-    ]
+  if (isCliMediaProtocol(connection.protocol)) {
+    return cliMediaCatalog(connection.protocol).map((entry) => ({
+      id: entry.id, name: entry.name, modality: entry.modality, capabilities: cliMediaCapabilities(entry)
+    }))
   }
   if (!(DISCOVERABLE_PROTOCOLS as readonly string[]).includes(connection.protocol)) {
     throw new Error('此协议未提供统一的模型列表接口；请手动添加模型 ID')

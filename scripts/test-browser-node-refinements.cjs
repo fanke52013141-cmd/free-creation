@@ -1,6 +1,7 @@
 /* eslint-disable @typescript-eslint/no-require-imports, @typescript-eslint/explicit-function-return-type */
 const { launchQaBrowser } = require('./qa-browser.cjs')
 const assert = require('node:assert/strict')
+const { qaOutputPath } = require('./qa-output.cjs')
 ;(async () => {
   const browser = await launchQaBrowser()
   const page = await browser.newPage({ viewport: { width: 1500, height: 1100 } })
@@ -30,16 +31,24 @@ const assert = require('node:assert/strict')
       }
       await window.api.gateway.saveProvider({
         name:'QA Vidu',specId:'vidu',baseURL:'https://example.com',apiKey:'fixture',
-        models:[{id:'3.2',modality:'video'}]
+        models:[{id:'3.4',modality:'video',operations:['video.generate']}]
       })
+      await (await import('/src/stores/gateway.ts')).useGatewayStore.getState().load(true)
       const providers=await window.api.gateway.listProviders()
       const provider=providers.data.find(p=>p.specId==='vidu')
       const model=provider.models.find(m=>m.modality==='video')
       editor.updateShape({id:'shape:qa-video',type:'node-card',props:{config:JSON.stringify({providerKey:provider.id,modelKey:provider.id+'::'+model.id,mode:'first-frame',params:{ratio:'16:9',duration:1,resolution:'1080p'}})}})
     })
     const modeNotice = page.getByText('视频模式自动调整为', { exact: false })
-    await modeNotice.first().waitFor()
-    assert.equal(await modeNotice.count(), 1)
+    const videoCard = page.locator('[data-node-id="shape:qa-video"]')
+    await videoCard.locator('.generation-input-note[data-issue]').waitFor()
+    assert.equal(await modeNotice.count(), 0, '未接首帧时不能擅自改写为文生视频')
+    assert.equal(await videoCard.getByLabel('生成模式', { exact: true }).innerText(), '首尾帧')
+    assert.ok(await videoCard.getByRole('button',{name:'生成视频',exact:true}).isDisabled())
+    assert.equal(await page.evaluate(async () => {
+      const editor=(await import('/src/stores/editor.ts')).useEditorStore.getState().editor
+      return JSON.parse(editor.getShape('shape:qa-video').props.config).mode
+    }), 'first-frame', '原始单帧意图必须保留')
     const image=page.locator('[data-node-id="shape:qa-image"]')
     assert.equal(await image.getByRole('button',{name:'复制文件路径',exact:true}).count(),0)
     assert.equal(await image.locator('.port-core').first().evaluate(n=>Number.parseFloat(getComputedStyle(n).width)),12)
@@ -53,7 +62,7 @@ const assert = require('node:assert/strict')
       return {delta:Math.abs((summary.top+summary.bottom-body.top-body.bottom)/2),buttons}
     })
     assert.equal(await page.locator('.video-gen-prompt').evaluate(n=>getComputedStyle(n).borderColor),'rgb(37, 43, 54)')
-    await page.screenshot({path:'qa/node-refinements-before.png'})
+    await page.screenshot({path:qaOutputPath('qa/node-refinements-before.png')})
     assert.ok(alignment.delta<12,JSON.stringify(alignment))
     assert.ok(Math.abs(alignment.buttons[0]-alignment.buttons[1])<1)
     await website.getByRole('button',{name:'修改网址',exact:true}).click()
@@ -95,11 +104,15 @@ const assert = require('node:assert/strict')
     const firstAngle=await image.locator('.node-selection-beam').evaluate(n=>getComputedStyle(n).getPropertyValue('--node-beam-angle'))
     await page.waitForTimeout(180)
     assert.notEqual(await image.locator('.node-selection-beam').evaluate(n=>getComputedStyle(n).getPropertyValue('--node-beam-angle')),firstAngle)
-    await page.screenshot({path:'qa/node-refinements.png'})
-    const select=page.locator('[data-node-id="shape:qa-video"] .app-select-trigger').filter({hasText:/^4s?$/})
+    await page.screenshot({path:qaOutputPath('qa/node-refinements.png')})
+    const select=videoCard.getByLabel('视频时长', { exact: true })
+    // Q4 多参考可从 1 秒开始，首帧的最小时长是 3 秒。加载旧项目只提示，不回写。
+    assert.equal(await select.innerText(), '3 秒')
     await select.click()
     assert.equal(await page.locator('.app-select-content').getAttribute('data-side'),'bottom')
-    assert.equal(await page.getByRole('option',{name:'1s',exact:true}).count(),0)
+    assert.equal(await page.getByRole('option',{name:'1 秒',exact:true}).count(),0)
+    assert.equal(await page.getByRole('option',{name:'3 秒',exact:true}).count(),1)
+    assert.equal(await page.getByRole('option',{name:'16 秒',exact:true}).count(),1)
     await select.click()
     assert.equal(await page.locator('.app-select-content').count(),0)
     const groupedPlacement=await page.evaluate(async()=>{

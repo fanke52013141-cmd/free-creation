@@ -22,7 +22,7 @@ export const PROVIDER_ADMIN_OPERATIONS = {
     destructive: false,
     cost: 'none',
     description:
-      '新建或更新供应商连接（与 GUI 设置页同一 saveProvider）：id 缺省=新建；更新时 apiKey 留空表示保留已保存密钥；回执只给 id/名称/协议/模型数/是否有密钥，**不回显密钥**',
+      '新建或更新供应商连接（与 GUI 设置页同一 saveProvider）：id 缺省=新建；更新时 apiKey 留空表示保留已保存密钥；本机 CLI 的 specId 为 vidu 或 dreamina，即梦 baseUrl 用 https://jimeng.jianying.com 且不传 API Key。回执**不回显密钥**，保存不等于能力验证',
     input: z
       .object({
         id: identifier.optional(),
