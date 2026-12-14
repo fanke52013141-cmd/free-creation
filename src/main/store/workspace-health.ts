@@ -18,6 +18,20 @@ export interface WorkspaceHealthInput {
   now?: number
 }
 
+/** 异步初始化可能在退出开始后才结束。调度与执行时都检查退出状态和原数据库连接。 */
+export function scheduleWorkspaceMaintenance(
+  database: { readonly open: boolean },
+  isQuitting: () => boolean,
+  run: () => void
+): (() => void) | undefined {
+  if (isQuitting() || !database.open) return
+  const timer = setTimeout(() => {
+    if (isQuitting() || !database.open) return
+    run()
+  }, 2000)
+  return () => clearTimeout(timer)
+}
+
 /** Startup scan lifecycle; never log paths or names from the recovery report. */
 export function checkWorkspaceHealth(input: WorkspaceHealthInput): WorkspaceHealthReport {
   const context = { traceId: newTraceId(), spanId: newSpanId() }

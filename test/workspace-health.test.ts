@@ -1,9 +1,11 @@
 import { mkdtempSync, mkdirSync, existsSync, utimesSync, writeFileSync, rmSync } from 'fs'
 import { join, resolve, basename } from 'path'
 import { tmpdir } from 'os'
-import { describe, expect, it, afterEach } from 'vitest'
+import Database from 'better-sqlite3'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   reconcileWorkspace,
+  scheduleWorkspaceMaintenance,
   sweepStaleVideoTempFiles,
   checkWorkspaceHealth
 } from '../src/main/store/workspace-health'
@@ -23,6 +25,82 @@ afterEach(() => {
       throw new Error('HEALTH_CLEANUP_REJECTED')
     rmSync(dir, { recursive: true, force: true })
   }
+})
+
+describe('deferred workspace maintenance during desktop shutdown', () => {
+  let database: Database.Database
+  let quitting: boolean
+  let scans: unknown[]
+
+  beforeEach(() => {
+    vi.useFakeTimers()
+    database = new Database(':memory:')
+    database.exec(
+      "CREATE TABLE projects(id TEXT, deleted INTEGER); INSERT INTO projects VALUES ('live', 0)"
+    )
+    quitting = false
+    scans = []
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+    if (database.open) database.close()
+  })
+
+  function schedule() {
+    return scheduleWorkspaceMaintenance(database, () => quitting, () => {
+      scans.push(database.prepare('SELECT id FROM projects WHERE deleted = 0').all())
+    })
+  }
+
+  it('runs once after the original two-second startup delay', () => {
+    schedule()
+    vi.advanceTimersByTime(1999)
+    expect(scans).toEqual([])
+    vi.advanceTimersByTime(1)
+    expect(scans).toEqual([[{ id: 'live' }]])
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('cancels immediately on quit without waiting for the deadline', () => {
+    const cancel = schedule()
+    vi.advanceTimersByTime(1999)
+    quitting = true
+    cancel?.()
+    expect(vi.getTimerCount()).toBe(0)
+    database.close()
+    vi.advanceTimersByTime(1)
+    expect(scans).toEqual([])
+  })
+
+  it('does not schedule after shutdown started or when the original database has closed', () => {
+    quitting = true
+    expect(schedule()).toBeUndefined()
+    quitting = false
+    database.close()
+    expect(schedule()).toBeUndefined()
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('rechecks shutdown when a callback was already queued before cancellation', () => {
+    schedule()
+    quitting = true
+    vi.advanceTimersByTime(2000)
+    expect(scans).toEqual([])
+  })
+
+  it('never queries the original connection if it closed before the timer fired', () => {
+    schedule()
+    database.close()
+    vi.advanceTimersByTime(2000)
+    expect(scans).toEqual([])
+  })
+
+  it('does not swallow query failures on a live database', () => {
+    schedule()
+    database.exec('DROP TABLE projects')
+    expect(() => vi.advanceTimersByTime(2000)).toThrow(/no such table: projects/)
+  })
 })
 
 describe('workspace startup health check', () => {

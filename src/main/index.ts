@@ -47,7 +47,11 @@ import { SqliteModelHost } from './model-host/sqlite-model-host'
 import { createDesktopModelRuntime } from './model-host/runtime'
 import { closeDb, getDataDir, getDb, getProjectsDir } from './store/db'
 import { acquireProcessLock, type ProcessLock } from './store/process-lock'
-import { checkWorkspaceHealth, sweepStaleVideoTempFiles } from './store/workspace-health'
+import {
+  checkWorkspaceHealth,
+  scheduleWorkspaceMaintenance,
+  sweepStaleVideoTempFiles
+} from './store/workspace-health'
 import { bootstrapLegacyProvidersToCatalog, saveProvider } from './gateway/providers.repo'
 import { DREAMINA_IMAGE_MODELS, DREAMINA_VIDEO_MODELS } from '../shared/dreamina-models'
 import { LICENSE_GATE_DISABLED, OWNER_EDITION } from '../shared/edition'
@@ -91,6 +95,7 @@ log.info('main process starting', {
 // 环境/版本信息随服务写入 session 状态文件，诊断包据此携带。
 let diagnostics: DiagnosticsService | null = null
 let quitting = false
+let cancelWorkspaceMaintenance: (() => void) | undefined
 let localAccess: LocalAccessLifecycle | null = null
 let desktopDataOwnership: ProcessLock | null = null
 let rendererDiagnosticsComplete = true
@@ -681,7 +686,7 @@ app.whenReady().then(async () => {
 
   // 启动家务（健康扫描 + 过期成片临时文件清扫）延后到首屏之后：
   // 两者都只产出报告/清扫，不影响首屏数据；给首屏让出主进程事件循环。
-  setTimeout(() => {
+  cancelWorkspaceMaintenance = scheduleWorkspaceMaintenance(database, () => quitting, () => {
     checkWorkspaceHealth({
       projectsDir: getProjectsDir(),
       projectIds: (
@@ -697,7 +702,7 @@ app.whenReady().then(async () => {
     if (sweptVideoTemps.length) {
       log.info(`workspace health: 已清扫 ${sweptVideoTemps.length} 个过期的成片临时文件`)
     }
-  }, 2000)
+  })
 
   // 系统恢复后在下一次敏感操作前复验（方案 §3.3）：resume 时完整复验，
   // 失效则停收新任务（业务守卫即刻拒绝）、关闭外部接入，回到授权窗等待重新激活。
@@ -798,6 +803,8 @@ app.on('window-all-closed', () => {
 app.on('before-quit', (event) => {
   if (quitting) return
   quitting = true
+  cancelWorkspaceMaintenance?.()
+  cancelWorkspaceMaintenance = undefined
   localAccess?.disable()
   event.preventDefault()
   if (shutdownDeadlineAt === null) {

@@ -1484,3 +1484,9 @@ GUI 节点流面板条目卡片移除「运行」按钮（运行走画布既有�
 
 - Windows 发现文件先建立空的独占临时文件，仅当前用户 SID 的 Allow/FullControl ACL 且关闭继承成功后才写入发现凭据，通过原子重命名发布。保留原定超时、真实传输和权限读回验收；失败时不发布、不回退宽权限。
 - 复用 `agent.access.server_failed`，ACL 失败的固定 `phase=descriptor-acl` 与 `WINDOWS_DESCRIPTOR_ACL_TIMEOUT`、`WINDOWS_DESCRIPTOR_ACL_SPAWN`、`WINDOWS_DESCRIPTOR_ACL_APPLY`、`WINDOWS_DESCRIPTOR_ACL_PROCESS` 四类受控代码。其他启动失败仍用 `phase=startup/code=ACCESS_START_FAILED`。不增加事件，不输出原始异常、路径、SID、临时文件或凭据。
+
+### 2026-12-15：桌面快速退出与延后工作区清扫
+
+- 首屏后原 2 秒延后的工作区健康扫描/过期成片临时文件清扫须在原数据库连接仍打开、且未开始退出时才调度和执行。进入 `before-quit` 即取消尚未执行的清扫；正常启动仍按原逻辑扫描，使用既有事件与 trace/span，活连接上的查询失败不吞掉。不伪造 `workspace.recovery.*` 事件，不改变项目保存、回执、清扫时限、凭据、外部权限或公共契约。
+- `test/workspace-health.test.ts`、`test/observability/renderer-shutdown.test.ts` 在实际 Electron/SQLite 中合计 16 项通过，覆盖延时、取消、退出后/旧连接关闭、已入队回调与正常故障传播。该确定性关闭时序问题与快速重启相关，未证明它就是 #525 第二次 Windows 验收挂起的原因。
+- 本地 Agent 真实桌面验收增加独立墙钟监管及白名单阶段标签。阶段超时、总时限、清理失败或无完成回执均使原门禁非零；正常关闭优先，只在正常退出失败或超时且持有可确认的存活自有子进程时进行有界进程树清理。阶段日志只含固定阶段及耗时，不输出原始命令参数、路径或凭据，不新增产品诊断事件。原 50 个业务断言、13 个检查记录、31 处 CLI 参数及 8 处 MCP 参数逐项保持；13 个故障注入用例及原 pnpm 入口的隔离负向检查通过。Windows 真实正向回归仍需正式 CI。
