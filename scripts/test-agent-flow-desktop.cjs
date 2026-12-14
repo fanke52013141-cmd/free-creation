@@ -380,7 +380,14 @@ if (real && (!process.env.CANVAS_AGENT_PROBE_KEY || !process.env.CANVAS_AGENT_PR
       if (code !== 0 || report.status !== 'pass') {
         const recordedPer04AcceptanceFailure =
           agentPanelChurn && phase === 'execute' && report.report?.acceptance?.status === 'failed'
-        await cp(join(directory,'pointer-debug.json'),join(evidence,'pointer-debug.json')).catch(()=>{})
+        const pointerDebug = await readFile(join(directory, 'pointer-debug.json'), 'utf8').catch(() => null)
+        if (pointerDebug !== null) {
+          await writeFile(join(evidence, 'pointer-debug.json'), pointerDebug)
+          // Fixed-media pointer diagnostics are allowlisted fixture fields. Upload
+          // no screenshots, raw DOM, provider content, credentials, or paths.
+          if (video && !real && pointerDebug.length <= 8192)
+            process.stderr.write(`[fixed-media-pointer] ${pointerDebug}\n`)
+        }
         await cp(join(directory,'pointer-failure.png'),join(evidence,'pointer-failure.png')).catch(()=>{})
         if (agentPerfMatrix)
           await cp(join(directory, 'agent-perf-failure.png'), join(evidence, 'agent-perf-failure.png')).catch(() => {})

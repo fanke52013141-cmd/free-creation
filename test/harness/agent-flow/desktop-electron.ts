@@ -1,6 +1,7 @@
 import { deriveFlowPhaseStateMachine } from '../../../src/shared/agent-flow/flow-graph-compiler'
 import { IPC } from '../../../src/shared/contracts'
-import { verifyFixedMediaPointer } from './fixed-media-pointer'
+import { verifyFixedMediaPointer, withFixedMediaPointerSession } from './fixed-media-pointer'
+import { verifyFixedAudioPreview } from './fixed-audio-preview'
 // Isolated, hidden desktop acceptance; never imported by the application.
 import { app, BrowserWindow, dialog, protocol, net } from 'electron'
 import { execFile } from 'node:child_process'
@@ -1908,30 +1909,39 @@ if (
           const targets: Array<[string, 'video' | 'audio' | 'img']> = [[identities.assetShapeId, 'video']]
           if (identities.audioAssetShapeId) targets.push([identities.audioAssetShapeId, 'audio'])
           if (identities.frameAssetShapeId) targets.push([identities.frameAssetShapeId, 'img'])
-          for (const [assetId, kind] of targets) {
-            await verifyFixedMediaPointer(active.webContents, directory, assetId, kind)
-            await active.webContents.executeJavaScript(
-              "import('/src/canvas/flow-asset-actions.ts').then(m=>m.ensureCanvasSaved())"
-            )
-            await active.webContents.executeJavaScript(
-              'new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done)))'
-            )
-            await new Promise((done) => setTimeout(done, 300))
-            writeFileSync(
-              join(
+          await withFixedMediaPointerSession(active.webContents, async () => {
+            for (const [assetId, kind] of targets) {
+              await verifyFixedMediaPointer(
+                active.webContents,
                 directory,
-                kind === 'video'
-                  ? 'video-fixed.png'
-                  : kind === 'audio'
-                    ? 'audio-fixed.png'
-                    : 'image-fixed.png'
-              ),
-              (await active.webContents.capturePage()).toPNG()
-            )
-          }
+                assetId,
+                kind,
+                kind === 'audio' ? (contents) => verifyFixedAudioPreview(contents, assetId) : undefined
+              )
+              await active.webContents.executeJavaScript(
+                "import('/src/canvas/flow-asset-actions.ts').then(m=>m.ensureCanvasSaved())"
+              )
+              await active.webContents.executeJavaScript(
+                'new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done)))'
+              )
+              await new Promise((done) => setTimeout(done, 300))
+              writeFileSync(
+                join(
+                  directory,
+                  kind === 'video'
+                    ? 'video-fixed.png'
+                    : kind === 'audio'
+                      ? 'audio-fixed.png'
+                      : 'image-fixed.png'
+                ),
+                (await active.webContents.capturePage(undefined, { stayHidden: true })).toPNG()
+              )
+            }
+          })
           report = {
             ...(report as object),
             fixedVideoPointerAndPreview: true,
+            ...(identities.audioAssetShapeId ? { fixedAudioPointerAndPreview: true } : {}),
             ...(firstFrame ? { fixedImagePointerAndPreview: true } : {})
           }
         }
