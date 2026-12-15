@@ -7,7 +7,7 @@ import { RangeInput } from '../../../components/RangeInput'
 // - 拖动片段走 window 级 pointermove + 本地预览状态，**拖动过程中不写 tldraw 文档**，
 //   松手时一次性提交并 markUndoPoint —— 一次拖动 = 一步撤销，也不会逐帧重排整卡。
 // - 删除/分割是离散操作，每次各自形成一步撤销。
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { useEditor, useValue } from 'tldraw'
 import {
@@ -25,6 +25,8 @@ import {
   freeStartMsFor,
   moveClip,
   moveTrack,
+  normalizeSubtitleStyle,
+  overlappingClips,
   parseTimeline,
   removeClip,
   removeTrack,
@@ -36,20 +38,27 @@ import {
   splitClip,
   splitClipKeep,
   timelineDurationMs,
+  visibleTimelineDurationMs,
   trimClip,
   updateSubtitleClipText,
   updateTimelineSubtitleStyle,
+  type AddClipInput,
   type TimelineClip,
   type TimelineClipKind,
   type TimelineData,
   type TimelineMediaKind,
   type TimelineSubtitleStyle
 } from '@shared/timeline'
+import { readTimelineRenderConfig } from '@shared/engine/executors/timeline'
+import { timelineAsrClips, timelineSubtitleOffsets } from '@shared/timeline-playback'
 import type { AsrBackendKind } from '@shared/contracts'
 import type { VoiceSubtitlePayload } from '@shared/subtitle-segmenter'
 import { validateNodeSchema } from '@shared/node-schemas'
 import { TIMELINE_UI } from '../../../canvas/node-ui-tokens'
 import { ModalShell } from '../../../components/ModalShell'
+import { reportCanvasFailure } from '../../../canvas/canvas-diagnostics'
+import { nodeLifetime } from '../../../engine/node-lifetime'
+import { useConfirmStore } from '../../../stores/confirm'
 import { markUndoPoint } from '../../../canvas/history'
 import { readConnectedNodeInputs } from '../../../canvas/graph'
 import type { NodeValue } from '@shared/engine/values'
@@ -58,6 +67,7 @@ import { mediaUrl } from '../../registry'
 import { Icon } from '../../../components/Icon'
 import { toast } from '../../../stores/toast'
 import { useAppStore } from '../../../stores/app'
+import { useMediaStore } from '../../../stores/media'
 import { useGatewayStore } from '../../../stores/gateway'
 import { runNodeManually } from '../../../engine/executor'
 import { guiWorkflowInputOptions } from '../../../stores/workflowInput'
@@ -68,6 +78,13 @@ import {
   parseTimelineAssetPayload,
   type TimelineEditorAsset
 } from './timeline-editor-shared'
+import {
+  primaryTimelinePointer,
+  timelineDropTarget,
+  timelineScale,
+  timelineTimeMs,
+  useTimelineGesture
+} from './timeline-interaction'
 import './timeline.css'
 
 /** 主进程探测接口（M3 接线后可用）；未接线时返回 null，调用方按未知时长处理。 */
@@ -80,7 +97,7 @@ interface MediaProbeBridge {
       width: number | null
       height: number | null
     }
-    error?: { message: string }
+    error?: { code?: string; message: string }
   }>
 }
 
@@ -189,20 +206,13 @@ function TimelineSurface({
   mediaTitles,
   fullscreen = false
 }: SurfaceProps): React.JSX.Element {
+  const beginGesture = useTimelineGesture()
   const [drag, setDrag] = useState<DragState | null>(null)
   const [trackDrag, setTrackDrag] = useState<{
     trackId: string
     from: number
     to: number
   } | null>(null)
-  const dragRef = useRef<DragState | null>(null)
-  // 拖动过程中事件处理器必须读到最新值，但渲染期间不能写 ref——
-  // 因此统一走 updateDrag：先同步 ref 再触发渲染。
-  const updateDrag = (next: DragState | null): void => {
-    dragRef.current = next
-    setDrag(next)
-  }
-
   const pxPerMs = pixelsPerSecond / 1000
   // 缩放：按钮按倍数微调，Ctrl/⌘+滚轮按 1.12 倍细调，范围见 TIMELINE_UI。
   const ZOOM_BUTTON_FACTOR = 1.3
@@ -212,7 +222,12 @@ function TimelineSurface({
       TIMELINE_UI.pixelsPerSecondMax,
       Math.max(TIMELINE_UI.pixelsPerSecondMin, Math.round(value))
     )
-  const durationMs = timelineDurationMs(data)
+  const tracks = useMemo(
+    () => data.tracks.map((track) => ({ track, clips: clipsOfTrack(data, track.id) })),
+    [data]
+  )
+  const durationMs = useMemo(() => timelineDurationMs(data), [data])
+  const playableMs = useMemo(() => visibleTimelineDurationMs(data), [data])
   // 时间轴宽度跟随卡片可用宽度：横向拉宽时逐步显示后面的时间，而不是留一片空白；
   // 只有内容比视口长时才出现横向滚动。
   const [viewportWidth, setViewportWidth] = useState(0)
@@ -231,7 +246,9 @@ function TimelineSurface({
   const naturalWidth = Math.round((durationMs + TIMELINE_UI.tailPaddingMs) * pxPerMs)
   const contentWidth = Math.max(320, laneViewport, naturalWidth)
   const visibleMs = contentWidth / pxPerMs
-  const stepMs = rulerStepMs(pixelsPerSecond)
+  // 超长历史工程不能按毫秒展开数百万个刻度。按整数倍稀释，保持时间映射不变。
+  const step = rulerStepMs(pixelsPerSecond)
+  const stepMs = step * Math.max(1, Math.ceil(visibleMs / step / 4096))
   const ticks = useMemo(() => {
     const list: number[] = []
     for (let t = 0; t <= visibleMs; t += stepMs) list.push(t)
@@ -239,8 +256,7 @@ function TimelineSurface({
   }, [visibleMs, stepMs])
 
   const clientXToMs = (clientX: number, lane: HTMLElement): number => {
-    const rect = lane.getBoundingClientRect()
-    return Math.max(0, (clientX - rect.left) / pxPerMs)
+    return timelineTimeMs(lane, clientX, pixelsPerSecond)
   }
   const laneRef = useRef<HTMLDivElement | null>(null)
 
@@ -265,18 +281,41 @@ function TimelineSurface({
     return best === null ? value : Math.max(0, Math.round(best))
   }
 
-  // 拖动：整个过程只更新本地预览，松手才提交。
-  useEffect(() => {
-    if (!drag) return
+  // 所有拖动只提交一次，取消或移出本时间轴不写文档。
+  const beginClipDrag = (
+    event: React.PointerEvent,
+    clip: TimelineClip,
+    mode: DragState['mode']
+  ): void => {
+    if (!primaryTimelinePointer(event)) return
+    event.stopPropagation()
+    event.preventDefault()
+    // 关闭全屏或点过工具条时，焦点可能还留在按钮上；此时 Delete 会被控件保护吞掉。
+    event.currentTarget.closest<HTMLElement>('.tl-clip')?.focus({ preventScroll: true })
+    onSelectClip(clip.id)
+    if (data.tracks.find((track) => track.id === clip.trackId)?.locked) return
+    const scope = scrollRef.current
+    if (!scope) return
+    const scale = timelineScale(scope)
+    const originalScroll = scope.scrollLeft
+    let current: DragState = {
+      clipId: clip.id, mode, pointerStartX: event.clientX, original: clip,
+      trackId: clip.trackId, startMs: clip.startMs, durationMs: clip.durationMs, inMs: clip.inMs
+    }
+    let rejection = ''
+    const updateDrag = (next: DragState): void => {
+      current = next
+      setDrag(next)
+    }
     const onMove = (event: PointerEvent): void => {
-      const current = dragRef.current
-      if (!current) return
-      const deltaMs = (event.clientX - current.pointerStartX) / pxPerMs
+      const logicalDx = (event.clientX - current.pointerStartX) / scale + scope.scrollLeft - originalScroll
+      const deltaMs = logicalDx / pxPerMs
       if (current.mode === 'move') {
         const row = document
           .elementFromPoint(event.clientX, event.clientY)
           ?.closest<HTMLElement>('[data-timeline-track]')
-        const trackId = row?.dataset.timelineTrack ?? current.trackId
+        if (!row || !scope.contains(row)) return
+        const trackId = row.dataset.timelineTrack ?? current.trackId
         const rawStart = Math.max(0, Math.round(current.original.startMs + deltaMs))
         const nextStart = resolveMoveStartMs({
           data,
@@ -303,7 +342,11 @@ function TimelineSurface({
         ? snapMs(rawTarget, snapPointsFor(current.trackId, current.clipId))
         : rawTarget
       const preview = trimClip(data, current.clipId, current.mode, targetMs)
-      if (!preview.ok) return
+      if (!preview.ok) {
+        rejection = preview.reason
+        return
+      }
+      rejection = ''
       const clip = preview.data.clips.find((item) => item.id === current.clipId)
       if (!clip) return
       updateDrag({
@@ -313,10 +356,13 @@ function TimelineSurface({
         inMs: clip.inMs
       })
     }
-    const onUp = (): void => {
-      const current = dragRef.current
-      updateDrag(null)
-      if (!current) return
+    const onUp = (event: PointerEvent): void => {
+      setDrag(null)
+      if (rejection) return toast(rejection)
+      if (mode === 'move') {
+        const row = document.elementFromPoint(event.clientX, event.clientY)?.closest<HTMLElement>('[data-timeline-track]')
+        if (!row || !scope.contains(row) || row.dataset.timelineTrack !== current.trackId) return
+      }
       const moved =
         current.startMs !== current.original.startMs || current.trackId !== current.original.trackId
       if (current.mode === 'move') {
@@ -349,99 +395,64 @@ function TimelineSurface({
       }
       onCommit(result.data, 'timeline-trim-clip')
     }
-    window.addEventListener('pointermove', onMove)
-    window.addEventListener('pointerup', onUp)
-    window.addEventListener('pointercancel', onUp)
-    return () => {
-      window.removeEventListener('pointermove', onMove)
-      window.removeEventListener('pointerup', onUp)
-      window.removeEventListener('pointercancel', onUp)
-    }
-    // drag 的引用变化不重建监听：拖动过程只更新 dragRef，避免每帧重挂事件。
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [drag?.clipId, drag?.mode, data, pxPerMs, playheadMs, snapEnabled])
+    beginGesture(event, { move: onMove, end: onUp, cancel: () => setDrag(null) })
+  }
 
-  /** 拖动轨道头排序：只换轨道顺序，片段跟着自己的轨道一起移动。 */
+  /** 只在本节点同一时间轴内排序，不使用整页行号。 */
   const beginTrackDrag = (event: React.PointerEvent, trackId: string, fromIndex: number): void => {
-    if (event.button !== 0) return
+    if (!primaryTimelinePointer(event)) return
     if (event.target instanceof Element && event.target.closest('button')) return
     event.stopPropagation()
     event.preventDefault()
-    let to = fromIndex
-    setTrackDrag({ trackId, from: fromIndex, to })
-    const rows = (): HTMLElement[] =>
-      Array.from(document.querySelectorAll<HTMLElement>('.tl-surface .tl-row[data-timeline-track]'))
-    const onMove = (moveEvent: PointerEvent): void => {
-      const list = rows()
-      let next = fromIndex
-      for (let index = 0; index < list.length; index += 1) {
-        const rect = list[index].getBoundingClientRect()
-        if (moveEvent.clientY < rect.top + rect.height / 2) {
-          next = index
-          break
-        }
-        next = index
+    if (data.tracks[fromIndex]?.locked) return
+    const targetIndex = (e: PointerEvent): number => {
+      const row = document.elementFromPoint(e.clientX, e.clientY)?.closest<HTMLElement>('[data-timeline-track]')
+      if (!row || !scrollRef.current?.contains(row)) return -1
+      return data.tracks.findIndex((t) => t.id === row.dataset.timelineTrack)
+    }
+    setTrackDrag({ trackId, from: fromIndex, to: fromIndex })
+    beginGesture(event, {
+      move: (e) => setTrackDrag({ trackId, from: fromIndex, to: targetIndex(e) }),
+      cancel: () => setTrackDrag(null),
+      end: (e) => {
+        setTrackDrag(null)
+        const to = targetIndex(e)
+        if (to < 0 || to === fromIndex) return
+        const result = moveTrack(data, trackId, to)
+        if (!result.ok) return toast(result.reason)
+        onCommit(result.data, 'timeline-move-track')
       }
-      to = next
-      setTrackDrag({ trackId, from: fromIndex, to: next })
-    }
-    const cleanup = (): void => {
-      window.removeEventListener('pointermove', onMove)
-      window.removeEventListener('pointerup', onUp)
-      window.removeEventListener('pointercancel', onUp)
-    }
-    const onUp = (): void => {
-      cleanup()
-      setTrackDrag(null)
-      if (to === fromIndex) return
-      const result = moveTrack(data, trackId, to)
-      if (!result.ok) {
-        toast(result.reason)
-        return
-      }
-      onCommit(result.data, 'timeline-move-track')
-    }
-    window.addEventListener('pointermove', onMove)
-    window.addEventListener('pointerup', onUp)
-    window.addEventListener('pointercancel', onUp)
-  }
-
-  const beginClipDrag = (
-    event: React.PointerEvent,
-    clip: TimelineClip,
-    mode: DragState['mode']
-  ): void => {
-    event.stopPropagation()
-    event.preventDefault()
-    onSelectClip(clip.id)
-    updateDrag({
-      clipId: clip.id,
-      mode,
-      pointerStartX: event.clientX,
-      original: clip,
-      trackId: clip.trackId,
-      startMs: clip.startMs,
-      durationMs: clip.durationMs,
-      inMs: clip.inMs
     })
   }
 
   const beginRulerDrag = (event: React.PointerEvent<HTMLDivElement>): void => {
+    if (!primaryTimelinePointer(event)) return
     event.stopPropagation()
     event.preventDefault()
     const lane = laneRef.current
     if (!lane) return
     onSeek(clientXToMs(event.clientX, lane))
-    const onMove = (moveEvent: PointerEvent): void => {
-      onSeek(clientXToMs(moveEvent.clientX, lane))
-    }
-    const onUp = (): void => {
-      window.removeEventListener('pointermove', onMove)
-      window.removeEventListener('pointerup', onUp)
-    }
-    window.addEventListener('pointermove', onMove)
-    window.addEventListener('pointerup', onUp)
+    beginGesture(event, {
+      move: (e) => onSeek(clientXToMs(e.clientX, lane)),
+      cancel: () => onSeek(playheadMs),
+      end: (e) => onSeek(clientXToMs(e.clientX, lane))
+    })
   }
+
+  // 原生非 passive 事件：Ctrl+滚轮只缩放一次，不顺带滚动或缩放画布。
+  useEffect(() => {
+    const scope = scrollRef.current?.closest<HTMLElement>(fullscreen ? '.tl-modal' : '.tl-surface')
+    if (!scope) return
+    const wheel = (event: WheelEvent): void => {
+      if ((!event.ctrlKey && !event.metaKey) || !event.deltaY) return
+      event.preventDefault()
+      event.stopPropagation()
+      const factor = event.deltaY < 0 ? ZOOM_WHEEL_FACTOR : 1 / ZOOM_WHEEL_FACTOR
+      onZoom(clampZoom(pixelsPerSecond * factor))
+    }
+    scope.addEventListener('wheel', wheel, { capture: true, passive: false })
+    return () => scope.removeEventListener('wheel', wheel, true)
+  }, [fullscreen, onZoom, pixelsPerSecond])
 
   const playheadLeft = Math.round(playheadMs * pxPerMs)
   const selected = selectedClipId ? findClip(data, selectedClipId) : undefined
@@ -457,14 +468,6 @@ function TimelineSurface({
         if (target instanceof Element && target.closest('button, [role="menuitem"]')) {
           event.stopPropagation()
         }
-      }}
-      // Ctrl/⌘ + 滚轮：细粒度缩放时间轴（2026-11-03 用户裁决）
-      onWheelCapture={(event) => {
-        if (!event.ctrlKey && !event.metaKey) return
-        event.preventDefault()
-        event.stopPropagation()
-        const factor = event.deltaY < 0 ? ZOOM_WHEEL_FACTOR : 1 / ZOOM_WHEEL_FACTOR
-        onZoom(clampZoom(pixelsPerSecond * factor))
       }}
     >
       <div className="tl-toolbar">
@@ -492,7 +495,7 @@ function TimelineSurface({
           data-node-pointer="control"
           title="在播放头处分割选中片段（Ctrl/⌘+B）"
           aria-label="分割"
-          disabled={!selected}
+          disabled={!selected || data.tracks.find((t) => t.id === selected.trackId)?.locked}
           onClick={onSplit}
         >
           <Icon name="split" size={13} />
@@ -503,7 +506,7 @@ function TimelineSurface({
           data-node-pointer="control"
           title="向左分割：保留切点左侧，删除右侧"
           aria-label="向左分割"
-          disabled={!selected}
+          disabled={!selected || data.tracks.find((t) => t.id === selected.trackId)?.locked}
           onClick={() => onSplitKeep('left')}
         >
           <Icon name="split-left" size={13} />
@@ -514,7 +517,7 @@ function TimelineSurface({
           data-node-pointer="control"
           title="向右分割：保留切点右侧，删除左侧"
           aria-label="向右分割"
-          disabled={!selected}
+          disabled={!selected || data.tracks.find((t) => t.id === selected.trackId)?.locked}
           onClick={() => onSplitKeep('right')}
         >
           <Icon name="split-right" size={13} />
@@ -525,7 +528,7 @@ function TimelineSurface({
           data-node-pointer="control"
           title="删除选中片段（Delete）"
           aria-label="删除片段"
-          disabled={!selected}
+          disabled={!selected || data.tracks.find((t) => t.id === selected.trackId)?.locked}
           onClick={onDeleteClip}
         >
           <Icon name="trash" size={13} />
@@ -566,7 +569,7 @@ function TimelineSurface({
         </button>
         <span className="tl-toolbar-spacer" />
         <span className="tl-timecode" data-node-pointer="control">
-          {formatTimecode(playheadMs)} / {formatTimecode(durationMs)}
+          {formatTimecode(playheadMs)} / {formatTimecode(playableMs)}
         </span>
         {/* 时间轴缩放：连续缩放（Ctrl+滚轮可细调，2026-11-03 用户裁决） */}
         <span className="tl-zoom" data-node-pointer="control">
@@ -635,8 +638,7 @@ function TimelineSurface({
             </div>
           </div>
 
-          {data.tracks.map((track, index) => {
-            const clips = clipsOfTrack(data, track.id)
+          {tracks.map(({ track, clips }, index) => {
             const dropTarget = trackDrag && trackDrag.trackId !== track.id && trackDrag.to === index
             return (
               <div
@@ -662,6 +664,7 @@ function TimelineSurface({
                     type="button"
                     className="tl-row-btn"
                     data-node-pointer="control"
+                    disabled={track.locked}
                     title={track.muted ? '取消静音' : '静音'}
                     onClick={() => {
                       onCommit(
@@ -682,7 +685,7 @@ function TimelineSurface({
                     className="tl-row-btn"
                     data-node-pointer="control"
                     title="删除轨道"
-                    disabled={data.tracks.length <= 1}
+                    disabled={track.locked || data.tracks.length <= 1}
                     onClick={() => {
                       const result = removeTrack(data, track.id)
                       if (!result.ok) return toast(result.reason)
@@ -710,9 +713,7 @@ function TimelineSurface({
                     if (!asset) return
                     event.preventDefault()
                     event.stopPropagation()
-                    const rect = event.currentTarget.getBoundingClientRect()
-                    const offsetPx = Math.max(0, event.clientX - rect.left)
-                    onDropAsset(asset, track.id, Math.round(offsetPx / pxPerMs))
+                    onDropAsset(asset, track.id, clientXToMs(event.clientX, event.currentTarget))
                   }}
                 >
                   {clips.map((clip) => {
@@ -731,6 +732,7 @@ function TimelineSurface({
                           dragging ? ' is-dragging' : ''
                         }${clip.kind === 'audio' ? ' is-audio' : ''}`}
                         data-node-pointer="control"
+                        tabIndex={-1}
                         data-kind={clip.kind}
                         data-media-id={clip.mediaId}
                         style={{ left: Math.round(left), width: Math.max(12, Math.round(width)) }}
@@ -768,10 +770,7 @@ function TimelineSurface({
 
           <div
             className="tl-playhead"
-            style={{
-              left: TIMELINE_UI.trackHeaderWidth + playheadLeft,
-              height: TIMELINE_UI.rulerHeight + data.tracks.length * TIMELINE_UI.trackHeight
-            }}
+            style={{ left: TIMELINE_UI.trackHeaderWidth + playheadLeft }}
           />
         </div>
       </div>
@@ -795,6 +794,7 @@ function TimelineRefStrip({
   surfaceRef?: React.RefObject<HTMLDivElement | null>
   onAddAssets: (assets: TimelineEditorAsset[], trackId: string, startMs: number) => void
 }): React.JSX.Element | null {
+  const beginGesture = useTimelineGesture()
   const [ghost, setGhost] = useState<{
     x: number
     y: number
@@ -813,33 +813,6 @@ function TimelineRefStrip({
     started: boolean
   } | null>(null)
   if (assets.length === 0) return null
-
-  const laneAt = (x: number, y: number): { trackId: string; startMs: number } | null => {
-    const scope = surfaceRef?.current ?? null
-    const lanes = scope
-      ? Array.from(scope.querySelectorAll<HTMLElement>('[data-timeline-lane]'))
-      : []
-    let element = document.elementFromPoint(x, y)?.closest<HTMLElement>('[data-timeline-lane]')
-    if (element && scope && !scope.contains(element)) element = null
-    // 兜底：落点稍微偏到刻度尺/行间隙时，取纵向最近的一条轨道，避免「拖到空白处没反应」。
-    if (!element && lanes.length > 0) {
-      element = lanes.reduce((best, lane) => {
-        const rect = lane.getBoundingClientRect()
-        const distance = y < rect.top ? rect.top - y : y > rect.bottom ? y - rect.bottom : 0
-        const bestRect = best.getBoundingClientRect()
-        const bestDistance =
-          y < bestRect.top ? bestRect.top - y : y > bestRect.bottom ? y - bestRect.bottom : 0
-        return distance < bestDistance ? lane : best
-      })
-    }
-    if (!element) return null
-    const trackId = element.dataset.timelineLane ?? ''
-    const pps = Number(element.dataset.timelinePps ?? '0')
-    if (!trackId || !pps) return null
-    const rect = element.getBoundingClientRect()
-    const clampedX = Math.min(Math.max(x, rect.left), Math.max(rect.left, rect.right - 1))
-    return { trackId, startMs: Math.max(0, Math.round(((clampedX - rect.left) / pps) * 1000)) }
-  }
 
   /** 按选择顺序取出要一起拖动的素材；按下的不是已选项时只拖它自己。 */
   const assetsToDrag = (asset: TimelineEditorAsset): TimelineEditorAsset[] => {
@@ -880,7 +853,7 @@ function TimelineRefStrip({
   // 2026-11-03 用户裁决：不再长按等待——按下后直接拖动即可，单击（位移 ≤4px）仍是选中。
   const DRAG_THRESHOLD_PX = 4
   const startPress = (event: React.PointerEvent, asset: TimelineEditorAsset): void => {
-    if (event.button !== 0) return
+    if (!primaryTimelinePointer(event)) return
     event.stopPropagation()
     const state = {
       asset,
@@ -900,10 +873,11 @@ function TimelineRefStrip({
       setDraggingIds(state.drag.map((item) => item.mediaId))
       document.body.classList.add('tl-asset-dragging')
     }
-    const cleanup = (): void => {
-      window.removeEventListener('pointermove', onMove)
-      window.removeEventListener('pointerup', onUp)
-      window.removeEventListener('pointercancel', onUp)
+    const finish = (): void => {
+      pressRef.current = null
+      setGhost(null)
+      setDraggingIds([])
+      document.body.classList.remove('tl-asset-dragging')
     }
     const onMove = (moveEvent: PointerEvent): void => {
       const current = pressRef.current
@@ -925,7 +899,7 @@ function TimelineRefStrip({
       pressRef.current = null
       const dragging = Boolean(current?.started)
       if (dragging) {
-        const target = laneAt(upEvent.clientX, upEvent.clientY)
+        const target = timelineDropTarget(surfaceRef?.current ?? null, upEvent.clientX, upEvent.clientY)
         if (target) {
           onAddAssets(current?.drag ?? [asset], target.trackId, target.startMs)
           setSelectedIds([])
@@ -935,14 +909,9 @@ function TimelineRefStrip({
       } else if (current) {
         applySelection(upEvent, asset)
       }
-      setGhost(null)
-      setDraggingIds([])
-      document.body.classList.remove('tl-asset-dragging')
-      cleanup()
+      finish()
     }
-    window.addEventListener('pointermove', onMove)
-    window.addEventListener('pointerup', onUp)
-    window.addEventListener('pointercancel', onUp)
+    beginGesture(event, { move: onMove, end: onUp, cancel: finish })
   }
 
   return (
@@ -1000,9 +969,44 @@ function TimelineRefStrip({
 
 export function TimelineBody({ shape }: NodeBodyProps): React.JSX.Element {
   const editor = useEditor()
+  const beginGesture = useTimelineGesture()
+  const modalRef = useRef<HTMLDivElement | null>(null)
   const project = useAppStore((store) => store.currentProject)
   const parsed = useMemo(() => parseTimeline(shape.props.text), [shape.props.text])
-  const data = parsed.ok ? parsed.data : createEmptyTimeline()
+  const data = useMemo(() => parsed.ok ? parsed.data : createEmptyTimeline(), [parsed])
+  const render = useMemo(() => readTimelineRenderConfig(shape.props.config), [shape.props.config])
+  const presentationData = useMemo(
+    () => data.subtitleStyle || !render.subtitleStyle
+      ? data
+      : { ...data, subtitleStyle: normalizeSubtitleStyle(render.subtitleStyle) },
+    [data, render]
+  )
+  // 旧 CLI 项目可能只有 mediaId。仅从当前项目已成功加载的同类型资产派生预览路径，
+  // 不借用其他项目/失败缓存的路径，也不把预览补全结果写回时间线正文。
+  const needsPaths = useMemo(
+    () => data.clips.some((clip) => clip.kind !== 'subtitle' && !clip.mediaPath),
+    [data]
+  )
+  const media = useMediaStore((store) =>
+    needsPaths && project && store.projectId === project.id && store.loaded && !store.loadFailed
+      ? store.assets
+      : null
+  )
+  const previewData = useMemo(() => {
+    if (!media) return presentationData
+    const byId = new Map(media.map((asset) => [asset.id, asset]))
+    const clips = presentationData.clips.map((clip) => {
+      if (clip.mediaPath || clip.kind === 'subtitle') return clip
+      const asset = byId.get(clip.mediaId)
+      return asset?.kind === clip.kind && asset.path ? { ...clip, mediaPath: asset.path } : clip
+    })
+    return { ...presentationData, clips }
+  }, [media, presentationData])
+  const mounted = useRef(false)
+  useLayoutEffect(() => {
+    mounted.current = true
+    return () => { mounted.current = false }
+  }, [])
   const [{ selectedClipId, filter }, setSelection] = useState<{
     selectedClipId: string | null
     filter: BinTab
@@ -1019,6 +1023,11 @@ export function TimelineBody({ shape }: NodeBodyProps): React.JSX.Element {
     )
   }
   const [playheadMs, setPlayheadMs] = useState(0)
+  const [seekRevision, setSeekRevision] = useState(0)
+  const seekFromRuler = (ms: number): void => {
+    setPlayheadMs(ms)
+    setSeekRevision((revision) => revision + 1)
+  }
   const [pixelsPerSecond, setPixelsPerSecond] = useState<number>(TIMELINE_UI.defaultPixelsPerSecond)
   const [fullscreen, setFullscreen] = useState(false)
   const [exporting, setExporting] = useState(false)
@@ -1032,64 +1041,79 @@ export function TimelineBody({ shape }: NodeBodyProps): React.JSX.Element {
     void loadProviders()
   }, [loadProviders])
 
-  const commit = (next: TimelineData, label: string): void => {
-    editor.updateShape({
-      id: shape.id,
-      type: 'node-card',
-      props: { text: serializeTimeline(next) }
-    })
-    markUndoPoint(editor, label)
+  // 异步操作只归属于发起时所在的项目和节点实例。Undo 复活相同 id 也不是原来的实例。
+  const currentNode = (): typeof shape | undefined => {
+    if (!mounted.current || useAppStore.getState().currentProject?.id !== project?.id) return
+    const current = editor.getShape<typeof shape>(shape.id)
+    return current?.type === 'node-card' && current.props.nodeType === 'timeline' ? current : undefined
+  }
+  const changedMessage = '轨道线已变化，未覆盖当前编辑，请重试'
+  const latestTimeline = (ownsNode: () => boolean): { data: TimelineData; text: string } | null => {
+    const current = ownsNode() && currentNode()
+    if (!current || current.props.config !== shape.props.config) {
+      toast(changedMessage)
+      return null
+    }
+    const { text } = current.props
+    // 空节点反序列化会分配轨道 id；未发生编辑时沿用本次渲染的 id。
+    if (text === shape.props.text && parsed.ok) return { data, text }
+    const latest = parseTimeline(text)
+    if (!latest.ok) {
+      toast(latest.reason)
+      return null
+    }
+    return { data: latest.data, text }
+  }
+  const commit = (next: TimelineData, label: string, expectedText = shape.props.text): boolean => {
+    const current = currentNode()
+    if (!current || current.props.text !== expectedText || current.props.config !== shape.props.config) {
+      toast(changedMessage)
+      return false
+    }
+    try {
+      const text = serializeTimeline(next)
+      if (text !== expectedText) {
+        markUndoPoint(editor, label)
+        editor.updateShape({ id: shape.id, type: 'node-card', props: { text } })
+        markUndoPoint(editor, label)
+      }
+      return true
+    } catch {
+      if (project) reportCanvasFailure(project.id, 'timeline-write')
+      toast('轨道线数据未通过校验，修改未保存')
+      return false
+    }
   }
 
   const importMediaToTrack = async (trackId: string): Promise<void> => {
     if (!project) return toast('项目未就绪')
     const track = data.tracks.find((item) => item.id === trackId)
     if (!track) return toast('请先选择一条轨道')
+    if (track.locked) return toast('轨道已锁定')
+    const ownsNode = nodeLifetime(editor, shape.id)
     try {
       const response = await window.api.pickMedia(project.id)
       if (!response.ok) return toast(`导入失败：${response.error.message}`)
-      const imported = response.data.assets
-      if (response.data.errors.length > 0) {
-        toast(`${response.data.errors[0].reason}`)
-      }
-      if (imported.length === 0) return
-      let next = data
-      const bridge = probeBridge()
-      for (const asset of imported) {
+      if (!ownsNode() || !currentNode()) return
+      if (response.data.errors.length > 0) toast(response.data.errors[0].reason)
+      const assets: TimelineEditorAsset[] = []
+      for (const asset of response.data.assets) {
         const kind = assetKind(asset)
         if (!kind) {
           toast(`${asset.name ?? '该文件'} 不是图片/视频/音频`)
           continue
         }
-        let durationMs: number | null =
-          typeof asset.durationSec === 'number' && asset.durationSec > 0
-            ? Math.round(asset.durationSec * 1000)
-            : null
-        if (kind !== 'image' && bridge.probeMediaMetadata) {
-          const probe = await bridge.probeMediaMetadata({
-            projectId: project.id,
-            mediaId: asset.id
-          })
-          if (probe.ok && probe.data) durationMs = probe.data.durationMs ?? durationMs
-        }
-        const added = addClip(next, {
-          trackId,
+        assets.push({
           kind,
           mediaId: asset.id,
           mediaPath: asset.path,
           name: asset.name ?? CLIP_KIND_LABEL[kind],
-          sourceDurationMs: durationMs ?? 0
+          durationMs: asset.durationSec && asset.durationSec > 0
+            ? Math.round(asset.durationSec * 1000)
+            : undefined
         })
-        if (!added.ok) {
-          toast(added.reason)
-          continue
-        }
-        next = added.data
       }
-      if (next !== data) {
-        commit(next, 'timeline-add-media')
-        toast('已添加到轨道线')
-      }
+      if (assets.length) await addAssetsToTrack(assets, trackId, undefined, true)
     } catch (error) {
       toast(`导入失败：${error instanceof Error ? error.message : String(error)}`)
     }
@@ -1101,26 +1125,28 @@ export function TimelineBody({ shape }: NodeBodyProps): React.JSX.Element {
     (selectedClipId ? findClip(data, selectedClipId)?.trackId : undefined) ??
     data.tracks[0]?.id ??
     ''
-  // 成片分辨率标签（全屏预览角标）：读节点 config 的 render 配置，缺省 1920×1080。
-  const resolutionLabel = useMemo(() => {
-    try {
-      const config = JSON.parse(shape.props.config || '{}') as {
-        render?: { width?: number; height?: number }
-      }
-      const width = config.render?.width ?? 1920
-      const height = config.render?.height ?? 1080
-      return `${width}×${height}`
-    } catch {
-      return '1920×1080'
+  const resolutionLabel = `${render.width}×${render.height}`
+
+  const importReferences = (
+    refs: TimelineEditorAsset[],
+    source: 'canvas' | 'local',
+    ownsNode: () => boolean
+  ): void => {
+    const latest = latestTimeline(ownsNode)
+    if (!latest) return
+    const result = addReferences(latest.data, refs)
+    if (!result.ok) return toast(result.reason)
+    const added = result.data.references.length - latest.data.references.length
+    if (!added) return toast('所选素材已在引用素材中')
+    if (commit(result.data, `timeline-import-${source}-references`, latest.text)) {
+      toast(`已导入 ${added} 个素材到引用素材`)
     }
-  }, [shape.props.config])
-  /**
-   * 素材库 → 轨道（支持多选，按传入顺序依次落位）。
-   * 2026-11-03 用户裁决：一次框选多个素材时，先选中的排前面，后选中的依次跟在后面。
-   */
+  }
+
   /** 从本地导入到「引用素材」池（不自动铺轨，由用户拖入轨道）。 */
   const importLocalReferences = async (): Promise<void> => {
     if (!project) return toast('项目未就绪')
+    const ownsNode = nodeLifetime(editor, shape.id)
     try {
       const response = await window.api.pickMedia(project.id)
       if (!response.ok) return toast(`导入失败：${response.error.message}`)
@@ -1137,10 +1163,7 @@ export function TimelineBody({ shape }: NodeBodyProps): React.JSX.Element {
         })
       }
       if (refs.length === 0) return
-      const result = addReferences(data, refs)
-      if (!result.ok) return toast(result.reason)
-      commit(result.data, 'timeline-import-local-references')
-      toast(`已导入 ${refs.length} 个素材到引用素材`)
+      importReferences(refs, 'local', ownsNode)
     } catch (error) {
       toast(`导入失败：${error instanceof Error ? error.message : String(error)}`)
     }
@@ -1186,70 +1209,85 @@ export function TimelineBody({ shape }: NodeBodyProps): React.JSX.Element {
     let refs = collect(editor.getSelectedShapes())
     if (refs.length === 0) {
       refs = collect(editor.getCurrentPageShapes())
-      if (refs.length > 0) toast('未选中素材，已导入画布上全部素材')
     }
     if (refs.length === 0) return toast('画布上还没有可导入的图片/视频/音频素材')
-    const result = addReferences(data, refs)
-    if (!result.ok) return toast(result.reason)
-    commit(result.data, 'timeline-import-canvas-references')
-    toast(`已从画布导入 ${refs.length} 个素材`)
+    importReferences(refs, 'canvas', nodeLifetime(editor, shape.id))
   }
 
+  /** 先探测整批，再在最新文档上原子落轨。探测期间的静音、添加、移动均不会被旧快照覆盖。 */
   const addAssetsToTrack = async (
     assets: TimelineEditorAsset[],
     trackId?: string,
-    startMs?: number
+    startMs?: number,
+    appendToTrack = false
   ): Promise<void> => {
     if (!project) return toast('项目未就绪')
     const targetTrackId = trackId ?? activeTrackId
     if (!targetTrackId) return toast('请先添加一条轨道')
+    if (data.tracks.find((track) => track.id === targetTrackId)?.locked) return toast('轨道已锁定')
+    const ownsNode = nodeLifetime(editor, shape.id)
     const bridge = probeBridge()
-    let next = data
-    // 显式给起点：多个素材按顺序首尾相接，不依赖 addClip 各自的「追加到末尾」推算。
-    let cursor = startMs ?? timelineDurationMs(data)
-    let firstClipId: string | null = null
-    for (const asset of assets) {
-      let durationMs = asset.durationMs ?? 0
-      if (asset.kind !== 'image' && bridge.probeMediaMetadata) {
-        const probe = await bridge.probeMediaMetadata({
-          projectId: project.id,
-          mediaId: asset.mediaId
-        })
-        if (probe.ok && probe.data?.durationMs) durationMs = probe.data.durationMs
-      }
-      const input = {
-        trackId: targetTrackId,
-        kind: asset.kind,
-        mediaId: asset.mediaId,
-        mediaPath: asset.mediaPath,
-        name: asset.name,
-        sourceDurationMs: durationMs,
-        startMs: cursor
-      }
-      const duration = resolveClipDurationMs(input)
-      // 吸附开启：磁吸到最近的片段边缘（首尾相连）；关闭：保持落点，只避开重叠。
-      const placeStart = snapEnabled
-        ? snapDropStartMs({
-            data: next,
-            trackId: targetTrackId,
-            rawStartMs: cursor,
-            durationMs: duration,
-            kind: asset.kind
+    const inputs: AddClipInput[] = []
+    try {
+      for (const asset of assets) {
+        let durationMs = asset.durationMs ?? 0
+        if (asset.kind !== 'image' && bridge.probeMediaMetadata) {
+          const probe = await bridge.probeMediaMetadata({
+            projectId: project.id,
+            mediaId: asset.mediaId
           })
-        : freeStartMsFor(next, targetTrackId, cursor, duration, asset.kind)
-      const added = addClip(next, { ...input, startMs: placeStart })
-      if (!added.ok) {
-        toast(added.reason)
-        continue
+          if (!ownsNode() || !currentNode()) return
+          if (!probe.ok && probe.error?.code === 'MEDIA_NOT_FOUND') {
+            return toast('素材不存在或已删除，本次未添加')
+          }
+          // FFprobe 未安装或探测不可用时，保留原有的已知时长 / 可裁剪占位时长策略。
+          if (probe.ok && probe.data?.durationMs) durationMs = probe.data.durationMs
+        }
+        inputs.push({
+          trackId: targetTrackId,
+          kind: asset.kind,
+          mediaId: asset.mediaId,
+          mediaPath: asset.mediaPath,
+          name: asset.name,
+          sourceDurationMs: durationMs
+        })
       }
-      next = added.data
-      if (!firstClipId) firstClipId = added.clipId ?? null
-      const placed = findClip(next, added.clipId ?? '')
-      cursor = placeStart + (placed?.durationMs ?? 0)
+    } catch {
+      if (ownsNode() && currentNode()) {
+        reportCanvasFailure(project.id, 'timeline-probe')
+        toast('素材信息读取失败，本次未添加')
+      }
+      return
     }
-    if (next === data) return
-    commit(next, 'timeline-add-asset')
-    selectClip(firstClipId, next)
+    const latest = latestTimeline(ownsNode)
+    if (!latest || !inputs.length) return
+    let next = latest.data
+    let cursor = startMs ?? timelineDurationMs(next)
+    let firstClipId: string | null = null
+    for (const input of inputs) {
+      if (!appendToTrack) {
+        const duration = resolveClipDurationMs(input)
+        input.startMs = snapEnabled
+          ? snapDropStartMs({
+              data: next,
+              trackId: targetTrackId,
+              rawStartMs: cursor,
+              durationMs: duration,
+              kind: input.kind
+            })
+          : freeStartMsFor(next, targetTrackId, cursor, duration, input.kind)
+      }
+      const added = addClip(next, input)
+      if (!added.ok) return toast(added.reason)
+      next = added.data
+      firstClipId ??= added.clipId ?? null
+      const placed = findClip(next, added.clipId ?? '')
+      if (placed) cursor = clipEndMs(placed)
+    }
+    const label = appendToTrack ? 'timeline-add-media' : 'timeline-add-asset'
+    if (!commit(next, label, latest.text)) return
+    if (appendToTrack) toast('已添加到轨道线')
+    else selectClip(firstClipId, next)
   }
 
   const addAssetToTrack = (
@@ -1263,7 +1301,7 @@ export function TimelineBody({ shape }: NodeBodyProps): React.JSX.Element {
     if (data.clips.length === 0) return toast('先把素材放到轨道上')
     setExporting(true)
     try {
-      await runNodeManually(
+      const result = await runNodeManually(
         editor,
         project.id,
         providers,
@@ -1273,6 +1311,9 @@ export function TimelineBody({ shape }: NodeBodyProps): React.JSX.Element {
         undefined,
         guiWorkflowInputOptions
       )
+      if (result.status !== 'done' && !result.cancelled && currentNode()) {
+        toast(result.reason || (result.status === 'failed' ? '合成失败' : '本次未合成'))
+      }
     } catch (error) {
       toast(`合成失败：${error instanceof Error ? error.message : String(error)}`)
     } finally {
@@ -1320,10 +1361,10 @@ export function TimelineBody({ shape }: NodeBodyProps): React.JSX.Element {
 
   // 上游素材不再自动铺轨（2026-11-03 用户裁决）：连线只是「引用」，
   // 由用户从引用素材条点选或长按拖到轨道上，顺序与落点都由用户决定。
-  const inputVersion = useValue(
+  const connectedInputs = useValue(
     'timeline connected inputs',
-    () => editor.getCurrentPageShapes().filter((item) => item.type === 'arrow').length,
-    [editor]
+    () => readConnectedNodeInputs(editor, shape.id),
+    [editor, shape.id]
   )
 
   // 媒体 id → 画布节点标题：视频/图片改名后，轨道片段与引用条同步显示新名字。
@@ -1349,10 +1390,9 @@ export function TimelineBody({ shape }: NodeBodyProps): React.JSX.Element {
 
   // 连线素材（运行时派生，不落盘）：与 data.references 合并后就是左侧「引用素材」池。
   const connectedRefs = useMemo<TimelineEditorAsset[]>(() => {
-    const connected = readConnectedNodeInputs(editor, shape.id)
     const seen = new Set<string>()
     const found: TimelineEditorAsset[] = []
-    for (const input of connected) {
+    for (const input of connectedInputs) {
       const value = mediaValueOf(input.value)
       if (!value || seen.has(value.mediaId)) continue
       seen.add(value.mediaId)
@@ -1364,8 +1404,7 @@ export function TimelineBody({ shape }: NodeBodyProps): React.JSX.Element {
       })
     }
     return found
-    // inputVersion 让连线增删后重新取引用；shape.props.text 变化时也刷新名称。
-  }, [editor, shape.id, inputVersion, shape.props.text])
+  }, [connectedInputs])
 
   // 引用素材池 = 已落盘引用（本地/画布导入） ∪ 当前连线素材（按连线顺序）。
   const allRefs = useMemo<TimelineEditorAsset[]>(() => {
@@ -1392,9 +1431,8 @@ export function TimelineBody({ shape }: NodeBodyProps): React.JSX.Element {
   const [recognizingSubtitles, setRecognizingSubtitles] = useState(false)
 
   const connectedSubtitles = useMemo<VoiceSubtitlePayload[]>(() => {
-    const connected = readConnectedNodeInputs(editor, shape.id)
     const found: VoiceSubtitlePayload[] = []
-    for (const input of connected) {
+    for (const input of connectedInputs) {
       if (input.targetPortId !== 'in-subtitle') continue
       if (
         input.value?.kind === 'json' &&
@@ -1404,75 +1442,101 @@ export function TimelineBody({ shape }: NodeBodyProps): React.JSX.Element {
       }
     }
     return found
-  }, [editor, shape.id, inputVersion])
+  }, [connectedInputs])
 
   const handleAddSubtitle = (atMs: number): void => {
+    const available = data.tracks.filter((track) => !track.locked)
     const targetTrack =
-      data.tracks.find((t) => {
-        const tc = clipsOfTrack(data, t.id)
-        return tc.length > 0 && tc.every((c) => c.kind === 'subtitle')
-      }) ??
-      data.tracks.find((t) => clipsOfTrack(data, t.id).length === 0) ??
-      data.tracks[data.tracks.length - 1]
-    if (!targetTrack) return
+      available.find((track) => {
+        const clips = clipsOfTrack(data, track.id)
+        if (!clips.length || !clips.every((clip) => clip.kind === 'subtitle')) return false
+        return !overlappingClips(data, {
+          trackId: track.id,
+          startMs: atMs,
+          durationMs: TIMELINE_LIMITS.defaultSubtitleClipMs
+        }).length
+      }) ?? available.find((track) => !clipsOfTrack(data, track.id).length)
+    if (!targetTrack) return toast('没有可用的字幕位置，请移动播放头或添加一条轨道')
     const res = addSubtitleClip(data, {
       trackId: targetTrack.id,
       text: '请输入字幕内容',
       startMs: atMs
     })
     if (!res.ok) return toast(res.reason)
-    commit(res.data, 'timeline-add-subtitle')
+    if (!commit(res.data, 'timeline-add-subtitle')) return
     if (res.clipId) selectClip(res.clipId, res.data)
   }
 
   const handleUpdateSubtitleText = (clipId: string, text: string): void => {
     const res = updateSubtitleClipText(data, clipId, text)
-    if (!res.ok) return
-    commit(res.data, 'timeline-edit-subtitle')
+    if (!res.ok) return toast(res.reason)
+    if (res.data !== data) commit(res.data, 'timeline-edit-subtitle')
   }
 
   const handleUpdateSubtitleStyle = (patch: Partial<TimelineSubtitleStyle>): void => {
-    commit(updateTimelineSubtitleStyle(data, patch), 'timeline-subtitle-style')
+    commit(updateTimelineSubtitleStyle(presentationData, patch), 'timeline-subtitle-style')
+  }
+
+  // 字幕是对输入快照的推导，不能像独立素材那样移植到已经改变的时间线上。
+  const replaceSubtitleBatch = async (
+    payloads: VoiceSubtitlePayload[],
+    offsets: number[],
+    source: 'upstream' | 'asr',
+    ownsNode: () => boolean
+  ): Promise<void> => {
+    const latest = latestTimeline(ownsNode)
+    if (!latest) return
+    if (latest.text !== shape.props.text) return toast(changedMessage)
+    let next = data
+    let trackId: string | undefined
+    let total = 0
+    for (const [index, payload] of payloads.entries()) {
+      const result = addSubtitleClipsFromSchema(next, payload, {
+        trackId,
+        offsetMs: offsets[index],
+        replaceTrack: index === 0
+      })
+      if (result.reason || !result.addedCount) {
+        return toast(result.reason || '没有可导入的字幕，已保留原内容')
+      }
+      trackId = result.trackId
+      next = result.data
+      total += result.addedCount
+    }
+    if (!trackId || !total) return
+    const replaced = clipsOfTrack(data, trackId).filter((clip) => clip.kind === 'subtitle')
+    if (replaced.length) {
+      const confirmed = await useConfirmStore.getState().confirm({
+        title: '替换已有字幕？',
+        message: `将用 ${total} 条新字幕替换该轨道原有的 ${replaced.length} 条字幕。其他轨道不变。`,
+        confirmText: '替换字幕',
+        danger: true
+      })
+      if (!confirmed || !ownsNode()) return
+    }
+    const label = source === 'asr' ? 'timeline-asr-subtitles' : 'timeline-import-subtitles'
+    if (commit(next, label)) toast(`已${source === 'asr' ? '识别' : '同步'} ${total} 条字幕到轨道`)
   }
 
   const handleImportUpstreamSubtitles = (): void => {
-    if (connectedSubtitles.length === 0) return toast('未检测到上游字幕输入')
-    let next = data
-    let offset = 0
-    let totalAdded = 0
-    for (const sub of connectedSubtitles) {
-      const res = addSubtitleClipsFromSchema(next, sub, {
-        offsetMs: offset,
-        replaceTrack: totalAdded === 0
-      })
-      next = res.data
-      totalAdded += res.addedCount
-      const maxEnd = sub.sentences.reduce((m, s) => Math.max(m, s.end_time), 0)
-      if (maxEnd > 0) offset += maxEnd
-    }
-    commit(next, 'timeline-import-subtitles')
-    toast(`已同步 ${totalAdded} 条上游字幕到轨道`)
+    if (!connectedSubtitles.length) return toast('未检测到上游字幕输入')
+    const offsets = timelineSubtitleOffsets(
+      connectedSubtitles,
+      data.clips.filter((clip) => clip.kind === 'audio')
+    )
+    void replaceSubtitleBatch(connectedSubtitles, offsets, 'upstream', nodeLifetime(editor, shape.id))
   }
 
+  const asrPending = useRef(false)
   const handleRecognizeSubtitles = async (backend: AsrBackendKind): Promise<void> => {
     if (!project) return toast('请先打开项目')
-    if (recognizingSubtitles) return
-    const audioClips = data.tracks
-      .filter((t) => t.visible && !t.muted)
-      .flatMap((t) => clipsOfTrack(data, t.id))
-      .filter((c) => (c.kind === 'audio' || c.kind === 'video') && Boolean(c.mediaId))
-      .map((c) => ({
-        kind: c.kind as 'audio' | 'video',
-        mediaId: c.mediaId,
-        startMs: c.startMs,
-        durationMs: c.durationMs,
-        inMs: c.inMs,
-        sourceDurationMs: c.sourceDurationMs,
-        volume: c.volume
-      }))
+    if (asrPending.current) return
+    const ownsNode = nodeLifetime(editor, shape.id)
+    const audioClips = timelineAsrClips(data)
     if (audioClips.length === 0) {
       return toast('轨道上还没有可识别的音频或视频片段')
     }
+    asrPending.current = true
     setRecognizingSubtitles(true)
     try {
       const res = await window.api?.asrTranscribe?.({
@@ -1481,15 +1545,20 @@ export function TimelineBody({ shape }: NodeBodyProps): React.JSX.Element {
         timelineAudioClips: audioClips,
         config: { backend, language: 'auto', maxCharsPerLine: 18, maxDurationMs: 4500 }
       })
+      if (!ownsNode() || !currentNode()) return
       if (!res?.ok) {
         toast(`识别失败：${res?.error.message || '未知错误'}`)
         return
       }
-      const added = addSubtitleClipsFromSchema(data, res.data.subtitle, { replaceTrack: true })
-      commit(added.data, 'timeline-asr-subtitles')
-      toast(`已识别并生成 ${added.addedCount} 条字幕`)
+      await replaceSubtitleBatch([res.data.subtitle], [0], 'asr', ownsNode)
+    } catch {
+      if (ownsNode() && currentNode()) {
+        reportCanvasFailure(project.id, 'timeline-asr')
+        toast('识别失败，已保留原字幕')
+      }
     } finally {
-      setRecognizingSubtitles(false)
+      asrPending.current = false
+      if (mounted.current) setRecognizingSubtitles(false)
     }
   }
 
@@ -1498,12 +1567,28 @@ export function TimelineBody({ shape }: NodeBodyProps): React.JSX.Element {
   const surfaceRef = useRef<HTMLDivElement | null>(null)
   const nodeSelected = useValue(
     'timeline node selected',
-    () => editor.getSelectedShapeIds().includes(shape.id),
+    () => editor.getOnlySelectedShapeId() === shape.id,
     [editor, shape.id]
   )
   // 节点失去选中态即视为没有片段上下文：用派生值而不是在 effect 里清 state，
   // 避免级联渲染，也保证「点击画布空白后 Delete 回到画布的删除语义」。
-  const activeClipId = nodeSelected ? selectedClipId : null
+  const activeClipId = (fullscreen || nodeSelected) && selectedClipId && findClip(data, selectedClipId)
+    ? selectedClipId
+    : null
+
+  // 切到另一对象或单击卡头后，再按 Delete 应操作当前画布选区，而非此前选过的片段。
+  useEffect(() => {
+    if (fullscreen || !selectedClipId) return
+    const clearOnOutsidePress = (e: PointerEvent): void => {
+      if (!(e.target instanceof Element)) return
+      if (surfaceRef.current?.contains(e.target) && e.target.closest(
+        '.tl-clip, .tl-toolbar, .tl-ruler, .tl-inline-sub-bar'
+      )) return
+      setSelection((current) => ({ ...current, selectedClipId: null }))
+    }
+    window.addEventListener('pointerdown', clearOnOutsidePress, true)
+    return () => window.removeEventListener('pointerdown', clearOnOutsidePress, true)
+  }, [fullscreen, selectedClipId])
 
   // 2026-11-08：不再用 setEditingShape 抢占键盘。Delete/Backspace 已在上面的捕获阶段
   // 拦截（window keydown capture），足够阻止画布删节点；强行进入编辑态会让 tldraw
@@ -1524,8 +1609,20 @@ export function TimelineBody({ shape }: NodeBodyProps): React.JSX.Element {
     const onKeyDown = (event: KeyboardEvent): void => {
       // 正在输入框/文本域内打字或退格时，绝不拦截键盘去删除轨道片段！
       if (isEditableTarget(event.target) || isEditableTarget(document.activeElement)) return
-      const host = surfaceRef.current
-      if (!host) return
+      if (event.isComposing || !surfaceRef.current || (!fullscreen && !nodeSelected)) return
+      if (document.querySelector('[role="listbox"][data-state="open"], [role="menu"][data-state="open"]')) return
+      const dialogs = document.querySelectorAll('[aria-modal="true"]')
+      if (dialogs.length && !dialogs[dialogs.length - 1].contains(modalRef.current)) return
+      if (document.querySelector('.modal-shell-overlay--confirm')) return
+      if (!fullscreen && (event.defaultPrevented || editor.getEditingShape())) return
+      const modifier = event.ctrlKey || event.metaKey
+      if (fullscreen && modifier && event.key.toLowerCase() === 'z') {
+        event.preventDefault()
+        event.stopPropagation()
+        if (event.shiftKey) redo()
+        else undo()
+        return
+      }
       if (event.key === 'Delete' || event.key === 'Backspace') {
         if (!activeClipId) return
         event.preventDefault()
@@ -1533,10 +1630,6 @@ export function TimelineBody({ shape }: NodeBodyProps): React.JSX.Element {
         deleteSelected()
         return
       }
-      const ownsScope =
-        host.contains(document.activeElement) || host.matches(':hover') || nodeSelected
-      if (!ownsScope) return
-      const modifier = event.ctrlKey || event.metaKey
       if (modifier && event.key.toLowerCase() === 'b') {
         event.preventDefault()
         event.stopPropagation()
@@ -1549,12 +1642,13 @@ export function TimelineBody({ shape }: NodeBodyProps): React.JSX.Element {
 
   // 让 ModalShell 统一处理 Esc 和下拉，避免多个捕获监听同时关掉父工作台。
   const closeTopTimelineLayer = (): void => {
+    if (modalRef.current?.dataset.timelineGesture) return
     const active = document.activeElement
     if (active instanceof HTMLTextAreaElement && active.dataset.tlSubInlineEdit === 'true') {
       active.blur()
       return
     }
-    if (document.fullscreenElement?.classList.contains('tl-preview-stage')) {
+    if (document.fullscreenElement?.classList.contains('tl-preview')) {
       void document.exitFullscreen().catch(() => undefined)
       return
     }
@@ -1563,6 +1657,7 @@ export function TimelineBody({ shape }: NodeBodyProps): React.JSX.Element {
 
   // 全屏编辑：拖动分隔条调整时间轴高度（默认正好三条轨道，范围 1 条轨道 ~ 视口的 62%）。
   const beginTimelineResize = (event: React.PointerEvent<HTMLDivElement>): void => {
+    if (!primaryTimelinePointer(event)) return
     event.preventDefault()
     event.stopPropagation()
     const modal = event.currentTarget.closest('.tl-modal')
@@ -1574,12 +1669,11 @@ export function TimelineBody({ shape }: NodeBodyProps): React.JSX.Element {
       const next = rect.bottom - 8 - moveEvent.clientY
       setTimelineHeightPx(Math.round(Math.min(maxHeight, Math.max(minHeight, next))))
     }
-    const cleanup = (): void => {
-      window.removeEventListener('pointermove', onMove)
-      window.removeEventListener('pointerup', cleanup)
-    }
-    window.addEventListener('pointermove', onMove)
-    window.addEventListener('pointerup', cleanup)
+    beginGesture(event, {
+      move: onMove,
+      end: onMove,
+      cancel: () => setTimelineHeightPx(timelineHeightPx)
+    })
   }
 
   const surface = (
@@ -1588,7 +1682,7 @@ export function TimelineBody({ shape }: NodeBodyProps): React.JSX.Element {
       selectedClipId={activeClipId}
       onSelectClip={selectClip}
       playheadMs={playheadMs}
-      onSeek={setPlayheadMs}
+      onSeek={seekFromRuler}
       pixelsPerSecond={pixelsPerSecond}
       onZoom={setPixelsPerSecond}
       onCommit={commit}
@@ -1621,8 +1715,16 @@ export function TimelineBody({ shape }: NodeBodyProps): React.JSX.Element {
           type="button"
           className="btn-ghost"
           data-node-pointer="control"
-          onClick={() => {
-            commit(createEmptyTimeline(), 'timeline-reset')
+          onPointerDown={(event) => event.stopPropagation()}
+          onClick={async () => {
+            const ownsNode = nodeLifetime(editor, shape.id)
+            const confirmed = await useConfirmStore.getState().confirm({
+              title: '重置轨道线？',
+              message: '原有轨道、片段和引用素材记录将被清空。建议先备份项目。',
+              confirmText: '重置轨道线',
+              danger: true
+            })
+            if (!confirmed || !ownsNode() || !commit(createEmptyTimeline(), 'timeline-reset')) return
             selectClip(null)
             setPlayheadMs(0)
           }}
@@ -1633,12 +1735,16 @@ export function TimelineBody({ shape }: NodeBodyProps): React.JSX.Element {
     )
   }
 
-  const embeddedSelectedSubtitle = !fullscreen && selectedClipId
+  const embeddedSelectedSubtitle = !fullscreen && activeClipId
     ? data.clips.find((c) => c.id === selectedClipId && c.kind === 'subtitle') ?? null
     : null
 
   return (
-    <div className="tl-body" ref={surfaceRef}>
+    <div
+      className="tl-body"
+      ref={surfaceRef}
+      data-timeline-selected={!fullscreen && activeClipId ? 'true' : undefined}
+    >
       {fullscreen ? null : (
         <TimelineRefStrip
           assets={allRefs}
@@ -1665,6 +1771,7 @@ export function TimelineBody({ shape }: NodeBodyProps): React.JSX.Element {
             className="tl-inline-sub-input"
             data-node-pointer="control"
             placeholder="输入字幕内容…"
+            readOnly={data.tracks.find((t) => t.id === embeddedSelectedSubtitle.trackId)?.locked}
             value={embeddedSelectedSubtitle.text ?? ''}
             onKeyDown={(event) => event.stopPropagation()}
             onFocus={(event) => {
@@ -1691,27 +1798,17 @@ export function TimelineBody({ shape }: NodeBodyProps): React.JSX.Element {
               {/* 2026-11-21 弹窗统一：tl-modal 壳退役（编辑台自带工具栏，hideHeader 模式）。 */}
               <div
                 className="tl-modal"
+                ref={modalRef}
                 onPointerDown={(event) => event.stopPropagation()}
-                // 全屏区域内任意位置 Ctrl/⌘ + 滚轮都能细调时间轴缩放
-                onWheelCapture={(event) => {
-                  if (!event.ctrlKey && !event.metaKey) return
-                  if (event.defaultPrevented) return
-                  event.preventDefault()
-                  const factor = event.deltaY < 0 ? 1.12 : 1 / 1.12
-                  setPixelsPerSecond((current) =>
-                    Math.min(
-                      TIMELINE_UI.pixelsPerSecondMax,
-                      Math.max(TIMELINE_UI.pixelsPerSecondMin, Math.round(current * factor))
-                    )
-                  )
-                }}
               >
                 <TimelineEditorStage
                   projectId={project?.id ?? ''}
-                  data={data}
+                  data={previewData}
                   resolution={resolutionLabel}
                   playheadMs={playheadMs}
                   onSeek={setPlayheadMs}
+                  seekRevision={seekRevision}
+                  onSelectClip={selectClip}
                   onAddAssets={(assets, trackId, startMs) =>
                     void addAssetsToTrack(assets, trackId, startMs)
                   }

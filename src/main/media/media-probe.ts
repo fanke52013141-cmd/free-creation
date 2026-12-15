@@ -71,6 +71,7 @@ const PROBE_TIMEOUT_MS = 30_000
 interface FfprobeStream {
   codec_type?: string
   codec_name?: string
+  duration?: string
   width?: number
   height?: number
   /** 形如 `30000/1001`；单帧图片会是 demux 默认值（如 25/1），不代表真实帧率。 */
@@ -90,7 +91,10 @@ interface FfprobeOutput {
  * 一次 ffprobe 拿到时长、尺寸、帧率、音轨与采样参数；失败不抛错。
  * absPath 必须是绝对路径（媒体仓库里的相对路径先经 getMediaAbsPath 解析）。
  */
-export async function probeMedia(absPath: string): Promise<MediaProbeResult> {
+export async function probeMedia(
+  absPath: string,
+  durationSource: 'container' | 'primary' = 'container'
+): Promise<MediaProbeResult> {
   if (!isAbsolute(absPath)) {
     return { ok: false, reason: '媒体文件路径必须是绝对路径', missingTool: false }
   }
@@ -128,11 +132,14 @@ export async function probeMedia(absPath: string): Promise<MediaProbeResult> {
       missingTool: false
     }
   }
-  return { ok: true, meta: describeStreams(parsed) }
+  return { ok: true, meta: describeStreams(parsed, durationSource) }
 }
 
 /** 把 ffprobe 的 streams/format 归并成时间线字段；缺项一律 null，不用 0 冒充。 */
-function describeStreams(parsed: FfprobeOutput): MediaProbeMeta {
+function describeStreams(
+  parsed: FfprobeOutput,
+  durationSource: 'container' | 'primary'
+): MediaProbeMeta {
   const streams = Array.isArray(parsed.streams) ? parsed.streams : []
   const formatName = typeof parsed.format?.format_name === 'string' ? parsed.format.format_name : ''
   // 专辑封面等 attached_pic 也是 codec_type=video，但它是音频文件的附属图片，不构成视频轨。
@@ -147,7 +154,9 @@ function describeStreams(parsed: FfprobeOutput): MediaProbeMeta {
 
   return {
     kind,
-    durationMs: parseDurationMs(parsed.format?.duration),
+    // 时间线按所选主流裁剪，防止附属音轨长于视频时误留静帧尾；通用探测保持容器口径。
+    durationMs: (durationSource === 'primary' ? parseDurationMs((video ?? audio)?.duration) : null)
+      ?? parseDurationMs(parsed.format?.duration),
     width: hasPicture ? positiveInt(numberOrNull(video?.width)) : null,
     height: hasPicture ? positiveInt(numberOrNull(video?.height)) : null,
     // 单帧图片没有帧率语义：ffprobe 给的 25/1 是 demux 默认值，返回 null 比报 25 更诚实。
@@ -164,6 +173,11 @@ function classifyKind(
   hasAudio: boolean
 ): MediaProbeMeta['kind'] {
   if (videoStreams.length > 0) {
+    // MJPEG/PNG/JPEG2000 也可作为 AVI、MOV 等视频流的逐帧编码。容器优先，
+    // 不能仅凭 codec_name 把整段 MJPEG 录像误当作单张 JPEG。
+    if (formatName.split(',').some(name => ['avi', 'mov', 'mp4', 'matroska', 'webm'].includes(name))) {
+      return 'video'
+    }
     const imageCodec = videoStreams.some((stream) =>
       IMAGE_CODECS.has((stream.codec_name ?? '').toLowerCase())
     )

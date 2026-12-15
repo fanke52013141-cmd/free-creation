@@ -26,7 +26,6 @@ import type {
   VideoProbeInput,
   VideoThumbnailsInput,
   VideoThumbnailsResult,
-  TimelineComposeClipInput,
   TimelineComposeInput,
   MediaMetadataProbeInput,
   MediaMetadataProbeResult,
@@ -78,7 +77,9 @@ import {
   installVideoEngine
 } from '../media/video-conversion'
 import { probeMedia } from '../media/media-probe'
-import { composeTimeline, type TimelineComposeClip } from '../media/timeline-compose'
+import { composeTimeline } from '../media/timeline-compose'
+import { normalizeSubtitleStyle } from '../../shared/subtitle-layout'
+import { projectMediaPath, resolveTimelineClips, validTimelineAsrClips, validTimelineInput } from './timeline-input'
 import { detectIndexTts, synthesizeWithIndexTts } from '../media/indextts-engine'
 import {
   ensureCanvasFontsRegistered,
@@ -106,23 +107,6 @@ function mediaAbsPathById(mediaId: string): string | null {
     { path?: string } | undefined
   if (!row?.path) return null
   return getMediaAbsPath(row.path)
-}
-
-/** 时间线片段：把 mediaId 解析成主进程可读的绝对路径；缺失即明确失败，不静默跳过。 */
-function resolveTimelineClips(clips: TimelineComposeClipInput[]): TimelineComposeClip[] {
-  return clips.map((clip) => {
-    const abs = mediaAbsPathById(clip.mediaId)
-    if (!abs) throw new Error('时间线里的素材文件已不存在，请重新导入后再运行')
-    return {
-      kind: clip.kind,
-      sourcePath: abs,
-      startMs: clip.startMs,
-      durationMs: clip.durationMs,
-      ...(clip.inMs === undefined ? {} : { inMs: clip.inMs }),
-      ...(clip.sourceDurationMs === undefined ? {} : { sourceDurationMs: clip.sourceDurationMs }),
-      ...(clip.volume === undefined ? {} : { volume: clip.volume })
-    }
-  })
 }
 
 /**
@@ -459,16 +443,18 @@ export function registerMediaIpc(): void {
     IPC.media.probeMetadata,
     async (_e, input: MediaMetadataProbeInput): Promise<IpcEnvelope<MediaMetadataProbeResult>> => {
       if (!input?.projectId || !input?.mediaId) return err('INVALID_INPUT', '缺少素材元数据参数')
-      const abs = mediaAbsPathById(input.mediaId)
+      const abs = projectMediaPath(input.projectId, input.mediaId)
       if (!abs) return err('MEDIA_NOT_FOUND', '素材文件不存在或已被删除')
       try {
-        const probe = await probeMedia(abs)
+        const probe = await probeMedia(abs, 'primary')
         if (!probe.ok) {
-          return err(probe.missingTool ? 'FFPROBE_MISSING' : 'MEDIA_PROBE_FAILED', probe.reason)
+          return probe.missingTool
+            ? err('FFPROBE_MISSING', probe.reason)
+            : err('MEDIA_PROBE_FAILED', '素材无法读取，请确认文件完整')
         }
         return ok(probe.meta)
-      } catch (error) {
-        return err('MEDIA_PROBE_FAILED', error instanceof Error ? error.message : String(error))
+      } catch {
+        return err('MEDIA_PROBE_FAILED', '素材元数据读取失败')
       }
     }
   )
@@ -526,14 +512,7 @@ export function registerMediaIpc(): void {
   ipcMain.handle(
     IPC.media.timelineCompose,
     async (_e, input: TimelineComposeInput): Promise<IpcEnvelope<MediaAsset>> => {
-      if (
-        !input?.projectId ||
-        !input?.nodeId ||
-        !Array.isArray(input.clips) ||
-        input.clips.length === 0
-      ) {
-        return err('INVALID_INPUT', '缺少时间线合成参数')
-      }
+      if (!validTimelineInput(input)) return err('INVALID_INPUT', '时间线素材、画布或时间参数无效')
       return runCancellableTransform(
         input,
         async () => {
@@ -544,17 +523,24 @@ export function registerMediaIpc(): void {
               width: input.width,
               height: input.height,
               frameRate: input.frameRate,
-              clips: resolveTimelineClips(input.clips),
-              audioClips: resolveTimelineClips(input.audioClips ?? []),
-              ...(input.subtitles && input.subtitles.length > 0 ? { subtitles: input.subtitles } : {})
+              clips: resolveTimelineClips(input.projectId, input.clips),
+              audioClips: resolveTimelineClips(input.projectId, input.audioClips ?? []),
+              requireSourceRange: true,
+              subtitles: input.subtitles?.map(({ startMs, endMs, text, style }) => ({
+                startMs, endMs, text, style: normalizeSubtitleStyle(style)
+              }))
             })
             if (!result.ok) throw new Error(result.reason)
-            return await saveFileAsset(
-              input.projectId,
-              result.outputPath,
-              '.mp4',
-              `时间线-${Date.now()}`
-            )
+            if (isMediaCancelled()) throw new Error(MEDIA_TRANSFORM_CANCELLED)
+            const asset = await saveFileAsset(
+              input.projectId, result.outputPath, '.mp4', `时间线-${Date.now()}`
+            ).catch(() => { throw new Error('时间线成片写入或登记失败，请检查项目存储空间') })
+            // 停止可能正好落在跨盘拷贝与索引提交之间；只回收本次新生成、归属已校验的资产。
+            if (isMediaCancelled()) {
+              await deleteMedia(asset.id, input.projectId)
+              throw new Error(MEDIA_TRANSFORM_CANCELLED)
+            }
+            return asset
           } finally {
             await rm(tempDir, { recursive: true, force: true }).catch(() => undefined)
           }
@@ -642,7 +628,9 @@ export function registerMediaIpc(): void {
       if (
         !input?.projectId ||
         !input?.nodeId ||
-        (!input.sourceMediaId && (!input.timelineAudioClips || input.timelineAudioClips.length === 0))
+        (input.sourceMediaId
+          ? Boolean(input.timelineAudioClips?.length)
+          : !input.timelineAudioClips || !validTimelineAsrClips(input.timelineAudioClips))
       ) {
         emitGatewayEvent('media.asr.failed', '语音转字幕参数无效', context, {
           status: 'failed',
@@ -656,11 +644,11 @@ export function registerMediaIpc(): void {
           input,
           async () => {
             const sourcePath = input.sourceMediaId
-              ? mediaAbsPathById(input.sourceMediaId) ?? undefined
+              ? projectMediaPath(input.projectId, input.sourceMediaId, input.kind ? [input.kind] : ['video', 'audio']) ?? undefined
               : undefined
             const timelineAudioClips =
               input.timelineAudioClips && input.timelineAudioClips.length > 0
-                ? resolveTimelineClips(input.timelineAudioClips)
+                ? resolveTimelineClips(input.projectId, input.timelineAudioClips)
                 : undefined
             if (!sourcePath && (!timelineAudioClips || timelineAudioClips.length === 0)) {
               throw new Error('找不到对应的音频或视频素材文件')

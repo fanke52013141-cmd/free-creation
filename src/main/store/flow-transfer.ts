@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto'
 import { nanoid } from 'nanoid'
 import { z } from 'zod'
 import type { ProjectFile } from '../../shared/types'
+import { isTimelineMediaDocument, timelineMediaRows } from '../../shared/timeline-document'
 import { remapMediaReferences, type MediaReferenceMap } from '../../shared/media-reference-remap'
 import { canonicalFlowJson } from '../../shared/agent-flow/semantic-revision'
 
@@ -148,6 +149,14 @@ export function completeTransferMediaMap(
     }
     if (Array.isArray(value)) {
       for (const child of value) visit(child, key, depth + 1)
+      return
+    }
+    if (isTimelineMediaDocument(value)) {
+      // 与导入的重映射同口径：字幕文本即使是 JSON，也不是新的媒体引用。
+      for (const row of timelineMediaRows(value)) {
+        visit(row.mediaId, 'mediaId', depth + 1)
+        visit(row.mediaPath, 'mediaPath', depth + 1)
+      }
       return
     }
     if (value && typeof value === 'object')

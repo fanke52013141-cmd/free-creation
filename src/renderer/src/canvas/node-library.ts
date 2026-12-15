@@ -1,5 +1,8 @@
 import { createShapeId, type Editor, type TLShapeId } from 'tldraw'
 import type { CompositeCapabilitySummary } from '@shared/composite/types'
+import { prepareTimelineWrite, type TimelineMediaCatalog } from '@shared/timeline-document'
+import { useMediaStore } from '../stores/media'
+import { useAppStore } from '../stores/app'
 import { toast } from '../stores/toast'
 import { getNodePorts, getNodeType } from '../nodes/registry'
 import type { NodeCardShape } from './NodeCardShape'
@@ -13,7 +16,28 @@ export function addNodeLibraryEntry(
   entry: WorkflowTemplate,
   markHistory = true,
   dropScreen?: { x: number; y: number }
-): { nodeIds: TLShapeId[]; skippedEdges: number } {
+): { nodeIds: TLShapeId[]; skippedEdges: number; error?: string } {
+  // 先核完整批，不能插入前几个节点后才发现轨道素材属于别的项目。原模板保持不变。
+  let media: TimelineMediaCatalog | undefined
+  const prepared: WorkflowTemplate['nodes'] = []
+  for (const node of entry.nodes) {
+    if (node.nodeType !== 'timeline' || !node.text) {
+      prepared.push(node)
+      continue
+    }
+    const assets = useMediaStore.getState()
+    const projectId = useAppStore.getState().currentProject?.id
+    const ready = projectId && assets.projectId === projectId && assets.loaded && !assets.loadFailed
+    media ??= new Map((ready ? assets.assets : []).map(asset => [asset.id, asset]))
+    const result = prepareTimelineWrite(node.text, media)
+    if (!result.ok) return {
+      nodeIds: [], skippedEdges: 0,
+      error: !ready && result.code === 'MEDIA_NOT_FOUND'
+        ? '暂时无法核对轨道线素材，请先刷新当前项目素材库。'
+        : result.reason
+    }
+    prepared.push({ ...node, text: result.text })
+  }
   // 拖拽落点优先；没有落点时仍放在视口中心（搜索面板、加号按钮沿用）。
   const center = dropScreen
     ? editor.screenToPage({ x: dropScreen.x, y: dropScreen.y })
@@ -23,7 +47,7 @@ export function addNodeLibraryEntry(
 
   if (markHistory) markUndoPoint(editor, 'before-apply-template')
   editor.run(() => {
-    for (const node of entry.nodes) {
+    for (const node of prepared) {
       const id = createShapeId()
       nodeIds.push(id)
       editor.createShape({

@@ -12,6 +12,7 @@
 //   外部输入始终只有 mediaId，不含路径。
 // - 幂等由 dispatch 的 local_agent_operations 账本承担：同一幂等键重放原回执，
 //   不产生第二份节点/媒体。
+import { prepareTimelineOps } from './graph-patch-ops'
 import { extensionForMime } from '../../shared/mime'
 import { remapMediaReferences } from '../../shared/media-reference-remap'
 import {
@@ -563,6 +564,7 @@ async function insertEntry(
   }
   // 结构预检在任何副作用之前：引用可解析、条目配置可迁移（此时还没有复制媒体）。
   const structural = buildInsertOps(payload, origin, new Map(), false)
+  prepareTimelineOps(file, structural.ops)
   const resolved = resolvePatchReferences(structural.ops, {
     nodes: file.nodes,
     edges: file.edges
@@ -649,11 +651,12 @@ async function insertEntry(
       }
     }
     const final = buildInsertOps(payload, origin, mediaMap, true)
+    const ops = prepareTimelineOps(file, final.ops)
     handshake = await context.desktop.run(
       {
         action: 'graph-patch',
         projectId,
-        ops: final.ops,
+        ops,
         expectedGraphVersion: expected,
         ...(Object.keys(mediaResolutions).length ? { mediaResolutions } : {})
       },
@@ -663,6 +666,7 @@ async function insertEntry(
         const admittedFile = projects.openProject(projectId)
         if (!admittedFile || admittedFile.meta.graphVersion !== version)
           throw new DesktopAccessError('REVISION_CONFLICT', false, `admission expected ${version}`)
+        prepareTimelineOps(admittedFile, ops)
         admitted = true
         return admittedFile.meta
       }

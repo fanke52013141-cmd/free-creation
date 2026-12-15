@@ -244,9 +244,12 @@ const NODE_TABLE: Record<string, Overrides> = {
     family: 'media',
     desktop: {
       N2: `${M} §timeline（轨道/片段结构编辑经 text 通道）`,
-      N3: `${M} §timeline（同一 normalizeTimeline 解析）`,
+      N3: `${M} §timeline（历史桌面证据）；test/timeline-integrity.test.ts、test/local-agent-node-library-access.test.ts（严格读取、同轨与素材核对，新增规则为服务级）`,
       N5: `${M} §timeline（合成成片独立资产）`,
       N6: `${M} §timeline（成片 out-video 投影）`
+    },
+    extra: {
+      N8: C('test/local-agent-node-library-access.test.ts、test/workflow-templates.test.ts（同项目复用；缺失轨道素材拒绝、无跨项目复制；受控宿主）')
     }
   },
   file: { contractVersion: 2, family: 'media' },

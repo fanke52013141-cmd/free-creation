@@ -15,7 +15,7 @@
 import { randomUUID } from 'node:crypto'
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import type { AsrTranscribeInput, AsrTranscribeResult } from '../../shared/contracts'
 import {
   mergeSubtitlePayloads,
@@ -25,7 +25,9 @@ import {
   type VolcUtteranceLike
 } from '../../shared/subtitle-segmenter'
 import { isMediaCancelled, trackMediaJob } from './cancellation'
-import { FFPROBE_MISSING_HINT, resolveFfprobeBinary, runFfmpeg, runProcess } from './ffmpeg-runner'
+import { runFfmpeg } from './ffmpeg-runner'
+import { probeMedia } from './media-probe'
+import { renderTimelineAudio, type TimelineAudioSource } from './timeline-audio'
 import { detectSpeechProbabilities, SILERO_VAD_FRAME_MS, sileroVadAvailable } from './vad-silero'
 import { transcribeChunkWithSherpa } from './asr-sherpa'
 import { getProvider, listProviders } from '../gateway/providers.repo'
@@ -65,86 +67,26 @@ async function extractMono16kWav(sourcePath: string, outputWavPath: string): Pro
   ])
 }
 
-/** 探测媒体文件是否包含至少一条音轨（跳过 AI 生成的无声视频，防止 FFmpeg `[idx:a]` 报空流错）。 */
-async function probeHasAudioStream(filePath: string): Promise<boolean> {
-  try {
-    const stdout = await runProcess(
-      resolveFfprobeBinary(),
-      [
-        '-v',
-        'error',
-        '-select_streams',
-        'a',
-        '-show_entries',
-        'stream=index',
-        '-of',
-        'csv=p=0',
-        filePath
-      ],
-      FFPROBE_MISSING_HINT,
-      { captureStdout: true }
-    )
-    return stdout.trim().length > 0
-  } catch {
-    return false
-  }
-}
-
-/** 把时间线的多段音轨/带原声视频片段混成一条 16kHz 单声道 WAV（供轨道线一键识别字幕）。 */
+/** 识别与导出共享裁剪、静音、延迟和限峰，不能把被遮挡后仅剩数毫秒的原音扩展到 100ms。 */
 async function mixTimelineAudioToWav(
-  clips: Array<{ sourcePath: string; startMs: number; durationMs: number; inMs?: number; volume?: number }>,
+  clips: TimelineAudioSource[],
   outputWavPath: string
 ): Promise<void> {
-  if (clips.length === 0) throw new Error('时间线上没有可识别的音频或带声视频片段')
-  const audibleClips: typeof clips = []
+  const audible: TimelineAudioSource[] = []
+  const hasAudio = new Map<string, boolean>()
   for (const clip of clips) {
-    if (await probeHasAudioStream(clip.sourcePath)) {
-      audibleClips.push(clip)
+    if (isMediaCancelled()) throw new Error('语音识别已停止')
+    if (clip.volume === 0) continue
+    if (!hasAudio.has(clip.sourcePath)) {
+      const result = await probeMedia(clip.sourcePath, 'primary')
+      if (!result.ok) throw new Error('时间线语音素材无法读取，请检查文件或 FFprobe')
+      hasAudio.set(clip.sourcePath, result.meta.hasAudio)
     }
+    if (hasAudio.get(clip.sourcePath)) audible.push(clip)
   }
-  if (audibleClips.length === 0) {
-    throw new Error('时间线上的视频/音频片段均不含有效音轨，请先添加配音或带声视频')
-  }
-
-  const args: string[] = []
-  const filters: string[] = []
-  const labels: string[] = []
-
-  audibleClips.forEach((clip, idx) => {
-    const inSec = Math.max(0, (clip.inMs ?? 0) / 1000).toFixed(3)
-    const durSec = Math.max(0.1, clip.durationMs / 1000).toFixed(3)
-    const vol = typeof clip.volume === 'number' ? Math.max(0, Math.min(1, clip.volume)) : 1
-    const delayMs = Math.max(0, Math.round(clip.startMs))
-    args.push('-ss', inSec, '-t', durSec, '-i', clip.sourcePath)
-    filters.push(
-      `[${idx}:a]aresample=${SAMPLE_RATE},aformat=channel_layouts=mono,volume=${vol.toFixed(3)},adelay=${delayMs}[a${idx}]`
-    )
-    labels.push(`[a${idx}]`)
-  })
-
-  const filterComplex =
-    labels.length === 1
-      ? `${filters[0]}`
-      : `${filters.join(';')};${labels.join('')}amix=inputs=${labels.length}:duration=longest:dropout_transition=0:normalize=0[aout]`
-  const mapLabel = labels.length === 1 ? '[a0]' : '[aout]'
-
-  await runFfmpeg([
-    ...args,
-    '-filter_complex',
-    filterComplex,
-    '-map',
-    mapLabel,
-    '-ac',
-    '1',
-    '-ar',
-    String(SAMPLE_RATE),
-    '-f',
-    'wav',
-    '-acodec',
-    'pcm_s16le',
-    '-y',
-    outputWavPath
-  ])
+  if (!audible.length) throw new Error('时间线上没有可识别的音频或带声视频片段')
+  const durationMs = Math.max(...audible.map(clip => clip.startMs + clip.durationMs))
+  await renderTimelineAudio(audible, durationMs, dirname(outputWavPath), outputWavPath, 'asr')
 }
 
 /** 读取 16-bit PCM WAV 的采样为归一化 Float32Array（-1..1）。 */

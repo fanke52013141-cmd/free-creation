@@ -495,7 +495,7 @@
       "external": [
         "project.exportStructure"
       ],
-      "note": "F7：把**已保存**画布结构导出到受控导出目录（.canvasflow，临时文件→fsync→排他落位不覆盖）；导出读的是持久化快照，renderer 未保存编辑不在范围内——需要最新编辑请先 project.save"
+      "note": "F7：把**已保存**画布结构导出到受控导出目录（.canvasflow，临时文件→fsync→排他落位不覆盖）；导出读的是持久化快照，renderer 未保存编辑不在范围内——需要最新编辑请先 project.save；含轨道线项目素材时拒绝并提示使用 .canvasbundle，独立字幕可导出"
     },
     "ipc.project.importStructure": {
       "label": "导入结构包",
@@ -505,7 +505,7 @@
       "external": [
         "project.importStructure"
       ],
-      "note": "F7 包传输：仅受控导出目录内的 .canvasflow；复用画布结构导入服务（新项目、清除媒体引用/运行结果/聊天正文），失败回滚新项目"
+      "note": "F7 包传输：仅受控导出目录内的 .canvasflow；复用画布结构导入服务（新项目、清除媒体引用/运行结果/聊天正文），失败回滚新项目；含项目素材或已丢失素材 ID 的轨道线结构在新建项目前拒绝"
     },
     "ipc.project.externalChange": {
       "label": "外部修改通知",
@@ -1782,9 +1782,11 @@
       "gui": "轨道线",
       "phase": "external",
       "external": [
-        "graph.patch"
+        "graph.patch",
+        "graph.patch.propose",
+        "node.library.insert"
       ],
-      "note": "F5：轨道/片段/入出点/静音等结构经 graph.patch node.update(text) 承载 timeline JSON，与 GUI 同一 normalizeTimeline 解析"
+      "note": "F5：轨道与片段经 graph.patch 的 text 通道传递，GUI 与外部共用严格文档解析；提案、提交、模板套用核对同轨区间及目标项目素材。兼容旧脚本仅给 ID；错归属或坏文档整批拒绝。新增服务级证据见 test/local-agent-node-library-access.test.ts、test/timeline-integrity.test.ts；未新增命令或改变端口版本。"
     },
     "canvas.timeline.render": {
       "label": "时间线合成",

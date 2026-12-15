@@ -10,15 +10,14 @@ import { RangeInput } from '../../../components/RangeInput'
 // - 单击只选中，**不直接落轨**：按住直接拖到目标轨道，按落点插入，带浮层预览；
 // - 已移除「加入轨道」按钮与双击追加，引用素材条使用同一套手势；
 // - 预览支持播放/暂停、比例切换、音量、全屏播放；导出成片走节点运行链路。
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { stopEventPropagation } from 'tldraw'
 
 import {
-  clipsOfTrack,
   effectiveSubtitleStyle,
   formatTimecode,
-  timelineDurationMs,
+  visibleTimelineDurationMs,
   type TimelineClip,
   type TimelineData,
   type TimelineSubtitleStyle
@@ -34,8 +33,9 @@ import { importLocalFont, listAvailableFonts } from '../../../canvas/font-loader
 import { Icon } from '../../../components/Icon'
 import { mediaUrl } from '../../registry'
 import { toast } from '../../../stores/toast'
-import { clipCovers, type TimelineEditorAsset } from './timeline-editor-shared'
+import { clipCovers, timelinePreviewIndex, type TimelineEditorAsset } from './timeline-editor-shared'
 import { VideoThumb } from './media-thumbnail'
+import { primaryTimelinePointer, timelineDropTarget, useTimelineGesture } from './timeline-interaction'
 
 const KIND_LABEL: Record<TimelineEditorAsset['kind'], string> = {
   video: '视频',
@@ -111,49 +111,77 @@ function isPresetActive(
   )
 }
 
-/** 播放头位置上最上层的画面片段（音频与字幕不参与底图视频预览）。 */
-function visualClipAtPlayhead(data: TimelineData, playheadMs: number): TimelineClip | null {
-  for (let index = data.tracks.length - 1; index >= 0; index -= 1) {
-    const track = data.tracks[index]
-    if (!track.visible) continue
-    const clips = clipsOfTrack(data, track.id).filter(
-      (clip) => clip.kind !== 'audio' && clip.kind !== 'subtitle' && clipCovers(clip, playheadMs)
-    )
-    if (clips.length > 0) return clips[clips.length - 1]
-  }
-  return null
-}
-
-/** 播放头位置上所有可见的字幕片段。 */
-function subtitleClipsAtPlayhead(data: TimelineData, playheadMs: number): TimelineClip[] {
-  const result: TimelineClip[] = []
-  for (const track of data.tracks) {
-    if (!track.visible) continue
-    for (const clip of clipsOfTrack(data, track.id)) {
-      if (clip.kind === 'subtitle' && clipCovers(clip, playheadMs) && (clip.text ?? '').trim()) {
-        result.push(clip)
-      }
-    }
-  }
-  return result
-}
-
 /** 播放头位置上的音频片段（跳过静音/隐藏轨道）：用于全屏预览的音频播放。 */
 // eslint-disable-next-line react-refresh/only-export-components -- 与时间线编辑器同源的纯函数
 export function audioClipAtPlayhead(data: TimelineData, playheadMs: number): TimelineClip | null {
-  for (let index = data.tracks.length - 1; index >= 0; index -= 1) {
-    const track = data.tracks[index]
-    if (!track.visible || track.muted) continue
-    const clips = clipsOfTrack(data, track.id).filter(
-      (clip) => clip.kind === 'audio' && clipCovers(clip, playheadMs)
-    )
-    if (clips.length > 0) return clips[clips.length - 1]
-  }
-  return null
+  return timelinePreviewIndex(data).frame(playheadMs).audio[0] ?? null
 }
 
-function sourceTimeAt(clip: TimelineClip, playheadMs: number): number {
-  return Math.max(0, playheadMs - clip.startMs + clip.inMs)
+interface Playback {
+  clip: TimelineClip
+  playheadMs: number
+  playing: boolean
+  gain: number
+  seekRevision: number
+}
+
+/** A clip leaving the active set must stop even when its source is longer than the edit. */
+function useClipPlayback(
+  ref: React.RefObject<HTMLMediaElement | null>,
+  { clip, playheadMs, playing, gain, seekRevision }: Playback
+): void {
+  const lastSeek = useRef(-1)
+  const target = Math.max(0, playheadMs - clip.startMs + clip.inMs) / 1000
+  useLayoutEffect(() => {
+    const el = ref.current
+    if (!el) return
+    el.volume = Math.min(1, Math.max(0, gain * clip.volume))
+    el.muted = el.volume === 0
+  }, [ref, gain, clip.volume])
+
+  useLayoutEffect(() => {
+    const el = ref.current
+    if (!el) return
+    // 低频纠偏只用于连续播放；手动定位（包括暂停时）必须精确到目标时间。
+    const manual = lastSeek.current !== seekRevision
+    lastSeek.current = seekRevision
+    const seek = (): void => {
+      if (Math.abs(el.currentTime - target) > (playing && !manual ? 0.25 : 0.001)) {
+        el.currentTime = target
+      }
+    }
+    if (el.readyState > 0) seek()
+    else el.addEventListener('loadedmetadata', seek, { once: true })
+    return () => el.removeEventListener('loadedmetadata', seek)
+  }, [ref, target, playing, seekRevision])
+
+  useLayoutEffect(() => {
+    const el = ref.current
+    if (!el) return
+    if (playing) void el.play().catch(() => undefined)
+    else el.pause()
+    return () => el.pause()
+  }, [ref, playing, clip.mediaPath])
+}
+
+function PreviewAudio(props: Playback): React.JSX.Element {
+  const audioRef = useRef<HTMLAudioElement>(null)
+  useClipPlayback(audioRef, props)
+  return <audio ref={audioRef} src={mediaUrl(props.clip.mediaPath)} preload="auto" hidden />
+}
+
+function PreviewVideo(props: Playback): React.JSX.Element {
+  const videoRef = useRef<HTMLVideoElement>(null)
+  useClipPlayback(videoRef, props)
+  return (
+    <video
+      ref={videoRef}
+      className="tl-preview-media"
+      src={mediaUrl(props.clip.mediaPath)}
+      playsInline
+      preload="auto"
+    />
+  )
 }
 
 export interface TimelineEditorStageProps {
@@ -162,6 +190,8 @@ export interface TimelineEditorStageProps {
   resolution: string
   playheadMs: number
   onSeek: (ms: number) => void
+  seekRevision?: number
+  onSelectClip?: (clipId: string) => void
   /** 左侧面板内容：与轨道线连接的引用素材（连线 + 本地/画布导入）。 */
   references: TimelineEditorAsset[]
   mediaTitles: Record<string, string>
@@ -190,6 +220,8 @@ export function TimelineEditorStage({
   resolution,
   playheadMs,
   onSeek,
+  seekRevision = 0,
+  onSelectClip,
   references,
   mediaTitles,
   onAddAssets,
@@ -209,6 +241,7 @@ export function TimelineEditorStage({
   hasUpstreamSubtitles = false,
   onImportUpstreamSubtitles
 }: TimelineEditorStageProps): React.JSX.Element {
+  const beginGesture = useTimelineGesture()
   const [selectedIds, setSelectedIds] = useState<string[]>([])
   const lastClickedRef = useRef<string | null>(null)
   const [playing, setPlaying] = useState(false)
@@ -233,9 +266,31 @@ export function TimelineEditorStage({
     asset: TimelineEditorAsset
     count: number
   } | null>(null)
-  const videoRef = useRef<HTMLVideoElement | null>(null)
-  const audioRef = useRef<HTMLAudioElement | null>(null)
-  const fullscreenRef = useRef<HTMLDivElement | null>(null)
+  const fullscreenRef = useRef<HTMLElement | null>(null)
+  const importButtonRef = useRef<HTMLButtonElement>(null)
+  useEffect(() => {
+    if (!importMenuOpen) return
+    const dismiss = (event: KeyboardEvent): void => {
+      if (event.key !== 'Escape' || event.isComposing) return
+      event.preventDefault()
+      event.stopPropagation()
+      setImportMenuOpen(false)
+      importButtonRef.current?.focus()
+    }
+    const outside = (event: Event): void => {
+      if (event.target instanceof Node && !importButtonRef.current?.parentElement?.contains(event.target)) {
+        setImportMenuOpen(false)
+      }
+    }
+    window.addEventListener('keydown', dismiss, true)
+    window.addEventListener('pointerdown', outside, true)
+    window.addEventListener('focusin', outside, true)
+    return () => {
+      window.removeEventListener('keydown', dismiss, true)
+      window.removeEventListener('pointerdown', outside, true)
+      window.removeEventListener('focusin', outside, true)
+    }
+  }, [importMenuOpen])
   const stageRef = useRef<HTMLDivElement | null>(null)
   const subtitleCanvasRef = useRef<HTMLCanvasElement | null>(null)
   const [asrBackend, setAsrBackend] = useState<AsrBackendKind>('local')
@@ -256,13 +311,20 @@ export function TimelineEditorStage({
     }
   }, [])
 
-  const activeSubtitles = subtitleClipsAtPlayhead(data, playheadMs)
+  const preview = useMemo(() => timelinePreviewIndex(data), [data])
+  const boundary = preview.boundary(playheadMs)
+  const { visual: clip, videoMuted, audio: audioClips, subtitles: activeSubtitles } = useMemo(
+    () => preview.frame(boundary),
+    [preview, boundary]
+  )
+  const overlaySubtitle = activeSubtitles.find((c) => c.id === selectedClipId) ?? activeSubtitles.at(-1)
+  const [dragPosition, setDragPosition] = useState<Partial<TimelineSubtitleStyle> | null>(null)
   const subtitleCount = data.clips.filter((c) => c.kind === 'subtitle').length
   const selectedSubtitleClip =
     selectedClipId
       ? data.clips.find((c) => c.id === selectedClipId && c.kind === 'subtitle') ?? null
       : activeSubtitles[0] ?? null
-  const currentSubStyle = effectiveSubtitleStyle(data)
+  const currentSubStyle = { ...effectiveSubtitleStyle(data), ...dragPosition }
   const activePrimaryFont = primaryFontFamily(currentSubStyle.fontFamily).toLowerCase()
   const { width: canvasW, height: canvasH } =
     ASPECTS.find((item) => item.id === aspect) ?? ASPECTS[0]
@@ -298,8 +360,12 @@ export function TimelineEditorStage({
     }
   }, [editingSubClipId])
 
+  // 正文被临时清空时仍需保留正在编辑的输入框，否则全选退格将使焦点掉回画布。
   const inlineEditingClip = editingSubClipId
-    ? data.clips.find((c) => c.id === editingSubClipId && c.kind === 'subtitle') ?? null
+    ? data.clips.find((c) =>
+        c.id === editingSubClipId && c.kind === 'subtitle' && clipCovers(c, playheadMs) &&
+        data.tracks.some((t) => t.id === c.trackId && t.visible && !t.locked)
+      ) ?? null
     : null
 
   useEffect(() => {
@@ -349,7 +415,7 @@ export function TimelineEditorStage({
     ctx.clearRect(0, 0, canvasW, canvasH)
     let primaryBox: { x: number; y: number; width: number; height: number } | null = null
     for (const sub of activeSubtitles) {
-      const style = effectiveSubtitleStyle(data, sub)
+      const style = { ...effectiveSubtitleStyle(data, sub), ...dragPosition }
       if (sub.id === editingSubClipId) {
         const measured = layoutSubtitleBlock(
           sub.text || ' ',
@@ -371,18 +437,22 @@ export function TimelineEditorStage({
         canvasW,
         canvasH
       )
-      if (res && (!primaryBox || sub.id === selectedClipId)) {
+      if (res && sub.id === overlaySubtitle?.id) {
         primaryBox = res.box
       }
     }
     setSubOverlayBox(primaryBox)
-  }, [activeSubtitles, canvasW, canvasH, data, fontRevision, selectedClipId, editingSubClipId])
+  }, [activeSubtitles, canvasW, canvasH, data, fontRevision, overlaySubtitle, editingSubClipId, dragPosition])
 
   const beginSubtitleDrag = (event: React.PointerEvent<HTMLDivElement>): void => {
-    if (event.button !== 0 || !canvasStageRect || !onUpdateSubtitleStyle) return
+    if (!primaryTimelinePointer(event) || !canvasStageRect || !onUpdateSubtitleStyle) return
     event.preventDefault()
     stopEventPropagation(event)
-    const targetSub = selectedSubtitleClip ?? activeSubtitles[0] ?? null
+    const targetSub = overlaySubtitle
+    if (!targetSub || data.tracks.find((track) => track.id === targetSub.trackId)?.locked) return
+    onSelectClip?.(targetSub.id)
+    if (playing) setPlaying(false)
+    let pending: Partial<TimelineSubtitleStyle> | null = null
     const startClientX = event.clientX
     const startClientY = event.clientY
     const startPosX = currentSubStyle.positionX ?? 0.5
@@ -405,30 +475,28 @@ export function TimelineEditorStage({
       const isCenterSnap = Math.abs(nextX - 0.5) < 0.012
       if (isCenterSnap) nextX = 0.5
       setSnappedCenterX(isCenterSnap)
-      onUpdateSubtitleStyle({
-        positionX: Number(nextX.toFixed(4)),
-        positionY: Number(nextY.toFixed(4))
-      })
+      pending = { positionX: Number(nextX.toFixed(4)), positionY: Number(nextY.toFixed(4)) }
+      setDragPosition(pending)
     }
 
-    const onUp = (): void => {
+    const clearDrag = (): void => {
       setDraggingSub(false)
       setSnappedCenterX(false)
-      window.removeEventListener('pointermove', onMove)
-      window.removeEventListener('pointerup', onUp)
-      window.removeEventListener('pointercancel', onUp)
-      // 单击（位移 ≤ 4px）直接进入画面内联文字编辑，同时切到「字幕」Tab！
-      if (!moved && targetSub) {
-        onFilterChange('subtitle')
-        setEditingSubClipId(targetSub.id)
-      }
+      setDragPosition(null)
     }
-
-    window.addEventListener('pointermove', onMove)
-    window.addEventListener('pointerup', onUp)
-    window.addEventListener('pointercancel', onUp)
+    beginGesture(event, {
+      move: onMove,
+      cancel: clearDrag,
+      end: () => {
+        clearDrag()
+        if (pending) onUpdateSubtitleStyle(pending)
+        if (!moved) {
+          onFilterChange('subtitle')
+          setEditingSubClipId(targetSub.id)
+        }
+      }
+    })
   }
-  const ghostRef = useRef<{ x: number; y: number; assets: TimelineEditorAsset[] } | null>(null)
   const playStartedAtRef = useRef(0)
   const playBaseRef = useRef(0)
 
@@ -437,11 +505,10 @@ export function TimelineEditorStage({
     filter === 'all' || filter === 'subtitle'
       ? importedAssets
       : importedAssets.filter((a) => a.kind === filter)
-  const totalMs = timelineDurationMs(data)
-  const clip = visualClipAtPlayhead(data, playheadMs)
+  const totalMs = useMemo(() => visibleTimelineDurationMs(data), [data])
   const previewUrl = clip?.mediaPath ? mediaUrl(clip.mediaPath) : null
-  const audioClip = audioClipAtPlayhead(data, playheadMs)
-  const audioUrl = audioClip?.mediaPath ? mediaUrl(audioClip.mediaPath) : null
+  const audioClip = audioClips[0]
+  const playback = { playing, playheadMs, gain: volume / 100, seekRevision }
 
   // 播放推进：以墙钟时间为准，视频只做低频纠偏（避免每帧 seek 造成卡顿）。
   useEffect(() => {
@@ -451,7 +518,7 @@ export function TimelineEditorStage({
     let frame = 0
     const tick = (): void => {
       const elapsed = performance.now() - playStartedAtRef.current
-      const next = playBaseRef.current + elapsed
+      const next = Math.round(playBaseRef.current + elapsed)
       if (next >= totalMs) {
         onSeek(totalMs)
         setPlaying(false)
@@ -464,43 +531,7 @@ export function TimelineEditorStage({
     return () => cancelAnimationFrame(frame)
     // playheadMs 只在开始播放时作为基准，否则每次 seek 都会重置计时。
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [playing, totalMs])
-
-  useEffect(() => {
-    const video = videoRef.current
-    if (!video || !clip || clip.kind !== 'video') return
-    const target = sourceTimeAt(clip, playheadMs) / 1000
-    if (Math.abs(video.currentTime - target) > 0.35) {
-      try {
-        video.currentTime = target
-      } catch {
-        // 元数据未就绪时忽略，下一帧再同步。
-      }
-    }
-    if (playing) void video.play().catch(() => undefined)
-    else video.pause()
-  }, [clip, playheadMs, playing])
-
-  useEffect(() => {
-    if (videoRef.current) videoRef.current.volume = volume / 100
-    if (audioRef.current) audioRef.current.volume = volume / 100
-  }, [volume, previewUrl, audioUrl])
-
-  // 音频轨在全屏预览里也要出声：跟随播放头 seek，播放/暂停与视频一致。
-  useEffect(() => {
-    const audio = audioRef.current
-    if (!audio || !audioClip) return
-    const target = sourceTimeAt(audioClip, playheadMs) / 1000
-    if (Math.abs(audio.currentTime - target) > 0.35) {
-      try {
-        audio.currentTime = target
-      } catch {
-        // 元数据未就绪时忽略，下一次播放头变化再同步。
-      }
-    }
-    if (playing) void audio.play().catch(() => undefined)
-    else audio.pause()
-  }, [audioClip, playheadMs, playing])
+  }, [playing, totalMs, seekRevision])
 
   // ── 多选（保持点击顺序）与长按拖动 ────────────────────────────────
   const orderOf = (id: string): number => selectedIds.indexOf(id)
@@ -538,83 +569,39 @@ export function TimelineEditorStage({
     return [asset]
   }
 
-  const laneFromPoint = (
-    x: number,
-    y: number
-  ): { trackId: string; startMs: number } | null => {
-    const scope = document.querySelector<HTMLElement>('.tl-modal')
-    const lanes = Array.from(
-      (scope ?? document).querySelectorAll<HTMLElement>('[data-timeline-lane]')
-    )
-    let element = document.elementFromPoint(x, y)?.closest<HTMLElement>('[data-timeline-lane]')
-    if (element && scope && !scope.contains(element)) element = null
-    // 兜底：落点偏到刻度尺/行间隙时取纵向最近的一条轨道，避免「拖到空白处没反应」。
-    if (!element && lanes.length > 0) {
-      element = lanes.reduce((best, lane) => {
-        const rect = lane.getBoundingClientRect()
-        const distance = y < rect.top ? rect.top - y : y > rect.bottom ? y - rect.bottom : 0
-        const bestRect = best.getBoundingClientRect()
-        const bestDistance =
-          y < bestRect.top ? bestRect.top - y : y > bestRect.bottom ? y - bestRect.bottom : 0
-        return distance < bestDistance ? lane : best
-      })
-    }
-    if (!element) return null
-    const trackId = element.dataset.timelineLane ?? ''
-    const pps = Number(element.dataset.timelinePps ?? '0')
-    if (!trackId || !pps) return null
-    const rect = element.getBoundingClientRect()
-    const clampedX = Math.min(Math.max(x, rect.left), Math.max(rect.left, rect.right - 1))
-    return { trackId, startMs: Math.max(0, Math.round(((clampedX - rect.left) / pps) * 1000)) }
-  }
-
-  // 2026-11-03 用户裁决：不再长按等待——按下后直接拖动即可，单击（位移 ≤4px）仍是选中。
   const beginAssetDrag = (event: React.PointerEvent, asset: TimelineEditorAsset): void => {
-    if (event.button !== 0) return
-    const assetsToDrop = assetsToDrag(asset)
+    if (!primaryTimelinePointer(event)) return
+    const assets = assetsToDrag(asset)
+    const scope = event.currentTarget.closest<HTMLElement>('.tl-modal')
     const origin = { x: event.clientX, y: event.clientY }
-    ghostRef.current = { ...origin, assets: assetsToDrop }
-    const onMove = (moveEvent: PointerEvent): void => {
-      if (!ghostRef.current) return
-      const moved =
-        Math.abs(moveEvent.clientX - origin.x) + Math.abs(moveEvent.clientY - origin.y) > 4
-      const started = document.body.classList.contains('tl-asset-dragging')
-      if (!started) {
-        if (!moved) return
-        if (!selectedIds.includes(asset.mediaId)) {
-          setSelectedIds(assetsToDrop.map((item) => item.mediaId))
-        }
-        setGhost({ x: moveEvent.clientX, y: moveEvent.clientY, asset, count: assetsToDrop.length })
-        setDraggingIds(assetsToDrop.map((item) => item.mediaId))
-        document.body.classList.add('tl-asset-dragging')
-      }
-      setGhost((prev) => (prev ? { ...prev, x: moveEvent.clientX, y: moveEvent.clientY } : prev))
-    }
-    const onUp = (upEvent: PointerEvent): void => {
-      const dropping = ghostRef.current && document.body.classList.contains('tl-asset-dragging')
-      if (dropping) {
-        const target = laneFromPoint(upEvent.clientX, upEvent.clientY)
-        if (target) {
-          onAddAssets(ghostRef.current!.assets, target.trackId, target.startMs)
-          setSelectedIds([])
-        } else {
-          toast('没放到轨道上：请把素材拖到下方时间轴的空白处')
-        }
-      }
-      ghostRef.current = null
+    let dragging = false
+    const finish = (): void => {
       setGhost(null)
       setDraggingIds([])
       document.body.classList.remove('tl-asset-dragging')
-      cleanup()
     }
-    const cleanup = (): void => {
-      window.removeEventListener('pointermove', onMove)
-      window.removeEventListener('pointerup', onUp)
-      window.removeEventListener('pointercancel', onUp)
-    }
-    window.addEventListener('pointermove', onMove)
-    window.addEventListener('pointerup', onUp)
-    window.addEventListener('pointercancel', onUp)
+    beginGesture(event, {
+      move: (move) => {
+        if (!dragging) {
+          if (Math.abs(move.clientX - origin.x) + Math.abs(move.clientY - origin.y) <= 4) return
+          dragging = true
+          const ids = assets.map((item) => item.mediaId)
+          setSelectedIds(ids)
+          setDraggingIds(ids)
+          document.body.classList.add('tl-asset-dragging')
+        }
+        setGhost({ x: move.clientX, y: move.clientY, asset, count: assets.length })
+      },
+      cancel: finish,
+      end: (up) => {
+        finish()
+        if (!dragging) return
+        const target = timelineDropTarget(scope, up.clientX, up.clientY)
+        if (!target) return toast('没放到轨道上：请把素材拖到下方时间轴的空白处')
+        onAddAssets(assets, target.trackId, target.startMs)
+        setSelectedIds([])
+      }
+    })
   }
 
   return (
@@ -699,6 +686,7 @@ export function TimelineEditorStage({
                 <button
                   type="button"
                   className="tl-bin-import"
+                  ref={importButtonRef}
                   data-node-pointer="control"
                   aria-expanded={importMenuOpen}
                   onPointerDown={(event) => stopEventPropagation(event)}
@@ -708,7 +696,7 @@ export function TimelineEditorStage({
                   导入
                 </button>
                 {importMenuOpen ? (
-                  <div className="tl-import-menu" role="menu" data-node-pointer="control">
+                  <div className="tl-import-menu" role="menu" data-state="open" data-node-pointer="control">
                     <button
                       type="button"
                       role="menuitem"
@@ -812,6 +800,7 @@ export function TimelineEditorStage({
                       className="tl-sub-textarea scrollbar-hidden"
                       rows={2}
                       placeholder="输入当前字幕文案（按字号自动换行排版）"
+                      readOnly={data.tracks.find((t) => t.id === selectedSubtitleClip.trackId)?.locked}
                       value={selectedSubtitleClip.text ?? ''}
                       onKeyDown={(e) => e.stopPropagation()}
                       onFocus={(e) => {
@@ -1099,8 +1088,8 @@ export function TimelineEditorStage({
           )}
         </aside>
 
-        <section className="tl-preview" aria-label="成片预览">
-          <div className="tl-preview-stage" ref={fullscreenRef}>
+        <section className="tl-preview" aria-label="成片预览" ref={fullscreenRef}>
+          <div className="tl-preview-stage">
             <div
               className="tl-preview-frame"
               style={{ ['--tl-preview-aspect' as string]: canvasW / canvasH }}
@@ -1115,15 +1104,14 @@ export function TimelineEditorStage({
                     draggable={false}
                   />
                 ) : (
-                  <video
-                    ref={videoRef}
-                    className="tl-preview-media"
-                    src={previewUrl}
-                    playsInline
-                    preload="auto"
+                  <PreviewVideo
+                    key={clip.id}
+                    {...playback}
+                    clip={clip}
+                    gain={videoMuted ? 0 : playback.gain}
                   />
                 )
-              ) : audioClip && audioUrl ? (
+              ) : audioClip ? (
                 <div className="tl-preview-audio" aria-label="音频预览">
                   <span className="tl-preview-audio-icon">
                     <Icon name="audio" size={30} />
@@ -1134,7 +1122,9 @@ export function TimelineEditorStage({
               ) : (
                 <p className="tl-preview-empty">没有媒体可供预览</p>
               )}
-              <audio ref={audioRef} src={audioUrl ?? undefined} preload="auto" hidden />
+              {audioClips.map((item) => (
+                <PreviewAudio key={item.id} {...playback} clip={item} />
+              ))}
               <canvas
                 ref={subtitleCanvasRef}
                 className="tl-preview-subtitle-canvas"
@@ -1228,7 +1218,7 @@ export function TimelineEditorStage({
                           onPointerDown={(e) => stopEventPropagation(e)}
                           onKeyDown={(e) => {
                             e.stopPropagation()
-                            if (e.key === 'Escape') {
+                            if (e.key === 'Escape' && !e.nativeEvent.isComposing) {
                               e.preventDefault()
                               setEditingSubClipId(null)
                             }

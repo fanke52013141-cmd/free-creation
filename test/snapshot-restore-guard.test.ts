@@ -67,6 +67,20 @@ describe('extractSnapshotMediaIds', () => {
     ])
   })
 
+  it('仅解析轨道线的片段和引用池；不递归扫描字幕、普通正文，坏行不遮蔽有效引用', () => {
+    const text = JSON.stringify({
+      clips: [
+        { kind: 'image', mediaId: 'photo' },
+        { kind: 'subtitle', text: '{"mediaId":"not-media"}' },
+        null
+      ],
+      references: [{ mediaId: 'photo' }, { mediaId: 'pool-only' }]
+    })
+    const node = (nodeType: string) => ({ type: 'node-card', props: { nodeType, text } })
+    expect(extractSnapshotMediaIds({ store: { n: node('text') } })).toEqual([])
+    expect(extractSnapshotMediaIds({ store: { n: node('timeline') } })).toEqual(['photo', 'pool-only'])
+  })
+
   it('损坏的历史记录和非节点内容不会中断预检', () => {
     expect(
       extractSnapshotMediaIds({

@@ -9,6 +9,8 @@ import { nodeSchemasCompatible } from '@shared/node-schemas'
 import { registerAllNodeTypes } from './helpers/registerNodes'
 import { deriveGraph } from '@renderer/canvas/graph'
 import { addNodeLibraryEntry } from '@renderer/canvas/node-library'
+import { useAppStore } from '@renderer/stores/app'
+import { useMediaStore } from '@renderer/stores/media'
 import {
   extractTemplateFromSelection,
   templateNodeProps,
@@ -338,5 +340,70 @@ describe('节点库条目 ↔ 全屏编辑页', () => {
     expect(payload.nodes[1]).not.toHaveProperty('mediaId')
     expect(payload.edges).toEqual([{ fromIdx: 0, toIdx: 1, fromPort: 'out-text' }])
     expect(templatePayloadFromGraph({ nodes: [], edges: [] })).toEqual({ nodes: [], edges: [] })
+  })
+})
+
+describe('GUI 套用含轨道线的旧模板', () => {
+  it('对失效、过期的素材目录整批拒绝；项目匹配才补路径，不修改原条目', () => {
+    const editor = recordingEditor()
+    const asset = {
+      id: 'img',
+      kind: 'image' as const,
+      path: 'projects/local/media/img.png',
+      mime: 'image/png',
+      sizeBytes: 12,
+      createdAt: 0
+    }
+    const raw = JSON.stringify({
+      tracks: [{ id: 't' }],
+      clips: [
+        { id: 'c', kind: 'image', trackId: 't', mediaId: asset.id, mediaPath: '', durationMs: 1000 }
+      ]
+    })
+    const template = entryOf(
+      [
+        ...promptToImageGen(),
+        {
+          nodeType: 'timeline',
+          title: '轨道',
+          dx: 0,
+          dy: 0,
+          ...sizeOf('timeline'),
+          text: raw,
+          config: ''
+        }
+      ],
+      []
+    )
+    const oldApp = useAppStore.getState()
+    const oldMedia = useMediaStore.getState()
+    try {
+      useAppStore.setState({
+        currentProject: { id: 'local', name: '本地', createdAt: 1, updatedAt: 1, graphVersion: 0 }
+      })
+      for (const state of [
+        { projectId: 'elsewhere', assets: [asset], loaded: true, loadFailed: false },
+        { projectId: 'local', assets: [asset], loaded: true, loadFailed: true },
+        { projectId: 'local', assets: [], loaded: true, loadFailed: false }
+      ]) {
+        useMediaStore.setState(state)
+        expect(addNodeLibraryEntry(editor, template, false).error).toContain('素材')
+        expect(editor.getCurrentPageShapes()).toHaveLength(0)
+      }
+      useMediaStore.setState({
+        projectId: 'local',
+        assets: [asset],
+        loaded: true,
+        loadFailed: false
+      })
+      const added = addNodeLibraryEntry(editor, template, false)
+      expect(added.error).toBeUndefined()
+      expect(added.nodeIds).toHaveLength(3)
+      expect(editor.getShape<NodeCardShape>(added.nodeIds[2])!.props.text).toContain(asset.path)
+      expect(template.nodes[2].text).toBe(raw)
+    } finally {
+      useAppStore.setState(oldApp)
+      useMediaStore.setState(oldMedia)
+    }
   })
 })

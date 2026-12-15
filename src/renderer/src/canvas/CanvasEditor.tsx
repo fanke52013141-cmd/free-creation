@@ -2751,6 +2751,9 @@ export function CanvasEditor({
           toast('已断开 1 条连线')
           return
         }
+        // 轨道线已明确选中片段时，让其 window 捕获处理器接手。不能先删除整个节点。
+        // DOM 标志只在本画布单选该卡且片段仍存在时挂载；框选及卡头点击仍是画布操作。
+        if (editor.getContainer().querySelector('[data-timeline-selected="true"]')) return
         // 节点/分组批量删除会一起回收关联线。
         const selected = editor
           .getSelectedShapes()

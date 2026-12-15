@@ -91,6 +91,16 @@ export function routeCanvasWheel(event: WheelEvent, editor: Editor): void {
   const targetElement = target instanceof Element ? target : target.parentElement
   if (!targetElement?.closest('.tl-canvas')) return
 
+  // 轨道线有自己的 Ctrl/⌘ 缩放；内嵌轨道横向移动只滚动时间轴，不平移画布。
+  if (targetElement.closest('.tl-surface') && (event.ctrlKey || event.metaKey)) return
+  const timeline = targetElement.closest<HTMLElement>('.tl-scroll, .tl-refs-list')
+  if (timeline && timeline.scrollWidth > timeline.clientWidth && (event.deltaX || event.shiftKey)) {
+    event.preventDefault()
+    event.stopPropagation()
+    const { x, y } = wheelPixels(event, timeline.clientHeight)
+    timeline.scrollLeft += x || y
+    return
+  }
   event.preventDefault()
   event.stopPropagation()
 

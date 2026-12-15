@@ -8,7 +8,7 @@
 // 2. 媒体引用必须是独立字符串字段 `mediaId` / `mediaPath`，项目包导入的重映射按字符串
 //    精确值替换（src/shared/media-reference-remap.ts）；拼成 "id|path" 会漏映射。
 // 3. 分割不复制媒体文件：一段切两段，共享 mediaId，各自不同的 inMs。
-// 4. 同一条视频轨不允许片段重叠；音频轨允许重叠（混音）。
+// 4. 同一条通用轨道不新增重叠片段；需要混音或叠加时使用不同轨道。
 // 5. 本模块必须是纯函数：不碰 React、不碰 DOM、不碰 IPC，执行器与单元测试共用。
 import type { PortType } from './types'
 import {
@@ -187,15 +187,15 @@ function normalizeWords(raw: unknown): VoiceSubtitleWord[] | undefined {
     if (!text) continue
     const start = asInt(item.start_time, -1)
     const end = asInt(item.end_time, -1)
-    if (start < 0 || end < start) continue
-    out.push({ text, start_time: start, end_time: Math.max(start + 20, end) })
+    if (start < 0 || end <= start) continue
+    out.push({ text, start_time: start, end_time: end })
   }
   return out.length > 0 ? out : undefined
 }
 
 /**
  * 把任意来源的数据规整成合法时间线：丢弃孤儿片段、夹取时长、排序、去重。
- * 这是“读”的唯一入口，卡片与执行器都必须经过它，避免两边口径不一致。
+ * 仅用于兼容规整；用户文档必须经 parseTimeline 先检查，不可直接覆盖缺失引用或未知版本。
  */
 export function normalizeTimeline(raw: unknown): TimelineData {
   const fallback = createEmptyTimeline()
@@ -229,8 +229,11 @@ export function normalizeTimeline(raw: unknown): TimelineData {
       ? (item.kind as TimelineClipKind)
       : 'video'
     const sourceDurationMs = Math.max(0, asInt(item.sourceDurationMs, 0))
-    const durationMs = Math.max(TIMELINE_LIMITS.minClipMs, asInt(item.durationMs, 1000))
     const inMs = Math.max(0, asInt(item.inMs, 0))
+    const durationMs = Math.min(
+      Math.max(TIMELINE_LIMITS.minClipMs, asInt(item.durationMs, 1000)),
+      availableSourceMs(kind, inMs, sourceDurationMs)
+    )
     const words = kind === 'subtitle' ? normalizeWords(item.words) : undefined
     const subtitleText = kind === 'subtitle' ? asString(item.text, '') : undefined
     const styleOverride =
@@ -292,24 +295,69 @@ export function normalizeTimeline(raw: unknown): TimelineData {
   }
 }
 
+/** 严格读取结构；兼容无版本号、旧轨道 kind 和缺省字段。不能恢复的记录禁止覆盖原文。 */
+export function readTimelineDocument(raw: unknown): TimelineParseResult {
+  if (!isObject(raw) || !Array.isArray(raw.tracks) || !Array.isArray(raw.clips)) {
+    return { ok: false, reason: '时间线数据缺少 tracks/clips 字段' }
+  }
+  if (raw.schemaVersion !== undefined && raw.schemaVersion !== TIMELINE_SCHEMA_VERSION) {
+    return { ok: false, reason: '暂不支持此版本的时间线，请保留原数据' }
+  }
+  if (raw.references !== undefined && !Array.isArray(raw.references)) {
+    return { ok: false, reason: '时间线素材引用格式不正确' }
+  }
+  const references = raw.references ?? []
+  if (raw.tracks.length > TIMELINE_LIMITS.maxTracks ||
+      raw.clips.length > TIMELINE_LIMITS.maxClips ||
+      references.length > TIMELINE_LIMITS.maxReferences) {
+    return { ok: false, reason: '时间线超出轨道、片段或引用数量上限，未截断原数据' }
+  }
+  for (const clip of raw.clips) {
+    if (!isObject(clip) || !CLIP_KINDS.includes(clip.kind as TimelineClipKind)) {
+      return { ok: false, reason: '时间线中有无法识别的片段类型' }
+    }
+    // 旧 CLI F5 仅写入 mediaId；新写入在项目目录内补路径。读旧项目不因空路径丢失可用素材。
+    if (clip.kind !== 'subtitle' && (!asString(clip.mediaId).trim() ||
+        (clip.mediaPath !== undefined && typeof clip.mediaPath !== 'string'))) {
+      return { ok: false, reason: '时间线缺少片段素材引用，请保留原数据并重新关联素材' }
+    }
+    if (clip.kind === 'subtitle' && typeof clip.text !== 'string') {
+      return { ok: false, reason: '时间线缺少字幕正文' }
+    }
+    for (const key of ['startMs', 'durationMs', 'inMs', 'sourceDurationMs']) {
+      const value = clip[key]
+      if (value !== undefined && (typeof value !== 'number' || value < 0 ||
+        !Number.isSafeInteger(Math.round(value)) || (key === 'durationMs' && !value))) {
+        return { ok: false, reason: '时间线片段的时间范围无效' }
+      }
+    }
+  }
+  const data = normalizeTimeline(raw)
+  if (data.tracks.length === 0 || data.tracks.length !== raw.tracks.length ||
+      data.clips.length !== raw.clips.length || data.references.length !== references.length) {
+    return { ok: false, reason: '时间线包含重复、无效或失去轨道的记录，未删除原数据' }
+  }
+  if (data.clips.some(c => c.durationMs < TIMELINE_LIMITS.minClipMs || !Number.isSafeInteger(clipEndMs(c)))) {
+    return { ok: false, reason: '时间线片段超出源素材范围或可编辑时长不足' }
+  }
+  return { ok: true, data, empty: false }
+}
+
 /** 空卡片与坏 JSON 是两件事：前者是正常空态，后者要让用户看到“需要修数据”。 */
 export function parseTimeline(text: string): TimelineParseResult {
   const trimmed = (text ?? '').trim()
   if (!trimmed) return { ok: true, data: createEmptyTimeline(), empty: true }
-  let raw: unknown
   try {
-    raw = JSON.parse(trimmed)
+    return readTimelineDocument(JSON.parse(trimmed))
   } catch {
     return { ok: false, reason: '时间线数据不是合法 JSON' }
   }
-  if (!isObject(raw) || (!Array.isArray(raw.tracks) && !Array.isArray(raw.clips))) {
-    return { ok: false, reason: '时间线数据缺少 tracks/clips 字段' }
-  }
-  return { ok: true, data: normalizeTimeline(raw), empty: false }
 }
 
 export function serializeTimeline(data: TimelineData): string {
-  return JSON.stringify(normalizeTimeline(data))
+  const parsed = readTimelineDocument(data)
+  if (!parsed.ok) throw new Error(parsed.reason)
+  return JSON.stringify(parsed.data)
 }
 
 function sortClips(clips: TimelineClip[]): TimelineClip[] {
@@ -323,6 +371,22 @@ export function clipEndMs(clip: TimelineClip): number {
 /** 时间线总时长 = 所有片段末端的最大值（毫秒）。 */
 export function timelineDurationMs(data: TimelineData): number {
   return data.clips.reduce((max, clip) => Math.max(max, clipEndMs(clip)), 0)
+}
+
+/** 预览与合成共用的播放范围。静音只影响声音；隐藏轨不延长播放。 */
+export function visibleTimelineDurationMs(data: TimelineData): number {
+  const visible = new Set(data.tracks.filter(track => track.visible).map(track => track.id))
+  return data.clips.reduce((max, clip) => visible.has(clip.trackId) ? Math.max(max, clipEndMs(clip)) : max, 0)
+}
+
+/** 保留历史项目中已有的重叠，供用户手动修正；新建/覆盖文档不得引入重叠。 */
+export function hasTimelineOverlap(data: TimelineData): boolean {
+  const endByTrack = new Map<string, number>()
+  for (const clip of sortClips(data.clips)) {
+    if ((endByTrack.get(clip.trackId) ?? 0) > clip.startMs) return true
+    endByTrack.set(clip.trackId, clipEndMs(clip))
+  }
+  return false
 }
 
 export function findTrack(data: TimelineData, trackId: string): TimelineTrack | undefined {
@@ -374,13 +438,27 @@ export function addReferences(
   data: TimelineData,
   refs: TimelineReference[]
 ): TimelineEditResult {
-  const existing = new Set(data.references.map((reference) => reference.mediaId))
+  const existing = new Map(data.references.map((reference) => [reference.mediaId, reference]))
   const next = [...data.references]
   for (const ref of refs) {
-    if (next.length >= TIMELINE_LIMITS.maxReferences) break
-    if (existing.has(ref.mediaId)) continue
-    existing.add(ref.mediaId)
-    next.push(ref)
+    const mediaId = asString(ref.mediaId).trim()
+    const mediaPath = asString(ref.mediaPath).trim()
+    if (!mediaId || !mediaPath || !MEDIA_KINDS.includes(ref.kind)) {
+      return { ok: false, reason: '引用素材信息不完整' }
+    }
+    const prior = existing.get(mediaId)
+    if (prior) {
+      if (prior.mediaPath !== mediaPath || prior.kind !== ref.kind) {
+        return { ok: false, reason: '相同素材的类型或路径不一致' }
+      }
+      continue
+    }
+    if (next.length >= TIMELINE_LIMITS.maxReferences) {
+      return { ok: false, reason: `最多引用 ${TIMELINE_LIMITS.maxReferences} 个素材，本次未添加` }
+    }
+    const entry = { ...ref, mediaId, mediaPath }
+    existing.set(mediaId, entry)
+    next.push(entry)
   }
   if (next.length === data.references.length) return { ok: true, data }
   return { ok: true, data: { ...data, references: next } }
@@ -429,6 +507,7 @@ export function moveTrack(
 ): TimelineEditResult {
   const from = data.tracks.findIndex((track) => track.id === trackId)
   if (from < 0) return { ok: false, reason: '轨道不存在' }
+  if (data.tracks[from].locked) return { ok: false, reason: '轨道已锁定' }
   const index = Math.max(0, Math.min(data.tracks.length - 1, Math.round(toIndex)))
   if (index === from) return { ok: true, data }
   const tracks = [...data.tracks]
@@ -439,6 +518,7 @@ export function moveTrack(
 
 export function removeTrack(data: TimelineData, trackId: string): TimelineEditResult {
   if (!findTrack(data, trackId)) return { ok: false, reason: '轨道不存在' }
+  if (findTrack(data, trackId)?.locked) return { ok: false, reason: '轨道已锁定' }
   if (data.tracks.length <= 1) return { ok: false, reason: '至少保留一条轨道' }
   return {
     ok: true,
@@ -483,7 +563,7 @@ export interface AddClipInput {
 
 /** 视频/音频在源尾被截断后、放上时间线的实际可用长度。 */
 export function availableSourceMs(kind: TimelineClipKind, inMs: number, sourceDurationMs: number): number {
-  if (kind === 'image') return Infinity
+  if (kind === 'image' || kind === 'subtitle') return Infinity
   if (sourceDurationMs <= 0) return Infinity
   return Math.max(0, sourceDurationMs - inMs)
 }
@@ -654,16 +734,23 @@ export function addClip(data: TimelineData, input: AddClipInput): TimelineEditRe
   }
   const track = findTrack(data, input.trackId)
   if (!track) return { ok: false, reason: '目标轨道不存在' }
+  if (track.locked) return { ok: false, reason: '轨道已锁定' }
+  if (!MEDIA_KINDS.includes(input.kind as TimelineMediaKind)) return { ok: false, reason: '请使用有效的媒体片段类型' }
+  if (!asString(input.mediaId).trim() || !asString(input.mediaPath).trim()) return { ok: false, reason: '缺少片段素材引用' }
+  if ([input.startMs, input.inMs, input.durationMs, input.sourceDurationMs].some(
+    value => value !== undefined && (!Number.isFinite(value) || !Number.isSafeInteger(Math.round(value)))
+  )) return { ok: false, reason: '时间线片段的时间范围无效' }
   const sourceDurationMs = Math.max(0, Math.round(input.sourceDurationMs))
   const inMs = Math.max(0, Math.round(input.inMs ?? 0))
-  if (input.kind !== 'image' && sourceDurationMs > 0 && inMs >= sourceDurationMs) {
-    return { ok: false, reason: '源内起点超出素材时长' }
+  if (availableSourceMs(input.kind, inMs, sourceDurationMs) < TIMELINE_LIMITS.minClipMs) {
+    return { ok: false, reason: '源内起点超出素材时长或剩余时长不足' }
   }
   const durationMs = resolveClipDurationMs(input)
   const startMs =
     input.startMs !== undefined
       ? Math.max(0, Math.round(input.startMs))
       : clipsOfTrack(data, input.trackId).reduce((end, clip) => Math.max(end, clipEndMs(clip)), 0)
+  if (!Number.isSafeInteger(startMs + durationMs)) return { ok: false, reason: '时间线片段的时间范围无效' }
   const clip: TimelineClip = {
     id: timelineId('c'),
     trackId: input.trackId,
@@ -698,7 +785,9 @@ export function moveClip(
   const trackId = target.trackId ?? clip.trackId
   const track = findTrack(data, trackId)
   if (!track) return { ok: false, reason: '目标轨道不存在' }
+  if (track.locked || findTrack(data, clip.trackId)?.locked) return { ok: false, reason: '轨道已锁定' }
   const startMs = Math.max(0, Math.round(target.startMs))
+  if (!Number.isSafeInteger(startMs + clip.durationMs)) return { ok: false, reason: '移动位置无效' }
   if (
     overlappingClips(
       data,
@@ -708,19 +797,39 @@ export function moveClip(
   ) {
     return { ok: false, reason: '与同轨片段重叠' }
   }
+  const moved = { ...clip, trackId, startMs }
+  if (clip.words) {
+    const delta = startMs - clip.startMs
+    moved.words = clip.words.map(w => ({ ...w, start_time: w.start_time + delta, end_time: w.end_time + delta }))
+    boundWords(moved)
+  }
+  return replaceClip(data, moved)
+}
+
+function replaceClip(data: TimelineData, clip: TimelineClip): TimelineEditResult {
   return {
     ok: true,
-    clipId,
+    clipId: clip.id,
     data: {
       ...data,
-      clips: sortClips(
-        data.clips.map((item) => (item.id === clipId ? { ...item, trackId, startMs } : item))
-      )
+      clips: sortClips(data.clips.map((item) => item.id === clip.id ? clip : item))
     }
   }
 }
 
-/** 裁剪：左边缘改变 inMs 与时长，右边缘只改时长。两端都被源素材夹住。 */
+/** 时间戳始终是时间线绝对毫秒。被裁掉一整个词时保留正文，不再使用缺词的识别结果重新拼接。 */
+function boundWords(clip: TimelineClip): void {
+  if (!clip.words) return
+  const bounded = clip.words.map(word => ({
+    ...word,
+    start_time: Math.max(clip.startMs, word.start_time),
+    end_time: Math.min(clipEndMs(clip), word.end_time)
+  }))
+  if (bounded.some(word => word.start_time >= word.end_time)) delete clip.words
+  else clip.words = bounded
+}
+
+/** 裁剪：图片/字幕只改显示区间；媒体在源范围内裁剪。任何类型都不得侵入同轨其他片段。 */
 export function trimClip(
   data: TimelineData,
   clipId: string,
@@ -729,177 +838,132 @@ export function trimClip(
 ): TimelineEditResult {
   const clip = findClip(data, clipId)
   if (!clip) return { ok: false, reason: '片段不存在' }
-  if (clip.kind === 'image' || clip.kind === 'subtitle') {
-    // 图片与字幕没有源时长约束，只能拉长度，不能改变“源内起点”。
-    if (edge === 'start') {
-      const end = clipEndMs(clip)
-      const nextStart = Math.max(0, Math.min(Math.round(timeMs), end - TIMELINE_LIMITS.minClipMs))
-      return {
-        ok: true,
-        clipId,
-        data: {
-          ...data,
-          clips: sortClips(
-            data.clips.map((item) =>
-              item.id === clipId
-                ? { ...item, startMs: nextStart, durationMs: end - nextStart }
-                : item
-            )
-          )
-        }
-      }
-    }
-    const durationMs = Math.max(
-      TIMELINE_LIMITS.minClipMs,
-      Math.round(timeMs) - clip.startMs
-    )
-    return {
-      ok: true,
-      clipId,
-      data: {
-        ...data,
-        clips: sortClips(
-          data.clips.map((item) => (item.id === clipId ? { ...item, durationMs } : item))
-        )
-      }
-    }
-  }
-  const sourceRemain = availableSourceMs(clip.kind, clip.inMs, clip.sourceDurationMs)
+  if (findTrack(data, clip.trackId)?.locked) return { ok: false, reason: '轨道已锁定' }
+  const time = Math.round(timeMs)
+  if (!Number.isSafeInteger(time)) return { ok: false, reason: '裁剪位置无效' }
+  const media = clip.kind === 'audio' || clip.kind === 'video'
+  const next = { ...clip }
   if (edge === 'start') {
+    const minStart = media ? Math.max(0, clip.startMs - clip.inMs) : 0
     const end = clipEndMs(clip)
-    const rawStart = Math.round(timeMs)
-    // 左边缘向右最多拉到“保留最短片段”，向左最多回到源起点。
-    const minStart = Math.max(0, clip.startMs - clip.inMs)
-    const maxStart = end - TIMELINE_LIMITS.minClipMs
-    const nextStart = Math.max(minStart, Math.min(rawStart, maxStart))
-    const delta = nextStart - clip.startMs
-    const nextIn = clip.inMs + delta
-    const nextDuration = Math.max(
-      TIMELINE_LIMITS.minClipMs,
-      Math.min(end - nextStart, sourceRemain - delta)
-    )
-    return {
-      ok: true,
-      clipId,
-      data: {
-        ...data,
-        clips: sortClips(
-          data.clips.map((item) =>
-            item.id === clipId
-              ? { ...item, startMs: nextStart, inMs: nextIn, durationMs: nextDuration }
-              : item
-          )
-        )
-      }
-    }
+    next.startMs = Math.max(minStart, Math.min(time, end - TIMELINE_LIMITS.minClipMs))
+    next.inMs = media ? clip.inMs + next.startMs - clip.startMs : 0
+    next.durationMs = end - next.startMs
+  } else {
+    next.durationMs = Math.max(TIMELINE_LIMITS.minClipMs, time - clip.startMs)
   }
-  const rawEnd = Math.round(timeMs)
-  const maxDuration = Math.min(rawEnd - clip.startMs, Number.isFinite(sourceRemain) ? sourceRemain : Infinity)
-  const durationMs = Math.max(TIMELINE_LIMITS.minClipMs, maxDuration)
-  return {
-    ok: true,
-    clipId,
-    data: {
-      ...data,
-      clips: sortClips(
-        data.clips.map((item) => (item.id === clipId ? { ...item, durationMs } : item))
-      )
-    }
-  }
+  next.durationMs = Math.min(next.durationMs, availableSourceMs(next.kind, next.inMs, next.sourceDurationMs))
+  if (next.durationMs < TIMELINE_LIMITS.minClipMs) return { ok: false, reason: '剩余素材时长不足' }
+  if (overlappingClips(data, next, clipId).length) return { ok: false, reason: '与同轨片段重叠' }
+  boundWords(next)
+  return replaceClip(data, next)
 }
 
-/**
- * 在播放头处分割。分割点必须落在片段内部（留出最小片段长度），
- * 两段共享同一 mediaId，靠不同的 inMs 指向各自源区间。
- */
-export function splitClip(data: TimelineData, clipId: string, atMs: number): TimelineEditResult {
+// 以可见字素为最小单位，避免从 emoji、组合附标或 ZWJ 序列中间切开。
+const graphemeSegmenter = new Intl.Segmenter('zh', { granularity: 'grapheme' })
+
+function subtitleName(text: string): string {
+  const trimmed = text.trim()
+  if (trimmed.length <= 24) return trimmed || '字幕'
+  let count = 0
+  for (const part of graphemeSegmenter.segment(trimmed)) {
+    if (++count > 24) return trimmed.slice(0, part.index)
+  }
+  return trimmed
+}
+
+function splitSubtitle(clip: TimelineClip, left: TimelineClip, right: TimelineClip): boolean {
+  const text = clip.text ?? ''
+  const boundaries = Array.from(graphemeSegmenter.segment(text), part => part.index).slice(1)
+  if (!boundaries.length) return false
+  const splitAt = right.startMs
+  let cut: number | undefined
+  delete left.words
+  delete right.words
+  // 只用字级时间戳决定“在哪里切”，从不以识别原文替换当前正文中的标点、空格、手工修改。
+  const words = clip.words
+  if (words && words.length > 1) {
+    let cursor = 0
+    const starts: number[] = []
+    for (const word of words) {
+      const start = text.indexOf(word.text, cursor)
+      if (start < 0 || /[^\s\p{P}]/u.test(text.slice(cursor, start))) break
+      starts.push(start)
+      cursor = start + word.text.length
+    }
+    const index = words.findIndex(word => (word.start_time + word.end_time) / 2 >= splitAt)
+    if (starts.length === words.length && !/[^\s\p{P}]/u.test(text.slice(cursor)) &&
+        index > 0 && boundaries.includes(starts[index])) {
+      cut = starts[index]
+      left.words = words.slice(0, index)
+      right.words = words.slice(index)
+      boundWords(left)
+      boundWords(right)
+    }
+  }
+  if (cut === undefined) {
+    const count = Math.round((boundaries.length + 1) * left.durationMs / clip.durationMs)
+    cut = boundaries[Math.min(boundaries.length, Math.max(1, count)) - 1]
+  }
+  left.text = text.slice(0, cut)
+  right.text = text.slice(cut)
+  left.name = subtitleName(left.text)
+  right.name = subtitleName(right.text)
+  return true
+}
+
+/** 普通分割和单侧分割共用同一切点、字级规则；单侧裁掉另一半不占用新增名额。 */
+function cutClip(
+  data: TimelineData, clipId: string, atMs: number, keep?: 'left' | 'right'
+): TimelineEditResult {
   const clip = findClip(data, clipId)
   if (!clip) return { ok: false, reason: '片段不存在' }
+  if (findTrack(data, clip.trackId)?.locked) return { ok: false, reason: '轨道已锁定' }
+  if (!keep && data.clips.length >= TIMELINE_LIMITS.maxClips) {
+    return { ok: false, reason: `最多 ${TIMELINE_LIMITS.maxClips} 个片段，本次未分割` }
+  }
   const offset = Math.round(atMs) - clip.startMs
-  if (offset < TIMELINE_LIMITS.minClipMs || clip.durationMs - offset < TIMELINE_LIMITS.minClipMs) {
+  if (!Number.isSafeInteger(offset) || offset < TIMELINE_LIMITS.minClipMs ||
+      clip.durationMs - offset < TIMELINE_LIMITS.minClipMs) {
     return { ok: false, reason: '分割点太靠近片段边缘' }
   }
   const left: TimelineClip = { ...clip, durationMs: offset }
   const right: TimelineClip = {
     ...clip,
-    id: timelineId('c'),
+    id: keep ? clipId : timelineId('c'),
     startMs: clip.startMs + offset,
     durationMs: clip.durationMs - offset,
     inMs: clip.kind === 'image' || clip.kind === 'subtitle' ? 0 : clip.inMs + offset
   }
-  if (clip.kind === 'subtitle' && typeof clip.text === 'string') {
-    const splitAtAbsolute = clip.startMs + offset
-    if (clip.words && clip.words.length >= 2) {
-      const leftWords = clip.words.filter((w) => (w.start_time + w.end_time) / 2 < splitAtAbsolute)
-      const rightWords = clip.words.filter((w) => (w.start_time + w.end_time) / 2 >= splitAtAbsolute)
-      if (leftWords.length > 0 && rightWords.length > 0) {
-        left.words = leftWords
-        left.text = leftWords.map((w) => w.text).join('')
-        left.name = left.text.slice(0, 24) || '字幕'
-        right.words = rightWords
-        right.text = rightWords.map((w) => w.text).join('')
-        right.name = right.text.slice(0, 24) || '字幕'
-      }
-    } else if (clip.text.length >= 2) {
-      const ratio = offset / clip.durationMs
-      const idx = Math.max(1, Math.min(clip.text.length - 1, Math.round(clip.text.length * ratio)))
-      left.text = clip.text.slice(0, idx).trim()
-      left.name = left.text.slice(0, 24) || '字幕'
-      right.text = clip.text.slice(idx).trim()
-      right.name = right.text.slice(0, 24) || '字幕'
-    }
+  if (clip.kind === 'subtitle' && !splitSubtitle(clip, left, right)) {
+    return { ok: false, reason: '字幕至少需要两个字符才能分割' }
   }
+  if (keep) return replaceClip(data, keep === 'left' ? left : right)
   return {
     ok: true,
     clipId: right.id,
     data: {
       ...data,
-      clips: sortClips(data.clips.flatMap((item) => (item.id === clipId ? [left, right] : [item])))
+      clips: sortClips(data.clips.flatMap(item => item.id === clipId ? [left, right] : [item]))
     }
   }
 }
 
-/**
- * 分割并删掉一侧（2026-11-03 用户裁决，剪映三态分割）：
- * - keep='left'（向左分割）：保留切点左边的片段，右边删掉；
- * - keep='right'（向右分割）：保留切点右边的片段，左边删掉。
- * 与普通 splitClip（两边都留）共用同一套边界校验。
- */
+export function splitClip(data: TimelineData, clipId: string, atMs: number): TimelineEditResult {
+  return cutClip(data, clipId, atMs)
+}
+
 export function splitClipKeep(
-  data: TimelineData,
-  clipId: string,
-  atMs: number,
-  keep: 'left' | 'right'
+  data: TimelineData, clipId: string, atMs: number, keep: 'left' | 'right'
 ): TimelineEditResult {
-  const clip = findClip(data, clipId)
-  if (!clip) return { ok: false, reason: '片段不存在' }
-  const offset = Math.round(atMs) - clip.startMs
-  if (offset < TIMELINE_LIMITS.minClipMs) return { ok: false, reason: '切点太靠近片段起点' }
-  if (clip.durationMs - offset < TIMELINE_LIMITS.minClipMs) {
-    return { ok: false, reason: '切点太靠近片段终点' }
-  }
-  const kept: TimelineClip =
-    keep === 'left'
-      ? { ...clip, durationMs: offset }
-      : {
-          ...clip,
-          startMs: clip.startMs + offset,
-          durationMs: clip.durationMs - offset,
-          inMs: clip.kind === 'image' || clip.kind === 'subtitle' ? 0 : clip.inMs + offset
-        }
-  return {
-    ok: true,
-    clipId: kept.id,
-    data: {
-      ...data,
-      clips: sortClips(data.clips.map((item) => (item.id === clipId ? kept : item)))
-    }
-  }
+  return cutClip(data, clipId, atMs, keep)
 }
 
 export function removeClip(data: TimelineData, clipId: string): TimelineEditResult {
-  if (!findClip(data, clipId)) return { ok: false, reason: '片段不存在' }
-  return { ok: true, data: { ...data, clips: data.clips.filter((clip) => clip.id !== clipId) } }
+  const clip = findClip(data, clipId)
+  if (!clip) return { ok: false, reason: '片段不存在' }
+  if (findTrack(data, clip.trackId)?.locked) return { ok: false, reason: '轨道已锁定' }
+  return { ok: true, data: { ...data, clips: data.clips.filter(item => item.id !== clipId) } }
 }
 
 /** 找到播放头所在位置的片段（用于“分割”按钮的默认目标）。 */
@@ -982,7 +1046,9 @@ export function addSubtitleClip(
     styleOverride?: Partial<TimelineSubtitleStyle>
   }
 ): TimelineEditResult {
-  if (!findTrack(data, input.trackId)) return { ok: false, reason: '目标轨道不存在' }
+  const track = findTrack(data, input.trackId)
+  if (!track) return { ok: false, reason: '目标轨道不存在' }
+  if (track.locked) return { ok: false, reason: '轨道已锁定' }
   if (data.clips.length >= TIMELINE_LIMITS.maxClips) {
     return { ok: false, reason: `片段数已达上限（${TIMELINE_LIMITS.maxClips}）` }
   }
@@ -992,13 +1058,14 @@ export function addSubtitleClip(
     TIMELINE_LIMITS.minClipMs,
     Math.round(input.durationMs ?? TIMELINE_LIMITS.defaultSubtitleClipMs)
   )
+  if (!Number.isSafeInteger(startMs + durationMs)) return { ok: false, reason: '字幕时间无效' }
   const clip: TimelineClip = {
     id: timelineId('c'),
     trackId: input.trackId,
     kind: 'subtitle',
     mediaId: '',
     mediaPath: '',
-    name: text.slice(0, 24) || '字幕',
+    name: subtitleName(text),
     startMs,
     durationMs,
     inMs: 0,
@@ -1008,6 +1075,8 @@ export function addSubtitleClip(
     ...(input.words && input.words.length > 0 ? { words: input.words } : {}),
     ...(input.styleOverride ? { styleOverride: input.styleOverride } : {})
   }
+  if (overlappingClips(data, clip).length) return { ok: false, reason: '与同轨片段重叠' }
+  boundWords(clip)
   return {
     ok: true,
     clipId: clip.id,
@@ -1023,95 +1092,99 @@ export function updateSubtitleClipText(
 ): TimelineEditResult {
   const clip = findClip(data, clipId)
   if (!clip || clip.kind !== 'subtitle') return { ok: false, reason: '字幕片段不存在' }
-  // 保留编辑过程中的空格与手动换行，避免打字时被 trim 吞掉；轨道名称仍取去空白摘要。
-  const previewName = text.trim().slice(0, 24) || '字幕'
-  return {
-    ok: true,
-    clipId,
-    data: {
-      ...data,
-      clips: data.clips.map((item) =>
-        item.id === clipId
-          ? { ...item, text, name: previewName }
-          : item
-      )
-    }
-  }
+  if (findTrack(data, clip.trackId)?.locked) return { ok: false, reason: '轨道已锁定' }
+  if (clip.text === text) return { ok: true, clipId, data }
+  // 保留编辑过程中的空格与手动换行，避免打字时被 trim 吞掉；手改正文后旧词时间不再有效。
+  const edited = { ...clip, text, name: subtitleName(text) }
+  delete edited.words
+  return replaceClip(data, edited)
 }
 
-/**
- * 把标准 voice.subtitle@1 批量铺入指定轨道（若轨道未传或已满则自动选择/新建一条空轨道）。
- * 支持 replaceTrack 替换该轨道已有字幕片段，或按 offsetMs 追加。
- */
+type SubtitleBatchResult = { data: TimelineData; trackId: string; addedCount: number; reason?: string }
+
+/** 批量字幕是一次原子编辑。若无法完整铺轨，调用方得到原数据与明确原因，不得提交部分结果。 */
 export function addSubtitleClipsFromSchema(
   data: TimelineData,
   payload: VoiceSubtitlePayload,
   options: { trackId?: string; offsetMs?: number; replaceTrack?: boolean } = {}
-): { data: TimelineData; trackId: string; addedCount: number } {
+): SubtitleBatchResult {
+  const fail = (reason: string): SubtitleBatchResult => ({
+    data, trackId: options.trackId ?? '', addedCount: 0, reason
+  })
+  if (!Array.isArray(payload?.sentences) || !payload.sentences.length) return fail('没有可导入的字幕，已保留原内容')
   let next = data
-  let trackId = options.trackId
-  if (!trackId || !findTrack(next, trackId)) {
-    // 优先找一条已专门放字幕的轨道或空轨道
-    const existingSubTrack = next.tracks.find((t) => {
-      const tClips = clipsOfTrack(next, t.id)
-      return tClips.length > 0 && tClips.every((c) => c.kind === 'subtitle')
-    })
-    const emptyTrack = next.tracks.find((t) => clipsOfTrack(next, t.id).length === 0)
-    if (existingSubTrack) {
-      trackId = existingSubTrack.id
-    } else if (emptyTrack) {
-      trackId = emptyTrack.id
-    } else {
+  let target = options.trackId !== undefined ? findTrack(next, options.trackId) : undefined
+  if (options.trackId !== undefined && !target) return fail('目标轨道不存在')
+  if (!target) {
+    const candidates = next.tracks.filter(t => !t.locked)
+    target = candidates.find(t => {
+      const clips = clipsOfTrack(next, t.id)
+      return clips.length > 0 && clips.every(c => c.kind === 'subtitle')
+    }) ?? candidates.find(t => !clipsOfTrack(next, t.id).length)
+    if (!target) {
       const created = addTrack(next, '字幕轨')
-      if (created.ok) {
-        next = created.data
-        trackId = next.tracks[next.tracks.length - 1].id
-      } else {
-        trackId = next.tracks[next.tracks.length - 1]?.id ?? ''
-      }
+      if (!created.ok) return fail('没有可用的字幕轨道，请先腾出一条轨道')
+      next = created.data
+      target = next.tracks[next.tracks.length - 1]
     }
   }
-  if (!trackId) return { data: next, trackId: '', addedCount: 0 }
-
-  if (options.replaceTrack) {
-    next = {
-      ...next,
-      clips: next.clips.filter((c) => !(c.trackId === trackId && c.kind === 'subtitle'))
-    }
+  if (target.locked) return fail('轨道已锁定')
+  const trackId = target.id
+  const retained = options.replaceTrack
+    ? next.clips.filter(c => !(c.trackId === trackId && c.kind === 'subtitle'))
+    : next.clips
+  if (retained.length + payload.sentences.length > TIMELINE_LIMITS.maxClips) {
+    return fail(`最多 ${TIMELINE_LIMITS.maxClips} 个片段，本批字幕未导入`)
   }
-
   const offsetMs = Math.max(0, Math.round(options.offsetMs ?? 0))
-  const newClips: TimelineClip[] = []
+  const added: TimelineClip[] = []
   for (const sentence of payload.sentences) {
-    const text = sentence.text.trim()
-    if (!text) continue
-    if (next.clips.length + newClips.length >= TIMELINE_LIMITS.maxClips) break
-    const startMs = Math.max(0, Math.round(offsetMs + sentence.start_time))
-    const endMs = Math.max(startMs + TIMELINE_LIMITS.minClipMs, Math.round(offsetMs + sentence.end_time))
-    const words = sentence.words?.map((w) => ({
-      text: w.text,
-      start_time: Math.max(0, Math.round(offsetMs + w.start_time)),
-      end_time: Math.max(Math.round(offsetMs + w.start_time) + 20, Math.round(offsetMs + w.end_time))
+    const text = asString(sentence?.text).trim()
+    if (!text) return fail('存在空字幕，本批字幕未导入')
+    const startMs = offsetMs + Math.round(sentence.start_time)
+    const endMs = offsetMs + Math.round(sentence.end_time)
+    if (!Number.isFinite(sentence.start_time) || !Number.isFinite(sentence.end_time) ||
+        !Number.isSafeInteger(startMs) || !Number.isSafeInteger(endMs) ||
+        startMs < offsetMs || endMs <= startMs) {
+      return fail('字幕起止时间无效，本批字幕未导入')
+    }
+    const words = normalizeWords(sentence.words)?.map(word => ({
+      ...word, start_time: offsetMs + word.start_time, end_time: offsetMs + word.end_time
     }))
-    newClips.push({
+    const clip: TimelineClip = {
       id: timelineId('c'),
       trackId,
       kind: 'subtitle',
       mediaId: '',
       mediaPath: '',
-      name: text.slice(0, 24) || '字幕',
+      name: subtitleName(text),
       startMs,
-      durationMs: endMs - startMs,
+      durationMs: Math.max(TIMELINE_LIMITS.minClipMs, endMs - startMs),
       inMs: 0,
       sourceDurationMs: 0,
       volume: 1,
-      text,
-      ...(words && words.length > 0 ? { words } : {})
-    })
+      ...(words ? { words } : {}),
+      text
+    }
+    if (!Number.isSafeInteger(clipEndMs(clip))) return fail('字幕时间超出范围')
+    boundWords(clip)
+    added.push(clip)
+  }
+  // 仅核对待加入的区间，不因旧项目其他轨道已有异常而丢弃历史片段。
+  const targetClips = sortClips([...retained.filter(c => c.trackId === trackId), ...added])
+  const inserted = new Set(added)
+  let end = 0
+  let insertedEnd = 0
+  for (const clip of targetClips) {
+    if (clip.startMs < (inserted.has(clip) ? end : insertedEnd)) {
+      return fail('本批字幕与同轨片段重叠，已保留原内容')
+    }
+    end = Math.max(end, clipEndMs(clip))
+    if (inserted.has(clip)) insertedEnd = clipEndMs(clip)
   }
   return {
-    data: { ...next, clips: sortClips([...next.clips, ...newClips]) },
+    data: { ...next, clips: sortClips([...retained, ...added]) },
     trackId,
-    addedCount: newClips.length
+    addedCount: added.length
   }
 }
