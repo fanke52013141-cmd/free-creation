@@ -2,7 +2,7 @@
 // suspend this parent clock. No payload, stderr, user path or token crosses IPC.
 const { fork, spawnSync } = require('node:child_process')
 const { mkdtemp, rm } = require('node:fs/promises')
-const { tmpdir } = require('node:os')
+const { tmpdir, constants } = require('node:os')
 const { join } = require('node:path')
 
 const stages = new Set([
@@ -102,6 +102,10 @@ async function runWorker(run, directory, channel = process) {
     mark(stage)
     return bounded(task, ms, controller.signal)
   }
+  const observeSecondOwner = (code, signal, reason) => {
+    if (current !== 'second-owner') throw new Error('QA_INVALID_STAGE')
+    channel.send({ kind: 'second-owner', code, signal, reason })
+  }
   const failed = () => {
     if (!failureStage) {
       failureStage = current
@@ -110,7 +114,7 @@ async function runWorker(run, directory, channel = process) {
     return failureStage
   }
   try {
-    await run(directory, { mark, step, failed })
+    await run(directory, { mark, step, failed, observeSecondOwner })
     if (controller.signal.aborted || failureStage || current !== 'report') throw new Error('QA_FAILED')
     channel.send('complete')
   } finally {
@@ -174,6 +178,14 @@ function supervise(file, directory, {
     child.on('message', message => {
       if (settled) return
       if (complete) return stop('BAD_SEQUENCE')
+      if (message && typeof message === 'object' && message.kind === 'second-owner') {
+        const {code, signal, reason} = message
+        if (stage !== 'second-owner' || ![null, ...Object.keys(constants.signals)].includes(signal) ||
+            !(code === null || Number.isInteger(code) && code >= -2147483648 && code <= 4294967295) ||
+            !['active-owner','startup-error','unobserved'].includes(reason)) return stop('BAD_STAGE')
+        log(`LOCAL_AGENT_QA SECOND_OWNER_EXIT code=${code} signal=${signal} reason=${reason}`)
+        return
+      }
       if (message === 'failed') {
         failureStage ||= stage
         failed = true

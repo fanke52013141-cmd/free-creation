@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "reason": "CI #527: reserve the SQLite writer before the shared video receipt transaction reads state. GUI/CLI/MCP reuse the same commit and recovery logic, IDs, ownership, cancellation, schemas and diagnostics unchanged. See LOGGING_COVERAGE for test scope.",
+  "reason": "CI #528: isolate Chromium QA profiles while exercising same SQLite desktop ownership, close rejected startup DB, preserve exit code 1 and verify original CLI host/descriptor. No business action or schema change.",
   "declaration": "Registry, transport, persistence, logging and compatibility impact reviewed. See delivery ledger for evidence.",
   "sourceHashes": {
     "scripts/check-agent-access.cjs": "93d23702da1d8cc32f88d4bdc444d88e7c20d96df3a3e58f052d85ad3d9cf21e",
@@ -125,7 +125,7 @@
     "src/main/gateway/vidu-cli.ts": "ee51c92d920eb4812fc9945255508dc5ae29630314b58363d09379218d617afd",
     "src/main/gateway/vidu-video-artifact.ts": "4b186f5e0e46bb6dfd9803c3b0a02569b5141af5fc1dc8ee99dd5443139971ce",
     "src/main/gateway/voice.ts": "af7cedf6bfcf3b8997ee428146943d5614c00516db4c510d0cb98ada4b263ef9",
-    "src/main/index.ts": "924a50092400e0247a00050c84a350a5baed1e2f29fb42aeebe070beae0008a3",
+    "src/main/index.ts": "4164c9253974ea9fe7c57fc6766971bd8b6d6daa8a10f64653715ef2ce09dde5",
     "src/main/ipc/composite.ipc.ts": "35fb7c259bad6e4fef7e3f9fb8192f38022d4e5653d9a43671450b179c6a83ac",
     "src/main/ipc/flow-agents.ipc.ts": "b231b1307d31a1d8a3de4be482476aee8a044e9e875f196aef52cec6e13dd50e",
     "src/main/ipc/flow-assets.ipc.ts": "731a4ea199e29f35086ed204e44febc272ca12e2cfdf4763c2d547e4bc3e966b",

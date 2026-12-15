@@ -47,6 +47,7 @@ import { SqliteModelHost } from './model-host/sqlite-model-host'
 import { createDesktopModelRuntime } from './model-host/runtime'
 import { closeDb, getDataDir, getDb, getProjectsDir } from './store/db'
 import { acquireProcessLock, type ProcessLock } from './store/process-lock'
+import { GraphWriteInProgressError } from '../shared/graph-snapshot-sync'
 import {
   checkWorkspaceHealth,
   scheduleWorkspaceMaintenance,
@@ -566,7 +567,24 @@ app.whenReady().then(async () => {
   // 进程锁基于 SQLite，因此放在授权门禁之后（未授权实例不得触碰项目数据库）。
   try {
     desktopDataOwnership = acquireProcessLock('desktop-data-owner')
-  } catch {
+  } catch (error) {
+    // Startup has not admitted this process: no business diagnostics or windows yet.
+    // Use only stable, non-sensitive bootstrap codes, and close this connection
+    // before app.exit bypasses the normal before-quit drain. Never release the live owner's row.
+    try {
+      log.warn(
+        error instanceof GraphWriteInProgressError
+          ? 'DESKTOP_OWNER_ACTIVE'
+          : 'DESKTOP_OWNER_STARTUP_ERROR'
+      )
+    } catch {
+      // Logger failure must not alter rejection.
+    }
+    try {
+      closeDb()
+    } catch {
+      // Still fail closed; the OS will close this process's handles.
+    }
     app.exit(1)
     return
   }

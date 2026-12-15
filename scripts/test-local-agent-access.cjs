@@ -63,7 +63,7 @@ async function waitForDescriptor(directory) {
   throw new Error('DESCRIPTOR_NOT_READY')
 }
 
-async function acceptance(directory, { mark, step, failed }) {
+async function acceptance(directory, { mark, step, failed, observeSecondOwner }) {
   mark('setup')
   // CANVAS_OWNER=1 的构建已跳过授权门禁；干净 CI 没有本机 security 目录，不能复制。
   // 非 owner 模式仍必须使用真实设备授权，installedRoot 发行版则按既有行为不复制。
@@ -72,6 +72,11 @@ async function acceptance(directory, { mark, step, failed }) {
   await mkdir(evidence,{recursive:true})
   let app; let client; let transport
   const env={...process.env,CANVAS_DATA_DIR:directory};delete env.ELECTRON_RUN_AS_NODE
+  // Separate Chromium profiles so prior desktop gates or Chromium cache locks
+  // cannot preempt the application-level same-database owner check.
+  const primaryProfile=join(directory,'chromium-primary')
+  const duplicateProfile=join(directory,'chromium-duplicate')
+  const desktopArgs=profile=>[...(installedRoot?[]:[appRoot]),`--user-data-dir=${profile}`,'--local-agent-access']
   const receipt={status:'running',mode:installedRoot?'installed':'source-build',checks:[]}
   async function closeApp(stage) {
     mark(stage)
@@ -81,7 +86,7 @@ async function acceptance(directory, { mark, step, failed }) {
   }
   try{
     mark('launch')
-    app=await _electron.launch({executablePath:electron,args:[...(installedRoot?[]:[appRoot]),'--local-agent-access'],env,timeout:30000})
+    app=await _electron.launch({executablePath:electron,args:desktopArgs(primaryProfile),env,timeout:30000})
     mark('first-window')
     const page=await app.firstWindow({ timeout: 30000 })
     await page.waitForLoadState()
@@ -93,13 +98,40 @@ async function acceptance(directory, { mark, step, failed }) {
     const projectId=created.response.data.meta.id
     receipt.checks.push('CLI create')
     mark('second-owner')
-    const duplicateExit=await new Promise((done,reject)=>{
-      const child=spawn(electron,[...(installedRoot?[]:[appRoot]),'--local-agent-access'],{env,stdio:'ignore',windowsHide:true})
+    const descriptorPath=join(directory,'agent-access/connection.json')
+    const originalDescriptor=await readFile(descriptorPath)
+    const originalOwner=await app.evaluate(()=>process.pid)
+    const duplicate=await new Promise((done,reject)=>{
+      const child=spawn(electron,desktopArgs(duplicateProfile),{env,stdio:['ignore','pipe','pipe'],windowsHide:true})
+      let active=false, startupError=false
+      // Match only known bootstrap codes, never forward/raw-store child output.
+      for(const stream of [child.stdout,child.stderr]) {
+        let tail=''
+        stream.setEncoding('utf8').on('data',chunk=>{
+          const text=tail+chunk
+          active ||= text.includes('DESKTOP_OWNER_ACTIVE')
+          startupError ||= text.includes('DESKTOP_OWNER_STARTUP_ERROR')
+          tail=text.slice(-64)
+        })
+      }
       const timer=setTimeout(()=>{child.kill();reject(new Error('DUPLICATE_DESKTOP_TIMEOUT'))},15000)
       child.once('error',error=>{clearTimeout(timer);reject(error)})
-      child.once('close',code=>{clearTimeout(timer);done(code)})
+      child.once('close',(code,signal)=>{clearTimeout(timer);done({code,signal,active,startupError})})
     })
-    check(duplicateExit===1,'SECOND_DESKTOP_OWNER_NOT_REJECTED')
+    // GUI executables on Windows may not expose console output; the existing
+    // synchronous bootstrap logger also records these two fixed codes locally.
+    const bootstrapLog=await readFile(join(duplicateProfile,'logs','main.log'),'utf8').catch(()=> '')
+    const active=duplicate.active||bootstrapLog.includes('DESKTOP_OWNER_ACTIVE')
+    const startupError=duplicate.startupError||bootstrapLog.includes('DESKTOP_OWNER_STARTUP_ERROR')
+    const reason=active&&!startupError?'active-owner':startupError?'startup-error':'unobserved'
+    observeSecondOwner(duplicate.code,duplicate.signal,reason)
+    receipt.duplicateDesktop={code:duplicate.code,signal:duplicate.signal,reason}
+    check(duplicate.code===1&&duplicate.signal===null,'SECOND_DESKTOP_OWNER_NOT_REJECTED')
+    check(reason==='active-owner','SECOND_DESKTOP_OWNER_REJECTION_UNPROVEN')
+    check(await app.evaluate(()=>process.pid)===originalOwner,'ORIGINAL_DESKTOP_OWNER_CHANGED')
+    check((await readFile(descriptorPath)).equals(originalDescriptor),'ORIGINAL_AGENT_DESCRIPTOR_CHANGED')
+    const retained=await runCli(directory,['project','get'],{input:{projectId}})
+    check(retained.code===0&&retained.response.data?.meta?.id===projectId,'ORIGINAL_AGENT_OWNER_UNREACHABLE')
     receipt.checks.push('second desktop on same data store rejected before creating a window')
     mark('capabilities')
     const nodeTypes=await runCli(directory,['node','type','list'])
@@ -279,7 +311,7 @@ async function acceptance(directory, { mark, step, failed }) {
     const offline=await runCli(directory,['status'])
     check(offline.response.error.code==='APP_NOT_RUNNING','OFFLINE_NOT_REJECTED')
     mark('restart')
-    app=await _electron.launch({executablePath:electron,args:[...(installedRoot?[]:[appRoot]),'--local-agent-access'],env,timeout:30000})
+    app=await _electron.launch({executablePath:electron,args:desktopArgs(primaryProfile),env,timeout:30000})
     mark('restart-window')
     const reopenedPage=await app.firstWindow({timeout:30000});await reopenedPage.waitForLoadState()
     await step('restart-window', () => app.evaluate(({BrowserWindow})=>{for(const window of BrowserWindow.getAllWindows())window.setTitle('[TEST] Local Agent Access Reopen')}))

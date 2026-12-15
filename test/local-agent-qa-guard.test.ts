@@ -63,6 +63,27 @@ describe('real local Agent acceptance watchdog', () => {
     expect(result.output).not.toContain('SECRET')
   })
 
+  it('reports only allowlisted second-owner exit facts, preserving the failed gate', async () => {
+    const result = await fixture(
+      "process.send('second-owner'); process.send({kind:'second-owner',code:1,signal:null,reason:'active-owner'}); process.send('failed'); process.send('report'); process.exitCode=1"
+    )
+    expect(result.passed).toBe(false)
+    expect(result.output).toContain('SECOND_OWNER_EXIT code=1 signal=null reason=active-owner')
+  })
+
+  it.each([
+    { kind: 'second-owner', code: 1, signal: null, reason: 'SECRET-PATH' },
+    { kind: 'second-owner', code: 1, signal: 'SECRET-PATH', reason: 'active-owner' },
+    { kind: 'second-owner', code: 'SECRET-PATH', signal: null, reason: 'active-owner' }
+  ])('rejects non-allowlisted diagnostic fields', async (message) => {
+    const result = await fixture(
+      "process.send('second-owner'); process.send(" + JSON.stringify(message) + "); process.send('report'); process.send('complete')"
+    )
+    expect(result.passed).toBe(false)
+    expect(result.output).toContain('BAD_STAGE')
+    expect(result.output).not.toContain('SECRET-PATH')
+  })
+
   it('interrupts a hung evaluate, runs finally, and does not block later verification', async () => {
     const result = await fixture(
       'const {runWorker}=require(' +
