@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "reason": "CI #525 follow-up: prevent delayed workspace maintenance from querying a closed original database during startup/shutdown; cancellation and QA-only guarded verification preserve public GUI/CLI/MCP operations, schemas, persistence, authorization, and existing diagnostics. Targeted SQLite lifecycle evidence in LOGGING_COVERAGE.",
+  "reason": "CI #527: reserve the SQLite writer before the shared video receipt transaction reads state. GUI/CLI/MCP reuse the same commit and recovery logic, IDs, ownership, cancellation, schemas and diagnostics unchanged. See LOGGING_COVERAGE for test scope.",
   "declaration": "Registry, transport, persistence, logging and compatibility impact reviewed. See delivery ledger for evidence.",
   "sourceHashes": {
     "scripts/check-agent-access.cjs": "93d23702da1d8cc32f88d4bdc444d88e7c20d96df3a3e58f052d85ad3d9cf21e",
@@ -119,7 +119,7 @@
     "src/main/gateway/provider-transfer.ts": "fcc0cfcf23ab1f54dee6736fd61977485beb52e388375c7c611cecd955f8311d",
     "src/main/gateway/providers.repo.ts": "b073835f0339ab8b153faa143cf8876c0f64f2d2fd74806ef34fadb327835bcd",
     "src/main/gateway/upstream-fetch.ts": "741e97aa6f334e737c28280967f45167a5a8dee02a8c22b30d6da726e7b33631",
-    "src/main/gateway/video-materialization.ts": "6bb8934258ed87ccdcc8c7d251c2531722eb958eb7a415b3a9a8650a6d3f2a9e",
+    "src/main/gateway/video-materialization.ts": "e7954bd7ae6e94d3c9cb2af6678344ab2cc01bed232768a79d432f58c469953e",
     "src/main/gateway/video-task-control.ts": "3743ef6f805d49f019ea119d605f3c313171a3cc729646711cfce1207cea9e5c",
     "src/main/gateway/video.ts": "4f907e96e5f184f796fd8d256484428614a0118ba93176ecc688ba30beeb1fe6",
     "src/main/gateway/vidu-cli.ts": "ee51c92d920eb4812fc9945255508dc5ae29630314b58363d09379218d617afd",

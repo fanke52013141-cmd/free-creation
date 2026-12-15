@@ -133,6 +133,9 @@ async function commit(
     await rename(source, locations.target)
   }
   const db = getDb()
+  // Reserve the WAL writer before re-reading ownership, stop intent and the
+  // receipt. A competing claim can otherwise block a deferred read-to-write
+  // upgrade even though it cannot take our logical lock. File I/O stays above.
   return db.transaction((): MediaAsset => {
     lock.assertOwned()
     const row = task(taskId, projectId)
@@ -178,7 +181,7 @@ async function commit(
       createdAt: now,
       name: 'video'
     }
-  })()
+  }).immediate()
 }
 /** Complete receipts can be recovered entirely offline; partial bytes are never promoted. */
 async function recoverUnlocked(

@@ -99,6 +99,26 @@ async function main() {
       }
       lock.release()
     } else {
+      if (mode === 'video-commit-window') {
+        // Pause after the owner/task/media reads but before the first write.
+        // The other process releases its transaction only after this attempt.
+        const prepare = db.prepare.bind(db)
+        db.prepare = ((sql: string) => {
+          const statement = prepare(sql)
+          if (sql.startsWith('INSERT INTO media ')) {
+            const run = statement.run.bind(statement)
+            statement.run = ((...args: unknown[]) => {
+              hold()
+              try {
+                return run(...args)
+              } finally {
+                say({ writeAttempted: true })
+              }
+            }) as typeof statement.run
+          }
+          return statement
+        }) as typeof db.prepare
+      }
       if (mode === 'video-prepared') {
         const prepare = db.prepare.bind(db)
         db.prepare = ((sql: string) => {

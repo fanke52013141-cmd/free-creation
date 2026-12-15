@@ -1,11 +1,20 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { createRequire } from 'node:module'
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process'
-import { mkdtempSync, readFileSync, writeFileSync, utimesSync, existsSync, rmSync } from 'node:fs'
+import {
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  writeFileSync,
+  utimesSync,
+  existsSync,
+  rmSync
+} from 'node:fs'
 import { basename, join, resolve } from 'node:path'
 import { tmpdir } from 'node:os'
 import Database from 'better-sqlite3'
 import { DB_SCHEMA_VERSION } from '../src/main/store/db-migrations'
+import { acquireProcessLock } from '../src/main/store/process-lock'
 
 const directories: string[] = [],
   children: ChildProcessWithoutNullStreams[] = []
@@ -269,6 +278,65 @@ describe('C4 independent process recovery contention', () => {
     },
     30000
   )
+  it('protects the prepared video receipt against a competing writer between reads and insert', async () => {
+    const directory = await setup(),
+      owner = start(directory, 'video-prepared', 'owner')
+    await owner.wait('ready')
+    owner.go()
+    await owner.wait('held')
+    // Pre-start the recoverer so its PID cannot reuse that of the killed owner.
+    const winner = start(directory, 'video-commit-window', 'winner')
+    await winner.wait('ready')
+    await owner.kill()
+    winner.go()
+    await winner.wait('held')
+
+    // A real second SQLite writer probes the exact interleaving, without sleeps.
+    // Only the probe has zero timeout; production uses its normal busy handler.
+    const contender = new Database(join(directory, 'app.db'), { timeout: 0 })
+    let claim = 'unexpected takeover'
+    try {
+      try {
+        contender.exec('BEGIN IMMEDIATE')
+        const row = contender
+          .prepare("SELECT resource FROM process_locks WHERE resource LIKE 'video:%'")
+          .get() as { resource: string }
+        acquireProcessLock(row.resource, contender)
+      } catch (error) {
+        claim = (error as { code?: string }).code ?? (error as Error).name
+      }
+      winner.release()
+      await winner.wait('writeAttempted')
+    } finally {
+      contender.close()
+    }
+    const result = (await winner.wait('result')).result
+    await winner.exited
+    expect({ result, claim }).toEqual({ result: 'success', claim: 'SQLITE_BUSY' })
+    const inspect = () =>
+      withDb(directory, (db) => {
+        expect(db.prepare('SELECT count(*) AS n FROM process_locks').get()).toEqual({ n: 0 })
+        expect(db.prepare("SELECT value FROM settings WHERE key='downloads'").get()).toEqual({
+          value: '1'
+        })
+        const files = db.prepare('SELECT id,path FROM media').all() as { id: string; path: string }[]
+        expect(files).toHaveLength(1)
+        const row = db.prepare("SELECT output FROM tasks WHERE id='task'").get() as { output: string }
+        expect(JSON.parse(row.output)).toMatchObject({
+          mediaId: files[0].id,
+          videoMaterialization: { phase: 'committed' }
+        })
+        expect(readdirSync(join(directory, 'projects', id(directory), 'media'))).toEqual([
+          basename(files[0].path)
+        ])
+        expect(readdirSync(join(directory, 'video-recovery'))).toEqual([])
+        expect(readFileSync(join(directory, files[0].path), 'utf8')).toBe('complete-video-material')
+        return files[0]
+      })
+    const first = inspect()
+    expect(await execute(directory, 'video-recover')).toBe('success')
+    expect(inspect()).toEqual(first)
+  }, 30000)
   it('stale token holders cannot write or release a successor lock', async () => {
     const directory = await setup(),
       owner = start(directory, 'lease-hold', 'owner')

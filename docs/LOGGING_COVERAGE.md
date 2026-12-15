@@ -15,6 +15,12 @@
 单用户环境的复跑必须使用独立数据根与合成凭据；真实模型、授权设备、安装包、原生 IPC 等未跑场景另记，不用静态门禁或历史成功替代。压缩包、事件文本及允许字段也须在分享前实际检查。以下各条属于具体批次的验证记录。
 
 
+## 2026-12-15：视频恢复入库的 SQLite 写锁竞争（CI #527）
+
+- `video-materialization.commit` 在指纹验证和文件提升之后，用短 `BEGIN IMMEDIATE` 事务重新核对锁归属、停止意图、任务回执及媒体身份，再提交媒体和任务回执。避免先读再争写锁；不把下载、哈希、文件改名或网络请求放进事务，不改变数据库超时，也不重发生成。
+- 复用 `finalizeVideo` 与 `recoverUnlocked` 的 `media.persist_started/completed/failed` 和 `controlVideoTask` 的 `task.control.*`；提交成功以数据库和文件证据为准。沿用 task、trace、媒体 ID 及受控原因，不额外记录 SQL、锁令牌、路径、摘要或内容，不新增终态。GUI 和外部 `node.execute` 仍走同一实现，`run.get/wait/cancel`、IPC、Schema、授权和计费前置不变。
+- [并发回归](../test/recovery-contention.test.ts)保留原 15 项，新增在媒体首次写入前插入第二连接的写锁探针，仅探针使用零等待。验证恢复与再核对后同一文件、同一媒体及回执、一次下载、无残锁和暂存；[进程中断](../test/video-materialization-crash.test.ts)、[组合恢复](../test/c4-combined-recovery.test.ts)和[外部运行回执](../test/local-agent-run-access.test.ts)各自覆盖历史故障、诊断脱敏或服务层回执。受控复现说明存在一致的竞争路径，不能据此锁定历史 Windows 失败的精确调度顺序；不代替新 Windows CI、真实供应商或物理断电验证。
+
 ## 2026-12-14：Vidu／即梦 CLI 模型能力、真实产物与验证幂等
 
 - 适用范围：图片生成、编辑、视频生成与各模式、模型目录发现/连接/验证、供应商命令及原任务查询、下载和项目媒体落库。GUI、Free Creation CLI/MCP 复用现有操作入口和共享执行器，不新增独立执行入口。
