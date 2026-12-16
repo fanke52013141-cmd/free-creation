@@ -16,6 +16,24 @@ export interface InputFingerprintInput {
   text: string
   sources: ReadonlyArray<{ portId: string; nodeId: string; sourcePortId?: string; value?: unknown }>
 }
+/** Sort target ports once, after human replacement. Preserve the declared order within a port. */
+export function packetFingerprintSources(
+  inputs: ReadonlyMap<
+    string,
+    readonly { source: { nodeId: string; portId: string }; value: unknown }[]
+  >
+): InputFingerprintInput['sources'] {
+  return Array.from(inputs.entries())
+    .sort(([a], [b]) => a.localeCompare(b))
+    .flatMap(([portId, packets]) =>
+      packets.map((packet) => ({
+        portId,
+        nodeId: packet.source.nodeId,
+        sourcePortId: packet.source.portId,
+        value: packet.value
+      }))
+    )
+}
 /** Only the versioned digest is persisted, never the input body. */
 export function computeInputFingerprint(input: InputFingerprintInput): string {
   let config: unknown = input.config

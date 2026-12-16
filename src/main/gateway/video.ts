@@ -1,5 +1,6 @@
 import { fixedFlowMedia, type FlowMediaRef } from '../agent-flow/image-assets'
 import { videoReworkPrompt } from '../agent-flow/video-rework'
+import { boundVideoRecoveryTask, isScopedVideoRecovery } from '../agent-flow/scoped-video-recovery'
 import { VIDEO_FLOW_MAX_IMAGES, VIDEO_FLOW_MAX_REFERENCES } from '../../shared/agent-flow/video-adapter'
 // 视频生成任务管理：MiniMax H3 与 Seedance 的统一任务式适配
 // 两家 API 均为 content[] 多模态 + 异步任务 + 轮询（见调研报告 §3.3）：
@@ -1112,6 +1113,7 @@ function commandFrames(
 export async function submitVideoTask(send: Send, input: VideoSubmitInput): Promise<VideoSubmitResult> {
   if (input.flowCommand) {
     const binding = CommandLeaseSchema.parse(input.flowCommand)
+    const scopedRecovery = isScopedVideoRecovery(binding.leaseId)
     const command = getDb()
       .prepare(
         'SELECT lease_id,admitted,state,command_json,target_node_id FROM flow_commands WHERE project_id=? AND command_id=?'
@@ -1131,7 +1133,9 @@ export async function submitVideoTask(send: Send, input: VideoSubmitInput): Prom
       command.target_node_id !== input.nodeId ||
       command.lease_id !== binding.leaseId ||
       command.admitted !== 1 ||
-      !['pending', 'unknown'].includes(command.state)
+      (scopedRecovery
+        ? command.state !== 'pending'
+        : !['pending', 'unknown'].includes(command.state))
     )
       throw new GatewayError('FLOW_LEASE_REJECTED', '视频命令未获准执行')
     let fixed: ReturnType<typeof NodeExecuteCommandSchema.parse>
@@ -1176,6 +1180,16 @@ export async function submitVideoTask(send: Send, input: VideoSubmitInput): Prom
     commandFrames(input, fixed)
     if (input.mode === 'reference') {
       const provider = await getProvider(input.providerId)
+      // Provider catalog/secret resolution can yield long enough for a newer
+      // recovery lease to take over. The old caller may no longer clear a stop.
+      if (
+        scopedRecovery &&
+        !getDb().prepare(
+          `SELECT 1 FROM flow_commands WHERE project_id=? AND command_id=? AND target_node_id=?
+           AND lease_id=? AND admitted=1 AND state='pending' AND command_json=?`
+        ).get(binding.projectId, binding.commandId, input.nodeId, binding.leaseId, command.command_json)
+      )
+        throw new GatewayError('FLOW_LEASE_REJECTED', '视频命令未获准执行')
       if (!provider) throw new GatewayError('PROVIDER_NOT_FOUND', '供应商不存在')
       const caps = videoCapabilitiesFor(provider.specId, input.modelId, {
         gatewayProxy: isSeedanceGatewayProxy(provider.specId, provider.baseURL),
@@ -1207,6 +1221,15 @@ export async function submitVideoTask(send: Send, input: VideoSubmitInput): Prom
         "SELECT * FROM tasks WHERE project_id=? AND node_id=? AND kind='video' AND json_extract(input,'$.flowCommandId')=? ORDER BY created_at LIMIT 1"
       )
       .get(input.projectId, input.nodeId, binding.commandId) as TaskRow | undefined
+    // Recovery is lookup-only. A task can disappear or be rebound after ledger admission;
+    // never let that turn a scoped recovery lease into authorization for another POST.
+    if (
+      scopedRecovery &&
+      (!fixed.effectiveInputPlanHash ||
+        !prior ||
+        boundVideoRecoveryTask(getDb(), fixed, binding.leaseId) !== prior.id)
+    )
+      throw new GatewayError('TASK_OUTCOME_UNKNOWN', '原视频任务绑定已变化，请先核对原任务')
     if (prior) {
       const saved = parseInput(prior.id)
       if (

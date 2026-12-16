@@ -32,6 +32,8 @@ export const ReviewModelVerdictSchema = z
   .strict()
 export type ReviewModelVerdict = z.infer<typeof ReviewModelVerdictSchema>
 export interface ReviewContext {
+  /** Set only by a persisted coordinator grant, not by the public review request. */
+  scopedRequestBudgetBytes?: number
   criteria: string
   subjects: FlowAssetValue[]
   videoSamples?: VideoReviewSamples

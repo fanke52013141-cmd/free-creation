@@ -1,3 +1,4 @@
+import { verifyMandatoryHumanGate } from './mandatory-human-gate-acceptance'
 import { deriveFlowPhaseStateMachine } from '../../../src/shared/agent-flow/flow-graph-compiler'
 import { IPC } from '../../../src/shared/contracts'
 import {
@@ -85,6 +86,7 @@ const humanTaskGraph = process.argv.includes('--human-task-graph')
 const parallelGraph = process.argv.includes('--parallel-graph')
 const reviewGraph = process.argv.includes('--review-graph')
 const collabGraph = process.argv.includes('--collab-graph')
+const mandatoryHumanGate = process.argv.includes('--mandatory-human-gate')
 const endToEndGraph = process.argv.includes('--end-to-end-graph')
 const mediaReviewGraph = process.argv.includes('--media-review-graph')
 const flowOverviewVisual = process.argv.includes('--flow-overview-visual')
@@ -112,6 +114,7 @@ if (
   resolve(directory, '..') !== resolve(tmpdir()) ||
   !basename(directory).startsWith('canvas-flow-agent-') ||
   !['execute', 'reopen'].includes(phase ?? '') ||
+  (mandatoryHumanGate && (!collabGraph || phase !== 'execute' || real)) ||
   (parallelMediaForcedExit && (!parallelMedia || parallelReview || phase !== 'execute' || real)) ||
   (agentHum07Pause && (!coordination || recovery || collaboration || builder || review || rework || video || videoReview || mediaReview || parallelMedia || parallelReview || real || agentRun06Fault)) ||
   (agentResidency &&
@@ -2519,7 +2522,8 @@ if (
           if(root?.state!=='waiting')throw new Error('HT_ROOT_NOT_WAITING');
           const htShape=editor.getShape('shape:ht-task');
           const instance=JSON.parse(String(htShape.meta.humanTask||'{"revision":1}'));
-          editor.updateShape({id:'shape:ht-task',type:'node-card',meta:{humanTaskPending:JSON.stringify({submissionId:'ht-submission-1',expectedRevision:instance.revision,value:{kind:'text',text:'人工交付结果'}})}});
+          if(!instance.binding||instance.binding.runId!==root.taskId)throw new Error('HT_WAIT_NOT_BOUND');
+          editor.updateShape({id:'shape:ht-task',type:'node-card',meta:{humanTaskPending:JSON.stringify({submissionId:'ht-submission-1',expectedRevision:instance.revision,binding:instance.binding,value:{kind:'text',text:'人工交付结果'}})}});
           await ensureCanvasSaved();await delay();
           let resumeButton;for(let i=0;i<40;i++){resumeButton=[...document.querySelectorAll('[data-node-id="shape:ht-root"] button')].find(b=>b.textContent.trim()==='确认并继续');if(resumeButton)break;await delay();}
           if(!resumeButton)throw new Error('HT_RESUME_BUTTON_MISSING');resumeButton.click();
@@ -2610,6 +2614,8 @@ if (
           if(!secondChild||secondChild.state!=='completed')throw new Error('RV_SECOND_NOT_COMPLETED');
           return {status:'pass',projectId,rootTaskId:root.taskId,reviewPassed:decision.passed,reviewRevision:decision.reviewRevision,checks:['graph review gate blocks downstream until review passes','reject triggers bounded rework of responsible agent','rework output passes review and downstream proceeds','coordinator completes with reviewed final output']};
         })()`)
+      } else if (mandatoryHumanGate) {
+        report = await verifyMandatoryHumanGate(active, projectId)
       } else if (collabGraph) {
         report = await active.webContents.executeJavaScript(`(async()=>{
           const projectId=${JSON.stringify(projectId)};

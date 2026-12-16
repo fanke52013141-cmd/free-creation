@@ -12,6 +12,7 @@ import { useFlowFocusStore } from '../../stores/flowFocus'
 import { useResourceQueue } from '../../engine/resource-queue'
 import { flowAgentFailureMessage } from '@shared/agent-flow/failure-messages'
 import { AgentNodeConfigSchema, getAgentModelBindingStatus } from '@shared/agent-flow/node-contracts'
+import { currentPendingDecision } from '../../canvas/resume-human-decision'
 import { preflightAgentDecisionModels } from '../../engine/agent-model-preflight'
 
 export function AgentTaskControls({ shape }: Pick<NodeBodyProps, 'shape'>): React.JSX.Element {
@@ -75,6 +76,7 @@ export function AgentTaskControls({ shape }: Pick<NodeBodyProps, 'shape'>): Reac
     }
   })()
   const specialist = role === 'specialist' || role === 'coordinator'
+  const decisionPending = currentPendingDecision(task)
   const stop = async (): Promise<void> => {
     if (!projectId) return
     try {
@@ -94,6 +96,15 @@ export function AgentTaskControls({ shape }: Pick<NodeBodyProps, 'shape'>): Reac
     }
     if (running) {
       await stop()
+      return
+    }
+    if (!restore && decisionPending) {
+      // The workbench resolves the exact pending decision/owner before continuing.
+      useNodePanelStore.getState().open('stage-studio', shape.id, 'collaboration')
+      return
+    }
+    if (!restore && task?.state === 'waiting' && task.waitKind === 'human' && task.humanGate) {
+      useNodePanelStore.getState().open('stage-studio', shape.id, 'collaboration')
       return
     }
     setPending(true)
@@ -175,7 +186,7 @@ export function AgentTaskControls({ shape }: Pick<NodeBodyProps, 'shape'>): Reac
                   : '新版本待启动'
                 : '准备中',
               running: '处理中',
-              waiting: task.waitKind === 'human' ? '等待人工确认' : '等待核对',
+              waiting: task.waitKind === 'human' ? decisionPending ? '人工决定已提交，待继续' : '等待人工确认' : '等待核对',
               blocked: '已阻断',
               completed: '已完成',
               failed: '执行失败',
@@ -223,7 +234,7 @@ export function AgentTaskControls({ shape }: Pick<NodeBodyProps, 'shape'>): Reac
               ? '停止任务'
               : task?.state === 'waiting'
                 ? task.waitKind === 'human'
-                  ? '确认并继续'
+                  ? decisionPending ? '查看已提交决定' : task.humanGate ? '查看并决定' : '确认并继续'
                   : role === 'specialist' && task.code !== 'FLOW_COMMAND_FACTS_VERIFIED'
                     ? '核对结果'
                     : '继续执行'

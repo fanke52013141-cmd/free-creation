@@ -13,7 +13,7 @@ import { graphCanvasScopeHash, graphCanvasVersion } from '../agent-flow/graph-ca
 import { randomUUID } from 'node:crypto'
 import type Database from 'better-sqlite3'
 import { AgentRuntimeError } from '../../shared/agent-flow/runtime-contracts'
-import type { CollaborationActor, FlowAgentView } from '../../shared/agent-flow/desktop-tasks'
+import type { CollaborationActor, FlowAgentView, FlowAgentCollaborationView } from '../../shared/agent-flow/desktop-tasks'
 import { FlowAgentCollaborationSchema } from '../../shared/agent-flow/desktop-tasks'
 import { flowAgentAccessPort, type FlowAgentAccessPort } from './flow-bridge'
 import type { AccessOperationId } from '../../shared/agent-access/registry'
@@ -32,6 +32,9 @@ import { compileFlowGraph, FlowGraphCompileError, type FlowGraphPreview } from '
 import { FlowAssetStore } from '../agent-flow/asset-store'
 import { FlowTaskStore, agentThread } from '../agent-flow/task-store'
 import { FlowDefinitionStore } from '../agent-flow/definition-store'
+import { assertProfessionalGraphSkills } from '../agent-flow/professional-skills'
+import { FlowSkillStore } from '../agent-flow/skill-store'
+import type { FlowGraph } from '../../shared/agent-flow/flow-graph'
 import {
   buildContextManifest,
   contextManifestBlocking
@@ -171,6 +174,8 @@ function taskDto(view: FlowAgentView): Record<string, unknown> {
         }
       : {}),
     waitRevision: view.waitRevision,
+    ...(view.humanGate ? { humanGate: view.humanGate } : {}),
+    ...(view.humanDecisionPending ? { humanDecisionPending: view.humanDecisionPending } : {}),
     decisions: view.decisions,
     tools: view.tools,
     ...(view.code ? { code: view.code } : {}),
@@ -389,6 +394,7 @@ function collaborationFlowAgent(
     })),
     inputs: view.inputs,
     candidates: view.candidates,
+    ...(view.effectiveInputs !== undefined ? { effectiveInputs: view.effectiveInputs } : {}),
     ...(view.workingDraft !== undefined ? { workingDraft: view.workingDraft } : {})
   }
 }
@@ -419,22 +425,76 @@ async function cooperateFlowAgent(
     action: input.action,
     text: input.text,
     ...(input.accepted !== undefined ? { accepted: input.accepted } : {}),
+    ...(input.decision !== undefined ? { decision: input.decision } : {}),
+    ...(input.gateId !== undefined ? { gateId: input.gateId } : {}),
+    ...(input.editedOutput !== undefined ? { editedOutput: input.editedOutput } : {}),
     ...(input.handoffNote !== undefined ? { handoffNote: input.handoffNote } : {}),
     ...(input.selectedOutputs !== undefined ? { selectedOutputs: input.selectedOutputs } : {}),
     ...(input.selectedInputs !== undefined ? { selectedInputs: input.selectedInputs } : {})
   })
   if (!parsed.success)
     refuse('AGENT_INPUT_INVALID', parsed.error.issues[0]?.path.join('.') ?? 'collaboration')
-  const collaboration = parsed.data
+  let collaboration = parsed.data
   // 先确认该节点确实有持久化任务：否则宿主会抛非分类错误，最终被账本记成 unknown，
   // 调用方无法区分"没发生"和"不确定"。这里提前给稳定码 AGENT_TASK_MISSING。
   const existing = port.collaboration({ projectId, nodeId })
   if (!existing) refuse('AGENT_TASK_MISSING', 'cooperate: the node has no persisted Agent task yet')
+  const gate = (existing as FlowAgentCollaborationView).task?.humanGate
+  if (collaboration.action === 'submit' && gate && collaboration.decision === undefined) {
+    if (collaboration.accepted === undefined) refuse('AGENT_INPUT_INVALID', 'submit requires a human decision')
+    collaboration = { ...collaboration, gateId: gate.gateId, decision: collaboration.accepted ? 'approve' : 'reject' }
+  }
   if (collaboration.action === 'discuss' || collaboration.action === 'revise')
     await port.assertAgentScopeToolCalling(collaboration.projectId, collaboration.nodeId)
   // BL-01：提交成果 / 采纳意见是人工决定——外部 Agent 只能请求，必须由人在 GUI 允许。
   if (cooperateIsHumanDecision(collaboration)) {
     const title = file.nodes.find((node) => node.id === nodeId)?.title ?? nodeId
+    let confirmationMessage = `外部 Agent 想在节点「${title}」上${
+      collaboration.action === 'submit' ? '提交选定成果并让流程继续' : '把下面这条意见记为「已采纳」'
+    }。这是人工决定，只有你点「允许」才会生效。
+
+内容：${previewValue(collaboration.text) || '（无文字）'}`
+    if (collaboration.decision) {
+      const view = existing as FlowAgentCollaborationView
+      if (!gate || collaboration.gateId !== gate.gateId || collaboration.taskId !== gate.taskId ||
+          collaboration.waitRevision !== gate.waitRevision || collaboration.revision !== view.revision ||
+          view.task.state !== 'waiting' || !gate.allowed.includes(collaboration.decision))
+        refuse('AGENT_INPUT_INVALID', 'human decision gate is stale or does not permit this action')
+      const selected = collaboration.selectedOutputs?.length ? collaboration.selectedOutputs : gate.proposalRefs
+      const decisionLabel = { approve: '采用本轮固定候选', edit: '修改并采用新版本', reject: '拒绝本轮交付', respond: '回复问题（不采用）' }[collaboration.decision]
+      const details: string[] = [`节点「${title}」 · 角色 ${gate.roleId} · ${decisionLabel}`]
+      if (collaboration.decision === 'approve' || collaboration.decision === 'edit') {
+        if (!selected.length) refuse('AGENT_INPUT_INVALID', 'no fixed candidate to adopt')
+        const assets = new FlowAssetStore(getDb(), openProject)
+        for (const ref of selected) {
+          if (!gate.candidates.some((item) => item.assetId === ref.assetId && item.versionId === ref.versionId &&
+            item.sourceNodeId === ref.sourceNodeId && item.sourcePortId === ref.sourcePortId))
+            refuse('AGENT_INPUT_INVALID', 'selected asset is outside the current human decision gate')
+          let asset: ReturnType<FlowAssetStore['read']>
+          try { asset = assets.read(projectId, ref.versionId) } catch {
+            refuse('AGENT_INPUT_INVALID', 'fixed candidate cannot be verified; reopen the desktop collaboration workspace')
+          }
+          if (asset.ref.assetId !== ref.assetId || asset.ref.sourcePortId !== ref.sourcePortId || asset.ref.sourceNodeId !== ref.sourceNodeId)
+            refuse('AGENT_INPUT_INVALID', 'fixed candidate reference mismatch')
+          const value = asset.value
+          if (value.kind !== 'text' && value.kind !== 'markdown' && value.kind !== 'json')
+            refuse('AGENT_INPUT_INVALID', 'media candidate needs full visual review in the desktop collaboration workspace')
+          details.push(`版本 ${ref.versionId}：${value.kind === 'json' ? JSON.stringify(value.data) : value.text}`)
+        }
+        if (collaboration.decision === 'edit') {
+          const edit = collaboration.editedOutput
+          if (!edit) refuse('AGENT_INPUT_INVALID', 'missing edited output')
+          details.push('新版本：' + (edit.kind === 'json' ? JSON.stringify(edit.data) : edit.text))
+        }
+      }
+      if (collaboration.text) details.push('意见：' + collaboration.text)
+      if (collaboration.handoffNote) details.push('交接说明：' + collaboration.handoffNote)
+      confirmationMessage = details.join('\n\n')
+      // The existing desktop confirmation can show at most 1000 characters.
+      // Never authorize a clipped new version, feedback or candidate body.
+      if (confirmationMessage.length > 1000)
+        refuse('AGENT_INPUT_INVALID', 'decision preview is too long; review and submit it in the desktop collaboration workspace')
+    }
     const decision = await requestHumanDecision({
       operation: 'flowAgent.cooperate',
       desktop: context.desktop,
@@ -443,9 +503,7 @@ async function cooperateFlowAgent(
       activeProjectId: context.activeProjectId(),
       prompt: {
         title: '外部 Agent 请求代你做协作决定',
-        message: `外部 Agent 想在节点「${title}」上${
-          collaboration.action === 'submit' ? '提交选定成果并让流程继续' : '把下面这条意见记为「已采纳」'
-        }。这是人工决定，只有你点「允许」才会生效。\n\n内容：${previewValue(collaboration.text) || '（无文字）'}`,
+        message: confirmationMessage,
         confirmText: '允许'
       }
     })
@@ -462,6 +520,7 @@ async function cooperateFlowAgent(
     inputs: unknown[]
     candidates: unknown[]
     workingDraft?: string
+    effectiveInputs?: FlowAgentCollaborationView['effectiveInputs']
   }
   if (!view || !view.task) refuse('FLOW_AGENT_REPLY_INVALID', 'host reply missing task view')
   return {
@@ -481,6 +540,7 @@ async function cooperateFlowAgent(
     })),
     inputs: view.inputs,
     candidates: view.candidates,
+    ...(view.effectiveInputs !== undefined ? { effectiveInputs: view.effectiveInputs } : {}),
     ...(view.workingDraft !== undefined ? { workingDraft: view.workingDraft } : {})
   }
 }
@@ -715,7 +775,19 @@ function overviewFlowRun(
   return { projectId, overview, ...(canvasVersion ? { canvasVersion } : {}) }
 }
 
-/** O4-P5：静态校验外部生成的 FlowGraph（只读，纯函数；不写画布、不执行）。 */
+/** Public read-only check: shared structure plus real host-owned dependencies. */
+function graphProfessionalReadError(graph: FlowGraph): { code: string; message: string } | undefined {
+  if (!graph.nodes.some((node) => node.professional?.method)) return undefined
+  try {
+    assertProfessionalGraphSkills(new FlowSkillStore(getDb()), graph)
+    return undefined
+  } catch (error) {
+    if (!(error instanceof AgentRuntimeError)) throw error
+    return { code: error.code, message: 'Professional method or fixed Skill is unavailable' }
+  }
+}
+
+/** O4-P5：静态校验外部生成的 FlowGraph（只读；不写画布、不执行）。 */
 function validateFlowGraphOp(input: Record<string, unknown>): unknown {
   const parsed = FlowGraphSchema.safeParse(input.graph)
   if (!parsed.success)
@@ -731,7 +803,9 @@ function validateFlowGraphOp(input: Record<string, unknown>): unknown {
   const result = validateFlowGraph(parsed.data, {
     catalog: buildCapabilityCatalog(listAllCompositeVersions())
   })
-  return result.ok ? { ok: true, errors: [] } : { ok: false, errors: projectFlowGraphErrors(result.errors) }
+  if (!result.ok) return { ok: false, errors: projectFlowGraphErrors(result.errors) }
+  const professional = graphProfessionalReadError(parsed.data)
+  return professional ? { ok: false, errors: [professional] } : { ok: true, errors: [] }
 }
 
 /** O4-P5：把 FlowGraph 编译为画布图预览（只读，纯函数；不写画布）。非法图返回 ok=false。 */
@@ -752,9 +826,12 @@ function compileFlowGraphOp(input: Record<string, unknown>): unknown {
     const compiled = compileFlowGraph(parsed.data, {
       catalog: buildCapabilityCatalog(listAllCompositeVersions())
     })
+    if (!compiled.runnable)
+      return { ok: false, compiled: null, errors: projectFlowGraphErrors(compiled.runtimeErrors) }
+    const professional = graphProfessionalReadError(parsed.data)
+    if (professional) return { ok: false, compiled: null, errors: [professional] }
     return {
       ok: true,
-      // 公共契约只暴露画布编译产物；runtimeErrors/runnable 是内部运行准入事实。
       compiled: {
         nodes: compiled.nodes,
         edges: compiled.edges,

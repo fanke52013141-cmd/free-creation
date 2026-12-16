@@ -92,9 +92,7 @@ function fixture() {
         'image-edit@2',
         'video@7',
         'speech@4',
-        'tts@4',
-        'asr-subtitle@1',
-        'timeline@2'
+        'tts@4'
       ])
       expect(context.topologies).toEqual(['sequential', 'parallel-fork'])
       duringBuild()
@@ -125,7 +123,52 @@ function fixture() {
   }
 }
 const request = { projectId: 'p', nodeId: 'builder', action: 'propose' as const, requestId: 'one' }
+const historicalMediaPlan = (capability: 'asr-subtitle@1' | 'timeline@2') =>
+  BuildPlanSchema.parse({
+    title: '历史混合媒体流程',
+    steps: [
+      {
+        title: '生成',
+        goal: '把文本变成视频',
+        mode: 'autonomous',
+        capability: 'video@7',
+        instruction: '制作绘本片段'
+      },
+      { title: '处理', goal: '接收视频', mode: 'autonomous', capability }
+    ]
+  })
+
 describe('trusted graph builder', () => {
+  it.each(['asr-subtitle@1', 'timeline@2'] as const)(
+    'rejects a stale model response with %s without storing a preview',
+    async (capability) => {
+      const f = fixture()
+      const before = JSON.stringify(f.file)
+      f.setPlan(historicalMediaPlan(capability))
+      await expect(f.host.handle(request)).rejects.toMatchObject({
+        code: 'CAPABILITY_NOT_SCHEDULABLE'
+      })
+      expect(f.db.prepare('SELECT COUNT(*) AS n FROM flow_builds').get()).toEqual({ n: 0 })
+      expect(JSON.stringify(f.file)).toBe(before)
+      expect(f.calls()).toBe(1)
+    }
+  )
+  it('can inspect and discard an old preview with a retired direct capability but cannot authorize it', async () => {
+    const f = fixture()
+    const preview = (await f.host.handle(request))!
+    const plan = historicalMediaPlan('timeline@2')
+    f.db
+      .prepare('UPDATE flow_builds SET body_json=? WHERE project_id=? AND build_id=?')
+      .run(JSON.stringify({ ...preview, plan }), 'p', preview.buildId)
+    expect((await f.host.handle({ ...request, action: 'inspect' }))?.plan).toEqual(plan)
+    await expect(
+      f.host.handle({ ...request, action: 'authorize', buildId: preview.buildId })
+    ).rejects.toMatchObject({ code: 'CAPABILITY_NOT_SCHEDULABLE' })
+    expect(
+      (await f.host.handle({ ...request, action: 'discard', buildId: preview.buildId }))?.state
+    ).toBe('discarded')
+    expect(f.calls()).toBe(1)
+  })
   it('BLD-01 repeated discard leaves the graph unchanged and the cancelled preview cannot be authorized', async () => {
     const f = fixture()
     const before = JSON.stringify(f.file)

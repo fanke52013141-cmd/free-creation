@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { AgentFlowAssetRefSchema as assetRef } from './asset-ref'
 import { canonicalFlowJson } from './semantic-revision'
 
 /**
@@ -11,11 +12,6 @@ const id = z
   .min(1)
   .max(128)
   .regex(/^[a-zA-Z0-9_.:-]+$/)
-
-// 与 node-contracts.AgentFlowAssetRefSchema 同构（本地定义避免循环导入）。
-const assetRef = z
-  .object({ assetId: id, versionId: id, sourceNodeId: id, sourcePortId: id })
-  .strict()
 
 /**
  * 首版进入条件（方案 §4.3）：字段存在/类型/值比较、集合大小、

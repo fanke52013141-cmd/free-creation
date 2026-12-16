@@ -173,3 +173,7 @@ CLI 进程与真实 MCP 客户端调用未跑（需 `npm run build` + 授权激�
    Python/GPU，不改现状。
 5. 契约快照、动作清单、影响哈希与 `verify:agent-access` 的刷新由 Lead 统一 `--write`；
    本包未改 `package.json`、未运行 `npm run build`、未做任何 git 提交。
+
+### scoped-v2 本轮输入观察（加性合同）
+
+`flowAgent.collaboration` 与 `flowAgent.cooperate` 可返回可选 `effectiveInputs`：只有明确使用 scoped-v2 的任务返回该字段。ready 状态绑定当前 taskId / waitRevision / planHash，包含已冻结的模型消费者字段、固定资产版本、来源端口、字段路径与实际输入预算；媒体仅传固定 ID / MIME / 内容摘要，不传本机路径。工具专用槽及未选择字段不进入此视图。未记录、无法核验分别返回 unrecorded / unavailable，不退回实时画布原文。旧 v1 保持原可选字段缺省。CLI、MCP 与桌面复用同一宿主投影。

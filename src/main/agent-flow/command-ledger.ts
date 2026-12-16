@@ -24,8 +24,24 @@ import {
   ttsFlowInputsValid,
   ttsFlowConfigValid
 } from '../../shared/agent-flow/video-adapter'
+import { flowLocalMediaInputIssue, isFlowLocalMediaNode } from '../../shared/agent-flow/local-media-target'
 import { readStoredNodeRunStatus } from '../../shared/engine/run-status'
-import { computeInputFingerprint } from '../../shared/engine/input-fingerprint'
+import { computeInputFingerprint, packetFingerprintSources } from '../../shared/engine/input-fingerprint'
+import {
+  commandInputMap,
+  effectiveInputGrantMatches,
+  effectiveInputGrantPayload,
+  packetInputSources,
+  SCOPED_LEASE_PREFIX
+} from '../../shared/agent-flow/command-inputs'
+import {
+  boundVideoRecoveryTask,
+  isScopedVideoRecovery,
+  newVideoRecoveryLease
+} from './scoped-video-recovery'
+import { readCommandInputPlan, scopedCommandInputs } from './command-input-plan'
+import { legacyHumanInputManifest } from './command-human-manifest'
+import type { HostedEffectiveInputPlanReceipt } from './host-effective-input-plan'
 import { canonicalFlowJson } from '../../shared/agent-flow/semantic-revision'
 import { readPinnedOutputs } from '../../shared/engine/deterministic-projections'
 import { AgentFlowAssetRefSchema, HumanTaskInstanceSchema } from '../../shared/agent-flow/node-contracts'
@@ -57,6 +73,8 @@ import { AgentTaskSnapshotSchema } from '../../shared/agent-flow/runtime-contrac
 interface Row {
   project_id: string
   command_id: string
+  target_node_id: string
+  task_id: string
   command_json: string
   signature: string
   lease_id: string
@@ -73,6 +91,18 @@ interface Row {
 type SavedShape = NodeShape & { id: string; type: string; meta?: Record<string, unknown> }
 function fail(code: string, phase: string): never {
   throw new FlowCommandError(code, phase)
+}
+function digest(text: string): string {
+  return `sha256:${createHash('sha256').update(text).digest('hex')}`
+}
+function grantProof(
+  grant: FlowCommandGrant,
+  resumeDigest = grant.compositeResume ? digest(canonicalFlowJson(grant.compositeResume)) : undefined
+): { effectiveInputGrantDigest: string; effectiveInputResumeDigest?: string } {
+  return {
+    effectiveInputGrantDigest: digest(effectiveInputGrantPayload(grant, resumeDigest)),
+    ...(resumeDigest ? { effectiveInputResumeDigest: resumeDigest } : {})
+  }
 }
 function savedShape(project: ProjectFile, id: string): SavedShape {
   const snapshot = project.tldrawSnapshot as { store?: Record<string, SavedShape> } | undefined
@@ -282,7 +312,10 @@ export class FlowCommandLedger {
       }
     }
   }
-  private authorize(command: NodeExecuteCommand, project: ProjectFile): void {
+  private authorize(
+    command: NodeExecuteCommand,
+    project: ProjectFile
+  ): HostedEffectiveInputPlanReceipt | undefined {
     if (projectSemanticRevision(project) !== command.expectedSemanticRevision)
       fail('FLOW_REVISION_CONFLICT', 'revision')
     const agent = savedShape(project, command.agentNodeId)
@@ -366,6 +399,7 @@ export class FlowCommandLedger {
       canonicalFlowJson(target.meta.compositeManifest) !== canonicalFlowJson(composite.manifest)
     )
       fail('FLOW_CONTRACT_MISMATCH', 'composite-version')
+    const hosted = readCommandInputPlan(this.db, project, command)
     this.assertReviewReady(project, command.targetNodeId, command.inputs)
     const incoming = project.edges.filter((edge) => edge.to.nodeId === command.targetNodeId)
     const routedInputEdgeIds = command.routedInputEdgeIds
@@ -403,6 +437,9 @@ export class FlowCommandLedger {
     const unboundInput = command.inputs.some((input) => {
       if (input.targetPortId === materialPortId) return true
       const edges = activeIncoming.filter((edge) => edge.to.portId === input.targetPortId)
+      // v2 validates the exact ordered entries against the receipt. One approved edge may
+      // project several distinct fields into a many-value port, never a one-value port.
+      if (hosted) return edges.length === 0
       if (routedInputEdgeIds !== undefined)
         return edges.length === 0 || edges.length !== input.assets.length
       return edges.length > 0 && edges.length !== input.assets.length
@@ -433,47 +470,30 @@ export class FlowCommandLedger {
       if (!port || (port.cardinality === 'one' && input.assets.length > 1))
         fail('FLOW_INPUT_CONTRACT_INVALID', 'input')
     }
+    return hosted
   }
   private resolveInputs(
     command: NodeExecuteCommand,
     project: ProjectFile,
+    hosted: HostedEffectiveInputPlanReceipt | undefined,
     originalGrant = false
   ): FlowCommandGrant['inputs'] {
     const shape = savedShape(project, command.targetNodeId)
     // Resolve each input once: the video mode precheck and the per-input checks
     // below share one resolution pass instead of re-freezing every media asset.
-    const resolved = command.inputs.map((input) => ({
-      input,
-      versions: this.assets.resolveInputs(command.projectId, input.assets)
+    const effective: FlowCommandGrant['inputs'] = hosted
+      ? scopedCommandInputs(this.assets, project, command, hosted)
+      : command.inputs.map((input) => ({
+          targetPortId: input.targetPortId,
+          versions: this.assets.resolveInputs(command.projectId, input.assets)
+        }))
+    const resolved = effective.map(({ versions, sources }, index) => ({
+      input: command.inputs[index], versions, sources
     }))
     if (shape.props.nodeType === 'composite') {
       const composite = resolveCompositeTarget(this.db, shape.props.config, shape.meta)
       if (!composite) fail('FLOW_TYPE_UNSUPPORTED', 'contract')
-      const bindings = new Map(
-        resolved.map(({ input, versions }) => [
-          input.targetPortId,
-          versions.map(({ ref, value, createdAt }) => ({
-            type: value.kind,
-            value,
-            source: { nodeId: ref.sourceNodeId, portId: ref.sourcePortId, runId: ref.versionId },
-            createdAt
-          }))
-        ])
-      )
-      if (command.contextMaterial) {
-        const { targetPortId, text } = command.contextMaterial
-        // Preflight must see the same injected packet as the renderer, otherwise a
-        // required public input is rejected before the confirmed material can run.
-        bindings.set(targetPortId, [
-          ...(bindings.get(targetPortId) ?? []),
-          {
-            type: 'text' as const,
-            value: { kind: 'text' as const, text },
-            source: { nodeId: 'human:context', portId: 'out-text', runId: command.commandId },
-            createdAt: 0
-          }
-        ])
-      }
+      const bindings = commandInputMap({ command, inputs: effective, runId: command.commandId })
       const { issues } = planCompositeInputBindings(composite.manifest, bindings)
       if (issues.length) fail(issues[0].code, 'input')
     }
@@ -499,7 +519,7 @@ export class FlowCommandLedger {
       )
         fail('FLOW_INPUT_CONTRACT_INVALID', 'video-input')
     }
-    const resolvedInputs = resolved.map(({ input, versions }) => {
+    const resolvedInputs = resolved.map(({ input, versions, sources: approvedSources }) => {
       if (shape.props.nodeType === 'video') {
         if (versions.some((version) => !videoFlowAssetValid(input.targetPortId, version.value)))
           fail('FLOW_INPUT_CONTRACT_INVALID', 'video-input')
@@ -527,6 +547,7 @@ export class FlowCommandLedger {
         )
           fail('FLOW_INPUT_CONTRACT_INVALID', 'video-input')
       }
+      if (hosted) return { targetPortId: input.targetPortId, versions, sources: approvedSources }
       const edges = project.edges.filter(
         (edge) =>
           edge.to.nodeId === command.targetNodeId &&
@@ -636,8 +657,72 @@ export class FlowCommandLedger {
       )
         fail('FLOW_INPUT_CONTRACT_INVALID', 'tts-input')
     }
+    if (isFlowLocalMediaNode(shape.props.nodeType)) {
+      const target = project.nodes.find((node) => node.id === command.targetNodeId)
+      if (!target) fail('FLOW_TYPE_UNSUPPORTED', 'contract')
+      const issue = flowLocalMediaInputIssue(
+        target,
+        shape.props.text,
+        resolvedInputs.map(({ targetPortId, versions }) => ({
+          targetPortId,
+          values: versions.map((version) => version.value)
+        })),
+        command.contextMaterial
+      )
+      if (issue) fail(issue, 'local-media-input')
+    }
     return resolvedInputs
   }
+  private compositeResume(
+    project: ProjectFile,
+    command: NodeExecuteCommand
+  ): FlowCommandGrant['compositeResume'] {
+    if (savedShape(project, command.targetNodeId).props.nodeType !== 'composite') return undefined
+    const wait = findCompositeCommandWait(
+      this.db, command.projectId, command.taskId, command.targetNodeId
+    )
+    if (!wait) return undefined
+    if (wait.state !== 'satisfied') fail('HUMAN_WAIT_NOT_SATISFIED', 'composite-resume')
+    const stepOutputs = getCompositeStepOutputs(wait.runId, this.db)
+    const humanSubmissions = getSatisfiedHumanSubmissions(wait.runId, this.db)
+    if (!humanSubmissions[wait.stepKey]) fail('HUMAN_WAIT_SUBMISSION_INVALID', 'composite-resume')
+    return {
+      resumeRunId: wait.runId,
+      resumeWaitRevision: wait.revision,
+      completedSteps: Object.keys(stepOutputs),
+      stepOutputs,
+      humanSubmissions
+    }
+  }
+
+  /** Reconstruct the grant from authoritative rows, not the renderer's proof or values.
+   * A settled composite may have consumed its wait; only its already admitted digest survives. */
+  private verifyScopedGrant(
+    row: Row,
+    project: ProjectFile,
+    command: NodeExecuteCommand,
+    inputs: FlowCommandGrant['inputs'],
+    settlement = false
+  ): void {
+    const receipt = JSON.parse(row.receipt_json) as FlowCommandReceipt
+    const grant = { command, inputs, leaseId: row.lease_id, runId: row.run_id }
+    const proof = settlement
+      ? grantProof(grant, receipt.effectiveInputResumeDigest)
+      : grantProof({ ...grant, compositeResume: this.compositeResume(project, command) })
+    if (
+      row.principal !== 'internal' ||
+      row.project_id !== command.projectId ||
+      row.command_id !== command.commandId ||
+      row.task_id !== command.taskId ||
+      row.target_node_id !== command.targetNodeId ||
+      row.signature !== nodeCommandIntentSignature(command) ||
+      !effectiveInputGrantMatches(
+        receipt, grant, proof.effectiveInputGrantDigest, proof.effectiveInputResumeDigest, row.state
+      )
+    )
+      fail('FLOW_INPUT_PLAN_INTEGRITY_INVALID', 'effective-input')
+  }
+
   prepare(
     raw: NodeExecuteCommand,
     principal: 'internal' | 'external' = 'internal'
@@ -657,7 +742,8 @@ export class FlowCommandLedger {
           receipt: JSON.parse(previous.receipt_json)
         } as FlowCommandPrepareResult
       }
-      this.authorize(command, project)
+      const hosted = this.authorize(command, project)
+      if (hosted && principal !== 'internal') fail('FLOW_SCOPE_REJECTED', 'effective-input')
       const taskSnapshot = this.db
         .prepare('SELECT snapshot_json FROM flow_agent_tasks WHERE project_id=? AND task_id=?')
         .get(command.projectId, command.taskId) as { snapshot_json: string } | undefined
@@ -684,7 +770,8 @@ export class FlowCommandLedger {
           .get(command.projectId, command.taskId, command.targetNodeId)
       )
         fail('FLOW_VIDEO_REWORK_BUDGET_EXHAUSTED', 'video-rework')
-      const inputs = this.resolveInputs(command, project)
+      const humanTaskInputManifest = legacyHumanInputManifest(this.db, project, command)
+      const inputs = this.resolveInputs(command, project, hosted)
       const agentConfig = AgentNodeConfigSchema.parse(
         JSON.parse(savedShape(project, command.agentNodeId).props.config)
       )
@@ -714,8 +801,12 @@ export class FlowCommandLedger {
         this.db
           .prepare('INSERT INTO flow_command_tasks VALUES (?, ?, ?, ?)')
           .run(command.taskId, command.projectId, command.agentNodeId, agentConfig.maxSteps)
-      const leaseId = randomUUID(),
+      const leaseId = (hosted ? SCOPED_LEASE_PREFIX : '') + randomUUID(),
         runId = randomUUID()
+      const grant: FlowCommandGrant = { command, leaseId, runId, inputs }
+      if (humanTaskInputManifest) grant.humanTaskInputManifest = humanTaskInputManifest
+      const resume = this.compositeResume(project, command)
+      if (resume) grant.compositeResume = resume
       const receipt: FlowCommandReceipt = {
         commandId: command.commandId,
         projectId: command.projectId,
@@ -724,6 +815,8 @@ export class FlowCommandLedger {
         state: 'pending',
         runId,
         inputs: command.inputs,
+        ...(hosted ? { effectiveInputPlanHash: hosted.hash, ...grantProof(grant) } : {}),
+        ...(humanTaskInputManifest ? { humanTaskInputManifestHash: humanTaskInputManifest.manifestHash } : {}),
         outputRefs: []
       }
       this.db
@@ -746,27 +839,10 @@ export class FlowCommandLedger {
           principal,
           commandSettlementRevision(project, command)
         )
-      const wait = savedShape(project, command.targetNodeId).props.nodeType === 'composite'
-        ? findCompositeCommandWait(this.db, command.projectId, command.taskId, command.targetNodeId)
-        : undefined
-      const grant: FlowCommandGrant = { command, leaseId, runId, inputs }
-      if (wait) {
-        if (wait.state !== 'satisfied') fail('HUMAN_WAIT_NOT_SATISFIED', 'composite-resume')
-        const stepOutputs = getCompositeStepOutputs(wait.runId, this.db)
-        const humanSubmissions = getSatisfiedHumanSubmissions(wait.runId, this.db)
-        if (!humanSubmissions[wait.stepKey]) fail('HUMAN_WAIT_SUBMISSION_INVALID', 'composite-resume')
-        grant.compositeResume = {
-          resumeRunId: wait.runId,
-          resumeWaitRevision: wait.revision,
-          completedSteps: Object.keys(stepOutputs),
-          stepOutputs,
-          humanSubmissions
-        }
-      }
       return { state: 'ready', grant } as const
     })()
   }
-  /** Called after renderer resource admission, immediately before any executor invocation. */
+  /** Reconcile a prior supplier task, never use lost intent as evidence to submit again. */
   resumeVideo(raw: NodeExecuteCommand): FlowCommandGrant | null {
     const command = NodeExecuteCommandSchema.parse(raw)
     return this.db.transaction(() => {
@@ -776,7 +852,38 @@ export class FlowCommandLedger {
       if (!['pending', 'unknown'].includes(row.state)) return null
       const project = this.file(command.projectId)
       if (savedShape(project, command.targetNodeId).props.nodeType !== 'video') return null
-      this.authorize(command, project)
+      const hosted = this.authorize(command, project)
+      if (hosted) {
+        if (row.state !== 'unknown' || row.ever_admitted !== 1) return null
+        const supplierTaskId = boundVideoRecoveryTask(this.db, command, row.lease_id)
+        if (!supplierTaskId) return null
+        // The replay may carry new diagnostics or reorder port groups. Recover exactly
+        // what was saved, with a new lease, but the original execution and fixed versions.
+        const stored = NodeExecuteCommandSchema.parse(JSON.parse(row.command_json))
+        const inputs = this.resolveInputs(stored, project, hosted, true)
+        this.verifyScopedGrant(row, project, stored, inputs)
+        const grant = {
+          command: stored,
+          leaseId: newVideoRecoveryLease(supplierTaskId),
+          runId: row.run_id,
+          inputs
+        }
+        const receipt: FlowCommandReceipt = {
+          ...JSON.parse(row.receipt_json),
+          ...grantProof(grant),
+          state: 'pending',
+          code: undefined
+        }
+        const changed = this.db.prepare(
+          `UPDATE flow_commands SET state='pending',admitted=0,owner_session=?,lease_id=?,receipt_json=?
+           WHERE project_id=? AND command_id=? AND lease_id=? AND state='unknown' AND ever_admitted=1`
+        ).run(
+          this.sessionId, grant.leaseId, JSON.stringify(receipt),
+          command.projectId, command.commandId, row.lease_id
+        )
+        if (changed.changes !== 1) fail('FLOW_LEASE_REJECTED', 'lease')
+        return grant
+      }
       const task = this.db
         .prepare(
           "SELECT status FROM tasks WHERE project_id=? AND node_id=? AND kind='video' AND json_extract(input,'$.flowCommandId')=?"
@@ -795,10 +902,11 @@ export class FlowCommandLedger {
         command,
         leaseId: row.lease_id,
         runId: row.run_id,
-        inputs: this.resolveInputs(command, project, true)
+        inputs: this.resolveInputs(command, project, hosted, true)
       }
     })()
   }
+  /** Called after renderer resource admission, immediately before any executor invocation. */
   check(raw: CommandLease): void {
     const input = CommandLeaseSchema.parse(raw),
       row = this.row(input)
@@ -814,11 +922,31 @@ export class FlowCommandLedger {
       fail('FLOW_TASK_STOPPED', 'admission')
     if (command.parentDeadlineAt !== undefined && Date.now() >= command.parentDeadlineAt)
       fail('FLOW_TASK_BUDGET_EXHAUSTED', 'admission')
-    this.authorize(command, this.file(input.projectId))
-    for (const entry of command.inputs) this.assets.resolveInputs(command.projectId, entry.assets)
+    const project = this.file(input.projectId)
+    const hosted = this.authorize(command, project)
+    const manifest = legacyHumanInputManifest(this.db, project, command)
+    if (manifest?.manifestHash !== (JSON.parse(row.receipt_json) as FlowCommandReceipt).humanTaskInputManifestHash)
+      fail('FLOW_INPUT_PLAN_INTEGRITY_INVALID', 'human-input')
+    if (hosted) {
+      const inputs = this.resolveInputs(command, project, hosted, true)
+      this.verifyScopedGrant(row, project, command, inputs)
+      if (
+        isScopedVideoRecovery(row.lease_id) &&
+        !boundVideoRecoveryTask(this.db, command, row.lease_id)
+      )
+        fail('FLOW_LEASE_REJECTED', 'lease')
+    } else {
+      if (row.lease_id.startsWith(SCOPED_LEASE_PREFIX))
+        fail('FLOW_INPUT_PLAN_INTEGRITY_INVALID', 'effective-input')
+      for (const entry of command.inputs) this.assets.resolveInputs(command.projectId, entry.assets)
+    }
     const admission = this.db.prepare(
-      "UPDATE flow_commands SET admitted=1, ever_admitted=1 WHERE project_id=? AND command_id=? AND owner_session=? AND lease_id=? AND state='pending' AND admitted=0"
-    ).run(input.projectId, input.commandId, this.sessionId, input.leaseId)
+      `UPDATE flow_commands SET admitted=1, ever_admitted=1 WHERE project_id=? AND command_id=?
+       AND owner_session=? AND lease_id=? AND state='pending' AND admitted=0
+       AND command_json=? AND receipt_json=?`
+    ).run(
+      input.projectId, input.commandId, this.sessionId, input.leaseId, row.command_json, row.receipt_json
+    )
     if (admission.changes !== 1) fail('FLOW_LEASE_REJECTED', 'lease')
   }
   abortUnstarted(raw: CommandLease): FlowCommandReceipt {
@@ -831,6 +959,8 @@ export class FlowCommandLedger {
       row.state !== 'pending'
     )
       fail('FLOW_LEASE_REJECTED', 'lease')
+    // Failure to deliver a recovery grant does not erase an earlier supplier effect.
+    if (isScopedVideoRecovery(row.lease_id)) return this.unknown(input)
     return this.update(row, {
       ...JSON.parse(row.receipt_json),
       state: 'skipped',
@@ -912,6 +1042,19 @@ export class FlowCommandLedger {
         }
         phase = 'saved-run'
         if (shape.props.nodeType === 'video') {
+          // A parallel lookup cannot retire and replace an in-flight recovery grant.
+          if (command.effectiveInputPlanHash && row.admitted !== 1)
+            fail('FLOW_LEASE_REJECTED', 'saved-run')
+          if (
+            isScopedVideoRecovery(row.lease_id) &&
+            !boundVideoRecoveryTask(this.db, command, row.lease_id)
+          )
+            return this.update(row, {
+              ...previous,
+              state: 'unknown',
+              code: 'FLOW_VIDEO_OUTCOME_UNKNOWN',
+              outputRefs: []
+            })
           const video = this.db
             .prepare(
               "SELECT status FROM tasks WHERE project_id=? AND node_id=? AND kind='video' AND json_extract(input,'$.flowCommandId')=?"
@@ -941,6 +1084,7 @@ export class FlowCommandLedger {
               commandId?: string
               commandLeaseId?: string
               fixedInputs?: unknown
+              effectiveInputPlanHash?: string
               inputFingerprint?: string
               inputs?: unknown
               outputPorts?: string[]
@@ -957,58 +1101,24 @@ export class FlowCommandLedger {
           record.commandLeaseId !== row.lease_id ||
           typeof record.nodeExecutionId !== 'string' ||
           !record.nodeExecutionId ||
+          record.effectiveInputPlanHash !== command.effectiveInputPlanHash ||
+          previous.effectiveInputPlanHash !== command.effectiveInputPlanHash ||
           JSON.stringify(record.fixedInputs) !== JSON.stringify(command.inputs)
         )
           fail('FLOW_SAVED_RUN_MISMATCH', 'saved-run')
         const state = status === 'success' ? 'committed' : status
         if (!record.inputFingerprint) fail('FLOW_SAVED_RUN_MISMATCH', 'saved-input')
         phase = 'saved-input'
-        const resolved = this.resolveInputs(command, project, true)
-        const material = command.contextMaterial
-        const expectedSources: Record<
-          string,
-          Array<{ nodeId: string; portId: string; assetId?: string; versionId?: string }>
-        > = Object.fromEntries(
-          resolved.map((input) => [
-            input.targetPortId,
-            input.versions.map((version, index) => ({
-              nodeId: input.sources![index].nodeId,
-              portId: input.sources![index].portId,
-              assetId: version.ref.assetId,
-              versionId: version.ref.versionId
-            }))
-          ])
-        )
-        // BL-40：人工补料端口在执行时注入的是 human:context 文本，不是固定资产。
-        if (material) {
-          expectedSources[material.targetPortId] = [{ nodeId: 'human:context', portId: 'out-text' }]
-        }
-        const fingerprintSources = [...resolved]
-          .sort((a, b) => a.targetPortId.localeCompare(b.targetPortId))
-          .flatMap((input) =>
-            input.versions.map((version, index) => ({
-              portId: input.targetPortId,
-              nodeId: input.sources![index].nodeId,
-              sourcePortId: input.sources![index].portId,
-              value: version.value
-            }))
-          )
-        if (material) {
-          fingerprintSources.push({
-            portId: material.targetPortId,
-            nodeId: 'human:context',
-            sourcePortId: 'out-text',
-            value: { kind: 'text', text: material.text }
-          })
-        }
-        // Renderer sorts after fixed inputs and human material are combined. Keep the
-        // receipt digest on that exact effective-input order (e.g. in-text < in-voice).
-        fingerprintSources.sort((a, b) => a.portId.localeCompare(b.portId))
+        const hosted = readCommandInputPlan(this.db, project, command, true)
+        const resolved = this.resolveInputs(command, project, hosted, true)
+        if (hosted) this.verifyScopedGrant(row, project, command, resolved, true)
+        const packets = commandInputMap({ command, inputs: resolved, runId: row.run_id })
+        const expectedSources = packetInputSources(packets)
         const fingerprint = computeInputFingerprint({
           contractVersion: command.contractVersion,
           config: shape.props.config,
           text: shape.props.text,
-          sources: fingerprintSources
+          sources: packetFingerprintSources(packets)
         })
         if (
           canonicalFlowJson(record.inputs) !== canonicalFlowJson(expectedSources) ||
@@ -1031,7 +1141,10 @@ export class FlowCommandLedger {
               : null
           const targetAdapter = targetNode && flowTargetContract(targetNode)
           if (!composite && !targetAdapter) fail('FLOW_TYPE_UNSUPPORTED', 'saved-output')
-          const outputPorts = composite?.outputs ?? [{ id: targetAdapter!.output, required: true }]
+          const outputPorts =
+            composite?.outputs ??
+            targetAdapter?.outputs ??
+            [{ id: targetAdapter!.output, required: true }]
           if (outputPorts.some((port) => port.required && !record.outputPorts?.includes(port.id)))
             fail('FLOW_SAVED_OUTPUT_MISMATCH', 'saved-output')
           if (targetNode?.type === 'human-task') {
@@ -1062,7 +1175,7 @@ export class FlowCommandLedger {
                     submissionId: `command:${createHash('sha256')
                       .update(
                         JSON.stringify(
-                          composite
+                          composite || outputPorts.length > 1
                             ? [input.projectId, input.commandId, portId]
                             : [input.projectId, input.commandId]
                         )

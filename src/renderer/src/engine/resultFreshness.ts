@@ -1,11 +1,12 @@
 import type { Editor } from 'tldraw'
-import { computeInputFingerprint } from '@shared/engine/input-fingerprint'
+import { computeInputFingerprint, packetFingerprintSources } from '@shared/engine/input-fingerprint'
+import type { FlowCommandGrant } from '@shared/agent-flow/commands'
 import type { NodeCardShape } from '../canvas/NodeCardShape'
 import { nodePageIndex } from '../canvas/node-page-index'
 import { getNodeType } from '../nodes/registry'
 import { projectNodeOutputs, type NodeValue } from '../nodes/nodeValues'
 import type { ContractInputMap } from './contracts'
-import { readNodeRunHistory, readNodeRunRecord } from './runRecord'
+import { readNodeRunHistory, readNodeRunRecord, type NodeRunRecord } from './runRecord'
 
 type FingerprintInputs = ReadonlyMap<
   string,
@@ -20,21 +21,79 @@ export function fingerprintNodeInputs(
     contractVersion: getNodeType(shape.props.nodeType)?.contractVersion ?? 0,
     config: shape.props.config,
     text: shape.props.text,
-    sources: Array.from(inputs.entries())
-      .sort(([a], [b]) => a.localeCompare(b))
-      .flatMap(([portId, packets]) =>
-        packets.map((packet) => ({
-          portId,
-          nodeId: packet.source.nodeId,
-          sourcePortId: packet.source.portId,
-          value: packet.value
-        }))
-      )
+    sources: packetFingerprintSources(inputs)
   })
+}
+
+type FrozenEdge = { nodeId: string; sourcePortId: string; portId: string }
+
+/** A frozen result is tied to its receiver, selected edges and immutable versions, not draft
+ * canvas values. Do not read the full upstream bodies to compare against a field projection. */
+function topologyFingerprint(
+  shape: NodeCardShape,
+  edgeIds: readonly string[],
+  edges: ReadonlyMap<string, FrozenEdge>
+): string {
+  return computeInputFingerprint({
+    contractVersion: getNodeType(shape.props.nodeType)?.contractVersion ?? 0,
+    config: shape.props.config,
+    text: shape.props.text,
+    sources: edgeIds.map((id) => ({
+      ...(edges.get(id) ?? { nodeId: '', sourcePortId: '', portId: '' }),
+      value: id
+    }))
+  })
+}
+
+export function scopedCommandTopology(
+  shape: NodeCardShape,
+  grant: FlowCommandGrant
+): { frozenInputEdgeIds: string[]; frozenInputTopologyHash: string } {
+  const edges = new Map<string, FrozenEdge>()
+  for (const input of grant.inputs) {
+    for (const [i, version] of input.versions.entries()) {
+      const source = input.sources?.[i]
+      if (!('projection' in version) || !source) throw new Error('FLOW_INPUT_PLAN_INTEGRITY_INVALID')
+      edges.set(version.projection.edgeId, {
+        nodeId: source.nodeId,
+        sourcePortId: source.portId,
+        portId: input.targetPortId
+      })
+    }
+  }
+  const frozenInputEdgeIds = [...edges.keys()]
+  return {
+    frozenInputEdgeIds,
+    frozenInputTopologyHash: topologyFingerprint(shape, frozenInputEdgeIds, edges)
+  }
+}
+
+function successfulRun(shape: NodeCardShape): NodeRunRecord | undefined {
+  const current = readNodeRunRecord(shape.meta.nodeRun)
+  return current?.status === 'success'
+    ? current
+    : readNodeRunHistory(shape.meta.nodeRunHistory).find((run) => run.status === 'success')
 }
 
 /** Uses the same saved arrow order as deriveGraph; missing outputs remain detectable. */
 export function currentNodeFingerprint(editor: Editor, shape: NodeCardShape): string {
+  const frozen = successfulRun(shape)
+  if (
+    frozen?.effectiveInputPlanHash &&
+    frozen.frozenInputTopologyHash &&
+    Array.isArray(frozen.frozenInputEdgeIds)
+  ) {
+    const edges = new Map<string, FrozenEdge>()
+    for (const edge of nodePageIndex(editor).orderedIncomingByNode.get(shape.id) ?? []) {
+      if (edge.startId && edge.fromPort && edge.toPort)
+        edges.set(edge.arrowId, {
+          nodeId: edge.startId,
+          sourcePortId: edge.fromPort,
+          portId: edge.toPort
+        })
+    }
+    return topologyFingerprint(shape, frozen.frozenInputEdgeIds, edges)
+  }
   const inputs = new Map<
     string,
     Array<{ source: { nodeId: string; portId: string }; value: NodeValue | undefined }>
@@ -58,10 +117,10 @@ export function currentNodeFingerprint(editor: Editor, shape: NodeCardShape): st
 }
 
 export function successfulInputFingerprint(shape: NodeCardShape): string | undefined {
-  const current = readNodeRunRecord(shape.meta.nodeRun)
-  return (
-    current?.status === 'success'
-      ? current
-      : readNodeRunHistory(shape.meta.nodeRunHistory).find((run) => run.status === 'success')
-  )?.inputFingerprint
+  const run = successfulRun(shape)
+  return run?.effectiveInputPlanHash &&
+    run.frozenInputTopologyHash &&
+    Array.isArray(run.frozenInputEdgeIds)
+    ? run.frozenInputTopologyHash
+    : run?.inputFingerprint
 }

@@ -1,4 +1,4 @@
-import { HumanTaskValueSchema } from '../agent-flow/node-contracts'
+import { HumanTaskBindingSchema, HumanTaskValueSchema } from '../agent-flow/node-contracts'
 import { HandoffNoteSchema } from '../agent-flow/stage-contracts'
 import { z } from 'zod'
 import { SkillAgentConfigSchema } from '../skill-agent'
@@ -83,6 +83,8 @@ export const DesktopRequestSchema = z
     humanTaskExpectedRevision: z.number().int().min(1).optional(),
     humanTaskSubmissionId: z.string().min(1).max(160).optional(),
     humanTaskValue: HumanTaskValueSchema.optional(),
+    /** Main-owned proof from the saved wait observed before desktop consent; never an external arg. */
+    humanTaskBinding: HumanTaskBindingSchema.optional(),
     humanTaskHandoffNote: HandoffNoteSchema.optional(),
     /** read-graph：latest 视图分页参数。 */
     offset: z.number().int().min(0).max(100000).optional(),

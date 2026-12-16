@@ -3,6 +3,7 @@ import Database from 'better-sqlite3'
 import type { CanvasNode, ProjectFile } from '../src/shared/types'
 import { migrateDatabase } from '../src/main/store/db-migrations'
 import { FlowAgentDesktopHost } from '../src/main/agent-flow/desktop-host'
+import { FlowTaskStore, agentThread } from '../src/main/agent-flow/task-store'
 import { FlowCommandLedger } from '../src/main/agent-flow/command-ledger'
 import { PROCESSOR_PORTS } from '../src/shared/agent-flow/processor-contract'
 import { computeInputFingerprint } from '../src/shared/engine/input-fingerprint'
@@ -69,7 +70,7 @@ function fixture() {
   const ledger = new FlowCommandLedger(db, open)
   let executions = 0
   const discussCalls: Array<{ message: string; workingDraft?: string }> = []
-  const host = new FlowAgentDesktopHost(
+  const makeHost = () => new FlowAgentDesktopHost(
     db, open,
     {
       ledger, isActive: () => true,
@@ -115,7 +116,7 @@ function fixture() {
       }
     })
   )
-  return { db, file, byId, host, ledger, discussCalls, count: () => executions }
+  return { db, file, byId, host: makeHost(), makeHost, ledger, discussCalls, count: () => executions }
 }
 
 const runInput = {
@@ -170,5 +171,59 @@ describe('AF-04 continuous co-creation', () => {
       })
     ).rejects.toMatchObject({ code: 'RESUME_CONFLICT' })
     expect(f.discussCalls).toHaveLength(0)
+  })
+})
+
+describe('submitted scoped human decisions do not strand the workbench', () => {
+  it.each([false, true])('exposes only the current pending decision and safely resumes (response already recorded=%s)', async (recorded) => {
+    const f = fixture()
+    const waiting = await f.host.run(runInput)
+    expect(waiting.task.humanDecisionPending).toBeUndefined()
+    const gate = waiting.task.humanGate!
+    const identity = { projectId: 'p', nodeId: 'agent' }
+    const comment = 'This synthetic note must not leak into the task view'
+    const view = f.host.collaboration(identity)!
+    const submit = await f.host.cooperate({
+      ...identity, taskId: gate.taskId, waitRevision: gate.waitRevision,
+      revision: view.revision, eventId: 'explicit-approve',
+      action: 'submit', text: comment, decision: 'approve', gateId: gate.gateId
+    })
+    expect(submit.task.humanDecisionPending).toEqual({
+      gateId: gate.gateId, taskId: gate.taskId, waitRevision: gate.waitRevision,
+      action: 'approve', state: 'pending-resume'
+    })
+    expect(JSON.stringify(submit.task)).not.toContain(comment)
+    if (recorded) {
+      const thread = agentThread({ projectId: 'p', agentNodeId: 'agent', taskId: gate.taskId })
+      const store = new FlowTaskStore(f.db)
+      const { snapshot } = store.read(thread)
+      // Simulate interruption after durable response admission but before advancing
+      // the LangGraph checkpoint, including a pre-upgrade continuation event ID.
+      store.response(thread, {
+        taskId: gate.taskId, semanticRevision: snapshot.semanticRevision,
+        waitRevision: gate.waitRevision, eventId: 'already-recorded', kind: 'human',
+        accepted: true, feedback: comment, selectedOutputs: gate.proposalRefs,
+        humanDecision: {
+          action: 'approve', gateId: gate.gateId, outputRefs: gate.proposalRefs,
+          sourceEventId: 'explicit-approve'
+        }
+      })
+    }
+    const restarted = f.makeHost()
+    expect(restarted.inspect(identity)?.humanDecisionPending?.state)
+      .toBe(recorded ? 'resume-recorded' : 'pending-resume')
+    const continueRun = {
+      ...runInput, action: 'continue' as const, expectedTaskId: gate.taskId,
+      expectedWaitRevision: gate.waitRevision, eventId: 'new-gui-click'
+    }
+    const complete = await restarted.run(continueRun)
+    expect(complete.task.state).toBe('completed')
+    expect(complete.task.humanDecisionPending).toBeUndefined()
+    expect(complete.refs).toEqual(gate.proposalRefs)
+    expect(await restarted.run({ ...continueRun, eventId: 'double-click' })).toEqual(complete)
+    expect(f.count()).toBe(1)
+    expect(f.db.prepare('SELECT COUNT(*) AS total FROM flow_agent_responses').get()).toEqual({ total: 1 })
+    await restarted.run({ ...runInput, requestId: 'next-task' })
+    expect(restarted.inspect(identity)?.humanDecisionPending).toBeUndefined()
   })
 })

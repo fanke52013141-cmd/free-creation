@@ -10,8 +10,9 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
-import { closeDb, getDataDir } from '../src/main/store/db'
-import { createProject, saveProject } from '../src/main/store/projects.repo'
+import { closeDb, getDataDir, getDb } from '../src/main/store/db'
+import { createProject, saveProject, openProject } from '../src/main/store/projects.repo'
+import { FlowAssetStore } from '../src/main/agent-flow/asset-store'
 import { LocalAccessService } from '../src/main/agent-access/service'
 import {
   publishFlowAgentAccessPort,
@@ -342,4 +343,57 @@ describe('flowAgent.cooperate', () => {
     expect(response.error?.code).toBe('DESKTOP_UNAVAILABLE')
     expect(cooperate).not.toHaveBeenCalled()
   })
+  it('明示决定作用域：外部改稿须展示同一 V1 与 V2，桌面拒绝不得写协作事件', async () => {
+    const projectId = seedProject()
+    const source = new FlowAssetStore(getDb(), openProject).submitSearchResult({
+      projectId, agentNodeId: 'shape:agent', submissionId: 'synthetic-v1', data: { script: '原始 V1' }
+    }).ref
+    const gateId = 'sha256:' + 'c'.repeat(64)
+    const gated = { ...view, candidates: [source], task: { ...view.task, humanGate: {
+      gateId, roleId: 'owner', taskId: view.task.taskId, waitRevision: 1,
+      allowed: ['approve','edit','reject','respond'], candidates: [source], proposalRefs: [source], purpose: 'adoption'
+    } } }
+    const { cooperate } = stubPort({ collaboration: () => gated })
+    askAuthorized = false
+    const input = { ...baseCollaboration, projectId, nodeId: 'shape:agent', action: 'submit',
+      decision: 'edit', gateId, selectedOutputs: [source], editedOutput: { kind: 'json', data: {script: '人工 V2'} }}
+    const rejected = await write('flowAgent.cooperate', input)
+    expect(rejected.status, JSON.stringify(rejected.error)).toBe('failed')
+    expect(rejected.error?.code).toBe('HUMAN_DENIED')
+    expect(String(asks[0]?.confirmMessage)).toContain('原始 V1')
+    expect(String(asks[0]?.confirmMessage)).toContain('人工 V2')
+    expect(cooperate).not.toHaveBeenCalled()
+    askAuthorized = true
+    const allowed = await write('flowAgent.cooperate', { ...input, eventId: 'evt-explicit-ok' })
+    expect(allowed.status, JSON.stringify(allowed.error)).toBe('completed')
+    expect(cooperate.mock.calls[0]?.[0]).toMatchObject({ input: { decision: 'edit', gateId, editedOutput: input.editedOutput, selectedOutputs: [source] } })
+  })
+
+  it('过期门、超长预览及不合法动作不得弹出含糊确认或转发给宿主', async () => {
+    const projectId = seedProject()
+    const gateId = 'sha256:' + 'd'.repeat(64)
+    const gated = { ...view, task: { ...view.task, humanGate: {
+      gateId, roleId: 'owner', taskId: view.task.taskId, waitRevision: 1, allowed: ['respond'],
+      candidates: [], proposalRefs: [], purpose: 'discussion'
+    } } }
+    const { cooperate } = stubPort({ collaboration: () => gated })
+    const input = { ...baseCollaboration, projectId, nodeId: 'shape:agent', action: 'submit',
+      decision: 'respond', gateId, accepted: false, text: '补充想法' }
+    for (const variant of [
+      { ...input, gateId: 'sha256:' + 'e'.repeat(64) },
+      { ...input, decision: 'reject' },
+      { ...input, text: '长'.repeat(1001) }
+    ]) {
+      const result = await write('flowAgent.cooperate', variant)
+      expect(result.status).toBe('failed')
+      expect(result.error?.code).toBe('AGENT_INPUT_INVALID')
+    }
+    expect(asks).toHaveLength(0)
+    expect(cooperate).not.toHaveBeenCalled()
+    const allowed = await write('flowAgent.cooperate', { ...input, eventId: 'evt-scoped-response' })
+    expect(allowed.status, JSON.stringify(allowed.error)).toBe('completed')
+    expect(String(asks[0]?.confirmMessage)).toContain('不采用')
+    expect(cooperate.mock.calls[0]?.[0]).toMatchObject({ input: { decision: 'respond', accepted: false, gateId } })
+  })
+
 })

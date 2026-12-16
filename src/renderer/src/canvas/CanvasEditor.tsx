@@ -1927,6 +1927,7 @@ export function CanvasEditor({
               }
               const submitted = admitHumanTaskSubmission(latest, {
                 submissionId: request.humanTaskSubmissionId ?? crypto.randomUUID(),
+                ...(request.humanTaskBinding ? { binding: request.humanTaskBinding } : {}),
                 expectedRevision,
                 value,
                 ...(request.humanTaskHandoffNote ? { handoffNote: request.humanTaskHandoffNote } : {})
@@ -1940,7 +1941,7 @@ export function CanvasEditor({
                 editor.updateShape({
                   id: latest.id,
                   type: 'node-card',
-                  meta: { humanTaskPending: JSON.stringify(submitted.pending) }
+                  meta: { humanTaskPending: JSON.stringify(submitted.pending), humanTaskDraft: '' }
                 })
               }
               await ensureCanvasSaved()

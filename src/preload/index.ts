@@ -26,6 +26,7 @@ import type {
   NodeExecuteCommand,
   CommandLookup,
   CommandLease,
+  FlowCommandCancellation,
   FlowCommandPrepareResult,
   FlowCommandReceipt
 } from '../shared/agent-flow/commands'
@@ -365,10 +366,9 @@ const api = {
     return () => ipcRenderer.removeListener(IPC.flowCommands.grant, listener)
   },
   onFlowCommandCancel: (
-    callback: (input: { projectId: string; commandId: string }) => void
+    callback: (input: FlowCommandCancellation) => void
   ): (() => void) => {
-    const listener = (_event: unknown, input: { projectId: string; commandId: string }): void =>
-      callback(input)
+    const listener = (_event: unknown, input: FlowCommandCancellation): void => callback(input)
     ipcRenderer.on(IPC.flowCommands.cancel, listener)
     return () => ipcRenderer.removeListener(IPC.flowCommands.cancel, listener)
   },

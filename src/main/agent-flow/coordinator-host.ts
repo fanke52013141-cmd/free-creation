@@ -1,4 +1,11 @@
 import { findCompositeCommandWait } from './composite-target'
+import { hasBoundHumanSubmission } from '../../shared/agent-flow/human-task-submission'
+import { prepareHumanTaskManifest, verifyHumanTaskWait } from './human-task-input'
+import {
+  humanTaskAttempt,
+  matchesAppliedHumanSubmission,
+  recoverHumanTaskAttempt
+} from './human-task-recovery'
 import type Database from 'better-sqlite3'
 import { graphCanvasVersion } from './graph-canvas-version'
 import { createHash } from 'node:crypto'
@@ -65,9 +72,29 @@ import {
 import { canonicalFlowJson } from '../../shared/agent-flow/semantic-revision'
 import type { AgentModelPort } from './runtime'
 import type { FlowAgentDesktopHost } from './desktop-host'
+import { flowBusinessGraph, scopedGraphIssues } from '../../shared/agent-flow/scoped-graph-contract'
+import { compileHostedGraphStage } from './host-scoped-flow-stage'
+import { ProfessionalStageGuard } from './professional-stage'
+import { assertScopedReviewBindings } from './scoped-review'
+import { assertScopedExitReceipt, scopedExitRefs } from './scoped-exit-delivery'
+import { assertScopedReviewRecord } from './scoped-review-evidence'
+import {
+  hostedCommandInputs,
+  routedInputEdgeIdsByReceiver,
+  type HostedEffectiveInputPlanReceipt
+} from './host-effective-input-plan'
 import { CoordinationStore, type CoordinationRun } from './coordination-store'
 import { admitAssignments, assignmentWaves, readyAssignmentIds } from './parallel-admission'
 import { coordinationWaitReason } from './coordination-wait'
+import { sampleCoordinationClock, startCoordinationClock } from './coordination-clock'
+import {
+  classifyCoordinationStart,
+  coordinationResumeDigest,
+  coordinationStartDigest,
+  fitsStepBudget,
+  planHumanDispatch,
+  reworkBudgetBlock
+} from './coordination-policy'
 import { cancelCoordinatorCompositeWaits, cancelWaitingCompositeRun } from '../store/composite-run.repo'
 import { newSpanId } from '../../shared/observability'
 import { FlowAssetStore } from './asset-store'
@@ -117,6 +144,7 @@ export class FlowCoordinatorHost {
   private readonly activeRequests = new WeakMap<AbortController, string>()
   private readonly terminalEvents = new Set<string>()
   private readonly reviews: CoordinatorReviews
+  private readonly professional: ProfessionalStageGuard
   private readonly reports: FlowReviewStore
   constructor(
     private readonly db: Database.Database,
@@ -145,9 +173,11 @@ export class FlowCoordinatorHost {
     this.store = new CoordinationStore(db)
     this.reports = new FlowReviewStore(db)
     this.assets = new FlowAssetStore(db, open)
+    this.professional = new ProfessionalStageGuard(db, open, this.assets)
     this.reviews = new CoordinatorReviews(
       db, open, specialists, publish, (run) => this.check(run),
-      (run, eventId, event) => this.emitTrustedEvent(run, eventId, event, run.revision)
+      (run, eventId, event) => this.emitTrustedEvent(run, eventId, event, run.revision),
+      (run, child) => this.professional.checkRework(run, child)
     )
   }
   /**
@@ -162,14 +192,15 @@ export class FlowCoordinatorHost {
     event: string,
     expectedRevision: number,
     actorSource?: import('../../shared/agent-flow/run-overview').FlowEventActorSource,
-    resumeRevision?: number
+    resumeRevision?: number,
+    resumeDigest?: string
   ): void {
     const child = event.startsWith('agent.')
       ? run.children.find((entry) => eventId.startsWith(`${entry.taskId}:`))
       : undefined
     this.store.event(run, eventId, event, expectedRevision, actorSource ?? (
       child ? `agent:${child.nodeId}` : 'system'
-    ), resumeRevision)
+    ), resumeRevision, resumeDigest)
     if (!this.projectStateEvent) return
     let canvasRevision = 1
     try {
@@ -242,21 +273,15 @@ export class FlowCoordinatorHost {
       throw new AgentRuntimeError('FLOW_REVISION_CONFLICT', 'coordination')
     return file
   }
-  private ensureBudget(run: CoordinationRun): void {
-    const now = Date.now()
-    if (run.startedAt === undefined) run.startedAt = now
-    if (run.deadlineAt === undefined) {
-      const maxActiveMs = run.config.graph?.budgets.maxActiveMs ?? 600000
-      run.deadlineAt = run.startedAt + maxActiveMs
-    }
-    if (now >= run.deadlineAt)
-      throw new AgentRuntimeError('AGENT_BUDGET_EXHAUSTED', 'coordination')
+  private ensureBudget(run: CoordinationRun): number {
+    const { timing, remainingMs } = sampleCoordinationClock(
+      run, run.config.graph?.budgets.maxActiveMs, Date.now(), true
+    )
+    if (!(remainingMs > 0)) throw new AgentRuntimeError('AGENT_BUDGET_EXHAUSTED', 'coordination')
+    Object.assign(run, timing)
+    return remainingMs
   }
-  private remainingBudgetMs(run: CoordinationRun): number {
-    this.ensureBudget(run)
-    return Math.max(1, run.deadlineAt! - Date.now())
-  }
-  private view(run: CoordinationRun): FlowAgentView {
+  private view(run: CoordinationRun, liveChildren = true): FlowAgentView {
     const waitReason = coordinationWaitReason(run)
     return {
       taskId: run.taskId,
@@ -274,7 +299,7 @@ export class FlowCoordinatorHost {
         const graphNodes = run.config.graph?.nodes
         const isAgent = !graphNodes || graphNodes.find((node) => node.nodeId === nodeId)?.kind === 'agent'
         const live =
-          state === 'ready' && isAgent
+          liveChildren && state === 'ready' && isAgent
             ? this.specialists.inspect({ projectId: run.projectId, nodeId })
             : null
         return { nodeId, taskId, state: live?.taskId === taskId ? live.state : state }
@@ -354,6 +379,14 @@ export class FlowCoordinatorHost {
           return
         }
         const saved = this.specialists.inspect({ projectId: run.projectId, nodeId: child.nodeId })
+        // A completed worker task is not a collected rework. A stop during publication
+        // must not convert a still-pending candidate into a completed business child.
+        if (run.reviews?.some((cycle) => cycle.state === 'human-wait' &&
+            cycle.reworkTaskId === child.taskId && cycle.responsibleNodeId === child.nodeId) &&
+            saved?.taskId === child.taskId && saved.state === 'completed') {
+          child.state = 'cancelled'
+          return
+        }
         if (saved?.taskId === child.taskId && saved.state === 'completed') {
           const assignment = this.specialists.assignment(
             { projectId: run.projectId, nodeId: child.nodeId },
@@ -419,7 +452,22 @@ export class FlowCoordinatorHost {
     const reviewIds = config.allowedNodeIds.filter(
       (id) => shape(file, id).props.nodeType === 'ai-review'
     )
-    const childIds = config.allowedNodeIds.filter((id) => !reviewIds.includes(id))
+    if (graphMode) this.professional.admit(config.graph!)
+    const scoped = config.graph?.inputProtocol === 'scoped-v2'
+    const privateTools = new Set(scoped ? config.graph!.nodes.filter((node) => node.toolOf)
+      .map((node) => node.nodeId) : [])
+    if (scoped) {
+      const graph = config.graph!
+      if (scopedGraphIssues(graph).length)
+        throw new AgentRuntimeError('FLOW_SCOPED_GRAPH_INVALID', 'admission')
+      assertScopedReviewBindings(file, graph)
+    }
+    const childIds = config.allowedNodeIds.filter((id) => !reviewIds.includes(id) && !privateTools.has(id))
+    for (const id of privateTools) {
+      if (shape(file, id).props.nodeType === 'agent' || reviewIds.includes(id))
+        throw new AgentRuntimeError('FLOW_INPUT_TOOL_SCOPE_INVALID', 'admission')
+      controls.add(id)
+    }
     if (
       !childIds.length ||
       (reviewIds.length &&
@@ -441,6 +489,11 @@ export class FlowCoordinatorHost {
       const cfg = AgentNodeConfigSchema.parse(JSON.parse(child.props.config))
       if (child.props.nodeType !== 'agent' || cfg.role !== 'specialist' || id === input.nodeId)
         throw new AgentRuntimeError('FLOW_COORDINATOR_SCOPE_INVALID', 'scope')
+      if (graphNode?.professional) this.professional.checkSkills(graphNode, cfg)
+      if (scoped && (!graphNode?.allowedNodeIds ||
+          graphNode.allowedNodeIds.length !== cfg.allowedNodeIds.length ||
+          cfg.allowedNodeIds.some((targetId) => !graphNode.allowedNodeIds!.includes(targetId))))
+        throw new AgentRuntimeError('FLOW_INPUT_TOOL_SCOPE_INVALID', 'admission')
       for (const target of cfg.allowedNodeIds) {
         // BL-11：graph 模式下控制关系由 FlowGraph 拓扑决定；agent 的 legacy
         // allowedNodeIds 只作兼容声明，不再与图节点争用控制权。
@@ -476,7 +529,7 @@ export class FlowCoordinatorHost {
       if (graph.nodes.some((node) => !isDispatchableFlowNodeKind(node.kind)))
         throw new AgentRuntimeError('FLOW_GRAPH_NODE_KIND_UNSUPPORTED', 'scope')
       const graphNodeIds = new Set(graph.nodes.map((node) => node.nodeId))
-      const scopeIds = [...childIds, ...reviewIds]
+      const scopeIds = [...childIds, ...reviewIds, ...privateTools]
       if (graphNodeIds.size !== scopeIds.length || scopeIds.some((id) => !graphNodeIds.has(id)))
         throw new AgentRuntimeError('FLOW_GRAPH_SCOPE_INVALID', 'scope')
       const reviewGraphNodeIds = new Set(
@@ -509,6 +562,7 @@ export class FlowCoordinatorHost {
       projectId: input.projectId,
       nodeId: input.nodeId,
       taskId: input.requestId,
+      startDigest: coordinationStartDigest(input),
       goal: root.props.text,
       config,
       stateNodeId,
@@ -529,41 +583,50 @@ export class FlowCoordinatorHost {
       outputs: [],
       traceId: input.traceId,
       spanId: input.spanId,
-      startedAt: Date.now(),
-      deadlineAt: Date.now() + (graphMode ? config.graph!.budgets.maxActiveMs : 600000)
+      ...startCoordinationClock(graphMode ? config.graph!.budgets : undefined, Date.now())
     }
     this.store.create(run, [...controls])
     return run
   }
-  private reply(run: CoordinationRun): FlowAgentReply {
+  private reply(run: CoordinationRun, historicalReplay = false): FlowAgentReply {
+    if (run.state === 'completed') assertScopedExitReceipt(run)
     const versions =
       run.state === 'completed' ? this.assets.resolveInputs(run.projectId, run.outputs) : []
     const outputs = agentReplyOutputProjection(
       run.outputs,
       versions.map((version) => version.value)
     )
-    return { task: this.view(run), refs: run.state === 'completed' ? run.outputs : [], outputs }
+    return {
+      task: this.view(run, !historicalReplay),
+      refs: run.state === 'completed' ? run.outputs : [],
+      outputs,
+      ...(historicalReplay ? { historicalReplay: true } : {})
+    }
   }
   async run(raw: unknown): Promise<FlowAgentReply> {
     const input = FlowAgentRunSchema.parse(raw)
     this.file(input)
     let run = this.store.latest(input.projectId, input.nodeId)
     if (input.action === 'reconcile' || input.action === 'restore') return this.recover(input)
-    if (run && input.action === 'start' && run.taskId === input.requestId) {
-      if (terminal(run)) this.store.release(run)
-      return this.reply(run)
+    if (input.action === 'start') {
+      // A retry can refer to any earlier run, even while the next run is occupied.
+      const prior = this.store.byTask(input.projectId, input.requestId)
+      const disposition = classifyCoordinationStart(input, prior, run?.taskId)
+      if (disposition === 'conflict') throw new AgentRuntimeError('REQUEST_ID_CONFLICT', 'admission')
+      if (prior) {
+        if (disposition === 'historical') return this.reply(prior, true)
+        if (terminal(prior)) this.store.release(prior)
+        return this.reply(prior)
+      }
+      if (run && !terminal(run)) throw new AgentRuntimeError('AGENT_TASK_OCCUPIED', 'admission')
     }
-    if (run && !terminal(run) && input.action === 'start')
-      throw new AgentRuntimeError('AGENT_TASK_OCCUPIED', 'admission')
+    const resumeDigest = input.action === 'continue' ? coordinationResumeDigest(input) : undefined
     if (input.action === 'continue') {
-      if (run && run.taskId === input.expectedTaskId) {
-        const seen = this.store.continuation(run, input.eventId!, input.expectedWaitRevision!)
-        if (seen === 'replay') {
-          if (this.active.has(taskKey(run)))
-            throw new AgentRuntimeError('AGENT_TASK_BUSY', 'coordination')
-          return this.reply(run)
-        }
-        if (seen === 'conflict') throw new AgentRuntimeError('RESUME_CONFLICT', 'resume')
+      const replay = this.store.continuation(run, input, resumeDigest!)
+      if (replay) {
+        if (this.active.has(taskKey(replay)))
+          throw new AgentRuntimeError('AGENT_TASK_BUSY', 'coordination')
+        return this.reply(replay, replay.taskId !== run?.taskId)
       }
       if (
         !run ||
@@ -572,7 +635,16 @@ export class FlowCoordinatorHost {
         run.waitRevision !== input.expectedWaitRevision
       )
         throw new AgentRuntimeError('RESUME_CONFLICT', 'resume')
-      this.check(run)
+      const file = this.check(run)
+      // Reject a stale assignment before consuming the parent's event id or wait revision.
+      for (const child of run.children) {
+        if (child.state !== 'waiting' || !run.config.graph?.nodes.some((node) =>
+          node.nodeId === child.nodeId && node.kind === 'human-task'
+        )) continue
+        const meta = shape(file, child.nodeId).meta
+        if (this.store.ownedHumanWait(run, child.nodeId, meta)?.taskId !== child.taskId)
+          throw new AgentRuntimeError('HUMAN_TASK_REVISION_CONFLICT', 'resume')
+      }
       if (run.code === 'FLOW_CONTEXT_OVER_BUDGET' && !input.humanConfirmed)
         throw new AgentRuntimeError('HUMAN_CONFIRMATION_REQUIRED', 'resume')
       const waitingStage = run.contextWaitStageKey
@@ -597,10 +669,10 @@ export class FlowCoordinatorHost {
       attributes: input.action === 'continue' ? { resumesTraceId: fixed.traceId } : {}
     })
     try {
-      this.ensureBudget(fixed)
+      const remainingMs = this.ensureBudget(fixed)
       deadlineTimer = setTimeout(
         () => controller.abort(new AgentRuntimeError('AGENT_BUDGET_EXHAUSTED', 'coordination')),
-        Math.max(1, fixed.deadlineAt! - Date.now())
+        remainingMs
       )
       deadlineTimer.unref()
       const event = input.action === 'start' ? 'flow.started' : 'human.continue'
@@ -611,7 +683,7 @@ export class FlowCoordinatorHost {
           : 'agent:external'
       this.emitTrustedEvent(
         fixed, input.eventId ?? `${fixed.taskId}:start`, event, fixed.revision, actorSource,
-        input.action === 'continue' ? input.expectedWaitRevision : undefined
+        input.action === 'continue' ? input.expectedWaitRevision : undefined, resumeDigest
       )
       fixed.state = 'running'
       if (fixed.code === 'FLOW_CONTEXT_OVER_BUDGET') fixed.code = undefined
@@ -701,6 +773,12 @@ export class FlowCoordinatorHost {
     this.ensureBudget(run)
     this.check(run)
     if (stored.paused) return this.wait(run, 'flow.paused')
+    // A restored legacy child with no adoption must not become a routing fact.
+    this.assertAdoptedChildren(run)
+    if (run.config.graph?.inputProtocol === 'scoped-v2' &&
+        run.children.some((child) => !child.effectiveInputPlan))
+      throw new AgentRuntimeError('FLOW_SCOPED_PLAN_REQUIRED', 'assignment-recovery')
+    this.checkProfessionalDeliveries(run, false)
     const control = await this.reviews.step(run, signal)
     if (control === 'again') return true
     const pendingChildren = run.children.filter(
@@ -817,6 +895,8 @@ export class FlowCoordinatorHost {
     if (pendingFailure) throw pendingFailure
     if (pendingProgress) return true
     if (pendingWait || control === 'wait') return this.wait(run, 'human.wait')
+    // No routing, stage delivery or follow-up work on a candidate awaiting exact approval.
+    this.checkProfessionalDeliveries(run, true)
     if (stored.paused) return this.wait(run, 'flow.paused')
     const queuedChildren = run.children.filter(
       (child) => ['ready', 'queued'].includes(child.state) &&
@@ -835,16 +915,25 @@ export class FlowCoordinatorHost {
         const identity = { projectId: run.projectId, nodeId: child.nodeId }
         let task = this.specialists.assignment(identity, run.taskId)
         if (!task || task.snapshot.taskId !== child.taskId) {
-          const candidate = this.specialists.describeAssignment(
-            {
-              ...input,
-              ...(child.routedInputEdgeIds ? { routedInputEdgeIds: child.routedInputEdgeIds } : {}),
-              nodeId: child.nodeId,
-              action: 'start',
-              requestId: child.taskId
-            },
-            true
-          )
+          const assignmentInput = {
+            ...input,
+            ...(child.routedInputEdgeIds ? { routedInputEdgeIds: child.routedInputEdgeIds } : {}),
+            nodeId: child.nodeId,
+            action: 'start' as const,
+            requestId: child.taskId
+          }
+          const definitionStage = run.config.graph?.nodes.find((node) => node.nodeId === child.nodeId)
+          if (run.config.graph?.inputProtocol === 'scoped-v2' &&
+              (!child.effectiveInputPlan || !definitionStage?.scopedInputs?.requestBudgetBytes))
+            throw new AgentRuntimeError('FLOW_SCOPED_PLAN_REQUIRED', 'assignment-recovery')
+          const candidate = child.effectiveInputPlan
+            ? this.specialists.describeScopedAssignment(assignmentInput, {
+                coordinatorTaskId: run.taskId,
+                plan: child.effectiveInputPlan,
+                requestBudgetBytes: definitionStage!.scopedInputs!.requestBudgetBytes!,
+                observations: definitionStage!.scopedInputs!.observations
+              })
+            : this.specialists.describeAssignment(assignmentInput, true)
           if (
             child.inputs.some(
               (ref) =>
@@ -854,6 +943,9 @@ export class FlowCoordinatorHost {
             )
           )
             throw new AgentRuntimeError('FLOW_HANDOFF_INPUT_REJECTED', 'handoff')
+          this.bindAssignmentHumanGate(run, candidate)
+          if (definitionStage?.professional)
+            child.executionEnvelope = this.professional.prepare(definitionStage, candidate)
           const snapshot = this.specialists.prepareAssignment(
             {
               ...input,
@@ -1020,6 +1112,16 @@ export class FlowCoordinatorHost {
   ): Promise<boolean> {
     const file = this.check(run)
     const assignments = admitAssignments(run, decision, candidates)
+    for (const assignment of assignments) {
+      const candidate = candidates.get(assignment.nodeId)
+      if (!candidate) continue
+      this.bindAssignmentHumanGate(run, candidate)
+      const stage = run.config.graph?.nodes.find(({ nodeId }) => nodeId === assignment.nodeId)
+      if (stage?.professional) {
+        const envelope = this.professional.prepare(stage, candidate)
+        if (envelope) (envelopes ??= new Map()).set(stage.nodeId, envelope)
+      }
+    }
     const waves = assignmentWaves(
       assignments,
       candidates,
@@ -1055,6 +1157,9 @@ export class FlowCoordinatorHost {
         inputs: assignment.inputs,
         state: firstWaveIds.has(assignment.nodeId) ? 'ready' : 'queued',
         outputs: [] as FlowAgentReply['refs'],
+        ...(candidates.get(assignment.nodeId)?.effectiveInputPlan
+          ? { effectiveInputPlan: candidates.get(assignment.nodeId)!.effectiveInputPlan }
+          : {}),
         ...(typeof round === 'number' ? { round } : {}),
         ...(contextManifests?.get(assignment.nodeId)
           ? { contextManifest: contextManifests.get(assignment.nodeId) }
@@ -1076,7 +1181,7 @@ export class FlowCoordinatorHost {
     for (const child of children) {
       const candidate = candidates.get(child.nodeId)
       if (!candidate) throw new AgentRuntimeError('FLOW_HANDOFF_INPUT_REJECTED', 'handoff')
-      candidate.maxActiveMs = Math.min(candidate.maxActiveMs, this.remainingBudgetMs(run))
+      candidate.maxActiveMs = Math.min(candidate.maxActiveMs, this.ensureBudget(run))
       prepared.set(
         child.nodeId,
         this.specialists.prepareAssignment(
@@ -1239,7 +1344,54 @@ export class FlowCoordinatorHost {
     })
   }
 
+  private bindAssignmentHumanGate(run: CoordinationRun, candidate: AgentTaskSnapshot): void {
+    const graph = run.config.graph
+    const node = graph?.nodes.find((item) => item.nodeId === candidate.agentNodeId)
+    if (!graph || node?.kind !== 'agent' || resolveFlowNodeDimensions(node).decider !== 'human') return
+    if (candidate.config.interactionMode !== 'collaborative')
+      throw new AgentRuntimeError('FLOW_STAGE_HUMAN_MODE_REQUIRED', 'human-gate')
+    const conditions = node.decisions?.when ?? []
+    if (conditions.length && !evaluateStageEntry({
+      stageKey: node.nodeId,
+      nodeId: node.nodeId,
+      goal: node.goal,
+      completion: node.completion,
+      requireHumanDecision: true,
+      entry: conditions
+    }, this.graphFacts(run, {
+      bodies: loopBodyInfo(graph), loopIterations: run.loopIterations ?? {}
+    })).ok)
+      throw new AgentRuntimeError('FLOW_HUMAN_DECISION_CONDITION_UNMET', 'human-gate')
+    candidate.humanGatePolicy = {
+      allowed: node.decisions?.allowed ?? ['approve', 'edit', 'reject', 'respond']
+    }
+  }
+
+  private assertAdoptedChildren(run: CoordinationRun): void {
+    for (const child of run.children) {
+      if (child.state !== 'completed') continue
+      this.specialists.assertAdoptedAssignment(
+        { projectId: run.projectId, nodeId: child.nodeId }, run.taskId, child.taskId
+      )
+    }
+  }
+
+  private checkProfessionalDeliveries(run: CoordinationRun, release: boolean): void {
+    if (!run.config.graph?.nodes.some((node) => node.professional)) return
+    let changed = false
+    const checked = new Set<string>()
+    // A loop may retain historical children. Only its current, last attempt is a routing fact.
+    for (const child of [...run.children].reverse()) {
+      if (checked.has(child.nodeId)) continue
+      checked.add(child.nodeId)
+      if (child.state === 'completed' && this.professional.verify(run, child, release)) changed = true
+    }
+    if (changed) this.store.save(run)
+  }
+
   private assertChildrenComplete(run: CoordinationRun): void {
+    this.checkProfessionalDeliveries(run, true)
+    this.assertAdoptedChildren(run)
     if (run.config.executionMode === 'graph') {
       const skipped = new Set(run.skippedNodeIds ?? [])
       const expected = run.childIds.filter((id) => !skipped.has(id))
@@ -1372,17 +1524,19 @@ export class FlowCoordinatorHost {
     fallback: readonly string[]
   ): string[] {
     if (!node.allowedNodeIds?.length) return [...fallback]
-    const scope = new Set([node.nodeId, ...node.allowedNodeIds])
-    const scopeEdges = graph.edges.filter(
-      (edge) => scope.has(edge.to.nodeId) && edgeState(edge) === 'satisfied'
-    )
-    const agentEdges = node.inputs
-      ? this.selectedIncomingEdges(run, node, graph, facts, edgeState)
-      : scopeEdges.filter((edge) => edge.to.nodeId === node.nodeId)
-    return this.routedGraphCanvasEdgeIds(graph, file, edgeState, node.nodeId, [
-      ...agentEdges,
-      ...scopeEdges
-    ])
+    const receivers = [node.nodeId, ...node.allowedNodeIds]
+    const activeGraphEdges = graph.edges.filter((edge) => edgeState(edge) === 'satisfied')
+    const modelFilters = node.inputs
+      ? new Map([[node.nodeId, new Set(this.routedGraphCanvasEdgeIds(
+          graph, file, edgeState, node.nodeId, this.selectedIncomingEdges(run, node, graph, facts, edgeState)
+        ))]])
+      : undefined
+    return [...routedInputEdgeIdsByReceiver({
+      canvasEdges: file.edges,
+      satisfiedGraphEdges: activeGraphEdges,
+      receiverNodeIds: receivers,
+      receiverEdgeFilters: modelFilters
+    }).values()].flat()
   }
 
   private selectedIncomingEdges(
@@ -1409,7 +1563,7 @@ export class FlowCoordinatorHost {
     input: FlowAgentRun,
     signal: AbortSignal
   ): Promise<boolean> {
-    const graph = run.config.graph!
+    const graph = flowBusinessGraph(run.config.graph!)
     // BL-21：capability 的「AI 产出、人采用」——人工点击继续即采用上一份交付。
     if (run.code === 'HUMAN_ADOPTION_REQUIRED') {
       if (!input.humanConfirmed)
@@ -1422,6 +1576,7 @@ export class FlowCoordinatorHost {
         run.code = undefined
         this.emitTrustedEvent(run, `${adopted.taskId}:adopted`, 'agent.completed', run.revision)
         this.store.save(run)
+        this.checkProfessionalDeliveries(run, true)
       }
     }
     const file = this.check(run)
@@ -1476,6 +1631,11 @@ export class FlowCoordinatorHost {
     const routedInput = { ...input, routedInputEdgeIds }
     if (isFlowComplete(graph, facts, delivered, loopIterations, isRequiredInput, executionSkipped)) {
       this.assertChildrenComplete(run)
+      if (graph.inputProtocol === 'scoped-v2') {
+        this.recordStageDeliveries(run)
+        return this.completeRoutedFlow(run, scopedExitRefs(run))
+      }
+      // Legacy graphs preserve their historical single-exit projection.
       // 出口可能是审核节点（交付物=被审核通过的固定版本）或普通子节点。
       const exitReview = (run.reviews ?? []).find(
         (review) => graph.exits.includes(review.nodeId) && review.state === 'passed' && review.decision
@@ -1547,7 +1707,8 @@ export class FlowCoordinatorHost {
     }
     const resumesComposite = next.kind === 'capability' &&
       run.children.some((child) => child.nodeId === next.nodeId && child.compositeWait)
-    if (!resumesComposite && run.decisions + (run.controlSteps ?? 0) >= run.config.maxSteps)
+    // A waiting human carries an existing claim. Check its exact round/task inside dispatchHumanTask.
+    if (!resumesComposite && next.kind !== 'human-task' && !fitsStepBudget(run))
       throw new AgentRuntimeError('AGENT_BUDGET_EXHAUSTED', 'coordination')
     // ③：并行 fork——多个就绪 agent 节点（无循环、无 capability/human-task 混入）一次性
     // 并发分派（dispatch-many → assignmentWaves 按 maxParallelTasks 真并发），而非逐个串行。
@@ -1584,20 +1745,22 @@ export class FlowCoordinatorHost {
           run, node, graph, file, facts, edgeState, routedInput.routedInputEdgeIds
         )
         routedInputEdgeIdsByNode.set(node.nodeId, nodeRoutedInputEdgeIds)
-        const candidate = this.specialists.describeAssignment(
-          {
-            ...routedInput,
-            routedInputEdgeIds: nodeRoutedInputEdgeIds,
-            nodeId: node.nodeId,
-            action: 'start',
-            requestId: hash([
-              run.taskId,
-              node.nodeId,
-              ...(run.reworkRound ? [run.reworkRound] : [])
-            ])
-          },
-          true
-        )
+        const taskId = this.graphStageTaskId(run, node.nodeId)
+        const candidateInput = {
+          ...routedInput,
+          routedInputEdgeIds: nodeRoutedInputEdgeIds,
+          nodeId: node.nodeId,
+          action: 'start' as const,
+          requestId: taskId
+        }
+        const candidate = graph.inputProtocol === 'scoped-v2'
+          ? this.specialists.describeScopedAssignment(candidateInput, {
+              coordinatorTaskId: run.taskId,
+              plan: this.compileScopedStage(run, file, node, taskId, edgeState),
+              requestBudgetBytes: node.scopedInputs!.requestBudgetBytes!,
+              observations: node.scopedInputs!.observations
+            })
+          : this.specialists.describeAssignment(candidateInput, true)
         candidates.set(node.nodeId, candidate)
         const envelope = composeExecutionEnvelope({
           stageGoal: node.goal,
@@ -1666,7 +1829,7 @@ export class FlowCoordinatorHost {
     }
     // ②：human-task 图节点停等人工提交（C4 执行器），提交后续跑重新分派应用。
     if (next.kind === 'human-task') {
-      return this.dispatchHumanTask(run, routedInput, next, graph, edgeState, signal)
+      return this.dispatchHumanTask(run, routedInput, next, graph, facts, edgeState, signal)
     }
     let contextManifest: ContextManifest | undefined
     if (next.inputs) {
@@ -1688,9 +1851,52 @@ export class FlowCoordinatorHost {
         run, next, graph, file, facts, edgeState, routedInput.routedInputEdgeIds
       )
     }
+    const loopRound = nextRound ?? loopIterations[next.nodeId]
+    const scopedPlan = graph.inputProtocol === 'scoped-v2'
+      ? this.compileScopedStage(run, file, next, this.graphStageTaskId(run, next.nodeId, loopRound), edgeState, loopRound)
+      : undefined
     return this.dispatchRoutedAgent(run, agentInput, next, signal, contextManifest, {
-      loopRound: nextRound ?? loopIterations[next.nodeId]
+      loopRound,
+      ...(scopedPlan ? {
+        scopedPlan, requestBudgetBytes: next.scopedInputs?.requestBudgetBytes,
+        observations: next.scopedInputs?.observations
+      } : {})
     })
+  }
+
+  private graphStageTaskId(run: CoordinationRun, nodeId: string, round?: number): string {
+    return hash([
+      run.taskId, nodeId,
+      ...(run.reworkRound ? [run.reworkRound] : []),
+      ...(round ? [`loop:${round}`] : [])
+    ])
+  }
+
+  private compileScopedStage(
+    run: CoordinationRun,
+    file: ProjectFile,
+    stage: FlowNode,
+    taskId: string,
+    edgeState: ReturnType<typeof flowRouteState>['edgeState'],
+    round?: number
+  ): HostedEffectiveInputPlanReceipt {
+    const plan = compileHostedGraphStage({
+      run, file, stage, taskId, round,
+      edgeSatisfied: (edge) => edgeState(edge) === 'satisfied',
+      requiredPort: (nodeId, portId) => {
+        const node = file.nodes.find((item) => item.id === nodeId)
+        if (!node?.ports.some((port) => port.dir === 'in' && port.id === portId && port.required))
+          return false
+        if (node.type !== 'composite') return true
+        const manifest = readCompositeInstanceManifest(shape(file, nodeId))
+        return !manifest?.inputs.some((port) =>
+          `in-${port.id}` === portId && port.defaultValue !== undefined
+        )
+      },
+      assets: this.assets
+    })
+    this.professional.brief(run, stage, taskId, plan)
+    return plan
   }
 
   private dispatchRoutedAgent(
@@ -1699,7 +1905,14 @@ export class FlowCoordinatorHost {
     next: Pick<FlowNode, 'nodeId' | 'goal' | 'completion'>,
     signal: AbortSignal,
     contextManifest: ContextManifest | undefined,
-    options: { stageKey?: string; methodInstructions?: string; loopRound?: number }
+    options: {
+      stageKey?: string
+      methodInstructions?: string
+      loopRound?: number
+      scopedPlan?: HostedEffectiveInputPlanReceipt
+      requestBudgetBytes?: number
+      observations?: AgentTaskSnapshot['scopedObservations']
+    }
   ): Promise<boolean> {
     if (run.contextWaitStageKey === (options.stageKey ?? next.nodeId)) {
       run.contextWaitStageKey = undefined
@@ -1707,20 +1920,20 @@ export class FlowCoordinatorHost {
     }
     const assignmentInput = { ...input }
     delete assignmentInput.contextMaterial
-    const candidate = this.specialists.describeAssignment(
-      {
-        ...assignmentInput,
-        nodeId: next.nodeId,
-        action: 'start',
-        requestId: hash([
-          run.taskId,
-          next.nodeId,
-          ...(run.reworkRound ? [run.reworkRound] : []),
-          ...(options.loopRound ? [`loop:${options.loopRound}`] : [])
-        ])
-      },
-      true
-    )
+    const candidateInput = {
+      ...assignmentInput,
+      nodeId: next.nodeId,
+      action: 'start' as const,
+      requestId: this.graphStageTaskId(run, next.nodeId, options.loopRound)
+    }
+    const candidate = options.scopedPlan
+      ? this.specialists.describeScopedAssignment(candidateInput, {
+          coordinatorTaskId: run.taskId,
+          plan: options.scopedPlan,
+          requestBudgetBytes: options.requestBudgetBytes!,
+          observations: options.observations
+        })
+      : this.specialists.describeAssignment(candidateInput, true)
     const candidates = new Map<string, AgentTaskSnapshot>([[next.nodeId, candidate]])
     run.decisions++
     this.store.save(run)
@@ -1798,6 +2011,10 @@ export class FlowCoordinatorHost {
       ...(loopSuffix ? [`loop:${loopSuffix}`] : [])
     ])
     const prior = run.children.find((item) => item.taskId === taskId)
+    const scopedPlan = graph.inputProtocol === 'scoped-v2'
+      ? prior?.effectiveInputPlan ?? this.compileScopedStage(run, file, next, taskId, edgeState, loopSuffix)
+      : undefined
+    const scopedInputs = scopedPlan ? hostedCommandInputs(scopedPlan, next.nodeId) : undefined
     const waiting = node.type === 'composite'
       ? findCompositeCommandWait(this.db, run.projectId, taskId, next.nodeId)
       : undefined
@@ -1968,7 +2185,7 @@ export class FlowCoordinatorHost {
       run.contextWaitLimitBytes = undefined
     }
     const inputPorts = node.ports.filter((port) => port.dir === 'in')
-    const incoming = materialIncoming ?? selectedEdges ?? graph.edges.filter(
+    const incoming = scopedInputs ? [] : materialIncoming ?? selectedEdges ?? graph.edges.filter(
       (edge) => edge.to.nodeId === next.nodeId && edgeState(edge) === 'satisfied'
     )
     const inputsByPort = new Map<string, AgentFlowAssetRef[]>()
@@ -2006,7 +2223,7 @@ export class FlowCoordinatorHost {
       }
       inputsByPort.set(port.id, [...(inputsByPort.get(port.id) ?? []), ref])
     }
-    const inputs = [...inputsByPort].map(([targetPortId, assets]) => ({ targetPortId, assets }))
+    const inputs = scopedInputs?.inputs ?? [...inputsByPort].map(([targetPortId, assets]) => ({ targetPortId, assets }))
     const child: CoordinationRun['children'][number] = prior ?? {
       nodeId: next.nodeId,
       taskId,
@@ -2017,6 +2234,7 @@ export class FlowCoordinatorHost {
       outputs: [],
       ...(typeof loopSuffix === 'number' ? { round: loopSuffix } : {})
     }
+    if (scopedPlan) child.effectiveInputPlan = scopedPlan
     if (contextManifest) child.contextManifest = contextManifest
     if (!prior) {
       run.children.push(child)
@@ -2049,7 +2267,11 @@ export class FlowCoordinatorHost {
         targetNodeId: next.nodeId,
         parentCoordinatorTaskId: run.taskId,
         parentDeadlineAt: run.deadlineAt,
-        ...(input.routedInputEdgeIds ? { routedInputEdgeIds: this.routedGraphCanvasEdgeIds(graph, file, edgeState, next.nodeId, incoming) } : {}),
+        ...(scopedInputs
+          ? { routedInputEdgeIds: scopedInputs.routedInputEdgeIds, effectiveInputPlanHash: scopedPlan!.hash }
+          : input.routedInputEdgeIds
+            ? { routedInputEdgeIds: this.routedGraphCanvasEdgeIds(graph, file, edgeState, next.nodeId, incoming) }
+            : {}),
         contractVersion: node.contractVersion,
         inputs,
         ...(material && materialPortId
@@ -2061,6 +2283,8 @@ export class FlowCoordinatorHost {
       },
       signal
     )
+    if ((receipt as typeof receipt & { effectiveInputPlanHash?: string }).effectiveInputPlanHash !== scopedPlan?.hash)
+      throw new AgentRuntimeError('AGENT_RECEIPT_INVALID', 'effective-input-plan')
     if (signal.aborted || this.store.byTask(run.projectId, run.taskId)!.state === 'cancelled')
       return false
     if (receipt.state === 'skipped' && node.type === 'composite') {
@@ -2108,6 +2332,7 @@ export class FlowCoordinatorHost {
     input: FlowAgentRun,
     next: FlowNode,
     graph: FlowGraph,
+    facts: StageEntryFacts,
     edgeState: ReturnType<typeof flowRouteState>['edgeState'],
     signal: AbortSignal
   ): Promise<boolean> {
@@ -2127,52 +2352,84 @@ export class FlowCoordinatorHost {
       ...(run.reworkRound ? [run.reworkRound] : []),
       ...(loopSuffix ? [`loop:${loopSuffix}`] : [])
     ])
-    // 每次分派用新 commandId：上一轮 skipped 已终态释放占用，续跑重新交付执行以应用人工提交。
-    const commandId = `graph:${hash([taskId, 'human', run.decisions])}`
-    const inputPorts = node.ports.filter((port) => port.dir === 'in')
-    const incoming = this.selectedIncomingEdges(run, next, graph, this.graphFacts(run), edgeState)
-    const inputsByPort = new Map<string, AgentFlowAssetRef[]>()
-    for (const edge of incoming) {
-      const upstream = run.children
-        .filter((child) => child.nodeId === edge.from.nodeId && child.state === 'completed')
-        .at(-1)
-      if (!upstream) throw new AgentRuntimeError('FLOW_HANDOFF_INPUT_REJECTED', 'graph-human-task')
-      // BL-11 / G8：按边声明的真实端口接线。
-      const port = inputPorts.find((candidate) => candidate.id === edge.to.portId)
-      if (!port) throw new AgentRuntimeError('AGENT_INPUT_TYPE_UNSUPPORTED', 'graph-human-task')
-      const { ref } = this.assets.submit({
-        projectId: run.projectId,
-        nodeId: edge.from.nodeId,
-        portId: edge.from.portId,
-        submissionId: `${taskId}:human-input:${edge.from.nodeId}:${edge.from.portId}:${edge.to.portId}:${run.decisions}`,
-        expectedGraphVersion: file.meta.graphVersion,
-        traceId: run.traceId,
-        spanId: run.spanId
-      })
-      inputsByPort.set(port.id, [...(inputsByPort.get(port.id) ?? []), ref])
+    const prior = run.children.find((item) => item.taskId === taskId)
+    const meta = shape(file, next.nodeId).meta
+    // A draft, a stale formal submission or a plain Continue never claims another step.
+    const binding = prior?.state === 'waiting'
+      ? this.store.ownedHumanWait(run, next.nodeId, meta)
+      : undefined
+    if (prior?.state === 'waiting' && binding?.taskId !== taskId)
+      throw new AgentRuntimeError('HUMAN_TASK_REVISION_CONFLICT', 'graph-human-task')
+    const submitted = !!binding && hasBoundHumanSubmission(meta, binding)
+    const plan = planHumanDispatch(run, taskId, submitted)
+    if (plan.kind === 'blocked') throw new AgentRuntimeError(plan.code, 'graph-human-task')
+    if (plan.kind === 'wait') return this.wait(run, 'human.wait')
+    const { commandId } = plan
+    const scopedPlan = graph.inputProtocol === 'scoped-v2'
+      ? prior?.effectiveInputPlan ?? this.compileScopedStage(run, file, next, taskId, edgeState, loopSuffix)
+      : undefined
+    const scopedInputs = scopedPlan ? hostedCommandInputs(scopedPlan, next.nodeId) : undefined
+    const child: CoordinationRun['children'][number] = prior ?? {
+      nodeId: next.nodeId,
+      taskId,
+      goal: next.goal,
+      completion: next.completion,
+      inputs: [],
+      state: 'ready',
+      outputs: [],
+      ...(typeof loopSuffix === 'number' ? { round: loopSuffix } : {})
     }
-    const inputs = [...inputsByPort].map(([targetPortId, assets]) => ({ targetPortId, assets }))
-    let child = run.children.find(
-      (item) =>
-        item.nodeId === next.nodeId &&
-        (loopSuffix === undefined || (item.round ?? 1) === loopSuffix)
-    )
-    if (!child) {
-      child = {
-        nodeId: next.nodeId,
-        taskId,
-        goal: next.goal,
-        completion: next.completion,
-        inputs: [],
-        state: 'ready',
-        outputs: [],
-        ...(typeof loopSuffix === 'number' ? { round: loopSuffix } : {})
+    if (!prior) {
+      if (scopedPlan) {
+        child.effectiveInputPlan = scopedPlan
+      } else {
+        const material = run.contextWaitStageKey === next.nodeId ? input.contextMaterial : undefined
+        const manifest = prepareHumanTaskManifest(next, facts.deliveries, material)
+        if (manifest?.budget.exceeded) return this.waitForContextBudget(run, manifest)
+        if (manifest) child.contextManifest = manifest
+        const incoming = this.selectedIncomingEdges(run, next, graph, facts, edgeState)
+          .filter((edge) => !manifest || manifest.entries.some((entry) =>
+            entry.sourceStageKey === edge.from.nodeId
+          ))
+        const inputsByPort = new Map<string, AgentFlowAssetRef[]>()
+        for (const edge of incoming) {
+          const upstream = run.children.findLast((item) =>
+            item.nodeId === edge.from.nodeId && item.state === 'completed'
+          )
+          if (!upstream)
+            throw new AgentRuntimeError('FLOW_HANDOFF_INPUT_REJECTED', 'graph-human-task')
+          const port = node.ports.find((item) => item.dir === 'in' && item.id === edge.to.portId)
+          if (!port) throw new AgentRuntimeError('AGENT_INPUT_TYPE_UNSUPPORTED', 'graph-human-task')
+          // Prefer the original delivery. Logical Agent outputs may need a canvas alias, once.
+          const ref = upstream.outputs.find((output) =>
+            output.sourceNodeId === edge.from.nodeId && output.sourcePortId === edge.from.portId
+          ) ?? this.assets.submit({
+            projectId: run.projectId,
+            nodeId: edge.from.nodeId,
+            portId: edge.from.portId,
+            submissionId: `human-input:${hash([taskId, edge.from.nodeId, edge.from.portId, edge.to.portId])}`,
+            expectedGraphVersion: file.meta.graphVersion,
+            traceId: run.traceId,
+            spanId: run.spanId
+          }).ref
+          inputsByPort.set(port.id, [...(inputsByPort.get(port.id) ?? []), ref])
+        }
+        child.humanTaskInputs = [...inputsByPort].map(([targetPortId, assets]) => ({ targetPortId, assets }))
+        child.routedInputEdgeIds = this.routedGraphCanvasEdgeIds(graph, file, edgeState, next.nodeId, incoming)
+        if (material) {
+          run.contextWaitStageKey = undefined
+          run.contextWaitLimitBytes = undefined
+        }
       }
       run.children.push(child)
     }
-    run.decisions++
+    const inputs = scopedInputs?.inputs ?? child.humanTaskInputs
+    if (!inputs) throw new AgentRuntimeError('FLOW_INPUT_PLAN_INTEGRITY_INVALID', 'graph-human-task')
+    child.humanTaskAttempt = humanTaskAttempt(commandId, submitted ? meta?.humanTaskPending : undefined)
+    run.decisions += plan.charge
     this.store.save(run)
-    this.emitTrustedEvent(run, `${taskId}:dispatch:${run.decisions}`, 'agent.dispatched', run.revision)
+    const attempt = plan.charge ? 'open' : `resume:${run.waitRevision}`
+    this.emitTrustedEvent(run, `${taskId}:dispatch:${attempt}`, 'agent.dispatched', run.revision)
     emitGatewayEvent(
       'agent.coordination.graph_dispatched',
       '按声明式图路由分派节点',
@@ -2198,7 +2455,9 @@ export class FlowCoordinatorHost {
           scopedHumanTask: true,
           parentCoordinatorTaskId: run.taskId,
           parentDeadlineAt: run.deadlineAt,
-          ...(input.routedInputEdgeIds ? { routedInputEdgeIds: this.routedGraphCanvasEdgeIds(graph, file, edgeState, next.nodeId) } : {}),
+          ...(scopedInputs
+            ? { routedInputEdgeIds: scopedInputs.routedInputEdgeIds, effectiveInputPlanHash: scopedPlan!.hash }
+            : { routedInputEdgeIds: child.routedInputEdgeIds }),
           targetNodeId: next.nodeId,
           contractVersion: node.contractVersion,
           inputs,
@@ -2223,7 +2482,12 @@ export class FlowCoordinatorHost {
     }
     if (signal.aborted || this.store.byTask(run.projectId, run.taskId)!.state === 'cancelled')
       return false
+    if ((receipt as typeof receipt & { effectiveInputPlanHash?: string }).effectiveInputPlanHash !== scopedPlan?.hash)
+      throw new AgentRuntimeError('AGENT_RECEIPT_INVALID', 'effective-input-plan')
     if (receipt.state === 'committed') {
+      if (!submitted || !matchesAppliedHumanSubmission(child, shape(this.check(run), next.nodeId).meta))
+        throw new AgentRuntimeError('AGENT_RECEIPT_INVALID', 'graph-human-task')
+      delete child.humanTaskAttempt
       child.state = 'completed'
       child.outputs = receipt.outputRefs
       child.handoffNote = receipt.handoffNote
@@ -2232,6 +2496,10 @@ export class FlowCoordinatorHost {
       return true
     }
     if (receipt.state === 'skipped' && receipt.code === 'FLOW_EXECUTION_SKIPPED') {
+      const wait = verifyHumanTaskWait(run.taskId, child, shape(this.check(run), next.nodeId).meta)
+      child.humanTaskWaitRevision = wait.binding.waitRevision
+      child.humanTaskViewHash = wait.viewHash
+      delete child.humanTaskAttempt
       child.state = 'waiting'
       this.store.save(run)
       return this.wait(run, 'human.wait')
@@ -2463,6 +2731,8 @@ export class FlowCoordinatorHost {
     for (const child of run.children) {
       const stage = stageByNode.get(child.nodeId)
       if (!stage || child.state !== 'completed' || !child.outputs.length) continue
+      if (run.config.graph?.nodes.some((node) => node.nodeId === child.nodeId && node.professional) &&
+          !child.professionalDelivery) continue
       if (records.some((record) => record.taskId === child.taskId && !record.stale)) continue
       const isAgent =
         run.config.executionMode !== 'graph' ||
@@ -2494,7 +2764,10 @@ export class FlowCoordinatorHost {
                 child.taskId
               )
             : child.humanDecided === true,
-          reviewPassed: reviewsPassed,
+          reviewPassed: child.professionalDelivery
+            ? (run.reviews ?? []).filter((review) => review.responsibleNodeId === child.nodeId)
+                .every((review) => review.state === 'passed')
+            : reviewsPassed,
           definitionRevision: `sha256:${run.scopeRevision}`,
           acceptedAt: Date.now(),
           stale: false
@@ -2559,7 +2832,15 @@ export class FlowCoordinatorHost {
     const activeChildCount = run.children.filter(
       (child) =>
         affectedNodes.has(child.nodeId) &&
-        !['completed', 'failed', 'cancelled', 'skipped'].includes(child.state)
+        !['completed', 'failed', 'cancelled', 'skipped'].includes(child.state) &&
+        !(
+          run.config.graph?.inputProtocol === 'scoped-v2' &&
+          run.state === 'blocked' && run.code === 'HUMAN_REJECTED' &&
+          ['waiting', 'blocked'].includes(child.state) &&
+          this.specialists.isScopedRejection(
+            { projectId: run.projectId, nodeId: child.nodeId }, run.taskId, child.taskId
+          )
+        )
     ).length
     const unresolved = this.db
       .prepare(
@@ -2578,7 +2859,7 @@ export class FlowCoordinatorHost {
             ? 'FLOW_COMMAND_OUTCOME_UNKNOWN'
             : activeChildCount > 0
               ? 'FLOW_STAGE_REWORK_ACTIVE_CHILD'
-              : undefined
+              : reworkBudgetBlock(run, affected.length, Date.now())
     return {
       stageKey,
       stageIndex: index + 1,
@@ -2618,6 +2899,9 @@ export class FlowCoordinatorHost {
     const invalidatedWaits = run.children.flatMap((child) =>
       affected.has(child.nodeId) && child.compositeWait ? [child.compositeWait.runId] : []
     )
+    const rejected = run.children.filter((child) =>
+      affected.has(child.nodeId) && ['waiting', 'blocked'].includes(child.state)
+    )
     // 移除受影响阶段的子任务（上游保留）；旧 specialist 任务作为历史保留在任务表。
     run.children = run.children.filter((child) => !affected.has(child.nodeId))
     run.stageDeliveries = kept
@@ -2645,6 +2929,14 @@ export class FlowCoordinatorHost {
     run.state = 'waiting'
     run.waitRevision++
     this.db.transaction(() => {
+      // The business deadline can pass between preview and the first durable mutation.
+      const blocked = reworkBudgetBlock(run, affected.size, Date.now())
+      if (blocked) throw new AgentRuntimeError(blocked, 'rework')
+      // Recheck the exact gate and release its occupied worker atomically with the rewind.
+      for (const child of rejected)
+        this.specialists.supersedeScopedRejection(
+          { projectId: run.projectId, nodeId: child.nodeId }, run.taskId, child.taskId
+        )
       this.store.reoccupy(run, run.scopeIds)
       for (const childRunId of invalidatedWaits)
         cancelWaitingCompositeRun(childRunId, run.projectId, this.db)
@@ -2810,8 +3102,12 @@ export class FlowCoordinatorHost {
         }
       }
       for (const cycle of run.reviews ?? []) {
-        if (cycle.state === 'passed' && !this.reports.approval(this.check(run), cycle.nodeId))
-          reasons.push('FLOW_REVIEW_NOT_READY')
+        if (cycle.state === 'passed') {
+          const file = this.check(run)
+          const record = this.reports.approval(file, cycle.nodeId)
+          if (!record) reasons.push('FLOW_REVIEW_NOT_READY')
+          else assertScopedReviewRecord(run, file, this.assets, cycle, record)
+        }
         if (cycle.state !== 'pending') continue
         const file = this.check(run),
           record = this.reports.forRequest(run.projectId, cycle.requestId)
@@ -2820,6 +3116,7 @@ export class FlowCoordinatorHost {
           continue
         }
         try {
+          assertScopedReviewRecord(run, file, this.assets, cycle, record, false)
           assertCoordinatorReviewOutput(
             file,
             cycle.nodeId,
@@ -2880,6 +3177,22 @@ export class FlowCoordinatorHost {
       for (const child of run.children) {
         const graphKind = run.config.graph?.nodes.find((node) => node.nodeId === child.nodeId)?.kind
         if (graphKind && graphKind !== 'agent') {
+          if (graphKind === 'human-task' && (child.humanTaskAttempt || child.state === 'ready')) {
+            const file = this.check(run)
+            const outcome = recoverHumanTaskAttempt(
+              this.db, this.store, this.assets, run, child, file, shape(file, child.nodeId).meta
+            )
+            if (!outcome) {
+              reasons.push('FLOW_TASK_CHECKPOINT_UNCONFIRMED')
+              continue
+            }
+            Object.assign(child, outcome)
+            delete child.humanTaskAttempt
+            if (outcome.state === 'completed')
+              this.emitTrustedEvent(run, `${child.taskId}:completed`, 'agent.completed', run.revision)
+            observed = true
+            continue
+          }
           const committedRow = this.db.prepare(
             "SELECT receipt_json FROM flow_commands WHERE project_id=? AND task_id=? AND state='committed'"
           ).get(run.projectId, child.taskId) as { receipt_json: string } | undefined
@@ -2918,7 +3231,9 @@ export class FlowCoordinatorHost {
               const skipped = this.db.prepare(
                 "SELECT 1 FROM flow_commands WHERE project_id=? AND task_id=? AND state='skipped' AND json_extract(receipt_json,'$.code')='FLOW_EXECUTION_SKIPPED'"
               ).get(run.projectId, child.taskId)
-              if (skipped) observed = true
+              const meta = shape(this.check(run), child.nodeId).meta
+              if (skipped && this.store.ownedHumanWait(run, child.nodeId, meta)?.taskId === child.taskId)
+                observed = true
               else reasons.push('FLOW_TASK_CHECKPOINT_UNCONFIRMED')
             } else reasons.push('FLOW_TASK_CHECKPOINT_UNCONFIRMED')
             continue
@@ -2964,6 +3279,9 @@ export class FlowCoordinatorHost {
           reasons.push('FLOW_TASK_CHECKPOINT_UNCONFIRMED')
           continue
         }
+        this.specialists.assertAdoptedAssignment(
+          { projectId: run.projectId, nodeId: child.nodeId }, run.taskId, child.taskId
+        )
         observed = true
         const values = this.assets.resolveInputs(run.projectId, record.outputRefs)
         const expectedOutputs = agentReplyOutputProjection(
@@ -3034,6 +3352,7 @@ export class FlowCoordinatorHost {
           )
             throw new AgentRuntimeError('AGENT_OUTPUT_UNVERIFIED', 'recovery')
           this.assertChildrenComplete(run)
+          assertScopedExitReceipt(run)
           this.assets.resolveInputs(run.projectId, run.outputs)
           run.state = 'completed'
           run.code = undefined
@@ -3118,6 +3437,12 @@ export class FlowCoordinatorHost {
     reply: FlowAgentReply,
     signal: AbortSignal
   ): Promise<void> {
+    this.specialists.assertAdoptedAssignment(
+      { projectId: run.projectId, nodeId }, run.taskId, reply.task.taskId
+    )
+    const child = run.children.find((item) => item.nodeId === nodeId && item.taskId === reply.task.taskId)
+    if (!child) throw new AgentRuntimeError('FLOW_CHILD_BLOCKED', 'handoff')
+    if (this.professional.verify(run, child, false)) this.store.save(run)
     await this.publish(
       {
         projectId: run.projectId,

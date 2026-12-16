@@ -458,7 +458,8 @@ describe('C4 independent process recovery contention', () => {
         ALTER TABLE flow_commands DROP COLUMN principal;
         ALTER TABLE model_connections DROP COLUMN agent_tool_calling_revision;
         ALTER TABLE model_definitions DROP COLUMN agent_tool_calling_revision;
-        ALTER TABLE flow_builds DROP COLUMN source;`)
+        ALTER TABLE flow_builds DROP COLUMN source;
+        ALTER TABLE flow_agent_tasks DROP COLUMN human_gate_json;`)
       db.pragma('user_version=16')
     })
     const a = start(directory, 'migrate', 'a'),

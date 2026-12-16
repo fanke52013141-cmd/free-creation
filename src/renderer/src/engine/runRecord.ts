@@ -7,6 +7,7 @@ import type { NodeValue } from '@shared/engine/values'
 import { redactDiagnosticText } from '@shared/diagnostics'
 import type { GenerationTimingFeatures } from '@shared/contracts'
 import { readStoredNodeRunStatus } from '@shared/engine/run-status'
+import { packetInputSources } from '@shared/agent-flow/command-inputs'
 
 export type NodeRunStatus = 'running' | 'success' | 'failed' | 'skipped' | 'cancelled'
 
@@ -35,6 +36,10 @@ export interface NodeRunRecord {
   commandId?: string
   commandLeaseId?: string
   fixedInputs?: import('@shared/agent-flow/commands').NodeExecuteCommand['inputs']
+  effectiveInputPlanHash?: string
+  /** Scoped results compare against their frozen route, never against unselected canvas values. */
+  frozenInputTopologyHash?: string
+  frozenInputEdgeIds?: string[]
   status: NodeRunStatus
   startedAt: number
   finishedAt?: number
@@ -91,17 +96,7 @@ export function appendNodeRunTrace(
 }
 
 export function inputSources(inputs: ContractInputMap): Record<string, NodeRunSource[]> {
-  return Object.fromEntries(
-    Array.from(inputs.entries()).map(([portId, packets]) => [
-      portId,
-      packets.map((packet) => ({
-        nodeId: packet.source.nodeId,
-        portId: packet.source.portId,
-        ...(packet.source.assetId ? { assetId: packet.source.assetId } : {}),
-        ...(packet.source.versionId ? { versionId: packet.source.versionId } : {})
-      }))
-    ])
-  )
+  return packetInputSources(inputs)
 }
 
 export function readNodeRunRecord(value: unknown): NodeRunRecord | null {

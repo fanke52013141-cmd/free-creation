@@ -9,6 +9,7 @@ import {
   FlowCanvasSchema,
   FlowCommandError
 } from '../../shared/agent-flow/commands'
+import { SCOPED_LEASE_PREFIX } from '../../shared/agent-flow/command-inputs'
 import { AGENT_FLOW_MAX_ACTIVE_MS } from '../../shared/agent-flow/flow-graph'
 import { FlowAssetError } from '../../shared/agent-flow/assets'
 import { newSpanId, newTraceId } from '../../shared/observability'
@@ -18,7 +19,7 @@ import { publishFlowCommandAccessPort } from '../agent-access/flow-command-bridg
 import { getDb } from '../store/db'
 import { openProject } from '../store/projects.repo'
 import { stopAgentVideos } from '../agent-flow/video-tasks'
-import type { FlowCommandGrant } from '../../shared/agent-flow/commands'
+import type { FlowCommandCancellation, FlowCommandGrant } from '../../shared/agent-flow/commands'
 export interface FlowCommandDesktop {
   ledger: FlowCommandLedger
   isActive(projectId: string): boolean
@@ -88,13 +89,15 @@ export function registerFlowCommandsIpc(
   // 60 s is a delivery deadline only. After admission, the parent's hard
   // deadline (or the maximum allowed active budget) bounds the same lease.
   // Retain only identifiers, never the grant's potentially large input values.
-  const timers = new Map<string, NodeJS.Timeout>()
+  const timers = new Map<string, { leaseId: string; timer: NodeJS.Timeout }>()
   function timerKey(input: { projectId: string; commandId: string }): string {
     return JSON.stringify([input.projectId, input.commandId])
   }
-  function disarm(input: { projectId: string; commandId: string }): void {
+  function disarm(input: FlowCommandCancellation): void {
     const key = timerKey(input)
-    clearTimeout(timers.get(key))
+    const current = timers.get(key)
+    if (!current || (input.leaseId !== undefined && input.leaseId !== current.leaseId)) return
+    clearTimeout(current.timer)
     timers.delete(key)
   }
   function arm({ command, leaseId }: FlowCommandGrant): void {
@@ -102,9 +105,12 @@ export function registerFlowCommandsIpc(
     const started = Date.now()
     const hard = Math.min(started + AGENT_FLOW_MAX_ACTIVE_MS, command.parentDeadlineAt ?? Infinity)
     function schedule(deadline: number): void {
-      disarm(input)
+      // Scheduling the current lease supersedes only the timer for this command.
+      disarm(command)
+      const key = timerKey(input)
       const timer = setTimeout(() => {
-        timers.delete(timerKey(input))
+        if (timers.get(key)?.timer !== timer) return
+        timers.delete(key)
         recover('timeout', () => {
           const phase = ledger.pendingPhase(input)
           if (!phase) return []
@@ -115,7 +121,7 @@ export function registerFlowCommandsIpc(
           return [ledger.unknown(input)]
         })
       }, Math.max(0, deadline - Date.now()))
-      timers.set(timerKey(input), timer)
+      timers.set(key, { leaseId, timer })
       timer.unref()
     }
     schedule(Math.min(started + 60_000, hard))
@@ -282,36 +288,37 @@ export function registerFlowCommandsIpc(
     deliver: async (grant, signal) => {
       if (activeProjectId !== grant.command.projectId || !window() || window()!.isDestroyed())
         throw new FlowCommandError('FLOW_PROJECT_INACTIVE', 'dispatch')
+      const { command, leaseId } = grant
+      const lookup = { projectId: command.projectId, commandId: command.commandId }
+      const lease = { ...lookup, leaseId }
+      const scoped = leaseId.startsWith(SCOPED_LEASE_PREFIX)
+      if (scoped && !ledger.pendingPhase(lease))
+        throw new FlowCommandError('FLOW_LEASE_REJECTED', 'dispatch')
       arm(grant)
       window()!.webContents.send(IPC.flowCommands.grant, grant)
       while (true) {
-        const receipt = ledger.lookup({
-          projectId: grant.command.projectId,
-          commandId: grant.command.commandId
-        })
+        const receipt = ledger.lookup(lookup)
         if (receipt.state !== 'pending') {
-          disarm(grant.command)
+          disarm(lease)
           return
         }
-        if (
-          signal.aborted ||
-          activeProjectId !== grant.command.projectId
-        ) {
+        // Receipt state belongs to the logical command, not to this delivery. An
+        // old poll must not continue, cancel, or disarm the lease that replaced it.
+        if (scoped && !ledger.pendingPhase(lease)) {
+          disarm(lease)
+          throw new FlowCommandError('FLOW_LEASE_REJECTED', 'dispatch')
+        }
+        if (signal.aborted || activeProjectId !== command.projectId) {
           if (signal.aborted) {
             const active = window()
-            if (active && !active.isDestroyed())
-              active.webContents.send(IPC.flowCommands.cancel, {
-                projectId: grant.command.projectId,
-                commandId: grant.command.commandId
-              })
-            stopAgentVideos(getDb(), grant.command.projectId, grant.command.taskId)
+            if (active && !active.isDestroyed()) {
+              const cancellation: FlowCommandCancellation = scoped ? lease : lookup
+              active.webContents.send(IPC.flowCommands.cancel, cancellation)
+            }
+            stopAgentVideos(getDb(), command.projectId, command.taskId)
           }
-          disarm(grant.command)
-          ledger.unknown({
-            projectId: grant.command.projectId,
-            commandId: grant.command.commandId,
-            leaseId: grant.leaseId
-          })
+          disarm(lease)
+          ledger.unknown(lease)
           return
         }
         await new Promise((done) => setTimeout(done, 100))

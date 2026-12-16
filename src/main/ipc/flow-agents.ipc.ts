@@ -20,7 +20,7 @@ import { getDb } from '../store/db'
 import { openProject, projectJsonPath } from '../store/projects.repo'
 import { statSync } from 'node:fs'
 import { SqliteModelHost } from '../model-host/sqlite-model-host'
-import { createCatalogChatModel } from '../gateway/factory'
+import { createCatalogScopedAgentChatTransport } from '../agent-flow/catalog-agent-transport'
 import { AgentSdkModel } from '../agent-flow/runtime-model'
 import { FlowAssetStore } from '../agent-flow/asset-store'
 import { FlowDefinitionStore } from '../agent-flow/definition-store'
@@ -223,7 +223,7 @@ export function registerFlowAgentsIpc(
     }
     const local = ['localhost', '127.0.0.1', '[::1]'].includes(address.hostname)
     if (!secret && !local) throw new AgentRuntimeError('AGENT_MODEL_KEY_UNAVAILABLE', 'credentials')
-    const model = createCatalogChatModel({
+    const transport = createCatalogScopedAgentChatTransport({
       connectionId: connection.id,
       baseURL: connection.baseUrl,
       apiKey: secret ?? undefined,
@@ -244,7 +244,9 @@ export function registerFlowAgentsIpc(
       /^doubao-seed-2-1-(turbo|pro)-\d{6}$/.test(definition.modelId)
         ? { [connection.id]: { thinking: { type: 'disabled' } } }
         : undefined
-    return new AgentSdkModel(model, snapshot.projectId, assets, context, discussionProviderOptions)
+    return new AgentSdkModel(
+      transport.model, snapshot.projectId, assets, context, discussionProviderOptions, transport
+    )
   }
   const host = new FlowAgentDesktopHost(getDb(), openProject, desktop, resolveModel)
   const builder = new FlowBuilderHost(getDb(), openProject, desktop.isActive, resolveModel)

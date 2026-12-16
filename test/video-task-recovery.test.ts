@@ -14,6 +14,7 @@ import { join, resolve, basename } from 'node:path'
 import { tmpdir } from 'node:os'
 import { createServer } from 'node:http'
 import type { ProviderConfig } from '../src/shared/types'
+import { newVideoRecoveryLease } from '../src/main/agent-flow/scoped-video-recovery'
 import { setGatewayEventSink } from '../src/main/diagnostics/gateway-events'
 import {
   cancelVideoTask,
@@ -180,6 +181,39 @@ describe('C4 supplier facts and conditional cancellation', () => {
       expect(result).toEqual({ taskId: 'local' })
       expect(fetcher).not.toHaveBeenCalled()
       expect(fixture.db.prepare('SELECT count(*) AS n FROM tasks').get()).toEqual({ n: 1 })
+    }
+  )
+  it.each(['unchanged', 'deleted', 'replaced', 'rebound'] as const)(
+    'scoped recovery never submits again after the bound task is %s',
+    async (state) => {
+      seed({ flowCommandId: 'command' })
+      bindFlowCommand()
+      const leaseId = newVideoRecoveryLease('local')
+      fixture.db.prepare(
+        "UPDATE flow_commands SET lease_id=?,command_json=json_set(command_json,'$.effectiveInputPlanHash',?)"
+      ).run(leaseId, 'sha256:' + 'e'.repeat(64))
+      if (state === 'deleted') fixture.db.prepare('DELETE FROM tasks').run()
+      if (state === 'replaced') fixture.db.prepare("UPDATE tasks SET id='replacement'").run()
+      if (state === 'rebound')
+        fixture.db.prepare("UPDATE tasks SET input=json_set(input,'$.flowCommandId','other')").run()
+      const taskRows = fixture.db.prepare('SELECT id,status,input FROM tasks').all()
+      const fetcher = vi.fn(async () => {
+        throw new Error('POST_FORBIDDEN')
+      })
+      vi.stubGlobal('fetch', fetcher)
+      const result = submitVideoTask(() => {}, {
+        projectId: 'project',
+        nodeId: 'node',
+        providerId: 'provider',
+        modelId: 'model',
+        prompt: 'private-material',
+        mode: 'text',
+        flowCommand: { projectId: 'project', commandId: 'command', leaseId }
+      })
+      if (state === 'unchanged') await expect(result).resolves.toEqual({ taskId: 'local' })
+      else await expect(result).rejects.toMatchObject({ code: 'TASK_OUTCOME_UNKNOWN' })
+      expect(fetcher).not.toHaveBeenCalled()
+      expect(fixture.db.prepare('SELECT id,status,input FROM tasks').all()).toEqual(taskRows)
     }
   )
   it('rejects an unadmitted/forged Agent lease and changed fixed request before side effects', async () => {
@@ -359,6 +393,55 @@ describe('C4 supplier facts and conditional cancellation', () => {
       referenceImageMediaIds: ['frame', 'tail']
     }
   }
+  it.each([
+    'same scoped lease',
+    'rotated scoped lease',
+    'retired during lookup',
+    'retired before lookup',
+    'legacy lease'
+  ] as const)(
+    'preserves the owner of a paused recovery across provider lookup: %s',
+    async (variant) => {
+      const input = referenceInput()
+      seed({
+        flowCommandId: 'command',
+        cancelRequested: true,
+        mode: input.mode,
+        referenceImageMediaIds: input.referenceImageMediaIds
+      })
+      fixture.db.prepare('UPDATE tasks SET model_id=?').run(input.modelId)
+      const leaseId = variant === 'legacy lease' ? 'lease' : newVideoRecoveryLease('local')
+      if (variant !== 'legacy lease')
+        fixture.db.prepare(
+          "UPDATE flow_commands SET lease_id=?,command_json=json_set(command_json,'$.effectiveInputPlanHash',?)"
+        ).run(leaseId, 'sha256:' + 'e'.repeat(64))
+      const fetcher = vi.fn(async () => {
+        throw new Error('POST_FORBIDDEN')
+      })
+      vi.stubGlobal('fetch', fetcher)
+      const retire = () => fixture.db.prepare("UPDATE flow_commands SET state='unknown'").run()
+      if (variant === 'retired before lookup') retire()
+      const result = submitVideoTask(() => {}, {
+        ...input,
+        flowCommand: { ...input.flowCommand, leaseId }
+      })
+      if (variant === 'retired during lookup') retire()
+      const stale = variant === 'rotated scoped lease' || variant.startsWith('retired')
+      // getProvider() performs asynchronous catalog/secret lookup in production.
+      // Rotate while the old submission is still waiting, before it can reattach.
+      if (variant === 'rotated scoped lease') {
+        fixture.db.prepare('UPDATE flow_commands SET lease_id=?,admitted=0').run(
+          newVideoRecoveryLease('local')
+        )
+      }
+      if (stale) await expect(result).rejects.toMatchObject({ code: 'FLOW_LEASE_REJECTED' })
+      else await expect(result).resolves.toEqual({ taskId: 'local' })
+      expect(fixture.db.prepare(
+        "SELECT json_extract(input,'$.cancelRequested') AS cancelled FROM tasks"
+      ).get()).toEqual({ cancelled: stale ? 1 : 0 })
+      expect(fetcher).not.toHaveBeenCalled()
+    }
+  )
   function motionInput(withImage = false) {
     const { firstFrameMediaId: _first, ...input } = firstFrameInput()
     const bytes = Buffer.from('motion-bytes'),

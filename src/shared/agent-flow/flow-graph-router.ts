@@ -1,3 +1,4 @@
+import { flowBusinessGraph } from './scoped-graph-contract'
 import { loopBodyInfo, type FlowGraph, type FlowEdge, type FlowNode } from './flow-graph'
 import {
   evaluateStageEntry,
@@ -6,7 +7,7 @@ import {
   type FlowStage
 } from './stage-contracts'
 
-type RoutingGraph = Pick<FlowGraph, 'entry' | 'exits' | 'nodes' | 'edges'>
+type RoutingGraph = Pick<FlowGraph, 'entry' | 'exits' | 'nodes' | 'edges' | 'inputProtocol'>
 
 /** 编译固定阶段的顺序依赖。阶段进入条件与输入仍使用原有的阶段标识。 */
 export function compileFixedOrderRouting(stages: readonly FlowStage[]): RoutingGraph {
@@ -183,6 +184,7 @@ export function flowRouteState(
   isRequiredInput?: RequiredInput,
   executionSkipped: ReadonlySet<string> = new Set()
 ): FlowRouteState {
+  graph = flowBusinessGraph(graph)
   const settled = settledNodes(graph, facts, delivered, loopIterations)
   const skipped = new Set(executionSkipped)
   const skippedInputs = new Set(executionSkipped)
@@ -265,6 +267,7 @@ export function nextReadyNodes(
   isRequiredInput?: RequiredInput,
   executionSkipped?: ReadonlySet<string>
 ): FlowRouteResult {
+  graph = flowBusinessGraph(graph)
   const { settled, skipped, edgeState } = flowRouteState(
     graph, facts, delivered, loopIterations, isRequiredInput, executionSkipped
   )

@@ -98,7 +98,7 @@ function compileNode(
       role: 'specialist',
       humanRole: node.participation === 'collaborative' ? node.humanRole ?? 'owner' : undefined,
       interactionMode: node.participation === 'collaborative' ? 'collaborative' : 'autonomous',
-      skills: [],
+      skills: node.professional?.method?.skills?.map(({ id, version }) => ({ id, version })) ?? [],
       tools: node.tools ?? [{ id: 'node.execute', version: '1' }],
       allowedNodeIds: deriveFlowAgentAllowedNodeIds(graph, node.nodeId),
       modelDefinitionId: node.modelDefinitionId,
@@ -152,8 +152,8 @@ function compileNode(
           })
         ) as Record<string, unknown>
       : {}
-    const resolved = node.params
-      ? resolveNodeParams(descriptor.carrier.type, node.params, descriptor.carrier.config)
+    const resolved = node.params || descriptor.requiresParams
+      ? resolveNodeParams(descriptor.carrier.type, node.params ?? {}, descriptor.carrier.config)
       : undefined
     if (resolved && !resolved.ok)
       throw new FlowGraphCompileError([
@@ -171,6 +171,7 @@ function compileNode(
     return {
       ...base,
       type: descriptor.carrier.type,
+      text: descriptor.builder?.textFromStep?.({ instruction: node.goal }) ?? base.text,
       config: carrierConfig,
       contractVersion: descriptor.carrier.contractVersion
     }
@@ -240,6 +241,19 @@ function toCanvasGraph(graph: FlowGraph): FlowGraph {
       ...node,
       nodeId: canvasNodeId(node.nodeId),
       ...(node.allowedNodeIds ? { allowedNodeIds: node.allowedNodeIds.map(canvasNodeId) } : {}),
+      ...(node.toolOf ? { toolOf: canvasNodeId(node.toolOf) } : {}),
+      ...(node.scopedInputs ? { scopedInputs: {
+        ...node.scopedInputs,
+        ...(node.scopedInputs.observations ? { observations: node.scopedInputs.observations.map((observation) => ({
+          ...observation, toolNodeId: canvasNodeId(observation.toolNodeId)
+        })) } : {}),
+        selectors: node.scopedInputs.selectors.map((selector) => ({
+          ...selector,
+          sourceStageKey: canvasNodeId(selector.sourceStageKey),
+          consumer: selector.consumer.kind === 'model' ? selector.consumer :
+            { ...selector.consumer, nodeId: canvasNodeId(selector.consumer.nodeId) }
+        }))
+      } } : {}),
       ...(node.responsibleNodeId ? { responsibleNodeId: canvasNodeId(node.responsibleNodeId) } : {}),
       ...(node.subjectSources ? {
         subjectSources: node.subjectSources.map((source) => ({
@@ -330,6 +344,9 @@ export function compileFlowGraph(
     ],
     allowedNodeIds: specialistIds,
     maxSteps: graph.budgets.maxSteps,
+    ...(graph.inputProtocol === 'scoped-v2' && graph.budgets.maxParallelTasks !== undefined
+      ? { maxParallelTasks: graph.budgets.maxParallelTasks }
+      : {}),
     // P5：落画布后必须走声明式图路由（graphStep，P3/P4），而非退回模型驱动分派。
     // graph 节点承载须与 allowedNodeIds 一一对应（AgentNodeConfigSchema superRefine）。
     executionMode: 'graph',

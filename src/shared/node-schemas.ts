@@ -1,30 +1,13 @@
 import type { PortSchemaRef } from './types'
 import { ReviewDecisionSchema, FlowStateSchema } from './agent-flow/node-contracts'
+import { ProfessionalStoryboardSchema } from './agent-flow/professional-storyboard'
 
 export interface SchemaValidationResult {
   ok: boolean
   errors: string[]
 }
 
-export function nodeSchemaRegistered(schema: PortSchemaRef): boolean {
-  return (
-    `${schema.id}@${schema.version}` === 'json.any@1' ||
-    `${schema.id}@${schema.version}` === 'review.decision@1' ||
-    `${schema.id}@${schema.version}` === 'flow.state@1' ||
-    `${schema.id}@${schema.version}` === 'storyboard.shots@1' ||
-    `${schema.id}@${schema.version}` === 'list.items@1' ||
-    `${schema.id}@${schema.version}` === 'character.profile@1' ||
-    `${schema.id}@${schema.version}` === 'scene.definition@1' ||
-    `${schema.id}@${schema.version}` === 'shot.definition@1' ||
-    `${schema.id}@${schema.version}` === 'prompt.bundle@1' ||
-    `${schema.id}@${schema.version}` === 'previs.camera@1' ||
-    `${schema.id}@${schema.version}` === 'previs.project@1' ||
-    `${schema.id}@${schema.version}` === 'previs.project@2' ||
-    `${schema.id}@${schema.version}` === 'voice.profile@1' ||
-    `${schema.id}@${schema.version}` === 'voice.subtitle@1' ||
-    `${schema.id}@${schema.version}` === 'website.link@1'
-  )
-}
+export { nodeSchemaRegistered } from './node-schema-registry'
 
 function jsonSerializable(value: unknown): string[] {
   if (value === undefined) return ['值不能是 undefined']
@@ -315,6 +298,11 @@ export function validateNodeSchema(schema: PortSchemaRef, value: unknown): Schem
     case 'storyboard.shots@1':
       errors = [...jsonSerializable(value), ...validateStoryboardShots(value)]
       break
+    case 'storyboard.shots@2': {
+      const parsed = ProfessionalStoryboardSchema.safeParse(value)
+      errors = parsed.success ? [] : parsed.error.issues.map(({ path }) => path.join('.') + ' 不符合分镜结构')
+      break
+    }
     case 'list.items@1':
       errors = [...jsonSerializable(value), ...validateListItems(value)]
       break

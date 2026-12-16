@@ -4,6 +4,9 @@ import { ContextManifestSchema } from './stage-contracts'
 import { AGENT_FLOW_MAX_ACTIVE_MS } from './flow-graph'
 import { ExecutionEnvelopeSchema } from './execution-envelope'
 import { FixedNodeInputSchema } from './commands'
+import { HumanGatePolicySchema, HumanGateDecisionSchema } from './human-gate'
+import { HostedEffectiveInputPlanReceiptSchema } from './host-effective-input-contract'
+import { ScopedObservationSelectorSchema } from './scoped-graph-contract'
 
 const id = z
   .string()
@@ -55,6 +58,10 @@ export const AgentTaskSnapshotSchema = z
       .optional(),
     parentTaskId: id.optional(),
     coordinatorTaskId: id.optional(),
+    humanGatePolicy: HumanGatePolicySchema.optional(),
+    effectiveInputPlan: HostedEffectiveInputPlanReceiptSchema.optional(),
+    scopedRequestBudgetBytes: z.number().int().min(1).max(1048576).optional(),
+    scopedObservations: z.array(ScopedObservationSelectorSchema).max(128).optional(),
     humanFeedback: z.string().max(4096).optional(),
     rework: z
       .object({
@@ -75,6 +82,8 @@ export const AgentTaskSnapshotSchema = z
     contextManifest: ContextManifestSchema.optional(),
     /** AF-03：执行信封（阶段目标/方法/人工意见/返工反馈）；随命令传到公共内容执行器。 */
     executionEnvelope: ExecutionEnvelopeSchema.optional(),
+    /** Main-validated professional assignment, absent from legacy and standalone executions. */
+    professionalContractHash: z.string().regex(/^sha256:[a-f0-9]{64}$/).optional(),
     /** AF-02: router-selected canvas inbound edges for every delegated command. */
     routedInputEdgeIds: z.array(id).max(256).optional(),
     routedInputEdgeIdsByTarget: z.record(id, z.array(id).max(256)).optional(),
@@ -104,6 +113,22 @@ export const AgentTaskSnapshotSchema = z
   })
   .strict()
   .superRefine((value, context) => {
+    const hosted = value.effectiveInputPlan
+    if (hosted ? (
+      value.scopedRequestBudgetBytes === undefined ||
+      hosted.receipt.blocking ||
+      hosted.receipt.scope.projectId !== value.projectId ||
+      hosted.receipt.scope.runId !== (value.coordinatorTaskId ?? value.taskId) ||
+      hosted.receipt.scope.taskId !== value.taskId ||
+      hosted.receipt.scope.definitionRevision !== value.semanticRevision ||
+      value.scopedObservations?.some((item) => !hosted.targetNodeIds.includes(item.toolNodeId)) ||
+      new Set((value.scopedObservations ?? []).map((item) =>
+        JSON.stringify([item.toolNodeId, item.sourcePortId, item.path]))).size !==
+        (value.scopedObservations?.length ?? 0) ||
+      hosted.targetNodeIds.length !== value.targets.length ||
+      hosted.targetNodeIds.some((nodeId) => !value.targets.some((target) => target.nodeId === nodeId))
+    ) : value.scopedRequestBudgetBytes !== undefined || value.scopedObservations !== undefined)
+      context.addIssue({ code: 'custom', message: 'Scoped input plan does not match the fixed task scope' })
     const references =
       value.directInputs.length +
       value.targets.reduce(
@@ -175,6 +200,7 @@ export const AgentResumeSchema = z
     kind: z.enum(['human', 'reconcile']),
     accepted: z.boolean().optional(),
     feedback: z.string().max(4096).optional(),
+    humanDecision: HumanGateDecisionSchema.optional(),
     selectedOutputs: z.array(AgentFlowAssetRefSchema).max(128).optional()
   })
   .strict()

@@ -1,4 +1,10 @@
 import type { Editor, TLShapeId } from 'tldraw'
+import {
+  effectiveInputGrantMatches,
+  effectiveInputGrantPayload,
+  nodeCommandBusinessIntent,
+  SCOPED_LEASE_PREFIX
+} from '@shared/agent-flow/command-inputs'
 import type { ProjectFile, ProviderSummary } from '@shared/types'
 import type {
   NodeExecuteCommand,
@@ -137,12 +143,49 @@ function currentIntent(editor: Editor, file: ProjectFile): string {
     })
   )
 }
-export async function canvasSemanticRevision(editor: Editor, file: ProjectFile): Promise<string> {
-  const digest = await crypto.subtle.digest(
-    'SHA-256',
-    new TextEncoder().encode(currentIntent(editor, file))
-  )
+async function sha256(text: string): Promise<string> {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text))
   return `sha256:${Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('')}`
+}
+export async function canvasSemanticRevision(editor: Editor, file: ProjectFile): Promise<string> {
+  return sha256(currentIntent(editor, file))
+}
+
+/** Fail closed before the public executor can observe a stale or accidentally widened packet.
+ * Main still owns authorization and revalidation of the immutable task receipt at admission. */
+async function verifyProjectedGrant(grant: FlowCommandGrant, saved: ProjectFile): Promise<void> {
+  for (const input of grant.inputs) {
+    for (const [index, version] of input.versions.entries()) {
+      const source = input.sources?.[index]
+      if (!('projection' in version) || !source)
+        throw new Error('FLOW_INPUT_PLAN_INTEGRITY_INVALID')
+      const { edgeId, contentHash, bytes } = version.projection
+      const edge = saved.edges.find((candidate) => candidate.id === edgeId)
+      if (
+        !edge ||
+        edge.to.nodeId !== grant.command.targetNodeId ||
+        edge.to.portId !== input.targetPortId ||
+        edge.from.nodeId !== source.nodeId ||
+        edge.from.portId !== source.portId
+      )
+        throw new Error('FLOW_INPUT_EDGE_BINDING_INVALID')
+      if (
+        new TextEncoder().encode(JSON.stringify(version.value)).byteLength !== bytes ||
+        (await sha256(canonicalFlowJson(version.value))) !== contentHash
+      )
+        throw new Error('FLOW_INPUT_PLAN_PROJECTION_MISMATCH')
+    }
+  }
+  // A forged value, hash and byte count can agree with each other. Only a separate
+  // lookup of the persisted main-process receipt can bind them to this delivery.
+  const resumeDigest = grant.compositeResume
+    ? await sha256(canonicalFlowJson(grant.compositeResume))
+    : undefined
+  const digest = await sha256(effectiveInputGrantPayload(grant, resumeDigest))
+  const { projectId, commandId } = grant.command
+  const receipt = data(await window.api.lookupFlowCommand({ projectId, commandId }))
+  if (!effectiveInputGrantMatches(receipt, grant, digest, resumeDigest))
+    throw new Error('FLOW_INPUT_PLAN_INTEGRITY_INVALID')
 }
 
 /** Used by desktop Agent tools; ordinary node business behavior remains in executeNodeOnce. */
@@ -153,13 +196,7 @@ export function runFlowNodeCommand(
   command: NodeExecuteCommand
 ): Promise<FlowCommandReceipt> {
   const key = JSON.stringify([projectId, command.commandId])
-  const business = {
-    ...command,
-    traceId: undefined,
-    spanId: undefined,
-    inputs: [...command.inputs].sort((a, b) => a.targetPortId.localeCompare(b.targetPortId))
-  }
-  const intent = canonicalFlowJson(business)
+  const intent = canonicalFlowJson(nodeCommandBusinessIntent(command))
   const previous = active.get(key)
   if (previous) {
     if (previous.intent !== intent) return Promise.reject(new Error('FLOW_COMMAND_CONFLICT'))
@@ -247,6 +284,20 @@ export async function executeFlowCommandGrant(
 ): Promise<void> {
   grant = freeze(structuredClone(grant))
   if (grant.command.projectId !== projectId) throw new Error('FLOW_PROJECT_CONFLICT')
+  if (grant.humanTaskInputManifest && (
+    grant.command.effectiveInputPlanHash ||
+    !grant.command.scopedHumanTask ||
+    !grant.command.parentCoordinatorTaskId ||
+    grant.humanTaskInputManifest.stageKey !== grant.command.targetNodeId
+  )) throw new Error('FLOW_INPUT_PLAN_INTEGRITY_INVALID')
+  if (
+    grant.command.effectiveInputPlanHash ||
+    grant.leaseId.startsWith(SCOPED_LEASE_PREFIX) ||
+    grant.inputs.some((input) => input.versions.some((version) => 'projection' in version))
+  ) {
+    if (!grant.command.effectiveInputPlanHash) throw new Error('FLOW_INPUT_PLAN_INTEGRITY_INVALID')
+    await verifyProjectedGrant(grant, saved)
+  }
   const expected = currentIntent(editor, saved)
   if ((await canvasSemanticRevision(editor, saved)) !== grant.command.expectedSemanticRevision)
     throw new Error('FLOW_REVISION_CONFLICT')

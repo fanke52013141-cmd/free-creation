@@ -27,6 +27,11 @@ const NodeExecuteCommandObjectSchema = z
     expectedSemanticRevision: z.string().regex(/^sha256:[a-f0-9]{64}$/),
     contractVersion: z.number().int().positive(),
     inputs: z.array(FixedNodeInputSchema).max(128),
+    /** Host-frozen consumer plan identity. Callers cannot supply selectors or projected values. */
+    effectiveInputPlanHash: z
+      .string()
+      .regex(/^sha256:[a-f0-9]{64}$/)
+      .optional(),
     videoRework: z
       .object({
         reviewId: id,
@@ -105,6 +110,8 @@ export const FlowCanvasSchema = z.object({ projectId: id }).strict()
 export const CommandLeaseSchema = CommandLookupSchema.extend({ leaseId: id }).strict()
 export type CommandLookup = z.infer<typeof CommandLookupSchema>
 export type CommandLease = z.infer<typeof CommandLeaseSchema>
+/** Main-to-renderer stop, scoped to a delivery lease for v2; v1 used only the command id. */
+export type FlowCommandCancellation = CommandLookup & { leaseId?: string }
 export type FlowCommandState =
   'pending' | 'unknown' | 'committed' | 'failed' | 'cancelled' | 'skipped'
 export interface FlowCommandReceipt {
@@ -116,26 +123,46 @@ export interface FlowCommandReceipt {
   runId: string
   nodeExecutionId?: string
   inputFingerprint?: string
+  effectiveInputPlanHash?: string
+  /** Main-issued v2 evidence only. Never persist the grant, values, or lease in a receipt. */
+  effectiveInputGrantDigest?: string
+  /** Composite waits can advance after admission; retain their bound digest, not their bodies. */
+  effectiveInputResumeDigest?: string
+  /** Legacy human display receipt. Includes no selected values. */
+  humanTaskInputManifestHash?: string
   inputs: NodeExecuteCommand['inputs']
   outputRefs: z.infer<typeof AgentFlowAssetRefSchema>[]
   handoffNote?: string
   graphVersion?: number
   code?: string
 }
+/** Never conflate a scoped view with an original, persisted FlowAssetVersion. */
+export interface FlowCommandProjection {
+  ref: z.infer<typeof AgentFlowAssetRefSchema>
+  value: import('./assets').FlowAssetValue
+  createdAt: number
+  projection: { edgeId: string; contentHash: string; bytes: number }
+}
 export interface FlowCommandGrant {
+  /** V1 human display only. Never sent as part of NodeExecuteCommand. */
+  humanTaskInputManifest?: import('./stage-contracts').ContextManifest
   compositeResume?: {
     resumeRunId: string
     resumeWaitRevision?: number
     completedSteps: string[]
-    stepOutputs: NonNullable<import('../engine/composite-run-contract').CompositeRunRequest['stepOutputs']>
-    humanSubmissions: NonNullable<import('../engine/composite-run-contract').CompositeRunRequest['humanSubmissions']>
+    stepOutputs: NonNullable<
+      import('../engine/composite-run-contract').CompositeRunRequest['stepOutputs']
+    >
+    humanSubmissions: NonNullable<
+      import('../engine/composite-run-contract').CompositeRunRequest['humanSubmissions']
+    >
   }
   command: NodeExecuteCommand
   leaseId: string
   runId: string
   inputs: Array<{
     targetPortId: string
-    versions: import('./assets').FlowAssetVersion[]
+    versions: Array<import('./assets').FlowAssetVersion | FlowCommandProjection>
     sources?: Array<{ nodeId: string; portId: string }>
   }>
 }

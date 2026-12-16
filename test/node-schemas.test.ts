@@ -13,6 +13,7 @@ describe('nodeSchemaRegistered', () => {
   it('识别已注册的基础与导演台 Schema', () => {
     expect(nodeSchemaRegistered({ id: 'json.any', version: 1 })).toBe(true)
     expect(nodeSchemaRegistered({ id: 'storyboard.shots', version: 1 })).toBe(true)
+    expect(nodeSchemaRegistered({ id: 'storyboard.shots', version: 2 })).toBe(true)
     expect(nodeSchemaRegistered({ id: 'list.items', version: 1 })).toBe(true)
     expect(nodeSchemaRegistered({ id: 'character.profile', version: 1 })).toBe(true)
     expect(nodeSchemaRegistered({ id: 'scene.definition', version: 1 })).toBe(true)
@@ -28,7 +29,7 @@ describe('nodeSchemaRegistered', () => {
 
   it('拒绝未注册的 Schema ID 或错误版本', () => {
     expect(nodeSchemaRegistered({ id: 'json.any', version: 2 })).toBe(false)
-    expect(nodeSchemaRegistered({ id: 'storyboard.shots', version: 2 })).toBe(false)
+    expect(nodeSchemaRegistered({ id: 'storyboard.shots', version: 3 })).toBe(false)
     expect(nodeSchemaRegistered({ id: 'list.items', version: 2 })).toBe(false)
     expect(nodeSchemaRegistered({ id: 'unknown.schema', version: 1 })).toBe(false)
     expect(nodeSchemaRegistered({ id: 'character.profile', version: 2 })).toBe(false)

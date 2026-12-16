@@ -1,5 +1,8 @@
 import { z } from 'zod'
 import { VIDU_GIF_PRESETS } from '../vidu-models'
+import { nodeSchemaRegistered } from '../node-schema-registry'
+import { FlowJsonModelPinSchema } from './flow-json-model'
+import { ProfessionalSchemaRefSchema } from './professional-contract'
 
 /**
  * BL-11 / G7：FlowGraph 节点的 `params` 公开配置子集。
@@ -91,6 +94,27 @@ const tts = z
   })
   .strict()
 
+// Only the JSON-producing, single verified model path is currently a Graph capability.
+const aiProcessJson = FlowJsonModelPinSchema.extend({
+  mode: z.literal('json'),
+  jsonSchema: ProfessionalSchemaRefSchema.refine(nodeSchemaRegistered, 'Unregistered output schema'),
+  temperature: z.number().min(0).max(2).optional(),
+  maxTokens: z.number().int().min(1).max(8192).optional()
+}).strict()
+
+// Expose only parameters that survive the local executors' parsers unchanged.
+const localAsr = z.object({
+  backend: z.literal('local').optional(),
+  language: z.enum(['auto', 'zh', 'en', 'yue', 'ja', 'ko']).optional(),
+  maxCharsPerLine: z.number().int().min(6).max(60).optional(),
+  maxDurationMs: z.number().int().min(1000).max(15000).optional()
+}).strict()
+const renderSide = z.number().int().min(64).max(7680).multipleOf(2)
+const autoTimeline = z.object({
+  assembleMode: z.literal('auto').optional(),
+  render: z.object({ width: renderSide, height: renderSide }).strict().optional()
+}).strict()
+
 const processor = z
   .object({
     operation: z.enum(['pass', 'template', 'field']).optional(),
@@ -118,6 +142,9 @@ export const NODE_PARAMS_SCHEMAS: Record<string, z.ZodTypeAny> = {
   'image-gen': imageGeneration,
   video: videoGeneration,
   'image-edit': imageEdit,
+  'ai-process': aiProcessJson,
+  'asr-subtitle': localAsr,
+  timeline: autoTimeline,
   speech,
   tts,
   processor
@@ -167,6 +194,16 @@ export function resolveNodeParams(
     }
   }
   const value = parsed.data as Record<string, unknown>
+  if (typeId === 'ai-process') {
+    const { expectedModelKey, requestBudgetBytes, ...rest } = value
+    return {
+      ok: true,
+      params: {
+        ...rest,
+        flowJsonModel: { featureKey: value.featureKey, expectedModelKey, requestBudgetBytes }
+      }
+    }
+  }
   if (typeId === 'image-gen' || typeId === 'image-edit') {
     if (value.gifPreset !== undefined && value.outputFormat !== 'gif') {
       return {

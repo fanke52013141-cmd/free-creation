@@ -30,9 +30,16 @@ export function exportCanvasFlowGraph(
   if (!originalCoordinator) return mismatch()
   const config = AgentNodeConfigSchema.parse(JSON.parse(coordinator.config))
   const originalConfig = AgentNodeConfigSchema.parse(JSON.parse(originalCoordinator.config))
-  const { graph: routedGraph, ...runtime } = config
-  const { graph: originalRoutedGraph, ...originalRuntime } = originalConfig
+  const { graph: routedGraph, maxParallelTasks, ...runtime } = config
+  const { graph: originalRoutedGraph, maxParallelTasks: originalLimit, ...originalRuntime } = originalConfig
   if (canonicalFlowJson(runtime) !== canonicalFlowJson(originalRuntime)) return mismatch()
+  // Older scoped canvases may have an explicit cap on the coordinator alone.
+  // Persist only that declaration; an absent limit must not change a definition hash.
+  const budgets = { ...preview.graph.budgets }
+  if (preview.graph.inputProtocol === 'scoped-v2') {
+    if (maxParallelTasks === undefined) delete budgets.maxParallelTasks
+    else budgets.maxParallelTasks = maxParallelTasks
+  } else if (maxParallelTasks !== originalLimit) return mismatch()
 
   const canvasIds = new Map(preview.graph.nodes.map((node) => [canvasNodeId(node.nodeId), node.nodeId]))
   const scoped = new Set(preview.nodes.map((node) => node.id))
@@ -49,6 +56,7 @@ export function exportCanvasFlowGraph(
   })
   const graph = FlowGraphSchema.parse({
     ...preview.graph,
+    budgets,
     name: coordinator.title,
     goal: coordinator.text,
     edges,
@@ -92,6 +100,9 @@ export function exportCanvasFlowGraph(
       }
       if (node.kind === 'agent') {
         const agent = AgentNodeConfigSchema.parse(JSON.parse(current.config))
+        // The method and digest live in the graph; a carrier's id/version alone cannot rebind them.
+        const required = node.professional?.method?.skills?.map(({ id, version }) => ({ id, version }))
+        if (required && canonicalFlowJson(agent.skills) !== canonicalFlowJson(required)) return mismatch()
         return {
           ...updated,
           goal: current.text,
@@ -105,6 +116,10 @@ export function exportCanvasFlowGraph(
       if (node.kind === 'capability') {
         const original = preview.nodes.find((item) => item.id === canvasNodeId(node.nodeId))
         if (!original) return mismatch()
+        // The card body of a timeline is a document, not an instruction. Never
+        // serialize a hand-edited timeline as a reusable goal or silently drop it.
+        const isTimeline = original.type === 'timeline'
+        if (isTimeline && (current.text !== original.text || current.text.trim())) return mismatch()
         const previous = JSON.parse(original.config) as Record<string, unknown>
         const proposed = JSON.parse(current.config) as Record<string, unknown>
         const identityKeys = new Set(['capabilityId', 'version', 'contentHash', 'ref', 'manifest'])
@@ -121,7 +136,7 @@ export function exportCanvasFlowGraph(
           : updated
         return {
           ...withoutLegacyCapability,
-          goal: current.text,
+          goal: isTimeline ? node.goal : current.text,
           ...(capabilityId && version
             ? { capabilityRef: { kind: 'composite' as const, id: capabilityId, version } }
             : {}),
@@ -136,7 +151,13 @@ export function exportCanvasFlowGraph(
   const compiledRoute = compiledRoot && AgentNodeConfigSchema.parse(JSON.parse(compiledRoot.config)).graph
   const matches = (left: unknown, right: unknown): boolean =>
     canonicalFlowJson(left ?? null) === canonicalFlowJson(right ?? null)
-  if (!matches(routedGraph, originalRoutedGraph) && !matches(routedGraph, compiledRoute)) return mismatch()
+  // Rebuilding from the cards may materialize optional defaults (e.g. humanOutputType).
+  // A scheduling edit changes only the frozen route's cap, never its selectors or other budgets.
+  const scheduledRoute = originalRoutedGraph?.inputProtocol === 'scoped-v2' && maxParallelTasks !== undefined
+    ? { ...originalRoutedGraph, budgets: { ...originalRoutedGraph.budgets, maxParallelTasks } }
+    : originalRoutedGraph
+  if (!matches(routedGraph, originalRoutedGraph) && !matches(routedGraph, scheduledRoute) &&
+      !matches(routedGraph, compiledRoute)) return mismatch()
   for (const next of compiled.nodes) {
     const current = read(next.id)
     const projectNode = file.nodes.find((node) => node.id === next.id)

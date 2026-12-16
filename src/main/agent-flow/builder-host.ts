@@ -1,6 +1,8 @@
 import { exportCanvasFlowGraph } from './graph-canvas-export'
 import { FlowDefinitionStore } from './definition-store'
 import { graphCanvasScopeHash } from './graph-canvas-version'
+import { assertProfessionalGraphSkills } from './professional-skills'
+import { FlowSkillStore } from './skill-store'
 import type Database from 'better-sqlite3'
 import { createHash } from 'node:crypto'
 import type { ProjectFile } from '../../shared/types'
@@ -86,6 +88,16 @@ const TARGETS: Record<BuildCapability, BuildTarget> = Object.fromEntries(
       return [id, target]
     })
 ) as Record<BuildCapability, BuildTarget>
+const EXECUTABLE_BUILD_CAPABILITIES = FLOW_BUILDER_CAPABILITY_CATALOG.filter(({ id }) =>
+  Object.hasOwn(TARGETS, id)
+)
+
+/** Historical plans remain inspectable/discardable, but only current carriers may be authorized. */
+function assertBuildCapabilities(plan: BuildPreview['plan']): void {
+  if (plan.steps.some(({ capability }) => !Object.hasOwn(TARGETS, capability)))
+    throw new AgentRuntimeError('CAPABILITY_NOT_SCHEDULABLE', 'builder')
+}
+
 /** Proposals persist before any mutation. A saved graph, rather than renderer acknowledgement, proves commit. */
 export class FlowBuilderHost {
   private readonly active = new Set<string>()
@@ -291,6 +303,7 @@ export class FlowBuilderHost {
         throw new AgentRuntimeError('REQUEST_ID_CONFLICT', 'builder')
       return replay
     }
+    assertProfessionalGraphSkills(new FlowSkillStore(this.db), graph)
     // 占用：编译产物节点不得已在协调占用中（沿用 builder 的 flow_coordination_scope 守卫）。
     const ids = compiled.nodes.map((node) => node.id)
     const placeholders = ids.map(() => '?').join(',')
@@ -380,6 +393,7 @@ export class FlowBuilderHost {
     if (projectSemanticRevision(revisionFile) !== preview.semanticRevision)
       throw new AgentRuntimeError('FLOW_REVISION_CONFLICT', 'builder')
     const store = (file.tldrawSnapshot as { store?: Record<string, unknown> } | undefined)?.store ?? {}
+    assertProfessionalGraphSkills(new FlowSkillStore(this.db), preview.graph)
     if (preview.nodes.some((node) => store[node.id]))
       throw new AgentRuntimeError('FLOW_BUILD_CONFLICT', 'builder')
     if (proposalOffset(file, preview.nodes) !== 0)
@@ -499,6 +513,7 @@ export class FlowBuilderHost {
         this.save(old)
         return old
       }
+      assertBuildCapabilities(old.plan)
       if (projectSemanticRevision(file) !== old.semanticRevision)
         throw new AgentRuntimeError('FLOW_REVISION_CONFLICT', 'builder')
       if (
@@ -564,12 +579,13 @@ export class FlowBuilderHost {
         await model.build(
           {
             goal: shape.props.text,
-            capabilityCatalog: FLOW_BUILDER_CAPABILITY_CATALOG,
+            capabilityCatalog: EXECUTABLE_BUILD_CAPABILITIES,
             topologies: ['sequential', 'parallel-fork']
           },
           controller.signal
         )
       )
+      assertBuildCapabilities(plan)
       const boundedWork =
         plan.steps.length +
         plan.steps.reduce((total, step) => total + (step.review?.maxReworks ?? 0), 0)

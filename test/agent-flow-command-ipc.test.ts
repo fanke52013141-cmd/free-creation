@@ -5,7 +5,12 @@ import { PROCESSOR_PORTS } from '../src/shared/agent-flow/processor-contract'
 import { projectSemanticRevision } from '../src/main/agent-flow/command-intent'
 import { FlowAssetStore } from '../src/main/agent-flow/asset-store'
 import { migrateDatabase } from '../src/main/store/db-migrations'
-import { registerFlowCommandsIpc } from '../src/main/ipc/flow-commands.ipc'
+import {
+  registerFlowCommandsIpc,
+  type FlowCommandDesktop
+} from '../src/main/ipc/flow-commands.ipc'
+import { newVideoRecoveryLease } from '../src/main/agent-flow/scoped-video-recovery'
+import type { FlowCommandGrant } from '../src/shared/agent-flow/commands'
 import { registerFlowAgentsIpc } from '../src/main/ipc/flow-agents.ipc'
 import { registerFlowAssetsIpc } from '../src/main/ipc/flow-assets.ipc'
 import { setGatewayEventSink } from '../src/main/diagnostics/gateway-events'
@@ -129,7 +134,8 @@ function fixture() {
   })
   const contents = { mainFrame: {}, on: vi.fn(), send: vi.fn() }
   const window = { isDestroyed: () => false, webContents: contents }
-  const ledger = registerFlowCommandsIpc(() => window as never)
+  let desktop!: FlowCommandDesktop
+  const ledger = registerFlowCommandsIpc(() => window as never, (port) => { desktop = port })
   const event = { sender: contents, senderFrame: contents.mainFrame }
   const call = (channel: string, input: unknown, sender: unknown = event) =>
     state.handlers.get(channel)!(sender, input) as {
@@ -153,7 +159,7 @@ function fixture() {
   }
   call(IPC.flowCommands.attach, { projectId: 'p' })
   events.length = 0
-  return { db, file, window, contents, event, call, ledger, command, events }
+  return { db, file, window, contents, event, call, ledger, desktop, command, events }
 }
 describe('desktop command IPC lifecycle and recovery', () => {
   it.each(['submit', 'list', 'read'] as const)('SEC-05 trusted-window asset %s cannot resolve an unknown project', async (operation) => {
@@ -444,4 +450,49 @@ it('A-19: an admitted command outlives the handshake timeout, not its parent bud
   expect(
     f.call(IPC.flowCommands.availability, { projectId: 'p', nodeId: 'shape:target' }).error?.code
   ).toBe('FLOW_NODE_OCCUPIED')
+})
+
+it('an old scoped delivery poll cannot cancel or disarm a newer recovery lease', async () => {
+  const f = fixture()
+  const lookup = { projectId: 'p', commandId: 'cmd' }
+  expect(f.call(IPC.flowCommands.dispatch, f.command).ok).toBe(true)
+  const grant = f.contents.send.mock.calls.at(-1)?.[1] as FlowCommandGrant
+  const rotate = () => {
+    const leaseId = newVideoRecoveryLease('bound-supplier')
+    f.db.prepare("UPDATE flow_commands SET lease_id=?,admitted=0 WHERE command_id='cmd'").run(leaseId)
+    return { ...grant, command: { ...grant.command, effectiveInputPlanHash: 'sha256:' + 'a'.repeat(64) }, leaseId }
+  }
+  const first = rotate()
+  const old = new AbortController()
+  const stale = f.desktop.deliver(first, old.signal).catch((error: Error) => error.message)
+  const live = f.desktop.deliver(rotate(), new AbortController().signal)
+  old.abort()
+  await vi.advanceTimersByTimeAsync(100)
+  expect(await stale).toBe('FLOW_LEASE_REJECTED')
+  expect(f.contents.send.mock.calls.filter(([topic]) => topic === IPC.flowCommands.cancel)).toEqual([])
+  expect(f.ledger.lookup(lookup).state).toBe('pending')
+  await vi.advanceTimersByTimeAsync(60_100)
+  await live
+  expect(f.ledger.lookup(lookup)).toMatchObject({
+    state: 'unknown',
+    code: 'FLOW_RESULT_UNCONFIRMED'
+  })
+})
+
+it.each(['legacy', 'scoped'] as const)('a current %s delivery still relays cancellation', async (kind) => {
+  const f = fixture()
+  const lookup = { projectId: 'p', commandId: 'cmd' }
+  expect(f.call(IPC.flowCommands.dispatch, f.command).ok).toBe(true)
+  const original = f.contents.send.mock.calls.at(-1)?.[1] as FlowCommandGrant
+  const leaseId = kind === 'scoped' ? newVideoRecoveryLease('bound-supplier') : original.leaseId
+  f.db.prepare("UPDATE flow_commands SET lease_id=? WHERE command_id='cmd'").run(leaseId)
+  const signal = new AbortController()
+  const live = f.desktop.deliver({ ...original, leaseId }, signal.signal)
+  signal.abort()
+  await vi.advanceTimersByTimeAsync(100)
+  await live
+  expect(f.contents.send.mock.calls.filter(([topic]) => topic === IPC.flowCommands.cancel)).toEqual([
+    [IPC.flowCommands.cancel, kind === 'scoped' ? { ...lookup, leaseId } : lookup]
+  ])
+  expect(f.ledger.lookup(lookup).state).toBe('unknown')
 })

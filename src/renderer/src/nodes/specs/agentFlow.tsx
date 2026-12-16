@@ -26,6 +26,7 @@ import { projectAgentOutputs, projectStateMachineOutputs } from '@shared/agent-f
 import { useConfirmStore } from '../../stores/confirm'
 import { AgentTaskControls } from './AgentTaskControls'
 import { FlowBuilderControls } from './FlowBuilderControls'
+import type { FlowGraph } from '@shared/agent-flow/flow-graph'
 import type { FlowAgentCatalog } from '@shared/agent-flow/desktop-tasks'
 import {
   NODE_ACCENTS,
@@ -474,7 +475,15 @@ function AgentFlowSettings({ shape, editor, projectId }: NodeSettingsProps): Rea
     }
   }
   const update = (key: string, value: unknown): void => {
-    setDraft({ ...draft, [key]: value })
+    const next = { ...draft, [key]: value }
+    if (key === 'maxParallelTasks' && draft.executionMode === 'graph' && typeof value === 'number') {
+      // One edit must save both the runtime limit and the reusable graph declaration.
+      // Merely opening an old canvas must not opt it in or change its definition hash.
+      const flow = draft.graph as FlowGraph | undefined
+      if (flow?.inputProtocol === 'scoped-v2')
+        next.graph = { ...flow, budgets: { ...flow.budgets, maxParallelTasks: value } }
+    }
+    setDraft(next)
     setError('')
     setEditVersion((version) => version + 1)
   }
@@ -1086,6 +1095,7 @@ function AgentFlowSettings({ shape, editor, projectId }: NodeSettingsProps): Rea
                 执行模式
                 <AppSelect
                   aria-label="执行模式"
+                  disabled={draft.executionMode === 'graph'}
                   value={String(draft.executionMode ?? 'model')}
                   onChange={(event) => {
                     const next = { ...draft }
@@ -1102,6 +1112,7 @@ function AgentFlowSettings({ shape, editor, projectId }: NodeSettingsProps): Rea
                     setEditVersion((version) => version + 1)
                   }}
                 >
+                  {draft.executionMode === 'graph' && <option value="graph">按流程图执行</option>}
                   <option value="model">模型协调（自主分派）</option>
                   <option value="fixed-order">固定顺序（按阶段声明推进）</option>
                 </AppSelect>

@@ -6,7 +6,7 @@ import type { ImageModel, LanguageModel } from 'ai'
 import type { ProviderConfig } from '../../shared/types'
 import type { SaveProviderInput } from '../../shared/contracts'
 import { getProvider } from './providers.repo'
-import { glmCompatibleFetch } from './glm-request'
+import { createGlmCompatibleFetch, glmCompatibleFetch } from './glm-request'
 import { driverForSpec } from '../../shared/provider-driver'
 
 export class GatewayError extends Error {
@@ -44,20 +44,28 @@ function createCompatible(p: ProviderConfig): ReturnType<typeof createOpenAIComp
   })
 }
 
-/** Main-only catalog adapter; caller resolves credentials without opening/migrating the app DB. */
-export function createCatalogChatModel(input: {
+export interface CatalogChatModelInput {
   connectionId: string
   baseURL: string
   apiKey?: string
   headers?: Record<string, string>
   modelId: string
-}): LanguageModel {
+}
+
+/** Main-only catalog adapter; caller resolves credentials without opening/migrating the app DB.
+ * If supplied, trustedFinalFetch receives the final body, after provider and redirect policy.
+ * It is a main-process dependency, not a connection setting or an IPC argument.
+ */
+export function createCatalogChatModel(
+  input: CatalogChatModelInput,
+  trustedFinalFetch?: typeof fetch
+): LanguageModel {
   return createOpenAICompatible({
     name: input.connectionId,
     baseURL: input.baseURL,
     apiKey: input.apiKey,
     headers: input.headers,
-    fetch: glmCompatibleFetch
+    fetch: trustedFinalFetch ? createGlmCompatibleFetch(trustedFinalFetch) : glmCompatibleFetch
   }).chatModel(input.modelId)
 }
 
@@ -81,7 +89,8 @@ export async function testProvider(
   const baseURL = input.baseURL.trim().replace(/\/+$/, '')
   if (!baseURL) throw new GatewayError('PROVIDER_NO_URL', 'Base URL 不能为空')
   // 已保存供应商的编辑面板不回显密钥；测试未保存的 URL/模型变更时可安全复用主进程密钥。
-  const apiKey = input.apiKey?.trim() || (input.id ? ((await getProvider(input.id, baseURL))?.apiKey ?? '') : '')
+  const apiKey =
+    input.apiKey?.trim() || (input.id ? ((await getProvider(input.id, baseURL))?.apiKey ?? '') : '')
   if (!apiKey) throw new GatewayError('PROVIDER_NO_KEY', 'API Key 不能为空')
 
   const res = await fetch(`${baseURL}/models`, {

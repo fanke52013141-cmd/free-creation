@@ -2,6 +2,7 @@ import { projectCompositeOutputs } from '../../shared/composite/outputs'
 import { resolveCompositeTarget } from './composite-target'
 import { fixedFlowImage, fixedFlowMedia, FLOW_VIDEO_OUTPUT_MAX_BYTES } from './image-assets'
 import type Database from 'better-sqlite3'
+import { z } from 'zod'
 import { createHash, randomUUID } from 'node:crypto'
 import type { ProjectFile } from '../../shared/types'
 import type { NodeShape } from '../../shared/engine/executor-types'
@@ -18,6 +19,7 @@ import { readStoredNodeRunStatus } from '../../shared/engine/run-status'
 import { canonicalFlowJson } from '../../shared/agent-flow/semantic-revision'
 import { agentReplyOutputProjection } from '../../shared/agent-flow/agent-outputs'
 import { flowDeclaredOutputPort } from '../../shared/agent-flow/video-adapter'
+import { projectCurrentFlowLocalMediaOutput } from '../../shared/agent-flow/local-media-target'
 import {
   AssetSubmitSchema,
   FlowAssetError,
@@ -25,6 +27,29 @@ import {
   type FlowAssetVersion,
   type FlowAssetSummary
 } from '../../shared/agent-flow/assets'
+
+const id = AssetSubmitSchema.shape.projectId
+const humanEditSchema = z
+  .object({
+    projectId: id,
+    agentNodeId: id,
+    taskId: id,
+    gateId: z.string().regex(/^sha256:[a-f0-9]{64}$/),
+    eventId: id,
+    roleId: id,
+    waitRevision: z.number().int().positive(),
+    baseRef: AgentFlowAssetRefSchema,
+    value: z.discriminatedUnion('kind', [
+      z
+        .object({ kind: z.literal('text'), text: z.string().refine((text) => !!text.trim()) })
+        .strict(),
+      z.object({ kind: z.literal('json'), data: z.json() }).strict()
+    ])
+  })
+  .strict()
+type HumanEdit = Omit<z.input<typeof humanEditSchema>, 'value'> & {
+  value: { kind: 'text'; text: string } | { kind: 'json'; data: unknown }
+}
 
 interface AssetRow {
   version_id: string
@@ -61,7 +86,7 @@ function decode(row: AssetRow): FlowAssetVersion {
   return { ...summary(row), value: JSON.parse(row.value_json) }
 }
 
-/** Main-only authority. Values come from the saved desktop snapshot, never an IPC body. */
+/** Main-only authority. Generic submit reads the saved snapshot, never a caller-supplied value. */
 export class FlowAssetStore {
   constructor(
     private readonly db: Database.Database,
@@ -96,18 +121,7 @@ export class FlowAssetStore {
         if (project.meta.graphVersion !== input.expectedGraphVersion)
           fail('ASSET_REVISION_CONFLICT')
         phase = 'occupancy'
-        const occupied = this.db
-          .prepare(
-            "SELECT command_id, lease_id FROM flow_commands WHERE project_id = ? AND target_node_id = ? AND state IN ('pending', 'unknown')"
-          )
-          .get(input.projectId, input.nodeId) as
-          { command_id: string; lease_id: string } | undefined
-        if (
-          occupied &&
-          (occupied.command_id !== commandPermit?.commandId ||
-            occupied.lease_id !== commandPermit?.leaseId)
-        )
-          fail('ASSET_SOURCE_OCCUPIED')
+        this.assertWritable(input.projectId, input.nodeId, commandPermit)
         phase = 'source-projection'
         const snapshot = project.tldrawSnapshot as { store?: Record<string, unknown> } | undefined
         const record = snapshot?.store?.[input.nodeId] as
@@ -176,9 +190,14 @@ export class FlowAssetStore {
                             ? 'out-image'
                             : 'out-video'
                           : 'out-value'
+        let fixedAgentOutput: FlowAssetVersion | undefined
         const composite =
           record.props.nodeType === 'composite'
-            ? resolveCompositeTarget(this.db, record.props.config, record.meta as Record<string, unknown> | undefined)
+            ? resolveCompositeTarget(
+                this.db,
+                record.props.config,
+                record.meta as Record<string, unknown> | undefined
+              )
             : null
         if (record.props.nodeType === 'composite') {
           if (!composite?.outputs.some((port) => port.id === input.portId))
@@ -217,6 +236,14 @@ export class FlowAssetStore {
               canonicalFlowJson(actual)
           )
             fail('ASSET_OUTPUT_INVALID')
+          // A completed Agent may already own the exact fixed version (e.g. a human
+          // edit). Re-freezing that delivery must not manufacture a second version.
+          if (
+            versions.length === 1 &&
+            versions[0].ref.sourceNodeId === input.nodeId &&
+            versions[0].ref.sourcePortId === input.portId
+          )
+            fixedAgentOutput = versions[0]
         } else if (record.props.nodeType === 'ai-review') {
           const review = new FlowReviewStore(this.db).latest(input.projectId, input.nodeId)
           if (
@@ -231,15 +258,24 @@ export class FlowAssetStore {
             canonicalFlowJson(review.decision)
           )
             fail('ASSET_OUTPUT_INVALID')
+        } else if (record.props.nodeType === 'asr-subtitle') {
+          // ASR's two outputs must both belong to this successful run, never pinned or stale.
+          if (!['out-subtitle', 'out-text'].includes(input.portId)) fail('ASSET_PORT_INVALID')
+          if (pinned || runStatus !== 'success') fail('ASSET_OUTPUT_UNAVAILABLE')
         } else if (input.portId !== declaredPort) fail('ASSET_PORT_INVALID')
         if (pinned && Object.keys(pinned).some((key) => key !== declaredPort))
           fail('ASSET_OUTPUT_INVALID')
-        let value = composite
-          ? projectCompositeOutputs({
-              ...record,
-              meta: { ...record.meta, compositeManifest: composite.manifest }
-            })[input.portId]
-          : (pinned ?? projection(record))[input.portId]
+        const strictLocalOutput =
+          record.props.nodeType === 'asr-subtitle' ||
+          (record.props.nodeType === 'timeline' && Boolean(commandPermit))
+        let value = strictLocalOutput
+          ? projectCurrentFlowLocalMediaOutput(record, input.portId)
+          : composite
+            ? projectCompositeOutputs({
+                ...record,
+                meta: { ...record.meta, compositeManifest: composite.manifest }
+              })[input.portId]
+            : (pinned ?? projection(record))[input.portId]
         if (!value) fail('ASSET_OUTPUT_UNAVAILABLE')
         if (
           (record.props.nodeType === 'json' && value.kind !== 'json') ||
@@ -257,7 +293,9 @@ export class FlowAssetStore {
           fail('ASSET_VALUE_UNSUPPORTED')
         if (value.kind === 'image') {
           if (
-            !['image', 'image-gen', 'image-edit', 'composite', 'human-task'].includes(record.props.nodeType) ||
+            !['image', 'image-gen', 'image-edit', 'composite', 'human-task'].includes(
+              record.props.nodeType
+            ) ||
             pinned
           )
             fail('ASSET_OUTPUT_INVALID')
@@ -308,28 +346,17 @@ export class FlowAssetStore {
         }
         const body = JSON.stringify(value)
         if (Buffer.byteLength(body, 'utf8') > 1024 * 1024) fail('ASSET_VALUE_TOO_LARGE')
-        const last = this.db
-          .prepare(
-            'SELECT asset_id, ordinal FROM flow_asset_versions WHERE project_id = ? AND node_id = ? AND port_id = ? ORDER BY ordinal DESC LIMIT 1'
-          )
-          .get(input.projectId, input.nodeId, input.portId) as
-          { asset_id: string; ordinal: number } | undefined
-        const versionId = randomUUID()
         phase = 'version-persist'
-        this.db
-          .prepare('INSERT INTO flow_asset_versions VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
-          .run(
-            versionId,
-            last?.asset_id ?? randomUUID(),
-            input.projectId,
-            input.nodeId,
-            input.portId,
-            (last?.ordinal ?? 0) + 1,
-            project.meta.graphVersion,
-            Date.now(),
-            hash(body),
-            body
-          )
+        const versionId =
+          fixedAgentOutput && fixedAgentOutput.digest === hash(body)
+            ? fixedAgentOutput.ref.versionId
+            : this.appendVersion(
+                input.projectId,
+                input.nodeId,
+                input.portId,
+                project.meta.graphVersion,
+                body
+              )
         phase = 'receipt-persist'
         this.db
           .prepare('INSERT INTO flow_asset_submissions VALUES (?, ?, ?, ?)')
@@ -390,27 +417,13 @@ export class FlowAssetStore {
         const body = JSON.stringify(value)
         if (Buffer.byteLength(body, 'utf8') > 1024 * 1024) fail('ASSET_VALUE_TOO_LARGE')
         phase = 'version-persist'
-        const last = this.db
-          .prepare(
-            'SELECT asset_id, ordinal FROM flow_asset_versions WHERE project_id = ? AND node_id = ? AND port_id = ? ORDER BY ordinal DESC LIMIT 1'
-          )
-          .get(input.projectId, input.agentNodeId, portId) as
-          { asset_id: string; ordinal: number } | undefined
-        const versionId = randomUUID()
-        this.db
-          .prepare('INSERT INTO flow_asset_versions VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
-          .run(
-            versionId,
-            last?.asset_id ?? randomUUID(),
-            input.projectId,
-            input.agentNodeId,
-            portId,
-            (last?.ordinal ?? 0) + 1,
-            project.meta.graphVersion,
-            Date.now(),
-            hash(body),
-            body
-          )
+        const versionId = this.appendVersion(
+          input.projectId,
+          input.agentNodeId,
+          portId,
+          project.meta.graphVersion,
+          body
+        )
         phase = 'receipt-persist'
         this.db
           .prepare('INSERT INTO flow_asset_submissions VALUES (?, ?, ?, ?)')
@@ -423,6 +436,173 @@ export class FlowAssetStore {
         phase
       )
     }
+  }
+
+  /**
+   * 只供宿主在核验真人、当前门禁和唯一候选后调用；不开放通用 IPC 写值入口。
+   * 外层事务还须写采用决定。此处的 savepoint 保证版本及幂等回执同时成功或同时撤销。
+   * 旧稿来自其他节点时不改写其历史，定稿归属本 Agent 的正式输出端口。
+   */
+  submitHumanEditedOutput(input: HumanEdit): FlowAssetVersion {
+    let phase = 'admission'
+    try {
+      if (!this.db.inTransaction) fail('ASSET_TRANSACTION_REQUIRED')
+      return this.db.transaction(() => {
+        phase = 'value-validate'
+        if (!humanEditSchema.safeParse(input).success) fail('ASSET_OUTPUT_INVALID')
+        // Normalize the outer field order exactly as projectAgentOutputs does.
+        const value =
+          input.value.kind === 'text'
+            ? { kind: 'text', text: input.value.text }
+            : { kind: 'json', data: input.value.data }
+        const body = JSON.stringify(value, (key, item: unknown) => {
+          if (!key.isWellFormed() || (typeof item === 'string' && !item.isWellFormed()))
+            fail('ASSET_OUTPUT_INVALID')
+          return item
+        })
+        if (Buffer.byteLength(body, 'utf8') > 1024 * 1024) fail('ASSET_VALUE_TOO_LARGE')
+        const portId = input.value.kind === 'text' ? 'out-text' : 'out-json'
+        const digest = hash(canonicalFlowJson(input.value))
+
+        phase = 'project-read'
+        const project = this.project(input.projectId)
+        if (!project || project.meta.id !== input.projectId) fail('ASSET_PROJECT_MISSING')
+        phase = 'source-projection'
+        const snapshot = project.tldrawSnapshot as { store?: Record<string, unknown> } | undefined
+        const agent = snapshot?.store?.[input.agentNodeId] as
+          (NodeShape & { id: string; type: string }) | undefined
+        if (!agent || agent.id !== input.agentNodeId || agent.type !== 'node-card')
+          fail('ASSET_NODE_MISSING')
+        if (agent.props?.nodeType !== 'agent') fail('ASSET_TYPE_UNSUPPORTED')
+        const [base] = this.resolveInputs(input.projectId, [input.baseRef])
+        if (
+          base.value.kind !== input.value.kind &&
+          !(base.value.kind === 'markdown' && input.value.kind === 'text')
+        )
+          fail('ASSET_OUTPUT_INVALID')
+        // A processor/composite may use out-value or a custom port. For a typed port,
+        // the original fixed value and the port must agree, not merely the incoming edit.
+        const source = base.ref.sourcePortId
+        if (
+          (base.ref.sourceNodeId === input.agentNodeId && source !== portId) ||
+          (['out-json', 'out-review'].includes(source) && portId !== 'out-json') ||
+          (['out-text', 'out-markdown', 'out-feedback'].includes(source) &&
+            portId !== 'out-text') ||
+          ['out-image', 'out-video', 'out-audio'].includes(source)
+        )
+          fail('ASSET_PORT_INVALID')
+
+        // '/' is outside public submission IDs: a renderer cannot reserve an edit receipt.
+        const submissionId = 'human-edit/' + hash(JSON.stringify([input.taskId, input.eventId]))
+        const signature = hash(
+          canonicalFlowJson([
+            input.projectId,
+            input.agentNodeId,
+            input.taskId,
+            input.eventId,
+            input.roleId,
+            input.gateId,
+            input.waitRevision,
+            base.ref,
+            base.digest,
+            portId,
+            digest
+          ])
+        )
+        phase = 'receipt-lookup'
+        const previous = this.db
+          .prepare(
+            'SELECT signature, version_id FROM flow_asset_submissions WHERE project_id = ? AND submission_id = ?'
+          )
+          .get(input.projectId, submissionId) as
+          { signature: string; version_id: string } | undefined
+        if (previous) {
+          if (previous.signature !== signature) fail('ASSET_SUBMISSION_CONFLICT')
+          phase = 'receipt-read'
+          const version = this.read(input.projectId, previous.version_id)
+          if (
+            version.ref.sourceNodeId !== input.agentNodeId ||
+            version.ref.sourcePortId !== portId ||
+            hash(canonicalFlowJson(version.value)) !== digest
+          )
+            fail('ASSET_INTEGRITY_FAILED')
+          return version
+        }
+        phase = 'occupancy'
+        this.assertWritable(input.projectId, input.agentNodeId)
+        phase = 'version-persist'
+        const versionId = this.appendVersion(
+          input.projectId,
+          input.agentNodeId,
+          portId,
+          project.meta.graphVersion,
+          body
+        )
+        phase = 'receipt-persist'
+        this.db
+          .prepare('INSERT INTO flow_asset_submissions VALUES (?, ?, ?, ?)')
+          .run(input.projectId, submissionId, signature, versionId)
+        return this.read(input.projectId, versionId)
+      })()
+    } catch (error) {
+      // A malformed (e.g. cyclic) structured-clone input may throw in the JSON parser.
+      throw new FlowAssetError(
+        error instanceof FlowAssetError
+          ? error.code
+          : phase === 'value-validate'
+            ? 'ASSET_OUTPUT_INVALID'
+            : 'ASSET_STORAGE_FAILED',
+        phase
+      )
+    }
+  }
+
+  private assertWritable(
+    projectId: string,
+    nodeId: string,
+    commandPermit?: { commandId: string; leaseId: string }
+  ): void {
+    const occupied = this.db
+      .prepare(
+        "SELECT command_id, lease_id FROM flow_commands WHERE project_id = ? AND target_node_id = ? AND state IN ('pending', 'unknown')"
+      )
+      .get(projectId, nodeId) as { command_id: string; lease_id: string } | undefined
+    if (
+      occupied &&
+      (occupied.command_id !== commandPermit?.commandId ||
+        occupied.lease_id !== commandPermit?.leaseId)
+    )
+      fail('ASSET_SOURCE_OCCUPIED')
+  }
+
+  private appendVersion(
+    projectId: string,
+    nodeId: string,
+    portId: string,
+    graphVersion: number,
+    body: string
+  ): string {
+    const last = this.db
+      .prepare(
+        'SELECT asset_id, ordinal FROM flow_asset_versions WHERE project_id = ? AND node_id = ? AND port_id = ? ORDER BY ordinal DESC LIMIT 1'
+      )
+      .get(projectId, nodeId, portId) as { asset_id: string; ordinal: number } | undefined
+    const versionId = randomUUID()
+    this.db
+      .prepare('INSERT INTO flow_asset_versions VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+      .run(
+        versionId,
+        last?.asset_id ?? randomUUID(),
+        projectId,
+        nodeId,
+        portId,
+        (last?.ordinal ?? 0) + 1,
+        graphVersion,
+        Date.now(),
+        hash(body),
+        body
+      )
+    return versionId
   }
 
   read(projectId: string, versionId: string): FlowAssetVersion {

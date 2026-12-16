@@ -186,7 +186,9 @@ describe('BL-10 能力目录（节点注册表 + 已发布节点流）', () => {
         record.ports.in.map((port) => port.id)
       )
       expect(descriptor!.outputs.map((port) => port.portId)).toEqual(
-        record.ports.out.map((port) => port.id)
+        record.ports.out
+          .filter((port) => typeId !== 'ai-process' || port.id === 'out-json')
+          .map((port) => port.id)
       )
     }
   })
@@ -265,6 +267,17 @@ describe('BL-10 能力目录（节点注册表 + 已发布节点流）', () => {
       version: '1.0',
       contentHash: HASH
     })
+  })
+
+  it('本地 ASR 的零网络成本不套用于含有云 ASR 的手工节点流', () => {
+    const entry = record()
+    const node = entry.manifest.graph.nodes[0]!
+    node.nodeType = 'asr-subtitle'
+    node.contractVersion = 1
+    node.config = JSON.stringify({ backend: 'local' })
+    expect(compositeCapabilityDescriptor(entry)).toMatchObject({ cost: 'none', network: 'none' })
+    node.config = JSON.stringify({ backend: 'volc-flash' })
+    expect(compositeCapabilityDescriptor(entry)).toMatchObject({ cost: 'possible', network: 'required' })
   })
 
   it('含 human-task 的节点流推导为 collaborative 下限', () => {

@@ -164,4 +164,69 @@ describe('协作界面只信当前读取及精确候选', () => {
     await act(async () => stale.resolve(envelope(waiting)))
     expect(host.textContent).toBe('empty')
   })
+  it('显式决定必须核对固定版本，V2 通过专用 editedOutput 而非讨论文本提交', async () => {
+    const gateId = 'sha256:' + 'a'.repeat(64)
+    const gated = { ...waiting, task: { ...waiting.task, humanGate: {
+      gateId, taskId: waiting.task.taskId, waitRevision: 1, roleId: 'owner',
+      allowed: ['approve', 'edit', 'reject', 'respond'], candidates: [ref('a'), ref('b')],
+      proposalRefs: [ref('a')], purpose: 'adoption'
+    } } } as FlowAgentCollaborationView
+    api.flowAgentCollaboration.mockResolvedValueOnce(envelope(gated))
+    await render()
+    expect(primary().disabled).toBe(true)
+    await select('a')
+    expect(primary().disabled).toBe(true)
+    api.readFlowAsset.mockResolvedValueOnce(value('a'))
+    await tap('查看所选版本')
+    await tap('编辑后采用')
+    const textarea = host.querySelector<HTMLTextAreaElement>('textarea[aria-label="修改交付版本"]')!
+    expect(textarea.value).toBe('正文-a')
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(textarea, '人工修订 V2')
+      textarea.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    expect(textarea.value).toBe('人工修订 V2')
+    await tap('确认修改并交付')
+    expect(api.cooperateFlowAgent.mock.calls[0]?.[0]).toMatchObject({
+      action: 'submit', decision: 'edit', gateId, accepted: true, text: '',
+      selectedOutputs: [ref('a')], editedOutput: { kind: 'text', text: '人工修订 V2' }
+    })
+  })
+
+  it('没有候选时仅显示合法的回复或拒绝，不误报采用', async () => {
+    const gateId = 'sha256:' + 'b'.repeat(64)
+    const gated = { ...waiting, candidates: [], task: { ...waiting.task, humanGate: {
+      gateId, taskId: waiting.task.taskId, waitRevision: 1, roleId: 'owner',
+      allowed: ['reject', 'respond'], candidates: [], proposalRefs: [], purpose: 'discussion'
+    } } } as FlowAgentCollaborationView
+    api.flowAgentCollaboration.mockResolvedValueOnce(envelope(gated))
+    await render()
+    expect(primary().disabled).toBe(true)
+    expect(host.textContent).toContain('本轮固定提案：0 项成果')
+    await tap('提交拒绝意见')
+    expect(api.cooperateFlowAgent.mock.calls[0]?.[0]).toMatchObject({
+      action: 'submit', decision: 'reject', gateId, accepted: false, selectedOutputs: []
+    })
+  })
+
+  it('固定提案默认采用前核对所有资产，版本不匹配不可确认', async () => {
+    const gateId = 'sha256:' + 'c'.repeat(64)
+    const gated = { ...waiting, task: { ...waiting.task, humanGate: {
+      gateId, taskId: waiting.task.taskId, waitRevision: 1, roleId: 'owner',
+      allowed: ['approve'], candidates: [ref('a'), ref('b')], proposalRefs: [ref('a'),ref('b')], purpose: 'adoption'
+    } } } as FlowAgentCollaborationView
+    api.flowAgentCollaboration.mockResolvedValueOnce(envelope(gated))
+    await render()
+    expect(primary().disabled).toBe(true)
+    api.readFlowAsset.mockResolvedValueOnce(value('a')).mockResolvedValueOnce(value('a'))
+    await tap('核对本轮提案')
+    expect(primary().disabled).toBe(true)
+    expect(host.textContent).toContain('提案读取失败')
+    api.readFlowAsset.mockResolvedValueOnce(value('a')).mockResolvedValueOnce(value('b'))
+    await tap('核对本轮提案')
+    expect(primary().disabled).toBe(false)
+    await tap('确认采用并交付')
+    expect(api.cooperateFlowAgent.mock.calls[0]?.[0]).toMatchObject({ decision: 'approve', gateId, accepted: true, selectedOutputs: [] })
+  })
+
 })

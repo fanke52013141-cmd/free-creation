@@ -1086,6 +1086,8 @@ export interface ChatStartInput {
   messages: ChatMessage[]
   temperature?: number
   maxTokens?: number
+  /** Graph JSON executor pins one verified feature/model and bounds the actual SDK body. */
+  flowJsonModel?: import('../agent-flow/flow-json-model').FlowJsonModelPin
   reasoningEffort?: 'high'
   imageSkill?: import('../chat-image-skill').ChatImageSkillTarget
   /** Bounded tool loop; absent preserves the existing three-step image dialogue. */

@@ -2,6 +2,7 @@ import type { CanvasNode, PortDecl } from '../types'
 import { VIDU_IMAGE_MAX_REFERENCES } from '../vidu-models'
 import type { FlowAssetValue } from './assets'
 import { validateNodeSchema } from '../node-schemas'
+import { flowLocalMediaTarget, isFlowLocalMediaNode } from './local-media-target'
 import { PROCESSOR_PORTS } from './processor-contract'
 import { parseImageEditConfig, validateImageEditConfig } from '../image-edit'
 import { parseTtsConfig } from '../tts'
@@ -31,7 +32,12 @@ export function videoFlowAssetValid(portId: string, value: FlowAssetValue): bool
 }
 
 /** Video adapter: fixed prompt bundles/frames and ordered media references. */
-export function flowTargetContract(node: CanvasNode): { inputs: string[]; output: string } | null {
+export function flowTargetContract(node: CanvasNode): {
+  inputs: string[]
+  output: string
+  outputs?: Array<{ id: string; required: boolean }>
+} | null {
+  if (isFlowLocalMediaNode(node.type)) return flowLocalMediaTarget(node)
   if (node.type === 'processor' && node.contractVersion === 1)
     return { inputs: ['in-value'], output: 'out-value' }
   // C1：文本目标——确定性合并上游文本与节点正文，写作垂类的基础可调度节点。
@@ -840,6 +846,7 @@ export function codeFlowInputsValid(rawConfig: unknown, inputs: FlowInputValues[
 }
 
 export function flowTargetPorts(node: CanvasNode): PortDecl[] {
+  if (isFlowLocalMediaNode(node.type)) return flowLocalMediaTarget(node)?.ports ?? []
   if (node.type === 'processor') return [...PROCESSOR_PORTS.in, ...PROCESSOR_PORTS.out]
   if (node.type === 'text') return TEXT_FLOW_PORTS
   if (node.type === 'ai-process') return AI_PROCESS_FLOW_PORTS

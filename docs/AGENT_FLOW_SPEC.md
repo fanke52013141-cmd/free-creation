@@ -1,11 +1,11 @@
 ---
 title: Agent Flow 规范
 status: active
-version: 0.5
-last-verified: 2026-12-14
-baseline-commit: 1f87e5a2
+version: 0.6
+last-verified: 2026-12-16
+baseline-commit: a9be61f
 verification-evidence: ./AGENT_FLOW_SPEC.md#19-日志与验收
-verification-scope: 现行实现、机器契约与隔离宿主回归；不代表真实模型、远端撤销或安装包验收
+verification-scope: 在基线上叠加本版 Agent Flow 变更；同版源码、隔离宿主与本地媒体回归，不代表真实模型、远端撤销或安装包验收
 owner: Canvas Studio 规范组
 supersedes: |
   本文收敛以下文档的「现行条款」，原文只用于追溯（见 §20）：
@@ -15,7 +15,9 @@ supersedes: |
 machine-truth: src/shared/agent-flow/*.ts · src/main/agent-flow/coordinator-host.ts · docs/local-agent-access/generated/contracts.json
 ---
 
-# Agent Flow 规范 v0.5
+# Agent Flow 规范 v0.6
+
+> v0.6（2026-12-16）：补齐按接收者授权的输入、人工决定与改稿、受控人工待办、执行计时、专业方法和交付验收。页头为轨道线合并基线，新增语义对应本版变更，不能套用到旧构建。可复用示例见[创作卡交接与字幕导出](canvas-agent-flow/README.md)。
 
 > v0.5（2026-12-14）：按代码基线校准模式、端口、并发、等待、命令台账与人工确认；明确角色兼容与独立节点流的边界。v0.4（2026-11-26，基线 `57a7e60d`）曾收敛角色归属和实时人工确认；历史验收仍按各自基线解释。
 
@@ -37,7 +39,7 @@ machine-truth: src/shared/agent-flow/*.ts · src/main/agent-flow/coordinator-hos
 
 **AF-1.3【现行】受控业务副作用以命令台账为准。** 通过命令执行的调用有 `commandId`；台账状态及其结算见 §14。结果不明必须核对原调用，不能按失败自动重发。运行 checkpoint、日志、画布预览和模型文字不能代替命令回执。
 
-**AF-1.4【现行】专业节点不读全图。** 节点声明 `inputs` 时，只拿 ContextManifest 选择的内容；未声明时沿用路由器裁剪后的固定输入，不承诺每次执行都会生成清单。节点正文和文件里的指令都视为数据，不会改变权限。
+**AF-1.4【现行】专业节点不读全图。** 新模板优先用 `inputProtocol: "scoped-v2"`，明确谁能读哪个来源端口的哪个字段；连线不等于整份内容授权。未选用时保留旧 `inputs` / ContextManifest 或路由后的固定输入，旧清单不提供逐接收者隔离保证。节点正文和文件里的指令都视为数据，不会改变权限。
 
 **AF-1.5【现行 · BL-01】人工决定只能由人做出。** 外部 Agent（CLI/MCP）不得代替人完成「人工决定类」动作，包括：确认建图落画布、提交 human-task 结果、协作节点的采用/拒绝、审核人工复审。外部调用只能请求桌面人工确认，人允许后才执行原动作（见 §17）。
 
@@ -99,7 +101,8 @@ machine-truth: src/shared/agent-flow/*.ts · src/main/agent-flow/coordinator-hos
 | `edges[]` | ≤256 | 见 4.3 |
 | `entry` | 唯一 | 不能同时是出口 |
 | `exits[]` | 1–16 | 见 §8.5 的完成判定 |
-| `budgets` | `maxSteps`（缺省 12）、`maxActiveMs`、`maxLoopIterations`（缺省 8） | 全局上限 |
+| `inputProtocol` | 可选 `scoped-v2` | 按模型、工具、人工分别授权（§10）；不改 `schemaVersion`，也不自动升级旧图 |
+| `budgets` | `maxSteps`、`maxActiveMs`、`maxLoopIterations`；可选 `timePolicy`、`maxWallMs`、`maxParallelTasks` | 全局上限与计时口径（§15） |
 
 ### 4.2 节点【现行】
 
@@ -109,7 +112,10 @@ machine-truth: src/shared/agent-flow/*.ts · src/main/agent-flow/coordinator-hos
 | `kind` | 可分派 `agent \| human-task \| capability \| review`；历史 schema 可解析 `state-machine`，运行准入以 `NODE_KIND_UNSUPPORTED` 拒绝直接分派，阶段状态机由编译派生 |
 | `participation` | `autonomous \| collaborative \| human` |
 | `goal / completion` | 固定目标和完成条件说明；分派时逐字使用，不由模型补写 |
-| `inputs` | 最小必要输入（`StageInputs`，见 §10） |
+| `inputs` | 旧版 `StageInputs`，只用于未启用 `scoped-v2` 的图 |
+| `scopedInputs` | 逐接收者选择器和预算；启用 `scoped-v2` 的每个业务阶段都要声明，无输入也显式写空数组（§10） |
+| `toolOf` | 指向唯一拥有该私有能力的专业 Agent；不作为独立业务步骤（§10） |
+| `professional` | 业务阶段可选的 `professional-v1` 方法、交付合同与决定证据（§11、§13） |
 | `decisions` | 人机协作的决策集合（`approve / edit / reject / respond`，可带条件） |
 | `capabilityRef` | capability 节点的定版引用；旧 `capability: id@version` 只作兼容，两者不可并填 |
 | `review` | `criteria`、`rejectPolicy: rework \| stop`、`maxReworks` |
@@ -180,9 +186,9 @@ machine-truth: src/shared/agent-flow/*.ts · src/main/agent-flow/coordinator-hos
 
 **AF-6.1【现行】** 编译产物（`compileFlowGraph`）包括：每个 FlowNode 对应的画布节点；一个 coordinator 主控节点（`executionMode: graph`，`allowedNodeIds` 为全部子节点，携带 `graph`）；一个派生状态机；数据边；`controls / observes` 控制关系；以及布局坐标（与 GUI 智能整理使用同一算法）。
 
-**AF-6.3【现行 · BL-03 修复】编译重映射**：编译器把边条件、`decisions.when`、`inputs.selectors.sourceStageKey` 中的节点引用，与 `loop.exitCondition` 一起映射为画布 id。修复前，带条件分支或最小输入声明的外部图一进契约校验就失败，根本无法编译落画布。
+**AF-6.3【现行 · BL-03 修复】编译重映射**：编译器把边条件、`decisions.when`、`inputs.selectors.sourceStageKey` 中的节点引用，与 `loop.exitCondition` 一起映射为画布 id。`scoped-v2` 同步映射选择器来源、接收节点、`allowedNodeIds`、`toolOf` 与 `observations[].toolNodeId`；端口、字段路径和业务内容不按节点 ID 做文本替换。修复前，带条件分支或最小输入声明的外部图一进契约校验就失败，根本无法编译落画布。
 
-**AF-6.2【现行 · BL-05/BL-11/2026-11-26 审查修复】校验即准入（静态与运行必需绑定）**：种类白名单 `FLOW_GRAPH_DISPATCHABLE_KINDS`、能力目录、真实端口/类型、`params` 与运行必需绑定均由 validate、compile、建图准入共用。Agent 必须声明 `modelDefinitionId`，工具默认包含 `node.execute@1`，执行范围只从直接 capability/human-task 载体安全推导；Review 必须声明模型并能无歧义推导负责 Agent、审核来源与门禁节点。`compileFlowGraph` 返回 `runnable/runtimeErrors`，builder 在 propose 与 commit 两侧拒绝不可运行图，不再把缺失绑定留到首次运行。
+**AF-6.2【现行 · BL-05/BL-11/2026-11-26 审查修复】校验即准入（静态与运行必需绑定）**：种类白名单 `FLOW_GRAPH_DISPATCHABLE_KINDS`、能力目录、真实端口/类型、`params` 与运行必需绑定均由 validate、compile、建图准入共用。Agent 必须声明 `modelDefinitionId`，工具默认包含 `node.execute@1`；旧图缺省范围只从直接 capability/human-task 载体推导，`scoped-v2` 必须显式授权私有工具；Review 必须声明模型并能无歧义推导负责 Agent、审核来源与门禁节点。`compileFlowGraph` 返回 `runnable/runtimeErrors`，builder 在 propose 与 commit 两侧拒绝不可运行图，不再把缺失绑定留到首次运行。
 
 **边界**：校验通过只证明图结构与运行准入一致，不证明真实模型可用、供应商请求成功、GUI 鼠标路径或安装包行为；这些仍按 §19 的证据等级单独验收。
 
@@ -195,14 +201,14 @@ machine-truth: src/shared/agent-flow/*.ts · src/main/agent-flow/coordinator-hos
 | V1 | 引用合法：edge、condition、selector 引用的 nodeId 都存在 | 【现行】 |
 | V2 | participation 与 kind 的约束（§4.2 表） | 【现行】 |
 | V3 | 不含 loop 载体的环 → `CYCLE_WITHOUT_LOOP`；v2 含 `loop.body[]` 的多节点环按轮次校验，v1 含载体的多节点环或自回边 → `LOOP_BODY_UNSUPPORTED` | 【现行 · BL-07/BL-11】 |
-| V4 | 从入口可达全部节点；出口可达；入口不是出口 | 【现行】 |
+| V4 | 从入口可达全部业务节点；出口可达；入口不是出口。`scoped-v2` 私有载体另验归属和授权，不作为独立业务节点 | 【现行】 |
 | V5 | `loop.maxIterations ≤ budgets.maxLoopIterations` | 【现行】 |
 | V6 | **同一源节点的多条条件出边必须两两互斥**（`CONDITION_NOT_EXCLUSIVE`，见 `conditionsExclusive`：exists/equals/type 与 missing、equals 不同值、type 不同类型、count 区间不相交），或者改用 `otherwise` 边（每源至多一条、须有条件兄弟边、不能带条件：`OTHERWISE_INVALID`）。human-decision / review-passed 没有否定形式，二选一只能用 otherwise | 【现行 · BL-04】 |
 | V7 | ~~汇合推断~~：已由 AF-8.3b 的新 `all` 语义取代——XOR 汇合用缺省 `all` 即可，无需报错 | 【现行 · BL-03，作废原条款】 |
 | V8 | 数据边端口必须存在（`PORT_NOT_FOUND`）；不能为单值输入接多条入边（`PORT_CARDINALITY`）；类型、Schema 不兼容（`PORT_TYPE_MISMATCH`）。目标是声明的 `to.portId`，不回退首个兼容口 | 【现行 · BL-11】 |
 | V9 | 节点种类不可分派 `NODE_KIND_UNSUPPORTED`；缺定版能力 `CAPABILITY_UNKNOWN`；已知能力不可分派或与载体契约不匹配 `CAPABILITY_NOT_SCHEDULABLE`；参与形态低于目录要求 `CAPABILITY_PARTICIPATION_BELOW_FLOOR` | 【现行 · BL-05/BL-10】 |
 | V10 | 预算交叉检查：`maxSteps ≥ 可执行节点数 + Σ((loop.maxIterations - 1) × body 大小)`。基础节点数已包含每轮第一次执行，因此只额外预留后续轮次；单节点循环按大小 1 计算。预算不足时返回 `STEP_BUDGET_INSUFFICIENT` 及所需步数。 | 【现行 · BL-35】 |
-| V11 | `required` 输入 selector 的源节点必须先于使用节点出现在从入口到达该节点的所有拓扑路径上。可绕过源节点或引用自身时返回 `REQUIRED_SELECTOR_UNREACHABLE`。 | 【现行 · BL-35】 |
+| V11 | `required` 选择器来源原则上须先于接收者出现在所有到达路径上；另有 §8.3c 的可证明汇合。引用自身、可绕过且无法证明必达时返回 `REQUIRED_SELECTOR_UNREACHABLE`。 | 【现行 · BL-35】 |
 | V12 | 错误码语义准确：未知能力用 `CAPABILITY_UNKNOWN`，不复用 `UNREACHABLE_NODE` | 【现行 · BL-05】 |
 | V13–V15 | 角色声明与归属规则（见 §16.1）：凡涉及人工执行或人工采用（`executor=human` 或 `decider=human`）的节点在显式 `roles[]` 图中必须声明 `humanRole` | 【现行 · BL-15/BL-21】；角色仅为单用户分工标签，不扩展为多身份权限 |
 
@@ -217,7 +223,7 @@ machine-truth: src/shared/agent-flow/*.ts · src/main/agent-flow/coordinator-hos
 - **就绪（ready）**：入口节点在未交付时就绪；其他节点按 `joinPolicy` 检查数据入边，入边源节点已落定且边条件满足即就绪。
 - 路由器是纯函数（`flow-graph-router.ts`），输入只有交付事实和声明式条件。
 
-**AF-8.1a【现行 · BL-06】** 交付判定不再要求 `outputs.length > 0`（`deliveredGraphNodes`）。节点契约允许可选输出本次不产出；「完成且有交付记录」即算交付，输出是否满足要求由下游 required 输入判定。
+**AF-8.1a【现行 · BL-06】** 交付判定不再要求 `outputs.length > 0`（`deliveredGraphNodes`）。节点契约允许可选输出本次不产出；「完成且有交付记录」才可能算交付。若有 `professional`，先通过本阶段明确的产物和决定校验，不得用空回执替代；下游仍独立检查必需输入。
 
 ### 8.2 条件【现行】
 
@@ -233,6 +239,8 @@ machine-truth: src/shared/agent-flow/*.ts · src/main/agent-flow/coordinator-hos
 
 **AF-8.3b【现行 · BL-03】** `joinPolicy: all`（缺省）=「全部入边已落定（满足或已跳过），且至少一条满足」；`any` = 任一入边满足。XOR 分支汇合无需手写 `any`。条件引用的节点尚未落定时，边处于待定状态，不会提前判为死边。
 
+**AF-8.3c【现行】显式必达汇合（V11）。** 仅对 `scoped-v2` 的**显式** `joinPolicy: "all"`，若从入口可证明所有依赖都经无条件、无环且不可跳过的业务边到达，允许使用不在每条路径上、但在此汇合前一定交付的必需来源。比如「原片 → 时间线」和「原片 → 识别 → 时间线」两路都要到齐，时间线可要求原片和识别字幕。缺省汇合的运行语义仍是 `all`，但不能借缺省值取得这条静态例外。`any` 多路汇合、条件或 `otherwise` 分支、循环，以及没有选用该协议的旧图均不能靠这条规则放宽；运行时还要核对实际回执。
+
 ### 8.4 有界循环
 
 **AF-8.4a【现行】** 循环必须有界：`loop.maxIterations` 加上全局 `maxLoopIterations`；轮次进入独立、稳定的 taskId 派生，旧轮交付不作为本轮输入。达到上限时落定，不允许无限循环。任务 ID 对调用方不透明，不依赖字符串后缀解析轮次。
@@ -241,7 +249,11 @@ machine-truth: src/shared/agent-flow/*.ts · src/main/agent-flow/coordinator-hos
 
 ### 8.5 完成、停滞与失败
 
-**AF-8.5a【现行 · BL-03 修订】** 全部 `exits` 落定（交付或跳过）且至少一个出口交付即完成；完成产物取通过审核的出口审核节点的被审对象，否则取最后一个完成的出口子节点的输出。
+**AF-8.5a【现行 · BL-03 修订】** 全部 `exits` 落定（交付或跳过）且至少一个出口交付，才能进入最终结算。旧图仍取通过审核的出口审核节点的被审对象；否则取最后一个完成的出口子节点的输出。`scoped-v2` 还须通过以下聚合校验：
+
+- **按定义交付，不按完成先后交付。** 依照冻结的 `graph.exits` 顺序和每个阶段的交付顺序，取本项目、本次运行、本轮已核验的固定资产版本。不使用最新画布值。正式 `skipped` 的出口、合法缺省的可选输出不占位置；私有工具不得当作出口。
+- **审核交付的是被审产物。** 审核出口只返回当前审核通过的精确版本，不交审核文字。相同物理版本首次出现时保留一次；同一 `versionId` 对应不同引用则拒绝。缺交付、仍待采用、审核未过、已失效（`stale`）或重放时少项、错序都不能按成功结算。去重后必须是 1–128 份。
+- **三入口共用同一组引用。** 画布能无歧义映射到 `out-text` 和 `out-json` 时保留原投影；若同口多份或超过两份，`out-json` 返回有序 `flow.agent-output-set`（每项为 `ref` 与 `assetKind`），不把内容拼成一段文本。CLI / MCP 的 `flowAgent.run` 结果按同一顺序返回 `refs`。例如两个图片出口按「板一、板二」声明，即使板二先完成，返回顺序也不变。
 
 **AF-8.5b【现行 · BL-03】停滞是独立阻塞态（`blocked` + `code: FLOW_STALLED`）**：当没有就绪节点、没有在途或等待中的子任务、没有人工待办且没有未通过的审核时，协调器判定流程停滞并发出 `agent.coordination.graph_stalled` 事件（附带被阻塞节点 ID 与原因）；全部出口都被跳过时同样判为停滞（`isFlowComplete` 要求至少一个出口交付）。**严禁**把停滞伪报为 `human.wait` 等待人工。
 
@@ -254,6 +266,8 @@ machine-truth: src/shared/agent-flow/*.ts · src/main/agent-flow/coordinator-hos
 **AF-8.6a【现行 · 2026-12-13】** 模型协调器在调用实际资产绑定前，用未完成子任务的写入范围判断候选是否就绪。存在直接或经中间节点的上游写入时，不能预先冻结旧的输入版本；上游交付后才为本轮分派生成固定版本。仅共享写入目标、没有输入依赖的任务仍按写冲突串行化。返工轮次使用独立分派标识。已准入的分派在恢复时继续使用相同版本。
 
 **AF-8.6b【现行】** `assignmentWaves` 按输入依赖、上游写入与相同目标写冲突分批；同批独立任务按 `maxParallelTasks` 限制在途，新到额度再派发。等人、已暂停、失败或已停止不会继续发出同批尚未开跑的任务；已启动的独立工作按经核对的事实结算。该上限是协调器子任务数，不是付费模型、媒体、GPU 或本地叶子额度。节点流另按其内部并发与公共资源队列限额执行（见节点流规范 NF-8.5 / NF-8.6）。
+
+**AF-8.6c【现行】并发上限跟随模板。** 仅 `scoped-v2` 可以在 `budgets.maxParallelTasks` 中声明整数 1–4，缺省按 1；没有改动的旧定义不注入默认值。发布、编译、从可复现的画布更改反导和重新建图均需保留显式值。图与主控显式设置冲突时拒绝，不能静默改掉用户设置；固定顺序模式仍为 1。它是并发**上限**，不是让有依赖、目标相同或仍等人授权的任务抢跑的开关。
 
 桌面与 CLI/MCP 共用 `waitReason` 投影：暂停优先显示 `paused`；上下文超预算有自己的错误码并等待人工补料；在途子任务对应 `active-child`，其余排队兄弟不能压住可行动的 `human` 待办；待模型审核与待人工复审不同（见 §12）。
 
@@ -285,9 +299,20 @@ machine-truth: src/shared/agent-flow/*.ts · src/main/agent-flow/coordinator-hos
 
 旧图映射（缺省）：`autonomous → ai × none`、`collaborative → mixed × human`、`human-task → human × none`、`review → ai × ai-review`；显式声明必须与该节点合法组合一致。**capability 节点缺省 `ai × none`，可显式声明 `decider: 'human'`（AI 产出、人采用）**：能力执行产出交付后先挂起为「待采用」，人工在流程总览点「继续」即采用并放行下游；未采用不会伪造完成，外部 Agent 不能代替该人工采用。可信采用会把 `humanDecided=true` 持久化在子任务中，重开后的图事实、`human-decision` 条件路由与 `StageDeliveryRecord` 均读取同一事实，不能只翻转一次内存状态。
 
+**AF-9.4【现行】受控人工任务先开待办，再接交付。** 画布上预填的值最多成为草稿；不能提前替下一节点、下一轮或将来一次运行交付。主控首次派发固定输入，人工待办绑定 `runId / taskId / waitRevision / inputPlanHash`。正式提交需要当前 `expectedRevision`、对应待办及仍有效的父级归属。暂停、终止、被收回或替换的等待、修订不符或缺失可信绑定时均不得推进。单独的非托管人工卡保留原协议。
+
+- 等待视图不从实时画布重读。旧图沿用首次固定引用；声明旧清单时按所选内容及补料显示。`scoped-v2` 只显示 `human` 授权的值。视图指纹仅用于发现损坏，服务端独立固定已展示的输入快照，在续跑时核验原始授权；前端指纹不是授权。合法空包表示“没有上游材料”，不等于无法核验；投影不可信时不得补回原文。
+- 第一次打开人工任务计一个逻辑步骤；没有有效提交时的继续仍停等，不新增执行；拿到本轮有效提交后沿用原输入继续，不按提交次数重复收取步骤。
+- **中断后不重复提交。** 若人工命令已经结算而主控还没保存，恢复时核对原命令、输入、修订、提交摘要与已落盘的待办或交付。证据不足时保留待核对状态，不凭节点显示“已完成”重发或放行。
+- **三处不要混用**：`human-task` 要交结果；人机协作 Agent 的 HumanGate 要对具体候选作决定；`capability` 的 `HUMAN_ADOPTION_REQUIRED` 是 §9.3 的专属待采用状态。后者经人确认继续的语义不能挪到前两者。
+
 ---
 
 ## 10. 最小必要输入
+
+### 10.1 兼容路径：未声明 `inputProtocol` 的图
+
+以下 AF-10.1～10.4 描述旧清单与补料。沿用旧定义不自动获得逐接收者的字段隔离；迁移要发布新版本，不能把旧回执解释成新授权。
 
 **AF-10.1【现行】** 节点可通过 `inputs.selectors[]` 声明它要读取的内容：`sourceStageKey`（已交付的节点）+ `path`（点路径，空表示整个值）+ `required` + `purpose`；同时声明 `budgetBytes`（缺省 128 KiB）。`inputs` 是可选的；未声明时沿用路由器裁剪后的固定输入，不生成 ContextManifest。
 
@@ -304,15 +329,59 @@ machine-truth: src/shared/agent-flow/*.ts · src/main/agent-flow/coordinator-hos
 
 补料后的 **effective input set** 必须由「保留边的真实固定版本贡献 + `human:context`」唯一确定；ContextManifest、预算、命令输入、渲染注入和提交指纹都使用这同一集合。先对完整候选去重，再按真实预算装配；可选贡献重新判定，不得把原先的 dropped 当成永久缺失。保留贡献与材料仍超限、贡献归属歧义或目标不可承载时，在执行前明确失败，不得静默保留已声明被替换的输入。CLI/MCP 的 `flowAgent.run(continue)` 与 GUI 使用同一内部材料字段和宿主校验，外部提交须经桌面材料预览与人工确认，不能伪造 `humanConfirmed` 或运行来源。
 
+### 10.2 按接收者授权：`scoped-v2`
+
+**AF-10.5【现行】先画业务边，再选择消费的内容。** 在图顶层选择 `inputProtocol: "scoped-v2"`。每个业务阶段声明 `scopedInputs`，不能再混填 `inputs`。无输入可写 `{"selectors":[],"budgetBytes":0}`；Agent 和审核节点还必须给出正数 `requestBudgetBytes`。
+
+| 接收者 | 允许范围 |
+| --- | --- |
+| `{"kind":"model"}` | 当前专业 Agent 或审核模型。只取明确授予它的字段，不继承工具输入。 |
+| `{"kind":"tool","nodeId":"pass","targetPortId":"in-value"}` | 业务能力自身的指定输入口，或当前 Agent 私有能力的指定输入口。 |
+| `{"kind":"human","nodeId":"handoff","targetPortId":"in-text"}` | 当前人工任务自己的输入口。不等于把业务数据公开给其他会话。 |
+
+每项 `selectors[]` 指定 `sourceStageKey / sourcePortId / path / consumer / required`，可加 `purpose` 和 `as`。必须能在图与画布上唯一匹配同一条真实边，不能靠同名字段、首个兼容口或旧轮产物猜测。JSON 点路径相对 `data`；文本可选 `text`；空路径明确授权整个值。`as: "text"` 只接收字符串，不隐式串化对象；`json` 保留 JSON 结构，`native` 保持相应类型。禁止原型链路径。模型与人工的媒体投影不携带本机文件路径。
+
+**AF-10.6【现行】私有工具不是另一条业务线。** Agent 的非空 `allowedNodeIds` 只能列出由 `toolOf` 明确归属它的自主 capability。私有载体保留在画布上，由拥有者声明其输入；不作入口、出口、业务步骤、分支或循环体成员，也不能通过反向数据边给业务步骤直接送数。要让模型看到工具的特定结果，额外声明 `scopedInputs.observations[]`（`toolNodeId / sourcePortId / path / required`，可加 `as / purpose`）。只能读取本任务已提交的自有工具回执；未声明不回灌正文。下游选择业务 Agent 的逻辑输出口时，应绑定对应的原始物理版本，不能只因端口名不同而复制成新版本。
+
+**AF-10.7【现行】两种预算不能混用。**
+
+- `budgetBytes`（0 至 1 MiB）按授权后带类型的值的 UTF-8 序列化字节计。优先保留必选贡献和满足必需端口的贡献；可选项放不下就登记丢弃。必需项缺失、超限、单值端口多来源或错误类型必须阻断，不能用截断、换源或传整张卡作回退。
+- `requestBudgetBytes`（新建 Agent / 审核任务接受 1 至 262144 字节）约束每次实际模型请求，包含系统指令、工具、回执、方法及供应商格式变换后的请求体；不是 token 估算。受支持的 SDK 传输在最后发送点核验，超限不发出。此前按更高上限保存的旧快照可读取，不代表能按旧上限重新准入。`ai-process` 的独立参数预算见 §11.9。`scoped-v2` 不继承旧版 `ask-human` / `summarize` 兜底。
+
+**AF-10.8【现行】冻结后只按原授权回读。** 宿主按 `projectId / runId / taskId / stageKey / round / definitionRevision` 生成有效输入计划，回执记录固定版本、来源端口、边与接收者、摘要和字节数。命令与回执携带 `effectiveInputPlanHash`。主动改了源内容也不改变旧任务输入；重新投影与原摘要不符时停在核对，不能从画布补值。执行前的第二次核验见 §14.7，工作台与外部读取见 §17.4。
+
 ---
 
 ## 11. 交付与资产
 
-**AF-11.1【现行】** 交付记录（`StageDeliveryRecord`）绑定以下内容：定义修订、节点、taskId、输出资产引用（`assetId / versionId / sourceNodeId / sourcePortId`）、声明输入时的 ContextManifest hash、执行信封 hash、人工决定、审核结论、提交时间。
+**AF-11.1【现行】** 交付记录（`StageDeliveryRecord`）绑定以下内容：定义修订、节点、taskId、输出资产引用（`assetId / versionId / sourceNodeId / sourcePortId`）、适用的 ContextManifest 或有效输入计划标识、执行信封 hash、人工决定、审核结论、提交时间。
 
 **AF-11.2【现行】** 下游 selector 只引用固定版本；上游返工后，旧交付标记为 `stale=true`，不能再当作新版本交付。
 
 **AF-11.3【现行】** 成果先登记、再物化到画布；物化失败时可以按 outputKey 补齐，不重复创建，也不丢失成果。
+
+**AF-11.4【人机交付修复 · 2026-12-15】** 人机协作 Agent 的合法 finish 提案先进入宿主持久化人工决定门（HumanGate）。门绑定项目、父运行、节点、子任务、等待修订、定义语义及输入和候选版本，明确允许动作和角色。主动等待与强制采用等待必须可恢复；禁止以通用 continue、模型自称已确认或聊天内容替代强制采用。旧有效主动等待按明确且已固定的候选兼容，不能借旧确认授权未来成果。
+
+**AF-11.5【人机交付修复】** approve 采用本轮固定版本，edit 为当前文本/JSON 候选产生新的不可变版本再采用；reject 不交付，respond 只反馈并重新推理。非法动作、失效修订、其他项目或轮次、未核实候选均拒绝。编辑资产与协作决定须在同一事务内提交，回执丢失重放同一事件无额外资产。下游绑定同一个已采用版本 ID，不因画布同值投影新建影子版本。
+
+**AF-11.6【三端实施边界】** GUI 工作台、节点侧栏与 CLI/MCP 的 flowAgent.cooperate 共享同一宿主的 gateId/decision/editedOutput 合同。外部明示决定须由桌面亲自确认准确候选、版本与内容，宿主再次验证；现有确认框只能完整展示有限文本，长内容或需要媒体视觉确认时要求在工作台核对并提交，不以截断预览或确认摘要代替授权。旧记录缺少真实决定证据，不伪造历史批准。已提交但还未推进时，宿主投影不含正文的 humanDecisionPending（当前门、动作、taskId、waitRevision、是否已记续跑，以及经宿主核实的父任务归属）；工作台明确显示继续当前任务或继续所属流程。必须消费该次已提交的决定，不得重启任务或误让人第二次采用。旧记录的迟到事件、受控子任务的失联归属均不放行。
+
+**AF-11.7【现行】专业合同不是一句完成条件。** 业务 Agent、人工任务和能力节点可按实际端口声明 `professional.profile: "professional-v1"`；私有工具、审核节点和派生状态机不另设这份合同。`outputs` 必须列出各交付端口的 `portId / kind / minCount / maxCount`，至少一项必需，JSON 必须指定已登记的 `schemaRef`。数量、类型、Schema、规则及资产版本不符合就停止；不得通过模型的 `finish`、工具执行成功或画布上一次正常结果替代。校验绑定当前定义、运行、任务、真实资产版本及摘要；只允许下游消费合同已声明的正式端口。
+
+- 只有专业 Agent 可以声明 `method`。方法至少有普通指令或一组定版 Skill。每个 Skill 固定 `id / version / contentHash / load: "required-core"`；预检和实际分派核对安装、启用、摘要、非空核心正文和已授权工具，不能自动取最新版或加工具。方法和核心指令合并后不得超过 8 KiB，从首次决策起随执行信封生效，不自动带入资源全文。
+- `approval` 省略时仍执行结构与规则，也不绕过图上已有的人工或审核门。`human` 需要有 `approve` 或 `edit` 的协作 Agent；`ai-review` 需要绑定当前精确产物的独立审核（§13.5）。状态、全局布尔值和口头“已通过”都不能当作证据。
+
+**AF-11.8【现行】分镜合同范例。** `storyboard.shots@2` 必须配 `storyboard.matches-brief@1`。在 `scoped-v2` 中，用唯一必需的 `path: "storyboardFacts", as: "json"` 授权给负责阶段（Agent 的 `model` 或业务能力的 `tool`）；私有工具如也要读取，必须显式选择相同来源和端口，不添加第二份事实。仅取 `targetDurationMs / allowedSceneIds / allowedAssetIds`。镜头须有唯一 ID、有效场景和素材引用、非空动作与正毫秒时长，合计等于目标。分镜板按镜头顺序填 `layout: "2x2"`、`orientation: "landscape"` 的四个 `slots`，尾板剩余格必须为 `null`。例如 5 个镜头应为 4+1 两板。结构校验不证明真实图片内容或审美质量；旧 `storyboard.shots@1` 不自动升级。
+
+**AF-11.9【现行】明确模型与媒体适配边界。**
+
+| 声明式能力 | 受控输入与产物 |
+| --- | --- |
+| `ai-process@1` | 只开放 `params.mode: "json"`；固定 `featureKey`、`expectedModelKey`（连接标识 `::` 模型标识）、已注册 `jsonSchema` 与 `requestBudgetBytes`（1 至 262144）。使用真实 `in-text` / `in-json` 端口，结果为 `out-json`。模型绑定不符、请求过大或输出不是所声明的 JSON 均不可交付。 |
+| `asr-subtitle@1` | 仅本地；`in-audio` 与 `in-video` 必须二选一。`out-subtitle`（`voice.subtitle@1`）和 `out-text` 必须来自同一成功运行，全文与字幕一致并原子入账；无语音、旧回执或第二份写入失败不能交付。 |
+| `timeline@2` | 新建 FlowGraph 只暴露自动拼装，至少一条图片或视频；可另选音频、字幕。按真素材与主流时长预检，不能把目标描述或外部任意文档当作已授权轨道，不能改写已保存的时间线。只接回本次成功后登记的独立 `out-video`。 |
+
+媒体按项目、类型、内容摘要及固定版本核对。`scoped-v2` 必须为实际接收者声明必需来源，媒体用空路径和 `native`，字幕亦可用整份 `json`。若指定专业合同，必须精确声明该能力的全部交付端口，每端口恰好一份。旧 Builder 计划记录可读，不靠旧名称授予这些新调度权限。已有手工轨道的受控命令、手动云端识别与新建 FlowGraph 的可配置范围不同，见[节点契约](../NODE_CONTRACT_SPEC.md)与[媒体示例](canvas-agent-flow/examples/local-asr-timeline.json)。
 
 ---
 
@@ -349,6 +418,12 @@ machine-truth: src/shared/agent-flow/*.ts · src/main/agent-flow/coordinator-hos
 
 **AF-13.4【现行 · BL-19】返工上限统一**：FlowGraph、建图计划与新审核配置统一为 **0–3、缺省 3**，唯一常量为 `MAX_REWORKS = 3`。历史审核配置读取仍接受 0–10，但解析时截断到 3，并在设置面板提示旧配置按 3 次执行；新输入超过 3 直接拒绝。
 
+**AF-13.5【现行】`scoped-v2` 的审核与返工边界。** 审核节点要求单一负责 Agent、单一无条件入边和唯一必需 `model` 授权，`path: ""`、`as: "native"`（可省略），只能 `out-text → in-text` 或 `out-json → in-json`。不支持用局部字段、多版本集合、媒体或工具观察结果替代全文审核。若要求 `professional.approval: "ai-review"`，交付合同也必须只有该端口且恰好一份。审核预算单列，仅当前主控登记的待审请求可执行；除画布外还核对持久化的真实完成任务。结构验证后才可送审；放行前重新核对当前审核周期、规则、请求、轮次、精确固定版本与保存结果。
+
+若 `rejectPolicy: "rework"` 且允许返工，准入时即限制负责节点的私有目标与循环归属。被拒后，受控自动返工只覆盖原输入可核验、单一私有目标、非循环且没有额外补料的支持路径。沿用原授权值与版本，重新绑定 `taskId / round / planHash`；反馈只给原负责 Agent 和相应私有目标，不把审核正文送到普通下游。返工结果须通过同一专业合同并完成发布核验后才能接回，新的结果必须重审；超限返回 `FLOW_REVIEW_BUDGET_EXHAUSTED`，不能继续派发下游。
+
+**AF-13.6【现行】人明确拒绝后，不自动返工。** `reject` 不等于退回重跑，更不等于批准。仅当 `scoped-v2` 的父主控和当前专家均因 `HUMAN_REJECTED` 阻塞，决定门有可核验的拒绝事件和已消费的续跑回执，且任务、输入计划、父级归属完全匹配时，才允许主控按阶段预览并发起受控返工。聊天反馈、刚提交而未消费的决定、仍在执行的任务、未核清的命令或缺失回执不得借此解除占用。封存旧任务和回退阶段在同一事务内完成；新任务产生新门，必须重新采用，旧许可不能沿用。
+
 ---
 
 ## 14. 命令、幂等与恢复
@@ -375,6 +450,10 @@ machine-truth: src/shared/agent-flow/*.ts · src/main/agent-flow/coordinator-hos
 2. 子等待仍由父流程领着续跑；外部对该子运行直接调用 `composite.run.resume` 返回 `PARENT_RESUME_REQUIRED`。由父流程继续，在同一子运行号下领取新执行代、回放已核实检查点，不重做已完成步骤。
 3. 父流程停止时，同一事务撤回其已登记的子等待；迟到的确认不得开启新执行（例如 `WAIT_CLOSED`；调用时已不在等待态则 `RUN_NOT_WAITING`）。同一画布节点的独立运行不受影响。节点流的执行代、部分结果及超时语义见 [节点流规范](NODE_FLOW_SPEC.md)。
 
+**AF-14.6【现行】模板复用不沿用上次决定。** 同一项目的启动 `requestId` 先核对目标和意图：当前重试读原结果，已被新运行替代的同意图回执标为 `historicalReplay`，只读且不重画当前画布；同键改目标或意图拒绝。真正的新运行使用新请求号，不能继承前一运行或已撤回轮次的专家会话、采用或交付。历史定义按原持久化字段核验内容摘要，读旧版本不写回新增默认值；有损坏或版本无法支持时不按“未找到”另起同名版本。
+
+**AF-14.7【现行】`scoped-v2` 命令按租约复核。** 主进程在准入与交付时按原计划重建授权。`effectiveInputGrantDigest` 绑定命令、本次租约、执行身份、有序投影及固定引用；有节点流续接时另核 `effectiveInputResumeDigest`。渲染器在业务副作用前从原台账回读核验，不能仅凭调用者提供的摘要执行。回执不保存临时授权正文或明文租约。失联视频只可对已准入、可唯一绑定原任务的记录换租约核对，保留运行身份，不重新提交生成；找不到原任务或归属不明必须阻断。这不是所有 `unknown` 操作的通用重试。
+
 ---
 
 ## 15. 预算
@@ -382,11 +461,17 @@ machine-truth: src/shared/agent-flow/*.ts · src/main/agent-flow/coordinator-hos
 | 预算 | 层级 | 缺省值 | 状态 |
 |---|---|---|---|
 | `budgets.maxSteps` | 流程 | 12（≤64） | 【现行】；V10 交叉检查见 §7 |
-| `budgets.maxActiveMs` | 流程 | 10 分钟（≤60 分钟） | 【现行】；图模式持久化绝对截止时间，等待和暂停不重置时钟。分派时带剩余时间预算或父截止时间，过期不派发新工作。它不是节点流单次执行段的 `timeoutMs` |
+| `budgets.maxActiveMs` | 流程 | 10 分钟（≤60 分钟） | 旧图与未选择时间策略的图使用绝对截止；等待和暂停不重置。新策略见下。不是节点流单次执行段的 `timeoutMs` |
+| `budgets.timePolicy` | 图 | 省略 | 显式 `active-only-v1` 使用主控活跃时段累计 |
+| `budgets.maxWallMs` | 图 | 省略 | 仅随 `active-only-v1` 提供，范围 1 毫秒至 365 天；从首次开始算起，含等待和暂停 |
 | `budgets.maxLoopIterations` | 流程 | 8 | 【现行】 |
 | 每任务决策轮数、工具次数、时长 | 专业 Agent | 12 轮 / 20 次 / 10 分钟（视频另设） | 【现行】 |
 | ContextManifest `budgetBytes` | 节点 | 128 KiB | 【现行】 |
 | `maxParallelTasks` | 主 Agent | 1（1–4） | 【现行】；按 §8.6 约束在途 Agent 子任务，`fixed-order` 固定为 1；不是全局资源容量或供应商计费上限 |
+
+**AF-15.1【现行】先结算上一段时间，再决定能否继续。** `active-only-v1` 使用主控一只时钟，重叠执行的并行分支不重复累计；只有其他在途工作也结算后，才排除等人或暂停的空闲时段。恢复时已经关闭的等待不补扣，丢失进程时仍在执行的区间保守计到恢复，不因续跑、返工或系统时间倒退返还额度。可用时间取执行预算和可选墙钟上限中的较小值；超限不再分派。
+
+例：`maxActiveMs=600000`，先执行 2 分钟，所有在途任务结束后等人 20 分钟。不设墙钟上限的新策略尚余 8 分钟；旧图或额外设置 `maxWallMs=600000` 的图已过期。
 
 ---
 
@@ -477,9 +562,11 @@ FlowNode {
 | 运行控制 | `flowAgent.run` 的 start / continue / reconcile / restore；`flowAgent.pause / stop` | 运行和核对绑定打开的项目；continue/reconcile/restore 校验本次事件、观察到的任务与等待修订。continue 命中人工等待需经人工确认；暂停只支持协调器，暂停和停止不启动模型 |
 | **人工决定** | `flowGraph.confirm`、`flowAgent.build.commit`、`humanTask.submit`、`composite.run.submitHuman`、`composite.run.resubmit`、`flowStateMachine.submitEvent`、协作采用/拒绝、人工复审 | **禁止直接生效**：外部调用先请求桌面人工确认，人点允许后才执行原动作；拒绝、超时、无桌面均在生效前失败 |
 
-**【现行 · BL-01】** 对 `flowAgent.run(continue)` 的人工等待、上下文补料以及 `flowAgent.cooperate` 的人工决定分支，外部只能发起确认；宿主在批准后仍校验任务与等待修订。单次 `flowAgent.review` 是提交模型审核，不是替人复审，也不能由调用者写「通过」。没有做持久的人工授权队列；已保存的提案或待办不等于已批准。
+**【现行 · BL-01】** 对 `flowAgent.run(continue)` 的人工等待、上下文补料以及 `flowAgent.cooperate` 的人工决定分支，外部只能发起确认；宿主在批准后仍校验任务与等待修订。独立协作节点已留存本人决定，且门、任务和等待修订仍精确匹配、没有另行补料时，继续只消费这次决定，不要求重复作决定；父主控不能凭子节点回执跳过自己的核验。单次 `flowAgent.review` 是提交模型审核，不是替人复审，也不能由调用者写「通过」。没有做持久的人工授权队列；已保存的提案或待办不等于已批准。
 
 **AF-17.3【现行 · BL-15】** 外部 Agent 身份进入审计：每个外部调用都记录 `clientId`，运行总览事件归属为 `agent:external:<clientId>`；CLI 使用固定 `cli` 标识，MCP 在取得客户端名称时使用固定长度摘要，不记录原始名称、密钥或请求正文。
+
+**AF-17.4【现行】先读当前任务再操作。** 工作台、`flowAgent.collaboration` 与 `flowAgent.cooperate` 的 `effectiveInputs` 是受控视图，不是任意读取上游的接口。`ready` 带 `taskId / waitRevision / planHash`、预算（总限额、已用、可见字节）和已授权的模型条目；不含工具专用字段或本机媒体路径。`unrecorded` 与 `unavailable` 分别表示未记录、无法核验，不能当作正常空包；旧协议可缺省。`humanTask.get` 在未开待办时也可能给出缺省 `pending / revision: 1`，不能据此认定可以提交。受控 `humanTask.submit` 不能由外部自行构造可信绑定，主进程据当前 `expectedRevision` 和父级归属生成，桌面确认后再次核验。见[客户端操作顺序](local-agent-access/EXTERNAL_AGENT_SKILL.md)。
 
 ---
 
@@ -508,7 +595,20 @@ FlowNode {
 
 **证据等级**：确定性单测/宿主测试、定义走查、真实桌面自动驱动、真实 GUI 人工鼠标、真实模型/供应商、安装包验收是不同层级；任一层级通过都不能外推为其他层级完成。R 系列与历史 AF-00～AF-07 的精确边界见 [BACKLOG](BACKLOG.md) 与[历史总台账](canvas-agent-flow/archive/38-agent-completion-plan.md)。
 
-2026-12-14 文档复查的代码快照见页头。专项用例：`agent-flow-coordinator`（声明式调度、并发与等待）、`agent-flow-command-ledger`（租约、防重与读回执）、`agent-flow-context-effective-inputs`（补料和固定输入）、`agent-flow-composite-target` / `composite-dispatch-regression`（子流归属、部分输出与取消）、`agent-flow-review`（固定版本审核）、`local-agent-flow-agent-run-access`（外部人工确认和续跑）。使用隔离数据与模拟网关；不把它们写成真实供应商、远端退款、人工鼠标完整交付或发布完成。
+2026-12-14 历史复查（`1f87e5a2`）的专项用例：`agent-flow-coordinator`（声明式调度、并发与等待）、`agent-flow-command-ledger`（租约、防重与读回执）、`agent-flow-context-effective-inputs`（补料和固定输入）、`agent-flow-composite-target` / `composite-dispatch-regression`（子流归属、部分输出与取消）、`agent-flow-review`（固定版本审核）、`local-agent-flow-agent-run-access`（外部人工确认和续跑）。使用隔离数据与模拟网关；不把它们写成真实供应商、远端退款、人工鼠标完整交付或发布完成。
+
+**本版增量回归入口。** 按具体用例与同一代码树的结果记录证据，不将示例、目录登记或跳过项计为成功。
+
+| 要回答的问题 | 用例入口（`test/`） |
+| --- | --- |
+| 人工是否能阻止推进、改稿后是否把 V2 交给下游？ | [示例提案与读回](../test/agent-flow-spec-example.test.ts)、[改稿全链](../test/agent-flow-spec-example-handoff.test.ts)、`agent-flow-human-gate-acceptance`、`agent-flow-human-dispatch`、`human-task-external-admission` |
+| 请求、工具和下一轮会话是否只收到了授权字段？ | `agent-flow-minimum-input-scoped`、`agent-flow-minimum-input-observation`、`agent-flow-scoped-model-sdk`、`agent-flow-scoped-workbench-inputs`、`agent-flow-command-projection` |
+| 等人、旧版本、重放、审核和返工是否保持原任务身份？ | `agent-flow-coordination-policy`、`agent-flow-coordinator`、`flow-graph-definition`、`agent-flow-professional-runtime`、`flow-scoped-review`、`flow-json-model-capability` |
+| 并行完成顺序相反、出口重复或重放结果损坏会怎样？ | [多出口交付与重放](../test/agent-flow-scoped-exits.test.ts)、`flow-capability-admission`、`capability-catalog`、`agent-flow-parallelism-ui` |
+| 10 秒、5 镜头能否只重跑被拒的一支，并交出 4+1 两张板？ | [短片协作回归](../test/agent-flow-short-ad-acceptance.test.ts)：验证版本复用、重开宿主恢复决定门、按工作分支返工、并发与双出口；实证与替身边界见[短片验收说明](canvas-agent-flow/README.md#23-短片验收边界)。 |
+| 媒体是登记了能力，还是真的产生了正确文件？ | [真实命令与失败回滚](../test/agent-flow-local-media-command.test.ts)、[视频待办到成片像素](../test/agent-flow-local-media-graph.test.ts)、`timeline-render-regression`。本地 FFmpeg / FFprobe，语音识别模型为替身；无工具时的跳过须单列。 |
+
+示例测试使用隔离数据、受控桌面传输与本机模型替身；不覆盖真实付费模型、识别准确率、人工体验、Windows 安装或正式发布。
 
 ---
 

@@ -18,6 +18,8 @@ import { parseRetryConfig, withRetry, type RetryConfig } from '../retry'
 import { runSkillAgent } from '../skill-agent'
 import { skillAgentConfig, type SkillAgentConfig } from '../../skill-agent'
 import { envelopeSystemSuffix, envelopeUserPrefix } from '../../agent-flow/execution-envelope'
+import { FlowJsonModelPinSchema } from '../../agent-flow/flow-json-model'
+import { nodeSchemaRegistered } from '../../node-schema-registry'
 
 export type AiOutputMode = 'text' | 'markdown' | 'json'
 
@@ -26,6 +28,8 @@ export interface AiProcessConfig {
   modelKey: string
   /** Selected verified model profile; raw provider/model are never execution inputs. */
   featureKey?: string
+  /** Host-validated Graph JSON capability; undecoded here so malformed markers cannot fall back. */
+  flowJsonModel?: unknown
   system: string
   mode: AiOutputMode
   /**
@@ -68,6 +72,9 @@ export function parseAiProcess(text: string): AiProcessConfig {
     ...(value?.agent !== undefined ? { agent: value.agent as SkillAgentConfig } : {}),
     modelKey: typeof value?.modelKey === 'string' ? value.modelKey : '',
     ...(typeof value?.featureKey === 'string' ? { featureKey: value.featureKey } : {}),
+    ...(value && Object.hasOwn(value, 'flowJsonModel')
+      ? { flowJsonModel: value.flowJsonModel }
+      : {}),
     system: typeof value?.system === 'string' ? value.system : '',
     mode,
     jsonSchema,
@@ -134,6 +141,26 @@ export const aiProcessExecutor = async (
       diagnosticPhase: 'capability'
     }
   }
+  const declaredPin = Object.hasOwn(config, 'flowJsonModel')
+    ? FlowJsonModelPinSchema.safeParse(config.flowJsonModel)
+    : undefined
+  if (
+    declaredPin &&
+    (!declaredPin.success ||
+      config.mode !== 'json' ||
+      !config.jsonSchema ||
+      !nodeSchemaRegistered(config.jsonSchema) ||
+      config.modelKey ||
+      agent.skills.length ||
+      !ctx.gateway.resolveModelFeature ||
+      config.featureKey !== declaredPin.data.featureKey)
+  )
+    return {
+      status: 'failed',
+      reason: 'FLOW_JSON_MODEL_POLICY_INVALID',
+      diagnosticPhase: 'capability'
+    }
+  const pin = declaredPin?.success ? declaredPin.data : undefined
   // 组装一次性的用户消息：优先用上游文本；上游 JSON 作为补充上下文注入。
   const textInput = inputText(ctx.inputs, 'in-text').trim()
   const jsonInputs = inputJson(ctx.inputs, 'in-json')
@@ -169,6 +196,12 @@ export const aiProcessExecutor = async (
       reason: `功能 text.process 尚未绑定已验证文本模型${resolution.reason ? `：${resolution.reason}` : ''}`
     }
   const option = resolution.option
+  if (pin && option.key !== pin.expectedModelKey)
+    return {
+      status: 'failed',
+      reason: 'FLOW_JSON_MODEL_BINDING_CHANGED',
+      diagnosticPhase: 'capability'
+    }
   // AF-03：固定阶段职责/方法/输出约束追加到 system（不覆盖节点原 system 安全边界）。
   const envelopeSuffix = envelopeSystemSuffix(ctx.executionEnvelope)
 
@@ -207,8 +240,18 @@ export const aiProcessExecutor = async (
             {
               providerId: option.provider.id,
               modelId: option.model.id,
-              system: [config.system, envelopeSuffix].filter(Boolean).join('\n') || undefined,
+              system:
+                [
+                  config.system,
+                  envelopeSuffix,
+                  pin && config.jsonSchema
+                    ? `只输出符合 ${config.jsonSchema.id}@${config.jsonSchema.version} 的 JSON。`
+                    : undefined
+                ]
+                  .filter(Boolean)
+                  .join('\n') || undefined,
               messages: [{ role: 'user', content: userContent }],
+              ...(pin ? { flowJsonModel: pin } : {}),
               temperature: config.temperature,
               maxTokens: config.maxTokens
             },
@@ -222,7 +265,7 @@ export const aiProcessExecutor = async (
           return { reply, result: normalizeResult(reply, config.mode, config.jsonSchema) }
         },
         {
-          retry: config.retry,
+          retry: pin ? { ...config.retry, maxRetries: 0 } : config.retry,
           signal: ctx.signal,
           onRetry: (attempt, reason, delayMs) =>
             ctx.trace?.(
