@@ -15,6 +15,14 @@ import {
 } from '../../canvas/use-agent-collaboration'
 
 import { ScopedInputProjection } from '../../canvas/ScopedInputProjection'
+import {
+  EMPTY_DISCUSSION_CHOICE,
+  scopedDiscussionError,
+  scopedDiscussionKey,
+  scopedDiscussionPreflight,
+  shouldRefreshDiscussion,
+  type DiscussionPreflight
+} from '../../canvas/scoped-discussion-view'
 import { currentPendingDecision, resumeHumanDecision } from '../../canvas/resume-human-decision'
 import { canSubmitDecision, editableCandidate, gatePayload, parseHumanEdit } from '../../canvas/human-gate-choices'
 
@@ -33,6 +41,9 @@ export function AgentCollaborationPanel({
 }: NodeSettingsProps): React.JSX.Element {
   const { load, reload, replaceView } = useAgentCollaboration(projectId, shape.id)
   const view = load.state === 'ready' ? load.view : null
+  const scopedDiscussion = Boolean(view?.discussionContext || view?.effectiveInputs)
+  const scopeKey = scopedDiscussion ? scopedDiscussionKey(projectId, shape.id, view) : ''
+  const [blockedDiscussionKey, setBlockedDiscussionKey] = useState('')
   const [text, setText] = useState('')
   const [handoffNote, setHandoffNote] = useState('')
   const [goal, setGoal] = useState(shape.props.text)
@@ -72,9 +83,13 @@ export function AgentCollaborationPanel({
   const adoptionDecision = editing ? 'edit' : 'approve'
   const [proposalPreview, setProposalPreview] = useState<{ key: string; state: 'loading' | 'ready' | 'error'; outputs: string[] }>()
   const shownProposal = proposalPreview?.key === candidateKey ? proposalPreview : undefined
-  const gateScope = gate ? JSON.stringify([projectId, shape.id, gate.taskId, gate.gateId]) : ''
+  const scopedTaskPrefix = `scoped:${JSON.stringify([projectId, shape.id])}:`
+  const gateScope = scopedDiscussion && view
+    ? scopedTaskPrefix + view.task.taskId
+    : gate ? JSON.stringify([projectId, shape.id, gate.taskId, gate.gateId]) : ''
   const [observedGateScope, setObservedGateScope] = useState(gateScope)
-  if (observedGateScope !== gateScope) {
+  const transientScopedRead = !view && observedGateScope.startsWith(scopedTaskPrefix)
+  if (!transientScopedRead && observedGateScope !== gateScope) {
     setObservedGateScope(gateScope)
     setText('')
     setHandoffNote('')
@@ -94,7 +109,7 @@ export function AgentCollaborationPanel({
       actionOwner.current = null
       previewRequest.current++
     }
-  }, [revision, candidateKey])
+  }, [revision, candidateKey, scopeKey])
   const noteBytes = new TextEncoder().encode(handoffNote.trim()).length
   const noteOverLimit = noteBytes > HANDOFF_LIMIT_BYTES
   const selectionUnavailable = Boolean(output && !candidate)
@@ -181,12 +196,23 @@ export function AgentCollaborationPanel({
   const ready = !busy && !decisionPending && view?.task.state === 'waiting' && view.task.waitKind === 'human'
   const canRevise =
     ready || (!busy && view?.task.state === 'blocked' && view.task.code === 'HUMAN_REJECTED')
+  const preflight: DiscussionPreflight = scopedDiscussion
+    ? scopedDiscussionPreflight(view, EMPTY_DISCUSSION_CHOICE, text)
+    : { additionalBytes: 0 }
+  const blockedScopedDiscussion = scopedDiscussion && blockedDiscussionKey === scopeKey
+  const refreshDiscussion = (): void => {
+    setBlockedDiscussionKey('')
+    setError('')
+    void reload()
+  }
   const action = async (
     kind: FlowAgentCollaboration['action'],
     accepted?: boolean,
     response?: 'reject' | 'respond'
   ): Promise<void> => {
     if (!view || writing.current || (kind === 'submit' && !ready)) return
+    const boundedDiscussion = scopedDiscussion && kind === 'discuss'
+    if (boundedDiscussion && (!ready || preflight.issue || blockedScopedDiscussion)) return
     if (kind === 'submit' && gate && !accepted && !canSubmitDecision(gate, response ?? 'reject')) return
     if (kind === 'submit' && accepted && (selectionUnavailable || previewUnconfirmed || noteOverLimit || !gateCanAdopt))
       return
@@ -227,12 +253,24 @@ export function AgentCollaborationPanel({
           : {})
       })
       if (!result.ok) {
-        if (scope === actionOwner.current) setError(result.error.message)
+        if (scope === actionOwner.current) {
+          if (boundedDiscussion) {
+            setError(scopedDiscussionError(result.error.code))
+            if (shouldRefreshDiscussion(result.error.code)) setBlockedDiscussionKey(scopeKey)
+          } else setError(result.error.message)
+        }
         return
       }
       const current = editor.getShape(shape.id)
       // The existing bridge records the real result; do not write it into another canvas.
       if (!current || useSaveCoordinator.getState().deps?.projectId !== projectId) return
+      if (scopedDiscussion && (kind === 'discuss' || kind === 'note')) {
+        if (scope === actionOwner.current) {
+          replaceView(result.data)
+          setText('')
+        }
+        return
+      }
       if (scope === actionOwner.current) {
         replaceView(result.data)
         setOutput('')
@@ -254,8 +292,10 @@ export function AgentCollaborationPanel({
       })
       await ensureCanvasSaved(projectId)
     } catch {
-      if (scope === actionOwner.current)
+      if (scope === actionOwner.current) {
+        if (boundedDiscussion) setBlockedDiscussionKey(scopeKey)
         setError('操作未确认，请重新打开协作记录核对，勿重复执行。')
+      }
     } finally {
       writing.current = false
       if (actionOwner.current) setBusy(false)
@@ -307,7 +347,7 @@ export function AgentCollaborationPanel({
           {view.effectiveInputs && <ScopedInputProjection view={view} scopedDeclared />}
           {view.workingDraft !== undefined && (
             <div className="contract-section">
-              <p>当前工作稿（讨论围绕它进行）：</p>
+              <p>{scopedDiscussion ? '当前工作稿（不会自动发送给 AI）：' : '当前工作稿（讨论围绕它进行）：'}</p>
               <pre className="agent-flow-output">{view.workingDraft}</pre>
             </div>
           )}
@@ -344,11 +384,22 @@ export function AgentCollaborationPanel({
               onChange={(event) => setText(event.target.value)}
             />
           </label>
+          {scopedDiscussion && (
+            <p className="contract-settings-hint">
+              此处只发送本条消息、当前目标与本轮已授权输入。不附带工作稿或历史；需要选择附带材料时，请在环节工作台发送。
+            </p>
+          )}
+          {scopedDiscussion && ready && preflight.issue && <p role="status">{preflight.issue}</p>}
+          {scopedDiscussion && (blockedScopedDiscussion || (ready && view.discussionContext?.state !== 'ready')) && (
+            <button type="button" disabled={busy} onClick={refreshDiscussion}>
+              重新读取发送范围
+            </button>
+          )}
           <button disabled={busy || !text.trim()} onClick={() => void action('note')}>
-            保存讨论
+            {scopedDiscussion ? '保存为笔记（不发送）' : '保存讨论'}
           </button>
-          <button disabled={!ready || !text.trim()} onClick={() => void action('discuss')}>
-            与 Agent 讨论
+          <button disabled={!ready || !text.trim() || Boolean(preflight.issue) || blockedScopedDiscussion} onClick={() => void action('discuss')}>
+            {scopedDiscussion ? '发送给 AI' : '与 Agent 讨论'}
           </button>
           {feedbackArea === 'discussion' && feedback}
           <label>

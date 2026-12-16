@@ -11,6 +11,7 @@ import {
   type HumanDecisionPending
 } from './human-gate'
 import { AgentFlowAssetRefSchema as importedAssetRef } from './node-contracts'
+import { ScopedDiscussionSelectionSchema, type ScopedDiscussionContext } from './scoped-discussion'
 
 export interface FlowPhaseProjection {
   taskId: string
@@ -111,7 +112,8 @@ export const FlowAgentCollaborationSchema = FlowAgentQuerySchema.extend({
   editedOutput: HumanEditedOutputSchema.optional(),
   handoffNote: HandoffNoteSchema.optional(),
   selectedOutputs: z.array(importedAssetRef).max(128).optional(),
-  selectedInputs: z.array(importedAssetRef).max(128).optional()
+  selectedInputs: z.array(importedAssetRef).max(128).optional(),
+  discussionSelection: ScopedDiscussionSelectionSchema.optional()
 })
   .strict()
   .superRefine((input, context) => {
@@ -125,6 +127,13 @@ export const FlowAgentCollaborationSchema = FlowAgentQuerySchema.extend({
       (input.decision === 'respond' && !input.text.trim())
     )
       context.addIssue({ code: 'custom', message: 'Invalid human decision or edit selection' })
+    if (input.discussionSelection && (
+      input.action !== 'discuss' ||
+      input.accepted !== undefined ||
+      input.selectedOutputs !== undefined ||
+      input.selectedInputs !== undefined
+    ))
+      context.addIssue({ code: 'custom', path: ['discussionSelection'], message: 'Selection requires a discussion without a decision' })
     if (input.handoffNote && (input.action !== 'submit' || !adopts))
       context.addIssue({ code: 'custom', path: ['handoffNote'], message: 'Handoff requires an accepted submission' })
     const refs = input.selectedOutputs ?? []
@@ -200,6 +209,7 @@ export interface FlowAgentCollaborationView {
   effectiveInputs?: FlowAgentEffectiveInputsView
   /** AF-04：当前工作稿（最近一次已提交候选成果正文）；无候选时为 undefined。 */
   workingDraft?: string
+  discussionContext?: ScopedDiscussionContext
 }
 export interface FlowAgentReply {
   /** A receipt from a superseded run is read-only and must never repaint the current card. */

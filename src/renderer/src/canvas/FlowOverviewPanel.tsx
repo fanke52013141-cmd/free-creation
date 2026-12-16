@@ -10,6 +10,8 @@ import { AppSelect } from '../components/AppSelect'
 import { useNodePanelStore } from '../stores/nodePanel'
 import { useConfirmStore } from '../stores/confirm'
 import { toast } from '../stores/toast'
+import { declaredFlowPiIssues } from './flow-pi-readiness'
+import { useComputedValue } from './use-computed-value'
 import {
   deriveFlowSteps,
   deriveNow,
@@ -180,6 +182,14 @@ export function FlowOverviewPanel({ editor, projectId, onClose }: FlowOverviewPa
     setRefreshFailed(false)
     setMaterialDraft({ key: '', text: '' })
   }
+  const piIssues = useComputedValue(
+    'flow overview capability preflight',
+    () => editor && selected ? declaredFlowPiIssues(editor, selected) : [],
+    (left, right) => left.length === right.length && left.every((item, i) =>
+      item.nodeId === right[i].nodeId && item.nodeTitle === right[i].nodeTitle && item.message === right[i].message
+    ),
+    [editor, selected]
+  )
   const selectedRef = useRef<string | null>(null)
   useEffect(() => {
     selectedRef.current = selected
@@ -474,12 +484,27 @@ ${impact.staleDeliveries.length} 份交付移入历史，保留 ${impact.keptDel
       </div>
     )
   )
+  const reviewingLiveDefinition = !overview || ['failed', 'completed', 'cancelled'].includes(overview.state)
+  const capabilityNotice = reviewingLiveDefinition && piIssues.length > 0 && (
+    <details className="fo-gated-note" data-flow-pi-preflight="" open={piIssues.length === 1}>
+      <summary>下一次运行前检查 · {piIssues.length} 个不兼容节点</summary>
+      {piIssues.map((issue) => (
+        <div key={issue.nodeId}>
+          <span>{issue.nodeTitle}：{issue.message}</span>
+          <button type="button" className="fo-btn" onClick={() => locate(issue.nodeId)}>
+            定位{issue.nodeTitle}
+          </button>
+        </div>
+      ))}
+    </details>
+  )
   if (coordinators.length && !overview) {
     return (
       <div className="flow-overview">
         <header className="fo-header">
           {flowSelector}
           {versionNotice}
+          {capabilityNotice}
           <p role="status">{!loaded ? '正在读取流程总览…' : refreshFailed ? '读取流程失败，正在重试…' : '流程尚未运行'}</p>
         </header>
       </div>
@@ -546,6 +571,7 @@ ${impact.staleDeliveries.length} 份交付移入历史，保留 ${impact.keptDel
           <div className="fo-chip">本次运行来源 v{overview.sourceGraph.version} · {overview.sourceGraph.definitionId}</div>
         )}
         {versionNotice}
+        {capabilityNotice}
         <div className="fo-header-main">
           <div className="fo-header-title">
             <h1>{overview.graph?.name || coordinators.find((ref) => ref.nodeId === selected)?.title || '流程'}</h1>

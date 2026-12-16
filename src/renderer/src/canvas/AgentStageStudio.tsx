@@ -42,6 +42,16 @@ import {
 
 import { ScopedInputProjection } from './ScopedInputProjection'
 import { scopedInputView } from './scoped-input-view'
+import { ScopedDiscussionControls, type ScopedDiscussionProblem } from './ScopedDiscussionControls'
+import {
+  EMPTY_DISCUSSION_CHOICE,
+  scopedDiscussionError,
+  scopedDiscussionKey,
+  scopedDiscussionPreflight,
+  shouldRefreshDiscussion,
+  type DiscussionChoice,
+  type DiscussionPreflight
+} from './scoped-discussion-view'
 import { currentPendingDecision, resumeHumanDecision } from './resume-human-decision'
 import { canSubmitDecision, editableCandidate, gatePayload, parseHumanEdit } from './human-gate-choices'
 
@@ -351,7 +361,40 @@ export function AgentStageStudio({
   const decisionPending = currentPendingDecision(collabView?.task)
   const draftKey = JSON.stringify([projectId, shapeId, gate?.taskId, gate?.gateId])
   const [selectedCandidateId, setSelectedCandidateId] = useStageDraft(editor, draftKey + '/selectedCandidateId')
-  const [chatInput, setChatInput] = useStageDraft(editor, draftKey + '/chatInput')
+  // The host view identifies a frozen scoped task. Older unscoped tasks
+  // keep their existing composer, even if a new graph was subsequently drafted.
+  const scopedDiscussion = Boolean(
+    collabView?.discussionContext || collabView?.effectiveInputs || (!collabView && scopedDeclared)
+  )
+  const discussionTaskKey = scopedDiscussion
+    ? JSON.stringify([projectId, shapeId, collabView?.task.taskId]) + '/scopedDiscussion'
+    : draftKey + '/chatInput'
+  const [chatInput, setChatInput] = useStageDraft(editor, discussionTaskKey)
+  const contextKey = scopedDiscussion ? scopedDiscussionKey(projectId, shapeId, collabView) : ''
+  const [discussionDraft, setDiscussionDraft] = useState({
+    key: contextKey,
+    choice: EMPTY_DISCUSSION_CHOICE
+  })
+  const [discussionProblem, setDiscussionProblem] = useState<{
+    key: string
+    problem: ScopedDiscussionProblem
+  }>()
+  if (discussionDraft.key !== contextKey)
+    setDiscussionDraft({ key: contextKey, choice: EMPTY_DISCUSSION_CHOICE })
+  const discussionChoice = discussionDraft.key === contextKey
+    ? discussionDraft.choice
+    : EMPTY_DISCUSSION_CHOICE
+  const currentDiscussionProblem = discussionProblem?.key === contextKey
+    ? discussionProblem.problem
+    : undefined
+  const clearRetryableDiscussionProblem = (): void => {
+    if (currentDiscussionProblem && !currentDiscussionProblem.refreshRequired)
+      setDiscussionProblem(undefined)
+  }
+  const changeDiscussionChoice = (choice: DiscussionChoice): void => {
+    setDiscussionDraft({ key: contextKey, choice })
+    clearRetryableDiscussionProblem()
+  }
   const [outputDraft, setOutputDraft] = useStageDraft(editor, draftKey + '/outputDraft')
   const [editCandidateId, setEditCandidateId] = useStageDraft(editor, draftKey + '/editCandidateId')
   const [draftSource, setDraftSource] = useState<FlowAgentCollaborationView | null>(null)
@@ -373,7 +416,7 @@ export function AgentStageStudio({
   const composerRef = useRef<HTMLInputElement>(null)
   const [showHistory, setShowHistory] = useState(false)
 
-  const collaborationScopeKey = JSON.stringify([projectId, shapeId, collabLoad.state, revision])
+  const collaborationScopeKey = JSON.stringify([projectId, shapeId, collabLoad.state, revision, contextKey])
   const previewOwner = useRef<{ key: string } | null>(null)
   const collabActionPending = useRef(false)
   useLayoutEffect(() => {
@@ -442,8 +485,27 @@ export function AgentStageStudio({
     : undefined
   const inputBytes = exactInputs?.state === 'ready' ? exactInputs.budget.visibleBytes : upstreamItems.reduce((sum, item) => sum + estimateNodeValueBytes(item.value), 0)
 
-  const collabReady =
-    !busy && !decisionPending && collabView?.task.state === 'waiting' && collabView.task.waitKind === 'human'
+  const discussWithModel =
+    !decisionPending && collabView?.task.state === 'waiting' && collabView.task.waitKind === 'human'
+  const collabReady = !busy && discussWithModel
+  const discussionPreflight: DiscussionPreflight = scopedDiscussion && discussWithModel
+    ? scopedDiscussionPreflight(collabView, discussionChoice, chatInput)
+    : { additionalBytes: 0 }
+  const discussionBlocked = Boolean(
+    scopedDiscussion && discussWithModel &&
+    (discussionPreflight.issue || currentDiscussionProblem?.refreshRequired)
+  )
+  const sendDiscussion = (): void => {
+    if (discussionBlocked) return
+    void runCollabAction(scopedDiscussion
+      ? (discussWithModel ? 'discuss' : 'note')
+      : (collabReady ? 'discuss' : 'note'))
+  }
+  const refreshDiscussionScope = (): void => {
+    setDiscussionDraft({ key: contextKey, choice: EMPTY_DISCUSSION_CHOICE })
+    setDiscussionProblem(undefined)
+    void loadCollab()
+  }
   const editable = selectedPreview?.status === 'ready' ? editableCandidate(selectedPreview.value) : undefined
   const editing = Boolean(gate && editable && selectedCandidate && editCandidateId === selectedCandidate.versionId)
   const parsedEdit = editing && editable ? parseHumanEdit(editable.kind, outputDraft) : undefined
@@ -460,6 +522,8 @@ export function AgentStageStudio({
     response?: 'reject' | 'respond'
   ): Promise<void> => {
     if (!collabView || busy || collabActionPending.current) return
+    const boundedDiscussion = scopedDiscussion && actionKind === 'discuss'
+    if (boundedDiscussion && (!discussWithModel || discussionBlocked || !chatInput.trim())) return
     if (actionKind === 'submit' && !collabReady) return
     if (actionKind === 'submit' && accepted && ((!gateCanAdopt) ||
       (selectedCandidateId && (!selectedCandidate || selectedPreview?.status !== 'ready')))) return
@@ -483,13 +547,25 @@ export function AgentStageStudio({
         eventId: crypto.randomUUID(),
         action: actionKind,
         text: textPayload,
+        ...(boundedDiscussion && discussionPreflight.selection
+          ? { discussionSelection: discussionPreflight.selection }
+          : {}),
         ...(actionKind === 'submit'
           ? gate ? gatePayload(gate, accepted ? adoptDecision : response ?? 'reject', selectedCandidate, editedOutput)
             : { accepted, selectedOutputs: selectedCandidate ? [selectedCandidate] : [] }
           : {})
       })
       if (!reply.ok) {
-        if (previewOwner.current === owner) toast(reply.error.message)
+        if (previewOwner.current === owner) {
+          if (boundedDiscussion) setDiscussionProblem({
+            key: contextKey,
+            problem: {
+              message: scopedDiscussionError(reply.error.code),
+              refreshRequired: shouldRefreshDiscussion(reply.error.code)
+            }
+          })
+          else toast(reply.error.message)
+        }
         return
       }
       const current = editor.getShape(shape.id)
@@ -497,6 +573,11 @@ export function AgentStageStudio({
       if (previewOwner.current === owner) {
         replaceView(reply.data)
         if (actionKind === 'discuss' || actionKind === 'note') setChatInput('')
+        if (boundedDiscussion) {
+          setDiscussionDraft({ key: contextKey, choice: EMPTY_DISCUSSION_CHOICE })
+          setDiscussionProblem(undefined)
+        }
+        if (scopedDiscussion && actionKind === 'note') toast('已保存笔记，没有发送给 AI')
         if (actionKind === 'submit' && accepted) {
           setSelectedCandidateId('')
           setOutputDraft('')
@@ -504,6 +585,8 @@ export function AgentStageStudio({
           toast(gate ? '决定已保存，请继续本轮任务' : '已确认交付')
         }
       }
+      // A discussion receipt is not adoption, a delivery, or a new execution state.
+      if (scopedDiscussion && (actionKind === 'discuss' || actionKind === 'note')) return
       editor.updateShape({
         id: shape.id,
         type: 'node-card',
@@ -516,7 +599,13 @@ export function AgentStageStudio({
       )
       await ensureCanvasSaved(projectId)
     } catch {
-      if (previewOwner.current === owner) toast('操作未确认，请核对本轮协作记录')
+      if (previewOwner.current === owner) {
+        if (boundedDiscussion) setDiscussionProblem({
+          key: contextKey,
+          problem: { message: scopedDiscussionError('TRANSPORT_UNKNOWN'), refreshRequired: true }
+        })
+        else toast('操作未确认，请核对本轮协作记录')
+      }
     } finally {
       collabActionPending.current = false
       setBusy(false)
@@ -889,6 +978,12 @@ export function AgentStageStudio({
               </span>
             </div>
             <div className="ass-io-scroll">
+              {scopedDiscussion && collabView && (
+                <div className="ass-io-card">
+                  <div className="ass-io-card-head">本轮固定目标</div>
+                  <p className="ass-instructions">{collabView.goal}</p>
+                </div>
+              )}
               {humanCfg?.instructions && (
                 <div className="ass-io-card">
                   <div className="ass-io-card-head">任务说明</div>
@@ -1260,7 +1355,7 @@ export function AgentStageStudio({
                         {msg.reply && (
                           <div className="ass-bubble is-ai">
                             <div className="ass-bubble-head">
-                              <span>AI</span>
+                              <span>{scopedDiscussion ? 'AI 回复 · 未交付' : 'AI'}</span>
                               <div className="ass-artifact-actions">
                                 <button
                                   type="button"
@@ -1292,6 +1387,19 @@ export function AgentStageStudio({
                 )}
               </div>
 
+              {scopedDiscussion && collabView && (
+                <ScopedDiscussionControls
+                  key={contextKey}
+                  view={collabView}
+                  choice={discussionChoice}
+                  onChange={changeDiscussionChoice}
+                  preflight={discussionPreflight}
+                  problem={currentDiscussionProblem}
+                  askAI={discussWithModel}
+                  busy={busy}
+                  reload={refreshDiscussionScope}
+                />
+              )}
               <div className="ass-chat-composer">
                 <input
                   ref={composerRef}
@@ -1299,21 +1407,24 @@ export function AgentStageStudio({
                   value={chatInput}
                   placeholder="输入指令与 AI 共创…"
                   disabled={busy || !collabView}
-                  onChange={(e) => setChatInput(e.target.value)}
+                  onChange={(e) => {
+                    setChatInput(e.target.value)
+                    if (scopedDiscussion) clearRetryableDiscussionProblem()
+                  }}
                   onKeyDown={(e) => {
                     if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && chatInput.trim()) {
                       e.preventDefault()
-                      void runCollabAction(collabReady ? 'discuss' : 'note')
+                      sendDiscussion()
                     }
                   }}
                 />
                 <button
                   type="button"
                   className="ass-send-btn"
-                  disabled={busy || !collabView || !chatInput.trim()}
-                  onClick={() => void runCollabAction(collabReady ? 'discuss' : 'note')}
+                  disabled={busy || !collabView || !chatInput.trim() || discussionBlocked}
+                  onClick={sendDiscussion}
                 >
-                  发送
+                  {scopedDiscussion ? (discussWithModel ? '发送给 AI' : '保存为笔记') : '发送'}
                 </button>
               </div>
             </div>

@@ -1,6 +1,4 @@
-import { FlowJsonModelPinSchema } from '@shared/agent-flow/flow-json-model'
-import { aiOutputSchema } from '@shared/engine/ai-process-output'
-import { nodeAgentSettings } from '@shared/engine/skill-agent'
+import { aiProcessPolicy } from '@shared/engine/ai-process-policy'
 
 export interface ProcessPolicy {
   locked: boolean
@@ -9,40 +7,33 @@ export interface ProcessPolicy {
   issue?: string
 }
 
-/** Preflight only: the executor remains the authority. A malformed Flow marker
- * must not silently turn into a regular, editable task with an arbitrary model. */
-export function processPolicy(config: Record<string, unknown> | null): ProcessPolicy {
-  if (!config || Array.isArray(config))
-    return { locked: true, retryLocked: true, issue: '节点配置无法读取，已保留原始数据。' }
-  const locked = Object.hasOwn(config, 'flowJsonModel')
-  let assisted: boolean
-  try {
-    const { agent, piCapabilities } = nodeAgentSettings(config)
-    assisted = Boolean(agent.skills.length || piCapabilities)
-  } catch {
+const flowJsonIssue =
+  'Agent Flow 固定的模型、JSON 格式或节点能力不匹配。请在流程定义中修正，并发布新版本。'
+const bindingIssue =
+  '此节点绑定了独立运行的 Skill 或 MCP 能力，Agent Flow 暂不能使用。保留原授权；请移出控制范围后独立运行，或改用不带这些授权的流程节点。'
+
+/** Display-only projection. Configuration/transport admission is shared with the executor. */
+export function processPolicy(
+  config: Record<string, unknown> | null,
+  scope: 'standalone' | 'flow' = 'standalone'
+): ProcessPolicy {
+  const policy = aiProcessPolicy(config, scope)
+  const { locked, retryLocked } = policy
+  if (policy.ok)
     return {
       locked,
-      retryLocked: true,
-      issue: locked
-        ? 'Agent Flow 的节点能力无效，请在流程定义中修正。'
-        : '节点能力无效，请检查技能和 MCP 工具。'
+      retryLocked,
+      ...(policy.pin ? { expectedModelKey: policy.pin.expectedModelKey } : {})
     }
-  }
-  const retryLocked = locked || assisted
-  if (locked) {
-    const pin = FlowJsonModelPinSchema.safeParse(config.flowJsonModel)
-    if (
-      !pin.success ||
-      config.mode !== 'json' ||
-      !aiOutputSchema(config.jsonSchema) ||
-      config.featureKey !== pin.data.featureKey ||
-      config.modelKey ||
-      assisted
-    )
-      return { locked, retryLocked, issue: 'Agent Flow 的模型或输出约束无效，请在流程定义中修正。' }
-    return { locked, retryLocked, expectedModelKey: pin.data.expectedModelKey }
-  }
-  if (config.mode === 'json' && !aiOutputSchema(config.jsonSchema))
-    return { locked, retryLocked, issue: 'JSON 格式无效，请重新选择。' }
-  return { locked, retryLocked }
+  const issue =
+    policy.code === 'FLOW_PI_CAPABILITY_FORBIDDEN'
+      ? bindingIssue
+      : locked && config && Object.hasOwn(config, 'flowJsonModel')
+        ? flowJsonIssue
+        : policy.code === 'AI_PROCESS_CAPABILITY_INVALID'
+          ? '节点能力无效，请检查技能和 MCP 工具。'
+          : config?.mode === 'json'
+            ? 'JSON 格式无效，请重新选择。'
+            : '节点配置无法读取，已保留原始数据。'
+  return { locked, retryLocked, issue }
 }

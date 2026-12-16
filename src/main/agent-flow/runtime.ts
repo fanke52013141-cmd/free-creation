@@ -24,6 +24,7 @@ import type {
 } from '../../shared/agent-flow/coordination'
 
 import type { ScopedAgentDecisionInput } from './scoped-model-input'
+import type { ScopedAgentDiscussionInput } from '../../shared/agent-flow/scoped-discussion'
 import { hostedCommandInputs } from './host-effective-input-plan'
 import type { FlowAssetValue } from '../../shared/agent-flow/assets'
 import { buildScopedToolObservationPlan } from './host-scoped-observation'
@@ -70,6 +71,8 @@ export interface AgentModelPort {
     signal: AbortSignal,
     workingDraft?: string
   ): Promise<string>
+  /** Scoped hosts never fall back to the legacy thread discussion method. */
+  discussScoped?(input: ScopedAgentDiscussionInput, signal: AbortSignal): Promise<string>
 }
 export interface AgentRuntime {
   start(): Promise<AgentTaskRecord>

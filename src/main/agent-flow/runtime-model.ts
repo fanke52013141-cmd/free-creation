@@ -14,6 +14,11 @@ import {
   type ReviewModelVerdict
 } from '../../shared/agent-flow/review'
 import type { GatewayDiagnosticsContext } from '../../shared/contracts'
+import {
+  SCOPED_DISCUSSION_REPLY_MAX_CHARS,
+  ScopedAgentDiscussionInputSchema,
+  type ScopedAgentDiscussionInput
+} from '../../shared/agent-flow/scoped-discussion'
 import { AgentFlowAssetRefSchema } from '../../shared/agent-flow/node-contracts'
 import { FlowAssetError } from '../../shared/agent-flow/assets'
 import {
@@ -25,6 +30,7 @@ import { emitGatewayEvent, ensureRequestId } from '../diagnostics/gateway-events
 import type { AgentModelContext, AgentModelPort } from './runtime'
 import type { FlowAssetStore } from './asset-store'
 import {
+  MAX_SCOPED_AGENT_REQUEST_BYTES,
   ScopedAgentRequestError,
   serializeScopedAgentDecision,
   type ScopedAgentFetchTransport,
@@ -49,6 +55,38 @@ function exactRefs(refs: Array<z.infer<typeof AgentFlowAssetRefSchema>>): z.ZodT
       sourcePortId: z.enum(values('sourcePortId'))
     })
     .strict()
+}
+
+/** Only the admitted discussion material crosses the provider boundary. */
+function scopedDiscussionContent(input: ScopedAgentDiscussionInput): string {
+  return JSON.stringify({
+    goal: input.goal,
+    message: input.message,
+    ...(input.inputs.length
+      ? {
+          inputs: input.inputs.map(({ sourceStageKey, sourcePortId, path, value }) => ({
+            sourceStageKey,
+            sourcePortId,
+            path,
+            value: value.kind === 'json'
+              ? { kind: value.kind, data: value.data }
+              : 'text' in value
+                ? { kind: value.kind, text: value.text }
+                : { kind: value.kind, mime: value.mime }
+          }))
+        }
+      : {}),
+    ...(input.selectedDraft ? { workingDraft: input.selectedDraft.text } : {}),
+    ...(input.selectedEvents?.length
+      ? {
+          selectedDiscussion: input.selectedEvents.map(({ kind, text, reply }) => ({
+            kind,
+            text,
+            ...(reply === undefined ? {} : { reply })
+          }))
+        }
+      : {})
+  })
 }
 
 /** One SDK request proposes one action. LangGraph alone owns the outer loop. */
@@ -392,6 +430,99 @@ export class AgentSdkModel implements AgentModelPort {
         { attributes, status: signal.aborted ? 'cancelled' : 'failed', error: new Error(code) }
       )
       throw new AgentRuntimeError(code, 'discussion')
+    }
+  }
+
+  /** Read-only one-turn discussion of explicit scoped projections; never dispatch tools. */
+  async discussScoped(input: ScopedAgentDiscussionInput, signal: AbortSignal): Promise<string> {
+    const context = { ...this.diagnostics, requestId: ensureRequestId(undefined) }
+    const attributes = { operation: 'agent.collaboration.discuss' }
+    emitGatewayEvent('model.request.started', 'Agent 讨论请求开始', context, { attributes })
+    try {
+      signal.throwIfAborted()
+      const limit = input?.requestBudgetBytes
+      if (
+        !Number.isSafeInteger(limit) ||
+        limit <= 0 ||
+        limit > MAX_SCOPED_AGENT_REQUEST_BYTES
+      )
+        throw new AgentRuntimeError('AGENT_MODEL_REQUEST_BUDGET_INVALID', 'model-request-bytes')
+      const parsed = ScopedAgentDiscussionInputSchema.safeParse(input)
+      if (
+        !parsed.success ||
+        !context.taskId ||
+        parsed.data.projectId !== this.projectId ||
+        (context.projectId !== undefined && parsed.data.projectId !== context.projectId) ||
+        parsed.data.taskId !== context.taskId
+      )
+        throw new AgentRuntimeError('AGENT_EFFECTIVE_INPUT_SCOPE_MISMATCH', 'discussion-context')
+      const transport = this.scopedTransport
+      if (!transport || transport.model !== this.model)
+        throw new AgentRuntimeError('AGENT_SCOPED_TRANSPORT_REQUIRED', 'model-request-bytes')
+      const content = scopedDiscussionContent(parsed.data)
+      const { result, requestBytes } = await transport.withBudget(limit, async () => {
+        signal.throwIfAborted()
+        const stream = streamText({
+          model: transport.model,
+          providerOptions: this.discussionProviderOptions,
+          maxRetries: 0,
+          timeout: 30000,
+          abortSignal: signal,
+          maxOutputTokens: 2048,
+          onError: () => {},
+          experimental_telemetry: { isEnabled: false },
+          system:
+            '围绕本轮问题讨论并提供建议。仅参考本轮传来的 inputs、明确选中的工作稿片段和讨论条目；缺少材料就说明，不假定看过或听过媒体。没有执行工具，不改目标、不提交资产、不替用户采用任何修改。',
+          messages: [{ role: 'user', content }]
+        })
+        let reply = ''
+        for await (const part of stream.fullStream) {
+          signal.throwIfAborted()
+          if (part.type === 'error') throw new AgentRuntimeError('AGENT_MODEL_FAILED', 'discussion')
+          if (part.type === 'tool-call' || part.type === 'tool-result')
+            throw new AgentRuntimeError('AGENT_MODEL_ACTION_INVALID', 'discussion')
+          if (part.type === 'text-delta') reply += part.text
+          if (reply.length > SCOPED_DISCUSSION_REPLY_MAX_CHARS)
+            throw new AgentRuntimeError('COLLABORATION_LIMIT', 'discussion')
+        }
+        if (!reply.trim()) throw new AgentRuntimeError('AGENT_MODEL_ACTION_INVALID', 'discussion')
+        return reply
+      })
+      signal.throwIfAborted()
+      emitGatewayEvent('model.request.completed', 'Agent 讨论请求完成', context, {
+        attributes: { ...attributes, requestBytes, requestLimitBytes: limit },
+        status: 'success'
+      })
+      return result
+    } catch (error) {
+      const code = signal.aborted
+        ? 'AGENT_MODEL_CANCELLED'
+        : error instanceof AgentRuntimeError
+          ? error.code
+          : 'AGENT_MODEL_FAILED'
+      emitGatewayEvent(
+        signal.aborted ? 'model.request.cancelled' : 'model.request.failed',
+        'Agent 讨论请求结束',
+        context,
+        {
+          attributes: {
+            ...attributes,
+            ...(error instanceof ScopedAgentRequestError
+              ? {
+                  requestBytes: error.requestBytes,
+                  requestLimitBytes: error.requestLimitBytes,
+                  requestBoundaryCode: error.code
+                }
+              : {})
+          },
+          status: signal.aborted ? 'cancelled' : 'failed',
+          error: new Error(code)
+        }
+      )
+      throw new AgentRuntimeError(
+        code,
+        error instanceof AgentRuntimeError ? error.phase : 'discussion'
+      )
     }
   }
 

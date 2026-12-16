@@ -14,6 +14,7 @@ import { flowAgentFailureMessage } from '@shared/agent-flow/failure-messages'
 import { AgentNodeConfigSchema, getAgentModelBindingStatus } from '@shared/agent-flow/node-contracts'
 import { currentPendingDecision } from '../../canvas/resume-human-decision'
 import { preflightAgentDecisionModels } from '../../engine/agent-model-preflight'
+import { declaredFlowPiIssues } from '../../canvas/flow-pi-readiness'
 
 export function AgentTaskControls({ shape }: Pick<NodeBodyProps, 'shape'>): React.JSX.Element {
   const editor = useEditor()
@@ -107,6 +108,15 @@ export function AgentTaskControls({ shape }: Pick<NodeBodyProps, 'shape'>): Reac
       useNodePanelStore.getState().open('stage-studio', shape.id, 'collaboration')
       return
     }
+    // Do not confuse frozen waiting/recovery tasks with a new run of the live
+    // declaration. Existing resume and recovery must revalidate at the host.
+    const incompatible = !restore && task?.state !== 'waiting' && task?.state !== 'blocked'
+      ? declaredFlowPiIssues(editor, shape.id)[0]
+      : undefined
+    if (incompatible) {
+      setError(`${incompatible.nodeTitle}：${incompatible.message}`)
+      return
+    }
     setPending(true)
     try {
       let actionableTask = task
@@ -140,6 +150,13 @@ export function AgentTaskControls({ shape }: Pick<NodeBodyProps, 'shape'>): Reac
         return
       }
       await ensureCanvasSaved()
+      const latestIssue = !restore && actionableTask?.state !== 'waiting' && actionableTask?.state !== 'blocked'
+        ? declaredFlowPiIssues(editor, shape.id)[0]
+        : undefined
+      if (latestIssue) {
+        setError(`${latestIssue.nodeTitle}：${latestIssue.message}`)
+        return
+      }
       // Resume selection is a control fact from main, not a canvas config rewrite.
       // Re-read meta at write time: the awaits above let the publication channel
       // materialize agentAssetVersionId/agentTaskId on this node, and merging a

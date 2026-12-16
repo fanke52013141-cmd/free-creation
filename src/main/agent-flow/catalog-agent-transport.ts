@@ -7,7 +7,7 @@ import {
 
 /** Catalog and tool validation still happen in the host. No endpoint, credentials or model
  * settings come from the model request or its input plan. The guard sees GLM/provider rewrites
- * first and is inactive unless the specialist starts an explicitly scoped decision. */
+ * first and is active only for a call explicitly wrapped in its scoped budget. */
 export function createCatalogScopedAgentChatTransport(
   input: CatalogChatModelInput,
   finalFetch: typeof fetch = providerNetworkFetch

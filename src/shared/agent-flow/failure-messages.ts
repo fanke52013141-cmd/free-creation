@@ -1,4 +1,13 @@
+export const FLOW_CHAT_UNAVAILABLE =
+  'AI 对话暂不支持 Agent Flow 自动调度。请作为独立对话使用；需自动加工时，请改用流程中的 AI 处理节点。'
+
 const messages: Record<string, string> = {
+  FLOW_CHAT_TARGET_UNSUPPORTED: FLOW_CHAT_UNAVAILABLE,
+  AI_PROCESS_CONFIG_INVALID: 'AI 处理配置或输出格式无效，请核对并保存；尚未执行。',
+  AI_PROCESS_CAPABILITY_INVALID: '节点能力无效，请检查 Skill 与 MCP 配置；尚未执行。',
+  FLOW_PI_CAPABILITY_FORBIDDEN: '此节点绑定了独立运行的 Skill 或 MCP 能力，Agent Flow 暂不能使用。请保留原授权并移出控制范围，或改用不带这些授权的流程节点。',
+  FLOW_JSON_MODEL_POLICY_INVALID: 'Agent Flow 固定的模型、JSON 格式或节点能力不匹配。请在流程定义中修正，并发布新版本。',
+
   AGENT_CONTEXT_TOO_LARGE: '本次实际模型请求超出字节预算，尚未发送。请减少必要材料、工具说明或历史观察，或在允许范围内调整预算。',
   AGENT_EFFECTIVE_INPUT_BLOCKED: '节点缺少必需材料或最小输入仍超预算，尚未执行。请核对来源、端口和所需字段。',
   AGENT_EFFECTIVE_INPUT_SCOPE_MISMATCH: '固定任务输入与本轮执行范围不一致，已阻止读取或执行。请重新查看当前运行。',
@@ -76,6 +85,10 @@ const messages: Record<string, string> = {
   FLOW_COORDINATOR_SCOPE_INVALID: '主 Agent 的处理范围需包含独立专业 Agent，请核对节点职责。',
   FLOW_HANDOFF_INPUT_REJECTED: '交接输入不属于该专业 Agent 的已连接固定材料，已阻断派发。',
   FLOW_PUBLICATION_UNCONFIRMED: '专业 Agent 的成果呈现尚未确认，请核对画布与保存状态。',
+  FLOW_DISCUSSION_SELECTION_STALE: '所选稿件或讨论记录不属于当前这一轮，请刷新并重新选择。',
+  FLOW_DISCUSSION_SLICE_INVALID: '所选稿件片段超出当前稿件范围，请重新选择。',
+  FLOW_DISCUSSION_DECISION_PENDING: '当前人工决定已保存。请先继续本轮任务，不再发送讨论。',
+  AGENT_DISCUSSION_UNAVAILABLE: '当前绑定模型无法执行本轮讨论，请检查模型能力。',
   COLLABORATION_REVISION_CONFLICT: '协作记录已更新，请重新打开本节点后提交。',
   COLLABORATION_INTENT_CONFLICT: '这次提交与原记录不一致，请核对协作记录。',
   COLLABORATION_SCOPE_CONFLICT: '新要求未保存或工具范围、连线已改变，请核对后重新启动任务。',

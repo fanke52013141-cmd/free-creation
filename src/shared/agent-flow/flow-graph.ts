@@ -13,6 +13,7 @@ import {
 import { GENERATED_NODE_CONTRACTS } from '../agent-access/generated/node-contracts.generated'
 import { portPairCompatible } from '../port-compatibility'
 import { validateNodeParams } from './node-params'
+import type { AiProcessPolicyCode } from '../engine/ai-process-policy'
 import { isFlowLocalMediaNode, localMediaGraphInputIssue } from './local-media-contract'
 import { flowBusinessGraph, scopedGraphIssues, ScopedParallelismSchema, ScopedStageInputsSchema } from './scoped-graph-contract'
 import { ProfessionalStageContractSchema, ProfessionalSchemaRefSchema, isProfessionalStoryboardSchema, professionalSchemaRegistered } from './professional-contract'
@@ -452,6 +453,7 @@ export type FlowGraphErrorCode =
   | 'FLOW_REVIEW_LOOP_UNSUPPORTED'
 export interface FlowGraphError {
   code: FlowGraphErrorCode
+  reasonCode?: AiProcessPolicyCode
   nodeId?: string
   message: string
 }
@@ -905,6 +907,7 @@ export function validateFlowGraph(
         if (!params.ok)
           errors.push({
             code: params.code,
+            ...(params.reasonCode ? { reasonCode: params.reasonCode } : {}),
             nodeId: node.nodeId,
             message: `Capability ${descriptor.capabilityRef.id}@${descriptor.capabilityRef.version} params rejected: ${params.message}`
           })

@@ -46,3 +46,12 @@
 - `test/pi-capability-access.test.ts`：真实 IPC handler、本机项目文件、SQLite 和 LocalAccessService，受控 Electron 窗口与确认框；验证入口一致、拒绝伪造确认、阻止外部密钥、重放回执和撤销。
 - `test/pi-agent-skill-install.test.ts`：完整整合后走真实 Pi Agent、应用网关、回环 OpenAI 兼容 SSE，分别验证两类节点由模型自己发现、选择和安装、安装后不能直接使用，人工绑定后方可读取正文。模拟模型返回，不是付费供应商能力或模型自主判断质量评估。
 - `test/local-agent-access.test.ts` 中的 “validates Pi capability operations” 会新构建 CLI，在独立进程运行 CLI 和 MCP stdio，核对两个工具及注解，并验证包含明文密钥与伪造授权的输入在到达桌面前被拒绝。本项不依赖本机 Unix socket；本轮环境对该套接字的创建返回 EPERM，因此不能由此推断完整桌面进程间传输通过。
+
+
+## Agent Flow × Pi：只读版本目录
+
+桌面能力中心和专家 Skill 选择器复用 `skill-library:catalog`。CLI 为 `skill catalog`（`skill.catalog@1`），MCP full 为 `skill_catalog`，core 可经渐进工具发现并调用。输入是活跃且已保存的 `projectId`，可选 `offset`（默认 0）、`limit`（默认 256，最多 1000）。无已打开的可信桌面画布时拒绝；读取不需要打开某个 AI 节点，且不修改图或项目索引。
+
+只返回来源、名称、精确 `{source,id,version,contentHash}`、安装/启用状态和资源数量。Flow 是本机旧库，Pi 是当前项目库存，两者即使同名同版本也分开，不自动替换。 `ready` 只表示库存已安装且已启用，不表示节点获得运行授权。 `total` 仅统计已验证来源的条目；若某个来源损坏或不可读，`errors` 报来源及确认过的错误码，不静默改用另一来源。目录不返回正文、参考路径、连接地址、服务器声明、凭据或授权。
+
+新目录和精确版本元数据查询不安装、启用或执行技能，不替旧 Flow 项目重写 pin/hash，不移植 Pi 授权，不接入 MCP 执行。旧 `skill.list` / `skill.install`、`pi.capability.list` / `configure` 及专业 JSON 现有边界保持。安装、项目启用、节点授权仍由各自原有机制处理。真正的内容装载、外部副作用和重新执行不属于本批。
