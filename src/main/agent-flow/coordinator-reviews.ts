@@ -294,7 +294,11 @@ export class CoordinatorReviews {
             record.snapshot.rework?.round !== cycle.round))
           throw new AgentRuntimeError('RESUME_CONFLICT', 'rework')
         if (record.state === 'ready') {
-          if (scoped) return this.startRework(run, owner, record.snapshot.taskId, signal)
+          if (
+            scoped &&
+            (await this.startRework(run, owner, record.snapshot.taskId, signal)) === 'again'
+          )
+            return 'again'
           waiting = true
           continue
         }
@@ -438,7 +442,11 @@ export class CoordinatorReviews {
           waiting = true
           continue
         }
-        return this.startRework(run, owner, taskId, signal)
+        // A new rework may wait for reconciliation or a human. Its gate stays
+        // closed, but a sibling can still publish and proceed to its own review.
+        if ((await this.startRework(run, owner, taskId, signal)) === 'again') return 'again'
+        waiting = true
+        continue
       }
       if (cycle.state === 'pending')
         throw new AgentRuntimeError('FLOW_REVIEW_OUTCOME_UNKNOWN', 'review-control')

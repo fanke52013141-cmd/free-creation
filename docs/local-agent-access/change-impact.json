@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "reason": "Agent Flow five-batch scoped input, managed human adoption, review/rework, parallel templates, recovery and complete ordered exit contract",
+  "reason": "Agent Flow: independent audit branches continue when an adjacent rework waits; no registry, transport or schema changes",
   "declaration": "Registry, transport, persistence, logging and compatibility impact reviewed. See delivery ledger for evidence.",
   "sourceHashes": {
     "scripts/check-agent-access.cjs": "6d2906c099932eee6d356a334cd986b1cc078914e6538fb696e4acf4b5a18988",
@@ -70,7 +70,7 @@
     "src/main/agent-flow/coordination-store.ts": "609ca140028bd40f97772b7e0538bf2bc900c7ed6ec2bf234e0e6ca41827a2e7",
     "src/main/agent-flow/coordination-wait.ts": "e56dafdb8311da6fd8b1c5dacbb595bf394690797b99dfc202e9dab761d97eeb",
     "src/main/agent-flow/coordinator-host.ts": "0c14f7a588f3ffb0968acaf773346d6e7b5893b50dfb3ad82121cddfcce8c459",
-    "src/main/agent-flow/coordinator-reviews.ts": "508b076bfd20f11603577efa3448f0d888b9d6ea31187a4e8719caba63cf86ca",
+    "src/main/agent-flow/coordinator-reviews.ts": "7529e8676f160f1b3e4c0a814fd3133bbf4232b3b3af016dd2a6f0a857855875",
     "src/main/agent-flow/definition-store.ts": "54184636168cbcf9407c3a95537bcb856e0c15818d3f242940b7ef3011d6f555",
     "src/main/agent-flow/desktop-host.ts": "39005baf4d923b671343f67547d1a960ad2dad27cd92222b1693e4df83ab3efa",
     "src/main/agent-flow/graph-canvas-export.ts": "c8058ae4f3151263ece45911918364061a132c2869f91b7af453310da5214833",
