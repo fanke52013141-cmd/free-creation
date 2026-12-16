@@ -1,14 +1,14 @@
 {
   "schemaVersion": 1,
   "generatedFrom": {
-    "ipcChannels": 217,
+    "ipcChannels": 218,
     "canvasActions": 51,
-    "externalOperations": 197
+    "externalOperations": 198
   },
   "totals": {
-    "actions": 268,
+    "actions": 269,
     "byPhase": {
-      "external": 213,
+      "external": 214,
       "excluded": 55
     }
   },
@@ -35,6 +35,16 @@
         "node.execute"
       ],
       "note": "同一桌面宿主；外部变更必须人工确认、测试显式联网；密钥输入和脚本文件选择仅本机原生交互。项目仅传引用，授权与实际调用分离。"
+    },
+    "ipc.skillLibrary.catalog": {
+      "label": "按来源查看固定技能版本",
+      "channel": "skill-library:catalog",
+      "gui": "能力中心 / 专家 Skill 选择器",
+      "phase": "external",
+      "external": [
+        "skill.catalog"
+      ],
+      "note": "复用桌面当前已保存项目准入；Flow / Pi 来源各自校验，只读元数据，不返回正文或授权，不安装、不绑定。"
     },
     "ipc.skillLibrary.list": {
       "label": "技能列表",

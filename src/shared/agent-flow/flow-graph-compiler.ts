@@ -159,6 +159,7 @@ function compileNode(
       throw new FlowGraphCompileError([
         {
           code: resolved.code,
+          ...(resolved.reasonCode ? { reasonCode: resolved.reasonCode } : {}),
           nodeId: node.nodeId,
           message: `Capability ${descriptor.capabilityRef.id}@${descriptor.capabilityRef.version} params rejected: ${resolved.message}`
         }

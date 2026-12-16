@@ -3,6 +3,7 @@ import type { ScopedAgentFetchTransport } from './scoped-model-input'
 import type { FlowJsonModelPin } from '../../shared/agent-flow/flow-json-model'
 import { SqliteModelHost } from '../model-host/sqlite-model-host'
 import { createDesktopModelRuntime } from '../model-host/runtime'
+import { flowChatProtocolSupported } from '../model-host/flow-model-binding'
 import { GatewayError } from '../gateway/factory'
 import { createCatalogScopedAgentChatTransport } from './catalog-agent-transport'
 
@@ -41,9 +42,7 @@ export async function prepareFlowJsonChatTransport(
       'FLOW_JSON_MODEL_BINDING_CHANGED',
       '当前已验证的模型与固定流程定义不一致'
     )
-  if (
-    !['openai', 'openai-compatible', 'openrouter', 'toapis'].includes(resolved.connection.protocol)
-  )
+  if (!flowChatProtocolSupported(resolved.connection.protocol))
     throw new GatewayError('FLOW_JSON_MODEL_UNAVAILABLE', '专业 JSON 生成暂不支持此供应商协议')
   return createCatalogScopedAgentChatTransport({
     connectionId: resolved.connection.id,

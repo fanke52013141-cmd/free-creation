@@ -9,6 +9,14 @@ import {
   type FixedSkill
 } from '../../shared/agent-flow/runtime-contracts'
 
+interface FlowSkillCatalogRow {
+  skill_id: string
+  version: string
+  content_hash: string
+  body_json: string
+  enabled: number
+}
+
 /** Content only. Packages grant no scripts, network, shell or filesystem access. */
 export class FlowSkillStore {
   constructor(private readonly db: Database.Database) {}
@@ -43,6 +51,39 @@ export class FlowSkillStore {
     tools: Array<{ id: string; version: string }>
   ): FixedSkill[] {
     return this.operation('bind', () => this.bindVersions(bindings, tools))
+  }
+
+  /** Read adapter for the metadata catalog. Do not treat a present row as runnable. */
+  inspectCatalog(): Array<FixedSkill & { enabled: boolean }> {
+    const rows = this.db
+      .prepare(
+        `SELECT skill_id, version, content_hash, body_json, enabled FROM flow_skill_versions
+         WHERE enabled=1 ORDER BY skill_id, version`
+      )
+      .all() as FlowSkillCatalogRow[]
+    return rows.map((row) => this.inspectRow(row))
+  }
+
+  /** Includes disabled versions for exact lookup; the catalog never exposes the package body. */
+  inspect(id: string, version: string): FixedSkill & { enabled: boolean } {
+    const row = this.db
+      .prepare(
+        `SELECT skill_id, version, content_hash, body_json, enabled FROM flow_skill_versions
+         WHERE skill_id=? AND version=?`
+      )
+      .get(id, version) as FlowSkillCatalogRow | undefined
+    if (!row) throw new AgentRuntimeError('SKILL_MISSING', 'skill-lookup')
+    return this.inspectRow(row)
+  }
+
+  private inspectRow(row: FlowSkillCatalogRow): FixedSkill & { enabled: boolean } {
+    const contentHash = `sha256:${createHash('sha256').update(row.body_json).digest('hex')}`
+    if (contentHash !== row.content_hash)
+      throw new AgentRuntimeError('SKILL_CONTENT_INVALID', 'skill-validation')
+    const skill = SkillPackageSchema.safeParse(JSON.parse(row.body_json))
+    if (!skill.success || skill.data.id !== row.skill_id || skill.data.version !== row.version)
+      throw new AgentRuntimeError('SKILL_CONTENT_INVALID', 'skill-validation')
+    return { ...skill.data, contentHash, enabled: row.enabled === 1 }
   }
 
   private operation<T>(phase: string, run: () => T): T {

@@ -32,6 +32,7 @@ import {
 import { useProjectMedia, useMediaStore } from '../stores/media'
 import { guiWorkflowInputOptions } from '../stores/workflowInput'
 import { FlowAssetPanel } from './FlowAssetPanel'
+import { declaredFlowPiStartIssue, graphControlledPiRunNotice } from './flow-pi-readiness'
 import { AgentCollaborationPanel } from '../nodes/specs/AgentCollaborationPanel'
 
 interface NodeContractPanelProps {
@@ -654,6 +655,12 @@ export function NodeContractPanel({
     [editor, shapeId]
   )
 
+  const controlledPiRunNotice = useValue(
+    'inspector controlled Pi runtime',
+    () => shape ? graphControlledPiRunNotice(editor, shape.id, shape.props.nodeType) : undefined,
+    [editor, shape?.id, shape?.props.nodeType]
+  )
+
   // 只在打开面板/切换节点或窗口缩放时避让一次。不订阅相机和节点坐标，
   // 避免在用户手动平移、拖动或编辑节点后持续把视口拉回去。
   const visibleId = shape?.id
@@ -734,6 +741,18 @@ export function NodeContractPanel({
     if (preview) outputPreviews.set(portId, preview)
   }
   const run = async (kind: 'node' | 'subgraph'): Promise<void> => {
+    const blocked = graphControlledPiRunNotice(editor, shape.id, shape.props.nodeType)
+    if (blocked) {
+      toast(blocked)
+      return
+    }
+    const incompatible = shape.props.nodeType === 'agent'
+      ? declaredFlowPiStartIssue(editor, shape.id)
+      : undefined
+    if (incompatible) {
+      toast(`${incompatible.nodeTitle}：${incompatible.message}`)
+      return
+    }
     setRunningAction(kind)
     try {
       if (kind === 'node')
@@ -996,9 +1015,12 @@ export function NodeContractPanel({
             <div role="tabpanel" id="contract-tabpanel-run">
               <section className="contract-section">
                 <h4>运行操作</h4>
+                {controlledPiRunNotice && (
+                  <p role="status" className="contract-settings-hint">{controlledPiRunNotice}</p>
+                )}
                 <div className="contract-run-actions">
                   <button
-                    disabled={runningAction !== null || processingElsewhere}
+                    disabled={runningAction !== null || processingElsewhere || Boolean(controlledPiRunNotice)}
                     onClick={() => void run('node')}
                   >
                     {runningAction === 'node' || (runningAction === null && processingElsewhere)
@@ -1008,7 +1030,7 @@ export function NodeContractPanel({
                         : '运行此节点'}
                   </button>
                   <button
-                    disabled={runningAction !== null || processingElsewhere}
+                    disabled={runningAction !== null || processingElsewhere || Boolean(controlledPiRunNotice)}
                     onClick={() => void run('subgraph')}
                   >
                     {runningAction === 'subgraph' ? '运行中…' : '运行至此节点'}

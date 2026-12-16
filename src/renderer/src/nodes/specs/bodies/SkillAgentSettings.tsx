@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { useValue } from 'tldraw'
 import { parseJsonObj } from '@shared/engine/helpers'
 import type { SkillAgentConfig } from '@shared/skill-agent'
 import type { PiCapabilityBinding } from '@shared/pi-capabilities'
@@ -7,6 +8,7 @@ import { useAppStore } from '../../../stores/app'
 import { hasBindings, readSelection } from '../../../capabilities/selection'
 import { NodeCapabilityPicker } from '../../../capabilities/NodeCapabilityPicker'
 import type { NodeSettingsProps } from '../../registry'
+import { FLOW_CHAT_UNAVAILABLE, hasDeclaredFlowPiOwner } from '../../../canvas/flow-pi-readiness'
 import './skill-agent-settings.css'
 
 type NodeProps = Pick<NodeSettingsProps, 'shape' | 'editor'> & {
@@ -53,6 +55,15 @@ export function SkillAgentSettings({
   }>()
   const config = parseJsonObj(shape.props.config)
   const kind = shape.props.nodeType
+  const isControlled = useValue(
+    'node capability flow ownership',
+    () => hasDeclaredFlowPiOwner(editor, shape.id),
+    [editor, shape.id]
+  )
+  const previousSelection = dialog?.nodeId === shape.id && dialog.projectId === projectId
+  // A picker opened before an ownership change must not restore a stale draft
+  // when the node is detached again. This does not write or revoke grants.
+  if (dialog && (isControlled || !previousSelection)) setDialog(undefined)
   const selection = readSelection(value, config?.piCapabilities)
   const count = selection ? selection.legacy.skills.length + selection.binding.skills.length : 0
   const tools = selection?.binding.tools.length ?? 0
@@ -66,6 +77,7 @@ export function SkillAgentSettings({
   const locked =
     ['queued', 'pending', 'running'].includes(shape.props.exec) ||
     !!disabled ||
+    isControlled ||
     !projectId ||
     (kind !== 'chat' && kind !== 'ai-process') ||
     (!!shape.props.config && !config) ||
@@ -104,6 +116,13 @@ export function SkillAgentSettings({
           <span />
         </span>
       </button>
+      {isControlled && (
+        <span role="status" className="contract-settings-hint" data-flow-capability-notice="">
+          {kind === 'chat'
+            ? FLOW_CHAT_UNAVAILABLE
+            : '该节点在 Agent Flow 控制范围内。移出控制范围后，可继续使用或修改已保留的独立节点授权。'}
+        </span>
+      )}
       {shape.props.config && !config && (
         <span role="alert" className="cap-error">
           节点配置无法读取，请先修复配置。
@@ -127,6 +146,8 @@ export function SkillAgentSettings({
                 live.props.nodeType === kind &&
                 !['queued', 'pending', 'running'].includes(live.props.exec) &&
                 live.props.config === dialog.config &&
+                !hasDeclaredFlowPiOwner(editor, shape.id) &&
+                !Object.hasOwn(parseJsonObj(live.props.config) ?? {}, 'flowJsonModel') &&
                 readStoredNodeRunStatus(live.meta.nodeRun) !== 'running'
               )
             }}

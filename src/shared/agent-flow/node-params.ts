@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import { VIDU_GIF_PRESETS } from '../vidu-models'
 import { nodeSchemaRegistered } from '../node-schema-registry'
+import type { AiProcessPolicyCode } from '../engine/ai-process-policy'
 import { FlowJsonModelPinSchema } from './flow-json-model'
 import { ProfessionalSchemaRefSchema } from './professional-contract'
 
@@ -154,6 +155,7 @@ export type NodeParamsErrorCode = 'CAPABILITY_PARAMS_INVALID' | 'CAPABILITY_PARA
 export type NodeParamsFailure = {
   ok: false
   code: NodeParamsErrorCode
+  reasonCode?: AiProcessPolicyCode
   message: string
 }
 export type NodeParamsValidation = { ok: true } | NodeParamsFailure
@@ -190,19 +192,21 @@ export function resolveNodeParams(
     return {
       ok: false,
       code: unsupported ? 'CAPABILITY_PARAMS_UNSUPPORTED' : 'CAPABILITY_PARAMS_INVALID',
+      ...(typeId === 'ai-process' ? { reasonCode: 'FLOW_JSON_MODEL_POLICY_INVALID' as const } : {}),
       message: `${issue?.path.join('.') ?? 'params'}: ${issue?.message ?? 'invalid'}`
     }
   }
   const value = parsed.data as Record<string, unknown>
   if (typeId === 'ai-process') {
     const { expectedModelKey, requestBudgetBytes, ...rest } = value
-    return {
-      ok: true,
-      params: {
-        ...rest,
-        flowJsonModel: { featureKey: value.featureKey, expectedModelKey, requestBudgetBytes }
-      }
+    const config = {
+      ...rest,
+      flowJsonModel: { featureKey: value.featureKey, expectedModelKey, requestBudgetBytes }
     }
+    // The strict graph parameter schema has already validated the pin, explicit registered
+    // JSON schema and allowed keys. Execution/host admission still checks shared policy.
+    // Do not import executor policy here: FlowGraph constructs Zod schemas during module load.
+    return { ok: true, params: config }
   }
   if (typeId === 'image-gen' || typeId === 'image-edit') {
     if (value.gifPreset !== undefined && value.outputFormat !== 'gif') {

@@ -176,6 +176,10 @@ const api = {
     input: import('../shared/pi-capabilities').PiCapabilityRequest
   ): Promise<IpcEnvelope<import('../shared/pi-capabilities').PiCapabilityCatalog>> =>
     ipcRenderer.invoke(IPC.piCapabilities.manage, input),
+  listSkillCatalog: (
+    input: import('../shared/skill-catalog').SkillCatalogRequest
+  ): Promise<IpcEnvelope<import('../shared/skill-catalog').SkillCatalog>> =>
+    ipcRenderer.invoke(IPC.skillLibrary.catalog, input),
   listSkills: (): Promise<
     IpcEnvelope<import('../shared/agent-flow/runtime-contracts').FixedSkill[]>
   > => ipcRenderer.invoke(IPC.skillLibrary.list),

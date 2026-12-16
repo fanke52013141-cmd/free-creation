@@ -40,9 +40,11 @@ import { NodeIdentity, NodePrimaryButton } from '../../canvas/NodePresentation'
 import { useNodePanelStore } from '../../stores/nodePanel'
 import { markUndoPoint } from '../../canvas/history'
 import { AppSelect } from '../../components/AppSelect'
+import { FlowExpertPiCatalog } from '../../capabilities/FlowExpertPiCatalog'
 import { NumberStepper } from '../../components/NumberStepper'
 import { FlowNodeSelect, FlowNodeTargets, FlowTransitions } from './agentFlowEditors'
 import { canvasFlowDeclarations } from '../../canvas/agent-flow-declarations'
+import { declaredFlowPiIssues, flowPiTargetIssue } from '../../canvas/flow-pi-readiness'
 import { resolveFlowDeclaration } from '@shared/agent-flow/declarations'
 import { beginFlowConfigEdit } from './agentFlowDiagnostics'
 import './agentFlow.css'
@@ -92,11 +94,13 @@ function AgentFlowBody({ shape }: NodeBodyProps): React.JSX.Element {
     'agent-flow-declaration-issue',
     () => {
       const graph = canvasFlowDeclarations(editor)
-      return resolveFlowDeclaration(
+      const declaredIssue = resolveFlowDeclaration(
         { id: shape.id, type: shape.props.nodeType, config: shape.props.config, outputPortIds: [] },
         graph.nodes,
         graph.edges
       ).issues[0]
+      const capability = agent ? declaredFlowPiIssues(editor, shape.id)[0] : undefined
+      return declaredIssue ?? (capability ? `${capability.nodeTitle}：${capability.message}` : undefined)
     },
     [editor, shape]
   )
@@ -366,7 +370,9 @@ function AgentFlowSettings({ shape, editor, projectId }: NodeSettingsProps): Rea
     .filter((node) => node.id !== shape.id)
     .map((node) => ({
       id: node.id,
-      label: `${node.props.title || '未命名'} · ${getNodeType(node.props.nodeType)?.label ?? '节点'}`
+      label: `${node.props.title || '未命名'} · ${getNodeType(node.props.nodeType)?.label ?? '节点'}`,
+      nodeType: node.props.nodeType,
+      config: node.props.config
     }))
   const list = (key: string): string[] =>
     Array.isArray(draft[key]) ? (draft[key] as string[]) : []
@@ -380,7 +386,12 @@ function AgentFlowSettings({ shape, editor, projectId }: NodeSettingsProps): Rea
     <FlowNodeTargets
       label={label}
       values={list(key)}
-      options={options}
+      options={key === 'allowedNodeIds' && draft.role !== 'builder'
+        ? options.map((option) => ({
+            ...option,
+            flowIssue: flowPiTargetIssue(option.nodeType, option.config)
+          }))
+        : options}
       onChange={(value) => update(key, value)}
     />
   )
@@ -1194,6 +1205,9 @@ function AgentFlowSettings({ shape, editor, projectId }: NodeSettingsProps): Rea
               )}
               <fieldset className="agent-flow-targets">
                 <legend>选择 Skills</legend>
+                {draft.role === 'specialist' && (
+                  <p className="contract-settings-hint">这里仅选择 Flow 来源的固定版本，不继承 Pi 项目授权。</p>
+                )}
                 {catalog.skills.map((skill) => (
                   <label className="agent-flow-target-option" key={`${skill.id}@${skill.version}`}>
                     <input
@@ -1221,7 +1235,7 @@ function AgentFlowSettings({ shape, editor, projectId }: NodeSettingsProps): Rea
                       }
                     />
                     <span>
-                      {skill.name} · v{skill.version}
+                      {skill.name} · v{skill.version} · Flow 技能
                     </span>
                   </label>
                 ))}
@@ -1272,6 +1286,7 @@ function AgentFlowSettings({ shape, editor, projectId }: NodeSettingsProps): Rea
               </label>
             </>
           )}
+          {draft.role === 'specialist' && <FlowExpertPiCatalog projectId={projectId} />}
           {bindingField('Skills 及版本', 'skills')}
           {bindingField('工具及版本', 'tools')}
           {draft.role === 'coordinator' && (

@@ -17,11 +17,23 @@
 单用户环境的复跑必须使用独立数据根与合成凭据；真实模型、授权设备、安装包、原生 IPC 等未跑场景另记，不用静态门禁或历史成功替代。压缩包、事件文本及允许字段也须在分享前实际检查。以下各条属于具体批次的验证记录。
 
 
+## Agent Flow：固定 Skill 查验与模型能力元数据
+
+专业阶段沿原 Flow 库读取并核对同来源、版本、内容摘要。目录不是运行授权，不读入 Pi 正文或为流程添加工具。模型选择器仍只投影现行 ID、名称和已验证媒体能力；执行在原主进程重读模型与连接并按原来源读取凭据，复用原模型诊断和字节限制，不记录连接地址、凭据或请求内容。见[固定技能](../test/flow-professional-skills.test.ts)、[模型绑定](../test/flow-model-binding.test.ts)与[专业 JSON 传输](../test/flow-json-model-capability.test.ts)。
+
+## Agent Flow：AI 处理共同准入
+
+FlowGraph 校验保留已有参数错误码并附稳定原因。专家预检及命令账本准入沿用原诊断阶段和受控错误；有效 Pi 绑定（含仅自主安装）在收到执行请求前被拒绝。历史输出投影与已开始命令的结算不重新授权，独立节点不继承 Flow 的限制。本批不新增日志字段，不记录模型凭据、配置正文或授权内容。见[策略测试](../test/ai-process-policy.test.ts)与[固定 JSON 测试](../test/flow-json-model-capability.test.ts)。
+
 ## 2026-12-15：视频恢复入库的 SQLite 写锁竞争（CI #527）
 
 - `video-materialization.commit` 在指纹验证和文件提升之后，用短 `BEGIN IMMEDIATE` 事务重新核对锁归属、停止意图、任务回执及媒体身份，再提交媒体和任务回执。避免先读再争写锁；不把下载、哈希、文件改名或网络请求放进事务，不改变数据库超时，也不重发生成。
 - 复用 `finalizeVideo` 与 `recoverUnlocked` 的 `media.persist_started/completed/failed` 和 `controlVideoTask` 的 `task.control.*`；提交成功以数据库和文件证据为准。沿用 task、trace、媒体 ID 及受控原因，不额外记录 SQL、锁令牌、路径、摘要或内容，不新增终态。GUI 和外部 `node.execute` 仍走同一实现，`run.get/wait/cancel`、IPC、Schema、授权和计费前置不变。
 - [并发回归](../test/recovery-contention.test.ts)保留原 15 项，新增在媒体首次写入前插入第二连接的写锁探针，仅探针使用零等待。验证恢复与再核对后同一文件、同一媒体及回执、一次下载、无残锁和暂存；[进程中断](../test/video-materialization-crash.test.ts)、[组合恢复](../test/c4-combined-recovery.test.ts)和[外部运行回执](../test/local-agent-run-access.test.ts)各自覆盖历史故障、诊断脱敏或服务层回执。受控复现说明存在一致的竞争路径，不能据此锁定历史 Windows 失败的精确调度顺序；不代替新 Windows CI、真实供应商或物理断电验证。
+
+## Agent Flow：scoped-v2 讨论请求边界
+
+按照已保存最小输入及本轮显式选中的稿件片段、讨论项组装单次请求，不发送完整历史、工作稿、版本/授权凭据，不执行节点或工具，也不替用户采用结果。复用供应商改写后的实际 UTF-8 字节保护与唯一成功或失败终态；只记实际字节、限额及稳定原因，不记录正文、路径、模型凭据或未选范围。旧讨论路径保持原行为。见[模型讨论验证](../test/agent-flow-scoped-discussion-model.test.ts)。
 
 ## 2026-12-14：Vidu／即梦 CLI 模型能力、真实产物与验证幂等
 
@@ -1013,6 +1025,7 @@ AI 对话工作区视觉重排：移除可见角色标签，保留无障碍消�
 
 - 范围与复用：外部 `flowAgent.inspect / catalog / collaboration`（只读观察）与 `flowAsset.submit / list / read`（固定资产）复用 dispatch 现有 `agent.access.started / completed / failed / unknown / rejected` 生命周期；`attributes.operation` 为操作 ID（`flowAgent.inspect` 等），`phase` 沿用既有稳定值（`dispatch / validate / desktop-handshake / task-occupancy / recovery-ownership`），`attributes.code` 为稳定回执码（`FLOW_PROJECT_INACTIVE / FLOW_MODEL_PORT_UNAVAILABLE / AGENT_NODE_MISSING / AGENT_TASK_MISSING / ASSET_PROJECT_MISSING / ASSET_NODE_MISSING / ASSET_PORT_INVALID / ASSET_REVISION_CONFLICT / ASSET_OUTPUT_UNAVAILABLE / ASSET_VALUE_TOO_LARGE / ACTIVE_PROJECT_REQUIRED / REVISION_CONFLICT / RESOURCE_BUSY / INVALID_INPUT`）。**未新增事件类型，也未重复记终态**；读取型操作只有 started → completed 两条。
 - Flow 侧复用既有事件：`flowAgent.catalog` 经 `FlowAgentDesktopHost.catalog` 读技能库时，`FlowSkillStore` 仍发自己的 `skill.library.started/completed`（宿主构造时内置技能幂等导入一次）；外部读取不另发业务终态，避免同一事实两条终态。
+- 新 `skill.catalog`（桌面 IPC、CLI、MCP 同源）读取封闭的来源感知元数据。库的生命周期沿用 `skill.library.started/completed/failed`，只区分目录、精确解析、准入和来源部分不可读的固定阶段/错误码；CLI/MCP 的 `agent.access.*` 仍是传输生命周期。无正文、参考路径、输入参数、端点、凭据或授权记录。未经验证的 sender/输入在目录读取前拒绝，活动项目缺失不回退到本机旧库。测试分开记录主进程用例和真实 CLI / MCP 的契约边界。
 - 脱敏边界：外部接入事件只带 operation / phase / code 与 trace/span/requestId，不记录任务目标正文、协作消息正文与模型回复、固定资产取值（文本/JSON 内容）、项目文件路径、绝对媒体路径或配置正文。固定资产取值只在响应中回给调用方（文本 20k 字符 / JSON 100k 编码字符上限），不写诊断；媒体只回受控 `mediaId`、相对引用、MIME 与摘要。
 - 资产提交路径：活动画布先经桌面 `flush` 保存（与 GUI `ensureCanvasSaved` 同一语义）再按落盘版本提交；占用与恢复副本沿用 dispatch 写入策略（`RESOURCE_BUSY`，phase=`task-occupancy` / `recovery-ownership`）；`FlowAssetStore` 内部仍是同一命令占用与审核结论校验，不因外部入口放宽，失败 detail 只含稳定 code 与阶段名。
 - 运行中任务观察：`flowAgent.inspect` 对 running / 待启动任务只读账本事实（`ownership=ledger-only`），不触发桌面宿主的 `AGENT_SESSION_LOST` 判定（该判定需要宿主进程内运行上下文）；测试断言读取前后 `flow_agent_tasks.state/code` 不变，事件里也不出现任务目标与协作正文。

@@ -13,7 +13,11 @@ import {
   buildCapabilityCatalog,
   capabilityCatalogDto
 } from '../src/shared/agent-flow/capability-catalog'
-import { FlowGraphSchema, validateFlowGraph } from '../src/shared/agent-flow/flow-graph'
+import {
+  FlowGraphSchema,
+  projectFlowGraphErrors,
+  validateFlowGraph
+} from '../src/shared/agent-flow/flow-graph'
 import { compileFlowGraph } from '../src/shared/agent-flow/flow-graph-compiler'
 
 const mock = vi.hoisted(() => ({ db: null as Database.Database | null }))
@@ -259,14 +263,24 @@ describe('graph-only fixed JSON generation capability', () => {
       undefined,
       { ...parameters, mode: 'text' },
       { ...parameters, modelKey: pin.expectedModelKey },
+      { ...parameters, piCapabilities: { skills: [], tools: [], autoInstall: true } },
       { ...parameters, jsonSchema: { id: 'fake', version: 1 } },
       { ...parameters, expectedModelKey: 'unbound' },
       { ...parameters, requestBudgetBytes: 0 }
     ]) {
-      expect(validateFlowGraph(graph(illegal))).toMatchObject({
+      const validation = validateFlowGraph(graph(illegal))
+      expect(validation).toMatchObject({
         ok: false,
         errors: [expect.objectContaining({ nodeId: 'produce' })]
       })
+      if (!validation.ok) {
+        expect(projectFlowGraphErrors(validation.errors)).toEqual([
+          expect.objectContaining({
+            nodeId: 'produce',
+            reasonCode: 'FLOW_JSON_MODEL_POLICY_INVALID'
+          })
+        ])
+      }
     }
     const node = compileFlowGraph(graph(parameters)).nodes.find(
       (entry) => entry.type === 'ai-process'
