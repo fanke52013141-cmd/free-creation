@@ -1,0 +1,135 @@
+/* 一次性任务与连续对话共用模型选择器和能力入口，固定配置留在右侧。 */
+.process-task-preview {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+
+.process-task-preview > p {
+  margin: 0;
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-line-clamp: 5;
+  -webkit-box-orient: vertical;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  color: var(--node-text);
+  font-size: 14px;
+  line-height: 22px;
+}
+
+.process-output-line {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  color: var(--node-text-muted);
+  font-size: 12px;
+  line-height: 18px;
+}
+
+.process-output-line > span:first-child {
+  flex-shrink: 0;
+}
+
+.process-output-line > span:last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ai-process-settings .process-format {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 140px), 1fr));
+  gap: 10px;
+}
+
+.ai-process-settings .app-select-trigger {
+  width: 100%;
+  min-width: 0;
+}
+
+.ai-process-settings .contract-settings-hint,
+.process-notice {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.process-notice {
+  display: block;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--txt);
+}
+
+.ai-process-settings .process-advanced {
+  padding-top: 4px;
+  border-top: 1px solid var(--line);
+}
+
+.process-advanced > summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 32px;
+  padding-right: 12px;
+  font-size: 12px;
+  color: var(--txt);
+  cursor: pointer;
+  border-radius: 6px;
+}
+
+.process-advanced > summary:focus-visible {
+  outline: 2px solid var(--control-focus);
+}
+
+.process-advanced > summary:hover {
+  background: var(--node-control-bg);
+}
+
+.process-advanced[open] > summary svg {
+  transform: rotate(180deg);
+}
+
+.process-advanced > :not(summary) {
+  margin-top: 8px;
+}
+
+.process-advanced .number-stepper {
+  width: 100%;
+}
+
+.ai-process-result-frame > [data-node-natural-content] {
+  display: flow-root;
+}
+
+/* tldraw 重置子元素为不可选，结果文字和 Markdown 正文必须显式恢复。 */
+.node-card.type-ai-process .ai-process-result-frame [data-node-natural-content],
+.node-card.type-ai-process .ai-process-result-frame [data-node-natural-content] * {
+  user-select: text;
+}
+
+/* Show the execution fact on the card after the transient toast disappears. */
+.process-run-failed {
+  color: color-mix(in srgb, var(--danger, #dc6678) 86%, var(--node-text));
+}
+
+.process-input-notice {
+  color: var(--node-text-muted);
+}
+
+.ai-process-settings .process-binding-problem {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+
+.ai-process-settings .process-binding-problem .gen-inline-model-hint {
+  margin: 0;
+}
+
+.ai-process-settings .process-binding-problem .gen-inline-model-hint-btn {
+  flex-shrink: 0;
+  white-space: nowrap;
+}

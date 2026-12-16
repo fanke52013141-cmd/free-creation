@@ -28,7 +28,7 @@ function sayMigration(): void {
     const result = originalPragma(statement, options)
     if (first && statement === 'user_version') {
       first = false
-      fs.writeSync(1, JSON.stringify({ held: true }) + '\n')
+      fs.writeSync(1, JSON.stringify({ held: true, initialVersion: result }) + '\n')
       const end = Date.now() + 15000
       while (!fs.existsSync(join(directory, `release-${label}`))) {
         if (Date.now() > end) throw new Error('MIGRATION_TIMEOUT')
@@ -40,6 +40,13 @@ function sayMigration(): void {
   try {
     migrateDatabase(database)
     fs.writeSync(1, JSON.stringify({ result: 'success' }) + '\n')
+  } catch (error) {
+    // Keep the first SQLite diagnostic in the test result instead of losing it
+    // to the generic child-process stderr tail, and still exit unsuccessfully.
+    const result = error instanceof Error ? error.name + ':' + error.message : 'unexpected'
+    const code = error instanceof Error && 'code' in error ? error.code : undefined
+    fs.writeSync(1, JSON.stringify({ result, code }) + '\n')
+    process.exitCode = 1
   } finally {
     database.close()
   }

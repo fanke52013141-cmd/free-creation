@@ -9,15 +9,15 @@ export interface NodeReadiness {
   label: string
   detail: string
   /** T06：blocked 的结构化原因，供运行计划（T07）复用；ready 时缺省。 */
-  reason?: 'not-connected' | 'config-missing' | 'upstream-empty' | 'model-unavailable'
+  reason?:
+    'not-connected' | 'config-missing' | 'upstream-empty' | 'model-unavailable' | 'config-invalid'
 }
 
 /** 正文即输入的节点：正文为空时执行器必然 skipped（与执行器分支同步维护）。 */
 const TEXT_REQUIRED_NODES: Readonly<Record<string, string>> = {
   'image-gen': '提示词',
   text: '文本内容',
-  speech: '朗读文本',
-  'ai-process': '任务说明'
+  speech: '朗读文本'
 }
 
 export interface InputPortReadiness {
@@ -66,6 +66,8 @@ export function deriveNodeReadiness(input: {
   outputs: RawNodeOutputs
   availableInputCounts?: ReadonlyMap<string, number>
   modelAvailable?: boolean
+  /** Unrecoverable by supplying temporary inputs. */
+  executionIssue?: string
   configIssue?: string | null
   /**
    * 契约认可的固定输入端口（如节点流公开输入的 defaultValue、文本节点正文）。
@@ -78,6 +80,14 @@ export function deriveNodeReadiness(input: {
       kind: 'running',
       label: '处理中',
       detail: '节点正在等待或执行，结果完成后会自动更新。'
+    }
+  }
+  if (input.executionIssue) {
+    return {
+      kind: 'blocked',
+      reason: 'config-invalid',
+      label: input.executionIssue,
+      detail: input.executionIssue
     }
   }
   if (input.configIssue) {
@@ -151,6 +161,28 @@ export function deriveNodeReadiness(input: {
       detail: '在模型设置中选择支持此功能的模型或配置功能绑定。'
     }
 
+  // 任务说明是系统指令，不是执行器的用户消息。只有正向文本或 JSON 输入可满足处理条件。
+  if (input.nodeType === 'ai-process') {
+    const ports = ['in-text', 'in-json']
+    const connected = ports.some((port) => input.incomingCounts.get(port))
+    const available = input.availableInputCounts ?? input.incomingCounts
+    if (!ports.some((port) => available.get(port) || input.fixedSatisfiedInputPorts?.has(port))) {
+      return connected
+        ? {
+            kind: 'blocked',
+            reason: 'upstream-empty',
+            label: '等待上游结果',
+            detail: '上游尚未提供文本或 JSON，先运行上游节点。'
+          }
+        : {
+            kind: 'blocked',
+            reason: 'not-connected',
+            label: '待补充：文本或 JSON 输入',
+            detail: '连接文本或 JSON 输入，或在运行时临时提供。任务说明不代替输入。'
+          }
+    }
+  }
+
   // T06：正文必需节点的配置预检——正文为空时执行器必然 skipped，提前呈现待补充，
   // 避免用户点了运行才发现「无提示词」。
   const textRequirement = input.nodeType ? TEXT_REQUIRED_NODES[input.nodeType] : undefined
@@ -158,8 +190,7 @@ export function deriveNodeReadiness(input: {
     textRequirement &&
     !(input.text ?? '').trim() &&
     !(input.availableInputCounts?.get('in-text') ?? 0) &&
-    !(input.availableInputCounts?.get('in-prompt') ?? 0) &&
-    !(input.nodeType === 'ai-process' && (input.availableInputCounts?.get('in-json') ?? 0))
+    !(input.availableInputCounts?.get('in-prompt') ?? 0)
   ) {
     return {
       kind: 'blocked',

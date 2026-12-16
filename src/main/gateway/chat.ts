@@ -7,6 +7,7 @@ import type { GatewayEvent } from '../../shared/contracts'
 import type { ChatStartInput } from '../../shared/contracts'
 import { emitGatewayEvent, ensureRequestId } from '../diagnostics/gateway-events'
 import { createChatModel, GatewayError } from './factory'
+import { runPiNode } from './pi-agent'
 import { createChatImageTool, loadImageSkillInstructions } from './chat-image-skill'
 import { getDb } from '../store/db'
 import { listMedia, readMediaBuffer } from '../store/media.repo'
@@ -19,6 +20,65 @@ import { ScopedAgentRequestError } from '../agent-flow/scoped-model-input'
 type Send = (e: GatewayEvent) => void
 
 const active = new Map<string, AbortController>()
+
+// Only fixed diagnostic metadata crosses the telemetry boundary. Supplier
+// exceptions may put a prompt, response or credential into any free-form
+// field (including code/cause). The UI receives the original error separately.
+const CHAT_DIAGNOSTIC_CODES = new Set([
+  'INVALID_INPUT',
+  'PROVIDER_NOT_FOUND',
+  'PROVIDER_NO_URL',
+  'PROVIDER_NO_KEY',
+  'CAPABILITY_UNAVAILABLE',
+  'FLOW_JSON_MODEL_POLICY_INVALID',
+  'AGENT_CONTEXT_TOO_LARGE',
+  'AGENT_CONTEXT_UNSUPPORTED',
+  'AGENT_CONTEXT_INVALID',
+  'AGENT_MODEL_REQUEST_REPEATED',
+  'AGENT_MODEL_BODY_UNMEASURABLE',
+  'AGENT_MODEL_REQUEST_BUDGET_INVALID',
+  'AUTH_FAILED',
+  'UNAUTHORIZED',
+  'RATE_LIMITED',
+  'UPSTREAM_RATE_LIMIT',
+  'TIMEOUT',
+  'NETWORK',
+  'UPSTREAM_FAILED',
+  'UPSTREAM_ERROR',
+  'RESPONSE_INVALID',
+  'EMPTY_RESULT',
+  'SKILL_LIMIT',
+  'SKILL_FAILED',
+  'CANCELLED',
+  'ABORTED',
+  'ECONNRESET',
+  'ECONNREFUSED',
+  'ETIMEDOUT',
+  'ENOTFOUND'
+])
+
+function chatFailureMetadata(error: unknown): {
+  code?: string
+  statusCode?: number
+  name?: string
+} {
+  const value = error as {
+    code?: unknown
+    status?: unknown
+    statusCode?: unknown
+    name?: unknown
+  } | null
+  const result: { code?: string; statusCode?: number; name?: string } = {}
+  if (typeof value?.code === 'string' && CHAT_DIAGNOSTIC_CODES.has(value.code)) {
+    result.code = value.code
+  }
+  const status = value?.status ?? value?.statusCode
+  if (typeof status === 'number' && Number.isInteger(status) && status >= 100 && status < 600) {
+    result.statusCode = status
+  }
+  if (value?.name === 'TimeoutError' || value?.name === 'AbortError') result.name = value.name
+  return result
+}
 
 async function chatMessages(input: ChatStartInput): Promise<ModelMessage[]> {
   const userImages = input.messages.flatMap((message) =>
@@ -71,15 +131,26 @@ export function startChat(send: Send, input: ChatStartInput): string {
   if (!input.providerId || !input.modelId) {
     throw new GatewayError('INVALID_INPUT', '未选择模型')
   }
-  const flowJson = input.flowJsonModel === undefined
-    ? undefined
-    : FlowJsonModelPinSchema.safeParse(input.flowJsonModel)
-  if (flowJson && (
-    !flowJson.success || `${input.providerId}::${input.modelId}` !== flowJson.data.expectedModelKey ||
-    input.imageSkill || input.reasoningEffort || !Array.isArray(input.messages) ||
-    input.messages.length !== 1 || input.messages[0].role !== 'user' ||
-    input.messages[0].images?.length
-  )) throw new GatewayError('FLOW_JSON_MODEL_POLICY_INVALID', '专业 JSON 生成必须使用已绑定的单轮纯文本请求')
+  const flowJson =
+    input.flowJsonModel === undefined
+      ? undefined
+      : FlowJsonModelPinSchema.safeParse(input.flowJsonModel)
+  if (
+    flowJson &&
+    (!flowJson.success ||
+      `${input.providerId}::${input.modelId}` !== flowJson.data.expectedModelKey ||
+      input.nodeAgent !== undefined ||
+      input.imageSkill ||
+      input.reasoningEffort ||
+      !Array.isArray(input.messages) ||
+      input.messages.length !== 1 ||
+      input.messages[0].role !== 'user' ||
+      input.messages[0].images?.length)
+  )
+    throw new GatewayError(
+      'FLOW_JSON_MODEL_POLICY_INVALID',
+      '专业 JSON 生成必须使用已绑定的单轮纯文本请求'
+    )
   const taskId = nanoid(10)
   const ctrl = new AbortController()
   active.set(taskId, ctrl)
@@ -104,13 +175,74 @@ export function startChat(send: Send, input: ChatStartInput): string {
     let outputChars = 0
     let reasoningChars = 0
     let generatedImages = 0
+    let attempt = 0
+    let toolCallCount = 0
     try {
       const transport = flowJson?.success
         ? await prepareFlowJsonChatTransport(getDb(), flowJson.data)
         : undefined
+      const acceptText = (text: string): void => {
+        outputChars += text.length
+        if (firstChunkAt === null) {
+          firstChunkAt = Date.now()
+          emitGatewayEvent(
+            'model.request.first_chunk',
+            '收到首个流式分片',
+            { ...diagnostics, requestId },
+            {
+              durationMs: firstChunkAt - startedAt,
+              attributes: {
+                operation: 'chat.generate',
+                providerId: input.providerId,
+                modelId: input.modelId
+              }
+            }
+          )
+        }
+        send({ kind: 'chat-delta', taskId, text })
+      }
+      const acceptReasoning = (text: string): void => {
+        reasoningChars += text.length
+        send({ kind: 'chat-reasoning', taskId, text })
+      }
+      const acceptImage = (image: import('../../shared/types').ChatImageAttachment): void => {
+        generatedImages += 1
+        send({ kind: 'chat-image', taskId, image })
+      }
       const consume = async (): Promise<void> => {
+        if (input.nodeAgent !== undefined) {
+          await runPiNode(input, await chatMessages(input), taskId, ctrl.signal, {
+            dispatch: (requestBytes, requestLimitBytes) => {
+              emitGatewayEvent(
+                'model.request.attempt_started',
+                '节点 Agent 发起模型请求',
+                { ...diagnostics, requestId },
+                {
+                  attempt: ++attempt,
+                  attributes: {
+                    operation: 'chat.generate',
+                    providerId: input.providerId,
+                    modelId: input.modelId,
+                    requestBytes,
+                    requestLimitBytes,
+                    toolCallCount
+                  }
+                }
+              )
+            },
+            text: acceptText,
+            reasoning: acceptReasoning,
+            image: acceptImage,
+            next: () => send({ kind: 'chat-next-turn', taskId }),
+            tool: (name, status) => {
+              if (status === 'running') toolCallCount += 1
+              send({ kind: 'chat-tool', taskId, name, status })
+            }
+          })
+          return
+        }
         const result = streamText({
-          model: transport?.model ?? await createChatModel(input.providerId, input.modelId),
+          model: transport?.model ?? (await createChatModel(input.providerId, input.modelId)),
           ...(transport ? { maxRetries: 0, onError: (): void => {} } : {}),
           system:
             [input.system?.trim(), input.imageSkill ? loadImageSkillInstructions() : '']
@@ -123,10 +255,7 @@ export function startChat(send: Send, input: ChatStartInput): string {
                     input.imageSkill,
                     diagnostics,
                     ctrl.signal,
-                    (image) => {
-                      generatedImages += 1
-                      send({ kind: 'chat-image', taskId, image })
-                    }
+                    acceptImage
                   )
                 },
                 stopWhen: stepCountIs(
@@ -152,27 +281,9 @@ export function startChat(send: Send, input: ChatStartInput): string {
         for await (const part of result.fullStream) {
           if (part.type === 'text-delta') {
             receivedTextDelta = true
-            outputChars += part.text.length
-            if (firstChunkAt === null) {
-              firstChunkAt = Date.now()
-              emitGatewayEvent(
-                'model.request.first_chunk',
-                '收到首个流式分片',
-                { ...diagnostics, requestId },
-                {
-                  durationMs: firstChunkAt - startedAt,
-                  attributes: {
-                    operation: 'chat.generate',
-                    providerId: input.providerId,
-                    modelId: input.modelId
-                  }
-                }
-              )
-            }
-            send({ kind: 'chat-delta', taskId, text: part.text })
+            acceptText(part.text)
           } else if (part.type === 'reasoning-delta') {
-            reasoningChars += part.text.length
-            send({ kind: 'chat-reasoning', taskId, text: part.text })
+            acceptReasoning(part.text)
           } else if (part.type === 'error') {
             // 上游/网络错误以 error 分片出现在流中。此前直接忽略，真实原因被吞掉，
             // 兜底的 result.text 只会抛出笼统的「No output generated」（2026-10-05 排查）。
@@ -197,9 +308,8 @@ export function startChat(send: Send, input: ChatStartInput): string {
         }
       }
       const budgetBytes = flowJson?.success ? flowJson.data.requestBudgetBytes : undefined
-      const measured = transport && budgetBytes
-        ? await transport.withBudget(budgetBytes, consume)
-        : undefined
+      const measured =
+        transport && budgetBytes ? await transport.withBudget(budgetBytes, consume) : undefined
       if (!measured) await consume()
       emitGatewayEvent(
         'model.request.completed',
@@ -214,7 +324,10 @@ export function startChat(send: Send, input: ChatStartInput): string {
             modelId: input.modelId,
             outputChars,
             reasoningChars,
-            ...(measured ? { requestBytes: measured.requestBytes, requestLimitBytes: budgetBytes } : {})
+            ...(input.nodeAgent ? { toolCallCount } : {}),
+            ...(measured
+              ? { requestBytes: measured.requestBytes, requestLimitBytes: budgetBytes }
+              : {})
           }
         }
       )
@@ -251,14 +364,17 @@ export function startChat(send: Send, input: ChatStartInput): string {
           {
             status: 'failed',
             durationMs: Date.now() - startedAt,
-            error: realError,
-            privateValues: input.messages.map((message) => message.content),
+            error: chatFailureMetadata(realError),
             attributes: {
               operation: 'chat.generate',
               providerId: input.providerId,
               modelId: input.modelId,
+              ...(input.nodeAgent ? { toolCallCount } : {}),
               ...(realError instanceof ScopedAgentRequestError
-                ? { requestLimitBytes: realError.requestLimitBytes, requestBytes: realError.requestBytes }
+                ? {
+                    requestLimitBytes: realError.requestLimitBytes,
+                    requestBytes: realError.requestBytes
+                  }
                 : {})
             }
           }

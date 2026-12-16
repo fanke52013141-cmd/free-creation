@@ -744,7 +744,7 @@ export function registerBaseNodeTypes(): void {
     icon: 'chat',
     color: NODE_ACCENTS.chat,
     defaultSize: { w: NODE_UI.width, h: NODE_UI.height.default },
-    description: '与文本模型对话。上游文本会成为本轮输入，最后一条助手回复作为文本输出。',
+    description: '与文本模型对话。按轮引用上游文本，默认输出最新完成的回复，也可固定一条回复。',
     category: 'audio',
     ports: {
       in: [
@@ -755,19 +755,20 @@ export function registerBaseNodeTypes(): void {
       out: [
         output(
           'out-text',
-          '最后回复（TXT）',
+          '回复（TXT）',
           'text',
-          '当前会话最后一条 AI 回复的原始文本，不包含用户消息或思考过程。'
+          '固定的回复或当前会话最新完成的 AI 回复，不包含用户消息或思考过程。'
         ),
         output(
           'out-markdown',
           '回复（Markdown）',
           'markdown',
-          '模型最后一条回复，保留 Markdown 语义以兼容已有连线。'
+          '与文本输出同一条回复，保留 Markdown 语义以兼容已有连线。'
         )
       ]
     },
     projectOutputs: projectChatOutputs,
+    projectsCommittedHistory: true,
     executor: chatExecutor,
     SettingsPanel: ChatSettings,
     Body: ChatBody

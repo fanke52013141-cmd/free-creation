@@ -34,13 +34,16 @@ export async function requireProvider(providerId: string): Promise<ProviderConfi
   return p
 }
 
-function createCompatible(p: ProviderConfig): ReturnType<typeof createOpenAICompatible> {
+function createCompatible(
+  p: ProviderConfig,
+  trustedFinalFetch?: typeof fetch
+): ReturnType<typeof createOpenAICompatible> {
   return createOpenAICompatible({
     name: p.id,
     baseURL: p.baseURL,
     apiKey: p.apiKey || undefined,
     headers: p.headers,
-    fetch: glmCompatibleFetch
+    fetch: trustedFinalFetch ? createGlmCompatibleFetch(trustedFinalFetch) : glmCompatibleFetch
   })
 }
 
@@ -69,9 +72,13 @@ export function createCatalogChatModel(
   }).chatModel(input.modelId)
 }
 
-export async function createChatModel(providerId: string, modelId: string): Promise<LanguageModel> {
+export async function createChatModel(
+  providerId: string,
+  modelId: string,
+  trustedFinalFetch?: typeof fetch
+): Promise<LanguageModel> {
   const p = await requireProvider(providerId)
-  return createCompatible(p).chatModel(modelId)
+  return createCompatible(p, trustedFinalFetch).chatModel(modelId)
 }
 
 export async function createImageModel(providerId: string, modelId: string): Promise<ImageModel> {

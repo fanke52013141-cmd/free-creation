@@ -4,8 +4,9 @@
 // 这些函数由各自 NodeTypeSpec 直接注册。运行器和手动触发都只调用
 // projectNodeOutputs(shape)，不再维护按 nodeType 分支的中央投影器。
 import type { NodeCardShape } from '../../canvas/NodeCardShape'
+import { projectAiProcessOutputsShared } from '@shared/engine/family-projections'
 import { readWebsiteLink } from '@shared/website-link'
-import { parseChat, activeChatConversation } from '@shared/engine/chat-data'
+import { parseChat, chatOutputText } from '@shared/engine/chat-data'
 import { validateNodeSchema } from '@shared/node-schemas'
 import { readNodeConfig } from '../../canvas/node-persistence'
 import type { RawNodeOutputs } from '../nodeValues'
@@ -13,7 +14,6 @@ import {
   parseNodeRecord,
   parseMediaResultCollection,
   parseNodeExtra,
-  parseStoredAiResult,
   parseStoredIterateResult,
   parseStoredNodeValue,
   storyboardSummary
@@ -309,14 +309,11 @@ export const projectVoiceDesignOutputs = (shape: NodeCardShape): RawNodeOutputs 
 })
 
 export const projectChatOutputs = (shape: NodeCardShape): RawNodeOutputs => {
-  const messages = activeChatConversation(parseChat(shape.props.text)).messages
-  const reply = [...messages]
-    .reverse()
-    .find((message) => message.role === 'assistant' && typeof message.content === 'string')
-  return typeof reply?.content === 'string' && reply.content.trim()
+  const text = chatOutputText(parseChat(shape.props.text))
+  return text.trim()
     ? {
-        'out-text': { kind: 'text', text: reply.content },
-        'out-markdown': { kind: 'markdown', text: reply.content }
+        'out-text': { kind: 'text', text },
+        'out-markdown': { kind: 'markdown', text }
       }
     : {}
 }
@@ -396,18 +393,8 @@ export const projectStoryboardOutputs = (shape: NodeCardShape): RawNodeOutputs =
   }
 }
 
-export const projectAiProcessOutputs = (shape: NodeCardShape): RawNodeOutputs => {
-  const result = parseStoredAiResult(
-    typeof shape.meta?.nodeResult === 'string' ? shape.meta.nodeResult : ''
-  )
-  if (!result) return {}
-  if ((result.kind === 'text' || result.kind === 'markdown') && typeof result.text === 'string') {
-    return result.text.trim()
-      ? { [`out-${result.kind}`]: { kind: result.kind, text: result.text } }
-      : {}
-  }
-  return result.kind === 'json' ? { 'out-json': { kind: 'json', data: result.data } } : {}
-}
+export const projectAiProcessOutputs = (shape: NodeCardShape): RawNodeOutputs =>
+  projectAiProcessOutputsShared(shape)
 
 export const projectIterateOutputs = (shape: NodeCardShape): RawNodeOutputs => {
   const parsed = parseStoredIterateResult(

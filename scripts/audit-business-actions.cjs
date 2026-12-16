@@ -150,6 +150,7 @@ const CANVAS_ACTIONS = [
   // F9 补齐的读取型业务动作：此前这些 GUI 入口没有独立登记，导致对应外部操作
   // （chat.read/chat.messages、chat.skill.*、run.get/run.wait、model.list、project.get）
   // 在分母里没有来源，被反向覆盖检查判为孤儿。
+  ['canvas.chat.delivery', '固定已完成回复为下游输出或恢复自动输出'],
   ['canvas.chat.read-messages', '对话面板读取会话目录与消息正文'],
   ['canvas.chat.skill-bind', '对话节点绑定/查看已安装技能版本'],
   ['canvas.run.observe', '运行时间线/任务状态查询'],

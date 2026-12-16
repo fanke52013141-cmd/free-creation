@@ -28,6 +28,8 @@ export interface ModalShellProps {
   closeOnEscape?: boolean
   /** 点击遮罩是否关闭 */
   closeOnOverlay?: boolean
+  /** Busy workflows may disable the close control while they await a receipt. */
+  closeDisabled?: boolean
   /** 打开后聚焦的元素（如确认弹窗聚焦「取消」防键盘误触）；缺省聚焦弹窗容器 */
   initialFocusRef?: RefObject<HTMLElement | null>
   /** 底部操作栏内容（按钮等）；不传则不渲染 footer */
@@ -71,6 +73,7 @@ export function ModalShell(props: ModalShellProps): React.JSX.Element {
     onClose,
     closeOnEscape = true,
     closeOnOverlay = true,
+    closeDisabled = false,
     initialFocusRef,
     footer,
     footerLeft,
@@ -85,12 +88,13 @@ export function ModalShell(props: ModalShellProps): React.JSX.Element {
   const titleId = useId()
   const dialogRef = useRef<HTMLDivElement>(null)
   const previousFocusRef = useRef<HTMLElement | null>(null)
+  const backdropPress = useRef<{ pointerId: number; released: boolean } | null>(null)
 
   // Keep the live callbacks/lock without resetting focus on every keystroke.
-  const dismissal = useRef({ closeOnEscape, onClose })
+  const dismissal = useRef({ closeOnEscape, closeDisabled, onClose })
   useLayoutEffect(() => {
-    dismissal.current = { closeOnEscape, onClose }
-  }, [closeOnEscape, onClose])
+    dismissal.current = { closeOnEscape, closeDisabled, onClose }
+  }, [closeOnEscape, closeDisabled, onClose])
 
   // 焦点管理：打开时聚焦指定元素（缺省弹窗容器），Tab 循环不出弹窗，
   // Esc 关闭，关闭后焦点归还触发元素。逻辑自 ConfirmDialog 迁移，全弹窗共用。
@@ -117,7 +121,7 @@ export function ModalShell(props: ModalShellProps): React.JSX.Element {
           claimEscapeForPopup()
           return
         }
-        if (dismissal.current.closeOnEscape) {
+        if (dismissal.current.closeOnEscape && !dismissal.current.closeDisabled) {
           event.preventDefault()
           event.stopPropagation()
           dismissal.current.onClose()
@@ -160,10 +164,37 @@ export function ModalShell(props: ModalShellProps): React.JSX.Element {
         (size === 'fullscreen' ? 'modal-shell-overlay modal-shell-overlay--fullscreen' : 'modal-shell-overlay') +
         (layer === 'confirm' ? ' modal-shell-overlay--confirm' : '')
       }
+      // A browser can target the common ancestor for click when press and
+      // release hit different elements. Do not close a drawing/workbench drag
+      // that merely ends on its backdrop, even if its child stopped bubbling.
+      onPointerDownCapture={(event) => {
+        backdropPress.current =
+          event.button === 0 && event.target === event.currentTarget
+            ? { pointerId: event.pointerId, released: false }
+            : null
+      }}
+      onPointerUpCapture={(event) => {
+        const press = backdropPress.current
+        if (press && press.pointerId === event.pointerId && event.target === event.currentTarget)
+          press.released = true
+        else backdropPress.current = null
+      }}
+      onPointerCancelCapture={() => {
+        backdropPress.current = null
+      }}
       onPointerDown={(event) => event.stopPropagation()}
       onClick={(event) => {
         event.stopPropagation()
-        if (closeOnOverlay && event.target === event.currentTarget) onClose()
+        const fromBackdrop = event.detail === 0 || backdropPress.current?.released === true
+        backdropPress.current = null
+        if (
+          fromBackdrop &&
+          !closeDisabled &&
+          closeOnOverlay &&
+          event.target === event.currentTarget &&
+          isTopDialog(dialogRef.current)
+        )
+          onClose()
       }}
     >
       <div
@@ -195,7 +226,10 @@ export function ModalShell(props: ModalShellProps): React.JSX.Element {
               type="button"
               className="modal-shell-close"
               aria-label="关闭"
-              onClick={onClose}
+              disabled={closeDisabled}
+              onClick={() => {
+                if (!closeDisabled && isTopDialog(dialogRef.current)) onClose()
+              }}
             >
               <Icon name="close" size={16} />
             </button>

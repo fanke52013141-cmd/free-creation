@@ -50,6 +50,17 @@ export const ChatPatchOpSchema = z.discriminatedUnion('action', [
   z
     .object({ action: z.literal('chat.session.delete'), sessionId: z.string().min(1).max(80) })
     .strict(),
+  // 固定只能引用同一活动会话的已完成回复，不接受调用者提供的替代正文。
+  z
+    .object({
+      action: z.literal('chat.delivery.pin'),
+      sessionId: z.string().min(1).max(80),
+      index: z.number().int().nonnegative(),
+      expectedUpdatedAt: z.number().finite(),
+      expectedVersion: z.string().uuid().nullable()
+    })
+    .strict(),
+  z.object({ action: z.literal('chat.delivery.release'), versionId: z.string().uuid() }).strict(),
   // 在活动会话末尾追加一条用户消息（含可选生图意图与图片附件）。
   z.object({ action: z.literal('chat.message.append'), message: chatMessageIn }).strict(),
   // 编辑活动会话中指定下标的用户消息（仅 user 消息可编辑，与 GUI 规则一致）。

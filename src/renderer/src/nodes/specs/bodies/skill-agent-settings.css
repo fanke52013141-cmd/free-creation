@@ -1,102 +1,369 @@
 .skill-agent-settings {
   grid-column: 1 / -1;
   min-width: 0;
-  margin: 0;
-  padding: 10px;
-  border: 1px solid var(--line);
-  border-radius: 8px;
 }
-.skill-agent-settings legend {
+.cap-summary-heading,
+.cap-toolbar,
+.cap-actions,
+.cap-title,
+.cap-item,
+.cap-options {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.cap-summary-heading,
+.cap-toolbar,
+.cap-item,
+.cap-options {
+  justify-content: space-between;
+}
+.cap-center-link {
+  background: transparent;
+  border: 0;
+  padding: 0 2px;
+  min-height: 22px;
+  color: var(--muted);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.cap-center-link:hover:not(:disabled) {
   color: var(--txt);
 }
-.skill-agent-settings > button {
-  min-height: 32px;
+.skill-agent-settings .cap-summary {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  min-height: 36px;
+  display: inline-flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  text-align: left;
+  padding: 8px 12px;
+  background: var(--card);
+  border: 1px solid var(--control-edge);
+  border-radius: 8px;
+  color: var(--txt);
+  font: inherit;
+  font-size: 13px;
+  line-height: 1.2;
+  cursor: pointer;
 }
-.skill-agent-settings input[type='checkbox'] {
+.cap-summary > span:first-child {
+  min-width: 0;
+  flex: 1 1 auto;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.cap-stack,
+.cap-main,
+.cap-choices,
+.cap-list,
+.cap-info,
+.cap-steps {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.cap-stack {
+  gap: 16px;
+}
+.cap-main {
+  flex: 1 1 160px;
+  gap: 3px;
+}
+.cap-main > span,
+.cap-title {
+  min-width: 0;
+}
+.cap-actions,
+.cap-toolbar,
+.cap-item,
+.cap-options,
+.cap-title {
+  flex-wrap: wrap;
+}
+.cap-actions {
+  flex: 0 1 auto;
+  gap: 6px;
+}
+.cap-toolbar {
+  gap: 10px;
+}
+.cap-choices,
+.cap-list {
+  gap: 6px;
+}
+.cap-list:empty {
+  display: none;
+}
+.cap-steps {
+  grid-template-columns: auto 88px;
+  align-items: center;
+  font-size: 12px;
+  color: var(--muted);
+}
+.cap-options {
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+.cap-options > .cap-choice {
+  flex: 1 1 260px;
+}
+.cap-search {
+  flex: 0 1 260px;
+  min-width: 0;
+}
+.cap-heading,
+.cap-note,
+.cap-error {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.cap-heading {
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.5;
+}
+.cap-title {
+  font-weight: 600;
+  font-size: 14px;
+  gap: 6px;
+}
+.cap-note,
+.cap-info,
+.cap-guide,
+.cap-error {
+  font-size: 13px;
+  line-height: 1.6;
+  color: var(--muted);
+}
+.cap-error {
+  color: var(--txt);
+  border-left: 2px solid var(--red);
+  padding-left: 10px;
+}
+.cap-info {
+  background: var(--sunk);
+  padding: 12px;
+  border-radius: 8px;
+  gap: 4px;
+}
+.cap-info-small {
+  color: var(--muted);
+  font-size: 12px;
+}
+.cap-guide > summary,
+.cap-info-small > summary,
+.cap-info summary {
+  cursor: pointer;
+  color: var(--muted);
+}
+.cap-guide > summary:hover,
+.cap-info-small > summary:hover,
+.cap-info summary:hover {
+  color: var(--txt);
+}
+.cap-source {
+  white-space: pre-wrap;
+  margin: 4px 0 8px;
+  font-size: 12px;
+  color: var(--txt);
+  user-select: text;
+}
+.cap-switch {
+  display: inline-flex;
+  gap: 2px;
+  width: fit-content;
+  max-width: 100%;
+  padding: 3px;
+  border-radius: 9px;
+  background: var(--sunk);
+}
+.cap-switch > button,
+.cap-small,
+.cap-icon {
+  display: inline-flex;
+  justify-content: center;
+  align-items: center;
+  padding: 0 10px;
+  min-height: 32px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--control-surface);
+  color: var(--txt);
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+}
+.cap-switch > button {
+  border: 0;
+  color: var(--muted);
+}
+.cap-icon {
+  width: 30px;
+  min-height: 30px;
+  color: var(--muted);
+  padding: 0;
+}
+.cap-small:hover:not(:disabled),
+.cap-icon:hover:not(:disabled),
+.cap-switch > button:hover:not(:disabled),
+.cap-switch > button[aria-pressed='true'],
+.skill-agent-settings .cap-summary:hover:not(:disabled) {
+  color: var(--txt);
+  background: var(--control-hover);
+}
+.cap-switch > button[aria-pressed='true'] {
+  font-weight: 600;
+}
+.cap-small:disabled,
+.cap-icon:disabled,
+.cap-switch > button:disabled,
+.cap-choice:has(input:disabled),
+.cap-summary:disabled,
+.cap-center-link:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+.cap-item,
+.cap-choice {
+  min-width: 0;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--card);
+  font-size: 13px;
+}
+.cap-choice {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  cursor: pointer;
+}
+.cap-choice:has(input:checked),
+.cap-choice:hover:not(:has(input:disabled)) {
+  background: var(--control-hover);
+}
+.cap-choice:has(input:focus-visible) {
+  outline: 2px solid var(--control-focus);
+  outline-offset: 1px;
+}
+.cap-choice > input {
   width: 16px;
   height: 16px;
+  margin: 2px 0 0;
+  flex: 0 0 auto;
+  accent-color: var(--txt);
+  cursor: inherit;
 }
-.skill-agent-settings .settings-row:has(> .number-stepper) {
-  grid-template-columns: minmax(0, 1fr);
+.cap-choice > span {
+  min-width: 0;
+}
+.cap-choice strong {
+  font-weight: 600;
+}
+.cap-choice small {
+  display: block;
+  margin-top: 2px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.cap-flag {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  color: var(--muted);
+  background: var(--sunk);
+  border: 1px solid var(--line);
+  border-radius: 5px;
+  font-size: 11px;
+  font-weight: 400;
+}
+@media (max-width: 620px) {
+  .cap-search {
+    flex: 1 1 100%;
+  }
+  .cap-actions {
+    flex-wrap: wrap;
+  }
 }
 
-.skill-agent-settings .settings-row span {
+/* Keep global notices next to the fixed actions, not above the scrolling list. */
+.cap-dialog .modal-shell-footer-left,
+.cap-footer-copy {
+  min-width: 0;
   overflow-wrap: anywhere;
 }
 
-/* 2026-10-31 技能格式帮助：legend 旁的「?」开关 + 校验说明弹层（锚定 fieldset）。 */
-.skill-agent-settings {
-  position: relative;
+.cap-footer-copy {
+  display: grid;
+  gap: 4px;
 }
 
-.skill-help-toggle {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 18px;
-  height: 18px;
-  margin-left: 6px;
-  padding: 0;
-  border: 1px solid var(--line);
-  border-radius: 50%;
-  background: transparent;
-  color: var(--muted);
-  cursor: pointer;
-  vertical-align: middle;
-  transition:
-    color 140ms ease,
-    border-color 140ms ease;
+.cap-dialog .modal-shell-footer .modal-btn {
+  flex: 0 0 auto;
+  white-space: nowrap;
 }
 
-.skill-help-toggle:hover {
-  color: var(--txt);
-  border-color: var(--border-soft);
+.cap-dialog .cap-item {
+  align-items: start;
 }
 
-.skill-help-popover { min-width: 0; }
-.skill-help-copy { margin: 2px 8px 2px 0; }
-
-.skill-help-popover strong {
-  display: block;
-  margin: 8px 0 4px;
+.cap-dialog .cap-item > .cap-actions {
+  margin-inline-start: auto;
 }
 
-.skill-help-popover strong:first-child {
-  margin-top: 0;
+.cap-dialog .cap-title > span:first-child {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
-.skill-help-popover ul {
-  margin: 0;
-  padding-left: 16px;
+.cap-main .cap-endpoint {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-.skill-help-popover li {
-  margin: 2px 0;
-  color: var(--muted);
+.cap-address,
+.cap-tool-description {
+  margin: 4px 0 0;
+  user-select: text;
+  overflow-wrap: anywhere;
 }
 
-.skill-help-popover pre {
-  margin: 6px 0;
-  padding: 8px 10px;
-  overflow: auto;
-  border: 1px solid var(--line);
-  border-radius: 6px;
-  background: var(--sunk);
-  color: var(--txt);
-  font-size: 11px;
-  line-height: 1.5;
-  white-space: pre-wrap;
+.cap-tool-description + .cap-tool-description {
+  padding-top: 6px;
+  border-top: 1px solid var(--line);
 }
 
-.skill-builtin-badge {
-  display: inline-block;
-  margin-left: 6px;
-  padding: 1px 5px;
-  border: 1px solid var(--node-edge);
-  border-radius: 4px;
-  background: var(--control-hover);
-  color: #8bdcff;
-  font-size: 10px;
-  line-height: 1.4;
-  vertical-align: 1px;
+.cap-dialog :is(.cap-switch button, .cap-small, .cap-icon, summary):focus-visible {
+  outline: 2px solid var(--control-focus);
+  outline-offset: 2px;
+}
+
+@media (max-width: 560px) {
+  .cap-dialog .modal-shell-header,
+  .cap-dialog .modal-shell-body,
+  .cap-dialog .modal-shell-footer {
+    padding-inline: 16px;
+  }
+
+  .cap-dialog .modal-shell-footer {
+    flex-wrap: wrap;
+  }
+
+  .cap-dialog .modal-shell-footer-left {
+    flex: 1 1 100%;
+    margin: 0;
+  }
+}
+
+/* A light canvas is not the ink color for a cyan primary action. */
+.canvas-theme-light .cap-dialog .modal-btn-primary {
+  --primary-ink: var(--txt);
 }

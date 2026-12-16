@@ -6,6 +6,9 @@ import { describe, expect, it } from 'vitest'
 const rendererRoot = resolve(process.cwd(), 'src/renderer/src')
 const guardedFiles = [
   'canvas/ChatSidePanel.tsx',
+  'canvas/ChatFloatingWindow.tsx',
+  'canvas/ChatComposer.tsx',
+  'canvas/use-chat-workbench.ts',
   'nodes/specs/bodies/audio.tsx',
   'nodes/specs/bodies/code.tsx',
   'nodes/specs/bodies/image-gen.tsx',

@@ -90,6 +90,8 @@ export const OPERATION_REQUIREMENTS: Record<string, readonly string[]> = {
   'director.publish.status': ['publishRequest'],
   'director.publish.continue': ['publishRequest', 'humanAuthorization'],
   'provider.testConnection': ['savedProvider', 'networkConfirm'],
+  'pi.capability.list': ['openProject', 'node'],
+  'pi.capability.configure': ['openProject', 'node', 'desktopApproval'],
   'webSearch.run': ['savedConnection', 'networkConfirm', 'costConfirm'],
   'model.validate': ['savedConnection', 'modelDefinition', 'networkConfirm', 'costConfirm'],
   'model.definition.save': ['savedConnection'],
@@ -117,6 +119,9 @@ export const OPERATION_REQUIREMENTS: Record<string, readonly string[]> = {
 
 /** 业务错误码目录：code → 人读含义 + 调用方该做什么。 */
 export const ACCESS_ERROR_CATALOG: readonly { code: string; meaning: string; hint: string }[] = [
+  { code: 'PI_NOT_GRANTED', meaning: '节点未获当前版本授权', hint: '核对 pi.capability.list 并在桌面确认 grant' },
+  { code: 'PI_CONFIRM_REQUIRED', meaning: '本机用户未同意', hint: '不要自动重试' },
+  { code: 'PI_REVISION_MISMATCH', meaning: '技能或工具内容已变更', hint: '重新测试服务并核对版本后再授权' },
   {
     code: 'AUTH_FAILED',
     meaning: '本机授权已失效或未通过，外部操作被拒绝',

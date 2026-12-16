@@ -172,6 +172,10 @@ const api = {
     status: 'running' | 'completed' | 'failed' | 'cancelled'
     error?: string
   }): void => ipcRenderer.send(ACCESS_TASK_REPORT, input),
+  piCapabilities: (
+    input: import('../shared/pi-capabilities').PiCapabilityRequest
+  ): Promise<IpcEnvelope<import('../shared/pi-capabilities').PiCapabilityCatalog>> =>
+    ipcRenderer.invoke(IPC.piCapabilities.manage, input),
   listSkills: (): Promise<
     IpcEnvelope<import('../shared/agent-flow/runtime-contracts').FixedSkill[]>
   > => ipcRenderer.invoke(IPC.skillLibrary.list),

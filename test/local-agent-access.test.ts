@@ -131,6 +131,52 @@ describe('local Agent vertical slice', () => {
     })))
   }, 100000)
 
+  it('validates Pi capability operations at the real CLI and MCP boundaries before any desktop access', async () => {
+    const cliPath = currentCli()
+    const attempt = {
+      input: {
+        projectId: 'project-1',
+        request: {
+          projectId: 'project-1', nodeId: 'shape:chat', kind: 'chat',
+          action: 'add-server', name: 'fixture', url: 'https://example.invalid/mcp',
+          token: 'PRIVATE_TOKEN_SHOULD_NOT_BE_ACCEPTED', approved: true
+        }
+      },
+      idempotencyKey: key()
+    }
+    const file = join(directory, 'pi-input.json')
+    writeFileSync(file, JSON.stringify(attempt))
+    const cli = spawnSync(process.execPath,
+      [cliPath, 'pi', 'capability', 'configure', '--input-file', file, '--data-dir', directory],
+      { env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' }, encoding: 'utf8', windowsHide: true, timeout: 30000 }
+    )
+    expect(cli.status).toBe(2)
+    expect(JSON.parse(cli.stdout)).toMatchObject({ error: { code: 'INVALID_INPUT', phase: 'validate' } })
+    expect(cli.stdout).not.toContain(attempt.input.request.token)
+    const client = new Client({ name: 'pi-acceptance', version: '1' }, { capabilities: {} })
+    const transport = new StdioClientTransport({
+      command: process.execPath,
+      args: [cliPath, 'mcp', 'serve', '--profile', 'full', '--data-dir', directory],
+      env: { ELECTRON_RUN_AS_NODE: '1' },
+      stderr: 'pipe'
+    })
+    try {
+      await client.connect(transport)
+      const { tools } = await client.listTools()
+      expect(tools.find((item) => item.name === 'pi_capability_list')?.annotations?.readOnlyHint).toBe(true)
+      expect(tools.find((item) => item.name === 'pi_capability_configure')?.annotations).toMatchObject({
+        readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true
+      })
+      const blocked = await client.callTool({ name: 'pi_capability_configure', arguments: attempt })
+      expect(blocked.isError).toBe(true)
+      expect(blocked.structuredContent).toMatchObject({ error: { code: 'INVALID_INPUT', phase: 'validate' } })
+      expect(JSON.stringify(blocked)).not.toContain(attempt.input.request.token)
+    } finally {
+      await client.close()
+      await transport.close()
+    }
+  }, 100000)
+
   it('exposes named skill installation and node-library queries over the actual CLI and MCP transports', async () => {
     const cliPath = currentCli()
     server = await startLocalAccessServer({

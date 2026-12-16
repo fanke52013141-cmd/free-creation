@@ -12,6 +12,7 @@ import {
   type RawNodeOutputs
 } from './values'
 import { readStoredNodeRunStatus } from './run-status'
+import { aiOutputSchema } from './ai-process-output'
 import { validateNodeSchema } from '../node-schemas'
 import { parseStructuredDataConfig } from '../structured-data'
 import {
@@ -164,6 +165,15 @@ export function projectAiProcessOutputsShared(shape: NodeShape): RawNodeOutputs 
     typeof shape.meta?.nodeResult === 'string' ? shape.meta.nodeResult : ''
   )
   if (!result) return {}
+  // A stored result can outlive a mode/schema change. Keep it in history, but
+  // never publish a value which no longer satisfies the current output port.
+  const config = parseNodeRecord(shape.props.config)
+  if (shape.props.config?.trim() && !config) return {}
+  if (config?.mode !== undefined && config.mode !== result.kind) return {}
+  if (result.kind === 'json') {
+    const schema = aiOutputSchema(config?.jsonSchema)
+    if (!schema || !validateNodeSchema(schema,result.data).ok) return {}
+  }
   if ((result.kind === 'text' || result.kind === 'markdown') && typeof result.text === 'string') {
     return result.text.trim()
       ? { [`out-${result.kind}`]: { kind: result.kind, text: result.text } }

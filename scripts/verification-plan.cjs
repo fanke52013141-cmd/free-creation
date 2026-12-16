@@ -18,6 +18,8 @@ const independent = [
 const desktop = [
   'verify:acceptance:fast',
   'test:local-agent-access',
+  'test:skill-agent-electron',
+  'test:pi-capabilities-electron',
   'test:diagnostics-window-close',
   'test:agent-flow-assets',
   'test:agent-flow-commands',

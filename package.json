@@ -95,6 +95,7 @@
     "test:browser-state-machine": "node scripts/test-browser-state-machine.cjs",
     "test:media-local-acceptance": "node scripts/test-media-local-acceptance.cjs",
     "test:skill-agent-electron": "node scripts/test-skill-agent-electron.cjs",
+    "test:pi-capabilities-electron": "node scripts/test-pi-capabilities-electron.cjs",
     "test:agent-flow-video-first-frame": "node scripts/test-agent-flow-desktop.cjs --video-first-frame",
     "test:agent-flow-video": "node scripts/test-agent-flow-desktop.cjs --video",
     "test:agent-flow-video-first-last-frame": "node scripts/test-agent-flow-desktop.cjs --video-first-last-frame",
@@ -147,6 +148,8 @@
   },
   "dependencies": {
     "@ai-sdk/openai-compatible": "^3.0.34",
+    "@earendil-works/pi-agent-core": "1.10.0",
+    "@earendil-works/pi-ai": "1.10.0",
     "@electron-toolkit/preload": "^3.0.2",
     "@electron-toolkit/utils": "^4.0.0",
     "@langchain/core": "1.2.9",

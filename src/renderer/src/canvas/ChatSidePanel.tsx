@@ -1,49 +1,33 @@
-import { RangeInput } from '../components/RangeInput'
-import { TEXT_MERGE_SEPARATOR } from '@shared/engine/helpers'
-// AI 对话节点的沉浸式工作区。模型调用仍只通过 registered executor 进行。
+// 对话始终在场，设置并排显示；模型仅由注册执行器调用。
 import { useEffect, useRef, useState } from 'react'
-import { useChatSession } from './chat-session'
 import { createPortal } from 'react-dom'
 import type { Editor, TLShapeId } from 'tldraw'
-import type { NodeCardShape } from './NodeCardShape'
-import { GenerationLoadingOverlay } from './GenerationLoadingOverlay'
-import {
-  activeChatConversation,
-  chatConversations,
-  createChatConversation,
-  editChatMessage,
-  parseChat,
-  prepareChatRegeneration,
-  serializeChat,
-  selectChatConversation,
-  updateActiveChatConversation,
-  type ChatData
-} from '../nodes/chatData'
-import { MarkdownMessage, ReasoningBlock } from './chat-message-view'
-import { copyText } from './chat-clipboard'
-import { importChatAttachments } from './chat-attachments'
-import { modelsByModality, useGatewayStore } from '../stores/gateway'
-import { useAppStore } from '../stores/app'
-import { ChatSkillAgentSettings } from '../nodes/specs/bodies/SkillAgentSettings'
-import { gatherUpstreamText } from './graph'
-import { runNodeManually } from '../engine/executor'
-import { guiWorkflowInputOptions } from '../stores/workflowInput'
-import { toast } from '../stores/toast'
-import { Icon } from '../components/Icon'
-import { AppSelect } from '../components/AppSelect'
 import { isReasoningModelId } from '@shared/model-reasoning'
-import { parseChatImageSkill, type ChatImageResolution } from '@shared/chat-image-skill'
-import {
-  chatImageResolutionAfterModelChange,
-  chatImageResolutionLabel,
-  chatImageResolutionOptions
-} from './chat-image-resolution'
+import { AppSelect } from '../components/AppSelect'
+import { Icon } from '../components/Icon'
+import { RangeInput } from '../components/RangeInput'
+import { ChatSkillAgentSettings } from '../nodes/specs/bodies/SkillAgentSettings'
+import { InlineNoModelHint, TextModelSelect } from '../nodes/specs/bodies/shared'
 import { useChatFloatingStore } from '../stores/chatFloating'
-import type { ChatImageAttachment } from '@shared/types'
+import { usePanelAutosave } from './panel-autosave'
+import {
+  ChatComposer,
+  ChatDeliveryBar,
+  ChatMessageActions,
+  ChatMessageDetails
+} from './ChatComposer'
+import { useChatWorkbench } from './use-chat-workbench'
 import { ChatImageGallery } from './ChatImageGallery'
-import { downloadChatImage } from './chat-image-download'
-import { mediaUrl } from '../nodes/registry'
-import { readNodeRunRecord } from '../engine/runRecord'
+import { ChatImagePreview } from './ChatImagePreview'
+import {
+  confirmChatEdit,
+  keepChatTabInside,
+  useChatImagePreview,
+  useChatEditFocus,
+  useChatThreadScroll
+} from './chat-ui-interactions'
+import { GenerationLoadingOverlay } from './GenerationLoadingOverlay'
+import { MarkdownMessage, ReasoningBlock } from './chat-message-view'
 import userAvatar from '../assets/chat-user-avatar.jpg'
 import aiAvatar from '../assets/chat-ai-avatar.jpg'
 import './chat-dialog.css'
@@ -54,86 +38,55 @@ interface ChatSidePanelProps {
   onClose: () => void
 }
 
-function emptyChatData(): ChatData {
-  return {
-    system: '',
-    modelKey: '',
-    messages: [],
-    temperature: 0.7,
-    maxTokens: 4096,
-    reasoningEffort: 'high',
-    documents: [],
-    summary: '',
-    autoCompress: true
-  }
-}
-
 export function ChatSidePanel({ editor, shapeId, onClose }: ChatSidePanelProps): React.JSX.Element {
-  const project = useAppStore((state) => state.currentProject)
-  const providers = useGatewayStore((state) => state.providers)
-  const loaded = useGatewayStore((state) => state.loaded)
-  const loadProviders = useGatewayStore((state) => state.load)
-  const options = modelsByModality(providers, 'text')
-  const imageOptions = modelsByModality(providers, 'image').filter(
-    (option) => !option.model.operations || option.model.operations.includes('image.generate')
-  )
-  const [sendMode, setSendMode] = useState<'chat' | 'image'>('chat')
-  const [importingAttachments, setImportingAttachments] = useState(false)
+  const chat = useChatWorkbench(editor, shapeId)
+  const {
+    shape,
+    project,
+    data,
+    model,
+    featureKey,
+    activeConversation,
+    conversations,
+    messages,
+    inputRef,
+    imageSkill,
+    imageOptions,
+    running,
+    importingAttachments,
+    editingIndex,
+    cancelEdit,
+    editingText,
+    setEditingText,
+    switchSession,
+    save
+  } = chat
+  const systemField = usePanelAutosave(data.system, (system) => save({ system }))
   const [fullscreen, setFullscreen] = useState(false)
-  const [previewImage, setPreviewImage] = useState<ChatImageAttachment | null>(null)
-  const [previewError, setPreviewError] = useState(false)
-  const previewRef = useRef<HTMLDivElement>(null)
-  const imageFocusRef = useRef<HTMLElement | null>(null)
+  const { preview, openPreview, closePreview } = useChatImagePreview()
+  const { scrollRef, onScroll } = useChatThreadScroll(activeConversation.id, messages, running)
+  const editInputRef = useChatEditFocus(activeConversation.id, editingIndex)
   const [settingsPreference, setSettingsPreference] = useState<'automatic' | 'open' | 'closed'>(
     'automatic'
   )
-  const [localRunning, setRunning] = useState(false)
   const dialogRef = useRef<HTMLDivElement>(null)
-  const confirmRef = useRef<HTMLDivElement>(null)
-  const inputRef = useRef<HTMLTextAreaElement>(null)
-  const scrollRef = useRef<HTMLDivElement>(null)
-  const fileInputRef = useRef<HTMLInputElement>(null)
-  const systemComposingRef = useRef(false)
+  const settingsToggleRef = useRef<HTMLButtonElement>(null)
   const previousFocusRef = useRef<HTMLElement | null>(null)
 
-  useEffect(() => {
-    if (!loaded) void loadProviders()
-  }, [loaded, loadProviders])
-
-  const shape = editor.getShape(shapeId) as NodeCardShape | undefined
-  const running = localRunning || readNodeRunRecord(shape?.meta?.nodeRun)?.status === 'running'
-  const data = shape?.props.text ? parseChat(shape.props.text) : emptyChatData()
-  const { draft, setDraft, draftImages, setDraftImages, editingIndex, setEditingIndex,
-    editingText, setEditingText, beginEdit, latestEditable, pendingEdit, setPendingEdit
-  } = useChatSession(editor, shapeId, project?.id, data)
-  const imageSkill = parseChatImageSkill(data.imageSkill)
-  const resolutionOptions = chatImageResolutionOptions(imageOptions, imageSkill.modelKey)
-  // 所选模型不支持当前档位时（例如存量配置的 1K 遇上即梦 5.0），选择器落到最便宜的合法档。
-  const effectiveResolution = normalize(imageSkill.resolution)
-  function normalize(value: ChatImageResolution): ChatImageResolution {
-    return resolutionOptions.includes(value)
-      ? value
-      : (chatImageResolutionAfterModelChange(imageOptions, imageSkill.modelKey, value) ??
-          resolutionOptions[0])
-  }
-  const activeConversation = activeChatConversation(data)
-  const conversations = chatConversations(data)
-  const messages = activeConversation.messages
-  const selectedModel = options.find((option) => option.key === data.modelKey)
   const showSettings =
     settingsPreference === 'open' ||
     (settingsPreference === 'automatic' &&
-      loaded &&
-      !selectedModel &&
+      !model.loading &&
+      !model.option &&
       !messages.some((message) => message.images?.length))
-  const dialogStateRef = useRef({ pendingEdit, showSettings, onClose, previewImage, fullscreen })
+  const dialogStateRef = useRef({ showSettings, onClose, preview, fullscreen, closePreview })
   const selectedModelSupportsReasoning = Boolean(
-    selectedModel && isReasoningModelId(selectedModel.model.id)
+    model.option && isReasoningModelId(model.option.model.id)
   )
 
   useEffect(() => {
-    dialogStateRef.current = { pendingEdit, showSettings, onClose, previewImage, fullscreen }
-  }, [pendingEdit, showSettings, onClose, previewImage, fullscreen])
+    dialogStateRef.current = { showSettings, onClose, preview, fullscreen, closePreview }
+  }, [showSettings, onClose, preview, fullscreen, closePreview])
 
   // 全屏 = 真·系统全屏：Windows 会随之隐藏右上角原生窗口按钮，
   // 弹窗自带的「退出全屏」成为右上角唯一入口。卸载（关闭对话）时恢复窗口化。
@@ -150,24 +103,6 @@ export function ChatSidePanel({ editor, shapeId, onClose }: ChatSidePanelProps):
   }, [])
 
   useEffect(() => {
-    if (!previewImage) return
-    previewRef.current?.querySelector<HTMLButtonElement>('button')?.focus()
-    return () => imageFocusRef.current?.focus()
-  }, [previewImage])
-
-  const openImagePreview = (image: ChatImageAttachment): void => {
-    imageFocusRef.current =
-      document.activeElement instanceof HTMLElement ? document.activeElement : null
-    setPreviewError(false)
-    setPreviewImage(image)
-  }
-
-  useEffect(() => {
-    const el = scrollRef.current
-    if (el) el.scrollTop = el.scrollHeight
-  }, [messages.length, messages.at(-1)?.content, messages.at(-1)?.reasoning, running])
-
-  useEffect(() => {
     const previousOverflow = document.body.style.overflow
     document.body.style.overflow = 'hidden'
     return () => {
@@ -181,37 +116,32 @@ export function ChatSidePanel({ editor, shapeId, onClose }: ChatSidePanelProps):
   useEffect(() => {
     previousFocusRef.current =
       document.activeElement instanceof HTMLElement ? document.activeElement : null
-    const frame = window.setTimeout(() => inputRef.current?.focus(), 0)
+    const frame = window.setTimeout(() => {
+      if (!editInputRef.current) inputRef.current?.focus()
+    }, 0)
     const onKeyDown = (event: KeyboardEvent): void => {
+      if (
+        event.defaultPrevented ||
+        event.isComposing ||
+        document.querySelector('.modal-shell') ||
+        (event.target instanceof Node &&
+          event.target !== document.body &&
+          !dialogRef.current?.contains(event.target))
+      )
+        return
       const current = dialogStateRef.current
       if (event.key === 'Escape') {
         event.preventDefault()
-        if (current.previewImage) setPreviewImage(null)
-        else if (current.pendingEdit) setPendingEdit(null)
-        else if (current.showSettings) setSettingsPreference('closed')
-        else if (current.fullscreen) setFullscreen(false)
+        if (current.preview) current.closePreview()
+        else if (current.showSettings) {
+          setSettingsPreference('closed')
+          settingsToggleRef.current?.focus({ preventScroll: true })
+        } else if (current.fullscreen) setFullscreen(false)
         else current.onClose()
         return
       }
-      if (event.key !== 'Tab') return
-      const scope = current.previewImage
-        ? previewRef.current
-        : current.pendingEdit
-          ? confirmRef.current
-          : dialogRef.current
-      const targets = scope?.querySelectorAll<HTMLElement>(
-        'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled])'
-      )
-      if (!targets?.length) return
-      const first = targets[0]
-      const last = targets[targets.length - 1]
-      if (event.shiftKey && document.activeElement === first) {
-        event.preventDefault()
-        last.focus()
-      } else if (!event.shiftKey && document.activeElement === last) {
-        event.preventDefault()
-        first.focus()
-      }
+      if (event.key !== 'Tab' || current.preview || !dialogRef.current) return
+      keepChatTabInside(event, dialogRef.current)
     }
     window.addEventListener('keydown', onKeyDown)
     return () => {
@@ -220,299 +150,60 @@ export function ChatSidePanel({ editor, shapeId, onClose }: ChatSidePanelProps):
       previousFocusRef.current?.focus()
       previousFocusRef.current = null
     }
-  }, [shapeId])
+  }, [shapeId, inputRef, editInputRef])
 
-  useEffect(() => {
-    if (!pendingEdit) return
-    const frame = window.requestAnimationFrame(() =>
-      confirmRef.current?.querySelector<HTMLButtonElement>('button:not([disabled])')?.focus()
-    )
-    return () => window.cancelAnimationFrame(frame)
-  }, [pendingEdit])
-
-  const update = (next: ChatData): void => {
-    editor.updateShape({ id: shapeId, type: 'node-card', props: { text: serializeChat(next) } })
-  }
-
-  // 存量配置的档位不被当前模型支持时（如即梦 5.0 + 1K）写回合法档，避免发送时才报错。
-  useEffect(() => {
-    if (!imageSkill.enabled || imageSkill.resolution === effectiveResolution) return
-    editor.updateShape({
-      id: shapeId,
-      type: 'node-card',
-      props: { text: serializeChat({ ...data, imageSkill: { ...imageSkill, resolution: effectiveResolution } }) }
-    })
-  }, [editor, shapeId, imageSkill, effectiveResolution, data])
-
-  const handleDocUpload = async (event: React.ChangeEvent<HTMLInputElement>): Promise<void> => {
-    const files = Array.from(event.target.files ?? [])
-    event.target.value = ''
-    if (importingAttachments || running) return
-    setImportingAttachments(true)
-    try {
-      const { documents, images } = await importChatAttachments(
-        files,
-        project?.id,
-        draftImages.length
-      )
-      const latestShape = editor.getShape(shapeId) as NodeCardShape | undefined
-      const latestProject = useAppStore.getState().currentProject
-      const latestData = latestShape?.props.text ? parseChat(latestShape.props.text) : null
-      if (
-        !latestData ||
-        latestProject?.id !== project?.id ||
-        activeChatConversation(latestData).id !== activeConversation.id
-      ) {
-        if (documents.length || images.length) toast('对话已切换，请重新添加附件')
-        return
-      }
-      if (documents.length) {
-        update({ ...latestData, documents: [...(latestData.documents ?? []), ...documents] })
-        toast(`已添加 ${documents.length} 个附件`)
-      }
-      if (images.length) {
-        setDraftImages((current) => [...current, ...images])
-        toast(`已添加 ${images.length} 张图片附件`)
-      }
-    } finally {
-      setImportingAttachments(false)
-    }
-  }
-
-  const send = async (): Promise<void> => {
-    if (!project) return toast('项目未就绪')
-    if (importingAttachments) return toast('请等待附件导入完成')
-    if (sendMode === 'chat' && !selectedModel) return toast('请先在设置中选择对话模型')
-    if (sendMode === 'image' && (!imageSkill.enabled || !imageOptions.length))
-      return toast('请启用生图技能并配置图片模型')
-    if (sendMode === 'image' && draftImages.length)
-      return toast('图片附件可在对话模式中分析，生图模式暂不支持图片附件')
-    if (!draft.trim() || running) return
-    const upstream = gatherUpstreamText(editor, shapeId)
-    const content = upstream ? `${upstream}${TEXT_MERGE_SEPARATOR}${draft.trim()}` : draft.trim()
-    const titled =
-      messages.length === 0 && activeConversation.title.startsWith('新会话')
-        ? {
-            ...data,
-            conversations: data.conversations?.map((conversation) =>
-              conversation.id === activeConversation.id
-                ? { ...conversation, title: content.slice(0, 22) || conversation.title }
-                : conversation
-            )
-          }
-        : data
-    update(
-      updateActiveChatConversation(titled, [
-        ...messages,
-        {
-          role: 'user',
-          content,
-          ...(draftImages.length ? { images: draftImages } : {}),
-          ...(sendMode === 'image' ? { intent: 'image' as const } : {})
-        }
-      ])
-    )
-    setDraft('')
-    setDraftImages([])
-    setRunning(true)
-    try {
-      await runNodeManually(
-        editor,
-        project.id,
-        providers,
-        shapeId,
-        undefined,
-        undefined,
-        undefined,
-        guiWorkflowInputOptions
-      )
-    } finally {
-      setRunning(false)
-    }
-  }
-
-  const saveEdit = (): void => {
+  const saveEdit = async (): Promise<void> => {
     if (editingIndex === null || !editingText.trim()) return
-    const editedRole = messages[editingIndex]?.role
-    const suffix = messages.length - editingIndex - 1
-    // 用户消息后面还有回复：先确认截断，确认后用编辑后的上下文重新生成。
-    if (editedRole === 'user' && suffix > 0) {
-      setPendingEdit({ index: editingIndex, content: editingText })
-      return
-    }
-    const current = latestEditable()
-    if (!current) return toast('对话已变化，请重新编辑')
-    const next = editChatMessage(current, editingIndex, editingText)
-    if (!next) return
-    update(next)
-    setEditingIndex(null)
-    // 编辑用户消息即重新生成：把编辑后的这条及之前的对话发给模型。
-    if (editedRole === 'user') void runModel(next)
+    if (await confirmChatEdit(messages.length - editingIndex - 1))
+      await chat.applyEdit(editingIndex, editingText)
   }
-
-  const confirmEdit = async (): Promise<void> => {
-    if (!pendingEdit) return
-    const editedRole = messages[pendingEdit.index]?.role
-    const current = latestEditable()
-    if (!current) {
-      setPendingEdit(null)
-      setEditingIndex(null)
-      return toast('对话已变化，请重新编辑')
-    }
-    const next = editChatMessage(current, pendingEdit.index, pendingEdit.content)
-    if (next) update(next)
-    setEditingIndex(null)
-    setPendingEdit(null)
-    if (editedRole === 'user') {
-      toast('已更新对话，正在用新上下文重新生成…')
-      if (next) await runModel(next)
-    } else {
-      toast('已保存修改')
-    }
-  }
-
-  const runModel = async (context: ChatData = data): Promise<void> => {
-    if (!project) return toast('项目未就绪')
-    if (!selectedModel && activeChatConversation(context).messages.at(-1)?.intent !== 'image')
-      return toast('请先在设置中选择对话模型')
-    setRunning(true)
-    try {
-      await runNodeManually(
-        editor,
-        project.id,
-        providers,
-        shapeId,
-        undefined,
-        undefined,
-        undefined,
-        guiWorkflowInputOptions
-      )
-    } finally {
-      setRunning(false)
-    }
-  }
-
-  const regenerate = async (index: number): Promise<void> => {
-    if (!project) return toast('项目未就绪')
-    if (running) return
-    const latest = latestEditable(false)
-    if (!latest) return toast('对话已变化，请重试')
-    const next = prepareChatRegeneration(latest, index)
-    if (!next) return toast('未找到可用于重新生成的上一条用户消息')
-    if (!selectedModel && activeChatConversation(next).messages.at(-1)?.intent !== 'image')
-      return toast('请先在设置中选择对话模型')
-    update(next)
-    setRunning(true)
-    try {
-      await runNodeManually(
-        editor,
-        project.id,
-        providers,
-        shapeId,
-        undefined,
-        undefined,
-        undefined,
-        guiWorkflowInputOptions
-      )
-    } finally {
-      setRunning(false)
-    }
-  }
-
-  // 从某条用户消息重新生成：删除它之后的全部回复，用这条及之前的上下文重新提问。
-  const regenerateFromUser = async (index: number): Promise<void> => {
-    if (running) return
-    const latest = latestEditable(false)
-    if (!latest) return toast('对话已变化，请重试')
-    const next = updateActiveChatConversation(latest, messages.slice(0, index + 1), '')
-    update(next)
-    await runModel(next)
-  }
-
-  // 消息操作统一位于正文结束后；AI 回复只提供复制和重新生成。
-  const renderMessageActions = (index: number, role: 'user' | 'assistant'): React.JSX.Element => (
-    <>
-      <button
-        type="button"
-        className="chat-dialog-icon-btn"
-        aria-label="复制"
-        title="复制"
-        onClick={() => copyText(messages[index].content)}
-      >
-        <Icon name="copy" size={13} />
-      </button>
-      {role === 'user' && (
+  const settings = showSettings ? (
+    <section className="chat-dialog-settings" aria-label="对话设置">
+      <div className="chat-settings-title">
+        <h2>对话设置</h2>
         <button
           type="button"
           className="chat-dialog-icon-btn"
-          aria-label="编辑"
-          title="编辑"
+          aria-label="收起设置"
           onClick={() => {
-            beginEdit(index)
+            setSettingsPreference('closed')
+            chat.focusComposer()
           }}
         >
-          <Icon name="edit" size={13} />
+          <Icon name="close" size={15} />
         </button>
-      )}
-      <button
-        type="button"
-        className="chat-dialog-icon-btn"
-        aria-label="重新生成"
-        title="重新生成"
-        disabled={running}
-        onClick={() => void (role === 'assistant' ? regenerate(index) : regenerateFromUser(index))}
-      >
-        <Icon name="refresh" size={13} />
-      </button>
-    </>
-  )
-
-  const settings = showSettings ? (
-    <section className="chat-dialog-settings" aria-label="对话设置">
-      <h2>对话设置</h2>
-      <label className="chat-dialog-text-model">
-        文本模型
-        {options.length ? (
-          <AppSelect
-            modal
-            aria-label="文本模型"
-            value={data.modelKey}
-            onChange={(event) => update({ ...data, modelKey: event.target.value })}
-          >
-            <option value="">选择模型</option>
-            {options.map((option) => (
-              <option
-                key={option.key}
-                value={option.key}
-                data-trigger-label={option.model.name || option.model.id}
-              >
-                {option.provider.name} / {option.model.name || option.model.id}
-              </option>
-            ))}
-          </AppSelect>
-        ) : (
-          <span>请前往项目首页的模型设置配置对话模型</span>
-        )}
-      </label>
+      </div>
       <label className="chat-dialog-system-prompt">
         系统提示词
         <textarea
-          defaultValue={data.system}
-          rows={4}
+          value={systemField.value}
+          rows={3}
+          disabled={running}
           placeholder="人设、输出格式或创作要求…"
-          onCompositionStart={() => {
-            systemComposingRef.current = true
-          }}
-          onCompositionEnd={(event) => {
-            systemComposingRef.current = false
-            update({ ...data, system: event.currentTarget.value })
-          }}
-          onChange={(event) => {
-            if (!systemComposingRef.current) update({ ...data, system: event.currentTarget.value })
-          }}
-          onBlur={(event) => update({ ...data, system: event.currentTarget.value })}
+          onChange={systemField.onChange}
+          onBlur={systemField.onBlur}
+          onCompositionStart={systemField.onCompositionStart}
+          onCompositionEnd={systemField.onCompositionEnd}
         />
       </label>
+      <div className="chat-dialog-text-model">
+        <span>文本模型</span>
+        <TextModelSelect
+          modal
+          ariaLabel="文本模型"
+          value={data.modelKey}
+          featureKey={featureKey}
+          disabled={running}
+          onChange={(modelKey) => save({ modelKey })}
+        />
+        {!model.loading && model.reason && <InlineNoModelHint text={model.reason} />}
+      </div>
+      <p className="chat-output-policy">
+        下游输出 ·{' '}
+        {data.delivery
+          ? '固定版本 ' + data.delivery.versionId.slice(0, 8)
+          : '当前会话最新完成的回复'}
+      </p>
       {shape && <ChatSkillAgentSettings shape={shape} editor={editor} disabled={running} />}
       <fieldset className="chat-dialog-image-settings" disabled={running}>
         <legend>生图技能</legend>
@@ -520,108 +211,72 @@ export function ChatSidePanel({ editor, shapeId, onClose }: ChatSidePanelProps):
           <input
             type="checkbox"
             checked={imageSkill.enabled}
-            onChange={(event) =>
-              update({ ...data, imageSkill: { ...imageSkill, enabled: event.target.checked } })
-            }
+            onChange={(event) => {
+              if (!event.target.checked) chat.setSendMode('chat')
+              save({ imageSkill: { ...imageSkill, enabled: event.target.checked } })
+            }}
           />
           允许对话生成图片
         </label>
         {imageSkill.enabled && (
-          <>
-            <label>
-              图片模型
-              <AppSelect
-                modal
-                aria-label="生图模型"
-                value={imageSkill.modelKey}
-                onChange={(event) =>
-                  update({
-                    ...data,
-                    imageSkill: {
-                      ...imageSkill,
-                      modelKey: event.target.value,
-                      resolution: chatImageResolutionAfterModelChange(
-                        imageOptions,
-                        event.target.value,
-                        imageSkill.resolution
-                      )
-                    }
-                  })
-                }
-              >
-                <option value="">使用生图功能默认模型</option>
-                {imageOptions.map((option) => (
-                  <option key={option.key} value={option.key}>
-                    {option.label}
-                  </option>
-                ))}
-              </AppSelect>
-            </label>
-            <span className="chat-dialog-image-quality">
-              质量：支持时使用最低档；分辨率档位由所选图片模型决定（即梦 5.0 为 2K/4K，5.0Pro 另有 1.5K）
-            </span>
-          </>
+          <AppSelect
+            modal
+            aria-label="生图模型"
+            value={imageSkill.modelKey}
+            onChange={(event) => chat.selectImageModel(event.target.value)}
+          >
+            <option value="">使用生图功能默认模型</option>
+            {imageOptions.map((option) => (
+              <option key={option.key} value={option.key}>
+                {option.label}
+              </option>
+            ))}
+          </AppSelect>
         )}
       </fieldset>
-      {selectedModelSupportsReasoning && (
-        <label className="chat-dialog-toggle">
-          <input
-            type="checkbox"
-            checked={data.reasoningEffort !== 'off'}
-            onChange={(event) =>
-              update({ ...data, reasoningEffort: event.target.checked ? 'high' : 'off' })
-            }
+      <details className="chat-model-parameters">
+        <summary>
+          高级参数
+          <Icon name="chevron-down" size={14} />
+        </summary>
+        {selectedModelSupportsReasoning && (
+          <label className="chat-dialog-toggle">
+            <input
+              type="checkbox"
+              disabled={running}
+              checked={data.reasoningEffort !== 'off'}
+              onChange={(event) => save({ reasoningEffort: event.target.checked ? 'high' : 'off' })}
+            />
+            显示模型返回的思考过程
+          </label>
+        )}
+        <label>
+          <span className="chat-dialog-parameter-name">
+            温度 <output>{data.temperature.toFixed(2)}</output>
+          </span>
+          <RangeInput
+            min={0}
+            max={2}
+            step={0.05}
+            value={data.temperature}
+            disabled={running}
+            onChange={(event) => save({ temperature: Number(event.target.value) })}
           />
-          显示模型返回的思考过程
         </label>
-      )}
-      <label>
-        <span className="chat-dialog-parameter-name">
-          温度 <output>{data.temperature.toFixed(2)}</output>
-        </span>
-        <RangeInput
-          min={0}
-          max={2}
-          step={0.05}
-          value={data.temperature}
-          onChange={(event) => update({ ...data, temperature: Number(event.target.value) })}
-        />
-      </label>
-      <label>
-        <span className="chat-dialog-parameter-name">
-          最大输出 <output>{data.maxTokens}</output>
-        </span>
-        <RangeInput
-          min={256}
-          max={32768}
-          step={256}
-          value={data.maxTokens}
-          onChange={(event) => update({ ...data, maxTokens: Number(event.target.value) })}
-        />
-      </label>
-      <div className="chat-dialog-documents">
-        <span>附件 {data.documents?.length ?? 0}</span>
-        {(data.documents ?? []).map((document, index) => (
-          <div key={`${document.name}-${index}`}>
-            <span title={document.content.slice(0, 160)}>{document.name}</span>
-            <button
-              type="button"
-              aria-label={`移除 ${document.name}`}
-              onClick={() =>
-                update({
-                  ...data,
-                  documents: data.documents?.filter((_, current) => current !== index) ?? []
-                })
-              }
-            >
-              <Icon name="close" size={13} />
-            </button>
-          </div>
-        ))}
-        <button type="button" onClick={() => fileInputRef.current?.click()}>
-          <Icon name="attach" size={14} /> 添加附件
-        </button>
-      </div>
+        <label>
+          <span className="chat-dialog-parameter-name">
+            最大输出 <output>{data.maxTokens}</output>
+          </span>
+          <RangeInput
+            min={256}
+            max={32768}
+            step={256}
+            value={data.maxTokens}
+            disabled={running}
+            onChange={(event) => save({ maxTokens: Number(event.target.value) })}
+          />
+        </label>
+      </details>
     </section>
   ) : null
 
@@ -636,7 +291,7 @@ export function ChatSidePanel({ editor, shapeId, onClose }: ChatSidePanelProps):
       }}
     >
       <div
-        className={`chat-dialog${fullscreen ? ' is-fullscreen' : ''}`}
+        className={`chat-dialog${showSettings ? ' with-settings' : ''}${fullscreen ? ' is-fullscreen' : ''}`}
         ref={dialogRef}
         role="dialog"
         aria-modal="true"
@@ -645,7 +300,7 @@ export function ChatSidePanel({ editor, shapeId, onClose }: ChatSidePanelProps):
         onMouseDown={(event) => event.stopPropagation()}
         onClick={(event) => event.stopPropagation()}
       >
-        <header className="chat-dialog-header">
+        <header className="chat-dialog-header" inert={!!preview}>
           <div className="chat-dialog-session-picker">
             <AppSelect
               modal
@@ -653,7 +308,7 @@ export function ChatSidePanel({ editor, shapeId, onClose }: ChatSidePanelProps):
               disabled={running || importingAttachments}
               value={activeConversation.id}
               onChange={(event) => {
-                update(selectChatConversation(data, event.target.value))
+                switchSession(event.target.value)
               }}
             >
               {conversations.map((conversation) => (
@@ -668,7 +323,7 @@ export function ChatSidePanel({ editor, shapeId, onClose }: ChatSidePanelProps):
               aria-label="新建对话"
               disabled={running || importingAttachments}
               onClick={() => {
-                update(createChatConversation(data))
+                switchSession()
               }}
             >
               <Icon name="add" size={16} />
@@ -703,7 +358,7 @@ export function ChatSidePanel({ editor, shapeId, onClose }: ChatSidePanelProps):
             <button
               type="button"
               aria-label="对话设置"
-              disabled={running || importingAttachments}
+              ref={settingsToggleRef}
               aria-pressed={showSettings}
               onClick={() => setSettingsPreference(showSettings ? 'closed' : 'open')}
             >
@@ -722,9 +377,9 @@ export function ChatSidePanel({ editor, shapeId, onClose }: ChatSidePanelProps):
             </button>
           </div>
         </header>
-        {settings}
-        {!showSettings && (
-          <>
+        <div className="chat-dialog-workspace" inert={!!preview}>
+          <div className="chat-dialog-thread">
+            <ChatDeliveryBar chat={chat} />
             {activeConversation.summary && (
               <div className="chat-dialog-summary">
                 <Icon name="history" size={13} /> 已压缩较早历史；改写任意消息将重建上下文。
@@ -733,6 +388,7 @@ export function ChatSidePanel({ editor, shapeId, onClose }: ChatSidePanelProps):
             <main
               className="chat-dialog-messages"
               ref={scrollRef}
+              onScroll={onScroll}
               aria-live="polite"
               aria-atomic="false"
             >
@@ -749,7 +405,7 @@ export function ChatSidePanel({ editor, shapeId, onClose }: ChatSidePanelProps):
                           ? '助手消息'
                           : '系统消息'
                     }
-                    key={`${index}-${message.content.slice(0, 24)}`}
+                    key={activeConversation.id + ':' + index}
                   >
                     <div className="chat-dialog-message-meta">
                       <img
@@ -764,15 +420,20 @@ export function ChatSidePanel({ editor, shapeId, onClose }: ChatSidePanelProps):
                         <>
                           <textarea
                             aria-label="修改消息"
+                            ref={editInputRef}
                             value={editingText}
                             rows={4}
                             onChange={(event) => setEditingText(event.target.value)}
                           />
                           <div className="chat-dialog-edit-actions">
-                            <button type="button" onClick={() => setEditingIndex(null)}>
+                            <button type="button" onClick={cancelEdit}>
                               取消
                             </button>
-                            <button type="button" onClick={saveEdit} disabled={!editingText.trim()}>
+                            <button
+                              type="button"
+                              onClick={() => void saveEdit()}
+                              disabled={!editingText.trim()}
+                            >
                               保存
                             </button>
                           </div>
@@ -787,12 +448,13 @@ export function ChatSidePanel({ editor, shapeId, onClose }: ChatSidePanelProps):
                                 live={running && index === messages.length - 1 && !message.content}
                               />
                             )}
+                          <ChatMessageDetails message={message} live={isStreaming} />
                           <MarkdownMessage content={message.content} />
                           {Boolean(message.images?.length) && project && (
                             <ChatImageGallery
                               images={message.images!}
                               projectId={project.id}
-                              onPreview={openImagePreview}
+                              onPreview={openPreview}
                             />
                           )}
                           {isStreaming && (
@@ -807,9 +469,7 @@ export function ChatSidePanel({ editor, shapeId, onClose }: ChatSidePanelProps):
                     </div>
                     {/* 所有消息操作位于正文下方。 */}
                     {message.role !== 'system' && editingIndex !== index && !isStreaming && (
-                      <div className="chat-dialog-message-actions">
-                        {renderMessageActions(index, message.role)}
-                      </div>
+                      <ChatMessageActions chat={chat} index={index} />
                     )}
                   </article>
                 )
@@ -830,255 +490,12 @@ export function ChatSidePanel({ editor, shapeId, onClose }: ChatSidePanelProps):
                 <div className="chat-dialog-empty">有什么可以帮你？</div>
               )}
             </main>
-            <footer className="chat-dialog-composer">
-              {Boolean(data.documents?.length || draftImages.length) && (
-                <div className="chat-dialog-attachments" aria-label="已添加的附件">
-                  {draftImages.map((image) => (
-                    <span className="chat-dialog-attachment" key={image.mediaId}>
-                      <Icon name="image" size={14} />
-                      <span title={image.name}>{image.name}</span>
-                      <button
-                        type="button"
-                        aria-label={`移除 ${image.name}`}
-                        onClick={() =>
-                          setDraftImages((current) =>
-                            current.filter((item) => item.mediaId !== image.mediaId)
-                          )
-                        }
-                      >
-                        <Icon name="close" size={13} />
-                      </button>
-                    </span>
-                  ))}
-                  {data.documents?.map((document, index) => (
-                    <span className="chat-dialog-attachment" key={`${document.name}-${index}`}>
-                      <Icon name="document" size={14} />
-                      <span title={document.name}>{document.name}</span>
-                      <button
-                        type="button"
-                        aria-label={`移除 ${document.name}`}
-                        onClick={() =>
-                          update({
-                            ...data,
-                            documents:
-                              data.documents?.filter((_, current) => current !== index) ?? []
-                          })
-                        }
-                      >
-                        <Icon name="close" size={13} />
-                      </button>
-                    </span>
-                  ))}
-                </div>
-              )}
-              <textarea
-                ref={inputRef}
-                aria-label="输入消息"
-                title="Enter 发送，Shift + Enter 换行"
-                value={draft}
-                rows={1}
-                placeholder={
-                  project
-                    ? sendMode === 'image'
-                      ? '描述想生成的图片，Enter 生图'
-                      : '输入消息…'
-                    : '项目未就绪'
-                }
-                onChange={(event) => setDraft(event.target.value)}
-                onKeyDown={(event) => {
-                  event.stopPropagation()
-                  if (event.nativeEvent.isComposing) return
-                  if (event.key === 'Enter' && !event.shiftKey) {
-                    event.preventDefault()
-                    void send()
-                  }
-                }}
-              />
-              <button
-                type="button"
-                aria-label="添加附件"
-                title="添加图片、文本或文档附件"
-                disabled={running || importingAttachments}
-                onClick={() => fileInputRef.current?.click()}
-              >
-                <Icon name="attach" size={17} />
-              </button>
-              <div className="chat-dialog-skill-controls">
-                <span className="chat-dialog-control-label">模式</span>
-                <AppSelect
-                  modal
-                  menuSide="top"
-                  aria-label="发送方式"
-                  value={sendMode}
-                  disabled={running}
-                  onChange={(event) =>
-                    setSendMode(event.target.value === 'image' ? 'image' : 'chat')
-                  }
-                >
-                  <option value="chat">对话</option>
-                  <option value="image" disabled={!imageSkill.enabled}>
-                    生图
-                  </option>
-                </AppSelect>
-                <span className="chat-dialog-control-divider" aria-hidden="true" />
-                <span className="chat-dialog-control-label">
-                  {sendMode === 'chat' ? '文本模型' : '图片模型'}
-                </span>
-                {sendMode === 'chat' ? (
-                  <AppSelect
-                    modal
-                    menuSide="top"
-                    aria-label="发送栏文本模型"
-                    className="chat-dialog-model-select"
-                    value={data.modelKey}
-                    disabled={running}
-                    onChange={(event) => update({ ...data, modelKey: event.target.value })}
-                  >
-                    <option value="">选择文本模型</option>
-                    {options.map((option) => (
-                      <option
-                        key={option.key}
-                        value={option.key}
-                        data-trigger-label={option.model.name || option.model.id}
-                      >
-                        {option.label}
-                      </option>
-                    ))}
-                  </AppSelect>
-                ) : (
-                  <AppSelect
-                    modal
-                    menuSide="top"
-                    aria-label="发送栏图片模型"
-                    className="chat-dialog-model-select"
-                    value={imageSkill.modelKey}
-                    disabled={running}
-                    onChange={(event) =>
-                      update({
-                        ...data,
-                        imageSkill: { ...imageSkill, modelKey: event.target.value }
-                      })
-                    }
-                  >
-                    <option value="">默认图片模型</option>
-                    {imageOptions.map((option) => (
-                      <option
-                        key={option.key}
-                        value={option.key}
-                        data-trigger-label={option.model.name || option.model.id}
-                      >
-                        {option.label}
-                      </option>
-                    ))}
-                  </AppSelect>
-                )}
-                {imageSkill.enabled && sendMode === 'image' && (
-                  <>
-                    <span className="chat-dialog-control-divider" aria-hidden="true" />
-                    <span className="chat-dialog-control-label">分辨率</span>
-                    <AppSelect
-                      modal
-                      menuSide="top"
-                      aria-label="生图分辨率"
-                      value={effectiveResolution}
-                      disabled={running}
-                      onChange={(event) =>
-                        update({
-                          ...data,
-                          imageSkill: { ...imageSkill, resolution: event.target.value as ChatImageResolution }
-                        })
-                      }
-                    >
-                      {resolutionOptions.map((item) => (
-                        <option value={item} key={item}>
-                          {chatImageResolutionLabel(item)}
-                        </option>
-                      ))}
-                    </AppSelect>
-                  </>
-                )}
-              </div>
-              <button
-                type="button"
-                className="chat-dialog-send"
-                aria-label="发送消息"
-                disabled={!draft.trim() || running || importingAttachments}
-                onClick={() => void send()}
-              >
-                <Icon name="send" size={17} />
-              </button>
-            </footer>
-          </>
-        )}
-        <input
-          ref={fileInputRef}
-          type="file"
-          accept=".txt,.md,.json,.csv,.log,.xml,.html,.htm,.js,.ts,.py,.yaml,.yml,.png,.jpg,.jpeg,.webp,.gif,.pdf,.docx,.xlsx,.pptx"
-          multiple
-          hidden
-          onChange={(event) => void handleDocUpload(event)}
-        />
-        {pendingEdit && (
-          <div
-            ref={confirmRef}
-            className="chat-dialog-confirm"
-            role="alertdialog"
-            aria-modal="true"
-            aria-label="确认截断后续对话"
-          >
-            <div>
-              <Icon name="warning" size={19} />
-              <strong>
-                保存这条修改会删除之后 {messages.length - pendingEdit.index - 1} 条对话
-              </strong>
-              <p>保存后会用「这条修改及之前的对话」重新生成回复。此操作不能撤销。</p>
-            </div>
-            <div>
-              <button type="button" onClick={() => setPendingEdit(null)}>
-                返回修改
-              </button>
-              <button type="button" onClick={() => void confirmEdit()}>
-                确认保存并重新生成
-              </button>
-            </div>
+            <ChatComposer chat={chat} />
           </div>
-        )}
-        {previewImage && (
-          <div
-            className="chat-dialog-image-preview"
-            ref={previewRef}
-            role="dialog"
-            aria-modal="true"
-            aria-label="图片预览"
-            onClick={(event) => {
-              if (event.target === event.currentTarget) setPreviewImage(null)
-            }}
-          >
-            <header>
-              <span title={previewImage.name}>{previewImage.name}</span>
-              {project && (
-                <button
-                  type="button"
-                  onClick={() => void downloadChatImage(project.id, previewImage)}
-                >
-                  <Icon name="download" size={16} />
-                  下载
-                </button>
-              )}
-              <button type="button" aria-label="关闭图片预览" onClick={() => setPreviewImage(null)}>
-                <Icon name="close" size={18} />
-              </button>
-            </header>
-            {previewError ? (
-              <p role="alert">图片无法读取，请检查项目文件</p>
-            ) : (
-              <img
-                src={mediaUrl(previewImage.mediaPath)}
-                alt={previewImage.name}
-                onError={() => setPreviewError(true)}
-              />
-            )}
-          </div>
+          {settings}
+        </div>
+        {preview && (
+          <ChatImagePreview image={preview} projectId={project?.id} close={closePreview} />
         )}
       </div>
     </div>,

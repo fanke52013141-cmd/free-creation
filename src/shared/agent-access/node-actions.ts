@@ -164,6 +164,7 @@ const NODE_TABLE: Record<string, Overrides> = {
     contractVersion: 1,
     family: 'document',
     extra: {
+      N3: C('graph.patch + test/pi-capability-access.test.ts（节点本机 Skill / MCP 授权；需桌面用户确认）'),
       N5: C('ai-process 执行器与模拟网关服务级测试；真实文本模型调用按已验证连接运行，不归为纯本地确定性计算'),
       N6: C('output.get 模型输出投影与运行时 JSON Schema 严格校验服务级测试'),
       N7: C('node.execute/run.cancel 服务级测试与 W1 退避重试单测')
@@ -301,7 +302,7 @@ const NODE_TABLE: Record<string, Overrides> = {
     family: 'conversation',
     desktop: {
       N2: `${M} §chat（真实画布创建对话节点）`,
-      N3: `${M} §chat（会话/消息结构经 chat.patch 编辑）`,
+      N3: `${M} §chat（chat.patch）；本机 Skill / MCP 授权仅服务级验证见 test/pi-capability-access.test.ts`,
       N5: `${M} §chat（无已验证模型时与 GUI 同因失败，不伪造回复）`,
       N6: `${M} §chat（chat.messages 读回，附件路径/MIME 由宿主注入）`
     }

@@ -1,6 +1,6 @@
 import { TEXT_MERGE_SEPARATOR } from '../helpers'
 // 对话节点执行器：把显式输入端口或已持久化的待发送消息作为本轮用户消息。
-import { inputText } from '../inputs'
+import { chatTextInputs, currentChatRequest } from '../chat-text-inputs'
 import type { NodeExecutionContext, NodeExecutionResult } from '../executor-types'
 import { gatewayDiagnostics } from '../executor-diagnostics'
 import {
@@ -9,14 +9,20 @@ import {
   serializeChat,
   updateActiveChatConversation
 } from '../chat-data'
-import { CHAT_FEATURE_KEY, featureKeyOf, findTextModel, modelKeyOf, resolveFeatureOption } from '../models'
+import {
+  CHAT_FEATURE_KEY,
+  featureKeyOf,
+  findTextModel,
+  modelKeyOf,
+  resolveFeatureOption
+} from '../models'
 import { waitForChat } from '../helpers'
 import { buildChatCompressionPrompt, splitChatForCompression } from '../chat-memory'
 import { isReasoningModelId } from '../../model-reasoning'
-import type { ChatImageAttachment } from '../../types'
+import type { ChatImageAttachment, ChatMessage } from '../../types'
 import { chatImageInput, resolveChatImageTarget } from '../chat-image'
-import { runSkillAgent } from '../skill-agent'
-import { skillAgentConfig, skillAgentInstructions, type SkillAgentConfig } from '../../skill-agent'
+import { nodeAgentSettings } from '../skill-agent'
+import { skillAgentInstructions } from '../../skill-agent'
 
 function effectiveSystem(data: ReturnType<typeof parseChat>): string {
   const sections = [data.system.trim()]
@@ -57,9 +63,10 @@ function imagePromptWithContext(
 
 export const chatExecutor = async (ctx: NodeExecutionContext): Promise<NodeExecutionResult> => {
   const savedData = parseChat(ctx.shape.props.text)
-  let agent: SkillAgentConfig
+  let settings: ReturnType<typeof nodeAgentSettings>
   try {
-    agent = skillAgentConfig(JSON.parse(ctx.shape.props.config || '{}').agent)
+    settings = nodeAgentSettings(JSON.parse(ctx.shape.props.config || '{}'))
+    if (settings.piCapabilities && ctx.flowCommand) throw new Error('受控流程不允许额外授权')
   } catch {
     return {
       status: 'failed',
@@ -78,8 +85,38 @@ export const chatExecutor = async (ctx: NodeExecutionContext): Promise<NodeExecu
       activeConversation.summary ??
       (savedData.conversations?.length ? '' : (savedData.summary ?? ''))
   }
-  const pendingImage =
-    data.messages.at(-1)?.role === 'user' && data.messages.at(-1)?.intent === 'image'
+  const { text: upstream, refs } = ctx.inputs?.get('in-text')?.length
+    ? await chatTextInputs(ctx.inputs)
+    : { text: '', refs: [] }
+  const last = data.messages.at(-1)
+  const portOnly = last?.role !== 'user'
+  if (portOnly && !upstream) return { status: 'skipped', reason: '请输入消息或连接“文本输入”端口' }
+  if (
+    last?.role === 'user' &&
+    last.inputRefs?.length &&
+    (last.inputRefs.length !== refs.length ||
+      last.inputRefs.some(
+        (ref, i) =>
+          ref.nodeId !== refs[i].nodeId ||
+          ref.portId !== refs[i].portId ||
+          ref.contentHash !== refs[i].contentHash ||
+          ref.assetId !== refs[i].assetId ||
+          ref.versionId !== refs[i].versionId
+      ))
+  ) {
+    return {
+      status: 'failed',
+      reason: '上游引用已变更，请确认当前输入后重新发送',
+      diagnosticPhase: 'input'
+    }
+  }
+  const messages: ChatMessage[] = portOnly
+    ? [...data.messages, { role: 'user', content: '使用已连接的上游文本', inputRefs: refs }]
+    : refs.length && last
+      ? [...data.messages.slice(0, -1), { ...last, inputRefs: refs }]
+      : data.messages
+  const promptMessages = currentChatRequest(messages, upstream, portOnly ? 'port' : 'user')
+  const pendingImage = last?.role === 'user' && last.intent === 'image'
   // Explicit skill entry works even when the text provider lacks tool calling.
   if (pendingImage) {
     if (data.messages.at(-1)?.images?.length)
@@ -91,7 +128,10 @@ export const chatExecutor = async (ctx: NodeExecutionContext): Promise<NodeExecu
     const resolved = await resolveChatImageTarget(ctx, data)
     if (!resolved) return { status: 'skipped', reason: '请启用生图技能并选择已验证图片模型' }
     const { target, option: imageOption } = resolved
-    const prompt = imagePromptWithContext(data, skillAgentInstructions(agent, true))
+    const prompt = imagePromptWithContext(
+      { ...data, messages: promptMessages },
+      skillAgentInstructions(settings.agent)
+    )
     if (!prompt)
       return { status: 'failed', reason: '生图要求过长，请缩短后重试', diagnosticPhase: 'input' }
     const input = chatImageInput(target, imageOption, prompt)
@@ -112,9 +152,10 @@ export const chatExecutor = async (ctx: NodeExecutionContext): Promise<NodeExecu
     const image = result.data
     // Persist an accepted result before checking local cancellation; paid output must not disappear.
     const next = updateActiveChatConversation(savedData, [
-      ...data.messages,
+      ...messages,
       {
         role: 'assistant',
+        completion: 'complete',
         content: '已生成图片。',
         images: [
           {
@@ -141,7 +182,8 @@ export const chatExecutor = async (ctx: NodeExecutionContext): Promise<NodeExecu
         modelKeyOf(data)
       )
     : findTextModel(ctx.providers, data.modelKey)
-  if (!option) return { status: 'skipped', reason: `功能 ${CHAT_FEATURE_KEY} 尚未绑定已验证文本模型` }
+  if (!option)
+    return { status: 'skipped', reason: `功能 ${CHAT_FEATURE_KEY} 尚未绑定已验证文本模型` }
   // L03：能力解析阶段与目标身份；只记 provider/model 标识，不读对话正文。
   ctx.trace?.('capability', 'info', '已解析对话模型能力')
   ctx.setDiagnosticTarget?.({
@@ -153,14 +195,7 @@ export const chatExecutor = async (ctx: NodeExecutionContext): Promise<NodeExecu
     modelName: option.model.name
   })
   const requestDiagnostics = gatewayDiagnostics(ctx)
-  const textInput = inputText(ctx.inputs, 'in-text').trim()
-  const hasPendingUserMessage = data.messages.at(-1)?.role === 'user'
-  const messages = hasPendingUserMessage
-    ? data.messages
-    : textInput
-      ? [...data.messages, { role: 'user' as const, content: textInput }]
-      : []
-  if (!messages.length) return { status: 'skipped', reason: '请输入消息或连接“文本输入”端口' }
+  let steps: ChatMessage['agentSteps']
   let streamedText = ''
   let streamedReasoning = ''
   let streamedImages: ChatImageAttachment[] = []
@@ -170,12 +205,14 @@ export const chatExecutor = async (ctx: NodeExecutionContext): Promise<NodeExecu
       {
         role: 'assistant' as const,
         content: streamedText,
+        completion: 'streaming',
+        ...(steps?.length ? { agentSteps: steps } : {}),
         ...(streamedImages.length ? { images: streamedImages } : {}),
         ...(streamedReasoning ? { reasoning: streamedReasoning } : {})
       }
     ])
     ctx.updateProps({
-      text: serializeChat({ ...next, modelKey: option.key })
+      text: serializeChat(next)
     })
   }
   const imageSkill = ctx.providers.some((provider) =>
@@ -183,62 +220,71 @@ export const chatExecutor = async (ctx: NodeExecutionContext): Promise<NodeExecu
   )
     ? await resolveChatImageTarget(ctx, data)
     : null
-  const request = {
-    providerId: option.provider.id,
-    modelId: option.model.id,
-    projectId: ctx.projectId,
-    system: effectiveSystem(data),
-    messages,
-    temperature: data.temperature,
-    maxTokens: data.maxTokens,
-    reasoningEffort:
-      data.reasoningEffort !== 'off' && isReasoningModelId(option.model.id)
-        ? ('high' as const)
-        : undefined
+  let reply: string
+  try {
+    reply = await waitForChat(
+      ctx.gateway,
+      {
+        providerId: option.provider.id,
+        modelId: option.model.id,
+        projectId: ctx.projectId,
+        system: effectiveSystem(data),
+        messages:
+          data.autoCompress &&
+          data.summary &&
+          promptMessages.some((message) => message.images?.length)
+            ? promptMessages.slice(-40)
+            : promptMessages,
+        temperature: data.temperature,
+        maxTokens: data.maxTokens,
+        reasoningEffort:
+          data.reasoningEffort !== 'off' && isReasoningModelId(option.model.id)
+            ? 'high'
+            : undefined,
+        diagnostics: requestDiagnostics,
+        nodeAgent: {
+          kind: 'chat',
+          nodeId: ctx.node?.id,
+          sessionId: activeConversation.id,
+          ...settings
+        },
+        ...(imageSkill
+          ? {
+              imageSkill: {
+                ...imageSkill.target,
+                generation: { nodeId: ctx.node.id, iteration: ctx.iteration }
+              }
+            }
+          : {})
+      },
+      ctx.signal,
+      (progress) => {
+        streamedText = progress.text
+        streamedReasoning = progress.reasoning
+        streamedImages = progress.images ?? streamedImages
+        steps = progress.agentSteps
+        persistStreamingReply()
+      }
+    )
+  } catch (error) {
+    if (steps?.some((item) => item.status === 'running')) {
+      steps = steps.map((item) =>
+        item.status === 'running' ? { ...item, status: 'failed' } : item
+      )
+      persistStreamingReply()
+    }
+    if (ctx.signal.cancelled) return { status: 'skipped', reason: '已取消' }
+    return { status: 'failed', reason: error instanceof Error ? error.message : '节点对话失败' }
   }
-  const reply =
-    agent.skills.length && !imageSkill
-      ? await runSkillAgent(ctx, agent, request)
-      : await waitForChat(
-          ctx.gateway,
-          {
-            providerId: option.provider.id,
-            modelId: option.model.id,
-            projectId: ctx.projectId,
-            system: [effectiveSystem(data), skillAgentInstructions(agent, true)]
-              .filter(Boolean)
-              .join('\n\n'),
-            messages:
-              data.autoCompress &&
-              data.summary &&
-              messages.some((message) => message.images?.length)
-                ? messages.slice(-40)
-                : messages,
-            temperature: data.temperature,
-            maxTokens: data.maxTokens,
-            reasoningEffort:
-              data.reasoningEffort !== 'off' && isReasoningModelId(option.model.id)
-                ? 'high'
-                : undefined,
-            diagnostics: requestDiagnostics,
-            ...(imageSkill ? { imageSkill: { ...imageSkill.target, generation: { nodeId: ctx.node.id, iteration: ctx.iteration } } } : {}),
-            ...(imageSkill && agent.skills.length ? { toolStepLimit: agent.maxSteps } : {})
-          },
-          ctx.signal,
-          (progress) => {
-            streamedText = progress.text
-            streamedReasoning = progress.reasoning
-            streamedImages = progress.images ?? streamedImages
-            // 每个已抵达的分片立即写入节点，右侧对话面板订阅节点数据后逐字呈现。
-            persistStreamingReply()
-          }
-        )
   if (ctx.signal.cancelled) return { status: 'skipped', reason: '已取消' }
+  if (!reply.trim() && !streamedImages.length) return { status: 'failed', reason: '模型返回为空' }
   const completedMessages = [
     ...messages,
     {
       role: 'assistant' as const,
       content: reply,
+      completion: 'complete' as const,
+      ...(steps?.length ? { agentSteps: steps } : {}),
       ...(streamedImages.length ? { images: streamedImages } : {}),
       ...(streamedReasoning ? { reasoning: streamedReasoning } : {})
     }
@@ -255,7 +301,13 @@ export const chatExecutor = async (ctx: NodeExecutionContext): Promise<NodeExecu
           providerId: option.provider.id,
           modelId: option.model.id,
           messages: [
-            { role: 'user', content: buildChatCompressionPrompt(summary, compression.earlier) }
+            {
+              role: 'user',
+              content: buildChatCompressionPrompt(
+                summary,
+                currentChatRequest(compression.earlier, upstream, 'summary')
+              )
+            }
           ],
           temperature: 0,
           maxTokens: Math.min(data.maxTokens, 2048),
@@ -280,6 +332,6 @@ export const chatExecutor = async (ctx: NodeExecutionContext): Promise<NodeExecu
     }
   }
   const next = updateActiveChatConversation(savedData, persistedMessages, summary)
-  ctx.updateProps({ text: serializeChat({ ...next, modelKey: option.key }) })
+  ctx.updateProps({ text: serializeChat(next) })
   return { status: 'done' }
 }

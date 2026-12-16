@@ -724,8 +724,10 @@ export function DataEdgeLayer({
   // “这次按下属于连线选中”还是“完全放行给画布框选”。
   useEffect(() => {
     if (!interactive) return
+    // This listener runs before the modal can stop bubbling. Ignore the
+    // underlying canvas even when a modal/backdrop overlaps an actual edge.
     const canvasCovered = (): boolean =>
-      Boolean(document.querySelector('.composite-canvas-overlay'))
+      Boolean(document.querySelector('.composite-canvas-overlay, .modal-shell-overlay'))
     const onPointerDown = (event: PointerEvent): void => {
       if (canvasCovered()) return
       // 剪刀是唯一会删除连线的显式操作，不能被窗口捕获阶段的连线选中逻辑截获。

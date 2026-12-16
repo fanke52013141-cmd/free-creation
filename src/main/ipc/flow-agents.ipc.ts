@@ -47,6 +47,7 @@ import {
   ReviewNodeConfigSchema
 } from '../../shared/agent-flow/node-contracts'
 import { ReviewRequestSchema, type ReviewRequest } from '../../shared/agent-flow/review'
+import { registerPiCapabilityIpc } from './pi-capabilities.ipc'
 import { registerSkillLibraryIpc } from './skill-library.ipc'
 
 export function registerFlowAgentsIpc(
@@ -63,6 +64,7 @@ export function registerFlowAgentsIpc(
   }) => void
 ): FlowAgentDesktopHost {
   registerSkillLibraryIpc(window)
+  registerPiCapabilityIpc(window, (projectId) => desktop.isActive(projectId))
   process.env.LANGSMITH_TRACING = 'false'
   process.env.LANGCHAIN_TRACING_V2 = 'false'
   const catalog = new SqliteModelHost(getDb())

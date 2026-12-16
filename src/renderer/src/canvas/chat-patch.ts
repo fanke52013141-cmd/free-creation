@@ -8,6 +8,8 @@ import {
   createChatConversation,
   editChatMessage,
   parseChat,
+  pinChatReply,
+  releaseChatReply,
   selectChatConversation,
   serializeChat,
   updateActiveChatConversation,
@@ -22,10 +24,12 @@ export interface ChatPatchIssue {
 }
 
 export type ChatPatchPlanResult =
-  | { ok: true; nextText: string }
-  | { ok: false; issue: ChatPatchIssue }
+  { ok: true; nextText: string } | { ok: false; issue: ChatPatchIssue }
 
-const fail = (index: number, code: string): ChatPatchPlanResult => ({ ok: false, issue: { index, code } })
+const fail = (index: number, code: string): ChatPatchPlanResult => ({
+  ok: false,
+  issue: { index, code }
+})
 
 function appendMessage(data: ChatData, message: ChatMessage): ChatData {
   const active = activeChatConversation(data)
@@ -36,7 +40,8 @@ function deleteConversation(data: ChatData, sessionId: string): ChatData | null 
   const conversations = chatConversations(data)
   const remaining = conversations.filter((conversation) => conversation.id !== sessionId)
   if (remaining.length === conversations.length) return null
-  const fallback = remaining.at(-1)
+  const fallback =
+    remaining.find((item) => item.id === data.activeConversationId) ?? remaining.at(-1)
   const next: ChatData = {
     ...data,
     conversations: remaining,
@@ -58,10 +63,11 @@ function deleteConversation(data: ChatData, sessionId: string): ChatData | null 
       conversations: [conversation],
       activeConversationId: id,
       messages: [],
+      documents: [],
       summary: ''
     }
   }
-  return { ...next, messages: fallback?.messages ?? [] }
+  return selectChatConversation(next, fallback!.id)
 }
 
 function renameConversation(data: ChatData, sessionId: string, title: string): ChatData | null {
@@ -126,7 +132,20 @@ export function planChatPatch(
         data = renamed
         break
       }
+      case 'chat.delivery.pin': {
+        const pinned = pinChatReply(data, op)
+        if (!pinned) return fail(index, 'CHAT_DELIVERY_STALE_OR_UNAVAILABLE')
+        data = pinned
+        break
+      }
+      case 'chat.delivery.release': {
+        const released = releaseChatReply(data, op.versionId)
+        if (!released) return fail(index, 'CHAT_DELIVERY_STALE_OR_UNAVAILABLE')
+        data = released
+        break
+      }
       case 'chat.session.delete': {
+        if (data.delivery?.sessionId === op.sessionId) return fail(index, 'CHAT_DELIVERY_IN_USE')
         const removed = deleteConversation(data, op.sessionId)
         if (!removed) return fail(index, 'SESSION_NOT_FOUND')
         data = removed
@@ -154,6 +173,8 @@ export function planChatPatch(
         break
       }
       case 'chat.message.edit': {
+        if (activeChatConversation(data).messages[op.index]?.role !== 'user')
+          return fail(index, 'MESSAGE_INDEX_INVALID')
         const edited = editChatMessage(data, op.index, op.content)
         if (!edited) return fail(index, 'MESSAGE_INDEX_INVALID')
         data = edited

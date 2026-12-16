@@ -241,7 +241,8 @@ describe('对话生图技能', () => {
         return { ok: true, data: { taskId: 'task-1' } }
       }
     })
-    await expect(chatExecutor(ctx)).rejects.toThrow('回复流中断')
+    expect(await chatExecutor(ctx)).toEqual({ status: 'failed', reason: '回复流中断' })
+    expect(parseChat(patches.text!).messages.at(-1)?.completion).toBe('streaming')
     expect(parseChat(patches.text!).messages.at(-1)?.images?.[0].mediaId).toBe(image.id)
   })
 })

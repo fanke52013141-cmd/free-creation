@@ -490,6 +490,48 @@ describe('projectNodeOutputs · 对话节点（取最后一条助手回复）', 
     expect(out['out-text']).toEqual({ kind: 'text', text: '最新回复' })
   })
 
+  it('固定版本统一投影到纯文本和 Markdown，自动模式排除未完成回复', () => {
+    const messages = [
+      { role: 'assistant', content: '已完成', completion: 'complete' },
+      { role: 'assistant', content: '开头…', completion: 'streaming' }
+    ]
+    const delivery = {
+      sessionId: 'first',
+      versionId: '5c461f4d-e846-4f42-8b23-18b8576be4cb',
+      content: '# 经确认的旧内容'
+    }
+    for (const [text, expected] of [
+      [JSON.stringify({ messages }), '已完成'],
+      [JSON.stringify({ messages, delivery }), delivery.content]
+    ]) {
+      expect(projectNodeOutputs(shape('chat', { text }))).toEqual({
+        'out-text': { kind: 'text', text: expected },
+        'out-markdown': { kind: 'markdown', text: expected }
+      })
+    }
+  })
+
+  it('运行、失败和取消均不得静音已交付版本，且未完成回复不冒充当轮产物', () => {
+    const delivery = {
+      sessionId: 'first',
+      versionId: '5c461f4d-e846-4f42-8b23-18b8576be4cb',
+      content: '固定一'
+    }
+    const done = { role: 'assistant', content: '已完成二', completion: 'complete' }
+    const partial = { role: 'assistant', content: '半句', completion: 'streaming' }
+    for (const status of ['running', 'failed', 'skipped', 'cancelled']) {
+      const meta = { nodeRun: { runId: 'r', status, startedAt: 1, inputs: {} } }
+      const out = (record: object) =>
+        projectNodeOutputs(shape('chat', { text: JSON.stringify(record) }, meta))
+      expect(out({ messages: [partial] })).toEqual({})
+      expect(out({ messages: [done, partial] })['out-text']).toMatchObject({ text: '已完成二' })
+      expect(out({ messages: [done, partial], delivery })).toEqual({
+        'out-text': { kind: 'text', text: '固定一' },
+        'out-markdown': { kind: 'markdown', text: '固定一' }
+      })
+    }
+  })
+
   it('无助手消息时不产出输出', () => {
     const data = { messages: [{ role: 'user', content: '你好' }] }
     expect(projectNodeOutputs(shape('chat', { text: JSON.stringify(data) }))).toEqual({})

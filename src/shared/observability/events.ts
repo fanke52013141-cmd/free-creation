@@ -185,6 +185,14 @@ export const DIAGNOSTICS_EVENTS: Record<string, DiagnosticsEventDefinition> = Ob
     ),
     ...['started', 'completed', 'failed'].map((stage) =>
       def(
+        `pi.capabilities.${stage}`,
+        stage === 'failed' ? 'error' : 'info',
+        'main/pi-capabilities',
+        { phase: 'short', code: 'short' }
+      )
+    ),
+    ...['started', 'completed', 'failed'].map((stage) =>
+      def(
         `skill.library.${stage}`,
         stage === 'failed' ? 'error' : 'info',
         'main/agent-flow/skill-store',

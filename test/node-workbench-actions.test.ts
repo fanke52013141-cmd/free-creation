@@ -59,8 +59,16 @@ describe('处理工作台交互', () => {
     expect(video).toContain('<ModalShell')
     expect(video).toContain('className="video-operations-dialog"')
     expect(video).toContain('hideHeader')
-    const shell = read('src/renderer/src/components/ModalShell.tsx')
-    expect(shell).toContain('onPointerDown={(event) => event.stopPropagation()}')
-    expect(shell).toContain('if (closeOnOverlay && event.target === event.currentTarget) onClose()')
+    // Rendering the actual shell (including close guards) is covered by modal-shell-dismissal.test.tsx.
+    for (const [source, name] of [
+      [imageEdit, 'image-edit-workbench'],
+      [video, 'video-operations-dialog']
+    ]) {
+      const props = [...source.matchAll(/<ModalShell\b[^>]*>/g)].find((tag) =>
+        tag[0].includes('className="' + name + '"')
+      )?.[0]
+      expect(props).toContain('onClose={onClose}')
+      expect(props).not.toContain('closeOnOverlay')
+    }
   })
 })

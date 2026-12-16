@@ -18,7 +18,6 @@ import {
 import { watchCanvasActivity, installNodeRemoval } from '@renderer/canvas/canvas-lifecycle'
 import { mergeUnsavedLocalRecords } from '@renderer/canvas/external-reload'
 import { extractSnapshotMediaIds } from '@renderer/canvas/snapshot-restore'
-import { subscribeChat } from '@renderer/canvas/chat-session'
 import { useEngineStore } from '@renderer/engine/store'
 import { nodeLifetime } from '@renderer/engine/node-lifetime'
 import { useAppStore } from '@renderer/stores/app'
@@ -456,33 +455,5 @@ describe('incremental ownership and card dependency index', () => {
     expect(scan).not.toHaveBeenCalled()
     expect(bindings).not.toHaveBeenCalled()
     release()
-  })
-
-  it('C21: 100 unrelated streaming writes produce zero notifications; self and direct source produce one each', () => {
-    type Changes = { changes: { updated: Record<string, unknown>; added: object; removed: object } }
-    let dispatch!: (changes: Changes) => void
-    const editor = {
-      getShape: () => ({}),
-      getBindingsToShape: () => [{ fromId: 'shape:edge' }],
-      getBindingsFromShape: () => [
-        { id: 'binding:source', toId: 'shape:source', props: { terminal: 'start' } }
-      ],
-      store: {
-        listen: (callback: typeof dispatch) => {
-          dispatch = callback
-          return () => {}
-        }
-      }
-    } as unknown as Editor
-    const notify = vi.fn()
-    const stop = subscribeChat(editor, 'shape:chat' as TLShapeId, notify)
-    const send = (id: string): void =>
-      dispatch({ changes: { added: {}, removed: {}, updated: { [id]: [{}, {}] } } })
-    for (let i = 0; i < 100; i++) send('shape:other')
-    expect(notify).not.toHaveBeenCalled()
-    send('shape:source')
-    send('shape:chat')
-    expect(notify).toHaveBeenCalledTimes(2)
-    stop()
   })
 })

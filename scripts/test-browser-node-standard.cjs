@@ -165,20 +165,25 @@ function contrast(first, second) {
       return {height:saved.props.h,original:saved.meta.nodeOriginalHeight,text:editor.getShape(saved.id).props.text,mode:editor.getShape(saved.id).meta.nodeHeightMode}
     })
     assert.deepEqual(migrated,{height:UI.height.manualMax,original:900,text:'回落到一行',mode:'manual'})
+    const processCard=page.locator('[data-node-type="ai-process"]')
+    const references=processCard.locator('.connected-inputs')
+    assert.equal(await references.count(),0,'未连线时不得保留空引用条')
     await page.evaluate(async () => {
       const editor=(await import('/src/stores/editor.ts')).useEditorStore.getState().editor
       const {createEdge}=await import('/src/canvas/graph.ts')
-      createEdge(editor,{shapeId:'shape:standard-text',portId:'out-text'},{shapeId:'shape:standard-ai-process',portId:'in-text'})
+      if (!createEdge(editor,{shapeId:'shape:standard-text',portId:'out-text'},{shapeId:'shape:standard-ai-process',portId:'in-text'})) throw new Error('AI 处理文本引用创建失败')
       editor.updateShape({id:'shape:standard-ai-process',type:'node-card',meta:{nodeRun:{runId:'qa-saved-result',status:'success',startedAt:1,inputs:{}},nodeResult:JSON.stringify({kind:'text',text:'完整历史结果\n'.repeat(200)+'结束标记'})}})
     })
-    const processCard=page.locator('[data-node-type="ai-process"]')
     // 结果阅读区是节点正文里真正的滚动面（div.ai-process-result-frame，role=textbox）；
     // .node-standard-scroll 只是外层排版容器（内容不会撑破它），因此滚动断言必须落在阅读面上。
     const reading=processCard.getByRole('textbox',{name:'完整处理结果'})
     assert.equal(await reading.textContent(),'完整历史结果\n'.repeat(200)+'结束标记')
     await page.waitForTimeout(350)
     assert.equal(await processCard.evaluate(el=>el.closest('.node-card-wrap').getBoundingClientRect().height),UI.height.autoMax)
-    assert.equal(await processCard.locator('.connected-inputs').count(),0)
+    assert.equal(await references.count(),1,'结果与真实输入引用必须同时可见')
+    assert.equal(await references.locator('button').count(),1)
+    assert.match(await references.locator('button').getAttribute('aria-label'),/回落到一行，来源/)
+    assert.equal(await references.evaluate(el=>el.offsetHeight),UI.reference.height,'引用只占一行')
     await reading.click()
     const cameraBefore=await page.evaluate(async()=>{const e=(await import('/src/stores/editor.ts')).useEditorStore.getState().editor;return {...e.getCamera()}})
     const scrollBefore=await reading.evaluate(el=>el.scrollTop)
@@ -213,8 +218,16 @@ function contrast(first, second) {
       editor.updateShape({id:'shape:standard-ai-process',type:'node-card',meta:{nodeRun:{runId:'qa-short',status:'success',startedAt:1,inputs:{}},nodeResult:JSON.stringify({kind:'text',text:'短结果直接显示'})}})
     })
     await page.waitForTimeout(300)
-    assert.equal(await processCard.evaluate(el=>el.closest('.node-card-wrap').getBoundingClientRect().height),UI.height.default)
+    assert.equal(await processCard.evaluate(el=>el.closest('.node-card-wrap').getBoundingClientRect().height),UI.height.expanded,'引用与短结果保留各自空间')
     assert.equal(await processCard.getByRole('textbox',{name:'完整处理结果'}).textContent(),'短结果直接显示')
+    await page.evaluate(async () => {
+      const editor=(await import('/src/stores/editor.ts')).useEditorStore.getState().editor
+      const arrows=editor.getBindingsToShape('shape:standard-ai-process','arrow').filter(binding=>binding.props.terminal==='end')
+      editor.deleteShapes(arrows.map(binding=>binding.fromId))
+    })
+    await page.waitForFunction(height=>document.querySelector('[data-node-type="ai-process"]').closest('.node-card-wrap').getBoundingClientRect().height===height,UI.height.default,{timeout:5000})
+    assert.equal(await references.count(),0,'移除真实连线后引用条应消失，卡片恢复原高')
+    assert.equal(await reading.textContent(),'短结果直接显示')
     await page.evaluate(async () => {
       const editor=(await import('/src/stores/editor.ts')).useEditorStore.getState().editor
       editor.updateShape({id:'shape:standard-ai-process',type:'node-card',props:{config:JSON.stringify({mode:'markdown'})},meta:{nodeRun:{runId:'qa-markdown',status:'success',startedAt:1,inputs:{}},nodeResult:JSON.stringify({kind:'markdown',text:'## 标题\n\n**加粗**\n\n- 条目\n\n| A | B |\n|---|---|\n| 1 | 2 |\n\n<script>alert(1)</script>'})}})

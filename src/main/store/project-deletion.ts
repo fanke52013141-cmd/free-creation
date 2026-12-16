@@ -46,7 +46,11 @@ function removeExclusiveData(id: string): void {
     'external_runs',
     'director_publish_requests',
     'composite_runs',
-    'flow_definitions'
+    'flow_definitions',
+    'pi_skills',
+    'pi_servers',
+    'pi_grants',
+    'pi_tool_calls'
   ]) {
     db.prepare(`DELETE FROM ${table} WHERE project_id=?`).run(id)
   }

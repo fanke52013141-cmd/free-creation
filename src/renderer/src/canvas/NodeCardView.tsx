@@ -1,6 +1,5 @@
 import { toast } from '../stores/toast'
-import { checkModelAvailability, providerAvailabilityKey } from './model-availability'
-import type { ModelOperation } from '@free-creation/model-contracts'
+import { useNodeModelAvailability } from './use-node-model-availability'
 import { nodePageIndex } from './node-page-index'
 import { nodePortOcclusionSignature } from './port-occlusion-index'
 import { useComputedValue } from './use-computed-value'
@@ -31,11 +30,13 @@ import { getNodePorts, getNodeType, nodeIconColor, PORT_TYPE_LABELS } from '../n
 import type { PortDecl, PortSchemaRef, PortType } from '@shared/types'
 import { useConnectionStore } from '../stores/connection'
 import { useNodePanelStore } from '../stores/nodePanel'
+import type { NodeBodyProps } from '../nodes/registry'
 import { useChatFloatingStore } from '../stores/chatFloating'
 import { useFlowFocusStore } from '../stores/flowFocus'
 import { beginConnectionDrag } from './connection-drag'
 import { batchConnectionFromSelection } from './batch-connection'
 import { dynamicPortIdsForShape, portPairCompatible } from './graph'
+import { processPolicy } from './ai-process-readiness'
 import { processorConfigurationIssue } from './processor-readiness'
 import { markUndoPoint } from './history'
 import type { NodeCardShape } from './NodeCardShape'
@@ -47,8 +48,6 @@ import { currentNodeFingerprint, successfulInputFingerprint } from '../engine/re
 import { projectNodeOutputs } from '../nodes/nodeValues'
 import { deriveNodeReadiness } from './node-readiness'
 import { readCompositeInstanceManifest } from '@shared/composite/outputs'
-import { CHAT_FEATURE_KEY } from '@shared/engine/models'
-import { chatModelBinding } from './chat-readiness'
 import { runNodeManually } from '../engine/executor'
 import { guiWorkflowInputOptions } from '../stores/workflowInput'
 import { useAppStore } from '../stores/app'
@@ -234,16 +233,18 @@ const MemoizedNodeBody = memo(function MemoizedNodeBody({
   Body,
   shape,
   openPreview,
-  upstreamToken
+  upstreamToken,
+  blockedInput
 }: {
   Body: NonNullable<ReturnType<typeof getNodeType>>['Body']
   shape: NodeCardShape
   openPreview: OpenMediaPreviewFn
   /** 上游连线或上游投影变化时推进引用，确保依赖 gatherInputs/gatherUpstreamMedia 的 Body 及时刷新。 */
   upstreamToken: readonly unknown[]
+  blockedInput?: NodeBodyProps['blockedInput']
 }): React.JSX.Element {
   void upstreamToken
-  return <Body shape={shape} openPreview={openPreview} />
+  return <Body shape={shape} openPreview={openPreview} blockedInput={blockedInput} />
 })
 
 const EXEC_COLORS: Record<string, string> = {
@@ -301,57 +302,6 @@ export function NodeCardView({ shape }: { shape: NodeCardShape }): React.JSX.Ele
   const editor = useEditor()
   const project = useAppStore((s) => s.currentProject)
   const providers = useGatewayStore((s) => s.providers)
-  const providersKey = providerAvailabilityKey(providers)
-  const stableProviders = useMemo(
-    () => JSON.parse(providersKey) as typeof providers,
-    [providersKey]
-  )
-  const modelCheckKey = `${shape.props.nodeType}:${shape.props.nodeType === 'chat' ? shape.props.text : shape.props.config}:${providersKey}`
-  const [modelCheck, setModelCheck] = useState<{
-    key: string
-    available: boolean
-  } | null>(null)
-  const modelAvailable = modelCheck?.key === modelCheckKey ? modelCheck.available : undefined
-  useEffect(() => {
-    const features: Record<string, { feature: string; operation: ModelOperation }> = {
-      'image-gen': { feature: 'image.generate', operation: 'image.generate' },
-      'image-edit': { feature: 'image.edit', operation: 'image.edit' },
-      video: { feature: 'video.generate', operation: 'video.generate' },
-      'ai-process': { feature: 'text.process', operation: 'text.generate' },
-      chat: { feature: CHAT_FEATURE_KEY, operation: 'text.generate' }
-    }
-    const target = features[shape.props.nodeType]
-    let cancelled = false
-    if (target) {
-      // 对话节点的模型选择存在 props.text（序列化会话数据）里；读 props.config 会永远拿不到，
-      // 且功能键曾误用 text.chat，导致合法绑定被判「模型尚未配置」。现与执行器同源。
-      let config: { featureKey?: string; modelKey?: string } = {}
-      if (shape.props.nodeType === 'chat') {
-        config = chatModelBinding(shape.props.text)
-      } else {
-        try {
-          config = JSON.parse(shape.props.config || '{}')
-        } catch {
-          /* executor owns invalid config errors */
-        }
-      }
-      void checkModelAvailability(
-        stableProviders,
-        config.featureKey || target.feature,
-        target.operation,
-        config.modelKey
-      )
-        .then((option) => {
-          if (!cancelled) setModelCheck({ key: modelCheckKey, available: option })
-        })
-        .catch(() => {
-          if (!cancelled) setModelCheck({ key: modelCheckKey, available: false })
-        })
-    }
-    return () => {
-      cancelled = true
-    }
-  }, [shape.props.nodeType, shape.props.config, shape.props.text, stableProviders, modelCheckKey])
   const spec = getNodeType(shape.props.nodeType)
   // 循环分支快照卡：内核是文本节点，呈现层按产出节点身份覆盖图标/身份色，只读不可执行。
   const iterationSnapshot = readIterationSnapshot(shape)
@@ -600,6 +550,19 @@ export function NodeCardView({ shape }: { shape: NodeCardShape }): React.JSX.Ele
       return null
     }
   }, [shape.props.config])
+  const processing = useMemo(
+    () =>
+      shape.props.nodeType === 'ai-process'
+        ? processPolicy(shape.props.config ? nodeConfig : {})
+        : undefined,
+    [nodeConfig, shape.props.nodeType, shape.props.config]
+  )
+  const modelAvailable = useNodeModelAvailability(
+    shape.props.nodeType,
+    nodeConfig,
+    shape.props.text,
+    processing?.expectedModelKey
+  )
   const textConfig = useMemo(() => {
     if (!shape.props.text || shape.props.text[0] !== '{') return null
     try {
@@ -711,6 +674,11 @@ export function NodeCardView({ shape }: { shape: NodeCardShape }): React.JSX.Ele
         incomingCounts,
         availableInputCounts,
         modelAvailable,
+        executionIssue:
+          processing?.issue ??
+          (processing?.expectedModelKey && modelAvailable === false
+            ? 'Agent Flow 指定模型不可用，请检查绑定。'
+            : undefined),
         fixedSatisfiedInputPorts,
         configIssue:
           spec?.executionDisabledReason ??
@@ -738,7 +706,7 @@ export function NodeCardView({ shape }: { shape: NodeCardShape }): React.JSX.Ele
       prev.signature === next.signature &&
       prev.upstreamRefs.length === next.upstreamRefs.length &&
       prev.upstreamRefs.every((item, idx) => Object.is(item, next.upstreamRefs[idx])),
-    [editor, shape, spec, inPorts, modelAvailable, projectedOutputs]
+    [editor, shape, spec, inPorts, modelAvailable, processing, projectedOutputs]
   )
   const readiness = readinessState.readiness
   const readinessWithFreshness =
@@ -1005,9 +973,21 @@ export function NodeCardView({ shape }: { shape: NodeCardShape }): React.JSX.Ele
                   return sum + NODE_UI.textEditor.naturalHeight
                 }
                 const style = getComputedStyle(child)
+                // A flex reader fills the current card even after its text shrinks.
+                // Measure its content, not the already stretched viewport, so removing
+                // a reference or replacing a long result can lower the height again.
+                const inner = child.firstElementChild
+                const intrinsic =
+                  inner instanceof HTMLElement && inner.hasAttribute('data-node-natural-content')
+                    ? inner.offsetHeight +
+                      (child.offsetHeight - child.clientHeight) +
+                      (Number.parseFloat(style.paddingTop) || 0) +
+                      (Number.parseFloat(style.paddingBottom) || 0) +
+                      (Number.parseFloat(getComputedStyle(content).rowGap) || 0)
+                    : Math.max(child.offsetHeight, child.scrollHeight)
                 return (
                   sum +
-                  Math.max(child.offsetHeight, child.scrollHeight) +
+                  intrinsic +
                   (Number.parseFloat(style.marginTop) || 0) +
                   (Number.parseFloat(style.marginBottom) || 0)
                 )
@@ -1108,11 +1088,8 @@ export function NodeCardView({ shape }: { shape: NodeCardShape }): React.JSX.Ele
   // 而用户正是在这里最容易松错手；不兼容的端口保持淡出，校验不因可发现性而放宽。
 
   // 裁剪/拆图的主素材与轨道线的可拖入素材池由各自工作区承载。
-  // 2026-10-05 节点引用整改决策（docs/CHANGELOG-2026-10-05-NODE-REFERENCES.md）：
-  // 「AI 处理仅展示输出」——它的结果区占满正文，不再显示通用已连接输入条；
-  // 2026-09-10 a69b1a8 重写该表达式时漏掉了 ai-process，导致 AI 处理重新出现引用条
-  // 并挤占结果高度（test-browser-node-standard 第 174 行断言失败，2026-11-24 修复）。
-  const hasDedicatedInputSurface = ['image-crop', 'image-split', 'timeline', 'ai-process'].includes(
+  // AI 处理不再隐藏真实输入；沿用通用单行引用和自适应高度，不侵占结果阅读区。
+  const hasDedicatedInputSurface = ['image-crop', 'image-split', 'timeline'].includes(
     shape.props.nodeType
   )
 
@@ -1507,6 +1484,14 @@ export function NodeCardView({ shape }: { shape: NodeCardShape }): React.JSX.Ele
                           shape={shape}
                           openPreview={openMediaPreview}
                           upstreamToken={readinessState.upstreamRefs}
+                          blockedInput={
+                            shape.props.nodeType === 'ai-process' &&
+                            readiness.kind === 'blocked' &&
+                            (readiness.reason === 'upstream-empty' ||
+                              readiness.reason === 'not-connected')
+                              ? readiness
+                              : undefined
+                          }
                         />
                       )}
                     </div>

@@ -116,11 +116,36 @@ describe('deriveNodeReadiness · 配置预检（T06）', () => {
     expect(deriveNodeReadiness(base('image-gen', '蓝色立方体')).kind).toBe('ready')
   })
 
-  it('正文必需清单：speech/ai-process/text 与 image-gen 行为一致', () => {
-    for (const nodeType of ['speech', 'ai-process', 'text']) {
+  it('正文必需清单：speech/text 与 image-gen 行为一致', () => {
+    for (const nodeType of ['speech', 'text']) {
       expect(deriveNodeReadiness(base(nodeType, '  ')).label).toContain('待补充')
       expect(deriveNodeReadiness(base(nodeType, '内容')).kind).toBe('ready')
     }
+  })
+
+  it('AI 处理的任务说明和旧正文不等于用户输入；区分未连线与上游尚未产出', () => {
+    const node = base('ai-process', '旧正文不应冒充输入')
+    expect(deriveNodeReadiness(node)).toMatchObject({
+      kind: 'blocked',
+      reason: 'not-connected',
+      label: '待补充：文本或 JSON 输入'
+    })
+    for (const port of ['in-text', 'in-json']) {
+      const wired = { ...node, incomingCounts: new Map([[port, 1]]) }
+      expect(deriveNodeReadiness({ ...wired, availableInputCounts: new Map() })).toMatchObject({
+        kind: 'blocked',
+        reason: 'upstream-empty'
+      })
+      expect(
+        deriveNodeReadiness({ ...wired, availableInputCounts: new Map([[port, 1]]) }).kind
+      ).toBe('ready')
+      expect(deriveNodeReadiness({ ...node, fixedSatisfiedInputPorts: new Set([port]) }).kind).toBe(
+        'ready'
+      )
+    }
+    expect(
+      deriveNodeReadiness({ ...node, availableInputCounts: new Map([['in-prompt', 1]]) }).kind
+    ).toBe('blocked')
   })
 
   it('非正文必需节点（chat）空正文仍是可运行', () => {

@@ -624,6 +624,8 @@ export function NodeContractPanel({
     const onKey = (e: KeyboardEvent): void => {
       const panel = panelRef.current
       if (!panel || e.key !== 'Escape' || e.defaultPrevented || e.isComposing) return
+      // A busy nested modal can disable its active button and move focus to body.
+      if (Array.from(document.querySelectorAll('.modal-shell-overlay')).some((layer) => !layer.contains(panel))) return
       // A nested portal consumes its own Escape. Its React handler can run after
       // this native listener; inspect the original event path even if Radix has
       // already detached the listbox and restored trigger focus.
@@ -683,6 +685,8 @@ export function NodeContractPanel({
       // AppSelect renders its options in a body portal, outside panelRef. Treat that
       // portal as part of the panel so selecting a model does not unmount settings.
       if (event.target instanceof Element && event.target.closest('.app-select-content')) return
+      // ModalShell also portals to body. Keep nested dialogs and their confirmations alive.
+      if (event.target instanceof Element && event.target.closest('.modal-shell-overlay')) return
       if (event.target instanceof Element && ownsPanelAnchor(event.target)) return
       onClose()
     }
@@ -714,6 +718,11 @@ export function NodeContractPanel({
   const outputPreviews = new Map<string, string>()
   const ownOutputs = projectNodeOutputs(shape)
   const runRecord = readNodeRunRecord(shape.meta?.nodeRun)
+  // Processing can be started from the card or another workbench. Do not show
+  // clickable duplicate run actions just because this inspector did not start it.
+  const processingElsewhere =
+    shape.props.nodeType === 'ai-process' &&
+    (['pending', 'queued', 'running'].includes(nodeExec) || runRecord?.status === 'running')
   const runHistory = readNodeRunHistory(shape.meta?.nodeRunHistory)
   // 运行 tab 的完整历史：最近一次 + 历史去重，最新在前；每条都带可复制的输入输出正文。
   const runRecords = runRecord
@@ -988,14 +997,20 @@ export function NodeContractPanel({
               <section className="contract-section">
                 <h4>运行操作</h4>
                 <div className="contract-run-actions">
-                  <button disabled={runningAction !== null} onClick={() => void run('node')}>
-                    {runningAction === 'node'
+                  <button
+                    disabled={runningAction !== null || processingElsewhere}
+                    onClick={() => void run('node')}
+                  >
+                    {runningAction === 'node' || (runningAction === null && processingElsewhere)
                       ? '运行中…'
                       : runRecord?.status === 'failed'
                         ? '重试此节点'
                         : '运行此节点'}
                   </button>
-                  <button disabled={runningAction !== null} onClick={() => void run('subgraph')}>
+                  <button
+                    disabled={runningAction !== null || processingElsewhere}
+                    onClick={() => void run('subgraph')}
+                  >
                     {runningAction === 'subgraph' ? '运行中…' : '运行至此节点'}
                   </button>
                 </div>

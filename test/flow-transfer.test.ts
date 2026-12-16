@@ -374,6 +374,29 @@ describe('portable immutable Flow assets and graph references', () => {
     )
     expect(state.db!.prepare('SELECT count(*) AS count FROM media').get()).toEqual({ count: 0 })
   })
+  it('excludes pinned chat replies from reusable graph and editor snapshots', () => {
+    const f = fixture()
+    const text = JSON.stringify({
+      messages: [], conversations: [], documents: [], system: 'public setup',
+      delivery: { versionId: 'fixed', sessionId: 'original', content: 'private pinned answer' }
+    })
+    const path = join(state.root, 'chat.canvasflow')
+    exportCanvasStructure(path, {
+      id: 'source',
+      name: 'isolated',
+      snapshot: { store: {
+        document: { typeName: 'document' }, page: { typeName: 'page' },
+        chat: { typeName: 'shape', type: 'node-card', props: { nodeType: 'chat', text } }
+      } },
+      graph: {
+        nodes: [{ ...f.file.nodes[0], type: 'chat', content: { kind: 'text', text } }],
+        edges: [], groups: []
+      }
+    })
+    const json = readFileSync(path, 'utf8')
+    expect(json).toContain('public setup')
+    expect(json).not.toContain('private pinned answer')
+  })
   it('imports a reusable template with fresh graph identities and rolls back the invisible project if saving fails', () => {
     const f = fixture(),
       snapshot = f.file.tldrawSnapshot as { store: Record<string, unknown> }

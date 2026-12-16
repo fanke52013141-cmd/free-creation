@@ -151,6 +151,10 @@ export function installBrowserMock(): void {
   }
 
   const mockApi: WindowApi = {
+    piCapabilities: async (input) =>
+      input.action === 'list'
+        ? { ok: true, data: { skills: [], servers: [], binding: { skills: [], tools: [] } } }
+        : notImplementedInDemo('能力管理（请在桌面应用中使用）'),
     listSkills: async () => ({ ok: true, data: [] }),
     installSkill: async () => notImplementedInDemo('技能库安装（请在桌面应用中使用）'),
     // 浏览器演示模式没有窗口 chrome：全屏 API 返回未变化状态。
