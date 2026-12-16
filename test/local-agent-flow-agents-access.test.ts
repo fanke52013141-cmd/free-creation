@@ -17,6 +17,7 @@ import { publishCompositeVersion } from '../src/main/store/composite.repo'
 import { LocalAccessService } from '../src/main/agent-access/service'
 import type { AccessDesktop } from '../src/main/agent-access/desktop'
 import { setGatewayEventSink } from '../src/main/diagnostics/gateway-events'
+import { buildHostedEffectiveInputPlan } from '../src/main/agent-flow/host-effective-input-plan'
 import { FlowTaskStore, agentThread } from '../src/main/agent-flow/task-store'
 import { FlowCollaborationStore } from '../src/main/agent-flow/collaboration-store'
 import { SqliteModelHost } from '../src/main/model-host/sqlite-model-host'
@@ -511,8 +512,70 @@ describe('flowAgent.collaboration', () => {
     ])
     expect(result.data.inputs).toEqual([])
     expect(result.data.candidates).toEqual([])
+    expect(result.data.effectiveInputs).toBeUndefined()
     // 外部只读：协作记录条数与任务状态都不变。
     expect(collaborationCount(thread)).toBe(before)
+    expect(taskRow(taskId).state).toBe('waiting')
+  })
+
+  it('returns the frozen scoped input and refuses a damaged asset through the actual external operation', async () => {
+    const { projectId, graphVersion } = seedFlowProject()
+    const submitted = await call(
+      'flowAsset.submit',
+      { projectId, nodeId: 'shape:text1', portId: 'out-text', expectedGraphVersion: graphVersion },
+      key()
+    )
+    expect(submitted.status, JSON.stringify(submitted.error)).toBe('completed')
+    active = projectId
+    const ref = submitted.data.ref
+    const taskId = 'scoped-external-task'
+    const semanticRevision = 'sha256:' + 'b'.repeat(64)
+    const selector = {
+      consumer: { kind: 'model' as const }, sourceStageKey: 'source',
+      sourcePortId: 'out-text', path: '', required: true, as: 'text' as const
+    }
+    const { hosted, plan } = buildHostedEffectiveInputPlan({
+      mode: 'fixed-order',
+      scope: { projectId, runId: taskId, taskId, stageKey: 'expert', round: 1, definitionRevision: semanticRevision },
+      receiver: { kind: 'specialist', stageNodeId: 'shape:agent1', allowedToolNodeIds: ['shape:text1'],
+        ownedTools: [{ nodeId: 'shape:text1', ownerNodeId: 'shape:agent1' }], businessNodeIds: ['shape:agent1'] },
+      canvasEdges: [], admittedEdgeIds: [], selectors: [selector],
+      authorizedBindings: [{ ...selector, sourceNodeId: 'shape:text1', targetNodeId: 'shape:agent1',
+        deliveryId: 'fixed-source', sourceRound: 1, ref }],
+      deliveries: [{ projectId, runId: taskId, sourceStageKey: 'source', sourceNodeId: 'shape:text1',
+        sourcePortId: 'out-text', round: 1, deliveryId: 'fixed-source', ref,
+        value: { kind: 'text', text: '交付内容' } }],
+      slots: [{ consumer: { kind: 'model' }, required: true, cardinality: 'one', kinds: ['text'] }],
+      budgetBytes: 2048
+    })
+    expect(plan.blocking).toBe(false)
+    const tasks = new FlowTaskStore(getDb())
+    const snapshot = {
+      runtimeVersion: 1 as const, projectId, agentNodeId: 'shape:agent1', taskId, semanticRevision,
+      config: JSON.parse(agentConfig()), goal: '整理材料并交付', directInputs: [],
+      targets: [{ nodeId: 'shape:text1', contractVersion: 3, inputs: [] }],
+      effectiveInputPlan: hosted, scopedRequestBudgetBytes: 16384, traceId: 'trace-scope', spanId: 'span-scope'
+    }
+    tasks.create(snapshot, [])
+    const thread = agentThread(snapshot)
+    tasks.wait(thread, 'human')
+    const read = () => call('flowAgent.collaboration', { projectId, nodeId: 'shape:agent1' })
+    const initial = await read()
+    expect(initial.status).toBe('completed')
+    expect(initial.data.effectiveInputs).toMatchObject({
+      state: 'ready', taskId, waitRevision: initial.data.task.waitRevision,
+      entries: [{ ref, value: { kind: 'text', text: '交付内容' }, consumer: { kind: 'model' }, sourcePortId: 'out-text' }]
+    })
+    expect(initial.data.effectiveInputs.entries).toHaveLength(1)
+    expect(initial.data.inputs).toEqual([ref])
+    expect(taskRow(taskId).state).toBe('waiting')
+    getDb().prepare('UPDATE flow_asset_versions SET value_json=? WHERE project_id=? AND version_id=?')
+      .run(JSON.stringify({ kind: 'text', text: 'RAW_CHANGED_AFTER_FREEZE' }), projectId, ref.versionId)
+    const damaged = await read()
+    expect(damaged.status).toBe('completed')
+    expect(damaged.data.effectiveInputs).toEqual({ state: 'unavailable', code: 'AGENT_EFFECTIVE_INPUT_UNAVAILABLE' })
+    expect(damaged.data.inputs).toEqual([])
+    expect(JSON.stringify(damaged.data)).not.toContain('RAW_CHANGED_AFTER_FREEZE')
     expect(taskRow(taskId).state).toBe('waiting')
   })
 

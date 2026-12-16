@@ -128,8 +128,14 @@ export function archiveAndClearDownstreamCanvasNodes(
     }
 
     delete meta.nodeResult
-    delete meta.humanTask
-    delete meta.humanTaskPending
+    // tldraw merges metadata; removing keys from this patch alone would keep an old wait live.
+    if (shape.props.nodeType === 'human-task') {
+      meta.humanTask = ''
+      meta.humanTaskPending = ''
+      meta.humanTaskDraft = ''
+      meta.humanTaskView = ''
+      meta.nodeResult = ''
+    }
     delete meta.agentTask
     delete meta.agentAssetVersionId
     delete meta.agentTaskId

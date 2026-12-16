@@ -23,8 +23,15 @@ import type {
   CoordinationDecision
 } from '../../shared/agent-flow/coordination'
 
+import type { ScopedAgentDecisionInput } from './scoped-model-input'
+import { hostedCommandInputs } from './host-effective-input-plan'
+import type { FlowAssetValue } from '../../shared/agent-flow/assets'
+import { buildScopedToolObservationPlan } from './host-scoped-observation'
+
 export interface AgentModelContext {
   goal: string
+  methodInstructions?: string
+  outputRequirements?: string
   mode: AgentTaskSnapshot['config']['interactionMode']
   targets: AgentTaskSnapshot['targets']
   directInputs?: AgentTaskSnapshot['directInputs']
@@ -43,6 +50,7 @@ export interface AgentModelContext {
   selectedOutputs?: AgentTaskRecord['outputRefs']
   /** C2：节点配置是否启用受控联网搜索工具 web.search@1。 */
   searchEnabled?: boolean
+  scopedInput?: ScopedAgentDecisionInput
 }
 export interface AgentModelPort {
   review?(
@@ -74,6 +82,7 @@ const State = Annotation.Root({
   receipts: Annotation<FlowCommandReceipt[]>({ default: () => [], reducer: (_, next) => next }),
   loaded: Annotation<Record<string, string>>({ default: () => ({}), reducer: (_, next) => next }),
   humanAccepted: Annotation<boolean>({ default: () => false, reducer: (_, next) => next }),
+  gateAdopted: Annotation<boolean>({ default: () => false, reducer: (_, next) => next }),
   humanFeedback: Annotation<string>({ default: () => '', reducer: (_, next) => next }),
   selectedOutputs: Annotation<AgentTaskRecord['outputRefs']>({
     default: () => [],
@@ -91,6 +100,8 @@ export function createAgentRuntime(options: {
   skills: FlowSkillStore
   model: AgentModelPort
   tools: AgentToolPort
+  scopedInput?: ScopedAgentDecisionInput
+  resolveScopedOutput?: (ref: AgentTaskRecord['outputRefs'][number]) => FlowAssetValue
   assertRevision: (snapshot: AgentTaskSnapshot) => void
   telemetry: AgentTelemetry
   diagnostics?: { traceId: string; spanId: string }
@@ -115,6 +126,13 @@ export function createAgentRuntime(options: {
     if (record.state === 'cancelled' || signal?.aborted)
       throw new AgentRuntimeError('AGENT_CANCELLED', 'runtime')
     assertRevision(record.snapshot)
+    const hosted = record.snapshot.effectiveInputPlan
+    const scoped = options.scopedInput
+    if (hosted
+      ? (!scoped || scoped.inputPlan.hash !== hosted.receipt.hash ||
+         scoped.requestBudgetBytes !== record.snapshot.scopedRequestBudgetBytes)
+      : scoped !== undefined)
+      throw new AgentRuntimeError('AGENT_EFFECTIVE_INPUT_SCOPE_MISMATCH', 'runtime')
     return record
   }
   async function timed<T>(run: () => Promise<T>): Promise<T> {
@@ -160,12 +178,32 @@ export function createAgentRuntime(options: {
     .addNode('decide', async (state) => {
       const record = valid()
       store.setState(thread, 'running')
+      const hosted = record.snapshot.effectiveInputPlan
+      const scopedInput = options.scopedInput
+      const observations = record.snapshot.scopedObservations ?? []
+      let observationPlan: ScopedAgentDecisionInput['observationPlan']
+      if (observations.length) {
+        if (!scopedInput || !hosted || !options.resolveScopedOutput)
+          throw new AgentRuntimeError('AGENT_EFFECTIVE_INPUT_SCOPE_MISMATCH', 'scoped-observation')
+        observationPlan = buildScopedToolObservationPlan({
+          primary: scopedInput.inputPlan,
+          hostedPlanHash: hosted.hash,
+          ownedToolNodeIds: hosted.targetNodeIds,
+          observations,
+          receipts: state.receipts,
+          resolve: options.resolveScopedOutput
+        })
+      }
       store.reserve(thread, 'decisions')
       const decision = AgentDecisionSchema.parse(
         await timed(() =>
           model.decide(
             {
               goal: record.snapshot.goal,
+              ...(record.snapshot.professionalContractHash ? {
+                methodInstructions: record.snapshot.executionEnvelope?.methodInstructions,
+                outputRequirements: record.snapshot.executionEnvelope?.outputRequirements
+              } : {}),
               mode: record.snapshot.config.interactionMode,
               targets: record.snapshot.targets,
               directInputs: record.snapshot.directInputs,
@@ -183,8 +221,19 @@ export function createAgentRuntime(options: {
               loaded: state.loaded,
               receipts: state.receipts,
               humanAccepted: state.humanAccepted,
-              humanFeedback: state.humanFeedback || record.snapshot.humanFeedback,
+              humanFeedback: options.scopedInput
+                ? state.humanFeedback
+                : state.humanFeedback || record.snapshot.humanFeedback,
               rework: record.snapshot.rework,
+              ...(options.scopedInput ? {
+                scopedInput: {
+                  ...options.scopedInput,
+                  // Only the host-built view of this exact task's committed tools.
+                  observationPlan,
+                  // This is same-task human feedback, not inherited draft/previous-run text.
+                  ...(state.humanFeedback ? { includeHumanFeedback: true as const } : {})
+                }
+              } : {}),
               selectedOutputs: state.selectedOutputs,
               searchEnabled: record.snapshot.config.tools.some(
                 (item) => item.id === 'web.search' && item.version === '1'
@@ -244,6 +293,10 @@ export function createAgentRuntime(options: {
         throw new AgentRuntimeError('AGENT_TOOL_DENIED', 'tool-scope')
       // Only the observed sequence enters the ID; checkpoint re-entry must reuse it.
       const commandId = `agent:${createHash('sha256').update(`${thread}:${state.receipts.length}`).digest('hex')}`
+      const hosted = record.snapshot.effectiveInputPlan
+      const scopedTarget = hosted ? hostedCommandInputs(hosted, target.nodeId) : undefined
+      if (scopedTarget && canonicalFlowJson(scopedTarget.inputs) !== canonicalFlowJson(target.inputs))
+        throw new AgentRuntimeError('AGENT_EFFECTIVE_INPUT_SCOPE_MISMATCH', 'tool-scope')
       store.reserveCommand(thread, commandId)
       const receipt = await timed(() =>
         tools.execute(
@@ -257,9 +310,11 @@ export function createAgentRuntime(options: {
             targetNodeId: target.nodeId,
             contractVersion: target.contractVersion,
             inputs: target.inputs,
-            ...(record.snapshot.routedInputEdgeIdsByTarget?.[target.nodeId]
-              ? { routedInputEdgeIds: record.snapshot.routedInputEdgeIdsByTarget[target.nodeId] }
-              : {}),
+            ...(scopedTarget
+              ? { routedInputEdgeIds: scopedTarget.routedInputEdgeIds, effectiveInputPlanHash: hosted!.hash }
+              : record.snapshot.routedInputEdgeIdsByTarget?.[target.nodeId]
+                ? { routedInputEdgeIds: record.snapshot.routedInputEdgeIdsByTarget[target.nodeId] }
+                : {}),
             ...(record.snapshot.rework?.videoTargetNodeId === target.nodeId
               ? {
                   videoRework: {
@@ -279,8 +334,14 @@ export function createAgentRuntime(options: {
                 stageGoal: base.stageGoal,
                 methodInstructions: base.methodInstructions,
                 outputRequirements: base.outputRequirements,
-                humanFeedback: state.humanFeedback || record.snapshot.humanFeedback,
-                reworkFeedback: record.snapshot.rework?.feedback
+                // Scoped tool receivers obtain only their declared fields. A model-only
+                // human response must not be silently copied into a tool's inputs.
+                humanFeedback: hosted ? undefined : state.humanFeedback || record.snapshot.humanFeedback,
+                // Only a reissued scoped assignment with its one, host-authorized private target
+                // may receive this round's feedback. No rejected body or transcript is forwarded.
+                reworkFeedback: !hosted || (options.scopedInput?.includeReworkFeedback &&
+                    hosted.targetNodeIds.length === 1 && hosted.targetNodeIds[0] === target.nodeId)
+                  ? record.snapshot.rework?.feedback : undefined
               })
               return envelope ? { envelope } : {}
             })(),
@@ -295,6 +356,7 @@ export function createAgentRuntime(options: {
         receipt.projectId !== record.snapshot.projectId ||
         receipt.taskId !== record.snapshot.taskId ||
         receipt.targetNodeId !== target.nodeId ||
+        (receipt as FlowCommandReceipt & { effectiveInputPlanHash?: string }).effectiveInputPlanHash !== hosted?.hash ||
         canonicalFlowJson(receipt.inputs) !== canonicalFlowJson(target.inputs)
       )
         throw new AgentRuntimeError('AGENT_RECEIPT_INVALID', 'receipt')
@@ -346,51 +408,98 @@ export function createAgentRuntime(options: {
       return { receipts: [...state.receipts, receipt] }
     })
     .addNode('human', (state) => {
-      const response = wait('human')
-      if (!response.accepted) throw new AgentRuntimeError('HUMAN_REJECTED', 'human')
-      const available = state.receipts
+      const record = valid()
+      const proposed = state.decision.kind === 'finish' ? state.decision.outputs : undefined
+      const receiptOutputs = state.receipts
         .filter((item) => item.state === 'committed')
-        .flatMap((item) => item.outputRefs)
-      if (
-        response.selectedOutputs?.some(
-          (ref) => !available.some((item) => canonicalFlowJson(item) === canonicalFlowJson(ref))
-        )
-      )
-        throw new AgentRuntimeError('AGENT_OUTPUT_UNVERIFIED', 'human-selection')
-      if (
-        response.selectedOutputs &&
-        new Set(response.selectedOutputs.map(canonicalFlowJson)).size !==
-          response.selectedOutputs.length
-      )
+        .map((item) => item.outputRefs)
+      const available = receiptOutputs.flat()
+      if (proposed?.some((ref) => !available.some((item) => canonicalFlowJson(ref) === canonicalFlowJson(item))))
+        throw new AgentRuntimeError('AGENT_OUTPUT_UNVERIFIED', 'finish')
+      const proposalRefs = proposed ?? receiptOutputs.filter((refs) => refs.length).at(-1) ?? []
+      const policy = record.snapshot.humanGatePolicy
+      const gate = proposed || policy
+        ? store.openHumanGate(thread, {
+            allowed: [...new Set(policy?.allowed ?? (['approve', 'edit', 'reject', 'respond'] as const))],
+            candidates: [...new Map([...proposalRefs, ...available].map(
+              (ref) => [canonicalFlowJson(ref), ref]
+            )).values()].slice(0, 128),
+            proposalRefs,
+            purpose: proposalRefs.length ? 'adoption' : 'discussion',
+            ...(!proposed && policy?.legacyVoluntaryContinue ? { legacyContinue: true } : {})
+          })
+        : undefined
+      const response = wait('human')
+      const human = response.humanDecision
+      if (gate) {
+        if (!human || human.gateId !== gate.gateId)
+          throw new AgentRuntimeError('HUMAN_DECISION_REQUIRED', 'human-gate')
+        if (human.action === 'respond')
+          return {
+            decision: { kind: 'wait' as const },
+            humanAccepted: false,
+            gateAdopted: false,
+            humanFeedback: response.feedback ?? '',
+            selectedOutputs: []
+          }
+        if (human.action === 'reject') throw new AgentRuntimeError('HUMAN_REJECTED', 'human')
+        return {
+          // Finalization after explicit adoption is deterministic; only legacy voluntary
+          // GUI continue still invokes the model, with the exact witnessed refs fixed.
+          decision: human.legacyContinue
+            ? { kind: 'wait' as const }
+            : { kind: 'finish' as const, outputs: human.outputRefs },
+          humanAccepted: true,
+          gateAdopted: true,
+          humanFeedback: response.feedback ?? '',
+          selectedOutputs: human.outputRefs
+        }
+      }
+      if (!response.accepted) throw new AgentRuntimeError('HUMAN_REJECTED', 'human')
+      if (response.selectedOutputs?.some(
+        (ref) => !available.some((item) => canonicalFlowJson(item) === canonicalFlowJson(ref))
+      ))
         throw new AgentRuntimeError('AGENT_OUTPUT_UNVERIFIED', 'human-selection')
       return {
         humanAccepted: true,
         humanFeedback: response.feedback ?? '',
-        selectedOutputs: response.selectedOutputs ?? []
+        // A legacy response can confirm only a candidate already present at the wait,
+        // never a future output the model has yet to generate.
+        selectedOutputs: response.selectedOutputs?.length ? response.selectedOutputs : proposalRefs
       }
     })
     .addNode('finish', (state) => {
-      valid()
+      const record = valid()
       if (state.decision.kind !== 'finish')
         throw new AgentRuntimeError('INVALID_DECISION', 'finish')
+      if (
+        record.snapshot.config.interactionMode === 'collaborative' &&
+        (!state.humanAccepted || !state.selectedOutputs.length)
+      )
+        throw new AgentRuntimeError('HUMAN_DECISION_REQUIRED', 'finish')
+      if (state.selectedOutputs.length &&
+          canonicalFlowJson(state.decision.outputs) !== canonicalFlowJson(state.selectedOutputs))
+        throw new AgentRuntimeError('AGENT_SELECTION_CONFLICT', 'finish')
       const refs = state.receipts
         .filter((item) => item.state === 'committed')
         .flatMap((item) => item.outputRefs)
-      if (
-        state.decision.outputs.some(
-          (output) => !refs.some((ref) => canonicalFlowJson(ref) === canonicalFlowJson(output))
-        )
-      )
+      // An edited version was written by the trusted host with its adoption receipt,
+      // and therefore is not in the earlier tool receipts. All other refs must be.
+      if (!state.gateAdopted && state.decision.outputs.some(
+        (output) => !refs.some((ref) => canonicalFlowJson(output) === canonicalFlowJson(ref))
+      ))
         throw new AgentRuntimeError('AGENT_OUTPUT_UNVERIFIED', 'finish')
-      if (
-        state.selectedOutputs.length &&
-        canonicalFlowJson(state.decision.outputs) !== canonicalFlowJson(state.selectedOutputs)
-      )
-        throw new AgentRuntimeError('AGENT_SELECTION_CONFLICT', 'finish')
       return {}
     })
     .addEdge(START, 'decide')
-    .addConditionalEdges('decide', (state) => state.decision.kind, {
+    .addConditionalEdges('decide', (state) => {
+      if (
+        state.decision.kind === 'finish' &&
+        store.read(thread).snapshot.config.interactionMode === 'collaborative' &&
+        (!state.humanAccepted || !state.selectedOutputs.length)
+      ) return 'wait'
+      return state.decision.kind
+    }, {
       execute: 'tool',
       'load-skill': 'skill',
       search: 'search',
@@ -403,7 +512,10 @@ export function createAgentRuntime(options: {
     })
     .addEdge('skill', 'decide')
     .addEdge('search', 'decide')
-    .addEdge('human', 'decide')
+    .addConditionalEdges('human', (state) => state.decision.kind === 'finish' ? 'finish' : 'decide', {
+      decide: 'decide',
+      finish: 'finish'
+    })
     .addEdge('finish', END)
     .compile({ checkpointer: new FlowSqliteSaver(store.db, telemetry) })
 
@@ -434,7 +546,14 @@ export function createAgentRuntime(options: {
       } else {
         if (result.decision?.kind !== 'finish')
           throw new AgentRuntimeError('AGENT_FINISH_MISSING', 'finish')
-        store.setState(thread, 'completed', undefined, result.decision.outputs)
+        const outputs = result.decision.outputs
+        store.db.transaction(() => {
+          const current = valid()
+          if (current.snapshot.config.interactionMode === 'collaborative' &&
+              !store.humanAccepted(thread, outputs))
+            throw new AgentRuntimeError('HUMAN_DECISION_REQUIRED', 'finish')
+          store.setState(thread, 'completed', undefined, outputs)
+        }).immediate()
         telemetry('completed', 'finish')
       }
     } catch (error) {

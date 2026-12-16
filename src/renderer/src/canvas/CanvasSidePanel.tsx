@@ -45,9 +45,8 @@ import { AssetsPanel } from './side-panel/AssetsPanel'
 import { FlowOverviewPanel } from './FlowOverviewPanel'
 import { useDragToCanvas } from './drag-to-canvas'
 import {
-  deriveHumanInbox,
+  currentHumanInbox,
   humanInboxFromOverview,
-  mergeHumanInbox,
   type HumanInboxItem
 } from '@shared/agent-flow/human-inbox'
 import { deriveFlowSteps } from './flow-overview-model'
@@ -1323,12 +1322,10 @@ export function CanvasSidePanel({
     'human inbox items',
     () =>
       tab === 'tasks' && editor
-        ? mergeHumanInbox(
-            deriveHumanInbox(
-              editor
-                .getCurrentPageShapes()
-                .filter((shape): shape is NodeCardShape => shape.type === 'node-card')
-            ),
+        ? currentHumanInbox(
+            editor
+              .getCurrentPageShapes()
+              .filter((shape): shape is NodeCardShape => shape.type === 'node-card'),
             overviewInbox.items
           )
         : [],

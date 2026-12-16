@@ -107,7 +107,7 @@ export async function runFlowAgentRunOperation(
       const current =
         typeof inspect === 'function'
           ? (inspect.call(port, { projectId, nodeId }) as {
-              task?: { state?: string; waitKind?: string | null; code?: string }
+              task?: FlowAgentView
             } | null)
           : null
       const task = port.inspect?.({ projectId, nodeId }) ?? current?.task
@@ -117,7 +117,14 @@ export async function runFlowAgentRunOperation(
         (!waitingForHuman || task.code !== 'FLOW_CONTEXT_OVER_BUDGET')
       )
         refuse('FLOW_CONTEXT_MATERIAL_UNEXPECTED', 'resume')
-      if (waitingForHuman) {
+      const pending = task?.humanDecisionPending
+      const decided = contextMaterial === undefined && waitingForHuman && pending &&
+        !pending.coordinatorNodeId && pending.gateId === task.humanGate?.gateId &&
+        pending.taskId === task.taskId && pending.waitRevision === task.waitRevision &&
+        parsed.data.expectedTaskId === task.taskId && parsed.data.expectedWaitRevision === task.waitRevision
+      // A durable, exact, already-confirmed decision can be consumed without asking for
+      // a second decision. The host revalidates the gate on continue; no consent is minted.
+      if (waitingForHuman && !decided) {
         const decision = await requestHumanDecision({
           operation: 'flowAgent.run',
           desktop: context.desktop,
@@ -133,7 +140,7 @@ export async function runFlowAgentRunOperation(
             : {
                 title: '外部 Agent 请求继续一个人工等待中的任务',
                 message:
-                  '外部 Agent 想让人工等待中的 Agent 任务继续。只有你在这里确认后才会继续；这次确认等同你在界面上亲自点「继续」。',
+                  '外部 Agent 想让人工等待中的 Agent 任务继续。只有你在这里确认后才会继续；若节点要求正式采用成果，仍必须先在对应决定门提交。',
                 confirmText: '允许继续'
               }
         })
@@ -157,7 +164,7 @@ export async function runFlowAgentRunOperation(
     } catch (error) {
       fail(error)
     }
-    const shaped = reply as { task?: FlowAgentView; refs?: unknown; outputs?: unknown } | null
+    const shaped = reply as { task?: FlowAgentView; refs?: unknown; outputs?: unknown; historicalReplay?: true } | null
     if (!shaped || !shaped.task || typeof shaped.task !== 'object')
       refuse('FLOW_AGENT_REPLY_INVALID', 'host reply missing task view')
     if (Array.isArray(shaped.refs) && shaped.refs.length > 128)
@@ -166,6 +173,7 @@ export async function runFlowAgentRunOperation(
       projectId,
       nodeId,
       task: shaped.task,
+      ...(shaped.historicalReplay === true ? { historicalReplay: true } : {}),
       refs: Array.isArray(shaped.refs) ? shaped.refs : [],
       outputs:
         shaped.outputs && typeof shaped.outputs === 'object'

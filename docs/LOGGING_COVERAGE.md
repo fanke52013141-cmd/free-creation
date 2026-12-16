@@ -8,6 +8,8 @@
 | --- | --- | --- |
 | 节点流的创建、失败、等待、子任务撤销 | `main/ipc/composite.ipc` 只在 SQLite 真正更新时发 `composite.run.*`；失败阶段、code、节点/内部端口/公开端口按实际记录投影。等待只记 stepKey，撤销只关联所属的子运行；未知回执仍查原运行号和 SQLite，不由日志重派发 | [运行事件脱敏](../test/composite-diagnostics.test.ts)、[回执和恢复](../test/composite-receipt-recovery.test.ts)、[派发与父链](../test/composite-dispatch-regression.test.ts)。没有证明真实供应商取消或费用 |
 | Agent Flow 命令、继续与拒绝 | `agent.access.*` 跟踪外部操作，`agent.human_decision.rejected` 跟踪未生效的人工决定，流程及节点分别负责自己的开始/终态。许可证/确认/不足条件不应触发副作用；命令与项目归属核对不能由 UI 使用的普通运行 ID 替代 | [命令账本](../test/agent-flow-command-ledger.test.ts)、[协调器](../test/agent-flow-coordinator.test.ts)、[人工作业脱敏](../test/human-decision-diagnostics.test.ts)。传输受阻或没有原生确认的测试不算真实桌面授权 |
+| Agent Flow 专业模型的 scoped 请求预算 | 仅宿主显式传入 scoped 输入计划时启用。复用 `model.request.started` 与现有唯一终态，允许记录计量的 `requestBytes/requestLimitBytes` 数字及稳定错误码；在供应商改写后、真正网络请求前量 HTTP body 的 UTF-8 字节，不估作 token 或费用。不记录正文、响应、请求头、连接密钥或完整 URL；旧模式无新增硬预算。 | [配对 SDK 请求体测试](../test/agent-flow-scoped-model-sdk.test.ts)覆盖本机回环、GLM 改写、边界阻断、拒绝重定向和合成数据；未验证真实供应商质量，尚未启用所有流程路径。 |
+| Agent Flow 固定轨道线与本机语音转字幕 | 复用原节点执行与命令账本终态。素材未获授权、字幕损坏、ASR 输入二选一失败均在发授权或调用 FFmpeg/ASR 前拒绝；成功回执须绑定本次运行，字幕与全文在同一事务固定。日志只记阶段、受控原因和任务/版本关联，不记字幕正文、素材路径、密钥，也不重放未知结果。 | [本地媒体命令验收](../test/agent-flow-local-media-command.test.ts)：实际命令账本、渲染执行、真实 FFmpeg 成片及取消。使用合成 ASR 替身，只证明端口和执行链，未验证识别质量或线上后端。目录开放另以集成图验证为准。 |
 | 项目保存、导入与回滚 | 项目版本、磁盘文件、操作日志和 SQLite 组合核对；保存冲突与写入失败分开记录。导入导出和资源库只允许登记的 ID/阶段/数量，禁止文件内容、凭据和原始路径 | [保存失败](../test/project-save-storage-failure.test.ts)、[进程中断](../test/project-save-crash-recovery.test.ts)、[资产包诊断](../test/observability/library-transfer-diagnostics.test.ts)。不证明物理掉电或跨介质原子性 |
 | 本机生成耗时与预计进度 | GUI、CLI/MCP 节点运行复用 `node.started`、各节点唯一终态和现有 `model.request.*`、`media.persist_*`、`task.control.*`、`skill.execution.*`。按 trace、执行实例、原任务和素材回执核对失败/取消/恢复；本机耗时是成功样本，不是事件或计费凭证。不增加频繁进度事件、业务动作、授权、外部 Schema 或重试。统计 IPC 超时/拒写只影响下次估算，不改变原结果 | [实现口径](./IMAGE_GENERATION_PROGRESS_PLAN.md)、[匿名样本与恢复](../test/generation-timing-routing.test.ts)、[执行器事件](../test/observability/executor-events.test.ts)、[浏览器进度层](../scripts/test-browser-generation-timing.cjs)。只存允许字段、计数及匿名去重键，不保存正文、凭据、原始媒体 ID、路径或 URL；离线间隔不倒推。外部客户端、付费模型和安装包没有在本专项实测 |
 | 诊断包和退出 | 独立诊断队列、轮转与退出去尾；只导出所选范围及覆盖、截断状态。事件 ACK 不等于诊断文件已落盘 | [诊断存储](../test/observability/diagnostics-storage.test.ts)、[退出](../test/observability/renderer-shutdown.test.ts)、[环境标识](../test/observability/bundle-environment.test.ts)。磁盘拒写和末尾丢失不补造记录 |
@@ -1502,6 +1504,19 @@ GUI 节点流面板条目卡片移除「运行」按钮（运行走画布既有�
 原 #528 恢复竞争专项 16/16、主单测 4898 通过/7 跳过；唯一失败为 `test:local-agent-access` 的 second-owner 阶段，旧日志不含真实退出码，不能认定双实例已成功抢锁，也不能断言 Chromium 是原因。本轮把主、竞争桌面分隔为独立 Chromium profile，仍使用同一隔离 SQLite 数据根；保留退出码 1 的硬断言，新增真实启动拒绝码、原宿主进程及连接描述符不变、原项目 CLI 回读。启动未准入时，仅既有 bootstrap logger 记录固定 `DESKTOP_OWNER_ACTIVE` 或 `DESKTOP_OWNER_STARTUP_ERROR`，在 `app.exit(1)` 前关闭本进程数据库连接，不释放原持有者锁；不向业务事件写入假会话。QA 只转发退出码、标准信号及枚举原因，不采集或打印子进程原始输出、凭证、PID、项目内容和路径。权限、业务动作、CLI/MCP schema、所有权判定不变。Windows 在线复验待完成。
 
 隔离 Linux/Electron 39.8.10 复验：原版无外部接入的真实桌面重复启动 5/5 正常拒绝（未复现 Windows #528 的偶发失败）；候选同 SQLite 数据根分别以独立及同 Chromium profile 各 5 次，均退出 1、记录 active-owner，原行 token/PID 与存活宿主不变，正常关闭后新进程可认领。QA watchdog/恢复争用 33/33 单测通过，契约、动作分母、日志三门通过。云环境 Unix socket 限制使真实 CLI/MCP 纵向验收停在 descriptor 阶段；不据此声称 Windows 双实例故障已经复现或解决，仍以完整在线 CI 为合并条件。
+
+
+### 2026-12-16 Agent Flow 并行审核与独立返工
+
+- 共用协调器沿用 `agent.coordination.stage` 和 `agent.runtime.waiting`：一条返工等待结果核对或人工决定时，继续检查同批其他审核，不放行该门或依赖它的下游。未新增日志字段或公开操作，不记录输入正文、提示词或媒体内容。
+- `agent-flow-review-join.test.ts` 核对等待分支与已完成分支独立推进；桌面 `--parallel-review` 以本地模拟供应商验证两路返工、未知结果重启恢复、双审核门及四次提交/下载，不代表真实供应商或 Windows 安装验收。
+
+### Agent Flow 人工决定门与明确交付版本（2026-12-15）
+
+- 持久化的 HumanGate 和采用记录仍使用已有任务、协作、资产和恢复事实；编辑版是新的固定资产，不能以聊天文字或 UI 自称确定产生虚假完成。拒绝、回复及不合法/过期门不放行。
+- 宿主与 CLI/MCP 协作操作沿用原事件与人工确认拒绝诊断。外部决定在展示可完整核对的版本材料后需真实确认；预览过长或媒体应在工作台核对。日志不输出修改正文、候选原文或任何密钥，合成测试仅用摘要、调用数和固定版本ID比对，不能把故障注入当用户发生事故。
+- 新共享 human-gate schema、AgentStageStudio/侧栏、等待 CTA、外部协作桥及资产版本均纳入变更影响覆盖；更新生成的机器契约。原无门旧记录不补造决定。
+
 ### 2026-12-15 轨道线编辑与保存预检（timeline@2，文档 schemaVersion=1）
 
 - 共享模型与 GUI 模板套用只做内存校验，沿用原错误反馈；未新增 IPC、网络、文件、数据库或供应商入口。graph.patch / graph.patch.propose / node.library.insert 在副作用前核对目标项目已登记素材；宿主提交许可前再次核对。媒体删除回执与历史恢复预检复用相同的片段/引用池 ID 提取。

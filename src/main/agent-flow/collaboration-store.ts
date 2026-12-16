@@ -1,13 +1,23 @@
 import type Database from 'better-sqlite3'
+import { createHash } from 'node:crypto'
 import { canonicalFlowJson } from '../../shared/agent-flow/semantic-revision'
 import { AgentRuntimeError } from '../../shared/agent-flow/runtime-contracts'
+import type { HumanGateDecision } from '../../shared/agent-flow/human-gate'
 import type { CollaborationActor, FlowAgentCollaboration } from '../../shared/agent-flow/desktop-tasks'
 
-export type CollaborationEvent = FlowAgentCollaboration & {
+export type CollaborationEvent = Omit<FlowAgentCollaboration, 'editedOutput'> & {
   actor?: CollaborationActor
   reply?: string
   childTaskId?: string
+  humanDecision?: HumanGateDecision
 }
+function collaborationSignature(input: FlowAgentCollaboration): string {
+  const signature = canonicalFlowJson(input)
+  return input.editedOutput
+    ? 'sha256:' + createHash('sha256').update(signature).digest('hex')
+    : signature
+}
+
 export class FlowCollaborationStore {
   constructor(private readonly db: Database.Database) {}
   read(thread: string): CollaborationEvent[] {
@@ -24,7 +34,7 @@ export class FlowCollaborationStore {
       )
       .get(thread, input.eventId) as { signature: string; body_json: string } | undefined
     if (row) {
-      if (row.signature !== canonicalFlowJson(input))
+      if (row.signature !== collaborationSignature(input))
         throw new AgentRuntimeError('COLLABORATION_INTENT_CONFLICT', 'collaboration')
       return JSON.parse(row.body_json)
     }
@@ -37,18 +47,21 @@ export class FlowCollaborationStore {
   append(
     thread: string,
     input: FlowAgentCollaboration,
-    extra: Pick<CollaborationEvent, 'reply' | 'childTaskId' | 'actor'> = {}
+    extra: Pick<CollaborationEvent, 'reply' | 'childTaskId' | 'actor' | 'humanDecision'> = {}
   ): void {
     this.db.transaction(() => {
       if (this.check(thread, input)) return
+      // Edited text/JSON belongs to its immutable asset, not the discussion/context log.
+      const event = { ...input }
+      delete event.editedOutput
       this.db
         .prepare('INSERT INTO flow_agent_collaboration VALUES (?,?,?,?,?)')
         .run(
           thread,
           input.eventId,
           input.revision + 1,
-          canonicalFlowJson(input),
-          JSON.stringify({ ...input, ...extra })
+          collaborationSignature(input),
+          JSON.stringify({ ...event, ...extra })
         )
     })()
   }

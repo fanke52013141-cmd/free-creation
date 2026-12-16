@@ -1,0 +1,111 @@
+{
+  "schemaVersion": 1,
+  "inputProtocol": "scoped-v2",
+  "graphId": "video-caption-export",
+  "name": "人工选片与本地字幕合成",
+  "goal": "选择当前项目的一条视频，仅按该版本识别字幕，并把字幕烧录到新成片。",
+  "entry": "footage",
+  "exits": ["cut"],
+  "budgets": {
+    "maxSteps": 5,
+    "maxActiveMs": 600000,
+    "timePolicy": "active-only-v1",
+    "maxLoopIterations": 1
+  },
+  "nodes": [
+    {
+      "nodeId": "footage",
+      "title": "人工选片",
+      "kind": "human-task",
+      "participation": "human",
+      "humanOutputType": "video",
+      "goal": "提交当前项目内一条含语音的视频。",
+      "completion": "本次人工待办已提交。",
+      "scopedInputs": { "selectors": [], "budgetBytes": 0 }
+    },
+    {
+      "nodeId": "asr",
+      "title": "本地语音识别",
+      "kind": "capability",
+      "capabilityRef": { "kind": "node", "id": "asr-subtitle", "version": "1" },
+      "params": { "backend": "local", "language": "auto" },
+      "participation": "autonomous",
+      "goal": "从已选视频读取一条语音源。",
+      "completion": "同时生成标准字幕和全文。",
+      "scopedInputs": {
+        "budgetBytes": 4096,
+        "selectors": [
+          {
+            "sourceStageKey": "footage",
+            "sourcePortId": "out-video",
+            "path": "",
+            "required": true,
+            "consumer": { "kind": "tool", "nodeId": "asr", "targetPortId": "in-video" }
+          }
+        ]
+      },
+      "professional": {
+        "profile": "professional-v1",
+        "outputs": [
+          {
+            "portId": "out-subtitle",
+            "kind": "json",
+            "schemaRef": { "id": "voice.subtitle", "version": 1 },
+            "minCount": 1,
+            "maxCount": 1
+          },
+          { "portId": "out-text", "kind": "text", "minCount": 1, "maxCount": 1 }
+        ]
+      }
+    },
+    {
+      "nodeId": "cut",
+      "title": "字幕合成",
+      "kind": "capability",
+      "capabilityRef": { "kind": "node", "id": "timeline", "version": "2" },
+      "params": { "assembleMode": "auto", "render": { "width": 640, "height": 360 } },
+      "participation": "autonomous",
+      "joinPolicy": "all",
+      "goal": "只使用同一视频版本和对应字幕，不额外读取全文。",
+      "completion": "返回带字幕的独立成片。",
+      "scopedInputs": {
+        "budgetBytes": 131072,
+        "selectors": [
+          {
+            "sourceStageKey": "footage",
+            "sourcePortId": "out-video",
+            "path": "",
+            "required": true,
+            "consumer": { "kind": "tool", "nodeId": "cut", "targetPortId": "in-video" }
+          },
+          {
+            "sourceStageKey": "asr",
+            "sourcePortId": "out-subtitle",
+            "path": "",
+            "as": "json",
+            "required": true,
+            "consumer": { "kind": "tool", "nodeId": "cut", "targetPortId": "in-subtitle" }
+          }
+        ]
+      },
+      "professional": {
+        "profile": "professional-v1",
+        "outputs": [{ "portId": "out-video", "kind": "video", "minCount": 1, "maxCount": 1 }]
+      }
+    }
+  ],
+  "edges": [
+    {
+      "from": { "nodeId": "footage", "portId": "out-video" },
+      "to": { "nodeId": "asr", "portId": "in-video" }
+    },
+    {
+      "from": { "nodeId": "footage", "portId": "out-video" },
+      "to": { "nodeId": "cut", "portId": "in-video" }
+    },
+    {
+      "from": { "nodeId": "asr", "portId": "out-subtitle" },
+      "to": { "nodeId": "cut", "portId": "in-subtitle" }
+    }
+  ]
+}

@@ -1797,7 +1797,9 @@ describe('production durable command ledger', () => {
         spanId: 'span',
         action: 'start'
       }
-      expect((await host.run(run)).task.state).toBe('waiting')
+      const asked = await host.run(run)
+      expect(asked.task.state).toBe('waiting')
+      expect(asked.task.humanGate?.purpose).toBe('discussion')
       const before = f.db.prepare('SELECT snapshot_json FROM flow_agent_tasks').get() as {
         snapshot_json: string
       }
@@ -1811,14 +1813,19 @@ describe('production durable command ledger', () => {
         revision: 0,
         eventId: 'feedback',
         action: 'submit',
-        accepted: true,
+        decision: 'respond',
+        gateId: asked.task.humanGate!.gateId,
         text: injection
       }
       await host.cooperate(event)
       f.agent.props.text = injection
       f.file.nodes[1].content = { kind: 'text', text: injection }
       const revised = await host.cooperate({
-        ...event,
+        projectId: event.projectId,
+        nodeId: event.nodeId,
+        taskId: event.taskId,
+        waitRevision: event.waitRevision,
+        text: injection,
         revision: 1,
         eventId: 'safe-new-revision',
         action: 'revise'
@@ -2537,7 +2544,7 @@ describe('production durable command ledger', () => {
     ).toThrow('FLOW_CONTRACT_MISMATCH')
     expect(f.db.prepare('SELECT COUNT(*) n FROM flow_commands').get()).toEqual({ n: 0 })
   })
-  it('C4 explicitly restores one committed unpresented output after session loss without a model replay', async () => {
+  it.each([true, false])('C4 restores only a genuinely adopted committed output after session loss (adopted=%s)', async (adopted) => {
     const f = fixture()
     f.agent.props.config = JSON.stringify({
       ...f.agentConfig,
@@ -2600,9 +2607,28 @@ describe('production durable command ledger', () => {
       .prepare('SELECT state FROM flow_commands WHERE task_id=?')
       .get(interrupted.task.taskId) as { state: string }
     expect(pendingReceipt.state).toBe('committed')
+    const gate = interrupted.task.humanGate!
+    if (adopted) {
+      const confirm = await original.cooperate({
+        projectId: 'project-a', nodeId: f.agent.id, taskId: gate.taskId,
+        waitRevision: gate.waitRevision, revision: 0, eventId: 'm08-adopt',
+        action: 'submit', decision: 'approve', gateId: gate.gateId, text: '核对本轮实际候选'
+      })
+      expect(confirm.task.humanDecisionPending?.action).toBe('approve')
+      const store = new FlowTaskStore(f.db)
+      const thread = agentThread({ projectId: 'project-a', agentNodeId: f.agent.id, taskId: gate.taskId })
+      // Lose the running session immediately after the legitimate response commits,
+      // before a presentation/result projection was written.
+      store.response(thread, {
+        taskId: gate.taskId, semanticRevision: store.read(thread).snapshot.semanticRevision,
+        waitRevision: gate.waitRevision, eventId: 'm08-approval-response', kind: 'human',
+        accepted: true, selectedOutputs: gate.proposalRefs,
+        humanDecision: { gateId: gate.gateId, action: 'approve', outputRefs: gate.proposalRefs, sourceEventId: 'm08-adopt' }
+      })
+    }
     f.db
       .prepare(
-        "UPDATE flow_agent_tasks SET state='running', wait_kind=NULL, wait_revision=0, code=NULL, output_refs_json='[]' WHERE task_id=?"
+        "UPDATE flow_agent_tasks SET state='running', code=NULL, output_refs_json='[]' WHERE task_id=?"
       )
       .run(interrupted.task.taskId)
     const recovered = new FlowAgentDesktopHost(
@@ -2622,13 +2648,26 @@ describe('production durable command ledger', () => {
       projectId: 'project-a',
       nodeId: f.agent.id,
       expectedTaskId: interrupted.task.taskId,
-      expectedWaitRevision: 0,
+      expectedWaitRevision: gate.waitRevision,
       requestId: 'm08-reconcile',
       eventId: 'm08-reconcile-event',
       traceId: 'm08-recovery-trace',
       spanId: 'm08-recovery-span'
     }
     const reconciled = await recovered.run({ ...identity, action: 'reconcile' })
+    if (!adopted) {
+      expect(reconciled.task).toMatchObject({
+        taskId: gate.taskId, state: 'blocked', code: 'AGENT_SESSION_LOST',
+        recovery: { reasons: ['FLOW_TASK_CHECKPOINT_UNCONFIRMED'], canRestore: false }
+      })
+      expect(reconciled.refs).toEqual([])
+      await expect(recovered.run({ ...identity, action: 'restore' }))
+        .rejects.toMatchObject({ code: 'FLOW_TASK_CHECKPOINT_UNCONFIRMED' })
+      expect(executions).toBe(1)
+      expect(decisions).toBe(2)
+      expect(recoveryModelFactories).toBe(0)
+      return
+    }
     expect(reconciled.task).toMatchObject({
       taskId: interrupted.task.taskId,
       state: 'blocked',

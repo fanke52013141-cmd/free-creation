@@ -1,9 +1,10 @@
 import { NodePrimaryButton } from '../../canvas/NodePresentation'
 /* eslint-disable react-refresh/only-export-components -- Node spec registration, like specs/index.tsx. */
-import { admitHumanTaskSubmission } from '@shared/agent-flow/human-task-submission'
+import { humanTaskOwner, isDraftOnly, prepareHumanTaskAction } from '../../canvas/human-task-action'
+import { readHumanTaskDraft } from '@shared/agent-flow/human-task-view'
 import { humanDeliveryText, pendingHumanDelivery } from '../../canvas/human-delivery'
 import { useState } from 'react'
-import { useEditor } from 'tldraw'
+import { useEditor, useValue } from 'tldraw'
 import { HUMAN_TASK_FLOW_PORTS } from '@shared/agent-flow/video-adapter'
 import { useAppStore } from '../../stores/app'
 import {
@@ -65,11 +66,15 @@ function HumanTaskBody({ shape }: NodeBodyProps): React.JSX.Element {
   const [edit, setEdit] = useState<string | null>(null)
   const [error, setError] = useState('')
   const revision = instance?.revision ?? 1
-  const pending = pendingHumanDelivery(shape.meta, revision)
+  const ownerId = useValue('human-task-owner', () => humanTaskOwner(editor, shape.id), [editor, shape.id])
+  const draftOnly = isDraftOnly(ownerId, instance)
+  const savedDraft = readHumanTaskDraft(shape.meta?.humanTaskDraft)
+  const pending = draftOnly ? null : pendingHumanDelivery(shape.meta, revision)
   const completed = instance?.status === 'completed' && instance.result?.kind === config.outputType
-  const receipt = pending?.value ?? (completed ? instance?.result : undefined)
+  const receipt = pending?.value ?? (savedDraft?.kind === config.outputType ? savedDraft :
+    completed && !draftOnly ? instance?.result : undefined)
   const draft = (!pending && edit !== null) ? edit : humanDeliveryText(receipt)
-  const deliveryKey = JSON.stringify([shape.id, config.outputType, revision, pending?.submissionId])
+  const deliveryKey = JSON.stringify([projectId, shape.id, config.outputType, revision, instance?.binding, pending?.submissionId])
   const [lastDelivery, setLastDelivery] = useState(deliveryKey)
   if (lastDelivery !== deliveryKey) {
     setLastDelivery(deliveryKey)
@@ -118,26 +123,17 @@ function HumanTaskBody({ shape }: NodeBodyProps): React.JSX.Element {
       }
       value = { kind: 'text', text: draft }
     }
-    const current = editor.getShape<typeof shape>(shape.id)
-    if (!current || current.type !== 'node-card') return
-    const submitted = admitHumanTaskSubmission(current, {
-      submissionId: crypto.randomUUID(),
-      expectedRevision: revision,
-      value
+    const action = await prepareHumanTaskAction({
+      editor, projectId, shapeId: shape.id, observed: instance, ownerId, value
     })
-    if (!submitted.ok) {
-      setError(submitted.code === 'HUMAN_TASK_SUBMISSION_CONFLICT'
-        ? '本轮已有待应用的提交，请继续流程处理该提交'
-        : '任务或交付类型已变化，请核对后重新提交')
+    if (useAppStore.getState().currentProject?.id !== projectId) return
+    if (!action.ok) {
+      setError(action.message)
       return
     }
-    if (!submitted.replay) {
+    if (action.kind !== 'replay') {
       markUndoPoint(editor, shape.id)
-      editor.updateShape({
-        id: shape.id,
-        type: 'node-card',
-        meta: { humanTaskPending: JSON.stringify(submitted.pending) }
-      })
+      editor.updateShape({ id: shape.id, type: 'node-card', meta: action.meta })
     }
     setEdit(null)
   }
@@ -156,9 +152,14 @@ function HumanTaskBody({ shape }: NodeBodyProps): React.JSX.Element {
       <div className="agent-flow-role-row">
         <span className="agent-flow-role-chip is-human">人工</span>
         <span className="agent-flow-deliverable-chip">
-          交付 · {outputLabel} · {pending ? '已提交 · 待运行' : completed ? (edit === null ? '已交付' : '新稿待提交') : '待提交'}
+          交付 · {outputLabel} · {pending ? '已提交 · 待运行' : draftOnly ? (savedDraft ? '草稿已保存' : '尚未轮到') : completed ? (edit === null ? '已交付' : '新稿待提交') : '待提交'}
         </span>
       </div>
+      {draftOnly ? (
+        <p className="agent-flow-pending">轮到本步骤后，请核对输入并正式提交。</p>
+      ) : instance?.binding && instance.status === 'pending' && !pending ? (
+        <p className="agent-flow-pending">请在工作台核对本轮输入。</p>
+      ) : null}
       {config.instructions ? (
         <p className="agent-flow-pending">{config.instructions}</p>
       ) : null}
@@ -186,7 +187,7 @@ function HumanTaskBody({ shape }: NodeBodyProps): React.JSX.Element {
           disabled={picking || Boolean(pending)}
           onClick={() => void submit()}
         >
-          {pending ? '运行后应用' : picking ? '选择中…' : mediaKind ? '上传媒体' : '提交'}
+          {pending ? '运行后应用' : picking ? '选择中…' : draftOnly ? (mediaKind ? '选媒体存草稿' : '保存草稿') : mediaKind ? '上传媒体' : '提交'}
         </NodePrimaryButton>
         <NodePrimaryButton allowWhileBusy
           onClick={() => useNodePanelStore.getState().open('stage-studio', shape.id, 'collaboration')}

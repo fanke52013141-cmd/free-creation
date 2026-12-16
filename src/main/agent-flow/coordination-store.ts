@@ -1,15 +1,17 @@
 import type Database from 'better-sqlite3'
 import type { ProjectFile } from '../../shared/types'
 import { graphCanvasVersion } from './graph-canvas-version'
+import { verifyHumanTaskWait } from './human-task-input'
+import { sampleCoordinationClock, type CoordinationTiming } from './coordination-clock'
 import type {
   AgentNodeConfigSchema,
   StateMachineNodeConfigSchema
 } from '../../shared/agent-flow/node-contracts'
 import type { z } from 'zod'
-import type { FlowAgentReply, FlowAgentView } from '../../shared/agent-flow/desktop-tasks'
+import type { FlowAgentReply, FlowAgentRun, FlowAgentView } from '../../shared/agent-flow/desktop-tasks'
 import { AgentRuntimeError } from '../../shared/agent-flow/runtime-contracts'
 import { canonicalFlowJson } from '../../shared/agent-flow/semantic-revision'
-import type { ReviewDecision } from '../../shared/agent-flow/node-contracts'
+import type { ReviewDecision, HumanTaskBinding } from '../../shared/agent-flow/node-contracts'
 import type { FlowRunOverview, FlowEventActorSource } from '../../shared/agent-flow/run-overview'
 
 const MAX_EMBEDDED_CONTEXT_BYTES = 16 * 1024
@@ -33,10 +35,12 @@ export interface CoordinationReview {
   manualDefinition?: { text: unknown; content: unknown }
 }
 
-export interface CoordinationRun {
+export interface CoordinationRun extends CoordinationTiming {
   projectId: string
   nodeId: string
   taskId: string
+  /** Hash of the validated start request. Legacy records have no digest. */
+  startDigest?: string
   goal: string
   config: z.infer<typeof AgentNodeConfigSchema>
   stateNodeId: string
@@ -56,9 +60,6 @@ export interface CoordinationRun {
   contextWaitLimitBytes?: number
   traceId: string
   spanId: string
-  /** AF-06: one absolute active deadline for the whole coordinator run (optional for legacy rows). */
-  startedAt?: number
-  deadlineAt?: number
   children: Array<{
     nodeId: string
     taskId: string
@@ -68,6 +69,11 @@ export interface CoordinationRun {
     state: string
     handoffNote?: string
     outputs: FlowAgentReply['refs']
+    /** Exact host acceptance, no output text, method or model payload. */
+    professionalDelivery?: {
+      binding: import('../../shared/agent-flow/professional-validation').ProfessionalDeliveryBinding
+      evidenceId?: string
+    }
     /** BL-11：v2 子图循环体的轮次（缺省=1；非循环节点不写）。 */
     compositeWait?: { runId: string; stepKey: string }
     /** BL-21：capability 的「AI 产出、人采用」——交付已生成、等待人工采用。 */
@@ -76,7 +82,13 @@ export interface CoordinationRun {
     humanDecided?: boolean
     round?: number
     contextManifest?: import('../../shared/agent-flow/stage-contracts').ContextManifest
+    effectiveInputPlan?: import('../../shared/agent-flow/host-effective-input-contract').HostedEffectiveInputPlanReceipt
     executionEnvelope?: import('../../shared/agent-flow/execution-envelope').ExecutionEnvelope
+    /** V1 freezes the exact command ports here; scoped-v2 already has an effectiveInputPlan. */
+    humanTaskInputs?: import('../../shared/agent-flow/commands').NodeExecuteCommand['inputs']
+    humanTaskWaitRevision?: number
+    humanTaskViewHash?: string
+    humanTaskAttempt?: { commandId: string; submissionHash?: string }
     routedInputEdgeIds?: string[]
   }>
   outputs: FlowAgentReply['refs']
@@ -206,6 +218,14 @@ export class CoordinationStore {
         current.revision !== expectedRevision)
         throw new AgentRuntimeError('FLOW_STATE_REVISION_CONFLICT', 'coordination')
       if (preservePause && current.paused) run.paused = true
+      // Charge one authoritative interval, regardless of the number of active children. A pause
+      // request is not an idle boundary: in-flight launches drain before the host enters waiting.
+      if (current.executionClock) {
+        const checkpoint = sampleCoordinationClock(
+          current, current.config.graph?.budgets.maxActiveMs, Date.now(), run.state === 'running'
+        )
+        Object.assign(run, checkpoint.timing)
+      }
       const { bodyJson, contexts } = this.serialize(run)
       const updated = this.db
         .prepare('UPDATE flow_coordination_runs SET body_json=? WHERE project_id=? AND task_id=?')
@@ -242,6 +262,27 @@ export class CoordinationStore {
       .get(projectId, nodeId) as { task_id: string } | undefined
     return row?.task_id ?? null
   }
+  /** Only the latest child of the still-owned parent may receive a formal human decision. */
+  ownedHumanWait(
+    run: CoordinationRun, nodeId: string, meta: Record<string, unknown> | undefined
+  ): HumanTaskBinding | undefined {
+    const child = run.children.findLast((entry) => entry.nodeId === nodeId)
+    if (
+      !child ||
+      child.state !== 'waiting' ||
+      child.humanTaskWaitRevision === undefined ||
+      !child.humanTaskViewHash ||
+      !run.config.graph?.nodes.some((node) => node.nodeId === nodeId && node.kind === 'human-task') ||
+      this.owner(run.projectId, run.nodeId) !== run.taskId ||
+      this.owner(run.projectId, nodeId) !== run.taskId
+    )
+      return undefined
+    try {
+      return verifyHumanTaskWait(run.taskId, child, meta).binding
+    } catch {
+      return undefined
+    }
+  }
   release(run: CoordinationRun): void {
     this.db
       .prepare('DELETE FROM flow_coordination_scope WHERE project_id=? AND task_id=?')
@@ -269,16 +310,30 @@ export class CoordinationStore {
     return !!row && JSON.parse(row.signature).event === event
   }
   continuation(
-    run: CoordinationRun,
-    eventId: string,
-    waitRevision: number
-  ): 'new' | 'replay' | 'conflict' {
+    latest: CoordinationRun | null,
+    input: FlowAgentRun,
+    digest: string
+  ): CoordinationRun | null {
+    const run = latest?.taskId === input.expectedTaskId
+      ? latest
+      : this.byTask(input.projectId, input.expectedTaskId!)
+    if (!run || run.nodeId !== input.nodeId) return null
     const row = this.db.prepare(
       'SELECT signature FROM flow_coordination_events WHERE project_id=? AND task_id=? AND event_id=?'
-    ).get(run.projectId, run.taskId, eventId) as { signature: string } | undefined
-    if (!row) return 'new'
-    const stored = JSON.parse(row.signature) as { event?: string; waitRevision?: number }
-    return stored.event === 'human.continue' && stored.waitRevision === waitRevision ? 'replay' : 'conflict'
+    ).get(run.projectId, run.taskId, input.eventId!) as { signature: string } | undefined
+    if (!row) return null
+    const stored = JSON.parse(row.signature) as {
+      event?: string
+      waitRevision?: number
+      resumeDigest?: string
+    }
+    // Old rows cannot prove historical intent. Only replay a plain retry of the current task.
+    const sameIntent = stored.resumeDigest === undefined
+      ? run === latest && input.contextMaterial === undefined && input.routedInputEdgeIds === undefined
+      : stored.resumeDigest === digest
+    if (stored.event !== 'human.continue' || stored.waitRevision !== input.expectedWaitRevision || !sameIntent)
+      throw new AgentRuntimeError('RESUME_CONFLICT', 'resume')
+    return run
   }
   event(
     run: CoordinationRun,
@@ -286,10 +341,13 @@ export class CoordinationStore {
     event: string,
     expectedRevision: number,
     actorSource?: FlowEventActorSource,
-    resumeRevision?: number
+    resumeRevision?: number,
+    resumeDigest?: string
   ): void {
     const legacySignature = canonicalFlowJson({ event, expectedRevision })
-    const signature = canonicalFlowJson({ event, expectedRevision, actorSource, waitRevision: resumeRevision })
+    const signature = canonicalFlowJson({
+      event, expectedRevision, actorSource, waitRevision: resumeRevision, resumeDigest
+    })
     this.db.transaction(() => {
       const prior = this.db
         .prepare(
@@ -452,9 +510,19 @@ export class CoordinationStore {
               "SELECT state, admitted, json_extract(receipt_json, '$.code') AS code FROM flow_commands WHERE project_id=? AND task_id=? AND state IN ('pending','unknown') ORDER BY (state='unknown') DESC LIMIT 1"
             ).get(projectId, child.taskId) as { state: string; admitted: number; code: string | null } | undefined
           : undefined
+        // A saved card alone cannot authorize a submission. Do not advertise a stale wait
+        // to the GUI if its owning run or the exact input snapshot cannot be verified.
+        const human = state === 'waiting' && file &&
+          graph?.nodes.some((node) => node.nodeId === child.nodeId && node.kind === 'human-task')
+        const saved = file?.tldrawSnapshot as {
+          store?: Record<string, { meta?: Record<string, unknown> }>
+        } | undefined
+        const staleHuman = human && this.ownedHumanWait(
+          run, child.nodeId, saved?.store?.[child.nodeId]?.meta
+        )?.taskId !== child.taskId
         const waitKind = task?.wait_kind === 'reconcile' || (command?.state === 'unknown' && command.admitted)
           ? 'reconcile'
-          : command?.code === 'FLOW_SESSION_LOST' || task?.code === 'AGENT_SESSION_LOST' || run.code === 'AGENT_SESSION_LOST'
+          : staleHuman || command?.code === 'FLOW_SESSION_LOST' || task?.code === 'AGENT_SESSION_LOST' || run.code === 'AGENT_SESSION_LOST'
             ? (['waiting', 'running', 'blocked'].includes(state) ? 'host' : undefined)
             : task?.wait_kind === 'human' && state === 'waiting'
               ? 'human'

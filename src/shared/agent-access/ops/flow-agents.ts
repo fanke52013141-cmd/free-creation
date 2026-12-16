@@ -4,7 +4,8 @@ import { z } from 'zod'
 import { identifier, nodeId, project, MODEL_RESPONSE_TIMEOUT_MS, INTERACTIVE_RESPONSE_TIMEOUT_MS } from './common'
 import { FlowDefinitionSchema } from '../../agent-flow/flow-definition'
 import { AGENT_FLOW_MAX_ACTIVE_MS, FLOW_GRAPH_ERROR_LIMIT, FLOW_GRAPH_ERROR_MESSAGE_LIMIT, FlowGraphSchema } from '../../agent-flow/flow-graph'
-import { CollaborationActorSchema } from '../../agent-flow/desktop-tasks'
+import { CollaborationActorSchema, EffectiveCollaborationInputsSchema } from '../../agent-flow/desktop-tasks'
+import { HumanDecisionActionSchema, HumanEditedOutputSchema, HumanGateIdSchema, HumanGateViewSchema, HumanDecisionPendingSchema } from '../../agent-flow/human-gate'
 import { capabilityDescriptorDtoSchema } from '../../agent-flow/capability-catalog'
 
 /**
@@ -150,6 +151,8 @@ const flowTaskView = z
       nodeId: flowId, taskId: flowId, state: z.string().max(40)
     }).strict()).max(128).optional(),
     waitRevision: z.number().int().nonnegative(),
+    humanGate: HumanGateViewSchema.optional(),
+    humanDecisionPending: HumanDecisionPendingSchema.optional(),
     decisions: z.number().int().nonnegative(),
     tools: z.number().int().nonnegative(),
     code: z.string().max(120).optional(),
@@ -525,6 +528,9 @@ export const FLOW_AGENTS_OPERATIONS = {
         action: z.enum(['note', 'discuss', 'submit', 'revise']),
         text: z.string().max(4096),
         accepted: z.boolean().optional(),
+        decision: HumanDecisionActionSchema.optional(),
+        gateId: HumanGateIdSchema.optional(),
+        editedOutput: HumanEditedOutputSchema.optional(),
         handoffNote: HandoffNoteSchema.optional(),
         selectedOutputs: z.array(flowAssetRef).max(128).optional(),
         selectedInputs: z.array(flowAssetRef).max(128).optional()
@@ -1085,6 +1091,7 @@ export const FLOW_AGENTS_OUTPUTS = {
         .max(100),
       inputs: z.array(flowAssetRef).max(256),
       candidates: z.array(flowAssetRef).max(128),
+      effectiveInputs: EffectiveCollaborationInputsSchema.optional(),
       /** AF-04：当前工作稿正文（最近一次已提交候选成果）；无候选时缺省。加性可选字段。 */
       workingDraft: z.string().max(1048576).optional()
     })
@@ -1113,6 +1120,7 @@ export const FLOW_AGENTS_OUTPUTS = {
         .max(100),
       inputs: z.array(flowAssetRef).max(256),
       candidates: z.array(flowAssetRef).max(128),
+      effectiveInputs: EffectiveCollaborationInputsSchema.optional(),
       /** 与 collaboration 相同：真实宿主已有候选成果时携带当前工作稿。 */
       workingDraft: z.string().max(1048576).optional()
     })
@@ -1122,6 +1130,7 @@ export const FLOW_AGENTS_OUTPUTS = {
       projectId: identifier,
       nodeId,
       task: flowTaskView,
+      historicalReplay: z.literal(true).optional(),
       /** 本次运行产生的固定资产引用（结构与宿主持有的一致，外部只读）。 */
       refs: z.array(z.json()).max(128),
       /** out-text / out-json 等端口产物（只读投影，不改画布）。 */

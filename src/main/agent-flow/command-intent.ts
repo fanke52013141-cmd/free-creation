@@ -5,6 +5,7 @@ import {
   semanticProjectPayload
 } from '../../shared/agent-flow/semantic-revision'
 import { NodeExecuteCommandSchema, type NodeExecuteCommand } from '../../shared/agent-flow/commands'
+import { nodeCommandBusinessIntent } from '../../shared/agent-flow/command-inputs'
 
 const fingerprint = (value: unknown): string =>
   `sha256:${createHash('sha256').update(canonicalFlowJson(value)).digest('hex')}`
@@ -77,13 +78,5 @@ export function collaborationScopeRevision(project: ProjectFile, agentNodeId: st
 
 /** Receipt identity is separate from diagnostics; a retry may use a fresh trace/span. */
 export function nodeCommandIntentSignature(raw: NodeExecuteCommand): string {
-  const command = NodeExecuteCommandSchema.parse(raw)
-  const { traceId: _traceId, spanId: _spanId, ...intent } = command
-  void _traceId
-  void _spanId
-  return fingerprint({
-    ...intent,
-    // Port map order is irrelevant; asset order within each port remains significant.
-    inputs: [...command.inputs].sort((a, b) => a.targetPortId.localeCompare(b.targetPortId))
-  })
+  return fingerprint(nodeCommandBusinessIntent(NodeExecuteCommandSchema.parse(raw)))
 }

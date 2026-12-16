@@ -1,10 +1,10 @@
 # 节点输入输出契约规范
 
 > status: active
-> last-verified: 2026-12-14
-> baseline-commit: 14b91caf
-> verification-evidence: [节点与节点流协议复核](docs/NODE_PROTOCOL_REVIEW_2026_12_14.md)
-> verification-scope: 固定代码树、机器契约与已有回归证据；不是供应商或发布验收
+> last-verified: 2026-12-16
+> baseline-commit: a9be61f
+> verification-evidence: [节点与节点流协议复核](docs/NODE_PROTOCOL_REVIEW_2026_12_14.md)；[本版 Agent Flow 媒体链](test/agent-flow-local-media-graph.test.ts)
+> verification-scope: 基线及本版 Agent Flow 媒体增量、机器契约与回归证据；不是供应商或发布验收
 > [变更历史](docs/CHANGELOG-node-contract.md)
 
 **阅读边界**：本文规定单节点数据协议；节点流的发布、边界、调度和恢复见 [节点流规范](./docs/NODE_FLOW_SPEC.md)，Agent Flow 的控制与授权见 [Agent Flow 规范](./docs/AGENT_FLOW_SPEC.md)。除明确标记为【目标】或【历史】外，条款是当前维护约束；已登记的实现差距不因文档复核变为“已支持”。
@@ -218,7 +218,9 @@ FFmpeg（优先读取 `CANVAS_STUDIO_FFMPEG_PATH`，否则使用 PATH 中的 `ff
 线上火山引擎豆包录音文件识别极速版，Base64 直传无需 TOS）、`language`、`maxCharsPerLine`、`maxDurationMs`。
 两种后端共用 FFmpeg 单声道 16 kHz 预处理和字幕分段；长音频优先利用 Silero VAD 静音边界，不可用时按固定长度切段。没有有效语音分句时明确失败；不能将近似时间冒充供应商返回的真实字级时间。`volc-flash` 按模型额度准入，本地识别占本地资源，静音裁剪占媒体资源。
 
-轨道线的端口、自动拼装、字幕和成片见 §8.3。Agent Flow 调度是否可用以能力目录与固定配置准入为准，不从单节点可执行推断。
+**Agent Flow 的范围比手动节点窄。** 声明式 `asr-subtitle@1` 只接收单个已授权的音频或视频版本，仅允许本地识别。`params` 可选 `backend: "local"`、`language`（`auto/zh/en/yue/ja/ko`）、每行字符数 `maxCharsPerLine`（6–60）和时长 `maxDurationMs`（1000–15000 毫秒）。字幕和全文必须来自本次成功运行，校验 `nodeRun.runId`、`nodeExtra.asrRunId`、`nodeResult.runId`、内容一致性和两个端口；两份版本一起成功才交付。旧结果、空语音和未成功的写入都不能放行。手工云端识别可用不等于可以由此调度。
+
+轨道线的端口、自动拼装、字幕和成片见 §8.3。可执行范围以能力目录及固定配置准入为准，协议见 [Agent Flow 规范](docs/AGENT_FLOW_SPEC.md) §11.9。
 
 **输出数量改变时必须创建独立节点。**例如 `image-split` 不属于 `image-crop` 的模式：
 裁剪固定为 `1 张图片 -> 1 张图片`，而拆分固定为 `1 张图片 -> 1 张当前图片 + 1 个图片
@@ -646,6 +648,12 @@ Vidu／即梦 CLI 的图片生成、图片编辑与视频生成共用各自模�
 不进入执行），再经 `media:timeline-compose` 交给主进程合成；产物**不回写本节点的
 mediaId/mediaPath**（`node-invariants`），必须 `emitArtifact` 成独立视频资产节点，
 `nodeResult` 记录本次成片以供 `out-video` 投影。取消沿用媒体作用域的 ffmpeg 子进程终止链。
+
+**Agent Flow 与时间线文档**：
+
+- 新建声明式 `timeline@2` 仅开放 `assembleMode: "auto"`，可设 `render: {width,height}`（各为 64–7680 的偶数），不将阶段目标或外部任意片段写成手工文档。至少一份必需的图片或视频来源。自动拼装按真实主流时长验证，探测失败时不填估计时长。字幕必须为 `voice.subtitle@1`。
+- 对已有手工轨道的受控节点命令，保存文本不是素材授权。执行所需的可见媒体必须和冻结授权相符，不能另取文档路径或闲置输入，不能把已有手工字幕和上游字幕悄悄叠用。合成不改原文档；`out-video` 只认与成功的 `nodeRun.runId` 相符的本次成片，取消、探测失败和合成失败不得发布旧结果。
+- [可复用本地字幕链](docs/canvas-agent-flow/examples/local-asr-timeline.json) 从人工选片开始，原片和本次字幕在显式 `joinPolicy: "all"` 处汇合；不需要把识别全文交给时间线。
 
 **编辑及兼容规则**（`src/shared/timeline.ts`、`src/shared/timeline-document.ts`）：
 

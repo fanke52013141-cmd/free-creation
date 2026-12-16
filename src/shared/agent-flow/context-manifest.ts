@@ -160,7 +160,18 @@ export function buildContextManifest(
         summary.entries.every((entry) => entry.kind === 'text' || entry.kind === 'markdown' || entry.kind === 'json'))
       return summary
   }
-  const manifestHash = sha256(
+  const body = { stageKey, entries, missing, dropped, budget: { limitBytes, usedBytes, exceeded } }
+  return ContextManifestSchema.parse({
+    schemaVersion: 1,
+    ...body,
+    manifestHash: compiledContextManifestHash(body)
+  })
+}
+
+function compiledContextManifestHash(
+  { stageKey, entries, missing, dropped, budget }: Pick<ContextManifest, 'stageKey' | 'entries' | 'missing' | 'dropped' | 'budget'>
+): string {
+  return sha256(
     canonicalFlowJson({
       stageKey,
       entries: entries.map((entry) => ({
@@ -174,18 +185,23 @@ export function buildContextManifest(
       })),
       missing,
       dropped,
-      budget: { limitBytes, usedBytes, exceeded }
+      budget
     })
   )
-  return ContextManifestSchema.parse({
-    schemaVersion: 1,
-    stageKey,
-    entries,
-    missing,
-    dropped,
-    budget: { limitBytes, usedBytes, exceeded },
-    manifestHash
-  })
+}
+
+/** Recheck a persisted buildContextManifest result, not an assembleContextManifest receipt. */
+export function validCompiledContextManifest(manifest: ContextManifest): boolean {
+  return (
+    manifest.manifestHash === compiledContextManifestHash(manifest) &&
+    manifest.budget.usedBytes <= manifest.budget.limitBytes &&
+    manifest.entries.reduce((bytes, entry) => bytes + entry.bytes, 0) === manifest.budget.usedBytes &&
+    manifest.entries.every((entry) =>
+      entry.value !== undefined &&
+      entry.bytes === Buffer.byteLength(JSON.stringify(entry.value ?? null), 'utf8') &&
+      entry.contentHash === sha256(canonicalFlowJson(entry.value))
+    )
+  )
 }
 
 /** Stable identity of one selector contribution, independent of the source's other ports. */

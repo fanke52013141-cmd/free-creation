@@ -555,6 +555,26 @@ it('A-01: matching in-flight controls reach the host once and cannot unlock comp
   expect(port.runs).toHaveLength(2)
 })
 
+  it('独立任务已持久化决定，只消费精确等待回执，不再要求重复确认', async () => {
+    const project = createProject('已提交决定')
+    active = project.id
+    const gateId = 'sha256:' + 'a'.repeat(64)
+    const task = { ...taskView('waiting'), humanGate: { gateId }, humanDecisionPending: {
+      gateId, action: 'approve', taskId: 'agent-task-1', waitRevision: 2, state: 'pending-resume'
+    } }
+    const port = publishFakePort({ collaborationView: { task } })
+    const input = { projectId: project.id, nodeId: 'shape:agent-1', action: 'continue',
+      eventId: 'event-signed', expectedTaskId: 'agent-task-1', expectedWaitRevision: 2 }
+    const response = await write('flowAgent.run', input)
+    expect(response.status, JSON.stringify(response.error)).toBe('completed')
+    expect(port.runs).toHaveLength(1)
+    expect(port.runs[0]).toMatchObject({ action: 'continue', expectedTaskId: 'agent-task-1', expectedWaitRevision: 2 })
+    expect(port.runs[0]).not.toHaveProperty('humanConfirmed')
+    const stale = await write('flowAgent.run', { ...input, eventId: 'event-stale', expectedWaitRevision: 1 })
+    expect(stale.status).toBe('failed')
+    expect(port.runs).toHaveLength(1)
+  })
+
 it.each([1, 2, 64, 65, 128, 129])(
   'A-15: keep the exact ordered set of %i references or reject it',
   async (count) => {

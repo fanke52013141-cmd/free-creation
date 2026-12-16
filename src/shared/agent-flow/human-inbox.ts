@@ -7,6 +7,8 @@
 //  3) 主控 Agent（任务 waiting 且 waitReason=human，即阶段待人工采用或人工确认）。
 // A3 引入的 waitReason 优先于旧 waitKind：'active-child'/'pending-review'/'blocked'/'paused'
 // 都不是人工待办，不能出现在收件箱里，否则人会一直被迫盯着"假待办"。
+import { hasBoundHumanSubmission } from './human-task-submission'
+import { humanTaskOwners } from './human-task-ownership'
 import { readCompositeWaiting } from '../composite/instance-binding'
 import { AgentNodeConfigSchema, HumanTaskInstanceSchema, HumanTaskNodeConfigSchema } from './node-contracts'
 
@@ -21,6 +23,7 @@ export interface HumanInboxItem {
   title: string
   kind: 'human-task' | 'collaborative-agent' | 'coordinator' | 'review' | 'input' | 'stalled'
   reason: string
+  assignment?: {runId: string; taskId: string; coordinatorNodeId: string}
   humanRole?: { roleId: string; name: string }
 }
 
@@ -110,10 +113,26 @@ const MISSING_INPUT_CODES = new Set([
 
 /** A1：运行总览 → 收件箱。needsYou 的步骤按类型归类；缺必需材料的阻塞单独标"待补输入"。 */
 export function humanInboxFromOverview(
-  overview: { nodeId: string; state?: string; code?: string },
+  overview: {
+    nodeId: string
+    state?: string
+    code?: string
+    paused?: boolean
+    taskId?: string
+    children?: ReadonlyArray<{nodeId:string;taskId:string;state:string}>
+  },
   steps: readonly HumanInboxStep[]
 ): HumanInboxItem[] {
-  const items = humanInboxFromSteps(steps)
+  const active = !overview.paused && (!overview.state || ['running', 'waiting'].includes(overview.state))
+  const items = active ? humanInboxFromSteps(steps) : []
+  if (overview.taskId && overview.children) {
+    for (const item of items) {
+      if (item.kind !== 'human-task') continue
+      const child = overview.children.findLast((row) => row.nodeId === item.nodeId)
+      if (child?.state === 'waiting')
+        item.assignment = { runId: overview.taskId, taskId: child.taskId, coordinatorNodeId: overview.nodeId }
+    }
+  }
   if (overview.state === 'blocked' && overview.code === 'FLOW_STALLED') {
     items.unshift({
       nodeId: overview.nodeId,
@@ -154,6 +173,7 @@ function waitsForHuman(
 /** 派生等待人工的节点清单（只读）。顺序保持画布形状顺序，便于稳定渲染。 */
 export function deriveHumanInbox(shapes: readonly HumanInboxShape[]): HumanInboxItem[] {
   const items: HumanInboxItem[] = []
+  const owners = humanTaskOwners(shapes)
   for (const shape of shapes) {
     const title = shape.props.title?.trim() || shape.id
     if (shape.props.nodeType === 'composite') {
@@ -167,8 +187,11 @@ export function deriveHumanInbox(shapes: readonly HumanInboxShape[]): HumanInbox
       continue
     }
     if (shape.props.nodeType === 'human-task') {
+      // Only the current host overview knows which graph branch has actually been dispatched.
+      if (owners.has(shape.id)) continue
       const parsed = HumanTaskInstanceSchema.safeParse(parseJson(shape.meta?.humanTask))
-      // 无实例视为尚未提交（pending）；已完成不进入收件箱。
+      if (parsed.success && parsed.data.binding) continue
+      // Only standalone cards without instances can be submitted immediately.
       const status = parsed.success ? parsed.data.status : 'pending'
       if (status === 'pending') {
         const config = HumanTaskNodeConfigSchema.safeParse(parseJson(shape.props.config))
@@ -185,9 +208,13 @@ export function deriveHumanInbox(shapes: readonly HumanInboxShape[]): HumanInbox
         state?: string
         waitKind?: string
         waitReason?: string
+        children?: Array<{ nodeId: string; state: string }>
       } | null
       if (!waitsForHuman(task)) continue
       if (config.data.role === 'coordinator') {
+        // A waiting human child has its own action; do not also advertise its parent as a decision.
+        if (Array.isArray(task?.children) && task.children.some((child) =>
+          child?.state === 'waiting' && owners.get(child.nodeId) === shape.id)) continue
         items.push({
           nodeId: shape.id,
           title,
@@ -208,4 +235,27 @@ export function deriveHumanInbox(shapes: readonly HumanInboxShape[]): HumanInbox
     }
   }
   return items
+}
+
+/** After the current wait is submitted, the next actionable item is the parent resume. */
+export function currentHumanInbox(
+  shapes: readonly HumanInboxShape[],
+  overview: readonly HumanInboxItem[]
+): HumanInboxItem[] {
+  const byId = new Map(shapes.map((shape) => [shape.id, shape]))
+  const items = overview.map((item): HumanInboxItem => {
+    const wait = item.assignment
+    const shape = byId.get(item.nodeId)
+    if (!wait || !shape || shape.props.nodeType !== 'human-task') return item
+    const instance = HumanTaskInstanceSchema.safeParse(parseJson(shape.meta?.humanTask))
+    const binding = instance.success ? instance.data.binding : undefined
+    if (!binding || binding.runId !== wait.runId || binding.taskId !== wait.taskId ||
+        !hasBoundHumanSubmission(shape.meta, binding)) return item
+    return {
+      kind: 'coordinator', nodeId: wait.coordinatorNodeId,
+      title: byId.get(wait.coordinatorNodeId)?.props.title || '所属流程',
+      reason: '人工结果已提交，请继续所属流程'
+    }
+  })
+  return mergeHumanInbox(deriveHumanInbox(shapes), items)
 }

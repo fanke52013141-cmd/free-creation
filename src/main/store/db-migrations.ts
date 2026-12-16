@@ -8,7 +8,7 @@ export interface MigrationDatabase {
   pragma(statement: string, options?: { simple?: boolean }): unknown
 }
 
-export const DB_SCHEMA_VERSION = 39
+export const DB_SCHEMA_VERSION = 40
 
 const migrations: ReadonlyArray<(database: MigrationDatabase) => void> = [
   (database) => {
@@ -721,6 +721,10 @@ const migrations: ReadonlyArray<(database: MigrationDatabase) => void> = [
   // M39：公开端口与内部端口是两个独立的失败定位维度。
   (database) => {
     database.exec('ALTER TABLE composite_runs ADD COLUMN failure_public_port_id TEXT')
+  },
+  // M40: the authoritative candidate set at the current specialist human wait.
+  (database) => {
+    database.exec('ALTER TABLE flow_agent_tasks ADD COLUMN human_gate_json TEXT')
   }
 ]
 

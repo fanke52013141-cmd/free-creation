@@ -33,6 +33,9 @@ const MODEL_ATTRS = {
   modelId: 'id',
   featureKey: 'short',
   toolCallCount: 'int',
+  requestBytes: 'int',
+  requestLimitBytes: 'int',
+  requestBoundaryCode: 'short',
   finishReason: 'short'
 } as const
 

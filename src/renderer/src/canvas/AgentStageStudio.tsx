@@ -1,7 +1,8 @@
 import { useEffect, useLayoutEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react'
 import { createShapeId, useValue, type Editor, type TLShapeId } from 'tldraw'
 import type { FlowAgentCollaboration, FlowAgentCollaborationView } from '@shared/agent-flow/desktop-tasks'
-import { admitHumanTaskSubmission } from '@shared/agent-flow/human-task-submission'
+import { humanTaskOwner, isDraftOnly, prepareHumanTaskAction } from './human-task-action'
+import { readHumanTaskDraft, readHumanTaskViewState } from '@shared/agent-flow/human-task-view'
 import {
   HumanTaskNodeConfigSchema,
   HumanTaskInstanceSchema,
@@ -38,6 +39,11 @@ import {
   sameFlowAssetRef,
   useAgentCollaboration
 } from './use-agent-collaboration'
+
+import { ScopedInputProjection } from './ScopedInputProjection'
+import { scopedInputView } from './scoped-input-view'
+import { currentPendingDecision, resumeHumanDecision } from './resume-human-decision'
+import { canSubmitDecision, editableCandidate, gatePayload, parseHumanEdit } from './human-gate-choices'
 
 type CandidatePreview = { status: 'loading' | 'error' } | { status: 'ready'; value: NodeValue }
 import './agent-stage-studio.css'
@@ -190,12 +196,12 @@ function MultimodalValueView({
 
 const studioDrafts = new WeakMap<Editor, Map<string, string>>()
 
-function useStageDraft(editor: Editor, key: string): readonly [string, Dispatch<SetStateAction<string>>] {
+function useStageDraft(editor: Editor, key: string, initial = ''): readonly [string, Dispatch<SetStateAction<string>>] {
   const [owner, setOwner] = useState({ editor, key })
-  const [value, setValue] = useState(() => studioDrafts.get(editor)?.get(key) ?? '')
+  const [value, setValue] = useState(() => studioDrafts.get(editor)?.get(key) ?? initial)
   if (owner.editor !== editor || owner.key !== key) {
     setOwner({ editor, key })
-    setValue(studioDrafts.get(editor)?.get(key) ?? '')
+    setValue(studioDrafts.get(editor)?.get(key) ?? initial)
   }
   useEffect(() => {
     let drafts = studioDrafts.get(editor)
@@ -251,9 +257,32 @@ export function AgentStageStudio({
     [editor, shapeId]
   )
 
+  const scopedDeclared = useValue('stage-studio-scoped-declaration', () =>
+    shape?.props.nodeType === 'agent' && editor.getCurrentPageShapes().some((candidate) => {
+      if (candidate.type !== 'node-card') return false
+      const card = candidate as NodeCardShape
+      if (card.props.nodeType !== 'agent') return false
+      try {
+        const cfg = JSON.parse(card.props.config || '{}')
+        return cfg.role === 'coordinator' && cfg.graph?.inputProtocol === 'scoped-v2' &&
+          cfg.graph.nodes?.some((stage: { nodeId: string }) => stage.nodeId === shapeId)
+      } catch { return false }
+    }), [editor, shapeId, shape?.props.nodeType])
+  const ownerId = useValue('stage-human-owner', () =>
+    shape?.props.nodeType === 'human-task' ? humanTaskOwner(editor, shapeId) : undefined,
+    [editor, shapeId, shape?.props.nodeType])
   const upstreamItems = useValue(
     'stage-studio-upstreams',
     () => {
+      const current = editor.getShape<NodeCardShape>(shapeId)
+      if (current?.props.nodeType === 'human-task') {
+        const instance = parseHumanInstance(current)
+        if (ownerId || instance?.binding) {
+          return readHumanTaskViewState(current.meta?.humanTaskView, instance).entries
+            .map((entry, index) => ({...entry, nodeId: 'input:' + index, nodeType: entry.value.kind}))
+        }
+      }
+      if (scopedDeclared) return []
       const graph = deriveGraph(editor)
       const incoming = graph.edges.filter((edge) => edge.to.nodeId === shapeId)
       const seen = new Set<string>()
@@ -274,7 +303,7 @@ export function AgentStageStudio({
       }
       return items
     },
-    [editor, shapeId]
+    [editor, shapeId, scopedDeclared, ownerId]
   )
 
   const isHuman = shape?.props.nodeType === 'human-task'
@@ -282,12 +311,15 @@ export function AgentStageStudio({
   const humanInst = isHuman ? parseHumanInstance(shape) : null
   const deliveryType = humanCfg?.outputType
   const deliveryRevision = humanInst?.revision ?? 1
-  const pending = isHuman ? pendingHumanDelivery(shape.meta, deliveryRevision) : null
+  const draftOnly = isDraftOnly(ownerId, humanInst)
+  const managed = Boolean(ownerId || humanInst?.binding)
+  const pending = isHuman && !draftOnly ? pendingHumanDelivery(shape.meta, deliveryRevision) : null
+  const savedDraft = isHuman ? readHumanTaskDraft(shape.meta?.humanTaskDraft) : undefined
   const canvasPickableNodes = useValue(
     'stage-studio-pickable-nodes',
     () => {
       const list: Array<{ id: string; title: string; value: NodeValue }> = []
-      if (!deliveryType || pending) return list
+      if (!deliveryType || pending || managed) return list
       for (const s of editor.getCurrentPageShapes()) {
         if (s.type !== 'node-card' || s.id === shapeId) continue
         const card = s as NodeCardShape
@@ -302,12 +334,12 @@ export function AgentStageStudio({
       }
       return list
     },
-    [editor, shapeId, deliveryType, pending?.submissionId]
+    [editor, shapeId, deliveryType, pending?.submissionId, managed]
   )
 
   const isCollab = Boolean(shape && detectStageMode(shape) === 'collab')
   const { load: collabLoad, reload: loadCollab, replaceView } = useAgentCollaboration(
-    projectId, shapeId, isCollab
+    projectId, shapeId, isCollab || Boolean(scopedDeclared && shape?.props.nodeType === 'agent')
   )
   const collabView = collabLoad.state === 'ready' ? collabLoad.view : null
   const revision = collabView ? collaborationRevision(collabView) : ''
@@ -315,21 +347,28 @@ export function AgentStageStudio({
     view: FlowAgentCollaborationView
     entries: Record<string, CandidatePreview>
   }>()
-  const draftKey = JSON.stringify([projectId, shapeId])
+  const gate = collabView?.task.humanGate
+  const decisionPending = currentPendingDecision(collabView?.task)
+  const draftKey = JSON.stringify([projectId, shapeId, gate?.taskId, gate?.gateId])
   const [selectedCandidateId, setSelectedCandidateId] = useStageDraft(editor, draftKey + '/selectedCandidateId')
   const [chatInput, setChatInput] = useStageDraft(editor, draftKey + '/chatInput')
   const [outputDraft, setOutputDraft] = useStageDraft(editor, draftKey + '/outputDraft')
+  const [editCandidateId, setEditCandidateId] = useStageDraft(editor, draftKey + '/editCandidateId')
   const [draftSource, setDraftSource] = useState<FlowAgentCollaborationView | null>(null)
   if (draftSource !== collabView) {
     setDraftSource(collabView)
     if (!outputDraft && collabView?.workingDraft !== undefined)
       setOutputDraft(collabView.workingDraft)
   }
-  const humanKey = JSON.stringify([projectId, shapeId, deliveryType, deliveryRevision])
-  const [typedDraft, setHumanDraft] = useStageDraft(editor, humanKey + '/humanDraft')
+  const humanKey = JSON.stringify([projectId, shapeId, deliveryType, deliveryRevision, humanInst?.binding])
+  const draftedMediaId = (savedDraft?.kind === 'image' || savedDraft?.kind === 'video') &&
+    savedDraft.kind === deliveryType ? savedDraft.mediaId : ''
+  const draftedMediaPath = useMediaStore((state) =>
+    draftedMediaId ? state.assets.find((item) => item.id === draftedMediaId)?.path ?? '' : '')
+  const [typedDraft, setHumanDraft] = useStageDraft(editor, humanKey + '/humanDraft', savedDraft?.kind === deliveryType ? humanDeliveryText(savedDraft) : '')
   const humanDraft = pending ? humanDeliveryText(pending.value) : typedDraft
-  const [humanMediaId, setHumanMediaId] = useStageDraft(editor, humanKey + '/humanMediaId')
-  const [humanMediaPath, setHumanMediaPath] = useStageDraft(editor, humanKey + '/humanMediaPath')
+  const [humanMediaId, setHumanMediaId] = useStageDraft(editor, humanKey + '/humanMediaId', draftedMediaId)
+  const [humanMediaPath, setHumanMediaPath] = useStageDraft(editor, humanKey + '/humanMediaPath', draftedMediaPath)
   const [busy, setBusy] = useState(false)
   const composerRef = useRef<HTMLInputElement>(null)
   const [showHistory, setShowHistory] = useState(false)
@@ -395,19 +434,36 @@ export function AgentStageStudio({
     }
   })()
 
-  const inputBytes = upstreamItems.reduce((sum, item) => sum + estimateNodeValueBytes(item.value), 0)
+  const exactInputs = scopedInputView(collabView)
+  const showScopedInputs = scopedDeclared || exactInputs !== undefined
+  const showManagedHumanInputs = isHuman && managed
+  const humanInputState = showManagedHumanInputs
+    ? readHumanTaskViewState(shape.meta?.humanTaskView, humanInst).status
+    : undefined
+  const inputBytes = exactInputs?.state === 'ready' ? exactInputs.budget.visibleBytes : upstreamItems.reduce((sum, item) => sum + estimateNodeValueBytes(item.value), 0)
 
   const collabReady =
-    !busy && collabView?.task.state === 'waiting' && collabView.task.waitKind === 'human'
+    !busy && !decisionPending && collabView?.task.state === 'waiting' && collabView.task.waitKind === 'human'
+  const editable = selectedPreview?.status === 'ready' ? editableCandidate(selectedPreview.value) : undefined
+  const editing = Boolean(gate && editable && selectedCandidate && editCandidateId === selectedCandidate.versionId)
+  const parsedEdit = editing && editable ? parseHumanEdit(editable.kind, outputDraft) : undefined
+  const editedOutput = parsedEdit && 'value' in parsedEdit ? parsedEdit.value : undefined
+  const adoptDecision = editing ? 'edit' : 'approve'
+  const proposalVerified = Boolean(gate?.proposalRefs.length && gate.proposalRefs.every((ref) => currentPreviews[ref.versionId]?.status === 'ready'))
+  const gateCanAdopt = !gate || (canSubmitDecision(gate, adoptDecision, selectedCandidate, editedOutput) &&
+    (selectedCandidate ? selectedPreview?.status === 'ready' : proposalVerified))
 
   // ── 协作动作（讨论 / 采纳提交 / 拒绝） ──
   const runCollabAction = async (
     actionKind: FlowAgentCollaboration['action'],
-    accepted?: boolean
+    accepted?: boolean,
+    response?: 'reject' | 'respond'
   ): Promise<void> => {
     if (!collabView || busy || collabActionPending.current) return
-    if (actionKind === 'submit' && (!collabReady ||
+    if (actionKind === 'submit' && !collabReady) return
+    if (actionKind === 'submit' && accepted && ((!gateCanAdopt) ||
       (selectedCandidateId && (!selectedCandidate || selectedPreview?.status !== 'ready')))) return
+    if (actionKind === 'submit' && gate && !accepted && !canSubmitDecision(gate, response ?? 'reject')) return
     const owner = previewOwner.current
     collabActionPending.current = true
     setBusy(true)
@@ -417,7 +473,7 @@ export function AgentStageStudio({
       const textPayload =
         actionKind === 'discuss' || actionKind === 'note'
           ? chatInput.trim()
-          : outputDraft.trim()
+          : gate ? (accepted ? '' : chatInput.trim()) : outputDraft.trim()
       const reply = await window.api.cooperateFlowAgent({
         projectId,
         nodeId: shape.id,
@@ -428,10 +484,8 @@ export function AgentStageStudio({
         action: actionKind,
         text: textPayload,
         ...(actionKind === 'submit'
-          ? {
-              accepted,
-              selectedOutputs: selectedCandidate ? [selectedCandidate] : []
-            }
+          ? gate ? gatePayload(gate, accepted ? adoptDecision : response ?? 'reject', selectedCandidate, editedOutput)
+            : { accepted, selectedOutputs: selectedCandidate ? [selectedCandidate] : [] }
           : {})
       })
       if (!reply.ok) {
@@ -446,7 +500,8 @@ export function AgentStageStudio({
         if (actionKind === 'submit' && accepted) {
           setSelectedCandidateId('')
           setOutputDraft('')
-          toast('已确认交付')
+          setEditCandidateId('')
+          toast(gate ? '决定已保存，请继续本轮任务' : '已确认交付')
         }
       }
       editor.updateShape({
@@ -499,27 +554,23 @@ export function AgentStageStudio({
         }
         value = { kind: 'text', text: humanDraft }
       }
-      const current = editor.getShape<NodeCardShape>(shape.id)
-      if (!current) return
-      const submitted = admitHumanTaskSubmission(current, {
-        submissionId: crypto.randomUUID(),
-        expectedRevision: humanInst?.revision ?? 1,
-        value
+      const action = await prepareHumanTaskAction({
+        editor, projectId, shapeId: shape.id, observed: humanInst, ownerId, value
       })
-      if (!submitted.ok) {
-        toast('本轮已有待处理提交，请继续流程')
+      if (!action.ok) {
+        toast(action.message)
         return
       }
-      if (!submitted.replay) {
+      if (action.kind !== 'replay') {
         markUndoPoint(editor, shape.id)
-        editor.updateShape({
-          id: shape.id,
-          type: 'node-card',
-          meta: { humanTaskPending: JSON.stringify(submitted.pending) }
-        })
+        editor.updateShape({ id: shape.id, type: 'node-card', meta: action.meta })
       }
       await ensureCanvasSaved()
       window.dispatchEvent(new Event('canvas-agent-task-updated'))
+      if (action.kind === 'draft') {
+        toast('草稿已保存，轮到本步骤后请核对输入并正式提交')
+        return
+      }
       setHumanDraft('')
       setHumanMediaId('')
       setHumanMediaPath('')
@@ -566,7 +617,7 @@ export function AgentStageStudio({
 
   // ── 通用单步运行（AI 执行 / 审核） ──
   const runThisStage = async (): Promise<void> => {
-    if (busy || (mode === 'collab' && (collabLoad.state !== 'empty' || collabActionPending.current)))
+    if (busy || (mode === 'collab' && ((!decisionPending && collabLoad.state !== 'empty') || collabActionPending.current)))
       return
     const owner = previewOwner.current
     if (mode === 'collab') collabActionPending.current = true
@@ -574,12 +625,10 @@ export function AgentStageStudio({
     try {
       await ensureCanvasSaved(projectId)
       if (mode === 'collab' && (!owner || previewOwner.current !== owner)) return
-      const result = await runNodeManually(
-        editor,
-        projectId,
-        useGatewayStore.getState().providers,
-        shape.id
-      )
+      const result = decisionPending
+        ? await resumeHumanDecision(editor, projectId, useGatewayStore.getState().providers, shape.id, decisionPending,
+            () => previewOwner.current === owner)
+        : await runNodeManually(editor, projectId, useGatewayStore.getState().providers, shape.id)
       await ensureCanvasSaved()
       if (result.waiting) toast(result.reason ?? '等待人工处理')
       else if (result.status === 'skipped') toast(result.reason ?? '条件未满足，本步未执行')
@@ -688,6 +737,7 @@ export function AgentStageStudio({
   const adoptCandidate = (versionId: string, val?: NodeValue): void => {
     if (busy) return
     setSelectedCandidateId(versionId)
+    setEditCandidateId('')
     if (val) {
       if (val.kind === 'json' || val.kind === 'camera') {
         setOutputDraft(JSON.stringify(val.data, null, 2))
@@ -695,7 +745,7 @@ export function AgentStageStudio({
         setOutputDraft(val.text)
       }
     }
-    toast('已采纳到左下角输出')
+    toast(gate ? '已选择候选，尚未确认交付' : '已采纳到左下角输出')
   }
 
   const switchStage = (targetId: string): void => {
@@ -830,10 +880,12 @@ export function AgentStageStudio({
             <div className="ass-io-head">
               <span className="ass-io-title">
                 <span className="ass-head-dot is-cyan" />
-                输入 · 上游节点
+                {showScopedInputs || showManagedHumanInputs ? '输入 · 本轮固定任务包' : '输入 · 上游节点'}
               </span>
               <span className="ass-budget-text">
-                约 {formatBytes(inputBytes)}
+                {humanInputState === 'unavailable' ? '无法核对' :
+                  (showScopedInputs && exactInputs?.state !== 'ready') || humanInputState === 'unassigned'
+                    ? '尚未冻结' : '约 ' + formatBytes(inputBytes)}
               </span>
             </div>
             <div className="ass-io-scroll">
@@ -843,8 +895,10 @@ export function AgentStageStudio({
                   <p className="ass-instructions">{humanCfg.instructions}</p>
                 </div>
               )}
-              {upstreamItems.length === 0 ? (
-                <div className="ass-empty-slot">无上游输入</div>
+              {showScopedInputs ? <ScopedInputProjection view={collabView} scopedDeclared={scopedDeclared} /> : upstreamItems.length === 0 ? (
+                <div className="ass-empty-slot">{draftOnly ? '本步骤尚未收到输入，当前仅保存草稿' :
+                  humanInputState === 'unavailable' ? '本轮输入无法核对，请返回画布核对任务，当前不能正式提交。' :
+                  humanInputState === 'ready' ? '本轮明确无需输入。' : '无上游输入'}</div>
               ) : (
                 upstreamItems.map((item) => (
                   <div className="ass-io-card" key={item.nodeId}>
@@ -894,18 +948,34 @@ export function AgentStageStudio({
                   />
                 )
               ) : mode === 'collab' ? (
-                selectedCandidateId ? (
+                decisionPending ? (
+                  <div className="ass-empty-slot" role="status">本轮决定已保存。{decisionPending.coordinatorNodeId ? '请继续所属主流程，系统将使用这次决定。' : '请继续当前任务，不会重复提交。'}</div>
+                ) : selectedCandidateId ? (
                   selectedPreview?.status === 'ready' ? (
-                    <MultimodalValueView value={selectedPreview.value} />
+                    editing ? (
+                      <>
+                        <textarea className="ass-output-editor" aria-label="修改交付版本" value={outputDraft}
+                          disabled={busy} onChange={(e) => setOutputDraft(e.target.value)} />
+                        {parsedEdit && 'error' in parsedEdit && <p role="alert">{parsedEdit.error}</p>}
+                        <button type="button" className="ass-chip-btn" disabled={busy} onClick={() => setEditCandidateId('')}>取消改稿</button>
+                      </>
+                    ) : (
+                      <>
+                        <MultimodalValueView value={selectedPreview.value} />
+                        {gate && editable && gate.allowed.includes('edit') && <button type="button" className="ass-chip-btn" disabled={!collabReady} onClick={() => { setOutputDraft(editable.body); setEditCandidateId(selectedCandidateId) }}>编辑后采用</button>}
+                      </>
+                    )
                   ) : (
                     <div className="ass-empty-slot" role="status">
                       {!selectedCandidate ? '原选候选已不在本轮，请重新采纳。' :
                         selectedPreview?.status === 'error' ? '已选候选预览读取失败。' : '正在读取已选候选…'}
-                      <button type="button" className="ass-chip-btn" disabled={busy} onClick={() => setSelectedCandidateId('')}>
+                      <button type="button" className="ass-chip-btn" disabled={busy} onClick={() => { setSelectedCandidateId(''); setEditCandidateId('') }}>
                         清除候选选择
                       </button>
                     </div>
                   )
+                ) : gate ? (
+                  <div className="ass-empty-slot" role="status">{gate.proposalRefs.length ? '本轮提案已固定，请核对右侧候选；可采用整组或选一个版本改稿。' : '本轮暂无可采用的固定成果，可先回复或拒绝。'}</div>
                 ) : (
                   <textarea
                     className="ass-output-editor"
@@ -939,10 +1009,10 @@ export function AgentStageStudio({
                 <button
                   type="button"
                   className="ass-primary-cta is-cyan"
-                  disabled={busy || Boolean(pending)}
+                  disabled={busy || Boolean(pending) || humanInputState === 'unavailable'}
                   onClick={() => void submitHumanDelivery()}
                 >
-                  {pending ? '已提交 · 返回画布运行后应用' : '确认交付 →'}
+                  {pending ? '已提交 · 返回画布运行后应用' : draftOnly ? '保存草稿 · 尚未轮到本步骤' : '确认交付 →'}
                 </button>
               )}
               {mode === 'collab' && (
@@ -951,16 +1021,22 @@ export function AgentStageStudio({
                   className="ass-primary-cta is-cyan"
                   disabled={
                     busy ||
-                    (collabView
-                      ? !collabReady || Boolean(selectedCandidateId && selectedPreview?.status !== 'ready')
+                    (decisionPending ? false : collabView
+                      ? !collabReady || !gateCanAdopt || Boolean(selectedCandidateId && selectedPreview?.status !== 'ready')
                       : collabLoad.state !== 'empty')
                   }
-                  onClick={() => void (collabView ? runCollabAction('submit', true) : runThisStage())}
+                  onClick={() => void (decisionPending || !collabView ? runThisStage() : runCollabAction('submit', true))}
                 >
-                  {collabView ? '确认交付 →' :
+                  {decisionPending ? decisionPending.coordinatorNodeId ? '继续所属流程 →' : '继续当前任务 →' : collabView ? editing ? '确认修改并交付 →' : gate && !selectedCandidateId ? '采用当前提案 →' : '确认交付 →' :
                     collabLoad.state === 'error' ? '协作状态未确认' :
                     collabLoad.state === 'loading' ? '正在读取协作状态…' : '启动本步对话'}
                 </button>
+              )}
+              {mode === 'collab' && gate && collabReady && (gate.allowed.includes('reject') || gate.allowed.includes('respond')) && (
+                <div className="ass-artifact-actions">
+                  {gate.allowed.includes('respond') && <button type="button" className="ass-chip-btn" disabled={!chatInput.trim()} onClick={() => void runCollabAction('submit', false, 'respond')}>回复（不采用）</button>}
+                  {gate.allowed.includes('reject') && <button type="button" className="ass-chip-btn" onClick={() => void runCollabAction('submit', false, 'reject')}>拒绝本轮交付</button>}
+                </div>
               )}
               {mode === 'ai' && (
                 <button
@@ -995,7 +1071,7 @@ export function AgentStageStudio({
               <div className="ass-ws-toolbar">
                 <AppSelect
                   modal
-                  disabled={busy || pending?.value.kind === humanCfg.outputType}
+                  disabled={busy || managed || pending?.value.kind === humanCfg.outputType}
                   aria-label="交付类型"
                   value={humanCfg.outputType}
                   onChange={(e) => {
@@ -1163,7 +1239,7 @@ export function AgentStageStudio({
                               disabled={busy}
                               onClick={() => adoptCandidate(versionId, val)}
                             >
-                              {selectedCandidateId === versionId ? '✓ 已采纳' : '↗ 采纳到输出'}
+                              {gate ? selectedCandidateId === versionId ? '✓ 已选择' : '↗ 选择交付候选' : selectedCandidateId === versionId ? '✓ 已采纳' : '↗ 采纳到输出'}
                             </button>
                           </div>
                         </div>
@@ -1193,7 +1269,7 @@ export function AgentStageStudio({
                                 >
                                   复制
                                 </button>
-                                <button
+{!gate && (                                <button
                                   type="button"
                                   className="ass-chip-btn is-adopt"
                                   disabled={busy}
@@ -1204,7 +1280,7 @@ export function AgentStageStudio({
                                   }}
                                 >
                                   ↗ 采纳到输出
-                                </button>
+                                </button>)}
                               </div>
                             </div>
                             <div className="ass-bubble-text">{msg.reply}</div>

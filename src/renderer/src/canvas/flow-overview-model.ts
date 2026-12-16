@@ -207,7 +207,8 @@ export function deriveFlowSteps(overview: FlowRunOverview): FlowStep[] {
 }
 
 export function flowProgress(steps: FlowStep[]): { done: number; total: number; percent: number } {
-  const total = steps.length
+  // A routed-out step is not an obligation and is not a completed delivery.
+  const total = steps.filter((step) => step.state !== 'skipped').length
   const done = steps.filter((step) => step.state === 'completed' || step.state === 'review-passed').length
   return { done, total, percent: total ? Math.round((done / total) * 100) : 0 }
 }

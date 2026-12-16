@@ -6,6 +6,7 @@ import { readCompositeInstanceConfig } from '../composite/instance-config'
 import type { CompositeVersionRecord } from '../composite/types'
 import { hasCompositeManualGate } from '../composite/manifest'
 import type { FlowParticipation } from './flow-graph'
+import { flowLocalMediaTarget, isFlowLocalMediaNode, localMediaConfig } from './local-media-contract'
 
 /**
  * BL-10 / NF-13：可编排能力目录（唯一真值）。
@@ -68,6 +69,9 @@ export interface CapabilityDescriptor {
   network: 'none' | 'required'
   agentSchedulable: boolean
   reason?: string
+  /** Graph compilation cannot infer required Binding/Schema settings for this adapter. */
+  requiresParams?: boolean
+  schemaParameter?: string
   carrier?: CapabilityCarrier
   plan?: CapabilityPlanSurface
   /** 计划步骤里的可变字段 → 编译配置（仅 builder 预览使用；不进入对外目录）。 */
@@ -89,7 +93,14 @@ const NODE_RECORDS = new Map<string, NodeContractRecord>(
  * 编译器只按目录解析，不认识任何能力 ID。
  */
 interface AdapterSpec {
-  plan: CapabilityPlanSurface
+  plan?: CapabilityPlanSurface
+  /** A historical single-input BuildPlan cannot encode these typed graph steps. */
+  graphOnly?: boolean
+  description?: string
+  requiresParams?: boolean
+  schemaParameter?: string
+  /** Some physical nodes expose multiple modes; the graph carrier has a smaller supported set. */
+  supportedOutputPorts?: readonly string[]
   config: string
   /** 固定输入/输出端口（与历史编译映射逐字一致；目录不再猜第一个端口）。 */
   inputPort: string
@@ -105,6 +116,7 @@ interface AdapterSpec {
 
 const MEDIA_ADAPTERS: Record<string, AdapterSpec> = {
   'text-template@1': {
+    carrierType: 'processor',
     plan: {
       title: '文本模板',
       inputType: 'text',
@@ -125,6 +137,7 @@ const MEDIA_ADAPTERS: Record<string, AdapterSpec> = {
     }
   },
   'text-pass@1': {
+    carrierType: 'processor',
     plan: {
       title: '文本透传',
       inputType: 'text',
@@ -139,6 +152,18 @@ const MEDIA_ADAPTERS: Record<string, AdapterSpec> = {
     schedulable: true,
     cost: 'none',
     network: 'none'
+  },
+  'ai-process@1': {
+    config: JSON.stringify({ mode: 'json' }),
+    inputPort: 'in-json',
+    outputPort: 'out-json',
+    supportedOutputPorts: ['out-json'],
+    requiresParams: true,
+    schemaParameter: 'jsonSchema',
+    schedulable: true,
+    cost: 'possible',
+    network: 'required',
+    builder: { configFromStep: ({ instruction }) => JSON.stringify({ system: instruction ?? '' }) }
   },
   'image-gen@3': {
     plan: {
@@ -260,7 +285,9 @@ const MEDIA_ADAPTERS: Record<string, AdapterSpec> = {
     inputPort: 'in-video',
     outputPort: 'out-subtitle',
     schedulable: true,
-    cost: 'possible',
+    graphOnly: true,
+    description: '仅限本地 ASR：接入一条音频或视频，字幕 voice.subtitle@1 与全文同时作为固定版本交付。需要本地语音模型和 FFmpeg。',
+    cost: 'none',
     network: 'none'
   },
   'timeline@2': {
@@ -278,6 +305,10 @@ const MEDIA_ADAPTERS: Record<string, AdapterSpec> = {
     inputPort: 'in-video',
     outputPort: 'out-video',
     schedulable: true,
+    graphOnly: true,
+    description: '仅自动拼装：至少接入一条视频或图片，可另接音频及 voice.subtitle@1 字幕。需要本地 FFmpeg。',
+    // An auto timeline starts with a blank document, never goal text masquerading as JSON.
+    builder: { textFromStep: () => '' },
     cost: 'none',
     network: 'none'
   }
@@ -325,14 +356,24 @@ function mediaDescriptor(capabilityId: string, spec: AdapterSpec): CapabilityDes
   const carrierType = spec.carrierType ?? typeId
   const record = NODE_RECORDS.get(carrierType)
   const compatibleRecord = record && String(record.contractVersion) === version ? record : null
-  const schedulable = spec.schedulable && compatibleRecord !== null
+  const local = isFlowLocalMediaNode(carrierType)
+    ? flowLocalMediaTarget({ type: carrierType, contractVersion: Number(version), params: { config: spec.config } })
+    : undefined
+  const schedulable = spec.schedulable && compatibleRecord !== null && local !== null &&
+    (!local || (local.output === spec.outputPort && local.inputs.includes(spec.inputPort)))
   const ports = toPorts(record)
+  if (local)
+    ports.outputs = ports.outputs.map((port) => ({
+      ...port, required: local.outputs.some((item) => item.id === port.portId && item.required)
+    }))
   return {
     capabilityRef: { kind: 'node', id: typeId, version },
-    label: spec.plan.title,
-    description: record?.description ?? spec.plan.title,
+    label: spec.plan?.title ?? record?.label ?? typeId,
+    description: spec.description ?? record?.description ?? spec.plan?.title ?? typeId,
     inputs: ports.inputs,
-    outputs: ports.outputs,
+    outputs: spec.supportedOutputPorts
+      ? ports.outputs.filter(({ portId }) => spec.supportedOutputPorts!.includes(portId))
+      : ports.outputs,
     participation: 'autonomous',
     cost: spec.cost,
     network: spec.network,
@@ -340,8 +381,11 @@ function mediaDescriptor(capabilityId: string, spec: AdapterSpec): CapabilityDes
     ...((spec.reason || !schedulable) ? {
       reason: spec.reason ?? `Capability ${capabilityId} has no exact carrier contract snapshot; refusing to borrow the current record`
     } : {}),
-    ...(spec.builder ? { builder: spec.builder } : {}),
     ...(schedulable && compatibleRecord ? {
+      ...(spec.builder ? { builder: spec.builder } : {}),
+      ...(spec.plan && !spec.graphOnly ? { plan: spec.plan } : {}),
+      ...(spec.requiresParams ? { requiresParams: true } : {}),
+      ...(spec.schemaParameter ? { schemaParameter: spec.schemaParameter } : {}),
       carrier: {
         type: carrierType,
         contractVersion: compatibleRecord.contractVersion,
@@ -349,8 +393,7 @@ function mediaDescriptor(capabilityId: string, spec: AdapterSpec): CapabilityDes
         inputPort: spec.inputPort,
         outputPort: spec.outputPort
       }
-    } : {}),
-    plan: spec.plan
+    } : {})
   }
 }
 
@@ -385,7 +428,7 @@ export function nodeCapabilityDescriptors(): CapabilityDescriptor[] {
   // 处理器操作变体：text-template / text-pass 与 processor@1 共用端口。
   for (const [capabilityId, spec] of Object.entries(MEDIA_ADAPTERS)) {
     if (seen.has(capabilityId)) continue
-    descriptors.push(mediaDescriptor(capabilityId, { ...spec, carrierType: 'processor' }))
+    descriptors.push(mediaDescriptor(capabilityId, spec))
   }
   return descriptors
 }
@@ -443,6 +486,12 @@ function compositeEconomics(
           const economics = compositeEconomics(nested, records, visiting)
           merge(economics.cost, economics.network)
         } else merge('possible', 'required')
+        continue
+      }
+      // A manually authored composite can still contain a cloud-backed ASR card.
+      if (node.nodeType === 'asr-subtitle' &&
+          (localMediaConfig(node.config)?.backend ?? 'local') !== 'local') {
+        merge('possible', 'required')
         continue
       }
       const descriptor = byType.get(node.nodeType)
@@ -576,7 +625,9 @@ export function capabilityCatalogDto(
       network,
       agentSchedulable,
       reason,
-      plan
+      plan,
+      requiresParams,
+      schemaParameter
     }) => ({
       capabilityRef,
       label,
@@ -588,14 +639,19 @@ export function capabilityCatalogDto(
       network,
       agentSchedulable,
       ...(reason ? { reason } : {}),
-      ...(plan ? { plan } : {})
+      ...(plan ? { plan } : {}),
+      ...(requiresParams ? { requiresParams } : {}),
+      ...(schemaParameter ? { schemaParameter } : {})
     })
   )
 }
 
-/** 计划面（上帝 Agent 可用能力）：只暴露声明了计划面的能力，顺序与媒体适配表一致。 */
+/**
+ * 历史 BuildPlan 识别表，保留退役能力供已持久化预览读取。
+ * 执行或向模型提供能力时使用有 carrier 的实时目录，不以此表作为准入依据。
+ */
 export function planCapabilityCatalog(): Array<{ id: string; plan: CapabilityPlanSurface }> {
-  return Object.entries(MEDIA_ADAPTERS).map(([id, spec]) => ({ id, plan: spec.plan }))
+  return Object.entries(MEDIA_ADAPTERS).flatMap(([id, spec]) => spec.plan ? [{ id, plan: spec.plan }] : [])
 }
 
 export function planCapabilitySurface(capabilityId: string): CapabilityPlanSurface | null {
@@ -648,6 +704,8 @@ export const capabilityDescriptorDtoSchema = z
     cost: z.enum(['none', 'possible', 'certain']),
     network: z.enum(['none', 'required']),
     agentSchedulable: z.boolean(),
+    requiresParams: z.boolean().optional(),
+    schemaParameter: z.string().min(1).max(80).optional(),
     reason: z.string().max(500).optional(),
     plan: capabilityPlanDtoSchema.optional()
   })

@@ -1628,3 +1628,26 @@ describe('P0-4 人工采用绑定到等待修订', () => {
     expect(f.store.humanAccepted(thread)).toBe(false)
   })
 })
+
+describe('Agent Flow authoritative human finalization', () => {
+  it('opens an actionable gate when a collaborative model returns finish without waiting', async () => {
+    const f = fixture()
+    const decide = vi.fn(async (context: AgentModelContext) =>
+      context.receipts.length
+        ? { kind: 'finish' as const, outputs: [output] }
+        : { kind: 'execute' as const, targetNodeId: 'processor' }
+    )
+    const r = runtime(f, snapshot('collaborative'), { model: { decide } })
+    const waiting = await r.start()
+    expect(waiting).toMatchObject({ state: 'waiting', waitKind: 'human', waitRevision: 1, outputRefs: [] })
+    expect(waiting.humanGate).toMatchObject({
+      taskId: 'task', waitRevision: 1, purpose: 'adoption', proposalRefs: [output]
+    })
+    await expect(r.resume({
+      taskId: 'task', semanticRevision: snapshot().semanticRevision,
+      waitRevision: 1, kind: 'human', eventId: 'plain-continue', accepted: true
+    })).rejects.toThrow('HUMAN_DECISION_REQUIRED')
+    expect(decide).toHaveBeenCalledTimes(2)
+    expect(r.inspect().state).toBe('waiting')
+  })
+})

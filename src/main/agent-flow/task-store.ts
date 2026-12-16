@@ -12,6 +12,7 @@ import {
 } from '../../shared/agent-flow/runtime-contracts'
 import type { AgentFlowAssetRefSchema } from '../../shared/agent-flow/node-contracts'
 import type { z } from 'zod'
+import { StoredHumanGateSchema, type StoredHumanGate } from '../../shared/agent-flow/human-gate'
 
 export interface AgentTaskRecord {
   snapshot: AgentTaskSnapshot
@@ -21,6 +22,7 @@ export interface AgentTaskRecord {
   tools: number
   activeMs: number
   waitRevision: number
+  humanGate?: StoredHumanGate
   waitKind: 'human' | 'reconcile' | null
   code?: string
   outputRefs: z.infer<typeof AgentFlowAssetRefSchema>[]
@@ -36,6 +38,7 @@ interface Row {
   wait_kind: AgentTaskRecord['waitKind']
   code: string | null
   output_refs_json: string
+  human_gate_json: string | null
 }
 export function agentThread(
   snapshot: Pick<AgentTaskSnapshot, 'projectId' | 'agentNodeId' | 'taskId'>
@@ -131,6 +134,7 @@ export class FlowTaskStore {
       tools: row.tools,
       activeMs: row.active_ms,
       waitRevision: row.wait_revision,
+      ...(row.human_gate_json ? { humanGate: StoredHumanGateSchema.parse(JSON.parse(row.human_gate_json)) } : {}),
       waitKind: row.wait_kind,
       code: row.code ?? undefined,
       outputRefs: JSON.parse(row.output_refs_json)
@@ -190,10 +194,84 @@ export class FlowTaskStore {
   wait(thread: string, kind: NonNullable<AgentTaskRecord['waitKind']>): number {
     this.db
       .prepare(
-        "UPDATE flow_agent_tasks SET state='waiting', wait_kind=?, wait_revision=wait_revision+1 WHERE thread=?"
+        "UPDATE flow_agent_tasks SET state='waiting', wait_kind=?, wait_revision=wait_revision+1, human_gate_json=NULL WHERE thread=?"
       )
       .run(kind, thread)
     return this.read(thread).waitRevision
+  }
+
+  /** Create one immutable wait from one checkpoint candidate set, including interruption replay. */
+  openHumanGate(
+    thread: string,
+    proposal: Omit<StoredHumanGate, 'gateId' | 'taskId' | 'waitRevision' | 'roleId'>
+  ): StoredHumanGate {
+    return this.db.transaction(() => {
+      const record = this.read(thread)
+      const sameWait = record.state === 'waiting' && record.waitKind === 'human'
+      if (!sameWait && record.state !== 'running')
+        throw new AgentRuntimeError('TASK_NOT_RUNNING', 'human-gate')
+      const waitRevision = record.waitRevision + (sameWait ? 0 : 1)
+      const { snapshot } = record
+      const scope = {
+        ...proposal,
+        taskId: snapshot.taskId,
+        waitRevision,
+        roleId: snapshot.config.humanRole ?? 'owner'
+      }
+      const gateId = 'sha256:' + createHash('sha256').update(canonicalFlowJson([
+        snapshot.projectId,
+        snapshot.agentNodeId,
+        snapshot.coordinatorTaskId ?? snapshot.taskId,
+        snapshot.semanticRevision,
+        snapshot.effectiveInputPlan?.hash ?? snapshot.contextManifest?.manifestHash ?? [
+          snapshot.directInputs, snapshot.targets.map((target) => [target.nodeId, target.inputs])
+        ],
+        scope
+      ])).digest('hex')
+      const gate = StoredHumanGateSchema.parse({ ...scope, gateId })
+      if (sameWait && record.humanGate?.gateId === gate.gateId) return record.humanGate
+      if (sameWait) throw new AgentRuntimeError('RESUME_CONFLICT', 'human-gate')
+      this.db.prepare(
+        "UPDATE flow_agent_tasks SET state='waiting', wait_kind='human', wait_revision=?, human_gate_json=? WHERE thread=?"
+      ).run(waitRevision, JSON.stringify(gate), thread)
+      return gate
+    }).immediate()
+  }
+
+  private assertGateDecision(thread: string, record: AgentTaskRecord, response: AgentResume): void {
+    const decision = response.humanDecision
+    const gate = record.humanGate
+    if (!gate) {
+      if (decision) throw new AgentRuntimeError('RESUME_CONFLICT', 'human-gate')
+      return
+    }
+    if (!decision) throw new AgentRuntimeError('HUMAN_DECISION_REQUIRED', 'human-gate')
+    if (decision.gateId !== gate.gateId || !gate.allowed.includes(decision.action))
+      throw new AgentRuntimeError('HUMAN_DECISION_NOT_ALLOWED', 'human-gate')
+    const adopted = decision.action === 'approve' || decision.action === 'edit'
+    if (
+      response.accepted !== adopted ||
+      canonicalFlowJson(response.selectedOutputs ?? []) !== canonicalFlowJson(decision.outputRefs) ||
+      (adopted && !decision.outputRefs.length) ||
+      (!adopted && decision.outputRefs.length)
+    )
+      throw new AgentRuntimeError('HUMAN_DECISION_INVALID', 'human-gate')
+    if (decision.legacyContinue) {
+      if (
+        !gate.legacyContinue ||
+        decision.sourceEventId ||
+        decision.action !== 'approve' ||
+        canonicalFlowJson(gate.proposalRefs) !== canonicalFlowJson(decision.outputRefs)
+      )
+        throw new AgentRuntimeError('HUMAN_DECISION_REQUIRED', 'human-gate')
+      return
+    }
+    const proof = this.db.prepare(
+      'SELECT body_json FROM flow_agent_collaboration WHERE thread=? AND event_id=?'
+    ).get(thread, decision.sourceEventId ?? '') as { body_json: string } | undefined
+    if (!proof ||
+        canonicalFlowJson(JSON.parse(proof.body_json).humanDecision ?? null) !== canonicalFlowJson(decision))
+      throw new AgentRuntimeError('HUMAN_DECISION_REQUIRED', 'human-gate')
   }
 
   response(thread: string, raw: unknown): { response: AgentResume; replay: boolean } {
@@ -218,11 +296,12 @@ export class FlowTaskStore {
         (response.kind === 'human' && typeof response.accepted !== 'boolean')
       )
         throw new AgentRuntimeError('RESUME_CONFLICT', 'resume')
+      if (response.kind === 'human') this.assertGateDecision(thread, record, response)
       this.db
         .prepare('INSERT INTO flow_agent_responses VALUES (?, ?, ?, ?)')
         .run(thread, response.eventId, signature, response.waitRevision)
       return { response, replay: false }
-    })()
+    }).immediate()
   }
 
   /**
@@ -230,7 +309,7 @@ export class FlowTaskStore {
    * 只认**最近一次等待修订**：早先的采纳不能冒充对后续新等待/新交付的批准，
    * 否则一次「继续」会长期有效，等于把人工门变成一次性开关。只读已持久化事实，不从聊天推断。
    */
-  humanAccepted(thread: string): boolean {
+  humanAccepted(thread: string, expectedOutputs?: AgentTaskRecord['outputRefs']): boolean {
     const record = this.read(thread)
     if (!record) return false
     const rows = this.db
@@ -239,8 +318,12 @@ export class FlowTaskStore {
     return rows.some((row) => {
       if (row.wait_revision !== record.waitRevision) return false
       try {
-        const response = JSON.parse(row.signature) as { kind?: string; accepted?: boolean }
-        return response.kind === 'human' && response.accepted === true
+        const response = AgentResumeSchema.parse(JSON.parse(row.signature))
+        if (response.kind !== 'human' || response.accepted !== true) return false
+        if (record.humanGate && response.humanDecision?.gateId !== record.humanGate.gateId) return false
+        const outputs = expectedOutputs ?? (record.state === 'completed' ? record.outputRefs : undefined)
+        return !outputs || !response.selectedOutputs?.length ||
+          canonicalFlowJson(response.selectedOutputs) === canonicalFlowJson(outputs)
       } catch {
         return false
       }

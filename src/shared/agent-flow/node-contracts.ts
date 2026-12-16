@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { AgentFlowAssetRefSchema, type AgentFlowAssetRef } from './asset-ref'
 import { MAX_REWORKS, SavedReviewReworkLimitSchema } from './rework-limit'
 import { VideoReviewEvidenceSchema } from './video-review'
 import { FlowStagesSchema, HandoffNoteSchema } from './stage-contracts'
@@ -16,14 +17,6 @@ const id = z
   .max(128)
   .regex(/^[a-zA-Z0-9_.:-]+$/)
 const revision = z.number().int().nonnegative()
-export const AgentFlowAssetRefSchema = z
-  .object({
-    assetId: id,
-    versionId: id,
-    sourceNodeId: id,
-    sourcePortId: id
-  })
-  .strict()
 export const AgentFlowRelationSchema = z
   .object({
     relationId: id,
@@ -82,6 +75,9 @@ export const AgentNodeConfigSchema = z
           })
     }
     if (graphMode && config.graph) {
+      const limit = config.graph.budgets.maxParallelTasks
+      if (limit !== undefined && config.maxParallelTasks !== limit)
+        context.addIssue({ code: 'custom', message: 'Coordinator parallelism must match the declared graph budget' })
       const allowed = new Set(config.allowedNodeIds)
       for (const node of config.graph.nodes)
         if (!allowed.has(node.nodeId))
@@ -173,6 +169,17 @@ export type HumanTaskValue = z.infer<typeof HumanTaskValueSchema>
 export const HumanActorSchema = z.object({ kind: z.literal('user'), roleId: id }).strict()
 export type HumanActor = z.infer<typeof HumanActorSchema>
 
+// An admitted human wait is identified by the hosting run, child, local revision and frozen inputs.
+export const HumanTaskBindingSchema = z
+  .object({
+    runId: id,
+    taskId: id,
+    waitRevision: z.number().int().positive(),
+    inputPlanHash: z.string().regex(/^sha256:[a-f0-9]{64}$/)
+  })
+  .strict()
+export type HumanTaskBinding = z.infer<typeof HumanTaskBindingSchema>
+
 export const HumanTaskInstanceSchema = z
   .object({
     schemaVersion: z.literal(1),
@@ -180,6 +187,7 @@ export const HumanTaskInstanceSchema = z
     revision: z.number().int().positive(),
     status: z.enum(['pending', 'completed']),
     scope: id.optional(),
+    binding: HumanTaskBindingSchema.optional(),
     result: HumanTaskValueSchema.optional(),
     lastSubmissionId: id.optional(),
     submittedAt: z.number().optional(),
@@ -193,6 +201,7 @@ export type HumanTaskInstance = z.infer<typeof HumanTaskInstanceSchema>
 export const HumanTaskPendingSchema = z
   .object({
     submissionId: id,
+    binding: HumanTaskBindingSchema.optional(),
     expectedRevision: z.number().int().positive(),
     handoffNote: HandoffNoteSchema.optional(),
     value: HumanTaskValueSchema
@@ -272,7 +281,7 @@ export const FlowStateSchema = z
 export type FlowState = z.infer<typeof FlowStateSchema>
 
 export type ReviewDecision = z.infer<typeof ReviewDecisionSchema>
-export type AgentFlowAssetRef = z.infer<typeof AgentFlowAssetRefSchema>
+export { AgentFlowAssetRefSchema, type AgentFlowAssetRef } from './asset-ref'
 
 /** An approval is valid only for the identical submitted version set and rules revision. */
 export function matchesReviewApproval(

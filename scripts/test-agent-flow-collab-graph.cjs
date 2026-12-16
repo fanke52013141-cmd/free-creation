@@ -6,6 +6,7 @@ const { mkdtemp, readFile, writeFile, mkdir } = require('node:fs/promises')
 const { tmpdir } = require('node:os')
 const { join, resolve, dirname } = require('node:path')
 const { qaOutputPath } = require('./qa-output.cjs')
+const mandatoryHumanGate = process.argv.includes('--mandatory-human-gate')
 
 function reserveLoopbackPort() {
   return new Promise((resolvePort, reject) => {
@@ -19,9 +20,10 @@ function reserveLoopbackPort() {
 }
 ;(async () => {
   const directory = await mkdtemp(join(tmpdir(), 'canvas-flow-agent-'))
-  const evidence = qaOutputPath('qa/agent-collab-graph/desktop')
+  const evidence = qaOutputPath(mandatoryHumanGate ? 'qa/agent-mandatory-human-gate/desktop' : 'qa/agent-collab-graph/desktop')
   await mkdir(evidence, { recursive: true })
   let requests = 0
+  let attemptedEarlyFinish = 0
   const provider = createServer(async (request, response) => {
     try {
       let body = ''
@@ -43,10 +45,11 @@ function reserveLoopbackPort() {
         if (input.receipts.length < 2) {
           name = 'execute_node'
           args = { targetNodeId: input.targets[0].nodeId }
-        } else if (input.mode === 'collaborative' && !input.humanAccepted) {
+        } else if (!mandatoryHumanGate && input.mode === 'collaborative' && !input.humanAccepted) {
           name = 'wait_for_human'
           args = {}
         } else {
+          if (mandatoryHumanGate && input.mode === 'collaborative' && !input.humanAccepted) attemptedEarlyFinish++
           name = 'finish_task'
           args = { outputs: input.receipts.at(-1).outputRefs }
         }
@@ -81,7 +84,7 @@ function reserveLoopbackPort() {
     const env = { ...process.env, CANVAS_AGENT_RENDERER_URL: rendererUrl, CANVAS_AGENT_FIXTURE_BASE_URL: `http://127.0.0.1:${provider.address().port}/v1` }
     delete env.ELECTRON_RUN_AS_NODE
     const exit = await new Promise((done, reject) => {
-      const child = spawn(require('electron'), [resolve('out/main/agent-flow-desktop.js'), `--agent-directory=${directory}`, '--agent-phase=execute', '--collab-graph'], { env, stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true })
+      const child = spawn(require('electron'), [resolve('out/main/agent-flow-desktop.js'), `--agent-directory=${directory}`, '--agent-phase=execute', '--collab-graph', ...(mandatoryHumanGate ? ['--mandatory-human-gate'] : [])], { env, stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true })
       let stderr = ''
       child.stderr.on('data', (chunk) => { stderr += chunk })
       const timer = setTimeout(() => { child.kill(); reject(new Error('CG_ELECTRON_TIMEOUT')) }, 300000)
@@ -89,7 +92,8 @@ function reserveLoopbackPort() {
       child.on('exit', (code, signal) => { clearTimeout(timer); if (stderr) require('node:fs').writeFileSync(join(directory, 'harness-stderr.log'), stderr); done({ code, signal }) })
     })
     const report = JSON.parse(await readFile(join(directory, 'execute-report.json'), 'utf8'))
-    await writeFile(join(evidence, 'execute-report.json'), JSON.stringify(report, null, 2))
+    if (mandatoryHumanGate && attemptedEarlyFinish < 1) throw new Error('MANDATORY_GATE_FIXTURE_NEVER_ATTEMPTED_FINISH')
+    await writeFile(join(evidence, 'execute-report.json'), JSON.stringify({ ...report, ...(mandatoryHumanGate ? { attemptedEarlyFinish } : {}) }, null, 2))
     if (exit.code !== 0 || report.status !== 'pass') throw new Error(`CG_ACCEPTANCE_FAILED: code=${exit.code} report=${JSON.stringify(report).slice(0, 400)}`)
     console.log(`Collab graph desktop passed: ${evidence}`)
   } finally {

@@ -9,11 +9,13 @@
 //
 // 节点卡片内的手动生成与全局运行共用同一输出投影（nodes/nodeValues.ts），
 // 因此执行器只需把运行结果写回 shape props / meta，投影交给运行器统一处理。
+import { humanTaskContext } from '@shared/agent-flow/human-task-view'
 import type { Editor, TLShapeId } from 'tldraw'
 import { compositeVersionKey } from '@shared/composite/expansion'
 import { runCompositeIsolated } from '../composite/run-composite'
 import type { CanvasEdge, CanvasNode, ExecStatus, PortDecl, ProviderSummary } from '@shared/types'
 import type { FlowAssetVersion } from '@shared/agent-flow/assets'
+import { commandInputInjections, SCOPED_LEASE_PREFIX } from '@shared/agent-flow/command-inputs'
 import type { CompositeRunRequest } from '@shared/engine/composite-run-contract'
 import { deriveGraph } from '../canvas/graph'
 import { markUndoPoint } from '../canvas/history'
@@ -43,7 +45,7 @@ import {
 } from './agent-model-preflight'
 import { placeFlowAsset } from '../canvas/flow-asset-actions'
 import { operationPatchViolation } from '@shared/engine/node-invariants'
-import { fingerprintNodeInputs } from './resultFreshness'
+import { fingerprintNodeInputs, scopedCommandTopology } from './resultFreshness'
 import { recipeParams } from '@shared/artifact-recipe'
 import { recipeGateway } from './recipeGateway'
 import { runCodeTransform } from './codeRuntime'
@@ -90,7 +92,7 @@ import { captureRunWorkload, timingSampleKey } from './run-workload'
 import { isGenerationOperation } from '@shared/generation-timing'
 import type { GenerationObserver } from './generation-observer'
 import { dispatchedGenerationEstimate, generationEstimateKey } from '../canvas/generation-time-estimate'
-import type { FlowCommandGrant } from '@shared/agent-flow/commands'
+import type { FlowCommandCancellation, FlowCommandGrant } from '@shared/agent-flow/commands'
 import {
   AgentFlowAssetRefSchema,
   AgentNodeConfigSchema,
@@ -128,6 +130,7 @@ interface WorkflowContext {
   checkDispatch?: (mayBill: boolean) => boolean
   dispatchWasBlocked?: () => boolean
   contextMaterial?: NodeExecutionContext['contextMaterial']
+  expectedAgentResume?: NodeExecutionContext['expectedAgentResume']
   workflowInputs?: WorkflowInputOptions
   usedWorkflowInputs?: Set<string>
   controlledRequestId?: string
@@ -194,12 +197,12 @@ const queuedControls = new Map<string, RunControl>()
 const flowCommandControls = new Map<string, RunControl>()
 const cancelledFlowCommandIds = new Map<string, number>()
 
-function flowCommandControlKey(input: { projectId: string; commandId: string }): string {
-  return JSON.stringify([input.projectId, input.commandId])
+function flowCommandControlKey({ projectId, commandId, leaseId }: FlowCommandCancellation): string {
+  return JSON.stringify(leaseId === undefined ? [projectId, commandId] : [projectId, commandId, leaseId])
 }
 
-/** Main Agent stop signal: cancel the matching renderer executor before it can publish output. */
-export function cancelFlowCommandExecution(input: { projectId: string; commandId: string }): void {
+/** Main Agent stop signal: cancel only the addressed delivery before it can publish output. */
+export function cancelFlowCommandExecution(input: FlowCommandCancellation): void {
   const key = flowCommandControlKey(input)
   const control = flowCommandControls.get(key)
   if (control) {
@@ -971,6 +974,7 @@ async function invokeExecutor(
     executionId: record.nodeExecutionId,
     iteration: ctx.iteration,
     contextMaterial: ctx.contextMaterial,
+    expectedAgentResume: ctx.expectedAgentResume,
     resolveHumanTaskMedia: async (kind, mediaId) => {
       const response = await window.api.listMedia(ctx.projectId)
       const media = response.ok
@@ -993,9 +997,7 @@ async function invokeExecutor(
             commandId: ctx.command.grant.command.commandId,
             leaseId: ctx.command.grant.leaseId
           },
-          ...(ctx.command.grant.command.scopedHumanTask
-            ? { humanTaskScope: ctx.command.grant.command.taskId }
-            : {}),
+          ...humanTaskContext(ctx.command.grant),
           ...(ctx.command.grant.command.envelope
             ? { executionEnvelope: ctx.command.grant.command.envelope }
             : {})
@@ -1266,42 +1268,8 @@ async function collectNodeInputs(
   injection?: IterationItemInjection
 ): Promise<ReturnType<typeof collectContractInputs>> {
   if (ctx.command) {
-    const fixedInjections = ctx.command.grant.inputs.flatMap((input) =>
-      input.versions.map((version, index) => ({
-        portId: input.targetPortId,
-        packet: {
-          type: version.value.kind,
-          value: version.value,
-          ...(version.value.kind === 'json' ? { schema: { id: 'json.any', version: 1 } } : {}),
-          source: {
-            nodeId: input.sources?.[index]?.nodeId ?? version.ref.sourceNodeId,
-            portId: input.sources?.[index]?.portId ?? version.ref.sourcePortId,
-            runId: ctx.runId,
-            assetId: version.ref.assetId,
-            versionId: version.ref.versionId
-          },
-          createdAt: version.createdAt
-        }
-      }))
-    )
-    // BL-40：能力节点上下文超限时，人工补料的精简文本作为文本输入注入；
-    // 它替代该端口的固定资产值，来源标记为 human:context。
-    const material = ctx.command.grant.command.contextMaterial
-    const materialInjection = material
-      ? [
-          {
-            portId: material.targetPortId,
-            packet: {
-              type: 'text' as const,
-              value: { kind: 'text' as const, text: material.text },
-              source: { nodeId: 'human:context', portId: 'out-text', runId: ctx.runId },
-              createdAt: Date.now()
-            }
-          }
-        ]
-      : []
     return collectContractInputs(node, [], new Map(), {
-      injections: [...fixedInjections, ...materialInjection]
+      injections: commandInputInjections(ctx.command.grant, Date.now())
     })
   }
   if (ctx.compositeResumeInputs && ctx.compositeResumeInputs.length > 0) {
@@ -1617,7 +1585,10 @@ async function executeNodeUnscheduled(
       ? {
           commandId: ctx.command.grant.command.commandId,
           commandLeaseId: ctx.command.grant.leaseId,
-          fixedInputs: ctx.command.grant.command.inputs
+          fixedInputs: ctx.command.grant.command.inputs,
+          ...(ctx.command.grant.command.effectiveInputPlanHash
+            ? { effectiveInputPlanHash: ctx.command.grant.command.effectiveInputPlanHash }
+            : {})
         }
       : {}),
     status: 'running',
@@ -1786,8 +1757,12 @@ async function executeNodeUnscheduled(
       }
     }
     record.inputs = inputSources(collected.value)
-    record.inputValues = snapshotRunInputs(collected.value)
+    // A V1 human selector is a display boundary, not permission to persist the legacy raw inputs.
+    if (!ctx.command?.grant.humanTaskInputManifest)
+      record.inputValues = snapshotRunInputs(collected.value)
     record.inputFingerprint = fingerprintNodeInputs(shape, collected.value)
+    if (ctx.command && record.effectiveInputPlanHash)
+      Object.assign(record, scopedCommandTopology(shape, ctx.command.grant))
     recordRunTrace(
       ctx,
       node,
@@ -2495,7 +2470,8 @@ export async function runNodeManually(
   inputOptions?: WorkflowInputOptions,
   contextMaterial?: NodeExecutionContext['contextMaterial'],
   compositeResume?: WorkflowContext['compositeResume'],
-  compositeResumeInputs?: WorkflowContext['compositeResumeInputs']
+  compositeResumeInputs?: WorkflowContext['compositeResumeInputs'],
+  expectedAgentResume?: NodeExecutionContext['expectedAgentResume']
 ): Promise<NodeExecutionResult> {
   if (inputOptions?.abortSignal?.aborted || compositeRunContext?.signal?.cancelled)
     return { status: 'skipped', reason: '任务已取消', cancelled: true }
@@ -2546,7 +2522,10 @@ export async function runNodeManually(
   const commandKey = command
     ? flowCommandControlKey({
         projectId: command.grant.command.projectId,
-        commandId: command.grant.command.commandId
+        commandId: command.grant.command.commandId,
+        ...(command.grant.leaseId.startsWith(SCOPED_LEASE_PREFIX)
+          ? { leaseId: command.grant.leaseId }
+          : {})
       })
     : undefined
   if (commandKey) {
@@ -2583,6 +2562,7 @@ export async function runNodeManually(
     compositeResume,
     compositeResumeInputs,
     contextMaterial,
+    expectedAgentResume,
     workflowInputs: inputOptions
   }
   emitWorkflowEvent('workflow.started', '手动运行单个节点', ctx)
@@ -2595,7 +2575,8 @@ export async function runNodeManually(
   const unsubscribe = parentSignal?.onCancel?.(() => cancelRunControl(token))
   try {
     if (parentSignal?.cancelled) cancelRunControl(token)
-    seedPersistedOutputs(ctx)
+    // Scoped commands consume only their frozen projection, never the live canvas outputs.
+    if (!command?.grant.command.effectiveInputPlanHash) seedPersistedOutputs(ctx)
     result = await executeNodeOnce(ctx, node, runSubflow)
   } finally {
     unsubscribe?.()

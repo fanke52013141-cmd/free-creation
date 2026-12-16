@@ -1,0 +1,124 @@
+{
+  "schemaVersion": 1,
+  "inputProtocol": "scoped-v2",
+  "graphId": "scoped-human-handoff",
+  "name": "只交接提案正文",
+  "goal": "保留原始创作卡，仅把提案正文交给编审和下游交付者。",
+  "roles": [
+    { "roleId": "author", "name": "创作者" },
+    { "roleId": "editor", "name": "编审" },
+    { "roleId": "publisher", "name": "交付者" }
+  ],
+  "budgets": {
+    "maxSteps": 8,
+    "maxActiveMs": 600000,
+    "timePolicy": "active-only-v1",
+    "maxWallMs": 86400000,
+    "maxLoopIterations": 1
+  },
+  "entry": "brief",
+  "exits": ["handoff"],
+  "nodes": [
+    {
+      "nodeId": "brief",
+      "title": "提交创作卡",
+      "kind": "human-task",
+      "participation": "human",
+      "humanRole": "author",
+      "humanOutputType": "json",
+      "goal": "提交 JSON，proposal 字段必须是非空文本，内部备注另存为 privateNote。",
+      "completion": "以当前待办提交创作卡。",
+      "scopedInputs": { "selectors": [], "budgetBytes": 0 }
+    },
+    {
+      "nodeId": "editor",
+      "title": "确认提案正文",
+      "kind": "agent",
+      "participation": "collaborative",
+      "humanRole": "editor",
+      "goal": "核对提案正文，交给编审决定。",
+      "completion": "取得一份人工明确采用的提案正文。",
+      "modelDefinitionId": "replace-with-local-model-id",
+      "tools": [{ "id": "node.execute", "version": "1" }],
+      "allowedNodeIds": ["pass"],
+      "decisions": { "allowed": ["approve", "edit", "reject", "respond"] },
+      "professional": {
+        "profile": "professional-v1",
+        "method": {
+          "instructions": "核对角色和动作，发现歧义先询问。用私有透传工具取得一份正文作为候选，只能提议交付该工具的本次结果，最后由编审决定是否采用。"
+        },
+        "outputs": [{ "portId": "out-text", "kind": "text", "minCount": 1, "maxCount": 1 }],
+        "approval": "human"
+      },
+      "scopedInputs": {
+        "budgetBytes": 8192,
+        "requestBudgetBytes": 65536,
+        "selectors": [
+          {
+            "sourceStageKey": "brief",
+            "sourcePortId": "out-json",
+            "path": "proposal",
+            "as": "text",
+            "consumer": { "kind": "model" },
+            "required": true
+          },
+          {
+            "sourceStageKey": "brief",
+            "sourcePortId": "out-json",
+            "path": "proposal",
+            "as": "text",
+            "consumer": { "kind": "tool", "nodeId": "pass", "targetPortId": "in-value" },
+            "required": true
+          }
+        ]
+      }
+    },
+    {
+      "nodeId": "pass",
+      "title": "编审私有正文透传",
+      "kind": "capability",
+      "participation": "autonomous",
+      "toolOf": "editor",
+      "capabilityRef": { "kind": "node", "id": "text-pass", "version": "1" },
+      "goal": "仅透传选中的提案正文。",
+      "completion": "给编审返回本次文本版本。"
+    },
+    {
+      "nodeId": "handoff",
+      "title": "核对交接",
+      "kind": "human-task",
+      "participation": "human",
+      "humanRole": "publisher",
+      "humanOutputType": "text",
+      "goal": "核对编审采用的版本，提交最终交接正文。",
+      "completion": "交付者完成本轮文本提交。",
+      "scopedInputs": {
+        "budgetBytes": 8192,
+        "selectors": [
+          {
+            "sourceStageKey": "editor",
+            "sourcePortId": "out-text",
+            "path": "",
+            "as": "text",
+            "consumer": { "kind": "human", "nodeId": "handoff", "targetPortId": "in-text" },
+            "required": true
+          }
+        ]
+      }
+    }
+  ],
+  "edges": [
+    {
+      "from": { "nodeId": "brief", "portId": "out-json" },
+      "to": { "nodeId": "editor", "portId": "in-json" }
+    },
+    {
+      "from": { "nodeId": "brief", "portId": "out-json" },
+      "to": { "nodeId": "pass", "portId": "in-value" }
+    },
+    {
+      "from": { "nodeId": "editor", "portId": "out-text" },
+      "to": { "nodeId": "handoff", "portId": "in-text" }
+    }
+  ]
+}

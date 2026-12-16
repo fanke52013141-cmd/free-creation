@@ -1,6 +1,6 @@
 # Canvas Studio 外部 Agent（MCP / CLI）调用指南
 
-> 现行用法，核对目标：2026-12-14 开发候选。按 [机器契约](./generated/contracts.json) 查 Schema，按本机 `capability.list` 查 Registry。已公开、可被编排、当前可运行、已实测是不同事实，见[证据地图](./README.md)。
+> 现行用法，核对目标：2026-12-16 开发候选（含画布 Agent Flow 增量）。按 [机器契约](./generated/contracts.json) 查 Schema，按本机 `capability.list` 查 Registry。已公开、可被编排、当前可运行、已实测是不同事实，见[证据地图](./README.md)。
 
 ## 1. 启动和发现
 
@@ -48,6 +48,17 @@ MCP 直达工具也收 `{input, requestId?, idempotencyKey?}`；通过元工具�
 2. `graph_patch_propose` 可用声明过的 `ops` 做连线/节点改动提案，按需 `autoLayout:true`。幽灵预览不是已保存的画布；由人在当前目标画布确认，或 `graph_patch_confirm` 弹出桌面确认取得同样提交。用 `graph_patch_discard` 丢弃不需要的提案。旧 `flowAgent.build.*` 是留存的兼容入口，不是新建图首选。
 3. `node_execute` 返回 **taskId**；用该 ID 和所属项目调用 `run_wait` / `run_get`，再调用 `output_get`。按执行计划确认是否需要 `confirmPaidRerun:true`；本地纯处理不因用了普通画布入口就被视为收费。
 4. 等待超时、丢失应答或半完成时先核对原任务、持久结果与保存状态，不能把草稿或上一轮输出当作当前交付。
+
+### 3.1 画布 Agent Flow：人在何处参与
+
+这里写的是 Registry 操作 ID，CLI 与 MCP 用第 1 节的发现或扩展调用入口。不要把普通节点、独立节点流和 Agent Flow 的任务号混用。
+
+1. **定义和预览**：在活跃项目用 `flowGraph.propose` 提交图，由本人在桌面确认 `flowGraph.confirm`。复用 [创作卡示例](../canvas-agent-flow/examples/scoped-human-handoff.json) 要先换成本机的 `modelDefinitionId`；[自动字幕示例](../canvas-agent-flow/examples/local-asr-timeline.json) 需要本机媒体和识别环境。不把素材全文、端点凭据或未授权数据塞进全局目标。
+2. **启动和查阅**：调用 `flowAgent.run`，按当前 Schema 传 `action: "start"` 及所需确认；用 `flowAgent.inspect` 区分活动、等待、完成和需核对。`flowAgent.collaboration` 可查看本轮协作；`effectiveInputs` 仅限模型已获字段。视图不可核验时不要从原始画布补齐。旧图不一定有这个字段。
+3. **遇人工任务**：读 `humanTask.get`，结合父流程核对正式待办及修订（缺省 `pending / revision: 1` 不代表已经轮到它），按 `humanTask.submit` 的 `expectedRevision` 与值申请本人确认。父级归属和输入绑定由宿主校验，外部不能代填。提前预填、暂停或旧修订都不能越过待办。
+4. **遇协作决定门**：重读当前 `task.humanGate`、候选和允许动作。用 `flowAgent.cooperate` 的 `action: "submit"` 加 `taskId / waitRevision / revision / eventId / text / gateId / decision`。采用要选定真实候选；改稿用一条 `selectedOutputs` 和 `editedOutput`（文本 `{kind:"text",text:…}` 或 JSON `{kind:"json",data:…}`）。不要沿用旧门、把聊天消息当批准，或代替人作决定。
+5. **续跑**：已提交不表示已推进。若显示 `humanDecisionPending`，按最新任务归属回到原任务或父主控，用当前 `expectedTaskId / expectedWaitRevision` 与事件继续；父与子修订不能互换。跨运行历史回执不得覆盖当前任务，未知副作用先核实。每次人工决定都以桌面真人确认与宿主复核为准。
+6. **核对交付**：对已完成的 `scoped-v2` 任务，按 `flowAgent.run` 的 `refs` 顺序取每一份结果；即使图片分支并行结束，顺序也按定义的出口，不按谁最后完成。审核出口给的是通过的产物，不是审核文字。
 
 ## 4. 已发布节点流：执行、查询和恢复
 

@@ -51,7 +51,11 @@ export const agentExecutor: NodeExecutor = async (ctx) => {
   if (material && (task?.state !== 'waiting' || task.code !== 'FLOW_CONTEXT_OVER_BUDGET' ||
       task.taskId !== material.taskId || task.waitRevision !== material.waitRevision))
     return { status: 'failed', reason: '补充材料对应的流程等待状态已变化', diagnosticPhase: 'input' }
-  const action =
+  const expectedResume = ctx.expectedAgentResume
+  if (expectedResume && (task?.state !== 'waiting' || task.taskId !== expectedResume.taskId ||
+      task.waitRevision !== expectedResume.waitRevision))
+    return { status: 'failed', reason: '已提交决定对应的等待状态已变化，请重新核对，不会启动新任务。', diagnosticPhase: 'input' }
+  const action = expectedResume ? ('continue' as const) :
     task?.state === 'blocked' ||
     (task?.state === 'waiting' &&
       task.waitKind === 'reconcile' &&
@@ -101,6 +105,8 @@ export const agentExecutor: NodeExecutor = async (ctx) => {
   }
   if (!reply.ok)
     return { status: 'failed', reason: reply.error.message, diagnosticPhase: 'execution' }
+  if (reply.data.historicalReplay)
+    return { status: 'skipped', reason: '已读取历史运行回执，保留当前任务与交付结果' }
   ctx.updateMeta?.({ agentTask: JSON.stringify(reply.data.task) })
   if (reply.data.task.state !== 'completed') {
     ctx.updateResult(null)

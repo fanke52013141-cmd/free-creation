@@ -13,6 +13,11 @@ import {
 import { GENERATED_NODE_CONTRACTS } from '../agent-access/generated/node-contracts.generated'
 import { portPairCompatible } from '../port-compatibility'
 import { validateNodeParams } from './node-params'
+import { isFlowLocalMediaNode, localMediaGraphInputIssue } from './local-media-contract'
+import { flowBusinessGraph, scopedGraphIssues, ScopedParallelismSchema, ScopedStageInputsSchema } from './scoped-graph-contract'
+import { ProfessionalStageContractSchema, ProfessionalSchemaRefSchema, isProfessionalStoryboardSchema, professionalSchemaRegistered } from './professional-contract'
+import { reviewBindingIssue } from './review-binding-policy'
+
 
 /** 节点契约快照（生成文件只依赖类型，避免 flow-graph ↔ node-contracts 运行时环）。 */
 const CONTRACT_BY_TYPE = new Map(GENERATED_NODE_CONTRACTS.map((record) => [record.typeId, record]))
@@ -95,6 +100,11 @@ export const FlowNodeSchema = z
     completion: z.string().min(1).max(4096),
     /** AF-02 最小必要输入编制；缺省=沿用固定上游输入。 */
     inputs: StageInputsSchema.optional(),
+    scopedInputs: ScopedStageInputsSchema.optional(),
+    /** Professional method and delivery contract. No effect for graphs that never opt in. */
+    professional: ProfessionalStageContractSchema.optional(),
+    /** scoped-v2 only: internal carrier owned and invoked by one professional Agent. */
+    toolOf: id.optional(),
     /** 人机协作决策集（collaborative 必填；autonomous 禁止）。 */
     decisions: FlowDecisionSchema.optional(),
     /** capability 节点专用（兼容旧 JSON：`id@version`，kind 缺省为 node）。新图用 capabilityRef。 */
@@ -309,6 +319,7 @@ export type FlowEdge = z.infer<typeof FlowEdgeSchema>
 export const FlowGraphSchema = z
   .object({
     schemaVersion: z.literal(1),
+    inputProtocol: z.literal('scoped-v2').optional(),
     graphId: id,
     name: z.string().min(1).max(120),
     /** 总目标：复述注入主 Agent（对抗 lost-in-the-middle）。 */
@@ -326,6 +337,10 @@ export const FlowGraphSchema = z
       .object({
         maxSteps: z.number().int().min(1).max(64).default(12),
         maxActiveMs: z.number().int().min(1000).max(AGENT_FLOW_MAX_ACTIVE_MS).default(600000),
+        // Opt-in only: injecting this into an existing definition would change its content hash.
+        maxParallelTasks: ScopedParallelismSchema.optional(),
+        timePolicy: z.literal('active-only-v1').optional(),
+        maxWallMs: z.number().int().min(1).max(365 * 24 * 60 * 60 * 1000).optional(),
         maxLoopIterations: z.number().int().min(1).max(64).default(8)
       })
       .strict()
@@ -333,6 +348,12 @@ export const FlowGraphSchema = z
   })
   .strict()
   .superRefine((graph, context) => {
+    for (const issue of scopedGraphIssues(graph, { readSnapshot: true })) context.addIssue({ code: 'custom', message: issue.nodeId ? issue.nodeId + ': ' + issue.message : issue.message })
+    if (graph.budgets.maxWallMs !== undefined && !graph.budgets.timePolicy)
+      context.addIssue({
+        code: 'custom', path: ['budgets', 'maxWallMs'],
+        message: 'maxWallMs requires timePolicy: active-only-v1'
+      })
     const nodeIds = new Set(graph.nodes.map((node) => node.nodeId))
     if (nodeIds.size !== graph.nodes.length)
       context.addIssue({ code: 'custom', message: 'Node ids must be unique' })
@@ -401,6 +422,11 @@ export type FlowGraphErrorCode =
   | 'LOOP_BUDGET_EXCEEDED'
   | 'STEP_BUDGET_INSUFFICIENT'
   | 'REQUIRED_SELECTOR_UNREACHABLE'
+  | 'FLOW_SCOPED_INPUT_INVALID'
+  | 'PROFESSIONAL_CONTRACT_INVALID'
+  | 'PROFESSIONAL_SCHEMA_UNKNOWN'
+  | 'PROFESSIONAL_OUTPUT_PORT_INVALID'
+  | 'PROFESSIONAL_APPROVAL_UNSUPPORTED'
   | 'ENTRY_IS_EXIT'
   | 'LOOP_BODY_UNSUPPORTED'
   | 'LOOP_BODY_INVALID'
@@ -535,7 +561,17 @@ function flowNodePorts(
       cardinality: port.cardinality,
       ...(port.schemaRef ? { schemaRef: port.schemaRef } : {})
     })
-    return { inputs: descriptor.inputs.map(map), outputs: descriptor.outputs.map(map) }
+    const dynamicSchema = descriptor.schemaParameter
+      ? ProfessionalSchemaRefSchema.safeParse(node.params?.[descriptor.schemaParameter])
+      : undefined
+    return {
+      inputs: descriptor.inputs.map(map),
+      outputs: descriptor.outputs.map((port) =>
+        dynamicSchema?.success && port.portId === descriptor.carrier?.outputPort
+          ? { ...map(port), schemaRef: dynamicSchema.data }
+          : map(port)
+      )
+    }
   }
   const typeId = node.kind === 'agent' ? 'agent' : node.kind === 'human-task' ? 'human-task' : 'ai-review'
   const record = CONTRACT_BY_TYPE.get(typeId)
@@ -552,10 +588,71 @@ function flowNodePorts(
   return { inputs: record.ports.in.map(map), outputs: outputs.map(map) }
 }
 
+/** Check professional declarations before any artifact or provider dispatch. */
+function professionalGraphIssues(
+  graph: FlowGraph,
+  catalog: readonly CapabilityDescriptor[]
+): FlowGraphError[] {
+  const issues: FlowGraphError[] = []
+  const reviews = graph.nodes.filter((node) => node.kind === 'review')
+    .map((node) => deriveFlowReviewBindings(graph, node))
+  for (const node of graph.nodes) {
+    const contract = node.professional
+    if (!contract) continue
+    const add = (code: FlowGraphErrorCode, message: string): void => {
+      issues.push({ code, nodeId: node.nodeId, message })
+    }
+    if (node.toolOf || node.kind === 'review' || node.kind === 'state-machine')
+      add('PROFESSIONAL_CONTRACT_INVALID', 'Only business stages can have a professional delivery contract')
+    if (contract.method && node.kind !== 'agent')
+      add('PROFESSIONAL_CONTRACT_INVALID', 'Only a specialist Agent can run a professional method in this version')
+    const ports = flowNodePorts(node, catalog)?.outputs ?? []
+    for (const output of contract.outputs) {
+      const port = ports.find((candidate) => candidate.portId === output.portId)
+      if (!port || (port.type !== 'any' && port.type !== output.kind) ||
+          (port.cardinality === 'one' && output.maxCount > 1) ||
+          (port.schemaRef && port.schemaRef.id !== 'json.any' &&
+            (port.schemaRef.id !== output.schemaRef?.id || port.schemaRef.version !== output.schemaRef.version)))
+        add('PROFESSIONAL_OUTPUT_PORT_INVALID', `Contract does not match actual output ${output.portId}`)
+      if (output.schemaRef && !professionalSchemaRegistered(output.schemaRef))
+        add('PROFESSIONAL_SCHEMA_UNKNOWN', `No registered schema for output ${output.portId}`)
+    }
+    if (contract.outputs.some((output) => output.schemaRef && isProfessionalStoryboardSchema(output.schemaRef))) {
+      const facts = node.scopedInputs?.selectors.filter((selector) => selector.path === 'storyboardFacts') ?? []
+      const expected = node.kind === 'agent' ? 'model' : node.kind === 'capability' ? 'tool' : undefined
+      const primary = facts.filter((selector) => selector.consumer.kind === expected)
+      // An Agent's private JSON producer may need the same facts. Never permit a
+      // second authoritative brief or a source/port/type mismatch between readers.
+      if (graph.inputProtocol !== 'scoped-v2' || primary.length !== 1 ||
+          facts.some((selector) => !selector.required || selector.as !== 'json' ||
+            selector.sourceStageKey !== primary[0]?.sourceStageKey ||
+            selector.sourcePortId !== primary[0]?.sourcePortId ||
+            (selector !== primary[0] && (node.kind !== 'agent' || selector.consumer.kind !== 'tool'))))
+        add('PROFESSIONAL_CONTRACT_INVALID', 'storyboard.shots@2 requires one explicit required JSON storyboardFacts input')
+    }
+    if (contract.approval === 'human' && (
+        node.kind !== 'agent' || resolveFlowNodeDimensions(node).decider !== 'human' ||
+        !node.decisions?.allowed.some((action) => action === 'approve' || action === 'edit')))
+      add('PROFESSIONAL_APPROVAL_UNSUPPORTED', 'Professional human adoption needs a specialist Agent with an explicit approve/edit gate')
+    if (contract.approval === 'ai-review') {
+      const bound = reviews.filter((review) => review.responsibleNodeId === node.nodeId)
+      const subjectIds = new Set(bound[0]?.subjectSources.map(({ portId }) => portId))
+      if (node.kind !== 'agent' || bound.length !== 1 ||
+          (graph.inputProtocol === 'scoped-v2' && (contract.outputs.length !== 1 ||
+            contract.outputs[0]?.minCount !== 1 || contract.outputs[0]?.maxCount !== 1)) ||
+          subjectIds.size !== contract.outputs.length ||
+          contract.outputs.some((output) => !subjectIds.has(output.portId)))
+        add('PROFESSIONAL_APPROVAL_UNSUPPORTED', 'Professional AI review needs one supported review bound to the exact declared output ports')
+    }
+  }
+  return issues
+}
+
 /** AF-01: only direct executable carriers are safe to infer as an Agent's scope. */
 export function deriveFlowAgentAllowedNodeIds(graph: FlowGraph, nodeId: string): string[] {
   const node = graph.nodes.find((item) => item.nodeId === nodeId)
   if (node?.allowedNodeIds) return [...node.allowedNodeIds]
+  if (graph.inputProtocol === 'scoped-v2') return []
   return [
     ...new Set(
       graph.edges
@@ -603,6 +700,7 @@ export function validateFlowGraphRuntime(graph: FlowGraph): FlowGraphError[] {
   const errors: FlowGraphError[] = []
   const byId = new Map(graph.nodes.map((node) => [node.nodeId, node]))
   const loopBodies = loopBodyInfo(graph)
+  const reviewOwners = new Set<string>()
   for (const node of graph.nodes) {
     if (node.kind === 'review' && [...loopBodies.values()].some((info) => info.body.has(node.nodeId)))
       errors.push({
@@ -634,7 +732,7 @@ export function validateFlowGraphRuntime(graph: FlowGraph): FlowGraphError[] {
         new Set(allowed).size !== allowed.length ||
         allowed.some((id) => {
           const target = byId.get(id)
-          return !target || id === node.nodeId || !['capability', 'human-task'].includes(target.kind)
+          return !target || id === node.nodeId || (graph.inputProtocol === 'scoped-v2' ? target.toolOf !== node.nodeId : !['capability', 'human-task'].includes(target.kind))
         })
       )
         errors.push({
@@ -652,29 +750,24 @@ export function validateFlowGraphRuntime(graph: FlowGraph): FlowGraphError[] {
         message: `Review ${node.nodeId} requires modelDefinitionId`
       })
     const binding = deriveFlowReviewBindings(graph, node)
-    const incoming = graph.edges.filter((edge) => edge.to.nodeId === node.nodeId)
-    if (
-      !binding.responsibleNodeId ||
-      byId.get(binding.responsibleNodeId)?.kind !== 'agent' ||
-      !binding.subjectSources.length ||
-      binding.subjectSources.some(
-        (source) =>
-          !incoming.some(
-            (edge) =>
-              edge.from.nodeId === binding.responsibleNodeId &&
-              edge.from.portId === source.portId
-          )
-      ) ||
-      binding.gatedNodeIds.some(
-        (id) => !byId.has(id) || id === node.nodeId || id === binding.responsibleNodeId
-      ) ||
-      new Set(binding.gatedNodeIds).size !== binding.gatedNodeIds.length
-    )
+    const owner = binding.responsibleNodeId
+    const issue = reviewBindingIssue({
+      reviewNodeId: node.nodeId,
+      owner,
+      subjectSources: binding.subjectSources,
+      gatedNodeIds: binding.gatedNodeIds,
+      priorOwners: reviewOwners,
+      controls: byId,
+      subjectConnected: (source) => graph.edges.some((edge) =>
+        edge.from.nodeId === source.nodeId && edge.from.portId === source.portId && edge.to.nodeId === node.nodeId)
+    })
+    if (issue || !owner || byId.get(owner)?.kind !== 'agent')
       errors.push({
         code: 'FLOW_REVIEW_BINDING_REQUIRED',
         nodeId: node.nodeId,
-        message: `Review ${node.nodeId} requires an unambiguous responsible Agent, subject sources and valid gates`
+        message: `Review ${node.nodeId} requires one distinct responsible Agent, exact subject sources and valid gates`
       })
+    else reviewOwners.add(owner)
   }
   return errors
 }
@@ -694,7 +787,9 @@ export function validateFlowGraph(
   graph: FlowGraph,
   options: { catalog?: readonly CapabilityDescriptor[]; requireRuntime?: boolean } = {}
 ): FlowGraphValidation {
-  const errors: FlowGraphError[] = []
+  const errors: FlowGraphError[] = scopedGraphIssues(graph).map((issue) => ({ code: 'FLOW_SCOPED_INPUT_INVALID', ...issue }))
+  const catalog = options.catalog ?? buildCapabilityCatalog()
+  errors.push(...professionalGraphIssues(graph, catalog))
   // 原始 ID 唯一不代表有损 canvas 映射后仍唯一。保留既有映射以兼容已保存图，
   // 但节点之间及节点与派生协调器/状态机之间的冲突必须在编译前结构化拒绝。
   const canvasOwners = new Map<string, string>()
@@ -734,9 +829,9 @@ export function validateFlowGraph(
         message: 'Human, collaborative, and human-decided nodes must declare a human role'
       })
   }
-  const adj = adjacency(graph)
+  const topology = flowBusinessGraph(graph)
+  const adj = adjacency(topology)
   const nodeById = new Map(graph.nodes.map((node) => [node.nodeId, node]))
-  const catalog = options.catalog ?? buildCapabilityCatalog()
 
   if (graph.exits.includes(graph.entry))
     errors.push({ code: 'ENTRY_IS_EXIT', nodeId: graph.entry, message: 'Entry must not also be an exit' })
@@ -780,6 +875,15 @@ export function validateFlowGraph(
       })
       continue
     }
+    if (ref.kind === 'node' && isFlowLocalMediaNode(ref.id)) {
+      const issue = localMediaGraphInputIssue(graph, node, ref.id)
+      if (issue) errors.push({ code: 'PORT_CARDINALITY', nodeId: node.nodeId, message: issue })
+      if (node.professional && descriptor.outputs.some((port) => port.required &&
+          !node.professional?.outputs.some((output) => output.portId === port.portId &&
+            output.minCount === 1 && output.maxCount === 1)))
+        errors.push({ code: 'PROFESSIONAL_OUTPUT_PORT_INVALID', nodeId: node.nodeId,
+          message: 'Local media must accept all atomic output ports exactly once' })
+    }
     // NF-13.2：目录里的参与形态是下限，FlowGraph 只能更高。
     if (participationRank(node.participation) < participationRank(descriptor.participation))
       errors.push({
@@ -788,7 +892,7 @@ export function validateFlowGraph(
         message: `Capability ${descriptor.capabilityRef.id}@${descriptor.capabilityRef.version} requires at least ${descriptor.participation} participation (node declares ${node.participation})`
       })
     // BL-11 / G7：params 按载体类型的公开配置子集校验；节点流 params 暂不支持（不静默忽略）。
-    if (node.params) {
+    if (node.params || descriptor.requiresParams) {
       if (descriptor.capabilityRef.kind === 'composite') {
         errors.push({
           code: 'CAPABILITY_PARAMS_UNSUPPORTED',
@@ -797,13 +901,24 @@ export function validateFlowGraph(
         })
       } else {
         const carrierType = descriptor.carrier?.type ?? descriptor.capabilityRef.id
-        const params = validateNodeParams(carrierType, node.params, descriptor.carrier?.config)
+        const params = validateNodeParams(carrierType, node.params ?? {}, descriptor.carrier?.config)
         if (!params.ok)
           errors.push({
             code: params.code,
             nodeId: node.nodeId,
             message: `Capability ${descriptor.capabilityRef.id}@${descriptor.capabilityRef.version} params rejected: ${params.message}`
           })
+      }
+    }
+  }
+
+  if (graph.inputProtocol === 'scoped-v2') {
+    for (const node of graph.nodes) {
+      for (const observation of node.scopedInputs?.observations ?? []) {
+        const tool = nodeById.get(observation.toolNodeId)
+        if (!tool || !flowNodePorts(tool, catalog)?.outputs.some((port) => port.portId === observation.sourcePortId))
+          errors.push({ code: 'PORT_NOT_FOUND', nodeId: node.nodeId,
+            message: `Observation tool ${observation.toolNodeId} has no fixed output port ${observation.sourcePortId}` })
       }
     }
   }
@@ -831,6 +946,15 @@ export function validateFlowGraph(
     if (!sourcePorts || !targetPorts) continue
     const out = sourcePorts.outputs.find((port) => port.portId === edge.from.portId)
     const input = targetPorts.inputs.find((port) => port.portId === edge.to.portId)
+    const deliverable = source.professional?.outputs.find((output) => output.portId === edge.from.portId)
+    if (source.professional && !deliverable) {
+      errors.push({
+        code: 'PROFESSIONAL_OUTPUT_PORT_INVALID',
+        nodeId: source.nodeId,
+        message: `An edge cannot consume an undeclared professional output ${edge.from.portId}`
+      })
+      continue
+    }
     if (!out) {
       errors.push({
         code: 'PORT_NOT_FOUND',
@@ -858,7 +982,7 @@ export function validateFlowGraph(
       })
     if (
       !portPairCompatible(
-        { type: out.type as never, schema: out.schemaRef as never },
+        { type: (deliverable?.kind ?? out.type) as never, schema: (deliverable?.schemaRef ?? out.schemaRef) as never },
         { type: input.type as never, schema: input.schemaRef as never }
       )
     )
@@ -870,8 +994,8 @@ export function validateFlowGraph(
   }
 
   // BL-04：同源条件出边必须两两互斥；otherwise 至多一条且须有条件兄弟边。
-  for (const node of graph.nodes) {
-    const outgoing = graph.edges.filter((edge) => edge.from.nodeId === node.nodeId)
+  for (const node of topology.nodes) {
+    const outgoing = topology.edges.filter((edge) => edge.from.nodeId === node.nodeId)
     const conditional = outgoing.filter((edge) => (edge.condition?.length ?? 0) > 0)
     const otherwise = outgoing.filter((edge) => edge.otherwise)
     if (otherwise.length > 1)
@@ -893,7 +1017,7 @@ export function validateFlowGraph(
   }
 
   // 循环：v2 子图循环体（loop.body）以轮次作用域执行；v1 单节点循环不画回边。
-  const bodies = loopBodyInfo(graph)
+  const bodies = loopBodyInfo(topology)
   const v2Graph = bodies.size > 0
   for (const [carrierId, info] of bodies) {
     const carrier = nodeById.get(carrierId)
@@ -983,18 +1107,53 @@ export function validateFlowGraph(
 
   // 可达性：入口可达所有节点；每个出口可达。
   const fromEntry = reachable(adj, graph.entry)
-  for (const node of graph.nodes)
+  for (const node of topology.nodes)
     if (!fromEntry.has(node.nodeId))
       errors.push({ code: 'UNREACHABLE_NODE', nodeId: node.nodeId, message: `Node ${node.nodeId} is not reachable from entry` })
   for (const exit of graph.exits)
     if (!fromEntry.has(exit))
       errors.push({ code: 'EXIT_UNREACHABLE', nodeId: exit, message: `Exit ${exit} is not reachable from entry` })
 
-  // V11: a required source must precede its consumer on every path from entry.
+  // V11: path dominance is sufficient but not necessary at an explicit AND join.
+  // Prove prerequisites only inside the unconditional acyclic business subgraph.
+  // An all-join waits for *every* incoming edge to settle; a conditional/skippable
+  // route or loop cannot supply this proof. Keep legacy/any behavior unchanged.
+  const unconditionalPredecessors = new Map<string, Set<string>>()
+  if (graph.inputProtocol === 'scoped-v2' && !nodeById.get(graph.entry)?.loop &&
+      !bodyOwners.has(graph.entry) && !topology.edges.some((edge) => edge.to.nodeId === graph.entry)) {
+    unconditionalPredecessors.set(graph.entry, new Set())
+    for (let pass = 0; pass < topology.nodes.length; pass++) {
+      let changed = false
+      for (const node of topology.nodes) {
+        if (unconditionalPredecessors.has(node.nodeId) || node.loop || bodyOwners.has(node.nodeId)) continue
+        const incoming = topology.edges.filter((edge) => edge.to.nodeId === node.nodeId)
+        if (!incoming.length || (node.joinPolicy === 'any' && incoming.length > 1) ||
+            incoming.some((edge) => edge.otherwise || edge.condition?.length ||
+              !unconditionalPredecessors.has(edge.from.nodeId))) continue
+        const predecessors = new Set<string>()
+        for (const edge of incoming) {
+          predecessors.add(edge.from.nodeId)
+          for (const upstream of unconditionalPredecessors.get(edge.from.nodeId)!) predecessors.add(upstream)
+        }
+        unconditionalPredecessors.set(node.nodeId, predecessors)
+        changed = true
+      }
+      if (!changed) break
+    }
+  }
+  // The runtime still checks every required frozen value/version before execution.
   const reachableWithoutSource = new Map<string, Set<string>>()
-  for (const node of graph.nodes) {
+  for (const node of topology.nodes) {
     if (!fromEntry.has(node.nodeId)) continue
+    for (const selector of node.scopedInputs?.selectors ?? []) {
+      if (!reachable(adj, selector.sourceStageKey).has(node.nodeId))
+        errors.push({
+          code: 'REQUIRED_SELECTOR_UNREACHABLE', nodeId: node.nodeId,
+          message: `Scoped source ${selector.sourceStageKey} must be upstream of its owning stage, even for optional input`
+        })
+    }
     for (const selector of [
+      ...(node.scopedInputs?.selectors ?? []),
       ...(node.inputs?.selectors ?? []),
       ...(node.inputs?.summarySelector ? [node.inputs.summarySelector] : [])
     ]) {
@@ -1005,7 +1164,9 @@ export function validateFlowGraph(
         bypass = reachable(adj, graph.entry, source)
         reachableWithoutSource.set(source, bypass)
       }
-      if (source === node.nodeId || bypass.has(node.nodeId))
+      const guaranteedByAll = node.joinPolicy === 'all' &&
+        unconditionalPredecessors.get(node.nodeId)?.has(source)
+      if (source === node.nodeId || (bypass.has(node.nodeId) && !guaranteedByAll))
         errors.push({
           code: 'REQUIRED_SELECTOR_UNREACHABLE',
           nodeId: node.nodeId,
@@ -1015,7 +1176,7 @@ export function validateFlowGraph(
   }
 
   // V10：为基础执行以及所有声明的循环轮次预留步数。
-  const baseSteps = graph.nodes.filter((node) => isDispatchableFlowNodeKind(node.kind)).length
+  const baseSteps = topology.nodes.filter((node) => isDispatchableFlowNodeKind(node.kind)).length
   let loopSteps = 0
   for (const node of graph.nodes)
     if (node.loop)

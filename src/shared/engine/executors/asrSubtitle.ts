@@ -115,7 +115,7 @@ export async function asrSubtitleExecutor(ctx: NodeExecutionContext): Promise<No
     }
     const { subtitle, text, chunkCount, durationMs } = res.data
     ctx.updateMeta?.({
-      nodeExtra: JSON.stringify({ 'out-subtitle': subtitle })
+      nodeExtra: JSON.stringify({ 'out-subtitle': subtitle, asrRunId: ctx.runId })
     })
     ctx.updateResult(
       JSON.stringify({

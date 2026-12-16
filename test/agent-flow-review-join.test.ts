@@ -149,6 +149,69 @@ describe('independent review and rework joins', () => {
     }
   )
 
+  it('keeps collecting an independent sibling when a new rework needs reconciliation', async () => {
+    const f = fixture('human-wait')
+    const first = f.run.reviews![0]
+    const original = {
+      assetId: 'first-asset',
+      versionId: 'first-rejected-version',
+      sourceNodeId: 'first',
+      sourcePortId: 'out-text'
+    }
+    first.state = 'rejected'
+    first.round = 0
+    first.requestId = 'review-first-round-0'
+    delete first.reworkTaskId
+    first.decision = {
+      schemaVersion: 1,
+      reviewId: 'rejection-1',
+      cycleId: 'cycle-first',
+      reviewNodeId: first.nodeId,
+      reviewRevision: 0,
+      rulesVersion: 'rules',
+      subjects: [original],
+      passed: false,
+      feedback: 'repair first branch only',
+      evidenceScope: 'complete-text-json',
+      issues: []
+    }
+    Object.assign(f.run.children[0], {
+      taskId: 'first-initial',
+      state: 'completed',
+      outputs: [original]
+    })
+    f.run.stateConfig.transitions.push({ from: 'working', event: 'rework.created', to: 'working' })
+    f.store.save(f.run)
+    f.assignment.mockReturnValueOnce({
+      snapshot: { taskId: 'first-initial' },
+      state: 'completed',
+      outputRefs: [original]
+    })
+    f.prepareRework.mockReturnValue({ snapshot: { config: { interactionMode: 'autonomous' } } })
+    f.start.mockResolvedValue({ task: { state: 'waiting', waitKind: 'reconcile' }, refs: [] })
+
+    expect(await f.controller.step(f.run, new AbortController().signal)).toBe('again')
+    const saved = f.store.latest('p', 'main')!
+    expect(saved.reviews!.map((cycle) => cycle.state)).toEqual(['human-wait', 'ready'])
+    expect(saved.children.map((child) => child.state)).toEqual(['waiting', 'completed'])
+    expect(saved.children[0].outputs).toEqual([])
+    expect(saved.children[1].outputs).toEqual([f.output])
+    expect(saved.controlSteps).toBe(1)
+    expect(saved.decisions).toBe(1)
+    expect(f.prepareRework).toHaveBeenCalledTimes(1)
+    expect(f.start).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        nodeId: 'first',
+        requestId: saved.reviews![0].reworkTaskId,
+        expectedTaskId: saved.children[0].taskId
+      })
+    )
+    expect(f.publish).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ nodeId: 'second', taskId: 'second-rework' }),
+      expect.any(AbortSignal)
+    )
+  })
+
   it('returns waiting after examining all blocked siblings without publishing or starting tasks', async () => {
     const f = fixture('human-wait')
     f.assignment

@@ -34,6 +34,7 @@ import { canonicalFlowJson } from '../../shared/agent-flow/semantic-revision'
 import type { NodeShape } from '../../shared/engine/executor-types'
 import type { AgentModelPort } from './runtime'
 import type { ModelIdentity } from '../../shared/agent-flow/coordination'
+import { scopedReviewGrant } from './scoped-review'
 import { controlledReview } from './coordination-store'
 
 async function abortable<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
@@ -77,21 +78,25 @@ export class FlowReviewHost {
       throw new AgentRuntimeError('FLOW_PROJECT_INACTIVE', 'review')
     const binding = reviewBinding(file, input.nodeId)
     const reviewMode = binding.config.reviewMode ?? 'text-json'
+    const scoped = scopedReviewGrant(this.db, this.assets, file, input)
     const replay = this.store.forRequest(input.projectId, input.requestId)
     if (replay) {
-      if (replay.nodeId !== input.nodeId || replay.signature !== binding.signature)
+      if (replay.nodeId !== input.nodeId || replay.signature !== binding.signature ||
+          replay.scopedInputPlan?.hash !== scoped?.plan.hash ||
+          replay.requestBudgetBytes !== scoped?.requestBudgetBytes ||
+          (scoped && canonicalFlowJson(replay.decision.subjects) !== canonicalFlowJson([scoped.ref])))
         throw new AgentRuntimeError('FLOW_REVISION_CONFLICT', 'review')
       if (!assertReviewEvidenceForMode(this.db, input.projectId, reviewMode, replay.decision))
         throw new AgentRuntimeError('FLOW_REVIEW_NOT_READY', 'review')
       return replay.decision
     }
     const previous = this.store.latest(input.projectId, input.nodeId)
-    if (previous?.signature === binding.signature) {
+    if (!scoped && !previous?.scopedInputPlan && previous?.signature === binding.signature) {
       if (!assertReviewEvidenceForMode(this.db, input.projectId, reviewMode, previous.decision))
         throw new AgentRuntimeError('FLOW_REVIEW_NOT_READY', 'review')
       return previous.decision
     }
-    const rejected = this.store.rejectedRounds(input.projectId, input.nodeId, binding.cycleId)
+    const rejected = scoped?.round ?? this.store.rejectedRounds(input.projectId, input.nodeId, binding.cycleId)
     if (rejected > binding.config.maxReworks)
       throw new AgentRuntimeError('FLOW_REVIEW_BUDGET_EXHAUSTED', 'review')
     const occupied = !!this.db
@@ -113,7 +118,7 @@ export class FlowReviewHost {
     )
       throw new AgentRuntimeError('AGENT_CANCELLED', 'review')
     if (
-      previous?.cycleId === binding.cycleId &&
+      !scoped && previous?.cycleId === binding.cycleId &&
       !previous.decision.passed &&
       binding.config.rejectPolicy === 'stop'
     )
@@ -129,7 +134,7 @@ export class FlowReviewHost {
           store: Record<string, NodeShape & { meta?: Record<string, unknown> }>
         }
       ).store
-      const refs = binding.config.subjectSources.map((source, i) => {
+      const refs = scoped ? [scoped.ref] : binding.config.subjectSources.map((source, i) => {
         const pinned = snapshot[source.nodeId]?.meta?.flowAssetRef
         if (typeof pinned === 'string') {
           const ref = AgentFlowAssetRefSchema.parse(JSON.parse(pinned))
@@ -203,7 +208,7 @@ export class FlowReviewHost {
             : v.value
         )
       if (
-        Buffer.byteLength(JSON.stringify({ criteria: binding.shape.props.text, subjects })) > 131072
+        !scoped && Buffer.byteLength(JSON.stringify({ criteria: binding.shape.props.text, subjects })) > 131072
       )
         throw new AgentRuntimeError('AGENT_CONTEXT_TOO_LARGE', 'review')
       const videoSamples =
@@ -250,12 +255,22 @@ export class FlowReviewHost {
         controller.signal
       )
       if (!model.review) throw new AgentRuntimeError('AGENT_MODEL_TOOL_UNVERIFIED', 'review')
+      const verifyGrant = (): void => {
+        if (!scoped) return
+        const current = this.open(input.projectId)
+        if (!current || !this.isActive(input.projectId) ||
+            reviewBinding(current, input.nodeId).signature !== binding.signature ||
+            scopedReviewGrant(this.db, this.assets, current, input)?.plan.hash !== scoped.plan.hash)
+          throw new AgentRuntimeError('FLOW_REVISION_CONFLICT', 'review')
+      }
+      verifyGrant()
       const verdict = ReviewModelVerdictSchema.parse(
         await abortable(
           model.review(
             {
               criteria: binding.shape.props.text,
               subjects,
+              ...(scoped ? { scopedRequestBudgetBytes: scoped.requestBudgetBytes } : {}),
               ...(videoSamples ? { videoSamples } : {}),
               ...(imageInput ? { imageInput } : {}),
               ...(audioInput ? { audioInput } : {}),
@@ -278,6 +293,7 @@ export class FlowReviewHost {
         reviewBinding(current, input.nodeId).signature !== binding.signature
       )
         throw new AgentRuntimeError('FLOW_REVISION_CONFLICT', 'review')
+      verifyGrant()
       if (verdict.issues.some((issue) => !refs[issue.subjectIndex]))
         throw new AgentRuntimeError('AGENT_MODEL_ACTION_INVALID', 'review')
       const decision = ReviewDecisionSchema.parse({
@@ -319,6 +335,7 @@ export class FlowReviewHost {
         cycleId: binding.cycleId,
         round: rejected + 1,
         signature: binding.signature,
+        ...(scoped ? { scopedInputPlan: scoped.plan, requestBudgetBytes: scoped.requestBudgetBytes } : {}),
         decision
       })
       return decision

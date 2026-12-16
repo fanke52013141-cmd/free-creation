@@ -54,6 +54,23 @@ function context() {
   return { ctx, signal, shape, updateResult, updateMeta, runFlowAgent, stopFlowAgent, task }
 }
 describe('Agent shares the registered node executor', () => {
+  it('D2: historical replies never overwrite the current task or output', async () => {
+    const f = context()
+    f.shape.meta = { agentTask: JSON.stringify({ ...f.task, state: 'completed', taskId: 'current' }) }
+    f.runFlowAgent.mockResolvedValueOnce({
+      ok: true,
+      data: {
+        historicalReplay: true,
+        task: { ...f.task, taskId: 'old', state: 'completed', waitKind: null },
+        outputs: { 'out-text': { kind: 'text', text: 'historical' } },
+        refs: []
+      }
+    })
+    expect((await agentExecutor(f.ctx)).status).toBe('skipped')
+    expect(f.updateResult).not.toHaveBeenCalled()
+    expect(f.updateMeta).not.toHaveBeenCalled()
+  })
+
   it('uses a fact-only reconcile for blocked and uncertain waits, with restoration only on an explicit action', async () => {
     for (const [state, waitKind, recoveryAction, expected] of [
       ['blocked', null, undefined, 'reconcile'],
@@ -135,4 +152,25 @@ describe('Agent shares the registered node executor', () => {
     expect(await agentExecutor(f.ctx)).toMatchObject({ status: 'failed', diagnosticPhase: 'input' })
     expect(f.runFlowAgent).not.toHaveBeenCalled()
   })
+  it('explicit decision resume cannot turn into a new start if waiting metadata changed', async () => {
+    for (const task of [undefined, { taskId: 'other', waitRevision: 1, state: 'waiting' },
+      { taskId: 'task', waitRevision: 2, state: 'waiting' }, { taskId: 'task', waitRevision: 1, state: 'completed' }]) {
+      const f = context()
+      if (task) f.shape.meta = { agentTask: JSON.stringify(task) }
+      f.ctx.expectedAgentResume = { taskId: 'task', waitRevision: 1 }
+      expect(await agentExecutor(f.ctx)).toMatchObject({ status: 'failed', diagnosticPhase: 'input' })
+      expect(f.runFlowAgent).not.toHaveBeenCalled()
+      expect(f.updateResult).not.toHaveBeenCalled()
+    }
+  })
+  it('explicit decision resume pins exact task and revision even if workflow shares the old run ID', async () => {
+    const f = context()
+    f.ctx.runId = f.task.taskId
+    f.shape.meta = { agentTask: JSON.stringify(f.task) }
+    f.ctx.expectedAgentResume = { taskId: f.task.taskId, waitRevision: f.task.waitRevision }
+    await agentExecutor(f.ctx)
+    expect(f.runFlowAgent.mock.calls[0][0]).toMatchObject({ action: 'continue',
+      expectedTaskId: f.task.taskId, expectedWaitRevision: f.task.waitRevision })
+  })
+
 })

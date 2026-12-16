@@ -6,6 +6,7 @@ import {
 } from './video-review'
 import type Database from 'better-sqlite3'
 import { createHash } from 'node:crypto'
+import type { HostedEffectiveInputPlanReceipt } from '../../shared/agent-flow/host-effective-input-contract'
 import type { ProjectFile } from '../../shared/types'
 import type { NodeShape } from '../../shared/engine/executor-types'
 import {
@@ -27,6 +28,8 @@ export interface ReviewRecord {
   cycleId: string
   round: number
   decision: ReviewDecision
+  scopedInputPlan?: HostedEffectiveInputPlanReceipt
+  requestBudgetBytes?: number
 }
 export function reviewBinding(
   file: ProjectFile,

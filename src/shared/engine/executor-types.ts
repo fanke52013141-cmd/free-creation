@@ -71,6 +71,8 @@ export interface NodeMetaPatch {
   humanTask?: string
   /** C4：人工任务待应用结果提交；执行器消费后写空串清除（tldraw meta 浅合并，删键不生效）。 */
   humanTaskPending?: string
+  humanTaskDraft?: string
+  humanTaskView?: string
   /** 节点流实例的真实子运行 ID，供运行步骤台账查询。 */
   compositeRunId?: string
   /** 本次节点流部分完成的安全诊断，只存代码和定位。 */
@@ -159,6 +161,8 @@ export interface NodeExecutionContext {
   iteration?: import('../contracts').IterationIdentity
   /** Desktop form submission scoped to the observed coordinator wait. */
   contextMaterial?: { taskId: string; waitRevision: number; text: string }
+  /** Explicit resume from a verified pending human decision; never fall back to a new start. */
+  expectedAgentResume?: { taskId: string; waitRevision: number }
   node: CanvasNode
   shape: NodeShape
   inputs: ContractInputMap
@@ -169,6 +173,9 @@ export interface NodeExecutionContext {
   /** Admitted command identity; media submissions bind to this persisted lease. */
   flowCommand?: import('../agent-flow/commands').CommandLease
   humanTaskScope?: string
+  /** Present only for an admitted controlled command, never from a caller preference. */
+  humanTaskCommand?: import('../agent-flow/commands').NodeExecuteCommand & { effectiveInputPlanHash?: string }
+  humanTaskInputManifest?: import('../agent-flow/stage-contracts').ContextManifest
   /** AF-03：执行信封（阶段目标/方法/人工意见/返工反馈）；内容执行器显式消费，不入日志。 */
   executionEnvelope?: import('../agent-flow/execution-envelope').ExecutionEnvelope
   providers: ProviderSummary[]

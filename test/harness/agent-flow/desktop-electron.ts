@@ -1,3 +1,4 @@
+import { verifyMandatoryHumanGate } from './mandatory-human-gate-acceptance'
 import { deriveFlowPhaseStateMachine } from '../../../src/shared/agent-flow/flow-graph-compiler'
 import { IPC } from '../../../src/shared/contracts'
 import {
@@ -85,6 +86,7 @@ const humanTaskGraph = process.argv.includes('--human-task-graph')
 const parallelGraph = process.argv.includes('--parallel-graph')
 const reviewGraph = process.argv.includes('--review-graph')
 const collabGraph = process.argv.includes('--collab-graph')
+const mandatoryHumanGate = process.argv.includes('--mandatory-human-gate')
 const endToEndGraph = process.argv.includes('--end-to-end-graph')
 const mediaReviewGraph = process.argv.includes('--media-review-graph')
 const flowOverviewVisual = process.argv.includes('--flow-overview-visual')
@@ -112,6 +114,7 @@ if (
   resolve(directory, '..') !== resolve(tmpdir()) ||
   !basename(directory).startsWith('canvas-flow-agent-') ||
   !['execute', 'reopen'].includes(phase ?? '') ||
+  (mandatoryHumanGate && (!collabGraph || phase !== 'execute' || real)) ||
   (parallelMediaForcedExit && (!parallelMedia || parallelReview || phase !== 'execute' || real)) ||
   (agentHum07Pause && (!coordination || recovery || collaboration || builder || review || rework || video || videoReview || mediaReview || parallelMedia || parallelReview || real || agentRun06Fault)) ||
   (agentResidency &&
@@ -419,6 +422,9 @@ if (
         }
       })
       const active = window
+      // A hidden window may capture the previous compositor frame, even after the
+      // DOM has changed. Keep this isolated visual fixture painting without focus.
+      if (flowOverviewVisual) active.showInactive()
       registerGatewayIpc(active)
       registerFlowAssetsIpc(() => active)
       registerFlowCommandsIpc(
@@ -2519,7 +2525,8 @@ if (
           if(root?.state!=='waiting')throw new Error('HT_ROOT_NOT_WAITING');
           const htShape=editor.getShape('shape:ht-task');
           const instance=JSON.parse(String(htShape.meta.humanTask||'{"revision":1}'));
-          editor.updateShape({id:'shape:ht-task',type:'node-card',meta:{humanTaskPending:JSON.stringify({submissionId:'ht-submission-1',expectedRevision:instance.revision,value:{kind:'text',text:'人工交付结果'}})}});
+          if(!instance.binding||instance.binding.runId!==root.taskId)throw new Error('HT_WAIT_NOT_BOUND');
+          editor.updateShape({id:'shape:ht-task',type:'node-card',meta:{humanTaskPending:JSON.stringify({submissionId:'ht-submission-1',expectedRevision:instance.revision,binding:instance.binding,value:{kind:'text',text:'人工交付结果'}})}});
           await ensureCanvasSaved();await delay();
           let resumeButton;for(let i=0;i<40;i++){resumeButton=[...document.querySelectorAll('[data-node-id="shape:ht-root"] button')].find(b=>b.textContent.trim()==='确认并继续');if(resumeButton)break;await delay();}
           if(!resumeButton)throw new Error('HT_RESUME_BUTTON_MISSING');resumeButton.click();
@@ -2610,6 +2617,8 @@ if (
           if(!secondChild||secondChild.state!=='completed')throw new Error('RV_SECOND_NOT_COMPLETED');
           return {status:'pass',projectId,rootTaskId:root.taskId,reviewPassed:decision.passed,reviewRevision:decision.reviewRevision,checks:['graph review gate blocks downstream until review passes','reject triggers bounded rework of responsible agent','rework output passes review and downstream proceeds','coordinator completes with reviewed final output']};
         })()`)
+      } else if (mandatoryHumanGate) {
+        report = await verifyMandatoryHumanGate(active, projectId)
       } else if (collabGraph) {
         report = await active.webContents.executeJavaScript(`(async()=>{
           const projectId=${JSON.stringify(projectId)};
@@ -2827,15 +2836,26 @@ if (
           submit().click();
           let waiting=null;for(let i=0;i<300;i++){const t=await inspectNode('shape:e2-org');if(t?.state==='waiting'){waiting=t;break;}if(t&&['blocked','failed'].includes(t.state))throw new Error(t.code||'FOV_FAILED');await delay();}
           if(!waiting)throw new Error('FOV_CONTEXT_SUBMISSION_DID_NOT_DISPATCH');
-          let rendered=false;for(let i=0;i<200;i++){const el=document.querySelector('.flow-overview .fo-step');if(el&&document.querySelectorAll('.flow-overview .fo-step').length>=4){rendered=true;break;}await delay();}
+          let rendered=false;for(let i=0;i<200;i++){
+            const el=document.querySelector('.flow-overview .fo-step.is-waiting-human');
+            if(el&&document.querySelectorAll('.flow-overview .fo-step').length>=4&&
+              el.querySelector('.fo-state')?.textContent.includes('等待人工') &&
+              el.closest('.fo-board-column')?.querySelector('.fo-now-title')?.textContent.includes('协作整理 Agent')){rendered=true;break;}
+            await delay();
+          }
           if(!rendered)throw new Error('FOV_PANEL_RENDER_TIMEOUT');
           await delay();
           return {status:'pass',projectId,steps:document.querySelectorAll('.flow-overview .fo-step').length,now:document.querySelector('.fo-now-title')?.textContent||'',checks:['flow overview panel renders live graph steps','waiting-human NOW banner visible'],contextForm:{rendered:true,emptyDisabled:true,nonemptyEnabled:true,dispatched:true}};
         })()`)
-        await active.webContents.executeJavaScript('new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done)))')
-        active.webContents.invalidate()
-        await new Promise((done) => setTimeout(done, 400))
-        writeFileSync(join(directory, 'flow-overview.png'), (await active.webContents.capturePage()).toPNG())
+        const captureOverview = async (name: string): Promise<void> => {
+          await active.webContents.executeJavaScript(
+            'new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done)))'
+          )
+          const image = await active.webContents.capturePage()
+          if (image.isEmpty()) throw new Error('FOV_SCREENSHOT_EMPTY')
+          writeFileSync(join(directory, name), image.toPNG())
+        }
+        await captureOverview('flow-overview.png')
         // Exercise the presentation of rare routing and execution states through the real overview IPC.
         // The live waiting screenshot above remains the end-to-end run evidence.
         const database = getDb()
@@ -2857,26 +2877,88 @@ if (
         const reviewStates: Record<string, string> = {
           'review-pending': 'pending', 'review-passed': 'passed', rejected: 'rejected'
         }
-        fixture.config.graph.nodes = states.map((state) => ({
-          nodeId: 'shape:status-' + state,
-          title: state,
-          kind: reviewStates[state] ? 'review' : state === 'waiting-human' ? 'human-task' : 'agent',
-          participation: state === 'waiting-human' ? 'human' : 'autonomous'
-        }))
-        fixture.config.graph.edges = [{ from: { nodeId: 'shape:status-rejected' }, to: { nodeId: 'shape:status-gated' } }]
+        const { overviewOwnedWait } = await import('./overview-owned-wait')
+        const writer = overviewOwnedWait(
+          stored.task_id,
+          'shape:status-waiting-human',
+          'writer',
+          'Writer'
+        )
+        const reviewer = overviewOwnedWait(
+          stored.task_id,
+          'shape:inbox-reviewer',
+          'reviewer',
+          'Reviewer'
+        )
+        const { DEFAULT_AGENT_NODE_CONFIG } =
+          await import('../../../src/shared/agent-flow/node-contracts')
+        const stalled = {
+          ...fixture,
+          nodeId: 'shape:inbox-stalled-root',
+          taskId: 'fixture-stalled-run',
+          stateNodeId: 'shape:inbox-stalled-state',
+          state: 'blocked',
+          code: 'FLOW_STALLED',
+          children: [],
+          reviews: [],
+          config: { ...DEFAULT_AGENT_NODE_CONFIG, role: 'coordinator' }
+        }
+        fixture.config.graph.roles = [writer.role, reviewer.role]
+        fixture.config.graph.nodes = states.map((state) =>
+          state === 'waiting-human'
+            ? writer.node
+            : {
+                nodeId: 'shape:status-' + state,
+                title: state,
+                kind: reviewStates[state] ? 'review' : 'agent',
+                participation: 'autonomous'
+              }
+        )
+        fixture.config.graph.edges = [
+          { from: { nodeId: 'shape:status-rejected' }, to: { nodeId: 'shape:status-gated' } }
+        ]
         fixture.reviews = Object.entries(reviewStates).map(([state, value]) => ({
-          nodeId: 'shape:status-' + state, state: value, round: 1
+          nodeId: 'shape:status-' + state,
+          state: value,
+          round: 1
         }))
-        fixture.children = states.filter((state) =>
-          ['completed', 'running', 'blocked', 'failed', 'cancelled'].includes(state) || state.startsWith('waiting-')
-        ).map((state) => ({
-          nodeId: 'shape:status-' + state, taskId: 'fixture-' + state,
-          state: state.startsWith('waiting-') ? 'waiting' : state, goal: state, outputs: []
-        }))
+        fixture.children = states
+          .filter(
+            (state) =>
+              ['completed', 'running', 'blocked', 'failed', 'cancelled'].includes(state) ||
+              state.startsWith('waiting-')
+          )
+          .map((state) =>
+            state === 'waiting-human'
+              ? writer.child
+              : {
+                  nodeId: 'shape:status-' + state,
+                  taskId: 'fixture-' + state,
+                  state: state.startsWith('waiting-') ? 'waiting' : state,
+                  goal: state,
+                  outputs: []
+                }
+          )
+        // Commit the renderer's snapshot and the host's matching owner. An unbound pending
+        // card is correctly shown as waiting-host and must never count as a human assignment.
+        await active.webContents.executeJavaScript(`(async()=>{${common}
+          editor.createShape({id:${JSON.stringify(stalled.nodeId)},type:'node-card',x:2200,y:100,props:{
+            nodeType:'agent',title:'Stalled flow',config:${JSON.stringify(JSON.stringify(stalled.config))}
+          }});
+          const cards=${JSON.stringify([writer.card, reviewer.card])};
+          cards.forEach((card,i)=>editor.createShape({...card,x:1800,y:100+400*i}));
+          await ensureCanvasSaved();
+        })()`)
         fixture.skippedNodeIds = ['shape:status-skipped']
         fixture.stalledNodeIds = ['shape:status-stalled']
         fixture.reworkHistory = [{ nodeId: 'shape:status-stale' }]
         database.transaction(() => {
+          for (const wait of [writer, reviewer])
+            database
+              .prepare(
+                'INSERT INTO flow_coordination_scope (project_id,node_id,task_id) VALUES (?,?,?)'
+              )
+              .run(projectId, wait.node.nodeId, stored.task_id)
           database.prepare('UPDATE flow_coordination_runs SET body_json=? WHERE project_id=? AND task_id=?')
             .run(JSON.stringify(fixture), projectId, stored.task_id)
           database.prepare("UPDATE flow_agent_tasks SET agent_node_id=?, task_id=?, wait_kind='reconcile' WHERE project_id=? AND agent_node_id=?")
@@ -2910,26 +2992,28 @@ if (
         const files: string[] = []
         for (const state of states) {
           const name = 'flow-overview-state-' + state + '.png'
-          await active.webContents.executeJavaScript(`(async()=>{
-            const row=document.querySelector('.fo-step.is-'+${JSON.stringify(state)});
-            row.scrollIntoView({block:'center'});
-            await new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(done)));
-          })()`)
-          writeFileSync(join(directory, name), (await active.webContents.capturePage()).toPNG())
+          await active.webContents.executeJavaScript(
+            `document.querySelector('.fo-step.is-'+${JSON.stringify(state)}).scrollIntoView({block:'center'})`
+          )
+          await captureOverview(name)
           files.push(name)
         }
-        fixture.state = 'blocked'
-        fixture.code = 'FLOW_STALLED'
-        fixture.config.graph.roles = [{ roleId: 'writer', name: 'Writer' }, { roleId: 'reviewer', name: 'Reviewer' }]
-        for (const role of fixture.config.graph.roles) {
-          const nodeId = 'shape:inbox-' + role.roleId
-          fixture.config.graph.nodes.push({
-            nodeId, title: role.name + ' task', kind: 'human-task', participation: 'human', humanRole: role.roleId
-          })
-          fixture.children.push({ nodeId, taskId: nodeId, state: 'waiting', goal: role.name, outputs: [] })
-        }
-        database.prepare('UPDATE flow_coordination_runs SET body_json=? WHERE project_id=? AND task_id=?')
-          .run(JSON.stringify(fixture), projectId, stored.task_id)
+        // A blocked run contributes a pinned alert, never live role assignments. Keep the
+        // two owned human waits on the active run, with a second independently stalled flow.
+        fixture.config.graph.nodes.push(reviewer.node)
+        fixture.children.push(reviewer.child)
+        database.transaction(() => {
+          database
+            .prepare(
+              'UPDATE flow_coordination_runs SET body_json=? WHERE project_id=? AND task_id=?'
+            )
+            .run(JSON.stringify(fixture), projectId, stored.task_id)
+          database
+            .prepare(
+              'INSERT INTO flow_coordination_runs (project_id,node_id,task_id,body_json) VALUES (?,?,?,?)'
+            )
+            .run(projectId, stalled.nodeId, stalled.taskId, JSON.stringify(stalled))
+        })()
         const inbox = await active.webContents.executeJavaScript(`(async()=>{
           document.querySelector('[aria-label="打开待你处理收件箱"]').click();
           const waitForInbox = async (read, code) => {
@@ -2958,11 +3042,12 @@ if (
             ()=>roleFilter.textContent.trim()==='Writer'&&hasRole('Writer')&&!hasRole('Reviewer'),
             'FOV_INBOX_ROLE_FILTER'
           );
+          await waitForInbox(()=>!document.querySelector('.app-select-content[role="listbox"]'),'FOV_INBOX_ROLE_FILTER_NOT_CLOSED');
           if(!getAlert()||panel.firstElementChild!==getAlert())throw new Error('FOV_INBOX_ALERT_ORDER');
           return { pinned: true, filteredRole: 'writer' };
         })()`)
         const inboxScreenshot = 'flow-inbox-stalled.png'
-        writeFileSync(join(directory, inboxScreenshot), (await active.webContents.capturePage()).toPNG())
+        await captureOverview(inboxScreenshot)
         files.push(inboxScreenshot)
         report = { ...(report as object), fixtureStates: displayed, stateScreenshots: files, inbox }
       } else if (coordination) {
@@ -3039,11 +3124,13 @@ if (
               let resumeButton,waitingStop;
               for(let i=0;i<40;i++){const waitingControls=controls();resumeButton=waitingControls.find(button=>button.dataset.agentAction==='primary'&&!button.disabled&&button.textContent.trim()==='继续执行');waitingStop=waitingControls.find(button=>button.dataset.agentAction==='stop'&&!button.disabled&&button.textContent.trim()==='停止任务');if(resumeButton&&waitingStop)break;await delay();}
               if(!resumeButton||!waitingStop||resumeButton===waitingStop)throw new Error('HUM07_PAUSED_CONTROLS_NOT_DISTINCT');
+              // React reuses the primary control for Stop while running. Capture its visible label before clicking.
+              const resumeLabel=resumeButton.textContent.trim(),stopLabel=waitingStop.textContent.trim();
               resumeButton.click();
               let resumed=false;
               for(let i=0;i<1800;i++){const current=await inspectNode('shape:c3-agent');if(current?.state==='waiting'&&current.waitRevision>paused.waitRevision){resumed=true;break;}if(current&&['blocked','failed','cancelled'].includes(current.state))throw new Error(current.code||'HUM07_CONTINUE_FAILED');await delay();}
               if(!resumed)throw new Error('HUM07_CONTINUE_DID_NOT_ADVANCE');
-              pauseStopAudit={pauseHeldDispatch:true,controlsDistinct:true,continuedAfterPause:true,pauseDecisionCount:paused.decisions,childrenBeforeContinue:paused.children.length,resumeButton:resumeButton.textContent.trim(),stopButton:waitingStop.textContent.trim()};
+              pauseStopAudit={pauseHeldDispatch:true,controlsDistinct:true,continuedAfterPause:true,pauseDecisionCount:paused.decisions,childrenBeforeContinue:paused.children.length,resumeButton:resumeLabel,stopButton:stopLabel};
             }
             const root=await until('shape:c3-agent','waiting');
             if(root.children?.length!==2||root.children[0].state!=='completed'||root.children[1].state!=='waiting')throw new Error('C33_CHILD_FACTS_INVALID');
@@ -3075,22 +3162,56 @@ if (
           const child=await until('shape:c3-second','waiting');
           const {useNodePanelStore}=await import('/src/stores/nodePanel.ts');useNodePanelStore.getState().open('contract','shape:c3-second','collaboration');
           for(let i=0;!document.querySelector('[aria-label="选择交付版本"]');i++){if(i>100)throw new Error('C33_SELECTION_PANEL');await delay();}
-          const get=async()=>value(await window.api.flowAgentCollaboration({projectId,nodeId:'shape:c3-second'}));const candidates=(await get()).candidates;
-          const select=document.querySelector('[aria-label="选择交付版本"]');select.dispatchEvent(new KeyboardEvent("keydown",{key:"ArrowDown",bubbles:true}));for(let i=0;!document.querySelector('[role="option"]');i++){if(i>100)throw new Error("C33_SELECT_OPEN");await delay();}const option=[...document.querySelectorAll('[role="option"]')].find(el=>el.textContent.includes("候选 "+candidates.length));if(!option)throw new Error('C33_VERSION_OPTION');option.click();await delay();
-          [...document.querySelectorAll('.agent-collaboration button')].find(b=>b.textContent.trim()==='提交意见与选择').click();
-          for(let i=0;(await get()).revision<1;i++){if(i>100)throw new Error('C33_SELECTION_SAVE');await delay();}useNodePanelStore.getState().close();await ensureCanvasSaved();
-          // A controlled specialist's footer opens the studio; explicit resume uses its title action.
-          const runSecond=document.querySelector('[data-node-id="shape:c3-second"] .node-run-btn[aria-label="运行节点"]');
-          if(!runSecond||runSecond.disabled)throw new Error('C33_CHILD_RUN_UNAVAILABLE');
-          runSecond.click();await until('shape:c3-second','completed');for(let i=0;editor.getShape('shape:c3-second').props.exec==='running';i++){if(i>100)throw new Error('C33_CHILD_SAVE');await delay();}await ensureCanvasSaved();
-          clickNode('shape:c3-agent');const done=await until('shape:c3-agent','completed');for(let i=0;editor.getShape('shape:c3-agent').props.exec==='running';i++){if(i>100)throw new Error('C33_ROOT_SAVE');await delay();}await ensureCanvasSaved();
+          // An assigned specialist is resumed by its owning coordinator, not the child title action.
+          // Exercise actual preview, adoption and explicit resume after a process restart.
+          const get=async()=>value(await window.api.flowAgentCollaboration({projectId,nodeId:'shape:c3-second'}));
+          const before=await get(),gate=before.task.humanGate;
+          if(!gate||gate.taskId!==child.taskId||gate.waitRevision!==child.waitRevision||gate.purpose!=='adoption'||before.task.humanDecisionPending)throw new Error('C33_GATE_NOT_CURRENT');
+          const candidates=[...new Map(before.candidates.map(ref=>[ref.versionId,ref])).values()];
+          const chosen=candidates.at(-1);
+          if(!chosen)throw new Error('C33_CANDIDATE_MISSING');
+          const panelButton=label=>[...document.querySelectorAll('.agent-collaboration button')].find(b=>b.textContent.trim()===label);
+          const readyButton=async(label,code)=>{
+            for(let i=0;i<100;i++){
+              const button=panelButton(label);
+              if(button&&!button.disabled)return button;
+              if(document.querySelector('.agent-collaboration [role="alert"]'))throw new Error(code+'_ALERT');
+              await delay();
+            }
+            throw new Error(code);
+          };
+          const select=document.querySelector('[aria-label="选择交付版本"]');
+          select.dispatchEvent(new KeyboardEvent("keydown",{key:"ArrowDown",bubbles:true}));
+          for(let i=0;!document.querySelector('[role="option"]');i++){if(i>100)throw new Error('C33_SELECT_OPEN');await delay();}
+          const option=[...document.querySelectorAll('[role="option"]')].find(el=>el.textContent.includes('候选 '+candidates.length+' ·'));
+          if(!option)throw new Error('C33_VERSION_OPTION');
+          option.click();
+          const preview=await readyButton('查看所选版本','C33_PREVIEW_UNAVAILABLE');
+          if(!panelButton('确认采用并交付')?.disabled)throw new Error('C33_UNPREVIEWED_APPROVAL');
+          preview.click();
+          const approve=await readyButton('确认采用并交付','C33_APPROVAL_UNAVAILABLE');
+          if(![...document.querySelectorAll('.agent-collaboration pre:not(.agent-flow-output)')].some(el=>el.textContent==='private-c3-material'))throw new Error('C33_PREVIEW_MISMATCH');
+          approve.click();
+          const resume=await readyButton('继续所属流程','C33_OWNER_RESUME_UNAVAILABLE');
+          const submitted=await get(),pending=submitted.task.humanDecisionPending;
+          if(submitted.revision!==before.revision+1||pending?.state!=='pending-resume'||pending.action!=='approve'||pending.gateId!==gate.gateId||pending.taskId!==child.taskId||pending.waitRevision!==child.waitRevision||pending.coordinatorNodeId!=='shape:c3-agent'||pending.coordinatorTaskId!==root.taskId)throw new Error('C33_SELECTION_SAVE');
+          const held=await inspectNode('shape:c3-agent');
+          if(held.state!=='waiting'||held.taskId!==root.taskId||held.waitRevision!==root.waitRevision)throw new Error('C33_AUTO_RESUME');
+          resume.click();
+          const done=await until('shape:c3-agent','completed');
+          const delivered=await until('shape:c3-second','completed');
+          if(done.taskId!==root.taskId||delivered.taskId!==child.taskId||delivered.decisions!==child.decisions||delivered.tools!==child.tools)throw new Error('C33_TASK_REPLAY');
+          const adopted=await get();
+          if(adopted.task.humanDecisionPending||adopted.candidates.length!==1||!['versionId','assetId','sourceNodeId','sourcePortId'].every(k=>adopted.candidates[0][k]===chosen[k]))throw new Error('C33_SELECTED_VERSION_NOT_DELIVERED');
+          for(const id of ['shape:c3-second','shape:c3-agent'])for(let i=0;editor.getShape(id).props.exec==='running';i++){if(i>100)throw new Error('C33_COMPLETION_SAVE');await delay();}
+          useNodePanelStore.getState().close();await ensureCanvasSaved();
           for(const id of ['shape:c3-p1','shape:c3-p2'])if(editor.getShape(id).meta.nodeRunHistory?.length!==2)throw new Error('C33_REPLAY');
           if((await inspectNode('shape:c3-state')).phase!=='completed')throw new Error('C33_STATE_NOT_COMPLETED');
           const outputs=(await import('/src/nodes/nodeValues.ts')).projectNodeOutputs(editor.getShape('shape:c3-agent'));if(outputs['out-text']?.text!=='private-c3-material')throw new Error('C33_FORMAL_OUTPUT');
           const saved=value(await window.api.openProject(projectId));const version=value(await window.api.submitFlowAsset({projectId,nodeId:'shape:c3-agent',portId:'out-text',submissionId:'c33-final-publish',expectedGraphVersion:saved.meta.graphVersion,traceId:'c33-publish',spanId:'c33-span'}));if(version.value.text!=='private-c3-material')throw new Error('C33_OUTPUT_INVALID');
           let stopTaskId=null,stopTaskState=null,stopChildTaskExists=false,stopProcessorRuns=0;
           if(${JSON.stringify(agentHum07Pause)}){const stopped=await inspectNode('shape:hum07-stop-root'),childReply=await window.api.inspectFlowAgent({projectId,nodeId:'shape:hum07-stop-child'});if(!childReply.ok&&childReply.error.code!=='AGENT_TASK_NOT_FOUND')throw new Error('HUM07_STOP_CHILD_INSPECTION_FAILED_ON_REOPEN');const child=childReply.ok?childReply.data:null;stopTaskId=stopped?.taskId||null;stopTaskState=stopped?.state||null;stopChildTaskExists=!!child;stopProcessorRuns=editor.getShape('shape:hum07-stop-processor').meta.nodeRunHistory?.length||0;if(stopTaskId!==${JSON.stringify(null)}&&stopTaskState!=='cancelled')throw new Error('HUM07_STOP_TERMINAL_CHANGED_ON_REOPEN');if(stopChildTaskExists||stopProcessorRuns!==0)throw new Error('HUM07_STOP_SIDE_EFFECT_AFTER_REOPEN');}
-          return {taskId:done.taskId,stopTaskId,stopTaskState,stopChildTaskExists,stopProcessorRuns,checks:['new process specialist selection and explicit continue','main observes child completion','no tool or specialist replay','authoritative state completed','formal main output','verified Agent publication',...(stopTaskId?['stopped coordinator remains cancelled after reopen','stopped child is absent and processor has no run']:[])]};
+          return {taskId:done.taskId,stopTaskId,stopTaskState,stopChildTaskExists,stopProcessorRuns,checks:['reopened specialist requires candidate preview before approval','adoption bound to child gate and owner, then explicit coordinator resume','exact selected immutable version delivered','main observes child completion','no tool or specialist replay','authoritative state completed','formal main output','verified Agent publication',...(stopTaskId?['stopped coordinator remains cancelled after reopen','stopped child is absent and processor has no run']:[])]};
         })()`)
         if (recovery && phase === 'reopen') {
           const originalSave = dialog.showSaveDialog,
@@ -3218,7 +3339,11 @@ if (
             const until=async(test,code)=>{for(let i=0;!test();i++){if(i>30)throw new Error(code);await delay();}};
             await until(()=>document.querySelector('.agent-collaboration textarea'),'COLLABORATION_INITIAL_PANEL_TIMEOUT');
             const fill=async(label,text)=>{const element=document.querySelector('[aria-label="'+label+'"]');Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(element,text);element.dispatchEvent(new Event('input',{bubbles:true}));await delay();};
-            const button=async(label)=>{const element=[...document.querySelectorAll('.agent-collaboration button')].find(el=>el.textContent.trim()===label);if(!element||element.disabled)throw new Error('COLLABORATION_BUTTON_UNAVAILABLE');element.click();await delay();};
+            const findButton=(label)=>[...document.querySelectorAll('.agent-collaboration button')].find(el=>el.textContent.trim()===label);
+            const button=async(label)=>{
+              await until(()=>findButton(label)?.disabled===false,'COLLABORATION_BUTTON_UNAVAILABLE_'+window.__c32stage.toUpperCase().replaceAll('-','_'));
+              findButton(label).click();await delay();
+            };
             const get=()=>window.api.flowAgentCollaboration({projectId,nodeId:'shape:c3-agent'}).then(value);
             window.__c32stage='note';await fill('讨论或反馈','private-c3-discussion');await button('保存讨论');
             for(let i=0;(await get()).revision<1;i++){if(i>100)throw new Error('COLLABORATION_NOTE_TIMEOUT');await delay();}
@@ -3235,8 +3360,20 @@ if (
               if((editor.getShape('shape:c3-processor').meta.nodeRunHistory?.length||0)!==2)throw new Error('COLLABORATION_IMPLICIT_EXECUTION');
             }
             const discussionAudit={rounds:3,taskId:discussionTaskBefore.taskId,decisionsBefore:discussionTaskBefore.decisions,decisionsAfter:(await inspect()).decisions,toolsBefore:discussionTaskBefore.tools,toolsAfter:(await inspect()).tools,toolHistoryBefore:2,toolHistoryAfter:editor.getShape('shape:c3-processor').meta.nodeRunHistory?.length||0,semanticGraphUnchanged:discussionGraph()===discussionGraphBefore};
-            window.__c32stage='feedback';await fill('讨论或反馈','private-c3-human-feedback');await button('提交意见与选择');
+            // This feedback requests a new attempt. It must not implicitly approve an unseen version.
+            window.__c32stage='feedback';await fill('讨论或反馈','private-c3-human-feedback');
+            if(!findButton('确认采用并交付')?.disabled)throw new Error('COLLABORATION_UNSEEN_PROPOSAL_ALLOWED');
+            await button('提交拒绝意见');
             for(let i=0;(await get()).revision<5;i++){if(i>100)throw new Error('COLLABORATION_SUBMIT_TIMEOUT');await delay();}
+            const submitted=await get();
+            if(submitted.task.humanDecisionPending?.action!=='reject'||submitted.messages.at(-1)?.text!=='private-c3-human-feedback')
+              throw new Error('COLLABORATION_REJECTION_MISSING');
+            await until(()=>findButton('继续当前任务')?.disabled===false,'COLLABORATION_PENDING_REJECTION_NOT_SHOWN');
+            if(!findButton('采用为新要求')?.disabled)throw new Error('COLLABORATION_PENDING_REVISION_ALLOWED');
+            window.__c32stage='reject-resume';await button('继续当前任务');
+            const rejected=await wait('blocked');
+            if(rejected.code!=='HUMAN_REJECTED'||rejected.taskId!==submitted.task.taskId)throw new Error('COLLABORATION_REJECTION_NOT_APPLIED');
+            await until(()=>findButton('采用为新要求')?.disabled===false,'COLLABORATION_REVISED_GOAL_NOT_READY');
             const original=await get();
             window.__c32stage='revision';await fill('新目标',editor.getShape('shape:c3-agent').props.text+' 新修订：保持同样两步处理与人工等待。');
             await button('采用为新要求');
@@ -3252,11 +3389,18 @@ if (
             window.__c32stage='selection';panel.getState().open('contract','shape:c3-agent','collaboration');await until(()=>document.querySelector('.agent-collaboration textarea'),'COLLABORATION_REVISED_PANEL_TIMEOUT');
             const select=document.querySelector('[aria-label="选择交付版本"]');select.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowDown',bubbles:true}));await until(()=>document.querySelector('[role="option"]'),'COLLABORATION_SELECT_TIMEOUT');
             const candidate=[...document.querySelectorAll('[role="option"]')].find(el=>el.textContent.includes('候选 1'));if(!candidate)throw new Error('COLLABORATION_CANDIDATE_MISSING');candidate.click();await delay();
-            await fill('讨论或反馈','private-c3-revised-choice');await button('提交意见与选择');
+            if(!findButton('确认采用并交付')?.disabled)throw new Error('COLLABORATION_UNSEEN_CANDIDATE_ALLOWED');
+            await button('查看所选版本');
+            await until(()=>[...document.querySelectorAll('.agent-collaboration pre:not(.agent-flow-output)')].some(el=>el.textContent==='private-c3-material'),
+              'COLLABORATION_CANDIDATE_PREVIEW_MISSING');
+            await fill('讨论或反馈','private-c3-revised-choice');await button('确认采用并交付');
             for(let i=0;(await get()).revision<1;i++){if(i>100)throw new Error('COLLABORATION_FINAL_FEEDBACK');await delay();}
-            const selected=(await get()).messages.at(-1);if(selected?.kind!=='submit')throw new Error('COLLABORATION_SELECTION_NOT_SAVED');
+            const chosen=await get();
+            if(chosen.messages.at(-1)?.kind!=='submit'||chosen.task.humanDecisionPending?.action!=='approve'||
+              chosen.task.humanDecisionPending.gateId!==chosen.task.humanGate?.gateId)
+              throw new Error('COLLABORATION_SELECTION_NOT_SAVED');
             panel.getState().close();await ensureCanvasSaved();
-            return {projectId,taskId:(await inspect()).taskId,history,discussionAudit,checks:['node-local saved discussion','three explicit AI discussions without task budget, graph or tool changes','persistent human feedback','new immutable task revision prepared without execution','stale response rejected','explicit revised task launch','two more public tools']};
+            return {projectId,taskId:(await inspect()).taskId,history,discussionAudit,checks:['node-local saved discussion','three explicit AI discussions without task budget, graph or tool changes','persistent human feedback','reject explicitly consumed before revision','new immutable task revision prepared without execution','stale response rejected','explicit revised task launch','two more public tools','preview required before exact candidate approval']};
           })()`)
           } finally {
             clearInterval(progress)
@@ -3333,8 +3477,26 @@ if (
         }
       } else {
         report = await active.webContents.executeJavaScript(`(async()=>{${common}
-          const task=await wait('waiting'); await new Promise(r=>setTimeout(r,800)); click();
+          const task=await wait('waiting');
+          if(${collaboration}){
+            const pending=task.humanDecisionPending;
+            if(!pending||pending.action!=='approve'||pending.taskId!==task.taskId||
+              pending.gateId!==task.humanGate?.gateId||pending.waitRevision!==task.waitRevision)
+              throw new Error('COLLABORATION_REOPEN_DECISION_MISSING');
+            const panel=(await import('/src/stores/nodePanel.ts')).useNodePanelStore;
+            panel.getState().open('contract','shape:c3-agent','collaboration');
+            for(let i=0;;i++){
+              const button=document.querySelector('.agent-collaboration .agent-flow-accept');
+              if(button&&!button.disabled&&button.textContent.trim()==='继续当前任务'){button.click();break;}
+              if(i>=100)throw new Error('COLLABORATION_REOPEN_CONTINUE_UNAVAILABLE');
+              await new Promise(r=>setTimeout(r,100));
+            }
+          }else{
+            await new Promise(r=>setTimeout(r,800));click();
+          }
           const done=await wait('completed');
+          if(done.taskId!==task.taskId)throw new Error('AGENT_RESUME_TASK_REPLACED');
+          if(${collaboration})(await import('/src/stores/nodePanel.ts')).useNodePanelStore.getState().close();
           while(editor.getShape('shape:c3-agent').props.exec==='running')await new Promise(r=>setTimeout(r,50));
           await ensureCanvasSaved();
           const history=editor.getShape('shape:c3-processor').meta.nodeRunHistory?.length||0;

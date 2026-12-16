@@ -1,3 +1,8 @@
+import { humanTaskExecutor } from '../src/shared/engine/executors/humanTask'
+import { humanTaskContext } from '../src/shared/agent-flow/human-task-view'
+import { commandInputMap } from '../src/shared/agent-flow/command-inputs'
+import { HumanTaskInstanceSchema } from '../src/shared/agent-flow/node-contracts'
+import { admitHumanTaskSubmission } from '../src/shared/agent-flow/human-task-submission'
 import { readyAssignmentIds } from '../src/main/agent-flow/parallel-admission'
 import { graphCanvasScopeHash } from '../src/main/agent-flow/graph-canvas-version'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -6,6 +11,7 @@ import Database from 'better-sqlite3'
 import type { CanvasNode, ProjectFile } from '../src/shared/types'
 import { migrateDatabase } from '../src/main/store/db-migrations'
 import { FlowCoordinatorHost } from '../src/main/agent-flow/coordinator-host'
+import { CoordinationStore } from '../src/main/agent-flow/coordination-store'
 import { FlowAgentDesktopHost } from '../src/main/agent-flow/desktop-host'
 import { FlowCommandLedger } from '../src/main/agent-flow/command-ledger'
 import { FlowAssetStore } from '../src/main/agent-flow/asset-store'
@@ -277,12 +283,22 @@ function fixture(
         try {
           const c = grant.command,
             target = byId[c.targetNodeId],
-            fixed = grant.inputs,
-            humanWaiting =
-              target.props.nodeType === 'human-task' && !target.meta.humanTaskPending,
-            humanFailed =
-              target.props.nodeType === 'human-task' && !!options.humanFailure
+            fixed = grant.inputs
           ledger.check({ projectId: c.projectId, commandId: c.commandId, leaseId: grant.leaseId })
+          const isHuman = target.props.nodeType === 'human-task'
+          const human = isHuman && !options.humanFailure
+            ? await humanTaskExecutor({
+                ...humanTaskContext(grant),
+                projectId: c.projectId,
+                node: { id: c.targetNodeId },
+                shape: target,
+                inputs: commandInputMap(grant),
+                updateMeta: (patch: object) => Object.assign(target.meta, patch),
+                updateResult: (value: string | null) => { target.meta.nodeResult = value }
+              } as unknown as Parameters<typeof humanTaskExecutor>[0])
+            : undefined
+          const humanWaiting = human?.status === 'skipped'
+          const humanFailed = isHuman && (options.humanFailure || human?.status === 'failed')
           target.meta.nodeRun = {
             runId: grant.runId,
             status: humanFailed ? 'failed' : humanWaiting ? 'skipped' : 'success',
@@ -318,19 +334,7 @@ function fixture(
             }),
             outputPorts: [target.props.nodeType === 'human-task' ? 'out-text' : 'out-value']
           }
-          if (!humanWaiting && !humanFailed) {
-            if (target.props.nodeType === 'human-task') {
-              const pending = JSON.parse(String(target.meta.humanTaskPending))
-              target.meta.humanTask = JSON.stringify({
-                schemaVersion: 1,
-                nodeId: target.id,
-                revision: pending.expectedRevision + 1,
-                status: 'completed',
-                result: pending.value,
-                lastSubmissionId: pending.submissionId
-              })
-              target.meta.humanTaskPending = ''
-            }
+          if (!isHuman) {
             const source = fixed[0]?.versions[0]?.value ?? {
               kind: 'text' as const,
               text: target.props.text
@@ -1526,6 +1530,23 @@ function addProcessorFixture(
   f.file.nodes.push(processorNode)
 }
 
+function submitCurrentHuman(
+  f: ReturnType<typeof fixture>,
+  nodeId: string,
+  submissionId: string,
+  text: string
+): void {
+  const target = f.byId[nodeId]
+  const instance = HumanTaskInstanceSchema.parse(JSON.parse(String(target.meta.humanTask)))
+  expect(instance.binding).toBeDefined()
+  const result = admitHumanTaskSubmission(target, {
+    submissionId, expectedRevision: instance.revision, binding: instance.binding,
+    value: { kind: 'text', text }
+  })
+  if (!result.ok) throw new Error(result.code)
+  target.meta.humanTaskPending = JSON.stringify(result.pending)
+}
+
 function addHumanTaskFixture(
   f: ReturnType<typeof fixture>,
   nodeId: string,
@@ -2186,6 +2207,350 @@ describe('O4-P3 graph mode execution（声明式图路由，mock 模型）', () 
     exits: ['second']
   })
 
+  const humanPair = (budgets: Record<string, unknown> = {}) => {
+    const graph = FlowGraphSchema.parse({
+      ...seqGraph,
+      nodes: [
+        {
+          nodeId: 'human',
+          title: 'human',
+          participation: 'human',
+          kind: 'human-task',
+          goal: '人工写作',
+          completion: '提交文本',
+          humanOutputType: 'text'
+        },
+        {
+          nodeId: 'process-first',
+          title: '输出',
+          participation: 'autonomous',
+          kind: 'capability',
+          goal: '传递文本',
+          completion: '输出文本',
+          capability: 'text-pass@1'
+        }
+      ],
+      edges: [
+        {
+          from: { nodeId: 'human', portId: 'out-text' },
+          to: { nodeId: 'process-first', portId: 'in-value' }
+        }
+      ],
+      entry: 'human',
+      exits: ['process-first'],
+      budgets: { maxSteps: 2, ...budgets }
+    })
+    const f = fixture({ graph })
+    addHumanTaskFixture(f, 'human', 'material')
+    f.file.edges = [{ id: 'human-to-exit', ...graph.edges[0] }]
+    const config = JSON.stringify({ ...JSON.parse(f.byId.main.props.config), maxSteps: 2 })
+    f.byId.main.props.config = config
+    f.file.nodes.find((node) => node.id === 'main')!.params.config = config
+    const resume = (task: FlowAgentReply['task'], id: string, submit = true) => {
+      if (submit) submitCurrentHuman(f, 'human', 'submit-' + id, '已确认')
+      return f.host.run({
+        ...input,
+        action: 'continue',
+        requestId: id,
+        eventId: id,
+        expectedTaskId: task.taskId,
+        expectedWaitRevision: task.waitRevision,
+        humanConfirmed: 'gui'
+      })
+    }
+    return { ...f, resume }
+  }
+
+  it('D2: opening a human step, polling and submitting share one claim', async () => {
+    const f = humanPair()
+    let { task } = await f.host.run(input)
+    expect(task.state).toBe('waiting')
+    const atOpen = f.count()
+    for (let i = 0; i < 4; i++) {
+      const again = await f.resume(task, 'poll-' + i, false)
+      expect(again.task.state).toBe('waiting')
+      expect(again.task.decisions).toBe(1)
+      expect(f.count()).toEqual(atOpen)
+      task = again.task
+    }
+    const done = await f.resume(task, 'accepted')
+    expect(done.task).toMatchObject({ state: 'completed', decisions: 2 })
+    expect(f.count().executions).toBe(3)
+    expect(
+      f.db
+        .prepare(
+          "SELECT COUNT(*) n FROM flow_commands WHERE target_node_id='human' AND state='committed'"
+        )
+        .get()
+    ).toEqual({ n: 1 })
+  })
+
+  it('D2: preflight expired rework again at commit without changing the delivered run', async () => {
+    const f = fixture({ graph: seqGraph })
+    await f.host.run(input)
+    const run = f.coordinator.store.latest('p', 'main')!
+    expect(f.coordinator.previewStageRework(input, 'second')?.canRework).toBe(true)
+    vi.spyOn(Date, 'now').mockReturnValue(run.deadlineAt! + 1000)
+    expect
+      .soft(f.coordinator.previewStageRework(input, 'second'))
+      .toMatchObject({ canRework: false, blockedReason: 'AGENT_BUDGET_EXHAUSTED' })
+    expect.soft(() => f.coordinator.reworkStage(input, 'second')).toThrow('AGENT_BUDGET_EXHAUSTED')
+    expect(f.coordinator.store.latest('p', 'main')).toEqual(run)
+    expect(f.coordinator.store.owner('p', 'main')).toBeNull()
+  })
+
+  it.each(['legacy', 'active', 'capped'])('D2: +601s pure human wait: %s', async (mode) => {
+    const f = humanPair(
+      mode === 'legacy'
+        ? {}
+        : { timePolicy: 'active-only-v1', ...(mode === 'capped' ? { maxWallMs: 600_000 } : {}) }
+    )
+    const { task } = await f.host.run(input)
+    const stored = f.coordinator.store.latest('p', 'main')!
+    vi.spyOn(Date, 'now').mockReturnValue(stored.startedAt! + 601_000)
+    const result = f.resume(task, 'after-wait')
+    if (mode === 'active') {
+      expect(stored.executionClock?.running).toBe(false)
+      expect((await result).task.state).toBe('completed')
+      const completed = f.coordinator.store.latest('p', 'main')!
+      expect(completed.executionClock?.usedMs).toBeLessThan(600_000)
+      expect(completed.executionClock?.running).toBe(false)
+    } else {
+      await expect(result).rejects.toMatchObject({ code: 'AGENT_BUDGET_EXHAUSTED' })
+      expect(f.count().executions).toBe(1)
+    }
+  })
+  it('D2: two overlapping branches use one shared execution interval', async () => {
+    const duration = 10_000
+    let current = Date.now()
+    vi.spyOn(Date, 'now').mockImplementation(() => current)
+    const gate = deferred()
+    const entered = new Set<string>()
+    const graph = FlowGraphSchema.parse({
+      ...seqGraph,
+      nodes: [
+        {
+          nodeId: 'human',
+          title: '人工',
+          kind: 'human-task',
+          participation: 'human',
+          goal: '准备文本',
+          completion: '交付',
+          humanOutputType: 'text'
+        },
+        ...seqGraph.nodes
+      ],
+      edges: ['first', 'second'].map((nodeId) => ({
+        from: { nodeId: 'human', portId: 'out-text' },
+        to: { nodeId, portId: 'in-text' }
+      })),
+      entry: 'human',
+      exits: ['first', 'second'],
+      budgets: { timePolicy: 'active-only-v1' }
+    })
+    const f = fixture({
+      graph,
+      parallel: true,
+      deliveryDuring: async (id) => {
+        if (id === 'human') return
+        if (!entered.has(id)) {
+          entered.add(id)
+          if (entered.size === 2) {
+            current += duration
+            gate.resolve()
+          }
+          await gate.promise
+        }
+      }
+    })
+    addHumanTaskFixture(f, 'human', 'material')
+    f.file.edges = f.file.edges.filter((row) => !['first', 'second'].includes(row.to.nodeId))
+    f.file.edges.push(
+      ...graph.edges.map((edge, index) => ({
+        id: 'edge-human-' + index,
+        from: edge.from,
+        to: edge.to
+      }))
+    )
+    const wait = await f.host.run(input)
+    expect(wait.task.state).toBe('waiting')
+    submitCurrentHuman(f, 'human', 'parallel-seed', '分享输入')
+    current += 601_000
+    const done = await f.host.run({
+      ...input,
+      action: 'continue',
+      requestId: 'overlap',
+      eventId: 'overlap',
+      expectedTaskId: wait.task.taskId,
+      expectedWaitRevision: wait.task.waitRevision,
+      humanConfirmed: 'gui'
+    })
+    expect(done.task.state).toBe('completed')
+    expect(entered).toEqual(new Set(['process-first', 'process-second']))
+    expect(f.coordinator.store.latest('p', 'main')!.executionClock).toMatchObject({
+      usedMs: duration,
+      running: false
+    })
+  })
+
+  it('D2: +601s active work may not launch a second specialist', async () => {
+    let current = Date.now()
+    vi.spyOn(Date, 'now').mockImplementation(() => current)
+    const graph = FlowGraphSchema.parse({ ...seqGraph, budgets: { timePolicy: 'active-only-v1' } })
+    const f = fixture({ graph })
+    const actual = f.host.runAssignment.bind(f.host)
+    const launched: string[] = []
+    vi.spyOn(f.host, 'runAssignment').mockImplementation(async (request, ...rest) => {
+      launched.push(request.nodeId)
+      const reply = await actual(request, ...rest)
+      current += 601_000
+      return reply
+    })
+    await expect(f.host.run(input)).rejects.toMatchObject({ code: 'AGENT_BUDGET_EXHAUSTED' })
+    expect(launched).toEqual(['first'])
+    expect(f.coordinator.store.latest('p', 'main')).toMatchObject({
+      state: 'failed',
+      executionClock: { usedMs: 600_000, running: false }
+    })
+  })
+
+  it('D2: legacy budget keys are unchanged and explicit wall bounds require the new policy', () => {
+    expect(seqGraph.budgets).toEqual({ maxSteps: 12, maxActiveMs: 600000, maxLoopIterations: 8 })
+    expect(FlowGraphSchema.safeParse({ ...seqGraph, budgets: { maxWallMs: 1 } }).success).toBe(false)
+    const graph = FlowGraphSchema.parse({
+      ...seqGraph, budgets: { timePolicy: 'active-only-v1', maxWallMs: 86_400_000 }
+    })
+    const compiled = compileFlowGraph(graph)
+    const coordinator = compiled.nodes.find((node) => node.id === compiled.coordinatorNodeId)!
+    expect(JSON.parse(coordinator.config).graph.budgets).toEqual(graph.budgets)
+  })
+
+  it('D2: reopening saved waiting and unclosed intervals does not renew the active budget', async () => {
+    const f = humanPair({ timePolicy: 'active-only-v1' })
+    const at = Date.now()
+    const time = vi.spyOn(Date, 'now').mockReturnValue(at)
+    await f.host.run(input)
+    const reopen = (source: Database.Database) => {
+      const db = new Database(source.serialize())
+      dbs.push(db)
+      return { db, store: new CoordinationStore(db) }
+    }
+    const resumed = reopen(f.db)
+    const waiting = resumed.store.latest('p', 'main')!
+    expect(waiting.executionClock).toMatchObject({ running: false, usedMs: 0 })
+    time.mockReturnValue(at + 601_000)
+    waiting.state = 'running'
+    resumed.store.save(waiting)
+    expect(waiting.deadlineAt).toBe(at + 1_201_000)
+    const recovered = reopen(resumed.db)
+    time.mockReturnValue(at + 1_202_000)
+    const interrupted = recovered.store.latest('p', 'main')!
+    interrupted.state = 'blocked'
+    recovered.store.save(interrupted)
+    expect(interrupted.executionClock).toMatchObject({ running: false, usedMs: 600_000 })
+  })
+
+  it('D2: a historical start cannot replace the active owner or expose the last specialist', async () => {
+    const f = fixture({ graph: seqGraph })
+    const first = await f.host.run(input)
+    expect(first.task.state).toBe('completed')
+    const secondId = 'second-run'
+    const entered = deferred(),
+      release = deferred()
+    const actual = f.host.runAssignment.bind(f.host)
+    vi.spyOn(f.host, 'runAssignment').mockImplementation(async (request, ...rest) => {
+      if (request.nodeId === 'first') {
+        entered.resolve()
+        await release.promise
+      }
+      return actual(request, ...rest)
+    })
+    const second = f.host.run({ ...input, requestId: secondId })
+    try {
+      await entered.promise
+      const expert = { projectId: 'p', nodeId: 'second' }
+      expect.soft(f.host.inspect(expert)).toBeNull()
+      expect.soft(f.host.collaboration(expert)).toBeNull()
+      const oldTask = first.task.children!.find((item) => item.nodeId === expert.nodeId)!
+      await expect(
+        f.host.cooperate({
+          ...expert,
+          taskId: oldTask.taskId,
+          action: 'note',
+          revision: 0,
+          waitRevision: 0,
+          eventId: 'late-note',
+          text: '不得写入前一轮'
+        })
+      ).rejects.toMatchObject({ code: 'RESUME_CONFLICT' })
+      const before = f.count()
+      const replay = await f.host.run({ ...input, traceId: 'retry' })
+      expect(replay).toMatchObject({ historicalReplay: true, task: first.task, refs: first.refs })
+      await expect(f.host.run({ ...input, routedInputEdgeIds: ['changed'] })).rejects.toMatchObject(
+        { code: 'REQUEST_ID_CONFLICT' }
+      )
+      expect(f.count()).toEqual(before)
+      expect(f.coordinator.store.owner('p', 'main')).toBe(secondId)
+      expect(f.coordinator.store.latest('p', 'main')?.taskId).toBe(secondId)
+    } finally {
+      release.resolve()
+      expect((await second).task.state).toBe('completed')
+    }
+    expect(await f.host.run(input)).toMatchObject({ historicalReplay: true, refs: first.refs })
+    expect(f.coordinator.store.latest('p', 'main')?.taskId).toBe(secondId)
+  })
+
+  it('D2: resume identity is the event and intent, not a new trace or transport request', async () => {
+    const f = humanPair()
+    const { task } = await f.host.run(input)
+    const accepted = await f.resume(task, 'apply')
+    const replay = {
+      ...input,
+      action: 'continue' as const,
+      requestId: 'transport-2',
+      traceId: 'retry',
+      eventId: 'apply',
+      expectedTaskId: task.taskId,
+      expectedWaitRevision: task.waitRevision,
+      humanConfirmed: 'gui' as const
+    }
+    expect(await f.host.run(replay)).toEqual(accepted)
+    await expect(f.host.run({ ...replay, contextMaterial: 'changed' })).rejects.toMatchObject({
+      code: 'RESUME_CONFLICT'
+    })
+    await expect(f.host.run({ ...replay, routedInputEdgeIds: ['changed'] })).rejects.toMatchObject({
+      code: 'RESUME_CONFLICT'
+    })
+    const current = await f.host.run({ ...input, requestId: 'next' })
+    expect(current.task.state).toBe('waiting')
+    const measurements = f.count()
+    expect(await f.host.run(replay)).toMatchObject({ ...accepted, historicalReplay: true })
+    await expect(f.host.run({ ...replay, eventId: 'never-seen' })).rejects.toMatchObject({
+      code: 'RESUME_CONFLICT'
+    })
+    expect(f.count()).toEqual(measurements)
+    expect(f.coordinator.store.owner('p', 'main')).toBe('next')
+  })
+
+  it('D2: damaged timing cannot replace a terminal state or keep its scope occupied', async () => {
+    const f = humanPair({ timePolicy: 'active-only-v1' })
+    const { task } = await f.host.run(input)
+    f.db
+      .prepare(
+        "UPDATE flow_coordination_runs SET body_json=json_set(body_json,'$.executionClock.usedMs',-1) WHERE project_id=? AND task_id=?"
+      )
+      .run('p', task.taskId)
+    await expect(f.resume(task, 'invalid-clock')).rejects.toMatchObject({
+      code: 'AGENT_BUDGET_EXHAUSTED'
+    })
+    expect(f.coordinator.store.latest('p', 'main')).toMatchObject({
+      state: 'failed',
+      code: 'AGENT_BUDGET_EXHAUSTED'
+    })
+    expect(f.coordinator.store.owner('p', 'main')).toBeNull()
+    expect(f.count().executions).toBe(1)
+  })
+
   it('compiles explicit Agent bindings and runs the compiled specialist configs', async () => {
     const graph = FlowGraphSchema.parse({
       schemaVersion: 1,
@@ -2315,7 +2680,7 @@ describe('O4-P3 graph mode execution（声明式图路由，mock 模型）', () 
     const childWait = f.host.inspect({ projectId: 'p', nodeId: 'second' })!
     expect(childWait.state).toBe('waiting')
     const view = f.host.collaboration({ projectId: 'p', nodeId: 'second' })!
-    await f.host.cooperate({
+    const confirmed = await f.host.cooperate({
       projectId: 'p',
       nodeId: 'second',
       taskId: child.taskId,
@@ -2325,6 +2690,15 @@ describe('O4-P3 graph mode execution（声明式图路由，mock 模型）', () 
       action: 'submit',
       text: 'accept',
       accepted: true
+    })
+    expect(confirmed.task.humanDecisionPending).toEqual({
+      gateId: childWait.humanGate?.gateId,
+      taskId: childWait.taskId,
+      waitRevision: childWait.waitRevision,
+      action: 'approve',
+      state: 'pending-resume',
+      coordinatorNodeId: 'main',
+      coordinatorTaskId: waiting.task.taskId
     })
     const done = await f.host.run({
       ...input,
@@ -2577,14 +2951,7 @@ describe('O4-P3 graph mode execution（声明式图路由，mock 模型）', () 
     expect(waiting.task.state).toBe('waiting')
     expect(f.coordinator.store.latest('p', 'main')!.loopIterations?.human).toBe(1)
     for (const round of [1, 2]) {
-      const instance = f.byId.human.meta.humanTask
-        ? JSON.parse(String(f.byId.human.meta.humanTask)) as { revision: number }
-        : { revision: 1 }
-      f.byId.human.meta.humanTaskPending = JSON.stringify({
-        submissionId: `human-loop-${round}`,
-        expectedRevision: instance.revision,
-        value: { kind: 'text', text: `人工第 ${round} 轮` }
-      })
+      submitCurrentHuman(f, 'human', `human-loop-${round}`, `人工第 ${round} 轮`)
       waiting = await f.host.run({
         ...input,
         action: 'continue',
@@ -2975,11 +3342,7 @@ describe('O4-P3 graph mode execution（声明式图路由，mock 模型）', () 
     expect(waiting.task.state).toBe('waiting')
     expect(f.coordinator.store.latest('p', 'main')!.skippedNodeIds).toContain(skipped)
     expect(f.byId[skipped].meta.nodeRun).toBeUndefined()
-    f.byId[selected].meta.humanTaskPending = JSON.stringify({
-      submissionId: `submit-${selected}`,
-      expectedRevision: 1,
-      value: { kind: 'text', text: '人工交付' }
-    })
+    submitCurrentHuman(f, selected, `submit-${selected}`, '人工交付')
     const done = await f.host.run({
       ...input,
       action: 'continue',
@@ -3136,10 +3499,18 @@ describe('O4-P3 graph mode execution（声明式图路由，mock 模型）', () 
       value: { kind: 'text', text: 'replacement' }
     })
     const recovered = f.coordinator.store.latest('p', 'main')!
-    const completed = await f.host.run({
+    const reopened = await f.host.run({
       ...input, action: 'continue', requestId: 'replace-human-failure',
       eventId: 'replace-human-failure', expectedTaskId: recovered.taskId,
       expectedWaitRevision: recovered.waitRevision
+    })
+    expect(reopened.task.state).toBe('waiting')
+    expect(f.byId.human.meta.humanTaskDraft).toContain('replacement')
+    submitCurrentHuman(f, 'human', 'confirmed-after-media-loss', 'replacement')
+    const completed = await f.host.run({
+      ...input, action: 'continue', requestId: 'confirm-human-replacement',
+      eventId: 'confirm-human-replacement', expectedTaskId: recovered.taskId,
+      expectedWaitRevision: reopened.task.waitRevision, humanConfirmed: 'gui'
     })
     expect(completed.task.state).toBe('completed')
     expect(completed.refs.length).toBeGreaterThan(0)

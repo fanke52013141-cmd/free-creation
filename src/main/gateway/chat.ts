@@ -12,6 +12,9 @@ import { getDb } from '../store/db'
 import { listMedia, readMediaBuffer } from '../store/media.repo'
 import { SqliteModelHost } from '../model-host/sqlite-model-host'
 import { supportsSampledVideoReview } from '../../shared/agent-flow/video-review'
+import { FlowJsonModelPinSchema } from '../../shared/agent-flow/flow-json-model'
+import { prepareFlowJsonChatTransport } from '../agent-flow/catalog-json-generation'
+import { ScopedAgentRequestError } from '../agent-flow/scoped-model-input'
 
 type Send = (e: GatewayEvent) => void
 
@@ -68,6 +71,15 @@ export function startChat(send: Send, input: ChatStartInput): string {
   if (!input.providerId || !input.modelId) {
     throw new GatewayError('INVALID_INPUT', '未选择模型')
   }
+  const flowJson = input.flowJsonModel === undefined
+    ? undefined
+    : FlowJsonModelPinSchema.safeParse(input.flowJsonModel)
+  if (flowJson && (
+    !flowJson.success || `${input.providerId}::${input.modelId}` !== flowJson.data.expectedModelKey ||
+    input.imageSkill || input.reasoningEffort || !Array.isArray(input.messages) ||
+    input.messages.length !== 1 || input.messages[0].role !== 'user' ||
+    input.messages[0].images?.length
+  )) throw new GatewayError('FLOW_JSON_MODEL_POLICY_INVALID', '专业 JSON 生成必须使用已绑定的单轮纯文本请求')
   const taskId = nanoid(10)
   const ctrl = new AbortController()
   active.set(taskId, ctrl)
@@ -93,91 +105,102 @@ export function startChat(send: Send, input: ChatStartInput): string {
     let reasoningChars = 0
     let generatedImages = 0
     try {
-      const result = streamText({
-        model: await createChatModel(input.providerId, input.modelId),
-        system:
-          [input.system?.trim(), input.imageSkill ? loadImageSkillInstructions() : '']
-            .filter(Boolean)
-            .join('\n\n') || undefined,
-        ...(input.imageSkill
-          ? {
-              tools: {
-                generate_image: createChatImageTool(
-                  input.imageSkill,
-                  diagnostics,
-                  ctrl.signal,
-                  (image) => {
-                    generatedImages += 1
-                    send({ kind: 'chat-image', taskId, image })
-                  }
-                )
-              },
-              stopWhen: stepCountIs(
-                Number.isInteger(input.toolStepLimit)
-                  ? Math.min(12, Math.max(1, input.toolStepLimit!))
-                  : 3
-              ),
-              maxRetries: 0
-            }
-          : {}),
-        messages: await chatMessages(input),
-        temperature: input.temperature,
-        // AI SDK v7 使用 maxOutputTokens；IPC 仍保留 maxTokens 以保持现有 UI 数据兼容。
-        maxOutputTokens: input.maxTokens,
-        // @ai-sdk/openai-compatible 会将该配置转换为 reasoning_effort；仅由执行器
-        // 在确认是推理模型时传入，因此普通模型不会收到未知参数。
-        providerOptions: input.reasoningEffort
-          ? { [input.providerId]: { reasoningEffort: input.reasoningEffort } }
-          : undefined,
-        abortSignal: ctrl.signal
-      })
-      let receivedTextDelta = false
-      for await (const part of result.fullStream) {
-        if (part.type === 'text-delta') {
-          receivedTextDelta = true
-          outputChars += part.text.length
-          if (firstChunkAt === null) {
-            firstChunkAt = Date.now()
-            emitGatewayEvent(
-              'model.request.first_chunk',
-              '收到首个流式分片',
-              { ...diagnostics, requestId },
-              {
-                durationMs: firstChunkAt - startedAt,
-                attributes: {
-                  operation: 'chat.generate',
-                  providerId: input.providerId,
-                  modelId: input.modelId
-                }
+      const transport = flowJson?.success
+        ? await prepareFlowJsonChatTransport(getDb(), flowJson.data)
+        : undefined
+      const consume = async (): Promise<void> => {
+        const result = streamText({
+          model: transport?.model ?? await createChatModel(input.providerId, input.modelId),
+          ...(transport ? { maxRetries: 0, onError: (): void => {} } : {}),
+          system:
+            [input.system?.trim(), input.imageSkill ? loadImageSkillInstructions() : '']
+              .filter(Boolean)
+              .join('\n\n') || undefined,
+          ...(input.imageSkill
+            ? {
+                tools: {
+                  generate_image: createChatImageTool(
+                    input.imageSkill,
+                    diagnostics,
+                    ctrl.signal,
+                    (image) => {
+                      generatedImages += 1
+                      send({ kind: 'chat-image', taskId, image })
+                    }
+                  )
+                },
+                stopWhen: stepCountIs(
+                  Number.isInteger(input.toolStepLimit)
+                    ? Math.min(12, Math.max(1, input.toolStepLimit!))
+                    : 3
+                ),
+                maxRetries: 0
               }
-            )
+            : {}),
+          messages: await chatMessages(input),
+          temperature: input.temperature,
+          // AI SDK v7 使用 maxOutputTokens；IPC 仍保留 maxTokens 以保持现有 UI 数据兼容。
+          maxOutputTokens: input.maxTokens,
+          // @ai-sdk/openai-compatible 会将该配置转换为 reasoning_effort；仅由执行器
+          // 在确认是推理模型时传入，因此普通模型不会收到未知参数。
+          providerOptions: input.reasoningEffort
+            ? { [input.providerId]: { reasoningEffort: input.reasoningEffort } }
+            : undefined,
+          abortSignal: ctrl.signal
+        })
+        let receivedTextDelta = false
+        for await (const part of result.fullStream) {
+          if (part.type === 'text-delta') {
+            receivedTextDelta = true
+            outputChars += part.text.length
+            if (firstChunkAt === null) {
+              firstChunkAt = Date.now()
+              emitGatewayEvent(
+                'model.request.first_chunk',
+                '收到首个流式分片',
+                { ...diagnostics, requestId },
+                {
+                  durationMs: firstChunkAt - startedAt,
+                  attributes: {
+                    operation: 'chat.generate',
+                    providerId: input.providerId,
+                    modelId: input.modelId
+                  }
+                }
+              )
+            }
+            send({ kind: 'chat-delta', taskId, text: part.text })
+          } else if (part.type === 'reasoning-delta') {
+            reasoningChars += part.text.length
+            send({ kind: 'chat-reasoning', taskId, text: part.text })
+          } else if (part.type === 'error') {
+            // 上游/网络错误以 error 分片出现在流中。此前直接忽略，真实原因被吞掉，
+            // 兜底的 result.text 只会抛出笼统的「No output generated」（2026-10-05 排查）。
+            throw part.error instanceof Error ? part.error : new Error(String(part.error))
+          } else if (part.type === 'tool-error') {
+            // A rejected sibling tool call must not abort the valid one, whose
+            // image may still be waiting for credentials or an upstream receipt.
+            if (part.error instanceof GatewayError && part.error.code === 'SKILL_LIMIT') continue
+            throw part.error instanceof Error ? part.error : new Error('生图工具执行失败')
           }
-          send({ kind: 'chat-delta', taskId, text: part.text })
-        } else if (part.type === 'reasoning-delta') {
-          reasoningChars += part.text.length
-          send({ kind: 'chat-reasoning', taskId, text: part.text })
-        } else if (part.type === 'error') {
-          // 上游/网络错误以 error 分片出现在流中。此前直接忽略，真实原因被吞掉，
-          // 兜底的 result.text 只会抛出笼统的「No output generated」（2026-10-05 排查）。
-          throw part.error instanceof Error ? part.error : new Error(String(part.error))
-        } else if (part.type === 'tool-error') {
-          // A rejected sibling tool call must not abort the valid one, whose
-          // image may still be waiting for credentials or an upstream receipt.
-          if (part.error instanceof GatewayError && part.error.code === 'SKILL_LIMIT') continue
-          throw part.error instanceof Error ? part.error : new Error('生图工具执行失败')
+        }
+        // 部分 OpenAI 兼容中转站只在最终聚合结果中给出正文，不发送 text-delta。
+        // 若不回退，模型实际已回答，节点却只会收到 chat-done 并显示空白回复。
+        if (!receivedTextDelta) {
+          const finalText = await result.text
+          outputChars += finalText.length
+          if (finalText.trim()) send({ kind: 'chat-delta', taskId, text: finalText })
+        }
+        if (!outputChars && generatedImages) {
+          send({ kind: 'chat-delta', taskId, text: '已生成图片。' })
+          outputChars += 6
         }
       }
-      // 部分 OpenAI 兼容中转站只在最终聚合结果中给出正文，不发送 text-delta。
-      // 若不回退，模型实际已回答，节点却只会收到 chat-done 并显示空白回复。
-      if (!receivedTextDelta) {
-        const finalText = await result.text
-        outputChars += finalText.length
-        if (finalText.trim()) send({ kind: 'chat-delta', taskId, text: finalText })
-      }
-      if (!outputChars && generatedImages) {
-        send({ kind: 'chat-delta', taskId, text: '已生成图片。' })
-        outputChars += 6
-      }
+      const budgetBytes = flowJson?.success ? flowJson.data.requestBudgetBytes : undefined
+      const measured = transport && budgetBytes
+        ? await transport.withBudget(budgetBytes, consume)
+        : undefined
+      if (!measured) await consume()
       emitGatewayEvent(
         'model.request.completed',
         '对话请求完成',
@@ -190,7 +213,8 @@ export function startChat(send: Send, input: ChatStartInput): string {
             providerId: input.providerId,
             modelId: input.modelId,
             outputChars,
-            reasoningChars
+            reasoningChars,
+            ...(measured ? { requestBytes: measured.requestBytes, requestLimitBytes: budgetBytes } : {})
           }
         }
       )
@@ -232,7 +256,10 @@ export function startChat(send: Send, input: ChatStartInput): string {
             attributes: {
               operation: 'chat.generate',
               providerId: input.providerId,
-              modelId: input.modelId
+              modelId: input.modelId,
+              ...(realError instanceof ScopedAgentRequestError
+                ? { requestLimitBytes: realError.requestLimitBytes, requestBytes: realError.requestBytes }
+                : {})
             }
           }
         )

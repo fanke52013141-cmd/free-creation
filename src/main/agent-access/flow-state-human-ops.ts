@@ -6,8 +6,15 @@ import {
   HumanTaskInstanceSchema,
   HumanTaskNodeConfigSchema,
   HumanTaskPendingSchema,
-  HumanTaskValueSchema
+  HumanTaskValueSchema,
+  type HumanTaskBinding
 } from '../../shared/agent-flow/node-contracts'
+import type { ProjectFile } from '../../shared/types'
+import { humanTaskOwners, isCurrentHumanWait } from '../../shared/agent-flow/human-task-ownership'
+import { hasBoundHumanSubmission, matchesHumanWait } from '../../shared/agent-flow/human-task-submission'
+import { canonicalFlowJson } from '../../shared/agent-flow/semantic-revision'
+import { CoordinationStore } from '../agent-flow/coordination-store'
+import { getDb } from '../store/db'
 import * as projects from '../store/projects.repo'
 import { listMedia } from '../store/media.repo'
 import { AccessFailure, type AccessDiagnosticsContext } from './access-failure'
@@ -160,6 +167,40 @@ export function readStateMachineOp(id: string, input: Record<string, unknown>): 
   }
 }
 
+/** Resolve only from trusted canvas state and the active owner, never from CLI/MCP arguments. */
+function observedHumanBinding(
+  file: ProjectFile, nodeId: string, expectedRevision: number
+): HumanTaskBinding | undefined {
+  const snapshot = file.tldrawSnapshot as {
+    store?: Record<string, {
+      props?: { nodeType?: string; config?: string }
+      meta?: Record<string, unknown>
+    }>
+  } | undefined
+  const cards = snapshot?.store ?? {}
+  const owner = humanTaskOwners(Object.entries(cards).map(([id, item]) => ({
+    id, props: item.props ?? {}
+  }))).get(nodeId)
+  const raw = cards[nodeId]?.meta?.humanTask
+  const conflict = new AccessFailure('HUMAN_TASK_REVISION_CONFLICT', 'human-task-admission')
+  let instance
+  try {
+    instance = typeof raw === 'string' && raw.trim() ? HumanTaskInstanceSchema.parse(JSON.parse(raw)) : null
+  } catch {
+    throw conflict
+  }
+  if ((instance?.revision ?? 1) !== expectedRevision) throw conflict
+  if (!owner && !instance?.binding) return undefined
+  const binding = instance?.binding
+  if (!binding || !owner || instance.status !== 'pending' || instance.nodeId !== nodeId ||
+      binding.waitRevision !== expectedRevision || binding.taskId !== instance.scope) throw conflict
+  const store = new CoordinationStore(getDb())
+  const run = store.byTask(file.meta.id, binding.runId)
+  if (!run || run.nodeId !== owner || !isCurrentHumanWait(run, nodeId, binding) ||
+      store.ownedHumanWait(run, nodeId, cards[nodeId]?.meta)?.taskId !== binding.taskId) throw conflict
+  return binding
+}
+
 export async function executeHumanTaskSubmitOp(
   ctx: FlowStateHumanOpsContext,
   id: string,
@@ -180,6 +221,7 @@ export async function executeHumanTaskSubmitOp(
   if (!node) throw new AccessFailure('NODE_NOT_FOUND', 'precheck', nodeId.slice(0, 60))
   if (node.type !== 'human-task')
     throw new AccessFailure('INVALID_INPUT', 'precheck', 'human-task-node-required')
+  const binding = observedHumanBinding(current, nodeId, input.expectedRevision as number)
   const value = HumanTaskValueSchema.parse(input.value)
   const media =
     value.kind === 'image' || value.kind === 'video'
@@ -209,6 +251,7 @@ export async function executeHumanTaskSubmitOp(
       nodeId,
       humanTaskExpectedRevision: input.expectedRevision as number,
       humanTaskValue: value,
+      ...(binding ? { humanTaskBinding: binding } : {}),
       ...(typeof input.handoffNote === 'string' ? { humanTaskHandoffNote: input.handoffNote } : {}),
       ...(typeof input.submissionId === 'string'
         ? { humanTaskSubmissionId: input.submissionId }
@@ -220,6 +263,9 @@ export async function executeHumanTaskSubmitOp(
       const admitted = projects.openProject(id)
       if (!admitted || admitted.meta.graphVersion !== version)
         throw new AccessFailure('REVISION_CONFLICT', 'human-task-admission')
+      const now = observedHumanBinding(admitted, nodeId, input.expectedRevision as number)
+      if (canonicalFlowJson(now ?? null) !== canonicalFlowJson(binding ?? null))
+        throw new AccessFailure('HUMAN_TASK_REVISION_CONFLICT', 'human-task-admission')
       return admitted.meta
     },
     30000
@@ -237,6 +283,7 @@ export async function executeHumanTaskSubmitOp(
       : null
   if (
     !pending ||
+    (binding && !hasBoundHumanSubmission(shape?.meta, binding)) ||
     pending.expectedRevision !== (input.expectedRevision as number) ||
     (payload.submissionId !== undefined && pending.submissionId !== payload.submissionId)
   )
@@ -306,7 +353,7 @@ export function readHumanTaskOp(id: string, input: Record<string, unknown>): unk
     outputType,
     result,
     ...(instance.success && instance.data.handoffNote ? { handoffNote: instance.data.handoffNote } : {}),
-    pending: pending.success
+    pending: pending.success && matchesHumanWait(instance.success ? instance.data : undefined, pending.data)
       ? {
           submissionId: pending.data.submissionId,
           expectedRevision: pending.data.expectedRevision

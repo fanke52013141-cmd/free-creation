@@ -4,6 +4,7 @@ import type { ProjectFile } from '../../shared/types'
 import { AgentNodeConfigSchema } from '../../shared/agent-flow/node-contracts'
 import {
   AgentTaskSnapshotSchema,
+  AgentResumeSchema,
   AgentRuntimeError,
   type AgentTaskSnapshot
 } from '../../shared/agent-flow/runtime-contracts'
@@ -16,12 +17,22 @@ import {
   type FlowAgentCatalog,
   FlowAgentCollaborationSchema,
   FlowAgentCollaborationEnvelopeSchema,
-  type FlowAgentCollaborationView
+  type FlowAgentCollaborationView,
+  type FlowAgentCollaboration,
+  type FlowAgentEffectiveInputsView,
+  type VisibleEffectiveInputValue
 } from '../../shared/agent-flow/desktop-tasks'
 import { FlowSkillStore, BUILTIN_FLOW_SKILLS } from './skill-store'
 import { BUILTIN_CONTENT_SKILLS } from '../../shared/skill-agent'
 import { FlowTaskStore, agentThread, type AgentTaskRecord } from './task-store'
 import { FlowAssetStore } from './asset-store'
+import type { FlowAssetValue } from '../../shared/agent-flow/assets'
+import {
+  hostedCommandInputs,
+  readHostedInputProjections,
+  restoreHostedEffectiveInputPlan,
+  type HostedEffectiveInputPlanReceipt
+} from './host-effective-input-plan'
 import { admittedVideoFlowInputs } from './video-input-policy'
 import { assertFlowMediaInputLimit } from './image-assets'
 import { agentReplyOutputProjection } from '../../shared/agent-flow/agent-outputs'
@@ -56,17 +67,27 @@ import {
 } from '../../shared/agent-flow/video-adapter'
 import type { FlowCommandDesktop } from '../ipc/flow-commands.ipc'
 import { projectSemanticRevision, collaborationScopeRevision } from './command-intent'
-import { FlowCollaborationStore } from './collaboration-store'
+import { FlowCollaborationStore, type CollaborationEvent } from './collaboration-store'
+import { HumanGateViewSchema, type HumanGateDecision } from '../../shared/agent-flow/human-gate'
 import type { FlowCommandReceipt, NodeExecuteCommand } from '../../shared/agent-flow/commands'
 import { readPinnedOutputs } from '../../shared/engine/deterministic-projections'
 import { canonicalFlowJson } from '../../shared/agent-flow/semantic-revision'
 import type { z } from 'zod'
 import { AgentFlowAssetRefSchema } from '../../shared/agent-flow/node-contracts'
 import type { CoordinatorPort, ModelIdentity } from '../../shared/agent-flow/coordination'
-import { CoordinationStore } from './coordination-store'
+import { CoordinationStore, type CoordinationRun } from './coordination-store'
+import { isCurrentAssignment } from './coordination-policy'
 import { FlowReviewStore, reviewBinding } from './review-store'
+import { nextScopedReworkPlan } from './scoped-review-evidence'
+import { professionalContractHash, resolveProfessionalMethod } from './professional-skills'
 
 type Identity = { projectId: string; nodeId: string }
+interface ScopedAssignmentInput {
+  coordinatorTaskId: string
+  plan: HostedEffectiveInputPlanReceipt
+  requestBudgetBytes: number
+  observations?: AgentTaskSnapshot['scopedObservations']
+}
 /** Raw shape configs may predate a save; a broken draft must not crash reads with a bare JSON.parse. */
 function agentRoleOf(config: string | undefined): string | undefined {
   try {
@@ -80,6 +101,9 @@ const view = (record: AgentTaskRecord): FlowAgentView => ({
   state: record.state,
   waitKind: record.waitKind,
   waitRevision: record.waitRevision,
+  ...(record.state === 'waiting' && record.waitKind === 'human' && record.humanGate
+    ? { humanGate: HumanGateViewSchema.strip().parse(record.humanGate) }
+    : {}),
   decisions: record.decisions,
   tools: record.tools,
   code: record.code,
@@ -147,6 +171,112 @@ export class FlowAgentDesktopHost {
       .get(input.projectId, input.nodeId) as { thread: string } | undefined
     return row ? this.store.read(row.thread) : null
   }
+  /** Scope is authoritative even before the new run has dispatched this specialist. */
+  private controllingRun(input: Identity): CoordinationRun | null {
+    const row = this.db.prepare(
+      `SELECT r.body_json FROM flow_coordination_scope s JOIN flow_coordination_runs r
+       ON r.project_id=s.project_id AND r.task_id=s.task_id
+       WHERE s.project_id=? AND s.node_id=?`
+    ).get(input.projectId, input.nodeId) as { body_json: string } | undefined
+    return row ? JSON.parse(row.body_json) as CoordinationRun : null
+  }
+
+  private currentRecord(input: Identity, parent = this.controllingRun(input)): AgentTaskRecord | null {
+    const record = this.latest(input)
+    if (!record) return null
+    if (parent) return isCurrentAssignment(parent, record.snapshot) ? record : null
+    // An already-finished run may have skipped this branch and released its scope. Do not
+    // resurrect a previous run's discussion just because there is no newer specialist thread.
+    const previous = record.snapshot.coordinatorTaskId
+    if (previous && this.db.prepare(
+      `SELECT 1 FROM flow_coordination_runs prior JOIN flow_coordination_runs newer
+       ON newer.project_id=prior.project_id AND newer.node_id=prior.node_id AND newer.rowid>prior.rowid
+       WHERE prior.project_id=? AND prior.task_id=? LIMIT 1`
+    ).get(input.projectId, previous)) return null
+    return record
+  }
+
+  private gateSubmission(record: AgentTaskRecord): CollaborationEvent | undefined {
+    const { humanGate: gate, snapshot } = record
+    if (!gate || gate.taskId !== snapshot.taskId || gate.waitRevision !== record.waitRevision)
+      return undefined
+    return new FlowCollaborationStore(this.db)
+      .read(agentThread(snapshot))
+      .findLast((event) =>
+        event.action === 'submit' &&
+        event.projectId === snapshot.projectId &&
+        event.nodeId === snapshot.agentNodeId &&
+        event.taskId === snapshot.taskId &&
+        event.waitRevision === gate.waitRevision &&
+        event.humanDecision?.gateId === gate.gateId &&
+        event.humanDecision.sourceEventId === event.eventId &&
+        gate.allowed.includes(event.humanDecision.action)
+      )
+  }
+
+  private recordedGateResume(record: AgentTaskRecord, decision: HumanGateDecision): string | undefined {
+    const row = this.db
+      .prepare('SELECT event_id, signature FROM flow_agent_responses WHERE thread=? AND wait_revision=?')
+      .get(agentThread(record.snapshot), record.waitRevision) as
+        { event_id: string; signature: string } | undefined
+    if (!row) return undefined
+    const result = AgentResumeSchema.safeParse(JSON.parse(row.signature))
+    return result.success &&
+      canonicalFlowJson(result.data.humanDecision ?? null) === canonicalFlowJson(decision)
+      ? row.event_id
+      : undefined
+  }
+
+  private gateParent(record: AgentTaskRecord): {
+    coordinatorNodeId: string
+    coordinatorTaskId: string
+  } | undefined {
+    const { coordinatorTaskId, projectId, agentNodeId, taskId } = record.snapshot
+    if (!coordinatorTaskId) return undefined
+    const store = new CoordinationStore(this.db)
+    const parent = store.owner(projectId, agentNodeId) === coordinatorTaskId
+      ? store.byTask(projectId, coordinatorTaskId)
+      : null
+    if (!parent ||
+        ['completed', 'cancelled', 'failed'].includes(parent.state) ||
+        !parent.children.some((child) => child.nodeId === agentNodeId && child.taskId === taskId))
+      throw new AgentRuntimeError('FLOW_HUMAN_DECISION_OWNER_UNAVAILABLE', 'human-gate')
+    return { coordinatorNodeId: parent.nodeId, coordinatorTaskId }
+  }
+
+  private taskView(record: AgentTaskRecord): FlowAgentView {
+    const result = view(record)
+    if (!result.humanGate) return result
+    const decision = this.gateSubmission(record)?.humanDecision
+    let parent: ReturnType<FlowAgentDesktopHost['gateParent']>
+    try {
+      parent = this.gateParent(record)
+    } catch (error) {
+      if (!(error instanceof AgentRuntimeError) || error.code !== 'FLOW_HUMAN_DECISION_OWNER_UNAVAILABLE')
+        throw error
+      const withoutGate = { ...result }
+      delete withoutGate.humanGate
+      // An orphaned unresolved child still exists in the ledger: retain that waiting
+      // fact, but it has no actionable gate. A submitted decision without a verified
+      // parent is specifically blocked from resuming, never redirected to another run.
+      return decision
+        ? { ...withoutGate, state: 'blocked', waitKind: null, code: error.code }
+        : { ...withoutGate, code: error.code }
+    }
+    if (!decision) return result
+    return {
+      ...result,
+      humanDecisionPending: {
+        gateId: decision.gateId,
+        action: decision.action,
+        taskId: result.taskId,
+        waitRevision: result.waitRevision,
+        ...parent,
+        state: this.recordedGateResume(record, decision) ? 'resume-recorded' : 'pending-resume'
+      }
+    }
+  }
+
   inspect(input: Identity): FlowAgentView | null {
     const file = this.open(input.projectId)
     const type = (
@@ -160,15 +290,7 @@ export class FlowAgentDesktopHost {
         (type?.nodeType === 'agent' && agentRoleOf(type.config) === 'coordinator'))
     )
       return this.coordinator.inspect(input)
-    const owner = new CoordinationStore(this.db).owner(input.projectId, input.nodeId)
-    const controlled = owner
-      ? (this.db
-          .prepare('SELECT body_json FROM flow_coordination_runs WHERE project_id=? AND task_id=?')
-          .get(input.projectId, owner) as { body_json: string } | undefined)
-      : undefined
-    const run = controlled
-      ? (JSON.parse(controlled.body_json) as import('./coordination-store').CoordinationRun)
-      : undefined
+    const run = this.controllingRun(input)
     const review = run?.reviews?.find(
       (cycle) => cycle.responsibleNodeId === input.nodeId && cycle.decision
     )
@@ -198,7 +320,7 @@ export class FlowAgentDesktopHost {
         : null
     }
     const saved = this.saved(input)
-    const record = this.latest(input)
+    const record = this.currentRecord(input, run)
     if (!record) return null
     if (
       (record.state === 'running' ||
@@ -210,14 +332,14 @@ export class FlowAgentDesktopHost {
     ) {
       this.store.setState(agentThread(record.snapshot), 'blocked', 'AGENT_SESSION_LOST')
       createAgentTelemetry(record.snapshot)('blocked', 'session-recovery', 'AGENT_SESSION_LOST')
-      return view(this.store.read(agentThread(record.snapshot)))
+      return this.taskView(this.store.read(agentThread(record.snapshot)))
     }
     if (record.state === 'blocked' && record.code === 'FLOW_ASSET_PROJECTION_MISSING') {
       const canRestore =
         projectSemanticRevision(saved.file) === record.snapshot.semanticRevision &&
         !!this.restorableCommittedReceipt(record, this.receipts(record), saved.shape.meta)
       return {
-        ...view(record),
+        ...this.taskView(record),
         recovery: {
           reasons: [
             canRestore ? 'FLOW_ASSET_PROJECTION_MISSING' : 'FLOW_TASK_CHECKPOINT_UNCONFIRMED'
@@ -226,7 +348,7 @@ export class FlowAgentDesktopHost {
         }
       }
     }
-    return { ...view(record), reviewFeedback }
+    return { ...this.taskView(record), reviewFeedback }
   }
   stop(input: FlowAgentStop): FlowAgentView | null {
     if (this.coordinator && agentRoleOf(this.saved(input).shape.props.config) === 'coordinator')
@@ -273,7 +395,11 @@ export class FlowAgentDesktopHost {
     }
   }
 
-  private bind(raw: FlowAgentRun, reusePriorSubmissions = false): AgentTaskSnapshot {
+  private bind(
+    raw: FlowAgentRun,
+    reusePriorSubmissions = false,
+    scoped?: ScopedAssignmentInput
+  ): AgentTaskSnapshot {
     const { file, shape } = this.saved(raw)
     const config = AgentNodeConfigSchema.parse(JSON.parse(shape.props.config))
     if (config.role !== 'specialist')
@@ -290,6 +416,20 @@ export class FlowAgentDesktopHost {
       )
     )
       throw new AgentRuntimeError('AGENT_TOOL_UNSUPPORTED', 'admission')
+    const semanticRevision = projectSemanticRevision(file)
+    const scopedPlan = scoped
+      ? restoreHostedEffectiveInputPlan(scoped.plan, {
+          projectId: raw.projectId,
+          runId: scoped.coordinatorTaskId,
+          taskId: raw.requestId,
+          definitionRevision: semanticRevision
+        }, (ref) => this.assets.resolveInputs(raw.projectId, [ref])[0]!.value)
+      : undefined
+    if (scoped && (
+      scoped.plan.targetNodeIds.length !== config.allowedNodeIds.length ||
+      scoped.plan.targetNodeIds.some((id) => !config.allowedNodeIds.includes(id))
+    ))
+      throw new AgentRuntimeError('FLOW_INPUT_TOOL_SCOPE_INVALID', 'admission')
     const routedInputEdgeIds = raw.routedInputEdgeIds
       ? new Set(raw.routedInputEdgeIds)
       : undefined
@@ -363,10 +503,23 @@ export class FlowAgentDesktopHost {
       return ref
     }
     const targets = config.allowedNodeIds.map((nodeId) => {
+      const scopedTarget = scoped ? hostedCommandInputs(scoped.plan, nodeId) : undefined
+      const valuesFor = (targetPortId: string, refs: FlowAgentReply['refs']): FlowAssetValue[] => {
+        if (!scopedPlan) return this.assets.resolveInputs(raw.projectId, refs).map((version) => version.value)
+        return scopedPlan.entries.filter((entry) => entry.consumer.kind === 'tool' &&
+          entry.consumer.nodeId === nodeId && entry.consumer.targetPortId === targetPortId)
+          .map((entry) => {
+            if ('mediaId' in entry.value && !('mediaPath' in entry.value))
+              throw new AgentRuntimeError('AGENT_INPUT_TYPE_INVALID', 'admission')
+            return entry.value as FlowAssetValue
+          })
+      }
       const node = file.nodes.find((item) => item.id === nodeId)
       const adapter = node && flowTargetContract(node)
       if (!node || !adapter) throw new AgentRuntimeError('AGENT_TARGET_UNSUPPORTED', 'admission')
-      const edges = edgesTo(nodeId)
+      const edges = scopedTarget
+        ? file.edges.filter((edge) => scopedTarget.routedInputEdgeIds.includes(edge.id))
+        : edgesTo(nodeId)
       if (
         edges.some((edge) => !adapter.inputs.includes(edge.to.portId)) ||
         edges.some((edge) => {
@@ -379,7 +532,7 @@ export class FlowAgentDesktopHost {
         })
       )
         throw new AgentRuntimeError('AGENT_INPUT_INVALID', 'admission')
-      const inputs = [...new Set(edges.map((edge) => edge.to.portId))].map((targetPortId) => ({
+      const inputs = scopedTarget?.inputs ?? [...new Set(edges.map((edge) => edge.to.portId))].map((targetPortId) => ({
         targetPortId,
         assets: edges
           .filter((edge) => edge.to.portId === targetPortId)
@@ -403,22 +556,22 @@ export class FlowAgentDesktopHost {
           targetProps.text || '',
           inputs.map((input) => ({
             targetPortId: input.targetPortId,
-            values: this.assets.resolveInputs(raw.projectId, input.assets).map((version) => {
-              if (!videoFlowAssetValid(input.targetPortId, version.value))
+            values: valuesFor(input.targetPortId, input.assets).map((value) => {
+              if (!videoFlowAssetValid(input.targetPortId, value))
                 throw new AgentRuntimeError('AGENT_INPUT_TYPE_INVALID', 'admission')
               if (
                 ['in-reference-video', 'in-reference-audio'].includes(input.targetPortId) &&
-                (!['video', 'audio'].includes(version.value.kind) ||
-                  !('contentSha256' in version.value) ||
-                  !version.value.contentSha256)
+                (!['video', 'audio'].includes(value.kind) ||
+                  !('contentSha256' in value) ||
+                  !value.contentSha256)
               )
                 throw new AgentRuntimeError('AGENT_INPUT_NOT_FIXED', 'admission')
               if (
                 ['in-reference-video', 'in-reference-audio'].includes(input.targetPortId) &&
-                (version.value.kind === 'video' || version.value.kind === 'audio')
+                (value.kind === 'video' || value.kind === 'audio')
               )
-                assertFlowMediaInputLimit(this.db, version.value)
-              return version.value
+                assertFlowMediaInputLimit(this.db, value)
+              return value
             })
           }))
         )
@@ -430,9 +583,7 @@ export class FlowAgentDesktopHost {
           !imageGenFlowInputsValid(
             inputs.map((input) => ({
               targetPortId: input.targetPortId,
-              values: this.assets
-                .resolveInputs(raw.projectId, input.assets)
-                .map((version) => version.value)
+              values: valuesFor(input.targetPortId, input.assets)
             }))
           ))
       )
@@ -443,9 +594,7 @@ export class FlowAgentDesktopHost {
           !imageEditFlowInputsValid(
             inputs.map((input) => ({
               targetPortId: input.targetPortId,
-              values: this.assets
-                .resolveInputs(raw.projectId, input.assets)
-                .map((version) => version.value)
+              values: valuesFor(input.targetPortId, input.assets)
             }))
           ))
       )
@@ -457,9 +606,7 @@ export class FlowAgentDesktopHost {
             targetConfig,
             inputs.map((input) => ({
               targetPortId: input.targetPortId,
-              values: this.assets
-                .resolveInputs(raw.projectId, input.assets)
-                .map((version) => version.value)
+              values: valuesFor(input.targetPortId, input.assets)
             }))
           ))
       )
@@ -471,9 +618,7 @@ export class FlowAgentDesktopHost {
             targetConfig,
             inputs.map((input) => ({
               targetPortId: input.targetPortId,
-              values: this.assets
-                .resolveInputs(raw.projectId, input.assets)
-                .map((version) => version.value)
+              values: valuesFor(input.targetPortId, input.assets)
             }))
           ))
       )
@@ -486,9 +631,7 @@ export class FlowAgentDesktopHost {
           !localImageFlowInputsValid(
             inputs.map((input) => ({
               targetPortId: input.targetPortId,
-              values: this.assets
-                .resolveInputs(raw.projectId, input.assets)
-                .map((version) => version.value)
+              values: valuesFor(input.targetPortId, input.assets)
             }))
           ))
       )
@@ -525,9 +668,7 @@ export class FlowAgentDesktopHost {
           !aiProcessFlowInputsValid(
             inputs.map((input) => ({
               targetPortId: input.targetPortId,
-              values: this.assets
-                .resolveInputs(raw.projectId, input.assets)
-                .map((version) => version.value)
+              values: valuesFor(input.targetPortId, input.assets)
             }))
           ))
       )
@@ -539,16 +680,17 @@ export class FlowAgentDesktopHost {
           !humanTaskFlowInputsValid(
             inputs.map((input) => ({
               targetPortId: input.targetPortId,
-              values: this.assets
-                .resolveInputs(raw.projectId, input.assets)
-                .map((version) => version.value)
+              values: valuesFor(input.targetPortId, input.assets)
             }))
           ))
       )
         throw new AgentRuntimeError('AGENT_INPUT_TYPE_UNSUPPORTED', 'admission')
       return { nodeId, contractVersion: node.contractVersion as 1 | 2 | 3 | 4 | 7, inputs }
     })
-    const directInputs = edgesTo(raw.nodeId)
+    const directInputs = scopedPlan
+      ? [...new Map(scopedPlan.entries.filter((entry) => entry.consumer.kind === 'model')
+          .map((entry) => [canonicalFlowJson(entry.ref), entry.ref])).values()]
+      : edgesTo(raw.nodeId)
       .map((edge, index) => {
         if (!['in-text', 'in-json'].includes(edge.to.portId))
           throw new AgentRuntimeError('AGENT_INPUT_TYPE_UNSUPPORTED', 'admission')
@@ -576,8 +718,17 @@ export class FlowAgentDesktopHost {
       projectId: raw.projectId,
       agentNodeId: raw.nodeId,
       taskId: raw.requestId,
-      semanticRevision: projectSemanticRevision(file),
+      semanticRevision,
       config,
+      ...(scoped ? {
+        coordinatorTaskId: scoped.coordinatorTaskId,
+        effectiveInputPlan: scoped.plan,
+        scopedRequestBudgetBytes: scoped.requestBudgetBytes,
+        ...(scoped.observations?.length ? { scopedObservations: scoped.observations } : {})
+      } : {}),
+      ...(config.interactionMode === 'collaborative' ? {
+        humanGatePolicy: { allowed: ['approve', 'edit', 'reject', 'respond'], legacyVoluntaryContinue: true }
+      } : {}),
       goal: shape.props.text,
       scopeRevision: collaborationScopeRevision(file, raw.nodeId),
       directInputs,
@@ -588,6 +739,13 @@ export class FlowAgentDesktopHost {
       traceId: raw.traceId,
       spanId: raw.spanId
     })
+  }
+
+  /** Main host only; the public run schema cannot carry a plan or mint an assignment. */
+  describeScopedAssignment(input: FlowAgentRun, scoped: ScopedAssignmentInput): AgentTaskSnapshot {
+    if (new CoordinationStore(this.db).owner(input.projectId, input.nodeId) !== scoped.coordinatorTaskId)
+      throw new AgentRuntimeError('FLOW_SCOPE_REJECTED', 'assignment')
+    return this.bind(input, false, scoped)
   }
 
   pause(input: Identity): FlowAgentView | null {
@@ -612,20 +770,62 @@ export class FlowAgentDesktopHost {
    * 仅读取已持久化续接事实；任务身份/范围不符时返回 false，不推断同意。
    */
   humanDecision(input: Identity, coordinatorTaskId: string, taskId: string): boolean {
-    const record = this.assignment(input, coordinatorTaskId)
-    if (!record || record.snapshot.taskId !== taskId) return false
-    return this.store.humanAccepted(
-      agentThread({ projectId: input.projectId, agentNodeId: input.nodeId, taskId })
-    )
+    const record = this.assignedRecord(input, coordinatorTaskId, taskId)
+    return !!record && this.store.humanAccepted(agentThread(record.snapshot))
+  }
+  private assignedRecord(input: Identity, coordinatorTaskId: string, taskId: string): AgentTaskRecord | null {
+    const thread = agentThread({ projectId: input.projectId, agentNodeId: input.nodeId, taskId })
+    if (!this.db.prepare('SELECT 1 FROM flow_agent_tasks WHERE thread=?').get(thread)) return null
+    const record = this.store.read(thread)
+    return record.snapshot.coordinatorTaskId === coordinatorTaskId ? record : null
+  }
+  assertAdoptedAssignment(input: Identity, coordinatorTaskId: string, taskId: string): void {
+    const record = this.assignedRecord(input, coordinatorTaskId, taskId)
+    if (record?.snapshot.config.interactionMode === 'collaborative' &&
+        !this.store.humanAccepted(agentThread(record.snapshot)))
+      throw new AgentRuntimeError('HUMAN_DECISION_REQUIRED', 'stage-delivery')
   }
   /** 显式协作提交即人工事实；不必等待子 Agent 运行时先消费并写 response。 */
   hasHumanSubmission(input: Identity, taskId: string, waitRevision: number): boolean {
     const record = this.latest(input)
     if (!record || record.snapshot.taskId !== taskId || record.waitRevision !== waitRevision)
       return false
+    if (record.humanGate) return !!this.gateSubmission(record)
     return new FlowCollaborationStore(this.db)
       .read(agentThread(record.snapshot))
-      .some((event) => event.action === 'submit' && event.accepted === true && event.waitRevision === waitRevision)
+      .some((event) =>
+        event.action === 'submit' && event.waitRevision === waitRevision &&
+        typeof event.accepted === 'boolean'
+      )
+  }
+  /** Rework can retire only a consumed, explicitly rejected wait in the active scoped run.
+   * A chat message, a pending submission or a generic blocked worker is not sufficient. */
+  isScopedRejection(input: Identity, coordinatorTaskId: string, taskId: string): boolean {
+    const owner = this.controllingRun(input)
+    if (
+      owner?.taskId !== coordinatorTaskId ||
+      owner.config.graph?.inputProtocol !== 'scoped-v2' ||
+      owner.state !== 'blocked' ||
+      owner.code !== 'HUMAN_REJECTED' ||
+      this.active.has(this.key(input)) ||
+      this.admission.has(this.key(input))
+    ) return false
+    const record = this.currentRecord(input, owner)
+    const scope = record?.snapshot.effectiveInputPlan?.receipt.scope
+    if (
+      !record || record.state !== 'blocked' || record.code !== 'HUMAN_REJECTED' ||
+      record.snapshot.taskId !== taskId || record.snapshot.coordinatorTaskId !== coordinatorTaskId ||
+      scope?.runId !== coordinatorTaskId || scope.taskId !== taskId ||
+      scope.projectId !== input.projectId || scope.stageKey !== input.nodeId
+    ) return false
+    const decision = this.gateSubmission(record)?.humanDecision
+    return decision?.action === 'reject' && !!this.recordedGateResume(record, decision)
+  }
+  supersedeScopedRejection(input: Identity, coordinatorTaskId: string, taskId: string): void {
+    if (!this.db.inTransaction || !this.isScopedRejection(input, coordinatorTaskId, taskId))
+      throw new AgentRuntimeError('FLOW_STAGE_REWORK_ACTIVE_CHILD', 'rework')
+    const thread = agentThread({ projectId: input.projectId, agentNodeId: input.nodeId, taskId })
+    this.store.setState(thread, 'cancelled', 'AGENT_SUPERSEDED')
   }
   deliveryHandoff(projectId: string, agentNodeId: string, taskId: string): string | undefined {
     const thread = agentThread({ projectId, agentNodeId, taskId })
@@ -679,9 +879,28 @@ export class FlowAgentDesktopHost {
     rework: NonNullable<AgentTaskSnapshot['rework']>
   ): AgentTaskRecord {
     const record = this.assignment(input, coordinatorTaskId)
-    if (record?.snapshot.taskId === taskId) return record
+    if (record?.snapshot.taskId === taskId) {
+      if (record.snapshot.effectiveInputPlan && (record.snapshot.parentTaskId !== parentTaskId ||
+          canonicalFlowJson(record.snapshot.rework ?? null) !== canonicalFlowJson(rework)))
+        throw new AgentRuntimeError('RESUME_CONFLICT', 'rework')
+      return record
+    }
     if (!record || record.state !== 'completed' || record.snapshot.taskId !== parentTaskId)
       throw new AgentRuntimeError('RESUME_CONFLICT', 'rework')
+    const file = this.saved(input).file
+    let nextPlan: HostedEffectiveInputPlanReceipt | undefined
+    if (record.snapshot.effectiveInputPlan) {
+      const store = new CoordinationStore(this.db)
+      const run = store.byTask(input.projectId, coordinatorTaskId)
+      const review = run?.reviews?.find((entry) => entry.nodeId === rework.reviewNodeId)
+      if (!run || !review || store.owner(input.projectId, input.nodeId) !== coordinatorTaskId ||
+          store.latest(input.projectId, run.nodeId)?.taskId !== run.taskId)
+        throw new AgentRuntimeError('FLOW_REWORK_SCOPE_INVALID', 'rework')
+      nextPlan = nextScopedReworkPlan({
+        run, file, taskId, rework, assets: this.assets, previous: record,
+        report: new FlowReviewStore(this.db).forRequest(input.projectId, review.requestId)
+      })
+    }
     if (this.receipts(record).some((receipt) => ['pending', 'unknown'].includes(receipt.state)))
       throw new AgentRuntimeError('AGENT_NOT_WAITING', 'rework')
     this.assets.resolveInputs(input.projectId, rework.rejectedOutputs)
@@ -689,7 +908,8 @@ export class FlowAgentDesktopHost {
       ...record.snapshot,
       taskId,
       parentTaskId,
-      semanticRevision: projectSemanticRevision(this.saved(input).file),
+      semanticRevision: projectSemanticRevision(file),
+      ...(nextPlan ? { effectiveInputPlan: nextPlan } : {}),
       rework
     })
     return this.store.create(snapshot, record.skills)
@@ -704,20 +924,24 @@ export class FlowAgentDesktopHost {
       executionEnvelope?: AgentTaskSnapshot['executionEnvelope']
     },
     coordinatorTaskId: string,
-    prepared?: AgentTaskSnapshot
+    prepared?: AgentTaskSnapshot,
+    allowFreshScoped = false
   ): AgentTaskSnapshot {
     if (new CoordinationStore(this.db).owner(input.projectId, input.nodeId) !== coordinatorTaskId)
       throw new AgentRuntimeError('FLOW_SCOPE_REJECTED', 'assignment')
     if (prepared?.coordinatorTaskId === coordinatorTaskId) {
-      const stored = this.assignment(input, coordinatorTaskId)
-      if (
-        !stored ||
-        canonicalFlowJson(stored.snapshot) !== canonicalFlowJson(prepared) ||
-        prepared.taskId !== input.requestId ||
-        canonicalFlowJson(prepared.directInputs) !== canonicalFlowJson(assignment.inputs)
-      )
+      const stored = prepared.effectiveInputPlan
+        ? this.assignedRecord(input, coordinatorTaskId, input.requestId)
+        : this.assignment(input, coordinatorTaskId)
+      if (stored) {
+        if (canonicalFlowJson(stored.snapshot) !== canonicalFlowJson(prepared) ||
+            prepared.taskId !== input.requestId ||
+            canonicalFlowJson(prepared.directInputs) !== canonicalFlowJson(assignment.inputs))
+          throw new AgentRuntimeError('TASK_INTENT_CONFLICT', 'assignment')
+        return stored.snapshot
+      }
+      if (!allowFreshScoped || !prepared.effectiveInputPlan)
         throw new AgentRuntimeError('TASK_INTENT_CONFLICT', 'assignment')
-      return stored.snapshot
     }
     const snapshot = prepared ? AgentTaskSnapshotSchema.parse(prepared) : this.bind(input)
     if (
@@ -755,7 +979,7 @@ export class FlowAgentDesktopHost {
     coordinatorTaskId: string,
     prepared?: AgentTaskSnapshot
   ): AgentTaskSnapshot {
-    const snapshot = this.assignmentSnapshot(input, assignment, coordinatorTaskId, prepared)
+    const snapshot = this.assignmentSnapshot(input, assignment, coordinatorTaskId, prepared, true)
     return this.store.create(
       snapshot,
       this.skills.bind(snapshot.config.skills, snapshot.config.tools)
@@ -797,20 +1021,83 @@ export class FlowAgentDesktopHost {
       versions.map((version) => version.value)
     )
     return {
-      task: view(record),
+      task: this.taskView(record),
       outputs,
       refs: record.state === 'completed' ? record.outputRefs : []
     }
   }
 
+  private collaborationInputs(record: AgentTaskRecord): FlowAgentEffectiveInputsView | undefined {
+    const { snapshot } = record
+    const hosted = snapshot.effectiveInputPlan
+    if (!hosted) {
+      const parent = snapshot.coordinatorTaskId
+        ? new CoordinationStore(this.db).byTask(snapshot.projectId, snapshot.coordinatorTaskId)
+        : null
+      return parent?.config.graph?.inputProtocol === 'scoped-v2' ? { state: 'unrecorded' } : undefined
+    }
+    try {
+      const projections = readHostedInputProjections(hosted, {
+        projectId: snapshot.projectId,
+        runId: snapshot.coordinatorTaskId ?? snapshot.taskId,
+        taskId: snapshot.taskId,
+        definitionRevision: snapshot.semanticRevision
+      }, (ref) => this.assets.resolveInputs(snapshot.projectId, [ref])[0]!.value, (entry) => entry.consumer.kind === 'model')
+      const entries = projections.map(({ index, entry }) => {
+        const raw = entry.value
+        let value: VisibleEffectiveInputValue
+        if ('mediaId' in raw) {
+          value = {
+            kind: raw.kind, mediaId: raw.mediaId, mime: raw.mime,
+            ...(raw.contentSha256 !== undefined ? { contentSha256: raw.contentSha256 } : {})
+          }
+        } else {
+          value = raw.kind === 'json'
+            ? { kind: 'json', data: raw.data }
+            : { kind: raw.kind, text: raw.text }
+        }
+        return {
+          consumer: { kind: 'model' as const },
+          sourceStageKey: entry.sourceStageKey,
+          sourceNodeId: hosted.bindings[index]!.sourceNodeId,
+          sourcePortId: entry.sourcePortId,
+          path: entry.path,
+          ...(entry.purpose !== undefined ? { purpose: entry.purpose } : {}),
+          required: entry.required,
+          ref: entry.ref,
+          bytes: entry.bytes,
+          contentHash: entry.contentHash,
+          value
+        }
+      })
+      return {
+        state: 'ready',
+        taskId: snapshot.taskId,
+        waitRevision: record.waitRevision,
+        planHash: hosted.hash,
+        budget: {
+          limitBytes: hosted.receipt.budget.limitBytes,
+          usedBytes: hosted.receipt.budget.usedBytes,
+          visibleBytes: entries.reduce((sum, entry) => sum + entry.bytes, 0)
+        },
+        entries
+      }
+    } catch {
+      return { state: 'unavailable', code: 'AGENT_EFFECTIVE_INPUT_UNAVAILABLE' }
+    }
+  }
+
   collaboration(input: Identity): FlowAgentCollaborationView | null {
     this.saved(input)
-    const record = this.latest(input)
+    const record = this.currentRecord(input)
     if (!record) return null
     const events = new FlowCollaborationStore(this.db).read(agentThread(record.snapshot))
-    const candidates = this.receipts(record)
-      .filter((item) => item.state === 'committed')
-      .flatMap((item) => item.outputRefs)
+    const adopted = record.state === 'completed' && record.outputRefs.length
+      ? record.outputRefs
+      : undefined
+    const candidates = adopted ??
+      (record.state === 'waiting' ? record.humanGate?.candidates : undefined) ??
+      this.receipts(record).filter((item) => item.state === 'committed').flatMap((item) => item.outputRefs)
     // AF-04：当前工作稿 = 最近一次已提交候选成果正文（讨论与 GUI 共用同一事实）。
     let workingDraft: string | undefined
     if (candidates.length) {
@@ -819,8 +1106,10 @@ export class FlowAgentDesktopHost {
       if (last && (last.kind === 'text' || last.kind === 'markdown')) workingDraft = last.text
       else if (last && last.kind === 'json') workingDraft = JSON.stringify(last.data)
     }
+    const effectiveInputs = this.collaborationInputs(record)
     return {
-      task: view(record),
+      task: this.taskView(record),
+      ...(effectiveInputs ? { effectiveInputs } : {}),
       goal: record.snapshot.goal,
       revision: events.length,
       messages: [
@@ -844,10 +1133,12 @@ export class FlowAgentDesktopHost {
         ...(handoffNote ? { handoffNote } : {}),
         actor: actor ?? { kind: 'user', roleId: 'owner' }
       })),
-      inputs: [
-        ...record.snapshot.directInputs,
-        ...record.snapshot.targets.flatMap((target) => target.inputs.flatMap((port) => port.assets))
-      ],
+      inputs: effectiveInputs
+        ? effectiveInputs.state === 'ready' ? effectiveInputs.entries.map((entry) => entry.ref) : []
+        : [
+            ...record.snapshot.directInputs,
+            ...record.snapshot.targets.flatMap((target) => target.inputs.flatMap((port) => port.assets))
+          ],
       candidates,
       ...(workingDraft !== undefined ? { workingDraft } : {})
     }
@@ -869,6 +1160,9 @@ export class FlowAgentDesktopHost {
     if (record.snapshot.parentTaskId || record.snapshot.coordinatorTaskId || receipts.length !== 1)
       return null
     const [receipt] = receipts
+    if (record.snapshot.config.interactionMode === 'collaborative' &&
+        !this.store.humanAccepted(agentThread(record.snapshot), receipt.outputRefs))
+      return null
     if (
       receipt.state !== 'committed' ||
       receipt.projectId !== record.snapshot.projectId ||
@@ -905,6 +1199,65 @@ export class FlowAgentDesktopHost {
       return null
     }
   }
+  private submitAtHumanGate(
+    thread: string,
+    input: FlowAgentCollaboration,
+    actor: import('../../shared/agent-flow/desktop-tasks').CollaborationActor
+  ): void {
+    this.db.transaction(() => {
+      const store = new FlowCollaborationStore(this.db)
+      if (store.check(thread, input)) return
+      const record = this.store.read(thread)
+      const gate = record.humanGate
+      const { snapshot } = record
+      if (!gate || record.state !== 'waiting' || record.waitKind !== 'human' ||
+          snapshot.taskId !== input.taskId || record.waitRevision !== input.waitRevision ||
+          this.latest(input)?.snapshot.taskId !== input.taskId ||
+          (input.gateId && input.gateId !== gate.gateId) ||
+          projectSemanticRevision(this.saved(input).file) !== snapshot.semanticRevision)
+        throw new AgentRuntimeError('RESUME_CONFLICT', 'human-gate')
+      this.gateParent(record)
+      if (store.read(thread).some((event) => event.humanDecision?.gateId === gate.gateId))
+        throw new AgentRuntimeError('HUMAN_DECISION_ALREADY_SUBMITTED', 'human-gate')
+      if (!input.decision && typeof input.accepted !== 'boolean')
+        throw new AgentRuntimeError('AGENT_INPUT_INVALID', 'human-gate')
+      const action = input.decision ?? (input.accepted === true ? 'approve' : 'reject')
+      if (!gate.allowed.includes(action))
+        throw new AgentRuntimeError('HUMAN_DECISION_NOT_ALLOWED', 'human-gate')
+      const adopts = action === 'approve' || action === 'edit'
+      const selected = input.selectedOutputs ?? []
+      let outputRefs: FlowAgentReply['refs'] = adopts
+        ? selected.length ? selected : gate.proposalRefs
+        : []
+      if (adopts && (
+        !outputRefs.length ||
+        new Set(outputRefs.map(canonicalFlowJson)).size !== outputRefs.length ||
+        outputRefs.some((ref) => !gate.candidates.some(
+          (item) => canonicalFlowJson(item) === canonicalFlowJson(ref)
+        ))
+      )) throw new AgentRuntimeError('AGENT_OUTPUT_UNVERIFIED', 'human-selection')
+      if (adopts) this.assets.resolveInputs(input.projectId, outputRefs)
+      if (action === 'edit') {
+        const version = this.assets.submitHumanEditedOutput({
+          projectId: input.projectId,
+          agentNodeId: input.nodeId,
+          taskId: input.taskId,
+          gateId: gate.gateId,
+          eventId: input.eventId,
+          roleId: gate.roleId,
+          waitRevision: gate.waitRevision,
+          baseRef: outputRefs[0]!,
+          value: input.editedOutput!
+        })
+        outputRefs = [version.ref]
+      }
+      store.append(thread, input, {
+        actor,
+        humanDecision: { gateId: gate.gateId, action, outputRefs, sourceEventId: input.eventId }
+      })
+    }).immediate()
+  }
+
   async cooperate(raw: unknown): Promise<FlowAgentCollaborationView> {
     const envelope = FlowAgentCollaborationEnvelopeSchema.safeParse(raw)
     const input = envelope.success
@@ -915,7 +1268,7 @@ export class FlowAgentDesktopHost {
     // A saved note is inert and can coexist with an active task. It never changes
     // the model's fixed goal/inputs or supplies consent to an interrupt.
     if (input.action === 'note') {
-      const record = this.latest(input)
+      const record = this.currentRecord(input)
       if (
         !record ||
         record.snapshot.taskId !== input.taskId ||
@@ -942,8 +1295,13 @@ export class FlowAgentDesktopHost {
         .get(input.projectId, input.nodeId, input.taskId) as { thread: string } | undefined
       if (!rows) throw new AgentRuntimeError('AGENT_TASK_MISSING', 'collaboration')
       const store = new FlowCollaborationStore(this.db)
+      const record = this.currentRecord(input)
+      if (
+        !record ||
+        (record.snapshot.taskId !== input.taskId && record.snapshot.parentTaskId !== input.taskId)
+      )
+        throw new AgentRuntimeError('RESUME_CONFLICT', 'collaboration')
       if (store.check(rows.thread, input)) return this.collaboration(input)!
-      const record = this.latest(input)!
       if (record.snapshot.taskId !== input.taskId || record.waitRevision !== input.waitRevision)
         throw new AgentRuntimeError('RESUME_CONFLICT', 'collaboration')
       if (record.snapshot.config.interactionMode !== 'collaborative')
@@ -965,6 +1323,8 @@ export class FlowAgentDesktopHost {
         throw new AgentRuntimeError('FLOW_REVISION_CONFLICT', 'collaboration')
       const actor = origin ?? { kind: 'user' as const, roleId: record.snapshot.config.humanRole ?? 'owner' }
       if (input.action === 'revise') {
+        if (record.snapshot.effectiveInputPlan)
+          throw new AgentRuntimeError('FLOW_SCOPED_REWORK_PLAN_REQUIRED', 'revision')
         if (
           !input.text.trim() ||
           shape.props.text !== input.text ||
@@ -983,6 +1343,8 @@ export class FlowAgentDesktopHost {
         })
         child.parentTaskId = record.snapshot.taskId
         child.coordinatorTaskId = record.snapshot.coordinatorTaskId
+        // Revision is a new attempt, not authority to enlarge the stage's decision policy.
+        if (record.snapshot.humanGatePolicy) child.humanGatePolicy = record.snapshot.humanGatePolicy
         child.rework = record.snapshot.rework
         if (record.snapshot.rework) {
           if (input.selectedInputs?.length)
@@ -1043,7 +1405,11 @@ export class FlowAgentDesktopHost {
           store.append(rows.thread, input, { actor, childTaskId: child.taskId })
         })()
       } else if (input.action === 'submit') {
-        if (typeof input.accepted !== 'boolean')
+        if (record.humanGate) {
+          this.submitAtHumanGate(rows.thread, input, actor)
+          return this.collaboration(input)!
+        }
+        if (input.gateId || input.decision || typeof input.accepted !== 'boolean')
           throw new AgentRuntimeError('AGENT_INPUT_INVALID', 'human')
         const candidates = this.collaboration(input)!.candidates
         this.assets.resolveInputs(input.projectId, input.selectedOutputs ?? [])
@@ -1122,7 +1488,7 @@ export class FlowAgentDesktopHost {
 
   private async recover(input: FlowAgentRun): Promise<FlowAgentReply> {
     const observed = (): AgentTaskRecord => {
-      const record = this.latest(input)
+      const record = this.currentRecord(input)
       if (
         !record ||
         record.snapshot.taskId !== input.expectedTaskId ||
@@ -1329,9 +1695,12 @@ export class FlowAgentDesktopHost {
         input.action === 'continue' &&
         old?.state === 'completed' &&
         input.eventId &&
-        this.db
-          .prepare('SELECT 1 FROM flow_agent_responses WHERE thread=? AND event_id=?')
-          .get(agentThread(old.snapshot), input.eventId)
+        (this.db.prepare('SELECT 1 FROM flow_agent_responses WHERE thread=? AND event_id=?')
+          .get(agentThread(old.snapshot), input.eventId) ||
+          (() => {
+            const decision = this.gateSubmission(old)?.humanDecision
+            return decision && this.recordedGateResume(old, decision)
+          })())
       )
         return this.reply(old)
       if (
@@ -1358,6 +1727,21 @@ export class FlowAgentDesktopHost {
         input.expectedTaskId === old.snapshot.taskId
       const snapshot =
         input.action === 'continue' || prepared ? old!.snapshot : (assigned ?? this.bind(input))
+      // A changed saved workflow invalidates the entire old wait, even when it
+      // has not received a decision. Check before model admission or gate handling.
+      if (input.action === 'continue' &&
+          projectSemanticRevision(this.saved(input).file) !== snapshot.semanticRevision)
+        throw new AgentRuntimeError('FLOW_REVISION_CONFLICT', 'resume')
+      if (snapshot.professionalContractHash && input.action === 'start') {
+        const parent = snapshot.coordinatorTaskId
+          ? new CoordinationStore(this.db).byTask(input.projectId, snapshot.coordinatorTaskId)
+          : null
+        const stage = parent?.config.graph?.nodes.find((node) => node.nodeId === input.nodeId)
+        if (!stage?.professional || professionalContractHash(stage.professional) !== snapshot.professionalContractHash ||
+            resolveProfessionalMethod(this.skills, stage.professional, snapshot.config.tools).methodInstructions?.trim() !==
+              snapshot.executionEnvelope?.methodInstructions)
+          throw new AgentRuntimeError('PROFESSIONAL_SKILL_MISMATCH', 'admission')
+      }
       const telemetry = createAgentTelemetry(snapshot, {
         traceId: input.traceId,
         spanId: input.spanId
@@ -1365,16 +1749,64 @@ export class FlowAgentDesktopHost {
       if (input.action === 'start' && !prepared)
         this.store.create(snapshot, this.skills.bind(snapshot.config.skills, snapshot.config.tools))
       admittingTaskId = snapshot.taskId
-      const model = await this.model(
-        { ...snapshot, traceId: input.traceId, spanId: input.spanId },
-        controller.signal
-      )
+      const human = old?.humanGate
+        ? this.gateSubmission(old)
+        : old
+          ? new FlowCollaborationStore(this.db).read(agentThread(old.snapshot))
+              .findLast((event) => event.action === 'submit' && event.waitRevision === old.waitRevision)
+          : undefined
+      const gate = old?.state === 'waiting' && old.waitKind === 'human' ? old.humanGate : undefined
+      const explicitDecision = human?.humanDecision
+      let gateDecision: HumanGateDecision | undefined = explicitDecision
+      if (input.action === 'continue' && old?.waitKind === 'human') {
+        if (gate) {
+          this.gateParent(old)
+          if (!gateDecision && gate.legacyContinue && input.humanConfirmed && gate.proposalRefs.length) {
+            gateDecision = {
+              gateId: gate.gateId, action: 'approve', outputRefs: gate.proposalRefs, legacyContinue: true
+            }
+          }
+          if (!gateDecision) throw new AgentRuntimeError('HUMAN_DECISION_REQUIRED', 'admission')
+        } else if (!human && !input.humanConfirmed) {
+          throw new AgentRuntimeError('HUMAN_DECISION_REQUIRED', 'admission')
+        }
+      }
+      if (gateDecision?.outputRefs.length) this.assets.resolveInputs(input.projectId, gateDecision.outputRefs)
+      const acceptedHuman = gateDecision
+        ? gateDecision.action === 'approve' || gateDecision.action === 'edit'
+        : human !== undefined ? human.accepted !== false : input.humanConfirmed !== undefined
+      const decided = input.action === 'continue' && explicitDecision && explicitDecision.action !== 'respond'
+      const model: AgentModelPort = decided
+        ? {
+            decide: async () => {
+              throw new AgentRuntimeError('HUMAN_DECISION_INVALID', 'finalization')
+            }
+          }
+        : await this.model(
+            { ...snapshot, traceId: input.traceId, spanId: input.spanId },
+            controller.signal
+          )
       if (controller.signal.aborted) throw new AgentRuntimeError('AGENT_CANCELLED', 'admission')
       runtime = createAgentRuntime({
         snapshot,
         store: this.store,
         skills: this.skills,
         model,
+        ...(snapshot.effectiveInputPlan ? {
+          scopedInput: {
+            protocol: 'scoped-v2',
+            inputPlan: restoreHostedEffectiveInputPlan(snapshot.effectiveInputPlan, {
+              projectId: snapshot.projectId,
+              runId: snapshot.coordinatorTaskId ?? snapshot.taskId,
+              taskId: snapshot.taskId,
+              definitionRevision: snapshot.semanticRevision
+            }, (ref) => this.assets.resolveInputs(snapshot.projectId, [ref])[0]!.value),
+            requestBudgetBytes: snapshot.scopedRequestBudgetBytes!,
+            ...(snapshot.rework && snapshot.effectiveInputPlan.targetNodeIds.length === 1
+              ? { includeReworkFeedback: true as const } : {})
+          },
+          resolveScopedOutput: (ref) => this.assets.resolveInputs(snapshot.projectId, [ref])[0]!.value
+        } : {}),
         tools: {
           ...createLedgerToolPort(this.desktop.ledger, this.desktop.deliver),
           search: createSearchPort(this.assets, async (id) => (await getProvider(id))?.apiKey ?? '')
@@ -1405,36 +1837,6 @@ export class FlowAgentDesktopHost {
           }
         }
       }
-      const human = old
-        ? new FlowCollaborationStore(this.db)
-            .read(agentThread(old.snapshot))
-            .filter((event) => event.action === 'submit' && event.waitRevision === old.waitRevision)
-            .at(-1)
-        : undefined
-      // P0-2/P0-3：人工等待只能由①本等待修订的显式人工提交，或②可信入口携带的人工确认
-      // （GUI 点击 / 外部经 desktop.ask 确认）满足。此前 `accepted: human?.accepted ?? true`
-      // 会在两者都缺失时把"人已采用"伪造成 true，外部程序可凭空 continue 推进人工门。
-      // 主控协调器的等待不是"本人已采用"：它的人工决定记录在每个专业子任务上，
-      // 由固定顺序/图模式的阶段门禁再次校验，所以这里只对专业 Agent 任务强制证据。
-      // 只有 continue 才是"人决定继续/采纳"；reconcile/restore 是系统恢复与 unknown 核对，
-      // 不是人工决定，不能因为它们没有确认证据就判成伪造（否则重开恢复会直接失败）。
-      const role = agentRoleOf(this.saved(input).shape.props.config)
-      const humanEvidenceRequired = input.action === 'continue'
-      if (
-        old &&
-        old.waitKind === 'human' &&
-        humanEvidenceRequired &&
-        role !== 'coordinator' &&
-        !human &&
-        !input.humanConfirmed
-      )
-        throw new AgentRuntimeError('HUMAN_DECISION_REQUIRED', 'admission')
-      const acceptedHuman =
-        human !== undefined
-          ? human.accepted !== false
-          : humanEvidenceRequired
-            ? input.humanConfirmed !== undefined
-            : true
       const record =
         input.action === 'start'
           ? await runtime.start()
@@ -1442,13 +1844,18 @@ export class FlowAgentDesktopHost {
               taskId: snapshot.taskId,
               semanticRevision: snapshot.semanticRevision,
               waitRevision: old!.waitRevision,
-              eventId: input.eventId ?? randomUUID(),
+              // A gate is consumed once. A second click or host restart can replay its
+              // same response even when the outer GUI continue request has a new event ID.
+              eventId: explicitDecision
+                ? this.recordedGateResume(old!, explicitDecision) ?? 'gate-resume:' + explicitDecision.gateId.slice(7)
+                : input.eventId ?? randomUUID(),
               kind: old!.waitKind,
               ...(old!.waitKind === 'human'
                 ? {
                     accepted: acceptedHuman,
                     feedback: human?.text,
-                    selectedOutputs: human?.selectedOutputs
+                    selectedOutputs: gateDecision?.outputRefs ?? human?.selectedOutputs,
+                    ...(gateDecision ? { humanDecision: gateDecision } : {})
                   }
                 : {})
             })

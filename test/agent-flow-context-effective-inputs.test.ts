@@ -216,6 +216,14 @@ function fixture(options: { optionalRetained?: boolean; secondTextPort?: boolean
   db.prepare('INSERT INTO flow_coordination_runs VALUES (?,?,?,?)').run('p', 'main', 'run', JSON.stringify(run))
   const commands: NodeExecuteCommand[] = []
   const specialists = {
+    // The fixture models already accepted autonomous experts only; collaborator
+    // adoption enforcement itself is tested through the real host separately.
+    assertAdoptedAssignment: (input: { nodeId: string }, parentId: string, taskId: string) => {
+      expect(parentId).toBe('run')
+      expect(taskId).toBeTruthy()
+      const stage = graph.nodes.find((node) => node.nodeId === input.nodeId)
+      if (stage?.kind === 'agent') expect(stage.participation).toBe('autonomous')
+    },
     humanDecision: () => false,
     deliveryHandoff: () => undefined,
     executeNodeCommand: vi.fn(async (command: NodeExecuteCommand) => {

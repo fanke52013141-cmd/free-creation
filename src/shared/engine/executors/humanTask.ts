@@ -1,7 +1,14 @@
+import {
+  humanTaskInputBindingHash,
+  matchesHumanWait,
+  sameHumanAssignment
+} from '../../agent-flow/human-task-submission'
+import { humanTaskWaitView } from '../../agent-flow/human-task-view'
 import type { NodeExecutor } from '../executor-types'
 import { parseStoredNodeValue, type NodeValue } from '../values'
 import {
   HumanTaskNodeConfigSchema,
+  HumanTaskBindingSchema,
   HumanTaskInstanceSchema,
   HumanTaskPendingSchema,
   type HumanTaskInstance
@@ -25,7 +32,11 @@ export const humanTaskExecutor: NodeExecutor = async (ctx) => {
     })()
   )
   if (!config.success)
-    return { status: 'failed', reason: '人工任务配置无效，请在设置中修复', diagnosticPhase: 'input' }
+    return {
+      status: 'failed',
+      reason: '人工任务配置无效，请在设置中修复',
+      diagnosticPhase: 'input'
+    }
 
   const meta = ctx.shape.meta as Record<string, unknown> | undefined
   const existing = (() => {
@@ -49,18 +60,90 @@ export const humanTaskExecutor: NodeExecutor = async (ctx) => {
       diagnosticPhase: 'input'
     }
 
-  const newScope = Boolean(ctx.humanTaskScope && existing?.scope !== ctx.humanTaskScope)
-  if (newScope && existing) {
+  const command = ctx.humanTaskCommand
+  const invalidScope = {
+    status: 'failed' as const,
+    reason: '本轮人工任务或输入已变化，请从所属流程重新进入',
+    diagnosticPhase: 'input' as const
+  }
+  if (existing?.binding && !command) return invalidScope
+  const revision = existing ? existing.revision + 1 : 1
+  const manifest = ctx.humanTaskInputManifest
+  if (
+    command &&
+    (!command.scopedHumanTask ||
+      !command.parentCoordinatorTaskId ||
+      command.projectId !== ctx.projectId ||
+      command.targetNodeId !== ctx.node.id ||
+      command.taskId !== ctx.humanTaskScope ||
+      (manifest &&
+        (command.effectiveInputPlanHash !== undefined ||
+          manifest.stageKey !== ctx.node.id ||
+          manifest.budget.exceeded ||
+          manifest.missing.some((item) => item.required))))
+  )
+    return invalidScope
+  const binding =
+    command &&
+    HumanTaskBindingSchema.safeParse({
+      runId: command.parentCoordinatorTaskId,
+      taskId: command.taskId,
+      waitRevision: revision,
+      inputPlanHash:
+        command.effectiveInputPlanHash ??
+        (await humanTaskInputBindingHash({
+          runId: command.parentCoordinatorTaskId!,
+          taskId: command.taskId,
+          targetNodeId: command.targetNodeId,
+          inputs: command.inputs,
+          routedInputEdgeIds: command.routedInputEdgeIds,
+          manifestHash: manifest?.manifestHash
+        }))
+    })
+  if (binding && !binding.success) return invalidScope
+
+  // The first dispatch opens a real wait even when a legacy pending payload was prefilled.
+  // Such a value can be edited as a draft but never advances the graph on its own.
+  if (
+    ctx.humanTaskScope &&
+    (ctx.humanTaskScope !== existing?.scope ||
+      (binding && (!existing?.binding || !sameHumanAssignment(binding.data, existing.binding))))
+  ) {
+    let draft = ''
+    if (typeof meta?.humanTaskDraft === 'string' && meta.humanTaskDraft) {
+      try {
+        const saved = JSON.parse(meta.humanTaskDraft)
+        if (saved.afterTaskId === existing?.scope && saved.value?.kind === config.data.outputType)
+          draft = JSON.stringify({ value: saved.value })
+      } catch {
+        // A corrupt draft must not consume or block a fresh assignment.
+      }
+    }
+    if (!existing?.scope && typeof meta?.humanTaskPending === 'string' && meta.humanTaskPending) {
+      try {
+        const early = HumanTaskPendingSchema.parse(JSON.parse(meta.humanTaskPending))
+        if (!early.binding && early.value.kind === config.data.outputType)
+          draft = JSON.stringify({ value: early.value, handoffNote: early.handoffNote })
+      } catch {
+        return invalidScope
+      }
+    }
     ctx.updateMeta?.({
       humanTask: JSON.stringify({
         schemaVersion: 1,
         nodeId: String(ctx.node.id),
-        revision: existing.revision + 1,
+        revision,
         status: 'pending',
-        scope: ctx.humanTaskScope
+        scope: ctx.humanTaskScope,
+        binding: binding?.data
       }),
+      humanTaskView: binding
+        ? humanTaskWaitView(ctx.node.id, binding.data, ctx.inputs, manifest)
+        : '',
+      humanTaskDraft: draft,
       humanTaskPending: ''
     })
+    ctx.updateResult(null)
     return { status: 'skipped', reason: '等待人工提交' }
   }
   const instance: HumanTaskInstance = existing ?? {
@@ -90,6 +173,14 @@ export const humanTaskExecutor: NodeExecutor = async (ctx) => {
         diagnosticPhase: 'input'
       }
     const pending = parsedPending.data
+    if (!matchesHumanWait(instance, pending)) return invalidScope
+    // Close the gap between admission and execution: replay the exact view from the
+    // granted packets, never the mutable upstream canvas or an altered display copy.
+    if (
+      instance.binding &&
+      meta?.humanTaskView !== humanTaskWaitView(ctx.node.id, instance.binding, ctx.inputs, manifest)
+    )
+      return invalidScope
     if (pending.expectedRevision !== instance.revision)
       return {
         status: 'failed',
@@ -110,11 +201,16 @@ export const humanTaskExecutor: NodeExecutor = async (ctx) => {
         diagnosticPhase: 'input'
       }
     const value = pending.value
-    const output = value.kind === 'image' || value.kind === 'video'
-      ? await ctx.resolveHumanTaskMedia?.(value.kind, value.mediaId)
-      : value
+    const output =
+      value.kind === 'image' || value.kind === 'video'
+        ? await ctx.resolveHumanTaskMedia?.(value.kind, value.mediaId)
+        : value
     if (!output)
-      return { status: 'failed', reason: '人工提交的媒体不在当前项目中或类型不符', diagnosticPhase: 'input' }
+      return {
+        status: 'failed',
+        reason: '人工提交的媒体不在当前项目中或类型不符',
+        diagnosticPhase: 'input'
+      }
     const applied: HumanTaskInstance = {
       ...instance,
       revision: instance.revision + 1,
@@ -125,7 +221,12 @@ export const humanTaskExecutor: NodeExecutor = async (ctx) => {
       submittedAt: Date.now(),
       actor: { kind: 'user', roleId: config.data.humanRole ?? 'owner' }
     }
-    ctx.updateMeta?.({ humanTask: JSON.stringify(applied), humanTaskPending: '' })
+    ctx.updateMeta?.({
+      humanTask: JSON.stringify(applied),
+      humanTaskPending: '',
+      humanTaskDraft: '',
+      humanTaskView: ''
+    })
     ctx.updateResult(JSON.stringify(output))
     ctx.trace?.('execution', 'info', `人工任务完成（修订 ${applied.revision}）`)
     return { status: 'done' }
@@ -137,11 +238,16 @@ export const humanTaskExecutor: NodeExecutor = async (ctx) => {
     const result = instance.result
     if (result.kind !== config.data.outputType)
       return { status: 'skipped', reason: '结果类型已更改，请重新提交', diagnosticPhase: 'input' }
-    const output = result.kind === 'image' || result.kind === 'video'
-      ? await ctx.resolveHumanTaskMedia?.(result.kind, result.mediaId)
-      : result
+    const output =
+      result.kind === 'image' || result.kind === 'video'
+        ? await ctx.resolveHumanTaskMedia?.(result.kind, result.mediaId)
+        : result
     if (!output)
-      return { status: 'failed', reason: '人工交付媒体不可用，请重新提交', diagnosticPhase: 'input' }
+      return {
+        status: 'failed',
+        reason: '人工交付媒体不可用，请重新提交',
+        diagnosticPhase: 'input'
+      }
     ctx.updateResult(JSON.stringify(output))
     return { status: 'done' }
   }
@@ -173,9 +279,8 @@ export function projectHumanTaskOutputs(shape: {
   const result = parsed.data.result
   if (result.kind === 'text') return { 'out-text': { kind: 'text', text: result.text } }
   if (result.kind === 'json') return { 'out-json': { kind: 'json', data: result.data } }
-  const saved = typeof shape.meta?.nodeResult === 'string'
-    ? parseStoredNodeValue(shape.meta.nodeResult)
-    : null
+  const saved =
+    typeof shape.meta?.nodeResult === 'string' ? parseStoredNodeValue(shape.meta.nodeResult) : null
   return saved?.kind === result.kind && saved.mediaId === result.mediaId
     ? { [`out-${result.kind}`]: saved }
     : {}

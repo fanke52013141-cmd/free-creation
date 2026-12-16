@@ -21,9 +21,11 @@ import {
 } from './coordination-store'
 import { FlowReviewStore, reviewBinding, reviewDigest } from './review-store'
 import { FlowAssetStore } from './asset-store'
+import { assertScopedReviewRecord, scopedReworkFeedback } from './scoped-review-evidence'
 import type { FlowAgentDesktopHost } from './desktop-host'
 import { projectSemanticRevision } from './command-intent'
 import { emitGatewayEvent } from '../diagnostics/gateway-events'
+import { reviewBindingIssue } from '../../shared/agent-flow/review-binding-policy'
 
 function saved(file: ProjectFile, id: string): NodeShape {
   const node = (file.tldrawSnapshot as { store: Record<string, NodeShape> }).store[id]
@@ -75,10 +77,21 @@ export function bindCoordinatorReviews(
     if (
       !owner ||
       !config.modelDefinitionId ||
-      !config.subjectSources.length ||
-      (!mediaSource && config.subjectSources.some((source) => source.nodeId !== owner)) ||
-      responsible.has(owner) ||
-      config.gatedNodeIds.some((id) => !controls.has(id) || id === owner || id === nodeId)
+      reviewBindingIssue({
+        reviewNodeId: nodeId,
+        owner,
+        subjectSources: config.subjectSources,
+        gatedNodeIds: config.gatedNodeIds,
+        priorOwners: responsible,
+        controls,
+        allowExternalSubject: Boolean(mediaSource),
+        subjectConnected: (source) =>
+          file.edges.some((edge) =>
+            edge.from.nodeId === source.nodeId &&
+            edge.from.portId === source.portId &&
+            edge.to.nodeId === nodeId
+          )
+      })
     )
       throw new AgentRuntimeError('FLOW_REWORK_SCOPE_INVALID', 'review-scope')
     const type = saved(file, owner).props.nodeType
@@ -151,7 +164,8 @@ export class CoordinatorReviews {
     private readonly specialists: FlowAgentDesktopHost,
     private readonly publish: (grant: AgentPublication, signal: AbortSignal) => Promise<void>,
     private readonly check: (run: CoordinationRun) => ProjectFile,
-    private readonly recordEvent?: (run: CoordinationRun, eventId: string, event: string) => void
+    private readonly recordEvent?: (run: CoordinationRun, eventId: string, event: string) => void,
+    private readonly checkCandidate?: (run: CoordinationRun, child: CoordinationRun['children'][number]) => void
   ) {
     this.store = new CoordinationStore(db)
     this.reports = new FlowReviewStore(db)
@@ -196,7 +210,51 @@ export class CoordinatorReviews {
       throw new AgentRuntimeError('AGENT_CANCELLED', 'review-control')
     this.check(run)
   }
+  private async startRework(
+    run: CoordinationRun, owner: string, taskId: string, signal: AbortSignal
+  ): Promise<'again' | 'wait'> {
+    // Only the persisted ready task may be started. A host restart can retry the
+    // same identity, but must not create another round or another command.
+    const reply = await AsyncLocalStorageProviderSingleton.runWithConfig(
+      {},
+      () => this.specialists.run({
+        projectId: run.projectId, nodeId: owner, action: 'start',
+        requestId: taskId, expectedTaskId: taskId,
+        traceId: run.traceId, spanId: run.spanId
+      }),
+      true
+    )
+    this.ensureLive(run, signal)
+    if (reply.task.state === 'completed') return 'again'
+    if (reply.task.state === 'waiting' || run.config.graph?.inputProtocol !== 'scoped-v2') return 'wait'
+    throw new AgentRuntimeError(reply.task.code ?? 'FLOW_CHILD_BLOCKED', 'rework')
+  }
+
+  private async publishRework(
+    run: CoordinationRun, cycle: CoordinationReview, child: CoordinationRun['children'][number],
+    outputs: ReviewDecision['subjects'], signal: AbortSignal
+  ): Promise<'again'> {
+    if (run.config.graph?.inputProtocol === 'scoped-v2' ||
+        run.config.graph?.nodes.some((node) => node.nodeId === child.nodeId && node.professional))
+      this.specialists.assertAdoptedAssignment(
+        { projectId: run.projectId, nodeId: child.nodeId }, run.taskId, child.taskId
+      )
+    this.checkCandidate?.(run, child)
+    await this.publish({
+      projectId: run.projectId, nodeId: child.nodeId, taskId: child.taskId,
+      semanticRevision: projectSemanticRevision(this.check(run)),
+      traceId: run.traceId, spanId: run.spanId
+    }, signal)
+    this.ensureLive(run, signal)
+    child.state = 'completed'
+    child.outputs = outputs
+    cycle.state = 'ready'
+    this.store.save(run)
+    return 'again'
+  }
+
   async step(run: CoordinationRun, signal: AbortSignal): Promise<'none' | 'again' | 'wait'> {
+    const scoped = run.config.graph?.inputProtocol === 'scoped-v2'
     let waiting = false
     for (const cycle of run.reviews ?? []) {
       this.ensureLive(run, signal)
@@ -205,9 +263,11 @@ export class CoordinatorReviews {
         JSON.parse(saved(file, cycle.nodeId).props.config)
       )
       const owner = cycle.responsibleNodeId!
-      const child = run.children.find((entry) => entry.nodeId === owner)
+      const child = run.children.findLast((entry) => entry.nodeId === owner)
       if (cycle.state === 'passed') {
-        if (!this.reports.approval(file, cycle.nodeId))
+        const approved = this.reports.approval(file, cycle.nodeId)
+        assertScopedReviewRecord(run, file, this.assets, cycle, approved)
+        if (!approved)
           throw new AgentRuntimeError('FLOW_REVIEW_NOT_READY', 'review-control')
         assertCoordinatorReviewOutput(file, cycle.nodeId, cycle.decision!, child?.outputs ?? [])
         continue
@@ -229,7 +289,16 @@ export class CoordinatorReviews {
           child.taskId = record.snapshot.taskId
           this.store.save(run)
         }
+        if (scoped && (record.snapshot.effectiveInputPlan?.hash !== child.effectiveInputPlan?.hash ||
+            record.snapshot.rework?.reviewId !== cycle.decision?.reviewId ||
+            record.snapshot.rework?.round !== cycle.round))
+          throw new AgentRuntimeError('RESUME_CONFLICT', 'rework')
         if (record.state === 'ready') {
+          if (
+            scoped &&
+            (await this.startRework(run, owner, record.snapshot.taskId, signal)) === 'again'
+          )
+            return 'again'
           waiting = true
           continue
         }
@@ -276,43 +345,11 @@ export class CoordinatorReviews {
           }
           if (reply.task.state !== 'completed')
             throw new AgentRuntimeError(reply.task.code ?? 'FLOW_CHILD_BLOCKED', 'rework')
-          await this.publish(
-            {
-              projectId: run.projectId,
-              nodeId: owner,
-              taskId: record.snapshot.taskId,
-              semanticRevision: projectSemanticRevision(file),
-              traceId: run.traceId,
-              spanId: run.spanId
-            },
-            signal
-          )
-          this.ensureLive(run, signal)
-          child.state = 'completed'
-          child.outputs = reply.refs
-          cycle.state = 'ready'
-          this.store.save(run)
-          return 'again'
+          return this.publishRework(run, cycle, child, reply.refs, signal)
         }
         if (record.state !== 'completed')
           throw new AgentRuntimeError(record.code ?? 'FLOW_CHILD_BLOCKED', 'rework')
-        await this.publish(
-          {
-            projectId: run.projectId,
-            nodeId: owner,
-            taskId: record.snapshot.taskId,
-            semanticRevision: projectSemanticRevision(file),
-            traceId: run.traceId,
-            spanId: run.spanId
-          },
-          signal
-        )
-        this.ensureLive(run, signal)
-        child.state = 'completed'
-        child.outputs = record.outputRefs
-        cycle.state = 'ready'
-        this.store.save(run)
-        return 'again'
+        return this.publishRework(run, cycle, child, record.outputRefs, signal)
       }
       if (cycle.state === 'manual-wait') {
         const node = saved(file, owner)
@@ -336,6 +373,9 @@ export class CoordinatorReviews {
         return 'again'
       }
       if (cycle.state === 'rejected') {
+        if (scoped) assertScopedReviewRecord(
+          run, file, this.assets, cycle, this.reports.forRequest(run.projectId, cycle.requestId)
+        )
         if (!cycle.decision || config.rejectPolicy === 'stop')
           throw new AgentRuntimeError('FLOW_REVIEW_STOPPED', 'review-control')
         if (cycle.round >= config.maxReworks)
@@ -378,7 +418,7 @@ export class CoordinatorReviews {
             rulesVersion: cycle.decision.rulesVersion,
             rejectedOutputs: cycle.decision.subjects,
             criteria: saved(file, cycle.nodeId).props.text,
-            feedback: cycle.decision.feedback,
+            feedback: scoped ? scopedReworkFeedback(cycle.decision) : cycle.decision.feedback,
             round: cycle.round,
             ...(config.reviewMode === 'sampled-video'
               ? { videoTargetNodeId: config.subjectSources[0].nodeId }
@@ -390,33 +430,23 @@ export class CoordinatorReviews {
         child.taskId = taskId
         child.state = 'waiting'
         child.outputs = []
+        delete child.professionalDelivery
+        if (scoped) {
+          if (!record.snapshot.effectiveInputPlan)
+            throw new AgentRuntimeError('FLOW_SCOPED_REWORK_PLAN_REQUIRED', 'rework')
+          child.effectiveInputPlan = record.snapshot.effectiveInputPlan
+        }
         this.event(run, cycle, 'rework.created')
         this.store.save(run)
-        if (record.snapshot.config.interactionMode === 'collaborative') {
+        if (!scoped && record.snapshot.config.interactionMode === 'collaborative') {
           waiting = true
           continue
         }
-        // Rework is a new specialist root, with its own interrupt/checkpoint namespace.
-        const reply = await AsyncLocalStorageProviderSingleton.runWithConfig(
-          {},
-          () =>
-            this.specialists.run({
-              projectId: run.projectId,
-              nodeId: owner,
-              action: 'start',
-              requestId: taskId,
-              expectedTaskId: taskId,
-              traceId: run.traceId,
-              spanId: run.spanId
-            }),
-          true
-        )
-        this.ensureLive(run, signal)
-        if (reply.task.state !== 'completed') {
-          waiting = true
-          continue
-        }
-        return 'again'
+        // A new rework may wait for reconciliation or a human. Its gate stays
+        // closed, but a sibling can still publish and proceed to its own review.
+        if ((await this.startRework(run, owner, taskId, signal)) === 'again') return 'again'
+        waiting = true
+        continue
       }
       if (cycle.state === 'pending')
         throw new AgentRuntimeError('FLOW_REVIEW_OUTCOME_UNKNOWN', 'review-control')
@@ -451,7 +481,8 @@ export class CoordinatorReviews {
       const current = this.open(run.projectId)!
       const record =
         this.reports.forRequest(run.projectId, cycle.requestId) ??
-        this.reports.latest(run.projectId, cycle.nodeId)
+        (scoped ? null : this.reports.latest(run.projectId, cycle.nodeId))
+      assertScopedReviewRecord(run, current, this.assets, cycle, record)
       if (
         !record ||
         record.signature !== reviewBinding(current, cycle.nodeId).signature ||

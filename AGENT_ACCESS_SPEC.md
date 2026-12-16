@@ -1,10 +1,10 @@
 # 本地外部 Agent 接入规范
 
 > status: active
-> last-verified: 2026-12-14
-> baseline-commit: cdef32cc
+> last-verified: 2026-12-16
+> baseline-commit: a9be61f
 > verification-evidence: [本地外部接入现行入口与证据](docs/local-agent-access/README.md)
-> verification-scope: 源码和机器契约核对、开发阶段专项证据；不代表原生传输、安装包、正式授权或付费供应商全链路通过
+> verification-scope: 基线及本版 Agent Flow 接口增量、开发阶段专项证据；不代表原生传输、安装包、正式授权或付费供应商全链路通过
 
 本规范定义本地外部接入的协议和安全边界；[三入口一致性规范](AGENT_PARITY_SPEC.md) 定义必须同步维护和验收的业务范围，两者不替代[调用指南](docs/local-agent-access/EXTERNAL_AGENT_SKILL.md)。
 - **运行时**：在目标应用实例以 `capability.list` 发现 Registry 操作，`node.type.list` / `node.type.get` 查节点契约；开通、在线、授权、已发布版本和依赖由实际调用校验。
@@ -188,8 +188,16 @@ CLI/MCP 的业务信封为 `AccessResponse`：`apiVersion / requestId / traceId 
 
 - 等待超时、客户端退出、连接中断均不自动取消或重发业务；取消请求也不等于远端确认取消。当前不可核实远端受理时，保留原任务与账本，只读对账。
 - 独立节点流启动、重试或续跑如果结果未知、且已保留身份，回执的 `error.taskId` 是该操作的 **runId**，交给节点流查询读取。若丢的是整条响应，先用原键和原意图取得账本回执；没有身份时不得猜测或盲目新开。
-- 人工等待仅返回安全字段/修订，不泄露提交内容。纯独立 headless 由应用主进程显示本机原生确认，无需打开目标画布；画布运行须由活动目标画布承接确认。父 Agent Flow 子运行满足人工输入后在父流程继续，不能用直接 resume 越过父任务权威。
+- 节点流的 `waitingFor` 仅返回安全字段/修订，不泄露提交内容。纯独立 headless 由应用主进程显示本机原生确认，无需打开目标画布；画布运行须由活动目标画布承接确认。父 Agent Flow 子运行满足人工输入后在父流程继续，不能用直接 resume 越过父任务权威。
 - `composite.run.retry`、`composite.run.resume`、`composite.run.resubmit` 各有不同作用。已执行但副作用不明的任务先核对；人工补交有独立确认及 `manualSubmission` 标记，不等于自动执行成功。详细状态分支、字段位置、输入输出端口名、兼容性见[节点流外部调用](docs/local-agent-access/EXTERNAL_AGENT_SKILL.md#4-已发布节点流执行查询和恢复)。
+
+### 6.1 画布 Agent Flow：查任务、做决定、续跑是三件事
+
+- `flowAgent.collaboration` 和 `flowAgent.cooperate` 的业务响应可带 `effectiveInputs`。`scoped-v2` 下仅呈现经授权且能核验的本轮模型字段和固定版本；不把工具专用内容或本地媒体路径放进该视图。`ready` 且条目为空、`unrecorded`、`unavailable` 是三种不同结果；旧接口可缺省。响应里的业务正文不得复制到日志。
+- 协作决定提交 `action: "submit"`，绑定现读的 `taskId / waitRevision / revision / gateId` 与唯一事件。只有合法的 `approve` 或 `edit` 才采用，`respond` 或 `reject` 都不放行。`edit` 限一份选中的文本或 JSON，产生新的固定版本。若确认框无法完整核对内容或媒体，改在桌面工作台办理，不能代替本人决定。
+- 受控 `humanTask.submit` 要求当前正式待办及 `expectedRevision`，不是给后续节点预填自动交付。外部不提供受信绑定；主进程在本人确认前后重新核对项目、父运行、子任务、等待修订及冻结输入。`humanDecisionPending` 表示有已提交的决定待消费，回到所属任务或父流程继续，不能再起一次运行。
+- `flowAgent.run` 成功完成时，`scoped-v2` 的 `refs` 按定义的出口顺序给出 1–128 份已核验的固定版本。审核出口取通过的被审产物，同一物理版本仅保留首次出现。请按有序引用读取，不能按返回时间重新排序或只读最后一份。
+- 启动、确认或续跑丢失响应，先核对原意图和原回执；`historicalReplay` 是历史读取，不是当前任务完成。具体授权、证据和恢复边界见 [Agent Flow 规范](docs/AGENT_FLOW_SPEC.md) §9–17。
 
 ## 7. 节点与产物一致性
 
