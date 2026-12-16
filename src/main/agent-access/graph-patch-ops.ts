@@ -1,8 +1,11 @@
 import {
+  GRAPH_NODE_TEXT_MAX_CHARS,
   resolvePatchReferences,
   type CompositeResolutionMap,
   type GraphPatchOp
 } from '../../shared/agent-access/graph-ops'
+import { prepareTimelineWrite, type TimelineMediaCatalog } from '../../shared/timeline-document'
+import type { ProjectFile } from '../../shared/types'
 import { canonicalCompositeJson, parseCompositeManifest } from '../../shared/composite/manifest'
 import { getDb } from '../store/db'
 import * as projects from '../store/projects.repo'
@@ -20,6 +23,46 @@ import {
 } from './graph-patch-preview'
 import { requestHumanDecision } from './human-decision'
 import { assertProjectHasNoActiveTasks } from './project-delete-ops'
+
+/**
+ * 轨道线的媒体在正文 JSON，不在 op.media。提案、直接写入与宿主准入都按同一规则复核。
+ * 模拟本批 ref/duplicate 的正文，避免后续 node.update 绕过校验。入参不变，幂等指纹仍取原请求。
+ */
+export function prepareTimelineOps(file: ProjectFile, ops: GraphPatchOp[]): GraphPatchOp[] {
+  const timelines = new Map<string, string>()
+  for (const node of file.nodes) {
+    if (node.type === 'timeline') {
+      timelines.set(node.id, node.content.kind === 'text' ? node.content.text : '')
+    }
+  }
+  let catalog: TimelineMediaCatalog | undefined
+  return ops.map((op, index) => {
+    if (op.action === 'node.duplicate') {
+      const source = timelines.get(op.nodeId)
+      if (source === undefined) return op
+      if (op.ref) timelines.set(op.ref, source)
+    } else if (op.action === 'node.create') {
+      if (op.nodeType !== 'timeline') return op
+    } else if (op.action !== 'node.update' || !timelines.has(op.nodeId)) return op
+
+    if (op.action !== 'node.duplicate' && op.media) {
+      throw new AccessFailure('INVALID_INPUT', 'precheck', `op[${index}]:timeline-media-in-text-only`)
+    }
+    if (op.action === 'node.update' && op.text === undefined) return op
+    const text = op.action === 'node.duplicate' ? timelines.get(op.nodeId)! : op.text ?? ''
+    const previous = op.action === 'node.update' ? timelines.get(op.nodeId) : undefined
+    catalog ??= new Map(listMedia(file.meta.id).map(asset => [asset.id, asset]))
+    const prepared = prepareTimelineWrite(text, catalog, previous)
+    if (!prepared.ok) throw new AccessFailure(prepared.code, 'precheck', `op[${index}]:${prepared.reason}`)
+    if (op.action === 'node.duplicate') return op
+    if (prepared.text.length > GRAPH_NODE_TEXT_MAX_CHARS) {
+      throw new AccessFailure('INVALID_INPUT', 'precheck', `op[${index}]:timeline-text-too-large`)
+    }
+    const key = op.action === 'node.update' ? op.nodeId : op.ref
+    if (key) timelines.set(key, prepared.text)
+    return text === prepared.text ? op : { ...op, text: prepared.text }
+  })
+}
 
 export interface GraphPatchOpsContext {
   activeProjectId: () => string | null
@@ -104,7 +147,7 @@ export function proposeGraphPatchOp(
   if (current.meta.graphVersion !== expectedGraphVersion) {
     throw new AccessFailure('REVISION_CONFLICT', 'precheck', undefined, current.meta.graphVersion)
   }
-  const patchOps = input.ops as GraphPatchOp[]
+  const patchOps = prepareTimelineOps(current, input.ops as GraphPatchOp[])
   const resolved = resolvePatchReferences(patchOps, {
     nodes: current.nodes,
     edges: current.edges
@@ -312,7 +355,7 @@ export async function executeGraphPatchOp(
       ...(asset.name ? { name: asset.name.slice(0, 200) } : {})
     }
   }
-  const patchOps = input.ops as GraphPatchOp[]
+  const patchOps = prepareTimelineOps(current, input.ops as GraphPatchOp[])
   const chatOpCount = patchOps.filter((op) => op.action === 'chat.patch').length
   if (chatOpCount > 0 && chatOpCount !== patchOps.length)
     throw new AccessFailure(
@@ -372,7 +415,7 @@ export async function executeGraphPatchOp(
     {
       action: 'graph-patch',
       projectId: id,
-      ops: input.ops as GraphPatchOp[],
+      ops: patchOps,
       expectedGraphVersion: input.expectedGraphVersion as number,
       ...(input.autoLayout ? { autoLayout: true } : {}),
       ...(Object.keys(mediaResolutions).length ? { mediaResolutions } : {}),
@@ -386,6 +429,7 @@ export async function executeGraphPatchOp(
       const admitted = projects.openProject(id)
       if (!admitted || admitted.meta.graphVersion !== version)
         throw new AccessFailure('REVISION_CONFLICT', 'patch-admission')
+      prepareTimelineOps(admitted, patchOps)
       markCommitted()
       return admitted.meta
     }

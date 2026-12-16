@@ -400,7 +400,8 @@ function SearchPaletteInner({
   }
 
   const addLibraryEntry = (hit: LibrarySearchHit, drop?: { x: number; y: number }): void => {
-    const { nodeIds, skippedEdges } = addNodeLibraryEntry(editor, hit.entry, true, drop)
+    const { nodeIds, skippedEdges, error } = addNodeLibraryEntry(editor, hit.entry, true, drop)
+    if (error) return toast(error)
     if (nodeIds.length) {
       editor.setSelectedShapes(nodeIds)
       if (!drop) editor.zoomToSelection({ animation: { duration: 300 } })

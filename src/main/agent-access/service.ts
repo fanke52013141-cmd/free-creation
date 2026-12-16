@@ -30,6 +30,7 @@ import {
   type AccessOperationId,
   type AccessResponse
 } from '../../shared/agent-access/registry'
+import { savedNodeMediaIds } from '../../shared/timeline-document'
 import { toGraphView } from '../../shared/agent-access/graph-ops'
 import {
   GraphVersionConflictError,
@@ -1137,7 +1138,7 @@ export class LocalAccessService {
         if (!asset)
           throw new AccessFailure('MEDIA_NOT_FOUND', 'read', String(input.mediaId).slice(0, 40))
         const referenced = file.nodes.filter(
-          (node) => node.content.kind === 'media' && node.content.mediaId === asset.id
+          (node) => savedNodeMediaIds(node).has(asset.id)
         ).length
         const deleted = await deleteMedia(asset.id, id)
         if (!deleted) throw new AccessFailure('MEDIA_NOT_FOUND', 'media-delete')

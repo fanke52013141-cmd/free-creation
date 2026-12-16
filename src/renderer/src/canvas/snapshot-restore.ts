@@ -1,4 +1,5 @@
 import { chatConversations, parseChat } from '@shared/engine/chat-data'
+import { timelineMediaIds } from '@shared/timeline-document'
 import { stableInputJson } from '@shared/engine/input-fingerprint'
 import { isDocumentRecordKey } from './external-reload'
 
@@ -59,6 +60,9 @@ export function extractSnapshotMediaIds(snapshot: unknown): string[] {
       for (const conversation of chatConversations(parseChat(shape.props.text)))
         for (const message of conversation.messages)
           for (const image of message.images ?? []) add(image.mediaId)
+    }
+    if (shape.props?.nodeType === 'timeline') {
+      for (const id of timelineMediaIds(shape.props.text)) add(id)
     }
     add(shape.props?.mediaId)
     parseContainer(shape.props?.config)

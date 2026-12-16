@@ -347,7 +347,9 @@
 
 .tl-playhead {
   position: absolute;
+  /* 全屏与内嵌轨高不同，随实际轨道容器撑开，避免全屏末端出现多余空白滚动区。 */
   top: 0;
+  bottom: 0;
   z-index: 6;
   width: 1px;
   background: #f97316;
@@ -1311,12 +1313,12 @@
   font-size: 11px;
 }
 
-.tl-preview-stage:fullscreen {
+.tl-preview:fullscreen {
   border: 0;
   border-radius: 0;
 }
 
-.tl-preview-stage:fullscreen .tl-preview-badge {
+.tl-preview:fullscreen .tl-preview-badge {
   display: none;
 }
 

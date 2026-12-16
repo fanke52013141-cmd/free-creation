@@ -385,7 +385,12 @@ export function CompositeCanvasEditor({
       // 条目按「铺到画布」同一条路径载入：节点属性、媒体清空与旧连线的端口推断都与
       // 画布套用一致——编辑页里看到的就是套用后的样子。不能照搬 manifest 的载入方式：
       // createEdge 对不上端口会静默不建线，老条目（连线没有端口 ID）会打开即丢线。
-      addNodeLibraryEntry(editor, target.template, false)
+      const { error } = addNodeLibraryEntry(editor, target.template, false)
+      if (error) {
+        toast(error)
+        onClose()
+        return
+      }
       resetViewport(editor)
     } else if (base) {
       void loadManifestIntoEditor(editor, base)

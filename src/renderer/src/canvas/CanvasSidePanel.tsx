@@ -268,7 +268,8 @@ function WorkflowPanel({
   // 将节点流条目添加到画布：点击放在视口中心，拖拽则落在光标位置。
   const handleApply = (tmpl: WorkflowTemplate, dropScreen?: { x: number; y: number }): void => {
     if (!editor) return
-    const { skippedEdges } = addNodeLibraryEntry(editor, tmpl, true, dropScreen)
+    const { skippedEdges, error } = addNodeLibraryEntry(editor, tmpl, true, dropScreen)
+    if (error) return toast(error)
     toast(
       skippedEdges > 0
         ? `已从节点流添加「${tmpl.name}」，${skippedEdges} 条旧连线因端口不明确未恢复`

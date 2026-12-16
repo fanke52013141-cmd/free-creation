@@ -225,24 +225,34 @@ export async function saveFileAsset(
       /* 清理失败不阻断登记 */
     })
   }
-  const sizeBytes = (await stat(destAbs)).size
+  // 复制或移动成功后，stat / SQLite 写入仍可能失败。只回收本次新生成的文件，
+  // 不让失败的时间线等本地作业在项目目录中留下无索引产物。
+  try {
+    const sizeBytes = (await stat(destAbs)).size
 
-  const now = Date.now()
-  const assetName = name.replace(/[\\/:*?"<>|\s]+/g, '-').slice(0, 40) || id
-  getDb()
-    .prepare(
-      'INSERT INTO media (id, kind, mime, path, size_bytes, created_at, name) VALUES (?, ?, ?, ?, ?, ?, ?)'
-    )
-    .run(id, kind, mime, relPath, sizeBytes, now, assetName)
+    const now = Date.now()
+    const assetName = name.replace(/[\\/:*?"<>|\s]+/g, '-').slice(0, 40) || id
+    const inserted = getDb()
+      .prepare(
+        'INSERT INTO media (id, kind, mime, path, size_bytes, created_at, name) VALUES (?, ?, ?, ?, ?, ?, ?)'
+      )
+      .run(id, kind, mime, relPath, sizeBytes, now, assetName)
+    if (inserted.changes !== 1) throw new Error('媒体资产索引写入失败')
 
-  return {
-    id,
-    kind,
-    mime,
-    path: relPath,
-    sizeBytes,
-    createdAt: now,
-    name: assetName
+    return {
+      id,
+      kind,
+      mime,
+      path: relPath,
+      sizeBytes,
+      createdAt: now,
+      name: assetName
+    }
+  } catch (error) {
+    await unlink(destAbs).catch((cleanupError: NodeJS.ErrnoException) => {
+      if (cleanupError.code !== 'ENOENT') throw new Error('媒体资产登记失败，未能清理新文件')
+    })
+    throw error
   }
 }
 export async function readMediaBuffer(

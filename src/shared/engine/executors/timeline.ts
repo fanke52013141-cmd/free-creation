@@ -6,7 +6,7 @@
 // mediaId/mediaPath，也不得静默改写用户手工编辑的 props.text；成片通过 emitArtifact 落盘。
 import type { NodeExecutionContext, NodeExecutionResult } from '../executor-types'
 import { capabilityFailure, unavailableLocalCapability } from '../preflight'
-import { runCancellableMedia } from '../media-cancel'
+import { isMediaTransformCancelledEnvelope, runCancellableMedia } from '../media-cancel'
 import { appendMediaResult, serializeMediaResultCollection } from '../values'
 import { inputJson, inputMedia } from '../inputs'
 import {
@@ -20,11 +20,12 @@ import {
   formatTimecode,
   normalizeSubtitleStyle,
   parseTimeline,
-  timelineDurationMs,
+  visibleTimelineDurationMs,
   type TimelineClip,
   type TimelineData,
   type TimelineSubtitleStyle
 } from '@shared/timeline'
+import { timelineSubtitleOffsets } from '@shared/timeline-playback'
 import type { VoiceSubtitlePayload } from '@shared/subtitle-segmenter'
 import { validateNodeSchema } from '@shared/node-schemas'
 
@@ -58,7 +59,9 @@ export function readTimelineRenderConfig(config: string): TimelineRenderConfig {
     }
     const assembleMode = parsed?.assembleMode === 'auto' ? 'auto' : 'manual'
     const subtitleStyle =
-      parsed?.subtitleStyle && typeof parsed.subtitleStyle === 'object' && !Array.isArray(parsed.subtitleStyle)
+      parsed?.subtitleStyle &&
+      typeof parsed.subtitleStyle === 'object' &&
+      !Array.isArray(parsed.subtitleStyle)
         ? (parsed.subtitleStyle as Partial<TimelineSubtitleStyle>)
         : undefined
     return {
@@ -101,16 +104,53 @@ function toComposePayload(clip: TimelineClip, muted: boolean): ComposeClipPayloa
   }
 }
 
+class TimelineInputError extends Error {}
+
+/** 日志只写阶段与计数；历史宿主的诊断接收器抛错不能让已登记产物变成执行失败。 */
+function trace(
+  ctx: NodeExecutionContext,
+  ...args: Parameters<NonNullable<NodeExecutionContext['trace']>>
+): void {
+  try {
+    ctx.trace?.(...args)
+  } catch {
+    /* 诊断不能改变业务结果 */
+  }
+}
+
 function extractValidSubtitles(ctx: NodeExecutionContext): VoiceSubtitlePayload[] {
   if (!(ctx.inputs instanceof Map)) return []
   const raw = inputJson(ctx.inputs, 'in-subtitle')
   const valid: VoiceSubtitlePayload[] = []
   for (const item of raw) {
-    if (validateNodeSchema({ id: 'voice.subtitle', version: 1 }, item).ok) {
-      valid.push(item as VoiceSubtitlePayload)
+    if (!validateNodeSchema({ id: 'voice.subtitle', version: 1 }, item).ok) {
+      throw new TimelineInputError('上游字幕结构或时间范围无效，未合成不完整的视频')
     }
+    valid.push(item as VoiceSubtitlePayload)
   }
   return valid
+}
+
+/** 校验整批字幕。任何一条失败都不得把此前的部分结果送往 FFmpeg。 */
+function appendSubtitles(
+  data: TimelineData,
+  payloads: readonly VoiceSubtitlePayload[],
+  trackId?: string
+): TimelineData {
+  const offsets = timelineSubtitleOffsets(
+    payloads,
+    data.clips.filter((clip) => clip.kind === 'audio')
+  )
+  let result = data
+  for (const [index, sub] of payloads.entries()) {
+    const added = addSubtitleClipsFromSchema(result, sub, { offsetMs: offsets[index], trackId })
+    if (added.reason || added.addedCount !== sub.sentences.length) {
+      throw new TimelineInputError(added.reason || '字幕未能完整导入，已停止合成')
+    }
+    result = added.data
+    trackId = added.trackId
+  }
+  return result
 }
 
 /**
@@ -119,10 +159,11 @@ function extractValidSubtitles(ctx: NodeExecutionContext): VoiceSubtitlePayload[
  */
 async function autoAssembleFromInputs(
   ctx: NodeExecutionContext,
-  baseStyle: TimelineSubtitleStyle
+  baseStyle: TimelineSubtitleStyle,
+  frameRate: number
 ): Promise<TimelineData> {
   let data = createEmptyTimeline()
-  data = { ...data, subtitleStyle: baseStyle }
+  data = { ...data, frameRate, subtitleStyle: baseStyle }
   const visualTrackId = data.tracks[0].id
   const audioTrackId = data.tracks[1].id
   const subtitleTrackId = data.tracks[2].id
@@ -132,23 +173,36 @@ async function autoAssembleFromInputs(
   const audios = inputMedia(ctx.inputs, 'in-audio', 'audio')
   const subtitles = extractValidSubtitles(ctx)
 
-  const probeDuration = async (mediaId: string, fallbackMs: number): Promise<number> => {
-    if (!ctx.gateway.probeMediaMetadata) return fallbackMs
-    try {
-      const res = await ctx.gateway.probeMediaMetadata({ projectId: ctx.projectId, mediaId })
-      if (res.ok && res.data.durationMs && res.data.durationMs > 0) {
-        return Math.round(res.data.durationMs)
-      }
-    } catch {
-      // 探测失败回落默认时长
+  const clipCount =
+    videos.length +
+    images.length +
+    audios.length +
+    subtitles.reduce((sum, item) => sum + item.sentences.length, 0)
+  if (clipCount > TIMELINE_LIMITS.maxClips)
+    throw new TimelineInputError('自动拼装片段数超出时间线上限')
+  const durations = new Map<string, number>()
+  const probeDuration = async (mediaId: string, kind: 'video' | 'audio'): Promise<number> => {
+    if (ctx.signal.cancelled) throw new TimelineInputError('已取消')
+    const cached = durations.get(mediaId)
+    if (cached !== undefined) return cached
+    const response = await ctx.gateway.probeMediaMetadata?.({ projectId: ctx.projectId, mediaId })
+    const duration = response?.ok ? Math.round(response.data.durationMs ?? 0) : 0
+    if (
+      !response?.ok ||
+      response.data.kind !== kind ||
+      !Number.isSafeInteger(duration) ||
+      duration < TIMELINE_LIMITS.minClipMs
+    ) {
+      throw new TimelineInputError('自动拼装无法确认素材类型或时长，请检查源文件后再运行')
     }
-    return fallbackMs
+    durations.set(mediaId, duration)
+    return duration
   }
 
   let visualCursor = 0
   const clips: TimelineClip[] = []
   for (const video of videos) {
-    const dur = await probeDuration(video.mediaId, 5000)
+    const dur = await probeDuration(video.mediaId, 'video')
     clips.push({
       id: `auto-v-${clips.length + 1}`,
       trackId: visualTrackId,
@@ -184,7 +238,7 @@ async function autoAssembleFromInputs(
 
   let audioCursor = 0
   for (const audio of audios) {
-    const dur = await probeDuration(audio.mediaId, 5000)
+    const dur = await probeDuration(audio.mediaId, 'audio')
     clips.push({
       id: `auto-a-${clips.length + 1}`,
       trackId: audioTrackId,
@@ -201,18 +255,7 @@ async function autoAssembleFromInputs(
     audioCursor += dur
   }
 
-  data = { ...data, clips }
-  let subtitleOffset = 0
-  for (const sub of subtitles) {
-    const res = addSubtitleClipsFromSchema(data, sub, {
-      trackId: subtitleTrackId,
-      offsetMs: subtitleOffset
-    })
-    data = res.data
-    const maxEnd = sub.sentences.reduce((m, s) => Math.max(m, s.end_time), 0)
-    if (maxEnd > 0) subtitleOffset += maxEnd
-  }
-  return data
+  return appendSubtitles({ ...data, clips }, subtitles, subtitleTrackId)
 }
 
 export async function timelineExecutor(ctx: NodeExecutionContext): Promise<NodeExecutionResult> {
@@ -229,25 +272,24 @@ export async function timelineExecutor(ctx: NodeExecutionContext): Promise<NodeE
     (parsed.data.clips.length === 0 && hasUpstreamVisual)
 
   const baseStyle = normalizeSubtitleStyle(
-    render.subtitleStyle ?? parsed.data.subtitleStyle,
+    parsed.data.subtitleStyle ?? render.subtitleStyle,
     DEFAULT_SUBTITLE_STYLE
   )
-
-  let data: TimelineData = shouldAutoAssemble
-    ? await autoAssembleFromInputs(ctx, baseStyle)
-    : parsed.data
-
-  // 手工模式若未在轨道放字幕但连入了 in-subtitle，也在本次运行中叠加字幕（不改写 props.text）。
-  if (!shouldAutoAssemble && !data.clips.some((c) => c.kind === 'subtitle')) {
-    const upstreamSubtitles = extractValidSubtitles(ctx)
-    if (upstreamSubtitles.length > 0) {
-      let offset = 0
-      for (const sub of upstreamSubtitles) {
-        const res = addSubtitleClipsFromSchema(data, sub, { offsetMs: offset })
-        data = res.data
-        const maxEnd = sub.sentences.reduce((m, s) => Math.max(m, s.end_time), 0)
-        if (maxEnd > 0) offset += maxEnd
-      }
+  let data: TimelineData = { ...parsed.data, subtitleStyle: baseStyle }
+  if (ctx.signal.cancelled) return { status: 'skipped', reason: '已取消' }
+  try {
+    if (shouldAutoAssemble) {
+      data = await autoAssembleFromInputs(ctx, baseStyle, parsed.data.frameRate)
+    } else if (!data.clips.some((clip) => clip.kind === 'subtitle')) {
+      // 仅在本次执行中投影上游字幕，不改变用户保存的 props.text。
+      data = appendSubtitles(data, extractValidSubtitles(ctx))
+    }
+  } catch (error) {
+    if (ctx.signal.cancelled) return { status: 'skipped', reason: '已取消' }
+    return {
+      status: 'failed',
+      reason: error instanceof TimelineInputError ? error.message : '时间线素材或字幕预检失败',
+      diagnosticPhase: 'input'
     }
   }
 
@@ -274,7 +316,6 @@ export async function timelineExecutor(ctx: NodeExecutionContext): Promise<NodeE
     for (const clip of clipsOfTrack(data, track.id)) {
       if (clip.kind === 'subtitle') {
         const text = (clip.text ?? '').trim()
-        if (!text) continue
         subtitleClips.push({
           startMs: clip.startMs,
           endMs: clip.startMs + clip.durationMs,
@@ -292,16 +333,18 @@ export async function timelineExecutor(ctx: NodeExecutionContext): Promise<NodeE
   const hasVisual = videoClips.some((clip) => clip.kind === 'video' || clip.kind === 'image')
   if (!hasVisual) return { status: 'skipped', reason: '视频轨还没有画面片段，无法合成' }
 
-  const totalDurationMs = timelineDurationMs(data)
+  const totalDurationMs = visibleTimelineDurationMs(data)
   // 阶段日志只记形状与数量，不记素材路径、文件名或字幕正文（LOGGING_SPEC）。
-  ctx.trace?.(
+  trace(
+    ctx,
     'input',
     'info',
     `时间线就绪（${shouldAutoAssemble ? '自动拼装' : '手工轨道'}）：${data.tracks.length} 轨 / ${
       videoClips.length + audioClips.length
     } 媒体片段 / ${subtitleClips.length} 字幕 / ${totalDurationMs}ms`
   )
-  ctx.trace?.(
+  trace(
+    ctx,
     'execution',
     'info',
     `开始合成：${render.width}x${render.height}@${data.frameRate}fps${
@@ -316,37 +359,59 @@ export async function timelineExecutor(ctx: NodeExecutionContext): Promise<NodeE
   }`
 
   try {
-    let timeoutTimer: ReturnType<typeof setTimeout> | undefined
-    const composeWithTimeout = async (): Promise<Awaited<ReturnType<typeof compose>>> => {
-      try {
-        return await Promise.race([
-          compose({
-            projectId: ctx.projectId,
-            nodeId: ctx.node.id,
-            ...(ctx.executionId ? { executionId: ctx.executionId } : {}),
-            width: render.width,
-            height: render.height,
-            frameRate: data.frameRate,
-            clips: videoClips,
-            audioClips,
-            ...(subtitleClips.length > 0 ? { subtitles: subtitleClips } : {})
-          }),
-          new Promise<never>((_, reject) => {
-            timeoutTimer = setTimeout(
-              () => reject(new Error('合成超时：ffmpeg 长时间无进展，本次运行已终止')),
-              TIMELINE_COMPOSE_TIMEOUT_MS
-            )
-          })
-        ])
-      } finally {
-        if (timeoutTimer) clearTimeout(timeoutTimer)
+    // 超时必须与「停止」走同一取消链。不能把 Promise.race 包在 IPC 内层：
+    // 那样迟到成功的原始信封会丢失，既杀不了子进程，也无法补偿已经登记的资产。
+    const executionId = ctx.executionId || globalThis.crypto.randomUUID()
+    let timedOut = false
+    const signal = {
+      get cancelled() {
+        return timedOut || ctx.signal.cancelled
+      },
+      onCancel(listener: () => void) {
+        const off = ctx.signal.onCancel?.(listener)
+        const timer = setTimeout(() => {
+          timedOut = true
+          listener()
+        }, TIMELINE_COMPOSE_TIMEOUT_MS)
+        return () => {
+          clearTimeout(timer)
+          off?.()
+        }
       }
     }
-    const outcome = await runCancellableMedia(ctx, composeWithTimeout, (envelope) => {
-      if (envelope?.ok) void ctx.gateway.deleteMedia?.(envelope.data.id).catch(() => undefined)
-    })
-    if (outcome.cancelled) return { status: 'skipped', reason: '已取消' }
+    const outcome = await runCancellableMedia(
+      { signal, executionId, projectId: ctx.projectId, node: ctx.node, gateway: ctx.gateway },
+      () =>
+        compose({
+          projectId: ctx.projectId,
+          nodeId: ctx.node.id,
+          executionId,
+          width: render.width,
+          height: render.height,
+          frameRate: data.frameRate,
+          clips: videoClips,
+          audioClips,
+          ...(subtitleClips.length > 0 ? { subtitles: subtitleClips } : {})
+        }),
+      (envelope) => {
+        if (!envelope?.ok) return
+        void ctx.gateway.deleteMedia?.(envelope.data.id).catch(() => {
+          trace(ctx, 'execution', 'error', '时间线迟到资产清理未完成')
+        })
+      }
+    )
+    if (outcome.cancelled) {
+      if (timedOut && !ctx.signal.cancelled) {
+        return {
+          status: 'failed',
+          reason: '合成超时：已请求停止本次媒体作业',
+          diagnosticPhase: 'execution'
+        }
+      }
+      return { status: 'skipped', reason: '已取消' }
+    }
     const result = outcome.value
+    if (isMediaTransformCancelledEnvelope(result)) return { status: 'skipped', reason: '已取消' }
     if (!result.ok) {
       return { status: 'failed', reason: result.error.message, diagnosticPhase: 'execution' }
     }
@@ -380,10 +445,9 @@ export async function timelineExecutor(ctx: NodeExecutionContext): Promise<NodeE
       portId: 'out-video',
       title: `（合成）时间线 ${formatTimecode(totalDurationMs)}`
     })
-    ctx.trace?.('result', 'info', `成片已落盘：${asset.id}`)
+    trace(ctx, 'result', 'info', `成片已落盘：${asset.id}`)
     return { status: 'done' }
-  } catch (error) {
-    const reason = error instanceof Error ? error.message : String(error)
-    return { status: 'failed', reason: reason || '时间线合成失败', diagnosticPhase: 'execution' }
+  } catch {
+    return { status: 'failed', reason: '时间线合成或产物登记失败', diagnosticPhase: 'execution' }
   }
 }

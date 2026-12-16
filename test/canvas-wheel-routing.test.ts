@@ -172,3 +172,27 @@ describe('画布滚轮的实际事件分流', () => {
     expect(view.camera().z).toBeCloseTo(1.2)
   })
 })
+
+describe('画布内的轨道线滚轮隔离', () => {
+  it('轨道线独立处理 Ctrl 缩放；横滚不平移画布，离开轨道后恢复画布缩放', () => {
+    const view = harness(['shape:first'])
+    const surface = document.createElement('div')
+    const scroll = document.createElement('div')
+    surface.className = 'tl-surface'
+    scroll.className = 'tl-scroll'
+    Object.defineProperties(scroll, {
+      scrollWidth: { get: () => 1600 },
+      clientWidth: { get: () => 450 }
+    })
+    surface.append(scroll)
+    view.body.append(surface)
+    expect(wheel(scroll, 0, { deltaX: 60 }).defaultPrevented).toBe(true)
+    expect(scroll.scrollLeft).toBe(60)
+    wheel(scroll, 40, { shiftKey: true })
+    expect(scroll.scrollLeft).toBe(100)
+    expect(wheel(scroll, -20, { ctrlKey: true }).defaultPrevented).toBe(false)
+    expect(view.camera()).toEqual({ x: 0, y: 0, z: 1 })
+    wheel(view.canvas, -20, { ctrlKey: true })
+    expect(view.camera().z).toBeCloseTo(1.2)
+  })
+})

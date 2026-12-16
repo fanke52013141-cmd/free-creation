@@ -4,6 +4,7 @@ import { ACTIVE_NODE_TYPE_IDS, type ProjectMeta, type ProjectFile } from '../../
 import * as projects from './projects.repo'
 import { getDb } from './db'
 import { prepareFlowImport } from './flow-transfer'
+import { parseTimeline } from '../../shared/timeline'
 
 const FORMAT = 'canvas-studio-canvas-structure'
 const VERSION = 1
@@ -84,6 +85,22 @@ function cleanSerializedJson(value: unknown, nodeType?: string): unknown {
   }
 }
 
+/** 结构包不会搬运素材，不能先去掉片段 ID 再落为不可恢复的空壳。 */
+export class TimelineStructureError extends Error {
+  constructor() {
+    super('轨道线包含项目素材或无法安全读取，画布结构包无法保留，请使用完整项目包（.canvasbundle）。')
+  }
+}
+
+function assertPortableTimeline(text: unknown): void {
+  if (text === undefined || text === '') return
+  if (typeof text !== 'string') throw new TimelineStructureError()
+  const doc = parseTimeline(text)
+  if (!doc.ok || doc.data.references.length || doc.data.clips.some((c) => c.kind !== 'subtitle')) {
+    throw new TimelineStructureError()
+  }
+}
+
 function cleanGraph(graph: CanvasStructureExportInput['graph']): {
   nodes: unknown[]
   edges: unknown[]
@@ -103,6 +120,9 @@ function cleanGraph(graph: CanvasStructureExportInput['graph']): {
   const nodes = graph.nodes.map((node) => {
     if (!isRecord(node) || typeof node.id !== 'string' || typeof node.type !== 'string') {
       throw new Error('画布结构包含无效节点')
+    }
+    if (node.type === 'timeline' && isRecord(node.content) && node.content.kind === 'text') {
+      assertPortableTimeline(node.content.text)
     }
     const cleanNode = cleanValue(node) as Record<string, unknown>
     const params = (isRecord(node.params) ? cleanValue(node.params) : {}) as Record<string, unknown>
@@ -181,6 +201,7 @@ function cleanSnapshot(snapshot: unknown): unknown {
     if (record.typeName === 'shape' && record.type === 'node-card') {
       const props = isRecord(record.props) ? { ...record.props } : {}
       const nodeType = typeof props.nodeType === 'string' ? props.nodeType : undefined
+      if (nodeType === 'timeline') assertPortableTimeline(props.text)
       props.config = cleanSerializedJson(props.config, nodeType)
       props.text = cleanSerializedJson(props.text, nodeType)
       props.mediaId = ''

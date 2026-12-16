@@ -1502,3 +1502,14 @@ GUI 节点流面板条目卡片移除「运行」按钮（运行走画布既有�
 原 #528 恢复竞争专项 16/16、主单测 4898 通过/7 跳过；唯一失败为 `test:local-agent-access` 的 second-owner 阶段，旧日志不含真实退出码，不能认定双实例已成功抢锁，也不能断言 Chromium 是原因。本轮把主、竞争桌面分隔为独立 Chromium profile，仍使用同一隔离 SQLite 数据根；保留退出码 1 的硬断言，新增真实启动拒绝码、原宿主进程及连接描述符不变、原项目 CLI 回读。启动未准入时，仅既有 bootstrap logger 记录固定 `DESKTOP_OWNER_ACTIVE` 或 `DESKTOP_OWNER_STARTUP_ERROR`，在 `app.exit(1)` 前关闭本进程数据库连接，不释放原持有者锁；不向业务事件写入假会话。QA 只转发退出码、标准信号及枚举原因，不采集或打印子进程原始输出、凭证、PID、项目内容和路径。权限、业务动作、CLI/MCP schema、所有权判定不变。Windows 在线复验待完成。
 
 隔离 Linux/Electron 39.8.10 复验：原版无外部接入的真实桌面重复启动 5/5 正常拒绝（未复现 Windows #528 的偶发失败）；候选同 SQLite 数据根分别以独立及同 Chromium profile 各 5 次，均退出 1、记录 active-owner，原行 token/PID 与存活宿主不变，正常关闭后新进程可认领。QA watchdog/恢复争用 33/33 单测通过，契约、动作分母、日志三门通过。云环境 Unix socket 限制使真实 CLI/MCP 纵向验收停在 descriptor 阶段；不据此声称 Windows 双实例故障已经复现或解决，仍以完整在线 CI 为合并条件。
+### 2026-12-15 轨道线编辑与保存预检（timeline@2，文档 schemaVersion=1）
+
+- 共享模型与 GUI 模板套用只做内存校验，沿用原错误反馈；未新增 IPC、网络、文件、数据库或供应商入口。graph.patch / graph.patch.propose / node.library.insert 在副作用前核对目标项目已登记素材；宿主提交许可前再次核对。媒体删除回执与历史恢复预检复用相同的片段/引用池 ID 提取。
+- 复用 LocalAccessService 的 agent.access.started / completed / failed：记录操作、阶段和错误码，不记录轨道正文、字幕、文件名、路径或素材 ID。test/local-agent-node-library-access.test.ts 对预检拒绝、准入前素材消失、幂等重放、日志脱敏及真实 SQLite 落盘回读有断言；宿主为受控替身，不等同原生桌面 CLI/MCP 端到端验收。
+- 兼容性：既有 timeline@2、文档 v1 和 voice.subtitle@1 不变；空路径凭已登记的同项目 ID 补全；结构破损、跨项目/错种类/错路径、超限及新增同轨冲突显式拒绝，历史原文保留。未更改操作 Schema、计费或发布能力。
+- 项目包轨道线引用清点和结构包校验复用 project.transfer.*（GUI）和 agent.access.*（CLI/MCP），不增写文件入口。结构包无法保留轨道媒体时在新建项目或写目标文件前拒绝，外部错误码 PACKAGE_CONTENT_INVALID，detail=structure.timeline-use-canvasbundle。测试覆盖独立字幕往返、旧坏包拒绝与完整项目包素材重映射。
+
+### 2026-12-15 轨道线预览、渲染与取消核对
+
+- 共用可见轨时序：画面取可见最上层，视频原声与可见非静音独立音频同源；字幕按层级绘制，超出画面尾部的合法可见内容仍按统一时间范围合成。合成分片、帧基准、混音分批及最终限峰用本机 FFmpeg/FFprobe 实际核对，不把中间临时文件视为交付。轨道线运行复用 `node.*` / `media.persist_*` / `task.control.*` 与既有 Gateway/IPC 执行阶段；固定 `executionId` 到期取消/迟到成功补偿，SQLite 登记失败移除本次孤立产物，不删除其他执行资产；不记录字幕文本、素材路径、音频或原始供应商内容。真实合成测试逐帧采样及音频频谱，合成素材无付费模型。1500 片段仅验证纯时序上限，不宣称大规模实际媒体和原生 Windows 发行通过。
+- 编辑器复用既有 `project.canvas_failed` 仅在 `timeline-write / timeline-probe / timeline-asr` 异常以固定阶段记录；探测/识别迟到重新核对存活节点、版本、原选择和素材归属，取消或未获替换确认不写画布。拖动、快捷键、锁定轨、字幕点击及播放头不会另造每帧日志；继续保留既有保存/撤回与诊断通道。Chromium 真交互使用隔离样例，ASR 为受控返回，不代表真实供应商质量。

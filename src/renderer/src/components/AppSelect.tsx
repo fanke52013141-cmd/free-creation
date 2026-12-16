@@ -260,7 +260,17 @@ export function AppSelect({
             const confirms = document.querySelectorAll('.modal-shell-overlay--confirm')
             const layers = confirms.length ? confirms : document.querySelectorAll('.modal-shell-overlay')
             const top = layers[layers.length - 1]
-            if (top && !top.contains(triggerRef.current)) event.preventDefault()
+            const active = document.activeElement
+            // The deferred restore also runs after focus has already moved to another
+            // control (e.g. the next checkbox). Never take that focus back.
+            const focusMoved =
+              active?.isConnected &&
+              active !== document.body &&
+              active !== document.documentElement &&
+              active !== triggerRef.current &&
+              !active.hasAttribute('data-radix-focus-guard') &&
+              !(event.target instanceof Node && event.target.contains(active))
+            if (focusMoved || (top && !top.contains(triggerRef.current))) event.preventDefault()
           }}
           onPointerDownOutside={(event) => {
             if (event.target instanceof Node && triggerRef.current?.contains(event.target))

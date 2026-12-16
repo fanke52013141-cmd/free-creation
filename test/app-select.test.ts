@@ -104,6 +104,50 @@ describe('AppSelect', () => {
     expect(trigger?.querySelector('span')?.textContent).toBe(longName)
   })
 
+  it.each(['next-control', 'removed-control', 'no-next-control'] as const)(
+    'restores focus only when the closing select still owns it (%s)',
+    async (scenario) => {
+      // Radix defers the closing focus restoration. Freeze timers so the next
+      // control can obtain focus before that callback, without any timing guess.
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+      const checkbox = document.createElement('input')
+      checkbox.type = 'checkbox'
+      document.body.append(checkbox)
+      try {
+        const select = createElement(
+          AppSelect,
+          {},
+          createElement('option', { value: 'a' }, '选项 A'),
+          createElement('option', { value: 'b' }, '选项 B')
+        ) as ReactElement
+        await act(async () => root.render(select))
+        const trigger = container.querySelector('button')
+        await act(async () => {
+          trigger?.focus()
+          trigger?.dispatchEvent(new KeyboardEvent('keydown', { bubbles: true, key: 'ArrowDown' }))
+        })
+        const option = document.body.querySelectorAll<HTMLElement>('[role="option"]')[1]
+        expect(option).toBeDefined()
+        await act(async () => {
+          option.focus()
+          option.dispatchEvent(new MouseEvent('click', { bubbles: true }))
+        })
+        expect(document.body.querySelector('[role="listbox"]')).toBeNull()
+
+        if (scenario !== 'no-next-control') {
+          checkbox.focus()
+          expect(document.activeElement).toBe(checkbox)
+        }
+        if (scenario === 'removed-control') checkbox.remove()
+        await act(async () => vi.advanceTimersByTimeAsync(1))
+        expect(document.activeElement).toBe(scenario === 'next-control' ? checkbox : trigger)
+      } finally {
+        checkbox.remove()
+        vi.useRealTimers()
+      }
+    }
+  )
+
   it('点击下拉内部不会关闭', async () => {
     const select = createElement(
       AppSelect,

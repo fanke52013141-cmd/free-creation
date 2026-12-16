@@ -55718,7 +55718,7 @@
           "actionId": "N3",
           "label": "配置、正文、素材、模型与节点专有字段读写",
           "status": "desktop-tested",
-          "evidence": "qa/local-agent-access/milestone-a-b-c/report.json §timeline（同一 normalizeTimeline 解析）"
+          "evidence": "qa/local-agent-access/milestone-a-b-c/report.json §timeline（历史桌面证据）；test/timeline-integrity.test.ts、test/local-agent-node-library-access.test.ts（严格读取、同轨与素材核对，新增规则为服务级）"
         },
         {
           "actionId": "N4",
@@ -55748,7 +55748,7 @@
           "actionId": "N8",
           "label": "节点库保存/实例化、资源捕获与跨画布复用",
           "status": "contract-tested",
-          "evidence": "node.library.compose/insert 服务级测试（全类型通用保存）"
+          "evidence": "test/local-agent-node-library-access.test.ts、test/workflow-templates.test.ts（同项目复用；缺失轨道素材拒绝、无跨项目复制；受控宿主）"
         }
       ],
       "summary": {

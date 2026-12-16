@@ -31,7 +31,7 @@ import { listArtifactRecipes } from '../store/artifact-recipes.repo'
 import { getDb, getProjectsDir } from '../store/db'
 import * as projects from '../store/projects.repo'
 import { importProject } from '../store/transfer'
-import { exportCanvasStructure, importCanvasStructure } from '../store/canvas-structure-transfer'
+import { exportCanvasStructure, importCanvasStructure, TimelineStructureError } from '../store/canvas-structure-transfer'
 import {
   exportResourcePackage,
   getResourceDetail,
@@ -209,6 +209,8 @@ function classifyProjectImportFailure(error: unknown): TransferOutcome<never> {
 }
 
 function classifyStructureImportFailure(error: unknown): TransferOutcome<never> {
+  if (error instanceof TimelineStructureError)
+    return fail('PACKAGE_CONTENT_INVALID', 'structure-import', 'structure.timeline-use-canvasbundle')
   const message = error instanceof Error ? error.message : String(error)
   if (message.includes('文件不存在')) return fail('NOT_FOUND', 'structure-import', 'structure-missing')
   if (message.includes('版本不受支持'))
@@ -456,6 +458,8 @@ export async function exportStructurePackage(
     }
   } catch (error) {
     const code = (error as NodeJS.ErrnoException)?.code
+    if (error instanceof TimelineStructureError)
+      return fail('PACKAGE_CONTENT_INVALID', 'structure-export', 'structure.timeline-use-canvasbundle')
     if (code === 'EEXIST') return fail('OUTPUT_EXISTS', 'structure-export', fileName)
     if (/版本不受支持|缺少项目名称/.test(error instanceof Error ? error.message : ''))
       return fail('PACKAGE_CONTENT_INVALID', 'structure-export', 'structure.graph')

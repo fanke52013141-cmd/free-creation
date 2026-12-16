@@ -73,7 +73,12 @@ const scope = [
   , 'src/preload/index.ts', 'src/renderer/src/App.tsx', 'src/renderer/src/pages/CanvasPage.tsx',
   'src/main/model-host/sqlite-model-host.ts', 'src/main/store/library.repo.ts',
   'src/renderer/src/canvas/CanvasEditor.tsx', 'src/renderer/src/stores/save-coordinator.ts',
-  'src/renderer/src/canvas/flow-asset-actions.ts'
+  'src/renderer/src/canvas/flow-asset-actions.ts',
+  'src/shared/timeline.ts', 'src/shared/timeline-document.ts', 'src/shared/timeline-playback.ts',
+  'src/shared/media-reference-remap.ts', 'src/main/ipc/timeline-input.ts',
+  'src/main/store/media.repo.ts', 'src/main/store/canvas-structure-transfer.ts',
+  'src/main/store/flow-transfer.ts', 'src/renderer/src/canvas/canvas-wheel-routing.ts',
+  'src/renderer/src/canvas/node-library.ts', 'src/renderer/src/canvas/SearchPalette.tsx'
 ]
 const SOURCE_FILE = /\.(ts|tsx|cjs)$/
 function matchesScope(file, prefix) {

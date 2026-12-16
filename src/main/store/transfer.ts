@@ -21,6 +21,7 @@ import { nanoid } from 'nanoid'
 import type { MediaAsset, ProjectFile } from '../../shared/types'
 import { mimeForExtension } from '../../shared/mime'
 import { remapMediaReferences } from '../../shared/media-reference-remap'
+import { savedNodeMediaIds, timelineMediaIds } from '../../shared/timeline-document'
 import { getDb, getProjectsDir } from './db'
 import { getProject } from './projects.repo'
 import { listArtifactRecipes, saveArtifactRecipe } from './artifact-recipes.repo'
@@ -158,6 +159,23 @@ export function exportProject(
     missingReferences =
       [...referenced.ids.keys()].filter((key) => !known.ids.has(key)).length +
       [...referenced.paths.keys()].filter((key) => !known.paths.has(key)).length
+  } else {
+    // GUI 允许不完整备份，但已删索引的素材不能被报告为齐全。片段、引用池与快照按 ID 去重。
+    // 已在索引中、磁盘文件缺失的条目仍由下方打包循环计数。
+    const required = new Set<string>()
+    for (const node of file.nodes) {
+      if (node?.type === 'timeline') for (const ref of savedNodeMediaIds(node)) required.add(ref)
+    }
+    const snapshot = file.tldrawSnapshot as {
+      store?: Record<string, { type?: string; props?: { nodeType?: string; text?: unknown } }>
+    } | undefined
+    for (const record of Object.values(snapshot?.store ?? {})) {
+      if (record?.type === 'node-card' && record.props?.nodeType === 'timeline') {
+        for (const ref of timelineMediaIds(record.props.text)) required.add(ref)
+      }
+    }
+    for (const asset of projectMedia) required.delete(asset.id)
+    missingReferences = required.size
   }
   const fixedBytes = new Map<string, Buffer>()
   validateFlowMedia(flowRows, (value) => {

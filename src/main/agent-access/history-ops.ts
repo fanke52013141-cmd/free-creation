@@ -10,6 +10,7 @@
 //   改文件会被下一次画布保存覆盖。打开中的项目返回 RESOURCE_BUSY/desktop-ownership。
 // - 恢复前先落"恢复前检查点"快照（与 GUI 历史坞的检查点同一保存服务）；落盘走
 //   projects.saveProject（写锁 + tmp/fsync/.bak 轮转 + DB 版本推进），失败不留半恢复状态。
+import { savedNodeMediaIds } from '../../shared/timeline-document'
 import { timingSafeEqual } from 'node:crypto'
 import { DesktopAccessError } from './desktop'
 import { listMedia } from '../store/media.repo'
@@ -106,16 +107,14 @@ function assertGraphShape(graph: HistorySnapshotGraph): void {
   }
 }
 
-/** 快照声明的媒体可用性：按图数据 content.mediaId 统计（配置内嵌引用不在此枚举）。 */
+/** 快照声明的媒体可用性：按节点直接媒体和轨道线片段/引用池去重；不扫描任意正文。 */
 function mediaImpact(
   projectId: string,
   graph: HistorySnapshotGraph
 ): { required: number; available: number; missing: number } {
   const required = new Set<string>()
   for (const node of graph.nodes) {
-    const content = (node as { content?: { kind?: unknown; mediaId?: unknown } }).content
-    if (content?.kind === 'media' && typeof content.mediaId === 'string' && content.mediaId)
-      required.add(content.mediaId)
+    for (const id of savedNodeMediaIds(node)) required.add(id)
   }
   const available = new Set(listMedia(projectId).map((asset) => asset.id))
   let found = 0

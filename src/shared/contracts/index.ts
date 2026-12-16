@@ -753,7 +753,7 @@ export interface TimelineComposeInput {
   width: number
   height: number
   frameRate: number
-  /** 视频轨（视频与图片），按 startMs 升序 */
+  /** 可见画面轨由底至顶，同轨按时间升序；重叠区间后传入的画面在上 */
   clips: TimelineComposeClipInput[]
   /** 音频轨，各自按 startMs 对齐混入 */
   audioClips?: TimelineComposeClipInput[]

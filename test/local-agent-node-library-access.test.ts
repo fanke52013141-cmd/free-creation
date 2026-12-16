@@ -6,14 +6,16 @@
 // 权威宿主用受控 AccessDesktop 替身（与 local-agent-graph-access 同一做法）：它模拟
 // renderer 的 node.create/edge.create 应用与正式保存，不模拟点击或绕过保存屏障。
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, join, resolve } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import type { CanvasNode } from '../src/shared/types'
 import { closeDb, getDataDir } from '../src/main/store/db'
 import { createProject, openProject, saveProject } from '../src/main/store/projects.repo'
-import { listMedia } from '../src/main/store/media.repo'
+import { deleteMedia, listMedia } from '../src/main/store/media.repo'
+import { addClip, addSubtitleClip, createEmptyTimeline, parseTimeline, serializeTimeline } from '../src/shared/timeline'
+import { exportProject } from '../src/main/store/transfer'
 import { getWorkflowTemplate, saveWorkflowTemplate } from '../src/main/store/workspace-state.repo'
 import { LocalAccessService } from '../src/main/agent-access/service'
 import { DesktopAccessError, type AccessDesktop } from '../src/main/agent-access/desktop'
@@ -683,5 +685,304 @@ describe('local Agent node library access', () => {
     expect(unknown.status).toBe('unknown')
     expect(unknown.error?.code).toBe('OUTCOME_UNKNOWN')
     expect(listMedia(target.id)).toHaveLength(2)
+  })
+})
+
+function timelineSnapshot(id: string, text: string) {
+  return {
+    store: {
+      'document:document': { id: 'document:document', typeName: 'document' },
+      'page:page': { id: 'page:page', typeName: 'page' },
+      [id]: {
+        id,
+        typeName: 'shape',
+        type: 'node-card',
+        props: { text, config: '', nodeType: 'timeline', mediaId: '', mediaPath: '', mediaMime: '' }
+      }
+    }
+  }
+}
+
+/** 轨道线的同一素材出现在片段与引用池：只记一次，不能只看顶层 content.mediaId。 */
+async function seedTimelineProject() {
+  const projectId = createProject('本地轨道验收').id
+  const imported = await call(
+    'media.import',
+    { projectId, filePath: writeImageFile('timeline.png') },
+    key()
+  )
+  expect(imported.status).toBe('completed')
+  const { mediaId, path } = imported.data as { mediaId: string; path: string }
+  const data = createEmptyTimeline()
+  const ref = { mediaId, mediaPath: path, name: '验证素材-私密标记', kind: 'image' as const }
+  const added = addClip(
+    { ...data, references: [ref] },
+    { ...ref, trackId: data.tracks[0].id, sourceDurationMs: 0 }
+  )
+  if (!added.ok) throw new Error(added.reason)
+  const text = serializeTimeline(added.data)
+  const n = { ...node('tl', 'timeline', { text }), contractVersion: 2 }
+  const saved = saveProject({
+    id: projectId,
+    graph: { nodes: [n], edges: [], groups: [] },
+    tldrawSnapshot: timelineSnapshot(n.id, text)
+  })!
+  return { projectId, expectedGraphVersion: saved.graphVersion, mediaId, path, text }
+}
+
+describe('轨道线正文媒体：项目归属、写屏障和影响预检', () => {
+  it('删除回执按已保存节点去重，历史预检前后反映相同引用，原文可恢复', async () => {
+    const { projectId, expectedGraphVersion, mediaId, text } = await seedTimelineProject()
+    const created = await call(
+      'history.snapshot.create',
+      { projectId, expectedGraphVersion, label: '唯一轨道' },
+      key()
+    )
+    expect(created.status).toBe('completed')
+    const snapshotId = (created.data as { snapshotId: string }).snapshotId
+    const precheck = () => call('history.restore.precheck', { projectId, snapshotId })
+    expect((await precheck()).data).toMatchObject({
+      media: { required: 1, available: 1, missing: 0 }
+    })
+    const result = await call('media.delete', { projectId, mediaId }, key())
+    expect(result).toMatchObject({ status: 'completed', data: { referencedBySavedNodes: 1 } })
+    expect(listMedia(projectId)).toHaveLength(0)
+    const archive = exportProject(projectId, join(getDataDir(), 'missing.canvasbundle'))
+    expect(archive.missingMediaCount).toBe(1)
+    expect((await precheck()).data).toMatchObject({
+      media: { required: 1, available: 0, missing: 1 }
+    })
+    expect(openProject(projectId)!.nodes[0].content).toEqual({ kind: 'text', text })
+  })
+
+  it('旧条目在别的项目没有素材时整批拒绝，不触发宿主、不改原条目；同项目正常复用', async () => {
+    const { projectId, expectedGraphVersion, text } = await seedTimelineProject()
+    const entry = await call(
+      'node.library.compose',
+      { projectId, expectedGraphVersion, name: '轨道', nodeIds: ['shape:tl'] },
+      key()
+    )
+    expect(entry.status).toBe('completed')
+    const entryId = (entry.data as { id: string }).id
+    const before = saveWorkflowTemplateRecord(entryId)
+    const target = createProject('临时目标')
+    active = target.id
+    const fake = createFakeHost()
+    withDesktop(fake.host)
+    const failed = await call(
+      'node.library.insert',
+      {
+        projectId: target.id,
+        expectedGraphVersion: openProject(target.id)!.meta.graphVersion,
+        entryId
+      },
+      key()
+    )
+    expect(failed.error?.code).toBe('MEDIA_NOT_FOUND')
+    expect(fake.calls).toHaveLength(0)
+    expect(openProject(target.id)!.nodes).toEqual([])
+    expect(listMedia(target.id)).toHaveLength(0)
+    expect(saveWorkflowTemplateRecord(entryId)).toEqual(before)
+    expect(openProject(projectId)!.nodes[0].content).toEqual({ kind: 'text', text })
+    active = projectId
+    const result = await call(
+      'node.library.insert',
+      { projectId, expectedGraphVersion, entryId },
+      key()
+    )
+    expect(result.status).toBe('completed')
+    expect(listMedia(projectId)).toHaveLength(1)
+    expect(openProject(projectId)!.nodes.map((n) => n.content)).toEqual([
+      { kind: 'text', text },
+      { kind: 'text', text }
+    ])
+  })
+
+  it.each(['graph.patch.propose', 'graph.patch'])(
+    '%s 对跨项目、错种类、错路径、半文档及批内别名全部预拒绝，不记原文',
+    async (operation) => {
+      const source = await seedTimelineProject()
+      const { projectId, expectedGraphVersion, text } = await seedTimelineProject()
+      active = projectId
+      const fake = createFakeHost()
+      withDesktop(fake.host)
+      const request = (ops: unknown[]) =>
+        call(operation, { projectId, expectedGraphVersion, ops }, key())
+      const op = { action: 'node.create', ref: 'tl', nodeType: 'timeline', x: 0, y: 0 }
+      for (const invalid of [
+        source.text,
+        text.replace('"image"', '"video"'),
+        text.replaceAll('projects/', 'moved/')
+      ]) {
+        expect((await request([{ ...op, text: invalid }])).error?.code).toBe('MEDIA_NOT_FOUND')
+      }
+      expect((await request([{ ...op, text: '{"clips":[{}]}' }])).error?.code).toBe('INVALID_INPUT')
+      expect(
+        (await request([op, { action: 'node.update', nodeId: 'tl', text: source.text }])).error
+          ?.code
+      ).toBe('MEDIA_NOT_FOUND')
+      expect(
+        (
+          await request([
+            { action: 'node.duplicate', nodeId: 'shape:tl', ref: 'tl' },
+            { action: 'node.update', nodeId: 'tl', text: source.text }
+          ])
+        ).error?.code
+      ).toBe('MEDIA_NOT_FOUND')
+      expect(fake.calls).toHaveLength(0)
+      expect(openProject(projectId)!.nodes).toHaveLength(1)
+      const failures = events.filter(
+        (e) => e.event === 'agent.access.failed' && e.attributes?.operation === operation
+      )
+      expect(failures).toHaveLength(6)
+      expect(failures.map((e) => e.attributes.code)).toContain('MEDIA_NOT_FOUND')
+      expect(JSON.stringify(failures)).not.toContain('验证素材-私密标记')
+      expect(JSON.stringify(failures)).not.toContain(source.path)
+    }
+  )
+
+  it('旧 CLI 仅提供 ID 时按当前项目补齐片段和引用池路径，幂等重放不新增节点', async () => {
+    const { projectId, expectedGraphVersion, text, path } = await seedTimelineProject()
+    active = projectId
+    const fake = createFakeHost()
+    withDesktop(fake.host)
+    const supplied = text.replaceAll(path, '')
+    const payload = {
+      projectId,
+      expectedGraphVersion,
+      ops: [{ action: 'node.create', nodeType: 'timeline', text: supplied, x: 0, y: 0 }]
+    }
+    const idempotencyKey = key()
+    for (let i = 0; i < 2; i++) {
+      const result = await call('graph.patch', payload, idempotencyKey)
+      expect(result.status).toBe('completed')
+    }
+    expect(payload.ops[0].text).toBe(supplied)
+    expect(fake.calls).toHaveLength(1)
+    const saved = openProject(projectId)!
+    expect(saved.nodes).toHaveLength(2)
+    expect(saved.nodes[1].content).toEqual({ kind: 'text', text })
+  })
+
+  it('预检后到宿主准入前素材被删，拒绝提交而不留下悬空的新节点', async () => {
+    const { projectId, expectedGraphVersion, text, mediaId } = await seedTimelineProject()
+    active = projectId
+    const fake = createFakeHost()
+    withDesktop({
+      run: async (request, commit) => {
+        await deleteMedia(mediaId, projectId)
+        return fake.host.run(request, commit)
+      }
+    })
+    const result = await call(
+      'graph.patch',
+      {
+        projectId,
+        expectedGraphVersion,
+        ops: [{ action: 'node.create', nodeType: 'timeline', text, x: 0, y: 0 }]
+      },
+      key()
+    )
+    expect(fake.calls).toHaveLength(1)
+    expect(result.error?.code).toBe('MEDIA_NOT_FOUND')
+    expect(openProject(projectId)!.nodes).toHaveLength(1)
+    expect(openProject(projectId)!.meta.graphVersion).toBe(expectedGraphVersion)
+  })
+})
+
+describe('轨道线项目包与仅结构包', () => {
+  it('完整项目包不把 JSON 字幕算作缺失媒体；素材双向重映射不改同名正文', async () => {
+    const { projectId, mediaId, text } = await seedTimelineProject()
+    const parsed = parseTimeline(text)
+    if (!parsed.ok) throw new Error(parsed.reason)
+    const body = '{"mediaId":"literal-text-not-an-asset"}'
+    let timeline = parsed.data
+    for (const [i, caption] of [body, mediaId].entries()) {
+      const add = addSubtitleClip(timeline, {
+        trackId: timeline.tracks[1].id,
+        text: caption,
+        startMs: i * 1000,
+        durationMs: 1000
+      })
+      if (!add.ok) throw new Error(add.reason)
+      timeline = add.data
+    }
+    const n = {
+      ...node('tl', 'timeline', { text: serializeTimeline(timeline) }),
+      contractVersion: 2
+    }
+    const saved = saveProject({ id: projectId, graph: { nodes: [n], edges: [], groups: [] } })!
+    const fileName = 'timeline.canvasbundle'
+    const exported = await call(
+      'project.export',
+      { projectId, expectedGraphVersion: saved.graphVersion, fileName },
+      key()
+    )
+    expect(exported.status).toBe('completed')
+    const imported = await call('project.import', { filePath: fileName }, key())
+    expect(imported).toMatchObject({
+      status: 'completed',
+      data: { missingMediaCount: 0, mediaCount: 1 }
+    })
+    const targetId = (imported.data as { meta: { id: string } }).meta.id
+    const asset = listMedia(targetId)[0]
+    expect(asset.id).not.toBe(mediaId)
+    const content = openProject(targetId)!.nodes[0].content
+    if (content.kind !== 'text') throw new Error('缺少轨道文档')
+    const target = parseTimeline(content.text)
+    if (!target.ok) throw new Error(target.reason)
+    const identity = { mediaId: asset.id, mediaPath: asset.path }
+    expect(target.data.clips.find((c) => c.kind === 'image')).toMatchObject(identity)
+    expect(target.data.references).toMatchObject([identity])
+    expect(target.data.clips.filter((c) => c.kind === 'subtitle').map((c) => c.text)).toEqual([
+      body,
+      mediaId
+    ])
+  })
+
+  it('结构包不生成丢失片段 ID 的坏轨道，旧坏包导入前拒绝；空轨和独立字幕仍可往返', async () => {
+    const { projectId } = await seedTimelineProject()
+    const fileName = 'timeline.canvasflow'
+    const path = join(getDataDir(), 'agent-exports', fileName)
+    const rejected = {
+      code: 'PACKAGE_CONTENT_INVALID',
+      detail: 'structure.timeline-use-canvasbundle'
+    }
+    const failExport = await call('project.exportStructure', { projectId, fileName }, key())
+    expect(failExport.error).toMatchObject(rejected)
+    expect(existsSync(path)).toBe(false)
+    const data = createEmptyTimeline()
+    const caption = addSubtitleClip(data, {
+      trackId: data.tracks[1].id,
+      startMs: 700,
+      text: '保留字幕'
+    })
+    if (!caption.ok) throw new Error(caption.reason)
+    const text = serializeTimeline(caption.data)
+    const n = { ...node('tl', 'timeline', { text }), contractVersion: 2 }
+    const snapshot = timelineSnapshot(n.id, text)
+    saveProject({
+      id: projectId,
+      graph: { nodes: [n], edges: [], groups: [] },
+      tldrawSnapshot: snapshot
+    })
+    expect((await call('project.exportStructure', { projectId, fileName }, key())).status).toBe(
+      'completed'
+    )
+    const imported = await call('project.importStructure', { filePath: fileName }, key())
+    expect(imported.status).toBe('completed')
+    const id = (imported.data as { meta: { id: string } }).meta.id
+    const restored = JSON.stringify(openProject(id)!.tldrawSnapshot)
+    expect(restored).toContain('保留字幕')
+    const old = JSON.parse(readFileSync(path, 'utf8'))
+    const damaged = {
+      ...caption.data,
+      clips: [{ id: 'orphan', trackId: data.tracks[0].id, kind: 'image' }]
+    }
+    old.tldrawSnapshot.store[n.id].props.text = JSON.stringify(damaged)
+    writeFileSync(path, JSON.stringify(old))
+    const failImport = await call('project.importStructure', { filePath: fileName }, key())
+    expect(failImport.error).toMatchObject(rejected)
+    expect(openProject(projectId)!.nodes[0].content).toEqual({ kind: 'text', text })
   })
 })

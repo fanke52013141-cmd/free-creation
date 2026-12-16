@@ -1,3 +1,5 @@
+import { isTimelineMediaDocument } from './timeline-document'
+
 /** 媒体 ID / 相对路径的精确重映射。纯函数，供导入器与回归测试共用。 */
 export interface MediaReferenceMap {
   ids: ReadonlyMap<string, string>
@@ -33,6 +35,25 @@ export function remapMediaReferences<T>(value: T, maps: MediaReferenceMap): T {
     }
     if (Array.isArray(current)) return current.map(visit)
     if (!current || typeof current !== 'object') return current
+    const object = current as Record<string, unknown>
+    // 时间线还是用户文档：字幕、词表、轨道名恰好等于 ID 或路径时，也只能替换声明的素材字段。
+    if (isTimelineMediaDocument(object)) {
+      const remapClip = (item: unknown): unknown => {
+        if (!item || typeof item !== 'object') return item
+        const clip = item as Record<string, unknown>
+        if (clip.kind === 'subtitle') return item
+        return {
+          ...clip,
+          ...(typeof clip.mediaId === 'string' ? { mediaId: maps.ids.get(clip.mediaId) ?? clip.mediaId } : {}),
+          ...(typeof clip.mediaPath === 'string' ? { mediaPath: maps.paths.get(clip.mediaPath) ?? clip.mediaPath } : {})
+        }
+      }
+      return {
+        ...object,
+        clips: object.clips.map(remapClip),
+        ...(Array.isArray(object.references) ? { references: object.references.map(remapClip) } : {})
+      }
+    }
     return Object.fromEntries(
       Object.entries(current as Record<string, unknown>).map(([key, item]) => [key, visit(item)])
     )
