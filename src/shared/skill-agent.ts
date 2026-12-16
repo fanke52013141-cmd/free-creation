@@ -67,16 +67,12 @@ export function skillAgentConfig(raw: unknown): SkillAgentConfig {
   return parsed.data
 }
 
-export function skillAgentInstructions(config: SkillAgentConfig, includeResources = false): string {
+export function skillAgentInstructions(config: SkillAgentConfig): string {
   return config.skills
     .map((skill) =>
       [
         `技能 ${skill.id}@${skill.version}（${skill.name}）\n${skill.instructions}`,
-        includeResources
-          ? Object.entries(skill.resources)
-              .map(([name, text]) => `参考资源 ${name}：\n${text}`)
-              .join('\n\n')
-          : `可读取资源：${Object.keys(skill.resources).join('、') || '无'}`
+        `可读取资源：${Object.keys(skill.resources).join('、') || '无'}`
       ]
         .filter(Boolean)
         .join('\n')

@@ -1031,3 +1031,6 @@ export function expandSplitResults(
   markUndoPoint(editor, 'image-split-expand-nodes')
   return { ids, created: true }
 }
+
+export { TextModelSelect } from './TextModelSelect'
+export { useTextModelState, type TextModelOption } from './useTextModelState'

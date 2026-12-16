@@ -127,6 +127,29 @@ describe('对话链路 model.request.* 事件（L03）', () => {
     expect(failed!.error?.httpStatus).toBe(401)
   })
 
+  it('拒绝供应商错误中的用户正文、任意错误码及 cause 正文进入诊断', async () => {
+    const { streamText } = await import('ai')
+    const input = chatInput()
+    vi.mocked(streamText).mockImplementation(() => {
+      throw Object.assign(new Error(input.messages[0].content), {
+        statusCode: 429,
+        code: 'PRIVATE-SUPPLIER-CODE',
+        cause: { code: 'PRIVATE-CAUSE-MARKER', message: input.messages[0].content }
+      })
+    })
+    startChat((event) => sendEvents.push(event), input)
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    const failed = events.find((event) => event.event === 'model.request.failed')
+    expect(failed?.error).toMatchObject({ code: 'RATE_LIMITED', httpStatus: 429, retryable: true })
+    expect(failed?.error?.sourceCode).toBeUndefined()
+    expect(failed?.error?.causeCode).toBeUndefined()
+    const dumped = JSON.stringify(events)
+    expect(dumped).not.toContain(input.messages[0].content)
+    expect(dumped).not.toContain('PRIVATE-SUPPLIER-CODE')
+    expect(dumped).not.toContain('PRIVATE-CAUSE-MARKER')
+    expect(sendEvents.some((event) => event.kind === 'chat-error')).toBe(true)
+  })
+
   it('首片后流中断：first_chunk 与 failed 都存在，失败不丢首片统计（A05）', async () => {
     const { streamText } = await import('ai')
     vi.mocked(streamText).mockReturnValue({

@@ -340,6 +340,7 @@ describe('chat / audio / video executors with a mocked gateway', () => {
     await expect(pending).resolves.toEqual({ status: 'done' })
     expect(JSON.parse(props.text ?? '{}').messages.at(-1)).toEqual({
       role: 'assistant',
+      completion: 'complete',
       content: '回答'
     })
   })

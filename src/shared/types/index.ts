@@ -262,7 +262,23 @@ export interface AsyncTask {
 
 export type ModelModality = 'text' | 'image' | 'video' | 'audio'
 
+export interface ChatInputReference {
+  nodeId: string
+  portId: string
+  runId: string
+  assetId?: string
+  versionId?: string
+  contentHash: string
+}
+
 export interface ChatMessage {
+  /** 上游引用只记来源和指纹；正文只保存用户原话，避免多轮叠加。 */
+  inputRefs?: ChatInputReference[]
+  /** 工具活动的公开摘要，不保存参数、返回体或凭据。 */
+  agentSteps?: Array<{ name: string; status: 'running' | 'done' | 'failed' }>
+  /** 旧会话无此标记，兼容为已完成。 */
+  completion?: 'streaming' | 'complete'
+  deliveryVersion?: string
   role: 'system' | 'user' | 'assistant'
   content: string
   /** 模型明确返回的推理文本；不生成、不推测，仅用于折叠展示。 */

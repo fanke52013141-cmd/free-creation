@@ -412,12 +412,23 @@ export function registerGatewayIpc(
     wrapAsync<DreaminaLoginCheckResult>(() => checkDreaminaLogin(deviceCode ?? ''))
   )
 
-  ipcMain.handle(IPC.gateway.chatStart, (_e, input: Parameters<typeof startChat>[1]) =>
-    wrap(() => ({ taskId: startChat(eventSink(_e.sender), input) }))
+  ipcMain.handle(IPC.gateway.chatStart, (event, input: Parameters<typeof startChat>[1]) =>
+    wrap(() => {
+      // eventSink binds the active window. Pi grants additionally require that
+      // window's top-level frame, not a child frame within the same webContents.
+      const send = eventSink(event.sender)
+      if (input.nodeAgent !== undefined && (!event.senderFrame || event.senderFrame !== event.sender.mainFrame))
+        throw new GatewayError('GATEWAY_FRAME_REJECTED', '当前页面不能调用节点 Agent')
+      return { taskId: startChat(send, input) }
+    })
   )
 
-  ipcMain.handle(IPC.gateway.chatCancel, (_e, { taskId }: { taskId: string }) =>
-    wrap(() => cancelChat(taskId ?? ''))
+  ipcMain.handle(IPC.gateway.chatCancel, (event, { taskId }: { taskId: string }) =>
+    wrap(() => {
+      if (event.sender !== currentWindow().webContents || !event.senderFrame || event.senderFrame !== event.sender.mainFrame)
+        throw new GatewayError('GATEWAY_FRAME_REJECTED', '当前页面不能停止节点任务')
+      return cancelChat(taskId ?? '')
+    })
   )
 
   ipcMain.handle(

@@ -134,9 +134,14 @@ export const NODE_CONFIG_GUIDES: Readonly<Partial<Record<string, NodeConfigGuide
       outputs: [{ name: 'shot', type: 'object' }]
     }
   },
+  chat: {
+    summary:
+      '会话消息经 chat.patch 编辑。能力中心以 pi.capability.configure + 人工确认发放节点授权；config.piCapabilities 只保存相同的固定版本引用，不携带密钥或授权。',
+    example: {}
+  },
   'ai-process': {
     summary:
-      '提示词放 props.text 或连入 in-text；config 支持 system、mode（text/markdown/json）、temperature、maxTokens、modelKey（留空走默认绑定）。',
+      '提示词放 props.text 或连入 in-text；config 支持 system、mode（text/markdown/json）、temperature、maxTokens、modelKey（留空走默认绑定）。piCapabilities 可选，仅引用由 pi.capability.configure 本机授权的固定版本。',
     example: { system: '你是专业分镜编剧，输出精炼画面描述。', mode: 'text', temperature: 0.7 }
   },
   iterate: {

@@ -11,6 +11,7 @@
 | 单节点输入、配置、执行器、输出和协议迁移 | [节点契约](../NODE_CONTRACT_SPEC.md)；[节点符合性矩阵](NODE_COMPLIANCE_MATRIX.md) 是对照表，不是新规范 |
 | Vidu、即梦原生 CLI 模型、参数与产品能力边界 | [Vidu CLI 参数](VIDU_CLI_PARAMETERS.md)、[即梦 CLI 参数](DREAMINA_CLI_PARAMETERS.md)，配合公共模型连接、验证和执行器；历史交接不作为最新模型清单 |
 | 节点流封装、固定版本、串并联、等待、预算与升级 | [节点流规范](NODE_FLOW_SPEC.md)；嵌套和 Agent 接入同时查相应边界 |
+| AI 对话、AI 处理、Pi Agent 内核与节点级 Skill/MCP | [Pi 双节点规范](PI_AGENT_NODE_SPEC.md)、[能力中心协议](local-agent-access/pi-node-capabilities.md)、[对话生图规范](CHAT_IMAGE_SKILL_SPEC.md)；受控 Flow 的固定合同与人工门禁仍由 Agent Flow 规范裁决 |
 | 画布原生 Agent Flow、协作、审核与状态 | [Agent Flow 规范](AGENT_FLOW_SPEC.md)；[开发台账](BACKLOG.md) 查现状和遗留事项 |
 | 外部 CLI／MCP、业务动作同步、兼容与支持范围 | [外部接入文档地图](local-agent-access/README.md)、[接入规范](../AGENT_ACCESS_SPEC.md)、[三入口一致性](../AGENT_PARITY_SPEC.md)。机器定义以[生成契约](local-agent-access/generated/contracts.json)和本机 `capability.list` 为准，枚举不等于真实可用 |
 | 日志字段、故障恢复、工程与数据安全 | [日志规范](../LOGGING_SPEC.md)、[覆盖清单](LOGGING_COVERAGE.md)与本指南 §3–4。Windows 授权的设计和阶段证据见[安全方案](CANVAS_STUDIO_SECURITY_PLAN.md)、[P1 授权](security/01-P1-license-delivery.md)、[P2 密钥库](security/02-P2-keystore-delivery.md)、[开发授权操作](security/03-dev-license-operations.md)，不是对所有版本的发行保证 |

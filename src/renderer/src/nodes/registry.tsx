@@ -95,6 +95,8 @@ export interface PreviewPayload {
 export interface NodeBodyProps {
   shape: NodeCardShape
   openPreview: (p: PreviewPayload) => void
+  /** 已由画布计算的阻断提示；节点不得自行重复计算运行准入。 */
+  blockedInput?: { reason?: string; label: string }
 }
 
 /** 节点自有设置面板。用于复杂配置，不让 NodeContractPanel 按节点类型写分支。 */
@@ -145,6 +147,11 @@ export interface NodeTypeSpec {
    * 只有 projectOutputs 完全不读 meta.nodeResult / meta.nodeExtra 的节点才能声明 document。
    */
   outputSource?: 'run' | 'document'
+  /**
+   * 仅用于具备已完成历史交付的运行型节点。失败/执行中也可以读取已确认快照或
+   * 最近一次已完成回复，但不得把草稿或流式半成品当新结果，且仍必须经过付费重跑确认。
+   */
+  projectsCommittedHistory?: boolean
   /** 节点运行方式；默认 auto。 */
   executionMode?: NodeExecutionMode
   /** Staged capabilities must expose an honest blocked state before production execution is available. */

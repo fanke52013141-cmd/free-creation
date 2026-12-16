@@ -569,7 +569,7 @@ export function CanvasEditor({
       if (!(event.target instanceof Element) || ownsPanelAnchor(event.target)) return
       if (
         event.target.closest(
-          '.side-panel, .node-contract-panel, .app-select-content, [role="dialog"], [role="alertdialog"]'
+          '.side-panel, .node-contract-panel, .app-select-content, .modal-shell-overlay, [role="dialog"], [role="alertdialog"]'
         )
       )
         return

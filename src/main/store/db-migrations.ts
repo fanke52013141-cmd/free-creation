@@ -8,7 +8,7 @@ export interface MigrationDatabase {
   pragma(statement: string, options?: { simple?: boolean }): unknown
 }
 
-export const DB_SCHEMA_VERSION = 40
+export const DB_SCHEMA_VERSION = 41
 
 const migrations: ReadonlyArray<(database: MigrationDatabase) => void> = [
   (database) => {
@@ -725,6 +725,32 @@ const migrations: ReadonlyArray<(database: MigrationDatabase) => void> = [
   // M40: the authoritative candidate set at the current specialist human wait.
   (database) => {
     database.exec('ALTER TABLE flow_agent_tasks ADD COLUMN human_gate_json TEXT')
+  },
+  // M41: per-device Pi catalog and grants. Never copied into project files or transfers.
+  (database) => {
+    database.exec(`
+      CREATE TABLE pi_skills (
+        project_id TEXT NOT NULL, id TEXT NOT NULL, version TEXT NOT NULL,
+        content_hash TEXT NOT NULL, package_json TEXT NOT NULL,
+        installed INTEGER NOT NULL, enabled INTEGER NOT NULL, trusted INTEGER NOT NULL,
+        PRIMARY KEY (project_id, id, version)
+      );
+      CREATE TABLE pi_servers (
+        project_id TEXT NOT NULL, server_id TEXT NOT NULL, name TEXT NOT NULL,
+        transport TEXT NOT NULL, endpoint TEXT NOT NULL, local_hash TEXT,
+        secret TEXT, enabled INTEGER NOT NULL, tools_json TEXT NOT NULL,
+        PRIMARY KEY (project_id, server_id)
+      );
+      CREATE TABLE pi_grants (
+        project_id TEXT NOT NULL, node_id TEXT NOT NULL, kind TEXT NOT NULL,
+        revision TEXT NOT NULL, binding_json TEXT NOT NULL, trusted_json TEXT NOT NULL,
+        PRIMARY KEY (project_id, node_id, kind)
+      );
+      CREATE TABLE pi_tool_calls (
+        project_id TEXT NOT NULL, call_key TEXT NOT NULL, status TEXT NOT NULL,
+        created_at INTEGER NOT NULL, PRIMARY KEY (project_id, call_key)
+      );
+    `)
   }
 ]
 

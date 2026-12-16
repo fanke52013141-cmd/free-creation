@@ -17,11 +17,20 @@ export interface ChatConversation {
   title: string
   messages: ChatMessage[]
   summary?: string
+  documents?: ChatDocument[]
   createdAt: number
   updatedAt: number
 }
 
+export interface ChatDelivery {
+  readonly versionId: string
+  readonly sessionId: string
+  readonly content: string
+}
+
 export interface ChatData {
+  /** 节点级下游快照：后续会话切换、编辑和重新生成均不隐式替换。 */
+  delivery?: ChatDelivery
   system: string
   modelKey: string
   messages: ChatMessage[]
@@ -52,6 +61,76 @@ const EMPTY_CHAT: ChatData = {
 
 const LEGACY_CONVERSATION_ID = 'legacy-current'
 
+function documentsFrom(value: unknown): ChatDocument[] {
+  if (!Array.isArray(value)) return []
+  return value.flatMap((document) =>
+    document && typeof document.name === 'string' && typeof document.content === 'string'
+      ? [{ name: document.name as string, content: document.content as string }]
+      : []
+  )
+}
+
+function metadataFrom(message: Record<string, unknown>): Partial<ChatMessage> {
+  if (message.role === 'user') {
+    const inputRefs = Array.isArray(message.inputRefs)
+      ? message.inputRefs.flatMap((ref) => {
+          if (
+            !ref ||
+            typeof ref.nodeId !== 'string' ||
+            typeof ref.portId !== 'string' ||
+            typeof ref.runId !== 'string' ||
+            typeof ref.contentHash !== 'string' ||
+            !/^sha256:[0-9a-f]{64}$/i.test(ref.contentHash)
+          )
+            return []
+          return [
+            {
+              nodeId: ref.nodeId,
+              portId: ref.portId,
+              runId: ref.runId,
+              ...(typeof ref.assetId === 'string' ? { assetId: ref.assetId } : {}),
+              ...(typeof ref.versionId === 'string' ? { versionId: ref.versionId } : {}),
+              contentHash: ref.contentHash
+            }
+          ]
+        })
+      : []
+    return inputRefs.length ? { inputRefs } : {}
+  }
+  const agentSteps = Array.isArray(message.agentSteps)
+    ? message.agentSteps.flatMap((step) =>
+        step && typeof step.name === 'string' && ['running', 'done', 'failed'].includes(step.status)
+          ? [{ name: step.name.slice(0, 160), status: step.status }]
+          : []
+      )
+    : []
+  return {
+    ...(agentSteps.length ? { agentSteps } : {}),
+    ...(message.completion === 'streaming' || message.completion === 'complete'
+      ? { completion: message.completion }
+      : {}),
+    ...(typeof message.deliveryVersion === 'string'
+      ? { deliveryVersion: message.deliveryVersion }
+      : {})
+  }
+}
+
+function deliveryFrom(value: unknown): ChatDelivery | undefined {
+  if (!value || typeof value !== 'object') return
+  const { versionId, sessionId, content } = value as Record<string, unknown>
+  if (
+    typeof versionId !== 'string' ||
+    !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(versionId) ||
+    typeof sessionId !== 'string' ||
+    !sessionId ||
+    sessionId.length > 80 ||
+    typeof content !== 'string' ||
+    !content.trim()
+  )
+    return
+  return { versionId, sessionId, content }
+}
+
 function messagesFrom(value: unknown): ChatMessage[] {
   if (!Array.isArray(value)) return []
   return value
@@ -80,6 +159,7 @@ function messagesFrom(value: unknown): ChatMessage[] {
         typeof message.content === 'string'
     )
     .map((message) => ({
+      ...metadataFrom(message),
       role: message.role,
       content: message.content,
       ...(message.role === 'user' && message.intent === 'image'
@@ -142,6 +222,9 @@ function conversationsFrom(value: unknown): ChatConversation[] {
         id: conversation.id,
         title: conversation.title || '未命名会话',
         messages: messagesFrom(conversation.messages),
+        ...(Array.isArray(conversation.documents)
+          ? { documents: documentsFrom(conversation.documents) }
+          : {}),
         ...(typeof conversation.summary === 'string' && conversation.summary.trim()
           ? { summary: conversation.summary }
           : {}),
@@ -160,12 +243,8 @@ export function parseChat(text: string): ChatData {
       return { ...EMPTY_CHAT }
     }
     const messages = messagesFrom(value.messages)
-    const documents = (Array.isArray(value.documents) ? value.documents : [])
-      .map((document) => document as { name?: unknown; content?: unknown })
-      .filter(
-        (document): document is ChatDocument =>
-          typeof document.name === 'string' && typeof document.content === 'string'
-      )
+    const documents = documentsFrom(value.documents)
+    const delivery = deliveryFrom(value.delivery)
     const conversations = conversationsFrom(value.conversations)
     const activeConversationId =
       typeof value.activeConversationId === 'string' &&
@@ -175,7 +254,12 @@ export function parseChat(text: string): ChatData {
     const activeConversation = conversations.find(
       (conversation) => conversation.id === activeConversationId
     )
+    // 兼容旧画布：全局文档只归迁移时的活动会话，不向其他会话广播。
+    if (activeConversation && !conversations.some((item) => item.documents !== undefined)) {
+      activeConversation.documents = documents
+    }
     return {
+      ...(delivery ? { delivery } : {}),
       system: typeof value.system === 'string' ? value.system : '',
       modelKey: typeof value.modelKey === 'string' ? value.modelKey : '',
       // Keep top-level fields in sync with the active conversation.  They are
@@ -185,9 +269,12 @@ export function parseChat(text: string): ChatData {
       temperature: typeof value.temperature === 'number' ? value.temperature : 0.7,
       maxTokens: typeof value.maxTokens === 'number' ? value.maxTokens : 4096,
       reasoningEffort: value.reasoningEffort === 'off' ? 'off' : 'high',
-      documents,
-      summary:
-        activeConversation?.summary ?? (typeof value.summary === 'string' ? value.summary : ''),
+      documents: activeConversation ? (activeConversation.documents ?? []) : documents,
+      summary: activeConversation
+        ? (activeConversation.summary ?? '')
+        : typeof value.summary === 'string'
+          ? value.summary
+          : '',
       autoCompress: typeof value.autoCompress === 'boolean' ? value.autoCompress : true,
       imageSkill: parseChatImageSkill(value.imageSkill),
       ...(conversations.length ? { conversations, activeConversationId } : {})
@@ -207,6 +294,7 @@ export function activeChatConversation(data: ChatData): ChatConversation {
       id: LEGACY_CONVERSATION_ID,
       title: '当前会话',
       messages: data.messages,
+      documents: data.documents ?? [],
       ...(data.summary?.trim() ? { summary: data.summary } : {}),
       createdAt: 0,
       updatedAt: 0
@@ -234,6 +322,7 @@ export function selectChatConversation(data: ChatData, id: string): ChatData {
     ...normalized,
     activeConversationId: conversation.id,
     messages: conversation.messages,
+    documents: conversation.documents ?? [],
     summary: conversation.summary ?? ''
   }
 }
@@ -252,9 +341,10 @@ export function updateActiveChatConversation(
       ? {
           ...conversation,
           messages,
+          documents: data.documents ?? [],
           ...(summary.trim() ? { summary } : {}),
           ...(summary.trim() ? {} : { summary: undefined }),
-          updatedAt: now
+          updatedAt: Math.max(now, conversation.updatedAt + 1)
         }
       : conversation
   )
@@ -278,12 +368,14 @@ export function createChatConversation(data: ChatData, now = Date.now()): ChatDa
     id,
     title: `新会话 ${existing.length + 1}`,
     messages: [],
+    documents: [],
     createdAt: now,
     updatedAt: now
   }
   return {
     ...normalized,
     messages: [],
+    documents: [],
     summary: '',
     conversations: [...existing, conversation],
     activeConversationId: id
@@ -311,7 +403,7 @@ export function editChatMessage(
   next[index] =
     previous.role === 'assistant'
       ? { role: 'assistant', content: content.trim() }
-      : { ...previous, content: content.trim() }
+      : { ...previous, content: content.trim(), inputRefs: undefined }
   return updateActiveChatConversation(data, next, '', now)
 }
 
@@ -332,15 +424,75 @@ export function prepareChatRegeneration(
   return updateActiveChatConversation(data, messages.slice(0, userIndex + 1), '', now)
 }
 
+/** 文档和消息属于同一会话，跨会话结果写入前由 sameChatSession 同时校验。 */
+export function updateChatDocuments(data: ChatData, documents: ChatDocument[]): ChatData {
+  return updateActiveChatConversation({ ...data, documents }, activeChatConversation(data).messages)
+}
+
+export function canPinChatReply(message?: ChatMessage): boolean {
+  return (
+    message?.role === 'assistant' &&
+    message.completion !== 'streaming' &&
+    !message.agentSteps?.some((step) => step.status === 'running') &&
+    !!message.content.trim()
+  )
+}
+
+/** 默认输出最近已完成回复；仅显式固定后使用独立快照。 */
+export function chatOutputText(data: ChatData): string {
+  if (data.delivery) return data.delivery.content
+  return (
+    activeChatConversation(data).messages.slice().reverse().find(canPinChatReply)?.content ?? ''
+  )
+}
+
+export function pinChatReply(
+  data: ChatData,
+  target: {
+    sessionId: string
+    index: number
+    expectedUpdatedAt: number
+    expectedVersion: string | null
+  }
+): ChatData | null {
+  const session = activeChatConversation(data)
+  const message = session.messages[target.index]
+  if (
+    target.sessionId !== session.id ||
+    target.expectedUpdatedAt !== session.updatedAt ||
+    target.expectedVersion !== (data.delivery?.versionId ?? null) ||
+    !canPinChatReply(message)
+  )
+    return null
+  if (data.delivery && message.deliveryVersion === data.delivery.versionId) return data
+  const versionId = crypto.randomUUID()
+  const messages = session.messages.slice()
+  messages[target.index] = { ...message, deliveryVersion: versionId }
+  return {
+    ...updateActiveChatConversation(data, messages),
+    delivery: { versionId, sessionId: session.id, content: message.content }
+  }
+}
+
+export function releaseChatReply(data: ChatData, versionId: string): ChatData | null {
+  if (!versionId || versionId !== data.delivery?.versionId) return null
+  return { ...data, delivery: undefined }
+}
+
 export function serializeChat(data: ChatData): string {
   return JSON.stringify(data)
 }
 
 /** Compare the immutable original session, including message order, content and version. */
 export function sameChatSession(left: ChatConversation, right: ChatConversation): boolean {
-  return left.id === right.id && left.updatedAt === right.updatedAt &&
-    left.createdAt === right.createdAt && left.summary === right.summary &&
+  return (
+    left.id === right.id &&
+    left.updatedAt === right.updatedAt &&
+    left.createdAt === right.createdAt &&
+    left.summary === right.summary &&
+    JSON.stringify(left.documents ?? []) === JSON.stringify(right.documents ?? []) &&
     JSON.stringify(left.messages) === JSON.stringify(right.messages)
+  )
 }
 
 /**
@@ -349,7 +501,9 @@ export function sameChatSession(left: ChatConversation, right: ChatConversation)
  * conversations. A same-session edit or deletion ends the stream's write authority.
  */
 export function mergeChatReply(
-  currentText: string, expectedText: string, incomingText: string
+  currentText: string,
+  expectedText: string,
+  incomingText: string
 ): string | null {
   if (currentText === expectedText) return incomingText
   const expected = parseChat(expectedText)
@@ -362,12 +516,20 @@ export function mergeChatReply(
   if (reply.id !== origin.id) return null
   const selectedId = activeChatConversation(current).id
   const merged = updateActiveChatConversation(
-    selectChatConversation(current, origin.id), reply.messages, reply.summary ?? '', reply.updatedAt
+    selectChatConversation(current, origin.id),
+    reply.messages,
+    reply.summary ?? '',
+    reply.updatedAt
   )
-  return serializeChat(selectChatConversation({
-    ...merged,
-    modelKey: expected.modelKey === current.modelKey ? patch.modelKey : current.modelKey
-  }, selectedId))
+  return serializeChat(
+    selectChatConversation(
+      {
+        ...merged,
+        modelKey: expected.modelKey === current.modelKey ? patch.modelKey : current.modelKey
+      },
+      selectedId
+    )
+  )
 }
 
 /** Only strip declared attachment fields. Ordinary chat prose and configuration are not media. */

@@ -15,7 +15,7 @@ const fs = require('node:fs')
       editor.createShapes([
         { id: 'shape:qa-text', type: 'node-card', x: 100, y: 100, props: { nodeType: 'text', text: '你好呀，朋友', title: '文本' } },
         { id: 'shape:qa-site', type: 'node-card', x: 600, y: 100, props: { nodeType: 'website', title: '网址节点' } },
-        { id: 'shape:qa-chat', type: 'node-card', x: 100, y: 500, props: { nodeType: 'chat', title: 'AI 对话', text: JSON.stringify({ messages: [{ role: 'user', content: '测试用户正文' }, { role: 'assistant', content: '测试 AI 回复\n\n第二段回复结束。' }] }) } },
+        { id: 'shape:qa-chat', type: 'node-card', x: 100, y: 500, props: { nodeType: 'chat', title: 'AI 对话', text: JSON.stringify({ messages: [] }) } },
         { id: 'shape:qa-process', type: 'node-card', x: 600, y: 500, props: { nodeType: 'ai-process', title: 'AI 处理' } }
       ])
       editor.setCamera({ x: 0, y: 0, z: 1 }, { immediate: true })
@@ -31,7 +31,9 @@ const fs = require('node:fs')
       const info = text.querySelector('.node-info-btn').getBoundingClientRect()
       const centers = ['chat', 'process'].map((id) => {
         const node = card(id), rect = node.getBoundingClientRect(), wrap = node.closest('.node-card-wrap')
-        const ports = [...wrap.querySelectorAll('.port-dot')].map((port) => { const p = port.getBoundingClientRect(); return Math.abs(p.y + p.height / 2 - rect.y - rect.height / 2) })
+        // Ports anchor to the whole node, including its 36px header, not the body below it.
+        const anchor = wrap.getBoundingClientRect()
+        const ports = [...wrap.querySelectorAll('.port-dot')].map((port) => { const p = port.getBoundingClientRect(); return Math.abs(p.y + p.height / 2 - anchor.y - anchor.height / 2) })
         const icon = node.querySelector('.node-standard-identity-icon').getBoundingClientRect()
         const button = node.querySelector('.node-standard-action-bar button').getBoundingClientRect()
         return { ports, iconY: icon.y - rect.y, buttonY: button.y - rect.y, buttonHeight: button.height }
@@ -63,6 +65,15 @@ const fs = require('node:fs')
     await page.locator('[data-node-id="shape:qa-site"] .website-node-link').dblclick()
     assert.deepEqual(await page.evaluate(() => window.__qaOpened), ['https://example.com/'])
     await page.evaluate(async () => {
+      const editor = (await import('/src/stores/editor.ts')).useEditorStore.getState().editor
+      editor.updateShape({ id: 'shape:qa-chat', type: 'node-card', props: {
+        text: JSON.stringify({ messages: [{ role: 'user', content: '测试用户正文' }, { role: 'assistant', content: '测试 AI 回复\\n\\n第二段回复结束。' }] })
+      } })
+    })
+    const preview = page.locator('[data-node-id="shape:qa-chat"] .chat-reply-preview')
+    await preview.waitFor()
+    assert.match(await preview.innerText(), /第二段回复结束/)
+    await page.evaluate(async () => {
       (await import('/src/stores/nodePanel.ts')).useNodePanelStore.getState().open('chat', 'shape:qa-chat', 'settings')
     })
     await page.getByRole('button', { name: '对话设置', exact: true }).click()
@@ -72,7 +83,7 @@ const fs = require('node:fs')
       const actions = message.querySelector('.chat-dialog-message-actions')
       return { role: message.classList.contains('assistant') ? 'assistant' : 'user', buttons: [...actions.querySelectorAll('button')].map((button) => button.getAttribute('aria-label')), below: actions.getBoundingClientRect().top >= bubble.bottom - 1 }
     }))
-    assert.deepEqual(actions.find((item) => item.role === 'assistant').buttons, ['复制', '重新生成'])
+    assert.deepEqual(actions.find((item) => item.role === 'assistant').buttons, ['复制', '重新生成', '固定为下游输出'])
     assert.deepEqual(actions.find((item) => item.role === 'user').buttons, ['复制', '编辑', '重新生成'])
     assert.ok(actions.every((item) => item.below))
     await page.waitForTimeout(350)

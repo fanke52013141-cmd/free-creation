@@ -42,6 +42,7 @@ import { LIBRARY_CAPTURE_OPERATIONS, LIBRARY_CAPTURE_OUTPUTS } from './ops/libra
 import { CANVAS_HISTORY_OPERATIONS, CANVAS_HISTORY_OUTPUTS } from './ops/canvas-history'
 import { PROVIDER_OPERATIONS, PROVIDER_OUTPUTS } from './ops/providers'
 import { PROVIDER_NETWORK_OPERATIONS, PROVIDER_NETWORK_OUTPUTS } from './ops/provider-network'
+import { PI_CAPABILITY_OPERATIONS, PI_CAPABILITY_OUTPUTS } from './ops/pi-capabilities'
 import { WEB_SEARCH_OPERATIONS, WEB_SEARCH_OUTPUTS } from './ops/web-search'
 import { PROVIDER_ADMIN_OPERATIONS, PROVIDER_ADMIN_OUTPUTS } from './ops/provider-admin'
 import { KEY_PACKAGE_OPERATIONS, KEY_PACKAGE_OUTPUTS } from './ops/key-package'
@@ -541,6 +542,7 @@ export const ACCESS_OPERATIONS = {
   ...CANVAS_HISTORY_OPERATIONS,
   ...PROVIDER_OPERATIONS,
   ...PROVIDER_NETWORK_OPERATIONS,
+  ...PI_CAPABILITY_OPERATIONS,
   ...WEB_SEARCH_OPERATIONS,
   ...PROVIDER_ADMIN_OPERATIONS,
   ...KEY_PACKAGE_OPERATIONS,
@@ -1005,6 +1007,7 @@ export const ACCESS_OUTPUTS = {
       modelKey: z.string().max(200),
       system: z.string().max(2000),
       activeConversationId: z.string().max(80).nullable(),
+      delivery: z.object({ sessionId: z.string().max(80), versionId: z.string().uuid() }).strict().optional(),
       conversations: z
         .array(
           z
@@ -1026,6 +1029,9 @@ export const ACCESS_OUTPUTS = {
       projectId: identifier,
       nodeId,
       sessionId: z.string().max(80),
+      delivery: z.object({
+        sessionId: z.string().max(80), versionId: z.string().uuid(), content: z.string()
+      }).strict().optional(),
       total: z.number().int().nonnegative(),
       offset: z.number().int().nonnegative(),
       messages: z
@@ -1034,6 +1040,8 @@ export const ACCESS_OUTPUTS = {
             .object({
               role: z.enum(['system', 'user', 'assistant']),
               content: z.string(),
+              completion: z.enum(['streaming', 'complete']).optional(),
+              deliveryVersion: z.string().uuid().optional(),
               reasoning: z.string().optional(),
               intent: z.string().max(40).optional(),
               images: z
@@ -1205,6 +1213,7 @@ export const ACCESS_OUTPUTS = {
   ...CANVAS_HISTORY_OUTPUTS,
   ...PROVIDER_OUTPUTS,
   ...PROVIDER_NETWORK_OUTPUTS,
+  ...PI_CAPABILITY_OUTPUTS,
   ...WEB_SEARCH_OUTPUTS,
   ...PROVIDER_ADMIN_OUTPUTS,
   ...KEY_PACKAGE_OUTPUTS,

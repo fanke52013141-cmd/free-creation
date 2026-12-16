@@ -11,6 +11,7 @@ import { closeDb, getDataDir } from '../src/main/store/db'
 import { createProject, openProject, saveProject } from '../src/main/store/projects.repo'
 import { LocalAccessService } from '../src/main/agent-access/service'
 import { setGatewayEventSink } from '../src/main/diagnostics/gateway-events'
+import { ChatPatchOpsSchema } from '../src/shared/agent-access/chat-ops'
 import { planChatPatch } from '../src/renderer/src/canvas/chat-patch'
 
 let directory: string
@@ -343,5 +344,81 @@ describe('F6 output.get coverage: website/code', () => {
     expect((output.data as any).outputs).toEqual([
       { portId: 'out-json', kind: 'json', json: { level: 3 } }
     ])
+  })
+})
+
+describe('chat.patch delivery parity', () => {
+  const target = {
+    action: 'chat.delivery.pin' as const,
+    sessionId: 'conv-1',
+    index: 1,
+    expectedUpdatedAt: 2,
+    expectedVersion: null
+  }
+  it('pins through graph.patch, distinguishes directory/body, rejects forged or stale replacements', async () => {
+    expect(ChatPatchOpsSchema.safeParse([{ ...target, content: '替代回复' }]).success).toBe(false)
+    expect(planChatPatch(SEED_CHAT, [{ action: 'chat.message.edit', index: 1, content: '伪造' }])).toMatchObject({
+      ok: false, issue: { code: 'MESSAGE_INDEX_INVALID' }
+    })
+    const p = createProject('固定输出')
+    const nodeId = 'shape:chat1'
+    const text = JSON.stringify({ ...JSON.parse(SEED_CHAT), modelKey: 'chosen-in-text' })
+    const save = (body: string) => saveProject({ id: p.id, graph: { nodes: [chatNode('chat1', body)], edges: [], groups: [] } })!
+    save(text)
+    active = p.id
+    let nextText = ''
+    service = new LocalAccessService({
+      instanceId: randomUUID(), appVersion: 'test', exportDirectory: join(getDataDir(), 'agent-exports'), activeProjectId: () => active,
+      desktop: {
+        run: async (request, commit) => {
+          const op = request.ops?.[0]
+          if (!op || op.action !== 'chat.patch') throw new Error('Expected chat.patch')
+          const planned = planChatPatch(text, op.ops)
+          if (!planned.ok) throw new Error(planned.issue.code)
+          nextText = planned.nextText
+          const before = openProject(p.id)!
+          commit?.(before.meta.graphVersion)
+          save(nextText)
+          return { graphVersion: openProject(p.id)!.meta.graphVersion }
+        }
+      }
+    })
+    const patched = await call('graph.patch', {
+      projectId: p.id, expectedGraphVersion: 1,
+      ops: [{ action: 'chat.patch', nodeId, ops: [target] }]
+    }, key())
+    expect(patched.status).toBe('completed')
+    const versionId = JSON.parse(nextText).delivery.versionId
+    const read = await call('chat.read', { projectId: p.id, nodeId })
+    expect(read.data).toMatchObject({ modelKey: 'chosen-in-text', delivery: { sessionId: 'conv-1', versionId } })
+    expect(JSON.stringify(read.data)).not.toContain('你好！有什么可以帮你')
+    const body = await call('chat.messages', { projectId: p.id, nodeId, sessionId:'conv-1',offset:1,limit:1 })
+    expect(body.data).toMatchObject({ delivery:{ content:'你好！有什么可以帮你？',versionId },messages:[{deliveryVersion:versionId}] })
+    const stale = planChatPatch(nextText,[target])
+    expect(stale).toMatchObject({ok:false,issue:{code:'CHAT_DELIVERY_STALE_OR_UNAVAILABLE'}})
+    expect(planChatPatch(nextText,[{ action:'chat.session.delete',sessionId:'conv-1'}])).toMatchObject({
+      ok:false,issue:{code:'CHAT_DELIVERY_IN_USE'}
+    })
+    const released=planChatPatch(nextText,[{ action:'chat.delivery.release', versionId }])
+    expect(released.ok && JSON.parse(released.nextText).delivery).toBeUndefined()
+    expect((await call('chat.messages',{projectId:p.id,nodeId,sessionId:'ghost',offset:0,limit:1})).error?.code).toBe('NOT_FOUND')
+  })
+  it('does not copy documents, summary or fixed text into another session', async () => {
+    const raw=JSON.parse(SEED_CHAT)
+    raw.conversations[0].documents=[{name:'private',content:'doc-a'}]
+    raw.conversations[0].summary='summary-a'
+    const next=planChatPatch(JSON.stringify(raw),[target,{action:'chat.session.create'}])
+    if (!next.ok) throw new Error(next.issue.code)
+    expect(JSON.parse(next.nextText)).toMatchObject({documents:[],summary:''})
+    const p=createProject('切换会话')
+    saveProject({id:p.id,graph:{nodes:[chatNode('chat1',next.nextText)],edges:[],groups:[]}})
+    const body=await call('chat.messages',{projectId:p.id,nodeId:'shape:chat1',offset:0,limit:1})
+    expect(body.data).toMatchObject({messages:[]})
+    expect(body.data).not.toHaveProperty('delivery')
+    const removed=planChatPatch(next.nextText,[
+      {action:'chat.delivery.release',versionId:JSON.parse(next.nextText).delivery.versionId},
+      {action:'chat.session.delete',sessionId:'conv-1'}
+    ])
+    expect(removed.ok && JSON.parse(removed.nextText)).toMatchObject({documents:[],summary:'',messages:[]})
   })
 })

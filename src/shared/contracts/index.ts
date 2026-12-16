@@ -47,6 +47,7 @@ import type {
 } from '@free-creation/model-contracts'
 
 export const IPC = {
+  piCapabilities: { manage: 'pi-capabilities:manage' },
   skillLibrary: {
     list: 'skill-library:list',
     install: 'skill-library:install'
@@ -1089,6 +1090,7 @@ export interface ChatStartInput {
   /** Graph JSON executor pins one verified feature/model and bounds the actual SDK body. */
   flowJsonModel?: import('../agent-flow/flow-json-model').FlowJsonModelPin
   reasoningEffort?: 'high'
+  nodeAgent?: import('../engine/skill-agent').NodeAgentRequest
   imageSkill?: import('../chat-image-skill').ChatImageSkillTarget
   /** Bounded tool loop; absent preserves the existing three-step image dialogue. */
   toolStepLimit?: number
@@ -1295,6 +1297,8 @@ export interface VoiceDesignResult {
 
 /** 主进程 → 渲染进程的网关事件（聊天流式分片 / 视频任务进度） */
 export type GatewayEvent =
+  | { kind: 'chat-next-turn'; taskId: string }
+  | { kind: 'chat-tool'; taskId: string; name: string; status: 'running' | 'done' | 'failed' }
   | { kind: 'chat-delta'; taskId: string; text: string }
   | { kind: 'chat-reasoning'; taskId: string; text: string }
   | { kind: 'chat-image'; taskId: string; image: import('../types').ChatImageAttachment }

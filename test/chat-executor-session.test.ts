@@ -65,9 +65,10 @@ describe('对话执行器的当前会话', () => {
     listener?.({ kind: 'chat-done', taskId: 'chat-session-1' })
     await expect(pending).resolves.toEqual({ status: 'done' })
     const persisted = JSON.parse(saved.text ?? '{}')
-    expect(persisted.messages.at(-1)).toEqual({ role: 'assistant', content: '当前回答' })
+    expect(persisted.messages.at(-1)).toEqual({ role: 'assistant', completion: 'complete', content: '当前回答' })
     expect(persisted.conversations.find((item: { id: string }) => item.id === 'active').messages.at(-1)).toEqual({
       role: 'assistant',
+      completion: 'complete',
       content: '当前回答'
     })
     expect(persisted.conversations.find((item: { id: string }) => item.id === 'older').messages).toEqual([

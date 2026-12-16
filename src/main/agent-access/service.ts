@@ -95,6 +95,7 @@ import { LIBRARY_CAPTURE_OPERATION_IDS, runLibraryCaptureOperation } from './lib
 import { CANVAS_HISTORY_OPERATION_IDS, runCanvasHistoryOperation } from './canvas-history-ops'
 import { PROVIDER_OPERATION_IDS, runProviderOperation } from './providers-ops'
 import { PROVIDER_NETWORK_OPERATION_IDS, runProviderNetworkOperation } from './provider-network-ops'
+import { runPiAccess } from './pi-capabilities-ops'
 import { WEB_SEARCH_OPERATION_IDS, runWebSearchOperation } from './web-search-ops'
 import { PROVIDER_ADMIN_OPERATION_IDS, runProviderAdminOperation } from './provider-admin-ops'
 import { KEY_PACKAGE_OPERATION_IDS, runKeyPackageOperation } from './key-package-ops'
@@ -838,6 +839,8 @@ export class LocalAccessService {
         // F9：供应商连通性测试与模型真实验证。默认不执行——必须显式 confirmNetwork=true
         // （validate 还需 confirmCost=true），否则拒绝且不发任何请求（用户已授权此边界）。
         result = await runProviderNetworkOperation(operationId, input)
+      } else if (operationId === 'pi.capability.list' || operationId === 'pi.capability.configure') {
+        result = await runPiAccess(operationId, input, active)
       } else if (WEB_SEARCH_OPERATION_IDS.has(operationId)) {
         // C2：受控联网搜索外部 op。默认不执行——必须显式 confirmNetwork=true 与
         // confirmCost=true，否则拒绝且不发任何请求；密钥由 main 从设备密钥库读取。
@@ -1804,17 +1807,6 @@ export class LocalAccessService {
         if (!chatNode) throw new AccessFailure('NODE_NOT_FOUND', 'read')
         if (chatNode.type !== 'chat')
           throw new AccessFailure('CHAT_NODE_REQUIRED', 'read', chatNode.type.slice(0, 40))
-        let modelKey = ''
-        const rawConfig = chatNode.params.config
-        if (typeof rawConfig === 'string' && rawConfig.trim()) {
-          try {
-            const parsedConfig = JSON.parse(rawConfig) as { modelKey?: unknown }
-            if (typeof parsedConfig.modelKey === 'string')
-              modelKey = parsedConfig.modelKey.slice(0, 200)
-          } catch {
-            modelKey = ''
-          }
-        }
         const readData = parseChatShared(
           chatNode.content.kind === 'text' ? chatNode.content.text : ''
         )
@@ -1823,7 +1815,10 @@ export class LocalAccessService {
           projectId: id,
           graphVersion: file.meta.graphVersion,
           nodeId: chatNode.id,
-          modelKey,
+          modelKey: readData.modelKey.slice(0, 200),
+          ...(readData.delivery ? {
+            delivery: { sessionId: readData.delivery.sessionId, versionId: readData.delivery.versionId }
+          } : {}),
           system: readData.system.slice(0, 2000),
           activeConversationId: readData.activeConversationId ?? null,
           conversations: conversations.slice(0, 50).map((conversation) => ({
@@ -1849,7 +1844,7 @@ export class LocalAccessService {
         const requested =
           typeof input.sessionId === 'string' ? input.sessionId : msgData.activeConversationId
         const conversation =
-          conversations.find((candidate) => candidate.id === requested) ?? conversations[0]
+          requested ? conversations.find((candidate) => candidate.id === requested) : conversations[0]
         if (!conversation) throw new AccessFailure('NOT_FOUND', 'chat-session')
         const messages = conversation.messages.slice(
           input.offset as number,
@@ -1859,11 +1854,16 @@ export class LocalAccessService {
           projectId: id,
           nodeId: chatNode.id,
           sessionId: conversation.id,
+          ...(msgData.delivery?.sessionId === conversation.id ? { delivery: msgData.delivery } : {}),
           total: conversation.messages.length,
           offset: input.offset as number,
           messages: messages.map((message) => ({
             role: message.role,
             content: message.content,
+            ...(message.completion ? { completion: message.completion } : {}),
+            ...(message.deliveryVersion === msgData.delivery?.versionId && message.deliveryVersion
+              ? { deliveryVersion: message.deliveryVersion }
+              : {}),
             ...(message.reasoning ? { reasoning: message.reasoning.slice(0, 20000) } : {}),
             ...(message.intent ? { intent: message.intent } : {}),
             ...(message.images?.length

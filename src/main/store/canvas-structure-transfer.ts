@@ -78,6 +78,7 @@ function cleanSerializedJson(value: unknown, nodeType?: string): unknown {
       clean.documents = []
       clean.summary = ''
       delete clean.activeConversationId
+      delete clean.delivery
     }
     return JSON.stringify(clean)
   } catch {

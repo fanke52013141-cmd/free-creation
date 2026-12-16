@@ -1,14 +1,14 @@
 {
   "schemaVersion": 1,
   "generatedFrom": {
-    "ipcChannels": 216,
-    "canvasActions": 50,
-    "externalOperations": 195
+    "ipcChannels": 217,
+    "canvasActions": 51,
+    "externalOperations": 197
   },
   "totals": {
-    "actions": 266,
+    "actions": 268,
     "byPhase": {
-      "external": 211,
+      "external": 213,
       "excluded": 55
     }
   },
@@ -22,6 +22,19 @@
         "app.status"
       ],
       "note": "app.status 只暴露实例身份与版本子集"
+    },
+    "ipc.piCapabilities.manage": {
+      "label": "AI 节点本机技能与 MCP 能力管理",
+      "channel": "pi-capabilities:manage",
+      "gui": "AI 对话、AI 处理 / 能力中心",
+      "phase": "external",
+      "external": [
+        "pi.capability.list",
+        "pi.capability.configure",
+        "graph.patch",
+        "node.execute"
+      ],
+      "note": "同一桌面宿主；外部变更必须人工确认、测试显式联网；密钥输入和脚本文件选择仅本机原生交互。项目仅传引用，授权与实际调用分离。"
     },
     "ipc.skillLibrary.list": {
       "label": "技能列表",
@@ -1874,6 +1887,17 @@
         "node.get"
       ],
       "note": "F2 新增：persisted 视图任意项目可读；latest 视图限当前打开项目"
+    },
+    "canvas.chat.delivery": {
+      "label": "固定已完成回复为下游输出或恢复自动输出",
+      "gui": "对话工作台和悬浮窗",
+      "phase": "external",
+      "external": [
+        "graph.patch",
+        "chat.read",
+        "chat.messages"
+      ],
+      "note": "chat.patch 的 chat.delivery.pin/release 与 GUI 共用快照逻辑；目录仅含版本，正文限显式读取对应会话"
     },
     "canvas.chat.read-messages": {
       "label": "对话面板读取会话目录与消息正文",

@@ -1,6 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { parseSkillBundleUpload, parseSkillUpload, skillAgentConfig } from '../src/shared/skill-agent'
-import { runSkillAgent } from '../src/shared/engine/skill-agent'
+import {
+  parseSkillBundleUpload,
+  parseSkillUpload,
+  skillAgentConfig
+} from '../src/shared/skill-agent'
+import { NodeAgentRequestSchema, nodeAgentSettings } from '../src/shared/engine/skill-agent'
 import { parseChat, serializeChat, createChatConversation } from '../src/shared/engine/chat-data'
 import { parseAiProcess, aiProcessExecutor } from '../src/shared/engine/executors/aiProcess'
 import { chatExecutor } from '../src/shared/engine/executors/chat'
@@ -15,11 +19,6 @@ const skill = parseSkillUpload('整理.md', '整理输入材料并核对结果�
 const agent = {
   skills: [{ ...skill, resources: { 'guide.md': '参考内容 PRIVATE-RESOURCE' } }],
   maxSteps: 4
-}
-const input = {
-  providerId: 'p',
-  modelId: 'm',
-  messages: [{ role: 'user' as const, content: 'PRIVATE-INPUT' }]
 }
 function context(): NodeExecutionContext {
   return {
@@ -44,7 +43,9 @@ function context(): NodeExecutionContext {
 beforeEach(() => vi.resetAllMocks())
 
 describe('skill bundle upload (P2 扩展)', () => {
-  const SKILL = ['---', 'name: 目录技能', 'description: 带参考资源的技能', '---', '正文指令'].join('\n')
+  const SKILL = ['---', 'name: 目录技能', 'description: 带参考资源的技能', '---', '正文指令'].join(
+    '\n'
+  )
   const valid = [
     { path: 'SKILL.md', content: SKILL },
     { path: 'style-guide.md', content: '# 风格' },
@@ -68,13 +69,22 @@ describe('skill bundle upload (P2 扩展)', () => {
 
   it('拒绝路径穿越、绝对路径、嵌套资源、缺 SKILL.md 与超预算', () => {
     expect(() =>
-      parseSkillBundleUpload([{ path: 'SKILL.md', content: SKILL }, { path: '../evil.md', content: 'x' }])
+      parseSkillBundleUpload([
+        { path: 'SKILL.md', content: SKILL },
+        { path: '../evil.md', content: 'x' }
+      ])
     ).toThrow(/穿越目录/)
     expect(() =>
-      parseSkillBundleUpload([{ path: 'SKILL.md', content: SKILL }, { path: 'C:/evil.md', content: 'x' }])
+      parseSkillBundleUpload([
+        { path: 'SKILL.md', content: SKILL },
+        { path: 'C:/evil.md', content: 'x' }
+      ])
     ).toThrow(/绝对路径/)
     expect(() =>
-      parseSkillBundleUpload([{ path: 'SKILL.md', content: SKILL }, { path: 'sub/note.md', content: 'x' }])
+      parseSkillBundleUpload([
+        { path: 'SKILL.md', content: SKILL },
+        { path: 'sub/note.md', content: 'x' }
+      ])
     ).toThrow(/根部/)
     expect(() => parseSkillBundleUpload([{ path: 'readme.md', content: 'x' }])).toThrow(/SKILL\.md/)
     expect(() =>
@@ -93,7 +103,10 @@ describe('skill bundle upload (P2 扩展)', () => {
       )
     ).toThrow(/16 个/)
     expect(() =>
-      parseSkillBundleUpload([{ path: 'SKILL.md', content: SKILL }, { path: 'data.json', content: '{}' }])
+      parseSkillBundleUpload([
+        { path: 'SKILL.md', content: SKILL },
+        { path: 'data.json', content: '{}' }
+      ])
     ).toThrow(/\.md 文件名/)
   })
 })
@@ -146,65 +159,47 @@ describe('skill upload and persistence', () => {
   })
 })
 
-describe('autonomous skill loop', () => {
-  it('reads only bound resources, validates output, and never logs content', async () => {
-    const ctx = context()
-    vi.mocked(waitForChat)
-      .mockResolvedValueOnce(
-        JSON.stringify({ action: 'read_resource', skillId: skill.id, name: 'guide.md' })
-      )
-      .mockResolvedValueOnce(JSON.stringify({ action: 'complete', output: 'PRIVATE-OUTPUT' }))
-    expect(await runSkillAgent(ctx, agent, input)).toBe('PRIVATE-OUTPUT')
-    expect(vi.mocked(waitForChat).mock.calls[1][1].messages.at(-1)?.content).toContain(
-      'PRIVATE-RESOURCE'
+// Tool execution, cancellation, output repair and provider failures are covered
+// against the real Pi and SDK runtime in pi-node-runtime.test.ts, not this IPC mock.
+describe('node Agent policy and executor boundaries', () => {
+  it('retains exact pins on load and refuses malformed or overlapping grants', () => {
+    const piCapabilities = {
+      skills: [{ id: 'pinned', version: 'v1', contentHash: 'sha256:' + 'a'.repeat(64) }],
+      tools: []
+    }
+    expect(parseAiProcess(JSON.stringify({ piCapabilities })).piCapabilities).toEqual(
+      piCapabilities
     )
-    expect(JSON.stringify(vi.mocked(ctx.trace!).mock.calls)).not.toMatch(/PRIVATE/)
-  })
-  it('automatically repairs invalid output using validator feedback', async () => {
-    vi.mocked(waitForChat)
-      .mockResolvedValueOnce('{"action":"complete","output":"bad"}')
-      .mockResolvedValueOnce('{"action":"complete","output":"good"}')
+    expect(nodeAgentSettings({ agent, piCapabilities })).toEqual({ agent, piCapabilities })
+    const overflow = {
+      agent,
+      piCapabilities: {
+        ...piCapabilities,
+        skills: Array.from({ length: 8 }, (_, i) => ({
+          ...piCapabilities.skills[0],
+          id: 'pin-' + i
+        }))
+      }
+    }
+    expect(() => nodeAgentSettings(overflow)).toThrow('最多 8 项')
     expect(
-      await runSkillAgent(context(), agent, input, (output) => {
-        if (output !== 'good') throw new Error('需要 good')
-      })
-    ).toBe('good')
-    expect(vi.mocked(waitForChat).mock.calls[1][1].messages.at(-1)?.content).toContain('需要 good')
-  })
-  it('bounds unknown tools and unavailable resource reads without publishing results', async () => {
-    const ctx = context()
-    vi.mocked(waitForChat).mockResolvedValue('{"action":"shell","command":"do not execute"}')
-    await expect(runSkillAgent(ctx, { ...agent, maxSteps: 2 }, input)).rejects.toThrow(
-      '2 步执行上限'
-    )
-    expect(waitForChat).toHaveBeenCalledTimes(2)
-    expect(ctx.updateResult).not.toHaveBeenCalled()
-  })
-  it('rejects inherited resource names without leaking object prototypes into context', async () => {
-    vi.mocked(waitForChat)
-      .mockResolvedValueOnce(
-        JSON.stringify({ action: 'read_resource', skillId: skill.id, name: 'toString' })
-      )
-      .mockResolvedValueOnce('{"action":"complete","output":"done"}')
-    expect(await runSkillAgent(context(), agent, input)).toBe('done')
-    expect(vi.mocked(waitForChat).mock.calls[1][1].messages.at(-1)?.content).toContain('资源不存在')
-  })
-  it('cancels before requesting or accepting output and propagates provider failures', async () => {
-    const ctx = context()
-    ctx.signal = { cancelled: true }
-    await expect(runSkillAgent(ctx, agent, input)).rejects.toThrow('已取消')
-    expect(waitForChat).not.toHaveBeenCalled()
-    ctx.signal = { cancelled: false }
-    vi.mocked(waitForChat).mockImplementationOnce(async () => {
-      ctx.signal = { cancelled: true }
-      return '{"action":"complete","output":"late"}'
+      NodeAgentRequestSchema.safeParse({ kind: 'chat', nodeId: 'n', sessionId: 's', ...overflow })
+        .success
+    ).toBe(false)
+    expect(nodeAgentSettings({ agent, piCapabilities: { skills: [], tools: [] } })).toEqual({
+      agent
     })
-    await expect(runSkillAgent(ctx, agent, input)).rejects.toThrow('已取消')
-    ctx.signal = { cancelled: false }
-    vi.mocked(waitForChat).mockRejectedValueOnce(new Error('network error'))
-    await expect(runSkillAgent(ctx, agent, input)).rejects.toThrow('network error')
+    expect(() =>
+      nodeAgentSettings({ agent, piCapabilities: { ...piCapabilities, token: 'never' } })
+    ).toThrow()
+    expect(() =>
+      nodeAgentSettings({
+        agent,
+        piCapabilities: { skills: [{ ...piCapabilities.skills[0], id: skill.id }], tools: [] }
+      })
+    ).toThrow()
   })
-  it('AI processing repairs JSON before publishing only the validated formal output', async () => {
+  it('AI processing publishes only a validated formal result from the single host loop', async () => {
     const ctx = context()
     ctx.shape.props.config = JSON.stringify({ agent, modelKey: 'p::m', mode: 'json' })
     ctx.inputs = new Map([
@@ -220,15 +215,21 @@ describe('autonomous skill loop', () => {
         ]
       ]
     ])
-    vi.mocked(waitForChat)
-      .mockResolvedValueOnce('{"action":"complete","output":"   "}')
-      .mockResolvedValueOnce('{"action":"complete","output":"bad JSON"}')
-      .mockResolvedValueOnce(JSON.stringify({ action: 'complete', output: '{"ok":true}' }))
+    vi.mocked(waitForChat).mockResolvedValueOnce('{"ok":true}')
     expect(await aiProcessExecutor(ctx)).toMatchObject({
       status: 'done',
       artifactOutputPorts: ['out-json']
     })
     expect(ctx.updateResult).toHaveBeenCalledWith('{"kind":"json","data":{"ok":true}}')
+    expect(ctx.updateResult).toHaveBeenCalledTimes(1)
+    expect(waitForChat).toHaveBeenCalledTimes(1)
+    expect(vi.mocked(waitForChat).mock.calls[0][1].nodeAgent).toMatchObject({
+      kind: 'ai-process',
+      mode: 'json',
+      agent
+    })
+    vi.mocked(waitForChat).mockResolvedValueOnce('bad JSON')
+    expect(await aiProcessExecutor(ctx)).toMatchObject({ status: 'failed' })
     expect(ctx.updateResult).toHaveBeenCalledTimes(1)
   })
   it('chat stores the final answer in the active conversation, never protocol messages', async () => {
@@ -239,10 +240,14 @@ describe('autonomous skill loop', () => {
       messages: [{ role: 'user', content: 'input' }]
     })
     ctx.shape.props.config = JSON.stringify({ agent })
-    vi.mocked(waitForChat).mockResolvedValueOnce('{"action":"complete","output":"final answer"}')
+    vi.mocked(waitForChat).mockResolvedValueOnce('final answer')
     expect(await chatExecutor(ctx)).toEqual({ status: 'done' })
     const saved = parseChat(vi.mocked(ctx.updateProps).mock.calls.at(-1)![0].text!)
-    expect(saved.messages.at(-1)).toEqual({ role: 'assistant', content: 'final answer' })
+    expect(saved.messages.at(-1)).toEqual({
+      role: 'assistant',
+      completion: 'complete',
+      content: 'final answer'
+    })
     expect(JSON.parse(ctx.shape.props.config).agent).toEqual(agent)
   })
   it('preserves the image tool loop when content skills are selected', async () => {
@@ -264,11 +269,13 @@ describe('autonomous skill loop', () => {
     vi.mocked(waitForChat).mockResolvedValueOnce('image reply')
     expect(await chatExecutor(ctx)).toEqual({ status: 'done' })
     expect(vi.mocked(waitForChat).mock.calls[0][1]).toMatchObject({
-      toolStepLimit: 4,
+      nodeAgent: { kind: 'chat', agent },
       imageSkill: { modelId: 'gpt-image-2-vip' }
     })
-    expect(vi.mocked(waitForChat).mock.calls[0][1].system).toContain(skill.instructions)
-    expect(vi.mocked(waitForChat).mock.calls[0][1].system).toContain('PRIVATE-RESOURCE')
+    expect(vi.mocked(waitForChat).mock.calls[0][1].nodeAgent?.agent.skills[0].instructions).toBe(
+      skill.instructions
+    )
+    expect(vi.mocked(waitForChat).mock.calls[0][1].system).not.toContain('PRIVATE-RESOURCE')
   })
   it('preserves explicit image generation and applies selected skill instructions', async () => {
     const ctx = context()
@@ -292,6 +299,9 @@ describe('autonomous skill loop', () => {
     expect(await chatExecutor(ctx)).toEqual({ status: 'done' })
     expect(ctx.gateway.imageGenerate).toHaveBeenCalledWith(
       expect.objectContaining({ prompt: expect.stringContaining(skill.instructions) })
+    )
+    expect(vi.mocked(ctx.gateway.imageGenerate).mock.calls[0][0].prompt).not.toContain(
+      'PRIVATE-RESOURCE'
     )
     expect(waitForChat).not.toHaveBeenCalled()
   })

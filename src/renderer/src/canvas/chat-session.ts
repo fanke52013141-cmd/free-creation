@@ -1,10 +1,11 @@
-import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type SetStateAction } from 'react'
+import { useEffect, useMemo, useState, useSyncExternalStore, type SetStateAction } from 'react'
 import type { Editor, TLShapeId } from 'tldraw'
 import type { ChatImageAttachment } from '@shared/types'
 import {
   activeChatConversation,
   parseChat,
   sameChatSession,
+  type ChatConversation,
   type ChatData
 } from '../nodes/chatData'
 import type { NodeCardShape } from './NodeCardShape'
@@ -47,23 +48,32 @@ export function subscribeChat(editor: Editor, id: TLShapeId, notify: () => void)
   )
 }
 
-type Draft = { text: string; images: ChatImageAttachment[] }
-type PendingEdit = { index: number; content: string }
+type SendMode = 'chat' | 'image'
+type HistoricalEdit = { index: number; text: string; session: ChatConversation }
+type Draft = {
+  text: string
+  images: ChatImageAttachment[]
+  mode: SendMode
+  importing: boolean
+  edit?: HistoricalEdit
+}
 interface ChatSession {
+  sendMode: SendMode
+  setSendMode: (mode: SendMode) => void
+  importingAttachments: boolean
+  setImportingAttachments: (importing: boolean) => void
   draft: string
   setDraft: (text: string) => void
   draftImages: ChatImageAttachment[]
   setDraftImages: (images: SetStateAction<ChatImageAttachment[]>) => void
   editingIndex: number | null
-  setEditingIndex: (index: number | null) => void
+  cancelEdit: () => void
   editingText: string
   setEditingText: (text: string) => void
-  pendingEdit: PendingEdit | null
-  setPendingEdit: (pending: PendingEdit | null) => void
   beginEdit: (index: number) => void
   latestEditable: (requireDraft?: boolean) => ChatData | null
 }
-const blank: Draft = { text: '', images: [] }
+const blank: Draft = { text: '', images: [], mode: 'chat', importing: false }
 
 // 切换工作台与悬浮窗会卸载组件。草稿仅留在当前编辑器的内存中，按项目、
 // 节点实例与会话隔离；删除/撤销及快照替换不可把旧草稿带回同 ID 的新节点。
@@ -78,7 +88,9 @@ function createDraftStore(): DraftStore {
   return {
     subscribe(listener: () => void) {
       listeners.add(listener)
-      return () => { listeners.delete(listener) }
+      return () => {
+        listeners.delete(listener)
+      }
     },
     read(key: string) {
       const record = records.get(key)
@@ -87,7 +99,14 @@ function createDraftStore(): DraftStore {
     update(key: string, alive: () => boolean, change: (value: Draft) => Draft) {
       if (!alive()) return
       const draft = change(this.read(key))
-      if (!draft.text && !draft.images.length) records.delete(key)
+      if (
+        !draft.text &&
+        !draft.images.length &&
+        draft.mode === 'chat' &&
+        !draft.importing &&
+        !draft.edit
+      )
+        records.delete(key)
       else records.set(key, { draft, alive })
       for (const notify of listeners) notify()
     }
@@ -104,51 +123,56 @@ export function useChatSession(
 ): ChatSession {
   const [, force] = useState(0)
   useEffect(() => subscribeChat(editor, shapeId, () => force((v) => v + 1)), [editor, shapeId])
-  const session = data ? activeChatConversation(data) : null
+  const session = useMemo(() => (data ? activeChatConversation(data) : null), [data])
   const key = JSON.stringify([projectId, shapeId, session?.id])
   const store = editorDrafts.get(editor) ?? createDraftStore()
   editorDrafts.set(editor, store)
   const alive = nodeLifetime(editor, shapeId)
   const selected = useSyncExternalStore(store.subscribe, () => store.read(key))
-  const setDraft = (text: string): void =>
-    store.update(key, alive, (draft) => ({ ...draft, text }))
+  const setDraft = (text: string): void => store.update(key, alive, (draft) => ({ ...draft, text }))
   const setDraftImages = (next: SetStateAction<ChatImageAttachment[]>): void =>
     store.update(key, alive, (draft) => ({
-      ...draft, images: typeof next === 'function' ? next(draft.images) : next
+      ...draft,
+      images: typeof next === 'function' ? next(draft.images) : next
     }))
-  const [editKey, setEditKey] = useState(key)
-  const [editingIndex, setEditingIndex] = useState<number | null>(null)
-  const [editingText, setEditingText] = useState('')
-  const [pendingEdit, setPendingEdit] = useState<PendingEdit | null>(null)
-  const editing = useRef<null | {
-    nodeExists: () => boolean
-    session: NonNullable<typeof session>
-  }>(null)
-  const beginEdit = (index: number): void => {
-    if (!session?.messages[index]) return
-    editing.current = { nodeExists: nodeLifetime(editor, shapeId), session }
-    setEditingIndex(index)
-    setEditingText(session.messages[index].content)
-  }
-  if (editKey !== key) {
-    setEditKey(key)
-    setEditingIndex(null)
-    setEditingText('')
-    setPendingEdit(null)
-  }
-  useLayoutEffect(
-    () => () => {
-      editing.current = null
-    },
-    [editor, key]
+  const candidate = selected.edit
+  const currentRevision = candidate?.session
+  const sameRevision = useMemo(
+    () =>
+      Boolean(
+        session &&
+        currentRevision &&
+        (session === currentRevision || sameChatSession(session, currentRevision))
+      ),
+    [session, currentRevision]
   )
+  // The draft is not a persisted message. A different revision cannot reuse it
+  // or silently submit it at the same numeric index in a changed conversation.
+  const edit = sameRevision ? candidate : undefined
+  const beginEdit = (index: number): void => {
+    const target = session?.messages[index]
+    if (!session || target?.role !== 'user') return
+    store.update(key, alive, (draft) => ({
+      ...draft,
+      edit: { index, text: target.content, session }
+    }))
+  }
+  const setEditingText = (text: string): void => {
+    if (edit && store.read(key).edit === edit)
+      store.update(key, alive, (draft) => ({ ...draft, edit: { ...edit, text } }))
+  }
+  const cancelEdit = (): void => {
+    if (edit && store.read(key).edit === edit)
+      store.update(key, alive, (draft) => ({ ...draft, edit: undefined }))
+  }
   const latestEditable = (requireDraft = true): ChatData | null => {
     const shape = editor.getShape<NodeCardShape>(shapeId)
-    const expected = requireDraft ? editing.current?.session : session
+    const expected = requireDraft ? edit?.session : session
     if (
+      !alive() ||
       !shape ||
       !expected ||
-      (requireDraft && !editing.current?.nodeExists()) ||
+      (requireDraft && (!edit || store.read(key).edit !== edit)) ||
       useAppStore.getState().currentProject?.id !== projectId ||
       ['queued', 'pending', 'running'].includes(shape.props.exec) ||
       readNodeRunRecord(shape.meta?.nodeRun)?.status === 'running'
@@ -158,16 +182,19 @@ export function useChatSession(
     return sameChatSession(activeChatConversation(current), expected) ? current : null
   }
   return {
+    sendMode: selected.mode,
+    setSendMode: (mode) => store.update(key, alive, (draft) => ({ ...draft, mode })),
+    importingAttachments: selected.importing,
+    setImportingAttachments: (importing) =>
+      store.update(key, alive, (draft) => ({ ...draft, importing })),
     draft: selected.text,
     draftImages: selected.images,
     setDraft,
     setDraftImages,
-    editingIndex,
-    setEditingIndex,
-    editingText,
+    editingIndex: edit?.index ?? null,
+    editingText: edit?.text ?? '',
     setEditingText,
-    pendingEdit,
-    setPendingEdit,
+    cancelEdit,
     beginEdit,
     latestEditable
   }

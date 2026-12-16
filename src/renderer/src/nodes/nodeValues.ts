@@ -140,6 +140,10 @@ export function projectNodeOutputs(shape: NodeCardShape): RawNodeOutputs {
   let result: RawNodeOutputs
   if (pinned) {
     result = pinned
+  } else if (spec?.projectsCommittedHistory) {
+    // A new turn does not revoke a previously committed handoff. The spec must
+    // project only immutable or completed history, never the in-flight partial.
+    result = spec.projectOutputs?.(shape) ?? {}
   } else if (spec?.outputSource !== 'document') {
     const lastRun = readNodeRunRecord(nodeRun)
     if (lastRun && lastRun.status !== 'success') return {}

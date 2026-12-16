@@ -10,6 +10,7 @@ vi.mock('electron', () => ({
   app: {}
 }))
 vi.mock('../src/main/gateway/chat', () => ({
+  cancelChat: vi.fn(() => true),
   startChat: (emit: any) => {
     mocks.emitters.push(emit)
     emit({ kind: 'completed' })
@@ -75,4 +76,27 @@ it('A-20: a disabled pending bind closes before one authorized replacement can s
   lifecycle.disable()
   lifecycle.disable()
   expect(next.close).toHaveBeenCalledTimes(1)
+})
+
+it('only the active top-level frame can start a Pi node or cancel gateway requests', () => {
+  const frame = {}
+  const owner = { isDestroyed: () => false, webContents: { mainFrame: frame, send: vi.fn() } }
+  registerGatewayIpc(() => owner as never)
+  const chat = mocks.handlers.get(IPC.gateway.chatStart)
+  const cancel = mocks.handlers.get(IPC.gateway.chatCancel)
+  const request = { nodeAgent: { kind: 'chat' } }
+  const startCount = mocks.emitters.length
+  for (const event of [
+    { sender: owner.webContents, senderFrame: null },
+    { sender: owner.webContents, senderFrame: {} },
+    { sender: { mainFrame: frame }, senderFrame: frame }
+  ]) {
+    expect(chat(event, request).ok).toBe(false)
+    expect(cancel(event, { taskId: 'demo-chat' }).ok).toBe(false)
+  }
+  expect(mocks.emitters).toHaveLength(startCount)
+  const event = { sender: owner.webContents, senderFrame: frame }
+  expect(chat(event, request).ok).toBe(true)
+  expect(cancel(event, { taskId: 'demo-chat' }).ok).toBe(true)
+  expect(mocks.emitters).toHaveLength(startCount + 1)
 })

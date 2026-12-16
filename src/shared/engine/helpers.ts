@@ -154,6 +154,7 @@ export interface ChatInput {
   temperature?: number
   maxTokens?: number
   reasoningEffort?: 'high'
+  nodeAgent?: import('../engine/skill-agent').NodeAgentRequest
   imageSkill?: import('../chat-image-skill').ChatImageSkillTarget
   /** 诊断关联（L03）：renderer 生成 requestId，一次逻辑对话一个；不含正文。 */
   diagnostics?: import('../contracts').GatewayDiagnosticsContext
@@ -161,6 +162,7 @@ export interface ChatInput {
 
 /** 仅在本地运行期使用的流式回调，不会经过 IPC 序列化。 */
 export interface ChatStreamProgress {
+  agentSteps?: ChatMessage['agentSteps']
   text: string
   reasoning: string
   images?: import('../types').ChatImageAttachment[]
@@ -183,6 +185,7 @@ export function waitForChat(
     let taskId = ''
     let text = ''
     let reasoning = ''
+    const steps: NonNullable<ChatMessage['agentSteps']> = []
     const images: import('../types').ChatImageAttachment[] = []
     // Electron events may reach the renderer before the invoke reply. Keep only
     // a small bounded pre-ack buffer; never expose events for a different task.
@@ -247,12 +250,24 @@ export function waitForChat(
       if (event.kind === 'chat-error') return finish(new Error(event.error))
       if (event.kind === 'chat-delta') text += event.text
       else if (event.kind === 'chat-reasoning') reasoning += event.text
-      else if (event.kind === 'chat-image') {
+      else if (event.kind === 'chat-next-turn') {
+        text = ''
+        reasoning = ''
+      } else if (event.kind === 'chat-tool') {
+        const last = steps.at(-1)
+        const step = { name: event.name, status: event.status }
+        if (last?.status === 'running' && last.name === step.name) steps[steps.length - 1] = step
+        else if (steps.length < 64) steps.push(step)
+      } else if (event.kind === 'chat-image') {
         if (!images.some((image) => image.mediaId === event.image.mediaId)) images.push(event.image)
       } else return
       armIdle()
       try {
-        onProgress?.({ text, reasoning, ...(images.length ? { images: [...images] } : {}) })
+        onProgress?.({
+          text, reasoning,
+          ...(steps.length ? { agentSteps: [...steps] } : {}),
+          ...(images.length ? { images: [...images] } : {})
+        })
       } catch (error) {
         finish(error instanceof Error ? error : new Error('对话进度更新失败'), true)
       }
