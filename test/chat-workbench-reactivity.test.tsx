@@ -1,0 +1,194 @@
+// @vitest-environment jsdom
+import * as React from 'react'
+import { act, useLayoutEffect } from 'react'
+import { createRoot, type Root } from 'react-dom/client'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { Editor, createShapeId, createTLStore, defaultBindingUtils, defaultTools } from 'tldraw'
+import { NodeCardUtil, type NodeCardShape } from '@renderer/canvas/NodeCardShape'
+import { CarrierArrowUtil } from '@renderer/canvas/CarrierArrowUtil'
+import { createEdge } from '@renderer/canvas/graph'
+import { useChatWorkbench, type ChatWorkbench } from '@renderer/canvas/use-chat-workbench'
+import { useAppStore } from '@renderer/stores/app'
+import { useGatewayStore } from '@renderer/stores/gateway'
+import { useToastStore } from '@renderer/stores/toast'
+import { registerAllNodeTypes } from './helpers/registerNodes'
+
+registerAllNodeTypes()
+let editor: Editor
+let root: Root
+let host: HTMLDivElement
+let chat: ChatWorkbench
+const render = vi.fn()
+const start = vi.fn()
+const chatId = createShapeId('chat')
+const sourceId = createShapeId('source')
+const otherId = createShapeId('unrelated')
+const nodeType = 'node-card' as const
+
+function Probe() {
+  const value = useChatWorkbench(editor, chatId)
+  useLayoutEffect(() => {
+    chat = value
+    render()
+  }, [value])
+  return (
+    <output data-mode={value.mode} data-active={value.activeConversation.id}>
+      {JSON.stringify([value.draft, value.editingText, value.data.documents ?? [], value.sources])}
+    </output>
+  )
+}
+
+beforeEach(() => {
+  vi.stubGlobal('React', React)
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  vi.stubGlobal('api', { gateway: { chatStart: start } })
+  useAppStore
+    .getState()
+    .openProject({ id: 'probe', name: 'probe', graphVersion: 0, createdAt: 1, updatedAt: 1 })
+  useGatewayStore.setState({
+    loaded: true,
+    providers: [
+      {
+        id: 'probe',
+        name: 'probe fixture',
+        specId: 'toapis',
+        baseURL: 'https://fixture.invalid',
+        hasApiKey: true,
+        createdAt: 0,
+        models: [
+          { id: 'fixture', name: 'fixture', modality: 'text', operations: ['text.generate'] }
+        ]
+      }
+    ]
+  })
+  const shapeUtils = [NodeCardUtil, CarrierArrowUtil]
+  editor = new Editor({
+    store: createTLStore({ shapeUtils, bindingUtils: defaultBindingUtils }),
+    shapeUtils,
+    bindingUtils: defaultBindingUtils,
+    tools: defaultTools,
+    initialState: 'select',
+    getContainer: () => document.createElement('div')
+  })
+  editor.createShapes([
+    { id: sourceId, type: nodeType, props: { nodeType: 'text', title: '来源', text: '本文' } },
+    { id: otherId, type: nodeType, props: { nodeType: 'text', title: '无关', text: '' } },
+    {
+      id: chatId,
+      type: nodeType,
+      x: 720,
+      props: {
+        nodeType: 'chat',
+        text: JSON.stringify({
+          modelKey: 'probe::fixture',
+          messages: [
+            { role: 'user', content: '旧问题' },
+            { role: 'assistant', content: '旧回答' }
+          ],
+          imageSkill: { enabled: true },
+          documents: [{ name: '原附件.txt', content: '仅原会话' }]
+        })
+      }
+    }
+  ])
+  expect(
+    createEdge(
+      editor,
+      { shapeId: sourceId, portId: 'out-text' },
+      { shapeId: chatId, portId: 'in-text' },
+      false
+    )
+  ).toBe(true)
+  host = document.createElement('div')
+  document.body.append(host)
+  root = createRoot(host)
+  act(() => root.render(<Probe />))
+  render.mockClear()
+})
+
+afterEach(() => {
+  act(() => root.unmount())
+  host.remove()
+  editor.dispose()
+  useAppStore.getState().setHome()
+  useGatewayStore.setState(useGatewayStore.getInitialState(), true)
+  useToastStore.getState().clear()
+  vi.clearAllMocks()
+  vi.unstubAllGlobals()
+})
+
+describe('C21: 实际 tldraw 节点信号和对话草稿范围', () => {
+  it('无关节点写入 100 次零重绘；只有直连可见摘要变化或当前节点变化会重绘', () => {
+    expect(chat.sources).toMatchObject([
+      { title: expect.stringContaining('来源'), available: true }
+    ])
+    act(() => {
+      for (let i = 0; i < 100; i++)
+        editor.updateShape({ id: otherId, type: nodeType, props: { text: 'stream ' + i } })
+    })
+    expect(render).not.toHaveBeenCalled()
+    act(() => editor.updateShape({ id: sourceId, type: nodeType, props: { text: '仍有内容' } }))
+    expect(render).not.toHaveBeenCalled()
+    act(() =>
+      editor.updateShape({ id: sourceId, type: nodeType, props: { title: '新来源', text: '' } })
+    )
+    expect(chat.sources).toMatchObject([
+      { title: expect.stringContaining('新来源'), available: false }
+    ])
+    const arrow = editor.getCurrentPageShapes().find((shape) => shape.type === 'arrow')!
+    act(() => editor.deleteShapes([arrow.id]))
+    expect(chat.sources).toEqual([])
+    act(() => editor.updateShape({ id: chatId, type: nodeType, props: { title: '当前节点更新' } }))
+    expect(chat.shape?.props.title).toBe('当前节点更新')
+  })
+
+  it('同步换主、草稿和编辑；调用旧控件不会发送或丢掉历史编辑', async () => {
+    const original = chat.activeConversation.id
+    act(() => {
+      chat.setDraft('原草稿')
+      chat.setSendMode('image')
+    })
+    expect(chat.draft).toBe('原草稿')
+    expect(chat.mode).toBe('image')
+    const former = chat
+    const flush = vi.spyOn(editor.store, '_flushHistory').mockImplementation(() => {})
+    try {
+      await act(async () => {
+        former.switchSession()
+        // Deliberately call an older handler before React finishes this tick.
+        await former.send()
+      })
+      expect(chat.activeConversation.id).not.toBe(original)
+      expect([chat.draft, chat.mode, chat.messages, chat.data.documents]).toEqual([
+        '',
+        'chat',
+        [],
+        []
+      ])
+      expect(start).not.toHaveBeenCalled()
+      act(() => chat.switchSession(original))
+      expect([chat.draft, chat.mode]).toEqual(['原草稿', 'image'])
+      expect(chat.data.documents).toHaveLength(1)
+      act(() => chat.beginEdit(0))
+      act(() => chat.setEditingText('用户尚未提交的修订'))
+      const editing = chat
+      const other = chat.conversations.find((s) => s.id !== original)!.id
+      await act(async () => {
+        editing.switchSession(other)
+        await editing.applyEdit(0, '不应提交')
+      })
+      expect(chat.editingIndex).toBeNull()
+      expect(chat.draft).toBe('')
+      expect(start).not.toHaveBeenCalled()
+      act(() => chat.switchSession(original))
+      expect(chat.editingText).toBe('用户尚未提交的修订')
+      expect(chat.editingIndex).toBe(0)
+      expect(chat.messages[0]?.content).toBe('旧问题')
+      expect(
+        JSON.parse(editor.getShape<NodeCardShape>(chatId)!.props.text).messages[0].content
+      ).toBe('旧问题')
+    } finally {
+      flush.mockRestore()
+    }
+  })
+})

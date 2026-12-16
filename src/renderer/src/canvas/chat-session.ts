@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, useSyncExternalStore, type SetStateAction } from 'react'
+import { useMemo, useSyncExternalStore, type SetStateAction } from 'react'
 import type { Editor, TLShapeId } from 'tldraw'
 import type { ChatImageAttachment } from '@shared/types'
 import {
@@ -12,41 +12,6 @@ import type { NodeCardShape } from './NodeCardShape'
 import { readNodeRunRecord } from '../engine/runRecord'
 import { useAppStore } from '../stores/app'
 import { nodeLifetime } from '../engine/node-lifetime'
-
-// Observe this card, its direct neighbours and their bindings. Unrelated streams
-// do not cause either chat window to parse its entire transcript again.
-export function subscribeChat(editor: Editor, id: TLShapeId, notify: () => void): () => void {
-  const neighbours = (): Set<string> => {
-    const ids = new Set<string>([id])
-    if (!editor.getShape(id)) return ids
-    for (const binding of editor.getBindingsToShape(id, 'arrow')) {
-      ids.add(binding.fromId)
-      for (const endpoint of editor.getBindingsFromShape(binding.fromId, 'arrow')) {
-        ids.add(endpoint.id)
-        if (endpoint.props.terminal === 'start') ids.add(endpoint.toId)
-      }
-    }
-    return ids
-  }
-  let related = neighbours()
-  return editor.store.listen(
-    ({ changes }) => {
-      const keys = [
-        ...Object.keys(changes.added),
-        ...Object.keys(changes.updated),
-        ...Object.keys(changes.removed)
-      ]
-      const edgeChanged = keys.some((key) => key.startsWith('binding:'))
-      if (edgeChanged) {
-        const before = related
-        related = neighbours()
-        if (keys.some((key) => before.has(key))) return notify()
-      }
-      if (keys.some((key) => related.has(key))) notify()
-    },
-    { scope: 'document' }
-  )
-}
 
 type SendMode = 'chat' | 'image'
 type HistoricalEdit = { index: number; text: string; session: ChatConversation }
@@ -121,8 +86,6 @@ export function useChatSession(
   projectId: string | undefined,
   data: ChatData | null
 ): ChatSession {
-  const [, force] = useState(0)
-  useEffect(() => subscribeChat(editor, shapeId, () => force((v) => v + 1)), [editor, shapeId])
   const session = useMemo(() => (data ? activeChatConversation(data) : null), [data])
   const key = JSON.stringify([projectId, shapeId, session?.id])
   const store = editorDrafts.get(editor) ?? createDraftStore()

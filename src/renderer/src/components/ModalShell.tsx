@@ -88,6 +88,7 @@ export function ModalShell(props: ModalShellProps): React.JSX.Element {
   const titleId = useId()
   const dialogRef = useRef<HTMLDivElement>(null)
   const previousFocusRef = useRef<HTMLElement | null>(null)
+  const backdropPress = useRef<{ pointerId: number; released: boolean } | null>(null)
 
   // Keep the live callbacks/lock without resetting focus on every keystroke.
   const dismissal = useRef({ closeOnEscape, closeDisabled, onClose })
@@ -163,10 +164,37 @@ export function ModalShell(props: ModalShellProps): React.JSX.Element {
         (size === 'fullscreen' ? 'modal-shell-overlay modal-shell-overlay--fullscreen' : 'modal-shell-overlay') +
         (layer === 'confirm' ? ' modal-shell-overlay--confirm' : '')
       }
+      // A browser can target the common ancestor for click when press and
+      // release hit different elements. Do not close a drawing/workbench drag
+      // that merely ends on its backdrop, even if its child stopped bubbling.
+      onPointerDownCapture={(event) => {
+        backdropPress.current =
+          event.button === 0 && event.target === event.currentTarget
+            ? { pointerId: event.pointerId, released: false }
+            : null
+      }}
+      onPointerUpCapture={(event) => {
+        const press = backdropPress.current
+        if (press && press.pointerId === event.pointerId && event.target === event.currentTarget)
+          press.released = true
+        else backdropPress.current = null
+      }}
+      onPointerCancelCapture={() => {
+        backdropPress.current = null
+      }}
       onPointerDown={(event) => event.stopPropagation()}
       onClick={(event) => {
         event.stopPropagation()
-        if (!closeDisabled && closeOnOverlay && event.target === event.currentTarget) onClose()
+        const fromBackdrop = event.detail === 0 || backdropPress.current?.released === true
+        backdropPress.current = null
+        if (
+          fromBackdrop &&
+          !closeDisabled &&
+          closeOnOverlay &&
+          event.target === event.currentTarget &&
+          isTopDialog(dialogRef.current)
+        )
+          onClose()
       }}
     >
       <div
@@ -199,7 +227,9 @@ export function ModalShell(props: ModalShellProps): React.JSX.Element {
               className="modal-shell-close"
               aria-label="关闭"
               disabled={closeDisabled}
-              onClick={onClose}
+              onClick={() => {
+                if (!closeDisabled && isTopDialog(dialogRef.current)) onClose()
+              }}
             >
               <Icon name="close" size={16} />
             </button>

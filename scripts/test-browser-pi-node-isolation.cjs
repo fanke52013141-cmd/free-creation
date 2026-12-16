@@ -141,6 +141,29 @@ async function probe(browser, viewport) {
     await selector.click()
     await page.getByRole('option', { name: value, exact: true }).first().click()
   }
+  // Keep React and native input processing intact, but defer tldraw's
+  // frame-throttled document listeners until after the selected UI is read.
+  // This makes the race at the first user-visible interaction deterministic.
+  const beforeDocumentNotifications = async (action) => {
+    await page.evaluate(() => {
+      const qa = window.__piQa
+      const store = qa.editor.store
+      const flush = store._flushHistory
+      store._flushHistory = () => {}
+      qa.releaseDocumentNotifications = () => {
+        store._flushHistory = flush
+        flush.call(store)
+      }
+    })
+    try {
+      return await action()
+    } finally {
+      await page.evaluate(() => {
+        window.__piQa.releaseDocumentNotifications()
+        delete window.__piQa.releaseDocumentNotifications
+      })
+    }
+  }
   const input = page.locator('textarea[aria-label="输入消息"]')
   const mode = async () =>
     (await page.getByRole('combobox', { name: '发送方式', exact: true }).innerText()).trim()
@@ -256,10 +279,14 @@ async function probe(browser, viewport) {
     await screenshot('adopted-output')
     await input.fill('甲的草稿')
     await pick('发送方式', '生图')
-    await btn('新建对话').click()
-    check('空白新对话', await input.inputValue(), '')
-    check('新对话默认模式', await mode(), '对话')
-    check('新对话不展示甲附件', await attachment.count(), 0)
+    await beforeDocumentNotifications(async () => {
+      await btn('新建对话').click()
+      check('新对话已写入新的 ID', await page.evaluate(() => window.__piQa.get().activeConversationId !== 'first'), true)
+      check('空白新对话', await input.inputValue(), '')
+      check('新对话默认模式', await mode(), '对话')
+      check('新对话不展示甲附件', await attachment.count(), 0)
+      await screenshot('new-conversation')
+    })
     await pick('发送方式', '对话')
     await send('只用新会话', 6)
     const next = await page.evaluate(() => JSON.stringify(window.__piQa.calls[5]))
@@ -286,7 +313,67 @@ async function probe(browser, viewport) {
     await edit.fill('修订问题一')
     check('编辑中禁止同时发送旧草稿', await btn('发送消息').isDisabled(), true)
     await btn('保存').click()
-    await page.getByRole('dialog', { name: '确认截断后续对话' }).waitFor()
+    const confirmation = page.getByRole('dialog', { name: '确认截断后续对话' })
+    await confirmation.waitFor()
+    const body = await confirmation.locator('.modal-shell-body').boundingBox()
+    const outside = { x: 12, y: 100 }
+    check('确认窗外命中自己的遮罩', await page.evaluate(({x,y}) =>
+      document.elementFromPoint(x,y)?.classList.contains('modal-shell-overlay--confirm'), outside), true)
+    const underlay = await page.evaluate(async (screen) => {
+      const {editor} = window.__piQa
+      const { createEdge, deriveGraph } = await import('/src/canvas/graph.ts')
+      const { useEdgeSelectionStore } = await import('/src/stores/edgeSelection.ts')
+      window.__piQa.edgeSelection = useEdgeSelectionStore
+      const point = editor.screenToPage(screen)
+      const sourceId = 'shape:overlay-underlay-source'
+      const targetId = 'shape:overlay-underlay-target'
+      const props = {w: 300, h: 300, title: '仅验收的遮罩底层连线'}
+      editor.createShapes([
+        {id:sourceId,type:'node-card',x:point.x-2300,y:point.y-150,
+          props:{...props,nodeType:'text'},meta:{nodeHeightMode:'manual'}},
+        {id:targetId,type:'node-card',x:point.x+2000,y:point.y-150,
+          props:{...props,nodeType:'ai-process'},meta:{nodeHeightMode:'manual'}}
+      ])
+      if(!createEdge(editor,{shapeId:sourceId,portId:'out-text'},{shapeId:targetId,portId:'in-text'},false))
+        throw Error('遮罩底层合成连线未建成')
+      const edgeId = deriveGraph(editor).edges.find(edge=>edge.from.nodeId===sourceId).id
+      useEdgeSelectionStore.getState().clear()
+      return {edgeId, sourceId, targetId}
+    }, outside)
+    const underlayPath = page.locator('[data-edge-id="'+underlay.edgeId+'"] .data-edge-visible')
+    await underlayPath.waitFor({state:'attached'})
+    const center = await underlayPath.evaluate(el=>{
+      const {x,y}=el.getPointAtLength(el.getTotalLength()/2)
+      const point=new DOMPoint(x,y).matrixTransform(el.getScreenCTM())
+      return {x:point.x,y:point.y}
+    })
+    check('遮罩点正下方确有可命中的底层连线', Math.hypot(center.x-outside.x,center.y-outside.y)<2, true)
+    await page.mouse.move(body.x + body.width / 2, body.y + body.height / 2)
+    await page.mouse.down()
+    await page.mouse.move(outside.x, outside.y, { steps: 8 })
+    await page.mouse.up()
+    check('从确认正文拖出不会误关确认', await confirmation.count(), 1)
+    if (await confirmation.count()) {
+      await page.mouse.click(outside.x, outside.y)
+      check('直接点击确认窗遮罩仅取消确认', await confirmation.count(), 0)
+    } else {
+      check('直接点击确认窗遮罩仅取消确认', '(拖拽已错误关闭)', 0)
+    }
+    check('遮罩取消不重发并保留修订', [
+      await page.evaluate(() => window.__piQa.calls.length),
+      await edit.inputValue()
+    ], [6, '修订问题一'])
+    check('遮罩手势不选择底层连线', await page.evaluate(() =>
+      window.__piQa.edgeSelection.getState().selectedEdgeId), null)
+    // If the old handler consumed the pointer, close for the remaining
+    // checks without masking the failed backdrop/draft assertions above.
+    if (await confirmation.count()) await page.keyboard.press('Escape')
+    await page.evaluate(({edgeId,sourceId,targetId})=>{
+      window.__piQa.editor.deleteShapes([edgeId,sourceId,targetId])
+      window.__piQa.edgeSelection.getState().clear()
+    }, underlay)
+    await btn('保存').click()
+    await confirmation.waitFor()
     await page.keyboard.press('Escape')
     check('取消截断归还焦点', await page.evaluate(() => document.activeElement?.textContent?.trim()), '保存')
     check('取消截断保留修订', await edit.inputValue(), '修订问题一')
@@ -304,11 +391,15 @@ async function probe(browser, viewport) {
       await btn('收起对话窗').click()
     await btn(/^(打开对话|继续对话)$/).click()
     check('Esc 收起并重开保留历史编辑草稿', await readEdit(), '修订问题一')
-    await pick('历史对话', '只用新会话')
-    check('历史编辑不会串进其他会话', await edit.count(), 0)
-    check('另一会话普通草稿保持隔离', await input.inputValue(), '乙的草稿')
-    await pick('历史对话', '脚本甲')
-    check('切回来源会话恢复历史修订', await readEdit(), '修订问题一')
+    await beforeDocumentNotifications(async () => {
+      await pick('历史对话', '只用新会话')
+      check('历史编辑不会串进其他会话', await edit.count(), 0)
+      check('另一会话普通草稿保持隔离', await input.inputValue(), '乙的草稿')
+    })
+    await beforeDocumentNotifications(async () => {
+      await pick('历史对话', '脚本甲')
+      check('切回来源会话恢复历史修订', await readEdit(), '修订问题一')
+    })
     check('历史修订切换不自动发送', await page.evaluate(() => window.__piQa.calls.length), 6)
     check('历史修订未保存不写入节点', await page.evaluate(() => window.__piQa.get()), persistedBefore)
     await screenshot('historical-edit-restored')
@@ -439,6 +530,7 @@ async function probe(browser, viewport) {
   )
   try {
     for (const viewport of [
+      { width: 1440, height: 900 },
       { width: 1366, height: 768 },
       { width: 1024, height: 650 }
     ])
@@ -447,7 +539,7 @@ async function probe(browser, viewport) {
     const failed = checks.filter((c) => !c.pass)
     fs.writeFileSync(path.join(out, 'checks.json'), JSON.stringify({ checks, reports }, null, 2))
     console.log(JSON.stringify({ checked: checks.length, failed, reports }, null, 2))
-    if (failed.length || checks.length !== 132) process.exitCode = 1
+    if (failed.length || checks.length !== 219) process.exitCode = 1
     await browser.close()
   }
 })().catch((err) => {

@@ -83,6 +83,24 @@ describe('node.type.get 节点契约查询', () => {
     if (data.initialConfig !== null) expect(() => JSON.parse(data.initialConfig!)).not.toThrow()
   })
 
+  it('AI 对话：旧端口 ID、类型及版本不变，新例举如实说明固定回复', async () => {
+    const response = await call('node.type.get', { typeId: 'chat' })
+    expect(response.status).toBe('completed')
+    expect(response.data).toMatchObject({
+      typeId: 'chat',
+      contractVersion: 1,
+      dynamicPorts: false,
+      description: expect.stringContaining('可固定一条回复'),
+      ports: {
+        in: [{ id: 'in-text', type: 'text', cardinality: 'many' }],
+        out: [
+          { id: 'out-text', type: 'text', required: true, cardinality: 'one', name: '回复（TXT）', description: expect.stringContaining('固定的回复') },
+          { id: 'out-markdown', type: 'markdown', required: true, cardinality: 'one', description: expect.stringContaining('同一条回复') }
+        ]
+      }
+    })
+  })
+
   it('动态端口节点：明确标注需要实例读取，且带出默认配置下的端口', async () => {
     const speech = (await call('node.type.get', { typeId: 'speech' })).data as {
       dynamicPorts: boolean

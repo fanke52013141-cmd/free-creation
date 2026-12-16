@@ -1039,7 +1039,7 @@ export const GENERATED_NODE_CONTRACTS: NodeContractRecord[] = [
     "typeId": "chat",
     "contractVersion": 1,
     "label": "AI 对话",
-    "description": "与文本模型对话。上游文本会成为本轮输入，最后一条助手回复作为文本输出。",
+    "description": "与文本模型对话。按轮引用上游文本，默认输出最新完成的回复，也可固定一条回复。",
     "category": "audio",
     "creatable": true,
     "defaultSize": {
@@ -1070,8 +1070,8 @@ export const GENERATED_NODE_CONTRACTS: NodeContractRecord[] = [
           "type": "text",
           "required": true,
           "cardinality": "one",
-          "name": "最后回复（TXT）",
-          "description": "当前会话最后一条 AI 回复的原始文本，不包含用户消息或思考过程。"
+          "name": "回复（TXT）",
+          "description": "固定的回复或当前会话最新完成的 AI 回复，不包含用户消息或思考过程。"
         },
         {
           "id": "out-markdown",
@@ -1080,7 +1080,7 @@ export const GENERATED_NODE_CONTRACTS: NodeContractRecord[] = [
           "required": true,
           "cardinality": "one",
           "name": "回复（Markdown）",
-          "description": "模型最后一条回复，保留 Markdown 语义以兼容已有连线。"
+          "description": "与文本输出同一条回复，保留 Markdown 语义以兼容已有连线。"
         }
       ]
     }

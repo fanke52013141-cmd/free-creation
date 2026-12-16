@@ -5,12 +5,7 @@ import { describe, expect, it } from 'vitest'
 const read = (path: string): string => readFileSync(resolve(process.cwd(), path), 'utf8')
 
 describe('覆盖层点击外部关闭', () => {
-  // 2026-11-21 弹窗统一：遮罩关闭语义收敛到 ModalShell（onPointerDown 拦截 +
-  // 遮罩自点关闭 + Esc），组件侧断言改为「使用了 ModalShell 的统一关闭通道」。
-  const shell = read('src/renderer/src/components/ModalShell.tsx')
-  expect(shell).toContain('onPointerDown={(event) => event.stopPropagation()}')
-  expect(shell).toContain('if (closeOnOverlay && event.target === event.currentTarget) onClose()')
-
+  // ModalShell 的实际交互由 modal-shell-dismissal.test.tsx 测试。
   it('供应商设置与模型选择器仅在点击各自遮罩时关闭，并拦截画布指针', () => {
     const provider = read('src/renderer/src/gateway/ProviderSettingsPanel.tsx')
     expect(provider).toContain('<ModalShell')

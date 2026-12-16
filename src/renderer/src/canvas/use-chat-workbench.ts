@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import type { Editor, TLShapeId } from 'tldraw'
+import { useValue, type Editor, type TLShapeId } from 'tldraw'
 import type { ProjectMeta } from '@shared/types'
 import { parseChatImageSkill, type ChatImageResolution } from '@shared/chat-image-skill'
 import { chatInputContentHash } from '@shared/engine/chat-text-inputs'
@@ -36,6 +36,19 @@ import {
 } from './chat-image-resolution'
 import { useChatSession } from './chat-session'
 import { readConnectedNodeInputs } from './graph'
+import { useComputedValue } from './use-computed-value'
+
+type ChatInputSource = { title: string; available: boolean }
+
+function sameSources(before: ChatInputSource[], after: ChatInputSource[]): boolean {
+  return (
+    before.length === after.length &&
+    before.every(
+      (item, index) =>
+        item.title === after[index].title && item.available === after[index].available
+    )
+  )
+}
 
 export interface ChatWorkbench extends ReturnType<typeof useChatSession> {
   project: ProjectMeta | null
@@ -52,7 +65,7 @@ export interface ChatWorkbench extends ReturnType<typeof useChatSession> {
   mode: 'image' | 'chat'
   resolutionOptions: ChatImageResolution[]
   effectiveResolution: ChatImageResolution
-  sources: { title: string; available: boolean }[]
+  sources: ChatInputSource[]
   inputRef: React.RefObject<HTMLTextAreaElement | null>
   fileInputRef: React.RefObject<HTMLInputElement | null>
   focusComposer(): void
@@ -77,7 +90,13 @@ export function useChatWorkbench(editor: Editor, shapeId: TLShapeId): ChatWorkbe
   const project = useAppStore((state) => state.currentProject)
   const providers = useGatewayStore((state) => state.providers)
   const loaded = useGatewayStore((state) => state.loaded)
-  const shape = editor.getShape<NodeCardShape>(shapeId)
+  // Store listeners are batched to the next animation frame. Subscribe to
+  // this exact shape so a committed session and its draft are read together,
+  // before another click/keystroke can act on the previous conversation.
+  const shape = useValue('chat workbench node', () => editor.getShape<NodeCardShape>(shapeId), [
+    editor,
+    shapeId
+  ])
   const text = shape?.props.text ?? ''
   const data = useSavedChat(text)
   const session = useChatSession(editor, shapeId, project?.id, shape ? data : null)
@@ -116,16 +135,24 @@ export function useChatWorkbench(editor: Editor, shapeId: TLShapeId): ChatWorkbe
     imageSkill.modelKey,
     imageSkill.resolution
   )
-  // Display source labels only. The executor re-reads declared in-text ports when the turn starts.
-  const sources = readConnectedNodeInputs(editor, shapeId)
-    .filter((item) => item.targetPortId === 'in-text')
-    .map((item) => ({
-      title: item.sourceNodeName + ' · ' + item.sourcePortName,
-      available:
-        !!item.value &&
-        (item.value.kind === 'text' || item.value.kind === 'markdown') &&
-        !!item.value.text.trim()
-    }))
+  // Only the displayed title and availability are reactive here. Connected
+  // streaming/text changes that do not affect either field cause no extra render.
+  // The executor still reads the actual in-text value from its port on every turn.
+  const sources = useComputedValue(
+    'chat direct source labels',
+    () =>
+      readConnectedNodeInputs(editor, shapeId)
+        .filter((item) => item.targetPortId === 'in-text')
+        .map((item) => ({
+          title: item.sourceNodeName + ' · ' + item.sourcePortName,
+          available:
+            !!item.value &&
+            (item.value.kind === 'text' || item.value.kind === 'markdown') &&
+            !!item.value.text.trim()
+        })),
+    sameSources,
+    [editor, shapeId]
+  )
 
   const inputRef = useRef<HTMLTextAreaElement>(null)
   const fileInputRef = useRef<HTMLInputElement>(null)
@@ -380,10 +407,9 @@ export function useChatWorkbench(editor: Editor, shapeId: TLShapeId): ChatWorkbe
   }
   async function applyEdit(index: number, content: string): Promise<void> {
     const current = latestEditable()
-    if (!current || current.messages[index]?.role !== 'user') {
-      cancelEdit()
-      return toast('对话已变化，请重新编辑')
-    }
+    // A stale click or a confirmation that outlived its session must neither
+    // submit nor erase the source session's independently-owned draft.
+    if (!current || current.messages[index]?.role !== 'user') return toast('对话已变化，请重新编辑')
     const next = editChatMessage(current, index, content)
     if (next) await execute(next)
   }
