@@ -1,10 +1,4 @@
-import {
-  computed,
-  type Computed,
-  type Editor,
-  type TLShape,
-  type TLShapeId
-} from 'tldraw'
+import { computed, type Computed, type Editor, type TLShape, type TLShapeId } from 'tldraw'
 
 export interface IndexedArrowEdge {
   arrow: TLShape
@@ -24,12 +18,21 @@ export interface NodePageCounts {
   groups: number
   backdrops: number
   controlFlowNodes: number
+  humanTaskNodes: number
 }
 
 export interface NodePageIndex {
   version: number
   signature: string
   sequence: Map<string, number>
+  /** Original editor visit order, independent of the displayed card sequence. */
+  nodeCardIds: readonly TLShapeId[]
+  nodeCardIdSet: ReadonlySet<TLShapeId>
+  /** Bound and unbound arrows, including legacy/provenance shapes, not execution edges. */
+  rawArrowById: ReadonlyMap<TLShapeId, IndexedArrowEdge>
+  templateCardByLoopId: ReadonlyMap<string, TLShapeId>
+  templateMemberIdsByLoopId: ReadonlyMap<string, readonly TLShapeId[]>
+  templateFrameIdsByBodyId: ReadonlyMap<string, readonly TLShapeId[]>
   /** 兼容既有字段：与某节点相连的全部 arrow shape。 */
   arrows: Map<string, TLShape[]>
   /** 预解析、已按 shape.index 排好序的入边（O(deg_in) 直接消费）。 */
@@ -72,7 +75,11 @@ function compareConnectOrder(a: IndexedArrowEdge, b: IndexedArrowEdge): number {
   return compareIndex(a.arrow, b.arrow)
 }
 
-function buildNodePageIndex(editor: Editor, version: number, computeSignature: boolean): NodePageIndex {
+function buildNodePageIndex(
+  editor: Editor,
+  version: number,
+  computeSignature: boolean
+): NodePageIndex {
   const sequence = new Map<string, number>()
   const arrows = new Map<string, TLShape[]>()
   const incomingByNode = new Map<string, IndexedArrowEdge[]>()
@@ -83,13 +90,23 @@ function buildNodePageIndex(editor: Editor, version: number, computeSignature: b
 
   const shapes = editor.getCurrentPageShapes()
   const nodeCards: TLShape[] = []
-  const nodeCardIds = new Set<string>()
+  const nodeCardIds = new Set<TLShapeId>()
+  const rawArrowById = new Map<TLShapeId, IndexedArrowEdge>()
+  const templateCardByLoopId = new Map<string, TLShapeId>()
+  const templateMemberIdsByLoopId = new Map<string, TLShapeId[]>()
+  const templateFrameIdsByBodyId = new Map<string, TLShapeId[]>()
+  const appendId = (map: Map<string, TLShapeId[]>, key: string, id: TLShapeId): void => {
+    const list = map.get(key)
+    if (list) list.push(id)
+    else map.set(key, [id])
+  }
   const arrowShapes: TLShape[] = []
 
   let mediaNodes = 0
   let groups = 0
   let backdrops = 0
   let controlFlowNodes = 0
+  let humanTaskNodes = 0
 
   for (const shape of shapes) {
     if (shape.type === 'node-card') {
@@ -98,6 +115,24 @@ function buildNodePageIndex(editor: Editor, version: number, computeSignature: b
       const nodeType = String((shape.props as { nodeType?: unknown } | undefined)?.nodeType ?? '')
       if (MEDIA_NODE_TYPES.has(nodeType)) mediaNodes += 1
       if (CONTROL_FLOW_NODE_TYPES.has(nodeType)) controlFlowNodes += 1
+      if (nodeType === 'human-task') humanTaskNodes += 1
+      const meta = shape.meta
+      if (typeof meta?.iterationTemplateCard === 'string') {
+        if (!templateCardByLoopId.has(meta.iterationTemplateCard)) {
+          templateCardByLoopId.set(meta.iterationTemplateCard, shape.id)
+        }
+        if (Array.isArray(meta.iterationTemplateBodyIds)) {
+          for (const bodyId of meta.iterationTemplateBodyIds) {
+            if (typeof bodyId === 'string') appendId(templateFrameIdsByBodyId, bodyId, shape.id)
+          }
+        }
+      }
+      if (
+        meta?.iterationTemplateMember === true &&
+        typeof meta.iterationTemplateLoopId === 'string'
+      ) {
+        appendId(templateMemberIdsByLoopId, meta.iterationTemplateLoopId, shape.id)
+      }
     } else if (shape.type === 'arrow') {
       arrowShapes.push(shape)
     } else if (shape.type === 'group') {
@@ -125,7 +160,11 @@ function buildNodePageIndex(editor: Editor, version: number, computeSignature: b
     map.set(id, list)
   }
 
-  const appendEdge = (map: Map<string, IndexedArrowEdge[]>, id: string, edge: IndexedArrowEdge): void => {
+  const appendEdge = (
+    map: Map<string, IndexedArrowEdge[]>,
+    id: string,
+    edge: IndexedArrowEdge
+  ): void => {
     const list = map.get(id) ?? []
     list.push(edge)
     map.set(id, list)
@@ -142,7 +181,8 @@ function buildNodePageIndex(editor: Editor, version: number, computeSignature: b
     const endId = (end?.toId as TLShapeId | undefined) ?? null
     const fromPort = typeof shape.meta?.fromPort === 'string' ? shape.meta.fromPort : null
     const toPort = typeof shape.meta?.toPort === 'string' ? shape.meta.toPort : null
-    const connectOrder = typeof shape.meta?.connectOrder === 'number' ? shape.meta.connectOrder : null
+    const connectOrder =
+      typeof shape.meta?.connectOrder === 'number' ? shape.meta.connectOrder : null
     const iterationProvenance =
       typeof shape.meta?.iterationProvenance === 'string' ? shape.meta.iterationProvenance : null
 
@@ -156,6 +196,8 @@ function buildNodePageIndex(editor: Editor, version: number, computeSignature: b
       connectOrder,
       iterationProvenance
     }
+
+    rawArrowById.set(shape.id, edge)
 
     const endpoints = new Set(bindings.map((binding) => binding.toId))
     for (const id of endpoints) appendShape(arrows, id, shape)
@@ -184,10 +226,7 @@ function buildNodePageIndex(editor: Editor, version: number, computeSignature: b
     const meta = shape.meta as Record<string, unknown> | undefined
     if (typeof meta?.artifactProducerId === 'string') {
       appendShape(artifacts, meta.artifactProducerId, shape)
-      if (
-        meta.artifactLinkHidden !== true &&
-        typeof meta.artifactProducerPortId === 'string'
-      ) {
+      if (meta.artifactLinkHidden !== true && typeof meta.artifactProducerPortId === 'string') {
         forPortConn(meta.artifactProducerId).out.add(meta.artifactProducerPortId)
       }
     }
@@ -196,23 +235,46 @@ function buildNodePageIndex(editor: Editor, version: number, computeSignature: b
   const orderedIncomingByNode = new Map<string, readonly IndexedArrowEdge[]>()
   for (const [nodeId, list] of incomingByNode) {
     const hasConnectOrder = list.some((e) => e.connectOrder !== null)
-    orderedIncomingByNode.set(
-      nodeId,
-      hasConnectOrder ? [...list].sort(compareConnectOrder) : list
-    )
+    orderedIncomingByNode.set(nodeId, hasConnectOrder ? [...list].sort(compareConnectOrder) : list)
   }
 
   const signature = computeSignature
     ? JSON.stringify([
         [...sequence],
+        groups,
+        backdrops,
         [...arrows].map(([id, items]) => [
           id,
-          items.map((item) => [item.id, item.meta?.fromPort, item.meta?.toPort, item.meta?.connectOrder])
+          items.map((item) => [
+            item.id,
+            item.meta?.fromPort,
+            item.meta?.toPort,
+            item.meta?.connectOrder
+          ])
         ]),
         arrowSignatures,
+        nodeCards.map((shape) => [shape.id, (shape.props as { nodeType?: string })?.nodeType]),
+        [...nodeCardIds],
+        [...templateCardByLoopId],
+        [...templateMemberIdsByLoopId],
+        [...templateFrameIdsByBodyId],
+        [...rawArrowById.values()].map((arrow) => [
+          arrow.arrowId,
+          arrow.startId,
+          arrow.endId,
+          arrow.fromPort,
+          arrow.toPort,
+          arrow.connectOrder,
+          arrow.iterationProvenance,
+          arrow.arrow.opacity
+        ]),
         [...artifacts].map(([id, items]) => [
           id,
-          items.map((item) => [item.id, item.meta?.artifactProducerPortId])
+          items.map((item) => [
+            item.id,
+            item.meta?.artifactProducerPortId,
+            item.meta?.artifactLinkHidden === true
+          ])
         ])
       ])
     : `v:${version}`
@@ -221,6 +283,12 @@ function buildNodePageIndex(editor: Editor, version: number, computeSignature: b
     version,
     signature,
     sequence,
+    nodeCardIds: [...nodeCardIds],
+    nodeCardIdSet: nodeCardIds,
+    rawArrowById,
+    templateCardByLoopId,
+    templateMemberIdsByLoopId,
+    templateFrameIdsByBodyId,
     arrows,
     incomingByNode,
     orderedIncomingByNode,
@@ -233,7 +301,8 @@ function buildNodePageIndex(editor: Editor, version: number, computeSignature: b
       mediaNodes,
       groups,
       backdrops,
-      controlFlowNodes
+      controlFlowNodes,
+      humanTaskNodes
     }
   }
 }
@@ -277,14 +346,20 @@ function recordAffectsTopology(
       rec.type === 'backdrop'
     )
   }
+  // A container or an unbound arrow may leave the current page without any
+  // of its descendant node-card or binding records being modified.
+  if (before.parentId !== after.parentId || before.type !== after.type) return true
   if (after.type === 'node-card') {
     return (
       before.index !== after.index ||
-      before.parentId !== after.parentId ||
       before.props?.nodeType !== after.props?.nodeType ||
       before.meta?.artifactProducerId !== after.meta?.artifactProducerId ||
       before.meta?.artifactLinkHidden !== after.meta?.artifactLinkHidden ||
-      before.meta?.artifactProducerPortId !== after.meta?.artifactProducerPortId
+      before.meta?.artifactProducerPortId !== after.meta?.artifactProducerPortId ||
+      before.meta?.iterationTemplateCard !== after.meta?.iterationTemplateCard ||
+      before.meta?.iterationTemplateMember !== after.meta?.iterationTemplateMember ||
+      before.meta?.iterationTemplateLoopId !== after.meta?.iterationTemplateLoopId ||
+      before.meta?.iterationTemplateBodyIds !== after.meta?.iterationTemplateBodyIds
     )
   }
   if (after.type === 'arrow') {

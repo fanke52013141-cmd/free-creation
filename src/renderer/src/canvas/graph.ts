@@ -6,8 +6,14 @@ import { portPairCompatible } from '@shared/port-compatibility'
 export { portPairCompatible }
 import { getNodePorts, getNodeType, type NodeTypeSpec } from '../nodes/registry'
 import type { NodeCardShape } from './NodeCardShape'
-import { collectNodePortConnections, createNodePortLayout } from './node-port-layout'
+import {
+  canvasNodePortLayout,
+  collectNodePortConnections,
+  createNodePortLayout,
+  resolveNodeCanvasPorts
+} from './node-port-layout'
 import { nodePageIndex } from './node-page-index'
+import { BatchConnectionIndex } from './batch-connection'
 import type { BatchConnectionMember, ConnectionFrom } from '../stores/connection'
 import { projectNodeOutputs, type NodeValue } from '../nodes/nodeValues'
 import { TEXT_MERGE_SEPARATOR } from '@shared/engine/helpers'
@@ -128,21 +134,6 @@ function edgeExists(editor: Editor, from: EdgeEndpoint, to: EdgeEndpoint): boole
   return false
 }
 
-/** 单值输入端口是否已经有上游。连线数量规则属于端口契约，不能由节点执行器事后猜测。 */
-function inputPortOccupied(editor: Editor, target: EdgeEndpoint): boolean {
-  for (const shape of editor.getCurrentPageShapes()) {
-    if (shape.type !== 'arrow') continue
-    const { end } = getArrowBindings(editor, shape.id)
-    if (
-      end?.toId === target.shapeId &&
-      (shape.meta?.toPort as string | undefined) === target.portId
-    ) {
-      return true
-    }
-  }
-  return false
-}
-
 /**
  * 单值输入端口是否被「其他源节点」占用。
  *
@@ -212,9 +203,10 @@ function pagePortPoint(
   editor: Editor,
   shape: NodeCardShape,
   side: 'in' | 'out',
-  localY: number
+  localY: number,
+  batch?: BatchConnectionIndex
 ): { x: number; y: number } | null {
-  const bounds = editor.getShapePageBounds(shape.id)
+  const bounds = batch ? batch.pageBounds(shape.id) : editor.getShapePageBounds(shape.id)
   if (!bounds) return null
   return {
     x: side === 'out' ? bounds.maxX : bounds.x,
@@ -234,48 +226,70 @@ export function createEdge(
   /** 批量连线时的接入顺序（1 起）；deriveGraph 按它决定多值端口的 图N 顺序 */
   connectOrder?: number
 ): boolean {
+  return createEdgeInView(editor, from, to, markHistory, connectOrder)
+}
+
+function createEdgeInView(
+  editor: Editor,
+  from: EdgeEndpoint,
+  to: EdgeEndpoint,
+  markHistory: boolean,
+  connectOrder: number | undefined,
+  batch?: BatchConnectionIndex
+): boolean {
   const fromShape = editor.getShape<NodeCardShape>(from.shapeId)
   const toShape = editor.getShape<NodeCardShape>(to.shapeId)
   if (!fromShape || !toShape) return false
 
   const fromSpec = getNodeType(fromShape.props.nodeType)
   const toSpec = getNodeType(toShape.props.nodeType)
-  const fromPorts = fromSpec ? getNodePorts(fromSpec, fromShape) : null
-  const toPorts = toSpec ? getNodePorts(toSpec, toShape) : null
+  const fromDeclaration = batch ? resolveNodeCanvasPorts(fromShape) : undefined
+  const toDeclaration = batch ? resolveNodeCanvasPorts(toShape) : undefined
+  const fromPorts = fromDeclaration?.ports ?? (fromSpec ? getNodePorts(fromSpec, fromShape) : null)
+  const toPorts = toDeclaration?.ports ?? (toSpec ? getNodePorts(toSpec, toShape) : null)
   const fromPort = fromPorts?.out.find((p) => p.id === from.portId)
   const toPort = toPorts?.in.find((p) => p.id === to.portId)
   if (!fromSpec || !toSpec || !fromPorts || !toPorts || !fromPort || !toPort) return false
   // createEdge 也会被模板和快捷操作直接调用；关系的唯一性必须在这里兜底。
   // 节点 ID 属于关系键的一部分，因此内容相同的两个不同节点仍可各连一条边。
-  if (edgeExists(editor, from, to)) return false
+  if (batch ? batch.hasExact(from, to.portId) : edgeExists(editor, from, to)) return false
   if (!portPairCompatible(fromPort, toPort)) return false
   // 同源节点换端口重连视为替换（见 listSameSourceEdgesToTarget），只有其他节点的占用才拒绝。
-  if (toPort.cardinality === 'one' && inputPortOccupiedByOther(editor, to, from.shapeId)) {
+  if (
+    toPort.cardinality === 'one' &&
+    (batch
+      ? batch.occupiedByOther(to.portId, from.shapeId)
+      : inputPortOccupiedByOther(editor, to, from.shapeId))
+  ) {
     return false
   }
 
   // Include the edge being created before calculating positions, so the new type
   // immediately joins the shared equal-spacing layout on both nodes.
-  const connections = collectNodePortConnections(editor)
-  const fromY =
-    createNodePortLayout(
-      fromPorts.out,
-      connections.get(fromShape.id)?.out ?? new Set<string>(),
-      fromShape.props.h,
-      new Set([fromPort.id]),
-      dynamicPortIdsForShape(fromShape).out
-    ).offsets.get(fromPort.id) ?? fromShape.props.h / 2
-  const toY =
-    createNodePortLayout(
-      toPorts.in,
-      connections.get(toShape.id)?.in ?? new Set<string>(),
-      toShape.props.h,
-      new Set([toPort.id]),
-      dynamicPortIdsForShape(toShape).in
-    ).offsets.get(toPort.id) ?? toShape.props.h / 2
+  const connections = batch ? undefined : collectNodePortConnections(editor)
+  const offset = (
+    shape: NodeCardShape,
+    side: 'in' | 'out',
+    ports: PortDecl[],
+    portId: string
+  ): number => {
+    const candidates = new Set([portId])
+    const layout = batch
+      ? canvasNodePortLayout(shape, side, batch.connectedPortIds(shape.id), candidates)
+      : createNodePortLayout(
+          ports,
+          connections?.get(shape.id)?.[side] ?? new Set<string>(),
+          shape.props.h,
+          candidates,
+          dynamicPortIdsForShape(shape)[side]
+        )
+    return layout.offsets.get(portId) ?? shape.props.h / 2
+  }
+  const fromY = offset(fromShape, 'out', fromPorts.out, fromPort.id)
+  const toY = offset(toShape, 'in', toPorts.in, toPort.id)
 
-  const startPage = pagePortPoint(editor, fromShape, 'out', fromY)
-  const endPage = pagePortPoint(editor, toShape, 'in', toY)
+  const startPage = pagePortPoint(editor, fromShape, 'out', fromY, batch)
+  const endPage = pagePortPoint(editor, toShape, 'in', toY, batch)
   if (!startPage || !endPage) return false
   const arrowId = createShapeId()
 
@@ -287,10 +301,12 @@ export function createEdge(
   // 代码/组合节点的具名动态输出是受控例外（registry 允许同类型重复端口）：
   // 两个具名输出接进同一多值输入是合法用法，不走替换语义；只有静态声明端口
   // （AI 处理的互斥输出、AI 对话的同内容双端口）才按替换处理。
-  const isDynamicSourcePort = dynamicPortIdsForShape(fromShape).out.has(from.portId)
+  const isDynamicSourcePort = (fromDeclaration?.forced.out ?? dynamicPortIdsForShape(fromShape).out).has(
+    from.portId
+  )
   const replacedArrows = isDynamicSourcePort
     ? []
-    : listSameSourceEdgesToTarget(editor, from, to)
+    : (batch?.sameSourceToReplace(from, to.portId) ?? listSameSourceEdgesToTarget(editor, from, to))
   editor.run(() => {
     // 换输出端口重连同一输入口：先移除旧端口的旧线，再建新线，保证原子替换。
     if (replacedArrows.length > 0) editor.deleteShapes(replacedArrows)
@@ -347,6 +363,7 @@ export function createEdge(
   })
   // 连线单独成为一个撤销步；若上一操作是「拉线到空白新建节点」，
   // 节点创建尚未打点，会与本连线合并为一步（符合直觉）
+  batch?.recordCreated(arrowId, from, to.portId, replacedArrows)
   if (markHistory) editor.markHistoryStoppingPoint('create-edge')
   return true
 }
@@ -472,6 +489,22 @@ function sameSchemaRef(left: BatchConnectionMember['schema'], right: PortDecl['s
   return left.id === right.id && left.version === right.version
 }
 
+/**
+ * Check only the non-duplicate writes. A missing position used to leave a
+ * partially connected graph and misreport the failed member as a duplicate.
+ */
+function batchPositionError(
+  view: BatchConnectionIndex,
+  targetId: TLShapeId,
+  plannedIds: readonly TLShapeId[]
+): BatchConnectionResult | undefined {
+  if (!view.pageBounds(targetId)) return { created: 0, skipped: 0, error: '目标节点位置不可用' }
+  if (plannedIds.some((id) => !view.pageBounds(id))) {
+    return { created: 0, skipped: 0, error: '所选节点位置不可用，未创建任何连线' }
+  }
+  return undefined
+}
+
 function tryConnectHeterogeneousBatch(
   editor: Editor,
   from: ConnectionFrom,
@@ -494,7 +527,7 @@ function tryConnectHeterogeneousBatch(
     const spec = shape ? getNodeType(shape.props.nodeType) : undefined
     const port =
       shape && spec
-        ? getNodePorts(spec, shape).out.find((item) => item.id === member.portId)
+        ? resolveNodeCanvasPorts(shape).ports.out.find((item) => item.id === member.portId)
         : undefined
     return { member, shape, port }
   })
@@ -512,15 +545,16 @@ function tryConnectHeterogeneousBatch(
 
   const targetSpec = getNodeType(target.props.nodeType)
   if (!targetSpec) return { created: 0, skipped: 0, error: '目标节点类型未知' }
-  if (sources.some(({ shape }) => shape && reaches(editor, target.id, shape.id))) {
+  const view = new BatchConnectionIndex(editor, target.id, members.map((member) => member.shapeId))
+  if (view.wouldCycle()) {
     return { created: 0, skipped: 0, error: '批量连接会形成循环，未创建任何连线' }
   }
 
-  const targetPorts = getNodePorts(targetSpec, target).in
+  const targetPorts = resolveNodeCanvasPorts(target).ports.in
   const occupiedOnePortIds = new Set(
     targetPorts
       .filter((port) => port.cardinality === 'one')
-      .filter((port) => inputPortOccupied(editor, { shapeId: target.id, portId: port.id }))
+      .filter((port) => view.occupied(port.id))
       .map((port) => port.id)
   )
   const plan = planHeterogeneousBatchConnections(
@@ -541,17 +575,19 @@ function tryConnectHeterogeneousBatch(
     const source = members[index]
     const fromEndpoint: EdgeEndpoint = { shapeId: source.shapeId, portId: item.sourcePortId }
     const toEndpoint: EdgeEndpoint = { shapeId: target.id, portId: item.targetPortId }
-    return edgeExists(editor, fromEndpoint, toEndpoint)
+    return view.hasExact(fromEndpoint, toEndpoint.portId)
       ? []
       : [{ from: fromEndpoint, to: toEndpoint }]
   })
   if (edges.length === 0) {
     return { created: 0, skipped: members.length, error: '所选节点均已存在相同连接' }
   }
+  const positionError = batchPositionError(view, target.id, edges.map((edge) => edge.from.shapeId))
+  if (positionError) return positionError
   let created = 0
   editor.run(() => {
     for (const edge of edges) {
-      if (createEdge(editor, edge.from, edge.to, false)) created += 1
+      if (createEdgeInView(editor, edge.from, edge.to, false, undefined, view)) created += 1
     }
   })
   if (created > 0) editor.markHistoryStoppingPoint('create-batch-edges')
@@ -586,7 +622,7 @@ export function tryConnectBatch(
     const spec = shape ? getNodeType(shape.props.nodeType) : undefined
     const port =
       shape && spec
-        ? getNodePorts(spec, shape).out.find((item) => item.id === from.portId)
+        ? resolveNodeCanvasPorts(shape).ports.out.find((item) => item.id === from.portId)
         : undefined
     return { shape, spec, port }
   })
@@ -604,7 +640,7 @@ export function tryConnectBatch(
   }
   const targetSpec = getNodeType(target.props.nodeType)
   if (!targetSpec) return { created: 0, skipped: 0, error: '目标节点类型未知' }
-  const targetPorts = getNodePorts(targetSpec, target)
+  const targetPorts = resolveNodeCanvasPorts(target).ports
   const compatible = targetPorts.in.filter(
     (port) =>
       port.cardinality === 'many' &&
@@ -618,6 +654,9 @@ export function tryConnectBatch(
     }
   }
   let targetPort = compatible[0]
+  let lazyView: BatchConnectionIndex | undefined
+  const batchView = (): BatchConnectionIndex =>
+    (lazyView ??= new BatchConnectionIndex(editor, target.id, memberIds))
   if (preferredTargetPortId) {
     const preferred = compatible.find((port) => port.id === preferredTargetPortId)
     if (!preferred) return { created: 0, skipped: 0, error: `${targetSpec.label} 的目标输入不可用` }
@@ -625,12 +664,11 @@ export function tryConnectBatch(
   } else if (dropPagePt && compatible.length > 1) {
     const targetBounds = editor.getShapePageBounds(target.id)
     if (!targetBounds) return { created: 0, skipped: 0, error: '目标节点位置不可用' }
-    const layout = createNodePortLayout(
-      targetPorts.in,
-      collectNodePortConnections(editor).get(target.id)?.in ?? new Set<string>(),
-      target.props.h,
-      new Set(compatible.map((port) => port.id)),
-      dynamicPortIdsForShape(target).in
+    const layout = canvasNodePortLayout(
+      target,
+      'in',
+      batchView().connectedPortIds(target.id),
+      new Set(compatible.map((port) => port.id))
     )
     targetPort = compatible.reduce((best, port) => {
       const bestY =
@@ -645,28 +683,32 @@ export function tryConnectBatch(
   const endpoint: EdgeEndpoint = { shapeId: target.id, portId: targetPort.id }
   // 环路不是可忽略的“个别失败”：批量手势必须保持原子性，否则用户会误以为
   // 整组选中项都已接入。已存在的同一条边可安全跳过，其他项仍照常创建。
-  if (sources.some(({ shape }) => shape && reaches(editor, target.id, shape.id))) {
+  const view = batchView()
+  if (view.wouldCycle()) {
     return { created: 0, skipped: 0, error: '批量连接会形成循环，未创建任何连线' }
   }
   const plan = sources.flatMap(({ shape }) => {
-    if (!shape || edgeExists(editor, { shapeId: shape.id, portId: from.portId }, endpoint))
+    if (!shape || view.hasExact({ shapeId: shape.id, portId: from.portId }, endpoint.portId))
       return []
     return [shape.id]
   })
   if (plan.length === 0) {
     return { created: 0, skipped: memberIds.length, error: '所选节点均已存在相同连接' }
   }
+  const positionError = batchPositionError(view, target.id, plan)
+  if (positionError) return positionError
   let created = 0
   editor.run(() => {
     plan.forEach((sourceId, order) => {
       // connectOrder 记录框选/接触顺序：deriveGraph 据此决定多值端口的 图N 序
       if (
-        createEdge(
+        createEdgeInView(
           editor,
           { shapeId: sourceId, portId: from.portId },
           endpoint,
           false,
-          order + 1
+          order + 1,
+          view
         )
       )
         created += 1
@@ -1016,6 +1058,48 @@ export function tryAutoConnectNearby(
   return false
 }
 
+/** 画布保存和隔离运行共用同一份节点派生，运行时不复用旧正文或固定配置。 */
+export function deriveCanvasNode(s: NodeCardShape): CanvasNode {
+  const spec = getNodeType(s.props.nodeType)
+  const resolved = spec
+    ? getNodePorts(spec, s)
+    : { in: [] as PortDecl[], out: [] as PortDecl[] }
+  const ports: PortDecl[] = [...resolved.in, ...resolved.out]
+  return {
+    id: s.id,
+    type: s.props.nodeType as CanvasNode['type'],
+    contractVersion: spec?.contractVersion ?? 1,
+    title: s.props.title,
+    x: s.x,
+    y: s.y,
+    w: s.props.w,
+    h: s.props.h,
+    ports,
+    // 图数据中保留固定配置，但不再把它混入用户正文 content。
+    // 媒体的"位置"必须随节点走 params（F-IMG-02）：headless toShape 与画布
+    // nodeCardProps 都从 params.mediaPath/mediaMime 恢复媒体，缺了它
+    // 桌面建的项目无法 headless 运行，headless 产出也无法在画布恢复。
+    params: {
+      ...(s.props.config ? { config: s.props.config } : {}),
+      ...(s.props.mediaPath ? { mediaPath: s.props.mediaPath } : {}),
+      ...(s.props.mediaMime ? { mediaMime: s.props.mediaMime } : {})
+    },
+    content: s.props.mediaId
+      ? { kind: 'media', mediaId: s.props.mediaId }
+      : s.props.text
+        ? { kind: 'text', text: s.props.text }
+        : { kind: 'empty' },
+    exec: { status: (s.props.exec as ExecStatus) ?? 'idle' },
+    meta: {
+      source: 'input',
+      createdAt: Date.now(),
+      ...((s.meta as Record<string, unknown> | undefined)?.compositeManifest
+        ? { compositeManifest: (s.meta as Record<string, unknown>).compositeManifest }
+        : {})
+    }
+  }
+}
+
 /** 保存时从画布 shapes 派生图数据（node-card → CanvasNode，arrow+binding → CanvasEdge） */
 export function deriveGraph(editor: Editor): {
   nodes: CanvasNode[]
@@ -1030,45 +1114,7 @@ export function deriveGraph(editor: Editor): {
     .getCurrentPageShapes()
     .sort((a, b) => String(a.index ?? '').localeCompare(String(b.index ?? '')))) {
     if (shape.type === 'node-card') {
-      const s = shape as NodeCardShape
-      const spec = getNodeType(s.props.nodeType)
-      const resolved = spec
-        ? getNodePorts(spec, s)
-        : { in: [] as PortDecl[], out: [] as PortDecl[] }
-      const ports: PortDecl[] = [...resolved.in, ...resolved.out]
-      nodes.push({
-        id: s.id,
-        type: s.props.nodeType as CanvasNode['type'],
-        contractVersion: spec?.contractVersion ?? 1,
-        title: s.props.title,
-        x: s.x,
-        y: s.y,
-        w: s.props.w,
-        h: s.props.h,
-        ports,
-        // 图数据中保留固定配置，但不再把它混入用户正文 content。
-        // 媒体的"位置"必须随节点走 params（F-IMG-02）：headless toShape 与画布
-        // nodeCardProps 都从 params.mediaPath/mediaMime 恢复媒体，缺了它
-        // 桌面建的项目无法 headless 运行，headless 产出也无法在画布恢复。
-        params: {
-          ...(s.props.config ? { config: s.props.config } : {}),
-          ...(s.props.mediaPath ? { mediaPath: s.props.mediaPath } : {}),
-          ...(s.props.mediaMime ? { mediaMime: s.props.mediaMime } : {})
-        },
-        content: s.props.mediaId
-          ? { kind: 'media', mediaId: s.props.mediaId }
-          : s.props.text
-            ? { kind: 'text', text: s.props.text }
-            : { kind: 'empty' },
-        exec: { status: (s.props.exec as ExecStatus) ?? 'idle' },
-        meta: {
-          source: 'input',
-          createdAt: Date.now(),
-          ...((s.meta as Record<string, unknown> | undefined)?.compositeManifest
-            ? { compositeManifest: (s.meta as Record<string, unknown>).compositeManifest }
-            : {})
-        }
-      })
+      nodes.push(deriveCanvasNode(shape as NodeCardShape))
     } else if (shape.type === 'arrow') {
       // 循环分支的视觉溯源箭头只有绑定、没有端口 meta，不是数据边，不进语义图。
       if (typeof shape.meta?.iterationProvenance === 'string') continue

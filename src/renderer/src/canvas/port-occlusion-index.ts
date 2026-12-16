@@ -1,11 +1,10 @@
 import { atom, type Atom, type Editor, type TLShapeId } from 'tldraw'
 import type { NodeCardShape } from './NodeCardShape'
 import { NODE_PORT_OUTSET } from './edge-geometry'
-import { getNodePorts, getNodeType } from '../nodes/registry'
-import { createNodePortLayout } from './node-port-layout'
-import { dynamicPortIdsForShape } from './graph'
+import { canvasNodePortLayout, resolveNodeCanvasPorts } from './node-port-layout'
 import { nodePageIndex } from './node-page-index'
 import { readIterationSnapshot } from './iteration-lanes'
+import { canvasGeometryIndex, type CanvasGeometryIndex } from './canvas-geometry-index'
 
 const CELL_SIZE = 512
 const COVER_PAD = 12
@@ -35,12 +34,15 @@ function cellKey(cx: number, cy: number): number {
  * - 有被遮挡端口的节点存稳定排序签名串（如 'in:in-text|out:out-image'）；
  * - 卡片端通过 useValue 订阅单节点基本类型 string，未重叠节点 0 次重渲染。
  */
-function computePortOcclusionMap(editor: Editor): Map<TLShapeId, string> {
+function computePortOcclusionMap(
+  editor: Editor,
+  geometry: CanvasGeometryIndex
+): Map<TLShapeId, string> {
   const cards: CardBox[] = []
   for (const shape of editor.getCurrentPageShapes()) {
     if (shape.type !== 'node-card') continue
     if (shape.opacity === 0) continue
-    const bounds = editor.getShapePageBounds(shape.id)
+    const bounds = geometry.entry(shape.id)
     if (!bounds) continue
     cards.push({
       shape: shape as NodeCardShape,
@@ -110,21 +112,20 @@ function computePortOcclusionMap(editor: Editor): Map<TLShapeId, string> {
     if (covers.length === 0) continue
 
     const shape = card.shape
-    const stackMember = shape.meta.stackRole === 'member' && editor.getShape(shape.parentId)?.meta.collapsed === true
+    const stackMember =
+      shape.meta.stackRole === 'member' && editor.getShape(shape.parentId)?.meta.collapsed === true
     const isSnapshot = Boolean(readIterationSnapshot(shape))
-    const spec = getNodeType(shape.props.nodeType)
-    const ports = spec ? getNodePorts(spec, shape) : { in: [], out: [] }
+    const { ports } = resolveNodeCanvasPorts(shape)
     const conn = pageIndex.portConnections.get(shape.id)
-    const dynamic = dynamicPortIdsForShape(shape)
 
     const visibleIn =
       stackMember || isSnapshot
         ? { ports: [], offsets: new Map<string, number>() }
-        : createNodePortLayout(ports.in, conn?.in ?? new Set(), shape.props.h, undefined, dynamic.in)
+        : canvasNodePortLayout(shape, 'in', conn?.in)
     const visibleOut =
       stackMember || isSnapshot
         ? { ports: [], offsets: new Map<string, number>() }
-        : createNodePortLayout(ports.out, conn?.out ?? new Set(), shape.props.h, undefined, dynamic.out)
+        : canvasNodePortLayout(shape, 'out', conn?.out)
 
     const isCovered = (x: number, y: number): boolean =>
       covers.some(
@@ -149,10 +150,7 @@ function computePortOcclusionMap(editor: Editor): Map<TLShapeId, string> {
         occluded.push(`out:${port.id}`)
       }
     }
-    if (
-      ports.in.length === 0 &&
-      isCovered(card.x - NODE_PORT_OUTSET, card.y + card.height / 2)
-    ) {
+    if (ports.in.length === 0 && isCovered(card.x - NODE_PORT_OUTSET, card.y + card.height / 2)) {
       occluded.push('in:artifact')
     }
     if (occluded.length > 0) {
@@ -162,53 +160,6 @@ function computePortOcclusionMap(editor: Editor): Map<TLShapeId, string> {
   }
 
   return result
-}
-
-interface GeomChangeRecord {
-  typeName?: string
-  type?: string
-  x?: number
-  y?: number
-  index?: string
-  opacity?: number
-  parentId?: string
-  props?: { w?: number; h?: number; nodeType?: string }
-}
-
-function changesAffectGeometry(changes: {
-  added: Record<string, unknown>
-  updated: Record<string, [unknown, unknown]>
-  removed: Record<string, unknown>
-}): boolean {
-  for (const key in changes.added) {
-    const rec = changes.added[key] as GeomChangeRecord | undefined
-    if (rec?.typeName === 'shape' && (rec.type === 'node-card' || rec.type === 'group')) return true
-  }
-  for (const key in changes.removed) {
-    const rec = changes.removed[key] as GeomChangeRecord | undefined
-    if (rec?.typeName === 'shape' && (rec.type === 'node-card' || rec.type === 'group')) return true
-  }
-  for (const key in changes.updated) {
-    const [before, after] = changes.updated[key] as [GeomChangeRecord, GeomChangeRecord]
-    if (after?.typeName !== 'shape') continue
-    if (after.type === 'group') {
-      if (before?.x !== after.x || before?.y !== after.y) return true
-    } else if (after.type === 'node-card') {
-      if (
-        before?.x !== after.x ||
-        before?.y !== after.y ||
-        before?.props?.w !== after.props?.w ||
-        before?.props?.h !== after.props?.h ||
-        before?.index !== after.index ||
-        before?.opacity !== after.opacity ||
-        before?.parentId !== after.parentId ||
-        before?.props?.nodeType !== after.props?.nodeType
-      ) {
-        return true
-      }
-    }
-  }
-  return false
 }
 
 function mapsEqual(a: Map<TLShapeId, string>, b: Map<TLShapeId, string>): boolean {
@@ -248,29 +199,32 @@ export function mountPortOcclusionIndex(editor: Editor): void {
   if (occlusionIndexes.has(editor)) return
   const state = indexState(editor)
   pendingStates.delete(editor)
-  const initial = computePortOcclusionMap(editor)
+  let geometry = canvasGeometryIndex(editor)
+  const initial = computePortOcclusionMap(editor, geometry)
   if (initial.size) state.set(initial)
   let frame = 0
   const schedule = (): void => {
     if (frame) return
     frame = requestAnimationFrame(() => {
       frame = 0
-      const next = computePortOcclusionMap(editor)
+      const next = computePortOcclusionMap(editor, geometry)
       if (!mapsEqual(state.__unsafe__getWithoutCapture(), next)) {
         state.set(next)
       }
     })
   }
-  const offDoc = editor.store.listen(
-    (change) => {
-      if (changesAffectGeometry(change.changes)) schedule()
-    },
-    { scope: 'document' }
-  )
+  const syncGeometry = (): void => {
+    const next = canvasGeometryIndex(editor)
+    if (next === geometry) return
+    geometry = next
+    schedule()
+  }
+  // One subscription for document changes and active page switches.
+  const off = editor.store.listen(syncGeometry, { scope: 'all' })
   occlusionIndexes.set(editor, {
     state,
     dispose: () => {
-      offDoc()
+      off()
       if (frame) cancelAnimationFrame(frame)
     }
   })

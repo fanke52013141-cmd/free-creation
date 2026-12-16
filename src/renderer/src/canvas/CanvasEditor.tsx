@@ -3794,6 +3794,7 @@ export function CanvasEditor({
           editor={editorInstance}
           activeOnlyEdgeFlow={perfPolicy.activeOnlyEdgeFlow}
           skipEdgeHitDom={perfPolicy.skipEdgeHitDom}
+          cullOffscreenEdges={perfPolicy.cullOffscreenEdges}
         />
       )}
       {editorInstance && <AgentFlowRelationLayer editor={editorInstance} hostRef={wrapRef} />}

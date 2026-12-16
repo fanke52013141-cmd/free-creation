@@ -206,6 +206,27 @@ export function deriveFlowSteps(overview: FlowRunOverview): FlowStep[] {
   return steps
 }
 
+/** Data-only branch badges: duplicate edges to the same target are not forks. */
+export function flowBranchTargets(
+  edges?: Readonly<NonNullable<FlowRunOverview['graph']>['edges']>
+): ReadonlySet<string> {
+  const children = new Map<string, Set<string>>()
+  for (const edge of edges ?? []) {
+    if (edge.kind !== 'data') continue
+    let targets = children.get(edge.from)
+    if (!targets) {
+      targets = new Set<string>()
+      children.set(edge.from, targets)
+    }
+    targets.add(edge.to)
+  }
+  const branches = new Set<string>()
+  for (const targets of children.values()) {
+    if (targets.size > 1) for (const id of targets) branches.add(id)
+  }
+  return branches
+}
+
 export function flowProgress(steps: FlowStep[]): { done: number; total: number; percent: number } {
   // A routed-out step is not an obligation and is not a completed delivery.
   const total = steps.filter((step) => step.state !== 'skipped').length

@@ -89,6 +89,9 @@ describe('SQLite user_version migrations', () => {
     expect(schemas.at(40)).toContain('pi_servers')
     expect(schemas.at(40)).toContain('pi_grants')
     expect(schemas.at(40)).toContain('pi_tool_calls')
+    expect(schemas.at(41)).toContain('checkpoint_layout')
+    expect(schemas.at(41)).toContain('composite_run_step_outputs')
+    expect(schemas.at(41)).toContain('idx_composite_run_step_outputs_restore')
   })
 
   it('每个迁移整体包在单个事务里：迁移语句与 user_version 推进同提交', () => {

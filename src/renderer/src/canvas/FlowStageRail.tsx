@@ -10,7 +10,7 @@ import { useGatewayStore } from '../stores/gateway'
 import { toast } from '../stores/toast'
 import { runNodeManually } from '../engine/executor'
 import { ensureCanvasSaved } from './flow-asset-actions'
-import { deriveFlowSteps, deriveNow, STATE_META, type FlowStepState } from './flow-overview-model'
+import { deriveFlowSteps, deriveNow, flowBranchTargets, STATE_META, type FlowStepState } from './flow-overview-model'
 import { deriveGraph } from './graph'
 import { nodePageIndex } from './node-page-index'
 import type { NodeCardShape } from './NodeCardShape'
@@ -245,6 +245,9 @@ function FlowStageRailContent({ editor, projectId }: FlowStageRailProps): React.
     [activeOverview]
   )
 
+  const branchEdges = activeOverview?.graph?.edges
+  const branchTargets = useMemo(() => flowBranchTargets(branchEdges), [branchEdges])
+
   const attentionNodeId = useMemo(() => {
     const waiting = steps.find((s) => s.needsYou)
     if (waiting) return waiting.nodeId
@@ -380,8 +383,7 @@ function FlowStageRailContent({ editor, projectId }: FlowStageRailProps): React.
                 onDoubleClick={() => openStudio(step.nodeId)}
                 title={`${step.title}（单击聚光，双击进入工作台）`}
               >
-                {activeOverview?.graph?.edges.some(edge => edge.to === step.nodeId &&
-                  activeOverview.graph!.edges.some(peer => peer.from === edge.from && peer.to !== edge.to && peer.kind === 'data') && edge.kind === 'data') && <span>分支</span>}
+                {branchTargets.has(step.nodeId) && <span>分支</span>}
                 <span className="flow-stage-name">{step.title}</span>
                 <span className="flow-stage-role">{step.roleTag}</span>
                 <span className={`flow-stage-glyph${step.needsYou || step.state === 'running' ? ' is-pulse' : ''}`}>

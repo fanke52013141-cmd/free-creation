@@ -24,7 +24,8 @@ const nodeCardView = read('src/renderer/src/canvas/NodeCardView.tsx')
 const nodePortLayout = read('src/renderer/src/canvas/node-port-layout.ts')
 const graph = read('src/renderer/src/canvas/graph.ts')
 const inputPreview = read('src/renderer/src/canvas/ConnectedInputPreview.tsx')
-const dataEdgeLayer = read('src/renderer/src/canvas/DataEdgeLayer.tsx')
+const dataEdgeLayer = read('src/renderer/src/canvas/DataEdgeLayer.tsx') +
+  read('src/renderer/src/canvas/data-edge-projection.ts')
 const specs = read('src/renderer/src/nodes/specs/index.tsx')
 const canvasEditor = read('src/renderer/src/canvas/CanvasEditor.tsx')
 const sharedBodies = read('src/renderer/src/nodes/specs/bodies/shared.tsx')
@@ -112,7 +113,10 @@ describe('v1.3 §16.1 端口圆点统一使用节点色、类型色环与柔光'
     expect(nodePortLayout).toContain('forced.forEach((port, index) =>')
     expect(graph).toContain('export function dynamicPortIdsForShape')
     expect(nodeCardView).toContain('dynamicPortIdsForShape(shape)')
-    expect(dataEdgeLayer).toContain('dynamicPortIdsForShape(shape)[direction]')
+    expect(dataEdgeLayer).toMatch(/canvasNodePortLayout\(\s*shape,\s*direction/)
+    expect(nodePortLayout).toContain('const declaration = resolveNodeCanvasPorts(shape)')
+    expect(nodePortLayout).toContain('const forced = declaration.forced[direction]')
+    expect(nodePortLayout).toContain('createNodePortLayout(ports, connected, cardHeight, candidates, forced)')
   })
 
   it('可见圆点和透明命中区都扩大，锚点元素尺寸仍由 edge-geometry 统一', () => {
@@ -1392,7 +1396,7 @@ describe('循环扇出对称分支与只读运行快照', () => {
     expect(lanes).toContain('createLaneArrow(editor, loop, aiCardId, loop.id, index)')
     expect(lanes).toContain('createLaneArrow(editor, aiShape, genCardId, loop.id, index)')
     // 生图→预览的溯源线颜色按快照身份取，不用内核文本节点色
-    const edgeLayer = read('src/renderer/src/canvas/DataEdgeLayer.tsx')
+    const edgeLayer = read('src/renderer/src/canvas/data-edge-projection.ts')
     expect(edgeLayer).toContain('const producerSnapshot = readIterationSnapshot(producer)')
     expect(edgeLayer).toContain('? getNodeType(producerSnapshot.role)')
     // tldraw 箭头本体是隐藏载体：泳道箭头必须由 DataEdgeLayer 绘制才可见

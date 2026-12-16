@@ -351,6 +351,21 @@ describe('manual/Agent command shared executor parity', () => {
       release()
     }
   })
+  it('hashes one initial snapshot and rejects edits during the IPC lease check', async () => {
+    const f = fixture()
+    const file = f.file()
+    const read = vi.spyOn(f.editor.store, 'getStoreSnapshot')
+    f.api.checkFlowCommand.mockImplementationOnce(async () => {
+      f.target.props.config = '{"operation":"pick","path":"during-admission"}'
+      return { ok: true, data: null }
+    })
+    const pending = executeFlowCommandGrant(f.editor, 'project-a', [], f.grant, file)
+    expect(read).toHaveBeenCalledTimes(1)
+    await pending
+    expect(f.api.checkFlowCommand).toHaveBeenCalledTimes(1)
+    expect(f.spy).not.toHaveBeenCalled()
+    expect(f.target.meta.nodeRun).toMatchObject({ status: 'failed' })
+  })
   it('checks live semantic changes after queuing, before any business executor call', async () => {
     const f = fixture(),
       release = await block('project-a')

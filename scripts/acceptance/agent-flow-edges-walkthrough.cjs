@@ -168,7 +168,10 @@ async function patchWithRetry(dir, projectId, ops, label) {
         const mt = 1 - t
         const px = mt ** 3 * x0 + 3 * mt ** 2 * t * x1 + 3 * mt * t ** 2 * x2 + t ** 3 * x3
         const py = mt ** 3 * y0 + 3 * mt ** 2 * t * y1 + 3 * mt * t ** 2 * y2 + t ** 3 * y3
-        if (cards.some((c) => px > c.x + 2 && px < c.x + c.w - 2 && py > c.y + 2 && py < c.y + c.h - 2)) hits++
+        const screen = new DOMPoint(px, py).matrixTransform(el.getScreenCTM())
+        const x = screen.x - origin.left
+        const y = screen.y - origin.top
+        if (cards.some((c) => x > c.x + 2 && x < c.x + c.w - 2 && y > c.y + 2 && y < c.y + c.h - 2)) hits++
       }
       return {
         anchors: { source: el.getAttribute('data-anchor-source'), target: el.getAttribute('data-anchor-target') },

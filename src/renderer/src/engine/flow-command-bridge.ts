@@ -299,7 +299,8 @@ export async function executeFlowCommandGrant(
     await verifyProjectedGrant(grant, saved)
   }
   const expected = currentIntent(editor, saved)
-  if ((await canvasSemanticRevision(editor, saved)) !== grant.command.expectedSemanticRevision)
+  // Hash the exact string compared below; both live checks across admission remain mandatory.
+  if ((await sha256(expected)) !== grant.command.expectedSemanticRevision)
     throw new Error('FLOW_REVISION_CONFLICT')
   await runNodeManually(editor, projectId, providers, grant.command.targetNodeId as TLShapeId, {
     grant,

@@ -13,7 +13,7 @@ import {
 import { basename, join, resolve } from 'node:path'
 import { tmpdir } from 'node:os'
 import Database from 'better-sqlite3'
-import { DB_SCHEMA_VERSION } from '../src/main/store/db-migrations'
+import { DB_SCHEMA_VERSION, migrateDatabase } from '../src/main/store/db-migrations'
 import { acquireProcessLock } from '../src/main/store/process-lock'
 
 const directories: string[] = [],
@@ -431,51 +431,57 @@ describe('C4 independent process recovery contention', () => {
     ).toEqual({ value: '1' })
   }, 30000)
   it('concurrent v16 starters recheck schema inside the migration write lock', async () => {
-    const directory = await setup()
+    const directory = isolated()
+    const piTables = ['pi_grants', 'pi_servers', 'pi_skills', 'pi_tool_calls']
+    const existingPiTables = (db: Database.Database) =>
+      db
+        .prepare("SELECT name FROM sqlite_master WHERE type='table' AND name IN (?,?,?,?) ORDER BY name")
+        .pluck()
+        .all(...piTables)
     withDb(directory, (db) => {
-      // setup() creates the current schema; strip the additions from every migration
-      // after v16 so this fixture really represents the persisted v16 schema before
-      // racing starters. 新增 M17 之后的迁移时，必须同步在下面补齐它的"回退"语句，
-      // 否则重跑迁移会撞上"表已存在/列已存在"，让这个并发用例变成假失败。
-      db.exec(`DROP TABLE process_locks;
-        DROP TABLE local_agent_operations;
-        DROP TABLE secret_vault;
-        DROP TABLE key_imports;
-        DROP TABLE agent_tool_calling_validations;
-        DROP TABLE external_runs;
-        DROP TABLE director_publish_requests;
-        DROP TABLE composite_run_waits;
-        DROP TABLE composite_run_steps;
-        DROP TABLE composite_runs;
-        DROP TABLE composite_drafts;
-        DROP TABLE composite_versions;
-        DROP TABLE composite_capabilities;
-        DROP TABLE project_batch_commits;
-        DROP TABLE project_deletions;
-        ALTER TABLE flow_commands DROP COLUMN settlement_revision;
-        ALTER TABLE flow_commands DROP COLUMN ever_admitted;
-        ALTER TABLE history_snapshots DROP COLUMN graph_json;
-        ALTER TABLE flow_commands DROP COLUMN principal;
-        ALTER TABLE model_connections DROP COLUMN agent_tool_calling_revision;
-        ALTER TABLE model_definitions DROP COLUMN agent_tool_calling_revision;
-        ALTER TABLE flow_builds DROP COLUMN source;
-        ALTER TABLE flow_agent_tasks DROP COLUMN human_gate_json;`)
-      db.pragma('user_version=16')
+      db.pragma('journal_mode = WAL')
+      // Build the historical database using the real forward-only migrations.
+      // Stop before acquiring the v17 lock, after v16 was fully committed.
+      // A backwards DROP list starts omitting tables whenever a migration is added.
+      const stopBeforeV17 = new Error('fixture stopped after committing v16')
+      let stopped = false
+      try {
+        migrateDatabase({
+          exec: (sql) => {
+            if (sql === 'BEGIN IMMEDIATE' && db.pragma('user_version', { simple: true }) === 16)
+              throw stopBeforeV17
+            db.exec(sql)
+          },
+          pragma: (statement, options) => db.pragma(statement, options)
+        })
+      } catch (error) {
+        if (error !== stopBeforeV17) throw error
+        stopped = true
+      }
+      expect(stopped).toBe(true)
+      expect(db.pragma('user_version', { simple: true })).toBe(16)
+      expect(existingPiTables(db)).toEqual([])
+      db.prepare('INSERT INTO settings(key,value) VALUES (?,?)').run('migration-canary', 'from-v16')
     })
     const a = start(directory, 'migrate', 'a'),
       b = start(directory, 'migrate', 'b')
-    await Promise.all([a.wait('held'), b.wait('held')])
+    const initial = await Promise.all([a.wait('held'), b.wait('held')])
+    // Both processes have read the old version before either can attempt BEGIN IMMEDIATE.
+    expect(initial.map(({ initialVersion }) => initialVersion)).toEqual([16, 16])
     a.release()
     b.release()
-    expect((await a.wait('result')).result).toBe('success')
-    expect((await b.wait('result')).result).toBe('success')
+    const results = await Promise.all([a.wait('result'), b.wait('result')])
+    expect(results).toEqual([{ result: 'success' }, { result: 'success' }])
     await Promise.all([a.exited, b.exited])
-    expect(withDb(directory, (db) => db.pragma('user_version', { simple: true }))).toBe(
-      DB_SCHEMA_VERSION
-    )
-    expect(
-      withDb(directory, (db) => db.prepare('SELECT count(*) AS n FROM process_locks').get())
-    ).toEqual({ n: 0 })
+    expect([a.child.exitCode, b.child.exitCode]).toEqual([0, 0])
+    withDb(directory, (db) => {
+      expect(db.pragma('user_version', { simple: true })).toBe(DB_SCHEMA_VERSION)
+      expect(existingPiTables(db)).toEqual(piTables)
+      expect(db.prepare('SELECT count(*) AS n FROM process_locks').get()).toEqual({ n: 0 })
+      expect(db.prepare('SELECT value FROM settings WHERE key = ?').get('migration-canary'))
+        .toEqual({ value: 'from-v16' })
+      expect(db.pragma('quick_check', { simple: true })).toBe('ok')
+    })
   }, 30000)
   it.each([null, 0, 9007199254740991, process.pid])(
     'indeterminate or live owner %s remains occupied',

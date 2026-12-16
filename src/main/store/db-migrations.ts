@@ -8,7 +8,7 @@ export interface MigrationDatabase {
   pragma(statement: string, options?: { simple?: boolean }): unknown
 }
 
-export const DB_SCHEMA_VERSION = 41
+export const DB_SCHEMA_VERSION = 42
 
 const migrations: ReadonlyArray<(database: MigrationDatabase) => void> = [
   (database) => {
@@ -750,6 +750,23 @@ const migrations: ReadonlyArray<(database: MigrationDatabase) => void> = [
         project_id TEXT NOT NULL, call_key TEXT NOT NULL, status TEXT NOT NULL,
         created_at INTEGER NOT NULL, PRIMARY KEY (project_id, call_key)
       );
+    `)
+  },
+  // M42: new composite runs store each immutable checkpoint once. Existing runs
+  // keep the exact M34 blob and can still finish/resume in that layout.
+  (database) => {
+    database.exec(`
+      ALTER TABLE composite_runs ADD COLUMN checkpoint_layout INTEGER NOT NULL DEFAULT 1
+        CHECK (checkpoint_layout IN (1, 2));
+      CREATE TABLE composite_run_step_outputs (
+        write_order INTEGER PRIMARY KEY,
+        run_id TEXT NOT NULL REFERENCES composite_runs(id) ON DELETE CASCADE,
+        step_key TEXT NOT NULL,
+        checkpoint_json TEXT NOT NULL,
+        UNIQUE (run_id, step_key)
+      );
+      CREATE INDEX idx_composite_run_step_outputs_restore
+        ON composite_run_step_outputs(run_id, write_order);
     `)
   }
 ]

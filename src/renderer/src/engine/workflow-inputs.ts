@@ -153,6 +153,50 @@ export function missingWorkflowPorts(
   })
 }
 
+interface WorkflowInputProps {
+  text: string
+  mediaId?: string
+  mediaPath?: string
+}
+
+/** Same input-form rules; use the already compiled snapshot and only a node's supplied values. */
+export function collectWorkflowInputGaps(
+  order: readonly CanvasNode[],
+  incoming: ReadonlyMap<string, readonly CanvasEdge[]>,
+  supplied: readonly WorkflowInput[],
+  readProps: (nodeId: string) => WorkflowInputProps | undefined
+): WorkflowInputGap[] {
+  const byNode = new Map<string, WorkflowInput[]>()
+  for (const entry of supplied) {
+    const values = byNode.get(entry.nodeId) ?? []
+    values.push(entry)
+    byNode.set(entry.nodeId, values)
+  }
+  const collected: ContractInputMap = new Map()
+  const gaps: WorkflowInputGap[] = []
+  for (const node of order) {
+    const props = readProps(node.id)
+    if (!props) continue
+    const local = byNode.get(node.id) ?? []
+    const ports = missingWorkflowPorts(
+      node,
+      props.text,
+      incoming.get(node.id) ?? [],
+      collected,
+      local
+    )
+    if (node.type === 'image' && (!props.mediaId || !props.mediaPath)) {
+      const source = portsOf(node).out.find((port) => port.id === 'out-image')
+      if (source) ports.push(source)
+    }
+    for (const port of ports) {
+      if (!local.some((entry) => entry.portId === port.id))
+        gaps.push({ nodeId: node.id, title: node.title || node.type, port })
+    }
+  }
+  return gaps
+}
+
 export function workflowInputValue(
   port: PortDecl,
   input: WorkflowInput['value'],

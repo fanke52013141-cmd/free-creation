@@ -5,6 +5,7 @@ import {
   deriveNow,
   eventLabel,
   eventTone,
+  flowBranchTargets,
   flowProgress
 } from '@renderer/canvas/flow-overview-model'
 
@@ -155,5 +156,28 @@ it('shows what requires human action and retains a separate stalled step', () =>
   const noHuman = overview({ children: [], reviews: [], stalledNodeIds: ['shape:down'], state: 'failed' })
   expect(deriveNow(noHuman, deriveFlowSteps(noHuman))).toMatchObject({
     nodeId: 'shape:down', title: expect.stringContaining('流程停滞'), action: 'locate'
+  })
+})
+
+describe('stage rail branch badges', () => {
+  it('matches the prior data-edge predicate for duplicate, control-only and compound branches', () => {
+    const edges = [
+      { from: 'a', to: 'b', kind: 'data' },
+      { from: 'a', to: 'b', kind: 'data' },
+      { from: 'a', to: 'c', kind: 'control' },
+      { from: 'x', to: 'c', kind: 'data' },
+      { from: 'x', to: 'x', kind: 'data' },
+      { from: 'y', to: 'y', kind: 'data' },
+      { from: 'y', to: 'x', kind: 'data' }
+    ]
+    const targets = flowBranchTargets(edges)
+    for (const id of ['a', 'b', 'c', 'x', 'y', 'z']) {
+      const legacy = edges.some((edge) =>
+        edge.to === id && edge.kind === 'data' &&
+        edges.some((peer) => peer.from === edge.from && peer.to !== edge.to && peer.kind === 'data')
+      )
+      expect(targets.has(id), id).toBe(legacy)
+    }
+    expect(flowBranchTargets()).toEqual(new Set())
   })
 })

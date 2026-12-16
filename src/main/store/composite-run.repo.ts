@@ -90,6 +90,31 @@ interface RunRow {
   created_at: number
 }
 
+// Do not materialize step_outputs on record or list reads. Legacy checkpoints
+// can exceed the size of all other columns combined by several orders of magnitude.
+const RUN_FIELDS = `id, project_id, capability_id, capability_version, content_hash,
+  instance_node_id, parent_run_id, status, started_at, finished_at, error_code, error_message,
+  failure_phase, failure_node_id, failure_port_id, failure_public_port_id, output_summary,
+  output_values, input_values, retry_of, manual_submission, created_at`
+
+const OWNER_FIELDS = 'id, project_id AS projectId, parent_run_id AS parentRunId, instance_node_id AS instanceNodeId'
+type RunOwner = Pick<CompositeRunRecord, 'id' | 'projectId' | 'parentRunId' | 'instanceNodeId'>
+
+function readRunOwner(id: string, db: ReturnType<typeof getDb>): RunOwner | undefined {
+  return db.prepare(`SELECT ${OWNER_FIELDS} FROM composite_runs WHERE id = ?`).get(id) as
+    RunOwner | undefined
+}
+
+type CheckpointLayout = 1 | 2
+type CheckpointLayoutRow = { checkpoint_layout: CheckpointLayout }
+type CompositeCheckpoint = {
+  nodeResult: string | null
+  nodeExtra?: string
+  humanTask?: string
+  nodeRun: unknown
+}
+type StepCheckpointRow = { step_key: string; checkpoint_json: string }
+
 interface StepRow {
   run_id: string
   step_key: string
@@ -191,12 +216,16 @@ interface CompositeRunStart {
 
 function insertCompositeRun(input: CompositeRunStart, status: 'accepted' | 'running'): void {
   const now = Date.now()
+  // The rollback switch only affects new runs. In-flight and resumed work keep their layout.
+  const layout: CheckpointLayout =
+    process.env.CANVAS_COMPOSITE_CHECKPOINT_LAYOUT === 'legacy' ? 1 : 2
   getDb()
     .prepare(
       `INSERT INTO composite_runs
        (id, project_id, capability_id, capability_version, content_hash,
-        instance_node_id, parent_run_id, retry_of, input_values, status, started_at, created_at, attempt_id)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        instance_node_id, parent_run_id, retry_of, input_values, status, started_at, created_at,
+        attempt_id, checkpoint_layout)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     )
     .run(
       input.id,
@@ -211,7 +240,8 @@ function insertCompositeRun(input: CompositeRunStart, status: 'accepted' | 'runn
       status,
       now,
       now,
-      input.attemptId ?? null
+      input.attemptId ?? null,
+      layout
     )
 }
 
@@ -301,7 +331,7 @@ export function createCompositeRun(input: CompositeRunStart): CompositeRunRecord
     )
     // GUI 直接登记；重复认领同一 ID、版本/归属不一致都会触发主键冲突，绝不接管。
     if (!claimed.changes) insertCompositeRun(input, 'running')
-    const row = db.prepare('SELECT * FROM composite_runs WHERE id = ?').get(input.id) as RunRow
+    const row = db.prepare(`SELECT ${RUN_FIELDS} FROM composite_runs WHERE id = ?`).get(input.id) as RunRow
     return rowToRun(row)
   }).immediate()
 }
@@ -539,7 +569,7 @@ export function finishCompositeRun(input: CompositeAttempt & {
 export function waitCompositeRun(input: CompositeAttempt & { stepKey: string }): boolean {
   const db = getDb()
   return db.transaction(() => {
-    const run = getCompositeRun(input.runId)?.run
+    const run = readRunOwner(input.runId, db)
     if (!run || compositeCommandOwnerStopped(run, db)) return false
     return db.prepare(
         `UPDATE composite_runs SET status = 'waiting-input'
@@ -551,53 +581,109 @@ export function waitCompositeRun(input: CompositeAttempt & { stepKey: string }):
   }).immediate()
 }
 
+type CompositeDatabase = ReturnType<typeof getDb>
+
+function parseCheckpointJson<T>(value: string): T {
+  try {
+    return JSON.parse(value) as T
+  } catch {
+    // JSON.parse errors can include private output content; preserve a safe failure.
+    throw new Error('COMPOSITE_CHECKPOINT_INVALID')
+  }
+}
+
+function legacyCheckpoints(runId: string, db: CompositeDatabase): Record<string, CompositeCheckpoint> {
+  const row = db.prepare('SELECT step_outputs FROM composite_runs WHERE id = ?').get(runId) as
+    { step_outputs: string | null } | undefined
+  return row?.step_outputs ? parseCheckpointJson<Record<string, CompositeCheckpoint>>(row.step_outputs) : {}
+}
+
+function checkpoint(
+  runId: string,
+  stepKey: string,
+  layout: CheckpointLayout,
+  db: CompositeDatabase
+): CompositeCheckpoint | null {
+  if (layout === 2) {
+    const row = db.prepare(`
+      SELECT checkpoint_json FROM composite_run_step_outputs WHERE run_id = ? AND step_key = ?
+    `).get(runId, stepKey) as Pick<StepCheckpointRow, 'checkpoint_json'> | undefined
+    return row ? parseCheckpointJson<CompositeCheckpoint>(row.checkpoint_json) : null
+  }
+  const map = legacyCheckpoints(runId, db)
+  return Object.hasOwn(map, stepKey) ? map[stepKey] : null
+}
+
 /** AF-07：持久化已完成内部节点的运行结果（续跑回放，跳过重跑）。只存节点结果，不存媒体路径。 */
-export function recordCompositeStepOutput(input: CompositeAttempt & {
+export function recordCompositeStepOutput(input: CompositeAttempt & CompositeCheckpoint & {
   nodeId: string
-  nodeResult: string | null
-  nodeExtra?: string
-  humanTask?: string
-  nodeRun: unknown
 }): boolean {
   const db = getDb()
   return db.transaction(() => {
-    if (!ownsCompositeRun(input)) return false
+    const run = db.prepare(`
+      SELECT checkpoint_layout FROM composite_runs WHERE id = ? AND status = 'running' AND attempt_id IS ?
+    `).get(input.runId, input.attemptId ?? null) as CheckpointLayoutRow | undefined
+    if (!run) return false
     if (input.attemptId && !db.prepare(
       "SELECT 1 FROM composite_run_steps WHERE run_id = ? AND step_key = ? AND status = 'running'"
     ).get(input.runId, input.nodeId)) return false
-    const previous = getCompositeStepOutputs(input.runId, db)
-    if (Object.hasOwn(previous, input.nodeId)) return false
-    const value = {
+    const value: CompositeCheckpoint = {
       nodeResult: input.nodeResult,
       nodeExtra: input.nodeExtra,
       humanTask: input.humanTask,
       nodeRun: input.nodeRun
     }
+    if (run.checkpoint_layout === 2) {
+      const duplicate = db.prepare(
+        'SELECT 1 FROM composite_run_step_outputs WHERE run_id = ? AND step_key = ?'
+      ).get(input.runId, input.nodeId)
+      if (duplicate) return false
+      // Acknowledgement, admission guard and uniqueness hold under the same write transaction.
+      // Lost responses may be reconciled, but must never rewrite this checkpoint.
+      return db.prepare(`
+        INSERT INTO composite_run_step_outputs (run_id, step_key, checkpoint_json)
+        VALUES (?, ?, ?)
+        ON CONFLICT(run_id, step_key) DO NOTHING
+      `).run(input.runId, input.nodeId, JSON.stringify(value)).changes === 1
+    }
+    const previous = legacyCheckpoints(input.runId, db)
+    if (Object.hasOwn(previous, input.nodeId)) return false
     return db.prepare('UPDATE composite_runs SET step_outputs = ? WHERE id = ?')
       .run(JSON.stringify({ ...previous, [input.nodeId]: value }), input.runId).changes === 1
   }).immediate()
 }
 
-/** AF-07：读取已完成节点的运行结果回放表。 */
+/** AF-07：读取已完成内部节点的运行结果。按原提交顺序重建旧 DTO。 */
 export function getCompositeStepOutputs(
   runId: string,
   db = getDb()
-): Record<string, { nodeResult: string | null; nodeExtra?: string; humanTask?: string; nodeRun: unknown }> {
-  const row = db.prepare('SELECT step_outputs FROM composite_runs WHERE id = ?').get(runId) as
-    { step_outputs: string | null } | undefined
-  return row?.step_outputs
-    ? (JSON.parse(row.step_outputs) as Record<
-        string,
-        { nodeResult: string | null; nodeExtra?: string; humanTask?: string; nodeRun: unknown }
-      >)
-    : {}
+): Record<string, CompositeCheckpoint> {
+  // Include classification and materialization in one SQLite read snapshot.
+  return db.transaction(() => {
+    const run = db.prepare('SELECT checkpoint_layout FROM composite_runs WHERE id = ?')
+      .get(runId) as CheckpointLayoutRow | undefined
+    if (!run) return {}
+    if (run.checkpoint_layout === 1) return legacyCheckpoints(runId, db)
+    const rows = db.prepare(`
+      SELECT step_key, checkpoint_json FROM composite_run_step_outputs WHERE run_id = ? ORDER BY write_order
+    `).raw().all(runId) as Array<[stepKey: string, serialized: string]>
+    const result: Record<string, CompositeCheckpoint> = {}
+    for (const [key, serialized] of rows) {
+      const value = parseCheckpointJson<CompositeCheckpoint>(serialized)
+      // Match Object.fromEntries for any persisted step key, without a second array of entries.
+      if (key === '__proto__') {
+        Object.defineProperty(result, key, { value, enumerable: true, writable: true, configurable: true })
+      } else result[key] = value
+    }
+    return result
+  })()
 }
 
 export function getCompositeRun(runId: string): {
   run: CompositeRunRecord
   steps: CompositeRunStepRecord[]
 } | null {
-  const row = getDb().prepare('SELECT * FROM composite_runs WHERE id = ?').get(runId) as
+  const row = getDb().prepare(`SELECT ${RUN_FIELDS} FROM composite_runs WHERE id = ?`).get(runId) as
     RunRow | undefined
   if (!row) return null
   const steps = getDb()
@@ -643,20 +729,21 @@ export function projectCompositeWaitingFor(run: CompositeRunRecord): CompositeWa
 export function readCompositeReceipt(input: CompositeRunReceiptQuery): CompositeRunReceiptRead | null {
   const db = getDb()
   return db.transaction(() => {
-    const row = db.prepare("SELECT * FROM composite_runs WHERE id=? AND attempt_id=?")
-      .get(input.runId, input.attemptId) as RunRow | undefined
+    const row = db.prepare(`
+      SELECT id, status, output_values, error_code, checkpoint_layout FROM composite_runs WHERE id=? AND attempt_id=?
+    `).get(input.runId, input.attemptId) as
+      | (Pick<RunRow, 'id' | 'status' | 'output_values' | 'error_code'> & CheckpointLayoutRow)
+      | undefined
     if (!row) return null
     const step = input.stepKey ? db.prepare(
       'SELECT * FROM composite_run_steps WHERE run_id=? AND step_key=?'
     ).get(input.runId, input.stepKey) as StepRow | undefined : undefined
-    const checkpoints = input.stepKey ? getCompositeStepOutputs(input.runId, db) : null
-    const checkpoint = input.stepKey && checkpoints && Object.hasOwn(checkpoints, input.stepKey)
-      ? checkpoints[input.stepKey] : null
+    const saved = input.stepKey ? checkpoint(input.runId, input.stepKey, row.checkpoint_layout, db) : null
     const wait = row.status === 'waiting-input' ? getLatestCompositeRunWait(input.runId) : null
     return {
       run: { id: row.id, status: row.status, outputValues: parseOutputValues(row.output_values), errorCode: row.error_code },
       step: step ? { status: step.status, nodeType: step.node_type } : null,
-      checkpoint,
+      checkpoint: saved,
       wait: wait ? { stepKey: wait.stepKey, revision: wait.revision, state: wait.state } : null
     }
   })()
@@ -664,7 +751,7 @@ export function readCompositeReceipt(input: CompositeRunReceiptQuery): Composite
 
 export function listCompositeRuns(projectId: string, limit = 20): CompositeRunRecord[] {
   const rows = getDb()
-    .prepare('SELECT * FROM composite_runs WHERE project_id = ? ORDER BY started_at DESC LIMIT ?')
+    .prepare(`SELECT ${RUN_FIELDS} FROM composite_runs WHERE project_id = ? ORDER BY started_at DESC LIMIT ?`)
     .all(projectId, Math.max(1, Math.min(100, limit))) as RunRow[]
   return rows.map(rowToRun)
 }
@@ -684,7 +771,7 @@ export function beginCompositeResume(input: Pick<
 >): boolean {
   const db = getDb()
   return db.transaction(() => {
-    const run = getCompositeRun(input.id)?.run
+    const run = readRunOwner(input.id, db)
     if (!run || compositeCommandOwnerStopped(run, db)) return false
     return db.prepare(`
     UPDATE composite_runs SET status = 'running', attempt_id = ?, finished_at = NULL,
@@ -714,9 +801,9 @@ export function settleInterruptedCompositeRuns(): number {
   return db.transaction(() => {
     // Reconcile orphaned waits left by older builds, without reopening a revoked gate.
     const waiting = db.prepare(
-      "SELECT * FROM composite_runs WHERE status='waiting-input' AND parent_run_id IS NOT NULL"
-    ).all() as RunRow[]
-    for (const run of waiting.map(rowToRun)) {
+      `SELECT ${OWNER_FIELDS} FROM composite_runs WHERE status='waiting-input' AND parent_run_id IS NOT NULL`
+    ).all() as RunOwner[]
+    for (const run of waiting) {
       if (compositeCommandOwnerStopped(run, db)) cancelWaitingCompositeRun(run.id, run.projectId, db)
     }
     return db.prepare(

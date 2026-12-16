@@ -28,7 +28,7 @@ import type { DiagnosticsEventInput } from '../src/shared/observability'
 import { FlowReviewHost } from '../src/main/agent-flow/review-host'
 import { FlowReviewStore } from '../src/main/agent-flow/review-store'
 import { projectSemanticRevision } from '../src/main/agent-flow/command-intent'
-import { CoordinatorReviews } from '../src/main/agent-flow/coordinator-reviews'
+import { CoordinatorReviews, coordinationScopePayload } from '../src/main/agent-flow/coordinator-reviews'
 import { FlowGraphSchema } from '../src/shared/agent-flow/flow-graph'
 import { flowTargetPorts } from '../src/shared/agent-flow/video-adapter'
 import { compileFlowGraph } from '../src/shared/agent-flow/flow-graph-compiler'
@@ -496,6 +496,32 @@ function fixture(
 }
 
 describe('C3.3 coordinator sequential handoff', () => {
+  it('preserves scope order, external incoming edges and live manual overrides', () => {
+    const { file } = fixture()
+    const ids = ['second', 'first', 'second']
+    const definition = { text: 'revised', content: { kind: 'text', text: 'revised' } }
+    const review = {
+      state: 'manual-wait' as const,
+      responsibleNodeId: 'first',
+      nodeId: 'review',
+      requestId: 'wait',
+      round: 1,
+      manualDefinition: definition
+    }
+    const scope = coordinationScopePayload(file, ids, [review]) as {
+      nodes: Array<{ id: string }>
+      edges: unknown[]
+    }
+    expect(scope.nodes.map((node) => node.id)).toEqual(['first', 'second'])
+    expect(scope.nodes[0]).toMatchObject(definition)
+    expect(scope.edges).toEqual([file.edges[0], file.edges[2]].map(({ from, to }) => ({ from, to })))
+    ids.splice(0, ids.length, 'second')
+    expect(coordinationScopePayload(file, ids)).toEqual({
+      nodes: [scope.nodes[1]],
+      edges: [scope.edges[1]]
+    })
+    expect(coordinationScopePayload(file, [])).toEqual({ nodes: [], edges: [] })
+  })
   it('does not advance a restored projection after a concurrent stop', async () => {
     let entered!: () => void, release!: () => void
     const ready = new Promise<void>((done) => {

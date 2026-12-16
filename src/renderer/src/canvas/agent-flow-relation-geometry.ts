@@ -1,3 +1,5 @@
+import { CanvasSpatialIndex, type CanvasBounds } from './canvas-spatial-index'
+
 /**
  * 控制关系（Agent 授权/审核门禁/返工）只读连线的几何计算。
  *
@@ -44,6 +46,66 @@ export interface RelationLabelBox {
 const LABEL_DEFAULT: RelationLabelBox = { width: 72, height: 22 }
 const OBSTACLE_PADDING = 2
 const LABEL_PADDING = 5
+// With the shared 512px cells, a larger hull can enumerate > 25 cells and
+// thousands of dense candidates. Long curves query the same 23 sample points.
+const SHORT_HULL_SPAN = 1536
+
+interface Point {
+  x: number
+  y: number
+}
+
+export interface RelationObstacleIndex {
+  /** An index belongs to one immutable frame of obstacle rectangles. */
+  readonly rects: RelationRect[]
+  readonly minY: number
+  readonly usable: boolean
+  query(bounds: CanvasBounds): readonly RelationRect[]
+}
+
+/** Broad phase only; the exact predicates and candidate ordering remain below. */
+export function createRelationObstacleIndex(rects: RelationRect[]): RelationObstacleIndex {
+  let minY = Infinity
+  const grid = new CanvasSpatialIndex<RelationRect>()
+  let canUseGrid = true
+  for (const [index, rect] of rects.entries()) {
+    const maxX = rectRight(rect)
+    const maxY = rectBottom(rect)
+    minY = Math.min(minY, rect.y)
+    if (rect.w < 0 || rect.h < 0 || ![rect.x, rect.y, maxX, maxY].every(Number.isFinite)) {
+      canUseGrid = false
+      continue
+    }
+    grid.set(String(index), { minX: rect.x, minY: rect.y, maxX, maxY }, rect)
+  }
+  return {
+    rects,
+    minY,
+    usable: canUseGrid,
+    query: (bounds) => (canUseGrid ? grid.query(bounds) : rects)
+  }
+}
+
+/** A cubic lies in the convex hull of these four points. Epsilon also allows
+ * for the fixed sampled predicate's arithmetic at boundaries of huge coordinates. */
+function paddedHull(points: readonly Point[], padding: number): CanvasBounds {
+  let minX = Infinity
+  let minY = Infinity
+  let maxX = -Infinity
+  let maxY = -Infinity
+  for (const point of points) {
+    minX = Math.min(minX, point.x)
+    minY = Math.min(minY, point.y)
+    maxX = Math.max(maxX, point.x)
+    maxY = Math.max(maxY, point.y)
+  }
+  const epsilon =
+    Number.EPSILON *
+    32 *
+    Math.max(1, Math.abs(minX), Math.abs(minY), Math.abs(maxX), Math.abs(maxY))
+  const margin = padding + epsilon
+  return { minX: minX - margin, minY: minY - margin, maxX: maxX + margin, maxY: maxY + margin }
+}
 
 function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value))
@@ -168,14 +230,22 @@ function curveHitsAny(
   control1: { x: number; y: number },
   control2: { x: number; y: number },
   end: { x: number; y: number },
-  obstacles: RelationRect[]
+  obstacles: readonly RelationRect[],
+  source: RelationRect,
+  target: RelationRect,
+  sampleIndex?: RelationObstacleIndex
 ): boolean {
-  if (!obstacles.length) return false
+  if (!obstacles.length && !sampleIndex) return false
   for (let index = 1; index < 24; index += 1) {
     const point = cubicPoint(start, control1, control2, end, index / 24)
+    const candidates = sampleIndex
+      ? sampleIndex.query(paddedHull([point], OBSTACLE_PADDING))
+      : obstacles
     if (
-      obstacles.some(
+      candidates.some(
         (rect) =>
+          rect !== source &&
+          rect !== target &&
           point.x >= rect.x - OBSTACLE_PADDING &&
           point.x <= rectRight(rect) + OBSTACLE_PADDING &&
           point.y >= rect.y - OBSTACLE_PADDING &&
@@ -256,7 +326,8 @@ function chooseAnchors(
   source: RelationRect,
   target: RelationRect,
   obstacles: RelationRect[],
-  preferBottom = false
+  preferBottom = false,
+  obstacleIndex?: RelationObstacleIndex
 ): { source: RelationAnchor; target: RelationAnchor } {
   const sourceCenter = center(source)
   const targetCenter = center(target)
@@ -299,14 +370,45 @@ function chooseAnchors(
     const sourceAnchor = anchorOn(source, sourceSide, targetCenter)
     for (const targetSide of sides) {
       const targetAnchor = anchorOn(target, targetSide, sourceCenter)
-      const directHit = obstacles.some((rect) =>
-        segmentIntersectsRect(sourceAnchor, targetAnchor, rect, OBSTACLE_PADDING)
-      )
       const distance = Math.hypot(targetAnchor.x - sourceAnchor.x, targetAnchor.y - sourceAnchor.y)
       const curve = buildCurve(sourceAnchor, targetAnchor, distance)
-      const curveHit = obstacles.length
-        ? curveHitsAny(sourceAnchor, curve.control1, curve.control2, targetAnchor, obstacles)
-        : false
+      // Short hull: one conservative query covers both penalties. Long hull:
+      // do not enumerate all grid buckets between distant cards. Retain the
+      // early-exit exact segment test, and broad-phase just the actual curve samples.
+      const hull = obstacleIndex
+        ? paddedHull([sourceAnchor, curve.control1, curve.control2, targetAnchor], OBSTACLE_PADDING)
+        : undefined
+      const shortHull =
+        hull && hull.maxX - hull.minX <= SHORT_HULL_SPAN && hull.maxY - hull.minY <= SHORT_HULL_SPAN
+      const candidates =
+        obstacleIndex && hull && shortHull
+          ? obstacleIndex.query(hull)
+          : (obstacleIndex?.rects ?? obstacles)
+      const segment =
+        obstacleIndex && !shortHull
+          ? paddedHull([sourceAnchor, targetAnchor], OBSTACLE_PADDING)
+          : undefined
+      const directHit = candidates.some(
+        (rect) =>
+          rect !== source &&
+          rect !== target &&
+          (!segment ||
+            (rect.x <= segment.maxX &&
+              rectRight(rect) >= segment.minX &&
+              rect.y <= segment.maxY &&
+              rectBottom(rect) >= segment.minY)) &&
+          segmentIntersectsRect(sourceAnchor, targetAnchor, rect, OBSTACLE_PADDING)
+      )
+      const curveHit = curveHitsAny(
+        sourceAnchor,
+        curve.control1,
+        curve.control2,
+        targetAnchor,
+        candidates,
+        source,
+        target,
+        shortHull ? undefined : obstacleIndex
+      )
       const score =
         sidePairScore(sourceSide, targetSide, sourceAnchor, targetAnchor, delta) +
         (curveHit ? 260 : 0) +
@@ -339,7 +441,8 @@ function placeLabel(
   control1: { x: number; y: number },
   control2: { x: number; y: number },
   obstacles: RelationRect[],
-  label: RelationLabelBox
+  label: RelationLabelBox,
+  obstacleIndex?: RelationObstacleIndex
 ): { x: number; y: number } {
   const candidateT = [0.5, 0.42, 0.58, 0.34, 0.66, 0.26, 0.74]
   const offsets = [0, -18, 18, -30, 30]
@@ -348,12 +451,27 @@ function placeLabel(
     for (const offset of offsets) {
       const x = point.x
       const y = point.y + offset
-      if (!obstacles.some((rect) => boxOverlapsRect(x, y, label, rect, LABEL_PADDING)))
+      const candidates =
+        obstacleIndex && label.width >= 0 && label.height >= 0
+          ? obstacleIndex.query(
+              paddedHull(
+                [
+                  { x: x - label.width / 2, y: y - label.height / 2 },
+                  { x: x + label.width / 2, y: y + label.height / 2 }
+                ],
+                LABEL_PADDING
+              )
+            )
+          : obstacles
+      if (!candidates.some((rect) => boxOverlapsRect(x, y, label, rect, LABEL_PADDING)))
         return { x, y }
     }
   }
   const point = cubicPoint(source, control1, control2, target, 0.5)
-  const top = Math.min(...obstacles.map((rect) => rect.y), point.y)
+  // The label fallback still considers the entire plane, even a distant card.
+  const minY =
+    obstacleIndex?.minY ?? obstacles.reduce((min, rect) => Math.min(min, rect.y), Infinity)
+  const top = Math.min(minY, point.y)
   return { x: point.x, y: top - label.height / 2 - 6 }
 }
 
@@ -368,10 +486,12 @@ export function buildControlRelationGeometry(
   target: RelationRect,
   obstacles: RelationRect[] = [source, target],
   label: RelationLabelBox = LABEL_DEFAULT,
-  opts?: { preferBottom?: boolean }
+  opts?: { preferBottom?: boolean; obstacleIndex?: RelationObstacleIndex }
 ): RelationGeometry {
-  const others = obstacles.filter((rect) => rect !== source && rect !== target)
-  const anchors = chooseAnchors(source, target, others, opts?.preferBottom)
+  const index = opts?.obstacleIndex
+  const obstacleIndex = index?.usable && index.rects === obstacles ? index : undefined
+  const others = obstacleIndex ? [] : obstacles.filter((rect) => rect !== source && rect !== target)
+  const anchors = chooseAnchors(source, target, others, opts?.preferBottom, obstacleIndex)
   const distance = Math.hypot(
     anchors.target.x - anchors.source.x,
     anchors.target.y - anchors.source.y
@@ -383,7 +503,8 @@ export function buildControlRelationGeometry(
     curve.control1,
     curve.control2,
     obstacles,
-    label
+    label,
+    obstacleIndex
   )
   return {
     path: curve.path,

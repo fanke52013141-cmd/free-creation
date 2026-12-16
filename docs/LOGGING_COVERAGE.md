@@ -17,6 +17,11 @@
 单用户环境的复跑必须使用独立数据根与合成凭据；真实模型、授权设备、安装包、原生 IPC 等未跑场景另记，不用静态门禁或历史成功替代。压缩包、事件文本及允许字段也须在分享前实际检查。以下各条属于具体批次的验证记录。
 
 
+## 隔离节点流的运行时拓扑与输入预检
+
+- GUI、CLI、MCP 保持共用 v2 隔离执行、`workflow.*`、`node.*`、`composite.run.*` 与原有单步台账。仅复用同一私有编辑器、项目、运行内的静态拓扑；目标字段、上游投影、固定资产版本、执行代、开始/结束和检查点回执仍逐步核对。动态端口、迭代、嵌套组合、历史版本回用原路径。未改变外部协议、权限、费用、恢复或持久化顺序，不新增正文日志。
+- [隔离快照](../test/isolated-composite-topology.test.ts)、[真实 tldraw 扇入与回放](../test/node-flow-e2e-composition.test.ts)、[派发及失败](../test/composite-dispatch-regression.test.ts)、[诊断](../test/composite-diagnostics.test.ts)验证公共路径；桌面转运和模型替身不等于原生进程 IPC 或付费服务验证。
+
 ## 2026-12-15：视频恢复入库的 SQLite 写锁竞争（CI #527）
 
 - `video-materialization.commit` 在指纹验证和文件提升之后，用短 `BEGIN IMMEDIATE` 事务重新核对锁归属、停止意图、任务回执及媒体身份，再提交媒体和任务回执。避免先读再争写锁；不把下载、哈希、文件改名或网络请求放进事务，不改变数据库超时，也不重发生成。
@@ -42,6 +47,10 @@
 
 - GUI、CLI 和 MCP 的拆分模式复用 `unpackAndArchiveComposite`。操作记录 `composite.unpack.started/completed/failed`，通过同一 trace/span 关联预检与提交。成功仅在项目文件保存和库归档提交后发出，失败携带稳定阶段和原因码；不记录项目内容、节点配置、正文和素材路径。
 - 隔离文件与 SQLite 测试覆盖两个项目的版本映射、接线与快照重开，以及版本冲突和第二个项目写入失败时的回滚。真实 Electron 定向走查 `node scripts/acceptance/nf-user-walkthrough.cjs --unpack-only` 通过，GUI 确认后用 CLI 重新读取活动和未打开的两个项目，核对节点及连线，随后从 CLI 与 MCP 分别直接调用拆分，并重新读取磁盘核对结果。进程中断和安装包实测仍待覆盖。
+
+## Agent Flow 单次语义核验（画布性能）
+
+协调范围仅在当前调用内索引成员，保留原节点顺序、连线顺序及人工等待覆盖。渲染器只对同一同步段的意图串做一次初始哈希，排队后、命令授权 IPC 返回后仍分别重读实时画布。沿用既有命令账本与错误码，不改变 IPC、授权、持久化或日志字段，不缓存跨请求内容。见[范围测试](../test/agent-flow-coordinator.test.ts)、[授权期间修改测试](../test/agent-flow-command-executor.test.ts)。
 
 ## 2026-12-03：画布折叠组合与资产标题
 
@@ -1538,3 +1547,8 @@ GUI 节点流面板条目卡片移除「运行」按钮（运行走画布既有�
 - Pi Agent 双节点运行共用原有 `gateway.chat.*` 和公共节点运行诊断；实际请求 UTF-8 字节、预算拒绝、工具调用次数及模型结束状态在既有注册白名单内。UI 工具状态只显示安全名称和状态；正文、工具参数/响应、引用与凭据不落诊断。严格 JSON 不合格不交付，受控专业 Flow 仍走既有固定合同。证据见 `test/pi-node-runtime.test.ts`、`test/pi-independent-transport.test.ts`；回环模拟模型不代表供应商服务质量。
 
 - 上传前加严聊天失败诊断：仅固定白名单业务错误码、数值 HTTP 状态与允许的错误类型进入遥测，不再向诊断发射器传入用户消息、供应商自由字段或 cause；既有 UI 错误反馈和请求预算统计保留。合成错误回显、429 分类与敏感标记零泄漏见 test/observability/gateway-chain.test.ts。
+
+### 节点流 M42 步骤检查点
+
+- 复用既有 `composite.run.*` 与 `agent.access.*` 的操作阶段、执行代和固定错误回执；未增加 IPC、出网或公开数据字段。新建/占位运行默认按步骤分行写入，历史运行沿用原格式；列表、详情与归属核验不搬运检查点正文。SQLite 分行写入发生在原汇报事务中，失败不返回写入成功。损坏 JSON 不回显检查点正文，只返回稳定错误；响应丢失后的单步骤查询仍核对原运行/执行代。
+- `test/composite-checkpoint-layout.test.ts` 覆盖真实数据库升级、失败迁移回滚、不覆写已提交结果、恢复/错执行代、点查隔离、隐私错误和项目删除；只用合成数据，不产生供应商请求。
