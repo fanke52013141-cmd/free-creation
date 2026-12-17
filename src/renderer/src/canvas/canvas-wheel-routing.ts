@@ -125,7 +125,11 @@ export function routeCanvasWheel(event: WheelEvent, editor: Editor): void {
   }
 
   const { x, y } = wheelPixels(event, editor.getContainer().clientHeight)
-  const targets = selectedScrollTargets(editor, targetElement)
+  const result = targetElement.closest<HTMLElement>('.agent-flow-output[data-node-selectable-text]')
+  const resultBody = result?.closest<HTMLElement>('.node-standard-scroll')
+  // A visible Flow result under the pointer does not require selecting its card first.
+  const directTargets = result && resultBody ? scrollTargets(resultBody, targetElement) : []
+  const targets = directTargets.length ? directTargets : selectedScrollTargets(editor, targetElement)
   if (targets.length > 0) {
     // A scrollable selected node owns the gesture even at its top or bottom edge.
     // Move remaining distance through its scrollable ancestors, never to the canvas.

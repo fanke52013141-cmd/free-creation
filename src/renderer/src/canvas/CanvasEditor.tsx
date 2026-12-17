@@ -30,6 +30,7 @@ import { CarrierArrowUtil } from './CarrierArrowUtil'
 import { BackdropShapeUtil } from './BackdropShape'
 import { syncBackdropLayouts } from './backdrop-layout'
 import { repairTldrawSnapshot } from './tldrawSnapshotRepair'
+import { migrateLegacyFlowTestInputs } from './flow-test-input-drafts'
 import { enterNodeGroup, navigateNodeGroup } from './node-menu-keyboard'
 import { NodeCreateMenu } from './NodeCreateMenu'
 import { copyNodes, duplicateNodes, pasteNodes, type NodeClipboard } from './node-clipboard'
@@ -135,6 +136,7 @@ import { PALETTE_CATEGORY_META, nodesForPaletteCategory } from './palette-catego
 import type { PaletteCategoryId } from '@shared/palette-preferences'
 import { DEFAULT_PALETTE_CATEGORY_ORDER } from '@shared/palette-menu-order'
 import { routeCanvasWheel } from './canvas-wheel-routing'
+import { revealInspectedFlowActions } from './reveal-node-growth'
 import { findPortNearPagePoint } from './edge-hit-math'
 import { disposeNodePageIndex, nodePageIndex } from './node-page-index'
 import { disposeNodeRunDurationIndex } from './node-run-duration-index'
@@ -580,6 +582,26 @@ export function CanvasEditor({
     return () => document.removeEventListener('pointerdown', dismiss, true)
   }, [panelTab, nodePanelKind])
   const nodePanelShapeId = useNodePanelStore((s) => s.shapeId)
+  useEffect(() => {
+    const host = wrapRef.current
+    if (!editorInstance || !host || panelTab || nodePanelKind !== 'contract' || !nodePanelShapeId) return
+    let frame = 0
+    const reveal = (): void => {
+      cancelAnimationFrame(frame)
+      frame = requestAnimationFrame(() => {
+        frame = requestAnimationFrame(() => revealInspectedFlowActions(editorInstance, host, nodePanelShapeId))
+      })
+    }
+    // This only follows real layout changes; a deliberate canvas pan remains untouched.
+    const observer = new ResizeObserver(reveal)
+    observer.observe(host)
+    reveal()
+    return () => {
+      observer.disconnect()
+      cancelAnimationFrame(frame)
+    }
+  }, [editorInstance, panelTab, nodePanelKind, nodePanelShapeId])
+
   // 对话节点的悬浮对话窗：非模态，不占用右侧区域，也不与下列详情面板互斥。
   const chatFloatingShapeId = useChatFloatingStore((s) => s.shapeId)
   // 右侧区域是单例：节点详情请求（info 图标、卡片配置按钮、预演台入口、选中对话节点）
@@ -1243,6 +1265,7 @@ export function CanvasEditor({
       restoreFailedRef.current = false
       setSavePaused(false)
       useSaveCoordinator.getState().reset(version)
+      migrateLegacyFlowTestInputs(editor, project.id)
       if (wasInitialFailure) {
         migrateLegacyImageGenNodes(editor)
         migrateRetiredNodes(editor)
@@ -2633,6 +2656,8 @@ export function CanvasEditor({
     }
     const onDblClickCapture = (event: MouseEvent): void => {
       if (!event.isTrusted) return
+      // This is a canvas pointer-capture bridge, not a handler for the overlaid stage controls.
+      if (event.target instanceof Element && event.target.closest('.flow-stage-pill')) return
       onNodeDoubleClick(event)
       event.preventDefault()
       event.stopPropagation()
@@ -3352,6 +3377,7 @@ export function CanvasEditor({
     saveSession.current.ready = !restoreFailedRef.current
     saveSession.current.baseline = saveSession.current.ready ? editor.store.getStoreSnapshot('document') : undefined
     saveSession.current.needsInitialization = !initialSnapshot
+    if (saveSession.current.ready) migrateLegacyFlowTestInputs(editor, project.id)
     // 补建挂载前排队的节点：用户在画布初始化完成前的点击不丢失
     const queued = pendingCreationRef.current.splice(0)
     if (queued.length > 0) {
@@ -3798,7 +3824,7 @@ export function CanvasEditor({
         />
       )}
       {editorInstance && <AgentFlowRelationLayer editor={editorInstance} hostRef={wrapRef} />}
-      {editorInstance && <FlowStageRail editor={editorInstance} projectId={project.id} />}
+      {editorInstance && <FlowStageRail editor={editorInstance} projectId={project.id} onOpenOverview={() => openSidePanel('flow')} />}
       {editorInstance && (
         <FlowBuildPreviewLayer editor={editorInstance} hostRef={wrapRef} projectId={project.id} />
       )}

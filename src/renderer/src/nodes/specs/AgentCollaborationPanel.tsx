@@ -30,6 +30,10 @@ import { DeliveryVersions, StageSection, StageStatus } from '../../canvas/AgentW
 import { agentDeliveryView, canDecideInWorkbench, canResumeInWorkbench,
   collaborationStatus, currentWorkbench, frozenAgentConfiguration, FROZEN_AGENT_CONFIGURATION } from '../../canvas/agent-workbench-view'
 import { useNodePanelStore } from '../../stores/nodePanel'
+import {
+  clearCollaborationDraft, collaborationDraftScope, collaborationRefKey, setCollaborationEdit,
+  useCollaborationDraft, writeCollaborationDraft, type CollaborationDraft, type CollaborationEdit
+} from '../../canvas/collaboration-drafts'
 
 const HANDOFF_LIMIT_BYTES = 4096
 type CandidatePreview = {
@@ -56,11 +60,12 @@ export function AgentCollaborationPanel({
   const delivery = agentDeliveryView(view)
   const scopeKey = scopedDiscussion ? scopedDiscussionKey(projectId, shape.id, view) : ''
   const [blockedDiscussionKey, setBlockedDiscussionKey] = useState('')
-  const [text, setText] = useState('')
-  const [handoffNote, setHandoffNote] = useState('')
-  const [goal, setGoal] = useState(shape.props.text)
-  const [output, setOutput] = useState('')
-  const [inputs, setInputs] = useState<Record<string, string>>({})
+  const draftScope = collaborationDraftScope(projectId, shape.id, view)
+  const draft = useCollaborationDraft(editor, draftScope)
+  const patchDraft = (change: Partial<CollaborationDraft>): void =>
+    writeCollaborationDraft(editor, draftScope, (previous) => ({ ...previous, ...change }))
+  const { text, handoffNote, output, inputs } = draft
+  const goal = draft.goal ?? shape.props.text
   const [materialVersions, setMaterialVersions] = useState<{
     projectId: string
     view: FlowAgentCollaborationView
@@ -75,50 +80,47 @@ export function AgentCollaborationPanel({
   const [error, setError] = useState('')
   const [feedbackArea, setFeedbackArea] = useState<'discussion' | 'delivery' | 'other'>('other')
   const errorNotice = useRef<HTMLParagraphElement>(null)
+  const candidateSection = useRef<HTMLHeadingElement>(null)
+  const deliverySection = useRef<HTMLHeadingElement>(null)
   useEffect(() => {
     if (error) errorNotice.current?.scrollIntoView?.({ block: 'nearest' })
   }, [error, feedbackArea])
   const [preview, setPreview] = useState<CandidatePreview>()
   const gate = view?.task.humanGate
   const decisionPending = canResumeInWorkbench(view) ? currentPendingDecision(view?.task) : undefined
-  const candidate = visibleCandidates.find((ref) => ref.versionId === output)
+  const candidate = visibleCandidates.find((ref) =>
+    ref.versionId === output && collaborationRefKey(ref) === draft.outputKey
+  )
   const candidateNumber = [...new Set(visibleCandidates.map((ref) => ref.versionId))].indexOf(output) + 1
   const revision = view ? collaborationRevision(view) : ''
-  const candidateKey = JSON.stringify([revision, output])
+  // A note advances the view revision, not the immutable candidate or the wait.
+  const candidateKey = JSON.stringify([draftScope,
+    candidate ? collaborationRefKey(candidate) : gate?.proposalRefs.map(collaborationRefKey) ?? [],
+    output
+  ])
   const shownPreview = preview?.key === candidateKey ? preview : undefined
-  const [edit, setEdit] = useState<{ key: string; kind: 'text' | 'json'; body: string }>()
-  const editing = edit?.key === candidateKey && Boolean(gate) ? edit : undefined
+  const editing = gate && candidate ? draft.edits[candidateKey] : undefined
+  const setEdit = (value?: CollaborationEdit): void => writeCollaborationDraft(
+    editor, draftScope, (previous) => setCollaborationEdit(previous, candidateKey, value)
+  )
   const parsedEdit = editing ? parseHumanEdit(editing.kind, editing.body) : undefined
   const editedOutput = parsedEdit && 'value' in parsedEdit ? parsedEdit.value : undefined
   const adoptionDecision = editing ? 'edit' : 'approve'
   const [proposalPreview, setProposalPreview] = useState<{ key: string; state: 'loading' | 'ready' | 'error'; outputs: string[] }>()
   const shownProposal = proposalPreview?.key === candidateKey ? proposalPreview : undefined
-  const scopedTaskPrefix = `scoped:${JSON.stringify([projectId, shape.id])}:`
-  const gateScope = scopedDiscussion && view
-    ? scopedTaskPrefix + view.task.taskId
-    : gate ? JSON.stringify([projectId, shape.id, gate.taskId, gate.gateId]) : ''
-  const [observedGateScope, setObservedGateScope] = useState(gateScope)
-  const transientScopedRead = !view && observedGateScope.startsWith(scopedTaskPrefix)
-  if (!transientScopedRead && observedGateScope !== gateScope) {
-    setObservedGateScope(gateScope)
-    setText('')
-    setHandoffNote('')
-    setOutput('')
-    setEdit(undefined)
-    setPreview(undefined)
-    setProposalPreview(undefined)
-  }
   const gateCanAdopt = !gate || (canSubmitDecision(gate, adoptionDecision, candidate, editedOutput) &&
     (candidate ? shownPreview?.state === 'ready' : shownProposal?.state === 'ready'))
   const previewRequest = useRef(0)
+  const previewOwner = useRef('')
   const actionOwner = useRef<{ revision: string; candidateKey: string } | null>(null)
   const writing = useRef(false)
   useLayoutEffect(() => {
+    previewOwner.current = candidateKey
+    return () => { previewOwner.current = ''; previewRequest.current++ }
+  }, [candidateKey])
+  useLayoutEffect(() => {
     actionOwner.current = { revision, candidateKey }
-    return () => {
-      actionOwner.current = null
-      previewRequest.current++
-    }
+    return () => { actionOwner.current = null }
   }, [revision, candidateKey, scopeKey])
   const noteBytes = new TextEncoder().encode(handoffNote.trim()).length
   const noteOverLimit = noteBytes > HANDOFF_LIMIT_BYTES
@@ -160,7 +162,7 @@ export function AgentCollaborationPanel({
     if (!candidate) return
     const request = ++previewRequest.current
     const apply = (change: CandidatePreview): void => {
-      if (previewRequest.current === request && actionOwner.current?.candidateKey === candidateKey)
+      if (previewRequest.current === request && previewOwner.current === candidateKey)
         setPreview(change)
     }
     apply({ key: candidateKey, state: 'loading' })
@@ -186,7 +188,7 @@ export function AgentCollaborationPanel({
     if (!gate || candidate || !gate.proposalRefs.length) return
     const request = ++previewRequest.current
     const apply = (state: 'loading' | 'ready' | 'error', outputs: string[] = []): void => {
-      if (previewRequest.current === request && actionOwner.current?.candidateKey === candidateKey)
+      if (previewRequest.current === request && previewOwner.current === candidateKey)
         setProposalPreview({ key: candidateKey, state, outputs })
     }
     apply('loading')
@@ -194,7 +196,7 @@ export function AgentCollaborationPanel({
       const outputs: string[] = []
       for (const ref of gate.proposalRefs) {
         const reply = await window.api.readFlowAsset({ projectId, versionId: ref.versionId })
-        if (previewRequest.current !== request || actionOwner.current?.candidateKey !== candidateKey) return
+        if (previewRequest.current !== request || previewOwner.current !== candidateKey) return
         if (!reply.ok || !reply.data?.ref || !sameFlowAssetRef(reply.data.ref, ref)) { apply('error'); return }
         const value = reply.data.value
         const text = editableCandidate(value)?.body ?? (value.kind === 'markdown' ? value.text : '媒体成果已保存，可通过成果节点预览')
@@ -203,7 +205,7 @@ export function AgentCollaborationPanel({
       apply('ready', outputs)
     } catch { apply('error') }
   }
-  const ready = !busy && canDecideInWorkbench(view)
+  const ready = Boolean(draftScope && !busy && canDecideInWorkbench(view))
   const chooseReply = Boolean(ready && gate?.allowed.includes('respond') && !editing &&
     (!gate.allowed.includes('approve') || (!candidate && !gate.proposalRefs.length)))
   const canRevise = !missingScope && !scopedDiscussion &&
@@ -222,7 +224,7 @@ export function AgentCollaborationPanel({
     accepted?: boolean,
     response?: 'reject' | 'respond'
   ): Promise<void> => {
-    if (!view || missingScope || writing.current ||
+    if (!view || !draftScope || missingScope || writing.current ||
         (kind === 'submit' && !ready) || (kind === 'revise' && !canRevise)) return
     const boundedDiscussion = scopedDiscussion && kind === 'discuss'
     if (boundedDiscussion && (!ready || preflight.issue || blockedScopedDiscussion)) return
@@ -277,22 +279,15 @@ export function AgentCollaborationPanel({
       const current = editor.getShape(shape.id)
       // The existing bridge records the real result; do not write it into another canvas.
       if (!current || useSaveCoordinator.getState().deps?.projectId !== projectId) return
-      if (scopedDiscussion && (kind === 'discuss' || kind === 'note')) {
-        if (scope === actionOwner.current) {
-          replaceView(result.data)
-          setText('')
-        }
-        return
+      const isDiscussion = kind === 'discuss' || kind === 'note'
+      if (isDiscussion) {
+        writeCollaborationDraft(editor, draftScope, (current) =>
+          current.text === text ? { ...current, text: '' } : current)
+      } else if (kind === 'revise' || (kind === 'submit' && response !== 'respond')) {
+        clearCollaborationDraft(editor, draftScope)
       }
-      if (scope === actionOwner.current) {
-        replaceView(result.data)
-        setOutput('')
-        setPreview(undefined)
-        setProposalPreview(undefined)
-        setEdit(undefined)
-        if (kind !== 'revise') setText('')
-        if (kind === 'submit' && accepted) setHandoffNote('')
-      }
+      if (scope === actionOwner.current) replaceView(result.data)
+      if (scopedDiscussion && isDiscussion) return
       window.dispatchEvent(
         new CustomEvent('canvas-agent-task-updated', {
           detail: { projectId, nodeId: shape.id, task: result.data.task }
@@ -315,7 +310,7 @@ export function AgentCollaborationPanel({
     }
   }
   const continueDecision = async (): Promise<void> => {
-    if (!decisionPending || writing.current) return
+    if (!decisionPending || !draftScope || writing.current) return
     const scope = actionOwner.current
     writing.current = true
     setBusy(true)
@@ -352,11 +347,27 @@ export function AgentCollaborationPanel({
             <button type="button" onClick={() => void reload()}>重试读取</button>
           </div>
         ) : (
-          <p>暂无任务。请先启动人机协作 Agent。</p>
+          <p>{shape.props.nodeType === 'state-machine'
+            ? '状态机不需要开启人机协作。提交卡片上的事件后，可到「运行」查看结果。'
+            : shape.props.nodeType === 'ai-review'
+              ? '暂无关联的复审待办。可打开「流程」查看审核和返工进度。'
+              : '暂无任务。可从 Agent 卡片启动协作任务，再回来查看本轮协作。'}</p>
         )
       ) : (
         <>
-          <StageStatus status={status} className="contract-settings-hint" />
+          <div className="agent-collaboration-summary">
+            <StageStatus status={status} className="agent-collaboration-current" />
+            {(ready || decisionPending) && (
+              <button type="button" className="agent-collaboration-jump" onClick={() => {
+                const section = decisionPending ? deliverySection.current : candidateSection.current
+                section?.focus({ preventScroll: true })
+                section?.scrollIntoView?.({ block: 'start' })
+              }}>{decisionPending ? '前往交付' : '核对候选与交付'}</button>
+            )}
+          </div>
+          {(editing || handoffNote) && <p className="contract-settings-hint" role="status">
+            改稿和交接说明保留在本次画布会话，尚未正式交付。
+          </p>}
           {frozenAgentConfiguration(view.task) && <p className="contract-settings-hint" data-agent-config-frozen role="status">{FROZEN_AGENT_CONFIGURATION}</p>}
           <StageSection kind="inputs" title="本步最小必要输入" className="agent-collaboration-block">
             <h3>本步输入 {scopedDiscussion ? '· 已固定范围' : ''}</h3>
@@ -389,9 +400,9 @@ export function AgentCollaborationPanel({
             <textarea
               aria-label="讨论或反馈"
               maxLength={4096}
-              disabled={missingScope}
+              disabled={busy || missingScope || !draftScope}
               value={text}
-              onChange={(event) => setText(event.target.value)}
+              onChange={(event) => patchDraft({ text: event.target.value })}
             />
           </label>
           {scopedDiscussion && (
@@ -414,7 +425,7 @@ export function AgentCollaborationPanel({
           {feedbackArea === 'discussion' && feedback}
           </section>
           <StageSection kind="candidate" title="当前候选" className="agent-collaboration-block">
-          <h3>当前候选 · 未正式交付</h3>
+          <h3 ref={candidateSection} tabIndex={-1}>当前候选 · 未正式交付</h3>
           {!missingScope && view.workingDraft !== undefined && (
             <div className="contract-section">
               <p>{scopedDiscussion ? '当前工作稿（不会自动发送给 AI）：' : '旧版工作稿（讨论仍可围绕它进行）：'}</p>
@@ -433,8 +444,8 @@ export function AgentCollaborationPanel({
                 previewRequest.current++
                 setPreview(undefined)
                 setProposalPreview(undefined)
-                setEdit(undefined)
-                setOutput(event.target.value)
+                const next = visibleCandidates.find((ref) => ref.versionId === event.target.value)
+                patchDraft({ output: next?.versionId ?? '', outputKey: next ? collaborationRefKey(next) : '' })
               }}
             >
               <option value="">{gate ? '采用本轮固定提案' : '由 Agent 检查真实回执'}</option>
@@ -464,19 +475,21 @@ export function AgentCollaborationPanel({
           {shownPreview?.state === 'error' && (
             <p role="alert">候选 {candidateNumber} 读取失败，请重试或另选版本。</p>
           )}
-          {shownPreview?.state === 'ready' && (editing ? (
+          {editing && (
             <>
               <textarea aria-label="修改交付版本" value={editing.body} disabled={busy} onChange={(event) => setEdit({ ...editing, body: event.target.value })} />
+              {shownPreview?.state !== 'ready' && <p role="status">已保留本轮改稿。交付前请重新查看所选版本。</p>}
               {parsedEdit && 'error' in parsedEdit && <p role="alert">{parsedEdit.error}</p>}
               <button type="button" disabled={busy} onClick={() => setEdit(undefined)}>取消改稿</button>
             </>
-          ) : (
+          )}
+          {!editing && shownPreview?.state === 'ready' && (
             <>
               <pre>{shownPreview.text}</pre>
               {gate?.allowed.includes('edit') && shownPreview.editable && <button type="button" disabled={!ready}
-                onClick={() => setEdit({ key: candidateKey, ...shownPreview.editable! })}>编辑后采用</button>}
+                onClick={() => setEdit(shownPreview.editable)}>编辑后采用</button>}
             </>
-          ))}
+          )}
           {gate && !candidate && !selectionUnavailable && (
             <>
               <p>本轮固定提案：{gate.proposalRefs.length} 项成果</p>
@@ -492,7 +505,7 @@ export function AgentCollaborationPanel({
           {!visibleCandidates.length && !view.workingDraft && <p>本轮暂无候选。</p>}
           </StageSection>
           <StageSection kind="delivery" title="正式交付" className="agent-collaboration-block">
-          <h3>正式交付</h3>
+          <h3 ref={deliverySection} tabIndex={-1}>正式交付</h3>
           <DeliveryVersions delivery={delivery} />
           {ready && !chooseReply && (
             <>
@@ -500,8 +513,9 @@ export function AgentCollaborationPanel({
             交接说明（可选）
             <textarea
               value={handoffNote}
-              onChange={(event) => setHandoffNote(event.target.value)}
+              onChange={(event) => patchDraft({ handoffNote: event.target.value })}
               maxLength={4096}
+              disabled={busy}
               aria-describedby="collaboration-handoff-limit"
               aria-invalid={noteOverLimit}
             />
@@ -557,7 +571,7 @@ export function AgentCollaborationPanel({
               aria-label="新目标"
               maxLength={4096}
               value={goal}
-              onChange={(event) => setGoal(event.target.value)}
+              onChange={(event) => patchDraft({ goal: event.target.value })}
             />
           </label>
           {versionsError && <p role="alert">部分材料版本暂未读到，可继续使用当前已保存材料。</p>}
@@ -571,7 +585,7 @@ export function AgentCollaborationPanel({
                 <AppSelect
                   aria-label={`材料版本 ${ref.sourceNodeId}`}
                   value={inputs[key] ?? ''}
-                  onChange={(event) => setInputs({ ...inputs, [key]: event.target.value })}
+                  onChange={(event) => patchDraft({ inputs: { ...inputs, [key]: event.target.value } })}
                 >
                   <option value="">采用当前已保存材料</option>
                   {versions

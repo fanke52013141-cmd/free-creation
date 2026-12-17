@@ -197,7 +197,7 @@ describe('P3 task workbench UI, attached to authoritative scope', () => {
       await render(name, view)
       expect(section('inputs').textContent).toContain('source-stage · out-text')
       expect(section('inputs').textContent).toContain('字段：summary')
-      expect(section('inputs').textContent).toContain('固定版本 source-v1')
+      expect(section('inputs').textContent).toContain('固定版本：source-v1')
       expect(section('inputs').textContent).toContain('4096')
       expect(section('candidate').textContent).toContain('候选 V1 正文')
       expect(section('candidate').textContent).not.toContain('讨论回复不是候选')

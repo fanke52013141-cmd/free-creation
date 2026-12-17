@@ -4,6 +4,7 @@ import {
   type CompositeResolutionMap,
   type GraphPatchOp
 } from '../../shared/agent-access/graph-ops'
+import { getGraphPatchDeletionImpact, graphPatchConfirmationMessage } from '../../shared/agent-access/graph-patch-impact'
 import { prepareTimelineWrite, type TimelineMediaCatalog } from '../../shared/timeline-document'
 import type { ProjectFile } from '../../shared/types'
 import { canonicalCompositeJson, parseCompositeManifest } from '../../shared/composite/manifest'
@@ -260,6 +261,8 @@ export async function confirmGraphPatchOp(
     )
   }
 
+  const impact = getGraphPatchDeletionImpact(current, preview.ops)
+  const summary = { ...preview.summary, edgeDeleted: impact.edges.length }
   const decision = await requestHumanDecision({
     operation: 'graph.patch.confirm',
     desktop: ctx.desktop,
@@ -267,7 +270,7 @@ export async function confirmGraphPatchOp(
     activeProjectId: activeId ?? null,
     prompt: {
       title: '允许外部画布变更落盘？',
-      message: `外部 Agent 请求将预览「${preview.name}」落到画布（+${preview.summary.nodeCreated} 节点 / +${preview.summary.edgeCreated} 连线 / 改 ${preview.summary.nodeUpdated} / 删 ${preview.summary.nodeDeleted}）。`,
+      message: graphPatchConfirmationMessage(preview.name, summary, impact),
       confirmText: '允许落画布'
     },
     diagnostics

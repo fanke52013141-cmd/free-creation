@@ -242,3 +242,44 @@
 .fo-btn:hover { color: var(--txt, #f1f4f7); background: #282e36; }
 .fo-sync-failed { color: #e0a458; }
 .fo-footer-meta { display: flex; align-items: center; gap: 6px; font-size: 10px; color: var(--txt-dim, #737f8e); font-family: Consolas, monospace; border-top: 1px solid rgba(52, 58, 67, 0.4); padding-top: 7px; }
+
+/* Keep the shell, flow picker and actions in the viewport. Details never grow the app page. */
+.side-panel.side-panel--flow { overflow: hidden; min-height: 0; }
+.side-panel--flow > .side-panel-head { flex-shrink: 0; }
+.flow-overview { flex: 1 1 0; height: auto; overflow: hidden; }
+.fo-header, .fo-current-shortcut, .fo-footer { flex-shrink: 0; }
+.fo-header-title h1 {
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden;
+}
+.fo-body { overflow-x: hidden; overscroll-behavior: contain; scrollbar-width: thin; scrollbar-gutter: stable; }
+.fo-body::-webkit-scrollbar { display: block; width: 6px; }
+.fo-body::-webkit-scrollbar-thumb, .fo-preflight-list::-webkit-scrollbar-thumb { border-radius: 4px; background: var(--line, #58606b); }
+.fo-body > *, .fo-preflight-list > * { min-width: 0; flex-shrink: 0; }
+.fo-body > p { margin: 0; }
+.fo-body:focus-visible, .fo-preflight-list:focus-visible, .flow-overview summary:focus-visible {
+  outline: 2px solid var(--primary, #38bdf8); outline-offset: -2px;
+}
+.fo-task-goal, .fo-run-source { padding: 7px 8px; border: 1px solid var(--node-edge); border-radius: 5px; }
+.fo-task-goal summary, .fo-run-source summary, [data-flow-pi-preflight] summary { cursor: pointer; }
+.fo-run-source summary { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.fo-source-full, .fo-task-goal p, .fo-composite-wait { overflow-wrap: anywhere; white-space: pre-wrap; }
+.fo-source-full, .fo-task-goal p { margin: 5px 0 0; }
+.fo-task-goal p, .fo-composite-wait, .fo-source-full { color: var(--muted); }
+.fo-goal-preview {
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2;
+  overflow: hidden; overflow-wrap: anywhere; margin: 3px 0 0; color: var(--muted);
+}
+.fo-task-goal[open] .fo-goal-preview { display: none; }
+.fo-preflight-list {
+  max-block-size: min(28vh, 185px); overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin;
+  margin-top: 6px; padding: 2px 4px; display: grid; gap: 8px;
+}
+.fo-preflight-list > div { display: grid; align-items: start; gap: 2px; overflow-wrap: anywhere; }
+.fo-preflight-list .fo-btn { justify-self: start; text-align: left; max-width: 100%; white-space: normal; }
+.fo-now-cta:disabled, .fo-btn:disabled {
+  background: var(--control-surface, #171d24); color: var(--muted, #9aa4b2);
+  opacity: .60; transform: none; cursor: not-allowed;
+}
+.fo-material-over { color: #ff8b83; }
+.fo-event-revision { margin-inline-start: auto; color: var(--muted); font-size: 10px; }
+.fo-older-events { margin-top: 7px; }

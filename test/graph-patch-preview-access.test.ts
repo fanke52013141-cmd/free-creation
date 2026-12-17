@@ -4,6 +4,7 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { closeDb, getDb } from '../src/main/store/db'
+import type { CanvasEdge, CanvasNode } from '../src/shared/types'
 import * as projects from '../src/main/store/projects.repo'
 import {
   buildGraphPatchPreview,
@@ -183,6 +184,60 @@ describe('graph.patch.propose / confirm / discard (方案 A 全节点幽灵预�
     })
     expect(confirmDiscarded.status).toBe('failed')
     expect(confirmDiscarded.error?.code).toBe('INVALID_INPUT')
+  })
+
+  it('native confirmation names the exact removed connection; denying leaves the graph unchanged', async () => {
+    const meta = projects.createProject('确认删线')
+    const node = (id: string, title: string): CanvasNode => ({
+      id, title, type: 'text', contractVersion: 1, x: 0, y: 0, w: 340, h: 300,
+      ports: [{ id: 'out-text', dir: 'out', type: 'text', name: '正文' }],
+      params: {}, content: { kind: 'text', text: '测试' }, exec: { status: 'idle' },
+      meta: { source: 'input', createdAt: 0 }
+    })
+    const nodes = [node('shape:old', '创意原稿'), node('shape:next', '提炼标题')]
+    const edges: CanvasEdge[] = [{
+      id: 'shape:edge', from: { nodeId: 'shape:old', portId: 'out-text' },
+      to: { nodeId: 'shape:next', portId: 'in-text' }
+    }]
+    const saved = projects.saveProject({ id: meta.id, graph: { nodes, edges, groups: [] } })!
+    const ask = vi.fn().mockResolvedValue({ authorized: false, code: 'HUMAN_DENIED' })
+    const run = vi.fn()
+    const service = new LocalAccessService({
+      dataDirectory: dataDir, appVersion: '1.0.0', instanceId: 'node-deletion-proof',
+      exportDirectory: join(dataDir, 'exports'), activeProjectId: () => meta.id,
+      desktop: { ask, run } as unknown as AccessDesktop
+    })
+    const request = {
+      apiVersion: 1, operationVersion: 1, expectedDataStoreId: service.dataStoreId
+    } as const
+    const proposal = await service.dispatch({
+      ...request, requestId: randomUUID(), idempotencyKey: `${Date.now()}:${randomUUID()}`, operationId: 'graph.patch.propose',
+      input: { projectId: meta.id, name: '整理一下', expectedGraphVersion: saved.graphVersion,
+        ops: [{ action: 'edge.delete', edgeId: edges[0].id }] }
+    })
+    expect(proposal.status, JSON.stringify(proposal)).toBe('completed')
+    const previewId = (proposal.data as { previewId: string }).previewId
+    const savedPreview = getGraphPatchPreview(getDb(), meta.id, previewId)!
+    expect(savedPreview.summary.edgeDeleted).toBe(1)
+    expect(savedPreview.deletionImpact?.edges[0].id).toEqual(edges[0].id)
+    const denied = await service.dispatch({
+      ...request, requestId: randomUUID(), idempotencyKey: `${Date.now()}:${randomUUID()}`, operationId: 'graph.patch.confirm',
+      input: { projectId: meta.id, previewId }
+    })
+    expect(denied.error?.code).toBe('HUMAN_DENIED')
+    expect(ask).toHaveBeenCalledTimes(1)
+    expect(ask.mock.calls[0][0].confirmMessage).toContain('删除 1 条连线')
+    expect(ask.mock.calls[0][0].confirmMessage).toContain('创意原稿 / 正文 → 提炼标题 / in-text')
+    expect(run).not.toHaveBeenCalled()
+    expect(projects.openProject(meta.id)?.edges).toEqual(edges)
+    // Cascading node deletion counts the same existing edge, once, before applying anything.
+    const cascade = buildGraphPatchPreview({
+      projectId: meta.id, expectedGraphVersion: saved.graphVersion, autoLayout: false,
+      currentFile: projects.openProject(meta.id)!,
+      ops: [{ action: 'node.delete', nodeId: nodes[0].id }]
+    })
+    expect(cascade.summary).toMatchObject({ nodeDeleted: 1, edgeDeleted: 1 })
+    expect(cascade.deletionImpact?.edges[0].id).toBe(edges[0].id)
   })
 
   it('rejects bad ports, incompatible edges, invalid code config, and cycles during propose, and checks graphVersion before asking human on confirm', async () => {

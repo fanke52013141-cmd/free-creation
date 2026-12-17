@@ -435,6 +435,24 @@ function chooseAnchors(
   return { source: best.source, target: best.target }
 }
 
+/** Only label positions compete for space. Curve endpoints and path selection are unchanged. */
+export interface RelationLabelOccupancy {
+  query(bounds: CanvasBounds): readonly RelationRect[]
+  reserve(x: number, y: number, size?: RelationLabelBox): void
+}
+
+export function createRelationLabelOccupancy(): RelationLabelOccupancy {
+  const space = new CanvasSpatialIndex<RelationRect>()
+  let next = 0
+  return {
+    query: (bounds) => space.query(bounds),
+    reserve: (x, y, box = LABEL_DEFAULT) => {
+      const rect = { x: x - box.width / 2, y: y - box.height / 2, w: box.width, h: box.height }
+      space.set(String(next++), { minX: rect.x, minY: rect.y, maxX: rectRight(rect), maxY: rectBottom(rect) }, rect)
+    }
+  }
+}
+
 function placeLabel(
   source: RelationAnchor,
   target: RelationAnchor,
@@ -442,8 +460,24 @@ function placeLabel(
   control2: { x: number; y: number },
   obstacles: RelationRect[],
   label: RelationLabelBox,
-  obstacleIndex?: RelationObstacleIndex
+  obstacleIndex?: RelationObstacleIndex,
+  occupied?: RelationLabelOccupancy
 ): { x: number; y: number } {
+  const queryBounds = (x: number, y: number): CanvasBounds => paddedHull(
+    [
+      { x: x - label.width / 2, y: y - label.height / 2 },
+      { x: x + label.width / 2, y: y + label.height / 2 }
+    ],
+    LABEL_PADDING + 0.02 // rounded placement in the final SVG coordinates
+  )
+  const canPlace = (x: number, y: number): boolean => {
+    const bounds = queryBounds(x, y)
+    const candidates = obstacleIndex && label.width >= 0 && label.height >= 0
+      ? obstacleIndex.query(bounds)
+      : obstacles
+    return !candidates.some((rect) => boxOverlapsRect(x, y, label, rect, LABEL_PADDING)) &&
+      !occupied?.query(bounds).some((rect) => boxOverlapsRect(x, y, label, rect, LABEL_PADDING))
+  }
   const candidateT = [0.5, 0.42, 0.58, 0.34, 0.66, 0.26, 0.74]
   const offsets = [0, -18, 18, -30, 30]
   for (const t of candidateT) {
@@ -451,28 +485,31 @@ function placeLabel(
     for (const offset of offsets) {
       const x = point.x
       const y = point.y + offset
-      const candidates =
-        obstacleIndex && label.width >= 0 && label.height >= 0
-          ? obstacleIndex.query(
-              paddedHull(
-                [
-                  { x: x - label.width / 2, y: y - label.height / 2 },
-                  { x: x + label.width / 2, y: y + label.height / 2 }
-                ],
-                LABEL_PADDING
-              )
-            )
-          : obstacles
-      if (!candidates.some((rect) => boxOverlapsRect(x, y, label, rect, LABEL_PADDING)))
-        return { x, y }
+      if (canPlace(x, y)) return { x, y }
     }
   }
   const point = cubicPoint(source, control1, control2, target, 0.5)
-  // The label fallback still considers the entire plane, even a distant card.
-  const minY =
-    obstacleIndex?.minY ?? obstacles.reduce((min, rect) => Math.min(min, rect.y), Infinity)
-  const top = Math.min(minY, point.y)
-  return { x: point.x, y: top - label.height / 2 - 6 }
+  if (occupied) {
+    // Try nearby lanes before the off-graph fallback. Most clusters have room within 3 lines.
+    for (const dy of [-58, 58, -88, 88, -118, 118]) {
+      for (const dx of [0, -36, 36, -72, 72]) {
+        const x = point.x + dx, y = point.y + dy
+        if (canPlace(x, y)) return { x, y }
+      }
+    }
+  }
+  const minY = obstacleIndex?.minY ?? obstacles.reduce((min, rect) => Math.min(min, rect.y), Infinity)
+  let y = Math.min(minY, point.y) - label.height / 2 - 6
+  // Above every card, jump beyond any already placed label; each iteration passes that label.
+  if (occupied) {
+    for (;;) {
+      const hits = occupied.query(queryBounds(point.x, y))
+        .filter((rect) => boxOverlapsRect(point.x, y, label, rect, LABEL_PADDING))
+      if (!hits.length) break
+      y = Math.min(...hits.map((rect) => rect.y)) - label.height / 2 - LABEL_PADDING - 1
+    }
+  }
+  return { x: point.x, y }
 }
 
 /**
@@ -486,7 +523,7 @@ export function buildControlRelationGeometry(
   target: RelationRect,
   obstacles: RelationRect[] = [source, target],
   label: RelationLabelBox = LABEL_DEFAULT,
-  opts?: { preferBottom?: boolean; obstacleIndex?: RelationObstacleIndex }
+  opts?: { preferBottom?: boolean; obstacleIndex?: RelationObstacleIndex; occupiedLabels?: RelationLabelOccupancy }
 ): RelationGeometry {
   const index = opts?.obstacleIndex
   const obstacleIndex = index?.usable && index.rects === obstacles ? index : undefined
@@ -504,7 +541,8 @@ export function buildControlRelationGeometry(
     curve.control2,
     obstacles,
     label,
-    obstacleIndex
+    obstacleIndex,
+    opts?.occupiedLabels
   )
   return {
     path: curve.path,

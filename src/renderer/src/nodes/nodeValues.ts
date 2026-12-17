@@ -1,3 +1,4 @@
+import { isLegacyArchivedExecutionResult } from '@shared/engine/archived-execution-result'
 import type { NodeCardShape } from '../canvas/NodeCardShape'
 import { getNodeType } from './registry'
 import { readNodeRunRecord } from '../engine/runRecord'
@@ -140,6 +141,8 @@ export function projectNodeOutputs(shape: NodeCardShape): RawNodeOutputs {
   let result: RawNodeOutputs
   if (pinned) {
     result = pinned
+  } else if (isLegacyArchivedExecutionResult(shape)) {
+    result = {}
   } else if (spec?.projectsCommittedHistory) {
     // A new turn does not revoke a previously committed handoff. The spec must
     // project only immutable or completed history, never the in-flight partial.

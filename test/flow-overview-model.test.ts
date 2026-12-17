@@ -6,7 +6,9 @@ import {
   eventLabel,
   eventTone,
   flowBranchTargets,
-  flowProgress
+  flowProgress,
+  flowRunStatus,
+  flowWaitReadout
 } from '@renderer/canvas/flow-overview-model'
 
 function overview(partial: Partial<FlowRunOverview> = {}): FlowRunOverview {
@@ -180,4 +182,22 @@ describe('stage rail branch badges', () => {
     }
     expect(flowBranchTargets()).toEqual(new Set())
   })
+})
+
+it('labels readiness, failure, human waiting and dispatch hold separately', () => {
+  for (const [state, paused, label] of [
+    ['ready', false, '待启动'], ['waiting', false, '等待人工'],
+    ['waiting', true, '已暂停派发'], ['failed', false, '执行失败']
+  ] as const) {
+    const run = overview({ state, paused })
+    expect(flowRunStatus(run, deriveFlowSteps(run)).label).toBe(label)
+  }
+})
+it('uses a readable error message and sends result reconciliation toward a run record', () => {
+  const failed = overview({ state: 'failed', children: [], reviews: [], code: 'AGENT_MODEL_UNAVAILABLE' })
+  expect(deriveNow(failed, deriveFlowSteps(failed)).detail).toBe('所选文本模型不可用，请检查模型设置。')
+  const waiting = overview({ state: 'waiting', children: [
+    { nodeId: 'shape:org', taskId: 't2', state: 'waiting', goal: '整理', waitKind: 'reconcile' }
+  ] })
+  expect(flowWaitReadout(waiting, deriveFlowSteps(waiting))?.nodeId).toBe('shape:org')
 })

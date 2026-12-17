@@ -55,6 +55,10 @@ export function DeliveryVersions({
           </p>
           <code data-agent-delivery-version={ref.versionId}>{ref.versionId}</code>
           {delivery.state === 'confirmed' && preview?.(ref)}
+          {delivery.state === 'pending' && preview && <details className="ass-adopted-preview">
+            <summary>核对已采用内容（待继续）</summary>
+            {preview(ref)}
+          </details>}
         </div>
       ))}
     </div>

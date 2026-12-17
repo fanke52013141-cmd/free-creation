@@ -5611,12 +5611,13 @@ select:focus-visible {
 
 .contract-copy-button {
   flex: 0 0 auto;
-  padding: 2px 8px;
+  min-height: 28px;
+  padding: 4px 9px;
   border: 1px solid color-mix(in srgb, var(--line) 82%, transparent);
   border-radius: 6px;
   background: transparent;
   color: var(--muted);
-  font-size: 9px;
+  font-size: 12px;
   cursor: pointer;
 }
 

@@ -25,7 +25,7 @@ export function FlowExpertPiCatalog({ projectId }: { projectId: string }): React
       {open && (
         <>
           <p className="contract-settings-hint" role="note">
-            上面的 Flow 技能与 Pi 项目技能分开。只有已声明固定 Pi 内容的专业环节可以单独批准；独立节点的 Pi 授权不会带入流程。
+            上面的勾选只绑定 Flow 技能。下方是 Pi 项目目录，不在这里绑定。只有流程已经声明的固定 Pi 内容才可单独批准，独立节点授权不会带入流程。
           </p>
           {read.kind === 'loading' && (
             <p className="contract-settings-hint" role="status">

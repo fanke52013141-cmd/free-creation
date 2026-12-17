@@ -12,6 +12,7 @@ import {
   FlowAgentRunSchema,
   type FlowAgentRun,
   type FlowAgentStop,
+  type FlowDispatchControl,
   type FlowAgentReply,
   type FlowAgentView,
   type FlowAgentCatalog,
@@ -836,6 +837,16 @@ export class FlowAgentDesktopHost {
       throw new AgentRuntimeError('FLOW_COORDINATOR_CONFIG_INVALID', 'pause')
     return this.coordinator.pause(input)
   }
+  private dispatchCoordinator(input: FlowDispatchControl): CoordinatorPort {
+    if (!this.coordinator || agentRoleOf(this.saved(input).shape.props.config) !== 'coordinator')
+      throw new AgentRuntimeError('FLOW_COORDINATOR_CONFIG_INVALID', 'dispatch-control')
+    return this.coordinator
+  }
+
+  controlDispatch(input: FlowDispatchControl): FlowAgentView {
+    return this.dispatchCoordinator(input).controlDispatch(input)
+  }
+
   describeAssignment(input: FlowAgentRun, reusePriorSubmissions = false): AgentTaskSnapshot {
     return this.bind(input, reusePriorSubmissions)
   }
@@ -1877,6 +1888,7 @@ export class FlowAgentDesktopHost {
     const input = FlowAgentRunSchema.parse(raw)
     if (this.coordinator && agentRoleOf(this.saved(input).shape.props.config) === 'coordinator')
       return this.coordinator.run(raw)
+    if (input.dispatchResume) throw new AgentRuntimeError('FLOW_DISPATCH_REQUIRES_RECHECK', 'dispatch-control')
     if (input.action === 'reconcile' || input.action === 'restore') return this.recover(input)
     const owner = new CoordinationStore(this.db).owner(input.projectId, input.nodeId)
     const prior = this.latest(input)

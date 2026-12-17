@@ -6,6 +6,7 @@ import {
   mkdtempSync,
   readFileSync,
   readdirSync,
+  realpathSync,
   renameSync,
   rmSync,
   symlinkSync,
@@ -96,8 +97,10 @@ beforeEach(async () => {
     return { COMMERCIAL_OFFLINE_RELEASE: { ...actual.COMMERCIAL_OFFLINE_RELEASE, ...control } }
   })
   integrity = await import('../build/commercial-integrity')
-  tmp = mkdtempSync(join(tmpdir(), 'fc-integrity-test-'))
-  root = join(tmp, 'immutable')
+  // Windows TEMP may use an 8.3 alias. Resolve only our new fixture directory,
+  // never an installation path passed to the production integrity checks.
+  tmp = realpathSync.native(mkdtempSync(join(tmpdir(), 'fc-integrity-test-')))
+  root = join(tmp, 'package', 'immutable')
   seal = join(root, integrity.INVENTORY_FILE)
   installer = join(tmp, 'canvas-studio-commercial-offline-1.0.0-setup.exe')
   receipt = join(tmp, 'receipt.json')
@@ -214,13 +217,31 @@ describe('L4 signed directory inventory and detached final receipt', () => {
     )
   })
 
+  it('accepts the physical package but refuses the same signed files via an aliased parent', async () => {
+    await ready()
+    const verified = await integrity.verifyInventory(root, identity)
+    const alias = join(tmp, 'package-alias')
+    symlinkSync(dirname(root), alias, process.platform === 'win32' ? 'junction' : 'dir')
+    const aliasRoot = join(alias, 'immutable')
+    expect(realpathSync.native(aliasRoot)).toBe(realpathSync.native(root))
+    await expect(integrity.prepareInventory(aliasRoot, identity)).rejects.toThrow(
+      'COMMERCIAL_RELEASE_FILE_INVALID'
+    )
+    await expect(integrity.verifyInventory(aliasRoot, identity)).rejects.toThrow(
+      'COMMERCIAL_RELEASE_FILE_INVALID'
+    )
+    await expect(integrity.verifyInventory(root, identity)).resolves.toEqual(verified)
+  })
+
   it('refuses external links and hard-linked inputs, without changing project files', async () => {
+    const clean = await integrity.prepareInventory(root, identity)
     const junction = join(root, 'outside')
     symlinkSync(dirname(marker), junction, process.platform === 'win32' ? 'junction' : 'dir')
     await expect(integrity.prepareInventory(root, identity)).rejects.toThrow(
       'COMMERCIAL_RELEASE_FILE_INVALID'
     )
     renameSync(junction, join(tmp, 'retained-junction'))
+    await expect(integrity.prepareInventory(root, identity)).resolves.toEqual(clean)
     linkSync(marker, join(root, 'hard-linked'))
     await expect(integrity.prepareInventory(root, identity)).rejects.toThrow(
       'COMMERCIAL_RELEASE_FILE_INVALID'

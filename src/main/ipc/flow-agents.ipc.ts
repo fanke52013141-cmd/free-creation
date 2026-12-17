@@ -6,7 +6,8 @@ import {
   FlowAgentQuerySchema,
   FlowAgentCollaborationSchema,
   FlowAgentRunSchema,
-  FlowAgentStopSchema
+  FlowAgentStopSchema,
+  FlowDispatchControlSchema
 } from '../../shared/agent-flow/desktop-tasks'
 import { AgentRuntimeError } from '../../shared/agent-flow/runtime-contracts'
 import { flowAgentFailureMessage } from '../../shared/agent-flow/failure-messages'
@@ -318,7 +319,8 @@ export function registerFlowAgentsIpc(
     ipcMain.handle(IPC.flowAgents[phase], async (event, raw): Promise<IpcEnvelope<unknown>> => {
       const context = { traceId: newTraceId(), spanId: newSpanId() }
       const stop = phase === 'stop' ? FlowAgentStopSchema.safeParse(raw) : null
-      const query = stop ?? FlowAgentQuerySchema.safeParse(
+      const dispatch = phase === 'pause' ? FlowDispatchControlSchema.safeParse(raw) : null
+      const query = stop ?? dispatch ?? FlowAgentQuerySchema.safeParse(
         [
           'run',
           'cooperate',
@@ -344,7 +346,8 @@ export function registerFlowAgentsIpc(
         ? build.data.action
         : collaboration?.success
           ? collaboration.data.action
-          : undefined
+          : dispatch?.success ? dispatch.data.action : undefined
+      if (dispatch?.success) Object.assign(context, { taskId: dispatch.data.expectedTaskId })
       if (collaboration?.success) Object.assign(context, { taskId: collaboration.data.taskId })
       const log =
         phase !== 'inspect' &&
@@ -422,7 +425,8 @@ export function registerFlowAgentsIpc(
                     ? // P0-2/P0-3：这条通道只对可信渲染器开放（上方已校验 sender/主框架），
                       // 因此 continue 可以标记为"人在 GUI 上亲自确认"，不需要再次弹确认框。
                       await host.run(
-                        (raw as { action?: unknown }).action === 'continue'
+                        (raw as { action?: unknown }).action === 'continue' &&
+                        (raw as { dispatchResume?: unknown }).dispatchResume !== true
                           ? { ...(raw as Record<string, unknown>), humanConfirmed: 'gui' }
                           : raw
                       )
@@ -432,8 +436,8 @@ export function registerFlowAgentsIpc(
                         ? host.collaboration(query.data)
                         : phase === 'stop'
                           ? (preflight ? null : host.stop(query.data))
-                          : phase === 'pause'
-                            ? host.pause(query.data)
+                          : dispatch?.success
+                            ? host.controlDispatch(dispatch.data)
                             : phase === 'inspect'
                               ? host.inspect(query.data)
                               : host.catalog(
@@ -527,6 +531,9 @@ export function registerFlowAgentsIpc(
         const patchPreview = getGraphPatchPreview(getDb(), projectId, buildId)
         if (!patchPreview || patchPreview.state !== 'preview')
           throw new AgentRuntimeError('FLOW_BUILD_MISSING', 'graph')
+        const current = openProject(projectId)
+        if (!current || current.meta.graphVersion !== patchPreview.expectedGraphVersion)
+          throw new AgentRuntimeError('FLOW_GRAPH_PATCH_PREVIEW_STALE', 'graph')
         const mediaAssets = listMedia(projectId)
         const mediaResolutions: Record<
           string,
@@ -622,7 +629,8 @@ export function registerFlowAgentsIpc(
       projectId: String(raw.projectId),
       definitionId: String(raw.definitionId),
       name: String(raw.name),
-      coordinatorNodeId: String(raw.coordinatorNodeId)
+      coordinatorNodeId: String(raw.coordinatorNodeId),
+      expectedContentHash: raw.expectedContentHash === undefined ? undefined : String(raw.expectedContentHash)
     })
   }))
   definitionHandle(IPC.flowAgents.definitionList, (raw) => ({

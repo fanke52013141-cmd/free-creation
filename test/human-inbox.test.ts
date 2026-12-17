@@ -195,7 +195,7 @@ describe('A1 运行总览来源与合并', () => {
         nodeId: 'c1',
         title: '主控流程',
         kind: 'input',
-        reason: '待补充输入（FLOW_CONTEXT_REQUIRED_MISSING）'
+        reason: '缺少必需材料。打开对应的流程总览，核对该环节的输入和上游交付。'
       }
     ])
     // 普通技术失败 / 非阻塞态不能变成"人要做的事"
@@ -208,6 +208,16 @@ describe('A1 运行总览来源与合并', () => {
         []
       )
     ).toEqual([])
+  })
+
+  it('超过容量等待精简时给出已知环节；暂停时不错误提示可继续', () => {
+    const overview = { nodeId: 'c1', state: 'waiting', code: 'FLOW_CONTEXT_OVER_BUDGET',
+      contextMaterialWait: { stageKey: 'i1' } }
+    const steps = [{ nodeId: 'i1', title: '分镜准备', kind: 'agent' }]
+    expect(humanInboxFromOverview(overview, steps)).toEqual([
+      { nodeId: 'c1', title: '「分镜准备」的材料', kind: 'input', reason: '材料超过本轮容量。到流程总览精简材料后再继续。' }
+    ])
+    expect(humanInboxFromOverview({ ...overview, paused: true }, steps)).toEqual([])
   })
 
   it('合并按节点去重且画布实时事实优先', () => {

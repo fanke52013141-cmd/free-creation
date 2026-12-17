@@ -1,4 +1,5 @@
-﻿import type { NodeShape } from './executor-types'
+import { isLegacyArchivedExecutionResult } from './archived-execution-result'
+import type { NodeShape } from './executor-types'
 import {
   parseStoredNodeValue,
   parseMediaResultCollection,
@@ -75,6 +76,7 @@ export const projectJsonOutputs = (shape: NodeShape): RawNodeOutputs => {
 }
 
 export const projectProcessorOutputs = (shape: NodeShape): RawNodeOutputs => {
+  if (isLegacyArchivedExecutionResult(shape)) return {}
   const result = parseStoredNodeValue(shape.meta?.nodeResult ?? '')
   return result ? { 'out-value': result } : {}
 }

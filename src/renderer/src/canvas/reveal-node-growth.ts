@@ -65,3 +65,30 @@ export function watchNodeGrowth(
     }
   }
 }
+
+/** Reveal a narrow inspector's selected Flow actions without changing zoom or document coordinates. */
+export function revealInspectedFlowActions(editor: Editor, host: HTMLElement, id: string): void {
+  if (editor.isDisposed || editor.inputs.isDragging || editor.getCameraOptions().isLocked) return
+  const root = editor.getContainer()
+  const card = root.querySelector<HTMLElement>(`.node-card-wrap[data-node-id="${CSS.escape(id)}"]`)
+  if (!card?.querySelector('.node-card:is(.type-agent, .type-ai-review, .type-state-machine, .type-human-task)')) return
+  const actions = card.querySelector<HTMLElement>('.node-standard-action-bar')
+  if (!actions?.querySelector('button')) return
+  const action = actions.getBoundingClientRect()
+  const body = card.getBoundingClientRect()
+  const canvas = root.getBoundingClientRect()
+  const panel = host.querySelector('.node-contract-panel')?.getBoundingClientRect()
+  if (!panel || action.width === 0 || action.bottom <= canvas.top || action.top >= canvas.bottom ||
+      action.right <= canvas.left || action.left >= panel.left) return
+  const docks = Array.from(host.querySelectorAll<HTMLElement>('.palette-utility, .dock-search, .dock-controls'))
+    .map((el) => el.getBoundingClientRect())
+    .filter((rect) => rect.width > 0 && rect.height > 0 && rect.left < action.right && rect.right > action.left)
+  if (!docks.some((rect) => rect.top < action.bottom + 8 && rect.bottom > action.top)) return
+  const top = Math.max(canvas.top, host.querySelector('.flow-stage-rail')?.getBoundingClientRect().bottom ?? canvas.top)
+  // Consider higher docks too so a correction cannot move the same controls behind search.
+  const offset = growthOffset(body, { left: canvas.left, right: panel.left, top, bottom: canvas.bottom }, docks, 1)
+  if (offset < 1) return
+  const { x, y, z } = editor.getCamera()
+  editor.stopCameraAnimation()
+  editor.setCamera({ x, y: y - offset / z, z }, { immediate: true })
+}

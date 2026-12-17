@@ -16,11 +16,7 @@ export function ScopedInputProjection({
   if (data.state === 'unavailable')
     return <p role="alert">本轮固定输入无法核对，请重新读取任务。未显示不确定的上游内容。</p>
   return (
-    <div aria-label="本轮最小必要输入">
-      <p role="status">
-        已授权正文 {data.budget.visibleBytes} 字节 · 任务包占用 {data.budget.usedBytes} /{' '}
-        {data.budget.limitBytes} 字节
-      </p>
+    <div className="ass-scoped-input" aria-label="本轮最小必要输入">
       {data.entries.length === 0 ? (
         <p>本轮明确无需模型输入。</p>
       ) : (
@@ -34,13 +30,6 @@ export function ScopedInputProjection({
                 {entry.sourceStageKey} · {entry.sourcePortId}
               </span>
             </div>
-            <p>
-              {entry.path ? '字段：' + entry.path : '已授权整值'} · {entry.bytes} 字节
-              {entry.required ? ' · 必需' : ''}
-            </p>
-            <p>
-              固定版本 <code className="ass-input-version">{entry.ref.versionId}</code>
-            </p>
             {entry.purpose && <p>{entry.purpose}</p>}
             {entry.value.kind === 'text' || entry.value.kind === 'markdown' ? (
               <pre className="ass-text-block">{entry.value.text}</pre>
@@ -57,9 +46,15 @@ export function ScopedInputProjection({
                 引用，未传入机器路径。
               </p>
             )}
+            <details className="ass-input-details">
+              <summary>{entry.path ? '选取字段' : '固定整值'} · {entry.bytes} 字节</summary>
+              {entry.path && <p>字段：<code>{entry.path}</code></p>}
+              <p>固定版本：<code className="ass-input-version">{entry.ref.versionId}</code></p>
+            </details>
           </div>
         ))
       )}
+      <p className="ass-input-meter" role="status">正文 {data.budget.visibleBytes} B · 任务包 {data.budget.usedBytes} / {data.budget.limitBytes} B</p>
     </div>
   )
 }

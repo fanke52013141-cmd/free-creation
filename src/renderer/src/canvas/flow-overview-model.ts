@@ -1,4 +1,5 @@
 import type { FlowRunOverview } from '@shared/agent-flow/run-overview'
+import { flowAgentFailureMessage } from '@shared/agent-flow/failure-messages'
 
 /** 流程总览：把运行事实（children/reviews）映射回声明式图结构，得到逐步可读的流程。 */
 export type FlowStepState =
@@ -234,6 +235,35 @@ export function flowProgress(steps: FlowStep[]): { done: number; total: number; 
   return { done, total, percent: total ? Math.round((done / total) * 100) : 0 }
 }
 
+export function flowWaitReadout(overview: FlowRunOverview, steps: FlowStep[]): FlowStep | null {
+  if (overview.state !== 'waiting' || overview.contextMaterialWait ||
+      steps.some((step) => step.needsYou)) return null
+  // A volatile external result must first be inspected, not presented as routine continuation.
+  return steps.find((step) =>
+    ['waiting-reconcile', 'waiting-tool', 'waiting-host', 'waiting-execution'].includes(step.state)) ?? null
+}
+
+export function flowRunStatus(overview: FlowRunOverview, steps: FlowStep[]): { label: string; color: string } {
+  switch (overview.state) {
+    case 'completed': return { label: '已完成', color: '#34d399' }
+    case 'failed': return { label: '执行失败', color: '#ff6b6b' }
+    case 'blocked': return { label: '已阻断', color: '#ff6b6b' }
+    case 'cancelled': return { label: '已取消', color: '#9aa4b2' }
+  }
+  if (overview.paused) return { label: '已暂停派发', color: '#e0a458' }
+  if (overview.state === 'ready') return { label: '待启动', color: '#9aa4b2' }
+  if (overview.state === 'running') return { label: '执行中', color: '#fbbf24' }
+  const label = overview.contextMaterialWait ? '等待补充材料'
+    : overview.waitReason === 'human' || steps.some((step) => step.needsYou) ? '等待人工'
+    : overview.waitReason === 'pending-review' ? '等待审核'
+    : steps.some((step) => step.state === 'waiting-reconcile') ? '等待核对'
+    : steps.some((step) => step.state === 'waiting-host') ? '等待宿主恢复'
+    : steps.some((step) => step.state === 'waiting-tool') ? '等待工具结果'
+    : overview.waitReason === 'active-child' || flowWaitReadout(overview, steps) ? '等待执行结果'
+    : '等待继续'
+  return { label, color: '#e0a458' }
+}
+
 /** "当前"横幅：最该被用户看到的一件事（人工阻塞 > 审核返工 > 执行中 > 完成/失败）。 */
 export function deriveNow(overview: FlowRunOverview, steps: FlowStep[]): FlowNow {
   if (overview.state === 'completed') {
@@ -298,9 +328,19 @@ export function deriveNow(overview: FlowRunOverview, steps: FlowStep[]): FlowNow
     return { nodeId: overview.nodeId, title: '等待宿主恢复', detail: '执行会话已中断，请检查恢复选项。', tone: 'failed', action: 'locate' }
   }
   if (overview.state === 'failed' || overview.state === 'blocked') {
-    return { nodeId: overview.nodeId, title: '流程已阻断', detail: overview.code ?? '请核对后重试。', tone: 'failed', action: 'locate' }
+    return {
+      nodeId: overview.nodeId, title: overview.state === 'failed' ? '流程执行失败' : '流程已阻断',
+      detail: overview.code ? flowAgentFailureMessage(overview.code) : '请核对运行记录后重试。',
+      tone: 'failed', action: 'locate'
+    }
   }
-  return { nodeId: overview.nodeId, title: overview.paused ? '派发已暂停' : '等待启动', detail: overview.goal, tone: 'idle', action: 'locate' }
+  return {
+    nodeId: overview.nodeId,
+    title: overview.paused ? '派发已暂停' : overview.state === 'waiting' ? '等待继续' : '等待启动',
+    detail: overview.paused ? '暂停只阻止派发新的步骤，已在执行的步骤可以收尾。'
+      : overview.state === 'waiting' ? '核对本轮进度后，可以继续此流程。' : '就绪后可从阶段轨启动流程。',
+    tone: 'idle', action: 'locate'
+  }
 }
 
 const EVENT_LABELS: Record<string, string> = {

@@ -201,7 +201,8 @@
   white-space: nowrap;
   transition: opacity 140ms ease;
 }
-.flow-rail-cta:hover {
+.flow-rail-cta:disabled { background: var(--control-surface); color: var(--muted); opacity: .68; cursor: not-allowed; }
+.flow-rail-cta:hover:not(:disabled) {
   opacity: 0.92;
 }
 

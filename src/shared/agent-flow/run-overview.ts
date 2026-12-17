@@ -17,6 +17,9 @@ export interface FlowRunOverview {
   revision: number
   goal: string
   paused: boolean
+  waitRevision?: number
+  waitReason?: FlowAgentView['waitReason']
+  canResumeDispatch?: boolean
   code?: string
   contextMaterialWait?: { stageKey: string; waitRevision: number; limitBytes?: number }
   executionMode: 'model' | 'fixed-order' | 'graph'

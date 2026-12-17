@@ -1,4 +1,5 @@
 import type { BuildPreview } from '@shared/agent-flow/builder'
+import type { GraphPatchDeletionImpact } from '@shared/agent-access/graph-patch-impact'
 import type { FlowGraphPreview } from '@shared/agent-flow/flow-graph-compiler'
 
 type Listener = () => void
@@ -11,6 +12,7 @@ export type FlowBuildPreviewLike = Pick<
   BuildPreview,
   'buildId' | 'projectId' | 'nodeId' | 'semanticRevision' | 'state'
 > & {
+  source?: FlowGraphPreview['source']
   nodes: ReadonlyArray<{
     id: string
     type: string
@@ -20,10 +22,13 @@ export type FlowBuildPreviewLike = Pick<
     contractVersion: number
     x: number
     y: number
+    w?: number
+    h?: number
   }>
   edges: ReadonlyArray<{ from: { nodeId: string; portId: string }; to: { nodeId: string; portId: string } }>
   updatedNodeIds?: readonly string[]
   deletedNodeIds?: readonly string[]
+  deletionImpact?: GraphPatchDeletionImpact
 }
 
 const previews = new Map<string, FlowBuildPreviewLike>()

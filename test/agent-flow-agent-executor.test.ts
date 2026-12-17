@@ -172,5 +172,15 @@ describe('Agent shares the registered node executor', () => {
     expect(f.runFlowAgent.mock.calls[0][0]).toMatchObject({ action: 'continue',
       expectedTaskId: f.task.taskId, expectedWaitRevision: f.task.waitRevision })
   })
-
+  it('projects guarded dispatch continuation through the normal executor without an adoption claim', async () => {
+    const f = context()
+    f.shape.meta = { agentTask: JSON.stringify({ ...f.task, paused: true }) }
+    f.ctx.expectedAgentResume = { taskId: f.task.taskId, waitRevision: f.task.waitRevision, dispatchOnly: true }
+    await agentExecutor(f.ctx)
+    const request = f.runFlowAgent.mock.calls[0][0]
+    expect(request).toMatchObject({ action: 'continue', dispatchResume: true, expectedTaskId: f.task.taskId,
+      expectedWaitRevision: f.task.waitRevision })
+    expect(request).not.toHaveProperty('humanConfirmed')
+    expect(f.updateResult).toHaveBeenCalled()
+  })
 })

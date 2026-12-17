@@ -21,3 +21,9 @@
   flex: 0 0 auto;
   overflow: visible;
 }
+
+.runs-panel .runs-match-count {
+  color: var(--muted);
+  font-size: 12px;
+  margin: 0 0 8px;
+}

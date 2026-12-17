@@ -49,8 +49,10 @@
 .flow-graph-preview-panel-item-head strong {
   overflow: hidden;
   font-size: 13px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  display: -webkit-box;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
 }
 
 .flow-graph-preview-panel-item-head span {
@@ -94,4 +96,33 @@
 .flow-graph-preview-discard:disabled {
   opacity: 0.5;
   cursor: default;
+}
+
+.flow-graph-preview-panel-item-head strong:is(:hover, :focus) {
+  display: block;
+}
+
+.flow-graph-preview-panel-item-head .is-destructive {
+  color: var(--red);
+  font-weight: 600;
+}
+
+.flow-graph-preview-diff-details {
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.flow-graph-preview-diff-details summary {
+  color: var(--txt);
+  cursor: pointer;
+}
+
+.flow-graph-preview-diff-details[open] summary {
+  margin-bottom: 4px;
+}
+
+.flow-graph-preview-fields {
+  margin: 6px 0;
 }

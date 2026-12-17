@@ -4,6 +4,11 @@ import {
   GRAPH_NODE_CONFIG_MAX_BYTES,
   type GraphPatchOp
 } from '../../shared/agent-access/graph-ops'
+import {
+  getGraphPatchDeletionImpact,
+  type GraphPatchDeletionImpact,
+  type GraphPatchPreviewSummary
+} from '../../shared/agent-access/graph-patch-impact'
 import { nodeContract } from '../../shared/agent-access/node-contracts'
 import type { CompositeManifest } from '../../shared/composite/manifest'
 import {
@@ -512,6 +517,8 @@ export interface GraphPatchPreviewNode {
   contractVersion: number
   x: number
   y: number
+  w?: number
+  h?: number
 }
 
 export interface GraphPatchPreviewEdge {
@@ -519,13 +526,7 @@ export interface GraphPatchPreviewEdge {
   to: { nodeId: string; portId: string }
 }
 
-export interface GraphPatchPreviewSummary {
-  nodeCreated: number
-  nodeUpdated: number
-  nodeDeleted: number
-  edgeCreated: number
-  edgeDeleted: number
-}
+export type { GraphPatchPreviewSummary } from '../../shared/agent-access/graph-patch-impact'
 
 /**
  * 方案 A：外部 Agent 全 34 节点 graph.patch 幽灵预览记录。
@@ -549,6 +550,8 @@ export interface GraphPatchPreviewRecord {
   /** 拟删除的已有节点 ID 列表（画布叠加红色删除高亮框）。 */
   deletedNodeIds: string[]
   summary: GraphPatchPreviewSummary
+  /** Older records may need a read-only renderer projection. */
+  deletionImpact?: GraphPatchDeletionImpact
   createdAt: number
 }
 
@@ -589,7 +592,9 @@ export function buildGraphPatchPreview(options: {
         config: op.config ? JSON.stringify(op.config) : '',
         contractVersion: 1,
         x: op.x,
-        y: op.y
+        y: op.y,
+        w: op.w,
+        h: op.h
       })
     } else if (op.action === 'node.duplicate') {
       summary.nodeCreated += 1
@@ -608,7 +613,9 @@ export function buildGraphPatchPreview(options: {
         config: '',
         contractVersion: source?.contractVersion ?? 1,
         x: (typeof snap?.x === 'number' ? snap.x : 0) + (op.dx ?? 40),
-        y: (typeof snap?.y === 'number' ? snap.y : 0) + (op.dy ?? 40)
+        y: (typeof snap?.y === 'number' ? snap.y : 0) + (op.dy ?? 40),
+        w: source?.w,
+        h: source?.h
       })
     } else if (
       op.action === 'node.update' ||
@@ -634,6 +641,10 @@ export function buildGraphPatchPreview(options: {
     }
   }
 
+  const deletionImpact = getGraphPatchDeletionImpact(currentFile, ops)
+  // Every deleted existing edge counts once, including edges lost through a node deletion.
+  summary.edgeDeleted = deletionImpact.edges.length
+
   // 若启用 autoLayout 且本批新建了多个节点，用共享 layoutGraph 给出清晰预览位置。
   if (autoLayout && nodes.length >= 2) {
     const layout = layoutGraph(
@@ -642,8 +653,8 @@ export function buildGraphPatchPreview(options: {
         type: node.type,
         x: node.x,
         y: node.y,
-        w: 340,
-        h: 300,
+        w: node.w ?? 340,
+        h: node.h ?? 300,
         title: node.title
       })),
       edges
@@ -694,6 +705,7 @@ export function buildGraphPatchPreview(options: {
     updatedNodeIds: [...updatedNodeIdSet],
     deletedNodeIds: [...deletedNodeIdSet],
     summary,
+    deletionImpact,
     createdAt: Date.now()
   }
 }

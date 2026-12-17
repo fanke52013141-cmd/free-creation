@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest'
 import {
   buildControlRelationGeometry,
   createRelationObstacleIndex,
+  createRelationLabelOccupancy,
   type RelationRect
 } from '../src/renderer/src/canvas/agent-flow-relation-geometry'
 
@@ -361,4 +362,20 @@ describe('control relation conservative obstacle index', () => {
     expect(queries).toBeGreaterThan(16)
     expect(visits).toBeLessThan(queries * 8)
   })
+})
+
+it('reserves non-overlapping labels for six colliding control relations without changing paths', () => {
+  const source = card(140, 105), target = card(520, 105)
+  const obstacles = [source, target], occupiedLabels = createRelationLabelOccupancy()
+  const baseline = buildControlRelationGeometry(source, target, obstacles)
+  const labels: Array<{ x: number; y: number }> = []
+  for (let n = 0; n < 6; n++) {
+    const placed = buildControlRelationGeometry(source, target, obstacles, undefined, { occupiedLabels })
+    expect(placed.path).toBe(baseline.path)
+    for (const prior of labels) {
+      expect(Math.abs(prior.x - placed.labelX) >= 72 || Math.abs(prior.y - placed.labelY) >= 22).toBe(true)
+    }
+    occupiedLabels.reserve(placed.labelX, placed.labelY)
+    labels.push({ x: placed.labelX, y: placed.labelY })
+  }
 })

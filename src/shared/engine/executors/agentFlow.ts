@@ -54,7 +54,7 @@ export const agentExecutor: NodeExecutor = async (ctx) => {
   const expectedResume = ctx.expectedAgentResume
   if (expectedResume && (task?.state !== 'waiting' || task.taskId !== expectedResume.taskId ||
       task.waitRevision !== expectedResume.waitRevision))
-    return { status: 'failed', reason: '已提交决定对应的等待状态已变化，请重新核对，不会启动新任务。', diagnosticPhase: 'input' }
+    return { status: 'failed', reason: '当前流程的等待状态已变化，请重新核对，不会启动新任务。', diagnosticPhase: 'input' }
   const action = expectedResume ? ('continue' as const) :
     task?.state === 'blocked' ||
     (task?.state === 'waiting' &&
@@ -77,7 +77,9 @@ export const agentExecutor: NodeExecutor = async (ctx) => {
     ...(task ? { expectedTaskId: task.taskId } : {}),
     ...(material ? { contextMaterial: material.text } : {}),
     // 渲染器宿主发起的继续本身就是人的操作（BL-21 人采用 / BL-40 补料都依赖该可信标记）。
-    ...(action === 'continue' ? { humanConfirmed: 'gui' as const } : {}),
+    ...(action === 'continue' ? expectedResume?.dispatchOnly
+      ? { dispatchResume: true as const }
+      : { humanConfirmed: 'gui' as const } : {}),
     ...(['waiting', 'blocked'].includes(task?.state)
       ? { eventId: requestId, expectedWaitRevision: task.waitRevision }
       : {})

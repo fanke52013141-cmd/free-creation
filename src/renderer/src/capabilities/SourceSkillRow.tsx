@@ -29,7 +29,7 @@ export function SourceSkillRow({
         ? '需在支持该技能的专业 Agent 中绑定；目录不代表绑定。'
         : '当前不可用于新的 Flow 绑定。'
       : inFlow
-        ? '当前 Flow 专家只支持 Flow 技能；此项目技能仅供查看，不可在这里绑定。'
+        ? '此处仅查看项目技能。若已在流程中声明固定 Pi 内容，请到「本流程固定 Pi 内容授权」明确批准。'
         : hasNodeGrant
           ? ready
             ? '本节点已授权此版本；该授权不适用于其他节点或 Agent Flow。'

@@ -175,7 +175,9 @@ export function installBrowserMock(): void {
     runFlowAgent: async () => notImplementedInDemo('画布 Agent 执行'),
     inspectFlowAgent: async () => ({ ok: true, data: null }),
     flowRunOverview: async ({ projectId }) => ({ ok: true, data: { projectId, overview: null } }),
-    pauseFlowAgent: async () => ({ ok: true, data: null }),
+    controlFlowDispatch: async () => ({
+      ok: false, error: { code: 'PREVIEW_ONLY', message: '浏览器测试页没有连接协调宿主。' }
+    }),
     onFlowAgentPublication: () => () => undefined,
     onFlowAgentStateProjection: () => () => undefined,
     flowAgentCollaboration: async () => ({ ok: true, data: null }),

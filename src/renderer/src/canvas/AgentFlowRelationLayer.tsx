@@ -12,6 +12,7 @@ import { NODE_UI } from './node-ui-tokens'
 import {
   buildControlRelationGeometry,
   createRelationObstacleIndex,
+  createRelationLabelOccupancy,
   type RelationRect
 } from './agent-flow-relation-geometry'
 import { useComputedValue } from './use-computed-value'
@@ -92,19 +93,18 @@ function AgentFlowRelationContent({
     }))
     const byId = new Map(rects.map((rect) => [rect.id, rect]))
     const obstacleIndex = rects.length >= 24 ? createRelationObstacleIndex(rects) : undefined
+    const occupiedLabels = createRelationLabelOccupancy()
     const lines = relations.flatMap((relation) => {
       const source = byId.get(relation.sourceNodeId)
       const target = byId.get(relation.targetNodeId)
       if (!source || !target) return []
-      return [
-        {
-          ...relation,
-          ...buildControlRelationGeometry(source, target, rects, undefined, {
-            obstacleIndex,
-            preferBottom: relation.kind === 'rework'
-          })
-        }
-      ]
+      const geometry = buildControlRelationGeometry(source, target, rects, undefined, {
+        preferBottom: relation.kind === 'rework',
+        obstacleIndex,
+        occupiedLabels
+      })
+      occupiedLabels.reserve(geometry.labelX, geometry.labelY)
+      return [{ ...relation, ...geometry }]
     })
     return { rects, lines }
   }, [pageRects, relations, zoom])

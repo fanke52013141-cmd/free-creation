@@ -162,6 +162,26 @@ describe('画布滚轮的实际事件分流', () => {
     expect(scroll.scrollTop).toBe(180)
   })
 
+  it('未选中时也可滚动鼠标所在的 Agent Flow 长结果，空白处仍平移', () => {
+    const view = harness()
+    const scroll = document.createElement('div')
+    const result = document.createElement('pre')
+    scroll.className = 'node-standard-scroll'
+    result.className = 'agent-flow-output'
+    result.dataset.nodeSelectableText = 'true'
+    view.body.append(scroll)
+    scroll.append(result)
+    setScrollRange(scroll, 900, 300)
+    wheel(result, 120)
+    expect(scroll.scrollTop).toBe(120)
+    expect(view.camera().y).toBe(0)
+    scroll.scrollTop = 600
+    wheel(result, 80)
+    expect(view.camera().y).toBe(0)
+    wheel(view.canvas, 60)
+    expect(view.camera().y).toBe(-60)
+  })
+
   it('保留 Ctrl 缩放，并且不抢画布外面板的滚轮', () => {
     const view = harness()
 

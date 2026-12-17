@@ -246,10 +246,9 @@ const api = {
   > => ipcRenderer.invoke(IPC.flowAgents.overview, input),
   stopFlowAgent: (input: import('../shared/agent-flow/desktop-tasks').FlowAgentStop): Promise<IpcEnvelope<import('../shared/agent-flow/desktop-tasks').FlowAgentView | null>> =>
     ipcRenderer.invoke(IPC.flowAgents.stop, input),
-  pauseFlowAgent: (input: {
-    projectId: string
-    nodeId: string
-  }): Promise<IpcEnvelope<import('../shared/agent-flow/desktop-tasks').FlowAgentView | null>> =>
+  controlFlowDispatch: (
+    input: import('../shared/agent-flow/desktop-tasks').FlowDispatchControl
+  ): Promise<IpcEnvelope<import('../shared/agent-flow/desktop-tasks').FlowAgentView>> =>
     ipcRenderer.invoke(IPC.flowAgents.pause, input),
   onFlowAgentPublication: (
     listener: (grant: import('../shared/agent-flow/coordination').AgentPublication) => void
@@ -327,6 +326,7 @@ const api = {
     definitionId: string
     name: string
     coordinatorNodeId: string
+    expectedContentHash?: string
   }): Promise<
     IpcEnvelope<{ projectId: string; definition: import('../shared/agent-flow/flow-definition').FlowDefinition }>
   > => ipcRenderer.invoke(IPC.flowAgents.definitionPublish, input),
