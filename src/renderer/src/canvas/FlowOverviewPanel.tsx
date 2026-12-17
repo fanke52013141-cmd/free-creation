@@ -256,6 +256,11 @@ export function FlowOverviewPanel({ editor, projectId, onClose }: FlowOverviewPa
   const visibleCount = eventPage.key === historyKey ? eventPage.count : 8
   const events = useMemo(() => (overview ? overview.events.slice(-visibleCount).reverse() : []), [overview, visibleCount])
   const waitReadout = overview ? flowWaitReadout(overview, steps) : null
+  const adoptionStep = steps.find((step) => Boolean(step.adoptionTaskId))
+  const adoption = adoptionStep?.adoptionTaskId
+    ? { nodeId: adoptionStep.nodeId, taskId: adoptionStep.adoptionTaskId }
+    : undefined
+  const adoptionUnconfirmed = overview?.code === 'HUMAN_ADOPTION_REQUIRED' && !adoption
   const overall = overview ? flowRunStatus(overview, steps) : null
 
   const runOperation = async (execute: () => Promise<void>, failure: string): Promise<void> => {
@@ -345,11 +350,11 @@ export function FlowOverviewPanel({ editor, projectId, onClose }: FlowOverviewPa
   }
 
   const continueFlow = async (): Promise<void> => {
-    if (!editor || !selected || overview?.state !== 'waiting' || overview.paused ||
+    if (!editor || !selected || overview?.state !== 'waiting' || overview.paused || adoptionUnconfirmed ||
         (materialKey && (!materialText.trim() || materialTooLarge))) return
     await runOperation(async () => {
       const result = await continueObservedFlow(editor, projectId, selected as TLShapeId, overview, isCurrent,
-        materialKey ? { material: materialText, materialWaitRevision: materialWait?.waitRevision } : {})
+        materialKey ? { material: materialText, materialWaitRevision: materialWait?.waitRevision } : { adoption })
       if (!result.ok && isCurrent()) toast(result.message ?? '继续流程失败，请核对运行状态。')
     }, '继续流程失败，请核对运行状态。')
   }
@@ -448,6 +453,7 @@ export function FlowOverviewPanel({ editor, projectId, onClose }: FlowOverviewPa
         {now.detail && now.detail !== steps.find((step) => step.nodeId === currentNodeId)?.detail && (
           <p className="fo-now-detail">{now.detail}</p>
         )}
+        {adoptionUnconfirmed && <p className="fo-now-detail" role="status">暂时无法核对待采用的产出；请查看当前运行记录。</p>}
         {materialKey && (
           <textarea
             aria-label="替代上下文材料"
@@ -480,9 +486,10 @@ export function FlowOverviewPanel({ editor, projectId, onClose }: FlowOverviewPa
         ))}
         {overview.state === 'waiting' && !overview.paused && (
           <button type="button" className={'fo-now-cta' + (!materialKey && (waitReadout || (now.action && now.tone === 'human')) ? ' fo-now-cta-secondary' : '')}
-            disabled={actionsDisabled || overview.waitRevision === undefined || materialTooLarge || Boolean(materialKey && !materialText.trim())}
+            data-flow-continue-action={materialKey ? 'supply-material' : adoption ? 'adopt-output' : waitReadout ? 'check-result' : 'continue'}
+            disabled={actionsDisabled || adoptionUnconfirmed || overview.waitRevision === undefined || materialTooLarge || Boolean(materialKey && !materialText.trim())}
             onClick={() => void continueFlow()}>
-            {continuing ? '处理中…' : materialKey ? '提交材料并继续' : waitReadout ? '核对后继续' : '继续流程'}
+            {continuing ? '处理中…' : materialKey ? '提交材料并继续' : adoption ? '采用产出并继续' : waitReadout ? '核对后继续' : '继续流程'}
           </button>
         )}
       </div>

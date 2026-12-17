@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useEditor } from 'tldraw'
 import type { NodeBodyProps } from '../registry'
 import { NodePrimaryButton } from '../../canvas/NodePresentation'
@@ -16,7 +16,9 @@ import { preflightAgentDecisionModels } from '../../engine/agent-model-preflight
 import { StageStatus } from '../../canvas/AgentWorkbenchSections'
 import { controlFlowDispatch, flowDispatchAction, flowDispatchLabel, useFlowDispatchBusy } from '../../canvas/flow-controls'
 import { agentTaskStatus } from '../../canvas/agent-workbench-view'
-import { recordFlowAgentReceipt, useFlowAgentInspection } from '../../canvas/flow-agent-inspection'
+import {
+  observeFlowAgentLaunch, recordFlowAgentReceipt, useFlowAgentInspection
+} from '../../canvas/flow-agent-inspection'
 import { declaredFlowPiIssues } from '../../canvas/flow-pi-readiness'
 
 type ControlsProps = Pick<NodeBodyProps, 'shape'>
@@ -43,9 +45,10 @@ function ScopedTaskControls({
   const [pending, setPending] = useState(false)
   const dispatching = useFlowDispatchBusy(projectId, shape.id)
   const dispatchAction = flowDispatchAction(task)
-  const engineBusy = useResourceQueue((state) =>
-    state.tasks.some((entry) => entry.key === `${projectId}/${shape.id}`)
+  const engineState = useResourceQueue((state) =>
+    state.tasks.find((entry) => entry.key === `${projectId}/${shape.id}`)?.status
   )
+  const engineBusy = Boolean(engineState)
   const running =
     task?.state === 'running' ||
     (task?.state === 'ready' && !task.prepared) ||
@@ -58,6 +61,10 @@ function ScopedTaskControls({
       return ''
     }
   })()
+  useEffect(() => {
+    if (role === 'coordinator' && projectId && engineState === 'running')
+      observeFlowAgentLaunch(projectId, shape.id)
+  }, [engineState, projectId, role, shape.id])
   const specialist = role === 'specialist' || role === 'coordinator'
   const decisionPending = currentPendingDecision(task)
   const stop = async (): Promise<void> => {

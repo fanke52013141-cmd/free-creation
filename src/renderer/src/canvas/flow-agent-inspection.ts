@@ -9,6 +9,7 @@ interface Inspection {
 
 interface Reader {
   version: number
+  launchReadUntil: number
   timer?: ReturnType<typeof setTimeout>
   snapshot: Inspection
   listeners: Set<() => void>
@@ -62,6 +63,7 @@ export function subscribeFlowAgentInspection(
     }
     const newReader: Reader = {
       version: 0,
+      launchReadUntil: 0,
       snapshot: checking,
       listeners: new Set(),
       refresh: async () => {
@@ -76,7 +78,13 @@ export function subscribeFlowAgentInspection(
           if (!current()) return
           if (reply.ok) {
             publish(newReader, { status: 'available', task: reply.data })
-            if (reply.data) delay = 750
+            const readyToControl = reply.data?.state === 'running' &&
+              reply.data.waitRevision !== undefined && typeof reply.data.paused === 'boolean'
+            if (readyToControl) newReader.launchReadUntil = 0
+            // A local runner can acquire its slot before the host has created its task.
+            // Do not hide pause for the entire idle-backoff period, but never infer a task.
+            if (Date.now() < newReader.launchReadUntil) delay = 125
+            else if (reply.data) delay = 750
           } else {
             publish(newReader, { ...newReader.snapshot, status: 'unavailable' })
           }
@@ -110,6 +118,14 @@ export function subscribeFlowAgentInspection(
 
 export function currentFlowAgentInspection(projectId: string, nodeId: string): Inspection {
   return readers.get(keyFor(projectId, nodeId))?.snapshot ?? (supported() ? checking : unavailable)
+}
+
+/** Wake the existing owner reader for the short renderer-to-host admission gap. */
+export function observeFlowAgentLaunch(projectId: string, nodeId: string): void {
+  const reader = readers.get(keyFor(projectId, nodeId))
+  if (!reader || document.hidden) return
+  reader.launchReadUntil = Date.now() + 2000
+  void reader.refresh()
 }
 
 export function recordFlowAgentReceipt(

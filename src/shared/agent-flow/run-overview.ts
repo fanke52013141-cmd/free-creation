@@ -40,7 +40,16 @@ export interface FlowRunOverview {
     }>
     edges: Array<{ from: string; to: string; kind: string }>
   }
-  children: Array<{ nodeId: string; taskId: string; state: string; goal: string; waitKind?: 'human' | 'reconcile' | 'tool' | 'host'; compositeWait?: { runId: string; stepKey: string } }>
+  children: Array<{
+    nodeId: string
+    taskId: string
+    state: string
+    goal: string
+    waitKind?: 'human' | 'reconcile' | 'tool' | 'host'
+    compositeWait?: { runId: string; stepKey: string }
+    /** The coordinator is waiting for an explicit adoption, not a tool or a model. */
+    adoptionPending?: true
+  }>
   staleNodeIds?: string[]
   skippedNodeIds?: string[]
   stalledNodeIds?: string[]

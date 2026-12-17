@@ -488,6 +488,11 @@ export class CoordinationStore {
         ? { passed: review.decision.passed, feedback: review.decision.feedback }
         : {})
     }))
+    // Match the child the coordinator would advance. This is read-only evidence,
+    // not an authorization to accept an old result or bypass confirmation.
+    const adoptionChild = run.state === 'waiting' && run.code === 'HUMAN_ADOPTION_REQUIRED'
+      ? run.children.find((child) => child.adoptionPending)
+      : undefined
     return {
       projectId,
       nodeId: run.nodeId,
@@ -548,6 +553,8 @@ export class CoordinationStore {
           state,
           goal: child.goal,
           ...(child.compositeWait ? { compositeWait: child.compositeWait } : {}),
+          ...(child === adoptionChild && state === 'waiting' && !waitKind && !child.compositeWait
+            ? { adoptionPending: true as const } : {}),
           ...(waitKind ? { waitKind } : {})
         }
       }),

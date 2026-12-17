@@ -287,6 +287,7 @@ function FlowStageRailContent({ editor, projectId, onOpenOverview }: FlowStageRa
     : activeOverview?.state === 'ready' ? 'overview'
     : activeOverview?.paused && dispatchAction ? 'dispatch'
     : activeOverview?.contextMaterialWait ? 'material'
+    : activeOverview?.state === 'waiting' && activeOverview.code === 'HUMAN_ADOPTION_REQUIRED' ? 'adoption'
     : attentionNodeId ? 'workspace'
     : waitReadout ? 'recheck'
     : activeOverview?.state === 'running' ? 'dispatch'
@@ -297,6 +298,7 @@ function FlowStageRailContent({ editor, projectId, onOpenOverview }: FlowStageRa
     : action === 'dispatch' ? (dispatchAction ? flowDispatchLabel(dispatchAction, activeOverview) : '等待状态确认')
     : action === 'continue' ? '继续流程'
     : action === 'material' ? '补充材料'
+    : action === 'adoption' ? '查看待采用产出'
     : action === 'refresh' ? (refreshFailed ? '读取失败 · 查看总览' : '读取流程…')
     : action === 'recheck' ? '核对状态'
     : action === 'overview' ? '查看启动状态'
@@ -311,7 +313,7 @@ function FlowStageRailContent({ editor, projectId, onOpenOverview }: FlowStageRa
       if (target) openStudio(target)
       return
     }
-    if (action === 'material' || action === 'refresh' || action === 'overview') {
+    if (action === 'material' || action === 'adoption' || action === 'refresh' || action === 'overview') {
       if (onOpenOverview) onOpenOverview()
       else if (coordinatorId) showRunRecord(coordinatorId)
       return

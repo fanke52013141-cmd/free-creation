@@ -201,3 +201,33 @@ it('uses a readable error message and sends result reconciliation toward a run r
   ] })
   expect(flowWaitReadout(waiting, deriveFlowSteps(waiting))?.nodeId).toBe('shape:org')
 })
+
+it('marks only the current capability output as waiting for human adoption', () => {
+  const base = overview()
+  const node = {
+    nodeId: 'shape:cap', title: '能力处理', kind: 'capability', participation: 'autonomous'
+  } as const
+  const waitingChild = { nodeId: node.nodeId, taskId: 'cap-task', state: 'waiting', goal: '产出' }
+  const current = overview({
+    state: 'waiting',
+    code: 'HUMAN_ADOPTION_REQUIRED',
+    graph: { ...base.graph!, nodes: [...base.graph!.nodes, node] },
+    children: [...base.children, { ...waitingChild, adoptionPending: true }]
+  })
+  const steps = deriveFlowSteps(current)
+  expect(steps.find((step) => step.nodeId === node.nodeId)).toMatchObject({
+    state: 'waiting-human', needsYou: true, adoptionTaskId: 'cap-task'
+  })
+  expect(deriveNow(current, steps)).toMatchObject({
+    nodeId: node.nodeId, title: '能力处理 · 等待采用', tone: 'human'
+  })
+  expect(flowWaitReadout(current, steps)).toBeNull()
+  const readCapability = (run: FlowRunOverview) =>
+    deriveFlowSteps(run).find((step) => step.nodeId === node.nodeId)
+  expect(readCapability({ ...current, children: [waitingChild] })?.state).toBe('waiting-execution')
+  expect(readCapability({ ...current, code: 'FLOW_SESSION_LOST' })?.adoptionTaskId).toBeUndefined()
+  expect(readCapability({ ...current, children: [
+    { ...waitingChild, adoptionPending: true, waitKind: 'reconcile' }
+  ] })?.state).toBe('waiting-reconcile')
+  expect(readCapability({ ...current, state: 'completed' })?.adoptionTaskId).toBeUndefined()
+})

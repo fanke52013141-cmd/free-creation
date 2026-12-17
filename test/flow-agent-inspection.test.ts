@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { FlowAgentView } from '@shared/agent-flow/desktop-tasks'
 import {
   currentFlowAgentInspection,
+  observeFlowAgentLaunch,
   subscribeFlowAgentInspection
 } from '@renderer/canvas/flow-agent-inspection'
 
@@ -27,6 +28,7 @@ const flush = async (): Promise<void> => {
 afterEach(() => {
   subscriptions.splice(0).forEach((off) => off())
   vi.unstubAllGlobals()
+  vi.useRealTimers()
 })
 
 describe('shared Flow owner inspection', () => {
@@ -45,6 +47,52 @@ describe('shared Flow owner inspection', () => {
       [{ projectId: 'p', nodeId: 'owner' }],
       [{ projectId: 'other', nodeId: 'owner' }]
     ])
+  })
+
+  it('wakes only the launching owner and acquires pause authority before the idle delay', async () => {
+    vi.useFakeTimers()
+    const live = { ...running, paused: false }
+    const inspect = vi.fn(({ projectId }) =>
+      Promise.resolve({ ok: true, data: projectId === 'p' && starts ? live : null })
+    )
+    let starts = false
+    vi.stubGlobal('api', { inspectFlowAgent: inspect })
+    track('p', 'owner')
+    track('p', 'owner')
+    track('other', 'owner')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(inspect).toHaveBeenCalledTimes(2)
+
+    observeFlowAgentLaunch('p', 'owner')
+    await vi.advanceTimersByTimeAsync(124)
+    expect(currentFlowAgentInspection('p', 'owner')).toEqual({ status: 'available', task: null })
+    expect(inspect).toHaveBeenCalledTimes(3)
+    starts = true
+    await vi.advanceTimersByTimeAsync(1)
+    expect(currentFlowAgentInspection('p', 'owner')).toEqual({ status: 'available', task: live })
+    expect(currentFlowAgentInspection('other', 'owner').task).toBeNull()
+    expect(inspect).toHaveBeenCalledTimes(4)
+
+    // The short wake-up loop ends as soon as the authoritative task can be controlled.
+    await vi.advanceTimersByTimeAsync(749)
+    expect(inspect).toHaveBeenCalledTimes(4)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(inspect).toHaveBeenCalledTimes(5)
+  })
+
+  it('backs off after a bounded launch burst when the host has admitted no task', async () => {
+    vi.useFakeTimers()
+    const inspect = vi.fn().mockResolvedValue({ ok: true, data: null })
+    vi.stubGlobal('api', { inspectFlowAgent: inspect })
+    track('p', 'owner')
+    await vi.advanceTimersByTimeAsync(0)
+    observeFlowAgentLaunch('p', 'owner')
+    await vi.advanceTimersByTimeAsync(2500)
+    expect(inspect.mock.calls.length).toBeLessThanOrEqual(18)
+    const calls = inspect.mock.calls.length
+    expect(currentFlowAgentInspection('p', 'owner').task).toBeNull()
+    await vi.advanceTimersByTimeAsync(4000)
+    expect(inspect).toHaveBeenCalledTimes(calls)
   })
 
   it('holds an active owner until its latest authoritative terminal read', async () => {

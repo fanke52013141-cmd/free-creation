@@ -2463,13 +2463,24 @@ if (
           if(!adoptionWait)throw new Error('CG_ADOPTION_WAIT_MISSING');
           const waitingChild=(root.children||[]).find(child=>child.nodeId==='shape:cg-cap');
           if(waitingChild?.state!=='waiting')throw new Error('CG_ADOPTION_CHILD_NOT_WAITING:'+JSON.stringify(waitingChild));
-          const openOverview=()=>{const button=document.querySelector('[aria-label="打开流程总览"]');if(button)button.click();};
+          const beforeApproval=await window.api.flowRunOverview({projectId,nodeId:'shape:cg-root'}).then(value);
+          if(beforeApproval.projectId!==projectId||beforeApproval.overview?.nodeId!=='shape:cg-root'||
+             beforeApproval.overview?.taskId!==adoptionWait.taskId||beforeApproval.overview?.waitRevision!==adoptionWait.waitRevision||
+             !beforeApproval.overview?.children?.some(child=>child.nodeId==='shape:cg-cap'&&child.taskId===waitingChild.taskId&&child.state==='waiting'&&child.adoptionPending===true))
+            throw new Error('CG_ADOPTION_READOUT_NOT_MATCHED');
+          const adoptSelector='.flow-overview button[data-flow-continue-action="adopt-output"]';
           let adoptButton=null;
           for(let i=0;i<200&&!adoptButton;i++){
-            adoptButton=[...document.querySelectorAll('.fo-now-cta')].find(button=>button.textContent.trim()==='继续流程'&&!button.disabled);
-            if(!adoptButton){if(i%10===0)openOverview();await delay();}
+            if(i%10===0&&!document.querySelector('.flow-overview'))document.querySelector('[aria-label="打开流程总览"]')?.click();
+            const visible=document.querySelector(adoptSelector);
+            if(visible&&!visible.disabled&&visible.getClientRects().length)adoptButton=visible;
+            if(!adoptButton)await delay();
           }
-          if(!adoptButton)throw new Error('CG_ADOPTION_BUTTON_UNAVAILABLE');adoptButton.click();
+          if(!adoptButton||adoptButton.textContent.trim()!=='采用产出并继续')throw new Error('CG_ADOPTION_BUTTON_UNAVAILABLE');
+          const currentWait=await inspectRoot();
+          if(currentWait?.taskId!==adoptionWait.taskId||currentWait.state!=='waiting'||currentWait.waitRevision!==adoptionWait.waitRevision||
+             currentWait.code!=='HUMAN_ADOPTION_REQUIRED'||!adoptButton.isConnected||adoptButton.disabled)throw new Error('CG_ADOPTION_WAIT_CHANGED');
+          adoptButton.click();
           for(let i=0;i<1800;i++){root=await inspectRoot();if(root?.state==='completed')break;if(root&&['blocked','failed'].includes(root.state))throw new Error(root.code||'CG_ROOT_FAILED');await delay();}
           if(root?.state!=='completed')throw new Error('CG_ROOT_TIMEOUT');
           await ensureCanvasSaved();
@@ -2488,11 +2499,12 @@ if (
             .prepare('SELECT body_json FROM flow_coordination_runs WHERE project_id=?')
             .get(projectId) as { body_json: string }
           const fixture = JSON.parse(stored.body_json)
-          const material = fixture.children
-            .find((child: { nodeId: string }) => child.nodeId === 'shape:cg-cap')
-            ?.contextManifest?.entries?.find(
-              (entry: { sourceStageKey: string }) => entry.sourceStageKey === 'human:context'
-            )
+          const adopted = fixture.children.find((child: { nodeId: string }) => child.nodeId === 'shape:cg-cap')
+          if (adopted?.humanDecided !== true || adopted.adoptionPending || !adopted.outputs?.length)
+            throw new Error('CG_ADOPTION_NOT_PERSISTED')
+          const material = adopted.contextManifest?.entries?.find(
+            (entry: { sourceStageKey: string }) => entry.sourceStageKey === 'human:context'
+          )
           if (!material || material.value !== '隔离补料')
             throw new Error('CG_CONTEXT_MATERIAL_NOT_PERSISTED')
         }
@@ -2821,15 +2833,35 @@ if (
           const panelBtn=document.querySelector('[aria-label="打开流程总览"]');if(!panelBtn)throw new Error('FOV_PANEL_BUTTON_MISSING');panelBtn.click();
           let field;for(let i=0;i<100&&!field;i++){field=document.querySelector('textarea[aria-label="替代上下文材料"]');if(!field)await delay();}
           const submit=()=>[...document.querySelectorAll('.fo-now-cta')].find(button=>button.textContent.trim()==='提交材料并继续');
-          if(!field||!submit()?.disabled)throw new Error('FOV_CONTEXT_FORM_MISSING');
+          if(!field||field.value!==''||!submit()?.disabled)throw new Error('FOV_CONTEXT_FORM_MISSING');
+          // Follow the visible textarea's accessible description, not a particular live-region role.
+          const budgetDescription=()=>{
+            const ids=field.getAttribute('aria-describedby')?.trim().split(' ')??[];
+            return ids.map(id=>document.getElementById(id)).find(note=>note?.closest('.fo-now')?.contains(field));
+          };
+          const budgetLimit=graph.nodes[1].inputs.budgetBytes;
+          if(!budgetDescription()?.textContent.includes('上限 '+budgetLimit+' 字节'))
+            throw new Error('FOV_CONTEXT_FORM_BUDGET_DESCRIPTION_MISSING');
           const changeMaterial=(text)=>{
             Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(field,text);
             field.dispatchEvent(new Event('input',{bubbles:true}));
           };
-          changeMaterial('超'.repeat(400));
+          const oversized='超'.repeat(400);
+          const oversizedBytes=new TextEncoder().encode(JSON.stringify(oversized)).byteLength;
+          if(oversizedBytes<=budgetLimit)throw new Error('FOV_CONTEXT_FORM_OVERSIZE_FIXTURE_INVALID');
+          changeMaterial(oversized);
           await delay();
-          if(!submit()?.disabled||!document.querySelector('.fo-now [role="status"]')?.textContent.includes('1024'))
-            throw new Error('FOV_CONTEXT_FORM_OVERSIZE_NOT_BLOCKED');
+          const blockedSubmit=submit();
+          if(field.value!==oversized||!blockedSubmit?.disabled)throw new Error('FOV_CONTEXT_FORM_OVERSIZE_NOT_BLOCKED');
+          const overHint=budgetDescription()?.textContent;
+          if(!overHint?.includes(oversizedBytes+' / '+budgetLimit+' 字节')||!overHint.includes('请精简后提交'))
+            throw new Error('FOV_CONTEXT_FORM_OVERSIZE_DESCRIPTION_MISSING');
+          blockedSubmit.click();
+          await delay();
+          const stillWaiting=await inspectNode('shape:e2-main');
+          if(!stillWaiting||stillWaiting.taskId!==overflow.taskId||stillWaiting.waitRevision!==overflow.waitRevision||
+            stillWaiting.state!=='waiting'||stillWaiting.code!=='FLOW_CONTEXT_OVER_BUDGET'||await inspectNode('shape:e2-org'))
+            throw new Error('FOV_CONTEXT_FORM_OVERSIZE_DISPATCHED');
           changeMaterial('隔离验收材料');
           await delay();
           if(submit()?.disabled!==false)throw new Error('FOV_CONTEXT_FORM_NOT_ENABLED');
@@ -2845,7 +2877,7 @@ if (
           }
           if(!rendered)throw new Error('FOV_PANEL_RENDER_TIMEOUT');
           await delay();
-          return {status:'pass',projectId,steps:document.querySelectorAll('.flow-overview .fo-step').length,now:document.querySelector('.fo-now-title')?.textContent||'',checks:['flow overview panel renders live graph steps','waiting-human NOW banner visible'],contextForm:{rendered:true,emptyDisabled:true,nonemptyEnabled:true,dispatched:true}};
+          return {status:'pass',projectId,steps:document.querySelectorAll('.flow-overview .fo-step').length,now:document.querySelector('.fo-now-title')?.textContent||'',checks:['flow overview panel renders live graph steps','waiting-human NOW banner visible'],contextForm:{rendered:true,emptyDisabled:true,oversizeDisabled:true,oversizeInert:true,oversizedBytes,budgetLimit,nonemptyEnabled:true,dispatched:true}};
         })()`)
         const captureOverview = async (name: string): Promise<void> => {
           await active.webContents.executeJavaScript(
@@ -3109,13 +3141,27 @@ if (
             }
             await ensureCanvasSaved();await delay();clickNode('shape:c3-agent');
             let pauseStopAudit=null;
+            const runningControls=async(id,code)=>{
+              const initial=await until(id,'running');
+              const available=button=>button&&!button.disabled&&button.getClientRects().length>0;
+              for(let i=0;i<8;i++){
+                const buttons=[...document.querySelectorAll('[data-node-id="'+id+'"] button')];
+                const pause=buttons.find(button=>button.dataset.agentAction==='pause'&&button.textContent.trim()==='暂停派发');
+                const stop=buttons.find(button=>button.dataset.agentAction==='stop'&&button.textContent.trim()==='停止任务');
+                if(available(pause)&&available(stop)&&pause!==stop){
+                  const live=await inspectNode(id);
+                  if(live?.taskId!==initial.taskId||live.state!=='running'||live.waitRevision!==initial.waitRevision||
+                    live.paused!==false||live.children?.length!==0)throw new Error(code+'_MISSED_IN_FLIGHT_DECISION');
+                  return {pause,stop};
+                }
+                await delay();
+              }
+              throw new Error(code);
+            };
             if(${JSON.stringify(agentHum07Pause)}){
-              await until('shape:c3-agent','running');
+              const {pause:pauseButton}=await runningControls('shape:c3-agent','HUM07_RUNNING_CONTROLS_NOT_DISTINCT');
               const controls=()=>[...document.querySelectorAll('[data-node-id="shape:c3-agent"] button')];
-              const pauseButton=controls().find(button=>button.dataset.agentAction==='pause'&&button.textContent.trim()==='暂停派发');
-              const runningStop=controls().find(button=>button.dataset.agentAction==='stop'&&button.textContent.trim()==='停止任务');
-              if(!pauseButton||!runningStop||pauseButton===runningStop)throw new Error('HUM07_RUNNING_CONTROLS_NOT_DISTINCT');
-              await delay();pauseButton.click();
+              pauseButton.click();
               const paused=await until('shape:c3-agent','waiting');
               const unstartedReply=await window.api.inspectFlowAgent({projectId,nodeId:'shape:c3-first'});
               if(!unstartedReply.ok&&unstartedReply.error.code!=='AGENT_TASK_NOT_FOUND')throw new Error('HUM07_CHILD_INSPECTION_FAILED');
@@ -3142,10 +3188,7 @@ if (
               await ensureCanvasSaved();editor.select('shape:hum07-stop-root');editor.zoomToSelection();
               const start=controls=>([...document.querySelectorAll('[data-node-id="shape:hum07-stop-root"] button')].find(button=>button.textContent.trim()==='启动任务'));
               const startButton=start();if(!startButton||startButton.disabled)throw new Error('HUM07_STOP_TASK_START_UNAVAILABLE');startButton.click();
-              await until('shape:hum07-stop-root','running');await delay();
-              const stopButton=[...document.querySelectorAll('[data-node-id="shape:hum07-stop-root"] button')].find(button=>button.textContent.trim()==='停止任务');
-              const pauseControl=[...document.querySelectorAll('[data-node-id="shape:hum07-stop-root"] button')].find(button=>button.textContent.trim()==='暂停派发');
-              if(!stopButton||!pauseControl||stopButton===pauseControl)throw new Error('HUM07_STOP_CONTROLS_NOT_DISTINCT');
+              const {stop:stopButton}=await runningControls('shape:hum07-stop-root','HUM07_STOP_CONTROLS_NOT_DISTINCT');
               const stopClickedAt=performance.now();stopButton.click();
               let stopUiFeedbackAt=null;for(let i=0;i<100;i++){const status=document.querySelector('[data-node-id="shape:hum07-stop-root"] .agent-flow-pending');if(status?.textContent?.includes('已停止')){stopUiFeedbackAt=performance.now();break;}if(i===99)throw new Error('HUM07_STOP_UI_FEEDBACK_TIMEOUT');await delay();}
               let stopped;for(let i=0;i<100;i++){stopped=await inspectNode('shape:hum07-stop-root');if(stopped?.state==='cancelled')break;if(i===99)throw new Error('HUM07_STOP_TASK_CANCEL_TIMEOUT');await delay();}
@@ -3280,10 +3323,28 @@ if (
           (await import('/src/canvas/graph.ts')).createEdge(editor,{shapeId:'shape:c3-source',portId:'out-text'},{shapeId:'shape:c3-agent',portId:'in-text'});
           await ensureCanvasSaved();
           document.querySelector('[data-node-id="shape:c3-agent"] .node-info-btn').click();
-          for(let i=0;!document.querySelector('[aria-label="Skill：结果检查"]');i++) {if(i>300)throw new Error('AGENT_SKILL_UI_MISSING');await new Promise(r=>setTimeout(r,100));}
-          document.querySelector('[aria-label="Skill：结果检查"]').click();
-          document.querySelector('[aria-label="启用画布节点工具"]').click();
-          document.querySelector('.agent-flow-settings .website-settings-save').click();
+          const skillSelector='.agent-flow-settings input[aria-label="Skill：结果检查"]';
+          const toolSelector='.agent-flow-settings input[aria-label="启用画布节点工具"]';
+          const saveSelector='.agent-flow-settings .website-settings-save';
+          const enabled=(selector)=>{const control=document.querySelector(selector);return control?.matches(':enabled')?control:null};
+          const findEnabled=async(selector,code)=>{
+            for(let i=0;i<300;i++){const control=enabled(selector);if(control)return control;await new Promise(r=>setTimeout(r,100));}
+            throw new Error(code);
+          };
+          // Give each UI activation its own renderer turn. Batching synthetic clicks into
+          // one executeJavaScript task skips the committed React draft a person interacts with.
+          const nextInputTurn=()=>new Promise(r=>setTimeout(r,0));
+          const skill=await findEnabled(skillSelector,'AGENT_SKILL_UI_MISSING_OR_LOCKED');
+          const tool=await findEnabled(toolSelector,'AGENT_TOOL_UI_MISSING_OR_LOCKED');
+          if(skill.checked||tool.checked)throw new Error('AGENT_SETTINGS_FIXTURE_ALREADY_SELECTED');
+          skill.click();
+          await nextInputTurn();
+          if(!enabled(skillSelector)?.checked)throw new Error('AGENT_SKILL_UI_NOT_SELECTED');
+          (await findEnabled(toolSelector,'AGENT_TOOL_UI_MISSING_OR_LOCKED')).click();
+          await nextInputTurn();
+          if(!enabled(skillSelector)?.checked||!enabled(toolSelector)?.checked)
+            throw new Error('AGENT_SKILL_AND_TOOL_UI_NOT_SELECTED');
+          (await findEnabled(saveSelector,'AGENT_SETTINGS_SAVE_MISSING_OR_LOCKED')).click();
           const selected=JSON.parse(editor.getShape('shape:c3-agent').props.config);
           if(selected.skills[0]?.id!=='result-check'||selected.tools[0]?.id!=='node.execute')throw new Error('AGENT_SKILL_UI_NOT_SAVED');
           document.querySelector('.node-contract-panel .side-panel-close').click();

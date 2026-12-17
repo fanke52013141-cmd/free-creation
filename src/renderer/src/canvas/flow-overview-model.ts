@@ -32,6 +32,7 @@ export interface FlowStep {
   humanRole?: { roleId: string; name: string }
   detail?: string
   needsYou: boolean
+  adoptionTaskId?: string
   compositeWait?: FlowRunOverview['children'][number]['compositeWait']
   review?: { round: number; maxReworks: number; feedback?: string; state: string }
   gatedBy?: string
@@ -129,6 +130,9 @@ export function deriveFlowSteps(overview: FlowRunOverview): FlowStep[] {
     const roleLabel = kind === 'agent' && participation === 'collaborative' ? '人工协同' : KIND_ROLE[kind] ?? '专业'
     const review = reviewByNode.get(nodeId)
     const child = childByNode.get(nodeId)
+    const adoptionTaskId = kind === 'capability' && overview.state === 'waiting' &&
+      overview.code === 'HUMAN_ADOPTION_REQUIRED' && child?.state === 'waiting' &&
+      child.adoptionPending === true && !child.waitKind && !child.compositeWait ? child.taskId : undefined
     let state: FlowStepState = 'idle'
     let detail: string | undefined
     let needsYou = false
@@ -160,7 +164,7 @@ export function deriveFlowSteps(overview: FlowRunOverview): FlowStep[] {
       else if (child.waitKind === 'host') state = 'waiting-host'
       else if (child.state === 'running') state = 'running'
       else if (child.state === 'waiting') {
-        if (child.compositeWait || child.waitKind === 'human' || kind === 'human-task' ||
+        if (adoptionTaskId || child.compositeWait || child.waitKind === 'human' || kind === 'human-task' ||
           participation === 'collaborative') {
           state = 'waiting-human'
           needsYou = true
@@ -169,9 +173,9 @@ export function deriveFlowSteps(overview: FlowRunOverview): FlowStep[] {
       else if (child.state === 'failed') state = 'failed'
       else if (child.state === 'cancelled') state = 'cancelled'
       else state = 'idle'
-      detail = child.compositeWait
-        ? `等待提交子流程步骤「${child.compositeWait.stepKey}」的结果`
-        : WAIT_DETAILS[state] ?? child.goal
+      detail = adoptionTaskId ? 'AI 已完成本步。核对产出并采用后，下游才会继续。'
+        : child.compositeWait ? `等待提交子流程步骤「${child.compositeWait.stepKey}」的结果`
+          : WAIT_DETAILS[state] ?? child.goal
       if (child.state === 'skipped') {
         state = 'skipped'
         detail = '本次执行回执为已跳过'
@@ -202,7 +206,7 @@ export function deriveFlowSteps(overview: FlowRunOverview): FlowStep[] {
     const humanRole = roleId
       ? { roleId, name: graph?.roles?.find((role) => role.roleId === roleId)?.name ?? (roleId === 'owner' ? '我' : roleId) }
       : undefined
-    steps.push({ nodeId, title, kind, participation, state, roleLabel, humanRole, detail, needsYou, compositeWait: child?.compositeWait, review: reviewInfo, gatedBy })
+    steps.push({ nodeId, title, kind, participation, state, roleLabel, humanRole, detail, needsYou, ...(adoptionTaskId ? { adoptionTaskId } : {}), compositeWait: child?.compositeWait, review: reviewInfo, gatedBy })
   }
   return steps
 }
@@ -284,11 +288,11 @@ export function deriveNow(overview: FlowRunOverview, steps: FlowStep[]): FlowNow
       tone: 'human'
     }
   }
-  const human = steps.find((step) => step.needsYou)
+  const human = steps.find((step) => step.adoptionTaskId) ?? steps.find((step) => step.needsYou)
   if (human) {
     return {
       nodeId: human.nodeId,
-      title: `${human.title} · ${human.state === 'waiting-human' ? '等待人工' : '需要你处理'}`,
+      title: `${human.title} · ${human.adoptionTaskId ? '等待采用' : human.state === 'waiting-human' ? '等待人工' : '需要你处理'}`,
       detail: human.detail ?? '等待你的确认后继续。',
       tone: 'human',
       action: human.kind === 'agent' ? 'collaborate' : 'locate'

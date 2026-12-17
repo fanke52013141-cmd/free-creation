@@ -452,6 +452,13 @@ describe('BL-40 effective context inputs', () => {
     await f.dispatch()
     const capability = f.run.children.find((child) => child.nodeId === 'cap')!
     expect(capability).toMatchObject({ state: 'waiting', adoptionPending: true })
+    const coordination = new CoordinationStore(f.db)
+    const waiting = coordination.overview('p', 'main')!
+    expect(waiting).toMatchObject({ state: 'waiting', code: 'HUMAN_ADOPTION_REQUIRED' })
+    expect(waiting.children.find((child) => child.nodeId === 'cap')).toMatchObject({
+      state: 'waiting', taskId: capability.taskId, adoptionPending: true
+    })
+    expect(waiting.children.some((child) => child.nodeId === 'sink')).toBe(false)
     const internals = f.host as unknown as {
       graphStep: (run: CoordinationRun, input: FlowAgentRun, signal: AbortSignal) => Promise<boolean>
       dispatchRoutedAgent: (
@@ -472,6 +479,9 @@ describe('BL-40 effective context inputs', () => {
       })
       return true
     })
+    await expect(internals.graphStep(f.run, { ...f.input, humanConfirmed: false }, new AbortController().signal))
+      .rejects.toMatchObject({ code: 'HUMAN_CONFIRMATION_REQUIRED' })
+    expect(f.run.children.some((child) => child.nodeId === 'sink')).toBe(false)
     const step = () => internals.graphStep(f.run, f.input, new AbortController().signal)
     await step()
     await step()
@@ -488,6 +498,7 @@ describe('BL-40 effective context inputs', () => {
     expect(facts.deliveries.find((delivery) => delivery.stageKey === 'cap')?.humanDecided).toBe(true)
     const persisted = new CoordinationStore(f.db).latest('p', 'main')!
     expect(persisted.children.find((child) => child.nodeId === 'cap')?.humanDecided).toBe(true)
+    expect(coordination.overview('p', 'main')!.children.some((child) => child.adoptionPending)).toBe(false)
     expect(persisted.stageDeliveries?.find((record) => record.nodeId === 'cap')?.humanDecided).toBe(true)
   })
 })

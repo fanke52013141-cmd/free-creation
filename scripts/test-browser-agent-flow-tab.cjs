@@ -161,7 +161,7 @@ const defaultConfigs = {
           'Tab and Shift+Tab must both pass through the Pi catalog summary')
         assert.equal(await summary.innerText(), heading)
         assert.equal(await disclosure.evaluate((el) => el.open), false, 'Pi catalog starts collapsed')
-        const note = disclosure.getByText(/独立节点的 Pi 授权不会带入流程/)
+        const note = disclosure.getByRole('note', { includeHidden: true })
         const empty = disclosure.getByText('本项目没有 Pi 技能。', { exact: true })
         const item = disclosure.locator('[data-skill-source="pi"]')
         const original = await page.evaluate(async () => {
@@ -204,11 +204,16 @@ const defaultConfigs = {
             console.log('CFG-07 Pi', populated ? 'filled' : 'empty', pointer ? 'pointer' : 'keyboard', JSON.stringify(shown))
             if (!pointer) await page.screenshot({ path: path.join(evidence, populated ? 'pi-keyboard-filled.png' : 'pi-keyboard-catalog.png') })
             assert.deepEqual(shown, { note: true, empty: !populated, rows: populated ? 1 : 0 })
+            const policy = await note.innerText()
+            assert.match(policy, /不在这里绑定/)
+            assert.match(policy, /流程已经声明的固定 Pi 内容才可单独批准/)
+            assert.match(policy, /独立节点(?:的 Pi )?授权不会带入流程/)
             assert.equal(await disclosure.locator('[data-skill-source="flow"], button, input, select, textarea').count(), 0)
             if (populated) {
               assert.ok(await item.isVisible())
               assert.match(await item.innerText(), /本项目只读样例/)
-              assert.match(await item.innerText(), /仅供查看，不可在这里绑定/)
+              assert.match(await item.innerText(), /此处仅查看项目技能/)
+              assert.match(await item.innerText(), /已在流程中声明固定 Pi 内容.*明确批准/)
             }
             assert.equal(await summary.evaluate((el) => document.activeElement === el), true)
             await toggle()

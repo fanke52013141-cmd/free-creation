@@ -8,12 +8,23 @@ import type { NodeCardShape } from '@renderer/canvas/NodeCardShape'
 import { AgentTaskControls } from '@renderer/nodes/specs/AgentTaskControls'
 
 vi.mock('tldraw', () => ({ useEditor: () => ({}) }))
-vi.mock('@renderer/canvas/NodePresentation', () => ({ NodePrimaryButton: () => null }))
-const scope = vi.hoisted(() => ({ projectId: 'flow-proof' }))
+vi.mock('@renderer/canvas/NodePresentation', () => ({
+  NodePrimaryButton: (props: {
+    'data-agent-action'?: string
+    disabled?: boolean
+    onClick?: React.MouseEventHandler<HTMLButtonElement>
+    children?: React.ReactNode
+  }) => <button type="button" data-agent-action={props['data-agent-action']}
+    disabled={props.disabled} onClick={props.onClick}>{props.children}</button>
+}))
+const scope = vi.hoisted(() => ({
+  projectId: 'flow-proof',
+  engine: undefined as 'queued' | 'running' | undefined
+}))
 vi.mock('@renderer/stores/app', () => ({ useAppStore: () => scope.projectId }))
 vi.mock('@renderer/stores/flowFocus', () => ({ useFlowFocusStore: () => false }))
 vi.mock('@renderer/stores/nodePanel', () => ({ useNodePanelStore: {} }))
-vi.mock('@renderer/engine/resource-queue', () => ({ useResourceQueue: () => false }))
+vi.mock('@renderer/engine/resource-queue', () => ({ useResourceQueue: () => scope.engine }))
 vi.mock('@renderer/engine/executor', () => ({ runNodeManually: vi.fn() }))
 vi.mock('@renderer/canvas/flow-asset-actions', () => ({ ensureCanvasSaved: vi.fn() }))
 vi.mock('@renderer/engine/agent-model-preflight', () => ({ preflightAgentDecisionModels: vi.fn() }))
@@ -30,15 +41,18 @@ const done: FlowAgentView = {
 }
 const inspect = vi.fn()
 const readWorkbench = vi.fn()
+const controlDispatch = vi.fn()
 let container: HTMLDivElement
 let root: Root
 
 beforeEach(() => {
   scope.projectId = 'flow-proof'
+  scope.engine = undefined
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   inspect.mockReset()
   readWorkbench.mockReset()
-  vi.stubGlobal('api', { inspectFlowAgent: inspect, flowAgentCollaboration: readWorkbench })
+  controlDispatch.mockReset()
+  vi.stubGlobal('api', { inspectFlowAgent: inspect, flowAgentCollaboration: readWorkbench, controlFlowDispatch: controlDispatch })
   container = document.createElement('div')
   document.body.appendChild(container)
   root = createRoot(container)
@@ -157,3 +171,56 @@ it.each([
     expect(readWorkbench).not.toHaveBeenCalled()
   }
 )
+
+
+it('shows distinct pause/stop after host admission, then an explicit continuation without approval', async () => {
+  const shape = {
+    type: 'node-card',
+    id: 'shape:root',
+    props: { nodeType: 'agent', config: JSON.stringify({ role: 'coordinator' }) },
+    meta: {}
+  } as NodeCardShape
+  const render = () => act(async () => root.render(<AgentTaskControls shape={shape} />))
+  const button = (action: string) =>
+    container.querySelector<HTMLButtonElement>(`button[data-agent-action="${action}"]`)
+  const running: FlowAgentView = {
+    ...done, state: 'running', waitRevision: 3, paused: false, children: []
+  }
+  scope.engine = 'queued'
+  inspect.mockResolvedValue({ ok: true, data: null })
+  await render()
+  expect(button('stop')?.textContent).toBe('停止任务')
+  expect(button('pause')).toBeNull()
+  expect(inspect).toHaveBeenCalledTimes(1)
+  expect(controlDispatch).not.toHaveBeenCalled()
+
+  scope.engine = 'running'
+  inspect.mockResolvedValue({ ok: true, data: running })
+  await render()
+  const pause = button('pause')
+  expect(pause?.textContent).toBe('暂停派发')
+  expect(pause?.disabled).toBe(false)
+  expect(button('stop')?.disabled).toBe(false)
+  expect(pause).not.toBe(button('stop'))
+
+  const pauseReceipt = { ...running, paused: true }
+  inspect.mockResolvedValue({ ok: true, data: pauseReceipt })
+  controlDispatch.mockResolvedValue({ ok: true, data: pauseReceipt })
+  await act(async () => pause?.click())
+  expect(controlDispatch).toHaveBeenCalledExactlyOnceWith({
+    action: 'pause', projectId: 'flow-proof', nodeId: 'shape:root',
+    expectedTaskId: running.taskId, expectedState: 'running', expectedWaitRevision: 3
+  })
+
+  inspect.mockResolvedValue({ ok: true, data: { ...pauseReceipt, state: 'waiting', waitReason: 'paused' } })
+  scope.engine = undefined
+  await act(async () => {
+    root.render(<AgentTaskControls shape={shape} />)
+    window.dispatchEvent(new Event('canvas-agent-task-updated'))
+  })
+  expect(button('primary')?.textContent).toBe('继续执行')
+  expect(button('stop')?.textContent).toBe('停止任务')
+  expect(button('primary')).not.toBe(button('stop'))
+  expect(container.textContent).not.toContain('确认并继续')
+  expect(controlDispatch).toHaveBeenCalledTimes(1)
+})

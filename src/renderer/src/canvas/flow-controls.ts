@@ -117,11 +117,21 @@ export async function continueObservedFlow(
   nodeId: TLShapeId,
   observed: DispatchObservation,
   isCurrent: () => boolean,
-  options: { dispatchOnly?: true; material?: string; materialWaitRevision?: number } = {}
+  options: {
+    dispatchOnly?: true
+    material?: string
+    materialWaitRevision?: number
+    adoption?: { nodeId: string; taskId: string }
+  } = {}
 ): Promise<{ ok: boolean; message?: string }> {
   await ensureCanvasSaved()
   const latest = await window.api.inspectFlowAgent({ projectId, nodeId })
-  if (!isCurrent() || !latest.ok || !latest.data || latest.data.state !== 'waiting' ||
+  const adoption = options.adoption
+  const validAdoption = latest.ok && latest.data?.code === 'HUMAN_ADOPTION_REQUIRED'
+    ? Boolean(adoption && latest.data.children?.some((child) => child.nodeId === adoption.nodeId &&
+        child.taskId === adoption.taskId && child.state === 'waiting'))
+    : !adoption
+  if ((!options.dispatchOnly && !validAdoption) || !isCurrent() || !latest.ok || !latest.data || latest.data.state !== 'waiting' ||
       latest.data.taskId !== observed.taskId || observed.waitRevision === undefined ||
       latest.data.waitRevision !== observed.waitRevision || !editor.getShape(nodeId) ||
       (options.dispatchOnly ? latest.data.paused !== true : latest.data.paused === true) ||
