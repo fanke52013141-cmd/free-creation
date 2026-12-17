@@ -1,0 +1,7 @@
+{
+  "name": "cs-commercial-issuer",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Seller-only offline issuance and external Ed25519 signing handoff."
+}

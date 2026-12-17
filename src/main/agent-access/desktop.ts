@@ -1,4 +1,5 @@
-import { dialog, ipcMain, type BrowserWindow, type IpcMainEvent, type IpcMainInvokeEvent } from 'electron'
+import { dialog, type BrowserWindow, type IpcMainEvent, type IpcMainInvokeEvent } from 'electron'
+import { ipcMain } from '../security/license/business-ipc'
 import { randomUUID } from 'node:crypto'
 import {
   ACCESS_DESKTOP_REQUEST,

@@ -13,12 +13,34 @@ import { readFile } from 'node:fs'
 import { promisify } from 'node:util'
 import { IPC } from '../../shared/contracts'
 import type { IpcEnvelope } from '../../shared/contracts'
+import { COMMERCIAL_OFFLINE_EDITION } from '../../shared/edition'
+import { BoundedLocalTextError, readBoundedLocalText } from '../../shared/bounded-local-text'
 import { FILE_SIZE_LIMITS } from '@free-creation/license-protocol'
 import type { LicenseService } from '../security/license/service'
 import { setLicenseGateService } from '../security/license/gate'
 import { LicenseError } from '../security/license/errors'
 
 const readFileAsync = promisify(readFile)
+
+export async function readLicenseFile(path: string, kind: 'license' | 'challenge' | 'policy'): Promise<string> {
+  if (!COMMERCIAL_OFFLINE_EDITION) return readFileAsync(path, 'utf8')
+  try {
+    return await readBoundedLocalText(path, FILE_SIZE_LIMITS[kind])
+  } catch (error) {
+    if (error instanceof BoundedLocalTextError) {
+      if (error.code === 'TOO_LARGE') {
+        throw new LicenseError('FILE_TOO_LARGE', '选择的文件超过允许大小')
+      }
+      if (error.code === 'INVALID_UTF8') {
+        throw new LicenseError('JSON_MALFORMED', '授权文件不是有效的 UTF-8 文本')
+      }
+      if (error.code === 'NOT_REGULAR') {
+        throw new LicenseError('LICENSE_FILE_NOT_REGULAR', '请选择本地磁盘或可移动磁盘上的普通文件')
+      }
+    }
+    throw new LicenseError('LICENSE_FILE_UNREADABLE', '无法读取选择的授权文件')
+  }
+}
 
 let licenseWindow: BrowserWindow | null = null
 let licenseService: LicenseService | null = null
@@ -48,8 +70,12 @@ function licenseErrorMessage(error: unknown): { code: string; message: string } 
 
 /** 授权窗自身的 frame 才能调用；业务窗、Agent 通道与不可信 frame 一律拒绝。 */
 function isFromLicenseWindow(event: Electron.IpcMainInvokeEvent): boolean {
-  const window = BrowserWindow.fromWebContents(event.sender)
-  return window !== null && window === licenseWindow
+  return (
+    licenseWindow !== null &&
+    !licenseWindow.isDestroyed() &&
+    event.sender === licenseWindow.webContents &&
+    event.senderFrame === licenseWindow.webContents.mainFrame
+  )
 }
 
 function guarded(
@@ -147,7 +173,7 @@ export function registerLicenseIpc(): void {
       try {
         const path = await showOpenDialog(window, { title: '导入挑战文件', extensions: ['cschallenge'] })
         if (!path) return ok({ imported: false as const, deviceSummary: null })
-        const text = await readFileAsync(path, 'utf8')
+        const text = await readLicenseFile(path, 'challenge')
         const { proofText, deviceSummary } = await licenseService.importChallenge(text)
         pendingProof = { text: proofText, deviceSummary }
         return ok({ imported: true as const, deviceSummary })
@@ -191,7 +217,7 @@ export function registerLicenseIpc(): void {
       try {
         const path = await showOpenDialog(window, { title: '导入授权文件', extensions: ['cslicense'] })
         if (!path) return ok({ imported: false as const, snapshot: null })
-        const text = await readFileAsync(path, 'utf8')
+        const text = await readLicenseFile(path, 'license')
         const snapshot = await licenseService.importLicense(text)
         return ok({ imported: true as const, snapshot })
       } catch (error) {
@@ -210,7 +236,7 @@ export function registerLicenseIpc(): void {
       try {
         const path = await showOpenDialog(window, { title: '导入策略文件', extensions: ['cspolicy'] })
         if (!path) return ok({ imported: false as const })
-        const text = await readFileAsync(path, 'utf8')
+        const text = await readLicenseFile(path, 'policy')
         const result = await licenseService.importRevocationPolicy(text)
         return ok({ imported: true as const, ...result })
       } catch (error) {
@@ -251,5 +277,5 @@ export function registerLicenseIpc(): void {
   )
 }
 
-/** size guard for read files（双保险；readFileAsync 前由 dialog 限定来源）。 */
+/** 授权窗对外展示的限制；商业文件读取与协议解析各自执行该上限。 */
 export const LICENSE_FILE_LIMITS = FILE_SIZE_LIMITS

@@ -83,6 +83,7 @@ export interface CoordinationRun extends CoordinationTiming {
     round?: number
     contextManifest?: import('../../shared/agent-flow/stage-contracts').ContextManifest
     effectiveInputPlan?: import('../../shared/agent-flow/host-effective-input-contract').HostedEffectiveInputPlanReceipt
+    piSkillTaskPin?: import('../../shared/agent-flow/flow-pi-skill').FlowPiSkillTaskPin
     executionEnvelope?: import('../../shared/agent-flow/execution-envelope').ExecutionEnvelope
     /** V1 freezes the exact command ports here; scoped-v2 already has an effectiveInputPlan. */
     humanTaskInputs?: import('../../shared/agent-flow/commands').NodeExecuteCommand['inputs']

@@ -6,9 +6,10 @@
 export interface MigrationDatabase {
   exec(sql: string): void
   pragma(statement: string, options?: { simple?: boolean }): unknown
+  prepare?(sql: string): { all(): unknown[] }
 }
 
-export const DB_SCHEMA_VERSION = 41
+export const DB_SCHEMA_VERSION = 46
 
 const migrations: ReadonlyArray<(database: MigrationDatabase) => void> = [
   (database) => {
@@ -751,8 +752,186 @@ const migrations: ReadonlyArray<(database: MigrationDatabase) => void> = [
         created_at INTEGER NOT NULL, PRIMARY KEY (project_id, call_key)
       );
     `)
-  }
+  },
+  ...integrationSql().map((sql) => (database: MigrationDatabase) => database.exec(sql))
 ]
+
+// The same immutable statements create new databases and identify pre-release
+// layouts. Compare the full declarations, not just object names: a non-unique
+// effect index or an empty replacement trigger must never be treated as valid.
+function integrationSql(): readonly string[] {
+  return [
+    // M42: new composite runs store each immutable checkpoint once. Existing runs
+    // keep the exact M34 blob and can still finish/resume in that layout.
+    `
+      ALTER TABLE composite_runs ADD COLUMN checkpoint_layout INTEGER NOT NULL DEFAULT 1
+        CHECK (checkpoint_layout IN (1, 2));
+      CREATE TABLE composite_run_step_outputs (
+        write_order INTEGER PRIMARY KEY,
+        run_id TEXT NOT NULL REFERENCES composite_runs(id) ON DELETE CASCADE,
+        step_key TEXT NOT NULL,
+        checkpoint_json TEXT NOT NULL,
+        UNIQUE (run_id, step_key)
+      );
+      CREATE INDEX idx_composite_run_step_outputs_restore
+        ON composite_run_step_outputs(run_id, write_order);
+    `,
+    // M43: the user's exact, device-local approval of fixed Pi text for a Flow specialist.
+    `
+      CREATE TABLE flow_pi_skill_grants (
+        project_id TEXT NOT NULL, coordinator_node_id TEXT NOT NULL, node_id TEXT NOT NULL,
+        method_hash TEXT NOT NULL, recipient_hash TEXT NOT NULL, revision TEXT NOT NULL, pins_json TEXT NOT NULL,
+        PRIMARY KEY (project_id, coordinator_node_id, node_id)
+      );
+    `,
+    // M44: stable local occurrence and unresolved account/effect fence across projects.
+    // No cascade: deleting a project cannot silently release a possible external effect.
+    // Stores only hashes/correlation IDs and immutable refs, never the wire body.
+    `
+      CREATE TABLE flow_mcp_intents (
+        project_id TEXT NOT NULL, business_action_id TEXT NOT NULL,
+        occurrence_key TEXT NOT NULL, effect_key TEXT NOT NULL, request_digest TEXT NOT NULL,
+        state TEXT NOT NULL CHECK(state IN ('reserved','cancelled-unstarted','possibly-sent','unknown','confirmed')),
+        dispatch_token TEXT, approval_digest TEXT, evidence_json TEXT,
+        created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
+        CHECK ((dispatch_token IS NOT NULL) = (state IN ('possibly-sent','unknown','confirmed'))),
+        CHECK ((approval_digest IS NOT NULL) = (dispatch_token IS NOT NULL)),
+        CHECK ((state = 'confirmed') = (evidence_json IS NOT NULL)),
+        PRIMARY KEY (project_id,business_action_id),
+        UNIQUE (project_id,occurrence_key)
+      );
+      CREATE UNIQUE INDEX flow_mcp_unresolved_effect ON flow_mcp_intents(effect_key)
+        WHERE state IN ('reserved','possibly-sent','unknown');
+    `,
+    // M45: metadata-only native recipient stamp. Stop/enable, changing tool
+    // schema/endpoint/credentials, and delete/re-add invalidate open approvals.
+    `
+      CREATE INDEX idx_flow_mcp_effect_state ON flow_mcp_intents(effect_key,state);
+      ALTER TABLE pi_servers ADD COLUMN flow_mcp_revision TEXT NOT NULL DEFAULT '';
+      UPDATE pi_servers SET flow_mcp_revision=lower(hex(randomblob(16)));
+      CREATE TRIGGER flow_mcp_server_created AFTER INSERT ON pi_servers
+      BEGIN
+        UPDATE pi_servers SET flow_mcp_revision=lower(hex(randomblob(16)))
+         WHERE project_id=NEW.project_id AND server_id=NEW.server_id;
+      END;
+      CREATE TRIGGER flow_mcp_server_changed AFTER UPDATE OF transport,endpoint,local_hash,secret,enabled,tools_json ON pi_servers
+      WHEN OLD.transport IS NOT NEW.transport OR OLD.endpoint IS NOT NEW.endpoint OR
+           OLD.local_hash IS NOT NEW.local_hash OR OLD.secret IS NOT NEW.secret OR
+           OLD.enabled IS NOT NEW.enabled OR OLD.tools_json IS NOT NEW.tools_json
+      BEGIN
+        UPDATE pi_servers SET flow_mcp_revision=lower(hex(randomblob(16)))
+         WHERE project_id=NEW.project_id AND server_id=NEW.server_id;
+      END;
+    `,
+    // M46: internal LangGraph command linkage, never a public execution grant.
+    // Original business/effect suppression remains in the independent MCP ledger.
+    `
+      CREATE TABLE flow_mcp_command_bindings (
+        project_id TEXT NOT NULL, command_id TEXT NOT NULL, task_id TEXT NOT NULL,
+        run_id TEXT NOT NULL, target_node_id TEXT NOT NULL, input_plan_hash TEXT NOT NULL,
+        inputs_json TEXT NOT NULL, signature TEXT NOT NULL,
+        business_action_id TEXT, created_at INTEGER NOT NULL,
+        PRIMARY KEY(project_id, command_id),
+        FOREIGN KEY(project_id,business_action_id)
+          REFERENCES flow_mcp_intents(project_id,business_action_id)
+      );
+      CREATE INDEX idx_flow_mcp_command_task ON flow_mcp_command_bindings(project_id, task_id, created_at);
+    `
+  ]
+}
+
+function normalizedSql(sql: string): string {
+  return sql.trim().replace(/\s+/g, ' ')
+}
+
+/**
+ * Two unreleased branches independently assigned M42. The canonical chain is
+ * M42 checkpoints, M43 grants, M44 intents, M45 recipient stamp, M46 bindings.
+ * An old Flow vN has exactly the first N-41 Flow layers and no checkpoints.
+ * Insert that missing layer in the same transaction as vN→vN+1. Never reset
+ * user_version, replay a grant/receipt migration, or guess at a partial schema.
+ */
+function alignPreviewSchema(database: MigrationDatabase, installed: number): boolean {
+  const reject = (): never => {
+    throw new Error('SQLite preview schema is inconsistent')
+  }
+  if (!database.prepare) return reject()
+  const fields = (table: string): string[] => {
+    // All names come from the fixed declarations below, not from stored data.
+    const rows = database.pragma(`main.table_info(${table})`) as Array<{ name: string }>
+    return rows.map(({ name }) => name)
+  }
+  const runs = fields('composite_runs')
+  const servers = fields('pi_servers')
+  if (!runs.includes('step_outputs') || !servers.includes('tools_json')) return reject()
+  const preview = !runs.includes('checkpoint_layout')
+  const layers = installed - (preview ? 41 : 42)
+  const rows = database
+    .prepare(
+      `SELECT name, sql FROM main.sqlite_schema
+    WHERE name IN (
+      'composite_runs', 'pi_servers', 'composite_run_step_outputs', 'idx_composite_run_step_outputs_restore',
+      'flow_pi_skill_grants', 'flow_mcp_intents', 'flow_mcp_unresolved_effect', 'idx_flow_mcp_effect_state',
+      'flow_mcp_server_created', 'flow_mcp_server_changed', 'flow_mcp_command_bindings', 'idx_flow_mcp_command_task'
+    )`
+    )
+    .all() as Array<{ name: string; sql: string }>
+  const objects = new Map(rows.map((row) => [row.name, row]))
+  const ddl = integrationSql().map((sql) => ';' + normalizedSql(sql).replace(/; /g, ';'))
+  const unbound =
+    preview && layers >= 1 && !fields('flow_pi_skill_grants').includes('recipient_hash')
+  const originalGrant = ddl[1].slice(1, -1).replace('recipient_hash TEXT NOT NULL, ', '')
+  const upgradedGrant = originalGrant.replace(
+    'pins_json TEXT NOT NULL,',
+    "pins_json TEXT NOT NULL, recipient_hash TEXT NOT NULL DEFAULT '',"
+  )
+  function match(name: string, layer: number, required: boolean): void {
+    const row = objects.get(name)
+    if (!required) {
+      if (row) reject()
+      return
+    }
+    if (!row || !row.sql) return reject()
+    const sql = normalizedSql(row.sql).replace(/; /g, ';')
+    if (
+      name === 'flow_pi_skill_grants' &&
+      ((unbound && sql === originalGrant) || (!preview && sql === upgradedGrant))
+    )
+      return
+    if (!ddl[layer].includes(';' + sql + ';')) reject()
+  }
+  const runSql = normalizedSql(objects.get('composite_runs')?.sql ?? '')
+  const serverSql = normalizedSql(objects.get('pi_servers')?.sql ?? '')
+  if (
+    !preview &&
+    !runSql.includes(
+      'checkpoint_layout INTEGER NOT NULL DEFAULT 1 CHECK (checkpoint_layout IN (1, 2))'
+    )
+  )
+    return reject()
+  match('composite_run_step_outputs', 0, !preview)
+  match('idx_composite_run_step_outputs_restore', 0, !preview)
+  match('flow_pi_skill_grants', 1, layers >= 1)
+  match('flow_mcp_intents', 2, layers >= 2)
+  match('flow_mcp_unresolved_effect', 2, layers >= 2)
+  if (servers.includes('flow_mcp_revision') !== layers >= 3) return reject()
+  if (layers >= 3 && !serverSql.includes("flow_mcp_revision TEXT NOT NULL DEFAULT ''"))
+    return reject()
+  match('idx_flow_mcp_effect_state', 3, layers >= 3)
+  match('flow_mcp_server_created', 3, layers >= 3)
+  match('flow_mcp_server_changed', 3, layers >= 3)
+  match('flow_mcp_command_bindings', 4, layers >= 4)
+  match('idx_flow_mcp_command_task', 4, layers >= 4)
+  // The very first M42 Flow preview had no recipient binding. Keep its
+  // metadata, but never guess a recipient. An empty fingerprint is rejected
+  // by requireFlowPiRecipient until the user gives new, native approval.
+  if (unbound) {
+    database.exec(
+      "ALTER TABLE flow_pi_skill_grants ADD COLUMN recipient_hash TEXT NOT NULL DEFAULT ''"
+    )
+  }
+  return preview
+}
 
 /**
  * Applies each missing version exactly once and never downgrades a newer database.
@@ -769,6 +948,7 @@ export function migrateDatabase(database: MigrationDatabase): number {
   if (currentVersion > DB_SCHEMA_VERSION) {
     throw new Error(`数据库版本 v${currentVersion} 高于当前应用支持的 v${DB_SCHEMA_VERSION}`)
   }
+  let lastCanonical = -1
   for (let version = currentVersion + 1; version <= DB_SCHEMA_VERSION; version += 1) {
     database.exec('BEGIN IMMEDIATE')
     try {
@@ -779,9 +959,22 @@ export function migrateDatabase(database: MigrationDatabase): number {
         database.exec('COMMIT')
         continue
       }
-      migrations[version - 1]?.(database)
+      if (database.prepare && installed !== version - 1)
+        throw new Error('SQLite migration version changed unexpectedly')
+      // A different process may have finished a preview migration while we
+      // waited for the lock. Inspect the version we actually hold, never just
+      // the value read on open. Only a locally completed step is known canonical.
+      const preview =
+        installed >= 42 &&
+        installed <= 45 &&
+        installed !== lastCanonical &&
+        alignPreviewSchema(database, installed)
+      const migration = migrations[(preview ? 42 : version) - 1]
+      if (!migration) throw new Error('SQLite migration step is missing')
+      migration(database)
       database.pragma(`user_version = ${version}`)
       database.exec('COMMIT')
+      lastCanonical = version
     } catch (error) {
       // 磁盘 IO 类故障可能已令 SQLite 自动回滚，此时再 ROLLBACK 会报错并掩盖原始异常。
       try {

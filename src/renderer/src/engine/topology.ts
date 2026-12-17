@@ -39,6 +39,8 @@ export interface IterationBodyPlan {
 export interface IterationGraphPlan {
   byId: Map<string, CanvasNode>
   incoming: Map<string, CanvasEdge[]>
+  /** Preserve the old input-form interpretation of a dangling source without adding a dependency. */
+  preflightIncoming: ReadonlyMap<string, readonly CanvasEdge[]>
   outgoing: Map<string, CanvasEdge[]>
   bodies: Map<string, IterationBodyPlan>
   bodyIds: Set<string>
@@ -55,14 +57,30 @@ export function compileIterationGraph(graph: Graph): IterationGraphPlan {
   const byId = new Map(graph.nodes.map((node) => [node.id, node]))
   const incoming = new Map<string, CanvasEdge[]>()
   const outgoing = new Map<string, CanvasEdge[]>()
+  let hasDanglingInput = false
   for (const edge of graph.edges) {
-    if (!byId.has(edge.from.nodeId) || !byId.has(edge.to.nodeId)) continue
+    if (!byId.has(edge.to.nodeId)) continue
+    if (!byId.has(edge.from.nodeId)) {
+      hasDanglingInput = true
+      continue
+    }
     const inputs = incoming.get(edge.to.nodeId) ?? []
     inputs.push(edge)
     incoming.set(edge.to.nodeId, inputs)
     const outputs = outgoing.get(edge.from.nodeId) ?? []
     outputs.push(edge)
     outgoing.set(edge.from.nodeId, outputs)
+  }
+  // Typical snapshots share the dependency index. For a legacy dangling arrow,
+  // index the raw edges in their original order just for input-form preview.
+  const preflightIncoming = hasDanglingInput ? new Map<string, CanvasEdge[]>() : incoming
+  if (hasDanglingInput) {
+    for (const edge of graph.edges) {
+      if (!byId.has(edge.to.nodeId)) continue
+      const inputs = preflightIncoming.get(edge.to.nodeId) ?? []
+      inputs.push(edge)
+      preflightIncoming.set(edge.to.nodeId, inputs)
+    }
   }
   const bodies = new Map<string, IterationBodyPlan>()
   const bodyIds = new Set<string>()
@@ -100,7 +118,15 @@ export function compileIterationGraph(graph: Graph): IterationGraphPlan {
   }
   // Detect a shared body before lifting edges. Otherwise each loop would be
   // treated as the other's dependency and reported as an ordinary cycle.
-  const plan: IterationGraphPlan = { byId, incoming, outgoing, bodies, bodyIds, order: null }
+  const plan: IterationGraphPlan = {
+    byId,
+    incoming,
+    preflightIncoming,
+    outgoing,
+    bodies,
+    bodyIds,
+    order: null
+  }
   const direct = new Map<string, IterationBodyPlan>()
   for (const [nodeId, scopes] of owners) {
     // Nested loops are legal, but two sibling loops sharing a mutable body are not.

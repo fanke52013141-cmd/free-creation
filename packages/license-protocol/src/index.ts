@@ -31,10 +31,25 @@ export {
   parseRsaPublicXml,
   rsaOaepSha256Encrypt,
   rsaPssSha256Verify,
+  rsaPssSha256Salt32Verify,
   spkiFromRsaComponents
 } from './rsa.ts'
 export { buildProofMessage, deviceSummaryFromSpki } from './proof.ts'
 export {
+  DEVICE_REQUEST_V2_ASSURANCE,
+  DEVICE_REQUEST_V2_MAX_BYTES,
+  DEVICE_REQUEST_V2_PURPOSE,
+  DeviceRequestV2PayloadSchema,
+  DeviceRequestV2Schema,
+  deviceRequestV2SigningInput,
+  sealDeviceRequestV2,
+  verifyDeviceRequestV2,
+  type DeviceRequestV2,
+  type DeviceRequestV2Payload,
+  type VerifiedDeviceRequestV2
+} from './device-request-v2.ts'
+export {
+  buildLicensePayload,
   expiresAtForDays,
   generateIssuerKey,
   generateRootKey,
@@ -45,12 +60,28 @@ export {
   randomUuid,
   validateRequest,
   verifyProof,
+  type BuildLicensePayloadOptions,
   type IssuedChallenge,
   type IssuerSigningKey,
   type IssueLicenseOptions,
   type RootKey
 } from './issuer.ts'
 export { sealEnvelopePayload, verifyEnvelope } from './verify.ts'
+export {
+  COMMERCIAL_REVOCATION_POLICY_V2_CHANNEL,
+  CommercialRevocationPolicyV2PayloadSchema,
+  CommercialRevocationStreamV2Schema,
+  assertCommercialRevocationPolicyRoot,
+  commercialRevocationPolicyV2SigningInput,
+  compareCommercialRevocationPolicyV2,
+  sealCommercialRevocationPolicyV2,
+  verifyCommercialRevocationPolicyV2,
+  type CommercialRevocationPolicyV2Payload,
+  type CommercialRevocationStreamV2,
+  type CommercialRevocationV2Advance,
+  type CommercialRevocationV2HighWater,
+  type VerifiedCommercialRevocationPolicyV2
+} from './commercial-policy-v2.ts'
 export {
   derivePasswordKey,
   keyPackageSigningInput,

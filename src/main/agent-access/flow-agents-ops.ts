@@ -375,7 +375,12 @@ function collaborationFlowAgent(
   const projectId = input.projectId as string
   const nodeId = input.nodeId as string
   const file = projectFile(projectId)
-  const view = flowHost(context.activeProjectId).collaboration({ projectId, nodeId })
+  const scoped = input.discussionProtocol === 'scoped-v2'
+  const port = scoped ? flowAgentAccessPort() : null
+  if (scoped && !port) refuse('FLOW_AGENTS_UNAVAILABLE', 'flow discussion host is not running')
+  const view = (port
+    ? port.collaboration({ projectId, nodeId })
+    : flowHost(context.activeProjectId).collaboration({ projectId, nodeId })) as FlowAgentCollaborationView | null
   if (!view) refuse('AGENT_TASK_MISSING', 'collaboration: the node has no persisted Agent task yet')
   return {
     projectId,
@@ -395,6 +400,8 @@ function collaborationFlowAgent(
     inputs: view.inputs,
     candidates: view.candidates,
     ...(view.effectiveInputs !== undefined ? { effectiveInputs: view.effectiveInputs } : {}),
+    ...(input.discussionProtocol === 'scoped-v2' && view.discussionContext
+      ? { discussionContext: view.discussionContext } : {}),
     ...(view.workingDraft !== undefined ? { workingDraft: view.workingDraft } : {})
   }
 }
@@ -430,7 +437,8 @@ async function cooperateFlowAgent(
     ...(input.editedOutput !== undefined ? { editedOutput: input.editedOutput } : {}),
     ...(input.handoffNote !== undefined ? { handoffNote: input.handoffNote } : {}),
     ...(input.selectedOutputs !== undefined ? { selectedOutputs: input.selectedOutputs } : {}),
-    ...(input.selectedInputs !== undefined ? { selectedInputs: input.selectedInputs } : {})
+    ...(input.selectedInputs !== undefined ? { selectedInputs: input.selectedInputs } : {}),
+    ...(input.discussionSelection !== undefined ? { discussionSelection: input.discussionSelection } : {})
   })
   if (!parsed.success)
     refuse('AGENT_INPUT_INVALID', parsed.error.issues[0]?.path.join('.') ?? 'collaboration')
@@ -521,6 +529,7 @@ async function cooperateFlowAgent(
     candidates: unknown[]
     workingDraft?: string
     effectiveInputs?: FlowAgentCollaborationView['effectiveInputs']
+    discussionContext?: FlowAgentCollaborationView['discussionContext']
   }
   if (!view || !view.task) refuse('FLOW_AGENT_REPLY_INVALID', 'host reply missing task view')
   return {
@@ -541,6 +550,8 @@ async function cooperateFlowAgent(
     inputs: view.inputs,
     candidates: view.candidates,
     ...(view.effectiveInputs !== undefined ? { effectiveInputs: view.effectiveInputs } : {}),
+    ...(collaboration.discussionSelection && view.discussionContext
+      ? { discussionContext: view.discussionContext } : {}),
     ...(view.workingDraft !== undefined ? { workingDraft: view.workingDraft } : {})
   }
 }

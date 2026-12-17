@@ -15,6 +15,12 @@ import type { LicenseService, LicenseSnapshot } from './service.ts'
 
 let gateService: LicenseService | null = null
 let gateRequired = false
+let commercialBusinessSuspended = false
+
+/** A replacement activation cannot race a previous desktop that is still draining. */
+export function setCommercialBusinessSuspended(blocked: boolean): void {
+  commercialBusinessSuspended = blocked
+}
 
 export function setLicenseGateService(service: LicenseService | null): void {
   gateService = service
@@ -43,7 +49,7 @@ export function licenseSnapshot(): LicenseSnapshot {
 }
 
 export function isLicenseActive(): boolean {
-  return licenseSnapshot().state === 'active'
+  return !commercialBusinessSuspended && licenseSnapshot().state === 'active'
 }
 
 /**
@@ -51,6 +57,9 @@ export function isLicenseActive(): boolean {
  * @param operation 面向诊断日志的稳定操作标识，如 'model.secret.read'。
  */
 export function assertLicenseActive(operation: string): void {
+  if (commercialBusinessSuspended) {
+    throw new LicenseError('LICENSE_REQUIRED', '离线授权正在切换，请重新激活')
+  }
   const service = gateService
   if (!service) {
     if (gateRequired) {

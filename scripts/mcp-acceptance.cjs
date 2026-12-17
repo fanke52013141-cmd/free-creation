@@ -29,7 +29,8 @@ const electron = require('electron')
 const appRoot = resolve('.')
 const cliPath = join(appRoot, 'out/main/local-agent.js')
 // 期望工具数以门禁契约快照为唯一事实源，不再硬编码（注册表扩容后硬编码必然过期）。
-const expectedToolCount = JSON.parse(readFileSync(join(appRoot, 'docs/local-agent-access/generated/contracts.json'), 'utf8')).operations.length
+const expectedOperations = JSON.parse(readFileSync(join(appRoot, 'docs/local-agent-access/generated/contracts.json'), 'utf8')).operations
+const expectedToolCount = expectedOperations.length
 const key = () => `${Date.now()}:${randomUUID()}`
 
 /** 本机已激活授权的 security 目录（设备绑定，同一机器有效）。 */
@@ -227,27 +228,29 @@ async function main() {
       }
     }
 
-    // ── B2. 全量只读扫描：57 个 read 操作全部经真实 MCP 调一遍 ──
-    // 入参由各自的 inputSchema.required 生成最小合法值（projectId 用种子项目，其余用占位 id）。
-    // 判定：返回合法信封即算"接通"（completed=真通；failed 带业务码=缺前置数据但已接通）；
-    // 超时/抛错/纯文本错误 = 缺陷。只读操作无副作用。
-    const readOps = listed.tools.filter((tool) => /^(app|capability|node|project|model|environment|provider|workspace|diagnostics|library|flowAgent|flowAsset|flow_command|history|skill|director|node_library|publish)_/.test(tool.name.replaceAll('_', '_')))
-    const contractsOutput = await new Promise((done) => {
-      const { execFileSync } = require('node:child_process')
-      try {
-        const raw = execFileSync(
-          electron,
-          [cliPath, 'contracts', '--data-dir', directory],
-          { env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' }, encoding: 'utf8' }
-        )
-        done(JSON.parse(raw))
-      } catch (error) {
-        done({ operations: [] })
-      }
-    })
-    const effectOf = new Map(
-      (contractsOutput.operations ?? []).map((operation) => [operation.operationId, operation.effect])
+    // ── B2. 全量只读扫描。目录已超过 execFileSync 默认缓冲区；读取失败必须显式失败。
+    // 必须同时匹配构建契约、运行时声明及实际工具名，避免因同名碰撞或错误分类调用非只读操作。
+    const rawContracts = require('node:child_process').execFileSync(
+      electron,
+      [cliPath, 'contracts', '--data-dir', directory],
+      { env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' }, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 }
     )
+    const operations = JSON.parse(rawContracts).operations
+    // 与生产端一致，只按 operationId → 工具名正向映射。反向替换会破坏 preview_files 等合法标识。
+    const operationByTool = new Map(operations.map((op) => [toolName(op.operationId), op]))
+    const listedNames = new Set(listed.tools.map((tool) => tool.name))
+    const expectedReads = expectedOperations.filter((op) => op.effect === 'read')
+    if (!expectedReads.length || operations.length !== expectedToolCount ||
+        listed.tools.length !== expectedToolCount || listedNames.size !== expectedToolCount ||
+        operationByTool.size !== expectedToolCount ||
+        new Set(expectedOperations.map((op) => toolName(op.operationId))).size !== expectedToolCount ||
+        !expectedOperations.every(({ operationId, effect }) => {
+          const name = toolName(operationId)
+          const op = operationByTool.get(name)
+          return listedNames.has(name) && op?.operationId === operationId && op.effect === effect
+        })) {
+      throw new Error('MCP_READ_SWEEP_CONTRACT_MISMATCH')
+    }
     const placeholder = (name, schema) => {
       if (/^projectId$/.test(name)) return projectId
       if (schema?.enum?.length) return schema.enum[0]
@@ -267,8 +270,8 @@ async function main() {
     }
     report.readSweep = []
     for (const tool of listed.tools) {
-      const operationId = tool.name.replaceAll('_', '.')
-      if (effectOf.get(operationId) !== 'read') continue
+      const { operationId, effect } = operationByTool.get(tool.name)
+      if (effect !== 'read') continue
       // 注意：MCP 工具的外层参数是 { input, idempotencyKey }，
       // 真正的操作入参 Schema 在 properties.input 里——不能把 required 读错一层。
       const opSchema = tool.inputSchema.properties?.input ?? {}
@@ -281,13 +284,17 @@ async function main() {
         const status = response?.status
         const code = response?.error?.code ?? ''
         const plainText = typeof code === 'string' && code.startsWith('PLAIN_TEXT:')
-        report.readSweep.push({ operationId, status, code })
-        if (plainText) {
+        const phase = response?.error?.phase
+        report.readSweep.push({ operationId, status, code, phase })
+        if (phase === 'connect') {
+          record(`只读扫描 ${operationId}`, false, `未连接桌面：${code}`)
+        } else if (plainText) {
           record(`只读扫描 ${operationId}`, false, `协议层纯文本错误：${code}`)
         } else if (status !== 'completed' && status !== 'failed') {
           record(`只读扫描 ${operationId}`, false, `异常状态 ${status}`)
         } else {
-          record(`只读扫描 ${operationId}`, true, status === 'completed' ? '' : `业务拒绝 ${code}`)
+          // 收到结构化拒绝只说明协议可解析，不能当成一次成功的业务读取。
+          record('只读扫描 ' + operationId, true, status === 'completed' ? '' : '结构化拒绝 ' + code)
         }
       } catch (error) {
         report.readSweep.push({ operationId, status: 'threw' })
@@ -299,21 +306,38 @@ async function main() {
       }
     }
 
+    const scanned = new Set(report.readSweep.map((row) => row.operationId))
+    report.readSweepSummary = {
+      expected: expectedReads.length,
+      attempted: report.readSweep.length,
+      completed: report.readSweep.filter((row) => row.status === 'completed').length,
+      connectionFailed: report.readSweep.filter((row) => row.phase === 'connect').length,
+      validationRefused: report.readSweep.filter((row) => row.phase === 'validate').length
+    }
+    record('只读扫描无遗漏或重复',
+      report.readSweep.length === expectedReads.length && scanned.size === expectedReads.length &&
+      expectedReads.every(({ operationId }) => scanned.has(operationId)),
+      JSON.stringify(report.readSweepSummary))
+
     for (const [operationId, input, expectedCode] of GUARDED_OPS) {
       const payload = { ...input, ...(projectId && 'projectId' in input ? { projectId } : {}) }
       try {
         const response = await call(operationId, payload, key())
         const code = response?.error?.code ?? ''
-        const blocked = response?.status !== 'completed'
-        if (expectedCode) {
+        const phase = response?.error?.phase
+        // 连接失败、回执丢失、或协议异常都不能证明权限门禁生效。
+        const refused = response?.status === 'failed' && typeof code === 'string' && code.length > 0 &&
+          typeof phase === 'string' && phase !== 'connect' && phase !== 'protocol'
+        if (!refused) {
+          record(`拦截未证实 ${operationId}`, false, `status=${response?.status} phase=${phase} code=${code}`)
+        } else if (expectedCode) {
           record(`拦住 ${operationId}（期望 ${expectedCode}）`, code === expectedCode, `实际 code=${code}`)
         } else {
-          record(`拦住 ${operationId}（不得成功）`, blocked, `status=${response?.status} code=${code}`)
+          record(`结构化拒绝 ${operationId}（仅证实未执行）`, true, `status=${response?.status} code=${code}`)
         }
-        report.guarded.push({ operationId, status: response?.status, code })
+        report.guarded.push({ operationId, status: response?.status, code, phase })
       } catch (error) {
-        // 抛错也算被拦住（协议层拒绝）
-        record(`拦住 ${operationId}（协议层拒绝）`, true, error instanceof Error ? error.message.slice(0, 120) : '')
+        record(`拦截未证实 ${operationId}（协议异常）`, false, error instanceof Error ? error.name : 'error')
         report.guarded.push({ operationId, status: 'threw' })
       }
     }
@@ -321,8 +345,9 @@ async function main() {
     report.uncovered = listed.tools
       .map((tool) => tool.name)
       .filter((name) => {
-        const operationId = name.replaceAll('_', '.')
-        return !READ_OPS.includes(name.replaceAll('_', '.')) && !GUARDED_OPS.some(([id]) => id === operationId)
+        const { operationId } = operationByTool.get(name)
+        return !READ_OPS.includes(operationId) && !scanned.has(operationId) &&
+          !GUARDED_OPS.some(([id]) => id === operationId)
       })
   } catch (error) {
     record('验收脚本整体执行', false, error instanceof Error ? error.stack?.slice(0, 800) : String(error))

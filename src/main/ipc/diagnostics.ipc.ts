@@ -1,4 +1,5 @@
-import { app, BrowserWindow, dialog, ipcMain } from 'electron'
+import { app, BrowserWindow, dialog } from 'electron'
+import { ipcMain } from '../security/license/business-ipc'
 import log from 'electron-log/main'
 import { writeFile } from 'fs/promises'
 import { join } from 'path'

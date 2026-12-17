@@ -10,6 +10,7 @@
  */
 import { app } from 'electron'
 import { join } from 'node:path'
+import { COMMERCIAL_OFFLINE_EDITION } from '../../../../shared/edition'
 import type { DeviceKeyAdapter } from './adapter.ts'
 import { LicenseError } from '../errors.ts'
 import { WindowsPcpDeviceAdapter } from './windows-pcp.ts'
@@ -64,8 +65,12 @@ export async function selectDeviceAdapter(input: {
   /** 测试注入；缺省探测真实 PCP。 */
   adapterOverride?: DeviceKeyAdapter
 }): Promise<{ adapter: DeviceKeyAdapter; detail: string }> {
-  if (input.adapterOverride) {
+  if (input.adapterOverride && !COMMERCIAL_OFFLINE_EDITION) {
     return { adapter: input.adapterOverride, detail: '测试注入适配器' }
+  }
+  if (COMMERCIAL_OFFLINE_EDITION && process.platform !== 'win32') {
+    const detail = '付费离线版需要支持 TPM/PCP 的 Windows 设备'
+    return { adapter: new UnavailableDeviceAdapter(detail), detail }
   }
   const pcp = new WindowsPcpDeviceAdapter()
   try {
@@ -74,7 +79,10 @@ export async function selectDeviceAdapter(input: {
       return { adapter: pcp, detail: probe.detail }
     }
     const tpmUnavailableReason = `本机 TPM/PCP 不可用：${probe.detail}`
-    const devAllowed = !app.isPackaged && process.env.CANVAS_LICENSE_ALLOW_SOFTWARE_DEVICE === '1'
+    const devAllowed =
+      !COMMERCIAL_OFFLINE_EDITION &&
+      !app.isPackaged &&
+      process.env.CANVAS_LICENSE_ALLOW_SOFTWARE_DEVICE === '1'
     if (devAllowed) {
       return {
         adapter: new SoftwareDeviceAdapter({ keyStorePath: join(input.dataDir, 'security', 'dev-device-keys.json') }),

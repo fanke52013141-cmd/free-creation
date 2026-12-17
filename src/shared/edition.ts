@@ -8,9 +8,23 @@
  */
 declare const __CANVAS_DISTRIBUTION__: boolean
 declare const __CANVAS_OWNER__: boolean
+declare const __CANVAS_COMMERCIAL_OFFLINE__: boolean
 
-export const DISTRIBUTION_EDITION: boolean =
-  typeof __CANVAS_DISTRIBUTION__ === 'boolean' ? __CANVAS_DISTRIBUTION__ : false
+const distributionRequested =
+  typeof __CANVAS_DISTRIBUTION__ === 'boolean' && __CANVAS_DISTRIBUTION__
+const ownerRequested = typeof __CANVAS_OWNER__ === 'boolean' && __CANVAS_OWNER__
+
+/** 独立的付费离线版，由构建固定；不是任何运行时环境开关。 */
+export const COMMERCIAL_OFFLINE_EDITION: boolean =
+  typeof __CANVAS_COMMERCIAL_OFFLINE__ === 'boolean' && __CANVAS_COMMERCIAL_OFFLINE__
+
+export const COMMERCIAL_OFFLINE_EDITION_CONFLICT =
+  COMMERCIAL_OFFLINE_EDITION && (distributionRequested || ownerRequested)
+export const COMMERCIAL_OFFLINE_APP_ID = 'com.canvas-studio.commercial-offline'
+export const COMMERCIAL_OFFLINE_USER_DATA_DIR = 'canvas-studio-commercial-offline'
+
+// 冲突时商品版仍不进入任何免授权分支；主进程随后拒绝不合法的构建配置。
+export const DISTRIBUTION_EDITION: boolean = !COMMERCIAL_OFFLINE_EDITION && distributionRequested
 
 /**
  * 自用版（`CANVAS_OWNER=1 npm run build:personal`）：
@@ -18,10 +32,9 @@ export const DISTRIBUTION_EDITION: boolean =
  * - **不裁剪节点**：保留全部节点/分类（发行版会精简调色板和节点集）；
  * - 仅用于本机自用打包，不得对外分发。
  */
-export const OWNER_EDITION: boolean =
-  typeof __CANVAS_OWNER__ === 'boolean' ? __CANVAS_OWNER__ : false
+export const OWNER_EDITION: boolean = !COMMERCIAL_OFFLINE_EDITION && ownerRequested
 
-/** 不需要授权门禁的构建：客户发行版 + 本机自用版。 */
+/** 历史免授权发行版和本机自用版。独立付费版不使用这些开关。 */
 export const LICENSE_GATE_DISABLED: boolean = DISTRIBUTION_EDITION || OWNER_EDITION
 
 /**

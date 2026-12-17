@@ -5,6 +5,7 @@ import {
   aiProcessFlowOutputPort,
   humanTaskFlowConfigValid,
   humanTaskFlowOutputPort,
+  flowDeclaredOutputPort,
   flowTargetContract,
   flowTargetPorts,
   textFlowInputsValid
@@ -81,6 +82,20 @@ describe('C1：text/ai-process 可调度目标', () => {
     expect(aiProcessFlowOutputPort('{}')).toBe('out-text')
     expect(aiProcessFlowOutputPort({ mode: 'markdown' })).toBe('out-markdown')
     expect(aiProcessFlowOutputPort({ mode: 'json' })).toBe('out-json')
+  })
+
+  it('does not apply controlled admission to existing output projection and settlement', () => {
+    const config = {
+      mode: 'markdown',
+      piCapabilities: { skills: [], tools: [], autoInstall: true }
+    }
+    const target = node('ai-process', 1, config)
+    expect(flowTargetContract(target)).toBeNull()
+    expect(flowDeclaredOutputPort('ai-process', config)).toBe('out-markdown')
+    expect(flowTargetContract(target, 'settlement')).toEqual({
+      inputs: ['in-text', 'in-json'],
+      output: 'out-markdown'
+    })
   })
 
   it('AF-01：human-task 输出端口由 outputType 派生（text/json）', () => {

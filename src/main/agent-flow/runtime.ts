@@ -1,3 +1,4 @@
+import { mergeProfessionalMethodInstructions } from './professional-skills'
 import { Annotation, StateGraph, START, END, Command, interrupt } from '@langchain/langgraph'
 import { createHash } from 'node:crypto'
 import {
@@ -24,6 +25,7 @@ import type {
 } from '../../shared/agent-flow/coordination'
 
 import type { ScopedAgentDecisionInput } from './scoped-model-input'
+import type { ScopedAgentDiscussionInput } from '../../shared/agent-flow/scoped-discussion'
 import { hostedCommandInputs } from './host-effective-input-plan'
 import type { FlowAssetValue } from '../../shared/agent-flow/assets'
 import { buildScopedToolObservationPlan } from './host-scoped-observation'
@@ -70,6 +72,8 @@ export interface AgentModelPort {
     signal: AbortSignal,
     workingDraft?: string
   ): Promise<string>
+  /** Scoped hosts never fall back to the legacy thread discussion method. */
+  discussScoped?(input: ScopedAgentDiscussionInput, signal: AbortSignal): Promise<string>
 }
 export interface AgentRuntime {
   start(): Promise<AgentTaskRecord>
@@ -98,6 +102,8 @@ export function createAgentRuntime(options: {
   snapshot: AgentTaskSnapshot
   store: FlowTaskStore
   skills: FlowSkillStore
+  /** Main-only Pi text. Not stored in task JSON and never a NodeExecuteCommand envelope. */
+  piSkillModelInstructions?: string
   model: AgentModelPort
   tools: AgentToolPort
   scopedInput?: ScopedAgentDecisionInput
@@ -201,7 +207,10 @@ export function createAgentRuntime(options: {
             {
               goal: record.snapshot.goal,
               ...(record.snapshot.professionalContractHash ? {
-                methodInstructions: record.snapshot.executionEnvelope?.methodInstructions,
+                methodInstructions: mergeProfessionalMethodInstructions(
+                  record.snapshot.executionEnvelope?.methodInstructions,
+                  options.piSkillModelInstructions
+                ),
                 outputRequirements: record.snapshot.executionEnvelope?.outputRequirements
               } : {}),
               mode: record.snapshot.config.interactionMode,
@@ -329,7 +338,7 @@ export function createAgentRuntime(options: {
               envelope?: import('../../shared/agent-flow/execution-envelope').ExecutionEnvelope
             } => {
               const base = record.snapshot.executionEnvelope
-              if (!base) return {}
+              if (!base || tools.isPrivateCarrier?.(target.nodeId)) return {}
               const envelope = composeExecutionEnvelope({
                 stageGoal: base.stageGoal,
                 methodInstructions: base.methodInstructions,

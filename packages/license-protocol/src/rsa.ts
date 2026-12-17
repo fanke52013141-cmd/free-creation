@@ -91,6 +91,28 @@ export function rsaPssSha256Verify(input: {
   }
 }
 
+/** Fixed-salt verification for new signed requests and commercial live checks. */
+export function rsaPssSha256Salt32Verify(input: {
+  signPublicKey: string
+  message: Buffer
+  sig: string
+}): boolean {
+  try {
+    const signature = decodeBase64Url(input.sig)
+    if (signature.length !== RSA_MODULUS_BITS / 8) return false
+    const key = createPublicKey({ key: decodeBase64Url(input.signPublicKey), format: 'der', type: 'spki' })
+    if (key.asymmetricKeyType !== 'rsa' || key.asymmetricKeyDetails?.modulusLength !== RSA_MODULUS_BITS) return false
+    return cryptoVerify(
+      'sha256',
+      input.message,
+      { key, padding: constants.RSA_PKCS1_PSS_PADDING, saltLength: RSA_PSS_SALT_LENGTH },
+      signature
+    )
+  } catch {
+    return false
+  }
+}
+
 /**
  * RSA-OAEP-SHA256（MGF1-SHA256）封装：用设备 K_wrap 公钥加密 32 字节秘密。
  * Node 对 OAEP 与 MGF1 使用同一哈希，符合方案要求。

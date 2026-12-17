@@ -1,7 +1,8 @@
-import { app, clipboard, shell, BrowserWindow, protocol, Menu, net, powerMonitor } from 'electron'
+import { app, clipboard, shell, BrowserWindow, dialog, protocol, Menu, net, powerMonitor } from 'electron'
 import { execFileSync } from 'node:child_process'
 import { setImageNetworkFetch } from './gateway/image'
 import { join, extname, isAbsolute } from 'path'
+import { pathToFileURL } from 'node:url'
 import { createReadStream, existsSync, readFileSync } from 'fs'
 import { stat } from 'fs/promises'
 import { Readable } from 'stream'
@@ -55,7 +56,12 @@ import {
 } from './store/workspace-health'
 import { bootstrapLegacyProvidersToCatalog, saveProvider } from './gateway/providers.repo'
 import { DREAMINA_IMAGE_MODELS, DREAMINA_VIDEO_MODELS } from '../shared/dreamina-models'
-import { LICENSE_GATE_DISABLED, OWNER_EDITION } from '../shared/edition'
+import {
+  COMMERCIAL_OFFLINE_APP_ID,
+  COMMERCIAL_OFFLINE_EDITION,
+  LICENSE_GATE_DISABLED,
+  OWNER_EDITION
+} from '../shared/edition'
 import { SecretVault, setActiveVault } from './security/keystore/vault'
 import { migrateSecretsToVault } from './security/keystore/migrate'
 import type { DeviceKeyAdapter } from './security/license/device/adapter'
@@ -65,13 +71,25 @@ import { mimeForExtension } from '../shared/mime'
 import { runModelSmokeTest, printSmokeGateBlocked } from './model-smoke'
 import { LicenseService, type LicenseSnapshot } from './security/license/service'
 import { markLicenseGateRequired } from './security/license/gate'
+import { bindCommercialDesktop, businessMediaAllowed } from './security/license/business-ipc'
+import { CommercialDesktop, retireCommercialWindow } from './security/license/commercial-desktop'
 import { registerLicenseIpc, setLicenseServiceForIpc } from './ipc/license.ipc'
 import { createLicenseWindow, closeLicenseWindow, getLicenseWindow } from './security/license/license-window'
 import { selectDeviceAdapter, setGateAdapter } from './security/license/device/select'
 import { KeyPackageService, type KeyPackageDatabase } from './security/keystore/keypackage-service'
 import { TRUSTED_ROOT } from './security/license/trusted-root.generated'
+import { resolveLicenseBootPolicy } from './security/license/boot-policy'
+import { claimCommercialInstance } from './security/license/commercial-instance'
+import { verifyCommercialInstallation } from './security/license/commercial-integrity'
+import type { LicenseErrorCode } from './security/license/errors'
+import type { TrustedRoot } from '@free-creation/license-protocol'
 
-log.initialize()
+let bootstrapLoggerReady = false
+function initializeBootstrapLogger(): void {
+  log.initialize()
+  bootstrapLoggerReady = true
+}
+if (!COMMERCIAL_OFFLINE_EDITION) initializeBootstrapLogger()
 // Windows 控制台默认代码页（GBK/936）会把 UTF-8 日志显示成乱码。
 // 若进程附着在控制台上（用户从命令行/快捷方式启动看到日志窗口），先切到 UTF-8。
 if (process.platform === 'win32' && process.stdout.isTTY) {
@@ -81,15 +99,18 @@ if (process.platform === 'win32' && process.stdout.isTTY) {
     // 切码页失败不影响业务：日志文件本身始终是 UTF-8。
   }
 }
-log.info('main process starting', {
-  appVersion: app.getVersion(),
-  packaged: app.isPackaged,
-  platform: process.platform,
-  arch: process.arch,
-  electron: process.versions.electron,
-  chromium: process.versions.chrome,
-  node: process.versions.node
-})
+function logMainStarting(): void {
+  log.info('main process starting', {
+    appVersion: app.getVersion(),
+    packaged: app.isPackaged,
+    platform: process.platform,
+    arch: process.arch,
+    electron: process.versions.electron,
+    chromium: process.versions.chrome,
+    node: process.versions.node
+  })
+}
+if (!COMMERCIAL_OFFLINE_EDITION) logMainStarting()
 
 // ── 统一诊断事件底座（L01/L02）──────────────────────────────────────────────
 // main 侧生产者：app.* 生命周期与网关边界事件的唯一来源；sessionId 由服务分配，
@@ -177,6 +198,7 @@ protocol.registerSchemesAsPrivileged([
 
 function registerMediaProtocol(): void {
   protocol.handle('media', async (request) => {
+    if (!businessMediaAllowed()) return new Response(null, { status: 403 })
     const url = new URL(request.url)
     // privileges.standard=true 时 Chromium 按标准 URL 解析 media:///a/b/c：
     // 首段路径会被当作主机名（host='a'，pathname='/b/c'）。因此 relPath 必须
@@ -263,33 +285,28 @@ function registerMediaProtocol(): void {
   })
 }
 
-function createWindow(): BrowserWindow {
-  // 2026-10-31 修复「选中文本无法复制」：应用菜单置空会让 role 快捷键（Ctrl+C/X/V/A）
-  // 全部失效，且右键无菜单。改为安装仅含编辑角色的应用菜单，窗口菜单栏仍保持隐藏
-  // （mainWindow.setMenu(null) 只隐藏菜单栏，不动 accelerators）。
-  Menu.setApplicationMenu(
-    Menu.buildFromTemplate([
-      {
-        label: '编辑',
-        submenu: [
-          { role: 'undo' },
-          { role: 'redo' },
-          { type: 'separator' },
-          { role: 'cut' },
-          { role: 'copy' },
-          { role: 'paste' },
-          { role: 'selectAll' }
-        ]
-      }
-    ])
-  )
+function createWindow(session?: CommercialDesktop): BrowserWindow {
+  // Keep native edit roles for Ctrl+C/X/V/A. Only the paid profile adds the offline menu.
+  const entries: Electron.MenuItemConstructorOptions[] = [{
+    label: '编辑',
+    submenu: [
+      { role: 'undo' },
+      { role: 'redo' },
+      { type: 'separator' },
+      { role: 'cut' },
+      { role: 'copy' },
+      { role: 'paste' },
+      { role: 'selectAll' }
+    ]
+  }]
+  if (!session) Menu.setApplicationMenu(Menu.buildFromTemplate(entries))
   const mainWindow = new BrowserWindow({
     width: 1440,
     height: 900,
     minWidth: 960,
     minHeight: 640,
     show: false,
-    autoHideMenuBar: true,
+    autoHideMenuBar: !session,
     ...(process.platform === 'win32' ? {
       titleBarStyle: 'hidden' as const,
       titleBarOverlay: {
@@ -301,11 +318,20 @@ function createWindow(): BrowserWindow {
     ...(process.platform === 'linux' ? { icon } : {}),
     webPreferences: {
       preload: join(__dirname, '../preload/index.js'),
+      // The business preload still uses external Node dependencies. Unlike the standalone
+      // license preload it cannot move to sandbox:true until its complete bundle is tested.
+      ...(session ? { contextIsolation: true, nodeIntegration: false, webviewTag: false } : {}),
       sandbox: false
     }
   })
 
-  mainWindow.setMenu(null)
+  if (session) {
+    const menu = Menu.buildFromTemplate([...entries, session.menu(mainWindow)])
+    Menu.setApplicationMenu(menu)
+    mainWindow.setMenu(menu)
+    mainWindow.setMenuBarVisibility(true)
+    mainWindow.webContents.on('will-navigate', (event) => event.preventDefault())
+  } else mainWindow.setMenu(null)
   forwardWindowFullscreenState(mainWindow)
 
   // 右键上下文菜单：可编辑区给剪切/复制/粘贴，有选区给复制，链接/图片给对应复制项。
@@ -332,11 +358,16 @@ function createWindow(): BrowserWindow {
         click: () => clipboard.writeText(params.linkURL)
       })
     }
+    // The custom Windows title bar can hide the native menu. Keep a second native route.
+    if (session && params.frame === mainWindow.webContents.mainFrame) {
+      if (template.length) template.push({ type: 'separator' })
+      template.push(session.menu(mainWindow))
+    }
     if (template.length) Menu.buildFromTemplate(template).popup({ window: mainWindow })
   })
 
   mainWindow.on('ready-to-show', () => {
-    mainWindow.show()
+    if (!session || session.canStartWork()) mainWindow.show()
   })
 
   let closeDrainPending = false
@@ -389,14 +420,19 @@ function createWindow(): BrowserWindow {
   })
 
   mainWindow.webContents.setWindowOpenHandler((details) => {
-    const url = new URL(details.url)
-    if (url.protocol === 'http:' || url.protocol === 'https:') {
-      shell.openExternal(details.url)
+    if (session && !session.canStartWork()) return { action: 'deny' }
+    try {
+      const url = new URL(details.url)
+      if (url.protocol === 'http:' || url.protocol === 'https:') {
+        void shell.openExternal(details.url).catch(() => undefined)
+      }
+    } catch {
+      // An invalid URL must not interrupt the main process or create a child window.
     }
     return { action: 'deny' }
   })
 
-  if (is.dev && process.env['ELECTRON_RENDERER_URL']) {
+  if (!session && is.dev && process.env['ELECTRON_RENDERER_URL']) {
     mainWindow.loadURL(process.env['ELECTRON_RENDERER_URL'])
   } else {
     mainWindow.loadFile(join(__dirname, '../renderer/index.html'))
@@ -411,6 +447,7 @@ const isModelSmokeTest = process.argv.includes('--model-smoke-test')
 interface LicenseGateOutcome {
   service: LicenseService
   adapter: DeviceKeyAdapter
+  keyPackageTrustRoot: TrustedRoot
 }
 
 /**
@@ -426,8 +463,14 @@ interface LicenseGateOutcome {
  *
  * 发布包（`app.isPackaged`）不读这两个变量，因此不影响发行版安全。
  */
-function resolveDevelopmentTrustedRoot(): typeof TRUSTED_ROOT {
-  if (app.isPackaged) return TRUSTED_ROOT
+function fixedLegacyTrustedRoot(): TrustedRoot {
+  if (COMMERCIAL_OFFLINE_EDITION) throw new Error('LICENSE_COMMERCIAL_CONFIG_INVALID')
+  return TRUSTED_ROOT
+}
+
+function resolveDevelopmentTrustedRoot(): TrustedRoot {
+  const legacyRoot = fixedLegacyTrustedRoot()
+  if (app.isPackaged) return legacyRoot
   // 优先读"本机开发配置"（gitignored，一次写好就不用再管）：
   //   <repo>/.canvas-license-dev.json  →  { "trustedRootStore": "qa/security-dev-root" }
   let storeDir = process.env.CANVAS_LICENSE_TRUSTED_ROOT_STORE
@@ -445,7 +488,7 @@ function resolveDevelopmentTrustedRoot(): typeof TRUSTED_ROOT {
       // 配置损坏不阻断启动：回退到构建内固定根。
     }
   }
-  if (!storeDir) return TRUSTED_ROOT
+  if (!storeDir) return legacyRoot
   const resolvedStore = isAbsolute(storeDir) ? storeDir : join(app.getAppPath(), storeDir)
   try {
     const file = join(resolvedStore, 'root.public.json')
@@ -460,41 +503,44 @@ function resolveDevelopmentTrustedRoot(): typeof TRUSTED_ROOT {
       `license: 开发构建使用了信任根覆盖 store=${resolvedStore} kid=${raw.kid}（发布包不会这样）`
     )
     return {
-      ...TRUSTED_ROOT,
+      ...legacyRoot,
       kid: raw.kid,
       publicKey: raw.publicKey
-    } as typeof TRUSTED_ROOT
+    }
   } catch (error) {
     log.error(
       'license: 忽略无效的开发信任根配置（' +
         (error instanceof Error ? error.message : String(error)) +
         '），回退到构建内固定根'
     )
-    return TRUSTED_ROOT
+    return legacyRoot
   }
 }
 
-async function bootLicenseGate(): Promise<LicenseGateOutcome | null> {
-  // 仅开发构建（未打包）允许跳过门禁；发布包不读该开关。
-  if (!app.isPackaged && process.env.CANVAS_LICENSE_DEV_BYPASS === '1') {
-    log.warn('license: 已通过 CANVAS_LICENSE_DEV_BYPASS 跳过授权门禁（仅开发构建；发布包不生效）')
-    return null
-  }
-  const { adapter, detail } = await selectDeviceAdapter({ dataDir: getDataDir() })
-  log.info(`license: 设备适配器=${adapter.keySource}（${detail}）`)
+async function bootLicenseGate(commercialRoot?: TrustedRoot): Promise<LicenseGateOutcome | null> {
+  // 先关上所有业务守卫；初始化失败不能沿用开发路径的默认行为。
+  markLicenseGateRequired()
+  // Select roots before reading device state or initializing business dependencies.
+  const licenseRoot = commercialRoot ?? resolveDevelopmentTrustedRoot()
+  const keyPackageTrustRoot = commercialRoot ?? fixedLegacyTrustedRoot()
+  const dataDir = getDataDir()
+  const { adapter, detail } = await selectDeviceAdapter({ dataDir })
+  if (commercialRoot) log.info('license: commercial-offline 设备适配器已选择')
+  else log.info(`license: 设备适配器=${adapter.keySource}（${detail}）`)
   const service = new LicenseService({
-    root: resolveDevelopmentTrustedRoot(),
+    root: licenseRoot,
     adapter,
-    storageDir: join(getDataDir(), 'security')
+    storageDir: join(dataDir, 'security'),
+    commercialRecipientOnly: commercialRoot !== undefined
   })
   // 授权窗 IPC 先于业务 IPC 注册；服务注入同时接通业务守卫。
   registerLicenseIpc()
   setLicenseServiceForIpc(service)
-  markLicenseGateRequired()
+  const admitted = { service, adapter, keyPackageTrustRoot }
 
   const snapshot = await service.evaluateOnBoot('boot')
   if (snapshot.state === 'active') {
-    return { service, adapter }
+    return admitted
   }
 
   // 无界面模型冒烟同样被门禁封闭：不落库、不发起请求，输出原因码退出。
@@ -514,7 +560,7 @@ async function bootLicenseGate(): Promise<LicenseGateOutcome | null> {
   }
   // 注意：此处不关闭授权窗 —— win32 下零窗口会触发 window-all-closed → app.quit，
   // 业务窗尚未创建。授权窗在业务窗就绪后由 whenReady 主体关闭。
-  return { service, adapter }
+  return admitted
 }
 
 function waitForLicenseActivation(service: LicenseService): Promise<boolean> {
@@ -534,10 +580,112 @@ function waitForLicenseActivation(service: LicenseService): Promise<boolean> {
   })
 }
 
-app.whenReady().then(async () => {
+type CommercialStartupCode = Extract<
+  LicenseErrorCode,
+  | 'LICENSE_COMMERCIAL_CONFIG_INVALID'
+  | 'LICENSE_COMMERCIAL_INTEGRITY_FAILED'
+  | 'LICENSE_COMMERCIAL_STORAGE_UNAVAILABLE'
+  | 'LICENSE_COMMERCIAL_INSTANCE_ACTIVE'
+  | 'LICENSE_COMMERCIAL_INSTANCE_LOCK_UNAVAILABLE'
+>
+
+function reportCommercialBootBlocked(code: CommercialStartupCode): void {
+  markLicenseGateRequired()
+  try {
+    if (bootstrapLoggerReady) log.warn('license: commercial-offline 启动被拒绝', { code })
+    else process.stderr.write('license: commercial-offline 启动被拒绝 ' + code + '\n')
+  } catch {
+    // 诊断不可用不得改变启动结果。
+  }
+}
+
+function stopCommercialBoot(code: Exclude<CommercialStartupCode, 'LICENSE_COMMERCIAL_INSTANCE_ACTIVE'>): void {
+  reportCommercialBootBlocked(code)
+  try {
+    if (isModelSmokeTest) printSmokeGateBlocked(code)
+    else {
+      const help = code === 'LICENSE_COMMERCIAL_INSTANCE_LOCK_UNAVAILABLE'
+        ? '无法取得本机启动锁。请关闭同一版本的其他窗口后重试。'
+        : code === 'LICENSE_COMMERCIAL_INTEGRITY_FAILED'
+          ? '安装完整性无法确认，已停止启动。请保留项目和授权数据，联系授权方核验官方签名安装包后修复；不要删除数据目录。'
+          : '请联系授权方核对安装包或本机数据目录。'
+      dialog.showErrorBox('Canvas Studio Offline 无法启动', `${help}\n${code}`)
+    }
+  } finally {
+    app.exit(1)
+  }
+}
+
+// Pin the paid Chromium profile before app.ready, and before the lock or any file-backed service.
+const commercialBootPolicy = COMMERCIAL_OFFLINE_EDITION
+  ? resolveLicenseBootPolicy({ packaged: app.isPackaged, developmentBypassRequested: false })
+  : null
+const commercialAdmission = commercialBootPolicy?.mode === 'commercial-gated' && !isModelSmokeTest
+  ? claimCommercialInstance(app)
+  : null
+// Authorization can be the only window, or there can be no window while startup is still pending.
+let getCommercialMainWindow: (() => BrowserWindow | null) | undefined
+
+if (commercialAdmission?.state === 'occupied') {
+  reportCommercialBootBlocked('LICENSE_COMMERCIAL_INSTANCE_ACTIVE')
+  app.exit(0)
+} else if (commercialAdmission?.state === 'storage-unavailable') {
+  stopCommercialBoot('LICENSE_COMMERCIAL_STORAGE_UNAVAILABLE')
+} else if (commercialAdmission?.state === 'lock-unavailable') {
+  stopCommercialBoot('LICENSE_COMMERCIAL_INSTANCE_LOCK_UNAVAILABLE')
+} else {
+  if (commercialAdmission?.state === 'owner') {
+    // The second invocation cannot start a command or open files; it only refocuses an existing window.
+    app.on('second-instance', () => {
+      if (quitting) return
+      const target = getLicenseWindow() ?? getCommercialMainWindow?.()
+      if (!target || target.isDestroyed()) return
+      if (target.isMinimized()) target.restore()
+      target.focus()
+    })
+  }
+  void app.whenReady().then(onDesktopReady)
+}
+
+async function onDesktopReady(): Promise<void> {
+  const licenseBoot = commercialBootPolicy ?? resolveLicenseBootPolicy({
+    packaged: app.isPackaged,
+    developmentBypassRequested: process.env.CANVAS_LICENSE_DEV_BYPASS === '1'
+  })
+  if (licenseBoot.mode === 'commercial-invalid' || (COMMERCIAL_OFFLINE_EDITION && isModelSmokeTest)) {
+    stopCommercialBoot('LICENSE_COMMERCIAL_CONFIG_INVALID')
+    return
+  }
+  const commercial = licenseBoot.mode === 'commercial-gated'
+  if (commercial) {
+    if (commercialAdmission?.state !== 'owner') {
+      stopCommercialBoot('LICENSE_COMMERCIAL_INSTANCE_LOCK_UNAVAILABLE')
+      return
+    }
+    // Only the paid owner may inspect the installation. Never open business or
+    // authorization storage on a missing/invalid signature, verification fault or mismatch.
+    let installationVerified = false
+    try {
+      installationVerified = await verifyCommercialInstallation(app, licenseBoot.root.kid)
+    } catch {
+      // Native/filesystem diagnostics can contain private paths. Report a stable code only.
+    }
+    if (installationVerified !== true) {
+      stopCommercialBoot('LICENSE_COMMERCIAL_INTEGRITY_FAILED')
+      return
+    }
+    try {
+      initializeBootstrapLogger()
+      logMainStarting()
+    } catch {
+      stopCommercialBoot('LICENSE_COMMERCIAL_STORAGE_UNAVAILABLE')
+      return
+    }
+  }
+
   // 仅安装传输适配器；请求阶段仍由 gateway/image.ts 的 emitGatewayEvent 统一记录。
   setImageNetworkFetch((input, init) => net.fetch(input instanceof URL ? input.href : input, init))
-  electronApp.setAppUserModelId('com.canvas-studio.app')
+  electronApp.setAppUserModelId(commercial ? COMMERCIAL_OFFLINE_APP_ID : 'com.canvas-studio.app')
 
   app.on('browser-window-created', (_, window) => {
     optimizer.watchWindowShortcuts(window)
@@ -549,16 +697,18 @@ app.whenReady().then(async () => {
   // 发行版与自用版跳过授权。自用版可以继续读取本机授权版已保存的设备密钥。
   let gate: LicenseGateOutcome | null = null
   let vault: SecretVault | null = null
-  // 开发 bypass 时必须真正跳过门禁；不能把 bootLicenseGate 的 null（授权窗路径）误当成
-  // “等待激活”而直接 return，否则未打包开发实例会静默退出、无窗口也无外部接入。
-  const devLicenseBypass = !app.isPackaged && process.env.CANVAS_LICENSE_DEV_BYPASS === '1'
-  if (!LICENSE_GATE_DISABLED && !devLicenseBypass) {
-    gate = await bootLicenseGate()
+  if (licenseBoot.mode === 'legacy-gated' || licenseBoot.mode === 'commercial-gated') {
+    try {
+      gate = await bootLicenseGate(licenseBoot.mode === 'commercial-gated' ? licenseBoot.root : undefined)
+    } catch (error) {
+      if (!commercial) throw error
+      stopCommercialBoot('LICENSE_COMMERCIAL_STORAGE_UNAVAILABLE')
+      return
+    }
     if (!gate) {
       return // 授权窗路径：waitForLicenseActivation 未通过，应用已退出
     }
-  }
-  if (devLicenseBypass && !LICENSE_GATE_DISABLED) {
+  } else if (licenseBoot.mode === 'development-bypass') {
     log.warn('license: 已通过 CANVAS_LICENSE_DEV_BYPASS 跳过授权门禁（仅开发构建；发布包不生效）')
   }
   const licenseService = gate?.service
@@ -680,7 +830,46 @@ app.whenReady().then(async () => {
   // 文件监听器用于外部文件变更；本地 Agent 仅通过主进程服务调用，不直写快照。
   // 窗口创建后赋值给引用，监听器通过 getter 延迟获取。
   let mainWindow: BrowserWindow | null = null
+  if (commercial) getCommercialMainWindow = () => mainWindow
   const projectWatcher = new ProjectFileWatcher(() => mainWindow)
+  let commercialDesktop: CommercialDesktop | undefined
+  if (commercial) {
+    if (!licenseService || !vault) {
+      stopCommercialBoot('LICENSE_COMMERCIAL_CONFIG_INVALID')
+      return
+    }
+    commercialDesktop = new CommercialDesktop({
+      service: licenseService,
+      vault,
+      currentWindow: () => mainWindow,
+      currentProject: () => projectWatcher.activeProjectId,
+      expectedPage: pathToFileURL(join(__dirname, '../renderer/index.html')).href,
+      quitting: () => quitting,
+      stopLocalAccess: () => localAccess?.disable(),
+      restartLocalAccess: () => {
+        if (!quitting) void localAccess?.enable()
+      },
+      retireWindow: async (window) => {
+        // Create the isolated window first to avoid a transient zero-window exit on Windows.
+        createLicenseWindow()
+        try {
+          await retireCommercialWindow(window, drainInFlightProjectSaves)
+        } catch {
+          dialog.showErrorBox('离线授权已暂停', '工作窗口未能正常关闭，最近的修改可能没有保存。请重新启动并检查项目恢复副本。')
+          throw new Error('COMMERCIAL_DESKTOP_CLOSE_FAILED')
+        }
+        projectWatcher.stopWatching()
+        mainWindow = null
+      },
+      waitForActivation: () => waitForLicenseActivation(licenseService),
+      reopen: () => {
+        mainWindow = createWindow(commercialDesktop)
+        closeLicenseWindow()
+      },
+      quit: () => app.quit()
+    })
+    bindCommercialDesktop(commercialDesktop)
+  }
 
   registerProjectIpc(projectWatcher)
   app.on('browser-window-focus', (_event, focused) => {
@@ -698,7 +887,7 @@ app.whenReady().then(async () => {
     log.info(`model catalog: 已同步 ${importedLegacyModels.length} 个旧版模型配置，等待能力验证`)
   }
   registerModelIpc(modelHost, createDesktopModelRuntime(modelHost))
-  mainWindow = createWindow()
+  mainWindow = createWindow(commercialDesktop)
   // 业务窗就绪后再关授权窗，避免零窗口触发 window-all-closed 退出。
   closeLicenseWindow()
 
@@ -728,6 +917,8 @@ app.whenReady().then(async () => {
   if (gate && licenseService && vault) powerMonitor.on('resume', () => {
     void (async () => {
       const snapshot: LicenseSnapshot = await licenseService.evaluateOnBoot('resume')
+      // The paid observer handles the same transition for resume, expiry and policy import.
+      if (commercialDesktop) return
       vault.clearMemo()
       if (snapshot.state === 'active') return
       log.warn(`license: 系统恢复后授权失效（${snapshot.reasonCode ?? snapshot.state}），转入授权窗`)
@@ -754,7 +945,7 @@ app.whenReady().then(async () => {
     vault,
     host: modelHost,
     database: () => getDb() as unknown as KeyPackageDatabase,
-    trustedRoot: TRUSTED_ROOT,
+    trustedRoot: gate.keyPackageTrustRoot,
     signFn: (message) => gate.adapter.sign(message),
     unwrapFn: (wrapped) => gate.adapter.unwrap(wrapped),
     deviceKeys: async () => {
@@ -808,9 +999,11 @@ app.whenReady().then(async () => {
   }
 
   app.on('activate', function () {
-    if (BrowserWindow.getAllWindows().length === 0) mainWindow = createWindow()
+    if (BrowserWindow.getAllWindows().length === 0 && (!commercialDesktop || commercialDesktop.canStartWork())) {
+      mainWindow = createWindow(commercialDesktop)
+    }
   })
-})
+}
 
 app.on('window-all-closed', () => {
   if (process.platform === 'darwin') shutdownDeadlineAt = null

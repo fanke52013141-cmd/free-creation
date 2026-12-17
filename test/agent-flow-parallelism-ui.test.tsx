@@ -86,6 +86,8 @@ function savedCanvas(scoped: boolean, cap?: number) {
   )
   const id = compiled.coordinatorNodeId
   const editor = {
+    // The production lock checks the latest persisted owner, not just the settings props.
+    getShape: (shapeId: string) => store[shapeId],
     getCurrentPageShapes: () => Object.values(store),
     markHistoryStoppingPoint: vi.fn(),
     updateShape: vi.fn((input: { id: string; props: { config: string } }) => {
@@ -176,6 +178,21 @@ describe('主控任务调度：实际设置面板的保存与模板反导', () =
       props: { config: JSON.stringify(tampered) }
     })
     expect(() => canvas.exportGraph()).toThrow(/FLOW_CANVAS_EXPORT_UNSUPPORTED/)
+  })
+
+  it('没有桌面查询桥时，仍按已保存的等待任务锁住调度设置，不写入模板', async () => {
+    const canvas = savedCanvas(true, 3)
+    const Settings = getNodeType('agent')!.SettingsPanel!
+    const owner = canvas.editor.getShape(canvas.settings().shape.id)!
+    Object.assign(owner.meta, { agentTask: JSON.stringify({ state: 'waiting' }) })
+    await act(async () => root.render(<Settings {...canvas.settings()} />))
+    expect(host.querySelector('[data-agent-config-frozen]')?.textContent).toContain('本轮已固定配置')
+    expect(host.querySelector<HTMLFieldSetElement>('fieldset[aria-label="任务配置"]')?.disabled).toBe(
+      true
+    )
+    await act(async () => vi.advanceTimersByTimeAsync(810))
+    expect(canvas.editor.updateShape).not.toHaveBeenCalled()
+    expect(canvas.read().graph?.budgets.maxParallelTasks).toBe(3)
   })
 
   it('旧图仅沿用原协调器设置，不隐式迁移协议或模板字段', async () => {

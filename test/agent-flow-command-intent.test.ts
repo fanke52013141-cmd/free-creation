@@ -182,6 +182,30 @@ describe('C2.2 command intent foundation (not dispatch authorization)', () => {
       expect(projectSemanticRevision(file)).not.toBe(original)
     }
   })
+  it('pins the output Schema and prompt of a saved AI processing stage independently', () => {
+    const file = project()
+    file.nodes[0].type = 'ai-process'
+    shape(file).props.nodeType = 'ai-process'
+    const params = {
+      mode: 'json',
+      system: 'Use only the approved input',
+      jsonSchema: { id: 'storyboard.shots', version: 2 }
+    }
+    const set = (configuration: object) => {
+      const config = JSON.stringify(configuration)
+      file.nodes[0].params = { config }
+      shape(file).props.config = config
+    }
+    set(params)
+    const before = projectSemanticRevision(file)
+    set({ ...params, jsonSchema: { id: 'json.any', version: 1 } })
+    expect(projectSemanticRevision(file)).not.toBe(before)
+    set({ ...params, system: 'Different instructions for a future run' })
+    expect(projectSemanticRevision(file)).not.toBe(before)
+    set(params)
+    expect(projectSemanticRevision(file)).toBe(before)
+  })
+
   it('retains many-input edge order while ignoring cosmetic arrow identities', () => {
     const file = project()
     file.edges = ['a', 'b'].map((id) => ({

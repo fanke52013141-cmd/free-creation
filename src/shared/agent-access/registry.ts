@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { OPERATION_REQUIREMENTS } from './metadata'
+import { SkillCatalogRequestSchema, SkillCatalogSchema } from '../skill-catalog'
 import { ACTIVE_NODE_TYPE_IDS } from '../types'
 import {
   NODE_ACTION_IDS,
@@ -70,6 +71,15 @@ export const ACCESS_MAX_BYTES = 1024 * 1024
 export const ACCESS_KEY_TTL_MS = 30 * 24 * 60 * 60 * 1000
 
 export const ACCESS_OPERATIONS = {
+  'skill.catalog': {
+    effect: 'read',
+    idempotent: true,
+    destructive: false,
+    cost: 'none',
+    description:
+      '分页查询当前桌面已保存项目可见的 Flow / Pi 技能目录，区分来源并返回精确版本、摘要和库存状态；不返回正文、密钥或运行授权。',
+    input: SkillCatalogRequestSchema
+  },
   'skill.list': {
     effect: 'read',
     idempotent: true,
@@ -661,6 +671,7 @@ export const AccessResponseSchema = z
   .strict()
 
 export const ACCESS_OUTPUTS = {
+  'skill.catalog': SkillCatalogSchema,
   'skill.list': z
     .object({ items: z.array(skillSummary).max(100), total: z.number().int().nonnegative() })
     .strict(),

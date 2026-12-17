@@ -10,6 +10,7 @@ import type { Editor, TLShapeId } from 'tldraw'
 import { createOpenAICompatible } from '@ai-sdk/openai-compatible'
 import type { ProjectFile, ProviderSummary } from '../../src/shared/types'
 import type { FlowAssetValue } from '../../src/shared/agent-flow/assets'
+import type { FlowPiSkillTaskPin } from '../../src/shared/agent-flow/flow-pi-skill'
 import type { FlowCommandGrant, FlowCommandReceipt } from '../../src/shared/agent-flow/commands'
 import type { FlowAgentReply } from '../../src/shared/agent-flow/desktop-tasks'
 import { FlowGraphSchema, validateFlowGraph } from '../../src/shared/agent-flow/flow-graph'
@@ -277,7 +278,8 @@ async function localModel(options: {
 type MakeScopedModel = (
   url: string,
   assets: FlowAssetStore,
-  taskId: string
+  taskId: string,
+  dispatch?: { pin: FlowPiSkillTaskPin; assertCurrent?: () => void }
 ) => Promise<AgentSdkModel> | AgentSdkModel
 
 async function mount(
@@ -486,8 +488,16 @@ async function mount(
         })
       }
     },
-    async (snapshot) => {
-      if (opts.scopedModel) return opts.scopedModel(http.url, assets, snapshot.taskId)
+    async (snapshot, _signal, assertPiSkillDispatch) => {
+      if (opts.scopedModel)
+        return opts.scopedModel(
+          http.url,
+          assets,
+          snapshot.taskId,
+          snapshot.piSkillTaskPin
+            ? { pin: snapshot.piSkillTaskPin, assertCurrent: assertPiSkillDispatch }
+            : undefined
+        )
       const model = createOpenAICompatible({ name: 'fixture-local', baseURL: http.url }).chatModel(
         'fixture'
       )

@@ -1,6 +1,7 @@
 import type { Editor } from 'tldraw'
 import type { PortDecl } from '@shared/types'
-import { portOffsets } from '../nodes/registry'
+import { getNodePorts, getNodeType, portOffsets, type NodeTypeSpec } from '../nodes/registry'
+import type { NodeCardShape } from './NodeCardShape'
 import { nodePageIndex } from './node-page-index'
 
 export interface NodePortConnections {
@@ -95,4 +96,107 @@ export function createNodePortLayout(
   })
 
   return { ports: visiblePorts, offsets }
+}
+
+interface NodeCanvasPorts {
+  ports: ReturnType<typeof getNodePorts>
+  forced: { in: ReadonlySet<string>; out: ReadonlySet<string> }
+}
+
+const emptyPortIds: ReadonlySet<string> = new Set()
+const noCanvasPorts: NodeCanvasPorts = {
+  ports: { in: [], out: [] },
+  forced: { in: emptyPortIds, out: emptyPortIds }
+}
+
+interface CanvasPortResolution {
+  spec: NodeTypeSpec
+  config: string
+  compositeManifest: unknown
+  result: NodeCanvasPorts
+}
+const resolvedPorts = new WeakMap<NodeCardShape, CanvasPortResolution>()
+
+/** Share one validated resolution per immutable tldraw card record. */
+export function resolveNodeCanvasPorts(shape: NodeCardShape): NodeCanvasPorts {
+  const spec = getNodeType(shape.props.nodeType)
+  if (!spec) return noCanvasPorts
+  const { config } = shape.props
+  const compositeManifest = shape.meta?.compositeManifest
+  const cached = resolvedPorts.get(shape)
+  if (
+    cached?.spec === spec &&
+    cached.config === config &&
+    cached.compositeManifest === compositeManifest
+  ) {
+    return cached.result
+  }
+  const ports = getNodePorts(spec, shape)
+  const staticIds = new Set([...spec.ports.in, ...spec.ports.out].map((port) => port.id))
+  const result = {
+    ports,
+    forced: {
+      in: new Set(ports.in.filter((port) => !staticIds.has(port.id)).map((port) => port.id)),
+      out: new Set(ports.out.filter((port) => !staticIds.has(port.id)).map((port) => port.id))
+    }
+  }
+  resolvedPorts.set(shape, { spec, config, compositeManifest, result })
+  return result
+}
+
+interface VisualLayoutEntry {
+  ports: PortDecl[]
+  cardHeight: number
+  connected: ReadonlySet<string>
+  candidates: ReadonlySet<string>
+  forced: ReadonlySet<string>
+  layout: NodePortLayout
+}
+const visualLayouts = new WeakMap<NodeCardShape, Map<string, VisualLayoutEntry>>()
+
+function sameIds(left: ReadonlySet<string>, right: ReadonlySet<string>): boolean {
+  if (left.size !== right.size) return false
+  for (const id of left) if (!right.has(id)) return false
+  return true
+}
+
+/**
+ * Shared anchors for visible, occluded and hit-tested ports. Candidate and idle
+ * layouts are separate so dragging never replaces the normal layout cache.
+ */
+export function canvasNodePortLayout(
+  shape: NodeCardShape,
+  direction: 'in' | 'out',
+  connected: ReadonlySet<string> = emptyPortIds,
+  candidates: ReadonlySet<string> = emptyPortIds
+): NodePortLayout {
+  const declaration = resolveNodeCanvasPorts(shape)
+  const ports = declaration.ports[direction]
+  const forced = declaration.forced[direction]
+  const cardHeight = shape.props.h
+  const key = direction + (candidates.size ? ':candidate' : ':normal')
+  let byMode = visualLayouts.get(shape)
+  if (!byMode) {
+    byMode = new Map()
+    visualLayouts.set(shape, byMode)
+  }
+  const cached = byMode.get(key)
+  if (
+    cached?.ports === ports &&
+    cached.cardHeight === cardHeight &&
+    sameIds(cached.connected, connected) &&
+    sameIds(cached.candidates, candidates) &&
+    sameIds(cached.forced, forced)
+  )
+    return cached.layout
+  const layout = createNodePortLayout(ports, connected, cardHeight, candidates, forced)
+  byMode.set(key, {
+    ports,
+    cardHeight,
+    connected: new Set(connected),
+    candidates: new Set(candidates),
+    forced,
+    layout
+  })
+  return layout
 }

@@ -1,19 +1,33 @@
 import { createConnection } from 'node:net'
 import { readFileSync } from 'node:fs'
-import { join } from 'node:path'
+import { realpath } from 'node:fs/promises'
+import { dirname, join, normalize } from 'node:path'
 import { randomUUID } from 'node:crypto'
+import { COMMERCIAL_OFFLINE_EDITION, COMMERCIAL_OFFLINE_USER_DATA_DIR } from '../shared/edition'
 import {
   ACCESS_MAX_BYTES,
   AccessResponseSchema,
   type AccessOperationId,
   type AccessResponse
 } from '../shared/agent-access/registry'
-import { ConnectionDescriptorSchema } from '../shared/agent-access/connection'
+import {
+  CommercialConnectionDescriptorSchema,
+  commercialLocalEndpoint,
+  ConnectionDescriptorSchema,
+  type CommercialConnectionDescriptor,
+  type ConnectionDescriptor
+} from '../shared/agent-access/connection'
+import { BoundedLocalTextError, isLocalAbsolutePath, readBoundedLocalText } from '../shared/bounded-local-text'
 import { RUN_WAIT_MAX_TIMEOUT_MS } from '../shared/agent-access/run-ops'
 import { responseTimeoutMs } from '../shared/agent-access/interactive'
 import { COMPOSITE_WAIT_MAX_TIMEOUT_MS } from '../shared/agent-access/ops/composite'
 
 export function defaultDataDirectory(): string {
+  if (COMMERCIAL_OFFLINE_EDITION) {
+    const appData = process.env.APPDATA
+    if (!appData || !isLocalAbsolutePath(appData)) throw new Error('LICENSE_COMMERCIAL_STORAGE_UNAVAILABLE')
+    return join(appData, COMMERCIAL_OFFLINE_USER_DATA_DIR, 'data')
+  }
   if (process.env.CANVAS_DATA_DIR) return process.env.CANVAS_DATA_DIR
   if (process.platform === 'darwin')
     return join(process.env.HOME ?? '.', 'Library', 'Application Support', 'canvas-studio', 'data')
@@ -29,10 +43,62 @@ export function defaultDataDirectory(): string {
   )
 }
 
+class CommercialEndpointError extends Error {
+  constructor(readonly code: 'PATH_NOT_ALLOWED' | 'INSTANCE_MISMATCH') {
+    super(code)
+    this.name = 'CommercialEndpointError'
+  }
+}
+
+function samePath(left: string, right: string): boolean {
+  const [a, b] = [normalize(left), normalize(right)]
+  return process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b
+}
+
+/** Resolve only the validated paid namespace; the caller supplies no endpoint or token. */
+async function paidDescriptor(dataDirectory?: string): Promise<CommercialConnectionDescriptor> {
+  const configuredAppData = process.env.APPDATA
+  if (configuredAppData && !isLocalAbsolutePath(configuredAppData)) {
+    throw new CommercialEndpointError('PATH_NOT_ALLOWED')
+  }
+  const expected = defaultDataDirectory()
+  if (dataDirectory !== undefined &&
+      (!isLocalAbsolutePath(dataDirectory) || !samePath(dataDirectory, expected))) {
+    throw new CommercialEndpointError('PATH_NOT_ALLOWED')
+  }
+  const appData = await realpath(dirname(dirname(expected)))
+  if (!isLocalAbsolutePath(appData)) throw new CommercialEndpointError('PATH_NOT_ALLOWED')
+  const fixedDirectory = join(appData, COMMERCIAL_OFFLINE_USER_DATA_DIR, 'data')
+  const directory = await realpath(expected)
+  if (!samePath(directory, fixedDirectory)) throw new CommercialEndpointError('PATH_NOT_ALLOWED')
+  const expectedAccess = join(directory, 'agent-access')
+  const access = await realpath(expectedAccess)
+  if (!samePath(access, expectedAccess)) throw new CommercialEndpointError('PATH_NOT_ALLOWED')
+
+  let raw: string
+  try {
+    raw = await readBoundedLocalText(join(access, 'connection.json'), 4096)
+  } catch (error) {
+    if (error instanceof BoundedLocalTextError && error.code !== 'UNREADABLE') {
+      throw new CommercialEndpointError('INSTANCE_MISMATCH')
+    }
+    throw error
+  }
+  try {
+    const descriptor = CommercialConnectionDescriptorSchema.parse(JSON.parse(raw))
+    if (descriptor.endpoint !== commercialLocalEndpoint(descriptor.instanceId)) {
+      throw new CommercialEndpointError('INSTANCE_MISMATCH')
+    }
+    return descriptor
+  } catch {
+    throw new CommercialEndpointError('INSTANCE_MISMATCH')
+  }
+}
+
 export async function callLocalOperation(
   operationId: AccessOperationId,
   args: { input: unknown; requestId?: string; idempotencyKey?: string },
-  dataDirectory = defaultDataDirectory(),
+  dataDirectory: string | undefined = undefined,
   clientId = 'cli'
 ): Promise<AccessResponse> {
   const requestId = args.requestId ?? randomUUID()
@@ -45,13 +111,15 @@ export async function callLocalOperation(
     ...(args.idempotencyKey ? { idempotencyKey: args.idempotencyKey } : {}),
     error: { code, phase: 'connect', retryable: false }
   })
-  let descriptor
+  let descriptor: ConnectionDescriptor | CommercialConnectionDescriptor
   try {
-    descriptor = ConnectionDescriptorSchema.parse(
-      JSON.parse(readFileSync(join(dataDirectory, 'agent-access', 'connection.json'), 'utf8'))
-    )
-  } catch {
-    return failure('APP_NOT_RUNNING')
+    descriptor = COMMERCIAL_OFFLINE_EDITION
+      ? await paidDescriptor(dataDirectory)
+      : ConnectionDescriptorSchema.parse(JSON.parse(readFileSync(
+          join(dataDirectory ?? defaultDataDirectory(), 'agent-access', 'connection.json'), 'utf8'
+        )))
+  } catch (error) {
+    return failure(error instanceof CommercialEndpointError ? error.code : 'APP_NOT_RUNNING')
   }
   const request = {
     apiVersion: 1,

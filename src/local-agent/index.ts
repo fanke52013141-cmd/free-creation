@@ -22,6 +22,7 @@ import {
   runOpsSchema,
   runOpsSearch
 } from './mcp-profile'
+import { COMMERCIAL_OFFLINE_EDITION } from '../shared/edition'
 import { callLocalOperation, defaultDataDirectory } from './client'
 import { CliInputError, cliFailure, parseCliInput, writeCliResponse } from './cli'
 
@@ -31,7 +32,8 @@ async function main(): Promise<void> {
     const at = argv.indexOf(name)
     return at < 0 ? undefined : argv[at + 1]
   }
-  const dataDirectory = option('--data-dir') ?? defaultDataDirectory()
+  const dataDirectory = option('--data-dir') ??
+    (COMMERCIAL_OFFLINE_EDITION ? undefined : defaultDataDirectory())
   if (argv[0] === 'key') {
     process.stdout.write(`${Date.now()}:${randomUUID()}\n`)
     return

@@ -26,9 +26,11 @@ import {
 import { ProfessionalDeliveryHost } from './professional-delivery'
 import {
   assertProfessionalGraphSkills,
+  mergeProfessionalMethodInstructions,
   professionalContractHash,
   resolveProfessionalMethod
 } from './professional-skills'
+import { FlowPiSkillGrantStore, savedFlowPiSkillScope } from './flow-pi-skills'
 import { FlowSkillStore } from './skill-store'
 
 type Child = CoordinationRun['children'][number]
@@ -57,6 +59,7 @@ function isBrief(node: FlowNode, selector: EffectiveInputSelector): boolean {
  */
 export class ProfessionalStageGuard {
   private readonly skills: FlowSkillStore
+  private readonly pi: FlowPiSkillGrantStore
   private readonly deliveries: ProfessionalDeliveryHost
 
   constructor(
@@ -65,12 +68,22 @@ export class ProfessionalStageGuard {
     private readonly assets: FlowAssetStore
   ) {
     this.skills = new FlowSkillStore(db)
+    this.pi = new FlowPiSkillGrantStore(db)
     this.deliveries = new ProfessionalDeliveryHost(db, open)
   }
 
-  admit(graph: FlowGraph): void {
+  admit(graph: FlowGraph, file?: ProjectFile, coordinatorNodeId?: string): void {
     assertProfessionalGraphSkills(this.skills, graph)
     for (const node of graph.nodes) {
+      if (node.piSkillMethod) {
+        if (!file || !coordinatorNodeId || graph.inputProtocol !== 'scoped-v2' || !node.professional)
+          return fail('FLOW_PI_SKILL_SCOPE_INVALID')
+        const pi = this.fixedPi(file, coordinatorNodeId, node)
+        mergeProfessionalMethodInstructions(
+          resolveProfessionalMethod(this.skills, node.professional, node.tools ?? [{ id: 'node.execute', version: '1' }]).methodInstructions,
+          pi.instructions
+        )
+      }
       if (
         needsBrief(node) &&
         (graph.inputProtocol !== 'scoped-v2' ||
@@ -90,8 +103,17 @@ export class ProfessionalStageGuard {
       fail('PROFESSIONAL_SKILL_MISMATCH')
   }
 
+  private fixedPi(
+    file: ProjectFile, coordinatorNodeId: string, node: FlowNode, expected?: AgentTaskSnapshot['piSkillTaskPin']
+  ): ReturnType<FlowPiSkillGrantStore['resolve']> {
+    const scope = savedFlowPiSkillScope(file, { projectId: file.meta.id, coordinatorNodeId, nodeId: node.nodeId })
+    if (!scope.method || canonicalFlowJson(scope.method) !== canonicalFlowJson(node.piSkillMethod ?? null))
+      return fail('FLOW_PI_SKILL_SCOPE_CHANGED')
+    return this.pi.resolve(scope, expected)
+  }
+
   /** Called on dispatch as well as queued assignment recovery, before a new task can start. */
-  prepare(node: FlowNode, candidate: AgentTaskSnapshot): ExecutionEnvelope | undefined {
+  prepare(node: FlowNode, candidate: AgentTaskSnapshot, coordinatorNodeId?: string): ExecutionEnvelope | undefined {
     if (!node.professional) return undefined
     this.checkSkills(node, candidate.config)
     const { methodInstructions } = resolveProfessionalMethod(
@@ -99,6 +121,21 @@ export class ProfessionalStageGuard {
       node.professional,
       candidate.config.tools
     )
+    let piMethod: string | undefined
+    if (node.piSkillMethod) {
+      const file = this.open(candidate.projectId)
+      if (!file || !coordinatorNodeId || !candidate.effectiveInputPlan ||
+          candidate.agentNodeId !== node.nodeId)
+        return fail('FLOW_PI_SKILL_SCOPE_INVALID')
+      const resolved = this.fixedPi(file, coordinatorNodeId, node, candidate.piSkillTaskPin)
+      candidate.piSkillTaskPin = resolved.pin
+      piMethod = resolved.instructions
+    } else if (candidate.piSkillTaskPin) {
+      return fail('FLOW_PI_SKILL_SCOPE_CHANGED')
+    }
+    // The old envelope can reach other models through a capability command.
+    // Check the combined budget, but never put Pi text in that transferable envelope.
+    mergeProfessionalMethodInstructions(methodInstructions, piMethod)
     const envelope = composeExecutionEnvelope({
       stageGoal: node.goal,
       methodInstructions,

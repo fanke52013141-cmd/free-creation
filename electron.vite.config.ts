@@ -1,7 +1,9 @@
 import { resolve } from 'path'
-import { defineConfig } from 'electron-vite'
+import { defineConfig, type UserConfig } from 'electron-vite'
 import react from '@vitejs/plugin-react'
-import type { Plugin } from 'vite'
+import type { ConfigEnv, Plugin } from 'vite'
+import { COMMERCIAL_OFFLINE_RELEASE } from './build/commercial-offline-release'
+import { resolveBuildProfile } from './scripts/commercial-build-profile'
 
 /**
  * 节点卡片渲染链（NodeCardView / NodeCardShape / 端口布局 / nodes 目录下的 body 与注册表）
@@ -9,13 +11,6 @@ import type { Plugin } from 'vite'
  * React Fast Refresh 的热替换到达不了它们——改动后界面停留在旧版节点卡片。
  * 对这些文件改为整页刷新，保证形状相关改动总能生效。
  */
-/** 发行版构建开关：CANVAS_DISTRIBUTION=1 时注入 __CANVAS_DISTRIBUTION__=true（见 src/shared/edition.ts）。 */
-/** 自用版开关：CANVAS_OWNER=1 时注入 __CANVAS_OWNER__=true（跳过授权、保留全部节点）。 */
-const editionDefine = {
-  __CANVAS_DISTRIBUTION__: JSON.stringify(process.env.CANVAS_DISTRIBUTION === '1'),
-  __CANVAS_OWNER__: JSON.stringify(process.env.CANVAS_OWNER === '1')
-}
-
 const forceReloadCanvasShapes = (): Plugin => ({
   name: 'force-reload-canvas-shapes',
   handleHotUpdate(ctx) {
@@ -45,74 +40,99 @@ const qaEntries: Record<string, string> = {
   'save-recovery': resolve('src/main/store/save-recovery-electron.ts')
 }
 
-export default defineConfig(({ mode }) => ({
-  main: {
-    define: editionDefine,
-    build: {
-      emptyOutDir: true,
-      rollupOptions: {
-        input: {
-          index: resolve('src/main/index.ts'),
-          'local-agent': resolve('src/local-agent/index.ts'),
-          ...(mode === 'qa' ? qaEntries : {})
-        }
-      }
-    },
-    resolve: {
-      alias: {
-        '@shared': resolve('src/shared'),
-        '@free-creation/model-contracts': resolve('packages/model-contracts/src/index.ts'),
-        '@free-creation/model-runtime': resolve('packages/model-runtime/src/index.ts'),
-        '@free-creation/license-protocol': resolve('packages/license-protocol/src/index.ts')
-      }
-    }
-  },
-  preload: {
-    define: editionDefine,
-    build: {
-      emptyOutDir: true,
-      rollupOptions: {
-        input: {
-          index: resolve('src/preload/index.ts'),
-          // 授权窗隔离 preload：与业务 preload 完全分离（方案 §3.3）。
-          license: resolve('src/preload/license.ts')
-        }
-      }
-    },
-    resolve: {
-      alias: {
-        '@shared': resolve('src/shared'),
-        '@free-creation/model-contracts': resolve('packages/model-contracts/src/index.ts'),
-        '@free-creation/license-protocol': resolve('packages/license-protocol/src/index.ts')
-      }
-    }
-  },
-  renderer: {
-    define: editionDefine,
-    optimizeDeps: { exclude: ['@tldraw/assets'] },
-    build: {
-      // en.json is only "{}". Keep translations as files: connect-src 'self'
-      // intentionally excludes data URIs from packaged translation requests.
-      assetsInlineLimit: (file) => file.replaceAll('\\', '/').includes('/@tldraw/assets/translations/')
-        ? false
-        : undefined,
-      emptyOutDir: true,
-      rollupOptions: {
-        input: {
-          index: resolve('src/renderer/index.html'),
-          // 授权窗第二入口（极简页面，不引入业务模块）。
-          license: resolve('src/renderer/license.html')
-        }
-      }
-    },
-    resolve: {
-      alias: {
-        '@renderer': resolve('src/renderer/src'),
-        '@shared': resolve('src/shared'),
-        '@free-creation/model-contracts': resolve('packages/model-contracts/src/index.ts'),
-        '@free-creation/license-protocol': resolve('packages/license-protocol/src/index.ts')
-      }
-    },
-    plugins: [forceReloadCanvasShapes(), react()]
+export function appBuildConfig({ mode, command }: ConfigEnv): UserConfig {
+  const profile = resolveBuildProfile(process.env, {
+    mode,
+    command,
+    approvedRootKid: COMMERCIAL_OFFLINE_RELEASE.approvedRootKid
+  })
+  const editionDefine = {
+    __CANVAS_DISTRIBUTION__: JSON.stringify(profile.distribution),
+    __CANVAS_OWNER__: JSON.stringify(profile.owner),
+    __CANVAS_COMMERCIAL_OFFLINE__: JSON.stringify(profile.commercial)
   }
-}))
+  const commercialOutput = (
+    part: 'main' | 'preload' | 'renderer'
+  ): { outDir?: string; sourcemap?: false } =>
+    profile.commercial
+      ? { outDir: resolve(COMMERCIAL_OFFLINE_RELEASE.compileRoot, part), sourcemap: false }
+      : {}
+  return {
+    main: {
+      define: {
+        ...editionDefine,
+        __CANVAS_COMMERCIAL_TRUSTED_ROOT__: JSON.stringify(profile.trustedRoot)
+      },
+      build: {
+        ...commercialOutput('main'),
+        emptyOutDir: true,
+        rollupOptions: {
+          input: {
+            index: resolve('src/main/index.ts'),
+            'local-agent': resolve('src/local-agent/index.ts'),
+            ...(mode === 'qa' ? qaEntries : {})
+          }
+        }
+      },
+      resolve: {
+        alias: {
+          '@shared': resolve('src/shared'),
+          '@free-creation/model-contracts': resolve('packages/model-contracts/src/index.ts'),
+          '@free-creation/model-runtime': resolve('packages/model-runtime/src/index.ts'),
+          '@free-creation/license-protocol': resolve('packages/license-protocol/src/index.ts')
+        }
+      }
+    },
+    preload: {
+      define: editionDefine,
+      build: {
+        ...commercialOutput('preload'),
+        emptyOutDir: true,
+        rollupOptions: {
+          input: {
+            index: resolve('src/preload/index.ts'),
+            // 授权窗隔离 preload：与业务 preload 完全分离（方案 §3.3）。
+            license: resolve('src/preload/license.ts')
+          }
+        }
+      },
+      resolve: {
+        alias: {
+          '@shared': resolve('src/shared'),
+          '@free-creation/model-contracts': resolve('packages/model-contracts/src/index.ts'),
+          '@free-creation/license-protocol': resolve('packages/license-protocol/src/index.ts')
+        }
+      }
+    },
+    renderer: {
+      define: editionDefine,
+      optimizeDeps: { exclude: ['@tldraw/assets'] },
+      build: {
+        ...commercialOutput('renderer'),
+        // en.json is only "{}". Keep translations as files: connect-src 'self'
+        // intentionally excludes data URIs from packaged translation requests.
+        assetsInlineLimit: (file) =>
+          file.replaceAll('\\', '/').includes('/@tldraw/assets/translations/') ? false : undefined,
+        emptyOutDir: true,
+        rollupOptions: {
+          input: {
+            index: resolve('src/renderer/index.html'),
+            // 授权窗第二入口（极简页面，不引入业务模块）。
+            license: resolve('src/renderer/license.html')
+          }
+        }
+      },
+      resolve: {
+        alias: {
+          '@renderer': resolve('src/renderer/src'),
+          '@shared': resolve('src/shared'),
+          '@free-creation/model-contracts': resolve('packages/model-contracts/src/index.ts'),
+          '@free-creation/license-protocol': resolve('packages/license-protocol/src/index.ts')
+        }
+      },
+      plugins: [forceReloadCanvasShapes(), react()]
+    }
+  }
+}
+
+export default defineConfig(appBuildConfig)

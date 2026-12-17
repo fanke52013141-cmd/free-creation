@@ -38,6 +38,7 @@ import { CarrierArrowUtil } from '../canvas/CarrierArrowUtil'
 import { BackdropShapeUtil } from '../canvas/BackdropShape'
 import { createEdge } from '../canvas/graph'
 import { runNodeManually } from '../engine/executor'
+import { mountIsolatedCompositeTopology } from '../engine/isolated-composite-topology'
 import { projectNodeOutputs } from '../nodes/nodeValues'
 import { PARTIAL_BRANCH_FAILURE } from '@shared/engine/composite-run-contract'
 import { COMPOSITE_DISPATCH_STOPPED, createCompositeDispatchGate } from './dispatch-gate'
@@ -88,6 +89,7 @@ async function execute(
   if (request.signal?.cancelled) return { runId, status: 'failed', reason: '节点流运行已取消' }
   const headless = request.headless ?? request.parentContext?.headless ?? false
   const runEditor = createRunEditor()
+  let disposeTopology: (() => void) | undefined
   const dispatch = createCompositeDispatchGate(request.parentContext?.dispatchGate)
   const parentRunId = request.parentContext?.compositeRunId ?? request.parentCommandRunId
   const completedSteps = new Set(request.completedSteps ?? [])
@@ -403,6 +405,12 @@ async function execute(
       }
     }
 
+    if (runtimeVersion === 2) {
+      disposeTopology = mountIsolatedCompositeTopology(runEditor, projectId, runId, [
+        ...manifest.graph.nodes.map((node) => node.nodeType),
+        ...planned.bindings.map((binding) => binding.sourceNodeType)
+      ])
+    }
     const executionPolicy = resolveCompositeExecutionPolicy(manifest.executionPolicy)
     const deadlineReached = (): boolean =>
       runContext.deadlineAt !== undefined && performance.now() >= runContext.deadlineAt
@@ -773,6 +781,7 @@ async function execute(
     }
     return { runId, status: 'failed', reason, failure, stepCount: successfulSteps }
   } finally {
+    disposeTopology?.()
     dispatch.dispose()
     if (!runEditor.isDisposed) runEditor.dispose()
   }

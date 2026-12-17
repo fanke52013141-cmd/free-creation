@@ -1,7 +1,8 @@
 import { getDataDir } from '../store/db'
 import { emitDomainEvent } from '../diagnostics/ipc-domain-events'
 // 媒体 IPC：拖拽导入 + 系统对话框选择导入（见《技术框架与规范》§10）
-import { ipcMain, dialog, clipboard, shell, nativeImage } from 'electron'
+import { dialog, clipboard, shell, nativeImage } from 'electron'
+import { ipcMain } from '../security/license/business-ipc'
 import log from 'electron-log/main'
 import { constants as fsConstants } from 'fs'
 import { copyFile, lstat, mkdtemp, rm } from 'fs/promises'

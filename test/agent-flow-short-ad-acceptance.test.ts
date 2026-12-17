@@ -1,8 +1,10 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type Database from 'better-sqlite3'
+import { setResourceLimit, useResourceQueue } from '@renderer/engine/resource-queue'
 import { createHash } from 'node:crypto'
 import { FlowDefinitionStore } from '../src/main/agent-flow/definition-store'
+import { professionalContractHash } from '../src/main/agent-flow/professional-skills'
 import { FlowBuilderHost } from '../src/main/agent-flow/builder-host'
 import { graphCanvasVersion } from '../src/main/agent-flow/graph-canvas-version'
 import { FlowGraphSchema } from '../src/shared/agent-flow/flow-graph'
@@ -11,7 +13,7 @@ import { join } from 'node:path'
 import { createCanvas, loadImage } from '@napi-rs/canvas'
 import { startChat } from '../src/main/gateway/chat'
 import { SqliteModelHost } from '../src/main/model-host/sqlite-model-host'
-import { BUILTIN_FLOW_SKILLS } from '../src/main/agent-flow/skill-store'
+import { FlowSkillStore, BUILTIN_FLOW_SKILLS } from '../src/main/agent-flow/skill-store'
 import { canonicalFlowJson } from '../src/shared/agent-flow/semantic-revision'
 import { admitHumanTaskSubmission } from '../src/shared/agent-flow/human-task-submission'
 import { readHumanTaskView } from '../src/shared/agent-flow/human-task-view'
@@ -36,6 +38,14 @@ import {
   tool,
   writer
 } from './helpers/agent-flow-minimum-input-fixture'
+
+import {
+  assetBriefs,
+  assetStages,
+  pinnedAssetMethod,
+  professionalAd,
+  type AssetStage
+} from './helpers/agent-flow-p5-creative'
 
 type AssetResolver = ConstructorParameters<typeof AgentSdkModel>[2]
 function sdk(url: string, assets: AssetResolver, taskId: string) {
@@ -321,6 +331,14 @@ function connectGateway(f: Mounted) {
   vi.spyOn(SqliteModelHost.prototype, 'readSecretForRequest').mockImplementation(async (id, url) =>
     id === connectionId && url === f.url ? 'local-fixture-only' : null
   )
+  bindAdRenderer(f)
+}
+function bindAdRenderer(
+  f: Mounted,
+  render: (host: Mounted, prompt: string) => ReturnType<typeof saveBoard> = saveBoard
+) {
+  injected.db = f.db
+  injected.directory = f.directory
   const events = new Set<(event: GatewayEvent) => void>()
   Object.assign(window.api, {
     models: {
@@ -348,7 +366,7 @@ function connectGateway(f: Mounted) {
             }
     },
     gateway: {
-      imageGenerate: async ({ prompt }: { prompt: string }) => saveBoard(f, prompt),
+      imageGenerate: async ({ prompt }: { prompt: string }) => render(f, prompt),
       chatStart: async (input: Parameters<typeof startChat>[1]) => ({
         ok: true,
         data: {
@@ -905,22 +923,22 @@ function boardTargets() {
 
 /** No model call: a deterministic local provider draws coloured shot IDs into actual PNGs. */
 const colors = ['#e56224', '#534eb4', '#7b4853', '#51abdd', '#dda453']
-function saveBoard(f: Mounted, prompt: string) {
+function saveBoard(f: Mounted, prompt: string, palette = colors, prefix = 'offline-board-') {
   const board = prompt.match(/APPROVED_PANEL_([12])/)?.[1]
   if (!board) throw Error('missing panel marker')
   const ids = Array.from(prompt.matchAll(/shot-(\d+)/g), (m) => Number(m[1]))
-  if (ids.length === 0 || ids.length > 4 || ids.some((i) => !colors[i - 1]))
+  if (ids.length === 0 || ids.length > 4 || ids.some((i) => !palette[i - 1]))
     throw Error('invalid 2x2 storyboard')
   const canvas = createCanvas(3840, 2160)
   const ctx = canvas.getContext('2d')
   ctx.fillStyle = '#000000'
   ctx.fillRect(0, 0, 3840, 2160)
   ids.forEach((id, i) => {
-    ctx.fillStyle = colors[id - 1]
+    ctx.fillStyle = palette[id - 1]
     ctx.fillRect((i % 2) * 1920, Math.floor(i / 2) * 1080, 1920, 1080)
   })
   const bytes = canvas.toBuffer('image/png')
-  const id = 'offline-board-' + board
+  const id = prefix + board
   const media = 'projects/' + projectId + '/media'
   const path = media + '/' + id + '.png'
   mkdirSync(join(f.directory, media), { recursive: true })
@@ -941,7 +959,12 @@ function saveBoard(f: Mounted, prompt: string) {
   }
 }
 
-async function verifyBoards(f: Mounted, p: ReturnType<typeof fixtureProvider>) {
+async function verifyBoards(
+  f: Mounted,
+  p: { prompts: string[] },
+  selected = assets,
+  palette = colors
+) {
   expect(p.prompts).toHaveLength(2)
   const panelCalls = f.observed.filter(
     (o) =>
@@ -952,7 +975,7 @@ async function verifyBoards(f: Mounted, p: ReturnType<typeof fixtureProvider>) {
   for (const i of [1, 2]) {
     const sent = p.prompts.find((m) => m.includes('APPROVED_PANEL_' + i))!
     expect(sent).not.toContain(poison)
-    for (const item of Object.values(assets)) expect(sent).toContain(item)
+    for (const item of Object.values(selected)) expect(sent).toContain(item)
     expect(sent).not.toContain('shot-' + (i === 1 ? 5 : 1))
     const call = panelCalls.find((o) => o.grant.command.targetNodeId === shapeId('art' + i))!
     expect(call.receipt.state).toBe('committed')
@@ -965,7 +988,7 @@ async function verifyBoards(f: Mounted, p: ReturnType<typeof fixtureProvider>) {
     const context = createCanvas(3840, 2160).getContext('2d')
     context.drawImage(png, 0, 0)
     for (let cell = 0; cell < 4; cell++) {
-      const color = colors[4 * (i - 1) + cell] ?? '#000000'
+      const color = palette[4 * (i - 1) + cell] ?? '#000000'
       const expected = Array.from(Buffer.from(color.slice(1) + 'ff', 'hex'))
       const left = (cell % 2) * 1920,
         top = Math.floor(cell / 2) * 1080
@@ -1192,3 +1215,592 @@ it('turns an idea into a typed draft through the real JSON gateway, then sends o
     expect(p.vendor[0]).not.toContain(denied)
   expect(end.outputs['out-json']).toEqual({ kind: 'json', data: storyboard(1) })
 })
+
+// The second case deliberately changes the reference registry, script, board pixels and approval IDs.
+// An SDK call made with the first run's data cannot satisfy this fixture by replay.
+function alternateStoryboard(round: number) {
+  const alt = storyboard(round)
+  alt.shots = alt.shots.map((shot, i) => ({
+    ...shot,
+    action: [
+      '河狸铺开绿叶',
+      '水獭抢信封',
+      round === 1 ? '藏起信件' : '绿叶特写，藏好信件',
+      '水獭摊手',
+      '绿叶滑进信箱'
+    ][i],
+    sceneId: 'harbor',
+    assetIds: ['beaver', 'otter', 'green-leaf']
+  }))
+  return alt
+}
+const twoBriefs = [
+  { tag: 'sun', idea, v1, v2, feedback, facts, assets, storyboard, colors, style: '剪纸平涂' },
+  {
+    tag: 'lake',
+    idea: '港口河狸用一片绿叶给水獭送信',
+    v1: '青色_初稿：信件寄给所有朋友',
+    v2: '绿色_人选：把信件藏进压平的叶脉，滑到对岸的信箱里',
+    feedback: '第三镜改成叶脉藏信特写',
+    facts: {
+      targetDurationMs: 10000,
+      allowedSceneIds: ['harbor'],
+      allowedAssetIds: ['beaver', 'otter', 'green-leaf']
+    },
+    assets: { actor: '演员_D_河狸', set: '场景_E_码头', prop: '道具_F_绿叶信封' },
+    storyboard: alternateStoryboard,
+    colors: ['#913cf7', '#005934', '#3fabb1', '#94ca68', '#40a952'],
+    style: '木刻套色'
+  }
+]
+type Brief = (typeof twoBriefs)[number]
+
+function p5Provider(brief: Brief, providerLimit = 2) {
+  let sawLimitedQueue = false
+  function observeSlots() {
+    const tasks = useResourceQueue
+      .getState()
+      .tasks.filter((task) =>
+        assetStages.some((stage) => task.ownerNodeId === shapeId(stage + '-tool'))
+      )
+    if (tasks.length !== 3) return
+    if (
+      tasks.filter((task) => task.status === 'running').length === providerLimit &&
+      tasks.filter((task) => task.status === 'queued').length === 3 - providerLimit
+    ) {
+      sawLimitedQueue = true
+      if (pending.length === providerLimit) release()
+    }
+  }
+  const specialist = fixtureProvider(3)
+  const wire: string[] = [],
+    drafts: string[] = [],
+    vendor: string[] = [],
+    reviews: string[] = [],
+    prompts: string[] = []
+  const generated = new Map<AssetStage, string[]>()
+  const captions = {
+    actor: '造型定稿_' + brief.assets.actor,
+    set: '景深定稿_' + brief.assets.set,
+    prop: '符号定稿_' + brief.assets.prop
+  }
+  // Distinguish real parallel HTTP dispatch of the three JSON jobs from parallel decision-making.
+  const pending: Array<() => void> = []
+  let peak = 0
+  let releaseTimer: ReturnType<typeof setTimeout> | undefined
+  const errors: string[] = []
+  function release() {
+    clearTimeout(releaseTimer)
+    for (const send of pending.splice(0).reverse()) send()
+  }
+  function respond(raw: string, response: ServerResponse, index: number) {
+    wire.push(raw)
+    const decoded = JSON.parse(raw) as {
+      model: string
+      messages: Array<{ role: string; content: string }>
+      tools?: Array<{ function: { name: string } }>
+    }
+    if (decoded.tools?.some((entry) => entry.function.name === 'review_assets')) {
+      reviews.push(raw)
+      return sendTool(
+        response,
+        'review_assets',
+        reviews.length === 1
+          ? {
+              passed: false,
+              feedback: '修订第三镜',
+              issues: [{ subjectIndex: 0, feedback: brief.feedback }]
+            }
+          : { passed: true, feedback: '合格', issues: [] },
+        index
+      )
+    }
+    if (decoded.model !== modelId) return specialist.respond(raw, response, index)
+    const input = decoded.messages.find((entry) => entry.role === 'user')!.content
+    if (input.includes(brief.idea)) {
+      drafts.push(raw)
+      return sendJSON(response, { prompt: brief.v1, style: 'DRAFT_ONLY_EXTRA' }, index)
+    }
+    if (input.includes('APPROVED_PANEL_')) {
+      prompts.push(raw)
+      const panel = JSON.parse(input.split('上下文 JSON：\n').at(-1)!) as {
+        label: string
+        shots: Array<{ id: string; action: string }>
+        style: string
+      }
+      const projected = Object.values(captions).filter((caption) => input.includes(caption))
+      return sendJSON(
+        response,
+        {
+          prompt: [
+            panel.label,
+            ...projected,
+            ...panel.shots.map((s) => s.id + ':' + s.action)
+          ].join('；'),
+          style: panel.style
+        },
+        index
+      )
+    }
+    if (input.includes(brief.v2)) {
+      vendor.push(raw)
+      return sendJSON(response, brief.storyboard(input.includes(brief.feedback) ? 2 : 1), index)
+    }
+    const stage = assetStages.find((id) => input.includes(brief.assets[id]))
+    if (!stage) {
+      errors.push('unexpected provider request')
+      response.writeHead(400)
+      response.end('{}')
+      return
+    }
+    generated.set(stage, [...(generated.get(stage) ?? []), raw])
+    const output =
+      stage === 'prop'
+        ? { prompt: captions[stage], negativePrompt: 'UNSELECTED_PROP_DETAILS' }
+        : { id: stage, name: 'UNSELECTED_' + stage + '_DETAILS', description: captions[stage] }
+    if (generated.size > providerLimit) return sendJSON(response, output, index)
+    if (!pending.length)
+      releaseTimer = setTimeout(() => {
+        errors.push('asset carriers did not actually overlap')
+        release()
+      }, 5000)
+    pending.push(() => sendJSON(response, output, index))
+    peak = Math.max(peak, pending.length)
+    if (pending.length === providerLimit && sawLimitedQueue) release()
+  }
+  return {
+    respond,
+    wire,
+    providerLimit,
+    observeSlots,
+    get sawLimitedQueue() {
+      return sawLimitedQueue
+    },
+    specialist,
+    drafts,
+    vendor,
+    reviews,
+    generated,
+    prompts,
+    captions,
+    errors,
+    get peak() {
+      return peak
+    }
+  }
+}
+type P5Provider = ReturnType<typeof p5Provider>
+function validateP5Wire(p: P5Provider, brief: Brief, other: Brief) {
+  expect(p.errors).toEqual([])
+  expect(p.specialist.errors).toEqual([])
+  expect(p.sawLimitedQueue).toBe(true)
+  expect([p.specialist.peak, p.peak]).toEqual([3, p.providerLimit])
+  expect(p.drafts).toHaveLength(1)
+  expect(p.drafts[0]).toContain(brief.idea)
+  expect(p.drafts[0]).not.toContain('targetDurationMs')
+  const author = p.specialist.requests.filter(({ target }) => target === shapeId('script-tool'))
+  expect(author).toHaveLength(2)
+  for (const { raw } of author) {
+    expect(raw).toContain(brief.v1)
+    expect(raw).not.toContain(brief.idea)
+    expect(raw).not.toContain('targetDurationMs')
+  }
+  expect(p.vendor).toHaveLength(2)
+  expect(p.reviews).toHaveLength(2)
+  expect(p.vendor[0]).not.toContain(brief.feedback)
+  expect(p.vendor[1]).toContain(brief.feedback)
+  expect(p.reviews[0]).toContain(brief.storyboard(1).shots[2].action)
+  expect(p.reviews[1]).toContain(brief.storyboard(2).shots[2].action)
+  for (const sent of p.vendor) {
+    for (const included of [
+      brief.v2,
+      skill.instructions,
+      method,
+      '10000',
+      ...brief.facts.allowedAssetIds
+    ])
+      expect(sent).toContain(included)
+    for (const denied of [brief.v1, brief.idea, brief.storyboard(1).shots[2].action])
+      expect(sent).not.toContain(denied)
+  }
+  for (const stage of assetStages) {
+    const selected = p.specialist.requests.filter(
+      ({ target }) => target === shapeId(stage + '-tool')
+    )
+    expect(selected).toHaveLength(2)
+    expect(p.generated.get(stage)).toHaveLength(1)
+    for (const sent of [...selected.map(({ raw }) => raw), ...p.generated.get(stage)!]) {
+      expect(sent).toContain(brief.assets[stage])
+      expect(sent).toContain(assetBriefs[stage][2])
+      for (const sibling of assetStages.filter((key) => key !== stage)) {
+        expect(sent).not.toContain(brief.assets[sibling])
+        expect(sent).not.toContain(assetBriefs[sibling][2])
+      }
+      for (const denied of [
+        brief.v1,
+        brief.v2,
+        brief.idea,
+        brief.feedback,
+        'APPROVED_PANEL_',
+        'shot-1'
+      ])
+        expect(sent).not.toContain(denied)
+    }
+  }
+  expect(p.prompts).toHaveLength(2)
+  for (const sent of p.prompts) {
+    const first = sent.includes('APPROVED_PANEL_1_' + brief.tag)
+    expect(sent.includes('APPROVED_PANEL_2_' + brief.tag)).toBe(!first)
+    for (const [i, shot] of brief.storyboard(2).shots.entries()) {
+      expect(sent.includes(shot.id)).toBe(first ? i < 4 : i === 4)
+      expect(sent.includes(shot.action)).toBe(first ? i < 4 : i === 4)
+    }
+    expect(sent).toContain(brief.style)
+    expect(sent).not.toContain('UNSELECTED_')
+    expect(sent).not.toContain(brief.v1)
+    expect(sent).not.toContain(brief.storyboard(1).shots[2].action)
+  }
+  for (const sent of p.wire)
+    for (const denied of [
+      poison,
+      'DRAFT_ONLY_EXTRA',
+      'UNSELECTED_ASSET_SKILL_RESOURCE',
+      other.idea,
+      other.v1,
+      other.v2,
+      other.feedback,
+      ...Object.values(other.assets),
+      ...other.facts.allowedAssetIds,
+      other.storyboard(2).shots[2].action
+    ])
+      expect(sent).not.toContain(denied)
+}
+
+type P5Gate = NonNullable<ReturnType<Mounted['host']['collaboration']>>
+type P5Submission = Parameters<typeof admitHumanTaskSubmission>[1]
+type P5Reply = Awaited<ReturnType<Mounted['start']>>
+type P5Run = {
+  view: P5Gate
+  art: P5Submission
+  result: P5Reply
+  requestId: string
+  commands: Set<string>
+  versions: Set<string>
+  digests: string[]
+}
+
+it('P5 reuses a single published production graph twice through draft, restart, edit, rework, 3 typed designs, 4+1 boards and final human adoption', async () => {
+  const graph = professionalAd(
+    project({ generateDraft: true, review: true, human: true, image: true }),
+    modelKey,
+    featureKey
+  )
+  let p = p5Provider(twoBriefs[0])
+  const options = {
+    providers,
+    scopedModel: sdk,
+    respond: (raw: string, res: ServerResponse, index: number) => p.respond(raw, res, index)
+  }
+  let f = await mount(graph, options)
+  for (const stage of assetStages) {
+    const { body, ref } = pinnedAssetMethod(stage)
+    expect(new FlowSkillStore(f.db).import(body).contentHash).toEqual(ref.contentHash)
+  }
+  const sourceGraph = await published(f, graph)
+  expect(sourceGraph.version).toBe(1)
+  const identity = { projectId, nodeId: shapeId(script) }
+  connectGateway(f)
+  let previous: P5Run | undefined
+  for (const [i, brief] of twoBriefs.entries()) {
+    p = p5Provider(brief, i === 0 ? 2 : 3)
+    const requestId = 'creative-' + brief.tag
+    const startIndex = f.observed.length
+    const first = await f.start(requestId)
+    expect(first.task.state).toBe('waiting')
+    if (previous) {
+      expect(first.task.taskId).not.toBe(previous.result.task.taskId)
+      const count = f.observed.length
+      const replay = await f.start(previous.requestId)
+      expect(replay.historicalReplay).toBe(true)
+      expect(replay.refs).toEqual(previous.result.refs)
+      expect(f.observed).toHaveLength(count)
+      expect(p.wire).toHaveLength(0)
+    }
+    const entered = await f.submit(
+      {
+        kind: 'json',
+        data: {
+          pitch: brief.idea,
+          storyboardFacts: brief.facts,
+          private: poison + 'x'.repeat(i ? 128 * 1024 : 100)
+        }
+      },
+      requestId
+    )
+    expect(entered.task).toMatchObject({ state: 'waiting', taskId: first.task.taskId })
+    const before = f.host.collaboration(identity)!
+    const countBeforeRestart = p.wire.length
+    const initial = f.observed.slice(startIndex)
+    const drafts = initial.filter((o) => o.grant.command.targetNodeId === shapeId('draft-script'))
+    expect(drafts).toHaveLength(1)
+    expect(p.vendor).toHaveLength(0)
+    expect(p.drafts).toHaveLength(1)
+    const directory = f.closeForRestart()
+    expect(f.db.open).toBe(false)
+    f = await mount(graph, { ...options, resumeDirectory: directory })
+    // The loopback service survives the host restart. No rewrite of credentials or model bindings.
+    const imageRequests: string[] = []
+    bindAdRenderer(f, (current, prompt) => {
+      imageRequests.push(prompt)
+      return saveBoard(current, prompt, brief.colors, 'offline-' + brief.tag + '-')
+    })
+    const view = f.host.collaboration(identity)!
+    const gate = view.task.humanGate!
+    expect(view.task.humanGate).toEqual(before.task.humanGate)
+    expect(view.task.taskId).toBe(before.task.taskId)
+    expect(p.wire).toHaveLength(countBeforeRestart)
+    expect(gate.proposalRefs).toHaveLength(1)
+    const proposal = gate.proposalRefs[0]
+    const proposalRuns = initial.filter(
+      (o) => o.grant.command.targetNodeId === shapeId('script-tool')
+    )
+    expect(proposalRuns).toHaveLength(1)
+    expect(proposalRuns[0].receipt.outputRefs).toEqual([proposal])
+    expect(f.assets.read(projectId, proposal.versionId).value).toEqual({
+      kind: 'text',
+      text: brief.v1
+    })
+    const approval = {
+      ...identity,
+      taskId: view.task.taskId,
+      waitRevision: view.task.waitRevision,
+      revision: view.revision,
+      eventId: 'p5-' + brief.tag,
+      action: 'submit' as const,
+      decision: 'edit' as const,
+      text: '采用人工改稿',
+      gateId: gate.gateId,
+      selectedOutputs: [proposal],
+      editedOutput: { kind: 'text' as const, text: brief.v2 }
+    }
+    if (previous) {
+      const old = previous.view.task.humanGate!
+      expect(old.gateId).not.toEqual(gate.gateId)
+      await expect(
+        f.host.cooperate({ ...approval, eventId: 'stale-gate', gateId: old.gateId })
+      ).rejects.toMatchObject({ code: 'RESUME_CONFLICT' })
+      await expect(
+        f.host.cooperate({ ...approval, eventId: 'stale-asset', selectedOutputs: old.proposalRefs })
+      ).rejects.toMatchObject({ code: 'AGENT_OUTPUT_UNVERIFIED' })
+      expect(f.host.collaboration(identity)!.revision).toBe(view.revision)
+      expect(p.wire).toHaveLength(countBeforeRestart)
+    }
+    await f.host.cooperate(approval)
+    await f.host.cooperate(approval)
+    expect(p.vendor).toHaveLength(0)
+    const waiting = await f.advance(entered.task)
+    expect(waiting.task).toMatchObject({ state: 'waiting' })
+    expect(p.vendor).toHaveLength(2)
+    expect(p.reviews).toHaveLength(2)
+    expect(p.generated.size).toBe(0)
+    const calls = (id: string) =>
+      f.observed.filter((o) => o.grant.command.targetNodeId === shapeId(id))
+    const generated = calls(boardTool)
+    expect(generated).toHaveLength(2)
+    const accepted = generated[0].grant.inputs
+      .flatMap((input) => input.versions)
+      .find((v) => v.ref.sourceNodeId === identity.nodeId)!.ref
+    expect(f.assets.read(projectId, accepted.versionId).value).toEqual({
+      kind: 'text',
+      text: brief.v2
+    })
+    expect(f.assets.read(projectId, proposal.versionId).value).toEqual({
+      kind: 'text',
+      text: brief.v1
+    })
+    for (const result of generated)
+      expect(
+        result.grant.inputs.flatMap((input) => input.versions.map((v) => v.ref))
+      ).toContainEqual(accepted)
+    expect(accepted.versionId).not.toBe(proposal.versionId)
+    const rejectedBoard = generated[0].receipt.outputRefs[0]
+    const approvedBoard = generated[1].receipt.outputRefs[0]
+    expect(rejectedBoard.versionId).not.toBe(approvedBoard.versionId)
+    expect(f.assets.read(projectId, rejectedBoard.versionId).value).toEqual({
+      kind: 'json',
+      data: brief.storyboard(1)
+    })
+    expect(f.assets.read(projectId, approvedBoard.versionId).value).toEqual({
+      kind: 'json',
+      data: brief.storyboard(2)
+    })
+    const card = f.card(shapeId(editor))
+    const instance = HumanTaskInstanceSchema.parse(JSON.parse(String(card.meta.humanTask)))
+    expect(instance.binding!.runId).toBe(first.task.taskId)
+    const visible = readHumanTaskView(card.meta.humanTaskView, instance)
+    expect(visible.map((e) => e.value)).toEqual([{ kind: 'json', data: brief.storyboard(2).shots }])
+    const shots = (visible[0].value as { kind: 'json'; data: unknown[] }).data
+    if (previous)
+      expect(admitHumanTaskSubmission(card, previous.art)).toMatchObject({
+        ok: false,
+        code: 'HUMAN_TASK_REVISION_CONFLICT'
+      })
+    const art = admitHumanTaskSubmission(card, {
+      binding: instance.binding!,
+      expectedRevision: instance.revision,
+      submissionId: 'art-' + brief.tag,
+      value: {
+        kind: 'json',
+        data: {
+          ...brief.assets,
+          private: poison,
+          panel1: {
+            label: 'APPROVED_PANEL_1_' + brief.tag,
+            style: brief.style,
+            shots: shots.slice(0, 4)
+          },
+          panel2: {
+            label: 'APPROVED_PANEL_2_' + brief.tag,
+            style: brief.style,
+            shots: shots.slice(4)
+          }
+        }
+      }
+    })
+    if (!art.ok) throw Error(art.code)
+    card.meta.humanTaskPending = JSON.stringify(art.pending)
+    const original = useResourceQueue.getState().limits.provider
+    expect(original).toBe(2)
+    const stop = useResourceQueue.subscribe(p.observeSlots)
+    let result: P5Reply
+    try {
+      if (i === 1) setResourceLimit('provider', 3)
+      result = await f.advance(waiting.task)
+    } finally {
+      stop()
+      if (i === 1) setResourceLimit('provider', original)
+    }
+    expect(useResourceQueue.getState().tasks).toHaveLength(0)
+    const adopted = new Set<string>()
+    for (let n = 0; n < 2; n++) {
+      const state = f.coordinator.store.byTask(projectId, first.task.taskId)!
+      expect(state).toMatchObject({ state: 'waiting', code: 'HUMAN_ADOPTION_REQUIRED' })
+      const pending = state.children.filter((child) => child.adoptionPending)
+      expect(pending).toHaveLength(1)
+      expect(adopted.has(pending[0].nodeId)).toBe(false)
+      adopted.add(pending[0].nodeId)
+      expect(result.task.state).toBe('waiting')
+      expect(result.refs).toHaveLength(0)
+      expect(pending[0].outputs).toHaveLength(1)
+      const image = f.assets.read(projectId, pending[0].outputs[0].versionId).value
+      expect(image.kind).toBe('image')
+      result = await f.advance(result.task)
+    }
+    expect(adopted).toEqual(new Set([shapeId('art1'), shapeId('art2')]))
+    expect(result.task).toMatchObject({ state: 'completed', taskId: first.task.taskId })
+    const expected = [1, 2].map((n) => calls('art' + n)[0].receipt.outputRefs[0])
+    expect(result.refs).toEqual(expected)
+    expect(f.coordinator.store.byTask(projectId, first.task.taskId)!.outputs).toEqual(expected)
+    const pinned = f.coordinator.store.byTask(projectId, first.task.taskId)!
+    const approvedScript = pinned.children.find(
+      (c) => c.nodeId === shapeId(script)
+    )!.professionalDelivery
+    const storyboardDelivery = pinned.children.find(
+      (c) => c.nodeId === shapeId(director)
+    )!.professionalDelivery
+    expect(approvedScript).toMatchObject({
+      evidenceId: approval.eventId,
+      binding: {
+        runId: first.task.taskId,
+        definitionHash: sourceGraph.contentHash,
+        subjects: [{ portId: 'out-text', ref: accepted }]
+      }
+    })
+    expect(storyboardDelivery?.evidenceId).toBeTruthy()
+    expect(storyboardDelivery?.binding).toMatchObject({
+      runId: first.task.taskId,
+      definitionHash: sourceGraph.contentHash,
+      subjects: [{ portId: 'out-json', ref: approvedBoard }]
+    })
+    for (const stage of assetStages) {
+      const carrier = calls(stage + '-tool')
+      expect(carrier).toHaveLength(1)
+      const child = pinned.children.find((c) => c.nodeId === shapeId(stage))!
+      const contract = pinned.config.graph!.nodes.find(
+        (n) => n.nodeId === child.nodeId
+      )!.professional!
+      expect(contract.method?.skills).toEqual([pinnedAssetMethod(stage).ref])
+      expect(child.professionalDelivery?.binding).toMatchObject({
+        projectId,
+        stageNodeId: child.nodeId,
+        definitionHash: sourceGraph.contentHash,
+        contractHash: professionalContractHash(contract),
+        runId: first.task.taskId,
+        taskId: child.taskId,
+        subjects: [{ portId: 'out-json', ref: carrier[0].receipt.outputRefs[0] }]
+      })
+      expect(carrier[0].grant.command.envelope?.methodInstructions).toBe(assetBriefs[stage][2])
+      expect(calls(stage + '-caption')[0].grant.inputs[0].versions[0].ref).toEqual(
+        carrier[0].receipt.outputRefs[0]
+      )
+      for (const n of [1, 2])
+        expect(
+          calls('prompt' + n)[0].grant.inputs.flatMap((v) => v.versions.map((k) => k.ref))
+        ).toContainEqual(calls(stage + '-caption')[0].receipt.outputRefs[0])
+    }
+    expect(imageRequests).toHaveLength(2)
+    for (const prompt of imageRequests)
+      for (const caption of Object.values(p.captions)) expect(prompt).toContain(caption)
+    validateP5Wire(p, brief, twoBriefs[1 - i])
+    await verifyBoards(f, p, p.captions, brief.colors)
+    const digests = result.refs.map((ref) => {
+      const image = f.assets.read(projectId, ref.versionId).value
+      if (image.kind !== 'image') throw Error('invalid final image')
+      return image.contentSha256
+    })
+    // A host restart swaps the observer. Include *all* grants from both lifetimes;
+    // the adopted script is a new human asset, not a renderer command's output.
+    const allCommands = [...initial, ...f.observed]
+    const commands = new Set(allCommands.map((o) => o.receipt.commandId))
+    expect(commands.size).toBe(allCommands.length)
+    const versions = new Set([
+      accepted.versionId,
+      ...allCommands.flatMap((o) => o.receipt.outputRefs.map((ref) => ref.versionId))
+    ])
+    for (const ref of [proposal, accepted, rejectedBoard, approvedBoard, ...result.refs])
+      expect(versions.has(ref.versionId)).toBe(true)
+    const artInputs = calls(editor).flatMap(({ grant }) =>
+      grant.inputs.flatMap((input) => input.versions.map((v) => v.ref))
+    )
+    expect(artInputs).toContainEqual(approvedBoard)
+    expect(artInputs).not.toContainEqual(rejectedBoard)
+    if (previous) {
+      expect(new Set([...previous.digests, ...digests]).size).toBe(4)
+      for (const id of commands) expect(previous.commands.has(id)).toBe(false)
+      for (const id of versions) expect(previous.versions.has(id)).toBe(false)
+      for (const { grant } of allCommands)
+        for (const version of grant.inputs.flatMap((input) => input.versions))
+          expect(previous.versions.has(version.ref.versionId)).toBe(false)
+      for (const [k, ref] of previous.result.refs.entries()) {
+        const old = f.assets.read(projectId, ref.versionId).value
+        if (old.kind !== 'image') throw Error('old final image disappeared')
+        expect(
+          createHash('sha256')
+            .update(readFileSync(join(f.directory, old.mediaPath)))
+            .digest('hex')
+        ).toBe(previous.digests[k])
+      }
+    }
+    const effectCount = [p.wire.length, f.observed.length, imageRequests.length]
+    expect((await f.start(requestId)).refs).toEqual(expected)
+    expect([p.wire.length, f.observed.length, imageRequests.length]).toEqual(effectCount)
+    expect(graphCanvasVersion(f.db, f.file(), f.root)).toMatchObject({
+      sourceGraph,
+      diverged: false
+    })
+    expect(
+      new FlowDefinitionStore(f.db, f.file).getGraph(projectId, graph.graphId, 1)?.contentHash
+    ).toBe(sourceGraph.contentHash)
+    previous = { view, art: art.pending, result, requestId, commands, versions, digests }
+  }
+}, 45000)

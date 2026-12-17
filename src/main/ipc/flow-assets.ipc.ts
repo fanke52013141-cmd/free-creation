@@ -1,4 +1,5 @@
-import { ipcMain, type BrowserWindow, type IpcMainInvokeEvent } from 'electron'
+import { type BrowserWindow, type IpcMainInvokeEvent } from 'electron'
+import { ipcMain } from '../security/license/business-ipc'
 import { z } from 'zod'
 import { IPC, type IpcEnvelope } from '../../shared/contracts'
 import {

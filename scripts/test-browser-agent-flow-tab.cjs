@@ -9,7 +9,7 @@ const evidence = path.resolve(
   qaOutputPath('qa/agent-comprehensive/run-20261018-cfg07-tab-navigation-v1')
 )
 const tabSelector =
-  'button:not([disabled]), input:not([disabled]):not([type="hidden"]), textarea:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])'
+  'button:not([disabled]), input:not([disabled]):not([type="hidden"]), textarea:not([disabled]), select:not([disabled]), details > summary:first-of-type, [tabindex]:not([tabindex="-1"])'
 const defaultConfigs = {
   agent: {
     schemaVersion: 1,
@@ -150,6 +150,82 @@ const defaultConfigs = {
         '#contract-tabpanel-settings',
         `${type} settings`
       )
+      if (type === 'agent') {
+        // Native disclosure headers are tab stops too. Do not skip over the Pi catalog
+        // or mistake its focus for a lost control when traversing the settings panel.
+        const disclosure = page.locator('#contract-tabpanel-settings details[data-flow-pi-skills]')
+        const summary = disclosure.locator(':scope > summary')
+        const heading = 'Pi 项目技能（仅查看）'
+        const entry = settingsControls.find((item) => item.tag === 'summary' && item.label === heading)
+        assert.ok(entry && entry.index > 0 && entry.index < settingsControls.length - 1,
+          'Tab and Shift+Tab must both pass through the Pi catalog summary')
+        assert.equal(await summary.innerText(), heading)
+        assert.equal(await disclosure.evaluate((el) => el.open), false, 'Pi catalog starts collapsed')
+        const note = disclosure.getByText(/独立节点的 Pi 授权不会带入流程/)
+        const empty = disclosure.getByText('本项目没有 Pi 技能。', { exact: true })
+        const item = disclosure.locator('[data-skill-source="pi"]')
+        const original = await page.evaluate(async () => {
+          const editor = (await import('/src/stores/editor.ts')).useEditorStore.getState().editor
+          const project = (await import('/src/stores/app.ts')).useAppStore.getState().currentProject
+          if (!project?.id) throw new Error('No active test project')
+          const previous = window.api.listSkillCatalog
+          const state = { reads: 0, violations: 0, populated: false }
+          window.__piPanelTest = { state, restore: () => { window.api.listSkillCatalog = previous } }
+          window.api.listSkillCatalog = async ({ projectId, offset, limit }) => {
+            state.reads++
+            if (projectId !== project.id || offset !== 0 || limit < 1 || limit > 1000) {
+              state.violations++
+              throw new Error('Unexpected project or unbounded read')
+            }
+            const entry = (source, name) => ({
+              pin: { source, id: source + '-test', version: '1', contentHash: 'sha256:' + 'd'.repeat(64) },
+              name, installed: true, enabled: true, availability: 'ready', resourceCount: 0
+            })
+            const skills = [entry('flow', '不可混入的 Flow 项')]
+            if (state.populated) skills.push(entry('pi', '本项目只读样例'))
+            return { ok: true, data: { skills, total: skills.length, errors: [] } }
+          }
+          return editor.getShape('shape:cfg07-tab-agent').props.config
+        })
+        let visits = 0
+        for (const populated of [false, true]) {
+          await page.evaluate((value) => { window.__piPanelTest.state.populated = value }, populated)
+          for (const pointer of [false, true]) {
+            const toggle = async () => {
+              if (pointer) await summary.click()
+              else await page.keyboard.press('Enter')
+            }
+            await summary.focus()
+            await toggle()
+            assert.equal(await disclosure.evaluate((el) => el.open), true)
+            await page.waitForFunction((n) => window.__piPanelTest.state.reads >= n, ++visits)
+            await (populated ? item : empty).waitFor({ state: 'attached' })
+            const shown = { note: await note.isVisible(), empty: await empty.isVisible(), rows: await item.count() }
+            console.log('CFG-07 Pi', populated ? 'filled' : 'empty', pointer ? 'pointer' : 'keyboard', JSON.stringify(shown))
+            if (!pointer) await page.screenshot({ path: path.join(evidence, populated ? 'pi-keyboard-filled.png' : 'pi-keyboard-catalog.png') })
+            assert.deepEqual(shown, { note: true, empty: !populated, rows: populated ? 1 : 0 })
+            assert.equal(await disclosure.locator('[data-skill-source="flow"], button, input, select, textarea').count(), 0)
+            if (populated) {
+              assert.ok(await item.isVisible())
+              assert.match(await item.innerText(), /本项目只读样例/)
+              assert.match(await item.innerText(), /仅供查看，不可在这里绑定/)
+            }
+            assert.equal(await summary.evaluate((el) => document.activeElement === el), true)
+            await toggle()
+            assert.equal(await disclosure.evaluate((el) => el.open), false)
+            await note.waitFor({ state: 'detached' })
+            assert.equal(await summary.evaluate((el) => document.activeElement === el), true)
+          }
+        }
+        const actual = await page.evaluate(async () => {
+          const editor = (await import('/src/stores/editor.ts')).useEditorStore.getState().editor
+          const { state, restore } = window.__piPanelTest
+          restore()
+          delete window.__piPanelTest
+          return { reads: state.reads, violations: state.violations, config: editor.getShape('shape:cfg07-tab-agent').props.config }
+        })
+        assert.deepEqual(actual, { reads: 4, violations: 0, config: original })
+      }
       await page.screenshot({ path: path.join(evidence, `${type}-settings.png`) })
       findings.push({
         type,

@@ -9,6 +9,7 @@
 import { BrowserWindow, shell } from 'electron'
 import { join } from 'node:path'
 import { is } from '@electron-toolkit/utils'
+import { COMMERCIAL_OFFLINE_EDITION } from '../../../shared/edition'
 import { setLicenseWindowForIpc } from '../../ipc/license.ipc'
 
 let licenseWindowRef: BrowserWindow | null = null
@@ -44,7 +45,7 @@ export function createLicenseWindow(): BrowserWindow {
   // 授权窗不允许派生任何新窗口或外部导航。
   window.webContents.setWindowOpenHandler((details) => {
     const url = details.url
-    if (url.startsWith('https://')) {
+    if (!COMMERCIAL_OFFLINE_EDITION && url.startsWith('https://')) {
       void shell.openExternal(url)
     }
     return { action: 'deny' }
@@ -62,7 +63,7 @@ export function createLicenseWindow(): BrowserWindow {
   licenseWindowRef = window
   setLicenseWindowForIpc(window)
 
-  if (is.dev && process.env['ELECTRON_RENDERER_URL']) {
+  if (!COMMERCIAL_OFFLINE_EDITION && is.dev && process.env['ELECTRON_RENDERER_URL']) {
     void window.loadURL(`${process.env['ELECTRON_RENDERER_URL']}/license.html`)
   } else {
     void window.loadFile(join(__dirname, '../renderer/license.html'))

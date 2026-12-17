@@ -140,16 +140,18 @@ export function coordinationScopePayload(
     nodes: Array<{ id: string; text: unknown; content: unknown }>
     edges: Array<{ from: { nodeId: string }; to: { nodeId: string } }>
   }
+  // Index membership only. Semantic node order and many-input edge order stay authoritative.
+  const selected = new Set(ids)
   return {
     nodes: payload.nodes
-      .filter((node) => ids.includes(node.id))
+      .filter((node) => selected.has(node.id))
       .map((node) => {
         const manual = reviews.find(
           (review) => review.state === 'manual-wait' && review.responsibleNodeId === node.id
         )?.manualDefinition
         return manual ? { ...node, text: manual.text, content: manual.content } : node
       }),
-    edges: payload.edges.filter((edge) => ids.includes(edge.to.nodeId))
+    edges: payload.edges.filter((edge) => selected.has(edge.to.nodeId))
   }
 }
 

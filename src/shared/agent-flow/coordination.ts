@@ -146,5 +146,5 @@ export interface AgentPublication {
 }
 export type ModelIdentity = { requiresImageInput?: boolean; requiresAudioInput?: boolean } & Pick<
   AgentTaskSnapshot,
-  'config' | 'projectId' | 'agentNodeId' | 'taskId' | 'traceId' | 'spanId'
+  'config' | 'projectId' | 'agentNodeId' | 'taskId' | 'traceId' | 'spanId' | 'piSkillTaskPin'
 >

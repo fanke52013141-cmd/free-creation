@@ -1,4 +1,5 @@
-import { dialog, ipcMain, safeStorage, type BrowserWindow } from 'electron'
+import { dialog, safeStorage, type BrowserWindow } from 'electron'
+import { businessMediaAllowed, ipcMain } from '../security/license/business-ipc'
 import { IPC, type IpcEnvelope } from '../../shared/contracts'
 import type { PiCapabilityCatalog } from '../../shared/pi-capabilities'
 import { publishPiAccess } from '../agent-access/pi-capabilities-ops'
@@ -10,6 +11,7 @@ import { getDb } from '../store/db'
 import { openProject } from '../store/projects.repo'
 
 function secureStorage(): void {
+  if (!businessMediaAllowed()) fail('PI_SECRET_UNAVAILABLE')
   if (
     process.platform === 'linux' &&
     ['basic_text', 'unknown'].includes(safeStorage.getSelectedStorageBackend())
@@ -24,14 +26,14 @@ export function registerPiCapabilityIpc(
   const host = new PiCapabilityService(getDb(), {
     isActive: ({ projectId, nodeId, kind }) => {
       const active = window()
-      if (!active || active.isDestroyed() || !isActive(projectId)) return false
+      if (!businessMediaAllowed() || !active || active.isDestroyed() || !isActive(projectId)) return false
       const project = openProject(projectId)
       const nodes = project?.nodes.filter((n) => n.id === nodeId)
       return project?.meta.id === projectId && nodes?.length === 1 && nodes[0].type === kind
     },
     confirm: async (detail) => {
       const active = window()
-      if (!active || active.isDestroyed()) return false
+      if (!businessMediaAllowed() || !active || active.isDestroyed()) return false
       const answer = await dialog.showMessageBox(active, {
         type: 'warning',
         title: 'Free Creation · 节点能力',
@@ -42,17 +44,18 @@ export function registerPiCapabilityIpc(
         defaultId: 0,
         noLink: true
       })
-      return answer.response === 1 && active === window() && !active.isDestroyed()
+      return businessMediaAllowed() && answer.response === 1 && active === window() && !active.isDestroyed()
     },
     chooseLocal: async () => {
       const active = window()
-      if (!active || active.isDestroyed()) return
+      if (!businessMediaAllowed() || !active || active.isDestroyed()) return
       const selection = await dialog.showOpenDialog(active, {
         title: '选择可信的独立 Node MCP 服务脚本',
         properties: ['openFile'],
         filters: [{ name: '独立 Node 脚本', extensions: ['mjs', 'cjs', 'js'] }]
       })
       if (
+        !businessMediaAllowed() ||
         selection.canceled ||
         selection.filePaths.length !== 1 ||
         active !== window() ||

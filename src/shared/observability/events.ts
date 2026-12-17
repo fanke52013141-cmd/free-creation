@@ -117,6 +117,15 @@ export const DIAGNOSTICS_EVENTS: Record<string, DiagnosticsEventDefinition> = Ob
         }
       )
     ),
+    // Loopback transport receipt, never a substitute for the host's business ledger.
+    ...['started', 'completed', 'failed'].map((stage) =>
+      def(
+        `agent.flow_mcp.${stage}`,
+        stage === 'failed' ? 'warn' : 'info',
+        'main/agent-flow/flow-mcp-loopback-sdk',
+        { phase: 'short' }
+      )
+    ),
     def('agent.coordination.stage', 'info', 'main/agent-flow/coordinator-reviews', {
       phase: 'short',
       code: 'short',

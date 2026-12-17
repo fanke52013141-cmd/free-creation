@@ -1,5 +1,6 @@
 // 项目 IPC handlers（信封规范见《技术框架与规范》§10）
-import { ipcMain, dialog, BrowserWindow } from 'electron'
+import { dialog, BrowserWindow } from 'electron'
+import { ipcMain } from '../security/license/business-ipc'
 import { IPC } from '../../shared/contracts'
 import type {
   BootstrapInfo,

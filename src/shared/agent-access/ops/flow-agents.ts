@@ -1,3 +1,4 @@
+import { ScopedDiscussionContextSchema, ScopedDiscussionSelectionSchema } from '../../agent-flow/scoped-discussion'
 import { HumanTaskValueSchema } from '../../agent-flow/node-contracts'
 import { HandoffNoteSchema } from '../../agent-flow/stage-contracts'
 import { z } from 'zod'
@@ -503,8 +504,8 @@ export const FLOW_AGENTS_OPERATIONS = {
     destructive: false,
     cost: 'none',
     description:
-      '读取指定 Agent 任务的协作记录（目标/消息/固定输入/候选成果）；只读，不接受外部代替人填写意见、选择或继续',
-    input: project.extend({ nodeId }).strict()
+      '读取指定 Agent 任务的协作记录（目标/消息/固定输入/候选成果）；指定 discussionProtocol=scoped-v2 才返回本轮可明确选择的讨论范围。只读，不写意见、选择或继续',
+    input: project.extend({ nodeId, discussionProtocol: z.literal('scoped-v2').optional() }).strict()
   },
   // F8 收官：协作事件写入（与 GUI 面板同一宿主实例与同一任务表）。
   // 外部主体身份：提交里显式声明 actor=external，落在协作事件上，与人工输入可区分；
@@ -517,7 +518,7 @@ export const FLOW_AGENTS_OPERATIONS = {
     // submit / accepted=true 是人工决定：返回前等人在 GUI 点「允许」。
     interactive: true,
     description:
-      '向指定 Agent 任务写入一次协作事件（note/discuss/submit/revise），与 GUI 面板同一宿主实例与同一任务表；discuss/revise 可能真实调用模型，故先做模型工具调用预检；事件带 actor=external 标记，与人工输入可区分；不接受伪造 revision/waitRevision（由宿主核对）；BL-01：action=submit 或 accepted=true 属人工决定，外部调用会在桌面弹出确认，只有人点允许才生效，拒绝/超时/无桌面分别返回 HUMAN_DENIED / HUMAN_DECISION_TIMEOUT / DESKTOP_UNAVAILABLE（均零副作用）',
+      '向指定 Agent 任务写入一次协作事件（note/discuss/submit/revise），与 GUI 共用宿主与任务表；discuss/revise 可能真实调用模型并先做预检。scoped-v2 仅讨论本轮授权材料；只有附 discussionSelection 才包含明确选择的工作稿或当轮事件，讨论不可执行或采纳。事件标记 actor=external，版本由宿主核对。action=submit 或 accepted=true 属人工决定，外部需人在桌面允许；拒绝/超时/无桌面不提交决定。',
     input: project
       .extend({
         nodeId,
@@ -533,7 +534,8 @@ export const FLOW_AGENTS_OPERATIONS = {
         editedOutput: HumanEditedOutputSchema.optional(),
         handoffNote: HandoffNoteSchema.optional(),
         selectedOutputs: z.array(flowAssetRef).max(128).optional(),
-        selectedInputs: z.array(flowAssetRef).max(128).optional()
+        selectedInputs: z.array(flowAssetRef).max(128).optional(),
+        discussionSelection: ScopedDiscussionSelectionSchema.optional()
       })
       .strict()
   },
@@ -1093,7 +1095,8 @@ export const FLOW_AGENTS_OUTPUTS = {
       candidates: z.array(flowAssetRef).max(128),
       effectiveInputs: EffectiveCollaborationInputsSchema.optional(),
       /** AF-04：当前工作稿正文（最近一次已提交候选成果）；无候选时缺省。加性可选字段。 */
-      workingDraft: z.string().max(1048576).optional()
+      workingDraft: z.string().max(1048576).optional(),
+      discussionContext: ScopedDiscussionContextSchema.optional()
     })
     .strict(),
   'flowAgent.cooperate': z
@@ -1122,7 +1125,8 @@ export const FLOW_AGENTS_OUTPUTS = {
       candidates: z.array(flowAssetRef).max(128),
       effectiveInputs: EffectiveCollaborationInputsSchema.optional(),
       /** 与 collaboration 相同：真实宿主已有候选成果时携带当前工作稿。 */
-      workingDraft: z.string().max(1048576).optional()
+      workingDraft: z.string().max(1048576).optional(),
+      discussionContext: ScopedDiscussionContextSchema.optional()
     })
     .strict(),
   'flowAgent.run': z

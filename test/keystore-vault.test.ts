@@ -37,6 +37,54 @@ describe('SecretVault', () => {
     return { vault, adapter }
   }
 
+  it('商业离线暂停：旧解封结果与明文缓存失效，持久化密钥仍然可恢复', async () => {
+    const { vault, adapter } = await makeVault()
+    await vault.writeSecret({
+      kind: 'connection', id: 'interrupted', origin: 'https://example.invalid',
+      source: 'local', scope: 'app.run', plain: 'synthetic-only'
+    })
+    const unwrap = adapter.unwrap.bind(adapter)
+    const pending = Promise.withResolvers<void>()
+    let calls = 0
+    adapter.unwrap = async (value) => {
+      calls++
+      await pending.promise
+      return unwrap(value)
+    }
+    vault.suspend()
+    await expect(vault.readSecret('connection', 'interrupted')).rejects.toMatchObject({ code: 'VAULT_SUSPENDED' })
+    await expect(vault.deleteSecret('connection', 'interrupted')).rejects.toMatchObject({ code: 'VAULT_SUSPENDED' })
+    vault.resume()
+    const stale = vault.readSecret('connection', 'interrupted')
+    expect(calls).toBe(1)
+    vault.suspend()
+    vault.resume()
+    pending.resolve()
+    await expect(stale).rejects.toMatchObject({ code: 'VAULT_SUSPENDED' })
+    expect(vault.hasSecret('connection', 'interrupted')).toBe(true)
+    expect(await vault.readSecret('connection', 'interrupted')).toBe('synthetic-only')
+    expect(calls).toBe(2)
+  })
+
+  it('商业离线暂停：旧会话发起的密钥写入不能在重新激活后覆盖新会话', async () => {
+    const { vault, adapter } = await makeVault()
+    const read = adapter.readPublicKeys.bind(adapter)
+    const pending = Promise.withResolvers<void>()
+    adapter.readPublicKeys = async () => {
+      await pending.promise
+      return read()
+    }
+    const stale = vault.writeSecret({
+      kind: 'provider', id: 'pending', origin: 'https://example.invalid',
+      source: 'local', scope: 'app.run', plain: 'stale-secret'
+    })
+    vault.suspend()
+    vault.resume()
+    pending.resolve()
+    await expect(stale).rejects.toMatchObject({ code: 'VAULT_SUSPENDED' })
+    expect(vault.hasSecret('provider', 'pending')).toBe(false)
+  })
+
   it('写入→读取往返；AAD 绑定字段；更新覆盖', async () => {
     const { vault } = await makeVault()
     await vault.writeSecret({

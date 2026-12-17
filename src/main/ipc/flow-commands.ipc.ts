@@ -1,4 +1,10 @@
-import { app, ipcMain, type BrowserWindow, type IpcMainInvokeEvent } from 'electron'
+import { app, type BrowserWindow, type IpcMainInvokeEvent } from 'electron'
+import {
+  businessOperationAllowed,
+  captureBusinessOperation,
+  ipcMain
+} from '../security/license/business-ipc'
+import { COMMERCIAL_OFFLINE_EDITION } from '../../shared/edition'
 import type { z } from 'zod'
 import { IPC, type IpcEnvelope } from '../../shared/contracts'
 import {
@@ -33,10 +39,22 @@ export function registerFlowCommandsIpc(
 ): FlowCommandLedger {
   const ledger = new FlowCommandLedger(getDb(), openProject)
   let activeProjectId: string | null = null
+  let attachedSession = (): boolean => true
+  const isActive = (projectId: string): boolean =>
+    activeProjectId === projectId && attachedSession() && businessOperationAllowed()
+  function assertSendable(grant: FlowCommandGrant): void {
+    const { projectId, commandId } = grant.command
+    if (!isActive(projectId)) throw new FlowCommandError('FLOW_PROJECT_INACTIVE', 'dispatch')
+    if (
+      COMMERCIAL_OFFLINE_EDITION &&
+      ledger.pendingPhase({ projectId, commandId, leaseId: grant.leaseId }) !== 'admission'
+    )
+      throw new FlowCommandError('FLOW_LEASE_REJECTED', 'dispatch')
+  }
   function recover(
     phase: string,
     run: () => import('../../shared/agent-flow/commands').FlowCommandReceipt[]
-  ): void {
+  ): boolean {
     const context = { traceId: newTraceId(), spanId: newSpanId() }
     emitGatewayEvent('command.recovery.started', '开始核对失联命令', context, {
       attributes: { phase }
@@ -79,11 +97,13 @@ export function registerFlowCommandsIpc(
         status: 'success',
         attributes: { phase, commandCount: receipts.length }
       })
+      return true
     } catch {
       emitGatewayEvent('command.recovery_failed', '失联命令核对失败，保留原记录', context, {
         status: 'failed',
         attributes: { phase, code: 'FLOW_STORAGE_FAILED' }
       })
+      return false
     }
   }
   // 60 s is a delivery deadline only. After admission, the parent's hard
@@ -192,7 +212,7 @@ export function registerFlowCommandsIpc(
         if (!parsed.success) throw new FlowCommandError('FLOW_INPUT_INVALID', 'validation')
         if (
           ['prepare', 'dispatch', 'admission', 'manual-occupancy'].includes(phase) &&
-          activeProjectId !== parsed.data.projectId
+          !isActive(parsed.data.projectId)
         )
           throw new FlowCommandError('FLOW_PROJECT_INACTIVE', 'active-project')
         const data = run(parsed.data)
@@ -236,6 +256,18 @@ export function registerFlowCommandsIpc(
   handle(IPC.flowCommands.attach, 'canvas-attach', FlowCanvasSchema, (input) => {
     if (!openProject(input.projectId))
       throw new FlowCommandError('FLOW_PROJECT_MISSING', 'active-project')
+    // A normal license-window handoff does not emit render-process-gone. Fence
+    // pending grants exactly like a lost renderer before attaching its replacement.
+    if (
+      !attachedSession() &&
+      !recover('retired-session', () => {
+        const receipts = ledger.loseRenderer()
+        for (const receipt of receipts) disarm(receipt)
+        return receipts
+      })
+    )
+      throw new FlowCommandError('FLOW_STORAGE_FAILED', 'active-project')
+    attachedSession = captureBusinessOperation()
     activeProjectId = input.projectId
     return null
   })
@@ -259,6 +291,7 @@ export function registerFlowCommandsIpc(
   handle(IPC.flowCommands.dispatch, 'dispatch', NodeExecuteCommandSchema, (input) => {
     const result = ledger.prepare(input)
     if (result.state !== 'ready') return result
+    assertSendable(result.grant)
     arm(result.grant)
     window()!.webContents.send(IPC.flowCommands.grant, result.grant)
     return {
@@ -284,9 +317,10 @@ export function registerFlowCommandsIpc(
   })
   connect?.({
     ledger,
-    isActive: (projectId) => activeProjectId === projectId,
+    isActive,
     deliver: async (grant, signal) => {
-      if (activeProjectId !== grant.command.projectId || !window() || window()!.isDestroyed())
+      assertSendable(grant)
+      if (!window() || window()!.isDestroyed())
         throw new FlowCommandError('FLOW_PROJECT_INACTIVE', 'dispatch')
       const { command, leaseId } = grant
       const lookup = { projectId: command.projectId, commandId: command.commandId }
@@ -308,7 +342,7 @@ export function registerFlowCommandsIpc(
           disarm(lease)
           throw new FlowCommandError('FLOW_LEASE_REJECTED', 'dispatch')
         }
-        if (signal.aborted || activeProjectId !== command.projectId) {
+        if (signal.aborted || !isActive(command.projectId)) {
           if (signal.aborted) {
             const active = window()
             if (active && !active.isDestroyed()) {
@@ -329,12 +363,14 @@ export function registerFlowCommandsIpc(
   // 外部 dispatch 只能记录 principal='external' 的命令，并沿用同一条渲染器交付/准入/结算链路；
   // 未发布（非桌面启动阶段）时外部操作如实返回 FLOW_COMMANDS_UNAVAILABLE，不降级成本地替身。
   publishFlowCommandAccessPort({
-    isActive: (projectId) => activeProjectId === projectId,
-    prepareExternal: (raw) => ledger.prepare(raw, 'external'),
+    isActive,
+    prepareExternal: (raw) => {
+      if (!isActive(raw.projectId)) throw new FlowCommandError('FLOW_PROJECT_INACTIVE', 'dispatch')
+      return ledger.prepare(raw, 'external')
+    },
     send: (grant) => {
       const target = window()
-      if (activeProjectId !== grant.command.projectId)
-        throw new FlowCommandError('FLOW_PROJECT_INACTIVE', 'dispatch')
+      assertSendable(grant)
       if (!target || target.isDestroyed())
         throw new FlowCommandError('FLOW_DESKTOP_UNAVAILABLE', 'dispatch')
       // 与 IPC dispatch 相同：先 arm 超时，再下发；任何失败都保留 pending 由定时器转 unknown。

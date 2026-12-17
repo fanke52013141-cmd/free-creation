@@ -9,7 +9,9 @@
 // 即用户核心关切「节点串行/并行组合 → 封装为节点流 → 作为独立单元以
 // 稳定输入/输出被外部调用」。使用真实 tldraw 隔离编辑器 + window.api 台账桩，
 // 与真实桌面执行路径（GUI/headless 共用同一编排器）同口径。
-import { beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
+import * as canvasGraph from '@renderer/canvas/graph'
+import * as topology from '@renderer/engine/topology'
 import { runCompositeIsolated } from '@renderer/composite/run-composite'
 import { compositeContentHash } from '@shared/composite/manifest'
 import type { CompositeManifest } from '@shared/composite/manifest'
@@ -1111,5 +1113,50 @@ describe('P5 · 输入输出稳定性（封装单元的函数语义）', () => {
     expect(outcome.status).toBe('failed')
     expect(outcome.failure?.code).toBe('INPUT_TYPE_UNSUPPORTED')
     expect(outcome.failure?.phase).toBe('input')
+  })
+})
+
+describe('隔离节点流拓扑复用', () => {
+  it('并发扇入与 JSON 正文写回仅派生一张图，按步确认真实台账，不跨调用复用', async () => {
+    const derive = vi.spyOn(canvasGraph, 'deriveGraph')
+    const compile = vi.spyOn(topology, 'compileIterationGraph')
+    const ledger = installLedger()
+    try {
+      const parallel = parallelManifest()
+      parallel.executionPolicy = { maxConcurrency: 2 }
+      parallel.graph.edges[0].order = 2
+      parallel.graph.edges[1].order = 1
+      parallel.graph.nodes[0].text = '左'
+      parallel.graph.nodes[1].text = '右'
+      const serial = serialManifest()
+      serial.graph.nodes.push(jsonNode('n3'))
+      serial.graph.edges.push({
+        from: { nodeId: 'n2', portId: 'out-json' },
+        to: { nodeId: 'n3', portId: 'in-json' }
+      })
+      serial.outputs[0].source.nodeId = 'n3'
+      const [p, s] = await Promise.all([
+        runFlow(parallel, inputMap([['msg', [textValue('共享')]]]), ledger),
+        runFlow(serial, inputMap([['payload', [textValue('{"V":2}')]]]), ledger)
+      ])
+      expect(p.outputs?.merged).toEqual(textValue(['共享', '右', '共享', '左'].join('\n$$$\n')))
+      expect(s.outputs?.parsed).toEqual(jsonValue({ V: 2 }))
+      expect(derive).toHaveBeenCalledTimes(2)
+      expect(compile).toHaveBeenCalledTimes(2)
+      expect(p.runId).not.toBe(s.runId)
+      for (const run of [p, s]) {
+        expect(run.status).toBe('done')
+        const calls = ledger.calls.filter((entry) => entry.payload.runId === run.runId)
+        expect(calls.filter((entry) => entry.op === 'runStepOutput')).toHaveLength(3)
+        expect(calls.filter((entry) => entry.op === 'runStep')).toHaveLength(6)
+        expect(calls.filter((entry) => entry.op === 'runFinish')).toHaveLength(1)
+        const attempts = calls.map((entry) => entry.payload.attemptId).filter(Boolean)
+        expect(new Set(attempts).size).toBe(1)
+      }
+    } finally {
+      ledger.restore()
+      derive.mockRestore()
+      compile.mockRestore()
+    }
   })
 })

@@ -82,6 +82,7 @@ export const OPERATION_REQUIREMENTS: Record<string, readonly string[]> = {
   'composite.version.list': [],
   'composite.run.list': [],
   'node.library.compose': ['nodeLibraryEntry'],
+  'skill.catalog': ['openProject'],
   'chat.skill.list': ['openProject', 'chatNode'],
   'chat.skill.bind': ['openProject', 'chatNode'],
   'chat.read': ['openProject', 'chatNode'],
@@ -119,6 +120,21 @@ export const OPERATION_REQUIREMENTS: Record<string, readonly string[]> = {
 
 /** 业务错误码目录：code → 人读含义 + 调用方该做什么。 */
 export const ACCESS_ERROR_CATALOG: readonly { code: string; meaning: string; hint: string }[] = [
+  {
+    code: 'SKILL_CATALOG_PROJECT_INACTIVE',
+    meaning: '技能目录要求目标项目已在桌面打开且有可信本机保存',
+    hint: '在桌面打开目标项目并保存，再按同一 projectId 查询'
+  },
+  {
+    code: 'SKILL_CATALOG_SOURCE_CORRUPT',
+    meaning: '指定技能目录来源的记录无法验证',
+    hint: '核对来源，不要切换到另一来源同名版本来绕过校验'
+  },
+  {
+    code: 'SKILL_CATALOG_SOURCE_UNAVAILABLE',
+    meaning: '暂时无法读取指定技能目录来源',
+    hint: '检查本机项目与能力库，再刷新只读目录'
+  },
   { code: 'PI_NOT_GRANTED', meaning: '节点未获当前版本授权', hint: '核对 pi.capability.list 并在桌面确认 grant' },
   { code: 'PI_CONFIRM_REQUIRED', meaning: '本机用户未同意', hint: '不要自动重试' },
   { code: 'PI_REVISION_MISMATCH', meaning: '技能或工具内容已变更', hint: '重新测试服务并核对版本后再授权' },

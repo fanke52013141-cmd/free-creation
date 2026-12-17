@@ -14,13 +14,17 @@ import { basename, join, resolve } from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
 import { createConnection } from 'node:net'
 import { spawn, spawnSync } from 'node:child_process'
+import { rethrowNativeListenFailure } from './helpers/native-ipc-diagnostic'
 import { checkAclProbe, checkWindowsDescriptor } from './helpers/windows-descriptor-acl'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import AdmZip from 'adm-zip'
 vi.mock('electron', () => ({ app: undefined }))
 import { closeDb, getDb, getDataDir } from '../src/main/store/db'
-import { createProject, openProject, saveProject } from '../src/main/store/projects.repo'
+import { createProject, hasSavedProjectSnapshot, openProject, saveProject } from '../src/main/store/projects.repo'
+import { publishSkillCatalogAccess } from '../src/main/agent-access/skill-catalog-ops'
+import { SkillCatalogStore } from '../src/main/skill-catalog'
+import { PiCapabilityService } from '../src/main/pi-capabilities/service'
 import { listWorkflowTemplates, saveWorkflowTemplate } from '../src/main/store/workspace-state.repo'
 import { LocalAccessService } from '../src/main/agent-access/service'
 import { setGatewayEventSink } from '../src/main/diagnostics/gateway-events'
@@ -77,6 +81,7 @@ beforeEach(() => {
 afterEach(() => {
   server?.close()
   server = undefined
+  publishSkillCatalogAccess(undefined)
   closeDb()
   setGatewayEventSink(null)
   process.env.CANVAS_DATA_DIR = originalDirectory
@@ -131,6 +136,61 @@ describe('local Agent vertical slice', () => {
     })))
   }, 100000)
 
+  it('exposes the read-only skill catalog at real CLI and MCP versioned boundaries', async () => {
+    const cliPath = currentCli()
+    const privateGrant = 'UNTRUSTED_CATALOG_AUTHORITY'
+    const input = { projectId: 'project-1', grant: privateGrant }
+    const file = join(directory, 'skill-catalog-invalid.json')
+    writeFileSync(file, JSON.stringify({ input }))
+    const cli = spawnSync(
+      process.execPath,
+      [cliPath, 'skill', 'catalog', '--input-file', file, '--data-dir', directory],
+      {
+        env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
+        encoding: 'utf8',
+        windowsHide: true,
+        timeout: 30000
+      }
+    )
+    expect(cli.status).toBe(2)
+    expect(JSON.parse(cli.stdout)).toMatchObject({ error: { code: 'INVALID_INPUT' } })
+    expect(cli.stdout).not.toContain(privateGrant)
+    const client = new Client({ name: 'skill-catalog-acceptance', version: '1' }, { capabilities: {} })
+    const transport = new StdioClientTransport({
+      command: process.execPath,
+      args: [cliPath, 'mcp', 'serve', '--profile', 'full', '--data-dir', directory],
+      env: { ELECTRON_RUN_AS_NODE: '1' },
+      stderr: 'pipe'
+    })
+    try {
+      await client.connect(transport)
+      const { tools } = await client.listTools()
+      const tool = tools.find((item) => item.name === 'skill_catalog')
+      expect(tool?.annotations).toEqual({
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false
+      })
+      const rejected = await client.callTool({
+        name: 'skill_catalog',
+        arguments: { input }
+      })
+      expect(rejected.isError).toBe(true)
+      expect(rejected.structuredContent).toMatchObject({ error: { code: 'INVALID_INPUT' } })
+      expect(JSON.stringify(rejected)).not.toContain(privateGrant)
+      const offline = await client.callTool({
+        name: 'skill_catalog',
+        arguments: { input: { projectId: 'project-1' } }
+      })
+      expect(offline.isError).toBe(true)
+      expect(offline.structuredContent).toMatchObject({ error: { code: 'APP_NOT_RUNNING' } })
+    } finally {
+      await client.close()
+      await transport.close()
+    }
+  }, 100000)
+
   it('validates Pi capability operations at the real CLI and MCP boundaries before any desktop access', async () => {
     const cliPath = currentCli()
     const attempt = {
@@ -177,13 +237,34 @@ describe('local Agent vertical slice', () => {
     }
   }, 100000)
 
-  it('exposes named skill installation and node-library queries over the actual CLI and MCP transports', async () => {
+  it('exposes named skill installation, source-aware catalog and node-library queries over actual CLI and MCP transports', async () => {
     const cliPath = currentCli()
+    const target = createProject('三入口技能目录')
+    active = target.id
+    const catalog = new SkillCatalogStore(
+      getDb(),
+      (id) => active === id && hasSavedProjectSnapshot(id)
+    )
+    publishSkillCatalogAccess((id, page) => catalog.list(id, page))
+    const pi = new PiCapabilityService(getDb(), {
+      isActive: () => true,
+      confirm: async () => true
+    })
+    await pi.dispatch({
+      projectId: target.id,
+      nodeId: 'shape:test',
+      kind: 'chat',
+      action: 'install-skill',
+      entries: [{
+        path: 'SKILL.md',
+        content: '---\nname: Pi-project-skill\nversion: 1\n---\nPRIVATE_PI_CATALOG_BODY'
+      }]
+    })
     server = await startLocalAccessServer({
       dataDirectory: directory,
       appVersion: 'test',
       activeProjectId: () => active
-    })
+    }).catch((error) => rethrowNativeListenFailure(error, directory))
     const sourcePath = join(directory, 'SKILL.md')
     writeFileSync(
       sourcePath,
@@ -227,6 +308,21 @@ describe('local Agent vertical slice', () => {
     const cli = await runCli(['skill', 'install'], inputFile)
     expect(cli.code, 'CLI_SKILL_INSTALL:' + cli.detail).toBe(0)
     expect(JSON.parse(cli.output).data).toMatchObject({ name: 'CLI命名技能', version: 'v1' })
+    const catalogInput = join(directory, 'skill-catalog.json')
+    writeFileSync(catalogInput, JSON.stringify({ input: { projectId: target.id } }))
+    const catalogCli = await runCli(['skill', 'catalog'], catalogInput)
+    expect(catalogCli.code, 'CLI_SKILL_CATALOG:' + catalogCli.detail).toBe(0)
+    const cliCatalog = JSON.parse(catalogCli.output).data
+    expect(cliCatalog).toMatchObject({
+      total: 2,
+      errors: [],
+      skills: [
+        { pin: { source: 'flow' }, name: 'CLI命名技能', availability: 'ready' },
+        { pin: { source: 'pi' }, name: 'Pi-project-skill', availability: 'disabled' }
+      ]
+    })
+    expect(cliCatalog).toEqual(catalog.list(target.id))
+    expect(catalogCli.output).not.toMatch(/private-transport-instructions|PRIVATE_PI_CATALOG_BODY/)
     const client = new Client({ name: 'skill-acceptance', version: '1' }, { capabilities: {} })
     const transport = new StdioClientTransport({
       command: process.execPath,
@@ -265,6 +361,20 @@ describe('local Agent vertical slice', () => {
       expect(list.isError).toBe(false)
       expect(JSON.stringify(list)).toContain('CLI命名技能')
       expect(JSON.stringify(list)).not.toContain('private-transport-instructions')
+      const mcpCatalog = await client.callTool({
+        name: 'skill_catalog',
+        arguments: { input: { projectId: target.id } }
+      })
+      expect(mcpCatalog.isError).toBe(false)
+      expect(mcpCatalog.structuredContent).toMatchObject({ data: cliCatalog })
+      const denied = await client.callTool({
+        name: 'skill_catalog',
+        arguments: { input: { projectId: 'different-project' } }
+      })
+      expect(denied.isError).toBe(true)
+      expect(denied.structuredContent).toMatchObject({
+        error: { code: 'SKILL_CATALOG_PROJECT_INACTIVE' }
+      })
       const templates = await client.callTool({
         name: 'node_library_list',
         arguments: { input: {} }
@@ -1222,12 +1332,40 @@ describe('local Agent vertical slice', () => {
     ).toBe(true)
   })
 
+  it.each([
+    ['missing', undefined],
+    ['malformed', '{'],
+    ['incomplete', '{"apiVersion":1,"token":"PRIVATE_DESCRIPTOR"}']
+  ] as const)('rejects a mutation before transport with a %s descriptor', async (_, raw) => {
+    const access = join(directory, 'agent-access')
+    const descriptor = join(access, 'connection.json')
+    if (raw !== undefined) {
+      mkdirSync(access, { mode: 0o700 })
+      writeFileSync(descriptor, raw, { mode: 0o600 })
+    }
+    const idempotencyKey = key()
+    const result = await callLocalOperation(
+      'project.create',
+      { input: { name: 'PRIVATE_MUTATION' }, idempotencyKey },
+      directory
+    )
+    expect(result).toMatchObject({
+      status: 'failed',
+      idempotencyKey,
+      error: { code: 'APP_NOT_RUNNING', phase: 'connect', retryable: false }
+    })
+    expect(JSON.stringify(result)).not.toMatch(/PRIVATE_DESCRIPTOR|PRIVATE_MUTATION/)
+    if (raw === undefined) expect(existsSync(access)).toBe(false)
+    else expect(readFileSync(descriptor, 'utf8')).toBe(raw)
+    expect(((await call('project.list')).data as any).total).toBe(0)
+  })
+
   it('serves actual local IPC and fails closed when the application is unavailable', async () => {
     server = await startLocalAccessServer({
       dataDirectory: directory,
       appVersion: 'test',
       activeProjectId: () => null
-    })
+    }).catch((error) => rethrowNativeListenFailure(error, directory))
     const response = await callLocalOperation(
       'project.create',
       { input: { name: 'through-transport' }, idempotencyKey: key() },
@@ -1282,7 +1420,7 @@ describe('local Agent vertical slice', () => {
       dataDirectory: directory,
       appVersion: 'test',
       activeProjectId: () => null
-    })
+    }).catch((error) => rethrowNativeListenFailure(error, directory))
     const descriptorPath = join(directory, 'agent-access', 'connection.json')
     if (process.platform === 'win32') checkWindowsDescriptor(descriptorPath)
     else expect(statSync(descriptorPath).mode & 0o777).toBe(0o600)
@@ -1293,7 +1431,7 @@ describe('local Agent vertical slice', () => {
       dataDirectory: directory,
       appVersion: 'test',
       activeProjectId: () => null
-    })
+    }).catch((error) => rethrowNativeListenFailure(error, directory))
     const descriptorPath = join(directory, 'agent-access', 'connection.json')
     const descriptor = JSON.parse(readFileSync(descriptorPath, 'utf8'))
     // Exercise both the length check and a different token of the correct length.

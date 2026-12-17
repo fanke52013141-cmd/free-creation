@@ -40,10 +40,15 @@ import { NodeIdentity, NodePrimaryButton } from '../../canvas/NodePresentation'
 import { useNodePanelStore } from '../../stores/nodePanel'
 import { markUndoPoint } from '../../canvas/history'
 import { AppSelect } from '../../components/AppSelect'
+import { FlowPiSkillAuthorization } from '../../capabilities/FlowPiSkillAuthorization'
+import { FlowExpertPiCatalog } from '../../capabilities/FlowExpertPiCatalog'
 import { NumberStepper } from '../../components/NumberStepper'
 import { FlowNodeSelect, FlowNodeTargets, FlowTransitions } from './agentFlowEditors'
 import { canvasFlowDeclarations } from '../../canvas/agent-flow-declarations'
+import { declaredFlowPiIssues, flowPiTargetIssue } from '../../canvas/flow-pi-readiness'
 import { resolveFlowDeclaration } from '@shared/agent-flow/declarations'
+import { FROZEN_AGENT_CONFIGURATION } from '../../canvas/agent-workbench-view'
+import { storedAgentConfigFrozen, useFlowConfigLock } from '../../canvas/use-flow-config-lock'
 import { beginFlowConfigEdit } from './agentFlowDiagnostics'
 import './agentFlow.css'
 
@@ -84,6 +89,9 @@ function savedReworkLimitExceedsMaximum(raw: string): boolean {
 function AgentFlowBody({ shape }: NodeBodyProps): React.JSX.Element {
   const editor = useEditor()
   const [selectedEvent, setSelectedEvent] = useState('')
+  const [hostConfigFrozen, setHostConfigFrozen] = useState(false)
+  const configFrozen = hostConfigFrozen || storedAgentConfigFrozen(shape.meta?.agentTask) ||
+    ['pending', 'queued', 'running'].includes(shape.props.exec)
   const config = configOf(shape)
   const agent = shape.props.nodeType === 'agent'
   const review = shape.props.nodeType === 'ai-review'
@@ -92,11 +100,13 @@ function AgentFlowBody({ shape }: NodeBodyProps): React.JSX.Element {
     'agent-flow-declaration-issue',
     () => {
       const graph = canvasFlowDeclarations(editor)
-      return resolveFlowDeclaration(
+      const declaredIssue = resolveFlowDeclaration(
         { id: shape.id, type: shape.props.nodeType, config: shape.props.config, outputPortIds: [] },
         graph.nodes,
         graph.edges
       ).issues[0]
+      const capability = agent ? declaredFlowPiIssues(editor, shape.id)[0] : undefined
+      return declaredIssue ?? (capability ? `${capability.nodeTitle}：${capability.message}` : undefined)
     },
     [editor, shape]
   )
@@ -261,14 +271,15 @@ function AgentFlowBody({ shape }: NodeBodyProps): React.JSX.Element {
             aria-label={review ? '审核标准' : '任务目标'}
             value={shape.props.text}
             maxLength={16384}
+            readOnly={configFrozen}
             placeholder={review ? '写明通过条件和需要检查的内容' : '描述任务目标与交付资产'}
-            onChange={(event) =>
-              editor.updateShape({
+            onChange={(event) => {
+              if (!configFrozen) editor.updateShape({
                 id: shape.id,
                 type: 'node-card',
                 props: { text: event.target.value }
               })
-            }
+            }}
           />
         </label>
       )}
@@ -276,7 +287,7 @@ function AgentFlowBody({ shape }: NodeBodyProps): React.JSX.Element {
         config.role === 'builder' ? (
           <FlowBuilderControls shape={shape} />
         ) : (
-          <AgentTaskControls shape={shape} />
+          <AgentTaskControls shape={shape} onConfigLock={setHostConfigFrozen} />
         )
       ) : review ? (
         <ReviewTaskControls shape={shape} />
@@ -326,6 +337,7 @@ function invalidFlowDraft(type: FlowType, draft: Record<string, unknown>): strin
 
 function AgentFlowSettings({ shape, editor, projectId }: NodeSettingsProps): React.JSX.Element {
   const type = shape.props.nodeType as FlowType
+  const configLock = useFlowConfigLock(editor, projectId, shape.id, type)
   const [saved, setSaved] = useState(shape.props.config)
   const [draft, setDraft] = useState<Record<string, unknown>>(() => configOf(shape))
   const [error, setError] = useState('')
@@ -362,11 +374,26 @@ function AgentFlowSettings({ shape, editor, projectId }: NodeSettingsProps): Rea
     }
   }, [projectId, shape.id, type])
   const graph = useValue('agent-flow-targets', () => canvasFlowDeclarations(editor), [editor])
+  const fixedPiScopes = type === 'agent' ? graph.shapes.flatMap((owner) => {
+    if (owner.id === shape.id || owner.props.nodeType !== 'agent') return []
+    try {
+      const parsed = AgentNodeConfigSchema.safeParse(JSON.parse(owner.props.config))
+      if (!parsed.success || parsed.data.role !== 'coordinator' ||
+          parsed.data.graph?.inputProtocol !== 'scoped-v2' ||
+          !parsed.data.allowedNodeIds.includes(shape.id)) return []
+      const stage = parsed.data.graph.nodes.find((item) => item.nodeId === shape.id)
+      return stage?.kind === 'agent' && stage.professional && stage.piSkillMethod
+        ? [{ scope: { projectId, coordinatorNodeId: owner.id, nodeId: shape.id }, methodKey: JSON.stringify(stage.piSkillMethod) }]
+        : []
+    } catch { return [] }
+  }) : []
   const options = graph.shapes
     .filter((node) => node.id !== shape.id)
     .map((node) => ({
       id: node.id,
-      label: `${node.props.title || '未命名'} · ${getNodeType(node.props.nodeType)?.label ?? '节点'}`
+      label: `${node.props.title || '未命名'} · ${getNodeType(node.props.nodeType)?.label ?? '节点'}`,
+      nodeType: node.props.nodeType,
+      config: node.props.config
     }))
   const list = (key: string): string[] =>
     Array.isArray(draft[key]) ? (draft[key] as string[]) : []
@@ -380,7 +407,12 @@ function AgentFlowSettings({ shape, editor, projectId }: NodeSettingsProps): Rea
     <FlowNodeTargets
       label={label}
       values={list(key)}
-      options={options}
+      options={key === 'allowedNodeIds' && draft.role !== 'builder'
+        ? options.map((option) => ({
+            ...option,
+            flowIssue: flowPiTargetIssue(option.nodeType, option.config)
+          }))
+        : options}
       onChange={(value) => update(key, value)}
     />
   )
@@ -397,6 +429,7 @@ function AgentFlowSettings({ shape, editor, projectId }: NodeSettingsProps): Rea
   const [editVersion, setEditVersion] = useState(0)
   const pendingEditRef = useRef(false)
   const attemptSave = (showErrors: boolean): boolean => {
+    if (configLock.locked) return false
     // 已保存配置无效且未确认修复：自动保存不得把修复前内容写回节点。
     if (!savedConfigIsValidRef.current && !repairConfirmedRef.current) {
       if (showErrors) setError('已保存的配置无效。请先恢复默认配置，再保存修复结果。')
@@ -475,6 +508,7 @@ function AgentFlowSettings({ shape, editor, projectId }: NodeSettingsProps): Rea
     }
   }
   const update = (key: string, value: unknown): void => {
+    if (configLock.locked) return
     const next = { ...draft, [key]: value }
     if (key === 'maxParallelTasks' && draft.executionMode === 'graph' && typeof value === 'number') {
       // One edit must save both the runtime limit and the reusable graph declaration.
@@ -1038,6 +1072,11 @@ function AgentFlowSettings({ shape, editor, projectId }: NodeSettingsProps): Rea
   }
   return (
     <section className="node-settings agent-flow-settings">
+      {configLock.locked && <p className="contract-settings-hint" role="status" data-agent-config-frozen>
+        {configLock.reason === 'checking' ? '正在核对当前任务是否可编辑。' : configLock.reason === 'unavailable'
+          ? '当前无法确认可编辑性，暂不改动配置。' : FROZEN_AGENT_CONFIGURATION}
+      </p>}
+      <fieldset className="agent-flow-config-fields" disabled={configLock.locked} aria-label="任务配置">
       {!savedConfigIsValid && !repairConfirmed && (
         <div className="contract-settings-hint" role="alert">
           <p>已保存的节点配置无效，当前无法运行。恢复默认配置后可检查并保存修复结果。</p>
@@ -1194,6 +1233,9 @@ function AgentFlowSettings({ shape, editor, projectId }: NodeSettingsProps): Rea
               )}
               <fieldset className="agent-flow-targets">
                 <legend>选择 Skills</legend>
+                {draft.role === 'specialist' && (
+                  <p className="contract-settings-hint">这里仅选择 Flow 来源的固定版本，不继承 Pi 项目授权。</p>
+                )}
                 {catalog.skills.map((skill) => (
                   <label className="agent-flow-target-option" key={`${skill.id}@${skill.version}`}>
                     <input
@@ -1221,7 +1263,7 @@ function AgentFlowSettings({ shape, editor, projectId }: NodeSettingsProps): Rea
                       }
                     />
                     <span>
-                      {skill.name} · v{skill.version}
+                      {skill.name} · v{skill.version} · Flow 技能
                     </span>
                   </label>
                 ))}
@@ -1272,6 +1314,7 @@ function AgentFlowSettings({ shape, editor, projectId }: NodeSettingsProps): Rea
               </label>
             </>
           )}
+          {draft.role === 'specialist' && <FlowExpertPiCatalog projectId={projectId} />}
           {bindingField('Skills 及版本', 'skills')}
           {bindingField('工具及版本', 'tools')}
           {draft.role === 'coordinator' && (
@@ -1552,6 +1595,10 @@ function AgentFlowSettings({ shape, editor, projectId }: NodeSettingsProps): Rea
       <button type="button" className="website-settings-save" onClick={save}>
         保存配置
       </button>
+      </fieldset>
+      {fixedPiScopes.map(({ scope, methodKey }) => (
+        <FlowPiSkillAuthorization key={JSON.stringify([scope, methodKey])} scope={scope} methodKey={methodKey} frozen={configLock.locked} />
+      ))}
     </section>
   )
 }

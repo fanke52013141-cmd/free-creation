@@ -452,7 +452,7 @@ export class FlowCoordinatorHost {
     const reviewIds = config.allowedNodeIds.filter(
       (id) => shape(file, id).props.nodeType === 'ai-review'
     )
-    if (graphMode) this.professional.admit(config.graph!)
+    if (graphMode) this.professional.admit(config.graph!, file, input.nodeId)
     const scoped = config.graph?.inputProtocol === 'scoped-v2'
     const privateTools = new Set(scoped ? config.graph!.nodes.filter((node) => node.toolOf)
       .map((node) => node.nodeId) : [])
@@ -944,8 +944,12 @@ export class FlowCoordinatorHost {
           )
             throw new AgentRuntimeError('FLOW_HANDOFF_INPUT_REJECTED', 'handoff')
           this.bindAssignmentHumanGate(run, candidate)
-          if (definitionStage?.professional)
-            child.executionEnvelope = this.professional.prepare(definitionStage, candidate)
+          if (definitionStage?.professional) {
+            if (definitionStage.piSkillMethod && !child.piSkillTaskPin)
+              throw new AgentRuntimeError('FLOW_PI_SKILL_SCOPE_CHANGED', 'assignment-recovery')
+            candidate.piSkillTaskPin = child.piSkillTaskPin
+            child.executionEnvelope = this.professional.prepare(definitionStage, candidate, run.nodeId)
+          }
           const snapshot = this.specialists.prepareAssignment(
             {
               ...input,
@@ -1118,7 +1122,7 @@ export class FlowCoordinatorHost {
       this.bindAssignmentHumanGate(run, candidate)
       const stage = run.config.graph?.nodes.find(({ nodeId }) => nodeId === assignment.nodeId)
       if (stage?.professional) {
-        const envelope = this.professional.prepare(stage, candidate)
+        const envelope = this.professional.prepare(stage, candidate, run.nodeId)
         if (envelope) (envelopes ??= new Map()).set(stage.nodeId, envelope)
       }
     }
@@ -1166,6 +1170,9 @@ export class FlowCoordinatorHost {
           : {}),
         ...(envelopes?.get(assignment.nodeId)
           ? { executionEnvelope: envelopes.get(assignment.nodeId) }
+          : {}),
+        ...(candidates.get(assignment.nodeId)?.piSkillTaskPin
+          ? { piSkillTaskPin: candidates.get(assignment.nodeId)!.piSkillTaskPin }
           : {}),
         ...(childRoutedInputEdgeIds ? { routedInputEdgeIds: childRoutedInputEdgeIds } : {})
       }

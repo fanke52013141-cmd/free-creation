@@ -2,11 +2,13 @@
   "extends": "@electron-toolkit/tsconfig/tsconfig.node.json",
   "include": [
     "electron.vite.config.*",
+    "scripts/commercial-integrity.ts",
     "src/main/**/*",
     "src/local-agent/**/*",
     "src/preload/**/*",
     "src/shared/**/*",
-    "test/harness/agent-flow/**/*"
+    "test/harness/agent-flow/**/*",
+    "test/harness/commercial-license/**/*"
   ],
   "compilerOptions": {
     "composite": true,

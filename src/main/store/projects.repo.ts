@@ -713,6 +713,11 @@ export function getProject(id: string): ProjectMeta | null {
   return row ? rowToMeta(row) : null
 }
 
+/** Read-only presence and identity check: unlike openProject, never reconcile the index. */
+export function hasSavedProjectSnapshot(id: string): boolean {
+  return getProject(id)?.id === id && readProjectSnapshot(id)?.file.meta.id === id
+}
+
 export function openProject(id: string): ProjectFile | null {
   const meta = getProject(id)
   if (!meta) return null

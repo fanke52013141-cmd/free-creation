@@ -4,14 +4,15 @@
  * 覆盖：激活（按天/永久）、到期锁定、跨设备拒绝、序号回退、撤销策略、
  * 失败激活保留旧授权、守卫断言、时钟回拨、挑战绑定、证书覆盖检查。
  */
-import { describe, expect, it, beforeEach, afterEach } from 'vitest'
-import { mkdtempSync, mkdirSync, copyFileSync, rmSync, existsSync } from 'node:fs'
+import { describe, expect, it, beforeEach, afterEach, vi } from 'vitest'
+import { mkdtempSync, mkdirSync, copyFileSync, rmSync, existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createHash } from 'node:crypto'
 import { Buffer } from 'node:buffer'
 import {
   decodeBase64Url,
+  deviceRequestV2SigningInput,
   encodeBase64Url,
   generateIssuerKey,
   generateRootKey,
@@ -19,14 +20,43 @@ import {
   issueIssuerCert,
   issueLicense,
   issueRevocationPolicy,
+  rsaPssSha256Salt32Verify,
   verifyWithPurpose,
   type DeviceRequest,
+  type DeviceRequestV2Payload,
   type IssuerCertPayload,
   type TrustedRoot
 } from '@free-creation/license-protocol'
 import { SoftwareDeviceAdapter, createInMemorySoftwareAdapter } from '../src/main/security/license/device/software'
 import { LicenseService } from '../src/main/security/license/service'
+import type { DeviceKeyAdapter } from '../src/main/security/license/device/adapter'
 import { LicenseError } from '../src/main/security/license/errors'
+
+const io = vi.hoisted(() => ({ failRenameTo: null as string | null }))
+vi.mock('node:fs/promises', async (original) => {
+  const fs = await original<typeof import('node:fs/promises')>()
+  return {
+    ...fs,
+    rename: async (...args: Parameters<typeof fs.rename>) => {
+      if (io.failRenameTo === args[1]) throw new Error('synthetic atomic activation write error')
+      return fs.rename(...args)
+    }
+  }
+})
+
+// Unit-test facade over ephemeral RSA keys. This is not evidence of real TPM hardware.
+function syntheticPcp(device: SoftwareDeviceAdapter): DeviceKeyAdapter {
+  return {
+    keySource: 'tpm-pcp',
+    probe: () => device.probe(),
+    createDeviceKeys: () => device.createDeviceKeys(),
+    readPublicKeys: async () => ({ ...await device.readPublicKeys(), keySource: 'tpm-pcp' }),
+    attestChallenge: (input) => device.attestChallenge(input),
+    sign: (payload) => device.sign(payload),
+    unwrap: (wrapped) => device.unwrap(wrapped),
+    destroyDeviceKeys: async () => { throw new Error('not a commercial activation action') }
+  }
+}
 
 interface SimulatedAuthority {
   root: TrustedRoot
@@ -121,6 +151,7 @@ describe('LicenseService 全流程', () => {
   })
 
   afterEach(() => {
+    io.failRenameTo = null
     rmSync(rootDir, { recursive: true, force: true })
   })
 
@@ -143,6 +174,138 @@ describe('LicenseService 全流程', () => {
     const snapshot = await service.evaluateOnBoot('test')
     expect(snapshot.state).toBe('unlicensed')
     expect(() => service.assertActive('model.secret.read')).toThrowError(LicenseError)
+  })
+
+  it('付费版只允许 app.run；失败导入保留用户授权，历史路径能力不变', async () => {
+    // 测试台账和签名均为本进程夹具；真商用设备路径禁止软件适配器。
+    const device = createInMemorySoftwareAdapter()
+    const storageDir = join(rootDir, 'commercial-security')
+    const commercialAdapter = syntheticPcp(device)
+    const launch = () => new LicenseService({
+      root: authority.root,
+      adapter: commercialAdapter,
+      storageDir,
+      commercialRecipientOnly: true,
+      now: () => nowSec
+    })
+    const service = launch()
+    // Test-only seller produces the existing v1 license on the legacy fixture path.
+    // The commercial request itself is now v2 and must not enter the legacy seller.
+    const legacy = makeService(device)
+    const allowed = await simulateIssuance({ authority, service: legacy, term: 'permanent', nowSec })
+    expect((await service.importLicense(allowed.licenseText)).capabilities).toEqual(['app.run'])
+
+    const privileged = await simulateIssuance({
+      authority, service: legacy, term: 'permanent', role: 'key-issuer', nowSec
+    })
+    await expect(service.importLicense(privileged.licenseText)).rejects.toMatchObject({
+      code: 'LICENSE_CAPABILITY_FORBIDDEN'
+    })
+    expect((await launch().evaluateOnBoot('test')).licenseId).toBe(allowed.licenseId)
+
+    expect((await legacy.importLicense(privileged.licenseText)).capabilities).toEqual([
+      'app.run', 'credentials.export'
+    ])
+  })
+
+  it('付费申请是完整的签名 v2，签坏后不输出 v1 也不覆盖已有有效申请', async () => {
+    const storageDir = join(rootDir, 'commercial-request')
+    const device = createInMemorySoftwareAdapter()
+    const adapter = syntheticPcp(device)
+    const make = (adapter: DeviceKeyAdapter) => new LicenseService({
+      root: authority.root, adapter, storageDir, commercialRecipientOnly: true, now: () => nowSec
+    })
+    const normal = make(adapter)
+    const first = await normal.createDeviceRequest()
+    const second = await normal.createDeviceRequest()
+    const parse = (text: string) => JSON.parse(text) as DeviceRequestV2Payload & {
+      proof: { algorithm: string; signature: string }
+    }
+    const { proof, ...payload } = parse(second.requestText)
+    expect(payload).toMatchObject({ v: 2, requestId: second.requestId, createdAt: nowSec })
+    expect(Object.keys(payload.device).sort()).toEqual(['deviceSummary', 'signPublicKey', 'wrapPublicKey'])
+    expect(proof.algorithm).toBe('rsa-pss-sha256-salt32')
+    expect(decodeBase64Url(payload.nonce)).toHaveLength(32)
+    expect(payload.nonce).not.toBe(parse(first.requestText).nonce)
+    expect(payload.requestId).not.toBe(first.requestId)
+    expect(rsaPssSha256Salt32Verify({
+      sig: proof.signature,
+      signPublicKey: payload.device.signPublicKey,
+      message: deviceRequestV2SigningInput(payload)
+    })).toBe(true)
+    const file = join(storageDir, 'commercial-license.json')
+    const before = readFileSync(file)
+    expect(JSON.parse(before.toString('utf8')).pending.requestText).toBe(second.requestText)
+    await expect(make({
+      ...adapter, sign: async () => 'A'.repeat(342)
+    }).createDeviceRequest()).rejects.toMatchObject({ code: 'DEVICE_SIGN_FAILED' })
+    await expect(make(device).createDeviceRequest()).rejects.toMatchObject({ code: 'DEVICE_UNSUPPORTED' })
+    expect(readFileSync(file)).toEqual(before)
+  })
+
+  it('商业导入只执行一次预写活性验证；原子替换失败同时保留授权、状态与申请', async () => {
+    const device = createInMemorySoftwareAdapter()
+    const legacy = makeService(device)
+    const first = await simulateIssuance({ authority, service: legacy, term: 'permanent', nowSec })
+    const second = await simulateIssuance({ authority, service: legacy, term: 'permanent', nowSec })
+    const adapter = syntheticPcp(device)
+    const challenges: string[] = []
+    const storageDir = join(rootDir, 'commercial-atomic')
+    const service = new LicenseService({
+      root: authority.root,
+      adapter: {
+        ...adapter,
+        attestChallenge(input) {
+          challenges.push(input.nonceBase64Url)
+          return adapter.attestChallenge(input)
+        }
+      },
+      storageDir,
+      commercialRecipientOnly: true,
+      now: () => nowSec
+    })
+    expect((await service.importLicense(first.licenseText)).licenseId).toBe(first.licenseId)
+    expect(challenges).toHaveLength(1)
+
+    const path = join(storageDir, 'commercial-license.json')
+    await service.createDeviceRequest()
+    const original = readFileSync(path)
+    io.failRenameTo = path
+    await expect(service.importLicense(second.licenseText)).rejects.toMatchObject({
+      code: 'ACTIVATION_STORE_FAILED'
+    })
+    expect(challenges).toHaveLength(2)
+    expect(service.snapshot.licenseId).toBe(first.licenseId)
+    expect(readFileSync(path)).toEqual(original)
+
+    io.failRenameTo = null
+    expect((await service.importLicense(second.licenseText)).licenseId).toBe(second.licenseId)
+    expect(challenges).toHaveLength(3)
+    expect(new Set(challenges).size).toBe(3)
+    const committed = JSON.parse(readFileSync(path, 'utf8'))
+    expect(committed.pending).toBeNull()
+    expect(committed.state.maxSequenceSeen).toBe(2)
+    expect(existsSync(join(storageDir, 'license-current.json'))).toBe(false)
+  })
+
+  it('商业锁定显式诊断旧 split-file，既不导入也不删除测试记录', async () => {
+    const storageDir = join(rootDir, 'commercial-split-fixture')
+    mkdirSync(storageDir)
+    const old = join(storageDir, 'license-current.json')
+    writeFileSync(old, 'unmigrated test artifact', { mode: 0o600 })
+    const service = new LicenseService({
+      root: authority.root,
+      adapter: syntheticPcp(createInMemorySoftwareAdapter()),
+      storageDir, commercialRecipientOnly: true, now: () => nowSec
+    })
+    expect(await service.evaluateOnBoot()).toMatchObject({
+      state: 'locked', reasonCode: 'LICENSE_COMMERCIAL_STORAGE_FORMAT_UNSUPPORTED'
+    })
+    await expect(service.createDeviceRequest()).rejects.toMatchObject({
+      code: 'LICENSE_COMMERCIAL_STORAGE_FORMAT_UNSUPPORTED'
+    })
+    expect(readFileSync(old, 'utf8')).toBe('unmigrated test artifact')
+    expect(existsSync(join(storageDir, 'commercial-license.json'))).toBe(false)
   })
 
   it('按天授权：申请→挑战→证明→发证→激活→重启复验', async () => {

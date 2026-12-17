@@ -3,6 +3,7 @@ import { AppSelect } from '../../components/AppSelect'
 export interface FlowTargetOption {
   id: string
   label: string
+  flowIssue?: string
 }
 
 export function FlowNodeSelect({
@@ -54,7 +55,7 @@ export function FlowNodeTargets({
   options: FlowTargetOption[]
   onChange: (values: string[]) => void
 }): React.JSX.Element {
-  const all = [
+  const all: FlowTargetOption[] = [
     ...options,
     ...values
       .filter((id) => !options.some((option) => option.id === id))
@@ -69,6 +70,7 @@ export function FlowNodeTargets({
           <input
             type="checkbox"
             checked={values.includes(option.id)}
+            disabled={Boolean(option.flowIssue) && !values.includes(option.id)}
             onChange={(event) =>
               onChange(
                 event.target.checked
@@ -77,7 +79,14 @@ export function FlowNodeTargets({
               )
             }
           />
-          {option.label}
+          <span>
+            {option.label}
+            {option.flowIssue && (
+              <small className="contract-settings-hint">
+                {' · '}{option.flowIssue}{values.includes(option.id) ? '（可取消此关联）' : ''}
+              </small>
+            )}
+          </span>
         </label>
       ))}
     </fieldset>

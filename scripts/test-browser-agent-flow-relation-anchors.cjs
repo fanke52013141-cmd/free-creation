@@ -77,32 +77,41 @@ const path = require('node:path')
             h: end.y - start.y + header
           }
         }
-        const sample = (path) => {
-          const values = (path.match(/-?\d+(?:\.\d+)?/g) || []).map(Number)
+        // Paths now live in an untranslated zoom plane. Sample what is actually
+        // rendered, not the private path-local coordinates after a camera pan.
+        const localPoint = (element, x, y) => {
+          const point = new DOMPoint(x, y).matrixTransform(element.getScreenCTM())
+          return { x: point.x - offset.left, y: point.y - offset.top }
+        }
+        const sample = (element) => {
+          const values = (element.getAttribute('d').match(/-?\d+(?:\.\d+)?/g) || []).map(Number)
           const [x0, y0, x1, y1, x2, y2, x3, y3] = values
           const points = []
           for (let index = 0; index <= 40; index += 1) {
             const t = index / 40
             const mt = 1 - t
-            points.push({
-              x: mt ** 3 * x0 + 3 * mt ** 2 * t * x1 + 3 * mt * t ** 2 * x2 + t ** 3 * x3,
-              y: mt ** 3 * y0 + 3 * mt ** 2 * t * y1 + 3 * mt * t ** 2 * y2 + t ** 3 * y3
-            })
+            points.push(localPoint(
+              element,
+              mt ** 3 * x0 + 3 * mt ** 2 * t * x1 + 3 * mt * t ** 2 * x2 + t ** 3 * x3,
+              mt ** 3 * y0 + 3 * mt ** 2 * t * y1 + 3 * mt * t ** 2 * y2 + t ** 3 * y3
+            ))
           }
           return points
         }
         const lines = [...document.querySelectorAll('.agent-flow-control-path')].map((element) => {
           const target = element.getAttribute('data-control-target')
+          const arrow = localPoint(element, Number(element.dataset.arrowX), Number(element.dataset.arrowY))
           return {
             target,
             owner: element.getAttribute('data-control-owner'),
             kind: element.getAttribute('data-control-kind'),
             sourceSide: element.getAttribute('data-anchor-source'),
             targetSide: element.getAttribute('data-anchor-target'),
-            arrowX: Number(element.getAttribute('data-arrow-x')),
-            arrowY: Number(element.getAttribute('data-arrow-y')),
+            arrowX: arrow.x,
+            arrowY: arrow.y,
             d: element.getAttribute('d'),
-            points: sample(element.getAttribute('d')),
+            transformX: element.getScreenCTM().e,
+            points: sample(element),
             targetRect: nodeRect(target)
           }
         })
@@ -177,6 +186,35 @@ const path = require('node:path')
 
     await page.evaluate(async () => {
       const editor = (await import('/src/stores/editor.ts')).useEditorStore.getState().editor
+      editor.setCamera({ x: 147, y: -69, z: .72 }, { immediate: true })
+    })
+    await page.waitForFunction((before) =>
+      document.querySelector('.agent-flow-control-path[data-control-target="shape:rel-h"]')
+        ?.getScreenCTM().e !== before, horizontal.transformX)
+    const panned = await read()
+    const near = (a, b) => Math.abs(a - b) < 0.1
+    for (const line of panned.lines) {
+      const original = byTarget(first, line.target)
+      assert.equal(line.d, original.d, 'pure pan must not rebuild path-local geometry')
+      assert.equal(onEdge(line), true)
+      assert.ok(near(line.arrowX - original.arrowX, 147 * .72))
+      assert.ok(near(line.arrowY - original.arrowY, -29 * .72))
+    }
+    assert.ok(panned.labels.every((label, index) =>
+      near(label.x - first.labels[index].x, 147 * .72) &&
+      near(label.y - first.labels[index].y, -29 * .72) &&
+      near(label.w, first.labels[index].w) &&
+      near(label.h, first.labels[index].h)
+    ))
+    const maskProjection = await page.evaluate(() => {
+      const layer = document.querySelector('.agent-flow-relation-layer')
+      return layer.querySelector('mask g').getAttribute('transform') ===
+        layer.querySelector('[data-relation-plane="curves"]').getAttribute('transform')
+    })
+    assert.equal(maskProjection, true, 'mask and paths must share the same camera projection')
+
+    await page.evaluate(async () => {
+      const editor = (await import('/src/stores/editor.ts')).useEditorStore.getState().editor
       editor.updateShape({ id: 'shape:rel-h', type: 'node-card', x: 820 })
     })
     await page.waitForFunction((before) => {
@@ -218,6 +256,7 @@ const path = require('node:path')
             overlapOnEdge: true,
             obstacleAvoided: true,
             labelsAvoidCards: true,
+            panReusesGeometryAndMovesMaskAndLabels: true,
             moveKeepsAnchors: true,
             zoomKeepsAnchors: true,
             arrowsOnTargetEdge: true

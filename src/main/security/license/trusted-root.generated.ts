@@ -1,9 +1,8 @@
 /**
- * 发行包固定的受信根公钥（方案 §3.3：文件中自带的任意根证书不能取得信任）。
+ * 历史构建使用的开发/测试根公钥（方案 §3.3）。此处只存开发根，不改成客户生产根。
  *
- * ⚠ 本文件由发证流程生成：当前固定的是【开发/测试根】。
- * 切换生产根时：用 cs-issuer 在离线环境生成生产根，替换本文件的 kid 与
- * publicKey，并同步更新 environment 标注。生产根私钥绝不进入任何仓库或构建机。
+ * 商业离线构建使用外部公钥和受审发布指纹，由构建配置注入独立常量；
+ * 此文件中的开发公钥在商业编译时丢弃，只保留拒绝该根所需的公开指纹。
  *
  * 根指纹（人工核对用）：
  *   kid: sha256-f3f96c67e1feba4ad7cbcc716baae11cd7bbecb2945a9fcfb1602e8026aefbb8
@@ -15,7 +14,15 @@ import type { TrustedRoot } from '@free-creation/license-protocol'
 
 export const TRUSTED_ROOT_ENVIRONMENT = 'development' as const
 
+declare const __CANVAS_COMMERCIAL_OFFLINE__: boolean
+
+export const LEGACY_DEVELOPMENT_ROOT_KID =
+  'sha256-f3f96c67e1feba4ad7cbcc716baae11cd7bbecb2945a9fcfb1602e8026aefbb8'
+
 export const TRUSTED_ROOT: TrustedRoot = {
-  kid: 'sha256-f3f96c67e1feba4ad7cbcc716baae11cd7bbecb2945a9fcfb1602e8026aefbb8',
-  publicKey: 'MCowBQYDK2VwAyEAIxKi5Qt62YvygquKT4qW4J1MI9NGd1uvhblkIN_o-_8'
+  kid: LEGACY_DEVELOPMENT_ROOT_KID,
+  publicKey:
+    typeof __CANVAS_COMMERCIAL_OFFLINE__ === 'boolean' && __CANVAS_COMMERCIAL_OFFLINE__
+      ? ''
+      : 'MCowBQYDK2VwAyEAIxKi5Qt62YvygquKT4qW4J1MI9NGd1uvhblkIN_o-_8'
 }

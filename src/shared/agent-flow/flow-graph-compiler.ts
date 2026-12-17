@@ -22,6 +22,7 @@ import {
 } from './capability-catalog'
 import { layoutGraph } from '../flow-layout'
 import { resolveNodeParams } from './node-params'
+import { FLOW_MCP_TOOL_REF, FlowMcpCarrierConfigSchema, isReservedFlowMcpNode } from './flow-mcp-tool'
 
 // 保留现有编译器导出路径；实现与 validate 共用，避免碰撞判定漂移。
 export { canvasNodeId }
@@ -133,6 +134,14 @@ function compileNode(
     return { ...base, type: 'ai-review', text: node.review!.criteria, config: JSON.stringify(config), contractVersion: 1 }
   }
   if (node.kind === 'capability') {
+    if (isReservedFlowMcpNode(node)) {
+      // No public node registry or executor in this batch. The preview carries
+      // only the remapped owner and exact declaration pins.
+      const config = FlowMcpCarrierConfigSchema.parse({
+        schemaVersion: 1, ownerNodeId: node.toolOf, tool: node.flowMcpTool
+      })
+      return { ...base, type: FLOW_MCP_TOOL_REF.id, config: JSON.stringify(config), contractVersion: 1 }
+    }
     // BL-10：能力载体来自目录（节点注册表 + 已发布节点流），编译器不认识任何能力 ID。
     const descriptor = findCapability(catalog, flowNodeCapabilityRef(node))
     if (!descriptor?.carrier)
@@ -159,6 +168,7 @@ function compileNode(
       throw new FlowGraphCompileError([
         {
           code: resolved.code,
+          ...(resolved.reasonCode ? { reasonCode: resolved.reasonCode } : {}),
           nodeId: node.nodeId,
           message: `Capability ${descriptor.capabilityRef.id}@${descriptor.capabilityRef.version} params rejected: ${resolved.message}`
         }

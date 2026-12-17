@@ -14,7 +14,7 @@ import {
   outputFieldPortId,
   parseCodeConfigs
 } from '../engine/executors/code'
-import { parseAiProcess } from '../engine/executors/aiProcess'
+import { aiProcessPolicy, parseAiProcess } from '../engine/ai-process-policy'
 import { HumanTaskNodeConfigSchema } from './node-contracts'
 
 /** Structural ceiling; the selected provider's lower reference limits also apply. */
@@ -32,7 +32,10 @@ export function videoFlowAssetValid(portId: string, value: FlowAssetValue): bool
 }
 
 /** Video adapter: fixed prompt bundles/frames and ordered media references. */
-export function flowTargetContract(node: CanvasNode): {
+export function flowTargetContract(
+  node: CanvasNode,
+  purpose: 'admission' | 'settlement' = 'admission'
+): {
   inputs: string[]
   output: string
   outputs?: Array<{ id: string; required: boolean }>
@@ -46,8 +49,12 @@ export function flowTargetContract(node: CanvasNode): {
   // AF-01：AI 处理目标——输出端口由保存配置的 mode 稳定派生（text/markdown/json），
   // 投影、适配器、资产登记与外部读取同源；不再限 text 模式。
   if (node.type === 'ai-process' && node.contractVersion === 1) {
-    if (!aiProcessFlowConfigValid(node.params.config)) return null
-    return { inputs: ['in-text', 'in-json'], output: aiProcessFlowOutputPort(node.params.config) }
+    if (purpose === 'settlement') {
+      if (!aiProcessFlowConfigValid(node.params.config)) return null
+      return { inputs: ['in-text', 'in-json'], output: aiProcessFlowOutputPort(node.params.config) }
+    }
+    const policy = aiProcessPolicy(node.params.config, 'flow')
+    return policy.ok ? { inputs: ['in-text', 'in-json'], output: policy.outputPort } : null
   }
   // C4：人工任务目标——执行语义为停等：未提交时回执 skipped，人工提交后再执行消费 pending 转 committed。
   // 输入端口是供人工参考的上下文资产，不自动决定结果。
@@ -85,7 +92,7 @@ export function flowTargetContract(node: CanvasNode): {
   return null
 }
 
-/** AF-01：AI 处理配置可被公共执行器同源解析（parseAiProcess 容错默认 text）。 */
+/** Historical configuration projection only; never use to admit controlled execution. */
 export function aiProcessFlowConfigValid(rawConfig: unknown): boolean {
   try {
     parseAiProcess(typeof rawConfig === 'string' ? rawConfig : JSON.stringify(rawConfig ?? {}))

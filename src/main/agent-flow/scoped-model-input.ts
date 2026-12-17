@@ -203,7 +203,7 @@ export class ScopedAgentRequestError extends AgentRuntimeError {
 interface BudgetState {
   limitBytes: number
   actualBytes?: number
-  denied?: ScopedAgentRequestError
+  denied?: AgentRuntimeError
 }
 
 export interface ScopedAgentFetchTransport {
@@ -256,7 +256,12 @@ export function createScopedAgentFetchTransport(
       )
       throw current.denied
     }
-    return finalFetch(input, init)
+    try {
+      return await finalFetch(input, init)
+    } catch (error) {
+      if (error instanceof AgentRuntimeError) current.denied = error
+      throw error
+    }
   }
   return {
     model: createModel(guarded),

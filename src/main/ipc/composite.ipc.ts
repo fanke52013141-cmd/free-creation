@@ -1,5 +1,5 @@
 import { getDb } from '../store/db'
-import { ipcMain } from 'electron'
+import { ipcMain } from '../security/license/business-ipc'
 import { IPC } from '../../shared/contracts'
 import { flowDeclaredOutputPort } from '../../shared/agent-flow/video-adapter'
 import type { CompositeRunReceiptQuery } from '../../shared/engine/composite-run-contract'
