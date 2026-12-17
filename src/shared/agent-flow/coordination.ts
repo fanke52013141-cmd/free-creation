@@ -81,6 +81,7 @@ export interface CoordinatorPort {
   inspect(input: { projectId: string; nodeId: string }): FlowAgentView | null
   stop(input: { projectId: string; nodeId: string }): FlowAgentView | null
   pause(input: { projectId: string; nodeId: string }): FlowAgentView | null
+  controlDispatch(input: import('./desktop-tasks').FlowDispatchControl): FlowAgentView
   /** AF-02：预览阶段输入编制（只读，固定顺序模式）；旧模式宿主可不实现。 */
   previewStageContext?(
     input: { projectId: string; nodeId: string },
@@ -146,5 +147,5 @@ export interface AgentPublication {
 }
 export type ModelIdentity = { requiresImageInput?: boolean; requiresAudioInput?: boolean } & Pick<
   AgentTaskSnapshot,
-  'config' | 'projectId' | 'agentNodeId' | 'taskId' | 'traceId' | 'spanId'
+  'config' | 'projectId' | 'agentNodeId' | 'taskId' | 'traceId' | 'spanId' | 'piSkillTaskPin'
 >

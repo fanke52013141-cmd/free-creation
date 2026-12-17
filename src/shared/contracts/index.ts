@@ -49,6 +49,8 @@ import type {
 export const IPC = {
   piCapabilities: { manage: 'pi-capabilities:manage' },
   skillLibrary: {
+    catalog: 'skill-library:catalog',
+    flowPiGrant: 'skill-library:flow-pi-grant',
     list: 'skill-library:list',
     install: 'skill-library:install'
   },

@@ -20,7 +20,7 @@ export type VaultScope = 'app.run' | 'credentials.export'
 const SECRET_MEMO_TTL_MS = 5 * 60 * 1000
 
 /** vault 稳定原因码（对外诊断/日志可见，只能新增）。 */
-export type VaultErrorCode = 'VAULT_ORIGIN_MISMATCH' | 'VAULT_DECRYPT_FAILED' | 'VAULT_MISSING'
+export type VaultErrorCode = 'VAULT_ORIGIN_MISMATCH' | 'VAULT_DECRYPT_FAILED' | 'VAULT_MISSING' | 'VAULT_SUSPENDED'
 
 export class VaultError extends Error {
   readonly code: VaultErrorCode
@@ -75,6 +75,8 @@ function aadFor(kind: string, id: string, origin: string, source: string, scope:
 export class SecretVault {
   private memo = new Map<string, MemoEntry>()
   private wrapPublicKeyCache: string | null = null
+  private suspended = false
+  private generation = 0
 
   constructor(
     private readonly deps: {
@@ -89,8 +91,10 @@ export class SecretVault {
   // ------------------------------------------------------------------
 
   async writeSecret(input: VaultWriteInput): Promise<void> {
+    const generation = this.assertAvailable()
     if (!input.plain) throw new VaultError('VAULT_DECRYPT_FAILED', 'vault 不接受空密钥')
     const wrapPublicKey = await this.requireWrapPublicKey()
+    this.assertAvailable(generation)
     const contentKey = randomBytes(32)
     const nonce = randomBytes(12)
     const aad = aadFor(input.kind, input.id, input.origin, input.source, input.scope)
@@ -124,6 +128,7 @@ export class SecretVault {
   }
 
   async deleteSecret(kind: VaultKind, id: string): Promise<void> {
+    this.assertAvailable()
     this.deps.database().prepare('DELETE FROM secret_vault WHERE kind = ? AND id = ?').run(kind, id)
     this.memo.delete(memoKey(kind, id))
   }
@@ -149,6 +154,7 @@ export class SecretVault {
 
   /** 读取明文（无请求上下文；用于凭据哈希、导出预检等）。 */
   async readSecret(kind: VaultKind, id: string): Promise<string | null> {
+    const generation = this.assertAvailable()
     const memoHit = this.memo.get(memoKey(kind, id))
     if (memoHit && memoHit.expiresAt > Date.now()) return memoHit.plain
 
@@ -158,6 +164,7 @@ export class SecretVault {
       .get(kind, id) as VaultRow | undefined
     if (!row) return null
     const plain = await this.decryptRow(row)
+    this.assertAvailable(generation)
     this.setMemo(kind, id, plain)
     return plain
   }
@@ -212,6 +219,25 @@ export class SecretVault {
   // 缓存
   // ------------------------------------------------------------------
 
+  /** Invalidate in-flight native unwrap operations, including replies arriving after reactivation. */
+  suspend(): void {
+    this.suspended = true
+    this.generation++
+    this.clearMemo()
+    this.wrapPublicKeyCache = null
+  }
+
+  resume(): void {
+    this.suspended = false
+  }
+
+  private assertAvailable(generation = this.generation): number {
+    if (this.suspended || generation !== this.generation) {
+      throw new VaultError('VAULT_SUSPENDED', '授权复验期间密钥库不可用')
+    }
+    return generation
+  }
+
   private setMemo(kind: string, id: string, plain: string): void {
     this.memo.set(memoKey(kind, id), { plain, expiresAt: Date.now() + SECRET_MEMO_TTL_MS })
   }
@@ -223,7 +249,9 @@ export class SecretVault {
 
   private async requireWrapPublicKey(): Promise<string> {
     if (this.wrapPublicKeyCache) return this.wrapPublicKeyCache
+    const generation = this.assertAvailable()
     const publicKeys = await this.deps.adapter.readPublicKeys()
+    this.assertAvailable(generation)
     this.wrapPublicKeyCache = publicKeys.wrapPublicKey
     return publicKeys.wrapPublicKey
   }

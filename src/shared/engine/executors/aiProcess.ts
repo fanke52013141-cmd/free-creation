@@ -9,130 +9,38 @@
 //     result?: { kind, text?/data? } }
 import { inputJson, inputText } from '../inputs'
 import type { NodeExecutionContext, NodeExecutionResult } from '../executor-types'
-import { aiOutputSchema, normalizeResult, type AiOutputMode } from '../ai-process-output'
-import type { PortSchemaRef } from '../../types'
+import { normalizeResult } from '../ai-process-output'
+import { aiProcessPolicy, AI_PROCESS_POLICY_MESSAGES, type AiProcessConfig } from '../ai-process-policy'
 import { featureKeyOf, modelKeyOf, resolveFeatureOptionDetailed } from '../models'
-import { parseJsonObj, waitForChat } from '../helpers'
+import { waitForChat } from '../helpers'
 import { readNodeConfig } from '../node-config'
-import { parseRetryConfig, withRetry, type RetryConfig } from '../retry'
-import { nodeAgentSettings } from '../skill-agent'
-import type { SkillAgentConfig } from '../../skill-agent'
-import type { PiCapabilityBinding } from '../../pi-capabilities'
+import { withRetry } from '../retry'
 import { gatewayDiagnostics } from '../executor-diagnostics'
 import { envelopeSystemSuffix, envelopeUserPrefix } from '../../agent-flow/execution-envelope'
-import { FlowJsonModelPinSchema } from '../../agent-flow/flow-json-model'
-import { nodeSchemaRegistered } from '../../node-schema-registry'
 
 export { stripJsonFences, type AiOutputMode } from '../ai-process-output'
 
-export interface AiProcessConfig {
-  agent?: SkillAgentConfig
-  piCapabilities?: PiCapabilityBinding
-  modelKey: string
-  /** Selected verified model profile; raw provider/model are never execution inputs. */
-  featureKey?: string
-  /** Host-validated Graph JSON capability; undecoded here so malformed markers cannot fall back. */
-  flowJsonModel?: unknown
-  system: string
-  mode: AiOutputMode
-  /**
-   * json 模式的输出 Schema；未显式选择时默认 json.any（宽容校验），用户可换
-   * storyboard.shots 等业务 Schema 收紧。text/markdown 模式忽略。
-   */
-  jsonSchema?: PortSchemaRef
-  temperature: number
-  maxTokens: number
-  /** 供应商波动（空返回 / 坏 JSON / 瞬时网络错误）的自动重试配置（W1）。 */
-  retry: RetryConfig
-  /** 上次运行结果，供输出投影读取。 */
-  result?: { kind: 'text' | 'markdown' | 'json'; text?: string; data?: unknown }
-}
-
-export function parseAiProcess(text: string): AiProcessConfig {
-  const value = parseJsonObj(text)
-  const mode: AiOutputMode =
-    value?.mode === 'json' || value?.mode === 'markdown' ? value.mode : 'text'
-  const jsonSchema =
-    mode === 'json' || value?.jsonSchema !== undefined
-      ? aiOutputSchema(value?.jsonSchema)
-      : undefined
-  const rawResult = value?.result as Record<string, unknown> | undefined
-  const result =
-    rawResult && typeof rawResult.kind === 'string'
-      ? ({
-          ...rawResult,
-          kind: rawResult.kind,
-          ...(typeof rawResult.text === 'string' ? { text: rawResult.text } : {}),
-          ...('data' in rawResult ? { data: rawResult.data } : {})
-        } as AiProcessConfig['result'])
-      : undefined
-  return {
-    ...(value?.piCapabilities !== undefined
-      ? { piCapabilities: value.piCapabilities as PiCapabilityBinding }
-      : {}),
-    ...(value?.agent !== undefined ? { agent: value.agent as SkillAgentConfig } : {}),
-    modelKey: typeof value?.modelKey === 'string' ? value.modelKey : '',
-    ...(typeof value?.featureKey === 'string' ? { featureKey: value.featureKey } : {}),
-    ...(value && Object.hasOwn(value, 'flowJsonModel')
-      ? { flowJsonModel: value.flowJsonModel }
-      : {}),
-    system: typeof value?.system === 'string' ? value.system : '',
-    mode,
-    jsonSchema,
-    temperature: typeof value?.temperature === 'number' ? value.temperature : 0.7,
-    maxTokens: typeof value?.maxTokens === 'number' ? value.maxTokens : 4096,
-    retry: parseRetryConfig(value),
-    result
-  }
-}
+export { parseAiProcess, type AiProcessConfig } from '../ai-process-policy'
 
 export const aiProcessExecutor = async (
   ctx: NodeExecutionContext
 ): Promise<NodeExecutionResult> => {
-  const raw = readNodeConfig(ctx.shape)
-  const config = parseAiProcess(raw)
-  if (
-    (raw?.trim() && !parseJsonObj(raw)) ||
-    (config.mode === 'json' && !config.jsonSchema && !Object.hasOwn(config, 'flowJsonModel'))
-  )
+  const policy = aiProcessPolicy(readNodeConfig(ctx.shape), ctx.flowCommand ? 'flow' : 'standalone')
+  if (!policy.ok)
     return {
       status: 'failed',
-      reason: 'AI 处理配置或输出 Schema 无效',
+      reason: policy.code === 'FLOW_JSON_MODEL_POLICY_INVALID'
+        ? policy.code
+        : AI_PROCESS_POLICY_MESSAGES[policy.code],
       diagnosticPhase: 'capability'
     }
-  let settings: ReturnType<typeof nodeAgentSettings>
-  try {
-    settings = nodeAgentSettings(config)
-  } catch {
-    return {
-      status: 'failed',
-      reason: 'Agent 技能配置无效或缺少必需工具',
-      diagnosticPhase: 'capability'
-    }
-  }
-  const declaredPin = Object.hasOwn(config, 'flowJsonModel')
-    ? FlowJsonModelPinSchema.safeParse(config.flowJsonModel)
-    : undefined
-  if (
-    declaredPin &&
-    (!declaredPin.success ||
-      config.mode !== 'json' ||
-      !config.jsonSchema ||
-      !nodeSchemaRegistered(config.jsonSchema) ||
-      config.modelKey ||
-      settings.agent.skills.length ||
-      settings.piCapabilities ||
-      !ctx.gateway.resolveModelFeature ||
-      config.featureKey !== declaredPin.data.featureKey)
-  )
+  const { config, settings, pin, assisted } = policy
+  if (pin && !ctx.gateway.resolveModelFeature)
     return {
       status: 'failed',
       reason: 'FLOW_JSON_MODEL_POLICY_INVALID',
       diagnosticPhase: 'capability'
     }
-  if (ctx.flowCommand && settings.piCapabilities)
-    return { status: 'failed', reason: '受控流程不允许额外授权', diagnosticPhase: 'capability' }
-  const pin = declaredPin?.success ? declaredPin.data : undefined
   // 组装一次性的用户消息：优先用上游文本；上游 JSON 作为补充上下文注入。
   const textInput = inputText(ctx.inputs, 'in-text').trim()
   const jsonInputs = inputJson(ctx.inputs, 'in-json')
@@ -182,7 +90,6 @@ export const aiProcessExecutor = async (
   let result: AiProcessConfig['result']
   try {
     // A tool turn may have external effects: never replay the whole task automatically.
-    const assisted = Boolean(settings.agent.skills.length || settings.piCapabilities)
     const normalized = await withRetry(
       async () => {
         const reply = await waitForChat(

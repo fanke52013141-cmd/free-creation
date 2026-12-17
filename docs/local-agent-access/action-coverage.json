@@ -25,6 +25,23 @@
       ],
       "note": "同一桌面宿主；外部变更必须人工确认、测试显式联网；密钥输入和脚本文件选择仅本机原生交互。项目仅传引用，授权与实际调用分离。"
     },
+    "ipc.skillLibrary.catalog": {
+      "label": "按来源查看固定技能版本",
+      "channel": "skill-library:catalog",
+      "gui": "能力中心 / 专家 Skill 选择器",
+      "phase": "external",
+      "external": [
+        "skill.catalog"
+      ],
+      "note": "复用桌面当前已保存项目准入；Flow / Pi 来源各自校验，只读元数据，不返回正文或授权，不安装、不绑定。"
+    },
+    "ipc.skillLibrary.flowPiGrant": {
+      "label": "专业阶段固定 Pi 技能本机审批",
+      "channel": "skill-library:flow-pi-grant",
+      "gui": "Agent Flow 专业工作台",
+      "phase": "excluded",
+      "reason": "独立本机权限边界：真实活动主 frame 及原生人工确认。不得将人工批准或撤销变成 CLI/MCP 自授权；图声明仍可经现有 graph API 处理，权限不足时宿主拒绝。"
+    },
     "ipc.skillLibrary.list": {
       "label": "技能列表",
       "channel": "skill-library:list",
@@ -1503,7 +1520,7 @@
     "ipc.license.importPolicy": {
       "label": "策略导入",
       "channel": "license:import-policy",
-      "gui": "授权窗",
+      "gui": "授权窗；已激活的付费离线版另由主进程原生菜单选择文件，不开放业务窗 IPC",
       "phase": "excluded",
       "reason": "授权门禁硬红线（65-AGENT-PARITY-IRON-RULE §7）：授权策略导入永不向外部 Agent 开放"
     },

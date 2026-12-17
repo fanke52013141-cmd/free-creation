@@ -11,6 +11,8 @@ import {
   type HumanDecisionPending
 } from './human-gate'
 import { AgentFlowAssetRefSchema as importedAssetRef } from './node-contracts'
+import { ScopedDiscussionSelectionSchema, type ScopedDiscussionContext } from './scoped-discussion'
+import type { FlowAgentWorkbench } from './workbench'
 
 export interface FlowPhaseProjection {
   taskId: string
@@ -28,6 +30,15 @@ export const FlowAgentStopSchema = FlowAgentQuerySchema.extend({
   expectedRequestId: id.optional()
 })
 export type FlowAgentStop = z.infer<typeof FlowAgentStopSchema>
+// The renderer must identify the precise coordinator round it observed. A dispatch hold
+// is not a human decision: setting or clearing it cannot approve any pending submission.
+export const FlowDispatchControlSchema = FlowAgentQuerySchema.extend({
+  action: z.enum(['pause', 'unpause']),
+  expectedTaskId: id,
+  expectedWaitRevision: z.number().int().nonnegative(),
+  expectedState: z.enum(['ready', 'running', 'waiting'])
+})
+export type FlowDispatchControl = z.infer<typeof FlowDispatchControlSchema>
 export const FlowAgentRunSchema = FlowAgentQuerySchema.extend({
   requestId: id,
   traceId: id,
@@ -43,6 +54,8 @@ export const FlowAgentRunSchema = FlowAgentQuerySchema.extend({
    * 缺省表示没有人工确认证据——人工等待的继续必须被拒，不能默认当作"人已采用"。
    */
   humanConfirmed: z.enum(['gui', 'desktop-confirm']).optional(),
+  // A resume from a dispatch-only pause is not a human adoption or a general reconcile.
+  dispatchResume: z.literal(true).optional(),
   contextMaterial: HandoffNoteSchema.optional(),
   /** O4-P3/AF-02: router-selected canvas inbound edges for this assignment. */
   routedInputEdgeIds: z.array(id).max(256).optional(),
@@ -51,6 +64,9 @@ export const FlowAgentRunSchema = FlowAgentQuerySchema.extend({
 })
   .strict()
   .superRefine((input, context) => {
+    if (input.dispatchResume && (input.action !== 'continue' ||
+        input.humanConfirmed || input.contextMaterial || input.runOrigin))
+      context.addIssue({ code: 'custom', message: 'Dispatch resume cannot carry a human confirmation or material' })
     if (input.contextMaterial && (input.action !== 'continue' || !input.humanConfirmed))
       context.addIssue({
         code: 'custom', path: ['contextMaterial'], message: 'Context material requires a confirmed continuation'
@@ -80,6 +96,7 @@ export interface FlowAgentView {
    */
   waitReason?: 'human' | 'active-child' | 'pending-review' | 'blocked' | 'paused'
   waitRevision: number
+  paused?: boolean
   humanGate?: HumanGateView
   humanDecisionPending?: HumanDecisionPending
   decisions: number
@@ -111,7 +128,8 @@ export const FlowAgentCollaborationSchema = FlowAgentQuerySchema.extend({
   editedOutput: HumanEditedOutputSchema.optional(),
   handoffNote: HandoffNoteSchema.optional(),
   selectedOutputs: z.array(importedAssetRef).max(128).optional(),
-  selectedInputs: z.array(importedAssetRef).max(128).optional()
+  selectedInputs: z.array(importedAssetRef).max(128).optional(),
+  discussionSelection: ScopedDiscussionSelectionSchema.optional()
 })
   .strict()
   .superRefine((input, context) => {
@@ -125,6 +143,13 @@ export const FlowAgentCollaborationSchema = FlowAgentQuerySchema.extend({
       (input.decision === 'respond' && !input.text.trim())
     )
       context.addIssue({ code: 'custom', message: 'Invalid human decision or edit selection' })
+    if (input.discussionSelection && (
+      input.action !== 'discuss' ||
+      input.accepted !== undefined ||
+      input.selectedOutputs !== undefined ||
+      input.selectedInputs !== undefined
+    ))
+      context.addIssue({ code: 'custom', path: ['discussionSelection'], message: 'Selection requires a discussion without a decision' })
     if (input.handoffNote && (input.action !== 'submit' || !adopts))
       context.addIssue({ code: 'custom', path: ['handoffNote'], message: 'Handoff requires an accepted submission' })
     const refs = input.selectedOutputs ?? []
@@ -200,6 +225,9 @@ export interface FlowAgentCollaborationView {
   effectiveInputs?: FlowAgentEffectiveInputsView
   /** AF-04：当前工作稿（最近一次已提交候选成果正文）；无候选时为 undefined。 */
   workingDraft?: string
+  discussionContext?: ScopedDiscussionContext
+  /** Trusted desktop read projection. Optional for older desktop hosts; not an action input. */
+  workbench?: FlowAgentWorkbench
 }
 export interface FlowAgentReply {
   /** A receipt from a superseded run is read-only and must never repaint the current card. */

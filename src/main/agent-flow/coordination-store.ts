@@ -1,4 +1,5 @@
 import type Database from 'better-sqlite3'
+import { coordinationWaitReason, isDispatchOnlyWait } from './coordination-wait'
 import type { ProjectFile } from '../../shared/types'
 import { graphCanvasVersion } from './graph-canvas-version'
 import { verifyHumanTaskWait } from './human-task-input'
@@ -83,6 +84,7 @@ export interface CoordinationRun extends CoordinationTiming {
     round?: number
     contextManifest?: import('../../shared/agent-flow/stage-contracts').ContextManifest
     effectiveInputPlan?: import('../../shared/agent-flow/host-effective-input-contract').HostedEffectiveInputPlanReceipt
+    piSkillTaskPin?: import('../../shared/agent-flow/flow-pi-skill').FlowPiSkillTaskPin
     executionEnvelope?: import('../../shared/agent-flow/execution-envelope').ExecutionEnvelope
     /** V1 freezes the exact command ports here; scoped-v2 already has an effectiveInputPlan. */
     humanTaskInputs?: import('../../shared/agent-flow/commands').NodeExecuteCommand['inputs']
@@ -207,7 +209,7 @@ export class CoordinationStore {
       .get(projectId, nodeId, nodeId) as { body_json: string } | undefined
     return row ? this.hydrate(JSON.parse(row.body_json) as CoordinationRun) : null
   }
-  save(run: CoordinationRun, preservePause = true, expectedRevision = run.revision): void {
+  save(run: CoordinationRun, preserveDispatch = true, expectedRevision = run.revision): void {
     this.db.transaction(() => {
       const current = this.byTask(run.projectId, run.taskId)
       if (!current) throw new AgentRuntimeError('FLOW_RUN_MISSING', 'coordination')
@@ -217,7 +219,9 @@ export class CoordinationStore {
       if (current.nodeId !== run.nodeId || (owner && owner !== run.taskId) ||
         current.revision !== expectedRevision)
         throw new AgentRuntimeError('FLOW_STATE_REVISION_CONFLICT', 'coordination')
-      if (preservePause && current.paused) run.paused = true
+      // Background checkpoints can be older than a pause or an unpause. Never
+      // bring a stale dispatch flag back, regardless of which direction it changed.
+      if (preserveDispatch) run.paused = current.paused
       // Charge one authoritative interval, regardless of the number of active children. A pause
       // request is not an idle boundary: in-flight launches drain before the host enters waiting.
       if (current.executionClock) {
@@ -391,6 +395,14 @@ export class CoordinationStore {
       }
     })()
   }
+  lastEvent(run: Pick<CoordinationRun, 'projectId' | 'taskId' | 'revision'>): string {
+    const row = this.db.prepare(
+      'SELECT signature FROM flow_coordination_events WHERE project_id=? AND task_id=? AND revision=?'
+    ).get(run.projectId, run.taskId, run.revision) as { signature: string } | undefined
+    try {
+      return row ? String(JSON.parse(row.signature).event ?? '') : ''
+    } catch { return '' }
+  }
   /**
    * O3：一次流程运行的统一总览（只读投影）。把权威运行（flow_coordination_runs）与
    * 事件日志（flow_coordination_events）聚合为单一视图：运行状态/阶段/修订 + 子任务 +
@@ -476,6 +488,11 @@ export class CoordinationStore {
         ? { passed: review.decision.passed, feedback: review.decision.feedback }
         : {})
     }))
+    // Match the child the coordinator would advance. This is read-only evidence,
+    // not an authorization to accept an old result or bypass confirmation.
+    const adoptionChild = run.state === 'waiting' && run.code === 'HUMAN_ADOPTION_REQUIRED'
+      ? run.children.find((child) => child.adoptionPending)
+      : undefined
     return {
       projectId,
       nodeId: run.nodeId,
@@ -485,6 +502,9 @@ export class CoordinationStore {
       revision: run.revision,
       goal: run.goal,
       paused: run.paused,
+      waitRevision: run.waitRevision,
+      waitReason: coordinationWaitReason(run),
+      canResumeDispatch: isDispatchOnlyWait(run, events.at(-1)?.event ?? ''),
       ...(run.code ? { code: run.code } : {}),
       ...(run.state === 'waiting' && run.code === 'FLOW_CONTEXT_OVER_BUDGET' &&
         run.contextWaitStageKey ? { contextMaterialWait: {
@@ -533,6 +553,8 @@ export class CoordinationStore {
           state,
           goal: child.goal,
           ...(child.compositeWait ? { compositeWait: child.compositeWait } : {}),
+          ...(child === adoptionChild && state === 'waiting' && !waitKind && !child.compositeWait
+            ? { adoptionPending: true as const } : {}),
           ...(waitKind ? { waitKind } : {})
         }
       }),

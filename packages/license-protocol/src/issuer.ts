@@ -225,7 +225,13 @@ export function expiresAtForDays(issuedAt: number, days: number): number {
   return expiresAt
 }
 
-export function issueLicense(input: IssueLicenseOptions): { envelope: Envelope; payload: LicensePayload } {
+export type BuildLicensePayloadOptions = Omit<IssueLicenseOptions, 'issuer' | 'licenseId' | 'request'> & {
+  licenseId: string
+  request: { device: Pick<DeviceRequest['device'], 'signPublicKey' | 'wrapPublicKey'> }
+}
+
+/** Build the existing v1 payload without loading or invoking a signing key. */
+export function buildLicensePayload(input: BuildLicensePayloadOptions): LicensePayload {
   const issuedAt = input.nowSec
   const expiresAt =
     input.term === 'days' ? expiresAtForDays(issuedAt, requireDays(input.days)) : null
@@ -234,7 +240,7 @@ export function issueLicense(input: IssueLicenseOptions): { envelope: Envelope; 
   const payload = LicensePayloadSchema.parse({
     v: LICENSE_PROTOCOL_VERSION,
     product: LICENSE_PRODUCT,
-    licenseId: input.licenseId ?? randomUuid(),
+    licenseId: input.licenseId,
     sequence: input.sequence,
     signKeyId,
     wrapKeyId,
@@ -248,6 +254,11 @@ export function issueLicense(input: IssueLicenseOptions): { envelope: Envelope; 
   if (issuedAt < input.issuerCert.notBefore || issuedAt > input.issuerCert.notAfter) {
     throw new Error('签发人证书未覆盖授权签发时间，请先续签证书')
   }
+  return payload
+}
+
+export function issueLicense(input: IssueLicenseOptions): { envelope: Envelope; payload: LicensePayload } {
+  const payload = buildLicensePayload({ ...input, licenseId: input.licenseId ?? randomUuid() })
   return { envelope: sealed('license', input.issuer, payload as unknown as JsonValue), payload }
 }
 

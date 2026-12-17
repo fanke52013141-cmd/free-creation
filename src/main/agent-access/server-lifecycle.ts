@@ -1,7 +1,9 @@
 import type { LocalAccessServer } from './server'
 import { WindowsDescriptorAclError } from './windows-descriptor-acl'
 
-type AccessStartFailure = { phase: 'descriptor-acl'; code: WindowsDescriptorAclError['code'] }
+type AccessStartFailure =
+  | { phase: 'descriptor-acl'; code: WindowsDescriptorAclError['code'] }
+  | { phase: 'listen'; code: 'ACCESS_LISTEN_DENIED' }
 
 /**
  * Authorization may change while the local server is binding. An invalidated
@@ -39,6 +41,16 @@ export class LocalAccessLifecycle {
         if (this.generation !== generation) return
         if (error instanceof WindowsDescriptorAclError) {
           this.report(false, { phase: 'descriptor-acl', code: error.code })
+        } else if (
+          error &&
+          typeof error === 'object' &&
+          'syscall' in error &&
+          error.syscall === 'listen' &&
+          'code' in error &&
+          (error.code === 'EPERM' || error.code === 'EACCES')
+        ) {
+          // Never forward the error message, endpoint, profile or OS path.
+          this.report(false, { phase: 'listen', code: 'ACCESS_LISTEN_DENIED' })
         } else this.report(false)
       })
       .finally(() => {

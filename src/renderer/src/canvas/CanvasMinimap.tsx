@@ -1,48 +1,202 @@
 // 左下角停靠簇：小地图（弹出） + 缩放控制
 // 小地图完全重写：即时拖拽响应（无动画延迟）、实时视口跟随、连线可视化、点击节点聚焦
-import { useCallback, useEffect, useRef, useState } from 'react'
-import { type Editor, type TLShapeId } from 'tldraw'
-import type { NodeCardShape } from './NodeCardShape'
-import { getNodeType } from '../nodes/registry'
+import { memo, useEffect, useRef, useState } from 'react'
+import { useValue, type Editor } from 'tldraw'
 import { Icon } from '../components/Icon'
 import { Tooltip } from '../components/Tooltip'
 import { focusCanvas } from './focus-canvas'
 import { applyFlowLayout } from './flow-layout-apply'
 import { toast } from '../stores/toast'
 
-const BOX_W = 220
-const BOX_H = 150
-const PAD = 12
+import { useComputedValue } from './use-computed-value'
+import { canvasMinimapScene, type MinimapScene } from './minimap-scene'
+import {
+  MINIMAP_WIDTH,
+  MINIMAP_HEIGHT,
+  fromMinimap,
+  minimapProjection,
+  minimapViewportBox,
+  sameMinimapProjection,
+  toMinimap,
+  type MapProjection,
+  type MapRect
+} from './minimap-geometry'
 
-interface NodeRect {
-  id: TLShapeId
-  x: number
-  y: number
-  w: number
-  h: number
-  color: string
-  selected: boolean
+function readViewport(editor: Editor): MapRect {
+  const vp = editor.getViewportPageBounds()
+  return { x: vp.minX, y: vp.minY, w: vp.w, h: vp.h }
 }
 
-interface EdgeLine {
-  x1: number
-  y1: number
-  x2: number
-  y2: number
-}
+const MinimapViewport = memo(function MinimapViewport({
+  editor,
+  projection
+}: {
+  editor: Editor
+  projection: MapProjection
+}): React.JSX.Element {
+  const box = useValue(
+    'minimap viewport box',
+    () => minimapViewportBox(projection, readViewport(editor)),
+    [editor, projection]
+  )
+  return (
+    <rect
+      data-minimap-viewport=""
+      x={box.x}
+      y={box.y}
+      width={box.w}
+      height={box.h}
+      fill="none"
+      stroke="var(--control-focus)"
+      strokeWidth={1.5}
+      strokeDasharray="4 3"
+      rx={3}
+      pointerEvents="none"
+    />
+  )
+})
 
-interface ViewportRect {
-  x: number
-  y: number
-  w: number
-  h: number
-}
+const MinimapContent = memo(function MinimapContent({
+  editor,
+  scene,
+  projection
+}: {
+  editor: Editor
+  scene: MinimapScene
+  projection: MapProjection
+}): React.JSX.Element {
+  const selection = useValue('minimap selection', () => editor.getSelectedShapeIds(), [editor])
+  const selected = new Set(selection)
+  return (
+    <g data-minimap-content="">
+      {scene.edges.map((edge) => {
+        const start = toMinimap(projection, edge.x1, edge.y1)
+        const end = toMinimap(projection, edge.x2, edge.y2)
+        return (
+          <line
+            key={edge.id}
+            x1={start.x}
+            y1={start.y}
+            x2={end.x}
+            y2={end.y}
+            stroke="rgba(148,163,184,0.4)"
+            strokeWidth="1"
+            strokeLinecap="round"
+          />
+        )
+      })}
+      {scene.nodes.map((node) => {
+        const point = toMinimap(projection, node.x, node.y)
+        const w = Math.max(4, node.w * projection.scale)
+        const h = Math.max(4, node.h * projection.scale)
+        const active = selected.has(node.id)
+        return (
+          <rect
+            key={node.id}
+            data-minimap-node={node.id}
+            x={point.x}
+            y={point.y}
+            width={w}
+            height={h}
+            rx={Math.min(3, w / 3)}
+            ry={Math.min(3, h / 3)}
+            fill={node.color}
+            opacity={active ? 1 : 0.75}
+            stroke={active ? '#fff' : 'none'}
+            strokeWidth={active ? 1.5 : 0}
+            style={{ cursor: 'pointer', transition: 'opacity 0.15s' }}
+            onPointerDown={(event) => {
+              event.stopPropagation()
+              editor.setSelectedShapes([node.id])
+              editor.zoomToSelection({ animation: { duration: 200 } })
+            }}
+          >
+            <title>点击聚焦此节点</title>
+          </rect>
+        )
+      })}
+    </g>
+  )
+})
 
-interface MinimapData {
-  nodes: NodeRect[]
-  edges: EdgeLine[]
-  viewport: ViewportRect | null
-  zoom: number
+const MinimapCanvas = memo(function MinimapCanvas({
+  editor
+}: {
+  editor: Editor
+}): React.JSX.Element {
+  const scene = useValue('minimap document scene', () => canvasMinimapScene(editor), [editor])
+  const bounds = scene.bounds
+  const projection = useComputedValue(
+    'minimap content projection',
+    () => minimapProjection(bounds, readViewport(editor)),
+    sameMinimapProjection,
+    [editor, bounds]
+  )
+  const svgRef = useRef<SVGSVGElement>(null)
+  const draggingRef = useRef(false)
+
+  const navigateToPoint = (clientX: number, clientY: number): void => {
+    const svg = svgRef.current
+    if (!svg) return
+    const rect = svg.getBoundingClientRect()
+    const x = (clientX - rect.left) * (MINIMAP_WIDTH / rect.width)
+    const y = (clientY - rect.top) * (MINIMAP_HEIGHT / rect.height)
+    editor.centerOnPoint(fromMinimap(projection, x, y))
+  }
+
+  const handlePointerDown = (event: React.PointerEvent<SVGSVGElement>): void => {
+    event.preventDefault()
+    event.stopPropagation()
+    draggingRef.current = true
+    navigateToPoint(event.clientX, event.clientY)
+    event.currentTarget.setPointerCapture(event.pointerId)
+  }
+
+  const handlePointerMove = (event: React.PointerEvent<SVGSVGElement>): void => {
+    if (draggingRef.current) navigateToPoint(event.clientX, event.clientY)
+  }
+
+  const handlePointerUp = (event: React.PointerEvent<SVGSVGElement>): void => {
+    draggingRef.current = false
+    if (event.currentTarget.hasPointerCapture(event.pointerId))
+      event.currentTarget.releasePointerCapture(event.pointerId)
+  }
+
+  if (!scene.nodes.length) return <span className="dock-minimap-empty">空画布</span>
+  return (
+    <svg
+      ref={svgRef}
+      className="dock-minimap-svg"
+      viewBox={`0 0 ${MINIMAP_WIDTH} ${MINIMAP_HEIGHT}`}
+      onPointerDown={handlePointerDown}
+      onPointerMove={handlePointerMove}
+      onPointerUp={handlePointerUp}
+      onPointerCancel={handlePointerUp}
+    >
+      <defs>
+        <pattern id="mm-grid" width="20" height="20" patternUnits="userSpaceOnUse">
+          <path
+            d="M 20 0 L 0 0 0 20"
+            fill="none"
+            stroke="rgba(255,255,255,0.04)"
+            strokeWidth="0.5"
+          />
+        </pattern>
+      </defs>
+      <rect width={MINIMAP_WIDTH} height={MINIMAP_HEIGHT} fill="url(#mm-grid)" />
+      <MinimapContent editor={editor} scene={scene} projection={projection} />
+      <MinimapViewport editor={editor} projection={projection} />
+    </svg>
+  )
+})
+
+function DockZoomLabel({ editor }: { editor: Editor | null }): React.JSX.Element {
+  const percent = useValue(
+    'dock zoom percentage',
+    () => Math.round((editor?.getZoomLevel() ?? 1) * 100),
+    [editor]
+  )
+  return <span className="dock-zoom-label">{percent}%</span>
 }
 
 interface DockProps {
@@ -64,10 +218,7 @@ function organizeCanvas(editor: Editor): void {
 }
 
 export function CanvasBottomDock({ editor }: DockProps): React.JSX.Element {
-  const [data, setData] = useState<MinimapData>({ nodes: [], edges: [], viewport: null, zoom: 1 })
   const [showMap, setShowMap] = useState(false)
-  const svgRef = useRef<SVGSVGElement>(null)
-  const draggingRef = useRef(false)
   const hideMapTimerRef = useRef<number | null>(null)
 
   const revealMinimap = (): void => {
@@ -93,115 +244,6 @@ export function CanvasBottomDock({ editor }: DockProps): React.JSX.Element {
     []
   )
 
-  // 直接读取数据（无 rAF 延迟）：解决"不跟手"问题
-  const readData = useCallback((ed: Editor): MinimapData => {
-    const selIds = new Set(ed.getSelectedShapeIds())
-    const nodes: NodeRect[] = []
-    for (const s of ed.getCurrentPageShapes()) {
-      if (s.type === 'node-card') {
-        const n = s as NodeCardShape
-        const spec = getNodeType(n.props.nodeType)
-        nodes.push({
-          id: s.id,
-          x: n.x,
-          y: n.y,
-          w: n.props.w,
-          h: n.props.h,
-          color: spec?.color ?? '#09caf5',
-          selected: selIds.has(s.id)
-        })
-      }
-    }
-    // 提取连线
-    const edges: EdgeLine[] = []
-    const nodeMap = new Map<string, NodeCardShape>()
-    for (const s of ed.getCurrentPageShapes()) {
-      if (s.type === 'node-card') nodeMap.set(s.id, s as NodeCardShape)
-    }
-    for (const s of ed.getCurrentPageShapes()) {
-      if (s.type !== 'arrow') continue
-      const bindings = ed.getBindingsFromShape(s.id, 'arrow')
-      const startB = bindings.find((b) => b.props.terminal === 'start')
-      const endB = bindings.find((b) => b.props.terminal === 'end')
-      if (!startB || !endB) continue
-      const fromShape = nodeMap.get(startB.toId)
-      const toShape = nodeMap.get(endB.toId)
-      if (!fromShape || !toShape) continue
-      edges.push({
-        x1: fromShape.x + fromShape.props.w,
-        y1: fromShape.y + fromShape.props.h / 2,
-        x2: toShape.x,
-        y2: toShape.y + toShape.props.h / 2
-      })
-    }
-    const vp = ed.getViewportPageBounds()
-    return {
-      nodes,
-      edges,
-      zoom: ed.getCamera().z,
-      viewport: { x: vp.minX, y: vp.minY, w: vp.maxX - vp.minX, h: vp.maxY - vp.minY }
-    }
-  }, [])
-
-  // 相机变化只更新视口；地图关闭时不扫描图，打开时再读取最新文档。
-  // 同一帧的多次 store 通知合并，避免缩放挤占固定工具栏的绘制时间。
-  useEffect(() => {
-    if (!editor) return
-    let frame: number | null = null
-    let graphDirty = true
-    let selection = ''
-    const flush = (): void => {
-      frame = null
-      const nextSelection = editor.getSelectedShapeIds().join(',')
-      if (showMap && (graphDirty || selection !== nextSelection)) {
-        setData(readData(editor))
-        graphDirty = false
-        selection = nextSelection
-        return
-      }
-      const zoom = editor.getCamera().z
-      if (!showMap) {
-        const roundedZoom = Math.round(zoom * 100) / 100
-        setData((previous) =>
-          Math.round(previous.zoom * 100) === Math.round(roundedZoom * 100)
-            ? previous
-            : { ...previous, zoom }
-        )
-        return
-      }
-      const vp = editor.getViewportPageBounds()
-      setData((previous) => {
-        const viewport = { x: vp.minX, y: vp.minY, w: vp.w, h: vp.h }
-        if (
-          previous.zoom === zoom &&
-          previous.viewport?.x === viewport.x &&
-          previous.viewport?.y === viewport.y &&
-          previous.viewport?.w === viewport.w &&
-          previous.viewport?.h === viewport.h
-        )
-          return previous
-        return { ...previous, zoom, viewport }
-      })
-    }
-    const schedule = (): void => {
-      if (frame === null) frame = requestAnimationFrame(flush)
-    }
-    const unsub1 = editor.store.listen(
-      () => {
-        graphDirty = true
-        schedule()
-      },
-      { scope: 'document' }
-    )
-    const unsub2 = editor.store.listen(schedule, { scope: 'session' })
-    schedule()
-    return () => {
-      unsub1?.()
-      unsub2?.()
-      if (frame !== null) cancelAnimationFrame(frame)
-    }
-  }, [editor, readData, showMap])
-
   // 画布整理快捷键 Shift + Alt + F
   useEffect(() => {
     const handler = (e: KeyboardEvent): void => {
@@ -214,100 +256,6 @@ export function CanvasBottomDock({ editor }: DockProps): React.JSX.Element {
     return () => window.removeEventListener('keydown', handler)
   }, [editor])
 
-  // 计算 bounds 和坐标映射
-  const b = (() => {
-    if (data.nodes.length === 0 && !data.viewport) {
-      return { minX: -200, minY: -150, maxX: 200, maxY: 150 }
-    }
-    let minX = Infinity
-    let minY = Infinity
-    let maxX = -Infinity
-    let maxY = -Infinity
-    for (const n of data.nodes) {
-      minX = Math.min(minX, n.x)
-      minY = Math.min(minY, n.y)
-      maxX = Math.max(maxX, n.x + n.w)
-      maxY = Math.max(maxY, n.y + n.h)
-    }
-    if (data.viewport) {
-      minX = Math.min(minX, data.viewport.x)
-      minY = Math.min(minY, data.viewport.y)
-      maxX = Math.max(maxX, data.viewport.x + data.viewport.w)
-      maxY = Math.max(maxY, data.viewport.y + data.viewport.h)
-    }
-    const padX = 100
-    const padY = 100
-    return { minX: minX - padX, minY: minY - padY, maxX: maxX + padX, maxY: maxY + padY }
-  })()
-
-  const cw = Math.max(1, b.maxX - b.minX)
-  const ch = Math.max(1, b.maxY - b.minY)
-  const scale = Math.min((BOX_W - PAD * 2) / cw, (BOX_H - PAD * 2) / ch) || 1
-  const offX = PAD + (BOX_W - PAD * 2 - cw * scale) / 2
-  const offY = PAD + (BOX_H - PAD * 2 - ch * scale) / 2
-
-  const toMini = (x: number, y: number): { x: number; y: number } => ({
-    x: offX + (x - b.minX) * scale,
-    y: offY + (y - b.minY) * scale
-  })
-
-  // 即时导航：拖拽时直接 setCamera（无动画延迟），解决"不跟手"
-  const navigateToPoint = (clientX: number, clientY: number): void => {
-    if (!editor) return
-    const svg = svgRef.current
-    if (!svg) return
-    const rect = svg.getBoundingClientRect()
-    const sx = BOX_W / rect.width
-    const sy = BOX_H / rect.height
-    const mx = (clientX - rect.left) * sx
-    const my = (clientY - rect.top) * sy
-    const px = b.minX + (mx - offX) / scale
-    const py = b.minY + (my - offY) / scale
-    editor.centerOnPoint({ x: px, y: py })
-  }
-
-  // 点击节点：选中并聚焦缩放到该节点
-  const focusNode = (node: NodeRect): void => {
-    if (!editor) return
-    editor.setSelectedShapes([node.id])
-    editor.zoomToSelection({ animation: { duration: 200 } })
-  }
-
-  const handlePointerDown = (e: React.PointerEvent): void => {
-    if (!editor || data.nodes.length === 0) return
-    e.preventDefault()
-    e.stopPropagation()
-    draggingRef.current = true
-    navigateToPoint(e.clientX, e.clientY)
-    const svg = svgRef.current
-    if (svg) svg.setPointerCapture(e.pointerId)
-  }
-
-  const handlePointerMove = (e: React.PointerEvent): void => {
-    if (!draggingRef.current) return
-    navigateToPoint(e.clientX, e.clientY)
-  }
-
-  const handlePointerUp = (e: React.PointerEvent): void => {
-    draggingRef.current = false
-    const svg = svgRef.current
-    if (svg && svg.hasPointerCapture(e.pointerId)) svg.releasePointerCapture(e.pointerId)
-  }
-
-  // 视口框
-  const vpMini = data.viewport
-    ? (() => {
-        const a = toMini(data.viewport.x, data.viewport.y)
-        const b2 = toMini(data.viewport.x + data.viewport.w, data.viewport.y + data.viewport.h)
-        return {
-          x: a.x,
-          y: a.y,
-          w: Math.max(5, b2.x - a.x),
-          h: Math.max(5, b2.y - a.y)
-        }
-      })()
-    : null
-
   return (
     <div className="canvas-dock">
       {showMap && (
@@ -319,90 +267,10 @@ export function CanvasBottomDock({ editor }: DockProps): React.JSX.Element {
           onFocusCapture={revealMinimap}
           onBlurCapture={hideMinimapSoon}
         >
-          {data.nodes.length === 0 ? (
-            <span className="dock-minimap-empty">空画布</span>
+          {editor ? (
+            <MinimapCanvas editor={editor} />
           ) : (
-            <svg
-              ref={svgRef}
-              className="dock-minimap-svg"
-              viewBox={`0 0 ${BOX_W} ${BOX_H}`}
-              onPointerDown={handlePointerDown}
-              onPointerMove={handlePointerMove}
-              onPointerUp={handlePointerUp}
-              onPointerCancel={handlePointerUp}
-            >
-              <defs>
-                <pattern id="mm-grid" width="20" height="20" patternUnits="userSpaceOnUse">
-                  <path
-                    d="M 20 0 L 0 0 0 20"
-                    fill="none"
-                    stroke="rgba(255,255,255,0.04)"
-                    strokeWidth="0.5"
-                  />
-                </pattern>
-              </defs>
-              <rect width={BOX_W} height={BOX_H} fill="url(#mm-grid)" />
-              {/* 连线 */}
-              {data.edges.map((edge, i) => {
-                const a = toMini(edge.x1, edge.y1)
-                const c = toMini(edge.x2, edge.y2)
-                return (
-                  <line
-                    key={`e${i}`}
-                    x1={a.x}
-                    y1={a.y}
-                    x2={c.x}
-                    y2={c.y}
-                    stroke="rgba(148,163,184,0.4)"
-                    strokeWidth="1"
-                    strokeLinecap="round"
-                  />
-                )
-              })}
-              {/* 节点 */}
-              {data.nodes.map((n) => {
-                const p = toMini(n.x, n.y)
-                const w = Math.max(4, n.w * scale)
-                const h = Math.max(4, n.h * scale)
-                return (
-                  <rect
-                    key={n.id}
-                    x={p.x}
-                    y={p.y}
-                    width={w}
-                    height={h}
-                    rx={Math.min(3, w / 3)}
-                    ry={Math.min(3, h / 3)}
-                    fill={n.color}
-                    opacity={n.selected ? 1 : 0.75}
-                    stroke={n.selected ? '#fff' : 'none'}
-                    strokeWidth={n.selected ? 1.5 : 0}
-                    style={{ cursor: 'pointer', transition: 'opacity 0.15s' }}
-                    onPointerDown={(e) => {
-                      e.stopPropagation()
-                      focusNode(n)
-                    }}
-                  >
-                    <title>点击聚焦此节点</title>
-                  </rect>
-                )
-              })}
-              {/* 视口框 */}
-              {vpMini && (
-                <rect
-                  x={vpMini.x}
-                  y={vpMini.y}
-                  width={vpMini.w}
-                  height={vpMini.h}
-                  fill="none"
-                  stroke="var(--control-focus)"
-                  strokeWidth={1.5}
-                  strokeDasharray="4 3"
-                  rx={3}
-                  pointerEvents="none"
-                />
-              )}
-            </svg>
+            <span className="dock-minimap-empty">空画布</span>
           )}
         </div>
       )}
@@ -456,7 +324,7 @@ export function CanvasBottomDock({ editor }: DockProps): React.JSX.Element {
               <Icon name="zoom-in" size={16} />
             </button>
           </Tooltip>
-          <span className="dock-zoom-label">{Math.round(data.zoom * 100)}%</span>
+          <DockZoomLabel editor={editor} />
           <Tooltip label="缩小">
             <button
               className="dock-btn"

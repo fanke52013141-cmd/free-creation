@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto'
+import { canonicalFlowJson } from '../src/shared/agent-flow/semantic-revision'
 import { afterEach, describe, expect, it } from 'vitest'
 import Database from 'better-sqlite3'
 import type { ProjectFile } from '../src/shared/types'
@@ -81,6 +83,24 @@ describe('AF-06 flow definition versions', () => {
     expect(f.store.get('p', 'def-1', 1)!.version).toBe(1)
     expect(f.store.get('p', 'def-1')!.version).toBe(2)
     expect(f.store.list('p')).toHaveLength(1)
+  })
+
+  it('拒绝确认后变化的画布，不新增版本，再以正确快照发布', () => {
+    const { store, file } = fixture()
+    const request = { projectId: 'p', definitionId: 'def-1', name: '写作流程', coordinatorNodeId: 'main' }
+    const original = store.publish(request)
+    const shape = (file.tldrawSnapshot as { store: { main: { props: { text: string } } } }).store.main
+    shape.props.text = '新的目标'
+    expect(() => store.publish({ ...request, expectedContentHash: original.contentHash }))
+      .toThrow(/FLOW_DEFINITION_DRAFT_CHANGED/)
+    expect(store.get('p', 'def-1')!.version).toBe(1)
+    const expectedContentHash = `sha256:${createHash('sha256').update(canonicalFlowJson({
+      name: request.name, coordinatorGoal: shape.props.text, stages: original.stages
+    })).digest('hex')}`
+    expect(store.publish({ ...request, expectedContentHash })).toMatchObject({
+      version: 2, coordinatorGoal: '新的目标', contentHash: expectedContentHash
+    })
+    expect(store.get('p', 'def-1', 1)).toEqual(original)
   })
 
   it('非固定顺序节点拒绝发布', () => {

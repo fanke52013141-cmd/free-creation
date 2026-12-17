@@ -1,5 +1,5 @@
 // 工作区模板与项目历史版本 IPC：所有持久化由主进程 SQLite 执行。
-import { ipcMain } from 'electron'
+import { ipcMain } from '../security/license/business-ipc'
 import { IPC } from '../../shared/contracts'
 import type {
   HistorySnapshotRecord,

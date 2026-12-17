@@ -1,13 +1,13 @@
 import { graphCanvasVersion } from '../agent-flow/graph-canvas-version'
-import { supportsSampledVideoReview } from '../../shared/agent-flow/video-review'
-import { supportsReviewAudioInput } from '../../shared/agent-flow/media-review'
-import { ipcMain, type BrowserWindow } from 'electron'
+import type { BrowserWindow } from 'electron'
+import { ipcMain } from '../security/license/business-ipc'
 import { IPC, type IpcEnvelope } from '../../shared/contracts'
 import {
   FlowAgentQuerySchema,
   FlowAgentCollaborationSchema,
   FlowAgentRunSchema,
-  FlowAgentStopSchema
+  FlowAgentStopSchema,
+  FlowDispatchControlSchema
 } from '../../shared/agent-flow/desktop-tasks'
 import { AgentRuntimeError } from '../../shared/agent-flow/runtime-contracts'
 import { flowAgentFailureMessage } from '../../shared/agent-flow/failure-messages'
@@ -17,9 +17,14 @@ import { FlowAgentDesktopHost } from '../agent-flow/desktop-host'
 import { publishFlowAgentAccessPort } from '../agent-access/flow-bridge'
 import type { FlowCommandDesktop } from './flow-commands.ipc'
 import { getDb } from '../store/db'
-import { openProject, projectJsonPath } from '../store/projects.repo'
+import { hasSavedProjectSnapshot, openProject, projectJsonPath } from '../store/projects.repo'
 import { statSync } from 'node:fs'
 import { SqliteModelHost } from '../model-host/sqlite-model-host'
+import {
+  flowModelCapabilityMetadata,
+  readFlowToolModelCredential,
+  resolveFlowToolModelBinding
+} from '../model-host/flow-model-binding'
 import { createCatalogScopedAgentChatTransport } from '../agent-flow/catalog-agent-transport'
 import { AgentSdkModel } from '../agent-flow/runtime-model'
 import { FlowAssetStore } from '../agent-flow/asset-store'
@@ -47,7 +52,10 @@ import {
   ReviewNodeConfigSchema
 } from '../../shared/agent-flow/node-contracts'
 import { ReviewRequestSchema, type ReviewRequest } from '../../shared/agent-flow/review'
+import { guardFlowPiRecipientFetch, requireFlowPiRecipient } from '../model-host/flow-pi-recipient'
+import { providerNetworkFetch } from '../gateway/glm-request'
 import { registerPiCapabilityIpc } from './pi-capabilities.ipc'
+import { registerFlowPiSkillsIpc } from './flow-pi-skills.ipc'
 import { registerSkillLibraryIpc } from './skill-library.ipc'
 
 export function registerFlowAgentsIpc(
@@ -63,7 +71,10 @@ export function registerFlowAgentsIpc(
     phaseProjection?: import('../../shared/agent-flow/desktop-tasks').FlowPhaseProjection
   }) => void
 ): FlowAgentDesktopHost {
-  registerSkillLibraryIpc(window)
+  const isSavedActiveProject = (projectId: string): boolean =>
+    desktop.isActive(projectId) && hasSavedProjectSnapshot(projectId)
+  registerSkillLibraryIpc(window, isSavedActiveProject)
+  registerFlowPiSkillsIpc(window, isSavedActiveProject)
   registerPiCapabilityIpc(window, (projectId) => desktop.isActive(projectId))
   process.env.LANGSMITH_TRACING = 'false'
   process.env.LANGCHAIN_TRACING_V2 = 'false'
@@ -74,45 +85,8 @@ export function registerFlowAgentsIpc(
     modelDefinitionId: string,
     requirements: { image?: boolean; audio?: boolean } = {}
   ): Promise<void> => {
-    const definition = await catalog.getModel(modelDefinitionId)
-    const textCapability = definition?.capabilities.find(
-      (capability) => capability.operation === 'text.generate'
-    )
-    if (!definition?.enabled || !textCapability)
-      throw new AgentRuntimeError('AGENT_MODEL_UNAVAILABLE', 'model-capability')
-    if (definition.agentToolCallingValidation?.status !== 'verified')
-      throw new AgentRuntimeError('AGENT_MODEL_TOOL_UNVERIFIED', 'model-capability')
-    const textValidation = definition.validation['text.generate']?.status === 'verified'
-    if (
-      (requirements.image &&
-        (!textCapability.acceptedAssetKinds.includes('image') || !textValidation)) ||
-      (requirements.audio &&
-        (!textCapability.acceptedAssetKinds.includes('audio') || !textValidation))
-    )
-      throw new AgentRuntimeError('AGENT_MODEL_UNAVAILABLE', 'model-capability')
-    const connection = await catalog.getConnection(definition.connectionId)
-    if (
-      !connection?.enabled ||
-      !['openai', 'openai-compatible', 'openrouter', 'toapis'].includes(connection.protocol)
-    )
-      throw new AgentRuntimeError('AGENT_MODEL_PROTOCOL', 'model-capability')
-    let address: URL
-    try {
-      address = new URL(connection.baseUrl)
-    } catch {
-      throw new AgentRuntimeError('AGENT_MODEL_PROTOCOL', 'model-capability')
-    }
-    let hasSecret = false
-    try {
-      hasSecret = Boolean(await catalog.readSecretForRequest(connection.id, connection.baseUrl))
-    } catch {
-      // Origin mismatch or unavailable vault: treat as no usable credential.
-    }
-    if (
-      !hasSecret &&
-      !['localhost', '127.0.0.1', '[::1]'].includes(address.hostname)
-    )
-      throw new AgentRuntimeError('AGENT_MODEL_KEY_UNAVAILABLE', 'credentials')
+    const binding = await resolveFlowToolModelBinding(catalog, modelDefinitionId, requirements, 'preflight')
+    await readFlowToolModelCredential(catalog, binding)
   }
   const assertAgentScopeToolCalling = async (
     projectId: string,
@@ -192,46 +166,38 @@ export function registerFlowAgentsIpc(
         audio: ['audio', 'audio-video'].includes(parsed.data.reviewMode ?? 'text-json')
       })
   }
-  const resolveModel = async (snapshot: ModelIdentity): Promise<AgentModelPort> => {
-    const definition = await catalog.getModel(snapshot.config.modelDefinitionId ?? '')
-    if (
-      !definition?.enabled ||
-      !definition.capabilities.some((capability) => capability.operation === 'text.generate')
+  const resolveModel = async (
+    snapshot: ModelIdentity,
+    _signal?: AbortSignal,
+    assertPiSkillDispatch?: () => void
+  ): Promise<AgentModelPort> => {
+    if (snapshot.piSkillTaskPin && !assertPiSkillDispatch)
+      throw new AgentRuntimeError('FLOW_PI_SKILL_SCOPE_CHANGED', 'professional-pi-skill')
+    const binding = await resolveFlowToolModelBinding(
+      catalog,
+      snapshot.config.modelDefinitionId ?? '',
+      { image: snapshot.requiresImageInput, audio: snapshot.requiresAudioInput },
+      'dispatch'
     )
-      throw new AgentRuntimeError('AGENT_MODEL_UNAVAILABLE', 'model-capability')
-    if (definition.agentToolCallingValidation?.status !== 'verified')
-      throw new AgentRuntimeError('AGENT_MODEL_TOOL_UNVERIFIED', 'model-capability')
-    if (snapshot.requiresImageInput && !supportsSampledVideoReview(definition))
-      throw new AgentRuntimeError('FLOW_VIDEO_REVIEW_MODEL_UNVERIFIED', 'model-capability')
-    if (snapshot.requiresAudioInput && !supportsReviewAudioInput(definition))
-      throw new AgentRuntimeError('FLOW_AUDIO_REVIEW_MODEL_UNVERIFIED', 'model-capability')
-    const connection = await catalog.getConnection(definition.connectionId)
-    if (
-      !connection?.enabled ||
-      !['openai', 'openai-compatible', 'openrouter', 'toapis'].includes(connection.protocol)
-    )
-      throw new AgentRuntimeError('AGENT_MODEL_PROTOCOL', 'model-capability')
-    let address: URL
-    try {
-      address = new URL(connection.baseUrl)
-    } catch {
-      throw new AgentRuntimeError('AGENT_MODEL_PROTOCOL', 'model-capability')
-    }
-    let secret: string | null = null
-    try {
-      secret = await catalog.readSecretForRequest(connection.id, connection.baseUrl)
-    } catch {
-      // Never fall back to an unbound secret after an origin/vault rejection.
-    }
-    const local = ['localhost', '127.0.0.1', '[::1]'].includes(address.hostname)
-    if (!secret && !local) throw new AgentRuntimeError('AGENT_MODEL_KEY_UNAVAILABLE', 'credentials')
+    const { definition, connection, address } = binding
+    const piRecipient = snapshot.piSkillTaskPin ? () =>
+      requireFlowPiRecipient(getDb(), definition.id, snapshot.piSkillTaskPin?.recipientFingerprint, binding)
+      : undefined
+    piRecipient?.()
+    const secret = await readFlowToolModelCredential(catalog, binding)
+    piRecipient?.()
     const transport = createCatalogScopedAgentChatTransport({
       connectionId: connection.id,
       baseURL: connection.baseUrl,
       apiKey: secret ?? undefined,
       headers: connection.headers,
       modelId: definition.modelId
-    })
+    }, snapshot.piSkillTaskPin
+      ? guardFlowPiRecipientFetch(
+          getDb(), definition.id, snapshot.piSkillTaskPin.recipientFingerprint,
+          providerNetworkFetch, assertPiSkillDispatch
+        )
+      : undefined)
     const context = {
       traceId: snapshot.traceId,
       spanId: snapshot.spanId,
@@ -353,7 +319,8 @@ export function registerFlowAgentsIpc(
     ipcMain.handle(IPC.flowAgents[phase], async (event, raw): Promise<IpcEnvelope<unknown>> => {
       const context = { traceId: newTraceId(), spanId: newSpanId() }
       const stop = phase === 'stop' ? FlowAgentStopSchema.safeParse(raw) : null
-      const query = stop ?? FlowAgentQuerySchema.safeParse(
+      const dispatch = phase === 'pause' ? FlowDispatchControlSchema.safeParse(raw) : null
+      const query = stop ?? dispatch ?? FlowAgentQuerySchema.safeParse(
         [
           'run',
           'cooperate',
@@ -379,7 +346,8 @@ export function registerFlowAgentsIpc(
         ? build.data.action
         : collaboration?.success
           ? collaboration.data.action
-          : undefined
+          : dispatch?.success ? dispatch.data.action : undefined
+      if (dispatch?.success) Object.assign(context, { taskId: dispatch.data.expectedTaskId })
       if (collaboration?.success) Object.assign(context, { taskId: collaboration.data.taskId })
       const log =
         phase !== 'inspect' &&
@@ -457,7 +425,8 @@ export function registerFlowAgentsIpc(
                     ? // P0-2/P0-3：这条通道只对可信渲染器开放（上方已校验 sender/主框架），
                       // 因此 continue 可以标记为"人在 GUI 上亲自确认"，不需要再次弹确认框。
                       await host.run(
-                        (raw as { action?: unknown }).action === 'continue'
+                        (raw as { action?: unknown }).action === 'continue' &&
+                        (raw as { dispatchResume?: unknown }).dispatchResume !== true
                           ? { ...(raw as Record<string, unknown>), humanConfirmed: 'gui' }
                           : raw
                       )
@@ -467,27 +436,13 @@ export function registerFlowAgentsIpc(
                         ? host.collaboration(query.data)
                         : phase === 'stop'
                           ? (preflight ? null : host.stop(query.data))
-                          : phase === 'pause'
-                            ? host.pause(query.data)
+                          : dispatch?.success
+                            ? host.controlDispatch(dispatch.data)
                             : phase === 'inspect'
                               ? host.inspect(query.data)
                               : host.catalog(
                                   query.data,
-                                  catalog
-                                    .listModels()
-                                    .filter(
-                                      (model) =>
-                                        model.enabled &&
-                                        model.capabilities.some(
-                                          (capability) => capability.operation === 'text.generate'
-                                        )
-                                    )
-                                    .map((model) => ({
-                                      id: model.id,
-                                      name: model.name,
-                                      imageInput: supportsSampledVideoReview(model),
-                                      audioInput: supportsReviewAudioInput(model)
-                                    }))
+                                  flowModelCapabilityMetadata(catalog.listModels())
                                 )
         if (log)
           emitGatewayEvent('agent.desktop.completed', '画布 Agent 操作完成', context, {
@@ -576,6 +531,9 @@ export function registerFlowAgentsIpc(
         const patchPreview = getGraphPatchPreview(getDb(), projectId, buildId)
         if (!patchPreview || patchPreview.state !== 'preview')
           throw new AgentRuntimeError('FLOW_BUILD_MISSING', 'graph')
+        const current = openProject(projectId)
+        if (!current || current.meta.graphVersion !== patchPreview.expectedGraphVersion)
+          throw new AgentRuntimeError('FLOW_GRAPH_PATCH_PREVIEW_STALE', 'graph')
         const mediaAssets = listMedia(projectId)
         const mediaResolutions: Record<
           string,
@@ -671,7 +629,8 @@ export function registerFlowAgentsIpc(
       projectId: String(raw.projectId),
       definitionId: String(raw.definitionId),
       name: String(raw.name),
-      coordinatorNodeId: String(raw.coordinatorNodeId)
+      coordinatorNodeId: String(raw.coordinatorNodeId),
+      expectedContentHash: raw.expectedContentHash === undefined ? undefined : String(raw.expectedContentHash)
     })
   }))
   definitionHandle(IPC.flowAgents.definitionList, (raw) => ({

@@ -12,6 +12,7 @@ import {
   FlowAgentRunSchema,
   type FlowAgentRun,
   type FlowAgentStop,
+  type FlowDispatchControl,
   type FlowAgentReply,
   type FlowAgentView,
   type FlowAgentCatalog,
@@ -24,9 +25,11 @@ import {
 } from '../../shared/agent-flow/desktop-tasks'
 import { FlowSkillStore, BUILTIN_FLOW_SKILLS } from './skill-store'
 import { BUILTIN_CONTENT_SKILLS } from '../../shared/skill-agent'
+import { aiProcessPolicy } from '../../shared/engine/ai-process-policy'
 import { FlowTaskStore, agentThread, type AgentTaskRecord } from './task-store'
 import { FlowAssetStore } from './asset-store'
-import type { FlowAssetValue } from '../../shared/agent-flow/assets'
+import type { FlowAssetValue, FlowAssetVersion } from '../../shared/agent-flow/assets'
+import { SCOPED_DISCUSSION_REPLY_MAX_CHARS, type ScopedAgentDiscussionInput } from '../../shared/agent-flow/scoped-discussion'
 import {
   hostedCommandInputs,
   readHostedInputProjections,
@@ -58,7 +61,6 @@ import {
   splitFlowConfigValid,
   ttsFlowConfigValid,
   textFlowInputsValid,
-  aiProcessFlowConfigValid,
   aiProcessFlowInputsValid,
   humanTaskFlowConfigValid,
   humanTaskFlowInputsValid,
@@ -75,11 +77,22 @@ import { canonicalFlowJson } from '../../shared/agent-flow/semantic-revision'
 import type { z } from 'zod'
 import { AgentFlowAssetRefSchema } from '../../shared/agent-flow/node-contracts'
 import type { CoordinatorPort, ModelIdentity } from '../../shared/agent-flow/coordination'
+import { isPrivateFlowMcpCarrier } from '../../shared/agent-flow/flow-mcp-tool'
+import type { FlowMcpRuntimeBridge } from './flow-mcp-runtime-bridge'
 import { CoordinationStore, type CoordinationRun } from './coordination-store'
 import { isCurrentAssignment } from './coordination-policy'
 import { FlowReviewStore, reviewBinding } from './review-store'
 import { nextScopedReworkPlan } from './scoped-review-evidence'
-import { professionalContractHash, resolveProfessionalMethod } from './professional-skills'
+import { mergeProfessionalMethodInstructions, professionalContractHash, resolveProfessionalMethod } from './professional-skills'
+import { FlowPiSkillGrantStore, savedFlowPiSkillScope } from './flow-pi-skills'
+import { specialistWorkbench } from './workbench-projection'
+import {
+  describeScopedDiscussion,
+  projectScopedDiscussion,
+  sameScopedDiscussion,
+  scopedDiscussionDraft,
+  unavailableDiscussion
+} from './host-scoped-discussion'
 
 type Identity = { projectId: string; nodeId: string }
 interface ScopedAssignmentInput {
@@ -120,6 +133,7 @@ export class FlowAgentDesktopHost {
   }
   private readonly store: FlowTaskStore
   private readonly skills: FlowSkillStore
+  private readonly piSkills: FlowPiSkillGrantStore
   private readonly assets: FlowAssetStore
   private readonly active = new Map<string, AgentRuntime>()
   private readonly admission = new Set<string>()
@@ -131,14 +145,57 @@ export class FlowAgentDesktopHost {
     private readonly desktop: FlowCommandDesktop,
     private readonly model: (
       snapshot: ModelIdentity,
-      signal: AbortSignal
-    ) => Promise<AgentModelPort>
+      signal: AbortSignal,
+      assertPiSkillDispatch?: () => void
+    ) => Promise<AgentModelPort>,
+    private readonly privateMcp?: FlowMcpRuntimeBridge
   ) {
     this.store = new FlowTaskStore(db)
     this.skills = new FlowSkillStore(db)
+    this.piSkills = new FlowPiSkillGrantStore(db)
     this.assets = new FlowAssetStore(db, open)
     for (const skill of [...BUILTIN_FLOW_SKILLS, ...BUILTIN_CONTENT_SKILLS])
       this.skills.import(skill)
+  }
+
+  private assertPiSkillSnapshot(snapshot: AgentTaskSnapshot, readContent: boolean): string | undefined {
+    const pin = snapshot.piSkillTaskPin
+    if (!pin) return undefined
+    const error = (code: string): never => { throw new AgentRuntimeError(code, 'professional-pi-skill') }
+    const coordination = new CoordinationStore(this.db)
+    const parent = snapshot.coordinatorTaskId
+      ? coordination.byTask(snapshot.projectId, snapshot.coordinatorTaskId) : null
+    if (!parent || parent.nodeId !== pin.coordinatorNodeId ||
+        parent.config.graph?.inputProtocol !== 'scoped-v2' ||
+        !snapshot.professionalContractHash || !snapshot.effectiveInputPlan ||
+        coordination.owner(snapshot.projectId, snapshot.agentNodeId) !== parent.taskId ||
+        coordination.latest(snapshot.projectId, parent.nodeId)?.taskId !== parent.taskId ||
+        parent.children.findLast((child) => child.nodeId === snapshot.agentNodeId)?.taskId !== snapshot.taskId)
+      return error('FLOW_PI_SKILL_SCOPE_CHANGED')
+    const { file } = this.saved({ projectId: snapshot.projectId, nodeId: snapshot.agentNodeId })
+    const saved = savedFlowPiSkillScope(file, { projectId: snapshot.projectId, coordinatorNodeId: parent.nodeId, nodeId: snapshot.agentNodeId })
+    const pinned = parent.config.graph.nodes.find((node) => node.nodeId === snapshot.agentNodeId)
+    if (!saved.method || !pinned?.piSkillMethod ||
+        canonicalFlowJson(saved.method) !== canonicalFlowJson(pinned.piSkillMethod))
+      return error('FLOW_PI_SKILL_SCOPE_CHANGED')
+    const approved = this.piSkills.authorized(saved)
+    if (!approved) return error('FLOW_PI_SKILL_NOT_AUTHORIZED')
+    if (!pin.recipientFingerprint || pin.recipientFingerprint !== approved.recipientFingerprint)
+      return error('FLOW_PI_SKILL_RECIPIENT_CHANGED')
+    if (canonicalFlowJson(approved) !== canonicalFlowJson(pin)) return error('FLOW_PI_SKILL_SCOPE_CHANGED')
+    if (readContent) return this.piSkills.resolve(saved, pin).instructions
+    this.piSkills.assertMetadataReady(saved)
+    return undefined
+  }
+
+  private piSkillDispatchCheck(snapshot: AgentTaskSnapshot, signal: AbortSignal): (() => void) | undefined {
+    if (!snapshot.piSkillTaskPin) return undefined
+    return () => {
+      if (signal.aborted) throw new AgentRuntimeError('AGENT_CANCELLED', 'professional-pi-skill')
+      // SDK request assembly can await. Recheck the exact live grant, installed
+      // metadata and owner after that gap, not just during runtime admission.
+      this.assertPiSkillSnapshot(snapshot, false)
+    }
   }
 
   private key(input: Identity): string {
@@ -196,12 +253,14 @@ export class FlowAgentDesktopHost {
     return record
   }
 
-  private gateSubmission(record: AgentTaskRecord): CollaborationEvent | undefined {
+  private gateSubmission(
+    record: AgentTaskRecord,
+    events?: readonly CollaborationEvent[]
+  ): CollaborationEvent | undefined {
     const { humanGate: gate, snapshot } = record
     if (!gate || gate.taskId !== snapshot.taskId || gate.waitRevision !== record.waitRevision)
       return undefined
-    return new FlowCollaborationStore(this.db)
-      .read(agentThread(snapshot))
+    return (events ?? new FlowCollaborationStore(this.db).read(agentThread(snapshot)))
       .findLast((event) =>
         event.action === 'submit' &&
         event.projectId === snapshot.projectId &&
@@ -244,10 +303,10 @@ export class FlowAgentDesktopHost {
     return { coordinatorNodeId: parent.nodeId, coordinatorTaskId }
   }
 
-  private taskView(record: AgentTaskRecord): FlowAgentView {
+  private taskView(record: AgentTaskRecord, events?: readonly CollaborationEvent[]): FlowAgentView {
     const result = view(record)
     if (!result.humanGate) return result
-    const decision = this.gateSubmission(record)?.humanDecision
+    const decision = this.gateSubmission(record, events)?.humanDecision
     let parent: ReturnType<FlowAgentDesktopHost['gateParent']>
     try {
       parent = this.gateParent(record)
@@ -430,6 +489,23 @@ export class FlowAgentDesktopHost {
       scoped.plan.targetNodeIds.some((id) => !config.allowedNodeIds.includes(id))
     ))
       throw new AgentRuntimeError('FLOW_INPUT_TOOL_SCOPE_INVALID', 'admission')
+    // Reject known-unrunnable targets before freezing any upstream asset versions.
+    const savedTargets = (file.tldrawSnapshot as {
+      store: Record<string, { props: { config: string; nodeType: string } }>
+    }).store
+    for (const nodeId of config.allowedNodeIds) {
+      const node = file.nodes.find((item) => item.id === nodeId)
+      if (node?.type === 'chat' && savedTargets[nodeId]?.props?.nodeType === 'chat')
+        throw new AgentRuntimeError('FLOW_CHAT_TARGET_UNSUPPORTED', 'admission')
+      if (node?.type !== 'ai-process' || node.contractVersion !== 1) continue
+      const props = savedTargets[nodeId]?.props
+      if (props?.nodeType !== node.type)
+        throw new AgentRuntimeError('AGENT_TARGET_UNSUPPORTED', 'admission')
+      for (const rawConfig of [props.config, node.params.config]) {
+        const policy = aiProcessPolicy(rawConfig, 'flow')
+        if (!policy.ok) throw new AgentRuntimeError(policy.code, 'ai-process-config')
+      }
+    }
     const routedInputEdgeIds = raw.routedInputEdgeIds
       ? new Set(raw.routedInputEdgeIds)
       : undefined
@@ -515,6 +591,15 @@ export class FlowAgentDesktopHost {
           })
       }
       const node = file.nodes.find((item) => item.id === nodeId)
+      if (node && isPrivateFlowMcpCarrier(node.type)) {
+        if (!this.privateMcp || !scoped || !scopedTarget)
+          throw new AgentRuntimeError('FLOW_MCP_HOST_UNAVAILABLE', 'admission')
+        const ports = this.privateMcp.checkTarget(file, scoped.coordinatorTaskId, raw.nodeId, nodeId)
+        if (scopedTarget.inputs.length !== ports.length || ports.some((port) =>
+          scopedTarget.inputs.filter((input) => input.targetPortId === port && input.assets.length === 1).length !== 1))
+          throw new AgentRuntimeError('FLOW_MCP_COMMAND_SCOPE_INVALID', 'admission')
+        return { nodeId, contractVersion: 1 as const, inputs: scopedTarget.inputs }
+      }
       const adapter = node && flowTargetContract(node)
       if (!node || !adapter) throw new AgentRuntimeError('AGENT_TARGET_UNSUPPORTED', 'admission')
       const edges = scopedTarget
@@ -664,13 +749,12 @@ export class FlowAgentDesktopHost {
         throw new AgentRuntimeError('AGENT_INPUT_TYPE_UNSUPPORTED', 'admission')
       if (
         node.type === 'ai-process' &&
-        (!aiProcessFlowConfigValid(targetConfig) ||
-          !aiProcessFlowInputsValid(
-            inputs.map((input) => ({
-              targetPortId: input.targetPortId,
-              values: valuesFor(input.targetPortId, input.assets)
-            }))
-          ))
+        !aiProcessFlowInputsValid(
+          inputs.map((input) => ({
+            targetPortId: input.targetPortId,
+            values: valuesFor(input.targetPortId, input.assets)
+          }))
+        )
       )
         throw new AgentRuntimeError('AGENT_INPUT_TYPE_UNSUPPORTED', 'admission')
       // C4：人工任务目标——输入为参考上下文（类型校验同适配器）；AF-01 输出端口由 outputType 派生。
@@ -753,6 +837,16 @@ export class FlowAgentDesktopHost {
       throw new AgentRuntimeError('FLOW_COORDINATOR_CONFIG_INVALID', 'pause')
     return this.coordinator.pause(input)
   }
+  private dispatchCoordinator(input: FlowDispatchControl): CoordinatorPort {
+    if (!this.coordinator || agentRoleOf(this.saved(input).shape.props.config) !== 'coordinator')
+      throw new AgentRuntimeError('FLOW_COORDINATOR_CONFIG_INVALID', 'dispatch-control')
+    return this.coordinator
+  }
+
+  controlDispatch(input: FlowDispatchControl): FlowAgentView {
+    return this.dispatchCoordinator(input).controlDispatch(input)
+  }
+
   describeAssignment(input: FlowAgentRun, reusePriorSubmissions = false): AgentTaskSnapshot {
     return this.bind(input, reusePriorSubmissions)
   }
@@ -1030,12 +1124,7 @@ export class FlowAgentDesktopHost {
   private collaborationInputs(record: AgentTaskRecord): FlowAgentEffectiveInputsView | undefined {
     const { snapshot } = record
     const hosted = snapshot.effectiveInputPlan
-    if (!hosted) {
-      const parent = snapshot.coordinatorTaskId
-        ? new CoordinationStore(this.db).byTask(snapshot.projectId, snapshot.coordinatorTaskId)
-        : null
-      return parent?.config.graph?.inputProtocol === 'scoped-v2' ? { state: 'unrecorded' } : undefined
-    }
+    if (!hosted) return this.requiresScopedDiscussion(record) ? { state: 'unrecorded' } : undefined
     try {
       const projections = readHostedInputProjections(hosted, {
         projectId: snapshot.projectId,
@@ -1087,28 +1176,165 @@ export class FlowAgentDesktopHost {
     }
   }
 
-  collaboration(input: Identity): FlowAgentCollaborationView | null {
-    this.saved(input)
+  private requiresScopedDiscussion(record: AgentTaskRecord): boolean {
+    const { snapshot } = record
+    if (snapshot.effectiveInputPlan || snapshot.scopedRequestBudgetBytes !== undefined) return true
+    if (!snapshot.coordinatorTaskId) return false
+    const parent = new CoordinationStore(this.db).byTask(snapshot.projectId, snapshot.coordinatorTaskId)
+    // A missing parent is not evidence that this controlled task uses legacy disclosure.
+    return !parent || parent.config.graph?.inputProtocol === 'scoped-v2'
+  }
+
+  private assessScopedWait(
+    record: AgentTaskRecord,
+    task: FlowAgentView,
+    events: readonly CollaborationEvent[]
+  ): string | undefined {
+    if (task.state !== 'waiting' || task.waitKind !== 'human' ||
+        record.snapshot.config.interactionMode !== 'collaborative') return 'AGENT_NOT_WAITING'
+    if (record.humanGate && !task.humanGate) return 'FLOW_HUMAN_DECISION_OWNER_UNAVAILABLE'
+    if (task.humanDecisionPending || events.some((event) =>
+      event.action === 'submit' && event.projectId === record.snapshot.projectId &&
+      event.nodeId === record.snapshot.agentNodeId && event.taskId === record.snapshot.taskId &&
+      event.waitRevision === record.waitRevision)) return 'FLOW_DISCUSSION_DECISION_PENDING'
+    return undefined
+  }
+
+  private currentScopedDiscussionRecord(
+    input: FlowAgentCollaboration,
+    expected: AgentTaskRecord,
+    events: readonly CollaborationEvent[]
+  ): AgentTaskRecord {
+    const { file } = this.saved(input)
     const record = this.currentRecord(input)
+    if (!record ||
+        record.snapshot.taskId !== input.taskId ||
+        record.waitRevision !== input.waitRevision ||
+        record.snapshot.semanticRevision !== expected.snapshot.semanticRevision ||
+        record.snapshot.effectiveInputPlan?.hash !== expected.snapshot.effectiveInputPlan?.hash)
+      throw new AgentRuntimeError('RESUME_CONFLICT', 'discussion')
+    if (projectSemanticRevision(file) !== expected.snapshot.semanticRevision)
+      throw new AgentRuntimeError('FLOW_REVISION_CONFLICT', 'discussion')
+    const blocked = this.assessScopedWait(record, this.taskView(record), events)
+    if (blocked) throw new AgentRuntimeError(blocked, 'discussion')
+    return record
+  }
+
+  private async discussScoped(
+    record: AgentTaskRecord,
+    store: FlowCollaborationStore,
+    thread: string,
+    input: FlowAgentCollaboration
+  ): Promise<string> {
+    if (input.accepted !== undefined || input.selectedInputs !== undefined || input.selectedOutputs !== undefined)
+      throw new AgentRuntimeError('AGENT_INPUT_INVALID', 'discussion')
+    const read = (): ScopedAgentDiscussionInput => {
+      store.check(thread, input)
+      const events = store.read(thread)
+      const current = this.currentScopedDiscussionRecord(input, record, events)
+      this.assertPiSkillSnapshot(current.snapshot, false)
+      const resolve = (ref: AgentTaskRecord['outputRefs'][number]): FlowAssetVersion =>
+        this.assets.resolveInputs(input.projectId, [ref])[0]!
+      return projectScopedDiscussion(current, input, {
+        resolve,
+        currentDraft: () => scopedDiscussionDraft(current, this.receipts(current), resolve),
+        events: () => events
+      })
+    }
+    // Validate every selected item before model resolution, and recheck after the async boundary.
+    const request = read()
+    const signal = AbortSignal.timeout(30000)
+    const model = await this.model(record.snapshot, signal, this.piSkillDispatchCheck(record.snapshot, signal))
+    if (!model.discussScoped)
+      throw new AgentRuntimeError('AGENT_DISCUSSION_UNAVAILABLE', 'discussion')
+    const current = read()
+    if (!sameScopedDiscussion(request, current))
+      throw new AgentRuntimeError('FLOW_DISCUSSION_SELECTION_STALE', 'discussion')
+    const reply = await model.discussScoped(current, signal)
+    if (!reply.trim() || reply.length > SCOPED_DISCUSSION_REPLY_MAX_CHARS)
+      throw new AgentRuntimeError('COLLABORATION_LIMIT', 'discussion')
+    if (!sameScopedDiscussion(current, read()))
+      throw new AgentRuntimeError('FLOW_DISCUSSION_SELECTION_STALE', 'discussion')
+    return reply
+  }
+
+  collaboration(input: Identity): FlowAgentCollaborationView | null {
+    const { file } = this.saved(input)
+    const controlling = this.controllingRun(input)
+    const record = this.currentRecord(input, controlling)
     if (!record) return null
-    const events = new FlowCollaborationStore(this.db).read(agentThread(record.snapshot))
+    const { snapshot } = record
+    const thread = agentThread(snapshot)
+    const events = new FlowCollaborationStore(this.db).read(thread)
+    const coordinator = new CoordinationStore(this.db)
+    const parent = controlling ??
+      (snapshot.coordinatorTaskId ? coordinator.byTask(input.projectId, snapshot.coordinatorTaskId) : null)
+    let semanticRevision: string | undefined
+    try {
+      semanticRevision = projectSemanticRevision(file)
+    } catch {
+      // A partial/out-of-date saved canvas can show a read-only stale workbench,
+      // but it can never match or authorize the immutable task revision.
+    }
+    let savedReceipts: FlowCommandReceipt[] | undefined
+    const receipts = (): FlowCommandReceipt[] => savedReceipts ??= this.receipts(record)
     const adopted = record.state === 'completed' && record.outputRefs.length
       ? record.outputRefs
       : undefined
     const candidates = adopted ??
       (record.state === 'waiting' ? record.humanGate?.candidates : undefined) ??
-      this.receipts(record).filter((item) => item.state === 'committed').flatMap((item) => item.outputRefs)
-    // AF-04：当前工作稿 = 最近一次已提交候选成果正文（讨论与 GUI 共用同一事实）。
-    let workingDraft: string | undefined
-    if (candidates.length) {
-      const versions = this.assets.resolveInputs(input.projectId, candidates)
-      const last = versions[versions.length - 1]?.value
-      if (last && (last.kind === 'text' || last.kind === 'markdown')) workingDraft = last.text
-      else if (last && last.kind === 'json') workingDraft = JSON.stringify(last.data)
-    }
+      receipts().filter((item) => item.state === 'committed').flatMap((item) => item.outputRefs)
+    const task = this.taskView(record, events)
     const effectiveInputs = this.collaborationInputs(record)
+    let workingDraft: string | undefined
+    let discussionContext: FlowAgentCollaborationView['discussionContext']
+    if (effectiveInputs) {
+      if (effectiveInputs.state !== 'ready')
+        discussionContext = unavailableDiscussion('AGENT_EFFECTIVE_INPUT_UNAVAILABLE')
+      else {
+        const blocked = semanticRevision !== snapshot.semanticRevision
+          ? 'FLOW_REVISION_CONFLICT'
+          : this.assessScopedWait(record, task, events)
+        try {
+          const draft = task.state === 'waiting'
+            ? scopedDiscussionDraft(record, receipts(),
+                (ref) => this.assets.resolveInputs(input.projectId, [ref])[0]!)
+            : undefined
+          workingDraft = draft?.text
+          discussionContext = blocked
+            ? unavailableDiscussion(blocked)
+            : describeScopedDiscussion(record, draft, events)
+        } catch {
+          discussionContext = unavailableDiscussion('FLOW_DISCUSSION_SELECTION_STALE')
+        }
+      }
+    }
+    // Existing clients still receive the old working draft; only the new projection
+    // distinguishes draft, human choice, and a separately proved formal delivery.
+    let outputMaterialized = false
+    if ((!effectiveInputs || task.state === 'completed') && candidates.length) {
+      try {
+        const versions = this.assets.resolveInputs(input.projectId, candidates)
+        const last = versions[versions.length - 1]?.value
+        if (last && (last.kind === 'text' || last.kind === 'markdown')) workingDraft = last.text
+        else if (last && last.kind === 'json') workingDraft = JSON.stringify(last.data)
+        outputMaterialized = Boolean(adopted && versions.length === adopted.length)
+      } catch {
+        // A missing fixed asset is not substitutable with a newer canvas value.
+      }
+    }
+    const workbench = specialistWorkbench({
+      record, task, parent, semanticRevision, effectiveInputs, receipts,
+      gateDecision: this.gateSubmission(record, events)?.humanDecision,
+      hasLegacyPublication: () => !!parent &&
+        coordinator.hasEvent(parent, `${snapshot.taskId}:completed`, 'agent.completed'),
+      humanAccepted: (refs) => this.store.humanAccepted(thread, refs),
+      outputsAvailable: () => outputMaterialized
+    })
     return {
-      task: this.taskView(record),
+      task,
+      workbench,
+      ...(discussionContext ? { discussionContext } : {}),
       ...(effectiveInputs ? { effectiveInputs } : {}),
       goal: record.snapshot.goal,
       revision: events.length,
@@ -1144,13 +1370,21 @@ export class FlowAgentDesktopHost {
     }
   }
   private receipts(record: AgentTaskRecord): FlowCommandReceipt[] {
-    return (
+    const legacy = (
       this.db
         .prepare(
-          'SELECT receipt_json FROM flow_commands WHERE project_id=? AND task_id=? ORDER BY created_at,command_id'
+          'SELECT receipt_json,created_at FROM flow_commands WHERE project_id=? AND task_id=? ORDER BY created_at,command_id'
         )
-        .all(record.snapshot.projectId, record.snapshot.taskId) as Array<{ receipt_json: string }>
-    ).map((row) => JSON.parse(row.receipt_json))
+        .all(record.snapshot.projectId, record.snapshot.taskId) as Array<{ receipt_json: string; created_at: number }>
+    ).map((row) => ({ receipt: JSON.parse(row.receipt_json) as FlowCommandReceipt, createdAt: row.created_at }))
+    const privateReceipts = this.privateMcp?.orderedReceipts(record.snapshot.projectId, record.snapshot.taskId) ?? []
+    if (!privateReceipts.length) return legacy.map(({ receipt }) => receipt)
+    const sharedIds = new Set(legacy.map(({ receipt }) => receipt.commandId))
+    if (privateReceipts.some(({ receipt }) => sharedIds.has(receipt.commandId)))
+      throw new AgentRuntimeError('AGENT_RECEIPT_INVALID', 'receipt')
+    return [...legacy, ...privateReceipts]
+      .sort((a, b) => a.createdAt - b.createdAt || (a.receipt.commandId < b.receipt.commandId ? -1 : 1))
+      .map(({ receipt }) => receipt)
   }
   private restorableCommittedReceipt(
     record: AgentTaskRecord,
@@ -1431,7 +1665,11 @@ export class FlowAgentDesktopHost {
       } else {
         if (!input.text.trim()) throw new AgentRuntimeError('AGENT_INPUT_INVALID', 'discussion')
         let reply: string | undefined
-        if (input.action === 'discuss') {
+        if (input.action === 'discuss' && this.requiresScopedDiscussion(record)) {
+          reply = await this.discussScoped(record, store, rows.thread, input)
+        } else if (input.action === 'discuss') {
+          if (input.discussionSelection)
+            throw new AgentRuntimeError('FLOW_DISCUSSION_SELECTION_STALE', 'discussion')
           const model = await this.model(record.snapshot, AbortSignal.timeout(30000))
           if (!model.discuss)
             throw new AgentRuntimeError('AGENT_DISCUSSION_UNAVAILABLE', 'discussion')
@@ -1516,6 +1754,8 @@ export class FlowAgentDesktopHost {
       for (const receipt of this.receipts(record).filter((receipt) =>
         ['pending', 'unknown'].includes(receipt.state)
       )) {
+        // No generic ledger or provider recovery for private MCP effects.
+        if (this.privateMcp?.hasCommand(input.projectId, receipt.commandId)) continue
         let video: { id: string } | undefined
         try {
           video = this.db
@@ -1648,6 +1888,7 @@ export class FlowAgentDesktopHost {
     const input = FlowAgentRunSchema.parse(raw)
     if (this.coordinator && agentRoleOf(this.saved(input).shape.props.config) === 'coordinator')
       return this.coordinator.run(raw)
+    if (input.dispatchResume) throw new AgentRuntimeError('FLOW_DISPATCH_REQUIRES_RECHECK', 'dispatch-control')
     if (input.action === 'reconcile' || input.action === 'restore') return this.recover(input)
     const owner = new CoordinationStore(this.db).owner(input.projectId, input.nodeId)
     const prior = this.latest(input)
@@ -1732,15 +1973,22 @@ export class FlowAgentDesktopHost {
       if (input.action === 'continue' &&
           projectSemanticRevision(this.saved(input).file) !== snapshot.semanticRevision)
         throw new AgentRuntimeError('FLOW_REVISION_CONFLICT', 'resume')
-      if (snapshot.professionalContractHash && input.action === 'start') {
+      let piSkillModelInstructions: string | undefined
+      if (snapshot.professionalContractHash && (input.action === 'start' || snapshot.piSkillTaskPin)) {
         const parent = snapshot.coordinatorTaskId
           ? new CoordinationStore(this.db).byTask(input.projectId, snapshot.coordinatorTaskId)
           : null
         const stage = parent?.config.graph?.nodes.find((node) => node.nodeId === input.nodeId)
         if (!stage?.professional || professionalContractHash(stage.professional) !== snapshot.professionalContractHash ||
-            resolveProfessionalMethod(this.skills, stage.professional, snapshot.config.tools).methodInstructions?.trim() !==
-              snapshot.executionEnvelope?.methodInstructions)
+            Boolean(stage.piSkillMethod) !== Boolean(snapshot.piSkillTaskPin))
           throw new AgentRuntimeError('PROFESSIONAL_SKILL_MISMATCH', 'admission')
+        piSkillModelInstructions = this.assertPiSkillSnapshot(snapshot, true)
+        const base = resolveProfessionalMethod(this.skills, stage.professional, snapshot.config.tools).methodInstructions
+        mergeProfessionalMethodInstructions(base, piSkillModelInstructions)
+        if (base?.trim() !== snapshot.executionEnvelope?.methodInstructions)
+          throw new AgentRuntimeError('PROFESSIONAL_SKILL_MISMATCH', 'admission')
+      } else if (snapshot.piSkillTaskPin) {
+        throw new AgentRuntimeError('FLOW_PI_SKILL_SCOPE_CHANGED', 'admission')
       }
       const telemetry = createAgentTelemetry(snapshot, {
         traceId: input.traceId,
@@ -1784,13 +2032,17 @@ export class FlowAgentDesktopHost {
           }
         : await this.model(
             { ...snapshot, traceId: input.traceId, spanId: input.spanId },
-            controller.signal
+            controller.signal,
+            this.piSkillDispatchCheck(snapshot, controller.signal)
           )
       if (controller.signal.aborted) throw new AgentRuntimeError('AGENT_CANCELLED', 'admission')
+      const legacyToolPort = createLedgerToolPort(this.desktop.ledger, this.desktop.deliver)
+      const nativeToolPort = this.privateMcp?.port(snapshot, legacyToolPort) ?? legacyToolPort
       runtime = createAgentRuntime({
         snapshot,
         store: this.store,
         skills: this.skills,
+        ...(piSkillModelInstructions ? { piSkillModelInstructions } : {}),
         model,
         ...(snapshot.effectiveInputPlan ? {
           scopedInput: {
@@ -1808,7 +2060,7 @@ export class FlowAgentDesktopHost {
           resolveScopedOutput: (ref) => this.assets.resolveInputs(snapshot.projectId, [ref])[0]!.value
         } : {}),
         tools: {
-          ...createLedgerToolPort(this.desktop.ledger, this.desktop.deliver),
+          ...nativeToolPort,
           search: createSearchPort(this.assets, async (id) => (await getProvider(id))?.apiKey ?? '')
         },
         telemetry,
@@ -1817,6 +2069,7 @@ export class FlowAgentDesktopHost {
           const { file } = this.saved({ projectId: fixed.projectId, nodeId: fixed.agentNodeId })
           if (projectSemanticRevision(file) !== fixed.semanticRevision)
             throw new AgentRuntimeError('FLOW_REVISION_CONFLICT', 'revision')
+          this.assertPiSkillSnapshot(fixed, false)
         }
       })
       this.active.set(key, runtime)

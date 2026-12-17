@@ -1,7 +1,10 @@
 import type { Editor, JsonObject, TLShapeId } from 'tldraw'
 import type { NodeCardShape } from './NodeCardShape'
 import { deriveGraph } from './graph'
-import { markUndoPoint } from './history'
+import { HumanTaskInstanceSchema, type HumanTaskValue } from '@shared/agent-flow/node-contracts'
+import { readHumanTaskDraft } from '@shared/agent-flow/human-task-view'
+import { isLegacyArchivedExecutionResult } from '@shared/engine/archived-execution-result'
+import { appendNodeRunHistory, readNodeRunRecord } from '../engine/runRecord'
 
 export interface ArchivedDeliverySnapshot {
   archiveId: string
@@ -9,6 +12,7 @@ export interface ArchivedDeliverySnapshot {
   reason: 'upstream-rework'
   sourceNodeId: string
   text?: string
+  nodeExtra?: string
   mediaId?: string
   mediaPath?: string
   mediaMime?: string
@@ -33,8 +37,8 @@ export function collectDownstreamNodeIds(
   const visited = new Set<string>([startNodeId])
   const result: string[] = []
   const queue: string[] = [startNodeId]
-  while (queue.length > 0) {
-    const current = queue.shift()!
+  for (let i = 0; i < queue.length; i++) {
+    const current = queue[i]
     for (const next of adjacency.get(current) ?? []) {
       if (visited.has(next)) continue
       visited.add(next)
@@ -58,7 +62,8 @@ export function readArchivedDeliveries(shape: NodeCardShape): ArchivedDeliverySn
 
 function hasLiveDelivery(shape: NodeCardShape): boolean {
   const meta = (shape.meta as Record<string, unknown> | undefined) ?? {}
-  if (typeof meta.nodeResult === 'string' && meta.nodeResult.trim()) return true
+  if (typeof meta.nodeResult === 'string' && meta.nodeResult.trim()) return !isLegacyArchivedExecutionResult(shape)
+  if (typeof meta.nodeExtra === 'string' && meta.nodeExtra.trim()) return true
   if (typeof meta.humanTask === 'string' && meta.humanTask.trim()) return true
   if (typeof meta.agentTask === 'string' && meta.agentTask.trim()) return true
   if (shape.props.mediaId || shape.props.mediaPath) return true
@@ -71,6 +76,9 @@ const MEDIA_OUTPUT_NODE_TYPES = new Set([
   'image-gen',
   'image-edit',
   'image-crop',
+  'image-split',
+  'timeline',
+  'composite',
   'video',
   'video-clip',
   'video-depth',
@@ -100,14 +108,22 @@ export function archiveAndClearDownstreamCanvasNodes(
   )
   if (downstreamIds.length === 0) return { clearedIds: [], archivedCount: 0 }
 
-  markUndoPoint(editor, 'flow-upstream-rework-reset')
+  const patches: Parameters<Editor['updateShapes']>[0] = []
   const clearedIds: string[] = []
   let archivedCount = 0
 
   for (const id of downstreamIds) {
     const shape = editor.getShape<NodeCardShape>(id as TLShapeId)
     if (!shape || shape.type !== 'node-card') continue
-    const meta: JsonObject = { ...(shape.meta ?? {}) }
+    // Tldraw shallow-merges metadata: omitting a property does not clear it.
+    const meta: JsonObject = { nodeResult: '', nodeRun: null, nodeExtra: '' }
+    const previous = shape.meta
+    for (const key of ['agentTask', 'agentTaskId', 'agentAssetVersionId']) {
+      if (Object.hasOwn(previous, key)) meta[key] = ''
+    }
+    const priorRun = readNodeRunRecord(previous.nodeRun)
+    if (priorRun && priorRun.status !== 'running')
+      meta.nodeRunHistory = JSON.parse(JSON.stringify(appendNodeRunHistory(previous.nodeRunHistory, priorRun)))
     const existing = readArchivedDeliveries(shape)
 
     if (hasLiveDelivery(shape)) {
@@ -119,69 +135,57 @@ export function archiveAndClearDownstreamCanvasNodes(
         ...(shape.props.mediaId ? { mediaId: shape.props.mediaId } : {}),
         ...(shape.props.mediaPath ? { mediaPath: shape.props.mediaPath } : {}),
         ...(shape.props.mediaMime ? { mediaMime: shape.props.mediaMime } : {}),
-        ...(typeof meta.nodeResult === 'string' ? { nodeResult: meta.nodeResult } : {}),
-        ...(typeof meta.humanTask === 'string' ? { humanTask: meta.humanTask } : {}),
-        ...(typeof meta.agentTask === 'string' ? { agentTask: meta.agentTask } : {})
+        ...(typeof previous.nodeResult === 'string' && previous.nodeResult ? { nodeResult: previous.nodeResult } : {}),
+        ...(typeof previous.nodeExtra === 'string' && previous.nodeExtra ? { nodeExtra: previous.nodeExtra } : {}),
+        ...(typeof previous.humanTask === 'string' && previous.humanTask ? { humanTask: previous.humanTask } : {}),
+        ...(typeof previous.agentTask === 'string' && previous.agentTask ? { agentTask: previous.agentTask } : {})
       }
       meta.archivedDeliveries = JSON.stringify([snapshot, ...existing].slice(0, MAX_ARCHIVED_SNAPSHOTS))
       archivedCount += 1
     }
 
-    delete meta.nodeResult
-    // tldraw merges metadata; removing keys from this patch alone would keep an old wait live.
     if (shape.props.nodeType === 'human-task') {
+      const draft = readHumanTaskDraft(previous.humanTaskDraft)
       meta.humanTask = ''
       meta.humanTaskPending = ''
-      meta.humanTaskDraft = ''
       meta.humanTaskView = ''
-      meta.nodeResult = ''
+      // Preserve text the person has not submitted. Never promote it to a receipt.
+      meta.humanTaskDraft = draft ? JSON.stringify({ value: draft }) : ''
+    } else if (shape.props.nodeType === 'state-machine') {
+      meta.stateMachine = ''
+      meta.stateMachinePending = ''
+    } else if (shape.props.nodeType === 'iterate') {
+      meta.iterationCheckpoint = ''
+    } else if (shape.props.nodeType === 'composite') {
+      meta.compositeRunId = ''
+      meta.compositeCanvasRunId = ''
+      meta.compositeWaiting = false
+      meta.compositePartial = ''
+      meta.compositeResultStale = true
+    } else if (shape.props.nodeType === 'video') {
+      meta.videoTaskId = ''
+      meta.videoTaskOwner = ''
     }
-    delete meta.agentTask
-    delete meta.agentAssetVersionId
-    delete meta.agentTaskId
-
-    const clearMedia = MEDIA_OUTPUT_NODE_TYPES.has(shape.props.nodeType)
-    editor.updateShape({
+    const clearMedia = MEDIA_OUTPUT_NODE_TYPES.has(shape.props.nodeType) &&
+      !previous.flowAssetRef && !previous.pinnedOutput
+    patches.push({
       id: shape.id,
       type: 'node-card',
-      props: {
-        exec: 'idle',
-        ...(clearMedia ? { mediaId: '', mediaPath: '', mediaMime: '' } : {})
-      },
+      props: { exec: 'idle', ...(clearMedia ? { mediaId: '', mediaPath: '', mediaMime: '' } : {}) },
       meta
     })
     clearedIds.push(id)
   }
-
+  // Confirmed rework cannot be undone into an apparently valid old approval.
+  editor.run(() => editor.updateShapes(patches), { history: 'ignore' })
   return { clearedIds, archivedCount }
 }
 
-/** 从历史归档中恢复某一条旧交付物到当前节点。 */
-export function restoreArchivedDelivery(
-  editor: Editor,
-  nodeId: TLShapeId,
-  archiveId: string
-): boolean {
-  const shape = editor.getShape<NodeCardShape>(nodeId)
-  if (!shape || shape.type !== 'node-card') return false
-  const list = readArchivedDeliveries(shape)
-  const target = list.find((item) => item.archiveId === archiveId)
-  if (!target) return false
-  markUndoPoint(editor, 'flow-restore-archived-delivery')
-  const meta: JsonObject = { ...(shape.meta ?? {}) }
-  if (target.nodeResult !== undefined) meta.nodeResult = target.nodeResult
-  if (target.humanTask !== undefined) meta.humanTask = target.humanTask
-  if (target.agentTask !== undefined) meta.agentTask = target.agentTask
-  editor.updateShape({
-    id: shape.id,
-    type: 'node-card',
-    props: {
-      exec: 'success',
-      ...(target.mediaId !== undefined ? { mediaId: target.mediaId } : {}),
-      ...(target.mediaPath !== undefined ? { mediaPath: target.mediaPath } : {}),
-      ...(target.mediaMime !== undefined ? { mediaMime: target.mediaMime } : {})
-    },
-    meta
-  })
-  return true
+export function archivedHumanDraft(snapshot: ArchivedDeliverySnapshot): HumanTaskValue | undefined {
+  if (!snapshot.humanTask) return undefined
+  try {
+    return HumanTaskInstanceSchema.parse(JSON.parse(snapshot.humanTask)).result
+  } catch {
+    return undefined
+  }
 }

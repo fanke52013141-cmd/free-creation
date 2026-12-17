@@ -2,7 +2,7 @@ import { NodePrimaryButton } from '../../canvas/NodePresentation'
 import { useState } from 'react'
 import { useEditor } from 'tldraw'
 import type { NodeBodyProps } from '../registry'
-import { ReviewDecisionSchema } from '@shared/agent-flow/node-contracts'
+import { readCurrentReviewDecision } from '@shared/agent-flow/review'
 import { useAppStore } from '../../stores/app'
 import { useNodePanelStore } from '../../stores/nodePanel'
 import { ensureCanvasSaved } from '../../canvas/flow-asset-actions'
@@ -14,13 +14,7 @@ export function ReviewTaskControls({ shape }: Pick<NodeBodyProps, 'shape'>): Rea
     projectId = useAppStore((s) => s.currentProject?.id)
   const [busy, setBusy] = useState(false),
     [error, setError] = useState('')
-  const decision = (() => {
-    try {
-      return ReviewDecisionSchema.parse(JSON.parse(String(shape.meta?.nodeResult ?? '')))
-    } catch {
-      return null
-    }
-  })()
+  const decision = readCurrentReviewDecision(shape)
   const run = async (): Promise<void> => {
     if (!projectId || busy) return
     setBusy(true)

@@ -1,4 +1,15 @@
+import { FLOW_PI_SKILL_ERRORS } from './flow-pi-skill'
+
+export const FLOW_CHAT_UNAVAILABLE =
+  'AI 对话暂不支持 Agent Flow 自动调度。请作为独立对话使用；需自动加工时，请改用流程中的 AI 处理节点。'
+
 const messages: Record<string, string> = {
+  FLOW_CHAT_TARGET_UNSUPPORTED: FLOW_CHAT_UNAVAILABLE,
+  AI_PROCESS_CONFIG_INVALID: 'AI 处理配置或输出格式无效，请核对并保存；尚未执行。',
+  AI_PROCESS_CAPABILITY_INVALID: '节点能力无效，请检查 Skill 与 MCP 配置；尚未执行。',
+  FLOW_PI_CAPABILITY_FORBIDDEN: '此节点绑定了独立运行的 Skill 或 MCP 能力，Agent Flow 不继承这些授权。请保留原授权并移出控制范围，或改用不带这些授权的流程节点。',
+  FLOW_JSON_MODEL_POLICY_INVALID: 'Agent Flow 固定的模型、JSON 格式或节点能力不匹配。请在流程定义中修正，并发布新版本。',
+
   AGENT_CONTEXT_TOO_LARGE: '本次实际模型请求超出字节预算，尚未发送。请减少必要材料、工具说明或历史观察，或在允许范围内调整预算。',
   AGENT_EFFECTIVE_INPUT_BLOCKED: '节点缺少必需材料或最小输入仍超预算，尚未执行。请核对来源、端口和所需字段。',
   AGENT_EFFECTIVE_INPUT_SCOPE_MISMATCH: '固定任务输入与本轮执行范围不一致，已阻止读取或执行。请重新查看当前运行。',
@@ -66,6 +77,7 @@ const messages: Record<string, string> = {
   FLOW_BUILD_CONFIG_INVALID:
     '建图需要目标、模型、graph.preview@1 工具，以及一个允许读取的文本节点；可创建有限媒体与文本流程。',
   FLOW_BUILD_SOURCE_INVALID: '请选择一个文本节点作为建图材料来源。',
+  FLOW_GRAPH_PATCH_PREVIEW_STALE: '画布内容已更新，未应用旧提案。请取消旧预览并请外部 Agent 重新提出变更。',
   FLOW_BUILD_MISSING: '建图预览不存在，请重新生成预览。',
   FLOW_BUILD_CONFLICT: '拟创建节点已存在，请核对画布。',
   FLOW_BUILD_UNCONFIRMED: '建图保存尚未确认，请核对画布后重试提交。',
@@ -76,11 +88,17 @@ const messages: Record<string, string> = {
   FLOW_COORDINATOR_SCOPE_INVALID: '主 Agent 的处理范围需包含独立专业 Agent，请核对节点职责。',
   FLOW_HANDOFF_INPUT_REJECTED: '交接输入不属于该专业 Agent 的已连接固定材料，已阻断派发。',
   FLOW_PUBLICATION_UNCONFIRMED: '专业 Agent 的成果呈现尚未确认，请核对画布与保存状态。',
+  FLOW_DISCUSSION_SELECTION_STALE: '所选稿件或讨论记录不属于当前这一轮，请刷新并重新选择。',
+  FLOW_DISCUSSION_SLICE_INVALID: '所选稿件片段超出当前稿件范围，请重新选择。',
+  FLOW_DISCUSSION_DECISION_PENDING: '当前人工决定已保存。请先继续本轮任务，不再发送讨论。',
+  AGENT_DISCUSSION_UNAVAILABLE: '当前绑定模型无法执行本轮讨论，请检查模型能力。',
   COLLABORATION_REVISION_CONFLICT: '协作记录已更新，请重新打开本节点后提交。',
   COLLABORATION_INTENT_CONFLICT: '这次提交与原记录不一致，请核对协作记录。',
   COLLABORATION_SCOPE_CONFLICT: '新要求未保存或工具范围、连线已改变，请核对后重新启动任务。',
   COLLABORATION_LIMIT: '本次协作记录已达到上限，请停止后整理目标并启动新任务。',
-  RESUME_CONFLICT: '任务或等待版本已改变，请重新打开本节点核对。',
+  RESUME_CONFLICT: '任务或等待版本已改变，请刷新流程状态后重试。',
+  FLOW_DISPATCH_REQUIRES_RECHECK: '当前流程不能直接恢复派发，请核对当前等待原因和人工待办。',
+  FLOW_STATE_REVISION_CONFLICT: '流程状态已更新，请刷新总览并核对当前版本。',
   HUMAN_TASK_REVISION_CONFLICT: '人工待办的所属流程、轮次或材料已改变。请重新打开当前待办核对后再提交。',
   HUMAN_DECISION_REQUIRED: '等待人工决定。请先核对本轮候选并明确提交，不能直接放行。',
   FLOW_HUMAN_DECISION_OWNER_UNAVAILABLE: '本阶段已无法联系到所属流程。请刷新流程状态后再继续。',
@@ -107,10 +125,12 @@ const messages: Record<string, string> = {
   AGENT_SESSION_LOST: '上次执行已中断，请核对记录并停止旧任务后重新启动。',
   AGENT_CANCELLED: '任务已停止。',
   AGENT_CANCELLED_OR_TIMED_OUT: '执行已取消或超时，请核对记录后重新启动。',
+  ...FLOW_PI_SKILL_ERRORS,
   SKILL_MISSING: '绑定的 Skill 版本不存在，请重新选择。',
   SKILL_DISABLED: '绑定的 Skill 已停用，请选择可用版本。',
   SKILL_TOOL_MISSING: 'Skill 所需工具未启用，请检查节点设置。',
   SKILL_RESOURCE_DENIED: 'Skill 请求了未声明的资源，任务已阻断，请检查版本和资源说明。',
+  FLOW_DEFINITION_DRAFT_CHANGED: '已保存的画布与确认的内容不同，未创建新版本。请重新核对并发布。',
   FLOW_CANVAS_DIVERGED: '画布定义已修改。请在流程总览发布新版本或恢复原定义，再启动。',
   FLOW_REVISION_CONFLICT: '画布已发生变更，请停止旧任务后重新启动。',
   FLOW_PROJECT_INACTIVE: '请返回任务所属画布，再核对或继续。',

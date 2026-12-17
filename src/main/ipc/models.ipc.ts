@@ -1,6 +1,6 @@
 ﻿// IPC surface for the reusable model catalog. This is intentionally separate from gateway.ipc:
 // callers configure named connections and model definitions, then verify each exact capability.
-import { ipcMain } from 'electron'
+import { ipcMain } from '../security/license/business-ipc'
 import { emitDomainEvent } from '../diagnostics/ipc-domain-events'
 import type { ModelRuntime } from '@free-creation/model-runtime'
 import { IPC, type DeleteModelConnectionInput, type DeleteModelDefinitionInput, type DeleteModelDefinitionsInput, type DiscoverModelDefinitionsInput, type DiscoveredModel, type IpcEnvelope, type ResolveModelFeatureInput, type ResolvedModelFeature, type SaveModelConnectionInput, type SaveModelDefinitionInput, type SaveModelFeatureBindingInput, type ValidateModelDefinitionInput } from '../../shared/contracts'

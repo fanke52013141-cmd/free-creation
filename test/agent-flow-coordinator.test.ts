@@ -28,7 +28,7 @@ import type { DiagnosticsEventInput } from '../src/shared/observability'
 import { FlowReviewHost } from '../src/main/agent-flow/review-host'
 import { FlowReviewStore } from '../src/main/agent-flow/review-store'
 import { projectSemanticRevision } from '../src/main/agent-flow/command-intent'
-import { CoordinatorReviews } from '../src/main/agent-flow/coordinator-reviews'
+import { CoordinatorReviews, coordinationScopePayload } from '../src/main/agent-flow/coordinator-reviews'
 import { FlowGraphSchema } from '../src/shared/agent-flow/flow-graph'
 import { flowTargetPorts } from '../src/shared/agent-flow/video-adapter'
 import { compileFlowGraph } from '../src/shared/agent-flow/flow-graph-compiler'
@@ -496,6 +496,32 @@ function fixture(
 }
 
 describe('C3.3 coordinator sequential handoff', () => {
+  it('preserves scope order, external incoming edges and live manual overrides', () => {
+    const { file } = fixture()
+    const ids = ['second', 'first', 'second']
+    const definition = { text: 'revised', content: { kind: 'text', text: 'revised' } }
+    const review = {
+      state: 'manual-wait' as const,
+      responsibleNodeId: 'first',
+      nodeId: 'review',
+      requestId: 'wait',
+      round: 1,
+      manualDefinition: definition
+    }
+    const scope = coordinationScopePayload(file, ids, [review]) as {
+      nodes: Array<{ id: string }>
+      edges: unknown[]
+    }
+    expect(scope.nodes.map((node) => node.id)).toEqual(['first', 'second'])
+    expect(scope.nodes[0]).toMatchObject(definition)
+    expect(scope.edges).toEqual([file.edges[0], file.edges[2]].map(({ from, to }) => ({ from, to })))
+    ids.splice(0, ids.length, 'second')
+    expect(coordinationScopePayload(file, ids)).toEqual({
+      nodes: [scope.nodes[1]],
+      edges: [scope.edges[1]]
+    })
+    expect(coordinationScopePayload(file, [])).toEqual({ nodes: [], edges: [] })
+  })
   it('does not advance a restored projection after a concurrent stop', async () => {
     let entered!: () => void, release!: () => void
     const ready = new Promise<void>((done) => {
@@ -1355,19 +1381,91 @@ describe('C3.3 coordinator sequential handoff', () => {
     const waiting = await f.host.run(input)
     expect(waiting.task.state).toBe('waiting')
     expect(f.count().executions).toBe(0)
+    expect(f.coordinator.store.overview('p', 'main')).toMatchObject({
+      paused: true, canResumeDispatch: true, waitRevision: waiting.task.waitRevision
+    })
+    const receipt = {
+      projectId: 'p', nodeId: 'main', action: 'unpause' as const,
+      expectedTaskId: waiting.task.taskId, expectedState: 'waiting' as const,
+      expectedWaitRevision: waiting.task.waitRevision
+    }
+    expect(() => f.host.controlDispatch({ ...receipt, expectedTaskId: 'old' }))
+      .toThrow('RESUME_CONFLICT')
+    expect(() => f.host.controlDispatch({ ...receipt, expectedWaitRevision: receipt.expectedWaitRevision + 1 }))
+      .toThrow('RESUME_CONFLICT')
+    expect(() => f.host.controlDispatch({ ...receipt, expectedState: 'running' }))
+      .toThrow('RESUME_CONFLICT')
+    expect(() => f.host.controlDispatch({ ...receipt, nodeId: 'state' })).toThrow()
+    expect(f.count().executions).toBe(0)
     pause = () => {}
     const done = await f.host.run({
       ...input,
-      action: 'continue', humanConfirmed: 'gui' as const,
+      action: 'continue', dispatchResume: true,
       eventId: 'pause-resume',
       expectedTaskId: waiting.task.taskId,
       expectedWaitRevision: waiting.task.waitRevision
     })
-    expect(done.task.state).toBe('completed')
+    expect(done.task).toMatchObject({ state: 'completed', paused: false })
     expect(done.task.decisions).toBe(4)
     expect(f.count().executions).toBe(4)
     expect(availableInputVersions[1]).toEqual(availableInputVersions[0])
   })
+
+
+  it('unpauses the same active dispatch through stale in-memory checkpoints', async () => {
+    const entered = Promise.withResolvers<void>()
+    const proceed = Promise.withResolvers<void>()
+    const f = fixture({
+      coordinate: async (ctx) => {
+        entered.resolve()
+        await proceed.promise
+        return ctx.available.length
+          ? { kind: 'dispatch', nodeId: ctx.available[0].nodeId, goal: 'process',
+              completion: 'two calls', inputs: ctx.available[0].inputs }
+          : { kind: 'finish', outputs: ctx.completed.at(-1)!.outputs }
+      }
+    })
+    const completion = f.host.run(input)
+    try {
+      await entered.promise
+      const run = f.coordinator.store.latest('p', 'main')!
+      const request = {
+        projectId: 'p', nodeId: 'main', expectedTaskId: run.taskId,
+        expectedWaitRevision: run.waitRevision, expectedState: 'running' as const
+      }
+      expect(f.host.controlDispatch({ ...request, action: 'pause' })).toMatchObject({ paused: true })
+      f.coordinator.store.save(run)
+      expect(f.host.inspect(request)?.paused).toBe(true)
+      expect(f.host.controlDispatch({ ...request, action: 'unpause' })).toMatchObject({ paused: false })
+      f.coordinator.store.save(run)
+      expect(f.host.inspect(request)?.paused).toBe(false)
+    } finally { proceed.resolve() }
+    expect((await completion).task.state).toBe('completed')
+    expect(f.count().executions).toBe(4)
+  })
+
+  it('does not turn an existing human wait into dispatch-only continuation or approval', async () => {
+    const f = fixture({ coordinate: async () => ({ kind: 'wait' }) })
+    const conf = JSON.parse(f.byId.main.props.config)
+    conf.interactionMode = 'collaborative'
+    f.byId.main.props.config = JSON.stringify(conf)
+    const waiting = (await f.host.run(input)).task
+    expect(waiting.state).toBe('waiting')
+    const scope = { projectId: 'p', nodeId: 'main', expectedTaskId: waiting.taskId,
+      expectedWaitRevision: waiting.waitRevision }
+    const control = { ...scope, expectedState: 'waiting' as const }
+    expect(f.host.controlDispatch({ ...control, action: 'pause' })).toMatchObject({ paused: true })
+    const revision = f.coordinator.store.latest('p', 'main')!.revision
+    expect(f.coordinator.store.overview('p', 'main')).toMatchObject({ canResumeDispatch: false, paused: true })
+    const request = { ...input, ...scope, action: 'continue', eventId: 'resume-without-decision',
+      dispatchResume: true }
+    await expect(f.host.run(request)).rejects.toThrow('FLOW_DISPATCH_REQUIRES_RECHECK')
+    await expect(f.host.run({ ...request, humanConfirmed: 'gui' })).rejects.toThrow()
+    expect(f.host.controlDispatch({ ...control, action: 'unpause' })).toMatchObject({ paused: false, state: 'waiting' })
+    expect(f.coordinator.store.latest('p', 'main')).toMatchObject({ revision, waitRevision: waiting.waitRevision })
+    expect(f.count().executions).toBe(0)
+  })
+
 })
 
 describe('本轮依赖的投递边界', () => {

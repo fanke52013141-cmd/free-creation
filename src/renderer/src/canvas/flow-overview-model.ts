@@ -1,4 +1,5 @@
 import type { FlowRunOverview } from '@shared/agent-flow/run-overview'
+import { flowAgentFailureMessage } from '@shared/agent-flow/failure-messages'
 
 /** 流程总览：把运行事实（children/reviews）映射回声明式图结构，得到逐步可读的流程。 */
 export type FlowStepState =
@@ -31,6 +32,7 @@ export interface FlowStep {
   humanRole?: { roleId: string; name: string }
   detail?: string
   needsYou: boolean
+  adoptionTaskId?: string
   compositeWait?: FlowRunOverview['children'][number]['compositeWait']
   review?: { round: number; maxReworks: number; feedback?: string; state: string }
   gatedBy?: string
@@ -128,6 +130,9 @@ export function deriveFlowSteps(overview: FlowRunOverview): FlowStep[] {
     const roleLabel = kind === 'agent' && participation === 'collaborative' ? '人工协同' : KIND_ROLE[kind] ?? '专业'
     const review = reviewByNode.get(nodeId)
     const child = childByNode.get(nodeId)
+    const adoptionTaskId = kind === 'capability' && overview.state === 'waiting' &&
+      overview.code === 'HUMAN_ADOPTION_REQUIRED' && child?.state === 'waiting' &&
+      child.adoptionPending === true && !child.waitKind && !child.compositeWait ? child.taskId : undefined
     let state: FlowStepState = 'idle'
     let detail: string | undefined
     let needsYou = false
@@ -159,7 +164,7 @@ export function deriveFlowSteps(overview: FlowRunOverview): FlowStep[] {
       else if (child.waitKind === 'host') state = 'waiting-host'
       else if (child.state === 'running') state = 'running'
       else if (child.state === 'waiting') {
-        if (child.compositeWait || child.waitKind === 'human' || kind === 'human-task' ||
+        if (adoptionTaskId || child.compositeWait || child.waitKind === 'human' || kind === 'human-task' ||
           participation === 'collaborative') {
           state = 'waiting-human'
           needsYou = true
@@ -168,9 +173,9 @@ export function deriveFlowSteps(overview: FlowRunOverview): FlowStep[] {
       else if (child.state === 'failed') state = 'failed'
       else if (child.state === 'cancelled') state = 'cancelled'
       else state = 'idle'
-      detail = child.compositeWait
-        ? `等待提交子流程步骤「${child.compositeWait.stepKey}」的结果`
-        : WAIT_DETAILS[state] ?? child.goal
+      detail = adoptionTaskId ? 'AI 已完成本步。核对产出并采用后，下游才会继续。'
+        : child.compositeWait ? `等待提交子流程步骤「${child.compositeWait.stepKey}」的结果`
+          : WAIT_DETAILS[state] ?? child.goal
       if (child.state === 'skipped') {
         state = 'skipped'
         detail = '本次执行回执为已跳过'
@@ -201,9 +206,30 @@ export function deriveFlowSteps(overview: FlowRunOverview): FlowStep[] {
     const humanRole = roleId
       ? { roleId, name: graph?.roles?.find((role) => role.roleId === roleId)?.name ?? (roleId === 'owner' ? '我' : roleId) }
       : undefined
-    steps.push({ nodeId, title, kind, participation, state, roleLabel, humanRole, detail, needsYou, compositeWait: child?.compositeWait, review: reviewInfo, gatedBy })
+    steps.push({ nodeId, title, kind, participation, state, roleLabel, humanRole, detail, needsYou, ...(adoptionTaskId ? { adoptionTaskId } : {}), compositeWait: child?.compositeWait, review: reviewInfo, gatedBy })
   }
   return steps
+}
+
+/** Data-only branch badges: duplicate edges to the same target are not forks. */
+export function flowBranchTargets(
+  edges?: Readonly<NonNullable<FlowRunOverview['graph']>['edges']>
+): ReadonlySet<string> {
+  const children = new Map<string, Set<string>>()
+  for (const edge of edges ?? []) {
+    if (edge.kind !== 'data') continue
+    let targets = children.get(edge.from)
+    if (!targets) {
+      targets = new Set<string>()
+      children.set(edge.from, targets)
+    }
+    targets.add(edge.to)
+  }
+  const branches = new Set<string>()
+  for (const targets of children.values()) {
+    if (targets.size > 1) for (const id of targets) branches.add(id)
+  }
+  return branches
 }
 
 export function flowProgress(steps: FlowStep[]): { done: number; total: number; percent: number } {
@@ -211,6 +237,35 @@ export function flowProgress(steps: FlowStep[]): { done: number; total: number; 
   const total = steps.filter((step) => step.state !== 'skipped').length
   const done = steps.filter((step) => step.state === 'completed' || step.state === 'review-passed').length
   return { done, total, percent: total ? Math.round((done / total) * 100) : 0 }
+}
+
+export function flowWaitReadout(overview: FlowRunOverview, steps: FlowStep[]): FlowStep | null {
+  if (overview.state !== 'waiting' || overview.contextMaterialWait ||
+      steps.some((step) => step.needsYou)) return null
+  // A volatile external result must first be inspected, not presented as routine continuation.
+  return steps.find((step) =>
+    ['waiting-reconcile', 'waiting-tool', 'waiting-host', 'waiting-execution'].includes(step.state)) ?? null
+}
+
+export function flowRunStatus(overview: FlowRunOverview, steps: FlowStep[]): { label: string; color: string } {
+  switch (overview.state) {
+    case 'completed': return { label: '已完成', color: '#34d399' }
+    case 'failed': return { label: '执行失败', color: '#ff6b6b' }
+    case 'blocked': return { label: '已阻断', color: '#ff6b6b' }
+    case 'cancelled': return { label: '已取消', color: '#9aa4b2' }
+  }
+  if (overview.paused) return { label: '已暂停派发', color: '#e0a458' }
+  if (overview.state === 'ready') return { label: '待启动', color: '#9aa4b2' }
+  if (overview.state === 'running') return { label: '执行中', color: '#fbbf24' }
+  const label = overview.contextMaterialWait ? '等待补充材料'
+    : overview.waitReason === 'human' || steps.some((step) => step.needsYou) ? '等待人工'
+    : overview.waitReason === 'pending-review' ? '等待审核'
+    : steps.some((step) => step.state === 'waiting-reconcile') ? '等待核对'
+    : steps.some((step) => step.state === 'waiting-host') ? '等待宿主恢复'
+    : steps.some((step) => step.state === 'waiting-tool') ? '等待工具结果'
+    : overview.waitReason === 'active-child' || flowWaitReadout(overview, steps) ? '等待执行结果'
+    : '等待继续'
+  return { label, color: '#e0a458' }
 }
 
 /** "当前"横幅：最该被用户看到的一件事（人工阻塞 > 审核返工 > 执行中 > 完成/失败）。 */
@@ -233,11 +288,11 @@ export function deriveNow(overview: FlowRunOverview, steps: FlowStep[]): FlowNow
       tone: 'human'
     }
   }
-  const human = steps.find((step) => step.needsYou)
+  const human = steps.find((step) => step.adoptionTaskId) ?? steps.find((step) => step.needsYou)
   if (human) {
     return {
       nodeId: human.nodeId,
-      title: `${human.title} · ${human.state === 'waiting-human' ? '等待人工' : '需要你处理'}`,
+      title: `${human.title} · ${human.adoptionTaskId ? '等待采用' : human.state === 'waiting-human' ? '等待人工' : '需要你处理'}`,
       detail: human.detail ?? '等待你的确认后继续。',
       tone: 'human',
       action: human.kind === 'agent' ? 'collaborate' : 'locate'
@@ -277,9 +332,19 @@ export function deriveNow(overview: FlowRunOverview, steps: FlowStep[]): FlowNow
     return { nodeId: overview.nodeId, title: '等待宿主恢复', detail: '执行会话已中断，请检查恢复选项。', tone: 'failed', action: 'locate' }
   }
   if (overview.state === 'failed' || overview.state === 'blocked') {
-    return { nodeId: overview.nodeId, title: '流程已阻断', detail: overview.code ?? '请核对后重试。', tone: 'failed', action: 'locate' }
+    return {
+      nodeId: overview.nodeId, title: overview.state === 'failed' ? '流程执行失败' : '流程已阻断',
+      detail: overview.code ? flowAgentFailureMessage(overview.code) : '请核对运行记录后重试。',
+      tone: 'failed', action: 'locate'
+    }
   }
-  return { nodeId: overview.nodeId, title: overview.paused ? '派发已暂停' : '等待启动', detail: overview.goal, tone: 'idle', action: 'locate' }
+  return {
+    nodeId: overview.nodeId,
+    title: overview.paused ? '派发已暂停' : overview.state === 'waiting' ? '等待继续' : '等待启动',
+    detail: overview.paused ? '暂停只阻止派发新的步骤，已在执行的步骤可以收尾。'
+      : overview.state === 'waiting' ? '核对本轮进度后，可以继续此流程。' : '就绪后可从阶段轨启动流程。',
+    tone: 'idle', action: 'locate'
+  }
 }
 
 const EVENT_LABELS: Record<string, string> = {

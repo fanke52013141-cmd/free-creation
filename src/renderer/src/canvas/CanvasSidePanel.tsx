@@ -23,6 +23,8 @@ import { addNodeLibraryEntry, insertPublishedNodeFlow } from './node-library'
 import { CompositeVersionDialog } from '../composite/CompositeVersionDialog'
 import { CompositeCanvasEditor } from '../composite/CompositeCanvasEditor'
 import { markUndoPoint } from './history'
+import { migrateLegacyFlowTestInputs } from './flow-test-input-drafts'
+import { showNodeBesidePanel } from './side-panel-location'
 import { toast } from '../stores/toast'
 import { useConfirmStore } from '../stores/confirm'
 import { mapRunError, statusText } from '../engine/error-mapping'
@@ -87,8 +89,8 @@ const RUN_CENTER_FILTERS: { key: RunStatusFilter; label: string }[] = [
   { key: 'waiting-input', label: '等待人工' },
   { key: 'success', label: '成功' },
   { key: 'failed', label: '失败' },
-  { key: 'skipped', label: '跳过' },
-  { key: 'cancelled', label: '已取消' }
+  { key: 'skipped', label: statusText('skipped') },
+  { key: 'cancelled', label: statusText('cancelled') }
 ]
 
 const restoreDiagnostics = new DiagnosticsProducer({
@@ -678,12 +680,11 @@ function RunsPanel({
     ...(focus ? { nodeId: focus.nodeId, runId: focus.runId } : {})
   })
 
-  const locate = (run: IndexedNodeRun): void => {
+  const locate = (run: IndexedNodeRun, panel: HTMLElement | null): void => {
     if (!editor) return toast('画布尚未就绪')
     const shape = editor.getShape(run.nodeId as TLShapeId)
     if (!shape || shape.type !== 'node-card') return toast('来源节点已删除或不可用')
-    editor.setSelectedShapes([shape.id])
-    editor.zoomToSelection({ animation: { duration: 220 } })
+    showNodeBesidePanel(editor, shape.id, panel)
     toast(`已定位到「${run.nodeTitle}」`)
   }
 
@@ -743,6 +744,9 @@ function RunsPanel({
           正在查看来自资产的对应运行记录
           <button onClick={onClearFocus}>查看全部</button>
         </div>
+      )}
+      {(keyword.trim() || status !== 'all' || focus) && (
+        <p className="runs-match-count" role="status">匹配 {visible.length} 条 / 共 {entries.length} 条</p>
       )}
       {visible.length === 0 && (
         <p className="side-panel-empty" role="status">
@@ -808,7 +812,7 @@ function RunsPanel({
                       </button>
                     </>
                   )}
-                  <button onClick={() => locate(run)}>
+                  <button onClick={(event) => locate(run, event.currentTarget.closest('.side-panel'))}>
                     <Icon name="target" size={12} /> 回到节点
                   </button>
                 </div>
@@ -971,6 +975,7 @@ function HistoryPanel({
       })
       if (!restoreContext.current.mounted || restoreContext.current.projectId !== projectId) return
       if (result.kind === 'restored') {
+        migrateLegacyFlowTestInputs(editor, projectId)
         markUndoPoint(editor, 'restore-snapshot')
         toast(`已回溯到「${snap.label}」；如需返回，可恢复「${checkpointLabel}」`, 5000)
       } else if (result.kind === 'cancelled') {
@@ -1121,12 +1126,11 @@ function TasksPanel({
     groups.set(roleId, group)
   }
   const selectedRole = groups.has(viewRole) ? viewRole : ''
-  const locate = (item: HumanInboxItem): void => {
+  const locate = (item: HumanInboxItem, panel: HTMLElement | null): void => {
     if (!editor) return toast('画布尚未就绪')
     const shape = editor.getShape(item.nodeId as TLShapeId)
     if (!shape || shape.type !== 'node-card') return toast('来源节点已删除或不可用')
-    editor.setSelectedShapes([shape.id])
-    editor.zoomToSelection({ animation: { duration: 220 } })
+    showNodeBesidePanel(editor, shape.id, panel)
     toast(`已定位到「${item.title}」`)
   }
   const renderItem = (item: HumanInboxItem): React.JSX.Element => (
@@ -1151,7 +1155,7 @@ function TasksPanel({
         </div>
       </div>
       <div className="run-card-actions">
-        <button onClick={() => locate(item)}>
+        <button onClick={(event) => locate(item, event.currentTarget.closest('.side-panel'))}>
           <Icon name="target" size={12} /> 回到节点
         </button>
       </div>
@@ -1191,6 +1195,11 @@ function TasksPanel({
             ))}
           </AppSelect>
         </div>
+      )}
+      {selectedRole && (
+        <p className="runs-match-count" role="status">
+          匹配 {(groups.get(selectedRole)?.items.length ?? 0) + alerts.length} 项 / 共 {items.length} 项
+        </p>
       )}
       {items.length > 0 &&
         [...groups]
@@ -1357,9 +1366,9 @@ export function CanvasSidePanel({
             </span>
             <strong className="side-panel-title">
               {meta.title}
-              {tab === 'runs' && <span className="side-panel-count">（{runEntries.length} 条）</span>}
+              {tab === 'runs' && <span className="side-panel-count">（共 {runEntries.length} 条）</span>}
               {tab === 'tasks' && (humanInbox.length > 0 || (!overviewInbox.pending && !overviewInbox.staleCount)) &&
-                <span className="side-panel-count">（{humanInbox.length} 项）</span>}
+                <span className="side-panel-count">（共 {humanInbox.length} 项）</span>}
             </strong>
             <button className="side-panel-close" aria-label="关闭面板" onClick={onClose}>
               <Icon name="close" size={15} />

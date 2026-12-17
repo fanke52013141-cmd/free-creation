@@ -527,3 +527,318 @@ it.each(['reject', 'drop'] as const)(
     expect(getCompositeRun(h.handshakes[0].ownRunId)?.run.status).toBe('failed')
   }
 )
+
+// Opt-in only: real SQLite/WAL and scheduler, synthetic transport, no model cost.
+if (process.env.FREE_CREATION_BENCH_RESUME === '1') {
+  it('QA B5: 160-step real waiting/resume round trip, two checkpoint layouts', async () => {
+    const fs = await import('node:fs/promises')
+    const { tmpdir } = await import('node:os')
+    const { join } = await import('node:path')
+    const attemptId = 'first-generation'
+    const repeats = Number(process.env.CANVAS_QA_B5_REPEATS || '5')
+    expect(Number.isInteger(repeats)).toBe(true)
+    expect(repeats).toBeGreaterThanOrEqual(1)
+    expect(repeats).toBeLessThanOrEqual(40)
+    const layouts = ['legacy', 'rows'] as const
+    type Layout = (typeof layouts)[number]
+    const mark = () => process.hrtime.bigint()
+    const ms = (a: bigint, b = mark()) => Number(b - a) / 1e6
+    const record: Array<{
+      iteration: number
+      warm: boolean
+      layout: Layout
+      seedMs: number
+      handedAt: number
+      admittedAt: number
+      finishedAt: number
+      priorSqlBytes: number
+      finalCheckpointRows: number
+    }> = []
+    const stepIds = Array.from({ length: 158 }, (_, i) => 'previous-' + String(i).padStart(3, '0'))
+    const priorNodeTexts = Object.fromEntries(
+      stepIds.map((id, i) => {
+        const label = '实际模拟已确认脚本 ' + String(i).padStart(3, '0') + '\n'
+        const marker = label + 'x'.repeat(4096 - Buffer.byteLength(label))
+        expect(Buffer.byteLength(marker, 'utf8')).toBe(4096)
+        return [id, marker]
+      })
+    )
+    const aiText = '已完成的模型结果\n' + 'y'.repeat(4096 - Buffer.byteLength('已完成的模型结果\n'))
+    const humanText = '这是恢复之后唯一执行的人类确认'
+    const newManifest = {
+      ...manifest,
+      capabilityId: 'bench-wait-resume-160',
+      name: '160 步真实回放接入验证',
+      outputs: [
+        ...manifest.outputs,
+        {
+          id: 'earliest',
+          label: '最早的旧节点',
+          type: 'text',
+          required: true,
+          cardinality: 'one',
+          source: { nodeId: stepIds[0], portId: out.id }
+        },
+        {
+          id: 'latest',
+          label: '最晚的旧节点',
+          type: 'text',
+          required: true,
+          cardinality: 'one',
+          source: { nodeId: stepIds.at(-1), portId: out.id }
+        }
+      ],
+      dependencies: [...manifest.dependencies, { id: 'text', kind: 'node', contractVersion: 3 }],
+      graph: {
+        nodes: [
+          ...stepIds.map((id, i) => ({
+            id,
+            nodeType: 'text',
+            contractVersion: 3,
+            title: id,
+            dx: (i % 10) * 380,
+            dy: Math.floor(i / 10) * 300,
+            w: 340,
+            h: 260,
+            text: priorNodeTexts[id],
+            ports: [out]
+          })),
+          ...manifest.graph.nodes.map((shape: any) => ({ ...shape, dx: 4180 }))
+        ],
+        edges: []
+      }
+    }
+    const gate = validateCompositePublication(newManifest)
+    expect(gate.issues).toEqual([])
+    const only = process.env.CANVAS_QA_B5_LAYOUT
+    const requestedLayouts = only ? layouts.filter((l) => l === only) : [...layouts]
+    expect(requestedLayouts.length).toBeGreaterThan(0)
+    const defaultRows = process.env.CANVAS_QA_B5_DEFAULT_ROWS === '1'
+    const temp = await fs.mkdtemp(join(tmpdir(), 'b5-actual-resume-'))
+    try {
+      for (let iteration = 0; iteration < repeats + 1; iteration++) {
+        const order = iteration % 2 ? [...requestedLayouts].reverse() : requestedLayouts
+        for (const layout of order) {
+          fixture.db.close()
+          const dbFile = join(temp, layout + '-' + iteration + '.sqlite')
+          fixture.db = new Database(dbFile)
+          fixture.db.pragma('journal_mode = WAL')
+          fixture.db.pragma('synchronous = NORMAL')
+          migrateDatabase(fixture.db)
+          resetEnginePhase()
+          vi.stubEnv(
+            'CANVAS_COMPOSITE_CHECKPOINT_LAYOUT',
+            layout === 'rows' && defaultRows ? undefined : layout
+          )
+          const { record: published } = await publishCompositeVersion(newManifest)
+          const runId = 'bench-' + layout + '-' + iteration
+          const projectId = 'headless-' + runId
+          const lease = { runId, attemptId }
+          createCompositeRun({
+            id: runId,
+            projectId,
+            attemptId,
+            capabilityId: published.capabilityId,
+            capabilityVersion: published.version,
+            contentHash: published.contentHash,
+            inputValues: serializeCompositeInputEntries(rawInputs)
+          })
+          const layoutRow = fixture.db
+            .prepare('SELECT checkpoint_layout FROM composite_runs WHERE id = ?')
+            .get(runId) as { checkpoint_layout: number }
+          expect(layoutRow.checkpoint_layout).toBe(layout === 'legacy' ? 1 : 2)
+          const t = mark()
+          for (const nodeId of [...stepIds, 'ai']) {
+            const nodeType = nodeId === 'ai' ? 'ai-process' : 'text'
+            const text = nodeId === 'ai' ? aiText : priorNodeTexts[nodeId]
+            expect(
+              recordCompositeRunStep({ ...lease, stepKey: nodeId, nodeType, status: 'running' })
+            ).toBe(true)
+            expect(
+              recordCompositeStepOutput({
+                ...lease,
+                nodeId,
+                nodeResult: JSON.stringify({ kind: 'text', text }),
+                nodeRun: {
+                  runId: runId + ':' + nodeId,
+                  status: 'success',
+                  startedAt: 1,
+                  finishedAt: 2,
+                  inputs: {},
+                  outputPorts: [out.id],
+                  outputValues: { [out.id]: [{ kind: 'text', text }] }
+                }
+              })
+            ).toBe(true)
+            expect(
+              recordCompositeRunStep({ ...lease, stepKey: nodeId, nodeType, status: 'completed' })
+            ).toBe(true)
+          }
+          const seedMs = ms(t)
+          expect(waitCompositeRun({ ...lease, stepKey: 'human' })).toBe(true)
+          const requestId = runId + ':human'
+          openCompositeRunWait({ runId, requestId, kind: 'human', stepKey: 'human', fields: [] })
+          expect(
+            satisfyCompositeRunWait({
+              requestId,
+              revision: 1,
+              value: { kind: 'text', text: humanText },
+              submittedBy: 'fixture'
+            }).ok
+          ).toBe(true)
+          expect(getCompositeRun(runId)?.run.status).toBe('waiting-input')
+          // Force a real reopen and a switch of the default for NEW runs.
+          // An existing wait must retain its exact layout and historical output.
+          fixture.db.close()
+          fixture.db = new Database(dbFile)
+          fixture.db.pragma('synchronous = NORMAL')
+          vi.stubEnv('CANVAS_COMPOSITE_CHECKPOINT_LAYOUT', layout === 'legacy' ? 'rows' : 'legacy')
+          const priorSqlBytes = (
+            layout === 'legacy'
+              ? fixture.db.prepare(
+                  'SELECT length(CAST(step_outputs AS BLOB)) FROM composite_runs WHERE id=?'
+                )
+              : fixture.db.prepare(
+                  'SELECT sum(length(CAST(checkpoint_json AS BLOB))) FROM composite_run_step_outputs WHERE run_id=?'
+                )
+          )
+            .pluck()
+            .get(runId) as number
+          expect(priorSqlBytes).toBeGreaterThan(159 * 4096 * 2)
+          let finalCheckpointRows = 0
+          // Timing begins after publication, fixture construction and owner-supplied approval.
+          const hold = defer()
+          hold.resolve()
+          const bound = cleanups.length
+          const harness = makeHarness(hold)
+          let handedAt = 0,
+            admittedAt = 0,
+            finishedAt = 0
+          try {
+            const origin = harness.ctx.desktop.run
+            harness.ctx.desktop.run = async (request: any) => {
+              handedAt = ms(start)
+              return origin(request)
+            }
+            const start = mark()
+            await executeCompositeRunResumeOp(harness.ctx, { runId })
+            admittedAt = ms(start)
+            const terminal = await harness.launches[0]
+            finishedAt = ms(start)
+            expect(terminal).toMatchObject({ status: 'done' })
+            expect(harness.handshakes).toHaveLength(1)
+            const hand = harness.handshakes[0]
+            expect(hand.compositeCompletedSteps).toHaveLength(159)
+            expect(Object.keys(hand.compositeStepOutputs)).toEqual([...stepIds, 'ai'])
+            expect(new Set(hand.compositeCompletedSteps)).toEqual(new Set([...stepIds, 'ai']))
+            expect(hand.compositeInputs).toEqual(rawInputs)
+            expect(hand.compositeResumeWaitRevision).toBe(1)
+            for (const id of [...stepIds, 'ai']) {
+              const output = hand.compositeStepOutputs[id]
+              expect(JSON.parse(output.nodeResult).text).toBe(
+                id === 'ai' ? aiText : priorNodeTexts[id]
+              )
+              expect(output.nodeRun.outputValues[out.id][0].text).toBe(
+                id === 'ai' ? aiText : priorNodeTexts[id]
+              )
+            }
+            expect(harness.replies.map((r: any) => r.ok)).toEqual([true])
+            expect(harness.starts).toEqual([])
+            expect(harness.events.filter((e) => e[0] === 'runStepOutput').map((e) => e[1])).toEqual(
+              ['human']
+            )
+            finalCheckpointRows = fixture.db
+              .prepare('SELECT count(*) FROM composite_run_step_outputs WHERE run_id=?')
+              .pluck()
+              .get(runId) as number
+            expect(finalCheckpointRows).toBe(layout === 'legacy' ? 0 : 160)
+            expect(Object.keys(getCompositeStepOutputs(runId))).toEqual([...stepIds, 'ai', 'human'])
+            expect(
+              recordCompositeStepOutput({
+                ...lease,
+                nodeId: 'ai',
+                nodeResult: 'unauthorized overwrite',
+                nodeRun: null
+              })
+            ).toBe(false)
+            await expect(executeCompositeRunResumeOp(harness.ctx, { runId })).rejects.toMatchObject(
+              { code: 'RUN_NOT_WAITING' }
+            )
+            expect(harness.handshakes).toHaveLength(1)
+            const restored = getCompositeRun(runId)
+            expect(restored?.steps).toHaveLength(160)
+            expect(restored?.run.status).toBe('completed')
+            expect(restored?.run.outputValues).toMatchObject({
+              ai: { text: aiText },
+              human: { text: humanText },
+              earliest: { text: priorNodeTexts[stepIds[0]] },
+              latest: { text: priorNodeTexts[stepIds.at(-1)!] }
+            })
+          } finally {
+            while (cleanups.length > bound) cleanups.pop()!()
+          }
+          record.push({
+            iteration,
+            warm: iteration === 0,
+            layout,
+            seedMs,
+            handedAt,
+            admittedAt,
+            finishedAt,
+            priorSqlBytes,
+            finalCheckpointRows
+          })
+        }
+      }
+      const summarize = (layout: Layout) => {
+        const rows = record.filter((r) => r.layout === layout && !r.warm)
+        const q = (v: number[], p: number) =>
+          [...v].sort((a, b) => a - b)[Math.ceil(v.length * p) - 1] ?? null
+        const keys = ['seedMs', 'handedAt', 'admittedAt', 'finishedAt'] as const
+        return Object.fromEntries(
+          keys.map((key) => [
+            key,
+            {
+              p50: q(
+                rows.map((r) => r[key]),
+                0.5
+              ),
+              p95: q(
+                rows.map((r) => r[key]),
+                0.95
+              ),
+              n: rows.length
+            }
+          ])
+        )
+      }
+      const result = {
+        defaultRows,
+        source: process.env.CANVAS_QA_REVISION ?? 'unknown',
+        fixture:
+          'WAL SQLite, production main resume operation, headless renderer executor in jsdom; only desktop message transport and provider are synthetic. Not physical frame paint or native IPC.',
+        graphNodes: 160,
+        checkpointCount: 159,
+        bytesPerValue: 4096,
+        valuesPerCheckpoint: 2,
+        noModelRequests: true,
+        reopenedDatabase: true,
+        switchedNewRunDefault: true,
+        samplePolicy:
+          'Alternating mode order; first pair is warm-up. Reported latency starts after human authorization and prior-seed.',
+        legacy: summarize('legacy'),
+        rows: summarize('rows'),
+        observations: record
+      }
+      console.log('B5 end-to-end QA ' + JSON.stringify(result))
+      const output = process.env.CANVAS_QA_B5_OUT
+      if (output) await fs.writeFile(output, JSON.stringify(result, null, 2) + '\n', 'utf8')
+    } finally {
+      vi.unstubAllEnvs()
+      // The outer existing fixture closes the current DB in afterEach.
+      fixture.db.close()
+      fixture.db = new Database(':memory:')
+      await fs.rm(temp, { recursive: true, force: true })
+    }
+  }, 300000)
+}

@@ -1,0 +1,6 @@
+.flow-pi-grant, [data-flow-pi-skills] .cap-info-small { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
+.flow-pi-grant code { white-space: normal; overflow-wrap: anywhere; user-select: text; }
+.flow-pi-grant ul { padding-inline-start: 20px; }
+.flow-pi-grant li + li { margin-block-start: 10px; }
+.flow-pi-grant-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.flow-pi-error { margin-block: 6px; color: #efd099; line-height: 1.55; }

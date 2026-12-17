@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createShapeId, useValue, type Editor, type TLShapeId } from 'tldraw'
-import type { FlowRunOverview } from '@shared/agent-flow/run-overview'
+import { HumanTaskInstanceSchema, HumanTaskNodeConfigSchema } from '@shared/agent-flow/node-contracts'
+import { pendingHumanDelivery } from './human-delivery'
+import { continueObservedFlow, controlFlowDispatch, flowDispatchAction, flowDispatchLabel, useFlowCoordinator, useFlowDispatchBusy } from './flow-controls'
+import { useFlowRunReadout } from './use-flow-run-readout'
 import { Icon } from '../components/Icon'
 import { AppSelect } from '../components/AppSelect'
 import { Tooltip } from '../components/Tooltip'
@@ -10,7 +13,7 @@ import { useGatewayStore } from '../stores/gateway'
 import { toast } from '../stores/toast'
 import { runNodeManually } from '../engine/executor'
 import { ensureCanvasSaved } from './flow-asset-actions'
-import { deriveFlowSteps, deriveNow, STATE_META, type FlowStepState } from './flow-overview-model'
+import { deriveFlowSteps, deriveNow, flowBranchTargets, flowWaitReadout, STATE_META, type FlowStepState } from './flow-overview-model'
 import { deriveGraph } from './graph'
 import { nodePageIndex } from './node-page-index'
 import type { NodeCardShape } from './NodeCardShape'
@@ -21,12 +24,14 @@ export interface RailStageItem {
   title: string
   roleTag: '人工' | '人机' | 'AI' | '审核'
   state: FlowStepState
+  statusLabel?: string
   needsYou: boolean
 }
 
 interface FlowStageRailProps {
   editor: Editor
   projectId: string
+  onOpenOverview?: () => void
 }
 
 function discoverFlowMeta(editor: Editor): {
@@ -48,6 +53,7 @@ function discoverFlowMeta(editor: Editor): {
           role?: string
           allowedNodeIds?: unknown
           stages?: Array<{ nodeId?: string }>
+          graph?: { nodes?: Array<{ nodeId?: string }> }
         }
         if (cfg.role === 'coordinator') {
           const members = new Set<string>()
@@ -59,6 +65,11 @@ function discoverFlowMeta(editor: Editor): {
           if (Array.isArray(cfg.stages)) {
             for (const st of cfg.stages) {
               if (typeof st?.nodeId === 'string' && st.nodeId) members.add(st.nodeId)
+            }
+          }
+          if (Array.isArray(cfg.graph?.nodes)) {
+            for (const node of cfg.graph.nodes) {
+              if (typeof node?.nodeId === 'string' && node.nodeId) members.add(node.nodeId)
             }
           }
           for (const member of members) controlledNodeIds.add(member)
@@ -122,7 +133,7 @@ function directUpstreamIds(editor: Editor, nodeId: string): Set<string> {
   return upstream
 }
 
-export function FlowStageRail({ editor, projectId }: FlowStageRailProps): React.JSX.Element | null {
+export function FlowStageRail({ editor, projectId, onOpenOverview }: FlowStageRailProps): React.JSX.Element | null {
   const hasFlowNodes = useValue(
     'flow-stage-rail-presence',
     () => {
@@ -145,13 +156,12 @@ export function FlowStageRail({ editor, projectId }: FlowStageRailProps): React.
   }, [hasFlowNodes, resetFocus])
 
   if (!hasFlowNodes) return null
-  return <FlowStageRailContent editor={editor} projectId={projectId} />
+  return <FlowStageRailContent editor={editor} projectId={projectId} onOpenOverview={onOpenOverview} />
 }
 
-function FlowStageRailContent({ editor, projectId }: FlowStageRailProps): React.JSX.Element | null {
-  const [overview, setOverview] = useState<FlowRunOverview | null>(null)
+function FlowStageRailContent({ editor, projectId, onOpenOverview }: FlowStageRailProps): React.JSX.Element | null {
   const [busy, setBusy] = useState(false)
-  const coordRef = useRef<string | null>(null)
+  const busyRef = useRef(false)
 
   const focusedNodeId = useFlowFocusStore((s) => s.focusedNodeId)
   const spotlightEnabled = useFlowFocusStore((s) => s.spotlightEnabled)
@@ -163,53 +173,24 @@ function FlowStageRailContent({ editor, projectId }: FlowStageRailProps): React.
 
   const canvasMeta = useValue('flow-stage-rail-meta', () => discoverFlowMeta(editor), [editor])
   const track = useRef<HTMLDivElement>(null)
-  const [chosenFlow, setChosenFlow] = useState('')
-  const coordinator = canvasMeta.coordinators.find(item => item.nodeId === chosenFlow) ?? canvasMeta.coordinators[0]
-  const coordinatorId = coordinator?.nodeId ?? null
-
-  // 轮询主控 Agent 实时运行投影（与 FlowOverviewPanel 同一权威来源）
+  const selection = useFlowCoordinator(editor, projectId, canvasMeta.coordinators)
+  const coordinatorId = selection.coordinator?.nodeId ?? null
+  const coordinator = canvasMeta.coordinators.find((item) => item.nodeId === coordinatorId)
+  const { loaded, refreshFailed, overview: activeOverview } = useFlowRunReadout(projectId, coordinatorId)
+  const dispatching = useFlowDispatchBusy(projectId, coordinatorId)
+  const dispatchAction = flowDispatchAction(activeOverview)
+  const scopeRef = useRef({ editor, projectId, coordinatorId })
   useEffect(() => {
-    let disposed = false
-    let timer: ReturnType<typeof setTimeout> | null = null
-    coordRef.current = coordinatorId
+    scopeRef.current = { editor, projectId, coordinatorId }
+    return () => { scopeRef.current = { editor, projectId: '', coordinatorId: null } }
+  }, [editor, projectId, coordinatorId])
+  const isCurrentFlow = (): boolean => scopeRef.current.editor === editor &&
+    scopeRef.current.projectId === projectId && scopeRef.current.coordinatorId === coordinatorId
 
-    const tick = async (): Promise<void> => {
-      if (disposed) return
-      let delay = 3000
-      if (coordinatorId && !document.hidden && window.api?.flowRunOverview) {
-        try {
-          const reply = await window.api.flowRunOverview({ projectId, nodeId: coordinatorId })
-          if (disposed || coordRef.current !== coordinatorId) return
-          if (reply.ok) {
-            setOverview(reply.data.overview)
-            const st = reply.data.overview?.state
-            if (st && ['running', 'waiting', 'ready'].includes(st)) delay = 850
-          }
-        } catch {
-          /* 保持上一帧 */
-        }
-      }
-      if (!disposed) timer = setTimeout(() => void tick(), delay)
-    }
-
-    void tick()
-    const onUpdated = (): void => {
-      if (timer) clearTimeout(timer)
-      void tick()
-    }
-    window.addEventListener('canvas-agent-task-updated', onUpdated)
-    return () => {
-      disposed = true
-      if (timer) clearTimeout(timer)
-      window.removeEventListener('canvas-agent-task-updated', onUpdated)
-    }
-  }, [projectId, coordinatorId])
-
-  const activeOverview = coordinatorId && overview?.nodeId === coordinatorId ? overview : null
-
+  const derivedActiveSteps = useMemo(() => activeOverview ? deriveFlowSteps(activeOverview) : [], [activeOverview])
   const steps = useMemo<RailStageItem[]>(() => {
     if (activeOverview) {
-      const derived = deriveFlowSteps(activeOverview)
+      const derived = derivedActiveSteps
       if (derived.length > 0) {
         return derived.map((step) => ({
           nodeId: step.nodeId,
@@ -220,30 +201,39 @@ function FlowStageRailContent({ editor, projectId }: FlowStageRailProps): React.
         }))
       }
     }
-    // 未运行时列出阶段索引，画布坐标不表示执行顺序。
-    const sorted = coordinator?.members.size
+    // Card-only tasks have a separate draft state; an old completed executor cannot
+    // establish completion of a newly configured or newly submitted human delivery.
+    const sorted = coordinator
       ? canvasMeta.stageNodes.filter(node => coordinator.members.has(node.id))
       : canvasMeta.stageNodes
-    return sorted.map((card) => ({
-      nodeId: card.id,
-      title: card.props.title || '未命名',
-      roleTag: roleTagForShape(card),
-      state:
-        card.props.exec === 'success'
-          ? 'completed'
-          : card.props.exec === 'running'
-            ? 'running'
-            : card.props.exec === 'error'
-              ? 'failed'
-              : 'idle',
-      needsYou: false
-    }))
-  }, [activeOverview, canvasMeta.stageNodes, coordinator])
+    return sorted.map((card): RailStageItem => {
+      const state = card.props.exec === 'success' ? 'completed'
+        : card.props.exec === 'running' ? 'running' : card.props.exec === 'error' ? 'failed' : 'idle'
+      const base: RailStageItem = { nodeId: card.id, title: card.props.title || '未命名',
+        roleTag: roleTagForShape(card), state, needsYou: false }
+      if (card.props.nodeType !== 'human-task') return base
+      try {
+        const config = HumanTaskNodeConfigSchema.safeParse(JSON.parse(card.props.config || '{}'))
+        const instance = HumanTaskInstanceSchema.safeParse(JSON.parse(String(card.meta?.humanTask || 'null')))
+        const pending = pendingHumanDelivery(card.meta, instance.success ? instance.data.revision : 1)
+        if (config.success && pending?.value.kind === config.data.outputType)
+          return { ...base, state: 'waiting-execution', statusLabel: '已提交，待运行' }
+        if (state === 'completed' && (!instance.success || !config.success ||
+            instance.data.status !== 'completed' || instance.data.result?.kind !== config.data.outputType))
+          return { ...base, state: 'idle', statusLabel: '待交付' }
+        if (state === 'completed') return { ...base, statusLabel: '上次已交付' }
+      } catch { /* Keep the rail useful with malformed legacy metadata. */ }
+      return state === 'completed' ? { ...base, state: 'idle', statusLabel: '待交付' } : base
+    })
+  }, [activeOverview, derivedActiveSteps, canvasMeta.stageNodes, coordinator])
 
   const now = useMemo(
-    () => (activeOverview ? deriveNow(activeOverview, deriveFlowSteps(activeOverview)) : null),
-    [activeOverview]
+    () => (activeOverview ? deriveNow(activeOverview, derivedActiveSteps) : null),
+    [activeOverview, derivedActiveSteps]
   )
+
+  const branchEdges = activeOverview?.graph?.edges
+  const branchTargets = useMemo(() => flowBranchTargets(branchEdges), [branchEdges])
 
   const attentionNodeId = useMemo(() => {
     const waiting = steps.find((s) => s.needsYou)
@@ -288,59 +278,99 @@ function FlowStageRailContent({ editor, projectId }: FlowStageRailProps): React.
     useNodePanelStore.getState().open('stage-studio', toShapeId(nodeId), 'collaboration')
   }, [])
 
-  const runPrimaryAction = useCallback(async () => {
-    if (attentionNodeId) {
-      openStudio(attentionNodeId)
-      return
-    }
-    if (!coordinatorId) {
-      const target = focusedNodeId ?? steps[0]?.nodeId
+  const activeStageId = steps.some((item) => item.nodeId === focusedNodeId)
+    ? focusedNodeId : attentionNodeId ?? steps[0]?.nodeId ?? null
+  const waitReadout = activeOverview ? flowWaitReadout(activeOverview, derivedActiveSteps) : null
+  const action = !coordinatorId ? 'workspace'
+    : !loaded || refreshFailed ? 'refresh'
+    : activeOverview?.state === 'blocked' ? 'recheck'
+    : activeOverview?.state === 'ready' ? 'overview'
+    : activeOverview?.paused && dispatchAction ? 'dispatch'
+    : activeOverview?.contextMaterialWait ? 'material'
+    : activeOverview?.state === 'waiting' && activeOverview.code === 'HUMAN_ADOPTION_REQUIRED' ? 'adoption'
+    : attentionNodeId ? 'workspace'
+    : waitReadout ? 'recheck'
+    : activeOverview?.state === 'running' ? 'dispatch'
+    : activeOverview?.state === 'waiting' ? 'continue'
+    : 'start'
+  const primaryLabel = dispatching || (busy && action !== 'dispatch') ? '处理中…'
+    : action === 'workspace' ? '进入工作台 →'
+    : action === 'dispatch' ? (dispatchAction ? flowDispatchLabel(dispatchAction, activeOverview) : '等待状态确认')
+    : action === 'continue' ? '继续流程'
+    : action === 'material' ? '补充材料'
+    : action === 'adoption' ? '查看待采用产出'
+    : action === 'refresh' ? (refreshFailed ? '读取失败 · 查看总览' : '读取流程…')
+    : action === 'recheck' ? '核对状态'
+    : action === 'overview' ? '查看启动状态'
+    : activeOverview ? '运行新一轮' : '启动流程'
+
+  const showRunRecord = (target: string): void =>
+    useNodePanelStore.getState().open('contract', toShapeId(target), 'run')
+
+  const runPrimaryAction = async (): Promise<void> => {
+    if (action === 'workspace') {
+      const target = attentionNodeId ?? activeStageId
       if (target) openStudio(target)
       return
     }
-    if (busy) return
+    if (action === 'material' || action === 'adoption' || action === 'refresh' || action === 'overview') {
+      if (onOpenOverview) onOpenOverview()
+      else if (coordinatorId) showRunRecord(coordinatorId)
+      return
+    }
+    if (!coordinatorId || dispatching) return
+    if (action === 'recheck') {
+      showRunRecord(waitReadout?.nodeId ?? coordinatorId)
+      return
+    }
+    const shapeId = toShapeId(coordinatorId)
+    if (action === 'dispatch' && activeOverview && dispatchAction) {
+      const result = await controlFlowDispatch(projectId, coordinatorId, activeOverview, () =>
+        continueObservedFlow(editor, projectId, shapeId, activeOverview, isCurrentFlow, { dispatchOnly: true }))
+      if (result && isCurrentFlow()) toast(result.message)
+      return
+    }
+    if (busyRef.current) return
+    busyRef.current = true
     setBusy(true)
     try {
-      if (activeOverview?.state === 'running') {
-        const reply = await window.api.pauseFlowAgent({ projectId, nodeId: coordinatorId })
-        if (!reply.ok) toast(reply.error.message)
-        else toast(activeOverview.paused ? '已恢复' : '已暂停')
+      if (action === 'continue' && activeOverview) {
+        const result = await continueObservedFlow(editor, projectId, shapeId, activeOverview, isCurrentFlow)
+        if (!result.ok && isCurrentFlow()) toast(result.message ?? '继续未确认，请核对流程状态。')
         return
       }
+      if (action !== 'start') return
       await ensureCanvasSaved()
-      const shapeId = toShapeId(coordinatorId)
-      const result = await runNodeManually(
-        editor,
-        projectId,
-        useGatewayStore.getState().providers,
-        shapeId
-      )
-      if (result.status === 'failed') toast(result.reason ?? '启动失败')
+      const current = await window.api.inspectFlowAgent({ projectId, nodeId: coordinatorId })
+      if (!isCurrentFlow()) return
+      if (!current.ok || (current.data && (!activeOverview || current.data.taskId !== activeOverview.taskId ||
+        current.data.state !== activeOverview.state || !['completed', 'failed', 'cancelled'].includes(current.data.state)))) {
+        toast('任务状态已变化，请核对流程总览。')
+        return
+      }
+      const result = await runNodeManually(editor, projectId, useGatewayStore.getState().providers, shapeId)
+      if (result.status === 'failed' && isCurrentFlow()) toast(result.reason ?? '启动失败')
     } catch {
-      toast('操作未确认，请检查流程状态')
+      if (isCurrentFlow()) toast('操作未确认，请检查流程状态')
     } finally {
+      busyRef.current = false
       setBusy(false)
       window.dispatchEvent(new Event('canvas-agent-task-updated'))
     }
-  }, [attentionNodeId, busy, coordinatorId, editor, focusedNodeId, openStudio, activeOverview, projectId, steps])
+  }
+
+  const selectedButton = useRef<HTMLButtonElement>(null)
+  useEffect(() => {
+    const strip = track.current, button = selectedButton.current
+    if (!strip || !button) return
+    const visible = strip.getBoundingClientRect(), item = button.getBoundingClientRect()
+    if (item.left < visible.left) strip.scrollLeft -= visible.left - item.left
+    if (item.right > visible.right) strip.scrollLeft += item.right - visible.right
+  }, [focusedNodeId, coordinatorId])
 
   if (!steps.length && !coordinatorId) return null
-
-  const activeStageId = focusedNodeId ?? attentionNodeId ?? steps[0]?.nodeId ?? null
-  const primaryLabel = attentionNodeId
-    ? '进入工作台 →'
-    : activeOverview?.state === 'running'
-      ? activeOverview.paused
-        ? '恢复'
-        : '暂停'
-      : activeOverview?.state === 'waiting'
-        ? '继续流程'
-        : coordinatorId
-          ? '启动流程'
-          : '进入工作台'
-  const studioTarget = attentionNodeId ?? (!coordinatorId ? activeStageId : null)
+  const studioTarget = action === 'workspace' ? attentionNodeId ?? activeStageId : null
   const studioTitle = steps.find((step) => step.nodeId === studioTarget)?.title
-
   return (
     <div className="flow-stage-rail" role="region" aria-label="流程阶段轨">
       {canvasMeta.coordinators.length > 1 && (
@@ -348,10 +378,7 @@ function FlowStageRailContent({ editor, projectId }: FlowStageRailProps): React.
           aria-label="当前流程"
           className="flow-stage-rail-select"
           value={coordinatorId ?? ''}
-          onChange={(event) => {
-            setFocusedNode(null)
-            setChosenFlow(event.target.value)
-          }}
+          onChange={(event) => selection.select(event.target.value)}
         >
           {canvasMeta.coordinators.map((item) => (
             <option key={item.nodeId} value={item.nodeId}>{item.title}</option>
@@ -376,16 +403,16 @@ function FlowStageRailContent({ editor, projectId }: FlowStageRailProps): React.
               <button
                 type="button"
                 className={`flow-stage-pill ${toneClass}${isSelected ? ' is-selected' : ''}`}
+                ref={isSelected ? selectedButton : undefined}
                 onClick={() => focusStage(step.nodeId)}
                 onDoubleClick={() => openStudio(step.nodeId)}
                 title={`${step.title}（单击聚光，双击进入工作台）`}
               >
-                {activeOverview?.graph?.edges.some(edge => edge.to === step.nodeId &&
-                  activeOverview.graph!.edges.some(peer => peer.from === edge.from && peer.to !== edge.to && peer.kind === 'data') && edge.kind === 'data') && <span>分支</span>}
+                {branchTargets.has(step.nodeId) && <span>分支</span>}
                 <span className="flow-stage-name">{step.title}</span>
                 <span className="flow-stage-role">{step.roleTag}</span>
                 <span className={`flow-stage-glyph${step.needsYou || step.state === 'running' ? ' is-pulse' : ''}`}>
-                  {STATE_META[step.state].label}
+                  {step.statusLabel ?? STATE_META[step.state].label}
                 </span>
               </button>
 
@@ -442,8 +469,9 @@ function FlowStageRailContent({ editor, projectId }: FlowStageRailProps): React.
         <button
           type="button"
           className="flow-rail-cta"
-          title={studioTitle ? `进入「${studioTitle}」工作台` : undefined}
-          disabled={busy}
+          title={studioTitle ? '进入「' + studioTitle + '」工作台'
+            : coordinator ? coordinator.title + ' · ' + primaryLabel : undefined}
+          disabled={(busy && action !== 'dispatch') || dispatching || Boolean(coordinatorId && !loaded && !refreshFailed) || (action === 'dispatch' && !dispatchAction)}
           onClick={() => void runPrimaryAction()}
         >
           {primaryLabel}

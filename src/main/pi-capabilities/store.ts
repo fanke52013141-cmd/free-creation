@@ -163,12 +163,17 @@ export class PiCapabilityStore {
           this.db
             .prepare('UPDATE pi_skills SET enabled=? WHERE project_id=? AND id=? AND version=?')
             .run(Number(enabled), projectId, ref.id, ref.version)
-        if (enabled !== true)
+        if (enabled !== true) {
           this.removeGrants(projectId, (g) =>
             [...g.binding.skills, ...g.trusted].some(
               (s) => s.id === ref.id && s.version === ref.version
             )
           )
+          this.db.prepare(`DELETE FROM flow_pi_skill_grants WHERE project_id=?
+            AND EXISTS (SELECT 1 FROM json_each(pins_json) AS pin
+              WHERE json_extract(pin.value,'$.id')=? AND json_extract(pin.value,'$.version')=?)`)
+            .run(projectId, ref.id, ref.version)
+        }
       })
       .immediate()
   }

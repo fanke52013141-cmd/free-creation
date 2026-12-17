@@ -17,11 +17,28 @@
 单用户环境的复跑必须使用独立数据根与合成凭据；真实模型、授权设备、安装包、原生 IPC 等未跑场景另记，不用静态门禁或历史成功替代。压缩包、事件文本及允许字段也须在分享前实际检查。以下各条属于具体批次的验证记录。
 
 
+## Agent Flow：固定 Skill 查验与模型能力元数据
+
+专业阶段沿原 Flow 库读取并核对同来源、版本、内容摘要。目录不是运行授权，不读入 Pi 正文或为流程添加工具。模型选择器仍只投影现行 ID、名称和已验证媒体能力；执行在原主进程重读模型与连接并按原来源读取凭据，复用原模型诊断和字节限制，不记录连接地址、凭据或请求内容。见[固定技能](../test/flow-professional-skills.test.ts)、[模型绑定](../test/flow-model-binding.test.ts)与[专业 JSON 传输](../test/flow-json-model-capability.test.ts)。
+
+## Agent Flow：AI 处理共同准入
+
+FlowGraph 校验保留已有参数错误码并附稳定原因。专家预检及命令账本准入沿用原诊断阶段和受控错误；有效 Pi 绑定（含仅自主安装）在收到执行请求前被拒绝。历史输出投影与已开始命令的结算不重新授权，独立节点不继承 Flow 的限制。本批不新增日志字段，不记录模型凭据、配置正文或授权内容。见[策略测试](../test/ai-process-policy.test.ts)与[固定 JSON 测试](../test/flow-json-model-capability.test.ts)。
+
+## 隔离节点流的运行时拓扑与输入预检
+
+- GUI、CLI、MCP 保持共用 v2 隔离执行、`workflow.*`、`node.*`、`composite.run.*` 与原有单步台账。仅复用同一私有编辑器、项目、运行内的静态拓扑；目标字段、上游投影、固定资产版本、执行代、开始/结束和检查点回执仍逐步核对。动态端口、迭代、嵌套组合、历史版本回用原路径。未改变外部协议、权限、费用、恢复或持久化顺序，不新增正文日志。
+- [隔离快照](../test/isolated-composite-topology.test.ts)、[真实 tldraw 扇入与回放](../test/node-flow-e2e-composition.test.ts)、[派发及失败](../test/composite-dispatch-regression.test.ts)、[诊断](../test/composite-diagnostics.test.ts)验证公共路径；桌面转运和模型替身不等于原生进程 IPC 或付费服务验证。
+
 ## 2026-12-15：视频恢复入库的 SQLite 写锁竞争（CI #527）
 
 - `video-materialization.commit` 在指纹验证和文件提升之后，用短 `BEGIN IMMEDIATE` 事务重新核对锁归属、停止意图、任务回执及媒体身份，再提交媒体和任务回执。避免先读再争写锁；不把下载、哈希、文件改名或网络请求放进事务，不改变数据库超时，也不重发生成。
 - 复用 `finalizeVideo` 与 `recoverUnlocked` 的 `media.persist_started/completed/failed` 和 `controlVideoTask` 的 `task.control.*`；提交成功以数据库和文件证据为准。沿用 task、trace、媒体 ID 及受控原因，不额外记录 SQL、锁令牌、路径、摘要或内容，不新增终态。GUI 和外部 `node.execute` 仍走同一实现，`run.get/wait/cancel`、IPC、Schema、授权和计费前置不变。
 - [并发回归](../test/recovery-contention.test.ts)保留原 15 项，新增在媒体首次写入前插入第二连接的写锁探针，仅探针使用零等待。验证恢复与再核对后同一文件、同一媒体及回执、一次下载、无残锁和暂存；[进程中断](../test/video-materialization-crash.test.ts)、[组合恢复](../test/c4-combined-recovery.test.ts)和[外部运行回执](../test/local-agent-run-access.test.ts)各自覆盖历史故障、诊断脱敏或服务层回执。受控复现说明存在一致的竞争路径，不能据此锁定历史 Windows 失败的精确调度顺序；不代替新 Windows CI、真实供应商或物理断电验证。
+
+## Agent Flow：scoped-v2 讨论请求边界
+
+按照已保存最小输入及本轮显式选中的稿件片段、讨论项组装单次请求，不发送完整历史、工作稿、版本/授权凭据，不执行节点或工具，也不替用户采用结果。复用供应商改写后的实际 UTF-8 字节保护与唯一成功或失败终态；只记实际字节、限额及稳定原因，不记录正文、路径、模型凭据或未选范围。旧讨论路径保持原行为。见[模型讨论验证](../test/agent-flow-scoped-discussion-model.test.ts)。
 
 ## 2026-12-14：Vidu／即梦 CLI 模型能力、真实产物与验证幂等
 
@@ -42,6 +59,10 @@
 
 - GUI、CLI 和 MCP 的拆分模式复用 `unpackAndArchiveComposite`。操作记录 `composite.unpack.started/completed/failed`，通过同一 trace/span 关联预检与提交。成功仅在项目文件保存和库归档提交后发出，失败携带稳定阶段和原因码；不记录项目内容、节点配置、正文和素材路径。
 - 隔离文件与 SQLite 测试覆盖两个项目的版本映射、接线与快照重开，以及版本冲突和第二个项目写入失败时的回滚。真实 Electron 定向走查 `node scripts/acceptance/nf-user-walkthrough.cjs --unpack-only` 通过，GUI 确认后用 CLI 重新读取活动和未打开的两个项目，核对节点及连线，随后从 CLI 与 MCP 分别直接调用拆分，并重新读取磁盘核对结果。进程中断和安装包实测仍待覆盖。
+
+## Agent Flow 单次语义核验（画布性能）
+
+协调范围仅在当前调用内索引成员，保留原节点顺序、连线顺序及人工等待覆盖。渲染器只对同一同步段的意图串做一次初始哈希，排队后、命令授权 IPC 返回后仍分别重读实时画布。沿用既有命令账本与错误码，不改变 IPC、授权、持久化或日志字段，不缓存跨请求内容。见[范围测试](../test/agent-flow-coordinator.test.ts)、[授权期间修改测试](../test/agent-flow-command-executor.test.ts)。
 
 ## 2026-12-03：画布折叠组合与资产标题
 
@@ -289,6 +310,14 @@ unknown 分支恢复到 `waiting/reconcile`。**不新增诊断事件**：修复
 新增 `gateway.upstream.redirect_blocked`（携带凭据的请求遭遇 3xx 时发出，唯一终态语义=一次重定向拦截；无请求生命周期配对，attributes 仅含组件与原因码）。`model.discovery.started/failed`（discover 拉取模型列表，started/failed 配对；不含 URL、密钥与响应体）。
 
 新增 `keys.credential.completed`（接收设备凭证导出）与 `keys.package.completed`（发放/导入，分事件）事件族，成功/失败/取消唯一终态，attributes 仅含包 ID、连接数、模型数、阶段、原因码与 16 位设备摘要；**明文 Key、连接密文、密码、完整端点路径不入事件**。密钥消费路径改为设备绑定密钥库（vault）短时解密（5 分钟 TTL，写/删/迁移/锁定/resume 即清），读取失败以稳定原因码（VAULT_ORIGIN_MISMATCH/VAULT_DECRYPT_FAILED）进入既有请求错误通道，不新增旁路日志。v1 供应商配置导出/导入按方案停用，其 provider.export.* 事件保留错误终态。定向：keypackage 7、vault 5、keycrypto 12、协议/服务/签发 36、真实 TPM 密钥包 e2e 8 场景（凭证导出→发放→导入→重导识别→错密码拒绝）；既有回归 106 项通过。边界：双实体机互测属 P0；裸 fetch 全量收口分期做。见[交付台账](security/02-P2-keystore-delivery.md)。
+
+## 2026-12-16：L0 付费离线版启动门禁
+
+`commercial-offline` 复用原授权检查、申请与激活事件族。进程尚未获准访问项目库或业务日志设施时，缺少合法生产根、发行配置冲突或付费目录无法使用，以独立的启动日志记录单个稳定原因码（`LICENSE_COMMERCIAL_CONFIG_INVALID` / `LICENSE_COMMERCIAL_STORAGE_UNAVAILABLE`），同时在应用中提示，日志失败不准入。付费发行版不把根、公钥、配置路径、私钥、设备详情、授权文件或业务内容写入该日志；签名合法但非普通使用者范围沿用激活失败码 `LICENSE_CAPABILITY_FORBIDDEN`。此覆盖仅说明 L0 启动边界，生产根托管、真实断网双机和正式安装包验收仍须单独记录。
+
+## 2026-12-17：L3c 卖家端离线撤销台账
+
+这是独立卖家工具，不暴露客户程序的 CLI / MCP 授权能力。操作员命令通过 stderr 发出开始和唯一终态 JSON，只含命令枚举、阶段、耗时和稳定失败码；无路径、UUID 清单、审批引用、密钥、请求或回执正文。stdout 是受控业务结果而非日志。按流核对台账，录入、冻结和外部根签名提交由同一 SQLite 事务保证；导出失败时查状态，待签重取、已签原字节重导，不凭诊断重发。仅在隔离目录验证日志拒写、脱敏、业务写失败、同流双进程和崩溃恢复；不代表真实生产签名或 Windows 验收。见[卖家操作说明](security/08-commercial-offline-lifecycle.md)。
 
 ## 2026-11-07：P1 单机授权（启动锁与发证）
 
@@ -1013,6 +1042,7 @@ AI 对话工作区视觉重排：移除可见角色标签，保留无障碍消�
 
 - 范围与复用：外部 `flowAgent.inspect / catalog / collaboration`（只读观察）与 `flowAsset.submit / list / read`（固定资产）复用 dispatch 现有 `agent.access.started / completed / failed / unknown / rejected` 生命周期；`attributes.operation` 为操作 ID（`flowAgent.inspect` 等），`phase` 沿用既有稳定值（`dispatch / validate / desktop-handshake / task-occupancy / recovery-ownership`），`attributes.code` 为稳定回执码（`FLOW_PROJECT_INACTIVE / FLOW_MODEL_PORT_UNAVAILABLE / AGENT_NODE_MISSING / AGENT_TASK_MISSING / ASSET_PROJECT_MISSING / ASSET_NODE_MISSING / ASSET_PORT_INVALID / ASSET_REVISION_CONFLICT / ASSET_OUTPUT_UNAVAILABLE / ASSET_VALUE_TOO_LARGE / ACTIVE_PROJECT_REQUIRED / REVISION_CONFLICT / RESOURCE_BUSY / INVALID_INPUT`）。**未新增事件类型，也未重复记终态**；读取型操作只有 started → completed 两条。
 - Flow 侧复用既有事件：`flowAgent.catalog` 经 `FlowAgentDesktopHost.catalog` 读技能库时，`FlowSkillStore` 仍发自己的 `skill.library.started/completed`（宿主构造时内置技能幂等导入一次）；外部读取不另发业务终态，避免同一事实两条终态。
+- 新 `skill.catalog`（桌面 IPC、CLI、MCP 同源）读取封闭的来源感知元数据。库的生命周期沿用 `skill.library.started/completed/failed`，只区分目录、精确解析、准入和来源部分不可读的固定阶段/错误码；CLI/MCP 的 `agent.access.*` 仍是传输生命周期。无正文、参考路径、输入参数、端点、凭据或授权记录。未经验证的 sender/输入在目录读取前拒绝，活动项目缺失不回退到本机旧库。测试分开记录主进程用例和真实 CLI / MCP 的契约边界。
 - 脱敏边界：外部接入事件只带 operation / phase / code 与 trace/span/requestId，不记录任务目标正文、协作消息正文与模型回复、固定资产取值（文本/JSON 内容）、项目文件路径、绝对媒体路径或配置正文。固定资产取值只在响应中回给调用方（文本 20k 字符 / JSON 100k 编码字符上限），不写诊断；媒体只回受控 `mediaId`、相对引用、MIME 与摘要。
 - 资产提交路径：活动画布先经桌面 `flush` 保存（与 GUI `ensureCanvasSaved` 同一语义）再按落盘版本提交；占用与恢复副本沿用 dispatch 写入策略（`RESOURCE_BUSY`，phase=`task-occupancy` / `recovery-ownership`）；`FlowAssetStore` 内部仍是同一命令占用与审核结论校验，不因外部入口放宽，失败 detail 只含稳定 code 与阶段名。
 - 运行中任务观察：`flowAgent.inspect` 对 running / 待启动任务只读账本事实（`ownership=ledger-only`），不触发桌面宿主的 `AGENT_SESSION_LOST` 判定（该判定需要宿主进程内运行上下文）；测试断言读取前后 `flow_agent_tasks.state/code` 不变，事件里也不出现任务目标与协作正文。
@@ -1538,3 +1568,42 @@ GUI 节点流面板条目卡片移除「运行」按钮（运行走画布既有�
 - Pi Agent 双节点运行共用原有 `gateway.chat.*` 和公共节点运行诊断；实际请求 UTF-8 字节、预算拒绝、工具调用次数及模型结束状态在既有注册白名单内。UI 工具状态只显示安全名称和状态；正文、工具参数/响应、引用与凭据不落诊断。严格 JSON 不合格不交付，受控专业 Flow 仍走既有固定合同。证据见 `test/pi-node-runtime.test.ts`、`test/pi-independent-transport.test.ts`；回环模拟模型不代表供应商服务质量。
 
 - 上传前加严聊天失败诊断：仅固定白名单业务错误码、数值 HTTP 状态与允许的错误类型进入遥测，不再向诊断发射器传入用户消息、供应商自由字段或 cause；既有 UI 错误反馈和请求预算统计保留。合成错误回显、429 分类与敏感标记零泄漏见 test/observability/gateway-chain.test.ts。
+
+### 2026-12-16 Agent Flow 固定 Pi 文本能力（P4a）
+
+- 新增本机 GUI 的固定文本授权、检查、撤销；仅活动项目真实桌面主 frame 可操作，批准需原生确认。集成版 M43（原 AF 预览版 M42）存储本机授权的精确范围、版本摘要、接收方摘要和修订号，不导出到模板或其他项目，不把正文、参考文件、连接地址、路由头或凭据写入诊断。明确不扩展 CLI/MCP 对授权的写操作。
+- 沿用现有 Agent 专业节点与 gateway.chat 请求/错误生命周期，失败使用固定稳定错误码，不补造模型调用。固定内容只进入经授权的专家模型瞬时上下文；SQL任务快照、工具载体及默认讨论不自动包含正文。实际 SDK 最终发送前重新核对授权、资源启用和接收方；已发出请求不能撤回。
+- 独立真实 SQLite、宿主及本地 HTTP 模型 SDK 验收与受控 Electron IPC handler 测试见 test/af-p4a-pi-fixed-content-independent.test.ts、test/af-p4a-pi-fixed-ipc-independent.test.ts 和 test/flow-pi-fixed-skill.test.ts；没有真实付费模型或实体桌面发布验收。
+
+### 节点流 M42 步骤检查点
+
+- 复用既有 `composite.run.*` 与 `agent.access.*` 的操作阶段、执行代和固定错误回执；未增加 IPC、出网或公开数据字段。新建/占位运行默认按步骤分行写入，历史运行沿用原格式；列表、详情与归属核验不搬运检查点正文。SQLite 分行写入发生在原汇报事务中，失败不返回写入成功。损坏 JSON 不回显检查点正文，只返回稳定错误；响应丢失后的单步骤查询仍核对原运行/执行代。
+- `test/composite-checkpoint-layout.test.ts` 覆盖真实数据库升级、失败迁移回滚、不覆写已提交结果、恢复/错执行代、点查隔离、隐私错误和项目删除；只用合成数据，不产生供应商请求。
+
+### 2026-12-17 Agent Flow 私有 MCP 回环传输
+
+- `agent.flow_mcp.started / completed / failed` 由 `main/agent-flow/flow-mcp-loopback-sdk` 在整个 SDK 操作边界各记一次开始、唯一一次终态；只用本机随机 requestId、缺少上游关联标记、耗时和固定阶段（discovery/request/receipt）。不在最终授权与发送之间插入事件或等待，不记录地址、工具名、参数、响应正文、凭据、业务编号或原始异常。
+- 传输收到结构化回复不代表正式交付。报错、断线、回复不合规时继续由宿主账本判定未发或结果未知，不能仅按诊断重发。定向用例核验同一请求配对、敏感标记不出现、同步/异步日志故障不影响执行。只允许回环合成服务，生产端并未注册这个适配器。
+
+### 2026-12-17 画布与 Agent Flow 预览版数据库合流
+
+- 主线 M41 后的唯一顺序为 M42 节点流分行检查点、M43 固定文本授权、M44 MCP 防重意图、M45 接收方修订、M46 命令绑定。历史 AF 预览 M42～45 不含检查点：在事务锁内识别版本和实际结构，先补缺失层，再按新顺序继续。最早未绑定接收方的授权保留记录、指纹留空，必须在宿主重新确认；不从当前连接推断旧授权。混合残表、非唯一防重索引、错误触发器等拒绝升级，不重置版本或删除数据。
+- 项目删除复用现有事务，清除本项目检查点、固定授权和输入版本绑定；结果未知的 MCP 防重意图独立保留。迁移失败沿用启动失败通道，不新建采集字段，不把正文、授权内容或接收方写入日志。异常后用同一候选重新打开；不得让旧预览版降级打开新库。若需回退程序，须使用升级前单独留存的完整备份，不能手动修改版本号。
+- `test/integrated-migration-lineages.test.ts` 通过历史 DDL 指纹和独立文件库核验升级、失败回滚、重开、授权失效、项目删除原子性。旧 AF 文档中的 M42～45 版本号仅用于识别历史结构，不是集成版的建库顺序。
+### 2026-12-17 · 付费离线授权：本地撤销接收与业务停用
+
+- 已激活的原生菜单与隔离授权窗共用同一 LicenseService、受限本地文件读取和 license.policy.completed、license.check.*。不记录文件、路径、设备摘要、签名材料或业务正文。选择取消、失效窗口和越权调用在校验前拒绝，不伪造策略已落库或业务完成。平台挂载前的启动拒绝仅向 stderr 写固定原因码，不打开业务数据库或诊断服务。
+- 撤销或到期后停止本地接入、清除密钥缓存，按原 project.save.* 与诊断冲洗路径正常关窗；不记录保存内容，不保证未落盘内容一定能恢复。拒绝的 IPC 返回固定 LICENSE_REQUIRED，外部接入已建立请求经同一授权检查拒绝，操作契约不增加策略导入。
+- 独立卖家签发命令（tools/cs-commercial-issuer/cli.ts）不运行桌面诊断服务。stdout 仅供显式帮助文本或原有成功结果，stderr 仅固定 JSON 错误码；不输出签名、私钥、命令参数或原始异常。事务结果审计以卖家 SQLite · 订单和签发账本为准。
+
+### 2026-12-17 · Agent Flow 与商业离线桌面同一激活代
+
+- 商业版业务 IPC 只在当前工作台的激活代接纳；异步上下文仅传递复核函数，不传入请求、正文或凭据。固定 Pi 授权在弹窗返回后、命令在投递前、模型请求在 SDK 组包后再次复核。旧异步回调不得借用新工作台的授权。
+- 当工作台退役后再次连接项目，旧待执行命令沿用现有 `command.recovery.*` 路径标为待核对，不按未执行自动补发。合法发送不被撤回；已关闭的文档不能向新窗口写入。暂停期间只保留原有主框架诊断与本项目同步关窗保存/恢复副本通路。
+- 覆盖在 `commercial-flow-scope-acceptance`、`commercial-flow-recovery-acceptance` 和 `af-p4a-pi-fixed-ipc-independent`。SQLite、项目文件、AI SDK 和命令账本为真实实现；原生对话框、商业硬件、网关回复为本地替身。不会在审计中调用收费供应商，不代表生产 MCP 已开放。
+
+### 2026-12-17 · 外部接入启动回滚与监听拒绝
+
+- `src/main/agent-access/server.ts` 从成功取锁到发布 `connection.json` 共用启动失败清理。只删除本轮独占创建的临时文件，失败不改已有描述文件；清理故障不覆盖首个启动异常。若 SQLite 本身拒绝释放，保守保留锁，后续仍按既有死进程规则回收。
+- `LocalAccessLifecycle` 复用现有 `agent.access.server_failed` 唯一失败事件；仅 `syscall=listen` 且 `EPERM/EACCES` 归为 `phase=listen`、`code=ACCESS_LISTEN_DENIED`。不记录原始异常、路径、端点、凭据或请求。其他启动故障、Windows 描述文件 ACL 分类及成功事件不变。不自动切换传输或重试，不改变 GUI／CLI／MCP 动作、授权、输入输出、版本和端点。
+- 隔离回归：`test/local-agent-startup.test.ts` 使用真实 SQLite 与临时文件、注入监听边界和孤儿结算故障；`test/windows-descriptor-acl.test.ts` 与 `test/gateway-window-replacement.test.ts` 复核相邻规则。这不是原生套接字、Windows ACL 或双实例实机通过的证据。

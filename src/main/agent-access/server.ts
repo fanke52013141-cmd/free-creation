@@ -2,7 +2,9 @@ import { createServer, type Server, type Socket } from 'node:net'
 import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
 import {
   chmodSync,
+  closeSync,
   mkdirSync,
+  openSync,
   readFileSync,
   realpathSync,
   renameSync,
@@ -11,6 +13,8 @@ import {
 } from 'node:fs'
 import { isAbsolute, join, relative } from 'node:path'
 import { assertLicenseActive } from '../security/license/gate'
+import { COMMERCIAL_OFFLINE_EDITION } from '../../shared/edition'
+import { commercialLocalEndpoint } from '../../shared/agent-access/connection'
 import { tmpdir } from 'node:os'
 import {
   ACCESS_MAX_BYTES,
@@ -25,6 +29,16 @@ import { writeWindowsDescriptor } from './windows-descriptor-acl'
 import { settleOrphanedExternalRuns } from './runs'
 import type { AccessDesktop } from './desktop'
 import type { DiagnosticsService } from '../diagnostics/service'
+
+// One failed cleanup must not mask the startup error or prevent later cleanup.
+// A storage failure leaves a conservative lock for the next process to reclaim.
+function rollback(action: () => void): void {
+  try {
+    action()
+  } catch {
+    // Preserve the original failure.
+  }
+}
 
 export interface LocalAccessServer {
   close(): void
@@ -43,30 +57,32 @@ export async function startLocalAccessServer(options: {
 }): Promise<LocalAccessServer> {
   // 授权守卫（方案 §3.3）：外部接入只在有效授权下开启。
   assertLicenseActive('agent.access.start')
-  const ownership = acquireProcessLock('local-agent-access-server')
-  if (options.settleOrphanedRuns) {
-    const settled = settleOrphanedExternalRuns()
-    if (settled.length > 0)
-      emitDomainEvent('agent.access.runs_settled', '宿主重启后结算遗留外部任务', {
-        status: 'failed',
-        attributes: {
-          count: settled.length,
-          states: [...new Set(settled.map((row) => row.from))].join(',')
-        }
-      })
-  }
-  const instanceId = randomUUID()
-  const token = randomBytes(32).toString('hex')
-  const endpoint =
-    process.platform === 'win32'
-      ? `\\\\.\\pipe\\canvas-studio-agent-${instanceId}`
-      : join(tmpdir(), `canvas-agent-${process.getuid?.() ?? 'local'}-${instanceId}.sock`)
-  const directory = join(realpathSync(options.dataDirectory), 'agent-access')
-  const descriptorPath = join(directory, 'connection.json')
-  const temporary = join(directory, `${instanceId}.tmp`)
   const sockets = new Set<Socket>()
   let server: Server | undefined
+  let ownedTemporary: string | undefined
+  const ownership = acquireProcessLock('local-agent-access-server')
   try {
+    if (options.settleOrphanedRuns) {
+      const settled = settleOrphanedExternalRuns()
+      if (settled.length > 0)
+        emitDomainEvent('agent.access.runs_settled', '宿主重启后结算遗留外部任务', {
+          status: 'failed',
+          attributes: {
+            count: settled.length,
+            states: [...new Set(settled.map((row) => row.from))].join(',')
+          }
+        })
+    }
+    const instanceId = randomUUID()
+    const token = randomBytes(32).toString('hex')
+    const endpoint = COMMERCIAL_OFFLINE_EDITION
+      ? commercialLocalEndpoint(instanceId)
+      : process.platform === 'win32'
+        ? `\\\\.\\pipe\\canvas-studio-agent-${instanceId}`
+        : join(tmpdir(), `canvas-agent-${process.getuid?.() ?? 'local'}-${instanceId}.sock`)
+    const directory = join(realpathSync(options.dataDirectory), 'agent-access')
+    const descriptorPath = join(directory, 'connection.json')
+    const temporary = join(directory, `${instanceId}.tmp`)
     mkdirSync(directory, { recursive: true, mode: 0o700 })
     const child = relative(realpathSync(options.dataDirectory), realpathSync(directory))
     if (child !== 'agent-access' || isAbsolute(child)) throw new Error('ACCESS_DIRECTORY_INVALID')
@@ -113,8 +129,7 @@ export async function startLocalAccessServer(options: {
             return
           }
           const request = message.request as
-            | { operationId?: unknown; input?: unknown; requestId?: unknown }
-            | undefined
+            { operationId?: unknown; input?: unknown; requestId?: unknown } | undefined
           const operationId = typeof request?.operationId === 'string' ? request.operationId : ''
           const waitInput = request?.input as { timeoutMs?: unknown } | undefined
           const requestedWaitMs =
@@ -158,7 +173,9 @@ export async function startLocalAccessServer(options: {
       for (const socket of sockets) socket.destroy()
     })
     const descriptor = JSON.stringify({
-      apiVersion: 1,
+      ...(COMMERCIAL_OFFLINE_EDITION
+        ? { apiVersion: 2, profile: 'commercial-offline' }
+        : { apiVersion: 1 }),
       instanceId,
       dataStoreId: service.dataStoreId,
       token,
@@ -166,8 +183,21 @@ export async function startLocalAccessServer(options: {
       appVersion: options.appVersion,
       pid: process.pid
     })
-    if (process.platform === 'win32') writeWindowsDescriptor(temporary, descriptor)
-    else writeFileSync(temporary, descriptor, { mode: 0o600, flag: 'wx' })
+    if (process.platform === 'win32') {
+      // The ACL helper rolls back its own exclusive create on failure.
+      writeWindowsDescriptor(temporary, descriptor)
+      ownedTemporary = temporary
+    } else {
+      const fd = openSync(temporary, 'wx', 0o600)
+      ownedTemporary = temporary
+      try {
+        writeFileSync(fd, descriptor)
+      } catch (error) {
+        rollback(() => closeSync(fd))
+        throw error
+      }
+      closeSync(fd)
+    }
     renameSync(temporary, descriptorPath)
     return {
       close(): void {
@@ -191,13 +221,11 @@ export async function startLocalAccessServer(options: {
       }
     }
   } catch (error) {
-    server?.close()
-    ownership.release()
-    try {
-      rmSync(temporary, { force: true })
-    } catch {
-      // 保留原始失败原因。
-    }
+    for (const socket of sockets) rollback(() => socket.destroy())
+    rollback(() => server?.close())
+    const file = ownedTemporary
+    if (file) rollback(() => rmSync(file, { force: true }))
+    rollback(() => ownership.release())
     throw error
   }
 }

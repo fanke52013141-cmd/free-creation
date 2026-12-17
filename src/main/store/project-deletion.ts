@@ -27,7 +27,11 @@ function removeExclusiveData(id: string): void {
   db.prepare(
     'DELETE FROM flow_agent_checkpoint_writes WHERE thread IN (SELECT thread FROM flow_agent_tasks WHERE project_id=?)'
   ).run(id)
-  for (const table of ['composite_run_steps', 'composite_run_waits']) {
+  for (const table of [
+    'composite_run_step_outputs',
+    'composite_run_steps',
+    'composite_run_waits'
+  ]) {
     db.prepare(
       `DELETE FROM ${table} WHERE run_id IN (SELECT id FROM composite_runs WHERE project_id=?)`
     ).run(id)
@@ -49,6 +53,10 @@ function removeExclusiveData(id: string): void {
     'flow_definitions',
     'pi_skills',
     'pi_servers',
+    'flow_pi_skill_grants',
+    // Command bindings reference this project's input versions. Keep the
+    // independent flow_mcp_intents ledger: unknown effects must stay fenced.
+    'flow_mcp_command_bindings',
     'pi_grants',
     'pi_tool_calls'
   ]) {

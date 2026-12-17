@@ -1,3 +1,4 @@
+import { FlowPiSkillTaskPinSchema } from './flow-pi-skill'
 import { z } from 'zod'
 import { AgentFlowAssetRefSchema, AgentNodeConfigSchema } from './node-contracts'
 import { ContextManifestSchema } from './stage-contracts'
@@ -84,6 +85,7 @@ export const AgentTaskSnapshotSchema = z
     executionEnvelope: ExecutionEnvelopeSchema.optional(),
     /** Main-validated professional assignment, absent from legacy and standalone executions. */
     professionalContractHash: z.string().regex(/^sha256:[a-f0-9]{64}$/).optional(),
+    piSkillTaskPin: FlowPiSkillTaskPinSchema.optional(),
     /** AF-02: router-selected canvas inbound edges for every delegated command. */
     routedInputEdgeIds: z.array(id).max(256).optional(),
     routedInputEdgeIdsByTarget: z.record(id, z.array(id).max(256)).optional(),

@@ -5,7 +5,10 @@ import {
   deriveNow,
   eventLabel,
   eventTone,
-  flowProgress
+  flowBranchTargets,
+  flowProgress,
+  flowRunStatus,
+  flowWaitReadout
 } from '@renderer/canvas/flow-overview-model'
 
 function overview(partial: Partial<FlowRunOverview> = {}): FlowRunOverview {
@@ -156,4 +159,75 @@ it('shows what requires human action and retains a separate stalled step', () =>
   expect(deriveNow(noHuman, deriveFlowSteps(noHuman))).toMatchObject({
     nodeId: 'shape:down', title: expect.stringContaining('流程停滞'), action: 'locate'
   })
+})
+
+describe('stage rail branch badges', () => {
+  it('matches the prior data-edge predicate for duplicate, control-only and compound branches', () => {
+    const edges = [
+      { from: 'a', to: 'b', kind: 'data' },
+      { from: 'a', to: 'b', kind: 'data' },
+      { from: 'a', to: 'c', kind: 'control' },
+      { from: 'x', to: 'c', kind: 'data' },
+      { from: 'x', to: 'x', kind: 'data' },
+      { from: 'y', to: 'y', kind: 'data' },
+      { from: 'y', to: 'x', kind: 'data' }
+    ]
+    const targets = flowBranchTargets(edges)
+    for (const id of ['a', 'b', 'c', 'x', 'y', 'z']) {
+      const legacy = edges.some((edge) =>
+        edge.to === id && edge.kind === 'data' &&
+        edges.some((peer) => peer.from === edge.from && peer.to !== edge.to && peer.kind === 'data')
+      )
+      expect(targets.has(id), id).toBe(legacy)
+    }
+    expect(flowBranchTargets()).toEqual(new Set())
+  })
+})
+
+it('labels readiness, failure, human waiting and dispatch hold separately', () => {
+  for (const [state, paused, label] of [
+    ['ready', false, '待启动'], ['waiting', false, '等待人工'],
+    ['waiting', true, '已暂停派发'], ['failed', false, '执行失败']
+  ] as const) {
+    const run = overview({ state, paused })
+    expect(flowRunStatus(run, deriveFlowSteps(run)).label).toBe(label)
+  }
+})
+it('uses a readable error message and sends result reconciliation toward a run record', () => {
+  const failed = overview({ state: 'failed', children: [], reviews: [], code: 'AGENT_MODEL_UNAVAILABLE' })
+  expect(deriveNow(failed, deriveFlowSteps(failed)).detail).toBe('所选文本模型不可用，请检查模型设置。')
+  const waiting = overview({ state: 'waiting', children: [
+    { nodeId: 'shape:org', taskId: 't2', state: 'waiting', goal: '整理', waitKind: 'reconcile' }
+  ] })
+  expect(flowWaitReadout(waiting, deriveFlowSteps(waiting))?.nodeId).toBe('shape:org')
+})
+
+it('marks only the current capability output as waiting for human adoption', () => {
+  const base = overview()
+  const node = {
+    nodeId: 'shape:cap', title: '能力处理', kind: 'capability', participation: 'autonomous'
+  } as const
+  const waitingChild = { nodeId: node.nodeId, taskId: 'cap-task', state: 'waiting', goal: '产出' }
+  const current = overview({
+    state: 'waiting',
+    code: 'HUMAN_ADOPTION_REQUIRED',
+    graph: { ...base.graph!, nodes: [...base.graph!.nodes, node] },
+    children: [...base.children, { ...waitingChild, adoptionPending: true }]
+  })
+  const steps = deriveFlowSteps(current)
+  expect(steps.find((step) => step.nodeId === node.nodeId)).toMatchObject({
+    state: 'waiting-human', needsYou: true, adoptionTaskId: 'cap-task'
+  })
+  expect(deriveNow(current, steps)).toMatchObject({
+    nodeId: node.nodeId, title: '能力处理 · 等待采用', tone: 'human'
+  })
+  expect(flowWaitReadout(current, steps)).toBeNull()
+  const readCapability = (run: FlowRunOverview) =>
+    deriveFlowSteps(run).find((step) => step.nodeId === node.nodeId)
+  expect(readCapability({ ...current, children: [waitingChild] })?.state).toBe('waiting-execution')
+  expect(readCapability({ ...current, code: 'FLOW_SESSION_LOST' })?.adoptionTaskId).toBeUndefined()
+  expect(readCapability({ ...current, children: [
+    { ...waitingChild, adoptionPending: true, waitKind: 'reconcile' }
+  ] })?.state).toBe('waiting-reconcile')
+  expect(readCapability({ ...current, state: 'completed' })?.adoptionTaskId).toBeUndefined()
 })

@@ -34,7 +34,8 @@ export interface DeviceKeyAdapter {
   readPublicKeys(): Promise<DevicePublicKeys>
 
   /**
-   * 解封装挑战并产出持有证明。只在激活流程中调用。
+   * 解封装挑战并产出持有证明。只在受控激活或商业版主进程本机复验中调用。
+   * 此方法只证明私钥能参与该次操作，不是硬件来源证明。
    * 适配器内部不得保留秘密明文的引用（用完即弃，不留缓存）。
    */
   attestChallenge(input: {

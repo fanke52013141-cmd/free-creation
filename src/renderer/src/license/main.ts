@@ -77,6 +77,10 @@ async function refreshStatus(): Promise<void> {
   setText(stateEl, stateBadge(snapshot.state))
   stateEl.dataset.state = snapshot.state
   setText(reasonEl, snapshot.reasonCode ?? '—')
+  const subtitle = document.querySelector<HTMLElement>('.subtitle')
+  if (subtitle && snapshot.reasonCode === 'LICENSE_REVOKED') {
+    setText(subtitle, '当前授权已撤销，已暂停新任务。请联系签发方重新授权，已有项目不会被删除。')
+  }
   setText(deviceSummaryEl, snapshot.deviceSummary ?? '—')
   setText(termEl, termText(snapshot))
 }

@@ -496,3 +496,75 @@ it.each(['legacy', 'scoped'] as const)('a current %s delivery still relays cance
   ])
   expect(f.ledger.lookup(lookup).state).toBe('unknown')
 })
+
+
+it('P3 adoption/readback IPC only accepts the active window main frame', async () => {
+  const f = fixture()
+  const host = registerFlowAgentsIpc(() => f.window as never, f.desktop)
+  const adopt = {
+    projectId: 'p',
+    nodeId: 'shape:agent',
+    taskId: 'p3-task',
+    waitRevision: 1,
+    revision: 0,
+    eventId: 'p3-approve',
+    action: 'submit',
+    decision: 'approve',
+    gateId: 'sha256:' + '3'.repeat(64),
+    text: ''
+  }
+  const response = {
+    task: {
+      taskId: 'p3-task', state: 'waiting', waitKind: 'human', waitRevision: 1, decisions: 1, tools: 1
+    },
+    goal: 'P3 test',
+    revision: 1,
+    messages: [],
+    inputs: [],
+    candidates: []
+  } as const
+  const cooperate = vi.spyOn(host, 'cooperate')
+    .mockResolvedValue(response as unknown as Awaited<ReturnType<typeof host.cooperate>>)
+  const read = vi.spyOn(host, 'collaboration')
+    .mockReturnValue(response as unknown as ReturnType<typeof host.collaboration>)
+  const secondWindow = { mainFrame: {} }
+  const otherRenderer = { sender: secondWindow, senderFrame: secondWindow.mainFrame }
+  const childFrame = { sender: f.contents, senderFrame: {} }
+  for (const context of [otherRenderer, childFrame]) {
+    await expect(state.handlers.get(IPC.flowAgents.cooperate)!(context, adopt)).resolves.toMatchObject({
+      ok: false, error: { code: 'FLOW_SENDER_REJECTED' }
+    })
+    await expect(state.handlers.get(IPC.flowAgents.collaboration)!(context, {
+      projectId: adopt.projectId, nodeId: adopt.nodeId
+    })).resolves.toMatchObject({ ok: false, error: { code: 'FLOW_SENDER_REJECTED' } })
+  }
+  expect(cooperate).not.toHaveBeenCalled()
+  expect(read).not.toHaveBeenCalled()
+  await expect(state.handlers.get(IPC.flowAgents.cooperate)!(f.event, adopt)).resolves.toMatchObject({ ok: true })
+  expect(cooperate).toHaveBeenCalledExactlyOnceWith(adopt)
+  await expect(state.handlers.get(IPC.flowAgents.collaboration)!(f.event, {
+    projectId: adopt.projectId, nodeId: adopt.nodeId
+  })).resolves.toMatchObject({ ok: true })
+  expect(read).toHaveBeenCalledExactlyOnceWith({ projectId: adopt.projectId, nodeId: adopt.nodeId })
+})
+
+it('accepts desktop dispatch controls only from the business main frame and only for an exact wait', async () => {
+  const f = fixture()
+  const host = registerFlowAgentsIpc(() => f.window as never, f.desktop)
+  const control = vi.spyOn(host, 'controlDispatch').mockReturnValue({
+    taskId: 'known-task', state: 'waiting', waitKind: null, paused: false, waitRevision: 2, decisions: 0, tools: 0
+  })
+  const address = { projectId: 'p', nodeId: 'shape:agent' }
+  const dispatch = { ...address, action: 'unpause', expectedTaskId: 'known-task',
+    expectedWaitRevision: 2, expectedState: 'waiting' }
+  const handler = state.handlers.get(IPC.flowAgents.pause)!
+  await expect(handler({ sender: f.contents, senderFrame: {} }, dispatch))
+    .resolves.toMatchObject({ ok: false, error: { code: 'FLOW_SENDER_REJECTED' } })
+  for (const raw of [address, { ...dispatch, expectedWaitRevision: -1 },
+    { ...dispatch, action: 'resume' }, { ...dispatch, humanConfirmed: 'gui' }]) {
+    await expect(handler(f.event, raw)).resolves.toMatchObject({ ok: false, error: { code: 'AGENT_INPUT_INVALID' } })
+  }
+  expect(control).not.toHaveBeenCalled()
+  await expect(handler(f.event, dispatch)).resolves.toMatchObject({ ok: true, data: { paused: false } })
+  expect(control).toHaveBeenCalledExactlyOnceWith(dispatch)
+})

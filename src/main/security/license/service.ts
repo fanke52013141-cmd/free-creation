@@ -9,16 +9,20 @@
  * 序号回归检查 → 撤销检查 → 本机私钥持有验证 → 原子替换存储。任一步失败都
  * 保留原有授权文件不动。
  */
-import { createHash, randomUUID } from 'node:crypto'
+import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { mkdirSync } from 'node:fs'
 import { Buffer } from 'node:buffer'
 import {
+  buildProofMessage,
   canonicalBytes,
   ChallengePayloadSchema,
   decodeBase64Url,
   DeviceProofSchema,
   DeviceRequestSchema,
+  deviceRequestV2SigningInput,
+  EnvelopeSchema,
   FILE_SIZE_LIMITS,
+  hmacSha256,
   IssuerCertPayloadSchema,
   kidFromSpki,
   LICENSE_PRODUCT,
@@ -28,10 +32,16 @@ import {
   parseFileJson,
   parseStrictJson,
   RevocationPolicyPayloadSchema,
+  rsaOaepSha256Encrypt,
+  rsaPssSha256Salt32Verify,
   rsaPssSha256Verify,
+  safeEqual,
+  sealDeviceRequestV2,
+  verifyCommercialRevocationPolicyV2,
   verifyEnvelope,
   verifyWithPurpose,
-  type DeviceRequest,
+  type DevicePublicKeys,
+  type DeviceRequestV2Payload,
   type Envelope,
   type IssuerCertPayload,
   type JsonValue,
@@ -47,7 +57,7 @@ import {
   licensePolicyLog,
   licenseRequestLog
 } from './log.ts'
-import { LicenseStore, type StoredLicenseFile } from './store.ts'
+import { LicenseStore, type LicenseStateFile, type StoredLicenseFile } from './store.ts'
 
 export type LicenseStateName = 'unlicensed' | 'checking' | 'active' | 'locked'
 
@@ -76,6 +86,8 @@ export interface LicenseServiceDeps {
   adapter: DeviceKeyAdapter
   /** 授权存储目录（与项目数据分离）。 */
   storageDir: string
+  /** 商业发行：仅 app.run、签名申请 v2、Windows PCP 双密钥活性；历史路径不受影响。 */
+  commercialRecipientOnly?: boolean
   now?: () => number
 }
 
@@ -100,20 +112,61 @@ function snapshotOf(partial: Partial<LicenseSnapshot> & { state: LicenseStateNam
   }
 }
 
+function activeLicenseSnapshot(license: LicensePayload, device: DevicePublicKeys): LicenseSnapshot {
+  return snapshotOf({
+    state: 'active',
+    licenseId: license.licenseId,
+    sequence: license.sequence,
+    term: license.term,
+    expiresAt: license.expiresAt,
+    capabilities: license.capabilities as LicenseCapability[],
+    deviceSummary: device.deviceSummary,
+    reasonCode: null,
+    message: license.term === 'permanent' ? '永久授权生效中' : '按天授权生效中'
+  })
+}
+
 function sha256Hex(bytes: Buffer): string {
   return createHash('sha256').update(bytes).digest('hex')
 }
 
 export class LicenseService {
   private current: LicenseSnapshot
+  private commercialStateObserver?: (state: LicenseStateName) => void
   private readonly now: () => number
   private readonly store: LicenseStore
+  private commercialOperationQueue: Promise<unknown> = Promise.resolve()
+  private queuedCommercialResumes = 0
 
   constructor(private readonly deps: LicenseServiceDeps) {
     this.now = deps.now ?? (() => Math.floor(Date.now() / 1000))
     this.current = snapshotOf({ state: 'unlicensed', message: '尚未导入授权' })
     mkdirSync(deps.storageDir, { recursive: true })
-    this.store = new LicenseStore(deps.storageDir)
+    this.store = new LicenseStore(deps.storageDir, deps.commercialRecipientOnly, deps.root)
+  }
+
+  /** One service owns paid admission, policy and in-memory projections at a time. */
+  private serializeCommercial<T>(run: () => Promise<T>): Promise<T> {
+    if (!this.deps.commercialRecipientOnly) return run()
+    const next = this.commercialOperationQueue.then(run, run)
+    this.commercialOperationQueue = next.catch(() => undefined)
+    return next
+  }
+
+  /** Main-process only. A committed policy or an expired term also closes live business entry. */
+  observeCommercialState(listener: (state: LicenseStateName) => void): void {
+    if (!this.deps.commercialRecipientOnly || this.commercialStateObserver) {
+      throw new Error('COMMERCIAL_OBSERVER_INVALID')
+    }
+    this.commercialStateObserver = listener
+  }
+
+  private publish(snapshot: LicenseSnapshot): LicenseSnapshot {
+    // Work already in the queue may finish, but cannot reopen a desktop before a newer wake check.
+    if (this.queuedCommercialResumes > 0 && snapshot.state === 'active') return this.current
+    this.current = snapshot
+    this.commercialStateObserver?.(snapshot.state)
+    return this.current
   }
 
   get snapshot(): LicenseSnapshot {
@@ -146,24 +199,43 @@ export class LicenseService {
   }
 
   /** 创建（或复用）设备密钥并导出 .csreq 内容。 */
-  async createDeviceRequest(): Promise<{ requestText: string; deviceSummary: string; requestId: string }> {
+  createDeviceRequest(): Promise<{ requestText: string; deviceSummary: string; requestId: string }> {
+    return this.serializeCommercial(() => this.createDeviceRequestImpl())
+  }
+
+  private async createDeviceRequestImpl(): Promise<{
+    requestText: string
+    deviceSummary: string
+    requestId: string
+  }> {
     const startedAt = Date.now()
     try {
+      if (this.deps.commercialRecipientOnly) {
+        if (this.deps.adapter.keySource !== 'tpm-pcp') {
+          throw new LicenseError('DEVICE_UNSUPPORTED', '付费离线版需要 Windows TPM/PCP 设备')
+        }
+        await this.store.readState(this.now())
+      }
       await this.deps.adapter.createDeviceKeys()
       const device = await this.deps.adapter.readPublicKeys()
       const nowSec = this.now()
-      const request: DeviceRequest = DeviceRequestSchema.parse({
-        v: LICENSE_PROTOCOL_VERSION,
-        product: LICENSE_PRODUCT,
-        requestId: randomUUID(),
-        createdAt: nowSec,
-        device
-      })
-      const requestText = canonicalBytes(request as unknown as JsonValue).toString('utf8')
-      const requestSha256 = sha256Hex(canonicalBytes(request as unknown as JsonValue))
+      const requestId = randomUUID()
+      const { requestText, requestSha256 } = this.deps.commercialRecipientOnly
+        ? await this.createCommercialDeviceRequest(device, requestId, nowSec)
+        : (() => {
+            const request = DeviceRequestSchema.parse({
+              v: LICENSE_PROTOCOL_VERSION,
+              product: LICENSE_PRODUCT,
+              requestId,
+              createdAt: nowSec,
+              device
+            })
+            const bytes = canonicalBytes(request)
+            return { requestText: bytes.toString('utf8'), requestSha256: sha256Hex(bytes) }
+          })()
       await this.store.writePendingRequest({
         version: 1,
-        requestId: request.requestId,
+        requestId,
         requestText,
         requestSha256,
         deviceSummary: device.deviceSummary,
@@ -171,10 +243,38 @@ export class LicenseService {
       })
       licenseRequestLog('export-request', 'success', null)
       void startedAt
-      return { requestText, deviceSummary: device.deviceSummary, requestId: request.requestId }
+      return { requestText, deviceSummary: device.deviceSummary, requestId }
     } catch (error) {
       licenseRequestLog('export-request', 'failed', reasonCodeOf(error))
       throw error
+    }
+  }
+
+  private async createCommercialDeviceRequest(
+    device: DevicePublicKeys,
+    requestId: string,
+    nowSec: number
+  ): Promise<{ requestText: string; requestSha256: string }> {
+    this.requireCommercialDevice(device)
+    const payload: DeviceRequestV2Payload = {
+      v: 2,
+      product: LICENSE_PRODUCT,
+      requestId,
+      createdAt: nowSec,
+      nonce: randomBytes(32).toString('base64url'),
+      device: {
+        signPublicKey: device.signPublicKey,
+        wrapPublicKey: device.wrapPublicKey,
+        deviceSummary: device.deviceSummary
+      }
+    }
+    try {
+      // Signature is solely for this fully constructed and domain-separated request.
+      const signature = await this.deps.adapter.sign(deviceRequestV2SigningInput(payload))
+      return sealDeviceRequestV2(payload, signature)
+    } catch {
+      // Never forward native error text (it may include the command input).
+      throw new LicenseError('DEVICE_SIGN_FAILED', '设备签名申请验证失败，请重新尝试')
     }
   }
 
@@ -270,7 +370,11 @@ export class LicenseService {
   // ---------------------------------------------------------------------------
 
   /** 导入 .cslicense 并激活。任何一步失败都保留原有授权文件不动。 */
-  async importLicense(licenseFileText: string): Promise<LicenseSnapshot> {
+  importLicense(licenseFileText: string): Promise<LicenseSnapshot> {
+    return this.serializeCommercial(() => this.importLicenseImpl(licenseFileText))
+  }
+
+  private async importLicenseImpl(licenseFileText: string): Promise<LicenseSnapshot> {
     const startedAt = Date.now()
     try {
       const chain = this.verifyLicenseFileText(licenseFileText)
@@ -281,24 +385,52 @@ export class LicenseService {
       if (chain.license.sequence < state.maxSequenceSeen) {
         throw new LicenseError('LICENSE_SEQUENCE_REGRESSED', '授权序号低于历史记录，疑似旧文件覆盖')
       }
-      const blocked = await this.checkLicenseUsable(chain.license, chain.cert, nowSec)
+      const checkedDevice = this.deps.commercialRecipientOnly
+        ? await this.deps.adapter.readPublicKeys()
+        : undefined
+      const blocked = await this.checkLicenseUsable(chain.license, chain.cert, nowSec, checkedDevice)
       if (blocked !== null) {
         throw new LicenseError(blocked.reasonCode ?? 'LICENSE_INVALID', blocked.message)
       }
 
-      await this.store.writeStoredLicense({
-        version: 1,
-        license: chain.licenseEnvelope,
-        issuerCert: chain.certEnvelope,
-        storedAtUtcSec: nowSec
-      })
-      await this.store.updateState(nowSec, (current) => ({
-        ...current,
-        maxSequenceSeen: Math.max(current.maxSequenceSeen, chain.license.sequence),
-        lastAcceptedUtcSec: nowSec
-      }))
-      await this.store.clearPendingRequest()
-      const snapshot = await this.evaluateOnBoot('activation')
+      // The completed live proof was bound to this exact pair of public keys. Before any
+      // write, re-read that identity and admission state in case the native call took time.
+      // Do not launch another live challenge after replacing an otherwise valid license.
+      let snapshot: LicenseSnapshot
+      if (checkedDevice) {
+        const currentDevice = await this.deps.adapter.readPublicKeys()
+        this.requireCommercialDevice(currentDevice)
+        const acceptedAt = this.now()
+        await this.store.activateCommercial({
+          version: 1,
+          license: chain.licenseEnvelope,
+          issuerCert: chain.certEnvelope,
+          storedAtUtcSec: acceptedAt
+        }, acceptedAt, chain.license.sequence, (currentState) => {
+          if (chain.license.sequence < currentState.maxSequenceSeen) {
+            throw new LicenseError('LICENSE_SEQUENCE_REGRESSED', '授权序号低于历史记录，疑似旧文件覆盖')
+          }
+          const changed = this.checkLicenseBounds(chain.license, chain.cert, acceptedAt, currentDevice, currentState)
+          if (changed) {
+            throw new LicenseError(changed.reasonCode ?? 'LICENSE_INVALID', changed.message)
+          }
+        })
+        snapshot = this.publish(activeLicenseSnapshot(chain.license, currentDevice))
+      } else {
+        await this.store.writeStoredLicense({
+          version: 1,
+          license: chain.licenseEnvelope,
+          issuerCert: chain.certEnvelope,
+          storedAtUtcSec: nowSec
+        })
+        await this.store.updateState(nowSec, (current) => ({
+          ...current,
+          maxSequenceSeen: Math.max(current.maxSequenceSeen, chain.license.sequence),
+          lastAcceptedUtcSec: nowSec
+        }))
+        await this.store.clearPendingRequest()
+        snapshot = await this.evaluateOnBootImpl('activation')
+      }
       licenseActivationLog('success', null, Date.now() - startedAt)
       return snapshot
     } catch (error) {
@@ -315,7 +447,15 @@ export class LicenseService {
   // ---------------------------------------------------------------------------
 
   /** 导入 .cspolicy。只接受比已应用序号更大的策略。 */
-  async importRevocationPolicy(policyFileText: string): Promise<{ applied: boolean; sequence: number }> {
+  importRevocationPolicy(policyFileText: string, stillCurrent?: () => boolean): Promise<{ applied: boolean; sequence: number }> {
+    return this.serializeCommercial(() => this.importRevocationPolicyImpl(policyFileText, stillCurrent))
+  }
+
+  private async importRevocationPolicyImpl(policyFileText: string, stillCurrent?: () => boolean): Promise<{ applied: boolean; sequence: number }> {
+    if (this.deps.commercialRecipientOnly) {
+      if (stillCurrent && !stillCurrent()) throw new LicenseError('LICENSE_REQUIRED', '操作窗口已失效')
+      return this.importCommercialRevocationPolicy(policyFileText, stillCurrent)
+    }
     const parsedFile = parseFileJson(policyFileText, FILE_SIZE_LIMITS.policy, '策略文件')
     const certEnvelope = parsedFile.issuerCert ? asEnvelope(parsedFile.issuerCert, '签发人证书') : null
     const policyEnvelope = asEnvelope(parsedFile.policy, '策略')
@@ -369,8 +509,47 @@ export class LicenseService {
     licensePolicyLog(true, policy.sequence, null)
 
     // 策略生效后立即复验当前授权是否已被撤销。
-    await this.evaluateOnBoot('policy-applied')
+    await this.evaluateOnBootImpl('policy-applied')
     return { applied: true, sequence: policy.sequence }
+  }
+
+  private async importCommercialRevocationPolicy(
+    policyFileText: string,
+    stillCurrent?: () => boolean
+  ): Promise<{ applied: boolean; sequence: number }> {
+    let sequence = 0
+    try {
+      const policy = verifyCommercialRevocationPolicyV2(policyFileText, this.deps.root)
+      sequence = policy.payload.sequence
+      const outcome = await this.store.advanceCommercialRevocation(this.now(), policy, stillCurrent)
+      if (outcome === 'replay') {
+        licensePolicyLog(false, sequence, null)
+        return { applied: false, sequence }
+      }
+      if (outcome === 'stale') {
+        throw new LicenseError('COMMERCIAL_POLICY_STALE', '该策略比本机已经接收的同类策略旧')
+      }
+      if (outcome === 'conflict') {
+        throw new LicenseError('COMMERCIAL_POLICY_CONFLICT', '相同策略序号不能替换为不同内容')
+      }
+      if (outcome === 'not-cumulative') {
+        throw new LicenseError('COMMERCIAL_POLICY_NOT_CUMULATIVE', '新策略缺少已生效的撤销记录')
+      }
+
+      // The new deny state is committed. Stop sensitive requests during the following native recheck.
+      this.publish(snapshotOf({ state: 'checking', message: '正在核对新的离线撤销策略' }))
+      // A policy evaluates the current license; it does not accept a new one or advance the clock watermark.
+      await this.evaluateOnBootImpl('policy-applied', false)
+      licensePolicyLog(true, sequence, null)
+      return { applied: true, sequence }
+    } catch (error) {
+      licensePolicyLog(false, sequence, reasonCodeOf(error))
+      if (error instanceof LicenseError) throw error
+      if (error instanceof LicenseProtocolError) {
+        throw new LicenseError(error.code, '商业撤销策略文件验证失败')
+      }
+      throw new LicenseError('SCHEMA_INVALID', '商业撤销策略文件无法处理')
+    }
   }
 
   // ---------------------------------------------------------------------------
@@ -378,34 +557,50 @@ export class LicenseService {
   // ---------------------------------------------------------------------------
 
   /** 冷启动/恢复后的完整复验。结果写入内存快照并返回。 */
-  async evaluateOnBoot(trigger: string = 'boot'): Promise<LicenseSnapshot> {
+  evaluateOnBoot(trigger: string = 'boot'): Promise<LicenseSnapshot> {
+    const wake = this.deps.commercialRecipientOnly && trigger === 'resume'
+    if (wake) {
+      // Revoke admission and invalidate cached/in-flight secrets synchronously, before waiting for I/O.
+      this.queuedCommercialResumes++
+      this.publish(snapshotOf({ state: 'checking', message: '正在复验本机授权' }))
+    }
+    return this.serializeCommercial(() => {
+      // Only the last queued wake may publish an active result. The running check owns the queue.
+      if (wake) this.queuedCommercialResumes--
+      return this.evaluateOnBootImpl(trigger)
+    })
+  }
+
+  private async evaluateOnBootImpl(trigger: string, persistAcceptedWatermark = true): Promise<LicenseSnapshot> {
     const log = licenseCheckLog(trigger)
     const nowSec = this.now()
     try {
       const stored = await this.store.readStoredLicense()
       if (!stored) {
-        this.current = snapshotOf({ state: 'unlicensed', message: '尚未导入授权' })
+        this.publish(snapshotOf({ state: 'unlicensed', message: '尚未导入授权' }))
         log.completed('unlicensed', null)
         return this.current
       }
       const snapshot = await this.verifyStoredLicense(stored, nowSec)
-      this.current = snapshot
-      if (snapshot.state === 'active') {
+      if (snapshot.state === 'active' && persistAcceptedWatermark) {
         await this.store.updateState(nowSec, (state) => ({
           ...state,
           maxSequenceSeen: Math.max(state.maxSequenceSeen, snapshot.sequence ?? 0),
           lastAcceptedUtcSec: nowSec
         }))
       }
+      const live = this.publish(snapshot)
       log.completed(snapshot.state, snapshot.reasonCode)
-      return snapshot
+      return live
     } catch (error) {
       const code = reasonCodeOf(error)
-      this.current = snapshotOf({
+      this.publish(snapshotOf({
         state: 'locked',
-        reasonCode: 'LICENSE_INVALID',
+        reasonCode: this.deps.commercialRecipientOnly && error instanceof LicenseError
+          ? error.code
+          : 'LICENSE_INVALID',
         message: `授权校验异常：${code}`
-      })
+      }))
       log.failed(code)
       return this.current
     }
@@ -422,7 +617,7 @@ export class LicenseService {
     }
     if (snapshot.term === 'days' && snapshot.expiresAt !== null && this.now() >= snapshot.expiresAt) {
       // 到期瞬间之后拒绝并转入锁定，等待下一次 evaluateOnBoot 更新展示。
-      this.current = snapshotOf({
+      this.publish(snapshotOf({
         state: 'locked',
         licenseId: snapshot.licenseId,
         sequence: snapshot.sequence,
@@ -431,7 +626,7 @@ export class LicenseService {
         deviceSummary: snapshot.deviceSummary,
         reasonCode: 'LICENSE_EXPIRED',
         message: '按天授权已到期，请导入续期授权'
-      })
+      }))
       throw new LicenseError('LICENSE_REQUIRED', `操作 ${operation} 被拒绝：授权已过期`)
     }
   }
@@ -442,9 +637,20 @@ export class LicenseService {
 
   /** 验证 .cslicense 文本（含签发人证书），返回已验证的链。 */
   private verifyLicenseFileText(licenseFileText: string): VerifiedLicenseChain {
-    const parsedFile = parseFileJson(licenseFileText, FILE_SIZE_LIMITS.license, '授权文件')
-    const certEnvelope = asEnvelope(parsedFile.issuerCert, '签发人证书')
-    const licenseEnvelope = asEnvelope(parsedFile.license, '授权')
+    let parsedFile = parseFileJson(licenseFileText, FILE_SIZE_LIMITS.license, '授权文件')
+    if (this.deps.commercialRecipientOnly) {
+      // After duplicate-key rejection, use own JSON properties for the strict commercial file shape.
+      parsedFile = JSON.parse(licenseFileText) as Record<string, JsonValue>
+      if (Object.keys(parsedFile).sort().join(',') !== 'issuerCert,license') {
+        throw new LicenseProtocolIssue('SCHEMA_INVALID', '商业授权文件结构非法')
+      }
+    }
+    const certEnvelope = this.deps.commercialRecipientOnly
+      ? this.parseOrIssue(EnvelopeSchema.safeParse(parsedFile.issuerCert))
+      : asEnvelope(parsedFile.issuerCert, '签发人证书')
+    const licenseEnvelope = this.deps.commercialRecipientOnly
+      ? this.parseOrIssue(EnvelopeSchema.safeParse(parsedFile.license))
+      : asEnvelope(parsedFile.license, '授权')
 
     // 1. 根 → 签发人证书。
     if (certEnvelope.kid !== this.deps.root.kid) {
@@ -490,6 +696,12 @@ export class LicenseService {
     if (license.product !== LICENSE_PRODUCT) {
       throw new LicenseProtocolIssue('PRODUCT_MISMATCH', '授权产品不匹配')
     }
+    if (
+      this.deps.commercialRecipientOnly &&
+      (license.capabilities.length !== 1 || license.capabilities[0] !== 'app.run')
+    ) {
+      throw new LicenseProtocolIssue('LICENSE_CAPABILITY_FORBIDDEN', '此发行版只接受付费使用者授权')
+    }
     if (license.term === 'days') {
       if (license.expiresAt === null || license.expiresAt <= license.notBefore) {
         throw new LicenseProtocolIssue('TERM_INVALID', '按天授权缺少合法到期时间')
@@ -534,20 +746,12 @@ export class LicenseService {
       })
     }
 
-    const blocked = await this.checkLicenseUsable(license, cert, nowSec)
+    const blocked = await this.checkLicenseUsable(
+      license, cert, nowSec, this.deps.commercialRecipientOnly ? device : undefined
+    )
     if (blocked !== null) return blocked
 
-    return snapshotOf({
-      state: 'active',
-      licenseId: license.licenseId,
-      sequence: license.sequence,
-      term: license.term,
-      expiresAt: license.expiresAt,
-      capabilities: license.capabilities as LicenseCapability[],
-      ...base,
-      reasonCode: null,
-      message: license.term === 'permanent' ? '永久授权生效中' : '按天授权生效中'
-    })
+    return activeLicenseSnapshot(license, device)
   }
 
   /**
@@ -557,13 +761,61 @@ export class LicenseService {
   private async checkLicenseUsable(
     license: LicensePayload,
     cert: IssuerCertPayload,
-    nowSec: number
+    nowSec: number,
+    checkedDevice?: DevicePublicKeys
   ): Promise<LicenseSnapshot | null> {
-    const device = await this.deps.adapter.readPublicKeys()
+    const device = checkedDevice ?? await this.deps.adapter.readPublicKeys()
     const base = { deviceSummary: device.deviceSummary }
-    const state = await this.store.readState(nowSec)
+    const bounds = this.checkLicenseBounds(license, cert, nowSec, device, await this.store.readState(nowSec))
+    if (bounds) return bounds
 
-    if (state.revokedIssuerCertIds.includes(cert.certId)) {
+    // 旧发行版继续使用原签名检查。商业版每次验签/导入必须让两把本机密钥实际工作。
+    try {
+      if (this.deps.commercialRecipientOnly) {
+        await this.verifyCommercialDevicePossession(device)
+      } else {
+        const holdMessage = Buffer.concat([
+          Buffer.from(HOLD_CHECK_PURPOSE, 'utf8'),
+          Buffer.from([0x00]),
+          Buffer.from(license.licenseId, 'utf8')
+        ])
+        const signature = await this.deps.adapter.sign(holdMessage)
+        if (!rsaPssSha256Verify({ signPublicKey: device.signPublicKey, message: holdMessage, sig: signature })) {
+          throw new LicenseError('DEVICE_SIGN_FAILED', '持有验证签名无效')
+        }
+      }
+    } catch (error) {
+      return snapshotOf({
+        state: 'locked',
+        licenseId: license.licenseId,
+        sequence: license.sequence,
+        term: license.term,
+        expiresAt: license.expiresAt,
+        ...base,
+        reasonCode: error instanceof LicenseError ? error.code : 'DEVICE_SIGN_FAILED',
+        message:
+          error instanceof LicenseError && error.code === 'DEVICE_KEY_MISSING'
+            ? '设备密钥不可用（可能已重装系统或清除 TPM），需要重新登记'
+            : '设备密钥持有验证失败，请重试或重新登记'
+      })
+    }
+    return null
+  }
+
+  private checkLicenseBounds(
+    license: LicensePayload,
+    cert: IssuerCertPayload,
+    nowSec: number,
+    device: DevicePublicKeys,
+    state: LicenseStateFile
+  ): LicenseSnapshot | null {
+    const base = { deviceSummary: device.deviceSummary }
+
+    const revoked = (ids: string[], id: string): boolean =>
+      this.deps.commercialRecipientOnly
+        ? ids.some((candidate) => candidate.toLowerCase() === id.toLowerCase())
+        : ids.includes(id)
+    if (revoked(state.revokedIssuerCertIds, cert.certId)) {
       return snapshotOf({
         state: 'locked',
         licenseId: license.licenseId,
@@ -572,7 +824,7 @@ export class LicenseService {
         message: '签发人证书已被撤销'
       })
     }
-    if (state.revokedLicenseIds.includes(license.licenseId)) {
+    if (revoked(state.revokedLicenseIds, license.licenseId)) {
       return snapshotOf({
         state: 'locked',
         licenseId: license.licenseId,
@@ -634,33 +886,45 @@ export class LicenseService {
       })
     }
 
-    // 本机私钥持有验证。
-    const holdMessage = Buffer.concat([
-      Buffer.from(HOLD_CHECK_PURPOSE, 'utf8'),
-      Buffer.from([0x00]),
-      Buffer.from(license.licenseId, 'utf8')
-    ])
+    return null
+  }
+
+  private requireCommercialDevice(device: DevicePublicKeys): void {
+    if (this.deps.adapter.keySource !== 'tpm-pcp' || device.keySource !== 'tpm-pcp') {
+      throw new LicenseError('DEVICE_UNSUPPORTED', '付费离线版需要 Windows TPM/PCP 设备')
+    }
+  }
+
+  /** Local dual-key liveness only. No exported challenge, plaintext, or attestation claim. */
+  private async verifyCommercialDevicePossession(device: DevicePublicKeys): Promise<void> {
+    this.requireCommercialDevice(device)
+    const challengeId = randomUUID()
+    const nonceBase64Url = randomBytes(32).toString('base64url')
+    const secret = randomBytes(32)
     try {
-      const signature = await this.deps.adapter.sign(holdMessage)
-      if (!rsaPssSha256Verify({ signPublicKey: device.signPublicKey, message: holdMessage, sig: signature })) {
-        throw new LicenseError('DEVICE_SIGN_FAILED', '持有验证签名无效')
+      const wrapped = rsaOaepSha256Encrypt({ wrapPublicKey: device.wrapPublicKey, plaintext: secret })
+      const proof = await this.deps.adapter.attestChallenge({
+        challengeId,
+        nonceBase64Url,
+        wrappedSecretBase64Url: wrapped.toString('base64url')
+      })
+      if (!rsaPssSha256Salt32Verify({
+        signPublicKey: device.signPublicKey,
+        message: buildProofMessage('proofSign', challengeId, nonceBase64Url),
+        sig: proof.challengeSignature
+      })) {
+        throw new LicenseError('DEVICE_SIGN_FAILED', '本机挑战签名无效')
+      }
+      const expected = hmacSha256(secret, buildProofMessage('proofHmac', challengeId, nonceBase64Url))
+      if (!safeEqual(expected, decodeBase64Url(proof.secretHmac))) {
+        throw new LicenseError('DEVICE_UNWRAP_FAILED', '本机挑战封装证明无效')
       }
     } catch (error) {
-      return snapshotOf({
-        state: 'locked',
-        licenseId: license.licenseId,
-        sequence: license.sequence,
-        term: license.term,
-        expiresAt: license.expiresAt,
-        ...base,
-        reasonCode: error instanceof LicenseError ? error.code : 'DEVICE_SIGN_FAILED',
-        message:
-          error instanceof LicenseError && error.code === 'DEVICE_KEY_MISSING'
-            ? '设备密钥不可用（可能已重装系统或清除 TPM），需要重新登记'
-            : '设备密钥持有验证失败，请重试或重新登记'
-      })
+      if (error instanceof LicenseError) throw error
+      throw new LicenseError('DEVICE_UNWRAP_FAILED', '本机挑战封装证明无效')
+    } finally {
+      secret.fill(0)
     }
-    return null
   }
 
   private parseOrIssue<T>(result: { success: true; data: T } | { success: false; error: unknown }): T {

@@ -142,6 +142,24 @@
   user-select: text;
   cursor: text;
 }
+
+/* 已运行的 Agent 卡片：标签和输入框不能被长结果挤成 0 高。
+   沿用正文滚动，不裁剪输出，也不在结果内再套一层滚动。 */
+.node-card.type-agent .agent-flow-body:has(> [data-agent-phase]) > .agent-flow-text {
+  flex-shrink: 0;
+}
+
+.node-card.type-agent .agent-flow-body:has(> [data-agent-phase]) > .agent-flow-text textarea {
+  height: auto;
+}
+
+.node-card.type-agent .agent-flow-body:has(> [data-agent-phase]) > .agent-flow-output {
+  flex: 0 0 auto;
+  min-width: 0;
+  max-width: 100%;
+  line-height: 1.5;
+}
+
 .agent-flow-targets,
 .agent-flow-transitions {
   display: flex;
@@ -278,4 +296,88 @@
   line-height: 1.55;
   overflow-wrap: anywhere;
   scroll-margin-block: 8px;
+}
+
+.agent-collaboration-block {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--node-edge);
+}
+.agent-collaboration-block > h3 {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.4;
+}
+.agent-collaboration-block > details { padding-block: 4px; }
+.agent-flow-config-fields {
+  display: grid;
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  min-inline-size: 0;
+}
+
+.agent-flow-text > textarea[readonly] {
+  cursor: text;
+  color: var(--muted);
+}
+
+.node-card.type-state-machine .node-standard-action-bar button[data-original-action='state-machine-submit'] {
+  min-height: 32px;
+  height: auto;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.agent-flow-body-lock {
+  color: var(--muted);
+  font-size: 10.5px;
+}
+.state-machine-full-event {
+  overflow-wrap: anywhere;
+}
+.agent-collaboration-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  padding: 9px 10px;
+  border: 1px solid var(--node-edge);
+  border-radius: 6px;
+  background: var(--control-hover);
+}
+.agent-collaboration-summary .agent-collaboration-current {
+  margin: 0;
+  color: var(--txt);
+  font-size: 14px;
+  line-height: 1.35;
+}
+.agent-collaboration-summary .agent-collaboration-jump {
+  width: auto;
+  min-height: 28px;
+  font-size: 12px;
+}
+.agent-collaboration .agent-collaboration-block > h3 {
+  font-size: 14px;
+  scroll-margin-top: 14px;
+}
+.agent-flow-body .agent-flow-legacy-error {
+  color: var(--txt);
+  background: var(--control-hover);
+  border: 1px solid var(--node-edge);
+  border-radius: 4px;
+  padding: 4px 6px;
+  overflow-wrap: anywhere;
+}
+.agent-flow-repair-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.agent-flow-repair-actions .website-settings-save {
+  width: auto;
 }

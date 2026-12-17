@@ -9,7 +9,7 @@ const canvasEditorSource = readFileSync(
 const dataEdgeLayerSource = readFileSync(
   resolve(process.cwd(), 'src/renderer/src/canvas/DataEdgeLayer.tsx'),
   'utf8'
-)
+) + readFileSync(resolve(process.cwd(), 'src/renderer/src/canvas/data-edge-projection.ts'), 'utf8')
 const edgeSurfaceSource = readFileSync(
   resolve(process.cwd(), 'src/renderer/src/assets/ui-surfaces.css'),
   'utf8'

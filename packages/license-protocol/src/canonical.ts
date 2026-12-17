@@ -244,6 +244,9 @@ export const SIGNING_PURPOSE = {
   issuerCert: 'CS/issuer-cert/v1',
   challenge: 'CS/challenge/v1',
   revocation: 'CS/revocation/v1',
+  commercialRevocationV2: 'CS/commercial-revocation-policy/v2',
+  commercialInventoryV1: 'CS/commercial-resource-inventory/v1',
+  commercialInstallerV1: 'CS/commercial-installer-receipt/v1',
   proofHmac: 'CS/proof/hmac/v1',
   proofSign: 'CS/proof/sign/v1'
 } as const

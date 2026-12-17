@@ -206,6 +206,7 @@ export class FlowDefinitionStore {
     definitionId: string
     name: string
     coordinatorNodeId: string
+    expectedContentHash?: string
   }): FlowDefinition {
     const file = this.open(input.projectId)
     if (!file) throw new AgentRuntimeError('FLOW_PROJECT_INACTIVE', 'definition')
@@ -224,13 +225,16 @@ export class FlowDefinitionStore {
       coordinatorGoal: shape.props.text,
       stages: config.stages
     })
+    const contentHash = sha256(canonicalFlowJson(content))
+    if (input.expectedContentHash !== undefined && input.expectedContentHash !== contentHash)
+      throw new AgentRuntimeError('FLOW_DEFINITION_DRAFT_CHANGED', 'definition')
     return this.append(input.projectId, input.definitionId, 'fixed-order', (version) =>
       FlowDefinitionSchema.parse({
         schemaVersion: 1,
         definitionId: input.definitionId,
         version,
         ...content,
-        contentHash: sha256(canonicalFlowJson(content)),
+        contentHash,
         createdAt: Date.now()
       })
     )

@@ -1,6 +1,7 @@
 import { materializeResource, discardMaterialization } from '../store/library-materialization.repo'
 import { listCategories, saveCategory } from '../store/library-categories.repo'
-import { dialog, ipcMain } from 'electron'
+import { dialog } from 'electron'
+import { ipcMain } from '../security/license/business-ipc'
 import { IPC, type IpcEnvelope } from '../../shared/contracts'
 import type {
   CreateLibraryCollectionInput,

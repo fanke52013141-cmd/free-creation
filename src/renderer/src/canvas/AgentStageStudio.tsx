@@ -1,12 +1,16 @@
+import { isCurrentHumanWait } from '@shared/agent-flow/human-task-ownership'
+import { readCurrentReviewDecision } from '@shared/agent-flow/review'
+import { AgentStageHistory } from './AgentStageHistory'
+import { useResourceQueue } from '../engine/resource-queue'
 import { useEffect, useLayoutEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react'
 import { createShapeId, useValue, type Editor, type TLShapeId } from 'tldraw'
+import type { AgentFlowAssetRef } from '@shared/agent-flow/node-contracts'
 import type { FlowAgentCollaboration, FlowAgentCollaborationView } from '@shared/agent-flow/desktop-tasks'
 import { humanTaskOwner, isDraftOnly, prepareHumanTaskAction } from './human-task-action'
 import { readHumanTaskDraft, readHumanTaskViewState } from '@shared/agent-flow/human-task-view'
 import {
   HumanTaskNodeConfigSchema,
   HumanTaskInstanceSchema,
-  ReviewDecisionSchema,
   type HumanTaskNodeConfig,
   type HumanTaskInstance,
   type HumanTaskValue
@@ -15,6 +19,7 @@ import { Icon } from '../components/Icon'
 import { AppSelect } from '../components/AppSelect'
 import { ModalShell } from '../components/ModalShell'
 import { humanDeliveryText, pendingHumanDelivery } from './human-delivery'
+import { humanJsonDiagnostic } from './human-json-diagnostic'
 import { useNodePanelStore } from '../stores/nodePanel'
 import { useConfirmStore } from '../stores/confirm'
 import { useSaveCoordinator } from '../stores/save-coordinator'
@@ -30,8 +35,7 @@ import { markUndoPoint } from './history'
 import {
   archiveAndClearDownstreamCanvasNodes,
   collectDownstreamNodeIds,
-  readArchivedDeliveries,
-  restoreArchivedDelivery
+  readArchivedDeliveries
 } from './flow-rework-reset'
 import type { NodeCardShape } from './NodeCardShape'
 import {
@@ -42,8 +46,35 @@ import {
 
 import { ScopedInputProjection } from './ScopedInputProjection'
 import { scopedInputView } from './scoped-input-view'
+import { ScopedDiscussionControls, type ScopedDiscussionProblem } from './ScopedDiscussionControls'
+import {
+  EMPTY_DISCUSSION_CHOICE,
+  scopedDiscussionError,
+  scopedDiscussionKey,
+  scopedDiscussionPreflight,
+  shouldRefreshDiscussion,
+  type DiscussionChoice,
+  type DiscussionPreflight
+} from './scoped-discussion-view'
 import { currentPendingDecision, resumeHumanDecision } from './resume-human-decision'
 import { canSubmitDecision, editableCandidate, gatePayload, parseHumanEdit } from './human-gate-choices'
+
+import {
+  agentDeliveryView,
+  canDecideInWorkbench,
+  canResumeInWorkbench,
+  collaborationStatus,
+  currentWorkbench,
+  frozenAgentConfiguration,
+  FROZEN_AGENT_CONFIGURATION,
+  type AgentStageStatusView
+} from './agent-workbench-view'
+import { useFlowConfigLock } from './use-flow-config-lock'
+import { DeliveryVersions, StageSection, StageStatus } from './AgentWorkbenchSections'
+
+function previewKey(ref: AgentFlowAssetRef): string {
+  return JSON.stringify([ref.assetId, ref.versionId, ref.sourceNodeId, ref.sourcePortId])
+}
 
 type CandidatePreview = { status: 'loading' | 'error' } | { status: 'ready'; value: NodeValue }
 import './agent-stage-studio.css'
@@ -288,14 +319,15 @@ export function AgentStageStudio({
       const seen = new Set<string>()
       const items: Array<{ nodeId: string; title: string; nodeType: string; value?: NodeValue }> = []
       for (const edge of incoming) {
-        if (seen.has(edge.from.nodeId)) continue
-        seen.add(edge.from.nodeId)
+        const upstreamKey = JSON.stringify([edge.from.nodeId, edge.from.portId])
+        if (seen.has(upstreamKey)) continue
+        seen.add(upstreamKey)
         const src = editor.getShape<NodeCardShape>(edge.from.nodeId as TLShapeId)
         if (!src || src.type !== 'node-card') continue
         const projected = projectNodeOutputs(src)
-        const val = projected[edge.from.portId] ?? Object.values(projected)[0]
+        const val = projected[edge.from.portId]
         items.push({
-          nodeId: src.id,
+          nodeId: upstreamKey,
           title: src.props.title || getNodeType(src.props.nodeType)?.label || '节点',
           nodeType: src.props.nodeType,
           value: val
@@ -337,9 +369,8 @@ export function AgentStageStudio({
     [editor, shapeId, deliveryType, pending?.submissionId, managed]
   )
 
-  const isCollab = Boolean(shape && detectStageMode(shape) === 'collab')
   const { load: collabLoad, reload: loadCollab, replaceView } = useAgentCollaboration(
-    projectId, shapeId, isCollab || Boolean(scopedDeclared && shape?.props.nodeType === 'agent')
+    projectId, shapeId, shape?.props.nodeType === 'agent'
   )
   const collabView = collabLoad.state === 'ready' ? collabLoad.view : null
   const revision = collabView ? collaborationRevision(collabView) : ''
@@ -347,11 +378,47 @@ export function AgentStageStudio({
     view: FlowAgentCollaborationView
     entries: Record<string, CandidatePreview>
   }>()
+  const workbench = currentWorkbench(collabView)
+  const delivery = agentDeliveryView(collabView)
+  const candidates = collabView?.workbench ? workbench?.candidateRefs ?? [] : collabView?.candidates ?? []
   const gate = collabView?.task.humanGate
-  const decisionPending = currentPendingDecision(collabView?.task)
+  const decisionPending = canResumeInWorkbench(collabView) ? currentPendingDecision(collabView?.task) : undefined
   const draftKey = JSON.stringify([projectId, shapeId, gate?.taskId, gate?.gateId])
   const [selectedCandidateId, setSelectedCandidateId] = useStageDraft(editor, draftKey + '/selectedCandidateId')
-  const [chatInput, setChatInput] = useStageDraft(editor, draftKey + '/chatInput')
+  // The host view identifies a frozen scoped task. Older unscoped tasks
+  // keep their existing composer, even if a new graph was subsequently drafted.
+  const scopedDiscussion = Boolean(
+    collabView?.discussionContext || collabView?.effectiveInputs || (!collabView && scopedDeclared)
+  )
+  const discussionTaskKey = scopedDiscussion
+    ? JSON.stringify([projectId, shapeId, collabView?.task.taskId]) + '/scopedDiscussion'
+    : draftKey + '/chatInput'
+  const [chatInput, setChatInput] = useStageDraft(editor, discussionTaskKey)
+  const contextKey = scopedDiscussion ? scopedDiscussionKey(projectId, shapeId, collabView) : ''
+  const [discussionDraft, setDiscussionDraft] = useState({
+    key: contextKey,
+    choice: EMPTY_DISCUSSION_CHOICE
+  })
+  const [discussionProblem, setDiscussionProblem] = useState<{
+    key: string
+    problem: ScopedDiscussionProblem
+  }>()
+  if (discussionDraft.key !== contextKey)
+    setDiscussionDraft({ key: contextKey, choice: EMPTY_DISCUSSION_CHOICE })
+  const discussionChoice = discussionDraft.key === contextKey
+    ? discussionDraft.choice
+    : EMPTY_DISCUSSION_CHOICE
+  const currentDiscussionProblem = discussionProblem?.key === contextKey
+    ? discussionProblem.problem
+    : undefined
+  const clearRetryableDiscussionProblem = (): void => {
+    if (currentDiscussionProblem && !currentDiscussionProblem.refreshRequired)
+      setDiscussionProblem(undefined)
+  }
+  const changeDiscussionChoice = (choice: DiscussionChoice): void => {
+    setDiscussionDraft({ key: contextKey, choice })
+    clearRetryableDiscussionProblem()
+  }
   const [outputDraft, setOutputDraft] = useStageDraft(editor, draftKey + '/outputDraft')
   const [editCandidateId, setEditCandidateId] = useStageDraft(editor, draftKey + '/editCandidateId')
   const [draftSource, setDraftSource] = useState<FlowAgentCollaborationView | null>(null)
@@ -370,10 +437,38 @@ export function AgentStageStudio({
   const [humanMediaId, setHumanMediaId] = useStageDraft(editor, humanKey + '/humanMediaId', draftedMediaId)
   const [humanMediaPath, setHumanMediaPath] = useStageDraft(editor, humanKey + '/humanMediaPath', draftedMediaPath)
   const [busy, setBusy] = useState(false)
+  const [humanCheck, setHumanCheck] = useState<{ key: string; message: string }>()
+  const [humanFormError, setHumanFormError] = useState<{ key: string; detail: string }>()
+  const recheckMessage = humanCheck?.key === humanKey ? humanCheck.message : undefined
+  const formError = humanFormError?.key === humanKey ? humanFormError.detail : undefined
+  const [launch, setLaunch] = useState<{
+    key: string
+    previousRevision: string
+    phase: 'starting' | 'running'
+  }>()
+  const launchKey = JSON.stringify([projectId, shapeId])
   const composerRef = useRef<HTMLInputElement>(null)
+  const chatStreamRef = useRef<HTMLDivElement>(null)
+  const revealLatest = useRef<string | undefined>(undefined)
+  useLayoutEffect(() => {
+    if (revealLatest.current !== shapeId || !collabView) return
+    revealLatest.current = undefined
+    const stream = chatStreamRef.current
+    if (stream) stream.scrollTop = stream.scrollHeight
+  }, [collabView, shapeId])
   const [showHistory, setShowHistory] = useState(false)
+  const switcherRef = useRef<HTMLElement>(null)
+  useLayoutEffect(() => {
+    const nav = switcherRef.current
+    if (!nav) return
+    const reveal = (): void => { nav.querySelector('[aria-current="step"]')?.scrollIntoView({ block: 'nearest', inline: 'center' }) }
+    reveal()
+    const observer = new ResizeObserver(reveal)
+    observer.observe(nav)
+    return () => observer.disconnect()
+  }, [shapeId, stageList.length])
 
-  const collaborationScopeKey = JSON.stringify([projectId, shapeId, collabLoad.state, revision])
+  const collaborationScopeKey = JSON.stringify([projectId, shapeId, humanKey, collabLoad.state, revision, contextKey])
   const previewOwner = useRef<{ key: string } | null>(null)
   const collabActionPending = useRef(false)
   useLayoutEffect(() => {
@@ -382,19 +477,23 @@ export function AgentStageStudio({
       previewOwner.current = null
     }
   }, [collaborationScopeKey])
-  const selectedCandidate = collabView?.candidates.find(
-    (ref) => ref.versionId === selectedCandidateId
-  )
+  const selectedCandidate = candidates.find((ref) => ref.versionId === selectedCandidateId)
   const currentPreviews =
     candidatePreviews?.view === collabView ? candidatePreviews.entries : {}
-  const selectedPreview = selectedCandidate ? currentPreviews[selectedCandidate.versionId] : undefined
+  const selectedPreview = selectedCandidate ? currentPreviews[previewKey(selectedCandidate)] : undefined
 
   useEffect(() => {
     if (!collabView) return
     const owner = previewOwner.current
     let disposed = false
     const valid = (): boolean => !disposed && previewOwner.current === owner
-    const uniqueCandidates = [...new Map(collabView.candidates.map((ref) => [ref.versionId, ref])).values()]
+    const scope = currentWorkbench(collabView)
+    const refs = [
+      ...(collabView.workbench ? scope?.candidateRefs ?? [] : collabView.candidates),
+      ...(scope?.proposedRefs ?? []),
+      ...agentDeliveryView(collabView).refs
+    ]
+    const uniqueCandidates = [...new Map(refs.map((ref) => [previewKey(ref), ref])).values()]
     for (const ref of uniqueCandidates) {
       void (async () => {
         let preview: CandidatePreview = { status: 'error' }
@@ -408,7 +507,7 @@ export function AgentStageStudio({
         if (valid())
           setCandidatePreviews((prior) => ({
             view: collabView,
-            entries: { ...(prior?.view === collabView ? prior.entries : {}), [ref.versionId]: preview }
+            entries: { ...(prior?.view === collabView ? prior.entries : {}), [previewKey(ref)]: preview }
           }))
       })()
     }
@@ -417,6 +516,7 @@ export function AgentStageStudio({
     }
   }, [collabView, collaborationScopeKey, projectId])
 
+  const configuration = useFlowConfigLock(editor, projectId, shapeId, shape?.props.nodeType)
   if (!shape) return null
 
   const mode = detectStageMode(shape)
@@ -425,33 +525,117 @@ export function AgentStageStudio({
   const projectedSelf = projectNodeOutputs(shape)
   const firstSelfOutput = Object.values(projectedSelf).find((v) => v !== undefined)
 
-  const reviewDecision = (() => {
-    if (mode !== 'review') return null
-    try {
-      return ReviewDecisionSchema.parse(JSON.parse(String(shape.meta?.nodeResult ?? '')))
-    } catch {
-      return null
-    }
-  })()
+  const reviewDecision = mode === 'review' ? readCurrentReviewDecision(shape) : null
 
-  const exactInputs = scopedInputView(collabView)
+  const missingScope = Boolean(collabView?.workbench && (!workbench || workbench.phase === 'stale'))
+  const exactInputs = missingScope ? undefined : scopedInputView(collabView)
   const showScopedInputs = scopedDeclared || exactInputs !== undefined
   const showManagedHumanInputs = isHuman && managed
   const humanInputState = showManagedHumanInputs
     ? readHumanTaskViewState(shape.meta?.humanTaskView, humanInst).status
     : undefined
+  const humanNeedsRecheck = Boolean(recheckMessage || humanInputState === 'unavailable')
+  const inputProblem = missingScope || exactInputs?.state === 'unavailable' || humanNeedsRecheck
+  const inputPending = !inputProblem && ((showScopedInputs && exactInputs?.state !== 'ready') || humanInputState === 'unassigned')
+  const inputFixed = !inputProblem && (exactInputs?.state === 'ready' || humanInputState === 'ready')
+  const reviewHasMaterial = upstreamItems.some((item) => item.value !== undefined)
   const inputBytes = exactInputs?.state === 'ready' ? exactInputs.budget.visibleBytes : upstreamItems.reduce((sum, item) => sum + estimateNodeValueBytes(item.value), 0)
 
-  const collabReady =
-    !busy && !decisionPending && collabView?.task.state === 'waiting' && collabView.task.waitKind === 'human'
+  const hostStatus = collaborationStatus(collabView, collabLoad.state)
+  const canvasRunning = ['pending', 'queued', 'running'].includes(shape.props.exec)
+  const localLaunch = launch?.key === launchKey ? launch : undefined
+  // A local launch can explain the interval before the first new receipt. It must
+  // never replace host evidence about a stale, blocked, uncertain or human wait.
+  const launchPrecedesHost = Boolean(localLaunch &&
+    (!collabView || localLaunch.previousRevision === revision) &&
+    ['no-task', 'loading', 'ready', 'finished', 'failed', 'cancelled', 'delivered'].includes(hostStatus.phase))
+  const localStatus: AgentStageStatusView = {
+    phase: 'running',
+    label: localLaunch?.phase === 'starting' || (!localLaunch && shape.props.exec !== 'running')
+      ? '正在启动任务…' : 'AI 正在执行'
+  }
+  const stageStatus: AgentStageStatusView = shape.props.nodeType === 'agent'
+    ? launchPrecedesHost || (!localLaunch && canvasRunning && ['no-task', 'loading', 'ready'].includes(hostStatus.phase))
+      ? localStatus : hostStatus
+    : busy ? isHuman ? { phase: 'running', label: '正在保存本轮决定' } : localStatus
+      : isHuman ? humanNeedsRecheck ? { phase: 'blocked', label: '输入待核对' }
+        : pending ? { phase: 'delivery-pending', label: '已提交，待流程继续' }
+        : humanInst?.status === 'completed' ? { phase: 'finished', label: '人工步骤已完成' }
+        : draftOnly ? { phase: 'ready', label: '尚未轮到本步骤' }
+        : { phase: 'decision-pending', label: '等待人工交付' }
+      : canvasRunning ? localStatus
+      : reviewDecision ? { phase: 'finished', label: '审核记录已保存' }
+      : firstSelfOutput ? { phase: 'finished', label: '本地结果已保存' }
+      : { phase: 'no-task', label: '尚未启动' }
+  const configFrozen = configuration.locked || busy || frozenAgentConfiguration(collabView?.task) ||
+    ['pending', 'queued', 'running'].includes(shape.props.exec) || (isHuman && managed)
+  const discussWithModel = !inputProblem && canDecideInWorkbench(collabView)
+  const collabReady = !busy && discussWithModel
+  const discussionPreflight: DiscussionPreflight = scopedDiscussion && discussWithModel
+    ? scopedDiscussionPreflight(collabView, discussionChoice, chatInput)
+    : { additionalBytes: 0 }
+  const discussionBlocked = Boolean(
+    scopedDiscussion && discussWithModel &&
+    (discussionPreflight.issue || currentDiscussionProblem?.refreshRequired)
+  )
+  const sendDiscussion = (): void => {
+    if (discussionBlocked || missingScope) return
+    void runCollabAction(scopedDiscussion
+      ? (discussWithModel ? 'discuss' : 'note')
+      : (collabReady ? 'discuss' : 'note'))
+  }
+  const refreshDiscussionScope = (): void => {
+    setDiscussionDraft({ key: contextKey, choice: EMPTY_DISCUSSION_CHOICE })
+    setDiscussionProblem(undefined)
+    void loadCollab()
+  }
   const editable = selectedPreview?.status === 'ready' ? editableCandidate(selectedPreview.value) : undefined
   const editing = Boolean(gate && editable && selectedCandidate && editCandidateId === selectedCandidate.versionId)
   const parsedEdit = editing && editable ? parseHumanEdit(editable.kind, outputDraft) : undefined
   const editedOutput = parsedEdit && 'value' in parsedEdit ? parsedEdit.value : undefined
   const adoptDecision = editing ? 'edit' : 'approve'
-  const proposalVerified = Boolean(gate?.proposalRefs.length && gate.proposalRefs.every((ref) => currentPreviews[ref.versionId]?.status === 'ready'))
+  const proposalVerified = Boolean(gate?.proposalRefs.length && gate.proposalRefs.every((ref) => currentPreviews[previewKey(ref)]?.status === 'ready'))
   const gateCanAdopt = !gate || (canSubmitDecision(gate, adoptDecision, selectedCandidate, editedOutput) &&
     (selectedCandidate ? selectedPreview?.status === 'ready' : proposalVerified))
+  const chooseReply = Boolean(collabReady && gate?.allowed.includes('respond') &&
+    !editing && (!gate.allowed.includes('approve') || (!selectedCandidate && !gate.proposalRefs.length)))
+  const needsRecheck = missingScope || exactInputs?.state === 'unavailable' ||
+    ['stale', 'unavailable', 'blocked', 'external-unknown'].includes(stageStatus.phase)
+  const refreshCurrentTask = (): void => { void loadCollab() }
+
+  const refreshHumanTask = async (): Promise<void> => {
+    if (!humanNeedsRecheck || pending || busy) return
+    const owner = previewOwner.current
+    const current = editor.getShape<NodeCardShape>(shapeId)
+    const instance = current ? parseHumanInstance(current) : null
+    const coordinator = humanTaskOwner(editor, shapeId)
+    if (!current || !instance?.binding || !coordinator ||
+        readHumanTaskViewState(current.meta.humanTaskView, instance).status !== 'ready') {
+      setHumanCheck({ key: humanKey, message: '当前没有可核对的本轮输入。请返回画布，从对应流程的待办打开当前任务。草稿会保留。' })
+      return
+    }
+    setBusy(true)
+    try {
+      const result = await window.api.flowRunOverview({ projectId, nodeId: coordinator })
+      if (!owner || previewOwner.current !== owner) return
+      const latest = editor.getShape<NodeCardShape>(shapeId)
+      if (result.ok && result.data.projectId === projectId &&
+          result.data.overview?.nodeId === coordinator &&
+          isCurrentHumanWait(result.data.overview, shapeId, instance.binding) &&
+          latest?.meta.humanTaskView === current.meta.humanTaskView &&
+          latest?.meta.humanTask === current.meta.humanTask &&
+          humanTaskOwner(editor, shapeId) === coordinator) {
+        setHumanCheck(undefined)
+      } else {
+        setHumanCheck({ key: humanKey, message: '当前轮次尚未匹配。请返回画布打开对应流程的当前待办，草稿仍保留。' })
+      }
+    } catch {
+      if (previewOwner.current === owner)
+        setHumanCheck({ key: humanKey, message: '暂时无法读取当前任务，草稿仍保留。请稍后重试。' })
+    } finally {
+      setBusy(false)
+    }
+  }
 
   // ── 协作动作（讨论 / 采纳提交 / 拒绝） ──
   const runCollabAction = async (
@@ -459,7 +643,9 @@ export function AgentStageStudio({
     accepted?: boolean,
     response?: 'reject' | 'respond'
   ): Promise<void> => {
-    if (!collabView || busy || collabActionPending.current) return
+    if (!collabView || missingScope || busy || collabActionPending.current) return
+    const boundedDiscussion = scopedDiscussion && actionKind === 'discuss'
+    if (boundedDiscussion && (!discussWithModel || discussionBlocked || !chatInput.trim())) return
     if (actionKind === 'submit' && !collabReady) return
     if (actionKind === 'submit' && accepted && ((!gateCanAdopt) ||
       (selectedCandidateId && (!selectedCandidate || selectedPreview?.status !== 'ready')))) return
@@ -483,20 +669,38 @@ export function AgentStageStudio({
         eventId: crypto.randomUUID(),
         action: actionKind,
         text: textPayload,
+        ...(boundedDiscussion && discussionPreflight.selection
+          ? { discussionSelection: discussionPreflight.selection }
+          : {}),
         ...(actionKind === 'submit'
           ? gate ? gatePayload(gate, accepted ? adoptDecision : response ?? 'reject', selectedCandidate, editedOutput)
             : { accepted, selectedOutputs: selectedCandidate ? [selectedCandidate] : [] }
           : {})
       })
       if (!reply.ok) {
-        if (previewOwner.current === owner) toast(reply.error.message)
+        if (previewOwner.current === owner) {
+          if (boundedDiscussion) setDiscussionProblem({
+            key: contextKey,
+            problem: {
+              message: scopedDiscussionError(reply.error.code),
+              refreshRequired: shouldRefreshDiscussion(reply.error.code)
+            }
+          })
+          else toast(reply.error.message)
+        }
         return
       }
       const current = editor.getShape(shape.id)
       if (!current || useSaveCoordinator.getState().deps?.projectId !== projectId) return
       if (previewOwner.current === owner) {
+        if (actionKind === 'discuss') revealLatest.current = shapeId
         replaceView(reply.data)
         if (actionKind === 'discuss' || actionKind === 'note') setChatInput('')
+        if (boundedDiscussion) {
+          setDiscussionDraft({ key: contextKey, choice: EMPTY_DISCUSSION_CHOICE })
+          setDiscussionProblem(undefined)
+        }
+        if (scopedDiscussion && actionKind === 'note') toast('已保存笔记，没有发送给 AI')
         if (actionKind === 'submit' && accepted) {
           setSelectedCandidateId('')
           setOutputDraft('')
@@ -504,6 +708,8 @@ export function AgentStageStudio({
           toast(gate ? '决定已保存，请继续本轮任务' : '已确认交付')
         }
       }
+      // A discussion receipt is not adoption, a delivery, or a new execution state.
+      if (scopedDiscussion && (actionKind === 'discuss' || actionKind === 'note')) return
       editor.updateShape({
         id: shape.id,
         type: 'node-card',
@@ -516,7 +722,13 @@ export function AgentStageStudio({
       )
       await ensureCanvasSaved(projectId)
     } catch {
-      if (previewOwner.current === owner) toast('操作未确认，请核对本轮协作记录')
+      if (previewOwner.current === owner) {
+        if (boundedDiscussion) setDiscussionProblem({
+          key: contextKey,
+          problem: { message: scopedDiscussionError('TRANSPORT_UNKNOWN'), refreshRequired: true }
+        })
+        else toast('操作未确认，请核对本轮协作记录')
+      }
     } finally {
       collabActionPending.current = false
       setBusy(false)
@@ -530,7 +742,8 @@ export function AgentStageStudio({
 
   // ── 纯人交付提交 ──
   const submitHumanDelivery = async (): Promise<void> => {
-    if (!humanCfg || busy || pending) return
+    if (!humanCfg || busy || pending || humanNeedsRecheck) return
+    setHumanFormError(undefined)
     setBusy(true)
     try {
       let value: HumanTaskValue
@@ -543,8 +756,8 @@ export function AgentStageStudio({
       } else if (humanCfg.outputType === 'json') {
         try {
           value = { kind: 'json', data: JSON.parse(humanDraft) }
-        } catch {
-          toast('JSON 格式无效')
+        } catch (error) {
+          setHumanFormError({ key: humanKey, detail: humanJsonDiagnostic(humanDraft, error) })
           return
         }
       } else {
@@ -558,7 +771,8 @@ export function AgentStageStudio({
         editor, projectId, shapeId: shape.id, observed: humanInst, ownerId, value
       })
       if (!action.ok) {
-        toast(action.message)
+        if (managed && !draftOnly) setHumanCheck({ key: humanKey, message: action.message })
+        else toast(action.message)
         return
       }
       if (action.kind !== 'replay') {
@@ -582,9 +796,10 @@ export function AgentStageStudio({
 
   const pickHumanMedia = async (): Promise<void> => {
     if (!humanCfg || pending || busy) return
+    const owner = previewOwner.current
     const targetKind = humanCfg.outputType === 'video' ? 'video' : 'image'
     const imported = await window.api.pickMedia(projectId)
-    if (!imported.ok) return
+    if (!imported.ok || !owner || previewOwner.current !== owner) return
     const current = editor.getShape<NodeCardShape>(shape.id)
     if (!current || current.type !== 'node-card' || parseHumanConfig(current).outputType !== targetKind ||
         (parseHumanInstance(current)?.revision ?? 1) !== deliveryRevision ||
@@ -617,14 +832,17 @@ export function AgentStageStudio({
 
   // ── 通用单步运行（AI 执行 / 审核） ──
   const runThisStage = async (): Promise<void> => {
-    if (busy || (mode === 'collab' && ((!decisionPending && collabLoad.state !== 'empty') || collabActionPending.current)))
-      return
+    if (busy || (mode === 'review' && !reviewHasMaterial) || (mode === 'collab' && ((!decisionPending && collabLoad.state !== 'empty') || collabActionPending.current)) ||
+        (mode === 'ai' && shape.props.nodeType === 'agent' && configFrozen)) return
     const owner = previewOwner.current
+    const newRun = !decisionPending
     if (mode === 'collab') collabActionPending.current = true
+    if (newRun) setLaunch({ key: launchKey, previousRevision: revision, phase: 'starting' })
     setBusy(true)
     try {
       await ensureCanvasSaved(projectId)
       if (mode === 'collab' && (!owner || previewOwner.current !== owner)) return
+      if (newRun) setLaunch({ key: launchKey, previousRevision: revision, phase: 'running' })
       const result = decisionPending
         ? await resumeHumanDecision(editor, projectId, useGatewayStore.getState().providers, shape.id, decisionPending,
             () => previewOwner.current === owner)
@@ -638,22 +856,29 @@ export function AgentStageStudio({
     } catch {
       toast('执行未确认')
     } finally {
-      if (mode === 'collab') {
-        collabActionPending.current = false
-        if (previewOwner.current === owner) void loadCollab()
-      }
+      if (mode === 'collab') collabActionPending.current = false
+      if (shape.props.nodeType === 'agent' && previewOwner.current === owner) await loadCollab()
+      if (newRun) setLaunch((active) => active?.key === launchKey ? undefined : active)
       setBusy(false)
     }
   }
 
   // ── 上游撤销 / 从此步重做（先弹影响清单 → 当前态清空受影响下游 → 旧产物软归档历史） ──
   const handleUpstreamRework = async (): Promise<void> => {
-    if (busy) return
+    if (busy || stageStatus.phase === 'external-unknown') return
+    const owner = previewOwner.current
     const graph = deriveGraph(editor)
     const downstreamIds = collectDownstreamNodeIds(
       graph.edges.map((e) => ({ from: e.from.nodeId, to: e.to.nodeId })),
       shape.id
     )
+    const affected = new Set([shape.id, ...downstreamIds])
+    const running = (): boolean => useResourceQueue.getState().tasks.some((task) =>
+      task.projectId === projectId && affected.has(task.ownerNodeId as TLShapeId))
+    if (running()) {
+      toast('所选环节或下游正在运行，请先等待结束或停止任务。')
+      return
+    }
     const downstreamNames = downstreamIds.map((id) => {
       const s = editor.getShape<NodeCardShape>(id as TLShapeId)
       return s?.props.title || id
@@ -697,7 +922,14 @@ export function AgentStageStudio({
       cancelText: '取消',
       danger: true
     })
-    if (!confirmed) return
+    if (!confirmed || !owner || previewOwner.current !== owner || running()) return
+    const latestDownstreamIds = collectDownstreamNodeIds(deriveGraph(editor).edges.map((edge) => ({
+      from: edge.from.nodeId, to: edge.to.nodeId
+    })), shape.id)
+    if (JSON.stringify(latestDownstreamIds) !== JSON.stringify(downstreamIds)) {
+      toast('下游关系已变化，请重新核对返工范围。')
+      return
+    }
 
     setBusy(true)
     try {
@@ -712,8 +944,9 @@ export function AgentStageStudio({
           return
         }
       }
+      if (useSaveCoordinator.getState().deps?.projectId !== projectId) return
       const { clearedIds, archivedCount } = archiveAndClearDownstreamCanvasNodes(editor, shape.id)
-      await ensureCanvasSaved()
+      await ensureCanvasSaved(projectId)
       window.dispatchEvent(new Event('canvas-agent-task-updated'))
       toast(
         clearedIds.length > 0
@@ -727,6 +960,30 @@ export function AgentStageStudio({
     }
   }
 
+  const restoreArchivedDraft = async (value: HumanTaskValue): Promise<void> => {
+    if (!humanCfg || busy || pending || humanCfg.outputType !== value.kind) return
+    if (value.kind !== 'text' && value.kind !== 'json') return
+    const next = humanDeliveryText(value)
+    const owner = previewOwner.current
+    if (typedDraft && typedDraft !== next) {
+      const proceed = await useConfirmStore.getState().confirm({
+        title: '用历史内容替换当前草稿？',
+        message: '只替换本页草稿。历史审核和交付状态不会恢复。',
+        confirmText: '替换草稿',
+        cancelText: '取消'
+      })
+      if (!proceed) return
+    }
+    const latest = editor.getShape<NodeCardShape>(shape.id)
+    if (!owner || previewOwner.current !== owner || !latest || latest.props.nodeType !== 'human-task' ||
+        parseHumanConfig(latest).outputType !== value.kind ||
+        JSON.stringify(parseHumanInstance(latest)?.binding) !== JSON.stringify(humanInst?.binding) ||
+        pendingHumanDelivery(latest.meta, parseHumanInstance(latest)?.revision ?? 1)) return
+    setHumanDraft(next)
+    setShowHistory(false)
+    toast('已带入草稿，请核对本轮输入后再提交')
+  }
+
   const copyText = (text: string): void => {
     void navigator.clipboard.writeText(text).then(
       () => toast('已复制'),
@@ -735,7 +992,7 @@ export function AgentStageStudio({
   }
 
   const adoptCandidate = (versionId: string, val?: NodeValue): void => {
-    if (busy) return
+    if (!collabReady) return
     setSelectedCandidateId(versionId)
     setEditCandidateId('')
     if (val) {
@@ -745,7 +1002,7 @@ export function AgentStageStudio({
         setOutputDraft(val.text)
       }
     }
-    toast(gate ? '已选择候选，尚未确认交付' : '已采纳到左下角输出')
+    toast(gate ? '已选择候选，尚未确认交付' : '已复制到交付草稿，尚未提交')
   }
 
   const switchStage = (targetId: string): void => {
@@ -784,17 +1041,20 @@ export function AgentStageStudio({
           <span className="ass-divider" />
           <span className={`ass-dot ${meta.tone}`} />
 
-          <h1 className="ass-stage-title">{shape.props.title || '环节工作台'}</h1>
+          <h1 className="ass-stage-title" title={shape.props.title || '环节工作台'}>{shape.props.title || '环节工作台'}</h1>
           <span className={`ass-mode-chip ${meta.tone}`}>{meta.label}</span>
+          <StageStatus status={stageStatus} className="ass-task-status" />
         </div>
 
         {/* 居中紧凑阶段切换 */}
         {stageList.length > 1 && (
-          <nav className="ass-stage-switcher" aria-label="切换环节">
+          <nav ref={switcherRef} className="ass-stage-switcher" aria-label="切换环节">
             {stageList.map((item) => (
               <button
                 key={item.id}
                 type="button"
+                aria-current={item.id === shape.id ? 'step' : undefined}
+                title={item.props.title || '环节'}
                 className={`ass-switch-pill${item.id === shape.id ? ' is-current' : ''}`}
                 onClick={() => switchStage(item.id)}
               >
@@ -809,6 +1069,7 @@ export function AgentStageStudio({
             <button
               type="button"
               className={`ass-ghost-btn${showHistory ? ' is-active' : ''}`}
+              aria-expanded={showHistory}
               onClick={() => setShowHistory((v) => !v)}
             >
               <Icon name="history" size={12} />
@@ -818,15 +1079,18 @@ export function AgentStageStudio({
           <button
             type="button"
             className="ass-ghost-btn"
-            onClick={() => useNodePanelStore.getState().open('contract', shape.id, 'settings')}
-            title="高级设置"
+            disabled={configFrozen}
+            onClick={() => { if (!configFrozen) useNodePanelStore.getState().open('contract', shape.id, 'settings') }}
+            title={configFrozen ? '本轮配置不可修改' : '高级设置'}
+            aria-label="高级设置"
           >
             <Icon name="settings" size={12} />
           </button>
           <button
             type="button"
             className="ass-ghost-btn"
-            disabled={busy}
+            disabled={busy || stageStatus.phase === 'external-unknown'}
+            title={stageStatus.phase === 'external-unknown' ? '请先核对外部结果，不要重复运行。' : undefined}
             onClick={() => void handleUpstreamRework()}
           >
             <Icon name="reset" size={12} />
@@ -835,69 +1099,54 @@ export function AgentStageStudio({
         </div>
       </header>
 
-      {/* 历史归档抽屉条（仅用户点击「历史 N」时展开） */}
+      {configFrozen && (mode !== 'human' || !draftOnly) && (
+        <p className="ass-config-notice" data-agent-config-frozen role="status">
+          {configuration.reason === 'checking' && !frozenAgentConfiguration(collabView?.task) ? '正在核对当前任务是否可编辑。'
+            : configuration.reason === 'unavailable' && !frozenAgentConfiguration(collabView?.task) ? '当前无法确认可编辑性，暂不改动配置。'
+            : FROZEN_AGENT_CONFIGURATION}
+        </p>
+      )}
+
       {showHistory && archived.length > 0 && (
-        <div className="ass-history-bar">
-          <span className="ass-history-label">历史归档（上游重做时自动保留）</span>
-          <div className="ass-history-list">
-            {archived.map((snap, idx) => (
-              <div className="ass-history-item" key={snap.archiveId}>
-                <span>
-                  归档 #{archived.length - idx} ·{' '}
-                  {new Date(snap.archivedAt).toLocaleString('zh-CN', {
-                    year: 'numeric',
-                    month: '2-digit',
-                    day: '2-digit',
-                    hour: '2-digit',
-                    minute: '2-digit',
-                    second: '2-digit'
-                  })}
-                </span>
-                <button
-                  type="button"
-                  className="ass-chip-btn"
-                  onClick={() => {
-                    if (restoreArchivedDelivery(editor, shape.id, snap.archiveId)) {
-                      toast('已恢复该历史交付')
-                      setShowHistory(false)
-                    }
-                  }}
-                >
-                  恢复
-                </button>
-              </div>
-            ))}
-          </div>
-        </div>
+        <AgentStageHistory items={archived} nodeType={shape.props.nodeType}
+          draftType={!pending && !busy ? deliveryType : undefined}
+          onUse={(value) => void restoreArchivedDraft(value)} />
       )}
 
       {/* 两栏主体：左 320px（上输入 / 下输出） + 右 ~72% 主工作台 */}
       <div className="ass-body">
         {/* 左栏：契约 I/O 栏 */}
-        <aside className="ass-io-rail">
+        <aside className="ass-io-rail" data-input-room={inputFixed && !pending && delivery.state === 'none' && !firstSelfOutput ? 'expanded' : undefined}>
           {/* 左上：输入 */}
-          <section className="ass-io-half ass-io-inputs">
+          <StageSection kind="inputs" title="本步最小必要输入" className="ass-io-half ass-io-inputs">
             <div className="ass-io-head">
               <span className="ass-io-title">
                 <span className="ass-head-dot is-cyan" />
-                {showScopedInputs || showManagedHumanInputs ? '输入 · 本轮固定任务包' : '输入 · 上游节点'}
+                {showScopedInputs || showManagedHumanInputs ? '本步最小输入' : '上游输入预览'}
               </span>
-              <span className="ass-budget-text">
-                {humanInputState === 'unavailable' ? '无法核对' :
-                  (showScopedInputs && exactInputs?.state !== 'ready') || humanInputState === 'unassigned'
-                    ? '尚未冻结' : '约 ' + formatBytes(inputBytes)}
+              <span className="ass-budget-text" data-input-state={inputProblem ? 'problem' : inputPending ? 'pending' : inputFixed ? 'fixed' : 'preview'}>
+                {inputProblem ? '待核对' : inputPending ? '尚未冻结' : inputFixed ? '已固定' : '约 ' + formatBytes(inputBytes)}
               </span>
             </div>
             <div className="ass-io-scroll">
+              {scopedDiscussion && collabView && !missingScope && (
+                <div className="ass-io-card">
+                  <div className="ass-io-card-head">本轮固定目标</div>
+                  <p className="ass-instructions">{collabView.goal}</p>
+                </div>
+              )}
               {humanCfg?.instructions && (
                 <div className="ass-io-card">
                   <div className="ass-io-card-head">任务说明</div>
                   <p className="ass-instructions">{humanCfg.instructions}</p>
                 </div>
               )}
-              {showScopedInputs ? <ScopedInputProjection view={collabView} scopedDeclared={scopedDeclared} /> : upstreamItems.length === 0 ? (
+               {missingScope ? <div className="ass-context-notice" role="alert">本轮固定输入已失效，请重新读取任务。</div>
+                : humanNeedsRecheck ? <div className="ass-context-notice" role="alert">
+                  {recheckMessage ?? '本轮输入无法核对，已隐藏上一次材料。请重新读取任务。'}
+                </div>
+                : showScopedInputs ? <ScopedInputProjection view={collabView} scopedDeclared={scopedDeclared} /> : upstreamItems.length === 0 ? (
                 <div className="ass-empty-slot">{draftOnly ? '本步骤尚未收到输入，当前仅保存草稿' :
-                  humanInputState === 'unavailable' ? '本轮输入无法核对，请返回画布核对任务，当前不能正式提交。' :
                   humanInputState === 'ready' ? '本轮明确无需输入。' : '无上游输入'}</div>
               ) : (
                 upstreamItems.map((item) => (
@@ -913,77 +1162,47 @@ export function AgentStageStudio({
                 ))
               )}
             </div>
-          </section>
+          </StageSection>
 
-          {/* 左下：输出 */}
-          <section className="ass-io-half ass-io-outputs">
+          {/* 左下：正式交付，不把对话、草稿或采用决定当成交付。 */}
+          <StageSection kind="delivery" title="正式交付" className="ass-io-half ass-io-outputs">
             <div className="ass-io-head">
               <span className="ass-io-title">
                 <span className="ass-head-dot is-amber" />
-                输出 · {outputTypeBadge}
-                {pending ? ' · 已提交' : deliveryType === 'json' || deliveryType === 'text' ? ' · 与右侧同步' : ''}
+                正式交付 · {outputTypeBadge}
               </span>
             </div>
 
             <div className="ass-io-scroll">
+              {stageStatus.phase === 'external-unknown' && <p className="ass-context-notice" role="alert">
+                先核对外部结果，不要重复运行。重新读取任务只检查状态，不会重发请求。
+              </p>}
               {mode === 'human' && humanCfg ? (
-                humanCfg.outputType === 'image' || humanCfg.outputType === 'video' ? (
-                  humanMediaPath ? (
-                    humanCfg.outputType === 'video' ? (
-                      <video className="ass-media-video" src={mediaUrl(humanMediaPath)} controls />
-                    ) : (
-                      <img className="ass-media-img" src={mediaUrl(humanMediaPath)} alt="待交付媒体" />
-                    )
-                  ) : (
-                    <div className="ass-empty-slot">{pending ? '已提交' : '待上传'}{humanCfg.outputType === 'video' ? '视频' : '图片'}</div>
-                  )
-                ) : (
-                  <textarea
-                    className="ass-output-editor"
-                    aria-label="交付草稿（与右侧同步）"
-                    readOnly={Boolean(pending)}
-                    value={humanDraft}
-                    placeholder={humanCfg.outputType === 'json' ? '{ }' : '输入交付内容'}
-                    onChange={(e) => setHumanDraft(e.target.value)}
-                  />
-                )
-              ) : mode === 'collab' ? (
-                decisionPending ? (
-                  <div className="ass-empty-slot" role="status">本轮决定已保存。{decisionPending.coordinatorNodeId ? '请继续所属主流程，系统将使用这次决定。' : '请继续当前任务，不会重复提交。'}</div>
-                ) : selectedCandidateId ? (
-                  selectedPreview?.status === 'ready' ? (
-                    editing ? (
-                      <>
-                        <textarea className="ass-output-editor" aria-label="修改交付版本" value={outputDraft}
-                          disabled={busy} onChange={(e) => setOutputDraft(e.target.value)} />
-                        {parsedEdit && 'error' in parsedEdit && <p role="alert">{parsedEdit.error}</p>}
-                        <button type="button" className="ass-chip-btn" disabled={busy} onClick={() => setEditCandidateId('')}>取消改稿</button>
-                      </>
-                    ) : (
-                      <>
-                        <MultimodalValueView value={selectedPreview.value} />
-                        {gate && editable && gate.allowed.includes('edit') && <button type="button" className="ass-chip-btn" disabled={!collabReady} onClick={() => { setOutputDraft(editable.body); setEditCandidateId(selectedCandidateId) }}>编辑后采用</button>}
-                      </>
-                    )
-                  ) : (
-                    <div className="ass-empty-slot" role="status">
-                      {!selectedCandidate ? '原选候选已不在本轮，请重新采纳。' :
-                        selectedPreview?.status === 'error' ? '已选候选预览读取失败。' : '正在读取已选候选…'}
-                      <button type="button" className="ass-chip-btn" disabled={busy} onClick={() => { setSelectedCandidateId(''); setEditCandidateId('') }}>
-                        清除候选选择
-                      </button>
+                <div className="agent-delivery-versions" data-agent-delivery-state={
+                  humanInst?.status === 'completed' && firstSelfOutput ? 'local-result' : pending ? 'pending' : 'none'
+                }>
+                  <p role="status">{humanInst?.status === 'completed' && firstSelfOutput ? '人工结果已保存；由流程确认是否已交接。'
+                    : pending ? '提交已保存。继续当前流程后才会应用。' : '本轮还没有正式交付。'}</p>
+                  {humanInst?.status === 'completed' && firstSelfOutput && <MultimodalValueView value={firstSelfOutput} />}
+                </div>
+              ) : shape.props.nodeType === 'agent' ? (
+                <>
+                  <DeliveryVersions delivery={launchPrecedesHost
+                    ? { state: 'none', message: '本轮正在启动，暂时没有可确认的正式交付。', refs: [] }
+                    : delivery} preview={(ref) => {
+                    const preview = currentPreviews[previewKey(ref)]
+                    return preview?.status === 'ready' ? <MultimodalValueView value={preview.value} compact />
+                      : preview?.status === 'error'
+                        ? <p>版本正文暂不可读。<button type="button" className="ass-chip-btn" disabled={busy} onClick={refreshCurrentTask}>重新读取版本</button></p>
+                        : <p>正在读取版本正文…</p>
+                  }} />
+                  {!launchPrecedesHost && !collabView?.workbench && !scopedDiscussion && !decisionPending && firstSelfOutput && (
+                    <div className="ass-artifact-card">
+                      <p>旧版节点已保存产出（不是本轮交付确认）</p>
+                      <MultimodalValueView value={firstSelfOutput} compact />
                     </div>
-                  )
-                ) : gate ? (
-                  <div className="ass-empty-slot" role="status">{gate.proposalRefs.length ? '本轮提案已固定，请核对右侧候选；可采用整组或选一个版本改稿。' : '本轮暂无可采用的固定成果，可先回复或拒绝。'}</div>
-                ) : (
-                  <textarea
-                    className="ass-output-editor"
-                    value={outputDraft}
-                    placeholder="从右侧对话采纳或直接编辑交付物"
-                    onChange={(e) => setOutputDraft(e.target.value)}
-                  />
-                )
+                  )}
+                </>
               ) : mode === 'review' ? (
                 reviewDecision ? (
                   <div className={`ass-verdict-card ${reviewDecision.passed ? 'is-pass' : 'is-fail'}`}>
@@ -992,12 +1211,16 @@ export function AgentStageStudio({
                       <span>第 {reviewDecision.reviewRevision + 1} 轮</span>
                     </div>
                     <p className="ass-verdict-text">{reviewDecision.feedback}</p>
+                    <p>已保存审核记录，流程交接需另行确认。</p>
                   </div>
                 ) : (
                   <div className="ass-empty-slot">待审核裁决</div>
                 )
               ) : firstSelfOutput ? (
-                <MultimodalValueView value={firstSelfOutput} />
+                <div data-agent-delivery-state="local-result">
+                  <p>本地已保存结果，不是流程交付确认。</p>
+                  <MultimodalValueView value={firstSelfOutput} />
+                </div>
               ) : (
                 <div className="ass-empty-slot">待执行产出</div>
               )}
@@ -1009,32 +1232,40 @@ export function AgentStageStudio({
                 <button
                   type="button"
                   className="ass-primary-cta is-cyan"
-                  disabled={busy || Boolean(pending) || humanInputState === 'unavailable'}
-                  onClick={() => void submitHumanDelivery()}
+                  data-agent-primary={humanNeedsRecheck ? 'recheck' : 'submit-human'}
+                  disabled={busy || Boolean(pending)}
+                  onClick={() => humanNeedsRecheck ? void refreshHumanTask() : void submitHumanDelivery()}
                 >
-                  {pending ? '已提交 · 返回画布运行后应用' : draftOnly ? '保存草稿 · 尚未轮到本步骤' : '确认交付 →'}
+                  {pending ? '已提交 · 返回画布运行后应用' : humanNeedsRecheck ? '重新读取任务' : draftOnly ? '保存草稿 · 尚未轮到本步骤' : '确认交付 →'}
                 </button>
               )}
-              {mode === 'collab' && (
+              {mode === 'collab' && (decisionPending || needsRecheck || !collabView || collabReady) && (
                 <button
                   type="button"
                   className="ass-primary-cta is-cyan"
-                  disabled={
-                    busy ||
-                    (decisionPending ? false : collabView
-                      ? !collabReady || !gateCanAdopt || Boolean(selectedCandidateId && selectedPreview?.status !== 'ready')
-                      : collabLoad.state !== 'empty')
-                  }
-                  onClick={() => void (decisionPending || !collabView ? runThisStage() : runCollabAction('submit', true))}
+                  data-agent-primary={needsRecheck ? 'recheck' : decisionPending ? 'continue' : !collabView ? 'start' : chooseReply ? 'respond' : editing ? 'edit' : 'approve'}
+                  disabled={busy || (!decisionPending && !needsRecheck && (collabView
+                    ? !collabReady || (chooseReply ? !chatInput.trim() : !gateCanAdopt || Boolean(selectedCandidateId && selectedPreview?.status !== 'ready'))
+                    : collabLoad.state !== 'empty'))}
+                  onClick={() => {
+                    if (needsRecheck) refreshCurrentTask()
+                    else if (decisionPending) void runThisStage()
+                    else if (!collabView) void runThisStage()
+                    else if (chooseReply) void runCollabAction('submit', false, 'respond')
+                    else void runCollabAction('submit', true)
+                  }}
                 >
-                  {decisionPending ? decisionPending.coordinatorNodeId ? '继续所属流程 →' : '继续当前任务 →' : collabView ? editing ? '确认修改并交付 →' : gate && !selectedCandidateId ? '采用当前提案 →' : '确认交付 →' :
-                    collabLoad.state === 'error' ? '协作状态未确认' :
-                    collabLoad.state === 'loading' ? '正在读取协作状态…' : '启动本步对话'}
+                  {needsRecheck ? '重新读取任务'
+                    : decisionPending ? decisionPending.coordinatorNodeId ? '继续所属流程 →' : '继续当前任务 →'
+                    : collabView ? chooseReply ? '回复（不采用）'
+                      : editing ? '确认修改并交付 →'
+                      : gate && !selectedCandidateId ? '采用当前提案 →' : '确认交付 →'
+                    : collabLoad.state === 'empty' ? '启动本步对话' : '正在读取协作状态…'}
                 </button>
               )}
-              {mode === 'collab' && gate && collabReady && (gate.allowed.includes('reject') || gate.allowed.includes('respond')) && (
+              {mode === 'collab' && gate && collabReady && (
                 <div className="ass-artifact-actions">
-                  {gate.allowed.includes('respond') && <button type="button" className="ass-chip-btn" disabled={!chatInput.trim()} onClick={() => void runCollabAction('submit', false, 'respond')}>回复（不采用）</button>}
+                  {!chooseReply && gate.allowed.includes('respond') && <button type="button" className="ass-chip-btn" disabled={!chatInput.trim()} onClick={() => void runCollabAction('submit', false, 'respond')}>回复（不采用）</button>}
                   {gate.allowed.includes('reject') && <button type="button" className="ass-chip-btn" onClick={() => void runCollabAction('submit', false, 'reject')}>拒绝本轮交付</button>}
                 </div>
               )}
@@ -1042,37 +1273,41 @@ export function AgentStageStudio({
                 <button
                   type="button"
                   className="ass-primary-cta is-cyan"
-                  disabled={busy}
+                  disabled={busy || (configFrozen && !needsRecheck)}
                   data-agent-action="run-stage"
-                  onClick={() => void runThisStage()}
+                  data-agent-primary={needsRecheck ? 'recheck' : 'start'}
+                  onClick={needsRecheck ? refreshCurrentTask : () => void runThisStage()}
                 >
-                  {busy ? '执行中…' : '运行本步'}
+                  {needsRecheck ? '重新读取任务' : busy || configFrozen ? '任务进行中…' : '运行本步'}
                 </button>
               )}
               {mode === 'review' && (
                 <button
                   type="button"
                   className="ass-primary-cta is-cyan"
-                  disabled={busy}
+                  disabled={busy || !reviewHasMaterial || canvasRunning}
                   data-agent-action="run-stage"
+                  data-agent-primary="review"
                   onClick={() => void runThisStage()}
                 >
-                  {busy ? '审核中…' : reviewDecision ? '复审当前版本' : '执行审核'}
+                  {busy || canvasRunning ? '审核中…' : !reviewHasMaterial ? '等待待审材料' : reviewDecision ? '复审当前版本' : '执行审核'}
                 </button>
               )}
             </div>
-          </section>
+          </StageSection>
         </aside>
 
         {/* 右栏：72% 超大主工作台（4 形态自适应，零冗余文案） */}
         <section className="ass-workspace">
           {mode === 'human' && humanCfg && (
-            <div className="ass-ws-scroll ass-ws-human">
+            <StageSection kind="candidate" title="当前候选" className="ass-ws-scroll ass-ws-human">
+              <h2 className="ass-section-label">当前候选 {pending ? '· 提交待应用' : '· 人工草稿'}</h2>
               <div className="ass-ws-toolbar">
                 <AppSelect
                   modal
                   disabled={busy || managed || pending?.value.kind === humanCfg.outputType}
                   aria-label="交付类型"
+                  className="ass-select-type"
                   value={humanCfg.outputType}
                   onChange={(e) => {
                     markUndoPoint(editor, shape.id)
@@ -1102,6 +1337,7 @@ export function AgentStageStudio({
                   <AppSelect
                     modal
                     aria-label="从画布节点拾取"
+                    className="ass-select-source"
                     value=""
                     onChange={(e) => {
                       if (e.target.value) pickFromCanvasNode(e.target.value)
@@ -1118,43 +1354,44 @@ export function AgentStageStudio({
               </div>
 
               {humanCfg.outputType === 'image' || humanCfg.outputType === 'video' ? (
-                <div className="ass-dropzone" onClick={() => void pickHumanMedia()}>
-                  {humanMediaPath ? (
-                    humanCfg.outputType === 'video' ? (
-                      <video className="ass-stage-media" src={mediaUrl(humanMediaPath)} controls />
-                    ) : (
-                      <img className="ass-stage-media" src={mediaUrl(humanMediaPath)} alt="已选媒体" />
-                    )
-                  ) : (
-                    <div className="ass-dropzone-empty">
+                humanMediaPath ? (
+                  <div className="ass-dropzone is-preview">
+                    {humanCfg.outputType === 'video'
+                      ? <video className="ass-stage-media" src={mediaUrl(humanMediaPath)} controls />
+                      : <img className="ass-stage-media" src={mediaUrl(humanMediaPath)} alt="已选媒体" />}
+                  </div>
+                ) : (
+                  <button type="button" className="ass-dropzone" disabled={busy || Boolean(pending)} onClick={() => void pickHumanMedia()}>
+                    <span className="ass-dropzone-empty">
                       <Icon name="upload" size={28} />
                       <span>{pending ? '已提交' : '点击上传'}{humanCfg.outputType === 'video' ? '视频' : '图片'}</span>
-                    </div>
-                  )}
-                </div>
+                    </span>
+                  </button>
+                )
               ) : (
-                <textarea
-                  className="ass-ws-editor"
-                  aria-label="人工交付内容"
-                  readOnly={Boolean(pending)}
-                  value={humanDraft}
-                  placeholder={humanCfg.outputType === 'json' ? '输入或粘贴 JSON…' : '输入或粘贴内容…'}
-                  onChange={(e) => setHumanDraft(e.target.value)}
-                />
+                <>
+                  <textarea className="ass-ws-editor" aria-label="人工交付内容" readOnly={Boolean(pending)}
+                    aria-invalid={formError ? true : undefined}
+                    aria-describedby={formError ? 'stage-human-format-error' : undefined}
+                    value={humanDraft}
+                    placeholder={humanCfg.outputType === 'json' ? '输入或粘贴 JSON…' : '输入或粘贴内容…'}
+                    onChange={(e) => { setHumanFormError(undefined); setHumanDraft(e.target.value) }} />
+                  {formError && <p id="stage-human-format-error" className="ass-context-notice" role="alert">
+                    <strong>JSON 格式无效</strong>。{formError}
+                  </p>}
+                </>
               )}
-            </div>
+            </StageSection>
           )}
 
           {mode === 'collab' && (
             <div className="ass-ws-chat">
-              <div className="ass-chat-stream">
+              <div ref={chatStreamRef} className="ass-chat-stream" tabIndex={0} aria-label="讨论消息">
                 {!collabView ? (
                   collabLoad.state === 'error' ? (
                     <div className="ass-chat-empty">
-                      <p role="alert">未能读取协作记录：{collabLoad.message}</p>
-                      <button type="button" className="ass-ghost-btn" disabled={busy} onClick={() => void loadCollab()}>
-                        重试读取
-                      </button>
+                      <p role="alert">{collabLoad.message}</p>
+                      <p>在左侧重新读取任务。未发送的问题会保留。</p>
                     </div>
                   ) : (
                     <div className="ass-chat-empty" role="status">
@@ -1163,7 +1400,41 @@ export function AgentStageStudio({
                   )
                 ) : (
                   <>
-                    {collabView.workingDraft !== undefined && (
+                    <StageSection kind="candidate" title="当前候选" className="ass-candidate-stack">
+                      <h2 className="ass-section-label">当前候选 <span>候选不是正式交付</span></h2>
+                      {!candidates.length && !collabView.workingDraft && <p className="ass-empty-slot">本轮还没有候选。可以先查阅输入，或在等待人工时与 AI 讨论。</p>}
+                      {(selectedCandidateId || !gate && !scopedDiscussion) && !missingScope && (
+                        <div className="ass-artifact-card ass-candidate-selection">
+                          {selectedCandidateId && <p role="status">{selectedCandidate
+                            ? '候选已选中，尚未采用。'
+                            : '原选候选已不在本轮，请重新选择。'}</p>}
+                          {editing ? (
+                            <textarea className="ass-output-editor" aria-label="修改交付版本" value={outputDraft}
+                              disabled={busy} onChange={(e) => setOutputDraft(e.target.value)} />
+                          ) : !gate && !scopedDiscussion ? (
+                            <textarea className="ass-output-editor" aria-label="交付草稿" value={outputDraft}
+                              placeholder="编辑交付草稿（未提交）" onChange={(e) => setOutputDraft(e.target.value)} />
+                          ) : null}
+                          {parsedEdit && 'error' in parsedEdit && <p role="alert">{parsedEdit.error}</p>}
+                          {editing ? (
+                            <button type="button" className="ass-chip-btn" disabled={busy} onClick={() => setEditCandidateId('')}>取消改稿</button>
+                          ) : gate && editable && gate.allowed.includes('edit') ? (
+                            <button type="button" className="ass-chip-btn" disabled={!collabReady}
+                              onClick={() => { setOutputDraft(editable.body); setEditCandidateId(selectedCandidateId) }}>编辑后采用</button>
+                          ) : null}
+                          {selectedCandidateId && (
+                            <button type="button" className="ass-chip-btn" disabled={busy}
+                              onClick={() => { setSelectedCandidateId(''); setEditCandidateId('') }}>清除候选选择</button>
+                          )}
+                        </div>
+                      )}
+                      {!missingScope && collabView.workingDraft !== undefined &&
+                        !candidates.some((ref) => {
+                          const candidate = currentPreviews[previewKey(ref)]
+                          return candidate?.status === 'ready' &&
+                            (candidate.value.kind === 'text' || candidate.value.kind === 'markdown') &&
+                            candidate.value.text === collabView.workingDraft
+                        }) && (
                       <div className="ass-artifact-card">
                         <div className="ass-artifact-head">
                           <span className="ass-artifact-title">当前工作稿</span>
@@ -1175,26 +1446,23 @@ export function AgentStageStudio({
                             >
                               复制
                             </button>
-                            <button
-                              type="button"
-                              className="ass-chip-btn is-adopt"
-                              disabled={busy}
-                              onClick={() => {
-                                setSelectedCandidateId('')
-                                setOutputDraft(collabView.workingDraft ?? '')
-                                toast('已采纳到输出')
-                              }}
-                            >
-                              ↗ 采纳到输出
-                            </button>
+                            {!gate && !scopedDiscussion && (
+                              <button type="button" className="ass-chip-btn" disabled={!collabReady}
+                                onClick={() => {
+                                  setSelectedCandidateId('')
+                                  setOutputDraft(collabView.workingDraft ?? '')
+                                  toast('已复制到交付草稿，尚未提交')
+                                }}>复制到交付草稿</button>
+                            )}
                           </div>
                         </div>
                         <pre className="ass-code-block">{collabView.workingDraft}</pre>
                       </div>
                     )}
 
-                    {[...new Map(collabView.candidates.map((ref) => [ref.versionId, ref])).values()].map(({ versionId }, idx) => {
-                      const item = currentPreviews[versionId]
+                    {[...new Map(candidates.map((ref) => [ref.versionId, ref])).values()].map((ref, idx) => {
+                      const { versionId } = ref
+                      const item = currentPreviews[previewKey(ref)]
                       if (item?.status !== 'ready') return (
                         <div className="ass-artifact-card" key={versionId}>
                           <div className="ass-artifact-head">
@@ -1218,6 +1486,7 @@ export function AgentStageStudio({
                         <div className="ass-artifact-head">
                           <span className="ass-artifact-title">
                             候选 #{idx + 1} · {val.kind.toUpperCase()}
+                            <code title={versionId}> · {versionId.slice(0, 12)}</code>
                           </span>
                           <div className="ass-artifact-actions">
                             {(val.kind === 'text' || val.kind === 'json') && (
@@ -1236,10 +1505,10 @@ export function AgentStageStudio({
                             <button
                               type="button"
                               className={`ass-chip-btn is-adopt${selectedCandidateId === versionId ? ' is-picked' : ''}`}
-                              disabled={busy}
+                              disabled={!collabReady}
                               onClick={() => adoptCandidate(versionId, val)}
                             >
-                              {gate ? selectedCandidateId === versionId ? '✓ 已选择' : '↗ 选择交付候选' : selectedCandidateId === versionId ? '✓ 已采纳' : '↗ 采纳到输出'}
+                              {selectedCandidateId === versionId ? '✓ 已选择' : '选择交付候选'}
                             </button>
                           </div>
                         </div>
@@ -1250,17 +1519,20 @@ export function AgentStageStudio({
                       )
                     })}
 
+                    </StageSection>
+                    <h2 className="ass-section-label">讨论与笔记</h2>
                     {collabView.messages.map((msg) => (
                       <div className="ass-chat-turn" key={msg.eventId}>
                         {msg.text && (
                           <div className="ass-bubble is-user">
+                            <span className="ass-bubble-head">{msg.kind === 'note' ? '我的笔记 · 未发送' : msg.kind === 'submit' ? '人工决定' : '我的消息'}</span>
                             <div className="ass-bubble-text">{msg.text}</div>
                           </div>
                         )}
                         {msg.reply && (
                           <div className="ass-bubble is-ai">
                             <div className="ass-bubble-head">
-                              <span>AI</span>
+                              <span>AI 回复 · 未交付</span>
                               <div className="ass-artifact-actions">
                                 <button
                                   type="button"
@@ -1269,18 +1541,14 @@ export function AgentStageStudio({
                                 >
                                   复制
                                 </button>
-{!gate && (                                <button
-                                  type="button"
-                                  className="ass-chip-btn is-adopt"
-                                  disabled={busy}
-                                  onClick={() => {
-                                    setSelectedCandidateId('')
-                                    setOutputDraft(msg.reply ?? '')
-                                    toast('已采纳到输出')
-                                  }}
-                                >
-                                  ↗ 采纳到输出
-                                </button>)}
+                                {!gate && !scopedDiscussion && (
+                                  <button type="button" className="ass-chip-btn" disabled={!collabReady}
+                                    onClick={() => {
+                                      setSelectedCandidateId('')
+                                      setOutputDraft(msg.reply ?? '')
+                                      toast('已复制到交付草稿，尚未提交')
+                                    }}>复制到交付草稿</button>
+                                )}
                               </div>
                             </div>
                             <div className="ass-bubble-text">{msg.reply}</div>
@@ -1292,28 +1560,44 @@ export function AgentStageStudio({
                 )}
               </div>
 
+              {scopedDiscussion && collabView && (
+                <ScopedDiscussionControls
+                  key={contextKey}
+                  view={collabView}
+                  choice={discussionChoice}
+                  onChange={changeDiscussionChoice}
+                  preflight={discussionPreflight}
+                  problem={currentDiscussionProblem}
+                  askAI={discussWithModel}
+                  busy={busy}
+                  reload={refreshDiscussionScope}
+                />
+              )}
               <div className="ass-chat-composer">
                 <input
                   ref={composerRef}
                   className="ass-chat-input"
                   value={chatInput}
-                  placeholder="输入指令与 AI 共创…"
-                  disabled={busy || !collabView}
-                  onChange={(e) => setChatInput(e.target.value)}
+                  placeholder={discussWithModel ? '输入问题，与 AI 讨论…' : '记录笔记（不发送给 AI）…'}
+                  disabled={busy || !collabView || missingScope}
+                  onChange={(e) => {
+                    setChatInput(e.target.value)
+                    if (scopedDiscussion) clearRetryableDiscussionProblem()
+                  }}
                   onKeyDown={(e) => {
                     if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && chatInput.trim()) {
                       e.preventDefault()
-                      void runCollabAction(collabReady ? 'discuss' : 'note')
+                      sendDiscussion()
                     }
                   }}
                 />
                 <button
                   type="button"
                   className="ass-send-btn"
-                  disabled={busy || !collabView || !chatInput.trim()}
-                  onClick={() => void runCollabAction(collabReady ? 'discuss' : 'note')}
+                  disabled={busy || !collabView || !chatInput.trim() || discussionBlocked || missingScope}
+                  onClick={sendDiscussion}
                 >
-                  发送
+                  {scopedDiscussion ? (discussWithModel ? '发送给 AI' : '保存为笔记') : '发送'}
                 </button>
               </div>
             </div>
@@ -1322,56 +1606,60 @@ export function AgentStageStudio({
           {mode === 'ai' && (
             <div className="ass-ws-scroll ass-ws-ai">
               <div className="ass-prompt-bar">
-                <span className="ass-section-label">提示词 / 指令</span>
+                <label className="ass-section-label" htmlFor="stage-prompt">提示词 / 指令</label>
                 <textarea
                   className="ass-prompt-input"
+                  id="stage-prompt"
+                  readOnly={configFrozen}
                   rows={3}
                   value={shape.props.text}
                   placeholder="描述本步处理要求…"
-                  onChange={(e) =>
-                    editor.updateShape({
+                  onChange={(e) => {
+                    if (!configFrozen) editor.updateShape({
                       id: shape.id,
                       type: 'node-card',
                       props: { text: e.target.value }
                     })
-                  }
+                  }}
                 />
               </div>
-              <div className="ass-ai-stage-output">
-                <span className="ass-section-label">产出预览</span>
-                {firstSelfOutput ? (
-                  <div className="ass-artifact-card">
+              <StageSection kind="candidate" title="当前候选" className="ass-ai-stage-output">
+                <h2 className="ass-section-label">当前候选</h2>
+                {workbench?.candidateRefs.length ? workbench.candidateRefs.map((ref) => {
+                  const preview = currentPreviews[previewKey(ref)]
+                  return <div className="ass-artifact-card" key={ref.versionId}>
                     <div className="ass-artifact-body">
-                      <MultimodalValueView value={firstSelfOutput} />
+                      {preview?.status === 'ready' ? <MultimodalValueView value={preview.value} /> : <p>候选尚未读到。</p>}
                     </div>
                   </div>
-                ) : (
-                  <div className="ass-empty-slot">尚未执行</div>
-                )}
-              </div>
+                }) : <div className="ass-empty-slot">{delivery.state === 'confirmed' ? '请在正式交付区查看已确认版本。' : 'AI 没有待人工采用的候选。'}</div>}
+              </StageSection>
             </div>
           )}
 
           {mode === 'review' && (
             <div className="ass-ws-scroll ass-ws-review">
               <div className="ass-prompt-bar">
-                <span className="ass-section-label">审核标准</span>
+                <label className="ass-section-label" htmlFor="stage-review-standard">审核标准</label>
                 <textarea
                   className="ass-prompt-input"
+                  id="stage-review-standard"
+                  readOnly={configFrozen}
                   rows={2}
                   value={shape.props.text}
                   placeholder="输入通过条件…"
-                  onChange={(e) =>
-                    editor.updateShape({
+                  onChange={(e) => {
+                    if (!configFrozen) editor.updateShape({
                       id: shape.id,
                       type: 'node-card',
                       props: { text: e.target.value }
                     })
-                  }
+                  }}
                 />
               </div>
 
-              <div className="ass-review-grid">
+              <StageSection kind="candidate" title="本轮待审材料" className="ass-review-grid">
+                {!upstreamItems.length && <p className="ass-empty-slot" role="status">暂无待审材料。请返回画布连接本轮输入，再核对高级设置里的审核来源。</p>}
                 {upstreamItems.map((item) => (
                   <div className="ass-artifact-card" key={item.nodeId}>
                     <div className="ass-artifact-head">
@@ -1389,7 +1677,7 @@ export function AgentStageStudio({
                     </div>
                   </div>
                 ))}
-              </div>
+              </StageSection>
             </div>
           )}
         </section>

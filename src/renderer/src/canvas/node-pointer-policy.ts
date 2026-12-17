@@ -23,6 +23,6 @@ export function nodeOwnsPointer(target: Element): boolean {
 /** Closing the inspector moves these controls. Let the original click finish first. */
 export function ownsPanelAnchor(target: Element): boolean {
   return Boolean(
-    target.closest('.palette-utility, .dock-search, .canvas-dock, .agent-flow-control-label')
+    target.closest('.palette-utility, .dock-search, .canvas-dock, .agent-flow-control-label, .flow-stage-rail')
   )
 }

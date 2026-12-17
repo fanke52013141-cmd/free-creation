@@ -12,6 +12,7 @@ import type {
 } from '../shared/composite/types'
 import { contextBridge, ipcRenderer, webUtils } from 'electron'
 import { electronAPI } from '@electron-toolkit/preload'
+import { COMMERCIAL_OFFLINE_EDITION } from '../shared/edition'
 import { IPC } from '../shared/contracts'
 import {
   ACCESS_DESKTOP_REQUEST,
@@ -176,6 +177,14 @@ const api = {
     input: import('../shared/pi-capabilities').PiCapabilityRequest
   ): Promise<IpcEnvelope<import('../shared/pi-capabilities').PiCapabilityCatalog>> =>
     ipcRenderer.invoke(IPC.piCapabilities.manage, input),
+  listSkillCatalog: (
+    input: import('../shared/skill-catalog').SkillCatalogRequest
+  ): Promise<IpcEnvelope<import('../shared/skill-catalog').SkillCatalog>> =>
+    ipcRenderer.invoke(IPC.skillLibrary.catalog, input),
+  manageFlowPiSkillGrant: (
+    input: import('../shared/agent-flow/flow-pi-skill').FlowPiSkillRequest
+  ): Promise<IpcEnvelope<import('../shared/agent-flow/flow-pi-skill').FlowPiSkillGrantView>> =>
+    ipcRenderer.invoke(IPC.skillLibrary.flowPiGrant, input),
   listSkills: (): Promise<
     IpcEnvelope<import('../shared/agent-flow/runtime-contracts').FixedSkill[]>
   > => ipcRenderer.invoke(IPC.skillLibrary.list),
@@ -237,10 +246,9 @@ const api = {
   > => ipcRenderer.invoke(IPC.flowAgents.overview, input),
   stopFlowAgent: (input: import('../shared/agent-flow/desktop-tasks').FlowAgentStop): Promise<IpcEnvelope<import('../shared/agent-flow/desktop-tasks').FlowAgentView | null>> =>
     ipcRenderer.invoke(IPC.flowAgents.stop, input),
-  pauseFlowAgent: (input: {
-    projectId: string
-    nodeId: string
-  }): Promise<IpcEnvelope<import('../shared/agent-flow/desktop-tasks').FlowAgentView | null>> =>
+  controlFlowDispatch: (
+    input: import('../shared/agent-flow/desktop-tasks').FlowDispatchControl
+  ): Promise<IpcEnvelope<import('../shared/agent-flow/desktop-tasks').FlowAgentView>> =>
     ipcRenderer.invoke(IPC.flowAgents.pause, input),
   onFlowAgentPublication: (
     listener: (grant: import('../shared/agent-flow/coordination').AgentPublication) => void
@@ -318,6 +326,7 @@ const api = {
     definitionId: string
     name: string
     coordinatorNodeId: string
+    expectedContentHash?: string
   }): Promise<
     IpcEnvelope<{ projectId: string; definition: import('../shared/agent-flow/flow-definition').FlowDefinition }>
   > => ipcRenderer.invoke(IPC.flowAgents.definitionPublish, input),
@@ -961,7 +970,7 @@ export type Api = typeof api
 // 仅在开发构建暴露 electronAPI（方便调试）。生产构建不暴露，避免一旦渲染层被
 // 攻陷（如 Markdown/远程图片触发的漏洞），攻击者通过 electronAPI 拿到比最小
 // 必要集更宽的能力。已确认渲染层代码零处使用 window.electron。
-const isDev = process.env.NODE_ENV !== 'production'
+const isDev = !COMMERCIAL_OFFLINE_EDITION && process.env.NODE_ENV !== 'production'
 
 if (process.contextIsolated) {
   try {
@@ -981,7 +990,7 @@ if (process.contextIsolated) {
     )
     if (event) void ipcRenderer.invoke(IPC.diagnostics.event, event).catch(() => undefined)
   }
-} else {
+} else if (!COMMERCIAL_OFFLINE_EDITION) {
   // @ts-ignore (define in dts)
   window.api = api
   if (isDev) {

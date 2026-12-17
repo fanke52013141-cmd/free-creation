@@ -103,12 +103,12 @@ export function mergeHumanInbox(
  * 需要人补材料的稳定错误码：这些是"流程停在这里等人给输入"，不是技术失败。
  * 只有命中它们才进收件箱，避免把普通失败也变成假待办。
  */
-const MISSING_INPUT_CODES = new Set([
-  'FLOW_CONTEXT_REQUIRED_MISSING',
-  'FLOW_CONTEXT_OVER_BUDGET',
-  'FLOW_STAGE_ENTRY_UNMET',
-  'AGENT_INPUT_INVALID',
-  'FLOW_INPUT_REQUIRED'
+const MISSING_INPUT_GUIDANCE = new Map([
+  ['FLOW_CONTEXT_REQUIRED_MISSING', '缺少必需材料。打开对应的流程总览，核对该环节的输入和上游交付。'],
+  ['FLOW_CONTEXT_OVER_BUDGET', '材料超过本轮容量。到流程总览精简材料后再继续。'],
+  ['FLOW_STAGE_ENTRY_UNMET', '尚未满足进入条件。到流程总览核对该环节的必需输入。'],
+  ['AGENT_INPUT_INVALID', '当前材料不符合输入要求。到流程总览核对上游交付。'],
+  ['FLOW_INPUT_REQUIRED', '有输入尚未提交。到流程总览核对该环节需要的材料。']
 ])
 
 /** A1：运行总览 → 收件箱。needsYou 的步骤按类型归类；缺必需材料的阻塞单独标"待补输入"。 */
@@ -119,6 +119,7 @@ export function humanInboxFromOverview(
     code?: string
     paused?: boolean
     taskId?: string
+    contextMaterialWait?: { stageKey: string }
     children?: ReadonlyArray<{nodeId:string;taskId:string;state:string}>
   },
   steps: readonly HumanInboxStep[]
@@ -141,12 +142,16 @@ export function humanInboxFromOverview(
       reason: '当前没有可推进的步骤，请检查分支条件和上游交付'
     })
   }
-  if (overview.code && MISSING_INPUT_CODES.has(overview.code) && overview.state === 'blocked') {
+  const guide = overview.code ? MISSING_INPUT_GUIDANCE.get(overview.code) : undefined
+  const waitingForMaterial = overview.state === 'waiting' && overview.code === 'FLOW_CONTEXT_OVER_BUDGET' &&
+    Boolean(overview.contextMaterialWait)
+  if (!overview.paused && guide && (overview.state === 'blocked' || waitingForMaterial)) {
+    const target = steps.find((step) => step.nodeId === overview.contextMaterialWait?.stageKey)
     items.push({
       nodeId: overview.nodeId,
-      title: '主控流程',
+      title: target ? `「${target.title}」的材料` : '主控流程',
       kind: 'input',
-      reason: `待补充输入（${overview.code}）`
+      reason: guide
     })
   }
   return items

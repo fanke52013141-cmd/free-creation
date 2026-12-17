@@ -5,7 +5,6 @@ import { NodePrimaryButton } from '../../canvas/NodePresentation'
 import { useAppStore } from '../../stores/app'
 import { runNodeManually } from '../../engine/executor'
 import { ensureCanvasSaved } from '../../canvas/flow-asset-actions'
-import type { FlowAgentView } from '@shared/agent-flow/desktop-tasks'
 import { projectAgentOutputs } from '@shared/agent-flow/agent-outputs'
 import { useNodePanelStore } from '../../stores/nodePanel'
 import { useFlowFocusStore } from '../../stores/flowFocus'
@@ -14,55 +13,42 @@ import { flowAgentFailureMessage } from '@shared/agent-flow/failure-messages'
 import { AgentNodeConfigSchema, getAgentModelBindingStatus } from '@shared/agent-flow/node-contracts'
 import { currentPendingDecision } from '../../canvas/resume-human-decision'
 import { preflightAgentDecisionModels } from '../../engine/agent-model-preflight'
+import { StageStatus } from '../../canvas/AgentWorkbenchSections'
+import { controlFlowDispatch, flowDispatchAction, flowDispatchLabel, useFlowDispatchBusy } from '../../canvas/flow-controls'
+import { agentTaskStatus } from '../../canvas/agent-workbench-view'
+import {
+  observeFlowAgentLaunch, recordFlowAgentReceipt, useFlowAgentInspection
+} from '../../canvas/flow-agent-inspection'
+import { declaredFlowPiIssues } from '../../canvas/flow-pi-readiness'
 
-export function AgentTaskControls({ shape }: Pick<NodeBodyProps, 'shape'>): React.JSX.Element {
-  const editor = useEditor()
+type ControlsProps = Pick<NodeBodyProps, 'shape'>
+
+export function AgentTaskControls(props: ControlsProps): React.JSX.Element {
   const projectId = useAppStore((state) => state.currentProject?.id)
-  const [task, setTask] = useState<FlowAgentView | null>(null)
+  // 切换项目或节点即丢弃旧视图：首个新回执到达前不借用上一张卡片的状态。
+  return (
+    <ScopedTaskControls
+      key={JSON.stringify([projectId, props.shape.id])}
+      projectId={projectId}
+      {...props}
+    />
+  )
+}
+
+function ScopedTaskControls({
+  projectId,
+  shape
+}: ControlsProps & { projectId: string | undefined }): React.JSX.Element {
+  const editor = useEditor()
+  const { task } = useFlowAgentInspection(projectId, shape.id)
   const [error, setError] = useState('')
   const [pending, setPending] = useState(false)
-  useEffect(() => {
-    if (!projectId || !window.api.inspectFlowAgent) return
-    let disposed = false,
-      timer: ReturnType<typeof setTimeout>
-    const inspect = async (): Promise<void> => {
-      // 无任务时退避到 5s；有任务时保持 750ms。任务更新另有事件推送兜底。
-      let delay = 5000
-      if (!document.hidden) {
-        try {
-          const reply = await window.api.inspectFlowAgent({ projectId, nodeId: shape.id })
-          if (!disposed && reply.ok) {
-            setTask(reply.data)
-            if (reply.data) delay = 750
-          }
-        } catch {
-          /* The next explicit action reports transport errors. */
-        }
-      }
-      if (!disposed) timer = setTimeout(() => void inspect(), delay)
-    }
-    const onTaskUpdate = (event: Event): void => {
-      const detail = (
-        event as CustomEvent<{ projectId: string; nodeId: string; task: FlowAgentView }>
-      ).detail
-      if (!disposed && detail?.projectId === projectId && detail.nodeId === shape.id) {
-        setTask(detail.task)
-        // 事件把节点带回活跃态：立即恢复快轮询，不等 5s 退避到期。
-        clearTimeout(timer)
-        void inspect()
-      }
-    }
-    window.addEventListener('canvas-agent-task-updated', onTaskUpdate)
-    void inspect()
-    return () => {
-      disposed = true
-      clearTimeout(timer)
-      window.removeEventListener('canvas-agent-task-updated', onTaskUpdate)
-    }
-  }, [projectId, shape.id])
-  const engineBusy = useResourceQueue((state) =>
-    state.tasks.some((entry) => entry.key === `${projectId}/${shape.id}`)
+  const dispatching = useFlowDispatchBusy(projectId, shape.id)
+  const dispatchAction = flowDispatchAction(task)
+  const engineState = useResourceQueue((state) =>
+    state.tasks.find((entry) => entry.key === `${projectId}/${shape.id}`)?.status
   )
+  const engineBusy = Boolean(engineState)
   const running =
     task?.state === 'running' ||
     (task?.state === 'ready' && !task.prepared) ||
@@ -75,13 +61,17 @@ export function AgentTaskControls({ shape }: Pick<NodeBodyProps, 'shape'>): Reac
       return ''
     }
   })()
+  useEffect(() => {
+    if (role === 'coordinator' && projectId && engineState === 'running')
+      observeFlowAgentLaunch(projectId, shape.id)
+  }, [engineState, projectId, role, shape.id])
   const specialist = role === 'specialist' || role === 'coordinator'
   const decisionPending = currentPendingDecision(task)
   const stop = async (): Promise<void> => {
     if (!projectId) return
     try {
       const result = await window.api.stopFlowAgent({ projectId, nodeId: shape.id })
-      if (result.ok) setTask(result.data)
+      if (result.ok) recordFlowAgentReceipt(projectId, shape.id, result.data)
       else setError(result.error.message)
     } catch {
       setError('停止未确认，请核对任务状态。')
@@ -107,6 +97,15 @@ export function AgentTaskControls({ shape }: Pick<NodeBodyProps, 'shape'>): Reac
       useNodePanelStore.getState().open('stage-studio', shape.id, 'collaboration')
       return
     }
+    // Do not confuse frozen waiting/recovery tasks with a new run of the live
+    // declaration. Existing resume and recovery must revalidate at the host.
+    const incompatible = !restore && task?.state !== 'waiting' && task?.state !== 'blocked'
+      ? declaredFlowPiIssues(editor, shape.id)[0]
+      : undefined
+    if (incompatible) {
+      setError(`${incompatible.nodeTitle}：${incompatible.message}`)
+      return
+    }
     setPending(true)
     try {
       let actionableTask = task
@@ -127,7 +126,7 @@ export function AgentTaskControls({ shape }: Pick<NodeBodyProps, 'shape'>): Reac
             return
           }
           actionableTask = inspected.data
-          setTask(inspected.data)
+          recordFlowAgentReceipt(projectId, shape.id, inspected.data)
         }
         if (!['waiting', 'blocked'].includes(actionableTask?.state ?? '')) {
           setError('请在节点设置中选择决策模型。')
@@ -140,6 +139,13 @@ export function AgentTaskControls({ shape }: Pick<NodeBodyProps, 'shape'>): Reac
         return
       }
       await ensureCanvasSaved()
+      const latestIssue = !restore && actionableTask?.state !== 'waiting' && actionableTask?.state !== 'blocked'
+        ? declaredFlowPiIssues(editor, shape.id)[0]
+        : undefined
+      if (latestIssue) {
+        setError(`${latestIssue.nodeTitle}：${latestIssue.message}`)
+        return
+      }
       // Resume selection is a control fact from main, not a canvas config rewrite.
       // Re-read meta at write time: the awaits above let the publication channel
       // materialize agentAssetVersionId/agentTaskId on this node, and merging a
@@ -174,26 +180,17 @@ export function AgentTaskControls({ shape }: Pick<NodeBodyProps, 'shape'>): Reac
     isControlled && role === 'specialist' && !running && task?.state !== 'blocked'
   const needsHumanAction =
     isAttention || (task?.state === 'waiting' && task.waitKind === 'human')
+  const status = agentTaskStatus(task)
+  // 主控投影表示流程调度已结束，不等于工作台确认了正式交付。
+  const coordinatorComplete =
+    role === 'coordinator' && task?.state === 'completed' && Array.isArray(task.children)
   return (
     <>
       {task && (
-        <p className="agent-flow-pending" role="status">
-          {
-            {
-              ready: task.prepared
-                ? task.reviewFeedback
-                  ? '返工待启动'
-                  : '新版本待启动'
-                : '准备中',
-              running: '处理中',
-              waiting: task.waitKind === 'human' ? decisionPending ? '人工决定已提交，待继续' : '等待人工确认' : '等待核对',
-              blocked: '已阻断',
-              completed: '已完成',
-              failed: '执行失败',
-              cancelled: '已停止'
-            }[task.state]
-          }
-        </p>
+        <StageStatus
+          className="agent-flow-pending"
+          status={{ phase: status.phase, label: coordinatorComplete ? '流程已完成' : status.label }}
+        />
       )}
       {Object.values(outputs).map((value, index) => (
         <pre className="agent-flow-output" data-node-selectable-text="true" key={index}>
@@ -218,6 +215,7 @@ export function AgentTaskControls({ shape }: Pick<NodeBodyProps, 'shape'>): Reac
         <NodePrimaryButton
           allowWhileBusy
           data-agent-action="open-stage"
+          data-agent-primary="open-stage"
           onClick={() => useNodePanelStore.getState().open('stage-studio', shape.id, 'collaboration')}
         >
           {needsHumanAction ? '进入工作台 →' : '进入工作台'}
@@ -227,6 +225,7 @@ export function AgentTaskControls({ shape }: Pick<NodeBodyProps, 'shape'>): Reac
           <NodePrimaryButton
             allowWhileBusy
             data-agent-action={running ? 'stop' : 'primary'}
+            data-agent-primary={running ? 'stop' : task?.state === 'blocked' ? 'recheck' : task?.state === 'waiting' ? 'continue' : 'start'}
             disabled={!projectId}
             onClick={() => void act()}
           >
@@ -245,32 +244,35 @@ export function AgentTaskControls({ shape }: Pick<NodeBodyProps, 'shape'>): Reac
                     : '配置专业 Agent'}
           </NodePrimaryButton>
           {['waiting', 'blocked'].includes(task?.state ?? '') && !running && (
-            <NodePrimaryButton data-agent-action="stop" onClick={() => void stop()}>
+            <NodePrimaryButton variant="secondary" data-agent-action="stop" onClick={() => void stop()}>
               停止任务
             </NodePrimaryButton>
           )}
           {task?.state === 'blocked' && task.recovery?.canRestore && !running && (
-            <NodePrimaryButton onClick={() => void act(true)}>补呈现已提交成果</NodePrimaryButton>
+            <NodePrimaryButton variant="secondary" onClick={() => void act(true)}>补呈现已提交成果</NodePrimaryButton>
           )}
-          {role === 'coordinator' && running && (
+          {role === 'coordinator' && running && dispatchAction && (
             <NodePrimaryButton
               allowWhileBusy
+              variant="secondary"
               data-agent-action="pause"
+              disabled={dispatching || !projectId}
               onClick={() => {
-                if (projectId)
-                  void window.api
-                    .pauseFlowAgent({ projectId, nodeId: shape.id })
-                    .then((reply) => {
-                      if (!reply.ok) setError(reply.error.message)
-                    })
-                    .catch(() => setError('暂停未确认，请核对流程状态。'))
+                if (!projectId || !task) return
+                setError('')
+                void controlFlowDispatch(projectId, shape.id, task).then((result) => {
+                  if (!result) return
+                  if (result.task) recordFlowAgentReceipt(projectId, shape.id, result.task)
+                  if (!result.ok) setError(result.message)
+                })
               }}
             >
-              暂停派发
+              {dispatching ? '处理中…' : flowDispatchLabel(dispatchAction, task)}
             </NodePrimaryButton>
           )}
-          {role === 'specialist' && (
+          {role === 'specialist' && !decisionPending && !(task?.state === 'waiting' && task.waitKind === 'human' && task.humanGate) && (
             <NodePrimaryButton
+              variant="secondary"
               data-agent-action="open-stage"
               onClick={() =>
                 useNodePanelStore.getState().open('stage-studio', shape.id, 'collaboration')

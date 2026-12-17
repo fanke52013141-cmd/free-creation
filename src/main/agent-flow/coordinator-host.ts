@@ -24,6 +24,7 @@ import {
   FlowAgentRunSchema,
   type FlowAgentRun,
   type FlowAgentStop,
+  type FlowDispatchControl,
   type FlowAgentReply,
   type FlowAgentView
 } from '../../shared/agent-flow/desktop-tasks'
@@ -85,7 +86,7 @@ import {
 } from './host-effective-input-plan'
 import { CoordinationStore, type CoordinationRun } from './coordination-store'
 import { admitAssignments, assignmentWaves, readyAssignmentIds } from './parallel-admission'
-import { coordinationWaitReason } from './coordination-wait'
+import { coordinationWaitReason, isDispatchOnlyWait } from './coordination-wait'
 import { sampleCoordinationClock, startCoordinationClock } from './coordination-clock'
 import {
   classifyCoordinationStart,
@@ -289,6 +290,7 @@ export class FlowCoordinatorHost {
       waitKind: waitReason === 'human' ? 'human' : null,
       waitReason,
       waitRevision: run.waitRevision,
+      paused: run.paused,
       decisions: run.decisions,
       tools: run.children.length,
       code: run.code,
@@ -322,7 +324,28 @@ export class FlowCoordinatorHost {
     const run = this.store.latest(input.projectId, input.nodeId)
     if (!run || terminal(run)) return run ? this.view(run) : null
     run.paused = true
-    this.store.save(run)
+    this.store.save(run, false)
+    return this.view(run)
+  }
+  private dispatchTarget(input: FlowDispatchControl): CoordinationRun {
+    this.file(input)
+    const run = this.store.latest(input.projectId, input.nodeId)
+    if (!run || run.nodeId !== input.nodeId ||
+        this.store.owner(run.projectId, run.nodeId) !== run.taskId ||
+        run.taskId !== input.expectedTaskId || run.waitRevision !== input.expectedWaitRevision ||
+        run.state !== input.expectedState)
+      throw new AgentRuntimeError('RESUME_CONFLICT', 'dispatch-control')
+    if (run.state === 'running' && !this.active.has(taskKey(run)))
+      throw new AgentRuntimeError('AGENT_SESSION_LOST', 'dispatch-control')
+    return run
+  }
+  controlDispatch(input: FlowDispatchControl): FlowAgentView {
+    const run = this.dispatchTarget(input)
+    const paused = input.action === 'pause'
+    if (run.paused !== paused) {
+      run.paused = paused
+      this.store.save(run, false)
+    }
     return this.view(run)
   }
   stop(input: FlowAgentStop): FlowAgentView | null {
@@ -452,7 +475,7 @@ export class FlowCoordinatorHost {
     const reviewIds = config.allowedNodeIds.filter(
       (id) => shape(file, id).props.nodeType === 'ai-review'
     )
-    if (graphMode) this.professional.admit(config.graph!)
+    if (graphMode) this.professional.admit(config.graph!, file, input.nodeId)
     const scoped = config.graph?.inputProtocol === 'scoped-v2'
     const privateTools = new Set(scoped ? config.graph!.nodes.filter((node) => node.toolOf)
       .map((node) => node.nodeId) : [])
@@ -635,6 +658,9 @@ export class FlowCoordinatorHost {
         run.waitRevision !== input.expectedWaitRevision
       )
         throw new AgentRuntimeError('RESUME_CONFLICT', 'resume')
+      if (input.dispatchResume && (this.store.owner(run.projectId, run.nodeId) !== run.taskId ||
+          !isDispatchOnlyWait(run, this.store.lastEvent(run))))
+        throw new AgentRuntimeError('FLOW_DISPATCH_REQUIRES_RECHECK', 'dispatch-control')
       const file = this.check(run)
       // Reject a stale assignment before consuming the parent's event id or wait revision.
       for (const child of run.children) {
@@ -944,8 +970,12 @@ export class FlowCoordinatorHost {
           )
             throw new AgentRuntimeError('FLOW_HANDOFF_INPUT_REJECTED', 'handoff')
           this.bindAssignmentHumanGate(run, candidate)
-          if (definitionStage?.professional)
-            child.executionEnvelope = this.professional.prepare(definitionStage, candidate)
+          if (definitionStage?.professional) {
+            if (definitionStage.piSkillMethod && !child.piSkillTaskPin)
+              throw new AgentRuntimeError('FLOW_PI_SKILL_SCOPE_CHANGED', 'assignment-recovery')
+            candidate.piSkillTaskPin = child.piSkillTaskPin
+            child.executionEnvelope = this.professional.prepare(definitionStage, candidate, run.nodeId)
+          }
           const snapshot = this.specialists.prepareAssignment(
             {
               ...input,
@@ -1118,7 +1148,7 @@ export class FlowCoordinatorHost {
       this.bindAssignmentHumanGate(run, candidate)
       const stage = run.config.graph?.nodes.find(({ nodeId }) => nodeId === assignment.nodeId)
       if (stage?.professional) {
-        const envelope = this.professional.prepare(stage, candidate)
+        const envelope = this.professional.prepare(stage, candidate, run.nodeId)
         if (envelope) (envelopes ??= new Map()).set(stage.nodeId, envelope)
       }
     }
@@ -1166,6 +1196,9 @@ export class FlowCoordinatorHost {
           : {}),
         ...(envelopes?.get(assignment.nodeId)
           ? { executionEnvelope: envelopes.get(assignment.nodeId) }
+          : {}),
+        ...(candidates.get(assignment.nodeId)?.piSkillTaskPin
+          ? { piSkillTaskPin: candidates.get(assignment.nodeId)!.piSkillTaskPin }
           : {}),
         ...(childRoutedInputEdgeIds ? { routedInputEdgeIds: childRoutedInputEdgeIds } : {})
       }

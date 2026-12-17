@@ -6,6 +6,7 @@ import { featureKeyOf } from '@shared/engine/models'
 import { parseJsonObj } from '@shared/engine/helpers'
 import { readStoredNodeRunStatus } from '@shared/engine/run-status'
 import { processPolicy } from '../../../canvas/ai-process-readiness'
+import { hasDeclaredFlowPiOwner } from '../../../canvas/flow-pi-readiness'
 import { nodePageIndex } from '../../../canvas/node-page-index'
 import { validateNodeSchema } from '@shared/node-schemas'
 import type { NodeCardShape } from '../../../canvas/NodeCardShape'
@@ -187,8 +188,11 @@ export function AiProcessBody({ shape, blockedInput }: NodeBodyProps): React.JSX
   )
 }
 
-function useProcessPolicy(raw: string): ReturnType<typeof processPolicy> {
-  return useMemo(() => processPolicy(raw ? parseJsonObj(raw) : {}), [raw])
+function useProcessPolicy(raw: string, controlled: boolean): ReturnType<typeof processPolicy> {
+  return useMemo(
+    () => processPolicy(raw ? parseJsonObj(raw) : {}, controlled ? 'flow' : 'standalone'),
+    [raw, controlled]
+  )
 }
 
 /** AI 处理的固定配置只在右侧详情「设置」中编辑，卡片保留任务和正式输出。 */
@@ -198,7 +202,12 @@ export function AiProcessSettings({ shape, editor }: NodeSettingsProps): React.J
   const mode = modeOption(config.mode)
   const featureKey = featureKeyOf(config, 'text.process')
   const model = useTextModelState(config.modelKey, featureKey)
-  const { locked, retryLocked, expectedModelKey, issue } = useProcessPolicy(raw)
+  const controlled = useValue(
+    'ai process flow ownership',
+    () => hasDeclaredFlowPiOwner(editor, shape.id),
+    [editor, shape.id]
+  )
+  const { locked, retryLocked, expectedModelKey, issue } = useProcessPolicy(raw, controlled)
   const busy = isProcessing(shape)
   const readOnly = busy || locked
   const schema = schemaKey(config.jsonSchema)
@@ -248,7 +257,7 @@ export function AiProcessSettings({ shape, editor }: NodeSettingsProps): React.J
       )}
       {locked && !issue && (
         <p className="process-notice" role="note">
-          Agent Flow 已锁定任务、模型和输出格式。
+          Agent Flow 已锁定本流程的任务、模型和 JSON 输出格式。要更改，请编辑并发布新的流程定义版本。
         </p>
       )}
       <label className="settings-field" htmlFor={'ai-process-system-' + shape.id}>

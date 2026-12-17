@@ -13,9 +13,15 @@ import {
 import { GENERATED_NODE_CONTRACTS } from '../agent-access/generated/node-contracts.generated'
 import { portPairCompatible } from '../port-compatibility'
 import { validateNodeParams } from './node-params'
+import type { AiProcessPolicyCode } from '../engine/ai-process-policy'
 import { isFlowLocalMediaNode, localMediaGraphInputIssue } from './local-media-contract'
 import { flowBusinessGraph, scopedGraphIssues, ScopedParallelismSchema, ScopedStageInputsSchema } from './scoped-graph-contract'
 import { ProfessionalStageContractSchema, ProfessionalSchemaRefSchema, isProfessionalStoryboardSchema, professionalSchemaRegistered } from './professional-contract'
+import { FlowPiSkillMethodSchema } from './flow-pi-skill'
+import {
+  FLOW_MCP_RESULT_PORT, FlowMcpToolSchema, flowMcpCarrierIssue, flowMcpGraphIssues,
+  flowMcpInputPort, isReservedFlowMcpNode
+} from './flow-mcp-tool'
 import { reviewBindingIssue } from './review-binding-policy'
 
 
@@ -103,6 +109,10 @@ export const FlowNodeSchema = z
     scopedInputs: ScopedStageInputsSchema.optional(),
     /** Professional method and delivery contract. No effect for graphs that never opt in. */
     professional: ProfessionalStageContractSchema.optional(),
+    /** This independent opt-in never rewrites legacy professional method bindings. */
+    piSkillMethod: FlowPiSkillMethodSchema.optional(),
+    /** Separately pinned private MCP carrier. Declaring it is never permission to run. */
+    flowMcpTool: FlowMcpToolSchema.optional(),
     /** scoped-v2 only: internal carrier owned and invoked by one professional Agent. */
     toolOf: id.optional(),
     /** 人机协作决策集（collaborative 必填；autonomous 禁止）。 */
@@ -160,6 +170,10 @@ export const FlowNodeSchema = z
   })
   .strict()
   .superRefine((node, context) => {
+    const mcpIssue = flowMcpCarrierIssue(node)
+    if (mcpIssue) context.addIssue({ code: 'custom', path: ['flowMcpTool'], message: mcpIssue })
+    if (node.piSkillMethod && (node.kind !== 'agent' || !node.professional || node.toolOf))
+      context.addIssue({ code: 'custom', path: ['piSkillMethod'], message: 'Pi fixed content requires a professional Agent business stage' })
     if (node.humanOutputType && node.kind !== 'human-task')
       context.addIssue({ code: 'custom', message: 'only human-task nodes may declare humanOutputType' })
     if (node.participation === 'human' && node.kind !== 'human-task')
@@ -349,11 +363,14 @@ export const FlowGraphSchema = z
   .strict()
   .superRefine((graph, context) => {
     for (const issue of scopedGraphIssues(graph, { readSnapshot: true })) context.addIssue({ code: 'custom', message: issue.nodeId ? issue.nodeId + ': ' + issue.message : issue.message })
+    for (const issue of flowMcpGraphIssues(graph)) context.addIssue({ code: 'custom', path: ['nodes'], message: issue.nodeId + ': ' + issue.message })
     if (graph.budgets.maxWallMs !== undefined && !graph.budgets.timePolicy)
       context.addIssue({
         code: 'custom', path: ['budgets', 'maxWallMs'],
         message: 'maxWallMs requires timePolicy: active-only-v1'
       })
+    if (graph.inputProtocol !== 'scoped-v2' && graph.nodes.some((node) => node.piSkillMethod))
+      context.addIssue({ code: 'custom', path: ['inputProtocol'], message: 'Pi fixed content requires scoped-v2' })
     const nodeIds = new Set(graph.nodes.map((node) => node.nodeId))
     if (nodeIds.size !== graph.nodes.length)
       context.addIssue({ code: 'custom', message: 'Node ids must be unique' })
@@ -433,6 +450,8 @@ export type FlowGraphErrorCode =
   | 'LOOP_BODY_NO_EXIT'
   | 'NODE_KIND_UNSUPPORTED'
   | 'CAPABILITY_UNKNOWN'
+  | 'FLOW_MCP_SCOPE_INVALID'
+  | 'FLOW_MCP_HOST_UNAVAILABLE'
   | 'CAPABILITY_NOT_SCHEDULABLE'
   | 'CAPABILITY_PARTICIPATION_BELOW_FLOOR'
   | 'CAPABILITY_PARAMS_UNSUPPORTED'
@@ -452,6 +471,7 @@ export type FlowGraphErrorCode =
   | 'FLOW_REVIEW_LOOP_UNSUPPORTED'
 export interface FlowGraphError {
   code: FlowGraphErrorCode
+  reasonCode?: AiProcessPolicyCode
   nodeId?: string
   message: string
 }
@@ -553,6 +573,17 @@ function flowNodePorts(
   catalog: readonly CapabilityDescriptor[]
 ): { inputs: FlowPort[]; outputs: FlowPort[] } | null {
   if (node.kind === 'capability') {
+    if (isReservedFlowMcpNode(node)) {
+      if (flowMcpCarrierIssue(node) || !node.flowMcpTool) return null
+      return {
+        // This port receives a JSON envelope to select a field from, not an
+        // unconstrained MCP argument. The required field and primitive are checked independently.
+        inputs: node.flowMcpTool.inputs.map(({ key }) =>
+          ({ portId: flowMcpInputPort(key), type: 'json', cardinality: 'one', schemaRef: { id: 'json.any', version: 1 } })),
+        outputs: [{ portId: FLOW_MCP_RESULT_PORT, type: 'json', cardinality: 'one',
+          schemaRef: node.flowMcpTool.resultSchema }]
+      }
+    }
     const descriptor = findCapability(catalog, flowNodeCapabilityRef(node))
     if (!descriptor) return null
     const map = (port: CapabilityDescriptor['inputs'][number]): FlowPort => ({
@@ -702,6 +733,13 @@ export function validateFlowGraphRuntime(graph: FlowGraph): FlowGraphError[] {
   const loopBodies = loopBodyInfo(graph)
   const reviewOwners = new Set<string>()
   for (const node of graph.nodes) {
+    // Pending native consent and trusted host transport. Publishing an inert
+    // preview as runnable would bypass the normal capability readiness contract.
+    if (isReservedFlowMcpNode(node)) errors.push({
+      code: 'FLOW_MCP_HOST_UNAVAILABLE',
+      nodeId: node.nodeId,
+      message: 'Private MCP carrier may be previewed, but its trusted execution host is not available'
+    })
     if (node.kind === 'review' && [...loopBodies.values()].some((info) => info.body.has(node.nodeId)))
       errors.push({
         code: 'FLOW_REVIEW_LOOP_UNSUPPORTED',
@@ -789,6 +827,7 @@ export function validateFlowGraph(
 ): FlowGraphValidation {
   const errors: FlowGraphError[] = scopedGraphIssues(graph).map((issue) => ({ code: 'FLOW_SCOPED_INPUT_INVALID', ...issue }))
   const catalog = options.catalog ?? buildCapabilityCatalog()
+  errors.push(...flowMcpGraphIssues(graph).map((issue) => ({ code: 'FLOW_MCP_SCOPE_INVALID' as const, ...issue })))
   errors.push(...professionalGraphIssues(graph, catalog))
   // 原始 ID 唯一不代表有损 canvas 映射后仍唯一。保留既有映射以兼容已保存图，
   // 但节点之间及节点与派生协调器/状态机之间的冲突必须在编译前结构化拒绝。
@@ -844,7 +883,7 @@ export function validateFlowGraph(
         nodeId: node.nodeId,
         message: `Node kind ${node.kind} cannot be dispatched in graph mode (allowed: ${FLOW_GRAPH_DISPATCHABLE_KINDS.join(', ')})`
       })
-    if (node.kind !== 'capability') continue
+    if (node.kind !== 'capability' || isReservedFlowMcpNode(node)) continue
     const ref = flowNodeCapabilityRef(node)
     const descriptor = findCapability(catalog, ref)
     if (!ref || !descriptor) {
@@ -905,6 +944,7 @@ export function validateFlowGraph(
         if (!params.ok)
           errors.push({
             code: params.code,
+            ...(params.reasonCode ? { reasonCode: params.reasonCode } : {}),
             nodeId: node.nodeId,
             message: `Capability ${descriptor.capabilityRef.id}@${descriptor.capabilityRef.version} params rejected: ${params.message}`
           })

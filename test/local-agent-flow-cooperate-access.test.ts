@@ -147,6 +147,85 @@ function seedProject(): string {
   return project.id
 }
 
+describe('external scoped discussion versioning', () => {
+  const stamp = {
+    protocol: 'scoped-v2' as const,
+    planHash: 'sha256:' + 'a'.repeat(64),
+    definitionRevision: 'sha256:' + 'b'.repeat(64),
+    round: 3
+  }
+  const discussionContext = {
+    ...stamp,
+    state: 'ready' as const,
+    requestBudgetBytes: 8192,
+    events: [{ eventId: 'event-1', bytes: 8 }]
+  }
+  const query = (projectId: string, scoped = true) =>
+    service.dispatch({
+      apiVersion: 1,
+      operationVersion: 1,
+      operationId: 'flowAgent.collaboration',
+      input: {
+        projectId,
+        nodeId: 'shape:agent',
+        ...(scoped ? { discussionProtocol: 'scoped-v2' } : {})
+      },
+      requestId: randomUUID(),
+      expectedDataStoreId: service.dataStoreId
+    })
+
+  it('uses the authoritative published host for opt-in metadata rather than a new observer', async () => {
+    const id = seedProject()
+    expect((await query(id)).error?.code).toBe('FLOW_AGENTS_UNAVAILABLE')
+    const collaboration = vi.fn(() => ({ ...view, discussionContext }))
+    stubPort({ collaboration })
+    const result = await query(id)
+    expect(result.status, JSON.stringify(result.error)).toBe('completed')
+    expect(result.data).toMatchObject({ discussionContext })
+    expect(collaboration).toHaveBeenCalledWith({ projectId: id, nodeId: 'shape:agent' })
+  })
+
+  it('forwards only opt-in selection and never adds a field to an old cooperation response', async () => {
+    const projectId = seedProject()
+    const scopedView = { ...view, discussionContext }
+    const cooperate = vi.fn(async (_raw: unknown) => scopedView)
+    const preflight = vi.fn(async () => undefined)
+    stubPort({
+      collaboration: () => scopedView,
+      cooperate,
+      assertAgentScopeToolCalling: preflight
+    })
+    const input = {
+      projectId, nodeId: 'shape:agent', taskId: 'task-1', waitRevision: 1,
+      revision: 2, eventId: 'legacy-client', action: 'discuss', text: '只讨论当前问题'
+    }
+    const old = await write('flowAgent.cooperate', input)
+    expect(old.status, JSON.stringify(old.error)).toBe('completed')
+    expect(old.data).not.toHaveProperty('discussionContext')
+    expect(cooperate.mock.calls[0]?.[0]).toEqual({
+      input, origin: { kind: 'external', clientId: 'cli' }
+    })
+    const selection = { ...stamp, eventIds: ['event-1'] }
+    const scoped = await write('flowAgent.cooperate', {
+      ...input, eventId: 'explicit-selection', discussionSelection: selection
+    })
+    expect(scoped.status, JSON.stringify(scoped.error)).toBe('completed')
+    expect(scoped.data).toMatchObject({ discussionContext })
+    expect(cooperate.mock.calls[1]?.[0]).toMatchObject({
+      input: { discussionSelection: selection, action: 'discuss' },
+      origin: { kind: 'external', clientId: 'cli' }
+    })
+    const forged = await write('flowAgent.cooperate', {
+      ...input, eventId: 'forged-adoption', discussionSelection: selection, accepted: true
+    })
+    expect(forged.status).toBe('failed')
+    expect(forged.error?.code).toBe('AGENT_INPUT_INVALID')
+    expect(asks).toHaveLength(0)
+    expect(preflight).toHaveBeenCalledTimes(2)
+    expect(cooperate).toHaveBeenCalledTimes(2)
+  })
+})
+
 describe('flowAgent.cooperate', () => {
   it('宿主未发布时如实拒绝（不降级成本地替身）', async () => {
     const projectId = seedProject()

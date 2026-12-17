@@ -41,6 +41,13 @@ describe('scoped collaboration workbench only exposes the model-side grant', () 
         value: { kind: 'text', text: allowed }
       }]
     })
+    expect(view.workbench).toMatchObject({
+      scope: { taskId: view.task.taskId, waitRevision: view.task.waitRevision },
+      phase: 'delivered',
+      inputs: { state: 'ready', count: 1 },
+      delivery: { state: 'confirmed', source: 'stage-receipt', refs: view.candidates }
+    })
+    expect(JSON.stringify(view.workbench)).not.toContain('EXCLUDED_SYNTHETIC_RAW_BODY_')
     const initial = view.effectiveInputs!
     expect(JSON.stringify(initial)).not.toContain('EXCLUDED_SYNTHETIC_RAW_BODY_')
     expect(initial.state).toBe('ready')
@@ -57,5 +64,10 @@ describe('scoped collaboration workbench only exposes the model-side grant', () 
       state: 'unavailable', code: 'AGENT_EFFECTIVE_INPUT_UNAVAILABLE'
     })
     expect(reloaded.inputs).toEqual([])
+    expect(reloaded.workbench?.inputs).toEqual({
+      state: 'unavailable', code: 'AGENT_EFFECTIVE_INPUT_UNAVAILABLE'
+    })
+    // The input became unavailable after execution; the separate exact delivery is unchanged.
+    expect(reloaded.workbench?.delivery).toEqual(view.workbench?.delivery)
   })
 })

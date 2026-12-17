@@ -107,6 +107,9 @@ function reserveLoopbackPort() {
     const contextForm = report.report.contextForm
     if (!contextForm?.rendered || !contextForm.emptyDisabled || !contextForm.nonemptyEnabled || !contextForm.dispatched)
       throw new Error('FOV_CONTEXT_FORM_EVIDENCE_MISSING')
+    if (!contextForm.oversizeDisabled || !contextForm.oversizeInert ||
+        contextForm.oversizedBytes !== 1202 || contextForm.budgetLimit !== 1024)
+      throw new Error('FOV_CONTEXT_BUDGET_EVIDENCE_MISSING')
     const labels = new Map(report.report.fixtureStates.map(({ state, label }) => [state, label]))
     for (const state of labels.keys()) {
       if (!report.report.stateScreenshots.includes(`flow-overview-state-${state}.png`))

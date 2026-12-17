@@ -32,7 +32,12 @@ import {
 import { useProjectMedia, useMediaStore } from '../stores/media'
 import { guiWorkflowInputOptions } from '../stores/workflowInput'
 import { FlowAssetPanel } from './FlowAssetPanel'
+import { declaredFlowPiStartIssue, graphControlledPiRunNotice } from './flow-pi-readiness'
 import { AgentCollaborationPanel } from '../nodes/specs/AgentCollaborationPanel'
+import {
+  isFlowTestNode, readFlowTestDrafts, readSavedTestInputs, TEST_INPUT_TYPES, TEST_INPUTS_KEY,
+  writeFlowTestDraft, type TestDraft
+} from './flow-test-input-drafts'
 
 interface NodeContractPanelProps {
   editor: Editor
@@ -274,7 +279,7 @@ function safeConfigPreview(text: string): string {
   // 隐藏内部测试输入字段，不干扰用户查看节点配置
   if (value && typeof value === 'object' && !Array.isArray(value)) {
     const filtered = { ...(value as Record<string, unknown>) }
-    delete filtered['_testInputs']
+    delete filtered[TEST_INPUTS_KEY]
     value = filtered
   }
   const redact = (input: unknown): unknown => {
@@ -291,37 +296,10 @@ function safeConfigPreview(text: string): string {
   return formatted.length > 2400 ? `${formatted.slice(0, 2400)}\n…（配置已截断）` : formatted
 }
 
-/** 保存在节点 config 中的测试输入键名（执行器不会读取此键）。 */
-const TEST_INPUTS_KEY = '_testInputs'
-
-type TestDraft = { type: PortType; value: string }
-
-const TEST_INPUT_TYPES: readonly PortType[] = [
-  'text', 'markdown', 'json', 'camera', 'image', 'video', 'audio', 'file'
-]
-
-/** 恢复保存的类型和值；文本正文即使为空也优先于历史测试草稿。 */
+// Preserve the existing real source text behavior for ordinary text nodes.
 function loadTestInputsFromConfig(shape: NodeCardShape): Partial<Record<string, TestDraft>> {
-  const result: Partial<Record<string, TestDraft>> = Object.create(null)
-  if (shape.props.nodeType === 'text') {
-    result['in-text'] = { type: 'text', value: shape.props.text }
-  }
-  try {
-    const saved = JSON.parse(shape.props.config || '{}')?.[TEST_INPUTS_KEY]
-    if (saved && typeof saved === 'object' && !Array.isArray(saved)) {
-      for (const [portId, entry] of Object.entries(saved)) {
-        if (result[portId] || !entry || typeof entry !== 'object') continue
-        const { value, type } = entry as Partial<TestDraft>
-        if (typeof value !== 'string') continue
-        result[portId] = {
-          value,
-          type: type && TEST_INPUT_TYPES.includes(type) ? type : 'text'
-        }
-      }
-    }
-  } catch {
-    // 旧项目配置损坏时仍可查看节点，保存时不覆盖原配置。
-  }
+  const result = readSavedTestInputs(shape.props.config)
+  if (shape.props.nodeType === 'text') result['in-text'] = { type: 'text', value: shape.props.text }
   return result
 }
 
@@ -354,7 +332,7 @@ function PanelSaveStateHint(): React.JSX.Element {
   const phase = useSaveCoordinator((state) => state.phase)
   const state = pending > 0 ? 'draft' : phase
   return (
-    <span className="contract-save-state" data-state={state} role="status" aria-live="polite">
+    <span className="contract-save-state" title="画布和正式配置的保存状态" data-state={state} role="status" aria-live="polite">
       <span className="contract-save-state-dot" aria-hidden="true" />
       {SAVE_STATE_LABELS[state] ?? '已保存'}
     </span>
@@ -375,6 +353,7 @@ function TestHarness({
   ports,
   onRun,
   onTextInputCommit,
+  onDraftChange,
   initialTextInputs = {}
 }: {
   projectId: string
@@ -383,6 +362,7 @@ function TestHarness({
     inputs: NodeTestInputs
   ) => Promise<{ status: string; reason?: string; outputs: Record<string, unknown> }>
   onTextInputCommit?: (port: PortDecl, type: PortType, value: string) => void
+  onDraftChange?: (portId: string, draft: TestDraft) => void
   initialTextInputs?: Partial<Record<string, TestDraft>>
 }): React.JSX.Element {
   const assets = useProjectMedia(projectId)
@@ -396,8 +376,7 @@ function TestHarness({
     outputs: Record<string, unknown>
   } | null>(null)
 
-  // 测试输入实时保存：输入防抖回写节点（文本节点写 props.text，其余写 config._testInputs），
-  // blur 立即回写；切 tab、关面板不触发 blur，这里用卸载兜底，草稿不再丢失。
+  // 普通节点保留原有正文 / 配置行为。Agent Flow 测试只保留在渲染器内存，不触发项目保存。
   const commitRef = useRef(onTextInputCommit)
   const pendingCommitsRef = useRef(
     new Map<string, { port: PortDecl; type: PortType; value: string }>()
@@ -421,6 +400,7 @@ function TestHarness({
   })
   useEffect(() => () => flushRef.current(), [])
   const scheduleTextInputCommit = (port: PortDecl, type: PortType, value: string): void => {
+    if (!onTextInputCommit) return
     pendingCommitsRef.current.set(port.id, { port, type, value })
     if (commitTimerRef.current !== null) window.clearTimeout(commitTimerRef.current)
     commitTimerRef.current = window.setTimeout(flushPendingCommits, 600)
@@ -442,6 +422,7 @@ function TestHarness({
     setResult(null)
     const next = { ...readDraft(port), ...patch }
     setDrafts((current) => ({ ...current, [port.id]: next }))
+    onDraftChange?.(port.id, next)
   }
   const usableAssets = (type: PortType): MediaAsset[] =>
     assets.filter((asset) => type === 'any' || type === 'file' || asset.kind === type)
@@ -490,6 +471,7 @@ function TestHarness({
   return (
     <section className="contract-section contract-test-harness">
       <h4>未连线测试</h4>
+      {onDraftChange && <p className="contract-settings-hint" role="note">测试输入只保留在本次画布会话，不写入节点配置。</p>}
       {ports.length === 0 ? (
         <p className="contract-empty">无测试输入</p>
       ) : (
@@ -520,7 +502,7 @@ function TestHarness({
                 >
                   {TEST_INPUT_TYPES.map((item) => (
                     <option key={item} value={item}>
-                      {item}
+                      {PORT_TYPE_LABELS[item] ?? item}
                     </option>
                   ))}
                 </AppSelect>
@@ -547,7 +529,7 @@ function TestHarness({
                   value={draft.value}
                   onChange={(event) => updateDraft(port, { value: event.target.value })}
                 >
-                  <option value="">选择已导入的 {type} 资产</option>
+                  <option value="">选择已导入的{PORT_TYPE_LABELS[type] ?? type}资产</option>
                   {usableAssets(type).map((asset) => (
                     <option key={asset.id} value={asset.id}>
                       {asset.name || asset.id} · {asset.mime}
@@ -654,6 +636,12 @@ export function NodeContractPanel({
     [editor, shapeId]
   )
 
+  const controlledPiRunNotice = useValue(
+    'inspector controlled Pi runtime',
+    () => shape ? graphControlledPiRunNotice(editor, shape.id, shape.props.nodeType) : undefined,
+    [editor, shape?.id, shape?.props.nodeType]
+  )
+
   // 只在打开面板/切换节点或窗口缩放时避让一次。不订阅相机和节点坐标，
   // 避免在用户手动平移、拖动或编辑节点后持续把视口拉回去。
   const visibleId = shape?.id
@@ -729,11 +717,24 @@ export function NodeContractPanel({
     ? [runRecord, ...runHistory.filter((record) => record.runId !== runRecord.runId)]
     : runHistory
   const executionMode = spec.executionMode ?? 'auto'
+  const isolatedFlowTest = isFlowTestNode(shape.props.nodeType)
   for (const [portId, value] of Object.entries(ownOutputs)) {
     const preview = valuePreview(value)
     if (preview) outputPreviews.set(portId, preview)
   }
   const run = async (kind: 'node' | 'subgraph'): Promise<void> => {
+    const blocked = graphControlledPiRunNotice(editor, shape.id, shape.props.nodeType)
+    if (blocked) {
+      toast(blocked)
+      return
+    }
+    const incompatible = shape.props.nodeType === 'agent'
+      ? declaredFlowPiStartIssue(editor, shape.id)
+      : undefined
+    if (incompatible) {
+      toast(`${incompatible.nodeTitle}：${incompatible.message}`)
+      return
+    }
     setRunningAction(kind)
     try {
       if (kind === 'node')
@@ -921,7 +922,9 @@ export function NodeContractPanel({
                 <span className="contract-overview-stat">
                   <small>执行方式</small>
                   <strong>
-                    {executionMode === 'manual-publish'
+                    {shape.props.nodeType === 'human-task'
+                      ? '人工填写并提交'
+                      : executionMode === 'manual-publish'
                       ? '手动发布'
                       : executionMode === 'display-only'
                         ? '仅展示'
@@ -961,8 +964,13 @@ export function NodeContractPanel({
                 projectId={projectId}
                 ports={ports.in}
                 onRun={testNode}
-                onTextInputCommit={syncTextInputOnBlur}
-                initialTextInputs={loadTestInputsFromConfig(shape)}
+                onTextInputCommit={isolatedFlowTest ? undefined : syncTextInputOnBlur}
+                onDraftChange={isolatedFlowTest
+                  ? (portId, draft) => writeFlowTestDraft(editor, projectId, shape, portId, draft)
+                  : undefined}
+                initialTextInputs={isolatedFlowTest
+                  ? readFlowTestDrafts(editor, projectId, shape)
+                  : loadTestInputsFromConfig(shape)}
               />
               <PortRows
                 title="输出"
@@ -996,9 +1004,12 @@ export function NodeContractPanel({
             <div role="tabpanel" id="contract-tabpanel-run">
               <section className="contract-section">
                 <h4>运行操作</h4>
+                {controlledPiRunNotice && (
+                  <p role="status" className="contract-settings-hint">{controlledPiRunNotice}</p>
+                )}
                 <div className="contract-run-actions">
                   <button
-                    disabled={runningAction !== null || processingElsewhere}
+                    disabled={runningAction !== null || processingElsewhere || Boolean(controlledPiRunNotice)}
                     onClick={() => void run('node')}
                   >
                     {runningAction === 'node' || (runningAction === null && processingElsewhere)
@@ -1008,7 +1019,7 @@ export function NodeContractPanel({
                         : '运行此节点'}
                   </button>
                   <button
-                    disabled={runningAction !== null || processingElsewhere}
+                    disabled={runningAction !== null || processingElsewhere || Boolean(controlledPiRunNotice)}
                     onClick={() => void run('subgraph')}
                   >
                     {runningAction === 'subgraph' ? '运行中…' : '运行至此节点'}

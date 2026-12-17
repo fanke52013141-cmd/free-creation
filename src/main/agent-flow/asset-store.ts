@@ -395,8 +395,30 @@ export class FlowAssetStore {
     submissionId: string
     data: unknown
   }): FlowAssetVersion {
+    return this.submitHostJsonResult(input, 'search')
+  }
+
+  /** Only the configured private MCP host may call this inside its receipt transaction. */
+  submitControlledMcpResult(input: {
+    projectId: string
+    carrierNodeId: string
+    businessActionId: string
+    data: unknown
+  }): FlowAssetVersion {
+    return this.submitHostJsonResult({
+      projectId: input.projectId, agentNodeId: input.carrierNodeId,
+      submissionId: 'flow-mcp:' + input.businessActionId, data: input.data
+    }, 'flow-mcp')
+  }
+
+  private submitHostJsonResult(input: {
+    projectId: string; agentNodeId: string; submissionId: string; data: unknown
+  }, source: 'search' | 'flow-mcp'): FlowAssetVersion {
+    if (source === 'flow-mcp' && !this.db.inTransaction) fail('ASSET_MCP_RECEIPT_REQUIRED')
     const portId = 'out-json'
-    const signature = hash(JSON.stringify([input.agentNodeId, portId, input.submissionId]))
+    const signature = hash(JSON.stringify(source === 'search'
+      ? [input.agentNodeId, portId, input.submissionId]
+      : [source, input.agentNodeId, portId, input.submissionId]))
     let phase = 'project-read'
     try {
       return this.db.transaction(() => {

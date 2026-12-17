@@ -156,6 +156,8 @@ export function installBrowserMock(): void {
         ? { ok: true, data: { skills: [], servers: [], binding: { skills: [], tools: [] } } }
         : notImplementedInDemo('能力管理（请在桌面应用中使用）'),
     listSkills: async () => ({ ok: true, data: [] }),
+    listSkillCatalog: async () => ({ ok: true, data: { skills: [], errors: [], total: 0 } }),
+    manageFlowPiSkillGrant: async () => ({ ok: true, data: { state: 'not-declared' } }),
     installSkill: async () => notImplementedInDemo('技能库安装（请在桌面应用中使用）'),
     // 浏览器演示模式没有窗口 chrome：全屏 API 返回未变化状态。
     windowChrome: {
@@ -173,7 +175,9 @@ export function installBrowserMock(): void {
     runFlowAgent: async () => notImplementedInDemo('画布 Agent 执行'),
     inspectFlowAgent: async () => ({ ok: true, data: null }),
     flowRunOverview: async ({ projectId }) => ({ ok: true, data: { projectId, overview: null } }),
-    pauseFlowAgent: async () => ({ ok: true, data: null }),
+    controlFlowDispatch: async () => ({
+      ok: false, error: { code: 'PREVIEW_ONLY', message: '浏览器测试页没有连接协调宿主。' }
+    }),
     onFlowAgentPublication: () => () => undefined,
     onFlowAgentStateProjection: () => () => undefined,
     flowAgentCollaboration: async () => ({ ok: true, data: null }),

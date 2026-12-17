@@ -37,6 +37,7 @@ import { beginConnectionDrag } from './connection-drag'
 import { batchConnectionFromSelection } from './batch-connection'
 import { dynamicPortIdsForShape, portPairCompatible } from './graph'
 import { processPolicy } from './ai-process-readiness'
+import { declaredFlowPiStartIssue, graphControlledPiRunNotice } from './flow-pi-readiness'
 import { processorConfigurationIssue } from './processor-readiness'
 import { markUndoPoint } from './history'
 import type { NodeCardShape } from './NodeCardShape'
@@ -778,6 +779,11 @@ export function NodeCardView({ shape }: { shape: NodeCardShape }): React.JSX.Ele
 
   // 运行按钮常驻在标题行右侧（用户 2026-09-18 拍板：不能用时置灰，而不是消失）。
   // 置灰原因复用契约派生的 readiness，不引入第二套“能不能跑”的判断。
+  const controlledPiRunNotice = useValue(
+    'graph controlled Pi runtime',
+    () => graphControlledPiRunNotice(editor, shape.id, shape.props.nodeType),
+    [editor, shape.id, shape.props.nodeType]
+  )
   const runBusy = activeExecution
   // 缺输入/缺正文（not-connected/config-missing）改为可点→弹窗补输入；
   // 缺模型/等待上游结果仍置灰（弹窗补不了）。
@@ -788,9 +794,8 @@ export function NodeCardView({ shape }: { shape: NodeCardShape }): React.JSX.Ele
     ? '项目未就绪'
     : runBusy
       ? '节点正在运行'
-      : readiness.kind === 'blocked' && !runInputGap
-        ? readinessWithFreshness.label
-        : null
+      : controlledPiRunNotice ??
+        (readiness.kind === 'blocked' && !runInputGap ? readinessWithFreshness.label : null)
   const runTooltip =
     runBlockedReason ??
     (runInputGap ? `${readinessWithFreshness.label}（点击补充输入并运行）` : '运行节点')
@@ -1390,11 +1395,19 @@ export function NodeCardView({ shape }: { shape: NodeCardShape }): React.JSX.Ele
                     <button
                       className="node-run-btn"
                       aria-label="运行节点"
+                      title={controlledPiRunNotice}
                       disabled={Boolean(runBlockedReason)}
                       onPointerDown={(event) => stopEventPropagation(event)}
                       onClick={(event) => {
                         stopEventPropagation(event)
                         if (project && !runBlockedReason) {
+                          const incompatible = shape.props.nodeType === 'agent'
+                            ? declaredFlowPiStartIssue(editor, shape.id)
+                            : undefined
+                          if (incompatible) {
+                            toast(`${incompatible.nodeTitle}：${incompatible.message}`)
+                            return
+                          }
                           void runNodeManually(
                             editor,
                             project.id,

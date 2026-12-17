@@ -3,7 +3,7 @@ import { mkdtempSync, writeFileSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import Database from 'better-sqlite3'
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vitest'
 import { migrateDatabase } from '../src/main/store/db-migrations'
 import { PiCapabilityService } from '../src/main/pi-capabilities/service'
 import { setGatewayEventSink } from '../src/main/diagnostics/gateway-events'
@@ -40,6 +40,7 @@ function toolsBinding(c: PiCapabilityCatalog): PiCapabilityBinding {
   return { skills: [], tools: [{ serverId, name, contentHash }] }
 }
 let db: Database.Database
+let emptyCatalog: Buffer
 let host: PiCapabilityService
 let directory: string
 let active = true
@@ -143,6 +144,15 @@ async function prepareServer(local = false): Promise<PiCapabilityBinding> {
   await dispatch({ action: 'grant', binding })
   return binding
 }
+beforeAll(() => {
+  const seed = new Database(':memory:')
+  try {
+    migrateDatabase(seed)
+    emptyCatalog = seed.serialize()
+  } finally {
+    seed.close()
+  }
+})
 beforeEach(() => {
   active = true
   Object.assign(state, {
@@ -155,8 +165,11 @@ beforeEach(() => {
   })
   directory = mkdtempSync(join(tmpdir(), 'pi-tests-'))
   script = join(directory, 'approved.mjs')
-  db = new Database(join(directory, 'catalog.db'))
-  migrateDatabase(db)
+  // Keep a separate real file per test, including the close/reopen path.
+  // Reuse only the empty migrated schema, not live data or the connection.
+  const catalogPath = join(directory, 'catalog.db')
+  writeFileSync(catalogPath, emptyCatalog, { flag: 'wx' })
+  db = new Database(catalogPath)
   host = new PiCapabilityService(db, options)
   consent.mockReset().mockResolvedValue(true)
   events.length = 0

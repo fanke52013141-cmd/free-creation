@@ -456,9 +456,39 @@ function fixture(
     (view.task as FlowAgentView & { humanGate?: Gate }).humanGate
   const downstreamCommands = () => coupled.filter((entry) => entry.nodeId === processed)
   const durableCounts = () =>
-    ['flow_agent_collaboration', 'flow_asset_versions', 'flow_commands'].map(
-      (table) => (db.prepare('SELECT COUNT(*) AS n FROM ' + table).get() as { n: number }).n
-    )
+    [
+      'flow_agent_collaboration',
+      'flow_asset_versions',
+      'flow_commands',
+      'flow_agent_responses',
+      'flow_coordination_events'
+    ].map((table) => (db.prepare('SELECT COUNT(*) AS n FROM ' + table).get() as { n: number }).n)
+  const savedEdit = (
+    nodeId: string,
+    change: { text?: string; config?: Record<string, unknown> }
+  ): (() => void) => {
+    const card = byId[nodeId]
+    const node = file.nodes.find((item) => item.id === nodeId)!
+    const oldText = card.props.text
+    const oldConfig = card.props.config
+    const { content, params } = node
+    if (change.text !== undefined) {
+      card.props.text = change.text
+      node.content = { kind: 'text', text: change.text }
+    }
+    if (change.config) {
+      card.props.config = JSON.stringify({ ...JSON.parse(oldConfig), ...change.config })
+      node.params = { ...params, config: card.props.config }
+    }
+    file.meta.graphVersion++
+    return () => {
+      card.props.text = oldText
+      card.props.config = oldConfig
+      node.content = content
+      node.params = params
+      file.meta.graphVersion++
+    }
+  }
   return {
     assets,
     byId,
@@ -471,6 +501,7 @@ function fixture(
     readGate,
     downstreamCommands,
     durableCounts,
+    savedEdit,
     attempts: () => finishBeforeHuman
   }
 }
@@ -602,6 +633,94 @@ describe('Agent Flow P0 mandatory human adoption, independent production-host ac
     await expect(f.send(view, 'qa-new-event-old-gate', edit)).rejects.toBeDefined()
     expect(f.durableCounts()).toEqual(replayCounts)
     expect(f.downstreamCommands()).toHaveLength(1)
+  })
+
+  it('does not adopt a draft or advance its old wait after changing saved workbench settings', async () => {
+    const f = fixture('graph', { voluntaryWait: true })
+    const started = await f.start()
+    const view = f.current()
+    expect(view.task.state).toBe('waiting')
+    const gate = f.readGate(view)!
+    const v1 = gate.proposalRefs[0] ?? gate.candidates.at(-1)!
+    const selection = {
+      gateId: gate.gateId,
+      decision: 'edit',
+      editedOutput: edited,
+      selectedOutputs: [v1]
+    }
+    const before = f.durableCounts()
+    const changes = [
+      { nodeId: expert, change: { text: 'New stage objective' } },
+      { nodeId: expert, change: { config: { modelDefinitionId: 'replacement-model' } } },
+      {
+        nodeId: expert,
+        change: { config: { skills: [{ id: 'material-analysis', version: '1' }] } }
+      },
+      { nodeId: expert, change: { config: { role: 'coordinator' } } },
+      { nodeId: expert, change: { config: { allowedNodeIds: [] } } },
+      { nodeId: output, change: { config: { operation: 'template', template: 'New: {{value}}' } } }
+    ]
+    for (const [index, { nodeId, change }] of changes.entries()) {
+      const restore = f.savedEdit(nodeId, change)
+      try {
+        await expect(f.send(view, 'changed-stage-submit-' + index, selection))
+          .rejects.toMatchObject({ code: 'FLOW_REVISION_CONFLICT' })
+        await expect(f.advance(root, 'changed-stage-continue-' + index, started.task))
+          .rejects.toMatchObject({ code: 'FLOW_REVISION_CONFLICT' })
+        expect(f.durableCounts()).toEqual(before)
+        expect(f.downstreamCommands()).toHaveLength(0)
+        expect(f.assets.read('qa-project', v1.versionId).value).toEqual(draft)
+      } finally {
+        restore()
+      }
+    }
+    await f.send(view, 'adopt-unchanged-stage', selection)
+    const afterAdoption = f.durableCounts()
+    const [v2] = f.assets.list('qa-project', expert, 'out-text')
+    expect(f.assets.read('qa-project', v2.ref.versionId).value).toEqual(edited)
+    const restore = f.savedEdit(expert, { config: { modelDefinitionId: 'later-model' } })
+    try {
+      await expect(f.advance(root, 'cannot-spend-old-adoption', started.task))
+        .rejects.toMatchObject({ code: 'FLOW_REVISION_CONFLICT' })
+      expect(f.durableCounts()).toEqual(afterAdoption)
+      expect(f.downstreamCommands()).toHaveLength(0)
+    } finally {
+      restore()
+    }
+    await expect(f.advance(root, 'stale-wait', started.task, started.task.waitRevision + 1))
+      .rejects.toMatchObject({ code: 'RESUME_CONFLICT' })
+    expect(f.durableCounts()).toEqual(afterAdoption)
+    const ended = await f.advance(root, 'consume-current-adoption', started.task)
+    expect(ended.task.state).toBe('completed')
+    expect(f.downstreamCommands()).toHaveLength(1)
+    expect(f.downstreamCommands()[0].refs).toEqual([v2.ref])
+    const complete = f.durableCounts()
+    const replay = await f.advance(root, 'consume-current-adoption', started.task)
+    expect(replay.refs).toEqual(ended.refs)
+    expect(f.durableCounts()).toEqual(complete)
+    expect(f.assets.read('qa-project', v1.versionId).value).toEqual(draft)
+  })
+
+  it('fences a model decision after an in-flight settings change before any command starts', async () => {
+    let unblock!: () => void
+    const f = fixture('standalone', {
+      blockModel: new Promise<void>((done) => {
+        unblock = done
+      })
+    })
+    const pending = f.start()
+    await f.entered
+    const before = f.durableCounts()
+    const restore = f.savedEdit(expert, { config: { modelDefinitionId: 'different-model' } })
+    try {
+      unblock()
+      const result = await pending
+      expect(result.task).toMatchObject({ state: 'blocked', code: 'FLOW_REVISION_CONFLICT' })
+      expect(f.durableCounts()).toEqual(before)
+      expect(f.downstreamCommands()).toHaveLength(0)
+    } finally {
+      restore()
+    }
   })
 
   it('blocks an actual pre-submission before the first model readiness edge and leaves no durable trace', async () => {

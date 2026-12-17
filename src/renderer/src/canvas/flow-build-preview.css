@@ -50,8 +50,6 @@
   position: absolute;
   box-sizing: border-box;
   display: flex;
-  width: 340px;
-  height: 260px;
   flex-direction: column;
   gap: 8px;
   overflow: hidden;
@@ -126,4 +124,11 @@
 
 .flow-build-preview-diff-badge.is-delete {
   background: #f87171;
+}
+
+.flow-build-preview-edge.is-delete {
+  stroke: var(--red);
+  stroke-width: 4px;
+  stroke-dasharray: 8 4;
+  opacity: 0.96;
 }

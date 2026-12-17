@@ -1,6 +1,10 @@
-import { useEffect, useId, useState, useSyncExternalStore, type RefObject } from 'react'
+import { useEffect, useId, useMemo, useState, useSyncExternalStore, type RefObject } from 'react'
 import type { Editor, TLShapeId } from 'tldraw'
 import { getNodeType } from '../nodes/registry'
+import { NODE_UI } from './node-ui-tokens'
+import { createDataEdgePathSignal } from './data-edge-projection'
+import { buildDataEdgePath } from './edge-geometry'
+import { compiledPreviewPortAnchors } from './flow-preview-data-geometry'
 import {
   getFlowBuildPreviewRevision,
   getFlowBuildPreviews,
@@ -133,17 +137,33 @@ function FlowBuildPreviewContent({
     }
   }, [editor])
 
+  const showDeletedEdges = previews.some((preview) => preview.deletionImpact?.edges.length)
+  const edgeSignal = useMemo(
+    () => showDeletedEdges ? createDataEdgePathSignal(editor, null, true) : undefined,
+    [editor, showDeletedEdges]
+  )
+  // Resolve declarations once per preview revision, never on a camera tick or live graph scan.
+  const dataAnchors = useMemo(
+    () => new Map(previews.map((preview) => [preview, compiledPreviewPortAnchors(preview)])),
+    [previews]
+  )
   if (!host) return null
   const hostBounds = host.getBoundingClientRect(),
     zoom = editor.getCamera().z
+  const deletedEdgePaths = new Map(edgeSignal?.get().edges.map((edge) => [String(edge.id), edge.path]) ?? [])
+  const origin = editor.pageToScreen({ x: 0, y: 0 })
+  const toPreview = (point: { x: number; y: number }): { x: number; y: number } => ({
+    x: origin.x - hostBounds.left + point.x * zoom,
+    y: origin.y - hostBounds.top + point.y * zoom
+  })
   const rectForPlanned = (node: FlowBuildPreviewLike['nodes'][number]): Rect => {
     const topLeft = editor.pageToScreen({ x: node.x, y: node.y })
+    const size = getNodeType(node.type)?.defaultSize ?? { w: NODE_UI.width, h: NODE_UI.height.default }
     return {
       x: topLeft.x - hostBounds.left,
       y: topLeft.y - hostBounds.top,
-      w: 340 * zoom,
-      // 与提交后真实节点尺寸一致（NODE_UI.height.default=300；旧 260 为遗留偏差）。
-      h: 300 * zoom
+      w: (node.w ?? size.w) * zoom,
+      h: (node.h ?? size.h) * zoom
     }
   }
   const rectForExisting = (nodeId: string): Rect | null => {
@@ -163,7 +183,15 @@ function FlowBuildPreviewContent({
       {previews.map((preview) => {
         const previewMarkerId = `${markerId}-${preview.buildId.replace(/[^a-zA-Z0-9_-]/g, '')}`
         const rects = new Map(preview.nodes.map((node) => [node.id, rectForPlanned(node)]))
+        const prepared = dataAnchors.get(preview)
         const relations = previewRelations(preview).flatMap((relation) => {
+          const anchors = prepared?.get(relation.id)
+          if (anchors) return [{
+            ...relation,
+            path: buildDataEdgePath(toPreview(anchors.start), toPreview(anchors.end), {
+              backward: anchors.backward
+            })
+          }]
           const from = rects.get(relation.from) ?? rectForExisting(relation.from)
           const to = rects.get(relation.to) ?? rectForExisting(relation.to)
           return from && to ? [{ ...relation, path: edgePath(from, to) }] : []
@@ -196,6 +224,7 @@ function FlowBuildPreviewContent({
             }
             data-preview-updated-nodes={updatedRects.length}
             data-preview-deleted-nodes={deletedRects.length}
+            data-preview-deleted-edges={preview.deletionImpact?.edges.length ?? 0}
           >
             <svg className="flow-build-preview-edges" aria-hidden="true">
               <defs>
@@ -211,6 +240,13 @@ function FlowBuildPreviewContent({
                   <path d="M 0 0 L 8 4 L 0 8 Z" fill="#42b9f5" />
                 </marker>
               </defs>
+              <g transform={`translate(${origin.x - hostBounds.left}, ${origin.y - hostBounds.top}) scale(${zoom})`}>
+                {preview.deletionImpact?.edges.map((edge) => {
+                  const path = deletedEdgePaths.get(edge.id)
+                  return path ? <path key={edge.id} d={path} vectorEffect="non-scaling-stroke"
+                    data-preview-delete-edge={edge.id} className="flow-build-preview-edge is-delete" /> : null
+                })}
+              </g>
               {relations.map((relation) => (
                 <path
                   key={relation.id}
@@ -233,6 +269,8 @@ function FlowBuildPreviewContent({
                   style={{
                     left: screen.x,
                     top: screen.y,
+                    width: screen.w / zoom,
+                    height: screen.h / zoom,
                     transform: `scale(${zoom})`
                   }}
                 >

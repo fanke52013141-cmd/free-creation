@@ -3,6 +3,7 @@ import Database from 'better-sqlite3'
 import { app } from 'electron'
 import { join } from 'path'
 import { mkdirSync } from 'fs'
+import { COMMERCIAL_OFFLINE_EDITION, COMMERCIAL_OFFLINE_USER_DATA_DIR } from '../../shared/edition'
 import { migrateDatabase } from './db-migrations'
 
 let db: Database.Database | null = null
@@ -17,6 +18,16 @@ function ensureDir(dir: string): void {
 }
 
 export function getDataDir(): string {
+  // 项目与许可证均按付费渠道隔离。绝不因旧开发环境变量选择另一发行版的库。
+  if (COMMERCIAL_OFFLINE_EDITION) {
+    const appData = app && typeof app.getPath === 'function'
+      ? app.getPath('appData')
+      : process.env.APPDATA
+    if (!appData) throw new Error('LICENSE_COMMERCIAL_STORAGE_UNAVAILABLE')
+    const commercialDir = join(appData, COMMERCIAL_OFFLINE_USER_DATA_DIR, 'data')
+    ensureDir(commercialDir)
+    return commercialDir
+  }
   // CLI/MCP 进程没有 Electron app；显式环境变量优先，保证它们与桌面端可以访问
   // 同一数据根目录，同时避免在 Node 下调用 app.getPath() 崩溃。
   const configured = process.env.CANVAS_DATA_DIR

@@ -55,6 +55,7 @@ import { toast } from '../stores/toast'
 import { useConfirmStore } from '../stores/confirm'
 import { deriveRunPlan, formatRunPlan, paidReruns, type RunPlanEntry } from './run-plan'
 import { compileIterationGraph, type IterationGraphPlan } from './topology'
+import { prepareIsolatedCompositeStep } from './isolated-composite-topology'
 import { iterationBodyFingerprint } from './iteration-fingerprint'
 import { ownsLane, prepareIterationProjection, type IterationProjection } from '../canvas/iteration-projection'
 import { useEngineStore } from './store'
@@ -102,6 +103,7 @@ import {
 import { AgentOutputSetSchema, agentOutputSetMatchesAssets } from '@shared/agent-flow/agent-outputs'
 import { canonicalFlowJson } from '@shared/agent-flow/semantic-revision'
 import {
+  collectWorkflowInputGaps,
   missingWorkflowPorts,
   workflowInputValue,
   type WorkflowInputOptions
@@ -2419,8 +2421,11 @@ export function isFreeLocalExecutionNode(nodeType: string): boolean {
  * 以当前卡片的已持久化内容预填输出缓存，供单节点执行读取其真实上游输入。
  * 这不会运行上游节点，也不会猜测节点类型；只使用统一输出投影与端口契约校验。
  */
-function seedPersistedOutputs(ctx: WorkflowContext): void {
-  for (const node of ctx.graph.nodes) {
+function seedPersistedOutputs(
+  ctx: WorkflowContext,
+  sources: readonly CanvasNode[] = ctx.graph.nodes
+): void {
+  for (const node of sources) {
     const shape = ctx.editor.getShape<NodeCardShape>(node.id as TLShapeId)
     if (!shape) continue
     // The projection owns document/run/pinned visibility. A second status gate
@@ -2479,13 +2484,16 @@ export async function runNodeManually(
   if (hasNodeTask(projectId, nodeId) || nodeTests.has(nodeTestKey(projectId, nodeId)))
     return { status: 'skipped', reason: '当前节点已在运行或排队' }
 
-  const fullGraph = deriveGraph(editor)
-  const node = fullGraph.nodes.find((item) => item.id === nodeId)
+  const prepared = !command && !publication
+    ? prepareIsolatedCompositeStep(editor, projectId, compositeRunContext?.compositeRunId, nodeId)
+    : undefined
+  const fullGraph = prepared?.graph ?? deriveGraph(editor)
+  const node = prepared?.target ?? fullGraph.nodes.find((item) => item.id === nodeId)
   if (!node) return { status: 'skipped', reason: '节点不存在或尚未保存到画布' }
   if (!command && !publication && !compositeRunContext && agentFlowControlledNodeIds(fullGraph).has(nodeId))
     return { status: 'skipped', reason: '该节点由主 Agent 协调，请运行对应流程' }
   const graph = node.type === 'iterate' ? workflowScope(fullGraph, [nodeId]).graph : fullGraph
-  const initialProps = snapshotNodeProps(editor, graph.nodes)
+  const initialProps = snapshotNodeProps(editor, prepared ? [node] : graph.nodes)
   const lifetimes = new Map(Array.from(initialProps.keys(), (id) => [id, nodeLifetime(editor, id)]))
   if (agentNeedsDecisionModel(editor, node)) {
     const reason = '请在节点设置中选择决策模型。'
@@ -2544,6 +2552,7 @@ export async function runNodeManually(
     providers,
     token,
     graph,
+    ...(prepared ? { plan: prepared.plan } : {}),
     initialProps,
     lifetimes,
     onRemoteSubmission: compositeRunContext?.onRemoteSubmission,
@@ -2576,7 +2585,8 @@ export async function runNodeManually(
   try {
     if (parentSignal?.cancelled) cancelRunControl(token)
     // Scoped commands consume only their frozen projection, never the live canvas outputs.
-    if (!command?.grant.command.effectiveInputPlanHash) seedPersistedOutputs(ctx)
+    if (!command?.grant.command.effectiveInputPlanHash)
+      seedPersistedOutputs(ctx, prepared?.directSources)
     result = await executeNodeOnce(ctx, node, runSubflow)
   } finally {
     unsubscribe?.()
@@ -2668,29 +2678,6 @@ export function workflowPaidReruns(
   ), selected)
 }
 
-function workflowPortGaps(
-  editor: Editor,
-  graph: WorkflowContext['graph'],
-  order: readonly CanvasNode[],
-  supplied: NonNullable<WorkflowInputOptions['inputs']>,
-  initialProps?: WorkflowContext['initialProps']
-): Array<{ nodeId: string; title: string; port: PortDecl }> {
-  return order.flatMap((node) => {
-    const props = initialProps?.get(node.id) ?? editor.getShape<NodeCardShape>(node.id as TLShapeId)?.props
-    if (!props) return []
-    const ports = missingWorkflowPorts(node, props.text, graph.edges, new Map(), supplied)
-    if (node.type === 'image' && (!props.mediaId || !props.mediaPath)) {
-      const source = portsOf(node).out.find((port) => port.id === 'out-image')
-      if (source) ports.push(source)
-    }
-    return ports
-      .filter(
-        (port) => !supplied.some((item) => item.nodeId === node.id && item.portId === port.id)
-      )
-      .map((port) => ({ nodeId: node.id, title: node.title || node.type, port }))
-  })
-}
-
 export function previewWorkflowInputs(
   editor: Editor,
   nodeIds: readonly string[]
@@ -2710,7 +2697,12 @@ export function previewWorkflowInputs(
   const executable = order.filter((node) => !bodies.has(node.id))
   return {
     nodeCount: executable.length,
-    missing: workflowPortGaps(editor, graph, executable, []).map(({ nodeId, title, port }) => ({
+    missing: collectWorkflowInputGaps(
+      executable,
+      compiled.preflightIncoming,
+      [],
+      (id) => editor.getShape<NodeCardShape>(id as TLShapeId)?.props
+    ).map(({ nodeId, title, port }) => ({
       nodeId,
       title,
       portId: port.id,
@@ -2728,7 +2720,12 @@ async function prepareWorkflowInputs(
   if (!options?.requestInput && !options?.requestInputs) return true
   let supplied = [...(options.inputs ?? [])]
   let skipped: Array<{ nodeId: string; portId: string }> = [...(options.skippedPorts ?? [])]
-  const gaps = workflowPortGaps(ctx.editor, ctx.graph, order, supplied, ctx.initialProps)
+  const gaps = collectWorkflowInputGaps(
+    order,
+    executionPlan(ctx).preflightIncoming,
+    supplied,
+    (id) => ctx.initialProps?.get(id) ?? ctx.editor.getShape<NodeCardShape>(id as TLShapeId)?.props
+  )
   if (gaps.length > 0) {
     if (options.requestInputs) {
       // 汇总表单：一次性列出所有缺口，用户填完返回输入集合。

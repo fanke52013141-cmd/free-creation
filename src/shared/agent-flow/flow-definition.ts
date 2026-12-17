@@ -148,6 +148,8 @@ const GRAPH_NODE_FIELDS: Array<keyof FlowNode> = [
   'scopedInputs',
   'toolOf',
   'professional',
+  'piSkillMethod',
+  'flowMcpTool',
   'decisions',
   'capability',
   'capabilityRef',

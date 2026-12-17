@@ -6,6 +6,7 @@ import {
 } from '../../shared/agent-flow/professional-contract'
 import { AgentRuntimeError } from '../../shared/agent-flow/runtime-contracts'
 import { canonicalFlowJson } from '../../shared/agent-flow/semantic-revision'
+import { sameSkillCatalogPin } from '../../shared/skill-catalog'
 import type { FlowSkillStore } from './skill-store'
 import type { FlowGraph } from '../../shared/agent-flow/flow-graph'
 
@@ -48,12 +49,20 @@ export function resolveProfessionalMethod(
     : []
   if (
     fixed.length !== requiredSkills.length ||
-    requiredSkills.some(
-      ({ id, version, contentHash }, index) =>
-        fixed[index].id !== id ||
-        fixed[index].version !== version ||
-        fixed[index].contentHash !== contentHash
-    )
+    requiredSkills.some(({ id, version, contentHash }, index) => {
+      // Flow packages and the Pi catalog can have the same human-readable ID.
+      // The Flow store already verified content, availability and required tools.
+      const skill = fixed[index]
+      return !sameSkillCatalogPin(
+        { source: 'flow', id, version, contentHash },
+        {
+          source: 'flow',
+          id: skill.id,
+          version: skill.version,
+          contentHash: skill.contentHash
+        }
+      )
+    })
   )
     throw new AgentRuntimeError('PROFESSIONAL_SKILL_MISMATCH', 'professional-skill')
   if (fixed.some((skill) => !skill.instructions.trim()))
@@ -64,6 +73,13 @@ export function resolveProfessionalMethod(
   if (Buffer.byteLength(methodInstructions, 'utf8') > PROFESSIONAL_METHOD_MAX_BYTES)
     throw new AgentRuntimeError('PROFESSIONAL_METHOD_TOO_LARGE', 'professional-skill')
   return { ...(methodInstructions ? { methodInstructions } : {}), requiredSkills }
+}
+
+export function mergeProfessionalMethodInstructions(base?: string, pi?: string): string | undefined {
+  const combined = [base, pi].filter(Boolean).join('\n\n')
+  if (Buffer.byteLength(combined, 'utf8') > PROFESSIONAL_METHOD_MAX_BYTES)
+    throw new AgentRuntimeError('PROFESSIONAL_METHOD_TOO_LARGE', 'professional-skill')
+  return combined || undefined
 }
 
 /** Resolve each opted-in method against the exact installed package under the saved tool scope. */

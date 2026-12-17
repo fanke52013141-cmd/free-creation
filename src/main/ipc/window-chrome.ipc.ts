@@ -10,7 +10,8 @@
  * - enter/leave-full-screen 双向回推，F11 等系统路径也能同步 renderer；
  * - 窗口不存在或已销毁时幂等返回当前状态，不抛错。
  */
-import { ipcMain, type BrowserWindow } from 'electron'
+import { type BrowserWindow } from 'electron'
+import { ipcMain } from '../security/license/business-ipc'
 import { IPC } from '../../shared/contracts'
 
 export function registerWindowChromeIpc(getWindow: () => BrowserWindow | null): void {

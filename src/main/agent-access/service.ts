@@ -96,6 +96,7 @@ import { CANVAS_HISTORY_OPERATION_IDS, runCanvasHistoryOperation } from './canva
 import { PROVIDER_OPERATION_IDS, runProviderOperation } from './providers-ops'
 import { PROVIDER_NETWORK_OPERATION_IDS, runProviderNetworkOperation } from './provider-network-ops'
 import { runPiAccess } from './pi-capabilities-ops'
+import { runSkillCatalogAccess } from './skill-catalog-ops'
 import { WEB_SEARCH_OPERATION_IDS, runWebSearchOperation } from './web-search-ops'
 import { PROVIDER_ADMIN_OPERATION_IDS, runProviderAdminOperation } from './provider-admin-ops'
 import { KEY_PACKAGE_OPERATION_IDS, runKeyPackageOperation } from './key-package-ops'
@@ -839,6 +840,8 @@ export class LocalAccessService {
         // F9：供应商连通性测试与模型真实验证。默认不执行——必须显式 confirmNetwork=true
         // （validate 还需 confirmCost=true），否则拒绝且不发任何请求（用户已授权此边界）。
         result = await runProviderNetworkOperation(operationId, input)
+      } else if (operationId === 'skill.catalog') {
+        result = runSkillCatalogAccess(input, active)
       } else if (operationId === 'pi.capability.list' || operationId === 'pi.capability.configure') {
         result = await runPiAccess(operationId, input, active)
       } else if (WEB_SEARCH_OPERATION_IDS.has(operationId)) {

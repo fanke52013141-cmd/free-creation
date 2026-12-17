@@ -18,7 +18,9 @@ vi.mock('../src/renderer/src/nodes/registry', () => ({
   getNodeType: () => ({ icon: 'file', label: '样例' }),
   nodeIconColor: () => '#999',
   getNodePorts: (_spec: unknown, shape: { props: { nodeType: string } }) => {
-    const type = shape.props.nodeType === 'processor' ? 'any' : shape.props.nodeType
+    const kind = shape.props.nodeType
+    const type = kind === 'processor' ? 'any' : kind === 'state-machine' ? 'json' :
+      ['agent', 'ai-review', 'human-task'].includes(kind) ? 'text' : kind
     return {
       in: [{ id: type === 'any' ? 'in-value' : 'in-' + type, type, name: '测试字段' }],
       out: []
@@ -167,6 +169,24 @@ describe('节点详情：草稿、连接预览和键盘交互', () => {
     })
     send('text', 'select')
     expect(JSON.parse(props.config)).toEqual({ operation: 'pass' })
+  })
+
+  it.each(['agent', 'state-machine', 'ai-review', 'human-task'])('不把 %s 的未连线测试写回配置，切签保留', async (kind) => {
+    const config = '{"schemaVersion":1,"unrelated":"fixture"}'
+    const props = mount(kind, '正式目标', config)
+    const body = kind === 'state-machine' ? '{"event":"work"}' : '只供测试'
+    send(body)
+    act(() => get('.contract-test-harness textarea').dispatchEvent(new FocusEvent('focusout', { bubbles: true })))
+    click('#contract-tab-settings')
+    expect(props).toMatchObject({ config, text: '正式目标' })
+    click('#contract-tab-io')
+    expect(get<HTMLTextAreaElement>('.contract-test-harness textarea').value).toBe(body)
+    await act(async () => get('.contract-test-run').click())
+    const input = kind === 'state-machine'
+      ? { 'in-json': [{ kind: 'json', data: { event: 'work' } }] }
+      : { 'in-text': [{ kind: 'text', text: body }] }
+    expect(env.run.mock.calls[0]?.[4]).toEqual(input)
+    expect(props).toMatchObject({ config, text: '正式目标' })
   })
 
   it('迟到的测试成功不能覆盖更新后的输入', async () => {

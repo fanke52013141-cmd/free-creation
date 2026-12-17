@@ -1,4 +1,5 @@
-import { ipcMain, type BrowserWindow } from 'electron'
+import { type BrowserWindow } from 'electron'
+import { ipcMain } from '../security/license/business-ipc'
 import { z } from 'zod'
 import { ACCESS_TASK_REPORT, GUI_LOCAL_RUN_TASK_PREFIX } from '../../shared/agent-access/desktop'
 import { reportExternalRun } from './runs'

@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import {
   buildControlRelationGeometry,
+  createRelationObstacleIndex,
+  createRelationLabelOccupancy,
   type RelationRect
 } from '../src/renderer/src/canvas/agent-flow-relation-geometry'
 
@@ -218,8 +220,7 @@ describe('控制关系连线几何', () => {
     expect(rework.target.side).toBe('bottom')
     // 下弧：路径采样点整体不低于两端底边（向外法线向下）。
     const bottomY = source.y + source.h
-    for (const point of samplePath(rework.path))
-      expect(point.y).toBeGreaterThanOrEqual(bottomY - 1)
+    for (const point of samplePath(rework.path)) expect(point.y).toBeGreaterThanOrEqual(bottomY - 1)
     // 不传偏好时保持原选边（左右相对边）。
     expect(plain.source.side).toBe('left')
     expect(plain.target.side).toBe('right')
@@ -230,14 +231,151 @@ describe('控制关系连线几何', () => {
     const target = card(760, 100)
     // 底边路径正下方放一张障碍卡：底→底曲线会穿卡，罚分应压过偏好。
     const blocker = card(380, 420)
-    const geometry = buildControlRelationGeometry(source, target, [source, target, blocker], undefined, {
-      preferBottom: true
-    })
+    const geometry = buildControlRelationGeometry(
+      source,
+      target,
+      [source, target, blocker],
+      undefined,
+      {
+        preferBottom: true
+      }
+    )
     const hitsBlocker = samplePath(geometry.path).some(
       (point) =>
-        point.x > blocker.x && point.x < blocker.x + blocker.w &&
-        point.y > blocker.y && point.y < blocker.y + blocker.h
+        point.x > blocker.x &&
+        point.x < blocker.x + blocker.w &&
+        point.y > blocker.y &&
+        point.y < blocker.y + blocker.h
     )
     expect(hitsBlocker).toBe(false)
   })
+})
+
+describe('control relation conservative obstacle index', () => {
+  it('exactly matches exhaustive paths, anchors and labels across 320 deterministic layouts', () => {
+    let state = 0x12ab34cd
+    const random = (): number => {
+      state = (Math.imul(state, 1664525) + 1013904223) >>> 0
+      return state / 0x100000000
+    }
+    for (let index = 0; index < 320; index += 1) {
+      const zoom = [0.18, 0.5, 0.75, 1, 1.6, 2.5][index % 6]
+      const shift = index % 17 === 0 ? 1_000_000 : (random() - 0.5) * 2_000
+      const rect = (x: number, y: number, w = 340, h = 260): RelationRect => ({
+        x: (shift + x) * zoom,
+        y: y * zoom,
+        w: w * zoom,
+        h: h * zoom
+      })
+      const source = rect(0, 0)
+      const span = index % 7 === 0 ? 18_000 : 420
+      const target =
+        index % 8 === 0
+          ? rect(152, index % 16 === 0 ? 0 : 92)
+          : rect((index % 2 ? -1 : 1) * span, [0, span, -span, 20][index % 4])
+      const rects = [source, target]
+      for (let n = 0; n < 40; n++) {
+        const area = n % 2 === 0 ? 1_050 : span * 3
+        rects.push(
+          rect(
+            (random() - 0.5) * area,
+            (random() - 0.5) * area,
+            n % 15 === 0 ? 0 : 120 + random() * 520,
+            n % 11 === 0 ? 0 : 90 + random() * 460
+          )
+        )
+      }
+      // Repeated overlapping obstacles, huge rectangles, and identical IDs:
+      // the original algorithm excludes objects, not IDs or equal bounds.
+      if (index % 11 === 0) rects.push(rect(-5, -220, span + 240, 880), { ...source })
+      const label = index % 3 === 0 ? { width: 105, height: 28 } : undefined
+      const preferBottom = index % 2 === 1
+      const expected = buildControlRelationGeometry(source, target, rects, label, { preferBottom })
+      const optimized = buildControlRelationGeometry(source, target, rects, label, {
+        preferBottom,
+        obstacleIndex: createRelationObstacleIndex(rects)
+      })
+      expect(optimized, `layout ${index}`).toEqual(expected)
+    }
+  })
+
+  it('keeps an off-screen rectangle in the legacy all-labels-blocked fallback', () => {
+    const source = card(0, 0)
+    const target = card(1200, 0)
+    const rects = [
+      source,
+      target,
+      { x: -1500, y: -1500, w: 4500, h: 3000 },
+      { x: 90000, y: -12000, w: 66, h: 44 }
+    ]
+    const expected = buildControlRelationGeometry(source, target, rects)
+    expect(expected.labelY).toBe(-12017)
+    expect(
+      buildControlRelationGeometry(source, target, rects, undefined, {
+        obstacleIndex: createRelationObstacleIndex(rects)
+      })
+    ).toEqual(expected)
+  })
+
+  it('does not reuse a mismatched index or index malformed rectangle bounds', () => {
+    const source = card(0, 0)
+    const target = card(730, 35)
+    const rects = [source, target, { x: 300, y: 200, w: -1, h: 2 }]
+    const malformed = createRelationObstacleIndex(rects)
+    expect(malformed.usable).toBe(false)
+    const expected = buildControlRelationGeometry(source, target, rects)
+    expect(
+      buildControlRelationGeometry(source, target, rects, undefined, { obstacleIndex: malformed })
+    ).toEqual(expected)
+    const otherFrame = createRelationObstacleIndex([source, target, card(450, -3)])
+    expect(
+      buildControlRelationGeometry(source, target, rects, undefined, { obstacleIndex: otherFrame })
+    ).toEqual(expected)
+  })
+
+  it('eliminates distant obstacle candidates without redefining the hit or tie predicates', () => {
+    const source = card(0, 0)
+    const target = card(730, 35)
+    const rects = [
+      source,
+      target,
+      card(470, -9),
+      ...Array.from({ length: 1200 }, (_, index) =>
+        card(2000 + (index % 50) * 450, 1900 + Math.floor(index / 50) * 380)
+      )
+    ]
+    const base = createRelationObstacleIndex(rects)
+    let visits = 0
+    let queries = 0
+    const indexed = buildControlRelationGeometry(source, target, rects, undefined, {
+      obstacleIndex: {
+        ...base,
+        query(bounds) {
+          const candidates = base.query(bounds)
+          queries++
+          visits += candidates.length
+          return candidates
+        }
+      }
+    })
+    expect(indexed).toEqual(buildControlRelationGeometry(source, target, rects))
+    expect(queries).toBeGreaterThan(16)
+    expect(visits).toBeLessThan(queries * 8)
+  })
+})
+
+it('reserves non-overlapping labels for six colliding control relations without changing paths', () => {
+  const source = card(140, 105), target = card(520, 105)
+  const obstacles = [source, target], occupiedLabels = createRelationLabelOccupancy()
+  const baseline = buildControlRelationGeometry(source, target, obstacles)
+  const labels: Array<{ x: number; y: number }> = []
+  for (let n = 0; n < 6; n++) {
+    const placed = buildControlRelationGeometry(source, target, obstacles, undefined, { occupiedLabels })
+    expect(placed.path).toBe(baseline.path)
+    for (const prior of labels) {
+      expect(Math.abs(prior.x - placed.labelX) >= 72 || Math.abs(prior.y - placed.labelY) >= 22).toBe(true)
+    }
+    occupiedLabels.reserve(placed.labelX, placed.labelY)
+    labels.push({ x: placed.labelX, y: placed.labelY })
+  }
 })

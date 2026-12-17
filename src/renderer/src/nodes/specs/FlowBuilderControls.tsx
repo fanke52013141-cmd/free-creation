@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useEditor } from 'tldraw'
 import type { NodeBodyProps } from '../registry'
 import type { BuildPreview } from '@shared/agent-flow/builder'
@@ -7,6 +7,7 @@ import { NodeIdentity, NodePrimaryButton } from '../../canvas/NodePresentation'
 import { ensureCanvasSaved } from '../../canvas/flow-asset-actions'
 import { commitFlowBuild } from '../../canvas/flow-build-actions'
 import { setFlowBuildPreview } from '../../canvas/flow-build-preview-store'
+import { toast } from '../../stores/toast'
 
 const capabilityLabel: Record<string, string> = {
   'text-template@1': '文本模板',
@@ -21,8 +22,12 @@ export function FlowBuilderControls({ shape }: Pick<NodeBodyProps, 'shape'>): Re
   const editor = useEditor(),
     projectId = useAppStore((state) => state.currentProject?.id)
   const [preview, setPreview] = useState<BuildPreview | null>(null)
-  const [busy, setBusy] = useState(false),
-    [error, setError] = useState('')
+  const [busy, setBusy] = useState<'commit' | 'discard' | null>(null)
+  const [error, setError] = useState('')
+  const errorNotice = useRef<HTMLParagraphElement>(null)
+  useEffect(() => {
+    if (error) errorNotice.current?.scrollIntoView?.({ block: 'nearest' })
+  }, [error])
   useEffect(() => {
     let disposed = false
     let timer: ReturnType<typeof setTimeout>
@@ -54,7 +59,7 @@ export function FlowBuilderControls({ shape }: Pick<NodeBodyProps, 'shape'>): Re
   }, [projectId, shape.id])
   const act = async (action: 'commit' | 'discard'): Promise<void> => {
     if (!projectId || busy) return
-    setBusy(true)
+    setBusy(action)
     setError('')
     try {
       await ensureCanvasSaved()
@@ -75,9 +80,11 @@ export function FlowBuilderControls({ shape }: Pick<NodeBodyProps, 'shape'>): Re
         setFlowBuildPreview(projectId, shape.id, reply.data)
       }
     } catch (e) {
-      setError(e instanceof Error ? e.message : '建图未确认，请核对画布')
+      const reason = e instanceof Error ? e.message : '建图未确认，请核对画布'
+      setError(reason)
+      toast(`${action === 'commit' ? '未提交图变更' : '未取消预览'}：${reason}`, 4500)
     } finally {
-      setBusy(false)
+      setBusy(null)
     }
   }
   return (
@@ -122,18 +129,18 @@ export function FlowBuilderControls({ shape }: Pick<NodeBodyProps, 'shape'>): Re
           </>
         )}
         {error && (
-          <p role="alert" className="agent-flow-pending">
+          <p ref={errorNotice} role="alert" className="agent-flow-pending agent-flow-legacy-error">
             {error}
           </p>
         )}
       </NodeIdentity>
       {preview?.state === 'preview' && (
         <>
-          <NodePrimaryButton disabled={busy} onClick={() => void act('commit')}>
-            {busy ? '处理中' : '提交图变更'}
+          <NodePrimaryButton disabled={busy !== null} onClick={() => void act('commit')}>
+            {busy === 'commit' ? '正在提交…' : '提交图变更'}
           </NodePrimaryButton>
-          <NodePrimaryButton disabled={busy} onClick={() => void act('discard')}>
-            取消预览
+          <NodePrimaryButton disabled={busy !== null} onClick={() => void act('discard')}>
+            {busy === 'discard' ? '正在取消…' : '取消预览'}
           </NodePrimaryButton>
         </>
       )}

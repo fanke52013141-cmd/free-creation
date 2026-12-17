@@ -460,7 +460,7 @@ if (
         const {ensureCanvasSaved}=await import('/src/canvas/flow-asset-actions.ts');
         const value=(reply)=>{if(!reply.ok)throw new Error(reply.error.code);return reply.data};
         const inspect=()=>window.api.inspectFlowAgent({projectId,nodeId:'shape:c3-agent'}).then(value);
-        const wait=async(state)=>{for(let i=0;i<1800;i++){const task=await inspect();if(task?.state===state)return task;if(task&&['blocked','failed'].includes(task.state))throw new Error(task.code||'AGENT_TASK_FAILED');await new Promise(r=>setTimeout(r,100));}throw new Error('AGENT_TASK_TIMEOUT')};
+        const wait=async(state,timeoutCode='AGENT_TASK_TIMEOUT')=>{for(let i=0;i<1800;i++){const task=await inspect();if(task?.state===state)return task;if(task&&['blocked','failed'].includes(task.state))throw new Error(task.code||'AGENT_TASK_FAILED');await new Promise(r=>setTimeout(r,100));}throw new Error(timeoutCode)};
         const click=()=>{const button=document.querySelector('[data-node-id="shape:c3-agent"] .node-standard-primary');if(!button||button.disabled)throw new Error('AGENT_BUTTON_UNAVAILABLE');button.click()};
       `
       if (agentRun06Fault) {
@@ -2463,13 +2463,24 @@ if (
           if(!adoptionWait)throw new Error('CG_ADOPTION_WAIT_MISSING');
           const waitingChild=(root.children||[]).find(child=>child.nodeId==='shape:cg-cap');
           if(waitingChild?.state!=='waiting')throw new Error('CG_ADOPTION_CHILD_NOT_WAITING:'+JSON.stringify(waitingChild));
-          const openOverview=()=>{const button=document.querySelector('[aria-label="打开流程总览"]');if(button)button.click();};
+          const beforeApproval=await window.api.flowRunOverview({projectId,nodeId:'shape:cg-root'}).then(value);
+          if(beforeApproval.projectId!==projectId||beforeApproval.overview?.nodeId!=='shape:cg-root'||
+             beforeApproval.overview?.taskId!==adoptionWait.taskId||beforeApproval.overview?.waitRevision!==adoptionWait.waitRevision||
+             !beforeApproval.overview?.children?.some(child=>child.nodeId==='shape:cg-cap'&&child.taskId===waitingChild.taskId&&child.state==='waiting'&&child.adoptionPending===true))
+            throw new Error('CG_ADOPTION_READOUT_NOT_MATCHED');
+          const adoptSelector='.flow-overview button[data-flow-continue-action="adopt-output"]';
           let adoptButton=null;
           for(let i=0;i<200&&!adoptButton;i++){
-            adoptButton=[...document.querySelectorAll('.fo-now-cta')].find(button=>button.textContent.trim()==='继续流程'&&!button.disabled);
-            if(!adoptButton){if(i%10===0)openOverview();await delay();}
+            if(i%10===0&&!document.querySelector('.flow-overview'))document.querySelector('[aria-label="打开流程总览"]')?.click();
+            const visible=document.querySelector(adoptSelector);
+            if(visible&&!visible.disabled&&visible.getClientRects().length)adoptButton=visible;
+            if(!adoptButton)await delay();
           }
-          if(!adoptButton)throw new Error('CG_ADOPTION_BUTTON_UNAVAILABLE');adoptButton.click();
+          if(!adoptButton||adoptButton.textContent.trim()!=='采用产出并继续')throw new Error('CG_ADOPTION_BUTTON_UNAVAILABLE');
+          const currentWait=await inspectRoot();
+          if(currentWait?.taskId!==adoptionWait.taskId||currentWait.state!=='waiting'||currentWait.waitRevision!==adoptionWait.waitRevision||
+             currentWait.code!=='HUMAN_ADOPTION_REQUIRED'||!adoptButton.isConnected||adoptButton.disabled)throw new Error('CG_ADOPTION_WAIT_CHANGED');
+          adoptButton.click();
           for(let i=0;i<1800;i++){root=await inspectRoot();if(root?.state==='completed')break;if(root&&['blocked','failed'].includes(root.state))throw new Error(root.code||'CG_ROOT_FAILED');await delay();}
           if(root?.state!=='completed')throw new Error('CG_ROOT_TIMEOUT');
           await ensureCanvasSaved();
@@ -2488,11 +2499,12 @@ if (
             .prepare('SELECT body_json FROM flow_coordination_runs WHERE project_id=?')
             .get(projectId) as { body_json: string }
           const fixture = JSON.parse(stored.body_json)
-          const material = fixture.children
-            .find((child: { nodeId: string }) => child.nodeId === 'shape:cg-cap')
-            ?.contextManifest?.entries?.find(
-              (entry: { sourceStageKey: string }) => entry.sourceStageKey === 'human:context'
-            )
+          const adopted = fixture.children.find((child: { nodeId: string }) => child.nodeId === 'shape:cg-cap')
+          if (adopted?.humanDecided !== true || adopted.adoptionPending || !adopted.outputs?.length)
+            throw new Error('CG_ADOPTION_NOT_PERSISTED')
+          const material = adopted.contextManifest?.entries?.find(
+            (entry: { sourceStageKey: string }) => entry.sourceStageKey === 'human:context'
+          )
           if (!material || material.value !== '隔离补料')
             throw new Error('CG_CONTEXT_MATERIAL_NOT_PERSISTED')
         }
@@ -2821,15 +2833,35 @@ if (
           const panelBtn=document.querySelector('[aria-label="打开流程总览"]');if(!panelBtn)throw new Error('FOV_PANEL_BUTTON_MISSING');panelBtn.click();
           let field;for(let i=0;i<100&&!field;i++){field=document.querySelector('textarea[aria-label="替代上下文材料"]');if(!field)await delay();}
           const submit=()=>[...document.querySelectorAll('.fo-now-cta')].find(button=>button.textContent.trim()==='提交材料并继续');
-          if(!field||!submit()?.disabled)throw new Error('FOV_CONTEXT_FORM_MISSING');
+          if(!field||field.value!==''||!submit()?.disabled)throw new Error('FOV_CONTEXT_FORM_MISSING');
+          // Follow the visible textarea's accessible description, not a particular live-region role.
+          const budgetDescription=()=>{
+            const ids=field.getAttribute('aria-describedby')?.trim().split(' ')??[];
+            return ids.map(id=>document.getElementById(id)).find(note=>note?.closest('.fo-now')?.contains(field));
+          };
+          const budgetLimit=graph.nodes[1].inputs.budgetBytes;
+          if(!budgetDescription()?.textContent.includes('上限 '+budgetLimit+' 字节'))
+            throw new Error('FOV_CONTEXT_FORM_BUDGET_DESCRIPTION_MISSING');
           const changeMaterial=(text)=>{
             Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(field,text);
             field.dispatchEvent(new Event('input',{bubbles:true}));
           };
-          changeMaterial('超'.repeat(400));
+          const oversized='超'.repeat(400);
+          const oversizedBytes=new TextEncoder().encode(JSON.stringify(oversized)).byteLength;
+          if(oversizedBytes<=budgetLimit)throw new Error('FOV_CONTEXT_FORM_OVERSIZE_FIXTURE_INVALID');
+          changeMaterial(oversized);
           await delay();
-          if(!submit()?.disabled||!document.querySelector('.fo-now [role="status"]')?.textContent.includes('1024'))
-            throw new Error('FOV_CONTEXT_FORM_OVERSIZE_NOT_BLOCKED');
+          const blockedSubmit=submit();
+          if(field.value!==oversized||!blockedSubmit?.disabled)throw new Error('FOV_CONTEXT_FORM_OVERSIZE_NOT_BLOCKED');
+          const overHint=budgetDescription()?.textContent;
+          if(!overHint?.includes(oversizedBytes+' / '+budgetLimit+' 字节')||!overHint.includes('请精简后提交'))
+            throw new Error('FOV_CONTEXT_FORM_OVERSIZE_DESCRIPTION_MISSING');
+          blockedSubmit.click();
+          await delay();
+          const stillWaiting=await inspectNode('shape:e2-main');
+          if(!stillWaiting||stillWaiting.taskId!==overflow.taskId||stillWaiting.waitRevision!==overflow.waitRevision||
+            stillWaiting.state!=='waiting'||stillWaiting.code!=='FLOW_CONTEXT_OVER_BUDGET'||await inspectNode('shape:e2-org'))
+            throw new Error('FOV_CONTEXT_FORM_OVERSIZE_DISPATCHED');
           changeMaterial('隔离验收材料');
           await delay();
           if(submit()?.disabled!==false)throw new Error('FOV_CONTEXT_FORM_NOT_ENABLED');
@@ -2845,7 +2877,7 @@ if (
           }
           if(!rendered)throw new Error('FOV_PANEL_RENDER_TIMEOUT');
           await delay();
-          return {status:'pass',projectId,steps:document.querySelectorAll('.flow-overview .fo-step').length,now:document.querySelector('.fo-now-title')?.textContent||'',checks:['flow overview panel renders live graph steps','waiting-human NOW banner visible'],contextForm:{rendered:true,emptyDisabled:true,nonemptyEnabled:true,dispatched:true}};
+          return {status:'pass',projectId,steps:document.querySelectorAll('.flow-overview .fo-step').length,now:document.querySelector('.fo-now-title')?.textContent||'',checks:['flow overview panel renders live graph steps','waiting-human NOW banner visible'],contextForm:{rendered:true,emptyDisabled:true,oversizeDisabled:true,oversizeInert:true,oversizedBytes,budgetLimit,nonemptyEnabled:true,dispatched:true}};
         })()`)
         const captureOverview = async (name: string): Promise<void> => {
           await active.webContents.executeJavaScript(
@@ -3109,13 +3141,27 @@ if (
             }
             await ensureCanvasSaved();await delay();clickNode('shape:c3-agent');
             let pauseStopAudit=null;
+            const runningControls=async(id,code)=>{
+              const initial=await until(id,'running');
+              const available=button=>button&&!button.disabled&&button.getClientRects().length>0;
+              for(let i=0;i<8;i++){
+                const buttons=[...document.querySelectorAll('[data-node-id="'+id+'"] button')];
+                const pause=buttons.find(button=>button.dataset.agentAction==='pause'&&button.textContent.trim()==='暂停派发');
+                const stop=buttons.find(button=>button.dataset.agentAction==='stop'&&button.textContent.trim()==='停止任务');
+                if(available(pause)&&available(stop)&&pause!==stop){
+                  const live=await inspectNode(id);
+                  if(live?.taskId!==initial.taskId||live.state!=='running'||live.waitRevision!==initial.waitRevision||
+                    live.paused!==false||live.children?.length!==0)throw new Error(code+'_MISSED_IN_FLIGHT_DECISION');
+                  return {pause,stop};
+                }
+                await delay();
+              }
+              throw new Error(code);
+            };
             if(${JSON.stringify(agentHum07Pause)}){
-              await until('shape:c3-agent','running');
+              const {pause:pauseButton}=await runningControls('shape:c3-agent','HUM07_RUNNING_CONTROLS_NOT_DISTINCT');
               const controls=()=>[...document.querySelectorAll('[data-node-id="shape:c3-agent"] button')];
-              const pauseButton=controls().find(button=>button.dataset.agentAction==='pause'&&button.textContent.trim()==='暂停派发');
-              const runningStop=controls().find(button=>button.dataset.agentAction==='stop'&&button.textContent.trim()==='停止任务');
-              if(!pauseButton||!runningStop||pauseButton===runningStop)throw new Error('HUM07_RUNNING_CONTROLS_NOT_DISTINCT');
-              await delay();pauseButton.click();
+              pauseButton.click();
               const paused=await until('shape:c3-agent','waiting');
               const unstartedReply=await window.api.inspectFlowAgent({projectId,nodeId:'shape:c3-first'});
               if(!unstartedReply.ok&&unstartedReply.error.code!=='AGENT_TASK_NOT_FOUND')throw new Error('HUM07_CHILD_INSPECTION_FAILED');
@@ -3142,10 +3188,7 @@ if (
               await ensureCanvasSaved();editor.select('shape:hum07-stop-root');editor.zoomToSelection();
               const start=controls=>([...document.querySelectorAll('[data-node-id="shape:hum07-stop-root"] button')].find(button=>button.textContent.trim()==='启动任务'));
               const startButton=start();if(!startButton||startButton.disabled)throw new Error('HUM07_STOP_TASK_START_UNAVAILABLE');startButton.click();
-              await until('shape:hum07-stop-root','running');await delay();
-              const stopButton=[...document.querySelectorAll('[data-node-id="shape:hum07-stop-root"] button')].find(button=>button.textContent.trim()==='停止任务');
-              const pauseControl=[...document.querySelectorAll('[data-node-id="shape:hum07-stop-root"] button')].find(button=>button.textContent.trim()==='暂停派发');
-              if(!stopButton||!pauseControl||stopButton===pauseControl)throw new Error('HUM07_STOP_CONTROLS_NOT_DISTINCT');
+              const {stop:stopButton}=await runningControls('shape:hum07-stop-root','HUM07_STOP_CONTROLS_NOT_DISTINCT');
               const stopClickedAt=performance.now();stopButton.click();
               let stopUiFeedbackAt=null;for(let i=0;i<100;i++){const status=document.querySelector('[data-node-id="shape:hum07-stop-root"] .agent-flow-pending');if(status?.textContent?.includes('已停止')){stopUiFeedbackAt=performance.now();break;}if(i===99)throw new Error('HUM07_STOP_UI_FEEDBACK_TIMEOUT');await delay();}
               let stopped;for(let i=0;i<100;i++){stopped=await inspectNode('shape:hum07-stop-root');if(stopped?.state==='cancelled')break;if(i===99)throw new Error('HUM07_STOP_TASK_CANCEL_TIMEOUT');await delay();}
@@ -3280,10 +3323,28 @@ if (
           (await import('/src/canvas/graph.ts')).createEdge(editor,{shapeId:'shape:c3-source',portId:'out-text'},{shapeId:'shape:c3-agent',portId:'in-text'});
           await ensureCanvasSaved();
           document.querySelector('[data-node-id="shape:c3-agent"] .node-info-btn').click();
-          for(let i=0;!document.querySelector('[aria-label="Skill：结果检查"]');i++) {if(i>300)throw new Error('AGENT_SKILL_UI_MISSING');await new Promise(r=>setTimeout(r,100));}
-          document.querySelector('[aria-label="Skill：结果检查"]').click();
-          document.querySelector('[aria-label="启用画布节点工具"]').click();
-          document.querySelector('.agent-flow-settings .website-settings-save').click();
+          const skillSelector='.agent-flow-settings input[aria-label="Skill：结果检查"]';
+          const toolSelector='.agent-flow-settings input[aria-label="启用画布节点工具"]';
+          const saveSelector='.agent-flow-settings .website-settings-save';
+          const enabled=(selector)=>{const control=document.querySelector(selector);return control?.matches(':enabled')?control:null};
+          const findEnabled=async(selector,code)=>{
+            for(let i=0;i<300;i++){const control=enabled(selector);if(control)return control;await new Promise(r=>setTimeout(r,100));}
+            throw new Error(code);
+          };
+          // Give each UI activation its own renderer turn. Batching synthetic clicks into
+          // one executeJavaScript task skips the committed React draft a person interacts with.
+          const nextInputTurn=()=>new Promise(r=>setTimeout(r,0));
+          const skill=await findEnabled(skillSelector,'AGENT_SKILL_UI_MISSING_OR_LOCKED');
+          const tool=await findEnabled(toolSelector,'AGENT_TOOL_UI_MISSING_OR_LOCKED');
+          if(skill.checked||tool.checked)throw new Error('AGENT_SETTINGS_FIXTURE_ALREADY_SELECTED');
+          skill.click();
+          await nextInputTurn();
+          if(!enabled(skillSelector)?.checked)throw new Error('AGENT_SKILL_UI_NOT_SELECTED');
+          (await findEnabled(toolSelector,'AGENT_TOOL_UI_MISSING_OR_LOCKED')).click();
+          await nextInputTurn();
+          if(!enabled(skillSelector)?.checked||!enabled(toolSelector)?.checked)
+            throw new Error('AGENT_SKILL_AND_TOOL_UI_NOT_SELECTED');
+          (await findEnabled(saveSelector,'AGENT_SETTINGS_SAVE_MISSING_OR_LOCKED')).click();
           const selected=JSON.parse(editor.getShape('shape:c3-agent').props.config);
           if(selected.skills[0]?.id!=='result-check'||selected.tools[0]?.id!=='node.execute')throw new Error('AGENT_SKILL_UI_NOT_SAVED');
           document.querySelector('.node-contract-panel .side-panel-close').click();
@@ -3476,8 +3537,14 @@ if (
           report = { ...(report as object), selectedVersionCount: 1 }
         }
       } else {
+        const previous = JSON.parse(readFileSync(statePath, 'utf8')) as { taskId: string }
+        // Card inspection intentionally sleeps for hidden windows. Exercise a real user-visible
+        // reopen without taking focus, the same way the overview screenshot fixture does.
+        if (!collaboration) active.showInactive()
         report = await active.webContents.executeJavaScript(`(async()=>{${common}
-          const task=await wait('waiting');
+          const task=await wait('waiting','C3_REOPEN_WAIT_STATE_TIMEOUT');
+          if(task.taskId!==${JSON.stringify(previous.taskId)})throw new Error('AGENT_REOPEN_TASK_REPLACED');
+          let resumeAudit;
           if(${collaboration}){
             const pending=task.humanDecisionPending;
             if(!pending||pending.action!=='approve'||pending.taskId!==task.taskId||
@@ -3492,11 +3559,67 @@ if (
               await new Promise(r=>setTimeout(r,100));
             }
           }else{
-            await new Promise(r=>setTimeout(r,800));click();
+            const gate=task.humanGate;
+            if(task.waitKind!=='human'||!gate||gate.taskId!==task.taskId||gate.waitRevision!==task.waitRevision||
+              gate.purpose!=='adoption'||!gate.allowed.includes('approve')||gate.proposalRefs.length!==1||task.humanDecisionPending)
+                throw new Error('C3_REOPEN_HUMAN_GATE_INVALID');
+            const poll=async(read,code)=>{
+              for(let i=0;i<100;i++){
+                const value=await read();if(value)return value;
+                await new Promise(r=>setTimeout(r,100));
+              }
+              throw new Error(code);
+            };
+            const visibleButton=(button)=>button instanceof HTMLButtonElement&&!button.disabled&&button.getClientRects().length?button:null;
+            const readWaiting=async()=>{
+              const now=await inspect();
+              if(now?.state!=='waiting'||now.taskId!==task.taskId||now.waitRevision!==task.waitRevision||
+                now.humanGate?.gateId!==gate.gateId||now.decisions!==task.decisions||now.tools!==task.tools)
+                  throw new Error('C3_REOPEN_WAIT_CHANGED_WITHOUT_CONTINUE');
+              return now;
+            };
+            await poll(()=>document.visibilityState==='visible','C3_REOPEN_WINDOW_NOT_VISIBLE');
+            const card=await poll(()=>visibleButton(document.querySelector(
+              '[data-node-id="shape:c3-agent"] .node-standard-primary[data-agent-primary="continue"]'
+            )), 'C3_REOPEN_CARD_DECISION_UNAVAILABLE');
+            card.click();
+            const studio=await poll(()=>document.querySelector('[role="dialog"][aria-label="环节聚焦工作台"]'),
+              'C3_REOPEN_WORKBENCH_MISSING');
+            // The card only opens the workbench; reviewing a candidate cannot grant approval.
+            if((await readWaiting()).humanDecisionPending)throw new Error('C3_REOPEN_CARD_APPROVED_IMPLICITLY');
+            const proposalVersionId=gate.proposalRefs[0].versionId;
+            const approve=await poll(()=>{
+              const shown=[...studio.querySelectorAll('.ass-candidate-stack .ass-artifact-card')].some(
+                card=>card.querySelector('code')?.title===proposalVersionId&&
+                  card.querySelector('.ass-artifact-body')?.textContent.includes('private-c3-material'));
+              return shown&&visibleButton(studio.querySelector('button[data-agent-primary="approve"]'));
+            }, 'C3_REOPEN_CANDIDATE_APPROVAL_UNAVAILABLE');
+            approve.click();
+            await poll(async()=>{
+              const pending=(await readWaiting()).humanDecisionPending;
+              if(!pending)return false;
+              if(pending.action!=='approve'||pending.taskId!==task.taskId||pending.gateId!==gate.gateId||
+                pending.waitRevision!==task.waitRevision||pending.state!=='pending-resume')
+                  throw new Error('C3_REOPEN_DURABLE_DECISION_INVALID');
+              return true;
+            }, 'C3_REOPEN_DURABLE_DECISION_MISSING');
+            const resume=await poll(()=>visibleButton(studio.querySelector('button[data-agent-primary="continue"]')),
+              'C3_REOPEN_WORKBENCH_CONTINUE_UNAVAILABLE');
+            resume.click();
+            resumeAudit={cardOpenedWithoutDecision:true,verifiedProposalRead:true,decisionSavedBeforeContinue:true,
+              proposalVersionId};
           }
-          const done=await wait('completed');
+          const done=await wait('completed','C3_REOPEN_COMPLETION_TIMEOUT');
           if(done.taskId!==task.taskId)throw new Error('AGENT_RESUME_TASK_REPLACED');
           if(${collaboration})(await import('/src/stores/nodePanel.ts')).useNodePanelStore.getState().close();
+          else{
+            if(done.decisions!==task.decisions||done.tools!==task.tools)
+              throw new Error('C3_REOPEN_CONTINUE_REPLAYED_MODEL_OR_TOOL');
+            const studio=document.querySelector('[role="dialog"][aria-label="环节聚焦工作台"]');
+            const back=[...studio?.querySelectorAll('header button')??[]].find(button=>button.textContent.trim()==='返回画布');
+            if(!back)throw new Error('C3_REOPEN_WORKBENCH_CLOSE_UNAVAILABLE');
+            back.click();
+          }
           while(editor.getShape('shape:c3-agent').props.exec==='running')await new Promise(r=>setTimeout(r,50));
           await ensureCanvasSaved();
           const history=editor.getShape('shape:c3-processor').meta.nodeRunHistory?.length||0;
@@ -3509,8 +3632,19 @@ if (
           const saved=value(await window.api.openProject(projectId));
           const version=value(await window.api.submitFlowAsset({projectId,nodeId:agent.id,portId:'out-text',submissionId:'c3-agent-output',expectedGraphVersion:saved.meta.graphVersion,traceId:'c3-publish',spanId:'c3-publish-span'}));
           if(version.value.text!=='private-c3-material')throw new Error('AGENT_PUBLISH_FAILED');
-          return {taskId:done.taskId,checks:['new process human continue','observed tools not replayed','declared Agent output','fixed connected asset','verified Agent publication']};
+          return {taskId:done.taskId,resumeAudit,checks:['new process human continue','observed tools not replayed','declared Agent output','fixed connected asset','verified Agent publication']};
         })()`)
+        if (!collaboration) {
+          const resumed = report as { taskId: string; resumeAudit?: { proposalVersionId: string } }
+          const committed = getDb()
+            .prepare(
+              "SELECT output_refs_json FROM flow_agent_tasks WHERE project_id=? AND agent_node_id=? AND task_id=? AND state='completed'"
+            )
+            .get(projectId, 'shape:c3-agent', resumed.taskId) as { output_refs_json: string } | undefined
+          const refs: Array<{ versionId: string }> = JSON.parse(committed?.output_refs_json ?? '[]')
+          if (!resumed.resumeAudit || refs.length !== 1 || refs[0].versionId !== resumed.resumeAudit.proposalVersionId)
+            throw new Error('C3_REOPEN_VERIFIED_PROPOSAL_NOT_COMMITTED')
+        }
         if (collaboration) {
           const prior = JSON.parse(
             readFileSync(join(directory, 'collaboration-immutability.json'), 'utf8')

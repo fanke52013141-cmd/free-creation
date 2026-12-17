@@ -6,9 +6,9 @@ import type Database from 'better-sqlite3'
 import { randomUUID, createHash } from 'node:crypto'
 import type { ProjectFile, PortDecl } from '../../shared/types'
 import type { NodeShape } from '../../shared/engine/executor-types'
+import { aiProcessPolicy } from '../../shared/engine/ai-process-policy'
 import {
   codeFlowSingleOutputConfig,
-  aiProcessFlowConfigValid,
   humanTaskFlowConfigValid,
   cropFlowConfigValid,
   flowTargetContract,
@@ -343,6 +343,15 @@ export class FlowCommandLedger {
       fail('FLOW_CONTROL_OCCUPIED', 'scope')
     const target = savedShape(project, command.targetNodeId)
     const node = project.nodes.find((item) => item.id === command.targetNodeId)
+    if (node?.type === 'chat' && target.props.nodeType === 'chat')
+      fail('FLOW_CHAT_TARGET_UNSUPPORTED', 'contract')
+    if (node?.type === 'ai-process' && node.contractVersion === 1 && target.props.nodeType === node.type) {
+      // Check the saved executor configuration before the derived adapter can mask the reason.
+      for (const config of [target.props.config, node.params.config]) {
+        const policy = aiProcessPolicy(config, 'flow')
+        if (!policy.ok) fail(policy.code, 'ai-process-config')
+      }
+    }
     const composite =
       node?.type === 'composite' && node.contractVersion === 1
         ? resolveCompositeTarget(this.db, target.props.config, target.meta)
@@ -383,8 +392,6 @@ export class FlowCommandLedger {
       fail('FLOW_INPUT_CONTRACT_INVALID', 'split-config')
     if (node.type === 'code' && !codeFlowSingleOutputConfig(targetConfig))
       fail('FLOW_INPUT_CONTRACT_INVALID', 'code-config')
-    if (node.type === 'ai-process' && !aiProcessFlowConfigValid(targetConfig))
-      fail('FLOW_INPUT_CONTRACT_INVALID', 'ai-process-config')
     if (node.type === 'human-task' && !humanTaskFlowConfigValid(targetConfig))
       fail('FLOW_INPUT_CONTRACT_INVALID', 'human-task-config')
     if (
@@ -1139,7 +1146,7 @@ export class FlowCommandLedger {
             targetNode?.type === 'composite'
               ? resolveCompositeTarget(this.db, shape.props.config, shape.meta)
               : null
-          const targetAdapter = targetNode && flowTargetContract(targetNode)
+          const targetAdapter = targetNode && flowTargetContract(targetNode, 'settlement')
           if (!composite && !targetAdapter) fail('FLOW_TYPE_UNSUPPORTED', 'saved-output')
           const outputPorts =
             composite?.outputs ??

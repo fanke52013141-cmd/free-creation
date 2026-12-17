@@ -1,21 +1,23 @@
-import { runNodeManually } from '../engine/executor'
-import { useGatewayStore } from '../stores/gateway'
 import { publishFlowGraphFromCanvas, restoreFlowGraph } from './flow-build-actions'
-import { ensureCanvasSaved } from './flow-asset-actions'
+import { continueObservedFlow, controlFlowDispatch, flowDispatchAction, flowDispatchLabel, useFlowCoordinator, useFlowDispatchBusy } from './flow-controls'
+import { useFlowRunReadout } from './use-flow-run-readout'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createShapeId, type Editor, type TLShapeId } from 'tldraw'
-import type { FlowRunOverview } from '@shared/agent-flow/run-overview'
 import { Icon, type IconName } from '../components/Icon'
 import { AppSelect } from '../components/AppSelect'
 import { useNodePanelStore } from '../stores/nodePanel'
 import { useConfirmStore } from '../stores/confirm'
 import { toast } from '../stores/toast'
+import { declaredFlowPiIssues } from './flow-pi-readiness'
+import { useComputedValue } from './use-computed-value'
 import {
   deriveFlowSteps,
   deriveNow,
   eventLabel,
   eventTone,
   flowProgress,
+  flowRunStatus,
+  flowWaitReadout,
   STATE_META,
   type FlowStep
 } from './flow-overview-model'
@@ -102,11 +104,13 @@ function boardLane(step: FlowStep): number {
 function StepCard({
   step,
   onLocate,
-  onRework
+  onRework,
+  reworkDisabled
 }: {
   step: FlowStep
   onLocate: (nodeId: string) => void
   onRework?: () => void
+  reworkDisabled: boolean
 }): React.JSX.Element {
   const meta = STATE_META[step.state]
   const color = KIND_COLOR[step.kind] ?? '#59D4CD'
@@ -151,6 +155,7 @@ function StepCard({
           type="button"
           className="fo-btn fo-step-action"
           aria-label={`从「${step.title}」返工`}
+          disabled={reworkDisabled}
           onClick={onRework}
         >
           从这里返工
@@ -161,30 +166,32 @@ function StepCard({
 }
 
 export function FlowOverviewPanel({ editor, projectId, onClose }: FlowOverviewPanelProps): React.JSX.Element {
-  const [coordinators, setCoordinators] = useState<CoordinatorRef[]>([])
-  const [selected, setSelected] = useState<string | null>(null)
-  const [overview, setOverview] = useState<FlowRunOverview | null>(null)
-  const [canvasVersion, setCanvasVersion] = useState<FlowRunOverview['canvasVersion']>()
+  const coordinators = useComputedValue('flow overview coordinators', () => discoverCoordinators(editor),
+    (a, b) => a.length === b.length && a.every((item, i) => item.nodeId === b[i].nodeId && item.title === b[i].title),
+    [editor])
+  const selection = useFlowCoordinator(editor, projectId, coordinators)
+  const selected = selection.coordinator?.nodeId ?? null
+  const { overview, canvasVersion, loaded, refreshFailed } = useFlowRunReadout(projectId, selected)
   const [continuing, setContinuing] = useState(false)
   const [materialDraft, setMaterialDraft] = useState({ key: '', text: '' })
-  const [loaded, setLoaded] = useState(false)
-  const [refreshFailed, setRefreshFailed] = useState(false)
-  const [scope, setScope] = useState({ editor, projectId })
-  if (scope.editor !== editor || scope.projectId !== projectId) {
-    setScope({ editor, projectId })
-    setSelected(null)
-    setCoordinators([])
-    setLoaded(false)
-    setOverview(null)
-    setCanvasVersion(undefined)
-    setRefreshFailed(false)
-    setMaterialDraft({ key: '', text: '' })
-  }
-  const selectedRef = useRef<string | null>(null)
+  const working = useRef(false)
+  const scopeRef = useRef({ editor, projectId, selected })
   useEffect(() => {
-    selectedRef.current = selected
-  }, [selected])
-
+    scopeRef.current = { editor, projectId, selected }
+    return () => { scopeRef.current = { editor: null, projectId: '', selected: null } }
+  }, [editor, projectId, selected])
+  const isCurrent = (): boolean => scopeRef.current.editor === editor &&
+    scopeRef.current.projectId === projectId && scopeRef.current.selected === selected
+  const dispatching = useFlowDispatchBusy(projectId, selected)
+  const dispatchAction = flowDispatchAction(overview)
+  const piIssues = useComputedValue(
+    'flow overview capability preflight',
+    () => editor && selected ? declaredFlowPiIssues(editor, selected) : [],
+    (left, right) => left.length === right.length && left.every((item, i) =>
+      item.nodeId === right[i].nodeId && item.nodeTitle === right[i].nodeTitle && item.message === right[i].message
+    ),
+    [editor, selected]
+  )
   const locate = useCallback(
     (nodeId: string) => {
       if (!editor) return
@@ -209,58 +216,6 @@ export function FlowOverviewPanel({ editor, projectId, onClose }: FlowOverviewPa
     [onClose]
   )
 
-  // 发现主控 + 自适应轮询总览（有运行 750ms，空闲 3s；页面隐藏时暂停）。
-  useEffect(() => {
-    let disposed = false
-    let timer: ReturnType<typeof setTimeout> | null = null
-    let request = 0
-    const tick = async (): Promise<void> => {
-      if (disposed) return
-      const currentRequest = ++request
-      const refs = discoverCoordinators(editor)
-      setCoordinators(refs)
-      let active = selectedRef.current
-      if (!active || !refs.some((ref) => ref.nodeId === active)) {
-        active = refs[0]?.nodeId ?? null
-        selectedRef.current = active
-        setSelected(active)
-        setOverview(null)
-        setCanvasVersion(undefined)
-        setRefreshFailed(false)
-      }
-      let delay = 3000
-      if (active && !document.hidden) {
-        try {
-          const reply = await window.api.flowRunOverview({ projectId, nodeId: active })
-          if (disposed || currentRequest !== request || selectedRef.current !== active) return
-          setRefreshFailed(!reply.ok)
-          if (reply.ok) {
-            setOverview(reply.data.overview)
-            setCanvasVersion(reply.data.canvasVersion ?? reply.data.overview?.canvasVersion)
-            const state = reply.data.overview?.state
-            if (state && ['running', 'waiting', 'ready'].includes(state)) delay = 750
-          }
-        } catch {
-          if (disposed || currentRequest !== request || selectedRef.current !== active) return
-          setRefreshFailed(true)
-        }
-      }
-      setLoaded(true)
-      if (!disposed) timer = setTimeout(() => void tick(), delay)
-    }
-    void tick()
-    const onTaskUpdated = (): void => {
-      if (timer) clearTimeout(timer)
-      void tick()
-    }
-    window.addEventListener('canvas-agent-task-updated', onTaskUpdated)
-    return () => {
-      disposed = true
-      if (timer) clearTimeout(timer)
-      window.removeEventListener('canvas-agent-task-updated', onTaskUpdated)
-    }
-  }, [editor, projectId])
-
   const steps = useMemo(() => (overview ? deriveFlowSteps(overview) : []), [overview])
   const now = useMemo(() => (overview ? deriveNow(overview, steps) : null), [overview, steps])
   const bodyRef = useRef<HTMLDivElement>(null)
@@ -277,8 +232,9 @@ export function FlowOverviewPanel({ editor, projectId, onClose }: FlowOverviewPa
       setOffscreenStep(entry.isIntersecting ? null : { nodeId: currentNodeId, element: current })
     }, { root: body })
     observer.observe(current)
-    if (positionedFlow.current !== selected) {
-      positionedFlow.current = selected
+    const key = JSON.stringify([projectId, selected, overview?.taskId])
+    if (positionedFlow.current !== key) {
+      positionedFlow.current = key
       const viewport = body.getBoundingClientRect()
       const item = current.getBoundingClientRect()
       if (item.top < viewport.top || item.bottom > viewport.bottom) {
@@ -286,24 +242,50 @@ export function FlowOverviewPanel({ editor, projectId, onClose }: FlowOverviewPa
       }
     }
     return () => observer.disconnect()
-  }, [selected, currentNodeId])
+  }, [projectId, selected, currentNodeId, overview?.taskId])
   const materialWait = overview?.contextMaterialWait
   const materialKey = materialWait
-    ? JSON.stringify([overview.taskId, materialWait.waitRevision, materialWait.stageKey])
+    ? JSON.stringify([projectId, selected, overview.taskId, materialWait.waitRevision, materialWait.stageKey])
     : ''
   const materialText = materialKey && materialDraft.key === materialKey ? materialDraft.text : ''
   const materialBytes = new TextEncoder().encode(JSON.stringify(materialText)).byteLength
   const materialTooLarge = Boolean(materialWait?.limitBytes && materialBytes > materialWait.limitBytes)
   const progress = useMemo(() => flowProgress(steps), [steps])
-  const events = useMemo(() => (overview ? [...overview.events].reverse().slice(0, 8) : []), [overview])
+  const [eventPage, setEventPage] = useState({ key: '', count: 8 })
+  const historyKey = JSON.stringify([projectId, selected, overview?.taskId])
+  const visibleCount = eventPage.key === historyKey ? eventPage.count : 8
+  const events = useMemo(() => (overview ? overview.events.slice(-visibleCount).reverse() : []), [overview, visibleCount])
+  const waitReadout = overview ? flowWaitReadout(overview, steps) : null
+  const adoptionStep = steps.find((step) => Boolean(step.adoptionTaskId))
+  const adoption = adoptionStep?.adoptionTaskId
+    ? { nodeId: adoptionStep.nodeId, taskId: adoptionStep.adoptionTaskId }
+    : undefined
+  const adoptionUnconfirmed = overview?.code === 'HUMAN_ADOPTION_REQUIRED' && !adoption
+  const overall = overview ? flowRunStatus(overview, steps) : null
+
+  const runOperation = async (execute: () => Promise<void>, failure: string): Promise<void> => {
+    if (!isCurrent() || working.current || refreshFailed || dispatching) return
+    working.current = true
+    setContinuing(true)
+    try {
+      await execute()
+    } catch {
+      if (isCurrent()) toast(failure)
+    } finally {
+      working.current = false
+      setContinuing(false)
+      window.dispatchEvent(new Event('canvas-agent-task-updated'))
+    }
+  }
 
   const rework = async (step: FlowStep): Promise<void> => {
-    if (!selected) return
+    if (!selected || !overview) return
     const input = { projectId, nodeId: selected, stageKey: step.nodeId }
-    try {
+    await runOperation(async () => {
       const preview = await window.api.flowAgentStageReworkPreview(input)
+      if (!isCurrent()) return
       if (!preview.ok || !preview.data?.canRework) {
-        toast(`无法返工：${preview.ok ? preview.data?.blockedReason ?? '流程不支持返工' : preview.error.message}`)
+        toast('无法返工：' + (preview.ok ? preview.data?.blockedReason ?? '流程不支持返工' : preview.error.message))
         return
       }
       const impact = preview.data
@@ -311,129 +293,89 @@ export function FlowOverviewPanel({ editor, projectId, onClose }: FlowOverviewPa
         steps.find((item) => item.nodeId === nodeId)?.title ?? nodeId
       )
       const confirmed = await useConfirmStore.getState().confirm({
-        title: `从「${step.title}」返工？`,
-        message: `重新执行：${titles.join('、')}。
-${impact.staleDeliveries.length} 份交付移入历史，保留 ${impact.keptDeliveries} 份交付。`,
+        title: '从「' + step.title + '」返工？',
+        message: '重新执行：' + titles.join('、') + '。\n' +
+          impact.staleDeliveries.length + ' 份交付移入历史，保留 ' + impact.keptDeliveries + ' 份交付。',
         confirmText: '确认返工',
         cancelText: '取消',
         danger: true
       })
-      if (!confirmed) return
+      if (!confirmed || !isCurrent()) return
       const result = await window.api.flowAgentStageRework(input)
-      if (!result.ok) {
-        toast(`返工失败：${result.error.message}`)
+      if (!isCurrent()) return
+      if (!result.ok || !result.data) {
+        toast(result.ok ? '未确认返工结果，请核对流程状态。' : '返工失败：' + result.error.message)
         return
       }
-      window.dispatchEvent(new Event('canvas-agent-task-updated'))
       toast('返工已准备，继续流程后将重新执行受影响步骤')
-    } catch {
-      toast('暂时无法返工')
-    }
+    }, '暂时无法返工，请刷新流程状态。')
   }
 
   const restoreDefinition = async (): Promise<void> => {
-    if (!editor || !canvasVersion || continuing) return
+    if (!editor || !canvasVersion) return
     const { buildId } = canvasVersion
-    const confirmed = await useConfirmStore.getState().confirm({
-      title: '恢复原流程定义？',
-      message: '将还原此流程的节点定义和输入连线。你可以在画布中撤销这次恢复。',
-      confirmText: '恢复原定义',
-      cancelText: '取消',
-      danger: true
-    })
-    if (!confirmed) return
-    setContinuing(true)
-    try {
-      await restoreFlowGraph(editor, projectId, buildId)
-      toast('已恢复原流程定义')
-    } catch (error) {
-      toast(error instanceof Error ? error.message : '流程定义恢复失败')
-    } finally {
-      setContinuing(false)
-    }
+    await runOperation(async () => {
+      const confirmed = await useConfirmStore.getState().confirm({
+        title: '恢复原流程定义？',
+        message: '将还原此流程的节点定义和输入连线。你可以在画布中撤销这次恢复。',
+        confirmText: '恢复原定义', cancelText: '取消', danger: true
+      })
+      if (!confirmed || !isCurrent()) return
+      try {
+        await restoreFlowGraph(editor, projectId, buildId)
+        if (isCurrent()) toast('已恢复原流程定义')
+      } catch (error) {
+        if (isCurrent()) toast(error instanceof Error ? error.message : '流程定义恢复失败')
+      }
+    }, '流程定义恢复失败')
   }
 
   const publishDefinition = async (): Promise<void> => {
-    if (!editor || !canvasVersion || continuing) return
+    if (!editor || !canvasVersion) return
     const { buildId } = canvasVersion
-    const confirmed = await useConfirmStore.getState().confirm({
-      title: '发布画布定义为新版本？',
-      message: '发布会校验当前节点和连线，并将这个版本用于下一次运行。',
-      confirmText: '发布新版本',
-      cancelText: '取消'
-    })
-    if (!confirmed) return
-    setContinuing(true)
-    try {
-      const published = await publishFlowGraphFromCanvas(editor, projectId, buildId)
-      toast(`已发布 v${published.sourceGraph?.version ?? 1}`)
-    } catch (error) {
-      toast(error instanceof Error ? error.message : '流程定义发布失败')
-    } finally {
-      setContinuing(false)
-    }
+    await runOperation(async () => {
+      const confirmed = await useConfirmStore.getState().confirm({
+        title: '发布画布定义为新版本？',
+        message: '发布会校验当前节点和连线，并将这个版本用于下一次运行。',
+        confirmText: '发布新版本', cancelText: '取消'
+      })
+      if (!confirmed || !isCurrent()) return
+      try {
+        const published = await publishFlowGraphFromCanvas(editor, projectId, buildId)
+        if (isCurrent()) toast('已发布 v' + (published.sourceGraph?.version ?? 1))
+      } catch (error) {
+        if (isCurrent()) toast(error instanceof Error ? error.message : '流程定义发布失败')
+      }
+    }, '流程定义发布失败')
   }
 
   const continueFlow = async (): Promise<void> => {
-    if (!editor || !selected || continuing || overview?.state !== 'waiting') return
-    if (materialKey && (!materialText.trim() || materialTooLarge)) return
-    const nodeId = selected as TLShapeId
-    const expectedTaskId = overview.taskId
-    setContinuing(true)
-    try {
-      await ensureCanvasSaved()
-      const current = await window.api.inspectFlowAgent({ projectId, nodeId })
-      if (!current.ok || current.data?.state !== 'waiting' ||
-          current.data.taskId !== expectedTaskId || selectedRef.current !== nodeId ||
-          (materialWait && (current.data.code !== 'FLOW_CONTEXT_OVER_BUDGET' ||
-            current.data.waitRevision !== materialWait.waitRevision)) ||
-          !editor.getShape(nodeId)) {
-        toast('流程状态已变化，请查看最新进度')
-        return
-      }
-      editor.updateShape({
-        id: nodeId,
-        type: 'node-card',
-        meta: { agentTask: JSON.stringify(current.data) }
-      })
-      const result = await runNodeManually(
-        editor, projectId, useGatewayStore.getState().providers, nodeId,
-        undefined, undefined, undefined, undefined,
-        materialKey ? {
-          taskId: current.data.taskId, waitRevision: current.data.waitRevision, text: materialText
-        } : undefined
-      )
-      if (result.status === 'failed') toast(result.reason ?? '继续流程失败')
-    } catch {
-      toast('继续流程失败，请查看运行状态')
-    } finally {
-      setContinuing(false)
-      window.dispatchEvent(new Event('canvas-agent-task-updated'))
-    }
+    if (!editor || !selected || overview?.state !== 'waiting' || overview.paused || adoptionUnconfirmed ||
+        (materialKey && (!materialText.trim() || materialTooLarge))) return
+    await runOperation(async () => {
+      const result = await continueObservedFlow(editor, projectId, selected as TLShapeId, overview, isCurrent,
+        materialKey ? { material: materialText, materialWaitRevision: materialWait?.waitRevision } : { adoption })
+      if (!result.ok && isCurrent()) toast(result.message ?? '继续流程失败，请核对运行状态。')
+    }, '继续流程失败，请核对运行状态。')
   }
 
-  const canPause = Boolean(overview && ['ready', 'running', 'waiting'].includes(overview.state))
-  const pause = useCallback(async () => {
-    if (!selected || !canPause || refreshFailed) return
-    const reply = await window.api.pauseFlowAgent({ projectId, nodeId: selected })
-    if (!reply.ok) toast(`暂停失败：${reply.error.message}`)
-    else toast(overview?.paused ? '已恢复派发' : '已暂停派发')
-  }, [selected, projectId, overview?.paused, canPause, refreshFailed])
+  const toggleDispatch = async (): Promise<void> => {
+    if (!editor || !selected || !overview || !dispatchAction || refreshFailed || working.current) return
+    const result = await controlFlowDispatch(projectId, selected, overview,
+      () => continueObservedFlow(editor, projectId, selected as TLShapeId, overview, isCurrent, { dispatchOnly: true }))
+    if (result && isCurrent()) toast(result.message)
+  }
 
-  const overall = overview
-    ? overview.state === 'completed'
-      ? { label: '已完成', color: '#34d399' }
-      : overview.state === 'failed' || overview.state === 'blocked'
-        ? { label: '已阻断', color: '#ff6b6b' }
-        : overview.state === 'cancelled'
-          ? { label: '已取消', color: '#9aa4b2' }
-          : overview.paused
-            ? { label: '已暂停', color: '#E0A458' }
-            : { label: '执行中', color: '#fbbf24' }
-    : { label: '未运行', color: '#6b7280' }
-
-  if (!loaded && !coordinators.length) {
-    return <div className="flow-overview fo-empty" role="status">正在读取流程总览…</div>
+  const actionsDisabled = continuing || dispatching || refreshFailed
+  const openRunRecord = (nodeId: string): void => {
+    if (!editor) return
+    const shapeId = (nodeId.startsWith('shape:') ? nodeId : createShapeId(nodeId)) as TLShapeId
+    if (!editor.getShape(shapeId)) {
+      toast('当前画布中找不到该节点')
+      return
+    }
+    useNodePanelStore.getState().open('contract', shapeId, 'run')
+    onClose()
   }
   const flowSelector = (
     coordinators.length > 1 && (
@@ -441,15 +383,7 @@ ${impact.staleDeliveries.length} 份交付移入历史，保留 ${impact.keptDel
         <AppSelect
           className="fo-flow-select"
           value={selected ?? ''}
-          onChange={(event) => {
-            selectedRef.current = event.target.value
-            setSelected(event.target.value)
-            setLoaded(false)
-            setRefreshFailed(false)
-            setOverview(null)
-            setCanvasVersion(undefined)
-            window.dispatchEvent(new Event('canvas-agent-task-updated'))
-          }}
+          onChange={(event) => selection.select(event.target.value)}
           aria-label="选择流程"
         >
           {coordinators.map((ref) => (
@@ -465,27 +399,44 @@ ${impact.staleDeliveries.length} 份交付移入历史，保留 ${impact.keptDel
     canvasVersion?.diverged && (
       <div className="fo-gated-note">
         <span role="status">画布已修改，当前定义与落画布时的版本存在差异</span>
-        <button type="button" className="fo-btn" disabled={continuing} onClick={() => void restoreDefinition()}>
+        <button type="button" className="fo-btn" disabled={actionsDisabled} onClick={() => void restoreDefinition()}>
           恢复原定义
         </button>
-        <button type="button" className="fo-btn" disabled={continuing} onClick={() => void publishDefinition()}>
+        <button type="button" className="fo-btn" disabled={actionsDisabled} onClick={() => void publishDefinition()}>
           发布新版本
         </button>
       </div>
     )
   )
+  const reviewingLiveDefinition = !overview || ['failed', 'completed', 'cancelled'].includes(overview.state)
+  const capabilityNotice = reviewingLiveDefinition && piIssues.length > 0 && (
+    <details className="fo-gated-note" data-flow-pi-preflight="" open={piIssues.length === 1}>
+      <summary>下一次运行前检查 · {piIssues.length} 个不兼容节点</summary>
+      <div className="fo-preflight-list" role="region" aria-label="不兼容节点检查结果" tabIndex={0}>
+        {piIssues.map((issue) => (
+          <div key={issue.nodeId}>
+            <span>{issue.nodeTitle}：{issue.message}</span>
+            <button type="button" className="fo-btn" onClick={() => locate(issue.nodeId)}>
+              定位{issue.nodeTitle}
+            </button>
+          </div>
+        ))}
+      </div>
+    </details>
+  )
   if (coordinators.length && !overview) {
     return (
       <div className="flow-overview">
-        <header className="fo-header">
-          {flowSelector}
+        {flowSelector && <header className="fo-header">{flowSelector}</header>}
+        <div className="fo-body">
           {versionNotice}
+          {capabilityNotice}
           <p role="status">{!loaded ? '正在读取流程总览…' : refreshFailed ? '读取流程失败，正在重试…' : '流程尚未运行'}</p>
-        </header>
+        </div>
       </div>
     )
   }
-  if (!coordinators.length || !overview) {
+  if (!coordinators.length || !overview || !overall) {
     return (
       <div className="flow-overview fo-empty">
         <Icon name="agent" size={30} />
@@ -502,6 +453,7 @@ ${impact.staleDeliveries.length} 份交付移入历史，保留 ${impact.keptDel
         {now.detail && now.detail !== steps.find((step) => step.nodeId === currentNodeId)?.detail && (
           <p className="fo-now-detail">{now.detail}</p>
         )}
+        {adoptionUnconfirmed && <p className="fo-now-detail" role="status">暂时无法核对待采用的产出；请查看当前运行记录。</p>}
         {materialKey && (
           <textarea
             aria-label="替代上下文材料"
@@ -509,29 +461,35 @@ ${impact.staleDeliveries.length} 份交付移入历史，保留 ${impact.keptDel
             placeholder="请输入精简后的材料"
             maxLength={4096}
             value={materialText}
-            disabled={continuing}
+            aria-describedby="flow-material-budget"
+            disabled={continuing || dispatching}
             onChange={(event) => setMaterialDraft({ key: materialKey, text: event.target.value })}
           />
         )}
-        {materialTooLarge && (
-          <p className="fo-now-detail" role="status">
-            材料为 {materialBytes} 字节，当前上限为 {materialWait?.limitBytes} 字节。
+        {materialWait?.limitBytes !== undefined && (
+          <p id="flow-material-budget" className={'fo-now-detail' + (materialTooLarge ? ' fo-material-over' : '')}>
+            {materialText.trim() ? materialBytes + ' / ' : '上限 '}{materialWait.limitBytes} 字节
+            {materialTooLarge ? '，请精简后提交。' : '（含材料格式开销）'}
           </p>
         )}
       </div>
       <div className="fo-now-actions">
-        {overview.state === 'waiting' && !overview.paused && (
-          <button type="button" className="fo-now-cta" disabled={refreshFailed || continuing || materialTooLarge || Boolean(materialKey && !materialText.trim())} onClick={() => void continueFlow()}>
-            {continuing ? '正在继续' : materialKey ? '提交材料并继续' : '继续流程'}
+        {now.nodeId && (waitReadout ? (
+          <button type="button" className="fo-now-cta" onClick={() => openRunRecord(waitReadout.nodeId)}>
+            查看运行记录
           </button>
-        )}
-        {now.action && now.nodeId && (
-          <button
-            type="button"
-            className={`fo-now-cta ${overview.state === 'waiting' && !overview.paused ? 'fo-now-cta-secondary' : ''}`}
-            onClick={() => (now.action === 'collaborate' ? collaborate(now.nodeId!) : locate(now.nodeId!))}
-          >
-            {now.action === 'collaborate' ? '去处理' : '定位'}
+        ) : now.action && (
+          <button type="button" className={'fo-now-cta' + (now.tone === 'human' ? '' : ' fo-now-cta-secondary')}
+            onClick={() => (now.action === 'collaborate' ? collaborate(now.nodeId!) : locate(now.nodeId!))}>
+            {now.action === 'collaborate' ? '去处理' : now.tone === 'human' ? '定位待办' : '定位'}
+          </button>
+        ))}
+        {overview.state === 'waiting' && !overview.paused && (
+          <button type="button" className={'fo-now-cta' + (!materialKey && (waitReadout || (now.action && now.tone === 'human')) ? ' fo-now-cta-secondary' : '')}
+            data-flow-continue-action={materialKey ? 'supply-material' : adoption ? 'adopt-output' : waitReadout ? 'check-result' : 'continue'}
+            disabled={actionsDisabled || adoptionUnconfirmed || overview.waitRevision === undefined || materialTooLarge || Boolean(materialKey && !materialText.trim())}
+            onClick={() => void continueFlow()}>
+            {continuing ? '处理中…' : materialKey ? '提交材料并继续' : adoption ? '采用产出并继续' : waitReadout ? '核对后继续' : '继续流程'}
           </button>
         )}
       </div>
@@ -542,23 +500,17 @@ ${impact.staleDeliveries.length} 份交付移入历史，保留 ${impact.keptDel
     <div className="flow-overview">
       <header className="fo-header">
         {flowSelector}
-        {overview.sourceGraph && (
-          <div className="fo-chip">本次运行来源 v{overview.sourceGraph.version} · {overview.sourceGraph.definitionId}</div>
-        )}
-        {versionNotice}
         <div className="fo-header-main">
           <div className="fo-header-title">
-            <h1>{overview.graph?.name || coordinators.find((ref) => ref.nodeId === selected)?.title || '流程'}</h1>
-            <p>{overview.goal || '多 Agent 协同流程'}</p>
-            {overview.children.map((child) => child.compositeWait && (
-              <p key={child.taskId}>等待人工提交 · {child.goal} / {child.compositeWait.stepKey}</p>
-            ))}
+            <h1 title={overview.graph?.name || selection.coordinator?.title || '流程'}>
+              {overview.graph?.name || selection.coordinator?.title || '流程'}
+            </h1>
           </div>
           <div className="fo-progress">
             <ProgressRing percent={progress.percent} />
             <div className="fo-progress-meta">
               <span className="fo-progress-count">
-                {progress.done}/{progress.total} 节点
+                  {progress.done}/{progress.total} 必需步骤
               </span>
               <span className="fo-overall" style={{ color: overall.color }}>
                 <span className={`fo-dot ${overview.state === 'running' ? 'is-pulse' : ''}`} style={{ background: overall.color }} />
@@ -569,7 +521,6 @@ ${impact.staleDeliveries.length} 份交付移入历史，保留 ${impact.keptDel
         </div>
       </header>
 
-      {!currentNodeId && currentAction}
       {offscreenStep && offscreenStep.nodeId === currentNodeId && (
         <div className="fo-current-shortcut">
           <span>{now?.title}</span>
@@ -579,7 +530,25 @@ ${impact.staleDeliveries.length} 份交付移入历史，保留 ${impact.keptDel
         </div>
       )}
 
-      <div className="fo-body" ref={bodyRef}>
+      <div className="fo-body" ref={bodyRef} tabIndex={0} role="region" aria-label="流程步骤与事件">
+        {overview.sourceGraph && (
+          <details className="fo-run-source">
+            <summary title={overview.sourceGraph.definitionId}>本次运行来源 v{overview.sourceGraph.version} · {overview.sourceGraph.definitionId}</summary>
+            <div className="fo-source-full">{overview.sourceGraph.definitionId}</div>
+          </details>
+        )}
+        {versionNotice}
+        {capabilityNotice}
+        {overview.goal && (
+          <details className="fo-task-goal">
+            <summary>任务目标<span className="fo-goal-preview">{overview.goal}</span></summary>
+            <p>{overview.goal}</p>
+          </details>
+        )}
+        {overview.children.filter((child) => child.compositeWait).map((child) => (
+          <p className="fo-composite-wait" key={child.taskId}>等待人工提交 · {child.goal} / {child.compositeWait?.stepKey}</p>
+        ))}
+        {!currentNodeId && currentAction}
         <section className="fo-section">
           <div className="fo-section-head">
             <span className="fo-section-title">
@@ -604,6 +573,7 @@ ${impact.staleDeliveries.length} 份交付移入历史，保留 ${impact.keptDel
                     <StepCard
                       step={step}
                       onLocate={locate}
+                      reworkDisabled={actionsDisabled}
                       onRework={overview.executionMode === 'graph' &&
                         ['waiting', 'blocked', 'completed'].includes(overview.state) &&
                         ['completed', 'review-passed'].includes(step.state)
@@ -628,6 +598,7 @@ ${impact.staleDeliveries.length} 份交付移入历史，保留 ${impact.keptDel
             <span className="fo-section-title">
               <Icon name="history" size={13} /> 事件时间线
             </span>
+            {overview.events.length > 0 && <span className="fo-section-meta">显示 {events.length} / {overview.events.length} 条</span>}
           </div>
           <div className="fo-timeline">
             {events.length === 0 && <div className="fo-timeline-empty">暂无协调事件</div>}
@@ -649,21 +620,28 @@ ${impact.staleDeliveries.length} 份交付移入历史，保留 ${impact.keptDel
                             : tone === 'review' ? '审核' : 'Agent'}
                       </span>
                       <span className="fo-event-label">{eventLabel(event.event)}</span>
+                      <span className="fo-event-revision" aria-label={'修订 ' + event.revision}>#{event.revision}</span>
                     </div>
                   </div>
                 </div>
               )
             })}
           </div>
+          {events.length < overview.events.length && (
+            <button type="button" className="fo-btn fo-older-events"
+              onClick={() => setEventPage({ key: historyKey, count: visibleCount + 16 })}>
+              查看更早记录
+            </button>
+          )}
         </section>
       </div>
 
       <footer className="fo-footer">
         <div className="fo-footer-actions">
-          {canPause && (
-            <button type="button" disabled={refreshFailed} className="fo-btn" onClick={() => void pause()}>
+          {dispatchAction && (
+            <button type="button" disabled={actionsDisabled} className="fo-btn" onClick={() => void toggleDispatch()}>
               <Icon name={overview.paused ? 'play' : 'pause'} size={12} />
-              {overview.paused ? '恢复派发' : '暂停派发'}
+              {dispatching ? '处理中…' : flowDispatchLabel(dispatchAction, overview)}
             </button>
           )}
           <button type="button" className="fo-btn" onClick={() => selected && locate(selected)}>

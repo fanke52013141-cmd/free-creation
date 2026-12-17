@@ -15,6 +15,8 @@ import {
   type ReviewDecision
 } from '../../shared/agent-flow/node-contracts'
 import { canonicalFlowJson } from '../../shared/agent-flow/semantic-revision'
+import { isLegacyArchivedExecutionResult } from '../../shared/engine/archived-execution-result'
+import { readCurrentReviewDecision } from '../../shared/agent-flow/review'
 import { readStoredNodeRunStatus } from '../../shared/engine/run-status'
 import { AgentRuntimeError } from '../../shared/agent-flow/runtime-contracts'
 
@@ -68,6 +70,7 @@ export function reviewBinding(
     )
     if (
       !saved ||
+      isLegacyArchivedExecutionResult(saved) ||
       !port ||
       !(expectedPortType ? port.type === expectedPortType : ['text', 'json', 'any'].includes(port.type)) ||
       !connections.length ||
@@ -141,10 +144,8 @@ export class FlowReviewStore {
         return null
       if (!assertReviewEvidenceForMode(this.db, file.meta.id, current.config.reviewMode, record.decision))
         return null
-      return canonicalFlowJson(JSON.parse(current.shape.meta?.nodeResult ?? '{}')) ===
-        canonicalFlowJson(record.decision)
-        ? record
-        : null
+      const decision = readCurrentReviewDecision(current.shape)
+      return decision && canonicalFlowJson(decision) === canonicalFlowJson(record.decision) ? record : null
     } catch {
       return null
     }

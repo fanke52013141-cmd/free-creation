@@ -68,6 +68,7 @@ describe('协作界面只信当前读取及精确候选', () => {
   const primary = () => host.querySelector<HTMLButtonElement>('.agent-flow-accept')!
 
   beforeEach(() => {
+    props.editor = { ...props.editor } as typeof props.editor
     vi.stubGlobal('React', React)
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
     vi.stubGlobal('api', api)
@@ -191,6 +192,64 @@ describe('协作界面只信当前读取及精确候选', () => {
       action: 'submit', decision: 'edit', gateId, accepted: true, text: '',
       selectedOutputs: [ref('a')], editedOutput: { kind: 'text', text: '人工修订 V2' }
     })
+  })
+
+  it('切换页签和只存笔记保留同轮草稿；旧预览、其他候选和新轮不可沿用改稿', async () => {
+    const gated = { ...waiting, task: { ...waiting.task, humanGate: {
+      gateId: 'sha256:' + 'c'.repeat(64), taskId: waiting.task.taskId, waitRevision: 1, roleId: 'owner',
+      allowed: ['approve', 'edit', 'reject', 'respond'], candidates: [ref('a'), ref('b')],
+      proposalRefs: [ref('a')], purpose: 'adoption'
+    } } } as FlowAgentCollaborationView
+    api.flowAgentCollaboration.mockResolvedValue(envelope(gated))
+    api.readFlowAsset.mockImplementation((input) => Promise.resolve(value(input.versionId)))
+    await render()
+    const note = 'textarea[aria-label="讨论或反馈"]'
+    const edit = 'textarea[aria-label="修改交付版本"]'
+    const handoff = 'textarea[aria-describedby="collaboration-handoff-limit"]'
+    const textarea = (selector: string) => host.querySelector<HTMLTextAreaElement>(selector)
+    const fill = async (selector: string, value: string) => {
+      const field = textarea(selector)!
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!.call(field, value)
+        field.dispatchEvent(new Event('input', { bubbles: true }))
+      })
+    }
+    await select('a')
+    await tap('查看所选版本')
+    await tap('编辑后采用')
+    await fill(edit, '尚未交付的改稿')
+    await fill(handoff, '请使用修改版')
+    await fill(note, '单独的笔记')
+    await render(<div>其他页签</div>)
+    await render()
+    expect(textarea(note)?.value).toBe('单独的笔记')
+    expect(textarea(edit)?.value).toBe('尚未交付的改稿')
+    expect(textarea(handoff)?.value).toBe('请使用修改版')
+    expect(primary().disabled).toBe(true)
+    await tap('确认修改并交付')
+    expect(api.cooperateFlowAgent).not.toHaveBeenCalled()
+    await tap('查看所选版本')
+    expect(primary().disabled).toBe(false)
+    api.cooperateFlowAgent.mockResolvedValueOnce(envelope({ ...gated, revision: gated.revision + 1 }))
+    await tap('保存讨论')
+    expect(api.cooperateFlowAgent.mock.calls.map(([input]) => input.action)).toEqual(['note'])
+    expect(textarea(note)?.value).toBe('')
+    expect(textarea(edit)?.value).toBe('尚未交付的改稿')
+    expect(textarea(handoff)?.value).toBe('请使用修改版')
+    expect(primary().disabled).toBe(false)
+    await select('b')
+    expect(textarea(edit)).toBeNull()
+    expect(primary().disabled).toBe(true)
+    await select('a')
+    expect(textarea(edit)?.value).toBe('尚未交付的改稿')
+    const nextRound = { ...gated, task: { ...gated.task, waitRevision: 2, humanGate: {
+      ...gated.task.humanGate!, waitRevision: 2
+    } } }
+    api.flowAgentCollaboration.mockResolvedValue(envelope(nextRound))
+    await render(<AgentCollaborationPanel key="new-wait" {...props} />)
+    expect(textarea(edit)).toBeNull()
+    expect(textarea(handoff)?.value).toBe('')
+    expect(primary().disabled).toBe(true)
   })
 
   it('没有候选时仅显示合法的回复或拒绝，不误报采用', async () => {

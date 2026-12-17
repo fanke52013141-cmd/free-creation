@@ -1,0 +1,15 @@
+# Channel identity only. Not an installer configuration ready for distribution.
+# L0 intentionally prevents packaging even on a machine with signing credentials.
+extends: ./electron-builder.yml
+appId: com.canvas-studio.commercial-offline
+productName: Canvas Studio Offline
+beforePack: scripts/block-commercial-offline-packaging.cjs
+extraMetadata:
+  canvasBuildProfile: commercial-offline
+  canvasAppId: com.canvas-studio.commercial-offline
+directories:
+  output: dist/commercial-offline
+nsis:
+  artifactName: 'canvas-studio-commercial-offline-${version}-setup.${ext}'
+  shortcutName: Canvas Studio Offline
+  uninstallDisplayName: Canvas Studio Offline

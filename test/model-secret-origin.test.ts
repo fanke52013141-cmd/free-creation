@@ -1,5 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import Database from 'better-sqlite3'
+import { ModelDefinitionSchema } from '@free-creation/model-contracts'
+import {
+  resolveFlowToolModelBinding,
+  readFlowToolModelCredential
+} from '../src/main/model-host/flow-model-binding'
 import { migrateDatabase } from '../src/main/store/db-migrations'
 import { SecretVault, setActiveVault, type VaultDatabase } from '../src/main/security/keystore/vault'
 import { createInMemorySoftwareAdapter } from '../src/main/security/license/device/software'
@@ -31,6 +36,43 @@ afterEach(() => {
 })
 
 describe('SqliteModelHost origin-bound secrets', () => {
+  it('blocks stale and redirected credentials in both Flow phases with the real SQLite vault', async () => {
+    // Only the model definition is a fixture. The connection, software-backed
+    // vault, origin comparison and two-stage credential reads use production code.
+    const definition = ModelDefinitionSchema.parse({
+      id: 'origin-proof',
+      name: 'origin-proof',
+      modelId: 'fixture',
+      connectionId: baseInput.id,
+      capabilities: [{ operation: 'text.generate' }],
+      agentToolCallingValidation: { status: 'verified' }
+    })
+    const catalog = {
+      getModel: async () => definition,
+      getConnection: host.getConnection.bind(host)
+    }
+    await host.saveConnection({ ...baseInput, apiKey: 'fixture-before' })
+    const before = await resolveFlowToolModelBinding(catalog, definition.id, {}, 'preflight')
+    await expect(readFlowToolModelCredential(host, before)).resolves.toBe('fixture-before')
+
+    // Simulate metadata drift after preflight. The vault still holds only the old origin.
+    const redirected = 'https://changed-origin.invalid/v1'
+    db.prepare('UPDATE model_connections SET base_url = ? WHERE id = ?').run(redirected, baseInput.id)
+    const unavailable = { code: 'AGENT_MODEL_KEY_UNAVAILABLE', phase: 'credentials' }
+    await expect(readFlowToolModelCredential(host, before)).rejects.toMatchObject(unavailable)
+    for (const phase of ['preflight', 'dispatch'] as const) {
+      const binding = await resolveFlowToolModelBinding(catalog, definition.id, {}, phase)
+      expect(binding.connection.baseUrl).toBe(redirected)
+      await expect(readFlowToolModelCredential(host, binding)).rejects.toMatchObject(unavailable)
+    }
+
+    // Confirm the denial isn't caused by an unusable fixture: explicitly bind a new key.
+    await host.saveConnection({ ...baseInput, baseUrl: redirected, apiKey: 'fixture-after' })
+    const refreshed = await resolveFlowToolModelBinding(catalog, definition.id, {}, 'dispatch')
+    await expect(readFlowToolModelCredential(host, refreshed)).resolves.toBe('fixture-after')
+    await expect(readFlowToolModelCredential(host, before)).rejects.toMatchObject(unavailable)
+  })
+
   it('rejects an origin change without a new key and leaves the old binding intact', async () => {
     await host.saveConnection({ ...baseInput, apiKey: 'sk-old-origin' })
 

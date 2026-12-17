@@ -1,5 +1,6 @@
 // 模型网关 IPC handlers（信封规范见《技术框架与规范》§10）
-import { dialog, ipcMain, shell, type BrowserWindow } from 'electron'
+import { dialog, shell, type BrowserWindow } from 'electron'
+import { ipcMain } from '../security/license/business-ipc'
 import { IPC } from '../../shared/contracts'
 import type {
   DreaminaLoginCheckResult,

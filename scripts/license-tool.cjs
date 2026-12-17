@@ -46,7 +46,9 @@ function buildTrustedRootKid() {
   const file = join(root, 'src', 'main', 'security', 'license', 'trusted-root.generated.ts')
   if (!existsSync(file)) return null
   const text = readFileSync(file, 'utf8')
-  const kid = /kid:\s*'([^']+)'/.exec(text)
+  const kid =
+    /export const LEGACY_DEVELOPMENT_ROOT_KID\s*=\s*'([^']+)'/.exec(text) ??
+    /kid:\s*'([^']+)'/.exec(text)
   return kid ? kid[1] : null
 }
 

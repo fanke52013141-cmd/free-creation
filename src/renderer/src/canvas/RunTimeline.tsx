@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { GenerationLoadingOverlay } from './GenerationLoadingOverlay'
+import { formatRunDiagnosticTime } from './run-time-format'
 
 type TimelineEntry = import('@shared/observability').DiagnosticsEvent
 
@@ -65,7 +66,7 @@ export function RunTimeline({ traceId }: { traceId: string }): React.JSX.Element
         {entries.map((event, index) => (
           <li key={event.eventId ?? index} className={`run-timeline-item level-${event.level}`}>
             <small>
-              {(event.timestamp ?? '').slice(11, 23)} · {event.event}
+              <time dateTime={event.timestamp} title={event.timestamp}>{formatRunDiagnosticTime(event.timestamp)}</time> · {event.event}
               {event.nodeId ? ` · ${event.nodeId}` : ''}
               {event.requestId ? ` · ${event.requestId}` : ''}
             </small>

@@ -38,12 +38,21 @@ import {
 } from '../registry'
 import { NodeIdentity, NodePrimaryButton } from '../../canvas/NodePresentation'
 import { useNodePanelStore } from '../../stores/nodePanel'
+import { useAppStore } from '../../stores/app'
 import { markUndoPoint } from '../../canvas/history'
 import { AppSelect } from '../../components/AppSelect'
+import { FlowPiSkillAuthorization } from '../../capabilities/FlowPiSkillAuthorization'
+import { FlowExpertPiCatalog } from '../../capabilities/FlowExpertPiCatalog'
 import { NumberStepper } from '../../components/NumberStepper'
 import { FlowNodeSelect, FlowNodeTargets, FlowTransitions } from './agentFlowEditors'
 import { canvasFlowDeclarations } from '../../canvas/agent-flow-declarations'
+import { declaredFlowPiIssues, flowPiTargetIssue } from '../../canvas/flow-pi-readiness'
 import { resolveFlowDeclaration } from '@shared/agent-flow/declarations'
+import { definitionContent } from '@shared/agent-flow/flow-definition'
+import { canonicalFlowJson } from '@shared/agent-flow/semantic-revision'
+import { ensureCanvasSaved } from '../../canvas/flow-asset-actions'
+import { FROZEN_AGENT_CONFIGURATION } from '../../canvas/agent-workbench-view'
+import { useFlowConfigLock } from '../../canvas/use-flow-config-lock'
 import { beginFlowConfigEdit } from './agentFlowDiagnostics'
 import './agentFlow.css'
 
@@ -58,6 +67,11 @@ const defaults = {
   'state-machine': DEFAULT_STATE_NODE_CONFIG
 }
 type FlowType = keyof typeof schemas
+function flowLockExplanation(reason: ReturnType<typeof useFlowConfigLock>['reason']): string {
+  return reason === 'checking' ? '正在核对当前任务是否可编辑。'
+    : reason === 'unavailable' ? '当前无法确认可编辑性，暂不改动配置。'
+      : FROZEN_AGENT_CONFIGURATION
+}
 function parsedConfigOf(shape: NodeBodyProps['shape']): Record<string, unknown> | null {
   try {
     const result = schemas[shape.props.nodeType as FlowType].safeParse(
@@ -84,6 +98,8 @@ function savedReworkLimitExceedsMaximum(raw: string): boolean {
 function AgentFlowBody({ shape }: NodeBodyProps): React.JSX.Element {
   const editor = useEditor()
   const [selectedEvent, setSelectedEvent] = useState('')
+  const projectId = useAppStore((state) => state.currentProject?.id)
+  const configLock = useFlowConfigLock(editor, projectId, shape.id, shape.props.nodeType)
   const config = configOf(shape)
   const agent = shape.props.nodeType === 'agent'
   const review = shape.props.nodeType === 'ai-review'
@@ -92,11 +108,13 @@ function AgentFlowBody({ shape }: NodeBodyProps): React.JSX.Element {
     'agent-flow-declaration-issue',
     () => {
       const graph = canvasFlowDeclarations(editor)
-      return resolveFlowDeclaration(
+      const declaredIssue = resolveFlowDeclaration(
         { id: shape.id, type: shape.props.nodeType, config: shape.props.config, outputPortIds: [] },
         graph.nodes,
         graph.edges
       ).issues[0]
+      const capability = agent ? declaredFlowPiIssues(editor, shape.id)[0] : undefined
+      return declaredIssue ?? (capability ? `${capability.nodeTitle}：${capability.message}` : undefined)
     },
     [editor, shape]
   )
@@ -147,6 +165,11 @@ function AgentFlowBody({ shape }: NodeBodyProps): React.JSX.Element {
                 : '当前阶段没有可提交的事件，可在设置中添加转换'}
             </p>
           ) : null}
+          {chosenEvent?.length > 20 && (
+            <p className="agent-flow-pending state-machine-full-event">
+              {pendingSubmission ? '选中事件：' : '将提交：'}{chosenEvent}
+            </p>
+          )}
           {instance && issue && (
             <p className="agent-flow-pending" role="status">
               {issue}
@@ -169,15 +192,30 @@ function AgentFlowBody({ shape }: NodeBodyProps): React.JSX.Element {
         {eventOptions.length > 0 && (
           <NodePrimaryButton
             className="state-machine-submit"
-            title={`提交事件「${chosenEvent}」`}
+            title={pendingSubmission && pendingSubmission.event !== chosenEvent
+              ? `以「${chosenEvent}」替换待执行的「${pendingSubmission.event}」`
+              : `提交事件「${chosenEvent}」`}
+            disabled={pendingSubmission?.event === chosenEvent}
             onClick={async () => {
               const event = chosenEvent
               if (!event) return
+              if (pendingSubmission && pendingSubmission.event !== event) {
+                const confirmed = await useConfirmStore.getState().confirm({
+                  title: '替换待执行事件？',
+                  message: `「${pendingSubmission.event}」尚未执行。替换后，只会运行「${event}」。`,
+                  confirmText: '替换事件'
+                })
+                if (!confirmed) return
+              }
+              const current = editor.getShape<NodeBodyProps['shape']>(shape.id)
+              if (!current ||
+                  current.meta?.stateMachinePending !== meta?.stateMachinePending ||
+                  (parseStateMachineInstance(current.meta?.stateMachine)?.revision ?? 1) !== nextRevision) return
               editor.updateShape({
                 id: shape.id,
                 type: 'node-card',
                 meta: {
-                  ...(shape.meta ?? {}),
+                  ...(current.meta ?? {}),
                   stateMachinePending: JSON.stringify({
                     eventId: crypto.randomUUID(),
                     event,
@@ -188,7 +226,9 @@ function AgentFlowBody({ shape }: NodeBodyProps): React.JSX.Element {
               markUndoPoint(editor, 'state-machine-submit-event')
             }}
           >
-            提交事件「{chosenEvent}」
+            {pendingSubmission
+              ? pendingSubmission.event === chosenEvent ? '事件已提交' : `替换为「${chosenEvent}」`
+              : chosenEvent?.length > 20 ? '提交选中事件' : `提交事件「${chosenEvent}」`}
           </NodePrimaryButton>
         )}
         {instance && (
@@ -247,28 +287,34 @@ function AgentFlowBody({ shape }: NodeBodyProps): React.JSX.Element {
               ? '图片'
               : config.reviewMode === 'audio'
                 ? '音频'
-                : config.reviewMode === 'sampled-video' || config.reviewMode === 'audio-video'
-                  ? '音视频'
-                  : '文本/JSON'}
+                : config.reviewMode === 'sampled-video'
+                  ? '视频抽帧'
+                  : config.reviewMode === 'audio-video' ? '音视频' : '文本/JSON'}
           </span>
         </div>
       )}
       {shape.props.nodeType !== 'state-machine' && (
         <label className="agent-flow-text">
-          <span>{review ? '审核标准' : '任务目标'}</span>
+          <span>{review ? '审核标准' : '任务目标'}{configLock.locked && (
+            <small className="agent-flow-body-lock" data-agent-body-config-lock>
+              {configLock.reason === 'active' ? ' · 本轮已固定' : ' · 暂不可改'}
+            </small>
+          )}</span>
           <textarea
             className="node-textarea"
             aria-label={review ? '审核标准' : '任务目标'}
             value={shape.props.text}
             maxLength={16384}
+            readOnly={configLock.locked}
+            title={configLock.locked ? flowLockExplanation(configLock.reason) : undefined}
             placeholder={review ? '写明通过条件和需要检查的内容' : '描述任务目标与交付资产'}
-            onChange={(event) =>
-              editor.updateShape({
+            onChange={(event) => {
+              if (configLock.canEditNow()) editor.updateShape({
                 id: shape.id,
                 type: 'node-card',
                 props: { text: event.target.value }
               })
-            }
+            }}
           />
         </label>
       )}
@@ -326,6 +372,7 @@ function invalidFlowDraft(type: FlowType, draft: Record<string, unknown>): strin
 
 function AgentFlowSettings({ shape, editor, projectId }: NodeSettingsProps): React.JSX.Element {
   const type = shape.props.nodeType as FlowType
+  const configLock = useFlowConfigLock(editor, projectId, shape.id, type)
   const [saved, setSaved] = useState(shape.props.config)
   const [draft, setDraft] = useState<Record<string, unknown>>(() => configOf(shape))
   const [error, setError] = useState('')
@@ -345,6 +392,14 @@ function AgentFlowSettings({ shape, editor, projectId }: NodeSettingsProps): Rea
   const [catalog, setCatalog] = useState<FlowAgentCatalog | null>(null)
   const [repairConfirmed, setRepairConfirmed] = useState(false)
   const [contextPreview, setContextPreview] = useState<Record<number, string>>({})
+  const publishInFlight = useRef(false)
+  const publishMounted = useRef(false)
+  const [publishStatus, setPublishStatus] = useState<{ kind: 'busy' | 'error' | 'receipt'; text: string }>()
+  useEffect(() => {
+    publishMounted.current = true
+    return () => { publishMounted.current = false }
+  }, [])
+
   const savedConfigIsValid = parsedConfigOf(shape) !== null
   useEffect(() => {
     if (type === 'state-machine' || !window.api.flowAgentCatalog) return
@@ -362,11 +417,26 @@ function AgentFlowSettings({ shape, editor, projectId }: NodeSettingsProps): Rea
     }
   }, [projectId, shape.id, type])
   const graph = useValue('agent-flow-targets', () => canvasFlowDeclarations(editor), [editor])
+  const fixedPiScopes = type === 'agent' ? graph.shapes.flatMap((owner) => {
+    if (owner.id === shape.id || owner.props.nodeType !== 'agent') return []
+    try {
+      const parsed = AgentNodeConfigSchema.safeParse(JSON.parse(owner.props.config))
+      if (!parsed.success || parsed.data.role !== 'coordinator' ||
+          parsed.data.graph?.inputProtocol !== 'scoped-v2' ||
+          !parsed.data.allowedNodeIds.includes(shape.id)) return []
+      const stage = parsed.data.graph.nodes.find((item) => item.nodeId === shape.id)
+      return stage?.kind === 'agent' && stage.professional && stage.piSkillMethod
+        ? [{ scope: { projectId, coordinatorNodeId: owner.id, nodeId: shape.id }, methodKey: JSON.stringify(stage.piSkillMethod) }]
+        : []
+    } catch { return [] }
+  }) : []
   const options = graph.shapes
     .filter((node) => node.id !== shape.id)
     .map((node) => ({
       id: node.id,
-      label: `${node.props.title || '未命名'} · ${getNodeType(node.props.nodeType)?.label ?? '节点'}`
+      label: `${node.props.title || '未命名'} · ${getNodeType(node.props.nodeType)?.label ?? '节点'}`,
+      nodeType: node.props.nodeType,
+      config: node.props.config
     }))
   const list = (key: string): string[] =>
     Array.isArray(draft[key]) ? (draft[key] as string[]) : []
@@ -380,7 +450,12 @@ function AgentFlowSettings({ shape, editor, projectId }: NodeSettingsProps): Rea
     <FlowNodeTargets
       label={label}
       values={list(key)}
-      options={options}
+      options={key === 'allowedNodeIds' && draft.role !== 'builder'
+        ? options.map((option) => ({
+            ...option,
+            flowIssue: flowPiTargetIssue(option.nodeType, option.config)
+          }))
+        : options}
       onChange={(value) => update(key, value)}
     />
   )
@@ -396,10 +471,16 @@ function AgentFlowSettings({ shape, editor, projectId }: NodeSettingsProps): Rea
   // 用户主动编辑的版本号：只有它驱动自动保存；撤销/外部重置不走这条路。
   const [editVersion, setEditVersion] = useState(0)
   const pendingEditRef = useRef(false)
-  const attemptSave = (showErrors: boolean): boolean => {
-    // 已保存配置无效且未确认修复：自动保存不得把修复前内容写回节点。
-    if (!savedConfigIsValidRef.current && !repairConfirmedRef.current) {
-      if (showErrors) setError('已保存的配置无效。请先恢复默认配置，再保存修复结果。')
+  const attemptSave = (showErrors: boolean, confirmRepair = false): boolean => {
+    if (!configLock.canEditNow()) return false
+    // 默认配置只是一份修复草稿；自动保存和卸载冲刷都无权写回。
+    if (!savedConfigIsValidRef.current && (!confirmRepair || !repairConfirmedRef.current)) {
+      if (showErrors && confirmRepair) setError('已保存的配置无效。请先载入默认配置，再确认应用修复。')
+      return false
+    }
+    if (confirmRepair && !savedConfigIsValidRef.current &&
+        editor.getShape<NodeSettingsProps['shape']>(shape.id)?.props.config !== shape.props.config) {
+      setError('已保存的配置已变化。请重新核对后再应用。')
       return false
     }
     const result = schemas[type].safeParse(draftRef.current)
@@ -429,6 +510,7 @@ function AgentFlowSettings({ shape, editor, projectId }: NodeSettingsProps): Rea
         props: { config: serialized }
       })
       setError('')
+      if (!savedConfigIsValidRef.current) setRepairConfirmed(false)
       terminal('applied', 'apply')
       return true
     } catch {
@@ -447,14 +529,14 @@ function AgentFlowSettings({ shape, editor, projectId }: NodeSettingsProps): Rea
   })
   // 草稿编辑防抖自动保存；卸载（关面板/切节点/切 tab，blur 不触发）时立即冲刷。
   useEffect(() => {
-    if (editVersion === 0) return
+    if (editVersion === 0 || !savedConfigIsValid) return
     pendingEditRef.current = true
     const timer = window.setTimeout(() => {
       pendingEditRef.current = false
       attemptRef.current(true)
     }, 800)
     return () => window.clearTimeout(timer)
-  }, [editVersion])
+  }, [editVersion, savedConfigIsValid])
   useEffect(
     () => () => {
       if (pendingEditRef.current) attemptRef.current(true)
@@ -475,6 +557,7 @@ function AgentFlowSettings({ shape, editor, projectId }: NodeSettingsProps): Rea
     }
   }
   const update = (key: string, value: unknown): void => {
+    if (!configLock.canEditNow()) return
     const next = { ...draft, [key]: value }
     if (key === 'maxParallelTasks' && draft.executionMode === 'graph' && typeof value === 'number') {
       // One edit must save both the runtime limit and the reusable graph declaration.
@@ -1027,9 +1110,91 @@ function AgentFlowSettings({ shape, editor, projectId }: NodeSettingsProps): Rea
       </button>
     </fieldset>
   )
+  const readPublishContent = (): { name: string; content: string; count: number } => {
+    if (!configLock.canEditNow()) throw new Error('任务配置暂不可编辑，未发布定义。')
+    const current = editor.getShape<NodeBodyProps['shape']>(shape.id)
+    if (!current) throw new Error('找不到主控节点，未发布定义。')
+    const candidate = AgentNodeConfigSchema.safeParse(draftRef.current)
+    if (!candidate.success || candidate.data.role !== 'coordinator' || candidate.data.executionMode !== 'fixed-order' || !candidate.data.stages)
+      throw new Error('阶段配置有误。请点击「保存配置」检查并补齐，未发布定义。')
+    const savedConfig = parsedConfigOf(current)
+    if (!savedConfig || canonicalFlowJson(candidate.data) !== canonicalFlowJson(savedConfig))
+      throw new Error('当前修改尚未保存。请先保存配置，再发布新定义版本。')
+    const currentGraph = canvasFlowDeclarations(editor)
+    const declaration = resolveFlowDeclaration(
+      { id: shape.id, type, config: current.props.config, outputPortIds: [] },
+      currentGraph.nodes,
+      currentGraph.edges
+    )
+    if (declaration.issues.length) throw new Error(`未发布定义：${declaration.issues.join('；')}`)
+    const name = current.props.title.trim() || '流程定义'
+    if (!current.props.text.trim()) throw new Error('请先填写主控卡片的任务目标，未发布定义。')
+    if (name.length > 120) throw new Error('流程名称不能超过 120 字，未发布定义。')
+    return {
+      name,
+      content: canonicalFlowJson(definitionContent({
+        name,
+        coordinatorGoal: current.props.text,
+        stages: candidate.data.stages
+      })),
+      count: candidate.data.stages.length
+    }
+  }
+
+  const publishFixedDefinition = async (): Promise<void> => {
+    if (publishInFlight.current) return
+    publishInFlight.current = true
+    let submitted = false
+    try {
+      const expected = readPublishContent()
+      setPublishStatus({ kind: 'busy', text: '等待发布确认…' })
+      const confirmed = await useConfirmStore.getState().confirm({
+        title: '发布新的流程定义版本？',
+        message: `「${expected.name}」共 ${expected.count} 个阶段。发布会保存当前定义的独立版本，不修改历史版本，也不会启动任务。`,
+        confirmText: '发布新版本'
+      })
+      if (!publishMounted.current) return
+      if (!confirmed) {
+        setPublishStatus(undefined)
+        return
+      }
+      setPublishStatus({ kind: 'busy', text: '正在核对保存状态…' })
+      await ensureCanvasSaved(projectId)
+      const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(expected.content))
+      if (!publishMounted.current || editor.isDisposed) return
+      if (readPublishContent().content !== expected.content)
+        throw new Error('确认后配置发生变化，未发布定义。请重新核对后发布。')
+      const expectedContentHash = `sha256:${Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('')}`
+      setPublishStatus({ kind: 'busy', text: '正在发布定义版本…' })
+      submitted = true
+      const reply = await window.api.flowDefinitionPublish({
+        projectId,
+        definitionId: shape.id,
+        name: expected.name,
+        coordinatorNodeId: shape.id,
+        expectedContentHash
+      })
+      if (!publishMounted.current) return
+      if (!reply.ok) {
+        setPublishStatus({ kind: 'error', text: `未发布：${reply.error.message} 历史版本不受影响。` })
+      } else {
+        setPublishStatus({ kind: 'receipt', text: `已发布定义 v${reply.data.definition.version}` })
+      }
+    } catch (cause) {
+      if (publishMounted.current) setPublishStatus({
+        kind: 'error',
+        text: submitted
+          ? '未收到发布回执。请先核对已发布版本，不要连续重试。'
+          : cause instanceof Error ? cause.message : '定义未发布，请核对保存状态。'
+      })
+    } finally {
+      publishInFlight.current = false
+    }
+  }
+
   const save = (): void => {
     // 显式提交：立即校验并提示全部错误；防抖中的自动保存到点后无变化即跳过。
-    if (!attemptSave(true)) {
+    if (!attemptSave(true, true)) {
       requestAnimationFrame(() => {
         errorNotice.current?.focus({ preventScroll: true })
         errorNotice.current?.scrollIntoView?.({ block: 'nearest' })
@@ -1038,16 +1203,20 @@ function AgentFlowSettings({ shape, editor, projectId }: NodeSettingsProps): Rea
   }
   return (
     <section className="node-settings agent-flow-settings">
+      {configLock.locked && <p className="contract-settings-hint" role="status" data-agent-config-frozen>
+        {flowLockExplanation(configLock.reason)}
+      </p>}
+      <fieldset className="agent-flow-config-fields" disabled={configLock.locked} aria-label="任务配置">
       {!savedConfigIsValid && !repairConfirmed && (
         <div className="contract-settings-hint" role="alert">
           <p>已保存的节点配置无效，当前无法运行。恢复默认配置后可检查并保存修复结果。</p>
           <button
             type="button"
             onClick={() => {
+              pendingEditRef.current = false
               setDraft(defaults[type] as Record<string, unknown>)
               setRepairConfirmed(true)
               setError('')
-              setEditVersion((version) => version + 1)
             }}
           >
             恢复默认配置
@@ -1055,9 +1224,31 @@ function AgentFlowSettings({ shape, editor, projectId }: NodeSettingsProps): Rea
         </div>
       )}
       {!savedConfigIsValid && repairConfirmed && (
-        <p className="contract-settings-hint" role="status">
-          默认配置已载入草稿。保存后才会替换无效配置。
-        </p>
+        <div className="contract-settings-hint" role="region" aria-label="配置修复草稿">
+          <p role="status">
+            默认配置已载入修复草稿，当前配置未修改。应用后将替换该节点的配置；
+            {type === 'agent' && '请核对职责、参与方式、步数和并发设置。'}
+            {type === 'state-machine' && '请核对阶段和状态转换。'}
+            {type === 'ai-review' && '请核对审核规则和返工次数。'}
+            关闭或取消不会保存此草稿。
+          </p>
+          {type === 'agent' && (
+            <p>应用后：{draft.role === 'coordinator' ? '主控 Agent' : '专业 Agent'} ·
+              {draft.interactionMode === 'autonomous' ? '全自动' : '人机协作'} ·
+              最多 {String(draft.maxSteps)} 步 · 并发 {String(draft.maxParallelTasks ?? 1)}
+            </p>
+          )}
+          <div className="agent-flow-repair-actions">
+            <button type="button" onClick={() => {
+              pendingEditRef.current = false
+              setRepairConfirmed(false)
+              setDraft(configOf(shape))
+              setStateLines(null)
+              setError('')
+            }}>取消修复</button>
+            <button type="button" className="website-settings-save" onClick={save}>确认应用修复</button>
+          </div>
+        </div>
       )}
       {type === 'agent' && (
         <>
@@ -1136,33 +1327,20 @@ function AgentFlowSettings({ shape, editor, projectId }: NodeSettingsProps): Rea
               {draft.executionMode === 'fixed-order' && (
                 <fieldset className="agent-flow-targets">
                   <legend>流程定义版本（可复用，与运行分离）</legend>
+                  <p className="contract-settings-hint">保存配置只修改画布。发布会创建独立、可复用的定义版本。</p>
                   <button
                     type="button"
                     aria-label="发布流程定义版本"
-                    onClick={() => {
-                      void window.api
-                        .flowDefinitionPublish({
-                          projectId,
-                          definitionId: shape.id,
-                          name: String(draft.name ?? shape.props.title ?? '流程定义'),
-                          coordinatorNodeId: shape.id
-                        })
-                        .then((reply) => {
-                          setError(reply.ok ? '' : `发布失败：${reply.error.code}`)
-                          if (reply.ok)
-                            setContextPreview((prev) => ({
-                              ...prev,
-                              [-1]: `已发布定义 v${reply.data.definition.version}`
-                            }))
-                        })
-                        .catch(() => setError('发布不可用'))
-                    }}
+                    aria-describedby={publishStatus ? `flow-publish-${shape.id}` : undefined}
+                    disabled={publishStatus?.kind === 'busy'}
+                    onClick={() => void publishFixedDefinition()}
                   >
-                    发布为新定义版本
+                    {publishStatus?.kind === 'busy' ? '发布处理中…' : '发布为新定义版本'}
                   </button>
-                  {contextPreview[-1] && (
-                    <p className="contract-settings-hint" role="status">
-                      {contextPreview[-1]}
+                  {publishStatus && (
+                    <p id={`flow-publish-${shape.id}`} className="contract-settings-hint"
+                      role={publishStatus.kind === 'error' ? 'alert' : 'status'}>
+                      {publishStatus.text}
                     </p>
                   )}
                 </fieldset>
@@ -1194,6 +1372,9 @@ function AgentFlowSettings({ shape, editor, projectId }: NodeSettingsProps): Rea
               )}
               <fieldset className="agent-flow-targets">
                 <legend>选择 Skills</legend>
+                {draft.role === 'specialist' && (
+                  <p className="contract-settings-hint">这里仅选择 Flow 来源的固定版本，不继承 Pi 项目授权。</p>
+                )}
                 {catalog.skills.map((skill) => (
                   <label className="agent-flow-target-option" key={`${skill.id}@${skill.version}`}>
                     <input
@@ -1221,7 +1402,7 @@ function AgentFlowSettings({ shape, editor, projectId }: NodeSettingsProps): Rea
                       }
                     />
                     <span>
-                      {skill.name} · v{skill.version}
+                      {skill.name} · v{skill.version} · Flow 技能
                     </span>
                   </label>
                 ))}
@@ -1272,6 +1453,7 @@ function AgentFlowSettings({ shape, editor, projectId }: NodeSettingsProps): Rea
               </label>
             </>
           )}
+          {draft.role === 'specialist' && <FlowExpertPiCatalog projectId={projectId} />}
           {bindingField('Skills 及版本', 'skills')}
           {bindingField('工具及版本', 'tools')}
           {draft.role === 'coordinator' && (
@@ -1549,9 +1731,13 @@ function AgentFlowSettings({ shape, editor, projectId }: NodeSettingsProps): Rea
           </p>
         ) : null
       })()}
-      <button type="button" className="website-settings-save" onClick={save}>
+      {savedConfigIsValid && <button type="button" className="website-settings-save" onClick={save}>
         保存配置
-      </button>
+      </button>}
+      </fieldset>
+      {fixedPiScopes.map(({ scope, methodKey }) => (
+        <FlowPiSkillAuthorization key={JSON.stringify([scope, methodKey])} scope={scope} methodKey={methodKey} frozen={configLock.locked} />
+      ))}
     </section>
   )
 }

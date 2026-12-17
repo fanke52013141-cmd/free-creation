@@ -290,7 +290,7 @@ type SelectionGeometry = {
 来源：批次执行计划 L3（已实施完成，原文归档于 `docs/archive/external/AGENT_FLOW_EXECUTION_SPEC_2026_11_12.md`）。以下条款自 2026-11-26 起写进本规范正文；与旧图/旧验收冲突时以本节为准。
 
 1. **端口扇出排序**：同类型组内出现多个锚点时，按对端节点中心 y 排序分配视觉落点；无对端信息的端口保持声明序；端口 id、类型分组与契约不变，只改视觉 Y。
-2. **反向边外弧**：源节点中心 x ≥ 目标节点中心 x 的数据边从上方绕过中间卡片：控制点弧顶 `topY = min(start.y, end.y) − lift`，其中 **`lift = |end.x − start.x| × 0.25`**（纯水平跨度等比系数，保证任意画布缩放下曲线形状严格同比例，见 `src/renderer/src/canvas/edge-geometry.ts`）；前向边保持 `|dx| × 0.46` 水平控制柄公式不变。rework 控制关系强制下弧（source bottom → target bottom）。
+2. **反向边外弧**：源节点中心 x ≥ 目标节点中心 x 的数据边从上方绕过中间卡片：控制点弧顶 `topY = min(start.y, end.y) − lift`，其中 **`lift = |end.x − start.x| × 0.25`**（纯水平跨度等比系数，保证任意画布缩放下曲线形状严格同比例，见 `src/renderer/src/canvas/edge-geometry.ts`）；前向边保持 `|dx| × 0.46` 水平控制柄公式不变。rework 控制关系强制下弧（source bottom → target bottom）。 控制关系的遮挡判断与标签尺寸仍按当前缩放下的像素规则；纯平移只同步移动曲线、遮罩与标签，选中只改可见状态。空间索引仅排除不可能相交的矩形，锚点评分、标签候选顺序及无候选时的全图避让保持不变。
 3. **控制线按 kind 着色**：`controls` 青、`observes` 灰蓝、`review` 琥珀、`rework` 玫红，统一取 `agent-flow-relations.css` 的主题变量；不新增控件，关系标签保留中文文案。
 4. **hover/选中聚焦**：选中节点时无关边与关系线透明度降为 0.15，相关边保持；纯渲染派生，不落盘、不改 meta。
 5. **角色徽标**：Agent 卡片标题区显示角色 chip：`coordinator`→「主控」、`specialist`→「专业」、`builder`→「搭建」；state-machine/ai-review 不重复加角色徽标。

@@ -4,12 +4,15 @@
  */
 import { describe, expect, it } from 'vitest'
 import {
+  buildLicensePayload,
   canonicalBytes,
   canonicalJsonString,
   decodeBase64Url,
   encodeBase64Url,
   EnvelopeSchema,
   generateEd25519Key,
+  issueLicense,
+  kidFromSpki,
   LicensePayloadSchema,
   LicenseProtocolError,
   parseFileJson,
@@ -23,7 +26,8 @@ import {
   verifyEnvelope,
   verifyWithPurpose,
   FILE_SIZE_LIMITS,
-  LICENSE_PRODUCT
+  LICENSE_PRODUCT,
+  type BuildLicensePayloadOptions
 } from '@free-creation/license-protocol'
 import { createHash } from 'node:crypto'
 import { Buffer } from 'node:buffer'
@@ -304,5 +308,51 @@ describe('parseFileJson', () => {
 
   it('顶层非对象拒绝', () => {
     expect(() => parseFileJson('[1,2]', 1024, '授权')).toThrowError(LicenseProtocolError)
+  })
+})
+
+describe('buildLicensePayload: separate the v1 bytes from private-key use', () => {
+  const fixtureId = '00000000-0000-4000-8000-000000000001'
+  const signingPublic = Buffer.from('sign-public-fixture')
+  const wrappingPublic = Buffer.from('wrap-public-fixture')
+  const nowSec = 1_900_000_000
+
+  it('builds deterministic v1 fields, and legacy issuing signs those exact bytes', () => {
+    const issuer = generateEd25519Key() // Ephemeral synthetic test signer only.
+    const options: BuildLicensePayloadOptions = {
+      issuerCert: {
+        v: 1, purpose: 'license-issue', certId: fixtureId, subject: 'test',
+        publicKey: issuer.publicKey, capabilities: ['license.issue'],
+        notBefore: nowSec - 10, notAfter: nowSec + 10
+      },
+      request: {
+        v: 1, product: LICENSE_PRODUCT, requestId: fixtureId, createdAt: nowSec,
+        device: {
+          signPublicKey: encodeBase64Url(signingPublic),
+          wrapPublicKey: encodeBase64Url(wrappingPublic),
+          keySource: 'software-dev', ekPublicKeyHash: null, deviceSummary: '1234567890123456'
+        }
+      },
+      sequence: 7, role: 'recipient', term: 'days', days: 3, nowSec, licenseId: fixtureId
+    }
+    const expected = {
+      v: 1, product: LICENSE_PRODUCT, licenseId: fixtureId, sequence: 7,
+      signKeyId: kidFromSpki(signingPublic), wrapKeyId: kidFromSpki(wrappingPublic),
+      capabilities: ['app.run'], issuedAt: nowSec, notBefore: nowSec,
+      term: 'days', expiresAt: nowSec + 3 * 86400
+    }
+    const payload = buildLicensePayload(options)
+    expect(payload).toEqual(expected)
+    expect(canonicalBytes(buildLicensePayload(options))).toEqual(canonicalBytes(expected))
+    const issued = issueLicense({ ...options, issuer })
+    expect(issued.payload).toEqual(expected)
+    expect(decodeBase64Url(issued.envelope.payload)).toEqual(canonicalBytes(expected))
+    expect(verifyWithPurpose({
+      purpose: 'license', kid: issuer.kid, publicKey: issuer.publicKey,
+      payloadBytes: canonicalBytes(expected), sig: issued.envelope.sig
+    })).toBe(true)
+    expect(() => buildLicensePayload({
+      ...options, issuerCert: { ...options.issuerCert, notAfter: nowSec - 1 }
+    })).toThrow('签发人证书未覆盖授权签发时间')
   })
 })

@@ -61,7 +61,14 @@ export function NodeCapabilityPicker({
   const library = useCapabilityLibrary(scope, valid)
   const { catalog, loading } = library
   if (initialPage === 'manager')
-    return <CapabilityCenter library={library} onClose={onClose} canSelect={false} />
+    return (
+      <CapabilityCenter
+        projectId={scope.projectId}
+        library={library}
+        onClose={onClose}
+        canSelect={false}
+      />
+    )
   const count = legacy.skills.length + binding.skills.length
   const changed =
     !base ||
@@ -471,7 +478,12 @@ export function NodeCapabilityPicker({
         </div>
       </ModalShell>
       {manager && (
-        <CapabilityCenter library={library} onClose={() => setManager(false)} canSelect />
+        <CapabilityCenter
+          projectId={scope.projectId}
+          library={library}
+          onClose={() => setManager(false)}
+          canSelect
+        />
       )}
     </>
   )

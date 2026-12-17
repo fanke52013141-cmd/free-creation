@@ -140,7 +140,7 @@ function fixture(mode: ReviewMode) {
       mediaId: '',
       mediaPath: '',
       mediaMime: '',
-      exec: '',
+      exec: 'idle',
       w: 240,
       h: 160
     },
@@ -201,10 +201,14 @@ function fixture(mode: ReviewMode) {
     }
   )
   const publish = (decision: unknown): void => {
+    reviewShape.props.exec = 'success'
     reviewShape.meta.nodeResult = JSON.stringify(decision)
     reviewShape.meta.nodeRun = { status: 'success', runId: 'review-run', startedAt: 0, inputs: [] }
   }
-  return { mode, file, filePath, sourceBytes, host, received: () => received, publish }
+  const setReviewExec = (exec: string): void => {
+    reviewShape.props.exec = exec
+  }
+  return { mode, file, filePath, sourceBytes, host, received: () => received, publish, setReviewExec }
 }
 
 describe('fixed image, audio and audiovisual review', () => {
@@ -242,6 +246,13 @@ describe('fixed image, audio and audiovisual review', () => {
     const imageRecord = new FlowReviewStore(db).latest('p', 'review')!
     expect(imageRecord.signature).toBe(reviewBinding(f.file, 'review').signature)
     expect(assertReviewEvidenceForMode(db, 'p', 'image', decision)).toBe(true)
+    expect(new FlowReviewStore(db).approval(f.file, 'review')).toEqual(
+      expect.objectContaining({ decision })
+    )
+    // A successful run record alone must not allow a malformed explicit card state.
+    f.setReviewExec('')
+    expect(new FlowReviewStore(db).approval(f.file, 'review')).toBeNull()
+    f.setReviewExec('success')
     expect(new FlowReviewStore(db).approval(f.file, 'review')).toEqual(
       expect.objectContaining({ decision })
     )
