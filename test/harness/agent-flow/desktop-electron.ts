@@ -460,7 +460,7 @@ if (
         const {ensureCanvasSaved}=await import('/src/canvas/flow-asset-actions.ts');
         const value=(reply)=>{if(!reply.ok)throw new Error(reply.error.code);return reply.data};
         const inspect=()=>window.api.inspectFlowAgent({projectId,nodeId:'shape:c3-agent'}).then(value);
-        const wait=async(state)=>{for(let i=0;i<1800;i++){const task=await inspect();if(task?.state===state)return task;if(task&&['blocked','failed'].includes(task.state))throw new Error(task.code||'AGENT_TASK_FAILED');await new Promise(r=>setTimeout(r,100));}throw new Error('AGENT_TASK_TIMEOUT')};
+        const wait=async(state,timeoutCode='AGENT_TASK_TIMEOUT')=>{for(let i=0;i<1800;i++){const task=await inspect();if(task?.state===state)return task;if(task&&['blocked','failed'].includes(task.state))throw new Error(task.code||'AGENT_TASK_FAILED');await new Promise(r=>setTimeout(r,100));}throw new Error(timeoutCode)};
         const click=()=>{const button=document.querySelector('[data-node-id="shape:c3-agent"] .node-standard-primary');if(!button||button.disabled)throw new Error('AGENT_BUTTON_UNAVAILABLE');button.click()};
       `
       if (agentRun06Fault) {
@@ -3537,8 +3537,14 @@ if (
           report = { ...(report as object), selectedVersionCount: 1 }
         }
       } else {
+        const previous = JSON.parse(readFileSync(statePath, 'utf8')) as { taskId: string }
+        // Card inspection intentionally sleeps for hidden windows. Exercise a real user-visible
+        // reopen without taking focus, the same way the overview screenshot fixture does.
+        if (!collaboration) active.showInactive()
         report = await active.webContents.executeJavaScript(`(async()=>{${common}
-          const task=await wait('waiting');
+          const task=await wait('waiting','C3_REOPEN_WAIT_STATE_TIMEOUT');
+          if(task.taskId!==${JSON.stringify(previous.taskId)})throw new Error('AGENT_REOPEN_TASK_REPLACED');
+          let resumeAudit;
           if(${collaboration}){
             const pending=task.humanDecisionPending;
             if(!pending||pending.action!=='approve'||pending.taskId!==task.taskId||
@@ -3553,11 +3559,67 @@ if (
               await new Promise(r=>setTimeout(r,100));
             }
           }else{
-            await new Promise(r=>setTimeout(r,800));click();
+            const gate=task.humanGate;
+            if(task.waitKind!=='human'||!gate||gate.taskId!==task.taskId||gate.waitRevision!==task.waitRevision||
+              gate.purpose!=='adoption'||!gate.allowed.includes('approve')||gate.proposalRefs.length!==1||task.humanDecisionPending)
+                throw new Error('C3_REOPEN_HUMAN_GATE_INVALID');
+            const poll=async(read,code)=>{
+              for(let i=0;i<100;i++){
+                const value=await read();if(value)return value;
+                await new Promise(r=>setTimeout(r,100));
+              }
+              throw new Error(code);
+            };
+            const visibleButton=(button)=>button instanceof HTMLButtonElement&&!button.disabled&&button.getClientRects().length?button:null;
+            const readWaiting=async()=>{
+              const now=await inspect();
+              if(now?.state!=='waiting'||now.taskId!==task.taskId||now.waitRevision!==task.waitRevision||
+                now.humanGate?.gateId!==gate.gateId||now.decisions!==task.decisions||now.tools!==task.tools)
+                  throw new Error('C3_REOPEN_WAIT_CHANGED_WITHOUT_CONTINUE');
+              return now;
+            };
+            await poll(()=>document.visibilityState==='visible','C3_REOPEN_WINDOW_NOT_VISIBLE');
+            const card=await poll(()=>visibleButton(document.querySelector(
+              '[data-node-id="shape:c3-agent"] .node-standard-primary[data-agent-primary="continue"]'
+            )), 'C3_REOPEN_CARD_DECISION_UNAVAILABLE');
+            card.click();
+            const studio=await poll(()=>document.querySelector('[role="dialog"][aria-label="环节聚焦工作台"]'),
+              'C3_REOPEN_WORKBENCH_MISSING');
+            // The card only opens the workbench; reviewing a candidate cannot grant approval.
+            if((await readWaiting()).humanDecisionPending)throw new Error('C3_REOPEN_CARD_APPROVED_IMPLICITLY');
+            const proposalVersionId=gate.proposalRefs[0].versionId;
+            const approve=await poll(()=>{
+              const shown=[...studio.querySelectorAll('.ass-candidate-stack .ass-artifact-card')].some(
+                card=>card.querySelector('code')?.title===proposalVersionId&&
+                  card.querySelector('.ass-artifact-body')?.textContent.includes('private-c3-material'));
+              return shown&&visibleButton(studio.querySelector('button[data-agent-primary="approve"]'));
+            }, 'C3_REOPEN_CANDIDATE_APPROVAL_UNAVAILABLE');
+            approve.click();
+            await poll(async()=>{
+              const pending=(await readWaiting()).humanDecisionPending;
+              if(!pending)return false;
+              if(pending.action!=='approve'||pending.taskId!==task.taskId||pending.gateId!==gate.gateId||
+                pending.waitRevision!==task.waitRevision||pending.state!=='pending-resume')
+                  throw new Error('C3_REOPEN_DURABLE_DECISION_INVALID');
+              return true;
+            }, 'C3_REOPEN_DURABLE_DECISION_MISSING');
+            const resume=await poll(()=>visibleButton(studio.querySelector('button[data-agent-primary="continue"]')),
+              'C3_REOPEN_WORKBENCH_CONTINUE_UNAVAILABLE');
+            resume.click();
+            resumeAudit={cardOpenedWithoutDecision:true,verifiedProposalRead:true,decisionSavedBeforeContinue:true,
+              proposalVersionId};
           }
-          const done=await wait('completed');
+          const done=await wait('completed','C3_REOPEN_COMPLETION_TIMEOUT');
           if(done.taskId!==task.taskId)throw new Error('AGENT_RESUME_TASK_REPLACED');
           if(${collaboration})(await import('/src/stores/nodePanel.ts')).useNodePanelStore.getState().close();
+          else{
+            if(done.decisions!==task.decisions||done.tools!==task.tools)
+              throw new Error('C3_REOPEN_CONTINUE_REPLAYED_MODEL_OR_TOOL');
+            const studio=document.querySelector('[role="dialog"][aria-label="环节聚焦工作台"]');
+            const back=[...studio?.querySelectorAll('header button')??[]].find(button=>button.textContent.trim()==='返回画布');
+            if(!back)throw new Error('C3_REOPEN_WORKBENCH_CLOSE_UNAVAILABLE');
+            back.click();
+          }
           while(editor.getShape('shape:c3-agent').props.exec==='running')await new Promise(r=>setTimeout(r,50));
           await ensureCanvasSaved();
           const history=editor.getShape('shape:c3-processor').meta.nodeRunHistory?.length||0;
@@ -3570,8 +3632,19 @@ if (
           const saved=value(await window.api.openProject(projectId));
           const version=value(await window.api.submitFlowAsset({projectId,nodeId:agent.id,portId:'out-text',submissionId:'c3-agent-output',expectedGraphVersion:saved.meta.graphVersion,traceId:'c3-publish',spanId:'c3-publish-span'}));
           if(version.value.text!=='private-c3-material')throw new Error('AGENT_PUBLISH_FAILED');
-          return {taskId:done.taskId,checks:['new process human continue','observed tools not replayed','declared Agent output','fixed connected asset','verified Agent publication']};
+          return {taskId:done.taskId,resumeAudit,checks:['new process human continue','observed tools not replayed','declared Agent output','fixed connected asset','verified Agent publication']};
         })()`)
+        if (!collaboration) {
+          const resumed = report as { taskId: string; resumeAudit?: { proposalVersionId: string } }
+          const committed = getDb()
+            .prepare(
+              "SELECT output_refs_json FROM flow_agent_tasks WHERE project_id=? AND agent_node_id=? AND task_id=? AND state='completed'"
+            )
+            .get(projectId, 'shape:c3-agent', resumed.taskId) as { output_refs_json: string } | undefined
+          const refs: Array<{ versionId: string }> = JSON.parse(committed?.output_refs_json ?? '[]')
+          if (!resumed.resumeAudit || refs.length !== 1 || refs[0].versionId !== resumed.resumeAudit.proposalVersionId)
+            throw new Error('C3_REOPEN_VERIFIED_PROPOSAL_NOT_COMMITTED')
+        }
         if (collaboration) {
           const prior = JSON.parse(
             readFileSync(join(directory, 'collaboration-immutability.json'), 'utf8')
