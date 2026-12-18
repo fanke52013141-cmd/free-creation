@@ -259,6 +259,7 @@ describe('graph-only fixed JSON generation capability', () => {
     expect(dto?.outputs.map(({ portId }) => portId)).toEqual(['out-json'])
     expect(dto).not.toHaveProperty('plan')
     expect(validateFlowGraph(graph(parameters))).toEqual({ ok: true })
+    expect(validateFlowGraph(graph({ ...parameters, maxTokens: 500_000 }))).toEqual({ ok: true })
     for (const illegal of [
       undefined,
       { ...parameters, mode: 'text' },

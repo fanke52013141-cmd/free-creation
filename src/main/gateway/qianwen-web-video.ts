@@ -412,8 +412,13 @@ export async function pollVideoWithQianwen(upstreamId: string): Promise<Upstream
     return { status: 'succeeded', url }
   }
   if (status === 3) {
-    const reason = content.error || content.error_msg || content.fail_reason
-    return { status: 'failed', error: typeof reason === 'string' && reason ? reason : '千问视频生成失败' }
+    const reason = [content.error_msg, content.fail_reason, content.error]
+      .find((value) => typeof value === 'string' && value.trim())
+      ?.trim()
+    return {
+      status: 'failed',
+      error: reason ? `千问创作网页返回失败：${reason}` : '千问创作网页报告生成失败，未提供具体原因'
+    }
   }
   return { status: 'running' }
 }

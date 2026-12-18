@@ -366,6 +366,63 @@ describe('image gateway drivers', () => {
   })
 
   describe('openai-images 驱动（AI SDK 兼容路径）', () => {
+    it.each([false, true])('兼容 URL 结果并下载入库，带参考图：%s', async (withReference) => {
+      const provider = makeProvider('relay')
+      requireProviderMock.mockReturnValue(provider)
+      readMediaBufferMock.mockResolvedValue({ buf: validPng, mime: 'image/png' })
+      const signedUrl = `${OUT_URL}?token=private-result-token`
+      const submit = vi.fn(async () => jsonResponse({
+        created: 1, data: [{ revised_prompt: 'private-revised-prompt', url: signedUrl }]
+      }))
+      vi.mocked(createImageModel).mockResolvedValueOnce(createOpenAICompatible({
+        name: provider.id, baseURL: provider.baseURL, apiKey: provider.apiKey, fetch: submit
+      }).imageModel('gpt-image-2.6'))
+      generateImageMock.mockImplementationOnce((await vi.importActual<typeof import('ai')>('ai')).generateImage)
+      const download = vi.fn(async () => new Response(new Uint8Array(validPng), {
+        headers: { 'content-type': 'image/png' }
+      }))
+      setImageNetworkFetch(download)
+      const events: DiagnosticsEventInput[] = []
+      setGatewayEventSink({ emit: (event) => { if (event) events.push(event) } })
+
+      await expect(generateImageToAsset(makeInput({
+        modelId: 'gpt-image-2.6', ...(withReference ? { referenceMediaId: 'ref-1' } : {})
+      }))).resolves.toMatchObject({ id: 'asset-1' })
+
+      expect(submit).toHaveBeenCalledTimes(1)
+      expect(download).toHaveBeenCalledWith(signedUrl, expect.not.objectContaining({ headers: expect.anything() }))
+      expect(saveBufferAssetMock).toHaveBeenCalledWith('proj-1', validPng, '.png', expect.any(String))
+      expect(events.filter((event) => event.event === 'model.request.completed')).toHaveLength(1)
+      expect(events.some((event) => event.event === 'media.download_completed')).toBe(true)
+      expect(JSON.stringify(events)).not.toContain('private-result-token')
+      expect(JSON.stringify(events)).not.toContain('private-revised-prompt')
+    })
+
+    it('URL 结果下载失败时记录阶段，不重复发起生成或保存图片', async () => {
+      const provider = makeProvider('relay')
+      requireProviderMock.mockReturnValue(provider)
+      const signedUrl = `${OUT_URL}?token=private-result-token`
+      const submit = vi.fn(async () => jsonResponse({ data: [{ url: signedUrl }] }))
+      vi.mocked(createImageModel).mockResolvedValueOnce(createOpenAICompatible({
+        name: provider.id, baseURL: provider.baseURL, apiKey: provider.apiKey, fetch: submit
+      }).imageModel('gpt-image-2.6'))
+      generateImageMock.mockImplementationOnce((await vi.importActual<typeof import('ai')>('ai')).generateImage)
+      const download = vi.fn(async () => { throw new Error(signedUrl) })
+      setImageNetworkFetch(download)
+      const events: DiagnosticsEventInput[] = []
+      setGatewayEventSink({ emit: (event) => { if (event) events.push(event) } })
+
+      await expect(generateImageToAsset(makeInput({ modelId: 'gpt-image-2.6' })))
+        .rejects.toMatchObject({ code: 'DOWNLOAD_FAILED', message: '生成图片下载连接失败' })
+
+      expect(submit).toHaveBeenCalledTimes(1)
+      expect(download).toHaveBeenCalledTimes(1)
+      expect(saveBufferAssetMock).not.toHaveBeenCalled()
+      expect(events.filter((event) => event.event === 'media.download_failed')).toHaveLength(1)
+      expect(events.filter((event) => event.event === 'model.request.failed')).toHaveLength(1)
+      expect(JSON.stringify(events)).not.toContain('private-result-token')
+    })
+
     it('兼容中转的 gpt-image-2.6 带参考图时直接提交 Images Edits', async () => {
       const provider = makeProvider('relay')
       requireProviderMock.mockReturnValue(provider)

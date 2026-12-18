@@ -1,6 +1,7 @@
 import { ungroupCanvasShapes } from './stack-collapse'
 import { createShapeId, type Editor, type TLShapeId } from 'tldraw'
 import { Icon } from '../components/Icon'
+import { SaveNodesButton } from './SaveNodesButton'
 import { applyBackdropAction } from './backdrop-actions'
 import { useComputedValue } from './use-computed-value'
 
@@ -216,14 +217,7 @@ export function MultiSelectToolbar({
             </>
           )}
           {selectedIds.length > 1 && (
-            <button
-              className="ms-btn ms-template"
-              data-tool="node-library"
-              aria-label="保存节点"
-              onClick={() => onSaveWorkflow(selectedIds)}
-            >
-              <Icon name="node-library" size={16} />
-            </button>
+            <SaveNodesButton onClick={() => onSaveWorkflow(selectedIds)} />
           )}
           {selectedGroupIds.length > 0 && (
             <button

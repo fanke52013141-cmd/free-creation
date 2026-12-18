@@ -7,3 +7,8 @@ export function isReasoningModelId(modelId: string): boolean {
     modelId
   )
 }
+
+/** DeepSeek Flash supports an explicit non-thinking mode. */
+export function supportsDeepSeekFlashThinkingToggle(modelId: string): boolean {
+  return /^(?:deepseek-flash|deepseek-v4(?:\.1)?-flash(?:-\d{4})?)$/i.test(modelId)
+}

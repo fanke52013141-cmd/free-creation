@@ -5,6 +5,7 @@ import { streamText, stepCountIs, type ModelMessage } from 'ai'
 import { nanoid } from 'nanoid'
 import type { GatewayEvent } from '../../shared/contracts'
 import type { ChatStartInput } from '../../shared/contracts'
+import { supportsDeepSeekFlashThinkingToggle } from '../../shared/model-reasoning'
 import { emitGatewayEvent, ensureRequestId } from '../diagnostics/gateway-events'
 import { createChatModel, GatewayError } from './factory'
 import { runPiNode } from './pi-agent'
@@ -272,9 +273,12 @@ export function startChat(send: Send, input: ChatStartInput): string {
           maxOutputTokens: input.maxTokens,
           // @ai-sdk/openai-compatible 会将该配置转换为 reasoning_effort；仅由执行器
           // 在确认是推理模型时传入，因此普通模型不会收到未知参数。
-          providerOptions: input.reasoningEffort
-            ? { [input.providerId]: { reasoningEffort: input.reasoningEffort } }
-            : undefined,
+          providerOptions:
+            flowJson?.success && supportsDeepSeekFlashThinkingToggle(input.modelId)
+              ? { [input.providerId]: { thinking: { type: 'disabled' } } }
+              : input.reasoningEffort
+                ? { [input.providerId]: { reasoningEffort: input.reasoningEffort } }
+                : undefined,
           abortSignal: ctrl.signal
         })
         let receivedTextDelta = false

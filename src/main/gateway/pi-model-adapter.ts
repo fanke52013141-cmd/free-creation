@@ -2,6 +2,7 @@ import type { AgentTool, StreamFn } from '@earendil-works/pi-agent-core'
 import type { AssistantMessage, JsonObject, Message, ToolCall } from '@earendil-works/pi-ai'
 import { jsonSchema, streamText, type ModelMessage } from 'ai'
 import type { ChatStartInput } from '../../shared/contracts'
+import { supportsDeepSeekFlashThinkingToggle } from '../../shared/model-reasoning'
 import { createChatModel } from './factory'
 import { providerNetworkFetch } from './glm-request'
 
@@ -166,9 +167,13 @@ export async function createPiModelStream(
       onError: (): void => {},
       temperature: input.temperature,
       maxOutputTokens: input.maxTokens,
-      providerOptions: input.reasoningEffort
-        ? { [input.providerId]: { reasoningEffort: input.reasoningEffort } }
-        : undefined,
+      providerOptions:
+        input.nodeAgent?.kind === 'ai-process' &&
+        supportsDeepSeekFlashThinkingToggle(input.modelId)
+          ? { [input.providerId]: { thinking: { type: 'disabled' } } }
+          : input.reasoningEffort
+            ? { [input.providerId]: { reasoningEffort: input.reasoningEffort } }
+            : undefined,
       abortSignal: signal
     })
     let text = ''

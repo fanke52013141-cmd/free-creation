@@ -6,6 +6,25 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { DiagnosticsEventInput } from '../../src/shared/observability'
 import { setGatewayEventSink } from '../../src/main/diagnostics/gateway-events'
+import { pollVideoWithQianwen } from '../../src/main/gateway/qianwen-web-video'
+import { qianwenPageFetch } from '../../src/main/gateway/qianwen-web-bridge'
+
+vi.mock('../../src/main/gateway/qianwen-web-bridge', () => ({
+  qianwenPageFetch: vi.fn(),
+  qianwenPageStamp: async () => ({})
+}))
+
+it.each([
+  [{ error: 123, error_msg: '生成失败，请稍后重试' }, '千问创作网页返回失败：生成失败，请稍后重试'],
+  [{ error_msg: ' ', fail_reason: '素材不符合要求' }, '千问创作网页返回失败：素材不符合要求'],
+  [{}, '千问创作网页报告生成失败，未提供具体原因']
+])('identifies Qianwen as the source of video generation failures', async (fields, error) => {
+  vi.mocked(qianwenPageFetch).mockResolvedValueOnce({
+    status: 200,
+    text: JSON.stringify({ code: 0, data: { list: [{ content: { status: 3, record_id: 'task', ...fields } }] } })
+  })
+  await expect(pollVideoWithQianwen('task')).resolves.toEqual({ status: 'failed', error })
+})
 
 // better-sqlite3 为 Electron ABI 编译：db/providers.repo 必须整体 mock。
 vi.mock('../../src/main/store/db', () => ({

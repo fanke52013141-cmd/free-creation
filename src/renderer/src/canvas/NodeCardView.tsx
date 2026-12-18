@@ -26,6 +26,7 @@ import { HTMLContainer, stopEventPropagation, useEditor, useValue, getPointerInf
 import { nodeOwnsPointer, nodeSelectableText, nodeTextField } from './node-pointer-policy'
 import { memo, useCallback, useEffect, useRef, useState, useMemo } from 'react'
 import { createPortal } from 'react-dom'
+import { ZoomablePreviewImage } from './ZoomablePreviewImage'
 import { getNodePorts, getNodeType, nodeIconColor, PORT_TYPE_LABELS } from '../nodes/registry'
 import type { PortDecl, PortSchemaRef, PortType } from '@shared/types'
 import { useConnectionStore } from '../stores/connection'
@@ -1726,7 +1727,9 @@ export function NodeCardView({ shape }: { shape: NodeCardShape }): React.JSX.Ele
                 </button>
               </div>
               <div className="media-preview-stage">
-                {preview.kind === 'image' && <img src={preview.url} alt={preview.title} />}
+                {preview.kind === 'image' && (
+                  <ZoomablePreviewImage key={preview.url} src={preview.url} alt={preview.title} />
+                )}
                 {preview.kind === 'video' && (
                   <>
                     <video

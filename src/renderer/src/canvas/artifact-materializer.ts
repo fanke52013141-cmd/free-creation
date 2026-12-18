@@ -7,6 +7,7 @@ import { parseImageSplitConfig } from '@shared/image-split'
 import { readNodeConfig } from '@shared/engine/node-config'
 import { assetNodeTypeFor } from './asset-node-type'
 import type { NodeValue } from '@shared/engine/values'
+import { findNodeContinuationPlacement } from './node-placement'
 
 /** Keep the normal layout when visible, otherwise choose the nearest free viewport slot. */
 function visibleArtifactPosition(
@@ -140,10 +141,25 @@ export function materializeArtifact(
   // 悬浮标题向上伸出 34px，行间距预留足够空间（80px）确保上一张卡片底部与下一张卡片顶部标题不拥挤
   const gapY = 80
   const id = createShapeId()
-  const position = options?.position ?? visibleArtifactPosition(editor, {
+  const preferred = {
     x: producer.x + producer.props.w + 100 + column * (spec.defaultSize.w + gapX),
     y: producer.y + row * (spec.defaultSize.h + gapY)
-  }, spec.defaultSize)
+  }
+  const position = options?.position ?? (
+    producer.props.nodeType === 'video' && artifact.kind === 'video'
+      ? findNodeContinuationPlacement({
+          source: editor.getShapePageBounds(producer.id) ?? {
+            x: producer.x, y: producer.y, w: producer.props.w, h: producer.props.h
+          },
+          existing: editor.getCurrentPageShapes()
+            .filter((shape) => shape.type === 'node-card')
+            .flatMap((shape) => editor.getShapePageBounds(shape.id) ?? []),
+          targetW: spec.defaultSize.w,
+          targetH: spec.defaultSize.h,
+          gapX: 100
+        })
+      : visibleArtifactPosition(editor, preferred, spec.defaultSize)
+  )
   editor.createShape({
     id,
     type: 'node-card',

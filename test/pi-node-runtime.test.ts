@@ -182,6 +182,16 @@ function broker(
 }
 
 describe('Pi 1.10 + application gateway + loopback OpenAI-compatible transport', () => {
+  it('disables DeepSeek Flash thinking for AI processing while preserving chat behavior', async () => {
+    const modelId = 'deepseek-v4.1-flash-1214'
+    answer('{"ok":true}')
+    expect(await run({ ...request(processing), modelId })).toBe('{"ok":true}')
+    expect(requests[0]).toMatchObject({ thinking: { type: 'disabled' } })
+
+    answer('reply')
+    expect(await run({ ...request(chat), modelId })).toBe('reply')
+    expect(requests[1]).not.toHaveProperty('thinking')
+  })
   it('reads one bound resource on demand, does not log content or retain a tool preamble in the answer', async () => {
     tools(toolCall('read_resource', { skillId: skill.id, name: 'guide.md' }))
     answer('PRIVATE-OUTPUT')

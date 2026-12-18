@@ -120,7 +120,7 @@ export async function generateImageToAsset(
         asset = await generateWithImageCli(provider, input, capabilities, diagnostics, signal)
         break
       default:
-        asset = await generateWithOpenAiImages(input, capabilities, signal)
+        asset = await generateWithOpenAiImages(input, capabilities, diagnostics, signal)
     }
     emitGatewayEvent('model.request.completed', '生图请求完成', diagnostics, {
       status: 'success',
@@ -145,6 +145,7 @@ export async function generateImageToAsset(
 async function generateWithOpenAiImages(
   input: ImageGenerateInput,
   capabilities: ImageCapabilities,
+  diagnostics: GatewayDiagnosticsContext,
   signal?: AbortSignal
 ): Promise<MediaAsset> {
   const referenceIds = uniqueReferenceIds(input).slice(0, capabilities.maxReferenceImages)
@@ -164,6 +165,7 @@ async function generateWithOpenAiImages(
     Object.keys(providerOptions).length > 0 ? providerOptions : undefined,
     undefined,
     capabilities,
+    diagnostics,
     signal
   )
 }
@@ -186,12 +188,32 @@ function imageResponseInterrupted(error: unknown): boolean {
   return false
 }
 
+/** The compatible SDK requires b64_json, but Images endpoints may return a URL. */
+function compatibleImageResultUrl(error: unknown): string | undefined {
+  if (!(error instanceof Error) || error.message !== 'Invalid JSON response') return undefined
+  const { statusCode, responseBody } = error as Error & { statusCode?: number; responseBody?: string }
+  if (statusCode !== 200 || typeof responseBody !== 'string') return undefined
+  try {
+    const response = JSON.parse(responseBody)
+    const result = response?.data?.[0]
+    if (response?.error || !Array.isArray(response?.data) || typeof result?.url !== 'string') return undefined
+    const url = new URL(result.url)
+    if ((url.protocol === 'https:' || url.protocol === 'http:') && !url.username && !url.password) {
+      return url.href
+    }
+  } catch {
+    return undefined
+  }
+  return undefined
+}
+
 async function generateImageWithReference(
   input: Pick<ImageGenerateInput, 'projectId' | 'providerId' | 'modelId' | 'prompt' | 'size'>,
   referenceImages: readonly Buffer[] = [],
   providerOptions?: Record<string, string | number | boolean>,
   maskImage?: Buffer,
   capabilities?: ImageCapabilities,
+  diagnostics?: GatewayDiagnosticsContext,
   signal?: AbortSignal
 ): Promise<MediaAsset> {
   const prompt = input.prompt.trim()
@@ -237,6 +259,13 @@ async function generateImageWithReference(
         new GatewayError('IMAGE_RESPONSE_INTERRUPTED', '生图连接中断，未收到完整图片响应。'),
         { cause: error, status }
       )
+    }
+    const imageUrl = compatibleImageResultUrl(error)
+    if (imageUrl) {
+      return downloadImageAsAsset(input.projectId, imageUrl, prompt.slice(0, 24), {
+        diagnostics,
+        signal
+      })
     }
     throw error
   } finally {
@@ -503,7 +532,11 @@ async function downloadImageAsAsset(
     const res = await imageFetch(url, {
       signal: deadlineSignal(IMAGE_DOWNLOAD_TIMEOUT_MS, diag?.signal)
     }).catch((error: unknown) => {
-      throw toapisNetworkError('图片下载', error)
+      diag?.signal?.throwIfAborted()
+      if (error instanceof Error && error.name === 'TimeoutError') {
+        throw new GatewayError('DOWNLOAD_FAILED', '生成图片下载超时')
+      }
+      throw new GatewayError('DOWNLOAD_FAILED', '生成图片下载连接失败')
     })
     if (!res.ok) {
       throw new GatewayError('DOWNLOAD_FAILED', `生成图片下载失败：HTTP ${res.status}`)
@@ -942,7 +975,8 @@ export async function generateImageEditToAsset(
       referenceImages,
       Object.keys(providerOptions).length > 0 ? providerOptions : undefined,
       maskImage,
-      capabilities
+      capabilities,
+      diagnostics
     )
     emitGatewayEvent('model.request.completed', '图片修改请求完成', diagnostics, {
       status: 'success',

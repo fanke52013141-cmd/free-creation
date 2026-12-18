@@ -4,8 +4,14 @@ import {
   NodePrimaryButton
 } from '../../../canvas/NodePresentation'
 // 视频节点 Body（路线图 R6：bodies.tsx 拆分）
-import { useEffect, useMemo, useState } from 'react'
-import { stopEventPropagation, useEditor } from 'tldraw'
+import { useEffect, useId, useMemo, useState } from 'react'
+import {
+  stopEventPropagation,
+  TldrawUiPopover,
+  TldrawUiPopoverContent,
+  TldrawUiPopoverTrigger,
+  useEditor
+} from 'tldraw'
 import { CLI_FLOW_PINNED_MAX_BYTES } from '@shared/cli-media-catalog'
 import { useComputedValue } from '../../../canvas/use-computed-value'
 import type { VideoGenerationMode } from '@shared/types'
@@ -36,6 +42,7 @@ import { useAppStore } from '../../../stores/app'
 import { modelsByModality, useGatewayStore } from '../../../stores/gateway'
 import { Icon } from '../../../components/Icon'
 import { AppSelect } from '../../../components/AppSelect'
+import { RangeInput } from '../../../components/RangeInput'
 import { ImageMentionPrompt } from './ImageMentionPrompt'
 import { useGenerationPrompt } from './generation-prompt'
 import { canonicalizeMediaMentions, type PromptMediaReference } from './media-mentions'
@@ -55,6 +62,79 @@ import { VideoOperationsWorkbench } from './video-transforms'
 const MODE_LABELS: Record<VideoNodeMode, string> = {
   reference: '多参考',
   'first-last-frame': '首尾帧'
+}
+
+function VideoDurationSlider({
+  durations,
+  ticks,
+  value,
+  onChange
+}: {
+  durations: number[]
+  ticks?: number[]
+  value: number
+  onChange: (duration: number) => void
+}): React.JSX.Element {
+  const popoverId = useId()
+  const options = [...durations].sort((a, b) => a - b)
+  const continuous = options.every((duration, index) => duration === options[0] + index)
+  const min = continuous ? options[0] : 0
+  const max = continuous ? options.at(-1)! : options.length - 1
+  const position = (duration: number): number => continuous ? duration : options.indexOf(duration)
+  const markCount = Math.min(4, options.length)
+  const marks = ticks ?? Array.from(
+    { length: markCount },
+    (_, index) => options[Math.round(index * (options.length - 1) / Math.max(1, markCount - 1))]
+  )
+  const label = (duration: number): string => duration === -1 ? '自动' : `${duration} 秒`
+  return (
+    <TldrawUiPopover id={popoverId} className="video-duration-control">
+      <TldrawUiPopoverTrigger>
+        <button
+          type="button"
+          className="app-select-trigger gen-select video-duration-trigger"
+          aria-label="设置视频时长"
+          title="生成时长"
+          onPointerDown={stopEventPropagation}
+        >
+          <span>{label(value)}</span>
+          <span className="app-select-chevron" aria-hidden="true"><span /></span>
+        </button>
+      </TldrawUiPopoverTrigger>
+      <TldrawUiPopoverContent side="bottom" align="center" sideOffset={8} autoFocusFirstButton={false}>
+        <div className="video-duration-slider" onPointerDown={stopEventPropagation}>
+          <div className="video-duration-heading">
+            <span>生成时长</span>
+            <output>{label(value)}</output>
+          </div>
+          <RangeInput
+            aria-label="视频时长"
+            aria-valuetext={label(value)}
+            min={min}
+            max={max}
+            step={1}
+            value={position(value)}
+            disabled={options.length <= 1}
+            onPointerDown={stopEventPropagation}
+            onKeyDown={(event) => {
+              if (event.key.startsWith('Arrow') || event.key === 'Home' || event.key === 'End') event.stopPropagation()
+            }}
+            onChange={(event) => {
+              const next = Number(event.target.value)
+              onChange(continuous ? next : options[next])
+            }}
+          />
+          <div className="video-duration-ticks" aria-hidden="true">
+            {marks.map((tick) => (
+              <span key={tick} style={{ left: `${max === min ? 0 : ((position(tick) - min) / (max - min)) * 100}%` }}>
+                {tick === -1 ? '自动' : `${tick}s`}
+              </span>
+            ))}
+          </div>
+        </div>
+      </TldrawUiPopoverContent>
+    </TldrawUiPopover>
+  )
 }
 
 interface VideoChoice {
@@ -725,25 +805,14 @@ export function VideoBody({ shape, openPreview }: NodeBodyProps): React.JSX.Elem
                 </AppSelect>
               </label>
             )}
-            <label>
-              <span>时长</span>
-              <AppSelect
-                className="gen-select"
-                title="生成时长"
-                aria-label="视频时长"
-                value={String(params.duration ?? capabilities.defaultDuration)}
-                onPointerDown={(e) => e.stopPropagation()}
-                onChange={(e) =>
-                  update({ ...data, params: { ...params, duration: Number(e.target.value) } })
-                }
-              >
-                {capabilities.durations.map((d) => (
-                  <option key={d} value={d}>
-                    {d === -1 ? '自动' : `${d} 秒`}
-                  </option>
-                ))}
-              </AppSelect>
-            </label>
+            {capabilities.durations.length > 0 && (
+              <VideoDurationSlider
+                durations={capabilities.durations}
+                ticks={capabilities.durationTicks}
+                value={params.duration ?? capabilities.defaultDuration}
+                onChange={(duration) => update({ ...data, params: { ...params, duration } })}
+              />
+            )}
             <label>
               <span>分辨率</span>
               <AppSelect

@@ -15,6 +15,7 @@ import remarkGfm from 'remark-gfm'
 import { Icon } from '../../../components/Icon'
 import { useNodePanelStore } from '../../../stores/nodePanel'
 import { parseAiProcess, type AiProcessConfig } from '../../../engine/executors/aiProcess'
+import { AI_PROCESS_MAX_OUTPUT_TOKENS } from '@shared/engine/ai-process-limits'
 import { InlineNoModelHint, TextModelSelect, useTextModelState } from './shared'
 import type { NodeBodyProps, NodeSettingsProps } from '../../registry'
 import { readNodeConfig } from '../../../canvas/node-persistence'
@@ -395,7 +396,7 @@ export function AiProcessSettings({ shape, editor }: NodeSettingsProps): React.J
           <ProcessNumber
             ariaLabel="最大输出"
             min={256}
-            max={32768}
+            max={AI_PROCESS_MAX_OUTPUT_TOKENS}
             step={256}
             disabled={readOnly}
             value={config.maxTokens}

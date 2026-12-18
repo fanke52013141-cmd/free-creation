@@ -6,6 +6,7 @@ import { aiOutputSchema, type AiOutputMode } from './ai-process-output'
 import { parseJsonObj } from './helpers'
 import { parseRetryConfig, type RetryConfig } from './retry'
 import { nodeAgentSettings } from './skill-agent'
+import { AI_PROCESS_MAX_OUTPUT_TOKENS } from './ai-process-limits'
 
 export interface AiProcessConfig {
   agent?: SkillAgentConfig
@@ -66,7 +67,7 @@ function parseAiProcessValue(value: Record<string, unknown> | null): AiProcessCo
     mode,
     jsonSchema,
     temperature: typeof value?.temperature === 'number' ? value.temperature : 0.7,
-    maxTokens: typeof value?.maxTokens === 'number' ? value.maxTokens : 4096,
+    maxTokens: typeof value?.maxTokens === 'number' ? value.maxTokens : AI_PROCESS_MAX_OUTPUT_TOKENS,
     retry: parseRetryConfig(value),
     result
   }

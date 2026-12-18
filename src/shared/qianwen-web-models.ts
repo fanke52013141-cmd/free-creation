@@ -14,8 +14,8 @@ export interface QianwenVideoModelProfile {
   supportsReference: boolean
   resolutions: readonly string[]
   ratios: readonly string[]
-  /** 网页是可变滑块，这里保留页面上给出的预设档位。 */
-  durations: readonly number[]
+  /** 网页滑块的刻度；首尾刻度之间按整秒连续选择。 */
+  durationTicks: readonly number[]
   supportsGeneratedAudio: boolean
 }
 
@@ -39,7 +39,7 @@ export const QIANWEN_WEB_VIDEO_PROFILES: readonly QianwenVideoModelProfile[] = [
     supportsFirstLastFrames: true,
     resolutions: RES_STANDARD,
     ratios: RATIOS_WIDE,
-    durations: [2, 5, 15, 45],
+    durationTicks: [2, 5, 15, 45],
     supportsGeneratedAudio: true
   },
   {
@@ -49,7 +49,7 @@ export const QIANWEN_WEB_VIDEO_PROFILES: readonly QianwenVideoModelProfile[] = [
     supportsFirstLastFrames: true,
     resolutions: RES_STANDARD,
     ratios: RATIOS_WIDE,
-    durations: [2, 5, 15, 45],
+    durationTicks: [2, 5, 15, 45],
     supportsGeneratedAudio: true
   },
   {
@@ -59,7 +59,7 @@ export const QIANWEN_WEB_VIDEO_PROFILES: readonly QianwenVideoModelProfile[] = [
     supportsFirstLastFrames: true,
     resolutions: RES_STANDARD,
     ratios: RATIOS_PORTRAIT_FIRST,
-    durations: [2, 10, 20, 30],
+    durationTicks: [2, 10, 20, 30],
     supportsGeneratedAudio: true
   },
   {
@@ -69,7 +69,7 @@ export const QIANWEN_WEB_VIDEO_PROFILES: readonly QianwenVideoModelProfile[] = [
     supportsFirstLastFrames: true,
     resolutions: RES_STANDARD,
     ratios: RATIOS_PORTRAIT_FIRST,
-    durations: [2, 10, 20, 30],
+    durationTicks: [2, 10, 20, 30],
     supportsGeneratedAudio: true
   },
   {
@@ -80,7 +80,7 @@ export const QIANWEN_WEB_VIDEO_PROFILES: readonly QianwenVideoModelProfile[] = [
     supportsFirstLastFrames: false,
     resolutions: RES_HH11,
     ratios: RATIOS_PORTRAIT_FIRST,
-    durations: [3, 5, 10, 15],
+    durationTicks: [3, 5, 10, 15],
     supportsGeneratedAudio: false
   },
   {
@@ -90,7 +90,7 @@ export const QIANWEN_WEB_VIDEO_PROFILES: readonly QianwenVideoModelProfile[] = [
     supportsFirstLastFrames: true,
     resolutions: RES_SEEDANCE,
     ratios: RATIOS_WIDE,
-    durations: [4, 10, 20, 30],
+    durationTicks: [4, 10, 20, 30],
     supportsGeneratedAudio: false
   },
   {
@@ -100,7 +100,7 @@ export const QIANWEN_WEB_VIDEO_PROFILES: readonly QianwenVideoModelProfile[] = [
     supportsFirstLastFrames: true,
     resolutions: RES_SEEDANCE,
     ratios: RATIOS_WIDE,
-    durations: [4, 10, 20, 30],
+    durationTicks: [4, 10, 20, 30],
     supportsGeneratedAudio: false
   }
 ]

@@ -4,6 +4,7 @@ import type { Editor, TLShapeId } from 'tldraw'
 import { Icon } from '../components/Icon'
 import { duplicateNodes } from './node-clipboard'
 import { markUndoPoint } from './history'
+import { SaveNodesButton } from './SaveNodesButton'
 
 interface NodeContextMenuProps {
   editor: Editor
@@ -81,10 +82,7 @@ export function NodeContextMenu({
         <Icon name="copy" size={16} />
         复制
       </button>
-      <button className="node-menu-item" onClick={() => run(() => onSaveWorkflow?.(ids))}>
-        <Icon name="workflow" size={16} />
-        保存节点
-      </button>
+      <SaveNodesButton onClick={() => run(() => onSaveWorkflow?.(ids))} />
       {ids.length === 1 &&
         (editor.getShape(ids[0]) as { props?: { nodeType?: string } } | undefined)?.props
           ?.nodeType === 'composite' && (

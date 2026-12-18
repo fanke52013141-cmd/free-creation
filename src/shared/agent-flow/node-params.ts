@@ -2,6 +2,7 @@ import { z } from 'zod'
 import { VIDU_GIF_PRESETS } from '../vidu-models'
 import { nodeSchemaRegistered } from '../node-schema-registry'
 import type { AiProcessPolicyCode } from '../engine/ai-process-policy'
+import { AI_PROCESS_MAX_OUTPUT_TOKENS } from '../engine/ai-process-limits'
 import { FlowJsonModelPinSchema } from './flow-json-model'
 import { ProfessionalSchemaRefSchema } from './professional-contract'
 
@@ -100,7 +101,7 @@ const aiProcessJson = FlowJsonModelPinSchema.extend({
   mode: z.literal('json'),
   jsonSchema: ProfessionalSchemaRefSchema.refine(nodeSchemaRegistered, 'Unregistered output schema'),
   temperature: z.number().min(0).max(2).optional(),
-  maxTokens: z.number().int().min(1).max(8192).optional()
+  maxTokens: z.number().int().min(1).max(AI_PROCESS_MAX_OUTPUT_TOKENS).optional()
 }).strict()
 
 // Expose only parameters that survive the local executors' parsers unchanged.

@@ -182,7 +182,7 @@ describe('parseAiProcess · 配置解析', () => {
     expect(cfg.mode).toBe('text')
     expect(cfg.modelKey).toBe('')
     expect(cfg.temperature).toBe(0.7)
-    expect(cfg.maxTokens).toBe(4096)
+    expect(cfg.maxTokens).toBe(500_000)
     expect(cfg.jsonSchema).toBeUndefined()
   })
 
@@ -220,6 +220,7 @@ describe('aiProcess 执行器 · 输出模式分支', () => {
     })
     expect(executed).toEqual({ status: 'done', artifactOutputPorts: [] })
     expect(JSON.parse(result.value as string)).toEqual({ kind: 'text', text: '下游提示词' })
+    expect(currentGateway.chatStart).toHaveBeenCalledWith(expect.objectContaining({ maxTokens: 500_000 }))
   })
 
   it('markdown 模式：输出 markdown 结果', async () => {

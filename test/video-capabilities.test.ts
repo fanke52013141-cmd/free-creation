@@ -13,6 +13,23 @@ import {
 } from '@shared/video-capabilities'
 
 describe('视频供应商能力描述', () => {
+  it.each([
+    ['happywan_prime', 2, 45],
+    ['happywan', 2, 45],
+    ['wan30_prime', 2, 30],
+    ['wan30', 2, 30],
+    ['hh11', 3, 15],
+    ['seedance25', 4, 30],
+    ['seedance25_flash', 4, 30]
+  ] as const)('千问网页 %s 的时长刻度之间可逐秒选择', (modelId, min, max) => {
+    const capabilities = videoCapabilitiesFor('qianwen-web', modelId)
+    expect(capabilities.durations).toEqual(Array.from({ length: max - min + 1 }, (_, i) => min + i))
+    expect(capabilities.durationTicks?.at(0)).toBe(min)
+    expect(capabilities.durationTicks?.at(-1)).toBe(max)
+    expect(normalizeVideoGenParams(capabilities, { duration: min + 1 }).duration).toBe(min + 1)
+    expect(videoCapabilityIssues(capabilities, { mode: 'text', params: { duration: min + 1 } })).toEqual([])
+    expect(videoCapabilityIssues(capabilities, { mode: 'text', params: { duration: max + 1 } })).not.toEqual([])
+  })
   it('Vidu Q3/Q4 多参考开放 1–16 秒，默认最短；Q4 单首帧从 3 秒开始', () => {
     for (const model of ['3.2', '3.4']) {
       const caps = videoCapabilitiesFor('vidu', model)

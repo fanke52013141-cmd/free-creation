@@ -9,6 +9,8 @@ export interface VideoCapabilities {
   parameterTransport: 'structured' | 'gateway-compatibility'
   ratios: string[]
   durations: number[]
+  /** Optional marks for a continuous integer-second duration slider. */
+  durationTicks?: number[]
   resolutions: string[]
   /** Product defaults are explicit. Array order must never decide cost or quality. */
   defaultRatio: string
@@ -245,14 +247,17 @@ function qianwenVideo(modelId: string): VideoCapabilities {
   if (profile.supportsFirstFrame) modes.push('first-frame')
   if (profile.supportsFirstLastFrames) modes.push('first-last-frame')
   if (profile.supportsReference) modes.push('reference')
+  const minDuration = Math.min(...profile.durationTicks)
+  const maxDuration = Math.max(...profile.durationTicks)
   return {
     ...FALLBACK,
     modes,
     ratios: [...profile.ratios],
-    durations: [...profile.durations],
+    durations: range(minDuration, maxDuration),
+    durationTicks: [...profile.durationTicks],
     resolutions: [...profile.resolutions],
     defaultRatio: '16:9',
-    defaultDuration: Math.min(...profile.durations),
+    defaultDuration: minDuration,
     defaultResolution: cheapestResolution([...profile.resolutions]),
     // 首尾帧模式网页默认按「自适应」提交（size: origin），画幅跟随首帧。
     frameRatioDerived: true,
