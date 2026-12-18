@@ -101,6 +101,26 @@ export const PROVIDER_ADMIN_OPERATIONS = {
     description:
       '查询即梦设备流登录结果（pending/success/expired/failed）；只如实反映本机 CLI 的真实状态，成功与否由人是否真的在浏览器完成授权决定；需 confirmNetwork=true',
     input: z.object({ deviceCode: z.string().min(1).max(400), confirmNetwork: z.boolean().optional() }).strict()
+  },
+  'qianwen.status': {
+    effect: 'read', idempotent: true, destructive: false, cost: 'none',
+    description: '查询本机千问创作登录态及可用积分，需 confirmNetwork=true。回执不含凭据。',
+    input: z.object({ confirmNetwork: z.boolean().optional() }).strict()
+  },
+  'qianwen.login.open': {
+    effect: 'write', idempotent: true, destructive: false, cost: 'none', interactive: true,
+    description: '打开桌面千问创作登录窗，需 confirmNetwork=true。登录由用户本人扫码完成。',
+    input: z.object({ confirmNetwork: z.boolean().optional() }).strict()
+  },
+  'qianwen.login.hide': {
+    effect: 'write', idempotent: true, destructive: false, cost: 'none',
+    description: '隐藏千问创作登录窗，保留本机登录态。',
+    input: z.object({}).strict()
+  },
+  'qianwen.logout': {
+    effect: 'write', idempotent: false, destructive: true, cost: 'none', interactive: true,
+    description: '退出千问创作并清除本应用的网页会话，需 confirmLogout=true 及桌面人工确认。',
+    input: z.object({ confirmLogout: z.boolean().optional() }).strict()
   }
 } as const
 
@@ -114,7 +134,17 @@ const providerSummary = z
   })
   .strict()
 
+const qianwenStatus = z.object({
+  loggedIn: z.boolean(),
+  windowOpen: z.boolean().optional(),
+  totalCredit: z.number().finite().optional()
+}).strict()
+
 export const PROVIDER_ADMIN_OUTPUTS = {
+  'qianwen.status': qianwenStatus,
+  'qianwen.login.open': qianwenStatus,
+  'qianwen.login.hide': z.object({ hidden: z.literal(true) }).strict(),
+  'qianwen.logout': z.object({ loggedOut: z.literal(true) }).strict(),
   'provider.save': providerSummary,
   'provider.delete': z.object({ id: identifier, deleted: z.literal(true) }).strict(),
   'provider.probe': z

@@ -206,12 +206,12 @@ export interface LegacyCatalogEntry {
 /**
  * 旧供应商面板曾直接写 providers 表，而当前节点运行要求模型能力通过真实验证。
  * 把旧配置同步到目录连接供用户验证；保留旧记录，配置或模型清单变化时清掉过期验证，
- * 绝不把“已保存”冒充为“已验证”。已有 Vidu 连接的凭据由目录管理，只有明确通过
- * 旧设置为对应连接提交新 Token 时，才允许与旧表重新同步。
+ * 绝不把“已保存”冒充为“已验证”。已有目录连接的凭据由目录管理，只有明确通过
+ * 旧设置或导入为对应连接提交新密钥时，才允许与旧表重新同步。
  */
 export async function bootstrapLegacyProvidersToCatalog(
   host: SqliteModelHost,
-  explicitViduCredentialProviderId?: string
+  explicitCredentialProviderIds: ReadonlySet<string> = new Set()
 ): Promise<LegacyCatalogEntry[]> {
   const protocolFor = (specId: ProviderConfig['specId']): Connection['protocol'] => {
     const cli = cliProtocolForSpec(specId)
@@ -282,8 +282,8 @@ export async function bootstrapLegacyProvidersToCatalog(
     )
     // Startup (and edits that do not carry a new Token) must never revert a
     // deliberate catalog change or attach old model settings to a new account.
-    if (protocol === 'vidu-cli' && currentConnection && (endpointChanged || secretChanged) &&
-        explicitViduCredentialProviderId !== provider.id) continue
+    if (currentConnection && (endpointChanged || secretChanged) &&
+        !explicitCredentialProviderIds.has(provider.id)) continue
     const currentModels = host.listModels(connectionId)
     const nextModelIds = new Set(provider.models.map((model) => model.id))
     // Explicit catalog additions are not owned by the compatibility panel. A
@@ -510,7 +510,7 @@ export async function saveProvider(input: SaveProviderInput): Promise<ProviderSu
   if (protocol === 'vidu-cli') validateViduBaseURL(baseURL)
   if (protocol === 'dreamina-cli' && (apiKey || (baseURL && baseURL !== DREAMINA_CATALOG_ORIGIN)))
     throw new Error('即梦使用本机 CLI 登录态，不接受自定义地址或 API Key')
-  if (protocol && input.id && getDb().prepare('SELECT id FROM model_connections WHERE id=?').get(input.id))
+  if (input.id && (getDb().prepare('SELECT id AS catalog_id FROM model_connections WHERE id=?').get(input.id) as { catalog_id?: string } | undefined)?.catalog_id === input.id)
     throw new Error('该连接由模型目录管理，请在模型管理与验证中编辑')
   const existingRow = input.id
     ? (getDb().prepare('SELECT * FROM providers WHERE id = ?').get(id) as ProviderRow | undefined)
@@ -578,7 +578,7 @@ export async function saveProvider(input: SaveProviderInput): Promise<ProviderSu
   }
   await bootstrapLegacyProvidersToCatalog(
     new SqliteModelHost(getDb()),
-    protocol === 'vidu-cli' && apiKey ? id : undefined
+    apiKey ? new Set([id]) : undefined
   )
   return summary
 }

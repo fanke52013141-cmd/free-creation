@@ -14,7 +14,7 @@ function note(id, data) {
     fs.writeFileSync(process.env.RENDERER_EVIDENCE_PATH, JSON.stringify(results, null, 2) + '\n')
 }
 async function main() {
-  const { createServer } = await import(req.resolve('vite'))
+  const { createServer } = await import(require('node:url').pathToFileURL(req.resolve('vite')).href)
   const server = await createServer({
     configFile: root + '/vite.browser.config.ts',
     cacheDir: root + '/node_modules/.vite/renderer-lifecycle',
@@ -158,6 +158,41 @@ async function main() {
       assert.equal(paste.afterUndo, 1)
       assert.ok(Math.abs(paste.offsetScreenPx.x) <= 1 && Math.abs(paste.offsetScreenPx.y) <= 1)
     }
+    const sourceImage = await page.evaluate(async () => {
+      const editor = window.clean()
+      const canvas = document.createElement('canvas')
+      canvas.width = canvas.height = 2
+      const context = canvas.getContext('2d')
+      context.fillStyle = '#c04020'
+      context.fillRect(0, 0, 2, 2)
+      const path = canvas.toDataURL('image/png')
+      editor.createShape({
+        id: 'shape:cross-project-image', type: 'node-card', x: 240, y: 240,
+        props: { nodeType: 'image', title: '原图', mediaId: 'source-image', mediaPath: path, mediaMime: 'image/png' }
+      })
+      editor.select('shape:cross-project-image')
+      return path
+    })
+    await page.keyboard.press('Control+c')
+    const targetProject = await page.evaluate(async () => {
+      const result = await window.api.createProject({ name: 'clipboard-target' })
+      window.ap.getState().openProject(result.data)
+      return result.data.id
+    })
+    await page.waitForFunction(() => window.st.getState().editor?.getCurrentPageShapes().length === 0)
+    await page.keyboard.press('Control+v')
+    await page.waitForFunction(() => window.st.getState().editor?.getCurrentPageShapes().some((s) => s.props.title === '原图'))
+    const copiedImage = await page.evaluate(async (projectId) => {
+      const shape = window.st.getState().editor.getCurrentPageShapes().find((s) => s.props.title === '原图')
+      const media = await window.api.listMedia(projectId)
+      return { id: shape.props.mediaId, path: shape.props.mediaPath, saved: media.data.some((asset) => asset.id === shape.props.mediaId) }
+    }, targetProject)
+    assert.notEqual(copiedImage.id, 'source-image')
+    assert.equal(copiedImage.path, sourceImage)
+    assert.equal(copiedImage.saved, true)
+    await page.evaluate(async () =>
+      window.ap.getState().openProject((await window.api.listProjects()).data.find((p) => p.id === 'demo')))
+    await page.waitForFunction(() => window.st.getState().editor && window.ap.getState().currentProject?.id === 'demo')
     await page.evaluate(() => {
       const ed = window.clean()
       const session = (id) => ({

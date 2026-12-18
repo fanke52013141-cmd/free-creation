@@ -46,10 +46,16 @@ async function main() {
     assert.match(await page.locator('.search-input').getAttribute('placeholder'), /节点/)
     for (const [width, height] of sizes) {
       await page.setViewportSize({ width, height })
+      let runPanelWidth
       for (const name of ['打开资产管理', '打开节点流', '打开历史记录', '打开运行中心', '打开待你处理收件箱', '打开流程总览']) {
         await click(name)
         const close = button('关闭面板')
         await close.waitFor()
+        const panelWidth = (await page.locator('.canvas-host > .side-panel').boundingBox()).width
+        if (name === '打开运行中心') runPanelWidth = panelWidth
+        if (name === '打开待你处理收件箱' || name === '打开流程总览') {
+          assert.ok(Math.abs(panelWidth - runPanelWidth) < 1, name + ': side panel width mismatch')
+        }
         assert.ok(await hit(close), name + ': close control intercepted')
         assert.ok(await hit(button('聚焦搜索输入框')), name + ': search occluded')
         assert.ok(await hit(page.locator('.search-input')), name + ': search text area occluded')
@@ -89,8 +95,6 @@ async function main() {
     await select([])
     await click('项目菜单')
     await page.getByText('工作台节点设置', { exact: true }).click()
-    const config = page.locator('.project-create-config-toggle').first()
-    if (await config.count() && await config.getAttribute('aria-expanded') !== 'true') await config.click()
     await page.locator('.project-create-category').first().waitFor()
     const chooseAll = page.locator('.project-create-category button').filter({ hasText: /^全选$/ })
     for (let i = 0; i < 6 && await chooseAll.count(); i++) await chooseAll.first().click()
@@ -149,6 +153,40 @@ async function main() {
     await list.waitFor()
     await page.mouse.click(300, 420)
     await list.waitFor({ state: 'hidden' })
+    // New projects use the shared full tool set even when a legacy remembered selection exists.
+    await page.evaluate(() => {
+      localStorage.setItem('canvas-studio.last-create-profile', JSON.stringify({
+        schemaVersion: 1, presetId: 'custom', visibleNodeTypeIds: ['text']
+      }))
+      const create = window.api.createProject
+      window.api.createProject = (input) => {
+        window.__qaCreatedProfile = input.workspaceProfile
+        return create(input)
+      }
+    })
+    await page.evaluate(async () => {
+      (await import('/src/stores/app.ts')).useAppStore.getState().setHome()
+    })
+    await click('新建项目')
+    const createDialog = page.getByRole('dialog', { name: '新建项目' })
+    await createDialog.waitFor()
+    assert.equal(await createDialog.getByRole('checkbox').count(), 0)
+    assert.equal(await createDialog.getByRole('button', { name: /高级/ }).count(), 0)
+    const submitButton = createDialog.getByRole('button', { name: '创建项目' })
+    assert.ok(await submitButton.evaluate((el) => {
+      const button = el.getBoundingClientRect()
+      const icon = el.querySelector('svg').getBoundingClientRect()
+      return Math.abs(button.top + button.height / 2 - icon.top - icon.height / 2) < 1
+    }))
+    await createDialog.getByLabel('项目名称').fill('全部工具验收')
+    await submitButton.click()
+    await createDialog.waitFor({ state: 'detached' })
+    const { actual, expected } = await page.evaluate(async () => ({
+      actual: window.__qaCreatedProfile,
+      expected: (await import('/src/nodes/registry.tsx')).allNodeTypes().map((node) => node.type).sort()
+    }))
+    assert.equal(actual.presetId, 'all')
+    assert.deepEqual([...actual.visibleNodeTypeIds].sort(), expected)
     assert.deepEqual(errors, [])
     process.stdout.write('PASS: panel and menu hit targets, title editing, snapshot and local queue reachability\n')
   } finally {

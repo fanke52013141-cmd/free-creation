@@ -1,14 +1,14 @@
 {
   "schemaVersion": 1,
   "generatedFrom": {
-    "ipcChannels": 219,
+    "ipcChannels": 223,
     "canvasActions": 51,
-    "externalOperations": 198
+    "externalOperations": 202
   },
   "totals": {
-    "actions": 270,
+    "actions": 274,
     "byPhase": {
-      "external": 214,
+      "external": 218,
       "excluded": 56
     }
   },
@@ -2326,6 +2326,46 @@
         "dreamina.login.check"
       ],
       "note": "F9：查询即梦登录结果（复用同一 checkDreaminaLogin），只如实反映本机 CLI 状态；需 confirmNetwork"
+    },
+    "ipc.gateway.qianwenStatus": {
+      "label": "查询千问创作会话",
+      "channel": "gateway:qianwen:status",
+      "gui": "模型设置",
+      "phase": "external",
+      "external": [
+        "qianwen.status"
+      ],
+      "note": "共享主进程会话查询，外部需 confirmNetwork，回执只含登录、窗口状态及积分。"
+    },
+    "ipc.gateway.qianwenLoginOpen": {
+      "label": "打开千问创作登录",
+      "channel": "gateway:qianwen:login:open",
+      "gui": "模型设置",
+      "phase": "external",
+      "external": [
+        "qianwen.login.open"
+      ],
+      "note": "复用桌面登录窗口，外部需 confirmNetwork，登录必须由用户本人扫码完成。"
+    },
+    "ipc.gateway.qianwenLoginHide": {
+      "label": "隐藏千问创作登录窗",
+      "channel": "gateway:qianwen:login:hide",
+      "gui": "模型设置",
+      "phase": "external",
+      "external": [
+        "qianwen.login.hide"
+      ],
+      "note": "共用隐藏窗口操作，保留账号登录态。"
+    },
+    "ipc.gateway.qianwenLogout": {
+      "label": "退出千问创作登录",
+      "channel": "gateway:qianwen:logout",
+      "gui": "模型设置",
+      "phase": "external",
+      "external": [
+        "qianwen.logout"
+      ],
+      "note": "共用本机会话清理，外部需 confirmLogout 且由桌面真人确认。"
     },
     "ipc.gateway.chatStart": {
       "label": "对话请求",

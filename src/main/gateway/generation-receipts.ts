@@ -28,6 +28,9 @@ export interface GenerationJournal {
   rejected(): void
 }
 
+/** Main-owned human decision; never supplied by the generation request. */
+export type ConfirmUnacceptedSpeech = (createdAt: number) => Promise<boolean>
+
 export const digest = (value: unknown): string =>
   createHash('sha256').update(canonicalFlowJson(value)).digest('hex')
 
@@ -53,7 +56,8 @@ export async function withGenerationReceipt(
   operation: Operation,
   input: Request,
   provider: ProviderConfig,
-  execute: (journal?: GenerationJournal) => Promise<MediaAsset>
+  execute: (journal?: GenerationJournal) => Promise<MediaAsset>,
+  confirmUnacceptedSpeech?: ConfirmUnacceptedSpeech
 ): Promise<MediaAsset> {
   // Low-level protocol probes have neither a node nor an intent to recover.
   const scope = input.generation
@@ -83,9 +87,9 @@ export async function withGenerationReceipt(
   active.add(id)
   try {
     const row = db
-      .prepare('SELECT input, output, status FROM tasks WHERE id=? AND project_id=? AND kind=?')
+      .prepare('SELECT input, output, status, created_at, updated_at FROM tasks WHERE id=? AND project_id=? AND kind=?')
       .get(id, input.projectId, operation) as
-      { input: string; output: string | null; status: string } | undefined
+      { input: string; output: string | null; status: string; created_at: number; updated_at: number } | undefined
     let original: RemoteReceipt | undefined
     if (row) {
       const saved = JSON.parse(row.input) as { connection: string; receipt?: RemoteReceipt }
@@ -97,11 +101,33 @@ export async function withGenerationReceipt(
         throw new GatewayError('MEDIA_NOT_FOUND', '批次中已完成的素材不存在，未重复提交')
       }
       original = saved.receipt
-      if (!original || (!opaqueId(original.taskId) && !opaqueId(original.fileId)))
+      if (!original || (!opaqueId(original.taskId) && !opaqueId(original.fileId))) {
+        if (
+          operation === 'speech.synthesize' && row.status === 'submitted' &&
+          row.output === null && !original && confirmUnacceptedSpeech
+        ) {
+          const diagnostics = {
+            ...('diagnostics' in input ? input.diagnostics : undefined),
+            projectId: input.projectId,
+            nodeId,
+            taskId: id
+          }
+          emitGatewayEvent('task.control.started', '请求人工核对未受理的配音任务', diagnostics)
+          const confirmed = await confirmUnacceptedSpeech(row.created_at).catch(() => false)
+          const released = confirmed && db.prepare(
+            "DELETE FROM tasks WHERE id=? AND project_id=? AND kind=? AND status='submitted' AND output IS NULL AND input=? AND updated_at=?"
+          ).run(id, input.projectId, operation, row.input, row.updated_at).changes === 1
+          emitGatewayEvent('task.control.completed', released ? '人工确认解除配音任务占位' : '配音任务占位保留', diagnostics, {
+            status: released ? 'success' : 'failed', state: released ? 'released' : 'unknown'
+          })
+          if (released)
+            throw new GatewayError('GENERATION_REJECTED', '已按人工确认解除原配音任务拦截，请再次点击生成')
+        }
         throw new GatewayError(
           'TASK_OUTCOME_UNKNOWN',
           '原生成请求结果不明且缺少任务号，请到原供应商核对，未重复提交'
         )
+      }
     }
     // Only a durable receipt may be exposed as safe to reconcile. A lost POST
     // before its receipt is always ambiguous, including timeouts and 5xx responses.

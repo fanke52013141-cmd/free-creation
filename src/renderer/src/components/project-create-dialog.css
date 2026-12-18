@@ -31,11 +31,6 @@
   grid-template-columns: minmax(0, 1fr);
 }
 
-/* 展开态的“收起工具配置”折行到整行，避免和名称输入挤在一行。 */
-.project-create-top-config > .project-create-config-toggle {
-  grid-column: 1 / -1;
-}
-
 .project-create-name,
 .project-create-search {
   min-width: 0;
@@ -47,16 +42,11 @@
   line-height: 16px;
 }
 
-.project-create-name > span,
-.project-create-search > span:first-child {
+.project-create-name > span {
   display: flex;
   align-items: center;
   gap: 4px;
   min-height: 16px;
-}
-
-.project-create-search > span:first-child > svg {
-  color: var(--txt);
 }
 
 .project-create-name input,
@@ -126,84 +116,6 @@
 .project-create-search-field button:hover {
   color: var(--txt);
   background: var(--card-hover);
-}
-
-/* “高级：自定义可见工具”折叠条：ghost 按钮形态。
-   全局 button 无边框（!important），用 inset box-shadow 画 1px 描边。 */
-.project-create-config-toggle {
-  min-width: 0;
-  width: 100%;
-  min-height: 64px;
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: 12px 14px;
-  color: var(--txt);
-  background: var(--card);
-  border: 0;
-  border-radius: 8px;
-  box-shadow: inset 0 0 0 1px var(--line);
-  font: inherit;
-  font-size: 12px;
-  font-weight: 500;
-  line-height: 18px;
-  text-align: left;
-  cursor: pointer;
-  transition:
-    color 0.15s ease,
-    background 0.15s ease,
-    box-shadow 0.15s ease;
-}
-
-.project-create-config-toggle:hover {
-  color: var(--txt);
-  background: var(--card-hover);
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--node-edge) 40%, var(--line));
-}
-
-.project-create-config-icon {
-  width: 32px;
-  height: 32px;
-  display: grid;
-  place-items: center;
-  flex: 0 0 auto;
-  color: var(--txt);
-  background: var(--control-hover);
-  border-radius: 6px;
-}
-
-.project-create-config-copy {
-  min-width: 0;
-  flex: 1;
-  display: grid;
-  gap: 3px;
-}
-
-.project-create-config-copy strong {
-  color: var(--txt);
-  font-size: 13px;
-  font-weight: 600;
-}
-
-.project-create-config-copy > span {
-  color: var(--muted);
-  font-size: 12px;
-  font-weight: 400;
-}
-
-.project-create-config-chevron {
-  flex: 0 0 auto;
-  color: var(--muted);
-  transition: transform 0.15s ease;
-}
-
-.project-create-config-toggle[aria-expanded='true'] .project-create-config-chevron {
-  transform: rotate(180deg);
-}
-
-.project-create-config-toggle:focus-visible {
-  outline: 2px solid var(--control-focus);
-  outline-offset: 2px;
 }
 
 .project-create-categories {
@@ -477,17 +389,7 @@
   .project-create-categories {
     gap: 10px;
   }
-  .project-create-config-toggle {
-    min-height: 48px;
-    padding-block: 6px;
-  }
   .project-create-category {
     gap: 6px;
   }
-}
-
-.project-create-scroll-hint {
-  margin-left: auto;
-  color: var(--muted);
-  font-weight: 400;
 }

@@ -494,8 +494,26 @@ export function registerGatewayIpc(
   // 配音节点：协议由 config.backend 决定（MiniMax 异步 / 火山语音合成 1.0）。
   ipcMain.handle(
     IPC.gateway.speechGenerate,
-    (_e, input: Parameters<typeof generateSpeechToAsset>[0]) =>
-      wrapAsync(() => generateSpeechToAsset(input))
+    (event, input: Parameters<typeof generateSpeechToAsset>[0]) =>
+      wrapAsync(() => generateSpeechToAsset(input, async createdAt => {
+        const win = getWindow()
+        if (!win || win.isDestroyed() || win.webContents !== event.sender ||
+          !event.senderFrame || event.senderFrame !== event.sender.mainFrame) return false
+        const signal = AbortSignal.timeout(60_000)
+        const result = await dialog.showMessageBox(win, {
+          type: 'warning',
+          title: '解除配音任务拦截',
+          message: '原配音任务没有返回任务号。请确认 MiniMax 没有受理该任务。',
+          detail: `原请求时间：${new Date(createdAt).toLocaleString()}\n如果原任务已受理，再次生成可能重复计费。解除拦截本身不会发送请求。`,
+          buttons: ['确认未受理，解除拦截', '保留原任务'],
+          defaultId: 1,
+          cancelId: 1,
+          noLink: true,
+          signal
+        })
+        return !signal.aborted && !win.isDestroyed() && getWindow() === win &&
+          event.senderFrame === event.sender.mainFrame && result.response === 0
+      }))
   )
 
   // 音色设计节点：返回试听音频资产与可复用的 voice_id。

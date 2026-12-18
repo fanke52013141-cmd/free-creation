@@ -11,7 +11,7 @@
 // 发布 PNG/WebM 与媒体导入走 window.api，浏览器通道只有 mock，不在本门禁覆盖范围内。
 //
 // 3D 预演台不在默认可见集（聚焦默认），本验收按真实用户路径开启：项目菜单 → 工作台节点设置
-// → 高级：自定义可见工具 → 全选视频创作 → 保存设置。
+// → 全选视频创作 → 保存设置。
 //
 // 前置：本仓库的浏览器验收服务（optimization-ui 门禁或手工 vite）。
 // 运行：CANVAS_QA_URL=http://127.0.0.1:5194 npm run test:browser-director-studio
@@ -48,11 +48,10 @@ async function main() {
     if (await openDemo.count()) await openDemo.click()
     await page.waitForSelector('.tl-canvas')
 
-    // 用真实用户路径开启 3D 预演台：项目菜单 → 工作台节点设置 → 自定义可见工具 →
+    // 用真实用户路径开启 3D 预演台：项目菜单 → 工作台节点设置 →
     // 全选视频创作 → 保存设置。这一步同时钉住「设置里开启的节点真的回到 Dock」。
     await page.getByRole('button', { name: '项目菜单', exact: true }).click()
     await page.getByRole('button', { name: '工作台节点设置', exact: true }).click()
-    await page.getByRole('button', { name: /高级：自定义可见工具/ }).click()
     await page.getByRole('button', { name: '选择视频创作全部节点', exact: true }).click()
     await page.getByRole('button', { name: '保存设置', exact: true }).click()
     await page.locator('.modal-shell-overlay').waitFor({ state: 'detached' })

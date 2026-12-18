@@ -4,6 +4,14 @@ import type { NodeCardProps, NodeCardShape } from './NodeCardShape'
 import { createEdge, deriveGraph } from './graph'
 import { markUndoPoint } from './history'
 import { toast } from '../stores/toast'
+import { mediaUrl } from '../nodes/registry'
+import { DiagnosticsProducer, newProducerId, newTraceId } from '@shared/observability'
+import { emitDiagnosticsEvent } from '../engine/diagnosticsReporter'
+
+const clipboardDiagnostics = new DiagnosticsProducer({
+  process: 'renderer',
+  producerId: newProducerId('renderer')
+})
 
 interface CardCopy {
   source: TLShapeId
@@ -20,6 +28,54 @@ export interface NodeClipboard {
   y: number
   width: number
   height: number
+}
+
+export let canvasClipboard: { projectId: string; nodes: NodeClipboard } | undefined
+
+export function setCanvasClipboard(projectId: string, nodes: NodeClipboard): void {
+  canvasClipboard = { projectId, nodes }
+}
+
+export async function importClipboardMedia(
+  clipboard: NonNullable<typeof canvasClipboard>,
+  projectId: string,
+  isCurrent: () => boolean
+): Promise<NodeClipboard> {
+  const imported = new Map<string, Pick<NodeCardProps, 'mediaId' | 'mediaPath' | 'mediaMime'>>()
+  const items: CardCopy[] = []
+  for (const item of clipboard.nodes.items) {
+    const { mediaPath, mediaMime, title } = item.props
+    let media = imported.get(mediaPath)
+    if (!media && mediaPath) {
+      let data: Uint8Array
+      let mime: string
+      try {
+        const response = await fetch(mediaUrl(mediaPath))
+        if (!response.ok) throw new Error()
+        data = new Uint8Array(await response.arrayBuffer())
+        mime = mediaMime || response.headers.get('content-type') || ''
+      } catch {
+        emitDiagnosticsEvent(clipboardDiagnostics.build(
+          'media.clipboard_read_failed', undefined, '无法读取原项目的素材',
+          { traceId: newTraceId(), projectId, nodeId: item.source },
+          { status: 'failed' }
+        ))
+        throw new Error('无法读取原项目的素材')
+      }
+      if (!isCurrent()) throw new Error('目标画布已切换')
+      const result = await window.api.importMediaBuffer({
+        projectId,
+        mime,
+        name: title,
+        data
+      })
+      if (!result.ok) throw new Error(result.error.message)
+      media = { mediaId: result.data.id, mediaPath: result.data.path, mediaMime: result.data.mime }
+      imported.set(mediaPath, media)
+    }
+    items.push(media ? { ...item, props: { ...item.props, ...media } } : item)
+  }
+  return { ...clipboard.nodes, items }
 }
 
 /** Copies are new definitions, never a second owner of a run, lease or task. */

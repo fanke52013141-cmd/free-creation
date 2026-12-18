@@ -134,13 +134,13 @@ describe('v1.3 §16.1 端口圆点统一使用节点色、类型色环与柔光'
 })
 
 describe('画布连线宽度与流动段比例', () => {
-  it('正式连线和拖线预览都按 1/6 路径长度显示流动段', () => {
-    // 2026-11-17 31c7a3c「thicker lines」决策：连线整体加粗一倍（1.5→3、2.25→4.5），
-    // 1/6 流动段比例（166.667 833.333）不变。
+  it('正式连线使用渐隐光束，拖线预览保留 1/6 路径长度流动段', () => {
     expect(surfaces).toMatch(
-      /\.data-edge-visible\s*\{[^}]*stroke-width:\s*3;[\s\S]*?\.data-edge-flow\s*\{[^}]*stroke-width:\s*4\.5;[^}]*stroke-dasharray:\s*166\.667 833\.333;/
+      /\.data-edge-visible\s*\{[^}]*stroke-width:\s*3;[\s\S]*?\.data-edge-flow\s*\{[^}]*stroke-width:\s*4\.5;/
     )
     expect(foundation).toMatch(/\.conn-water-path\s*\{[^}]*stroke-dasharray:\s*166\.667 833\.333;/)
+    expect(dataEdgeLayer).toContain('attributeName="gradientTransform"')
+    expect(dataEdgeLayer).toContain('gradientUnits="userSpaceOnUse"')
     // 2026-11-02 起连线层改为页面坐标 + 镜像 tldraw 相机 transform：线宽在 CSS 中按页面单位
     // 声明，缩放由 transform 一次性缩放，组件内不得再乘 zoom 逐帧改写 style。
     expect(dataEdgeLayer).toContain("querySelector<HTMLElement>('.tl-shapes')")
@@ -1318,7 +1318,8 @@ describe('模型目录：已有连接可直接管理模型', () => {
     expect(catalog).toContain("{ value: 'design', label: '音色设计'")
     expect(catalog).toContain('编辑连接')
     expect(catalog).toContain('拉取可用模型')
-    expect(catalog).toContain('节点设置决定“引用哪个模型”')
+    expect(catalog).toContain('export function ModelCatalogEditor')
+    expect(catalog).toContain('if (!close) return editor')
   })
 
   it('删除模型会同时清除所有功能绑定与验证记录', () => {

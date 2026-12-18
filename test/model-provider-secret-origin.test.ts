@@ -3,7 +3,8 @@ import Database from 'better-sqlite3'
 import { migrateDatabase } from '../src/main/store/db-migrations'
 import { SecretVault, setActiveVault, type VaultDatabase } from '../src/main/security/keystore/vault'
 import { createInMemorySoftwareAdapter } from '../src/main/security/license/device/software'
-import { getProvider, saveProvider } from '../src/main/gateway/providers.repo'
+import { bootstrapLegacyProvidersToCatalog, getProvider, listVerifiedProviders, saveProvider } from '../src/main/gateway/providers.repo'
+import { SqliteModelHost } from '../src/main/model-host/sqlite-model-host'
 import { draftToConfig, probeProvider } from '../src/main/gateway/provider-check'
 import { testProvider } from '../src/main/gateway/factory'
 
@@ -37,6 +38,30 @@ afterEach(() => {
 })
 
 describe('legacy provider origin-bound secrets', () => {
+  it('keeps an explicitly updated MiniMax catalog credential across legacy bootstrap and rejects duplicate compatibility saves', async () => {
+    const input = {
+      id: 'speech-account', name: 'MiniMax', specId: 'minimax' as const,
+      baseURL: 'https://api.minimaxi.com',
+      models: [{ id: 'speech-2.8-turbo', modality: 'audio' as const }]
+    }
+    await saveProvider({ ...input, apiKey: 'old-fixture-key' })
+    const host = new SqliteModelHost(db)
+    const connectionId = `legacy-${input.id}`
+    await host.saveConnection({ id: connectionId, name: 'MiniMax updated', protocol: 'minimax', baseUrl: input.baseURL, apiKey: 'new-fixture-key' })
+    const model = host.listModels(connectionId)[0]
+    await host.saveValidation({ connectionId, modelDefinitionId: model.id, operation: 'speech.synthesize', status: 'verified', checkedAt: new Date().toISOString() })
+    await bootstrapLegacyProvidersToCatalog(new SqliteModelHost(db))
+    expect((await getProvider(connectionId))?.apiKey).toBe('new-fixture-key')
+    expect(await listVerifiedProviders()).toEqual([expect.objectContaining({ id: connectionId, name: 'MiniMax updated' })])
+    await expect(saveProvider({ ...input, id: connectionId, apiKey: 'duplicate-fixture-key' })).rejects.toThrow('模型目录管理')
+    expect(db.prepare('SELECT id FROM providers ORDER BY id').all()).toEqual([{ id: input.id }])
+    expect(host.listConnections()).toHaveLength(1)
+    // An explicit edit of the original legacy source remains supported and invalidates the old proof.
+    await saveProvider({ ...input, apiKey: 'explicit-legacy-fixture-key' })
+    expect(await host.readSecretForRequest(connectionId, input.baseURL)).toBe('explicit-legacy-fixture-key')
+    expect(await listVerifiedProviders()).toEqual([])
+  })
+
   it('rejects an origin change without a new key and keeps the old provider binding', async () => {
     await saveProvider({ ...providerInput, apiKey: 'sk-old-origin' })
 

@@ -53,9 +53,6 @@ async function enableNodeType(page, label) {
   await page.getByRole('button', { name: '工作台节点设置', exact: true }).click()
   const dialog = page.getByRole('dialog', { name: '工作台节点设置' })
   await dialog.waitFor()
-  // 节点网格默认折叠在「高级：自定义可见工具」后面。
-  const toggle = dialog.locator('.project-create-config-toggle')
-  if ((await toggle.getAttribute('aria-expanded')) === 'false') await toggle.click()
   const checkbox = dialog.getByRole('checkbox', { name: label, exact: true })
   if (!(await checkbox.isChecked())) await checkbox.check()
   await dialog.getByRole('button', { name: '保存设置', exact: true }).click()

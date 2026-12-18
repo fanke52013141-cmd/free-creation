@@ -11665,7 +11665,7 @@ select:focus-visible {
 }
 
 /* 面板由内容决定宽度，不随顶栏按钮状态缩到 193px。将工具坞、搜索与
-   面板置于互不重叠的区域；独立流程总览有自己的 320px 上限。 */
+   面板置于互不重叠的区域；流程总览共用侧栏宽度。 */
 .canvas-host {
   --drawer-space: var(--side-panel-width);
 }
@@ -11674,10 +11674,6 @@ select:focus-visible {
   .canvas-host {
     --side-panel-width: min(420px, max(340px, 34vw), 92vw);
   }
-}
-
-.canvas-host:has(> .side-panel--flow) {
-  --drawer-space: min(100%, clamp(280px, 40vw, 320px));
 }
 
 .canvas-host:has(> .flow-stage-rail) > :is(.side-panel, .node-contract-panel, .chat-side-panel) {

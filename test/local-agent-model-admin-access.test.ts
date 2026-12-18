@@ -7,7 +7,7 @@
 // 4) 连接事实变化会清除验证与功能绑定，回执如实标记；
 // 5) 功能绑定只在"该模型该操作已验证"时成立——外部无法自行验证，因此未验证一律拒绝；
 // 6) 删除连接会连同其模型定义一起删，回执给出数量；删除后查询如实 NOT_FOUND。
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -17,6 +17,14 @@ import { LocalAccessService } from '../src/main/agent-access/service'
 import { setGatewayEventSink } from '../src/main/diagnostics/gateway-events'
 import { SecretVault, setActiveVault, type VaultDatabase } from '../src/main/security/keystore/vault'
 import { createInMemorySoftwareAdapter } from '../src/main/security/license/device/software'
+import { hideQianwenLoginWindow, logoutQianwen, openQianwenLoginWindow, qianwenSessionStatus } from '../src/main/gateway/qianwen-web-bridge'
+
+vi.mock('../src/main/gateway/qianwen-web-bridge', () => ({
+  qianwenSessionStatus: vi.fn(async () => ({ loggedIn: true, totalCredit: 7, cookie: 'fixture-private-cookie' })),
+  openQianwenLoginWindow: vi.fn(async () => ({ loggedIn: false, windowOpen: true })),
+  hideQianwenLoginWindow: vi.fn(),
+  logoutQianwen: vi.fn(async () => ({ loggedOut: true }))
+}))
 
 let directory: string
 let service: LocalAccessService
@@ -79,6 +87,32 @@ afterEach(() => {
 })
 
 describe('模型连接与受控凭据写入', () => {
+  it('千问会话动作经通用入口执行，拒绝未经允许的联网和退出', async () => {
+    expect((await call('qianwen.status')).error?.code).toBe('NETWORK_CONFIRM_REQUIRED')
+    expect((await write('qianwen.login.open', {})).error?.code).toBe('NETWORK_CONFIRM_REQUIRED')
+    expect(qianwenSessionStatus).not.toHaveBeenCalled()
+    expect(openQianwenLoginWindow).not.toHaveBeenCalled()
+    expect((await call('qianwen.status', { confirmNetwork: true })).data).toEqual({ loggedIn: true, totalCredit: 7 })
+    expect((await write('qianwen.login.open', { confirmNetwork: true })).data).toEqual({ loggedIn: false, windowOpen: true })
+    expect((await write('qianwen.login.hide', {})).data).toEqual({ hidden: true })
+    expect(hideQianwenLoginWindow).toHaveBeenCalledOnce()
+    expect((await write('qianwen.logout', {})).error?.code).toBe('LOGOUT_CONFIRM_REQUIRED')
+    expect((await write('qianwen.logout', { confirmLogout: true })).error?.code).toBe('DESKTOP_UNAVAILABLE')
+    expect(logoutQianwen).not.toHaveBeenCalled()
+
+    const ask = vi.fn().mockResolvedValueOnce({ authorized: false }).mockResolvedValueOnce({ authorized: true })
+    service = new LocalAccessService({
+      instanceId: randomUUID(), appVersion: 'test',
+      exportDirectory: join(getDataDir(), 'agent-exports'),
+      activeProjectId: () => null, desktop: { ask } as never
+    })
+    expect((await write('qianwen.logout', { confirmLogout: true })).error?.code).toBe('HUMAN_DENIED')
+    expect(logoutQianwen).not.toHaveBeenCalled()
+    expect((await write('qianwen.logout', { confirmLogout: true })).data).toEqual({ loggedOut: true })
+    expect(logoutQianwen).toHaveBeenCalledOnce()
+    expect(ask).toHaveBeenCalledTimes(2)
+    expect(JSON.stringify(events)).not.toContain('fixture-private-cookie')
+  })
   it('写入连接与密钥：明文不回传、不进事件，密钥进入设备绑定密钥库', async () => {
     const response = await write(
       'model.connection.save',

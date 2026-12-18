@@ -618,6 +618,7 @@ export const DIAGNOSTICS_EVENTS: Record<string, DiagnosticsEventDefinition> = Ob
       mime: 'short'
     }),
     def('media.buffer_import.failed', 'error', 'main/ipc/media.ipc.ts', { phase: 'short' }),
+    def('media.clipboard_read_failed', 'warn', 'renderer/canvas/node-clipboard.ts'),
     // project.save / restore / transfer
     def('project.open.failed', 'error', 'main/ipc/project.ipc.ts', {
       phase: 'short',

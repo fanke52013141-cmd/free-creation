@@ -1801,6 +1801,10 @@ export class LocalAccessService {
       case 'dreamina.logout':
       case 'dreamina.login.start':
       case 'dreamina.login.check':
+      case 'qianwen.status':
+      case 'qianwen.login.open':
+      case 'qianwen.login.hide':
+      case 'qianwen.logout':
         // F9：凭据包导出/预览在 dispatch 分组分支执行（需要受控导出目录与共享服务实例）。
         throw new AccessFailure('UNSUPPORTED_OPERATION', 'dispatch')
       case 'chat.read': {

@@ -108,6 +108,43 @@ function mirrorCameraTransform(editor: Editor, frame: HTMLElement): () => void {
  * 改为在 window 捕获阶段用 SVGGeometryElement.isPointInStroke 手动判定：
  * 命中连线才拦截事件，其余区域完全放行给 tldraw。
  */
+function GradientBeam({ edge }: { edge: PageEdge }): React.JSX.Element | null {
+  const id = useId()
+  const { x0, y0, x1, y1 } = edge.curve
+  const dx = x1 - x0
+  const dy = y1 - y0
+  if (dx === 0 && dy === 0) return null
+
+  return (
+    <g className="data-edge-flow">
+      <defs>
+        <linearGradient
+          id={id}
+          gradientUnits="userSpaceOnUse"
+          x1={x0}
+          y1={y0}
+          x2={x0 + dx * 0.24}
+          y2={y0 + dy * 0.24}
+        >
+          <stop offset="0" stopColor={edge.color} stopOpacity="0" />
+          <stop offset="0.38" stopColor={edge.color} stopOpacity="0.22" />
+          <stop offset="0.78" stopColor={edge.color} stopOpacity="1" />
+          <stop offset="1" stopColor={edge.color} stopOpacity="0" />
+          <animateTransform
+            attributeName="gradientTransform"
+            type="translate"
+            from={`${-dx * 0.24} ${-dy * 0.24}`}
+            to={`${dx} ${dy}`}
+            dur="4.05s"
+            repeatCount="indefinite"
+          />
+        </linearGradient>
+      </defs>
+      <path d={edge.path} stroke={`url(#${id})`} vectorEffect="non-scaling-stroke" />
+    </g>
+  )
+}
+
 const DataEdgeItem = memo(function DataEdgeItem({
   edge,
   active,
@@ -134,15 +171,7 @@ const DataEdgeItem = memo(function DataEdgeItem({
             ...(edge.dash ? { strokeDasharray: edge.dash } : {})
           }}
         />
-        {showFlow && (
-          <path
-            className="data-edge-flow artifact-provenance-flow"
-            d={edge.path}
-            pathLength="1000"
-            vectorEffect="non-scaling-stroke"
-            style={{ color: edge.color }}
-          />
-        )}
+        {showFlow && !edge.dash && <GradientBeam edge={edge} />}
       </g>
     )
   }
@@ -176,15 +205,7 @@ const DataEdgeItem = memo(function DataEdgeItem({
         vectorEffect="non-scaling-stroke"
         style={{ stroke: edge.color, color: edge.color }}
       />
-      {showFlow && (
-        <path
-          className="data-edge-flow"
-          d={edge.path}
-          pathLength="1000"
-          vectorEffect="non-scaling-stroke"
-          style={{ color: edge.color }}
-        />
-      )}
+      {showFlow && <GradientBeam edge={edge} />}
     </g>
   )
 })
@@ -238,8 +259,28 @@ export function DataEdgeLayer({
   useLayoutEffect(() => {
     const frame = frameRef.current
     if (!frame) return
-    return mirrorCameraTransform(editor, frame)
-  }, [editor])
+    const unmirror = mirrorCameraTransform(editor, frame)
+    const host = frame.closest('.canvas-host')
+    const svg = svgRef.current
+    if (!host || !svg) return unmirror
+    const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)')
+    const syncMotion = (): void => {
+      const pause = reducedMotion.matches ||
+        host.classList.contains('is-camera-interacting') ||
+        (activeOnlyEdgeFlow && host.classList.contains('is-canvas-dragging'))
+      if (pause && !svg.animationsPaused()) svg.pauseAnimations()
+      if (!pause && svg.animationsPaused()) svg.unpauseAnimations()
+    }
+    const motionObserver = new MutationObserver(syncMotion)
+    motionObserver.observe(host, { attributes: true, attributeFilter: ['class'] })
+    reducedMotion.addEventListener('change', syncMotion)
+    syncMotion()
+    return () => {
+      unmirror()
+      motionObserver.disconnect()
+      reducedMotion.removeEventListener('change', syncMotion)
+    }
+  }, [editor, activeOnlyEdgeFlow])
 
   // The same-tick geometry snapshot isolates actual visual changes from
   // streaming text and persistence. Hide grouped/synthetic uncertainty behind

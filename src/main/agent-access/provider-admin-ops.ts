@@ -17,6 +17,7 @@ import {
 import { probeProvider } from '../gateway/provider-check'
 import { importProviders } from '../gateway/provider-transfer'
 import { checkDreaminaLogin, logoutDreamina, startDreaminaLogin } from '../gateway/dreamina-cli'
+import { hideQianwenLoginWindow, logoutQianwen, openQianwenLoginWindow, qianwenSessionStatus } from '../gateway/qianwen-web-bridge'
 import { keysPackageAccessPort } from './keys-bridge'
 import { DesktopAccessError, type AccessDesktop } from './desktop'
 
@@ -27,7 +28,8 @@ export const PROVIDER_ADMIN_OPERATION_IDS: ReadonlySet<AccessOperationId> = new 
   'provider.package.import',
   'provider.package.importProviders',
   'dreamina.logout', 'dreamina.login.start',
-  'dreamina.login.check'
+  'dreamina.login.check',
+  'qianwen.status', 'qianwen.login.open', 'qianwen.login.hide', 'qianwen.logout'
 ] as AccessOperationId[])
 
 export interface ProviderAdminContext {
@@ -82,6 +84,38 @@ export async function runProviderAdminOperation(
   input: Record<string, unknown>,
   context: ProviderAdminContext
 ): Promise<unknown> {
+  if (operationId === 'qianwen.status' || operationId === 'qianwen.login.open') {
+    if (input.confirmNetwork !== true)
+      refuse('NETWORK_CONFIRM_REQUIRED', 'pass confirmNetwork: true to access Qianwen')
+    const result = operationId === 'qianwen.status'
+      ? await qianwenSessionStatus()
+      : await openQianwenLoginWindow()
+    return {
+      loggedIn: result.loggedIn,
+      ...(typeof result.windowOpen === 'boolean' ? { windowOpen: result.windowOpen } : {}),
+      ...(Number.isFinite(result.totalCredit) ? { totalCredit: result.totalCredit } : {})
+    }
+  }
+  if (operationId === 'qianwen.login.hide') {
+    hideQianwenLoginWindow()
+    return { hidden: true }
+  }
+  if (operationId === 'qianwen.logout') {
+    if (input.confirmLogout !== true)
+      refuse('LOGOUT_CONFIRM_REQUIRED', 'pass confirmLogout: true to clear the local Qianwen session')
+    if (!context.desktop) refuse('DESKTOP_UNAVAILABLE', 'authoritative host is not running')
+    const reply = await context.desktop.ask({
+      headless: true,
+      action: 'confirm-sensitive',
+      projectId: context.activeProjectId() ?? '',
+      confirmTitle: '退出千问创作网页账号？',
+      confirmMessage: '外部 Agent 请求清除本应用内的千问创作网页登录态。正在查询的任务可能失败。',
+      confirmText: '退出登录',
+      cancelText: '拒绝'
+    }, 5 * 60 * 1000)
+    if (!reply.authorized) refuse('HUMAN_DENIED', 'the user rejected this action in the GUI')
+    return logoutQianwen()
+  }
   if (operationId === 'provider.save') {
     const id = (input.id as string | undefined) ?? `acc-${Date.now().toString(36)}`
     const cliProtocol = cliProtocolForSpec(input.specId as string)

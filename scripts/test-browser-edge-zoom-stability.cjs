@@ -247,8 +247,8 @@ async function launchQaBrowser() {
             transform: frame.style.transform,
             hitStrokeWidth: hit ? parseFloat(getComputedStyle(hit).strokeWidth) : null,
             visiblePaths: document.querySelectorAll('.data-edge-visible').length,
-            flowAnimation: getComputedStyle(document.querySelector('.data-edge-flow'))
-              .animationDuration,
+            flowAnimation: document.querySelector('.data-edge-flow animateTransform')
+              ?.getAttribute('dur'),
             perEdge
           }
         },

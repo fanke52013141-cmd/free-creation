@@ -12,10 +12,8 @@
   animation: none !important;
 }
 
-.canvas-host[data-perf-tier='2'].is-canvas-dragging .data-edge-flow,
 .canvas-host[data-perf-tier='2'].is-canvas-dragging .node-selection-beam,
 .canvas-host[data-perf-tier='2'].is-canvas-dragging .port-radar,
-.canvas-host[data-perf-tier='3'].is-canvas-dragging .data-edge-flow,
 .canvas-host[data-perf-tier='3'].is-canvas-dragging .node-selection-beam,
 .canvas-host[data-perf-tier='3'].is-canvas-dragging .port-radar {
   animation-play-state: paused !important;

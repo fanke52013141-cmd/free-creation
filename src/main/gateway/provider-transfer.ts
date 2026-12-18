@@ -352,6 +352,9 @@ export async function importProviders(
   })()
 
   // 3. 旧→目录连接同步（与 saveProvider 同一套语义，批处理一次）
-  await bootstrapLegacyProvidersToCatalog(new SqliteModelHost(database))
+  await bootstrapLegacyProvidersToCatalog(
+    new SqliteModelHost(database),
+    new Set(payload.providers.map((provider) => provider.id))
+  )
   return { added, updated, count: payload.providers.length }
 }

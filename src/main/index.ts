@@ -281,6 +281,7 @@ function registerMediaProtocol(): void {
       headers: {
         'Content-Length': String(fileSize),
         'Content-Type': contentType,
+        'Access-Control-Allow-Origin': 'null',
         'Accept-Ranges': 'bytes'
       }
     })

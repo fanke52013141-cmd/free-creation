@@ -33,7 +33,7 @@ import { repairTldrawSnapshot } from './tldrawSnapshotRepair'
 import { migrateLegacyFlowTestInputs } from './flow-test-input-drafts'
 import { enterNodeGroup, navigateNodeGroup } from './node-menu-keyboard'
 import { NodeCreateMenu } from './NodeCreateMenu'
-import { copyNodes, duplicateNodes, pasteNodes, type NodeClipboard } from './node-clipboard'
+import { canvasClipboard, copyNodes, duplicateNodes, importClipboardMedia, pasteNodes, setCanvasClipboard } from './node-clipboard'
 import { NodeContextMenu } from './NodeContextMenu'
 import { ConnectionLayer, PendingConnectionLayer } from './ConnectionLayer'
 import { CanvasBottomDock } from './CanvasMinimap'
@@ -473,10 +473,10 @@ export function CanvasEditor({
     Array<{ type: NodeTypeId; screenX: number; screenY: number; preferredTargetPortId?: string }>
   >([])
   // 节点剪贴板：Ctrl+C / 右键「复制」暂存节点 props 与相对整体左上角的偏移，粘贴时按原布局重建
-  const clipboardRef = useRef<NodeClipboard | null>(null)
   const pasteAtRef = useRef<((screenX: number, screenY: number) => Promise<void>) | null>(null)
+  const clipboardPasteInFlight = useRef(false)
   // 剪贴板节点数进入 React 状态，让「新建节点」菜单能响应式显示「粘贴」入口
-  const [clipboardCount, setClipboardCount] = useState(0)
+  const [clipboardCount, setClipboardCount] = useState(() => canvasClipboard?.nodes.items.length ?? 0)
   const [menu, setMenu] = useState<MenuState | null>(null)
   const [workflowSaveSelection, setWorkflowSaveSelection] = useState<TLShapeId[] | null>(null)
   const [upgradeTarget, setUpgradeTarget] = useState<TLShapeId | null>(null)
@@ -2691,17 +2691,10 @@ export function CanvasEditor({
   const copySelectionToClipboard = useCallback((editor: Editor): number => {
     const clipboard = copyNodes(editor, editor.getSelectedShapeIds())
     if (!clipboard) return 0
-    clipboardRef.current = clipboard
+    setCanvasClipboard(project.id, clipboard)
     setClipboardCount(clipboard.items.length)
     return clipboard.items.length
-  }, [])
-
-  const pasteClipboardAt = useCallback((screenX: number, screenY: number): number => {
-    const editor = editorRef.current
-    const clipboard = clipboardRef.current
-    if (!editor || !clipboard) return 0
-    return pasteNodes(editor, clipboard, editor.screenToPage({ x: screenX, y: screenY }))
-  }, [])
+  }, [project.id])
 
   // 全局快捷键（window 捕获阶段，先于 tldraw 容器自身的快捷键管线）：
   // Delete 删除选中节点/分组/连线，Ctrl+C/V 复制粘贴节点，Ctrl+D 原地复制。
@@ -2762,7 +2755,6 @@ export function CanvasEditor({
         mod &&
         !e.shiftKey &&
         (e.key === 'v' || e.key === 'V') &&
-        !clipboardRef.current &&
         !(active instanceof HTMLElement && active.closest('[role="dialog"]'))
       if (!inCanvas && !pasteImageShortcut) return
       if (e.key === 'Delete' || e.key === 'Backspace') {
@@ -2839,7 +2831,7 @@ export function CanvasEditor({
         return
       }
       if (mod && !e.shiftKey && (e.key === 'v' || e.key === 'V')) {
-        const clipboard = clipboardRef.current
+        const clipboard = canvasClipboard?.nodes
         // 焦点不在画布容器内时（例如刚点过顶栏或空白界面），原生 paste 事件到不了画布；
         // 这里直接读系统剪贴板，把图片贴到视口中心。
         if (
@@ -2856,11 +2848,11 @@ export function CanvasEditor({
           e.stopPropagation()
           // 粘贴到视口中心：先把锚点从整体左上角回退半个整体尺寸，实现整体居中
           const center = editor.getViewportPageBounds().center
-          const n = pasteNodes(editor, clipboard, {
+          const point = editor.pageToScreen({
             x: center.x - clipboard.width / 2,
             y: center.y - clipboard.height / 2
           })
-          if (n > 0) toast(`已粘贴 ${n} 个节点`)
+          void pasteAtRef.current?.(point.x, point.y)
         }
         return
       }
@@ -3294,8 +3286,29 @@ export function CanvasEditor({
   // 右键菜单「粘贴」与 Ctrl+V 的统一出口：先贴节点剪贴板；没有节点时贴系统剪贴板里的图片。
   // 读剪贴板走主进程（media:read-clipboard-image），因此不依赖焦点落在画布容器上。
   const pasteAt = async (screenX: number, screenY: number): Promise<void> => {
-    const n = pasteClipboardAt(screenX, screenY)
-    if (n > 0) return toast(`已粘贴 ${n} 个节点`)
+    const clipboard = canvasClipboard
+    const editor = editorRef.current
+    if (clipboard && editor) {
+      if (clipboardPasteInFlight.current) return
+      const isCurrent = (): boolean => editorRef.current === editor && !editor.isDisposed
+      const anchor = editor.screenToPage({ x: screenX, y: screenY })
+      clipboardPasteInFlight.current = true
+      try {
+        const crossProject = clipboard.projectId !== project.id
+        const nodes = crossProject
+          ? await importClipboardMedia(clipboard, project.id, isCurrent)
+          : clipboard.nodes
+        if (!isCurrent()) return
+        const count = pasteNodes(editor, nodes, anchor)
+        if (crossProject) void useMediaStore.getState().refresh(project.id)
+        if (count > 0) toast(`已粘贴 ${count} 个节点`)
+      } catch (error) {
+        if (isCurrent()) toast(`粘贴失败：${error instanceof Error ? error.message : '无法复制原图'}`)
+      } finally {
+        clipboardPasteInFlight.current = false
+      }
+      return
+    }
     let image: { mime: 'image/png'; name: string; data: number[] } | null = null
     try {
       const result = await window.api.readClipboardImage()

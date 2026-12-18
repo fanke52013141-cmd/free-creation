@@ -35,7 +35,7 @@ import { probeMediaDurationMs } from '../media/video-transform'
 import { looksLikeTar, pickAudioFromTar } from '../media/tar-audio'
 import { getProvider } from './providers.repo'
 import { assertMatchingId, opaqueId, parseProtocolJson } from './protocol-ids'
-import { withGenerationReceipt, type GenerationJournal } from './generation-receipts'
+import { withGenerationReceipt, type ConfirmUnacceptedSpeech, type GenerationJournal } from './generation-receipts'
 import { GatewayError } from './factory'
 import { CONTROL_TIMEOUT_MS, SYNTHESIS_TIMEOUT_MS, fetchUpstream } from './upstream-fetch'
 import { describeUpstreamHttpError } from '../../shared/upstream-error'
@@ -139,7 +139,8 @@ export function effectiveSpeechVoiceId(
 }
 
 export async function generateSpeechToAsset(
-  input: SpeechGenerateInput
+  input: SpeechGenerateInput,
+  confirmUnacceptedSpeech?: ConfirmUnacceptedSpeech
 ): Promise<SpeechGenerateResult> {
   const text = input.text?.trim()
   if (!text) throw new GatewayError('INVALID_INPUT', '朗读文本不能为空')
@@ -165,7 +166,7 @@ export async function generateSpeechToAsset(
     if (p.specId !== 'minimax') {
       throw new GatewayError('INVALID_INPUT', 'MiniMax 配音通道只能选择 MiniMax 供应商')
     }
-    const asset = await generateViaMiniMaxAsync(p, input)
+    const asset = await generateViaMiniMaxAsync(p, input, confirmUnacceptedSpeech)
     return { asset, voiceId: spokenAs }
   }
 
@@ -259,12 +260,13 @@ export function buildVolcSpeechBody(
  */
 async function generateViaMiniMaxAsync(
   p: ProviderConfig,
-  input: SpeechGenerateInput
+  input: SpeechGenerateInput,
+  confirmUnacceptedSpeech?: ConfirmUnacceptedSpeech
 ): Promise<MediaAsset> {
   return withGenerationReceipt('speech.synthesize', input, p, async journal => {
     const { audio, format } = await generateMiniMaxAsyncAudioBuffer(p, input, journal)
     return saveAudioAsset(input.projectId, audio, format, input.text.trim())
-  })
+  }, confirmUnacceptedSpeech)
 }
 
 /** MiniMax 异步 T2A 的无落盘变体，供模型能力验收复用真实生产请求链路。 */
@@ -280,6 +282,8 @@ export async function generateMiniMaxAsyncAudioBuffer(
   let taskId = journal?.original?.taskId
   let fileId = journal?.original?.fileId
   if (!journal?.original) {
+    // 本地参数校验和序列化在占用回执之前完成，此阶段尚未向供应商发出请求。
+    const body = JSON.stringify(buildMiniMaxAsyncTtsBody(input, config))
     journal?.reserve()
     const res = await fetchUpstream(
       `${base}/v1/t2a_async_v2`,
@@ -290,7 +294,7 @@ export async function generateMiniMaxAsyncAudioBuffer(
           Authorization: `Bearer ${p.apiKey}`,
           'Content-Type': 'application/json'
         },
-        body: JSON.stringify(buildMiniMaxAsyncTtsBody(input, config))
+        body
       },
       CONTROL_TIMEOUT_MS,
       'MiniMax 创建语音合成任务'
@@ -302,6 +306,29 @@ export async function generateMiniMaxAsyncAudioBuffer(
       throw upstreamError(res.status, body, 'MiniMax 创建语音合成任务失败')
     }
     const created = parseProtocolJson(await res.text())
+    // MiniMax 的鉴权拒绝也可能封装在 HTTP 200 中。只有明确的拒绝码
+    // 且没有任何远端任务/文件标识时，才允许释放本次提交占位。
+    const envelope = created as MiniMaxEnvelope
+    const responseCode = envelope.base_resp?.status_code
+    const authRejected =
+      responseCode === 1004 ||
+      (typeof responseCode === 'number' &&
+        responseCode !== 0 &&
+        typeof envelope.base_resp?.status_msg === 'string' &&
+        /^invalid api key$/i.test(envelope.base_resp.status_msg.trim()))
+    if (
+      authRejected &&
+      created.task_id == null &&
+      created.taskId == null &&
+      created.file_id == null &&
+      created.fileId == null
+    ) {
+      journal?.rejected()
+      throw new GatewayError(
+        'UPSTREAM_AUTH',
+        'MiniMax 拒绝创建语音合成任务，请核对当前连接的鉴权及模型权限'
+      )
+    }
     assertMiniMaxOk(created, 'MiniMax 创建语音合成任务失败')
     taskId = opaqueId(created.task_id)
     fileId = opaqueId(created.file_id)

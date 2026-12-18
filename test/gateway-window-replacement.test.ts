@@ -1,12 +1,13 @@
 import { expect, it, vi } from 'vitest'
 const mocks = vi.hoisted(() => ({
   handlers: new Map<string, any>(),
-  emitters: [] as Array<(e: unknown) => void>
+  emitters: [] as Array<(e: unknown) => void>,
+  showMessageBox: vi.fn()
 }))
 vi.mock('electron', () => ({
   ipcMain: { handle: (k: string, f: any) => mocks.handlers.set(k, f) },
   shell: {},
-  dialog: {},
+  dialog: { showMessageBox: mocks.showMessageBox },
   app: {}
 }))
 vi.mock('../src/main/gateway/chat', () => ({
@@ -24,11 +25,32 @@ vi.mock('../src/main/gateway/factory', () => ({ GatewayError: class extends Erro
 vi.mock('../src/main/gateway/provider-check', () => ({}))
 vi.mock('../src/main/gateway/dreamina-cli', () => ({}))
 vi.mock('../src/main/gateway/image', () => ({}))
-vi.mock('../src/main/gateway/audio', () => ({}))
+vi.mock('../src/main/gateway/audio', () => ({
+  generateSpeechToAsset: (_input: unknown, confirm: (at: number) => Promise<boolean>) => confirm(0)
+}))
 vi.mock('../src/main/gateway/voice', () => ({}))
 vi.mock('../src/main/media/image-edit', () => ({}))
 import { registerGatewayIpc } from '../src/main/ipc/gateway.ipc'
 import { IPC } from '../src/shared/contracts'
+
+it('requires a current desktop frame and a fresh native decision before releasing an unknown speech task', async () => {
+  const frame = {}
+  const owner = { isDestroyed: () => false, webContents: { mainFrame: frame } }
+  let current = owner
+  registerGatewayIpc(() => current as never)
+  const speech = mocks.handlers.get(IPC.gateway.speechGenerate)
+  const sender = { sender: owner.webContents, senderFrame: frame }
+  mocks.showMessageBox.mockResolvedValueOnce({ response: 1 })
+  expect(await speech(sender, {})).toEqual({ ok: true, data: false })
+  expect(await speech({ ...sender, senderFrame: {} }, {})).toEqual({ ok: true, data: false })
+  mocks.showMessageBox.mockResolvedValueOnce({ response: 0 })
+  expect(await speech(sender, {})).toEqual({ ok: true, data: true })
+  mocks.showMessageBox.mockImplementationOnce(async () => {
+    current = { ...owner }
+    return { response: 0 }
+  })
+  expect(await speech(sender, {})).toEqual({ ok: true, data: false })
+})
 it('A-20: after window replacement route only the new chat to the new owner', () => {
   let destroyed = false
   const a = { isDestroyed: () => destroyed, webContents: { send: vi.fn() } }

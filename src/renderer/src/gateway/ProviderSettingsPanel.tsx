@@ -1,6 +1,7 @@
 // 模型供应商设置面板：配置 BaseURL / API Key / 模型列表（M4 网关）
 // 配置存主进程 SQLite（providers 表），渲染端只经 IPC 读写，密钥不落渲染层存储
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { ModelCatalogEditor } from './ModelCatalogPanel'
 import {
   PROVIDER_SPECS,
   type GatewayModelInfo,
@@ -670,7 +671,7 @@ export function ProviderSettingsPanel(): React.JSX.Element | null {
                     <label className="gw-item gw-item-selectable" key={p.id}>
                       <input
                         type="checkbox"
-                        disabled={controlsLocked || (!!cliProtocolForSpec(p.specId) && p.models.some((model) => !!model.operations?.length))}
+                        disabled={controlsLocked || p.models.some((model) => !!model.operations?.length)}
                         checked={selectedProviderIds.has(p.id)}
                         onChange={() => toggleProviderSelection(p.id)}
                       />
@@ -678,7 +679,7 @@ export function ProviderSettingsPanel(): React.JSX.Element | null {
                         <span className="gw-item-name" title={p.name}>{p.name}</span>
                         <span className="gw-item-sub">
                           {specLabel(p.specId)} · {p.models.length} 模型
-                          {!!cliProtocolForSpec(p.specId) && p.models.some((model) => !!model.operations?.length) &&
+                          {p.models.some((model) => !!model.operations?.length) &&
                             ' · 已验证，请在模型管理与验证中维护'}
                         </span>
                       </span>
@@ -689,10 +690,6 @@ export function ProviderSettingsPanel(): React.JSX.Element | null {
                       className={`gw-item ${draft?.id === p.id ? 'active' : ''}`}
                       disabled={controlsLocked}
                       onClick={() => {
-                        if (cliProtocolForSpec(p.specId) && p.models.some((model) => !!model.operations?.length)) {
-                          useGatewayStore.getState().openCatalogFor(p.id)
-                          return
-                        }
                         setDraft(draftFromConfig(p))
                         setProviderError('')
                         setPicking(false)
@@ -747,7 +744,17 @@ export function ProviderSettingsPanel(): React.JSX.Element | null {
               </div>
             )}
           </div>
-          <div className="gw-main">
+          {providerPhase === 'ready' && !selecting && !picking && draft?.id &&
+          draft.models.some((model) => !!model.operations?.length) ? (
+            <ModelCatalogEditor
+              key={draft.id}
+              requestedConnection={draft.id}
+              onConnectionDeleted={() => {
+                setDraft(null)
+                void refreshSettingsProviders()
+              }}
+            />
+          ) : <div className="gw-main">
             {providerPhase === 'loading' && <p role="status" className="gw-load-state">正在读取供应商配置…</p>}
             {providerPhase === 'error' && <div role="alert" className="gw-load-state">
               未能读取供应商。{providers.length > 0 && '上次的列表只供查看，暂不能操作。'}
@@ -1122,7 +1129,7 @@ export function ProviderSettingsPanel(): React.JSX.Element | null {
                 </p>
               </div>
             )}
-          </div>
+          </div>}
         </div>
         {transferMode && (
           <ModalShell

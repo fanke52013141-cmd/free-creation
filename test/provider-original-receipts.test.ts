@@ -254,6 +254,82 @@ describe('receipt recovery with the real gateway and SQLite', () => {
     expect(cancel).toHaveBeenCalledOnce()
   })
 
+  it.each([1004, 1002])(
+    'releases a MiniMax speech submission explicitly rejected by its HTTP 200 auth envelope (%s)',
+    async (statusCode) => {
+      const fetcher = vi
+        .fn()
+        .mockResolvedValueOnce(
+          Response.json({ base_resp: { status_code: statusCode, status_msg: 'invalid api key' } })
+        )
+        .mockResolvedValueOnce(Response.json({ task_id: 'speech-task' }))
+        .mockResolvedValueOnce(
+          Response.json({ task_id: 'speech-task', status: 'Success', file_id: 'speech-file' })
+        )
+        .mockResolvedValueOnce(
+          Response.json({ file: { file_id: 'speech-file', download_url: 'https://audio.invalid' } })
+        )
+        .mockResolvedValueOnce(new Response('ID3mock'))
+      vi.stubGlobal('fetch', fetcher)
+      await expect(generateSpeechToAsset(speech)).rejects.toMatchObject({
+        code: 'GENERATION_REJECTED'
+      })
+      expect(state.db.prepare('SELECT id FROM tasks').all()).toHaveLength(0)
+      expect(fetcher).toHaveBeenCalledTimes(1)
+      await generateSpeechToAsset(speech)
+      expect(fetcher.mock.calls.filter((call) => call[1]?.method === 'POST')).toHaveLength(2)
+      expect(state.files.size).toBe(1)
+    }
+  )
+
+  it('validates MiniMax speech parameters before reserving a remote submission', async () => {
+    const fetcher = vi.fn()
+    vi.stubGlobal('fetch', fetcher)
+    await expect(
+      generateSpeechToAsset({ ...speech, modelId: 'unsupported-model' })
+    ).rejects.toMatchObject({ code: 'INVALID_INPUT' })
+    expect(fetcher).not.toHaveBeenCalled()
+    expect(state.db.prepare('SELECT id FROM tasks').all()).toHaveLength(0)
+  })
+
+  it.each([
+    { base_resp: { status_code: 1004 }, task_id: 'possibly-accepted' },
+    { base_resp: { status_code: 1000, status_msg: 'unknown error' } }
+  ])(
+    'retains the speech submission when rejection does not prove non-acceptance',
+    async (payload) => {
+      const fetcher = vi.fn().mockResolvedValueOnce(Response.json(payload))
+      vi.stubGlobal('fetch', fetcher)
+      await expect(generateSpeechToAsset(speech)).rejects.toMatchObject({
+        code: 'TASK_OUTCOME_UNKNOWN'
+      })
+      await expect(generateSpeechToAsset(speech)).rejects.toMatchObject({
+        code: 'TASK_OUTCOME_UNKNOWN'
+      })
+      expect(fetcher).toHaveBeenCalledTimes(1)
+      expect(state.db.prepare('SELECT id FROM tasks').all()).toHaveLength(1)
+    }
+  )
+
+  it('releases only the selected legacy speech receipt after a human decision, without submitting again', async () => {
+    const fetcher = vi.fn().mockRejectedValue(new Error('connection lost'))
+    vi.stubGlobal('fetch', fetcher)
+    const other = { ...speech, generation: { nodeId: 'other-speech' } }
+    await expect(generateSpeechToAsset(speech)).rejects.toMatchObject({ code: 'TASK_OUTCOME_UNKNOWN' })
+    await expect(generateSpeechToAsset(other)).rejects.toMatchObject({ code: 'TASK_OUTCOME_UNKNOWN' })
+    const denied = vi.fn(async () => false)
+    await expect(generateSpeechToAsset(speech, denied)).rejects.toMatchObject({ code: 'TASK_OUTCOME_UNKNOWN' })
+    expect(denied).toHaveBeenCalledOnce()
+    expect(state.db.prepare('SELECT id FROM tasks').all()).toHaveLength(2)
+    const approved = vi.fn(async () => true)
+    await expect(generateSpeechToAsset(speech, approved)).rejects.toMatchObject({ code: 'GENERATION_REJECTED' })
+    expect(approved).toHaveBeenCalledOnce()
+    expect(fetcher).toHaveBeenCalledTimes(2)
+    expect(state.db.prepare('SELECT node_id FROM tasks').all()).toEqual([{ node_id: 'other-speech' }])
+    await expect(generateSpeechToAsset(speech)).rejects.toMatchObject({ code: 'TASK_OUTCOME_UNKNOWN' })
+    expect(fetcher).toHaveBeenCalledTimes(3)
+  })
+
   it('keeps adjacent large integer IDs exact, checks both task and file receipts, and never reposts speech', async () => {
     const fetcher = vi
       .fn()

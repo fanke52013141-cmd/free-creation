@@ -1607,3 +1607,24 @@ GUI 节点流面板条目卡片移除「运行」按钮（运行走画布既有�
 - `src/main/agent-access/server.ts` 从成功取锁到发布 `connection.json` 共用启动失败清理。只删除本轮独占创建的临时文件，失败不改已有描述文件；清理故障不覆盖首个启动异常。若 SQLite 本身拒绝释放，保守保留锁，后续仍按既有死进程规则回收。
 - `LocalAccessLifecycle` 复用现有 `agent.access.server_failed` 唯一失败事件；仅 `syscall=listen` 且 `EPERM/EACCES` 归为 `phase=listen`、`code=ACCESS_LISTEN_DENIED`。不记录原始异常、路径、端点、凭据或请求。其他启动故障、Windows 描述文件 ACL 分类及成功事件不变。不自动切换传输或重试，不改变 GUI／CLI／MCP 动作、授权、输入输出、版本和端点。
 - 隔离回归：`test/local-agent-startup.test.ts` 使用真实 SQLite 与临时文件、注入监听边界和孤儿结算故障；`test/windows-descriptor-acl.test.ts` 与 `test/gateway-window-replacement.test.ts` 复核相邻规则。这不是原生套接字、Windows ACL 或双实例实机通过的证据。
+
+### MiniMax 配音明确鉴权拒绝的回执修复
+
+- 创建任务前先完成本地参数构造与序列化，再建立提交占位；本地校验失败没有网络副作用。
+- HTTP 200 内的明确鉴权拒绝（MiniMax 1004 或非零业务码伴随明确 invalid api key，且无任务或文件标识）释放本次未受理占位，返回固定脱敏原因；节点执行器复用 request/execution trace 和既有失败终态。真正未知的提交、矛盾回执、已受理任务继续使用原恢复规则。历史无任务号的配音占位可在再次运行时经桌面人工确认解除，仅按原行的项目、任务、状态和修订条件释放，解除本身不提交生成。拒绝、超时、窗口更换保留原占位，已记录远端回执的任务不可通过该路径释放。
+- GUI、CLI、MCP 共用语音执行器与网关，操作、节点版本和输入输出 Schema 不变；修复后的明确拒绝允许下一次显式运行。已有桌面执行入口中的人工核对使用 `task.control.started/completed` 记录关联项目、节点和本地任务号及释放结果，无凭据、正文或上游响应；没有桌面授权时继续阻断，不自动重发。
+- 隔离 SQLite 与合成上游测试覆盖拒绝后可再次提交、参数校验前无占位、未知与矛盾回执不重发、已受理任务仅取回原单，以及人工核对仅释放指定任务、拒绝不释放、核对本身没有网络副作用。真实供应商鉴权和生成未复验。
+
+### MiniMax 连接更新与重启凭据一致性
+
+- 旧配置同步在未显式更新对应旧供应商密钥时保留已存在目录连接的凭据及验证；明确编辑原旧供应商或导入配置仍使用原同步和验证失效规则。已验证目录连接通过模型目录编辑，旧设置保存拒绝对目录 ID 写入同名遗留记录。MiniMax 多能力模型增加单项验证入口，调用既有模型验证及 `configuration.validation_completed/failed`，沿用同一费用确认和诊断事件，无额外真实能力调用、密钥或原始响应日志。
+- 隔离回归：`test/model-provider-secret-origin.test.ts` 验证更换 MiniMax 目录密钥后重启同步不回滚、验证仍有效、拒绝重复目录写入、明确旧供应商更新仍有效；`test/providers-apikey-preserve.test.ts`、`test/provider-selective-export.test.ts`、`test/cli-media-catalog.test.ts` 复核原有密钥绑定和导入兼容。GUI、CLI、MCP 共用现有连接保存与模型验证路径，操作和节点 Schema 无变化。
+
+### 画布跨项目粘贴图片
+
+- 复制的节点数据保存在应用会话内，切换项目后仍可读取。跨项目粘贴读取原媒体，目标项目落盘复用 `media.buffer_import.started/completed/failed`，节点只引用返回的目标素材 ID 和路径。原图读取失败或目标画布已切换时终止放置；原图读取失败通过画布提示和 `media.clipboard_read_failed` 反馈。事件不包含媒体字节、名称或路径。
+- 外部入口仍通过既有 `media.import` 和 `graph.patch` 导入目标素材与创建节点，节点合同及接口 Schema 无变化。浏览器生命周期回归覆盖两项目粘贴、原图片字节及目标素材身份。
+
+### 千问网页登录会话外部接入
+
+- 四项操作复用主进程会话桥与外部接入开始、拒绝和终态日志。会话状态回执采用字段白名单，日志不包含 Cookie、原始上游响应或二维码；退出需桌面确认。隔离服务测试覆盖未经确认拒绝、去敏与退出确认。

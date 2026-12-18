@@ -10,7 +10,6 @@
   font-size: 12px;
 }
 .side-panel.side-panel--flow {
-  width: min(100%, clamp(280px, 40vw, 320px));
   z-index: calc(var(--z-dock) + 1);
 }
 

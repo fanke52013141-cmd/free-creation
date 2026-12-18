@@ -573,6 +573,8 @@ const OPEN_WORLD_OPERATION_IDS: ReadonlySet<string> = new Set([
   'model.validateAgentToolCalling',
   'dreamina.login.start',
   'dreamina.login.check',
+  'qianwen.status',
+  'qianwen.login.open',
   'environment.videoEngine.install',
   'node.execute',
   'flowAgent.run',

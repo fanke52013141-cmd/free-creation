@@ -60,6 +60,19 @@ export function ModelCatalogPanel(): React.JSX.Element | null {
   const open = useGatewayStore((s) => s.catalogOpen)
   const requestedConnection = useGatewayStore((s) => s.catalogConnectionId)
   const close = useGatewayStore((s) => s.closeCatalog)
+  if (!open) return null
+  return <ModelCatalogEditor requestedConnection={requestedConnection} close={close} />
+}
+
+export function ModelCatalogEditor({
+  requestedConnection,
+  close,
+  onConnectionDeleted
+}: {
+  requestedConnection?: string | null
+  close?: () => void
+  onConnectionDeleted?: () => void
+}): React.JSX.Element {
   const [connections, setConnections] = useState<Connection[]>([])
   const [models, setModels] = useState<ModelDefinition[]>([])
   const [connectionId, setConnectionId] = useState('')
@@ -80,7 +93,7 @@ export function ModelCatalogPanel(): React.JSX.Element | null {
   const [cliStatus, setCliStatus] = useState('')
   const [busy, setBusy] = useState(false)
   const [phase, setPhase] = useState<'loading' | 'error' | 'ready'>('loading')
-  const readScope = JSON.stringify([open, requestedConnection])
+  const readScope = requestedConnection
   const [observedReadScope, setObservedReadScope] = useState(readScope)
   if (readScope !== observedReadScope) {
     setObservedReadScope(readScope)
@@ -124,7 +137,7 @@ export function ModelCatalogPanel(): React.JSX.Element | null {
     const epoch = { ready: false }
     dataEpoch.current = epoch
     const revision = connectionRevision.current
-    const current = (): boolean => dataEpoch.current === epoch && useGatewayStore.getState().catalogOpen
+    const current = (): boolean => dataEpoch.current === epoch
     return Promise.resolve().then(() => current()
       ? Promise.all([window.api.models.listConnections(), window.api.models.listDefinitions()])
       : undefined
@@ -141,7 +154,7 @@ export function ModelCatalogPanel(): React.JSX.Element | null {
         const selected = connections.data.find((item) => item.id === (
           select === 'restore' ? requestedConnection ?? lastConnectionId.current : lastConnectionId.current
         ))
-        if (select === 'restore') chooseConnection(selected ?? connections.data[0])
+        if (select === 'restore') chooseConnection(selected ?? (close ? connections.data[0] : undefined))
         else if (select === 'first' || (lastConnectionId.current && !selected))
           chooseConnection(connections.data[0])
       }
@@ -152,12 +165,11 @@ export function ModelCatalogPanel(): React.JSX.Element | null {
     }).catch(() => {
       if (current()) setPhase('error')
     })
-  }, [chooseConnection, requestedConnection])
+  }, [chooseConnection, close, requestedConnection])
   useLayoutEffect(() => {
-    if (!open) return
     void load('restore')
     return () => { dataEpoch.current = { ready: false } }
-  }, [open, load])
+  }, [load])
   useLayoutEffect(() => {
     if (!editingModelId) return
     formRef.current?.scrollIntoView({ block: 'start' })
@@ -175,7 +187,7 @@ export function ModelCatalogPanel(): React.JSX.Element | null {
   })
   const start = (captured = capture()): boolean => {
     if (!captured.epoch.ready || captured.epoch !== dataEpoch.current ||
-      captured.revision !== connectionRevision.current || !useGatewayStore.getState().catalogOpen ||
+      captured.revision !== connectionRevision.current ||
       writeLock.current) return false
     writeLock.current = true
     setBusy(true)
@@ -200,7 +212,6 @@ export function ModelCatalogPanel(): React.JSX.Element | null {
   }
   // Hooks must run in the same order while the catalog opens/closes. Keep this return after
   // all hooks; otherwise the first open adds useMemo and React raises production error #310.
-  if (!open) return null
   const selectProtocol = (next: Connection['protocol']): void => {
     if (next === protocol) return
     if (connectionId && (isCliMediaProtocol(next) || isCliMediaProtocol(protocol))) {
@@ -282,6 +293,12 @@ export function ModelCatalogPanel(): React.JSX.Element | null {
     try {
       const result = await window.api.models.deleteConnection({ connectionId: currentConnection.id })
       if (!result.ok) return toast('删除连接失败：' + result.error.message)
+      if (onConnectionDeleted) {
+        onConnectionDeleted()
+        void useGatewayStore.getState().load(true)
+        toast('连接及其模型已删除')
+        return
+      }
       resetConnection()
       await Promise.all([refresh('first'), useGatewayStore.getState().load(true)])
       toast('连接及其模型已删除')
@@ -440,16 +457,17 @@ export function ModelCatalogPanel(): React.JSX.Element | null {
   const declaredOperations = selectedCliModel?.operations ?? options.operations.filter(
     (operation) => category !== 'image' || imageEdit || operation !== 'image.edit'
   )
-  return (<ModalShell size="l" title="模型管理" ariaLabel="模型管理" bodyClassName="modal-shell-body--flush" onClose={close}>
-    {/* 2026-11-21 弹窗统一：壳换 ModalShell（文字「×」关闭钮随之退役）；说明句移入正文顶部。 */}
-    <div className="gw-catalog-shell"><p className="gw-subtitle">连接管理“有什么模型”；节点设置决定“引用哪个模型”。{connectionModels.length > 0 && <span> 已添加 {connectionModels.length} 个模型，向下滚动查看。</span>}</p>
+  const statusMessage = <>
     {phase === 'loading' && <p className="gw-subtitle gw-load-state" role="status">正在读取连接与模型…</p>}
     {phase === 'error' && <div className="gw-subtitle gw-load-state" role="alert">
       未能读取连接与模型。{connections.length > 0 && '上次的列表只供查看，暂不能操作。'}
       <button type="button" className="btn-ghost small" disabled={busy} onClick={() => void refresh('restore')}>重新读取</button>
     </div>}
-    <div className="gw-body"><aside className="gw-side gw-connections"><div className="gw-side-head"><b>连接</b><button className="gw-side-add" disabled={!canEdit} onClick={resetConnection}>+ 添加连接</button></div>{connections.map((x) => <button key={x.id} className={`gw-item ${connectionId === x.id ? 'active' : ''}`} disabled={busy} onClick={() => chooseConnection(x)}><span className="gw-item-name" title={x.name}>{x.name}</span><span className="gw-item-sub" title={x.baseUrl}>{x.protocol === 'dreamina-cli' ? '即梦 · 本机登录' : x.baseUrl}</span></button>)}{phase === 'ready' && !connections.length && <p className="gw-empty">还没有连接</p>}</aside>
+  </>
+  const editor = (
     <main className="gw-main gw-catalog-main" ref={mainRef} aria-busy={phase === 'loading'}>
+      {!close && statusMessage}
+      {(!close && !connectionId) ? null : <>
       <section className="gw-card">
         <div className="gw-card-head">
           <div>
@@ -551,7 +569,7 @@ export function ModelCatalogPanel(): React.JSX.Element | null {
   const status = x.capabilities.every((capability) => x.validation[capability.operation]?.status === 'verified') ? 'verified' : x.capabilities.some((capability) => x.validation[capability.operation]?.status === 'failed' || x.validation[capability.operation]?.status === 'unsupported') ? 'failed' : 'pending'
   const toolStatus = x.agentToolCallingValidation?.status === 'verified' ? 'verified' : ['failed', 'unsupported'].includes(x.agentToolCallingValidation?.status ?? '') ? 'failed' : 'pending'
   return <article className="gw-model-card" key={x.id}><input aria-label={`选择 ${x.name}`} type="checkbox" disabled={!canEdit} checked={selected.has(x.id)} onChange={() => toggle(x.id)} /><div className="gw-model-card-main"><strong title={x.name}>{x.name}</strong><span className="gw-model-card-meta">{x.modelId} · {categories.find((item) => item.value === categoryOf(x))?.label}{imageInput ? ' · 可接收图片' : ''}{audioInput ? ' · 可接收音频' : ''}{!cli && <em className={`gw-status gw-status-${status}`}>普通能力：{status === 'verified' ? '已验证' : status === 'failed' ? '验证失败' : '待验证'}</em>}{x.capabilities.some((capability) => capability.operation === 'text.generate') && <em className={`gw-status gw-status-${toolStatus}`}>Agent 工具：{toolStatus === 'verified' ? '已验证' : toolStatus === 'failed' ? '验证失败' : '待验证'}</em>}</span>
-    {cli && <div className="gw-model-card-meta">{x.capabilities.map(({ operation }) => {
+    {(cli || (protocol === 'minimax' && x.capabilities.length > 1)) && <div className="gw-model-card-meta">{x.capabilities.map(({ operation }) => {
       const proof = x.validation[operation]?.status
       const label = operationLabels[operation] ?? operation
       const state = proof === 'verified' ? '已验证' : proof === 'failed' || proof === 'unsupported' ? '验证失败' : proof === 'validating' ? '验证中' : '待验证'
@@ -559,6 +577,12 @@ export function ModelCatalogPanel(): React.JSX.Element | null {
         aria-label={`验证 ${x.name} ${label}`} onClick={() => void validateModel(x, operation)}>{label} · {state}</button>
     })}</div>}
     </div><div className="gw-model-card-actions">{!cli && <button className="gw-icon-action" title="验证已声明能力"  aria-label={`验证模型 ${x.name}`} disabled={!canEdit} onClick={() => void validateModel(x)}><Icon name="check" size={15} /></button>}{x.capabilities.some((capability) => capability.operation === 'text.generate') && <button className="gw-verify-tool-button" aria-label={`验证 Agent 工具调用 ${x.name}`} disabled={!canEdit} onClick={() => void validateAgentToolCalling(x)}>Agent验证</button>}<button className="gw-icon-action" title="编辑" aria-label={`编辑模型 ${x.name}`} disabled={!canEdit} onClick={() => editModel(x)}><Icon name="edit" size={15} /></button><button className="gw-icon-action is-danger" title="删除" aria-label={`删除模型 ${x.name}`} disabled={!canEdit} onClick={() => void deleteModels([x.id])}><Icon name="trash" size={15} /></button></div></article>
-})}{!visibleModels.length && <div className="gw-empty big">{query ? '没有匹配的模型' : cli ? '请选择并添加模型，然后按需验证。' : '还没有模型。可手动添加，或从 URL 拉取可用模型。'}</div>}</div></section>}</main></div>
+})}{!visibleModels.length && <div className="gw-empty big">{query ? '没有匹配的模型' : cli ? '请选择并添加模型，然后按需验证。' : '还没有模型。可手动添加，或从 URL 拉取可用模型。'}</div>}</div></section>}</>}</main>
+  )
+  if (!close) return editor
+  return (<ModalShell size="l" title="模型管理" ariaLabel="模型管理" bodyClassName="modal-shell-body--flush" onClose={close}>
+    <div className="gw-catalog-shell">
+    {statusMessage}
+    <div className="gw-body"><aside className="gw-side gw-connections"><div className="gw-side-head"><b>连接</b><button className="gw-side-add" disabled={!canEdit} onClick={resetConnection}>+ 添加连接</button></div>{connections.map((x) => <button key={x.id} className={`gw-item ${connectionId === x.id ? 'active' : ''}`} disabled={busy} onClick={() => chooseConnection(x)}><span className="gw-item-name" title={x.name}>{x.name}</span><span className="gw-item-sub" title={x.baseUrl}>{x.protocol === 'dreamina-cli' ? '即梦 · 本机登录' : x.baseUrl}</span></button>)}{phase === 'ready' && !connections.length && <p className="gw-empty">还没有连接</p>}</aside>{editor}</div>
   </div></ModalShell>)
 }

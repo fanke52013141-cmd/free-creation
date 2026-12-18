@@ -241,6 +241,10 @@
 
 /* 统一按钮规格：高 34 / 圆角 8 / 主操作青色渐变 / 危险红实底 */
 .modal-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
   height: 34px;
   padding: 0 16px;
   border: 1px solid transparent;
@@ -255,6 +259,10 @@
     color 0.15s ease,
     box-shadow 0.15s ease,
     filter 0.15s ease;
+}
+
+.modal-btn > svg {
+  flex-shrink: 0;
 }
 
 .modal-btn:disabled {

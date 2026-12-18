@@ -123,8 +123,8 @@ describe('BL-31 NODE_UI_STANDARD v3：单一现行版与数值真值表', () => 
     expect(cssValue(surfaces, '.data-edge-flow', 'stroke-width')).toBe(
       `${values.get('edge.flow.strokeWidth')}`
     )
-    expect(cssValue(surfaces, '.data-edge-flow', 'stroke-dasharray')).toBe(
-      values.get('edge.flow.dasharray')
+    expect(read('src/renderer/src/canvas/DataEdgeLayer.tsx')).toContain(
+      `dur="${values.get('edge.flow.duration')}"`
     )
     expect(cssValue(surfaces, '.data-edge.is-hovered .data-edge-visible', 'stroke-width')).toBe(
       `${values.get('edge.hover.strokeWidth')}`

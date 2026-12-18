@@ -2490,23 +2490,21 @@ button {
   pointer-events: none;
 }
 
-/* 已连接的数据边始终显示一段沿真实数据方向移动的彩色流光。 */
+/* 渐隐光束使用端口来源色；宽度保持屏幕空间恒定。 */
 .data-edge-flow {
   fill: none;
-  /* 与端口及底线使用同一来源色；避免流光叠加一层偏白色相造成色差。 */
-  stroke: currentColor;
-  /* 流光段同步两倍（2.25 → 4.5），保持与底线比例一致。 */
   stroke-width: 4.5;
   stroke-linecap: round;
-  /* pathLength=1000：流动段占整条连接路径的 1/6，余下 5/6 为间隔。 */
-  stroke-dasharray: 166.667 833.333;
-  stroke-dashoffset: 1000;
-  opacity: 0.58;
   pointer-events: none;
-  /* 用户裁决（2026-11-02）：流光速度降到原来的 1/3（1.35s → 4.05s）。 */
-  animation: edge-water-flow 4.05s linear infinite;
 }
 
+.data-edge:not(.is-invalid):not(.is-hovered):not(.is-selected) .data-edge-visible {
+  opacity: 0.42;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .data-edge-flow { display: none; }
+}
 /* 追溯线表达“由该操作产生”，不参与执行，但保持来源色与流向动画。 */
 .artifact-provenance-edge {
   /* 追溯线与主连线一致，2026-11-17 同步两倍（1.5 → 3）。 */
@@ -2555,10 +2553,6 @@ button {
 .data-edge.is-dimmed.is-hovered,
 .data-edge.is-dimmed.is-selected {
   opacity: 1;
-}
-
-.artifact-provenance-flow {
-  pointer-events: none;
 }
 
 /* 失效边：端口已不存在的存量边（backend 切换、参数删除等）仍必须画出来，

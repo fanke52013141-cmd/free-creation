@@ -7,7 +7,7 @@
     <!-- 渲染进程不直接请求模型：所有供应商流量都经主进程 IPC。blob: 仅用于本地媒体/代码 Worker。 -->
     <meta
       http-equiv="Content-Security-Policy"
-      content="default-src 'self'; base-uri 'none'; object-src 'none'; script-src 'self' blob: 'unsafe-eval'; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: media:; media-src 'self' blob: media:; connect-src 'self' ws://localhost:* ws://127.0.0.1:*"
+      content="default-src 'self'; base-uri 'none'; object-src 'none'; script-src 'self' blob: 'unsafe-eval'; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: media:; media-src 'self' blob: media:; connect-src 'self' media: data: blob: ws://localhost:* ws://127.0.0.1:*"
     />
   </head>
 
