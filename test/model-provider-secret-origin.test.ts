@@ -3,7 +3,7 @@ import Database from 'better-sqlite3'
 import { migrateDatabase } from '../src/main/store/db-migrations'
 import { SecretVault, setActiveVault, type VaultDatabase } from '../src/main/security/keystore/vault'
 import { createInMemorySoftwareAdapter } from '../src/main/security/license/device/software'
-import { bootstrapLegacyProvidersToCatalog, getProvider, listVerifiedProviders, saveProvider } from '../src/main/gateway/providers.repo'
+import { bootstrapLegacyProvidersToCatalog, getProvider, listProviders, listVerifiedProviders, saveProvider } from '../src/main/gateway/providers.repo'
 import { SqliteModelHost } from '../src/main/model-host/sqlite-model-host'
 import { draftToConfig, probeProvider } from '../src/main/gateway/provider-check'
 import { testProvider } from '../src/main/gateway/factory'
@@ -12,6 +12,8 @@ const state = vi.hoisted(() => ({ db: null as Database.Database | null }))
 vi.mock('../src/main/store/db', () => ({ getDb: () => state.db }))
 
 let db: Database.Database
+let vault: SecretVault
+let adapter: ReturnType<typeof createInMemorySoftwareAdapter>
 
 const providerInput = {
   id: 'provider-1',
@@ -25,9 +27,10 @@ beforeEach(async () => {
   db = new Database(':memory:')
   state.db = db
   migrateDatabase(db)
-  const adapter = createInMemorySoftwareAdapter()
+  adapter = createInMemorySoftwareAdapter()
   await adapter.createDeviceKeys()
-  setActiveVault(new SecretVault({ adapter, database: () => db as unknown as VaultDatabase }))
+  vault = new SecretVault({ adapter, database: () => db as unknown as VaultDatabase })
+  setActiveVault(vault)
 })
 
 afterEach(() => {
@@ -38,6 +41,36 @@ afterEach(() => {
 })
 
 describe('legacy provider origin-bound secrets', () => {
+  it('loads settings from vault metadata without unwrapping HTTP provider keys', async () => {
+    const host = new SqliteModelHost(db)
+    for (const id of ['a', 'b', 'c']) {
+      const modelDefinitionId = `model-${id}`
+      await host.saveConnection({ id, name: id, protocol: 'openai-compatible', baseUrl: 'https://models.invalid', apiKey: 'fixture-key-' + id })
+      host.saveModel({ id: modelDefinitionId, connectionId: id, modelId: 'test-model', name: 'Test', capabilities: [{
+        operation: 'text.generate', asynchronous: false, streaming: false,
+        acceptedAssetKinds: [], producedAssetKinds: [], controls: {}
+      }] })
+      await host.saveValidation({ connectionId: id, modelDefinitionId, operation: 'text.generate', status: 'verified', checkedAt: new Date().toISOString() })
+    }
+    vault.clearMemo()
+    const unwrap = vi.spyOn(adapter, 'unwrap')
+    try {
+      const settings = await listProviders({ metadataOnly: true })
+      expect(settings).toHaveLength(3)
+      expect(settings.every((provider) => provider.hasApiKey && provider.models.length === 1)).toBe(true)
+      expect(JSON.stringify(settings)).not.toContain('fixture-key')
+      expect(unwrap).not.toHaveBeenCalled()
+
+      expect((await getProvider('b'))?.apiKey).toBe('fixture-key-b')
+      expect(unwrap).toHaveBeenCalledOnce()
+      vault.clearMemo()
+      unwrap.mockClear()
+      await listProviders()
+      expect(unwrap).toHaveBeenCalledTimes(3)
+    } finally {
+      unwrap.mockRestore()
+    }
+  })
   it('keeps an explicitly updated MiniMax catalog credential across legacy bootstrap and rejects duplicate compatibility saves', async () => {
     const input = {
       id: 'speech-account', name: 'MiniMax', specId: 'minimax' as const,

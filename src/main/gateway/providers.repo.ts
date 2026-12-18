@@ -62,14 +62,15 @@ const operationModality: Record<string, GatewayModelInfo['modality'] | undefined
   'voice.clone': 'audio', 'voice.design': 'audio'
 }
 
-function catalogRows(): CatalogRow[] {
+function catalogRows(onlyId?: string): CatalogRow[] {
   return getDb().prepare(`SELECT c.id AS connection_id, m.id AS definition_id, c.name, c.protocol, c.base_url, c.secret_ref, c.created_at, c.headers_json, c.metadata_json,
       m.model_id, m.name AS model_name, m.capabilities_json
     FROM model_connections c JOIN model_definitions m ON m.connection_id = c.id
     WHERE c.enabled = 1 AND m.enabled = 1
+      AND (? IS NULL OR c.id = ?)
       AND EXISTS (SELECT 1 FROM model_validations v WHERE v.connection_id = c.id
         AND v.model_definition_id = m.id AND v.status = 'verified')
-    ORDER BY c.created_at ASC, m.name ASC`).all() as CatalogRow[]
+    ORDER BY c.created_at ASC, m.name ASC`).all(onlyId ?? null, onlyId ?? null) as CatalogRow[]
 }
 
 function catalogModels(row: CatalogRow): GatewayModelInfo[] {
@@ -148,14 +149,13 @@ async function migratedCliId(config: ProviderConfig): Promise<string | undefined
   return await readProviderSecret(legacyId, row.api_key_ref, row.base_url, config.baseURL) === config.apiKey ? legacyId : undefined
 }
 
-async function catalogConfigs(onlyId?: string, targetUrl?: string): Promise<ProviderConfig[]> {
-  const grouped = new Map<string, ProviderConfig>()
-  for (const row of catalogRows()) {
-    if (onlyId && row.connection_id !== onlyId) continue
+function catalogEntries(onlyId?: string): Array<{ row: CatalogRow; config: ProviderConfig }> {
+  const grouped = new Map<string, { row: CatalogRow; config: ProviderConfig }>()
+  for (const row of catalogRows(onlyId)) {
     const models = catalogModels(row)
     if (!models.length) continue
     const current = grouped.get(row.connection_id)
-    if (current) { current.models.push(...models); continue }
+    if (current) { current.config.models.push(...models); continue }
     const headers: Record<string, string> = row.headers_json ? JSON.parse(row.headers_json) : {}
     const fingerprint = row.protocol === 'dreamina-cli' ? dreaminaFingerprint(row.metadata_json) : undefined
     if (row.protocol === 'dreamina-cli' && !fingerprint) continue
@@ -163,14 +163,52 @@ async function catalogConfigs(onlyId?: string, targetUrl?: string): Promise<Prov
       ...(Object.keys(headers).length ? { headers } : {}),
       ...(fingerprint ? { dreaminaAccountFingerprint: fingerprint } : {}),
       id: row.connection_id, name: row.name, specId: catalogSpec(row.protocol), baseURL: row.base_url,
-      apiKey: row.protocol === 'dreamina-cli' ? '' : await readConnectionSecret(row.connection_id, row.secret_ref, row.base_url, targetUrl ?? row.base_url),
+      apiKey: '',
       models, createdAt: Date.parse(row.created_at) || Date.now()
+    }
+    grouped.set(row.connection_id, { row, config })
+  }
+  return [...grouped.values()].map(({ row, config }) => ({
+    row,
+    config: {
+      ...config,
+      models: config.models.filter((m, i, list) => list.findIndex((x) => x.id === m.id && x.modality === m.modality) === i)
+    }
+  }))
+}
+
+async function catalogConfigs(onlyId?: string, targetUrl?: string): Promise<ProviderConfig[]> {
+  const configs: ProviderConfig[] = []
+  for (const { row, config } of catalogEntries(onlyId)) {
+    if (row.protocol !== 'dreamina-cli')
+      config.apiKey = await readConnectionSecret(config.id, row.secret_ref, config.baseURL, targetUrl ?? config.baseURL)
+    const migrated = await migratedCliId(config)
+    if (migrated) config.legacyProviderId = migrated
+    configs.push(config)
+  }
+  return configs
+}
+
+async function catalogSettingsSummaries(): Promise<ProviderSummary[]> {
+  const summaries: ProviderSummary[] = []
+  for (const { row, config } of catalogEntries()) {
+    const ref = parseVaultRef(row.secret_ref)
+    const needsViduIdentity = config.specId === 'vidu' && config.id.startsWith('legacy-')
+    // The settings list needs credential presence, not the decrypted value.
+    // A migrated Vidu alias still requires exact token equality to keep accounts separate.
+    if (row.protocol !== 'dreamina-cli' && (!ref || needsViduIdentity)) {
+      config.apiKey = await readConnectionSecret(config.id, row.secret_ref, config.baseURL, config.baseURL)
     }
     const migrated = await migratedCliId(config)
     if (migrated) config.legacyProviderId = migrated
-    grouped.set(row.connection_id, config)
+    const summary = catalogToSummary(config)
+    if (ref?.kind === 'connection' && ref.id === config.id && !needsViduIdentity && row.protocol !== 'dreamina-cli') {
+      const meta = getActiveVault()?.getMeta('connection', config.id)
+      summary.hasApiKey = Boolean(meta && meta.origin === originOf(config.baseURL))
+    }
+    summaries.push(summary)
   }
-  return [...grouped.values()].map((p) => ({ ...p, models: p.models.filter((m, i, list) => list.findIndex((x) => x.id === m.id && x.modality === m.modality) === i) }))
+  return summaries
 }
 
 /** For user-initiated, read-only CLI probes only. Never used to resolve an executable model. */
@@ -442,12 +480,14 @@ function catalogToSummary(p: ProviderConfig): ProviderSummary {
 }
 
 /** Renderer-facing settings summary; legacy data remains visible but is never node-executable. */
-export async function listProviders(): Promise<ProviderSummary[]> {
+export async function listProviders(options?: { metadataOnly?: boolean }): Promise<ProviderSummary[]> {
   const rows = getDb()
     .prepare('SELECT * FROM providers ORDER BY created_at ASC')
     .all() as ProviderRow[]
   const legacy = rows.map(toSummary)
-  const catalog = (await catalogConfigs()).map(catalogToSummary)
+  const catalog = options?.metadataOnly
+    ? await catalogSettingsSummaries()
+    : (await catalogConfigs()).map(catalogToSummary)
   // A model name is not a connection identity. Suppress only the matching
   // migration created by bootstrapLegacyProvidersToCatalog, never another account.
   const migrated = new Map(catalog.map((provider) => [provider.id, provider]))

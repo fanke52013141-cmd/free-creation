@@ -81,6 +81,7 @@ export function ModelCatalogEditor({
   const [apiKey, setApiKey] = useState('')
   const [protocol, setProtocol] = useState<Connection['protocol']>('openai-compatible')
   const [editingModelId, setEditingModelId] = useState('')
+  const [modelFormOpen, setModelFormOpen] = useState(false)
   const [modelId, setModelId] = useState('')
   const [modelName, setModelName] = useState('')
   const [category, setCategory] = useState<Category>('text')
@@ -107,6 +108,7 @@ export function ModelCatalogEditor({
   const lastConnectionId = useRef('')
   const connectionRevision = useRef(0)
   const resetModel = useCallback((): void => {
+    setModelFormOpen(false)
     setEditingModelId('')
     setModelId('')
     setModelName('')
@@ -139,7 +141,10 @@ export function ModelCatalogEditor({
     const revision = connectionRevision.current
     const current = (): boolean => dataEpoch.current === epoch
     return Promise.resolve().then(() => current()
-      ? Promise.all([window.api.models.listConnections(), window.api.models.listDefinitions()])
+      ? Promise.all([
+          window.api.models.listConnections(),
+          window.api.models.listDefinitions(close ? undefined : requestedConnection ?? undefined)
+        ])
       : undefined
     ).then((reply) => {
       if (!reply || !current()) return
@@ -171,10 +176,10 @@ export function ModelCatalogEditor({
     return () => { dataEpoch.current = { ready: false } }
   }, [load])
   useLayoutEffect(() => {
-    if (!editingModelId) return
+    if (!editingModelId && (close || !modelFormOpen)) return
     formRef.current?.scrollIntoView({ block: 'start' })
     formRef.current?.querySelector<HTMLElement>('input:not([disabled]), button[role="combobox"]:not([disabled])')?.focus({ preventScroll: true })
-  }, [editingModelId])
+  }, [close, editingModelId, modelFormOpen])
   const refresh = async (select: 'keep' | 'first' | 'restore' = 'keep'): Promise<void> => {
     setPhase('loading')
     await load(select)
@@ -237,6 +242,7 @@ export function ModelCatalogEditor({
   const selectDiscovered = (id: string, name?: string): void => {
     const entry = cliMediaEntry(cli, id)
     resetModel()
+    setModelFormOpen(true)
     setModelId(id)
     setModelName(name ?? entry?.name ?? id)
     if (entry) {
@@ -331,7 +337,7 @@ export function ModelCatalogEditor({
       finish()
     }
   }
-  const editModel = (model: ModelDefinition): void => { const next = categoryOf(model); setEditingModelId(model.id); setModelId(model.modelId); setModelName(model.name); setCategory(next); setImageEdit(next === 'image' && model.capabilities.some((x) => x.operation === 'image.edit')); setImageInput(next === 'text' && model.capabilities.some((x) => x.operation === 'text.generate' && x.acceptedAssetKinds.includes('image'))); setAudioInput(next === 'text' && model.capabilities.some((x) => x.operation === 'text.generate' && x.acceptedAssetKinds.includes('audio'))) }
+  const editModel = (model: ModelDefinition): void => { const next = categoryOf(model); setModelFormOpen(true); setEditingModelId(model.id); setModelId(model.modelId); setModelName(model.name); setCategory(next); setImageEdit(next === 'image' && model.capabilities.some((x) => x.operation === 'image.edit')); setImageInput(next === 'text' && model.capabilities.some((x) => x.operation === 'text.generate' && x.acceptedAssetKinds.includes('image'))); setAudioInput(next === 'text' && model.capabilities.some((x) => x.operation === 'text.generate' && x.acceptedAssetKinds.includes('audio'))) }
   const validateModel = async (model: ModelDefinition, single?: ModelOperation): Promise<void> => {
     if (!canEdit || model.connectionId !== connectionId) return
     const stamp = capture()
@@ -465,11 +471,11 @@ export function ModelCatalogEditor({
     </div>}
   </>
   const editor = (
-    <main className="gw-main gw-catalog-main" ref={mainRef} aria-busy={phase === 'loading'}>
+    <main className={close ? 'gw-main gw-catalog-main' : 'gw-main gw-provider-catalog'} ref={mainRef} aria-busy={phase === 'loading'}>
       {!close && statusMessage}
       {(!close && !connectionId) ? null : <>
       <section className="gw-card">
-        <div className="gw-card-head">
+        {close && <div className="gw-card-head">
           <div>
             <h2>{connectionId ? '编辑连接' : '添加连接'}</h2>
             <p>{protocol === 'vidu-cli'
@@ -479,11 +485,11 @@ export function ModelCatalogEditor({
                 : '编辑时 API Key 留空即保留原值。'}</p>
           </div>
           {connectionId && <button className="btn-ghost small danger gw-delete-connection" disabled={!canEdit} onClick={() => void deleteConnection()}>删除连接</button>}
-        </div>
+        </div>}
         <div className="gw-grid">
-          <label><span>连接名称</span><input className="gw-input" disabled={!canEdit} value={connectionName} onChange={(e) => setConnectionName(e.target.value)} /></label>
+          <label><span>{close ? '连接名称' : '名称'}</span><input className="gw-input" disabled={!canEdit} value={connectionName} onChange={(e) => setConnectionName(e.target.value)} /></label>
           <label>
-            <span>服务商类型</span>
+            <span>{close ? '服务商类型' : '厂商模板'}</span>
             <AppSelect className="gw-input" value={protocol} disabled={!canEdit || !!cli}
               onChange={(e) => selectProtocol(e.target.value as Connection['protocol'])}>
               {protocolOptions.map((x) => <option key={x.value} value={x.value}>{x.label}</option>)}
@@ -491,7 +497,7 @@ export function ModelCatalogEditor({
           </label>
           {protocol !== 'dreamina-cli' && <>
             <label className="wide">
-              <span>API 地址</span>
+              <span>{close ? 'API 地址' : 'Base URL'}</span>
               {protocol === 'vidu-cli'
                 ? <AppSelect className="gw-input" disabled={!canEdit} value={baseUrl} onChange={(e) => { setBaseUrl(e.target.value); setApiKey(''); setCliStatus('') }}>
                     <option value={VIDU_BASE_URL}>{VIDU_BASE_URL}</option>
@@ -508,20 +514,24 @@ export function ModelCatalogEditor({
           </>}
         </div>
         {protocol === 'dreamina-cli' && <DreaminaSessionControls key={connectionId} disabled={!canEdit} onSessionChange={() => setCliStatus('')} />}
-        <div className="gw-actions">
+        {close && <div className="gw-actions">
           <button className="btn-primary" disabled={!canEdit} onClick={() => void saveConnection()}>保存连接</button>
           {cli && <button className="btn-ghost" disabled={!canEdit} onClick={() => void probeCli()}>检测本机 CLI</button>}
           {connectionId && <button className="btn-ghost" disabled={!canEdit} onClick={() => void discover()}>{cli ? '查看支持清单' : '拉取可用模型'}</button>}
-        </div>
+        </div>}
         {cliStatus && <p role="status" className="gw-capability">{cliStatus}（仅检测连接，不验证生成能力）</p>}
       </section>
-      {connectionId && <section className="gw-card" ref={formRef}>
+      {!close && <div className="gw-models-head">
+        <span className="gw-label gw-model-count">模型列表 · {connectionModels.length}</span>
+        <button className="btn-ghost small" disabled={!canEdit} onClick={() => { resetModel(); setModelFormOpen(true) }}>＋ 添加</button>
+      </div>}
+      {connectionId && (close || modelFormOpen) && <section className="gw-card" ref={formRef}>
         <div className="gw-card-head">
           <div>
             <h2>{editingModelId ? '编辑模型' : '添加模型'}</h2>
             <p>{cli ? '清单仅表示版本支持，实际可用性取决于登录、额度和模型权限。' : '按输出类型选择分类。文本模型还可接收图片和音频。'}</p>
           </div>
-          {editingModelId && <button className="btn-ghost small" onClick={resetModel}>取消编辑</button>}
+          {(editingModelId || !close) && <button className="btn-ghost small" onClick={resetModel}>取消</button>}
         </div>
         <div className="gw-grid gw-model-fields">
           <label>
@@ -563,21 +573,46 @@ export function ModelCatalogEditor({
             <span>{cli ? (cliMediaEntry(cli, x.id)?.modality === 'image' ? '图片 · ' : '视频 · ') : ''}{x.name}</span><em>使用</em>
           </button>)}</div>
       </section>}
-     {connectionId && <section className="gw-model-section"><div className="gw-card-head"><div><h2>已添加的模型</h2><p>{cli ? '每次只验证一项能力，确认后可能扣费。已通过的能力才会出现在节点中。' : '普通能力验证与 Agent 工具调用验证分别记录；文本生成验证本身不代表支持 Agent。'}</p></div><div className="gw-actions"><input className="gw-input gw-search" value={query} aria-label="搜索模型" placeholder="搜索模型" onChange={(e) => updateQuery(e.target.value)} />{selected.size > 0 && <button className="btn-ghost small danger" disabled={!canEdit} onClick={() => void deleteModels([...selected])}>删除所选（{selected.size}）</button>}</div></div><div className="gw-models">{visibleModels.map((x) => {
+     {connectionId && <section className="gw-model-section">{close && <div className="gw-card-head"><div><h2>已添加的模型</h2><p>{cli ? '每次只验证一项能力，确认后可能扣费。已通过的能力才会出现在节点中。' : '普通能力验证与 Agent 工具调用验证分别记录；文本生成验证本身不代表支持 Agent。'}</p></div><div className="gw-actions"><input className="gw-input gw-search" value={query} aria-label="搜索模型" placeholder="搜索模型" onChange={(e) => updateQuery(e.target.value)} />{selected.size > 0 && <button className="btn-ghost small danger" disabled={!canEdit} onClick={() => void deleteModels([...selected])}>删除所选（{selected.size}）</button>}</div></div>}{!close && visibleModels.length > 0 && <div className="gw-model-column-head"><span>模型名称</span><span>显示名称</span><span>类别</span></div>}<div className="gw-models">{visibleModels.map((x) => {
   const imageInput = x.capabilities.some((capability) => capability.operation === 'text.generate' && capability.acceptedAssetKinds.includes('image'))
   const audioInput = x.capabilities.some((capability) => capability.operation === 'text.generate' && capability.acceptedAssetKinds.includes('audio'))
   const status = x.capabilities.every((capability) => x.validation[capability.operation]?.status === 'verified') ? 'verified' : x.capabilities.some((capability) => x.validation[capability.operation]?.status === 'failed' || x.validation[capability.operation]?.status === 'unsupported') ? 'failed' : 'pending'
   const toolStatus = x.agentToolCallingValidation?.status === 'verified' ? 'verified' : ['failed', 'unsupported'].includes(x.agentToolCallingValidation?.status ?? '') ? 'failed' : 'pending'
-  return <article className="gw-model-card" key={x.id}><input aria-label={`选择 ${x.name}`} type="checkbox" disabled={!canEdit} checked={selected.has(x.id)} onChange={() => toggle(x.id)} /><div className="gw-model-card-main"><strong title={x.name}>{x.name}</strong><span className="gw-model-card-meta">{x.modelId} · {categories.find((item) => item.value === categoryOf(x))?.label}{imageInput ? ' · 可接收图片' : ''}{audioInput ? ' · 可接收音频' : ''}{!cli && <em className={`gw-status gw-status-${status}`}>普通能力：{status === 'verified' ? '已验证' : status === 'failed' ? '验证失败' : '待验证'}</em>}{x.capabilities.some((capability) => capability.operation === 'text.generate') && <em className={`gw-status gw-status-${toolStatus}`}>Agent 工具：{toolStatus === 'verified' ? '已验证' : toolStatus === 'failed' ? '验证失败' : '待验证'}</em>}</span>
-    {(cli || (protocol === 'minimax' && x.capabilities.length > 1)) && <div className="gw-model-card-meta">{x.capabilities.map(({ operation }) => {
+  const actions = <div className="gw-model-card-actions">{!cli && <button className="gw-icon-action" title="验证已声明能力"  aria-label={`验证模型 ${x.name}`} disabled={!canEdit} onClick={() => void validateModel(x)}><Icon name="check" size={15} /></button>}{x.capabilities.some((capability) => capability.operation === 'text.generate') && <button className="gw-verify-tool-button" aria-label={`验证 Agent 工具调用 ${x.name}`} disabled={!canEdit} onClick={() => void validateAgentToolCalling(x)}>Agent验证</button>}{close && <button className="gw-icon-action" title="编辑" aria-label={`编辑模型 ${x.name}`} disabled={!canEdit} onClick={() => editModel(x)}><Icon name="edit" size={15} /></button>}<button className="gw-icon-action is-danger" title="删除" aria-label={`删除模型 ${x.name}`} disabled={!canEdit} onClick={() => void deleteModels([x.id])}><Icon name="trash" size={15} /></button></div>
+  const capabilityActions = (cli || (protocol === 'minimax' && x.capabilities.length > 1)) && <div className="gw-model-card-meta">{x.capabilities.map(({ operation }) => {
       const proof = x.validation[operation]?.status
       const label = operationLabels[operation] ?? operation
       const state = proof === 'verified' ? '已验证' : proof === 'failed' || proof === 'unsupported' ? '验证失败' : proof === 'validating' ? '验证中' : '待验证'
       return <button key={operation} className="btn-ghost small" disabled={!canEdit} title={x.validation[operation]?.message}
         aria-label={`验证 ${x.name} ${label}`} onClick={() => void validateModel(x, operation)}>{label} · {state}</button>
-    })}</div>}
-    </div><div className="gw-model-card-actions">{!cli && <button className="gw-icon-action" title="验证已声明能力"  aria-label={`验证模型 ${x.name}`} disabled={!canEdit} onClick={() => void validateModel(x)}><Icon name="check" size={15} /></button>}{x.capabilities.some((capability) => capability.operation === 'text.generate') && <button className="gw-verify-tool-button" aria-label={`验证 Agent 工具调用 ${x.name}`} disabled={!canEdit} onClick={() => void validateAgentToolCalling(x)}>Agent验证</button>}<button className="gw-icon-action" title="编辑" aria-label={`编辑模型 ${x.name}`} disabled={!canEdit} onClick={() => editModel(x)}><Icon name="edit" size={15} /></button><button className="gw-icon-action is-danger" title="删除" aria-label={`删除模型 ${x.name}`} disabled={!canEdit} onClick={() => void deleteModels([x.id])}><Icon name="trash" size={15} /></button></div></article>
-})}{!visibleModels.length && <div className="gw-empty big">{query ? '没有匹配的模型' : cli ? '请选择并添加模型，然后按需验证。' : '还没有模型。可手动添加，或从 URL 拉取可用模型。'}</div>}</div></section>}</>}</main>
+    })}</div>
+  if (!close) return (
+    <article className="gw-provider-model" key={x.id}>
+      <div className="gw-model-row">
+        <span className="gw-input" title={x.modelId}>{x.modelId}</span>
+        <span className="gw-input" title={x.name}>{x.name}</span>
+        <span className="gw-input">{categories.find((item) => item.value === categoryOf(x))?.label}</span>
+        <button className="gw-icon-action" title="编辑" aria-label={`编辑模型 ${x.name}`} disabled={!canEdit} onClick={() => editModel(x)}><Icon name="edit" size={15} /></button>
+      </div>
+      <div className="gw-provider-model-actions">
+        <span className={`gw-status gw-status-${status}`}>{status === 'verified' ? '已验证' : status === 'failed' ? '验证失败' : '待验证'}</span>
+        {capabilityActions}
+        {actions}
+      </div>
+    </article>
+  )
+  return <article className="gw-model-card" key={x.id}><input aria-label={`选择 ${x.name}`} type="checkbox" disabled={!canEdit} checked={selected.has(x.id)} onChange={() => toggle(x.id)} /><div className="gw-model-card-main"><strong title={x.name}>{x.name}</strong><span className="gw-model-card-meta">{x.modelId} · {categories.find((item) => item.value === categoryOf(x))?.label}{imageInput ? ' · 可接收图片' : ''}{audioInput ? ' · 可接收音频' : ''}{!cli && <em className={`gw-status gw-status-${status}`}>普通能力：{status === 'verified' ? '已验证' : status === 'failed' ? '验证失败' : '待验证'}</em>}{x.capabilities.some((capability) => capability.operation === 'text.generate') && <em className={`gw-status gw-status-${toolStatus}`}>Agent 工具：{toolStatus === 'verified' ? '已验证' : toolStatus === 'failed' ? '验证失败' : '待验证'}</em>}</span>
+    {capabilityActions}
+    </div>{actions}</article>
+})}{!visibleModels.length && <div className="gw-empty big">{query ? '没有匹配的模型' : cli ? '请选择并添加模型，然后按需验证。' : '还没有模型。可手动添加，或从 URL 拉取可用模型。'}</div>}</div></section>}
+      {!close && <div className="gw-foot">
+        <button className="btn-ghost" disabled={!canEdit} onClick={() => void discover()}>{cli ? '查看支持清单' : '拉取可用模型'}</button>
+        {cli && <button className="btn-ghost" disabled={!canEdit} onClick={() => void probeCli()}>检测本机 CLI</button>}
+        <div className="gw-foot-right">
+          <button className="btn-ghost danger" disabled={!canEdit} onClick={() => void deleteConnection()}>删除供应商</button>
+          <button className="btn-primary" disabled={!canEdit} onClick={() => void saveConnection()}>保存</button>
+        </div>
+      </div>}</>}</main>
   )
   if (!close) return editor
   return (<ModalShell size="l" title="模型管理" ariaLabel="模型管理" bodyClassName="modal-shell-body--flush" onClose={close}>

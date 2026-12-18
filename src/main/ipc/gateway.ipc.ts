@@ -127,7 +127,17 @@ export function registerGatewayIpc(
     }
   }
 
-  ipcMain.handle(IPC.gateway.providers, async (): Promise<IpcEnvelope<ProviderSummary[]>> => ok(await listProviders()))
+  ipcMain.handle(IPC.gateway.providers, async (): Promise<IpcEnvelope<ProviderSummary[]>> => {
+    const trace = { traceId: newTraceId(), spanId: newSpanId() }
+    const started = Date.now()
+    emitGatewayEvent('configuration.provider_list_started', '开始读取供应商设置', trace)
+    const result = await wrapAsync(() => listProviders({ metadataOnly: true }))
+    emitGatewayEvent('configuration.provider_list_completed', '供应商设置读取结束', trace, {
+      status: result.ok ? 'success' : 'failed',
+      durationMs: Date.now() - started
+    })
+    return result
+  })
   ipcMain.handle(IPC.gateway.executableProviders, async (): Promise<IpcEnvelope<ProviderSummary[]>> =>
     ok(await listVerifiedProviders())
   )

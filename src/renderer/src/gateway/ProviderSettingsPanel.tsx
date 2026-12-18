@@ -18,7 +18,7 @@ import { driverForSpec, guessModelModality } from '@shared/provider-driver'
 import { cliMediaCatalog, cliMediaEntry, cliProtocolForSpec } from '@shared/cli-media-catalog'
 import { DreaminaSessionControls } from './DreaminaSessionControls'
 import { QianwenSessionControls } from './QianwenSessionControls'
-import { useGatewayStore } from '../stores/gateway'
+import { readProviderSettings, useGatewayStore } from '../stores/gateway'
 import { useConfirmStore } from '../stores/confirm'
 import { toast } from '../stores/toast'
 import { Icon } from '../components/Icon'
@@ -188,13 +188,45 @@ export function ProviderSettingsPanel(): React.JSX.Element | null {
 
   const settingsGeneration = useRef(0)
   const providerReady = useRef(false)
-  const loadSettingsProviders = useCallback((): Promise<void> => {
+  const firstOpen = useRef(true)
+  const warmRead = useRef<{
+    startedAt: number
+    result: ReturnType<typeof window.api.gateway.listProviders>
+  } | null>(null)
+
+  useEffect(() => {
+    // Warm the first open after the renderer can yield. Keep only the redacted
+    // list and never overwrite a newer request or an open panel's state.
+    const idle = window.requestIdleCallback(() => {
+      if (!firstOpen.current || useGatewayStore.getState().settingsOpen) return
+      const result = readProviderSettings().catch(() => ({
+        ok: false as const,
+        error: { code: 'PROVIDER_LOAD_FAILED', message: '未能读取供应商' }
+      }))
+      warmRead.current = { startedAt: performance.now(), result }
+      void result.then((snapshot) => {
+        if (snapshot.ok && firstOpen.current) setProviders(snapshot.data)
+      })
+    }, { timeout: 300 })
+    return () => window.cancelIdleCallback(idle)
+  }, [])
+
+  const loadSettingsProviders = useCallback((useWarmRead = false): Promise<void> => {
     const generation = ++settingsGeneration.current
     providerReady.current = false
+    const warm = useWarmRead ? warmRead.current : null
+    if (useWarmRead) warmRead.current = null
     const current = (): boolean =>
       generation === settingsGeneration.current && useGatewayStore.getState().settingsOpen
-    return Promise.resolve().then(() => current() ? window.api.gateway.listProviders() : undefined
-    ).then((result) => {
+    return Promise.resolve().then(async () => {
+      if (!current()) return
+      if (warm && performance.now() - warm.startedAt < 2000) {
+        const prepared = await warm.result
+        if (prepared.ok) return prepared
+      }
+      if (current()) return readProviderSettings(!useWarmRead)
+      return undefined
+    }).then((result) => {
       if (!result || !current()) return
       if (!result.ok) {
         setProviderPhase('error')
@@ -284,7 +316,9 @@ export function ProviderSettingsPanel(): React.JSX.Element | null {
 
   useLayoutEffect(() => {
     if (!open) return
-    void loadSettingsProviders()
+    const useWarmRead = firstOpen.current
+    firstOpen.current = false
+    void loadSettingsProviders(useWarmRead)
     return () => {
       ++settingsGeneration.current
       providerReady.current = false

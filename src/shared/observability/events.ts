@@ -722,6 +722,8 @@ export const DIAGNOSTICS_EVENTS: Record<string, DiagnosticsEventDefinition> = Ob
     def('library.mutation_failed', 'error', 'main/ipc/library.ipc.ts'),
     // configuration.*：模型连接/能力验证/迁移
     def('configuration.changed', 'info', 'main/ipc/models.ipc.ts', { connectionId: 'id' }),
+    def('configuration.provider_list_started', 'info', 'main/ipc/gateway.ipc.ts'),
+    def('configuration.provider_list_completed', 'info', 'main/ipc/gateway.ipc.ts'),
     def('configuration.validation_started', 'info', 'main/ipc/models.ipc.ts', {
       connectionId: 'id',
       modelId: 'id'

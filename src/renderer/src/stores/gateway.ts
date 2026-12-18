@@ -32,6 +32,19 @@ interface GatewayState {
 // 造成 N 对 listProviders+listBindings IPC 并发。共享同一个在途 Promise 去重。
 let loadInFlight: Promise<void> | null = null
 let loadGeneration = 0
+let providerReadInFlight: ReturnType<typeof window.api.gateway.listProviders> | null = null
+
+/** The settings panel and canvas selectors may load together on a cold start. */
+export function readProviderSettings(force = false): ReturnType<typeof window.api.gateway.listProviders> {
+  if (providerReadInFlight && !force) return providerReadInFlight
+  const request = Promise.resolve()
+    .then(() => window.api.gateway.listProviders())
+    .finally(() => {
+      if (providerReadInFlight === request) providerReadInFlight = null
+    })
+  providerReadInFlight = request
+  return request
+}
 
 export const useGatewayStore = create<GatewayState>((set, get) => ({
   providers: [],
@@ -46,7 +59,7 @@ export const useGatewayStore = create<GatewayState>((set, get) => ({
     const run = async (): Promise<void> => {
       // Legacy HTTP settings remain compatible. A local CLI draft, installed
       // binary or signed-in session does not prove a concrete generation operation.
-      const res = await window.api.gateway.listProviders()
+      const res = await readProviderSettings(forceRefresh)
       let modelBindings: FeatureBinding[] = []
       if (window.api.models?.listBindings) {
         const bindings = await window.api.models.listBindings()
