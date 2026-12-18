@@ -89,13 +89,14 @@ beforeEach(() => {
   fixture.requests.length = 0
   fixture.enabled = fixture.vision = fixture.verified = fixture.owner = true
 })
-async function run() {
+async function run(aiProcess = false) {
   const events: GatewayEvent[] = []
   startChat((event) => events.push(event), {
     providerId: 'provider',
     modelId: 'model',
     projectId: 'p',
-    messages: [{ role: 'user', content: '图片是什么？', images: [attachment] }]
+    messages: [{ role: 'user', content: '图片是什么？', images: [attachment] }],
+    ...(aiProcess ? { nodeAgent: { kind: 'ai-process', nodeId: 'process-node', mode: 'text', agent: { skills: [], maxSteps: 2 } } } : {})
   })
   await vi.waitFor(() =>
     expect(events.some((event) => event.kind === 'chat-done' || event.kind === 'chat-error')).toBe(
@@ -109,6 +110,17 @@ it('已验证视觉模型收到真正的图片内容', async () => {
   expect(events.at(-1)?.kind).toBe('chat-done')
   expect(JSON.stringify(fixture.requests[0])).toContain('data:image/png;base64,AQIDBA==')
   expect(JSON.stringify(fixture.requests[0])).toContain('图片是什么')
+})
+
+it('AI 处理通过 Pi 执行链发送真实图片，模型不支持视觉时提交前拒绝', async () => {
+  const events = await run(true)
+  expect(events.at(-1)?.kind).toBe('chat-done')
+  expect(JSON.stringify(fixture.requests[0])).toContain('data:image/png;base64,AQIDBA==')
+  fixture.requests.length = 0
+  fixture.vision = false
+  const rejected = await run(true)
+  expect(rejected.at(-1)?.kind).toBe('chat-error')
+  expect(fixture.requests).toHaveLength(0)
 })
 it.each(['vision', 'verified', 'enabled', 'owner'] as const)(
   '不支持、未验证或不属于项目时阻止提交：%s',

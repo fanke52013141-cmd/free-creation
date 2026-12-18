@@ -1026,7 +1026,7 @@ export function registerExtendedNodeTypes(): void {
     icon: 'ai-process',
     color: NODE_ACCENTS['ai-process'],
     defaultSize: { w: NODE_UI.width, h: NODE_UI.height.default },
-    description: '把上游文本/JSON 交给文本模型，产出文本、Markdown 或 JSON。',
+    description: '把上游文本、JSON 或图片交给模型，产出文本、Markdown 或 JSON。',
     category: 'ai',
     ports: {
       in: [
@@ -1035,6 +1035,9 @@ export function registerExtendedNodeTypes(): void {
         }),
         input('in-json', 'JSON 上下文', 'json', '可选的结构化上下文，注入本次转换。', {
           schema: JSON_ANY
+        }),
+        input('in-images', '图片', 'image', '一张或多张图片，需选择已验证图片输入能力的模型。', {
+          cardinality: 'many'
         })
       ],
       out: [

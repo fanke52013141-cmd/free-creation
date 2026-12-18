@@ -128,7 +128,7 @@ describe('deriveNodeReadiness · 配置预检（T06）', () => {
     expect(deriveNodeReadiness(node)).toMatchObject({
       kind: 'blocked',
       reason: 'not-connected',
-      label: '待补充：文本或 JSON 输入'
+      label: '待补充：文本、JSON 或图片输入'
     })
     for (const port of ['in-text', 'in-json']) {
       const wired = { ...node, incomingCounts: new Map([[port, 1]]) }

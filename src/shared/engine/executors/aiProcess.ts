@@ -7,7 +7,7 @@
 // 配置存储在 shape.props.config（JSON 字符串）：
 //   { modelKey, system, mode: 'text'|'markdown'|'json', jsonSchema?, temperature, maxTokens,
 //     result?: { kind, text?/data? } }
-import { inputJson, inputText } from '../inputs'
+import { inputJson, inputMedia, inputText } from '../inputs'
 import type { NodeExecutionContext, NodeExecutionResult } from '../executor-types'
 import { normalizeResult } from '../ai-process-output'
 import { aiProcessPolicy, AI_PROCESS_POLICY_MESSAGES, type AiProcessConfig } from '../ai-process-policy'
@@ -44,6 +44,15 @@ export const aiProcessExecutor = async (
   // 组装一次性的用户消息：优先用上游文本；上游 JSON 作为补充上下文注入。
   const textInput = inputText(ctx.inputs, 'in-text').trim()
   const jsonInputs = inputJson(ctx.inputs, 'in-json')
+  const images = inputMedia(ctx.inputs, 'in-images', 'image').map((image) => ({
+    mediaId: image.mediaId,
+    mediaPath: image.mediaPath,
+    mime: image.mime,
+    name: image.name || '图片'
+  }))
+  if (pin && images.length) {
+    return { status: 'failed', reason: '固定 JSON 流程模型暂不接受图片输入，请使用独立 AI 处理节点', diagnosticPhase: 'capability' }
+  }
   // AF-03：已采用人工意见/返工反馈置于业务输入之前（必须落实/修正）。
   const envelopePrefix = envelopeUserPrefix(ctx.executionEnvelope)
   const userContent = [
@@ -55,8 +64,8 @@ export const aiProcessExecutor = async (
   ]
     .filter(Boolean)
     .join('\n\n')
-  if (!userContent) {
-    return { status: 'skipped', reason: 'AI 处理节点没有输入文本或 JSON' }
+  if (!userContent && !images.length) {
+    return { status: 'skipped', reason: 'AI 处理节点没有输入文本、JSON 或图片' }
   }
   // Compatibility for offline executor tests only. Desktop always provides the feature resolver
   // and therefore ignores legacy node-level modelKey values.
@@ -110,7 +119,7 @@ export const aiProcessExecutor = async (
               ]
                 .filter(Boolean)
                 .join('\n') || undefined,
-            messages: [{ role: 'user', content: userContent }],
+            messages: [{ role: 'user', content: userContent || '请根据系统指令处理输入图片。', ...(images.length ? { images } : {}) }],
             ...(pin
               ? { flowJsonModel: pin }
               : {

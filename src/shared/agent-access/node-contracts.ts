@@ -141,7 +141,7 @@ export const NODE_CONFIG_GUIDES: Readonly<Partial<Record<string, NodeConfigGuide
   },
   'ai-process': {
     summary:
-      '提示词放 props.text 或连入 in-text；config 支持 system、mode（text/markdown/json）、temperature、maxTokens、modelKey（留空走默认绑定）。piCapabilities 可选，仅引用由 pi.capability.configure 本机授权的固定版本。',
+      '提示词放 props.text 或连入 in-text；可连入 in-images 图片（many），需使用已验证图片输入能力的模型；固定 JSON 流程仍按其文本契约。config 支持 system、mode（text/markdown/json）、temperature、maxTokens、modelKey（留空走默认绑定）。piCapabilities 可选，仅引用由 pi.capability.configure 本机授权的固定版本。',
     example: { system: '你是专业分镜编剧，输出精炼画面描述。', mode: 'text', temperature: 0.7 }
   },
   iterate: {

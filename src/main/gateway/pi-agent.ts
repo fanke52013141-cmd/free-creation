@@ -122,7 +122,6 @@ export async function runPiNode(
     (parsed.data.kind === 'ai-process' &&
       (input.imageSkill ||
         input.messages.length !== 1 ||
-        input.messages[0].images?.length ||
         input.reasoningEffort ||
         (parsed.data.mode === 'json' &&
           (!parsed.data.jsonSchema || !aiOutputSchema(parsed.data.jsonSchema)))))

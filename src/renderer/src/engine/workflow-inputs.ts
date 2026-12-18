@@ -56,7 +56,7 @@ export function nodeNeedsContentInput(
     case 'text':
       return !body.trim()
     case 'ai-process':
-      return !hasSource('in-json')
+      return !hasSource('in-json') && !hasSource('in-images')
     case 'image-gen':
       return !body.trim() && !hasSource('in-prompt')
     case 'speech':

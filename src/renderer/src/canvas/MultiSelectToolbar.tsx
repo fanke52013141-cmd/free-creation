@@ -217,7 +217,7 @@ export function MultiSelectToolbar({
             </>
           )}
           {selectedIds.length > 1 && (
-            <SaveNodesButton onClick={() => onSaveWorkflow(selectedIds)} />
+            <SaveNodesButton iconOnly onClick={() => onSaveWorkflow(selectedIds)} />
           )}
           {selectedGroupIds.length > 0 && (
             <button

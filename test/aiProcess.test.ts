@@ -193,6 +193,24 @@ describe('parseAiProcess · 配置解析', () => {
 })
 
 describe('aiProcess 执行器 · 输出模式分支', () => {
+  it.each(['', '分析两张图片'])('图片与文本输入 %j 按顺序传递媒体引用', async (text) => {
+    installFakeGateway('图片分析结果')
+    const inputs = text ? textInput(text) : new Map() as NodeExecutionContext['inputs']
+    inputs.set('in-images', ['first', 'second'].map((id) => ({
+      type: 'image',
+      value: { kind: 'image', mediaId: id, mediaPath: `projects/p1/media/${id}.png`, mime: 'image/png', name: id },
+      source: { nodeId: id, portId: 'out-image', runId: 'r1' },
+      createdAt: 0
+    })))
+    const { ctx } = makeCtx(JSON.stringify({ modelKey: 'p1::m1', system: '描述图片' }), inputs)
+    expect((await aiProcessExecutor(ctx)).status).toBe('done')
+    expect(currentGateway.chatStart).toHaveBeenCalledWith(expect.objectContaining({
+      messages: [{ role: 'user', content: text || '请根据系统指令处理输入图片。', images: [
+        { mediaId: 'first', mediaPath: 'projects/p1/media/first.png', mime: 'image/png', name: 'first' },
+        { mediaId: 'second', mediaPath: 'projects/p1/media/second.png', mime: 'image/png', name: 'second' }
+      ] }]
+    }))
+  })
   it('text 模式：模型回复原样作为 out-text 结果', async () => {
     installFakeGateway('转换后的文本')
     const config = JSON.stringify({

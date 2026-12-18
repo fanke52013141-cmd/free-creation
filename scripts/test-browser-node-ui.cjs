@@ -401,6 +401,7 @@ async function main() {
     assert.ok(Math.abs(iconSize - 16) < 1, '多选工具图标应与画布工具统一为 16px')
     const saveDialog = page.getByRole('dialog', { name: '保存节点', exact: true })
     const toolbarSave = page.locator('.multiselect-toolbar .save-nodes-button')
+    assert.equal((await toolbarSave.innerText()).trim(), '', '多选保存节点按钮只显示叠卡图标')
     const toolbarIcon = await toolbarSave.locator('svg').innerHTML()
     await toolbarSave.click()
     await saveDialog.waitFor()

@@ -1346,7 +1346,7 @@ export const GENERATED_NODE_CONTRACTS: NodeContractRecord[] = [
     "typeId": "ai-process",
     "contractVersion": 1,
     "label": "AI 处理",
-    "description": "把上游文本/JSON 交给文本模型，产出文本、Markdown 或 JSON。",
+    "description": "把上游文本、JSON 或图片交给模型，产出文本、Markdown 或 JSON。",
     "category": "ai",
     "creatable": true,
     "defaultSize": {
@@ -1378,6 +1378,15 @@ export const GENERATED_NODE_CONTRACTS: NodeContractRecord[] = [
           "name": "JSON 上下文",
           "description": "可选的结构化上下文，注入本次转换。",
           "schema": "json.any@1"
+        },
+        {
+          "id": "in-images",
+          "dir": "in",
+          "type": "image",
+          "required": false,
+          "cardinality": "many",
+          "name": "图片",
+          "description": "一张或多张图片，需选择已验证图片输入能力的模型。"
         }
       ],
       "out": [

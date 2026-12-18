@@ -267,6 +267,21 @@ const { qaOutputPath } = require('./qa-output.cjs')
     assert.equal(await page.evaluate(()=>window.processQa.paid),0)
     assert.deepEqual(errors,[])
     done('临时补输入可达，取消不发起模型请求')
+    await page.evaluate(async()=>{
+      const ed=(await import('/src/stores/editor.ts')).useEditorStore.getState().editor
+      const {createEdge}=await import('/src/canvas/graph.ts')
+      for(let i=0;i<2;i++) {
+        const id=`shape:pi-image-${i}`
+        ed.createShape({id,type:'node-card',x:120,y:400+i*250,props:{nodeType:'image',title:`参考图${i+1}`,mediaId:`qa-image-${i}`,mediaPath:'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jZ1EAAAAASUVORK5CYII=',mediaMime:'image/png'}})
+        if (!createEdge(ed,{shapeId:id,portId:'out-image'},{shapeId:'shape:pi-processor',portId:'in-images'}))
+          throw new Error('无法把图片连接到 AI 处理节点')
+      }
+    })
+    await card.locator('.connected-inputs').waitFor()
+    assert.equal(await card.locator('.connected-inputs button').count(),2)
+    assert.ok(await card.locator('.node-run-btn').isEnabled())
+    assert.equal(await page.evaluate(()=>window.processQa.paid),0)
+    done('两张图片可连接至 AI 处理，图片单独输入可运行')
     fs.writeFileSync(output+'/result.json',JSON.stringify({checks,metrics,errors},null,2))
   } catch (error) {
     await snapshot('failure').catch(()=>{})

@@ -5623,32 +5623,3 @@ button {
 .side-panel .asset-filter-tab.active .asset-filter-count {
   color: var(--muted);
 }
-.save-nodes-button {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  min-height: 32px;
-  padding: 0 10px;
-  border: 0;
-  border-radius: 7px;
-  background: transparent;
-  color: var(--txt);
-  font: inherit;
-  font-size: 14px;
-  line-height: 1;
-  white-space: nowrap;
-  cursor: pointer;
-}
-
-.node-context-menu > .save-nodes-button {
-  width: 100%;
-}
-
-.save-nodes-button:hover {
-  background: var(--control-hover);
-}
-
-.save-nodes-button:focus-visible {
-  outline: 2px solid rgba(103, 202, 250, 0.88);
-  outline-offset: 2px;
-}

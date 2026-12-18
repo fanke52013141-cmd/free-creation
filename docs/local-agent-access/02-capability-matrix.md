@@ -281,3 +281,4 @@ A1.4 首包接续：[查询交付台账](08-a1-4-read-only-queries.md)。该包�
 - 不新增操作或权限。GUI 的单卡/选区和 CLI、MCP 的 `node.execute` 复用同一图计划。subgraph 包括上游与整个循环体，single 不重跑上游但会执行目标循环体；两种模式都不能省略计费循环体的确认。未确认返回 `PAID_RERUN_CONFIRM_REQUIRED`，说明规模并征得同意后才传 `confirmPaidRerun: true`；最终状态以 `run.get` / `run.wait` 为准。
 - `iterate@2` 端口和可选参数不变；`runMode=failed` 不覆盖已成功的其他项，没有稳定身份或不匹配时不扩大执行范围。旧版账本仍可读，无法核对循环体版本时拒绝续跑并保留既有产物。分项检查点和恢复包为内部元数据，不增加外部可执行载体。
 - 验证：`test/iteration-engine-regression.test.ts`（离线宿主真实引擎入口）、`test/local-agent-access.test.ts`（服务与桌面握手）、`test/agent-flow-node-registration.test.ts`（活动/内部/可执行历史节点逐项比对）。不把替身验证等同于线上计费或真实用户桌面验收。
+2026-12-18：普通 AI 处理节点新增兼容的可选 `in-images` 多值图片端口。GUI、CLI/MCP 的 `node.execute` 共用输入解析及已验证图片理解能力校验，已有文本、JSON 端口及输出模式兼容。固定 JSON 流程继续使用原文本输入契约。定向回环测试验证真实图片内容提交及不具备视觉能力时的拒绝。
