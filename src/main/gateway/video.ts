@@ -42,6 +42,7 @@ import {
 import { getProvider } from './providers.repo'
 import { pollVideoWithDreamina, submitVideoWithDreamina } from './dreamina-cli'
 import { pollVideoWithVidu, submitVideoWithVidu } from './vidu-cli'
+import { pollVideoWithQianwen, submitVideoWithQianwen } from './qianwen-web-video'
 import { describeUpstreamHttpError } from '../../shared/upstream-error'
 import {
   providerDriftMessage,
@@ -226,7 +227,7 @@ function validateReferenceLimits(p: ProviderConfig, input: VideoSubmitInput): vo
 }
 
 function cliVideoInput(p: ProviderConfig, input: VideoSubmitInput): VideoSubmitInput {
-  if (p.specId !== 'vidu' && p.specId !== 'dreamina') return input
+  if (p.specId !== 'vidu' && p.specId !== 'dreamina' && p.specId !== 'qianwen-web') return input
   if (input.mode !== undefined && input.mode !== submittedMode(input))
     throw new GatewayError('INVALID_INPUT', '未知的视频生成模式')
   const shapeIssue = videoParamsShapeIssue(input.params)
@@ -903,6 +904,13 @@ function adaptersFor(p: ProviderConfig, run?: LiveVideoRun): {
       poll: (provider, upstreamId) =>
         pollVideoWithDreamina(upstreamId, provider.dreaminaAccountFingerprint)
     }
+  // 千问创作网页额度：提交与查询都在持有网页登录态的隐藏窗口里发出，同样复用 tasks 表与轮询恢复。
+  if (p.specId === 'qianwen-web')
+    return {
+      submit: (provider, input, beforeSend) =>
+        submitVideoWithQianwen(cliInput(provider, input), beforeSend),
+      poll: (_provider, upstreamId) => pollVideoWithQianwen(upstreamId)
+    }
   return p.specId === 'minimax'
     ? { submit: minimaxSubmit, poll: minimaxPoll }
     : { submit: seedanceSubmit, poll: seedancePoll }
@@ -985,6 +993,8 @@ function isTransientPollError(error: unknown): boolean {
   // Vidu CLI 的查询失败（404 任务未就绪、4xx 抖动、HTTP 未知）不代表任务已终态；
   // 付费任务仍可能在上游运行，一次失败就判死会诱导重投再扣费。连续阈值由 pollUpstream 把关。
   if (error.code === 'VIDU_CLI_FAILED') return true
+  // 千问网页查询依赖隐藏窗口会话：网络抖动、页面重载、上游 5xx 都不代表付费任务已失败。
+  if (error.code === 'QIANWEN_POLL_TRANSIENT') return true
   return error instanceof UpstreamStatusError && error.status >= 500
 }
 
@@ -1257,7 +1267,7 @@ export async function submitVideoTask(send: Send, input: VideoSubmitInput): Prom
   if (!input.prompt?.trim()) throw new GatewayError('INVALID_INPUT', '提示词不能为空')
   const p = await getProvider(input.providerId)
   if (!p) throw new GatewayError('PROVIDER_NOT_FOUND', '供应商不存在')
-  if (p.specId !== 'minimax' && p.specId !== 'seedance' && p.specId !== 'dreamina' && p.specId !== 'vidu') {
+  if (p.specId !== 'minimax' && p.specId !== 'seedance' && p.specId !== 'dreamina' && p.specId !== 'vidu' && p.specId !== 'qianwen-web') {
     throw new GatewayError('WRONG_SPEC', '该供应商不支持视频生成')
   }
   input = cliVideoInput(p, input)
@@ -1550,7 +1560,9 @@ async function pollLoop(
       'PROVIDER_NO_KEY',
       'PROVIDER_MISSING',
       'VIDU_CLI_MISSING',
-      'VIDU_CLI_VERSION'
+      'VIDU_CLI_VERSION',
+      'QIANWEN_AUTH_REQUIRED',
+      'QIANWEN_PRE_SUBMIT'
     ]
     if (!accepted && e instanceof GatewayError && e.code === 'SUBMISSION_STOPPED') {
       updateTask(taskId, { status: 'cancelled', error: msg })
@@ -1675,7 +1687,7 @@ export function controlVideoTask(
       } = { state: 'unknown' }
       if (provider.specId === 'seedance' && !isSeedanceProxy(provider)) {
         fact = await queryArkTask(provider, state.upstreamTaskId)
-      } else if (['minimax', 'vidu', 'dreamina'].includes(provider.specId) || isSeedanceProxy(provider)) {
+      } else if (['minimax', 'vidu', 'dreamina', 'qianwen-web'].includes(provider.specId) || isSeedanceProxy(provider)) {
         // Only the original adapter and frozen endpoint may inspect this receipt. No POST/DELETE.
         const result = await adaptersFor(provider).poll(provider, state.upstreamTaskId)
         if (result.status !== 'succeeded') fact = { state: result.status }

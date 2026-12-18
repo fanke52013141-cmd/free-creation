@@ -43,10 +43,16 @@ export function ImageMentionPrompt({
   /** 候选展示名：标题/素材名优先；都没有时回退为「图片 1」这类编号名，绝不显示 UUID。 */
   const candidateName = (item: PromptMediaReference): string =>
     item.title || item.name || item.token.replace(/^@/, '')
-  /** 类型徽标文案：编号引用显示「图片 1」，具名引用只显示类型词。 */
+  /** 类型徽标文案：编号引用显示「图片 1 / 音频 1」，具名引用只显示类型词。 */
   const candidateKind = (item: PromptMediaReference): string => {
-    const indexed = /^@(图片|视频)\s*(\d+)$/.exec(item.token)
-    return indexed ? `${indexed[1]} ${indexed[2]}` : item.kind === 'video' ? '视频' : '图片'
+    const indexed = /^@(图片|视频|音频)\s*(\d+)$/.exec(item.token)
+    return indexed
+      ? `${indexed[1]} ${indexed[2]}`
+      : item.kind === 'video'
+        ? '视频'
+        : item.kind === 'audio'
+          ? '音频'
+          : '图片'
   }
   const readQuery = (textarea: HTMLTextAreaElement): void => {
     const { value: next, selectionStart } = textarea
@@ -231,7 +237,13 @@ export function ImageMentionPrompt({
               <button
                 key={item.token}
                 type="button"
-                className={item.kind === 'video' ? 'ref-card is-video' : 'ref-card'}
+                className={
+                  item.kind === 'video'
+                    ? 'ref-card is-video'
+                    : item.kind === 'audio'
+                      ? 'ref-card is-audio'
+                      : 'ref-card'
+                }
                 title={item.title || item.name || item.token}
                 onPointerDown={(event) => {
                   event.preventDefault()
@@ -250,6 +262,10 @@ export function ImageMentionPrompt({
                         <Icon name="play" size={13} />
                       </span>
                     </>
+                  ) : item.kind === 'audio' ? (
+                    <span className="ref-card-audio" aria-hidden="true">
+                      <Icon name="audio" size={26} />
+                    </span>
                   ) : (
                     <img src={mediaUrl(item.mediaPath)} alt="" loading="lazy" />
                   )}
@@ -291,6 +307,8 @@ export function ImageMentionPrompt({
           >
             {previewItem.kind === 'video' ? (
               <video src={mediaUrl(previewItem.mediaPath)} controls autoPlay />
+            ) : previewItem.kind === 'audio' ? (
+              <audio src={mediaUrl(previewItem.mediaPath)} controls autoPlay />
             ) : (
               <img src={mediaUrl(previewItem.mediaPath)} alt={candidateName(previewItem)} />
             )}

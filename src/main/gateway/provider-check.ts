@@ -36,6 +36,7 @@ import { getCliProviderForProbe, getProvider } from './providers.repo'
 import { DREAMINA_CATALOG_ORIGIN, cliProtocolForSpec } from '../../shared/cli-media-catalog'
 import { VIDU_BASE_URL, validateViduBaseURL, ViduCliError } from '../../shared/vidu-cli'
 import { runViduJson } from './vidu-cli'
+import { qianwenSessionStatus } from './qianwen-web-bridge'
 import { buildMiniMaxAsyncTtsBody, buildVolcSpeechBody } from './audio'
 import {
   buildMiniMaxH3RequestBody,
@@ -429,7 +430,7 @@ async function runPaidProbe(
 
 export async function probeProvider(input: ProbeProviderInput): Promise<ProbeProviderResult> {
   const p = await draftToConfig(input)
-  if (cliProtocolForSpec(p.specId))
+  if (cliProtocolForSpec(p.specId) || p.specId === 'qianwen-web')
     return { items: [], summary: await freeConnectionMessage(p) }
   const specs = await buildProbeSpecs(p)
   const items: ProviderProbeItem[] = []
@@ -468,6 +469,18 @@ export async function probeProvider(input: ProbeProviderInput): Promise<ProbePro
 
 /** 供 testProvider 复用的一句话结论：不新增按钮也能知道密钥是否被接受。 */
 export async function freeConnectionMessage(p: ProviderConfig): Promise<string> {
+  // 千问创作网页额度：只读查询登录态与积分；不提交生成，不消耗积分。
+  if (p.specId === 'qianwen-web') {
+    const status = await qianwenSessionStatus()
+    if (!status.loggedIn)
+      throw new GatewayError(
+        'QIANWEN_AUTH_REQUIRED',
+        '千问创作网页未登录：请点「登录千问创作」，在窗口中本人扫码后再检测'
+      )
+    return typeof status.totalCredit === 'number'
+      ? `千问创作网页已登录，账号积分 ${status.totalCredit}；仅确认登录态，未提交生成`
+      : '千问创作网页已登录；仅确认登录态，未提交生成'
+  }
   // 本机 CLI 通道：探测 = 二进制可执行 + 版本 + 登录态 + 余额，零计费、不发起生成。
   // 它没有 HTTP 端点可探测，不能走下面的 buildProbeSpecs。
   if (p.specId === 'dreamina') {
@@ -510,6 +523,13 @@ function authHeaderFor(p: ProviderConfig): string {
 /** 面板里未保存的草稿也要能自检，因此密钥解析规则与 testProvider 完全一致。 */
 export async function draftToConfig(input: SaveProviderInput): Promise<ProviderConfig> {
   const baseURL = input.baseURL.trim().replace(/\/+$/, '')
+  // 千问创作网页额度没有 HTTP 端点与密钥：凭据是网页登录态，草稿只保留模型目录。
+  if (input.specId === 'qianwen-web') {
+    return {
+      id: input.id ?? 'draft', name: input.name, specId: input.specId,
+      baseURL: '', apiKey: '', models: input.models, createdAt: 0
+    }
+  }
   // Only a probe may see enabled CLI drafts that have no verified model yet.
   // Never apply an existing credential to a different protocol or endpoint.
   if (cliProtocolForSpec(input.specId)) {

@@ -1,6 +1,7 @@
 import type { ProviderSpecId, VideoGenParams, VideoGenerationMode } from './types'
 import { viduVideoProfile } from './vidu-models'
 import { dreaminaVideoProfile, DREAMINA_VIDEO_RATIOS } from './dreamina-models'
+import { qianwenVideoProfile } from './qianwen-web-models'
 
 /** Shared model profiles used by the UI and both video adapters. */
 export interface VideoCapabilities {
@@ -235,6 +236,39 @@ function dreaminaVideo(modelId: string): VideoCapabilities {
   }
 }
 
+/** 千问创作网页账号：额度走网页登录态，模型能力来自网页实测（shared/qianwen-web-models）。 */
+function qianwenVideo(modelId: string): VideoCapabilities {
+  const profile = qianwenVideoProfile(modelId)
+  if (!profile) return UNSUPPORTED_CLI_VIDEO
+  const modes: VideoGenerationMode[] = []
+  if (profile.supportsText) modes.push('text')
+  if (profile.supportsFirstFrame) modes.push('first-frame')
+  if (profile.supportsFirstLastFrames) modes.push('first-last-frame')
+  if (profile.supportsReference) modes.push('reference')
+  return {
+    ...FALLBACK,
+    modes,
+    ratios: [...profile.ratios],
+    durations: [...profile.durations],
+    resolutions: [...profile.resolutions],
+    defaultRatio: '16:9',
+    defaultDuration: Math.min(...profile.durations),
+    defaultResolution: cheapestResolution([...profile.resolutions]),
+    // 首尾帧模式网页默认按「自适应」提交（size: origin），画幅跟随首帧。
+    frameRatioDerived: true,
+    supportsFirstLastFrames: profile.supportsFirstLastFrames,
+    supportsReferenceImages: profile.supportsReference,
+    supportsReferenceVideo: profile.supportsReference,
+    supportsReferenceAudio: profile.supportsReference,
+    supportsGeneratedAudio: profile.supportsGeneratedAudio,
+    maxReferenceImages: 9,
+    maxReferenceVideos: 3,
+    maxReferenceAudios: 3,
+    maxReferenceTotal: 12,
+    referenceBudgetNote: '参考音频、视频每段 2–45 秒；图片最多 9 张、视频最多 3 段、音频最多 3 段'
+  }
+}
+
 export function isSeedanceGatewayProxy(specId: ProviderSpecId, baseURL: string): boolean {
   return specId === 'seedance' && baseURL.includes('/gateway/ark/')
 }
@@ -247,6 +281,7 @@ function profileFor(
   const model = canonicalVideoModelId(modelId)
   if (specId === 'vidu') return viduVideoProfile(modelId, mode) ?? UNSUPPORTED_CLI_VIDEO
   if (specId === 'dreamina') return dreaminaVideo(modelId)
+  if (specId === 'qianwen-web') return qianwenVideo(modelId)
   if (specId === 'minimax') {
     if (model === 'minimax-h3-max') return H3_MAX
     if (model === 'minimax-h3') return H3
@@ -285,7 +320,7 @@ export function videoRatioIsDerivedByFrames(
   hasFirstOrLastFrame: boolean
 ): boolean {
   if (!hasFirstOrLastFrame) return false
-  if (specId === 'vidu' || specId === 'dreamina')
+  if (specId === 'vidu' || specId === 'dreamina' || specId === 'qianwen-web')
     return Boolean(profileFor(specId, modelId, 'first-last-frame').frameRatioDerived)
   return (
     specId === 'minimax' ||

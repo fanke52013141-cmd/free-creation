@@ -99,6 +99,7 @@ import type {
   TestProviderResult,
   DreaminaLoginMaterial,
   DreaminaLoginCheckResult,
+  QianwenSessionStatus,
   HistorySnapshotRecord,
   ImageGenerationTimingSample,
   GenerationTimingSample,
@@ -897,6 +898,14 @@ const api = {
       ipcRenderer.invoke(IPC.gateway.dreaminaLoginStart),
     dreaminaLoginCheck: (deviceCode: string): Promise<IpcEnvelope<DreaminaLoginCheckResult>> =>
       ipcRenderer.invoke(IPC.gateway.dreaminaLoginCheck, deviceCode),
+    qianwenStatus: (): Promise<IpcEnvelope<QianwenSessionStatus>> =>
+      ipcRenderer.invoke(IPC.gateway.qianwenStatus),
+    qianwenLoginOpen: (): Promise<IpcEnvelope<QianwenSessionStatus>> =>
+      ipcRenderer.invoke(IPC.gateway.qianwenLoginOpen),
+    qianwenLoginHide: (): Promise<IpcEnvelope<{ hidden: true }>> =>
+      ipcRenderer.invoke(IPC.gateway.qianwenLoginHide),
+    qianwenLogout: (): Promise<IpcEnvelope<{ loggedOut: true }>> =>
+      ipcRenderer.invoke(IPC.gateway.qianwenLogout),
     chatStart: (input: ChatStartInput): Promise<IpcEnvelope<{ taskId: string }>> =>
       ipcRenderer.invoke(IPC.gateway.chatStart, input),
     chatCancel: (taskId: string): Promise<IpcEnvelope<boolean>> =>

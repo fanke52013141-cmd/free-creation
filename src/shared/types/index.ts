@@ -2,6 +2,7 @@
 
 import type { WorkspaceProfile } from '../workspace-profile'
 import { DREAMINA_IMAGE_MODELS, DREAMINA_VIDEO_MODELS } from '../dreamina-models'
+import { QIANWEN_WEB_VIDEO_MODELS } from '../qianwen-web-models'
 import { VIDU_BASE_URL } from '../vidu-cli'
 import { VIDU_IMAGE_MODELS, VIDU_VIDEO_MODELS } from '../vidu-models'
 
@@ -321,6 +322,7 @@ export type ProviderSpecId =
   | 'toapis'
   | 'openrouter'
   | 'dreamina'
+  | 'qianwen-web'
   | 'vidu'
 
 export interface ProviderConfig {
@@ -392,6 +394,14 @@ export const PROVIDER_SPECS: ProviderSpec[] = [
     modality: 'image',
     // 预置清单直接引用白名单，避免"预置"与"能力表"两处各写一份而漂移。
     suggestions: [...DREAMINA_IMAGE_MODELS, ...DREAMINA_VIDEO_MODELS]
+  },
+  {
+    id: 'qianwen-web',
+    label: '千问创作（网页额度）',
+    desc: '千问创作网页登录态与积分额度：7 个视频模型，支持多参考（@ 图片/音频/视频）与首尾帧，不走 Base URL / API Key',
+    baseURL: '',
+    modality: 'video',
+    suggestions: [...QIANWEN_WEB_VIDEO_MODELS]
   },
   {
     id: 'vidu',

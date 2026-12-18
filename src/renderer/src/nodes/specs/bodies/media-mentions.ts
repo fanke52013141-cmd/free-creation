@@ -1,5 +1,5 @@
 export interface PromptMediaReference {
-  kind: 'image' | 'video'
+  kind: 'image' | 'video' | 'audio'
   title: string
   name?: string
   mediaPath: string
@@ -22,14 +22,19 @@ export function resolvedMentions(
   const named = names.length
     ? `|(?:${names.join('|')})(?![\\p{L}\\p{N}_]|[.-][\\p{L}\\p{N}_])`
     : ''
-  const pattern = new RegExp(`[@＠](?:(图片|图|视频)[^\\S\\r\\n]*(\\d+)(?!\\d)${named})`, 'gu')
+  const pattern = new RegExp(
+    `[@＠](?:(图片|图|视频|音频)[^\\S\\r\\n]*(\\d+)(?!\\d)${named})`,
+    'gu'
+  )
   const images = references.filter((item) => item.kind === 'image')
   const videos = references.filter((item) => item.kind === 'video')
+  const audios = references.filter((item) => item.kind === 'audio')
   const result: { index: number; text: string; reference: PromptMediaReference }[] = []
   for (const match of value.matchAll(pattern)) {
     const text = match[0]
     const indexed = match[1] !== undefined
-    const indexedReferences = match[1] === '视频' ? videos : images
+    const indexedReferences =
+      match[1] === '视频' ? videos : match[1] === '音频' ? audios : images
     const ordinal = Number(match[2])
     const reference = indexed ? indexedReferences[ordinal - 1] : aliases.get(text.slice(1))
     if (reference) result.push({ index: match.index, text, reference })

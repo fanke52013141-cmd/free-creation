@@ -16,6 +16,7 @@ import type {
 import { driverForSpec, guessModelModality } from '@shared/provider-driver'
 import { cliMediaCatalog, cliMediaEntry, cliProtocolForSpec } from '@shared/cli-media-catalog'
 import { DreaminaSessionControls } from './DreaminaSessionControls'
+import { QianwenSessionControls } from './QianwenSessionControls'
 import { useGatewayStore } from '../stores/gateway'
 import { useConfirmStore } from '../stores/confirm'
 import { toast } from '../stores/toast'
@@ -64,6 +65,8 @@ const modalitiesForSpec = (specId: ProviderSpecId): GatewayModelInfo['modality']
   // 限制为图片，导致用户已添加的文本模型被改类，聊天和 AI 处理节点始终提示未配置。
   if (specId === 'openrouter') return ['text', 'image']
   if (specId === 'seedance') return ['video']
+  // 千问创作网页额度当前只接入了视频模型目录。
+  if (specId === 'qianwen-web') return ['video']
   if (specId === 'minimax') return ['video', 'audio']
   // 即梦一个实例同时提供图片模型（5.0 / 5.0Pro / 4.x）与视频模型（seedance*）。
   if (cliProtocolForSpec(specId)) return ['image', 'video']
@@ -781,8 +784,10 @@ export function ProviderSettingsPanel(): React.JSX.Element | null {
                       ))}
                     </AppSelect>
                   </label>
-                  {driverForSpec(draft.specId) === 'local-cli' ? (
+                  {draft.specId === 'dreamina' ? (
                     <DreaminaSessionControls onSessionChange={() => setTestMsg('')} />
+                  ) : draft.specId === 'qianwen-web' ? (
+                    <QianwenSessionControls onSessionChange={() => setTestMsg('')} />
                   ) : (
                     <>
                       <label className="gw-row">

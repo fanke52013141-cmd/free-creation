@@ -8533,6 +8533,22 @@ select:focus-visible {
   color: #93c5fd;
 }
 
+/* 音频卡：橙色徽标 + 居中音频图标（没有画面可作缩略图）。 */
+.ref-card.is-audio .ref-card-kind {
+  border-color: rgba(251, 146, 60, 0.4);
+  background: rgba(251, 146, 60, 0.2);
+  color: #fdba74;
+}
+
+.ref-card-audio {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  color: rgba(253, 186, 116, 0.85);
+  background: linear-gradient(135deg, rgba(251, 146, 60, 0.12), rgba(13, 17, 24, 0.2));
+}
+
 /* 视频卡：居中暗淡播放键。 */
 .ref-card-play {
   position: absolute;

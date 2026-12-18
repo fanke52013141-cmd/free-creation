@@ -24,6 +24,7 @@ import { recoverProjectDeletions } from './store/project-deletion'
 import { ProjectFileWatcher } from './ipc/project-watcher'
 import { registerMediaIpc } from './ipc/media.ipc'
 import { registerGatewayIpc } from './ipc/gateway.ipc'
+import { closeQianwenBridge } from './gateway/qianwen-web-bridge'
 import { registerWorkspaceStateIpc } from './ipc/workspace-state.ipc'
 import { registerCompositeIpc } from './ipc/composite.ipc'
 import { registerWindowChromeIpc, forwardWindowFullscreenState } from './ipc/window-chrome.ipc'
@@ -62,6 +63,7 @@ import {
   LICENSE_GATE_DISABLED,
   OWNER_EDITION
 } from '../shared/edition'
+import { QIANWEN_WEB_VIDEO_PROFILES } from '../shared/qianwen-web-models'
 import { SecretVault, setActiveVault } from './security/keystore/vault'
 import { migrateSecretsToVault } from './security/keystore/migrate'
 import type { DeviceKeyAdapter } from './security/license/device/adapter'
@@ -773,6 +775,26 @@ async function onDesktopReady(): Promise<void> {
         log.warn(`distribution: 即梦供应商预置失败：${String((error as Error).message).slice(0, 120)}`)
       }
     }
+    // 千问创作网页额度通道：预置供应商与 7 个视频模型，打开设置扫码登录即可在视频节点里选用。
+    const qianwenRow = database.prepare('SELECT id FROM providers WHERE id = ?').get('qianwen-web')
+    if (!qianwenRow) {
+      try {
+        await saveProvider({
+          id: 'qianwen-web',
+          name: '千问创作（网页额度）',
+          specId: 'qianwen-web',
+          baseURL: '',
+          models: QIANWEN_WEB_VIDEO_PROFILES.map((profile) => ({
+            id: profile.id,
+            name: profile.name,
+            modality: 'video' as const
+          }))
+        })
+        log.info('distribution: 已预置千问创作网页额度供应商（扫码登录后即可使用）')
+      } catch (error) {
+        log.warn(`distribution: 千问创作供应商预置失败：${String((error as Error).message).slice(0, 120)}`)
+      }
+    }
   }
   // P2 设备绑定密钥库：迁移在激活后的启动事务中执行（方案 §4.3）；
   // 失败的行保留原值并计入 pending，下次启动重试。plain:/裸值曾在磁盘上
@@ -1014,6 +1036,8 @@ app.on('window-all-closed', () => {
 app.on('before-quit', (event) => {
   if (quitting) return
   quitting = true
+  // 先锁掉千问会话桥的隐藏窗口，别让它参与退出诊断的窗口枚举。
+  closeQianwenBridge()
   cancelWorkspaceMaintenance?.()
   cancelWorkspaceMaintenance = undefined
   localAccess?.disable()

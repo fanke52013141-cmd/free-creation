@@ -566,6 +566,9 @@ export const DIAGNOSTICS_EVENTS: Record<string, DiagnosticsEventDefinition> = Ob
     def('task.resume_blocked', 'warn', 'main/gateway/video.ts', { reason: 'short' }),
     def('task.completed', 'info', 'main/gateway/video.ts', { state: 'short' }),
     def('task.failed', 'error', 'main/gateway/video.ts', { state: 'short' }),
+    // qianwen.*：千问创作网页额度通道（隐藏窗口会话桥与 OSS 素材上传）
+    def('qianwen.page_load_failed', 'warn', 'main/gateway/qianwen-web-bridge.ts', {}),
+    def('qianwen.material_upload_failed', 'warn', 'main/gateway/qianwen-web-video.ts', {}),
     // media.*：媒体下载/落盘
     def('media.download_started', 'info', 'main/gateway/*', { mediaId: 'id', byteSize: 'int' }),
     def('media.download_completed', 'info', 'main/gateway/*', { mediaId: 'id', byteSize: 'int' }),

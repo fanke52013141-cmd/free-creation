@@ -19,6 +19,12 @@ import { startChat, cancelChat } from '../gateway/chat'
 import { GatewayError, testProvider } from '../gateway/factory'
 import { draftToConfig, freeConnectionMessage, probeProvider } from '../gateway/provider-check'
 import { checkDreaminaLogin, logoutDreamina, startDreaminaLogin } from '../gateway/dreamina-cli'
+import {
+  hideQianwenLoginWindow,
+  logoutQianwen,
+  openQianwenLoginWindow,
+  qianwenSessionStatus
+} from '../gateway/qianwen-web-bridge'
 import { generateImageToAsset } from '../gateway/image'
 import { transformImageEdit } from '../media/image-edit'
 import {
@@ -411,6 +417,23 @@ export function registerGatewayIpc(
 
   ipcMain.handle(IPC.gateway.dreaminaLoginCheck, (_e, deviceCode: string) =>
     wrapAsync<DreaminaLoginCheckResult>(() => checkDreaminaLogin(deviceCode ?? ''))
+  )
+
+  // 千问创作网页会话桥：登录窗由用户本人扫码，主进程只负责打开/隐藏/查询会话与积分。
+  ipcMain.handle(IPC.gateway.qianwenStatus, () =>
+    wrapAsync(async () => qianwenSessionStatus())
+  )
+  ipcMain.handle(IPC.gateway.qianwenLoginOpen, () =>
+    wrapAsync(async () => openQianwenLoginWindow())
+  )
+  ipcMain.handle(IPC.gateway.qianwenLoginHide, () =>
+    wrapAsync(async () => {
+      hideQianwenLoginWindow()
+      return { hidden: true }
+    })
+  )
+  ipcMain.handle(IPC.gateway.qianwenLogout, () =>
+    wrapAsync(async () => logoutQianwen())
   )
 
   ipcMain.handle(IPC.gateway.chatStart, (event, input: Parameters<typeof startChat>[1]) =>

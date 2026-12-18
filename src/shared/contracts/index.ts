@@ -267,6 +267,10 @@ export const IPC = {
     dreaminaLogout: 'gateway:dreamina:logout',
     dreaminaLoginStart: 'gateway:dreamina:login:start',
     dreaminaLoginCheck: 'gateway:dreamina:login:check',
+    qianwenStatus: 'gateway:qianwen:status',
+    qianwenLoginOpen: 'gateway:qianwen:login:open',
+    qianwenLoginHide: 'gateway:qianwen:login:hide',
+    qianwenLogout: 'gateway:qianwen:logout',
     chatStart: 'gateway:chat:start',
     chatCancel: 'gateway:chat:cancel',
     imageGenerate: 'gateway:image:generate',
@@ -1078,6 +1082,13 @@ export interface DreaminaLoginMaterial {
 export interface DreaminaLoginCheckResult {
   status: 'pending' | 'success' | 'expired' | 'failed'
   message: string
+}
+
+/** 千问创作网页会话状态：登录态来自内嵌浏览器窗口的持久 Cookie，积分走网页额度。 */
+export interface QianwenSessionStatus {
+  loggedIn: boolean
+  totalCredit?: number
+  windowOpen?: boolean
 }
 
 export interface ChatStartInput {

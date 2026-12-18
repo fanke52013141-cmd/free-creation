@@ -71,10 +71,15 @@ export const videoExecutor = async (ctx: NodeExecutionContext): Promise<NodeExec
   const images = inputMedia(ctx.inputs, 'in-images', 'image')
   // 提交前解析编号，图片和视频仍按各自的连接顺序上传。
   const motionReferences = inputMedia(ctx.inputs, 'in-reference-video', 'video')
-  const prompt = resolveVideoPromptReferences(merged, images.length, motionReferences.length)
   const audioReferences = inputMedia(ctx.inputs, 'in-reference-audio', 'audio')
   const { specId, baseURL } = option.provider
-  const cli = specId === 'vidu' || specId === 'dreamina'
+  // 千问创作网页用 {image|audio|video:<materialId>} 占位符引用素材，@ 编号由主进程适配器按
+  // 上传后的素材标识改写；其余模型在这里把编号换成可读描述。
+  const qianwenWeb = specId === 'qianwen-web'
+  const prompt = qianwenWeb
+    ? merged.trim()
+    : resolveVideoPromptReferences(merged, images.length, motionReferences.length)
+  const cli = specId === 'vidu' || specId === 'dreamina' || qianwenWeb
   const gatewayProxy = isSeedanceGatewayProxy(specId, baseURL)
   const base = videoCapabilitiesFor(specId, option.model.id, { gatewayProxy })
   const state = {

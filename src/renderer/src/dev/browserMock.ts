@@ -1030,6 +1030,15 @@ export function installBrowserMock(): void {
             message: '浏览器演示不提供即梦本机登录，请在桌面端打开设置面板'
           }
         }),
+      // 千问创作网页会话桥需要桌面端的隐藏浏览器窗口，浏览器演示里不可用。
+      qianwenStatus: () => Promise.resolve({ ok: true, data: { loggedIn: false } }),
+      qianwenLoginOpen: () =>
+        Promise.resolve({
+          ok: false,
+          error: { code: 'MOCK', message: '浏览器演示不提供千问网页登录，请在桌面端打开设置面板' }
+        }),
+      qianwenLoginHide: () => Promise.resolve({ ok: true, data: { hidden: true } }),
+      qianwenLogout: () => Promise.resolve({ ok: true, data: { loggedOut: true } }),
       chatStart: () => Promise.resolve({ ok: true, data: { taskId: 'mock-task' } }),
       chatCancel: () => Promise.resolve({ ok: true, data: true }),
       audioGenerate: () =>

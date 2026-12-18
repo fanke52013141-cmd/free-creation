@@ -27,7 +27,6 @@ import { toast } from '../../../stores/toast'
 import { markUndoPoint } from '../../../canvas/history'
 import {
   countIncomingConnections,
-  gatherUpstreamMediaList,
   gatherUpstreamMediaSources
 } from '../../../canvas/graph'
 import { readNodeConfig } from '../../../canvas/node-persistence'
@@ -186,14 +185,10 @@ export function VideoBody({ shape, openPreview }: NodeBodyProps): React.JSX.Elem
     sameMediaSources,
     [editor, shape.id]
   )
-  const audioReferences = useComputedValue(
+  const audioSources = useComputedValue(
     'video prompt audio references',
-    () => gatherUpstreamMediaList(editor, shape.id, 'in-reference-audio', 'audio'),
-    (prev, next) =>
-      prev.length === next.length &&
-      prev.every(
-        (item, i) => item.mediaId === next[i].mediaId && item.mediaPath === next[i].mediaPath
-      ),
+    () => gatherUpstreamMediaSources(editor, shape.id, 'in-reference-audio', 'audio'),
+    sameMediaSources,
     [editor, shape.id]
   )
   const edges = useComputedValue(
@@ -209,11 +204,11 @@ export function VideoBody({ shape, openPreview }: NodeBodyProps): React.JSX.Elem
   const waitingForMedia =
     edges.image > images.length ||
     edges.video > motionReferences.length ||
-    edges.audio > audioReferences.length
+    edges.audio > audioSources.length
   const counts = {
     imageCount: images.length,
     referenceVideoCount: motionReferences.length,
-    referenceAudioCount: audioReferences.length
+    referenceAudioCount: audioSources.length
   }
   const current = choices.find(({ option }) => matchesModelKey(option, data.modelKey))
   const resolution = current
@@ -261,6 +256,12 @@ export function VideoBody({ shape, openPreview }: NodeBodyProps): React.JSX.Elem
       ...value,
       title: source.props.title,
       token: `@视频${index + 1}`
+    })),
+    // 音频参考也支持 @ 引用（千问创作网页等接受 @音频N 的模型会把它转成对应素材占位符）。
+    ...audioSources.map(({ source, value }, index) => ({
+      ...value,
+      title: source.props.title,
+      token: `@音频${index + 1}`
     }))
   ]
   const text = canonicalizeMediaMentions(draft, references)
@@ -269,7 +270,10 @@ export function VideoBody({ shape, openPreview }: NodeBodyProps): React.JSX.Elem
     images.length,
     motionReferences.length
   )
-  const cli = opt?.provider.specId === 'vidu' || opt?.provider.specId === 'dreamina'
+  const cli =
+    opt?.provider.specId === 'vidu' ||
+    opt?.provider.specId === 'dreamina' ||
+    opt?.provider.specId === 'qianwen-web'
   const configIssue =
     data.params.duration === -1 && capabilities && !capabilities.durations.includes(-1)
       ? '当前模型不支持自动时长'
@@ -550,7 +554,7 @@ export function VideoBody({ shape, openPreview }: NodeBodyProps): React.JSX.Elem
           capabilities,
           images.length,
           motionReferences.length,
-          audioReferences.length
+          audioSources.length
         )
       : undefined
   const timingHint =
@@ -576,7 +580,7 @@ export function VideoBody({ shape, openPreview }: NodeBodyProps): React.JSX.Elem
         .filter(Boolean)
         .join('；')
     : undefined
-  const noReferences = images.length + motionReferences.length + audioReferences.length === 0
+  const noReferences = images.length + motionReferences.length + audioSources.length === 0
 
   return (
     <div className="gen-panel video-gen-panel">
@@ -660,7 +664,7 @@ export function VideoBody({ shape, openPreview }: NodeBodyProps): React.JSX.Elem
             )}
             {data.mode === 'text' &&
               capabilities?.modes.includes('reference') &&
-              images.length + motionReferences.length + audioReferences.length > 0 && (
+              images.length + motionReferences.length + audioSources.length > 0 && (
                 <button
                   type="button"
                   className="btn-ghost small"
