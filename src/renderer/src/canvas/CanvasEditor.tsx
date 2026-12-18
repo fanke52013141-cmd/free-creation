@@ -730,6 +730,7 @@ export function CanvasEditor({
       if (!editor) return
       void runWorkflow(editor, project.id, providers, {
         requestInput: requestWorkflowInput,
+        offerCompositeOverrides: true,
         requestInputs: requestWorkflowInputs
       })
     }
@@ -3810,6 +3811,7 @@ export function CanvasEditor({
           onRunFlow={(ids) =>
             void runWorkflowForNodes(editorInstance, project.id, providers, ids, {
               requestInput: requestWorkflowInput,
+              offerCompositeOverrides: true,
               requestInputs: requestWorkflowInputs
             })
           }
@@ -4040,6 +4042,7 @@ export function CanvasEditor({
           onRunFlow={(ids) =>
             void runWorkflowForNodes(editorInstance, project.id, providers, ids, {
               requestInput: requestWorkflowInput,
+              offerCompositeOverrides: true,
               requestInputs: requestWorkflowInputs
             })
           }

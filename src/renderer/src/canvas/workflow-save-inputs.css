@@ -115,3 +115,11 @@
 .wf-save-feedback p {
   margin: 0;
 }
+
+.wf-save-summary-list li > span,
+.wf-save-summary-list li > small,
+.wf-save-fields label {
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.wf-save-section .modal-error { color: var(--danger, #f87171); }

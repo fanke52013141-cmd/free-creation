@@ -1,20 +1,21 @@
 import { create } from 'zustand'
-import type { WorkflowInput } from '@shared/agent-access/run-ops'
 import type {
+  FormInput,
+  FormInputValue,
   RequestWorkflowInput,
   RequestWorkflowInputs,
   WorkflowInputOptions
 } from '../engine/workflow-inputs'
 
 type InputRequest = Parameters<RequestWorkflowInput>[0]
-type InputValue = WorkflowInput['value']
+type InputValue = FormInputValue
 export type Pending = InputRequest & { id: string; finish: (value: InputValue | null) => void }
 export const usePendingInput = create<{ request: Pending | null }>(() => ({ request: null }))
 
 type InputsRequest = Parameters<RequestWorkflowInputs>[0]
 export type PendingInputs = InputsRequest & {
   id: string
-  finish: (values: readonly WorkflowInput[] | null) => void
+  finish: (values: readonly FormInput[] | null) => void
 }
 export const usePendingInputs = create<{ request: PendingInputs | null }>(() => ({ request: null }))
 
@@ -56,7 +57,7 @@ export const requestWorkflowInput: RequestWorkflowInput = (request) =>
 
 export const requestWorkflowInputs: RequestWorkflowInputs = (request) =>
   new Promise((resolve) => {
-    enqueue<readonly WorkflowInput[]>(
+    enqueue<readonly FormInput[]>(
       { ...request, id: crypto.randomUUID(), finish: () => {} },
       resolve
     )
@@ -64,6 +65,7 @@ export const requestWorkflowInputs: RequestWorkflowInputs = (request) =>
 
 /** GUI 运行统一补输入选项：汇总表单优先，单端口兜底。Agent/CLI/组合内部路径不使用。 */
 export const guiWorkflowInputOptions: WorkflowInputOptions = {
+  offerCompositeOverrides: true,
   requestInput: requestWorkflowInput,
   requestInputs: requestWorkflowInputs
 }
