@@ -21,7 +21,7 @@ const { qaOutputPath } = require('./qa-output.cjs')
     maxTokens:1024, retry:{maxRetries:2,backoffMs:1000} }
   const panel = page.locator('.ai-process-settings')
   const card = page.locator('[data-node-id="shape:pi-processor"]')
-  const task = panel.getByRole('textbox', { name:'任务说明' })
+  const task = panel.getByRole('textbox', { name:'系统提示词' })
   const model = panel.locator('[id^="ai-process-model-"]')
   const mode = panel.locator('[id^="ai-process-output-"]')
   const schema = panel.locator('[id^="ai-process-schema-"]')

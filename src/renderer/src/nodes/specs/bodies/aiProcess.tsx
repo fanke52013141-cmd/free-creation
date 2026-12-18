@@ -114,7 +114,7 @@ export function AiProcessBody({ shape, blockedInput }: NodeBodyProps): React.JSX
         {task || previous || failure || showInputNotice || config.mode !== 'text' ? (
           <section className="process-task-preview">
             <div className="process-output-line">
-              <span>{task ? '任务说明' : '输出类型'}</span>
+              <span>{task ? '系统提示词' : '输出类型'}</span>
               <span>{formatName(config)}</span>
             </div>
             {task && <p title={task}>{task}</p>}
@@ -261,7 +261,7 @@ export function AiProcessSettings({ shape, editor }: NodeSettingsProps): React.J
         </p>
       )}
       <label className="settings-field" htmlFor={'ai-process-system-' + shape.id}>
-        <span className="opt-label">任务说明</span>
+        <span className="opt-label">系统提示词</span>
         <textarea
           id={'ai-process-system-' + shape.id}
           className="node-textarea"

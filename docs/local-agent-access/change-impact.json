@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "reason": "供应商设置首次打开前预读脱敏列表，合并并发的本地列表读取；更新后仍重新读取。目录契约、密钥解密与业务操作不变。",
+  "reason": "AI 处理恢复系统提示词文案，Pi 共用模型适配器保留 HTTP 失败分类和状态，GUI CLI MCP 执行及 Schema 不变；回环验证失败不重放且诊断脱敏。",
   "declaration": "Registry, transport, persistence, logging and compatibility impact reviewed. See delivery ledger for evidence.",
   "sourceHashes": {
     "scripts/check-agent-access.cjs": "1694f0f51a4b180b3df0b1acdfa1d7436a5b67977f5f4e984251d98b00fedd25",
@@ -146,7 +146,7 @@
     "src/main/gateway/image.ts": "d15faaed064efa01311bf5255e20f2dd8f148e7cdd4c1d7a5422b55b4ff497e7",
     "src/main/gateway/keycrypto.ts": "cdbdd2d9ee95f826a969e381a9ef02c5abc3e4db69db39c00bdc50b2068fe972",
     "src/main/gateway/pi-agent.ts": "4aebf27b6ea7452d51f13a341467044abbae7d8cf0d9a6a8ccbcafbd8038773f",
-    "src/main/gateway/pi-model-adapter.ts": "8dd0424146409dc467fad26ccf300b62ab968fa3be7dae99ce04552a02e0c5ad",
+    "src/main/gateway/pi-model-adapter.ts": "97d64e66f02ca80e6880c10c85f789632bce9bc5ac8e8403a5d62521aeb2a264",
     "src/main/gateway/protocol-ids.ts": "d707d5d5c9494b9785bbfe52e63739ea785a07db2231a9d6cc5728c10de11273",
     "src/main/gateway/provider-check.ts": "c5f05d5b9baa75e19e4aa2490d2571f4f940cf8230a32b7c3a81636cd65d5714",
     "src/main/gateway/provider-transfer.ts": "a1ef1ace1e1117b38550f940275453e6bf7b2b6601fa989f28303d906d3105d8",
@@ -303,7 +303,7 @@
     "src/renderer/src/nodes/specs/bodies/ImageMentionPrompt.tsx": "530342d42c94f9e43923700fdd9b5f55c3cff5145e4b2751dfe355d2b2cc6e84",
     "src/renderer/src/nodes/specs/bodies/SkillAgentSettings.tsx": "53b06c105c1535b57d55060a01266881e1b72cada63a8a64cb1c86d9db84b063",
     "src/renderer/src/nodes/specs/bodies/TextModelSelect.tsx": "b290a2d13387125dfa425453ecf1a4981e391b4e2f3b2b2c939ee22c59b70270",
-    "src/renderer/src/nodes/specs/bodies/aiProcess.tsx": "c6ca859dec8c8bd857cc07a4d15ae634f3604612fbaf95f694d15368919a232b",
+    "src/renderer/src/nodes/specs/bodies/aiProcess.tsx": "b426b5926b37574f2ccb18a3b2921c08ce3de78ad39bed4f345044df63b0d08e",
     "src/renderer/src/nodes/specs/bodies/asr-subtitle.tsx": "df5ae8b4489eb035e93d63d5b09baa6a5cefaba684e3a851208dd21b5cb342b0",
     "src/renderer/src/nodes/specs/bodies/audio.tsx": "cb2116d868427156fcbd997514af3b276a1dae49af374da945a4a1ba52e232fd",
     "src/renderer/src/nodes/specs/bodies/chat.tsx": "6020c30df52512340ee817b6ec72de4b14cbebc714b61c4752fb856c5087477d",

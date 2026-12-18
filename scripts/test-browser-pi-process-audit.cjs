@@ -126,7 +126,7 @@ async function audit(browser, width, height) {
     await card.getByRole('button', { name: '配置处理设置' }).click()
     await settings.waitFor()
     await park(true)
-    const taskInput = settings.getByRole('textbox', { name: '任务说明' })
+    const taskInput = settings.getByRole('textbox', { name: '系统提示词' })
     const model = settings.locator('[id^="ai-process-model-"]')
     const mode = settings.locator('[id^="ai-process-output-"]')
     const schema = settings.locator('[id^="ai-process-schema-"]')

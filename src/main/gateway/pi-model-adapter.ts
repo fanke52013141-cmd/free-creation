@@ -5,22 +5,47 @@ import type { ChatStartInput } from '../../shared/contracts'
 import { createChatModel } from './factory'
 import { providerNetworkFetch } from './glm-request'
 
-export class PiNodeError extends Error {}
-
-function safeTransportFailure(error: unknown): PiNodeError {
-  if (error && typeof error === 'object') {
-    if (
-      'statusCode' in error &&
-      typeof error.statusCode === 'number' &&
-      [429, 500, 502, 503, 504].includes(error.statusCode)
-    )
-      return new PiNodeError('模型服务暂不可用（' + error.statusCode + '）')
-    if ('isRetryable' in error && error.isRetryable === true)
-      return new PiNodeError('模型服务暂不可用（network error）')
+export class PiNodeError extends Error {
+  constructor(
+    message: string,
+    readonly code?: string,
+    readonly statusCode?: number
+  ) {
+    super(message)
   }
-  return new PiNodeError('模型请求失败，请检查模型连接及工具调用能力')
 }
 
+function safeTransportFailure(error: unknown, responseStatus?: number): PiNodeError {
+  const value = error as { statusCode?: unknown; isRetryable?: unknown } | undefined
+  const status = responseStatus && responseStatus >= 300 ? responseStatus : value?.statusCode
+  if (typeof status === 'number' && Number.isInteger(status) && status >= 300 && status < 600) {
+    let message = '供应商拒绝模型请求'
+    let code = 'UPSTREAM_FAILED'
+    if (status === 401 || status === 403) {
+      message = '模型鉴权失败，请检查供应商密钥及模型访问权限'
+      code = 'AUTH_FAILED'
+    } else if (status === 400 || status === 422) {
+      message = '供应商拒绝请求参数，请检查模型及流式、工具调用兼容性'
+      code = 'INVALID_INPUT'
+    } else if (status === 404) {
+      message = '供应商找不到模型或接口，请检查模型 ID 与 API 地址'
+    } else if (status === 402) {
+      message = '供应商余额或额度不足，请检查账户'
+    } else if (status === 429) {
+      message = '模型请求受到限流，请检查供应商额度后重试'
+      code = 'RATE_LIMITED'
+    } else if (status >= 500) {
+      message = '模型服务暂不可用'
+    }
+    return new PiNodeError(message + '（HTTP ' + status + '）', code, status)
+  }
+  if (value?.isRetryable === true)
+    return new PiNodeError('模型网络连接失败，请检查供应商连接', 'NETWORK')
+  return new PiNodeError(
+    '模型请求失败，供应商未返回可识别的错误状态，请检查连接及模型兼容性',
+    'RESPONSE_INVALID'
+  )
+}
 /** Includes the SDK envelope, after GLM rewriting. Validated binary attachments
  * have their own count/size limits in chatMessages; do not memoize or re-read them. */
 const MAX_TEXT_BYTES = 2 * 1024 * 1024
@@ -100,6 +125,7 @@ export async function createPiModelStream(
     await import('@earendil-works/pi-ai')
   const maxBytes = requestBudget(initial)
   let dispatched = false
+  let responseStatus: number | undefined
   let blocked: PiNodeError | undefined
   const model = await createChatModel(input.providerId, input.modelId, async (url, init) => {
     signal.throwIfAborted()
@@ -113,7 +139,9 @@ export async function createPiModelStream(
     }
     dispatched = true
     hooks.dispatch(bytes, maxBytes)
-    return providerNetworkFetch(url, init)
+    const response = await providerNetworkFetch(url, init)
+    responseStatus = response.status
+    return response
   })
   const declarations = Object.fromEntries(
     tools.map((tool) => [
@@ -127,6 +155,8 @@ export async function createPiModelStream(
   return async (identity, transcript) => {
     signal.throwIfAborted()
     dispatched = false
+    responseStatus = undefined
+    blocked = undefined
     const result = streamText({
       model,
       system: system || undefined,
@@ -172,7 +202,9 @@ export async function createPiModelStream(
           arguments: part.input as JsonObject
         })
       } else if (part.type === 'error' || part.type === 'abort' || part.type === 'tool-error') {
-        throw blocked ?? safeTransportFailure('error' in part ? part.error : undefined)
+        throw (
+          blocked ?? safeTransportFailure('error' in part ? part.error : undefined, responseStatus)
+        )
       } else if (part.type === 'finish') {
         if (part.finishReason === 'length')
           throw new PiNodeError('模型输出被截断，请提高输出上限；未执行截断的工具调用')

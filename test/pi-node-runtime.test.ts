@@ -241,6 +241,22 @@ describe('Pi 1.10 + application gateway + loopback OpenAI-compatible transport',
     expect(requests).toHaveLength(1)
     expect(JSON.stringify([events, diagnostics])).not.toContain('PRIVATE-ERROR')
   })
+  it.each([
+    [400, '请求参数', 'INVALID_INPUT'],
+    [401, '鉴权失败', 'AUTH_FAILED'],
+    [404, '找不到模型', 'UPSTREAM_FAILED'],
+    [429, '限流', 'RATE_LIMITED'],
+    [503, '服务暂不可用', 'UPSTREAM_FAILED']
+  ] as const)(
+    'reports HTTP %i safely without a repeated request',
+    async (status, message, code) => {
+      queue.push({ body: 'PRIVATE-ERROR', status })
+      await expect(run(request(processing))).rejects.toThrow(message)
+      expect(requests).toHaveLength(1)
+      expect(JSON.stringify(diagnostics)).toContain(code)
+      expect(JSON.stringify([events, diagnostics])).not.toContain('PRIVATE-ERROR')
+    }
+  )
   it('measures the UTF-8 final envelope before network dispatch', async () => {
     const input = request()
     input.system = '汉'.repeat(700000)

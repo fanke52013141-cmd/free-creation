@@ -161,7 +161,7 @@ export function deriveNodeReadiness(input: {
       detail: '在模型设置中选择支持此功能的模型或配置功能绑定。'
     }
 
-  // 任务说明是系统指令，不是执行器的用户消息。只有正向文本或 JSON 输入可满足处理条件。
+  // 系统提示词是系统指令，不是执行器的用户消息。只有正向文本或 JSON 输入可满足处理条件。
   if (input.nodeType === 'ai-process') {
     const ports = ['in-text', 'in-json']
     const connected = ports.some((port) => input.incomingCounts.get(port))
@@ -178,7 +178,7 @@ export function deriveNodeReadiness(input: {
             kind: 'blocked',
             reason: 'not-connected',
             label: '待补充：文本或 JSON 输入',
-            detail: '连接文本或 JSON 输入，或在运行时临时提供。任务说明不代替输入。'
+            detail: '连接文本或 JSON 输入，或在运行时临时提供。系统提示词不代替输入。'
           }
     }
   }
