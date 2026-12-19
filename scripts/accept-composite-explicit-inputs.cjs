@@ -91,6 +91,32 @@ const buildManifestUrl = fsModuleUrl('src/renderer/src/composite/build-manifest.
       await page.click('[data-testid="wf-kind-composite"]')
     }
 
+    // 同类型输出必须能对应回实际节点，元数据校验不得抹掉图预览。
+    await setupCanvas()
+    await page.evaluate(async () => {
+      const { useEditorStore } = await import('/src/stores/editor.ts')
+      useEditorStore.getState().editor.setSelectedShapes(['shape:acc-person', 'shape:acc-style'])
+    })
+    await openSaveDialog()
+    const summary = page.getByRole('region', { name: '输出', exact: true })
+    await summary.getByText('人物 · 图片', { exact: true }).waitFor()
+    await summary.getByText('风格 · 图片', { exact: true }).waitFor()
+    const idField = page.getByPlaceholder('character-design')
+    await idField.fill('非法 ID')
+    assert.equal(await idField.getAttribute('aria-invalid'), 'true')
+    assert.equal(await summary.getByRole('listitem').count(), 2)
+    assert.equal(await page.getByTestId('wf-save-direct').isDisabled(), true)
+    assert.equal(await page.getByText('还没有可交付的结果', { exact: false }).count(), 0)
+    await page.screenshot({ path: path.join(outDir, 'A1-output-names-invalid-id.png') })
+    await page.keyboard.press('Escape')
+    const exitConfirm = page.getByRole('dialog', { name: '退出节点流保存？', exact: true })
+    await exitConfirm.getByRole('button', { name: '继续编辑', exact: true }).click()
+    assert.equal(await idField.inputValue(), '非法 ID')
+    await idField.fill('')
+    await page.getByRole('dialog', { name: '保存节点', exact: true }).getByRole('button', { name: '取消', exact: true }).click()
+    await page.getByRole('dialog', { name: '保存节点', exact: true }).waitFor({ state: 'hidden' })
+    // 取消不打开节点库；仅成功保存的回调会打开侧栏。
+
     await setupCanvas()
     await openSaveDialog()
     await page.waitForSelector('[data-testid="composite-save-inputs"]')
@@ -114,11 +140,31 @@ const buildManifestUrl = fsModuleUrl('src/renderer/src/composite/build-manifest.
         return Promise.resolve({ ok: true, data: { ok: false, issues: [{ code: 'TEST_INVALID', message: '测试校验未通过' }] } })
       }
     })
-    await page.getByRole('button', { name: '保存节点流', exact: true }).click()
+    await page.getByRole('button', { name: '保存并加入节点库', exact: true }).click()
     await page.getByRole('alert').getByText('测试校验未通过').waitFor()
     assert.deepEqual(await page.evaluate(() => [window.__acc.draft.length, window.__acc.publish.length]), [0, 0])
     assert.equal(await page.locator('input[placeholder="例如：角色设定到分镜"]').inputValue(), '验收组合')
-    await page.getByRole('button', { name: '保存节点流', exact: true }).click()
+    await page.evaluate(() => {
+      const validate = window.api.composite.validate.bind(window.api.composite)
+      window.api.composite.validate = async (input) => {
+        window.api.composite.validate = validate
+        await new Promise((resolve) => { window.__acc.finishValidation = resolve })
+        return validate(input)
+      }
+    })
+    await page.getByTestId('wf-save-direct').click()
+    await page.waitForFunction(() => typeof window.__acc.finishValidation === 'function')
+    const locked = page.getByRole('dialog', { name: '保存节点', exact: true })
+    for (const field of [locked.getByPlaceholder('例如：角色设定到分镜'), locked.getByPlaceholder('character-design'), locked.getByPlaceholder('1.0'),
+      locked.getByRole('button', { name: '关闭' }), locked.getByRole('button', { name: '取消' }), locked.getByTestId('wf-save-direct')])
+      assert.equal(await field.isDisabled(), true, `应锁定：${field}`)
+    // Chrome 以 fieldset.disabled 继承禁用；Playwright 对 fieldset 元素本身不实现 isDisabled。
+    assert.equal(await locked.locator('fieldset').evaluate((fieldset) => fieldset.disabled), true, 'fieldset.disabled')
+    assert.equal(await locked.getByRole('combobox').first().isDisabled(), true, '内部控件必须继承禁用')
+    await page.keyboard.press('Escape')
+    assert.equal(await locked.isVisible(), true)
+    await page.screenshot({ path: path.join(outDir, 'A2-locked-submit.png') })
+    await page.evaluate(() => window.__acc.finishValidation())
     await page.waitForFunction(() => window.__acc.publish.length === 1)
     const published = await page.evaluate(() => {
       const m = window.__acc.publish[0]
@@ -241,7 +287,8 @@ const buildManifestUrl = fsModuleUrl('src/renderer/src/composite/build-manifest.
     assert.equal(draft.inputs[0].label, '参考图改名')
     assert.equal(draft.inputs[0].type, 'image')
     assert.equal(draft.inputs[0].required, true)
-    assert.deepEqual(draft.inputs[0].targets, [{ nodeId: 'n3', portId: 'in-images' }])
+    // 人物在内部固定风格图之前连入。公开输入须插回第 0 个内部值之前，不能丢顺序。
+    assert.deepEqual(draft.inputs[0].targets, [{ nodeId: 'n3', portId: 'in-images', afterInternal: 0 }])
     assert.equal(draft.inputs[1].type, 'json')
     assert.deepEqual(draft.inputs[1].targets, [{ nodeId: 'n3', portId: 'in-prompt' }])
     assert.equal(draft.inputs[2].type, 'text')

@@ -722,7 +722,7 @@ export function NodeContractPanel({
     const preview = valuePreview(value)
     if (preview) outputPreviews.set(portId, preview)
   }
-  const run = async (kind: 'node' | 'subgraph'): Promise<void> => {
+  const run = async (kind: 'node' | 'subgraph', promptOptionalOnly = false): Promise<void> => {
     const blocked = graphControlledPiRunNotice(editor, shape.id, shape.props.nodeType)
     if (blocked) {
       toast(blocked)
@@ -746,7 +746,7 @@ export function NodeContractPanel({
           undefined,
           undefined,
           undefined,
-          guiWorkflowInputOptions
+          promptOptionalOnly ? { ...guiWorkflowInputOptions, promptOptionalOnly: true } : guiWorkflowInputOptions
         )
       else await runWorkflowToNode(editor, projectId, providers, shape.id, guiWorkflowInputOptions)
     } finally {
@@ -1024,6 +1024,10 @@ export function NodeContractPanel({
                   >
                     {runningAction === 'subgraph' ? '运行中…' : '运行至此节点'}
                   </button>
+                  {shape.props.nodeType === 'composite' && ports.in.some(port=>!links?.incoming.get(port.id)?.length) && (
+                    <button type="button" disabled={runningAction !== null || processingElsewhere || Boolean(controlledPiRunNotice)}
+                      onClick={() => void run('node', true)}>配置本次输入并运行</button>
+                  )}
                 </div>
                 <div className="contract-diagnostic-export">
                   <button disabled={!runRecord} onClick={() => void exportDiagnostics()}>

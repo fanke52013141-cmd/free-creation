@@ -6,18 +6,39 @@ import { portCompatible } from '../nodes/registry'
 import { portsOf } from './contracts'
 import { readCompositeInstanceManifest } from '@shared/composite/outputs'
 
+// Renderer-only draft transport. Persisted manifests, public CLI/MCP schemas and
+// host receipts keep their existing representation: one ordered packet per item.
+export type ScalarInput = WorkflowInput['value']
+export type FormInputValue = ScalarInput | { kind: 'ordered'; values: readonly ScalarInput[] }
+export type FormInput = Omit<WorkflowInput, 'value'> & { value: FormInputValue }
+export const MAX_FORM_INPUT_ITEMS = 64
+
+export function expandFormInput(port: PortDecl, input: FormInputValue): readonly ScalarInput[] {
+  if (input.kind !== 'ordered') return [input]
+  if (
+    port.dir !== 'in' ||
+    port.cardinality !== 'many' ||
+    !input.values.length ||
+    input.values.length > MAX_FORM_INPUT_ITEMS
+  )
+    throw new Error('输入契约：临时输入数量与端口不匹配')
+  return input.values
+}
+
 export type RequestWorkflowInput = (request: {
   projectId: string
   title: string
   port: PortDecl
   onCancel: (listener: () => void) => () => void
-}) => Promise<WorkflowInput['value'] | null>
+}) => Promise<FormInputValue | null>
 
 /** 汇总表单的一次缺口项（节点 + 端口）。 */
 export interface WorkflowInputGap {
   nodeId: string
   title: string
   port: PortDecl
+  /** Read-only wired inputs and optional per-run overrides share the same popover. */
+  source?: 'connected' | 'default' | 'optional'
 }
 
 /** 批量补输入：一次列出所有缺口，返回用户填写的输入集合；null 表示取消整个运行。 */
@@ -25,15 +46,17 @@ export type RequestWorkflowInputs = (request: {
   projectId: string
   gaps: readonly WorkflowInputGap[]
   onCancel: (listener: () => void) => () => void
-}) => Promise<readonly WorkflowInput[] | null>
+}) => Promise<readonly FormInput[] | null>
 
 export interface WorkflowInputOptions {
   /** External task cancellation is scoped to its own run, never the global toolbar. */
   abortSignal?: AbortSignal
-  inputs?: readonly WorkflowInput[]
+  inputs?: readonly FormInput[]
   requestInput?: RequestWorkflowInput
   /** GUI 优先使用的汇总表单回调；缺省时回退串行 requestInput。 */
   requestInputs?: RequestWorkflowInputs
+  promptOptionalOnly?: boolean
+  offerCompositeOverrides?: boolean
   confirmPaidRerun?: boolean
   /**
    * 本轮汇总表单里用户「留空跳过」的可选端口。
@@ -101,7 +124,8 @@ export function missingWorkflowPorts(
   body: string,
   edges: readonly CanvasEdge[],
   inputs: ContractInputMap,
-  supplied: readonly WorkflowInput[]
+  supplied: readonly FormInput[],
+  allowDefaultOverride = false
 ): PortDecl[] {
   const ports = portsOf(node).in
   const connected = new Set(
@@ -126,7 +150,12 @@ export function missingWorkflowPorts(
   const needsText = nodeNeedsContentInput(node.type, body, hasSource)
   const groups = new Set<string>()
   return ports.filter((port) => {
-    if (hasInput(port.id) || connected.has(port.id) || fixedSatisfied.has(port.id)) return false
+    if (
+      hasInput(port.id) ||
+      connected.has(port.id) ||
+      (fixedSatisfied.has(port.id) && !(allowDefaultOverride && isSupplied(port.id)))
+    )
+      return false
     if (port.exclusiveGroup) {
       if (
         groups.has(port.exclusiveGroup) ||
@@ -153,6 +182,52 @@ export function missingWorkflowPorts(
   })
 }
 
+// Add optional/default/wired rows to an existing GUI form. No CLI preflight
+// changes, no writes to a saved definition, and no edit of wired sources.
+export function compositeFormExtras(
+  node: CanvasNode,
+  edges: readonly CanvasEdge[],
+  supplied: readonly FormInput[],
+  existing: readonly Pick<WorkflowInputGap, 'nodeId' | 'port'>[],
+  skipped: readonly { nodeId: string; portId: string }[] = []
+): WorkflowInputGap[] {
+  if (node.type !== 'composite') return []
+  const config = node.params.config
+  const manifest = readCompositeInstanceManifest({
+    props: { config: typeof config === 'string' ? config : undefined },
+    meta: node.meta
+  })
+  if (!manifest) return []
+  const wired = new Set(edges.filter((e) => e.to.nodeId === node.id).map((e) => e.to.portId))
+  const publicInputs = new Map(manifest.inputs.map((i) => ['in-' + i.id, i]))
+  return portsOf(node).in.flatMap((port) => {
+    if (
+      existing.some((g) => g.nodeId === node.id && g.port.id === port.id) ||
+      [...supplied, ...skipped].some((g) => g.nodeId === node.id && g.portId === port.id)
+    )
+      return []
+    const pub = publicInputs.get(port.id)
+    if (!pub) return []
+    const source = wired.has(port.id)
+      ? 'connected'
+      : pub.defaultValue !== undefined
+        ? 'default'
+        : !port.required
+          ? 'optional'
+          : undefined
+    return source
+      ? [
+          {
+            nodeId: node.id,
+            title: node.title || node.type,
+            port: { ...port, required: false },
+            source
+          }
+        ]
+      : []
+  })
+}
+
 interface WorkflowInputProps {
   text: string
   mediaId?: string
@@ -163,10 +238,10 @@ interface WorkflowInputProps {
 export function collectWorkflowInputGaps(
   order: readonly CanvasNode[],
   incoming: ReadonlyMap<string, readonly CanvasEdge[]>,
-  supplied: readonly WorkflowInput[],
+  supplied: readonly FormInput[],
   readProps: (nodeId: string) => WorkflowInputProps | undefined
 ): WorkflowInputGap[] {
-  const byNode = new Map<string, WorkflowInput[]>()
+  const byNode = new Map<string, FormInput[]>()
   for (const entry of supplied) {
     const values = byNode.get(entry.nodeId) ?? []
     values.push(entry)

@@ -104,6 +104,8 @@ import { AgentOutputSetSchema, agentOutputSetMatchesAssets } from '@shared/agent
 import { canonicalFlowJson } from '@shared/agent-flow/semantic-revision'
 import {
   collectWorkflowInputGaps,
+  compositeFormExtras,
+  expandFormInput,
   missingWorkflowPorts,
   workflowInputValue,
   type WorkflowInputOptions
@@ -1638,7 +1640,8 @@ async function executeNodeUnscheduled(
         shape.props.text,
         executionPlan(ctx).incoming.get(node.id) ?? [],
         collected.value,
-        supplied
+        supplied,
+        workflowInputs.offerCompositeOverrides
       )
       // 仅对尚未供值的缺口弹汇总表单（预检已补或已确认跳过的端口不重复弹）。
       const acknowledged = new Set(
@@ -1653,13 +1656,13 @@ async function executeNodeUnscheduled(
       )
       // 已确认跳过的可选端口不能再走单端口兜底弹窗（否则汇总表单后还会再问一次）。
       missing = missing.filter((port) => !(acknowledged.has(port.id) && !port.required))
-      if (workflowInputs.requestInputs && unsupplied.length > 0) {
+      const primaryGaps = unsupplied.map(port => ({ nodeId: node.id, title: node.title || node.type, port }))
+      const extraGaps = (unsupplied.length > 0 || workflowInputs.promptOptionalOnly) && workflowInputs.offerCompositeOverrides && workflowInputs.requestInputs
+        ? compositeFormExtras(node, executionPlan(ctx).incoming.get(node.id) ?? [], supplied, primaryGaps, workflowInputs.skippedPorts)
+        : []
+      if (workflowInputs.requestInputs && (unsupplied.length > 0 || (workflowInputs.promptOptionalOnly && extraGaps.some(g => g.source !== 'connected')))) {
         // 汇总表单：一次性补齐当前节点所有缺口（单节点/组合公开输入层均走此处）。
-        const gaps = unsupplied.map((port) => ({
-          nodeId: node.id,
-          title: node.title || node.type,
-          port
-        }))
+        const gaps = [...primaryGaps, ...extraGaps]
         recordRunTrace(ctx, node, record, 'input', 'info', '等待补充本次运行的输入')
         const values = await requestInput(() => workflowInputs.requestInputs!({
           projectId: ctx.projectId,
@@ -1674,7 +1677,8 @@ async function executeNodeUnscheduled(
           shape.props.text,
           executionPlan(ctx).incoming.get(node.id) ?? [],
           collected.value,
-          supplied
+          supplied,
+          workflowInputs.offerCompositeOverrides
         ).filter(
           (port) =>
             port.required ||
@@ -1682,7 +1686,7 @@ async function executeNodeUnscheduled(
         )
       }
       const injections: ContractInputInjection[] = []
-      const resolveInput = async (port: PortDecl): Promise<NodeValue | null> => {
+      const resolveInput = async (port: PortDecl): Promise<readonly NodeValue[] | null> => {
         const entry = supplied.find((input) => input.nodeId === node.id && input.portId === port.id)
         let input = entry?.value
         if (!input && workflowInputs.requestInput) {
@@ -1702,17 +1706,17 @@ async function executeNodeUnscheduled(
         if (ctx.token.cancelled) return null
         if (!input)
           throw new Error(`输入契约：缺少 ${port.name}（${node.id}/${port.id}，${port.type}）`)
-        const assets =
-          input.kind === 'media' ? await window.api.listMedia(ctx.projectId) : undefined
+        const items = expandFormInput(port, input)
+        const assets = items.some(item => item.kind === 'media') ? await window.api.listMedia(ctx.projectId) : undefined
         if (assets && !assets.ok) throw new Error('输入契约：无法读取项目素材')
-        const value = workflowInputValue(port, input, assets?.ok ? assets.data : [])
+        const value = items.map(item => workflowInputValue(port, item, assets?.ok ? assets.data : []))
         if (entry) ctx.usedWorkflowInputs?.add(JSON.stringify([entry.nodeId, entry.portId]))
         return value
       }
       for (const port of missing) {
-        const value = await resolveInput(port)
-        if (!value) return finishCancelled()
-        injections.push({
+        const values = await resolveInput(port)
+        if (!values) return finishCancelled()
+        for (const value of values) injections.push({
           portId: port.id,
           packet: {
             type: value.kind,
@@ -1734,7 +1738,7 @@ async function executeNodeUnscheduled(
           record,
           'input',
           'info',
-          `已补充 ${injections.length} 个临时输入端口`
+          `已补充 ${injections.length} 项本次运行输入`
         )
         if (
           (node.type === 'text' || node.type === 'structured') &&
@@ -1746,8 +1750,9 @@ async function executeNodeUnscheduled(
       if (node.type === 'image' && (!shape.props.mediaId || !shape.props.mediaPath)) {
         const port = portsOf(node).out.find((item) => item.id === 'out-image')
         if (port) {
-          const value = await resolveInput(port)
-          if (!value) return finishCancelled()
+          const values = await resolveInput(port)
+          if (!values) return finishCancelled()
+          const [value] = values
           if (value.kind !== 'image') throw new Error('输入契约：请选择图片')
           temporaryMedia = {
             mediaId: value.mediaId,
@@ -2726,6 +2731,13 @@ async function prepareWorkflowInputs(
     supplied,
     (id) => ctx.initialProps?.get(id) ?? ctx.editor.getShape<NodeCardShape>(id as TLShapeId)?.props
   )
+  if (options.offerCompositeOverrides && options.requestInputs && (gaps.length || options.promptOptionalOnly)) {
+    const needingInput = new Set(gaps.map(gap => gap.nodeId))
+    const extra = order.filter(node => options.promptOptionalOnly || needingInput.has(node.id)).flatMap(node =>
+      compositeFormExtras(node, executionPlan(ctx).preflightIncoming.get(node.id) ?? [], supplied, gaps, skipped)
+    )
+    if (gaps.length || extra.some(g => g.source !== 'connected')) gaps.push(...extra)
+  }
   if (gaps.length > 0) {
     if (options.requestInputs) {
       // 汇总表单：一次性列出所有缺口，用户填完返回输入集合。

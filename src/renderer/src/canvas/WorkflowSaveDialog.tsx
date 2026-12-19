@@ -1,5 +1,8 @@
-import { useMemo, useRef, useState } from 'react'
+import { useId, useMemo, useRef, useState } from 'react'
 import type { Editor, TLShapeId } from 'tldraw'
+import { compositeManifestSchema } from '@shared/composite/manifest'
+import { commitFirstComposite, type SaveJournal } from '../composite/first-save'
+import { useConfirmStore } from '../stores/confirm'
 import { toast } from '../stores/toast'
 import { ModalShell } from '../components/ModalShell'
 import { modalBtn } from '../components/modal-btn'
@@ -40,7 +43,12 @@ export function WorkflowSaveDialog({
   const [policy, setPolicy] = useState(() => compositeEditorPolicyFromManifest(null))
   const [selection, setSelection] = useState<ReturnType<typeof deriveGraph> | null>(null)
   const [fallbackId] = useState(nextFallbackCapabilityId)
-  const draftRevision = useRef<{ id: string; revision: number } | null>(null)
+  const journal = useRef<SaveJournal>({})
+  const submitting = useRef(false)
+  const confirming = useRef(false)
+  const [stage, setStage] = useState('')
+  const [nameTouched, setNameTouched] = useState(false)
+  const formId = useId()
   const nameRef = useRef<HTMLInputElement | null>(null)
   const saveWorkflow = useWorkflowStore((state) => state.save)
   const nodes = useMemo(
@@ -53,12 +61,16 @@ export function WorkflowSaveDialog({
 
   const selectedNodeIds = nodes.map((node) => node.id)
   const planGraph = selection && inputPlanGraphFromCanvas({ ...selection, selectedNodeIds })
+  const resolvedId = capabilityId.trim() || slugify(name) || fallbackId
+  const resolvedVersion = version.trim()
+  const validId = compositeManifestSchema.shape.capabilityId.safeParse(resolvedId).success
+  const validVersion = compositeManifestSchema.shape.version.safeParse(resolvedVersion).success
   const preview = selection && planGraph && buildCompositeManifestFromGraph({
     ...selection,
     selectedNodeIds,
-    capabilityId: capabilityId.trim() || slugify(name) || fallbackId,
+    capabilityId: validId ? resolvedId : fallbackId,
     name: name.trim() || '未命名组合',
-    version: version.trim() || '1.0',
+    version: validVersion ? resolvedVersion : '1.0',
     executionPolicy: policy,
     inputPlan: defineCompositeInputs(planGraph, choices)
   })
@@ -70,47 +82,57 @@ export function WorkflowSaveDialog({
     if (kind === 'composite') setSelection(deriveGraph(editor))
   }
 
+  const requestClose = async (): Promise<void> => {
+    if (submitting.current || confirming.current) return
+    const dirty = Boolean(name || capabilityId || version !== '1.0' || Object.keys(choices).length ||
+      JSON.stringify(policy) !== JSON.stringify(compositeEditorPolicyFromManifest(null)))
+    if (saveKind === 'composite' && dirty) {
+      confirming.current = true
+      try {
+        if (!(await useConfirmStore.getState().confirm({
+          title: '退出节点流保存？',
+          message: journal.current.draft
+            ? '已写入的草稿会保留，退出不会再次提交。'
+            : '退出后，本次表单中的修改将不会保留。',
+          cancelText: '继续编辑', confirmText: '退出', danger: true
+        }))) return
+      } finally {
+        confirming.current = false
+      }
+    }
+    onClose()
+  }
+
   const saveComposite = async (): Promise<void> => {
-    const title = name.trim()
-    if (!title) {
-      setError('请填写内容名称')
+    if (submitting.current) return
+    if (!name.trim()) {
+      setNameTouched(true)
+      nameRef.current?.focus()
       return
     }
-    if (!preview?.ok) return
-    const edited = preview.manifest
+    if (!preview?.ok || !validId || !validVersion) return
+    const edited = structuredClone(preview.manifest)
+    submitting.current = true
     setBusy(true)
     setError('')
     try {
-      const validated = await window.api.composite.validate({ manifest: edited })
-      if (!validated.ok) throw new Error(validated.error.message)
-      if (!validated.data.ok) {
-        throw new Error(
-          validated.data.issues
-            .map((issue) => issue.message)
-            .join('；')
-        )
-      }
-      const draft = await window.api.composite.draftSave({
-        manifest: edited,
-        expectedRevision: draftRevision.current?.id === edited.capabilityId ? draftRevision.current.revision : 0
-      })
-      if (!draft.ok) throw new Error(draft.error.message)
-      draftRevision.current = { id: edited.capabilityId, revision: draft.data.revision }
-      const published = await window.api.composite.publish({ manifest: edited, expectedRevision: draft.data.revision })
-      if (!published.ok) throw new Error(`节点流暂未发布，修改已保存为草稿。${published.error.message}`)
-      toast(`已保存节点流「${edited.name}」`)
+      await commitFirstComposite(window.api.composite, edited, journal.current, setStage)
+      toast(`已将节点流「${edited.name}」加入节点库`)
       onSaved('composite', edited.name)
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause))
     } finally {
+      submitting.current = false
       setBusy(false)
     }
   }
 
   const save = async (): Promise<void> => {
+    if (submitting.current) return
     const title = name.trim()
     if (!title) {
-      setError('请填写内容名称')
+      setNameTouched(true)
+      nameRef.current?.focus()
       return
     }
     if (nodes.length === 0) {
@@ -134,6 +156,7 @@ export function WorkflowSaveDialog({
         toPort: typeof shape.meta.toPort === 'string' ? shape.meta.toPort : undefined
       })
     }
+    submitting.current = true
     setBusy(true)
     setError('')
     try {
@@ -162,6 +185,7 @@ export function WorkflowSaveDialog({
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause))
     } finally {
+      submitting.current = false
       setBusy(false)
     }
   }
@@ -177,7 +201,12 @@ export function WorkflowSaveDialog({
     { id: 'resource', label: '素材资源', disabled: !resourceEnabled },
     { id: 'composite', label: '节点流', disabled: nodes.length < 1 }
   ]
-  const canPublish = Boolean(preview?.ok && preview.manifest.outputs.length)
+  const canPublish = Boolean(validId && validVersion && preview?.ok && preview.manifest.outputs.length)
+  const packedCount = preview?.ok ? preview.manifest.graph.nodes.length : undefined
+  const scope = saveKind === 'composite' && packedCount !== undefined
+    ? `选中 ${nodes.length} 个，封装 ${packedCount} 个节点${nodes.length > packedCount ? `；另 ${nodes.length - packedCount} 个转为外部输入` : ''}`
+    : `${nodes.length} 个节点`
+  const nameError = nameTouched && !name.trim()
 
   return (
     <ModalShell
@@ -186,17 +215,18 @@ export function WorkflowSaveDialog({
       className={saveKind === 'composite' ? 'workflow-save-dialog wf-save-modal' : 'workflow-save-dialog'}
       ariaLabel="保存节点"
       bodyClassName="scrollbar-hidden"
-      onClose={() => !busy && onClose()}
+      onClose={() => void requestClose()}
+      closeDisabled={busy}
       closeOnEscape={!busy}
       closeOnOverlay={!busy}
       initialFocusRef={nameRef}
       footerLeft={error
         ? <div className="modal-error wf-save-feedback" role="alert">{error}</div>
-        : `${nodes.length} 个节点`}
+        : scope}
       footer={
         saveKind === 'composite' ? (
           <>
-            <button type="button" className={modalBtn('secondary')} disabled={busy} onClick={onClose}>
+            <button type="button" className={modalBtn('secondary')} disabled={busy} onClick={() => void requestClose()}>
               取消
             </button>
             <button
@@ -206,12 +236,12 @@ export function WorkflowSaveDialog({
               disabled={busy || !canPublish}
               onClick={() => void saveComposite()}
             >
-              {busy ? '保存中…' : '保存节点流'}
+              {busy ? stage || '保存中…' : journal.current.unconfirmed ? '核对并重试' : '保存并加入节点库'}
             </button>
           </>
         ) : (
           <>
-            <button type="button" className={modalBtn('secondary')} disabled={busy} onClick={onClose}>
+            <button type="button" className={modalBtn('secondary')} disabled={busy} onClick={() => void requestClose()}>
               取消
             </button>
             <button
@@ -250,6 +280,9 @@ export function WorkflowSaveDialog({
           <span>名称</span>
           <input
             ref={nameRef}
+            disabled={busy}
+            aria-invalid={nameError || undefined}
+            aria-describedby={nameError ? formId + '-name' : undefined}
             maxLength={100}
             value={name}
             onChange={(event) => {
@@ -258,6 +291,7 @@ export function WorkflowSaveDialog({
             }}
             placeholder="例如：角色设定到分镜"
           />
+          {nameError && <small className="modal-error" id={formId + '-name'}>请填写内容名称</small>}
         </label>
 
         <div className="wf-kind" role="radiogroup" aria-label="保存方式">
@@ -281,7 +315,9 @@ export function WorkflowSaveDialog({
           <div className="wf-composite">
             {planGraph && (
               <CompositeSaveSettings graph={planGraph} choices={choices} onChoices={setChoices}
-                policy={policy} onPolicy={setPolicy} manifest={preview?.ok ? preview.manifest : undefined} disabled={busy} />
+                policy={policy} onPolicy={setPolicy} manifest={preview?.ok ? preview.manifest : undefined}
+                outputPreviewBlocked={Boolean(preview && !preview.ok && !preview.issues.some((issue) => issue.path === 'outputs'))}
+                disabled={busy} />
             )}
             {preview && !preview.ok && (
               <div className="modal-error" role="alert">{preview.issues.map((issue) => issue.message).join('；')}</div>
@@ -293,6 +329,9 @@ export function WorkflowSaveDialog({
                   <span>节点流 ID（留空由名称生成）</span>
                   <input
                     maxLength={80}
+                    disabled={busy}
+                    aria-invalid={!validId || undefined}
+                    aria-describedby={!validId ? formId + '-id' : undefined}
                     value={capabilityId}
                     onChange={(event) => {
                       setCapabilityId(event.target.value)
@@ -300,15 +339,20 @@ export function WorkflowSaveDialog({
                     }}
                     placeholder="character-design"
                   />
+                  {!validId && <small className="modal-error" id={formId + '-id'}>以字母或数字开头，只能使用字母、数字、点、下划线和短横线，例如 character-design。</small>}
                 </label>
                 <label className="library-form-field">
                   <span>版本</span>
                   <input
                     maxLength={20}
+                    disabled={busy}
+                    aria-invalid={!validVersion || undefined}
+                    aria-describedby={!validVersion ? formId + '-version' : undefined}
                     value={version}
-                    onChange={(event) => setVersion(event.target.value)}
+                    onChange={(event) => { setVersion(event.target.value); setError('') }}
                     placeholder="1.0"
                   />
+                  {!validVersion && <small className="modal-error" id={formId + '-version'}>请使用数字主版本和次版本，例如 1.0 或 2.1。</small>}
                 </label>
               </div>
             </section>
