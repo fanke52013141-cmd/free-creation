@@ -14,6 +14,7 @@ import {
   outputFieldPortId,
   parseCodeConfigs
 } from '../engine/executors/code'
+import { AI_PROCESS_PORTS } from '../engine/ai-process-ports'
 import { aiProcessPolicy, parseAiProcess } from '../engine/ai-process-policy'
 import { HumanTaskNodeConfigSchema } from './node-contracts'
 
@@ -590,56 +591,11 @@ export const TEXT_FLOW_PORTS: PortDecl[] = [
   }
 ]
 
-/** C1：AI 处理目标端口与注册表一致（AF-01：正式交付端口由保存配置 mode 派生）。 */
-export const AI_PROCESS_FLOW_PORTS: PortDecl[] = [
-  {
-    id: 'in-text',
-    name: '文本',
-    dir: 'in',
-    type: 'text',
-    description: '一个或多个上游文本，作为本次转换的输入。',
-    required: false,
-    cardinality: 'many'
-  },
-  {
-    id: 'in-json',
-    name: 'JSON 上下文',
-    dir: 'in',
-    type: 'json',
-    description: '可选的结构化上下文，注入本次转换。',
-    required: false,
-    cardinality: 'one',
-    schema: { id: 'json.any', version: 1 }
-  },
-  {
-    id: 'out-text',
-    name: '文本',
-    dir: 'out',
-    type: 'text',
-    description: '模型返回的纯文本结果。',
-    required: false,
-    cardinality: 'one'
-  },
-  {
-    id: 'out-markdown',
-    name: 'Markdown',
-    dir: 'out',
-    type: 'markdown',
-    description: '模型返回的 Markdown 结果。',
-    required: false,
-    cardinality: 'one'
-  },
-  {
-    id: 'out-json',
-    name: 'JSON',
-    dir: 'out',
-    type: 'json',
-    description: '模型返回并校验后的结构化值（按所选 Schema）。',
-    required: false,
-    cardinality: 'one',
-    schema: { id: 'json.any', version: 1 }
-  }
-]
+// The physical snapshot must match the registry even when all media inputs are empty.
+// This is NOT an authorization list: the command contract and value validation above
+// still admit text/JSON only, including for fixed JSON specialist tools.
+export const AI_PROCESS_FLOW_PORTS = [...AI_PROCESS_PORTS.in, ...AI_PROCESS_PORTS.out]
+const AI_PROCESS_V1_PRE_IMAGE_PORTS = AI_PROCESS_FLOW_PORTS.filter((port) => port.id !== 'in-images')
 
 /** C4：人工任务目标端口与注册表一致（输入为参考上下文；输出仅人工提交后产生）。 */
 export const HUMAN_TASK_FLOW_PORTS: PortDecl[] = [
@@ -856,7 +812,14 @@ export function flowTargetPorts(node: CanvasNode): PortDecl[] {
   if (isFlowLocalMediaNode(node.type)) return flowLocalMediaTarget(node)?.ports ?? []
   if (node.type === 'processor') return [...PROCESSOR_PORTS.in, ...PROCESSOR_PORTS.out]
   if (node.type === 'text') return TEXT_FLOW_PORTS
-  if (node.type === 'ai-process') return AI_PROCESS_FLOW_PORTS
+  if (node.type === 'ai-process') {
+    // Published v1 documents may contain the exact, pre-image physical layout.
+    // Select the expected layout, never copy saved entries into the host's allowlist.
+    // The ledger still checks every port field against this canonical declaration.
+    return node.ports?.length && !node.ports.some((port) => port.id === 'in-images')
+      ? AI_PROCESS_V1_PRE_IMAGE_PORTS
+      : AI_PROCESS_FLOW_PORTS
+  }
   if (node.type === 'human-task') return HUMAN_TASK_FLOW_PORTS
   if (node.type === 'image-crop') return CROP_FLOW_PORTS
   if (node.type === 'image-split') return SPLIT_FLOW_PORTS

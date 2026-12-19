@@ -239,6 +239,16 @@ async function audit(browser, width, height) {
     await drawer.getByRole('button', { name: /关闭/ }).first().click()
     await park()
     await run.click()
+    // Retrying an accepted task with an ambiguous outcome must never silently dispatch.
+    const review = page.getByRole('dialog', { name: '核对原任务后再运行' })
+    await review.waitFor()
+    assert.equal(await page.evaluate(() => window.processAudit.calls.length), 1)
+    await review.getByRole('button', { name: '暂不重跑' }).click()
+    await review.waitFor({ state: 'hidden' })
+    assert.equal(await page.evaluate(() => window.processAudit.calls.length), 1)
+    assert.equal((await shapeState()).run.requiresResultCheck, true)
+    await run.click()
+    await review.getByRole('button', { name: '已核对，重新发起' }).click()
     await page.waitForFunction(() => window.processAudit.calls.length === 2)
     await page.evaluate(text => {
       window.processAudit.event({ kind: 'chat-delta', taskId: 'browser-process-2', text })

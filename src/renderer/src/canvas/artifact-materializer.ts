@@ -1,10 +1,8 @@
-import { createShapeId, type Editor } from 'tldraw'
+import { createShapeId, type Editor, type TLPageId } from 'tldraw'
 import type { ProducedArtifact } from '@shared/engine/executor-types'
 import { getNodeType } from '../nodes/registry'
 import type { NodeCardProps, NodeCardShape } from './NodeCardShape'
 
-import { parseImageSplitConfig } from '@shared/image-split'
-import { readNodeConfig } from '@shared/engine/node-config'
 import { assetNodeTypeFor } from './asset-node-type'
 import type { NodeValue } from '@shared/engine/values'
 import { findNodeContinuationPlacement } from './node-placement'
@@ -26,11 +24,18 @@ function visibleArtifactPosition(
   if (preferred.x >= left && preferred.x <= right && preferred.y >= top && preferred.y <= bottom)
     return preferred
 
-  const occupied = editor.getCurrentPageShapes()
+  const occupied = editor
+    .getCurrentPageShapes()
     .filter((shape) => shape.type === 'node-card')
     .map((shape) => editor.getShapePageBounds(shape.id))
-    .filter((bounds) => bounds && bounds.x < right + w && bounds.x + bounds.w > left &&
-      bounds.y < bottom + h && bounds.y + bounds.h > top)
+    .filter(
+      (bounds) =>
+        bounds &&
+        bounds.x < right + w &&
+        bounds.x + bounds.w > left &&
+        bounds.y < bottom + h &&
+        bounds.y + bounds.h > top
+    )
   const xs = [left, right, Math.max(left, Math.min(right, preferred.x))]
   const ys = [top, bottom, Math.max(top, Math.min(bottom, preferred.y))]
   for (const bounds of occupied) {
@@ -45,9 +50,18 @@ function visibleArtifactPosition(
     for (const y of ys) {
       if (y < top || y > bottom) continue
       const offset = (x - preferred.x) ** 2 + (y - preferred.y) ** 2
-      if (offset >= distance || occupied.some((bounds) => bounds &&
-        x < bounds.x + bounds.w && x + w > bounds.x &&
-        y < bounds.y + bounds.h && y + h > bounds.y)) continue
+      if (
+        offset >= distance ||
+        occupied.some(
+          (bounds) =>
+            bounds &&
+            x < bounds.x + bounds.w &&
+            x + w > bounds.x &&
+            y < bounds.y + bounds.h &&
+            y + h > bounds.y
+        )
+      )
+        continue
       nearest = { x, y }
       distance = offset
     }
@@ -75,10 +89,14 @@ export function materializeDocumentArtifact(
     .filter(
       (shape) => shape.type === 'node-card' && shape.meta.artifactProducerId === producer.id
     ).length
-  const position = visibleArtifactPosition(editor, {
-    x: producer.x + producer.props.w + 100 + (siblings % 3) * (spec.defaultSize.w + 80),
-    y: producer.y + Math.floor(siblings / 3) * (spec.defaultSize.h + 80)
-  }, spec.defaultSize)
+  const position = visibleArtifactPosition(
+    editor,
+    {
+      x: producer.x + producer.props.w + 100 + (siblings % 3) * (spec.defaultSize.w + 80),
+      y: producer.y + Math.floor(siblings / 3) * (spec.defaultSize.h + 80)
+    },
+    spec.defaultSize
+  )
   editor.createShape({
     id: createShapeId(),
     type: 'node-card',
@@ -101,6 +119,16 @@ export function materializeDocumentArtifact(
   })
 }
 
+interface ArtifactPlacement {
+  /** 覆盖落点（循环泳道等运行投影排布）。 */
+  position?: { x: number; y: number }
+  pageId?: TLPageId
+  /** 覆盖溯源父节点（泳道内产物挂在提示词卡下，真实生产节点另存 extraMeta）。 */
+  producerId?: string
+  producerPortId?: string
+  extraMeta?: Record<string, unknown>
+}
+
 /**
  * 运行产物的唯一落点：创建独立、不可变的资产节点，并在 meta 中保存生产关系。
  * 生产关系不是数据边，不能影响 DAG 排序或导致拆图结果重复执行。
@@ -110,59 +138,30 @@ export function materializeArtifact(
   producer: NodeCardShape,
   artifact: ProducedArtifact,
   runId?: string,
-  options?: {
-    /** 覆盖落点（循环泳道等运行投影排布）。 */
-    position?: { x: number; y: number }
-    /** 覆盖溯源父节点（泳道内产物挂在提示词卡下，真实生产节点另存 extraMeta）。 */
-    producerId?: string
-    producerPortId?: string
-    extraMeta?: Record<string, unknown>
-  }
+  options?: ArtifactPlacement
 ): void {
+  const shape = artifactCardShape(editor, producer, artifact, runId, options)
+  if (shape) editor.createShape(shape)
+}
+
+function artifactCardShape(
+  editor: Editor,
+  producer: NodeCardShape,
+  artifact: ProducedArtifact,
+  runId?: string,
+  options?: ArtifactPlacement
+): Parameters<Editor['createShape']>[0] | undefined {
   const assetNodeType = assetNodeTypeFor(artifact.kind)
   const spec = getNodeType(assetNodeType)
   if (!spec) return
-  const siblings = editor
-    .getCurrentPageShapes()
-    .filter(
-      (shape) =>
-        shape.type === 'node-card' &&
-        (shape.meta as Record<string, unknown> | undefined)?.artifactProducerId === producer.id
-    ).length
-  // 宫格拆分产物按拆分列数与行数精准排布（如 2×2 排 2 列 2 排，3×3 排 3 列 3 排），不再死板地写死 3 列。
-  let cols = artifact.layoutColumns === 2 ? 2 : 3
-  if (producer.props.nodeType === 'image-split') {
-    const splitConfig = parseImageSplitConfig(readNodeConfig(producer))
-    cols = Math.max(1, splitConfig.columns || 3)
-  }
-  const column = siblings % cols
-  const row = Math.floor(siblings / cols)
-  const gapX = 80
-  // 悬浮标题向上伸出 34px，行间距预留足够空间（80px）确保上一张卡片底部与下一张卡片顶部标题不拥挤
-  const gapY = 80
+  // Explicit positions (batch/iteration) are already collision checked by their owner.
+  const position =
+    options?.position ?? ordinaryPosition(editor, producer, artifact, spec.defaultSize)
   const id = createShapeId()
-  const preferred = {
-    x: producer.x + producer.props.w + 100 + column * (spec.defaultSize.w + gapX),
-    y: producer.y + row * (spec.defaultSize.h + gapY)
-  }
-  const position = options?.position ?? (
-    producer.props.nodeType === 'video' && artifact.kind === 'video'
-      ? findNodeContinuationPlacement({
-          source: editor.getShapePageBounds(producer.id) ?? {
-            x: producer.x, y: producer.y, w: producer.props.w, h: producer.props.h
-          },
-          existing: editor.getCurrentPageShapes()
-            .filter((shape) => shape.type === 'node-card')
-            .flatMap((shape) => editor.getShapePageBounds(shape.id) ?? []),
-          targetW: spec.defaultSize.w,
-          targetH: spec.defaultSize.h,
-          gapX: 100
-        })
-      : visibleArtifactPosition(editor, preferred, spec.defaultSize)
-  )
-  editor.createShape({
+  return {
     id,
-    type: 'node-card',
+    type: 'node-card' as const,
+    ...(options?.pageId ? { parentId: options.pageId } : {}),
     x: position.x,
     y: position.y,
     props: {
@@ -182,5 +181,108 @@ export function materializeArtifact(
       artifactCreatedAt: Date.now(),
       ...(options?.extraMeta ?? {})
     }
+  }
+}
+
+function ordinaryPosition(
+  editor: Editor,
+  producer: NodeCardShape,
+  artifact: ProducedArtifact,
+  size: { w: number; h: number }
+): { x: number; y: number } {
+  const pageShapes = editor.getCurrentPageShapes().filter((shape) => shape.type === 'node-card')
+  if (producer.props.nodeType === 'video' && artifact.kind === 'video') {
+    return findNodeContinuationPlacement({
+      source: editor.getShapePageBounds(producer.id) ?? {
+        x: producer.x,
+        y: producer.y,
+        w: producer.props.w,
+        h: producer.props.h
+      },
+      existing: pageShapes.flatMap((shape) => editor.getShapePageBounds(shape.id) ?? []),
+      targetW: size.w,
+      targetH: size.h,
+      gapX: 100
+    })
+  }
+  const siblings = pageShapes.filter(
+    (shape) => shape.meta.artifactProducerId === producer.id
+  ).length
+  const cols = artifact.layoutColumns === 2 ? 2 : 3
+  return visibleArtifactPosition(
+    editor,
+    {
+      x: producer.x + producer.props.w + 100 + (siblings % cols) * (size.w + 80),
+      y: producer.y + Math.floor(siblings / cols) * (size.h + 80)
+    },
+    size
+  )
+}
+
+/** Commit one homogeneous row-major media receipt. Positions are page-space, never viewport-space.
+ * A replay of the last receipt cannot recreate a card the user moved or removed. */
+export function materializeArtifactGrid(
+  editor: Editor,
+  producer: NodeCardShape,
+  artifacts: ProducedArtifact[],
+  columns: number,
+  runId: string
+): void {
+  const current = editor.getShape<NodeCardShape>(producer.id)
+  if (!current || current.meta.artifactGridRunId === runId || !artifacts.length) return
+  const size = getNodeType(assetNodeTypeFor(artifacts[0].kind))?.defaultSize
+  if (!size) return
+  const cols = Math.min(artifacts.length, Math.max(1, Math.trunc(columns)))
+  const rows = Math.ceil(artifacts.length / cols)
+  const pageId = editor.getAncestorPageId?.(current.id) ?? editor.getCurrentPageId?.()
+  const pageShapes =
+    pageId && pageId !== editor.getCurrentPageId()
+      ? [...editor.getPageShapeIds(pageId)].map((id) => editor.getShape(id))
+      : editor.getCurrentPageShapes()
+  const boundsOf = (card: NodeCardShape): { x: number; y: number; w: number; h: number } =>
+    editor.getShapePageBounds?.(card.id) ?? {
+      x: card.x,
+      y: card.y,
+      w: card.props.w,
+      h: card.props.h
+    }
+  const source = boundsOf(current)
+  const x = source.x + source.w + 100
+  const pitchX = size.w + 80
+  const pitchY = size.h + 80
+  const right = x + (cols - 1) * pitchX + size.w
+  const gridHeight = (rows - 1) * pitchY + size.h
+  const occupied = pageShapes
+    .flatMap((shape) =>
+      shape?.type === 'node-card' && shape.id !== current.id
+        ? [boundsOf(shape as NodeCardShape)]
+        : []
+    )
+    .filter((box) => box.x < right + 24 && box.x + box.w + 24 > x)
+    .sort((a, b) => a.y - b.y)
+  // Scan obstacles once; jump whole rows, not individual siblings. Keep the 34px
+  // external title and an additional 8px breathing room clear even on tall cards.
+  let y = source.y
+  for (const box of occupied) {
+    if (box.y >= y + gridHeight + 42) break
+    if (box.y + box.h + 42 > y) {
+      y = source.y + Math.ceil((box.y + box.h + 42 - source.y) / pitchY) * pitchY
+    }
+  }
+  const cards = artifacts.map((artifact, index) => {
+    const card = artifactCardShape(editor, current, artifact, runId, {
+      pageId,
+      position: { x: x + (index % cols) * pitchX, y: y + Math.floor(index / cols) * pitchY },
+      extraMeta: { artifactGridIndex: index, artifactGridColumns: cols }
+    })
+    if (!card) throw new Error('拆图产物卡片尚未注册')
+    return card
+  })
+  if (editor.canCreateShapes && !editor.canCreateShapes(cards)) {
+    throw new Error('画布剩余空间不足以放置整批卡片；已生成的图片保存在资产库')
+  }
+  editor.run(() => {
+    editor.createShapes(cards)
+    editor.updateShape({ id: current.id, type: 'node-card', meta: { artifactGridRunId: runId } })
   })
 }

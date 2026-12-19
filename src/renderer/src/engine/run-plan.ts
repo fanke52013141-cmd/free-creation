@@ -115,7 +115,7 @@ export function paidReruns(plan: RunPlan, targets: ReadonlySet<string>): RunPlan
 export function formatRunPlan(plan: RunPlan): string {
   const total = plan.willRun.length
   const count = plan.willGenerate.length
-  if (!count) return `本次将执行 ${total} 个节点；不涉及需要调用生成模型的节点。`
+  if (!count) return `本次按依赖顺序逐个执行 ${total} 个节点；不涉及需要调用生成模型的节点。`
   const details = plan.willGenerate.slice(0, 6).map((entry) => {
     const loop = entry.loop
     const items = !loop
@@ -132,7 +132,7 @@ export function formatRunPlan(plan: RunPlan): string {
           : ''
     return `「${entry.title}」${items}${images}${retry}`
   })
-  const scope = total ? `本次将执行 ${total} 个顶层节点；含循环体在内，` : '本次循环中，'
+  const scope = total ? `本次按依赖顺序逐个执行 ${total} 个顶层节点；含循环体在内，` : '本次循环中，'
   return (
     scope +
     `最多 ${count} 个节点会调用生成模型（可能产生费用）。` +

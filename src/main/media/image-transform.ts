@@ -11,7 +11,7 @@ import {
 } from '../../shared/image-crop'
 import type { MediaAsset } from '../../shared/types'
 import { sampleBilinear, solveHomography, transformPoint } from '../../shared/image-perspective'
-import { buildImageSplitTiles, parseImageSplitConfig } from '../../shared/image-split'
+import { buildImageSplitPixelTiles, parseImageSplitConfig } from '../../shared/image-split'
 
 export interface ImageCropTransformInput {
   projectId: string
@@ -52,11 +52,10 @@ export async function transformImageSplit(input: ImageSplitTransformInput): Prom
   const { image, sourceName } = await loadProjectImage(input.projectId, input.sourceMediaId)
   const created: MediaAsset[] = []
   try {
-    for (const [index, tile] of buildImageSplitTiles(config).entries()) {
+    const tiles = buildImageSplitPixelTiles(config, image.width, image.height)
+    for (const [index, tile] of tiles.entries()) {
       if (isMediaCancelled()) throw new Error(MEDIA_TRANSFORM_CANCELLED)
-      const output = renderRect(image, {
-        rect: tile.rect
-      })
+      const output = renderPixelRect(image, tile.x, tile.y, tile.width, tile.height)
       // 拆分格统一命名「图N原始命名」：连接顺序即 N，下游（视频参考、资源库）都按此显示。
       created.push(
         await saveBufferAsset(input.projectId, output, '.png', `图${index + 1}${sourceName}`)
@@ -106,6 +105,16 @@ function renderRect(image: CanvasImage, config: Pick<ImageCropConfig, 'rect'>): 
   const sourceY = Math.floor(image.height * y)
   const sourceW = Math.max(1, Math.floor(image.width * width))
   const sourceH = Math.max(1, Math.floor(image.height * height))
+  return renderPixelRect(image, sourceX, sourceY, sourceW, sourceH)
+}
+
+function renderPixelRect(
+  image: CanvasImage,
+  sourceX: number,
+  sourceY: number,
+  sourceW: number,
+  sourceH: number
+): Buffer {
   const canvas = createCanvas(sourceW, sourceH)
   const ctx = canvas.getContext('2d')
   // 输出与源区恒为 1:1（drawImage 的两组尺寸相同，不发生缩放），此时开平滑只剩副作用：

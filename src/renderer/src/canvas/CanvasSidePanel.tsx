@@ -19,7 +19,7 @@ import { useGatewayStore } from '../stores/gateway'
 import { useWorkflowStore, type WorkflowTemplate } from '../stores/workflow'
 import { useAppStore } from '../stores/app'
 import { useSaveCoordinator } from '../stores/save-coordinator'
-import { addNodeLibraryEntry, insertPublishedNodeFlow } from './node-library'
+import { addNodeLibraryEntry, insertPublishedNodeFlow, openReviewedTemplateEditor, reviewLegacyTemplate, unmarkedTemplateEdges } from './node-library'
 import { CompositeVersionDialog } from '../composite/CompositeVersionDialog'
 import { CompositeCanvasEditor } from '../composite/CompositeCanvasEditor'
 import { markUndoPoint } from './history'
@@ -27,7 +27,7 @@ import { migrateLegacyFlowTestInputs } from './flow-test-input-drafts'
 import { showNodeBesidePanel } from './side-panel-location'
 import { toast } from '../stores/toast'
 import { useConfirmStore } from '../stores/confirm'
-import { mapRunError, statusText } from '../engine/error-mapping'
+import { mapRunError, statusText, recordStatusText } from '../engine/error-mapping'
 import {
   restoreSnapshotSafely,
   snapshotNodeCount,
@@ -89,6 +89,8 @@ const RUN_CENTER_FILTERS: { key: RunStatusFilter; label: string }[] = [
   { key: 'waiting-input', label: '等待人工' },
   { key: 'success', label: '成功' },
   { key: 'failed', label: '失败' },
+  { key: 'blocked', label: '上游受阻' },
+  { key: 'review', label: '结果待核对' },
   { key: 'skipped', label: statusText('skipped') },
   { key: 'cancelled', label: statusText('cancelled') }
 ]
@@ -267,8 +269,12 @@ function WorkflowPanel({
   }
 
   // 将节点流条目添加到画布：点击放在视口中心，拖拽则落在光标位置。
-  const handleApply = (tmpl: WorkflowTemplate, dropScreen?: { x: number; y: number }): void => {
+  const handleApply = async (tmpl: WorkflowTemplate, dropScreen?: { x: number; y: number }): Promise<void> => {
     if (!editor) return
+    if (unmarkedTemplateEdges(tmpl).length) {
+      const pageId = editor.getCurrentPageId()
+      if (!(await reviewLegacyTemplate(tmpl)) || editor.isDisposed || pageId !== editor.getCurrentPageId()) return
+    }
     const { skippedEdges, error } = addNodeLibraryEntry(editor, tmpl, true, dropScreen)
     if (error) return toast(error)
     toast(
@@ -377,7 +383,7 @@ function WorkflowPanel({
                 key={tmpl.id}
                 template={tmpl}
                 onApply={(dropScreen) => handleApply(tmpl, dropScreen)}
-                onEditNodes={() => onEditTemplateNodes(tmpl)}
+                onEditNodes={() => void openReviewedTemplateEditor(tmpl, onEditTemplateNodes)}
                 onRename={() => setRenamingTemplate(tmpl)}
                 onRemove={() => handleRemoveTemplate(tmpl)}
               />
@@ -769,7 +775,7 @@ function RunsPanel({
                     </small>
                   </div>
                   <span className={`run-status ${run.waitingInput ? 'waiting-input' : run.status}`}>
-                    {run.waitingInput ? '等待人工' : statusText(run.status)}
+                    {run.waitingInput ? '等待人工' : recordStatusText(run)}
                   </span>
                 </div>
                 <small className="run-id">{run.waitingInput?.runId ?? run.runId}</small>
@@ -781,6 +787,9 @@ function RunsPanel({
                   if (run.waitingInput) return (
                     <p className="run-inputs">步骤「{run.waitingInput.stepKey}」待提交。回到节点查看续跑方式。</p>
                   )
+                  if (run.rootCauseIds?.length) return <p className="run-inputs">{run.error?.reason}</p>
+                  if (run.requiresResultCheck && run.status !== 'running')
+                    return <p className="run-error">原任务可能已经提交或计费。先核对供应商记录及本地素材；不会自动重跑。</p>
                   const guidance = mapRunError(run.status, run.error)
                   return guidance ? (
                     <div className="run-error">
@@ -816,7 +825,7 @@ function RunsPanel({
                     <Icon name="target" size={12} /> 回到节点
                   </button>
                 </div>
-                {run.status === 'failed' && (
+                {run.status === 'failed' && !run.requiresResultCheck && run.isLatest && (
                   <div className="run-card-actions">
                     <button disabled={retrying !== null} onClick={() => void retry(run)}>
                       <Icon name="reset" size={12} />

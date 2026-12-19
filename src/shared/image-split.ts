@@ -100,3 +100,33 @@ export function buildImageSplitTiles(config: ImageSplitConfig): ImageSplitTile[]
     }
   })
 }
+
+/** Integer half-open cell boundaries shared by desktop and browser. Unlike independently
+ * rounding a normalized origin and size, every boundary belongs to exactly one cell. */
+export function buildImageSplitPixelTiles(
+  config: ImageSplitConfig,
+  width: number,
+  height: number
+): Array<{ x: number; y: number; width: number; height: number }> {
+  const { rows, columns, scalePercent } = parseImageSplitConfig(JSON.stringify(config))
+  if (
+    !Number.isSafeInteger(width) ||
+    !Number.isSafeInteger(height) ||
+    width < columns ||
+    height < rows
+  ) {
+    throw new Error('拆分行列数超过原图像素尺寸，请减少行数或列数')
+  }
+  const linear = Math.sqrt(scalePercent / 100)
+  function span(index: number, count: number, pixels: number): readonly [number, number] {
+    const start = Math.floor((index * pixels) / count)
+    const end = Math.floor(((index + 1) * pixels) / count)
+    const size = Math.max(1, Math.floor((end - start) * linear))
+    return [start + Math.floor((end - start - size) / 2), size] as const
+  }
+  return Array.from({ length: rows * columns }, (_, i) => {
+    const [x, widthPx] = span(i % columns, columns, width)
+    const [y, heightPx] = span(Math.floor(i / columns), rows, height)
+    return { x, y, width: widthPx, height: heightPx }
+  })
+}

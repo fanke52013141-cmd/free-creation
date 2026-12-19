@@ -1,6 +1,7 @@
 // 节点库条目存储：经主进程 SQLite 保存为本机可复用节点/组合。
 import { withoutChatAttachments } from '@shared/engine/chat-data'
 import { create } from 'zustand'
+import { templateEdgeOrder } from '@shared/template-edge-order'
 import type { CanvasEdge, CanvasNode } from '@shared/types'
 import type { WorkflowTemplateRecord } from '@shared/contracts'
 import type { NodeCardShape } from '../canvas/NodeCardShape'
@@ -21,6 +22,7 @@ export interface TemplateEdge {
   toIdx: number
   fromPort?: string
   toPort?: string
+  connectOrder?: number
 }
 
 export interface WorkflowTemplate extends Omit<WorkflowTemplateRecord, 'nodes' | 'edges'> {
@@ -131,7 +133,7 @@ function centerOnCentroid<T extends { dx: number; dy: number }>(nodes: T[]): T[]
 // 工具函数：从编辑器选中形状提取可保存的模板数据
 export function extractTemplateFromSelection(
   nodeShapes: NodeCardShape[],
-  arrowMeta: { fromIdx: number; toIdx: number; fromPort?: string; toPort?: string }[]
+  arrowMeta: TemplateEdge[]
 ): SavePayload {
   if (nodeShapes.length === 0) return { nodes: [], edges: [] }
   const nodes: TemplateNode[] = centerOnCentroid(
@@ -155,7 +157,6 @@ export function extractTemplateFromSelection(
  */
 export function templatePayloadFromGraph(graph: { nodes: CanvasNode[]; edges: CanvasEdge[] }): SavePayload {
   if (graph.nodes.length === 0) return { nodes: [], edges: [] }
-  const indexByShape = new Map(graph.nodes.map((node, index) => [node.id, index]))
   const nodes: TemplateNode[] = centerOnCentroid(
     graph.nodes.map((node) => ({
       nodeType: node.type,
@@ -168,7 +169,16 @@ export function templatePayloadFromGraph(graph: { nodes: CanvasNode[]; edges: Ca
       config: typeof node.params.config === 'string' ? node.params.config : ''
     }))
   )
-  const edges: TemplateEdge[] = graph.edges.flatMap((edge) => {
+  return { nodes, edges: templateEdgesForNodes(graph.nodes, graph.edges) }
+}
+
+/** Input edges come from deriveGraph, never from visual arrows or their bindings. */
+export function templateEdgesForNodes(
+  nodes: ReadonlyArray<{ id: string }>,
+  edges: readonly CanvasEdge[]
+): TemplateEdge[] {
+  const indexByShape = new Map(nodes.map((node, index) => [node.id, index]))
+  return templateEdgeOrder(edges.filter(edge => indexByShape.has(edge.from.nodeId) && indexByShape.has(edge.to.nodeId))).flatMap((edge) => {
     const fromIdx = indexByShape.get(edge.from.nodeId)
     const toIdx = indexByShape.get(edge.to.nodeId)
     if (fromIdx === undefined || toIdx === undefined) return []
@@ -177,9 +187,9 @@ export function templatePayloadFromGraph(graph: { nodes: CanvasNode[]; edges: Ca
         fromIdx,
         toIdx,
         ...(edge.from.portId ? { fromPort: edge.from.portId } : {}),
-        ...(edge.to.portId ? { toPort: edge.to.portId } : {})
+        ...(edge.to.portId ? { toPort: edge.to.portId } : {}),
+        ...(edge.connectOrder !== undefined ? { connectOrder: edge.connectOrder } : {})
       }
     ]
   })
-  return { nodes, edges }
 }

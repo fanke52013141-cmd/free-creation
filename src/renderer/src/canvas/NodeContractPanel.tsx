@@ -20,8 +20,9 @@ import { markUndoPoint } from './history'
 import { revealPanelNode } from './focus-canvas'
 import { ownsPanelAnchor } from './node-pointer-policy'
 import { nodeExecLabel } from './node-status'
+import { moveInputSlot } from './graph'
 import { nodePageIndex } from './node-page-index'
-import { statusText } from '../engine/error-mapping'
+import { recordStatusText } from '../engine/error-mapping'
 import { toast } from '../stores/toast'
 import {
   runNodeManually,
@@ -54,7 +55,7 @@ function runSummary(record: NodeRunRecord): string {
     second: '2-digit'
   })
   const duration = typeof record.durationMs === 'number' ? ` · ${record.durationMs} ms` : ''
-  return `${time} · ${statusText(record.status)}${duration}`
+  return `${time} · ${recordStatusText(record)}${duration}`
 }
 
 async function copyRunText(text: string, label: string): Promise<void> {
@@ -180,12 +181,16 @@ function PortRows({
   title,
   ports,
   connections,
-  previews
+  previews,
+  move,
+  orderLocked
 }: {
   title: string
   ports: PortDecl[]
   connections: Map<string, PortLink[]>
   previews?: Map<string, string>
+  move?: (portId: string, edgeId: TLShapeId, direction: -1 | 1) => void
+  orderLocked?: boolean
 }): React.JSX.Element {
   return (
     <section className="contract-section">
@@ -210,11 +215,23 @@ function PortRows({
                   {port.id}
                   {port.schema ? ` · ${port.schema.id}@${port.schema.version}` : ''}
                 </code>
-                {links.map((link) => (
+                {links.map((link, index) => (
                   <div key={link.id}>
                     <small className="contract-link" title={link.label}>
-                      {link.label}
+                      {move && port.cardinality === 'many' ? `${port.type === 'image' ? '图' : '输入'}${index + 1} · ` : ''}{link.label}
                     </small>
+                    {move && port.cardinality === 'many' && links.length > 1 && (
+                      <span className="contract-slot-actions">
+                        {([-1, 1] as const).map(direction => (
+                          <button key={direction} type="button" className="contract-copy-button"
+                            disabled={orderLocked || index + direction < 0 || index + direction >= links.length}
+                            aria-label={`${link.label}${direction === -1 ? '上移' : '下移'}`}
+                            onClick={() => move(port.id, link.id as TLShapeId, direction)}>
+                            {direction === -1 ? '上移' : '下移'}
+                          </button>
+                        ))}
+                      </span>
+                    )}
                     {link.preview && (
                       <small className="contract-preview" title={link.preview}>
                         当前值：{link.preview}
@@ -722,7 +739,7 @@ export function NodeContractPanel({
     const preview = valuePreview(value)
     if (preview) outputPreviews.set(portId, preview)
   }
-  const run = async (kind: 'node' | 'subgraph'): Promise<void> => {
+  const run = async (kind: 'node' | 'subgraph', promptOptionalOnly = false): Promise<void> => {
     const blocked = graphControlledPiRunNotice(editor, shape.id, shape.props.nodeType)
     if (blocked) {
       toast(blocked)
@@ -746,7 +763,7 @@ export function NodeContractPanel({
           undefined,
           undefined,
           undefined,
-          guiWorkflowInputOptions
+          promptOptionalOnly ? { ...guiWorkflowInputOptions, promptOptionalOnly: true } : guiWorkflowInputOptions
         )
       else await runWorkflowToNode(editor, projectId, providers, shape.id, guiWorkflowInputOptions)
     } finally {
@@ -958,6 +975,8 @@ export function NodeContractPanel({
                 title="输入"
                 ports={ports.in}
                 connections={links?.incoming ?? new Map()}
+                orderLocked={['pending', 'queued', 'running'].includes(nodeExec) || editor.getIsReadonly() || editor.isShapeOrAncestorLocked(shape.id)}
+                move={(portId, edgeId, direction) => { moveInputSlot(editor, shape.id, portId, edgeId, direction) }}
               />
               <TestHarness
                 key={shape.id}
@@ -1015,15 +1034,20 @@ export function NodeContractPanel({
                     {runningAction === 'node' || (runningAction === null && processingElsewhere)
                       ? '运行中…'
                       : runRecord?.status === 'failed'
-                        ? '重试此节点'
+                        ? (runRecord.requiresResultCheck ? '核对后重新运行' : '重试此节点')
                         : '运行此节点'}
                   </button>
                   <button
                     disabled={runningAction !== null || processingElsewhere || Boolean(controlledPiRunNotice)}
+                    title="包含此节点和其上游，顶层节点按依赖顺序逐个执行"
                     onClick={() => void run('subgraph')}
                   >
                     {runningAction === 'subgraph' ? '运行中…' : '运行至此节点'}
                   </button>
+                  {shape.props.nodeType === 'composite' && ports.in.some(port=>!links?.incoming.get(port.id)?.length) && (
+                    <button type="button" disabled={runningAction !== null || processingElsewhere || Boolean(controlledPiRunNotice)}
+                      onClick={() => void run('node', true)}>配置本次输入并运行</button>
+                  )}
                 </div>
                 <div className="contract-diagnostic-export">
                   <button disabled={!runRecord} onClick={() => void exportDiagnostics()}>

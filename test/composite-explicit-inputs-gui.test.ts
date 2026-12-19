@@ -237,8 +237,10 @@ describe('GUI 接线门禁（NF-5.1：显式确认，不再是自动推导黑盒
   it('首次封装在同一操作里校验、保存草稿并发布', () => {
     expect(saveDialog).toContain('<CompositeSaveSettings')
     expect(saveDialog).toContain('onClick={() => void saveComposite()}')
-    expect(saveDialog.indexOf('composite.validate({ manifest: edited })')).toBeLessThan(saveDialog.indexOf('composite.draftSave'))
-    expect(saveDialog.indexOf('composite.draftSave')).toBeLessThan(saveDialog.indexOf('composite.publish('))
+    const submit = read('src/renderer/src/composite/first-save.ts')
+    expect(saveDialog).toContain('await commitFirstComposite(window.api.composite, edited')
+    expect(submit.indexOf('await api.validate')).toBeLessThan(submit.indexOf('await api.draftSave'))
+    expect(submit.indexOf('await api.draftSave')).toBeLessThan(submit.indexOf('await api.publish'))
     expect(saveDialog).not.toContain('保存并去编辑接口')
     for (const label of ['输入', '输出', '其他']) expect(settings).toContain(`<h3>${label}</h3>`)
     expect(settings).not.toContain('<details')

@@ -115,6 +115,8 @@ export class BatchConnectionIndex {
   private readonly predecessor = new Map<TLShapeId, Set<TLShapeId>>()
   private readonly targetRows = new Map<TLShapeId, BatchArrow>()
   private readonly targetPorts = new Map<string, InputSlot>()
+  // Per gesture, per target port. Initialized only after preflight succeeds.
+  private readonly orderCursors = new Map<string, { last: number; byId: Map<TLShapeId, number> }>()
   private readonly currentPageCards = new Set<TLShapeId>()
   private readonly sourceIds: ReadonlySet<TLShapeId>
   private readonly bounds = new Map<TLShapeId, Box>()
@@ -221,6 +223,41 @@ export class BatchConnectionIndex {
     if (!rows) return []
     // Map insertion order here is the original page scan order.
     return [...rows.values()].filter((row) => row.fromPort !== source.portId).map((row) => row.id)
+  }
+
+  /** Preserve each old slot's *actual* execution order on its first edit. Reading
+   * an imported canvas never rewrites it. A successful same-source replacement
+   * inherits its slot rather than moving other references. No second page scan. */
+  nextInputOrder(portId: string, replaced: readonly TLShapeId[]): number {
+    let cursor = this.orderCursors.get(portId)
+    if (!cursor) {
+      const rows = [...this.targetRows.values()]
+        .filter(row => row.toPort === portId && row.start && row.fromPort && this.currentPageCards.has(row.start))
+        .map(row => this.editor.getShape(row.id))
+        .filter(shape => shape?.type === 'arrow' && typeof shape.meta?.iterationProvenance !== 'string')
+        .map(shape => ({
+          shape: shape!,
+          rank: typeof shape!.meta?.connectOrder === 'number' ? shape!.meta.connectOrder : Infinity
+        }))
+        .sort((a, b) => a.rank - b.rank ||
+          String(a.shape.index ?? '').localeCompare(String(b.shape.index ?? '')))
+      const byId = new Map<TLShapeId, number>()
+      const needsRanks = rows.some(({ rank }, i) => !Number.isSafeInteger(rank) || rank < 1 ||
+        rank === Number.MAX_SAFE_INTEGER || (i > 0 && rows[i - 1].rank === rank))
+      rows.forEach(({ shape, rank }, i) => {
+        const effectiveRank = needsRanks ? i + 1 : rank
+        byId.set(shape.id, effectiveRank)
+        if (rank !== effectiveRank && !replaced.includes(shape.id))
+          this.editor.updateShape({ id: shape.id, type: 'arrow', meta: { ...shape.meta, connectOrder: effectiveRank } })
+      })
+      cursor = { last: rows.length ? byId.get(rows[rows.length - 1].shape.id)! : 0, byId }
+      this.orderCursors.set(portId, cursor)
+    }
+    for (const id of replaced) {
+      const rank = cursor.byId.get(id)
+      if (rank !== undefined) return rank
+    }
+    return ++cursor.last
   }
 
   connectedPortIds(id: TLShapeId): ReadonlySet<string> {

@@ -27,6 +27,7 @@ import {
 import { compositeFanInRanks } from '@shared/composite/fan-in-order'
 import { verifyCompositeSnapshotTree } from '@shared/composite/node-snapshot'
 import {
+  allowsIndependentFailureWait,
   compositeDownstreamOf,
   compositePredecessors,
   nextSchedulableNodes,
@@ -40,7 +41,7 @@ import { createEdge } from '../canvas/graph'
 import { runNodeManually } from '../engine/executor'
 import { mountIsolatedCompositeTopology } from '../engine/isolated-composite-topology'
 import { projectNodeOutputs } from '../nodes/nodeValues'
-import { PARTIAL_BRANCH_FAILURE } from '@shared/engine/composite-run-contract'
+import { OPTIONAL_BRANCH_WAIT, OPTIONAL_BRANCH_WAIT_MESSAGE, PARTIAL_BRANCH_FAILURE } from '@shared/engine/composite-run-contract'
 import { COMPOSITE_DISPATCH_STOPPED, createCompositeDispatchGate } from './dispatch-gate'
 import { readStoredNodeRunStatus } from '@shared/engine/run-status'
 
@@ -96,6 +97,7 @@ async function execute(
   const runtimeVersion = compositeRuntimeVersion(manifest)
   let claimSent = false
   let ledgerFinished = false
+  let restoredFailures: string[] = []
   let successfulSteps = 0
   let failure: CompositeRunFailure | undefined
   // 记录因缺少输入等被跳过的内部节点，输出缺失时给出可定位的原因。
@@ -166,10 +168,22 @@ async function execute(
         contentHash,
         attemptId,
         resumeWaitRevision: request.resumeWaitRevision,
+        supportsFailedStepReplay: true,
         resume: true
       })
-      if (!claimed.ok || claimed.data !== true)
+      if (!claimed.ok || claimed.data === false || claimed.data == null)
         return { runId, status: 'failed', reason: '节点流等待未满足或已被续跑', stepCount: 0 }
+      if (claimed.data !== true) {
+        const proof = claimed.data as Partial<import('@shared/engine/composite-run-contract').CompositeResumeWithWarnings>
+        if (proof.claimed !== true || proof.runId !== runId || proof.attemptId !== attemptId ||
+            proof.contentHash !== contentHash || proof.revision !== request.resumeWaitRevision ||
+            typeof proof.stepKey !== 'string' || !request.humanSubmissions?.[proof.stepKey] ||
+            !Array.isArray(proof.failedSteps) || !proof.failedSteps.every(key => typeof key === 'string') ||
+            new Set(proof.failedSteps).size !== proof.failedSteps.length ||
+            !allowsIndependentFailureWait(manifest, proof.stepKey, proof.failedSteps))
+          throw new Error('COMPOSITE_RESUME_WARNING_UNCONFIRMED')
+        restoredFailures = proof.failedSteps
+      }
     } else {
       const registered = await window.api.composite.runStart({
           id: runId,
@@ -425,6 +439,8 @@ async function execute(
     let stopScheduling = false
     let waitingStepKey: string | null = null
     let unconfirmedStep = false
+    let unsafeWait = false
+    const confirmedFailures = new Set(restoredFailures)
     const first: { failure?: { nodeId: string; reason: string; code: string } } = {}
     const noteFailure = (nodeId: string, reason?: string, cancelled = false): void => {
       first.failure ??= {
@@ -478,6 +494,7 @@ async function execute(
         // Admission was not seen by this worker. Read only; never dispatch the node on ambiguity.
         () => false, nodeId
       )
+      let unresolvedSubmissions = 0
       const result = await runNodeManually(
         runEditor,
         projectId,
@@ -487,6 +504,11 @@ async function execute(
         undefined,
         {
           ...runContext,
+          onRemoteSubmission: () => { unresolvedSubmissions++; runContext.onRemoteSubmission?.() },
+          onKnownOutcome: (code) => {
+            // TASK_RECOVERABLE identifies a previous job; its final result is not confirmed.
+            if (code && code !== 'TASK_RECOVERABLE') unresolvedSubmissions = Math.max(0, unresolvedSubmissions - 1)
+          },
           onStepFailure: (reason, cancelled) => {
             if (!request.signal?.cancelled) noteFailure(nodeId, reason, cancelled)
           }
@@ -514,21 +536,35 @@ async function execute(
       // W4：skipped 如实记账（此前误记 completed），跳过原因随步骤台账可查。
       const stepStatus = request.signal?.cancelled || result.cancelled ? 'cancelled'
         : result.status === 'failed' ? 'failed' : result.status === 'skipped' ? 'skipped' : 'completed'
+      const confirmedFailure = stepStatus === 'failed' && !result.dispatchStopped &&
+        !unresolvedSubmissions && nodeType !== 'composite'
       await confirm(() => window.api.composite.runStep({
         runId, attemptId, stepKey: nodeId, nodeType, status: stepStatus,
+        ...(confirmedFailure ? { confirmedFailure: true } : {}),
         ...(result.reason ? { reason: result.reason } : {})
       }), 'COMPOSITE_STEP_FINISH_UNCONFIRMED', (proof) =>
-        proof.run.status === 'running' && proof.step?.nodeType === nodeType && proof.step.status === stepStatus,
+        proof.run.status === 'running' && proof.step?.nodeType === nodeType && proof.step.status === stepStatus &&
+        (!confirmedFailure || proof.step.confirmedFailure === true),
       nodeId)
       if (result.dispatchStopped) return { outcome: 'dispatch-stopped', reason: result.reason }
       if (result.cancelled) return { outcome: 'cancelled', reason: result.reason }
       if (result.status === 'failed') {
+        if (!confirmedFailure) unsafeWait = true
+        else confirmedFailures.add(nodeId)
         return { outcome: 'failed', reason: result.reason ?? `内部节点失败：${nodeId}` }
       }
       if (result.status === 'skipped') return { outcome: 'skipped', reason: result.reason }
       return { outcome: 'ok' }
     }
 
+    // The main process returned these exact terminal step keys in the same transaction
+    // that claimed the satisfied revision. Never redispatch them or project their output.
+    for (const nodeId of restoredFailures) {
+      if (!nodeTypeById.has(nodeId) || completedSteps.has(nodeId)) throw new Error('COMPOSITE_RESUME_CONFLICT')
+      noteFailure(nodeId, '可选分支在上一执行段失败，未重复执行')
+      blocked.add(nodeId)
+      for (const child of compositeDownstreamOf(nodeId, predecessors)) blocked.add(child)
+    }
     // AF-07：续跑跳过已完成步骤（保护已付费任务，不自动重做）。
     for (const nodeId of nodeOrder) {
       const nodeType = nodeTypeById.get(nodeId) ?? ''
@@ -580,6 +616,7 @@ async function execute(
             .catch((error: unknown) => {
               const unconfirmed = error instanceof Error &&
                 /^COMPOSITE_STEP_(ADMISSION|CHECKPOINT|FINISH)_UNCONFIRMED$/.test(error.message)
+              unsafeWait = true
               if (unconfirmed) unconfirmedStep = true
               const reason = unconfirmed
                 ? '节点流步骤状态未确认，请先核对运行记录，勿重复生成'
@@ -594,6 +631,7 @@ async function execute(
       const done = await Promise.race([...running.values()])
       running.delete(done.nodeId)
       if (done.outcome === 'failed' || done.outcome === 'cancelled') {
+        if (done.outcome === 'cancelled') unsafeWait = true
         noteFailure(done.nodeId, done.reason, done.outcome === 'cancelled')
         blocked.add(done.nodeId)
         if (executionPolicy.onBranchFailure === 'continue') {
@@ -653,7 +691,9 @@ async function execute(
         dispatchStopped: true, stepCount: successfulSteps
       }
     }
-    if (waitingStepKey && !firstFailure) {
+    const canCarryWarnings = waitingStepKey && !dispatch.gate.stopped && !unsafeWait &&
+      allowsIndependentFailureWait(manifest, waitingStepKey, [...confirmedFailures])
+    if (waitingStepKey && (!firstFailure || canCarryWarnings)) {
       // 所有已准入的兄弟都已写完检查点并结算，此时才允许外部提交、领取下一代。
       const stepKey = waitingStepKey
       const node = manifest.graph.nodes.find((item) => item.id === stepKey)
@@ -662,9 +702,11 @@ async function execute(
       if (type !== 'text' && type !== 'json' && type !== 'image' && type !== 'video')
         throw new Error('COMPOSITE_WAIT_CONTRACT_UNRESOLVED')
       await confirm(() => window.api.composite.runWait({
-        runId, attemptId, stepKey, nodeType: 'human-task', inlineOutputType: type
+        runId, attemptId, stepKey, nodeType: 'human-task', inlineOutputType: type,
+        ...(firstFailure ? { confirmedFailedKeys: [...confirmedFailures] } : {})
       }), 'COMPOSITE_WAIT_UNCONFIRMED', (proof) =>
-        proof.run.status === 'waiting-input' && proof.wait?.stepKey === stepKey &&
+        proof.run.status === 'waiting-input' && (!firstFailure || proof.run.errorCode === OPTIONAL_BRANCH_WAIT) &&
+        proof.wait?.stepKey === stepKey &&
         proof.wait.revision > (request.resumeWaitRevision ?? 0) &&
         (proof.wait.state === 'open' || proof.wait.state === 'satisfied'),
       stepKey)
@@ -672,7 +714,7 @@ async function execute(
         runId,
         status: 'waiting',
         waitingStepKey,
-        reason: `节点流等待人工任务「${waitingStepKey}」提交后续跑`,
+        reason: firstFailure ? OPTIONAL_BRANCH_WAIT_MESSAGE : `节点流等待人工任务「${waitingStepKey}」提交后续跑`,
         stepCount: successfulSteps
       }
     }

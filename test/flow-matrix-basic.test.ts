@@ -6,6 +6,7 @@
 // C：上游失败/跳过对下游的语义（显式失败、不静默复用旧输出、分支隔离、重跑取新值）。
 import { beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { runNodeManually, runWorkflow, runWorkflowForNodes } from '@renderer/engine/executor'
+import { readNodeRunRecord } from '@renderer/engine/runRecord'
 import type { CompositeManifest } from '@shared/composite/manifest'
 import { currentTextResult } from '@shared/engine/deterministic-projections'
 import { registerAllNodeTypes } from './helpers/registerNodes'
@@ -560,7 +561,7 @@ describe('A · 单节点冒烟 · 本地媒体节点（桩信封）', () => {
             mediaPath: 'D:/t/src.png',
             mediaMime: 'image/png'
           },
-          { id: 'n1', nodeType: 'image-split', config: { rows: 1, cols: 2 } }
+          { id: 'n1', nodeType: 'image-split', config: { rows: 1, columns: 2 } }
         ],
         [{ from: 'src', to: 'n1', fromPort: 'out-image', toPort: 'in-image' }]
       )
@@ -1105,7 +1106,7 @@ describe('B · 基础拓扑', () => {
 })
 
 describe('C · 失败/跳过语义', () => {
-  it('C1 上游 failed → 下游显式 failed（phase=input），不静默复用旧值', async () => {
+  it('C1 上游 failed → 下游受阻并记录失败根因，不静默复用旧值', async () => {
     const { editor, node } = buildFlowEditor(
       [
         { id: 'bad', nodeType: 'json', text: '{bad-json' },
@@ -1116,8 +1117,9 @@ describe('C · 失败/跳过语义', () => {
     await runWorkflow(editor, 'p-c1', [])
     expect(runStateOf(node('bad')).run).toBe('failed')
     const sink = runStateOf(node('sink'))
-    expect(sink.run).toBe('failed')
-    expect(sink.reason ?? '').toMatch(/上游|未产生|输入/)
+    expect(sink.run).toBe('skipped')
+    expect(readNodeRunRecord(node('sink')?.meta.nodeRun)?.rootCauseIds).toEqual(['bad'])
+    expect(sink.reason ?? '').toMatch(/上游|受阻|输入/)
   })
 
   it('C2 上游跳过后，可选输入的下游可以使用固定值', async () => {

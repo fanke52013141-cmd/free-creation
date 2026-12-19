@@ -218,6 +218,8 @@ export interface NodeExecutionContext {
    * headless 路径可以不注入该回调，它仍会保留 nodeResult 供输出契约使用。
    */
   emitArtifact?: (artifact: ProducedArtifact) => void
+  /** A single frozen row-major grid; headless/older hosts may consume individual artifacts instead. */
+  emitArtifactGrid?: (artifacts: ProducedArtifact[], columns: number) => void
   outgoing?: Array<{ nodeId: string; fromPortId: string; toPortId: string }>
   runSubflow?: (request: SubflowRequest) => Promise<SubflowOutput>
   /** 组合节点执行入口：由 renderer 注入隔离执行服务（不把内部节点写进用户当前画布）。 */
@@ -271,6 +273,8 @@ export interface NodeExecutionResult {
   /** 节点流内部停在人工等待：不是完成，也不是普通 skipped。 */
   waiting?: boolean
   diagnosticPhase?: NodeExecutionPhase
+  /** Current host request returned a durable Agent wait or blocked task; not permission to dispatch. */
+  agentContinuationReceipt?: true
   /** W4 失败定位：组合等嵌套执行失败时，可定位的内部节点/端口 ID（只存 ID）。 */
   failureNodeId?: string
   failurePortId?: string

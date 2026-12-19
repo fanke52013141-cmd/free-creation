@@ -137,6 +137,21 @@ describe('C1：text/ai-process 可调度目标', () => {
     )
   })
 
+  it('keeps image input on the canvas only; saved pre-image v1 documents retain the exact old contract', () => {
+    const current = node('ai-process', 1, { mode: 'json' })
+    const physical = flowTargetPorts(current)
+    expect(physical.find((port) => port.id === 'in-images')).toMatchObject({
+      dir: 'in', type: 'image', required: false, cardinality: 'many'
+    })
+    for (const purpose of ['admission', 'settlement'] as const)
+      expect(flowTargetContract(current, purpose)?.inputs).toEqual(['in-text', 'in-json'])
+    expect(aiProcessFlowInputsValid([{ targetPortId: 'in-images', values: [IMAGE_VALUE] }])).toBe(false)
+    const old = physical.filter((port) => port.id !== 'in-images')
+    expect(flowTargetPorts({ ...current, ports: old })).toEqual(old)
+    // Corrupt or incomplete metadata never supplies its own expected declaration.
+    expect(flowTargetPorts({ ...current, ports: old.slice(1) })).toEqual(old)
+  })
+
   it('flowTargetPorts 与注册表端口逐字段一致（portIdentity 口径）', async () => {
     const { getNodeType, getNodePorts } = await import('../src/renderer/src/nodes/registry')
     const identity = (

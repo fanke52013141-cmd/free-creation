@@ -9,7 +9,7 @@ export interface MigrationDatabase {
   prepare?(sql: string): { all(): unknown[] }
 }
 
-export const DB_SCHEMA_VERSION = 46
+export const DB_SCHEMA_VERSION = 47
 
 const migrations: ReadonlyArray<(database: MigrationDatabase) => void> = [
   (database) => {
@@ -753,7 +753,10 @@ const migrations: ReadonlyArray<(database: MigrationDatabase) => void> = [
       );
     `)
   },
-  ...integrationSql().map((sql) => (database: MigrationDatabase) => database.exec(sql))
+  ...integrationSql().map((sql) => (database: MigrationDatabase) => database.exec(sql)),
+  // M47: old/ambiguous failures cannot acquire a recovery proof retroactively.
+  (database) => database.exec(`ALTER TABLE composite_run_steps ADD COLUMN confirmed_failure INTEGER NOT NULL
+    DEFAULT 0 CHECK (confirmed_failure IN (0,1))`)
 ]
 
 // The same immutable statements create new databases and identify pre-release

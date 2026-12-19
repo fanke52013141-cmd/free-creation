@@ -79,7 +79,9 @@ export function repairTldrawSnapshot(
             status: 'cancelled' as const,
             finishedAt,
             durationMs: Math.max(0, finishedAt - run.startedAt),
-            error: { phase: 'execution' as const, reason: '应用关闭或重启中断了上次运行，请重新运行' }
+            error: { phase: 'execution' as const, reason: run.requiresResultCheck
+              ? '应用已中断，请先核对供应商原任务及本地素材，避免重复生成。'
+              : '应用关闭或重启中断了上次运行，请重新运行' }
           }
         : null
       repairedStore[id] = {

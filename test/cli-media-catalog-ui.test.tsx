@@ -140,7 +140,10 @@ it('switching accounts clears discovery, status and the old model draft', async 
   expect(document.querySelector('input[type=password]')).toBeNull()
   expect(button('添加模型').disabled).toBe(true)
 })
-it('legacy provider manager routes CLI catalog entries to the correct account instead of shadow-saving them', async () => {
+it('verified legacy provider opens the inline model editor scoped to that account, never a shadow writer', async () => {
+  const legacy = { ...connections[1], id: 'legacy-old', name: '已验证的旧账号' }
+  api.models.listConnections.mockResolvedValueOnce(ok([...connections, legacy]))
+  const scopedList = api.models.listDefinitions
   await act(async () => {
     useGatewayStore.getState().openSettings()
     root.render(<><ProviderSettingsPanel /><ModelCatalogPanel /></>)
@@ -148,7 +151,15 @@ it('legacy provider manager routes CLI catalog entries to the correct account in
   const verified = Array.from(document.querySelectorAll<HTMLButtonElement>('.gw-item'))
     .find((item) => item.textContent?.includes('verified'))
   await click(verified!)
-  expect(useGatewayStore.getState()).toMatchObject({ catalogOpen: true, settingsOpen: false, catalogConnectionId: 'legacy-old' })
+  expect(useGatewayStore.getState()).toMatchObject({ catalogOpen: false, settingsOpen: true })
+  const editor = document.querySelector<HTMLElement>('.gw-provider-catalog')!
+  expect(editor).not.toBeNull()
+  expect(scopedList).toHaveBeenCalledWith(legacy.id)
+  expect(editor.querySelector<HTMLInputElement>('input')?.value).toBe(legacy.name)
+  expect(editor.querySelector('input[type=password]')).toBeNull()
+  // Even the probe is addressed to this account, and never saves a legacy shadow.
+  await click(button('检测本机 CLI'))
+  expect(api.gateway.testProvider).toHaveBeenCalledWith(expect.objectContaining({ id: legacy.id, specId: 'dreamina' }))
   expect(api.gateway.saveProvider).not.toHaveBeenCalled()
 })
 

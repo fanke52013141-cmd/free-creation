@@ -96,6 +96,7 @@ describe('SQLite user_version migrations', () => {
     expect(schemas.at(43)).toContain('flow_mcp_intents')
     expect(schemas.at(44)).toContain('flow_mcp_revision')
     expect(schemas.at(45)).toContain('flow_mcp_command_bindings')
+    expect(schemas.at(46)).toContain('confirmed_failure')
   })
 
   it('每个迁移整体包在单个事务里：迁移语句与 user_version 推进同提交', () => {

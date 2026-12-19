@@ -19,7 +19,7 @@ import { commandInputInjections, SCOPED_LEASE_PREFIX } from '@shared/agent-flow/
 import type { CompositeRunRequest } from '@shared/engine/composite-run-contract'
 import { deriveGraph } from '../canvas/graph'
 import { markUndoPoint } from '../canvas/history'
-import { materializeArtifact, materializeDocumentArtifact } from '../canvas/artifact-materializer'
+import { materializeArtifact, materializeArtifactGrid, materializeDocumentArtifact } from '../canvas/artifact-materializer'
 import type { NodeCardShape, NodeCardProps } from '../canvas/NodeCardShape'
 import { agentOutputValue } from '@shared/agent-flow/video-adapter'
 import {
@@ -31,7 +31,7 @@ import {
 } from './contracts'
 import type { NodeExecutionContext, NodeExecutionResult, SubflowRequest } from './executor-types'
 import { readStoredNodeRunStatus } from '@shared/engine/run-status'
-import type { NodeMetaPatch } from '@shared/engine/executor-types'
+import type { NodeMetaPatch, ProducedArtifact } from '@shared/engine/executor-types'
 import { inputText, iterationItemValue } from '@shared/engine/inputs'
 import { boundedIterationId } from '@shared/engine/executors/iterate'
 import { mergedPrompt } from '@shared/engine/helpers'
@@ -58,7 +58,7 @@ import { compileIterationGraph, type IterationGraphPlan } from './topology'
 import { prepareIsolatedCompositeStep } from './isolated-composite-topology'
 import { iterationBodyFingerprint } from './iteration-fingerprint'
 import { ownsLane, prepareIterationProjection, type IterationProjection } from '../canvas/iteration-projection'
-import { useEngineStore } from './store'
+import { useEngineStore, issueSummary, type RunError } from './store'
 import { mergeChatReply } from '@shared/engine/chat-data'
 import { nodeLifetime } from './node-lifetime'
 import { acquireNodeResource, hasNodeTask, useResourceQueue, withReleasedSlot } from './resource-queue'
@@ -104,6 +104,8 @@ import { AgentOutputSetSchema, agentOutputSetMatchesAssets } from '@shared/agent
 import { canonicalFlowJson } from '@shared/agent-flow/semantic-revision'
 import {
   collectWorkflowInputGaps,
+  compositeFormExtras,
+  expandFormInput,
   missingWorkflowPorts,
   workflowInputValue,
   type WorkflowInputOptions
@@ -165,7 +167,7 @@ interface WorkflowContext {
   /** 当前循环项的独立 runId：并发隔离时资源占用/排队键加此维度，避免各项互踩。 */
   itemRunId?: string
   onRemoteSubmission?: () => void
-  onKnownOutcome?: () => void
+  onKnownOutcome?: (code?: string) => void
   /** 影子隔离时的真实编辑器引用：运行历史（按项 runId 去重、追加安全）仍写真实卡供资产回溯。 */
   realEditor?: Editor
   /** 当前循环项的画布泳道（runSubflowForIterate 创建）；产物落点与提示词注入读它。 */
@@ -229,7 +231,7 @@ function reportRunError(
   ctx: WorkflowContext,
   label: string,
   reason: string,
-  detail: { nodeId?: string; phase?: 'input' | 'execution' | 'output' }
+  detail: Pick<RunError, 'nodeId' | 'phase' | 'kind' | 'rootCauseIds'>
 ): void {
   // 循环内单次尝试的失败已进入节点轨迹；只由循环执行器上报重试后的最终结果。
   if (!ctx.isolated && !ctx.batch) useEngineStore.getState().addError(label, reason, detail)
@@ -369,7 +371,7 @@ function executionGateway(
   control: RunControl,
   projectId: string,
   onRemoteSubmission?: () => void,
-  onKnownOutcome?: () => void,
+  onKnownOutcome?: (code?: string) => void,
   ownsNode?: () => boolean,
   checkDispatch?: (mayBill: boolean) => boolean,
   timing?: Omit<GenerationObserver,'active'>
@@ -775,6 +777,15 @@ function finishRunRecord(
         }
       : {})
   }
+  if (status === 'success') delete finalRecord.requiresResultCheck
+  if (finalRecord.requiresResultCheck && !ctx.isolated && !ctx.batch) {
+    const store = useEngineStore.getState()
+    const already = store.errors.some((e) => e.nodeId === node.id)
+    if (already) {
+      useEngineStore.setState({ errors: store.errors.map((e) =>
+        e.nodeId === node.id ? { ...e, kind: 'review' as const } : e) })
+    }
+  }
   ctx.editor.updateShape({
     id,
     type: 'node-card',
@@ -972,6 +983,44 @@ async function invokeExecutor(
   let submittedRecipe: { prompt: string; paramsJson: string } | undefined
   const outgoing = (executionPlan(ctx).outgoing.get(node.id) ?? [])
     .map((e) => ({ nodeId: e.to.nodeId, fromPortId: e.from.portId, toPortId: e.to.portId }))
+  const persistArtifactRecipe = (artifact: ProducedArtifact): void => {
+    if (typeof window.api?.saveArtifactRecipe === 'function') {
+      recipeWrites.push(
+        window.api
+          .saveArtifactRecipe({
+            projectId: ctx.projectId,
+            mediaId: artifact.mediaId,
+            runId: record.runId,
+            producerNodeId: node.id,
+            nodeType: node.type,
+            contractVersion: node.contractVersion,
+            fullPrompt:
+              submittedRecipe?.prompt ??
+              (node.content.kind === 'text' ? node.content.text : shape.props.text),
+            paramsJson: submittedRecipe?.paramsJson ?? recipeParams(shape.props.config),
+            modelKey: record.target?.modelId,
+            providerId: record.target?.providerId,
+            // P1-B：生成来源保存/失败的诊断事件用真实 trace 关联，不再标记 correlationMissing。
+            ...(record.traceId ? { traceId: record.traceId } : {}),
+            inputMediaIds: [
+              ...new Set(
+                Array.from(inputs.values()).flatMap((packets) =>
+                  packets.flatMap((packet) =>
+                    'mediaId' in packet.value ? [packet.value.mediaId] : []
+                  )
+                )
+              )
+            ],
+            createdAt: Date.now()
+          })
+          .then(
+            (saved) => saved.ok,
+            () => false
+          )
+      )
+    }
+  }
+  let gridDelivered = false
   const nodeCtx: NodeExecutionContext = {
     executionId: record.nodeExecutionId,
     iteration: ctx.iteration,
@@ -1094,41 +1143,7 @@ async function invokeExecutor(
       })
     },
     emitArtifact: (artifact) => {
-      if (typeof window.api?.saveArtifactRecipe === 'function') {
-        recipeWrites.push(
-          window.api
-            .saveArtifactRecipe({
-              projectId: ctx.projectId,
-              mediaId: artifact.mediaId,
-              runId: record.runId,
-              producerNodeId: node.id,
-              nodeType: node.type,
-              contractVersion: node.contractVersion,
-              fullPrompt:
-                submittedRecipe?.prompt ??
-                (node.content.kind === 'text' ? node.content.text : shape.props.text),
-              paramsJson: submittedRecipe?.paramsJson ?? recipeParams(shape.props.config),
-              modelKey: record.target?.modelId,
-              providerId: record.target?.providerId,
-              // P1-B：生成来源保存/失败的诊断事件用真实 trace 关联，不再标记 correlationMissing。
-              ...(record.traceId ? { traceId: record.traceId } : {}),
-              inputMediaIds: [
-                ...new Set(
-                  Array.from(inputs.values()).flatMap((packets) =>
-                    packets.flatMap((packet) =>
-                      'mediaId' in packet.value ? [packet.value.mediaId] : []
-                    )
-                  )
-                )
-              ],
-              createdAt: Date.now()
-            })
-            .then(
-              (saved) => saved.ok,
-              () => false
-            )
-        )
-      }
+      persistArtifactRecipe(artifact)
       if (ctx.token.cancelled || (ctx.ownsNode && !ctx.ownsNode())) return
       const current = ctx.editor.getShape<NodeCardShape>(id) ?? shape
       // Agent commands publish from their committed fixed version. Adding an
@@ -1170,6 +1185,17 @@ async function invokeExecutor(
       }
       // 同一次执行中的多个产物需要作为同一个撤销单元落到画布，保持操作可逆。
       ctx.editor.run(() => materializeArtifact(ctx.editor, current, artifact, ctx.runId))
+    },
+    emitArtifactGrid: (artifacts, columns) => {
+      if (gridDelivered || ctx.token.cancelled || (ctx.ownsNode && !ctx.ownsNode())) return
+      gridDelivered = true
+      // Commands persist receipts before visuals; iterations own lane placement.
+      if (ctx.command || ctx.iterationLane) {
+        for (const artifact of artifacts) nodeCtx.emitArtifact?.(artifact)
+        return
+      }
+      for (const artifact of artifacts) persistArtifactRecipe(artifact)
+      materializeArtifactGrid(ctx.editor, shape, artifacts, columns, ctx.runId)
     },
     runSubflow,
     runComposite: (request) =>
@@ -1297,6 +1323,7 @@ async function collectNodeInputs(
   }
   if (!injection) {
     return collectContractInputs(node, executionPlan(ctx).incoming.get(node.id) ?? [], ctx.outputs, {
+      sourceNodes: executionPlan(ctx).byId,
       skippedNodes: ctx.skippedNodes,
       deferRequiredInputs: node.type === 'composite'
     })
@@ -1322,6 +1349,7 @@ async function collectNodeInputs(
     media?.ok ? { projectId: ctx.projectId, assets: media.data } : undefined
   )
   return collectContractInputs(node, executionPlan(ctx).incoming.get(node.id) ?? [], ctx.outputs, {
+    sourceNodes: executionPlan(ctx).byId,
     skippedNodes: ctx.skippedNodes,
     deferRequiredInputs: node.type === 'composite',
     ignoreEdgeIds: controlEdges.map((edge) => edge.id),
@@ -1601,6 +1629,30 @@ async function executeNodeUnscheduled(
     traceId: ctx.traceId,
     nodeExecutionId: newNodeExecutionId()
   }
+  // Ordinary nodes have no durable provider ledger. Mark possible side effects at
+  // the gateway boundary, not by classifying translated timeout/error strings.
+  if (!ctx.command && !ctx.compositeRunContext && !ctx.itemRunId &&
+      node.type !== 'iterate' && node.type !== 'composite') {
+    const owner = ctx
+    let unsettled = 0
+    ctx = {
+      ...owner,
+      onRemoteSubmission() {
+        unsettled++
+        record.requiresResultCheck = true
+        writeRunRecord(owner, shapeId, record)
+        owner.onRemoteSubmission?.()
+      },
+      onKnownOutcome() {
+        unsettled = Math.max(0, unsettled - 1)
+        if (!unsettled) {
+          delete record.requiresResultCheck
+          writeRunRecord(owner, shapeId, record)
+        }
+        owner.onKnownOutcome?.()
+      }
+    }
+  }
   setExec(ctx, shapeId, 'running')
   writeRunRecord(ctx, shapeId, record)
   recordRunTrace(ctx, node, record, 'input', 'info', '开始收集并校验输入端口', {
@@ -1638,7 +1690,8 @@ async function executeNodeUnscheduled(
         shape.props.text,
         executionPlan(ctx).incoming.get(node.id) ?? [],
         collected.value,
-        supplied
+        supplied,
+        workflowInputs.offerCompositeOverrides
       )
       // 仅对尚未供值的缺口弹汇总表单（预检已补或已确认跳过的端口不重复弹）。
       const acknowledged = new Set(
@@ -1653,13 +1706,13 @@ async function executeNodeUnscheduled(
       )
       // 已确认跳过的可选端口不能再走单端口兜底弹窗（否则汇总表单后还会再问一次）。
       missing = missing.filter((port) => !(acknowledged.has(port.id) && !port.required))
-      if (workflowInputs.requestInputs && unsupplied.length > 0) {
+      const primaryGaps = unsupplied.map(port => ({ nodeId: node.id, title: node.title || node.type, port }))
+      const extraGaps = (unsupplied.length > 0 || workflowInputs.promptOptionalOnly) && workflowInputs.offerCompositeOverrides && workflowInputs.requestInputs
+        ? compositeFormExtras(node, executionPlan(ctx).incoming.get(node.id) ?? [], supplied, primaryGaps, workflowInputs.skippedPorts)
+        : []
+      if (workflowInputs.requestInputs && (unsupplied.length > 0 || (workflowInputs.promptOptionalOnly && extraGaps.some(g => g.source !== 'connected')))) {
         // 汇总表单：一次性补齐当前节点所有缺口（单节点/组合公开输入层均走此处）。
-        const gaps = unsupplied.map((port) => ({
-          nodeId: node.id,
-          title: node.title || node.type,
-          port
-        }))
+        const gaps = [...primaryGaps, ...extraGaps]
         recordRunTrace(ctx, node, record, 'input', 'info', '等待补充本次运行的输入')
         const values = await requestInput(() => workflowInputs.requestInputs!({
           projectId: ctx.projectId,
@@ -1674,7 +1727,8 @@ async function executeNodeUnscheduled(
           shape.props.text,
           executionPlan(ctx).incoming.get(node.id) ?? [],
           collected.value,
-          supplied
+          supplied,
+          workflowInputs.offerCompositeOverrides
         ).filter(
           (port) =>
             port.required ||
@@ -1682,7 +1736,7 @@ async function executeNodeUnscheduled(
         )
       }
       const injections: ContractInputInjection[] = []
-      const resolveInput = async (port: PortDecl): Promise<NodeValue | null> => {
+      const resolveInput = async (port: PortDecl): Promise<readonly NodeValue[] | null> => {
         const entry = supplied.find((input) => input.nodeId === node.id && input.portId === port.id)
         let input = entry?.value
         if (!input && workflowInputs.requestInput) {
@@ -1702,17 +1756,17 @@ async function executeNodeUnscheduled(
         if (ctx.token.cancelled) return null
         if (!input)
           throw new Error(`输入契约：缺少 ${port.name}（${node.id}/${port.id}，${port.type}）`)
-        const assets =
-          input.kind === 'media' ? await window.api.listMedia(ctx.projectId) : undefined
+        const items = expandFormInput(port, input)
+        const assets = items.some(item => item.kind === 'media') ? await window.api.listMedia(ctx.projectId) : undefined
         if (assets && !assets.ok) throw new Error('输入契约：无法读取项目素材')
-        const value = workflowInputValue(port, input, assets?.ok ? assets.data : [])
+        const value = items.map(item => workflowInputValue(port, item, assets?.ok ? assets.data : []))
         if (entry) ctx.usedWorkflowInputs?.add(JSON.stringify([entry.nodeId, entry.portId]))
         return value
       }
       for (const port of missing) {
-        const value = await resolveInput(port)
-        if (!value) return finishCancelled()
-        injections.push({
+        const values = await resolveInput(port)
+        if (!values) return finishCancelled()
+        for (const value of values) injections.push({
           portId: port.id,
           packet: {
             type: value.kind,
@@ -1724,6 +1778,7 @@ async function executeNodeUnscheduled(
       }
       if (injections.length > 0) {
         collected = collectContractInputs(node, executionPlan(ctx).incoming.get(node.id) ?? [], ctx.outputs, {
+          sourceNodes: executionPlan(ctx).byId,
           injections,
           skippedNodes: ctx.skippedNodes,
           deferRequiredInputs: node.type === 'composite'
@@ -1734,7 +1789,7 @@ async function executeNodeUnscheduled(
           record,
           'input',
           'info',
-          `已补充 ${injections.length} 个临时输入端口`
+          `已补充 ${injections.length} 项本次运行输入`
         )
         if (
           (node.type === 'text' || node.type === 'structured') &&
@@ -1746,8 +1801,9 @@ async function executeNodeUnscheduled(
       if (node.type === 'image' && (!shape.props.mediaId || !shape.props.mediaPath)) {
         const port = portsOf(node).out.find((item) => item.id === 'out-image')
         if (port) {
-          const value = await resolveInput(port)
-          if (!value) return finishCancelled()
+          const values = await resolveInput(port)
+          if (!values) return finishCancelled()
+          const [value] = values
           if (value.kind !== 'image') throw new Error('输入契约：请选择图片')
           temporaryMedia = {
             mediaId: value.mediaId,
@@ -1830,6 +1886,9 @@ async function executeNodeUnscheduled(
       record,
       temporaryText
     )
+    // A host-acknowledged pause is resumed through the task ledger / gate CAS, not
+    // retried as a new provider request. Unacknowledged submissions stay protected.
+    if (node.type === 'agent' && result.agentContinuationReceipt) delete record.requiresResultCheck
     const latest = editor.getShape<NodeCardShape>(shapeId)
     if (ctx.token.cancelled) {
       return finishCancelled()
@@ -2048,6 +2107,7 @@ async function executeNodeUnscheduled(
         }
       })
     } else {
+      if (result.waiting) record.waitingForInput = true
       ctx.skippedNodes.add(node.id)
       setExec(ctx, shapeId, 'idle')
       if (result.reason) {
@@ -2515,6 +2575,17 @@ export async function runNodeManually(
     }
   }
 
+  const previous = readNodeRunRecord(editor.getShape<NodeCardShape>(nodeId)?.meta?.nodeRun)
+  if (!command && !publication && !compositeRunContext && previous?.requiresResultCheck &&
+      !inputOptions?.confirmPaidRerun) {
+    const reason = '原任务可能已经提交或计费。请先核对供应商记录及本地素材，再决定是否重新生成。'
+    if (!inputOptions?.requestInputs || !await useConfirmStore.getState().confirm({
+      title: '核对原任务后再运行', message: reason, confirmText: '已核对，重新发起', cancelText: '暂不重跑'
+    })) return { status: 'skipped', reason }
+    if (hasNodeTask(projectId, nodeId) || inputOptions.abortSignal?.aborted ||
+        readNodeRunRecord(editor.getShape<NodeCardShape>(nodeId)?.meta?.nodeRun)?.nodeExecutionId !== previous.nodeExecutionId)
+      return { status: 'skipped', reason: '节点状态已变化，请重新核对' }
+  }
   if (node.type === 'iterate' && !command && !inputOptions?.confirmPaidRerun) {
     const paid = workflowPaidReruns(fullGraph, [nodeId], 'single')
     if (paid.length) {
@@ -2556,6 +2627,7 @@ export async function runNodeManually(
     initialProps,
     lifetimes,
     onRemoteSubmission: compositeRunContext?.onRemoteSubmission,
+    onKnownOutcome: compositeRunContext?.onKnownOutcome,
     outputs: new Map<string, ContractOutputs>(),
     skippedNodes: new Set<string>(),
     subflowBaseInputs: new Map(),
@@ -2726,6 +2798,13 @@ async function prepareWorkflowInputs(
     supplied,
     (id) => ctx.initialProps?.get(id) ?? ctx.editor.getShape<NodeCardShape>(id as TLShapeId)?.props
   )
+  if (options.offerCompositeOverrides && options.requestInputs && (gaps.length || options.promptOptionalOnly)) {
+    const needingInput = new Set(gaps.map(gap => gap.nodeId))
+    const extra = order.filter(node => options.promptOptionalOnly || needingInput.has(node.id)).flatMap(node =>
+      compositeFormExtras(node, executionPlan(ctx).preflightIncoming.get(node.id) ?? [], supplied, gaps, skipped)
+    )
+    if (gaps.length || extra.some(g => g.source !== 'connected')) gaps.push(...extra)
+  }
   if (gaps.length > 0) {
     if (options.requestInputs) {
       // 汇总表单：一次性列出所有缺口，用户填完返回输入集合。
@@ -2774,8 +2853,69 @@ function recordRequiredSkip(
   if (!targeted && result.optionalSourceSkip) return
   reportRunError(ctx, node.title || node.type, result.reason ?? '节点未执行', {
     nodeId: node.id,
-    phase: result.diagnosticPhase === 'input' ? 'input' : 'execution'
+    phase: result.diagnosticPhase === 'input' ? 'input' : 'execution', kind: 'skipped'
   })
+}
+
+/** Ordinary canvas runs are intentionally serial. A dependency failure is not a second
+ * executor failure: do not invoke blocked nodes or reuse their previous outputs. */
+async function runSerialCanvas(
+  ctx: WorkflowContext, order: CanvasNode[], targeted: (id: string) => boolean
+): Promise<NodeExecutionResult | null> {
+  const store = useEngineStore.getState()
+  const plan = executionPlan(ctx)
+  const roots = new Map<string, string[]>()
+  const runSubflow = (request: SubflowRequest): Promise<Record<string, ContractOutputs>> =>
+    runSubflowForIterate(ctx, runSubflow, request)
+  for (const node of order) {
+    await waitForResume(ctx.token)
+    if (ctx.token.cancelled) break
+    store.setCurrent(node.title || node.type, node.id)
+    const ancestors = [...new Set([
+      ...(plan.incoming.get(node.id) ?? []),
+      ...(plan.bodies.get(node.id)?.external ?? [])
+    ].flatMap((edge) => roots.get(edge.from.nodeId) ?? []))]
+    if (ancestors.length) {
+      roots.set(node.id, ancestors)
+      ctx.outputs.delete(node.id)
+      const titles = ancestors.map((id) => plan.byId.get(id)?.title || id).join('、')
+      const reason = `上游「${titles}」未成功，本节点未执行`
+      store.addError(node.title || node.type, reason, {
+        nodeId: node.id, phase: 'input', kind: 'blocked', rootCauseIds: ancestors
+      })
+      const id = node.id as TLShapeId
+      // Never overwrite another task's live record or its unresolved paid receipt.
+      const current = ctx.editor.getShape<NodeCardShape>(id)
+      if (current && ctx.lifetimes.get(node.id)?.() && !hasNodeTask(ctx.projectId, node.id) &&
+          !nodeTests.has(nodeTestKey(ctx.projectId, node.id)) && !current.meta?.compositeWaiting &&
+          !readNodeRunRecord(current.meta?.nodeRun)?.requiresResultCheck) {
+        setExec(ctx, id, 'idle')
+        finishRunRecord(ctx, node, id, {
+          runId: ctx.runId, traceId: ctx.traceId, nodeExecutionId: newNodeExecutionId(),
+          status: 'skipped', startedAt: Date.now(), inputs: {}, rootCauseIds: ancestors
+        }, 'skipped', { error: { phase: 'input', reason } })
+      }
+      continue
+    }
+    const previous = readNodeRunRecord(ctx.editor.getShape<NodeCardShape>(node.id as TLShapeId)?.meta?.nodeRun)
+    if (previous?.requiresResultCheck && !ctx.workflowInputs?.confirmPaidRerun) {
+      roots.set(node.id, [node.id])
+      store.addError(node.title || node.type, '原任务结果待核对，未再次提交。先核对供应商任务，再单独运行此节点。', {
+        nodeId: node.id, phase: 'execution', kind: 'review'
+      })
+      continue
+    }
+    const result = await executeNodeOnce(ctx, node, runSubflow)
+    if (result.waiting) {
+      useEngineStore.setState({ lastWait: { nodeId: node.id, label: node.title || node.type } })
+      return result
+    }
+    if (ctx.token.cancelled) break
+    recordRequiredSkip(ctx, node, result, targeted(node.id))
+    if (result.status === 'failed') roots.set(node.id, [node.id])
+    if (result.status === 'done') store.nodeDone()
+  }
+  return null
 }
 
 export async function runWorkflow(
@@ -2856,22 +2996,7 @@ export async function runWorkflow(
       attributes: { itemCount: executableOrder.length }
     })
 
-    const runSubflow = (request: SubflowRequest): Promise<Record<string, ContractOutputs>> =>
-      runSubflowForIterate(ctx, runSubflow, request)
-
-    let waiting: NodeExecutionResult | null = null
-    for (const node of executableOrder) {
-      await waitForResume(token)
-      if (token.cancelled) break
-      store.setCurrent(node.title || node.type, node.id)
-      const result = await executeNodeOnce(ctx, node, runSubflow)
-      recordRequiredSkip(ctx, node, result, executableOrder.length === 1)
-      store.nodeDone()
-      if (result.waiting) {
-        waiting = result
-        break
-      }
-    }
+    const waiting = await runSerialCanvas(ctx, executableOrder, () => executableOrder.length === 1)
 
     const after = useEngineStore.getState()
     if (waiting) {
@@ -2887,10 +3012,14 @@ export async function runWorkflow(
       markUndoPoint(editor, 'workflow-run')
       return 'cancelled'
     } else if (after.errors.length > 0) {
-      toast(`工作流完成，${after.errors.length} 个节点失败`)
+      toast(`工作流结束：${issueSummary(after.errors)}`)
       emitWorkflowEvent('workflow.failed', '工作流完成，部分节点失败', ctx, {
         status: 'failed',
-        attributes: { failedCount: after.errors.length }
+        attributes: {
+          failedCount: after.errors.filter((e) => !e.kind && e.nodeId).length,
+          blockedCount: after.errors.filter((e) => e.kind === 'blocked').length,
+          reviewCount: after.errors.filter((e) => e.kind === 'review').length
+        }
       })
       markUndoPoint(editor, 'workflow-run')
       return 'failed'
@@ -3018,28 +3147,15 @@ export async function runWorkflowForNodes(
     emitWorkflowEvent('workflow.started', '子图开始执行', ctx, {
       attributes: { itemCount: executableOrder.length }
     })
-    const runSubflow = (request: SubflowRequest): Promise<Record<string, ContractOutputs>> =>
-      runSubflowForIterate(ctx, runSubflow, request)
-
-    let waiting: NodeExecutionResult | null = null
-    for (const node of executableOrder) {
-      await waitForResume(token)
-      if (token.cancelled) break
-      store.setCurrent(node.title || node.type, node.id)
-      const result = await executeNodeOnce(ctx, node, runSubflow)
-      if (result.waiting) {
-        waiting = result
-        store.nodeDone()
-        break
-      }
-      recordRequiredSkip(ctx, node, result, targetIds.has(node.id))
-      store.nodeDone()
-    }
+    const waiting = await runSerialCanvas(ctx, executableOrder, (id) => targetIds.has(id))
 
     if (
       !waiting &&
       !token.cancelled &&
-      (ctx.workflowInputs?.inputs?.length ?? 0) > (ctx.usedWorkflowInputs?.size ?? 0)
+      ctx.workflowInputs?.inputs?.some((entry) =>
+        !ctx.usedWorkflowInputs?.has(JSON.stringify([entry.nodeId, entry.portId])) &&
+        !useEngineStore.getState().errors.some((e) => e.nodeId === entry.nodeId &&
+          (e.kind === 'blocked' || e.kind === 'review')))
     ) {
       reportRunError(ctx, '临时输入', '存在未使用的临时输入', { phase: 'input' })
     }
@@ -3055,10 +3171,14 @@ export async function runWorkflowForNodes(
       toast('子图运行已停止')
       emitWorkflowEvent('workflow.cancelled', '子图运行已停止', ctx, { status: 'cancelled' })
     } else if (after.errors.length > 0) {
-      toast(`子图完成，${after.errors.length} 个节点失败`)
+      toast(`子图结束：${issueSummary(after.errors)}`)
       emitWorkflowEvent('workflow.failed', '子图完成，部分节点失败', ctx, {
         status: 'failed',
-        attributes: { failedCount: after.errors.length }
+        attributes: {
+          failedCount: after.errors.filter((e) => !e.kind && e.nodeId).length,
+          blockedCount: after.errors.filter((e) => e.kind === 'blocked').length,
+          reviewCount: after.errors.filter((e) => e.kind === 'review').length
+        }
       })
     } else {
       toast(`已运行所选流程（${executableOrder.length} 个节点）`)

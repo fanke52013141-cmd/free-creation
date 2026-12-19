@@ -104,14 +104,7 @@ export function buildFlowEditor(
     if (patch.props) Object.assign(current.props, patch.props)
     if (patch.meta) Object.assign(current.meta, patch.meta)
   }
-  const editor = {
-    getCurrentPageShapes: () => Array.from(shapes.values()),
-    getShape: (id: string) => shapes.get(id),
-    getBindingsFromShape: (id: string) => bindings.get(id) ?? [],
-    updateShape,
-    updateShapes: (patches: Parameters<typeof updateShape>[]) => patches.forEach(updateShape),
-    // 泳道投影等引擎路径需要创建/删除画布形状；桩实现直接落进 shapes map。
-    createShape: (shape: {
+  const createShape = (shape: {
       id: string
       type: string
       props?: Record<string, unknown>
@@ -122,7 +115,21 @@ export function buildFlowEditor(
         props: shape.props ?? {},
         meta: shape.meta ?? {}
       } as unknown as NodeCardShape)
+    }
+  const editor = {
+    getCurrentPageShapes: () => Array.from(shapes.values()),
+    getShape: (id: string) => shapes.get(id),
+    getShapePageBounds: (id: string) => {
+      const shape = shapes.get(id)
+      if (!shape || !('props' in shape)) return undefined
+      return { x: shape.x, y: shape.y, w: shape.props.w, h: shape.props.h }
     },
+    getBindingsFromShape: (id: string) => bindings.get(id) ?? [],
+    updateShape,
+    updateShapes: (patches: Parameters<typeof updateShape>[]) => patches.forEach(updateShape),
+    // 泳道投影等引擎路径需要创建/删除画布形状；桩实现直接落进 shapes map。
+    createShape,
+    createShapes: (batch: Parameters<typeof createShape>[0][]) => batch.forEach(createShape),
     deleteShapes: (ids: string[]) => {
       ids.forEach((id) => shapes.delete(id))
     },

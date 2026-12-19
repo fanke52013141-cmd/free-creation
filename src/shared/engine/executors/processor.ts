@@ -91,7 +91,8 @@ export const processorExecutor = (ctx: NodeExecutionContext): NodeExecutionResul
           ? output.data
           : output
     const template = data.template || '{{value}}'
-    output = { kind: 'text', text: template.replace(/\{\{\s*value\s*\}\}/g, stringifyValue(value)) }
+    const literal = stringifyValue(value)
+    output = { kind: 'text', text: template.replace(/\{\{\s*value\s*\}\}/g, () => literal) }
   }
   ctx.updateResult(JSON.stringify(output))
   return { status: 'done' }

@@ -116,6 +116,8 @@ describe('节点详情：草稿、连接预览和键盘交互', () => {
     const props = { nodeType, title: '样例', text, config, exec: 'idle' }
     const shape = { type: 'node-card', id, props, meta: {} }
     const editor = {
+      getIsReadonly: () => false,
+      isShapeOrAncestorLocked: () => false,
       getShape: (key: string) =>
         key === id
           ? shape

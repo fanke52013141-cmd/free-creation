@@ -74,7 +74,7 @@ import { canonicalFlowJson } from '../../shared/agent-flow/semantic-revision'
 import type { AgentModelPort } from './runtime'
 import type { FlowAgentDesktopHost } from './desktop-host'
 import { flowBusinessGraph, scopedGraphIssues } from '../../shared/agent-flow/scoped-graph-contract'
-import { compileHostedGraphStage } from './host-scoped-flow-stage'
+import { compileHostedGraphStage, scopedCompositePublicInputs } from './host-scoped-flow-stage'
 import { ProfessionalStageGuard } from './professional-stage'
 import { assertScopedReviewBindings } from './scoped-review'
 import { assertScopedExitReceipt, scopedExitRefs } from './scoped-exit-delivery'
@@ -1614,8 +1614,14 @@ export class FlowCoordinatorHost {
     }
     const file = this.check(run)
     const nodeById = new Map(file.nodes.map((node) => [node.id, node]))
+    const publicPorts = new Map<string, PortDecl[]>()
     const isRequiredInput = (nodeId: string, portId: string): boolean => {
       const node = nodeById.get(nodeId)
+      if (graph.inputProtocol === 'scoped-v2' && node?.type === 'composite') {
+        const ports = publicPorts.get(nodeId) ?? scopedCompositePublicInputs(this.db, file, nodeId, graph)
+        publicPorts.set(nodeId, ports)
+        return ports.some((p) => p.id === portId && p.required)
+      }
       if (!node?.ports.some((port) => port.dir === 'in' && port.id === portId && port.required)) {
         return false
       }
@@ -1914,7 +1920,7 @@ export class FlowCoordinatorHost {
     round?: number
   ): HostedEffectiveInputPlanReceipt {
     const plan = compileHostedGraphStage({
-      run, file, stage, taskId, round,
+      db: this.db, run, file, stage, taskId, round,
       edgeSatisfied: (edge) => edgeState(edge) === 'satisfied',
       requiredPort: (nodeId, portId) => {
         const node = file.nodes.find((item) => item.id === nodeId)

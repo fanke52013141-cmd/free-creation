@@ -27,7 +27,7 @@ import {
 } from '../store/composite.repo'
 import {
   createCompositeRun,
-  beginCompositeResume,
+  claimCompositeResume,
   finishCompositeRun,
   waitCompositeRun,
   recordCompositeStepOutput,
@@ -84,9 +84,9 @@ function runDiagnostics(runId: string): GatewayDiagnosticsContext {
 export function registerCompositeIpc(watcher?: ProjectFileWatcher): void {
   ipcMain.handle(
     IPC.composite.runStart,
-    (_event, input: Parameters<typeof createCompositeRun>[0] & { resume?: boolean }): IpcEnvelope<unknown> => {
+    (_event, input: Parameters<typeof createCompositeRun>[0] & { resume?: boolean; supportsFailedStepReplay?: boolean }): IpcEnvelope<unknown> => {
       try {
-        if (input.resume) return ok(beginCompositeResume(input))
+        if (input.resume) return ok(claimCompositeResume(input))
         const record = createCompositeRun(input)
         emitGatewayEvent(
           'composite.run.started',

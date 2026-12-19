@@ -197,6 +197,8 @@ export function ProviderSettingsPanel(): React.JSX.Element | null {
   useEffect(() => {
     // Warm the first open after the renderer can yield. Keep only the redacted
     // list and never overwrite a newer request or an open panel's state.
+    // Prewarming is optional: hosts without the idle API still load on open.
+    if (typeof window.requestIdleCallback !== 'function' || typeof window.cancelIdleCallback !== 'function') return
     const idle = window.requestIdleCallback(() => {
       if (!firstOpen.current || useGatewayStore.getState().settingsOpen) return
       const result = readProviderSettings().catch(() => ({

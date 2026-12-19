@@ -1,0 +1,43 @@
+.wf-run-items {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.wf-run-items li {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  min-width: 0;
+}
+.wf-run-filename {
+  flex: 1 1 6rem;
+  overflow-wrap: anywhere;
+  min-width: 0;
+  color: var(--txt);
+}
+.wf-run-items .btn-ghost {
+  min-height: 24px;
+  padding: 2px 6px;
+}
+.workflow-inputs-label > em {
+  white-space: nowrap;
+  flex: none;
+}
+.workflow-inputs-label > span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.wf-run-extra {
+  margin-top: 6px;
+}
+.wf-run-extra summary {
+  cursor: pointer;
+  color: var(--muted);
+  padding: 4px 0;
+}
+.wf-run-extra .workflow-inputs-row {
+  margin-top: 8px;
+}

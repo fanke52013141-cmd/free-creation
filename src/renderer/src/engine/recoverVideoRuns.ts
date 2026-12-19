@@ -97,7 +97,7 @@ export function recoverRunningNodes(editor: Editor, projectId: string): () => vo
     shapeId: TLShapeId,
     run: NodeRunRecord,
     status: 'success' | 'failed' | 'cancelled',
-    extra: { reason?: string; collection?: string } = {}
+    extra: { reason?: string; collection?: string; requiresResultCheck?: boolean } = {}
   ): void => {
     if (stopped) return
     const shape = editor.getShape(shapeId)
@@ -111,6 +111,8 @@ export function recoverRunningNodes(editor: Editor, projectId: string): () => vo
       ...(extra.reason ? { error: { phase: 'execution' as const, reason: extra.reason } } : {}),
       ...(status === 'success' ? { outputPorts: ['out-video'] } : {})
     }
+    if (status === 'success' || extra.requiresResultCheck === false) delete finalRun.requiresResultCheck
+    else if (extra.requiresResultCheck) finalRun.requiresResultCheck = true
     const meta = (shape.meta ?? {}) as Record<string, unknown>
     const previous = readNodeRunRecord(meta.nodeRun)
     const history = previous && previous.status !== 'running' && previous.runId !== finalRun.runId
@@ -181,7 +183,7 @@ export function recoverRunningNodes(editor: Editor, projectId: string): () => vo
       resource: 'video-recovery:' + taskId,
       cancel: () =>
         settle((latest) => {
-          commitRun(shapeId, run, 'cancelled', { reason: '已停止等待，请到运行中心核对后台任务' })
+          commitRun(shapeId, run, 'cancelled', { reason: '已停止等待，请到运行中心核对后台任务', requiresResultCheck: true })
           toast(`「${latest.props.title || '视频生成'}」已停止等待，后台结果请到运行中心核对`)
         })
     })
@@ -197,7 +199,7 @@ export function recoverRunningNodes(editor: Editor, projectId: string): () => vo
       settle((latest) => {
         // Only local observation ended. Never claim that the supplier rejected it.
         const message = reason + '，未确认后台结果，请先到运行中心核对，避免重复计费'
-        commitRun(shapeId, run, 'cancelled', { reason: message })
+        commitRun(shapeId, run, 'cancelled', { reason: message, requiresResultCheck: true })
         toast(`「${latest.props.title || '视频生成'}」${message}`)
       })
     const accept = (info: VideoTaskInfo): void => {
@@ -238,7 +240,7 @@ export function recoverRunningNodes(editor: Editor, projectId: string): () => vo
         const status = info.status
         settle((latest) => {
           const reason = info.error || (status === 'failed' ? '视频任务失败' : '视频任务已取消')
-          commitRun(shapeId, run, status, { reason })
+          commitRun(shapeId, run, status, { reason, requiresResultCheck: false })
           if (status === 'failed')
             toast(`「${latest.props.title || '视频生成'}」后台视频任务失败：${reason}`)
         })
@@ -302,9 +304,10 @@ export function recoverRunningNodes(editor: Editor, projectId: string): () => vo
       if (recoverOne(shape, submitted, started)) attached += 1
     } else {
       const reason =
-        shape.props.nodeType === 'video' ? UNRECOVERABLE_VIDEO_REASON : INTERRUPTED_REASON
+        shape.props.nodeType === 'video' ? UNRECOVERABLE_VIDEO_REASON : candidate.requiresResultCheck
+          ? '应用已中断，请先核对供应商原任务及本地素材，避免重复生成。' : INTERRUPTED_REASON
       const interrupted = appendNodeRunTrace(candidate, 'execution', 'error', reason)
-      commitRun(shape.id, interrupted, 'cancelled', { reason })
+      commitRun(shape.id, interrupted, 'cancelled', { reason, requiresResultCheck: shape.props.nodeType === 'video' || interrupted.requiresResultCheck })
     }
   }
   if (attached > 0) {

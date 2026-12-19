@@ -2752,6 +2752,18 @@ select:focus-visible {
   padding: 10px;
 }
 
+.image-split-locate {
+  justify-self: end;
+  color: var(--txt);
+  background: transparent;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 2px 7px;
+  font: inherit;
+  font-size: 11px;
+  cursor: pointer;
+}
+
 .image-split-quick-head {
   display: flex;
   align-items: center;
@@ -5443,6 +5455,7 @@ select:focus-visible {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.contract-slot-actions { display: inline-flex; gap: 6px; margin: 2px 0; }
 .contract-port .contract-link {
   color: #67e8f9;
 }

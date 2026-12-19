@@ -100,7 +100,10 @@ describe('节点流条目卡片：无「运行」按钮，编辑名称入口接�
   it('卡片「编辑节点」打开同一个全屏编辑页（不在主画布上铺开改）', () => {
     expect(panelSource).toContain('aria-label={`编辑节点 ${template.name}`}')
     expect(panelSource).toContain('className="composite-card-edit"')
-    expect(panelSource).toContain('onEditNodes={() => onEditTemplateNodes(tmpl)}')
+    // Template actions are guarded separately from capability editing and canvas insertion.
+    const templateCard = panelSource.match(/<WorkflowCard\b[\s\S]*?\/>/)?.[0]
+    expect(templateCard).toMatch(/onEditNodes=\{\(\) => void openReviewedTemplateEditor\(tmpl, onEditTemplateNodes\)\}/)
+    expect(templateCard).toContain('onApply={(dropScreen) => handleApply(tmpl, dropScreen)}')
     expect(panelSource).toContain('onEditTemplateNodes={setTemplateEdit}')
     // 条目与组合节点共用同一个编辑页组件，只是 target.kind 不同。
     expect(panelSource).toContain("target={{ kind: 'template', template: templateEdit }}")

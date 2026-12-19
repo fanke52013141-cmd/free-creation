@@ -193,7 +193,7 @@ function ok(res, label) {
       }
       await sleep(400)
       await shot(`save-dialog-${capabilityId}`)
-      await dialog.getByRole('button', { name: '保存节点流', exact: true }).click()
+      await dialog.getByRole('button', { name: '保存并加入节点库', exact: true }).click()
       await dialog.waitFor({ state: 'detached', timeout: 30000 })
     }
     await saveSelectionAsComposite('文案整理', 'gui-copy-polish', text1)

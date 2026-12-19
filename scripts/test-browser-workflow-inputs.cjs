@@ -111,7 +111,7 @@ const { launchQaBrowser } = require('./qa-browser.cjs')
     })
     assert.deepEqual(external, { status: 'completed', text: '固定正文' })
     await page.evaluate(() => {
-      window.api.workspace.listTemplates = async () => ({ ok: true, data: [{
+      const saved = {
         id: 'saved-fixture', name: '保存的文案模板', createdAt: 1, nodeCount: 3,
         edges: [{ fromIdx: 0, toIdx: 1, fromPort: 'out-text', toPort: 'in-text' }, { fromIdx: 1, toIdx: 2, fromPort: 'out-text', toPort: 'in-text' }],
         nodes: [
@@ -119,10 +119,43 @@ const { launchQaBrowser } = require('./qa-browser.cjs')
           { nodeType: 'ai-process', title: '模板处理', dx: 380, dy: 0, w: 340, h: 260 },
           { nodeType: 'image-gen', title: '模板生图', dx: 760, dy: 0, w: 340, h: 260 }
         ]
+      }
+      window.api.workspace.listTemplates = async () => ({ ok: true, data: [saved, {
+        ...saved, id: 'legacy-fixture', name: '旧文案模板', edges: [{ fromIdx: 0, toIdx: 1 }]
       }] })
     })
     await page.getByRole('button', { name: '打开节点流', exact: true }).click()
     await page.getByRole('textbox', { name: '搜索节点流' }).fill('文案模板')
+    // Take the user's actual edit action. The isolated editor must never add
+    // nodes to the main canvas, including when an old unmarked edge is rejected.
+    const mainIds = () => page.evaluate(async () => {
+      const editor = (await import('/src/stores/editor.ts')).useEditorStore.getState().editor
+      return [...editor.getCurrentPageShapeIds()].sort()
+    })
+    const originalIds = await mainIds()
+    const openEditor = name => page.getByRole('button', { name: '编辑节点 ' + name, exact: true }).click()
+    const editor = name => page.getByRole('dialog', { name, exact: true })
+    const modern = '保存的文案模板'
+    const legacy = '旧文案模板'
+    const review = editor('核对旧模板连线')
+    await openEditor(modern)
+    await editor(modern).getByRole('heading', { name: modern, exact: true }).waitFor()
+    assert.equal(await review.count(), 0)
+    await editor(modern).getByTitle('退出编辑，返回画布').click()
+    await editor(modern).waitFor({ state: 'hidden' })
+    assert.deepEqual(await mainIds(), originalIds)
+    await openEditor(legacy)
+    await review.getByText(/模板输入 → 模板处理/).waitFor()
+    await review.getByRole('button', { name: '取消', exact: true }).click()
+    await review.waitFor({ state: 'hidden' })
+    assert.equal(await editor(legacy).count(), 0)
+    assert.deepEqual(await mainIds(), originalIds)
+    await openEditor(legacy)
+    await review.getByRole('button', { name: '跳过这些线并继续' }).click()
+    await editor(legacy).getByRole('heading', { name: legacy, exact: true }).waitFor()
+    await editor(legacy).getByTitle('退出编辑，返回画布').click()
+    await editor(legacy).waitFor({ state: 'hidden' })
+    assert.deepEqual(await mainIds(), originalIds)
     // 2026-11-23 用户裁决：条目卡片不再有「运行」按钮；点击卡片铺开到画布后运行。
     await page.locator('.asset-card').filter({ hasText: '保存的文案模板' }).first().click()
     // 面板收起后画布运行入口才可见。

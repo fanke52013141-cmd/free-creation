@@ -1,7 +1,7 @@
 // T08（F10）：面向创作者的运行错误映射。把 run.status/error.phase/原始异常翻译为
 // 「中文阶段 + 一句话原因 + 推荐动作」，原始技术细节保留在诊断折叠区。
 // 纯函数：RunsPanel 与单元测试共用同一映射，避免两套口径。
-import type { NodeRunPhase, NodeRunStatus } from './runRecord'
+import type { NodeRunPhase, NodeRunStatus, NodeRunRecord } from './runRecord'
 
 export interface CreatorFacingRunError {
   /** 中文阶段名（如「执行阶段」）。 */
@@ -72,6 +72,13 @@ export function mapRunError(
     reason: rawReason,
     action: '可点击「重试节点」再次尝试；若反复失败，请检查模型供应商配置或网络连接。'
   }
+}
+
+export function recordStatusText(run: NodeRunRecord): string {
+  if (run.waitingForInput) return '等待确认'
+  if (run.rootCauseIds?.length) return '上游受阻'
+  if (run.requiresResultCheck && run.status !== 'running') return '结果待核对'
+  return statusText(run.status)
 }
 
 /** 运行状态的中文呈现（运行中心第一层使用，技术状态词折叠到诊断详情）。 */

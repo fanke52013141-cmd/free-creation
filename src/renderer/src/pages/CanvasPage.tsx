@@ -5,7 +5,7 @@ import { useEffect, useRef, useState } from 'react'
 import type { ProjectFile } from '@shared/types'
 import type { WorkspaceProfile } from '@shared/workspace-profile'
 import { useAppStore } from '../stores/app'
-import { useEngineStore } from '../engine/store'
+import { useEngineStore, issueSummary } from '../engine/store'
 import { usePendingInputs } from '../stores/workflowInput'
 import { ResourceQueuePanel } from '../engine/ResourceQueuePanel'
 import { leaveCanvas, returnToProjectList } from '../canvas/canvas-navigation'
@@ -41,6 +41,7 @@ export function CanvasPage({ projectId }: CanvasPageProps): React.JSX.Element {
   const engineDone = useEngineStore((s) => s.done)
   const engineTotal = useEngineStore((s) => s.total)
   const engineCurrent = useEngineStore((s) => s.currentLabel)
+  const lastWait = useEngineStore((s) => s.lastWait)
   const engineErrors = useEngineStore((s) => s.errors)
   const engineRun = useEngineStore((s) => s.run)
   const engineStop = useEngineStore((s) => s.stop)
@@ -320,6 +321,11 @@ export function CanvasPage({ projectId }: CanvasPageProps): React.JSX.Element {
               </span>
             </div>
           )}
+          {!isRunning && lastWait && (
+            <span className="engine-progress-text" role="status" title={lastWait.label}>
+              上次画布运行停在「{lastWait.label}」 · 已完成 {engineDone}/{engineTotal}
+            </span>
+          )}
           <CanvasTopHistory />
           {isRunning ? (
             <>
@@ -339,7 +345,7 @@ export function CanvasPage({ projectId }: CanvasPageProps): React.JSX.Element {
               </Tooltip>
             </>
           ) : (
-            <Tooltip label="运行工作流">
+            <Tooltip label="运行整个画布：顶层节点按依赖顺序逐个执行">
               <button
                 className="run-btn"
                 onClick={() => {
@@ -369,7 +375,7 @@ export function CanvasPage({ projectId }: CanvasPageProps): React.JSX.Element {
       {engineErrors.length > 0 && showErrors && (
         <div className="engine-errors">
           <div className="engine-errors-head">
-            <span>运行错误（{engineErrors.length}）</span>
+            <span>运行问题 · {issueSummary(engineErrors)}</span>
             <button
               className="engine-errors-clear"
               onClick={() => {
@@ -383,7 +389,7 @@ export function CanvasPage({ projectId }: CanvasPageProps): React.JSX.Element {
           {engineErrors.map((e, i) => (
             <div key={i} className="engine-error-item">
               <span className={`error-phase-badge phase-${e.phase ?? 'unknown'}`}>
-                {e.phase === 'input'
+                {e.kind === 'blocked' ? '受阻' : e.kind === 'review' ? '待核对' : e.kind === 'skipped' ? '未执行' : e.phase === 'input'
                   ? '输入'
                   : e.phase === 'execution'
                     ? '执行'

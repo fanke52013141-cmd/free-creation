@@ -1,6 +1,6 @@
 import type { MediaAsset, MediaImportResult } from '@shared/types'
 import {
-  buildImageSplitTiles,
+  buildImageSplitPixelTiles,
   parseImageSplitConfig,
   type ImageSplitConfig
 } from '@shared/image-split'
@@ -172,15 +172,12 @@ export function createBrowserMedia(): {
     const { image, release } = await loadImage(source)
     try {
       const config = parseImageSplitConfig(JSON.stringify(rawConfig))
-      const tiles = buildImageSplitTiles(config)
+      const tiles = buildImageSplitPixelTiles(config, image.naturalWidth, image.naturalHeight)
       // 与主进程命名一致：「图N原始命名」。
       const sourceName = source.name?.trim() || '图片'
       const output: MediaAsset[] = []
       for (const [index, tile] of tiles.entries()) {
-        const sx = Math.floor(tile.rect.x * image.naturalWidth)
-        const sy = Math.floor(tile.rect.y * image.naturalHeight)
-        const sw = Math.max(1, Math.floor(tile.rect.width * image.naturalWidth))
-        const sh = Math.max(1, Math.floor(tile.rect.height * image.naturalHeight))
+        const { x: sx, y: sy, width: sw, height: sh } = tile
         const canvas = document.createElement('canvas')
         canvas.width = sw
         canvas.height = sh

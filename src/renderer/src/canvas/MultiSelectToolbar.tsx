@@ -210,6 +210,7 @@ export function MultiSelectToolbar({
                 className="ms-btn ms-run"
                 data-tool="run"
                 aria-label="运行"
+                title="运行所选节点及其上游，顶层节点按依赖顺序逐个执行"
                 onClick={() => onRunFlow(selectedIds)}
               >
                 <Icon name="play" size={16} />

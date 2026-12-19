@@ -724,6 +724,7 @@ const api = {
       attemptId?: string
       resumeWaitRevision?: number
       resume?: boolean
+      supportsFailedStepReplay?: boolean
       id: string
       projectId: string
       capabilityId: string
@@ -743,6 +744,7 @@ const api = {
       stepKey: string
       nodeType: string
       status: 'running' | 'completed' | 'failed' | 'cancelled' | 'skipped'
+      confirmedFailure?: boolean
       reason?: string
     }): Promise<IpcEnvelope<boolean>> => ipcRenderer.invoke(IPC.composite.runStep, input),
     runFinish: (input: {
@@ -766,6 +768,7 @@ const api = {
       runId: string
       stepKey: string
       nodeType: string
+      confirmedFailedKeys?: string[]
       inlineOutputType?: 'text' | 'json' | 'image' | 'video'
     }): Promise<IpcEnvelope<boolean>> => ipcRenderer.invoke(IPC.composite.runWait, input),
     runStepOutput: (input: {

@@ -2399,6 +2399,28 @@ describe('production durable command ledger', () => {
     expect(f.ledger.commit(lookup)).toEqual(receipt)
     expect(f.assets.list('project-a', f.target.id, 'out-value')).toHaveLength(1)
   })
+  it.each(['current', 'pre-image'] as const)('admits a fixed text command on the exact %s ai-process v1 layout only', (layout) => {
+    const f = fixture()
+    f.target.props.nodeType = 'ai-process'
+    f.target.props.config = '{"mode":"text"}'
+    const node = f.file.nodes.find((item) => item.id === f.target.id)!
+    node.type = 'ai-process'
+    node.params.config = f.target.props.config
+    node.ports = []
+    const all = flowTargetPorts(node)
+    const exact = layout === 'current' ? all : all.filter((port) => port.id !== 'in-images')
+    node.ports = exact
+    const command = (portId: string) => {
+      f.file.edges[0].to.portId = portId
+      return { ...f.command(), inputs: [{ targetPortId: portId, assets: [f.version.ref] }] }
+    }
+    expect(() => f.ledger.prepare(command('in-images'))).toThrow('FLOW_INPUT_MANIFEST_INCOMPLETE')
+    node.ports = exact.filter((port) => port.id !== 'out-text')
+    expect(() => f.ledger.prepare(command('in-text'))).toThrow('FLOW_CONTRACT_MISMATCH')
+    node.ports = exact
+    expect(f.ledger.prepare(command('in-text')).state).toBe('ready')
+  })
+
   it('rejects same id/different intent, bad scope, stale revision, missing manifest and bad contract', () => {
     const f = fixture(),
       input = f.command()

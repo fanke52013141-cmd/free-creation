@@ -1,5 +1,5 @@
 ﻿// 连线契约覆盖：循环当前项（iteration 非对称规则）与 any 口。
-// 对应审计「剩余端口」里风险最高的两组：36 条 iteration 注入边 + 24 条 processing 透传边。
+// 对应审计「剩余端口」里风险最高的两组：iteration 注入边与 processing 透传边。
 // @vitest-environment jsdom
 import { beforeAll, describe, expect, it } from 'vitest'
 import { registerAllNodeTypes } from './helpers/registerNodes'
@@ -11,7 +11,7 @@ beforeAll(() => {
 })
 
 describe('循环当前项注入与 any 口的契约覆盖', () => {
-  it('iteration 只作为输出；45 条注入边的来源、端口与目标输入类型固定', () => {
+  it('iteration 只作为输出；48 条注入边的来源、端口与目标输入类型固定', () => {
     const targets = new Set<string>()
     let count = 0
     for (const fromSpec of allNodeTypes()) {
@@ -27,8 +27,9 @@ describe('循环当前项注入与 any 口的契约覆盖', () => {
         }
       }
     }
-    // 47 = 可创建节点（含 asr-subtitle in-video/in-audio 与 timeline in-subtitle）；契约全集含 2 条历史节点为 49。
-    expect(count).toBe(47)
+    // The additional target is the explicitly declared optional image-list input.
+    expect(targets.has('ai-process.in-images:image')).toBe(true)
+    expect(count).toBe(48)
     const inputTypes = [...new Set([...targets].map((entry) => entry.split(':')[1]))].sort()
     expect(inputTypes).toEqual(['any', 'audio', 'camera', 'file', 'image', 'json', 'video'])
     // 方向规则：iteration 不可能出现在输入端（历史 bug 就是把参数写反）。
@@ -37,7 +38,7 @@ describe('循环当前项注入与 any 口的契约覆盖', () => {
     }
   })
 
-  it('any 口唯一：只有数据处理 in-value 接受任意类型（53 条可创建节点透传边）', () => {
+  it('any 口唯一：只有数据处理 in-value 接受任意类型（55 条可创建节点透传边）', () => {
     const anyInputs = allNodeTypes().flatMap((spec) =>
       spec.ports.in.filter((port) => port.type === 'any').map((port) => `${spec.type}.${port.id}`)
     )

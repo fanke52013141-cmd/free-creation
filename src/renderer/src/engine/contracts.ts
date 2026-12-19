@@ -120,6 +120,8 @@ export function collectContractInputs(
   edges: CanvasEdge[],
   outputs: ReadonlyMap<string, ContractOutputs>,
   options: {
+    /** Same graph snapshot as edges; packet absence alone cannot identify a deleted port. */
+    sourceNodes?: ReadonlyMap<string, CanvasNode>
     ignoreEdgeIds?: readonly string[]
     injections?: readonly ContractInputInjection[]
     skippedNodes?: ReadonlySet<string>
@@ -193,6 +195,14 @@ export function collectContractInputs(
     if (!target) {
       errors.push(`连线 ${edge.id} 指向不存在的输入端口：${edge.to.portId}`)
       continue
+    }
+    const source = options.sourceNodes?.get(edge.from.nodeId)
+    if (source) {
+      const declared = source.ports.length > 0 ? source.ports : getNodeType(source.type)?.ports.out
+      if (!declared?.some((port) => port.dir === 'out' && port.id === edge.from.portId)) {
+        errors.push(`连线 ${edge.id} 的上游输出端口不存在：${edge.from.portId}，请重新连接`)
+        continue
+      }
     }
     const upstream = outputs.get(edge.from.nodeId)
     const packet = upstream?.[edge.from.portId]

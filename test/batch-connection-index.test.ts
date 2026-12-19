@@ -115,6 +115,10 @@ function fixture(nodes: ReturnType<typeof cards>, rows: Row[]) {
         bindings.delete(key)
       }
     },
+    updateShape: (shape: Shape) => {
+      const old = shapes.get(shape.id)
+      if (old) shapes.set(shape.id, { ...old, meta: { ...old.meta, ...shape.meta } })
+    },
     createShape: (shape: Shape) => {
       shapes.set(shape.id, shape)
       bindings.set(shape.id, [])
@@ -184,6 +188,25 @@ function fullScan(editor: Editor, rows: Row[], from: ConnectionFrom) {
       )
     )
       continue
+    // Slow independent oracle: reconstruct remaining slots from the current model
+    // before each write, preserving old stable order and same-source replacement.
+    let rank: number | undefined
+    if (portId !== 'in-prompt') {
+      const parents = editor.getCurrentPageShapes().flatMap(shape => {
+        if (shape.type !== 'arrow' || !shape.meta.fromPort || shape.meta.toPort !== portId) return []
+        const b = editor.getBindingsFromShape(shape.id, 'arrow')
+        const from = b.find(x => x.props.terminal === 'start')?.toId
+        if (!from || editor.getShape(from)?.type !== 'node-card' ||
+            b.find(x => x.props.terminal === 'end')?.toId !== target) return []
+        return [{ shape, from, o: Number(shape.meta.connectOrder ?? Infinity) }]
+      }).sort((a, b) => a.o - b.o)
+      parents.forEach(({shape, o}, i) => {
+        if (!Number.isFinite(o)) editor.updateShape({id:shape.id, type:'arrow', meta:{...shape.meta,connectOrder:i + 1}})
+      })
+      const old = parents.find(r => r.from === source.shapeId && source.shapeId !== code)
+      rank = old ? Number(editor.getShape(old.shape.id)!.meta.connectOrder) : parents.reduce((max, row) =>
+        Math.max(max, Number(editor.getShape(row.shape.id)!.meta.connectOrder)), 0) + 1
+    }
     // Single-edge creation still uses the original live page scan for replacements and layout.
     if (
       createEdge(
@@ -191,7 +214,7 @@ function fullScan(editor: Editor, rows: Row[], from: ConnectionFrom) {
         { shapeId: source.shapeId, portId: source.portId },
         { shapeId: target, portId },
         false,
-        from.memberPorts ? undefined : created + 1
+        rank
       )
     )
       created++
@@ -333,7 +356,7 @@ describe('批量连线：单次手势的原始绑定索引', () => {
     expect(reads).toEqual({ pages: 1, arrows: 999 })
     expect(boxes).toHaveBeenCalledTimes(21)
     expect(writes().created.map((arrow) => arrow.meta?.connectOrder)).toEqual(
-      memberIds.map((_, i) => i + 1)
+      memberIds.map((_, i) => i + 2)
     )
     expect(writes().history).toEqual(['create-batch-edges'])
   })
@@ -376,11 +399,10 @@ describe('批量连线：单次手势的原始绑定索引', () => {
       expect(marks.mock.calls.filter(([name]) => name === 'create-batch-edges')).toHaveLength(1)
       const after = read()
       expect(after.map((r) => r.slice(1))).toEqual([
-        [text, 'out-text', 1],
-        [chat, 'out-text', 2],
-        [extra, 'out-text', null]
+        ...before.map((row, i) => [row[1], 'out-text', i + 1]),
+        [text, 'out-text', 3]
       ])
-      const arrow = editor.getShape(after[1][0] as TLShapeId)!
+      const arrow = editor.getShape(after.find(row => row[1] === chat)![0] as TLShapeId)!
       expect(arrow.x).toBeCloseTo(editor.getShapePageBounds(chat)!.maxX)
       expect(editor.getShape(old)).toBeUndefined()
       editor.undo()

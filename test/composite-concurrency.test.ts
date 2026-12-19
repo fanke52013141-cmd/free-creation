@@ -21,6 +21,7 @@ import { publishCompositeVersion } from '../src/main/store/composite.repo'
 import {
   createCompositeRun,
   beginCompositeResume,
+  claimCompositeResume,
   waitCompositeRun,
   finishCompositeRun,
   getCompositeRun,
@@ -163,7 +164,8 @@ const rawInputs = ['AAA', 'BBB'].map((text) => ({
   portId: 'in-prompt',
   value: { kind: 'text', text }
 }))
-function makeHarness(hold: ReturnType<typeof defer>, start: 'ok' | 'reject' | 'drop' = 'ok') {
+function makeHarness(hold: ReturnType<typeof defer>, start: 'ok' | 'reject' | 'drop' = 'ok',
+  modelFailure?: 'INVALID_INPUT' | 'UPSTREAM_ERROR' | 'TASK_RECOVERABLE' | 'throw', loseStepReceipt = false, corruptResume = false) {
   const events: any[] = [],
     starts: any[] = [],
     launches: any[] = [],
@@ -182,6 +184,8 @@ function makeHarness(hold: ReturnType<typeof defer>, start: 'ok' | 'reject' | 'd
       const index = starts.length,
         taskId = 'audit-model-' + index
       if (index === 1) await hold.promise
+      if (modelFailure === 'throw') throw new Error('connection lost')
+      if (modelFailure) return { ok: false, error: { code: modelFailure, message: 'fixture failure' } }
       setTimeout(() => {
         for (const cb of listeners) {
           cb({ kind: 'chat-delta', taskId, text: 'model-result-' + index })
@@ -192,7 +196,7 @@ function makeHarness(hold: ReturnType<typeof defer>, start: 'ok' | 'reject' | 'd
     }
   }
   const api = {
-    runStart: (p: any) => (p.resume ? beginCompositeResume(p) : createCompositeRun(p)),
+    runStart: (p: any) => (p.resume ? claimCompositeResume(p) : createCompositeRun(p)),
     runStep: recordCompositeRunStep,
     runStepOutput: recordCompositeStepOutput,
     runFinish: finishCompositeRun,
@@ -218,6 +222,9 @@ function makeHarness(hold: ReturnType<typeof defer>, start: 'ok' | 'reject' | 'd
         if (op === 'runStart' && start === 'reject')
           return { ok: false, error: { code: 'REJECTED' } }
         const data = fn(p)
+        if (loseStepReceipt && op === 'runStep' && p.status === 'failed') throw new Error('unconfirmed step')
+        if (corruptResume && op === 'runStart' && p.resume && typeof data === 'object' && data && 'revision' in data)
+          return { ok: true, data: { ...data, revision: -1 } }
         if (op === 'runStart' && start === 'drop') throw new Error('dropped runStart receipt')
         events.push([op, p.stepKey ?? p.nodeId, p.status ?? (p.resume ? 'resume' : '-'), !!data])
         return { ok: true, data }
@@ -356,6 +363,105 @@ it('S03: 旧执行代、旧等待修订、提交后的重复步骤和重复终�
   expect(finishCompositeRun({ ...current, status: 'completed' })).toBe(true)
   expect(recordCompositeRunStep({ ...current, ...step, status: 'failed' })).toBe(false)
   expect(getCompositeStepOutputs(run.id).paid.nodeResult).toBe('new result')
+})
+
+function optionalFailureFlow(maxConcurrency: number) {
+  const flow = structuredClone(manifest)
+  flow.graph.nodes[0].config = JSON.stringify({ mode: 'text', retry: { maxRetries: 0 } })
+  flow.outputs[0].required = false
+  flow.executionPolicy.maxConcurrency = maxConcurrency
+  return flow
+}
+
+it.each([1, 2, 4])('optional rejection preserves human wait across restart; resumes only human, concurrency %i', async (limit) => {
+  const config = optionalFailureFlow(limit)
+  await publishCompositeVersion(config)
+  const hold = defer(), h = makeHarness(hold, 'ok', 'INVALID_INPUT')
+  hold.resolve()
+  const { runId } = await executeCompositeHeadlessOp(h.ctx, {
+    capabilityId: config.capabilityId, version: config.version, inputs: rawInputs, confirmCost: true
+  }) as { runId: string }
+  expect(await h.launches[0]).toMatchObject({ status: 'waiting', waitingStepKey: 'human' })
+  expect(getCompositeRun(runId)?.run).toMatchObject({ status: 'waiting-input',
+    errorCode: 'OPTIONAL_BRANCH_WAIT', failureNodeId: 'ai', outputValues: null })
+  expect(h.events.filter(([event]) => event === 'runWait')).toHaveLength(1)
+  expect(settleInterruptedCompositeRuns()).toBe(0)
+  await expect(executeCompositeRunResumeOp(h.ctx, { runId })).rejects.toMatchObject({ code: 'RUN_NOT_WAITING' })
+  const task = { requestId: runId + ':human', revision: 1, submittedBy: 'fixture', value: { kind: 'text', text: 'approved' } }
+  expect(satisfyCompositeRunWait({ ...task, revision: 2 }).ok).toBe(false)
+  expect(satisfyCompositeRunWait(task).ok).toBe(true)
+  const ledger = getCompositeRun(runId)!.run
+  expect(claimCompositeResume({ ...ledger, attemptId: 'legacy-worker', resumeWaitRevision: 1 })).toBe(false)
+  await executeCompositeRunResumeOp(h.ctx, { runId })
+  expect(await h.launches[1]).toMatchObject({ status: 'done', partial: { code: 'PARTIAL_BRANCH_FAILURE', nodeId: 'ai' } })
+  expect(getCompositeRun(runId)?.run).toMatchObject({ status: 'completed', partial: true,
+    outputValues: { human: { kind: 'text', text: 'approved' } } })
+  expect(getCompositeRun(runId)?.run.outputValues).not.toHaveProperty('ai')
+  expect(h.handshakes[1].compositeInputs).toEqual(rawInputs)
+  expect(h.starts).toHaveLength(1)
+  expect(getCompositeRun(runId)?.steps.map(s => [s.stepKey, s.status]).sort()).toEqual([['ai','failed'],['human','completed']])
+  await expect(executeCompositeRunResumeOp(h.ctx, { runId })).rejects.toMatchObject({ code: 'RUN_NOT_WAITING' })
+  expect(h.handshakes).toHaveLength(2)
+})
+
+it.each(['required', 'fail-fast', 'ambiguous', 'recoverable-task', 'lost-provider-reply', 'lost-step-reply'] as const)(
+  'does not authorize a warning wait for %s', async (caseId) => {
+    const flow = optionalFailureFlow(2)
+    if (caseId === 'required') flow.outputs[0].required = true
+    if (caseId === 'fail-fast') flow.executionPolicy.onBranchFailure = 'fail-fast'
+    await publishCompositeVersion(flow)
+    const hold = defer(), h = makeHarness(hold, 'ok', caseId === 'ambiguous' ? 'UPSTREAM_ERROR'
+      : caseId === 'recoverable-task' ? 'TASK_RECOVERABLE' : caseId === 'lost-provider-reply' ? 'throw' : 'INVALID_INPUT',
+      caseId === 'lost-step-reply')
+    hold.resolve()
+    const { runId } = await executeCompositeHeadlessOp(h.ctx, {
+      capabilityId: flow.capabilityId, version: flow.version, inputs: rawInputs, confirmCost: true
+    }) as { runId: string }
+    expect(await h.launches[0]).toMatchObject({ status: 'failed' })
+    expect(getCompositeRun(runId)?.run).toMatchObject({ status: 'failed', outputValues: null })
+    expect(h.events.filter(([event]) => event === 'runWait')).toHaveLength(0)
+    expect(fixture.db.prepare('SELECT COUNT(*) AS n FROM composite_run_waits WHERE run_id=?').get(runId)).toEqual({ n: 0 })
+  })
+
+it.each(['unmarked-step', 'missing-run-marker', 'wrong-revision-proof'] as const)(
+  'refuses ambiguous/legacy partial recovery (%s) without another provider call', async (caseId) => {
+    const flow = optionalFailureFlow(2)
+    await publishCompositeVersion(flow)
+    const hold = defer(), h = makeHarness(hold, 'ok', 'INVALID_INPUT', false, caseId === 'wrong-revision-proof')
+    hold.resolve()
+    const { runId } = await executeCompositeHeadlessOp(h.ctx, {
+      capabilityId: flow.capabilityId, version: flow.version, inputs: rawInputs, confirmCost: true
+    }) as { runId: string }
+    expect(await h.launches[0]).toMatchObject({ status: 'waiting' })
+    expect(satisfyCompositeRunWait({ requestId: runId + ':human', revision: 1, submittedBy: 'fixture',
+      value: { kind: 'text', text: 'approved' } }).ok).toBe(true)
+    if (caseId === 'unmarked-step')
+      fixture.db.prepare("UPDATE composite_run_steps SET confirmed_failure=0 WHERE run_id=? AND step_key='ai'").run(runId)
+    if (caseId === 'missing-run-marker') fixture.db.prepare('UPDATE composite_runs SET error_code=NULL WHERE id=?').run(runId)
+    await expect(executeCompositeRunResumeOp(h.ctx, { runId })).rejects.toThrow()
+    if (caseId !== 'wrong-revision-proof') expect(h.handshakes).toHaveLength(1)
+    await Promise.allSettled(h.launches)
+    expect(h.starts).toHaveLength(1)
+    expect(getCompositeRun(runId)?.run.outputValues).toBeNull()
+    expect(getCompositeRun(runId)?.steps.map(step => step.stepKey)).toEqual(['ai'])
+  })
+
+it('a failed ancestor of a required output cannot become a warning wait at the ledger', async () => {
+  const flow = optionalFailureFlow(2)
+  flow.outputs[0] = { ...flow.outputs[0], required: true,
+    source: { nodeId: 'downstream', portId: 'out-text' } }
+  flow.graph.nodes.push({ ...flow.graph.nodes[0], id: 'downstream' })
+  flow.graph.edges.push({ from: { nodeId: 'ai', portId: 'out-text' },
+    to: { nodeId: 'downstream', portId: 'in-text' } })
+  const { record } = await publishCompositeVersion(flow)
+  const start = { id: 'prerequisite', projectId: 'headless-prerequisite', attemptId: 'worker',
+    capabilityId: record.capabilityId, capabilityVersion: record.version, contentHash: record.contentHash }
+  createCompositeRun(start)
+  const step = { runId: start.id, attemptId: start.attemptId, stepKey: 'ai', nodeType: 'ai-process' }
+  expect(recordCompositeRunStep({ ...step, status: 'running' })).toBe(true)
+  expect(recordCompositeRunStep({ ...step, status: 'failed', confirmedFailure: true })).toBe(true)
+  expect(waitCompositeRun({ ...step, stepKey: 'human', confirmedFailedKeys: ['ai'] })).toBe(false)
+  expect(getCompositeRun(start.id)?.run.status).toBe('running')
 })
 
 it('S03: 启动清理隔离遗留 waiting+running 的不安全状态', async () => {

@@ -14,6 +14,7 @@ import {
   compositeCommandOwnerStopped,
   compositeTerminalSnapshot,
   projectCompositeWaitingFor,
+  recoverableWaitFailures,
   resubmitCompositeRun
 } from '../store/composite-run.repo'
 import {
@@ -373,7 +374,8 @@ export async function executeCompositeRunResumeOp(
       'human wait is not satisfied'
     )
   const steps = getCompositeRun(runId)?.steps ?? []
-  if (steps.some((step) => !['completed', 'skipped'].includes(step.status)))
+  if (steps.some((step) => !['completed', 'skipped'].includes(step.status)) &&
+      !recoverableWaitFailures(runId, wait.stepKey ?? '')?.length)
     throw new AccessFailure(
       'RUN_RECOVERY_REQUIRES_RECONCILIATION', 'precheck', 'unresolved composite step'
     )

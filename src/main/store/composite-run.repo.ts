@@ -6,7 +6,8 @@ import { flowDeclaredOutputPort } from '../../shared/agent-flow/video-adapter'
 import { compositeRuntimeVersion } from '@shared/composite/manifest'
 import { compositeValueMatchesPort } from '@shared/composite/runtime'
 import { parseStoredNodeValue } from '@shared/engine/values'
-import { PARTIAL_BRANCH_FAILURE } from '@shared/engine/composite-run-contract'
+import { allowsIndependentFailureWait } from '@shared/composite/policy'
+import { OPTIONAL_BRANCH_WAIT, OPTIONAL_BRANCH_WAIT_MESSAGE, PARTIAL_BRANCH_FAILURE, type CompositeResumeWithWarnings } from '@shared/engine/composite-run-contract'
 import { validCompositeJson } from '@shared/composite/public-values'
 
 export type CompositeRunStatus =
@@ -120,6 +121,7 @@ interface StepRow {
   step_key: string
   node_type: string
   status: string
+  confirmed_failure: number
   started_at: number | null
   finished_at: number | null
   reason: string | null
@@ -433,6 +435,7 @@ export function recordCompositeRunStep(input: CompositeAttempt & {
   stepKey: string
   nodeType: string
   status: CompositeRunStepRecord['status']
+  confirmedFailure?: boolean
   reason?: string
 }): boolean {
   const db = getDb()
@@ -445,9 +448,11 @@ export function recordCompositeRunStep(input: CompositeAttempt & {
       if (existing.status !== 'running' || input.status === 'running' || existing.node_type !== input.nodeType)
         return false
       return db.prepare(`
-        UPDATE composite_run_steps SET status = ?, finished_at = ?, reason = ?
+        UPDATE composite_run_steps SET status = ?, finished_at = ?, reason = ?, confirmed_failure = ?
         WHERE run_id = ? AND step_key = ? AND status = 'running'
-      `).run(input.status, now, input.reason ?? null, input.runId, input.stepKey).changes === 1
+      `).run(input.status, now, input.reason ?? null,
+        input.attemptId && input.status === 'failed' && input.confirmedFailure === true ? 1 : 0,
+        input.runId, input.stepKey).changes === 1
     }
     // 只允许旧记录补登已结束步骤；新 worker 必须先被准入再执行。
     if (input.attemptId && input.status !== 'running') return false
@@ -565,19 +570,49 @@ export function finishCompositeRun(input: CompositeAttempt & {
   }).immediate()
 }
 
-/** AF-07：人工等待——运行停在 waiting-input，记录等待步骤（不伪造完成）。 */
-export function waitCompositeRun(input: CompositeAttempt & { stepKey: string }): boolean {
+/** Validate branch failures against the pinned publication, never a caller-supplied graph.
+ * An empty array means a clean ledger; null means ambiguous or non-recoverable work. */
+function waitFailures(runId: string, stepKey: string): string[] | null {
+  const db = getDb()
+  const rows = db.prepare(`SELECT step_key, status, node_type, finished_at, confirmed_failure FROM composite_run_steps
+    WHERE run_id=? AND status NOT IN ('completed','skipped') ORDER BY step_key`)
+    .all(runId) as Pick<StepRow, 'step_key' | 'status' | 'node_type' | 'finished_at' | 'confirmed_failure'>[]
+  if (!rows.length) return []
+  if (rows.some(row => row.status !== 'failed' || row.finished_at === null || row.confirmed_failure !== 1)) return null
+  const run = db.prepare('SELECT capability_id, capability_version, content_hash FROM composite_runs WHERE id=?')
+    .get(runId) as Pick<RunRow, 'capability_id' | 'capability_version' | 'content_hash'> | undefined
+  if (!run) return null
+  const version = getVerifiedCompositeVersion(run.capability_id, run.capability_version)
+  if (!version || version.contentHash !== run.content_hash) return null
+  const nodeTypes = new Map(version.manifest.graph.nodes.map(node => [node.id, node.nodeType]))
+  const keys = rows.map(row => row.step_key)
+  return rows.every(row => nodeTypes.get(row.step_key) === row.node_type) &&
+    allowsIndependentFailureWait(version.manifest, stepKey, keys) ? keys : null
+}
+
+/** Exact wait marker, version and durable receipts are all required to carry warnings. */
+export function recoverableWaitFailures(runId: string, stepKey: string): string[] | null {
+  const marker = getDb().prepare('SELECT status, error_code FROM composite_runs WHERE id=?').get(runId) as
+    Pick<RunRow, 'status' | 'error_code'> | undefined
+  const keys = waitFailures(runId, stepKey)
+  if (!keys?.length) return keys
+  return marker?.status === 'waiting-input' && marker.error_code === OPTIONAL_BRANCH_WAIT ? keys : null
+}
+
+export function waitCompositeRun(input: CompositeAttempt & { stepKey: string; confirmedFailedKeys?: string[] }): boolean {
   const db = getDb()
   return db.transaction(() => {
     const run = readRunOwner(input.runId, db)
     if (!run || compositeCommandOwnerStopped(run, db)) return false
+    const failed = waitFailures(input.runId, input.stepKey)
+    if (failed === null || (input.confirmedFailedKeys !== undefined && !Array.isArray(input.confirmedFailedKeys))) return false
+    const requested = new Set(input.confirmedFailedKeys ?? [])
+    if (failed.length !== requested.size || failed.some(key => !requested.has(key))) return false
     return db.prepare(
-        `UPDATE composite_runs SET status = 'waiting-input'
-         WHERE id = ? AND attempt_id IS ? AND status = 'running'
-           AND NOT EXISTS (SELECT 1 FROM composite_run_steps
-             WHERE run_id = composite_runs.id AND status IN ('running','failed','cancelled'))`
-      )
-      .run(input.runId, input.attemptId ?? null).changes > 0
+      `UPDATE composite_runs SET status='waiting-input', error_code=?, error_message=?, failure_phase=?, failure_node_id=?
+       WHERE id=? AND attempt_id IS ? AND status='running'`
+    ).run(failed.length ? OPTIONAL_BRANCH_WAIT : null, failed.length ? OPTIONAL_BRANCH_WAIT_MESSAGE : null,
+      failed.length ? 'step' : null, failed[0] ?? null, input.runId, input.attemptId ?? null).changes === 1
   }).immediate()
 }
 
@@ -742,7 +777,7 @@ export function readCompositeReceipt(input: CompositeRunReceiptQuery): Composite
     const wait = row.status === 'waiting-input' ? getLatestCompositeRunWait(input.runId) : null
     return {
       run: { id: row.id, status: row.status, outputValues: parseOutputValues(row.output_values), errorCode: row.error_code },
-      step: step ? { status: step.status, nodeType: step.node_type } : null,
+      step: step ? { status: step.status, nodeType: step.node_type, ...(step.confirmed_failure === 1 ? { confirmedFailure: true } : {}) } : null,
       checkpoint: saved,
       wait: wait ? { stepKey: wait.stepKey, revision: wait.revision, state: wait.state } : null
     }
@@ -765,23 +800,25 @@ export function countCompositeRunsForCapability(capabilityId: string): number {
 }
 
 /** 领取同一次运行的续跑权，避免重启时把实际执行中的续跑留在人工等待态。 */
-export function beginCompositeResume(input: Pick<
+export function claimCompositeResume(input: Pick<
   Parameters<typeof createCompositeRun>[0],
   'id' | 'projectId' | 'capabilityId' | 'capabilityVersion' | 'contentHash' | 'attemptId' | 'resumeWaitRevision'
->): boolean {
+> & { supportsFailedStepReplay?: boolean }): boolean | CompositeResumeWithWarnings {
   const db = getDb()
   return db.transaction(() => {
     const run = readRunOwner(input.id, db)
     if (!run || compositeCommandOwnerStopped(run, db)) return false
-    return db.prepare(`
+    const wait = getLatestCompositeRunWait(input.id)
+    const failed = recoverableWaitFailures(input.id, wait?.stepKey ?? '')
+    if (failed === null || (failed.length && (input.supportsFailedStepReplay !== true || !wait?.stepKey || wait.kind !== 'human' ||
+      !input.attemptId || input.resumeWaitRevision !== wait.revision))) return false
+    const claimed = db.prepare(`
     UPDATE composite_runs SET status = 'running', attempt_id = ?, finished_at = NULL,
       error_code = NULL, error_message = NULL, failure_phase = NULL, failure_node_id = NULL,
       failure_port_id = NULL, failure_public_port_id = NULL
     WHERE id = ? AND project_id = ? AND capability_id = ? AND capability_version = ?
       AND content_hash = ?
       AND (status = 'waiting-input' OR (status = 'interrupted' AND error_code = 'HOST_RESTARTED'))
-      AND NOT EXISTS (SELECT 1 FROM composite_run_steps WHERE run_id = composite_runs.id
-        AND status IN ('running','failed','cancelled'))
       AND (attempt_id IS NULL OR (? IS NOT NULL AND attempt_id <> ?))
       AND (SELECT state FROM composite_run_waits WHERE run_id = composite_runs.id
         ORDER BY revision DESC LIMIT 1) = 'satisfied'
@@ -792,7 +829,16 @@ export function beginCompositeResume(input: Pick<
     input.contentHash, input.attemptId ?? null, input.attemptId ?? null,
     input.resumeWaitRevision ?? null, input.resumeWaitRevision ?? null
   ).changes > 0
+    return claimed && failed.length && wait?.stepKey && input.attemptId
+      ? { claimed: true as const, runId: input.id, attemptId: input.attemptId, contentHash: input.contentHash,
+          revision: wait.revision, stepKey: wait.stepKey, failedSteps: failed }
+      : claimed
   }).immediate()
+}
+
+/** Boolean compatibility for clean/legacy callers; IPC always returns the full claim. */
+export function beginCompositeResume(input: Parameters<typeof claimCompositeResume>[0]): boolean {
+  return claimCompositeResume({ ...input, supportsFailedStepReplay: false }) === true
 }
 
 /** App 启动时调用：上次进程遗留的 running 组合明确标为 interrupted，不伪造成功。 */
@@ -812,9 +858,10 @@ export function settleInterruptedCompositeRuns(): number {
        WHERE status IN ('accepted','running')
          OR (status = 'waiting-input' AND EXISTS (
            SELECT 1 FROM composite_run_steps WHERE run_id = composite_runs.id
-             AND status IN ('running','failed','cancelled')
+             AND (status NOT IN ('completed','skipped','failed') OR
+               (status='failed' AND (confirmed_failure<>1 OR COALESCE(composite_runs.error_code,'')<>?)))
          ))`
     )
-    .run(Date.now()).changes
+    .run(Date.now(), OPTIONAL_BRANCH_WAIT).changes
   }).immediate()
 }
