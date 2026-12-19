@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
-import { useEditor } from 'tldraw'
+import { useEditor, useValue } from 'tldraw'
+import { nodePageIndex } from '../../../canvas/node-page-index'
+import { focusCanvas } from '../../../canvas/focus-canvas'
 import {
   buildImageSplitTiles,
   imageSplitCount,
@@ -26,7 +28,14 @@ export function ImageSplitBody({ shape, openPreview }: NodeBodyProps): React.JSX
   const guard = useClickGuard()
   const source = gatherUpstreamMedia(editor, shape.id, 'in-image', 'image')
   const config = parseImageSplitConfig(readNodeConfig(shape))
+  const running = ['queued', 'pending', 'running'].includes(shape.props.exec)
   const tiles = buildImageSplitTiles(config)
+  const receipt = shape.meta.artifactGridRunId
+  const resultIds = useValue('latest split cards', () => typeof receipt === 'string'
+    ? (nodePageIndex(editor).artifacts.get(shape.id) ?? [])
+      .filter((artifact) => artifact.meta.artifactRunId === receipt)
+      .map((artifact) => artifact.id)
+    : [], [editor, shape.id, receipt])
   const [previewAspect, setPreviewAspect] = useState<number | null>(null)
   const previewContainerRef = useRef<HTMLDivElement>(null)
   const [containerSize, setContainerSize] = useState<{ w: number; h: number } | null>(null)
@@ -71,6 +80,7 @@ export function ImageSplitBody({ shape, openPreview }: NodeBodyProps): React.JSX
         <label>
           行数
           <NumberStepper
+            disabled={running}
             ariaLabel="行数"
             min={1}
             max={64}
@@ -84,6 +94,7 @@ export function ImageSplitBody({ shape, openPreview }: NodeBodyProps): React.JSX
         <label>
           列数
           <NumberStepper
+            disabled={running}
             ariaLabel="列数"
             min={1}
             max={maxImageSplitColumns(config.rows)}
@@ -98,7 +109,8 @@ export function ImageSplitBody({ shape, openPreview }: NodeBodyProps): React.JSX
           面积
           <span className="image-split-percent-input">
             <NumberStepper
-              ariaLabel="面积"
+              disabled={running}
+            ariaLabel="面积"
               min={1}
               max={100}
               step={1}
@@ -191,6 +203,14 @@ export function ImageSplitBody({ shape, openPreview }: NodeBodyProps): React.JSX
         /* 2026-11-02 用户裁决：拆分空态不渲染网格预览，统一为居中大图标身份块。 */
         <NodeIdentity />
       )}
+      {resultIds.length > 0 && (
+        <button type="button" className="image-split-locate"
+          title="仅移动视野，不移动结果卡片"
+          onPointerDown={(event) => event.stopPropagation()}
+          onClick={(event) => { event.stopPropagation(); focusCanvas(editor, resultIds) }}>
+          定位本批 {resultIds.length} 张
+        </button>
+      )}
     </div>
   )
 }
@@ -203,6 +223,7 @@ export function ImageSplitSettings({ shape, editor }: NodeSettingsProps): React.
   const [previewAspect, setPreviewAspect] = useState<number | null>(null)
   const source = gatherUpstreamMedia(editor, shape.id, 'in-image', 'image')
   const noSourceLine = useSourceWiringNotice(editor, shape.id, 'in-image', '原图')
+  const running = ['queued', 'pending', 'running'].includes(shape.props.exec)
   const tiles = buildImageSplitTiles(config)
   const columnCap = maxImageSplitColumns(config.rows)
 
@@ -223,6 +244,7 @@ export function ImageSplitSettings({ shape, editor }: NodeSettingsProps): React.
         <label>
           行数
           <NumberStepper
+            disabled={running}
             ariaLabel="行数"
             min={1}
             max={64}
@@ -236,6 +258,7 @@ export function ImageSplitSettings({ shape, editor }: NodeSettingsProps): React.
         <label>
           列数
           <NumberStepper
+            disabled={running}
             ariaLabel="列数"
             min={1}
             max={columnCap}
@@ -250,7 +273,8 @@ export function ImageSplitSettings({ shape, editor }: NodeSettingsProps): React.
           面积缩放
           <span className="image-split-percent-input">
             <NumberStepper
-              ariaLabel="面积缩放"
+              disabled={running}
+            ariaLabel="面积缩放"
               min={1}
               max={100}
               step={1}

@@ -34,7 +34,7 @@ const EXPLICIT_RECOVERY_CODES = new Set([
 export function createExecutionGateway(
   beforeSubmit?: (mayBill: boolean) => void,
   projectId?: string,
-  onKnownOutcome?: () => void,
+  onKnownOutcome?: (code?: string) => void,
   observer?: GenerationObserver
 ): GatewayClient {
   // 先检查取消，再登记可能已提交。查询、事件、取消、清理不受此门禁影响。
@@ -43,7 +43,7 @@ export function createExecutionGateway(
     const result = await send()
     const reply = result as { ok?: boolean; error?: { code?: string } } | null
     if (mayBill && reply?.ok === false && EXPLICIT_RECOVERY_CODES.has(reply.error?.code ?? ''))
-      onKnownOutcome?.()
+      onKnownOutcome?.(reply.error?.code)
     return result
   }
   return {

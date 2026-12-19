@@ -40,6 +40,11 @@ export interface NodeRunRecord {
   /** Scoped results compare against their frozen route, never against unselected canvas values. */
   frozenInputTopologyHash?: string
   frozenInputEdgeIds?: string[]
+  /** An ancestor failed in this workflow; this node was never dispatched. */
+  rootCauseIds?: string[]
+  /** Failed/interrupted after the gateway dispatch boundary, not proven safe to resubmit. */
+  requiresResultCheck?: boolean
+  waitingForInput?: boolean
   status: NodeRunStatus
   startedAt: number
   finishedAt?: number

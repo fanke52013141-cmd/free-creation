@@ -443,7 +443,7 @@ export const DIAGNOSTICS_EVENTS: Record<string, DiagnosticsEventDefinition> = Ob
     def('workflow.started', 'info', 'renderer/engine/executor.ts', { itemCount: 'int' }),
     def('workflow.waiting', 'info', 'renderer/engine/executor.ts'),
     def('workflow.completed', 'info', 'renderer/engine/executor.ts', { itemCount: 'int' }),
-    def('workflow.failed', 'error', 'renderer/engine/executor.ts', { failedCount: 'int' }),
+    def('workflow.failed', 'error', 'renderer/engine/executor.ts', { failedCount: 'int', blockedCount: 'int', reviewCount: 'int' }),
     def('workflow.cancelled', 'info', 'renderer/engine/executor.ts'),
     // node.*：公共执行器（node.stage 是旧 ctx.trace 的通用适配事件）
     def('node.started', 'info', 'renderer/engine/executor.ts', { portCount: 'int' }),

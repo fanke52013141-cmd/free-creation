@@ -451,9 +451,49 @@ describe('真实宫格拆分', () => {
     expect(h.rows.map((row) => row.id)).toEqual([sourceId])
   })
 
+  it.each([[5, 5, 2, 2], [101, 67, 3, 4], [7, 5, 5, 7]])(
+    '%i×%i 的非整除 PNG 拆成 %i×%i 后逐字节无缝还原', async (w, hgt, rows, columns) => {
+      resetTransformState()
+      const sourceId = await stageImage('src-odd', w, hgt, [])
+      const color = createCanvas(w, hgt)
+      const ctx = color.getContext('2d')
+      const pixels = ctx.createImageData(w, hgt)
+      for (let i = 0; i < w * hgt; i++) pixels.data.set([i % 251, i % 223, i % 211, 255], i * 4)
+      ctx.putImageData(pixels, 0, 0)
+      await writeFile(join(h.dataDir, h.rows[0].path), color.toBuffer('image/png'))
+      const tiles = await (await import('../src/main/media/image-transform')).transformImageSplit({
+        projectId: 'p1', sourceMediaId: sourceId, config: splitConfig({ rows, columns })
+      })
+      const stitched = createCanvas(w, hgt).getContext('2d')
+      expect(tiles).toHaveLength(rows * columns)
+      let y = 0
+      for (let row = 0; row < rows; row++) {
+        let x = 0; let height = 0
+        for (let col = 0; col < columns; col++) {
+          const image = await loadImage(await readFile(join(h.dataDir, tiles[row * columns + col].path)))
+          stitched.drawImage(image, x, y)
+          x += image.width; height = image.height
+        }
+        expect(x).toBe(w)
+        y += height
+      }
+      expect(y).toBe(hgt)
+      expect(Buffer.from(stitched.getImageData(0, 0, w, hgt).data)).toEqual(Buffer.from(pixels.data))
+    }
+  )
+
+  it('不能把单像素重复当作多个格子；在写入任何产物前明确失败', async () => {
+    resetTransformState()
+    const sourceId = await stageImage('src-small', 3, 2, [])
+    await expect((await import('../src/main/media/image-transform')).transformImageSplit({
+      projectId: 'p1', sourceMediaId: sourceId, config: splitConfig({ rows: 4, columns: 2 })
+    })).rejects.toThrow('原图像素尺寸')
+    expect(h.savedPaths).toHaveLength(0)
+  })
+
   it('行数与列数越界会被收敛，不会拆出天量资产', async () => {
     resetTransformState()
-    const sourceId = await stageImage('src-capped', 120, 60, cells())
+    const sourceId = await stageImage('src-capped', 120, 65, cells())
     const assets = await (
       await import('../src/main/media/image-transform')
     ).transformImageSplit({

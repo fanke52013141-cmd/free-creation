@@ -539,9 +539,12 @@ export function NodeCardView({ shape }: { shape: NodeCardShape }): React.JSX.Ele
       ? (getNodeType(artifactProducer.props.nodeType)?.color ?? nodePortColor)
       : nodePortColor
   const isSource = draftFrom?.shapeId === shape.id
-  const statusLabel = nodeExecLabel(shape.props.exec)
   const activeExecution = ['pending', 'queued', 'running'].includes(shape.props.exec)
   const nodeRun = readNodeRunRecord(shape.meta?.nodeRun)
+  const priorIssue = !activeExecution && nodeRun?.status !== 'success' &&
+    (nodeRun?.rootCauseIds?.length ? { label: '上次运行受阻', detail: nodeRun.error?.reason || '先处理失败的上游节点。' }
+      : nodeRun?.requiresResultCheck ? { label: '结果待核对', detail: '先核对原任务及素材，不要直接重复生成。' } : null)
+  const statusLabel = priorIssue ? priorIssue.label : nodeExecLabel(shape.props.exec)
   const imageRun = shape.props.nodeType === 'image-gen' ? nodeRun : null
   const nodeConfig = useMemo(() => {
     if (!shape.props.config) return null
@@ -711,7 +714,7 @@ export function NodeCardView({ shape }: { shape: NodeCardShape }): React.JSX.Ele
     [editor, shape, spec, inPorts, modelAvailable, processing, projectedOutputs]
   )
   const readiness = readinessState.readiness
-  const readinessWithFreshness =
+  const readinessWithFreshness = priorIssue ? { ...readiness, ...priorIssue } :
     readinessState.inputStale && (readiness.kind === 'ready' || readiness.kind === 'manual-publish')
       ? {
           ...readiness,

@@ -223,7 +223,7 @@ export function createEdge(
   from: EdgeEndpoint,
   to: EdgeEndpoint,
   markHistory = true,
-  /** 批量连线时的接入顺序（1 起）；deriveGraph 按它决定多值端口的 图N 顺序 */
+  /** 模板、清单或外部调用的既有顺序；未提供时保留原始序列化语义。 */
   connectOrder?: number
 ): boolean {
   return createEdgeInView(editor, from, to, markHistory, connectOrder)
@@ -234,7 +234,7 @@ function createEdgeInView(
   from: EdgeEndpoint,
   to: EdgeEndpoint,
   markHistory: boolean,
-  connectOrder: number | undefined,
+  connectOrder: number | 'append' | undefined,
   batch?: BatchConnectionIndex
 ): boolean {
   const fromShape = editor.getShape<NodeCardShape>(from.shapeId)
@@ -308,6 +308,11 @@ function createEdgeInView(
     ? []
     : (batch?.sameSourceToReplace(from, to.portId) ?? listSameSourceEdgesToTarget(editor, from, to))
   editor.run(() => {
+    const rank = connectOrder === 'append'
+      ? toPort.cardinality === 'many'
+        ? (batch ?? new BatchConnectionIndex(editor, to.shapeId, [from.shapeId])).nextInputOrder(to.portId, replacedArrows)
+        : undefined
+      : connectOrder
     // 换输出端口重连同一输入口：先移除旧端口的旧线，再建新线，保证原子替换。
     if (replacedArrows.length > 0) editor.deleteShapes(replacedArrows)
     editor.createShape({
@@ -333,7 +338,7 @@ function createEdgeInView(
       meta: {
         fromPort: fromPort.id,
         toPort: toPort.id,
-        ...(connectOrder !== undefined ? { connectOrder } : {})
+        ...(rank !== undefined ? { connectOrder: rank } : {})
       }
     })
     editor.createBinding({
@@ -415,7 +420,7 @@ export function migrateNodeOutputPortEdges(
       continue
     }
     // 不兼容目标（如 JSON 输入接不了文本输出）时 createEdge 失败，旧边保留。
-    if (createEdge(editor, { shapeId, portId: toPortId }, to, false)) migrated += 1
+    if (createEdgeInView(editor, { shapeId, portId: toPortId }, to, false, 'append')) migrated += 1
   }
   return migrated
 }
@@ -587,7 +592,7 @@ function tryConnectHeterogeneousBatch(
   let created = 0
   editor.run(() => {
     for (const edge of edges) {
-      if (createEdgeInView(editor, edge.from, edge.to, false, undefined, view)) created += 1
+      if (createEdgeInView(editor, edge.from, edge.to, false, 'append', view)) created += 1
     }
   })
   if (created > 0) editor.markHistoryStoppingPoint('create-batch-edges')
@@ -699,7 +704,7 @@ export function tryConnectBatch(
   if (positionError) return positionError
   let created = 0
   editor.run(() => {
-    plan.forEach((sourceId, order) => {
+    plan.forEach((sourceId) => {
       // connectOrder 记录框选/接触顺序：deriveGraph 据此决定多值端口的 图N 序
       if (
         createEdgeInView(
@@ -707,7 +712,7 @@ export function tryConnectBatch(
           { shapeId: sourceId, portId: from.portId },
           endpoint,
           false,
-          order + 1,
+          'append',
           view
         )
       )
@@ -898,7 +903,7 @@ export function tryConnect(
     return '不能创建循环连线'
   }
 
-  if (!createEdge(editor, { shapeId: from.shapeId, portId: from.portId }, endpoint)) {
+  if (!createEdgeInView(editor, { shapeId: from.shapeId, portId: from.portId }, endpoint, true, 'append')) {
     return '创建连线失败'
   }
   return null
@@ -1006,7 +1011,7 @@ export function tryConnectFromInput(
   if (edgeExists(editor, fromEndpoint, toEndpoint)) return '已存在相同连线'
   // 新边是 upstream → target；成环当且仅当 target 已能沿连线到达 upstream。
   if (reaches(editor, target.id, upstreamShapeId)) return '不能创建循环连线'
-  if (!createEdge(editor, fromEndpoint, toEndpoint)) return '创建连线失败'
+  if (!createEdgeInView(editor, fromEndpoint, toEndpoint, true, 'append')) return '创建连线失败'
   return null
 }
 
@@ -1169,7 +1174,7 @@ export function readConnectedNodeInputs(
   editor: Editor,
   targetNodeId: TLShapeId
 ): ConnectedNodeInput[] {
-  const incoming = nodePageIndex(editor).incomingByNode.get(targetNodeId)
+  const incoming = nodePageIndex(editor).orderedIncomingByNode.get(targetNodeId)
   if (!incoming || incoming.length === 0) return EMPTY_CONNECTED_INPUTS
 
   const target = editor.getShape<NodeCardShape>(targetNodeId)
@@ -1219,6 +1224,30 @@ export function readConnectedNodeInputs(
   )
 }
 
+/** Move just this target port's current slot. Read ranks again at click time;
+ * stale rows, running/readonly canvases and unavailable neighbors are no-ops. */
+export function moveInputSlot(editor: Editor, id: TLShapeId, portId: string, arrowId: TLShapeId, delta: -1 | 1): boolean {
+  const target = editor.getShape<NodeCardShape>(id)
+  const spec = target?.type === 'node-card' ? getNodeType(target.props.nodeType) : undefined
+  if (!target || !spec || editor.getIsReadonly() || editor.isShapeOrAncestorLocked(id) ||
+      ['pending', 'queued', 'running'].includes(target.props.exec) ||
+      !getNodePorts(spec, target).in.some(port => port.id === portId && port.cardinality === 'many')) return false
+  const edges = (nodePageIndex(editor).orderedIncomingByNode.get(id) ?? [])
+    .filter(row => row.startId && row.fromPort && !row.iterationProvenance && row.toPort === portId)
+  const index = edges.findIndex(row => row.arrowId === arrowId)
+  const next = index + delta
+  if (index < 0 || next < 0 || next >= edges.length) return false
+  ;[edges[index], edges[next]] = [edges[next], edges[index]]
+  editor.markHistoryStoppingPoint('before-input-order')
+  editor.run(() => {
+    for (const [i, edge] of edges.entries())
+      if (edge.connectOrder !== i + 1)
+        editor.updateShape({ id: edge.arrowId, type: 'arrow', meta: { ...edge.arrow.meta, connectOrder: i + 1 } })
+  })
+  editor.markHistoryStoppingPoint('input-order')
+  return true
+}
+
 /**
  * 实时收集连入某节点的上游文本内容（用于对话/图片等节点手动触发时自动注入上下文）。
  * 遍历画布上的 arrow bindings，找到所有 → targetNodeId 的边，取源节点的文本输出。
@@ -1228,7 +1257,7 @@ export function gatherUpstreamText(
   targetNodeId: TLShapeId,
   targetPortId = 'in-text'
 ): string {
-  const incoming = nodePageIndex(editor).incomingByNode.get(targetNodeId)
+  const incoming = nodePageIndex(editor).orderedIncomingByNode.get(targetNodeId)
   if (!incoming || incoming.length === 0) return ''
   const parts: string[] = []
   const seenConnections = new Set<string>()

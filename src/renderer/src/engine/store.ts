@@ -16,7 +16,22 @@ export interface RunError {
   /** 错误阶段：输入校验 / 执行过程 / 输出校验 */
   phase?: ErrorPhase
   /** 时间戳（ms） */
+  kind?: 'blocked' | 'review' | 'skipped'
+  rootCauseIds?: string[]
   timestamp: number
+}
+
+/** Keep informational skips and dependency blocks separate from actual execution failures. */
+export function issueSummary(errors: readonly RunError[]): string {
+  const counts = new Map<string, number>()
+  for (const e of errors) {
+    const label = e.kind === 'blocked' ? '受阻' : e.kind === 'review' ? '待核对'
+      : e.kind === 'skipped' ? '未执行' : e.nodeId ? '失败' : '流程问题'
+    counts.set(label, (counts.get(label) ?? 0) + 1)
+  }
+  return ['失败', '受阻', '待核对', '未执行', '流程问题'].flatMap((label) =>
+    counts.has(label) ? [`${counts.get(label)} ${label}`] : []
+  ).join(' · ')
 }
 
 interface EngineState {
@@ -27,6 +42,7 @@ interface EngineState {
   done: number
   currentLabel: string
   currentNodeId: string | null
+  lastWait: { nodeId: string; label: string } | null
   errors: RunError[]
   /** CanvasEditor 挂载时注册、卸载时清空（捕获 editor + projectId 闭包） */
   run: (() => void) | null
@@ -45,7 +61,7 @@ interface EngineState {
   addError: (
     label: string,
     reason: string,
-    detail?: { nodeId?: string; phase?: ErrorPhase }
+    detail?: Pick<RunError, 'nodeId' | 'phase' | 'kind' | 'rootCauseIds'>
   ) => void
   setStopping: () => void
   setPaused: () => void
@@ -57,7 +73,7 @@ export const useEngineStore = create<EngineState>((set) => ({
   attachProject: (projectId) => set((state) =>
     state.projectId === projectId || state.phase !== 'idle'
       ? state
-      : { projectId, errors: [], total: 0, done: 0, currentLabel: '', currentNodeId: null,
+      : { projectId, lastWait: null, errors: [], total: 0, done: 0, currentLabel: '', currentNodeId: null,
           stop: null, pause: null, resume: null }
   ),
   phase: 'idle',
@@ -66,6 +82,7 @@ export const useEngineStore = create<EngineState>((set) => ({
   currentLabel: '',
   currentNodeId: null,
   errors: [],
+  lastWait: null,
   run: null,
   stop: null,
   pause: null,
@@ -74,7 +91,7 @@ export const useEngineStore = create<EngineState>((set) => ({
   setStop: (stop) => set({ stop }),
   setPause: (pause) => set({ pause }),
   setResume: (resume) => set({ resume }),
-  beginRun: (total) => set({ phase: 'running', total, done: 0, currentLabel: '', currentNodeId: null, errors: [] }),
+  beginRun: (total) => set({ phase: 'running', total, done: 0, lastWait: null, currentLabel: '', currentNodeId: null, errors: [] }),
   setCurrent: (label, nodeId) => set({ currentLabel: label, currentNodeId: nodeId ?? null }),
   nodeDone: () => set((s) => ({ done: s.done + 1 })),
   addError: (label, reason, detail) =>
@@ -84,8 +101,7 @@ export const useEngineStore = create<EngineState>((set) => ({
         {
           label,
           reason,
-          nodeId: detail?.nodeId,
-          phase: detail?.phase,
+          ...detail,
           timestamp: Date.now()
         }
       ]

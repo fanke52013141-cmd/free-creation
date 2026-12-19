@@ -249,7 +249,7 @@ afterAll(async () => {
           nodeType: 'image-crop',
           config: { mode: 'rect', rect: { x: 0.1, y: 0.1, w: 0.5, h: 0.5 } }
         },
-        { id: 'split', nodeType: 'image-split', config: { rows: 1, cols: 2 } }
+        { id: 'split', nodeType: 'image-split', config: { rows: 1, columns: 2 } }
       ],
       [
         { from: 'src', to: 'crop', fromPort: 'out-image', toPort: 'in-image' },
@@ -260,8 +260,8 @@ afterAll(async () => {
     expect(runStateOf(node('crop')).run).toBe('success')
     const split = runStateOf(node('split'))
     expect(split.run).toBe('success')
-    // 裁剪 1 张 + 拆分 2 格 = 至少 3 个真实新文件。
-    expect(h.saved.length - savedBefore).toBeGreaterThanOrEqual(3)
+    // 裁剪 1 张 + 明确配置的 1×2 拆分 = 正好 3 个真实新文件。
+    expect(h.saved.length - savedBefore).toBe(3)
     for (const item of h.saved.slice(savedBefore)) {
       const info = await stat(item.path)
       expect(info.size).toBeGreaterThan(0)

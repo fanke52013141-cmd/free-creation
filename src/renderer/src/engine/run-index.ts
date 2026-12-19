@@ -17,7 +17,7 @@ export interface IndexedNodeRun extends NodeRunRecord {
   waitingInput?: NonNullable<ReturnType<typeof readCompositeWaiting>>
 }
 
-export type RunStatusFilter = NodeRunStatus | 'all' | 'waiting-input'
+export type RunStatusFilter = NodeRunStatus | 'all' | 'waiting-input' | 'blocked' | 'review'
 
 export interface RunIndexFilters {
   status: RunStatusFilter
@@ -67,7 +67,7 @@ export function filterRunIndex(
   return entries.filter((entry) => {
     if (
       filters.status !== 'all' &&
-      (entry.waitingInput ? 'waiting-input' : entry.status) !== filters.status
+      (entry.waitingInput || entry.waitingForInput ? 'waiting-input' : entry.rootCauseIds?.length ? 'blocked' : entry.requiresResultCheck && entry.status !== 'running' ? 'review' : entry.status) !== filters.status
     )
       return false
     if (filters.nodeId && entry.nodeId !== filters.nodeId) return false

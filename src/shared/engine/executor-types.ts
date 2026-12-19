@@ -218,6 +218,8 @@ export interface NodeExecutionContext {
    * headless 路径可以不注入该回调，它仍会保留 nodeResult 供输出契约使用。
    */
   emitArtifact?: (artifact: ProducedArtifact) => void
+  /** A single frozen row-major grid; headless/older hosts may consume individual artifacts instead. */
+  emitArtifactGrid?: (artifacts: ProducedArtifact[], columns: number) => void
   outgoing?: Array<{ nodeId: string; fromPortId: string; toPortId: string }>
   runSubflow?: (request: SubflowRequest) => Promise<SubflowOutput>
   /** 组合节点执行入口：由 renderer 注入隔离执行服务（不把内部节点写进用户当前画布）。 */

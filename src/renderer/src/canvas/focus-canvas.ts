@@ -1,13 +1,16 @@
 import { Box, type Editor, type TLShapeId } from 'tldraw'
 
 /** Fit the current page's nodes into the unobscured viewport without moving them. */
-export function focusCanvas(editor: Editor): void {
-  const bounds = editor.getCurrentPageShapes().flatMap((shape) => {
-    if (shape.type !== 'node-card') return []
+export function focusCanvas(editor: Editor, ids?: readonly TLShapeId[]): void {
+  if (ids && (editor.isDisposed || editor.getCameraOptions().isLocked)) return
+  const shapes = ids ? ids.map((id) => editor.getShape(id)) : editor.getCurrentPageShapes()
+  const bounds = shapes.flatMap((shape) => {
+    if (shape?.type !== 'node-card') return []
     const box = editor.getShapePageBounds(shape.id)
     return box ? [box] : []
   })
   if (!bounds.length) {
+    if (ids) return
     editor.centerOnPoint({ x: 0, y: 0 }, { animation: { duration: 300 } })
     return
   }
@@ -18,7 +21,16 @@ export function focusCanvas(editor: Editor): void {
   const box = Box.Common(bounds)
   const left = Math.max(32, paletteWidth + 32)
   const top = 48
-  const width = Math.max(1, viewport.w - left - 32)
+  const inspector = ids
+    ? editor
+        .getContainer()
+        .closest('.canvas-host')
+        ?.querySelector('.side-panel, .node-contract-panel, .chat-side-panel')
+    : undefined
+  const right = inspector
+    ? Math.min(viewport.w, inspector.getBoundingClientRect().left - viewport.x)
+    : viewport.w
+  const width = Math.max(1, right - left - 32)
   const height = Math.max(1, viewport.h - top - 88)
   const zoom = Math.min(1, width / Math.max(1, box.w), height / Math.max(1, box.h))
   editor.setCamera(

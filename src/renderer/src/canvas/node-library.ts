@@ -4,11 +4,31 @@ import { prepareTimelineWrite, type TimelineMediaCatalog } from '@shared/timelin
 import { useMediaStore } from '../stores/media'
 import { useAppStore } from '../stores/app'
 import { toast } from '../stores/toast'
+import { useConfirmStore } from '../stores/confirm'
 import { getNodePorts, getNodeType } from '../nodes/registry'
 import type { NodeCardShape } from './NodeCardShape'
 import { createEdge, portPairCompatible } from './graph'
 import { markUndoPoint } from './history'
 import { templateNodeProps, type WorkflowTemplate } from '../stores/workflow'
+
+/** Some old writers stored a bound visual provenance arrow exactly like a
+ * portless data edge. There is no safe way to infer intention from its endpoints. */
+export function unmarkedTemplateEdges(entry: WorkflowTemplate): string[] {
+  const label = (index: number): string => entry.nodes[index]?.title || `节点 ${index + 1}`
+  return entry.edges.flatMap((edge, i) => !edge.fromPort && !edge.toPort
+    ? [`#${i + 1}  ${label(edge.fromIdx)} → ${label(edge.toIdx)}`] : [])
+}
+
+export async function reviewLegacyTemplate(entry: WorkflowTemplate): Promise<boolean> {
+  const missing = unmarkedTemplateEdges(entry)
+  if (!missing.length) return true
+  return useConfirmStore.getState().confirm({
+    title: '核对旧模板连线',
+    message: `以下 ${missing.length} 条线没有端口记录，无法区分是数据线还是来源标记。本次不连接；如确有需要，可在画布手动重连。\n\n${missing.join('\n')}`,
+    confirmText: '跳过这些线并继续',
+    cancelText: '取消'
+  })
+}
 
 /** Add a saved node or connected node set to the current canvas view. */
 export function addNodeLibraryEntry(
@@ -62,7 +82,10 @@ export function addNodeLibraryEntry(
     for (const edge of entry.edges) {
       const fromId = nodeIds[edge.fromIdx]
       const toId = nodeIds[edge.toIdx]
-      if (!fromId || !toId) continue
+      if (!fromId || !toId || (!edge.fromPort && !edge.toPort)) {
+        skippedEdges += 1
+        continue
+      }
       const fromShape = editor.getShape<NodeCardShape>(fromId)
       const toShape = editor.getShape<NodeCardShape>(toId)
       const fromSpec =
@@ -92,7 +115,8 @@ export function addNodeLibraryEntry(
           editor,
           { shapeId: fromId, portId: fromPort.id },
           { shapeId: toId, portId: toPort.id },
-          false
+          false,
+          edge.connectOrder
         )
       ) {
         skippedEdges += 1

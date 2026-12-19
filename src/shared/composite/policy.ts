@@ -1,3 +1,4 @@
+import { compositeRuntimeVersion } from './manifest'
 import type { CompositeExecutionPolicy, CompositeManifest } from './manifest'
 
 /** NF-8.4 / NF-8.5 的运行策略解析：GUI 隔离执行与测试共用同一份缺省。 */
@@ -64,6 +65,30 @@ export function compositeDownstreamOf(
     }
   }
   return downstream
+}
+
+/** A warning may cross a human gate only if no failed branch (including descendants)
+ * produces a required public output or supplies the waiting node itself. */
+export function allowsIndependentFailureWait(
+  manifest: CompositeManifest,
+  stepKey: string,
+  failedKeys: readonly string[]
+): boolean {
+  if (!failedKeys.length || compositeRuntimeVersion(manifest) !== 2 ||
+      manifest.executionPolicy?.onBranchFailure !== 'continue' ||
+      !manifest.graph.nodes.some((node) => node.id === stepKey && node.nodeType === 'human-task'))
+    return false
+  const predecessors = compositePredecessors(manifest)
+  const protectedNodes = new Set([stepKey, ...manifest.outputs.filter((port) => port.required)
+    .map((port) => port.source.nodeId)])
+  // Walk upstream once, even when a wide flow has many independent losses.
+  const frontier = [...protectedNodes]
+  while (frontier.length) {
+    for (const parent of predecessors.get(frontier.pop()!) ?? []) {
+      if (!protectedNodes.has(parent)) { protectedNodes.add(parent); frontier.push(parent) }
+    }
+  }
+  return failedKeys.every((key) => predecessors.has(key) && !protectedNodes.has(key))
 }
 
 /**

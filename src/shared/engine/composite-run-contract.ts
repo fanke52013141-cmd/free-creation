@@ -18,6 +18,17 @@ export interface CompositeDispatchGate {
   onStop(listener: () => void): () => void
 }
 
+export const OPTIONAL_BRANCH_WAIT = 'OPTIONAL_BRANCH_WAIT'
+export const OPTIONAL_BRANCH_WAIT_MESSAGE = '可选分支失败，不会自动重跑；请继续提交独立的人工任务。'
+export interface CompositeResumeWithWarnings {
+  claimed: true
+  runId: string
+  attemptId: string
+  contentHash: string
+  revision: number
+  stepKey: string
+  failedSteps: string[]
+}
 export const PARTIAL_BRANCH_FAILURE = 'PARTIAL_BRANCH_FAILURE'
 
 export interface CompositeRunContext {
@@ -34,6 +45,8 @@ export interface CompositeRunContext {
   /** Monotonic renderer clock; prevents new executor side effects after the segment deadline. */
   deadlineAt?: number
   onRemoteSubmission?: () => void
+  /** Matching, explicit rejection from the gateway; never infer it from error text. */
+  onKnownOutcome?: (code?: string) => void
   /** headless 执行（脱离项目/画布）：跳过 Agent-Flow 占用门禁等画布特有检查。 */
   headless?: boolean
 }
@@ -81,7 +94,7 @@ export interface CompositeRunReceiptQuery {
 
 export interface CompositeRunReceiptRead {
   run: { id: string; status: string; outputValues: unknown; errorCode: string | null }
-  step: { status: string; nodeType: string } | null
+  step: { status: string; nodeType: string; confirmedFailure?: boolean } | null
   checkpoint: NonNullable<CompositeRunRequest['stepOutputs']>[string] | null
   wait: { stepKey: string | null; revision: number; state: string } | null
 }

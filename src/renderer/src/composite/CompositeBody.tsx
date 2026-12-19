@@ -1,3 +1,4 @@
+import { OPTIONAL_BRANCH_WAIT, OPTIONAL_BRANCH_WAIT_MESSAGE } from '@shared/engine/composite-run-contract'
 import { useEffect, useState } from 'react'
 import type { NodeBodyProps } from '../nodes/registry'
 import { readCompositeInstanceManifest } from '@shared/composite/outputs'
@@ -10,6 +11,7 @@ interface CompositeRunDetail {
     id: string
     status: string
     parentRunId: string | null
+    errorCode?: string | null
     failurePhase: string | null
     failureNodeId: string | null
     failurePortId: string | null
@@ -137,7 +139,7 @@ function RunSteps({ runId }: { runId: string }): React.JSX.Element {
               ) : null}
               {detail.run.status === 'waiting-input' && (
                 <p className="composite-body-meta" role="status">
-                  正在等待人工提交，这不是跳过。
+                  {detail.run.errorCode === OPTIONAL_BRANCH_WAIT ? OPTIONAL_BRANCH_WAIT_MESSAGE : '正在等待人工提交，这不是跳过。'}
                 </p>
               )}
               <ul className="composite-body-step-list">

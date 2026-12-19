@@ -5,7 +5,7 @@ import { stopEventPropagation, type TLShapeId, type Editor } from 'tldraw'
 import type { NodeCardShape } from './NodeCardShape'
 import { getNodeType, allNodeTypes, nodeIconColor } from '../nodes/registry'
 import { useWorkflowStore, type WorkflowTemplate } from '../stores/workflow'
-import { addNodeLibraryEntry, insertPublishedNodeFlow } from './node-library'
+import { addNodeLibraryEntry, insertPublishedNodeFlow, reviewLegacyTemplate, unmarkedTemplateEdges } from './node-library'
 import { useDragToCanvas } from './drag-to-canvas'
 import { markUndoPoint } from './history'
 import { insertLibraryResourceById } from '../library/insertResource'
@@ -399,7 +399,11 @@ function SearchPaletteInner({
     close()
   }
 
-  const addLibraryEntry = (hit: LibrarySearchHit, drop?: { x: number; y: number }): void => {
+  const addLibraryEntry = async (hit: LibrarySearchHit, drop?: { x: number; y: number }): Promise<void> => {
+    if (unmarkedTemplateEdges(hit.entry).length) {
+      const pageId = editor.getCurrentPageId()
+      if (!(await reviewLegacyTemplate(hit.entry)) || editor.isDisposed || pageId !== editor.getCurrentPageId()) return
+    }
     const { nodeIds, skippedEdges, error } = addNodeLibraryEntry(editor, hit.entry, true, drop)
     if (error) return toast(error)
     if (nodeIds.length) {

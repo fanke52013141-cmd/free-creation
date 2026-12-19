@@ -12,6 +12,7 @@
 //   外部输入始终只有 mediaId，不含路径。
 // - 幂等由 dispatch 的 local_agent_operations 账本承担：同一幂等键重放原回执，
 //   不产生第二份节点/媒体。
+import { templateEdgeOrder } from '../../shared/template-edge-order'
 import { prepareTimelineOps } from './graph-patch-ops'
 import { extensionForMime } from '../../shared/mime'
 import { remapMediaReferences } from '../../shared/media-reference-remap'
@@ -351,9 +352,7 @@ function collectEntryPayload(
     }
   })
   const indexOf = new Map(unique.map((nodeId, index) => [nodeId, index]))
-  const selectedEdges = file.edges
-    .filter((edge) => indexOf.has(edge.from.nodeId) && indexOf.has(edge.to.nodeId))
-    .sort((a, b) => a.id.localeCompare(b.id))
+  const selectedEdges = templateEdgeOrder(file.edges.filter((edge) => indexOf.has(edge.from.nodeId) && indexOf.has(edge.to.nodeId)))
   // 超出实例化批量上限时明确拒绝，不静默丢弃连线（拓扑缺失比失败更难发现）。
   if (selectedEdges.length > NODE_LIBRARY_MAX_EDGES)
     refuse('ENTRY_TOO_LARGE', 'template-validation', 'edges')

@@ -267,6 +267,32 @@ async function seedSourceProject(): Promise<{
 }
 
 describe('local Agent node library access', () => {
+  it('持久化旧图并通过外部 compose/get/insert 往返时，多参考图不按随机边 ID 改序', async () => {
+    const p = createProject('旧参考顺序')
+    const names = ['A','B','C','D']
+    const refs = names.map(name => node(name,'image',{ title:name }))
+    const target = node('target','image-gen',{ title:'收图' })
+    const version = saveProject({ id:p.id, graph:{nodes:[...refs,target], groups:[],
+      edges: refs.map((ref,i)=>({
+        id:['shape:z','shape:a','shape:d','shape:b'][i], from:{nodeId:ref.id,portId:'out-image'},
+        to:{nodeId:target.id,portId:'in-images'}, ...([1,2,1][i] ? {connectOrder:[1,2,1][i]} : {})
+      })) }, tldrawSnapshot:{store:{}} })!.graphVersion
+    const compose = await call('node.library.compose',{projectId:p.id,expectedGraphVersion:version,
+      name:'图序',nodeIds:[...refs.map(r=>r.id),target.id]},key())
+    expect(compose.status).toBe('completed')
+    const entryId = (compose.data as { id:string }).id
+    const detail = await call('node.library.get',{entryId})
+    const actual = detail.data as { edges:{connectOrder:number;fromIdx:number}[] }
+    expect(actual.edges.toSorted((a,b)=>a.connectOrder-b.connectOrder).map(row=>names[row.fromIdx])).toEqual(['A','C','B','D'])
+    const to=createProject('复用')
+    active=to.id
+    withDesktop(createFakeHost().host)
+    const inserted=await call('node.library.insert',{projectId:to.id,expectedGraphVersion:openProject(to.id)!.meta.graphVersion,entryId,x:0,y:0},key())
+    expect(inserted.status).toBe('completed')
+    const restored = openProject(to.id)!
+    expect(restored.edges.toSorted((a,b)=>a.connectOrder!-b.connectOrder!).map(row=>restored.nodes.find(n=>n.id===row.from.nodeId)?.title)).toEqual(['A','C','B','D'])
+  })
+
   it('composes an all-type selection with topology and media, then inserts it into another canvas', async () => {
     const source = await seedSourceProject()
     const composed = await call(

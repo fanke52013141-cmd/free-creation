@@ -876,7 +876,7 @@ it('有环拒绝、失败扇入阻止依赖，健康分支照常完成', async (
     undefined,
     'failed',
     'failed',
-    'failed',
+    'skipped', // dependency blocked; the sink itself did not fail
     'success'
   ])
 })

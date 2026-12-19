@@ -3,7 +3,7 @@ import type { Editor, TLShapeId } from 'tldraw'
 import { toast } from '../stores/toast'
 import { ModalShell } from '../components/ModalShell'
 import { modalBtn } from '../components/modal-btn'
-import { extractTemplateFromSelection, useWorkflowStore } from '../stores/workflow'
+import { extractTemplateFromSelection, templateEdgesForNodes, useWorkflowStore } from '../stores/workflow'
 import { deriveGraph } from './graph'
 import { buildCompositeManifestFromGraph } from '../composite/build-manifest'
 import { defineCompositeInputs, inputPlanGraphFromCanvas } from '@shared/composite/input-plan'
@@ -117,23 +117,6 @@ export function WorkflowSaveDialog({
       setError('请至少选择一个节点')
       return
     }
-    const positions = new Map(nodes.map((node, index) => [node.id, index]))
-    const edges: { fromIdx: number; toIdx: number; fromPort?: string; toPort?: string }[] = []
-    for (const shape of editor.getCurrentPageShapes()) {
-      if (shape.type !== 'arrow') continue
-      const bindings = editor.getBindingsFromShape(shape.id, 'arrow')
-      const start = bindings.find((binding) => binding.props.terminal === 'start')
-      const end = bindings.find((binding) => binding.props.terminal === 'end')
-      const fromIdx = start ? positions.get(start.toId) : undefined
-      const toIdx = end ? positions.get(end.toId) : undefined
-      if (fromIdx === undefined || toIdx === undefined) continue
-      edges.push({
-        fromIdx,
-        toIdx,
-        fromPort: typeof shape.meta.fromPort === 'string' ? shape.meta.fromPort : undefined,
-        toPort: typeof shape.meta.toPort === 'string' ? shape.meta.toPort : undefined
-      })
-    }
     setBusy(true)
     setError('')
     try {
@@ -154,6 +137,7 @@ export function WorkflowSaveDialog({
         })
         if (!result.ok) throw new Error(result.error.message)
       } else {
+        const edges = templateEdgesForNodes(nodes, deriveGraph(editor).edges)
         await saveWorkflow(title, extractTemplateFromSelection(nodes, edges))
       }
       const kindLabel = saveKind === 'resource' ? '素材资源' : '流程模板'

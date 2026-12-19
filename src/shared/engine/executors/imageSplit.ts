@@ -1,6 +1,6 @@
 // 图片宫格拆分节点：1 张真实输入图 → N 张已落盘图片资产 + 可连接的结构化列表。
 import { inputMedia } from '../inputs'
-import type { NodeExecutionContext, NodeExecutionResult } from '../executor-types'
+import type { NodeExecutionContext, NodeExecutionResult, ProducedArtifact } from '../executor-types'
 import { readNodeConfig } from '../node-config'
 import { parseImageSplitConfig } from '@shared/image-split'
 import { runCancellableMedia } from '../media-cancel'
@@ -59,17 +59,17 @@ export const imageSplitExecutor = async (
         }))
       })
     )
-    response.data.forEach((asset, index) => {
-      ctx.emitArtifact?.({
-        kind: 'image',
-        mediaId: asset.id,
-        mediaPath: asset.path,
-        mime: asset.mime,
-        portId: 'out-images',
-        // 与主进程落盘命名一致：「图N原始命名」，N 为拆分顺序（行优先）。
-        title: `图${index + 1}${sourceName}`
-      })
-    })
+    const artifacts = response.data.map((asset, index): ProducedArtifact => ({
+      kind: 'image',
+      mediaId: asset.id,
+      mediaPath: asset.path,
+      mime: asset.mime,
+      portId: 'out-images',
+      // 与主进程落盘命名一致：「图N原始命名」，N 为拆分顺序（行优先）。
+      title: `图${index + 1}${sourceName}`
+    }))
+    if (ctx.emitArtifactGrid) ctx.emitArtifactGrid(artifacts, config.columns)
+    else for (const artifact of artifacts) ctx.emitArtifact?.(artifact)
     return { status: 'done' }
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error)

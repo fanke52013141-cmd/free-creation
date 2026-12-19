@@ -1,19 +1,32 @@
 // 运行前按节点分组补充全部缺失输入。2026-11-21 弹窗统一：原生 <dialog> 并入
 // ModalShell；关闭通道（Esc/遮罩/右上 X/取消按钮）统一走 request.finish(null)。
-import { useEffect, useMemo, useState, type KeyboardEvent } from 'react'
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { createPortal } from 'react-dom'
 import type { WorkflowInput } from '@shared/agent-access/run-ops'
 import type { WorkflowInputGap } from '../engine/workflow-inputs'
 import { usePendingInputs, type PendingInputs } from '../stores/workflowInput'
-import { PortInputField } from './PortInputField'
+import { PortInputField, type FieldStatus } from './PortInputField'
 import { ModalShell } from '../components/ModalShell'
 import { modalBtn } from '../components/modal-btn'
 
 type InputValue = WorkflowInput['value']
-const keyOf = (nodeId: string, portId: string): string => `${nodeId}:${portId}`
+type Entry = { value: InputValue | null; status: FieldStatus }
+const keyOf = (nodeId: string, portId: string): string => JSON.stringify([nodeId, portId])
+const blocked = (gaps: readonly WorkflowInputGap[], entries: Record<string, Entry>): boolean =>
+  gaps.some((gap) => {
+    const e = entries[keyOf(gap.nodeId, gap.port.id)]
+    return e?.status === 'pending' || e?.status === 'invalid' || (gap.port.required && !e?.value)
+  })
 
 function InputsForm({ request }: { request: PendingInputs }): React.JSX.Element {
-  const [values, setValues] = useState<Record<string, InputValue | null>>({})
+  const [fields, setFields] = useState<Record<string, Entry>>({})
+  const current = useRef(fields)
+  const finished = useRef(false)
+  const cancel = (): void => {
+    if (finished.current) return
+    finished.current = true
+    request.finish(null)
+  }
 
   // 按节点分组，保持缺口顺序。
   const groups = useMemo(() => {
@@ -27,15 +40,16 @@ function InputsForm({ request }: { request: PendingInputs }): React.JSX.Element 
   }, [request.gaps])
 
   const missingRequired = request.gaps.filter(
-    (gap) => gap.port.required && !values[keyOf(gap.nodeId, gap.port.id)]
+    (gap) => gap.port.required && !fields[keyOf(gap.nodeId, gap.port.id)]?.value
   )
-  const canSubmit = missingRequired.length === 0
+  const canSubmit = !blocked(request.gaps, fields)
 
   const submit = (): void => {
-    if (!canSubmit) return
+    if (finished.current || blocked(request.gaps, current.current)) return
+    finished.current = true
     const inputs: WorkflowInput[] = []
     for (const gap of request.gaps) {
-      const value = values[keyOf(gap.nodeId, gap.port.id)]
+      const value = current.current[keyOf(gap.nodeId, gap.port.id)]?.value
       if (value) inputs.push({ nodeId: gap.nodeId, portId: gap.port.id, value })
     }
     request.finish(inputs)
@@ -48,10 +62,10 @@ function InputsForm({ request }: { request: PendingInputs }): React.JSX.Element 
     <ModalShell
       size="m"
       title="补充运行输入"
-      onClose={() => request.finish(null)}
+      onClose={cancel}
       footer={
         <>
-          <button type="button" className={modalBtn('secondary')} onClick={() => request.finish(null)}>
+          <button type="button" className={modalBtn('secondary')} onClick={cancel}>
             取消运行
           </button>
           <button
@@ -59,7 +73,13 @@ function InputsForm({ request }: { request: PendingInputs }): React.JSX.Element 
             form="workflow-inputs-form"
             className={modalBtn('primary')}
             disabled={!canSubmit}
-            title={canSubmit ? undefined : `还有 ${missingRequired.length} 项必填未填写`}
+            title={
+              canSubmit
+                ? undefined
+                : missingRequired.length
+                  ? `还有 ${missingRequired.length} 项必填未填写`
+                  : '请先处理未完成的输入'
+            }
           >
             开始运行
           </button>
@@ -95,8 +115,12 @@ function InputsForm({ request }: { request: PendingInputs }): React.JSX.Element 
                     <PortInputField
                       projectId={request.projectId}
                       port={gap.port}
-                      value={values[key] ?? null}
-                      onChange={(value) => setValues((prev) => ({ ...prev, [key]: value }))}
+                      value={fields[key]?.value ?? null}
+                      onChange={(value, status) => {
+                        if (finished.current) return
+                        current.current = { ...current.current, [key]: { value, status } }
+                        setFields(current.current)
+                      }}
                     />
                   </div>
                 )
