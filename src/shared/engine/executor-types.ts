@@ -273,6 +273,8 @@ export interface NodeExecutionResult {
   /** 节点流内部停在人工等待：不是完成，也不是普通 skipped。 */
   waiting?: boolean
   diagnosticPhase?: NodeExecutionPhase
+  /** Current host request returned a durable Agent wait or blocked task; not permission to dispatch. */
+  agentContinuationReceipt?: true
   /** W4 失败定位：组合等嵌套执行失败时，可定位的内部节点/端口 ID（只存 ID）。 */
   failureNodeId?: string
   failurePortId?: string

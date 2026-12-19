@@ -805,3 +805,34 @@ it.each([
     expect(peak).toBe(expectedPeak)
   }
 )
+
+it('GUI 可选输入：无缺口快速运行不弹窗，显式覆盖只影响本轮，连线不能被覆盖', async () => {
+  const fxModel = fixture()
+  const flow = branchFlow('one-time-override', ['answer'])
+  flow.inputs[0].defaultValue = '固定值'
+  const version = await publish(flow)
+  const composite = {
+    id: 'instance', nodeType: 'composite', title: '测试输入',
+    config: { ref: ref(version) }, meta: { compositeManifest: version.manifest }
+  }
+  const solo = buildFlowEditor([composite], [])
+  const requestInputs = vi.fn(async () => [{nodeId:'instance',portId:'in-msg',value:{kind:'text' as const,text:'仅本轮'}}])
+  const run = (override: boolean) => runNodeManually(solo.editor, 'work', stubProviders(), 'instance' as never,
+    undefined, undefined, undefined, {offerCompositeOverrides:true,promptOptionalOnly:override,requestInputs})
+  expect(await run(false)).toMatchObject({status:'done'})
+  expect(requestInputs).not.toHaveBeenCalled()
+  expect(fxModel.started.at(-1)?.input).toContain('固定值')
+  expect(await run(true)).toMatchObject({status:'done'})
+  expect(requestInputs).toHaveBeenCalledTimes(1)
+  expect(requestInputs).toHaveBeenCalledWith(expect.objectContaining({gaps:[expect.objectContaining({source:'default',port:expect.objectContaining({id:'in-msg',required:false})})]}))
+  expect(fxModel.started.at(-1)?.input).toContain('仅本轮')
+  expect(await run(false)).toMatchObject({status:'done'})
+  expect(fxModel.started.at(-1)?.input).toContain('固定值')
+  const wired = buildFlowEditor([{id:'src',nodeType:'text',text:'来自连线'},composite],[{from:'src',to:'instance',fromPort:'out-text',toPort:'in-msg'}])
+  expect(await runNodeManually(wired.editor,'work',stubProviders(),'instance' as never,undefined,undefined,undefined,{
+    offerCompositeOverrides:true,promptOptionalOnly:true,requestInputs
+  })).toMatchObject({status:'done'})
+  expect(requestInputs).toHaveBeenCalledTimes(1)
+  expect(fxModel.started.at(-1)?.input).toContain('来自连线')
+  expect(getCompositeVersion(version.capabilityId,version.version)?.manifest.inputs[0].defaultValue).toBe('固定值')
+})

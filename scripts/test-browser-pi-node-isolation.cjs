@@ -480,11 +480,25 @@ async function probe(browser, viewport) {
       window.__piQa.savedChatStart = window.api.gateway.chatStart
       window.api.gateway.chatStart = async input => {
         window.__piQa.calls.push(input)
-        return { ok: false, error: { code: 'PI_SCOPE_CHANGED', message: '本地夹具：拒绝启动' } }
+        return { ok: false, error: { code: 'INVALID_INPUT', message: '本地夹具：拒绝启动' } }
       }
     })
     await btn('保存').click()
     await btn('保存并重新生成').click()
+    // After a previously accepted stream reported an error, the next dispatch
+    // must be confirmed separately from truncating edited history.
+    const review = page.getByRole('dialog', { name: '核对原任务后再运行' })
+    await review.waitFor()
+    check('核对前没有重复提交', await page.evaluate(() => window.__piQa.calls.length), 7)
+    await review.getByRole('button', { name: '暂不重跑' }).click()
+    await review.waitFor({ state: 'hidden' })
+    await edit.waitFor()
+    check('取消重跑保留历史和固定输出', await snapshot(), originalBranch)
+    check('取消重跑保留修订草稿', await readEdited(), editDraft)
+    check('取消核对不会提交', await page.evaluate(() => window.__piQa.calls.length), 7)
+    await btn('保存').click()
+    await btn('保存并重新生成').click()
+    await review.getByRole('button', { name: '已核对，重新发起' }).click()
     await page.waitForFunction(() => window.__piQa.calls.length === 8 &&
       document.body.innerText.includes('本地夹具：拒绝启动'))
     await page.waitForFunction(messages => JSON.stringify(window.__piQa.get().messages.map(m=>[m.role,m.content]))===JSON.stringify(messages),originalBranch.messages)
@@ -539,7 +553,7 @@ async function probe(browser, viewport) {
     const failed = checks.filter((c) => !c.pass)
     fs.writeFileSync(path.join(out, 'checks.json'), JSON.stringify({ checks, reports }, null, 2))
     console.log(JSON.stringify({ checked: checks.length, failed, reports }, null, 2))
-    if (failed.length || checks.length !== 219) process.exitCode = 1
+    if (failed.length || checks.length !== 231) process.exitCode = 1
     await browser.close()
   }
 })().catch((err) => {

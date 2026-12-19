@@ -73,14 +73,15 @@ async function main() {
     ).setFiles({
       name: 'ui-fixture.png',
       mimeType: 'image/png',
+      // Two real columns: forcing a 1×1 PNG into two tiles is intentionally invalid.
       buffer: Buffer.from(
-        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=',
+        'iVBORw0KGgoAAAANSUhEUgAAAAIAAAABCAIAAAB7QOjdAAAADUlEQVR4nGP4zwAE/wEHAAH/4iOeWQAAAABJRU5ErkJggg==',
         'base64'
       )
     })
     await page.waitForFunction(() => {
       const img = document.querySelector('.type-image .node-media img')
-      return img && img.complete && img.naturalWidth === 1
+      return img && img.complete && img.naturalWidth === 2 && img.naturalHeight === 1
     })
     await page.locator('.type-image .node-media img').click()
     assert.equal(
@@ -137,6 +138,11 @@ async function main() {
         sourceMediaId: source.id,
         config: { version: 1, rows: 1, columns: 2, scalePercent: 100 }
       })
+      const impossibleSplit = await window.api.splitImageGrid({
+        projectId: 'demo',
+        sourceMediaId: source.id,
+        config: { version: 1, rows: 1, columns: 3, scalePercent: 100 }
+      })
       const saved = await window.api.gateway.saveProvider({
         name: '浏览器验收模型',
         specId: 'relay',
@@ -156,6 +162,7 @@ async function main() {
         crop: crop.ok,
         cropMessage: crop.ok ? '' : crop.error.message,
         split: split.ok && split.data.length === 2,
+        undersizedRejected: !impossibleSplit.ok && impossibleSplit.error.message.includes('超过原图像素尺寸'),
         splitMessage: split.ok ? String(split.data.length) : split.error.message,
         generated: generated.ok && generated.data.kind === 'image',
         savedModel:
@@ -170,6 +177,7 @@ async function main() {
       crop: true,
       cropMessage: '',
       split: true,
+      undersizedRejected: true,
       splitMessage: '2',
       generated: true,
       savedModel: true
@@ -405,16 +413,17 @@ async function main() {
     const toolbarIcon = await toolbarSave.locator('svg').innerHTML()
     await toolbarSave.click()
     await saveDialog.waitFor()
-    const dialogSize = await saveDialog.boundingBox()
+    // Compare the layout boxes, not DOMRects transformed by the opening animation.
+    const layoutSize = () => saveDialog.evaluate((el) => [el.offsetWidth, el.offsetHeight])
+    const dialogSize = await layoutSize()
+    assert.ok(dialogSize.every(value => value > 0))
     await saveDialog.getByRole('button', { name: '取消', exact: true }).click()
     await source.locator('.node-card').click({ button: 'right' })
     const menuSave = page.locator('.node-context-menu .save-nodes-button')
     assert.equal(await menuSave.locator('svg').innerHTML(), toolbarIcon)
     await menuSave.click()
     await saveDialog.waitFor()
-    const menuDialogSize = await saveDialog.boundingBox()
-    assert.equal(menuDialogSize.width, dialogSize.width)
-    assert.equal(menuDialogSize.height, dialogSize.height)
+    assert.deepEqual(await layoutSize(), dialogSize)
     await saveDialog.getByRole('button', { name: '取消', exact: true }).click()
     await source.locator('.node-card').click()
     await destination.locator('.node-card').click({ modifiers: ['Shift'] })

@@ -30,6 +30,14 @@ export async function reviewLegacyTemplate(entry: WorkflowTemplate): Promise<boo
   })
 }
 
+/** The node-library edit action must not expand the template onto the main canvas. */
+export async function openReviewedTemplateEditor(
+  entry: WorkflowTemplate,
+  openEditor: (entry: WorkflowTemplate) => void
+): Promise<void> {
+  if (!unmarkedTemplateEdges(entry).length || await reviewLegacyTemplate(entry)) openEditor(entry)
+}
+
 /** Add a saved node or connected node set to the current canvas view. */
 export function addNodeLibraryEntry(
   editor: Editor,

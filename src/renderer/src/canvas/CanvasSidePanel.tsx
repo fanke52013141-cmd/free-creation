@@ -19,7 +19,7 @@ import { useGatewayStore } from '../stores/gateway'
 import { useWorkflowStore, type WorkflowTemplate } from '../stores/workflow'
 import { useAppStore } from '../stores/app'
 import { useSaveCoordinator } from '../stores/save-coordinator'
-import { addNodeLibraryEntry, insertPublishedNodeFlow, reviewLegacyTemplate, unmarkedTemplateEdges } from './node-library'
+import { addNodeLibraryEntry, insertPublishedNodeFlow, openReviewedTemplateEditor, reviewLegacyTemplate, unmarkedTemplateEdges } from './node-library'
 import { CompositeVersionDialog } from '../composite/CompositeVersionDialog'
 import { CompositeCanvasEditor } from '../composite/CompositeCanvasEditor'
 import { markUndoPoint } from './history'
@@ -383,7 +383,7 @@ function WorkflowPanel({
                 key={tmpl.id}
                 template={tmpl}
                 onApply={(dropScreen) => handleApply(tmpl, dropScreen)}
-                onEditNodes={async () => { if (!unmarkedTemplateEdges(tmpl).length || await reviewLegacyTemplate(tmpl)) onEditTemplateNodes(tmpl) }}
+                onEditNodes={() => void openReviewedTemplateEditor(tmpl, onEditTemplateNodes)}
                 onRename={() => setRenamingTemplate(tmpl)}
                 onRemove={() => handleRemoveTemplate(tmpl)}
               />

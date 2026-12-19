@@ -17,6 +17,7 @@ interface Props {
   onChoices: (choices: SaveInputChoices) => void
   policy: CompositeEditorPolicy
   onPolicy: (policy: CompositeEditorPolicy) => void
+  outputPreviewBlocked?: boolean
   manifest?: CompositeManifest
   disabled?: boolean
 }
@@ -29,11 +30,13 @@ export function CompositeSaveSettings({
   policy,
   onPolicy,
   manifest,
+  outputPreviewBlocked,
   disabled
 }: Props): React.JSX.Element {
   const groupId = useId()
   const outputs = manifest?.outputs ?? []
   const nodeNames = new Map(graph.nodes.map((node) => [node.id, node.title || node.nodeType]))
+  const outputNodes = new Map(manifest?.graph.nodes.map((node) => [node.id, node]))
   const candidates = analyzeCompositeInputCandidates(graph)
   const { plan } = planSaveInputs(graph, choices, existing)
   const groupedSources = candidates.peelableSources.filter(
@@ -323,13 +326,15 @@ export function CompositeSaveSettings({
         {outputs.length > 0 ? (
           <ul className="wf-save-summary-list">
             {outputs.map((output) => {
-              const sourceName = nodeNames.get(output.source.nodeId)
+              const source = outputNodes.get(output.source.nodeId)
+              const sourceName = source?.title || source?.nodeType || output.source.nodeId
+              const ambiguous = outputs.some((other) => other !== output && other.label === output.label &&
+                (outputNodes.get(other.source.nodeId)?.title || outputNodes.get(other.source.nodeId)?.nodeType || other.source.nodeId) === sourceName)
               return (
                 <li key={output.id}>
-                  <span>{output.label}</span>
+                  <span>{sourceName} · {output.label}{ambiguous && `（${output.source.nodeId} / ${output.source.portId}）`}</span>
                   <small>
                     {COMPOSITE_PORT_TYPE_LABELS[output.type]}
-                    {sourceName && ` · 来自「${sourceName}」`}
                     {!output.required && ' · 有结果时提供'}
                   </small>
                 </li>
@@ -337,7 +342,9 @@ export function CompositeSaveSettings({
             })}
           </ul>
         ) : (
-          <p className="wf-save-hint">还没有可交付的结果，请检查流程节点与连线。</p>
+          <p className="wf-save-hint">{outputPreviewBlocked
+            ? '暂时无法预览输出，请先处理下方的配置提示。'
+            : '还没有可交付的结果，请检查流程节点与连线。'}</p>
         )}
       </section>
       <section className="wf-save-section" aria-label="其他" data-testid="composite-run-settings">

@@ -56,30 +56,48 @@ const makeCapabilities = (category: Category, imageEdit: boolean, imageInput: bo
   return ops.map((operation) => ({ operation, asynchronous: ['video.generate', 'voice.clone', 'voice.design'].includes(operation), streaming: operation === 'text.generate', acceptedAssetKinds: operation === 'text.generate' ? [...(imageInput ? ['image' as const] : []), ...(audioInput ? ['audio' as const] : [])] : [], producedAssetKinds: [], controls: {} }))
 }
 
+type ListedConnection = Pick<Connection, 'id' | 'name' | 'protocol' | 'baseUrl'>
+interface CatalogListing {
+  scope?: string | null
+  connections: ListedConnection[]
+  models: ModelDefinition[]
+}
+
 export function ModelCatalogPanel(): React.JSX.Element | null {
   const open = useGatewayStore((s) => s.catalogOpen)
   const requestedConnection = useGatewayStore((s) => s.catalogConnectionId)
   const close = useGatewayStore((s) => s.closeCatalog)
+  // Keep the last successful *listing* in this window only. Closing the
+  // editor still destroys every draft, password, selection and write token.
+  const [listing, setListing] = useState<CatalogListing>()
   if (!open) return null
-  return <ModelCatalogEditor requestedConnection={requestedConnection} close={close} />
+  return <ModelCatalogEditor key={requestedConnection ?? ''} requestedConnection={requestedConnection} close={close}
+    initialListing={listing?.scope === requestedConnection ? listing : undefined} onListing={setListing} />
 }
 
 export function ModelCatalogEditor({
   requestedConnection,
   close,
-  onConnectionDeleted
+  onConnectionDeleted,
+  initialListing,
+  onListing
 }: {
   requestedConnection?: string | null
   close?: () => void
   onConnectionDeleted?: () => void
+  initialListing?: CatalogListing
+  onListing?: (listing: CatalogListing) => void
 }): React.JSX.Element {
-  const [connections, setConnections] = useState<Connection[]>([])
-  const [models, setModels] = useState<ModelDefinition[]>([])
-  const [connectionId, setConnectionId] = useState('')
-  const [connectionName, setConnectionName] = useState('')
-  const [baseUrl, setBaseUrl] = useState('https://api.openai.com/v1')
+  const preview = requestedConnection
+    ? initialListing?.connections.find((item) => item.id === requestedConnection)
+    : initialListing?.connections[0]
+  const [connections, setConnections] = useState<ListedConnection[]>(initialListing?.connections ?? [])
+  const [models, setModels] = useState<ModelDefinition[]>(initialListing?.models ?? [])
+  const [connectionId, setConnectionId] = useState(preview?.id ?? '')
+  const [connectionName, setConnectionName] = useState(preview?.name ?? '')
+  const [baseUrl, setBaseUrl] = useState(preview?.baseUrl ?? 'https://api.openai.com/v1')
   const [apiKey, setApiKey] = useState('')
-  const [protocol, setProtocol] = useState<Connection['protocol']>('openai-compatible')
+  const [protocol, setProtocol] = useState<Connection['protocol']>(preview?.protocol ?? 'openai-compatible')
   const [editingModelId, setEditingModelId] = useState('')
   const [modelFormOpen, setModelFormOpen] = useState(false)
   const [modelId, setModelId] = useState('')
@@ -119,7 +137,7 @@ export function ModelCatalogEditor({
   }, [])
   // Selection and editable fields must refer to the same connection. Never
   // carry a model draft or a key from the previous connection into this one.
-  const chooseConnection = useCallback((connection?: Connection): void => {
+  const chooseConnection = useCallback((connection?: ListedConnection): void => {
     connectionRevision.current += 1
     if (mainRef.current) mainRef.current.scrollTop = 0
     lastConnectionId.current = connection?.id ?? ''
@@ -153,7 +171,9 @@ export function ModelCatalogEditor({
         setPhase('error')
         return
       }
-      setConnections(connections.data)
+      const listed = connections.data.map(({ id, name, protocol, baseUrl }) => ({ id, name, protocol, baseUrl }))
+      onListing?.({ scope: requestedConnection, connections: listed, models: definitions.data })
+      setConnections(listed)
       setModels(definitions.data)
       if (revision === connectionRevision.current) {
         const selected = connections.data.find((item) => item.id === (
@@ -170,7 +190,7 @@ export function ModelCatalogEditor({
     }).catch(() => {
       if (current()) setPhase('error')
     })
-  }, [chooseConnection, close, requestedConnection])
+  }, [chooseConnection, close, onListing, requestedConnection])
   useLayoutEffect(() => {
     void load('restore')
     return () => { dataEpoch.current = { ready: false } }

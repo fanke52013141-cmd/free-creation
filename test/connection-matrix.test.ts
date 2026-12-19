@@ -42,6 +42,15 @@ function canConnect(
 }
 
 describe('标准连线 · 允许的组合', () => {
+  it('普通 AI 处理新增独立可选多图口；不改变原有文本和 JSON 端口', () => {
+    const port = getNodeType('ai-process')?.ports.in.find((input) => input.id === 'in-images')
+    expect(port).toMatchObject({ type: 'image', cardinality: 'many' })
+    expect(port?.required).not.toBe(true)
+    expect(canConnect('image', 'out-image', 'ai-process', 'in-images')).toBe(true)
+    expect(canConnect('text', 'out-text', 'ai-process', 'in-images')).toBe(false)
+    expect(canConnect('audio', 'out-audio', 'ai-process', 'in-images')).toBe(false)
+    expect(canConnect('json', 'out-json', 'ai-process', 'in-images')).toBe(false)
+  })
   it('去气口只接受音频输入，产物继续接音频消费端口', () => {
     expect(canConnect('audio', 'out-audio', 'silence-trim', 'in-audio')).toBe(true)
     expect(canConnect('sound-adjust', 'out-audio', 'silence-trim', 'in-audio')).toBe(true)

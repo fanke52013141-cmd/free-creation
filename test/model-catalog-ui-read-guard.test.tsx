@@ -87,6 +87,17 @@ describe('模型管理只允许在当前完成的读取代次里操作', () => {
     expect(models.deleteConnection).toHaveBeenCalledExactlyOnceWith({ connectionId: connection.id })
   })
 
+  it('重开指定的新账号失败时不展示其他范围的模型，也不能发起保存', async () => {
+    await act(async () => useGatewayStore.getState().closeCatalog())
+    models.listDefinitions.mockResolvedValue(failure)
+    await act(async () => useGatewayStore.getState().openCatalogFor('another-link'))
+    expect(panel().querySelectorAll('.gw-model-card')).toHaveLength(0)
+    expect(panel().textContent).not.toContain('指定模型')
+    expect(panel().textContent).not.toContain('上次的列表只供查看')
+    expect(button('保存连接').disabled).toBe(true)
+    expect(models.deleteConnection).not.toHaveBeenCalled()
+  })
+
   it('打开确认后关闭/重开代次，即使继续确认，也不会向旧目标发删除', async () => {
     let accept!: (ok: boolean) => void
     confirm.mockReturnValue(new Promise((resolve) => { accept = resolve }))

@@ -1,10 +1,13 @@
-import type { ProjectFile } from '../../shared/types'
+import type Database from 'better-sqlite3'
+import type { PortDecl, ProjectFile } from '../../shared/types'
+import { readCompositeInstanceRef } from '../../shared/composite/outputs'
+import { resolveCompositeTarget } from './composite-target'
 import type { EffectiveInputSlot } from '../../shared/agent-flow/effective-input-contract'
-import { loopBodyInfo, type FlowGraph, type FlowNode } from '../../shared/agent-flow/flow-graph'
+import { flowNodeCapabilityRef, loopBodyInfo, type FlowGraph, type FlowNode } from '../../shared/agent-flow/flow-graph'
 import { isScopedReviewBound } from '../../shared/agent-flow/scoped-graph-contract'
 import { agentReplyOutputProjection } from '../../shared/agent-flow/agent-outputs'
 import { readStoredNodeRunStatus } from '../../shared/engine/run-status'
-import { flowTargetPorts } from '../../shared/agent-flow/video-adapter'
+import { flowTargetContract, flowTargetPorts } from '../../shared/agent-flow/video-adapter'
 import { AgentRuntimeError } from '../../shared/agent-flow/runtime-contracts'
 import { canonicalFlowJson } from '../../shared/agent-flow/semantic-revision'
 import type { FlowAssetStore } from './asset-store'
@@ -33,8 +36,35 @@ function edgeKey(edge: Pick<HostInputEdge, 'from' | 'to'>): string {
   return canonicalFlowJson([edge.from.nodeId, edge.from.portId, edge.to.nodeId, edge.to.portId])
 }
 
+/** Public slots are version-specific; never infer them from a canvas card or the latest publication. */
+export function scopedCompositePublicInputs(
+  db: Database.Database | undefined,
+  file: ProjectFile,
+  nodeId: string,
+  graph: FlowGraph
+): PortDecl[] {
+  const saved = (file.tldrawSnapshot as {
+    store?: Record<string, { id?: string; type?: string; props?: { nodeType?: string; config?: string }; meta?: Record<string, unknown> }>
+  } | undefined)?.store?.[nodeId]
+  const declared = graph.nodes.find((stage) => stage.nodeId === nodeId)
+  const expected = declared?.kind === 'capability' ? flowNodeCapabilityRef(declared) : null
+  const ref = readCompositeInstanceRef(saved?.props?.config)
+  // v1 ledger reads may recover historical inline snapshots. Scoped inputs instead require
+  // an actual publication that agrees with the approved capability, including owned tools.
+  const target = db && saved?.id === nodeId && saved.type === 'node-card' &&
+    saved.props?.nodeType === 'composite' && ref && expected?.kind === 'composite' &&
+    ref.capabilityId === expected.id && ref.version === expected.version &&
+    resolveCompositeTarget(db, saved.props.config, saved.meta)
+  if (!target || (saved?.meta?.compositeManifest !== undefined &&
+      canonicalFlowJson(saved.meta.compositeManifest) !== canonicalFlowJson(target.manifest)))
+    throw new AgentRuntimeError('FLOW_CONTRACT_MISMATCH', 'effective-input-plan')
+  const defaulted = new Set(target.manifest.inputs.filter((p) => p.defaultValue !== undefined).map((p) => 'in-' + p.id))
+  return target.inputs.map((p) => defaulted.has(p.id) ? { ...p, required: false } : p)
+}
+
 /** The only scoped input authority is the admitted saved topology plus official deliveries. */
 export function compileHostedGraphStage(input: {
+  db?: Database.Database
   run: CoordinationRun
   file: ProjectFile
   stage: FlowNode
@@ -75,10 +105,14 @@ export function compileHostedGraphStage(input: {
   for (const id of portTargets) {
     const node = file.nodes.find((item) => item.id === id)
     if (!node) throw new AgentRuntimeError('FLOW_GRAPH_SCOPE_INVALID', 'effective-input-plan')
-    for (const port of flowTargetPorts(node)) {
+    const composite = node.type === 'composite'
+    const ports = composite ? scopedCompositePublicInputs(input.db, file, id, graph) : flowTargetPorts(node)
+    for (const port of ports) {
       if (port.dir !== 'in') continue
+      // A physical canvas port alone does not grant a Flow tool input.
+      if (node.type === 'ai-process' && !flowTargetContract(node)?.inputs.includes(port.id)) continue
       const kind = stage.kind === 'human-task' ? 'human' : 'tool'
-      const required = input.requiredPort(id, port.id)
+      const required = composite ? port.required : input.requiredPort(id, port.id)
       if (!required && !stage.scopedInputs.selectors.some((selector) => selector.consumer.kind === kind &&
           selector.consumer.nodeId === id && selector.consumer.targetPortId === port.id)) continue
       slots.push({

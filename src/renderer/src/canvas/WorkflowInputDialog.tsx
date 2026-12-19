@@ -2,13 +2,13 @@
 // 关闭通道（Esc/遮罩/右上 X/取消按钮）统一走 request.finish(null)。
 import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 'react'
 import { createPortal } from 'react-dom'
-import type { WorkflowInput } from '@shared/agent-access/run-ops'
+import type { FormInputValue } from '../engine/workflow-inputs'
 import { usePendingInput, type Pending } from '../stores/workflowInput'
 import { PortInputField } from './PortInputField'
 import { ModalShell } from '../components/ModalShell'
 import { modalBtn } from '../components/modal-btn'
 
-type InputValue = WorkflowInput['value']
+type InputValue = FormInputValue
 
 function InputForm({ request }: { request: Pending }): React.JSX.Element {
   const [value, setValue] = useState<InputValue | null>(null)

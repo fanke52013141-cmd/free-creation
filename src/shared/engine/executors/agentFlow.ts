@@ -118,6 +118,13 @@ export const agentExecutor: NodeExecutor = async (ctx) => {
           ? 'skipped'
           : 'failed',
       ...(reply.data.task.state === 'waiting' ? { waiting: true } : {}),
+      // Only the reply to this invocation can acknowledge its submission. A cached
+      // task on the card, a historical reply or a lost IPC reply is not proof.
+      ...((reply.data.task.state === 'waiting' || reply.data.task.state === 'blocked') &&
+        typeof reply.data.task.taskId === 'string' && reply.data.task.taskId.length > 0 &&
+        Number.isSafeInteger(reply.data.task.waitRevision) && reply.data.task.waitRevision >= 0 &&
+        (action === 'start' || reply.data.task.taskId === input.expectedTaskId)
+        ? { agentContinuationReceipt: true as const } : {}),
       reason:
         reply.data.task.state === 'waiting'
           ? reply.data.task.waitKind === 'human'

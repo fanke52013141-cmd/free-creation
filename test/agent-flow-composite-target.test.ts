@@ -1,3 +1,10 @@
+import type { FlowNode } from '../src/shared/agent-flow/flow-graph'
+import type { CoordinationRun } from '../src/main/agent-flow/coordination-store'
+import { compileHostedGraphStage } from '../src/main/agent-flow/host-scoped-flow-stage'
+import { hostedCommandInputs } from '../src/main/agent-flow/host-effective-input-plan'
+import { scopedCommandInputs } from '../src/main/agent-flow/command-input-plan'
+import { planCompositeInputBindings } from '../src/shared/composite/runtime'
+import { commandInputMap } from '../src/shared/agent-flow/command-inputs'
 import { createHash } from 'node:crypto'
 import { afterEach, describe, expect, it } from 'vitest'
 import Database from 'better-sqlite3'
@@ -134,7 +141,14 @@ describe('composite target immutable shapes', () => {
     const prepared = f.ledger.prepare(f.command)
     if (prepared.state !== 'ready') throw new Error('expected ready grant')
     f.save(prepared.grant)
-    expect(f.ledger.commit({ projectId: 'p', commandId: 'command' }).state).toBe('committed')
+    const committed = f.ledger.commit({ projectId: 'p', commandId: 'command' })
+    expect(committed.state).toBe('committed')
+    expect(committed.outputRefs).toHaveLength(1)
+    const [ref] = committed.outputRefs
+    expect(ref).toMatchObject({ sourceNodeId: 'target', sourcePortId: 'out-result' })
+    f.target.meta.nodeExtra = JSON.stringify({ 'out-result': { kind: 'text', text: 'later edit' } })
+    expect(new FlowAssetStore(f.db, () => f.file).read('p', ref.versionId).value)
+      .toEqual({ kind: 'text', text: 'committed output' })
   })
 
   it('rejects a declared mismatched hash before prepare', () => {
@@ -154,4 +168,84 @@ describe('composite target immutable shapes', () => {
     expect(resolveCompositeTarget(f.db, f.target.props.config, f.target.meta)).toBeNull()
   })
 
+})
+
+describe('BL-10 / NF-13.4 scoped input to published composite', () => {
+  function setup() {
+    const f = fixture('ref')
+    const db = f.db
+    const assets = new FlowAssetStore(db, () => f.file)
+    const stage = {
+      kind: 'capability', nodeId: 'target',
+      capabilityRef: { kind: 'composite', id: manifest.capabilityId, version: manifest.version },
+      scopedInputs: { budgetBytes: 256, selectors: [{
+        sourceStageKey: 'source', sourcePortId: 'out-text', path: 'text', as: 'text',
+        required: true, consumer: { kind: 'tool', nodeId: 'target', targetPortId: 'in-text' }
+      }] }
+    } as FlowNode
+    const run = {
+      projectId: 'p', taskId: 'run',
+      config: { graph: { inputProtocol: 'scoped-v2', nodes: [{ nodeId: 'source', kind: 'capability' }, stage],
+        edges: f.file.edges } },
+      children: [{ nodeId: 'source', taskId: 'delivery-1', state: 'completed',
+        outputs: f.command.inputs[0].assets }]
+    } as unknown as CoordinationRun
+    const plan = () => compileHostedGraphStage({
+      db, run, file: f.file, stage, taskId: 'task', edgeSatisfied: () => true,
+      requiredPort: () => true, assets
+    })
+    return { ...f, stage, run, plan, assets }
+  }
+
+  it('binds the exact approved ref only to its versioned public input and maps it to the internal target', () => {
+    const f = setup()
+    const plan = f.plan()
+    const routed = hostedCommandInputs(plan, 'target')
+    expect(routed).toEqual({ inputs: f.command.inputs, routedInputEdgeIds: ['edge'] })
+    expect(JSON.stringify(plan)).not.toContain('fixed source')
+    const command = { ...f.command, ...routed, effectiveInputPlanHash: plan.hash }
+    const grant = scopedCommandInputs(f.assets, f.file, command, plan)
+    const internal = planCompositeInputBindings(f.manifest, commandInputMap({ command, inputs: grant, runId: 'local' }))
+    expect(internal.issues).toEqual([])
+    expect(internal.bindings.map(({ target, value }) => ({ target, value }))).toEqual([
+      { target: { nodeId: 'n1', portId: 'in-text' }, value: { kind: 'text', text: 'fixed source' } }
+    ])
+    expect(grant[0].versions[0].ref).toEqual(f.command.inputs[0].assets[0])
+  })
+
+  it.each(['cache', 'inline', 'wrong-version', 'wrong-kind'] as const)(
+    'rejects %s as an authority for a scoped published capability; ordinary historical bindings remain supported',
+    (kind) => {
+      const f = setup()
+      if (kind === 'cache') {
+        f.target.props.config = '{}'
+        f.target.meta.compositeManifest = manifest
+      } else if (kind === 'inline') {
+        f.target.props.config = JSON.stringify({ manifest })
+      } else if (kind === 'wrong-version') {
+        f.stage.capabilityRef!.version = '2.0'
+      } else {
+        f.stage.capabilityRef!.kind = 'node'
+      }
+      expect(f.plan).toThrow('FLOW_CONTRACT_MISMATCH')
+    }
+  )
+
+  it('never uses cached public ports when the referenced published version hash is wrong', () => {
+    const f = setup()
+    f.target.props.config = JSON.stringify({ ref: { capabilityId: manifest.capabilityId, version: manifest.version, contentHash: 'b'.repeat(64) } })
+    f.target.meta.compositeManifest = manifest
+    expect(f.plan).toThrow('FLOW_CONTRACT_MISMATCH')
+  })
+
+  it('requires a grant for a mandatory public port; an immutable published default needs no grant', () => {
+    const f = setup()
+    f.stage.scopedInputs!.selectors = []
+    expect(f.plan).toThrow('AGENT_EFFECTIVE_INPUT_BLOCKED')
+    const version = { ...manifest, inputs: manifest.inputs.map((input) => ({ ...input, defaultValue: {kind: 'text', text: 'fixed default'} })) }
+    f.db.prepare('UPDATE composite_versions SET manifest=?, content_hash=? WHERE capability_id=? AND version=?').run(
+      JSON.stringify(version), createHash('sha256').update(canonicalCompositeJson(version)).digest('hex'), manifest.capabilityId, manifest.version
+    )
+    expect(hostedCommandInputs(f.plan(), 'target')).toEqual({inputs: [], routedInputEdgeIds: []})
+  })
 })

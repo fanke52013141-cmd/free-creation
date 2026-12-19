@@ -8,7 +8,7 @@ import { getNodePorts, getNodeType, portCompatible } from '@renderer/nodes/regis
 import { nodeSchemasCompatible } from '@shared/node-schemas'
 import { registerAllNodeTypes } from './helpers/registerNodes'
 import { deriveGraph } from '@renderer/canvas/graph'
-import { addNodeLibraryEntry, unmarkedTemplateEdges, reviewLegacyTemplate } from '@renderer/canvas/node-library'
+import { addNodeLibraryEntry, unmarkedTemplateEdges, reviewLegacyTemplate, openReviewedTemplateEditor } from '@renderer/canvas/node-library'
 import { useConfirmStore } from '@renderer/stores/confirm'
 import { useAppStore } from '@renderer/stores/app'
 import { useMediaStore } from '@renderer/stores/media'
@@ -307,6 +307,24 @@ describe('节点库条目 ↔ 全屏编辑页', () => {
     expect(first.payload.edges).toEqual([
       { fromIdx: 0, toIdx: 1, fromPort: 'out-json', toPort: 'in-prompt' }
     ])
+  })
+
+  it('编辑条目不铺开画布：新模板直接进入，旧模板取消不打开、同意只打开一次', async () => {
+    const modern = entryOf(promptToImageGen(), [{ fromIdx: 0, toIdx: 1, fromPort: 'out-json', toPort: 'in-prompt' }])
+    const legacy = entryOf(promptToImageGen(), [{ fromIdx: 0, toIdx: 1 }])
+    const opened: WorkflowTemplate[] = []
+    const open = (entry: WorkflowTemplate): void => { opened.push(entry) }
+    await openReviewedTemplateEditor(modern, open)
+    expect(opened).toEqual([modern])
+    expect(useConfirmStore.getState().options).toBeNull()
+    for (const accept of [false, true]) {
+      const done = openReviewedTemplateEditor(legacy, open)
+      expect(useConfirmStore.getState().options?.title).toBe('核对旧模板连线')
+      expect(opened).toEqual([modern])
+      useConfirmStore.getState().resolve(accept)
+      await done
+      expect(opened).toEqual(accept ? [modern, legacy] : [modern])
+    }
   })
 
   it('双端口未知的老箭头先在预览明确列出，取消或继续都不会凭空建边', async () => {
