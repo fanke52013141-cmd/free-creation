@@ -1672,3 +1672,11 @@ GUI 节点流面板条目卡片移除「运行」按钮（运行走画布既有�
 - 当前 Agent 调用已收到明确的主进程等待或受阻回执时，执行器不再把节点记录标成普通生成的未知提交。任务 ID 和等待修订仍用原有账本续接；等待不算成功，不产生内容输出。IPC 丢失、历史回执和未经确认的旧标记仍不能自动重发。
 - 继续沿用原 `node.started` 和节点终态诊断及 Flow 命令账本；没有新增网络动作、公开字段或日志内容，不记录模型内容或人工决定正文。GUI、CLI、MCP 的权限、审批和命令对账接口不变。
 - 证据：`agent-flow-canvas-receipt.test.ts`、`flow-media-coordinator-reopen.test.ts` 覆盖同任务续接、过期修订、重开、丢失回执和明确取消后的零请求；原生 Windows 交互以同一候选的 CI 判定。
+
+### 多节点模型任务排队
+
+画布和选区沿用每节点 `workflow.task_queued/admitted/cancelled`。共享网关另以
+`generation.queue.waiting/admitted/cancelled/failed` 记录通道或项目限额等待及出队耗时；
+与供应商请求起止分开。只允许短连接 ID、诊断关联与耗时，无提示词、密钥、远端 URL 或响应。
+项目额度写入的完成/失败由 `project.generation_concurrency.saved/failed` 记录。
+人工决策及供应商已受理回执仍由原路径记录；待派发队列不跨重启恢复。

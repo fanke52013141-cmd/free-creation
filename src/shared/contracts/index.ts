@@ -108,6 +108,9 @@ export const IPC = {
     create: 'project:create',
     clone: 'project:clone',
     saveWorkspaceProfile: 'project:workspace-profile:save',
+    getConcurrency: 'project:generation-concurrency:get',
+    setConcurrency: 'project:generation-concurrency:set',
+    concurrencyChanged: 'project:generation-concurrency:changed',
     rename: 'project:rename',
     remove: 'project:delete',
     open: 'project:open',
@@ -274,6 +277,7 @@ export const IPC = {
     chatStart: 'gateway:chat:start',
     chatCancel: 'gateway:chat:cancel',
     imageGenerate: 'gateway:image:generate',
+    cancelPendingGeneration: 'gateway:generation:cancel-pending',
     imageEdit: 'gateway:image:edit',
     videoSubmit: 'gateway:video:submit',
     videoCancel: 'gateway:video:cancel',
@@ -1310,6 +1314,7 @@ export interface VoiceDesignResult {
 
 /** 主进程 → 渲染进程的网关事件（聊天流式分片 / 视频任务进度） */
 export type GatewayEvent =
+  | { kind: 'chat-queue'; taskId: string; phase: 'queued' | 'admitted' }
   | { kind: 'chat-next-turn'; taskId: string }
   | { kind: 'chat-tool'; taskId: string; name: string; status: 'running' | 'done' | 'failed' }
   | { kind: 'chat-delta'; taskId: string; text: string }

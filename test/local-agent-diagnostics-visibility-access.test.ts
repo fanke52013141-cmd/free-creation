@@ -15,6 +15,7 @@ import { randomUUID } from 'node:crypto'
 import { ACTIVE_NODE_TYPE_IDS } from '../src/shared/types'
 import { allWorkspaceProfile } from '../src/shared/workspace-profile'
 import { DiagnosticsProducer } from '../src/shared/observability'
+import { getProjectConcurrency, onProjectConcurrencyChanged, setProjectConcurrency } from '../src/main/store/project-concurrency'
 import { closeDb, getDataDir } from '../src/main/store/db'
 import { createProject, openProject, projectJsonPath } from '../src/main/store/projects.repo'
 import { LocalAccessService } from '../src/main/agent-access/service'
@@ -518,5 +519,37 @@ describe('project.nodeVisibility', () => {
       writeKey
     )
     expect(conflict.error?.code).toBe('IDEMPOTENCY_CONFLICT')
+  })
+})
+
+describe('project generation limit: workspace and external transport share one persisted setting', () => {
+  it('isolates projects, validates bounds, notifies the desktop and survives reopening SQLite', async () => {
+    const a = createProject('测试 A')
+    const b = createProject('测试 B')
+    const notifications: [string, number][] = []
+    const off = onProjectConcurrencyChanged((id, limit) => notifications.push([id, limit]))
+    try {
+      expect(await call('project.generationConcurrency.get', { projectId: a.id }))
+        .toMatchObject({ status: 'completed', data: { projectId: a.id, limit: 4 } })
+      expect(setProjectConcurrency(a.id, 3)).toBe(3)
+      expect((await call('project.generationConcurrency.set', { projectId: a.id, limit: 6 }, key())).data)
+        .toEqual({ projectId: a.id, limit: 6 })
+      expect(getProjectConcurrency(a.id)).toBe(6)
+      expect(getProjectConcurrency(b.id)).toBe(4)
+      expect((await call('project.generationConcurrency.set', { projectId: a.id, limit: 9 }, key())).error?.code)
+        .toBe('INVALID_INPUT')
+      expect((await call('project.generationConcurrency.set', { projectId: a.id, limit: 1 })).error?.code)
+        .toBe('IDEMPOTENCY_REQUIRED')
+      expect((await call('project.generationConcurrency.get', { projectId: 'missing' })).error?.code)
+        .toBe('NOT_FOUND')
+      expect(() => setProjectConcurrency(a.id, 1.5)).toThrow('INVALID_INPUT')
+      closeDb()
+      expect(getProjectConcurrency(a.id)).toBe(6)
+      expect(openProject(a.id)?.meta.graphVersion).toBe(a.graphVersion)
+      expect(notifications).toEqual([[a.id, 3], [a.id, 6]])
+      expect(events.filter(event => event.event === 'project.generation_concurrency.saved')).toHaveLength(2)
+    } finally {
+      off()
+    }
   })
 })

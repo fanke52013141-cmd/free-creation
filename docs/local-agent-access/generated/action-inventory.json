@@ -1,15 +1,15 @@
 {
   "schemaVersion": 1,
   "generatedFrom": {
-    "ipcChannels": 223,
+    "ipcChannels": 227,
     "canvasActions": 51,
-    "externalOperations": 202
+    "externalOperations": 204
   },
   "totals": {
-    "actions": 274,
+    "actions": 278,
     "byPhase": {
-      "external": 218,
-      "excluded": 56
+      "external": 220,
+      "excluded": 58
     }
   },
   "actions": {
@@ -381,6 +381,33 @@
       "external": [
         "project.clone"
       ]
+    },
+    "ipc.project.getConcurrency": {
+      "label": "读取项目额度",
+      "channel": "project:generation-concurrency:get",
+      "gui": "任务队列",
+      "phase": "external",
+      "external": [
+        "project.generationConcurrency.get"
+      ],
+      "note": "三入口读取本机 SQLite 中同一项目设置"
+    },
+    "ipc.project.setConcurrency": {
+      "label": "保存项目额度",
+      "channel": "project:generation-concurrency:set",
+      "gui": "任务队列",
+      "phase": "external",
+      "external": [
+        "project.generationConcurrency.set"
+      ],
+      "note": "三入口校验 1–8 的整数，降额不取消运行中任务"
+    },
+    "ipc.project.concurrencyChanged": {
+      "label": "项目额度变更通知",
+      "channel": "project:generation-concurrency:changed",
+      "gui": "任务队列",
+      "phase": "excluded",
+      "reason": "主进程设置变更事件，不是独立业务动作；外部通过同一设置的读写操作查询"
     },
     "ipc.project.saveWorkspaceProfile": {
       "label": "工作区配置保存",
@@ -2388,6 +2415,13 @@
         "run.cancel"
       ],
       "note": "F6：对话取消对应外部 run.cancel（取消请求与确认分离，终态由 run.get 读账本事实，不把 unknown 报成成功）"
+    },
+    "ipc.gateway.cancelPendingGeneration": {
+      "label": "取消未提交的生成请求",
+      "channel": "gateway:generation:cancel-pending",
+      "gui": "任务队列",
+      "phase": "excluded",
+      "reason": "运行停止的内部 IPC；外部必须使用现有 run.cancel，不可凭临时票据触达其他运行"
     },
     "ipc.gateway.imageGenerate": {
       "label": "生图请求",

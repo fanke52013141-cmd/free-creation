@@ -431,6 +431,16 @@ const api = {
   setTitleBarOverlay: (visible: boolean): Promise<IpcEnvelope<{ visible: boolean }>> =>
     ipcRenderer.invoke(IPC.app.setTitleBarOverlay, visible),
   listProjects: (): Promise<IpcEnvelope<ProjectMeta[]>> => ipcRenderer.invoke(IPC.project.list),
+  getProjectConcurrency: (projectId: string): Promise<IpcEnvelope<number>> =>
+    ipcRenderer.invoke(IPC.project.getConcurrency, projectId),
+  setProjectConcurrency: (input: { projectId: string; limit: number }): Promise<IpcEnvelope<number>> =>
+    ipcRenderer.invoke(IPC.project.setConcurrency, input),
+  onProjectConcurrencyChanged: (callback: (projectId: string, limit: number) => void): (() => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, update: { projectId: string; limit: number }): void =>
+      callback(update.projectId, update.limit)
+    ipcRenderer.on(IPC.project.concurrencyChanged, listener)
+    return () => ipcRenderer.removeListener(IPC.project.concurrencyChanged, listener)
+  },
   createProject: (input: CreateProjectInput): Promise<IpcEnvelope<ProjectMeta>> =>
     ipcRenderer.invoke(IPC.project.create, input),
   cloneProject: (input: CloneProjectInput): Promise<IpcEnvelope<ProjectMeta>> =>
@@ -632,8 +642,8 @@ const api = {
     input: MediaCancelTransformsInput
   ): Promise<IpcEnvelope<MediaCancelTransformsResult>> =>
     ipcRenderer.invoke(IPC.media.cancelTransforms, input),
-  ttsGenerate: (input: TtsGenerateInput): Promise<IpcEnvelope<VoiceCloneResult>> =>
-    ipcRenderer.invoke(IPC.media.ttsGenerate, input),
+  ttsGenerate: (input: TtsGenerateInput, requestId?: string): Promise<IpcEnvelope<VoiceCloneResult>> =>
+    ipcRenderer.invoke(IPC.media.ttsGenerate, input, requestId),
   pickMedia: (projectId: string): Promise<IpcEnvelope<MediaImportResult>> =>
     ipcRenderer.invoke(IPC.media.pick, projectId),
   previewLibraryFiles: (input: {
@@ -913,22 +923,24 @@ const api = {
       ipcRenderer.invoke(IPC.gateway.chatStart, input),
     chatCancel: (taskId: string): Promise<IpcEnvelope<boolean>> =>
       ipcRenderer.invoke(IPC.gateway.chatCancel, { taskId }),
-    imageGenerate: (input: ImageGenerateInput): Promise<IpcEnvelope<MediaAsset>> =>
-      ipcRenderer.invoke(IPC.gateway.imageGenerate, input),
-    imageEdit: (input: ImageEditInput): Promise<IpcEnvelope<MediaAsset>> =>
-      ipcRenderer.invoke(IPC.gateway.imageEdit, input),
+    cancelPendingGeneration: (requestId: string): Promise<IpcEnvelope<boolean>> =>
+      ipcRenderer.invoke(IPC.gateway.cancelPendingGeneration, requestId),
+    imageGenerate: (input: ImageGenerateInput, requestId?: string): Promise<IpcEnvelope<MediaAsset>> =>
+      ipcRenderer.invoke(IPC.gateway.imageGenerate, input, requestId),
+    imageEdit: (input: ImageEditInput, requestId?: string): Promise<IpcEnvelope<MediaAsset>> =>
+      ipcRenderer.invoke(IPC.gateway.imageEdit, input, requestId),
     videoSubmit: (input: VideoSubmitInput): Promise<IpcEnvelope<VideoSubmitResult>> =>
       ipcRenderer.invoke(IPC.gateway.videoSubmit, input),
     videoCancel: (taskId: string, traceId?: string): Promise<IpcEnvelope<boolean>> =>
       ipcRenderer.invoke(IPC.gateway.videoCancel, { taskId, traceId }),
     videoTask: (taskId: string, traceId?: string): Promise<IpcEnvelope<VideoTaskInfo | null>> =>
       ipcRenderer.invoke(IPC.gateway.videoTask, { taskId, traceId }),
-    audioGenerate: (input: AudioGenerateInput): Promise<IpcEnvelope<MediaAsset>> =>
-      ipcRenderer.invoke(IPC.gateway.audioGenerate, input),
-    speechGenerate: (input: SpeechGenerateInput): Promise<IpcEnvelope<SpeechGenerateResult>> =>
-      ipcRenderer.invoke(IPC.gateway.speechGenerate, input),
-    voiceDesign: (input: VoiceDesignInput): Promise<IpcEnvelope<VoiceDesignResult>> =>
-      ipcRenderer.invoke(IPC.gateway.voiceDesign, input),
+    audioGenerate: (input: AudioGenerateInput, requestId?: string): Promise<IpcEnvelope<MediaAsset>> =>
+      ipcRenderer.invoke(IPC.gateway.audioGenerate, input, requestId),
+    speechGenerate: (input: SpeechGenerateInput, requestId?: string): Promise<IpcEnvelope<SpeechGenerateResult>> =>
+      ipcRenderer.invoke(IPC.gateway.speechGenerate, input, requestId),
+    voiceDesign: (input: VoiceDesignInput, requestId?: string): Promise<IpcEnvelope<VoiceDesignResult>> =>
+      ipcRenderer.invoke(IPC.gateway.voiceDesign, input, requestId),
     // 网关事件订阅（聊天流式分片 / 视频任务进度），返回取消订阅函数
     onEvent: (cb: (e: GatewayEvent) => void): (() => void) => {
       const listener = (_e: unknown, payload: GatewayEvent): void => cb(payload)

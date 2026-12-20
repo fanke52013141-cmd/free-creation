@@ -32,6 +32,8 @@ export const OPERATION_REQUIREMENTS: Record<string, readonly string[]> = {
   'project.update': ['openProject'],
   'project.close': ['openProject'],
   'project.nodeVisibility.set': ['openProject'],
+  'project.generationConcurrency.get': ['project'],
+  'project.generationConcurrency.set': ['project'],
   'flowAgent.catalog': ['openProject'],
   'flowAgent.inspect': ['openProject', 'agentNode'],
   'flowStage.context.preview': ['openProject', 'agentNode'],

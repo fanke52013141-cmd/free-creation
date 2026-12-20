@@ -112,3 +112,16 @@ it('an unresolved cancel receipt cannot stall the provider slot forever; a late 
   expect(test.off).toHaveBeenCalledOnce()
   expect(vi.getTimerCount()).toBe(0)
 })
+
+it('a local admission wait can exceed the first-token timeout without cancelling an unsent chat', async () => {
+  const test = setup()
+  test.send({ taskId: 'mine', kind: 'chat-queue', phase: 'queued' })
+  test.ack()
+  await vi.advanceTimersByTimeAsync(180000)
+  expect(test.chatCancel).not.toHaveBeenCalled()
+  test.send({ taskId: 'mine', kind: 'chat-queue', phase: 'admitted' })
+  const rejected = expect(test.pending).rejects.toThrow('首条响应超时')
+  await vi.advanceTimersByTimeAsync(120001)
+  await rejected
+  expect(test.chatCancel).toHaveBeenCalledOnce()
+})

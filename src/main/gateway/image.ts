@@ -1,3 +1,4 @@
+import { generationAdmission } from './generation-admission'
 // 图片生成链路：按供应商能力表分发（能力契约见 shared/image-capabilities.ts）
 //   openai-images   —— AI SDK generateImage（OpenAI Images 兼容端点，官方/中转站直接可用）
 //   toapis-task     —— ToAPIS gpt-image-2：异步任务（提交 → 轮询 → 下载落盘），参考图先上传换 URL
@@ -73,6 +74,13 @@ async function errorTail(res: Response, context = ''): Promise<string> {
 }
 
 export async function generateImageToAsset(
+  input: ImageGenerateInput,
+  signal?: AbortSignal
+): Promise<MediaAsset> {
+  return generationAdmission.image({ projectId: input.projectId, providerId: input.providerId, signal, diagnostics: input.diagnostics }, () => generateImageToAssetAfterAdmission(input, signal))
+}
+
+async function generateImageToAssetAfterAdmission(
   input: ImageGenerateInput,
   signal?: AbortSignal
 ): Promise<MediaAsset> {
@@ -898,6 +906,15 @@ async function generateWithOpenRouterChat(
 
 /** 图片修改会同时携带原图和标注参考图，原始图片不会被覆写。 */
 export async function generateImageEditToAsset(
+  input: ImageEditInput,
+  referenceImages: readonly Buffer[],
+  maskImage?: Buffer,
+  signal?: AbortSignal
+): Promise<MediaAsset> {
+  return generationAdmission.run({ projectId: input.projectId, providerId: input.providerId, signal }, () => generateImageEditToAssetAfterAdmission(input, referenceImages, maskImage))
+}
+
+async function generateImageEditToAssetAfterAdmission(
   input: ImageEditInput,
   referenceImages: readonly Buffer[],
   maskImage?: Buffer

@@ -619,6 +619,11 @@ export const DIAGNOSTICS_EVENTS: Record<string, DiagnosticsEventDefinition> = Ob
     }),
     def('media.buffer_import.failed', 'error', 'main/ipc/media.ipc.ts', { phase: 'short' }),
     def('media.clipboard_read_failed', 'warn', 'renderer/canvas/node-clipboard.ts'),
+    ...(['waiting', 'admitted', 'cancelled', 'failed'] as const).map((stage) =>
+      def(`generation.queue.${stage}`, stage === 'failed' ? 'warn' : 'info', 'main/gateway/generation-admission.ts', { providerId: 'id' })
+    ),
+    def('project.generation_concurrency.saved', 'info', 'main/store/project-concurrency.ts', { limit: 'int', phase: 'short' }),
+    def('project.generation_concurrency.failed', 'warn', 'main/store/project-concurrency.ts', { phase: 'short' }),
     // project.save / restore / transfer
     def('project.open.failed', 'error', 'main/ipc/project.ipc.ts', {
       phase: 'short',

@@ -1,3 +1,4 @@
+import { admitAgentModel } from '../agent-flow/admitted-model'
 import { graphCanvasVersion } from '../agent-flow/graph-canvas-version'
 import type { BrowserWindow } from 'electron'
 import { ipcMain } from '../security/license/business-ipc'
@@ -212,9 +213,9 @@ export function registerFlowAgentsIpc(
       /^doubao-seed-2-1-(turbo|pro)-\d{6}$/.test(definition.modelId)
         ? { [connection.id]: { thinking: { type: 'disabled' } } }
         : undefined
-    return new AgentSdkModel(
+    return admitAgentModel(new AgentSdkModel(
       transport.model, snapshot.projectId, assets, context, discussionProviderOptions, transport
-    )
+    ), snapshot.projectId, connection.id)
   }
   const host = new FlowAgentDesktopHost(getDb(), openProject, desktop, resolveModel)
   const builder = new FlowBuilderHost(getDb(), openProject, desktop.isActive, resolveModel)

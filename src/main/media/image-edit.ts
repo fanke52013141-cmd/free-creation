@@ -18,7 +18,7 @@ const MAX_EXPORT_PIXELS = 16 * 1024 * 1024
 const MAX_EXPORT_DIMENSION = 4096
 
 /** 图片修改：原图与标注参考图作为两份输入发送，输出始终保存为新资产。 */
-export async function transformImageEdit(input: ImageEditInput): Promise<MediaAsset> {
+export async function transformImageEdit(input: ImageEditInput, signal?: AbortSignal): Promise<MediaAsset> {
   if (!input.projectId || !input.sourceMediaId) throw new Error('缺少项目或源图片')
   const outputIssue = imageEditOutputIssue(input.config)
   if (outputIssue) throw new Error(outputIssue)
@@ -49,7 +49,8 @@ export async function transformImageEdit(input: ImageEditInput): Promise<MediaAs
   return generateImageEditToAsset(
     { ...input, config, size: config.size, prompt: input.prompt.trim() },
     [sourceBuffer, reference],
-    mask
+    mask,
+    ...(signal ? [signal] : [])
   )
 }
 

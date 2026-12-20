@@ -1,4 +1,9 @@
 import { create } from 'zustand'
+import {
+  DEFAULT_PROJECT_CONCURRENCY, MAX_PROJECT_CONCURRENCY, PROCESS_GENERATION_CONCURRENCY
+} from '@shared/engine/generation-concurrency'
+
+export type GenerationWorkload = 'image' | 'audio' | 'ai' | 'video'
 
 export interface ResourceTask {
   id: string
@@ -7,14 +12,16 @@ export interface ResourceTask {
   projectId: string
   label: string
   resource: string
+  workload?: GenerationWorkload
   status: 'queued' | 'running'
   cancel: () => void
 }
 
-export const useResourceQueue = create<{ tasks: ResourceTask[]; limits: Record<string, number> }>(
+export const useResourceQueue = create<{ tasks: ResourceTask[]; limits: Record<string, number>; projectLimits: ReadonlyMap<string, number> }>(
   () => ({
     tasks: [],
-    limits: { provider: 2, gpu: 1, media: 2, local: 4 }
+    limits: { provider: PROCESS_GENERATION_CONCURRENCY, gpu: 1, media: 2, local: 4 },
+    projectLimits: new Map()
   })
 )
 
@@ -32,17 +39,24 @@ function publish(): void {
 
 function drain(): void {
   const used = new Map<string, number>()
-  for (const { task } of entries) {
-    if (task.status === 'running') used.set(task.resource, (used.get(task.resource) ?? 0) + 1)
+  const projectUsage = new Map<string, number>()
+  const { limits, projectLimits } = useResourceQueue.getState()
+  const occupy = (task: ResourceTask): void => {
+    used.set(task.resource, (used.get(task.resource) ?? 0) + 1)
+    if (task.resource === 'provider')
+      projectUsage.set(task.projectId, (projectUsage.get(task.projectId) ?? 0) + 1)
   }
+  for (const { task } of entries) if (task.status === 'running') occupy(task)
   for (const entry of entries) {
     const { task } = entry
-    const limits = useResourceQueue.getState().limits
     const limit = limits[task.resource] ?? limits[task.resource.split(':')[0]] ?? 1
     if (entry.suspended || task.status !== 'queued' || (used.get(task.resource) ?? 0) >= limit)
       continue
+    if (task.resource === 'provider' &&
+        (projectUsage.get(task.projectId) ?? 0) >= (projectLimits.get(task.projectId) ?? DEFAULT_PROJECT_CONCURRENCY))
+      continue // Skip only this congested project; never globally block an eligible waiter.
     task.status = 'running'
-    used.set(task.resource, (used.get(task.resource) ?? 0) + 1)
+    occupy(task)
     if (entry.resume) {
       const resumed = entry.resume
       entry.resume = undefined
@@ -92,8 +106,18 @@ export async function withReleasedSlot<T>(
 }
 
 export function setResourceLimit(resource: string, limit: number): void {
-  if (!Number.isInteger(limit) || limit < 1 || limit > 64) return
+  if (!Number.isInteger(limit) || limit < 1 || limit > (resource === 'provider' ? PROCESS_GENERATION_CONCURRENCY : 64)) return
   useResourceQueue.setState((state) => ({ limits: { ...state.limits, [resource]: limit } }))
+  drain()
+}
+
+// This cache is a renderer projection. The saved project policy is owned by the main process.
+export function setProjectQueueLimit(projectId: string, limit: number): void {
+  if (!Number.isInteger(limit) || limit < 1 || limit > MAX_PROJECT_CONCURRENCY) return
+  if (useResourceQueue.getState().projectLimits.get(projectId) === limit) return
+  useResourceQueue.setState(state => ({
+    projectLimits: new Map(state.projectLimits).set(projectId, limit)
+  }))
   drain()
 }
 
@@ -108,6 +132,7 @@ export function acquireNodeResource(input: {
   ownerNodeId?: string
   label: string
   resource: string
+  workload?: GenerationWorkload
   cancel: () => void
 }): Promise<(() => void) | null> | null {
   const key = `${input.projectId}/${input.nodeId}`
@@ -120,6 +145,7 @@ export function acquireNodeResource(input: {
       projectId: input.projectId,
       label: input.label,
       resource: input.resource,
+      ...(input.workload && { workload: input.workload }),
       status: 'queued',
       cancel: () => {
         input.cancel()

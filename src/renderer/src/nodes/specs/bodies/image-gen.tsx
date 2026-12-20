@@ -439,7 +439,7 @@ export function ImageGenerateBody({ shape }: NodeBodyProps): React.JSX.Element {
           void generate()
         }}
       >
-        {busy ? '生成中…' : engineBusy ? '节点执行中，稍候…' : '生成图片'}
+        {shape.props.exec === 'queued' ? '排队中…' : busy ? '生成中…' : engineBusy ? '节点执行中，稍候…' : '生成图片'}
       </NodePrimaryButton>
     </div>
   )

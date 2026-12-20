@@ -1,3 +1,4 @@
+import { generationAdmission } from './generation-admission'
 // 音色能力网关（MiniMax）：文件上传 / 快速复刻 / 音色设计。
 //
 // 与 audio.ts 的分工：audio.ts 只负责「把文本变成音频」，本文件负责「把音色变成
@@ -253,7 +254,11 @@ export async function cloneMiniMaxVoice(request: CloneVoiceRequest): Promise<str
  * 返回的 trial_audio 是 hex 编码的试听音频，必须解码后落盘成真实音频资产——
  * 否则下游拿到的是一个无法播放的字符串。
  */
-export async function designMiniMaxVoice(input: VoiceDesignInput): Promise<VoiceDesignResult> {
+export async function designMiniMaxVoice(input: VoiceDesignInput, signal?: AbortSignal): Promise<VoiceDesignResult> {
+  return generationAdmission.run({ projectId: input.projectId, providerId: input.providerId, signal }, () => designMiniMaxVoiceAfterAdmission(input))
+}
+
+async function designMiniMaxVoiceAfterAdmission(input: VoiceDesignInput): Promise<VoiceDesignResult> {
   const prompt = input.prompt?.trim()
   if (!prompt) throw new GatewayError('INVALID_INPUT', '音色描述不能为空')
 

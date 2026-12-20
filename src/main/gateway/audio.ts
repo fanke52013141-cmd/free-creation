@@ -1,3 +1,4 @@
+import { generationAdmission } from './generation-admission'
 // 音频生成（TTS）：按供应商协议分派
 //   specId === 'minimax' → MiniMax T2A v2（POST {base}/v1/t2a_v2，返回 hex 音频）
 //   其余 → OpenAI 兼容 /audio/speech（独立音频生成节点使用）
@@ -113,7 +114,11 @@ const DOWNLOAD_TIMEOUT_MS = 10 * 60 * 1000
 
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))
 
-export async function generateAudioToAsset(input: AudioGenerateInput): Promise<MediaAsset> {
+export async function generateAudioToAsset(input: AudioGenerateInput, signal?: AbortSignal): Promise<MediaAsset> {
+  return generationAdmission.run({ projectId: input.projectId, providerId: input.providerId, signal, diagnostics: input.diagnostics }, () => generateAudioToAssetAfterAdmission(input))
+}
+
+async function generateAudioToAssetAfterAdmission(input: AudioGenerateInput): Promise<MediaAsset> {
   if (!input.text?.trim()) throw new GatewayError('INVALID_INPUT', '朗读文本不能为空')
 
   const p = await getProvider(input.providerId)
@@ -139,6 +144,14 @@ export function effectiveSpeechVoiceId(
 }
 
 export async function generateSpeechToAsset(
+  input: SpeechGenerateInput,
+  confirmUnacceptedSpeech?: ConfirmUnacceptedSpeech,
+  signal?: AbortSignal
+): Promise<SpeechGenerateResult> {
+  return generationAdmission.run({ projectId: input.projectId, providerId: input.providerId, signal }, () => generateSpeechToAssetAfterAdmission(input, confirmUnacceptedSpeech))
+}
+
+async function generateSpeechToAssetAfterAdmission(
   input: SpeechGenerateInput,
   confirmUnacceptedSpeech?: ConfirmUnacceptedSpeech
 ): Promise<SpeechGenerateResult> {
