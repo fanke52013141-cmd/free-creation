@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "reason": "仅修复已复现的 UI 布局与反馈：既有业务动作、公开契约、事务、运行、持久化、权限和人工确认规则不变。",
+  "reason": "仅修复节点状态说明：异常状态与普通状态共用可读取的就绪说明；无业务动作、权限、运行或外部契约变更。",
   "declaration": "Registry, transport, persistence, logging and compatibility impact reviewed. See delivery ledger for evidence.",
   "sourceHashes": {
     "scripts/check-agent-access.cjs": "1694f0f51a4b180b3df0b1acdfa1d7436a5b67977f5f4e984251d98b00fedd25",
@@ -226,7 +226,7 @@
     "src/renderer/src/canvas/ChatFloatingWindow.tsx": "4feab31b083bf22735e77cba12510c34278fa94e9d4618902a2914fd8e985657",
     "src/renderer/src/canvas/ChatImagePreview.tsx": "3cb9c89dc2dd2dd0289a374873bfe7176b849253b1ec9ecc923755eb56f8ae6f",
     "src/renderer/src/canvas/ChatSidePanel.tsx": "db3833c319a9507cbdafa337ec2dda17f604bedca429493195611c20226c89cf",
-    "src/renderer/src/canvas/NodeCardView.tsx": "02eff97631e74613b835533e9c24134a71d70ffb6eb29414df0a11847425f368",
+    "src/renderer/src/canvas/NodeCardView.tsx": "b98ae96f6d5b99931f6a2e5b2136ba6079535e4f4485784bfc669acb11804f59",
     "src/renderer/src/canvas/NodeContractPanel.tsx": "76c35849d1b02a0d6ae3ead5dca49049e5861fc2e0d2767497878c62d66effb4",
     "src/renderer/src/canvas/RunTimeline.tsx": "4f1bf165987002a8ccdd0c5be4f8447fb34e3b5eb6fa9436a106d23dde2832c7",
     "src/renderer/src/canvas/ScopedDiscussionControls.tsx": "dfec8ffa6780d7ae6ca32f83597c4c3255c1976b1cb89ecfe7bb356f9a6875eb",

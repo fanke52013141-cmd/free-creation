@@ -114,7 +114,7 @@ async function audit(browser, width, height) {
       const editor = (await import('/src/stores/editor.ts')).useEditorStore.getState().editor
       editor.updateShape({ id: sourceId, type: 'node-card', props: { text: '' } })
     }, { sourceId })
-    await card.locator('.node-status[aria-label*="等待上游结果"]').waitFor()
+    await card.locator(':is(.node-status, .node-status-caption)[aria-label*="等待上游结果"]').waitFor()
     assert.ok(await run.isDisabled())
     findings.upstream = await card.innerText()
     if (expectFixes) assert.match(findings.upstream, /等待上游结果/)

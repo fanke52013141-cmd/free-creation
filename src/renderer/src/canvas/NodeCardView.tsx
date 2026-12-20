@@ -791,6 +791,7 @@ export function NodeCardView({ shape }: { shape: NodeCardShape }): React.JSX.Ele
     () => graphControlledPiRunNotice(editor, shape.id, shape.props.nodeType),
     [editor, shape.id, shape.props.nodeType]
   )
+  const statusDescription = `${statusLabel} · ${readinessWithFreshness.label}`
   const runBusy = activeExecution
   // 缺输入/缺正文（not-connected/config-missing）改为可点→弹窗补输入；
   // 缺模型/等待上游结果仍置灰（弹窗补不了）。
@@ -1391,8 +1392,8 @@ export function NodeCardView({ shape }: { shape: NodeCardShape }): React.JSX.Ele
                 </button>
               )}
               {compactStatus ? (
-                <Tooltip label={priorIssue ? priorIssue.detail : statusLabel}>
-                  <span className="node-status-caption" tabIndex={0} aria-label={statusLabel}>
+                <Tooltip label={priorIssue ? priorIssue.detail : statusDescription}>
+                  <span className="node-status-caption" tabIndex={0} aria-label={statusDescription}>
                     <span className={`node-status node-status-${shape.props.exec}`}
                       aria-hidden="true" style={{ background: EXEC_COLORS[shape.props.exec] ?? EXEC_COLORS.idle }} />
                     {compactStatus}
@@ -1402,8 +1403,8 @@ export function NodeCardView({ shape }: { shape: NodeCardShape }): React.JSX.Ele
                 <span
                   className={`node-status node-status-${shape.props.exec}`}
                   style={{ background: EXEC_COLORS[shape.props.exec] ?? EXEC_COLORS.idle }}
-                  title={`${statusLabel} · ${readinessWithFreshness.label}`}
-                  aria-label={`${statusLabel} · ${readinessWithFreshness.label}`}
+                  title={statusDescription}
+                  aria-label={statusDescription}
                 />
               )}
               {spec?.executor && (
