@@ -161,6 +161,18 @@ export function AssetsPanel({
   const visible = focusedMediaId ? indexed.filter((asset) => asset.id === focusedMediaId) : filtered
   const selectedAssets = visible.filter((item) => selectedIds.has(item.id))
 
+  const filtersActive = typeFilter !== 'all' || !!keyword.trim() || sourceNodeId !== 'all' ||
+    runStatus !== 'all' || timeRange !== 'all'
+  const countSummary = `${TYPE_FILTERS.find((tab) => tab.key === typeFilter)?.label ?? '素材'}共 ${counts[typeFilter]} 项，匹配 ${visible.length} 项`
+  const resetFilters = (): void => {
+    clearSelection()
+    setTypeFilter('all')
+    setKeyword('')
+    setSourceNodeId('all')
+    setRunStatus('all')
+    setTimeRange('all')
+  }
+
   const clearSelection = (): void => {
     if (selectedIds.size) setSelectedIds(new Set())
   }
@@ -490,14 +502,17 @@ export function AssetsPanel({
           <button
             type="button"
             className="assets-batch-btn ghost"
-            disabled={deleting}
-            onClick={() => setSelectedIds(new Set())}
+            disabled={deleting || selectedAssets.length === 0}
+            onClick={clearSelection}
           >
-            清除
+            清空选择
           </button>
         </div>
       )}
 
+      {ready && filtersActive && !focusedMediaId && visible.length > 0 && (
+        <small className="asset-match-count" role="status">{countSummary}</small>
+      )}
       {focusedMediaId && (
         <button className="btn-ghost small" onClick={() => setFocusedMediaId(undefined)}>
           查看全部素材
@@ -516,6 +531,11 @@ export function AssetsPanel({
           >
             重试
           </button>
+        </div>
+      ) : ready && filtersActive && !focusedMediaId && visible.length === 0 ? (
+        <div className="side-panel-empty">
+          <span role="status">{countSummary}</span>
+          <button type="button" className="side-panel-secondary" onClick={resetFilters}>清空筛选</button>
         </div>
       ) : visible.length === 0 && (
         <p className="side-panel-empty" role="status">
@@ -573,9 +593,9 @@ function AssetCard({
 
   return (
     <article
-      className={`asset-card${selected ? ' selected' : ''}`}
+      className={`asset-card project-asset-card${selected ? ' selected' : ''}`}
       onPointerDown={(e) => {
-        if (selectionMode) return
+        if (selectionMode || (e.target instanceof Element && e.target.closest('button'))) return
         startDrag(
           e,
           {
@@ -603,7 +623,8 @@ function AssetCard({
         </button>
       )}
 
-      <div className={`asset-thumb kind-${asset.kind}`}>
+      <div className={`asset-thumb kind-${asset.kind}`}
+        title={asset.kind === 'video' && !selectionMode ? '视频 · 拖到画布使用' : undefined}>
         {asset.kind === 'image' && (
           <img src={mediaUrl(asset.path)} alt={asset.name} loading="lazy" draggable={false} />
         )}
@@ -617,9 +638,7 @@ function AssetCard({
               preload="metadata"
               aria-label={asset.name}
             />
-            <span className="asset-play-badge">
-              <Icon name="play" size={11} />
-            </span>
+            <span className="asset-video-kind">视频</span>
           </>
         )}
         {asset.kind === 'audio' && (
@@ -642,7 +661,7 @@ function AssetCard({
         </span>
       </div>
 
-      <button
+      {asset.source && <button
         type="button"
         className="asset-locate"
         aria-label="定位来源"
@@ -652,7 +671,7 @@ function AssetCard({
         }}
       >
         <Icon name="target" size={12} />
-      </button>
+      </button>}
       <button
         type="button"
         className="asset-library-save"

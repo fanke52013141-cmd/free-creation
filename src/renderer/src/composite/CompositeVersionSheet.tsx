@@ -89,9 +89,9 @@ export function CompositeVersionSheet({
   const switchToVersion = async (record: CompositeVersionRecord): Promise<void> => {
     if (
       !(await useConfirmStore.getState().confirm({
-        title: `切换为 v${versionLabel(record.version)}`,
+        title: `用 v${versionLabel(record.version)} 发布新版？`,
         message: `将以 v${versionLabel(record.version)} 的内容发布新版本 v${versionLabel(targetVersion)} 并作为当前版本。${dirty ? '编辑器当前有未保存的修改，切换后这些修改将被丢弃。' : ''}`,
-        confirmText: '切换'
+        confirmText: '发布新版'
       }))
     )
       return
@@ -168,7 +168,7 @@ export function CompositeVersionSheet({
                     disabled={busy}
                     onClick={() => void loadVersion(record)}
                   >
-                    查看
+                    载入编辑器
                   </button>
                   <button
                     type="button"
@@ -176,7 +176,7 @@ export function CompositeVersionSheet({
                     disabled={busy}
                     onClick={() => void switchToVersion(record)}
                   >
-                    切换为此版本
+                    用此版发布新版
                   </button>
                 </div>
               )}

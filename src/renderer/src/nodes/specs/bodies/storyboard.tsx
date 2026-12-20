@@ -291,75 +291,18 @@ export function StoryboardBody({ shape }: NodeBodyProps): React.JSX.Element {
           <thead>
             <tr>
               <th className="storyboard-row-number">#</th>
+              <th className="storyboard-row-actions">操作</th>
               {fields.map((field) => (
                 <th key={field} title={field}>
                   {storyboardFieldTitle(data, field)}
                 </th>
               ))}
-              <th className="storyboard-row-actions">操作</th>
             </tr>
           </thead>
           <tbody>
             {data.shots.map((shot, i) => (
               <tr key={shot.id} data-shot-id={shot.id}>
                 <td className="storyboard-row-number">{i + 1}</td>
-                {fields.map((field) => {
-                  const editing = editingCell?.shotId === shot.id && editingCell.field === field
-                  const value = shot[field]
-                  return (
-                    <td
-                      key={field}
-                      data-field={field}
-                      className={field === 'id' ? 'storyboard-id-cell' : undefined}
-                    >
-                      {editing ? (
-                        <div
-                          className="storyboard-cell-editor"
-                          onPointerDown={stopEventPropagation}
-                        >
-                          <textarea
-                            autoFocus
-                            aria-label={`编辑 ${field}`}
-                            value={cellDraft}
-                            onChange={(event) => setCellDraft(event.target.value)}
-                            onKeyDown={(event) => {
-                              if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') {
-                                saveCellEdit(shot)
-                              }
-                              if (event.key === 'Escape') setEditingCell(null)
-                            }}
-                          />
-                          <div className="storyboard-edit-actions">
-                            <button type="button" onClick={() => saveCellEdit(shot)}>
-                              保存
-                            </button>
-                            <button type="button" onClick={() => setEditingCell(null)}>
-                              取消
-                            </button>
-                          </div>
-                        </div>
-                      ) : (
-                        <button
-                          type="button"
-                          className="storyboard-cell-value"
-                          data-node-pointer="surface"
-                          data-node-interactive="double-click-content"
-                          title={
-                            field === 'id'
-                              ? '内部稳定 ID，不可编辑'
-                              : '单击选中节点 · 双击编辑该字段'
-                          }
-                          onDoubleClick={(event) => {
-                            stopEventPropagation(event)
-                            startCellEdit(shot, field)
-                          }}
-                        >
-                          {displayStoryboardValue(value)}
-                        </button>
-                      )}
-                    </td>
-                  )
-                })}
                 <td className="storyboard-row-actions" onPointerDown={stopEventPropagation}>
                   <div className="storyboard-row-action-buttons">
                     <button
@@ -448,6 +391,63 @@ export function StoryboardBody({ shape }: NodeBodyProps): React.JSX.Element {
                     </button>
                   </div>
                 </td>
+                {fields.map((field) => {
+                  const editing = editingCell?.shotId === shot.id && editingCell.field === field
+                  const value = shot[field]
+                  return (
+                    <td
+                      key={field}
+                      data-field={field}
+                      className={field === 'id' ? 'storyboard-id-cell' : undefined}
+                    >
+                      {editing ? (
+                        <div
+                          className="storyboard-cell-editor"
+                          onPointerDown={stopEventPropagation}
+                        >
+                          <textarea
+                            autoFocus
+                            aria-label={`编辑 ${field}`}
+                            value={cellDraft}
+                            onChange={(event) => setCellDraft(event.target.value)}
+                            onKeyDown={(event) => {
+                              if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') {
+                                saveCellEdit(shot)
+                              }
+                              if (event.key === 'Escape') setEditingCell(null)
+                            }}
+                          />
+                          <div className="storyboard-edit-actions">
+                            <button type="button" onClick={() => saveCellEdit(shot)}>
+                              保存
+                            </button>
+                            <button type="button" onClick={() => setEditingCell(null)}>
+                              取消
+                            </button>
+                          </div>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          className="storyboard-cell-value"
+                          data-node-pointer="surface"
+                          data-node-interactive="double-click-content"
+                          title={
+                            field === 'id'
+                              ? '内部稳定 ID，不可编辑'
+                              : '单击选中节点 · 双击编辑该字段'
+                          }
+                          onDoubleClick={(event) => {
+                            stopEventPropagation(event)
+                            startCellEdit(shot, field)
+                          }}
+                        >
+                          {displayStoryboardValue(value)}
+                        </button>
+                      )}
+                    </td>
+                  )
+                })}
               </tr>
             ))}
           </tbody>

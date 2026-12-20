@@ -11,7 +11,7 @@ import {
   remapInputPlanGraph,
   type InputPlanGraph
 } from '@shared/composite/input-plan'
-import { CompositeSaveSettings } from './CompositeSaveSettings'
+import { CompositeSaveSettings, SaveSectionsNav } from './CompositeSaveSettings'
 import { planSaveInputs, type SaveInputChoices } from './save-inputs'
 import { modalBtn } from '../components/modal-btn'
 import { flowInitialConfig } from '@shared/agent-flow/model-defaults'
@@ -51,7 +51,7 @@ import {
   compositeEditorPolicyFromManifest,
   type CompositeEditorPolicy
 } from './editor-policy'
-import { CompositePublishImpact } from './CompositePublishImpact'
+import { CompositePublishImpact, PublishImpactShortcut } from './CompositePublishImpact'
 import { CompositeVersionSheet } from './CompositeVersionSheet'
 import './composite-editor.css'
 
@@ -1105,11 +1105,12 @@ export function CompositeCanvasEditor({
       {planGraph && (
         <ModalShell size="l" className="wf-save-modal" title="保存节点流" ariaLabel="保存节点流" bodyClassName="scrollbar-hidden" onClose={() => !busy && setSaveGraph(null)}
           closeOnEscape={!busy} closeOnOverlay={!busy}
-          footerLeft={issues.length > 0 && (
+          headerActions={<SaveSectionsNav />}
+          footerLeft={issues.length > 0 ? (
             <div className="modal-error wf-save-feedback" role="alert">
               {[...new Set(issues)].map((message) => <p key={message}>{message}</p>)}
             </div>
-          )}
+          ) : publishedBaseline && savePreview ? <PublishImpactShortcut previous={publishedBaseline} next={savePreview.manifest} /> : null}
           footer={<>
             <button type="button" className={modalBtn('secondary')} disabled={busy} onClick={() => setSaveGraph(null)}>返回编辑</button>
             <button type="button" className={modalBtn('secondary')} disabled={busy}
@@ -1124,7 +1125,7 @@ export function CompositeCanvasEditor({
             <CompositeSaveSettings graph={planGraph} existing={base?.inputs} choices={choices} onChoices={setChoices}
               policy={policy} onPolicy={setPolicy} manifest={savePreview?.manifest} disabled={busy} />
             {capability && (
-              <section className="wf-save-section" aria-label="版本与标识">
+              <section className="wf-save-section" aria-label="版本与标识" tabIndex={-1}>
                 <h3>版本与标识</h3>
                 <ul className="wf-save-summary-list">
                   <li><span>节点流 ID</span><small>{capability.id}</small></li>

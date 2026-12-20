@@ -298,13 +298,12 @@ const { qaOutputPath } = require('./qa-output.cjs')
       const bounds = editor.getShapePageBounds(result.id)
       const source = editor.getShapePageBounds(producer.id)
       return {
-        visible: bounds.x >= view.x && bounds.y >= view.y &&
-          bounds.maxX <= view.maxX && bounds.maxY <= view.maxY,
+        rightHandColumn: bounds.x === source.maxX + 100 && bounds.y === source.y,
         overlaps: bounds.x < source.maxX && bounds.maxX > source.x &&
           bounds.y < source.maxY && bounds.maxY > source.y
       }
     })
-    assert.deepEqual(placement, { visible: true, overlaps: false })
+    assert.deepEqual(placement, { rightHandColumn: true, overlaps: false })
     await page.evaluate(async () => {
       window.api.listProjects = async () => {
         window.qaEmptyProjectListRequested = true

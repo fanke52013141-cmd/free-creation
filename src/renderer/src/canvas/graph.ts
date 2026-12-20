@@ -729,14 +729,11 @@ export function tryConnectBatch(
  */
 interface ResolvedTargetPort {
   port: PortDecl
-  /** 离落点最近的输入端口（不论兼容性）；用于解释"磁吸改连"。 */
-  aimed: PortDecl | null
 }
 
 /**
  * 解析单条连线应接入的目标输入端口。
- * 在兼容且可用的端口里取离落点最近者；`aimed` 记录落点最近的端口（可能不兼容或被占用），
- * 供 `connectionRetargetNotice` 向用户解释实际接入端口与意图不一致的情况。
+ * 在兼容且可用的端口里取离落点最近者。
  */
 function resolveTargetInputPort(
   editor: Editor,
@@ -764,8 +761,6 @@ function resolveTargetInputPort(
     return { error: `「${targetSpec.label}」能接收这份内容的连接点已被占用。请先断开原连线。` }
   }
 
-  // 落点最近端口（不限兼容性）：仅用于解释改连，不影响选口结果。
-  let aimed: PortDecl | null = null
   const inputLayout = createNodePortLayout(
     targetPorts.in,
     collectNodePortConnections(editor).get(target.id)?.in ?? new Set<string>(),
@@ -773,24 +768,6 @@ function resolveTargetInputPort(
     new Set(compatible.map((port) => port.id)),
     dynamicPortIdsForShape(target).in
   )
-  const targetBounds = dropPagePt ? editor.getShapePageBounds(target.id) : null
-  if (dropPagePt && targetBounds) {
-    let bestDist = Infinity
-    for (const p of targetPorts.in) {
-      const y = inputLayout.offsets.get(p.id)
-      if (y === undefined) continue
-      const pageY =
-        target.props.h > 0
-          ? targetBounds.y + (targetBounds.height * y) / target.props.h
-          : targetBounds.y
-      const d = Math.hypot(dropPagePt.x - targetBounds.x, dropPagePt.y - pageY)
-      if (d < bestDist) {
-        bestDist = d
-        aimed = p
-      }
-    }
-  }
-
   let port: PortDecl = usable[0]
   if (preferredTargetPortId) {
     const preferredPort = usable.find((candidate) => candidate.id === preferredTargetPortId)
@@ -813,47 +790,7 @@ function resolveTargetInputPort(
       }
     }
   }
-  return { port, aimed }
-}
-
-/**
- * 连线成功后的改连解释：用户把线落在一个不兼容（dim）或已被占用的端口上，
- * 而边实际接入了另一个端口时，返回需要 toast 的说明；无差异返回 null。
- */
-export function connectionRetargetNotice(
-  editor: Editor,
-  from: ConnectionFrom,
-  targetShapeId: TLShapeId,
-  dropPagePt?: { x: number; y: number }
-): string | null {
-  if (!dropPagePt || (from.memberIds?.length ?? 0) > 1) return null
-  const target = editor.getShape<NodeCardShape>(targetShapeId)
-  const targetSpec = target ? getNodeType(target.props.nodeType) : undefined
-  if (!target || !targetSpec) return null
-  const source = editor.getShape<NodeCardShape>(from.shapeId)
-  const sourceSpec = source ? getNodeType(source.props.nodeType) : undefined
-  const sourcePort =
-    source && sourceSpec
-      ? getNodePorts(sourceSpec, source).out.find((port) => port.id === from.portId)
-      : undefined
-  if (!sourcePort) return null
-
-  const resolved = resolveTargetInputPort(
-    editor,
-    target,
-    targetSpec,
-    sourcePort,
-    dropPagePt,
-    undefined,
-    from.shapeId
-  )
-  if ('error' in resolved || !resolved.aimed || resolved.aimed.id === resolved.port.id) {
-    return null
-  }
-  const aimed = resolved.aimed
-  const aimedCompatible = portPairCompatible(sourcePort, aimed)
-  const reason = aimedCompatible ? '端口已被占用' : `端口不接收 ${sourcePort.type}`
-  return `已改连「${resolved.port.name}」：落点「${aimed.name}」${reason}`
+  return { port }
 }
 
 export function tryConnect(
@@ -861,7 +798,8 @@ export function tryConnect(
   from: ConnectionFrom,
   targetShapeId: TLShapeId,
   dropPagePt?: { x: number; y: number },
-  preferredTargetPortId?: string
+  preferredTargetPortId?: string,
+  onConnected?: (target: PortDecl) => void
 ): string | null {
   if ((from.memberIds?.length ?? 0) > 1) {
     const result = tryConnectBatch(editor, from, targetShapeId, dropPagePt, preferredTargetPortId)
@@ -906,6 +844,7 @@ export function tryConnect(
   if (!createEdgeInView(editor, { shapeId: from.shapeId, portId: from.portId }, endpoint, true, 'append')) {
     return '创建连线失败'
   }
+  onConnected?.(port)
   return null
 }
 

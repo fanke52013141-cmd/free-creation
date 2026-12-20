@@ -652,21 +652,23 @@ export function ProviderSettingsPanel(): React.JSX.Element | null {
           <div className="gw-side">
             {picking ? (
               <div className="gw-spec-picker gw-side-actions">
-                {PROVIDER_SPECS.map((s) => (
-                  <button
-                    key={s.id}
-                    className="gw-spec-btn"
-                    aria-label={s.desc}
-                    onClick={() => {
-                      setCredentialError(null)
-                      setDraft(newDraft(s.id))
-                      setPicking(false)
-                      setTestMsg('')
-                    }}
-                  >
-                    {s.label}
-                  </button>
-                ))}
+                <div className="gw-spec-options">
+                  {PROVIDER_SPECS.map((s) => (
+                    <button
+                      key={s.id}
+                      className="gw-spec-btn"
+                      aria-label={s.desc}
+                      onClick={() => {
+                        setCredentialError(null)
+                        setDraft(newDraft(s.id))
+                        setPicking(false)
+                        setTestMsg('')
+                      }}
+                    >
+                      {s.label}
+                    </button>
+                  ))}
+                </div>
                 <div className="gw-spec-back-row">
                   <button
                     className="gw-spec-back"

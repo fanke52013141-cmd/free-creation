@@ -134,7 +134,7 @@ function NodeExecutionOverlay({
   const operation = nodeRun?.estimateOperation ?? shape.props.nodeType
   const generation = isGenerationOperation(operation)
   const startedAt = nodeRun?.estimateStartedAt ?? (nodeRun?.estimateOperation ? undefined : nodeRun?.startedAt)
-  const running = nodeRun?.status === 'running' && startedAt !== undefined
+  const running = shape.props.exec === 'running' && nodeRun?.status === 'running' && startedAt !== undefined
   const provider = nodeRun?.estimateProviderKey ?? (operation === 'image-gen' ? imageProviderKey : configuredProviderKey)
   const model = nodeRun?.estimateModelKey ?? (operation === 'image-gen' ? imageModelKey : configuredModelKey)
   const features = nodeRun?.estimateFeatures
@@ -217,9 +217,10 @@ function NodeExecutionOverlay({
     <div className="node-execution-overlay">
       <GenerationLoadingOverlay
         title={executionTitle}
-        progress={executionProgress}
+        progress={shape.props.exec === 'running' ? executionProgress : undefined}
         remainingMs={remainingEstimateMs}
         waiting={!ready}
+        waitingLabel={shape.props.exec === 'queued' ? '已排队' : '等待执行'}
       />
     </div>
   )
@@ -542,9 +543,11 @@ export function NodeCardView({ shape }: { shape: NodeCardShape }): React.JSX.Ele
   const activeExecution = ['pending', 'queued', 'running'].includes(shape.props.exec)
   const nodeRun = readNodeRunRecord(shape.meta?.nodeRun)
   const priorIssue = !activeExecution && nodeRun?.status !== 'success' &&
-    (nodeRun?.rootCauseIds?.length ? { label: '上次运行受阻', detail: nodeRun.error?.reason || '先处理失败的上游节点。' }
+    (nodeRun?.rootCauseIds?.length ? { label: '上游受阻', detail: nodeRun.error?.reason || '先处理失败的上游节点。' }
       : nodeRun?.requiresResultCheck ? { label: '结果待核对', detail: '先核对原任务及素材，不要直接重复生成。' } : null)
   const statusLabel = priorIssue ? priorIssue.label : nodeExecLabel(shape.props.exec)
+  const compactStatus = priorIssue ? priorIssue.label : shape.props.exec === 'cancelled' ||
+    (!spec?.executor && (shape.props.exec === 'queued' || shape.props.exec === 'pending')) ? statusLabel : null
   const imageRun = shape.props.nodeType === 'image-gen' ? nodeRun : null
   const nodeConfig = useMemo(() => {
     if (!shape.props.config) return null
@@ -1387,12 +1390,22 @@ export function NodeCardView({ shape }: { shape: NodeCardShape }): React.JSX.Ele
                   <Icon name="arrow" size={16} />
                 </button>
               )}
-              <span
-                className={`node-status node-status-${shape.props.exec}`}
-                style={{ background: EXEC_COLORS[shape.props.exec] ?? EXEC_COLORS.idle }}
-                title={`${statusLabel} · ${readinessWithFreshness.label}`}
-                aria-label={`${statusLabel} · ${readinessWithFreshness.label}`}
-              />
+              {compactStatus ? (
+                <Tooltip label={priorIssue ? priorIssue.detail : statusLabel}>
+                  <span className="node-status-caption" tabIndex={0} aria-label={statusLabel}>
+                    <span className={`node-status node-status-${shape.props.exec}`}
+                      aria-hidden="true" style={{ background: EXEC_COLORS[shape.props.exec] ?? EXEC_COLORS.idle }} />
+                    {compactStatus}
+                  </span>
+                </Tooltip>
+              ) : (
+                <span
+                  className={`node-status node-status-${shape.props.exec}`}
+                  style={{ background: EXEC_COLORS[shape.props.exec] ?? EXEC_COLORS.idle }}
+                  title={`${statusLabel} · ${readinessWithFreshness.label}`}
+                  aria-label={`${statusLabel} · ${readinessWithFreshness.label}`}
+                />
+              )}
               {spec?.executor && (
                 <span className="node-action-float" aria-label="节点动作">
                   <Tooltip label={runTooltip}>

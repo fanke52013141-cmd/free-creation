@@ -864,3 +864,8 @@
   outline: 2px solid #84e7ed; outline-offset: -2px;
 }
 .ass-discussion-selection-meter { display: inline-block; padding-inline-start: 6px; color: var(--muted); }
+
+.ass-human-submit { display: flex; justify-content: flex-end; margin-top: auto; }
+.ass-human-submit .ass-primary-cta { width: auto; padding-inline: 18px; }
+.ass-recheck-input { align-self: flex-start; }
+.ass-io-footer:empty { display: none; }

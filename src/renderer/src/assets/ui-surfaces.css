@@ -223,6 +223,15 @@
   background: #ff6b6b;
 }
 
+/* Saved card parameter values, not a help paragraph. */
+.node-contract-panel .contract-card-parameter-summary {
+  margin: 0 0 8px;
+  color: var(--text-secondary, #c1c2c7);
+  font-size: 13px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
 /* 节点侧栏只保留参数、当前状态和错误，不铺教程式说明。
    显式 status/alert 是实际运行或配置状态，继续呈现。 */
 .node-contract-panel :is(

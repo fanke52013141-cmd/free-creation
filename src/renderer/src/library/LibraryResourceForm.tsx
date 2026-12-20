@@ -13,6 +13,7 @@ import type {
 } from '@shared/library/types'
 import { Icon } from '../components/Icon'
 import { ModalShell } from '../components/ModalShell'
+import { useConfirmStore } from '../stores/confirm'
 import { modalBtn } from '../components/modal-btn'
 import { mediaUrl } from '../nodes/registry'
 import { libraryValueTypeLabel } from './value-type-labels'
@@ -214,6 +215,26 @@ export function LibraryResourceForm({
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [invalid, setInvalid] = useState<{ field: string; message: string } | null>(null)
+  const [original] = useState(() => ({ title, description, selectedCategoryKey, components }))
+  const confirmingClose = useRef(false)
+  const requestClose = async (): Promise<void> => {
+    if (busy || confirmingClose.current) return
+    const dirty = title !== original.title || description !== original.description ||
+      changeNote !== '' || selectedCategoryKey !== original.selectedCategoryKey ||
+      (components !== original.components && JSON.stringify(components) !== JSON.stringify(original.components))
+    if (!dirty) return onCancel()
+    confirmingClose.current = true
+    try {
+      if (await useConfirmStore.getState().confirm({
+        title: '放弃未保存的修改？',
+        cancelText: '继续编辑',
+        confirmText: '放弃修改',
+        danger: true
+      })) onCancel()
+    } finally {
+      confirmingClose.current = false
+    }
+  }
   const validation = (field: string): React.JSX.Element | null =>
     invalid?.field === field ? <span className="library-field-error" role="alert">{invalid.message}</span> : null
   const fail = (field: string, message: string): void => {
@@ -471,7 +492,8 @@ export function LibraryResourceForm({
       // 保留旧表单钩子类：输入框聚焦的中性描边由 library-forms.css 提供；
       // 2026-11-21 迁到 ModalShell 时漏了这个类，聚焦回落到全局蓝色 box-shadow。
       className="library-resource-form-dialog"
-      onClose={() => !busy && onCancel()}
+      onClose={() => void requestClose()}
+      closeDisabled={busy}
       closeOnEscape={!busy}
       closeOnOverlay={!busy}
       initialFocusRef={titleRef}
@@ -483,7 +505,7 @@ export function LibraryResourceForm({
         : error ? <div className="modal-error" role="alert" title={error}>{error}</div> : saveHint}
       footer={
         <>
-          <button type="button" className={modalBtn('secondary')} disabled={busy} onClick={onCancel}>
+          <button type="button" className={modalBtn('secondary')} disabled={busy} onClick={() => void requestClose()}>
             取消
           </button>
           <button type="button" className={modalBtn('primary')} disabled={busy || categoryBlocked} onClick={() => void submit()}>

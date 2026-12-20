@@ -10,7 +10,7 @@ import { extractTemplateFromSelection, templateEdgesForNodes, useWorkflowStore }
 import { deriveGraph } from './graph'
 import { buildCompositeManifestFromGraph } from '../composite/build-manifest'
 import { defineCompositeInputs, inputPlanGraphFromCanvas } from '@shared/composite/input-plan'
-import { CompositeSaveSettings } from '../composite/CompositeSaveSettings'
+import { CompositeSaveSettings, SaveSectionsNav } from '../composite/CompositeSaveSettings'
 import type { SaveInputChoices } from '../composite/save-inputs'
 import { compositeEditorPolicyFromManifest } from '../composite/editor-policy'
 import type { NodeCardShape } from './NodeCardShape'
@@ -200,6 +200,7 @@ export function WorkflowSaveDialog({
       title="保存节点"
       className={saveKind === 'composite' ? 'workflow-save-dialog wf-save-modal' : 'workflow-save-dialog'}
       ariaLabel="保存节点"
+      headerActions={saveKind === 'composite' && planGraph ? <SaveSectionsNav /> : undefined}
       bodyClassName="scrollbar-hidden"
       onClose={() => void requestClose()}
       closeDisabled={busy}
@@ -262,6 +263,26 @@ export function WorkflowSaveDialog({
           }
         }}
       >
+        <div className="wf-kind" role="radiogroup" aria-label="保存方式">
+          {kindOptions.map((option) => (
+            <button
+              key={option.id}
+              type="button"
+              role="radio"
+              aria-label={option.label}
+              aria-describedby={option.id !== 'resource' ? formId + option.id : undefined}
+              data-testid={`wf-kind-${option.id}`}
+              className={saveKind === option.id ? 'is-active' : ''}
+              aria-checked={saveKind === option.id}
+              disabled={busy || option.disabled}
+              onClick={() => chooseKind(option.id)}
+            >
+              <span>{option.label}</span>
+              {option.id !== 'resource' && <small id={formId + option.id}>{option.id === 'template' ? '展开为多个节点' : '封装为一个节点'}</small>}
+            </button>
+          ))}
+        </div>
+
         <label className="library-form-field">
           <span>名称</span>
           <input
@@ -280,23 +301,6 @@ export function WorkflowSaveDialog({
           {nameError && <small className="modal-error" id={formId + '-name'}>请填写内容名称</small>}
         </label>
 
-        <div className="wf-kind" role="radiogroup" aria-label="保存方式">
-          {kindOptions.map((option) => (
-            <button
-              key={option.id}
-              type="button"
-              role="radio"
-              data-testid={`wf-kind-${option.id}`}
-              className={saveKind === option.id ? 'is-active' : ''}
-              aria-checked={saveKind === option.id}
-              disabled={busy || option.disabled}
-              onClick={() => chooseKind(option.id)}
-            >
-              {option.label}
-            </button>
-          ))}
-        </div>
-
         {saveKind === 'composite' && (
           <div className="wf-composite">
             {planGraph && (
@@ -308,7 +312,7 @@ export function WorkflowSaveDialog({
             {preview && !preview.ok && (
               <div className="modal-error" role="alert">{preview.issues.map((issue) => issue.message).join('；')}</div>
             )}
-            <section className="wf-save-section" aria-label="版本与标识">
+            <section className="wf-save-section" aria-label="版本与标识" tabIndex={-1}>
               <h3>版本与标识</h3>
               <div className="wf-advanced-body">
                 <label className="library-form-field">
