@@ -76,7 +76,8 @@ vi.mock('../src/main/media/video-transform', () => ({
   }
 }))
 
-vi.mock('../src/main/diagnostics/gateway-events', () => ({
+vi.mock('../src/main/diagnostics/gateway-events', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../src/main/diagnostics/gateway-events')>()),
   emitGatewayEvent: (
     _event: string,
     message: string,

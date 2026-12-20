@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "reason": "新增兼容项目任务额度读写和有界画布执行，GUI/CLI/MCP 共用 SQLite，保留人工与付费回执语义。",
+  "reason": "Queue button labels identify workflow stop scope; same callbacks and public contracts, no runtime or logging policy change.",
   "declaration": "Registry, transport, persistence, logging and compatibility impact reviewed. See delivery ledger for evidence.",
   "sourceHashes": {
     "scripts/check-agent-access.cjs": "1694f0f51a4b180b3df0b1acdfa1d7436a5b67977f5f4e984251d98b00fedd25",
@@ -285,7 +285,7 @@
     "src/renderer/src/composite/headless-execute.ts": "2f246fa2be45b5d01d9423ec60aaa66def136d01431bec34c70b214fa3081e60",
     "src/renderer/src/composite/run-composite.ts": "237e5481a2f726eef5709391a0436fa70d5982e1c3adc2759507e7a2e6b63962",
     "src/renderer/src/composite/save-inputs.ts": "8df67514368b4d3a30baae15ef72dadcb41fc650df5dd3c208c6e1216ddf4458",
-    "src/renderer/src/engine/executor.ts": "b71b8a31942df631fbc73637f557c690daebafcad1d3e2dab56e4fba6cebd323",
+    "src/renderer/src/engine/executor.ts": "e6ddcf30c56a9eb53ead34d36b8fd36b501b3121f667287a0170717f83d3c317",
     "src/renderer/src/engine/flow-command-bridge.ts": "f69ea81159708dbdeb890ab0d14a90fd2fe165fb5a014b989cf4518966f5a11d",
     "src/renderer/src/engine/isolated-composite-topology.ts": "5642d14cf157e8b015bcaccb87243a64919a9cdc4df6d4e408981e38bb0856b3",
     "src/renderer/src/engine/resultFreshness.ts": "eb026bb806451f025f446dd4737a4980e2e44d7614a83bbaa26f292391737876",

@@ -4,6 +4,7 @@ import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { expect, it, vi } from 'vitest'
 import { ResourceQueuePanel } from '@renderer/engine/ResourceQueuePanel'
+import { acquireNodeResource } from '@renderer/engine/resource-queue'
 import { bindProjectQueuePolicy } from '@renderer/engine/project-queue-policy'
 
 it('real queue panel writes only the active project, reacts to external updates, and reopens with the saved cap', async () => {
@@ -50,6 +51,39 @@ it('real queue panel writes only the active project, reacts to external updates,
   } finally {
     binding.dispose();act(()=>root.unmount());host.remove()
     if(previous)Object.defineProperty(window,'api',previous);else Reflect.deleteProperty(window,'api')
+    vi.unstubAllGlobals()
+  }
+})
+
+it('names the scope of each queue action without changing its handler', async () => {
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
+  vi.stubGlobal('React', React)
+  const host = document.createElement('div')
+  document.body.append(host)
+  const root = createRoot(host)
+  const spies = [vi.fn(), vi.fn(), vi.fn()]
+  const releases = await Promise.all(
+    ['provider', 'local', 'video-recovery:shot'].map((resource, i) =>
+      acquireNodeResource({
+        projectId: 'ui-cancel-scope',
+        nodeId: String(i),
+        label: String(i),
+        resource,
+        stopsWorkflow: i === 0,
+        cancel: spies[i]
+      })
+    )
+  )
+  try {
+    await act(async () => root.render(<ResourceQueuePanel projectId="ui-cancel-scope" />))
+    const buttons = Array.from(host.querySelectorAll<HTMLButtonElement>('.resource-queue-list button'))
+    expect(buttons.map((button) => button.textContent)).toEqual(['停止本次流程', '取消', '停止等待'])
+    act(() => buttons[0].click())
+    expect(spies.map((spy) => spy.mock.calls.length)).toEqual([1, 0, 0])
+  } finally {
+    act(() => root.unmount())
+    host.remove()
+    releases.forEach((release) => release?.())
     vi.unstubAllGlobals()
   }
 })

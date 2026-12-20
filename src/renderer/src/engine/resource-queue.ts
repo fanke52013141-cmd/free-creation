@@ -13,6 +13,7 @@ export interface ResourceTask {
   label: string
   resource: string
   workload?: GenerationWorkload
+  stopsWorkflow?: boolean
   status: 'queued' | 'running'
   cancel: () => void
 }
@@ -133,6 +134,7 @@ export function acquireNodeResource(input: {
   label: string
   resource: string
   workload?: GenerationWorkload
+  stopsWorkflow?: boolean
   cancel: () => void
 }): Promise<(() => void) | null> | null {
   const key = `${input.projectId}/${input.nodeId}`
@@ -146,6 +148,7 @@ export function acquireNodeResource(input: {
       label: input.label,
       resource: input.resource,
       ...(input.workload && { workload: input.workload }),
+      ...(input.stopsWorkflow && { stopsWorkflow: true }),
       status: 'queued',
       cancel: () => {
         input.cancel()

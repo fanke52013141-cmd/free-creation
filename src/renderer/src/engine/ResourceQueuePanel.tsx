@@ -117,7 +117,7 @@ export function ResourceQueuePanel({ projectId }: { projectId: string }): React.
                 {task.workload && `${({ image: '图片', audio: '音频', ai: 'AI', video: '视频' })[task.workload]} · `}{task.label} · {task.status === 'queued' ? '等待额度' : '运行中'}
               </span>
               <button type="button" className="btn-ghost small" onClick={task.cancel}>
-                {task.resource.startsWith('video-recovery:') ? '停止等待' : '取消'}
+                {task.resource.startsWith('video-recovery:') ? '停止等待' : task.stopsWorkflow ? '停止本次流程' : '取消'}
               </button>
             </div>
           ))}

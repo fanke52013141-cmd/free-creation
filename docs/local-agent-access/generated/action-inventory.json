@@ -2421,7 +2421,8 @@
       "channel": "gateway:generation:cancel-pending",
       "gui": "任务队列",
       "phase": "excluded",
-      "reason": "运行停止的内部 IPC；外部必须使用现有 run.cancel，不可凭临时票据触达其他运行"
+      "reason": "运行停止的内部 IPC；外部必须使用现有 run.cancel，不可凭临时票据触达其他运行",
+      "note": "仅取消当前窗口尚未提交供应商的请求，不对外暴露临时票据；外部使用 run.cancel 并以运行终态为准。"
     },
     "ipc.gateway.imageGenerate": {
       "label": "生图请求",

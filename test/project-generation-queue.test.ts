@@ -10,7 +10,7 @@ afterEach(() => {
   setResourceLimit('provider', PROCESS_GENERATION_CONCURRENCY)
 })
 const run = (p: string, n: string, workload: GenerationWorkload) =>
-  acquireNodeResource({ projectId: p, nodeId: n, label: n, resource: 'provider', workload, cancel() {} })!
+  acquireNodeResource({ projectId: p, nodeId: n, label: n, resource: 'provider', workload, cancel: () => undefined })!
 const occupied = (p?: string) => useResourceQueue.getState().tasks.filter(t => (!p || t.projectId === p) && t.status === 'running')
 const waiting = (p?: string) => useResourceQueue.getState().tasks.filter(t => (!p || t.projectId === p) && t.status === 'queued')
 

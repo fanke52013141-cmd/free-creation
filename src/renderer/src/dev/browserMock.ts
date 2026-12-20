@@ -1059,6 +1059,8 @@ export function installBrowserMock(): void {
       qianwenLogout: () => Promise.resolve({ ok: true, data: { loggedOut: true } }),
       chatStart: () => Promise.resolve({ ok: true, data: { taskId: 'mock-task' } }),
       chatCancel: () => Promise.resolve({ ok: true, data: true }),
+      // 浏览器演示没有主进程等待队列。
+      cancelPendingGeneration: () => Promise.resolve({ ok: true, data: false }),
       audioGenerate: () =>
         Promise.resolve({
           ok: false,

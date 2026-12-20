@@ -1515,6 +1515,7 @@ async function executeNodeOnce(
     label: node.title || node.type,
     resource: nodeResource(node, ctx.projectId),
     workload: nodeGenerationWorkload(node),
+    stopsWorkflow: ctx.token === activeWorkflow,
     cancel: () => cancelRunControl(ctx.token, taskKey)
   })
   if (!pending) return { status: 'skipped', reason: '当前节点已在运行或排队' }

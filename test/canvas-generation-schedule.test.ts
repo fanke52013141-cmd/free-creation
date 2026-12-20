@@ -53,7 +53,12 @@ it.each(['whole', 'selected'])('%s: actual image and speech transports overlap, 
   const ids = ['picture1', 'audio1', 'picture2']
   const run = mode === 'whole' ? runWorkflow(editor, 'parallel-mixed', stubProviders())
     : runWorkflowForNodes(editor, 'parallel-mixed', stubProviders(), ids as never)
-  try { await until(() => active >= 2) } finally { barrier.open(); await run }
+  try {
+    await until(() => active >= 2)
+    const rows = useResourceQueue.getState().tasks.filter((task) => task.projectId === 'parallel-mixed')
+    expect(rows.length).toBeGreaterThanOrEqual(2)
+    expect(rows.every((task) => task.stopsWorkflow === true)).toBe(true)
+  } finally { barrier.open(); await run }
   expect(await run).toBe('completed')
   expect(peak).toBeGreaterThanOrEqual(2)
   expect(called.slice().sort()).toEqual(ids.slice().sort())
