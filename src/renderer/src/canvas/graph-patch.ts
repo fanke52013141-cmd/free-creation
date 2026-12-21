@@ -515,7 +515,7 @@ export function planGraphPatch(
             const board = ed.getShape(id)
             if (board?.type !== 'backdrop') return
             if (op.action === 'backdrop.move') moveBackdrop(ed, board, op.dx, op.dy)
-            else arrangeBackdrop(ed, board)
+            else arrangeBackdrop(ed, board, op.layout, { gapX: op.gapX, gapY: op.gapY })
           })
         }
         continue

@@ -446,6 +446,31 @@ describe('backdrop.create / backdrop.delete', () => {
     expect(created).toEqual([])
   })
 
+  it.each([
+    ['horizontal', [[20, 50], [180, 50]]],
+    ['vertical', [[20, 50], [20, 145]]]
+  ] as const)('uses the desktop %s arrangement with requested spacing', (layout, expected) => {
+    const first = card('a', 20, 50)
+    const second = card('b', 60, 80)
+    const board = { ...groupShape('board', []), type: 'backdrop', props: { memberIds: [first.id, second.id] } }
+    const { editor } = mockEditor([first, second, board])
+    let moves: { x: number; y: number }[] = []
+    Object.assign(editor, {
+      getShapePageBounds: (id: string) => {
+        const s = id === first.id ? first : second
+        return { x: s.x, y: s.y, w: 100, h: 80 }
+      },
+      getShapePageTransform: () => undefined,
+      getPointInParentSpace: (_s: unknown, point: { x: number; y: number }) => point,
+      updateShapes: (items: { x: number; y: number }[]) => { moves = items }
+    })
+    const result = planGraphPatch(editor, [{ action: 'backdrop.arrange', backdropId: board.id,
+      layout, gapX: 60, gapY: 15 }], [])
+    if (!result.ok) throw new Error(result.issue.code)
+    result.plan.apply(editor)
+    expect(moves.map(({ x, y }) => [x, y])).toEqual(expected)
+  })
+
   it('normalizes title and color for external backdrop updates', () => {
     const { editor, updated } = mockEditor([
       { ...groupShape('board', []), type: 'backdrop' } as MockShape

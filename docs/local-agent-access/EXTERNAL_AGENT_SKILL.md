@@ -92,6 +92,7 @@ MCP 直达工具也收 `{input, requestId?, idempotencyKey?}`；通过元工具�
 ### 画布排布与背景板核对
 - 可在同一图变更批次中依次创建带 `ref` 的节点、用这些引用创建背景板、再用指定的 `backdropId` 设置名称。成员也可用既有节点 ID；不得前向引用。保持同一 Y 与按宽度累加的 X，可排成一行；无需另跑自动布局。
 - `graph.get` 的 `backdrops` 返回名称、有效成员、位置、尺寸、颜色和透明度；不会读取完整快照、成员配置或正文。当前编辑用 `view:"latest"`，落盘后用 `persisted` 核对。
+- 已有背景板可用 `backdrop.arrange`，`layout` 为 `horizontal` / `vertical` / `grid`，`gapX`、`gapY` 可选 0–1000 整数，沿用桌面排列规则。
 - 按 `pages.{nodes,edges,groups,backdrops}.nextOffset` 翻页，空值为结束。节点仍用顶层 `offset/limit`，其余集合独立指定，例如 `pages:{edges:{offset:2000,limit:200},groups:{offset:200,limit:100}}`。过滤条件和图版本不变才能合并各页。
 
 ### 外部节点配置速查

@@ -160,7 +160,10 @@ const backdropUpdate = z.object({
 
 const backdropArrange = z.object({
   action: z.literal('backdrop.arrange'),
-  backdropId: accessNodeId
+  backdropId: accessNodeId,
+  layout: z.enum(['grid', 'horizontal', 'vertical']).optional(),
+  gapX: z.number().int().min(0).max(1000).optional(),
+  gapY: z.number().int().min(0).max(1000).optional()
 }).strict()
 
 const backdropMove = z.object({
@@ -278,14 +281,14 @@ export function persistedBackdrops(snapshot: unknown): GraphBackdrop[] {
   return projectBackdrops(Object.values(snapshot.store).filter((item) => record(item) && item.typeName === 'shape'))
 }
 
-const relationPage = (max: number) => z.object({
+const relationPage = z.object({
   offset: z.number().int().nonnegative(),
-  limit: z.number().int().min(1).max(max)
+  limit: z.number().int().min(1).max(GRAPH_VIEW_MAX_NODES)
 }).strict()
 export const graphRelationPages = z.object({
-  edges: relationPage(GRAPH_VIEW_MAX_EDGES).optional(),
-  groups: relationPage(GRAPH_VIEW_MAX_NODES).optional(),
-  backdrops: relationPage(GRAPH_VIEW_MAX_NODES).optional()
+  edges: relationPage.extend({ limit: z.number().int().min(1).max(GRAPH_VIEW_MAX_EDGES) }).optional(),
+  groups: relationPage.optional(),
+  backdrops: relationPage.optional()
 }).strict()
 export type GraphRelationPages = z.infer<typeof graphRelationPages>
 const pageInfo = z.object({
@@ -295,7 +298,7 @@ const pageInfo = z.object({
 export const graphPageInfo = z.object({
   nodes: pageInfo, edges: pageInfo, groups: pageInfo, backdrops: pageInfo
 }).strict()
-const position = (total: number, offset: number, limit: number) => ({
+const position = (total: number, offset: number, limit: number): z.infer<typeof pageInfo> => ({
   total, offset, nextOffset: offset + limit < total ? offset + limit : null
 })
 export interface GraphViewSource {
@@ -338,7 +341,12 @@ export function toGraphView(
   offset: number,
   limit: number,
   pages: GraphRelationPages = {}
-) {
+): {
+  total: number; offset: number
+  nodes: z.infer<typeof graphNodeDto>[]; edges: z.infer<typeof graphEdgeDto>[]
+  groups: z.infer<typeof graphGroupDto>[]; backdrops: GraphBackdrop[]
+  pages: z.infer<typeof graphPageInfo>
+} {
   const sorted = [...source.nodes].sort((a, b) => a.id.localeCompare(b.id))
   const page = sorted.slice(offset, offset + limit)
   const nodeIds = new Set(sorted.map((n) => n.id))
