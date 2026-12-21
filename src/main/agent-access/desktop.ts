@@ -34,6 +34,8 @@ type AccessAskInput = Omit<DesktopRequest, 'requestId' | 'expiresAt'> & {
 }
 
 export interface AccessDesktop {
+  /** Interrupt exactly one admitted run, even while the serialized graph bridge is reading. */
+  cancelTask?(projectId: string, taskId: string): Promise<boolean>
   /** Prove that the live business UI (not a hidden/background host) can accept work. */
   probeWorkbench?(): Promise<boolean>
   run(
@@ -144,6 +146,12 @@ export function createAccessDesktop(getWindow: () => BrowserWindow | null): Acce
     }
   })
   return {
+    async cancelTask(projectId, taskId) {
+      // This independent control can only stop a registered task in the owning
+      // project. It cannot commit graph changes or approve an execution dialog.
+      const reply = await this.ask({ action: 'cancel-run', projectId, taskId }, 5000)
+      return reply.authorized
+    },
     async probeWorkbench() {
       const window = getWindow()
       if (!window || window.isDestroyed() || window.webContents.isDestroyed() ||
@@ -257,7 +265,7 @@ export function createAccessDesktop(getWindow: () => BrowserWindow | null): Acce
           settle({ authorized: false, code: 'DESKTOP_LOST' })
         }
         const timer = setTimeout(() => {
-          settle({ authorized: false, code: 'PUBLISH_AUTHORIZATION_EXPIRED' })
+          settle({ authorized: false, code: request.action === 'cancel-run' ? 'DESKTOP_TIMEOUT' : 'PUBLISH_AUTHORIZATION_EXPIRED' })
         }, bounded)
         interactive.set(request.requestId, { request, sender, timer, settle })
         sender.once('render-process-gone', lost)

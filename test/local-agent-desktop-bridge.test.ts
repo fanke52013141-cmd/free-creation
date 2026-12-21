@@ -148,3 +148,27 @@ it('a visible window without a boot-ready workbench listener does not count as o
   await vi.advanceTimersByTimeAsync(2500)
   await expect(check).resolves.toBe(false)
 })
+
+it('acknowledges a task-scoped canvas cancel independently while a graph read keeps its normal serialization', async () => {
+  const f = fixture()
+  const read = f.desktop.run({ action: 'read-graph', projectId: 'p' })
+  const readRequest = f.request()
+  const stop = f.desktop.cancelTask!('p', 'run-owned')
+  const cancelRequest = f.contents.send.mock.calls[1][1]
+  expect(cancelRequest).toMatchObject({ action: 'cancel-run', projectId: 'p', taskId: 'run-owned' })
+  expect(cancelRequest.requestId).not.toBe(readRequest.requestId)
+  // Finishing the independent control must not free a pending write/commit slot.
+  f.reply({ requestId: cancelRequest.requestId, projectId: 'p', ok: true, graphVersion: 4 })
+  await expect(stop).resolves.toBe(true)
+  await expect(f.desktop.run({ action: 'flush', projectId: 'p' })).rejects.toMatchObject({ code: 'RESOURCE_BUSY' })
+  f.reply({ requestId: readRequest.requestId, projectId: 'p', ok: true, graphVersion: 4 })
+  await expect(read).resolves.toMatchObject({ graphVersion: 4 })
+})
+
+it('does not report cancellation as acknowledged when the independent renderer control times out', async () => {
+  const f = fixture()
+  const stop = f.desktop.cancelTask!('p', 'run-owned')
+  await vi.advanceTimersByTimeAsync(5000)
+  await expect(stop).resolves.toBe(false)
+  expect(f.contents.send).toHaveBeenCalledTimes(1)
+})

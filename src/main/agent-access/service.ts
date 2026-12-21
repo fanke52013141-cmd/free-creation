@@ -604,16 +604,25 @@ export class LocalAccessService {
         if (!row || row.project_id !== id)
           throw new AccessFailure('NOT_FOUND', 'run-read', 'node-run task not found')
         if (isExternalRunFinished(row.status)) {
-          result = { projectId: id, taskId: row.id, state: row.status, cancelRequested: false }
+          result = {
+            projectId: id, taskId: row.id, state: row.status, cancelRequested: false,
+            ...(row.mode === 'canvas' ? { delivery: 'not-needed' } : {})
+          }
         } else {
           const updated = requestExternalRunCancel(row.id)!
+          let delivered = false
           if (id === active && this.options.desktop) {
             try {
-              await this.options.desktop.run({
-                action: 'cancel-run',
-                projectId: id,
-                taskId: row.id
-              })
+              if (row.mode === 'canvas' && this.options.desktop.cancelTask) {
+                delivered = await this.options.desktop.cancelTask(id, row.id)
+              } else {
+                await this.options.desktop.run({
+                  action: 'cancel-run',
+                  projectId: id,
+                  taskId: row.id
+                })
+                delivered = true
+              }
             } catch {
               // 通知失败不改变取消请求登记；终态仍以宿主报告为准。
             }
@@ -621,8 +630,9 @@ export class LocalAccessService {
           result = {
             projectId: id,
             taskId: row.id,
-            state: updated.status === 'cancel-requested' ? 'cancel-requested' : updated.status,
-            cancelRequested: true
+            state: row.mode === 'canvas' ? (getExternalRun(row.id)?.status ?? updated.status) : updated.status,
+            cancelRequested: true,
+            ...(row.mode === 'canvas' ? { delivery: delivered ? 'acknowledged' : 'unconfirmed' } : {})
           }
         }
       } else if (operationId === 'graph.patch') {
