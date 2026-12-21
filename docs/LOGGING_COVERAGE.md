@@ -1692,3 +1692,9 @@ GUI 节点流面板条目卡片移除「运行」按钮（运行走画布既有�
 graph.get 复用已有读操作诊断，仅调整输出投影与分页，不新增日志或记录背景板标题、成员列表及素材正文。
 
 - 外部素材落点：只读 `media.planPlacement` 与后续 `graph.patch[.propose/.confirm]` 分别复用本地接入操作开始/终态；不另存正文、路径或二进制，不以规划成功代表已写入。见 `test/agent-media-placement.test.ts`（隔离素材、真实持久层与画布规划器；替代窗口传输）。
+
+## 2026-12-21 外部 Agent 整图运行
+
+- `graph.runPlan`、`graph.execute`、`run.get/wait/cancel` 复用 `agent.access.*`；主进程先记录唯一任务 ID 再发往权威画布。宿主实际开始与终态走 `agent.access.task_*`，整图事件标记 `operation=graph.execute`。可重查的不确定回执、取消已登记和宿主收到取消不等于已经停止；人工接管记 `handed-off`，不记成功或取消。
+- 画布仍用原 `workflow.*`、`node.*` 与生成队列日志，不加第二套节点轨迹。日志只关联项目、任务与稳定错误码；不增加原始画布、文本、媒体路径、提示词、范围摘要或模型请求正文。任务账本的范围摘要不写入诊断属性。
+- 服务、执行器和桌面桥用独立项目做情况覆盖；关闭工作台的编译后 transport 与打开桌面的正向验收分别记录，不用测试夹具替代真实 Electron 会话。
