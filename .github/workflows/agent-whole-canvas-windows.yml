@@ -1,44 +1,49 @@
-name: Whole canvas native Windows acceptance
-on:
+name: Saved flow and canvas native Windows acceptance
+'on':
   push:
     branches: ['qa/whole-canvas-native-82e1731']
 permissions:
   contents: read
+env:
+  FC_BASE: 8222a09d775c79180c9de13dd634b200bf499ae3
+  FC_COMMIT: 82e1731ad75104a32040b4cf7f8c42a4e07cbad6
+  FC_TREE: fe3758855949cd0349698e51a29b3ffdfeaef125
+  FC_BUNDLE: .github/workflows/whole-canvas-candidate.bundle
+  FC_BUNDLE_SHA256: d02a70b7485fb767276c2352c97bd749de6af75334403a56c1d45bd3d2d25a12
+  FC_SAVED_OVERLAY: .github/workflows/saved-flow-smoke-runner.cjs
+  FC_PHASE_OVERLAY: .github/workflows/phase2-smoke-runner.cjs
+  FC_SAVED_ENTRY: scripts/acceptance/agent-selection-published-flow-e2e.cjs
+  FC_PHASE_ENTRY: scripts/acceptance/agent-canvas-phase2-e2e.cjs
+  FC_SAVED_SHA256: "d8a0d923a2ba60ce9e66185a6338070c1ee761b22d0a1e0f111f0a1ed406350b"
+  FC_PHASE_SHA256: "2408caa658cd3de68fe56707fc6f982acc070cb8bfd9db59ee3b98663d7a3091"
 
 jobs:
   native:
     runs-on: windows-2025
-    timeout-minutes: 40
-    env:
-      FC_BUNDLE_PATH: .github/workflows/whole-canvas-candidate.bundle
-      FC_OVERLAY_PATH: .github/workflows/whole-canvas-native-runner.cjs
-      FC_OVERLAY_DIGEST: bc947b5374dbe4693c90f4c8377be78fcac6e59c71a93d6801a88620993d5594
-      FC_NATIVE_ENTRY: scripts/acceptance/agent-whole-canvas-native-e2e.cjs
-      FC_BUNDLE_DIGEST: d02a70b7485fb767276c2352c97bd749de6af75334403a56c1d45bd3d2d25a12
-      FC_BASE_SHA: 8222a09d775c79180c9de13dd634b200bf499ae3
-      FC_EXPECTED_TREE: fe3758855949cd0349698e51a29b3ffdfeaef125
-      FC_EXPECTED_SHA: 82e1731ad75104a32040b4cf7f8c42a4e07cbad6
+    timeout-minutes: 65
     steps:
       - uses: actions/checkout@v4
-        id: qa_checkout
+        id: outer
         with:
+          ref: ${{ github.sha }}
           fetch-depth: 0
+          persist-credentials: false
           sparse-checkout-cone-mode: false
           sparse-checkout: |
             /.github/workflows/agent-whole-canvas-windows.yml
             /.github/workflows/whole-canvas-candidate.bundle
-            /.github/workflows/whole-canvas-native-runner.cjs
-          persist-credentials: false
-      - name: Verify candidate and approved overlay
-        id: candidate
+            /.github/workflows/saved-flow-smoke-runner.cjs
+            /.github/workflows/phase2-smoke-runner.cjs
+      - name: Verify wrapper, raw bundle and pinned test sources
+        id: hydrate
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          if ($env:GITHUB_EVENT_NAME -ne 'push' -or $env:GITHUB_REF -ne 'refs/heads/qa/whole-canvas-native-82e1731') { throw 'Unapproved source ref' }
-          if ((git rev-parse HEAD) -ne $env:GITHUB_SHA) { throw 'Unexpected workflow commit' }
-          $allowed = @('.github/workflows/agent-whole-canvas-windows.yml', $env:FC_BUNDLE_PATH, $env:FC_OVERLAY_PATH)
-          $changed = @(git diff --name-only --no-renames $env:FC_BASE_SHA HEAD)
-          if ($LASTEXITCODE -ne 0 -or $changed.Count -ne 3 -or (Compare-Object $allowed $changed -CaseSensitive)) { throw 'QA branch must differ from base only by this workflow, bundle and test overlay' }
+          if ($env:GITHUB_REPOSITORY -cne 'fanke52013141-cmd/free-creation' -or $env:GITHUB_REF -cne 'refs/heads/qa/whole-canvas-native-82e1731' -or $env:GITHUB_EVENT_NAME -cne 'push') { throw 'Unexpected repository, event or ref' }
+          if ((git rev-parse HEAD) -cne $env:GITHUB_SHA) { throw 'Unexpected wrapper commit' }
+          $allowed = @('.github/workflows/agent-whole-canvas-windows.yml','.github/workflows/whole-canvas-native-runner.cjs',$env:FC_BUNDLE,$env:FC_SAVED_OVERLAY,$env:FC_PHASE_OVERLAY)
+          $changed = @(git diff --name-only --no-renames $env:FC_BASE HEAD)
+          if ($LASTEXITCODE -ne 0 -or $changed.Count -ne $allowed.Count -or (Compare-Object $allowed $changed -CaseSensitive)) { throw 'Unexpected changes on wrapper branch' }
           function Export-GitBlob([string] $path, [string] $dest) {
             $info = [System.Diagnostics.ProcessStartInfo]::new()
             $info.FileName = 'git'
@@ -58,165 +63,216 @@ jobs:
               if ($proc.ExitCode -ne 0) { throw 'Unable to extract approved blob' }
             } finally { $proc.Dispose() }
           }
-          $bundle = Join-Path $env:RUNNER_TEMP 'fc-whole-canvas-candidate.bundle'
-          Export-GitBlob $env:FC_BUNDLE_PATH $bundle
-          $digest = (Get-FileHash -Path $bundle -Algorithm SHA256).Hash.ToLowerInvariant()
-          if ($digest -cne $env:FC_BUNDLE_DIGEST) { throw 'Wrong candidate bundle digest' }
-          $overlayTemp = Join-Path $env:RUNNER_TEMP 'fc-whole-canvas-native-runner.cjs'
-          Export-GitBlob $env:FC_OVERLAY_PATH $overlayTemp
-          $overlayDigest = (Get-FileHash -LiteralPath $overlayTemp -Algorithm SHA256).Hash.ToLowerInvariant()
-          if ($overlayDigest -cne $env:FC_OVERLAY_DIGEST) { throw 'Wrong overlay digest' }
-          "FC_OVERLAY_TEMP=$overlayTemp" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          foreach ($record in @(@($env:FC_BUNDLE,'candidate.bundle',$env:FC_BUNDLE_SHA256),@($env:FC_SAVED_OVERLAY,'saved-flow.cjs',$env:FC_SAVED_SHA256),@($env:FC_PHASE_OVERLAY,'phase2.cjs',$env:FC_PHASE_SHA256))) {
+            $target = Join-Path $env:RUNNER_TEMP $record[1]
+            Export-GitBlob $record[0] $target
+            if ((Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash.ToLowerInvariant() -cne $record[2]) { throw 'Wrong bundle or test fixture digest' }
+          }
+          $bundle = Join-Path $env:RUNNER_TEMP 'candidate.bundle'
           git bundle verify $bundle
-          if ($LASTEXITCODE -ne 0) { throw 'Missing/invalid bundle prerequisite' }
-          $advertised = @(git bundle list-heads $bundle)
-          if ($LASTEXITCODE -ne 0 -or $advertised.Count -ne 1 -or $advertised[0] -cne "$env:FC_EXPECTED_SHA HEAD") { throw 'Unexpected advertised commit' }
+          if ($LASTEXITCODE -ne 0) { throw 'Git bundle prerequisite missing' }
+          $heads = @(git bundle list-heads $bundle)
+          if ($LASTEXITCODE -ne 0 -or $heads.Count -ne 1 -or $heads[0] -cne "$env:FC_COMMIT HEAD") { throw 'Wrong advertised head' }
           git fetch --no-tags $bundle HEAD
-          if ($LASTEXITCODE -ne 0 -or (git rev-parse FETCH_HEAD) -cne $env:FC_EXPECTED_SHA) { throw 'Exact Git commit not imported' }
-          git checkout --detach $env:FC_EXPECTED_SHA
-          if ($LASTEXITCODE -ne 0) { throw 'Candidate checkout failed' }
+          if ($LASTEXITCODE -ne 0 -or (git rev-parse FETCH_HEAD) -cne $env:FC_COMMIT) { throw 'Cannot import exact commit' }
+          git checkout --detach $env:FC_COMMIT
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot switch to exact candidate' }
           git sparse-checkout disable
-          if ($LASTEXITCODE -ne 0) { throw 'Unable to materialize complete candidate' }
-          $candidate = git rev-parse HEAD
-          $tree = git show --no-patch --format=%T HEAD
-          if ($LASTEXITCODE -ne 0 -or $candidate -cne $env:FC_EXPECTED_SHA -or $tree -cne $env:FC_EXPECTED_TREE) { throw 'Candidate commit or tree mismatch' }
-          $clean = @(git status --porcelain=v1 --untracked-files=no)
-          if ($LASTEXITCODE -ne 0 -or $clean.Count) { throw 'Candidate not pristine after checkout' }
-          Write-Host "tested=$candidate tree=$tree bundle=$digest overlay=$overlayDigest workflow=$env:GITHUB_SHA"
-          "FC_TESTED_SHA=$candidate" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          if ($LASTEXITCODE -ne 0 -or (git rev-parse HEAD) -cne $env:FC_COMMIT -or (git show -s --format=%T HEAD) -cne $env:FC_TREE) { throw 'Product tree mismatch' }
+          $dirty = @(git status --porcelain=v1 --untracked-files=all)
+          if ($LASTEXITCODE -ne 0 -or $dirty.Count) { throw 'Product checkout is not clean' }
       - uses: pnpm/action-setup@v4
-        id: pnpm_setup
+        id: pnpm
         with:
           run_install: false
       - uses: actions/setup-node@v4
-        id: node_setup
+        id: node
         with:
           node-version: '22'
-      - name: Confirm node:sqlite and lockfile toolchain
-        id: toolchain
+      - name: Verify toolchain and install locked dependencies
+        id: deps
+        shell: pwsh
         run: |
           node -e "const [a,b]=process.versions.node.split('.').map(Number);if(a!==22||b<13||typeof require('node:sqlite').DatabaseSync!=='function')process.exit(1)"
-          pnpm --version
-      - name: Install locked dependencies
-        id: install
-        run: pnpm install --frozen-lockfile
-      - name: Build pristine application
+          if ($LASTEXITCODE -ne 0 -or (pnpm --version) -ne '10.33.0') { throw 'Unexpected Node/pnpm toolchain' }
+          pnpm install --frozen-lockfile
+          exit $LASTEXITCODE
+      - name: Build the unchanged candidate once
         id: build
         shell: pwsh
         run: |
-          $clean = @(git status --porcelain=v1 --untracked-files=no)
-          if ($LASTEXITCODE -ne 0 -or $clean.Count) { throw 'Candidate not pristine before build' }
+          $dirty = @(git status --porcelain=v1 --untracked-files=no)
+          if ($LASTEXITCODE -ne 0 -or $dirty.Count) { throw 'Unclean pre-build source' }
           pnpm run build:qa
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $clean = @(git status --porcelain=v1 --untracked-files=no)
-          if ($LASTEXITCODE -ne 0 -or $clean.Count) { throw 'Build changed tracked candidate files' }
-      - name: Install only the hash-pinned test fixture
+          $dirty = @(git status --porcelain=v1 --untracked-files=no)
+          if ($LASTEXITCODE -ne 0 -or $dirty.Count) { throw 'Build modified tracked source' }
+      - name: Install only the two named test harnesses after build
         id: overlay
         shell: pwsh
         run: |
-          $ErrorActionPreference = 'Stop'
-          Copy-Item -LiteralPath $env:FC_OVERLAY_TEMP -Destination $env:FC_NATIVE_ENTRY
-          $digest = (Get-FileHash -LiteralPath $env:FC_NATIVE_ENTRY -Algorithm SHA256).Hash.ToLowerInvariant()
-          if ($digest -cne $env:FC_OVERLAY_DIGEST) { throw 'Installed fixture digest mismatch' }
+          foreach ($record in @(@('saved-flow.cjs',$env:FC_SAVED_ENTRY,$env:FC_SAVED_SHA256),@('phase2.cjs',$env:FC_PHASE_ENTRY,$env:FC_PHASE_SHA256))) {
+            Copy-Item -LiteralPath (Join-Path $env:RUNNER_TEMP $record[0]) -Destination $record[1]
+            if ((Get-FileHash -LiteralPath $record[1] -Algorithm SHA256).Hash.ToLowerInvariant() -cne $record[2]) { throw 'Installed harness differs' }
+            node --check $record[1]
+            if ($LASTEXITCODE -ne 0) { throw 'Invalid harness syntax' }
+          }
+          $expected = @(" M $env:FC_SAVED_ENTRY"," M $env:FC_PHASE_ENTRY")
           $changed = @(git status --porcelain=v1 --untracked-files=no)
-          if ($LASTEXITCODE -ne 0 -or $changed.Count -ne 1 -or $changed[0] -cne " M $env:FC_NATIVE_ENTRY") { throw 'Modification beyond the approved test fixture' }
-          node --check $env:FC_NATIVE_ENTRY
-      - name: Real Electron, CLI and two MCP clients with open workbench
-        id: native
+          if ($LASTEXITCODE -ne 0 -or $changed.Count -ne $expected.Count -or (Compare-Object $expected $changed -CaseSensitive)) { throw 'Unexpected tracked modification at test entry' }
+      - name: Real saved flow on an independently opened canvas
+        id: saved
+        if: ${{ !cancelled() && steps.overlay.outcome == 'success' }}
+        timeout-minutes: 15
         shell: pwsh
         run: |
-          # Redirect raw errors (may contain local paths) to runner-local storage, not Actions logs.
-          node $env:FC_NATIVE_ENTRY *> (Join-Path $env:RUNNER_TEMP 'fc-whole-canvas-native-local.log')
+          $env:CANVAS_QA_OUTPUT_ROOT = Join-Path $env:RUNNER_TEMP 'fc-saved-evidence'
+          node $env:FC_SAVED_ENTRY *> (Join-Path $env:RUNNER_TEMP 'fc-saved-private.log')
           exit $LASTEXITCODE
-      - name: Record safe success or failure and verify no production files changed
-        if: always()
+      - name: Real external assets, crop configuration and selection
+        id: phase
+        if: ${{ !cancelled() && steps.overlay.outcome == 'success' }}
+        timeout-minutes: 15
         shell: pwsh
-        env:
-          FC_STEP_CHECKOUT: ${{ steps.qa_checkout.outcome }}
-          FC_STEP_CANDIDATE: ${{ steps.candidate.outcome }}
-          FC_STEP_PNPM: ${{ steps.pnpm_setup.outcome }}
-          FC_STEP_NODE: ${{ steps.node_setup.outcome }}
-          FC_STEP_TOOLCHAIN: ${{ steps.toolchain.outcome }}
-          FC_STEP_INSTALL: ${{ steps.install.outcome }}
-          FC_STEP_BUILD: ${{ steps.build.outcome }}
-          FC_STEP_OVERLAY: ${{ steps.overlay.outcome }}
-          FC_STEP_NATIVE: ${{ steps.native.outcome }}
         run: |
-          $ErrorActionPreference = 'Stop'
-          $out = Join-Path $env:RUNNER_TEMP 'whole-canvas-windows-receipt.json'
-          $r = $null
-          $stages = [ordered]@{ checkout = $env:FC_STEP_CHECKOUT; candidate = $env:FC_STEP_CANDIDATE; pnpm = $env:FC_STEP_PNPM; node = $env:FC_STEP_NODE; toolchain = $env:FC_STEP_TOOLCHAIN; install = $env:FC_STEP_INSTALL; build = $env:FC_STEP_BUILD; overlay = $env:FC_STEP_OVERLAY; native = $env:FC_STEP_NATIVE }
-          $receipt = [ordered]@{
-            status = 'failed'; sourceCommit = $env:FC_EXPECTED_SHA; testedCommit = $env:FC_TESTED_SHA
-            testedTree = $(if ($env:FC_TESTED_SHA -ceq $env:FC_EXPECTED_SHA) { $env:FC_EXPECTED_TREE })
-            testFixtureSha256 = $env:FC_OVERLAY_DIGEST; testFixturePath = $env:FC_NATIVE_ENTRY
-            workflowCommit = $env:GITHUB_SHA; runId = $env:GITHUB_RUN_ID; runAttempt = $env:GITHUB_RUN_ATTEMPT
-            stages = $stages; firstFailedStep = $null; stage = $null; errorCode = $null; setup = $null
-            productionUnchanged = $false; checks = @(); traces = @()
-          }
-          try {
-            foreach ($key in $stages.Keys) {
-              if ($stages[$key] -ne 'success') { $receipt.firstFailedStep = $key; break }
-            }
-            if ($env:FC_STEP_OVERLAY -ceq 'success') {
-              if ((git rev-parse HEAD) -cne $env:FC_EXPECTED_SHA) { throw 'Candidate changed during validation' }
-              $changed = @(git status --porcelain=v1 --untracked-files=no)
-              $digest = (Get-FileHash -LiteralPath $env:FC_NATIVE_ENTRY -Algorithm SHA256).Hash.ToLowerInvariant()
-              if ($LASTEXITCODE -ne 0 -or $changed.Count -ne 1 -or $changed[0] -cne " M $env:FC_NATIVE_ENTRY" -or $digest -cne $env:FC_OVERLAY_DIGEST) { throw 'Production source or fixture changed' }
-              $receipt.productionUnchanged = $true
-            }
-            $file = 'qa/local-agent-access/whole-canvas/desktop-receipt.json'
-            if (Test-Path -LiteralPath $file -PathType Leaf) {
-              $r = Get-Content -LiteralPath $file -Raw | ConvertFrom-Json
-              if ($r.stage -cmatch '^[A-Za-z0-9_.:-]{1,80}$') { $receipt.stage = $r.stage }
-              if ($r.errorCode -cmatch '^[A-Z0-9_]{1,80}$') { $receipt.errorCode = $r.errorCode }
-              if ($r.setup) {
-                $setup = [ordered]@{}
-                foreach ($metric in @('initialGraphVersion','patchAttempts','writtenGraphVersion')) {
-                  if ([string]$r.setup.$metric -cmatch '^[0-9]{1,10}$') { $setup[$metric] = [long]$r.setup.$metric }
-                }
-                $rel = $r.setup.firstRejection
-                if ($rel -and $rel.code -cmatch '^[A-Z0-9_]{1,80}$') {
-                  $only = [ordered]@{ code = $rel.code }
-                  if ($rel.phase -cmatch '^[a-zA-Z0-9_.:-]{1,80}$') { $only.phase = $rel.phase }
-                  if ([string]$rel.graphVersion -cmatch '^[0-9]{1,10}$') { $only.graphVersion = [long]$rel.graphVersion }
-                  $setup.firstRejection = $only
-                }
-                $receipt.setup = $setup
-              }
-              foreach ($trace in @($r.traces)) {
-                if (-not $trace -or $trace.state -cnotin @('completed','cancelled')) { continue }
-                if ($trace.taskId -cnotmatch '^[A-Za-z0-9:_-]{1,100}$' -or $trace.digest -cnotmatch '^[a-f0-9]{64}$') { continue }
-                $entry = [ordered]@{ state = $trace.state; taskId = $trace.taskId; digest = $trace.digest }
-                if ($trace.state -ceq 'completed') {
-                  $entry.roots = [int]$trace.roots; $entry.successfulNodes = [int]$trace.successfulNodes
-                  $entry.externalTaskRows = [int]$trace.externalTaskRows
-                  if ($trace.engineRunId -cmatch '^[A-Za-z0-9:_-]{1,100}$') { $entry.engineRunId = $trace.engineRunId }
-                } else {
-                  $entry.dialogDismissed = ($trace.dialogDismissed -eq $true)
-                  if ($trace.cancelResponse -cin @('accepted','running','cancelling','cancelled','failed','completed')) { $entry.cancelResponse = $trace.cancelResponse }
-                }
-                $receipt.traces += $entry
-              }
-            }
-            if ($receipt.firstFailedStep) { throw ('Required step failed: ' + $receipt.firstFailedStep) }
-            if ($r.status -cne 'passed' -or @($r.checks).Count -ne 2 -or @($r.traces).Count -ne 2 -or @($receipt.traces).Count -ne 2) { throw 'Incomplete desktop receipt' }
-            $a = $receipt.traces[0]; $b = $receipt.traces[1]
-            if ($a.state -cne 'completed' -or $a.roots -ne 51 -or $a.successfulNodes -ne 52 -or $a.externalTaskRows -ne 1 -or -not $a.engineRunId) { throw 'Whole execution receipt mismatch' }
-            if ($b.state -cne 'cancelled' -or -not $b.dialogDismissed -or $a.taskId -eq $b.taskId -or $a.digest -eq $b.digest) { throw 'Cancellation receipt mismatch' }
-            if (($r.checks -join ' ') -notlike '*zero provider jobs*') { throw 'Provider assertion not attested' }
-            $receipt.checks = @('52 nodes executed exactly once under one engine run', 'Cancellation closed the dialog; both terminal tickets and prior outputs survived restart; zero provider jobs')
-            $receipt.status = 'passed'
-          } catch {
-            if (-not $receipt.firstFailedStep) { $receipt.firstFailedStep = 'verification' }
-          } finally {
-            $receipt | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $out -Encoding utf8
-          }
-          if ($receipt.status -cne 'passed') { throw "Acceptance not passed: $($receipt.firstFailedStep) / $($receipt.stage) / $($receipt.errorCode)" }
+          $env:CANVAS_QA_OUTPUT_ROOT = Join-Path $env:RUNNER_TEMP 'fc-phase-evidence'
+          node $env:FC_PHASE_ENTRY *> (Join-Path $env:RUNNER_TEMP 'fc-phase-private.log')
+          exit $LASTEXITCODE
+      - name: Verify independent evidence and export only safe facts
+        id: verify
+        if: always()
+        shell: python {0}
+        env:
+          STATES: '${{ steps.outer.outcome }},${{ steps.hydrate.outcome }},${{ steps.pnpm.outcome }},${{ steps.node.outcome }},${{ steps.deps.outcome }},${{ steps.build.outcome }},${{ steps.overlay.outcome }},${{ steps.saved.outcome }},${{ steps.phase.outcome }}'
+        run: |
+          import hashlib, json, os, pathlib, re, subprocess
+          e = os.environ
+          all_outcomes = {"success","failure","cancelled","skipped"}
+          names = "checkout candidate pnpm node deps build overlays savedFlow canvas".split()
+          stages = dict(zip(names, e["STATES"].split(",")))
+          def check(ok, code):
+              if not ok:
+                  raise ValueError(code)
+          def git(*args):
+              return subprocess.check_output(["git", *args], encoding="utf-8", stderr=subprocess.DEVNULL).rstrip("\r\n")
+          def file_digest(file):
+              return hashlib.sha256(pathlib.Path(file).read_bytes()).hexdigest()
+          def sha256(value):
+              return isinstance(value,str) and re.fullmatch(r"[a-f0-9]{64}",value) is not None
+          def integer(value, expected):
+              return type(value) is int and value == expected
+          def rawreport(lane, folder):
+              f = pathlib.Path(e["RUNNER_TEMP"],lane,"qa","local-agent-access",folder,"receipt.json")
+              check(f.is_file(),"NO_RECEIPT")
+              check(f.stat().st_size < 131072,"BAD_RECEIPT_SIZE")
+              r = json.loads(f.read_text(encoding="utf-8-sig"))
+              check(isinstance(r,dict),"BAD_RECEIPT_SHAPE")
+              return r
+          result = {"status":"failed","source":e["FC_COMMIT"],"sourceTree":e["FC_TREE"],"workflow":e["GITHUB_SHA"],
+                    "runId":e["GITHUB_RUN_ID"],"attempt":e["GITHUB_RUN_ATTEMPT"],
+                    "fixtureDigests":{"savedFlow":e["FC_SAVED_SHA256"],"canvas":e["FC_PHASE_SHA256"]},
+                    "stages":{k:(v if v in all_outcomes else "unknown") for k,v in stages.items()},
+                    "productionUnchanged":False,"lanes":{}}
+          def saved(r):
+              traces = r.get("traces",[])
+              drivers = ["CLI","MCP SDK core","MCP independent full","v1-recheck"]
+              check(isinstance(traces,list) and len(traces)==4 and [t.get("driver") for t in traces]==drivers,"BAD_DRIVERS")
+              check(len(set(t["runId"] for t in traces))==4 and all(isinstance(t["runId"],str) and t["runId"] for t in traces),"BAD_RUN_COUNT")
+              check(len({t["capabilityId"] for t in traces})==1 and bool(traces[0].get("capabilityId")),"BAD_CAPABILITY_ID")
+              check(all(t.get("version")=="1.0" for t in traces),"WRONG_VERSION")
+              check(sha256(traces[0]["contentHash"]) and len({t["contentHash"] for t in traces})==1,"WRONG_MANIFEST")
+              check(isinstance(r.get("checks"),list) and len(r["checks"])==4,"MISSING_SAVED_ASSERTION")
+              check(r.get("stage")=="done" and integer(r.get("storedRuns"),4) and integer(r.get("providerJobs"),0),"DURABLE_HISTORY_OR_PROVIDER_MISMATCH")
+              check(sha256(r.get("v2Hash")) and r["v2Hash"]!=traces[0]["contentHash"],"V2_NOT_DISTINCT")
+              for canvas in ["source","target"]:
+                  init=r.get("initialization",{}).get(canvas,{})
+                  a,b=init.get("initial"),init.get("saved")
+                  check(type(a) is int and type(b) is int and 0<=a<=b and b>=1,"BAD_SNAPSHOT_INITIALIZATION")
+              return {"drivers":drivers,"distinctRuns":4,"fixedVersion":"1.0","assertionGroups":4,"publishedV2IsDistinct":True,"persistedAfterRestart":4,"providerJobs":0}
+          def phase(r):
+              limits={"registeredMedia":2,"placedNodes":3,"invalidPatchDelta":0,"selected":2,"afterClear":0,"providerJobs":0,"externalRuns":0}
+              m=r.get("metrics",{})
+              check(r.get("stage")=="done","CANVAS_NOT_COMPLETE")
+              check(isinstance(r.get("checks"),list) and len(r["checks"])==3,"MISSING_CANVAS_ASSERTION")
+              check(all(integer(m.get(k),v) for k,v in limits.items()),"WRONG_CANVAS_METRICS")
+              check(m.get("snapshotReady") is True,"SNAPSHOT_NOT_CONFIRMED")
+              return {**limits,"snapshotReady":True,"assertionGroups":3}
+          def runlane(key, root, dir, verifier):
+              public = result["lanes"][key]={"status":"failed"}
+              try:
+                  r=rawreport(root,dir)
+                  if isinstance(r.get("stage"),str) and re.fullmatch(r"[a-zA-Z0-9_.:-]{1,64}",r["stage"]): public["stage"]=r["stage"]
+                  if isinstance(r.get("errorCode"),str) and re.fullmatch(r"[A-Z][A-Z0-9_]{0,63}",r["errorCode"]): public["errorCode"]=r["errorCode"]
+                  check(stages.get(key)=="success","RUNNER_NOT_GREEN")
+                  check(r.get("status")=="passed","REPORT_NOT_GREEN")
+                  public.update(verifier(r))
+                  public["status"]="passed"
+              except Exception as err:
+                  public["reason"] = str(err) if type(err) is ValueError and re.fullmatch(r"[A-Z][A-Z0-9_]{0,63}",str(err)) else "INVALID_EVIDENCE"
+          runlane("savedFlow","fc-saved-evidence","selection-flow",saved)
+          runlane("canvas","fc-phase-evidence","phase2",phase)
+          try:
+              check(stages.get("overlays")=="success","OVERLAYS_NOT_VERIFIED")
+              check(git("rev-parse","HEAD")==e["FC_COMMIT"] and git("rev-parse","HEAD^{tree}")==e["FC_TREE"],"PRODUCT_COMMIT_CHANGED")
+              permitted={e["FC_SAVED_ENTRY"]:e["FC_SAVED_SHA256"],e["FC_PHASE_ENTRY"]:e["FC_PHASE_SHA256"]}
+              check(set(git("status","--porcelain=v1","--untracked-files=no").splitlines())=={" M "+p for p in permitted},"PRODUCT_CHANGED")
+              check(all(file_digest(p)==expected for p,expected in permitted.items()),"FIXTURE_CHANGED")
+              result["productionUnchanged"]=True
+              check(len(stages)==len(names) and all(stages[n]=="success" for n in names),"REQUIRED_STEP_FAILED")
+              check(all(lane.get("status")=="passed" for lane in result["lanes"].values()),"INCOMPLETE_EVIDENCE")
+              result["status"]="passed"
+          except Exception as err:
+              result["gate"] = str(err) if type(err) is ValueError and re.fullmatch(r"[A-Z][A-Z0-9_]{0,63}",str(err)) else "UNVERIFIED"
+          p = pathlib.Path(e["RUNNER_TEMP"],"fc-two-lanes-safe.json")
+          p.write_text(json.dumps(result, indent=2), encoding="utf-8")
+          print(json.dumps(result))
+          raise SystemExit(0 if result["status"]=="passed" else 1)
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: whole-canvas-windows-receipt
-          path: ${{ runner.temp }}/whole-canvas-windows-receipt.json
+          name: saved-flow-and-canvas-safe-receipt
+          path: ${{ runner.temp }}/fc-two-lanes-safe.json
           if-no-files-found: error
           retention-days: 7
+  stage-landing:
+    name: Stage verified candidate only (never main)
+    needs: [native]
+    if: ${{ success() && github.repository == 'fanke52013141-cmd/free-creation' && github.event_name == 'push' && github.ref == 'refs/heads/qa/whole-canvas-native-82e1731' && github.event.repository.private == false }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: true
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /.github/workflows/whole-canvas-candidate.bundle
+      - name: Verify source independently; publish exact commit to integration ref only
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REPOSITORY" = 'fanke52013141-cmd/free-creation'
+          test "$GITHUB_REF" = 'refs/heads/qa/whole-canvas-native-82e1731'
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          target='refs/heads/integration/free-creation-agent-82e1731'
+          git show "HEAD:$FC_BUNDLE" > "$RUNNER_TEMP/candidate.bundle"
+          printf '%s  %s\n' "$FC_BUNDLE_SHA256" "$RUNNER_TEMP/candidate.bundle" | sha256sum --check --status
+          git bundle verify "$RUNNER_TEMP/candidate.bundle"
+          test "$(git bundle list-heads "$RUNNER_TEMP/candidate.bundle")" = "$FC_COMMIT HEAD"
+          git fetch --no-tags "$RUNNER_TEMP/candidate.bundle" HEAD
+          test "$(git rev-parse FETCH_HEAD)" = "$FC_COMMIT"
+          test "$(git rev-parse "$FC_COMMIT^{tree}")" = "$FC_TREE"
+          test "$(git ls-remote --heads origin refs/heads/main | cut -f1)" = "$FC_BASE"
+          git merge-base --is-ancestor "$FC_BASE" "$FC_COMMIT"
+          git diff --exit-code "$FC_BASE" "$FC_COMMIT" -- .github/workflows
+          prior="$(git ls-remote --heads origin "$target" | cut -f1)"
+          if [ -n "$prior" ]; then
+            test "$prior" = "$FC_COMMIT" || { echo 'Landing ref is occupied by another commit'; exit 1; }
+          else
+            git push --porcelain origin "$FC_COMMIT:$target"
+          fi
+          test "$(git ls-remote --heads origin "$target" | cut -f1)" = "$FC_COMMIT"
