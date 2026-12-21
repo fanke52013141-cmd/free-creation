@@ -1,0 +1,148 @@
+/* eslint-disable @typescript-eslint/no-require-imports, @typescript-eslint/explicit-function-return-type */
+// Desktop acceptance for external Agent selection -> reusable node flow. No provider, paid model,
+// pre-seeded database, mocked transport, or synthetic output. Run against a built development app.
+const assert = require('node:assert/strict')
+const fs = require('node:fs/promises')
+const os = require('node:os')
+const path = require('node:path')
+const { randomUUID } = require('node:crypto')
+
+function acceptedOutput(wait, detailed, portId, expected) {
+  assert.equal(wait.status, 'completed')
+  assert.notEqual(wait.partial, true)
+  assert.equal(detailed.run.status, 'completed')
+  assert.notEqual(detailed.run.partial, true)
+  assert.notEqual(detailed.run.manualSubmission, true)
+  const key = 'out-' + portId
+  for (const value of [wait.outputs?.[key], detailed.run.outputValues?.[key]]) {
+    assert.equal(value?.kind, 'json', key + ' not a formal JSON output')
+    assert.deepEqual(value.data, expected, key + ' wrong/lost/substituted input')
+  }
+}
+
+async function run() {
+  const { key, cli, ok, launchApp, startMcp, mcpOk } = require('./lib/e2e-transport.cjs')
+  const { qaOutputPath } = require('../qa-output.cjs')
+  const reportPath = qaOutputPath('qa/local-agent-access/selection-flow/receipt.json')
+  const report = { status: 'running', startedAt: new Date().toISOString(), checks: [], traces: [] }
+  await fs.mkdir(path.dirname(reportPath), { recursive: true })
+  const save = () => fs.writeFile(reportPath, JSON.stringify(report, null, 2))
+  await save()
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'fc-selection-flow-'))
+  const capabilityId = 'qa-' + randomUUID()
+  const version = '1.0'
+  const viaCli = async (op, input) => ok(await cli(dir, op.split('.'), input), op)
+  let session, mcp
+  const viaMcp = async (op, input) => {
+    // core profile: discoverable extended operations must use the same authorization as direct calls.
+    const reply = await mcp.client.callTool({ name: 'canvas_ops_call', arguments: { operationId: op, input, idempotencyKey: key() } })
+    return mcpOk(reply.structuredContent, op)
+  }
+  async function closeApp() {
+    if (mcp) { await mcp.close(); mcp = undefined }
+    if (session) { await session.app.close(); session = undefined }
+  }
+  const previousProfile = process.env.CANVAS_MCP_PROFILE
+  process.env.CANVAS_MCP_PROFILE = 'core'
+  try {
+    session = await launchApp(dir, '[TEST] Agent saved flow')
+    mcp = await startMcp(dir, session)
+    const source = (await viaCli('project.create', { name: 'QA flow source' })).meta.id
+    await viaCli('project.open', { projectId: source })
+    const graph = await viaCli('graph.get', { projectId: source, view: 'latest' })
+    const edge = (from, fp, to, tp) => ({ action: 'edge.create', from: { nodeId: from, portId: fp }, to: { nodeId: to, portId: tp } })
+    const patch = await viaCli('graph.patch', {
+      projectId: source, expectedGraphVersion: graph.graphVersion, autoLayout: false, ops: [
+        { action: 'node.create', ref: 'outer', nodeType: 'text', x: 0, y: 0, text: '{"fixture":"original"}' },
+        { action: 'node.create', ref: 'relay', nodeType: 'text', x: 380, y: 0 },
+        { action: 'node.create', ref: 'parse', nodeType: 'json', x: 760, y: 0 },
+        edge('outer','out-text','relay','in-text'), edge('relay','out-text','parse','in-text')
+      ]
+    })
+    const nodes = patch.created.filter(n => ['relay','parse'].includes(n.ref)).map(n => n.nodeId)
+    assert.equal(nodes.length, 2)
+    const plan = await viaMcp('composite.planFromSelection', { projectId: source, nodeIds: nodes, capabilityId, name: 'QA 可复用 JSON 解析', version })
+    assert.equal(plan.ok, true, JSON.stringify(plan.issues))
+    assert.equal(plan.graphVersion, patch.graphVersion)
+    const draft = plan.manifest
+    assert.equal(draft.graph.nodes.length, 2)
+    assert.equal(draft.graph.edges.length, 1)
+    const inputs = draft.inputs.filter(p => p.type === 'text')
+    const outputs = draft.outputs.filter(p => p.type === 'json')
+    assert.equal(inputs.length, 1)
+    assert.equal(outputs.length, 1)
+    assert.equal((await viaCli('graph.get', { projectId: source, view: 'latest' })).graphVersion, plan.graphVersion)
+    assert.equal((await viaCli('composite.draft.get', { capabilityId })), null)
+    const saved = await viaCli('composite.draft.save', { manifest: draft })
+    assert((await viaMcp('composite.validate', { manifest: draft })).ok)
+    const draftOnly = await cli(dir, ['composite','execute'], { capabilityId, version, confirmCost: true,
+      inputs: [{ portId: 'in-'+inputs[0].id, value: { kind:'text', text:'{"draft":true}' } }] })
+    assert.equal(draftOnly.response?.error?.code, 'NOT_FOUND', 'draft was treated as published')
+    assert(!draftOnly.response?.data?.runId)
+    await viaCli('composite.publish', { manifest: draft, expectedRevision: saved.revision })
+    const found = await viaMcp('composite.search', { query: capabilityId })
+    assert(found.items.some(item => item.id === capabilityId && item.latestVersion === version))
+    const published = await viaMcp('composite.get', { capabilityId, version })
+    assert(published.contentHash && published.manifest.inputs.some(p=>p.id===inputs[0].id))
+    report.checks.push('CLI creates connected graph; MCP builds selection draft without saving it; explicit save, validate, publish, and readback')
+    // Activate a DIFFERENT canvas. Calling the saved flow must not require navigating back to its authoring project.
+    const target = (await viaCli('project.create', { name: 'QA independent canvas' })).meta.id
+    await viaCli('project.open', { projectId: target })
+    const readTarget = () => viaCli('graph.get', { projectId: target, view: 'latest' })
+    const before = await readTarget()
+    const execInput = value => ({ capabilityId, version, confirmCost: true, inputs: [{ portId: 'in-'+inputs[0].id, value: { kind:'text', text:JSON.stringify(value) } }] })
+    for (const [name, drive, inspect] of [['CLI',viaCli,viaMcp],['MCP core stdio',viaMcp,viaCli]]) {
+      const value = { fixture: name, nonce: randomUUID() }
+      const accepted = await drive('composite.execute', execInput(value))
+      assert.equal(accepted.version, version)
+      assert(accepted.runId && !report.traces.some(t=>t.runId===accepted.runId), 'distinct runs required')
+      const wait = await inspect('composite.execute.wait', { runId: accepted.runId, timeoutMs: 20000 })
+      const detail = await inspect('composite.run.get', { runId: accepted.runId })
+      acceptedOutput(wait, detail, outputs[0].id, value)
+      report.traces.push({ driver: name, runId: accepted.runId, capabilityId, version, contentHash: published.contentHash })
+    }
+    const after = await readTarget()
+    assert.deepEqual(after.nodes, before.nodes, 'standalone call inserted nodes in the active canvas')
+    report.checks.push('two distinct inputs through CLI/MCP return exact formal outputs on a different open canvas')
+    // Stop the desktop, retain this same isolated data directory. Neither CLI nor MCP may launch a new runner.
+    await closeApp()
+    const offlineInput = execInput({ fixture: 'offline-must-not-run' })
+    const down = await cli(dir, ['composite','execute'], offlineInput)
+    assert.notEqual(down.code, 0)
+    assert.equal(down.response?.error?.code, 'APP_NOT_RUNNING')
+    assert(!down.response?.data?.runId)
+    mcp = await startMcp(dir)
+    const downMcp = await mcp.call('composite.execute', offlineInput)
+    assert.equal(downMcp.error?.code, 'APP_NOT_RUNNING')
+    assert(!downMcp.data?.runId)
+    await mcp.close(); mcp = undefined
+    session = await launchApp(dir, '[TEST] Agent saved flow re-open')
+    for (const trace of report.traces) {
+      const stored = await viaCli('composite.run.get', { runId: trace.runId })
+      assert.equal(stored.run.status, 'completed')
+      assert.equal(stored.run.capabilityVersion, version)
+    }
+    const { DatabaseSync } = require('node:sqlite') // read-only cross-check in the isolated fixture only
+    const readonly = new DatabaseSync(path.join(dir, 'app.db'), { readOnly: true })
+    try {
+      const history = readonly.prepare('SELECT id FROM composite_runs WHERE capability_id = ? ORDER BY id').all(capabilityId)
+      assert.deepEqual(history.map(r=>r.id), report.traces.map(t=>t.runId).sort(), 'offline request created another run')
+    } finally { readonly.close() }
+    report.checks.push('closed application rejects CLI and MCP; reopening shows only the two accepted runs')
+    report.status = 'passed'
+  } catch (e) {
+    report.status = 'failed'
+    report.error = String(e?.message ?? e).slice(0,1200)
+    throw e
+  } finally {
+    if (previousProfile === undefined) delete process.env.CANVAS_MCP_PROFILE
+    else process.env.CANVAS_MCP_PROFILE = previousProfile
+    await closeApp().finally(async () => {
+      report.finishedAt = new Date().toISOString()
+      await save()
+      await fs.rm(dir, { recursive:true, force:true })
+    })
+  }
+}
+module.exports = { acceptedOutput }
+if (require.main === module) run().catch(error => { console.error(error.message); process.exitCode = 1 })
