@@ -125,7 +125,7 @@ describe('whole canvas as a single external Agent task', () => {
     expect(f.actions('cancel-run')).toHaveLength(0)
     const cancelKey = keyFor()
     const stop = await f.call('run.cancel', { projectId: f.projectId, taskId }, cancelKey)
-    expect(stop.data).toMatchObject({ taskId, state: 'cancel-requested' })
+    expect(stop.data).toMatchObject({ taskId, state: 'cancel-requested', delivery: 'acknowledged' })
     expect(
       (await f.call('run.cancel', { projectId: f.projectId, taskId }, cancelKey)).data
     ).toMatchObject({ taskId })
@@ -139,7 +139,8 @@ describe('whole canvas as a single external Agent task', () => {
     ).toMatchObject({ taskId, state: 'cancelled', mode: 'canvas', nodeCount: 51 })
     expect((await f.call('run.cancel', { projectId: f.projectId, taskId })).data).toMatchObject({
       state: 'cancelled',
-      cancelRequested: false
+      cancelRequested: false,
+      delivery: 'not-needed'
     })
     expect(f.actions('cancel-run')).toHaveLength(1)
     expect(f.persisted()).toBe(1)
@@ -159,6 +160,40 @@ describe('whole canvas as a single external Agent task', () => {
       (await f.call('run.wait', { projectId: f.projectId, taskId, timeoutMs: 1000 })).data
     ).toMatchObject({ state: 'completed', taskId })
     expect(f.persisted()).toBe(1)
+  })
+
+  it('does not pretend cancellation was delivered to a closed canvas or overwrite a real human handoff with success', async () => {
+    const f = fixture()
+    const accepted = await f.call('graph.execute', f.input)
+    const taskId = (accepted.data as { taskId: string }).taskId
+    active = null
+    expect((await f.call('run.cancel', { projectId: f.projectId, taskId })).data).toMatchObject({
+      state: 'cancel-requested',
+      delivery: 'unconfirmed'
+    })
+    expect(f.actions('cancel-run')).toHaveLength(0)
+    reportExternalRun(taskId, 'handed-off', {
+      projectId: f.projectId,
+      handoffNodeId: f.nodes[0].id
+    })
+    expect(
+      (await f.call('run.wait', { projectId: f.projectId, taskId, timeoutMs: 1000 })).data
+    ).toMatchObject({ state: 'handed-off', handoffNodeId: f.nodes[0].id, hostResident: false })
+    expect((await f.call('run.cancel', { projectId: f.projectId, taskId })).data).toMatchObject({
+      state: 'handed-off',
+      cancelRequested: false,
+      delivery: 'not-needed'
+    })
+  })
+
+  it('returns an empty plan but refuses to reserve a run or notify the renderer', async () => {
+    const f = fixture(0)
+    expect((await f.call('graph.runPlan', { projectId: f.projectId })).data).toMatchObject({
+      nodeCount: 0
+    })
+    expect((await f.call('graph.execute', f.input)).error?.code).toBe('EMPTY_CANVAS')
+    expect(f.persisted()).toBe(0)
+    expect(f.actions('execute-canvas')).toHaveLength(0)
   })
 
   it('retains the explicit 50-node cap and rejects caller-selected nodes, supplied inputs and auto-approval on the canvas operation', async () => {
@@ -194,7 +229,7 @@ describe('whole canvas as a single external Agent task', () => {
     ).toBe('REVISION_CONFLICT')
     f.host.scopeHash = 'b'.repeat(64)
     const stale = await f.call('graph.execute', f.input)
-    expect(stale.status).toBe('failed')
+    expect(stale.error?.code).toBe('REVISION_CONFLICT')
     expect(f.actions('execute-canvas')).toHaveLength(0)
     expect(f.persisted()).toBe(0)
   })
