@@ -30,8 +30,11 @@ function capture(editor: Editor, projectId: string): {
         pinnedOutput: shape.meta?.pinnedOutput, flowAssetRef: shape.meta?.flowAssetRef,
         compositeManifest: shape.meta?.compositeManifest,
         compositeVersion: shape.meta?.compositeVersion, humanTask: shape.meta?.humanTask,
-        humanTaskPending: shape.meta?.humanTaskPending, stateMachine: shape.meta?.stateMachine,
-        stateMachinePending: shape.meta?.stateMachinePending
+        humanTaskPending: shape.meta?.humanTaskPending, humanTaskView: shape.meta?.humanTaskView,
+        humanTaskDraft: shape.meta?.humanTaskDraft, stateMachine: shape.meta?.stateMachine,
+        stateMachinePending: shape.meta?.stateMachinePending,
+        // A director's published receipt is a manual business input, not ordinary run telemetry.
+        directorPublication: node.type === 'director' ? shape.meta?.nodeResult : undefined
       }
     }),
     edges: full.edges,

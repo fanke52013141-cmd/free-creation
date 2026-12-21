@@ -130,6 +130,7 @@ interface RunControl {
 }
 
 interface WorkflowContext {
+  handoffStandaloneHuman?: boolean
   plan?: IterationGraphPlan
   iteration?: NodeExecutionContext['iteration']
   ownsNode?: () => boolean
@@ -1038,6 +1039,7 @@ async function invokeExecutor(
   }
   let gridDelivered = false
   const nodeCtx: NodeExecutionContext = {
+    handoffStandaloneHuman: ctx.handoffStandaloneHuman,
     executionId: record.nodeExecutionId,
     iteration: ctx.iteration,
     contextMaterial: ctx.contextMaterial,
@@ -3033,6 +3035,7 @@ export async function runWorkflow(
     const iterationBodies = compiled.bodyIds
     const executableOrder = order.filter((node) => !iterationBodies.has(node.id))
     const ctx: WorkflowContext = {
+      handoffStandaloneHuman: Boolean(admitted),
       editor,
       workflowInputs: inputOptions,
       projectId,

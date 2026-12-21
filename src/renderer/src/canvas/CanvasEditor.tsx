@@ -1389,12 +1389,14 @@ export function CanvasEditor({
                 reply(true)
                 void (async () => {
                   try {
-                    const outcome = await result
+                    const finished = await result
+                    const outcome = task.signal.aborted && finished === 'waiting' ? 'cancelled' : finished
                     task.committing()
                     const waitingNode = outcome === 'waiting' ? useEngineStore.getState().lastWait?.nodeId : undefined
                     if (outcome === 'completed' || outcome === 'waiting') await ensureCanvasSaved(project.id)
                     if (outcome === 'waiting') {
-                      report('handed-off', waitingNode ? { handoffNodeId: waitingNode } : {})
+                      report('handed-off', waitingNode && /^shape:[a-zA-Z0-9_-]{1,160}$/.test(waitingNode)
+                        ? { handoffNodeId: waitingNode } : {})
                     } else if (outcome === 'completed') report('completed')
                     else if (outcome === 'cancelled' || task.signal.aborted) report('cancelled')
                     else report('failed', { error: 'WORKFLOW_FAILED' })
