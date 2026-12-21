@@ -15,7 +15,7 @@ env:
   FC_SAVED_ENTRY: scripts/acceptance/agent-selection-published-flow-e2e.cjs
   FC_PHASE_ENTRY: scripts/acceptance/agent-canvas-phase2-e2e.cjs
   FC_SAVED_SHA256: "d8a0d923a2ba60ce9e66185a6338070c1ee761b22d0a1e0f111f0a1ed406350b"
-  FC_PHASE_SHA256: "2408caa658cd3de68fe56707fc6f982acc070cb8bfd9db59ee3b98663d7a3091"
+  FC_PHASE_SHA256: "8710d6865ac77b29a0310403f0d7909775722b3a4322c3ed060441744cf390c8"
 
 jobs:
   native:
@@ -203,6 +203,8 @@ jobs:
                   r=rawreport(root,dir)
                   if isinstance(r.get("stage"),str) and re.fullmatch(r"[a-zA-Z0-9_.:-]{1,64}",r["stage"]): public["stage"]=r["stage"]
                   if isinstance(r.get("errorCode"),str) and re.fullmatch(r"[A-Z][A-Z0-9_]{0,63}",r["errorCode"]): public["errorCode"]=r["errorCode"]
+                  if key=="canvas" and isinstance(r.get("selectionEvidence"),dict):
+                      public["selectionEvidence"]={k:v for k,v in r["selectionEvidence"].items() if isinstance(k,str) and re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,35}",k) and type(v) in (int,bool) and -1<=v<=10000000}
                   check(stages.get(key)=="success","RUNNER_NOT_GREEN")
                   check(r.get("status")=="passed","REPORT_NOT_GREEN")
                   public.update(verifier(r))

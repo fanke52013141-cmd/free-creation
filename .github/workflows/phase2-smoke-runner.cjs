@@ -124,28 +124,80 @@ async function run() {
     assert.deepEqual((await throughFull('node.get', { projectId, nodeId: cropId })).node.config.rect, cropConfig.rect)
     report.checks.push('crop schema discovery, invalid config atomic rejection, valid config saved and read back')
 
-    // Use the real editor's own selection setter via the repository debug hook; this is not a pointer-gesture test.
-    report.stage = 'selection-read'
-    const expected = [ids.get('photo'), cropId]
+    // Drive live selection through the real tldraw editor; this is not a pointer-gesture test.
+    // Never return a fluent Editor object from page.evaluate: serializing the Editor is not part of the test.
+    report.stage = 'selection-baseline'
+    const baselinePersisted = await graph('persisted')
+    const baselineLive = await graph('latest')
+    const expected = [ids.get('photo'), cropId].sort()
+    const observed = report.selectionEvidence = {
+      expectedGraphVersion: crop.graphVersion,
+      beforeLiveGraphVersion: baselineLive.graphVersion,
+      beforePersistedGraphVersion: baselinePersisted.graphVersion
+    }
+    assert.equal(baselinePersisted.graphVersion, crop.graphVersion)
+    assert.equal(baselineLive.graphVersion, crop.graphVersion)
+    assert.equal(baselineLive.unsaved, false)
+    assert.equal(baselinePersisted.total, 4)
+    assert.equal(baselineLive.total, 4)
+    assert.equal(expected.length, new Set(expected.filter(Boolean)).size)
+
+    report.stage = 'selection-hook'
     await desktop.page.waitForFunction((picked) => {
       const editor = window.__canvasEditor
-      return Boolean(editor && picked.every((id) => editor.getShape(id)))
+      return Boolean(editor && picked.every((id) => editor.getShape(id)?.type === 'node-card'))
+    }, expected, { timeout: 10000 })
+
+    report.stage = 'selection-editor-set'
+    const editorSelected = await desktop.page.evaluate((picked) => {
+      const editor = window.__canvasEditor
+      editor.setSelectedShapes(picked)
+      return [...editor.getSelectedShapeIds()]
     }, expected)
-    await desktop.page.evaluate((picked) => window.__canvasEditor.setSelectedShapes(picked), expected)
+    observed.editorSelected = editorSelected.length
+    assert.deepEqual(editorSelected.sort(), expected)
+
+    report.stage = 'selection-mcp-full'
     const selected = await throughFull('canvas.selection.get', { projectId })
+    report.stage = 'selection-mcp-full-verify'
+    observed.fullSelected = selected.items.length
+    observed.fullIgnored = selected.ignoredCount
+    observed.fullGraphVersion = selected.graphVersion
+    assert.equal(selected.projectId, projectId)
     assert.deepEqual(selected.items.map(({ kind, id }) => [kind, id]).sort(),
-      expected.map((id) => ['node', id]).sort())
+      expected.map((id) => ['node', id]))
     assert.equal(selected.ignoredCount, 0)
-    assert.equal(selected.graphVersion, crop.graphVersion)
+    assert.equal(selected.graphVersion, baselineLive.graphVersion)
     report.metrics.selected = selected.items.length
-    report.stage = 'selection-clear'
-    await desktop.page.evaluate(() => window.__canvasEditor.setSelectedShapes([]))
+
+    report.stage = 'selection-editor-clear'
+    const editorCleared = await desktop.page.evaluate(() => {
+      const editor = window.__canvasEditor
+      editor.setSelectedShapes([])
+      return [...editor.getSelectedShapeIds()]
+    })
+    observed.editorCleared = editorCleared.length
+    assert.deepEqual(editorCleared, [])
+
+    report.stage = 'selection-mcp-core'
     const cleared = await throughCore('canvas.selection.get', { projectId })
+    report.stage = 'selection-mcp-core-verify'
+    observed.coreSelected = cleared.items.length
+    observed.coreIgnored = cleared.ignoredCount
+    observed.coreGraphVersion = cleared.graphVersion
+    assert.equal(cleared.projectId, projectId)
     assert.deepEqual(cleared.items, [])
     assert.equal(cleared.ignoredCount, 0)
-    assert.equal(cleared.graphVersion, selected.graphVersion)
+    assert.equal(cleared.graphVersion, baselineLive.graphVersion)
     report.metrics.afterClear = cleared.items.length
-    assert.equal((await graph('persisted')).graphVersion, crop.graphVersion, 'selection changed saved graph')
+
+    report.stage = 'selection-unchanged'
+    const afterSelection = await graph('persisted')
+    const afterSelectionLive = await graph('latest')
+    observed.afterLiveGraphVersion = afterSelectionLive.graphVersion
+    observed.afterPersistedGraphVersion = afterSelection.graphVersion
+    assert.deepEqual(afterSelection, baselinePersisted, 'selection changed saved graph')
+    assert.deepEqual(afterSelectionLive, baselineLive, 'selection changed live graph')
     report.checks.push('full MCP reads only real selection; core MCP reads cleared selection; saved graph unchanged')
     report.stage = 'side-effects'
     const db = new DatabaseSync(path.join(dir, 'app.db'), { readOnly: true })
