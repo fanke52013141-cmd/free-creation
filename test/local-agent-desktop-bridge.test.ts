@@ -25,11 +25,14 @@ afterEach(() => vi.useRealTimers())
 function fixture() {
   const contents = Object.assign(new EventEmitter(), {
     mainFrame: {},
+    isCrashed: () => false,
     isDestroyed: () => false,
     send: vi.fn()
   })
   const window = Object.assign(new EventEmitter(), {
     isDestroyed: () => false,
+    isVisible: () => true,
+    isMinimized: () => false,
     webContents: contents
   })
   const desktop = createAccessDesktop(() => window as any)
@@ -119,4 +122,29 @@ it('headless timeout is final; a late native allow cannot change it', async () =
   answer({ response: 0 })
   await Promise.resolve()
   expect(nativeDialog.show).toHaveBeenCalledTimes(1)
+})
+
+it.each(['visible', 'minimized'] as const)('only a boot-ready %s workbench admits external flow work', async state => {
+  const f = fixture()
+  f.window.isVisible = () => state === 'visible'
+  f.window.isMinimized = () => state === 'minimized'
+  const check = f.desktop.probeWorkbench!()
+  const request = f.request()
+  expect(request.action).toBe('workbench-ready')
+  f.reply({ requestId: request.requestId, projectId: request.projectId, ok: true, graphVersion: 0, result: 'workbench-ready' })
+  await expect(check).resolves.toBe(true)
+})
+it.each(['hidden','crashed','closed','renderer-gone'] as const)('rejects a %s workbench without a run dispatch', async state => {
+  const f = fixture()
+  f.window.isVisible = () => state !== 'hidden'
+  f.window.isDestroyed = () => state === 'closed'
+  f.contents.isCrashed = () => state === 'crashed'
+  f.contents.isDestroyed = () => state === 'renderer-gone'
+  await expect(f.desktop.probeWorkbench!()).resolves.toBe(false)
+  expect(f.contents.send).not.toHaveBeenCalled()
+})
+it('a visible window without a boot-ready workbench listener does not count as open', async () => {
+  const f = fixture(), check = f.desktop.probeWorkbench!()
+  await vi.advanceTimersByTimeAsync(2500)
+  await expect(check).resolves.toBe(false)
 })
