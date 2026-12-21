@@ -17,14 +17,32 @@ export const EXTERNAL_RUN_STATES = [
   'cancelled'
 ] as const
 
-export const nodeRunTaskDto = z
+export const CANVAS_RUN_STATES = [...EXTERNAL_RUN_STATES, 'handed-off'] as const
+
+// A whole-canvas task is bound to the desktop run scope, not client-listed targets.
+export const canvasScopeHash = z.string().regex(/^[a-f0-9]{64}$/)
+const canvasScopeFields = {
+  mode: z.literal('canvas'),
+  graphVersion: z.number().int().nonnegative(),
+  scopeHash: canvasScopeHash,
+  nodeCount: z.number().int().nonnegative(),
+  edgeCount: z.number().int().nonnegative()
+}
+export const canvasPlanDto = z.object({ projectId: z.string(), ...canvasScopeFields }).strict()
+export const canvasAcceptedDto = canvasPlanDto
+  .extend({
+    taskId: z.string().max(160),
+    accepted: z.literal(true),
+    state: z.enum(CANVAS_RUN_STATES)
+  })
+  .strict()
+
+const nodeRunTaskBase = z
   .object({
     taskId: z.string(),
     projectId: z.string(),
     source: z.literal('node-run'),
     state: z.enum(EXTERNAL_RUN_STATES),
-    mode: z.enum(['single', 'subgraph']),
-    nodeIds: z.array(z.string()).min(1).max(NODE_EXECUTE_MAX_NODES),
     cancelRequested: z.boolean(),
     error: z.string().max(500).nullable(),
     createdAt: z.number().int().positive(),
@@ -33,6 +51,26 @@ export const nodeRunTaskDto = z
     hostResident: z.boolean()
   })
   .strict()
+
+export const nodeRunTaskDto = z.discriminatedUnion('mode', [
+  nodeRunTaskBase
+    .extend({
+      mode: z.enum(['single', 'subgraph']),
+      nodeIds: z.array(z.string()).min(1).max(NODE_EXECUTE_MAX_NODES)
+    })
+    .strict(),
+  nodeRunTaskBase
+    .extend({
+      ...canvasScopeFields,
+      // The parent has stopped scheduling; the named node holds a separate, durable human task.
+      state: z.enum(CANVAS_RUN_STATES),
+      handoffNodeId: z
+        .string()
+        .regex(/^shape:[a-zA-Z0-9_-]{1,160}$/)
+        .optional()
+    })
+    .strict()
+])
 
 export const outputValueDto = z
   .object({

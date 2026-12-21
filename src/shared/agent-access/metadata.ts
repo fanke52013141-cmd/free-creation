@@ -17,6 +17,8 @@
 export const OPERATION_REQUIREMENTS: Record<string, readonly string[]> = {
   // 需要目标项目已在桌面画布中打开
   'graph.get': ['openProject'],
+  'graph.runPlan': ['openProject'],
+  'graph.execute': ['openProject', 'canvasRunPlan'],
   'graph.patch': ['openProject'],
   'graph.patch.propose': ['openProject'],
   'graph.patch.confirm': ['openProject'],
