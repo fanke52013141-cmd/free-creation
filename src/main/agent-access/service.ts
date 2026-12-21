@@ -1906,6 +1906,8 @@ export class LocalAccessService {
       case 'run.cancel':
         // 同上：执行与取消需要权威宿主握手，在 dispatch 分支处理。
         throw new AccessFailure('UNSUPPORTED_OPERATION', 'dispatch')
+      case 'history.restore.request':
+      case 'history.restore.status':
       case 'canvas.selection.get':
       case 'canvas.history':
       case 'project.close':

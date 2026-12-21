@@ -100,6 +100,29 @@ describe('browserMock · 补齐的桩成员', () => {
     expect(imported.ok).toBe(false)
   })
 
+  it('桌面专属历史接口返回明确拒绝，不创建快照或伪造恢复回执', async () => {
+    const { workspace } = window.api
+    const projectId = 'demo'
+    const snapshotId = 'demo-snapshot'
+    const restoreId = 'demo-restore'
+    const current = { snapshot: null, graph: { nodes: [], edges: [], groups: [] } }
+    const before = await workspace.listSnapshots(projectId)
+    const results = await Promise.all([
+      workspace.captureCanvasHistory({ projectId, label: '演示', current }),
+      workspace.previewCanvasRestore({ projectId, snapshotId, current }),
+      workspace.commitCanvasRestore({ projectId, restoreId, expectedGraphVersion: 0 }),
+      workspace.readCanvasRestore({ projectId, restoreId })
+    ])
+
+    for (const result of results) {
+      expect(result).toMatchObject({
+        ok: false,
+        error: { code: 'DEMO_NOT_IMPLEMENTED', message: expect.stringContaining('浏览器演示') }
+      })
+    }
+    await expect(workspace.listSnapshots(projectId)).resolves.toEqual(before)
+  })
+
   it('取消未进入主进程队列的请求返回 false，不误报取消成功', async () => {
     await expect(window.api.gateway.cancelPendingGeneration('demo-request')).resolves.toEqual({
       ok: true,

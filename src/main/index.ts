@@ -900,7 +900,7 @@ async function onDesktopReady(): Promise<void> {
   })
   registerLibraryIpc()
   registerMediaIpc()
-  registerWorkspaceStateIpc()
+  registerWorkspaceStateIpc(() => projectWatcher.activeProjectId, (id, version) => projectWatcher.notifySelfSave(version, id, projectWatcher.generation))
   registerWindowChromeIpc(() => mainWindow)
   registerCompositeIpc(projectWatcher)
   registerDiagnosticsIpc()

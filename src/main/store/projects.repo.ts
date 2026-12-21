@@ -791,6 +791,29 @@ export function saveProject(input: {
   }
 }
 
+
+/** History restore shares the normal project lock and temp/backup promotion.
+ * The durable checkpoint is written before any project file change.
+ */
+export function saveProjectRestore(
+  input: { id: string; expectedGraphVersion: number; tldrawSnapshot: unknown; graph: {
+    nodes: unknown[]; edges: unknown[]; groups: unknown[]
+  } },
+  prepare: (before: ProjectFile) => void,
+  verify: (after: ProjectFile) => void
+): { graphVersion: number } | null {
+  return withProjectVersionLock(input.id, input.expectedGraphVersion, (before, fromBackup) => {
+    if (fromBackup) throw new ProjectSaveStorageError('read-snapshot', true, false, null)
+    prepare(before)
+    return saveProjectUnlocked(input, (expected) => {
+      const actual = readProjectSnapshot(input.id)
+      if (!actual || actual.fromBackup || actual.file.meta.graphVersion !== expected.meta.graphVersion)
+        throw new ProjectSaveStorageError('update-db', false, false, null)
+      verify(actual.file)
+    })
+  })
+}
+
 /** Hold every affected project's normal write lock through the batch and rollback. */
 export function saveProjectGraphBatch(
   changes: readonly {

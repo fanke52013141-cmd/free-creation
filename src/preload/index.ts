@@ -1,3 +1,7 @@
+import type {
+  CanvasHistoryDocument, CanvasRestoreCommitInput, CanvasRestoreIdentity,
+  CanvasRestorePlan, CanvasRestorePreviewInput, CanvasRestoreReceipt
+} from '../shared/history-restore'
 import type { CompositeRunReceiptQuery } from '../shared/engine/composite-run-contract'
 import { DiagnosticsProducer, newProducerId, newTraceId, newSpanId } from '../shared/observability'
 import type { LibraryCategory, SaveLibraryCategoryInput } from '../shared/library/blueprint'
@@ -812,6 +816,14 @@ const api = {
       ipcRenderer.invoke(IPC.workspace.updateTemplate, { id, ...input }),
     deleteTemplate: (id: string): Promise<IpcEnvelope<boolean>> =>
       ipcRenderer.invoke(IPC.workspace.deleteTemplate, id),
+    captureCanvasHistory: (input: { projectId: string; label: string; current: CanvasHistoryDocument }): Promise<IpcEnvelope<HistorySnapshotRecord>> =>
+      ipcRenderer.invoke(IPC.workspace.captureCanvasHistory, input),
+    previewCanvasRestore: (input: CanvasRestorePreviewInput): Promise<IpcEnvelope<CanvasRestorePlan>> =>
+      ipcRenderer.invoke(IPC.workspace.previewCanvasRestore, input),
+    commitCanvasRestore: (input: CanvasRestoreCommitInput): Promise<IpcEnvelope<CanvasRestoreReceipt>> =>
+      ipcRenderer.invoke(IPC.workspace.commitCanvasRestore, input),
+    readCanvasRestore: (input: CanvasRestoreIdentity): Promise<IpcEnvelope<CanvasRestoreReceipt | null>> =>
+      ipcRenderer.invoke(IPC.workspace.readCanvasRestore, input),
     listSnapshots: (projectId: string): Promise<IpcEnvelope<HistorySnapshotRecord[]>> =>
       ipcRenderer.invoke(IPC.workspace.listSnapshots, projectId),
     saveSnapshot: (input: SaveHistorySnapshotInput): Promise<IpcEnvelope<HistorySnapshotRecord>> =>

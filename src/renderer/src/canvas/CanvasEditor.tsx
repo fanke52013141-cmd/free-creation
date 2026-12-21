@@ -1,3 +1,7 @@
+import { requestSnapshotProposal, readSnapshotProposal } from './agent-snapshot-proposals'
+import { canvasHistoryKey } from '@shared/history-restore'
+import { bindCanvasHistorySession, isCanvasRestoreCommitting } from './history-restore-session'
+import { invalidateNodeLifetimes } from '../engine/node-lifetime'
 import { readCanvasSelection } from '@shared/agent-access/canvas-selection'
 import { planAgentCompositeSelection } from '../composite/selection-plan'
 import { admitHumanTaskSubmission } from '@shared/agent-flow/human-task-submission'
@@ -464,6 +468,7 @@ export function CanvasEditor({
   useEffect(() => () => cancelNodeDragRef.current?.(), [])
   // 快照恢复失败后置位：跳过一切自动保存，避免把空画布写回覆盖原数据
   const restoreFailedRef = useRef(false)
+  const restoreQuarantinedRef = useRef<string | null>(null)
   const saveSession = useRef(new CanvasSaveSession())
   const recoveryCleanup = useRef<(() => void) | null>(null)
   // SAVE_FAILED 提示节流：防抖保存持续失败（磁盘满/写锁）时 30 秒内只弹一次 toast，
@@ -1327,6 +1332,28 @@ export function CanvasEditor({
             // 注意：读取型请求（read-graph/execute-nodes/cancel-run）不得取消
             // 自动保存防抖计时器——否则未保存编辑会失去唯一的落盘调度。
             // ── F2 read-graph：只读权威宿主 latest 视图；不保存、不修改 ──
+            if (request.action === 'request-snapshot-restore' || request.action === 'read-snapshot-restore-status') {
+              try {
+                if (!request.snapshotProposalId) throw new Error('INVALID_INPUT')
+                if (request.action === 'request-snapshot-restore' && !request.snapshotId) throw new Error('INVALID_INPUT')
+                const receipt = request.action === 'request-snapshot-restore'
+                  ? requestSnapshotProposal(project.id, request.snapshotId!, request.snapshotProposalId)
+                  : await readSnapshotProposal(project.id, request.snapshotProposalId, () =>
+                      editorRef.current === editor && useAppStore.getState().currentProject?.id === project.id
+                    )
+                if (editorRef.current !== editor || useAppStore.getState().currentProject?.id !== project.id)
+                  throw new Error('DESKTOP_CHANGED')
+                window.api.replyLocalAgentDesktop({ requestId: request.requestId, projectId: project.id,
+                  graphVersion: graphVersionRef.current, ok: true, result: receipt })
+              } catch (error) {
+                const known = ['INVALID_INPUT', 'HOST_NOT_READY', 'RESOURCE_BUSY', 'IDEMPOTENCY_CONFLICT',
+                  'PROPOSAL_NOT_FOUND', 'PROPOSAL_LIMIT_REACHED', 'PROPOSAL_STORAGE_UNAVAILABLE', 'DESKTOP_CHANGED']
+                const code = error instanceof Error && known.includes(error.message) ? error.message : 'HOST_NOT_READY'
+                window.api.replyLocalAgentDesktop({ requestId: request.requestId, projectId: project.id,
+                  graphVersion: graphVersionRef.current, ok: false, validated: true, errorCode: code })
+              }
+              return
+            }
             if (request.action === 'read-canvas-selection') {
               const result = readCanvasSelection(editor.getSelectedShapeIds(), (id) => editor.getShape(id))
               window.api.replyLocalAgentDesktop({
@@ -2545,7 +2572,7 @@ export function CanvasEditor({
     // beforeunload 阶段无法可靠弹出 UI，因此「告诉用户」的方式是：下次打开项目时
     // 检测恢复副本并弹出选择（见 openProject 后的 hasRecoveryCopy 流程）。
     const onBeforeUnload = (): void => {
-      if (restoreFailedRef.current || !editorRef.current || !saveSession.current.ready) return
+      if (isCanvasRestoreCommitting(project.id) || restoreFailedRef.current || !editorRef.current || !saveSession.current.ready) return
       if (!saveSession.current.pending && !saveSession.current.hasUncommittedDocument(editorRef.current)) return
       if (saveTimerRef.current) clearTimeout(saveTimerRef.current)
       saveTimerRef.current = null
@@ -2623,12 +2650,65 @@ export function CanvasEditor({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [project.id])
 
+  useEffect(() => bindCanvasHistorySession({
+    projectId:project.id,
+    getEditor:() => editorRef.current,
+    graphVersion:() => graphVersionRef.current,
+    isQuarantined:() => restoreQuarantinedRef.current === project.id,
+    collect:() => {
+      const editor = editorRef.current
+      if (!editor || restoreFailedRef.current || !saveSession.current.ready)
+        throw new Error('画布尚未完成恢复')
+      return {snapshot:editor.store.getStoreSnapshot('document'),graph:deriveGraph(editor)}
+    },
+    adopt:(doc,version) => {
+      const editor = editorRef.current
+      if (!editor) throw new Error('画布已切换')
+      ++saveSession.current.reloadId
+      const view = editor.getCamera()
+      const before = editor.store.getStoreSnapshot('document')
+      if (saveTimerRef.current) clearTimeout(saveTimerRef.current)
+      saveTimerRef.current = null
+      invalidateNodeLifetimes(editor)
+      let result: {snapshot: StoreSnapshotLike}
+      try {
+        editor.store.loadStoreSnapshot(doc.snapshot as Parameters<typeof editor.store.loadStoreSnapshot>[0])
+        const actual = {snapshot:editor.store.getStoreSnapshot('document'),graph:deriveGraph(editor)}
+        if (canvasHistoryKey(actual) !== canvasHistoryKey(doc)) throw new Error('恢复后画布与目标版本不一致')
+        result = actual
+      } catch (error) {
+        editor.store.loadStoreSnapshot(before)
+        throw error
+      }
+      editor.setCamera(view)
+      editor.selectNone()
+      graphVersionRef.current = version
+      saveSession.current.baseline = result.snapshot
+      saveSession.current.pending = undefined
+      saveSession.current.needsInitialization = false
+      useSaveCoordinator.getState().reset(version)
+    },
+    quarantine: (retainDraft) => {
+      const input = retainDraft ? collectSaveInput() : null
+      restoreFailedRef.current = true
+      restoreQuarantinedRef.current = project.id
+      ++saveSession.current.reloadId
+      if (input) {
+        try {
+          const copy = window.api.saveRecoveryCopySync(input)
+          if (!copy?.ok || !copy.data) reportCanvasFailure(project.id, 'close-recovery-copy')
+        } catch { reportCanvasFailure(project.id, 'close-recovery-copy') }
+      }
+    }
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }), [project.id])
+
   // 外部写入主动通知：Agent/CLI/MCP 修改 project.json 后，主进程 fs.watch 推送
   // externalChange 事件。有未保存的本地修改时先 flushSave（冲突走 REVISION_CONFLICT
   // 重载），否则直接重载最新数据。
   useEffect(() => {
     const unsubscribe = window.api.onExternalProjectChange((payload) => {
-      if (payload.projectId !== project.id) return
+      if (payload.projectId !== project.id || isCanvasRestoreCommitting(project.id) || restoreQuarantinedRef.current === project.id) return
       if (saveTimerRef.current) clearTimeout(saveTimerRef.current)
       saveTimerRef.current = null
       void reloadFromDisk()

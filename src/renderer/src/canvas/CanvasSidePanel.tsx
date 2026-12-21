@@ -2,7 +2,7 @@ import { RunTimeline } from './RunTimeline'
 // 画布右侧抽屉面板：资产中心 / 节点流 / 历史记录（LibTV 侧栏入口落地）
 // 资产中心：项目级媒体库——导入/搜索/筛选/缩略图预览/点击拖到画布/删除
 // 节点流：列出用户保存的单节点或多节点组合，并允许搜索、添加和删除。
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useValue, type Editor, type TLShapeId } from 'tldraw'
 import type { MediaAsset } from '@shared/types'
 import type { CompositeCapabilitySummary } from '@shared/composite/types'
@@ -17,27 +17,18 @@ import { guiWorkflowInputOptions } from '../stores/workflowInput'
 import { runNodeManually } from '../engine/executor'
 import { useGatewayStore } from '../stores/gateway'
 import { useWorkflowStore, type WorkflowTemplate } from '../stores/workflow'
-import { useAppStore } from '../stores/app'
 import { useSaveCoordinator } from '../stores/save-coordinator'
 import { addNodeLibraryEntry, insertPublishedNodeFlow, openReviewedTemplateEditor, reviewLegacyTemplate, unmarkedTemplateEdges } from './node-library'
 import { CompositeVersionDialog } from '../composite/CompositeVersionDialog'
 import { CompositeCanvasEditor } from '../composite/CompositeCanvasEditor'
-import { markUndoPoint } from './history'
-import { migrateLegacyFlowTestInputs } from './flow-test-input-drafts'
 import { showNodeBesidePanel } from './side-panel-location'
 import { toast } from '../stores/toast'
 import { useConfirmStore } from '../stores/confirm'
 import { mapRunError, statusText, recordStatusText } from '../engine/error-mapping'
-import {
-  restoreSnapshotSafely,
-  snapshotNodeCount,
-  verifyRestoredSnapshot
-} from './snapshot-restore'
-import { DiagnosticsProducer, newProducerId, newSpanId, newTraceId } from '@shared/observability'
-import { emitDiagnosticsEvent } from '../engine/diagnosticsReporter'
-import { assertCanvasIdle } from './canvas-navigation'
-import { invalidateNodeLifetimes } from '../engine/node-lifetime'
-import { ownsSnapshot, useHistorySnapshots, useProjectHistory, type HistorySnapshot } from '../stores/history-snapshots'
+import { useHistorySnapshots, useProjectHistory, type HistorySnapshot } from '../stores/history-snapshots'
+import { captureCanvasHistory } from './history-restore-session'
+import { HistoryRestorePreview } from './HistoryRestorePreview'
+import { useCanvasHistoryRestore } from './use-canvas-history-restore'
 import { Icon, type IconName } from '../components/Icon'
 import { ModalShell } from '../components/ModalShell'
 import { modalBtn } from '../components/modal-btn'
@@ -94,11 +85,6 @@ const RUN_CENTER_FILTERS: { key: RunStatusFilter; label: string }[] = [
   { key: 'skipped', label: statusText('skipped') },
   { key: 'cancelled', label: statusText('cancelled') }
 ]
-
-const restoreDiagnostics = new DiagnosticsProducer({
-  process: 'renderer',
-  producerId: newProducerId('renderer')
-})
 
 function formatTime(ts: number): string {
   const d = new Date(ts)
@@ -856,165 +842,48 @@ const historyDate = new Intl.DateTimeFormat('zh-CN', {
 // ── 历史版本面板 ──
 function HistoryPanel({
   projectId,
-  editor
+  editor,
+  restore
 }: {
   projectId: string
   editor: Editor | null
+  restore: ReturnType<typeof useCanvasHistoryRestore>
 }): React.JSX.Element {
   const snapshots = useProjectHistory(projectId)
   const loaded = useHistorySnapshots((s) => s.projectId === projectId && s.loaded)
   const [failedProject, setFailedProject] = useState<string | null>(null)
   const load = useHistorySnapshots((s) => s.load)
-  const add = useHistorySnapshots((s) => s.add)
   const remove = useHistorySnapshots((s) => s.remove)
-  const [restoring, setRestoring] = useState(false)
-  const restoreBusy = useRef(false)
-  const restoreContext = useRef({ projectId, editor, mounted: true })
-  useLayoutEffect(() => {
-    restoreContext.current = { projectId, editor, mounted: true }
-    return () => {
-      restoreContext.current.mounted = false
-    }
-  }, [projectId, editor])
+  const [saving, setSaving] = useState(false)
+  const saveLock = useRef(false)
+  const busy = restore.busy || saving
 
   useEffect(() => {
     let current = true
-    void load(projectId).catch((error) => {
-      if (!current) return
-      setFailedProject(projectId)
-      toast(`加载历史版本失败：${String(error)}`)
+    void load(projectId).catch(() => {
+      if (current) setFailedProject(projectId)
     })
     return () => { current = false }
   }, [projectId, load])
 
-  // 保存当前画布状态为版本快照
   const handleSave = async (): Promise<void> => {
-    if (!editor || restoreBusy.current) return
-    const snapshot = editor.store.getStoreSnapshot()
-    let nodeCount = 0
-    for (const s of editor.getCurrentPageShapes()) {
-      if (s.type === 'node-card') nodeCount++
-    }
+    if (!editor || busy || saveLock.current) return
+    saveLock.current = true
+    setSaving(true)
     try {
-      await add(projectId, snapshot, nodeCount, '')
-      toast(`已保存版本（${nodeCount} 节点）`)
-    } catch (error) {
-      toast(`保存版本失败：${String(error)}`)
-    }
-  }
-
-  // T05: validate and preview before mutation; protect edits made during any await.
-  const handleRestore = async (snap: HistorySnapshot): Promise<void> => {
-    if (!editor || restoreBusy.current) return
-    if (!ownsSnapshot(projectId, snap)) return toast('历史版本已失效，请刷新后重试')
-    restoreBusy.current = true
-    setRestoring(true)
-    const context = { projectId, traceId: newTraceId(), spanId: newSpanId() }
-    const checkpointLabel = `恢复前检查点 · ${new Date().toLocaleTimeString('zh-CN')}`
-    try {
-      assertCanvasIdle(projectId)
-      const current = editor.store.getStoreSnapshot()
-      const originalContent = JSON.stringify(current)
-      const result = await restoreSnapshotSafely({
-        target: snap.snapshot,
-        current,
-        prepare: (snapshot) => editor.store.migrateSnapshot(snapshot as never),
-        listAvailableMedia: async () => {
-          const available = await window.api.listMedia(projectId)
-          if (!available.ok) throw new Error('无法读取媒体列表')
-          const files = await window.api.checkProjectMediaFiles(projectId)
-          if (!files.ok) throw new Error('无法检查媒体文件')
-          const missing = new Set(files.data.missingMediaIds)
-          return new Set(
-            available.data.filter((asset) => !missing.has(asset.id)).map((asset) => asset.id)
-          )
-        },
-        confirm: ({ currentNodes, targetNodes, media }) =>
-          useConfirmStore.getState().confirm({
-            title: `恢复「${snap.label}」`,
-            message: `当前 ${currentNodes} 个节点 → 此版本 ${targetNodes} 个节点。该版本引用 ${media.available.length + media.missing.length} 个媒体，其中 ${media.missing.length} 个不在当前媒体库中。${media.missing.length ? '恢复后缺失媒体无法显示。' : ''}确认后先保存恢复前检查点；恢复不会重新执行节点或重新生成素材。`,
-            confirmText: media.missing.length ? '仍要恢复' : '备份并恢复',
-            danger: true
-          }),
-        saveCheckpoint: async () => {
-          assertCanvasIdle(projectId)
-          if (!ownsSnapshot(projectId, snap)) throw new Error('历史版本已失效')
-          await add(projectId, current, snapshotNodeCount(current), checkpointLabel)
-        },
-        isCurrent: () =>
-          useAppStore.getState().currentProject?.id === projectId &&
-          restoreContext.current.mounted &&
-          restoreContext.current.projectId === projectId &&
-          restoreContext.current.editor === editor,
-        isUnchanged: () => {
-          assertCanvasIdle(projectId)
-          return JSON.stringify(editor.store.getStoreSnapshot()) === originalContent
-        },
-        apply: (snapshot) => {
-          invalidateNodeLifetimes(editor)
-          editor.store.loadStoreSnapshot(snapshot as never)
-        },
-        verify: (snapshot) => verifyRestoredSnapshot(snapshot, editor.store.getStoreSnapshot()),
-        observe: (event, stage) => {
-          const failure = event === 'failed' || event === 'rollback_failed'
-          const record = restoreDiagnostics.build(
-            `project.restore.${event}`,
-            undefined,
-            `历史版本恢复阶段：${stage}`,
-            context,
-            {
-              ...(failure
-                ? {
-                    status: 'failed' as const,
-                    normalizedError: {
-                      code: 'RESTORE_FAILED',
-                      category: 'storage',
-                      retryable: false
-                    }
-                  }
-                : event === 'completed'
-                  ? { status: 'success' as const }
-                  : event === 'cancelled'
-                    ? { status: 'cancelled' as const }
-                    : {})
-            }
-          )
-          emitDiagnosticsEvent(record ? { ...record, phase: stage } : null)
-        }
-      })
-      if (!restoreContext.current.mounted || restoreContext.current.projectId !== projectId) return
-      if (result.kind === 'restored') {
-        migrateLegacyFlowTestInputs(editor, projectId)
-        markUndoPoint(editor, 'restore-snapshot')
-        toast(`已回溯到「${snap.label}」；如需返回，可恢复「${checkpointLabel}」`, 5000)
-      } else if (result.kind === 'cancelled') {
-        toast(
-          result.reason === 'content-changed'
-            ? '等待恢复期间画布已有新修改，已停止恢复；请重新预览后操作'
-            : '已取消恢复'
-        )
-      } else if (result.rollback === 'succeeded') {
-        toast('版本恢复失败，已回到恢复前状态')
-      } else if (result.rollback === 'failed') {
-        toast(`恢复与回滚均失败；已保留「${checkpointLabel}」，请勿关闭项目`, 8000)
-      } else {
-        const reasons = {
-          validation: '版本内容无法加载',
-          'media-precheck': '无法读取媒体列表',
-          confirmation: '恢复确认失败',
-          checkpoint: '恢复前检查点保存失败',
-          apply: '版本恢复失败'
-        }
-        toast(`${reasons[result.stage]}，已停止恢复，当前画布未改变`)
-      }
+      const saved = await captureCanvasHistory(projectId, '')
+      toast(`已保存版本（${saved.nodeCount} 节点）`)
+      await load(projectId, { force: true }).catch(() => toast('版本已保存；请重新打开历史记录查看。'))
+    } catch {
+      toast('未能保存版本，请确认当前画布已保存后再试。')
     } finally {
-      restoreBusy.current = false
-      if (restoreContext.current.mounted) setRestoring(false)
+      saveLock.current = false
+      setSaving(false)
     }
   }
 
   const handleRemove = async (snap: HistorySnapshot): Promise<void> => {
-    if (restoreBusy.current) return
+    if (busy) return
     if (
       !(await useConfirmStore.getState().confirm({
         title: `删除历史版本「${snap.label}」`,
@@ -1024,11 +893,10 @@ function HistoryPanel({
       }))
     )
       return
-    if (restoreBusy.current) return
     try {
       await remove(projectId, snap.id)
-    } catch (error) {
-      toast(`删除历史版本失败：${String(error)}`)
+    } catch {
+      toast('未能删除历史版本，请刷新历史记录后再试。')
     }
   }
 
@@ -1038,11 +906,30 @@ function HistoryPanel({
         <button
           className="history-save-btn"
           onClick={() => void handleSave()}
-          disabled={!editor || restoring}
+          disabled={!editor || busy}
         >
-          <Icon name="history" size={14} /> 保存版本
+          <Icon name="history" size={14} /> {saving ? '正在保存…' : '保存版本'}
         </button>
       </div>
+      {restore.receipt && (
+        <div className="history-restore-receipt" data-testid="history-restore-receipt">
+          <strong role="status">已恢复到「{restore.receipt.label}」</strong>
+          {restore.receipt.checkpointSnapshotId && (
+            <button
+              type="button"
+              data-testid="history-restore-checkpoint"
+              className={modalBtn('secondary')}
+              disabled={saving || !editor}
+              onClick={() => {
+                const id = restore.receipt?.checkpointSnapshotId
+                if (id) restore.start(id, '恢复前的版本')
+              }}
+            >
+              查看恢复前版本
+            </button>
+          )}
+        </div>
+      )}
       {snapshots.length === 0 && (
         <p className="side-panel-empty" role="status">
           {loaded ? '点击“保存版本”，即可保留当前画布。'
@@ -1054,7 +941,7 @@ function HistoryPanel({
           {snapshots.map((snap, index) => (
             <div key={snap.id} className="history-card">
               <div className="history-card-info" title={snap.label}>
-                <span className="history-card-label">{snapshots.length - index}.0 版本</span>
+                <span className="history-card-label">{snap.label || `${snapshots.length - index}.0 版本`}</span>
                 {Number.isFinite(snap.timestamp) && Number.isFinite(new Date(snap.timestamp).getTime()) ? (
                   <time className="history-card-meta" dateTime={new Date(snap.timestamp).toISOString()}>
                     {historyDate.format(snap.timestamp).replaceAll('/', '-')}
@@ -1063,19 +950,21 @@ function HistoryPanel({
               </div>
               <div className="history-card-actions">
                 <button
-                  className="history-action-btn"
-                  title="回溯到此版本"
-                  aria-label="回溯到此版本"
-                  disabled={restoring || !editor}
-                  onClick={() => void handleRestore(snap)}
+                  type="button"
+                  className="history-action-btn history-restore-trigger"
+                  data-testid={`history-restore-entry-${snap.id}`}
+                  aria-label={`预览恢复 ${snap.label || `${snapshots.length - index}.0 版本`}`}
+                  disabled={saving || !editor}
+                  onClick={() => restore.start(snap.id, snap.label || `${snapshots.length - index}.0 版本`)}
                 >
-                  <Icon name="undo" size={16} />
+                  预览恢复
                 </button>
                 <button
+                  type="button"
                   className="history-action-btn"
                   title="删除版本"
                   aria-label={`删除历史版本 ${snap.label}`}
-                  disabled={restoring}
+                  disabled={busy}
                   onClick={() => void handleRemove(snap)}
                 >
                   <Icon name="trash" size={16} />
@@ -1234,6 +1123,7 @@ export function CanvasSidePanel({
 }: CanvasSidePanelProps): React.JSX.Element {
   const ref = useRef<HTMLDivElement>(null)
   const [runFocus, setRunFocus] = useState<RunFocus>(null)
+  const historyRestore = useCanvasHistoryRestore(projectId, editor)
   // 全屏节点流编辑与名称弹窗的状态放在不随侧栏开关卸载的外层：
   // 打开契约面板等动作会收起侧栏（tab=null），编辑器必须继续存在。
   const [canvasEdit, setCanvasEdit] = useState<{
@@ -1409,7 +1299,7 @@ export function CanvasSidePanel({
               onEditTemplateNodes={setTemplateEdit}
             />
           )}
-          {tab === 'history' && <HistoryPanel projectId={projectId} editor={editor} />}
+          {tab === 'history' && <HistoryPanel projectId={projectId} editor={editor} restore={historyRestore} />}
           {tab === 'runs' && (
             <RunsPanel
               editor={editor}
@@ -1422,6 +1312,14 @@ export function CanvasSidePanel({
           {tab === 'tasks' && <TasksPanel editor={editor} items={humanInbox} overview={overviewInbox} />}
           {tab === 'flow' && <FlowOverviewPanel editor={editor} projectId={projectId} onClose={onClose} />}
         </div>
+      )}
+      {historyRestore.dialog && (
+        <HistoryRestorePreview
+          state={historyRestore.dialog}
+          onCancel={historyRestore.close}
+          onConfirm={historyRestore.confirm}
+          onRefresh={historyRestore.refresh}
+        />
       )}
       {canvasEdit && (
         <CompositeCanvasEditor
