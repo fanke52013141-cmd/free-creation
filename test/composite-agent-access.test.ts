@@ -243,8 +243,9 @@ describe('组合能力 Agent 契约（P1 对等）', () => {
     }
   })
 
-  it('composite.* 二十项操作全部进入统一 Registry，输入输出成对', () => {
-    expect(Object.keys(COMPOSITE_OPERATIONS)).toHaveLength(20)
+  it('composite.* 操作全部进入统一 Registry，输入输出成对且包含选区封装', () => {
+    expect(Object.keys(COMPOSITE_OPERATIONS).sort()).toEqual(Object.keys(COMPOSITE_OUTPUTS).sort())
+    expect(COMPOSITE_OPERATIONS).toHaveProperty('composite.planFromSelection')
     expect(COMPOSITE_OPERATIONS).toHaveProperty('composite.upgrade.apply')
     expect(COMPOSITE_OPERATIONS).toHaveProperty('composite.references')
     expect(COMPOSITE_OPERATIONS).toHaveProperty('composite.delete')
