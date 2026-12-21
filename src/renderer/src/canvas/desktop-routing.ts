@@ -14,6 +14,8 @@ const owners: Record<DesktopRequest['action'], 'app' | 'canvas'> = {
   'state-machine-event': 'canvas',
   'human-task-submit': 'canvas',
   'read-graph': 'canvas',
+  'workbench-ready': 'app',
+  'plan-composite-selection': 'canvas',
   'workflow-run-plan': 'canvas',
   'execute-nodes': 'canvas',
   'cancel-run': 'canvas',

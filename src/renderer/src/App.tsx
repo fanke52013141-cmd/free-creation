@@ -78,6 +78,13 @@ function Content(): React.JSX.Element {
     if (bootState.kind !== 'ready') return
     return window.api.onLocalAgentDesktopRequest?.((request) => {
       if (desktopOwner(request.action) !== 'app') return
+      if (request.action === 'workbench-ready') {
+        if (Date.now() < request.expiresAt) window.api.replyLocalAgentDesktop({
+          requestId: request.requestId, projectId: request.projectId, ok: true,
+          graphVersion: 0, result: 'workbench-ready'
+        })
+        return
+      }
       if (request.action === 'resume-composite-canvas') {
         void (async () => {
           let started = false

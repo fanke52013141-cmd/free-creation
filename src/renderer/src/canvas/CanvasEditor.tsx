@@ -1,3 +1,4 @@
+import { planAgentCompositeSelection } from '../composite/selection-plan'
 import { admitHumanTaskSubmission } from '@shared/agent-flow/human-task-submission'
 import { WorkflowInputDialog } from './WorkflowInputDialog'
 import { WorkflowInputsDialog } from './WorkflowInputsDialog'
@@ -1324,6 +1325,19 @@ export function CanvasEditor({
             // 注意：读取型请求（read-graph/execute-nodes/cancel-run）不得取消
             // 自动保存防抖计时器——否则未保存编辑会失去唯一的落盘调度。
             // ── F2 read-graph：只读权威宿主 latest 视图；不保存、不修改 ──
+            if (request.action === 'plan-composite-selection') {
+              if (!request.compositeSelection || request.compositeSelection.projectId !== project.id)
+                throw new Error('INVALID_INPUT')
+              const state = useSaveCoordinator.getState()
+              const graphVersion = graphVersionRef.current
+              window.api.replyLocalAgentDesktop({
+                requestId: request.requestId, projectId: project.id, ok: true, graphVersion,
+                result: planAgentCompositeSelection(deriveGraph(editor), request.compositeSelection, {
+                  graphVersion, unsaved: state.dirtyVersion !== state.persistedVersion
+                })
+              })
+              return
+            }
             if (request.action === 'workflow-run-plan') {
               window.api.replyLocalAgentDesktop({
                 requestId: request.requestId,

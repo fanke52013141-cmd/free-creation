@@ -1,6 +1,7 @@
 import { HumanTaskBindingSchema, HumanTaskValueSchema } from '../agent-flow/node-contracts'
 import { HandoffNoteSchema } from '../agent-flow/stage-contracts'
 import { z } from 'zod'
+import { CompositeSelectionInput } from './composite-selection'
 import { SkillAgentConfigSchema } from '../skill-agent'
 import { GraphPatchOpsSchema, GRAPH_VIEW_MAX_NODES, mediaResolutionSchema } from './graph-ops'
 import { compositeManifestSchema } from '../composite/manifest'
@@ -31,6 +32,8 @@ export const DesktopRequestSchema = z
       // C4：纯人工任务结果提交（与 GUI 提交结果按钮同一 meta.humanTaskPending 写入）。
       'human-task-submit',
       'read-graph',
+      'workbench-ready',
+      'plan-composite-selection',
       'workflow-run-plan',
       'execute-nodes',
       'cancel-run',
@@ -97,6 +100,7 @@ export const DesktopRequestSchema = z
     inputs: WorkflowInputsSchema.optional(),
     /** execute-composite-headless：要执行的已发布节点流 manifest（main 已从能力仓库解析核对）。 */
     compositeManifest: compositeManifestSchema.optional(),
+    compositeSelection: CompositeSelectionInput.optional(),
     /** execute-composite-headless：按公开输入端口喂值（main 已按 op 契约校验）。 */
     compositeInputs: z
       .array(z.object({ portId: z.string().min(1).max(100), value: z.unknown() }).strict())

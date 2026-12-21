@@ -1,3 +1,5 @@
+import { planAgentCompositeSelection } from '../src/renderer/src/composite/selection-plan'
+import { CompositeSelectionOutput } from '../src/shared/agent-access/composite-selection'
 import { describe, expect, it } from 'vitest'
 import type { CanvasEdge, CanvasNode, PortDecl } from '../src/shared/types'
 import { defineCompositeInputs, inputPlanGraphFromCanvas } from '../src/shared/composite/input-plan'
@@ -373,5 +375,45 @@ describe('组合草稿边界提取（P1）', () => {
         expect.objectContaining({ kind: 'capability', id: 'copy-polish', version: '1.0' })
       ])
     )
+  })
+})
+
+describe('外部选区规划与 GUI 生成同一份 manifest', () => {
+  const req = { projectId: 'project', nodeIds: ['shape:text','shape:ai','shape:image'],
+    capabilityId: 'selection', name: '筛选', version: '1.0' }
+  const rev = { graphVersion: 4, unsaved: true }
+  it('保留跨界输入、选区内连线与最新未保存内容，原图不变', () => {
+    const graph = fixture()
+    const before = JSON.stringify(graph)
+    const agent = planAgentCompositeSelection(graph, req, rev)
+    const gui = buildCompositeManifestFromGraph({ ...graph, selectedNodeIds: req.nodeIds, ...req })
+    expect(agent.ok).toBe(true)
+    if (!agent.ok || !gui.ok) throw Error('missing manifest')
+    expect(agent.manifest).toEqual(gui.manifest)
+    expect(agent).toMatchObject({ ...rev, issues: [] })
+    expect(CompositeSelectionOutput.safeParse(agent).success).toBe(true)
+    expect(JSON.stringify(graph)).toBe(before)
+  })
+  it('可以调整源为固定或公开；只列选区候选，不需要传完整 manifest', () => {
+    const graph = fixture()
+    graph.edges = graph.edges.filter(e => e.id !== 'e-external')
+    graph.nodes[0]!.content = { kind: 'text', text: '固定示例' }
+    const proposed = planAgentCompositeSelection(graph, { ...req,
+      sources: [{ nodeId: 'shape:text', disposition: 'expose-as-input' }] }, rev)
+    expect(proposed.ok).toBe(true)
+    if (!proposed.ok) throw Error('missing manifest')
+    expect(proposed.candidates.sources.find(s => s.nodeId === 'shape:text')?.recommended).toBe('keep-fixed')
+    expect(proposed.manifest.inputs.some(i => i.type === 'text')).toBe(true)
+    expect(proposed.manifest.graph.nodes.some(n => n.text === '固定示例')).toBe(false)
+  })
+  it.each([
+    {nodeIds:['shape:missing']}, {nodeIds:['shape:text','shape:text']},
+    {exposePorts:['shape:missing:in-text']}, {sources:[{nodeId:'shape:missing',disposition:'keep-fixed' as const}]}
+  ])('选错节点或端口绝不静默改变边界：%o', (invalid) => {
+    const result = planAgentCompositeSelection(fixture(), { ...req, ...invalid }, rev)
+    expect(result.ok).toBe(false)
+    expect(result.issues.length).toBeGreaterThan(0)
+    expect(result).not.toHaveProperty('manifest')
+    expect(CompositeSelectionOutput.safeParse(result).success).toBe(true)
   })
 })

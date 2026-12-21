@@ -69,6 +69,7 @@ beforeEach(() => {
     exportDirectory: join(dir, 'exports'),
     activeProjectId: () => null,
     desktop: {
+      probeWorkbench: async () => true,
       async run(request) {
         expect(request.action).toBe('execute-composite-headless')
         const requestId = randomUUID()

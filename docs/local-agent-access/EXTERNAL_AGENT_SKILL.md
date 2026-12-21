@@ -81,3 +81,10 @@ MCP 直达工具也收 `{input, requestId?, idempotencyKey?}`；通过元工具�
 - 应用协议版本、操作 Schema 版本、节点流发布版本、manifest 结构/运行语义版本各自独立。新 `targets[].afterInternal` 是公开输入值批次相对内部源的顺序槽，旧快照缺此字段按旧顺序；旧严格读取器不认识含此字段的快照，应升级客户端，而不是删除字段重新保存。
 - M39 的失败公开端口是业务账本加性字段；历史记录可为空。新增等待、部分输出及定位字段是可选响应能力，固定严格 Schema 的第三方先刷新机器契约。不要以开新版接口为名替代旧版任务身份。
 - 探索或正向示例不证明授权、原生桌面、真实模型或安装包已验收。遇权限、授权、人工确认、busy 或 unknown 应按返回状态处理，而非修改签名、偏移或状态绕过。
+
+
+### 外部 Agent：从选区封装，再在已打开的工作台调用
+
+1. 先在当前打开的项目调用 `composite.planFromSelection`，传 `projectId/nodeIds/capabilityId/name/version`。它按 GUI 同一算法读取实时节点和连线（包括未保存编辑），返回 `ok/graphVersion/unsaved/candidates/issues/warnings`；`ok:true` 才有候选 `manifest`。可重新传入 `sources:[{nodeId,disposition:"expose-as-input"}]` 或 `exposePorts:["节点ID:端口ID"]`。此步**不保存、不发布，也不改变原画布**。
+2. 核对固定值、公开端口和警告后，以返回的 manifest 经 `composite.validate`、`composite.draft.save`、`composite.publish` 发布（草稿/节点库模板并不直接执行）。固定版本用 `composite.get` 读回。CLI 与 MCP core 的通用操作入口用相同 operationId 和输入。
+3. 工作台已经打开且启动完成才允许外部 `composite.execute/run.retry/run.resume` 发起工作；主界面/已最小化不影响调用，不必重新打开来源项目。仅后台监听、没有工作窗口或未就绪均不分配新运行或发出生成请求。客户端不负责偷偷启动工作台。原有计费确认、人工确认、已受理回执对账及结果等待沿用不变。

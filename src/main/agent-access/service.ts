@@ -79,6 +79,7 @@ import {
 } from './project-delete-ops'
 import { runNodeLibraryOperation } from './node-library-ops'
 import { runCompositeOperation } from './composite-ops'
+import { CompositeSelectionInput } from '../../shared/agent-access/composite-selection'
 import { COMPOSITE_OPERATION_IDS } from '../../shared/agent-access/ops/composite'
 import { runHistoryOperation } from './history-ops'
 import { FLOW_AGENT_OPERATION_IDS, runFlowAgentOperation } from './flow-agents-ops'
@@ -526,6 +527,16 @@ export class LocalAccessService {
           nodeIds: executeNodeIds,
           state: after.status === 'running' ? 'running' : 'accepted'
         }
+      } else if (operationId === 'composite.planFromSelection') {
+        if (!id || id !== this.options.activeProjectId() || !this.options.desktop)
+          throw new AccessFailure('ACTIVE_PROJECT_REQUIRED', 'selection-plan')
+        const request = CompositeSelectionInput.parse(input)
+        const resultFromCanvas = await this.options.desktop.run({
+          action: 'plan-composite-selection', projectId: id, compositeSelection: request
+        })
+        if (id !== this.options.activeProjectId())
+          throw new AccessFailure('DESKTOP_CHANGED', 'selection-plan')
+        result = resultFromCanvas.result
       } else if (operationId === 'composite.execute') {
         result = await executeCompositeHeadlessOp({ ...this.options, bindReservation: bindCompositeReservation }, input)
       } else if (operationId === 'composite.execute.wait') {

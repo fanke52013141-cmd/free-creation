@@ -35,6 +35,13 @@ export interface CompositeRunOpsContext {
   bindReservation?: (runId: string, reserve: () => number | null) => number | null
 }
 
+async function requireCompositeWorkbench(ctx: CompositeRunOpsContext): Promise<AccessDesktop> {
+  if (!ctx.desktop || !(await ctx.desktop.probeWorkbench?.()))
+    throw new AccessFailure('DESKTOP_UNAVAILABLE', 'desktop-ownership',
+      'Open the Free Creation workbench and enable local Agent access. No source project tab is required.')
+  return ctx.desktop
+}
+
 function reserveExternalCompositeRun(
   ctx: CompositeRunOpsContext,
   input: Parameters<typeof reserveCompositeRun>[0]
@@ -85,12 +92,7 @@ export async function executeCompositeHeadlessOp(
       'precheck',
       'headless flow may invoke paid model calls; pass confirmCost=true to authorize'
     )
-  if (!ctx.desktop)
-    throw new AccessFailure(
-      'DESKTOP_UNAVAILABLE',
-      'desktop-ownership',
-      'headless execute requires the desktop host running'
-    )
+  const desktop = await requireCompositeWorkbench(ctx)
   const capabilityId = String(input.capabilityId ?? '')
   const capability = getCompositeCapability(capabilityId)
   if (!capability) throw new AccessFailure('NOT_FOUND', 'read', 'capability')
@@ -135,7 +137,7 @@ export async function executeCompositeHeadlessOp(
     inputValues
   })
   try {
-    await ctx.desktop.run({
+    await desktop.run({
       action: 'execute-composite-headless',
       projectId: headlessScope,
       compositeManifest: record.manifest,
@@ -196,12 +198,7 @@ export async function executeCompositeRunRetryOp(
   ctx: CompositeRunOpsContext,
   input: Record<string, unknown>
 ): Promise<unknown> {
-  if (!ctx.desktop)
-    throw new AccessFailure(
-      'DESKTOP_UNAVAILABLE',
-      'desktop-ownership',
-      'retry requires the desktop host running'
-    )
+  const desktop = await requireCompositeWorkbench(ctx)
   const runId = String(input.runId ?? '')
   const detail = getCompositeRun(runId)
   if (!detail) throw new AccessFailure('NOT_FOUND', 'read', 'composite-run')
@@ -241,7 +238,7 @@ export async function executeCompositeRunRetryOp(
   if (retriesUsed === null)
     throw new AccessFailure('RETRY_LIMIT_EXCEEDED', 'precheck', 'max 3 retries per root run')
   try {
-    await ctx.desktop.run({
+    await desktop.run({
       action: 'execute-composite-headless',
       projectId: `headless-${newRunId}`,
       compositeManifest: record.manifest,
@@ -337,12 +334,7 @@ export async function executeCompositeRunResumeOp(
   ctx: CompositeRunOpsContext,
   input: Record<string, unknown>
 ): Promise<unknown> {
-  if (!ctx.desktop)
-    throw new AccessFailure(
-      'DESKTOP_UNAVAILABLE',
-      'desktop-ownership',
-      'resume requires the desktop host running'
-    )
+  const desktop = await requireCompositeWorkbench(ctx)
   const runId = String(input.runId ?? '')
   const existing = getCompositeRun(runId)?.run
   if (!existing) throw new AccessFailure('NOT_FOUND', 'read', 'composite-run')
@@ -395,7 +387,7 @@ export async function executeCompositeRunResumeOp(
   // The renderer claims the exact wait revision in one CAS. No intermediate waiting state.
   ctx.bindReservation?.(runId, () => 0)
   try {
-    await ctx.desktop.run({
+    await desktop.run({
       action: canvasResume ? 'resume-composite-canvas' : 'execute-composite-headless',
       projectId: existing.projectId,
       ...(canvasResume
