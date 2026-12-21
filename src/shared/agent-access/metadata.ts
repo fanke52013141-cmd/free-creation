@@ -31,6 +31,8 @@ export const OPERATION_REQUIREMENTS: Record<string, readonly string[]> = {
   'output.get': ['openProject'],
   'canvas.history': ['openProject'],
   'canvas.selection.get': ['openProject'],
+  'history.restore.request': ['openProject', 'snapshot'],
+  'history.restore.status': ['openProject'],
   'project.save': ['openProject'],
   'project.update': ['openProject'],
   'project.close': ['openProject'],

@@ -1,15 +1,15 @@
 {
   "schemaVersion": 1,
   "generatedFrom": {
-    "ipcChannels": 227,
+    "ipcChannels": 231,
     "canvasActions": 51,
-    "externalOperations": 209
+    "externalOperations": 211
   },
   "totals": {
-    "actions": 278,
+    "actions": 282,
     "byPhase": {
-      "external": 220,
-      "excluded": 58
+      "external": 222,
+      "excluded": 60
     }
   },
   "actions": {
@@ -1058,6 +1058,41 @@
       ],
       "note": "F7：删除历史版本快照；当前画布不受影响"
     },
+    "ipc.workspace.captureCanvasHistory": {
+      "label": "从当前编辑器保存历史快照",
+      "channel": "workspace:canvas-history:capture",
+      "gui": "历史坞 · 保存当前版本",
+      "phase": "external",
+      "external": [
+        "history.snapshot.create"
+      ],
+      "note": "部分等价：桌面从权威编辑器同一时点捕获布局、图与引用；外部创建快照仍读取已保存版本，须先明确保存现有编辑。"
+    },
+    "ipc.workspace.previewCanvasRestore": {
+      "label": "预览当前画布的快照恢复",
+      "channel": "workspace:canvas-history:preview",
+      "gui": "历史坞 · 预览恢复",
+      "phase": "external",
+      "external": [
+        "history.restore.request",
+        "history.restore.status"
+      ],
+      "note": "外部只可向已打开画布提出预览及读取有范围的状态、计数；完整差异、阻塞信息与明确确认均在桌面展示。"
+    },
+    "ipc.workspace.commitCanvasRestore": {
+      "label": "本地用户确认提交快照恢复",
+      "channel": "workspace:canvas-history:commit",
+      "gui": "恢复预览 · 保存当前版本并恢复",
+      "phase": "excluded",
+      "reason": "本地人工确认才准提交，不能映射为远程确认或恢复执行；外部只发起 history.restore.request 并查询 history.restore.status。"
+    },
+    "ipc.workspace.readCanvasRestore": {
+      "label": "读取恢复事务的落盘回执",
+      "channel": "workspace:canvas-history:receipt",
+      "gui": "恢复预览内部完成核验",
+      "phase": "excluded",
+      "reason": "桌面内部查证提交结果及检查点，不是可按任意事务 ID 访问的外部业务动作；Agent 只读对应提案状态。"
+    },
     "ipc.workspace.getPalettePreferences": {
       "label": "面板偏好读取",
       "channel": "workspace:palette-preferences:get",
@@ -1917,9 +1952,11 @@
         "history.snapshot.create",
         "history.snapshot.delete",
         "history.restore.precheck",
-        "history.restore"
+        "history.restore",
+        "history.restore.request",
+        "history.restore.status"
       ],
-      "note": "部分等价：GUI 可原地恢复当前画布（内存快照 + 检查点 + 回滚）；外部只支持关闭中的项目，需 precheck→令牌→正式保存→重读核对。打开时返回 ACTIVE_PROJECT / RESOURCE_BUSY；不能以绕过桌面归属降级替代原地恢复。恢复副本裁决另见 history.recovery.*"
+      "note": "原位恢复走权威编辑器：Agent 仅提议和查看进度，由当前桌面用户预览并确认。关闭项目的历史接口仍分开；不得通过关窗接口代替已打开画布的本地决定。恢复前的检查点和恢复回执可重启查证；恢复副本裁决另见 history.recovery.*"
     },
     "canvas.view.viewport": {
       "label": "视口缩放/平移",

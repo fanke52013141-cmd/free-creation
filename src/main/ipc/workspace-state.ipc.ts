@@ -1,3 +1,9 @@
+import {
+  CanvasRestoreFailure, captureCanvasHistoryInPlace, createCanvasRestoreService
+} from '../store/canvas-restore.repo'
+import type {
+  CanvasRestoreCommitInput, CanvasRestoreIdentity, CanvasRestorePreviewInput
+} from '../../shared/history-restore'
 // 工作区模板与项目历史版本 IPC：所有持久化由主进程 SQLite 执行。
 import { ipcMain } from '../security/license/business-ipc'
 import { IPC } from '../../shared/contracts'
@@ -51,7 +57,39 @@ function wrap<T>(fn: () => T): IpcEnvelope<T> {
   }
 }
 
-export function registerWorkspaceStateIpc(): void {
+export function registerWorkspaceStateIpc(
+  activeProject: () => string | null = () => null,
+  recordLocalCommit: (projectId: string, graphVersion: number) => void = () => undefined
+): void {
+  const restore = createCanvasRestoreService(activeProject)
+  function restoreEnvelope<T>(fn: () => T): IpcEnvelope<T> {
+    try { return ok(fn()) }
+    catch (error) {
+      return error instanceof CanvasRestoreFailure
+        ? err(error.code,error.message)
+        : err('CANVAS_RESTORE_FAILED','画布历史操作未完成，请检查存储状态')
+    }
+  }
+  ipcMain.handle(IPC.workspace.captureCanvasHistory, (_event,input: Parameters<typeof captureCanvasHistoryInPlace>[0]) =>
+    restoreEnvelope(() => {
+      if (activeProject() !== input?.projectId) throw new CanvasRestoreFailure('RESTORE_PREVIEW_STALE','画布已切换')
+      return captureCanvasHistoryInPlace(input)
+    })
+  )
+  ipcMain.handle(IPC.workspace.previewCanvasRestore, (event,input: CanvasRestorePreviewInput) =>
+    restoreEnvelope(() => restore.preview(input,event.sender.id))
+  )
+  ipcMain.handle(IPC.workspace.commitCanvasRestore, (event,input: CanvasRestoreCommitInput) =>
+    restoreEnvelope(() => {
+      const receipt = restore.commit(input,event.sender.id)
+      if (receipt.outcome === 'applied') recordLocalCommit(receipt.projectId,receipt.graphVersion)
+      return receipt
+    })
+  )
+  ipcMain.handle(IPC.workspace.readCanvasRestore, (_event,input: CanvasRestoreIdentity) =>
+    restoreEnvelope(() => restore.read(input))
+  )
+
   ipcMain.handle(IPC.workspace.listTemplates, (): IpcEnvelope<WorkflowTemplateRecord[]> =>
     wrap(listWorkflowTemplates)
   )

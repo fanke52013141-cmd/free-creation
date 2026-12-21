@@ -15,6 +15,8 @@ const owners: Record<DesktopRequest['action'], 'app' | 'canvas'> = {
   'human-task-submit': 'canvas',
   'read-graph': 'canvas',
   'read-canvas-selection': 'canvas',
+  'request-snapshot-restore': 'canvas',
+  'read-snapshot-restore-status': 'canvas',
   'workbench-ready': 'app',
   'plan-composite-selection': 'canvas',
   'workflow-run-plan': 'canvas',

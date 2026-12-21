@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { identifier } from './common'
+import { snapshotProposalId, snapshotProposalReceipt } from '../snapshot-proposal'
 import { canvasSelectionReceipt } from '../canvas-selection'
 
 /**
@@ -15,6 +16,16 @@ import { canvasSelectionReceipt } from '../canvas-selection'
  * - 关闭项目只在目标是当前打开画布时允许（GUARD：不能关一个没开的项目）。
  */
 export const CANVAS_HISTORY_OPERATIONS = {
+  'history.restore.request': {
+    effect: 'write', idempotent: true, destructive: false, cost: 'none',
+    description: '在已打开画布向本地用户提议预览指定快照；仅申请，不确认、不恢复、不触发生成。同一意图保留 proposalId 和幂等键，通过 history.restore.status 查询，不要重复弹窗。',
+    input: z.object({ projectId: identifier, snapshotId: identifier, proposalId: snapshotProposalId }).strict()
+  },
+  'history.restore.status': {
+    effect: 'read', idempotent: true, destructive: false, cost: 'none',
+    description: '查询该画布恢复提案状态和预览差异计数；只有 restored 才表示恢复已完成。unknown 需核对，不可自行重试恢复。',
+    input: z.object({ projectId: identifier, proposalId: snapshotProposalId }).strict()
+  },
   'canvas.selection.get': {
     effect: 'read',
     idempotent: true,
@@ -50,6 +61,8 @@ export const CANVAS_HISTORY_OPERATIONS = {
 } as const
 
 export const CANVAS_HISTORY_OUTPUTS = {
+  'history.restore.request': snapshotProposalReceipt,
+  'history.restore.status': snapshotProposalReceipt,
   'canvas.selection.get': canvasSelectionReceipt.extend({
     projectId: identifier,
     graphVersion: z.number().int().nonnegative()

@@ -9,7 +9,7 @@ export interface MigrationDatabase {
   prepare?(sql: string): { all(): unknown[] }
 }
 
-export const DB_SCHEMA_VERSION = 47
+export const DB_SCHEMA_VERSION = 48
 
 const migrations: ReadonlyArray<(database: MigrationDatabase) => void> = [
   (database) => {
@@ -756,7 +756,25 @@ const migrations: ReadonlyArray<(database: MigrationDatabase) => void> = [
   ...integrationSql().map((sql) => (database: MigrationDatabase) => database.exec(sql)),
   // M47: old/ambiguous failures cannot acquire a recovery proof retroactively.
   (database) => database.exec(`ALTER TABLE composite_run_steps ADD COLUMN confirmed_failure INTEGER NOT NULL
-    DEFAULT 0 CHECK (confirmed_failure IN (0,1))`)
+    DEFAULT 0 CHECK (confirmed_failure IN (0,1))`),
+  // M48: durable canvas restore intents. Content remains in project.json and history_snapshots.
+  (database) => database.exec(
+    `
+      CREATE TABLE canvas_restore_receipts (
+        project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+        restore_id TEXT NOT NULL,
+        snapshot_id TEXT NOT NULL,
+        checkpoint_id TEXT NOT NULL,
+        base_version INTEGER NOT NULL,
+        before_digest TEXT NOT NULL,
+        target_digest TEXT NOT NULL,
+        state TEXT NOT NULL CHECK(state IN ('prepared','applied','not-applied')),
+        created_at INTEGER NOT NULL,
+        PRIMARY KEY (project_id, restore_id)
+      );
+    `
+  )
+
 ]
 
 // The same immutable statements create new databases and identify pre-release

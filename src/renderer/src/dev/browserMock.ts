@@ -708,6 +708,11 @@ export function installBrowserMock(): void {
         if (index >= 0) snapshots.splice(index, 1)
         return Promise.resolve({ ok: true, data: index >= 0 })
       },
+      // 需要桌面真实保存与恢复回执；演示页绝不能伪造提交或读回成功。
+      captureCanvasHistory: () => Promise.resolve(notImplementedInDemo('保存画布历史版本')),
+      previewCanvasRestore: () => Promise.resolve(notImplementedInDemo('预览画布原位恢复')),
+      commitCanvasRestore: () => Promise.resolve(notImplementedInDemo('画布原位恢复')),
+      readCanvasRestore: () => Promise.resolve(notImplementedInDemo('查询画布恢复回执')),
       // F16 修正：真实方法名是 getPalettePreferences（旧 mock 写错名被强转掩盖）
       getPalettePreferences: () => Promise.resolve({ ok: true, data: palettePreferences }),
       savePalettePreferences: (prefs: PalettePreferences) => {

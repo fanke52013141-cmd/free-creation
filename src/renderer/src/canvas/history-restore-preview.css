@@ -1,0 +1,117 @@
+/* 历史版本恢复复用 ModalShell：仅正文可滚动，底栏始终可操作。 */
+.history-restore-preview {
+  display: grid;
+  gap: 12px;
+  overflow-wrap: anywhere;
+}
+
+.history-restore-preview p {
+  margin: 0;
+}
+
+.history-restore-target {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 3px 14px;
+  align-items: baseline;
+}
+
+.history-restore-target strong,
+.history-restore-target time {
+  min-width: 0;
+}
+
+.history-restore-target strong,
+.history-restore-target .history-restore-caption {
+  grid-column: 1;
+}
+
+.history-restore-target time,
+.history-restore-source {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.history-restore-target time {
+  grid-column: 1;
+}
+
+.history-restore-source {
+  grid-row: 1;
+  grid-column: 2;
+  justify-self: end;
+}
+
+.history-restore-caption {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.history-restore-changes {
+  display: grid;
+  gap: 6px;
+}
+
+.history-restore-detail,
+.history-restore-message,
+.history-restore-receipt {
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--control-surface);
+}
+
+.history-restore-detail summary {
+  cursor: pointer;
+  min-height: 28px;
+  line-height: 28px;
+  padding-inline: 2px;
+}
+
+.history-restore-detail ul {
+  margin: 4px 0 0;
+  padding-inline-start: 20px;
+}
+
+.history-restore-change-category {
+  margin: 8px 2px 4px;
+}
+
+.history-restore-change-category h3 {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.history-restore-count {
+  margin-inline-start: 8px;
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.history-restore-trigger.history-action-btn {
+  width: auto;
+  min-height: 32px;
+  height: auto;
+  min-width: 64px;
+  padding: 3px 8px;
+  font-size: 12px;
+}
+
+.history-restore-trigger:disabled {
+  opacity: .5;
+  cursor: default;
+}
+
+.history-restore-receipt {
+  display: grid;
+  flex: 0 0 auto;
+  gap: 8px;
+  margin: 0 0 8px;
+  overflow-wrap: anywhere;
+}
+
+.history-restore-receipt button {
+  justify-self: start;
+}

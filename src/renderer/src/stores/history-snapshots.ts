@@ -12,7 +12,7 @@ interface HistorySnapshotsState {
   projectId: string | null
   snapshots: HistorySnapshot[]
   loaded: boolean
-  load: (projectId: string) => Promise<void>
+  load: (projectId: string, options?: { force?: boolean }) => Promise<void>
   add: (
     projectId: string,
     snapshot: unknown,
@@ -30,8 +30,8 @@ export const useHistorySnapshots = create<HistorySnapshotsState>((set, get) => (
   snapshots: [],
   loaded: false,
 
-  load: async (projectId) => {
-    if (get().loaded && get().projectId === projectId) return
+  load: async (projectId, options) => {
+    if (!options?.force && get().loaded && get().projectId === projectId) return
     const active = useAppStore.getState().currentProject?.id
     if (active && active !== projectId) return
     const seq = ++historyRequest

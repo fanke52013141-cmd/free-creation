@@ -33,6 +33,8 @@ export const DesktopRequestSchema = z
       'human-task-submit',
       'read-graph',
       'read-canvas-selection',
+      'request-snapshot-restore',
+      'read-snapshot-restore-status',
       'workbench-ready',
       'plan-composite-selection',
       'workflow-run-plan',
@@ -64,6 +66,8 @@ export const DesktopRequestSchema = z
       // 画布起源节点流续跑：复用原实例与公开输入，完成后回写画布输出。
       'resume-composite-canvas'
     ]),
+    snapshotId: z.string().regex(/^[a-zA-Z0-9_-]{1,80}$/).optional(),
+    snapshotProposalId: z.string().uuid().optional(),
     nodeId: z.string().optional(),
     agent: SkillAgentConfigSchema.optional(),
     name: z.string().trim().min(1).max(200).optional(),
