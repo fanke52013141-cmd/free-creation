@@ -32,13 +32,14 @@ async function run() {
   const capabilityId = 'qa-' + randomUUID()
   const version = '1.0'
   const viaCli = async (op, input) => ok(await cli(dir, op.split('.'), input), op)
-  let session, mcp
+  let session, mcp, wire
   const viaMcp = async (op, input) => {
     // core profile: discoverable extended operations must use the same authorization as direct calls.
     const reply = await mcp.client.callTool({ name: 'canvas_ops_call', arguments: { operationId: op, input, idempotencyKey: key() } })
     return mcpOk(reply.structuredContent, op)
   }
   async function closeApp() {
+    if (wire) { wire.close(); wire = undefined }
     if (mcp) { await mcp.close(); mcp = undefined }
     if (session) { await session.app.close(); session = undefined }
   }
@@ -90,8 +91,10 @@ async function run() {
     await viaCli('project.open', { projectId: target })
     const readTarget = () => viaCli('graph.get', { projectId: target, view: 'latest' })
     const before = await readTarget()
+    wire = await require('./lib/mcp-wire-client.cjs').startWireClient(dir)
+    const viaWire = async (op,input) => mcpOk(await wire.call(op,input), op)
     const execInput = value => ({ capabilityId, version, confirmCost: true, inputs: [{ portId: 'in-'+inputs[0].id, value: { kind:'text', text:JSON.stringify(value) } }] })
-    for (const [name, drive, inspect] of [['CLI',viaCli,viaMcp],['MCP core stdio',viaMcp,viaCli]]) {
+    for (const [name, drive, inspect] of [['CLI',viaCli,viaMcp],['MCP SDK core',viaMcp,viaCli],['MCP independent full',viaWire,viaMcp]]) {
       const value = { fixture: name, nonce: randomUUID() }
       const accepted = await drive('composite.execute', execInput(value))
       assert.equal(accepted.version, version)
@@ -103,7 +106,32 @@ async function run() {
     }
     const after = await readTarget()
     assert.deepEqual(after.nodes, before.nodes, 'standalone call inserted nodes in the active canvas')
-    report.checks.push('two distinct inputs through CLI/MCP return exact formal outputs on a different open canvas')
+    report.checks.push('three distinct inputs through CLI/two independent MCP clients return exact formal outputs on a different open canvas')
+    const inserted = await viaCli('graph.patch', {
+      projectId: target, expectedGraphVersion: after.graphVersion, autoLayout: false, ops: [
+        {action:'node.create',ref:'instance',nodeType:'composite',title:'QA pinned instance',x:500,y:40,config:{capabilityId,version}},
+        {action:'node.create',ref:'external',nodeType:'text',x:100,y:40,text:'{"fixture":"connected"}'},
+        edge('external','out-text','instance','in-' + inputs[0].id)
+      ]
+    })
+    const instanceId = inserted.created.find(n => n.ref === 'instance')?.nodeId
+    assert(instanceId, 'missing reusable node instance')
+    const instance = (await viaMcp('node.get', {projectId:target,nodeId:instanceId})).node
+    assert(instance.edgesIn.some(e=>e.to.portId==='in-'+inputs[0].id))
+    assert(instance.ports.some(p=>p.dir==='out' && p.id==='out-'+outputs[0].id))
+    const v2 = {...draft, version:'2.0', name:'QA version 2'}
+    await viaCli('composite.publish', {manifest:v2})
+    const old = await viaMcp('composite.get',{capabilityId,version})
+    assert.equal(old.contentHash,published.contentHash)
+    const next = await viaMcp('composite.get',{capabilityId,version:'2.0'})
+    assert.equal(next.manifest.name,v2.name)
+    assert.notEqual(next.contentHash,old.contentHash)
+    const repinValue = {fixture:'v1-after-publication-v2', nonce:randomUUID()}
+    const repin = await viaWire('composite.execute',execInput(repinValue))
+    assert.equal(repin.version,'1.0')
+    acceptedOutput(await viaCli('composite.execute.wait',{runId:repin.runId,timeoutMs:20000}), await viaMcp('composite.run.get',{runId:repin.runId}), outputs[0].id, repinValue)
+    report.traces.push({driver:'v1-recheck',runId:repin.runId,capabilityId,version,contentHash:old.contentHash})
+    report.checks.push('fixed version inserts with public ports and a real connection; v1 still runs unchanged after publishing v2')
     // Stop the desktop, retain this same isolated data directory. Neither CLI nor MCP may launch a new runner.
     await closeApp()
     const offlineInput = execInput({ fixture: 'offline-must-not-run' })
@@ -128,7 +156,7 @@ async function run() {
       const history = readonly.prepare('SELECT id FROM composite_runs WHERE capability_id = ? ORDER BY id').all(capabilityId)
       assert.deepEqual(history.map(r=>r.id), report.traces.map(t=>t.runId).sort(), 'offline request created another run')
     } finally { readonly.close() }
-    report.checks.push('closed application rejects CLI and MCP; reopening shows only the two accepted runs')
+    report.checks.push('closed application rejects CLI and MCP; reopening shows only previously accepted runs')
     report.status = 'passed'
   } catch (e) {
     report.status = 'failed'
