@@ -1,3 +1,4 @@
+import { generationAdmission } from './generation-admission'
 // 聊天链路：主进程 streamText 消费流，经 IPC 事件分片转发渲染端
 // L03：请求边界发射 model.request.* 结构化事件（首片/完成/失败/取消），
 // 只记录统计与错误码，不记录提示词、回复或 reasoning 正文。
@@ -312,9 +313,18 @@ export function startChat(send: Send, input: ChatStartInput): string {
         }
       }
       const budgetBytes = flowJson?.success ? flowJson.data.requestBudgetBytes : undefined
-      const measured =
-        transport && budgetBytes ? await transport.withBudget(budgetBytes, consume) : undefined
-      if (!measured) await consume()
+      const measured = await generationAdmission.run({
+        diagnostics: { ...diagnostics, requestId },
+        projectId: input.projectId,
+        providerId: input.providerId,
+        signal: ctrl.signal,
+        imageTool: input.imageSkill,
+        queuePhase: (phase) => send({ kind: 'chat-queue', taskId, phase })
+      }, async () => {
+        if (transport && budgetBytes) return transport.withBudget(budgetBytes, consume)
+        await consume()
+        return undefined
+      })
       emitGatewayEvent(
         'model.request.completed',
         '对话请求完成',

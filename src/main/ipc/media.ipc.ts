@@ -51,6 +51,7 @@ import { emitGatewayEvent } from '../diagnostics/gateway-events'
 import { newSpanId, newTraceId } from '../../shared/observability'
 import { transformImageCrop, transformImageSplit } from '../media/image-transform'
 import { transformTts } from '../media/tts-transform'
+import { runGenerationRequest } from './generation-requests'
 import {
   cancelMediaJobs,
   isMediaCancelled,
@@ -917,7 +918,7 @@ export function registerMediaIpc(): void {
   /** 本地 ComfyUI 语音复刻：同步等待合成完成（轮询在主进程内完成）。 */
   ipcMain.handle(
     IPC.media.ttsGenerate,
-    async (_e, input: TtsGenerateInput): Promise<IpcEnvelope<VoiceCloneResult>> => {
+    async (event, input: TtsGenerateInput, requestId?: string): Promise<IpcEnvelope<VoiceCloneResult>> => {
       const startedAt = Date.now()
       const privateValues = [
         input?.config?.promptText ?? '',
@@ -952,7 +953,8 @@ export function registerMediaIpc(): void {
         return err('INVALID_INPUT', '克隆配置不完整')
       }
       try {
-        const result = await transformTts(input)
+        const result = await runGenerationRequest(event, requestId,
+          (signal) => transformTts(input, signal))
         logEvent('info', `语音克隆请求完成，耗时 ${Date.now() - startedAt} ms`)
         return ok(result)
       } catch (error) {
@@ -962,6 +964,8 @@ export function registerMediaIpc(): void {
           privateValues
         )
         logEvent('error', `语音克隆请求失败，耗时 ${Date.now() - startedAt} ms：${message}`)
+        if (error instanceof Error && 'code' in error && error.code === 'GENERATION_QUEUE_CANCELLED')
+          return err('GENERATION_QUEUE_CANCELLED', message)
         return err('TTS_FAILED', message)
       }
     }

@@ -1523,7 +1523,11 @@ export function NodeCardView({ shape }: { shape: NodeCardShape }): React.JSX.Ele
             </>
           )}
         </div>
-        {activeExecution && spec?.executor && (
+        {shape.props.exec === 'queued' && ['image-gen', 'image-edit', 'speech', 'tts', 'ai-process', 'video'].includes(shape.props.nodeType) ? (
+          <div className="node-execution-overlay">
+            <GenerationLoadingOverlay title="排队中" compact />
+          </div>
+        ) : activeExecution && spec?.executor && (
           <NodeExecutionOverlay
             editor={editor}
             shape={shape}

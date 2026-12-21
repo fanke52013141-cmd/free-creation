@@ -729,14 +729,14 @@ export function SpeechBody({ shape, openPreview }: NodeBodyProps): React.JSX.Ele
 
       <NodePrimaryButton
         className="btn-generate"
-        disabled={busy || !canGenerate}
+        disabled={busy || shape.props.exec === 'queued' || !canGenerate}
         onPointerDown={(e) => stopEventPropagation(e)}
         onClick={(e) => {
           e.stopPropagation()
           void generate()
         }}
       >
-        {busy ? '合成中…' : '合成语音'}
+        {shape.props.exec === 'queued' ? '排队中…' : busy ? '合成中…' : '合成语音'}
       </NodePrimaryButton>
 
       {hasOutput && (

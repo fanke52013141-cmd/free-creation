@@ -1,6 +1,7 @@
 // 浏览器直连 vite dev 时的 window.api 模拟：Electron 内 preload 已提供真实 api，
 // 此 mock 仅在开发期用浏览器验证画布交互；媒体仅保存在当前浏览器会话。
 import type { MediaAsset, ProjectMeta, ProjectFile, ProviderSummary } from '@shared/types'
+import { DEFAULT_PROJECT_CONCURRENCY, MAX_PROJECT_CONCURRENCY, normalizeProjectConcurrency } from '@shared/engine/generation-concurrency'
 import type { ArtifactRecipe } from '@shared/artifact-recipe'
 const demoRecipes = new Map<string, ArtifactRecipe>()
 import type {
@@ -44,6 +45,8 @@ export function installBrowserMock(): void {
       // 容量或隐私模式受限时仍保留本页内存态，不让验收页崩溃。
     }
   }
+  const queueLimitKey = (id: string): string => 'canvas-studio.browser-demo.concurrency.v1.' + id
+  const queueListeners = new Set<(projectId: string, limit: number) => void>()
   const snapshotKey = 'canvas-studio.browser-demo.snapshot.v1'
   const providersKey = 'canvas-studio.browser-demo.providers.v3'
 
@@ -359,6 +362,21 @@ export function installBrowserMock(): void {
       recovery.delete(id)
       if (id === 'demo') writeSession(snapshotKey, null)
       return Promise.resolve({ ok: true, data: true })
+    },
+    getProjectConcurrency: async (id: string) => projects.some(p => p.id === id)
+      ? { ok: true, data: normalizeProjectConcurrency(readSession(queueLimitKey(id), DEFAULT_PROJECT_CONCURRENCY)) }
+      : { ok: false, error: { code: 'NOT_FOUND', message: '项目不存在' } },
+    setProjectConcurrency: async ({ projectId: id, limit }) => {
+      if (!projects.some(p => p.id === id)) return { ok: false, error: { code: 'NOT_FOUND', message: '项目不存在' } }
+      if (!Number.isInteger(limit) || limit < 1 || limit > MAX_PROJECT_CONCURRENCY)
+        return { ok: false, error: { code: 'INVALID_INPUT', message: '并发上限不正确' } }
+      writeSession(queueLimitKey(id), limit)
+      for (const listener of queueListeners) listener(id, limit)
+      return { ok: true, data: limit }
+    },
+    onProjectConcurrencyChanged: (listener) => {
+      queueListeners.add(listener)
+      return () => { queueListeners.delete(listener) }
     },
     openProject: (id: string) => {
       const meta = projects.find((x) => x.id === id)
@@ -1041,6 +1059,8 @@ export function installBrowserMock(): void {
       qianwenLogout: () => Promise.resolve({ ok: true, data: { loggedOut: true } }),
       chatStart: () => Promise.resolve({ ok: true, data: { taskId: 'mock-task' } }),
       chatCancel: () => Promise.resolve({ ok: true, data: true }),
+      // 浏览器演示没有主进程等待队列。
+      cancelPendingGeneration: () => Promise.resolve({ ok: true, data: false }),
       audioGenerate: () =>
         Promise.resolve({
           ok: false,

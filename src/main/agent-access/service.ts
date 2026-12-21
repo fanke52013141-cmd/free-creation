@@ -101,6 +101,9 @@ import { WEB_SEARCH_OPERATION_IDS, runWebSearchOperation } from './web-search-op
 import { PROVIDER_ADMIN_OPERATION_IDS, runProviderAdminOperation } from './provider-admin-ops'
 import { KEY_PACKAGE_OPERATION_IDS, runKeyPackageOperation } from './key-package-ops'
 import { runProjectSettingsOperation } from './project-settings-ops'
+import {
+  getProjectConcurrency, setProjectConcurrency, ProjectConcurrencyError
+} from '../store/project-concurrency'
 import { SqliteModelHost } from '../model-host/sqlite-model-host'
 import { FlowTaskStore } from '../agent-flow/task-store'
 import type { DiagnosticsService } from '../diagnostics/service'
@@ -398,9 +401,11 @@ export class LocalAccessService {
       const id = input.projectId as string | undefined
       if (spec.effect !== 'read') {
         mutationLock =
-          id && !GLOBAL_LOCK_OPERATIONS.has(operationId)
-            ? id
-            : LocalAccessService.GLOBAL_MUTATION_LOCK
+          id && operationId === 'project.generationConcurrency.set'
+            ? `generation-concurrency:${id}`
+            : id && !GLOBAL_LOCK_OPERATIONS.has(operationId)
+              ? id
+              : LocalAccessService.GLOBAL_MUTATION_LOCK
         const controlsActiveRun =
           !!id && (operationId === 'flowAgent.pause' || operationId === 'flowAgent.stop') &&
           this.controllingNode.get(id) === input.nodeId
@@ -424,6 +429,7 @@ export class LocalAccessService {
         id &&
         spec.effect !== 'read' &&
         operationId !== 'run.cancel' &&
+        operationId !== 'project.generationConcurrency.set' &&
         operationId !== 'history.recovery.resolve' &&
         operationId !== 'flow.command.reconcile' &&
         operationId !== 'flow.command.abort' &&
@@ -1585,6 +1591,20 @@ export class LocalAccessService {
       }
       case 'project.open':
         throw new AccessFailure('DESKTOP_UNAVAILABLE', 'desktop-handshake')
+      case 'project.generationConcurrency.get':
+      case 'project.generationConcurrency.set':
+        try {
+          return {
+            projectId: id,
+            limit: operation === 'project.generationConcurrency.get'
+              ? getProjectConcurrency(id)
+              : setProjectConcurrency(id, input.limit as number)
+          }
+        } catch (error) {
+          if (error instanceof ProjectConcurrencyError)
+            throw new AccessFailure(error.code, 'project-generation-concurrency')
+          throw error
+        }
       case 'project.update': {
         const meta = projects.renameProjectAtVersion(
           id,

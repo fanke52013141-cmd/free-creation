@@ -1,3 +1,4 @@
+import { generationAdmission } from '../gateway/generation-admission'
 // MiniMax 云端音色克隆：上传参考音频并登记可复用音色 ID。
 import { randomUUID } from 'crypto'
 import { readFile } from 'fs/promises'
@@ -20,14 +21,14 @@ import { getProvider } from '../gateway/providers.repo'
 import { cloneMiniMaxVoice } from '../gateway/voice'
 import { probeMediaDurationMs } from './video-transform'
 import { GatewayError } from '../gateway/factory'
-export async function transformTts(input: TtsGenerateInput): Promise<VoiceCloneResult> {
-  return transformMiniMaxTts(input)
+export async function transformTts(input: TtsGenerateInput, signal?: AbortSignal): Promise<VoiceCloneResult> {
+  return transformMiniMaxTts(input, signal)
 }
 
 /**
  * MiniMax 快速复刻：上传参考音频并登记 voice_id。正式合成由语音合成节点完成。
  */
-async function transformMiniMaxTts(input: TtsGenerateInput): Promise<VoiceCloneResult> {
+async function transformMiniMaxTts(input: TtsGenerateInput, signal?: AbortSignal): Promise<VoiceCloneResult> {
   const config = input.config
   let phase = 'configuration'
   const privateValues = [
@@ -129,7 +130,7 @@ async function transformMiniMaxTts(input: TtsGenerateInput): Promise<VoiceCloneR
 
   phase = 'voice-registration'
   report('info', '开始向 MiniMax 登记参考音色')
-  const voiceId = await cloneMiniMaxVoice({
+  const voiceId = await generationAdmission.run({ projectId: input.projectId, providerId: provider.id, signal }, () => cloneMiniMaxVoice({
     providerId: provider.id,
     reference: {
       absPath: reference.abs,
@@ -146,7 +147,7 @@ async function transformMiniMaxTts(input: TtsGenerateInput): Promise<VoiceCloneR
         }
       : null,
     config
-  })
+  }))
   report('info', '参考音色登记成功')
 
   return { voiceId }

@@ -45,6 +45,8 @@ import {
 } from '../gateway/video'
 import { generateAudioToAsset, generateSpeechToAsset } from '../gateway/audio'
 import { designMiniMaxVoice } from '../gateway/voice'
+import { cancelPendingGenerationRequest } from '../gateway/generation-admission'
+import { runGenerationRequest } from './generation-requests'
 
 async function readPackageViaDialog(win: BrowserWindow): Promise<string | null> {
   const opened = await dialog.showOpenDialog(win, {
@@ -465,14 +467,24 @@ export function registerGatewayIpc(
     })
   )
 
-  ipcMain.handle(
-    IPC.gateway.imageGenerate,
-    (_e, input: Parameters<typeof generateImageToAsset>[0]) =>
-      wrapAsync<MediaAsset>(() => generateImageToAsset(input))
+  ipcMain.handle(IPC.gateway.cancelPendingGeneration, (event, requestId: string) =>
+    wrap(() => {
+      if (event.sender !== currentWindow().webContents || !event.senderFrame || event.senderFrame !== event.sender.mainFrame)
+        throw new GatewayError('GATEWAY_FRAME_REJECTED', '当前页面不能取消排队任务')
+      return cancelPendingGenerationRequest(event.sender.id, requestId)
+    })
   )
 
-  ipcMain.handle(IPC.gateway.imageEdit, (_e, input: Parameters<typeof transformImageEdit>[0]) =>
-    wrapAsync<MediaAsset>(() => transformImageEdit(input))
+  ipcMain.handle(
+    IPC.gateway.imageGenerate,
+    (event, input: Parameters<typeof generateImageToAsset>[0], requestId?: string) =>
+      wrapAsync<MediaAsset>(() => runGenerationRequest(event, requestId,
+        (signal) => generateImageToAsset(input, signal)))
+  )
+
+  ipcMain.handle(IPC.gateway.imageEdit, (event, input: Parameters<typeof transformImageEdit>[0], requestId?: string) =>
+    wrapAsync<MediaAsset>(() => runGenerationRequest(event, requestId,
+      (signal) => transformImageEdit(input, signal)))
   )
 
   ipcMain.handle(IPC.gateway.videoSubmit, (_e, input: Parameters<typeof submitVideoTask>[1]) =>
@@ -497,15 +509,17 @@ export function registerGatewayIpc(
 
   ipcMain.handle(
     IPC.gateway.audioGenerate,
-    (_e, input: Parameters<typeof generateAudioToAsset>[0]) =>
-      wrapAsync<MediaAsset>(() => generateAudioToAsset(input))
+    (event, input: Parameters<typeof generateAudioToAsset>[0], requestId?: string) =>
+      wrapAsync<MediaAsset>(() => runGenerationRequest(event, requestId,
+        (signal) => generateAudioToAsset(input, signal)))
   )
 
   // 配音节点：协议由 config.backend 决定（MiniMax 异步 / 火山语音合成 1.0）。
   ipcMain.handle(
     IPC.gateway.speechGenerate,
-    (event, input: Parameters<typeof generateSpeechToAsset>[0]) =>
-      wrapAsync(() => generateSpeechToAsset(input, async createdAt => {
+    (event, input: Parameters<typeof generateSpeechToAsset>[0], requestId?: string) =>
+      wrapAsync(() => runGenerationRequest(event, requestId,
+        (pendingSignal) => generateSpeechToAsset(input, async createdAt => {
         const win = getWindow()
         if (!win || win.isDestroyed() || win.webContents !== event.sender ||
           !event.senderFrame || event.senderFrame !== event.sender.mainFrame) return false
@@ -523,12 +537,13 @@ export function registerGatewayIpc(
         })
         return !signal.aborted && !win.isDestroyed() && getWindow() === win &&
           event.senderFrame === event.sender.mainFrame && result.response === 0
-      }))
+      }, pendingSignal)))
   )
 
   // 音色设计节点：返回试听音频资产与可复用的 voice_id。
-  ipcMain.handle(IPC.gateway.voiceDesign, (_e, input: Parameters<typeof designMiniMaxVoice>[0]) =>
-    wrapAsync(() => designMiniMaxVoice(input))
+  ipcMain.handle(IPC.gateway.voiceDesign, (event, input: Parameters<typeof designMiniMaxVoice>[0], requestId?: string) =>
+    wrapAsync(() => runGenerationRequest(event, requestId,
+      (signal) => designMiniMaxVoice(input, signal)))
   )
 
   // 启动恢复：重启前仍在途的视频任务继续轮询

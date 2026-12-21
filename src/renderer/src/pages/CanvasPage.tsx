@@ -7,6 +7,7 @@ import type { WorkspaceProfile } from '@shared/workspace-profile'
 import { useAppStore } from '../stores/app'
 import { useEngineStore, issueSummary } from '../engine/store'
 import { usePendingInputs } from '../stores/workflowInput'
+import { bindProjectQueuePolicy } from '../engine/project-queue-policy'
 import { ResourceQueuePanel } from '../engine/ResourceQueuePanel'
 import { leaveCanvas, returnToProjectList } from '../canvas/canvas-navigation'
 import { reportCanvasFailure } from '../canvas/canvas-diagnostics'
@@ -82,8 +83,9 @@ export function CanvasPage({ projectId }: CanvasPageProps): React.JSX.Element {
 
   useEffect(() => {
     let cancelled = false
+    const queuePolicy = bindProjectQueuePolicy(projectId, window.api)
     void (async () => {
-      const res = await window.api.openProject(projectId)
+      const [res] = await Promise.all([window.api.openProject(projectId), queuePolicy.ready])
       if (cancelled) return
       if (res.ok && res.data) {
         setFile(res.data)
@@ -106,6 +108,7 @@ export function CanvasPage({ projectId }: CanvasPageProps): React.JSX.Element {
     })()
     return () => {
       cancelled = true
+      queuePolicy.dispose()
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [projectId])

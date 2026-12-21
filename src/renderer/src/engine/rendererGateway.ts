@@ -20,6 +20,7 @@ const EXPLICIT_RECOVERY_CODES = new Set([
   'UPSTREAM_AUTH',
   'UPSTREAM_RATE_LIMIT',
   'GENERATION_REJECTED',
+  'GENERATION_QUEUE_CANCELLED',
   // 已落库且按稳定项目/项/输入键原单查询，允许显式恢复；未知任务不在此列。
   'TASK_RECOVERABLE'
 ])
@@ -35,7 +36,8 @@ export function createExecutionGateway(
   beforeSubmit?: (mayBill: boolean) => void,
   projectId?: string,
   onKnownOutcome?: (code?: string) => void,
-  observer?: GenerationObserver
+  observer?: GenerationObserver,
+  onCancel?: (listener: () => void) => () => void
 ): GatewayClient {
   // 先检查取消，再登记可能已提交。查询、事件、取消、清理不受此门禁影响。
   const submit = async <T>(send: () => Promise<T>, mayBill = true): Promise<T> => {
@@ -45,6 +47,22 @@ export function createExecutionGateway(
     if (mayBill && reply?.ok === false && EXPLICIT_RECOVERY_CODES.has(reply.error?.code ?? ''))
       onKnownOutcome?.(reply.error?.code)
     return result
+  }
+  const cancelableGeneration = async <T>(send: (requestId?: string) => Promise<T>): Promise<T> => {
+    const cancel = window.api.gateway.cancelPendingGeneration
+    if (!onCancel || !cancel) return send()
+    const requestId = crypto.randomUUID()
+    let stopped = false
+    const detach = onCancel(() => {
+      stopped = true
+      void cancel(requestId).catch(() => undefined)
+    })
+    try {
+      if (stopped) throw new Error('已取消')
+      return await send(requestId)
+    } finally {
+      detach()
+    }
   }
   return {
     reviewFlowAssets: async (input) => {
@@ -63,7 +81,9 @@ export function createExecutionGateway(
     // ── 模型网关 ──
     listProviders: () => window.api.gateway.listProviders(),
     resolveModelFeature: (input) => window.api.models.resolveBinding(input),
-    chatStart: (input) => submit(() => window.api.gateway.chatStart(input)),
+    chatStart: (input) => submit(() => window.api.gateway.chatStart(
+      projectId && !input.projectId ? { ...input, projectId } : input
+    )),
     chatCancel: (taskId) => window.api.gateway.chatCancel(taskId),
     imageGenerate: (input) =>
       submit(() =>
@@ -71,7 +91,9 @@ export function createExecutionGateway(
           observer,
           input.projectId,
           () => imageRoute(input, observer?.providers),
-          () => window.api.gateway.imageGenerate(input)
+          () => cancelableGeneration((requestId) => requestId
+            ? window.api.gateway.imageGenerate(input, requestId)
+            : window.api.gateway.imageGenerate(input))
         )
       ),
     imageEdit: (input) =>
@@ -80,7 +102,9 @@ export function createExecutionGateway(
           observer,
           input.projectId,
           () => imageRoute(input, observer?.providers),
-          () => window.api.gateway.imageEdit(input)
+          () => cancelableGeneration((requestId) => requestId
+            ? window.api.gateway.imageEdit(input, requestId)
+            : window.api.gateway.imageEdit(input))
         )
       ),
     videoSubmit: (input) =>
@@ -104,7 +128,9 @@ export function createExecutionGateway(
               textUnits: generationTextUnits(input.text),
               mode: 'audio'
             }),
-          () => window.api.gateway.audioGenerate(input)
+          () => cancelableGeneration((requestId) => requestId
+            ? window.api.gateway.audioGenerate(input, requestId)
+            : window.api.gateway.audioGenerate(input))
         )
       ),
     speechGenerate: (input) =>
@@ -117,7 +143,9 @@ export function createExecutionGateway(
               textUnits: generationTextUnits(input.text),
               mode: input.config.backend
             }),
-          () => window.api.gateway.speechGenerate(input)
+          () => cancelableGeneration((requestId) => requestId
+            ? window.api.gateway.speechGenerate(input, requestId)
+            : window.api.gateway.speechGenerate(input))
         )
       ),
     indexttsRuntime: () => window.api.indexttsDetect(),
@@ -151,7 +179,9 @@ export function createExecutionGateway(
                   generationTextUnits(input.prompt) + generationTextUnits(input.config.previewText)
               }
             ),
-          () => window.api.gateway.voiceDesign(input)
+          () => cancelableGeneration((requestId) => requestId
+            ? window.api.gateway.voiceDesign(input, requestId)
+            : window.api.gateway.voiceDesign(input))
         )
       ),
     onEvent: (cb) => window.api.gateway.onEvent(cb),
@@ -194,7 +224,9 @@ export function createExecutionGateway(
                 : {}),
               textUnits: generationTextUnits(input.config.promptText || '')
             }),
-          () => window.api.ttsGenerate(input)
+          () => cancelableGeneration((requestId) => requestId
+            ? window.api.ttsGenerate(input, requestId)
+            : window.api.ttsGenerate(input))
         )
       )
   }

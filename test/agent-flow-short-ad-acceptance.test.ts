@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type Database from 'better-sqlite3'
-import { setResourceLimit, useResourceQueue } from '@renderer/engine/resource-queue'
+import { setProjectQueueLimit, useResourceQueue } from '@renderer/engine/resource-queue'
 import { createHash } from 'node:crypto'
 import { FlowDefinitionStore } from '../src/main/agent-flow/definition-store'
 import { professionalContractHash } from '../src/main/agent-flow/professional-skills'
@@ -1255,7 +1255,10 @@ const twoBriefs = [
 ]
 type Brief = (typeof twoBriefs)[number]
 
-function p5Provider(brief: Brief, providerLimit = 2) {
+function p5Provider(brief: Brief, projectLimit = 2) {
+  // Both runs use the same model connection. Raising the project limit never raises its HTTP cap.
+  const connectionLimit = 2
+  const gatewayPhases: Array<{ taskId: string; phase: 'queued' | 'admitted' }> = []
   let sawLimitedQueue = false
   function observeSlots() {
     const tasks = useResourceQueue
@@ -1265,12 +1268,24 @@ function p5Provider(brief: Brief, providerLimit = 2) {
       )
     if (tasks.length !== 3) return
     if (
-      tasks.filter((task) => task.status === 'running').length === providerLimit &&
-      tasks.filter((task) => task.status === 'queued').length === 3 - providerLimit
+      tasks.filter((task) => task.status === 'running').length === projectLimit &&
+      tasks.filter((task) => task.status === 'queued').length === 3 - projectLimit
     ) {
       sawLimitedQueue = true
-      if (pending.length === providerLimit) release()
+      releaseWhenObserved()
     }
+  }
+  function observeGateway(event: GatewayEvent) {
+    if (event.kind !== 'chat-queue') return
+    gatewayPhases.push({ taskId: event.taskId, phase: event.phase })
+    releaseWhenObserved()
+  }
+  function releaseWhenObserved() {
+    // At project cap 3 wait for the real gateway's third-request queue event, not a third HTTP call.
+    if (
+      pending.length === connectionLimit && sawLimitedQueue &&
+      (projectLimit === connectionLimit || gatewayPhases.some((event) => event.phase === 'queued'))
+    ) release()
   }
   const specialist = fixtureProvider(3)
   const wire: string[] = [],
@@ -1358,7 +1373,10 @@ function p5Provider(brief: Brief, providerLimit = 2) {
       stage === 'prop'
         ? { prompt: captions[stage], negativePrompt: 'UNSELECTED_PROP_DETAILS' }
         : { id: stage, name: 'UNSELECTED_' + stage + '_DETAILS', description: captions[stage] }
-    if (generated.size > providerLimit) return sendJSON(response, output, index)
+    if (generated.size > connectionLimit) {
+      if (pending.length) errors.push('third same-connection request arrived before a slot was freed')
+      return sendJSON(response, output, index)
+    }
     if (!pending.length)
       releaseTimer = setTimeout(() => {
         errors.push('asset carriers did not actually overlap')
@@ -1366,12 +1384,14 @@ function p5Provider(brief: Brief, providerLimit = 2) {
       }, 5000)
     pending.push(() => sendJSON(response, output, index))
     peak = Math.max(peak, pending.length)
-    if (pending.length === providerLimit && sawLimitedQueue) release()
+    releaseWhenObserved()
   }
   return {
     respond,
     wire,
-    providerLimit,
+    projectLimit,
+    gatewayPhases,
+    observeGateway,
     observeSlots,
     get sawLimitedQueue() {
       return sawLimitedQueue
@@ -1394,7 +1414,12 @@ function validateP5Wire(p: P5Provider, brief: Brief, other: Brief) {
   expect(p.errors).toEqual([])
   expect(p.specialist.errors).toEqual([])
   expect(p.sawLimitedQueue).toBe(true)
-  expect([p.specialist.peak, p.peak]).toEqual([3, p.providerLimit])
+  expect([p.specialist.peak, p.peak]).toEqual([3, 2])
+  // At 2 the renderer queued the third node; at 3 the same connection queued then admitted it.
+  expect(p.gatewayPhases.map((event) => event.phase)).toEqual(
+    p.projectLimit === 2 ? [] : ['queued', 'admitted']
+  )
+  if (p.projectLimit === 3) expect(p.gatewayPhases[1].taskId).toBe(p.gatewayPhases[0].taskId)
   expect(p.drafts).toHaveLength(1)
   expect(p.drafts[0]).toContain(brief.idea)
   expect(p.drafts[0]).not.toContain('targetDurationMs')
@@ -1669,16 +1694,17 @@ it('P5 reuses a single published production graph twice through draft, restart, 
     })
     if (!art.ok) throw Error(art.code)
     card.meta.humanTaskPending = JSON.stringify(art.pending)
-    const original = useResourceQueue.getState().limits.provider
-    expect(original).toBe(2)
+    const originalLimits = useResourceQueue.getState().projectLimits
     const stop = useResourceQueue.subscribe(p.observeSlots)
+    const stopGateway = window.api.gateway.onEvent(p.observeGateway)
     let result: P5Reply
     try {
-      if (i === 1) setResourceLimit('provider', 3)
+      setProjectQueueLimit(projectId, p.projectLimit)
       result = await f.advance(waiting.task)
     } finally {
+      stopGateway()
       stop()
-      if (i === 1) setResourceLimit('provider', original)
+      useResourceQueue.setState({ projectLimits: originalLimits })
     }
     expect(useResourceQueue.getState().tasks).toHaveLength(0)
     const adopted = new Set<string>()

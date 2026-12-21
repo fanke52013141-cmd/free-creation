@@ -4,6 +4,7 @@ import { nanoid } from 'nanoid'
 import { getDb, getProjectsDir } from './db'
 import { acquireProcessLock } from './process-lock'
 import { emitDomainEvent } from '../diagnostics/ipc-domain-events'
+import { generationConcurrencyKey } from '../../shared/engine/generation-concurrency'
 
 interface Deletion {
   project_id: string
@@ -65,6 +66,7 @@ function removeExclusiveData(id: string): void {
   const prefix = `projects/${id}/media/`
   db.prepare('DELETE FROM media WHERE substr(path,1,length(?))=?').run(prefix, prefix)
   db.prepare("DELETE FROM settings WHERE key='lastProjectId' AND value=?").run(id)
+  db.prepare('DELETE FROM settings WHERE key=?').run(generationConcurrencyKey(id))
   if (db.prepare('DELETE FROM projects WHERE id=?').run(id).changes !== 1)
     throw new Error('PROJECT_DELETE_CONFLICT')
 }

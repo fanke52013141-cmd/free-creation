@@ -100,6 +100,13 @@ describe('browserMock · 补齐的桩成员', () => {
     expect(imported.ok).toBe(false)
   })
 
+  it('取消未进入主进程队列的请求返回 false，不误报取消成功', async () => {
+    await expect(window.api.gateway.cancelPendingGeneration('demo-request')).resolves.toEqual({
+      ok: true,
+      data: false
+    })
+  })
+
   it('gateway 补齐的三个入口：两个供应商列表可用，导入导出为可读错误', async () => {
     const list = await window.api.gateway.listExecutableProviders()
     expect(list.ok).toBe(true)

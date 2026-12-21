@@ -1,5 +1,10 @@
 import { useEffect, useRef, useState } from 'react'
 import { Tooltip } from '../components/Tooltip'
+import {
+  DEFAULT_PROJECT_CONCURRENCY, MAX_PROJECT_CONCURRENCY, DEFAULT_PROVIDER_CONCURRENCY
+} from '@shared/engine/generation-concurrency'
+import { saveProjectQueueLimit } from './project-queue-policy'
+import { toast } from '../stores/toast'
 import { setResourceLimit, useResourceQueue } from './resource-queue'
 import { Icon } from '../components/Icon'
 import { NumberStepper } from '../components/NumberStepper'
@@ -7,6 +12,8 @@ import { NumberStepper } from '../components/NumberStepper'
 export function ResourceQueuePanel({ projectId }: { projectId: string }): React.JSX.Element {
   const details = useRef<HTMLDetailsElement>(null)
   const [open, setOpen] = useState(false)
+  const [saving, setSaving] = useState(false)
+  const submitting = useRef(false)
   useEffect(() => {
     const panel = details.current
     if (!panel) return
@@ -31,6 +38,18 @@ export function ResourceQueuePanel({ projectId }: { projectId: string }): React.
 
   const tasks = useResourceQueue((state) => state.tasks)
   const limits = useResourceQueue((state) => state.limits)
+  const projectLimit = useResourceQueue((state) => state.projectLimits.get(projectId) ?? DEFAULT_PROJECT_CONCURRENCY)
+  const updateLimit = async (value: number): Promise<void> => {
+    if (submitting.current || !Number.isInteger(value) || value < 1 || value > MAX_PROJECT_CONCURRENCY || value === projectLimit) return
+    submitting.current = true
+    setSaving(true)
+    try {
+      if (!await saveProjectQueueLimit(projectId, value, window.api)) toast('项目并发上限未保存，请重试。')
+    } finally {
+      submitting.current = false
+      setSaving(false)
+    }
+  }
   const visible = tasks.filter((task) => task.projectId === projectId)
   const running = visible.filter((task) => task.status === 'running').length
   const queued = visible.filter((task) => task.status === 'queued').length
@@ -56,8 +75,15 @@ export function ResourceQueuePanel({ projectId }: { projectId: string }): React.
       </Tooltip>
       <div className="resource-queue-panel">
         <div className="resource-queue-settings">
+          <label style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 8 }}>
+            项目生成并发上限
+            <span style={{ display: 'block', width: 96 }}>
+              <NumberStepper ariaLabel="项目生成并发上限" min={1} max={MAX_PROJECT_CONCURRENCY} step={1}
+                value={String(projectLimit)} disabled={saving} onChange={value => void updateLimit(Number(value))} />
+            </span>
+          </label>
+          <p style={{ fontSize: 12 }}>同一模型连接最多并行 {DEFAULT_PROVIDER_CONCURRENCY} 个。节点显示「运行中」时，仍可能在等渠道名额，尚未提交生成。</p>
           {Object.entries({
-            provider: '模型任务总额度',
             gpu: '本地 GPU',
             media: '媒体处理',
             local: '其他本地任务'
@@ -82,16 +108,16 @@ export function ResourceQueuePanel({ projectId }: { projectId: string }): React.
               </span>
             </label>
           ))}
-          <p style={{ fontSize: 12 }}>额度适用于当前窗口。调整不会中断运行中的任务。</p>
+          <p style={{ fontSize: 12 }}>本地资源上限仅限当前窗口；调低额度不会中断已开始的任务。</p>
         </div>
         <div className="resource-queue-list">
           {visible.map((task) => (
             <div key={task.id} style={{ display: 'flex', alignItems: 'flex-start', gap: 8, marginTop: 8 }}>
               <span style={{ flex: 1, minWidth: 0, overflowWrap: 'anywhere' }}>
-                {task.label} · {task.status === 'queued' ? '等待额度' : '运行中'}
+                {task.workload && `${({ image: '图片', audio: '音频', ai: 'AI', video: '视频' })[task.workload]} · `}{task.label} · {task.status === 'queued' ? '等待额度' : '运行中'}
               </span>
               <button type="button" className="btn-ghost small" onClick={task.cancel}>
-                {task.resource.startsWith('video-recovery:') ? '停止等待' : '取消'}
+                {task.resource.startsWith('video-recovery:') ? '停止等待' : task.stopsWorkflow ? '停止本次流程' : '取消'}
               </button>
             </div>
           ))}

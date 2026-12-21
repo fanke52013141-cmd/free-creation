@@ -9,13 +9,8 @@ import { getProvider } from './providers.repo'
 import { createGlmCompatibleFetch, glmCompatibleFetch } from './glm-request'
 import { driverForSpec } from '../../shared/provider-driver'
 
-export class GatewayError extends Error {
-  code: string
-  constructor(code: string, message: string) {
-    super(message)
-    this.code = code
-  }
-}
+import { GatewayError } from './gateway-error'
+export { GatewayError } from './gateway-error'
 
 /** 供应商协议驱动见 shared/provider-driver：网关与设置面板共用一份判定。 */
 export async function requireProvider(providerId: string): Promise<ProviderConfig> {

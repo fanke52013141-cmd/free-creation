@@ -17,6 +17,10 @@ import {
 import { getSetting, setSetting } from '../store/db'
 import { licenseSnapshot } from '../security/license/gate'
 import * as repo from '../store/projects.repo'
+import {
+  getProjectConcurrency, readProjectConcurrency, setProjectConcurrency, onProjectConcurrencyChanged, ProjectConcurrencyError
+} from '../store/project-concurrency'
+import { configureGenerationAdmission, refreshGenerationAdmission } from '../gateway/generation-admission'
 import { emitDomainEvent } from '../diagnostics/ipc-domain-events'
 import { exportProject, importProject } from '../store/transfer'
 import { exportCanvasStructure, importCanvasStructure } from '../store/canvas-structure-transfer'
@@ -132,6 +136,7 @@ export async function drainInFlightProjectSaves(timeoutMs = 2000): Promise<void>
 }
 
 export function registerProjectIpc(watcher?: ProjectFileWatcher): void {
+  configureGenerationAdmission(readProjectConcurrency)
   ipcMain.handle(IPC.app.bootstrap, (): IpcEnvelope<BootstrapInfo> => {
     const snapshot = licenseSnapshot()
     return ok({
@@ -161,6 +166,29 @@ export function registerProjectIpc(watcher?: ProjectFileWatcher): void {
       return ok({ visible })
     }
   )
+
+  const concurrencyReply = (readOrWrite: () => number): IpcEnvelope<number> => {
+    try {
+      return ok(readOrWrite())
+    } catch (error) {
+      if (error instanceof ProjectConcurrencyError)
+        return err(error.code, error.code === 'NOT_FOUND' ? '项目不存在' : '模型任务额度必须是 1–8 的整数')
+      return err('PROJECT_CONCURRENCY_FAILED', '无法读写项目模型任务额度')
+    }
+  }
+  ipcMain.handle(IPC.project.getConcurrency, (_event, projectId: string) =>
+    concurrencyReply(() => getProjectConcurrency(projectId))
+  )
+  ipcMain.handle(IPC.project.setConcurrency, (_event, input: { projectId: string; limit: number }) =>
+    concurrencyReply(() => setProjectConcurrency(input?.projectId, input?.limit))
+  )
+  onProjectConcurrencyChanged((projectId, limit) => {
+    refreshGenerationAdmission()
+    for (const win of BrowserWindow.getAllWindows()) {
+      if (!win.isDestroyed() && !win.webContents.isDestroyed())
+        win.webContents.send(IPC.project.concurrencyChanged, { projectId, limit })
+    }
+  })
 
   ipcMain.handle(IPC.project.list, (): IpcEnvelope<ProjectMeta[]> => {
     return ok(repo.listProjects())

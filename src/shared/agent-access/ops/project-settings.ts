@@ -1,5 +1,9 @@
 import { z } from 'zod'
 import { project } from './common'
+import { MAX_PROJECT_CONCURRENCY } from '../../engine/generation-concurrency'
+
+const concurrencyLimit = z.number().int().min(1).max(MAX_PROJECT_CONCURRENCY)
+const concurrencyOutput = project.extend({ limit: concurrencyLimit }).strict()
 
 /**
  * 项目级节点可见集（F9，project-settings 族）。
@@ -31,6 +35,22 @@ const workspaceProfileDto = z
   .strict()
 
 export const PROJECT_SETTINGS_OPERATIONS = {
+  'project.generationConcurrency.get': {
+    effect: 'read',
+    idempotent: true,
+    destructive: false,
+    cost: 'none',
+    description: '读取该项目在本机的模型任务并行数上限；不发送模型请求',
+    input: project
+  },
+  'project.generationConcurrency.set': {
+    effect: 'write',
+    idempotent: true,
+    destructive: false,
+    cost: 'none',
+    description: '保存项目的本机模型任务并行数上限（1–8）；调整不取消正在运行的任务，不发送模型请求',
+    input: project.extend({ limit: concurrencyLimit }).strict()
+  },
   'project.nodeVisibility.get': {
     effect: 'read',
     idempotent: true,
@@ -57,6 +77,8 @@ export const PROJECT_SETTINGS_OPERATIONS = {
 } as const
 
 export const PROJECT_SETTINGS_OUTPUTS = {
+  'project.generationConcurrency.get': concurrencyOutput,
+  'project.generationConcurrency.set': concurrencyOutput,
   'project.nodeVisibility.get': z
     .object({
       projectId: z.string().regex(/^[a-zA-Z0-9_-]{1,80}$/),

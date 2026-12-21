@@ -36,6 +36,7 @@ import { inputText, iterationItemValue } from '@shared/engine/inputs'
 import { boundedIterationId } from '@shared/engine/executors/iterate'
 import { mergedPrompt } from '@shared/engine/helpers'
 import { createExecutionGateway } from './rendererGateway'
+import { parseSpeechConfig } from '@shared/speech'
 import { parseAsrSubtitleConfig } from '@shared/engine/executors/asrSubtitle'
 import { COMPOSITE_DISPATCH_STOPPED } from '../composite/dispatch-gate'
 import { checkpointIterationStep, restoreIterationStep } from './iteration-step'
@@ -55,6 +56,7 @@ import { toast } from '../stores/toast'
 import { useConfirmStore } from '../stores/confirm'
 import { deriveRunPlan, formatRunPlan, paidReruns, type RunPlanEntry } from './run-plan'
 import { compileIterationGraph, type IterationGraphPlan } from './topology'
+import { runReadyCanvasSegments } from './ready-canvas-segments'
 import { prepareIsolatedCompositeStep } from './isolated-composite-topology'
 import { iterationBodyFingerprint } from './iteration-fingerprint'
 import { ownsLane, prepareIterationProjection, type IterationProjection } from '../canvas/iteration-projection'
@@ -374,7 +376,8 @@ function executionGateway(
   onKnownOutcome?: (code?: string) => void,
   ownsNode?: () => boolean,
   checkDispatch?: (mayBill: boolean) => boolean,
-  timing?: Omit<GenerationObserver,'active'>
+  timing?: Omit<GenerationObserver,'active'>,
+  compositeRun?: WorkflowContext['compositeRunContext']
 ): NodeExecutionContext['gateway'] {
   return createExecutionGateway((mayBill) => {
     if (control.cancelled || (ownsNode && !ownsNode())) throw new Error('已取消')
@@ -383,6 +386,18 @@ function executionGateway(
   }, projectId, onKnownOutcome, {
     ...timing,
     active: () => !control.cancelled && (!ownsNode || ownsNode())
+  }, (listener) => {
+    const offCancel = control.onCancel(listener)
+    const offStop = compositeRun?.dispatchGate?.onStop(listener)
+    const remaining = compositeRun?.deadlineAt === undefined
+      ? undefined
+      : Math.max(0, compositeRun.deadlineAt - performance.now())
+    const deadline = remaining === undefined ? undefined : setTimeout(listener, remaining)
+    return () => {
+      offCancel()
+      offStop?.()
+      if (deadline !== undefined) clearTimeout(deadline)
+    }
   })
 }
 
@@ -511,6 +526,7 @@ export async function runNodeTest(
         nodeId,
         label: `${node.title || node.type}（测试）`,
         resource: nodeResource(node, projectId),
+        workload: nodeGenerationWorkload(node),
         cancel: () => cancelRunControl(token)
       })
       if (!pending) return { status: 'skipped', reason: '当前节点已在运行或排队', outputs: {} }
@@ -1070,7 +1086,10 @@ async function invokeExecutor(
       record.target = target
       writeRunRecord(ctx, id, record)
     },
-    gateway: recipeGateway(executionGateway(ctx.token, ctx.projectId, ctx.onRemoteSubmission, ctx.onKnownOutcome, ctx.ownsNode, ctx.checkDispatch, {
+    gateway: recipeGateway(executionGateway(ctx.token, ctx.projectId, ctx.onRemoteSubmission, (code) => {
+      if (code === 'GENERATION_QUEUE_CANCELLED' && !ctx.token.cancelled) ctx.checkDispatch?.(true)
+      ctx.onKnownOutcome?.(code)
+    }, ctx.ownsNode, ctx.checkDispatch, {
       providers: ctx.providers,
       nodeExecutionId: record.nodeExecutionId,
       sourceDurationSec: record.estimateFeatures?.sourceDurationSec,
@@ -1097,7 +1116,7 @@ async function invokeExecutor(
           writeRunRecord(ctx, id, { ...running, estimateDurationMs: durationMs })
         }).catch(() => undefined)
       }
-    }), (request) => {
+    }, ctx.compositeRunContext), (request) => {
       submittedRecipe = request
     }),
     runCode: (source, args) => runCodeTransform(source, args),
@@ -1388,7 +1407,20 @@ const remoteNodeTypes = new Set([
   'voice-design',
   'script'
 ])
+function nodeGenerationWorkload(node: CanvasNode): import('./resource-queue').GenerationWorkload | undefined {
+  switch (node.type) {
+    case 'image-gen': case 'image-edit': return 'image'
+    case 'speech': case 'tts': case 'asr-subtitle': case 'voice-design': return 'audio'
+    case 'chat': case 'ai-process': case 'script': return 'ai'
+    case 'video': return 'video'
+    default: return undefined
+  }
+}
 function nodeResource(node: CanvasNode, projectId: string): string {
+  if (node.type === 'speech') {
+    const speech = parseSpeechConfig(String(node.params.config ?? ''))
+    if (speech.backend === 'indextts') return speech.localDevice === 'cuda' ? 'gpu' : 'local'
+  }
   if (node.type === 'agent') return `agent:${node.id}`
   if (node.type === 'iterate') return `iterate:${node.id}`
   // 编排父只保留身份占用；其子节点独立竞争真实的 local/media/provider 配额。
@@ -1482,6 +1514,8 @@ async function executeNodeOnce(
     ownerNodeId: node.id,
     label: node.title || node.type,
     resource: nodeResource(node, ctx.projectId),
+    workload: nodeGenerationWorkload(node),
+    stopsWorkflow: ctx.token === activeWorkflow,
     cancel: () => cancelRunControl(ctx.token, taskKey)
   })
   if (!pending) return { status: 'skipped', reason: '当前节点已在运行或排队' }
@@ -2857,9 +2891,14 @@ function recordRequiredSkip(
   })
 }
 
-/** Ordinary canvas runs are intentionally serial. A dependency failure is not a second
- * executor failure: do not invoke blocked nodes or reuse their previous outputs. */
-async function runSerialCanvas(
+// Only ordinary generation steps are safe to run beside one another. Agent,
+// composite, iteration and other interactive/control nodes remain stable-order
+// barriers. Do not infer parallel safety from the resource type or a UI label.
+const canvasParallelTypes: ReadonlySet<string> = new Set([
+  'image-gen', 'image-edit', 'video', 'speech', 'tts', 'voice-design', 'ai-process'
+])
+
+async function runCanvasSchedule(
   ctx: WorkflowContext, order: CanvasNode[], targeted: (id: string) => boolean
 ): Promise<NodeExecutionResult | null> {
   const store = useEngineStore.getState()
@@ -2867,9 +2906,9 @@ async function runSerialCanvas(
   const roots = new Map<string, string[]>()
   const runSubflow = (request: SubflowRequest): Promise<Record<string, ContractOutputs>> =>
     runSubflowForIterate(ctx, runSubflow, request)
-  for (const node of order) {
+  const runOne = async (node: CanvasNode): Promise<NodeExecutionResult | null> => {
     await waitForResume(ctx.token)
-    if (ctx.token.cancelled) break
+    if (ctx.token.cancelled) return null
     store.setCurrent(node.title || node.type, node.id)
     const ancestors = [...new Set([
       ...(plan.incoming.get(node.id) ?? []),
@@ -2895,7 +2934,7 @@ async function runSerialCanvas(
           status: 'skipped', startedAt: Date.now(), inputs: {}, rootCauseIds: ancestors
         }, 'skipped', { error: { phase: 'input', reason } })
       }
-      continue
+      return null
     }
     const previous = readNodeRunRecord(ctx.editor.getShape<NodeCardShape>(node.id as TLShapeId)?.meta?.nodeRun)
     if (previous?.requiresResultCheck && !ctx.workflowInputs?.confirmPaidRerun) {
@@ -2903,19 +2942,35 @@ async function runSerialCanvas(
       store.addError(node.title || node.type, '原任务结果待核对，未再次提交。先核对供应商任务，再单独运行此节点。', {
         nodeId: node.id, phase: 'execution', kind: 'review'
       })
-      continue
+      return null
     }
     const result = await executeNodeOnce(ctx, node, runSubflow)
     if (result.waiting) {
       useEngineStore.setState({ lastWait: { nodeId: node.id, label: node.title || node.type } })
       return result
     }
-    if (ctx.token.cancelled) break
+    if (ctx.token.cancelled) return null
     recordRequiredSkip(ctx, node, result, targeted(node.id))
     if (result.status === 'failed') roots.set(node.id, [node.id])
     if (result.status === 'done') store.nodeDone()
+    return null
   }
-  return null
+
+  // Preflight normally satisfies every requested port. If this particular node
+  // might still need a GUI form, do not run it beside another interactive node.
+  const canOverlap = (node: CanvasNode): boolean => {
+    if (!canvasParallelTypes.has(node.type)) return false
+    const options = ctx.workflowInputs
+    if (!options?.requestInputs && !options?.requestInput) return true
+    const supplied = options.inputs ?? []
+    return missingWorkflowPorts(node, ctx.initialProps.get(node.id)?.text ?? '',
+      plan.incoming.get(node.id) ?? [], new Map(), supplied, options.offerCompositeOverrides)
+      .every((port) => supplied.some((input) => input.nodeId === node.id && input.portId === port.id) ||
+        (!port.required && options.skippedPorts?.some((input) => input.nodeId === node.id && input.portId === port.id)))
+  }
+  return runReadyCanvasSegments(order, canOverlap,
+    (node) => (plan.incoming.get(node.id) ?? []).map((edge) => edge.from.nodeId),
+    runOne, () => ctx.token.cancelled)
 }
 
 export async function runWorkflow(
@@ -2996,7 +3051,7 @@ export async function runWorkflow(
       attributes: { itemCount: executableOrder.length }
     })
 
-    const waiting = await runSerialCanvas(ctx, executableOrder, () => executableOrder.length === 1)
+    const waiting = await runCanvasSchedule(ctx, executableOrder, () => executableOrder.length === 1)
 
     const after = useEngineStore.getState()
     if (waiting) {
@@ -3147,7 +3202,7 @@ export async function runWorkflowForNodes(
     emitWorkflowEvent('workflow.started', '子图开始执行', ctx, {
       attributes: { itemCount: executableOrder.length }
     })
-    const waiting = await runSerialCanvas(ctx, executableOrder, (id) => targetIds.has(id))
+    const waiting = await runCanvasSchedule(ctx, executableOrder, (id) => targetIds.has(id))
 
     if (
       !waiting &&

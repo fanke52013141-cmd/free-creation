@@ -246,6 +246,13 @@ export function waitForChat(
     const receive = (event: Event): void => {
       if (done || event.taskId !== taskId) return
       if (signal.cancelled) return finish(new Error('已取消'), true, true)
+      // Local admission wait is not an upstream first-token stall. Cancellation and the
+      // overall safety deadline still apply before the first provider attempt.
+      if (event.kind === 'chat-queue') {
+        if (event.phase === 'queued') clearTimeout(idle)
+        else armIdle(true)
+        return
+      }
       if (event.kind === 'chat-done') return finish()
       if (event.kind === 'chat-error') return finish(new Error(event.error))
       if (event.kind === 'chat-delta') text += event.text
