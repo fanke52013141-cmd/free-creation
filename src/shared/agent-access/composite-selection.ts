@@ -33,3 +33,4 @@ export const CompositeSelectionOutput = z.discriminatedUnion('ok', [
   common.extend({ ok: z.literal(false) }).strict()
 ])
 export type CompositeSelectionRequest = z.infer<typeof CompositeSelectionInput>
+export type CompositeSelectionResult = z.infer<typeof CompositeSelectionOutput>

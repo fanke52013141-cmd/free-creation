@@ -1,5 +1,5 @@
 import type { CanvasNode, CanvasEdge } from '@shared/types'
-import type { CompositeSelectionRequest } from '@shared/agent-access/composite-selection'
+import type { CompositeSelectionRequest, CompositeSelectionResult } from '@shared/agent-access/composite-selection'
 import { analyzeCompositeInputCandidates, defineCompositeInputs, inputPlanGraphFromCanvas } from '@shared/composite/input-plan'
 import { buildCompositeManifestFromGraph } from './build-manifest'
 
@@ -8,7 +8,7 @@ export function planAgentCompositeSelection(
   graph: { nodes: readonly CanvasNode[]; edges: readonly CanvasEdge[] },
   request: CompositeSelectionRequest,
   revision: { graphVersion: number; unsaved: boolean }
-) {
+): CompositeSelectionResult {
   const selected = new Set(request.nodeIds)
   const issues: { path: string; message: string }[] = []
   if (selected.size !== request.nodeIds.length)
