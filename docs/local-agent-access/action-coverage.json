@@ -2031,9 +2031,10 @@
       "gui": "保存节点 → 组合节点",
       "phase": "external",
       "external": [
+        "composite.planFromSelection",
         "composite.draft.save"
       ],
-      "note": "GUI 与 Agent 同一保存策略；不发布"
+      "note": "选区规划复用 GUI 输入计划和 manifest 构建器；规划只读，草稿保存不发布"
     },
     "ipc.composite.validate": {
       "label": "组合发布校验",
