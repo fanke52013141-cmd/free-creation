@@ -100,3 +100,12 @@ MCP 直达工具也收 `{input, requestId?, idempotencyKey?}`；通过元工具�
 - `node.type.get` 若返回 `configContract`，其 `schema` 是可写字段的 JSON Schema，`defaults` 是可确定的基础默认值。`coverage: listed-fields` 不表示所有节点或所有供应商选项均被覆盖。编辑使用浅合并；顶层 null 删除字段，嵌套 params 整体替换而不是递归合并。
 - 对 `image-gen` / `image-edit` / `video` 可附 `modelProfile`，例如 `{"typeId":"image-gen","modelProfile":{"provider":"vidu","modelId":"vidu-image-3.2_image_2_6_pro","outputFormat":"gif"}}`。返回本地适配器对该规格的选项，不读取密钥、不探测网络、不构成该模型已配置、可运行或费用已确认的证明。连接/模型是否已启用和验证须另查 model.list / model.binding.resolve。未知型号有的适配器会使用兼容规格，不能拿非空选项当作支持证明。
 - 对已登记字段，graph.patch 和 graph.patch.propose 都会在写画布前拒绝错误类型、已声明的越界值或不合法的拆图行列乘积，返回 CONFIG_INVALID、操作序号与字段路径；不改存量画布。动态端口最终仍读 node.get。未登记字段有意兼容旧项目，不以此承诺所有字段已经校验。
+
+### 外部文案、图片、视频按指定坐标整批落画布
+
+1. 先通过 `media.import` 从该实例已授权的暂存目录登记图片、视频，或复用同项目的 `media.list` ID。登记与建图是两件事；建图失败不会删除已登记的素材。不能传任意路径或 URL。文本直接提供短正文，不从文件中提取。
+2. 调用只读 `media.planPlacement`；每批 1–32 项，各有唯一 ref 和画布坐标 x/y，可选 title。正文每项最多 4096 字符。图片、视频共用已登记 mediaId 自动分型，视频落为视频资产，**不会**调用生视频模型。只放置节点，不创建连线。
+   ```json
+   {"projectId":"PROJECT","items":[{"kind":"text","ref":"brief","text":"场景简介","x":0,"y":80},{"kind":"media","ref":"photo","mediaId":"IMAGE_ID","x":400,"y":80},{"kind":"media","ref":"clip","mediaId":"VIDEO_ID","x":800,"y":80}]}
+   ```
+3. 打开目标画布。把回执中的 `data.patch` 原样作为 `graph.patch.propose` 的输入，经画布人工确认落盘。有直接编辑权限时也可交给既有 `graph.patch`。二者都是单批写入，不必逐素材落盘；`expectedGraphVersion` 已绑定，冲突需重读、重规划，不自动重放。写入回执核对 ref → nodeId 后再用 `graph.get` 核对坐标，`node.get` 核对正文和内容。计划本身不会运行节点。

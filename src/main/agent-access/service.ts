@@ -1094,6 +1094,7 @@ export class LocalAccessService {
   ): Promise<unknown> {
     const id = input.projectId as string
     switch (operation) {
+      case 'media.planPlacement':
       case 'media.getRecipe':
       case 'media.batchExport':
         // F7 收尾：在 dispatch 分组分支委托 media-assets-ops 执行（需要受控导出目录），

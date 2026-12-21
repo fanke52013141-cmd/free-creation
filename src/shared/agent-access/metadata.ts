@@ -109,6 +109,7 @@ export const OPERATION_REQUIREMENTS: Record<string, readonly string[]> = {
   'environment.videoEngine.install': ['pythonRuntime', 'installConfirm'],
   'media.import': ['project'],
   'media.batchExport': ['project'],
+  'media.planPlacement': ['project'],
   'media.getRecipe': ['project', 'projectMedia'],
   'project.export': ['openProject'],
   'project.exportStructure': ['savedCanvasSnapshot'],

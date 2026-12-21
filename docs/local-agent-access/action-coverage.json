@@ -1758,9 +1758,10 @@
       "phase": "external",
       "external": [
         "media.import",
+        "media.planPlacement",
         "graph.patch"
       ],
-      "note": "F4：media.import 登记 + graph.patch media 引用建节点；拖放快捷路径与外部路径共用同一登记服务"
+      "note": "受控 media.import 登记；可选 media.planPlacement 按坐标规划短文本、已登记图片和视频；同一活动画布 graph.patch 或提案确认整批落盘。规划不写入、不授予导入权限。"
     },
     "canvas.chat.send": {
       "label": "发送对话消息",

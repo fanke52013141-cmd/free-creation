@@ -1,5 +1,6 @@
 import { z } from 'zod'
-import { identifier } from './common'
+import { identifier, revision } from './common'
+import { accessClientRef, GRAPH_NODE_COORD_LIMIT, GRAPH_NODE_TITLE_MAX_CHARS } from '../graph-ops'
 
 /**
  * 媒体素材族（F7 收尾）：产物生成来源读取 + 素材批量导出。
@@ -11,6 +12,25 @@ import { identifier } from './common'
  *   逐项回执便于核对部分失败，不用"总数"掩盖个别失败。
  */
 const mediaId = z.string().regex(/^[a-zA-Z0-9_-]{1,40}$/)
+
+// 计划只回显调用方提供的短正文，不读取文件正文；小批次保证请求和回执均适合本地传输。
+const position = z.number().finite().min(-GRAPH_NODE_COORD_LIMIT).max(GRAPH_NODE_COORD_LIMIT)
+const placementFields = {
+  ref: accessClientRef, x: position, y: position,
+  title: z.string().max(GRAPH_NODE_TITLE_MAX_CHARS).optional()
+}
+const inlineText = z.string().min(1).max(4096)
+const placementItem = z.discriminatedUnion('kind', [
+  z.object({ ...placementFields, kind: z.literal('text'), text: inlineText }).strict(),
+  z.object({ ...placementFields, kind: z.literal('media'), mediaId }).strict()
+])
+export const placementItems = z.array(placementItem).min(1).max(32)
+export type PlacementItem = z.infer<typeof placementItem>
+const placementOp = z.discriminatedUnion('nodeType', [
+  z.object({ ...placementFields, action: z.literal('node.create'), nodeType: z.literal('text'), text: inlineText }).strict(),
+  z.object({ ...placementFields, action: z.literal('node.create'), nodeType: z.enum(['image', 'video-asset']),
+    media: z.object({mediaId}).strict() }).strict()
+])
 
 /** 生成来源（recipe）的只读投影：字段白名单。
  * **绝不返回 `fullPrompt`（提示词正文）**——它是业务正文，不进接口也不进日志。 */
@@ -34,6 +54,11 @@ const recipeDto = z
   .strict()
 
 export const MEDIA_ASSET_OPERATIONS = {
+  'media.planPlacement': {
+    effect: 'read', idempotent: true, destructive: false, cost: 'none',
+    description: '按画布坐标将文本及本项目已登记的图片/视频 mediaId 组成一个只读落点计划；不会建图或读取文件正文。返回 patch 可提交给 graph.patch.propose 预览/人工确认，或由已有写权限提交 graph.patch；保存只在目标画布打开后发生。不接受文件路径或 URL。',
+    input: z.object({ projectId: identifier, items: placementItems }).strict()
+  },
   'media.getRecipe': {
     effect: 'read',
     idempotent: true,
@@ -60,6 +85,7 @@ export const MEDIA_ASSET_OPERATIONS = {
 } as const
 
 export const MEDIA_ASSET_OUTPUTS = {
+  'media.planPlacement': z.object({ patch: revision.extend({ ops: z.array(placementOp).min(1).max(32) }).strict() }).strict(),
   'media.getRecipe': z
     .object({
       projectId: identifier,
