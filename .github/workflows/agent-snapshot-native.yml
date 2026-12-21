@@ -1,0 +1,235 @@
+# TEMPORARY QA BRANCH ONLY. Do not merge or cherry-pick this workflow or its bundle into main.
+name: Canvas snapshot restore native Windows acceptance
+on:
+  push:
+    branches:
+      - 'qa/snapshot-restore-native-*'
+    paths:
+      - '.github/workflows/agent-snapshot-native.yml'
+permissions:
+  contents: read
+concurrency:
+  group: snapshot-native-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  native:
+    if: github.repository == 'fanke52013141-cmd/free-creation' && github.event_name == 'push' && startsWith(github.ref, 'refs/heads/qa/snapshot-restore-native-')
+    runs-on: windows-2025
+    timeout-minutes: 65
+    steps:
+      - uses: actions/checkout@v4
+        id: wrapper
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify approved wrapper and check out the exact candidate bundle
+        id: source
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $candidate = 'd20a3cc5f2f8965df60d79a0567e2ac4bfe2923e'
+          $base = '277bb2cde105969387d58a73342eef4b77ae27a0'
+          $treeExpected = 'd832a8ea12ace425a7b030118f8c0cd13bec99d1'
+          $bundleExpected = 'cc4afb37b32412e39b8cd68fd070cfefeeb02153975d5119b6e7e6eded976eee'
+          if ($env:GITHUB_REF -cne 'refs/heads/qa/snapshot-restore-native-d20a3cc' -or (git rev-parse HEAD) -cne $env:GITHUB_SHA -or (git show -s --format=%P HEAD) -cne $base) { throw 'Unexpected ref or parent for QA wrapper' }
+          $only = @('.github/workflows/agent-snapshot-native.yml','.github/workflows/snapshot-candidate.bundle')
+          $change = @(git diff --name-only --no-renames $base HEAD)
+          if ($LASTEXITCODE -ne 0 -or $change.Count -ne $only.Count -or (Compare-Object $only $change -CaseSensitive)) { throw 'Wrapper contains unexpected data' }
+          $bundleFile = Join-Path $env:RUNNER_TEMP 'snapshot-candidate.bundle'
+          Copy-Item -LiteralPath '.github/workflows/snapshot-candidate.bundle' -Destination $bundleFile
+          if ((Get-FileHash -Algorithm SHA256 -LiteralPath $bundleFile).Hash.ToLowerInvariant() -cne $bundleExpected) { throw 'Candidate bundle hash mismatch' }
+          git bundle verify $bundleFile
+          if ($LASTEXITCODE -ne 0) { throw 'Bundle missing prerequisite' }
+          if ((git bundle list-heads $bundleFile) -cne "$candidate HEAD") { throw 'Unexpected bundle tip' }
+          git fetch --no-tags $bundleFile HEAD
+          if ($LASTEXITCODE -ne 0 -or (git rev-parse FETCH_HEAD) -cne $candidate) { throw 'Cannot fetch exact candidate' }
+          git switch --detach $candidate
+          if ($LASTEXITCODE -ne 0 -or (git rev-parse HEAD) -cne $candidate -or (git show -s --format=%T HEAD) -cne $treeExpected) { throw 'Candidate tree mismatch' }
+          git ls-files --error-unmatch scripts/acceptance/agent-canvas-snapshot-restore-e2e.cjs
+          if ($LASTEXITCODE -ne 0 -or @(git status --porcelain=v1 --untracked-files=all).Count) { throw 'Candidate is not clean' }
+          "SNAPSHOT_SOURCE=$candidate" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "SNAPSHOT_TREE=$treeExpected" | Out-File -FilePath $env:GITHUB_ENV -Append
+      - uses: pnpm/action-setup@v4
+        id: pnpm
+        with:
+          run_install: false
+      - uses: actions/setup-node@v4
+        id: node
+        with:
+          node-version: '22'
+      - name: Install dependencies matching the candidate lock
+        id: deps
+        shell: pwsh
+        run: |
+          node -e "const [a,b]=process.versions.node.split('.').map(Number);if(a!==22||b<13||typeof require('node:sqlite').DatabaseSync!=='function')process.exit(1)"
+          if ($LASTEXITCODE -ne 0 -or (pnpm --version) -ne '10.33.0') { throw 'Unexpected toolchain' }
+          pnpm install --frozen-lockfile
+          exit $LASTEXITCODE
+      - name: Build clean dev QA build
+        id: build
+        shell: pwsh
+        run: |
+          if (@(git status --porcelain=v1 --untracked-files=no).Count) { throw 'Tracked changes before build' }
+          pnpm run build:qa
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (@(git status --porcelain=v1 --untracked-files=no).Count) { throw 'Tracked changes after build' }
+      - name: Run bounded process fixture regression on Windows
+        id: process_fixture
+        shell: pwsh
+        run: |
+          node --test scripts/test-snapshot-native-process.cjs
+          exit $LASTEXITCODE
+      - name: Restore and reverse in real Electron with CLI and MCP
+        id: test
+        timeout-minutes: 20
+        shell: pwsh
+        run: |
+          $env:CANVAS_QA_OUTPUT_ROOT = Join-Path $env:RUNNER_TEMP 'fc-snapshot-e2e'
+          node scripts/acceptance/agent-canvas-snapshot-restore-e2e.cjs *> (Join-Path $env:RUNNER_TEMP 'fc-snapshot-private.log')
+          exit $LASTEXITCODE
+      - name: Publish only sanitized acceptance counts and synthetic screenshots
+        id: evidence
+        if: always()
+        shell: python {0}
+        env:
+          WINDOWS_FIXTURE: '${{ steps.test.outcome }}'
+        run: |
+          import json, os, shutil, subprocess
+          from pathlib import Path
+          root = Path(os.environ['RUNNER_TEMP'])
+          native = root / 'fc-snapshot-e2e' / 'qa' / 'local-agent-access' / 'snapshot-restore'
+          receipt = native / 'receipt.json'
+          report = json.loads(receipt.read_text(encoding='utf-8')) if receipt.is_file() else {}
+          stage = report.get('stage')
+          phase = report.get('phase')
+          valid_phase = {'open-unconfirmed-preview','hard-stop-electron-tree','close-old-clients','relaunch-desktop','reopen-project','check-unconfirmed-restore','check-unconfirmed-graph-read','check-unconfirmed-revision','check-unconfirmed-content','check-unconfirmed-counts','check-unconfirmed-dialog','check-unconfirmed-status-read','check-unconfirmed-status'}
+          valid = {'boot','setup-profile-a','cancel-and-isolate','stale-preview','confirm-and-replay','restart-reverse','already-at-target','crash-before-confirm','isolated-storage-refusal','missing-media','active-task-blocks-restore'}
+          expected_tree = os.environ.get('SNAPSHOT_TREE','')
+          commit = os.environ.get('SNAPSHOT_SOURCE','')
+          exact = bool(commit and expected_tree) and subprocess.check_output(['git','rev-parse','HEAD'], text=True).strip() == commit and subprocess.check_output(['git','show','-s','--format=%T','HEAD'], text=True).strip() == expected_tree and not subprocess.check_output(['git','status','--porcelain=v1','--untracked-files=no'], text=True)
+          safe_dir = root / 'fc-snapshot-public'
+          safe_dir.mkdir()
+          screenshots = []
+          for name in ['preview.png', 'preview-short-window.png']:
+            if (native / name).is_file():
+              shutil.copyfile(native / name, safe_dir / name)
+              screenshots.append(name)
+          cases = report.get('checks', [])
+          checks = len(cases)
+          summary = dict(source=commit or None, tree=expected_tree or None, treeUnchanged=exact, stage=stage if stage in valid else None, checks=checks, phase=phase if phase in valid_phase else None, providerJobs=report.get('providerJobs'), screenshotCount=len(screenshots), runId=os.environ.get('GITHUB_RUN_ID'), status='failed')
+          passed = os.environ.get('WINDOWS_FIXTURE') == 'success' and report.get('status') == 'passed' and exact and checks == 10 and all(isinstance(c, str) for c in cases) and len(set(cases)) == 10 and type(report.get('providerJobs')) is int and report.get('providerJobs') == 0 and len(screenshots) == 2
+          if passed: summary['status'] = 'passed'
+          (safe_dir / 'receipt.json').write_text(json.dumps(summary, indent=2), encoding='utf-8')
+          print(json.dumps(summary, sort_keys=True))
+          raise SystemExit(0 if passed else 1)
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: native-snapshot-evidence
+          path: '${{ runner.temp }}/fc-snapshot-public'
+          if-no-files-found: ignore
+          retention-days: 7
+      - name: Check full Node and Web types on the exact candidate
+        if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
+        timeout-minutes: 12
+        shell: pwsh
+        run: |
+          pnpm run typecheck:node
+          $nodeResult = $LASTEXITCODE
+          pnpm run typecheck:web
+          $webResult = $LASTEXITCODE
+          Write-Output "SNAPSHOT_TYPECHECK node=$nodeResult web=$webResult"
+          if ($nodeResult -ne 0 -or $webResult -ne 0) { exit 1 }
+  # QA BRANCH ONLY. Append under existing jobs:; never add to the product tree.
+  promote_clean_product:
+    name: Stage validated product tree on a new branch (no main write)
+    needs: native
+    if: >-
+      ${{ needs.native.result == 'success' &&
+          github.event_name == 'push' &&
+          github.repository == 'fanke52013141-cmd/free-creation' &&
+          github.ref == 'refs/heads/qa/snapshot-restore-native-d20a3cc' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      CAND: 'd20a3cc5f2f8965df60d79a0567e2ac4bfe2923e'
+      TREE: 'd832a8ea12ace425a7b030118f8c0cd13bec99d1'
+      BASE: '277bb2cde105969387d58a73342eef4b77ae27a0'
+      PREREQ: '82e1731ad75104a32040b4cf7f8c42a4e07cbad6'
+      BUNDLE_SHA256: 'cc4afb37b32412e39b8cd68fd070cfefeeb02153975d5119b6e7e6eded976eee'
+      DIFF_SHA256: '4ff226c36f1bc608ba0fd813e9480616c1d05d94805d3ce28d8819f44d21229e'
+      DEST: 'refs/heads/integration/canvas-snapshot-d20a3cc'
+      GIT_NO_REPLACE_OBJECTS: '1'
+      GIT_TERMINAL_PROMPT: '0'
+    steps:
+      - name: Read only the verified QA wrapper on a fresh runner
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Construct product commit solely from verified Git objects
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config --local core.hooksPath /dev/null
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git show -s --format=%P HEAD)" = "$BASE"
+          test "$(git rev-parse "$BASE^{tree}")" = "$(git rev-parse "$PREREQ^{tree}")"
+          expected=$'.github/workflows/agent-snapshot-native.yml\n.github/workflows/snapshot-candidate.bundle'
+          test "$(git diff --no-renames --name-only "$BASE" HEAD)" = "$expected"
+          bundle="$RUNNER_TEMP/exact-stage.bundle"
+          git cat-file blob 'HEAD:.github/workflows/snapshot-candidate.bundle' > "$bundle"
+          printf '%s  %s\n' "$BUNDLE_SHA256" "$bundle" | sha256sum -c -
+          git bundle verify "$bundle"
+          test "$(git bundle list-heads "$bundle")" = "$CAND HEAD"
+          git -c protocol.file.allow=always fetch --no-tags "$bundle" HEAD
+          test "$(git rev-parse FETCH_HEAD)" = "$CAND"
+          test "$(git rev-parse "$CAND^{tree}")" = "$TREE"
+          git merge-base --is-ancestor "$PREREQ" "$CAND"
+          git -c diff.orderFile=/dev/null diff --raw --no-renames --no-abbrev -z "$BASE" "$CAND" > "$RUNNER_TEMP/clean-product.diff.raw"
+          printf '%s  %s\n' "$DIFF_SHA256" "$RUNNER_TEMP/clean-product.diff.raw" | sha256sum -c -
+          python3 - <<'PY'
+          import os, subprocess
+          raw = subprocess.check_output(['git','diff','--raw','--no-renames','--no-abbrev','-z',os.environ['BASE'],os.environ['CAND']])
+          entries = raw.split(b'\x00')
+          assert len(entries) > 2 and entries.pop() == b'' and len(entries) % 2 == 0
+          for header, path in zip(entries[::2], entries[1::2]):
+              assert header.split()[-1] in (b'A',b'M',b'D')
+              assert header.split()[1] in (b'000000',b'100644',b'100755')
+              assert path.split(b'/')[0] in (b'docs',b'scripts',b'src',b'test') and b'/.github/' not in b'/'+path
+              assert not path.endswith(b'.bundle')
+          PY
+          stamp=$(git show -s --format=%cI "$CAND")
+          export GIT_AUTHOR_NAME='github-actions[bot]' GIT_COMMITTER_NAME='github-actions[bot]'
+          export GIT_AUTHOR_EMAIL='41898282+github-actions[bot]@users.noreply.github.com' GIT_COMMITTER_EMAIL='41898282+github-actions[bot]@users.noreply.github.com'
+          export GIT_AUTHOR_DATE="$stamp" GIT_COMMITTER_DATE="$stamp"
+          product=$(git commit-tree "$TREE" -p "$BASE" -m '画布：支持原位恢复快照与本机确认' -m "来源：$CAND。含恢复预览、确认、检查点和 Agent 提案；保留原位恢复测试。未并入临时验收工作流或打包文件。")
+          test "$(git show -s --format='%T %P' "$product")" = "$TREE $BASE"
+          printf 'PRODUCT=%s\n' "$product" >> "$GITHUB_ENV"
+      - name: Create only the pinned non-main integration ref
+        shell: bash
+        env:
+          PROMOTION_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$DEST" = 'refs/heads/integration/canvas-snapshot-d20a3cc'
+          url=https://github.com/fanke52013141-cmd/free-creation.git
+          auth=$(printf 'x-access-token:%s' "$PROMOTION_TOKEN" | base64 -w0)
+          echo "::add-mask::$auth"
+          export GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_0='http.https://github.com/.extraheader' GIT_CONFIG_VALUE_0="Authorization: Basic $auth"
+          export GIT_CONFIG_KEY_1=http.followRedirects GIT_CONFIG_VALUE_1=false
+          unset PROMOTION_TOKEN auth
+          main=$(git ls-remote --exit-code "$url" refs/heads/main)
+          test "$main" = "$BASE"$'\trefs/heads/main'
+          current=$(git ls-remote "$url" "$DEST")
+          if test -z "$current"; then
+            # An empty expected value enforces create-only: Git rejects every existing destination.
+            git -c push.followTags=false push --atomic --force-with-lease="$DEST:" "$url" "$PRODUCT:$DEST"
+          else
+            test "$current" = "$PRODUCT"$'\t'"$DEST"
+          fi
+          test "$(git ls-remote --exit-code "$url" "$DEST")" = "$PRODUCT"$'\t'"$DEST"
+          printf 'Product %s (tree %s), %s; native run %s. Main unchanged by this job.\n' "$PRODUCT" "$TREE" "$DEST" "$GITHUB_RUN_ID" >> "$GITHUB_STEP_SUMMARY"
