@@ -40,19 +40,19 @@ interface DesktopTask {
   committing: () => void
   finish: () => void
 }
-type TaskEntry = { controller: AbortController; committing: boolean }
+type TaskEntry = { controller: AbortController; committing: boolean; canvasRun: boolean }
 const projects = new Map<string, Map<string, TaskEntry>>()
 
 export function hasDesktopTask(projectId: string): boolean {
   return Boolean(projects.get(projectId)?.size)
 }
 
-export function registerDesktopTask(projectId: string, taskId: string): DesktopTask | null {
+export function registerDesktopTask(projectId: string, taskId: string, canvasRun = false): DesktopTask | null {
   if (!projectId || !taskId) return null
   const active = projects.get(projectId) ?? new Map<string, TaskEntry>()
   if (active.has(taskId)) return null
   projects.set(projectId, active)
-  const task = { controller: new AbortController(), committing: false }
+  const task = { controller: new AbortController(), committing: false, canvasRun }
   active.set(taskId, task)
   return {
     signal: task.controller.signal,
@@ -77,6 +77,6 @@ export function cancelDesktopTask(projectId: string, taskId?: string): boolean {
 /** A destroyed canvas cannot own an unanswered dialog or future dispatch. */
 export function abortDesktopProjectTasks(projectId: string): void {
   for (const task of projects.get(projectId)?.values() ?? []) {
-    if (!task.committing) task.controller.abort()
+    if (task.canvasRun && !task.committing) task.controller.abort()
   }
 }

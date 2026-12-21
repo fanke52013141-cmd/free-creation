@@ -1505,6 +1505,9 @@ async function executeNodeOnce(
       return { status: 'skipped', waiting: true, reason: '此节点流正在等待人工。请继续原运行，不要重新开始。' }
     }
     if (!reply?.ok && current.meta?.compositeWaiting) {
+      // A visual hint without a ledger response is not proof of durable handoff.
+      // Fail closed; never run the child a second time to find out.
+      if (ctx.handoffStandaloneHuman) throw new Error('HUMAN_WAIT_UNVERIFIED')
       return { status: 'skipped', waiting: true, reason: '暂时无法确认人工等待状态，请稍后查看运行步骤。' }
     }
   }

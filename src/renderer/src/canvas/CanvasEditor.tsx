@@ -1378,7 +1378,7 @@ export function CanvasEditor({
                 }
                 assertWholeCanvasAdmission(plan, admission)
                 const taskId = request.taskId
-                const task = registerDesktopTask(project.id, taskId)
+                const task = registerDesktopTask(project.id, taskId, true)
                 if (!task) throw new Error('TASK_ALREADY_RUNNING')
                 const report = (status: 'running' | 'completed' | 'failed' | 'cancelled' | 'handed-off', fields?: { error?: string; handoffNodeId?: string }): void => {
                   window.api.reportLocalAgentTask({ taskId, projectId: project.id, status, ...fields })
@@ -1401,8 +1401,9 @@ export function CanvasEditor({
                     else if (outcome === 'cancelled' || task.signal.aborted) report('cancelled')
                     else report('failed', { error: 'WORKFLOW_FAILED' })
                   } catch (error) {
-                    const stale = error instanceof Error && error.message === 'REVISION_CONFLICT'
-                    report(task.signal.aborted ? 'cancelled' : 'failed', { error: stale ? 'REVISION_CONFLICT' : 'WORKFLOW_OR_SAVE_FAILED' })
+                    const code = error instanceof Error && ['REVISION_CONFLICT', 'HUMAN_WAIT_UNVERIFIED'].includes(error.message)
+                      ? error.message : 'WORKFLOW_OR_SAVE_FAILED'
+                    report(task.signal.aborted ? 'cancelled' : 'failed', { error: code })
                   } finally { task.finish() }
                 })()
               } catch (error) {
