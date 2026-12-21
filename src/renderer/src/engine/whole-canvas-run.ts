@@ -8,7 +8,10 @@ import { runWorkflow, withoutAgentFlowControlledNodes } from './executor'
 import { compileIterationGraph } from './topology'
 import { guiWorkflowInputOptions } from '../stores/workflowInput'
 
-function capture(editor: Editor, projectId: string): {
+function capture(
+  editor: Editor,
+  projectId: string
+): {
   graph: ReturnType<typeof deriveGraph>
   intent: string
 } {
@@ -18,20 +21,32 @@ function capture(editor: Editor, projectId: string): {
   // children as well: changing their parameters changes their parent's work.
   // Shape positions, selection, timestamps and normal progress are not inputs.
   const intent = canonicalFlowJson({
-    version: 1, projectId,
+    version: 1,
+    projectId,
     nodes: full.nodes.map((node) => {
       const shape = editor.getShape<NodeCardShape>(node.id as TLShapeId)
       if (!shape) throw new Error('REVISION_CONFLICT')
       return {
-        id: node.id, type: node.type, contractVersion: node.contractVersion,
-        ports: node.ports, title: node.title, config: shape.props.config, text: shape.props.text,
-        mediaId: shape.props.mediaId, mediaPath: shape.props.mediaPath, mediaMime: shape.props.mediaMime,
+        id: node.id,
+        type: node.type,
+        contractVersion: node.contractVersion,
+        ports: node.ports,
+        title: node.title,
+        config: shape.props.config,
+        text: shape.props.text,
+        mediaId: shape.props.mediaId,
+        mediaPath: shape.props.mediaPath,
+        mediaMime: shape.props.mediaMime,
         // Variable cards can source frozen output/manifest rather than their display text.
-        pinnedOutput: shape.meta?.pinnedOutput, flowAssetRef: shape.meta?.flowAssetRef,
+        pinnedOutput: shape.meta?.pinnedOutput,
+        flowAssetRef: shape.meta?.flowAssetRef,
         compositeManifest: shape.meta?.compositeManifest,
-        compositeVersion: shape.meta?.compositeVersion, humanTask: shape.meta?.humanTask,
-        humanTaskPending: shape.meta?.humanTaskPending, humanTaskView: shape.meta?.humanTaskView,
-        humanTaskDraft: shape.meta?.humanTaskDraft, stateMachine: shape.meta?.stateMachine,
+        compositeVersion: shape.meta?.compositeVersion,
+        humanTask: shape.meta?.humanTask,
+        humanTaskPending: shape.meta?.humanTaskPending,
+        humanTaskView: shape.meta?.humanTaskView,
+        humanTaskDraft: shape.meta?.humanTaskDraft,
+        stateMachine: shape.meta?.stateMachine,
         stateMachinePending: shape.meta?.stateMachinePending,
         // A director's published receipt is a manual business input, not ordinary run telemetry.
         directorPublication: node.type === 'director' ? shape.meta?.nodeResult : undefined
@@ -58,13 +73,21 @@ export async function planWholeCanvas(editor: Editor, projectId: string): Promis
   if (compiled.invalidScope) throw new Error('INVALID_WORKFLOW_SCOPE')
   if (!compiled.order) throw new Error('WORKFLOW_CYCLE')
   const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(intent))
-  const scopeHash = Array.from(new Uint8Array(bytes), (b) => b.toString(16).padStart(2, '0')).join('')
+  const scopeHash = Array.from(new Uint8Array(bytes), (b) => b.toString(16).padStart(2, '0')).join(
+    ''
+  )
   const assertCurrent = (): void => {
     if (capture(editor, projectId).intent !== intent) throw new Error('REVISION_CONFLICT')
   }
   // Hashing is asynchronous: an edit while hashing must not receive the old receipt.
   assertCurrent()
-  return { graph, nodeCount: graph.nodes.length, edgeCount: graph.edges.length, scopeHash, assertCurrent }
+  return {
+    graph,
+    nodeCount: graph.nodes.length,
+    edgeCount: graph.edges.length,
+    scopeHash,
+    assertCurrent
+  }
 }
 
 type WholeCanvasAdmission = {
@@ -78,22 +101,32 @@ export function assertWholeCanvasAdmission(
   plan: WholeCanvasPlan,
   args: Omit<WholeCanvasAdmission, 'abortSignal'>
 ): void {
-  if (args.getGraphVersion() !== args.expectedGraphVersion || args.expectedScopeHash !== plan.scopeHash)
+  if (
+    args.getGraphVersion() !== args.expectedGraphVersion ||
+    args.expectedScopeHash !== plan.scopeHash
+  )
     throw new Error('REVISION_CONFLICT')
   if (!plan.nodeCount) throw new Error('EMPTY_CANVAS')
   plan.assertCurrent()
 }
 
 export async function runAdmittedWholeCanvas(
-  editor: Editor, projectId: string, providers: ProviderSummary[], args: WholeCanvasAdmission,
+  editor: Editor,
+  projectId: string,
+  providers: ProviderSummary[],
+  args: WholeCanvasAdmission,
   prepared?: WholeCanvasPlan
 ): ReturnType<typeof runWorkflow> {
-  const plan = prepared ?? await planWholeCanvas(editor, projectId)
+  const plan = prepared ?? (await planWholeCanvas(editor, projectId))
   const assertCurrent = (): void => assertWholeCanvasAdmission(plan, args)
   if (args.abortSignal.aborted) return 'cancelled'
   // The GUI whole-run kernel is the sole execution authority: full fee consent,
   // input dialogs, human waits, previous unknown supplier receipts, and DAG scheduling.
-  return runWorkflow(editor, projectId, providers,
+  return runWorkflow(
+    editor,
+    projectId,
+    providers,
     { ...guiWorkflowInputOptions, abortSignal: args.abortSignal },
-    { graph: plan.graph, assertCurrent })
+    { graph: plan.graph, assertCurrent }
+  )
 }
