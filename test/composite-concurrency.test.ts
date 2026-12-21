@@ -247,6 +247,7 @@ function makeHarness(hold: ReturnType<typeof defer>, start: 'ok' | 'reject' | 'd
     })
   )
   const desktop = {
+    probeWorkbench: async () => true,
     run: async (r: any) => {
       handshakes.push(r)
       const requestId = crypto.randomUUID()

@@ -422,6 +422,55 @@ describe('backdrop.create / backdrop.delete', () => {
     expect(deleted).toHaveLength(0)
   })
 
+  it('creates three aligned cards and a named board using only same-patch refs', () => {
+    const { editor, created, updated } = mockEditor([])
+    const refs = ['first', 'second', 'third']
+    const result = planGraphPatch(editor, [
+      ...refs.map((ref, index) => ({ action: 'node.create', ref, nodeType: 'image', x: 100 + 320 * index, y: 200 })),
+      { ...create, nodeIds: refs },
+      { action: 'backdrop.update', backdropId: create.backdropId, title: '产品参考' }
+    ], [])
+    if (!result.ok) throw new Error(result.issue.code)
+    result.plan.apply(editor)
+    expect(created.slice(0, 3).map((shape) => [shape.x, shape.y])).toEqual([[100, 200], [420, 200], [740, 200]])
+    expect(created[3].props.memberIds).toEqual(result.plan.created.map((row) => row.nodeId))
+    expect(updated.at(-1)).toMatchObject({ id: 'shape:board', props: { title: '产品参考' } })
+  })
+
+  it('does not partially create a card on a dangling backdrop ref', () => {
+    const { editor, created } = mockEditor([])
+    expect(planGraphPatch(editor, [
+      { action: 'node.create', ref: 'a', nodeType: 'image', x: 1, y: 2 },
+      { ...create, nodeIds: ['a', 'unknown'] }
+    ], [])).toMatchObject({ ok: false, issue: { code: 'NODE_NOT_FOUND' } })
+    expect(created).toEqual([])
+  })
+
+  it.each([
+    ['horizontal', [[20, 50], [180, 50]]],
+    ['vertical', [[20, 50], [20, 145]]]
+  ] as const)('uses the desktop %s arrangement with requested spacing', (layout, expected) => {
+    const first = card('a', 20, 50)
+    const second = card('b', 60, 80)
+    const board = { ...groupShape('board', []), type: 'backdrop', props: { memberIds: [first.id, second.id] } }
+    const { editor } = mockEditor([first, second, board])
+    let moves: { x: number; y: number }[] = []
+    Object.assign(editor, {
+      getShapePageBounds: (id: string) => {
+        const s = id === first.id ? first : second
+        return { x: s.x, y: s.y, w: 100, h: 80 }
+      },
+      getShapePageTransform: () => undefined,
+      getPointInParentSpace: (_s: unknown, point: { x: number; y: number }) => point,
+      updateShapes: (items: { x: number; y: number }[]) => { moves = items }
+    })
+    const result = planGraphPatch(editor, [{ action: 'backdrop.arrange', backdropId: board.id,
+      layout, gapX: 60, gapY: 15 }], [])
+    if (!result.ok) throw new Error(result.issue.code)
+    result.plan.apply(editor)
+    expect(moves.map(({ x, y }) => [x, y])).toEqual(expected)
+  })
+
   it('normalizes title and color for external backdrop updates', () => {
     const { editor, updated } = mockEditor([
       { ...groupShape('board', []), type: 'backdrop' } as MockShape

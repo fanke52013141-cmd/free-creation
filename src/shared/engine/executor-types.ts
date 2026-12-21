@@ -158,6 +158,8 @@ export interface NodeDiagnosticsContext {
  * 直接调用 main/gateway 模块的实现。
  */
 export interface NodeExecutionContext {
+  /** Only the external whole-canvas parent transfers control to an unbound human assignment. */
+  handoffStandaloneHuman?: boolean
   executionId?: string
   iteration?: import('../contracts').IterationIdentity
   /** Desktop form submission scoped to the observed coordinator wait. */

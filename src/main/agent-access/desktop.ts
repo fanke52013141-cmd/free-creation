@@ -34,6 +34,10 @@ type AccessAskInput = Omit<DesktopRequest, 'requestId' | 'expiresAt'> & {
 }
 
 export interface AccessDesktop {
+  /** Interrupt exactly one admitted run, even while the serialized graph bridge is reading. */
+  cancelTask?(projectId: string, taskId: string): Promise<boolean>
+  /** Prove that the live business UI (not a hidden/background host) can accept work. */
+  probeWorkbench?(): Promise<boolean>
   run(
     input: Omit<DesktopRequest, 'requestId' | 'expiresAt'>,
     commit?: (version: number) => ProjectMeta,
@@ -142,6 +146,25 @@ export function createAccessDesktop(getWindow: () => BrowserWindow | null): Acce
     }
   })
   return {
+    async cancelTask(projectId, taskId) {
+      // This independent control can only stop a registered task in the owning
+      // project. It cannot commit graph changes or approve an execution dialog.
+      const reply = await this.ask({ action: 'cancel-run', projectId, taskId }, 5000)
+      return reply.authorized
+    },
+    async probeWorkbench() {
+      const window = getWindow()
+      if (!window || window.isDestroyed() || window.webContents.isDestroyed() ||
+          window.webContents.isCrashed() || (!window.isVisible() && !window.isMinimized())) return false
+      try {
+        // Only the boot-ready workbench listener can acknowledge this side-effect-free probe.
+        const reply = await this.run({ action: 'workbench-ready', projectId: 'workbench' }, undefined, 2500)
+        return reply.result === 'workbench-ready'
+      } catch (error) {
+        if (error instanceof DesktopAccessError && error.code === 'RESOURCE_BUSY') throw error
+        return false
+      }
+    },
     run(input, commit, timeoutMs = 10000): Promise<{ graphVersion: number; result?: unknown }> {
       if (pending) return Promise.reject(new DesktopAccessError('RESOURCE_BUSY'))
       const window = getWindow()
@@ -242,7 +265,7 @@ export function createAccessDesktop(getWindow: () => BrowserWindow | null): Acce
           settle({ authorized: false, code: 'DESKTOP_LOST' })
         }
         const timer = setTimeout(() => {
-          settle({ authorized: false, code: 'PUBLISH_AUTHORIZATION_EXPIRED' })
+          settle({ authorized: false, code: request.action === 'cancel-run' ? 'DESKTOP_TIMEOUT' : 'PUBLISH_AUTHORIZATION_EXPIRED' })
         }, bounded)
         interactive.set(request.requestId, { request, sender, timer, settle })
         sender.once('render-process-gone', lost)

@@ -25,11 +25,14 @@ afterEach(() => vi.useRealTimers())
 function fixture() {
   const contents = Object.assign(new EventEmitter(), {
     mainFrame: {},
+    isCrashed: () => false,
     isDestroyed: () => false,
     send: vi.fn()
   })
   const window = Object.assign(new EventEmitter(), {
     isDestroyed: () => false,
+    isVisible: () => true,
+    isMinimized: () => false,
     webContents: contents
   })
   const desktop = createAccessDesktop(() => window as any)
@@ -119,4 +122,53 @@ it('headless timeout is final; a late native allow cannot change it', async () =
   answer({ response: 0 })
   await Promise.resolve()
   expect(nativeDialog.show).toHaveBeenCalledTimes(1)
+})
+
+it.each(['visible', 'minimized'] as const)('only a boot-ready %s workbench admits external flow work', async state => {
+  const f = fixture()
+  f.window.isVisible = () => state === 'visible'
+  f.window.isMinimized = () => state === 'minimized'
+  const check = f.desktop.probeWorkbench!()
+  const request = f.request()
+  expect(request.action).toBe('workbench-ready')
+  f.reply({ requestId: request.requestId, projectId: request.projectId, ok: true, graphVersion: 0, result: 'workbench-ready' })
+  await expect(check).resolves.toBe(true)
+})
+it.each(['hidden','crashed','closed','renderer-gone'] as const)('rejects a %s workbench without a run dispatch', async state => {
+  const f = fixture()
+  f.window.isVisible = () => state !== 'hidden'
+  f.window.isDestroyed = () => state === 'closed'
+  f.contents.isCrashed = () => state === 'crashed'
+  f.contents.isDestroyed = () => state === 'renderer-gone'
+  await expect(f.desktop.probeWorkbench!()).resolves.toBe(false)
+  expect(f.contents.send).not.toHaveBeenCalled()
+})
+it('a visible window without a boot-ready workbench listener does not count as open', async () => {
+  const f = fixture(), check = f.desktop.probeWorkbench!()
+  await vi.advanceTimersByTimeAsync(2500)
+  await expect(check).resolves.toBe(false)
+})
+
+it('acknowledges a task-scoped canvas cancel independently while a graph read keeps its normal serialization', async () => {
+  const f = fixture()
+  const read = f.desktop.run({ action: 'read-graph', projectId: 'p' })
+  const readRequest = f.request()
+  const stop = f.desktop.cancelTask!('p', 'run-owned')
+  const cancelRequest = f.contents.send.mock.calls[1][1]
+  expect(cancelRequest).toMatchObject({ action: 'cancel-run', projectId: 'p', taskId: 'run-owned' })
+  expect(cancelRequest.requestId).not.toBe(readRequest.requestId)
+  // Finishing the independent control must not free a pending write/commit slot.
+  f.reply({ requestId: cancelRequest.requestId, projectId: 'p', ok: true, graphVersion: 4 })
+  await expect(stop).resolves.toBe(true)
+  await expect(f.desktop.run({ action: 'flush', projectId: 'p' })).rejects.toMatchObject({ code: 'RESOURCE_BUSY' })
+  f.reply({ requestId: readRequest.requestId, projectId: 'p', ok: true, graphVersion: 4 })
+  await expect(read).resolves.toMatchObject({ graphVersion: 4 })
+})
+
+it('does not report cancellation as acknowledged when the independent renderer control times out', async () => {
+  const f = fixture()
+  const stop = f.desktop.cancelTask!('p', 'run-owned')
+  await vi.advanceTimersByTimeAsync(5000)
+  await expect(stop).resolves.toBe(false)
+  expect(f.contents.send).toHaveBeenCalledTimes(1)
 })

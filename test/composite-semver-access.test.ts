@@ -118,6 +118,7 @@ describe('BL-34 / NF-11.2 节点流 major.minor 外部契约一致性', () => {
         exportDirectory: join(directory, 'exports'),
         activeProjectId: () => null,
         desktop: {
+          probeWorkbench: async () => true,
           async run() {
             return {}
           },

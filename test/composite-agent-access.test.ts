@@ -154,6 +154,38 @@ function textFlowManifest(capabilityId: string, outputIds = ['result']): Composi
 }
 
 describe('组合能力 Agent 契约（P1 对等）', () => {
+  it('工作台未打开时启动/重试/继续均拒绝；没有原画布不是运行条件', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'canvas-workbench-admission-'))
+    const prev = process.env.CANVAS_DATA_DIR
+    process.env.CANVAS_DATA_DIR = directory
+    try {
+      let probes = 0, sends = 0
+      const service = new LocalAccessService({
+        instanceId: 'closed-workbench', appVersion: 'test', exportDirectory: join(directory, 'exports'),
+        activeProjectId: () => null, desktop: {
+          async probeWorkbench() { probes++; return false },
+          async run() { sends++; return { graphVersion: 0 } },
+          async ask() { return { authorized: false } }
+        }
+      })
+      for (const [operationId,input] of [
+        ['composite.execute',{capabilityId:'never-start',confirmCost:true}],
+        ['composite.run.retry',{runId:'never-start'}],
+        ['composite.run.resume',{runId:'never-start'}]
+      ] as const) {
+        const reply = await service.dispatch({ apiVersion:1, operationVersion:1, operationId,
+          clientId:'cli', requestId:randomUUID(), idempotencyKey:`${Date.now()}:${randomUUID()}`,
+          expectedDataStoreId:service.dataStoreId, input })
+        expect(reply.error?.code).toBe('DESKTOP_UNAVAILABLE')
+      }
+      expect([probes,sends]).toEqual([3,0])
+      expect(getDb().prepare('SELECT COUNT(*) AS n FROM composite_runs').get()).toEqual({n:0})
+    } finally {
+      closeDb()
+      if (prev === undefined) delete process.env.CANVAS_DATA_DIR; else process.env.CANVAS_DATA_DIR = prev
+      rmSync(directory,{recursive:true,force:true})
+    }
+  })
   it('节点流重试保留执行前失败的标量输入，并拒绝重放已执行的远端步骤', async () => {
     const directory = mkdtempSync(join(tmpdir(), 'canvas-composite-retry-'))
     const priorDirectory = process.env.CANVAS_DATA_DIR
@@ -167,6 +199,7 @@ describe('组合能力 Agent 契约（P1 对等）', () => {
         exportDirectory: join(directory, 'exports'),
         activeProjectId: () => null,
         desktop: {
+          probeWorkbench: async () => true,
           async run(request) {
             calls.push(request)
             return {}
@@ -210,8 +243,9 @@ describe('组合能力 Agent 契约（P1 对等）', () => {
     }
   })
 
-  it('composite.* 二十项操作全部进入统一 Registry，输入输出成对', () => {
-    expect(Object.keys(COMPOSITE_OPERATIONS)).toHaveLength(20)
+  it('composite.* 操作全部进入统一 Registry，输入输出成对且包含选区封装', () => {
+    expect(Object.keys(COMPOSITE_OPERATIONS).sort()).toEqual(Object.keys(COMPOSITE_OUTPUTS).sort())
+    expect(COMPOSITE_OPERATIONS).toHaveProperty('composite.planFromSelection')
     expect(COMPOSITE_OPERATIONS).toHaveProperty('composite.upgrade.apply')
     expect(COMPOSITE_OPERATIONS).toHaveProperty('composite.references')
     expect(COMPOSITE_OPERATIONS).toHaveProperty('composite.delete')
@@ -283,6 +317,7 @@ describe('组合能力 Agent 契约（P1 对等）', () => {
         exportDirectory: join(directory, 'exports'),
         activeProjectId: () => 'headless-keys',
         desktop: {
+          probeWorkbench: async () => true,
           async run() {
             return {}
           },
@@ -365,7 +400,7 @@ describe('组合能力 Agent 契约（P1 对等）', () => {
       const service = new LocalAccessService({
         instanceId: 'wait-states', appVersion: 'test', exportDirectory: join(directory, 'exports'),
         activeProjectId: () => null,
-        desktop: { async run() { return {} }, async ask() { return { authorized: false } } }
+        desktop: { probeWorkbench: async () => true, async run() { return {} }, async ask() { return { authorized: false } } }
       })
       const statuses = [
         'accepted', 'running', 'waiting-input', 'completed', 'failed', 'cancelled', 'interrupted', 'unknown'
@@ -405,7 +440,7 @@ describe('组合能力 Agent 契约（P1 对等）', () => {
       const service = new LocalAccessService({
         instanceId: 'output-collision', appVersion: 'test', exportDirectory: join(directory, 'exports'),
         activeProjectId: () => null,
-        desktop: { async run() { return {} }, async ask() { return { authorized: true } } }
+        desktop: { probeWorkbench: async () => true, async run() { return {} }, async ask() { return { authorized: true } } }
       })
       const dispatch = (operationId: string, input: Record<string, unknown>) => service.dispatch({
         apiVersion: 1, operationVersion: 1, operationId, requestId: randomUUID(),
@@ -506,6 +541,7 @@ describe('组合能力 Agent 契约（P1 对等）', () => {
         instanceId: 'interrupted-resume', appVersion: 'test', exportDirectory: join(directory, 'exports'),
         activeProjectId: () => null,
         desktop: {
+          probeWorkbench: async () => true,
           async run(request) {
             calls.push(request)
             // 模拟真实 renderer 的 runStart：使用同一 repo CAS 领取续跑。
@@ -627,6 +663,7 @@ describe('组合能力 Agent 契约（P1 对等）', () => {
         instanceId: 'resubmit-schema', appVersion: 'test', exportDirectory: join(directory, 'exports'),
         activeProjectId: () => null,
         desktop: {
+          probeWorkbench: async () => true,
           async run() { return { graphVersion: 0 } },
           async ask() { return { authorized: true } }
         }
@@ -696,6 +733,7 @@ describe('组合能力 Agent 契约（P1 对等）', () => {
         instanceId: 'canvas-resume', appVersion: 'test', exportDirectory: join(directory, 'exports'),
         activeProjectId: () => null,
         desktop: {
+          probeWorkbench: async () => true,
           async run(request) {
             calls.push(request)
             return { graphVersion: 0 }

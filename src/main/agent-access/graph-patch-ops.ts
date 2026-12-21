@@ -2,7 +2,8 @@ import {
   GRAPH_NODE_TEXT_MAX_CHARS,
   resolvePatchReferences,
   type CompositeResolutionMap,
-  type GraphPatchOp
+  type GraphPatchOp,
+  type MediaResolutionMap
 } from '../../shared/agent-access/graph-ops'
 import { getGraphPatchDeletionImpact, graphPatchConfirmationMessage } from '../../shared/agent-access/graph-patch-impact'
 import { prepareTimelineWrite, type TimelineMediaCatalog } from '../../shared/timeline-document'
@@ -63,6 +64,37 @@ export function prepareTimelineOps(file: ProjectFile, ops: GraphPatchOp[]): Grap
     if (key) timelines.set(key, prepared.text)
     return text === prepared.text ? op : { ...op, text: prepared.text }
   })
+}
+
+/**
+ * Resolve only from this project's trusted media registry; no caller path/MIME is accepted.
+ * Proposals and direct writes resolve every item before the desktop is touched, and again
+ * at admission. Only the dedicated image/video asset nodes require a matching kind.
+ */
+function resolveNodeMedia(file: ProjectFile, ops: readonly GraphPatchOp[]): MediaResolutionMap {
+  const resolutions: MediaResolutionMap = Object.create(null)
+  if (!ops.some(op => (op.action === 'node.create' || op.action === 'node.update') && op.media)) return resolutions
+  const catalog = new Map(listMedia(file.meta.id).map(asset => [asset.id, asset]))
+  const types = new Map<string, string>(file.nodes.map(node => [node.id, node.type]))
+  for (const [index, op] of ops.entries()) {
+    if (op.action === 'node.duplicate') {
+      const type = types.get(op.nodeId)
+      if (type && op.ref) types.set(op.ref, type)
+      continue
+    }
+    if (op.action !== 'node.create' && op.action !== 'node.update') continue
+    const type = op.action === 'node.create' ? op.nodeType : types.get(op.nodeId)
+    if (op.action === 'node.create' && op.ref) types.set(op.ref, op.nodeType)
+    if (!op.media) continue
+    const asset = catalog.get(op.media.mediaId)
+    if (!asset) throw new AccessFailure('MEDIA_NOT_FOUND', 'precheck', `op[${index}]`)
+    if ((type === 'image' && asset.kind !== 'image') || (type === 'video-asset' && asset.kind !== 'video')) {
+      throw new AccessFailure('INVALID_INPUT', 'precheck', `op[${index}]:asset-kind-mismatch`)
+    }
+    resolutions[asset.id] = { mediaId: asset.id, mediaPath: asset.path, mediaMime: asset.mime,
+      ...(asset.name ? { name: asset.name.slice(0, 200) } : {}) }
+  }
+  return resolutions
 }
 
 export interface GraphPatchOpsContext {
@@ -169,12 +201,8 @@ export function proposeGraphPatchOp(
       'precheck',
       'chat.patch must be submitted in its own batch'
     )
+  resolveNodeMedia(current, patchOps)
   for (const op of patchOps) {
-    const mediaRef =
-      op.action === 'node.create' || op.action === 'node.update' ? op.media : undefined
-    if (mediaRef && !listMedia(id).some((candidate) => candidate.id === mediaRef.mediaId)) {
-      throw new AccessFailure('MEDIA_NOT_FOUND', 'precheck', mediaRef.mediaId)
-    }
     if (op.action === 'chat.patch') {
       const chatNode = current.nodes.find((candidate) => candidate.id === op.nodeId)
       if (!chatNode || chatNode.type !== 'chat')
@@ -340,24 +368,8 @@ export async function executeGraphPatchOp(
         .map((e) => `op[${e.index}]:${e.code}`)
         .join(',')
     )
-  const mediaResolutions: Record<
-    string,
-    { mediaId: string; mediaPath: string; mediaMime: string; name?: string }
-  > = {}
-  const chatMediaResolutions: typeof mediaResolutions = {}
-  for (const op of input.ops as GraphPatchOp[]) {
-    const mediaRef =
-      op.action === 'node.create' || op.action === 'node.update' ? op.media : undefined
-    if (!mediaRef || mediaResolutions[mediaRef.mediaId]) continue
-    const asset = listMedia(id).find((candidate) => candidate.id === mediaRef.mediaId)
-    if (!asset) throw new AccessFailure('MEDIA_NOT_FOUND', 'precheck', mediaRef.mediaId)
-    mediaResolutions[mediaRef.mediaId] = {
-      mediaId: asset.id,
-      mediaPath: asset.path,
-      mediaMime: asset.mime,
-      ...(asset.name ? { name: asset.name.slice(0, 200) } : {})
-    }
-  }
+  const mediaResolutions = resolveNodeMedia(current, input.ops as GraphPatchOp[])
+  const chatMediaResolutions: MediaResolutionMap = Object.create(null)
   const patchOps = prepareTimelineOps(current, input.ops as GraphPatchOp[])
   const chatOpCount = patchOps.filter((op) => op.action === 'chat.patch').length
   if (chatOpCount > 0 && chatOpCount !== patchOps.length)
@@ -433,6 +445,7 @@ export async function executeGraphPatchOp(
       if (!admitted || admitted.meta.graphVersion !== version)
         throw new AccessFailure('REVISION_CONFLICT', 'patch-admission')
       prepareTimelineOps(admitted, patchOps)
+      resolveNodeMedia(admitted, patchOps)
       markCommitted()
       return admitted.meta
     }

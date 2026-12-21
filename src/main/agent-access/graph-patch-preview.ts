@@ -1,3 +1,4 @@
+import { agentNodeConfigIssue } from '../../shared/agent-access/node-config-fields'
 import { randomUUID } from 'node:crypto'
 import type Database from 'better-sqlite3'
 import {
@@ -303,6 +304,10 @@ export function precheckGraphPatchOps(options: {
           issue: { code: 'CONFIG_TOO_LARGE', detail: `op[${index}]: config exceeds 64KiB` }
         }
       }
+      if (op.config) {
+        const issue = agentNodeConfigIssue(op.nodeType, op.config, config)
+        if (issue) return { ok: false, issue: { code: 'CONFIG_INVALID', detail: `op[${index}]: ${issue}`.slice(0, 280) } }
+      }
       if (op.nodeType === 'code') {
         const errors = codePortConfigErrors(config)
         if (errors.length > 0) {
@@ -352,6 +357,8 @@ export function precheckGraphPatchOps(options: {
             issue: { code: 'CONFIG_TOO_LARGE', detail: `op[${index}]: config exceeds 64KiB` }
           }
         }
+        const issue = agentNodeConfigIssue(node.type, op.config, nextConfig)
+        if (issue) return { ok: false, issue: { code: 'CONFIG_INVALID', detail: `op[${index}]: ${issue}`.slice(0, 280) } }
         if (node.type === 'code') {
           const errors = codePortConfigErrors(nextConfig)
           if (errors.length > 0) {

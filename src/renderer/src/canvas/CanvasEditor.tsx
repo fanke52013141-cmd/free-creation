@@ -1,3 +1,5 @@
+import { readCanvasSelection } from '@shared/agent-access/canvas-selection'
+import { planAgentCompositeSelection } from '../composite/selection-plan'
 import { admitHumanTaskSubmission } from '@shared/agent-flow/human-task-submission'
 import { WorkflowInputDialog } from './WorkflowInputDialog'
 import { WorkflowInputsDialog } from './WorkflowInputsDialog'
@@ -74,7 +76,8 @@ import {
 import { mergeUnsavedLocalRecords, type StoreSnapshotLike } from './external-reload'
 import { CanvasSaveSession } from './canvas-save-session'
 import { assertCanvasIdle } from './canvas-navigation'
-import { desktopOwner, registerDesktopTask, cancelDesktopTask } from './desktop-routing'
+import { desktopOwner, registerDesktopTask, cancelDesktopTask, abortDesktopProjectTasks } from './desktop-routing'
+import { planWholeCanvas, assertWholeCanvasAdmission, runAdmittedWholeCanvas } from '../engine/whole-canvas-run'
 import { NODE_PORT_OUTSET, NODE_PORT_SIZE } from './edge-geometry'
 import { NODE_UI } from './node-ui-tokens'
 import { assetNodeTypeFor } from './asset-node-type'
@@ -85,7 +88,7 @@ import { useConfirmStore } from '../stores/confirm'
 import { parseDirectorProject } from '../nodes/director-data'
 import { readNodeConfig } from './node-persistence'
 import { publishDirectorOutput } from './director-frame'
-import { toGraphView } from '@shared/agent-access/graph-ops'
+import { projectBackdrops, toGraphView } from '@shared/agent-access/graph-ops'
 import { watchCanvasActivity, installNodeRemoval } from './canvas-lifecycle'
 import type { AiProcessConfig } from '../engine/executors/aiProcess'
 import { markUndoPoint } from './history'
@@ -1324,6 +1327,94 @@ export function CanvasEditor({
             // 注意：读取型请求（read-graph/execute-nodes/cancel-run）不得取消
             // 自动保存防抖计时器——否则未保存编辑会失去唯一的落盘调度。
             // ── F2 read-graph：只读权威宿主 latest 视图；不保存、不修改 ──
+            if (request.action === 'read-canvas-selection') {
+              const result = readCanvasSelection(editor.getSelectedShapeIds(), (id) => editor.getShape(id))
+              window.api.replyLocalAgentDesktop({
+                requestId: request.requestId,
+                projectId: project.id,
+                graphVersion: graphVersionRef.current,
+                ...(result ? { ok: true, result } : { ok: false, validated: true, errorCode: 'SELECTION_LIMIT_EXCEEDED' })
+              })
+              return
+            }
+            if (request.action === 'plan-composite-selection') {
+              if (!request.compositeSelection || request.compositeSelection.projectId !== project.id)
+                throw new Error('INVALID_INPUT')
+              const state = useSaveCoordinator.getState()
+              const graphVersion = graphVersionRef.current
+              window.api.replyLocalAgentDesktop({
+                requestId: request.requestId, projectId: project.id, ok: true, graphVersion,
+                result: planAgentCompositeSelection(deriveGraph(editor), request.compositeSelection, {
+                  graphVersion, unsaved: state.dirtyVersion !== state.persistedVersion
+                })
+              })
+              return
+            }
+            if (request.action === 'canvas-run-plan' || request.action === 'execute-canvas') {
+              const identifyCanvas = (): number =>
+                editorRef.current === editor && !restoreFailedRef.current &&
+                useAppStore.getState().currentProject?.id === project.id ? graphVersionRef.current : -1
+              const reply = (ok: boolean, fields: { errorCode?: string; result?: unknown } = {}): void => {
+                window.api.replyLocalAgentDesktop({
+                  requestId: request.requestId, projectId: project.id, ok,
+                  graphVersion: graphVersionRef.current, ...(!ok ? { validated: true } : {}), ...fields
+                })
+              }
+              try {
+                const before = identifyCanvas()
+                const plan = await planWholeCanvas(editor, project.id)
+                if (before < 0 || before !== identifyCanvas()) throw new Error('REVISION_CONFLICT')
+                if (Date.now() >= request.expiresAt) throw new Error('REQUEST_EXPIRED')
+                if (request.action === 'canvas-run-plan') {
+                  reply(true, { result: { scopeHash: plan.scopeHash, nodeCount: plan.nodeCount, edgeCount: plan.edgeCount } })
+                  return
+                }
+                if (!request.taskId || request.expectedGraphVersion === undefined || !request.expectedScopeHash)
+                  throw new Error('INVALID_INPUT')
+                if (useEngineStore.getState().phase !== 'idle') throw new Error('ENGINE_BUSY')
+                const admission = {
+                  expectedGraphVersion: request.expectedGraphVersion, expectedScopeHash: request.expectedScopeHash,
+                  getGraphVersion: identifyCanvas
+                }
+                assertWholeCanvasAdmission(plan, admission)
+                const taskId = request.taskId
+                const task = registerDesktopTask(project.id, taskId, true)
+                if (!task) throw new Error('TASK_ALREADY_RUNNING')
+                const report = (status: 'running' | 'completed' | 'failed' | 'cancelled' | 'handed-off', fields?: { error?: string; handoffNodeId?: string }): void => {
+                  window.api.reportLocalAgentTask({ taskId, projectId: project.id, status, ...fields })
+                }
+                report('running')
+                const result = runAdmittedWholeCanvas(editor, project.id, useGatewayStore.getState().providers,
+                  { ...admission, abortSignal: task.signal }, plan)
+                reply(true)
+                void (async () => {
+                  try {
+                    const finished = await result
+                    const outcome = task.signal.aborted && finished === 'waiting' ? 'cancelled' : finished
+                    task.committing()
+                    const waitingNode = outcome === 'waiting' ? useEngineStore.getState().lastWait?.nodeId : undefined
+                    if (outcome === 'completed' || outcome === 'waiting') await ensureCanvasSaved(project.id)
+                    if (outcome === 'waiting') {
+                      report('handed-off', waitingNode && /^shape:[a-zA-Z0-9_-]{1,160}$/.test(waitingNode)
+                        ? { handoffNodeId: waitingNode } : {})
+                    } else if (outcome === 'completed') report('completed')
+                    else if (outcome === 'cancelled' || task.signal.aborted) report('cancelled')
+                    else report('failed', { error: 'WORKFLOW_FAILED' })
+                  } catch (error) {
+                    const code = error instanceof Error && ['REVISION_CONFLICT', 'HUMAN_WAIT_UNVERIFIED'].includes(error.message)
+                      ? error.message : 'WORKFLOW_OR_SAVE_FAILED'
+                    report(task.signal.aborted ? 'cancelled' : 'failed', { error: code })
+                  } finally { task.finish() }
+                })()
+              } catch (error) {
+                const code = error instanceof Error ? error.message : ''
+                reply(false, { errorCode: [
+                  'REVISION_CONFLICT', 'WORKFLOW_CYCLE', 'INVALID_WORKFLOW_SCOPE', 'REQUEST_EXPIRED',
+                  'EMPTY_CANVAS', 'TASK_ALREADY_RUNNING', 'ENGINE_BUSY', 'INVALID_INPUT'
+                ].includes(code) ? code : 'CANVAS_NOT_READY' })
+              }
+              return
+            }
             if (request.action === 'workflow-run-plan') {
               window.api.replyLocalAgentDesktop({
                 requestId: request.requestId,
@@ -1337,9 +1428,10 @@ export function CanvasEditor({
             if (request.action === 'read-graph') {
               const save = useSaveCoordinator.getState()
               const view = toGraphView(
-                deriveGraph(editor),
+                { ...deriveGraph(editor), backdrops: projectBackdrops(editor.getCurrentPageShapes()) },
                 request.offset ?? 0,
-                request.limit ?? 100
+                request.limit ?? 100,
+                request.pages
               )
               window.api.replyLocalAgentDesktop({
                 requestId: request.requestId,
@@ -3573,6 +3665,7 @@ export function CanvasEditor({
     )
     return () => {
       for (const dispose of disposers) dispose()
+      abortDesktopProjectTasks(project.id)
       dismissWorkflowInputs(project.id)
       ++saveSession.current.reloadId
       if (autoConnectFrame !== null) cancelAnimationFrame(autoConnectFrame)

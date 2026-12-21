@@ -1,3 +1,4 @@
+import { agentNodeConfigIssue } from '@shared/agent-access/node-config-fields'
 import { isCompositeBindingBusy, planCompositeInstanceBinding } from '@shared/composite/instance-binding'
 import { ungroupCanvasShapes } from './stack-collapse'
 // 外部 graph.patch 的权威应用层（F2）。
@@ -245,6 +246,10 @@ export function planGraphPatch(
         : initialConfigString(spec, op.config, modelBindings)
       if (configByteLength(config) > GRAPH_NODE_CONFIG_MAX_BYTES)
         return fail(index, 'CONFIG_TOO_LARGE')
+      if (op.config) {
+        const issue = agentNodeConfigIssue(op.nodeType, op.config, config)
+        if (issue) return fail(index, 'CONFIG_INVALID', issue)
+      }
       // 代码节点非法 config 会让动态端口静默隐藏（外部 Agent 建链后才发现没端口）。
       // 在计划阶段就显式拒绝，错误信息带上具体配置问题。
       if (op.nodeType === 'code') {
@@ -313,6 +318,10 @@ export function planGraphPatch(
       if (op.config || updateResolution) {
         if (configByteLength(nextConfig) > GRAPH_NODE_CONFIG_MAX_BYTES)
           return fail(index, 'CONFIG_TOO_LARGE')
+        if (op.config) {
+          const issue = agentNodeConfigIssue(node.nodeType, op.config, nextConfig)
+          if (issue) return fail(index, 'CONFIG_INVALID', issue)
+        }
         if (node.nodeType === 'code') {
           const configErrors = codePortConfigErrors(nextConfig)
           if (configErrors.length > 0)
@@ -506,14 +515,14 @@ export function planGraphPatch(
             const board = ed.getShape(id)
             if (board?.type !== 'backdrop') return
             if (op.action === 'backdrop.move') moveBackdrop(ed, board, op.dx, op.dy)
-            else arrangeBackdrop(ed, board)
+            else arrangeBackdrop(ed, board, op.layout, { gapX: op.gapX, gapY: op.gapY })
           })
         }
         continue
       }
       if (exists || (existing && existing.type !== 'backdrop') || nodes.has(id) || edges.has(id))
         return fail(index, 'BACKDROP_ID_CONFLICT', op.backdropId)
-      const members = op.nodeIds.map(idOf)
+      const members = op.nodeIds.map((raw) => refToId.get(raw) ?? idOf(raw))
       if (new Set(members).size !== members.length) return fail(index, 'DUPLICATE_NODE', 'nodeIds')
       if (members.some((member) => !nodes.get(member)?.exists))
         return fail(index, 'NODE_NOT_FOUND', 'nodeIds')

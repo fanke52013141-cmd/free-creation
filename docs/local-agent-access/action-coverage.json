@@ -1711,9 +1711,13 @@
       "gui": "画布运行",
       "phase": "external",
       "external": [
-        "node.execute"
+        "graph.runPlan",
+        "graph.execute",
+        "run.get",
+        "run.wait",
+        "run.cancel"
       ],
-      "note": "F3 新增：node.execute subgraph 模式覆盖画布级闭包执行；付费上游需 confirmPaidRerun（GUI 弹窗的委托等价）；真实桌面验收待里程碑"
+      "note": "整图由已打开的画布解析；提交绑定图版本和范围指纹。外部提交一次，用同一个 taskId 查看、等待或请求取消，不枚举或分批提交目标。取消受理与最终状态必须分开判断，不代表已发生的费用可退。"
     },
     "canvas.workflow.run-selection": {
       "label": "运行所选及上游",
@@ -1758,9 +1762,10 @@
       "phase": "external",
       "external": [
         "media.import",
+        "media.planPlacement",
         "graph.patch"
       ],
-      "note": "F4：media.import 登记 + graph.patch media 引用建节点；拖放快捷路径与外部路径共用同一登记服务"
+      "note": "受控 media.import 登记；可选 media.planPlacement 按坐标规划短文本、已登记图片和视频；同一活动画布 graph.patch 或提案确认整批落盘。规划不写入、不授予导入权限。"
     },
     "canvas.chat.send": {
       "label": "发送对话消息",
@@ -1899,7 +1904,7 @@
         "history.restore.precheck",
         "history.restore"
       ],
-      "note": "F7：GUI 在打开的画布内做 snapshot-restore 事务（内存快照 + 检查点 + 回滚）；外部恢复只在项目未于桌面打开时执行（precheck→令牌→正式保存→重读核对），打开中的画布返回 RESOURCE_BUSY/desktop-ownership。恢复副本裁决另见 history.recovery.*"
+      "note": "部分等价：GUI 可原地恢复当前画布（内存快照 + 检查点 + 回滚）；外部只支持关闭中的项目，需 precheck→令牌→正式保存→重读核对。打开时返回 ACTIVE_PROJECT / RESOURCE_BUSY；不能以绕过桌面归属降级替代原地恢复。恢复副本裁决另见 history.recovery.*"
     },
     "canvas.view.viewport": {
       "label": "视口缩放/平移",
@@ -2031,9 +2036,11 @@
       "gui": "保存节点 → 组合节点",
       "phase": "external",
       "external": [
+        "canvas.selection.get",
+        "composite.planFromSelection",
         "composite.draft.save"
       ],
-      "note": "GUI 与 Agent 同一保存策略；不发布"
+      "note": "选区规划复用 GUI 输入计划和 manifest 构建器；规划只读，草稿保存不发布"
     },
     "ipc.composite.validate": {
       "label": "组合发布校验",

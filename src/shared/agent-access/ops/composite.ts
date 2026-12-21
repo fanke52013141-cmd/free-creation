@@ -1,5 +1,6 @@
 import { HumanTaskValueSchema } from '../../agent-flow/node-contracts'
 import { z } from 'zod'
+import { CompositeSelectionInput, CompositeSelectionOutput } from '../composite-selection'
 import { compositeManifestSchema, compositeVersionSchema } from '../../composite/manifest'
 
 const compositeWaitingFor = z
@@ -53,6 +54,11 @@ const validationIssue = z
   .strict()
 
 export const COMPOSITE_OPERATIONS = {
+  'composite.planFromSelection': {
+    effect: 'read', idempotent: true, destructive: false, cost: 'none',
+    description: '从已打开画布的选定节点生成可执行节点流候选（含未保存编辑），复用 GUI 输入规则。只读，不写原图或草稿；可通过 sources / exposePorts 调整，确认后用 draft.save / validate / publish。',
+    input: CompositeSelectionInput
+  },
   'composite.search': {
     effect: 'read',
     idempotent: true,
@@ -184,7 +190,7 @@ export const COMPOSITE_OPERATIONS = {
     destructive: false,
     cost: 'possible',
     description:
-      'headless 执行已发布节点流：不依赖项目/画布。inputs 按公开输入端口的完整端口 ID 喂值（portId 写 `in-<公开输入id>`，如 in-copy）；返回 runId，终态与输出经 composite.run.get / composite.execute.wait 读取。' +
+      '在已打开且就绪的 Free Creation 桌面工作台执行已发布节点流，不必打开原项目，未打开或未就绪则拒绝且不创建运行。inputs 按公开输入端口的完整端口 ID 喂值（portId 写 `in-<公开输入id>`，如 in-copy）；返回 runId，终态与输出经 composite.run.get / composite.execute.wait 读取。' +
       '**键约定**：outputs / outputValues 以带前缀的公开输出端口为键（out-<公开输出id>，如 out-polished），与画布连线、outputPorts 摘要、升级预检一致；resubmit 提交值同样使用 out-<id>（读取时兼容历史裸 id）。' +
       '**计费**：运行会真实执行流内模型/联网节点，必须显式 confirmCost=true 才发起（否则 COST_CONFIRM_REQUIRED，不启动任何运行）',
     input: z
@@ -311,6 +317,7 @@ export const COMPOSITE_OPERATIONS = {
 } as const
 
 export const COMPOSITE_OUTPUTS = {
+  'composite.planFromSelection': CompositeSelectionOutput,
   'composite.search': z
     .object({
       total: z.number().int().nonnegative(),

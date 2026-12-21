@@ -347,6 +347,33 @@ async function main() {
       return { graphVersion }
     })
 
+    await step('同批创建三节点并命名背景板，核对实时与持久化结果', async () => {
+      const refs = ['picA', 'picB', 'picC']
+      const boardId = 'shape:acceptance-board'
+      const data = ok(await callWithVersionRetry('graph.patch', (version) => ({
+        projectId, expectedGraphVersion: version, autoLayout: false,
+        ops: [
+          ...refs.map((ref, i) => ({ action: 'node.create', nodeType: 'image', ref, x: 100 + i * 320, y: 900, w: 280 })),
+          { action: 'backdrop.create', backdropId: boardId, nodeIds: refs },
+          { action: 'backdrop.update', backdropId: boardId, title: '三图参考' }
+        ]
+      })), 'graph.patch backdrop')
+      const ids = refs.map(ref => data.created.find(row => row.ref === ref)?.nodeId)
+      expect(ids.every(Boolean), '缺少三个创建回执')
+      for (const view of ['latest', 'persisted']) {
+        const graph = ok(await call('graph.get', { projectId, view }), 'graph.get ' + view)
+        const board = graph.backdrops.find(item => item.backdropId === boardId)
+        expect(board?.title === '三图参考', view + ': 背景板名称不符')
+        expect(JSON.stringify(board.nodeIds) === JSON.stringify(ids), view + ': 成员不符')
+        ids.forEach((id, i) => {
+          const card = graph.nodes.find(node => node.nodeId === id)
+          expect(card?.x === 100 + i * 320 && card?.y === 900, view + ': 节点位置不符')
+        })
+      }
+      graphVersion = await currentVersion()
+      return { cards: ids.length, views: ['latest', 'persisted'] }
+    })
+
     // ── 6. 重命名 / 更新 ──
     await step('project.rename', async () => {
       const data = ok(

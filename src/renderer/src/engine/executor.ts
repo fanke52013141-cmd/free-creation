@@ -130,6 +130,7 @@ interface RunControl {
 }
 
 interface WorkflowContext {
+  handoffStandaloneHuman?: boolean
   plan?: IterationGraphPlan
   iteration?: NodeExecutionContext['iteration']
   ownsNode?: () => boolean
@@ -600,7 +601,7 @@ export function agentFlowControlledNodeIds(
   return controlled
 }
 
-function withoutAgentFlowControlledNodes(
+export function withoutAgentFlowControlledNodes(
   graph: ReturnType<typeof deriveGraph>
 ): ReturnType<typeof deriveGraph> {
   const controlled = agentFlowControlledNodeIds(graph)
@@ -1038,6 +1039,7 @@ async function invokeExecutor(
   }
   let gridDelivered = false
   const nodeCtx: NodeExecutionContext = {
+    handoffStandaloneHuman: ctx.handoffStandaloneHuman,
     executionId: record.nodeExecutionId,
     iteration: ctx.iteration,
     contextMaterial: ctx.contextMaterial,
@@ -1503,6 +1505,9 @@ async function executeNodeOnce(
       return { status: 'skipped', waiting: true, reason: '此节点流正在等待人工。请继续原运行，不要重新开始。' }
     }
     if (!reply?.ok && current.meta?.compositeWaiting) {
+      // A visual hint without a ledger response is not proof of durable handoff.
+      // Fail closed; never run the child a second time to find out.
+      if (ctx.handoffStandaloneHuman) throw new Error('HUMAN_WAIT_UNVERIFIED')
       return { status: 'skipped', waiting: true, reason: '暂时无法确认人工等待状态，请稍后查看运行步骤。' }
     }
   }
@@ -2977,12 +2982,16 @@ export async function runWorkflow(
   editor: Editor,
   projectId: string,
   providers: ProviderSummary[],
-  inputOptions?: WorkflowInputOptions
+  inputOptions?: WorkflowInputOptions,
+  admitted?: { graph: ReturnType<typeof deriveGraph>; assertCurrent: () => void }
 ): Promise<'completed' | 'failed' | 'cancelled' | 'waiting' | void> {
   const store = useEngineStore.getState()
-  if (store.phase !== 'idle' || activeWorkflow) return
-  const fullGraph = deriveGraph(editor)
-  const graph = withoutAgentFlowControlledNodes(fullGraph)
+  if (store.phase !== 'idle' || activeWorkflow) {
+    if (admitted) throw new Error('ENGINE_BUSY')
+    return
+  }
+  admitted?.assertCurrent()
+  const graph = admitted?.graph ?? withoutAgentFlowControlledNodes(deriveGraph(editor))
   if (graph.nodes.length === 0) return toast('画布上没有可执行节点')
   const compiled = compileIterationGraph(graph)
   const order = compiled.order
@@ -3021,14 +3030,15 @@ export async function runWorkflow(
         title: '运行整个画布',
         message: formatRunPlan(plan),
         confirmText: '开始运行'
-      })
+      }, token.onCancel)
       if (token.cancelled) return 'cancelled'
-      if (!proceed) return
+      if (!proceed) return 'cancelled'
     }
 
     const iterationBodies = compiled.bodyIds
     const executableOrder = order.filter((node) => !iterationBodies.has(node.id))
     const ctx: WorkflowContext = {
+      handoffStandaloneHuman: Boolean(admitted),
       editor,
       workflowInputs: inputOptions,
       projectId,
@@ -3046,6 +3056,10 @@ export async function runWorkflow(
       workflowSpanId: newSpanId()
     }
     if (!(await prepareWorkflowInputs(ctx, executableOrder)) || token.cancelled) return 'cancelled'
+    // User edits while a model preflight, charge dialog or input form is pending
+    // invalidate the external grant before any node executes. Once started the
+    // scheduler retains this frozen topology, parameter snapshot and lifetimes.
+    admitted?.assertCurrent()
     store.beginRun(executableOrder.length)
     emitWorkflowEvent('workflow.started', '工作流开始执行', ctx, {
       attributes: { itemCount: executableOrder.length }

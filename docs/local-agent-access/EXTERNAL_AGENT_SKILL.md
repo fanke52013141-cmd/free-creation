@@ -49,6 +49,15 @@ MCP 直达工具也收 `{input, requestId?, idempotencyKey?}`；通过元工具�
 3. `node_execute` 返回 **taskId**；用该 ID 和所属项目调用 `run_wait` / `run_get`，再调用 `output_get`。按执行计划确认是否需要 `confirmPaidRerun:true`；本地纯处理不因用了普通画布入口就被视为收费。
 4. 等待超时、丢失应答或半完成时先核对原任务、持久结果与保存状态，不能把草稿或上一轮输出当作当前交付。
 
+### 整张画布只提交一次
+
+**运行整张画布时不要拼接多个 `node.execute`。** 后者仍是最多 50 个显式目标及其上游的定点任务。整图范围由当前已打开的目标画布决定，不以选区或 `graph.get` 的某一页为准；与 GUI 一样，不接管 Agent Flow 管理的节点。
+
+1. CLI 调用 `node out/main/local-agent.js graph runPlan --input-file plan.json`，文件内容为 `{"input":{"projectId":"PROJECT_ID"}}`（替换实际 ID）。返回的 `graphVersion`、`scopeHash`、`nodeCount`、`edgeCount` 是当前范围回执；只预览，不创建任务。
+2. 确认范围后，用 CLI 的 `graph execute` 提交一次。`input` 仅含 `projectId`、`expectedGraphVersion`、`expectedScopeHash`，后两项原样取自刚才的计划；外层带新生成的幂等键。不传节点清单、临时输入或 `confirmPaidRerun`。图变化时重新预览、核对，不只是替换版本号；桌面输入、费用或人工步骤仍按应用原规则处理。
+3. 用本次返回的唯一 `taskId` 和 `projectId` 调用 `run.get` / `run.wait`。整图模式为 `canvas`，回执返回指纹与数量，不展开节点清单；定点任务仍返回 `nodeIds`。要停止，用同一 ID 调用 `run.cancel`（此操作用自己的幂等键），然后核对状态。`cancel-requested` 不等于 `cancelled`，不撤销已经发生的调用或费用。整图取消如返回 `delivery`：`acknowledged` 表示宿主已确认收到请求，不是已停；`unconfirmed` 表示暂不能确认送达，查原任务，不要盲目重发；`not-needed` 表示任务此前已结束。若整图返回 `handed-off`，说明父任务已将控制权移交给独立的人工待办，未完成整图，也不会自动续跑。`handoffNodeId` 如有则指向接手节点；此时取消原父任务不再生效，不能据此宣称子任务也被撤销。
+4. MCP full 档对应 `graph_runPlan`、`graph_execute`、`run_cancel`；core 档通过 `canvas_ops_schema` / `canvas_ops_call` 以点号 ID 调用。两种档位共用本机服务及权限，均不启动应用。不确定提交结果时核对原任务或原幂等键，不重新拆图执行。
+
 ### 3.1 画布 Agent Flow：人在何处参与
 
 这里写的是 Registry 操作 ID，CLI 与 MCP 用第 1 节的发现或扩展调用入口。不要把普通节点、独立节点流和 Agent Flow 的任务号混用。
@@ -62,7 +71,7 @@ MCP 直达工具也收 `{input, requestId?, idempotencyKey?}`；通过元工具�
 
 ## 4. 已发布节点流：执行、查询和恢复
 
-这条路径不依赖目标画布实例，但依然需要应用宿主。**使用节点流的 runId，不使用普通节点的 taskId 查询。**
+这条路径无需打开创建该节点流的原始画布，但发起或继续独立运行前，必须打开本机 Free Creation 工作台并等它就绪。仅能连接 CLI / MCP 或看到隐藏后台宿主并不表示工作台已打开。先查已发布的固定版本，再传公开输入运行；保存为节点库模板的分组和未发布草稿不是可执行版本。**使用节点流的 runId，不使用普通节点的 taskId 查询。**
 
 | 场景 | 调用与判定 |
 | --- | --- |
@@ -70,7 +79,7 @@ MCP 直达工具也收 `{input, requestId?, idempotencyKey?}`；通过元工具�
 | 提交与读取 | `composite.execute`（直达 `composite_execute`）要求 `confirmCost:true`，无论传输如何都不省略许可步骤。`input.inputs[].portId` 必须用 `in-<id>`，不写裸 ID。返回 `runId` 和受理状态后，用 `composite.execute.wait` / `composite.run.get` 查询。等待时长不等于业务截止，超时可再查原运行。 |
 | 完整和部分输出 | wait 的正式输出是 `data.outputs`，run.get 在 `data.run.outputValues`；对外键用 `out-<id>`。`data.status:completed` 且 `partial:true` 表示必需输出已交付但有分支未完成，应标注部分成功。`failed` 的 `partialOutputs` 仅供核查，不是正式交付，不能自动喂给下游。run.get 中 `partial / partialOutputs` 归于 `data.run`。 |
 | 失败定位 | wait 的 `data.failure` 可含 `code / phase / nodeId / portId / publicPortId`；run.get 的业务记录可能有 `failurePublicPortId`。前者的公开 ID 通常不带 in-/out-，不要当作业务包的端口键。旧记录可能没有该值，不需解析中文补齐。 |
-| 等人工 | 出现 `waiting-input` 时看可选的 `data.waitingFor`（wait 和 run.get 均在 `data` 下），包含 `internalNodeId / revision / state` 与原因、可能的 `outputType / portId`；不含提交正文。打开（`open`）时，用该内部节点 ID 调 `composite.run.submitHuman`，仅用户亲自确认后生效。已满足（`satisfied`）不再重复提交。纯独立 headless 不需打开项目；确认框仍须由本机真人处理。 |
+| 等人工 | 出现 `waiting-input` 时看可选的 `data.waitingFor`（wait 和 run.get 均在 `data` 下），包含 `internalNodeId / revision / state` 与原因、可能的 `outputType / portId`；不含提交正文。打开（`open`）时，用该内部节点 ID 调 `composite.run.submitHuman`，仅用户亲自确认后生效。已满足（`satisfied`）不再重复提交。独立运行无需打开原项目；本机工作台仍须打开，确认框由真人处理。 |
 | 继续 | 独立运行的人工提交已满足后，用 `composite.run.resume` 接着**原 runId**运行，跳过已结算步骤；重启中断仅在安全条件满足时可继续。若 `PARENT_RESUME_REQUIRED`，回所属 Agent Flow 的正式继续入口。遇收回的等待或迟到应答 `WAIT_CLOSED`，不得另起一轮冒充原确认。 |
 | 未知或重试 | 同键查回执，若 `error.taskId` 已返回，它就是节点流 `runId`。无法确认效果时停在核对，不用另一个键或普通节点接口尝试恢复。`composite.run.retry` 按原固定版本与原输入创建新运行，仅接收可安全重试的失败/中断；`RUN_RETRY_REQUIRES_RECONCILIATION` 须先核对原效果，缺输入历史不擅自补值。 |
 | 人工补交 | `composite.run.resubmit` 在允许的失败/中断记录上经桌面真人确认，按类型与 Schema 一次补齐输出后标 `manualSubmission:true`；不是重跑、不是自动成功。新请求使用 `out-<id>`，历史裸输出键仅保留有限兼容，遇到歧义拒绝。 |
@@ -81,3 +90,35 @@ MCP 直达工具也收 `{input, requestId?, idempotencyKey?}`；通过元工具�
 - 应用协议版本、操作 Schema 版本、节点流发布版本、manifest 结构/运行语义版本各自独立。新 `targets[].afterInternal` 是公开输入值批次相对内部源的顺序槽，旧快照缺此字段按旧顺序；旧严格读取器不认识含此字段的快照，应升级客户端，而不是删除字段重新保存。
 - M39 的失败公开端口是业务账本加性字段；历史记录可为空。新增等待、部分输出及定位字段是可选响应能力，固定严格 Schema 的第三方先刷新机器契约。不要以开新版接口为名替代旧版任务身份。
 - 探索或正向示例不证明授权、原生桌面、真实模型或安装包已验收。遇权限、授权、人工确认、busy 或 unknown 应按返回状态处理，而非修改签名、偏移或状态绕过。
+
+
+### 外部 Agent：从选区封装，再在已打开的工作台调用
+
+1. 先在当前打开的项目调用 `composite.planFromSelection`，传 `projectId/nodeIds/capabilityId/name/version`。它按 GUI 同一算法读取实时节点和连线（包括未保存编辑），返回 `ok/graphVersion/unsaved/candidates/issues/warnings`；`ok:true` 才有候选 `manifest`。可重新传入 `sources:[{nodeId,disposition:"expose-as-input"}]` 或 `exposePorts:["节点ID:端口ID"]`。此步**不保存、不发布，也不改变原画布**。
+2. 核对固定值、公开端口和警告后，以返回的 manifest 经 `composite.validate`、`composite.draft.save`、`composite.publish` 发布（草稿/节点库模板并不直接执行）。固定版本用 `composite.get` 读回。CLI 与 MCP core 的通用操作入口用相同 operationId 和输入。
+3. 工作台已经打开且启动完成才允许外部 `composite.execute/run.retry/run.resume` 发起工作；主界面/已最小化不影响调用，不必重新打开来源项目。仅后台监听、没有工作窗口或未就绪均不分配新运行或发出生成请求。客户端不负责偷偷启动工作台。原有计费确认、人工确认、已受理回执对账及结果等待沿用不变。
+
+### 当前选区不是执行授权
+
+用户说“把我选的节点保存成节点流”时，先调用 `canvas.selection.get({projectId})`。在已打开的目标画布直接读取 `items:[{kind,id}]`，不取标题、正文或配置。只把 `kind:"node"` 的显式 ID 交给 `composite.planFromSelection`。选中一个组或背景板不等于选中了组内节点；需要展开时用 `graph.get` 核对成员和用户意图。连线、其他不可封装的对象计入 `ignoredCount`，超过 256 项不返回任何部分数据。空数组且 `ignoredCount:0` 才是真空选区。选区是读取时的快照，不是执行或付费授权；`graphVersion` 是图的保存版本，不是选区版本。
+
+### 画布排布与背景板核对
+- 可在同一图变更批次中依次创建带 `ref` 的节点、用这些引用创建背景板、再用指定的 `backdropId` 设置名称。成员也可用既有节点 ID；不得前向引用。保持同一 Y 与按宽度累加的 X，可排成一行；无需另跑自动布局。
+- `graph.get` 的 `backdrops` 返回名称、有效成员、位置、尺寸、颜色和透明度；不会读取完整快照、成员配置或正文。当前编辑用 `view:"latest"`，落盘后用 `persisted` 核对。
+- 已有背景板可用 `backdrop.arrange`，`layout` 为 `horizontal` / `vertical` / `grid`，`gapX`、`gapY` 可选 0–1000 整数，沿用桌面排列规则。
+- 按 `pages.{nodes,edges,groups,backdrops}.nextOffset` 翻页，空值为结束。节点仍用顶层 `offset/limit`，其余集合独立指定，例如 `pages:{edges:{offset:2000,limit:200},groups:{offset:200,limit:100}}`。过滤条件和图版本不变才能合并各页。
+
+### 外部节点配置速查
+
+- `node.type.get` 若返回 `configContract`，其 `schema` 是可写字段的 JSON Schema，`defaults` 是可确定的基础默认值。`coverage: listed-fields` 不表示所有节点或所有供应商选项均被覆盖。编辑使用浅合并；顶层 null 删除字段，嵌套 params 整体替换而不是递归合并。
+- 对 `image-gen` / `image-edit` / `video` 可附 `modelProfile`，例如 `{"typeId":"image-gen","modelProfile":{"provider":"vidu","modelId":"vidu-image-3.2_image_2_6_pro","outputFormat":"gif"}}`。返回本地适配器对该规格的选项，不读取密钥、不探测网络、不构成该模型已配置、可运行或费用已确认的证明。连接/模型是否已启用和验证须另查 model.list / model.binding.resolve。未知型号有的适配器会使用兼容规格，不能拿非空选项当作支持证明。
+- 对已登记字段，graph.patch 和 graph.patch.propose 都会在写画布前拒绝错误类型、已声明的越界值或不合法的拆图行列乘积，返回 CONFIG_INVALID、操作序号与字段路径；不改存量画布。动态端口最终仍读 node.get。未登记字段有意兼容旧项目，不以此承诺所有字段已经校验。
+
+### 外部文案、图片、视频按指定坐标整批落画布
+
+1. 先通过 `media.import` 从该实例已授权的暂存目录登记图片、视频，或复用同项目的 `media.list` ID。登记与建图是两件事；建图失败不会删除已登记的素材。不能传任意路径或 URL。文本直接提供短正文，不从文件中提取。
+2. 调用只读 `media.planPlacement`；每批 1–32 项，各有唯一 ref 和画布坐标 x/y，可选 title。正文每项最多 4096 字符。图片、视频共用已登记 mediaId 自动分型，视频落为视频资产，**不会**调用生视频模型。只放置节点，不创建连线。
+   ```json
+   {"projectId":"PROJECT","items":[{"kind":"text","ref":"brief","text":"场景简介","x":0,"y":80},{"kind":"media","ref":"photo","mediaId":"IMAGE_ID","x":400,"y":80},{"kind":"media","ref":"clip","mediaId":"VIDEO_ID","x":800,"y":80}]}
+   ```
+3. 打开目标画布。把回执中的 `data.patch` 原样作为 `graph.patch.propose` 的输入，经画布人工确认落盘。有直接编辑权限时也可交给既有 `graph.patch`。二者都是单批写入，不必逐素材落盘；`expectedGraphVersion` 已绑定，冲突需重读、重规划，不自动重放。写入回执核对 ref → nodeId 后再用 `graph.get` 核对坐标，`node.get` 核对正文和内容。计划本身不会运行节点。

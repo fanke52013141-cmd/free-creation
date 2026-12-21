@@ -8,6 +8,8 @@ import { copyFile, mkdir, readFile } from 'node:fs/promises'
 import { constants as fsConstants } from 'node:fs'
 import { basename, extname, join } from 'node:path'
 import { existsSync } from 'node:fs'
+import { assetNodeTypeFor } from '../../shared/asset-node-type'
+import type { PlacementItem } from '../../shared/agent-access/ops/media-assets'
 import type { AccessOperationId } from '../../shared/agent-access/registry'
 import { getArtifactRecipe } from '../store/artifact-recipes.repo'
 import { getMediaAbsPath, listMedia } from '../store/media.repo'
@@ -16,6 +18,7 @@ import { recipeParams } from '../../shared/artifact-recipe'
 import { DesktopAccessError } from './desktop'
 
 export const MEDIA_ASSET_OPERATION_IDS: ReadonlySet<AccessOperationId> = new Set([
+  'media.planPlacement',
   'media.getRecipe',
   'media.batchExport'
 ] as AccessOperationId[])
@@ -47,7 +50,27 @@ export async function runMediaAssetOperation(
   context: MediaAssetContext
 ): Promise<unknown> {
   const projectId = input.projectId as string
-  if (!getProject(projectId)) refuse('NOT_FOUND', 'projectId')
+  const project = getProject(projectId)
+  if (!project) refuse('NOT_FOUND', 'projectId')
+
+  if (operationId === 'media.planPlacement') {
+    const items = input.items as PlacementItem[]
+    const refs = new Set<string>()
+    const catalog = new Map((items.some(item => item.kind === 'media') ? listMedia(projectId) : []).map(asset => [asset.id, asset]))
+    const ops = items.map((item, index) => {
+      if (refs.has(item.ref)) refuse('PATCH_REFERENCE_INVALID', `item[${index}]:duplicate-ref`)
+      refs.add(item.ref)
+      const base = { action: 'node.create', ref: item.ref, x: item.x, y: item.y,
+        ...(item.title !== undefined ? { title: item.title } : {}) }
+      if (item.kind === 'text') return { ...base, nodeType: 'text', text: item.text }
+      const asset = catalog.get(item.mediaId)
+      if (!asset) refuse('MEDIA_NOT_FOUND', `item[${index}]`)
+      const nodeType = assetNodeTypeFor(asset.kind)
+      if (nodeType !== 'image' && nodeType !== 'video-asset') refuse('INVALID_INPUT', `item[${index}]:image-or-video-required`)
+      return { ...base, nodeType, media: { mediaId: asset.id } }
+    })
+    return { patch: { projectId, expectedGraphVersion: project.graphVersion, ops } }
+  }
 
   if (operationId === 'media.getRecipe') {
     const mediaId = input.mediaId as string

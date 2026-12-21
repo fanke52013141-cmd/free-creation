@@ -254,6 +254,9 @@ export const humanTaskExecutor: NodeExecutor = async (ctx) => {
   ctx.updateResult(null)
   return {
     status: 'skipped',
+    // A plain canvas run transfers control to this real human assignment.
+    // Coordinator-bound commands keep their own existing wait protocol.
+    ...(ctx.handoffStandaloneHuman && !ctx.humanTaskScope ? { waiting: true } : {}),
     reason: '等待人工提交结果，请在本节点提交后继续',
     diagnosticPhase: 'execution'
   }

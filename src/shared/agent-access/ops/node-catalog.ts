@@ -1,6 +1,7 @@
 import { z } from 'zod'
 import { ACTIVE_NODE_TYPE_IDS } from '../../types'
 import { identifier } from './common'
+import { agentModelProfileInput } from '../node-config-fields'
 
 /**
  * 节点类型契约目录（N1：查询类型、默认值、字段、端口与依赖）。
@@ -34,7 +35,7 @@ export const NODE_CATALOG_OPERATIONS = {
     cost: 'none',
     description:
       '读取某类节点的契约：契约版本、端口（输入/输出、类型、必填、基数、Schema）、初始配置、执行方式、输出真值来源与是否需要动态端口二次读取；不需要创建实例',
-    input: z.object({ typeId: z.enum(ACTIVE_NODE_TYPE_IDS) }).strict()
+    input: z.object({ typeId: z.enum(ACTIVE_NODE_TYPE_IDS), modelProfile: agentModelProfileInput.optional() }).strict()
   }
 } as const
 
@@ -62,6 +63,17 @@ export const NODE_CATALOG_OUTPUTS = {
           out: z.array(portContract).max(32)
         })
         .strict(),
+      modelProfile: z.object({
+        source: z.literal('offline-adapter-rules'), provider: z.string(), modelId: z.string(),
+        availableOptions: z.record(z.string(), z.unknown())
+      }).strict().optional(),
+      configContract: z.object({
+        coverage: z.literal('listed-fields'),
+        patchSemantics: z.literal('shallow-merge-null-deletes'),
+        schema: z.record(z.string(), z.unknown()),
+        defaults: z.record(z.string(), z.union([z.string(), z.number(), z.boolean()])),
+        modelDependent: z.boolean()
+      }).strict().optional(),
       configGuide: z
         .object({
           summary: z.string().max(600),

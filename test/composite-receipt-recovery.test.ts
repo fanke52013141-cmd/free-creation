@@ -98,6 +98,7 @@ describe('节点流可核对的回执与恢复', () => {
       appVersion: 'test', instanceId: 'composite-recovery', activeProjectId: () => null,
       exportDirectory: join(directory, 'exports'),
       desktop: {
+        probeWorkbench: async () => true,
         async run(request) {
           launches++
           if (!request.ownRunId) throw new Error('expected a reservation')
@@ -136,7 +137,7 @@ describe('节点流可核对的回执与恢复', () => {
     const service = new LocalAccessService({
       appVersion: 'test', instanceId: 'composite-recovery', activeProjectId: () => null,
       exportDirectory: join(directory, 'exports'),
-      desktop: { async run() { launches++; return {} }, async ask() { return { authorized: false } } }
+      desktop: { probeWorkbench: async () => true, async run() { launches++; return {} }, async ask() { return { authorized: false } } }
     })
     getDb().exec(`
       CREATE TEMP TRIGGER reject_test_binding BEFORE UPDATE OF receipt_json ON local_agent_operations

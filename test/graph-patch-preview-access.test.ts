@@ -8,6 +8,7 @@ import type { CanvasEdge, CanvasNode } from '../src/shared/types'
 import * as projects from '../src/main/store/projects.repo'
 import {
   buildGraphPatchPreview,
+  precheckGraphPatchOps,
   getGraphPatchPreview,
   listGraphPatchPreviews,
   saveGraphPatchPreview,
@@ -34,6 +35,17 @@ describe('graph.patch.propose / confirm / discard (方案 A 全节点幽灵预�
     if (originalDataDir === undefined) delete process.env.CANVAS_DATA_DIR
     else process.env.CANVAS_DATA_DIR = originalDataDir
     rmSync(dataDir, { recursive: true, force: true })
+  })
+
+  it('denies invalid configuration before presenting a misleading preview', () => {
+    const project = projects.createProject('cfg')
+    const currentFile = projects.openProject(project.id)!
+    const r = precheckGraphPatchOps({currentFile, ops: [
+      {action: 'node.create', ref: 'a', nodeType: 'ai-process', x: 0, y: 0, config: {temperature: 0.7}},
+      {action: 'node.update', nodeId: 'a', config: {temperature: 3}}
+    ]})
+    expect(r).toMatchObject({ok: false, issue: {code:'CONFIG_INVALID', detail: expect.stringContaining('temperature')}})
+    expect(listGraphPatchPreviews(getDb(), project.id)).toHaveLength(0)
   })
 
   it('builds and persists ghost preview across all node types including ai-process/video/silence-trim', () => {

@@ -55,11 +55,17 @@ import {
   GraphPatchOpsSchema,
   accessClientRef,
   graphEdgeDto,
+  graphBackdropDto,
+  graphPageInfo,
+  graphRelationPages,
   graphGroupDto,
   graphNodeDto
 } from './graph-ops'
 import {
   NODE_EXECUTE_MAX_NODES,
+  canvasAcceptedDto,
+  canvasPlanDto,
+  canvasScopeHash,
   WorkflowInputsSchema,
   RUN_WAIT_MAX_TIMEOUT_MS,
   nodeRunTaskDto,
@@ -146,10 +152,11 @@ export const ACCESS_OPERATIONS = {
     destructive: false,
     cost: 'none',
     description:
-      '读取画布节点/连线/分组的版本化视图（分页）；config 与正文经 node.get 显式读取；latest 视图仅限当前打开项目',
+      '读取节点、连线、分组、背景板；节点用 offset/limit，其他集合用 pages 独立分页；pages.*.nextOffset 为 null 表示读完。config 与正文走 node.get。',
     input: project
       .extend({
         view: z.enum(['persisted', 'latest']).default('persisted'),
+        pages: graphRelationPages.optional(),
         offset: z.number().int().min(0).max(100000).default(0),
         limit: z.number().int().min(1).max(GRAPH_VIEW_MAX_NODES).default(100)
       })
@@ -222,6 +229,24 @@ export const ACCESS_OPERATIONS = {
         nodeIds: z.array(z.string().min(1).max(180)).min(1).max(GRAPH_VIEW_MAX_NODES).optional()
       })
       .strict()
+  },
+  'graph.runPlan': {
+    effect: 'read',
+    idempotent: true,
+    destructive: false,
+    cost: 'none',
+    description:
+      '预览当前已打开画布的整图运行范围，返回节点与连线数量、图版本及范围指纹。与桌面整图运行一致，不接管 Agent 托管节点，不执行、不计费。',
+    input: project
+  },
+  'graph.execute': {
+    effect: 'execute',
+    idempotent: false,
+    destructive: false,
+    cost: 'possible',
+    description:
+      '用 graph.runPlan 的图版本和范围指纹原样提交一次整图任务，不传节点列表。画布输入、费用及人工确认不由 Agent 代填。返回一个 taskId，供 run.get / run.wait / run.cancel 操作本次整图。',
+    input: revision.extend({ expectedScopeHash: canvasScopeHash }).strict()
   },
   'node.runPlan': {
     effect: 'read',
@@ -573,6 +598,7 @@ const OPEN_WORLD_OPERATION_IDS: ReadonlySet<string> = new Set([
   'model.validateAgentToolCalling',
   'dreamina.login.start',
   'dreamina.login.check',
+  'graph.execute',
   'qianwen.status',
   'qianwen.login.open',
   'environment.videoEngine.install',
@@ -764,7 +790,7 @@ export const ACCESS_OUTPUTS = {
       imageSha256: z.string().regex(/^[a-f0-9]{64}$/)
     })
     .strict(),
-  'run.get': z.discriminatedUnion('source', [
+  'run.get': z.union([
     // flow-agent-task 分支保持既有字段不变（旧客户端兼容）。
     z
       .object({
@@ -833,7 +859,9 @@ export const ACCESS_OUTPUTS = {
       offset: z.number().int().nonnegative(),
       nodes: z.array(graphNodeDto).max(GRAPH_VIEW_MAX_NODES),
       edges: z.array(graphEdgeDto).max(GRAPH_VIEW_MAX_EDGES),
-      groups: z.array(graphGroupDto).max(GRAPH_VIEW_MAX_NODES)
+      groups: z.array(graphGroupDto).max(GRAPH_VIEW_MAX_NODES),
+      backdrops: z.array(graphBackdropDto).max(GRAPH_VIEW_MAX_NODES),
+      pages: graphPageInfo
     })
     .strict(),
   'node.get': z
@@ -970,6 +998,8 @@ export const ACCESS_OUTPUTS = {
       )
     })
     .strict(),
+  'graph.runPlan': canvasPlanDto,
+  'graph.execute': canvasAcceptedDto,
   'node.execute': z
     .object({
       projectId: identifier,
@@ -985,9 +1015,10 @@ export const ACCESS_OUTPUTS = {
     .object({
       projectId: identifier,
       taskId: z.string().max(160),
-      state: z.enum(['cancel-requested', 'cancelled', 'completed', 'failed']),
-      /** false：任务已是终态，取消为无操作；true：已登记取消请求并通知宿主。 */
-      cancelRequested: z.boolean()
+      state: z.enum(['cancel-requested', 'cancelled', 'completed', 'failed', 'handed-off']),
+      /** 登记了取消意图不等于已停止；整图宿主的控制回执独立返回。 */
+      cancelRequested: z.boolean(),
+      delivery: z.enum(['acknowledged', 'unconfirmed', 'not-needed']).optional()
     })
     .strict(),
   'output.get': z

@@ -1247,7 +1247,7 @@
       "idempotent": true,
       "destructive": false,
       "cost": "none",
-      "description": "读取画布节点/连线/分组的版本化视图（分页）；config 与正文经 node.get 显式读取；latest 视图仅限当前打开项目",
+      "description": "读取节点、连线、分组、背景板；节点用 offset/limit，其他集合用 pages 独立分页；pages.*.nextOffset 为 null 表示读完。config 与正文走 node.get。",
       "interactive": false,
       "responseTimeoutMs": 15000,
       "openWorld": false,
@@ -1269,6 +1269,72 @@
               "persisted",
               "latest"
             ]
+          },
+          "pages": {
+            "type": "object",
+            "properties": {
+              "edges": {
+                "type": "object",
+                "properties": {
+                  "offset": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "limit": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 2000
+                  }
+                },
+                "required": [
+                  "offset",
+                  "limit"
+                ],
+                "additionalProperties": false
+              },
+              "groups": {
+                "type": "object",
+                "properties": {
+                  "offset": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "limit": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 200
+                  }
+                },
+                "required": [
+                  "offset",
+                  "limit"
+                ],
+                "additionalProperties": false
+              },
+              "backdrops": {
+                "type": "object",
+                "properties": {
+                  "offset": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "limit": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 200
+                  }
+                },
+                "required": [
+                  "offset",
+                  "limit"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "additionalProperties": false
           },
           "offset": {
             "default": 0,
@@ -1551,6 +1617,205 @@
                   ],
                   "additionalProperties": false
                 }
+              },
+              "backdrops": {
+                "maxItems": 200,
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "backdropId": {
+                      "type": "string"
+                    },
+                    "title": {
+                      "type": "string",
+                      "maxLength": 100
+                    },
+                    "nodeIds": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    "x": {
+                      "type": "number"
+                    },
+                    "y": {
+                      "type": "number"
+                    },
+                    "w": {
+                      "type": "number"
+                    },
+                    "h": {
+                      "type": "number"
+                    },
+                    "color": {
+                      "type": "string",
+                      "pattern": "^#[0-9a-f]{6}$"
+                    },
+                    "fillOpacity": {
+                      "type": "number",
+                      "minimum": 0,
+                      "maximum": 1
+                    }
+                  },
+                  "required": [
+                    "backdropId",
+                    "title",
+                    "nodeIds",
+                    "x",
+                    "y",
+                    "w",
+                    "h",
+                    "color",
+                    "fillOpacity"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "pages": {
+                "type": "object",
+                "properties": {
+                  "nodes": {
+                    "type": "object",
+                    "properties": {
+                      "total": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "offset": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "nextOffset": {
+                        "anyOf": [
+                          {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 9007199254740991
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      }
+                    },
+                    "required": [
+                      "total",
+                      "offset",
+                      "nextOffset"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "edges": {
+                    "type": "object",
+                    "properties": {
+                      "total": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "offset": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "nextOffset": {
+                        "anyOf": [
+                          {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 9007199254740991
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      }
+                    },
+                    "required": [
+                      "total",
+                      "offset",
+                      "nextOffset"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "groups": {
+                    "type": "object",
+                    "properties": {
+                      "total": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "offset": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "nextOffset": {
+                        "anyOf": [
+                          {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 9007199254740991
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      }
+                    },
+                    "required": [
+                      "total",
+                      "offset",
+                      "nextOffset"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "backdrops": {
+                    "type": "object",
+                    "properties": {
+                      "total": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "offset": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "nextOffset": {
+                        "anyOf": [
+                          {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 9007199254740991
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      }
+                    },
+                    "required": [
+                      "total",
+                      "offset",
+                      "nextOffset"
+                    ],
+                    "additionalProperties": false
+                  }
+                },
+                "required": [
+                  "nodes",
+                  "edges",
+                  "groups",
+                  "backdrops"
+                ],
+                "additionalProperties": false
               }
             },
             "required": [
@@ -1562,7 +1827,9 @@
               "offset",
               "nodes",
               "edges",
-              "groups"
+              "groups",
+              "backdrops",
+              "pages"
             ],
             "additionalProperties": false
           },
@@ -2767,8 +3034,16 @@
                       "maxItems": 200,
                       "type": "array",
                       "items": {
-                        "type": "string",
-                        "pattern": "^shape:[a-zA-Z0-9_-]{1,160}$"
+                        "anyOf": [
+                          {
+                            "type": "string",
+                            "pattern": "^shape:[a-zA-Z0-9_-]{1,160}$"
+                          },
+                          {
+                            "type": "string",
+                            "pattern": "^[a-zA-Z0-9_-]{1,64}$"
+                          }
+                        ]
                       }
                     }
                   },
@@ -2838,6 +3113,24 @@
                     "backdropId": {
                       "type": "string",
                       "pattern": "^shape:[a-zA-Z0-9_-]{1,160}$"
+                    },
+                    "layout": {
+                      "type": "string",
+                      "enum": [
+                        "grid",
+                        "horizontal",
+                        "vertical"
+                      ]
+                    },
+                    "gapX": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 1000
+                    },
+                    "gapY": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 1000
                     }
                   },
                   "required": [
@@ -3861,8 +4154,16 @@
                       "maxItems": 200,
                       "type": "array",
                       "items": {
-                        "type": "string",
-                        "pattern": "^shape:[a-zA-Z0-9_-]{1,160}$"
+                        "anyOf": [
+                          {
+                            "type": "string",
+                            "pattern": "^shape:[a-zA-Z0-9_-]{1,160}$"
+                          },
+                          {
+                            "type": "string",
+                            "pattern": "^[a-zA-Z0-9_-]{1,64}$"
+                          }
+                        ]
                       }
                     }
                   },
@@ -3932,6 +4233,24 @@
                     "backdropId": {
                       "type": "string",
                       "pattern": "^shape:[a-zA-Z0-9_-]{1,160}$"
+                    },
+                    "layout": {
+                      "type": "string",
+                      "enum": [
+                        "grid",
+                        "horizontal",
+                        "vertical"
+                      ]
+                    },
+                    "gapX": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 1000
+                    },
+                    "gapY": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "maximum": 1000
                     }
                   },
                   "required": [
@@ -4739,6 +5058,333 @@
       ]
     },
     {
+      "operationId": "graph.runPlan",
+      "operationVersion": 1,
+      "effect": "read",
+      "idempotent": true,
+      "destructive": false,
+      "cost": "none",
+      "description": "预览当前已打开画布的整图运行范围，返回节点与连线数量、图版本及范围指纹。与桌面整图运行一致，不接管 Agent 托管节点，不执行、不计费。",
+      "interactive": false,
+      "responseTimeoutMs": 15000,
+      "openWorld": false,
+      "requires": [
+        "openProject"
+      ],
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "projectId": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9_-]{1,80}$"
+          }
+        },
+        "required": [
+          "projectId"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "apiVersion": {
+            "type": "number",
+            "const": 1
+          },
+          "requestId": {
+            "type": "string"
+          },
+          "operationId": {
+            "type": "string",
+            "const": "graph.runPlan"
+          },
+          "traceId": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "completed",
+              "failed",
+              "unknown"
+            ]
+          },
+          "idempotencyKey": {
+            "type": "string"
+          },
+          "data": {
+            "type": "object",
+            "properties": {
+              "projectId": {
+                "type": "string"
+              },
+              "mode": {
+                "type": "string",
+                "const": "canvas"
+              },
+              "graphVersion": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "scopeHash": {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+              },
+              "nodeCount": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "edgeCount": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              }
+            },
+            "required": [
+              "projectId",
+              "mode",
+              "graphVersion",
+              "scopeHash",
+              "nodeCount",
+              "edgeCount"
+            ],
+            "additionalProperties": false
+          },
+          "error": {
+            "type": "object",
+            "properties": {
+              "code": {
+                "type": "string"
+              },
+              "phase": {
+                "type": "string"
+              },
+              "retryable": {
+                "type": "boolean"
+              },
+              "detail": {
+                "type": "string",
+                "maxLength": 300
+              },
+              "currentGraphVersion": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "taskId": {
+                "type": "string",
+                "pattern": "^[a-zA-Z0-9_-]{1,80}$"
+              }
+            },
+            "required": [
+              "code",
+              "phase",
+              "retryable"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "apiVersion",
+          "requestId",
+          "operationId",
+          "traceId",
+          "status"
+        ],
+        "additionalProperties": false
+      },
+      "transports": [
+        "cli",
+        "mcp-stdio",
+        "mcp-sse"
+      ]
+    },
+    {
+      "operationId": "graph.execute",
+      "operationVersion": 1,
+      "effect": "execute",
+      "idempotent": false,
+      "destructive": false,
+      "cost": "possible",
+      "description": "用 graph.runPlan 的图版本和范围指纹原样提交一次整图任务，不传节点列表。画布输入、费用及人工确认不由 Agent 代填。返回一个 taskId，供 run.get / run.wait / run.cancel 操作本次整图。",
+      "interactive": false,
+      "responseTimeoutMs": 15000,
+      "openWorld": true,
+      "requires": [
+        "openProject",
+        "canvasRunPlan"
+      ],
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "projectId": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9_-]{1,80}$"
+          },
+          "expectedGraphVersion": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "expectedScopeHash": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          }
+        },
+        "required": [
+          "projectId",
+          "expectedGraphVersion",
+          "expectedScopeHash"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "apiVersion": {
+            "type": "number",
+            "const": 1
+          },
+          "requestId": {
+            "type": "string"
+          },
+          "operationId": {
+            "type": "string",
+            "const": "graph.execute"
+          },
+          "traceId": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "completed",
+              "failed",
+              "unknown"
+            ]
+          },
+          "idempotencyKey": {
+            "type": "string"
+          },
+          "data": {
+            "type": "object",
+            "properties": {
+              "projectId": {
+                "type": "string"
+              },
+              "mode": {
+                "type": "string",
+                "const": "canvas"
+              },
+              "graphVersion": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "scopeHash": {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+              },
+              "nodeCount": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "edgeCount": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "taskId": {
+                "type": "string",
+                "maxLength": 160
+              },
+              "accepted": {
+                "type": "boolean",
+                "const": true
+              },
+              "state": {
+                "type": "string",
+                "enum": [
+                  "accepted",
+                  "running",
+                  "cancel-requested",
+                  "completed",
+                  "failed",
+                  "cancelled",
+                  "handed-off"
+                ]
+              }
+            },
+            "required": [
+              "projectId",
+              "mode",
+              "graphVersion",
+              "scopeHash",
+              "nodeCount",
+              "edgeCount",
+              "taskId",
+              "accepted",
+              "state"
+            ],
+            "additionalProperties": false
+          },
+          "error": {
+            "type": "object",
+            "properties": {
+              "code": {
+                "type": "string"
+              },
+              "phase": {
+                "type": "string"
+              },
+              "retryable": {
+                "type": "boolean"
+              },
+              "detail": {
+                "type": "string",
+                "maxLength": 300
+              },
+              "currentGraphVersion": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "taskId": {
+                "type": "string",
+                "pattern": "^[a-zA-Z0-9_-]{1,80}$"
+              }
+            },
+            "required": [
+              "code",
+              "phase",
+              "retryable"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "apiVersion",
+          "requestId",
+          "operationId",
+          "traceId",
+          "status"
+        ],
+        "additionalProperties": false
+      },
+      "transports": [
+        "cli",
+        "mcp-stdio",
+        "mcp-sse"
+      ]
+    },
+    {
       "operationId": "node.runPlan",
       "operationVersion": 1,
       "effect": "read",
@@ -5257,86 +5903,188 @@
             "type": "string"
           },
           "data": {
-            "type": "object",
-            "properties": {
-              "taskId": {
-                "type": "string"
-              },
-              "projectId": {
-                "type": "string"
-              },
-              "source": {
-                "type": "string",
-                "const": "node-run"
-              },
-              "state": {
-                "type": "string",
-                "enum": [
-                  "accepted",
-                  "running",
-                  "cancel-requested",
-                  "completed",
-                  "failed",
-                  "cancelled"
-                ]
-              },
-              "mode": {
-                "type": "string",
-                "enum": [
-                  "single",
-                  "subgraph"
-                ]
-              },
-              "nodeIds": {
-                "minItems": 1,
-                "maxItems": 50,
-                "type": "array",
-                "items": {
-                  "type": "string"
-                }
-              },
-              "cancelRequested": {
-                "type": "boolean"
-              },
-              "error": {
-                "anyOf": [
-                  {
-                    "type": "string",
-                    "maxLength": 500
+            "oneOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "taskId": {
+                    "type": "string"
                   },
-                  {
-                    "type": "null"
+                  "projectId": {
+                    "type": "string"
+                  },
+                  "source": {
+                    "type": "string",
+                    "const": "node-run"
+                  },
+                  "state": {
+                    "type": "string",
+                    "enum": [
+                      "accepted",
+                      "running",
+                      "cancel-requested",
+                      "completed",
+                      "failed",
+                      "cancelled"
+                    ]
+                  },
+                  "cancelRequested": {
+                    "type": "boolean"
+                  },
+                  "error": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "maxLength": 500
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "createdAt": {
+                    "type": "integer",
+                    "exclusiveMinimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "updatedAt": {
+                    "type": "integer",
+                    "exclusiveMinimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "hostResident": {
+                    "type": "boolean"
+                  },
+                  "mode": {
+                    "type": "string",
+                    "enum": [
+                      "single",
+                      "subgraph"
+                    ]
+                  },
+                  "nodeIds": {
+                    "minItems": 1,
+                    "maxItems": 50,
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
                   }
-                ]
+                },
+                "required": [
+                  "taskId",
+                  "projectId",
+                  "source",
+                  "state",
+                  "cancelRequested",
+                  "error",
+                  "createdAt",
+                  "updatedAt",
+                  "hostResident",
+                  "mode",
+                  "nodeIds"
+                ],
+                "additionalProperties": false
               },
-              "createdAt": {
-                "type": "integer",
-                "exclusiveMinimum": 0,
-                "maximum": 9007199254740991
-              },
-              "updatedAt": {
-                "type": "integer",
-                "exclusiveMinimum": 0,
-                "maximum": 9007199254740991
-              },
-              "hostResident": {
-                "type": "boolean"
+              {
+                "type": "object",
+                "properties": {
+                  "taskId": {
+                    "type": "string"
+                  },
+                  "projectId": {
+                    "type": "string"
+                  },
+                  "source": {
+                    "type": "string",
+                    "const": "node-run"
+                  },
+                  "state": {
+                    "type": "string",
+                    "enum": [
+                      "accepted",
+                      "running",
+                      "cancel-requested",
+                      "completed",
+                      "failed",
+                      "cancelled",
+                      "handed-off"
+                    ]
+                  },
+                  "cancelRequested": {
+                    "type": "boolean"
+                  },
+                  "error": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "maxLength": 500
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "createdAt": {
+                    "type": "integer",
+                    "exclusiveMinimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "updatedAt": {
+                    "type": "integer",
+                    "exclusiveMinimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "hostResident": {
+                    "type": "boolean"
+                  },
+                  "mode": {
+                    "type": "string",
+                    "const": "canvas"
+                  },
+                  "graphVersion": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "scopeHash": {
+                    "type": "string",
+                    "pattern": "^[a-f0-9]{64}$"
+                  },
+                  "nodeCount": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "edgeCount": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "handoffNodeId": {
+                    "type": "string",
+                    "pattern": "^shape:[a-zA-Z0-9_-]{1,160}$"
+                  }
+                },
+                "required": [
+                  "taskId",
+                  "projectId",
+                  "source",
+                  "state",
+                  "cancelRequested",
+                  "error",
+                  "createdAt",
+                  "updatedAt",
+                  "hostResident",
+                  "mode",
+                  "graphVersion",
+                  "scopeHash",
+                  "nodeCount",
+                  "edgeCount"
+                ],
+                "additionalProperties": false
               }
-            },
-            "required": [
-              "taskId",
-              "projectId",
-              "source",
-              "state",
-              "mode",
-              "nodeIds",
-              "cancelRequested",
-              "error",
-              "createdAt",
-              "updatedAt",
-              "hostResident"
-            ],
-            "additionalProperties": false
+            ]
           },
           "error": {
             "type": "object",
@@ -5466,11 +6214,20 @@
                   "cancel-requested",
                   "cancelled",
                   "completed",
-                  "failed"
+                  "failed",
+                  "handed-off"
                 ]
               },
               "cancelRequested": {
                 "type": "boolean"
+              },
+              "delivery": {
+                "type": "string",
+                "enum": [
+                  "acknowledged",
+                  "unconfirmed",
+                  "not-needed"
+                ]
               }
             },
             "required": [
@@ -7329,7 +8086,7 @@
             "type": "string"
           },
           "data": {
-            "oneOf": [
+            "anyOf": [
               {
                 "type": "object",
                 "properties": {
@@ -7417,86 +8174,188 @@
                 "additionalProperties": false
               },
               {
-                "type": "object",
-                "properties": {
-                  "taskId": {
-                    "type": "string"
-                  },
-                  "projectId": {
-                    "type": "string"
-                  },
-                  "source": {
-                    "type": "string",
-                    "const": "node-run"
-                  },
-                  "state": {
-                    "type": "string",
-                    "enum": [
-                      "accepted",
-                      "running",
-                      "cancel-requested",
-                      "completed",
-                      "failed",
-                      "cancelled"
-                    ]
-                  },
-                  "mode": {
-                    "type": "string",
-                    "enum": [
-                      "single",
-                      "subgraph"
-                    ]
-                  },
-                  "nodeIds": {
-                    "minItems": 1,
-                    "maxItems": 50,
-                    "type": "array",
-                    "items": {
-                      "type": "string"
-                    }
-                  },
-                  "cancelRequested": {
-                    "type": "boolean"
-                  },
-                  "error": {
-                    "anyOf": [
-                      {
-                        "type": "string",
-                        "maxLength": 500
+                "oneOf": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "taskId": {
+                        "type": "string"
                       },
-                      {
-                        "type": "null"
+                      "projectId": {
+                        "type": "string"
+                      },
+                      "source": {
+                        "type": "string",
+                        "const": "node-run"
+                      },
+                      "state": {
+                        "type": "string",
+                        "enum": [
+                          "accepted",
+                          "running",
+                          "cancel-requested",
+                          "completed",
+                          "failed",
+                          "cancelled"
+                        ]
+                      },
+                      "cancelRequested": {
+                        "type": "boolean"
+                      },
+                      "error": {
+                        "anyOf": [
+                          {
+                            "type": "string",
+                            "maxLength": 500
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "createdAt": {
+                        "type": "integer",
+                        "exclusiveMinimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "updatedAt": {
+                        "type": "integer",
+                        "exclusiveMinimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "hostResident": {
+                        "type": "boolean"
+                      },
+                      "mode": {
+                        "type": "string",
+                        "enum": [
+                          "single",
+                          "subgraph"
+                        ]
+                      },
+                      "nodeIds": {
+                        "minItems": 1,
+                        "maxItems": 50,
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
                       }
-                    ]
+                    },
+                    "required": [
+                      "taskId",
+                      "projectId",
+                      "source",
+                      "state",
+                      "cancelRequested",
+                      "error",
+                      "createdAt",
+                      "updatedAt",
+                      "hostResident",
+                      "mode",
+                      "nodeIds"
+                    ],
+                    "additionalProperties": false
                   },
-                  "createdAt": {
-                    "type": "integer",
-                    "exclusiveMinimum": 0,
-                    "maximum": 9007199254740991
-                  },
-                  "updatedAt": {
-                    "type": "integer",
-                    "exclusiveMinimum": 0,
-                    "maximum": 9007199254740991
-                  },
-                  "hostResident": {
-                    "type": "boolean"
+                  {
+                    "type": "object",
+                    "properties": {
+                      "taskId": {
+                        "type": "string"
+                      },
+                      "projectId": {
+                        "type": "string"
+                      },
+                      "source": {
+                        "type": "string",
+                        "const": "node-run"
+                      },
+                      "state": {
+                        "type": "string",
+                        "enum": [
+                          "accepted",
+                          "running",
+                          "cancel-requested",
+                          "completed",
+                          "failed",
+                          "cancelled",
+                          "handed-off"
+                        ]
+                      },
+                      "cancelRequested": {
+                        "type": "boolean"
+                      },
+                      "error": {
+                        "anyOf": [
+                          {
+                            "type": "string",
+                            "maxLength": 500
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "createdAt": {
+                        "type": "integer",
+                        "exclusiveMinimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "updatedAt": {
+                        "type": "integer",
+                        "exclusiveMinimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "hostResident": {
+                        "type": "boolean"
+                      },
+                      "mode": {
+                        "type": "string",
+                        "const": "canvas"
+                      },
+                      "graphVersion": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "scopeHash": {
+                        "type": "string",
+                        "pattern": "^[a-f0-9]{64}$"
+                      },
+                      "nodeCount": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "edgeCount": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "handoffNodeId": {
+                        "type": "string",
+                        "pattern": "^shape:[a-zA-Z0-9_-]{1,160}$"
+                      }
+                    },
+                    "required": [
+                      "taskId",
+                      "projectId",
+                      "source",
+                      "state",
+                      "cancelRequested",
+                      "error",
+                      "createdAt",
+                      "updatedAt",
+                      "hostResident",
+                      "mode",
+                      "graphVersion",
+                      "scopeHash",
+                      "nodeCount",
+                      "edgeCount"
+                    ],
+                    "additionalProperties": false
                   }
-                },
-                "required": [
-                  "taskId",
-                  "projectId",
-                  "source",
-                  "state",
-                  "mode",
-                  "nodeIds",
-                  "cancelRequested",
-                  "error",
-                  "createdAt",
-                  "updatedAt",
-                  "hostResident"
-                ],
-                "additionalProperties": false
+                ]
               }
             ]
           },
@@ -16138,6 +16997,1030 @@
       ]
     },
     {
+      "operationId": "composite.planFromSelection",
+      "operationVersion": 1,
+      "effect": "read",
+      "idempotent": true,
+      "destructive": false,
+      "cost": "none",
+      "description": "从已打开画布的选定节点生成可执行节点流候选（含未保存编辑），复用 GUI 输入规则。只读，不写原图或草稿；可通过 sources / exposePorts 调整，确认后用 draft.save / validate / publish。",
+      "interactive": false,
+      "responseTimeoutMs": 15000,
+      "openWorld": false,
+      "requires": [
+        "openProject"
+      ],
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "projectId": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9_-]{1,80}$"
+          },
+          "nodeIds": {
+            "minItems": 1,
+            "maxItems": 200,
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 180
+            }
+          },
+          "capabilityId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 80,
+            "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._-]*$"
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120
+          },
+          "version": {
+            "type": "string",
+            "pattern": "^\\d+\\.\\d+(?:\\.0)?$"
+          },
+          "description": {
+            "type": "string",
+            "maxLength": 600
+          },
+          "tags": {
+            "maxItems": 20,
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 40
+            }
+          },
+          "sources": {
+            "maxItems": 200,
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "nodeId": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 180
+                },
+                "disposition": {
+                  "type": "string",
+                  "enum": [
+                    "keep-fixed",
+                    "expose-as-input"
+                  ]
+                }
+              },
+              "required": [
+                "nodeId",
+                "disposition"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "exposePorts": {
+            "maxItems": 200,
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 280
+            }
+          }
+        },
+        "required": [
+          "projectId",
+          "nodeIds",
+          "capabilityId",
+          "name",
+          "version"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "apiVersion": {
+            "type": "number",
+            "const": 1
+          },
+          "requestId": {
+            "type": "string"
+          },
+          "operationId": {
+            "type": "string",
+            "const": "composite.planFromSelection"
+          },
+          "traceId": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "completed",
+              "failed",
+              "unknown"
+            ]
+          },
+          "idempotencyKey": {
+            "type": "string"
+          },
+          "data": {
+            "oneOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "graphVersion": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "unsaved": {
+                    "type": "boolean"
+                  },
+                  "candidates": {
+                    "type": "object",
+                    "properties": {
+                      "sources": {
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "nodeId": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 180
+                            },
+                            "recommended": {
+                              "type": "string",
+                              "enum": [
+                                "keep-fixed",
+                                "expose-as-input"
+                              ]
+                            },
+                            "blockedReason": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "nodeId",
+                            "recommended"
+                          ],
+                          "additionalProperties": false
+                        }
+                      },
+                      "ports": {
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "key": {
+                              "type": "string"
+                            },
+                            "label": {
+                              "type": "string"
+                            },
+                            "type": {
+                              "type": "string"
+                            },
+                            "requiredExposure": {
+                              "type": "boolean"
+                            },
+                            "blocked": {
+                              "type": "boolean"
+                            }
+                          },
+                          "required": [
+                            "key",
+                            "label",
+                            "type",
+                            "requiredExposure",
+                            "blocked"
+                          ],
+                          "additionalProperties": false
+                        }
+                      }
+                    },
+                    "required": [
+                      "sources",
+                      "ports"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "warnings": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "issues": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "path": {
+                          "type": "string"
+                        },
+                        "message": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "path",
+                        "message"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "ok": {
+                    "type": "boolean",
+                    "const": true
+                  },
+                  "manifest": {
+                    "type": "object",
+                    "properties": {
+                      "schemaVersion": {
+                        "type": "number",
+                        "const": 1
+                      },
+                      "runtimeVersion": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 2
+                      },
+                      "capabilityId": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 80,
+                        "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._-]*$"
+                      },
+                      "version": {
+                        "type": "string",
+                        "pattern": "^\\d+\\.\\d+(?:\\.0)?$"
+                      },
+                      "name": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 120
+                      },
+                      "description": {
+                        "type": "string",
+                        "maxLength": 600
+                      },
+                      "tags": {
+                        "maxItems": 20,
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 40
+                        }
+                      },
+                      "inputs": {
+                        "maxItems": 32,
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "id": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 64,
+                              "pattern": "^[a-z][a-z0-9-]*$"
+                            },
+                            "label": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 80
+                            },
+                            "type": {
+                              "type": "string",
+                              "enum": [
+                                "text",
+                                "markdown",
+                                "json",
+                                "image",
+                                "video",
+                                "audio",
+                                "file",
+                                "any"
+                              ]
+                            },
+                            "required": {
+                              "type": "boolean"
+                            },
+                            "cardinality": {
+                              "type": "string",
+                              "enum": [
+                                "one",
+                                "many"
+                              ]
+                            },
+                            "description": {
+                              "type": "string",
+                              "maxLength": 300
+                            },
+                            "schema": {
+                              "type": "object",
+                              "propertyNames": {
+                                "type": "string"
+                              },
+                              "additionalProperties": {}
+                            },
+                            "schemaRef": {
+                              "type": "object",
+                              "properties": {
+                                "id": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "maxLength": 80
+                                },
+                                "version": {
+                                  "type": "integer",
+                                  "exclusiveMinimum": 0,
+                                  "maximum": 9007199254740991
+                                }
+                              },
+                              "required": [
+                                "id",
+                                "version"
+                              ],
+                              "additionalProperties": false
+                            },
+                            "defaultValue": {},
+                            "targets": {
+                              "minItems": 1,
+                              "type": "array",
+                              "items": {
+                                "type": "object",
+                                "properties": {
+                                  "nodeId": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": 80,
+                                    "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]*$"
+                                  },
+                                  "portId": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": 80
+                                  },
+                                  "afterInternal": {
+                                    "type": "integer",
+                                    "minimum": 0,
+                                    "maximum": 500
+                                  }
+                                },
+                                "required": [
+                                  "nodeId",
+                                  "portId"
+                                ],
+                                "additionalProperties": false
+                              }
+                            }
+                          },
+                          "required": [
+                            "id",
+                            "label",
+                            "type",
+                            "required",
+                            "cardinality",
+                            "targets"
+                          ],
+                          "additionalProperties": false
+                        }
+                      },
+                      "outputs": {
+                        "minItems": 1,
+                        "maxItems": 32,
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "id": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 64,
+                              "pattern": "^[a-z][a-z0-9-]*$"
+                            },
+                            "label": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 80
+                            },
+                            "type": {
+                              "type": "string",
+                              "enum": [
+                                "text",
+                                "markdown",
+                                "json",
+                                "image",
+                                "video",
+                                "audio",
+                                "file",
+                                "any"
+                              ]
+                            },
+                            "required": {
+                              "type": "boolean"
+                            },
+                            "cardinality": {
+                              "type": "string",
+                              "enum": [
+                                "one",
+                                "many"
+                              ]
+                            },
+                            "description": {
+                              "type": "string",
+                              "maxLength": 300
+                            },
+                            "schema": {
+                              "type": "object",
+                              "propertyNames": {
+                                "type": "string"
+                              },
+                              "additionalProperties": {}
+                            },
+                            "schemaRef": {
+                              "type": "object",
+                              "properties": {
+                                "id": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "maxLength": 80
+                                },
+                                "version": {
+                                  "type": "integer",
+                                  "exclusiveMinimum": 0,
+                                  "maximum": 9007199254740991
+                                }
+                              },
+                              "required": [
+                                "id",
+                                "version"
+                              ],
+                              "additionalProperties": false
+                            },
+                            "defaultValue": {},
+                            "source": {
+                              "type": "object",
+                              "properties": {
+                                "nodeId": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "maxLength": 80,
+                                  "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]*$"
+                                },
+                                "portId": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "maxLength": 80
+                                }
+                              },
+                              "required": [
+                                "nodeId",
+                                "portId"
+                              ],
+                              "additionalProperties": false
+                            }
+                          },
+                          "required": [
+                            "id",
+                            "label",
+                            "type",
+                            "required",
+                            "cardinality",
+                            "source"
+                          ],
+                          "additionalProperties": false
+                        }
+                      },
+                      "graph": {
+                        "type": "object",
+                        "properties": {
+                          "nodes": {
+                            "minItems": 1,
+                            "maxItems": 200,
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "id": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "maxLength": 80,
+                                  "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]*$"
+                                },
+                                "nodeType": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "maxLength": 60
+                                },
+                                "contractVersion": {
+                                  "type": "integer",
+                                  "exclusiveMinimum": 0,
+                                  "maximum": 9007199254740991
+                                },
+                                "title": {
+                                  "type": "string",
+                                  "maxLength": 200
+                                },
+                                "dx": {
+                                  "type": "number"
+                                },
+                                "dy": {
+                                  "type": "number"
+                                },
+                                "w": {
+                                  "type": "number",
+                                  "exclusiveMinimum": 0
+                                },
+                                "h": {
+                                  "type": "number",
+                                  "exclusiveMinimum": 0
+                                },
+                                "text": {
+                                  "type": "string"
+                                },
+                                "config": {
+                                  "type": "string"
+                                },
+                                "ports": {
+                                  "type": "array",
+                                  "items": {
+                                    "type": "object",
+                                    "properties": {
+                                      "id": {
+                                        "type": "string",
+                                        "minLength": 1,
+                                        "maxLength": 80
+                                      },
+                                      "name": {
+                                        "type": "string",
+                                        "minLength": 1,
+                                        "maxLength": 80
+                                      },
+                                      "dir": {
+                                        "type": "string",
+                                        "enum": [
+                                          "in",
+                                          "out"
+                                        ]
+                                      },
+                                      "type": {
+                                        "type": "string",
+                                        "enum": [
+                                          "text",
+                                          "markdown",
+                                          "json",
+                                          "image",
+                                          "video",
+                                          "audio",
+                                          "file",
+                                          "any"
+                                        ]
+                                      },
+                                      "required": {
+                                        "type": "boolean"
+                                      },
+                                      "cardinality": {
+                                        "type": "string",
+                                        "enum": [
+                                          "one",
+                                          "many"
+                                        ]
+                                      },
+                                      "schemaRef": {
+                                        "type": "object",
+                                        "properties": {
+                                          "id": {
+                                            "type": "string",
+                                            "minLength": 1,
+                                            "maxLength": 80
+                                          },
+                                          "version": {
+                                            "type": "integer",
+                                            "exclusiveMinimum": 0,
+                                            "maximum": 9007199254740991
+                                          }
+                                        },
+                                        "required": [
+                                          "id",
+                                          "version"
+                                        ],
+                                        "additionalProperties": false
+                                      }
+                                    },
+                                    "required": [
+                                      "id",
+                                      "name",
+                                      "dir",
+                                      "type",
+                                      "required",
+                                      "cardinality"
+                                    ],
+                                    "additionalProperties": false
+                                  }
+                                },
+                                "mediaRefs": {
+                                  "type": "array",
+                                  "items": {
+                                    "type": "object",
+                                    "properties": {
+                                      "mediaId": {
+                                        "type": "string",
+                                        "minLength": 1,
+                                        "maxLength": 120
+                                      },
+                                      "mediaPath": {
+                                        "type": "string",
+                                        "minLength": 1,
+                                        "maxLength": 500
+                                      },
+                                      "mime": {
+                                        "type": "string",
+                                        "minLength": 1,
+                                        "maxLength": 120
+                                      }
+                                    },
+                                    "required": [
+                                      "mediaId",
+                                      "mediaPath",
+                                      "mime"
+                                    ],
+                                    "additionalProperties": false
+                                  }
+                                }
+                              },
+                              "required": [
+                                "id",
+                                "nodeType",
+                                "contractVersion",
+                                "title",
+                                "dx",
+                                "dy",
+                                "w",
+                                "h"
+                              ],
+                              "additionalProperties": false
+                            }
+                          },
+                          "edges": {
+                            "maxItems": 500,
+                            "type": "array",
+                            "items": {
+                              "type": "object",
+                              "properties": {
+                                "from": {
+                                  "type": "object",
+                                  "properties": {
+                                    "nodeId": {
+                                      "type": "string",
+                                      "minLength": 1,
+                                      "maxLength": 80,
+                                      "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]*$"
+                                    },
+                                    "portId": {
+                                      "type": "string",
+                                      "minLength": 1,
+                                      "maxLength": 80
+                                    }
+                                  },
+                                  "required": [
+                                    "nodeId",
+                                    "portId"
+                                  ],
+                                  "additionalProperties": false
+                                },
+                                "to": {
+                                  "type": "object",
+                                  "properties": {
+                                    "nodeId": {
+                                      "type": "string",
+                                      "minLength": 1,
+                                      "maxLength": 80,
+                                      "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._:-]*$"
+                                    },
+                                    "portId": {
+                                      "type": "string",
+                                      "minLength": 1,
+                                      "maxLength": 80
+                                    }
+                                  },
+                                  "required": [
+                                    "nodeId",
+                                    "portId"
+                                  ],
+                                  "additionalProperties": false
+                                },
+                                "order": {
+                                  "type": "integer",
+                                  "exclusiveMinimum": 0,
+                                  "maximum": 9007199254740991
+                                }
+                              },
+                              "required": [
+                                "from",
+                                "to"
+                              ],
+                              "additionalProperties": false
+                            }
+                          }
+                        },
+                        "required": [
+                          "nodes",
+                          "edges"
+                        ],
+                        "additionalProperties": false
+                      },
+                      "dependencies": {
+                        "maxItems": 200,
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "kind": {
+                              "type": "string",
+                              "enum": [
+                                "node",
+                                "capability",
+                                "media",
+                                "model"
+                              ]
+                            },
+                            "id": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 120
+                            },
+                            "version": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 40
+                            },
+                            "contractVersion": {
+                              "type": "integer",
+                              "exclusiveMinimum": 0,
+                              "maximum": 9007199254740991
+                            }
+                          },
+                          "required": [
+                            "kind",
+                            "id"
+                          ],
+                          "additionalProperties": false
+                        }
+                      },
+                      "executionPolicy": {
+                        "type": "object",
+                        "properties": {
+                          "timeoutMs": {
+                            "type": "integer",
+                            "exclusiveMinimum": 0,
+                            "maximum": 86400000
+                          },
+                          "maxDepth": {
+                            "type": "integer",
+                            "exclusiveMinimum": 0,
+                            "maximum": 16
+                          },
+                          "maxExpandedNodes": {
+                            "type": "integer",
+                            "exclusiveMinimum": 0,
+                            "maximum": 500
+                          },
+                          "maxExpandedEdges": {
+                            "type": "integer",
+                            "exclusiveMinimum": 0,
+                            "maximum": 1500
+                          },
+                          "waitForInput": {
+                            "type": "boolean"
+                          },
+                          "requiresManualGate": {
+                            "type": "boolean"
+                          },
+                          "onBranchFailure": {
+                            "type": "string",
+                            "enum": [
+                              "fail-fast",
+                              "continue"
+                            ]
+                          },
+                          "maxConcurrency": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "maximum": 4
+                          }
+                        },
+                        "additionalProperties": false
+                      },
+                      "contentHash": {
+                        "type": "string",
+                        "pattern": "^[a-f0-9]{64}$"
+                      }
+                    },
+                    "required": [
+                      "schemaVersion",
+                      "capabilityId",
+                      "version",
+                      "name",
+                      "inputs",
+                      "outputs",
+                      "graph"
+                    ],
+                    "additionalProperties": false
+                  }
+                },
+                "required": [
+                  "graphVersion",
+                  "unsaved",
+                  "candidates",
+                  "warnings",
+                  "issues",
+                  "ok",
+                  "manifest"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "object",
+                "properties": {
+                  "graphVersion": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "unsaved": {
+                    "type": "boolean"
+                  },
+                  "candidates": {
+                    "type": "object",
+                    "properties": {
+                      "sources": {
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "nodeId": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 180
+                            },
+                            "recommended": {
+                              "type": "string",
+                              "enum": [
+                                "keep-fixed",
+                                "expose-as-input"
+                              ]
+                            },
+                            "blockedReason": {
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "nodeId",
+                            "recommended"
+                          ],
+                          "additionalProperties": false
+                        }
+                      },
+                      "ports": {
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "key": {
+                              "type": "string"
+                            },
+                            "label": {
+                              "type": "string"
+                            },
+                            "type": {
+                              "type": "string"
+                            },
+                            "requiredExposure": {
+                              "type": "boolean"
+                            },
+                            "blocked": {
+                              "type": "boolean"
+                            }
+                          },
+                          "required": [
+                            "key",
+                            "label",
+                            "type",
+                            "requiredExposure",
+                            "blocked"
+                          ],
+                          "additionalProperties": false
+                        }
+                      }
+                    },
+                    "required": [
+                      "sources",
+                      "ports"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "warnings": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "issues": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "path": {
+                          "type": "string"
+                        },
+                        "message": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "path",
+                        "message"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  "ok": {
+                    "type": "boolean",
+                    "const": false
+                  }
+                },
+                "required": [
+                  "graphVersion",
+                  "unsaved",
+                  "candidates",
+                  "warnings",
+                  "issues",
+                  "ok"
+                ],
+                "additionalProperties": false
+              }
+            ]
+          },
+          "error": {
+            "type": "object",
+            "properties": {
+              "code": {
+                "type": "string"
+              },
+              "phase": {
+                "type": "string"
+              },
+              "retryable": {
+                "type": "boolean"
+              },
+              "detail": {
+                "type": "string",
+                "maxLength": 300
+              },
+              "currentGraphVersion": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "taskId": {
+                "type": "string",
+                "pattern": "^[a-zA-Z0-9_-]{1,80}$"
+              }
+            },
+            "required": [
+              "code",
+              "phase",
+              "retryable"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "apiVersion",
+          "requestId",
+          "operationId",
+          "traceId",
+          "status"
+        ],
+        "additionalProperties": false
+      },
+      "transports": [
+        "cli",
+        "mcp-stdio",
+        "mcp-sse"
+      ]
+    },
+    {
       "operationId": "composite.search",
       "operationVersion": 1,
       "effect": "read",
@@ -22138,11 +24021,14 @@
       "idempotent": false,
       "destructive": false,
       "cost": "possible",
-      "description": "headless 执行已发布节点流：不依赖项目/画布。inputs 按公开输入端口的完整端口 ID 喂值（portId 写 `in-<公开输入id>`，如 in-copy）；返回 runId，终态与输出经 composite.run.get / composite.execute.wait 读取。**键约定**：outputs / outputValues 以带前缀的公开输出端口为键（out-<公开输出id>，如 out-polished），与画布连线、outputPorts 摘要、升级预检一致；resubmit 提交值同样使用 out-<id>（读取时兼容历史裸 id）。**计费**：运行会真实执行流内模型/联网节点，必须显式 confirmCost=true 才发起（否则 COST_CONFIRM_REQUIRED，不启动任何运行）",
+      "description": "在已打开且就绪的 Free Creation 桌面工作台执行已发布节点流，不必打开原项目，未打开或未就绪则拒绝且不创建运行。inputs 按公开输入端口的完整端口 ID 喂值（portId 写 `in-<公开输入id>`，如 in-copy）；返回 runId，终态与输出经 composite.run.get / composite.execute.wait 读取。**键约定**：outputs / outputValues 以带前缀的公开输出端口为键（out-<公开输出id>，如 out-polished），与画布连线、outputPorts 摘要、升级预检一致；resubmit 提交值同样使用 out-<id>（读取时兼容历史裸 id）。**计费**：运行会真实执行流内模型/联网节点，必须显式 confirmCost=true 才发起（否则 COST_CONFIRM_REQUIRED，不启动任何运行）",
       "interactive": false,
       "responseTimeoutMs": 15000,
       "openWorld": true,
-      "requires": [],
+      "requires": [
+        "openWorkbench",
+        "costConfirm"
+      ],
       "inputSchema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "type": "object",
@@ -22620,7 +24506,9 @@
       "interactive": false,
       "responseTimeoutMs": 15000,
       "openWorld": true,
-      "requires": [],
+      "requires": [
+        "openWorkbench"
+      ],
       "inputSchema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "type": "object",
@@ -22980,7 +24868,9 @@
       "interactive": false,
       "responseTimeoutMs": 15000,
       "openWorld": true,
-      "requires": [],
+      "requires": [
+        "openWorkbench"
+      ],
       "inputSchema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "type": "object",
@@ -55538,6 +57428,57 @@
               "ai-review",
               "human-task"
             ]
+          },
+          "modelProfile": {
+            "type": "object",
+            "properties": {
+              "provider": {
+                "type": "string",
+                "enum": [
+                  "openai",
+                  "relay",
+                  "openrouter",
+                  "toapis",
+                  "dreamina",
+                  "vidu",
+                  "minimax",
+                  "seedance",
+                  "qianwen-web"
+                ]
+              },
+              "modelId": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 200
+              },
+              "outputFormat": {
+                "type": "string",
+                "enum": [
+                  "png",
+                  "gif"
+                ]
+              },
+              "hasReferences": {
+                "type": "boolean"
+              },
+              "gatewayProxy": {
+                "type": "boolean"
+              },
+              "mode": {
+                "type": "string",
+                "enum": [
+                  "reference",
+                  "text",
+                  "first-frame",
+                  "first-last-frame"
+                ]
+              }
+            },
+            "required": [
+              "provider",
+              "modelId"
+            ],
+            "additionalProperties": false
           }
         },
         "required": [
@@ -55809,6 +57750,85 @@
                 "required": [
                   "in",
                   "out"
+                ],
+                "additionalProperties": false
+              },
+              "modelProfile": {
+                "type": "object",
+                "properties": {
+                  "source": {
+                    "type": "string",
+                    "const": "offline-adapter-rules"
+                  },
+                  "provider": {
+                    "type": "string"
+                  },
+                  "modelId": {
+                    "type": "string"
+                  },
+                  "availableOptions": {
+                    "type": "object",
+                    "propertyNames": {
+                      "type": "string"
+                    },
+                    "additionalProperties": {}
+                  }
+                },
+                "required": [
+                  "source",
+                  "provider",
+                  "modelId",
+                  "availableOptions"
+                ],
+                "additionalProperties": false
+              },
+              "configContract": {
+                "type": "object",
+                "properties": {
+                  "coverage": {
+                    "type": "string",
+                    "const": "listed-fields"
+                  },
+                  "patchSemantics": {
+                    "type": "string",
+                    "const": "shallow-merge-null-deletes"
+                  },
+                  "schema": {
+                    "type": "object",
+                    "propertyNames": {
+                      "type": "string"
+                    },
+                    "additionalProperties": {}
+                  },
+                  "defaults": {
+                    "type": "object",
+                    "propertyNames": {
+                      "type": "string"
+                    },
+                    "additionalProperties": {
+                      "anyOf": [
+                        {
+                          "type": "string"
+                        },
+                        {
+                          "type": "number"
+                        },
+                        {
+                          "type": "boolean"
+                        }
+                      ]
+                    }
+                  },
+                  "modelDependent": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "coverage",
+                  "patchSemantics",
+                  "schema",
+                  "defaults",
+                  "modelDependent"
                 ],
                 "additionalProperties": false
               },
@@ -57201,6 +59221,340 @@
       ]
     },
     {
+      "operationId": "media.planPlacement",
+      "operationVersion": 1,
+      "effect": "read",
+      "idempotent": true,
+      "destructive": false,
+      "cost": "none",
+      "description": "按画布坐标将文本及本项目已登记的图片/视频 mediaId 组成一个只读落点计划；不会建图或读取文件正文。返回 patch 可提交给 graph.patch.propose 预览/人工确认，或由已有写权限提交 graph.patch；保存只在目标画布打开后发生。不接受文件路径或 URL。",
+      "interactive": false,
+      "responseTimeoutMs": 15000,
+      "openWorld": false,
+      "requires": [
+        "project"
+      ],
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "projectId": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9_-]{1,80}$"
+          },
+          "items": {
+            "minItems": 1,
+            "maxItems": 32,
+            "type": "array",
+            "items": {
+              "oneOf": [
+                {
+                  "type": "object",
+                  "properties": {
+                    "ref": {
+                      "type": "string",
+                      "pattern": "^[a-zA-Z0-9_-]{1,64}$"
+                    },
+                    "x": {
+                      "type": "number",
+                      "minimum": -100000,
+                      "maximum": 100000
+                    },
+                    "y": {
+                      "type": "number",
+                      "minimum": -100000,
+                      "maximum": 100000
+                    },
+                    "title": {
+                      "type": "string",
+                      "maxLength": 200
+                    },
+                    "kind": {
+                      "type": "string",
+                      "const": "text"
+                    },
+                    "text": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 4096
+                    }
+                  },
+                  "required": [
+                    "ref",
+                    "x",
+                    "y",
+                    "kind",
+                    "text"
+                  ],
+                  "additionalProperties": false
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "ref": {
+                      "type": "string",
+                      "pattern": "^[a-zA-Z0-9_-]{1,64}$"
+                    },
+                    "x": {
+                      "type": "number",
+                      "minimum": -100000,
+                      "maximum": 100000
+                    },
+                    "y": {
+                      "type": "number",
+                      "minimum": -100000,
+                      "maximum": 100000
+                    },
+                    "title": {
+                      "type": "string",
+                      "maxLength": 200
+                    },
+                    "kind": {
+                      "type": "string",
+                      "const": "media"
+                    },
+                    "mediaId": {
+                      "type": "string",
+                      "pattern": "^[a-zA-Z0-9_-]{1,40}$"
+                    }
+                  },
+                  "required": [
+                    "ref",
+                    "x",
+                    "y",
+                    "kind",
+                    "mediaId"
+                  ],
+                  "additionalProperties": false
+                }
+              ]
+            }
+          }
+        },
+        "required": [
+          "projectId",
+          "items"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "apiVersion": {
+            "type": "number",
+            "const": 1
+          },
+          "requestId": {
+            "type": "string"
+          },
+          "operationId": {
+            "type": "string",
+            "const": "media.planPlacement"
+          },
+          "traceId": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "completed",
+              "failed",
+              "unknown"
+            ]
+          },
+          "idempotencyKey": {
+            "type": "string"
+          },
+          "data": {
+            "type": "object",
+            "properties": {
+              "patch": {
+                "type": "object",
+                "properties": {
+                  "projectId": {
+                    "type": "string",
+                    "pattern": "^[a-zA-Z0-9_-]{1,80}$"
+                  },
+                  "expectedGraphVersion": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "ops": {
+                    "minItems": 1,
+                    "maxItems": 32,
+                    "type": "array",
+                    "items": {
+                      "oneOf": [
+                        {
+                          "type": "object",
+                          "properties": {
+                            "ref": {
+                              "type": "string",
+                              "pattern": "^[a-zA-Z0-9_-]{1,64}$"
+                            },
+                            "x": {
+                              "type": "number",
+                              "minimum": -100000,
+                              "maximum": 100000
+                            },
+                            "y": {
+                              "type": "number",
+                              "minimum": -100000,
+                              "maximum": 100000
+                            },
+                            "title": {
+                              "type": "string",
+                              "maxLength": 200
+                            },
+                            "action": {
+                              "type": "string",
+                              "const": "node.create"
+                            },
+                            "nodeType": {
+                              "type": "string",
+                              "const": "text"
+                            },
+                            "text": {
+                              "type": "string",
+                              "minLength": 1,
+                              "maxLength": 4096
+                            }
+                          },
+                          "required": [
+                            "ref",
+                            "x",
+                            "y",
+                            "action",
+                            "nodeType",
+                            "text"
+                          ],
+                          "additionalProperties": false
+                        },
+                        {
+                          "type": "object",
+                          "properties": {
+                            "ref": {
+                              "type": "string",
+                              "pattern": "^[a-zA-Z0-9_-]{1,64}$"
+                            },
+                            "x": {
+                              "type": "number",
+                              "minimum": -100000,
+                              "maximum": 100000
+                            },
+                            "y": {
+                              "type": "number",
+                              "minimum": -100000,
+                              "maximum": 100000
+                            },
+                            "title": {
+                              "type": "string",
+                              "maxLength": 200
+                            },
+                            "action": {
+                              "type": "string",
+                              "const": "node.create"
+                            },
+                            "nodeType": {
+                              "type": "string",
+                              "enum": [
+                                "image",
+                                "video-asset"
+                              ]
+                            },
+                            "media": {
+                              "type": "object",
+                              "properties": {
+                                "mediaId": {
+                                  "type": "string",
+                                  "pattern": "^[a-zA-Z0-9_-]{1,40}$"
+                                }
+                              },
+                              "required": [
+                                "mediaId"
+                              ],
+                              "additionalProperties": false
+                            }
+                          },
+                          "required": [
+                            "ref",
+                            "x",
+                            "y",
+                            "action",
+                            "nodeType",
+                            "media"
+                          ],
+                          "additionalProperties": false
+                        }
+                      ]
+                    }
+                  }
+                },
+                "required": [
+                  "projectId",
+                  "expectedGraphVersion",
+                  "ops"
+                ],
+                "additionalProperties": false
+              }
+            },
+            "required": [
+              "patch"
+            ],
+            "additionalProperties": false
+          },
+          "error": {
+            "type": "object",
+            "properties": {
+              "code": {
+                "type": "string"
+              },
+              "phase": {
+                "type": "string"
+              },
+              "retryable": {
+                "type": "boolean"
+              },
+              "detail": {
+                "type": "string",
+                "maxLength": 300
+              },
+              "currentGraphVersion": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "taskId": {
+                "type": "string",
+                "pattern": "^[a-zA-Z0-9_-]{1,80}$"
+              }
+            },
+            "required": [
+              "code",
+              "phase",
+              "retryable"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "apiVersion",
+          "requestId",
+          "operationId",
+          "traceId",
+          "status"
+        ],
+        "additionalProperties": false
+      },
+      "transports": [
+        "cli",
+        "mcp-stdio",
+        "mcp-sse"
+      ]
+    },
+    {
       "operationId": "media.getRecipe",
       "operationVersion": 1,
       "effect": "read",
@@ -57969,6 +60323,164 @@
               "revisionNumber",
               "title",
               "componentCount"
+            ],
+            "additionalProperties": false
+          },
+          "error": {
+            "type": "object",
+            "properties": {
+              "code": {
+                "type": "string"
+              },
+              "phase": {
+                "type": "string"
+              },
+              "retryable": {
+                "type": "boolean"
+              },
+              "detail": {
+                "type": "string",
+                "maxLength": 300
+              },
+              "currentGraphVersion": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "taskId": {
+                "type": "string",
+                "pattern": "^[a-zA-Z0-9_-]{1,80}$"
+              }
+            },
+            "required": [
+              "code",
+              "phase",
+              "retryable"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "apiVersion",
+          "requestId",
+          "operationId",
+          "traceId",
+          "status"
+        ],
+        "additionalProperties": false
+      },
+      "transports": [
+        "cli",
+        "mcp-stdio",
+        "mcp-sse"
+      ]
+    },
+    {
+      "operationId": "canvas.selection.get",
+      "operationVersion": 1,
+      "effect": "read",
+      "idempotent": true,
+      "destructive": false,
+      "cost": "none",
+      "description": "只读当前打开画布直接选中的节点、组和背景板 ID；不展开成员、不授权执行。其他类型计入 ignoredCount。超过 256 个原始选中对象请缩小选区。",
+      "interactive": false,
+      "responseTimeoutMs": 15000,
+      "openWorld": false,
+      "requires": [
+        "openProject"
+      ],
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "projectId": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9_-]{1,80}$"
+          }
+        },
+        "required": [
+          "projectId"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "apiVersion": {
+            "type": "number",
+            "const": 1
+          },
+          "requestId": {
+            "type": "string"
+          },
+          "operationId": {
+            "type": "string",
+            "const": "canvas.selection.get"
+          },
+          "traceId": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "completed",
+              "failed",
+              "unknown"
+            ]
+          },
+          "idempotencyKey": {
+            "type": "string"
+          },
+          "data": {
+            "type": "object",
+            "properties": {
+              "items": {
+                "maxItems": 256,
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "kind": {
+                      "type": "string",
+                      "enum": [
+                        "node",
+                        "group",
+                        "backdrop"
+                      ]
+                    },
+                    "id": {
+                      "type": "string",
+                      "pattern": "^shape:[a-zA-Z0-9_-]{1,160}$"
+                    }
+                  },
+                  "required": [
+                    "kind",
+                    "id"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "ignoredCount": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 256
+              },
+              "projectId": {
+                "type": "string",
+                "pattern": "^[a-zA-Z0-9_-]{1,80}$"
+              },
+              "graphVersion": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              }
+            },
+            "required": [
+              "items",
+              "ignoredCount",
+              "projectId",
+              "graphVersion"
             ],
             "additionalProperties": false
           },

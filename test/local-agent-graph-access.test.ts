@@ -143,6 +143,35 @@ describe('local Agent graph access', () => {
     expect(((page2.data as any).nodes[0] as any).nodeId).toBe('shape:b')
   })
 
+  it('reads a saved backdrop via graph.get, returning only public fields', async () => {
+    const p = createProject('背景板回读')
+    const props = { w: 530, h: 300, title: '我的素材', color: '#AABBCC', fillOpacity: 0,
+      memberIds: ['shape:a', 'shape:b', 'shape:stale'], privateConfig: 'private-marker' }
+    saveProject({ id: p.id, graph: { nodes: [textNode('a', ''), textNode('b', '')], edges: [], groups: [] },
+      tldrawSnapshot: { store: { 'shape:board': { id: 'shape:board', typeName: 'shape', type: 'backdrop', x: 10, y: 11, props } } } })
+    const res = await call('graph.get', { projectId: p.id, limit: 1 })
+    expect(res.status).toBe('completed')
+    expect(res.data).toMatchObject({ backdrops: [{ backdropId: 'shape:board', title: '我的素材',
+      nodeIds: ['shape:a', 'shape:b'], x: 10, y: 11, w: 530, h: 300, color: '#AABBCC', fillOpacity: 0 }],
+      pages: { backdrops: { total: 1, offset: 0, nextOffset: null }, nodes: { nextOffset: 1 } } })
+    expect(JSON.stringify(res.data)).not.toContain('private-marker')
+  })
+
+  it('forwards independent collection pages to the live editor without falling back to disk', async () => {
+    const p = createProject('实时背景板')
+    active = p.id
+    const page = { total: 0, offset: 0, nextOffset: null }
+    const desktop = mockDesktop(3, { total: 0, offset: 0, nodes: [], groups: [], edges: [],
+      graphVersion: 3, unsaved: true, backdrops: [], pages: { nodes: page, edges: page, groups: page, backdrops: { ...page, offset: 3 } } })
+    const run = vi.spyOn(desktop, 'run')
+    withDesktop(desktop)
+    const pages = { backdrops: { offset: 3, limit: 4 } }
+    const res = await call('graph.get', { projectId: p.id, view: 'latest', pages })
+    expect(res.status).toBe('completed')
+    expect(res.data).toMatchObject({ view: 'latest', unsaved: true, pages: { backdrops: { offset: 3 } } })
+    expect(run).toHaveBeenCalledWith(expect.objectContaining({ action: 'read-graph', pages }))
+  })
+
   it('reads a single node with config, text and edge references', async () => {
     const p = createProject('读节点')
     seedGraph(p.id, [textNode('a', '节点正文'), textNode('b', '', 500, 0)], [edge('e1', 'a', 'b')])

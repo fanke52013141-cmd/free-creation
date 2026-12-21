@@ -17,6 +17,8 @@
 export const OPERATION_REQUIREMENTS: Record<string, readonly string[]> = {
   // 需要目标项目已在桌面画布中打开
   'graph.get': ['openProject'],
+  'graph.runPlan': ['openProject'],
+  'graph.execute': ['openProject', 'canvasRunPlan'],
   'graph.patch': ['openProject'],
   'graph.patch.propose': ['openProject'],
   'graph.patch.confirm': ['openProject'],
@@ -28,6 +30,7 @@ export const OPERATION_REQUIREMENTS: Record<string, readonly string[]> = {
   'run.cancel': ['openProject'],
   'output.get': ['openProject'],
   'canvas.history': ['openProject'],
+  'canvas.selection.get': ['openProject'],
   'project.save': ['openProject'],
   'project.update': ['openProject'],
   'project.close': ['openProject'],
@@ -70,7 +73,11 @@ export const OPERATION_REQUIREMENTS: Record<string, readonly string[]> = {
   'node.library.delete': ['nodeLibraryEntry'],
   'node.library.get': ['nodeLibraryEntry'],
   'composite.search': [],
+  'composite.planFromSelection': ['openProject'],
   'composite.get': [],
+  'composite.execute': ['openWorkbench','costConfirm'],
+  'composite.run.retry': ['openWorkbench'],
+  'composite.run.resume': ['openWorkbench'],
   'composite.draft.get': [],
   'composite.draft.save': [],
   'composite.validate': [],
@@ -105,6 +112,7 @@ export const OPERATION_REQUIREMENTS: Record<string, readonly string[]> = {
   'environment.videoEngine.install': ['pythonRuntime', 'installConfirm'],
   'media.import': ['project'],
   'media.batchExport': ['project'],
+  'media.planPlacement': ['project'],
   'media.getRecipe': ['project', 'projectMedia'],
   'project.export': ['openProject'],
   'project.exportStructure': ['savedCanvasSnapshot'],
@@ -162,12 +170,16 @@ export const ACCESS_ERROR_CATALOG: readonly { code: string; meaning: string; hin
   },
   { code: 'NOT_FOUND', meaning: '目标对象不存在', hint: '先 list/get 确认 ID' },
   { code: 'NODE_NOT_FOUND', meaning: '画布中找不到该节点', hint: '先 graph.get 取现有 nodeId' },
+  { code: 'SELECTION_LIMIT_EXCEEDED', meaning: '画布选区超过 256 个对象', hint: '缩小选区再读取；不会发送部分结果' },
   { code: 'MEDIA_NOT_FOUND', meaning: '媒体不存在或不属于该项目', hint: '先 media.list 确认归属' },
   {
     code: 'REVISION_CONFLICT',
-    meaning: '图版本与预期不一致（期间有保存/他人编辑）',
-    hint: '用 error.currentGraphVersion 重试'
+    meaning: '图版本或本次整图运行的范围指纹已变化',
+    hint: '重读被修改的内容再决定；整图重新调用 graph.runPlan 核对版本和指纹，不要盲目覆盖'
   },
+  { code: 'EMPTY_CANVAS', meaning: '当前画布没有可整图运行的节点', hint: '核对打开的项目以及 graph.runPlan 返回的范围' },
+  { code: 'DESKTOP_CHANGED', meaning: '请求期间活动画布或桌面宿主已切换', hint: '核验原任务是否已受理，回到目标画布后重新预览' },
+  { code: 'DESKTOP_OPERATION_FAILED', meaning: '桌面未能提供可核验的操作回执', hint: '若有 taskId 先查原任务，不要重复提交' },
   { code: 'RESOURCE_BUSY', meaning: '同一项目有写入正在进行', hint: '稍后用相同幂等键重试' },
   {
     code: 'ACTIVE_PROJECT_REQUIRED',

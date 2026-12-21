@@ -397,3 +397,10 @@ machine-truth: src/shared/composite/*.ts · docs/local-agent-access/generated/co
 | 按公有端口补输入的细粒度 `waitingFor` | NF-9.2a | 内部人工等待已持久化、可查询与续跑；公有端口等待仍作为后续增强 |
 | `composite.get` 直接返回自动派生的 `cost / network` | NF-12.2 | `flowAgent.catalog` 已派生；单能力查询待对齐 |
 | Agent Flow `ContextManifest` 字段级裁剪直注节点流公开输入 | NF-13.4 | 图边真实端口接线与失败透传已就绪 |
+
+
+### 外部 Agent：从选区封装，再在已打开的工作台调用
+
+1. 先在当前打开的项目调用 `composite.planFromSelection`，传 `projectId/nodeIds/capabilityId/name/version`。它按 GUI 同一算法读取实时节点和连线（包括未保存编辑），返回 `ok/graphVersion/unsaved/candidates/issues/warnings`；`ok:true` 才有候选 `manifest`。可重新传入 `sources:[{nodeId,disposition:"expose-as-input"}]` 或 `exposePorts:["节点ID:端口ID"]`。此步**不保存、不发布，也不改变原画布**。
+2. 核对固定值、公开端口和警告后，以返回的 manifest 经 `composite.validate`、`composite.draft.save`、`composite.publish` 发布（草稿/节点库模板并不直接执行）。固定版本用 `composite.get` 读回。CLI 与 MCP core 的通用操作入口用相同 operationId 和输入。
+3. 工作台已经打开且启动完成才允许外部 `composite.execute/run.retry/run.resume` 发起工作；主界面/已最小化不影响调用，不必重新打开来源项目。仅后台监听、没有工作窗口或未就绪均不分配新运行或发出生成请求。客户端不负责偷偷启动工作台。原有计费确认、人工确认、已受理回执对账及结果等待沿用不变。
