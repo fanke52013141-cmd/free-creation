@@ -103,6 +103,17 @@ function editorWith(
 }
 
 describe('graph.patch 规划器校验矩阵', () => {
+  it('rejects invalid changed configuration before any canvas mutation, including updates to its own new node', () => {
+    const editor = mockEditor([])
+    const result = planGraphPatch(editor, [
+      { action: 'node.create', ref: 'split', nodeType: 'image-split', x: 10, y: 10, config: { rows: 4, columns: 4 } },
+      { action: 'node.update', nodeId: 'split', config: { columns: 17 } }
+    ], [])
+    expect(result).toMatchObject({ ok: false, issue: { index: 1, code: 'CONFIG_INVALID', detail: expect.stringContaining('64') } })
+    expect(editor.getCurrentPageShapes()).toHaveLength(0)
+    expect(planGraphPatch(editor, [{ action: 'node.create', nodeType: 'ai-process', x: 0, y: 0, config: { temperature: 'warm' } }], []))
+      .toMatchObject({ ok: false, issue: { index: 0, code: 'CONFIG_INVALID', detail: expect.stringContaining('temperature') } })
+  })
   it('创建文本节点并合并配置，返回可映射的 created 计划', () => {
     const editor = mockEditor([])
     const result = planGraphPatch(

@@ -1,3 +1,4 @@
+import { agentNodeConfigContract, agentModelProfile, type AgentModelProfileInput } from './node-config-fields'
 import { ACTIVE_NODE_TYPE_IDS } from '../types'
 import { GENERATED_NODE_CONTRACTS } from './generated/node-contracts.generated'
 
@@ -52,6 +53,8 @@ export interface NodeContractRecord {
   dynamicPorts: boolean
   ports: { in: NodePortContract[]; out: NodePortContract[] }
   /** 面向外部 Agent 的常用 config 字段说明与可直接复用的示例（不改变运行时默认值）。 */
+  modelProfile?: NonNullable<ReturnType<typeof agentModelProfile>>
+  configContract?: NonNullable<ReturnType<typeof agentNodeConfigContract>>
   configGuide?: NodeConfigGuide
 }
 
@@ -162,11 +165,13 @@ const CONTRACTS = new Map<string, NodeContractRecord>(
   GENERATED_NODE_CONTRACTS.map((record) => [record.typeId, record])
 )
 
-export function nodeContract(typeId: string): NodeContractRecord | null {
+export function nodeContract(typeId: string, profile?: AgentModelProfileInput): NodeContractRecord | null {
   const record = CONTRACTS.get(typeId)
   if (!record) return null
   const guide = NODE_CONFIG_GUIDES[typeId]
-  return guide ? { ...record, configGuide: guide } : record
+  const configContract = agentNodeConfigContract(typeId)
+  const modelProfile = profile ? agentModelProfile(typeId, profile) : undefined
+  return { ...record, ...(guide ? { configGuide: guide } : {}), ...(configContract ? { configContract } : {}), ...(modelProfile ? { modelProfile } : {}) }
 }
 
 export function nodeContractDirectory(): {

@@ -442,7 +442,7 @@ function defaultImageAspectRatio(capabilities: ImageCapabilities): ImageAspectRa
   return DEFAULT_IMAGE_ASPECT_RATIOS.find((ratio) => ratios.includes(ratio)) ?? ratios[0] ?? 'auto'
 }
 
-function imageGenerationRatios(capabilities: ImageCapabilities): ImageAspectRatio[] {
+export function imageGenerationRatios(capabilities: ImageCapabilities): ImageAspectRatio[] {
   if (capabilities.driver === 'toapis-task') {
     return capabilities.ratios.filter((ratio) => IMAGE_GENERATION_ASPECT_RATIOS.includes(ratio))
   }

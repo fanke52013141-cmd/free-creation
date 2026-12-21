@@ -86,6 +86,7 @@ import { FLOW_AGENT_OPERATION_IDS, runFlowAgentOperation } from './flow-agents-o
 import { FLOW_AGENT_RUN_OPERATION_IDS, runFlowAgentRunOperation } from './flow-agent-run-ops'
 import { FLOW_AGENT_BUILD_OPERATION_IDS, runFlowAgentBuildOperation } from './flow-agent-build-ops'
 import { nodeContract } from '../../shared/agent-access/node-contracts'
+import type { AgentModelProfileInput } from '../../shared/agent-access/node-config-fields'
 import { FLOW_ASSET_OPERATION_IDS, runFlowAssetOperation } from './flow-assets-ops'
 import { isFlowCommandOperation, runFlowCommandOperation } from './flow-commands-ops'
 import { isSettingsOperation, runSettingsOperation } from './settings-ops'
@@ -1568,7 +1569,8 @@ export class LocalAccessService {
       case 'node.type.get': {
         // N1：不创建实例即可查询类型契约（端口/初始配置/执行方式/输出真值来源）。
         // 数据来自生成快照，快照由 test/node-contracts-export.test.ts 做漂移门禁。
-        const contract = nodeContract(input.typeId as string)
+        const contract = nodeContract(input.typeId as string, input.modelProfile as AgentModelProfileInput | undefined)
+        if (input.modelProfile && !contract?.modelProfile) throw new AccessFailure('INVALID_INPUT', 'unsupported-node-model-profile')
         if (!contract) throw new AccessFailure('UNSUPPORTED_CONTRACT', 'node-type-read')
         return contract
       }

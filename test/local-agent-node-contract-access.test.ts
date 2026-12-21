@@ -126,6 +126,17 @@ describe('node.type.get 节点契约查询', () => {
     expect(voiceProfile?.schema).toBe('voice.profile@1')
   })
 
+  it('exposes portable fields and offline options without calling a model', async () => {
+    const r = await call('node.type.get', { typeId: 'image-gen', modelProfile: {
+      provider: 'vidu', modelId: 'vidu-image-3.2_image_2_6_pro', outputFormat: 'gif'
+    } })
+    expect(r.status).toBe('completed')
+    expect(r.data).toMatchObject({configContract: {coverage: 'listed-fields'}, modelProfile: {
+      source: 'offline-adapter-rules', availableOptions: {ratios: ['1:1'], resolutions: ['1k']}
+    }})
+    expect((await call('node.type.get', {typeId: 'text', modelProfile: {provider: 'vidu', modelId: 'example'}})).error?.code).toBe('INVALID_INPUT')
+  })
+
   it('未知类型被 Schema 拒绝（不是返回空契约）', async () => {
     const response = await call('node.type.get', { typeId: 'not-a-node' })
     expect(response.status).toBe('failed')

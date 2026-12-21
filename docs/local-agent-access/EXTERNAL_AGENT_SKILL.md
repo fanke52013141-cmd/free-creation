@@ -93,3 +93,9 @@ MCP 直达工具也收 `{input, requestId?, idempotencyKey?}`；通过元工具�
 - 可在同一图变更批次中依次创建带 `ref` 的节点、用这些引用创建背景板、再用指定的 `backdropId` 设置名称。成员也可用既有节点 ID；不得前向引用。保持同一 Y 与按宽度累加的 X，可排成一行；无需另跑自动布局。
 - `graph.get` 的 `backdrops` 返回名称、有效成员、位置、尺寸、颜色和透明度；不会读取完整快照、成员配置或正文。当前编辑用 `view:"latest"`，落盘后用 `persisted` 核对。
 - 按 `pages.{nodes,edges,groups,backdrops}.nextOffset` 翻页，空值为结束。节点仍用顶层 `offset/limit`，其余集合独立指定，例如 `pages:{edges:{offset:2000,limit:200},groups:{offset:200,limit:100}}`。过滤条件和图版本不变才能合并各页。
+
+### 外部节点配置速查
+
+- `node.type.get` 若返回 `configContract`，其 `schema` 是可写字段的 JSON Schema，`defaults` 是可确定的基础默认值。`coverage: listed-fields` 不表示所有节点或所有供应商选项均被覆盖。编辑使用浅合并；顶层 null 删除字段，嵌套 params 整体替换而不是递归合并。
+- 对 `image-gen` / `image-edit` / `video` 可附 `modelProfile`，例如 `{"typeId":"image-gen","modelProfile":{"provider":"vidu","modelId":"vidu-image-3.2_image_2_6_pro","outputFormat":"gif"}}`。返回本地适配器对该规格的选项，不读取密钥、不探测网络、不构成该模型已配置、可运行或费用已确认的证明。连接/模型是否已启用和验证须另查 model.list / model.binding.resolve。未知型号有的适配器会使用兼容规格，不能拿非空选项当作支持证明。
+- 对已登记字段，graph.patch 和 graph.patch.propose 都会在写画布前拒绝错误类型、已声明的越界值或不合法的拆图行列乘积，返回 CONFIG_INVALID、操作序号与字段路径；不改存量画布。动态端口最终仍读 node.get。未登记字段有意兼容旧项目，不以此承诺所有字段已经校验。
