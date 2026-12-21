@@ -5058,6 +5058,333 @@
       ]
     },
     {
+      "operationId": "graph.runPlan",
+      "operationVersion": 1,
+      "effect": "read",
+      "idempotent": true,
+      "destructive": false,
+      "cost": "none",
+      "description": "预览当前已打开画布的整图运行范围，返回节点与连线数量、图版本及范围指纹。与桌面整图运行一致，不接管 Agent 托管节点，不执行、不计费。",
+      "interactive": false,
+      "responseTimeoutMs": 15000,
+      "openWorld": false,
+      "requires": [
+        "openProject"
+      ],
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "projectId": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9_-]{1,80}$"
+          }
+        },
+        "required": [
+          "projectId"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "apiVersion": {
+            "type": "number",
+            "const": 1
+          },
+          "requestId": {
+            "type": "string"
+          },
+          "operationId": {
+            "type": "string",
+            "const": "graph.runPlan"
+          },
+          "traceId": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "completed",
+              "failed",
+              "unknown"
+            ]
+          },
+          "idempotencyKey": {
+            "type": "string"
+          },
+          "data": {
+            "type": "object",
+            "properties": {
+              "projectId": {
+                "type": "string"
+              },
+              "mode": {
+                "type": "string",
+                "const": "canvas"
+              },
+              "graphVersion": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "scopeHash": {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+              },
+              "nodeCount": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "edgeCount": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              }
+            },
+            "required": [
+              "projectId",
+              "mode",
+              "graphVersion",
+              "scopeHash",
+              "nodeCount",
+              "edgeCount"
+            ],
+            "additionalProperties": false
+          },
+          "error": {
+            "type": "object",
+            "properties": {
+              "code": {
+                "type": "string"
+              },
+              "phase": {
+                "type": "string"
+              },
+              "retryable": {
+                "type": "boolean"
+              },
+              "detail": {
+                "type": "string",
+                "maxLength": 300
+              },
+              "currentGraphVersion": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "taskId": {
+                "type": "string",
+                "pattern": "^[a-zA-Z0-9_-]{1,80}$"
+              }
+            },
+            "required": [
+              "code",
+              "phase",
+              "retryable"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "apiVersion",
+          "requestId",
+          "operationId",
+          "traceId",
+          "status"
+        ],
+        "additionalProperties": false
+      },
+      "transports": [
+        "cli",
+        "mcp-stdio",
+        "mcp-sse"
+      ]
+    },
+    {
+      "operationId": "graph.execute",
+      "operationVersion": 1,
+      "effect": "execute",
+      "idempotent": false,
+      "destructive": false,
+      "cost": "possible",
+      "description": "用 graph.runPlan 的图版本和范围指纹原样提交一次整图任务，不传节点列表。画布输入、费用及人工确认不由 Agent 代填。返回一个 taskId，供 run.get / run.wait / run.cancel 操作本次整图。",
+      "interactive": false,
+      "responseTimeoutMs": 15000,
+      "openWorld": true,
+      "requires": [
+        "openProject",
+        "canvasRunPlan"
+      ],
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "projectId": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9_-]{1,80}$"
+          },
+          "expectedGraphVersion": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "expectedScopeHash": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          }
+        },
+        "required": [
+          "projectId",
+          "expectedGraphVersion",
+          "expectedScopeHash"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "apiVersion": {
+            "type": "number",
+            "const": 1
+          },
+          "requestId": {
+            "type": "string"
+          },
+          "operationId": {
+            "type": "string",
+            "const": "graph.execute"
+          },
+          "traceId": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "completed",
+              "failed",
+              "unknown"
+            ]
+          },
+          "idempotencyKey": {
+            "type": "string"
+          },
+          "data": {
+            "type": "object",
+            "properties": {
+              "projectId": {
+                "type": "string"
+              },
+              "mode": {
+                "type": "string",
+                "const": "canvas"
+              },
+              "graphVersion": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "scopeHash": {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+              },
+              "nodeCount": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "edgeCount": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "taskId": {
+                "type": "string",
+                "maxLength": 160
+              },
+              "accepted": {
+                "type": "boolean",
+                "const": true
+              },
+              "state": {
+                "type": "string",
+                "enum": [
+                  "accepted",
+                  "running",
+                  "cancel-requested",
+                  "completed",
+                  "failed",
+                  "cancelled",
+                  "handed-off"
+                ]
+              }
+            },
+            "required": [
+              "projectId",
+              "mode",
+              "graphVersion",
+              "scopeHash",
+              "nodeCount",
+              "edgeCount",
+              "taskId",
+              "accepted",
+              "state"
+            ],
+            "additionalProperties": false
+          },
+          "error": {
+            "type": "object",
+            "properties": {
+              "code": {
+                "type": "string"
+              },
+              "phase": {
+                "type": "string"
+              },
+              "retryable": {
+                "type": "boolean"
+              },
+              "detail": {
+                "type": "string",
+                "maxLength": 300
+              },
+              "currentGraphVersion": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "taskId": {
+                "type": "string",
+                "pattern": "^[a-zA-Z0-9_-]{1,80}$"
+              }
+            },
+            "required": [
+              "code",
+              "phase",
+              "retryable"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "apiVersion",
+          "requestId",
+          "operationId",
+          "traceId",
+          "status"
+        ],
+        "additionalProperties": false
+      },
+      "transports": [
+        "cli",
+        "mcp-stdio",
+        "mcp-sse"
+      ]
+    },
+    {
       "operationId": "node.runPlan",
       "operationVersion": 1,
       "effect": "read",
@@ -5576,86 +5903,188 @@
             "type": "string"
           },
           "data": {
-            "type": "object",
-            "properties": {
-              "taskId": {
-                "type": "string"
-              },
-              "projectId": {
-                "type": "string"
-              },
-              "source": {
-                "type": "string",
-                "const": "node-run"
-              },
-              "state": {
-                "type": "string",
-                "enum": [
-                  "accepted",
-                  "running",
-                  "cancel-requested",
-                  "completed",
-                  "failed",
-                  "cancelled"
-                ]
-              },
-              "mode": {
-                "type": "string",
-                "enum": [
-                  "single",
-                  "subgraph"
-                ]
-              },
-              "nodeIds": {
-                "minItems": 1,
-                "maxItems": 50,
-                "type": "array",
-                "items": {
-                  "type": "string"
-                }
-              },
-              "cancelRequested": {
-                "type": "boolean"
-              },
-              "error": {
-                "anyOf": [
-                  {
-                    "type": "string",
-                    "maxLength": 500
+            "oneOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "taskId": {
+                    "type": "string"
                   },
-                  {
-                    "type": "null"
+                  "projectId": {
+                    "type": "string"
+                  },
+                  "source": {
+                    "type": "string",
+                    "const": "node-run"
+                  },
+                  "state": {
+                    "type": "string",
+                    "enum": [
+                      "accepted",
+                      "running",
+                      "cancel-requested",
+                      "completed",
+                      "failed",
+                      "cancelled"
+                    ]
+                  },
+                  "cancelRequested": {
+                    "type": "boolean"
+                  },
+                  "error": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "maxLength": 500
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "createdAt": {
+                    "type": "integer",
+                    "exclusiveMinimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "updatedAt": {
+                    "type": "integer",
+                    "exclusiveMinimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "hostResident": {
+                    "type": "boolean"
+                  },
+                  "mode": {
+                    "type": "string",
+                    "enum": [
+                      "single",
+                      "subgraph"
+                    ]
+                  },
+                  "nodeIds": {
+                    "minItems": 1,
+                    "maxItems": 50,
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
                   }
-                ]
+                },
+                "required": [
+                  "taskId",
+                  "projectId",
+                  "source",
+                  "state",
+                  "cancelRequested",
+                  "error",
+                  "createdAt",
+                  "updatedAt",
+                  "hostResident",
+                  "mode",
+                  "nodeIds"
+                ],
+                "additionalProperties": false
               },
-              "createdAt": {
-                "type": "integer",
-                "exclusiveMinimum": 0,
-                "maximum": 9007199254740991
-              },
-              "updatedAt": {
-                "type": "integer",
-                "exclusiveMinimum": 0,
-                "maximum": 9007199254740991
-              },
-              "hostResident": {
-                "type": "boolean"
+              {
+                "type": "object",
+                "properties": {
+                  "taskId": {
+                    "type": "string"
+                  },
+                  "projectId": {
+                    "type": "string"
+                  },
+                  "source": {
+                    "type": "string",
+                    "const": "node-run"
+                  },
+                  "state": {
+                    "type": "string",
+                    "enum": [
+                      "accepted",
+                      "running",
+                      "cancel-requested",
+                      "completed",
+                      "failed",
+                      "cancelled",
+                      "handed-off"
+                    ]
+                  },
+                  "cancelRequested": {
+                    "type": "boolean"
+                  },
+                  "error": {
+                    "anyOf": [
+                      {
+                        "type": "string",
+                        "maxLength": 500
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "createdAt": {
+                    "type": "integer",
+                    "exclusiveMinimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "updatedAt": {
+                    "type": "integer",
+                    "exclusiveMinimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "hostResident": {
+                    "type": "boolean"
+                  },
+                  "mode": {
+                    "type": "string",
+                    "const": "canvas"
+                  },
+                  "graphVersion": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "scopeHash": {
+                    "type": "string",
+                    "pattern": "^[a-f0-9]{64}$"
+                  },
+                  "nodeCount": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "edgeCount": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "handoffNodeId": {
+                    "type": "string",
+                    "pattern": "^shape:[a-zA-Z0-9_-]{1,160}$"
+                  }
+                },
+                "required": [
+                  "taskId",
+                  "projectId",
+                  "source",
+                  "state",
+                  "cancelRequested",
+                  "error",
+                  "createdAt",
+                  "updatedAt",
+                  "hostResident",
+                  "mode",
+                  "graphVersion",
+                  "scopeHash",
+                  "nodeCount",
+                  "edgeCount"
+                ],
+                "additionalProperties": false
               }
-            },
-            "required": [
-              "taskId",
-              "projectId",
-              "source",
-              "state",
-              "mode",
-              "nodeIds",
-              "cancelRequested",
-              "error",
-              "createdAt",
-              "updatedAt",
-              "hostResident"
-            ],
-            "additionalProperties": false
+            ]
           },
           "error": {
             "type": "object",
@@ -5785,11 +6214,20 @@
                   "cancel-requested",
                   "cancelled",
                   "completed",
-                  "failed"
+                  "failed",
+                  "handed-off"
                 ]
               },
               "cancelRequested": {
                 "type": "boolean"
+              },
+              "delivery": {
+                "type": "string",
+                "enum": [
+                  "acknowledged",
+                  "unconfirmed",
+                  "not-needed"
+                ]
               }
             },
             "required": [
@@ -7648,7 +8086,7 @@
             "type": "string"
           },
           "data": {
-            "oneOf": [
+            "anyOf": [
               {
                 "type": "object",
                 "properties": {
@@ -7736,86 +8174,188 @@
                 "additionalProperties": false
               },
               {
-                "type": "object",
-                "properties": {
-                  "taskId": {
-                    "type": "string"
-                  },
-                  "projectId": {
-                    "type": "string"
-                  },
-                  "source": {
-                    "type": "string",
-                    "const": "node-run"
-                  },
-                  "state": {
-                    "type": "string",
-                    "enum": [
-                      "accepted",
-                      "running",
-                      "cancel-requested",
-                      "completed",
-                      "failed",
-                      "cancelled"
-                    ]
-                  },
-                  "mode": {
-                    "type": "string",
-                    "enum": [
-                      "single",
-                      "subgraph"
-                    ]
-                  },
-                  "nodeIds": {
-                    "minItems": 1,
-                    "maxItems": 50,
-                    "type": "array",
-                    "items": {
-                      "type": "string"
-                    }
-                  },
-                  "cancelRequested": {
-                    "type": "boolean"
-                  },
-                  "error": {
-                    "anyOf": [
-                      {
-                        "type": "string",
-                        "maxLength": 500
+                "oneOf": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "taskId": {
+                        "type": "string"
                       },
-                      {
-                        "type": "null"
+                      "projectId": {
+                        "type": "string"
+                      },
+                      "source": {
+                        "type": "string",
+                        "const": "node-run"
+                      },
+                      "state": {
+                        "type": "string",
+                        "enum": [
+                          "accepted",
+                          "running",
+                          "cancel-requested",
+                          "completed",
+                          "failed",
+                          "cancelled"
+                        ]
+                      },
+                      "cancelRequested": {
+                        "type": "boolean"
+                      },
+                      "error": {
+                        "anyOf": [
+                          {
+                            "type": "string",
+                            "maxLength": 500
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "createdAt": {
+                        "type": "integer",
+                        "exclusiveMinimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "updatedAt": {
+                        "type": "integer",
+                        "exclusiveMinimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "hostResident": {
+                        "type": "boolean"
+                      },
+                      "mode": {
+                        "type": "string",
+                        "enum": [
+                          "single",
+                          "subgraph"
+                        ]
+                      },
+                      "nodeIds": {
+                        "minItems": 1,
+                        "maxItems": 50,
+                        "type": "array",
+                        "items": {
+                          "type": "string"
+                        }
                       }
-                    ]
+                    },
+                    "required": [
+                      "taskId",
+                      "projectId",
+                      "source",
+                      "state",
+                      "cancelRequested",
+                      "error",
+                      "createdAt",
+                      "updatedAt",
+                      "hostResident",
+                      "mode",
+                      "nodeIds"
+                    ],
+                    "additionalProperties": false
                   },
-                  "createdAt": {
-                    "type": "integer",
-                    "exclusiveMinimum": 0,
-                    "maximum": 9007199254740991
-                  },
-                  "updatedAt": {
-                    "type": "integer",
-                    "exclusiveMinimum": 0,
-                    "maximum": 9007199254740991
-                  },
-                  "hostResident": {
-                    "type": "boolean"
+                  {
+                    "type": "object",
+                    "properties": {
+                      "taskId": {
+                        "type": "string"
+                      },
+                      "projectId": {
+                        "type": "string"
+                      },
+                      "source": {
+                        "type": "string",
+                        "const": "node-run"
+                      },
+                      "state": {
+                        "type": "string",
+                        "enum": [
+                          "accepted",
+                          "running",
+                          "cancel-requested",
+                          "completed",
+                          "failed",
+                          "cancelled",
+                          "handed-off"
+                        ]
+                      },
+                      "cancelRequested": {
+                        "type": "boolean"
+                      },
+                      "error": {
+                        "anyOf": [
+                          {
+                            "type": "string",
+                            "maxLength": 500
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ]
+                      },
+                      "createdAt": {
+                        "type": "integer",
+                        "exclusiveMinimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "updatedAt": {
+                        "type": "integer",
+                        "exclusiveMinimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "hostResident": {
+                        "type": "boolean"
+                      },
+                      "mode": {
+                        "type": "string",
+                        "const": "canvas"
+                      },
+                      "graphVersion": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "scopeHash": {
+                        "type": "string",
+                        "pattern": "^[a-f0-9]{64}$"
+                      },
+                      "nodeCount": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "edgeCount": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "handoffNodeId": {
+                        "type": "string",
+                        "pattern": "^shape:[a-zA-Z0-9_-]{1,160}$"
+                      }
+                    },
+                    "required": [
+                      "taskId",
+                      "projectId",
+                      "source",
+                      "state",
+                      "cancelRequested",
+                      "error",
+                      "createdAt",
+                      "updatedAt",
+                      "hostResident",
+                      "mode",
+                      "graphVersion",
+                      "scopeHash",
+                      "nodeCount",
+                      "edgeCount"
+                    ],
+                    "additionalProperties": false
                   }
-                },
-                "required": [
-                  "taskId",
-                  "projectId",
-                  "source",
-                  "state",
-                  "mode",
-                  "nodeIds",
-                  "cancelRequested",
-                  "error",
-                  "createdAt",
-                  "updatedAt",
-                  "hostResident"
-                ],
-                "additionalProperties": false
+                ]
               }
             ]
           },
