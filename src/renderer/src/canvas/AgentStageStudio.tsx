@@ -601,6 +601,8 @@ export function AgentStageStudio({
     !editing && (!gate.allowed.includes('approve') || (!selectedCandidate && !gate.proposalRefs.length)))
   const needsRecheck = missingScope || exactInputs?.state === 'unavailable' ||
     ['stale', 'unavailable', 'blocked', 'external-unknown'].includes(stageStatus.phase)
+  const recheckAtInput = mode === 'human' ? humanNeedsRecheck
+    : (mode === 'ai' || mode === 'collab') && inputProblem && needsRecheck
   const refreshCurrentTask = (): void => { void loadCollab() }
 
   const refreshHumanTask = async (): Promise<void> => {
@@ -1161,6 +1163,11 @@ export function AgentStageStudio({
                   </div>
                 ))
               )}
+              {recheckAtInput && <button type="button" className="ass-chip-btn ass-recheck-input"
+                data-agent-primary="recheck" disabled={busy || (mode === 'human' && Boolean(pending))}
+                onClick={mode === 'human' ? () => void refreshHumanTask() : refreshCurrentTask}>
+                重新读取任务
+              </button>}
             </div>
           </StageSection>
 
@@ -1189,7 +1196,9 @@ export function AgentStageStudio({
                 <>
                   <DeliveryVersions delivery={launchPrecedesHost
                     ? { state: 'none', message: '本轮正在启动，暂时没有可确认的正式交付。', refs: [] }
-                    : delivery} preview={(ref) => {
+                    : recheckAtInput && delivery.state === 'unavailable'
+                      ? { ...delivery, message: '本轮交付暂不可核对。' }
+                      : delivery} preview={(ref) => {
                     const preview = currentPreviews[previewKey(ref)]
                     return preview?.status === 'ready' ? <MultimodalValueView value={preview.value} compact />
                       : preview?.status === 'error'
@@ -1228,18 +1237,7 @@ export function AgentStageStudio({
 
             {/* 左下角固定主操作 */}
             <div className="ass-io-footer">
-              {mode === 'human' && (
-                <button
-                  type="button"
-                  className="ass-primary-cta is-cyan"
-                  data-agent-primary={humanNeedsRecheck ? 'recheck' : 'submit-human'}
-                  disabled={busy || Boolean(pending)}
-                  onClick={() => humanNeedsRecheck ? void refreshHumanTask() : void submitHumanDelivery()}
-                >
-                  {pending ? '已提交 · 返回画布运行后应用' : humanNeedsRecheck ? '重新读取任务' : draftOnly ? '保存草稿 · 尚未轮到本步骤' : '确认交付 →'}
-                </button>
-              )}
-              {mode === 'collab' && (decisionPending || needsRecheck || !collabView || collabReady) && (
+              {mode === 'collab' && !recheckAtInput && (decisionPending || needsRecheck || !collabView || collabReady) && (
                 <button
                   type="button"
                   className="ass-primary-cta is-cyan"
@@ -1269,7 +1267,7 @@ export function AgentStageStudio({
                   {gate.allowed.includes('reject') && <button type="button" className="ass-chip-btn" onClick={() => void runCollabAction('submit', false, 'reject')}>拒绝本轮交付</button>}
                 </div>
               )}
-              {mode === 'ai' && (
+              {mode === 'ai' && !recheckAtInput && (
                 <button
                   type="button"
                   className="ass-primary-cta is-cyan"
@@ -1381,6 +1379,13 @@ export function AgentStageStudio({
                   </p>}
                 </>
               )}
+              {!humanNeedsRecheck && <div className="ass-human-submit">
+                <button type="button" className="ass-primary-cta is-cyan"
+                  data-agent-primary="submit-human" disabled={busy || Boolean(pending)}
+                  onClick={() => void submitHumanDelivery()}>
+                  {pending ? '已提交 · 返回画布运行后应用' : draftOnly ? '保存草稿 · 尚未轮到本步骤' : '确认交付 →'}
+                </button>
+              </div>}
             </StageSection>
           )}
 

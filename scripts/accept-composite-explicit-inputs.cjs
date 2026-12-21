@@ -88,6 +88,8 @@ const buildManifestUrl = fsModuleUrl('src/renderer/src/composite/build-manifest.
       await page.waitForSelector('[data-tool="node-library"]', { timeout: 10000 })
       await page.click('[data-tool="node-library"]')
       await page.waitForSelector('[data-testid="wf-kind-composite"]')
+      assert.match(await page.getByTestId('wf-kind-template').innerText(), /展开为多个节点/)
+      assert.match(await page.getByTestId('wf-kind-composite').innerText(), /封装为一个节点/)
       await page.click('[data-testid="wf-kind-composite"]')
     }
 
@@ -132,6 +134,17 @@ const buildManifestUrl = fsModuleUrl('src/renderer/src/composite/build-manifest.
       getComputedStyle(body).overflowY === 'auto' && body.scrollHeight > body.clientHeight
     )
     assert.equal(scrollable, true)
+    for (const height of [600, 768]) {
+      await page.setViewportSize({ width: height === 600 ? 1600 : 1366, height })
+      const nav = page.getByRole('navigation', { name: '保存设置分区' })
+      for (const [label, target] of [['版本', '版本与标识'], ['运行', '其他'], ['输出', '输出'], ['输入', '输入']]) {
+        await nav.getByRole('button', { name: label, exact: true }).focus()
+        await page.keyboard.press('Enter')
+        assert.equal(await page.evaluate(() => document.activeElement.getAttribute('aria-label')), target)
+        const button = await page.getByTestId('wf-save-direct').boundingBox()
+        assert.ok(button && button.y + button.height <= height)
+      }
+    }
     await page.setViewportSize({ width: 1600, height: 900 })
     await page.evaluate(() => {
       const validate = window.api.composite.validate.bind(window.api.composite)
@@ -248,6 +261,17 @@ const buildManifestUrl = fsModuleUrl('src/renderer/src/composite/build-manifest.
     await page.click('[aria-label="编辑节点 验收剥离"]')
     const save = page.getByTestId('nf-save-open')
     await save.waitFor()
+    await page.evaluate(() => {
+      window.api.composite.versionList = async () => ({ ok: true, data:
+        ['1.0', '0.9'].map((version) => ({ version, publishedAt: Date.now() })) })
+    })
+    await page.getByRole('button', { name: '历史版本', exact: true }).click()
+    const oldVersion = page.locator('.nf-version-row').filter({ hasText: 'v0.9' })
+    assert.equal(await oldVersion.getByRole('button', { name: '载入编辑器' }).isVisible(), true)
+    await oldVersion.getByRole('button', { name: '用此版发布新版' }).click()
+    await page.getByRole('dialog', { name: '用 v0.9 发布新版？' }).getByRole('button', { name: '取消' }).click()
+    assert.equal(await page.evaluate(() => window.__acc.publish.length), 1)
+    await page.getByLabel('关闭历史版本').click()
     const cardsBefore = await page.locator('.node-card-wrap').count()
     await save.click()
     let modal = page.getByRole('dialog', { name: '保存节点流', exact: true })
@@ -303,6 +327,15 @@ const buildManifestUrl = fsModuleUrl('src/renderer/src/composite/build-manifest.
 
     await save.click()
     await modal.getByTestId('composite-publish-impact').getByText('新增必填项「参考图改名」').waitFor()
+    const shortcut = modal.getByRole('button', { name: /查看.*项升级影响/ })
+    assert.match(await shortcut.innerText(), /v2\.0 · 新增必填 [1-9]\d* 项/)
+    assert.match(await shortcut.getAttribute('title'), /新增必填项「参考图改名」/)
+    const shortcutBox = await shortcut.boundingBox()
+    const publishBox = await modal.getByRole('button', { name: '发布新版本', exact: true }).boundingBox()
+    assert.ok(shortcutBox && publishBox && Math.abs(shortcutBox.y - publishBox.y) < 40)
+    await page.screenshot({ path: path.join(outDir, 'C-publish-impact.png') })
+    await shortcut.click()
+    assert.equal(await page.evaluate(() => document.activeElement.dataset.testid), 'composite-publish-impact')
     await modal.getByRole('button', { name: '发布新版本', exact: true }).click()
     await page.waitForFunction(() => window.__acc.publish.length === 2)
     const release = await page.evaluate(() => window.__acc.publish[1])

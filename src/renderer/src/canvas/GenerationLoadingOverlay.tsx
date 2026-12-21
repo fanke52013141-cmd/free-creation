@@ -8,6 +8,7 @@ interface GenerationLoadingOverlayProps {
   progress?: number
   remainingMs?: number
   waiting?: boolean
+  waitingLabel?: string
   compact?: boolean
 }
 
@@ -27,6 +28,7 @@ export function GenerationLoadingOverlay({
   progress,
   remainingMs,
   waiting = false,
+  waitingLabel = '等待执行',
   compact = false
 }: GenerationLoadingOverlayProps): React.JSX.Element {
   const normalizedProgress = progress === undefined ? undefined : Math.max(0, Math.min(99, Math.floor(progress)))
@@ -41,7 +43,7 @@ export function GenerationLoadingOverlay({
       <StarDustField compact={compact} progress={normalizedProgress} />
       <div className="generation-loading-copy">
         <strong>
-          {waiting ? '等待执行' : title}
+          {waiting ? waitingLabel : title}
           <span className="generation-loading-dots" aria-hidden="true">
             <span>.</span>
             <span>.</span>

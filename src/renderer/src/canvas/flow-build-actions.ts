@@ -150,6 +150,15 @@ export async function commitFlowBuild(
   return result.data
 }
 
+/** Terminal only for this preview. Other failures (offline/busy) remain retryable. */
+export class StaleFlowPreviewError extends Error {}
+
+export function flowPreviewResponseError(error: { code: string; message: string }): Error {
+  return ['FLOW_GRAPH_PATCH_PREVIEW_STALE', 'FLOW_REVISION_CONFLICT', 'FLOW_BUILD_MISSING'].includes(error.code)
+    ? new StaleFlowPreviewError(error.message)
+    : new Error(error.message)
+}
+
 /**
  * P5.3：外部 FlowGraph 预览落画布。与 commitFlowBuild 同一渲染器权威内核
  * （authorize → 语义修订 CAS → 单撤销步应用 → 保存屏障 → confirm），仅宿主 IPC 不同
@@ -166,8 +175,8 @@ export async function commitFlowGraph(
     buildId: preview.buildId,
     action: 'authorize'
   })
-  if (!grant.ok) throw new Error(grant.error.message)
-  if (!grant.data) throw new Error('建图预览不存在')
+  if (!grant.ok) throw flowPreviewResponseError(grant.error)
+  if (!grant.data) throw new StaleFlowPreviewError('建图预览不存在')
   preview = grant.data as FlowGraphPreview
   if (preview.state === 'committed') return preview
   if (preview.state !== 'preview') throw new Error('预览已取消')
@@ -176,10 +185,11 @@ export async function commitFlowGraph(
     if (
       useAppStore.getState().currentProject?.id !== preview.projectId ||
       !file.ok ||
-      !file.data ||
-      (await canvasSemanticRevision(editor, file.data)) !== preview.semanticRevision
+      !file.data
     )
       throw new Error('画布已修改，请重新生成预览')
+    if ((await canvasSemanticRevision(editor, file.data)) !== preview.semanticRevision)
+      throw new StaleFlowPreviewError('画布已修改，请重新生成预览')
   })
   const result = await window.api.graphFlowAgent({
     projectId: preview.projectId,

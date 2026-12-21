@@ -22,6 +22,20 @@ interface Props {
   disabled?: boolean
 }
 
+export function SaveSectionsNav(): React.JSX.Element {
+  return (
+    <nav className="wf-save-sections-nav" aria-label="保存设置分区">
+      {([['输入', '输入'], ['输出', '输出'], ['运行', '其他'], ['版本', '版本与标识']] as const).map(([label, target]) =>
+        <button key={target} type="button" onClick={(event) => {
+          const section = event.currentTarget.closest('[role="dialog"]')?.querySelector<HTMLElement>(`section[aria-label="${target}"]`)
+          section?.focus({ preventScroll: true })
+          section?.scrollIntoView({ block: 'start' })
+        }}>{label}</button>
+      )}
+    </nav>
+  )
+}
+
 export function CompositeSaveSettings({
   graph,
   existing = [],
@@ -59,7 +73,7 @@ export function CompositeSaveSettings({
 
   return (
     <fieldset className="wf-save-settings" disabled={disabled}>
-      <section className="wf-save-section" aria-label="输入" data-testid="composite-save-inputs">
+      <section className="wf-save-section" aria-label="输入" tabIndex={-1} data-testid="composite-save-inputs">
         <h3>输入</h3>
         <div className="wf-save-fields">
           {graph.nodes.map((node) => {
@@ -321,7 +335,7 @@ export function CompositeSaveSettings({
       {plan.warnings.length > 0 && (
         <p className="wf-warning" role="status">{plan.warnings.join('；')}</p>
       )}
-      <section className="wf-save-section" aria-label="输出">
+      <section className="wf-save-section" aria-label="输出" tabIndex={-1}>
         <h3>输出</h3>
         {outputs.length > 0 ? (
           <ul className="wf-save-summary-list">
@@ -347,7 +361,7 @@ export function CompositeSaveSettings({
             : '还没有可交付的结果，请检查流程节点与连线。'}</p>
         )}
       </section>
-      <section className="wf-save-section" aria-label="其他" data-testid="composite-run-settings">
+      <section className="wf-save-section" aria-label="其他" tabIndex={-1} data-testid="composite-run-settings">
         <h3>其他</h3>
         <div className="wf-save-fields">
           <label className="wf-save-policy">

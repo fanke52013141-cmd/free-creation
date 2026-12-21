@@ -1740,11 +1740,19 @@ body.tl-asset-dragging {
   background: rgb(35 154 211 / 18%);
 }
 
-/* 紧凑轨道头：名称与操作保持3px间距，内嵌和全屏共用。 */
-.tl-row-header { gap: 3px; padding-inline: 4px; }
-.tl-row-title { flex: 0 1 auto; }
-.tl-row-header > svg { flex-shrink: 0; }
-.tl-row-btn:hover:not(:disabled) { background: transparent; }
+/* 两行保持原轨道宽度：名称在上，静音和删除分别靠左/右，轨道拖动区域仍保留。 */
+.tl-row-header {
+  display: grid;
+  grid-template-columns: 14px minmax(0, 1fr) 26px;
+  grid-template-rows: 15px 24px;
+  align-content: center;
+  gap: 1px 3px;
+  padding-inline: 5px;
+}
+.tl-row-title { grid-column: 2 / -1; }
+.tl-row-btn { width: 24px; height: 24px; grid-column: 1 / 3; justify-self: start; }
+.tl-row-btn:last-child { grid-column: 3; justify-self: end; }
+.tl-row-btn:focus-visible { outline: 1px solid var(--txt); }
 .tl-editor-glyph { width: auto; height: auto; border: 0; border-radius: 0; background: transparent; box-shadow: none; }
 
 /* ── 字幕预览叠加层与一体化「字幕」Tab 面板（Stitch 精修版）── */

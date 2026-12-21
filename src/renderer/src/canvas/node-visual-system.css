@@ -240,6 +240,13 @@
 }
 .canvas-page .node-header .node-run-btn:disabled { color: #757e8b; opacity: .65; }
 .canvas-page .node-header .node-status { flex: 0 0 6px; width: 6px; height: 6px; margin: 0; box-shadow: none; }
+.canvas-page .node-header .node-status-caption {
+  display: inline-flex; align-items: center; gap: 4px; flex: 0 0 auto;
+  white-space: nowrap; font-size: 11px; line-height: 18px; color: var(--node-text);
+}
+.canvas-page .node-header .node-status-caption:focus-visible {
+  outline: 1px solid currentColor; outline-offset: 2px; border-radius: 3px;
+}
 .canvas-page .node-header .node-action-float { height: 24px; margin: 0; gap: 0; }
 
 .canvas-page .node-card-wrap > .node-card,

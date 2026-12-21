@@ -6,7 +6,7 @@ interface Props {
   next: CompositeManifest
 }
 
-export function CompositePublishImpact({ previous, next }: Props): React.JSX.Element {
+function getPublishChanges({ previous, next }: Props): { important: string[]; additions: string[]; requiredCount: number } {
   const { impact } = planCompositeUpgrade(previous, next, [])
   const portLabels = new Map<string, string>([
     ...previous.inputs.map((port) => [`in-${port.id}`, port.label] as const),
@@ -18,13 +18,16 @@ export function CompositePublishImpact({ previous, next }: Props): React.JSX.Ele
   const required = new Set(
     next.inputs.filter((input) => input.required).map((input) => `in-${input.id}`)
   )
-  const important = [
+  const requiredChanges = [
     ...impact.addedInputs
       .filter((id) => required.has(id))
       .map((id) => `新增必填项「${label(id)}」`),
     ...impact.requiredChanged
       .filter((change) => required.has(change.portId) && change.to)
-      .map((change) => `「${label(change.portId)}」改为必填`),
+      .map((change) => `「${label(change.portId)}」改为必填`)
+  ]
+  const important = [
+    ...requiredChanges,
     ...impact.removedInputs.map((id) => `移除输入「${label(id)}」`),
     ...impact.removedOutputs.map((id) => `移除产出「${label(id)}」`),
     ...impact.typeChanged.map((change) => `「${label(change.portId)}」的格式有变化`),
@@ -40,12 +43,39 @@ export function CompositePublishImpact({ previous, next }: Props): React.JSX.Ele
       .map((change) => `「${label(change.portId)}」改为可选`),
     ...impact.addedOutputs.map((id) => `新增产出「${label(id)}」`)
   ]
+  return { important, additions, requiredCount: requiredChanges.length }
+}
+
+export function PublishImpactShortcut(props: Props): React.JSX.Element | null {
+  const { important, requiredCount } = getPublishChanges(props)
+  if (!important.length) return null
+  const others = important.length - requiredCount
+  const summary = [
+    `v${props.next.version}`,
+    requiredCount ? `新增必填 ${requiredCount} 项` : '',
+    others ? `${requiredCount ? '其他影响' : '升级影响'} ${others} 项` : ''
+  ].filter(Boolean).join(' · ')
+  return (
+    <button type="button" className="wf-impact-shortcut" aria-label={`查看 ${important.length} 项升级影响：${summary}`} title={important.join('；')}
+      onClick={(event) => {
+        const section = event.currentTarget.closest('[role="dialog"]')?.querySelector<HTMLElement>('[data-testid="composite-publish-impact"]')
+        section?.focus({ preventScroll: true })
+        section?.scrollIntoView({ block: 'nearest' })
+      }}>
+      {summary} ›
+    </button>
+  )
+}
+
+export function CompositePublishImpact({ previous, next }: Props): React.JSX.Element {
+  const { important, additions } = getPublishChanges({ previous, next })
   const dependencies = (next.dependencies ?? []).filter((item) => item.kind === 'capability')
 
   return (
     <section
       className="wf-save-section"
       aria-label="发布影响"
+      tabIndex={-1}
       data-testid="composite-publish-impact"
     >
       <h3>发布 v{next.version}</h3>

@@ -6401,16 +6401,21 @@ select:focus-visible {
 .director-shot-actions {
   display: flex;
   gap: 4px;
-  padding: 0 7px 7px 64px;
+  padding: 0 7px 7px;
 }
 .director-shot-actions button {
+  min-width: 32px;
+  min-height: 26px;
   border: 1px solid #ffffff16;
   border-radius: 4px;
   padding: 3px 5px;
   background: var(--control-surface);
   color: #9eacba;
   cursor: pointer;
-  font-size: 9px;
+  font-size: 11px;
+}
+.director-shot-actions button:last-child {
+  margin-inline-start: auto;
 }
 .director-shot-actions button:hover:not(:disabled) {
   color: #fcd34d;
@@ -6528,6 +6533,9 @@ select:focus-visible {
 .director-3d-viewport canvas {
   width: 100% !important;
   height: 100% !important;
+}
+.director-viewport:has(.director-3d-viewport > :is(.director-3d-loading, .director-3d-error)) .director-space-status {
+  visibility: hidden;
 }
 .director-3d-badge {
   position: absolute;
@@ -7541,6 +7549,23 @@ select:focus-visible {
   pointer-events: none;
 }
 
+.project-asset-card .asset-video-kind {
+  position: absolute;
+  bottom: 4px;
+  left: 4px;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--control-surface);
+  color: var(--txt);
+  font-size: 10px;
+  pointer-events: none;
+}
+
+.asset-match-count {
+  color: var(--muted);
+  font-size: 11px;
+}
+
 .asset-thumb-icon {
   display: inline-flex;
   flex-direction: column;
@@ -7653,6 +7678,23 @@ select:focus-visible {
 .asset-library-save:focus-visible,
 .asset-delete:focus-visible {
   opacity: 1;
+}
+
+.project-asset-card :is(.asset-library-save, .asset-delete, .asset-locate) {
+  width: 28px;
+  height: 28px;
+  padding: 0;
+}
+
+/* Keep the visible round controls, with a full unbroken rectangular pointer target. */
+.project-asset-card :is(.asset-library-save, .asset-delete, .asset-locate)::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+}
+
+.project-asset-card .asset-library-save {
+  right: 40px;
 }
 
 /* ── 运行中心 ── */
@@ -10343,10 +10385,22 @@ select:focus-visible {
   width: 100%;
   flex: auto;
 }
-.gw-spec-picker {
-  flex: 1;
+.gw-side > .gw-spec-picker {
+  flex: 1 1 0;
+  min-height: 0;
+  align-items: stretch;
+}
+.gw-spec-options {
   display: flex;
+  flex: 1;
+  min-height: 0;
   flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  overflow-y: auto;
+}
+.gw-spec-options > button, .gw-spec-back-row {
+  flex-shrink: 0;
 }
 .gw-spec-picker .gw-add {
   margin-top: auto;
@@ -11219,7 +11273,7 @@ select:focus-visible {
 }
 .storyboard-table .storyboard-row-actions {
   position: sticky;
-  right: 0;
+  left: 24px;
   z-index: 2;
   min-width: 205px;
   width: 205px;
@@ -11576,7 +11630,7 @@ select:focus-visible {
 }
 .storyboard-toolbar > span {
   min-width: 0;
-  flex: 1;
+  margin-right: 8px;
   color: var(--muted);
   font-size: 10px;
   line-height: 1.35;

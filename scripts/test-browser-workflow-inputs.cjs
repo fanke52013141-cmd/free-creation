@@ -65,7 +65,11 @@ const { launchQaBrowser } = require('./qa-browser.cjs')
     await page.getByText(/已运行所选流程/).waitFor()
     const state = await page.evaluate(async () => {
       const editor = (await import('/src/stores/editor.ts')).useEditorStore.getState().editor
+      const source = editor.getShapePageBounds('shape:workflow-image-gen')
+      const image = editor.getCurrentPageShapes().find((s) => s.meta.artifactProducerId === 'shape:workflow-image-gen')
+      const bounds = image && editor.getShapePageBounds(image.id)
       return {
+        inProducerColumn: !!bounds && bounds.x === source.maxX + 100 && bounds.y === source.y,
         calls: window.workflowCalls,
         text: editor.getShape('shape:workflow-text').props.text,
         artifacts: editor.getCurrentPageShapes().filter((shape) => shape.type === 'node-card' && !shape.id.startsWith('shape:workflow-')).map((shape) => shape.props.nodeType)
@@ -74,6 +78,7 @@ const { launchQaBrowser } = require('./qa-browser.cjs')
     assert.deepEqual(state.calls, ['海边风景', '生成一张海边的图'])
     assert.equal(state.text, '')
     assert.deepEqual(state.artifacts, ['image'])
+    assert.equal(state.inProducerColumn, true, '结果应在实际生图节点右方，不应回到文本节点下方')
     await page.evaluate(async () => {
       const editor = (await import('/src/stores/editor.ts')).useEditorStore.getState().editor
       const { createEdge } = await import('/src/canvas/graph.ts')

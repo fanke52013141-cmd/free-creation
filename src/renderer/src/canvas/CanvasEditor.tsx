@@ -66,7 +66,6 @@ import {
   type ConnectionFinish
 } from './connection-drag'
 import {
-  connectionRetargetNotice,
   deriveGraph,
   tryAutoConnectNearby,
   tryConnect,
@@ -3682,13 +3681,21 @@ export function CanvasEditor({
     const editor = editorRef.current
     if (!editor) return
     const upstreamDrag = r.from.direction === 'in'
+    let notice: string | null = null
     const connectDropped = (
       targetId: TLShapeId,
-      pagePt: { x: number; y: number }
-    ): string | null =>
-      upstreamDrag
-        ? tryConnectFromInput(editor, r.from, targetId, pagePt)
-        : tryConnect(editor, r.from, targetId, pagePt)
+      drop: { x: number; y: number }
+    ): string | null => {
+      if (upstreamDrag) return tryConnectFromInput(editor, r.from, targetId, drop)
+      // Only an actually displayed input underneath the pointer can explain retargeting.
+      // Grouped or hidden contract ports share anchors but were not user drop targets.
+      const hit = r.hitInput?.nodeId === targetId ? r.hitInput : undefined
+      return tryConnect(editor, r.from, targetId, drop, undefined, (dest) => {
+        notice = hit && hit.portId !== dest.id
+          ? `已改连「${dest.name}」（落点：${hit.label}）`
+          : null
+      })
+    }
     const pagePt = editor.screenToPage(r.screenPt)
     const target = editor.getShapeAtPoint(pagePt, {
       hitInside: true,
@@ -3704,9 +3711,6 @@ export function CanvasEditor({
         if (batchCount > 1) toast(`已批量连接 ${batchCount} 个节点`)
         // 落点端口与实际接入端口不一致（dim 端口磁吸改连）时，明确告知用户。
         else {
-          const notice = upstreamDrag
-            ? null
-            : connectionRetargetNotice(editor, r.from, target.id, pagePt)
           if (notice) toast(notice)
         }
       }
@@ -3734,9 +3738,6 @@ export function CanvasEditor({
           const batchCount = r.from.memberIds?.length ?? 0
           if (batchCount > 1) toast(`已批量连接 ${batchCount} 个节点`)
           else {
-            const notice = upstreamDrag
-              ? null
-              : connectionRetargetNotice(editor, r.from, candidate.id, pagePt)
             toast(notice ?? '已吸附连接到已选节点')
           }
         }
