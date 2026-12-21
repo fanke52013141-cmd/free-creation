@@ -1,0 +1,91 @@
+name: Whole canvas native Windows acceptance
+on:
+  push:
+    branches: ['qa/whole-canvas-native-82e1731']
+permissions:
+  contents: read
+
+jobs:
+  native:
+    runs-on: windows-2025
+    timeout-minutes: 40
+    env:
+      FC_BUNDLE_PATH: .github/workflows/whole-canvas-candidate.bundle
+      FC_BUNDLE_DIGEST: d02a70b7485fb767276c2352c97bd749de6af75334403a56c1d45bd3d2d25a12
+      FC_BASE_SHA: 8222a09d775c79180c9de13dd634b200bf499ae3
+      FC_EXPECTED_TREE: fe3758855949cd0349698e51a29b3ffdfeaef125
+      FC_EXPECTED_SHA: 82e1731ad75104a32040b4cf7f8c42a4e07cbad6
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /.github/workflows/agent-whole-canvas-windows.yml
+            /.github/workflows/whole-canvas-candidate.bundle
+          persist-credentials: false
+      - name: Verify candidate
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:GITHUB_EVENT_NAME -ne 'push' -or $env:GITHUB_REF -ne 'refs/heads/qa/whole-canvas-native-82e1731') { throw 'Unapproved source ref' }
+          if ((git rev-parse HEAD) -ne $env:GITHUB_SHA) { throw 'Unexpected workflow commit' }
+          $allowed = @('.github/workflows/agent-whole-canvas-windows.yml', $env:FC_BUNDLE_PATH)
+          $changed = @(git diff --name-only --no-renames $env:FC_BASE_SHA HEAD)
+          if ($LASTEXITCODE -ne 0 -or $changed.Count -ne 2 -or (Compare-Object $allowed $changed -CaseSensitive)) { throw 'QA branch must differ from base only by this workflow and the bundle' }
+          $bundle = (Resolve-Path $env:FC_BUNDLE_PATH).Path
+          $digest = (Get-FileHash -Path $bundle -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($digest -cne $env:FC_BUNDLE_DIGEST) { throw 'Wrong candidate bundle digest' }
+          git bundle verify $bundle
+          if ($LASTEXITCODE -ne 0) { throw 'Missing/invalid bundle prerequisite' }
+          $advertised = @(git bundle list-heads $bundle)
+          if ($LASTEXITCODE -ne 0 -or $advertised.Count -ne 1 -or $advertised[0] -cne "$env:FC_EXPECTED_SHA HEAD") { throw 'Unexpected advertised commit' }
+          git fetch --no-tags $bundle HEAD
+          if ($LASTEXITCODE -ne 0 -or (git rev-parse FETCH_HEAD) -cne $env:FC_EXPECTED_SHA) { throw 'Exact Git commit not imported' }
+          git checkout --detach $env:FC_EXPECTED_SHA
+          if ($LASTEXITCODE -ne 0) { throw 'Candidate checkout failed' }
+          git sparse-checkout disable
+          if ($LASTEXITCODE -ne 0) { throw 'Unable to materialize complete candidate' }
+          $candidate = git rev-parse HEAD
+          $tree = git show --no-patch --format=%T HEAD
+          if ($LASTEXITCODE -ne 0 -or $candidate -cne $env:FC_EXPECTED_SHA -or $tree -cne $env:FC_EXPECTED_TREE) { throw 'Candidate commit or tree mismatch' }
+          Write-Host "tested=$candidate tree=$tree bundle=$digest workflow=$env:GITHUB_SHA"
+          "FC_TESTED_SHA=$candidate" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+      - uses: pnpm/action-setup@v4
+        with:
+          run_install: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Confirm node:sqlite and lockfile toolchain
+        run: |
+          node -e "const [a,b]=process.versions.node.split('.').map(Number);if(a!==22||b<13||typeof require('node:sqlite').DatabaseSync!=='function')process.exit(1)"
+          pnpm --version
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm run build:qa
+      - name: Real Electron, CLI and two MCP clients, open workbench
+        run: node scripts/acceptance/agent-whole-canvas-native-e2e.cjs
+      - name: Verify and retain only non-sensitive acceptance data
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $file = 'qa/local-agent-access/whole-canvas/desktop-receipt.json'
+          $r = Get-Content $file -Raw | ConvertFrom-Json
+          $a = $r.traces[0]; $b = $r.traces[1]
+          if ($r.status -cne 'passed' -or @($r.checks).Count -ne 2 -or @($r.traces).Count -ne 2) { throw 'Incomplete desktop receipt' }
+          if ($a.state -cne 'completed' -or $a.roots -ne 51 -or $a.successfulNodes -ne 52 -or $a.externalTaskRows -ne 1 -or -not $a.engineRunId) { throw 'Whole execution receipt mismatch' }
+          if ($b.state -cne 'cancelled' -or $b.dialogDismissed -ne $true -or -not $a.taskId -or -not $b.taskId -or $a.taskId -eq $b.taskId -or -not $a.digest -or -not $b.digest -or $a.digest -eq $b.digest) { throw 'Cancellation receipt mismatch' }
+          if (($r.checks -join ' ') -notlike '*zero provider jobs*') { throw 'Provider assertion not attested' }
+          $r | Add-Member -NotePropertyName sourceCommit -NotePropertyValue $env:FC_EXPECTED_SHA
+          $r | Add-Member -NotePropertyName testedCommit -NotePropertyValue $env:FC_TESTED_SHA
+          $r | Add-Member -NotePropertyName testedTree -NotePropertyValue $env:FC_EXPECTED_TREE
+          $r | Add-Member -NotePropertyName identicalCommit -NotePropertyValue ($env:FC_TESTED_SHA -ceq $env:FC_EXPECTED_SHA)
+          $r | Add-Member -NotePropertyName workflowCommit -NotePropertyValue $env:GITHUB_SHA
+          $r | Add-Member -NotePropertyName runId -NotePropertyValue $env:GITHUB_RUN_ID
+          $r | ConvertTo-Json -Depth 8 | Set-Content 'whole-canvas-windows-receipt.json' -Encoding utf8
+      - uses: actions/upload-artifact@v4
+        with:
+          name: whole-canvas-windows-receipt
+          path: whole-canvas-windows-receipt.json
+          if-no-files-found: error
+          retention-days: 7
