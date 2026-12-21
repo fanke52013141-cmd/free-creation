@@ -12,8 +12,20 @@ import {
 } from '../image-capabilities'
 import { IMAGE_EDIT_RESOLUTIONS, MAX_IMAGE_EDIT_INSTRUCTION } from '../image-edit'
 import { DEFAULT_IMAGE_SPLIT_CONFIG, MAX_IMAGE_SPLIT_TILES } from '../image-split'
+import {
+  DEFAULT_IMAGE_CROP_CONFIG,
+  IMAGE_CROP_ASPECT_RATIOS,
+  parseImageCropConfig,
+  validateImageCropConfig
+} from '../image-crop'
+import { DEFAULT_SILENCE_TRIM_CONFIG } from '../silence-trim'
+import { STRUCTURED_SCHEMA_OPTIONS } from '../structured-data'
+import { DEFAULT_TTS_CONFIG, isValidMiniMaxVoiceId, TTS_LANGUAGE_BOOSTS } from '../tts'
+import { DEFAULT_VIDEO_CLAY_CONFIG, DEFAULT_VIDEO_DEPTH_CONFIG } from '../video-conversion'
+import { DEFAULT_VOICE_DESIGN_CONFIG, VOICE_DESIGN_PREVIEW_LIMIT } from '../voice-design'
+import { normalizeWebsiteUrl } from '../website-link'
 import { DEFAULT_SOUND_ADJUST_CONFIG } from '../sound-adjust'
-import { DEFAULT_SPEECH_CONFIG, SPEECH_BACKENDS } from '../speech'
+import { DEFAULT_SPEECH_CONFIG, SPEECH_BACKENDS, isSpeechLanguageBoostSupported } from '../speech'
 import { VIDU_GIF_PRESETS } from '../vidu-models'
 import { videoCapabilitiesFor } from '../video-capabilities'
 import { AI_PROCESS_MAX_OUTPUT_TOKENS } from '../engine/ai-process-limits'
@@ -32,7 +44,115 @@ const image = {
   gifPreset: z.enum(VIDU_GIF_PRESETS)
 }
 const splitCount = z.int().min(1).max(MAX_IMAGE_SPLIT_TILES)
+const fraction = z.number().min(0).max(1)
+const point = z.strictObject({ x: fraction, y: fraction })
+const localVideoResolution = z.union([z.literal(512), z.literal(768), z.literal(1024)])
+const voiceRouting = { providerId: string, modelId: string, voiceId: string }
 const schemaByType: Readonly<Partial<Record<string, z.ZodType>>> = {
+  'image-crop': opt({
+    mode: z.enum(['rect', 'quad']),
+    aspectRatio: z.enum(Object.keys(IMAGE_CROP_ASPECT_RATIOS)),
+    rect: z
+      .strictObject({
+        x: fraction,
+        y: fraction,
+        width: z.number().min(0.0001).max(1),
+        height: z.number().min(0.0001).max(1)
+      })
+      .describe('Normalized rectangle, x + width and y + height must not exceed 1.')
+      .meta({ default: DEFAULT_IMAGE_CROP_CONFIG.rect }),
+    points: z
+      .array(point)
+      .length(4)
+      .describe(
+        'Top-left, top-right, bottom-left, bottom-right; a quad must not cross or collapse.'
+      )
+      .meta({ default: DEFAULT_IMAGE_CROP_CONFIG.points })
+  }),
+  website: opt({
+    name: string,
+    url: string.describe(
+      'HTTP(S) address; bare host names are accepted. No userinfo; empty for a draft.'
+    )
+  }),
+  'video-depth': opt({
+    version: z.literal(1),
+    maxResolution: localVideoResolution,
+    nearColor: z.enum(['white', 'black']),
+    preserveAudio: bool
+  }),
+  'video-clay': opt({
+    version: z.union([z.literal(1), z.literal(2)]),
+    maxResolution: localVideoResolution,
+    preserveAudio: bool,
+    preset: z.enum(['soft', 'studio', 'structure']),
+    quality: z.enum(['fast', 'standard', 'fine']),
+    reliefStrength: z.number().min(0.25).max(5),
+    lightAzimuth: z.number().min(0).max(359),
+    lightElevation: z.number().min(5).max(85),
+    ambientLight: z.number().min(0).max(0.9),
+    shadowStrength: fraction,
+    temporalStability: fraction,
+    fieldOfView: z.number().min(25).max(90)
+  }),
+  'silence-trim': opt({
+    version: z.literal(1),
+    engine: z.enum(['silence', 'vad']),
+    thresholdDb: z.number().min(-60).max(0),
+    vadThreshold: z.number().min(0.05).max(0.95),
+    minGapMs: millisecond.max(10_000),
+    marginMs: millisecond.max(1000),
+    keepGapMs: millisecond.max(2000)
+  }),
+  'asr-subtitle': opt({
+    backend: z.enum(['local', 'volc-flash']),
+    language: z.enum(['auto', 'zh', 'en', 'yue', 'ja', 'ko']),
+    providerId: string,
+    maxCharsPerLine: z.int().min(6).max(60),
+    maxDurationMs: z.int().min(1000).max(15000)
+  }),
+  'voice-design': opt({
+    ...voiceRouting,
+    previewText: string.max(VOICE_DESIGN_PREVIEW_LIMIT),
+    aigcWatermark: bool
+  }),
+  tts: opt({
+    ...voiceRouting,
+    voiceId: string.describe(
+      'Empty means automatic; otherwise 8–256 ASCII letters/digits/-/_, first a letter, last alphanumeric.'
+    ),
+    backend: z.literal('minimax'),
+    needNoiseReduction: bool,
+    needVolumeNormalization: bool,
+    aigcWatermark: bool,
+    textValidation: string.max(200),
+    accuracy: fraction,
+    languageBoost: z.enum(TTS_LANGUAGE_BOOSTS.map(({ value }) => value)),
+    promptText: string
+  }),
+  processor: opt({
+    operation: z.enum(['pass', 'pick', 'template']),
+    valueType: z.enum(['string', 'number', 'boolean', 'object', 'array', 'any']),
+    fallback: string,
+    path: string,
+    template: string
+  }),
+  structured: opt({
+    schema: z
+      .union(
+        STRUCTURED_SCHEMA_OPTIONS.map(({ schema }) =>
+          z.strictObject({ id: z.literal(schema.id), version: z.literal(schema.version) })
+        )
+      )
+      .meta({ default: { id: 'json.any', version: 1 } })
+  }),
+  iterate: opt({
+    onFailure: z.enum(['skip', 'fail', 'retry']),
+    maxRetries: z.int().min(0).max(10),
+    limit: z.int().nonnegative(),
+    runMode: z.enum(['all', 'resume', 'failed', 'changed']),
+    concurrency: z.int().min(1).max(4)
+  }),
   'image-gen': opt({
     ...image,
     providerKey: string,
@@ -105,6 +225,36 @@ const schemaByType: Readonly<Partial<Record<string, z.ZodType>>> = {
 }
 
 const defaultsByType: Readonly<Record<string, Record<string, string | number | boolean>>> = {
+  'image-crop': {
+    mode: DEFAULT_IMAGE_CROP_CONFIG.mode,
+    aspectRatio: DEFAULT_IMAGE_CROP_CONFIG.aspectRatio
+  },
+  'video-depth': { ...DEFAULT_VIDEO_DEPTH_CONFIG },
+  'video-clay': { ...DEFAULT_VIDEO_CLAY_CONFIG },
+  'silence-trim': { ...DEFAULT_SILENCE_TRIM_CONFIG },
+  'asr-subtitle': { backend: 'local', language: 'auto', maxCharsPerLine: 18, maxDurationMs: 4500 },
+  'voice-design': {
+    providerId: DEFAULT_VOICE_DESIGN_CONFIG.providerId,
+    modelId: DEFAULT_VOICE_DESIGN_CONFIG.modelId,
+    voiceId: DEFAULT_VOICE_DESIGN_CONFIG.voiceId,
+    previewText: DEFAULT_VOICE_DESIGN_CONFIG.previewText,
+    aigcWatermark: DEFAULT_VOICE_DESIGN_CONFIG.aigcWatermark
+  },
+  tts: {
+    backend: DEFAULT_TTS_CONFIG.backend,
+    modelId: DEFAULT_TTS_CONFIG.modelId,
+    providerId: DEFAULT_TTS_CONFIG.providerId,
+    voiceId: DEFAULT_TTS_CONFIG.voiceId,
+    needNoiseReduction: DEFAULT_TTS_CONFIG.needNoiseReduction,
+    needVolumeNormalization: DEFAULT_TTS_CONFIG.needVolumeNormalization,
+    aigcWatermark: DEFAULT_TTS_CONFIG.aigcWatermark,
+    accuracy: DEFAULT_TTS_CONFIG.accuracy,
+    textValidation: DEFAULT_TTS_CONFIG.textValidation,
+    languageBoost: DEFAULT_TTS_CONFIG.languageBoost,
+    promptText: DEFAULT_TTS_CONFIG.promptText
+  },
+  processor: { operation: 'pass', valueType: 'any', fallback: '', path: '', template: '' },
+  iterate: { onFailure: 'skip', maxRetries: 0, limit: 0, runMode: 'all', concurrency: 2 },
   'image-gen': { count: 1 },
   'image-split': {
     rows: DEFAULT_IMAGE_SPLIT_CONFIG.rows,
@@ -222,7 +372,10 @@ export function agentNodeConfigContract(typeId: string) {
       typeId === 'image-gen' ||
       typeId === 'image-edit' ||
       typeId === 'speech' ||
-      typeId === 'ai-process'
+      typeId === 'ai-process' ||
+      typeId === 'voice-design' ||
+      typeId === 'tts' ||
+      typeId === 'asr-subtitle'
   }
 }
 
@@ -243,6 +396,44 @@ export function agentNodeConfigIssue(
   if (!parsed.success) {
     const e = parsed.error.issues[0]
     return `config.${e.path.map(String).join('.') || '(root)'}: ${e.message}`
+  }
+  if (
+    typeId === 'website' &&
+    typeof patch.url === 'string' &&
+    patch.url.trim() &&
+    !normalizeWebsiteUrl(patch.url)
+  )
+    return 'config.url: expected an HTTP(S) address without userinfo'
+  if (
+    typeId === 'tts' &&
+    typeof patch.voiceId === 'string' &&
+    patch.voiceId.trim() &&
+    !isValidMiniMaxVoiceId(patch.voiceId.trim())
+  )
+    return 'config.voiceId: expected a valid MiniMax voice id'
+  if (typeId === 'tts' && ('languageBoost' in patch || 'modelId' in patch)) {
+    const effective = JSON.parse(effectiveJson) as Record<string, unknown>
+    const modelId =
+      typeof effective.modelId === 'string' && effective.modelId
+        ? effective.modelId
+        : DEFAULT_TTS_CONFIG.modelId
+    if (
+      typeof effective.languageBoost === 'string' &&
+      !isSpeechLanguageBoostSupported(modelId, effective.languageBoost)
+    )
+      return 'config.languageBoost: not available for the selected clone model'
+  }
+  if (typeId === 'image-crop') {
+    if (patch.rect) {
+      const { x, y, width, height } = patch.rect as typeof DEFAULT_IMAGE_CROP_CONFIG.rect
+      if (width > 1 - x + Number.EPSILON || height > 1 - y + Number.EPSILON)
+        return 'config.rect: region exceeds the image boundary'
+    }
+    if ('points' in patch || 'mode' in patch) {
+      const effective = parseImageCropConfig(effectiveJson)
+      const issue = validateImageCropConfig(effective)
+      if (issue) return 'config.points: ' + issue
+    }
   }
   if (typeId === 'image-split' && ('rows' in patch || 'columns' in patch)) {
     // The proposal constructs effectiveJson by merging this patch into defaults
