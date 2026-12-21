@@ -3,7 +3,7 @@
   "generatedFrom": {
     "ipcChannels": 227,
     "canvasActions": 51,
-    "externalOperations": 207
+    "externalOperations": 209
   },
   "totals": {
     "actions": 278,
@@ -1726,9 +1726,13 @@
       "gui": "画布运行",
       "phase": "external",
       "external": [
-        "node.execute"
+        "graph.runPlan",
+        "graph.execute",
+        "run.get",
+        "run.wait",
+        "run.cancel"
       ],
-      "note": "部分等价：node.execute subgraph 仅支持显式目标及上游闭包，单请求最多 50 个目标；不能把多个子图运行等同于任意规模的 GUI 整图、一张快照及同一取消回执。费用确认与画布归属仍按既有规则。"
+      "note": "整图由已打开的画布解析；提交绑定图版本和范围指纹。外部提交一次，用同一个 taskId 查看、等待或请求取消，不枚举或分批提交目标。取消受理与最终状态必须分开判断，不代表已发生的费用可退。"
     },
     "canvas.workflow.run-selection": {
       "label": "运行所选及上游",
