@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "reason": "Add non-mutating media and selection operations and preflight known node fields without expanding permission or existing wire contracts.",
+  "reason": "Keep phase two additive with typed node catalog return values and read-only material and selection operations.",
   "declaration": "Registry, transport, persistence, logging and compatibility impact reviewed. See delivery ledger for evidence.",
   "sourceHashes": {
     "scripts/check-agent-access.cjs": "1694f0f51a4b180b3df0b1acdfa1d7436a5b67977f5f4e984251d98b00fedd25",
@@ -371,7 +371,7 @@
     "src/shared/agent-access/interactive.ts": "afac0834f6f7f9194632483d9841221142ccad88d17c904e9e6c95f7faac3c4e",
     "src/shared/agent-access/metadata.ts": "52731a9f54230bb78c5fd308938d73794e6b7a1bd6987515c0f25b2b2504d68b",
     "src/shared/agent-access/node-actions.ts": "7af9474d51ba81386f4b17785eba274bc85e84c4d50c16a3df9ad9938ea282e3",
-    "src/shared/agent-access/node-config-fields.ts": "23d74c2db1a3d4680ef81ba4d9a88edf151b01f33aff8bbd7c9e2b2585a2a1e5",
+    "src/shared/agent-access/node-config-fields.ts": "b4d0d7fcccd2b3535bbc96f6e62d38a7c4b184cc1a52a77da2cc9a1ff751eaad",
     "src/shared/agent-access/node-contracts.ts": "1bf399fc893346dd359371411a5cf6c63586db8f92380905e3d983f1242ed220",
     "src/shared/agent-access/ops/canvas-history.ts": "7375feeb34ff17958d89dcec9d1f94e038ce6e19cf8641f65c92183e32e2bc7b",
     "src/shared/agent-access/ops/common.ts": "5b6a115db0bcf510b34c36ca366d81c8b1162124cfb9c1e24f4c003b5e2ee541",

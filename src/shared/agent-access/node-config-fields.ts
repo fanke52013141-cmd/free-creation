@@ -30,7 +30,7 @@ import { VIDU_GIF_PRESETS } from '../vidu-models'
 import { videoCapabilitiesFor } from '../video-capabilities'
 import { AI_PROCESS_MAX_OUTPUT_TOKENS } from '../engine/ai-process-limits'
 
-const opt = <T extends z.ZodRawShape>(shape: T) => z.looseObject(shape).partial()
+const opt = <T extends z.ZodRawShape>(shape: T): z.ZodType => z.looseObject(shape).partial()
 const bool = z.boolean()
 const string = z.string()
 const millisecond = z.int().nonnegative()
@@ -299,7 +299,17 @@ export const agentModelProfileInput = z
   })
   .strict()
 export type AgentModelProfileInput = z.infer<typeof agentModelProfileInput>
-export function agentModelProfile(typeId: string, context: AgentModelProfileInput) {
+type AgentModelProfile = {
+  source: 'offline-adapter-rules'
+  provider: AgentModelProfileInput['provider']
+  modelId: string
+  availableOptions: Record<string, unknown>
+}
+
+export function agentModelProfile(
+  typeId: string,
+  context: AgentModelProfileInput
+): AgentModelProfile | undefined {
   const { provider, modelId } = context
   if (typeId === 'image-gen' || typeId === 'image-edit') {
     if (!['openai', 'relay', 'openrouter', 'toapis', 'dreamina', 'vidu'].includes(provider))
@@ -352,7 +362,15 @@ export function agentModelProfile(typeId: string, context: AgentModelProfileInpu
   return undefined
 }
 
-export function agentNodeConfigContract(typeId: string) {
+type AgentNodeConfigContract = {
+  coverage: 'listed-fields'
+  patchSemantics: 'shallow-merge-null-deletes'
+  schema: Record<string, unknown>
+  defaults: Record<string, string | number | boolean>
+  modelDependent: boolean
+}
+
+export function agentNodeConfigContract(typeId: string): AgentNodeConfigContract | undefined {
   const schema = schemaByType[typeId]
   if (!schema) return undefined
   let jsonSchema = schemaCache.get(typeId)
