@@ -36,6 +36,8 @@ export const DesktopRequestSchema = z
       'workbench-ready',
       'plan-composite-selection',
       'workflow-run-plan',
+      'canvas-run-plan',
+      'execute-canvas',
       'execute-nodes',
       'cancel-run',
       // F6 收尾：manual-publish 的等待/继续。
@@ -69,6 +71,7 @@ export const DesktopRequestSchema = z
     ops: GraphPatchOpsSchema.optional(),
     /** graph.patch 提交方期望的图版本；权威宿主在保存未保存内容后核对。 */
     expectedGraphVersion: z.number().int().nonnegative().optional(),
+    expectedScopeHash: z.string().regex(/^[0-9a-f]{64}$/).optional(),
     /** graph-layout：布局模式（auto/flow/lanes/grid）；nodeIds 复用为可选作用域。 */
     layoutMode: z.enum(['auto', 'flow', 'lanes', 'grid']).optional(),
     /** graph.patch：应用后在同一撤销步内智能整理坐标（L2，只改位置不改配置）。 */

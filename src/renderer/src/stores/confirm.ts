@@ -21,7 +21,7 @@ interface ConfirmState {
   /** 后续确认按到达顺序排队；绝不把尚未展示的请求自动判为拒绝。 */
   queue: PendingConfirm[]
   /** 弹出确认对话框，返回 Promise 在用户操作后 resolve */
-  confirm: (options: ConfirmOptions) => Promise<boolean>
+  confirm: (options: ConfirmOptions, onCancel?: (cancel: () => void) => () => void) => Promise<boolean>
   /** 用户点击确认/取消/关闭时调用 */
   resolve: (value: boolean) => void
 }
@@ -31,14 +31,22 @@ export const useConfirmStore = create<ConfirmState>((set, get) => ({
   resolver: null,
   queue: [],
 
-  confirm: (options) => {
-    return new Promise<boolean>((resolve) => {
+  confirm: (options, onCancel) => {
+    return new Promise<boolean>((done) => {
+      let off = (): void => {}
+      const resolve = (value: boolean): void => { off(); done(value) }
       const current = get()
-      if (!current.resolver) {
-        set({ options, resolver: resolve })
-        return
-      }
-      set({ queue: [...current.queue, { options, resolve }] })
+      if (!current.resolver) set({ options, resolver: resolve })
+      else set({ queue: [...current.queue, { options, resolve }] })
+      // Cancel precisely this request even when it is waiting behind another dialog.
+      off = onCancel?.(() => {
+        const state = get()
+        if (state.resolver === resolve) state.resolve(false)
+        else if (state.queue.some((entry) => entry.resolve === resolve)) {
+          set({ queue: state.queue.filter((entry) => entry.resolve !== resolve) })
+          resolve(false)
+        }
+      }) ?? off
     })
   },
 

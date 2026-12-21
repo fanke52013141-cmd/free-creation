@@ -18,6 +18,8 @@ const owners: Record<DesktopRequest['action'], 'app' | 'canvas'> = {
   'workbench-ready': 'app',
   'plan-composite-selection': 'canvas',
   'workflow-run-plan': 'canvas',
+  'canvas-run-plan': 'canvas',
+  'execute-canvas': 'canvas',
   'execute-nodes': 'canvas',
   'cancel-run': 'canvas',
   'publish-authorize': 'canvas',
@@ -70,4 +72,11 @@ export function cancelDesktopTask(projectId: string, taskId?: string): boolean {
   if (!task || task.committing) return false
   task.controller.abort()
   return true
+}
+
+/** A destroyed canvas cannot own an unanswered dialog or future dispatch. */
+export function abortDesktopProjectTasks(projectId: string): void {
+  for (const task of projects.get(projectId)?.values() ?? []) {
+    if (!task.committing) task.controller.abort()
+  }
 }

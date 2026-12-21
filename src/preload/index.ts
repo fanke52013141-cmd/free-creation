@@ -171,7 +171,8 @@ const api = {
   reportLocalAgentTask: (input: {
     taskId: string
     projectId: string
-    status: 'running' | 'completed' | 'failed' | 'cancelled'
+    status: 'running' | 'completed' | 'failed' | 'cancelled' | 'handed-off'
+    handoffNodeId?: string
     error?: string
   }): void => ipcRenderer.send(ACCESS_TASK_REPORT, input),
   piCapabilities: (

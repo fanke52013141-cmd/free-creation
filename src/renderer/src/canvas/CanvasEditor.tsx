@@ -76,7 +76,8 @@ import {
 import { mergeUnsavedLocalRecords, type StoreSnapshotLike } from './external-reload'
 import { CanvasSaveSession } from './canvas-save-session'
 import { assertCanvasIdle } from './canvas-navigation'
-import { desktopOwner, registerDesktopTask, cancelDesktopTask } from './desktop-routing'
+import { desktopOwner, registerDesktopTask, cancelDesktopTask, abortDesktopProjectTasks } from './desktop-routing'
+import { planWholeCanvas, assertWholeCanvasAdmission, runAdmittedWholeCanvas } from '../engine/whole-canvas-run'
 import { NODE_PORT_OUTSET, NODE_PORT_SIZE } from './edge-geometry'
 import { NODE_UI } from './node-ui-tokens'
 import { assetNodeTypeFor } from './asset-node-type'
@@ -1347,6 +1348,68 @@ export function CanvasEditor({
                   graphVersion, unsaved: state.dirtyVersion !== state.persistedVersion
                 })
               })
+              return
+            }
+            if (request.action === 'canvas-run-plan' || request.action === 'execute-canvas') {
+              const identifyCanvas = (): number =>
+                editorRef.current === editor && !restoreFailedRef.current &&
+                useAppStore.getState().currentProject?.id === project.id ? graphVersionRef.current : -1
+              const reply = (ok: boolean, fields: { errorCode?: string; result?: unknown } = {}): void => {
+                window.api.replyLocalAgentDesktop({
+                  requestId: request.requestId, projectId: project.id, ok,
+                  graphVersion: graphVersionRef.current, ...(!ok ? { validated: true } : {}), ...fields
+                })
+              }
+              try {
+                const before = identifyCanvas()
+                const plan = await planWholeCanvas(editor, project.id)
+                if (before < 0 || before !== identifyCanvas()) throw new Error('REVISION_CONFLICT')
+                if (Date.now() >= request.expiresAt) throw new Error('REQUEST_EXPIRED')
+                if (request.action === 'canvas-run-plan') {
+                  reply(true, { result: { scopeHash: plan.scopeHash, nodeCount: plan.nodeCount, edgeCount: plan.edgeCount } })
+                  return
+                }
+                if (!request.taskId || request.expectedGraphVersion === undefined || !request.expectedScopeHash)
+                  throw new Error('INVALID_INPUT')
+                if (useEngineStore.getState().phase !== 'idle') throw new Error('ENGINE_BUSY')
+                const admission = {
+                  expectedGraphVersion: request.expectedGraphVersion, expectedScopeHash: request.expectedScopeHash,
+                  getGraphVersion: identifyCanvas
+                }
+                assertWholeCanvasAdmission(plan, admission)
+                const taskId = request.taskId
+                const task = registerDesktopTask(project.id, taskId)
+                if (!task) throw new Error('TASK_ALREADY_RUNNING')
+                const report = (status: 'running' | 'completed' | 'failed' | 'cancelled' | 'handed-off', fields?: { error?: string; handoffNodeId?: string }): void => {
+                  window.api.reportLocalAgentTask({ taskId, projectId: project.id, status, ...fields })
+                }
+                report('running')
+                const result = runAdmittedWholeCanvas(editor, project.id, useGatewayStore.getState().providers,
+                  { ...admission, abortSignal: task.signal }, plan)
+                reply(true)
+                void (async () => {
+                  try {
+                    const outcome = await result
+                    task.committing()
+                    const waitingNode = outcome === 'waiting' ? useEngineStore.getState().lastWait?.nodeId : undefined
+                    if (outcome === 'completed' || outcome === 'waiting') await ensureCanvasSaved(project.id)
+                    if (outcome === 'waiting') {
+                      report('handed-off', waitingNode ? { handoffNodeId: waitingNode } : {})
+                    } else if (outcome === 'completed') report('completed')
+                    else if (outcome === 'cancelled' || task.signal.aborted) report('cancelled')
+                    else report('failed', { error: 'WORKFLOW_FAILED' })
+                  } catch (error) {
+                    const stale = error instanceof Error && error.message === 'REVISION_CONFLICT'
+                    report(task.signal.aborted ? 'cancelled' : 'failed', { error: stale ? 'REVISION_CONFLICT' : 'WORKFLOW_OR_SAVE_FAILED' })
+                  } finally { task.finish() }
+                })()
+              } catch (error) {
+                const code = error instanceof Error ? error.message : ''
+                reply(false, { errorCode: [
+                  'REVISION_CONFLICT', 'WORKFLOW_CYCLE', 'INVALID_WORKFLOW_SCOPE', 'REQUEST_EXPIRED',
+                  'EMPTY_CANVAS', 'TASK_ALREADY_RUNNING', 'ENGINE_BUSY', 'INVALID_INPUT'
+                ].includes(code) ? code : 'CANVAS_NOT_READY' })
+              }
               return
             }
             if (request.action === 'workflow-run-plan') {
@@ -3599,6 +3662,7 @@ export function CanvasEditor({
     )
     return () => {
       for (const dispose of disposers) dispose()
+      abortDesktopProjectTasks(project.id)
       dismissWorkflowInputs(project.id)
       ++saveSession.current.reloadId
       if (autoConnectFrame !== null) cancelAnimationFrame(autoConnectFrame)

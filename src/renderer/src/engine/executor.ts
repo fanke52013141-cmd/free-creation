@@ -600,7 +600,7 @@ export function agentFlowControlledNodeIds(
   return controlled
 }
 
-function withoutAgentFlowControlledNodes(
+export function withoutAgentFlowControlledNodes(
   graph: ReturnType<typeof deriveGraph>
 ): ReturnType<typeof deriveGraph> {
   const controlled = agentFlowControlledNodeIds(graph)
@@ -2977,12 +2977,16 @@ export async function runWorkflow(
   editor: Editor,
   projectId: string,
   providers: ProviderSummary[],
-  inputOptions?: WorkflowInputOptions
+  inputOptions?: WorkflowInputOptions,
+  admitted?: { graph: ReturnType<typeof deriveGraph>; assertCurrent: () => void }
 ): Promise<'completed' | 'failed' | 'cancelled' | 'waiting' | void> {
   const store = useEngineStore.getState()
-  if (store.phase !== 'idle' || activeWorkflow) return
-  const fullGraph = deriveGraph(editor)
-  const graph = withoutAgentFlowControlledNodes(fullGraph)
+  if (store.phase !== 'idle' || activeWorkflow) {
+    if (admitted) throw new Error('ENGINE_BUSY')
+    return
+  }
+  admitted?.assertCurrent()
+  const graph = admitted?.graph ?? withoutAgentFlowControlledNodes(deriveGraph(editor))
   if (graph.nodes.length === 0) return toast('画布上没有可执行节点')
   const compiled = compileIterationGraph(graph)
   const order = compiled.order
@@ -3021,9 +3025,9 @@ export async function runWorkflow(
         title: '运行整个画布',
         message: formatRunPlan(plan),
         confirmText: '开始运行'
-      })
+      }, token.onCancel)
       if (token.cancelled) return 'cancelled'
-      if (!proceed) return
+      if (!proceed) return 'cancelled'
     }
 
     const iterationBodies = compiled.bodyIds
@@ -3046,6 +3050,10 @@ export async function runWorkflow(
       workflowSpanId: newSpanId()
     }
     if (!(await prepareWorkflowInputs(ctx, executableOrder)) || token.cancelled) return 'cancelled'
+    // User edits while a model preflight, charge dialog or input form is pending
+    // invalidate the external grant before any node executes. Once started the
+    // scheduler retains this frozen topology, parameter snapshot and lifetimes.
+    admitted?.assertCurrent()
     store.beginRun(executableOrder.length)
     emitWorkflowEvent('workflow.started', '工作流开始执行', ctx, {
       attributes: { itemCount: executableOrder.length }
