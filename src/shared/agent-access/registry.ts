@@ -1016,8 +1016,9 @@ export const ACCESS_OUTPUTS = {
       projectId: identifier,
       taskId: z.string().max(160),
       state: z.enum(['cancel-requested', 'cancelled', 'completed', 'failed', 'handed-off']),
-      /** false：任务已是终态，取消为无操作；true：已登记取消请求并通知宿主。 */
-      cancelRequested: z.boolean()
+      /** 登记了取消意图不等于已停止；整图宿主的控制回执独立返回。 */
+      cancelRequested: z.boolean(),
+      delivery: z.enum(['acknowledged', 'unconfirmed', 'not-needed']).optional()
     })
     .strict(),
   'output.get': z

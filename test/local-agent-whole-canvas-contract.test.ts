@@ -104,6 +104,20 @@ describe('whole-canvas public contract', () => {
       ).toBe(false)
     }
   })
+  it('separates acceptance of a cancel request from delivery or a stopped task', () => {
+    for (const delivery of ['acknowledged', 'unconfirmed', 'not-needed']) {
+      const cancel = {
+        projectId: 'p',
+        taskId: 'task-1',
+        state: 'cancel-requested',
+        cancelRequested: true,
+        delivery
+      }
+      expect(ACCESS_OUTPUTS['run.cancel'].parse(cancel)).toEqual(cancel)
+    }
+    const legacy = { projectId: 'p', taskId: 'task-1', state: 'cancelled', cancelRequested: false }
+    expect(ACCESS_OUTPUTS['run.cancel'].parse(legacy)).toEqual(legacy)
+  })
   it('exposes the same API on full and discoverable core, keeping the core tool budget', () => {
     const full = new Map(buildMcpToolsList('full').map((t) => [t.name, t]))
     expect(buildMcpToolsList('core').length).toBeLessThanOrEqual(28)

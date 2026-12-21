@@ -55,7 +55,7 @@ MCP 直达工具也收 `{input, requestId?, idempotencyKey?}`；通过元工具�
 
 1. CLI 调用 `node out/main/local-agent.js graph runPlan --input-file plan.json`，文件内容为 `{"input":{"projectId":"PROJECT_ID"}}`（替换实际 ID）。返回的 `graphVersion`、`scopeHash`、`nodeCount`、`edgeCount` 是当前范围回执；只预览，不创建任务。
 2. 确认范围后，用 CLI 的 `graph execute` 提交一次。`input` 仅含 `projectId`、`expectedGraphVersion`、`expectedScopeHash`，后两项原样取自刚才的计划；外层带新生成的幂等键。不传节点清单、临时输入或 `confirmPaidRerun`。图变化时重新预览、核对，不只是替换版本号；桌面输入、费用或人工步骤仍按应用原规则处理。
-3. 用本次返回的唯一 `taskId` 和 `projectId` 调用 `run.get` / `run.wait`。整图模式为 `canvas`，回执返回指纹与数量，不展开节点清单；定点任务仍返回 `nodeIds`。要停止，用同一 ID 调用 `run.cancel`（此操作用自己的幂等键），然后核对状态。`cancel-requested` 不等于 `cancelled`，不撤销已经发生的调用或费用。若整图返回 `handed-off`，说明父任务已将控制权移交给独立的人工待办，未完成整图，也不会自动续跑。`handoffNodeId` 如有则指向接手节点；此时取消原父任务不再生效，不能据此宣称子任务也被撤销。
+3. 用本次返回的唯一 `taskId` 和 `projectId` 调用 `run.get` / `run.wait`。整图模式为 `canvas`，回执返回指纹与数量，不展开节点清单；定点任务仍返回 `nodeIds`。要停止，用同一 ID 调用 `run.cancel`（此操作用自己的幂等键），然后核对状态。`cancel-requested` 不等于 `cancelled`，不撤销已经发生的调用或费用。整图取消如返回 `delivery`：`acknowledged` 表示宿主已确认收到请求，不是已停；`unconfirmed` 表示暂不能确认送达，查原任务，不要盲目重发；`not-needed` 表示任务此前已结束。若整图返回 `handed-off`，说明父任务已将控制权移交给独立的人工待办，未完成整图，也不会自动续跑。`handoffNodeId` 如有则指向接手节点；此时取消原父任务不再生效，不能据此宣称子任务也被撤销。
 4. MCP full 档对应 `graph_runPlan`、`graph_execute`、`run_cancel`；core 档通过 `canvas_ops_schema` / `canvas_ops_call` 以点号 ID 调用。两种档位共用本机服务及权限，均不启动应用。不确定提交结果时核对原任务或原幂等键，不重新拆图执行。
 
 ### 3.1 画布 Agent Flow：人在何处参与
