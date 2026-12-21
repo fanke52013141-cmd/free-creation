@@ -7,9 +7,13 @@ import { NODE_EXECUTE_MAX_NODES } from '../../shared/agent-access/run-ops'
 // accepted → running → completed|failed|cancelled；cancel-requested 由 run.cancel 写入。
 
 export type ExternalRunState =
-  'accepted' | 'running' | 'cancel-requested' | 'completed' | 'failed' | 'cancelled'
+  'accepted' | 'running' | 'cancel-requested' | 'completed' | 'failed' | 'cancelled' | 'handed-off'
 
-const TERMINAL: ReadonlySet<string> = new Set(['completed', 'failed', 'cancelled'])
+const TERMINAL: ReadonlySet<string> = new Set(['completed', 'failed', 'cancelled', 'handed-off'])
+
+export const isExternalRunFinished = (state: string): boolean => TERMINAL.has(state)
+export const isHandoffNodeId = (id: unknown): id is string =>
+  typeof id === 'string' && /^shape:[a-zA-Z0-9_-]{1,160}$/.test(id)
 
 export interface ExternalRunRow {
   id: string
@@ -23,11 +27,21 @@ export interface ExternalRunRow {
   updated_at: number
 }
 
-export function createExternalRun(input: {
-  projectId: string
-  mode: 'single' | 'subgraph'
-  nodeIds: string[]
-}): ExternalRunRow {
+// The existing JSON scope field is discriminated by mode: legacy rows keep the
+// original array; whole-canvas rows store only the compact admitted scope receipt.
+// No media, input text, or graph payload is retained in the task ledger.
+export interface CanvasRunScope {
+  graphVersion: number
+  scopeHash: string
+  nodeCount: number
+  edgeCount: number
+}
+export type ExternalRunSpec = { projectId: string } & (
+  | { mode: 'single' | 'subgraph'; nodeIds: string[] }
+  | { mode: 'canvas'; scope: CanvasRunScope }
+)
+
+export function createExternalRun(input: ExternalRunSpec): ExternalRunRow {
   const id = `run-${Date.now().toString(36)}-${randomUUID().slice(0, 8)}`
   const now = Date.now()
   getDb()
@@ -38,7 +52,7 @@ export function createExternalRun(input: {
       id,
       input.projectId,
       input.mode,
-      JSON.stringify(input.nodeIds.slice(0, NODE_EXECUTE_MAX_NODES)),
+      JSON.stringify(input.mode === 'canvas' ? input.scope : input.nodeIds.slice(0, NODE_EXECUTE_MAX_NODES)),
       'accepted',
       null,
       null,
@@ -57,15 +71,17 @@ export function getExternalRun(id: string): ExternalRunRow | null {
 /** 报告推进：只允许合法的单向状态迁移；重复报告同一终态幂等忽略。 */
 export function reportExternalRun(
   id: string,
-  next: 'running' | 'completed' | 'failed' | 'cancelled',
-  detail?: { error?: string; projectId?: string }
+  next: 'running' | 'completed' | 'failed' | 'cancelled' | 'handed-off',
+  detail?: { error?: string; projectId?: string; handoffNodeId?: string }
 ): ExternalRunRow | null {
   const row = getExternalRun(id)
-  if (!row) return null
+  if (!row || (next === 'handed-off' && row.mode !== 'canvas')) return null
+  if (detail?.handoffNodeId !== undefined &&
+      (next !== 'handed-off' || !isHandoffNodeId(detail.handoffNodeId))) return null
   const allowed: Record<string, readonly string[]> = {
-    accepted: ['running', 'completed', 'failed', 'cancelled'],
-    running: ['completed', 'failed', 'cancelled'],
-    'cancel-requested': ['cancelled', 'completed', 'failed'],
+    accepted: ['running', 'completed', 'failed', 'cancelled', 'handed-off'],
+    running: ['completed', 'failed', 'cancelled', 'handed-off'],
+    'cancel-requested': ['cancelled', 'completed', 'failed', 'handed-off'],
     completed: [],
     failed: [],
     cancelled: []
@@ -73,12 +89,16 @@ export function reportExternalRun(
   if (!allowed[row.status]?.includes(next)) return null
   const changed = getDb()
     .prepare(
-      'UPDATE external_runs SET status=?, error=?, updated_at=? WHERE id=? AND project_id=? AND status=?'
+      `UPDATE external_runs SET status=?, error=?, updated_at=?,
+       node_ids=CASE WHEN ? IS NULL THEN node_ids ELSE json_set(node_ids, '$.handoffNodeId', ?) END
+       WHERE id=? AND project_id=? AND status=?`
     )
     .run(
       next,
       detail?.error?.slice(0, 500) ?? row.error,
       Date.now(),
+      detail?.handoffNodeId ?? null,
+      detail?.handoffNodeId ?? null,
       id,
       detail?.projectId ?? row.project_id,
       row.status

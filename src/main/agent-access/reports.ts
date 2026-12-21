@@ -13,7 +13,8 @@ const TaskReportSchema = z
   .object({
     taskId: z.string().min(1).max(160),
     projectId: z.string().regex(/^[a-zA-Z0-9_-]{1,80}$/),
-    status: z.enum(['running', 'completed', 'failed', 'cancelled']),
+    status: z.enum(['running', 'completed', 'failed', 'cancelled', 'handed-off']),
+    handoffNodeId: z.string().regex(/^shape:[a-zA-Z0-9_-]{1,160}$/).optional(),
     error: z.string().max(500).optional()
   })
   .strict()
@@ -38,17 +39,19 @@ export function registerLocalAgentTaskReports(
   bind(getWindow())
   ipcMain.on(ACCESS_TASK_REPORT, (event, raw: unknown) => {
     const window = getWindow()
-    if (!window || event.sender !== window.webContents) return
+    if (!window || event.sender !== window.webContents || event.senderFrame !== window.webContents.mainFrame) return
     bind(window)
     const parsed = TaskReportSchema.safeParse(raw)
     if (!parsed.success) return
     if (parsed.data.taskId.startsWith(GUI_LOCAL_RUN_TASK_PREFIX)) {
+      if (parsed.data.status === 'handed-off' || parsed.data.handoffNodeId !== undefined) return
       setGuiRunBusy(parsed.data.projectId, parsed.data.status === 'running')
       return
     }
     if (!externalEnabled) return
     const row = reportExternalRun(parsed.data.taskId, parsed.data.status, {
       projectId: parsed.data.projectId,
+      handoffNodeId: parsed.data.handoffNodeId,
       error: parsed.data.status === 'failed' ? externalRunErrorCode(parsed.data.error) : undefined
     })
     if (!row || row.project_id !== parsed.data.projectId) return
@@ -57,7 +60,7 @@ export function registerLocalAgentTaskReports(
       '外部执行任务状态',
       { projectId: row.project_id, taskId: row.id },
       {
-        ...(parsed.data.status === 'running'
+        ...(parsed.data.status === 'running' || parsed.data.status === 'handed-off'
           ? {}
           : {
               status:
@@ -65,7 +68,7 @@ export function registerLocalAgentTaskReports(
                   ? ('success' as const)
                   : (parsed.data.status as 'failed' | 'cancelled')
             }),
-        attributes: { operation: 'node.execute', phase: parsed.data.status }
+        attributes: { operation: row.mode === 'canvas' ? 'graph.execute' : 'node.execute', phase: parsed.data.status }
       }
     )
   })

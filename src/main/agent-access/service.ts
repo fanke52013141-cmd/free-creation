@@ -112,12 +112,17 @@ import type { DiagnosticsService } from '../diagnostics/service'
 import { accessDiagnosticsSummary, searchAccessLibrary } from './queries'
 import {
   createExternalRun,
+  type ExternalRunSpec,
+  type CanvasRunScope,
   getExternalRun,
+  isExternalRunFinished,
+  isHandoffNodeId,
   reportExternalRun,
   requestExternalRunCancel
 } from './runs'
 import {
   buildProjectionShape,
+  canvasPlanDto,
   DETERMINISTIC_OUTPUT_SOURCES
 } from '../../shared/agent-access/run-ops'
 import { DETERMINISTIC_PROJECTIONS } from '../../shared/engine/deterministic-projections'
@@ -301,6 +306,24 @@ export class LocalAccessService {
       if (result !== null) externalTaskId = runId
       return result
     }
+    // The receipt and its task identity commit together before dispatch. An
+    // unknown desktop acknowledgement is reconciled by ID, never by replay.
+    const reserveRun = (spec: ExternalRunSpec): ReturnType<typeof createExternalRun> => {
+      const row = getDb().transaction(() => {
+        const reserved = createExternalRun(spec)
+        const pending: AccessResponse = {
+          ...base, status: 'unknown',
+          error: { code: 'OUTCOME_UNKNOWN', phase: 'reconcile', retryable: false, taskId: reserved.id }
+        }
+        const saved = getDb().prepare(
+          "UPDATE local_agent_operations SET receipt_json=? WHERE idempotency_key=? AND status='pending'"
+        ).run(JSON.stringify(pending), key)
+        if (saved.changes !== 1) throw new AccessFailure('STORAGE_UNAVAILABLE', 'receipt')
+        return reserved
+      }).immediate()
+      externalTaskId = row.id
+      return row
+    }
     const spanId = newSpanId()
     const diagnostic = (stage: string, code?: string, phase = 'dispatch'): void => {
       emitGatewayEvent(
@@ -450,7 +473,39 @@ export class LocalAccessService {
       let result: unknown
       if (operationId === 'chat.skill.bind' && (id !== active || !this.options.desktop))
         throw new AccessFailure('ACTIVE_PROJECT_REQUIRED', 'desktop-ownership')
-      if (operationId === 'node.execute') {
+      if (operationId === 'graph.execute') {
+        if (!id || !this.options.desktop || active !== id)
+          throw new AccessFailure('ACTIVE_PROJECT_REQUIRED', 'desktop-ownership')
+        // A stale token must not reserve a task. Re-plan the authoritative editor
+        // rather than reconstructing this scope from persisted (possibly older) nodes.
+        const scope = await this.canvasRunScope(id)
+        if (scope.graphVersion !== input.expectedGraphVersion || scope.scopeHash !== input.expectedScopeHash)
+          throw new AccessFailure('REVISION_CONFLICT', 'canvas-scope', 'read graph.runPlan again', scope.graphVersion)
+        if (!scope.nodeCount) throw new AccessFailure('EMPTY_GRAPH', 'canvas-scope')
+        // An actual GUI job may have started while reading the scope.
+        this.assertNoActiveTasks(id)
+        const run = reserveRun({ projectId: id, mode: 'canvas', scope })
+        try {
+          // Renderer must independently compare the pins against its frozen graph
+          // before any execution and before acknowledging admission.
+          await this.options.desktop.run({
+            action: 'execute-canvas', projectId: id, taskId: run.id,
+            expectedGraphVersion: scope.graphVersion, expectedScopeHash: scope.scopeHash
+          })
+        } catch (error) {
+          if (error instanceof DesktopAccessError && !error.unknownOutcome) {
+            reportExternalRun(run.id, 'failed', { error: error.code, projectId: id })
+            throw new AccessFailure(error.code, 'execute-handshake', error.detail, error.currentGraphVersion)
+          }
+          throw error
+        }
+        const afterAdmission = getExternalRun(run.id)
+        if (!afterAdmission) throw new Error('Missing admitted canvas run ledger')
+        result = {
+          projectId: id, mode: 'canvas', ...scope, taskId: run.id, accepted: true,
+          state: afterAdmission.status
+        }
+      } else if (operationId === 'node.execute') {
         // F3 执行准入：宿主驻留 + 目标存在 + 持久任务受理；最终状态只由 run.get 判定。
         if (id !== active || !this.options.desktop)
           throw new AccessFailure(
@@ -479,25 +534,11 @@ export class LocalAccessService {
         for (const nodeId of executeNodeIds)
           if (!executeFile.nodes.some((candidate) => candidate.id === nodeId))
             throw new AccessFailure('NODE_NOT_FOUND', 'precheck', nodeId.slice(0, 60))
-        // Persist a queryable identity before any possible renderer effect.
-        // The same key can recover it even if the process dies during handshake.
-        const run = getDb().transaction(() => {
-          const row = createExternalRun({
-            projectId: id,
-            mode: (input.mode as 'single' | 'subgraph') ?? 'subgraph',
-            nodeIds: executeNodeIds
-          })
-          const pending: AccessResponse = {
-            ...base, status: 'unknown',
-            error: { code: 'OUTCOME_UNKNOWN', phase: 'reconcile', retryable: false, taskId: row.id }
-          }
-          const saved = getDb().prepare(
-            "UPDATE local_agent_operations SET receipt_json=? WHERE idempotency_key=? AND status='pending'"
-          ).run(JSON.stringify(pending), key)
-          if (saved.changes !== 1) throw new AccessFailure('STORAGE_UNAVAILABLE', 'receipt')
-          return row
-        })()
-        externalTaskId = run.id
+        const run = reserveRun({
+          projectId: id,
+          mode: (input.mode as 'single' | 'subgraph') ?? 'subgraph',
+          nodeIds: executeNodeIds
+        })
         try {
           await this.options.desktop.run({
             action: 'execute-nodes',
@@ -562,7 +603,7 @@ export class LocalAccessService {
         const row = getExternalRun(input.taskId as string)
         if (!row || row.project_id !== id)
           throw new AccessFailure('NOT_FOUND', 'run-read', 'node-run task not found')
-        if (row.status === 'completed' || row.status === 'failed' || row.status === 'cancelled') {
+        if (isExternalRunFinished(row.status)) {
           result = { projectId: id, taskId: row.id, state: row.status, cancelRequested: false }
         } else {
           const updated = requestExternalRunCancel(row.id)!
@@ -1019,26 +1060,64 @@ export class LocalAccessService {
     },
     hostResident: boolean
   ): unknown {
-    let nodeIds: string[] = []
-    try {
-      const parsed: unknown = JSON.parse(row.node_ids)
-      if (Array.isArray(parsed)) nodeIds = parsed.filter((v): v is string => typeof v === 'string')
-    } catch {
-      nodeIds = []
-    }
-    return {
+    const common = {
       taskId: row.id,
       projectId: row.project_id,
       source: 'node-run',
       state: row.status,
-      mode: row.mode === 'single' ? 'single' : 'subgraph',
-      nodeIds,
       cancelRequested: row.status === 'cancel-requested' || row.status === 'cancelled',
       error: row.error,
       createdAt: row.created_at,
       updatedAt: row.updated_at,
       hostResident
     }
+    if (row.mode === 'canvas') {
+      let raw: unknown
+      try { raw = JSON.parse(row.node_ids) } catch { /* validated below */ }
+      const { handoffNodeId, ...scope } = (typeof raw === 'object' && raw !== null ? raw : {}) as Record<string, unknown>
+      const plan = canvasPlanDto.safeParse({ ...scope, projectId: row.project_id, mode: 'canvas' })
+      if (!plan.success || (handoffNodeId !== undefined && (row.status !== 'handed-off' || !isHandoffNodeId(handoffNodeId))))
+        throw new AccessFailure('STORAGE_INCONSISTENT', 'run-read')
+      return { ...common, ...plan.data, ...(handoffNodeId !== undefined ? { handoffNodeId } : {}) }
+    }
+    let nodeIds: string[] = []
+    try {
+      const parsed: unknown = JSON.parse(row.node_ids)
+      if (Array.isArray(parsed)) nodeIds = parsed.filter((v): v is string => typeof v === 'string')
+    } catch { /* preserve the legacy targeted-run projection */ }
+    return { ...common, mode: row.mode === 'single' ? 'single' : 'subgraph', nodeIds }
+  }
+
+  private async canvasRunScope(projectId: string): Promise<CanvasRunScope> {
+    const desktop = this.options.desktop
+    if (!desktop || projectId !== this.options.activeProjectId())
+      throw new AccessFailure('ACTIVE_PROJECT_REQUIRED', 'desktop-ownership')
+    // This handshake is read-only, including when performed inside graph.execute.
+    // Lost preview replies cannot mean a canvas run was admitted.
+    let plan: Awaited<ReturnType<AccessDesktop['run']>>
+    try {
+      plan = await desktop.run({ action: 'canvas-run-plan', projectId })
+    } catch (error) {
+      if (error instanceof DesktopAccessError)
+        throw new AccessFailure(error.code, 'canvas-scope', error.detail, error.currentGraphVersion)
+      throw new AccessFailure('DESKTOP_OPERATION_FAILED', 'canvas-scope')
+    }
+    if (projectId !== this.options.activeProjectId())
+      throw new AccessFailure('DESKTOP_CHANGED', 'canvas-scope')
+    // The authenticated bridge envelope supplies project+version; reject any
+    // extra/conflicting envelope-like fields inside the payload rather than
+    // silently overwriting them with the caller's projectId.
+    if (!plan.result || typeof plan.result !== 'object' ||
+        Object.keys(plan.result).some(k => !['scopeHash', 'nodeCount', 'edgeCount'].includes(k)))
+      throw new AccessFailure('DESKTOP_OPERATION_FAILED', 'canvas-scope', 'invalid canvas plan receipt')
+    const checked = canvasPlanDto.safeParse({
+      ...(typeof plan.result === 'object' && plan.result !== null ? plan.result : {}),
+      projectId, mode: 'canvas', graphVersion: plan.graphVersion
+    })
+    if (!checked.success)
+      throw new AccessFailure('DESKTOP_OPERATION_FAILED', 'canvas-scope', 'invalid canvas plan receipt')
+    const { graphVersion, scopeHash, nodeCount, edgeCount } = checked.data
+    return { graphVersion, scopeHash, nodeCount, edgeCount }
   }
 
   private assertNoActiveTasks(id: string): void {
@@ -1174,6 +1253,8 @@ export class LocalAccessService {
           referencedBySavedNodes: referenced
         }
       }
+      case 'graph.runPlan':
+        return { projectId: id, mode: 'canvas', ...(await this.canvasRunScope(id)) }
       case 'node.runPlan': {
         if (id !== this.options.activeProjectId() || !this.options.desktop)
           throw new AccessFailure('ACTIVE_PROJECT_REQUIRED', 'workflow-preflight')
@@ -1478,9 +1559,7 @@ export class LocalAccessService {
           if (!row || row.project_id !== id)
             throw new AccessFailure('NOT_FOUND', 'run-read', 'node-run task not found')
           if (
-            row.status === 'completed' ||
-            row.status === 'failed' ||
-            row.status === 'cancelled' ||
+            isExternalRunFinished(row.status) ||
             Date.now() >= deadline
           )
             return this.externalRunDto(row, id === this.options.activeProjectId())
@@ -1812,6 +1891,7 @@ export class LocalAccessService {
       case 'model.binding.save':
         // F9（四）：模型连接与受控凭据写入委托 model-admin-ops 执行，不落在这里。
         throw new AccessFailure('UNSUPPORTED_OPERATION', 'dispatch')
+      case 'graph.execute':
       case 'node.execute':
       case 'run.cancel':
         // 同上：执行与取消需要权威宿主握手，在 dispatch 分支处理。
