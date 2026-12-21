@@ -20,6 +20,17 @@ function acceptedOutput(wait, detailed, portId, expected) {
   }
 }
 
+function acceptedIdentity(accepted, wait, detail, expected) {
+  assert.equal(accepted.runId, wait.runId, 'wait belongs to another run')
+  assert.equal(detail.run.id, accepted.runId, 'detail belongs to another run')
+  assert.equal(detail.run.capabilityId, expected.capabilityId, 'wrong saved flow')
+  assert.equal(detail.run.capabilityVersion, expected.version, 'wrong published version')
+  assert.equal(detail.run.contentHash, expected.contentHash, 'wrong snapshot bound to run')
+  assert.notEqual(wait.manualSubmission, true, 'wait returned manually submitted outputs')
+  return { runId: detail.run.id, capabilityId: detail.run.capabilityId,
+    version: detail.run.capabilityVersion, contentHash: detail.run.contentHash }
+}
+
 async function run() {
   const { key, cli, ok, launchApp, startMcp, mcpOk } = require('./lib/e2e-transport.cjs')
   const { qaOutputPath } = require('../qa-output.cjs')
@@ -102,7 +113,7 @@ async function run() {
       const wait = await inspect('composite.execute.wait', { runId: accepted.runId, timeoutMs: 20000 })
       const detail = await inspect('composite.run.get', { runId: accepted.runId })
       acceptedOutput(wait, detail, outputs[0].id, value)
-      report.traces.push({ driver: name, runId: accepted.runId, capabilityId, version, contentHash: published.contentHash })
+      report.traces.push({ driver: name, ...acceptedIdentity(accepted, wait, detail, published) })
     }
     const after = await readTarget()
     assert.deepEqual(after.nodes, before.nodes, 'standalone call inserted nodes in the active canvas')
@@ -119,18 +130,21 @@ async function run() {
     const instance = (await viaMcp('node.get', {projectId:target,nodeId:instanceId})).node
     assert(instance.edgesIn.some(e=>e.to.portId==='in-'+inputs[0].id))
     assert(instance.ports.some(p=>p.dir==='out' && p.id==='out-'+outputs[0].id))
-    const v2 = {...draft, version:'2.0', name:'QA version 2'}
+    const v2 = {...draft, version:'2.0', name:'QA version 2', outputs:draft.outputs.map(p=>({...p,id:'v2-'+p.id}))}
     await viaCli('composite.publish', {manifest:v2})
     const old = await viaMcp('composite.get',{capabilityId,version})
     assert.equal(old.contentHash,published.contentHash)
     const next = await viaMcp('composite.get',{capabilityId,version:'2.0'})
     assert.equal(next.manifest.name,v2.name)
+    assert(!next.manifest.outputs.some(p=>p.id===outputs[0].id), 'v2 must have a distinguishable output contract')
     assert.notEqual(next.contentHash,old.contentHash)
     const repinValue = {fixture:'v1-after-publication-v2', nonce:randomUUID()}
     const repin = await viaWire('composite.execute',execInput(repinValue))
     assert.equal(repin.version,'1.0')
-    acceptedOutput(await viaCli('composite.execute.wait',{runId:repin.runId,timeoutMs:20000}), await viaMcp('composite.run.get',{runId:repin.runId}), outputs[0].id, repinValue)
-    report.traces.push({driver:'v1-recheck',runId:repin.runId,capabilityId,version,contentHash:old.contentHash})
+    const pinnedWait = await viaCli('composite.execute.wait',{runId:repin.runId,timeoutMs:20000})
+    const pinnedDetail = await viaMcp('composite.run.get',{runId:repin.runId})
+    acceptedOutput(pinnedWait, pinnedDetail, outputs[0].id, repinValue)
+    report.traces.push({driver:'v1-recheck',...acceptedIdentity(repin,pinnedWait,pinnedDetail,old)})
     report.checks.push('fixed version inserts with public ports and a real connection; v1 still runs unchanged after publishing v2')
     // Stop the desktop, retain this same isolated data directory. Neither CLI nor MCP may launch a new runner.
     await closeApp()
@@ -148,7 +162,9 @@ async function run() {
     for (const trace of report.traces) {
       const stored = await viaCli('composite.run.get', { runId: trace.runId })
       assert.equal(stored.run.status, 'completed')
-      assert.equal(stored.run.capabilityVersion, version)
+      assert.equal(stored.run.capabilityVersion, trace.version)
+      assert.equal(stored.run.contentHash, trace.contentHash)
+      assert.equal(stored.run.capabilityId, trace.capabilityId)
     }
     const { DatabaseSync } = require('node:sqlite') // read-only cross-check in the isolated fixture only
     const readonly = new DatabaseSync(path.join(dir, 'app.db'), { readOnly: true })
@@ -172,5 +188,5 @@ async function run() {
     })
   }
 }
-module.exports = { acceptedOutput }
+module.exports = { acceptedOutput, acceptedIdentity }
 if (require.main === module) run().catch(error => { console.error(error.message); process.exitCode = 1 })
