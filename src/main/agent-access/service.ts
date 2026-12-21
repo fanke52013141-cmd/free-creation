@@ -481,7 +481,7 @@ export class LocalAccessService {
         const scope = await this.canvasRunScope(id)
         if (scope.graphVersion !== input.expectedGraphVersion || scope.scopeHash !== input.expectedScopeHash)
           throw new AccessFailure('REVISION_CONFLICT', 'canvas-scope', 'read graph.runPlan again', scope.graphVersion)
-        if (!scope.nodeCount) throw new AccessFailure('EMPTY_GRAPH', 'canvas-scope')
+        if (!scope.nodeCount) throw new AccessFailure('EMPTY_CANVAS', 'canvas-scope')
         // An actual GUI job may have started while reading the scope.
         this.assertNoActiveTasks(id)
         const run = reserveRun({ projectId: id, mode: 'canvas', scope })
