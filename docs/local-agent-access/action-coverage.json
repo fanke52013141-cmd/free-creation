@@ -2032,6 +2032,7 @@
       "gui": "保存节点 → 组合节点",
       "phase": "external",
       "external": [
+        "canvas.selection.get",
         "composite.planFromSelection",
         "composite.draft.save"
       ],

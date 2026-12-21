@@ -32,6 +32,7 @@ export const DesktopRequestSchema = z
       // C4：纯人工任务结果提交（与 GUI 提交结果按钮同一 meta.humanTaskPending 写入）。
       'human-task-submit',
       'read-graph',
+      'read-canvas-selection',
       'workbench-ready',
       'plan-composite-selection',
       'workflow-run-plan',

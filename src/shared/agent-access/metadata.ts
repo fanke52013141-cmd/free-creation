@@ -28,6 +28,7 @@ export const OPERATION_REQUIREMENTS: Record<string, readonly string[]> = {
   'run.cancel': ['openProject'],
   'output.get': ['openProject'],
   'canvas.history': ['openProject'],
+  'canvas.selection.get': ['openProject'],
   'project.save': ['openProject'],
   'project.update': ['openProject'],
   'project.close': ['openProject'],
@@ -167,6 +168,7 @@ export const ACCESS_ERROR_CATALOG: readonly { code: string; meaning: string; hin
   },
   { code: 'NOT_FOUND', meaning: '目标对象不存在', hint: '先 list/get 确认 ID' },
   { code: 'NODE_NOT_FOUND', meaning: '画布中找不到该节点', hint: '先 graph.get 取现有 nodeId' },
+  { code: 'SELECTION_LIMIT_EXCEEDED', meaning: '画布选区超过 256 个对象', hint: '缩小选区再读取；不会发送部分结果' },
   { code: 'MEDIA_NOT_FOUND', meaning: '媒体不存在或不属于该项目', hint: '先 media.list 确认归属' },
   {
     code: 'REVISION_CONFLICT',

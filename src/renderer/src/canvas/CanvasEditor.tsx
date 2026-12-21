@@ -1,3 +1,4 @@
+import { readCanvasSelection } from '@shared/agent-access/canvas-selection'
 import { planAgentCompositeSelection } from '../composite/selection-plan'
 import { admitHumanTaskSubmission } from '@shared/agent-flow/human-task-submission'
 import { WorkflowInputDialog } from './WorkflowInputDialog'
@@ -1325,6 +1326,16 @@ export function CanvasEditor({
             // 注意：读取型请求（read-graph/execute-nodes/cancel-run）不得取消
             // 自动保存防抖计时器——否则未保存编辑会失去唯一的落盘调度。
             // ── F2 read-graph：只读权威宿主 latest 视图；不保存、不修改 ──
+            if (request.action === 'read-canvas-selection') {
+              const result = readCanvasSelection(editor.getSelectedShapeIds(), (id) => editor.getShape(id))
+              window.api.replyLocalAgentDesktop({
+                requestId: request.requestId,
+                projectId: project.id,
+                graphVersion: graphVersionRef.current,
+                ...(result ? { ok: true, result } : { ok: false, validated: true, errorCode: 'SELECTION_LIMIT_EXCEEDED' })
+              })
+              return
+            }
             if (request.action === 'plan-composite-selection') {
               if (!request.compositeSelection || request.compositeSelection.projectId !== project.id)
                 throw new Error('INVALID_INPUT')

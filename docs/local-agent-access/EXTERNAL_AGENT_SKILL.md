@@ -89,6 +89,10 @@ MCP 直达工具也收 `{input, requestId?, idempotencyKey?}`；通过元工具�
 2. 核对固定值、公开端口和警告后，以返回的 manifest 经 `composite.validate`、`composite.draft.save`、`composite.publish` 发布（草稿/节点库模板并不直接执行）。固定版本用 `composite.get` 读回。CLI 与 MCP core 的通用操作入口用相同 operationId 和输入。
 3. 工作台已经打开且启动完成才允许外部 `composite.execute/run.retry/run.resume` 发起工作；主界面/已最小化不影响调用，不必重新打开来源项目。仅后台监听、没有工作窗口或未就绪均不分配新运行或发出生成请求。客户端不负责偷偷启动工作台。原有计费确认、人工确认、已受理回执对账及结果等待沿用不变。
 
+### 当前选区不是执行授权
+
+用户说“把我选的节点保存成节点流”时，先调用 `canvas.selection.get({projectId})`。在已打开的目标画布直接读取 `items:[{kind,id}]`，不取标题、正文或配置。只把 `kind:"node"` 的显式 ID 交给 `composite.planFromSelection`。选中一个组或背景板不等于选中了组内节点；需要展开时用 `graph.get` 核对成员和用户意图。连线、其他不可封装的对象计入 `ignoredCount`，超过 256 项不返回任何部分数据。空数组且 `ignoredCount:0` 才是真空选区。选区是读取时的快照，不是执行或付费授权；`graphVersion` 是图的保存版本，不是选区版本。
+
 ### 画布排布与背景板核对
 - 可在同一图变更批次中依次创建带 `ref` 的节点、用这些引用创建背景板、再用指定的 `backdropId` 设置名称。成员也可用既有节点 ID；不得前向引用。保持同一 Y 与按宽度累加的 X，可排成一行；无需另跑自动布局。
 - `graph.get` 的 `backdrops` 返回名称、有效成员、位置、尺寸、颜色和透明度；不会读取完整快照、成员配置或正文。当前编辑用 `view:"latest"`，落盘后用 `persisted` 核对。

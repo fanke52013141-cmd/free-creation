@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { identifier } from './common'
+import { canvasSelectionReceipt } from '../canvas-selection'
 
 /**
  * 画布历史与项目生命周期（F2）：撤销/重做、关闭当前画布。
@@ -14,6 +15,14 @@ import { identifier } from './common'
  * - 关闭项目只在目标是当前打开画布时允许（GUARD：不能关一个没开的项目）。
  */
 export const CANVAS_HISTORY_OPERATIONS = {
+  'canvas.selection.get': {
+    effect: 'read',
+    idempotent: true,
+    destructive: false,
+    cost: 'none',
+    description: '只读当前打开画布直接选中的节点、组和背景板 ID；不展开成员、不授权执行。其他类型计入 ignoredCount。超过 256 个原始选中对象请缩小选区。',
+    input: z.object({ projectId: identifier }).strict()
+  },
   'canvas.history': {
     effect: 'write',
     idempotent: false,
@@ -41,6 +50,10 @@ export const CANVAS_HISTORY_OPERATIONS = {
 } as const
 
 export const CANVAS_HISTORY_OUTPUTS = {
+  'canvas.selection.get': canvasSelectionReceipt.extend({
+    projectId: identifier,
+    graphVersion: z.number().int().nonnegative()
+  }).strict(),
   'canvas.history': z
     .object({
       projectId: identifier,
