@@ -86,7 +86,7 @@ import { useConfirmStore } from '../stores/confirm'
 import { parseDirectorProject } from '../nodes/director-data'
 import { readNodeConfig } from './node-persistence'
 import { publishDirectorOutput } from './director-frame'
-import { toGraphView } from '@shared/agent-access/graph-ops'
+import { projectBackdrops, toGraphView } from '@shared/agent-access/graph-ops'
 import { watchCanvasActivity, installNodeRemoval } from './canvas-lifecycle'
 import type { AiProcessConfig } from '../engine/executors/aiProcess'
 import { markUndoPoint } from './history'
@@ -1351,9 +1351,10 @@ export function CanvasEditor({
             if (request.action === 'read-graph') {
               const save = useSaveCoordinator.getState()
               const view = toGraphView(
-                deriveGraph(editor),
+                { ...deriveGraph(editor), backdrops: projectBackdrops(editor.getCurrentPageShapes()) },
                 request.offset ?? 0,
-                request.limit ?? 100
+                request.limit ?? 100,
+                request.pages
               )
               window.api.replyLocalAgentDesktop({
                 requestId: request.requestId,

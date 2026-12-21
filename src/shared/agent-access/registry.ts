@@ -55,6 +55,9 @@ import {
   GraphPatchOpsSchema,
   accessClientRef,
   graphEdgeDto,
+  graphBackdropDto,
+  graphPageInfo,
+  graphRelationPages,
   graphGroupDto,
   graphNodeDto
 } from './graph-ops'
@@ -146,10 +149,11 @@ export const ACCESS_OPERATIONS = {
     destructive: false,
     cost: 'none',
     description:
-      '读取画布节点/连线/分组的版本化视图（分页）；config 与正文经 node.get 显式读取；latest 视图仅限当前打开项目',
+      '读取节点、连线、分组、背景板；节点用 offset/limit，其他集合用 pages 独立分页；pages.*.nextOffset 为 null 表示读完。config 与正文走 node.get。',
     input: project
       .extend({
         view: z.enum(['persisted', 'latest']).default('persisted'),
+        pages: graphRelationPages.optional(),
         offset: z.number().int().min(0).max(100000).default(0),
         limit: z.number().int().min(1).max(GRAPH_VIEW_MAX_NODES).default(100)
       })
@@ -833,7 +837,9 @@ export const ACCESS_OUTPUTS = {
       offset: z.number().int().nonnegative(),
       nodes: z.array(graphNodeDto).max(GRAPH_VIEW_MAX_NODES),
       edges: z.array(graphEdgeDto).max(GRAPH_VIEW_MAX_EDGES),
-      groups: z.array(graphGroupDto).max(GRAPH_VIEW_MAX_NODES)
+      groups: z.array(graphGroupDto).max(GRAPH_VIEW_MAX_NODES),
+      backdrops: z.array(graphBackdropDto).max(GRAPH_VIEW_MAX_NODES),
+      pages: graphPageInfo
     })
     .strict(),
   'node.get': z

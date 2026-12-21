@@ -31,7 +31,7 @@ import {
   type AccessResponse
 } from '../../shared/agent-access/registry'
 import { savedNodeMediaIds } from '../../shared/timeline-document'
-import { toGraphView } from '../../shared/agent-access/graph-ops'
+import { persistedBackdrops, toGraphView, type GraphRelationPages } from '../../shared/agent-access/graph-ops'
 import {
   GraphVersionConflictError,
   GraphWriteInProgressError
@@ -1184,6 +1184,7 @@ export class LocalAccessService {
       }
       case 'graph.get': {
         const view = (input.view as 'persisted' | 'latest') ?? 'persisted'
+        const pages = input.pages as GraphRelationPages | undefined
         const offset = input.offset as number
         const limit = input.limit as number
         if (view === 'latest' && id === this.options.activeProjectId() && this.options.desktop) {
@@ -1192,6 +1193,7 @@ export class LocalAccessService {
           const { result } = await this.options.desktop.run({
             action: 'read-graph',
             projectId: id,
+            pages,
             offset,
             limit
           })
@@ -1203,13 +1205,15 @@ export class LocalAccessService {
             nodes?: unknown
             edges?: unknown
             groups?: unknown
+            backdrops?: unknown
+            pages?: unknown
           }
           if (
             typeof projected.graphVersion !== 'number' ||
             typeof projected.total !== 'number' ||
             !Array.isArray(projected.nodes) ||
             !Array.isArray(projected.edges) ||
-            !Array.isArray(projected.groups)
+            !Array.isArray(projected.groups) || !Array.isArray(projected.backdrops) || !projected.pages
           )
             throw new AccessFailure('HOST_NOT_READY', 'graph-read')
           return {
@@ -1221,7 +1225,9 @@ export class LocalAccessService {
             offset: projected.offset ?? offset,
             nodes: projected.nodes,
             edges: projected.edges,
-            groups: projected.groups
+            groups: projected.groups,
+            backdrops: projected.backdrops,
+            pages: projected.pages
           }
         }
         const file = projects.openProject(id)
@@ -1231,7 +1237,7 @@ export class LocalAccessService {
           view: 'persisted',
           graphVersion: file.meta.graphVersion,
           unsaved: false,
-          ...toGraphView(file, offset, limit)
+          ...toGraphView({ ...file, backdrops: persistedBackdrops(file.tldrawSnapshot) }, offset, limit, pages)
         }
       }
       case 'node.get': {

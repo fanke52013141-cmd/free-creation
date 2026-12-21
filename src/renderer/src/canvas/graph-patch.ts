@@ -513,7 +513,7 @@ export function planGraphPatch(
       }
       if (exists || (existing && existing.type !== 'backdrop') || nodes.has(id) || edges.has(id))
         return fail(index, 'BACKDROP_ID_CONFLICT', op.backdropId)
-      const members = op.nodeIds.map(idOf)
+      const members = op.nodeIds.map((raw) => refToId.get(raw) ?? idOf(raw))
       if (new Set(members).size !== members.length) return fail(index, 'DUPLICATE_NODE', 'nodeIds')
       if (members.some((member) => !nodes.get(member)?.exists))
         return fail(index, 'NODE_NOT_FOUND', 'nodeIds')

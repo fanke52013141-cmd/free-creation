@@ -3,7 +3,7 @@ import { HandoffNoteSchema } from '../agent-flow/stage-contracts'
 import { z } from 'zod'
 import { CompositeSelectionInput } from './composite-selection'
 import { SkillAgentConfigSchema } from '../skill-agent'
-import { GraphPatchOpsSchema, GRAPH_VIEW_MAX_NODES, mediaResolutionSchema } from './graph-ops'
+import { GraphPatchOpsSchema, GRAPH_VIEW_MAX_NODES, graphRelationPages, mediaResolutionSchema } from './graph-ops'
 import { compositeManifestSchema } from '../composite/manifest'
 import { PublishModeSchema, publishRequestIdSchema } from './publish'
 import { NODE_EXECUTE_MAX_NODES, WorkflowInputsSchema } from './run-ops'
@@ -90,6 +90,7 @@ export const DesktopRequestSchema = z
     humanTaskBinding: HumanTaskBindingSchema.optional(),
     humanTaskHandoffNote: HandoffNoteSchema.optional(),
     /** read-graph：latest 视图分页参数。 */
+    pages: graphRelationPages.optional(),
     offset: z.number().int().min(0).max(100000).optional(),
     limit: z.number().int().min(1).max(GRAPH_VIEW_MAX_NODES).optional(),
     /** execute-nodes：外部执行任务（账本已受理）。 */

@@ -142,7 +142,7 @@ const groupDelete = z
 const backdropCreate = z.object({
   action: z.literal('backdrop.create'),
   backdropId: accessNodeId,
-  nodeIds: z.array(accessNodeId).min(2).max(GRAPH_PATCH_MAX_OPS)
+  nodeIds: z.array(z.union([accessNodeId, accessClientRef])).min(2).max(GRAPH_PATCH_MAX_OPS)
 }).strict()
 
 const backdropDelete = z.object({
@@ -247,7 +247,59 @@ export const graphGroupDto = z
   .object({ groupId: z.string(), name: z.string().max(120), nodeIds: z.array(z.string()) })
   .strict()
 
+export const graphBackdropDto = z.object({
+  backdropId: z.string(), title: z.string().max(100), nodeIds: z.array(z.string()),
+  x: z.number(), y: z.number(), w: z.number(), h: z.number(),
+  color: z.string().regex(/^#[0-9a-f]{6}$/i), fillOpacity: z.number().min(0).max(1)
+}).strict()
+
+type GraphBackdrop = z.infer<typeof graphBackdropDto>
+const record = (value: unknown): value is Record<string, unknown> =>
+  value !== null && typeof value === 'object' && !Array.isArray(value)
+
+/** Select known public board fields only; no raw tldraw record, meta, or file contents leave the host. */
+export function projectBackdrops(shapes: readonly unknown[]): GraphBackdrop[] {
+  const out: GraphBackdrop[] = []
+  for (const shape of shapes) {
+    if (!record(shape) || shape.type !== 'backdrop' || !record(shape.props)) continue
+    const { title, memberIds, w, h, color, fillOpacity } = shape.props
+    const parsed = graphBackdropDto.safeParse({
+      backdropId: shape.id, title: typeof title === 'string' ? title.slice(0, 100) : '',
+      nodeIds: memberIds ?? [], x: shape.x, y: shape.y, w, h, color, fillOpacity
+    })
+    if (parsed.success) out.push(parsed.data)
+  }
+  return out
+}
+
+/** Legacy projects keep the board in the visual snapshot, not in semantic nodes or groups. */
+export function persistedBackdrops(snapshot: unknown): GraphBackdrop[] {
+  if (!record(snapshot) || !record(snapshot.store)) return []
+  return projectBackdrops(Object.values(snapshot.store).filter((item) => record(item) && item.typeName === 'shape'))
+}
+
+const relationPage = (max: number) => z.object({
+  offset: z.number().int().nonnegative(),
+  limit: z.number().int().min(1).max(max)
+}).strict()
+export const graphRelationPages = z.object({
+  edges: relationPage(GRAPH_VIEW_MAX_EDGES).optional(),
+  groups: relationPage(GRAPH_VIEW_MAX_NODES).optional(),
+  backdrops: relationPage(GRAPH_VIEW_MAX_NODES).optional()
+}).strict()
+export type GraphRelationPages = z.infer<typeof graphRelationPages>
+const pageInfo = z.object({
+  total: z.number().int().nonnegative(), offset: z.number().int().nonnegative(),
+  nextOffset: z.number().int().nonnegative().nullable()
+}).strict()
+export const graphPageInfo = z.object({
+  nodes: pageInfo, edges: pageInfo, groups: pageInfo, backdrops: pageInfo
+}).strict()
+const position = (total: number, offset: number, limit: number) => ({
+  total, offset, nextOffset: offset + limit < total ? offset + limit : null
+})
 export interface GraphViewSource {
+  backdrops?: readonly GraphBackdrop[]
   nodes: ReadonlyArray<{
     id: string
     type: string
@@ -284,22 +336,30 @@ interface PortDeclLike {
 export function toGraphView(
   source: GraphViewSource,
   offset: number,
-  limit: number
-): {
-  total: number
-  offset: number
-  nodes: unknown[]
-  edges: unknown[]
-  groups: unknown[]
-} {
+  limit: number,
+  pages: GraphRelationPages = {}
+) {
   const sorted = [...source.nodes].sort((a, b) => a.id.localeCompare(b.id))
   const page = sorted.slice(offset, offset + limit)
   const nodeIds = new Set(sorted.map((n) => n.id))
   const edges = [...source.edges]
     .filter((edge) => nodeIds.has(edge.from.nodeId) && nodeIds.has(edge.to.nodeId))
     .sort((a, b) => a.id.localeCompare(b.id))
-    .slice(0, GRAPH_VIEW_MAX_EDGES)
+  const groups = [...source.groups].sort((a, b) => a.id.localeCompare(b.id))
+  const boards = [...(source.backdrops ?? [])].sort((a, b) => a.backdropId.localeCompare(b.backdropId))
+  const ep = pages.edges ?? { offset: 0, limit: GRAPH_VIEW_MAX_EDGES }
+  const gp = pages.groups ?? { offset: 0, limit: GRAPH_VIEW_MAX_NODES }
+  const bp = pages.backdrops ?? { offset: 0, limit: GRAPH_VIEW_MAX_NODES }
   return {
+    pages: {
+      nodes: position(sorted.length, offset, limit),
+      edges: position(edges.length, ep.offset, ep.limit),
+      groups: position(groups.length, gp.offset, gp.limit),
+      backdrops: position(boards.length, bp.offset, bp.limit)
+    },
+    backdrops: boards.slice(bp.offset, bp.offset + bp.limit).map((board) => ({
+      ...board, nodeIds: board.nodeIds.filter((id) => nodeIds.has(id))
+    })),
     total: sorted.length,
     offset,
     nodes: page.map((node) => ({
@@ -326,13 +386,13 @@ export function toGraphView(
         ? { mediaId: node.content.mediaId }
         : {})
     })),
-    edges: edges.map((edge) => ({
+    edges: edges.slice(ep.offset, ep.offset + ep.limit).map((edge) => ({
       edgeId: edge.id,
       from: edge.from,
       to: edge.to,
       ...(edge.connectOrder !== undefined ? { connectOrder: edge.connectOrder } : {})
     })),
-    groups: [...source.groups].slice(0, GRAPH_VIEW_MAX_NODES).map((group) => ({
+    groups: groups.slice(gp.offset, gp.offset + gp.limit).map((group) => ({
       groupId: group.id,
       name: group.name.slice(0, 120),
       nodeIds: group.nodeIds
