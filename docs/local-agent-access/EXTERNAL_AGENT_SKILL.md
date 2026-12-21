@@ -62,7 +62,7 @@ MCP 直达工具也收 `{input, requestId?, idempotencyKey?}`；通过元工具�
 
 ## 4. 已发布节点流：执行、查询和恢复
 
-这条路径不依赖目标画布实例，但依然需要应用宿主。**使用节点流的 runId，不使用普通节点的 taskId 查询。**
+这条路径无需打开创建该节点流的原始画布，但发起或继续独立运行前，必须打开本机 Free Creation 工作台并等它就绪。仅能连接 CLI / MCP 或看到隐藏后台宿主并不表示工作台已打开。先查已发布的固定版本，再传公开输入运行；保存为节点库模板的分组和未发布草稿不是可执行版本。**使用节点流的 runId，不使用普通节点的 taskId 查询。**
 
 | 场景 | 调用与判定 |
 | --- | --- |
@@ -70,7 +70,7 @@ MCP 直达工具也收 `{input, requestId?, idempotencyKey?}`；通过元工具�
 | 提交与读取 | `composite.execute`（直达 `composite_execute`）要求 `confirmCost:true`，无论传输如何都不省略许可步骤。`input.inputs[].portId` 必须用 `in-<id>`，不写裸 ID。返回 `runId` 和受理状态后，用 `composite.execute.wait` / `composite.run.get` 查询。等待时长不等于业务截止，超时可再查原运行。 |
 | 完整和部分输出 | wait 的正式输出是 `data.outputs`，run.get 在 `data.run.outputValues`；对外键用 `out-<id>`。`data.status:completed` 且 `partial:true` 表示必需输出已交付但有分支未完成，应标注部分成功。`failed` 的 `partialOutputs` 仅供核查，不是正式交付，不能自动喂给下游。run.get 中 `partial / partialOutputs` 归于 `data.run`。 |
 | 失败定位 | wait 的 `data.failure` 可含 `code / phase / nodeId / portId / publicPortId`；run.get 的业务记录可能有 `failurePublicPortId`。前者的公开 ID 通常不带 in-/out-，不要当作业务包的端口键。旧记录可能没有该值，不需解析中文补齐。 |
-| 等人工 | 出现 `waiting-input` 时看可选的 `data.waitingFor`（wait 和 run.get 均在 `data` 下），包含 `internalNodeId / revision / state` 与原因、可能的 `outputType / portId`；不含提交正文。打开（`open`）时，用该内部节点 ID 调 `composite.run.submitHuman`，仅用户亲自确认后生效。已满足（`satisfied`）不再重复提交。纯独立 headless 不需打开项目；确认框仍须由本机真人处理。 |
+| 等人工 | 出现 `waiting-input` 时看可选的 `data.waitingFor`（wait 和 run.get 均在 `data` 下），包含 `internalNodeId / revision / state` 与原因、可能的 `outputType / portId`；不含提交正文。打开（`open`）时，用该内部节点 ID 调 `composite.run.submitHuman`，仅用户亲自确认后生效。已满足（`satisfied`）不再重复提交。独立运行无需打开原项目；本机工作台仍须打开，确认框由真人处理。 |
 | 继续 | 独立运行的人工提交已满足后，用 `composite.run.resume` 接着**原 runId**运行，跳过已结算步骤；重启中断仅在安全条件满足时可继续。若 `PARENT_RESUME_REQUIRED`，回所属 Agent Flow 的正式继续入口。遇收回的等待或迟到应答 `WAIT_CLOSED`，不得另起一轮冒充原确认。 |
 | 未知或重试 | 同键查回执，若 `error.taskId` 已返回，它就是节点流 `runId`。无法确认效果时停在核对，不用另一个键或普通节点接口尝试恢复。`composite.run.retry` 按原固定版本与原输入创建新运行，仅接收可安全重试的失败/中断；`RUN_RETRY_REQUIRES_RECONCILIATION` 须先核对原效果，缺输入历史不擅自补值。 |
 | 人工补交 | `composite.run.resubmit` 在允许的失败/中断记录上经桌面真人确认，按类型与 Schema 一次补齐输出后标 `manualSubmission:true`；不是重跑、不是自动成功。新请求使用 `out-<id>`，历史裸输出键仅保留有限兼容，遇到歧义拒绝。 |
