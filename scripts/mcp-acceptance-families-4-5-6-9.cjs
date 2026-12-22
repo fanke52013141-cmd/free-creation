@@ -575,20 +575,18 @@ async function main() {
       )
       return { list, read, submit }
     })
-    await flow('director.publish.prepare / status / continue', async () => {
-      const prepare = wire(
-        await call('director.publish.prepare', { projectId, nodeId: textNodeId, mode: 'video', shotId: 'shot-1' }),
-        'publish.prepare'
-      )
-      const status = wire(
-        await call('director.publish.status', { projectId, publishRequestId: 'pub_missing01' }),
-        'publish.status'
-      )
-      const cont = wire(
-        await call('director.publish.continue', { projectId, publishRequestId: 'pub_missing01' }),
-        'publish.continue'
-      )
-      return { prepare, status, continue: cont }
+    await flow('retired director publish tools are absent from MCP', async () => {
+      let cursor
+      let count = 0
+      do {
+        const page = await client.listTools(cursor ? { cursor } : {})
+        for (const tool of page.tools) {
+          expect(!tool.name.startsWith('director_publish_'), 'retired tool still listed: ' + tool.name)
+          count++
+        }
+        cursor = page.nextCursor
+      } while (cursor)
+      return { retiredDirectorTools: 0, inspectedTools: count }
     })
 
     // ========== 第 9 族：执行与对话 ==========

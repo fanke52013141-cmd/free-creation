@@ -618,6 +618,9 @@ export const DIAGNOSTICS_EVENTS: Record<string, DiagnosticsEventDefinition> = Ob
       mime: 'short'
     }),
     def('media.buffer_import.failed', 'error', 'main/ipc/media.ipc.ts', { phase: 'short' }),
+    def('media.contact_sheet.input_failed', 'warn', 'renderer/assets/image-contact-sheet.ts', {
+      phase: 'short', slot: 'int'
+    }),
     def('media.clipboard_read_failed', 'warn', 'renderer/canvas/node-clipboard.ts'),
     ...(['waiting', 'admitted', 'cancelled', 'failed'] as const).map((stage) =>
       def(`generation.queue.${stage}`, stage === 'failed' ? 'warn' : 'info', 'main/gateway/generation-admission.ts', { providerId: 'id' })

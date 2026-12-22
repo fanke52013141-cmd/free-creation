@@ -6,6 +6,7 @@ import { mkdtempSync, rmSync, writeFileSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import { webcrypto } from 'node:crypto'
+import { transferableAbortController } from 'node:util'
 import type { Editor, TLShapeId } from 'tldraw'
 import { createOpenAICompatible } from '@ai-sdk/openai-compatible'
 import type { ProjectFile, ProviderSummary } from '../../src/shared/types'
@@ -49,6 +50,14 @@ afterEach(async () => {
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
 })
+
+// Opt in only when a jsdom suite dispatches real Node fetch requests. Undici needs
+// Node's own AbortSignal brand. The fixture cleanup restores both globals.
+export function useNodeFetchAbortSignals(): void {
+  const native = transferableAbortController()
+  vi.stubGlobal('AbortController', native.constructor)
+  vi.stubGlobal('AbortSignal', native.signal.constructor)
+}
 
 const projectId = 'qa-minimal-context'
 const allowed = 'AUTHORIZED_鲜明场景_🧪_A"B\n下一行'

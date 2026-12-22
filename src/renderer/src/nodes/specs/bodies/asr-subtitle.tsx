@@ -4,6 +4,7 @@
 import { useEffect, useState } from 'react'
 import { useEditor } from 'tldraw'
 import type { AsrLocalStatus } from '@shared/contracts'
+import { isReadyVolcFlashAsr } from '@shared/volc-asr-provider'
 import {
   parseAsrSubtitleConfig,
   type AsrSubtitleNodeConfig
@@ -122,9 +123,10 @@ export function AsrSubtitleSettings({
     )
   }
 
-  const volcProviders = providers.filter(
-    (p) => p.hasApiKey && (p.specId === 'volc-speech' || p.specId === 'doubao')
-  )
+  const volcProviders = providers.filter(isReadyVolcFlashAsr)
+  const selectedAsrReady = config.providerId
+    ? volcProviders.some((provider) => provider.id === config.providerId)
+    : volcProviders.length > 0
   const visibleSentences = inline ? subtitle?.sentences.slice(0, 6) : subtitle?.sentences
 
   return (
@@ -142,10 +144,10 @@ export function AsrSubtitleSettings({
           )}
           {config.backend === 'volc-flash' && (
             <span
-              className={`asr-status-pill ${volcProviders.length > 0 ? 'is-ready' : 'is-warn'}`}
+              className={`asr-status-pill ${selectedAsrReady ? 'is-ready' : 'is-warn'}`}
             >
               <span className="asr-status-dot" />
-              {volcProviders.length > 0 ? '云端就绪' : '未配密钥'}
+              {selectedAsrReady ? '云端就绪' : '未配置识别连接'}
             </span>
           )}
         </div>
@@ -189,7 +191,7 @@ export function AsrSubtitleSettings({
 
       {config.backend === 'volc-flash' && volcProviders.length === 0 && (
         <div className="asr-notice-card">
-          <span>未检测到已配置密钥的火山引擎供应商，请先在项目首页的模型设置中配置，或切换为「本地 SenseVoice」。</span>
+          <span>未检测到可用的 OpenSpeech 识别连接。请在模型设置中配置，或切换为「本地 SenseVoice」。</span>
         </div>
       )}
 

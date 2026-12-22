@@ -21,6 +21,7 @@ import { Icon } from '../../../components/Icon'
 import { modelsByModality, useGatewayStore } from '../../../stores/gateway'
 import { InlineNoModelHint } from './shared'
 import {
+  ARK_AUDIO_MODEL, ARK_AUDIO_PROMPT_LIMIT, arkAudioPromptPrefix,
   SPEECH_BACKENDS,
   SPEECH_BITRATES,
   SPEECH_EMOTIONS,
@@ -49,6 +50,7 @@ import {
   useClickGuard
 } from './shared'
 import { parseNodeExtra } from '../../nodeValues'
+import { speechPromptMode } from '../../speech-prompt-mode'
 import './speech-parameter.css'
 
 interface SubtitleSentence {
@@ -99,9 +101,13 @@ export function SpeechBody({ shape, openPreview }: NodeBodyProps): React.JSX.Ele
   const referenceAudioRef = useRef<HTMLAudioElement | null>(null)
 
   const incomingReferences = countIncomingConnections(editor, shape.id, 'in-audio')
+  const hasTextInput = Boolean(draft.trim()) || countIncomingConnections(editor, shape.id, 'in-text') > 0
   const uploadedReference = Boolean(config.referenceAudioId && config.referenceAudioPath)
   const referenceCount =
     config.backend === 'minimax' ? 0 : incomingReferences + (uploadedReference ? 1 : 0)
+  const { isArk, isSoundDesign, promptLabel, promptPlaceholder } = speechPromptMode(config)
+  const maxReferences = isArk ? 6 - Number(Boolean(config.voiceId.trim())) : VOLC_REFERENCE_AUDIO_MAX_COUNT
+  const maxReferenceBytes = isArk ? 15 * 1024 * 1024 : VOLC_REFERENCE_AUDIO_MAX_BYTES
   const isLocal = config.backend === 'indextts'
   // 本地 IndexTTS 的运行时状态；未探测到时空着，不假装可用。
   const [localRuntime, setLocalRuntime] = useState<{
@@ -119,13 +125,16 @@ export function SpeechBody({ shape, openPreview }: NodeBodyProps): React.JSX.Ele
           acceptsProvider(config.backend, option.provider.specId) &&
           (config.backend === 'minimax'
             ? MINIMAX_ASYNC_SPEECH_MODELS.includes(option.model.id)
-            : option.model.id === 'seed-audio-1.0')
+            : ['seed-audio-1.0', ARK_AUDIO_MODEL].includes(option.model.id))
       )
   const emotionOptions = SPEECH_EMOTIONS.filter((item) =>
     isSpeechEmotionSupported(config.modelId, item.value)
   )
   const sentences = subtitleSentences(shape)
-  const limit =
+  const draftUnits = isArk ? [...draft.trim()].length : draft.length
+  const limit = isArk
+    ? ARK_AUDIO_PROMPT_LIMIT - [...arkAudioPromptPrefix(config.arkMode, referenceCount + Number(Boolean(config.voiceId.trim())))].length
+    :
     SPEECH_TEXT_LIMITS[config.backend] -
     (config.backend === 'volc' ? volcReferencePromptPrefix(referenceCount).length : 0)
 
@@ -220,13 +229,17 @@ export function SpeechBody({ shape, openPreview }: NodeBodyProps): React.JSX.Ele
         return
       }
     } else {
+      if (isArk && !['.wav', '.mp3'].includes(extension)) {
+        toast('方舟参考音频仅支持 WAV、MP3')
+        return
+      }
       if (!['.wav', '.mp3', '.pcm', '.ogg', '.opus'].includes(extension)) {
         toast('火山语音合成 1.0 参考音频仅支持 wav、mp3、pcm 或 ogg_opus 格式')
         return
       }
-      if (asset.sizeBytes > VOLC_REFERENCE_AUDIO_MAX_BYTES) {
+      if (asset.sizeBytes > maxReferenceBytes) {
         toast(
-          `火山语音合成 1.0 参考音频单段不能超过 ${VOLC_REFERENCE_AUDIO_MAX_BYTES / (1024 * 1024)} MB`
+          `参考音频单段不能超过 ${maxReferenceBytes / (1024 * 1024)} MB`
         )
         return
       }
@@ -327,17 +340,17 @@ export function SpeechBody({ shape, openPreview }: NodeBodyProps): React.JSX.Ele
 
   const hasOutput = Boolean(outputMediaPath)
   const canGenerate = isLocal
-    ? Boolean(draft.trim()) &&
-      draft.length <= limit &&
+    ? hasTextInput &&
+      draftUnits <= limit &&
       Boolean(config.referenceAudioId || incomingReferences > 0) &&
       localRuntime?.ready === true &&
       !localRuntimeBusy
-    : Boolean(draft.trim()) &&
+    : hasTextInput &&
       options.some(
         (option) => option.provider.id === config.providerId && option.model.id === config.modelId
       ) &&
-      draft.length <= limit &&
-      referenceCount <= VOLC_REFERENCE_AUDIO_MAX_COUNT
+      draftUnits <= limit &&
+      referenceCount <= maxReferences
 
   return (
     <div className="node-tts node-speech">
@@ -483,7 +496,7 @@ export function SpeechBody({ shape, openPreview }: NodeBodyProps): React.JSX.Ele
             <button
               className="tts-upload-btn"
               type="button"
-              disabled={!isLocal && referenceCount >= VOLC_REFERENCE_AUDIO_MAX_COUNT}
+              disabled={!isLocal && referenceCount >= maxReferences}
               onPointerDown={(e) => stopEventPropagation(e)}
               onClick={(e) => {
                 e.stopPropagation()
@@ -496,11 +509,11 @@ export function SpeechBody({ shape, openPreview }: NodeBodyProps): React.JSX.Ele
           <small className="tts-upload-hint">
             {isLocal
               ? 'WAV / MP3 / OGG / FLAC · ≤50 MB · 建议 5–10 秒'
-              : 'WAV / MP3 / PCM / OGG OPUS · ≤10 MB'}
+              : isArk ? 'WAV / MP3 · 每段 2–30 秒、≤15 MB；音色 ID 占一个名额' : 'WAV / MP3 / PCM / OGG OPUS · ≤10 MB'}
           </small>
-          {!isLocal && referenceCount > VOLC_REFERENCE_AUDIO_MAX_COUNT && (
+          {!isLocal && referenceCount > maxReferences && (
             <div className="gen-capability-note error" role="alert">
-              最多使用 {VOLC_REFERENCE_AUDIO_MAX_COUNT} 段参考音频，请减少连线数量。
+              最多使用 {maxReferences} 段参考音频，请减少连线数量。
             </div>
           )}
         </div>
@@ -508,22 +521,27 @@ export function SpeechBody({ shape, openPreview }: NodeBodyProps): React.JSX.Ele
 
       {/* ── 朗读文本 ── */}
       <div className="tts-section speech-text-section">
-        <NodeSectionTitle>朗读文本</NodeSectionTitle>
+        {isArk && <AppSelect aria-label="声音用途" value={config.arkMode ?? 'speech'}
+          onPointerDown={e => stopEventPropagation(e)}
+          onChange={e => updateConfig({ arkMode: e.target.value === 'sound-design' ? 'sound-design' : 'speech' })}>
+          <option value="speech">配音</option><option value="sound-design">声音设计</option>
+        </AppSelect>}
+        <NodeSectionTitle>{promptLabel}</NodeSectionTitle>
         <textarea
           className="gen-textarea tts"
-          aria-label="朗读文本"
+          aria-label={promptLabel}
           rows={3}
           value={draft}
-          placeholder="输入要朗读的文本…"
+          placeholder={promptPlaceholder}
           onPointerDown={(e) => e.stopPropagation()}
           onChange={(e) => setDraft(e.target.value)}
           onBlur={() => updateText(draft)}
         />
         <div
-          className={`audio-text-meta ${draft.length > limit ? 'over-limit' : ''}`}
-          role={draft.length > limit ? 'alert' : undefined}
+          className={`audio-text-meta ${draftUnits > limit ? 'over-limit' : ''}`}
+          role={draftUnits > limit ? 'alert' : undefined}
         >
-          {draft.length} / {limit} 字
+          {draftUnits} / {limit} 字
         </div>
       </div>
 
@@ -640,8 +658,8 @@ export function SpeechBody({ shape, openPreview }: NodeBodyProps): React.JSX.Ele
       {/* ── 火山引擎语音合成 1.0 参数 ── */}
       {config.backend === 'volc' && (
         <div className="tts-section speech-parameter-panel">
-          <NodeSectionTitle>语音参数</NodeSectionTitle>
-          <div className="tts-sliders">
+          <NodeSectionTitle>{isSoundDesign ? '输出参数' : '语音参数'}</NodeSectionTitle>
+          {!isSoundDesign && <div className="tts-sliders">
             <div className="speech-range-row">
               <label className="speech-range-label">语速</label>
               <RangeInput
@@ -714,7 +732,7 @@ export function SpeechBody({ shape, openPreview }: NodeBodyProps): React.JSX.Ele
                 onChange={(e) => updateConfig({ pitchRate: Number(e.target.value) })}
               />
             </div>
-          </div>
+          </div>}
           <label className="tts-inline-toggle">
             <input
               type="checkbox"

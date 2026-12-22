@@ -327,7 +327,7 @@ export function createProject(
   const now = Date.now()
   // 未显式给节点可见集时，与 GUI「新建项目」保持同一默认（预设 all = 全部可创建节点）。
   // 此前这里落到 general 预设（24 类），导致外部 project.create 建的项目打开后
-  // 调色板缺少裁剪/拆分/截取/音色设计/导演台等节点，被误认为功能缺失。
+  // 调色板缺少裁剪/拆分/截取/音色设计等节点，被误认为功能缺失。
   const profile = workspaceProfile
     ? normalizeWorkspaceProfile(workspaceProfile)
     : allWorkspaceProfile()

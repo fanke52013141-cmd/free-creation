@@ -10,6 +10,8 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'no
 import { tmpdir } from 'node:os'
 import { basename, join, resolve } from 'node:path'
 import { randomUUID } from 'node:crypto'
+import { createFakeHost } from './helpers/node-library-host'
+import { listOfficialFlowTemplates } from '../src/shared/official-flows'
 import type { CanvasNode } from '../src/shared/types'
 import { closeDb, getDataDir } from '../src/main/store/db'
 import { createProject, openProject, saveProject } from '../src/main/store/projects.repo'
@@ -60,89 +62,6 @@ function node(
     exec: { status: 'idle' },
     meta: { source: 'input', createdAt: 1 }
   }
-}
-
-/** 受控权威宿主：按 graph.patch 载荷应用节点/连线并经正式保存落盘，随后回执 ID 映射。 */
-function createFakeHost(options: {
-  failBeforeCommit?: DesktopAccessError
-  failAfterCommit?: DesktopAccessError
-} = {}): { host: AccessDesktop; calls: any[] } {
-  const calls: any[] = []
-  const host: AccessDesktop = {
-    run: async (request, commit) => {
-      calls.push(request)
-      if (request.action !== 'graph-patch')
-        throw new DesktopAccessError('UNEXPECTED_ACTION', false)
-      const projectId = String(request.projectId)
-      const before = openProject(projectId)!
-      if (options.failBeforeCommit) throw options.failBeforeCommit
-      commit?.(before.meta.graphVersion)
-      if (options.failAfterCommit) throw options.failAfterCommit
-      const nodes = [...before.nodes]
-      const edges = [...before.edges]
-      const refs = new Map<string, string>()
-      const created: Array<{ ref?: string; nodeId: string }> = []
-      let nodeCreated = 0
-      let edgeCreated = 0
-      let counter = 0
-      for (const raw of (request.ops ?? []) as any[]) {
-        counter += 1
-        if (raw.action === 'node.create') {
-          const id = `shape:host-${counter}`
-          if (raw.ref) refs.set(raw.ref, id)
-          const config = raw.config ? JSON.stringify(raw.config) : ''
-          nodes.push({
-            id,
-            type: raw.nodeType,
-            contractVersion: 1,
-            title: raw.title ?? raw.nodeType,
-            x: raw.x,
-            y: raw.y,
-            w: raw.w ?? 340,
-            h: raw.h ?? 260,
-            ports: [],
-            params: {
-              ...(config ? { config } : {}),
-              ...(raw.media ? { mediaMime: 'image/png' } : {})
-            },
-            content: raw.media
-              ? { kind: 'media', mediaId: raw.media.mediaId }
-              : raw.text
-                ? { kind: 'text', text: raw.text }
-                : { kind: 'empty' },
-            exec: { status: 'idle' },
-            meta: { source: 'input', createdAt: 2 }
-          } as CanvasNode)
-          created.push({ ...(raw.ref ? { ref: raw.ref } : {}), nodeId: id })
-          nodeCreated += 1
-          continue
-        }
-        if (raw.action === 'edge.create') {
-          const id = `shape:host-edge-${counter}`
-          edges.push({
-            id,
-            from: { nodeId: refs.get(raw.from.nodeId) ?? raw.from.nodeId, portId: raw.from.portId },
-            to: { nodeId: refs.get(raw.to.nodeId) ?? raw.to.nodeId, portId: raw.to.portId },
-            ...(raw.connectOrder ? { connectOrder: raw.connectOrder } : {})
-          })
-          created.push({ ...(raw.ref ? { ref: raw.ref } : {}), nodeId: id })
-          edgeCreated += 1
-          continue
-        }
-        throw new DesktopAccessError('UNEXPECTED_OP', false)
-      }
-      const saved = saveProject({
-        id: projectId,
-        expectedGraphVersion: before.meta.graphVersion,
-        graph: { nodes, edges, groups: before.groups }
-      })!
-      return {
-        graphVersion: saved.graphVersion,
-        result: { created, counts: { nodeCreated, nodeUpdated: 0, nodeDeleted: 0, edgeCreated, edgeDeleted: 0 } }
-      }
-    }
-  }
-  return { host, calls }
 }
 
 function withDesktop(desktop: AccessDesktop | undefined): void {
@@ -267,6 +186,20 @@ async function seedSourceProject(): Promise<{
 }
 
 describe('local Agent node library access', () => {
+  it('saves manual storyboard reference slots without copying local media through external compose', async () => {
+    const p = createProject('分镜参考重新绑定')
+    const text = JSON.stringify({shots:[{id:'S1',scene:'湖面'}]})
+    const board = node('board', 'storyboard', {title:'分镜',content:{kind:'text',text}})
+    const version = saveProject({id:p.id,graph:{nodes:[board],edges:[],groups:[]},tldrawSnapshot:{
+      store:{[board.id]:{type:'node-card',props:{text},meta:{storyboardFrameRefs:{S1:[{role:'场景',mediaId:'private-test-image'}]}}}}
+    }})!.graphVersion
+    const response = await call('node.library.compose',{projectId:p.id,expectedGraphVersion:version,name:'分镜验收',nodeIds:[board.id]},key())
+    expect(response.status).toBe('completed')
+    const entry = getWorkflowTemplate((response.data as {id:string}).id)!
+    expect(JSON.stringify(entry.nodes)).not.toContain('private-test-image')
+    expect(JSON.parse((entry.nodes[0] as {text:string}).text).shots[0].assetIds).toEqual(['场景-1'])
+  })
+
   it('持久化旧图并通过外部 compose/get/insert 往返时，多参考图不按随机边 ID 改序', async () => {
     const p = createProject('旧参考顺序')
     const names = ['A','B','C','D']
@@ -521,14 +454,14 @@ describe('local Agent node library access', () => {
       'NOT_FOUND'
     )
     // 按类型 + 名称/标题过滤
-    expect((await call('node.library.search', { nodeType: 'image' })).data).toMatchObject({ total: 1 })
-    expect((await call('node.library.search', { nodeType: 'video' })).data).toMatchObject({ total: 0 })
-    expect((await call('node.library.search', { query: 'v2' })).data).toMatchObject({ total: 1 })
-    expect((await call('node.library.search', { query: '说明' })).data).toMatchObject({ total: 1 })
-    const bodyMatch = await call('node.library.search', { query: '多节点组合说明' })
+    expect((await call('node.library.search', { source: 'personal', nodeType: 'image' })).data).toMatchObject({ total: 1 })
+    expect((await call('node.library.search', { source: 'personal', nodeType: 'video' })).data).toMatchObject({ total: 0 })
+    expect((await call('node.library.search', { source: 'personal', query: 'v2' })).data).toMatchObject({ total: 1 })
+    expect((await call('node.library.search', { source: 'personal', query: '说明' })).data).toMatchObject({ total: 1 })
+    const bodyMatch = await call('node.library.search', { source: 'personal', query: '多节点组合说明' })
     expect(bodyMatch.data).toMatchObject({ total: 1, items: [{ id: entryId }] })
     expect(JSON.stringify(bodyMatch.data)).not.toContain('多节点组合说明')
-    const page = await call('node.library.search', { query: '分镜', offset: 0, limit: 10 })
+    const page = await call('node.library.search', { source: 'personal', query: '分镜', offset: 0, limit: 10 })
     expect((page.data as any).items[0]).toMatchObject({
       id: entryId,
       nodeCount: 2,
@@ -542,7 +475,7 @@ describe('local Agent node library access', () => {
     expect((await call('node.library.delete', { entryId }, key())).error?.code).toBe('NOT_FOUND')
     const listed = await call('node.library.list', {})
     expect((listed.data as any).items.map((item: any) => item.id)).not.toContain(entryId)
-    expect((await call('node.library.search', { query: '分镜' })).data).toMatchObject({ total: 0 })
+    expect((await call('node.library.search', { source: 'personal', query: '分镜' })).data).toMatchObject({ total: 0 })
     const target = createProject('目标画布')
     active = target.id
     withDesktop(createFakeHost().host)
@@ -747,7 +680,7 @@ async function seedTimelineProject() {
   )
   if (!added.ok) throw new Error(added.reason)
   const text = serializeTimeline(added.data)
-  const n = { ...node('tl', 'timeline', { text }), contractVersion: 2 }
+  const n = { ...node('tl', 'timeline', { text }), contractVersion: 3 }
   const saved = saveProject({
     id: projectId,
     graph: { nodes: [n], edges: [], groups: [] },
@@ -985,7 +918,7 @@ describe('轨道线项目包与仅结构包', () => {
     })
     if (!caption.ok) throw new Error(caption.reason)
     const text = serializeTimeline(caption.data)
-    const n = { ...node('tl', 'timeline', { text }), contractVersion: 2 }
+    const n = { ...node('tl', 'timeline', { text }), contractVersion: 3 }
     const snapshot = timelineSnapshot(n.id, text)
     saveProject({
       id: projectId,
@@ -1010,5 +943,64 @@ describe('轨道线项目包与仅结构包', () => {
     const failImport = await call('project.importStructure', { filePath: fileName }, key())
     expect(failImport.error).toMatchObject(rejected)
     expect(openProject(projectId)!.nodes[0].content).toEqual({ kind: 'text', text })
+  })
+})
+
+describe('official default flow parity', () => {
+  it('lists the immutable catalog across pages without storing a copy, rejects definition edits', async () => {
+    const flows = listOfficialFlowTemplates()
+    expect(flows).toHaveLength(11)
+    const listed = await call('node.library.list', { source: 'official', offset: 4, limit: 2 })
+    expect(listed.data).toMatchObject({ total: 11, items: flows.slice(4, 6).map(f => ({
+      id: f.id, source: 'official', templateVersion: f.version
+    })) })
+    const pick = flows[0]
+    expect((await call('node.library.search', { source:'official', query:pick.name })).data)
+      .toMatchObject({items:[{id:pick.id,source:'official',templateVersion:pick.version}]})
+    expect((await call('node.library.search', { source: 'personal' })).data)
+      .toEqual({total:0, items:[]})
+    expect((await call('node.library.list', {})).data).toMatchObject({total:flows.length})
+    const project=createProject('目录只读')
+    for (const [operation, input] of [
+      ['node.library.update', { entryId:pick.id, name:'试图覆盖' }],
+      ['node.library.replace', { entryId:pick.id, projectId:project.id,
+        expectedGraphVersion:project.graphVersion, nodeIds:['shape:n'] }],
+      ['node.library.delete', { entryId:pick.id }]
+    ] as const) {
+      expect((await call(operation, input, key())).error?.code).toBe('OFFICIAL_TEMPLATE_READ_ONLY')
+    }
+    expect((await call('node.library.get', {entryId:pick.id})).data).toMatchObject({name:pick.name})
+    expect(getWorkflowTemplate(pick.id)).toBeNull()
+  })
+
+  it('copies all official blueprints into individual open canvases; rereads topology and replays without running', async () => {
+    const host=createFakeHost()
+    withDesktop(host.host)
+    for (const template of listOfficialFlowTemplates()) {
+      const project=createProject(template.name)
+      const args={projectId:project.id, expectedGraphVersion:openProject(project.id)!.meta.graphVersion,
+        entryId:template.id, x:510, y:290}
+      const closed=await call('node.library.insert', args, key())
+      expect(closed.error?.code).toBe('ACTIVE_PROJECT_REQUIRED')
+      active=project.id
+      const detail=await call('node.library.get', {entryId:template.id})
+      expect(detail.data).toMatchObject({source:'official',templateVersion:template.version,
+        impact:{nodeCount:template.nodes.length,edgeCount:template.edges.length},edges:template.edges})
+      const requestKey=key()
+      const result=await call('node.library.insert', args, requestKey)
+      expect(result.status, template.id+':'+JSON.stringify(result.error)).toBe('completed')
+      expect(result.data).toMatchObject({saved:true, skippedEdges:0,media:[],
+        applied:{nodeCreated:template.nodes.length, edgeCreated:template.edges.length}})
+      expect((await call('node.library.insert', args, requestKey)).data).toEqual(result.data)
+      const saved=openProject(project.id)!
+      expect(saved.nodes.map(n=>[n.type,n.title,n.x,n.y,n.exec.status])).toEqual(
+        template.nodes.map(n=>[n.nodeType,n.title,510+n.dx,290+n.dy,'idle']))
+      const ids=saved.nodes.map(n=>n.id)
+      expect(saved.edges.map(e=>[ids.indexOf(e.from.nodeId),ids.indexOf(e.to.nodeId),e.from.portId,e.to.portId])).toEqual(
+        template.edges.map(e=>[e.fromIdx,e.toIdx,e.fromPort,e.toPort]))
+      expect(getWorkflowTemplate(template.id)).toBeNull()
+      expect(listMedia(project.id)).toHaveLength(0)
+    }
+    expect(host.calls.map(request=>request.action)).toEqual(Array(11).fill('graph-patch'))
   })
 })

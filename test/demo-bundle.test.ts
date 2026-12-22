@@ -22,7 +22,6 @@ describe('固定演示项目', () => {
     expect(project.nodes.map((node) => node.type).sort()).toEqual(
       [
         'ai-process',
-        'director',
         'image',
         'image-gen',
         'iterate',
@@ -31,7 +30,7 @@ describe('固定演示项目', () => {
         'video'
       ].sort()
     )
-    expect(project.edges).toHaveLength(7)
+    expect(project.edges).toHaveLength(5)
     expect(project.edges).toEqual(
       expect.arrayContaining([
         expect.objectContaining({
@@ -40,11 +39,11 @@ describe('固定演示项目', () => {
         }),
         expect.objectContaining({
           from: expect.objectContaining({ portId: 'out-json' }),
-          to: expect.objectContaining({ portId: 'in-storyboard' })
+          to: expect.objectContaining({ portId: 'in-json' })
         }),
         expect.objectContaining({
           from: expect.objectContaining({ portId: 'out-image' }),
-          to: expect.objectContaining({ portId: 'in-reference-images' })
+          to: expect.objectContaining({ portId: 'in-image' })
         })
       ])
     )

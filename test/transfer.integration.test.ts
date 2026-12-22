@@ -142,19 +142,16 @@ describe('importProject · 本地导入集成', () => {
     const reference = shapes.find(
       (shape) => shape.props?.mediaId && shape.props.nodeType === 'image'
     )!
-    const director = shapes.find((shape) => shape.props?.nodeType === 'director')!
+    expect(shapes.some((shape) => shape.props?.nodeType === 'director')).toBe(false)
     expect(imported.tldrawSnapshot.store['shape:demo-reference']).toBeUndefined()
     expect(imported.tldrawSnapshot.store['shape:demo-director']).toBeUndefined()
 
-    expect(imported.nodes).toHaveLength(8)
-    expect(imported.edges).toHaveLength(7)
+    expect(imported.nodes).toHaveLength(7)
+    expect(imported.edges).toHaveLength(5)
     expect(reference.props!.mediaId).not.toBe('demo-reference-image')
     expect(reference.props!.mediaPath).toMatch(
       new RegExp(`^projects/${result.id}/media/[A-Za-z0-9_-]+\\.png$`)
     )
-    expect(JSON.parse(director.props!.config).shots[0].referenceMediaIds).toEqual([
-      reference.props!.mediaId
-    ])
     expect(state.projects).toHaveLength(1)
     expect(state.media).toHaveLength(1)
   })

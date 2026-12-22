@@ -181,10 +181,9 @@ describe('关键端口契约快照（防回归）', () => {
     expect(spec.SettingsPanel).toBeTypeOf('function')
   })
 
-  it('视频媒体处理：取帧/截取/提音只接受真实视频，并分别输出图片/视频+音频/音频', () => {
+  it('视频取帧与历史提音节点只接受真实视频，分别输出图片和音频', () => {
     const expected = [
       ['video-frame', 'out-image', 'image'],
-      ['video-clip', 'out-video', 'video'],
       ['video-audio', 'out-audio', 'audio']
     ] as const
     for (const [type, outputId, outputType] of expected) {
@@ -196,29 +195,27 @@ describe('关键端口契约快照（防回归）', () => {
         id: outputId,
         dir: 'out',
         type: outputType,
-        required: type === 'video-clip' ? false : true,
+        required: true,
         cardinality: 'one'
       })
       expect(spec.SettingsPanel).toBeTypeOf('function')
     }
   })
 
-  it('视频截取（合并节点）同时声明画面与音频两条输出，截音频已退役', () => {
+  it('音视频截取 v6 只允许同组音频/视频二选一，输出可选媒体及有序片段列表', () => {
     const spec = getNodeType('video-clip')!
-    expect(spec.contractVersion).toBe(5)
-    expect(spec.ports.out).toHaveLength(2)
-    for (const [id, type] of [
-      ['out-video', 'video'],
-      ['out-audio', 'audio']
-    ] as const) {
-      expect(snapshotPorts(spec.ports.out)).toContainEqual({
-        id,
-        dir: 'out',
-        type,
-        required: false,
-        cardinality: 'one'
-      })
-    }
+    expect(spec.contractVersion).toBe(6)
+    expect(snapshotPorts(spec.ports.in)).toEqual([
+      { id: 'in-audio', dir: 'in', type: 'audio', required: false, cardinality: 'one' },
+      { id: 'in-video', dir: 'in', type: 'video', required: false, cardinality: 'one' }
+    ])
+    for (const port of spec.ports.in) expect(port.exclusiveGroup).toBe('source-media')
+    expect(snapshotPorts(spec.ports.out)).toEqual([
+      { id: 'out-audio', dir: 'out', type: 'audio', required: false, cardinality: 'one' },
+      { id: 'out-items', dir: 'out', type: 'json', required: false, cardinality: 'one', schema: 'list.items@1' },
+      { id: 'out-video', dir: 'out', type: 'video', required: false, cardinality: 'one' }
+    ])
+    expect(spec.SettingsPanel).toBeTypeOf('function')
     // 截音频不能再从面板新建，但历史节点仍完整注册
     expect(getNodeType('video-audio')?.creatable).toBe(false)
     expect(allNodeTypes().some((item) => item.type === 'video-audio')).toBe(false)
@@ -269,12 +266,14 @@ describe('关键端口契约快照（防回归）', () => {
     })
   })
 
-  it('分镜板输入/输出都绑定 storyboard.shots@1 Schema', () => {
+  it('分镜数据与逐镜任务列表有独立、不可互换的 JSON 端口', () => {
     const spec = getNodeType('storyboard')!
-    const inJson = spec.ports.in.find((p) => p.id === 'in-json')!
-    const outJson = spec.ports.out.find((p) => p.id === 'out-json')!
-    expect(inJson.schema).toEqual({ id: 'storyboard.shots', version: 1 })
-    expect(outJson.schema).toEqual({ id: 'storyboard.shots', version: 1 })
+    expect(spec.ports.in.find((p) => p.id === 'in-json')?.schema).toEqual({ id: 'storyboard.shots', version: 1 })
+    expect(snapshotPorts(spec.ports.out)).toEqual([
+      { id: 'out-items', dir: 'out', type: 'json', required: false, cardinality: 'one', schema: 'list.items@1' },
+      { id: 'out-json', dir: 'out', type: 'json', required: true, cardinality: 'one', schema: 'storyboard.shots@1' },
+      { id: 'out-text', dir: 'out', type: 'text', required: false, cardinality: 'one' }
+    ])
   })
 
   it('生图节点只保留一个 many 图片输入，按连线顺序接收有序参考图', () => {
@@ -451,26 +450,7 @@ describe('关键端口契约快照（防回归）', () => {
     expect(outItem.required).toBe(false)
   })
 
-  it('导演台：分镜/参考图/机位输入，发布帧/视频/机位/工程摘要输出', () => {
-    const spec = getNodeType('director')!
-    expect(spec.executionMode).toBe('manual-publish')
-    expect(spec.ports.in.map((port) => port.id).sort()).toEqual([
-      'in-camera-preset',
-      'in-reference-images',
-      'in-storyboard'
-    ])
-    expect(spec.ports.out.map((port) => port.id).sort()).toEqual([
-      'out-camera',
-      'out-frame',
-      'out-preview-video',
-      'out-project'
-    ])
-    expect(spec.ports.in.find((port) => port.id === 'in-reference-images')?.cardinality).toBe(
-      'many'
-    )
-    expect(spec.ports.in.find((port) => port.id === 'in-camera-preset')?.type).toBe('camera')
-    expect(spec.ports.out.find((port) => port.id === 'out-camera')?.type).toBe('camera')
-  })
+
 
   it('视频节点只保留一个 image many 输入，避免并列的同色图片端口', () => {
     const spec = getNodeType('video')!
@@ -490,10 +470,18 @@ describe('关键端口契约快照（防回归）', () => {
     expect(allNodeTypes().some((item) => item.type === 'video-asset')).toBe(true)
   })
 
-  it('所有活跃节点的同一种输入或输出类型都只声明一次', () => {
+  it('同类端口只允许分镜文档/逐镜输出，以及轨道字幕/有序片段这两对明确协议', () => {
     for (const spec of allNodeTypes()) {
-      const inputTypes = spec.ports.in.map((port) => port.type)
-      const outputTypes = spec.ports.out.map((port) => port.type)
+      const inputTypes = spec.ports.in.map((port) =>
+        spec.type === 'timeline' && port.id === 'in-items' && port.type === 'json' &&
+        port.schema?.id === 'list.items' && port.schema.version === 1 ? 'ordered-timeline-clips' : port.type
+      )
+      const outputTypes = spec.ports.out.map((port) =>
+        spec.type === 'storyboard' && port.id === 'out-items' && port.type === 'json' &&
+        port.schema?.id === 'list.items' && port.schema.version === 1
+          ? 'storyboard-shot-tasks'
+          : port.type
+      )
       expect(new Set(inputTypes).size, `${spec.type} 存在重复输入类型`).toBe(inputTypes.length)
       expect(new Set(outputTypes).size, `${spec.type} 存在重复输出类型`).toBe(outputTypes.length)
     }

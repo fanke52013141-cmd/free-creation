@@ -1,3 +1,4 @@
+import { RELAY_IMAGE_MODELS, isRelayImageBase, isRelayImageModel, relayImageCapability } from '@shared/relay-image'
 import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { Capability, Connection, ModelDefinition, ModelOperation } from '@free-creation/model-contracts'
 import {
@@ -224,6 +225,7 @@ export function ModelCatalogEditor({
   }
   const currentConnection = connections.find((x) => x.id === connectionId)
   const cli = isCliMediaProtocol(currentConnection?.protocol) ? currentConnection.protocol : undefined
+  const relayImage = isRelayImageBase(currentConnection?.baseUrl)
   const selectedCliModel = cliMediaEntry(cli, modelId)
   const connectionModels = useMemo(() => models.filter((x) => x.connectionId === connectionId), [models, connectionId])
   const matches = (item: ModelDefinition, value: string): boolean =>
@@ -265,6 +267,7 @@ export function ModelCatalogEditor({
     setModelFormOpen(true)
     setModelId(id)
     setModelName(name ?? entry?.name ?? id)
+    if (relayImage) { setCategory('image'); setImageEdit(false) }
     if (entry) {
       setCategory(entry.modality)
       setImageEdit(entry.operations.includes('image.edit'))
@@ -292,11 +295,11 @@ export function ModelCatalogEditor({
   }
   const saveConnection = async (): Promise<void> => {
     if (!connectionName.trim() || !baseUrl.trim()) return toast('请填写连接名称和 API 地址')
-    if (!connectionId && protocol !== 'dreamina-cli' && !apiKey.trim())
+    if (!connectionId && protocol !== 'dreamina-cli' && !isRelayImageBase(baseUrl) && !apiKey.trim())
       return toast(protocol === 'vidu-cli' ? '请填写 Vidu Token' : '新连接必须填写 API Key')
     if (!start()) return
     try {
-      const result = await window.api.models.saveConnection({ id: connectionId || uuid(), name: connectionName.trim(), baseUrl: baseUrl.trim(), apiKey: apiKey.trim() || undefined, protocol })
+      const result = await window.api.models.saveConnection({ id: connectionId || uuid(), name: connectionName.trim(), baseUrl: baseUrl.trim(), apiKey: isRelayImageBase(baseUrl) ? undefined : apiKey.trim() || undefined, protocol })
       if (!result.ok) return toast('保存连接失败：' + result.error.message)
       chooseConnection(result.data)
       await Promise.all([refresh(), useGatewayStore.getState().load(true)])
@@ -335,19 +338,21 @@ export function ModelCatalogEditor({
     }
   }
   const saveModel = async (): Promise<void> => {
-    if (!connectionId || !modelId.trim()) return toast(connectionId ? '请填写模型 ID' : '请先保存或选择一个连接')
+    const effectiveModelId = relayImage ? modelId || RELAY_IMAGE_MODELS[0] : modelId
+    if (!connectionId || !effectiveModelId.trim()) return toast(connectionId ? '请填写模型 ID' : '请先保存或选择一个连接')
+    if (relayImage && !isRelayImageModel(effectiveModelId)) return toast('请选择支持的文生图模型')
     if (cli && !selectedCliModel) return toast('请从 CLI 支持清单中选择模型')
     if (cli && !editingModelId && connectionModels.some((model) => model.modelId === modelId))
       return toast('当前连接已有这个模型，请直接在下方验证或编辑')
-    const capabilities = selectedCliModel
+    const capabilities = relayImage ? [relayImageCapability()] : selectedCliModel
       ? cliMediaCapabilities(selectedCliModel)
       : makeCapabilities(category, imageEdit, imageInput, audioInput)
     if (!start()) return
     try {
       const result = await window.api.models.saveDefinition({
-        id: editingModelId || uuid(), connectionId, modelId: modelId.trim(),
-        name: modelName.trim() || selectedCliModel?.name || modelId.trim(), capabilities,
-        metadata: { category: selectedCliModel?.modality ?? category }
+        id: editingModelId || uuid(), connectionId, modelId: effectiveModelId.trim(),
+        name: modelName.trim() || selectedCliModel?.name || effectiveModelId.trim(), capabilities,
+        metadata: { category: relayImage ? 'image' : selectedCliModel?.modality ?? category }
       })
       if (!result.ok) return toast(`保存模型失败：${result.error.message}`)
       const wasEditing = Boolean(editingModelId); resetModel(); await Promise.all([refresh(), useGatewayStore.getState().load(true)]); toast(wasEditing ? '模型已更新' : '模型已添加')
@@ -446,7 +451,7 @@ export function ModelCatalogEditor({
       if (revision !== connectionRevision.current) return
       if (!result.ok) return toast(result.error.message)
       setDiscovered(result.data)
-      toast(cli ? `当前版本支持 ${result.data.length} 个模型，需按能力验证` : `已拉取 ${result.data.length} 个可用模型`)
+      toast((cli || relayImage) ? `当前版本支持 ${result.data.length} 个模型，需按能力验证` : `已拉取 ${result.data.length} 个可用模型`)
     } catch {
       toast('未能读取模型清单，请重试。')
     } finally {
@@ -480,7 +485,7 @@ export function ModelCatalogEditor({
   }
   const toggle = (modelId: string): void => setSelected((current) => { const next = new Set(current); next.has(modelId) ? next.delete(modelId) : next.add(modelId); return next })
   const options = categories.find((x) => x.value === category)!
-  const declaredOperations = selectedCliModel?.operations ?? options.operations.filter(
+  const declaredOperations = relayImage ? ['image.generate'] : selectedCliModel?.operations ?? options.operations.filter(
     (operation) => category !== 'image' || imageEdit || operation !== 'image.edit'
   )
   const statusMessage = <>
@@ -527,8 +532,8 @@ export function ModelCatalogEditor({
             </label>
             <label className="wide">
               <span>{protocol === 'vidu-cli' ? 'Vidu Token' : 'API Key'}</span>
-              <input className="gw-input" disabled={!canEdit} type="password" value={apiKey}
-                placeholder={connectionId ? '留空以保留已保存的密钥' : '粘贴密钥，仅加密保存于本机'}
+              <input className="gw-input" disabled={!canEdit || isRelayImageBase(baseUrl)} type="password" value={isRelayImageBase(baseUrl) ? '' : apiKey}
+                placeholder={isRelayImageBase(baseUrl) ? '读取已绑定到本接口的 OPENAI_API_KEY' : connectionId ? '留空以保留已保存的密钥' : '粘贴密钥，仅加密保存于本机'}
                 onChange={(e) => { setApiKey(e.target.value); setCliStatus('') }} />
             </label>
           </>}
@@ -556,7 +561,10 @@ export function ModelCatalogEditor({
         <div className="gw-grid gw-model-fields">
           <label>
             <span>{cli ? '模型' : '模型 ID'}</span>
-            {cli
+            {relayImage ? <AppSelect className="gw-input" value={modelId || RELAY_IMAGE_MODELS[0]} disabled={!canEdit || !!editingModelId}
+                onChange={e => selectDiscovered(e.target.value)} aria-label="文生图模型">
+                {RELAY_IMAGE_MODELS.map(id => <option key={id} value={id}>{id}</option>)}
+              </AppSelect> : cli
               ? <AppSelect className="gw-input" value={modelId} disabled={!canEdit || !!editingModelId} aria-label="选择 CLI 模型"
                   onChange={(e) => selectDiscovered(e.target.value)}>
                   <option value="" disabled>选择图片或视频模型</option>
@@ -566,7 +574,7 @@ export function ModelCatalogEditor({
               : <input className="gw-input" disabled={!canEdit} value={modelId} placeholder="例如 gpt-image-1" onChange={(e) => setModelId(e.target.value)} />}
           </label>
           <label><span>显示名称</span><input className="gw-input" disabled={!canEdit} value={modelName} placeholder="默认使用模型 ID" onChange={(e) => setModelName(e.target.value)} /></label>
-          {!cli && <>
+          {!cli && !relayImage && <>
             <label><span>模型分类</span><AppSelect className="gw-input" disabled={!canEdit} value={category} onChange={(e) => setCategory(e.target.value as Category)}>{categories.map((x) => <option key={x.value} value={x.value}>{x.label}</option>)}</AppSelect></label>
             {category === 'text' && <label className="gw-check"><input type="checkbox" disabled={!canEdit} checked={imageInput} onChange={(e) => setImageInput(e.target.checked)} />支持图片输入（识图）</label>}
             {category === 'text' && <label className="gw-check"><input type="checkbox" disabled={!canEdit} checked={audioInput} onChange={(e) => setAudioInput(e.target.checked)} />支持音频输入（听音）</label>}

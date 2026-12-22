@@ -9,6 +9,9 @@ export interface ImageSplitConfig {
   rows: number
   columns: number
   scalePercent: number
+  /** Interior separators in source coordinates; omitted means equally spaced. */
+  xCuts?: number[]
+  yCuts?: number[]
 }
 
 export interface ImageSplitTile {
@@ -47,16 +50,29 @@ function percentageInRange(value: unknown, fallback: number): number {
     : fallback
 }
 
+export function gridCuts(count: number, cuts?: readonly number[]): number[] {
+  return cuts ? [...cuts] : Array.from({ length: count - 1 }, (_, i) => (i + 1) / count)
+}
+
+function validCuts(value: unknown, count: number): value is number[] {
+  return Array.isArray(value) && count > 1 && value.length === count - 1 &&
+    value.every((v, i, a) => typeof v === 'number' && Number.isFinite(v) &&
+      v > (i ? a[i - 1] : 0) && v < 1)
+}
+
 /** 收敛外部 JSON；若行列乘积超上限，优先保持行数并下调列数。 */
 export function parseImageSplitConfig(text: string): ImageSplitConfig {
   try {
     const raw = JSON.parse(text) as Record<string, unknown>
     const rows = integerInRange(raw.rows, DEFAULT_IMAGE_SPLIT_CONFIG.rows)
     const requestedColumns = integerInRange(raw.columns, DEFAULT_IMAGE_SPLIT_CONFIG.columns)
+    const columns = Math.min(requestedColumns, maxImageSplitColumns(rows))
     return {
       version: 1,
       rows,
-      columns: Math.min(requestedColumns, maxImageSplitColumns(rows)),
+      columns,
+      ...(validCuts(raw.xCuts, columns) ? { xCuts: raw.xCuts } : {}),
+      ...(validCuts(raw.yCuts, rows) ? { yCuts: raw.yCuts } : {}),
       scalePercent: percentageInRange(raw.scalePercent, DEFAULT_IMAGE_SPLIT_CONFIG.scalePercent)
     }
   } catch {
@@ -76,24 +92,25 @@ export function imageSplitCount(config: ImageSplitConfig): number {
 /** 产生从左到右、从上到下稳定排序的归一化裁剪区域。 */
 export function buildImageSplitTiles(config: ImageSplitConfig): ImageSplitTile[] {
   const safe = parseImageSplitConfig(JSON.stringify(config))
-  const cellWidth = 1 / safe.columns
-  const cellHeight = 1 / safe.rows
-  // scalePercent 是面积比例，故边长比例需要开平方。
+  const xs = [0, ...gridCuts(safe.columns, safe.xCuts), 1]
+  const ys = [0, ...gridCuts(safe.rows, safe.yCuts), 1]
   const linearScale = Math.sqrt(safe.scalePercent / 100)
-  const width = cellWidth * linearScale
-  const height = cellHeight * linearScale
-  const offsetX = (cellWidth - width) / 2
-  const offsetY = (cellHeight - height) / 2
   return Array.from({ length: safe.rows * safe.columns }, (_, index) => {
     const rowIndex = Math.floor(index / safe.columns)
     const columnIndex = index % safe.columns
+    const cellWidth = xs[columnIndex + 1] - xs[columnIndex]
+    const cellHeight = ys[rowIndex + 1] - ys[rowIndex]
+    const width = cellWidth * linearScale
+    const height = cellHeight * linearScale
+    const offsetX = (cellWidth - width) / 2
+    const offsetY = (cellHeight - height) / 2
     return {
       index,
       row: rowIndex + 1,
       column: columnIndex + 1,
       rect: {
-        x: columnIndex * cellWidth + offsetX,
-        y: rowIndex * cellHeight + offsetY,
+        x: xs[columnIndex] + offsetX,
+        y: ys[rowIndex] + offsetY,
         width,
         height
       }
@@ -108,7 +125,7 @@ export function buildImageSplitPixelTiles(
   width: number,
   height: number
 ): Array<{ x: number; y: number; width: number; height: number }> {
-  const { rows, columns, scalePercent } = parseImageSplitConfig(JSON.stringify(config))
+  const { rows, columns, scalePercent, xCuts, yCuts } = parseImageSplitConfig(JSON.stringify(config))
   if (
     !Number.isSafeInteger(width) ||
     !Number.isSafeInteger(height) ||
@@ -118,15 +135,26 @@ export function buildImageSplitPixelTiles(
     throw new Error('拆分行列数超过原图像素尺寸，请减少行数或列数')
   }
   const linear = Math.sqrt(scalePercent / 100)
-  function span(index: number, count: number, pixels: number): readonly [number, number] {
-    const start = Math.floor((index * pixels) / count)
-    const end = Math.floor(((index + 1) * pixels) / count)
+  function bounds(count: number, pixels: number, cuts?: number[]): number[] {
+    // The default path retains exact integer multiplication for historical equal grids.
+    const edges = [0, ...(cuts ? cuts.map((v) => Math.floor(v * pixels))
+      : Array.from({ length: count - 1 }, (_, i) => Math.floor(((i + 1) * pixels) / count))), pixels]
+    if (edges.some((v, i) => i > 0 && v <= edges[i - 1])) {
+      throw new Error('分割线间距不足一个原图像素，请拉开分割线')
+    }
+    return edges
+  }
+  const xs = bounds(columns, width, xCuts)
+  const ys = bounds(rows, height, yCuts)
+  function span(index: number, edges: number[]): readonly [number, number] {
+    const start = edges[index]
+    const end = edges[index + 1]
     const size = Math.max(1, Math.floor((end - start) * linear))
     return [start + Math.floor((end - start - size) / 2), size] as const
   }
   return Array.from({ length: rows * columns }, (_, i) => {
-    const [x, widthPx] = span(i % columns, columns, width)
-    const [y, heightPx] = span(Math.floor(i / columns), rows, height)
+    const [x, widthPx] = span(i % columns, xs)
+    const [y, heightPx] = span(Math.floor(i / columns), ys)
     return { x, y, width: widthPx, height: heightPx }
   })
 }

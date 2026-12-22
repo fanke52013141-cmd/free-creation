@@ -376,7 +376,9 @@
       "channel": "project:generation-concurrency:get",
       "gui": "任务队列",
       "phase": "external",
-      "external": ["project.generationConcurrency.get"],
+      "external": [
+        "project.generationConcurrency.get"
+      ],
       "note": "三入口读取本机 SQLite 中同一项目设置"
     },
     "ipc.project.setConcurrency": {
@@ -384,7 +386,9 @@
       "channel": "project:generation-concurrency:set",
       "gui": "任务队列",
       "phase": "external",
-      "external": ["project.generationConcurrency.set"],
+      "external": [
+        "project.generationConcurrency.set"
+      ],
       "note": "三入口校验 1–8 的整数，降额不取消运行中任务"
     },
     "ipc.project.concurrencyChanged": {
@@ -690,7 +694,7 @@
         "node.execute",
         "output.get"
       ],
-      "note": "与 silence-trim 同构：外部通过创建并执行 asr-subtitle@1 节点（node.execute + output.get）调用同一双模式 ASR 服务（本地 SenseVoice / 线上火山极速版），并可直连 timeline@2.in-subtitle 烧录成片；服务级测试见 test/asr-subtitle.test.ts"
+      "note": "与 silence-trim 同构：外部通过创建并执行 asr-subtitle@1 节点（node.execute + output.get）调用同一双模式 ASR 服务（本地 SenseVoice / 线上火山极速版），并可直连 timeline@3.in-subtitle 烧录成片；服务级测试见 test/asr-subtitle.test.ts"
     },
     "ipc.media.asrStatus": {
       "label": "探测本地 ASR 运行时状态",
@@ -1880,26 +1884,6 @@
       ],
       "note": "F5：合成经 node.execute（同一 ffmpeg 管线），成片为独立资产（node-invariants）"
     },
-    "canvas.director.edit": {
-      "label": "导演台编辑",
-      "gui": "3D 工作区",
-      "phase": "external",
-      "external": [
-        "graph.patch",
-        "node.get"
-      ],
-      "note": "F6：导演台场景/对象/机位/镜头编辑经 graph.patch 的 config 通道写入（与 GUI 同一 normalizeTimeline/导演工程解析）；发布另有 director.publish.prepare/status/continue 授权协议，不能经 node.execute 偷渡"
-    },
-    "canvas.director.publish": {
-      "label": "导演台发布",
-      "gui": "3D 工作区",
-      "phase": "external",
-      "external": [
-        "director.publish.prepare",
-        "director.publish.status",
-        "director.publish.continue"
-      ]
-    },
     "canvas.website.open": {
       "label": "打开网址",
       "gui": "网址节点点击",
@@ -2388,7 +2372,9 @@
       "channel": "gateway:qianwen:status",
       "gui": "模型设置",
       "phase": "external",
-      "external": ["qianwen.status"],
+      "external": [
+        "qianwen.status"
+      ],
       "note": "共享主进程会话查询，外部需 confirmNetwork，回执只含登录、窗口状态及积分。"
     },
     "ipc.gateway.qianwenLoginOpen": {
@@ -2396,7 +2382,9 @@
       "channel": "gateway:qianwen:login:open",
       "gui": "模型设置",
       "phase": "external",
-      "external": ["qianwen.login.open"],
+      "external": [
+        "qianwen.login.open"
+      ],
       "note": "复用桌面登录窗口，外部需 confirmNetwork，登录必须由用户本人扫码完成。"
     },
     "ipc.gateway.qianwenLoginHide": {
@@ -2404,7 +2392,9 @@
       "channel": "gateway:qianwen:login:hide",
       "gui": "模型设置",
       "phase": "external",
-      "external": ["qianwen.login.hide"],
+      "external": [
+        "qianwen.login.hide"
+      ],
       "note": "共用隐藏窗口操作，保留账号登录态。"
     },
     "ipc.gateway.qianwenLogout": {
@@ -2412,7 +2402,9 @@
       "channel": "gateway:qianwen:logout",
       "gui": "模型设置",
       "phase": "external",
-      "external": ["qianwen.logout"],
+      "external": [
+        "qianwen.logout"
+      ],
       "note": "共用本机会话清理，外部需 confirmLogout 且由桌面真人确认。"
     },
     "ipc.gateway.chatStart": {

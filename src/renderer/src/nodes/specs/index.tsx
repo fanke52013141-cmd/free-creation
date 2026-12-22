@@ -23,7 +23,6 @@ import {
   AiProcessBody,
   ChatBody,
   CodeBody,
-  DirectorBody,
   ImageBody,
   ImageCropBody,
   ImageCropSettings,
@@ -99,14 +98,12 @@ import {
 } from '../../engine/executors/videoTransforms'
 import { videoDepthExecutor, videoClayExecutor } from '../../engine/executors/videoAi'
 import { vocalSeparateExecutor } from '../../engine/executors/vocalSeparate'
-import { directorExecutor } from '../../engine/executors/director'
 import { timelineExecutor } from '../../engine/executors/timeline'
 import {
   projectAiProcessOutputs,
   projectAudioOutputs,
   projectChatOutputs,
   projectCodeOutputs,
-  projectDirectorOutputs,
   projectFileOutputs,
   projectImageGenOutputs,
   projectImageCropOutputs,
@@ -142,8 +139,6 @@ const JSON_ANY: PortSchemaRef = { id: 'json.any', version: 1 }
 const STORYBOARD_SHOTS: PortSchemaRef = { id: 'storyboard.shots', version: 1 }
 const LIST_ITEMS: PortSchemaRef = { id: 'list.items', version: 1 }
 const PROMPT_BUNDLE: PortSchemaRef = { id: 'prompt.bundle', version: 1 }
-const PREVIS_CAMERA: PortSchemaRef = { id: 'previs.camera', version: 1 }
-const PREVIS_PROJECT: PortSchemaRef = { id: 'previs.project', version: 2 }
 /** 音色档案：音色设计/复刻 → 语音合成节点 in-voice 的稳定结构。 */
 const VOICE_PROFILE: PortSchemaRef = { id: 'voice.profile', version: 1 }
 /** 字幕时间轴：火山语音合成 1.0 在开启字幕时产出的结构化结果。 */
@@ -377,7 +372,7 @@ export function registerBaseNodeTypes(): void {
           'in-reference-video',
           '运动参考',
           'video',
-          '多参考模式下可连接真实参考视频（含预演台白模视频），数量与时长按模型校验。首尾帧不接收视频。',
+          '多参考模式下可连接真实参考视频（例如本地白模视频），数量与时长按模型校验。首尾帧不接收视频。',
           { cardinality: 'many' }
         ),
         input(
@@ -441,7 +436,7 @@ export function registerBaseNodeTypes(): void {
   })
   registerNodeType({
     type: 'video-clip',
-    contractVersion: 5,
+    contractVersion: 6,
     label: '视频截取',
     icon: 'clip',
     color: NODE_ACCENTS['video-clip'],
@@ -449,8 +444,9 @@ export function registerBaseNodeTypes(): void {
     description: '按起止毫秒截取视频，可选择画面或音频；提取音频时可在同次操作中提取人声。',
     category: 'video',
     ports: {
-      in: [input('in-video', '源视频', 'video', '必须连接的一段源视频。', { required: true })],
+      in: [input('in-video','源视频','video','源视频与音频二选一。',{exclusiveGroup:'source-media'}), input('in-audio','源音频','audio','连接独立音频进行剪取。',{exclusiveGroup:'source-media'})],
       out: [
+        output('out-items','有序片段','json','多区间执行后按输入顺序输出片段列表。',{required:false,schema:LIST_ITEMS}),
         output('out-video', '视频片段', 'video', '精确重编码后的 MP4 视频片段。', {
           required: false
         }),
@@ -1009,6 +1005,7 @@ export function registerExtendedNodeTypes(): void {
         output('out-json', '分镜数据', 'json', '编辑后的完整分镜结构。', {
           schema: STORYBOARD_SHOTS
         }),
+        output('out-items', '逐镜首帧', 'json', '按镜号输出独立首帧任务，可直接连接循环。', { schema: LIST_ITEMS, required: false }),
         output('out-text', '合成文本', 'text', '由画面、台词和时长生成的可读摘要。', {
           required: false
         })
@@ -1077,76 +1074,8 @@ export function registerExtendedNodeTypes(): void {
     Body: IterateBody
   })
   registerNodeType({
-    type: 'director',
-    contractVersion: 3,
-    label: '3D 预演台',
-    icon: 'director',
-    color: NODE_ACCENTS.director,
-    defaultSize: { w: NODE_UI.width, h: NODE_UI.height.default },
-    description: '3D 白模预演台；发布后帧、视频与机位才成为下游输入。',
-    category: 'video',
-    executionMode: 'manual-publish',
-    ports: {
-      in: [
-        input(
-          'in-storyboard',
-          '分镜',
-          'json',
-          '可选的分镜列表；连线后需在 3D 预演台点「同步连线输入」才会成为镜头。',
-          {
-            schema: STORYBOARD_SHOTS
-          }
-        ),
-        input(
-          'in-reference-images',
-          '场景参考图',
-          'image',
-          '1～3 张参考图建议用于建立白模空间；真实连线输入，不读取其他节点内部状态。',
-          {
-            cardinality: 'many'
-          }
-        ),
-        input(
-          'in-camera-preset',
-          '机位参数',
-          'camera',
-          '可选的初始机位参数，仅接受 3D 预演台发布的机位通道。',
-          {
-            schema: PREVIS_CAMERA
-          }
-        )
-      ],
-      out: [
-        output('out-frame', '预演帧', 'image', '用户发布的当前镜头静帧。', { required: false }),
-        output('out-preview-video', '预演视频', 'video', '用户导出的 WebM 预演视频。', {
-          required: false
-        }),
-        output(
-          'out-camera',
-          '机位参数',
-          'camera',
-          '已发布镜头的焦距、画幅、时长和机位参数；使用专用机位通道，不与工程摘要混为同类输出。',
-          { required: false, schema: PREVIS_CAMERA }
-        ),
-        output(
-          'out-project',
-          '工程摘要',
-          'json',
-          '导演工程中可交换的镜头和机位摘要，不包含媒体二进制。',
-          {
-            required: false,
-            schema: PREVIS_PROJECT
-          }
-        )
-      ]
-    },
-    projectOutputs: projectDirectorOutputs,
-    executor: directorExecutor,
-    Body: DirectorBody
-  })
-  registerNodeType({
     type: 'timeline',
-    contractVersion: 2,
+    contractVersion: 3,
     label: '轨道线',
     icon: 'timeline',
     color: NODE_ACCENTS.timeline,
@@ -1168,6 +1097,7 @@ export function registerExtendedNodeTypes(): void {
         input('in-image', '图片素材', 'image', '按连线顺序追加到视频轨末端。', {
           cardinality: 'many'
         }),
+        input('in-items', '有序视频片段', 'json', '连接视频截取的整批结果（1–12 段），按原顺序拼接；与单个视频输入二选一。', { schema: LIST_ITEMS }),
         input('in-subtitle', '字幕时间轴', 'json', '可选。接收配音或语音转字幕节点产出的字幕时间轴并烧录到成片。', {
           cardinality: 'many',
           schema: VOICE_SUBTITLE

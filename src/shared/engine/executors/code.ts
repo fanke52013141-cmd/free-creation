@@ -11,7 +11,7 @@ import { readNodeConfig } from '../node-config'
 import { parseJsonObj, type VariableValueType } from '../helpers'
 import type { NodeValue } from '../values'
 import { validateNodeSchema } from '../../node-schemas'
-import type { DirectorCamera } from '../../director-data'
+import type { CameraParameters } from '../../camera-parameters'
 
 /** 自定义参数声明：用户在 UI 表格中添加的额外输入端口。 */
 export interface CodeParam {
@@ -427,7 +427,7 @@ function outputNodeValue(
     if (!validateNodeSchema({ id: 'previs.camera', version: 1 }, value).ok) {
       throw new Error('应返回符合 previs.camera@1 的机位参数对象')
     }
-    return { kind: 'camera', data: value as Partial<DirectorCamera> }
+    return { kind: 'camera', data: value as Partial<CameraParameters> }
   }
   if (type === 'image' || type === 'video' || type === 'audio' || type === 'file') {
     const ref = mediaRef(value, type)

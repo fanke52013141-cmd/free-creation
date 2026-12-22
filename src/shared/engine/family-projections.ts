@@ -1,6 +1,7 @@
 // F6 第三批：复杂节点族的共享输出投影。
 // 与 GUI specs/outputProjections.ts 同语义；helpers 全部来自共享模块，
 // 不复制实现。由 deterministic-projections 注册表引用。
+import { firstFrameItems } from './storyboard-frames'
 import type { NodeShape } from './executor-types'
 import {
   parseStoredNodeValue,
@@ -15,11 +16,6 @@ import { readStoredNodeRunStatus } from './run-status'
 import { aiOutputSchema } from './ai-process-output'
 import { validateNodeSchema } from '../node-schemas'
 import { parseStructuredDataConfig } from '../structured-data'
-import {
-  parseDirectorProject,
-  parseDirectorPublishRecord,
-  isDirectorPublishCurrent
-} from '../director-data'
 import { outputFieldPortId, outputPortId, parseCodeConfigs } from './executors/code'
 import { readWebsiteLink } from '../website-link'
 
@@ -147,6 +143,7 @@ export function projectStoryboardOutputsShared(shape: NodeShape): RawNodeOutputs
   const text = storyboardSummary(data.shots)
   return {
     'out-json': { kind: 'json', data },
+    'out-items': { kind: 'json', data: firstFrameItems(data.shots, shape.meta?.storyboardFrameRefs, shape.meta?.storyboardFrameTakes) },
     ...(text ? { 'out-text': { kind: 'text' as const, text } } : {})
   }
 }
@@ -180,30 +177,4 @@ export function projectAiProcessOutputsShared(shape: NodeShape): RawNodeOutputs 
       : {}
   }
   return result.kind === 'json' ? { 'out-json': { kind: 'json', data: result.data } } : {}
-}
-
-/** 导演台：工程摘要始终投影；帧/视频只在发布记录与工程当前一致时投影。 */
-export function projectDirectorOutputsShared(shape: NodeShape): RawNodeOutputs {
-  let published: ReturnType<typeof parseDirectorPublishRecord> = null
-  try {
-    published = parseDirectorPublishRecord(
-      typeof shape.meta?.nodeResult === 'string' ? JSON.parse(shape.meta.nodeResult) : null
-    )
-  } catch {
-    published = null
-  }
-  const project = parseDirectorProject(shape.props.config ?? '')
-  const currentPublish = isDirectorPublishCurrent(project, published) ? published : null
-  return {
-    'out-project': { kind: 'json', data: project },
-    ...(currentPublish?.frame
-      ? mediaItemOutput(currentPublish.frame, 'image', 'out-frame', undefined)
-      : {}),
-    ...(currentPublish?.video
-      ? mediaItemOutput(currentPublish.video, 'video', 'out-preview-video', undefined)
-      : {}),
-    ...(currentPublish?.camera
-      ? { 'out-camera': { kind: 'camera' as const, data: currentPublish.camera } }
-      : {})
-  }
 }

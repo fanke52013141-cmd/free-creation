@@ -1,4 +1,7 @@
 import { NodeIdentity, NodePrimaryButton } from '../../../canvas/NodePresentation'
+import { storyboardCurrentFrameIds } from '../../../canvas/storyboard-frame-results'
+import { firstFrameItems, type ShotReferencePin } from '@shared/engine/storyboard-frames'
+import { StoryboardShotReferences } from '../../StoryboardShotReferences'
 import { readShotSelections, shotInputRevision } from '../../storyboard-selections'
 import type { NodeCardShape } from '../../../canvas/NodeCardShape'
 import { createStoryboardBatchFlow } from '../../../canvas/storyboard-batch-flow'
@@ -48,6 +51,8 @@ export function StoryboardBody({ shape }: NodeBodyProps): React.JSX.Element {
   const scrollRef = useRef<HTMLDivElement>(null)
   const board = useMemo(() => readStoryboardText(shape.props.text), [shape.props.text])
   const selections = readShotSelections(shape.meta.storyboardSelections)
+  const frameRefs = (shape.meta.storyboardFrameRefs ?? {}) as unknown as Record<string, ShotReferencePin[]>
+  const retakes = (shape.meta.storyboardFrameTakes ?? {}) as Record<string, number>
   const data = board.kind === 'ok' ? board.data : EMPTY_BOARD
   const shotCount = data.shots.length
   // 执行器按 in-json → in-text → 本卡片正文 的优先级取数并写回正文，所以连线状态必须
@@ -262,7 +267,7 @@ export function StoryboardBody({ shape }: NodeBodyProps): React.JSX.Element {
     <div className="storyboard-body" ref={scrollRef}>
       <div className="storyboard-toolbar">
         <span>
-          {shotCount} 个镜头 · {fields.length} 列
+          {shotCount} 个镜头 · {Math.ceil(shotCount / 4)} 板 · {fields.length} 列
         </span>
         <div className="storyboard-toolbar-actions">
           <button
@@ -272,6 +277,7 @@ export function StoryboardBody({ shape }: NodeBodyProps): React.JSX.Element {
           >
             创建批处理流程
           </button>
+          <button type="button" onPointerDown={stopEventPropagation} onClick={() => createStoryboardBatchFlow(editor, shape, true)}>建立逐镜首帧流程</button>
           <NodePrimaryButton type="button" onPointerDown={stopEventPropagation} onClick={addShot}>
             <Icon name="add" size={12} /> 新增镜头
           </NodePrimaryButton>
@@ -302,9 +308,35 @@ export function StoryboardBody({ shape }: NodeBodyProps): React.JSX.Element {
           <tbody>
             {data.shots.map((shot, i) => (
               <tr key={shot.id} data-shot-id={shot.id}>
-                <td className="storyboard-row-number">{i + 1}</td>
+                <td className="storyboard-row-number" title={`第 ${1 + Math.floor(i / 4)} 板 · 第 ${1 + i % 4} 格`}>{i + 1}</td>
                 <td className="storyboard-row-actions" onPointerDown={stopEventPropagation}>
+                  <StoryboardShotReferences editor={editor}
+                    required={Array.isArray(shot.assetIds) ? shot.assetIds.filter((id): id is string => typeof id === 'string') : []}
+                    pins={Object.hasOwn(frameRefs, shot.id) && Array.isArray(frameRefs[shot.id]) ? frameRefs[shot.id] : []}
+                    onChange={pins => {
+                      markUndoPoint(editor, 'storyboard-shot-reference')
+                      editor.updateShape({ id: shape.id, type: 'node-card',
+                        meta: { storyboardFrameRefs: JSON.parse(JSON.stringify({ ...frameRefs, [shot.id]: pins })) } })
+                    }} />
                   <div className="storyboard-row-action-buttons">
+                    <button type="button" aria-label={`查看镜头 ${i + 1} 首帧`} onClick={() => {
+                      const current = firstFrameItems(data.shots, frameRefs, retakes)[i]
+                      const ids = new Set(storyboardCurrentFrameIds(editor, shape.id, current))
+                      if (!ids.size) return toast('本镜还没有与当前描述和参考图匹配的首帧')
+                      const cards = editor.getCurrentPageShapes().filter(card => card.type === 'node-card' &&
+                        ids.has((card as NodeCardShape).props.mediaId))
+                      if (!cards.length) return toast('首帧已生成，画布资产卡已移除；请从循环记录查看')
+                      editor.setSelectedShapes(cards.map(card => card.id))
+                      editor.zoomToSelection()
+                    }}>查看首帧</button>
+                    <button type="button" title="下次逐镜运行时，只重生成此镜；其他未改的成功结果继续复用"
+                      onClick={() => {
+                        markUndoPoint(editor, 'storyboard-retake')
+                        editor.updateShape({ id: shape.id, type: 'node-card', meta: {
+                          storyboardFrameTakes: { ...retakes, [shot.id]: (Number(retakes[shot.id]) || 0) + 1 }
+                        } })
+                        toast('已标记本镜；运行原逐镜流程即可重做')
+                      }}>标记重做</button>
                     <button
                       type="button"
                       aria-label={`选用镜头 ${i + 1} 的结果`}

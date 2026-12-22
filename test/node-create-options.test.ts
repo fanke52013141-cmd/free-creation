@@ -35,7 +35,7 @@ describe('node creation options', () => {
       schema: { id: 'previs.camera', version: 1 }
     })
 
-    expect(choices).toContainEqual(
+    expect(choices).not.toContainEqual(
       expect.objectContaining({ type: 'director', targetPortId: 'in-camera-preset' })
     )
     expect(choices).not.toContainEqual(
@@ -92,7 +92,7 @@ describe('反向拉线（从输入端口拖到空白）的上游候选', () => {
       direction: 'in'
     })
 
-    expect(choices).toContainEqual(
+    expect(choices).not.toContainEqual(
       expect.objectContaining({ type: 'director', targetPortId: 'out-camera' })
     )
   })

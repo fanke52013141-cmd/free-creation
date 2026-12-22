@@ -263,12 +263,12 @@ describe('A · 单节点冒烟 · 纯逻辑', () => {
     }
   })
 
-  it('A14 director 未发布 → skipped 且原因指向发布动作', async () => {
+  it('A14 director 已退役 → 不产生运行结果', async () => {
     const { editor, node } = buildFlowEditor([{ id: 'n1', nodeType: 'director' }])
     await runWorkflow(editor, 'p-a14', [])
     const state = runStateOf(node('n1'))
-    expect(state.run).toBe('skipped')
-    expect(state.reason ?? '').toContain('发布')
+    expect(state.run).not.toBe('success')
+    expect(node('n1').meta?.nodeResult).toBeUndefined()
   })
 })
 

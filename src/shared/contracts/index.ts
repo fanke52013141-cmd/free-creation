@@ -711,10 +711,13 @@ export interface VideoFrameTransformInput extends VideoTransformSourceInput {
 }
 
 export interface VideoClipTransformInput extends VideoTransformSourceInput {
+  requireExactRange?: boolean
   config: VideoClipConfig
 }
 
 export interface VideoAudioTransformInput extends VideoTransformSourceInput {
+  sourceKind?: 'video' | 'audio'
+  requireExactRange?: boolean
   config: VideoAudioConfig
 }
 

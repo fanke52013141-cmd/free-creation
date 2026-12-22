@@ -36,6 +36,7 @@ import { CarrierArrowUtil } from './CarrierArrowUtil'
 import { BackdropShapeUtil } from './BackdropShape'
 import { syncBackdropLayouts } from './backdrop-layout'
 import { repairTldrawSnapshot } from './tldrawSnapshotRepair'
+import { migrateLegacyImageGenNodes } from './migrate-legacy-image-gen'
 import { migrateLegacyFlowTestInputs } from './flow-test-input-drafts'
 import { enterNodeGroup, navigateNodeGroup } from './node-menu-keyboard'
 import { NodeCreateMenu } from './NodeCreateMenu'
@@ -49,7 +50,6 @@ import { ChatSidePanel } from './ChatSidePanel'
 import { ChatFloatingWindow } from './ChatFloatingWindow'
 import { useChatFloatingStore } from '../stores/chatFloating'
 import { NodeContractPanel } from './NodeContractPanel'
-import { DirectorStudioPanel } from './DirectorStudioPanel'
 import { FlowStageRail } from './FlowStageRail'
 import { AgentStageStudio } from './AgentStageStudio'
 import { useNodePanelStore } from '../stores/nodePanel'
@@ -86,11 +86,7 @@ import { NODE_UI } from './node-ui-tokens'
 import { assetNodeTypeFor } from './asset-node-type'
 import { planGraphPatch } from './graph-patch'
 import { planChatPatch } from './chat-patch'
-// F6 收尾：导演台外部发布授权（人工确认 + 与 GUI 同一发布服务）。
 import { useConfirmStore } from '../stores/confirm'
-import { parseDirectorProject } from '../nodes/director-data'
-import { readNodeConfig } from './node-persistence'
-import { publishDirectorOutput } from './director-frame'
 import { projectBackdrops, toGraphView } from '@shared/agent-access/graph-ops'
 import { watchCanvasActivity, installNodeRemoval } from './canvas-lifecycle'
 import type { AiProcessConfig } from '../engine/executors/aiProcess'
@@ -180,36 +176,6 @@ registerExtendedNodeTypes()
 // 这些函数从 handleMount 抽出以提高可读性，便于单独理解每段迁移的职责与边界。
 // 关键约束：迁移必须保持原有执行顺序，且不在迁移期间改变保存时机——
 // handleMount 仍按原顺序调用它们，store.listen 注册位置不变。
-
-/** 把兼具「资产 + 生成」旧职责的 image 节点拆分：有生成配置或无媒体的迁移为 image-gen。 */
-function migrateLegacyImageGenNodes(editor: Editor): number {
-  const updates = editor
-    .getCurrentPageShapes()
-    .filter((shape): shape is typeof shape & { type: 'node-card' } => shape.type === 'node-card')
-    .flatMap((shape) => {
-      if (shape.props.nodeType !== 'image') return []
-      let hasPromptConfig = false
-      try {
-        const value = JSON.parse(shape.props.text) as { prompt?: unknown }
-        hasPromptConfig = typeof value.prompt === 'string'
-      } catch {
-        // 空或普通资产文字不代表生图配置。
-      }
-      if (!hasPromptConfig && shape.props.mediaPath) return []
-      return [
-        {
-          id: shape.id,
-          type: 'node-card' as const,
-          props: {
-            nodeType: 'image-gen',
-            title: shape.props.title === '图片' ? '生图' : shape.props.title
-          }
-        }
-      ]
-    })
-  if (updates.length > 0) editor.updateShapes(updates)
-  return updates.length
-}
 
 /** 无序集合比较：长度相同且每个 id 都在对方集合中（选择集更新守卫用）。 */
 function sameShapeIdSet(a: readonly TLShapeId[], b: readonly TLShapeId[]): boolean {
@@ -611,7 +577,7 @@ export function CanvasEditor({
 
   // 对话节点的悬浮对话窗：非模态，不占用右侧区域，也不与下列详情面板互斥。
   const chatFloatingShapeId = useChatFloatingStore((s) => s.shapeId)
-  // 右侧区域是单例：节点详情请求（info 图标、卡片配置按钮、预演台入口、选中对话节点）
+  // 右侧区域是单例：节点详情请求（info 图标、卡片配置按钮、选中对话节点）
   // 到达时，若资产/工作流/历史/运行中心等侧栏面板正开着，必须先关闭它再渲染详情，
   // 否则打开动作会被静默吞掉（QA-NODE-AUDIT-2026-09-06 P1-2）。
   // 订阅 openVersion 变化而非 kind/shapeId：重复打开同一节点也要触发收口；
@@ -1558,7 +1524,6 @@ export function CanvasEditor({
               })
               return
             }
-            // ── F6 收尾：导演台发布授权（交互式请求）──
             // F9 收尾：把节点的运行记录交给 main 导出（外部导出节点诊断用）。
             // 记录来源与 GUI 面板的"导出诊断信息"完全相同（readNodeRunRecord/History）。
             if (request.action === 'read-node-runs') {
@@ -1618,115 +1583,6 @@ export function CanvasEditor({
                 projectId: project.id,
                 ok: allowed,
                 graphVersion: graphVersionRef.current
-              })
-              return
-            }
-            // manual-publish 的授权必须来自人：这里复用 GUI 自己的确认弹窗，
-            // 外部无法伪造这一步（它没有 renderer 回复通道），也不占用写入槽。
-            if (request.action === 'publish-authorize') {
-              const target = request.nodeId
-                ? editor.getShape<NodeCardShape>(request.nodeId as TLShapeId)
-                : undefined
-              const isDirector =
-                !!target && target.type === 'node-card' && target.props.nodeType === 'director'
-              const modeLabel =
-                request.publishMode === 'video' ? '预演视频（WebM）' : '静帧画面（PNG）'
-              const allowed = isDirector
-                ? await useConfirmStore.getState().confirm({
-                    title: '外部发布请求：导演台',
-                    message: `外部 Agent 想渲染这个「3D 预演台」，生成${modeLabel}并保存为这个节点的正式结果。只有你点「允许发布」才会开始，之后后续节点才能使用它。`,
-                    confirmText: '允许发布',
-                    cancelText: '拒绝'
-                  })
-                : false
-              window.api.replyLocalAgentDesktop({
-                requestId: request.requestId,
-                projectId: project.id,
-                ok: allowed,
-                graphVersion: graphVersionRef.current,
-                ...(allowed
-                  ? {}
-                  : {
-                      validated: true,
-                      errorCode: isDirector ? 'PUBLISH_DENIED' : 'DIRECTOR_NODE_REQUIRED'
-                    })
-              })
-              return
-            }
-            // ── F6 收尾：人工授权后执行发布（与 GUI 面板同一发布服务）──
-            if (request.action === 'director-publish') {
-              const replyFail = (validated: boolean, code: string, detail?: string): void => {
-                window.api.replyLocalAgentDesktop({
-                  requestId: request.requestId,
-                  projectId: project.id,
-                  ok: false,
-                  validated,
-                  errorCode: code,
-                  ...(detail ? { errorDetail: detail.slice(0, 300) } : {})
-                })
-              }
-              const target = request.nodeId
-                ? editor.getShape<NodeCardShape>(request.nodeId as TLShapeId)
-                : undefined
-              if (!target || target.type !== 'node-card' || target.props.nodeType !== 'director') {
-                replyFail(true, 'DIRECTOR_NODE_REQUIRED', request.nodeId ?? '')
-                return
-              }
-              const directorProject = parseDirectorProject(readNodeConfig(target))
-              const shotId = request.shotId ?? directorProject.activeShotId
-              const shot = directorProject.shots.find((candidate) => candidate.id === shotId)
-              if (!shot) {
-                replyFail(true, 'SHOT_NOT_FOUND', shotId)
-                return
-              }
-              const publishMode = request.publishMode === 'video' ? 'video' : 'frame'
-              // 与 graph.patch 同一提交协议：落未保存内容 → 版本核对 → 准入 → 发布 → 保存屏障。
-              if (saveTimerRef.current) clearTimeout(saveTimerRef.current)
-              saveTimerRef.current = null
-              await ensureCanvasSaved(project.id)
-              if (
-                editorRef.current !== editor ||
-                useAppStore.getState().currentProject?.id !== project.id
-              )
-                throw new Error('CANVAS_CHANGED')
-              if (graphVersionRef.current !== request.expectedGraphVersion) {
-                replyFail(
-                  true,
-                  'REVISION_CONFLICT',
-                  `expected ${request.expectedGraphVersion}, current ${graphVersionRef.current}`
-                )
-                return
-              }
-              const admission = await window.api.commitLocalAgentDesktop({
-                requestId: request.requestId,
-                projectId: project.id,
-                graphVersion: graphVersionRef.current
-              })
-              if (!admission.ok || Date.now() >= request.expiresAt)
-                throw new Error('PUBLISH_NOT_ADMITTED')
-              // 外部发布走 2D 预演渲染：3D 白模需要用户已在工作区打开 WebGL 视口，
-              // 宿主不能替用户开工作区后再静默渲染，因此 3D 只用 GUI 手动路径。
-              const published = await publishDirectorOutput({
-                editor,
-                shapeId: target.id,
-                projectId: project.id,
-                project: directorProject,
-                shot,
-                mode: publishMode,
-                viewport: '2d'
-              })
-              await ensureCanvasSaved()
-              window.api.replyLocalAgentDesktop({
-                requestId: request.requestId,
-                projectId: project.id,
-                ok: true,
-                graphVersion: graphVersionRef.current,
-                result: {
-                  mediaId: published.mediaId,
-                  mediaPath: published.mediaPath,
-                  mime: published.mime,
-                  shotId: shot.id
-                }
               })
               return
             }
@@ -4301,15 +4157,6 @@ export function CanvasEditor({
           key={chatFloatingShapeId}
           editor={editorInstance}
           shapeId={chatFloatingShapeId}
-        />
-      )}
-      {!panelTab && editorInstance && nodePanelKind === 'director' && nodePanelShapeId && (
-        <DirectorStudioPanel
-          key={nodePanelShapeId}
-          editor={editorInstance}
-          projectId={project.id}
-          shapeId={nodePanelShapeId}
-          onClose={() => useNodePanelStore.getState().close()}
         />
       )}
       {!panelTab && editorInstance && nodePanelKind === 'stage-studio' && nodePanelShapeId && (

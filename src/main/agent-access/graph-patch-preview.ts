@@ -541,6 +541,8 @@ export type { GraphPatchPreviewSummary } from '../../shared/agent-access/graph-p
  */
 export interface GraphPatchPreviewRecord {
   previewKind: 'patch'
+  /** Retain only for revalidating source-duration and resolved media at confirmation. */
+  markerSourceOps?: GraphPatchOp[]
   buildId: string
   projectId: string
   nodeId: string

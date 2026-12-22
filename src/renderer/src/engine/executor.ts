@@ -32,6 +32,8 @@ import {
 import type { NodeExecutionContext, NodeExecutionResult, SubflowRequest } from './executor-types'
 import { readStoredNodeRunStatus } from '@shared/engine/run-status'
 import type { NodeMetaPatch, ProducedArtifact } from '@shared/engine/executor-types'
+import { firstFrameInjections, FRAME_ITEM_KIND } from '@shared/engine/storyboard-frames'
+import { stableInputJson } from '@shared/engine/input-fingerprint'
 import { inputText, iterationItemValue } from '@shared/engine/inputs'
 import { boundedIterationId } from '@shared/engine/executors/iterate'
 import { mergedPrompt } from '@shared/engine/helpers'
@@ -1359,6 +1361,38 @@ async function collectNodeInputs(
   const targetType =
     node.ports.find((port) => port.dir === 'in' && port.id === injection.targetPortId)?.type ??
     getNodeType(node.type)?.ports.in.find((port) => port.id === injection.targetPortId)?.type
+  if (node.type === 'image-gen' && injection.targetPortId === 'in-prompt' && injection.item.kind === FRAME_ITEM_KIND) {
+    const incoming = executionPlan(ctx).incoming.get(node.id) ?? []
+    const collected = (injections: ContractInputInjection[]) => collectContractInputs(node, incoming, ctx.outputs, {
+      sourceNodes: executionPlan(ctx).byId, skippedNodes: ctx.skippedNodes,
+      ignoreEdgeIds: controlEdges.map(edge => edge.id), injections
+    })
+    try {
+      const plan = executionPlan(ctx)
+      const boardSource = (plan.incoming.get(injection.iterationNodeId) ?? []).find(edge =>
+        edge.to.portId === 'in-list' && edge.from.portId === 'out-items' && plan.byId.get(edge.from.nodeId)?.type === 'storyboard')
+      if (!boardSource) throw new Error('镜头参考图需要来自当前分镜板的逐镜首帧端口')
+      const board = ctx.editor.getShape<NodeCardShape>(boardSource.from.nodeId as TLShapeId)
+      const refsByShot = board?.meta.storyboardFrameRefs as Record<string, unknown> | undefined
+      const shotId = String(injection.item.id)
+      const approved = refsByShot && Object.hasOwn(refsByShot, shotId) ? refsByShot[shotId] : []
+      if (!board || stableInputJson(approved) !== stableInputJson(injection.item.references))
+        throw new Error('本镜参考图已变化，请重新运行分镜板')
+      const config = JSON.parse(String(node.params.config || '{}')) as { count?: unknown }
+      if (config.count !== undefined && Number(config.count) !== 1)
+        throw new Error('逐镜首帧每镜只生成一张，请把生图张数设为 1')
+      if (incoming.some(edge => edge.to.portId === 'in-images')) throw new Error('逐镜首帧只接收本镜绑定的参考图；请移除额外参考图连线')
+      const references = injection.item.references
+      const catalog = Array.isArray(references) && references.length > 0 ? await window.api.listMedia(ctx.projectId) : null
+      if (catalog && !catalog.ok) throw new Error('无法读取当前项目参考图')
+      return collected(firstFrameInjections(injection.item, ctx.projectId, catalog?.ok ? catalog.data : [],
+        { nodeId: injection.iterationNodeId, portId: 'out-item', runId: ctx.runId }, Date.now()))
+    } catch (error) {
+      const invalid = collected([])
+      invalid.errors.push(error instanceof Error ? error.message : '镜头参考图无效')
+      return invalid
+    }
+  }
   const { kind, mediaId } = injection.item
   const mediaCandidate = typeof mediaId === 'string' &&
     (kind === 'image' || kind === 'video' || kind === 'audio' || kind === 'file') &&

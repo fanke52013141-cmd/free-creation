@@ -102,6 +102,8 @@ interface CachedOutputProjection {
   config: unknown
   mediaId: unknown
   mediaPath: unknown
+  storyboardFrameRefs: unknown
+  storyboardFrameTakes: unknown
   pinnedOutput: unknown
   nodeResult: unknown
   nodeExtra: unknown
@@ -128,6 +130,8 @@ export function projectNodeOutputs(shape: NodeCardShape): RawNodeOutputs {
     cached.config === shape.props.config &&
     cached.mediaId === shape.props.mediaId &&
     cached.mediaPath === shape.props.mediaPath &&
+    cached.storyboardFrameRefs === shape.meta?.storyboardFrameRefs &&
+    cached.storyboardFrameTakes === shape.meta?.storyboardFrameTakes &&
     cached.pinnedOutput === shape.meta?.pinnedOutput &&
     cached.nodeResult === shape.meta?.nodeResult &&
     cached.nodeExtra === shape.meta?.nodeExtra &&
@@ -164,6 +168,8 @@ export function projectNodeOutputs(shape: NodeCardShape): RawNodeOutputs {
     config: shape.props.config,
     mediaId: shape.props.mediaId,
     mediaPath: shape.props.mediaPath,
+    storyboardFrameRefs: shape.meta?.storyboardFrameRefs,
+    storyboardFrameTakes: shape.meta?.storyboardFrameTakes,
     pinnedOutput: shape.meta?.pinnedOutput,
     nodeResult: shape.meta?.nodeResult,
     nodeExtra: shape.meta?.nodeExtra,

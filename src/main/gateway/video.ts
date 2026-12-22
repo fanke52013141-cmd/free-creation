@@ -16,7 +16,10 @@ import { queryArkTask, type RemoteVideoFact } from './video-task-control'
 import { canonicalFlowJson } from '../../shared/agent-flow/semantic-revision'
 import { Readable, Transform } from 'stream'
 import { pipeline } from 'stream/promises'
-import { createWriteStream } from 'fs'
+import { createReadStream, createWriteStream } from 'fs'
+import { stat } from 'node:fs/promises'
+import { cliProjectMediaPath } from './cli-project-media'
+import { sourceDurationIssue, sourceOperationIssue } from '../../shared/ark-video-source'
 import { unlink } from 'fs/promises'
 import { join } from 'path'
 import type { GatewayEvent, VideoSubmitInput, VideoSubmitResult } from '../../shared/contracts'
@@ -743,11 +746,63 @@ function isSeedanceProxy(p: ProviderConfig): boolean {
   return isSeedanceGatewayProxy(p.specId, p.baseURL)
 }
 
+function assertArkOperation(p: ProviderConfig, input: VideoSubmitInput): void {
+  const operation = input.params?.sourceOperation
+  if (operation === undefined) return
+  const refs = input.referenceVideoMediaIds
+  const fail = (message: string): never => { throw new GatewayError('INVALID_INPUT', message) }
+  const issue = sourceOperationIssue(p.specId, p.baseURL, input.modelId, operation, input.mode, Array.isArray(refs) ? refs.length : 0, input.params)
+  if (issue) fail(issue)
+  const shapeIssue = videoParamsShapeIssue(input.params)
+  if (shapeIssue) fail(shapeIssue)
+  if (input.referenceVideoMediaId || !refs?.[0] || input.firstFrameMediaId || input.lastFrameMediaId)
+    fail('原片处理只接受明确连接的一段参考视频，不能混用首尾帧')
+}
+
+/** No public upload, base64 video, signed URL in project JSON, or selection from another account. */
+async function arkOriginalUrl(p: ProviderConfig, input: VideoSubmitInput, id: string): Promise<string> {
+  const row = getDb().prepare(`SELECT id,input,output,created_at FROM tasks WHERE project_id=? AND provider_id=?
+    AND kind='video' AND status='success' AND json_valid(output) AND json_extract(output,'$.mediaId')=? LIMIT 1`)
+    .get(input.projectId, p.id, id) as Pick<TaskRow, 'id' | 'input' | 'output' | 'created_at'> | undefined
+  const unavailable = (): never => { throw new GatewayError('INVALID_INPUT', '请选择本项目由同一方舟连接生成、仍可读取的原片；不支持直接上传本地视频') }
+  if (!row) return unavailable()
+  const source: VideoInputState = JSON.parse(row.input || '{}')
+  const output = JSON.parse(row.output || '{}')
+  const receipt = output.videoMaterialization
+  const upstream = opaqueId(source.upstreamTaskId)
+  if (!upstream || !source.connection || source.credentialHash !== credentialHash(p) ||
+    providerDriftMessage(source.connection, p, upstream) || receipt?.phase !== 'committed' ||
+    !/^[a-f0-9]{64}$/.test(receipt?.digest ?? '') || Date.now() - row.created_at >= 24 * 60 * 60 * 1000) return unavailable()
+  const path = cliProjectMediaPath(id, 'video', input.projectId, '待处理原片')
+  const file = await stat(path)
+  if (file.size !== receipt.size || file.size > 200 * 1024 * 1024) return unavailable()
+  const digest = createHash('sha256')
+  for await (const chunk of createReadStream(path)) digest.update(chunk)
+  if (digest.digest('hex') !== receipt.digest) return unavailable()
+  if (input.flowCommand && !commandFrames(input).some(frame => frame.mediaId === id && frame.contentSha256 === receipt.digest))
+    throw new GatewayError('FLOW_INPUT_CONTRACT_INVALID', '原片不匹配已授权的固定版本')
+  const { probeVideo } = await import('../media/video-transform')
+  const meta = await probeVideo({ projectId: input.projectId, sourceMediaId: id }).catch(() => {
+    throw new GatewayError('INVALID_INPUT', '无法读取原片时长，未提交新任务')
+  })
+  const issue = sourceDurationIssue(input.params!.sourceOperation!, meta.durationMs)
+  if (issue) throw new GatewayError('INVALID_INPUT', issue)
+  // Read-only original lookup. A failure here precedes the new paid submission.
+  const res: Record<string, unknown> = await fetchJson(seedanceTasksUrl(p, upstream), { headers: authHeaders(p) }, '原片查询失败')
+    .catch(() => { throw new GatewayError('INVALID_INPUT', '无法读取原方舟作品，未提交新任务') })
+  const url = (res.content as {video_url?: unknown} | undefined)?.video_url
+  if (res.id !== upstream || res.status !== 'succeeded' || typeof url !== 'string' || !/^https:\/\//i.test(url)) return unavailable()
+  return url
+}
+
 export async function buildSeedanceRequestBody(
   p: ProviderConfig,
   input: VideoSubmitInput,
-  resolveMedia: (mediaId: string) => Promise<string | undefined> = (id) => mediaToDataUrl(id, input)
+  resolveMedia: (mediaId: string) => Promise<string | undefined> = (id) => mediaToDataUrl(id, input),
+  resolveOriginal: (id: string) => Promise<string> = (id) => arkOriginalUrl(p, input, id)
 ): Promise<Record<string, unknown>> {
+  assertArkOperation(p, input)
+  const operation = input.params?.sourceOperation
   const isProxy = isSeedanceProxy(p)
   const mode = submittedMode(input)
   const suffix = isProxy
@@ -762,7 +817,7 @@ export async function buildSeedanceRequestBody(
         .join(' ')
     : ''
   const content: Array<Record<string, unknown>> = [
-    { type: 'text', text: suffix ? `${input.prompt} ${suffix}` : input.prompt }
+    { type: 'text', text: operation ? `${operation === 'edit' ? '编辑视频' : '续写'} @video1：${input.prompt}` : suffix ? `${input.prompt} ${suffix}` : input.prompt }
   ]
   if (mode === 'first-frame' || mode === 'first-last-frame') {
     if (input.firstFrameMediaId) {
@@ -794,7 +849,7 @@ export async function buildSeedanceRequestBody(
   for (const mediaId of mode === 'reference' ? referenceVideoIds : []) {
     content.push({
       type: 'video_url',
-      video_url: { url: await resolveMedia(mediaId) },
+      video_url: { url: operation ? await resolveOriginal(mediaId) : await resolveMedia(mediaId) },
       // 兼容网关延续无 role 的多模态格式；官方端点可识别参考视频语义。
       ...(!isProxy ? { role: 'reference_video' } : {})
     })
@@ -816,10 +871,26 @@ export async function buildSeedanceRequestBody(
     if (typeof params?.seed === 'number') body.seed = params.seed
     if (typeof params?.watermark === 'boolean') body.watermark = params.watermark
   }
+  if (operation) {
+    body.omni_reference_task_type = operation
+    body.ratio = 'adaptive'
+    if (operation === 'edit') body.duration = -1
+  }
   return body
 }
 
 async function seedanceSubmit(p: ProviderConfig, input: VideoSubmitInput, beforeSend?: BeforeSend): Promise<string> {
+  if (input.params?.sourceOperation) {
+    let bytes = 0
+    for (const [kind, ids] of [['image', input.referenceImageMediaIds], ['audio', input.referenceAudioMediaIds]] as const) {
+      for (const id of ids ?? []) {
+        const file = await stat(cliProjectMediaPath(id, kind, input.projectId))
+        bytes += file.size
+        if (file.size >= (kind === 'image' ? 30 : 15) * 1024 * 1024 || bytes > 46 * 1024 * 1024)
+          throw new GatewayError('INVALID_INPUT', '原片处理的附加参考素材超过上传体积限制')
+      }
+    }
+  }
   const body = await buildSeedanceRequestBody(p, input)
   await beforeSend?.()
   const res = await fetchJson(
@@ -1348,6 +1419,7 @@ export async function submitVideoTask(send: Send, input: VideoSubmitInput): Prom
       )
     }
   }
+  assertArkOperation(p, input)
   validateReferenceLimits(p, input)
   requireVerifiedCliOperation(p, input.modelId, 'video.generate')
   validateReferenceAssets(p, input)

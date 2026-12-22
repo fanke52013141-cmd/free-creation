@@ -1,3 +1,5 @@
+import { isRelayImageBase, isRelayImageModel } from '../../shared/relay-image'
+import { relayEnvSecret } from './relay-image-env'
 // 供应商配置仓库：providers 表 CRUD（表结构 db.ts 迁移已建）
 // api_key_ref 存 safeStorage 密文（enc:）；加密上线前写入的裸明文行由
 // upgradeLegacyApiKeys() 在启动时收口。
@@ -91,6 +93,7 @@ function catalogModels(row: CatalogRow): GatewayModelInfo[] {
 
 /** 请求路径读取连接密钥：目标来源必须与持久化连接端点一致。 */
 async function readConnectionSecret(connectionId: string, ref: string | null, currentBaseUrl: string, targetUrl: string): Promise<string> {
+  if (isRelayImageBase(currentBaseUrl)) return relayEnvSecret(currentBaseUrl, targetUrl) ?? ''
   if (!ref) return ''
   const targetOrigin = originOf(targetUrl)
   if (!targetOrigin || targetOrigin !== originOf(currentBaseUrl)) return ''
@@ -111,6 +114,7 @@ async function readConnectionSecret(connectionId: string, ref: string | null, cu
 
 /** 请求路径读取旧 providers 表密钥；目标来源必须与当前 base_url 一致。 */
 async function readProviderSecret(id: string, ref: string | null, currentBaseUrl: string, targetUrl: string): Promise<string> {
+  if (isRelayImageBase(currentBaseUrl)) return relayEnvSecret(currentBaseUrl, targetUrl) ?? ''
   if (!ref) return ''
   const targetOrigin = originOf(targetUrl)
   if (!targetOrigin || targetOrigin !== originOf(currentBaseUrl)) return ''
@@ -152,7 +156,10 @@ async function migratedCliId(config: ProviderConfig): Promise<string | undefined
 function catalogEntries(onlyId?: string): Array<{ row: CatalogRow; config: ProviderConfig }> {
   const grouped = new Map<string, { row: CatalogRow; config: ProviderConfig }>()
   for (const row of catalogRows(onlyId)) {
-    const models = catalogModels(row)
+    const relayImage = isRelayImageBase(row.base_url)
+    const models = catalogModels(row).filter(model => !relayImage ||
+      (isRelayImageModel(model.id) && model.modality === 'image' && model.operations?.includes('image.generate')))
+      .map(model => relayImage ? { ...model, operations: ['image.generate'] } : model)
     if (!models.length) continue
     const current = grouped.get(row.connection_id)
     if (current) { current.config.models.push(...models); continue }
@@ -162,7 +169,7 @@ function catalogEntries(onlyId?: string): Array<{ row: CatalogRow; config: Provi
     const config: ProviderConfig = {
       ...(Object.keys(headers).length ? { headers } : {}),
       ...(fingerprint ? { dreaminaAccountFingerprint: fingerprint } : {}),
-      id: row.connection_id, name: row.name, specId: catalogSpec(row.protocol), baseURL: row.base_url,
+      id: row.connection_id, name: row.name, specId: relayImage ? 'image-relay-999' : catalogSpec(row.protocol), baseURL: row.base_url,
       apiKey: '',
       models, createdAt: Date.parse(row.created_at) || Date.now()
     }
@@ -196,13 +203,13 @@ async function catalogSettingsSummaries(): Promise<ProviderSummary[]> {
     const needsViduIdentity = config.specId === 'vidu' && config.id.startsWith('legacy-')
     // The settings list needs credential presence, not the decrypted value.
     // A migrated Vidu alias still requires exact token equality to keep accounts separate.
-    if (row.protocol !== 'dreamina-cli' && (!ref || needsViduIdentity)) {
+    if (config.specId === 'image-relay-999' || (row.protocol !== 'dreamina-cli' && (!ref || needsViduIdentity))) {
       config.apiKey = await readConnectionSecret(config.id, row.secret_ref, config.baseURL, config.baseURL)
     }
     const migrated = await migratedCliId(config)
     if (migrated) config.legacyProviderId = migrated
     const summary = catalogToSummary(config)
-    if (ref?.kind === 'connection' && ref.id === config.id && !needsViduIdentity && row.protocol !== 'dreamina-cli') {
+    if (config.specId !== 'image-relay-999' && ref?.kind === 'connection' && ref.id === config.id && !needsViduIdentity && row.protocol !== 'dreamina-cli') {
       const meta = getActiveVault()?.getMeta('connection', config.id)
       summary.hasApiKey = Boolean(meta && meta.origin === originOf(config.baseURL))
     }
@@ -465,7 +472,7 @@ function toSummary(row: ProviderRow): ProviderSummary {
 
 /** 目录连接（已验证）→ 渲染层摘要；vault 里的密钥只能在这里异步解出预览。 */
 function catalogToSummary(p: ProviderConfig): ProviderSummary {
-  const preview = apiKeyPreview(p.apiKey)
+  const preview = p.specId === 'image-relay-999' ? undefined : apiKeyPreview(p.apiKey)
   return {
     id: p.id,
     ...(p.legacyProviderId ? { legacyProviderId: p.legacyProviderId } : {}),

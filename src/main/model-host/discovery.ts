@@ -1,3 +1,4 @@
+import { RELAY_IMAGE_MODELS, isRelayImageBase, relayImageCapability } from '../../shared/relay-image'
 // 供应商模型发现（`/models` 拉取）的**共享实现**。
 //
 // 从 ipc/models.ipc.ts 抽出来，让 GUI 的"拉取可用模型"与外部接入 `model.discover`
@@ -41,6 +42,10 @@ export async function discoverConnectionModels(
   if (!connectionId) throw new Error('连接 ID 不能为空')
   const connection = await host.getConnection(connectionId)
   if (!connection) throw new Error('连接不存在')
+  if (isRelayImageBase(connection.baseUrl)) return RELAY_IMAGE_MODELS.map(id => ({
+    id, name: id, modality: 'image',
+    capabilities: [relayImageCapability()]
+  }))
   if (isCliMediaProtocol(connection.protocol)) {
     return cliMediaCatalog(connection.protocol).map((entry) => ({
       id: entry.id, name: entry.name, modality: entry.modality, capabilities: cliMediaCapabilities(entry)

@@ -3,14 +3,14 @@
 // 这里只包含执行器需要的类型和函数；projectNodeOutputs 依赖 renderer 注册表，
 // 留在 renderer 层。
 import type { PortType } from '../types'
-import type { DirectorCamera } from '../director-data'
+import type { CameraParameters } from '../camera-parameters'
 import { validateNodeSchema } from '../node-schemas'
 
 export type NodeValue =
   | { kind: 'text'; text: string }
   | { kind: 'markdown'; text: string }
   | { kind: 'json'; data: unknown }
-  | { kind: 'camera'; data: Partial<DirectorCamera> }
+  | { kind: 'camera'; data: Partial<CameraParameters> }
   | MediaNodeValue<'image'>
   | MediaNodeValue<'video'>
   | MediaNodeValue<'audio'>
@@ -44,6 +44,8 @@ export function mediaDisplayName(
 export type RawNodeOutputs = Partial<Record<string, NodeValue>>
 
 export interface MediaResultItem {
+  /** Unique to this successful node invocation; a loop can reuse the outer workflow run ID. */
+  clipRange?: {batchId:string; index:number; total:number; startMs:number; endMs:number}
   mediaId: string
   mediaPath: string
   mime: string
@@ -62,6 +64,7 @@ export interface MediaResultItem {
 
 /** 生成参数摘要：记录本次生成使用的关键参数，用于来源摘要展示。 */
 export interface GenParamSummary {
+  sourceOperation?: 'edit' | 'extend'
   ratio?: string
   duration?: number
   resolution?: string
@@ -188,7 +191,7 @@ export function parseStoredNodeValue(text: string): NodeValue | null {
       'data' in value &&
       validateNodeSchema({ id: 'previs.camera', version: 1 }, value.data).ok
     ) {
-      return { kind: 'camera', data: value.data as Partial<DirectorCamera> }
+      return { kind: 'camera', data: value.data as Partial<CameraParameters> }
     }
     if (
       (value.kind === 'image' ||

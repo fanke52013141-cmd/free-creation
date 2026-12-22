@@ -20,33 +20,6 @@ const shotList = {
   ]
 }
 
-const directorProject = {
-  version: 1,
-  activeShotId: 'shot-1',
-  shots: [
-    {
-      id: 'shot-1',
-      name: '镜头 01',
-      scene: shotList.shots[0].scene,
-      dialogue: shotList.shots[0].dialogue,
-      referenceMediaIds: [imageId],
-      referenceMediaPaths: [imagePath],
-      actors: [],
-      camera: {
-        x: 0,
-        y: 1.6,
-        z: 5,
-        heading: 0,
-        pitch: 0,
-        focalLengthMm: 35,
-        aspectRatio: '16:9',
-        durationSec: 5,
-        fps: 25
-      }
-    }
-  ]
-}
-
 const cards = [
   makeNodeCard({
     id: 'shape:demo-prompt',
@@ -112,14 +85,7 @@ const cards = [
     y: 100,
     config: JSON.stringify({ itemVar: 'shot', onFailure: 'skip', maxRetries: 0, limit: 3 })
   }),
-  makeNodeCard({
-    id: 'shape:demo-director',
-    nodeType: 'director',
-    title: '导演台',
-    x: 1340,
-    y: 480,
-    config: JSON.stringify(directorProject)
-  })
+
 ]
 
 const byId = new Map(cards.map((card) => [card.id, card]))
@@ -155,14 +121,6 @@ const project = makeProject({
       'violet'
     ),
     link(
-      'shape:demo-edge-storyboard-director',
-      'shape:demo-storyboard',
-      'shape:demo-director',
-      'out-json',
-      'in-storyboard',
-      'blue'
-    ),
-    link(
       'shape:demo-edge-reference-imagegen',
       'shape:demo-reference',
       'shape:demo-image-gen',
@@ -186,14 +144,6 @@ const project = makeProject({
       'in-image',
       'green'
     ),
-    link(
-      'shape:demo-edge-storyboard-director-ref',
-      'shape:demo-reference',
-      'shape:demo-director',
-      'out-image',
-      'in-reference-images',
-      'green'
-    )
   ]
 })
 
@@ -220,5 +170,5 @@ mkdirSync(dirname(output), { recursive: true })
 zip.writeZip(output)
 writeFileSync(
   resolve('resources/demo/README.md'),
-  '# 演示项目\n\n运行 `pnpm build:demo` 可重新生成 `canvas-studio-demo.canvasbundle`。\n\n该项目展示两条真实数据链：\n\n- 文本 → AI 处理 → 分镜 → 导演台\n- 图片资产/文本 → 生图 → 视频\n\n包内包含一个真实 PNG 媒体，用于验收导入时对节点、快照、导演台引用和媒体库路径的重映射。模型节点不预置 API Key 或供应商配置。\n'
+  '# 演示项目\n\n运行 `pnpm build:demo` 可重新生成 `canvas-studio-demo.canvasbundle`。\n\n该项目展示两条真实数据链：\n\n- 文本 → AI 处理 → 分镜\n- 图片资产/文本 → 生图 → 视频\n\n包内包含一个真实 PNG 媒体，用于验收导入时对节点、快照和媒体库路径的重映射。模型节点不预置 API Key 或供应商配置。\n'
 )

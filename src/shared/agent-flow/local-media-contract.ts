@@ -40,6 +40,7 @@ const portsByType = new Map(
       name: port.name ?? port.id,
       description: port.description ?? '',
       ...(port.schema === 'voice.subtitle@1' ? { schema: subtitleSchema } : {}),
+      ...(port.schema === 'list.items@1' ? { schema: { id: 'list.items', version: 1 } } : {}),
       ...(record.typeId === 'asr-subtitle' && port.dir === 'in'
         ? { exclusiveGroup: 'source-media' }
         : {})
@@ -50,7 +51,7 @@ const portsByType = new Map(
 /** Agent Flow enables local ASR only. Existing manual cloud ASR is unaffected. */
 export function flowLocalMediaTarget(node: MediaNode): FlowLocalMediaTarget | null {
   if (!isFlowLocalMediaNode(node.type)) return null
-  const version = node.type === 'asr-subtitle' ? 1 : 2
+  const version = node.type === 'asr-subtitle' ? 1 : 3
   const config = localMediaConfig(node.params.config)
   if (
     node.contractVersion !== version ||
@@ -66,7 +67,9 @@ export function flowLocalMediaTarget(node: MediaNode): FlowLocalMediaTarget | nu
   if (!ports) return null
   const output = node.type === 'asr-subtitle' ? 'out-subtitle' : 'out-video'
   return {
-    inputs: ports.filter((port) => port.dir === 'in').map((port) => port.id),
+    // All physical ports below are compared to the saved carrier. Only individually
+    // frozen grants, never a canvas list of media identifiers, may be bound in a Flow.
+    inputs: ports.filter((port) => port.dir === 'in' && port.id !== 'in-items').map((port) => port.id),
     output,
     // Timeline's ordinary editor permits an empty card; a successful Flow command does not.
     outputs: ports
@@ -86,6 +89,10 @@ export function localMediaGraphInputIssue(
   type: LocalFlowMediaType
 ): string | undefined {
   const incoming = graph.edges.filter((edge) => edge.to.nodeId === node.nodeId)
+  // A hand-authored list of asset IDs is not a frozen media grant. Canvas supports this
+  // shortcut, but Agent Flow must keep each immutable media source explicitly granted.
+  if (type === 'timeline' && incoming.some((edge) => edge.to.portId === 'in-items'))
+    return 'Scoped timeline needs individual frozen media grants, not a canvas clip list'
   const source = (id: string): boolean =>
     type === 'asr-subtitle'
       ? id === 'in-video' || id === 'in-audio'

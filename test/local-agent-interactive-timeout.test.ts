@@ -44,7 +44,6 @@ describe('本地 Agent 客户端响应超时口径', () => {
       'model.validateAgentToolCalling',
       'flowAgent.build.propose',
       'flowAgent.review',
-      'director.publish.continue',
       'webSearch.run'
     ]) {
       expect(responseTimeoutMs(operationId, 0), operationId).toBeGreaterThanOrEqual(120_000)

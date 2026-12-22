@@ -12,7 +12,7 @@ import {
   GRAPH_NODE_CONFIG_MAX_BYTES,
   GRAPH_NODE_TITLE_MAX_CHARS
 } from '@shared/agent-access/graph-ops'
-import { flowInitialConfig } from '@shared/agent-flow/model-defaults'
+import { initialConfigString, mergeConfig } from './initial-node-config'
 import type { FeatureBinding } from '@free-creation/model-contracts'
 import {
   type MediaResolution,
@@ -72,34 +72,6 @@ interface SimEdge {
 
 function configByteLength(value: string): number {
   return new TextEncoder().encode(value).length
-}
-
-function mergeConfig(current: string, patch: Record<string, unknown>): string {
-  let base: Record<string, unknown> = {}
-  if (current.trim()) {
-    try {
-      const parsed: unknown = JSON.parse(current)
-      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed))
-        base = parsed as Record<string, unknown>
-    } catch {
-      // 旧配置不合法时按空配置处理，补丁键仍然生效（与 GUI 设置面板行为一致）
-    }
-  }
-  const merged: Record<string, unknown> = { ...base }
-  for (const [key, value] of Object.entries(patch)) {
-    if (value === null) delete merged[key]
-    else merged[key] = value
-  }
-  return JSON.stringify(merged)
-}
-
-/** 与 GUI 建节点同源的初始配置；agent 提供的键在其上合并（null 删除键）。 */
-function initialConfigString(spec: NodeTypeSpec, patch: Record<string, unknown> | undefined, bindings: FeatureBinding[]): string {
-  const base = spec.initialConfig
-    ? flowInitialConfig(spec.type, spec.initialConfig, bindings)
-    : ''
-  if (!patch) return base
-  return mergeConfig(base, patch)
 }
 
 function resolvedPorts(spec: NodeTypeSpec, nodeType: string, config: string, h: number, compositeManifest?: CompositeManifest): {
@@ -294,6 +266,7 @@ export function planGraphPatch(
       continue
     }
     if (op.action === 'node.update') {
+      if (op.timelineEditPlan) return fail(index, 'INVALID_INPUT', 'Timeline marker edits require main-process media validation')
       const id = refToId.get(op.nodeId) ?? idOf(op.nodeId)
       const node = nodes.get(id)
       if (!node || !node.exists) return fail(index, 'NODE_NOT_FOUND', op.nodeId)

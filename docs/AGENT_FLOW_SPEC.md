@@ -379,7 +379,7 @@ machine-truth: src/shared/agent-flow/*.ts · src/main/agent-flow/coordinator-hos
 | --- | --- |
 | `ai-process@1` | 只开放 `params.mode: "json"`；固定 `featureKey`、`expectedModelKey`（连接标识 `::` 模型标识）、已注册 `jsonSchema` 与 `requestBudgetBytes`（1 至 262144）。使用真实 `in-text` / `in-json` 端口，结果为 `out-json`。模型绑定不符、请求过大或输出不是所声明的 JSON 均不可交付。 |
 | `asr-subtitle@1` | 仅本地；`in-audio` 与 `in-video` 必须二选一。`out-subtitle`（`voice.subtitle@1`）和 `out-text` 必须来自同一成功运行，全文与字幕一致并原子入账；无语音、旧回执或第二份写入失败不能交付。 |
-| `timeline@2` | 新建 FlowGraph 只暴露自动拼装，至少一条图片或视频；可另选音频、字幕。按真素材与主流时长预检，不能把目标描述或外部任意文档当作已授权轨道，不能改写已保存的时间线。只接回本次成功后登记的独立 `out-video`。 |
+| `timeline@3` | 新建 FlowGraph 只暴露自动拼装，至少一条图片或视频；可另选音频、字幕。仅可见画布支持有序片段列表，Agent Flow 仍需逐项核验冻结媒体授权。按真素材与主流时长预检，不能把目标描述或外部任意文档当作已授权轨道，不能改写已保存的时间线。只接回本次成功后登记的独立 `out-video`。 |
 
 **AF-11.9a【现行：Pi 双节点兼容准入】** 普通 AI 对话是独立会话，尚未声明为 Flow 可调度载体。已保存的普通 AI 处理目标可以在既有手工 Flow 中运行文本、Markdown 或 JSON，但不得继承独立节点的活跃 Pi Skill/MCP/自动安装授权；空绑定和已有兼容内置 Skill 仍按原语义处理。故障在画布控制关联/运行前、宿主准入及命令账本派发前检查，执行器再次防御；不得为了运行自动删除用户的配置、静默降级执行引擎或在诊断中回显能力正文。已提交回执、保存的产物和历史端口投影保留原义。
 

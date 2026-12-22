@@ -122,3 +122,10 @@ MCP 直达工具也收 `{input, requestId?, idempotencyKey?}`；通过元工具�
    {"projectId":"PROJECT","items":[{"kind":"text","ref":"brief","text":"场景简介","x":0,"y":80},{"kind":"media","ref":"photo","mediaId":"IMAGE_ID","x":400,"y":80},{"kind":"media","ref":"clip","mediaId":"VIDEO_ID","x":800,"y":80}]}
    ```
 3. 打开目标画布。把回执中的 `data.patch` 原样作为 `graph.patch.propose` 的输入，经画布人工确认落盘。有直接编辑权限时也可交给既有 `graph.patch`。二者都是单批写入，不必逐素材落盘；`expectedGraphVersion` 已绑定，冲突需重读、重规划，不自动重放。写入回执核对 ref → nodeId 后再用 `graph.get` 核对坐标，`node.get` 核对正文和内容。计划本身不会运行节点。
+
+### 官方模板：先发现，复制到打开的画布，最后再决定是否运行
+
+1. `node.library.search({"source":"official","query":"分镜","limit":10})` 与画布的官方目录一致，按模板名称、节点标题及节点类型匹配（个人模板另支持正文检索）；`node.library.list` 只列摘要。两者 `source` 可选：`all`（默认）、`official`、`personal`。先过滤再分页；摘要不含源提示词或素材。使用返回的 `id`（包含固定模板版本），不要猜测 ID。
+2. `node.library.get({"entryId":"<id>"})` 核对版本、节点与端口拓扑。官方 `source=official`、`templateVersion` 标识随软件发布的只读结构，不是用户持久化资源。个人条目没有模板版本号。
+3. 打开目标画布后，带 `projectId`、`expectedGraphVersion`、`entryId` 和可选落点 `x,y` 提交 `node.library.insert`；写操作使用幂等键。回执只表示复制与保存，不表示运行、生成、计费或发布。用户或 Agent 随后可以修改副本、绑定真实素材，并按正常费用及运行门槛执行。
+4. 官方定义不可改名、覆盖或删除（`OFFICIAL_TEMPLATE_READ_ONLY`）；若需保存自定义版本，将编辑后的实例选择后 `node.library.compose`。若要把组合变成可独立执行的固定版本，仍须按正常流程验证并发布；官方 `entryId` 不是 `composite.execute` 的能力 ID。

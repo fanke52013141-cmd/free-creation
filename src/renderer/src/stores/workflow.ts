@@ -1,5 +1,6 @@
 // 节点库条目存储：经主进程 SQLite 保存为本机可复用节点/组合。
 import { withoutChatAttachments } from '@shared/engine/chat-data'
+import { storyboardTemplateText } from '@shared/engine/storyboard-template-text'
 import { create } from 'zustand'
 import { templateEdgeOrder } from '@shared/template-edge-order'
 import type { CanvasEdge, CanvasNode } from '@shared/types'
@@ -144,7 +145,9 @@ export function extractTemplateFromSelection(
       dy: n.y,
       w: n.props.w,
       h: n.props.h,
-      text: withoutChatAttachments(n.props.nodeType, n.props.text),
+      text: n.props.nodeType === 'storyboard'
+        ? storyboardTemplateText(n.props.text, n.meta.storyboardFrameRefs)
+        : withoutChatAttachments(n.props.nodeType, n.props.text),
       config: n.props.config
     }))
   )

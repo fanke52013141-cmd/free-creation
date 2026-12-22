@@ -375,6 +375,29 @@ describe('真实宫格拆分', () => {
     return { version: 1, rows: 2, columns: 3, scalePercent: 100, ...overrides }
   }
 
+  it('非均匀分线按原像素行优先裁切且不修改源 PNG', async () => {
+    resetTransformState()
+    const original = quadrants()
+    const sourceId = await stageImage('src-uneven', 60, 40, original)
+    const row = h.rows.find(r => r.id === sourceId)!
+    const before = await readFile(join(h.dataDir, row.path))
+    const ref = await decode(before)
+    const { transformImageSplit } = await import('../src/main/media/image-transform')
+    const output = await transformImageSplit({ projectId: 'p1', sourceMediaId: sourceId,
+      config: splitConfig({ rows: 2, columns: 2, xCuts: [0.6], yCuts: [0.35] }) })
+    const expected = [[0, 0, 36, 14], [36, 0, 24, 14], [0, 14, 36, 26], [36, 14, 24, 26]]
+    let pixelCount = 0
+    for (const [i, asset] of output.entries()) {
+      const image = await decode(asset)
+      const [left, top, width, height] = expected[i]
+      expect([image.width, image.height]).toEqual([width, height])
+      for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
+        expect(image.at(x, y)).toEqual(ref.at(left + x, top + y)); pixelCount++
+      }
+    }
+    expect(pixelCount).toBe(2400)
+    expect(await readFile(join(h.dataDir, row.path))).toEqual(before)
+  })
   it('3×2 拆出 6 张独立 PNG：每格恰好 40×30、只含自己那格的颜色', async () => {
     resetTransformState()
     const sourceId = await stageImage('src-split', 120, 60, cells())

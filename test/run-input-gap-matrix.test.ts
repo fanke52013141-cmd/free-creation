@@ -63,9 +63,11 @@ describe('T1 缺口判定矩阵 · 空正文无连线', () => {
     'code',
     'state-machine',
     'agent',
-    'ai-review',
-    'director'
+    'ai-review'
   ]
+  it('退役导演台没有入口，也无从收集运行输入', () => {
+    expect(getNodeType('director')).toBeUndefined()
+  })
   it.each(shouldNotPrompt)('%s 空输入时不列缺口（覆盖现状）', (type) => {
     expect(getNodeType(type)).toBeDefined()
     expect(gaps(type)).toEqual([])

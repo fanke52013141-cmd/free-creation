@@ -5,7 +5,7 @@
 import type { MediaAsset, PortType } from '../types'
 import type { NodeValue } from './values'
 import { TEXT_MERGE_SEPARATOR } from './helpers'
-import type { DirectorCamera } from '../director-data'
+import type { CameraParameters } from '../camera-parameters'
 import { validateNodeSchema } from '../node-schemas'
 
 export interface NodeValuePacket {
@@ -81,7 +81,7 @@ export function iterationItemValue(
           ? Object.fromEntries(Object.entries(item).filter(([key]) => key !== 'kind'))
           : item
     if (validateNodeSchema({ id: 'previs.camera', version: 1 }, camera).ok) {
-      return { kind: 'camera', data: camera as Partial<DirectorCamera> }
+      return { kind: 'camera', data: camera as Partial<CameraParameters> }
     }
   }
   if (

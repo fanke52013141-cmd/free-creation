@@ -35,6 +35,7 @@ const imageOutputFields = {
 
 const imageGeneration = z
   .object({
+    requireReference: z.boolean().optional(),
     featureKey: featureKey.optional(),
     modelKey: modelKey.optional(),
     size: z.string().trim().min(1).max(40).optional(),
@@ -54,6 +55,7 @@ const videoGeneration = z
     params: z
       .object({
         ratio: z.string().trim().min(1).max(20).optional(),
+        sourceOperation: z.enum(['edit', 'extend']).optional(),
         duration: z.union([z.literal(-1), z.number().positive().max(120)]).optional(),
         resolution: z.string().trim().min(1).max(20).optional(),
         generateAudio: z.boolean().optional(),

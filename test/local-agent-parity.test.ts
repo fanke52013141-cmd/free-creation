@@ -101,7 +101,7 @@ describe('运行时目录与 Registry 一致', () => {
     // 限制项必须是可读的真实边界，不能是空数组或占位符。
     expect(Array.isArray(data.limitations)).toBe(true)
     expect(data.limitations.length).toBeGreaterThan(0)
-    expect(data.limitations).toContain('DIRECTOR_PUBLISH_REQUIRES_HUMAN_AUTHORIZATION')
+    expect(data.limitations).not.toContain('DIRECTOR_PUBLISH_REQUIRES_HUMAN_AUTHORIZATION')
     expect(data.limitations).toContain('DESKTOP_HANDSHAKE_REQUIRED')
   })
 

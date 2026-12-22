@@ -7,6 +7,7 @@ export interface GraphPatchPreviewSummary {
   nodeDeleted: number
   edgeCreated: number
   edgeDeleted: number
+  timelineMarkers?: string[]
 }
 
 export interface GraphPatchDeletionImpact {
@@ -28,6 +29,7 @@ export function graphPatchSummaryText(summary: GraphPatchPreviewSummary): string
   if (summary.nodeDeleted) parts.push(`删除 ${summary.nodeDeleted} 个节点`)
   if (summary.edgeCreated) parts.push(`新增 ${summary.edgeCreated} 条连线`)
   if (summary.edgeDeleted) parts.push(`删除 ${summary.edgeDeleted} 条连线`)
+  if (summary.timelineMarkers?.length) parts.push(`轨道剪辑 ${summary.timelineMarkers.length} 项（手工轨道）`)
   return parts.join(' · ') || '无节点或连线的增删改'
 }
 
@@ -60,5 +62,5 @@ export function graphPatchConfirmationMessage(
     (targets.length > 2 ? `；另有 ${targets.length - 2} 项，请先在画布预览核对` : '')
   const nodes = impact.nodes.length ? `\n删除节点：${boundedNames(impact.nodes)}。` : ''
   const edges = impact.edges.length ? `\n删除连线：${boundedNames(impact.edges)}。` : ''
-  return `外部 Agent 请求将预览「${clean(name, 120)}」落到画布。\n${graphPatchSummaryText(summary)}。${nodes}${edges}`
+  return `外部 Agent 请求将预览「${clean(name, 120)}」落到画布。\n${graphPatchSummaryText(summary)}。${nodes}${edges}${summary.timelineMarkers?.length ? `\n${summary.timelineMarkers.slice(0,3).join('；')}${summary.timelineMarkers.length>3 ? '；其余见画布预览' : ''}` : ''}`
 }

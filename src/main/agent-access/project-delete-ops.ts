@@ -49,11 +49,6 @@ function deletionOccupied(id: string): boolean {
       .prepare(
         "SELECT 1 FROM runs WHERE project_id=? AND status IN ('queued','running','waiting') LIMIT 1"
       )
-      .get(id) ||
-    db
-      .prepare(
-        "SELECT 1 FROM director_publish_requests WHERE project_id=? AND status='executing' LIMIT 1"
-      )
       .get(id)
   )
 }

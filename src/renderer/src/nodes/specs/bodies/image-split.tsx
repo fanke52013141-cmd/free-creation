@@ -1,9 +1,11 @@
+import './image-split-controls.css'
 import { useEffect, useRef, useState } from 'react'
 import { useEditor, useValue } from 'tldraw'
 import { nodePageIndex } from '../../../canvas/node-page-index'
 import { focusCanvas } from '../../../canvas/focus-canvas'
 import {
   buildImageSplitTiles,
+  gridCuts,
   imageSplitCount,
   maxImageSplitColumns,
   parseImageSplitConfig,
@@ -224,7 +226,10 @@ export function ImageSplitSettings({ shape, editor }: NodeSettingsProps): React.
   const source = gatherUpstreamMedia(editor, shape.id, 'in-image', 'image')
   const noSourceLine = useSourceWiringNotice(editor, shape.id, 'in-image', '原图')
   const running = ['queued', 'pending', 'running'].includes(shape.props.exec)
-  const tiles = buildImageSplitTiles(config)
+  const [draft, setDraft] = useState<{ key: string; patch: Partial<ImageSplitConfig> } | null>(null)
+  const previewKey = JSON.stringify([shape.id, source?.mediaPath, config])
+  const display = draft?.key === previewKey && !running ? { ...config, ...draft.patch } : config
+  const tiles = buildImageSplitTiles(display)
   const columnCap = maxImageSplitColumns(config.rows)
 
   const save = (partial: Partial<ImageSplitConfig>, reason: string): void => {
@@ -294,6 +299,8 @@ export function ImageSplitSettings({ shape, editor }: NodeSettingsProps): React.
         <strong>
           {config.rows} × {config.columns} = {imageSplitCount(config)} 份
         </strong>
+        {(config.xCuts || config.yCuts) && <button type="button" disabled={running}
+          onClick={() => save({ xCuts: undefined, yCuts: undefined }, 'image-split-equal-grid')}>恢复等分</button>}
       </p>
       {source ? (
         <div
@@ -332,6 +339,47 @@ export function ImageSplitSettings({ shape, editor }: NodeSettingsProps): React.
               <em>{tile.index + 1}</em>
             </span>
           ))}
+          {!running && (['xCuts', 'yCuts'] as const).flatMap((axis) => {
+            const horizontal = axis === 'xCuts'
+            const cuts = gridCuts(horizontal ? config.columns : config.rows, display[axis])
+            return cuts.map((at, i) => {
+              const min = (cuts[i - 1] ?? 0) + 0.0001
+              const max = (cuts[i + 1] ?? 1) - 0.0001
+              const patch = (value: number): Partial<ImageSplitConfig> => ({
+                [axis]: cuts.map((v, n) => n === i ? Math.min(max, Math.max(min, value)) : v)
+              })
+              const position = (el: HTMLElement, x: number, y: number): number => {
+                const rect = el.parentElement!.getBoundingClientRect()
+                return horizontal ? (x - rect.left) / rect.width : (y - rect.top) / rect.height
+              }
+              return <button type="button" role="slider" key={axis + i}
+                className={'split-cut-handle ' + (horizontal ? 'split-cut-x' : 'split-cut-y')}
+                aria-label={`${horizontal ? '竖' : '横'}分割线 ${i + 1}`}
+                aria-orientation={horizontal ? 'horizontal' : 'vertical'} aria-valuemin={Math.floor(min * 100)}
+                aria-valuemax={Math.ceil(max * 100)} aria-valuenow={Number((at * 100).toFixed(2))}
+                title="拖动分线；方向键微调"
+                style={horizontal ? { left: `${at * 100}%` } : { top: `${at * 100}%` }}
+                onPointerDown={(e) => { if (e.button !== 0) return; e.stopPropagation(); e.currentTarget.setPointerCapture(e.pointerId) }}
+                onPointerMove={(e) => { if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+                  e.stopPropagation()
+                  setDraft({ key: previewKey, patch: patch(position(e.currentTarget, e.clientX, e.clientY)) })
+                } }}
+                onPointerUp={(e) => { if (!e.currentTarget.hasPointerCapture(e.pointerId)) return
+                  e.stopPropagation(); e.currentTarget.releasePointerCapture(e.pointerId)
+                  save(patch(position(e.currentTarget, e.clientX, e.clientY)), 'image-split-separator')
+                  setDraft(null)
+                }}
+                onLostPointerCapture={() => setDraft(null)}
+                onPointerCancel={() => setDraft(null)}
+                onKeyDown={(e) => {
+                  const decrease = e.key === (horizontal ? 'ArrowLeft' : 'ArrowUp')
+                  const increase = e.key === (horizontal ? 'ArrowRight' : 'ArrowDown')
+                  if (!decrease && !increase) return
+                  e.preventDefault(); e.stopPropagation()
+                  save(patch(at + (increase ? 0.01 : -0.01)), 'image-split-separator')
+                }} />
+            })
+          })}
         </div>
       ) : (
         <div className="crop-no-source">{noSourceLine.replace('，运行会跳过。', '')}</div>

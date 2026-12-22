@@ -4,6 +4,8 @@ import { RunTimeline } from './RunTimeline'
 // 节点流：列出用户保存的单节点或多节点组合，并允许搜索、添加和删除。
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useValue, type Editor, type TLShapeId } from 'tldraw'
+import { listOfficialFlowTemplates } from '@shared/official-flows'
+import { OfficialFlowCards } from './OfficialFlowCards'
 import type { MediaAsset } from '@shared/types'
 import type { CompositeCapabilitySummary } from '@shared/composite/types'
 import type { NodeCardShape } from './NodeCardShape'
@@ -124,6 +126,7 @@ function WorkflowPanel({
   const wfRemove = useWorkflowStore((s) => s.remove)
   const wfRename = useWorkflowStore((s) => s.rename)
   const [query, setQuery] = useState('')
+  const [source, setSource] = useState<'all' | 'personal' | 'official'>('all')
   const [focusedCapabilityId, setFocusedCapabilityId] = useState(initialCapabilityId)
   const [compositePage, setCompositePage] = useState<{
     key: string
@@ -134,7 +137,12 @@ function WorkflowPanel({
   const [renamingTemplate, setRenamingTemplate] = useState<WorkflowTemplate | null>(null)
   const scrollRef = useRef<HTMLDivElement>(null)
   const needle = query.trim().toLocaleLowerCase()
-  const visibleTemplates = focusedCapabilityId
+  const officialTemplates = useMemo(listOfficialFlowTemplates, [])
+  const visibleOfficial = source === 'personal' || focusedCapabilityId ? [] : officialTemplates.filter(template =>
+    [template.name, ...template.nodes.flatMap(node => [node.title, node.nodeType])]
+      .some(value => value.toLocaleLowerCase().includes(needle)))
+  const showPersonal = source !== 'official'
+  const visibleTemplates = !showPersonal || focusedCapabilityId
     ? []
     : templates.filter((template) =>
         [template.name, ...template.nodes.flatMap((node) => [node.title, node.nodeType])].some(
@@ -144,7 +152,7 @@ function WorkflowPanel({
   const compositeQuery = focusedCapabilityId ?? query.trim()
   const compositeKey = JSON.stringify([refreshKey, projectId, focusedCapabilityId, compositeQuery])
   const activePage = compositePage?.key === compositeKey ? compositePage : undefined
-  const visibleComposites = activePage?.items ?? []
+  const visibleComposites = showPersonal ? (activePage?.items ?? []) : []
 
 
   useEffect(() => {
@@ -338,11 +346,19 @@ function WorkflowPanel({
             aria-label="搜索节点流"
           />
         </label>
-        {(templateFailed || activePage?.failed) ? (
+        <div role="group" aria-label="节点流来源" className="workflow-source-filter">
+          {([['all', '全部'], ['personal', '我的'], ['official', '官方模板']] as const).map(([id, label]) => (
+            <button type="button" key={id} aria-pressed={source === id} onClick={() => {
+              setFocusedCapabilityId(undefined)
+              setSource(id)
+            }}>{label}</button>
+          ))}
+        </div>
+        {showPersonal && (templateFailed || activePage?.failed) ? (
           <p className="side-panel-empty" role="alert">部分节点流读取失败，请重试。</p>
-        ) : visibleTemplates.length === 0 && visibleComposites.length === 0 && (
+        ) : visibleTemplates.length === 0 && visibleComposites.length === 0 && visibleOfficial.length === 0 && (
           <p className="side-panel-empty" role="status">
-            {!templatesLoaded || !activePage
+            {showPersonal && (!templatesLoaded || !activePage)
               ? '正在读取节点流…'
               : needle || focusedCapabilityId
                 ? '没有匹配的节点流。'
@@ -376,7 +392,8 @@ function WorkflowPanel({
             ))}
           </div>
         )}
-        {activePage?.nextOffset != null && (
+        {visibleOfficial.length > 0 && <OfficialFlowCards templates={visibleOfficial} onApply={handleApply} />}
+        {showPersonal && activePage?.nextOffset != null && (
           <button type="button" className="btn-ghost small" disabled={paging}
             onClick={() => {
               setPaging(true)

@@ -78,7 +78,7 @@ const N1_CONTRACT = (): NodeActionState =>
  * 注意：这里刻意**不**把"服务级测试通过"写成 desktop-tested；也不把
  * "有执行器"当成"外部可执行已验收"。
  */
-function familyDefaults(family: 'document' | 'media' | 'paid' | 'conversation' | 'agent' | 'director'): Record<NodeActionId, NodeActionState> {
+function familyDefaults(family: 'document' | 'media' | 'paid' | 'conversation' | 'agent'): Record<NodeActionId, NodeActionState> {
   const common: Record<NodeActionId, NodeActionState> = {
     N1: N1_CONTRACT(),
     N2: C(GRAPH_CONTRACT),
@@ -127,7 +127,7 @@ function familyDefaults(family: 'document' | 'media' | 'paid' | 'conversation' |
 
 interface Overrides {
   contractVersion: number
-  family: 'document' | 'media' | 'paid' | 'conversation' | 'agent' | 'director'
+  family: 'document' | 'media' | 'paid' | 'conversation' | 'agent'
   /** 里程碑真实覆盖到的动作。 */
   desktop?: Partial<Record<NodeActionId, string>>
   extra?: Partial<Record<NodeActionId, NodeActionState>>
@@ -209,7 +209,7 @@ const NODE_TABLE: Record<string, Overrides> = {
     desktop: { N5: `${M} §frame（2000ms 抽帧真实执行）`, N6: `${M} §frame（PNG 产物读取）` }
   },
   'video-clip': {
-    contractVersion: 5,
+    contractVersion: 6,
     family: 'media',
     desktop: {
       N5: `${M} §clip（3–6s 截取双产物，ffprobe 独立核验）`,
@@ -364,9 +364,7 @@ const NODE_TABLE: Record<string, Overrides> = {
       N6: '真窗口：同一脚本通过——human delivery 作为最终输出被图路由采用并投影；qa/agent-human-task-graph/desktop/execute-report.json',
       N7: '真窗口：同一脚本通过——human-task 图节点等待人工提交（不伪造成功）、协调器在人工恢复后完成；qa/agent-human-task-graph/desktop/execute-report.json'
     }
-  },
-  // 导演台
-  director: { contractVersion: 3, family: 'director' }
+  }
 }
 
 function buildEntry(typeId: string, overrides: Overrides): NodeActionMatrixEntry {

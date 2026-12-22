@@ -36,10 +36,8 @@ describe('outputSource 双表同步门禁', () => {
         mismatches.push(`${type}: main 表登记了未注册类型`)
         continue
       }
-      // director 的 manual-publish 是 main 侧 output.get 的元数据口径（发布授权后投影），
-      // GUI 未声明 outputSource（缺省 run），属已登记的例外。
       const effective = spec.outputSource ?? 'run'
-      if (source !== effective && !(type === 'director' && source === 'manual-publish'))
+      if (source !== effective)
         mismatches.push(`${type}: main=${source} gui=${effective}`)
     }
     expect(mismatches).toEqual([])

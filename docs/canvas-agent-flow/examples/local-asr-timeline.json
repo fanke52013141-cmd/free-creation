@@ -62,7 +62,7 @@
       "nodeId": "cut",
       "title": "字幕合成",
       "kind": "capability",
-      "capabilityRef": { "kind": "node", "id": "timeline", "version": "2" },
+      "capabilityRef": { "kind": "node", "id": "timeline", "version": "3" },
       "params": { "assembleMode": "auto", "render": { "width": 640, "height": 360 } },
       "participation": "autonomous",
       "joinPolicy": "all",

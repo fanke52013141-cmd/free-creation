@@ -15,6 +15,8 @@ import { useProjectMedia, useMediaStore } from '../../stores/media'
 import { Icon, type IconName } from '../../components/Icon'
 import { AppSelect } from '../../components/AppSelect'
 import { mediaUrl } from '../../nodes/registry'
+import { saveImageContactSheet } from '../../assets/image-contact-sheet'
+import { CONTACT_SHEET } from '@shared/image-contact-sheet'
 import { useConfirmStore } from '../../stores/confirm'
 import { useToastStore } from '../../stores/toast'
 import { useDragToCanvas } from '../drag-to-canvas'
@@ -113,6 +115,7 @@ export function AssetsPanel({
   const [exporting, setExporting] = useState(false)
   const [deleting, setDeleting] = useState(false)
   const deleteBusy = useRef(false)
+  const sheetBusy = useRef(false)
 
   useEffect(() => {
     void load(projectId)
@@ -292,6 +295,26 @@ export function AssetsPanel({
     }
     editor.setSelectedShapes([shape.id])
     editor.zoomToSelection({ animation: { duration: 220 } })
+  }
+
+  const canSheet = selectedAssets.length > 0 && selectedAssets.length <= CONTACT_SHEET.maxItems &&
+    selectedAssets.every((item) => item.kind === 'image')
+  const handleContactSheet = async (): Promise<void> => {
+    if (sheetBusy.current || exporting || deleting || !canSheet || !listStillCurrent()) return
+    sheetBusy.current = true
+    setExporting(true)
+    try {
+      const selectedMap = new Map(selectedAssets.map(a => [a.id, a]))
+      const ordered = Array.from(selectedIds).flatMap(id => selectedMap.get(id) ?? [])
+      await saveImageContactSheet(projectId, ordered, () => {
+        const state = useMediaStore.getState()
+        return state.projectId === projectId && !state.loadFailed && state.assets === assets
+      })
+      await useMediaStore.getState().refresh(projectId)
+      useToastStore.getState().show('4K 编号看版已保存到项目素材')
+    } catch (error) {
+      useToastStore.getState().show(error instanceof Error ? error.message : '生成看版失败')
+    } finally { sheetBusy.current = false; setExporting(false) }
   }
 
   const handleBatchExport = async (list: IndexedMediaAsset[]): Promise<void> => {
@@ -481,6 +504,11 @@ export function AssetsPanel({
       {selectionMode && (
         <div className="assets-batch-bar">
           <span className="assets-batch-count">已选 {selectedAssets.length} 个</span>
+          {canSheet && <button type="button" className="assets-batch-btn"
+            title="按点选顺序编号，仅生成看版副本，不修改原图"
+            disabled={exporting || deleting} onClick={() => void handleContactSheet()}>
+            生成 4K 编号看版
+          </button>}
           <button
             type="button"
             className="assets-batch-btn"

@@ -110,7 +110,8 @@ export function compileHostedGraphStage(input: {
     for (const port of ports) {
       if (port.dir !== 'in') continue
       // A physical canvas port alone does not grant a Flow tool input.
-      if (node.type === 'ai-process' && !flowTargetContract(node)?.inputs.includes(port.id)) continue
+      if ((node.type === 'ai-process' || node.type === 'timeline') &&
+          !flowTargetContract(node)?.inputs.includes(port.id)) continue
       const kind = stage.kind === 'human-task' ? 'human' : 'tool'
       const required = composite ? port.required : input.requiredPort(id, port.id)
       if (!required && !stage.scopedInputs.selectors.some((selector) => selector.consumer.kind === kind &&

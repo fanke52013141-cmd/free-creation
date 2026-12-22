@@ -71,7 +71,7 @@ const scope = [
   'src/shared/pi-capabilities.ts', 'src/main/pi-capabilities/', 'src/main/ipc/pi-capabilities.ipc.ts',
   'src/shared/skill-agent.ts', 'src/shared/skill-catalog.ts', 'src/main/skill-catalog.ts',
   'src/shared/contracts/', 'src/main/ipc/skill-library.ipc.ts', 'src/main/ipc/flow-agents.ipc.ts', 'src/main/gateway/',
-  'src/shared/agent-access/', 'src/main/agent-access/', 'src/local-agent/',
+  'src/shared/official-flows/', 'src/shared/agent-access/', 'src/main/agent-access/', 'src/local-agent/',
   'src/shared/agent-flow/', 'src/shared/composite/', 'src/renderer/src/composite/',
   'src/main/ipc/flow-assets.ipc.ts', 'src/main/ipc/flow-commands.ipc.ts', 'src/main/ipc/composite.ipc.ts',
   'src/main/store/composite*.repo.ts', 'src/main/diagnostics/',

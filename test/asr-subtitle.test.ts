@@ -48,7 +48,7 @@ function makeCtx(overrides: {
       id: 'shape:test',
       type: overrides.nodeType,
       title: overrides.nodeType,
-      contractVersion: overrides.nodeType === 'timeline' ? 2 : 1,
+      contractVersion: overrides.nodeType === 'timeline' ? 3 : 1,
       x: 0,
       y: 0,
       w: 340,
@@ -159,7 +159,7 @@ describe('asr-subtitle@1 执行器与投影', () => {
   })
 })
 
-describe('timeline@2 自动拼装与字幕烧录', () => {
+describe('timeline@3 自动拼装与字幕烧录', () => {
   it('Agent 自主拼装模式：自动按序拼接两段视频并烧录上游 in-subtitle，且不改写 props.text', async () => {
     const composeTimeline = vi.fn().mockResolvedValue({
       ok: true,

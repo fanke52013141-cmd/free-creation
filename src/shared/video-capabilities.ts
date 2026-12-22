@@ -292,6 +292,8 @@ function profileFor(
     if (model === 'minimax-h3') return H3
   }
   if (specId === 'seedance') {
+    if (model === 'doubao-seedance-2-6-261215') return SEEDANCE_25
+    if (model === 'doubao-seedance-2-5-flash-261115') return { ...SEEDANCE_25, resolutions: ['480p', '720p'], maxReferenceImages: 10, maxReferenceVideos: 5, maxReferenceAudios: 5 }
     if (model.includes('seedance-2-5') || model.includes('seedance-2.5')) return SEEDANCE_25
     if (model.includes('seedance-2-0-mini') || model.includes('seedance-2.0-mini'))
       return SEEDANCE_20_MINI
@@ -329,7 +331,7 @@ export function videoRatioIsDerivedByFrames(
     return Boolean(profileFor(specId, modelId, 'first-last-frame').frameRatioDerived)
   return (
     specId === 'minimax' ||
-    (specId === 'seedance' && canonicalVideoModelId(modelId).includes('seedance-2-5'))
+    (specId === 'seedance' && (canonicalVideoModelId(modelId).includes('seedance-2-5') || canonicalVideoModelId(modelId) === 'doubao-seedance-2-6-261215'))
   )
 }
 
@@ -345,6 +347,7 @@ export function normalizeVideoGenParams(
       : capabilities.defaultRatio
   const defaultDuration = capabilities.defaultDuration
   return {
+    ...(params.sourceOperation ? { sourceOperation: params.sourceOperation } : {}),
     ...(ratio ? { ratio } : {}),
     ...(capabilities.durations.includes(params.duration ?? Number.NaN)
       ? { duration: params.duration }
@@ -356,6 +359,8 @@ export function normalizeVideoGenParams(
       : capabilities.resolutions.includes(capabilities.defaultResolution)
         ? { resolution: capabilities.defaultResolution }
         : {}),
+    ...(params.sourceOperation === 'edit' ? { ratio: 'adaptive', duration: -1 } : {}),
+    ...(params.sourceOperation === 'extend' ? { ratio: 'adaptive' } : {}),
     ...(capabilities.supportsGeneratedAudio ? { generateAudio: params.generateAudio ?? true } : {}),
     ...(capabilities.supportsSeed && typeof params.seed === 'number' ? { seed: params.seed } : {}),
     ...(capabilities.supportsWatermark && typeof params.watermark === 'boolean'
@@ -365,6 +370,7 @@ export function normalizeVideoGenParams(
 }
 
 const VIDEO_PARAM_TYPES = {
+  sourceOperation: 'string',
   ratio: 'string',
   resolution: 'string',
   duration: 'number',
@@ -383,6 +389,7 @@ export function videoParamsShapeIssue(params: unknown): string | undefined {
     Object.entries(params).some(
       ([key, value]) =>
         !Object.hasOwn(VIDEO_PARAM_TYPES, key) ||
+        (key === 'sourceOperation' && value !== undefined && value !== 'edit' && value !== 'extend') ||
         (value !== undefined &&
           typeof value !== VIDEO_PARAM_TYPES[key as keyof typeof VIDEO_PARAM_TYPES]) ||
         (typeof value === 'number' && !Number.isSafeInteger(value))
@@ -417,7 +424,7 @@ export function videoCapabilityIssues(
     issues.push('当前模型的首尾帧按首图决定画幅，请移除自定义画幅')
   if (params.ratio !== undefined && !capabilities.ratios.includes(params.ratio))
     issues.push(`当前模型不支持画幅 ${params.ratio}`)
-  if (params.duration !== undefined && !capabilities.durations.includes(params.duration))
+  if (params.duration !== undefined && !(params.sourceOperation === 'edit' && params.duration === -1) && !capabilities.durations.includes(params.duration))
     issues.push(`当前模型不支持时长 ${params.duration}s`)
   if (params.resolution !== undefined && !capabilities.resolutions.includes(params.resolution))
     issues.push(`当前模型不支持清晰度 ${params.resolution}`)

@@ -8,7 +8,7 @@ import type { NodeExecutionContext, NodeExecutionResult } from '../executor-type
 import { capabilityFailure, unavailableLocalCapability } from '../preflight'
 import { isMediaTransformCancelledEnvelope, runCancellableMedia } from '../media-cancel'
 import { appendMediaResult, serializeMediaResultCollection } from '../values'
-import { inputJson, inputMedia } from '../inputs'
+import { inputJson, inputMedia, iterationItemValue } from '../inputs'
 import {
   DEFAULT_SUBTITLE_STYLE,
   TIMELINE_LIMITS,
@@ -169,6 +169,22 @@ async function autoAssembleFromInputs(
   const subtitleTrackId = data.tracks[2].id
 
   const videos = inputMedia(ctx.inputs, 'in-video', 'video')
+  const lists = ctx.inputs.get('in-items') ?? []
+  if (lists.length) {
+    if (lists.length !== 1 || videos.length) throw new TimelineInputError('有序视频片段和单个视频输入只能选一种')
+    const value = lists[0].value
+    if (value.kind !== 'json' || !Array.isArray(value.data) || !value.data.length || value.data.length > 12)
+      throw new TimelineInputError('有序视频片段需要 1–12 段视频')
+    const assets = await ctx.gateway.listProjectMedia?.(ctx.projectId)
+    if (!assets?.ok) throw new TimelineInputError('无法读取当前项目媒体库，未开始合成')
+    for (const [i, row] of value.data.entries()) {
+      if (!row || typeof row !== 'object' || Array.isArray(row) || row.index !== i + 1)
+        throw new TimelineInputError('视频片段列表缺项或顺序不完整')
+      const ref = iterationItemValue(row, 'video', { projectId: ctx.projectId, assets: assets.data })
+      if (ref.kind !== 'video') throw new TimelineInputError('列表含非视频、已删除或不属于本项目的素材')
+      videos.push(ref)
+    }
+  }
   const images = inputMedia(ctx.inputs, 'in-image', 'image')
   const audios = inputMedia(ctx.inputs, 'in-audio', 'audio')
   const subtitles = extractValidSubtitles(ctx)
@@ -263,9 +279,14 @@ export async function timelineExecutor(ctx: NodeExecutionContext): Promise<NodeE
   const parsed = parseTimeline(ctx.shape.props.text)
   if (!parsed.ok) return { status: 'failed', reason: parsed.reason }
 
+  if (ctx.inputs instanceof Map && ctx.inputs.get('in-items')?.length &&
+      render.assembleMode === 'manual' && parsed.data.clips.length) {
+    return { status: 'failed', reason: '已手工编排轨道；请明确切换到自动拼装后再使用片段列表', diagnosticPhase: 'input' }
+  }
   const hasUpstreamVisual =
     ctx.inputs instanceof Map &&
-    (inputMedia(ctx.inputs, 'in-video', 'video').length > 0 ||
+    (Boolean(ctx.inputs.get('in-items')?.length) ||
+      inputMedia(ctx.inputs, 'in-video', 'video').length > 0 ||
       inputMedia(ctx.inputs, 'in-image', 'image').length > 0)
   const shouldAutoAssemble =
     (render.assembleMode === 'auto' && hasUpstreamVisual) ||

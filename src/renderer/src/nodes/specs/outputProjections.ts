@@ -4,7 +4,7 @@
 // 这些函数由各自 NodeTypeSpec 直接注册。运行器和手动触发都只调用
 // projectNodeOutputs(shape)，不再维护按 nodeType 分支的中央投影器。
 import type { NodeCardShape } from '../../canvas/NodeCardShape'
-import { projectAiProcessOutputsShared } from '@shared/engine/family-projections'
+import { projectAiProcessOutputsShared, projectStoryboardOutputsShared } from '@shared/engine/family-projections'
 import { readWebsiteLink } from '@shared/website-link'
 import { parseChat, chatOutputText } from '@shared/engine/chat-data'
 import { validateNodeSchema } from '@shared/node-schemas'
@@ -15,16 +15,9 @@ import {
   parseMediaResultCollection,
   parseNodeExtra,
   parseStoredIterateResult,
-  parseStoredNodeValue,
-  storyboardSummary
+  parseStoredNodeValue
 } from '../nodeValues'
 import { outputFieldPortId, outputPortId, parseCodeConfigs } from '../../engine/executors/code'
-import {
-  parseDirectorProject,
-  parseDirectorPublishRecord,
-  isDirectorPublishCurrent,
-  type DirectorPublishRecord
-} from '../director-data'
 import { parseStructuredDataConfig } from '../structured-data'
 import { readNodeRunRecord } from '../../engine/runRecord'
 import { parseVocalSeparationResult } from '../../engine/executors/vocalSeparate'
@@ -187,40 +180,7 @@ export const projectTimelineOutputs = (shape: NodeCardShape): RawNodeOutputs =>
  * 圈定产物，再按 MIME 主类型各取最近一条，而不是共用 latestResultMediaOutput
  * 的「最后一条」。
  */
-export const projectVideoClipOutputs = (shape: NodeCardShape): RawNodeOutputs => {
-  const collection = parseMediaResultCollection(
-    typeof shape.meta?.nodeResult === 'string' ? shape.meta.nodeResult : ''
-  )
-  const results = collection?.results
-  if (!results?.length) return latestResultMediaOutput(shape, 'video', 'out-video')
-  const lastRun = readNodeRunRecord(shape.meta?.nodeRun)
-  if (lastRun?.status === 'failed') return {}
-  // 结果集合跨运行累积（appendMediaResult 追加旧集合）。先跑「画面+音频」再改
-  // 「仅画面」重跑后，若不过滤 runId，out-audio 会继续投影上一轮旧音频。按本次
-  // 运行 runId 圈定产物；旧数据没有可匹配的 runId 时回退原有「按 MIME 各取最近
-  // 一条」行为（R-06）。
-  const currentRunResults = lastRun ? results.filter((item) => item.runId === lastRun.runId) : []
-  const effective = currentRunResults.length > 0 ? currentRunResults : results
-  const byKind = (kind: 'video' | 'audio'): (typeof results)[number] | undefined =>
-    effective.filter((item) => (item.mime ?? '').startsWith(`${kind}/`)).at(-1)
-  const output: RawNodeOutputs = {}
-  const name = shape.props.title ? { name: shape.props.title } : {}
-  for (const [kind, portId] of [
-    ['video', 'out-video'],
-    ['audio', 'out-audio']
-  ] as const) {
-    const item = byKind(kind)
-    if (item)
-      output[portId] = {
-        kind,
-        mediaId: item.mediaId,
-        mediaPath: item.mediaPath,
-        mime: item.mime,
-        ...name
-      }
-  }
-  return output
-}
+export { projectVideoClipOutputs } from '@shared/engine/deterministic-projections'
 
 export const projectVideoAudioOutputs = (shape: NodeCardShape): RawNodeOutputs =>
   latestResultMediaOutput(shape, 'audio', 'out-audio')
@@ -383,15 +343,8 @@ export const projectCodeOutputs = (shape: NodeCardShape): RawNodeOutputs => {
   return {}
 }
 
-export const projectStoryboardOutputs = (shape: NodeCardShape): RawNodeOutputs => {
-  const data = parseNodeRecord(shape.props.text)
-  if (!data || !Array.isArray(data.shots)) return {}
-  const text = storyboardSummary(data.shots)
-  return {
-    'out-json': { kind: 'json', data },
-    ...(text ? { 'out-text': { kind: 'text' as const, text } } : {})
-  }
-}
+export const projectStoryboardOutputs = (shape: NodeCardShape): RawNodeOutputs =>
+  projectStoryboardOutputsShared(shape)
 
 export const projectAiProcessOutputs = (shape: NodeCardShape): RawNodeOutputs =>
   projectAiProcessOutputsShared(shape)
@@ -401,43 +354,4 @@ export const projectIterateOutputs = (shape: NodeCardShape): RawNodeOutputs => {
     typeof shape.meta?.nodeResult === 'string' ? shape.meta.nodeResult : ''
   )
   return parsed ? { 'out-items': { kind: 'json', data: parsed.items } } : {}
-}
-
-export const projectDirectorOutputs = (shape: NodeCardShape): RawNodeOutputs => {
-  let published: DirectorPublishRecord | null = null
-  try {
-    published = parseDirectorPublishRecord(
-      typeof shape.meta?.nodeResult === 'string' ? JSON.parse(shape.meta.nodeResult) : null
-    )
-  } catch {
-    // 损坏运行记录不得成为下游输入。
-  }
-  const project = parseDirectorProject(readNodeConfig(shape))
-  const currentPublish = isDirectorPublishCurrent(project, published) ? published : null
-  return {
-    'out-project': { kind: 'json', data: project },
-    ...(currentPublish?.frame
-      ? {
-          'out-frame': {
-            kind: 'image' as const,
-            mediaId: currentPublish.frame.mediaId,
-            mediaPath: currentPublish.frame.mediaPath,
-            mime: currentPublish.frame.mime
-          }
-        }
-      : {}),
-    ...(currentPublish?.video
-      ? {
-          'out-preview-video': {
-            kind: 'video' as const,
-            mediaId: currentPublish.video.mediaId,
-            mediaPath: currentPublish.video.mediaPath,
-            mime: currentPublish.video.mime
-          }
-        }
-      : {}),
-    ...(currentPublish
-      ? { 'out-camera': { kind: 'camera' as const, data: currentPublish.camera } }
-      : {})
-  }
 }

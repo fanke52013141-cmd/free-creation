@@ -1,4 +1,7 @@
 import { createShapeId, type Editor, type TLShapeId } from 'tldraw'
+import { isOfficialFlowId } from '@shared/official-flows'
+import { initialConfigString } from './initial-node-config'
+import { useGatewayStore } from '../stores/gateway'
 import type { CompositeCapabilitySummary } from '@shared/composite/types'
 import { prepareTimelineWrite, type TimelineMediaCatalog } from '@shared/timeline-document'
 import { useMediaStore } from '../stores/media'
@@ -48,7 +51,26 @@ export function addNodeLibraryEntry(
   // 先核完整批，不能插入前几个节点后才发现轨道素材属于别的项目。原模板保持不变。
   let media: TimelineMediaCatalog | undefined
   const prepared: WorkflowTemplate['nodes'] = []
-  for (const node of entry.nodes) {
+  const official = isOfficialFlowId(entry.id)
+  for (const original of entry.nodes) {
+    let node = original
+    if (official) {
+      const spec = getNodeType(original.nodeType)
+      if (!spec) return { nodeIds: [], skippedEdges: 0, error: '该模板包含当前版本不支持的节点。' }
+      // The CLI/MCP graph-patch path uses exactly the same catalog and initial defaults.
+      // Bindings are read locally at insertion; neither template browsing nor insertion executes anything.
+      let patch: Record<string, unknown> | undefined
+      if (original.config) {
+        try {
+          const parsed: unknown = JSON.parse(original.config)
+          if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error()
+          patch = parsed as Record<string, unknown>
+        } catch {
+          return { nodeIds: [], skippedEdges: 0, error: '该模板节点配置无效，未插入画布。' }
+        }
+      }
+      node = { ...original, config: initialConfigString(spec, patch, useGatewayStore.getState().modelBindings) }
+    }
     if (node.nodeType !== 'timeline' || !node.text) {
       prepared.push(node)
       continue

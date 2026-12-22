@@ -21,8 +21,7 @@ import {
   projectStructuredOutputsShared,
   projectStoryboardOutputsShared,
   projectIterateOutputsShared,
-  projectAiProcessOutputsShared,
-  projectDirectorOutputsShared
+  projectAiProcessOutputsShared
 } from './family-projections'
 
 // These exact functions are registered by the desktop NodeTypeSpecs.
@@ -109,7 +108,6 @@ export const DETERMINISTIC_PROJECTIONS = {
   structured: projectStructuredOutputsShared,
   storyboard: projectStoryboardOutputsShared,
   iterate: projectIterateOutputsShared,
-  director: projectDirectorOutputsShared,
   'ai-process': projectAiProcessOutputsShared,
   'ai-review': projectReviewOutputs,
   agent: projectAgentOutputs,
@@ -259,6 +257,26 @@ export function projectVideoClipOutputs(shape: NodeShape): RawNodeOutputs {
         ...name
       }
   }
+  // Only a complete run with the batch tag should ever be fed to iterate, never previous outputs.
+  const last = results.at(-1)
+  const activeRun = run && typeof run.runId === 'string' ? run.runId : last?.runId
+  const batchId=last?.clipRange?.batchId
+  const batch = activeRun && batchId && (!run || (run.status !== 'cancelled' && run.status !== 'skipped'))
+    ? results.filter(v => v.runId === activeRun && v.clipRange?.batchId===batchId)
+    : []
+  if (batch.length && batch.length===last?.clipRange?.total && batch.every((v,i)=>v.clipRange?.index===i+1))
+    output['out-items'] = {
+      kind: 'json',
+      data: batch.map((v, index) => ({
+        id: v.mediaId,
+        index: index + 1,
+        startMs:v.clipRange!.startMs,endMs:v.clipRange!.endMs,
+        kind: v.mime?.startsWith('audio/') ? 'audio' : 'video',
+        mediaId: v.mediaId,
+        mediaPath: v.mediaPath,
+        mime: v.mime ?? ''
+      }))
+    }
   return output
 }
 

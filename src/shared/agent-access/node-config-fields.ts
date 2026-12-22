@@ -25,7 +25,7 @@ import { DEFAULT_VIDEO_CLAY_CONFIG, DEFAULT_VIDEO_DEPTH_CONFIG } from '../video-
 import { DEFAULT_VOICE_DESIGN_CONFIG, VOICE_DESIGN_PREVIEW_LIMIT } from '../voice-design'
 import { normalizeWebsiteUrl } from '../website-link'
 import { DEFAULT_SOUND_ADJUST_CONFIG } from '../sound-adjust'
-import { DEFAULT_SPEECH_CONFIG, SPEECH_BACKENDS, isSpeechLanguageBoostSupported } from '../speech'
+import { ARK_AUDIO_MODEL, DEFAULT_SPEECH_CONFIG, SPEECH_BACKENDS, isSpeechLanguageBoostSupported } from '../speech'
 import { VIDU_GIF_PRESETS } from '../vidu-models'
 import { videoCapabilitiesFor } from '../video-capabilities'
 import { AI_PROCESS_MAX_OUTPUT_TOKENS } from '../engine/ai-process-limits'
@@ -155,6 +155,7 @@ const schemaByType: Readonly<Partial<Record<string, z.ZodType>>> = {
   }),
   'image-gen': opt({
     ...image,
+    requireReference: bool.describe('Require at least one bound image; never fall back to paid text-only generation.'),
     providerKey: string,
     count: z.int().min(1).max(9),
     background: z.literal('transparent')
@@ -163,6 +164,8 @@ const schemaByType: Readonly<Partial<Record<string, z.ZodType>>> = {
   'image-split': opt({
     rows: splitCount,
     columns: splitCount,
+    xCuts: z.array(z.number().gt(0).lt(1)).max(63).describe('Interior vertical separators in increasing source-X order; [] restores equal spacing.'),
+    yCuts: z.array(z.number().gt(0).lt(1)).max(63).describe('Interior horizontal separators in increasing source-Y order; [] restores equal spacing.'),
     scalePercent: z.number().min(1).max(100)
   }),
   video: opt({
@@ -170,6 +173,7 @@ const schemaByType: Readonly<Partial<Record<string, z.ZodType>>> = {
     mode: z.enum(['reference', 'first-last-frame', 'first-frame', 'text']),
     params: z
       .strictObject({
+        sourceOperation: z.enum(['edit', 'extend']),
         duration: z.int(),
         generateAudio: bool,
         ratio: string,
@@ -185,6 +189,8 @@ const schemaByType: Readonly<Partial<Record<string, z.ZodType>>> = {
     format: z.enum(['png', 'jpg'])
   }),
   'video-clip': opt({
+    version: z.literal(3),
+    ranges: z.array(z.object({startMs:millisecond,endMs:millisecond}).strict().refine(r => r.endMs>r.startMs)).min(1).max(12),
     startMs: millisecond,
     endMs: millisecond,
     keepVideo: bool,
@@ -197,6 +203,11 @@ const schemaByType: Readonly<Partial<Record<string, z.ZodType>>> = {
     vocalMode: z.enum(['fast', 'quality'])
   }),
   speech: opt({
+    arkMode: z.enum(['speech','sound-design']),
+    enableSubtitle: bool,
+    speechRate: z.int().min(-50).max(100),
+    loudnessRate: z.int().min(-50).max(100),
+    pitchRate: z.int().min(-12).max(12),
     featureKey: string,
     backend: z.enum(SPEECH_BACKENDS.map(({ value }) => value)),
     providerId: string,
@@ -281,6 +292,7 @@ const schemaCache = new Map<string, Record<string, unknown>>()
 export const agentModelProfileInput = z
   .object({
     provider: z.enum([
+      'image-relay-999',
       'openai',
       'relay',
       'openrouter',
@@ -289,7 +301,8 @@ export const agentModelProfileInput = z
       'vidu',
       'minimax',
       'seedance',
-      'qianwen-web'
+      'qianwen-web',
+      'volc-speech'
     ]),
     modelId: z.string().trim().min(1).max(200),
     outputFormat: z.enum(['png', 'gif']).optional(),
@@ -311,8 +324,15 @@ export function agentModelProfile(
   context: AgentModelProfileInput
 ): AgentModelProfile | undefined {
   const { provider, modelId } = context
+  if (typeId === 'speech' && provider === 'volc-speech' && modelId === ARK_AUDIO_MODEL) {
+    return { source:'offline-adapter-rules', provider, modelId, availableOptions: {
+      modes:['speech','sound-design'], referencePort:'in-audio', referenceAudioFormats:['wav','mp3'],
+      maxReferencesIncludingSpeaker:6, referenceDurationSeconds:[2,30], maxReferenceBytes:15*1024*1024,
+      outputFormat:'wav', sampleRate:44100, subtitleFormat:'srt', supportsWaveformContinuation:false
+    } }
+  }
   if (typeId === 'image-gen' || typeId === 'image-edit') {
-    if (!['openai', 'relay', 'openrouter', 'toapis', 'dreamina', 'vidu'].includes(provider))
+    if (!['image-relay-999', 'openai', 'relay', 'openrouter', 'toapis', 'dreamina', 'vidu'].includes(provider))
       return undefined
     const caps = imageCapabilitiesFor(provider, modelId, {
       hasReferences: context.hasReferences,
@@ -415,6 +435,11 @@ export function agentNodeConfigIssue(
     const e = parsed.error.issues[0]
     return `config.${e.path.map(String).join('.') || '(root)'}: ${e.message}`
   }
+  if (typeId === 'speech' && 'arkMode' in changed) {
+    const effective = JSON.parse(effectiveJson) as Record<string, unknown>
+    if (effective.backend !== 'volc' || (effective.modelId && effective.modelId !== ARK_AUDIO_MODEL))
+      return 'config.arkMode: requires the Volcengine Seed Audio 1.5 model'
+  }
   if (
     typeId === 'website' &&
     typeof patch.url === 'string' &&
@@ -453,12 +478,19 @@ export function agentNodeConfigIssue(
       if (issue) return 'config.points: ' + issue
     }
   }
-  if (typeId === 'image-split' && ('rows' in patch || 'columns' in patch)) {
+  if (typeId === 'image-split') {
     // The proposal constructs effectiveJson by merging this patch into defaults
     // or the current node. Do not silently clamp the other side of the grid.
     const effective = JSON.parse(effectiveJson) as Record<string, unknown>
     const rows = effective.rows ?? DEFAULT_IMAGE_SPLIT_CONFIG.rows
     const columns = effective.columns ?? DEFAULT_IMAGE_SPLIT_CONFIG.columns
+    for (const [key, count] of [['xCuts', columns], ['yCuts', rows]] as const) {
+      const cuts = effective[key]
+      if (cuts === undefined || (Array.isArray(cuts) && !cuts.length)) continue
+      if (typeof count !== 'number' || !Array.isArray(cuts) || cuts.length !== count - 1 ||
+        cuts.some((v, i) => !Number.isFinite(v) || v <= (i ? cuts[i - 1] : 0) || v >= 1))
+        return `config.${key}: expected ${Number(count) - 1} increasing interior separators, or [] for equal spacing`
+    }
     if (
       typeof rows === 'number' &&
       typeof columns === 'number' &&

@@ -5,7 +5,6 @@ import { CompositeSelectionInput } from './composite-selection'
 import { SkillAgentConfigSchema } from '../skill-agent'
 import { GraphPatchOpsSchema, GRAPH_VIEW_MAX_NODES, graphRelationPages, mediaResolutionSchema } from './graph-ops'
 import { compositeManifestSchema } from '../composite/manifest'
-import { PublishModeSchema, publishRequestIdSchema } from './publish'
 import { NODE_EXECUTE_MAX_NODES, WorkflowInputsSchema } from './run-ops'
 
 export const ACCESS_DESKTOP_REQUEST = 'local-agent:desktop-request'
@@ -42,11 +41,6 @@ export const DesktopRequestSchema = z
       'execute-canvas',
       'execute-nodes',
       'cancel-run',
-      // F6 收尾：manual-publish 的等待/继续。
-      // publish-authorize 由人在 GUI 上亲眼确认（交互式请求，不占用写入槽）；
-      // director-publish 只在人工授权后执行，复用 GUI 同一发布服务。
-      'publish-authorize',
-      'director-publish',
       // F8 收官：把已持久化的 Flow 建图预览交给渲染器权威动作提交到画布
       // （commitFlowBuild：authorize/confirm + 单撤销步 + 保存屏障）。
       'flow-build',
@@ -147,10 +141,6 @@ export const DesktopRequestSchema = z
         })
       )
       .optional(),
-    /** 发布授权协议：待授权请求、发布模式与镜头；方向由 main 决定，外部不可自造授权。 */
-    publishRequestId: publishRequestIdSchema.optional(),
-    publishMode: PublishModeSchema.optional(),
-    shotId: z.string().min(1).max(80).optional(),
     /** flow-build：要提交的已持久化建图预览 ID；预览内容由 main 侧的宿主提供，外部不可自带。 */
     buildId: z
       .string()

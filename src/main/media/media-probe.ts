@@ -93,7 +93,8 @@ interface FfprobeOutput {
  */
 export async function probeMedia(
   absPath: string,
-  durationSource: 'container' | 'primary' = 'container'
+  durationSource: 'container' | 'primary' = 'container',
+  options?: { registeredAVFileTimeoutMs: number }
 ): Promise<MediaProbeResult> {
   if (!isAbsolute(absPath)) {
     return { ok: false, reason: '媒体文件路径必须是绝对路径', missingTool: false }
@@ -102,9 +103,32 @@ export async function probeMedia(
   try {
     raw = await runProcess(
       resolveFfprobeBinary(),
-      ['-v', 'error', '-print_format', 'json', '-show_format', '-show_streams', absPath],
+      [
+        '-v',
+        'error',
+        ...(options
+          ? [
+              // An Agent may probe a single registered A/V file, never a remote URL or media playlist.
+              '-protocol_whitelist',
+              'file',
+              '-format_whitelist',
+              'mov,matroska,webm,avi,flv,mpeg,mpegvideo,mpegts,wav,mp3,aac,flac,ogg,aiff,asf,amr,ac3,eac3,au'
+            ]
+          : []),
+        '-print_format',
+        'json',
+        '-show_format',
+        '-show_streams',
+        absPath
+      ],
       FFPROBE_MISSING_HINT,
-      { captureStdout: true, timeoutMs: PROBE_TIMEOUT_MS }
+      {
+        captureStdout: true,
+        timeoutMs: Math.max(
+          1,
+          Math.min(PROBE_TIMEOUT_MS, options?.registeredAVFileTimeoutMs ?? PROBE_TIMEOUT_MS)
+        )
+      }
     )
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error)

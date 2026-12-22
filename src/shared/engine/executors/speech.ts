@@ -5,7 +5,7 @@
 // 或类型猜测，也不会把某家供应商的参数发给另一家。
 import {
   SPEECH_EMOTIONS,
-  VOLC_REFERENCE_AUDIO_MAX_COUNT,
+  VOLC_REFERENCE_AUDIO_MAX_COUNT, ARK_AUDIO_MODEL, ARK_AUDIO_PROMPT_LIMIT, arkAudioPromptPrefix,
   isSpeechEmotionSupported,
   parseSpeechConfig,
   SPEECH_TEXT_LIMITS,
@@ -137,9 +137,13 @@ export const speechExecutor = async (ctx: NodeExecutionContext): Promise<NodeExe
     emotion: isSpeechEmotionSupported(option.model.id, rawEmotion) ? rawEmotion : ''
   } : config
 
-  const limit = SPEECH_TEXT_LIMITS[effectiveConfig.backend]
-  if (text.length > limit) {
-    return { status: 'failed', reason: `朗读文本超过 ${limit} 字符上限（当前 ${text.length}）` }
+  const resolvedModel = option?.model.id ?? config.modelId
+  const isArk = effectiveConfig.backend === 'volc' && resolvedModel === ARK_AUDIO_MODEL
+  const refLimit = isArk ? 6 - Number(Boolean(config.voiceId.trim())) : VOLC_REFERENCE_AUDIO_MAX_COUNT
+  const limit = isArk ? ARK_AUDIO_PROMPT_LIMIT : SPEECH_TEXT_LIMITS[effectiveConfig.backend]
+  const units = isArk ? [...text].length : text.length
+  if (units > limit) {
+    return { status: 'failed', reason: `朗读文本超过 ${limit} 字符上限（当前 ${units}）` }
   }
 
   // 音色优先级：上游「音色设计」节点的音色档案 > 节点内填写的 Voice ID。
@@ -160,11 +164,18 @@ export const speechExecutor = async (ctx: NodeExecutionContext): Promise<NodeExe
   ]
   if (
     effectiveConfig.backend === 'volc' &&
-    referenceAudioIds.length > VOLC_REFERENCE_AUDIO_MAX_COUNT
+    referenceAudioIds.length > refLimit
   ) {
     return {
       status: 'failed',
-      reason: `火山语音合成 1.0 最多支持 ${VOLC_REFERENCE_AUDIO_MAX_COUNT} 段参考音频，当前连接了 ${referenceAudioIds.length} 段`
+      reason: `所选火山模型最多可接 ${refLimit} 段参考音频，当前连接了 ${referenceAudioIds.length} 段`
+    }
+  }
+
+  if (isArk) {
+    const prefix = arkAudioPromptPrefix(effectiveConfig.arkMode, referenceAudioIds.length + Number(Boolean(config.voiceId.trim())))
+    if (units + [...prefix].length > ARK_AUDIO_PROMPT_LIMIT) {
+      return { status: 'failed', reason: '方舟提示词连同音色指令不能超过 10000 字符', diagnosticPhase: 'input' }
     }
   }
 

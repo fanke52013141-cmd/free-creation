@@ -22,8 +22,7 @@ const FULL_NODE_GROUPS = {
     'video-depth',
     'video-clay',
     'timeline',
-    'storyboard',
-    'director'
+    'storyboard'
   ],
   audio: ['speech', 'audio', 'tts', 'voice-design', 'sound-adjust', 'silence-trim', 'asr-subtitle'],
   ai: ['agent', 'ai-process', 'chat', 'ai-review', 'state-machine', 'human-task'],

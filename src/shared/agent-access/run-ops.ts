@@ -129,7 +129,6 @@ export const DETERMINISTIC_OUTPUT_SOURCES: Record<string, 'document' | 'run' | '
   structured: 'run',
   storyboard: 'document',
   iterate: 'run',
-  director: 'manual-publish',
   'ai-process': 'run',
   audio: 'document',
   speech: 'run',

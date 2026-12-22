@@ -2,13 +2,13 @@
   "schemaVersion": 1,
   "generatedFrom": {
     "ipcChannels": 231,
-    "canvasActions": 51,
-    "externalOperations": 211
+    "canvasActions": 49,
+    "externalOperations": 208
   },
   "totals": {
-    "actions": 282,
+    "actions": 280,
     "byPhase": {
-      "external": 222,
+      "external": 220,
       "excluded": 60
     }
   },
@@ -705,7 +705,7 @@
         "node.execute",
         "output.get"
       ],
-      "note": "与 silence-trim 同构：外部通过创建并执行 asr-subtitle@1 节点（node.execute + output.get）调用同一双模式 ASR 服务（本地 SenseVoice / 线上火山极速版），并可直连 timeline@2.in-subtitle 烧录成片；服务级测试见 test/asr-subtitle.test.ts"
+      "note": "与 silence-trim 同构：外部通过创建并执行 asr-subtitle@1 节点（node.execute + output.get）调用同一双模式 ASR 服务（本地 SenseVoice / 线上火山极速版），并可直连 timeline@3.in-subtitle 烧录成片；服务级测试见 test/asr-subtitle.test.ts"
     },
     "ipc.media.asrStatus": {
       "label": "探测本地 ASR 运行时状态",
@@ -1894,26 +1894,6 @@
         "output.get"
       ],
       "note": "F5：合成经 node.execute（同一 ffmpeg 管线），成片为独立资产（node-invariants）"
-    },
-    "canvas.director.edit": {
-      "label": "导演台编辑",
-      "gui": "3D 工作区",
-      "phase": "external",
-      "external": [
-        "graph.patch",
-        "node.get"
-      ],
-      "note": "F6：导演台场景/对象/机位/镜头编辑经 graph.patch 的 config 通道写入（与 GUI 同一 normalizeTimeline/导演工程解析）；发布另有 director.publish.prepare/status/continue 授权协议，不能经 node.execute 偷渡"
-    },
-    "canvas.director.publish": {
-      "label": "导演台发布",
-      "gui": "3D 工作区",
-      "phase": "external",
-      "external": [
-        "director.publish.prepare",
-        "director.publish.status",
-        "director.publish.continue"
-      ]
     },
     "canvas.website.open": {
       "label": "打开网址",

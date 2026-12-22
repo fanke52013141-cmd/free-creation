@@ -1,5 +1,7 @@
 // @vitest-environment jsdom
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { createServer } from 'node:http'
+import { once } from 'node:events'
 import type Database from 'better-sqlite3'
 import { setProjectQueueLimit, useResourceQueue } from '@renderer/engine/resource-queue'
 import { createHash } from 'node:crypto'
@@ -36,6 +38,7 @@ import {
   sendTool,
   shapeId,
   tool,
+  useNodeFetchAbortSignals,
   writer
 } from './helpers/agent-flow-minimum-input-fixture'
 
@@ -63,6 +66,32 @@ function sdk(url: string, assets: AssetResolver, taskId: string) {
     transport
   )
 }
+
+beforeEach(useNodeFetchAbortSignals)
+
+it('cancels an in-flight Node fetch from the mixed jsdom fixture without dropping its reason', async () => {
+  const server = createServer((_req, res) => { res.once('error', () => {}) })
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  try {
+    const address = server.address()
+    if (!address || typeof address === 'string') throw Error('expected loopback fixture')
+    const arrived = once(server, 'request')
+    const controller = new AbortController()
+    const reason = new Error('stop local preview')
+    const request = fetch('http://127.0.0.1:' + address.port, { signal: controller.signal })
+    const [req] = await Promise.race([arrived, request.then(() => { throw Error('unexpected reply') })])
+    const closed = once(req.socket, 'close')
+    controller.abort(reason)
+    await expect(request).rejects.toBe(reason)
+    await closed
+  } finally {
+    const closed = once(server, 'close')
+    server.close()
+    server.closeAllConnections()
+    await closed
+  }
+})
 
 const branches = ['actor', 'set', 'prop'] as const
 const assets = { actor: '演员_A_水豚', set: '场景_B_月台', prop: '道具_C_橙星标签' }

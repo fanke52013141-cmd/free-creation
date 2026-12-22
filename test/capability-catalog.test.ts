@@ -183,7 +183,7 @@ describe('BL-10 能力目录（节点注册表 + 已发布节点流）', () => {
         version: String(record.contractVersion)
       })
       expect(descriptor!.inputs.map((port) => port.portId)).toEqual(
-        record.ports.in.map((port) => port.id)
+        record.ports.in.filter((port) => typeId !== 'timeline' || port.id !== 'in-items').map((port) => port.id)
       )
       expect(descriptor!.outputs.map((port) => port.portId)).toEqual(
         record.ports.out
@@ -225,7 +225,7 @@ describe('BL-10 能力目录（节点注册表 + 已发布节点流）', () => {
       'speech@4',
       'tts@4',
       'asr-subtitle@1',
-      'timeline@2'
+      'timeline@3'
     ])
   })
 

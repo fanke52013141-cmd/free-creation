@@ -1,0 +1,37 @@
+.image-split-preview .split-cut-handle {
+  position: absolute;
+  z-index: 2;
+  touch-action: none;
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  padding: 0;
+  box-shadow: none;
+}
+.image-split-preview .split-cut-x {
+  inset-block: 0;
+  width: 12px;
+  transform: translateX(-50%);
+  cursor: col-resize;
+}
+.image-split-preview .split-cut-y {
+  inset-inline: 0;
+  height: 12px;
+  transform: translateY(-50%);
+  cursor: row-resize;
+}
+.image-split-preview .split-cut-handle:is(:hover, :focus-visible):after {
+  content: '';
+  position: absolute;
+  background: var(--accent, #60a5fa);
+}
+.split-cut-x:after {
+  inset-block: 0;
+  left: 5px;
+  width: 2px;
+}
+.split-cut-y:after {
+  inset-inline: 0;
+  top: 5px;
+  height: 2px;
+}

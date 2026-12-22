@@ -1,3 +1,5 @@
+import { isRelayImageBase } from '../../shared/relay-image'
+import { requestRelayPng } from './relay-image'
 import { generationAdmission } from './generation-admission'
 // 图片生成链路：按供应商能力表分发（能力契约见 shared/image-capabilities.ts）
 //   openai-images   —— AI SDK generateImage（OpenAI Images 兼容端点，官方/中转站直接可用）
@@ -88,7 +90,7 @@ async function generateImageToAssetAfterAdmission(
   if (!input.prompt?.trim()) throw new GatewayError('INVALID_INPUT', '提示词不能为空')
   const provider = await requireProvider(input.providerId)
   signal?.throwIfAborted()
-  const capabilities = imageCapabilitiesFor(provider.specId, input.modelId, {
+  const capabilities = imageCapabilitiesFor(isRelayImageBase(provider.baseURL) ? 'image-relay-999' : provider.specId, input.modelId, {
     hasReferences: Boolean(input.referenceMediaId || input.referenceMediaIds?.length),
     outputFormat: input.outputFormat
   })
@@ -117,6 +119,14 @@ async function generateImageToAssetAfterAdmission(
   try {
     let asset: MediaAsset
     switch (capabilities.driver) {
+      case 'relay-text-images': {
+        if (!isRelayImageBase(provider.baseURL) || uniqueReferenceIds(input).length || input.resolution || input.background || input.aspectRatio || input.seed !== undefined) {
+          throw new GatewayError('INVALID_INPUT', '此供应商仅支持无参考图的标准尺寸文生图')
+        }
+        const buf = await requestRelayPng({ model: input.modelId, prompt: input.prompt, size: input.size, apiKey: provider.apiKey, signal, fetcher: imageFetch })
+        asset = await saveBufferAsset(input.projectId, buf, '.png', '文生图')
+        break
+      }
       case 'toapis-task':
         asset = await generateWithToapisTask(provider, input, capabilities, diagnostics, signal)
         break
@@ -926,9 +936,10 @@ async function generateImageEditToAssetAfterAdmission(
     throw new GatewayError('INVALID_INPUT', '图片修改尺寸不受支持')
   }
   const provider = await requireProvider(input.providerId)
-  const capabilities = imageCapabilitiesFor(provider.specId, input.modelId, {
+  const capabilities = imageCapabilitiesFor(isRelayImageBase(provider.baseURL) ? 'image-relay-999' : provider.specId, input.modelId, {
     hasReferences: true, outputFormat: input.config.outputFormat
   })
+  if (capabilities.driver === 'relay-text-images') throw new GatewayError('INVALID_INPUT', '该连接不提供图片编辑或参考图')
   if (capabilities.referenceMode === 'local-path')
     return generateWithImageCli(provider, input, capabilities, undefined, undefined, referenceImages)
   if (input.config.outputFormat !== undefined || input.config.gifPreset !== undefined)

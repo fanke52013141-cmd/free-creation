@@ -1092,7 +1092,7 @@
       "idempotent": true,
       "destructive": false,
       "cost": "none",
-      "description": "分页查询节点库条目摘要，不返回配置正文",
+      "description": "分页查询官方和个人节点库条目（source 可筛选），不返回配置正文",
       "interactive": false,
       "responseTimeoutMs": 15000,
       "openWorld": false,
@@ -1112,6 +1112,15 @@
             "type": "integer",
             "minimum": 1,
             "maximum": 100
+          },
+          "source": {
+            "default": "all",
+            "type": "string",
+            "enum": [
+              "all",
+              "personal",
+              "official"
+            ]
           }
         },
         "additionalProperties": false
@@ -1168,13 +1177,26 @@
                       "type": "integer",
                       "minimum": 0,
                       "maximum": 9007199254740991
+                    },
+                    "source": {
+                      "type": "string",
+                      "enum": [
+                        "personal",
+                        "official"
+                      ]
+                    },
+                    "templateVersion": {
+                      "type": "integer",
+                      "exclusiveMinimum": 0,
+                      "maximum": 9007199254740991
                     }
                   },
                   "required": [
                     "id",
                     "name",
                     "createdAt",
-                    "nodeCount"
+                    "nodeCount",
+                    "source"
                   ],
                   "additionalProperties": false
                 }
@@ -2379,7 +2401,6 @@
                             "storyboard",
                             "ai-process",
                             "iterate",
-                            "director",
                             "agent",
                             "state-machine",
                             "ai-review",
@@ -2506,6 +2527,126 @@
                       },
                       "required": [
                         "mediaId"
+                      ],
+                      "additionalProperties": false
+                    },
+                    "timelineEditPlan": {
+                      "type": "object",
+                      "properties": {
+                        "version": {
+                          "type": "number",
+                          "const": 1
+                        },
+                        "markers": {
+                          "minItems": 1,
+                          "maxItems": 32,
+                          "type": "array",
+                          "items": {
+                            "oneOf": [
+                              {
+                                "type": "object",
+                                "properties": {
+                                  "markerId": {
+                                    "type": "string",
+                                    "pattern": "^[A-Za-z0-9_-]{1,48}$"
+                                  },
+                                  "trackId": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": 120
+                                  },
+                                  "clipId": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": 120
+                                  },
+                                  "action": {
+                                    "type": "string",
+                                    "const": "replace"
+                                  },
+                                  "startMs": {
+                                    "type": "integer",
+                                    "minimum": 0,
+                                    "maximum": 2592000000
+                                  },
+                                  "endMs": {
+                                    "type": "integer",
+                                    "minimum": 0,
+                                    "maximum": 2592000000
+                                  },
+                                  "mediaId": {
+                                    "type": "string",
+                                    "pattern": "^[a-zA-Z0-9_-]{1,64}$"
+                                  },
+                                  "sourceInMs": {
+                                    "type": "integer",
+                                    "minimum": 0,
+                                    "maximum": 2592000000
+                                  },
+                                  "audio": {
+                                    "type": "string",
+                                    "enum": [
+                                      "replacement",
+                                      "mute"
+                                    ]
+                                  }
+                                },
+                                "required": [
+                                  "markerId",
+                                  "trackId",
+                                  "clipId",
+                                  "action",
+                                  "startMs",
+                                  "endMs",
+                                  "mediaId",
+                                  "sourceInMs",
+                                  "audio"
+                                ],
+                                "additionalProperties": false
+                              },
+                              {
+                                "type": "object",
+                                "properties": {
+                                  "markerId": {
+                                    "type": "string",
+                                    "pattern": "^[A-Za-z0-9_-]{1,48}$"
+                                  },
+                                  "trackId": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": 120
+                                  },
+                                  "clipId": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": 120
+                                  },
+                                  "action": {
+                                    "type": "string",
+                                    "const": "place"
+                                  },
+                                  "startMs": {
+                                    "type": "integer",
+                                    "minimum": 0,
+                                    "maximum": 2592000000
+                                  }
+                                },
+                                "required": [
+                                  "markerId",
+                                  "trackId",
+                                  "clipId",
+                                  "action",
+                                  "startMs"
+                                ],
+                                "additionalProperties": false
+                              }
+                            ]
+                          }
+                        }
+                      },
+                      "required": [
+                        "version",
+                        "markers"
                       ],
                       "additionalProperties": false
                     },
@@ -3499,7 +3640,6 @@
                             "storyboard",
                             "ai-process",
                             "iterate",
-                            "director",
                             "agent",
                             "state-machine",
                             "ai-review",
@@ -3626,6 +3766,126 @@
                       },
                       "required": [
                         "mediaId"
+                      ],
+                      "additionalProperties": false
+                    },
+                    "timelineEditPlan": {
+                      "type": "object",
+                      "properties": {
+                        "version": {
+                          "type": "number",
+                          "const": 1
+                        },
+                        "markers": {
+                          "minItems": 1,
+                          "maxItems": 32,
+                          "type": "array",
+                          "items": {
+                            "oneOf": [
+                              {
+                                "type": "object",
+                                "properties": {
+                                  "markerId": {
+                                    "type": "string",
+                                    "pattern": "^[A-Za-z0-9_-]{1,48}$"
+                                  },
+                                  "trackId": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": 120
+                                  },
+                                  "clipId": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": 120
+                                  },
+                                  "action": {
+                                    "type": "string",
+                                    "const": "replace"
+                                  },
+                                  "startMs": {
+                                    "type": "integer",
+                                    "minimum": 0,
+                                    "maximum": 2592000000
+                                  },
+                                  "endMs": {
+                                    "type": "integer",
+                                    "minimum": 0,
+                                    "maximum": 2592000000
+                                  },
+                                  "mediaId": {
+                                    "type": "string",
+                                    "pattern": "^[a-zA-Z0-9_-]{1,64}$"
+                                  },
+                                  "sourceInMs": {
+                                    "type": "integer",
+                                    "minimum": 0,
+                                    "maximum": 2592000000
+                                  },
+                                  "audio": {
+                                    "type": "string",
+                                    "enum": [
+                                      "replacement",
+                                      "mute"
+                                    ]
+                                  }
+                                },
+                                "required": [
+                                  "markerId",
+                                  "trackId",
+                                  "clipId",
+                                  "action",
+                                  "startMs",
+                                  "endMs",
+                                  "mediaId",
+                                  "sourceInMs",
+                                  "audio"
+                                ],
+                                "additionalProperties": false
+                              },
+                              {
+                                "type": "object",
+                                "properties": {
+                                  "markerId": {
+                                    "type": "string",
+                                    "pattern": "^[A-Za-z0-9_-]{1,48}$"
+                                  },
+                                  "trackId": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": 120
+                                  },
+                                  "clipId": {
+                                    "type": "string",
+                                    "minLength": 1,
+                                    "maxLength": 120
+                                  },
+                                  "action": {
+                                    "type": "string",
+                                    "const": "place"
+                                  },
+                                  "startMs": {
+                                    "type": "integer",
+                                    "minimum": 0,
+                                    "maximum": 2592000000
+                                  }
+                                },
+                                "required": [
+                                  "markerId",
+                                  "trackId",
+                                  "clipId",
+                                  "action",
+                                  "startMs"
+                                ],
+                                "additionalProperties": false
+                              }
+                            ]
+                          }
+                        }
+                      },
+                      "required": [
+                        "version",
+                        "markers"
                       ],
                       "additionalProperties": false
                     },
@@ -4413,6 +4673,14 @@
                     "type": "integer",
                     "minimum": 0,
                     "maximum": 9007199254740991
+                  },
+                  "timelineMarkers": {
+                    "maxItems": 32,
+                    "type": "array",
+                    "items": {
+                      "type": "string",
+                      "maxLength": 260
+                    }
                   }
                 },
                 "required": [
@@ -8947,7 +9215,6 @@
                         "storyboard",
                         "ai-process",
                         "iterate",
-                        "director",
                         "agent",
                         "state-machine",
                         "ai-review",
@@ -15907,7 +16174,7 @@
       "idempotent": false,
       "destructive": false,
       "cost": "none",
-      "description": "重命名节点库条目；条目内容与画布不受影响",
+      "description": "重命名个人节点库条目；官方模板只读，画布不受影响",
       "interactive": false,
       "responseTimeoutMs": 15000,
       "openWorld": false,
@@ -16198,7 +16465,7 @@
       "idempotent": false,
       "destructive": true,
       "cost": "none",
-      "description": "删除节点库条目；画布上已经插入的节点不受影响",
+      "description": "删除个人节点库条目；官方模板只读，已插入的副本不受影响",
       "interactive": false,
       "responseTimeoutMs": 15000,
       "openWorld": false,
@@ -16391,6 +16658,18 @@
                 "minimum": 0,
                 "maximum": 9007199254740991
               },
+              "source": {
+                "type": "string",
+                "enum": [
+                  "personal",
+                  "official"
+                ]
+              },
+              "templateVersion": {
+                "type": "integer",
+                "exclusiveMinimum": 0,
+                "maximum": 9007199254740991
+              },
               "impact": {
                 "type": "object",
                 "properties": {
@@ -16519,6 +16798,7 @@
               "name",
               "createdAt",
               "nodeCount",
+              "source",
               "impact",
               "nodes",
               "edges"
@@ -16581,7 +16861,7 @@
       "idempotent": true,
       "destructive": false,
       "cost": "none",
-      "description": "按条目名称、节点标题、节点类型与节点文本过滤节点库条目（分页）；返回条目摘要",
+      "description": "搜索官方或个人节点模板（默认全部），按名称、节点标题和类型过滤后分页；个人模板还可检索正文，插入不执行",
       "interactive": false,
       "responseTimeoutMs": 15000,
       "openWorld": false,
@@ -16590,6 +16870,15 @@
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "type": "object",
         "properties": {
+          "source": {
+            "default": "all",
+            "type": "string",
+            "enum": [
+              "all",
+              "personal",
+              "official"
+            ]
+          },
           "query": {
             "type": "string",
             "maxLength": 200
@@ -16673,6 +16962,18 @@
                       "minimum": 0,
                       "maximum": 9007199254740991
                     },
+                    "source": {
+                      "type": "string",
+                      "enum": [
+                        "personal",
+                        "official"
+                      ]
+                    },
+                    "templateVersion": {
+                      "type": "integer",
+                      "exclusiveMinimum": 0,
+                      "maximum": 9007199254740991
+                    },
                     "nodeTypes": {
                       "maxItems": 40,
                       "type": "array",
@@ -16688,6 +16989,7 @@
                     "name",
                     "createdAt",
                     "nodeCount",
+                    "source",
                     "nodeTypes"
                   ],
                   "additionalProperties": false
@@ -16756,7 +17058,7 @@
       "idempotent": false,
       "destructive": false,
       "cost": "none",
-      "description": "把节点库条目实例化到指定项目画布（须先 project.open 到当前画布）：重映射节点 ID、连线与媒体引用，经权威宿主落盘；外部输入只携带媒体 ID",
+      "description": "先 project.open 打开目标画布，再插入个人模板或固定版本官方模板。复制节点、连线与受控媒体引用并保存，不自动执行或发布。",
       "interactive": false,
       "responseTimeoutMs": 15000,
       "openWorld": false,
@@ -57422,7 +57724,6 @@
               "storyboard",
               "ai-process",
               "iterate",
-              "director",
               "agent",
               "state-machine",
               "ai-review",
@@ -57435,6 +57736,7 @@
               "provider": {
                 "type": "string",
                 "enum": [
+                  "image-relay-999",
                   "openai",
                   "relay",
                   "openrouter",
@@ -57443,7 +57745,8 @@
                   "vidu",
                   "minimax",
                   "seedance",
-                  "qianwen-web"
+                  "qianwen-web",
+                  "volc-speech"
                 ]
               },
               "modelId": {
@@ -57551,7 +57854,6 @@
                   "storyboard",
                   "ai-process",
                   "iterate",
-                  "director",
                   "agent",
                   "state-machine",
                   "ai-review",
@@ -65735,609 +66037,6 @@
         "mcp-stdio",
         "mcp-sse"
       ]
-    },
-    {
-      "operationId": "director.publish.prepare",
-      "operationVersion": 1,
-      "effect": "write",
-      "idempotent": false,
-      "destructive": false,
-      "cost": "none",
-      "description": "在当前打开的导演台节点上申请发布（frame=静帧 PNG，video=WebM 预演）；只创建待人工授权的请求，不渲染、不改变画布，授权与拒绝由 GUI 中的人决定",
-      "interactive": false,
-      "responseTimeoutMs": 15000,
-      "openWorld": false,
-      "requires": [
-        "openProject",
-        "directorNode",
-        "shot"
-      ],
-      "inputSchema": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "type": "object",
-        "properties": {
-          "projectId": {
-            "type": "string",
-            "pattern": "^[a-zA-Z0-9_-]{1,80}$"
-          },
-          "expectedGraphVersion": {
-            "type": "integer",
-            "minimum": 0,
-            "maximum": 9007199254740991
-          },
-          "nodeId": {
-            "type": "string",
-            "pattern": "^shape:[a-zA-Z0-9_-]{1,160}$"
-          },
-          "mode": {
-            "default": "frame",
-            "type": "string",
-            "enum": [
-              "frame",
-              "video"
-            ]
-          },
-          "shotId": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 80
-          }
-        },
-        "required": [
-          "projectId",
-          "expectedGraphVersion",
-          "nodeId"
-        ],
-        "additionalProperties": false
-      },
-      "outputSchema": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "type": "object",
-        "properties": {
-          "apiVersion": {
-            "type": "number",
-            "const": 1
-          },
-          "requestId": {
-            "type": "string"
-          },
-          "operationId": {
-            "type": "string",
-            "const": "director.publish.prepare"
-          },
-          "traceId": {
-            "type": "string"
-          },
-          "status": {
-            "type": "string",
-            "enum": [
-              "completed",
-              "failed",
-              "unknown"
-            ]
-          },
-          "idempotencyKey": {
-            "type": "string"
-          },
-          "data": {
-            "type": "object",
-            "properties": {
-              "projectId": {
-                "type": "string"
-              },
-              "publishRequestId": {
-                "type": "string",
-                "pattern": "^pub_[a-zA-Z0-9_-]{6,48}$"
-              },
-              "nodeId": {
-                "type": "string",
-                "pattern": "^shape:[a-zA-Z0-9_-]{1,160}$"
-              },
-              "mode": {
-                "type": "string",
-                "enum": [
-                  "frame",
-                  "video"
-                ]
-              },
-              "shotId": {
-                "type": "string",
-                "minLength": 1,
-                "maxLength": 80
-              },
-              "status": {
-                "type": "string",
-                "enum": [
-                  "awaiting-authorization",
-                  "authorized",
-                  "denied",
-                  "expired",
-                  "executing",
-                  "completed",
-                  "failed"
-                ]
-              },
-              "authorizationRequired": {
-                "type": "boolean",
-                "const": true
-              },
-              "expiresAt": {
-                "type": "integer",
-                "minimum": 0,
-                "maximum": 9007199254740991
-              },
-              "graphVersion": {
-                "type": "integer",
-                "minimum": 0,
-                "maximum": 9007199254740991
-              }
-            },
-            "required": [
-              "projectId",
-              "publishRequestId",
-              "nodeId",
-              "mode",
-              "shotId",
-              "status",
-              "authorizationRequired",
-              "expiresAt",
-              "graphVersion"
-            ],
-            "additionalProperties": false
-          },
-          "error": {
-            "type": "object",
-            "properties": {
-              "code": {
-                "type": "string"
-              },
-              "phase": {
-                "type": "string"
-              },
-              "retryable": {
-                "type": "boolean"
-              },
-              "detail": {
-                "type": "string",
-                "maxLength": 300
-              },
-              "currentGraphVersion": {
-                "type": "integer",
-                "minimum": 0,
-                "maximum": 9007199254740991
-              },
-              "taskId": {
-                "type": "string",
-                "pattern": "^[a-zA-Z0-9_-]{1,80}$"
-              }
-            },
-            "required": [
-              "code",
-              "phase",
-              "retryable"
-            ],
-            "additionalProperties": false
-          }
-        },
-        "required": [
-          "apiVersion",
-          "requestId",
-          "operationId",
-          "traceId",
-          "status"
-        ],
-        "additionalProperties": false
-      },
-      "transports": [
-        "cli",
-        "mcp-stdio",
-        "mcp-sse"
-      ]
-    },
-    {
-      "operationId": "director.publish.status",
-      "operationVersion": 1,
-      "effect": "read",
-      "idempotent": true,
-      "destructive": false,
-      "cost": "none",
-      "description": "读取一次发布申请的授权与执行状态（待授权/已授权/已拒绝/已过期/执行中/已完成/失败）；完成态返回正式产物媒体引用",
-      "interactive": false,
-      "responseTimeoutMs": 15000,
-      "openWorld": false,
-      "requires": [
-        "publishRequest"
-      ],
-      "inputSchema": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "type": "object",
-        "properties": {
-          "projectId": {
-            "type": "string",
-            "pattern": "^[a-zA-Z0-9_-]{1,80}$"
-          },
-          "publishRequestId": {
-            "type": "string",
-            "pattern": "^pub_[a-zA-Z0-9_-]{6,48}$"
-          }
-        },
-        "required": [
-          "projectId",
-          "publishRequestId"
-        ],
-        "additionalProperties": false
-      },
-      "outputSchema": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "type": "object",
-        "properties": {
-          "apiVersion": {
-            "type": "number",
-            "const": 1
-          },
-          "requestId": {
-            "type": "string"
-          },
-          "operationId": {
-            "type": "string",
-            "const": "director.publish.status"
-          },
-          "traceId": {
-            "type": "string"
-          },
-          "status": {
-            "type": "string",
-            "enum": [
-              "completed",
-              "failed",
-              "unknown"
-            ]
-          },
-          "idempotencyKey": {
-            "type": "string"
-          },
-          "data": {
-            "type": "object",
-            "properties": {
-              "projectId": {
-                "type": "string"
-              },
-              "publishRequestId": {
-                "type": "string",
-                "pattern": "^pub_[a-zA-Z0-9_-]{6,48}$"
-              },
-              "nodeId": {
-                "type": "string",
-                "pattern": "^shape:[a-zA-Z0-9_-]{1,160}$"
-              },
-              "mode": {
-                "type": "string",
-                "enum": [
-                  "frame",
-                  "video"
-                ]
-              },
-              "shotId": {
-                "type": "string",
-                "minLength": 1,
-                "maxLength": 80
-              },
-              "status": {
-                "type": "string",
-                "enum": [
-                  "awaiting-authorization",
-                  "authorized",
-                  "denied",
-                  "expired",
-                  "executing",
-                  "completed",
-                  "failed"
-                ]
-              },
-              "authorizationRequired": {
-                "type": "boolean"
-              },
-              "expiresAt": {
-                "type": "integer",
-                "minimum": 0,
-                "maximum": 9007199254740991
-              },
-              "graphVersion": {
-                "type": "integer",
-                "minimum": 0,
-                "maximum": 9007199254740991
-              },
-              "artifact": {
-                "type": "object",
-                "properties": {
-                  "mediaId": {
-                    "type": "string",
-                    "pattern": "^[a-zA-Z0-9_-]{1,40}$"
-                  },
-                  "mediaPath": {
-                    "type": "string",
-                    "minLength": 1,
-                    "maxLength": 400
-                  },
-                  "mime": {
-                    "type": "string",
-                    "enum": [
-                      "image/png",
-                      "video/webm"
-                    ]
-                  }
-                },
-                "required": [
-                  "mediaId",
-                  "mediaPath",
-                  "mime"
-                ],
-                "additionalProperties": false
-              },
-              "error": {
-                "type": "string",
-                "maxLength": 120
-              }
-            },
-            "required": [
-              "projectId",
-              "publishRequestId",
-              "nodeId",
-              "mode",
-              "shotId",
-              "status",
-              "authorizationRequired",
-              "expiresAt",
-              "graphVersion"
-            ],
-            "additionalProperties": false
-          },
-          "error": {
-            "type": "object",
-            "properties": {
-              "code": {
-                "type": "string"
-              },
-              "phase": {
-                "type": "string"
-              },
-              "retryable": {
-                "type": "boolean"
-              },
-              "detail": {
-                "type": "string",
-                "maxLength": 300
-              },
-              "currentGraphVersion": {
-                "type": "integer",
-                "minimum": 0,
-                "maximum": 9007199254740991
-              },
-              "taskId": {
-                "type": "string",
-                "pattern": "^[a-zA-Z0-9_-]{1,80}$"
-              }
-            },
-            "required": [
-              "code",
-              "phase",
-              "retryable"
-            ],
-            "additionalProperties": false
-          }
-        },
-        "required": [
-          "apiVersion",
-          "requestId",
-          "operationId",
-          "traceId",
-          "status"
-        ],
-        "additionalProperties": false
-      },
-      "transports": [
-        "cli",
-        "mcp-stdio",
-        "mcp-sse"
-      ]
-    },
-    {
-      "operationId": "director.publish.continue",
-      "operationVersion": 1,
-      "effect": "write",
-      "idempotent": false,
-      "destructive": false,
-      "cost": "none",
-      "description": "人工授权后执行发布：用与 GUI 相同的发布服务渲染并写入节点正式结果；未授权、已拒绝或已过期一律拒绝，不重放、不重复发布",
-      "interactive": false,
-      "responseTimeoutMs": 120000,
-      "openWorld": false,
-      "requires": [
-        "publishRequest",
-        "humanAuthorization"
-      ],
-      "inputSchema": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "type": "object",
-        "properties": {
-          "projectId": {
-            "type": "string",
-            "pattern": "^[a-zA-Z0-9_-]{1,80}$"
-          },
-          "publishRequestId": {
-            "type": "string",
-            "pattern": "^pub_[a-zA-Z0-9_-]{6,48}$"
-          },
-          "expectedGraphVersion": {
-            "type": "integer",
-            "minimum": 0,
-            "maximum": 9007199254740991
-          }
-        },
-        "required": [
-          "projectId",
-          "publishRequestId",
-          "expectedGraphVersion"
-        ],
-        "additionalProperties": false
-      },
-      "outputSchema": {
-        "$schema": "https://json-schema.org/draft/2020-12/schema",
-        "type": "object",
-        "properties": {
-          "apiVersion": {
-            "type": "number",
-            "const": 1
-          },
-          "requestId": {
-            "type": "string"
-          },
-          "operationId": {
-            "type": "string",
-            "const": "director.publish.continue"
-          },
-          "traceId": {
-            "type": "string"
-          },
-          "status": {
-            "type": "string",
-            "enum": [
-              "completed",
-              "failed",
-              "unknown"
-            ]
-          },
-          "idempotencyKey": {
-            "type": "string"
-          },
-          "data": {
-            "type": "object",
-            "properties": {
-              "projectId": {
-                "type": "string"
-              },
-              "publishRequestId": {
-                "type": "string",
-                "pattern": "^pub_[a-zA-Z0-9_-]{6,48}$"
-              },
-              "nodeId": {
-                "type": "string",
-                "pattern": "^shape:[a-zA-Z0-9_-]{1,160}$"
-              },
-              "mode": {
-                "type": "string",
-                "enum": [
-                  "frame",
-                  "video"
-                ]
-              },
-              "shotId": {
-                "type": "string",
-                "minLength": 1,
-                "maxLength": 80
-              },
-              "status": {
-                "type": "string",
-                "const": "completed"
-              },
-              "graphVersion": {
-                "type": "integer",
-                "minimum": 0,
-                "maximum": 9007199254740991
-              },
-              "saved": {
-                "type": "boolean",
-                "const": true
-              },
-              "artifact": {
-                "type": "object",
-                "properties": {
-                  "mediaId": {
-                    "type": "string",
-                    "pattern": "^[a-zA-Z0-9_-]{1,40}$"
-                  },
-                  "mediaPath": {
-                    "type": "string",
-                    "minLength": 1,
-                    "maxLength": 400
-                  },
-                  "mime": {
-                    "type": "string",
-                    "enum": [
-                      "image/png",
-                      "video/webm"
-                    ]
-                  }
-                },
-                "required": [
-                  "mediaId",
-                  "mediaPath",
-                  "mime"
-                ],
-                "additionalProperties": false
-              }
-            },
-            "required": [
-              "projectId",
-              "publishRequestId",
-              "nodeId",
-              "mode",
-              "shotId",
-              "status",
-              "graphVersion",
-              "saved",
-              "artifact"
-            ],
-            "additionalProperties": false
-          },
-          "error": {
-            "type": "object",
-            "properties": {
-              "code": {
-                "type": "string"
-              },
-              "phase": {
-                "type": "string"
-              },
-              "retryable": {
-                "type": "boolean"
-              },
-              "detail": {
-                "type": "string",
-                "maxLength": 300
-              },
-              "currentGraphVersion": {
-                "type": "integer",
-                "minimum": 0,
-                "maximum": 9007199254740991
-              },
-              "taskId": {
-                "type": "string",
-                "pattern": "^[a-zA-Z0-9_-]{1,80}$"
-              }
-            },
-            "required": [
-              "code",
-              "phase",
-              "retryable"
-            ],
-            "additionalProperties": false
-          }
-        },
-        "required": [
-          "apiVersion",
-          "requestId",
-          "operationId",
-          "traceId",
-          "status"
-        ],
-        "additionalProperties": false
-      },
-      "transports": [
-        "cli",
-        "mcp-stdio",
-        "mcp-sse"
-      ]
     }
   ],
   "nodes": [
@@ -66943,7 +66642,7 @@
     },
     {
       "typeId": "video-clip",
-      "contractVersion": 5,
+      "contractVersion": 6,
       "actions": [
         {
           "actionId": "N1",
@@ -68138,66 +67837,6 @@
         "desktopTested": 0,
         "contractTested": 8,
         "planned": 0,
-        "notApplicable": 0
-      }
-    },
-    {
-      "typeId": "director",
-      "contractVersion": 3,
-      "actions": [
-        {
-          "actionId": "N1",
-          "label": "查询类型、默认值、字段、端口与依赖",
-          "status": "contract-tested",
-          "evidence": "node.type.get 读取生成快照（test/node-contracts-export.test.ts 漂移门禁）；含端口/初始配置/执行方式/输出真值来源；动态端口节点导出默认配置结果"
-        },
-        {
-          "actionId": "N2",
-          "label": "创建/读写标题位置尺寸、克隆、删除、组合与排列",
-          "status": "contract-tested",
-          "evidence": "test/local-agent-graph-access.test.ts（创建/读写/连线/删除）"
-        },
-        {
-          "actionId": "N3",
-          "label": "配置、正文、素材、模型与节点专有字段读写",
-          "status": "contract-tested",
-          "evidence": "test/local-agent-graph-access.test.ts（创建/读写/连线/删除）"
-        },
-        {
-          "actionId": "N4",
-          "label": "创建/修改/删除连线与动态端口",
-          "status": "contract-tested",
-          "evidence": "test/local-agent-graph-access.test.ts（创建/读写/连线/删除）"
-        },
-        {
-          "actionId": "N5",
-          "label": "执行、显式发布或作为素材输出",
-          "status": "desktop-tested",
-          "evidence": "qa/local-agent-access/milestone-a-b-c/report.json §publish（人工授权后经宿主渲染并写正式发布记录）"
-        },
-        {
-          "actionId": "N6",
-          "label": "结果、版本选择、输出投影与物化",
-          "status": "desktop-tested",
-          "evidence": "qa/local-agent-access/milestone-a-b-c/report.json §publish（output.get 以 manual-publish 投影已发布帧）"
-        },
-        {
-          "actionId": "N7",
-          "label": "状态、任务、取消、暂停与恢复",
-          "status": "planned",
-          "evidence": "发布授权有等待/继续协议，但发布任务的取消/恢复未实现"
-        },
-        {
-          "actionId": "N8",
-          "label": "节点库保存/实例化、资源捕获与跨画布复用",
-          "status": "contract-tested",
-          "evidence": "node.library.compose/insert 服务级测试（全类型通用保存）"
-        }
-      ],
-      "summary": {
-        "desktopTested": 2,
-        "contractTested": 5,
-        "planned": 1,
         "notApplicable": 0
       }
     },

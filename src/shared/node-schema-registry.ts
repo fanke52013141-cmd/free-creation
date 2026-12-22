@@ -14,8 +14,6 @@ export function nodeSchemaRegistered(schema: PortSchemaRef): boolean {
     `${schema.id}@${schema.version}` === 'shot.definition@1' ||
     `${schema.id}@${schema.version}` === 'prompt.bundle@1' ||
     `${schema.id}@${schema.version}` === 'previs.camera@1' ||
-    `${schema.id}@${schema.version}` === 'previs.project@1' ||
-    `${schema.id}@${schema.version}` === 'previs.project@2' ||
     `${schema.id}@${schema.version}` === 'voice.profile@1' ||
     `${schema.id}@${schema.version}` === 'voice.subtitle@1' ||
     `${schema.id}@${schema.version}` === 'website.link@1'

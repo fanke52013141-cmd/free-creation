@@ -1,3 +1,5 @@
+import { arkAudioEndpoint, buildArkAudioBody, arkArtifacts } from './seed-audio-ark'
+import { ARK_AUDIO_MODEL } from '../../shared/speech'
 // 供应商协议自检：把「视频/原生语音供应商能不能跑通」从只能靠付费生成来验证，
 // 变成两层明确的动作。
 //
@@ -237,6 +239,14 @@ export async function buildProbeSpecs(p: ProviderConfig): Promise<ProbeSpec[]> {
   }
 
   if (p.specId === 'volc-speech') {
+    if (p.models.some(m => m.modality === 'audio' && m.id === ARK_AUDIO_MODEL) && !base.startsWith('https://openspeech.bytedance.com')) {
+      const url = arkAudioEndpoint(base)
+      const body = buildArkAudioBody(PROBE_TEXT, BASE_SPEECH_CONFIG, '', [])
+      specs.push({ item: probeItem({ id: 'volc-ark-audio', label: '方舟 Seed Audio 1.5', method: 'POST',
+        url, body: JSON.stringify(body), missing: [], cost: 'paid' }),
+        body, headers: { Authorization: 'Bearer ' + p.apiKey, 'Content-Type': 'application/json' } })
+      return specs
+    }
     const seedAudio = 'seed-audio-1.0'
     const modelConfigured = p.models.some(
       (model) => model.modality === 'audio' && model.id === seedAudio
@@ -417,6 +427,9 @@ async function runPaidProbe(
     spec.body
   )
   if (outcome.status !== 'pass') return outcome
+  if (spec.item.id === 'volc-ark-audio') {
+    try { arkArtifacts(payload); return { ...outcome, detail: '方舟已返回音频地址（未下载）' } } catch { return { ...outcome, status: 'unknown', detail: '方舟未返回可核实的音频地址' } }
+  }
   const taskLike = payload?.task_id ?? payload?.id ?? payload?.file_id ?? payload?.voice_id
   const audioLike = payload?.data ?? payload?.audio
   const detail =

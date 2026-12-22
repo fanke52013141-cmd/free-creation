@@ -14,6 +14,8 @@ import {
   type TimelineComposeInput
 } from '../src/main/media/timeline-compose'
 
+import { compileTimelineEditPlan } from '../src/shared/timeline-edit-plan'
+import { createEmptyTimeline, readTimelineDocument } from '../src/shared/timeline'
 const ready = ['ffmpeg', 'ffprobe'].every(
   (tool) => spawnSync(tool, ['-version'], { stdio: 'ignore' }).status === 0
 )
@@ -180,6 +182,16 @@ describe.skipIf(!ready)('轨道线物理输出', () => {
     )
     ff('-f', 'lavfi', '-i', 'sine=f=880:r=48000:d=6', '-c:a', 'pcm_s16le', tone)
   }, 60_000)
+
+  it('Agent 标记中段替换，30 帧逐帧确认区间内外，不靠容器时长推断', async () => {
+    const doc = createEmptyTimeline()
+    const trackId = doc.tracks[0].id
+    const base = {...doc, clips:[{id:'c',trackId,kind:'image',mediaId:'red',mediaPath:red,name:'red',inMs:0,startMs:0,durationMs:1000,sourceDurationMs:0,volume:1}]}
+    const s = compileTimelineEditPlan(JSON.stringify(base), {version:1,markers:[{action:'replace',clipId:'c',trackId,markerId:'m',startMs:300,endMs:700,sourceInMs:0,mediaId:'green',audio:'mute'}]},new Map([['green',{id:'green',path:green,kind:'image'}]]),()=>undefined)
+    const next = readTimelineDocument(JSON.parse(s)); if(!next.ok) throw Error(next.reason)
+    const r=await render('agent-markers',next.data.clips.map(c=>picture(c.mediaPath!,c.startMs,c.durationMs)))
+    expect(frames(r.outputPath)).toEqual([...Array(9).fill('R'),...Array(12).fill('G'),...Array(9).fill('R')])
+  }, 90_000)
 
   it('遮挡区间替换画面和视频原音；恢复时接续源入点，独立音频不受影响', async () => {
     const result = await render('layer', [movie(0, 3000, 1000), picture(green, 500, 1000)], {

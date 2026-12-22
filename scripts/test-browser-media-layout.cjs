@@ -94,18 +94,7 @@ async function main() {
       assert.equal(await b.evaluate(e=>getComputedStyle(e).whiteSpace),'nowrap')
     }
     await page.locator('.sound-adjust-mode button').last().click()
-    card=await shape(page,'director')
-    await card.getByRole('button',{name:'打开 3D 预演台',exact:true}).click()
-    await page.setViewportSize({width:1024,height:650})
-    const studio=page.locator('.director-studio')
-    assert.ok(await studio.locator('.director-project-title').isVisible())
-    const title=await studio.locator('.director-project-title').evaluate(e=>({w:e.clientWidth,sw:e.scrollWidth}))
-    assert.ok(title.w>=title.sw-1,JSON.stringify(title))
-    for(const b of await studio.locator('.director-top-actions button:visible').all()) {
-      if(await b.isEnabled()) await check9(b,'director narrow toolbar')
-    }
-    await studio.locator('button').filter({hasText:/^2D$/}).click()
-    console.log('Media layout regression: timeline fullscreen/slider/voice/JSON/clay/ASR/sound/director passed')
+    console.log('Media layout regression: timeline/voice/JSON/clay/ASR/sound passed')
   } finally { await browser.close() }
 }
 main().catch(e=>{console.error(e);process.exitCode=1})

@@ -14,7 +14,6 @@ import {
 } from '@renderer/engine/executor'
 import { useConfirmStore } from '@renderer/stores/confirm'
 import type { NodeCardShape } from '@renderer/canvas/NodeCardShape'
-import { createDirectorProject, createDirectorPublishRecord } from '@renderer/nodes/director-data'
 import { ITERATION_LANE_BRANCH_H, ITERATION_LANE_GAP_V } from '@renderer/canvas/iteration-lanes'
 import {
   buildFlowEditor, fullModelCatalogApi, installWindowApi, makeChatGatewayApi, stubProviders
@@ -429,57 +428,7 @@ describe('runNodeManually · 卡片内统一执行入口', () => {
     })
   })
 
-  it('导演台发布的预演帧能作为上游喂给下游节点', async () => {
-    // out-camera 声明为专用 camera 通道，而值系统里没有 camera 这一类值；
-    // 投影它会让整节点被判为「输出不符合声明」，连带 out-frame 一起消失。
-    const project = createDirectorProject()
-    const published = createDirectorPublishRecord(project, project.shots[0], null, {
-      frame: { mediaId: 'frame-1', mediaPath: 'projects/p/frame-1.png', mime: 'image/png' }
-    })
-    const source = node('shape:director', 'director', '')
-    source.meta.nodeResult = JSON.stringify(published)
-    const target = node('shape:director-down', 'processor', '')
-    const arrow = {
-      id: 'shape:director-arrow',
-      type: 'arrow',
-      meta: { fromPort: 'out-frame', toPort: 'in-value' }
-    }
-    const shapes = new Map<string, typeof source | typeof target | typeof arrow>([
-      [source.id, source],
-      [target.id, target],
-      [arrow.id, arrow]
-    ])
-    const editor = {
-      getCurrentPageShapes: () => Array.from(shapes.values()),
-      getShape: (id: string) => shapes.get(id),
-      getBindingsFromShape: (id: string) =>
-        id === arrow.id
-          ? [
-              { props: { terminal: 'start' }, toId: source.id },
-              { props: { terminal: 'end' }, toId: target.id }
-            ]
-          : [],
-      updateShape: (patch: {
-        id: string
-        props?: Record<string, unknown>
-        meta?: Record<string, unknown>
-      }) => {
-        const current = shapes.get(patch.id)
-        if (!current || current.type !== 'node-card') return
-        if (patch.props) Object.assign(current.props, patch.props)
-        if (patch.meta) Object.assign(current.meta, patch.meta)
-      },
-      markHistoryStoppingPoint: () => undefined
-    } as unknown as Editor
 
-    const result = await runNodeManually(editor, 'project-1', [], target.id)
-
-    expect(result.status).toBe('done')
-    expect(JSON.parse(String(target.meta.nodeResult))).toMatchObject({
-      kind: 'image',
-      mediaPath: 'projects/p/frame-1.png'
-    })
-  })
 
   it('正文类上游被误点一次运行（跳过）后，仍能把当前正文喂给下游', async () => {
     const source = node('shape:skipped-source', 'text', '空正文那次运行之后补上的正文')

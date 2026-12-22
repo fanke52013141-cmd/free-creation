@@ -38,7 +38,16 @@ export interface VideoFrameConfig {
  * 与 v2 的语义差异：v2 的 `includeAudio` 只表示「截出的视频是否带原声」；v3 新增
  * `keepVideo` / `keepAudio` 决定产出哪几条资产，`includeAudio` 语义不变。
  */
+export type ClipRange = { startMs:number; endMs:number }
+export const MAX_CLIP_RANGES = 12
+export function validClipRanges(value: unknown): value is ClipRange[] {
+  return Array.isArray(value) && value.length >= 1 && value.length <= MAX_CLIP_RANGES && value.every(r =>
+    r && typeof r==='object' && Object.keys(r).every(k=>k==='startMs'||k==='endMs') &&
+    Number.isSafeInteger(r.startMs) && Number.isSafeInteger(r.endMs) && r.startMs>=0 && r.endMs-r.startMs>=1 && r.endMs<=24*60*60*1000)
+}
 export interface VideoClipConfig {
+  /** Ordered, independent outputs, not an automatic concatenation. */
+  ranges?: ClipRange[]
   version: 3
   startMs: number
   endMs: number
@@ -153,10 +162,11 @@ export function parseVideoClipConfig(text: string): VideoClipConfig {
     const includeAudio = parseBoolean(raw.includeAudio, true)
     const audioFormat = parseAudioFormat(raw.audioFormat ?? raw.format)
     const audioSampleRate = parseSampleRate(raw.audioSampleRate ?? raw.sampleRate)
-    if (raw.version === 3) {
+    if (raw.version === 3 || (raw.version === undefined && raw.ranges !== undefined)) {
       const hasKeepFlags = typeof raw.keepVideo === 'boolean' || typeof raw.keepAudio === 'boolean'
       return {
         version: 3,
+        ...(Array.isArray(raw.ranges) && validClipRanges(raw.ranges) ? {ranges:raw.ranges}:{}),
         startMs,
         endMs,
         keepVideo: parseBoolean(raw.keepVideo, true),

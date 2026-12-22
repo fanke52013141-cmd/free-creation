@@ -42,13 +42,13 @@ export interface AccessDesktop {
     input: Omit<DesktopRequest, 'requestId' | 'expiresAt'>,
     commit?: (version: number) => ProjectMeta,
     /**
-     * 宿主执行窗口。编辑类请求用默认 10 秒即可；导演台发布要真实渲染/编码，
+     * 宿主执行窗口。编辑类请求用默认 10 秒即可；长时宿主动作需等待处理，
      * 短视频编码会超过 10 秒，必须显式放宽，否则会得到假的 DESKTOP_TIMEOUT。
      */
     timeoutMs?: number
   ): Promise<{ graphVersion: number; result?: unknown }>
   /**
-   * 交互式请求：需要人亲眼确认的动作（导演台发布授权）。
+   * 交互式请求：需要人亲眼确认的动作（例如快照恢复）。
    *
    * 它与 run 的关键区别是**不占用唯一写入槽**：人工确认可能需要几十秒到几分钟，
    * 长时间占用写入槽会把画布保存、执行等正常操作全部堵成 RESOURCE_BUSY，

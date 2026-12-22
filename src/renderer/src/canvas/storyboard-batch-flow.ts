@@ -1,9 +1,11 @@
+import { firstFrameLoopBody } from '@shared/official-flows/first-frame-steps'
 import { DiagnosticsProducer, newTraceId } from '@shared/observability'
 import { emitDiagnosticsEvent } from '../engine/diagnosticsReporter'
 import { useAppStore } from '../stores/app'
 import type { Editor } from 'tldraw'
 import type { NodeCardShape } from './NodeCardShape'
 import { addNodeLibraryEntry } from './node-library'
+import { storyboardFrameTargets } from './storyboard-frame-results'
 import { createEdge } from './graph'
 import { markUndoPoint } from './history'
 import type { WorkflowTemplate } from '../stores/workflow'
@@ -55,18 +57,32 @@ export const storyboardBatchTemplate: WorkflowTemplate = {
   ]
 }
 
+/** Two visible steps; Iterate retains outputs under source.itemId, never in completion order. */
+export const firstFrameBatchTemplate: WorkflowTemplate = {
+  id: 'builtin-storyboard-first-frames', name: '逐镜生成独立首帧', createdAt: 0, nodeCount: 2,
+  ...firstFrameLoopBody()
+}
+
 /** Creates visible declared nodes and real data edges; no hidden execution. */
-export function createStoryboardBatchFlow(editor: Editor, source: NodeCardShape): void {
+export function createStoryboardBatchFlow(editor: Editor, source: NodeCardShape, firstFrames = false): void {
+  if (firstFrames) {
+    const existing = storyboardFrameTargets(editor, source.id)
+    if (existing.length) {
+      editor.setSelectedShapes([...new Set(existing.flatMap(pair => [pair.loop, pair.generator]))])
+      editor.zoomToSelection()
+      return
+    }
+  }
   markUndoPoint(editor, 'storyboard-batch-flow')
   editor.run(() => {
     const before = new Set(editor.getCurrentPageShapes().map((shape) => shape.id))
-    const result = addNodeLibraryEntry(editor, storyboardBatchTemplate, false)
+    const result = addNodeLibraryEntry(editor, firstFrames ? firstFrameBatchTemplate : storyboardBatchTemplate, false)
     const connected =
       result.skippedEdges === 0 &&
       createEdge(
         editor,
-        { shapeId: source.id, portId: 'out-json' },
-        { shapeId: result.nodeIds[0], portId: 'in-value' },
+        { shapeId: source.id, portId: firstFrames ? 'out-items' : 'out-json' },
+        { shapeId: result.nodeIds[0], portId: firstFrames ? 'in-list' : 'in-value' },
         false
       )
     if (!connected) {
@@ -102,7 +118,7 @@ export function createStoryboardBatchFlow(editor: Editor, source: NodeCardShape)
     editor.setSelectedShapes(result.nodeIds)
     editor.zoomToSelection()
     toast(
-      '已创建分镜批处理流程；从循环“当前项”连接处理节点，再运行。修改项与失败项模式会保留未改动的成功结果。'
+      firstFrames ? '逐镜首帧流程已就绪；选择生图模型后运行。' : '已创建分镜批处理流程；从循环“当前项”连接处理节点，再运行。修改项与失败项模式会保留未改动的成功结果。'
     )
   })
   markUndoPoint(editor, 'storyboard-batch-flow-complete')

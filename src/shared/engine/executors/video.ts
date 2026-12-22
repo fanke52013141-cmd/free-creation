@@ -1,5 +1,6 @@
 // Public video executor. Agent commands carry a durable binding and recover only
 // their original supplier task; ordinary manual runs retain their own semantics.
+import { sourceOperationIssue } from '@shared/ark-video-source'
 import { inputJson, inputMedia, inputText } from '../inputs'
 import type { NodeExecutionContext, NodeExecutionResult } from '../executor-types'
 import { gatewayDiagnostics } from '../executor-diagnostics'
@@ -88,14 +89,16 @@ export const videoExecutor = async (ctx: NodeExecutionContext): Promise<NodeExec
     referenceVideoCount: motionReferences.length,
     referenceAudioCount: audioReferences.length
   }
-  const configIssue = cli && videoConfigIssue(rawConfig, data)
+  const configIssue = (cli || data.params.sourceOperation !== undefined) && videoConfigIssue(rawConfig, data)
   if (configIssue) return { status: 'skipped', reason: configIssue }
   const resolved = resolveVideoNodeMode(base, state)
   if (resolved.issue) return { status: 'skipped', reason: resolved.issue }
   const mode = resolved.mode
   if (!mode) return { status: 'skipped', reason: '当前模型不支持已连接的参考素材组合' }
+  const operationIssue = sourceOperationIssue(specId, baseURL, option.model.id, data.params.sourceOperation, mode, motionReferences.length, data.params)
+  if (operationIssue) return { status: 'skipped', reason: operationIssue }
   const capabilities = videoCapabilitiesFor(specId, option.model.id, { gatewayProxy, mode })
-  if (data.params.duration === -1 && !capabilities.durations.includes(-1))
+  if (data.params.sourceOperation !== 'edit' && data.params.duration === -1 && !capabilities.durations.includes(-1))
     return { status: 'skipped', reason: '当前模型不支持自动时长' }
   if (typeof data.params.seed === 'number' && !capabilities.supportsSeed)
     return { status: 'skipped', reason: '当前模型不支持种子参数' }
@@ -168,6 +171,7 @@ export const videoExecutor = async (ctx: NodeExecutionContext): Promise<NodeExec
       prompt: prompt.slice(0, 80),
       runId: ctx.runId,
       genParams: {
+        ...(params.sourceOperation ? { sourceOperation: params.sourceOperation } : {}),
         ratio: params.ratio,
         duration: params.duration,
         resolution: params.resolution,

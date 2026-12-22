@@ -86,7 +86,7 @@ function iconOf(input: ConnectedNodeInput): IconName {
     case 'json':
       return 'json'
     case 'camera':
-      return 'director'
+      return 'video'
     default:
       return 'text'
   }

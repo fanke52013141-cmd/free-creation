@@ -1,3 +1,5 @@
+import { isRelayImageBase, isRelayImageModel, relayImageCapability } from '../../shared/relay-image'
+import { relayEnvSecret } from '../gateway/relay-image-env'
 // Desktop host for the new model module. It starts from its own tables and never reads or
 // converts the legacy gateway providers table. Provider adapters receive secrets only through
 // readSecretForRequest(); renderer and model catalog callers only receive the redacted Connection shape.
@@ -169,6 +171,9 @@ export class SqliteModelHost
     const nextUrl = input.baseUrl.trim().replace(/\/+$/, '')
     const nextHeaders = JSON.stringify(input.headers ?? {})
     const nextApiKey = input.apiKey?.trim()
+    if (isRelayImageBase(nextUrl) && (nextApiKey || Object.keys(input.headers ?? {}).length ||
+      !['custom', 'openai-compatible', 'openai'].includes(input.protocol) || input.metadata?.adapterId !== undefined))
+      throw new Error('此图片连接使用环境密钥和固定协议，请勿输入密钥、自定义头或适配器')
     const metadata = { ...input.metadata }
     // Only the signed-in local CLI can establish an account identity. It is not
     // caller-controlled metadata, and a rename must not silently unbind it.
@@ -248,8 +253,13 @@ export class SqliteModelHost
 
   saveModel(input: ModelCatalogModelInput): ModelDefinition {
     if (!input.capabilities.length) throw new Error('模型至少需要声明一项调用能力')
-    const connection = this.db.prepare('SELECT id, protocol FROM model_connections WHERE id = ?').get(input.connectionId) as { id: string; protocol: string } | undefined
+    const connection = this.db.prepare('SELECT id, protocol, base_url FROM model_connections WHERE id = ?').get(input.connectionId) as { id: string; protocol: string; base_url: string } | undefined
     if (!connection) throw new Error('模型连接不存在')
+    if (isRelayImageBase(connection.base_url)) {
+      if (!isRelayImageModel(input.modelId) || input.capabilities.some(c => c.operation !== 'image.generate' || c.acceptedAssetKinds.length))
+        throw new Error('该图片接口仅接受列出的五个模型和文生图能力')
+      input = { ...input, capabilities: [relayImageCapability()] }
+    }
     if (isCliMediaProtocol(connection.protocol)) {
       const entry = cliMediaEntry(connection.protocol, input.modelId)
       if (!entry || input.capabilities.some(({ operation }) => !entry.operations.includes(operation)))
@@ -268,7 +278,7 @@ export class SqliteModelHost
     const previousCapabilities = existing ? json<Capability[]>(existing.capabilities_json, []) : []
     // Editing an existing definition replaces its declared capabilities. Adding an already
     // configured upstream model merges operations, with the incoming declaration taking precedence.
-    const mergedCapabilities = existing?.id === input.id
+    const mergedCapabilities = isRelayImageBase(connection.base_url) || existing?.id === input.id
       ? input.capabilities
       : [...previousCapabilities.filter((old) => !input.capabilities.some((next) => next.operation === old.operation)), ...input.capabilities]
     const definitionId = existing?.id ?? input.id
@@ -464,6 +474,7 @@ export class SqliteModelHost
   async readSecretForRequest(connectionId: string, targetUrl: string): Promise<string | null> {
     assertLicenseActive('model.secret.read')
     const row = this.db.prepare('SELECT secret_ref, base_url FROM model_connections WHERE id = ?').get(connectionId) as { secret_ref: string | null; base_url: string } | undefined
+    if (row && isRelayImageBase(row.base_url)) return relayEnvSecret(row.base_url, targetUrl) ?? null
     if (!row?.secret_ref) return null
     const targetOrigin = originOf(targetUrl)
     const connectionOrigin = originOf(row.base_url)
