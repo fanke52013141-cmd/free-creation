@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "reason": "Reviewed local canvas confirmation, revision conflicts, restore checkpoints and interruption receipts",
+  "reason": "浏览器演示未授权桌面保存时明确提示；历史只读展示与桌面恢复分别验收，Agent 公共契约、权限及持久化行为不变。",
   "declaration": "Registry, transport, persistence, logging and compatibility impact reviewed. See delivery ledger for evidence.",
   "sourceHashes": {
     "scripts/check-agent-access.cjs": "1694f0f51a4b180b3df0b1acdfa1d7436a5b67977f5f4e984251d98b00fedd25",
@@ -224,7 +224,7 @@
     "src/renderer/src/canvas/AgentStageStudio.tsx": "ae407e9c018858e79a814396194319d3d876191c7be8636d81de5dabb736fdda",
     "src/renderer/src/canvas/AgentWorkbenchSections.tsx": "d6e660ceb366e66ce380434c92c223d20a14c53639221cf7bcf0aabfeb006a96",
     "src/renderer/src/canvas/CanvasEditor.tsx": "929d423ec918adeb41ef6c3734369d1cc6e4ad18ae7d53c1ea8435ecc0063d93",
-    "src/renderer/src/canvas/CanvasSidePanel.tsx": "d26df10d2999fd2c90bbcaa79b4b7c8741e5dd7000fc49811e14d37af0e9650e",
+    "src/renderer/src/canvas/CanvasSidePanel.tsx": "4e27a2257522c82d268a0544dca31de414304aae315ccbe88428f5336e92acb2",
     "src/renderer/src/canvas/ChatComposer.tsx": "80e48c09349b8ce35cd289ebe2f974d28508990293130aa6f77795c28bd55134",
     "src/renderer/src/canvas/ChatFloatingWindow.tsx": "4feab31b083bf22735e77cba12510c34278fa94e9d4618902a2914fd8e985657",
     "src/renderer/src/canvas/ChatImagePreview.tsx": "3cb9c89dc2dd2dd0289a374873bfe7176b849253b1ec9ecc923755eb56f8ae6f",
