@@ -26,7 +26,7 @@ import { toast } from '../stores/toast'
 import { useConfirmStore } from '../stores/confirm'
 import { mapRunError, statusText, recordStatusText } from '../engine/error-mapping'
 import { useHistorySnapshots, useProjectHistory, type HistorySnapshot } from '../stores/history-snapshots'
-import { captureCanvasHistory } from './history-restore-session'
+import { CanvasRestoreError, captureCanvasHistory } from './history-restore-session'
 import { HistoryRestorePreview } from './HistoryRestorePreview'
 import { useCanvasHistoryRestore } from './use-canvas-history-restore'
 import { Icon, type IconName } from '../components/Icon'
@@ -874,8 +874,12 @@ function HistoryPanel({
       const saved = await captureCanvasHistory(projectId, '')
       toast(`已保存版本（${saved.nodeCount} 节点）`)
       await load(projectId, { force: true }).catch(() => toast('版本已保存；请重新打开历史记录查看。'))
-    } catch {
-      toast('未能保存版本，请确认当前画布已保存后再试。')
+    } catch (error) {
+      toast(
+        error instanceof CanvasRestoreError && error.code === 'DEMO_NOT_IMPLEMENTED'
+          ? '浏览器演示不支持保存版本，请在桌面端操作。'
+          : '未能保存版本，请确认当前画布已保存后再试。'
+      )
     } finally {
       saveLock.current = false
       setSaving(false)

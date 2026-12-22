@@ -19,6 +19,7 @@ import type { FlowCommandGrant } from '../src/shared/agent-flow/commands'
 
 const directories: string[] = []
 let worker: string
+const WORKER_TIMEOUT_MS = process.platform === 'win32' ? 45_000 : 15_000
 
 function isolated(): string {
   const directory = mkdtempSync(join(tmpdir(), 'canvas-capability-crash-'))
@@ -112,7 +113,8 @@ function runtime(directory: string, recovering: boolean, admitBeforeCut = false)
         if (admitBeforeCut)
           ledger.check({ projectId: command.projectId, commandId: command.commandId, leaseId: grant.leaseId })
         process.stdout.write('cut-ready\n')
-        await new Promise(() => undefined)
+        // An unresolved Promise alone does not keep the child process alive at the cut barrier.
+        await new Promise<void>(() => { setInterval(() => undefined, 1_000) })
       }
       ledger.check({ projectId: command.projectId, commandId: command.commandId, leaseId: grant.leaseId })
       const target = (file.tldrawSnapshot as { store: Record<string, ReturnType<typeof shape>> }).store[targetId]
@@ -165,6 +167,7 @@ async function runWorker(directory: string, mode: string): Promise<Record<string
   const f = runtime(directory, mode === 'recover', mode === 'cut-admitted')
   try {
     if (mode === 'cut' || mode === 'cut-admitted') {
+      process.stdout.write('worker-ready\n')
       await f.host.run({
         projectId: 'isolated', nodeId: 'main', requestId: 'hard-kill-flow',
         traceId: 'trace', spanId: 'span', action: 'start'
@@ -231,22 +234,31 @@ async function subprocess(directory: string, mode: string, terminate: boolean): 
     windowsHide: true,
     stdio: ['ignore', 'pipe', 'pipe']
   })
-  let output = '', stderr = '', killed = false
-  const timer = setTimeout(() => child.kill('SIGKILL'), 15000)
+  let output = '', stderr = '', cutReady = false, killRequested = false, timedOut = false
+  const timer = setTimeout(() => {
+    timedOut = true
+    child.kill('SIGKILL')
+  }, WORKER_TIMEOUT_MS)
   try {
     return await new Promise<string>((done, reject) => {
       child.stdout.on('data', (chunk) => {
         output += chunk
-        if (terminate && !killed && output.includes('cut-ready\n')) {
-          killed = true
-          child.kill('SIGKILL')
+        if (terminate && !cutReady && !timedOut && /(?:^|\n)cut-ready\r?\n/.test(output)) {
+          cutReady = true
+          killRequested = child.kill('SIGKILL')
         }
       })
       child.stderr.on('data', (chunk) => { stderr += chunk })
       child.once('error', reject)
-      child.once('close', (code) => {
-        if (terminate ? killed : code === 0) done(output)
-        else reject(new Error(`CAPABILITY_CRASH_WORKER_FAILED:${mode}:${code}:${stderr.slice(0, 1000)}`))
+      child.once('close', (code, signal) => {
+        const abnormalExit = signal !== null || (code !== null && code !== 0)
+        if (!timedOut && (terminate ? cutReady && killRequested && abnormalExit : code === 0)) {
+          done(output)
+          return
+        }
+        const phase = cutReady ? 'cut-ready' : output.includes('worker-ready') ? 'awaiting-cut' : 'startup'
+        const failure = timedOut ? 'CAPABILITY_CRASH_WORKER_TIMEOUT' : 'CAPABILITY_CRASH_WORKER_FAILED'
+        reject(new Error(`${failure}:${mode}:${phase}:${code}:${signal}:${stderr.slice(0, 1000)}`))
       })
     })
   } finally {
@@ -277,7 +289,7 @@ describe('capability hard-kill recovery', () => {
       )
       // A recovery delivery would throw UNEXPECTED_REPLAY on either command.
       expect(result.executions).toEqual({ target: 0, second: 0 })
-    }, 45000
+    }, 2 * WORKER_TIMEOUT_MS + 10_000
   )
 })
 
