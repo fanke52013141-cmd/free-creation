@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "reason": "Integrate the accepted in-place canvas snapshot restore preview, scoped approvals and undo with the independently reviewed UI status, port feedback and layout fixes; regenerate merged source hashes without changing either public contract.",
+  "reason": "Integrate the accepted in-place canvas snapshot restore preview, scoped approvals and undo with the independently reviewed UI status, port feedback and layout fixes. History records a timestamp only after a successful forced save; keep both hard-kill recovery assertions. No public contract change.",
   "declaration": "Registry, transport, persistence, logging and compatibility impact reviewed. See delivery ledger for evidence.",
   "sourceHashes": {
     "scripts/check-agent-access.cjs": "1694f0f51a4b180b3df0b1acdfa1d7436a5b67977f5f4e984251d98b00fedd25",
@@ -224,7 +224,7 @@
     "src/renderer/src/canvas/AgentStageStudio.tsx": "db9f6afc8423b175f3d07808c1b4dbfa35df48f11900475a75ddfb5ef2df222c",
     "src/renderer/src/canvas/AgentWorkbenchSections.tsx": "d6e660ceb366e66ce380434c92c223d20a14c53639221cf7bcf0aabfeb006a96",
     "src/renderer/src/canvas/CanvasEditor.tsx": "db06c4ae29847231d16dc44174f84c43bf5bcf0d17e7d23ebd76c9c86da60641",
-    "src/renderer/src/canvas/CanvasSidePanel.tsx": "d26df10d2999fd2c90bbcaa79b4b7c8741e5dd7000fc49811e14d37af0e9650e",
+    "src/renderer/src/canvas/CanvasSidePanel.tsx": "4e27a2257522c82d268a0544dca31de414304aae315ccbe88428f5336e92acb2",
     "src/renderer/src/canvas/ChatComposer.tsx": "80e48c09349b8ce35cd289ebe2f974d28508990293130aa6f77795c28bd55134",
     "src/renderer/src/canvas/ChatFloatingWindow.tsx": "4feab31b083bf22735e77cba12510c34278fa94e9d4618902a2914fd8e985657",
     "src/renderer/src/canvas/ChatImagePreview.tsx": "3cb9c89dc2dd2dd0289a374873bfe7176b849253b1ec9ecc923755eb56f8ae6f",
