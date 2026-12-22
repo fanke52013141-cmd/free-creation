@@ -115,6 +115,15 @@ export interface CollectedContractInputs extends ContractResult<ContractInputMap
   skippedRequiredPorts: readonly string[]
 }
 
+/** Both unwired-test UI and final contract validation must honor fixed composite defaults. */
+export function defaultedInputPorts(
+  type: string,
+  shape: Parameters<typeof readCompositeInstanceManifest>[0]
+): ReadonlySet<string> {
+  const manifest = type === 'composite' ? readCompositeInstanceManifest(shape) : null
+  return new Set(manifest?.inputs.filter(input => input.defaultValue !== undefined).map(input => `in-${input.id}`))
+}
+
 export function collectContractInputs(
   node: CanvasNode,
   edges: CanvasEdge[],
@@ -232,19 +241,10 @@ export function collectContractInputs(
     appendPacket(target, injection.packet)
   }
 
-  // 节点流公开输入带 defaultValue（内部正文/固定配置）时，运行时允许不接外部值
-  // （planCompositeInputBindings 同口径）；输入契约不得把这类端口判为必填缺口。
-  const fixedSatisfied = new Set<string>()
-  if (node.type === 'composite') {
-    const config = node.params.config
-    const manifest = readCompositeInstanceManifest({
-      props: { config: typeof config === 'string' ? config : undefined },
-      meta: node.meta
-    })
-    for (const input of manifest?.inputs ?? []) {
-      if (input.defaultValue !== undefined) fixedSatisfied.add(`in-${input.id}`)
-    }
-  }
+  const fixedSatisfied = defaultedInputPorts(node.type, {
+    props: { config: typeof node.params.config === 'string' ? node.params.config : undefined },
+    meta: node.meta
+  })
   for (const port of resolved.in) {
     const count = mutable.get(port.id)?.length ?? 0
     if (port.required && count === 0 && !fixedSatisfied.has(port.id)) {

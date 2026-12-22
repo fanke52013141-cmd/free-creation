@@ -123,3 +123,23 @@
   min-width: 0;
 }
 .wf-save-section .modal-error { color: var(--danger, #f87171); }
+
+.wf-kind { margin: 0 0 14px; }
+.wf-kind button { display: grid; align-content: center; gap: 1px; height: 44px; }
+.wf-kind small { color: var(--muted); font-size: 11px; }
+.wf-save-sections-nav { display: none; }
+.wf-impact-shortcut, .wf-save-sections-nav button {
+  font: inherit; font-size: 12px; cursor: pointer; border: 0; background: transparent;
+}
+.wf-impact-shortcut {
+  color: var(--warning, #dba956); text-align: start; max-width: 100%; padding: 5px 0;
+  overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+}
+.wf-impact-shortcut:hover, .wf-save-sections-nav button:hover { text-decoration: underline; }
+@media (max-height: 800px) {
+  .wf-save-sections-nav { display: flex; flex-wrap: wrap; gap: 2px; margin-inline-start: auto; }
+  .wf-save-sections-nav button { color: var(--muted); min-height: 28px; padding: 0 5px; }
+}
+@media (max-width: 580px) {
+  .wf-save-modal .modal-shell-footer-left:has(.wf-impact-shortcut) { flex-basis: 100%; }
+}

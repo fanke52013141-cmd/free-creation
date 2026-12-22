@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { useLayoutEffect, useRef, useState } from 'react'
 // 先加载库级基础样式，再加载本编辑器的局部视觉层，保证同权重规则以局部样式收口。
 import './library.css'
 import './library-forms.css'
@@ -63,11 +63,25 @@ export function LibraryCategoryEditor({
         )
       }
     }))
-  const addSlot = (): void =>
+  const pendingSlotFocus = useRef<string | null>(null)
+  useLayoutEffect(() => {
+    if (!pendingSlotFocus.current) return
+    const field = nameRef.current?.closest('.library-category-dialog')
+      ?.querySelector<HTMLInputElement>(`input[data-slot-label="${CSS.escape(pendingSlotFocus.current)}"]`)
+    if (field) {
+      pendingSlotFocus.current = null
+      field.focus({ preventScroll: true })
+      field.scrollIntoView({ block: 'center', inline: 'nearest' })
+    }
+  }, [draft.blueprint.slots])
+  const addSlot = (): void => {
+    const slot = newSlot()
+    pendingSlotFocus.current = slot.id
     setDraft((current) => ({
       ...current,
-      blueprint: { ...current.blueprint, slots: [...current.blueprint.slots, newSlot()] }
+      blueprint: { ...current.blueprint, slots: [...current.blueprint.slots, slot] }
     }))
+  }
   const moveSlotUp = (index: number): void => {
     if (!index) return
     setDraft((current) => {
@@ -258,6 +272,7 @@ export function LibraryCategoryEditor({
                 <label>
                   <span>内容名称</span>
                   <input
+                    data-slot-label={slot.id}
                     value={slot.label}
                     maxLength={80}
                     onChange={(e) => updateSlot(slot.id, { label: e.target.value })}

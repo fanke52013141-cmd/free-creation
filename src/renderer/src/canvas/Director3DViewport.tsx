@@ -3,7 +3,14 @@
 /* eslint-disable react/no-unknown-property -- Three Fiber renderer primitives. */
 import { Canvas, useFrame, useThree } from '@react-three/fiber'
 import { Grid, OrbitControls, TransformControls } from '@react-three/drei'
-import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from 'react'
+import {
+  forwardRef,
+  useEffect,
+  useImperativeHandle,
+  useLayoutEffect,
+  useRef,
+  useState
+} from 'react'
 import {
   Camera,
   Group,
@@ -379,8 +386,45 @@ export const Director3DViewport = forwardRef<Director3DViewportHandle, Director3
   function Director3DViewport(props, ref): React.JSX.Element {
     const renderer = useRef<RenderContext | null>(null)
     const [viewportError, setViewportError] = useState<string | null>(null)
+    const canvasRef = useRef<HTMLCanvasElement>(null)
+    const [contextLost, setContextLost] = useState(false)
     const [ready, setReady] = useState(false)
     const [canvasGeneration, setCanvasGeneration] = useState(0)
+
+    useLayoutEffect(() => {
+      const canvas = canvasRef.current
+      if (!canvas) return
+      const reportFailure = (message: string): void => {
+        queueMicrotask(() => {
+          if (canvasRef.current === canvas) setViewportError(message)
+        })
+      }
+      // Fiber configures its root asynchronously after measuring the element. Check
+      // the actual canvas (never a second GPU context), with the same GL attributes.
+      try {
+        if (
+          !canvas.getContext('webgl2', {
+            alpha: true,
+            antialias: true,
+            powerPreference: 'high-performance'
+          })
+        ) {
+          reportFailure('当前环境不支持 WebGL，可切换 2D 继续编辑。')
+          return
+        }
+      } catch {
+        reportFailure('当前环境无法创建 WebGL 视口，可切换 2D 继续编辑。')
+        return
+      }
+      const lost = (): void => setContextLost(true)
+      const restored = (): void => setContextLost(false)
+      canvas.addEventListener('webglcontextlost', lost)
+      canvas.addEventListener('webglcontextrestored', restored)
+      return () => {
+        canvas.removeEventListener('webglcontextlost', lost)
+        canvas.removeEventListener('webglcontextrestored', restored)
+      }
+    }, [canvasGeneration])
 
     useEffect(
       () => () => {
@@ -513,24 +557,28 @@ export const Director3DViewport = forwardRef<Director3DViewportHandle, Director3
       [props.shot]
     )
 
+    const interactive = ready && !viewportError && !contextLost
     return (
       <div className="director-3d-viewport" aria-label="3D 白模预演视口">
-        <div className="director-3d-badge">
-          {props.space.mode === 'image-depth'
-            ? '图片视差空间 · 本地近似深度'
-            : props.space.status === 'ready'
-              ? '白模空间已就绪'
-              : '白模预演 · 可直接布置人物'}
-        </div>
-        {viewportError ? (
+        {interactive && (
+          <div className="director-3d-badge">
+            {props.space.mode === 'image-depth'
+              ? '图片视差空间 · 本地近似深度'
+              : props.space.status === 'ready'
+                ? '白模空间已就绪'
+                : '白模预演 · 可直接布置人物'}
+          </div>
+        )}
+        {viewportError || contextLost ? (
           <div className="director-3d-error" role="alert">
-            <strong>3D 视口无法启动</strong>
-            <span>{viewportError}</span>
+            <strong>{contextLost ? '3D 视口连接中断' : '3D 视口无法启动'}</strong>
+            <span>{viewportError ?? '可重试或切换 2D 继续编辑。'}</span>
             <button
               type="button"
               onClick={() => {
                 setViewportError(null)
                 setReady(false)
+                setContextLost(false)
                 renderer.current = null
                 setCanvasGeneration((value) => value + 1)
               }}
@@ -539,41 +587,48 @@ export const Director3DViewport = forwardRef<Director3DViewportHandle, Director3
             </button>
           </div>
         ) : null}
-        <Canvas
-          key={canvasGeneration}
-          shadows
-          dpr={[1, 1.5]}
-          camera={{ position: [8, 6, 10], fov: 50 }}
-          fallback={
-            <div className="director-3d-error" role="alert">
-              <strong>当前环境不支持 WebGL</strong>
-              <span>请更新显卡驱动或在 Electron 硬件加速开启后重试。</span>
-            </div>
-          }
-          onCreated={({ gl, camera, scene }) => {
-            try {
-              if (!gl.getContext()) throw new Error('WebGL 上下文创建失败')
-              const shotCamera = new PerspectiveCamera(50, 16 / 9, 0.1, 200)
-              shotCamera.name = 'director-shot-camera'
-              scene.add(shotCamera)
-              applyDirectorCamera(shotCamera, props.shot.camera)
-              renderer.current = { gl, camera: shotCamera, editorCamera: camera, scene }
-              setReady(true)
-            } catch (error) {
-              renderer.current = null
-              setReady(false)
-              setViewportError(error instanceof Error ? error.message : '未知 WebGL 错误')
+        {!viewportError && (
+          <Canvas
+            ref={canvasRef}
+            key={canvasGeneration}
+            shadows
+            dpr={[1, 1.5]}
+            camera={{ position: [8, 6, 10], fov: 50 }}
+            fallback={
+              <div className="director-3d-error" role="alert">
+                <strong>当前环境不支持 WebGL</strong>
+                <span>请更新显卡驱动或在 Electron 硬件加速开启后重试。</span>
+              </div>
             }
-          }}
-        >
-          <PrevisScene {...props} />
-        </Canvas>
-        {!ready && !viewportError ? (
-          <span className="director-3d-loading">正在启动 3D 视口… 若长时间未加载，可切换 2D 继续编辑。</span>
+            onCreated={({ gl, camera, scene }) => {
+              try {
+                if (!gl.getContext()) throw new Error('WebGL 上下文创建失败')
+                const shotCamera = new PerspectiveCamera(50, 16 / 9, 0.1, 200)
+                shotCamera.name = 'director-shot-camera'
+                scene.add(shotCamera)
+                applyDirectorCamera(shotCamera, props.shot.camera)
+                renderer.current = { gl, camera: shotCamera, editorCamera: camera, scene }
+                setReady(true)
+              } catch (error) {
+                renderer.current = null
+                setReady(false)
+                setViewportError(error instanceof Error ? error.message : '未知 WebGL 错误')
+              }
+            }}
+          >
+            <PrevisScene {...props} />
+          </Canvas>
+        )}
+        {!ready && !viewportError && !contextLost ? (
+          <span className="director-3d-loading">
+            正在启动 3D 视口… 若长时间未加载，可切换 2D 继续编辑。
+          </span>
         ) : null}
-        <span className="director-3d-hint">
-          拖拽查看 · 点击人物后拖动坐标轴移动 · 发布始终使用导演机位
-        </span>
+        {interactive && (
+          <span className="director-3d-hint">
+            拖拽查看 · 点击人物后拖动坐标轴移动 · 发布始终使用导演机位
+          </span>
+        )}
       </div>
     )
   }

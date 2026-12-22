@@ -1,7 +1,11 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it } from 'vitest'
 import { Editor, createShapeId, createTLStore, defaultBindingUtils, defaultTools } from 'tldraw'
-import { materializeArtifactGrid } from '@renderer/canvas/artifact-materializer'
+import {
+  materializeArtifact,
+  materializeArtifactGrid,
+  materializeDocumentArtifact
+} from '@renderer/canvas/artifact-materializer'
 import { focusCanvas } from '@renderer/canvas/focus-canvas'
 import { NodeCardUtil, type NodeCardShape } from '@renderer/canvas/NodeCardShape'
 import { CarrierArrowUtil } from '@renderer/canvas/CarrierArrowUtil'
@@ -197,5 +201,92 @@ describe('拆图整批落在右侧（真实 tldraw Editor）', () => {
     expect(new Set(results('first').map((s) => s.y)).size).toBe(2)
     expect(await execute('second')).toMatchObject({ status: 'done' })
     expect(new Set(results('second').map((s) => s.y)).size).toBe(1)
+  })
+})
+
+describe('普通运行产物跟随实际生产者，不折回视口', () => {
+  it('同页和切去另一页的回执均使用真实生产者的页面坐标，保留溯源和撤销', () => {
+    const { editor, card, source, artifacts } = fixture()
+    editor.groupShapes([source.id, card('group', 1150, 950).id])
+    const producer = editor.getShape<NodeCardShape>(source.id)!
+    const pageId = editor.getCurrentPageId()
+    editor.createPage({ name: '另一页' })
+    const otherPage = editor.getPages().find((page) => page.id !== pageId)!
+    editor.setCurrentPage(otherPage.id)
+    const camera = editor.getCamera()
+    editor.markHistoryStoppingPoint('ordinary-results')
+    materializeArtifact(editor, producer, artifacts(1)[0], 'ordinary')
+    materializeDocumentArtifact(
+      editor,
+      producer,
+      'out-text',
+      { kind: 'text', text: '交付' },
+      'ordinary'
+    )
+    const reported = () =>
+      [...editor.getPageShapeIds(pageId)]
+        .map((id) => editor.getShape(id) as NodeCardShape)
+        .filter((s) => s.meta.artifactRunId === 'ordinary')
+    const outputs = reported()
+    expect(outputs).toHaveLength(2)
+    expect(
+      outputs.every(
+        (s) => s.parentId === pageId && s.meta.artifactProducerId === producer.id && s.x >= 1640
+      )
+    ).toBe(true)
+    expect(outputs.find((s) => s.props.nodeType === 'image')).toMatchObject({ x: 1640, y: 500 })
+    expect(editor.getCurrentPageShapeIds().size).toBe(0)
+    expect(editor.getCamera()).toEqual(camera)
+    editor.undo()
+    expect(reported()).toHaveLength(0)
+    editor.redo()
+    expect(
+      reported()
+        .map((s) => s.id)
+        .sort()
+    ).toEqual(outputs.map((s) => s.id).sort())
+  })
+
+  it('障碍物、另一来源和离屏相机下仍按列顺序物化，不挪原卡、不重叠', () => {
+    const { editor, card, source, artifacts } = fixture()
+    const obstacle = card('occupied-first-slot', 1640, 500)
+    const other = card('parallel-producer', 1200, 550)
+    editor.setCamera({ x: 6000, y: -8000, z: 0.4 }, { immediate: true })
+    const camera = editor.getCamera()
+    const batch = artifacts(4).map((item) => ({ ...item, layoutColumns: 2 }))
+    materializeArtifact(editor, source, batch[0], 'batch-a')
+    materializeArtifact(editor, other, batch[0], 'batch-b')
+    batch.slice(1).forEach((item) => materializeArtifact(editor, source, item, 'batch-a'))
+    const all = editor.getCurrentPageShapes().filter((s) => s.meta.artifactRunId) as NodeCardShape[]
+    const ordered = batch.map((item) =>
+      all.find((s) => s.meta.artifactRunId === 'batch-a' && s.props.mediaId === item.mediaId)!
+    )
+    expect(ordered.map((s) => s.x)).toEqual([
+      1640,
+      1640 + ordered[0].props.w + 80,
+      1640,
+      1640 + ordered[0].props.w + 80
+    ])
+    expect(ordered[0].y).toBeGreaterThanOrEqual(obstacle.y + obstacle.props.h + 42)
+    expect(ordered[1].y).toBe(ordered[0].y)
+    expect(ordered[2].y).toBeGreaterThan(ordered[1].y)
+    expect(ordered[3].y).toBe(ordered[2].y)
+    materializeArtifact(editor, source, batch[0], 'rerun')
+    const next = editor.getCurrentPageShapes().find((s) => s.meta.artifactRunId === 'rerun')!
+    expect(next.x).toBe(ordered[0].x)
+    expect(next.y).toBeGreaterThanOrEqual(ordered[3].y + ordered[3].props.h + 42)
+    for (const [i, a] of all.entries()) {
+      for (const b of all.slice(i + 1)) {
+        expect(
+          a.x + a.props.w <= b.x ||
+            b.x + b.props.w <= a.x ||
+            a.y + a.props.h + 42 <= b.y ||
+            b.y + b.props.h + 42 <= a.y
+        ).toBe(true)
+      }
+    }
+    for (const unchanged of [source, obstacle, other])
+      expect(editor.getShape(unchanged.id)).toEqual(unchanged)
+    expect(editor.getCamera()).toEqual(camera)
   })
 })

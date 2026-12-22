@@ -1120,7 +1120,11 @@ export function TimelineEditorStage({
                   <span className="tl-preview-audio-hint">音频轨 · 播放时出声</span>
                 </div>
               ) : (
-                <p className="tl-preview-empty">没有媒体可供预览</p>
+                !activeSubtitles.length && (
+                  <p className="tl-preview-empty">
+                    {data.clips.length ? '播放头处暂无画面' : '暂无预览内容'}
+                  </p>
+                )
               )}
               {audioClips.map((item) => (
                 <PreviewAudio key={item.id} {...playback} clip={item} />

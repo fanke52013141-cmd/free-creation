@@ -248,6 +248,7 @@ async function test(name, perform) {
       await delivery.waitFor()
       assert.equal(await dialog.getByRole('button', { name: '发送给 AI', exact: true }).count(), 0)
       const draft = dialog.getByRole('textbox', { name: '人工交付内容', exact: true })
+      assert.equal(await candidate.locator('[data-agent-primary="submit-human"]').count(), 1)
       await draft.fill('P3 人工填写 🎭')
       assert.equal(await delivery.getByText('P3 人工填写 🎭', { exact: true }).count(), 0)
       assert.equal(await state.getAttribute('data-agent-delivery-state'), 'none')
@@ -327,7 +328,8 @@ async function test(name, perform) {
       assert.match(await pending.innerText(), /继续|采用/)
       assert.equal(await versions.first().getAttribute('data-agent-delivery-version'), 'p3-adopted-v2')
       assert.equal(await delivery.locator('[data-agent-delivery-state="confirmed"]').count(), 0)
-      assert.equal(await delivery.getByText('从 V1 编辑成 V2 🎬', { exact: true }).count(), 0)
+      // Closed <details> may contain the adopted preview; it is not a visible confirmed delivery.
+      assert.equal(await delivery.getByText('从 V1 编辑成 V2 🎬', { exact: true }).isVisible(), false)
       assert.equal((await runs()).length, beforeRuns)
       const req = (await calls()).at(-1)
       assert.deepEqual([req.action, req.decision, req.selectedOutputs?.[0]?.versionId, req.editedOutput?.text],
@@ -374,6 +376,11 @@ async function test(name, perform) {
     await test('P3 UI 07 错轮投影不沿用历史候选和交付，也不能拍下旧裁决', async () => {
       await remount('stale')
       await dialog.locator('[data-agent-phase="stale"]').first().waitFor()
+      assert.equal(await inputs.locator('[data-agent-primary="recheck"]').count(), 1)
+      assert.equal(await dialog.locator('[data-agent-primary="recheck"]').count(), 1)
+      const warning = await inputs.getByText(/本轮固定输入已失效/).boundingBox()
+      const reload = await inputs.locator('[data-agent-primary="recheck"]').boundingBox()
+      assert.ok(warning && reload && Math.abs(reload.y - warning.y) < 90)
       assert.equal(await state.getAttribute('data-agent-delivery-state'), 'unavailable')
       assert.equal(await versions.count(), 0)
       assert.equal(await dialog.getByRole('button', { name: '选择交付候选', exact: true }).count(), 0)

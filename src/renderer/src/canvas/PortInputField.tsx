@@ -335,7 +335,8 @@ export function PortInputField({
             aria-invalid={invalidText || undefined}
             aria-describedby={invalidText ? errorId : undefined}
             disabled={disabled}
-            placeholder={kind === 'json' ? '输入 JSON' : '输入本次运行使用的文本'}
+            placeholder={many ? (kind === 'json' ? '输入 JSON，运行时一并提交' : '输入文本，运行时一并提交')
+              : kind === 'json' ? '输入 JSON' : '输入本次运行使用的文本'}
             value={text}
             onChange={(event) => editText(event.target.value, kind)}
           />
@@ -346,9 +347,10 @@ export function PortInputField({
               disabled={
                 disabled || !text.trim() || invalidText || rows.length >= MAX_FORM_INPUT_ITEMS
               }
+              title="当前内容会随运行提交；继续填写时才需添加"
               onClick={appendText}
             >
-              添加到列表
+              再填一项
             </button>
           )}
         </>

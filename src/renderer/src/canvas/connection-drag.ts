@@ -7,6 +7,7 @@ export interface ConnectionFinish {
   from: ConnectionFrom
   startPt: Pt
   screenPt: Pt
+  hitInput?: { nodeId: string; portId: string; label: string }
 }
 
 let finishHandler: ((r: ConnectionFinish) => void) | null = null
@@ -44,6 +45,13 @@ export function beginConnectionDrag(from: ConnectionFrom, pt: Pt): void {
       moveFrame = 0
     }
     const current = useConnectionStore.getState().draft
+    // Highlighted ports disappear when the draft clears; capture the true release target first.
+    const portEl = document.elementsFromPoint(e.clientX, e.clientY)
+      .map(el => el.closest<HTMLElement>('.port-dot.in[data-port-id]')).find(Boolean)
+    const nodeId = portEl?.closest<HTMLElement>('[data-node-id]')?.dataset.nodeId
+    const portId = portEl?.dataset.portId
+    const label = portEl?.getAttribute('aria-label')?.split(' · ')[0]
+    const hitInput = nodeId && portId && label ? { nodeId, portId, label } : undefined
     cleanup()
     useConnectionStore.getState().clear()
     if (!current) return
@@ -53,7 +61,8 @@ export function beginConnectionDrag(from: ConnectionFrom, pt: Pt): void {
     ;(overrideHandler ?? finishHandler)?.({
       from: current.from,
       startPt: current.startPt,
-      screenPt: { x: e.clientX, y: e.clientY }
+      screenPt: { x: e.clientX, y: e.clientY },
+      hitInput
     })
   }
   const onKey = (e: KeyboardEvent): void => {

@@ -7,66 +7,64 @@ import { assetNodeTypeFor } from './asset-node-type'
 import type { NodeValue } from '@shared/engine/values'
 import { findNodeContinuationPlacement } from './node-placement'
 
-/** Keep the normal layout when visible, otherwise choose the nearest free viewport slot. */
-function visibleArtifactPosition(
+function pageBounds(
   editor: Editor,
-  preferred: { x: number; y: number },
-  { w, h }: { w: number; h: number }
-): { x: number; y: number } {
-  const viewport = editor.getViewportPageBounds?.()
-  if (!viewport) return preferred
-  const margin = 24
-  const left = viewport.x + margin
-  const top = viewport.y + margin
-  const right = viewport.x + viewport.w - margin - w
-  const bottom = viewport.y + viewport.h - margin - h
-  if (right < left || bottom < top) return preferred
-  if (preferred.x >= left && preferred.x <= right && preferred.y >= top && preferred.y <= bottom)
-    return preferred
-
-  const occupied = editor
-    .getCurrentPageShapes()
-    .filter((shape) => shape.type === 'node-card')
-    .map((shape) => editor.getShapePageBounds(shape.id))
-    .filter(
-      (bounds) =>
-        bounds &&
-        bounds.x < right + w &&
-        bounds.x + bounds.w > left &&
-        bounds.y < bottom + h &&
-        bounds.y + bounds.h > top
-    )
-  const xs = [left, right, Math.max(left, Math.min(right, preferred.x))]
-  const ys = [top, bottom, Math.max(top, Math.min(bottom, preferred.y))]
-  for (const bounds of occupied) {
-    if (!bounds) continue
-    xs.push(bounds.x - w - margin, bounds.x + bounds.w + margin)
-    ys.push(bounds.y - h - margin, bounds.y + bounds.h + margin)
-  }
-  let nearest = preferred
-  let distance = Infinity
-  for (const x of xs) {
-    if (x < left || x > right) continue
-    for (const y of ys) {
-      if (y < top || y > bottom) continue
-      const offset = (x - preferred.x) ** 2 + (y - preferred.y) ** 2
-      if (
-        offset >= distance ||
-        occupied.some(
-          (bounds) =>
-            bounds &&
-            x < bounds.x + bounds.w &&
-            x + w > bounds.x &&
-            y < bounds.y + bounds.h &&
-            y + h > bounds.y
-        )
-      )
-        continue
-      nearest = { x, y }
-      distance = offset
+  card: NodeCardShape
+): { x: number; y: number; w: number; h: number } {
+  return (
+    editor.getShapePageBounds?.(card.id) ?? {
+      x: card.x,
+      y: card.y,
+      w: card.props.w,
+      h: card.props.h
     }
-  }
-  return nearest
+  )
+}
+
+function pageCards(editor: Editor, pageId?: TLPageId): NodeCardShape[] {
+  const shapes =
+    pageId && pageId !== editor.getCurrentPageId()
+      ? Array.from(editor.getPageShapeIds(pageId), (id) => editor.getShape(id))
+      : editor.getCurrentPageShapes()
+  return shapes.filter((s): s is NodeCardShape => s?.type === 'node-card')
+}
+
+/** Ordinary receipts keep the producer's right-hand columns in page space, independent of camera. */
+function ordinaryPlacement(
+  editor: Editor,
+  producer: NodeCardShape,
+  size: { w: number; h: number },
+  columns: number
+): { x: number; y: number; parentId?: TLPageId } {
+  const pageId = editor.getAncestorPageId?.(producer.id)
+  const source = pageBounds(editor, producer)
+  const cards = pageCards(editor, pageId)
+  const boxes = cards.map((card) => pageBounds(editor, card))
+  const gapX = 100
+  const pitchX = size.w + 80
+  const pitchY = size.h + 80
+  const firstX = source.x + source.w + gapX
+  const siblings = cards.flatMap((card, index) =>
+    card.meta?.artifactProducerId === producer.id ? [boxes[index]] : []
+  )
+  const col = siblings.length % columns
+  let y = source.y + Math.floor(siblings.length / columns) * pitchY
+  // Existing results still aligned to the output columns define their reading order,
+  // including results from previous runs. Freely moved cards outside the lanes do not.
+  siblings.forEach((box) => {
+    const lane = (box.x - firstX) / pitchX
+    if (Math.abs(lane - Math.round(lane)) < 0.001 && lane >= 0 && lane < columns) {
+      y = Math.max(y, box.y + (col === 0 ? pitchY : 0))
+    }
+  })
+  const position = findNodeContinuationPlacement({
+    source: { ...source, x: source.x + col * pitchX, y },
+    existing: boxes,
+    targetW: size.w,
+    targetH: size.h,
+    gapX
+  })
+  return { ...position, ...(pageId ? { parentId: pageId } : {}) }
 }
 
 /** Document results use the same provenance relation as media; no implicit DAG edges. */
@@ -84,19 +82,7 @@ export function materializeDocumentArtifact(
   const spec = getNodeType(nodeType)
   if (!spec) throw new Error('文档产物节点尚未注册')
   const text = value.kind === 'json' ? JSON.stringify(value.data, null, 2) : value.text
-  const siblings = editor
-    .getCurrentPageShapes()
-    .filter(
-      (shape) => shape.type === 'node-card' && shape.meta.artifactProducerId === producer.id
-    ).length
-  const position = visibleArtifactPosition(
-    editor,
-    {
-      x: producer.x + producer.props.w + 100 + (siblings % 3) * (spec.defaultSize.w + 80),
-      y: producer.y + Math.floor(siblings / 3) * (spec.defaultSize.h + 80)
-    },
-    spec.defaultSize
-  )
+  const position = ordinaryPlacement(editor, producer, spec.defaultSize, 3)
   editor.createShape({
     id: createShapeId(),
     type: 'node-card',
@@ -156,14 +142,13 @@ function artifactCardShape(
   if (!spec) return
   // Explicit positions (batch/iteration) are already collision checked by their owner.
   const position =
-    options?.position ?? ordinaryPosition(editor, producer, artifact, spec.defaultSize)
+    options?.position ?? ordinaryMediaPosition(editor, producer, artifact, spec.defaultSize)
   const id = createShapeId()
   return {
     id,
     type: 'node-card' as const,
+    ...position,
     ...(options?.pageId ? { parentId: options.pageId } : {}),
-    x: position.x,
-    y: position.y,
     props: {
       nodeType: assetNodeType,
       title: artifact.title || `${producer.props.title || '运行'}的产物`,
@@ -184,14 +169,14 @@ function artifactCardShape(
   }
 }
 
-function ordinaryPosition(
+function ordinaryMediaPosition(
   editor: Editor,
   producer: NodeCardShape,
   artifact: ProducedArtifact,
   size: { w: number; h: number }
-): { x: number; y: number } {
-  const pageShapes = editor.getCurrentPageShapes().filter((shape) => shape.type === 'node-card')
+): { x: number; y: number; parentId?: TLPageId } {
   if (producer.props.nodeType === 'video' && artifact.kind === 'video') {
+    const pageShapes = editor.getCurrentPageShapes().filter((shape) => shape.type === 'node-card')
     return findNodeContinuationPlacement({
       source: editor.getShapePageBounds(producer.id) ?? {
         x: producer.x,
@@ -205,18 +190,7 @@ function ordinaryPosition(
       gapX: 100
     })
   }
-  const siblings = pageShapes.filter(
-    (shape) => shape.meta.artifactProducerId === producer.id
-  ).length
-  const cols = artifact.layoutColumns === 2 ? 2 : 3
-  return visibleArtifactPosition(
-    editor,
-    {
-      x: producer.x + producer.props.w + 100 + (siblings % cols) * (size.w + 80),
-      y: producer.y + Math.floor(siblings / cols) * (size.h + 80)
-    },
-    size
-  )
+  return ordinaryPlacement(editor, producer, size, artifact.layoutColumns === 2 ? 2 : 3)
 }
 
 /** Commit one homogeneous row-major media receipt. Positions are page-space, never viewport-space.

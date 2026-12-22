@@ -13,7 +13,7 @@ import {
 } from '@shared/agent-access/graph-patch-impact'
 import type { NodeCardShape } from './NodeCardShape'
 import { deriveGraph } from './graph'
-import { commitFlowGraph } from './flow-build-actions'
+import { commitFlowGraph, flowPreviewResponseError, StaleFlowPreviewError } from './flow-build-actions'
 import {
   clearFlowGraphPreview,
   setFlowBuildPreview,
@@ -105,6 +105,7 @@ export function FlowGraphPreviewPanel({
   const [previews, setPreviews] = useState<UnifiedPreview[]>([])
   const [busy, setBusy] = useState<{ id: string; action: 'confirm' | 'discard' } | null>(null)
   const [errors, setErrors] = useState<Record<string, string>>({})
+  const [stale, setStale] = useState<Record<string, string>>({})
   const inFlight = useRef(false)
   const panelRef = useRef<HTMLDivElement>(null)
   const previewsRef = useRef(previews)
@@ -186,8 +187,11 @@ export function FlowGraphPreviewPanel({
       ?.scrollIntoView?.({ block: 'nearest' }))
   }
 
+  const isStalePreview = (preview: UnifiedPreview): boolean =>
+    Object.prototype.hasOwnProperty.call(stale, preview.buildId) && stale[preview.buildId] === preview.semanticRevision
+
   const confirm = async (preview: UnifiedPreview): Promise<void> => {
-    if (!begin(preview.buildId, 'confirm')) return
+    if (isStalePreview(preview) || !begin(preview.buildId, 'confirm')) return
     try {
       if (isPatchPreview(preview)) {
         await ensureCanvasSaved(projectId)
@@ -197,7 +201,7 @@ export function FlowGraphPreviewPanel({
           buildId: preview.buildId
         })
         if (!prepared.ok || !prepared.data) {
-          throw new Error(prepared.ok ? '预览数据已失效' : prepared.error.message)
+          throw prepared.ok ? new StaleFlowPreviewError('预览数据已失效') : flowPreviewResponseError(prepared.error)
         }
         const payload = prepared.data as unknown as {
           preview: { ops: GraphPatchOp[]; autoLayout: boolean }
@@ -235,7 +239,10 @@ export function FlowGraphPreviewPanel({
       clearFlowGraphPreview(projectId, preview.nodeId)
       await refresh()
     } catch (cause) {
-      report(preview.buildId, cause)
+      if (cause instanceof StaleFlowPreviewError) {
+        setStale((prior) => ({ ...prior, [preview.buildId]: preview.semanticRevision }))
+        report(preview.buildId, new Error('此提案已失效。请取消后让发起方重新提交。'))
+      } else report(preview.buildId, cause)
     } finally {
       finish()
     }
@@ -271,6 +278,7 @@ export function FlowGraphPreviewPanel({
               edgeDeleted: Math.max(preview.summary.edgeDeleted, preview.deletionImpact?.edges.length ?? 0)
             })
           : `新增 ${preview.nodes.length} 个节点 · 新增 ${preview.edges.length} 条数据连线`
+        const isStale = isStalePreview(preview)
         const confirming = busy?.id === preview.buildId && busy.action === 'confirm'
         const discarding = busy?.id === preview.buildId && busy.action === 'discard'
         const deletion = isPatchPreview(preview) && (preview.summary.nodeDeleted > 0 ||
@@ -288,10 +296,10 @@ export function FlowGraphPreviewPanel({
               <button
                 type="button"
                 className="flow-graph-preview-confirm"
-                disabled={busy !== null}
+                disabled={busy !== null || isStale}
                 onClick={() => void confirm(preview)}
               >
-                {confirming ? '提交中…' : '确认落画布'}
+                {confirming ? '提交中…' : isStale ? '提案已失效' : '确认落画布'}
               </button>
               <button
                 type="button"

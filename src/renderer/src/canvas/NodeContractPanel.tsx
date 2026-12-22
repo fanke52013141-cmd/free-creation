@@ -15,6 +15,8 @@ import {
   type NodeRunPhase,
   type NodeRunRecord
 } from '../engine/runRecord'
+import { defaultedInputPorts } from '../engine/contracts'
+import { cardParameterSummary } from './card-parameter-summary'
 import { readNodeConfig } from './node-persistence'
 import { markUndoPoint } from './history'
 import { revealPanelNode } from './focus-canvas'
@@ -371,10 +373,12 @@ function TestHarness({
   onRun,
   onTextInputCommit,
   onDraftChange,
+  defaultedPorts,
   initialTextInputs = {}
 }: {
   projectId: string
   ports: PortDecl[]
+  defaultedPorts: ReadonlySet<string>
   onRun: (
     inputs: NodeTestInputs
   ) => Promise<{ status: string; reason?: string; outputs: Record<string, unknown> }>
@@ -444,6 +448,11 @@ function TestHarness({
   const usableAssets = (type: PortType): MediaAsset[] =>
     assets.filter((asset) => type === 'any' || type === 'file' || asset.kind === type)
 
+  // The isolated test injects the drafts below (not the live canvas edges).
+  const missing = new Set(ports.filter(port =>
+    port.required && !defaultedPorts.has(port.id) && !readDraft(port).value
+  ).map(port => port.id))
+
   const runTest = async (): Promise<void> => {
     const inputs: NodeTestInputs = {}
     const revision = draftRevision.current
@@ -502,7 +511,7 @@ function TestHarness({
               <span>
                 <strong>{port.name}</strong>
                 <small>
-                  {port.required ? '必填' : '可选'} ·{' '}
+                  {missing.has(port.id) ? `${isText ? '先填写' : '先选择'}${port.name}` : port.required ? '必填' : '可选'} ·{' '}
                   {port.cardinality === 'many' ? '多值' : '单值'}
                 </small>
               </span>
@@ -558,7 +567,7 @@ function TestHarness({
           )
         })
       )}
-      <button className="contract-test-run" disabled={running} onClick={() => void runTest()}>
+      <button className="contract-test-run" disabled={running || missing.size > 0} onClick={() => void runTest()}>
         {running ? '测试运行中…' : '测试此节点'}
       </button>
       {result && (
@@ -718,6 +727,8 @@ export function NodeContractPanel({
   const tabs: ReadonlyArray<{ id: InspectorTab; label: string }> = collabSupported
     ? [...CONTRACT_TAB_ITEMS, COLLAB_TAB_ITEM]
     : CONTRACT_TAB_ITEMS
+  const cardSettings = activeTab === 'settings' && !SettingsPanel
+    ? cardParameterSummary(shape.props.nodeType, shape.props.config, providers) : null
   const nodeExec = shape.props.exec
 
   const outputPreviews = new Map<string, string>()
@@ -982,6 +993,7 @@ export function NodeContractPanel({
                 key={shape.id}
                 projectId={projectId}
                 ports={ports.in}
+                defaultedPorts={defaultedInputPorts(shape.props.nodeType, shape)}
                 onRun={testNode}
                 onTextInputCommit={isolatedFlowTest ? undefined : syncTextInputOnBlur}
                 onDraftChange={isolatedFlowTest
@@ -1009,6 +1021,26 @@ export function NodeContractPanel({
             <div role="tabpanel" id="contract-tabpanel-settings">
               {SettingsPanel ? (
                 <SettingsPanel key={shape.id} shape={shape} editor={editor} projectId={projectId} />
+              ) : cardSettings ? (
+                <section className="contract-section">
+                  <h4>卡片参数</h4>
+                  <p className="contract-card-parameter-summary">{cardSettings}</p>
+                  <button type="button" className="contract-copy-button" onClick={() => {
+                    editor.select(shape.id)
+                    onClose()
+                    // Keep the current zoom; return keyboard users to the card rather than the page.
+                    const wrap = editor.getContainer().querySelector(`[data-node-id="${CSS.escape(shape.id)}"]`)
+                    const control = wrap?.querySelector<HTMLElement>('button[role="combobox"]:not(:disabled)')
+                      ?? wrap?.querySelector<HTMLElement>('.node-info-btn')
+                    control?.focus({ preventScroll: true })
+                  }}>返回节点卡片调整</button>
+                  {readNodeConfig(shape).trim() && (
+                    <details>
+                      <summary>查看原始配置</summary>
+                      <pre className="contract-settings-code">{safeConfigPreview(readNodeConfig(shape))}</pre>
+                    </details>
+                  )}
+                </section>
               ) : (
                 <section className="contract-section">
                   <h4>节点固定配置</h4>
