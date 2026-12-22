@@ -89,8 +89,39 @@ async function main() {
     assert.equal(await page.locator('.node-card-wrap').count(), 2)
 
     await click('打开历史记录')
+    const history = page.locator('.history-panel')
+    await history.getByText('点击“保存版本”，即可保留当前画布。', { exact: true }).waitFor()
     await click('保存版本')
-    await page.locator('.history-card-meta[datetime]').first().waitFor()
+    await page.getByText('浏览器演示不支持保存版本，请在桌面端操作。', { exact: true }).waitFor()
+    assert.equal(await history.locator('.history-card').count(), 0, 'unsupported save created a version')
+    assert.equal(await page.getByText(/^已保存版本/).count(), 0)
+
+    // Independently exercise the real list/render path with a read-only fixture.
+    // Do not mock a successful capture or imply this browser can persist versions.
+    const fixtureDate = '2026-01-15T12:34:56.000Z'
+    const fixtureLabel = '浏览器历史显示夹具'
+    await page.evaluate(async ({ label, timestamp }) => {
+      const { useAppStore } = await import('/src/stores/app.ts')
+      const { useHistorySnapshots } = await import('/src/stores/history-snapshots.ts')
+      const projectId = useAppStore.getState().currentProject?.id
+      if (!projectId) throw new Error('history fixture needs an active project')
+      const workspace = window.api.workspace
+      const realList = workspace.listSnapshots
+      workspace.listSnapshots = async (id) => id === projectId
+        ? { ok: true, data: [{ id: 'qa-history-display', label, timestamp, nodeCount: 2, snapshot: null }] }
+        : realList(id)
+      try {
+        await useHistorySnapshots.getState().load(projectId, { force: true })
+      } finally {
+        workspace.listSnapshots = realList
+      }
+    }, { label: fixtureLabel, timestamp: Date.parse(fixtureDate) })
+    const card = history.locator('.history-card').filter({ hasText: fixtureLabel })
+    const time = card.locator('time.history-card-meta')
+    await time.waitFor()
+    assert.equal(await time.getAttribute('datetime'), fixtureDate)
+    assert.match(await time.innerText(), /\d{4}-\d{2}-\d{2}/)
+    process.stdout.write('PASS: browser rejects history save with desktop guidance; read-only history has a visible semantic time label\n')
     await click('关闭面板')
     await select([])
     await click('项目菜单')

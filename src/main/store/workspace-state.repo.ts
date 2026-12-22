@@ -433,7 +433,7 @@ function persistedSnapshotGraph(
 
 export function saveHistorySnapshot(
   input: SaveHistorySnapshotInput,
-  options: { graph?: HistorySnapshotGraph } = {}
+  options: { graph?: HistorySnapshotGraph; requireGraph?: boolean; beforeSave?: (checkpointId: string) => void } = {}
 ): HistorySnapshotRecord {
   if (!input.projectId.trim()) throw new Error('项目 ID 不能为空')
   const serialized = JSON.stringify(input.snapshot)
@@ -445,6 +445,7 @@ export function saveHistorySnapshot(
   let graphJson: string | null = graph ? JSON.stringify(graph) : null
   // 图谱超过同一上限时不写恢复图数据：GUI 保存快照不能因此失败，只是不可外部恢复。
   if (graphJson && Buffer.byteLength(graphJson, 'utf8') > MAX_SNAPSHOT_BYTES) graphJson = null
+  if (options.requireGraph && !graphJson) throw new Error('版本图超过 8MB 限制，未写入快照')
   const entry: HistorySnapshotRecord = {
     id: nanoid(12),
     label: input.label.trim() || `版本 ${new Date().toLocaleTimeString('zh-CN')}`,
@@ -454,6 +455,7 @@ export function saveHistorySnapshot(
   }
   const db = getDb()
   const persist = db.transaction(() => {
+    options.beforeSave?.(entry.id)
     db.prepare(
       'INSERT INTO history_snapshots (id, project_id, label, snapshot, node_count, created_at, graph_json) VALUES (?, ?, ?, ?, ?, ?, ?)'
     ).run(
@@ -470,10 +472,15 @@ export function saveHistorySnapshot(
        WHERE project_id = ? AND id IN (
          SELECT id FROM history_snapshots
          WHERE project_id = ?
+         AND id NOT IN (
+           SELECT snapshot_id FROM canvas_restore_receipts WHERE project_id = ? AND state = 'prepared'
+           UNION
+           SELECT checkpoint_id FROM canvas_restore_receipts WHERE project_id = ? AND state = 'prepared'
+         )
          ORDER BY created_at DESC, id DESC
          LIMIT -1 OFFSET ?
        )`
-    ).run(input.projectId, input.projectId, MAX_HISTORY_SNAPSHOTS)
+    ).run(input.projectId, input.projectId, input.projectId, input.projectId, MAX_HISTORY_SNAPSHOTS)
   })
   persist()
   return entry
@@ -482,8 +489,11 @@ export function saveHistorySnapshot(
 export function deleteHistorySnapshot(projectId: string, id: string): boolean {
   return (
     getDb()
-      .prepare('DELETE FROM history_snapshots WHERE id = ? AND project_id = ?')
-      .run(id, projectId).changes > 0
+      .prepare(
+        "DELETE FROM history_snapshots WHERE id = ? AND project_id = ? AND NOT EXISTS (" +
+          "SELECT 1 FROM canvas_restore_receipts WHERE project_id = ? AND state = 'prepared' AND (snapshot_id = ? OR checkpoint_id = ?))"
+      )
+      .run(id, projectId, projectId, id, id).changes > 0
   )
 }
 

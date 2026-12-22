@@ -63,7 +63,7 @@ function ok(result, label) {
   return result.response.data
 }
 
-async function launchApp(dir, title = '[TEST] Agent remediation E2E', rendererUrl) {
+async function launchApp(dir, title = '[TEST] Agent remediation E2E', rendererUrl, { onLaunched } = {}) {
   const connection = path.join(dir, 'agent-access', 'connection.json')
   const previous = fs.existsSync(connection) ? readConnection(dir) : null
   const env = {
@@ -82,6 +82,7 @@ async function launchApp(dir, title = '[TEST] Agent remediation E2E', rendererUr
     env
   })
   try {
+    onLaunched?.(app)
     const page = await app.firstWindow()
     await page.waitForLoadState().catch(() => undefined)
     await app.evaluate(({ BrowserWindow }, windowTitle) => {
@@ -104,7 +105,8 @@ async function launchApp(dir, title = '[TEST] Agent remediation E2E', rendererUr
     }
     throw new Error('AGENT_ACCESS_CONNECTION_TIMEOUT_OR_STALE')
   } catch (error) {
-    await app.close().catch(() => undefined)
+    // A fixture that takes ownership at launch is responsible for its own bounded cleanup.
+    if (!onLaunched) await app.close().catch(() => undefined)
     throw error
   }
 }
