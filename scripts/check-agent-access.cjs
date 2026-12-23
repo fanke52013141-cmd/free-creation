@@ -85,6 +85,7 @@ const scope = [
   , 'src/preload/index.ts', 'src/renderer/src/App.tsx', 'src/renderer/src/pages/CanvasPage.tsx',
   'src/main/model-host/sqlite-model-host.ts', 'src/main/model-host/flow-model-binding.ts', 'src/main/store/library.repo.ts',
   'src/renderer/src/canvas/CanvasEditor.tsx', 'src/renderer/src/stores/save-coordinator.ts',
+  'src/renderer/src/canvas/agent-open-receipt.ts', 'src/renderer/src/canvas/canvas-save-session.ts',
   'src/renderer/src/canvas/flow-asset-actions.ts',
   'src/renderer/src/canvas/AgentStageStudio.tsx', 'src/renderer/src/canvas/use-agent-collaboration.ts',
   'src/renderer/src/canvas/human-gate-choices.ts', 'src/renderer/src/canvas/human-delivery.ts',

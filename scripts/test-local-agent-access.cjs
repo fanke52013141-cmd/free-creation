@@ -10,6 +10,7 @@ const { Client } = require('@modelcontextprotocol/sdk/client/index.js')
 const { StdioClientTransport } = require('@modelcontextprotocol/sdk/client/stdio.js')
 const AdmZip = require('adm-zip')
 const { qaOutputPath } = require('./qa-output.cjs')
+const { matchesCanvasOpenReadback } = require('./local-agent-open-readback.cjs')
 const { runGuarded, bounded, closeDesktop, withPausedClock } = require('./local-agent-qa-guard.cjs')
 const key = () => `${Date.now()}:${randomUUID()}`
 // 授权是设备绑定的：把本机已激活的 security 目录复制进隔离数据目录，应用才能越过
@@ -211,6 +212,7 @@ async function acceptance(directory, { mark, step, failed, observeSecondOwner })
     const zip=new AdmZip(exported.response.data.path)
     const bundled=JSON.parse(zip.readAsText('project.json'))
     check(bundled.meta.name==='Agent renamed project'&&bundled.meta.graphVersion===2,'BUNDLE_FACT_MISMATCH')
+    check(bundled.tldrawSnapshot==null,'EXPECTED_UNINITIALIZED_CANVAS')
     receipt.checks.push('MCP rename → CLI save/export; bundle same revision/name')
     const uiRename=await step('ui-rename', () => page.evaluate(async id=>await window.api.renameProject({id,name:'UI renamed project'}),projectId))
     check(uiRename.ok&&uiRename.data.graphVersion===3,'CLOSED_UI_RENAME_NOT_VERSIONED')
@@ -224,7 +226,16 @@ async function acceptance(directory, { mark, step, failed, observeSecondOwner })
     check(desktopOpen.response.status==='completed'&&desktopOpen.response.data.opened,'AGENT_DESKTOP_OPEN_FAILED')
     await page.locator('.node-palette').waitFor({timeout:30000})
     const opened=await step('readback', () => page.evaluate(async id=>await window.api.openProject(id),projectId))
-    check(opened.ok&&opened.data.meta.name==='UI renamed project'&&opened.data.meta.graphVersion===3,'DESKTOP_READBACK_FAILED')
+    // The earlier CLI save wrote metadata only. The first GUI open must commit
+    // the blank tldraw document exactly once, before its receipt is returned.
+    const expectedOpenVersion=uiRename.data.graphVersion+1
+    check(matchesCanvasOpenReadback(projectId,'UI renamed project',expectedOpenVersion,desktopOpen.response,opened),'DESKTOP_READBACK_FAILED')
+    // Use a fresh key, not an idempotency replay: opening an already committed
+    // clean canvas must not write it again.
+    const cleanOpen=await runCli(directory,['project','open'],{input:{projectId},idempotencyKey:key()})
+    const cleanRead=await step('readback', () => page.evaluate(async id=>await window.api.openProject(id),projectId))
+    check(matchesCanvasOpenReadback(projectId,'UI renamed project',expectedOpenVersion,cleanOpen.response,cleanRead),'CLEAN_REOPEN_READBACK_FAILED')
+    receipt.checks.push('first desktop open persists one blank snapshot; clean reopen preserves its exact revision')
     await step('capture', () => captureDesktop(app,join(evidence,'desktop-readback.png')))
     mark('edit')
     await page.getByRole('button',{name:'展开输入与素材节点',exact:true}).click()
