@@ -10,7 +10,7 @@ import {
 } from '@shared/node-schemas'
 
 describe('nodeSchemaRegistered', () => {
-  it('识别已注册的基础与导演台 Schema', () => {
+  it('识别已注册的基础与通用相机 Schema；旧工程 Schema 已移除', () => {
     expect(nodeSchemaRegistered({ id: 'json.any', version: 1 })).toBe(true)
     expect(nodeSchemaRegistered({ id: 'storyboard.shots', version: 1 })).toBe(true)
     expect(nodeSchemaRegistered({ id: 'storyboard.shots', version: 2 })).toBe(true)
@@ -20,8 +20,8 @@ describe('nodeSchemaRegistered', () => {
     expect(nodeSchemaRegistered({ id: 'shot.definition', version: 1 })).toBe(true)
     expect(nodeSchemaRegistered({ id: 'prompt.bundle', version: 1 })).toBe(true)
     expect(nodeSchemaRegistered({ id: 'previs.camera', version: 1 })).toBe(true)
-    expect(nodeSchemaRegistered({ id: 'previs.project', version: 1 })).toBe(true)
-    expect(nodeSchemaRegistered({ id: 'previs.project', version: 2 })).toBe(true)
+    expect(nodeSchemaRegistered({ id: 'previs.project', version: 1 })).toBe(false)
+    expect(nodeSchemaRegistered({ id: 'previs.project', version: 2 })).toBe(false)
     expect(nodeSchemaRegistered({ id: 'voice.profile', version: 1 })).toBe(true)
     expect(nodeSchemaRegistered({ id: 'voice.subtitle', version: 1 })).toBe(true)
     expect(nodeSchemaRegistered({ id: 'website.link', version: 1 })).toBe(true)
@@ -79,7 +79,7 @@ describe('validateNodeSchema · P2 创作结构', () => {
   })
 })
 
-describe('validateNodeSchema · 导演台 Schema', () => {
+describe('validateNodeSchema · 通用相机 Schema', () => {
   const camera = {
     x: 0,
     y: 1.6,
@@ -105,29 +105,6 @@ describe('validateNodeSchema · 导演台 Schema', () => {
     ).toBe(false)
   })
 
-  it('接受带镜头和摄像机的轻量导演工程摘要', () => {
-    expect(
-      validateNodeSchema(
-        { id: 'previs.project', version: 1 },
-        { version: 1, shots: [{ id: 'shot-1', name: '镜头 01', camera }] }
-      ).ok
-    ).toBe(true)
-  })
-
-  it('v2 工程必须携带空间和序列骨架', () => {
-    expect(
-      validateNodeSchema(
-        { id: 'previs.project', version: 2 },
-        { version: 2, shots: [{ id: 'shot-1', name: '镜头 01', camera }], space: {}, sequence: {} }
-      ).ok
-    ).toBe(true)
-    expect(
-      validateNodeSchema(
-        { id: 'previs.project', version: 2 },
-        { version: 2, shots: [{ id: 'shot-1', name: '镜头 01', camera }] }
-      ).ok
-    ).toBe(false)
-  })
 })
 
 describe('validateNodeSchema · json.any@1', () => {

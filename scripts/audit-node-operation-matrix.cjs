@@ -1812,64 +1812,6 @@ async function recipeWebsite() {
   await shot('website-reload')
 }
 
-/** 导演台：卡片摘要 → 打开预演台 → 发布当前帧 → 产物与漂移状态 → 重载。 */
-async function recipeDirector() {
-  const d = await addNode('3D 预演台')
-  await checkPorts(d, '导演台', ['in-storyboard'], ['out-frame'])
-  const summary = await card(d).innerText()
-  check('导演台：卡片未发布时说清当前状态', /尚未发布|已发布/.test(summary), summary.replace(/\n+/g, ' / ').slice(0, 120))
-  const st = await statusOf(d)
-  check('导演台：没发布输出时状态灯说「等待发布」而不是「可运行」', /等待发布|已发布/.test(st.aria), st.aria)
-
-  const open = card(d).getByRole('button', { name: /打开 3D 预演台/ })
-  await ensureClickable(open, '打开 3D 预演台 按钮')
-  await open.click()
-  const panel = win.locator('.director-studio')
-  await panel.waitFor({ timeout: 20000 })
-  check('导演台：预演台以对话框打开', (await win.locator('[role="dialog"][aria-label="3D 预演台"]').count()) === 1)
-  await shot('director-opened')
-
-  await win.locator('button[aria-label="发布当前预演帧"]').click()
-  let note = ''
-  for (let i = 0; i < 25; i += 1) {
-    await win.waitForTimeout(800)
-    note = await win.locator('.global-toast').innerText().catch(() => '')
-    if (note.trim()) break
-  }
-  check('导演台：发布当前帧给出明确结果', /已发布/.test(note), note.trim())
-  const shape = await disk(d, (s) => Boolean(s.resultRaw))
-  check('导演台：发布记录写进 meta.nodeResult', Boolean(shape.resultRaw), JSON.stringify(shape.resultRaw).slice(0, 120))
-
-  // 发布的帧不自动长卡，而是作为 out-frame 端口供下游取用——那就让裁剪节点真去吃它。
-  const close = win.locator('button[aria-label="关闭 3D 预演台"]')
-  if (await close.count()) await close.click()
-  else await win.keyboard.press('Escape')
-  await win.locator('.director-studio').waitFor({ state: 'detached', timeout: 10000 })
-  const crop = await addNode('裁剪')
-  check('导演台：out-frame → 裁剪 in-image 建连', await connect(d, 'out-frame', crop, 'in-image'))
-  const cropped = await runNode(crop)
-  check(
-    '导演台：发布的帧能被下游节点当真实图片消费',
-    cropped.shape.run.status === 'success',
-    JSON.stringify(cropped.shape.run.error ?? cropped.shape.run.status)
-  )
-  const images = await win.evaluate(
-    async ({ pid }) => (await window.api.listMedia(pid)).data.filter((x) => x.kind === 'image').length,
-    { pid: projectId }
-  )
-  check('导演台：帧与裁剪产物都进了项目图片资产', images >= 2, `${images} 张`)
-  await reload()
-  const after = await disk(d)
-  check('导演台：重载后发布记录仍在', Boolean(after.resultRaw))
-  const reloaded = (await card(d).innerText()).replace(/\n+/g, ' / ')
-  check(
-    '导演台：重载后卡片说「当前镜头已发布」，不谎报成另一个镜头',
-    /已发布/.test(reloaded) && !/另一个镜头|尚未发布/.test(reloaded),
-    reloaded.slice(0, 140)
-  )
-  await shot('director-reload')
-}
-
 /** ffprobe 量真实时长（只用于产物字节，不用于任何界面断言）。 */
 function probePeakDb(absFile) {
   const result = spawnSync('ffmpeg', ['-hide_banner', '-i', absFile, '-af', 'volumedetect', '-f', 'null', '-'], { encoding: 'utf8' })
@@ -2157,7 +2099,6 @@ const RECIPES = [
   ['audio', '音频 + 人声分离', recipeAudio],
   ['sound-adjust', '声音调整', recipeSoundAdjust],
   ['website', '网址', recipeWebsite],
-  ['director', '导演台', recipeDirector],
   ['d15-feedback', '补充输入反馈与去重（D-15）', recipeInputFeedback],
   ['p3', '停止续跑与重启恢复', recipeCancelResume]
 ]

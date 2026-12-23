@@ -45,6 +45,9 @@ describe('normalizeShot · 分镜归一化', () => {
     expect(s.duration).toBe('')
     expect(typeof s.id).toBe('string')
     expect(s.id.length).toBeGreaterThan(0)
+    expect(normalizeShot({ scene: '街道' }).id).toBe(s.id)
+    expect(normalizeShot({ scene: '公园' }).id).not.toBe(s.id)
+    expect(normalizeShot({ scene: '甲', dialogue: '乙' }).id).toBe(normalizeShot({ dialogue: '乙', scene: '甲' }).id)
   })
 
   it('保留已有字段（含额外字段）', () => {

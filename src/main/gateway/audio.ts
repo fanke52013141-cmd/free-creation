@@ -1,3 +1,4 @@
+import { arkAudioEndpoint, arkArtifacts, buildArkAudioBody, parseArkSubtitle, readArkResult } from './seed-audio-ark'
 import { generationAdmission } from './generation-admission'
 // 音频生成（TTS）：按供应商协议分派
 //   specId === 'minimax' → MiniMax T2A v2（POST {base}/v1/t2a_v2，返回 hex 音频）
@@ -18,6 +19,7 @@ import type {
 } from '../../shared/contracts'
 import type { MediaAsset, ProviderConfig } from '../../shared/types'
 import {
+  ARK_AUDIO_MODEL,
   VOLC_REFERENCE_AUDIO_MAX_BYTES,
   VOLC_REFERENCE_AUDIO_MAX_COUNT,
   VOLC_REFERENCE_AUDIO_MAX_SECONDS,
@@ -148,19 +150,19 @@ export async function generateSpeechToAsset(
   confirmUnacceptedSpeech?: ConfirmUnacceptedSpeech,
   signal?: AbortSignal
 ): Promise<SpeechGenerateResult> {
-  return generationAdmission.run({ projectId: input.projectId, providerId: input.providerId, signal }, () => generateSpeechToAssetAfterAdmission(input, confirmUnacceptedSpeech))
+  return generationAdmission.run({ projectId: input.projectId, providerId: input.providerId, signal }, () => generateSpeechToAssetAfterAdmission(input, confirmUnacceptedSpeech, signal))
 }
 
 async function generateSpeechToAssetAfterAdmission(
   input: SpeechGenerateInput,
-  confirmUnacceptedSpeech?: ConfirmUnacceptedSpeech
+  confirmUnacceptedSpeech?: ConfirmUnacceptedSpeech, signal?: AbortSignal
 ): Promise<SpeechGenerateResult> {
   const text = input.text?.trim()
   if (!text) throw new GatewayError('INVALID_INPUT', '朗读文本不能为空')
 
   const config = input.config
-  const limit = SPEECH_TEXT_LIMITS[config.backend]
-  if (text.length > limit) {
+  const limit = config.backend === 'volc' && input.modelId === ARK_AUDIO_MODEL ? 10000 : SPEECH_TEXT_LIMITS[config.backend]
+  if ((input.modelId === ARK_AUDIO_MODEL ? [...text].length : text.length) > limit) {
     throw new GatewayError('INVALID_INPUT', `朗读文本超过 ${limit} 字符上限（当前 ${text.length}）`)
   }
 
@@ -184,6 +186,24 @@ async function generateSpeechToAssetAfterAdmission(
   }
 
   if (config.backend === 'volc') {
+    if (input.modelId === ARK_AUDIO_MODEL && p.specId === 'volc-speech') {
+      const endpoint = arkAudioEndpoint(p.baseURL)
+      const references = await readVolcReferenceAudio(input, true)
+      const body = buildArkAudioBody(text, config, input.voiceId, references)
+      const res = await fetchUpstream(endpoint, { method: 'POST', headers: {
+        Authorization: 'Bearer ' + p.apiKey, 'Content-Type': 'application/json'
+      }, body: JSON.stringify(body), signal }, 10 * 60_000, '方舟声音生成')
+      if (!res.ok) throw upstreamError(res.status, await res.text().catch(() => ''), '方舟声音生成失败')
+      const links = arkArtifacts(await res.json())
+      const diagnostics = { projectId: input.projectId, nodeId: input.generation?.nodeId, nodeType: 'speech' }
+      const buffer = await readArkResult(links.audio, 100 * 1024 * 1024, signal, false, diagnostics)
+      if (buffer.length < 44 || buffer.toString('ascii',0,4) !== 'RIFF' || buffer.toString('ascii',8,12) !== 'WAVE')
+        throw new GatewayError('INVALID_RESPONSE', '方舟未返回 WAV 音频')
+      const subtitle = config.enableSubtitle && links.subtitle ?
+        parseArkSubtitle((await readArkResult(links.subtitle, 2 * 1024 * 1024, signal, true, diagnostics)).toString('utf8')) : undefined
+      return { asset: await saveAudioAsset(input.projectId, buffer, 'wav', text), voiceId: spokenAs,
+        ...(subtitle ? { subtitle } : {}) }
+    }
     if (p.specId !== 'volc-speech') {
       throw new GatewayError('INVALID_INPUT', '火山语音合成 1.0 只能选择火山引擎语音供应商')
     }
@@ -519,12 +539,13 @@ async function generateViaVolc(
 }
 
 /** 从项目媒体库读取火山语音合成 1.0 的参考音频，并在发请求前执行文档限制。 */
-async function readVolcReferenceAudio(input: SpeechGenerateInput): Promise<string[]> {
+async function readVolcReferenceAudio(input: SpeechGenerateInput, ark = false): Promise<string[]> {
   const ids = input.referenceAudioIds ?? []
-  if (ids.length > VOLC_REFERENCE_AUDIO_MAX_COUNT) {
+  const maxCount = ark ? 6 - Number(Boolean(input.voiceId.trim())) : VOLC_REFERENCE_AUDIO_MAX_COUNT
+  if (ids.length > maxCount) {
     throw new GatewayError(
       'INVALID_INPUT',
-      `火山语音合成 1.0 最多支持 ${VOLC_REFERENCE_AUDIO_MAX_COUNT} 段参考音频`
+      `当前模型最多可再接收 ${maxCount} 段参考音频`
     )
   }
 
@@ -537,6 +558,8 @@ async function readVolcReferenceAudio(input: SpeechGenerateInput): Promise<strin
       throw new GatewayError('MEDIA_NOT_FOUND', '火山参考音频不存在或不属于当前项目')
     }
     const extension = row.path.slice(row.path.lastIndexOf('.')).toLowerCase()
+    if (ark && !['.wav','.mp3'].includes(extension))
+      throw new GatewayError('INVALID_INPUT', '方舟参考音频仅支持 WAV、MP3')
     if (!['.wav', '.mp3', '.pcm', '.ogg', '.opus'].includes(extension)) {
       throw new GatewayError(
         'INVALID_INPUT',
@@ -545,18 +568,19 @@ async function readVolcReferenceAudio(input: SpeechGenerateInput): Promise<strin
     }
     const media = await readMediaBuffer(id)
     if (!media) throw new GatewayError('MEDIA_NOT_FOUND', '火山参考音频文件读取失败')
-    if (media.buf.length > VOLC_REFERENCE_AUDIO_MAX_BYTES) {
-      throw new GatewayError('INVALID_INPUT', '火山参考音频单段不能超过 10MB')
+    if (media.buf.length > (ark ? 15 * 1024 * 1024 : VOLC_REFERENCE_AUDIO_MAX_BYTES)) {
+      throw new GatewayError('INVALID_INPUT', ark ? '方舟参考音频单段不能超过 15 MB' : '火山参考音频单段不能超过 10MB')
     }
     const absPath = getMediaAbsPath(row.path)
     const durationMs = absPath ? await probeMediaDurationMs(absPath).catch(() => 0) : 0
+    if (ark && (!Number.isFinite(durationMs) || durationMs < 2000)) throw new GatewayError('INVALID_INPUT','方舟参考音频须可读取时长且为 2–30 秒')
     if (durationMs > VOLC_REFERENCE_AUDIO_MAX_SECONDS * 1000) {
       throw new GatewayError(
         'INVALID_INPUT',
         `火山参考音频单段不能超过 ${VOLC_REFERENCE_AUDIO_MAX_SECONDS} 秒，当前约 ${(durationMs / 1000).toFixed(1)} 秒`
       )
     }
-    encoded.push(media.buf.toString('base64'))
+    encoded.push((ark ? 'data:audio/' + extension.slice(1) + ';base64,' : '') + media.buf.toString('base64'))
   }
   return encoded
 }

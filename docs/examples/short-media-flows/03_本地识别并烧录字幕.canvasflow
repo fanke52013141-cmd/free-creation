@@ -1,0 +1,586 @@
+{
+  "format": "canvas-studio-canvas-structure",
+  "version": 1,
+  "projectName": "03_本地识别并烧录字幕",
+  "exportedAt": 1797921300000,
+  "graph": {
+    "nodes": [
+      {
+        "id": "shape:blueprint-node-1",
+        "type": "video-asset",
+        "contractVersion": 2,
+        "title": "放入一条含人声的视频",
+        "x": 100,
+        "y": 380,
+        "w": 340,
+        "h": 300,
+        "ports": [
+          {
+            "id": "out-video",
+            "dir": "out",
+            "type": "video",
+            "required": true,
+            "cardinality": "one",
+            "name": "视频",
+            "description": "不可变的视频资产引用。"
+          }
+        ],
+        "params": {},
+        "content": {
+          "kind": "empty"
+        },
+        "exec": {
+          "status": "idle"
+        },
+        "meta": {
+          "source": "input",
+          "createdAt": 0
+        }
+      },
+      {
+        "id": "shape:blueprint-node-2",
+        "type": "asr-subtitle",
+        "contractVersion": 1,
+        "title": "本地识别中文字幕",
+        "x": 625,
+        "y": 110,
+        "w": 340,
+        "h": 300,
+        "ports": [
+          {
+            "id": "in-audio",
+            "dir": "in",
+            "type": "audio",
+            "required": false,
+            "cardinality": "one",
+            "name": "源音频",
+            "description": "连接一段待识别的音频（与源视频二选一）。"
+          },
+          {
+            "id": "in-video",
+            "dir": "in",
+            "type": "video",
+            "required": false,
+            "cardinality": "one",
+            "name": "源视频",
+            "description": "连接一段待识别的视频，自动提取音轨识别（与源音频二选一）。"
+          },
+          {
+            "id": "out-subtitle",
+            "dir": "out",
+            "type": "json",
+            "required": true,
+            "cardinality": "one",
+            "name": "字幕时间轴",
+            "description": "带起止毫秒与字级时间戳的标准字幕时间轴，可直接连入轨道线。",
+            "schema": "voice.subtitle@1"
+          },
+          {
+            "id": "out-text",
+            "dir": "out",
+            "type": "text",
+            "required": true,
+            "cardinality": "one",
+            "name": "识别全文",
+            "description": "按句合并后的纯文本全文，可连给 AI 节点校对或摘要。"
+          }
+        ],
+        "params": {
+          "config": "{\"backend\":\"local\",\"language\":\"zh\"}"
+        },
+        "content": {
+          "kind": "empty"
+        },
+        "exec": {
+          "status": "idle"
+        },
+        "meta": {
+          "source": "input",
+          "createdAt": 0
+        }
+      },
+      {
+        "id": "shape:blueprint-node-3",
+        "type": "timeline",
+        "contractVersion": 2,
+        "title": "原片与同源字幕合成",
+        "x": 1120,
+        "y": 380,
+        "w": 880,
+        "h": 291,
+        "ports": [
+          {
+            "id": "in-video",
+            "dir": "in",
+            "type": "video",
+            "required": false,
+            "cardinality": "many",
+            "name": "视频素材",
+            "description": "按连线顺序追加到视频轨。"
+          },
+          {
+            "id": "in-audio",
+            "dir": "in",
+            "type": "audio",
+            "required": false,
+            "cardinality": "many",
+            "name": "音频素材",
+            "description": "按连线顺序追加到音频轨。"
+          },
+          {
+            "id": "in-image",
+            "dir": "in",
+            "type": "image",
+            "required": false,
+            "cardinality": "many",
+            "name": "图片素材",
+            "description": "按连线顺序追加到视频轨末端。"
+          },
+          {
+            "id": "in-subtitle",
+            "dir": "in",
+            "type": "json",
+            "required": false,
+            "cardinality": "many",
+            "name": "字幕时间轴",
+            "description": "可选。接收配音或语音转字幕节点产出的字幕时间轴并烧录到成片。",
+            "schema": "voice.subtitle@1"
+          },
+          {
+            "id": "out-video",
+            "dir": "out",
+            "type": "video",
+            "required": false,
+            "cardinality": "one",
+            "name": "合成视频",
+            "description": "按时间线合成出的成片（含可选烧录字幕）。"
+          }
+        ],
+        "params": {
+          "config": "{\"assembleMode\":\"auto\",\"render\":{\"width\":1920,\"height\":1080}}"
+        },
+        "content": {
+          "kind": "empty"
+        },
+        "exec": {
+          "status": "idle"
+        },
+        "meta": {
+          "source": "input",
+          "createdAt": 0
+        }
+      }
+    ],
+    "edges": [
+      {
+        "id": "shape:blueprint-edge-1",
+        "from": {
+          "nodeId": "shape:blueprint-node-1",
+          "portId": "out-video"
+        },
+        "to": {
+          "nodeId": "shape:blueprint-node-2",
+          "portId": "in-video"
+        }
+      },
+      {
+        "id": "shape:blueprint-edge-2",
+        "from": {
+          "nodeId": "shape:blueprint-node-1",
+          "portId": "out-video"
+        },
+        "to": {
+          "nodeId": "shape:blueprint-node-3",
+          "portId": "in-video"
+        }
+      },
+      {
+        "id": "shape:blueprint-edge-3",
+        "from": {
+          "nodeId": "shape:blueprint-node-2",
+          "portId": "out-subtitle"
+        },
+        "to": {
+          "nodeId": "shape:blueprint-node-3",
+          "portId": "in-subtitle"
+        }
+      }
+    ],
+    "groups": []
+  },
+  "tldrawSnapshot": {
+    "store": {
+      "page:page": {
+        "meta": {},
+        "id": "page:page",
+        "name": "Page 1",
+        "index": "a1",
+        "typeName": "page"
+      },
+      "document:document": {
+        "gridSize": 10,
+        "name": "",
+        "meta": {},
+        "id": "document:document",
+        "typeName": "document"
+      },
+      "shape:blueprint-node-1": {
+        "x": 100,
+        "y": 380,
+        "rotation": 0,
+        "isLocked": false,
+        "opacity": 1,
+        "meta": {},
+        "id": "shape:blueprint-node-1",
+        "type": "node-card",
+        "props": {
+          "w": 340,
+          "h": 300,
+          "nodeType": "video-asset",
+          "title": "放入一条含人声的视频",
+          "config": "",
+          "text": "",
+          "mediaId": "",
+          "mediaPath": "",
+          "mediaMime": "",
+          "exec": "idle"
+        },
+        "parentId": "page:page",
+        "index": "a1",
+        "typeName": "shape"
+      },
+      "shape:blueprint-node-2": {
+        "x": 625,
+        "y": 110,
+        "rotation": 0,
+        "isLocked": false,
+        "opacity": 1,
+        "meta": {},
+        "id": "shape:blueprint-node-2",
+        "type": "node-card",
+        "props": {
+          "w": 340,
+          "h": 300,
+          "nodeType": "asr-subtitle",
+          "title": "本地识别中文字幕",
+          "config": "{\"backend\":\"local\",\"language\":\"zh\"}",
+          "text": "",
+          "mediaId": "",
+          "mediaPath": "",
+          "mediaMime": "",
+          "exec": "idle"
+        },
+        "parentId": "page:page",
+        "index": "a2",
+        "typeName": "shape"
+      },
+      "shape:blueprint-node-3": {
+        "x": 1120,
+        "y": 380,
+        "rotation": 0,
+        "isLocked": false,
+        "opacity": 1,
+        "meta": {},
+        "id": "shape:blueprint-node-3",
+        "type": "node-card",
+        "props": {
+          "w": 880,
+          "h": 291,
+          "nodeType": "timeline",
+          "title": "原片与同源字幕合成",
+          "config": "{\"assembleMode\":\"auto\",\"render\":{\"width\":1920,\"height\":1080}}",
+          "text": "",
+          "mediaId": "",
+          "mediaPath": "",
+          "mediaMime": "",
+          "exec": "idle"
+        },
+        "parentId": "page:page",
+        "index": "a3",
+        "typeName": "shape"
+      },
+      "shape:blueprint-edge-1": {
+        "x": 440,
+        "y": 530.0,
+        "rotation": 0,
+        "isLocked": false,
+        "opacity": 1,
+        "meta": {
+          "fromPort": "out-video",
+          "toPort": "in-video"
+        },
+        "id": "shape:blueprint-edge-1",
+        "type": "arrow",
+        "props": {
+          "kind": "arc",
+          "elbowMidPoint": 0.5,
+          "dash": "dashed",
+          "size": "m",
+          "fill": "none",
+          "color": "grey",
+          "labelColor": "black",
+          "bend": 0,
+          "start": {
+            "x": 0,
+            "y": 0
+          },
+          "end": {
+            "x": 185,
+            "y": -270.0
+          },
+          "arrowheadStart": "none",
+          "arrowheadEnd": "arrow",
+          "richText": {
+            "type": "doc",
+            "content": [
+              {
+                "type": "paragraph"
+              }
+            ]
+          },
+          "labelPosition": 0.5,
+          "font": "sans",
+          "scale": 1
+        },
+        "parentId": "page:page",
+        "index": "a4",
+        "typeName": "shape"
+      },
+      "binding:blueprint-1-start": {
+        "meta": {},
+        "id": "binding:blueprint-1-start",
+        "type": "arrow",
+        "fromId": "shape:blueprint-edge-1",
+        "toId": "shape:blueprint-node-1",
+        "props": {
+          "isPrecise": true,
+          "isExact": false,
+          "normalizedAnchor": {
+            "x": 0.98,
+            "y": 0.5
+          },
+          "snap": "none",
+          "terminal": "start"
+        },
+        "typeName": "binding"
+      },
+      "binding:blueprint-1-end": {
+        "meta": {},
+        "id": "binding:blueprint-1-end",
+        "type": "arrow",
+        "fromId": "shape:blueprint-edge-1",
+        "toId": "shape:blueprint-node-2",
+        "props": {
+          "isPrecise": true,
+          "isExact": false,
+          "normalizedAnchor": {
+            "x": 0.02,
+            "y": 0.5
+          },
+          "snap": "none",
+          "terminal": "end"
+        },
+        "typeName": "binding"
+      },
+      "shape:blueprint-edge-2": {
+        "x": 440,
+        "y": 530.0,
+        "rotation": 0,
+        "isLocked": false,
+        "opacity": 1,
+        "meta": {
+          "fromPort": "out-video",
+          "toPort": "in-video"
+        },
+        "id": "shape:blueprint-edge-2",
+        "type": "arrow",
+        "props": {
+          "kind": "arc",
+          "elbowMidPoint": 0.5,
+          "dash": "dashed",
+          "size": "m",
+          "fill": "none",
+          "color": "grey",
+          "labelColor": "black",
+          "bend": 0,
+          "start": {
+            "x": 0,
+            "y": 0
+          },
+          "end": {
+            "x": 680,
+            "y": -4.5
+          },
+          "arrowheadStart": "none",
+          "arrowheadEnd": "arrow",
+          "richText": {
+            "type": "doc",
+            "content": [
+              {
+                "type": "paragraph"
+              }
+            ]
+          },
+          "labelPosition": 0.5,
+          "font": "sans",
+          "scale": 1
+        },
+        "parentId": "page:page",
+        "index": "a5",
+        "typeName": "shape"
+      },
+      "binding:blueprint-2-start": {
+        "meta": {},
+        "id": "binding:blueprint-2-start",
+        "type": "arrow",
+        "fromId": "shape:blueprint-edge-2",
+        "toId": "shape:blueprint-node-1",
+        "props": {
+          "isPrecise": true,
+          "isExact": false,
+          "normalizedAnchor": {
+            "x": 0.98,
+            "y": 0.5
+          },
+          "snap": "none",
+          "terminal": "start"
+        },
+        "typeName": "binding"
+      },
+      "binding:blueprint-2-end": {
+        "meta": {},
+        "id": "binding:blueprint-2-end",
+        "type": "arrow",
+        "fromId": "shape:blueprint-edge-2",
+        "toId": "shape:blueprint-node-3",
+        "props": {
+          "isPrecise": true,
+          "isExact": false,
+          "normalizedAnchor": {
+            "x": 0.02,
+            "y": 0.5
+          },
+          "snap": "none",
+          "terminal": "end"
+        },
+        "typeName": "binding"
+      },
+      "shape:blueprint-edge-3": {
+        "x": 965,
+        "y": 260.0,
+        "rotation": 0,
+        "isLocked": false,
+        "opacity": 1,
+        "meta": {
+          "fromPort": "out-subtitle",
+          "toPort": "in-subtitle"
+        },
+        "id": "shape:blueprint-edge-3",
+        "type": "arrow",
+        "props": {
+          "kind": "arc",
+          "elbowMidPoint": 0.5,
+          "dash": "dashed",
+          "size": "m",
+          "fill": "none",
+          "color": "grey",
+          "labelColor": "black",
+          "bend": 0,
+          "start": {
+            "x": 0,
+            "y": 0
+          },
+          "end": {
+            "x": 155,
+            "y": 265.5
+          },
+          "arrowheadStart": "none",
+          "arrowheadEnd": "arrow",
+          "richText": {
+            "type": "doc",
+            "content": [
+              {
+                "type": "paragraph"
+              }
+            ]
+          },
+          "labelPosition": 0.5,
+          "font": "sans",
+          "scale": 1
+        },
+        "parentId": "page:page",
+        "index": "a6",
+        "typeName": "shape"
+      },
+      "binding:blueprint-3-start": {
+        "meta": {},
+        "id": "binding:blueprint-3-start",
+        "type": "arrow",
+        "fromId": "shape:blueprint-edge-3",
+        "toId": "shape:blueprint-node-2",
+        "props": {
+          "isPrecise": true,
+          "isExact": false,
+          "normalizedAnchor": {
+            "x": 0.98,
+            "y": 0.5
+          },
+          "snap": "none",
+          "terminal": "start"
+        },
+        "typeName": "binding"
+      },
+      "binding:blueprint-3-end": {
+        "meta": {},
+        "id": "binding:blueprint-3-end",
+        "type": "arrow",
+        "fromId": "shape:blueprint-edge-3",
+        "toId": "shape:blueprint-node-3",
+        "props": {
+          "isPrecise": true,
+          "isExact": false,
+          "normalizedAnchor": {
+            "x": 0.02,
+            "y": 0.5
+          },
+          "snap": "none",
+          "terminal": "end"
+        },
+        "typeName": "binding"
+      }
+    },
+    "schema": {
+      "schemaVersion": 2,
+      "sequences": {
+        "com.tldraw.store": 5,
+        "com.tldraw.asset": 1,
+        "com.tldraw.camera": 1,
+        "com.tldraw.document": 2,
+        "com.tldraw.instance": 26,
+        "com.tldraw.instance_page_state": 5,
+        "com.tldraw.page": 1,
+        "com.tldraw.instance_presence": 6,
+        "com.tldraw.pointer": 1,
+        "com.tldraw.shape": 4,
+        "com.tldraw.asset.bookmark": 2,
+        "com.tldraw.asset.image": 6,
+        "com.tldraw.asset.video": 5,
+        "com.tldraw.shape.group": 0,
+        "com.tldraw.shape.text": 4,
+        "com.tldraw.shape.bookmark": 2,
+        "com.tldraw.shape.draw": 4,
+        "com.tldraw.shape.geo": 11,
+        "com.tldraw.shape.note": 10,
+        "com.tldraw.shape.line": 5,
+        "com.tldraw.shape.frame": 1,
+        "com.tldraw.shape.highlight": 3,
+        "com.tldraw.shape.embed": 4,
+        "com.tldraw.shape.image": 5,
+        "com.tldraw.shape.video": 4,
+        "com.tldraw.shape.node-card": 1,
+        "com.tldraw.shape.arrow": 8,
+        "com.tldraw.binding.arrow": 1
+      }
+    }
+  }
+}

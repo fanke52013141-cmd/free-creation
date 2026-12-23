@@ -10,6 +10,14 @@
  *   volc    → 火山引擎语音合成 1.0 POST /api/v3/tts/create
  */
 
+export function arkAudioPromptPrefix(mode: 'speech' | 'sound-design' | undefined, totalReferences: number): string {
+  if (mode === 'sound-design') return ''
+  const mentions = Array.from({ length: totalReferences }, (_, i) => '@音频' + (i + 1)).join('、')
+  return (mentions ? '参考' + mentions + '的音色。' : '') + '请朗读以下台词：'
+}
+
+export const ARK_AUDIO_PROMPT_LIMIT = 10000
+export const ARK_AUDIO_MODEL = 'doubao-seed-audio-1-5-261128'
 export type SpeechBackend = 'minimax' | 'volc' | 'indextts'
 
 export type SpeechFormat =
@@ -51,7 +59,9 @@ export interface SpeechConfig {
   // ── 音色（用户强调「音色、ID」是最重要的信息之一）──
   /** MiniMax voice_id；可由上游 MiniMax「音色设计」节点的 JSON 输入覆盖。 */
   voiceId: string
-  /** 火山语音合成 1.0 的可选参考音频；连线 in-audio 存在时优先使用连线输入。 */
+  /** 方舟 1.5 支持台词合成或直传声音提示词。 */
+  arkMode?: 'speech' | 'sound-design'
+  /** 连线音频后可以再添加一段当前项目内的参考音频。 */
   referenceAudioId: string
   referenceAudioPath: string
   referenceAudioName: string
@@ -131,7 +141,7 @@ export const SPEECH_BACKENDS: ReadonlyArray<{
   },
   {
     value: 'volc',
-    label: '火山引擎 · 语音合成 1.0'
+    label: '火山引擎 · 音频生成'
   },
   {
     value: 'indextts',
@@ -387,6 +397,7 @@ export function parseSpeechConfig(text: string): SpeechConfig {
     providerId: backend === 'indextts' ? '' : typeof merged.providerId === 'string' ? merged.providerId : '',
     modelId: backend === 'indextts' ? '' : modelId,
     voiceId: backend === 'indextts' ? '' : typeof merged.voiceId === 'string' ? merged.voiceId : '',
+    ...(backend === 'volc' && (modelId === ARK_AUDIO_MODEL || merged.arkMode === 'sound-design') ? { arkMode: merged.arkMode === 'sound-design' ? 'sound-design' as const : 'speech' as const } : {}),
     referenceAudioId: typeof merged.referenceAudioId === 'string' ? merged.referenceAudioId : '',
     referenceAudioPath:
       typeof merged.referenceAudioPath === 'string' ? merged.referenceAudioPath : '',
@@ -414,7 +425,7 @@ export function parseSpeechConfig(text: string): SpeechConfig {
     emotion,
     englishNormalization: merged.englishNormalization === true,
     format,
-    sampleRate: defaultSpeechSampleRate(backend, format),
+    sampleRate: backend === 'volc' && modelId === ARK_AUDIO_MODEL ? 44100 : defaultSpeechSampleRate(backend, format),
     bitrate: SPEECH_BITRATES.includes(merged.bitrate as number)
       ? (merged.bitrate as number)
       : DEFAULT_SPEECH_CONFIG.bitrate,

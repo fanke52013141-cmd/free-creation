@@ -30,9 +30,8 @@ import { FLOW_ASSETS_OPERATIONS, FLOW_ASSETS_OUTPUTS } from './ops/flow-assets'
 import { FLOW_COMMANDS_OPERATIONS, FLOW_COMMANDS_OUTPUTS } from './ops/flow-commands'
 import { HISTORY_OPERATIONS, HISTORY_OUTPUTS } from './ops/history'
 import { LIBRARY_OPERATIONS, LIBRARY_OUTPUTS } from './ops/library'
-import { NODE_LIBRARY_OPERATIONS, NODE_LIBRARY_OUTPUTS } from './ops/node-library'
+import { NODE_LIBRARY_OPERATIONS, NODE_LIBRARY_OUTPUTS, libraryOriginFields, librarySourceFilter } from './ops/node-library'
 import { COMPOSITE_OPERATIONS, COMPOSITE_OUTPUTS } from './ops/composite'
-import { PUBLISH_OPERATIONS, PUBLISH_OUTPUTS } from './ops/publish'
 import { SETTINGS_OPERATIONS, SETTINGS_OUTPUTS } from './ops/settings'
 import { DIAGNOSTICS_OPERATIONS, DIAGNOSTICS_OUTPUTS } from './ops/diagnostics'
 import { PROJECT_SETTINGS_OPERATIONS, PROJECT_SETTINGS_OUTPUTS } from './ops/project-settings'
@@ -143,8 +142,8 @@ export const ACCESS_OPERATIONS = {
     idempotent: true,
     destructive: false,
     cost: 'none',
-    description: '分页查询节点库条目摘要，不返回配置正文',
-    input: page
+    description: '分页查询官方和个人节点库条目（source 可筛选），不返回配置正文',
+    input: page.extend({ source: librarySourceFilter }).strict()
   },
   'graph.get': {
     effect: 'read',
@@ -580,8 +579,7 @@ export const ACCESS_OPERATIONS = {
   ...PI_CAPABILITY_OPERATIONS,
   ...WEB_SEARCH_OPERATIONS,
   ...PROVIDER_ADMIN_OPERATIONS,
-  ...KEY_PACKAGE_OPERATIONS,
-  ...PUBLISH_OPERATIONS
+  ...KEY_PACKAGE_OPERATIONS
 } as const satisfies Record<string, AccessOperationSpec>
 export type AccessOperationId = keyof typeof ACCESS_OPERATIONS
 
@@ -722,7 +720,7 @@ export const ACCESS_OUTPUTS = {
     .strict(),
   'node.library.save': templateSummary,
   'node.library.list': z
-    .object({ items: z.array(templateSummary).max(100), total: z.number().int().nonnegative() })
+    .object({ items: z.array(templateSummary.extend(libraryOriginFields)).max(100), total: z.number().int().nonnegative() })
     .strict(),
   'model.list': z
     .object({
@@ -926,7 +924,8 @@ export const ACCESS_OUTPUTS = {
           nodeUpdated: z.number().int().nonnegative(),
           nodeDeleted: z.number().int().nonnegative(),
           edgeCreated: z.number().int().nonnegative(),
-          edgeDeleted: z.number().int().nonnegative()
+          edgeDeleted: z.number().int().nonnegative(),
+          timelineMarkers: z.array(z.string().max(260)).max(32).optional()
         })
         .strict(),
       nodeCount: z.number().int().nonnegative(),
@@ -1260,8 +1259,7 @@ export const ACCESS_OUTPUTS = {
   ...PI_CAPABILITY_OUTPUTS,
   ...WEB_SEARCH_OUTPUTS,
   ...PROVIDER_ADMIN_OUTPUTS,
-  ...KEY_PACKAGE_OUTPUTS,
-  ...PUBLISH_OUTPUTS
+  ...KEY_PACKAGE_OUTPUTS
 } satisfies Record<AccessOperationId, z.ZodType>
 export type AccessOutput<K extends AccessOperationId> = z.infer<(typeof ACCESS_OUTPUTS)[K]>
 
@@ -1323,7 +1321,6 @@ export const NODE_ACCESS_DECLARATIONS = [
   'storyboard',
   'ai-process',
   'iterate',
-  'director',
   'agent',
   'state-machine',
   'ai-review',

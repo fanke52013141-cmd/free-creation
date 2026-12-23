@@ -42,8 +42,9 @@ async function main() {
   const page = await browser.newPage({ viewport: { width: 1707, height: 900 } })
   page.setDefaultTimeout(15_000)
   try {
-    await page.goto(ORIGIN)
-    await page.waitForSelector('.tl-canvas')
+    // Readiness is the interactive canvas, not window.load (which can wait for unrelated assets).
+    await page.goto(ORIGIN, { waitUntil: 'domcontentloaded', timeout: 120_000 })
+    await page.waitForSelector('.tl-canvas', { timeout: 90_000 })
     const openDemo = page.getByRole('button', { name: '打开项目 浏览器演示项目', exact: true })
     if (await openDemo.count()) await openDemo.click()
     await page.getByRole('button', { name: '展开视频创作节点', exact: true }).click()
@@ -78,22 +79,14 @@ async function main() {
     await card.locator('.storyboard-table tbody tr').first().waitFor()
     assert.equal(await card.locator('.storyboard-table tbody tr').count(), 2, '两个镜头都要显示为表格行')
 
-    // 分镜板按列数自适应宽度（5 列时约 1324px），会把右下角工具栏推到视口外；
-    // 用固定相机把整张卡居中放进 1707×900 视口后再继续交互。
+    // Fit the measured card in the real canvas viewport. Camera translation is the
+    // negative page offset; hand-written coordinates can put edit controls offscreen.
     await page.evaluate(async () => {
       const editor = (await import('/src/stores/editor.ts')).useEditorStore.getState().editor
       const shape = editor.getCurrentPageShapes().find((s) => s.props.nodeType === 'storyboard')
       const bounds = shape && editor.getShapePageBounds(shape.id)
-      if (!bounds) return
-      const zoom = 0.6
-      editor.setCamera(
-        {
-          x: bounds.x + bounds.w / 2 - window.innerWidth / (2 * zoom),
-          y: bounds.y + bounds.h / 2 - window.innerHeight / (2 * zoom),
-          z: zoom
-        },
-        { immediate: true }
-      )
+      if (!bounds) throw new Error('找不到分镜板边界')
+      editor.zoomToBounds(bounds, { inset: 200, targetZoom: 0.8, immediate: true })
     })
 
     // 列契约：字段列按镜头键动态生成且 id 永不成为列；身份只由行 data-shot-id 承载，
@@ -120,11 +113,21 @@ async function main() {
     )
 
     const bodyText = (await card.innerText()).replace(/\s+/g, '')
-    // 工具条契约：镜头/列数摘要 + 创建批处理流程/新增镜头/编辑JSON 三个真实操作。
-    assert.ok(bodyText.includes('2个镜头·5列'), `工具条必须给出镜头与列数摘要，实际文案：${bodyText}`)
-    for (const action of ['创建批处理流程', '新增镜头', '编辑JSON']) {
-      assert.ok(bodyText.includes(action), `工具条必须提供「${action}」，实际文案：${bodyText}`)
+    // Only the toolbar counts; matching the full card would also match unrelated row actions.
+    const toolbar = card.locator('.storyboard-toolbar')
+    assert.equal((await toolbar.locator(':scope > span').innerText()).replace(/\s+/g, ''), '2个镜头·1板·5列')
+    for (const [index, shotId] of ['shot-1', 'shot-2'].entries()) {
+      assert.equal(
+        await card.locator(`[data-shot-id="${shotId}"] .storyboard-row-number`).getAttribute('title'),
+        `第 1 板 · 第 ${index + 1} 格`
+      )
     }
+    for (const action of ['创建批处理流程', '建立逐镜首帧流程', '编辑 JSON']) {
+      const button = toolbar.getByRole('button', { name: action, exact: true })
+      assert.ok(await button.isVisible() && await button.isEnabled(), `工具条必须提供可用操作「${action}」`)
+    }
+    const addShot = card.getByRole('button', { name: '新增镜头', exact: true })
+    assert.ok(await addShot.isVisible() && await addShot.isEnabled(), '卡片底部须保留新增镜头主操作')
     // 缩略图那条回路永远不会有媒体写入，连带它的假提示一起删掉了。
     assert.equal(await card.locator('.storyboard-thumb, .storyboard-thumb-empty').count(), 0)
     assert.ok(!bodyText.includes('请通过分镜批量生图工作流生成媒体'), '不得出现做不到的承诺')

@@ -16,7 +16,6 @@ import {
   serializeMediaResultCollection
 } from '@renderer/nodes/nodeValues'
 import type { NodeCardShape } from '@renderer/canvas/NodeCardShape'
-import { createDirectorProject } from '@renderer/nodes/director-data'
 
 beforeAll(() => {
   registerAllNodeTypes()
@@ -755,60 +754,7 @@ describe('projectNodeOutputs · 循环节点', () => {
   })
 })
 
-describe('projectNodeOutputs · 导演台节点', () => {
-  const baseProject = createDirectorProject()
-  const project = {
-    ...baseProject,
-    revision: 2,
-    shots: baseProject.shots.map((shot) => ({ ...shot, id: 'shot-1', scene: '雨夜街口' })),
-    activeShotId: 'shot-1'
-  }
 
-  it('未发布时只输出工程摘要，不伪造媒体输出', () => {
-    const out = projectNodeOutputs(shape('director', { config: JSON.stringify(project) }))
-    expect(out['out-project']?.kind).toBe('json')
-    expect(out['out-frame']).toBeUndefined()
-    expect(out['out-preview-video']).toBeUndefined()
-    expect(out['out-camera']).toBeUndefined()
-  })
-
-  it('发布记录投影为帧、视频和类型化机位数据', () => {
-    const record = {
-      kind: 'director-publish',
-      version: 1,
-      publishedAt: 1,
-      projectRevision: 2,
-      shotId: 'shot-1',
-      frame: { mediaId: 'img-1', mediaPath: 'projects/a/frame.png', mime: 'image/png' },
-      video: { mediaId: 'vid-1', mediaPath: 'projects/a/preview.webm', mime: 'video/webm' },
-      camera: project.shots[0].camera
-    }
-    const out = projectNodeOutputs(
-      shape('director', { config: JSON.stringify(project) }, { nodeResult: JSON.stringify(record) })
-    )
-    expect(out['out-frame']).toEqual({ kind: 'image', ...record.frame })
-    expect(out['out-preview-video']).toEqual({ kind: 'video', ...record.video })
-    expect(out['out-camera']).toEqual({ kind: 'camera', data: record.camera })
-  })
-
-  it('工程编辑后不再把旧发布媒体投影为当前下游输出', () => {
-    const stale = {
-      kind: 'director-publish',
-      version: 1,
-      publishedAt: 1,
-      projectRevision: 1,
-      shotId: 'shot-1',
-      frame: { mediaId: 'img-1', mediaPath: 'projects/a/frame.png', mime: 'image/png' },
-      camera: project.shots[0].camera
-    }
-    const out = projectNodeOutputs(
-      shape('director', { config: JSON.stringify(project) }, { nodeResult: JSON.stringify(stale) })
-    )
-    expect(out['out-project']?.kind).toBe('json')
-    expect(out['out-frame']).toBeUndefined()
-    expect(out['out-camera']).toBeUndefined()
-  })
-})
 
 describe('projectNodeOutputs · 视频截取跨运行 runId 圈定（R-06）', () => {
   const runRecord = (runId: string): Record<string, unknown> => ({

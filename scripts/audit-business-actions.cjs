@@ -140,8 +140,6 @@ const CANVAS_ACTIONS = [
   ['canvas.storyboard.edit', '分镜板表格镜头行/列编辑'],
   ['canvas.timeline.edit', '轨道线轨道/片段/分割/音量编辑'],
   ['canvas.timeline.render', '轨道线合成成片'],
-  ['canvas.director.edit', '导演台场景/对象/机位/镜头编辑'],
-  ['canvas.director.publish', '导演台发布帧/视频/机位'],
   ['canvas.website.open', '网址节点系统浏览器打开'],
   ['canvas.nodeLibrary.save-node', '右键菜单保存节点到节点库'],
   ['canvas.nodeLibrary.insert', '节点库条目插入画布'],

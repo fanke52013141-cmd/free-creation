@@ -142,15 +142,18 @@ describe('契约版本稳定性（防破坏性变化漏升版本）', () => {
     'storyboard',
     'script',
     'ai-process',
-    'iterate',
-    'director'
+    'iterate'
   ]
+
+  it('退役导演台不再注册，即便通过类型 ID 直查', () => {
+    expect(getNodeType('director')).toBeUndefined()
+  })
 
   it.each(types)('节点 %s 的契约版本与已发布契约一致', (type) => {
     const spec = getNodeType(type)
     const v7Types: NodeTypeId[] = ['video']
-    // video-clip 5：截视频与截音频合并为「视频截取」，新增 out-audio 与 keep* 配置。
-    const v5Types: NodeTypeId[] = ['video-clip']
+    // v6：视频/音频源互斥；多区间生成有序片段 out-items。
+    const v6Types: NodeTypeId[] = ['video-clip']
     const v4Types: NodeTypeId[] = ['vocal-separate', 'video-frame', 'video-audio', 'speech', 'tts']
     // speech 4：供应商决定参考输入端口（MiniMax 音色档案或火山参考音频）；
     // tts 4：语音克隆只登记音色档案，不再合成音频；
@@ -160,7 +163,6 @@ describe('契约版本稳定性（防破坏性变化漏升版本）', () => {
       'audio',
       'image',
       'image-gen',
-      'director',
       'text',
       'image-split'
     ]
@@ -169,8 +171,8 @@ describe('契约版本稳定性（防破坏性变化漏升版本）', () => {
     expect(spec?.contractVersion).toBe(
       v7Types.includes(type)
         ? 7
-        : v5Types.includes(type)
-          ? 5
+        : v6Types.includes(type)
+          ? 6
           : v4Types.includes(type)
             ? 4
             : v3Types.includes(type)

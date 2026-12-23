@@ -290,7 +290,7 @@ const MEDIA_ADAPTERS: Record<string, AdapterSpec> = {
     cost: 'none',
     network: 'none'
   },
-  'timeline@2': {
+  'timeline@3': {
     plan: {
       title: '轨道线拼片与字幕烧录',
       inputType: 'video',
@@ -362,6 +362,7 @@ function mediaDescriptor(capabilityId: string, spec: AdapterSpec): CapabilityDes
   const schedulable = spec.schedulable && compatibleRecord !== null && local !== null &&
     (!local || (local.output === spec.outputPort && local.inputs.includes(spec.inputPort)))
   const ports = toPorts(record)
+  if (local) ports.inputs = ports.inputs.filter((port) => local.inputs.includes(port.portId))
   if (local)
     ports.outputs = ports.outputs.map((port) => ({
       ...port, required: local.outputs.some((item) => item.id === port.portId && item.required)

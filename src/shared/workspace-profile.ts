@@ -45,7 +45,7 @@ export const GENERAL_WORKSPACE_NODE_TYPES = [
  * 为什么需要它：GUI 的新建项目对话框默认 `presetId: 'all'` + 全部可创建节点，
  * 而外部 `project.create` 此前落到 `defaultWorkspaceProfile()`（`general` 预设，
  * 只有 24 个常用节点）。于是同一个业务动作"创建项目"在两个入口得到不同的节点可见集：
- * CLI/MCP 建的项目打开后调色板里没有裁剪/拆分/截取/音色设计/导演台等 8 类节点，
+ * CLI/MCP 建的项目打开后调色板里没有裁剪/拆分/截取/音色设计等 8 类节点，
  * 用户会以为功能缺失（实际是可见集不同）。外部入口必须与 GUI 对齐。
  *
  * 发行版（`CANVAS_DISTRIBUTION=1`）沿用同一条裁剪清单；常规开发/测试构建不裁剪。

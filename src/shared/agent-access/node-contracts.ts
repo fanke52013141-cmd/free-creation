@@ -90,7 +90,7 @@ export const NODE_CONFIG_GUIDES: Readonly<Partial<Record<string, NodeConfigGuide
   },
   'image-split': {
     summary:
-      '必须连入 in-image；键名为 rows 与 columns（注意不是 cols，乘积 <= 64），scalePercent 为每格面积比例（1-100）。',
+      '必须连入 in-image；键名为 rows 与 columns（注意不是 cols，乘积 <= 64），scalePercent 为每格面积比例（1-100）；xCuts/yCuts 可选，使用 0–1 递增的内部分割线，[] 恢复等分。',
     example: { version: 1, rows: 2, columns: 2, scalePercent: 100 }
   },
   'video-frame': {
@@ -99,7 +99,7 @@ export const NODE_CONFIG_GUIDES: Readonly<Partial<Record<string, NodeConfigGuide
   },
   'video-clip': {
     summary:
-      '必须连入 in-video；startMs / endMs 为毫秒起止点，keepVideo / keepAudio 控制输出轨，quality 支持 fast / balanced / high。',
+      'in-video 或独立 in-audio 二选一；单段 startMs / endMs 为毫秒。多段 ranges 按输入顺序输出 out-items (list.items@1)，最多 12 段且每段只产视频或音频，必须用 balanced/high。',
     example: {
       version: 3,
       startMs: 0,

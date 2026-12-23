@@ -73,6 +73,7 @@ function PatchChanges({ preview, editor }: { preview: PatchPreviewEntry; editor:
   return (
     <details className="flow-graph-preview-diff-details">
       <summary>查看变更对象</summary>
+      {preview.summary.timelineMarkers?.map((label, i) => <div key={`marker-${i}`}>{label}</div>)}
       {removedNodes.map((item) => <div key={item.id}>拟删除节点：{item.label}</div>)}
       {removedEdges.map((item) => <div key={item.id}>拟删除连线：{item.label}</div>)}
       {updates.map(({ order, fields, title }) => (

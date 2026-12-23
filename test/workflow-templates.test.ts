@@ -2,6 +2,8 @@
 import { beforeAll, describe, expect, it } from 'vitest'
 import type { Editor, TLShapeId } from 'tldraw'
 import type { CanvasNode } from '@shared/types'
+import { initialConfigString } from '@renderer/canvas/initial-node-config'
+import { getOfficialFlowTemplate, isOfficialFlowId, listOfficialFlowTemplates } from '@shared/official-flows'
 import type { NodeCardShape } from '@renderer/canvas/NodeCardShape'
 import { BUILTIN_TEMPLATES } from './fixtures/workflow-builtin-fixtures'
 import { getNodePorts, getNodeType, portCompatible } from '@renderer/nodes/registry'
@@ -50,7 +52,7 @@ function shapeFor(node: (typeof BUILTIN_TEMPLATES)[number]['nodes'][number]): No
 }
 
 describe('P2/P3 内置创作模板', () => {
-  it.each(['角色→场景→分镜', '分镜→3D预演', '提示词包→生图', 'P图→后续创作', '分镜→批量生图'])(
+  it.each(['角色→场景→分镜', '结构化分镜→分镜单', '提示词包→生图', 'P图→后续创作', '分镜→批量生图'])(
     '%s 的每条连线均为真实契约连接',
     (name) => {
       const template = BUILTIN_TEMPLATES.find((item) => item.name === name)!
@@ -438,6 +440,43 @@ describe('GUI 套用含轨道线的旧模板', () => {
     } finally {
       useAppStore.setState(oldApp)
       useMediaStore.setState(oldMedia)
+    }
+  })
+})
+
+describe('官方模板：与用户保存的节点流走同一插入及读回入口', () => {
+  const definitions = listOfficialFlowTemplates()
+  it('退役的导演台不能由内置模板或历史夹具重新插入', () => {
+    expect(getNodeType('director')).toBeUndefined()
+    expect(definitions.flatMap(entry => entry.nodes).some(node => node.nodeType === 'director')).toBe(false)
+    expect(BUILTIN_TEMPLATES.flatMap(entry => entry.nodes).some(node => node.type === 'director')).toBe(false)
+  })
+  it('首批 11 个独立版本可发现，副本修改不会污染目录或下次插入', () => {
+    expect(definitions).toHaveLength(11)
+    expect(new Set(definitions.map(flow => flow.id)).size).toBe(11)
+    expect(new Set(definitions.map(flow => flow.name)).size).toBe(11)
+    expect(getOfficialFlowTemplate('personal-test')).toBeUndefined()
+    for (const entry of definitions) {
+      expect(entry.id).toMatch(/^official-[a-z0-9-]+-v1$/)
+      expect(isOfficialFlowId(entry.id)).toBe(true)
+      const copy = getOfficialFlowTemplate(entry.id)!
+      copy.nodes[0]!.title = '独立副本'
+      copy.edges[0]!.toIdx = -1
+      expect(getOfficialFlowTemplate(entry.id)).toEqual(entry)
+    }
+  })
+
+  it.each(definitions)('$name：没有跳过任何端口；所有节点与已存连接拓扑完整', (entry) => {
+    const { payload, skippedEdges } = roundTrip(entry)
+    expect(skippedEdges).toBe(0)
+    expect(payload.nodes.map(n => [n.nodeType, n.title])).toEqual(entry.nodes.map(n => [n.nodeType, n.title]))
+    const topology = (edges: TemplateEdge[]) => edges.map(e => [e.fromIdx, e.toIdx, e.fromPort, e.toPort].join(':')).sort()
+    expect(topology(payload.edges)).toEqual(topology(entry.edges))
+    expect(new Set(topology(payload.edges)).size).toBe(entry.edges.length)
+    for (const [index, node] of entry.nodes.entries()) {
+      const agentConfig = initialConfigString(getNodeType(node.nodeType)!, node.config ? JSON.parse(node.config) : undefined, [])
+      expect(payload.nodes[index]!.config).toEqual(agentConfig)
+      expect(templateNodeProps(node)).toMatchObject({ mediaId: '', mediaMime: '', mediaPath: '' })
     }
   })
 })

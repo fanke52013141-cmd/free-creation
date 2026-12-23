@@ -30,7 +30,6 @@ export const CONFIG_NODE_TYPES = new Set([
   'ai-process',
   'composite',
   'iterate',
-  'director'
 ])
 
 export function usesNodeConfig(nodeType: string): boolean {

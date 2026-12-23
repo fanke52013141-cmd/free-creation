@@ -125,6 +125,10 @@ export async function transformVideoFrame(input: VideoFrameTransformInput): Prom
 export async function transformVideoClip(input: VideoClipTransformInput): Promise<MediaAsset> {
   const source = await resolveVideoSource(input.projectId, input.sourceMediaId)
   const config = parseVideoClipConfig(JSON.stringify(input.config))
+  if(input.requireExactRange) {
+    if(config.quality==='fast') throw new Error('精确分段不能使用关键帧复制')
+    if(config.endMs > await probeMediaDurationMs(source.path)) throw new Error('截取区间超过源素材时长')
+  }
   const durationSec = seconds(config.endMs - config.startMs)
 
   if (config.quality === 'fast') {
@@ -179,8 +183,9 @@ export async function transformVideoClip(input: VideoClipTransformInput): Promis
 // ── 提音 ──
 
 export async function transformVideoAudio(input: VideoAudioTransformInput): Promise<MediaAsset> {
-  const source = await resolveVideoSource(input.projectId, input.sourceMediaId)
+  const source = input.sourceKind==='audio' ? await resolveAudioSource(input.projectId,input.sourceMediaId) : await resolveVideoSource(input.projectId, input.sourceMediaId)
   const config = parseVideoAudioConfig(JSON.stringify(input.config))
+  if(input.requireExactRange && config.endMs > await probeMediaDurationMs(source.path)) throw new Error('截取区间超过源素材时长')
   const wav = config.format === 'wav'
   const name = wav ? 'audio.wav' : 'audio.m4a'
   const ext = wav ? '.wav' : '.m4a'

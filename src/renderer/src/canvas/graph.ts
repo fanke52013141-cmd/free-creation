@@ -1273,7 +1273,7 @@ export function gatherUpstreamMedia<K extends 'image' | 'video' | 'audio' | 'fil
 
 /**
  * 收集某个 many 媒体端口的所有真实资产输出，顺序遵循画布边的保存顺序。
- * 交互式节点（如导演台）可把它显示为资源列表，但不得通过节点类型或标题猜测来源。
+ * 交互式节点可把它显示为资源列表，但不得通过节点类型或标题猜测来源。
  */
 export function gatherUpstreamMediaList<K extends 'image' | 'video' | 'audio' | 'file'>(
   editor: Editor,

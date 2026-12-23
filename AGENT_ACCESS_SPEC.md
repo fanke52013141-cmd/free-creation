@@ -269,3 +269,17 @@ CLI/MCP 的业务信封为 `AccessResponse`：`apiVersion / requestId / traceId 
 [MCP 官方规范入口](https://modelcontextprotocol.io/specification)与[版本说明](https://modelcontextprotocol.io/specification/versioning)用于理解传输与协商，不用任何网页版本号推断本应用已通过该协议、客户端或安装包验收。当前锁文件、初始化协商结果及对应测试是兼容性证据；传输只定义消息协议，不承诺应用业务“恰好一次”。断线后的业务事实由持久账本和原任务读取核对。
 
 本次文档修订不改日志/协议实现。实际日志审查口径见[覆盖清单](docs/LOGGING_COVERAGE.md)，节点流开发阶段的业务与环境范围见[可靠性台账](docs/local-agent-access/76-node-flow-reliability-2026-12-14.md)。
+
+### 时间线：预览后按标记排布或精确替换
+
+先打开画布，从 `graph.get` / `node.get` 取得当前 `graphVersion`、持久化的时间线节点、轨道/片段 ID。不要用画布坐标或事件名称代替毫秒。用现有 `graph.patch.propose` 的 `expectedGraphVersion` 和以下 `ops` 提案，人工确认后走 `graph.patch.confirm`；预览不写入画布。
+
+```json
+[{"action":"node.update","nodeId":"shape:timeline","timelineEditPlan":{"version":1,"markers":[
+  {"markerId":"cut01","action":"replace","trackId":"track-id","clipId":"shot-id","startMs":3000,"endMs":5000,"mediaId":"replacement-id","sourceInMs":1000,"audio":"mute"}
+]}}]
+```
+
+- 这是时间线坐标 [3000,5000)，不是源时间；源入点 1000ms。替换不得改变旁轨、片段之外的画面、或挤动后续镜头。使用 `audio:"replacement"` 取替换素材自身音轨（继承片段音量）；原背景音乐应在独立轨道。不会凭空保留被切走的视频原声。
+- 排版用 `{"action":"place","markerId":"p01","trackId":"...","clipId":"...","startMs":8000}`，可一批对调两个片段。锁轨、外项目素材、探测失败/过短的音视频、冲突和小于 100ms 的残片拒绝整批；每批最多 32 条。版本冲突后重新读取并提案。对新导入音视频仅按需用本地 FFprobe 核对时长并缓存；不涉及大模型生成。
+- 截取节点 `video-clip` v6：视频或独立音频二选一。单区间保留既有输出；按给定顺序输出多个区间用 `{ "version":3,"ranges":[{"startMs":2000,"endMs":3000},{"startMs":0,"endMs":500}],"keepVideo":true,"keepAudio":false,"quality":"balanced"}`。多段每段一种媒体、最多 12 段，既不自动拼接也不排序。纯音频输入自动只产音频。用 `out-items:list.items@1` 接循环的列表端口；精确区间不用快速关键帧复制。音视频离散采样，视频精度由源/输出帧率决定。

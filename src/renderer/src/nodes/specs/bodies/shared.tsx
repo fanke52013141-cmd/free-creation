@@ -445,45 +445,6 @@ export function createVideoContinuation(
   return id
 }
 
-/**
- * 导演台的预演视频不是“下载提示”，而是可以直接注入视频节点的真实运动参考。
- * 此快捷入口只创建 video.in-reference-video 边，不复制视频、不读取隐藏状态。
- */
-export function createPrevisVideoReference(editor: Editor, source: NodeCardShape): void {
-  const spec = getNodeType('video')
-  if (!spec) return
-  const id = createShapeId()
-  const placement = findContinuationPlacement(
-    editor,
-    source,
-    spec.defaultSize.w,
-    spec.defaultSize.h
-  )
-  editor.createShape({
-    id,
-    type: 'node-card',
-    x: placement.x,
-    y: placement.y,
-    props: {
-      nodeType: 'video',
-      title: '参考视频生成',
-      w: spec.defaultSize.w,
-      h: spec.defaultSize.h
-    } satisfies Partial<NodeCardProps>
-  })
-  if (
-    !createEdge(
-      editor,
-      { shapeId: source.id, portId: 'out-preview-video' },
-      { shapeId: id, portId: 'in-reference-video' }
-    )
-  ) {
-    editor.deleteShape(id)
-    return
-  }
-  editor.select(id)
-}
-
 type MediaSourceMeta = {
   kind?: string
   modelKey?: string
@@ -526,6 +487,7 @@ export const LOCAL_ENGINE_SOURCE_LABELS: Readonly<Record<string, string>> = {
   'local:image-grid-split': '本地拆图',
   'local:ffmpeg-frame': '本地抽帧',
   'local:ffmpeg-clip': '本地截视频',
+  'local:ffmpeg-range-list': '本地多区间截取',
   'local:ffmpeg-audio': '本地提取音频',
   'local:ffmpeg-sound-adjust': '本地声音调整',
   'local:silence-trim': '本地去气口',

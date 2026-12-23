@@ -12,6 +12,8 @@
 //   外部输入始终只有 mediaId，不含路径。
 // - 幂等由 dispatch 的 local_agent_operations 账本承担：同一幂等键重放原回执，
 //   不产生第二份节点/媒体。
+import { storyboardTemplateText } from '../../shared/engine/storyboard-template-text'
+import { listOfficialFlowTemplates, getOfficialFlowTemplate, isOfficialFlowId } from '../../shared/official-flows'
 import { templateEdgeOrder } from '../../shared/template-edge-order'
 import { prepareTimelineOps } from './graph-patch-ops'
 import { extensionForMime } from '../../shared/mime'
@@ -91,9 +93,27 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 function requireEntry(entryId: string): WorkflowTemplateRecord {
-  const entry = getWorkflowTemplate(entryId)
+  const entry = getOfficialFlowTemplate(entryId) ?? getWorkflowTemplate(entryId)
   if (!entry) refuse('NOT_FOUND', 'entry-read', entryId)
   return entry
+}
+
+function libraryOrigin(entry: WorkflowTemplateRecord): { source: 'personal' | 'official'; templateVersion?: number } {
+  return 'version' in entry && typeof entry.version === 'number' && isOfficialFlowId(entry.id)
+    ? { source: 'official', templateVersion: entry.version }
+    : { source: 'personal' }
+}
+
+/** Official definitions are static and never written into the mutable personal-template table. */
+function libraryEntries(source: unknown): WorkflowTemplateRecord[] {
+  return [
+    ...(source === 'personal' ? [] : listOfficialFlowTemplates()),
+    ...(source === 'official' ? [] : listWorkflowTemplates())
+  ]
+}
+
+function requirePersonalEntry(id: string): void {
+  if (isOfficialFlowId(id)) refuse('OFFICIAL_TEMPLATE_READ_ONLY', 'template-validation', id)
 }
 
 function summary(entry: WorkflowTemplateRecord): {
@@ -230,16 +250,18 @@ function configMediaRefs(
 }
 
 /** 已持久化 tldraw 快照里的 node-card props（与 GUI 保存模板读取的 props 同源）。 */
-function snapshotNodeProps(
+function snapshotNodeFields(
   file: ProjectFile,
-  nodeId: string
+  nodeId: string,
+  key: 'meta' | 'props'
 ): Record<string, unknown> | null {
   const snapshot = file.tldrawSnapshot as { store?: unknown } | undefined
   const store = snapshot && isRecord(snapshot) ? snapshot.store : undefined
   if (!isRecord(store)) return null
   const record = store[nodeId]
-  if (!isRecord(record) || record.type !== 'node-card' || !isRecord(record.props)) return null
-  return record.props
+  if (!isRecord(record) || record.type !== 'node-card') return null
+  const fields = record[key]
+  return isRecord(fields) ? fields : null
 }
 
 function mediaDescriptor(
@@ -310,7 +332,7 @@ function collectEntryPayload(
         config: JSON.stringify({ agent })
       }
     }
-    const props = snapshotNodeProps(file, node.id)
+    const props = snapshotNodeFields(file, node.id, 'props')
     const rawConfig =
       props && typeof props.config === 'string'
         ? props.config
@@ -345,7 +367,9 @@ function collectEntryPayload(
       dy: round2(node.y - cy),
       w: props && typeof props.w === 'number' ? props.w : node.w,
       h: props && typeof props.h === 'number' ? props.h : node.h,
-      text,
+      text: node.type === 'storyboard'
+        ? storyboardTemplateText(text, snapshotNodeFields(file, node.id, 'meta')?.storyboardFrameRefs)
+        : text,
       ...(rawConfig ? { config: rawConfig } : {}),
       ...(contentMediaId ? { media: mediaDescriptor(mediaById, contentMediaId) } : {}),
       ...(refs.size ? { mediaRefs: [...refs.values()] } : {})
@@ -384,6 +408,7 @@ function composeEntry(input: Record<string, unknown>): unknown {
 /** node.library.replace：原位覆盖条目内容；名称与画布不受影响（与 GUI「编辑节点」
  *  保存路径共用 updateWorkflowTemplateContent 同一写口与校验）。 */
 function replaceEntry(input: Record<string, unknown>): unknown {
+  requirePersonalEntry(input.entryId as string)
   const file = openProjectForEntryPayload(input)
   const payload = collectEntryPayload(file, input.nodeIds as string[])
   const entry = updateWorkflowTemplateContent(input.entryId as string, {
@@ -400,6 +425,7 @@ function round2(value: number): number {
 }
 
 function updateEntry(input: Record<string, unknown>): unknown {
+  requirePersonalEntry(input.entryId as string)
   const entry = renameWorkflowTemplate(input.entryId as string, input.name as string)
   if (!entry) refuse('NOT_FOUND', 'entry-read', input.entryId as string)
   return summary(entry)
@@ -407,6 +433,7 @@ function updateEntry(input: Record<string, unknown>): unknown {
 
 function deleteEntry(input: Record<string, unknown>): unknown {
   const entryId = input.entryId as string
+  requirePersonalEntry(entryId)
   if (!deleteWorkflowTemplate(entryId)) refuse('NOT_FOUND', 'entry-read', entryId)
   return { entryId, deleted: true as const }
 }
@@ -419,6 +446,7 @@ function getEntry(input: Record<string, unknown>): unknown {
     name: entry.name.slice(0, 200),
     createdAt: entry.createdAt,
     nodeCount: payload.nodes.length,
+    ...libraryOrigin(entry),
     impact: {
       nodeCount: payload.nodes.length,
       edgeCount: payload.edges.length,
@@ -446,10 +474,21 @@ function getEntry(input: Record<string, unknown>): unknown {
   }
 }
 
+export function listNodeLibraryEntries(input: Record<string, unknown>): unknown {
+  const all = libraryEntries(input.source)
+  const offset = input.offset as number
+  return {
+    total: all.length,
+    items: all.slice(offset, offset + (input.limit as number)).map(entry => ({
+      ...summary(entry), ...libraryOrigin(entry)
+    }))
+  }
+}
+
 function searchEntries(input: Record<string, unknown>): unknown {
   const query = typeof input.query === 'string' ? input.query.trim().toLocaleLowerCase() : ''
   const nodeType = typeof input.nodeType === 'string' ? input.nodeType : ''
-  const all = listWorkflowTemplates().map((entry) => {
+  const all = libraryEntries(input.source).map((entry) => {
     const types = new Set<string>()
     for (const raw of entry.nodes)
       if (isRecord(raw) && typeof raw.nodeType === 'string') types.add(raw.nodeType)
@@ -463,7 +502,7 @@ function searchEntries(input: Record<string, unknown>): unknown {
       ...types,
       ...entry.nodes.flatMap((raw): string[] =>
         isRecord(raw)
-          ? [raw.title, raw.text].filter((value): value is string => typeof value === 'string')
+          ? (isOfficialFlowId(entry.id) ? [raw.title] : [raw.title, raw.text]).filter((value): value is string => typeof value === 'string')
           : []
       )
     ]
@@ -478,13 +517,14 @@ function searchEntries(input: Record<string, unknown>): unknown {
       name: entry.name.slice(0, 200),
       createdAt: entry.createdAt,
       nodeCount: entry.nodeCount,
+      ...libraryOrigin(entry),
       nodeTypes: types.slice(0, NODE_LIBRARY_MAX_NODES)
     }))
   }
 }
 
 /** 把条目翻译成 typed 图操作；mediaMap 给出重映射后的目标项目媒体 ID。 */
-function buildInsertOps(
+export function buildInsertOps(
   entry: LibraryEntry,
   origin: { x: number; y: number },
   mediaMap: ReadonlyMap<string, string>,

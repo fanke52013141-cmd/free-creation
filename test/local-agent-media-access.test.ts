@@ -15,7 +15,6 @@ import type { AccessDesktop } from '../src/main/agent-access/desktop'
 let directory: string
 let service: LocalAccessService
 let active: string | null
-let lastDesktopRequest: any = null
 const events: any[] = []
 const originalDirectory = process.env.CANVAS_DATA_DIR
 const key = () => `${Date.now()}:${randomUUID()}`
@@ -47,7 +46,6 @@ beforeEach(() => {
   directory = mkdtempSync(join(tmpdir(), 'canvas-media-access-test-'))
   process.env.CANVAS_DATA_DIR = directory
   active = null
-  lastDesktopRequest = null
   events.length = 0
   setGatewayEventSink({
     emit: (event) => {
@@ -150,11 +148,19 @@ describe('local Agent media access', () => {
     const source = controlledPath('sheet.png')
     writeFileSync(source, Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 9, 8, 7]))
     const imported = await call('media.import', { projectId: p.id, filePath: source }, key())
-    const mediaId = (imported.data as any).mediaId
+    expect(imported.status).toBe('completed')
+    const mediaId = (imported.data as { mediaId: string }).mediaId
+    const graph = await call('graph.get', { projectId: p.id, view: 'persisted' })
+    expect(graph.status).toBe('completed')
+    const { graphVersion: baseVersion } = graph.data as { graphVersion: number }
+    // 导入的是素材，不是节点。只有后续的画布写入会推进图版本。
+    expect(baseVersion).toBe(p.graphVersion)
+    let hostCalls = 0
     active = p.id
     let captured: any = null
     withDesktop({
       run: async (request, commit) => {
+        hostCalls++
         captured = request
         // 模拟宿主：真实落盘一个引用该素材的图片节点
         const { saveProject } = await import('../src/main/store/projects.repo')
@@ -199,14 +205,20 @@ describe('local Agent media access', () => {
       'graph.patch',
       {
         projectId: p.id,
-        expectedGraphVersion: 1,
+        expectedGraphVersion: baseVersion,
         ops: [
           { action: 'node.create', ref: 'img', nodeType: 'image', x: 0, y: 0, media: { mediaId } }
         ]
       },
       key()
     )
-    expect(patched.status).toBe('completed')
+    expect(patched.status, JSON.stringify(patched.error)).toBe('completed')
+    expect(patched.data).toMatchObject({ saved: true, graphVersion: baseVersion + 1 })
+    expect(hostCalls).toBe(1)
+    const persisted = openProject(p.id)!
+    expect(persisted.meta.graphVersion).toBe(baseVersion + 1)
+    expect(persisted.nodes).toHaveLength(1)
+    expect(persisted.nodes[0]?.content).toMatchObject({ kind: 'media', mediaId })
     expect(captured.mediaResolutions[mediaId]).toMatchObject({ mediaId, mediaMime: 'image/png' })
     expect(captured.mediaResolutions[mediaId].mediaPath).toMatch(/^projects\//)
     // 外部输入不可携带路径：op 只有 mediaId
@@ -216,29 +228,35 @@ describe('local Agent media access', () => {
       'graph.patch',
       {
         projectId: p.id,
-        expectedGraphVersion: 2,
+        expectedGraphVersion: persisted.meta.graphVersion,
         ops: [{ action: 'node.create', nodeType: 'image', x: 0, y: 0, media: { mediaId: 'ghost-media' } }]
       },
       key()
     )
-    expect(unknown.error?.code).toBe('MEDIA_NOT_FOUND')
+    expect(unknown).toMatchObject({ status: 'failed', error: { code: 'MEDIA_NOT_FOUND', phase: 'precheck' } })
+    expect(hostCalls).toBe(1)
+    expect(openProject(p.id)?.meta.graphVersion).toBe(persisted.meta.graphVersion)
     // 跨项目引用拒绝：B 项目引用 A 的素材
     const other = createProject('别家')
     active = other.id
     withDesktop({
-      run: async () => ({ graphVersion: 0 })
+      run: async () => {
+        hostCalls++
+        throw new Error('unowned media must not reach the desktop')
+      }
     })
     const crossProject = await call(
       'graph.patch',
       {
         projectId: other.id,
-        expectedGraphVersion: 0,
+        expectedGraphVersion: other.graphVersion,
         ops: [{ action: 'node.create', nodeType: 'image', x: 0, y: 0, media: { mediaId } }]
       },
       key()
     )
-    expect(crossProject.error?.code).toBe('MEDIA_NOT_FOUND')
-    expect(lastDesktopRequest).toBeNull()
+    expect(crossProject).toMatchObject({ status: 'failed', error: { code: 'MEDIA_NOT_FOUND', phase: 'precheck' } })
+    expect(hostCalls).toBe(1)
+    expect(openProject(other.id)?.meta.graphVersion).toBe(other.graphVersion)
   })
 })
 

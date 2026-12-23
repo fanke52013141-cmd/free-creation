@@ -4,6 +4,7 @@
 // 不再直接访问 window.api 和 window.setInterval。
 import type { ChatMessage, ProviderSummary, VideoGenerationMode, VideoGenParams } from '../types'
 import type { GatewayClient } from './gateway-client'
+import { computeInputFingerprint, stableInputJson } from './input-fingerprint'
 import { videoParamsShapeIssue } from '../video-capabilities'
 import { modelsByModality, type ModelOption } from './models'
 import type { CancelSignal } from './executor-types'
@@ -29,15 +30,16 @@ export interface ShotShape {
   [key: string]: unknown
 }
 
-/** 把任意镜头值归一化成带稳定字段的分镜对象；缺字段补空，缺 id 生成短随机 id。 */
+/** 把任意镜头值归一化成带稳定字段的分镜对象；缺字段补空，缺 id 的既有行以内容确定镜号，重复行需显式镜号。 */
 export function normalizeShot(value: unknown): ShotShape {
   const shot = typeof value === 'object' && value !== null ? (value as Record<string, unknown>) : {}
   return {
     ...shot,
-    id: typeof shot.id === 'string' ? shot.id : Math.random().toString(36).slice(2, 9),
-    scene: typeof shot.scene === 'string' ? shot.scene : '',
+    id: typeof shot.id === 'string' ? shot.id :
+      'auto-' + computeInputFingerprint({ contractVersion: 1, config: '{}', text: stableInputJson(shot), sources: [] }).slice(3),
+    scene: typeof shot.scene === 'string' ? shot.scene : typeof shot.action === 'string' ? shot.action : '',
     dialogue: typeof shot.dialogue === 'string' ? shot.dialogue : '',
-    duration: typeof shot.duration === 'string' ? shot.duration : ''
+    duration: typeof shot.duration === 'string' ? shot.duration : typeof shot.durationMs === 'number' && Number.isFinite(shot.durationMs) ? (shot.durationMs / 1000) + 's' : ''
   }
 }
 
@@ -63,6 +65,7 @@ export function extractShots(raw: string): ShotShape[] | null {
 export interface StoryboardData {
   shots: ShotShape[]
   imageModelKey?: string
+  boards?: Array<{ id: string; layout: '2x2'; orientation: 'landscape'; slots: (string | null)[] }>
   /** JSON 字段键 → 表格列标题；不改变镜头字段或下游取值。 */
   titles?: Record<string, string>
 }
@@ -81,8 +84,17 @@ export function parseStoryboardData(value: unknown): StoryboardData | null {
       ? (value as Record<string, unknown>)
       : null
   if (!raw || !Array.isArray(raw.shots)) return null
+  const shots = raw.shots.map(normalizeShot)
+  // Board membership is a review layout, not generation scope. Recompute slots after row reorder.
+  const inputBoards = raw.boards
+  const boards = Array.isArray(inputBoards) ? Array.from({ length: Math.ceil(shots.length / 4) }, (_, i) => ({
+    id: typeof inputBoards[i]?.id === 'string' ? inputBoards[i].id : 'board-' + (i + 1),
+    layout: '2x2' as const, orientation: 'landscape' as const,
+    slots: Array.from({ length: 4 }, (_, j) => shots[i * 4 + j]?.id ?? null)
+  })) : undefined
   return {
-    shots: raw.shots.map(normalizeShot),
+    shots, ...(boards ? { boards } : {}),
+
     imageModelKey: typeof raw.imageModelKey === 'string' ? raw.imageModelKey : undefined,
     ...(raw.titles && typeof raw.titles === 'object' && !Array.isArray(raw.titles)
       ? {
@@ -434,6 +446,7 @@ export function parseVideoGen(text: string): VideoGenData {
           ? value.mode
           : undefined,
       params: {
+        ...(rawParams.sourceOperation !== undefined ? { sourceOperation: rawParams.sourceOperation as VideoGenParams['sourceOperation'] } : {}),
         ratio: typeof rawParams.ratio === 'string' ? rawParams.ratio : undefined,
         duration: typeof rawParams.duration === 'number' ? rawParams.duration : undefined,
         resolution: typeof rawParams.resolution === 'string' ? rawParams.resolution : undefined,

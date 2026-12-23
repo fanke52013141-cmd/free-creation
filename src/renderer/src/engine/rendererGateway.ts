@@ -205,6 +205,7 @@ export function createExecutionGateway(
       submit(() => window.api.asrTranscribe(input), input.config?.backend !== 'local'),
     asrStatus: () => window.api.asrStatus(),
     asrDownloadModel: () => window.api.asrDownloadModel(),
+    listProjectMedia: (id) => window.api.listMedia(id),
     probeMediaMetadata: (input) => window.api.probeMediaMetadata(input),
     separateVocals: (input) => submit(() => window.api.separateVocals(input), false),
     // Compensation is tied to the issuing project, never to whichever tab is now visible.

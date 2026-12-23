@@ -130,42 +130,8 @@ async function main() {
     console.log('PER-04 empty, subtitle only, image only, mixed, playhead gap')
 
     await modal.getByRole('button',{name:'返回画布',exact:true}).click()
-    await node('director')
-    // Force the known no-WebGL condition for this entry only; 2D, input and composition are real.
-    await page.evaluate(() => {
-      const orig = HTMLCanvasElement.prototype.getContext
-      HTMLCanvasElement.prototype.getContext = function(type, ...args) { return type === 'webgl2' ? null : orig.call(this, type, ...args) }
-    })
-    await page.getByRole('button',{name:'打开 3D 预演台',exact:true}).click()
-    const studio = page.locator('.director-studio')
-    await studio.getByText('3D 视口无法启动',{exact:true}).waitFor()
-    assert.equal(await studio.locator('.director-3d-loading, .director-3d-badge, .director-3d-hint').count(),0)
-    assert.equal(await studio.locator('.director-space-status').isVisible(), false)
-    await studio.getByRole('button',{name:'重试',exact:true}).click()
-    await studio.getByText('3D 视口无法启动',{exact:true}).waitFor()
-    await shot('webgl')
-    await studio.getByRole('button',{name:'2D',exact:true}).click()
-    assert.equal(await studio.locator('.director-3d-error').count(),0)
-    await page.setViewportSize({width:1280,height:720})
-    for (let n=2;n<=10;n++) {
-      await studio.getByRole('button',{name:'新增镜头',exact:true}).click()
-      if (n!==2 && n!==10) continue
-      await studio.getByLabel('镜头名称', {exact:true}).fill('摇镜长镜头名称'.repeat(10))
-      const actions = studio.locator('.director-shot-actions button')
-      const a = await actions.first().boundingBox()
-      const z = await actions.last().boundingBox()
-      assert.ok(a.height >= 24 && z.height >= 24)
-      assert.ok(+((await actions.first().evaluate(e => getComputedStyle(e).fontSize)).replace('px','')) >= 11)
-      await actions.first().click()
-      assert.equal(await studio.locator('.director-shot-row').count(),n)
-      if(n===10) {
-        const panel = studio.locator('.director-left-panel')
-        assert.ok(await panel.evaluate(e => e.scrollHeight > e.clientHeight))
-        await shot('director')
-      }
-    }
     assert.deepEqual(errors,[])
-    console.log('PER-03 two and ten shots; PER-05 fallback + retry + 2D; no page errors.')
+    console.log('Peripheral editors: no page errors.')
   } finally { await browser.close() }
 }
 main().catch(error => { console.error(error); process.exitCode = 1 })

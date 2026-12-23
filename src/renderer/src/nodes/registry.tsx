@@ -70,7 +70,6 @@ export const NODE_ACCENTS = {
   code: '#C26E12',
   storyboard: '#A4B2E2',
   iterate: '#D99C00',
-  director: '#1A83DB',
   script: '#CC6526',
   group: '#9E765F',
   compose: '#CD8E5E',
@@ -79,7 +78,7 @@ export const NODE_ACCENTS = {
   'ai-review': '#00AEBD',
   'human-task': '#E0A458',
   composite: '#7C9CFF'
-} satisfies Record<NodeTypeId, string>
+} satisfies Record<Exclude<NodeTypeId, 'director'>, string>
 
 /** 图标前景按主题统一加深；卡片强调色、端口和数据类型色仍使用原身份色。 */
 export function nodeIconColor(color: string): string {
@@ -304,9 +303,27 @@ const registry = new Map<NodeTypeId, NodeTypeSpec>()
  * 新节点的硬性质量门。规则的完整解释、兼容策略和迁移流程见 /NODE_CONTRACT_SPEC.md。
  * 这里故意在注册阶段直接抛错：不完整的节点不能进入创建菜单，更不能留到运行时猜测。
  */
+// The complete board document and the executable first-frame list have distinct, fixed JSON schemas.
+function isStoryboardOutputPair(spec: NodeTypeSpec, ports: NodeTypeSpec['ports']): boolean {
+  if (spec.type !== 'storyboard') return false
+  const json = ports.out.filter(p => p.type === 'json')
+  return json.length === 2 &&
+    json.some(p => p.id === 'out-json' && p.schema?.id === 'storyboard.shots' && p.schema.version === 1) &&
+    json.some(p => p.id === 'out-items' && p.schema?.id === 'list.items' && p.schema.version === 1)
+}
+
+// A timecoded subtitle document and an ordered list of video assets serve distinct tasks.
+function isTimelineInputPair(spec: NodeTypeSpec, ports: NodeTypeSpec['ports']): boolean {
+  if (spec.type !== 'timeline') return false
+  const json = ports.in.filter(p => p.type === 'json')
+  return json.length === 2 &&
+    json.some(p => p.id === 'in-subtitle' && p.schema?.id === 'voice.subtitle' && p.schema.version === 1) &&
+    json.some(p => p.id === 'in-items' && p.schema?.id === 'list.items' && p.schema.version === 1)
+}
+
 function portValidationErrors(
   ports: NodeTypeSpec['ports'],
-  options: { allowRepeatedNamedInputs?: boolean; allowRepeatedNamedOutputs?: boolean } = {}
+  options: { allowRepeatedNamedInputs?: boolean; allowRepeatedNamedOutputs?: boolean; storyboardOutputPair?: boolean; timelineInputPair?: boolean } = {}
 ): string[] {
   const errors: string[] = []
   const ids = new Set<string>()
@@ -324,7 +341,7 @@ function portValidationErrors(
       if (ids.has(current.id)) errors.push(`端口 ID 重复：${current.id}`)
       ids.add(current.id)
       if (direction === 'in') {
-        if (inputTypes.has(current.type) && !options.allowRepeatedNamedInputs) {
+        if (inputTypes.has(current.type) && !options.allowRepeatedNamedInputs && !(options.timelineInputPair && current.type === 'json')) {
           errors.push(
             `输入端口类型重复：${current.type}。同类素材应使用一个 many 端口或一个集合输入。`
           )
@@ -332,7 +349,7 @@ function portValidationErrors(
         inputTypes.add(current.type)
       }
       if (direction === 'out') {
-        if (outputTypes.has(current.type) && !options.allowRepeatedNamedOutputs) {
+        if (outputTypes.has(current.type) && !options.allowRepeatedNamedOutputs && !(options.storyboardOutputPair && current.type === 'json')) {
           errors.push(
             `输出端口类型重复：${current.type}。同类结果应使用一个 many 端口、集合 JSON，或独立资产节点承载。`
           )
@@ -425,7 +442,7 @@ function validateNodeTypeSpec(spec: NodeTypeSpec): void {
     }
   }
 
-  errors.push(...portValidationErrors(spec.ports))
+  errors.push(...portValidationErrors(spec.ports, { storyboardOutputPair: isStoryboardOutputPair(spec, spec.ports), timelineInputPair: isTimelineInputPair(spec, spec.ports) }))
 
   if (errors.length > 0) {
     throw new Error(`节点契约不合法：${spec.type}\n- ${errors.join('\n- ')}`)
@@ -466,6 +483,8 @@ export function getNodePorts(
   )
   const errors = portValidationErrors(ports, {
     allowRepeatedNamedInputs: repeatedNamed,
+    storyboardOutputPair: isStoryboardOutputPair(spec, ports),
+    timelineInputPair: isTimelineInputPair(spec, ports),
     allowRepeatedNamedOutputs: repeatedNamed
   })
   if (errors.length > 0) {

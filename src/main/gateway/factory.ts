@@ -1,3 +1,4 @@
+import { RELAY_IMAGE_MODELS, isRelayImageBase } from '../../shared/relay-image'
 // 模型工厂：按供应商配置创建 AI SDK 实例。
 // 全部文本/图片走 @ai-sdk/openai-compatible（调研结论：官方厂商端点均 OpenAI 兼容，
 // 中转站天然对口）；视频走 video.ts 的任务式适配器，不经 AI SDK。
@@ -20,6 +21,7 @@ export async function requireProvider(providerId: string): Promise<ProviderConfi
   // 因此不套用密钥校验，否则每次调用都会报“未配置 Base URL”。
   if (driverForSpec(p.specId) === 'local-cli') return p
   if (!p.baseURL) throw new GatewayError('PROVIDER_NO_URL', `供应商「${p.name}」未配置 Base URL`)
+  if (!p.apiKey && isRelayImageBase(p.baseURL)) throw new GatewayError('PROVIDER_NO_KEY', '请在启动环境设置 OPENAI_API_KEY，并将 OPENAI_BASE_URL 绑定到此图片接口')
   if (!p.apiKey) {
     throw new GatewayError(
       'PROVIDER_NO_KEY',
@@ -58,6 +60,7 @@ export function createCatalogChatModel(
   input: CatalogChatModelInput,
   trustedFinalFetch?: typeof fetch
 ): LanguageModel {
+  if (isRelayImageBase(input.baseURL)) throw new GatewayError('INVALID_INPUT', '此连接仅文生图，不支持对话')
   return createOpenAICompatible({
     name: input.connectionId,
     baseURL: input.baseURL,
@@ -73,6 +76,7 @@ export async function createChatModel(
   trustedFinalFetch?: typeof fetch
 ): Promise<LanguageModel> {
   const p = await requireProvider(providerId)
+  if (isRelayImageBase(p.baseURL)) throw new GatewayError('INVALID_INPUT', '此连接仅文生图，不支持对话')
   return createCompatible(p, trustedFinalFetch).chatModel(modelId)
 }
 
@@ -89,6 +93,7 @@ export async function testProvider(
   input: SaveProviderInput
 ): Promise<{ models: string[]; message: string }> {
   const baseURL = input.baseURL.trim().replace(/\/+$/, '')
+  if (isRelayImageBase(baseURL)) return { models: [...RELAY_IMAGE_MODELS], message: '已加载五款文生图配置；未联网，实际能力须在模型管理中验证' }
   if (!baseURL) throw new GatewayError('PROVIDER_NO_URL', 'Base URL 不能为空')
   // 已保存供应商的编辑面板不回显密钥；测试未保存的 URL/模型变更时可安全复用主进程密钥。
   const apiKey =

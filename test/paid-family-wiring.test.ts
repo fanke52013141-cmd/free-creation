@@ -750,7 +750,7 @@ describe('speech 接线（不产生真实请求）', () => {
       })
     )
     expect(tooMany.status).toBe('failed')
-    expect(tooMany.reason).toContain('最多支持 3 段参考音频')
+    expect(tooMany.reason).toBe('所选火山模型最多可接 3 段参考音频，当前连接了 4 段')
     // 只发生了能力解析，没有发出任何合成请求
     expect(spyNever.countOf('speechGenerate')).toBe(0)
   })

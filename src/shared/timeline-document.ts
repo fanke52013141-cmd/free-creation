@@ -47,7 +47,7 @@ export function savedNodeMediaIds(node: unknown): Set<string> {
   )
 }
 
-type TimelineMedia = Pick<MediaAsset, 'id' | 'path' | 'kind'>
+type TimelineMedia = Pick<MediaAsset, 'id' | 'path' | 'kind' | 'name'>
 export type TimelineMediaCatalog = ReadonlyMap<string, TimelineMedia>
 type WriteResult =
   | { ok: true; text: string }

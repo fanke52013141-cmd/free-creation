@@ -1,7 +1,6 @@
 export const DEFAULT_NODE_EXECUTION_ESTIMATES_MS: Readonly<Record<string, number>> = {
   audio: 20_000,
   code: 15_000,
-  director: 30_000,
   file: 5_000,
   image: 10_000,
   'image-gen': 60_000,

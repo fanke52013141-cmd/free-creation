@@ -113,11 +113,9 @@ describe('node.type.get 节点契约查询', () => {
     expect(code.dynamicPorts).toBe(true)
   })
 
-  it('manual-publish 节点带出执行方式；JSON 端口带出 Schema 引用', async () => {
-    const director = (await call('node.type.get', { typeId: 'director' })).data as {
-      executionMode: string
-    }
-    expect(director.executionMode).toBe('manual-publish')
+  it('退役导演台不可查询；JSON 端口仍带出 Schema 引用', async () => {
+    const retired = await call('node.type.get', { typeId: 'director' })
+    expect(retired.status).not.toBe('completed')
 
     const tts = (await call('node.type.get', { typeId: 'tts' })).data as {
       ports: { out: Array<{ id: string; schema?: string }> }

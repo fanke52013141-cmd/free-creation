@@ -343,7 +343,7 @@ export const GENERATED_NODE_CONTRACTS: NodeContractRecord[] = [
           "required": false,
           "cardinality": "many",
           "name": "运动参考",
-          "description": "多参考模式下可连接真实参考视频（含预演台白模视频），数量与时长按模型校验。首尾帧不接收视频。"
+          "description": "多参考模式下可连接真实参考视频（例如本地白模视频），数量与时长按模型校验。首尾帧不接收视频。"
         },
         {
           "id": "in-reference-audio",
@@ -461,7 +461,7 @@ export const GENERATED_NODE_CONTRACTS: NodeContractRecord[] = [
   },
   {
     "typeId": "video-clip",
-    "contractVersion": 5,
+    "contractVersion": 6,
     "label": "视频截取",
     "description": "按起止毫秒截取视频，可选择画面或音频；提取音频时可在同次操作中提取人声。",
     "category": "video",
@@ -481,13 +481,32 @@ export const GENERATED_NODE_CONTRACTS: NodeContractRecord[] = [
           "id": "in-video",
           "dir": "in",
           "type": "video",
-          "required": true,
+          "required": false,
           "cardinality": "one",
           "name": "源视频",
-          "description": "必须连接的一段源视频。"
+          "description": "源视频与音频二选一。"
+        },
+        {
+          "id": "in-audio",
+          "dir": "in",
+          "type": "audio",
+          "required": false,
+          "cardinality": "one",
+          "name": "源音频",
+          "description": "连接独立音频进行剪取。"
         }
       ],
       "out": [
+        {
+          "id": "out-items",
+          "dir": "out",
+          "type": "json",
+          "required": false,
+          "cardinality": "one",
+          "name": "有序片段",
+          "description": "多区间执行后按输入顺序输出片段列表。",
+          "schema": "list.items@1"
+        },
         {
           "id": "out-video",
           "dir": "out",
@@ -593,7 +612,7 @@ export const GENERATED_NODE_CONTRACTS: NodeContractRecord[] = [
   },
   {
     "typeId": "timeline",
-    "contractVersion": 2,
+    "contractVersion": 3,
     "label": "轨道线",
     "description": "把图片、视频、音频与字幕铺到多条轨道上，自动排版并合成成片。",
     "category": "video",
@@ -635,6 +654,16 @@ export const GENERATED_NODE_CONTRACTS: NodeContractRecord[] = [
           "cardinality": "many",
           "name": "图片素材",
           "description": "按连线顺序追加到视频轨末端。"
+        },
+        {
+          "id": "in-items",
+          "dir": "in",
+          "type": "json",
+          "required": false,
+          "cardinality": "one",
+          "name": "有序视频片段",
+          "description": "连接视频截取的整批结果（1–12 段），按原顺序拼接；与单个视频输入二选一。",
+          "schema": "list.items@1"
         },
         {
           "id": "in-subtitle",
@@ -1331,6 +1360,16 @@ export const GENERATED_NODE_CONTRACTS: NodeContractRecord[] = [
           "schema": "storyboard.shots@1"
         },
         {
+          "id": "out-items",
+          "dir": "out",
+          "type": "json",
+          "required": false,
+          "cardinality": "one",
+          "name": "逐镜首帧",
+          "description": "按镜号输出独立首帧任务，可直接连接循环。",
+          "schema": "list.items@1"
+        },
+        {
           "id": "out-text",
           "dir": "out",
           "type": "text",
@@ -1469,96 +1508,6 @@ export const GENERATED_NODE_CONTRACTS: NodeContractRecord[] = [
           "name": "结果列表",
           "description": "每项处理结果的结构化列表（含来源、状态、各节点产物）。",
           "schema": "list.items@1"
-        }
-      ]
-    }
-  },
-  {
-    "typeId": "director",
-    "contractVersion": 3,
-    "label": "3D 预演台",
-    "description": "3D 白模预演台；发布后帧、视频与机位才成为下游输入。",
-    "category": "video",
-    "creatable": true,
-    "defaultSize": {
-      "w": 340,
-      "h": 300
-    },
-    "sizePolicy": "standard",
-    "executionMode": "manual-publish",
-    "outputSource": "run",
-    "initialConfig": null,
-    "dynamicPorts": false,
-    "ports": {
-      "in": [
-        {
-          "id": "in-storyboard",
-          "dir": "in",
-          "type": "json",
-          "required": false,
-          "cardinality": "one",
-          "name": "分镜",
-          "description": "可选的分镜列表；连线后需在 3D 预演台点「同步连线输入」才会成为镜头。",
-          "schema": "storyboard.shots@1"
-        },
-        {
-          "id": "in-reference-images",
-          "dir": "in",
-          "type": "image",
-          "required": false,
-          "cardinality": "many",
-          "name": "场景参考图",
-          "description": "1～3 张参考图建议用于建立白模空间；真实连线输入，不读取其他节点内部状态。"
-        },
-        {
-          "id": "in-camera-preset",
-          "dir": "in",
-          "type": "camera",
-          "required": false,
-          "cardinality": "one",
-          "name": "机位参数",
-          "description": "可选的初始机位参数，仅接受 3D 预演台发布的机位通道。",
-          "schema": "previs.camera@1"
-        }
-      ],
-      "out": [
-        {
-          "id": "out-frame",
-          "dir": "out",
-          "type": "image",
-          "required": false,
-          "cardinality": "one",
-          "name": "预演帧",
-          "description": "用户发布的当前镜头静帧。"
-        },
-        {
-          "id": "out-preview-video",
-          "dir": "out",
-          "type": "video",
-          "required": false,
-          "cardinality": "one",
-          "name": "预演视频",
-          "description": "用户导出的 WebM 预演视频。"
-        },
-        {
-          "id": "out-camera",
-          "dir": "out",
-          "type": "camera",
-          "required": false,
-          "cardinality": "one",
-          "name": "机位参数",
-          "description": "已发布镜头的焦距、画幅、时长和机位参数；使用专用机位通道，不与工程摘要混为同类输出。",
-          "schema": "previs.camera@1"
-        },
-        {
-          "id": "out-project",
-          "dir": "out",
-          "type": "json",
-          "required": false,
-          "cardinality": "one",
-          "name": "工程摘要",
-          "description": "导演工程中可交换的镜头和机位摘要，不包含媒体二进制。",
-          "schema": "previs.project@2"
         }
       ]
     }

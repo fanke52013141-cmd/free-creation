@@ -86,6 +86,10 @@ export const imageGenExecutor = async (ctx: NodeExecutionContext): Promise<NodeE
   )
   // 以真实连线顺序给画布中的引用编号，同一张图只上传一次。
   const referenceImages = inputMedia(ctx.inputs, 'in-images', 'image')
+  // A path-only projection is not an owned, addressable reference. Never let the
+  // gateway filter an empty ID and bill an unintended plain-text generation.
+  if (referenceImages.some((image) => typeof image.mediaId !== 'string' || !image.mediaId.trim()))
+    return { status: 'failed', reason: '参考图片缺少有效素材 ID，请重新导入图片；未提交生图请求' }
   const { prompt, referenceMediaIds } = orderImageReferences(merged, [
     ...new Set(referenceImages.map((image) => image.mediaId))
   ])
@@ -102,7 +106,10 @@ export const imageGenExecutor = async (ctx: NodeExecutionContext): Promise<NodeE
     operations: option.model.operations
   })
   if (issues.length) return { status: 'failed', reason: issues.join('；') }
-  const config = normalizeImageGenerationConfig(data, capabilities)
+  // Generic legacy parsing maps 1536×1024 to 16:9; this relay actually delivers 4:3.
+  const config = normalizeImageGenerationConfig(capabilities.driver === 'relay-text-images'
+    ? { ...data, size: typeof raw?.size === 'string' ? raw.size : undefined,
+      aspectRatio: isImageAspectRatio(raw?.aspectRatio) ? raw.aspectRatio : undefined } : data, capabilities)
   if (config.resolution && !capabilities.resolutions.includes(config.resolution))
     ctx.trace?.('capability', 'info', `分辨率 ${config.resolution} 不被当前模型支持，本次不发送`)
   if (referenceMediaIds.length > capabilities.maxReferenceImages)

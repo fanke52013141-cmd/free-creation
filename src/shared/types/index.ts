@@ -41,7 +41,6 @@ export const ACTIVE_NODE_TYPE_IDS = [
   'storyboard',
   'ai-process',
   'iterate',
-  'director',
   'agent',
   'state-machine',
   'ai-review',
@@ -69,6 +68,7 @@ export type InternalNodeTypeId = (typeof INTERNAL_NODE_TYPE_IDS)[number]
  * 历史画布仍保留此类型以读取旧数据，但新流程不再创建独立节点。
  */
 export const LEGACY_NODE_TYPE_IDS = [
+  'director', // Opaque historical identifier only (no registered node, ports or executor).
   'script',
   'video-audio',
   'vocal-separate',
@@ -309,6 +309,7 @@ export interface GatewayModelInfo {
 }
 
 export type ProviderSpecId =
+  | 'image-relay-999'
   | 'openai'
   | 'deepseek'
   | 'qwen'
@@ -495,6 +496,9 @@ export const PROVIDER_SPECS: ProviderSpec[] = [
     baseURL: 'https://ark.cn-beijing.volces.com/api/v3',
     modality: 'video',
     suggestions: [
+      'doubao-seedance-2-6-261215',
+      'doubao-seedance-2-5-260628',
+      'doubao-seedance-2-5-flash-261115',
       'doubao-seedance-2-5-260901',
       'doubao-seedance-2-0-260128',
       'doubao-seedance-2-0-fast-260128',
@@ -506,14 +510,16 @@ export const PROVIDER_SPECS: ProviderSpec[] = [
     // 而是 POST /api/v3/tts/create 并返回 Base64 音频与可选字幕时间轴。
     id: 'volc-speech',
     label: '火山引擎语音合成',
-    desc: '语音合成 1.0：POST /api/v3/tts/create，使用 X-Api-Key 鉴权',
+    desc: '1.0 使用 OpenSpeech。1.5 另建火山连接，地址 https://ark.cn-beijing.volces.com/api/v3，使用独立方舟密钥。',
     baseURL: 'https://openspeech.bytedance.com',
     modality: 'audio',
-    suggestions: ['seed-audio-1.0']
+    suggestions: ['seed-audio-1.0', 'doubao-seed-audio-1-5-261128']
   }
 ]
 
 export interface VideoGenParams {
+  /** Explicit paid intent (reference mode only); never infer it from a prompt. */
+  sourceOperation?: 'edit' | 'extend'
   ratio?: string
   duration?: number
   resolution?: string

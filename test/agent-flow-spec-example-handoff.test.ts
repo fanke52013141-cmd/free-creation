@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { createOpenAICompatible } from '@ai-sdk/openai-compatible'
-import { expect, it } from 'vitest'
+import { beforeEach, expect, it } from 'vitest'
 import example from '../docs/canvas-agent-flow/examples/scoped-human-handoff.json'
 import { AgentSdkModel } from '../src/main/agent-flow/runtime-model'
 import { createScopedAgentFetchTransport } from '../src/main/agent-flow/scoped-model-input'
@@ -10,7 +10,9 @@ import {
   HumanTaskInstanceSchema,
   type HumanTaskValue
 } from '../src/shared/agent-flow/node-contracts'
-import { mount, projectId, shapeId } from './helpers/agent-flow-minimum-input-fixture'
+import { mount, projectId, shapeId, useNodeFetchAbortSignals } from './helpers/agent-flow-minimum-input-fixture'
+
+beforeEach(useNodeFetchAbortSignals)
 
 type Mounted = Awaited<ReturnType<typeof mount>>
 function submit(f: Mounted, node: string, value: HumanTaskValue) {

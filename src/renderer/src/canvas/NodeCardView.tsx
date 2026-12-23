@@ -79,7 +79,6 @@ const EMPTY_PORTS: { in: PortDecl[]; out: PortDecl[] } = { in: [], out: [] }
 const EXECUTION_LABELS: Record<string, string> = {
   audio: '音频处理中',
   code: '代码执行中',
-  director: '导演任务处理中',
   file: '文件处理中',
   image: '图片处理中',
   'image-gen': '图片生成中',
@@ -1351,7 +1350,7 @@ export function NodeCardView({ shape }: { shape: NodeCardShape }): React.JSX.Ele
           )}
           {/* info 按钮：点击打开节点详情面板，默认定位到设置标签。
               对话节点也必须能查看与其他节点相同的输入输出契约。标题必须和 openNodePanel 的
-              去向一致——预演台从卡片按钮进，这里写「打开 3D 预演台」会是假提示。
+              去向一致。
               折叠组合的首位卡不提供单节点属性入口，组合级操作在右上角图标。 */}
           {!iterationSnapshot && (
             <button

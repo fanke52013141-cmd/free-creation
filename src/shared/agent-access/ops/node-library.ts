@@ -20,6 +20,12 @@ import { identifier, nodeId, revision, templateSummary } from './common'
 export const NODE_LIBRARY_MAX_NODES = 40
 export const NODE_LIBRARY_MAX_EDGES = 120
 
+export const librarySourceFilter = z.enum(['all', 'personal', 'official']).default('all')
+export const libraryOriginFields = {
+  source: z.enum(['personal', 'official']),
+  /** Official IDs include their published template revision. Editable personal entries have no such revision. */
+  templateVersion: z.number().int().positive().optional()
+}
 const entryId = identifier
 /** 节点库条目里的节点类型名（含历史类型，不做 Active 白名单裁剪）。 */
 const libraryNodeType = z.string().min(1).max(60)
@@ -47,7 +53,7 @@ export const NODE_LIBRARY_OPERATIONS = {
     idempotent: false,
     destructive: false,
     cost: 'none',
-    description: '重命名节点库条目；条目内容与画布不受影响',
+    description: '重命名个人节点库条目；官方模板只读，画布不受影响',
     input: z.object({ entryId, name: z.string().trim().min(1).max(120) }).strict()
   },
   'node.library.replace': {
@@ -69,7 +75,7 @@ export const NODE_LIBRARY_OPERATIONS = {
     idempotent: false,
     destructive: true,
     cost: 'none',
-    description: '删除节点库条目；画布上已经插入的节点不受影响',
+    description: '删除个人节点库条目；官方模板只读，已插入的副本不受影响',
     input: z.object({ entryId }).strict()
   },
   'node.library.get': {
@@ -86,9 +92,10 @@ export const NODE_LIBRARY_OPERATIONS = {
     idempotent: true,
     destructive: false,
     cost: 'none',
-    description: '按条目名称、节点标题、节点类型与节点文本过滤节点库条目（分页）；返回条目摘要',
+    description: '搜索官方或个人节点模板（默认全部），按名称、节点标题和类型过滤后分页；个人模板还可检索正文，插入不执行',
     input: z
       .object({
+        source: librarySourceFilter,
         query: z.string().max(200).optional(),
         nodeType: libraryNodeType.optional(),
         offset: z.number().int().min(0).max(100000).default(0),
@@ -102,7 +109,7 @@ export const NODE_LIBRARY_OPERATIONS = {
     destructive: false,
     cost: 'none',
     description:
-      '把节点库条目实例化到指定项目画布（须先 project.open 到当前画布）：重映射节点 ID、连线与媒体引用，经权威宿主落盘；外部输入只携带媒体 ID',
+      '先 project.open 打开目标画布，再插入个人模板或固定版本官方模板。复制节点、连线与受控媒体引用并保存，不自动执行或发布。',
     input: revision
       .extend({
         entryId,
@@ -144,6 +151,7 @@ export const NODE_LIBRARY_OUTPUTS = {
       name: z.string().max(200),
       createdAt: z.number(),
       nodeCount: z.number().int().nonnegative(),
+      ...libraryOriginFields,
       impact: libraryImpact,
       nodes: z
         .array(
@@ -189,6 +197,7 @@ export const NODE_LIBRARY_OUTPUTS = {
               name: z.string().max(200),
               createdAt: z.number(),
               nodeCount: z.number().int().nonnegative(),
+              ...libraryOriginFields,
               nodeTypes: z.array(libraryNodeType).max(NODE_LIBRARY_MAX_NODES)
             })
             .strict()

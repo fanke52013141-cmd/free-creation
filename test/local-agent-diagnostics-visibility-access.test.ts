@@ -306,7 +306,8 @@ describe('project.nodeVisibility', () => {
       savedButNotCreatable: []
     })
     expect(data.effectiveVisibleNodeTypeIds).toEqual([...ACTIVE_NODE_TYPE_IDS])
-    // 台账 34 的 8 类高级节点必须默认可见（外部建项目不得再"少节点"）
+    expect(data.effectiveVisibleNodeTypeIds).not.toContain('director')
+    // 仍在供给的高级节点必须默认可见。
     for (const type of [
       'image-crop',
       'image-split',
@@ -314,7 +315,6 @@ describe('project.nodeVisibility', () => {
       'video-depth',
       'video-clay',
       'voice-design',
-      'director',
       'ai-process'
     ])
       expect(data.effectiveVisibleNodeTypeIds).toContain(type)

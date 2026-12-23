@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { TimelineEditPlanSchema } from '../timeline-edit-plan'
 import { ACTIVE_NODE_TYPE_IDS } from '../types'
 import { ChatPatchOpsSchema } from './chat-ops'
 
@@ -60,6 +61,7 @@ const nodeUpdate = z
     config: z.record(z.string(), z.unknown()).optional(),
     /** 替换素材引用（null 清除素材字段）。 */
     media: z.object({ mediaId: z.string().regex(/^[a-zA-Z0-9_-]{1,40}$/) }).strict().optional(),
+    timelineEditPlan: TimelineEditPlanSchema.optional(),
     order: z.enum(['front', 'back']).optional()
   })
   .strict()

@@ -66,7 +66,7 @@ export const MCP_SERVER_INSTRUCTIONS = [
   '3b. Published node flow: call composite_execute with explicit user consent and confirmCost=true, pass in-<id> input port names, and use its runId with composite_execute_wait (or discover composite.run.get). Use this flow query, not the ordinary canvas task endpoints. Read out-<id> outputs only when formally delivered; a partialOutputs payload is for inspection.',
   '3c. For human waits, respect the application confirmation and ownership checks. If a mutating command returns OUTCOME_UNKNOWN, reconcile the original receipt with the same key and intent; query the returned taskId or runId if available. Never use a new key to silently rerun an unknown outcome.',
   'Open canvas snapshot restore: use history.restore.request (stable proposalId + idempotencyKey), then history.restore.status. Only the person in the active canvas can confirm. A request receipt, awaiting_confirmation or unknown is not a successful restore. Never invoke a closed-project restore to replace that decision.',
-  '4. Extended operations: for library, history, providers, diagnostics, node.runPlan, director, or legacy flowAgent operations not listed directly, use canvas_ops_search -> canvas_ops_schema -> canvas_ops_call.'
+  '4. Extended operations: for library, history, providers, diagnostics, node.runPlan, or legacy flowAgent operations not listed directly, use canvas_ops_search -> canvas_ops_schema -> canvas_ops_call.'
 ].join('\n')
 
 export function resolveMcpProfile(argv: readonly string[], env: NodeJS.ProcessEnv = process.env): McpProfile {
@@ -168,7 +168,7 @@ export function buildMcpToolsList(profile: McpProfile): McpToolDefinition[] {
     {
       name: MCP_META_TOOL_NAMES.search,
       description:
-        '按关键词或命名空间检索 Canvas Studio 其余已注册的扩展操作（库、历史、模型配置、诊断、导演台、旧 Flow 等），返回操作 ID、说明与前置条件。',
+        '按关键词或命名空间检索 Canvas Studio 其余已注册的扩展操作（库、历史、模型配置、诊断、旧 Flow 等），返回操作 ID、说明与前置条件。',
       inputSchema: advertisedJsonSchema(searchInputSchema) as { type: 'object'; [key: string]: unknown },
       annotations: {
         readOnlyHint: true,

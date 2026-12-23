@@ -7,7 +7,7 @@ export interface MediaReferenceMap {
 }
 
 /**
- * tldraw 快照、节点运行结果和导演台数据均为 JSON。递归替换精确匹配的媒体引用，
+ * tldraw 快照和节点运行结果均为 JSON。递归替换精确匹配的媒体引用，
  * 既不会漏掉嵌套字段，也不会把提示词中的相同片段误改为新 ID。
  */
 export function remapMediaReferences<T>(value: T, maps: MediaReferenceMap): T {
@@ -16,7 +16,7 @@ export function remapMediaReferences<T>(value: T, maps: MediaReferenceMap): T {
       const direct = maps.ids.get(current) ?? maps.paths.get(current)
       if (direct) return direct
       // 节点 config/nodeResult 是持久化 JSON 字符串；导入时也必须进入其内部，
-      // 否则导演台等节点会保留指向源项目的媒体引用。跳过普通提示词，避免无意义的解析。
+      // 否则节点会保留指向源项目的媒体引用。跳过普通提示词，避免无意义的解析。
       const trimmed = current.trim()
       if (!trimmed.startsWith('{') && !trimmed.startsWith('[')) return current
       try {

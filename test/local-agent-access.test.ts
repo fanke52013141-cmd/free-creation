@@ -1,3 +1,4 @@
+import { ACTIVE_NODE_TYPE_IDS } from '../src/shared/types'
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   mkdtempSync,
@@ -37,6 +38,7 @@ import {
   toolInputSchema,
   validateAccessRegistry
 } from '../src/shared/agent-access/registry'
+import { createFakeHost } from './helpers/node-library-host'
 import { startLocalAccessServer, type LocalAccessServer } from '../src/main/agent-access/server'
 import { callLocalOperation } from '../src/local-agent/client'
 import { DesktopAccessError, type AccessDesktop } from '../src/main/agent-access/desktop'
@@ -260,7 +262,9 @@ describe('local Agent vertical slice', () => {
         content: '---\nname: Pi-project-skill\nversion: 1\n---\nPRIVATE_PI_CATALOG_BODY'
       }]
     })
+    const blueprintDesktop = createFakeHost()
     server = await startLocalAccessServer({
+      desktop: blueprintDesktop.host,
       dataDirectory: directory,
       appVersion: 'test',
       activeProjectId: () => active
@@ -377,7 +381,7 @@ describe('local Agent vertical slice', () => {
       })
       const templates = await client.callTool({
         name: 'node_library_list',
-        arguments: { input: {} }
+        arguments: { input: { source: 'personal' } }
       })
       expect(templates.isError).toBe(false)
       expect((templates.structuredContent as any).data.total).toBe(0)
@@ -402,11 +406,43 @@ describe('local Agent vertical slice', () => {
       expect(cliData).toMatchObject({ total: 1, items: [{ id: entry.id }] })
       expect(mcpSearch.structuredContent).toMatchObject({ data: cliData })
       expect(JSON.stringify(cliData)).not.toContain(query)
+      // Real CLI/stdIO MCP use the same application socket: stable catalog revision,
+      // topology-only details and one saved insertion shared by CLI and MCP replay.
+      const officialQuery = { input: {source:'official', offset:0, limit:2} }
+      writeFileSync(searchFile, JSON.stringify(officialQuery))
+      const officialCli = await runCli(['node','library','search'], searchFile)
+      expect(officialCli.code).toBe(0)
+      const official = JSON.parse(officialCli.output).data
+      const officialMcp = await client.callTool({name:'node_library_search',arguments:officialQuery})
+      expect(officialMcp.isError).toBe(false)
+      expect(officialMcp.structuredContent).toMatchObject({data:official})
+      expect(official).toMatchObject({total:11, items:[{source:'official',templateVersion:1},{source:'official',templateVersion:1}]})
+      const entryId = official.items[0].id
+      const getInput = { input: {entryId} }
+      writeFileSync(searchFile, JSON.stringify(getInput))
+      const infoCli = await runCli(['node','library','get'], searchFile)
+      expect(infoCli.code).toBe(0)
+      const info = JSON.parse(infoCli.output).data
+      const infoMcp = await client.callTool({name:'node_library_get', arguments:getInput})
+      expect(infoMcp.isError).toBe(false)
+      expect(infoMcp.structuredContent).toMatchObject({data:info})
+      expect(info).toMatchObject({entryId, source:'official', templateVersion:1})
+      const insertInput = {input:{entryId,projectId:target.id,expectedGraphVersion:openProject(target.id)!.meta.graphVersion,x:42,y:50},idempotencyKey:key()}
+      writeFileSync(searchFile, JSON.stringify(insertInput))
+      const insertCli = await runCli(['node','library','insert'], searchFile)
+      expect(insertCli.code,'CLI_OFFICIAL_INSERT:'+insertCli.detail).toBe(0)
+      const copied=JSON.parse(insertCli.output).data
+      expect(copied).toMatchObject({entryId,saved:true,skippedEdges:0,media:[]})
+      const replay = await client.callTool({name:'node_library_insert',arguments:insertInput})
+      expect(replay.isError).toBe(false)
+      expect(replay.structuredContent).toMatchObject({data:copied})
+      expect(openProject(target.id)?.nodes).toHaveLength(info.nodeCount)
+      expect(blueprintDesktop.calls.map(c=>c.action)).toEqual(['graph-patch'])
     } finally {
       await client.close()
       await transport.close()
     }
-  }, 30000)
+  }, 60000)
 
   it('installs independently named skills, preserves immutable versions, and excludes private content from summaries and diagnostics', async () => {
     const sourcePath = join(directory, 'SKILL.md')
@@ -1031,7 +1067,8 @@ describe('local Agent vertical slice', () => {
     expect(validateAccessRegistry(['text'], ['text', 'text'])).toContain('DUPLICATE_NODE')
     // F9：节点目录不再是"一律 planned"，而是逐节点 N1–N8 状态 + 可复核证据。
     const directory = nodeAccessDirectory()
-    expect(directory).toHaveLength(35)
+    expect(directory).toHaveLength(ACTIVE_NODE_TYPE_IDS.length)
+    expect(directory.map((n) => n.typeId)).not.toContain('director')
     for (const node of directory) {
       expect(node.actions).toHaveLength(8)
       for (const action of node.actions) {

@@ -11,6 +11,7 @@ describe('UI 图标系统', () => {
   it('保留每个节点类别和多选操作需要的统一图标', () => {
     const icons = new Set(ICON_NAMES)
 
+    expect(ICON_NAMES).not.toContain('director')
     for (const name of [
       'text',
       'image',
@@ -27,7 +28,6 @@ describe('UI 图标系统', () => {
       'json',
       'code',
       'storyboard',
-      'director',
       'upload',
       'assets',
       'workflow',

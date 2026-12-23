@@ -27,6 +27,8 @@ export interface NodeShape {
     h: number
   }
   meta?: {
+    storyboardFrameRefs?: unknown
+    storyboardFrameTakes?: unknown
     nodeRun?: unknown
     archivedDeliveries?: string
     compositeResultStale?: boolean

@@ -123,7 +123,7 @@ function fixture() {
   }
 }
 const request = { projectId: 'p', nodeId: 'builder', action: 'propose' as const, requestId: 'one' }
-const historicalMediaPlan = (capability: 'asr-subtitle@1' | 'timeline@2') =>
+const historicalMediaPlan = (capability: 'asr-subtitle@1' | 'timeline@3' | 'timeline@2') =>
   BuildPlanSchema.parse({
     title: '历史混合媒体流程',
     steps: [
@@ -139,7 +139,7 @@ const historicalMediaPlan = (capability: 'asr-subtitle@1' | 'timeline@2') =>
   })
 
 describe('trusted graph builder', () => {
-  it.each(['asr-subtitle@1', 'timeline@2'] as const)(
+  it.each(['asr-subtitle@1', 'timeline@3'] as const)(
     'rejects a stale model response with %s without storing a preview',
     async (capability) => {
       const f = fixture()
@@ -153,10 +153,15 @@ describe('trusted graph builder', () => {
       expect(f.calls()).toBe(1)
     }
   )
+  it('rejects retired inferred timeline@2 at parse time, without reinterpreting it as timeline@3', () => {
+    const f = fixture()
+    expect(() => historicalMediaPlan('timeline@2')).toThrow()
+    expect(f.db.prepare('SELECT COUNT(*) AS n FROM flow_builds').get()).toEqual({ n: 0 })
+  })
   it('can inspect and discard an old preview with a retired direct capability but cannot authorize it', async () => {
     const f = fixture()
     const preview = (await f.host.handle(request))!
-    const plan = historicalMediaPlan('timeline@2')
+    const plan = historicalMediaPlan('timeline@3')
     f.db
       .prepare('UPDATE flow_builds SET body_json=? WHERE project_id=? AND build_id=?')
       .run(JSON.stringify({ ...preview, plan }), 'p', preview.buildId)

@@ -12,6 +12,7 @@ import {
   TldrawUiPopoverTrigger,
   useEditor
 } from 'tldraw'
+import { arkSourceSupported, sourceOperationIssue } from '@shared/ark-video-source'
 import { CLI_FLOW_PINNED_MAX_BYTES } from '@shared/cli-media-catalog'
 import { useComputedValue } from '../../../canvas/use-computed-value'
 import type { VideoGenerationMode } from '@shared/types'
@@ -315,6 +316,9 @@ export function VideoBody({ shape, openPreview }: NodeBodyProps): React.JSX.Elem
         mode: mode ?? nodeMode
       })
     : undefined
+  const sourceOperation = data.params.sourceOperation
+  const sourceChoices = Boolean(opt && !frameGroup && arkSourceSupported(opt.provider.specId, opt.provider.baseURL, opt.model.id))
+  const sourceIssue = opt && sourceOperationIssue(opt.provider.specId, opt.provider.baseURL, opt.model.id, sourceOperation, mode, counts.referenceVideoCount, data.params)
   const single = Boolean(capabilities?.modes.includes('first-frame'))
   const dual = Boolean(capabilities?.modes.includes('first-last-frame'))
   const withTail = (mode ?? data.mode) === 'first-last-frame'
@@ -355,9 +359,9 @@ export function VideoBody({ shape, openPreview }: NodeBodyProps): React.JSX.Elem
     opt?.provider.specId === 'dreamina' ||
     opt?.provider.specId === 'qianwen-web'
   const configIssue =
-    data.params.duration === -1 && capabilities && !capabilities.durations.includes(-1)
+    data.params.sourceOperation !== 'edit' && data.params.duration === -1 && capabilities && !capabilities.durations.includes(-1)
       ? '当前模型不支持自动时长'
-      : cli
+      : cli || data.params.sourceOperation !== undefined
         ? videoConfigIssue(rawConfig, data)
         : undefined
   const capabilityIssues =
@@ -376,7 +380,7 @@ export function VideoBody({ shape, openPreview }: NodeBodyProps): React.JSX.Elem
               hasLastFrame: withTail && images.length > 1,
               referenceImageCount: mode === 'reference' ? images.length : 0
             })
-  const issue = configIssue ?? capabilityIssues[0]
+  const issue = sourceIssue ?? configIssue ?? capabilityIssues[0]
   const hasInvalidParams =
     cli &&
     issue &&
@@ -408,11 +412,13 @@ export function VideoBody({ shape, openPreview }: NodeBodyProps): React.JSX.Elem
       gatewayProxy: choice.gatewayProxy,
       mode: wire.mode ?? nextMode
     })
+    const retain = nextMode === 'reference' && arkSourceSupported(provider.specId, provider.baseURL, model.id)
+    const nextParams = retain ? data.params : { ...data.params, sourceOperation: undefined }
     update({
       ...data,
       modelKey: key,
       mode: nextMode,
-      params: normalizeVideoGenParams(caps, data.params, {
+      params: normalizeVideoGenParams(caps, nextParams, {
         framesDetermineRatio: videoRatioIsDerivedByFrames(
           provider.specId,
           model.id,
@@ -696,6 +702,21 @@ export function VideoBody({ shape, openPreview }: NodeBodyProps): React.JSX.Elem
             />
           </label>
         </div>
+        {(sourceChoices || sourceOperation) && (
+          <label>
+            原片处理
+            <AppSelect className="gen-select" aria-label="原片处理" value={sourceOperation ?? ''}
+              onPointerDown={stopEventPropagation} onChange={(e) => {
+                const op = e.target.value === 'edit' ? 'edit' : e.target.value === 'extend' ? 'extend' : undefined
+                update({ ...data, params: { ...data.params, sourceOperation: op, ratio: undefined, duration: undefined } })
+              }}>
+              <option value="">作为参考生成新视频</option>
+              <option value="edit" disabled={!sourceChoices}>编辑原片</option>
+              <option value="extend" disabled={!sourceChoices}>延长原片</option>
+            </AppSelect>
+          </label>
+        )}
+        {sourceOperation && <small className="generation-input-note">连接本项目 24 小时内由同一方舟账号生成的原片。处理结果另存，不覆盖原片。</small>}
         {capabilities && (
           <small className="generation-input-note" title={limitHint || undefined}>
             <span>{frameGroup ? frameHint : mediaHint}</span>
@@ -783,8 +804,8 @@ export function VideoBody({ shape, openPreview }: NodeBodyProps): React.JSX.Elem
       {capabilities && (
         <section className="video-gen-section video-output-settings" aria-label="视频输出参数">
           <div className="video-param-grid">
-            {framesDetermineRatio ? (
-              <span className="gen-capability-note">画幅跟随首帧</span>
+            {framesDetermineRatio || sourceOperation ? (
+              <span className="gen-capability-note">{sourceOperation ? '画幅跟随原片' : '画幅跟随首帧'}</span>
             ) : (
               <label>
                 <span>画幅</span>
@@ -805,7 +826,8 @@ export function VideoBody({ shape, openPreview }: NodeBodyProps): React.JSX.Elem
                 </AppSelect>
               </label>
             )}
-            {capabilities.durations.length > 0 && (
+            {sourceOperation === 'edit' && <span className="gen-capability-note">时长跟随原片</span>}
+            {sourceOperation !== 'edit' && capabilities.durations.length > 0 && (
               <VideoDurationSlider
                 durations={capabilities.durations}
                 ticks={capabilities.durationTicks}

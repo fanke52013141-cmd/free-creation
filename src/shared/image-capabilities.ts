@@ -1,3 +1,4 @@
+import { isRelayImageModel } from './relay-image'
 import type { ProviderSpecId } from './types'
 import { parseRetryConfig } from './engine/retry'
 import { DREAMINA_IMAGE_RATIOS, dreaminaImageProfile } from './dreamina-models'
@@ -52,7 +53,7 @@ export function isImageAspectRatio(value: unknown): value is ImageAspectRatio {
 
 /** 网关提交驱动：OpenAI Images 兼容 / TOAPIS 异步任务 / OpenRouter chat 生图 / 即梦或 Vidu 本机 CLI。 */
 export type ImageGatewayDriver =
-  'openai-images' | 'toapis-task' | 'openrouter-chat' | 'dreamina-cli' | 'vidu-cli'
+  'relay-text-images' | 'openai-images' | 'toapis-task' | 'openrouter-chat' | 'dreamina-cli' | 'vidu-cli'
 
 /** 参考图提交方式：二进制内联 / 先上传供应商换 URL / chat 消息内联 data URL / 本机文件路径。 */
 export type ImageReferenceMode = 'binary' | 'upload-url' | 'chat-inline' | 'local-path'
@@ -98,6 +99,8 @@ export interface ImageCapabilities {
 }
 
 export interface ImageGenerationConfig {
+  /** Reference-dependent templates must not degrade to paid text-only generation. */
+  requireReference?: boolean
   featureKey?: string
   modelKey: string
   /** 选中的供应商实例 id；缺省时由 modelKey 反推，再回退默认供应商（ToAPIS 优先）。 */
@@ -281,6 +284,16 @@ export function imageCapabilitiesFor(
   context: ImageCapabilityContext = {}
 ): ImageCapabilities {
   switch (specId) {
+    case 'image-relay-999':
+      return {
+        ...OPENAI_IMAGE_CAPABILITIES, supportsReferenceImages: false, maxReferenceImages: 0,
+        supportsQuality: false, syncWaitTimeoutMs: 360_000, driver: 'relay-text-images',
+        ratios: isRelayImageModel(modelId) ? ['1:1', '4:3'] : [],
+        sizeOptions: [
+          { value: '1024x1024', label: '1254 × 1254', ratio: '1:1' },
+          { value: '1536x1024', label: '1448 × 1086', ratio: '4:3' }
+        ]
+      }
     case 'toapis':
       return TOAPIS_CAPABILITIES
     case 'openai':
@@ -376,6 +389,20 @@ export function imageGenerationIssues(
   raw: Partial<ImageGenerationConfig> | Record<string, unknown>,
   context: { prompt?: string; referenceImageCount: number; operations?: readonly string[] }
 ): string[] {
+  if (raw.requireReference !== undefined && typeof raw.requireReference !== 'boolean')
+    return ['参考图必需标记无效，请检查生图节点配置']
+  // A call without prompt checks only configuration, not the materialized inputs.
+  if (raw.requireReference === true && context.prompt !== undefined && context.referenceImageCount < 1)
+    return ['此生成需要参考图，请先连接并导入图片；未提交生图请求']
+  if (caps.driver === 'relay-text-images') {
+    if (!caps.ratios.length) return ['此接口没有所选图片模型']
+    if (context.referenceImageCount) return ['此接口仅支持文生图，请选择支持参考图的生图模型']
+    if (raw.size !== undefined && raw.size !== 'auto' && !caps.sizeOptions.some(s => s.value === raw.size) && !caps.ratios.some(r => r === raw.size))
+      return ['此接口只支持 1024×1024 或 1536×1024，不支持 2048 尺寸']
+    if (raw.aspectRatio !== undefined && raw.aspectRatio !== 'auto' && !caps.ratios.some(r => r === raw.aspectRatio)) return ['此接口仅支持 1:1 或 4:3 实际画幅']
+    if (raw.background || raw.seed !== undefined || raw.resolution) return ['此接口不接受独立的背景、种子或分辨率参数']
+    if (raw.outputFormat || raw.gifPreset) return ['此接口固定返回 PNG']
+  }
   const cli = caps.referenceMode === 'local-path'
   if (!cli && raw.outputFormat === undefined && raw.gifPreset === undefined) return []
   const ratio = raw.aspectRatio ?? (isImageAspectRatio(raw.size) ? raw.size : undefined)
@@ -470,7 +497,7 @@ export function normalizeImageGenerationConfig(
   const ratios = imageGenerationRatios(capabilities)
   // 旧版本使用固定像素尺寸；将它们平滑迁移到等比画幅意图。
   const legacySizeRatio: Record<string, ImageAspectRatio> = {
-    '1536x1024': '16:9',
+    '1536x1024': capabilities.driver === 'relay-text-images' ? '4:3' : '16:9',
     '1024x1536': '9:16'
   }
   const rawInputRatio = input.aspectRatio as string | undefined
@@ -528,6 +555,7 @@ export function normalizeImageGenerationConfig(
     ...(typeof input.seed === 'number' && Number.isFinite(input.seed) ? { seed: input.seed } : {}),
     // W1：retry 是节点配置的一部分，随归一化原样保留（钳制交给 parseRetryConfig）。
     ...(input.retry ? { retry: parseRetryConfig(input) } : {}),
+    ...(typeof input.requireReference === 'boolean' ? { requireReference: input.requireReference } : {}),
     count
   }
 }

@@ -1520,14 +1520,14 @@ export function VideoTransformBody({
   const projectId = useAppStore((s) => s.currentProject?.id ?? '')
   const [workbenchOpen, setWorkbenchOpen] = useState(false)
   const [operationsOpen, setOperationsOpen] = useState(false)
-  // 执行器（videoFrameExecutor / videoClipExecutor / videoAudioExecutor）只看 in-video 连线；
+  // 截取可以选择视频或独立音频，抽帧与旧提音入口只接受视频。
   // 卡片历史结果 mediaPath 不是运行条件，所以判据按连线给出。
-  const sourceCount = countIncomingConnections(editor, shape.id, 'in-video')
+  const sourceCount = countIncomingConnections(editor, shape.id, 'in-video') + (mode==='clip' ? countIncomingConnections(editor,shape.id,'in-audio'):0)
   // 已连线时不再显示「源视频（in-video）：N 个」——来源 chip 已在卡片上方呈现，
   // 重复信息没有价值（用户 2026-10-05）；只在未连线时保留运行会跳过的警告。
   const sourceWiring =
     sourceCount === 0 ? (
-      <span className="node-wiring warn">源视频（in-video）未连线，运行会跳过</span>
+      <span className="node-wiring warn">{mode==='clip'?'请连接一段视频或音频':'源视频（in-video）未连线，运行会跳过'}</span>
     ) : null
   // 空态文案与节点 label / 视频节点底部按钮保持同一套命名（用户 2026-09-18 拍板）。
   const label = mode === 'frame' ? '抽帧' : mode === 'clip' ? '视频截取' : '截音频'
@@ -1677,6 +1677,7 @@ function VideoTransformSettings({
   const project = useAppStore((state) => state.currentProject)
   const providers = useGatewayStore((state) => state.providers)
   const source = gatherUpstreamMedia(editor, shape.id, 'in-video', 'video')
+  const sourceAudio=mode==='clip' ? gatherUpstreamMedia(editor,shape.id,'in-audio','audio') : null
 
   // 各模式独立配置状态
   const [frameCfg, setFrameCfg] = useState<VideoFrameConfig>(() =>
@@ -1912,8 +1913,8 @@ function VideoTransformSettings({
   }
 
   const submitAndRun = (): void => {
-    if (!source) {
-      toast('请先连接一段视频')
+    if (!source && !sourceAudio) {
+      toast('请先连接视频或音频')
       return
     }
     if (!project) {
@@ -1953,7 +1954,148 @@ function VideoTransformSettings({
         </div>
       )}
       {mediaEngineReady === true && <div className="local-capability-ok">本机 FFmpeg 已就绪</div>}
-      {source ? (
+      {isClip && (source || sourceAudio) && (
+        <fieldset>
+          <legend>截取区间</legend>
+          <button
+            type="button"
+            className="btn-ghost small"
+            onClick={() =>
+              patchClip(
+                clipCfg.ranges
+                  ? { ranges: undefined }
+                  : {
+                      ranges: [{ startMs: clipCfg.startMs, endMs: clipCfg.endMs }],
+                      keepAudio: !!sourceAudio,
+                      keepVideo: !sourceAudio,
+                      extractVocals: false,
+                      quality: 'balanced'
+                    },
+                'clip-mode'
+              )
+            }
+          >
+            {clipCfg.ranges ? '改用单段' : '使用多段'}
+          </button>
+          {clipCfg.ranges && (
+            <>
+              <label>
+                每段输出{' '}
+                <select
+                  aria-label="每段输出类型"
+                  value={sourceAudio || clipCfg.keepAudio ? 'audio' : 'video'}
+                  disabled={!!sourceAudio}
+                  onChange={(e) =>
+                    setClipKeep(e.target.value === 'video', e.target.value === 'audio')
+                  }
+                >
+                  <option value="video">视频</option>
+                  <option value="audio">音频</option>
+                </select>
+              </label>
+              {clipCfg.ranges.map((r, i) => (
+                <div key={i}>
+                  <label>
+                    第{i + 1}段开始（毫秒）
+                    <input
+                      type="number"
+                      min={0}
+                      value={r.startMs}
+                      onChange={(e) =>
+                        patchClip(
+                          {
+                            ranges: clipCfg.ranges!.map((x, j) =>
+                              j === i ? { ...x, startMs: Number(e.target.value) } : x
+                            )
+                          },
+                          'clip-ranges'
+                        )
+                      }
+                    />
+                  </label>
+                  <label>
+                    结束（毫秒）
+                    <input
+                      type="number"
+                      min={r.startMs + 1}
+                      value={r.endMs}
+                      onChange={(e) =>
+                        patchClip(
+                          {
+                            ranges: clipCfg.ranges!.map((x, j) =>
+                              j === i ? { ...x, endMs: Number(e.target.value) } : x
+                            )
+                          },
+                          'clip-ranges'
+                        )
+                      }
+                    />
+                  </label>
+                  <button
+                    type="button"
+                    disabled={clipCfg.ranges!.length === 1}
+                    onClick={() =>
+                      patchClip(
+                        { ranges: clipCfg.ranges!.filter((_, j) => j !== i) },
+                        'clip-ranges'
+                      )
+                    }
+                  >
+                    删除第{i + 1}段
+                  </button>
+                </div>
+              ))}
+              <button
+                type="button"
+                disabled={clipCfg.ranges.length >= 12}
+                onClick={() => {
+                  const t = clipCfg.ranges!.at(-1)!.endMs
+                  patchClip(
+                    { ranges: [...clipCfg.ranges!, { startMs: t, endMs: t + 1000 }] },
+                    'clip-ranges'
+                  )
+                }}
+              >
+                添加区间
+              </button>
+            </>
+          )}
+        </fieldset>
+      )}
+      {source && sourceAudio ? (
+        <div role="alert">源视频与源音频只能连接一个。</div>
+      ) : sourceAudio || (isClip && clipCfg.ranges) ? (
+        <>
+          {sourceAudio && (
+            <audio controls preload="metadata" src={mediaUrl(sourceAudio.mediaPath)} />
+          )}
+          {!clipCfg.ranges && (
+            <>
+              <label>
+                开始（毫秒）
+                <input
+                  type="number"
+                  min={0}
+                  value={clipCfg.startMs}
+                  onChange={(e) => patchClip({ startMs: Number(e.target.value) }, 'clip-range')}
+                />
+              </label>
+              <label>
+                结束（毫秒）
+                <input
+                  type="number"
+                  min={clipCfg.startMs + 1}
+                  value={clipCfg.endMs}
+                  onChange={(e) => patchClip({ endMs: Number(e.target.value) }, 'clip-range')}
+                />
+              </label>
+            </>
+          )}
+          <button type="button" className="btn-primary node-workbench-run" onClick={submitAndRun}>
+            开始截取
+          </button>
+        </>
+      ) : source ? (
         <>
           {/* 第一层：视频预览 */}
           <video

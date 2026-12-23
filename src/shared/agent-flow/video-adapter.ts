@@ -6,6 +6,7 @@ import { flowLocalMediaTarget, isFlowLocalMediaNode } from './local-media-target
 import { PROCESSOR_PORTS } from './processor-contract'
 import { parseImageEditConfig, validateImageEditConfig } from '../image-edit'
 import { parseTtsConfig } from '../tts'
+import { ARK_AUDIO_MODEL, VOLC_REFERENCE_AUDIO_MAX_COUNT } from '../speech'
 import { parseImageCropConfig, validateImageCropConfig } from '../image-crop'
 import { parseImageSplitConfig } from '../image-split'
 import {
@@ -281,6 +282,11 @@ export function speechFlowInputsValid(config: unknown, inputs: FlowInputValues[]
   if (!speechFlowConfigValid(config)) return false
   const record = config as Record<string, unknown>
   const backend = record.backend === 'volc' ? 'volc' : 'minimax'
+  // Unpinned models keep the conservative limit; the executor rechecks the resolved provider.
+  const referenceLimit =
+    record.modelId === ARK_AUDIO_MODEL
+      ? 6 - Number(typeof record.voiceId === 'string' && Boolean(record.voiceId.trim()))
+      : VOLC_REFERENCE_AUDIO_MAX_COUNT
   if (backend === 'volc' && (record.referenceAudioId || record.referenceAudioPath)) return false
   if (new Set(inputs.map((input) => input.targetPortId)).size !== inputs.length) return false
   return inputs.every(({ targetPortId, values }) => {
@@ -298,7 +304,7 @@ export function speechFlowInputsValid(config: unknown, inputs: FlowInputValues[]
     if (backend === 'volc' && targetPortId === 'in-audio')
       return (
         values.length > 0 &&
-        values.length <= 3 &&
+        values.length <= referenceLimit &&
         values.every((value) => value.kind === 'audio' && Boolean(value.contentSha256))
       )
     return false

@@ -1,3 +1,7 @@
+import { isRelayImageBase, isRelayImageModel } from '../../shared/relay-image'
+import { requestRelayPng } from '../gateway/relay-image'
+import { arkAudioEndpoint, buildArkAudioBody, arkArtifacts } from '../gateway/seed-audio-ark'
+import { ARK_AUDIO_MODEL } from '../../shared/speech'
 import type { ModelDefinition, ModelOperation } from '@free-creation/model-contracts'
 import type {
   ProviderAdapter,
@@ -77,7 +81,7 @@ function authHeaders(request: ProviderValidationRequest): Record<string, string>
     ...request.connection.headers
   }
   // Native Volcengine TTS uses a different scheme; all other supported providers accept Bearer.
-  if (request.connection.protocol === 'volcengine' && request.operation !== 'text.generate')
+  if (request.connection.protocol === 'volcengine' && request.operation !== 'text.generate' && !(request.operation === 'speech.synthesize' && request.model.modelId === ARK_AUDIO_MODEL))
     headers['X-Api-Key'] = request.secret
   else headers.Authorization = 'Bearer ' + request.secret
   return headers
@@ -143,6 +147,11 @@ function pathFor(operation: ModelOperation, protocol: string): string | null {
 }
 
 function requestFor(request: ProviderValidationRequest): { url: string; body: JsonRecord } | null {
+  if (request.operation === 'speech.synthesize' && request.model.modelId === ARK_AUDIO_MODEL) {
+    if (request.connection.protocol !== 'volcengine') return null
+    return { url: arkAudioEndpoint(request.connection.baseUrl),
+      body: buildArkAudioBody('验证', DEFAULT_SPEECH_CONFIG, '', []) }
+  }
   const vision = wantsImageInput(request.model, request.operation)
   const audio = wantsAudioInput(request.model, request.operation)
   // The desktop chat gateway currently sends OpenAI-compatible messages. Do not certify a
@@ -286,6 +295,14 @@ export class HttpValidationAdapter implements ProviderAdapter {
   }
 
   async validate(request: ProviderValidationRequest): Promise<ProviderValidationFinding> {
+    if (isRelayImageBase(request.connection.baseUrl)) {
+      if (request.operation !== 'image.generate' || !isRelayImageModel(request.model.modelId) ||
+        request.model.capabilities.some(c => c.operation === 'image.generate' && c.acceptedAssetKinds.length))
+        return { status: 'unsupported', message: '该连接只提供已列出的五款文生图模型，不支持参考图、文本或编辑' }
+      await requestRelayPng({ model:request.model.modelId, prompt: 'One blue ceramic cup on white, no lettering.',
+        size: '1024x1024', apiKey:request.secret, signal:request.signal, fetcher:fetch })
+      return { status: 'verified', message: '已验证文生图并解码 1254 × 1254 PNG' }
+    }
     if (request.operation === 'voice.clone') return validateMiniMaxVoiceClone(request)
     if (
       wantsImageInput(request.model, request.operation) &&
@@ -363,7 +380,7 @@ export class HttpValidationAdapter implements ProviderAdapter {
       body: JSON.stringify(bodyWithPolicy),
       signal, redirect: 'error'
     })
-    if (response.ok && request.operation === 'speech.synthesize' &&
+    if (response.ok && request.operation === 'speech.synthesize' && request.model.modelId !== ARK_AUDIO_MODEL &&
         response.headers.get('content-type')?.toLowerCase().startsWith('audio/')) {
       const bytes = Buffer.from(await response.arrayBuffer())
       if (bytes.length > 12 && (/^(ID3|RIFF|OggS|fLaC)/.test(bytes.toString('ascii', 0, 4)) ||
@@ -386,6 +403,10 @@ export class HttpValidationAdapter implements ProviderAdapter {
         try { await decodeImageDataUrl(url ?? 'data:image/png;base64,' + String(b64)) } catch { return noReceipt }
       } else if (!url || !URL.canParse(url)) return noReceipt
       return { status: 'verified', message: '已收到图片结果；远端地址未做下载验证' }
+    }
+    if (request.operation === 'speech.synthesize' && request.model.modelId === ARK_AUDIO_MODEL) {
+      try { arkArtifacts(payload) } catch { return noReceipt }
+      return { status: 'verified', message:'已收到方舟音频地址，未验证下载或音质' }
     }
     if (request.operation === 'video.generate' || request.operation === 'speech.synthesize')
       return opaqueId(payload.task_id ?? payload.taskId ?? payload.id) ? accepted : noReceipt

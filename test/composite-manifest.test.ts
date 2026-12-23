@@ -139,7 +139,7 @@ describe('组合能力 manifest（P1 契约）', () => {
       code: 'NESTED_MANUAL_GATE_UNSUPPORTED'
     }))
   })
-  it.each(['human-task', 'ai-review', 'director'])('发布要求 %s 声明人工门，历史读取兼容', (nodeType) => {
+  it.each(['human-task', 'ai-review'])('发布要求 %s 声明人工门，历史读取兼容', (nodeType) => {
     const manifest = characterDesign({ version: '1.2' })
     manifest.graph.nodes.push({
       id: 'manual-gate', nodeType, contractVersion: 1, title: '人工门',
@@ -153,6 +153,22 @@ describe('组合能力 manifest（P1 契约）', () => {
     expect(validateCompositePublication(manifest).issues).not.toContainEqual(expect.objectContaining({
       code: 'MANUAL_GATE_UNDECLARED'
     }))
+  })
+  it('退役的导演台快照可解析，但声明人工门也不能重新发布该节点', () => {
+    const manifest = characterDesign({ version: '1.2' })
+    manifest.graph.nodes.push({
+      id: 'retired', nodeType: 'director', contractVersion: 3, title: '旧导演台',
+      dx: 0, dy: 0, w: 340, h: 260
+    })
+    manifest.dependencies!.push({ kind: 'node', id: 'director', contractVersion: 3 })
+    expect(parseCompositeManifest(manifest).ok).toBe(true)
+    for (const requiresManualGate of [false, true]) {
+      manifest.executionPolicy = { requiresManualGate }
+      expect(validateCompositePublication(manifest).issues).toContainEqual(expect.objectContaining({
+        code: 'NODE_CONTRACT_VERSION_UNAVAILABLE',
+        path: 'graph.nodes[3].contractVersion'
+      }))
+    }
   })
   it('接受 minor 版本，并保留旧三段版本的读兼容', () => {
     expect(parseCompositeManifest(characterDesign({ version: '1.2' })).ok).toBe(true)

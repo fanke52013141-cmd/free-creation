@@ -47,9 +47,7 @@ function capture(
         humanTaskView: shape.meta?.humanTaskView,
         humanTaskDraft: shape.meta?.humanTaskDraft,
         stateMachine: shape.meta?.stateMachine,
-        stateMachinePending: shape.meta?.stateMachinePending,
-        // A director's published receipt is a manual business input, not ordinary run telemetry.
-        directorPublication: node.type === 'director' ? shape.meta?.nodeResult : undefined
+        stateMachinePending: shape.meta?.stateMachinePending
       }
     }),
     edges: full.edges,

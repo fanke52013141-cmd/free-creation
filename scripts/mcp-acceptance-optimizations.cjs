@@ -119,8 +119,7 @@ async function main() {
 
     const created = ok(await call('project.create', { name: '优化验证项目' }), 'project.create')
     const projectId = created.meta.id
-    ok(await call('project.open', { projectId }), 'project.open')
-    const graphVersion = await version(projectId)
+    const opened = ok(await call('project.open', { projectId }), 'project.open')
 
     // A4：契约 required 与实际一致
     await check('A4 有默认值的字段不再出现在 required', async () => {
@@ -164,25 +163,32 @@ async function main() {
     // A1：结构化 currentGraphVersion
     await check('A1 版本冲突返回结构化 currentGraphVersion', async () => {
       const stale = 999999
-      const response = await call('graph.patch', {
-        projectId,
-        expectedGraphVersion: stale,
-        ops: [{ action: 'node.create', nodeType: 'text', x: 0, y: 0, title: '冲突节点' }]
-      })
+      const ops = [{ action: 'node.create', nodeType: 'text', x: 200, y: 0, title: '重试节点' }]
+      const response = await call('graph.patch', { projectId, expectedGraphVersion: stale, ops })
       expect(response?.status === 'failed', `未按预期失败：${response?.status}`)
       expect(response.error?.code === 'REVISION_CONFLICT', `错误码=${response.error?.code}`)
       expect(
         Number.isInteger(response.error?.currentGraphVersion),
         `未返回结构化版本：${JSON.stringify(response.error)}`
       )
-      // 用返回的版本直接重试应成功
+      const current = response.error.currentGraphVersion
+      expect(current === opened.meta.graphVersion, 'project.open 未返回已提交的基线')
+      const before = ok(await call('graph.get', { projectId, view: 'persisted' }), '失败后读回')
+      expect(before.total === 0 && before.graphVersion === current, '失败的写入修改了画布')
+      // Same operation and a fresh idempotency key, exactly one retry. No sleep or version fallback.
       const retry = await call('graph.patch', {
         projectId,
-        expectedGraphVersion: response.error.currentGraphVersion,
-        ops: [{ action: 'node.create', nodeType: 'text', x: 200, y: 0, title: '重试节点' }]
+        expectedGraphVersion: current,
+        ops
       })
-      ok(retry, '用 currentGraphVersion 重试')
-      return { currentGraphVersion: response.error.currentGraphVersion }
+      const receipt = ok(retry, '用 currentGraphVersion 重试')
+      const after = ok(await call('graph.get', { projectId, view: 'persisted' }), '成功后读回')
+      expect(receipt.saved === true && receipt.graphVersion > current && after.graphVersion === receipt.graphVersion,
+        '重试没有生成可读回的已保存新版本')
+      expect(receipt.created?.length === 1 && after.total === 1 &&
+        after.nodes[0].nodeId === receipt.created[0].nodeId && after.nodes[0].title === ops[0].title,
+        '重试并非只创建了一个预期节点')
+      return { openedVersion: opened.meta.graphVersion, currentGraphVersion: current, savedVersion: after.graphVersion }
     })
 
     // B8：INVALID_INPUT 带原因

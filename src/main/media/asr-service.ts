@@ -30,7 +30,7 @@ import { probeMedia } from './media-probe'
 import { renderTimelineAudio, type TimelineAudioSource } from './timeline-audio'
 import { detectSpeechProbabilities, SILERO_VAD_FRAME_MS, sileroVadAvailable } from './vad-silero'
 import { transcribeChunkWithSherpa } from './asr-sherpa'
-import { getProvider, listProviders } from '../gateway/providers.repo'
+import { resolveVolcProvider } from './volc-asr-connection'
 import { emitGatewayEvent } from '../diagnostics/gateway-events'
 import { newSpanId, newTraceId } from '../../shared/observability'
 import type { ProviderConfig } from '../../shared/types'
@@ -193,27 +193,6 @@ async function splitAudioIntoChunks(samples: Float32Array): Promise<AudioChunk[]
     startMs = endMs
   }
   return chunks
-}
-
-async function resolveVolcProvider(providerId?: string): Promise<ProviderConfig> {
-  if (providerId) {
-    const exact = await getProvider(providerId)
-    if (!exact) throw new Error(`未找到指定的火山引擎供应商：${providerId}`)
-    if (!exact.apiKey) throw new Error('所选火山引擎供应商尚未配置 API Key')
-    return exact
-  }
-  const all = await listProviders()
-  const summary =
-    all.find((p) => p.specId === 'volc-speech' && p.hasApiKey) ??
-    all.find((p) => p.specId === 'doubao' && p.hasApiKey)
-  if (!summary) {
-    throw new Error('未找到已配置密钥的火山引擎语音供应商，请先在「模型设置」中配置火山引擎，或切换为「本地离线」模式')
-  }
-  const found = await getProvider(summary.id)
-  if (!found?.apiKey) {
-    throw new Error('火山引擎供应商密钥不可用，请检查「模型设置」')
-  }
-  return found
 }
 
 /** 构造火山极速版鉴权 Header（兼容单 Key 与 appId:accessKey 两种写法）。 */

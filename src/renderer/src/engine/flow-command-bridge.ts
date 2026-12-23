@@ -11,6 +11,7 @@ import type {
   FlowCommandReceipt,
   FlowCommandGrant
 } from '@shared/agent-flow/commands'
+import { flowLocalMediaTarget, isFlowLocalMediaNode } from '@shared/agent-flow/local-media-contract'
 import { canonicalFlowJson, semanticProjectPayload } from '@shared/agent-flow/semantic-revision'
 import type { IpcEnvelope } from '@shared/contracts'
 import { deriveGraph } from '../canvas/graph'
@@ -284,6 +285,16 @@ export async function executeFlowCommandGrant(
 ): Promise<void> {
   grant = freeze(structuredClone(grant))
   if (grant.command.projectId !== projectId) throw new Error('FLOW_PROJECT_CONFLICT')
+  // Recheck the scoped adapter before handing any granted input to the regular canvas
+  // executor. Its physical list input must never become a media-library read grant.
+  const carrier = saved.nodes.find((node) => node.id === grant.command.targetNodeId)
+  if (carrier && isFlowLocalMediaNode(carrier.type)) {
+    const adapter = flowLocalMediaTarget(carrier)
+    if (!adapter || carrier.contractVersion !== grant.command.contractVersion)
+      throw new Error('FLOW_CONTRACT_MISMATCH')
+    if ([...grant.command.inputs, ...grant.inputs].some((entry) => !adapter.inputs.includes(entry.targetPortId)))
+      throw new Error('FLOW_INPUT_CONTRACT_INVALID')
+  }
   if (grant.humanTaskInputManifest && (
     grant.command.effectiveInputPlanHash ||
     !grant.command.scopedHumanTask ||

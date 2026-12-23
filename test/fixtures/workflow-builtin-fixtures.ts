@@ -1,7 +1,7 @@
 // Retired preset graphs kept only as contract fixtures for legacy workflows.
 import type { IconName } from '@renderer/components/Icon'
 
-// 历史契约样例；产品界面不再显示预置推荐模板。
+// 仅测试历史样例；产品的官方模板在 src/shared/official-flows 注册，不能由夹具回灌。
 export const BUILTIN_TEMPLATES: {
   name: string
   icon: IconName
@@ -113,9 +113,9 @@ export const BUILTIN_TEMPLATES: {
     ]
   },
   {
-    name: '分镜→3D预演',
-    icon: 'director',
-    desc: '分镜数据直接交给 3D 预演台进行镜头预演与手动发布',
+    name: '结构化分镜→分镜单',
+    icon: 'storyboard',
+    desc: '结构化分镜数据在分镜板编辑',
     nodes: [
       {
         type: 'structured',
@@ -135,12 +135,10 @@ export const BUILTIN_TEMPLATES: {
           ]
         })
       },
-      { type: 'storyboard', title: '分镜板', dx: 0, dy: 0 },
-      { type: 'director', title: '3D 预演台', dx: 400, dy: 0 }
+      { type: 'storyboard', title: '分镜板', dx: 0, dy: 0 }
     ],
     edges: [
-      { from: 0, to: 1, fromPort: 'out-json', toPort: 'in-json' },
-      { from: 1, to: 2, fromPort: 'out-json', toPort: 'in-storyboard' }
+      { from: 0, to: 1, fromPort: 'out-json', toPort: 'in-json' }
     ]
   },
   {

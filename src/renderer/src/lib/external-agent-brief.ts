@@ -107,7 +107,7 @@ export function buildExternalAgentBrief(projects: readonly BriefProjectSummary[]
     '   - **严禁凭猜测宣称成功**：所有结论必须以 `run_wait` / `composite_execute_wait` 终态和 `output_get` 真实结果为准。',
     '',
     '4. **按需发现与调用其余扩展能力**',
-    '   - `canvas_ops_search({ query, group, effect })`：检索 `library` / `history` / `provider` / `model` / `composite` / `diagnostics` / `director` / `node.runPlan` 等命名空间操作',
+    '   - `canvas_ops_search({ query, group, effect })`：检索 `library` / `history` / `provider` / `model` / `composite` / `diagnostics` / `node.runPlan` 等命名空间操作',
     '   - `canvas_ops_schema({ operationId })`：按需获取单个操作的精确 JSON `inputSchema`',
     '   - `canvas_ops_call({ operationId, input, idempotencyKey })`：经同一鉴权与人工确认门禁执行',
     '',

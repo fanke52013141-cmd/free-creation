@@ -33,7 +33,6 @@ import { vocalSeparateExecutor } from './vocalSeparate'
 import { videoFrameExecutor, videoClipExecutor, videoAudioExecutor } from './videoTransforms'
 import { codeExecutor } from './code'
 import { structuredExecutor } from './structured'
-import { directorExecutor } from './director'
 import { iterateExecutor } from './iterate'
 import { videoDepthExecutor, videoClayExecutor } from './videoAi'
 import { timelineExecutor } from './timeline'
@@ -85,10 +84,9 @@ export const EXECUTOR_REGISTRY = {
   storyboard: storyboardExecutor,
   'ai-process': aiProcessExecutor,
   iterate: iterateExecutor,
-  director: directorExecutor,
   // ── 退役节点（保留执行兼容，不再可创建）──
   script: scriptExecutor
-} satisfies Record<Exclude<NodeTypeId, 'group' | 'compose'>, NodeExecutor>
+} satisfies Record<Exclude<NodeTypeId, 'group' | 'compose' | 'director'>, NodeExecutor>
 
 /**
  * 按节点类型取出执行器。未注册的类型返回 undefined；运行器据此标记为「未实现」并跳过。
@@ -139,5 +137,4 @@ export {
   sanitizePortId
 } from './code'
 export { structuredExecutor } from './structured'
-export { directorExecutor } from './director'
 export { iterateExecutor, parseIterate, parseIterateResult } from './iterate'

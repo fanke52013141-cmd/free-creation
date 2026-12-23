@@ -80,6 +80,7 @@ type FixtureOptions = {
   staleTimeline?: boolean
   probeFailure?: boolean
   composeFailure?: boolean
+  canvasList?: boolean
   timelineUsesAsr?: boolean
   stopCompose?: boolean
 }
@@ -306,6 +307,7 @@ function fixture(opts: FixtureOptions = {}) {
             }
           ]
         : []),
+      ...(opts.canvasList ? [{ from: id.subtitle, fromPort: 'out-json', to: id.timeline, toPort: 'in-items' }] : []),
       { from: id.asr, fromPort: 'out-text', to: id.consumer, toPort: 'in-value' }
     ]
   )
@@ -608,6 +610,36 @@ function fixture(opts: FixtureOptions = {}) {
       const f = fixture({ timeline })
       expect(() => f.ledger.prepare(f.command(id.timeline, 'timeline'))).toThrow(code)
       expect(f.composeRequests).toEqual([])
+    })
+
+    it('matches the physical v3 list schema but never grants that port for a scoped media command', () => {
+      const f = fixture({ canvasList: true })
+      const target = f.file().nodes.find((node) => node.id === id.timeline)!
+      expect(target.contractVersion).toBe(3)
+      expect(target.ports.find((port) => port.id === 'in-items')).toMatchObject({
+        type: 'json', cardinality: 'one', schema: { id: 'list.items', version: 1 }
+      })
+      const command = f.command(id.timeline, 'timeline')
+      expect(command.inputs.map((entry) => entry.targetPortId)).toContain('in-items')
+      expect(() => f.ledger.prepare(command)).toThrow('FLOW_INPUT_MANIFEST_INCOMPLETE')
+      expect(f.composeRequests).toEqual([])
+      expect(f.assets.list(p, id.timeline, 'out-video')).toEqual([])
+    })
+
+    it('renderer refuses a canvas-only input added to either side of a media grant', async () => {
+      const f = fixture({ timeline: 'manual' })
+      const prepared = f.ledger.prepare(f.command(id.timeline, 'timeline'))
+      if (prepared.state !== 'ready') throw new Error('Expected a first media grant')
+      for (const side of ['inputs', 'command'] as const) {
+        const grant = structuredClone(prepared.grant)
+        if (side === 'inputs') grant.inputs[0].targetPortId = 'in-items'
+        else grant.command.inputs[0].targetPortId = 'in-items'
+        await expect(executeFlowCommandGrant(f.editor, p, [], grant, f.file())).rejects.toThrow(
+          'FLOW_INPUT_CONTRACT_INVALID'
+        )
+      }
+      expect(f.composeRequests).toEqual([])
+      expect(f.assets.list(p, id.timeline, 'out-video')).toEqual([])
     })
 
     it('executes ASR subtitle → timeline using the actual immutable subtitle receipt', async () => {

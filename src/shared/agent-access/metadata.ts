@@ -98,9 +98,6 @@ export const OPERATION_REQUIREMENTS: Record<string, readonly string[]> = {
   'chat.skill.bind': ['openProject', 'chatNode'],
   'chat.read': ['openProject', 'chatNode'],
   'chat.messages': ['openProject', 'chatNode'],
-  'director.publish.prepare': ['openProject', 'directorNode', 'shot'],
-  'director.publish.status': ['publishRequest'],
-  'director.publish.continue': ['publishRequest', 'humanAuthorization'],
   'provider.testConnection': ['savedProvider', 'networkConfirm'],
   'pi.capability.list': ['openProject', 'node'],
   'pi.capability.configure': ['openProject', 'node', 'desktopApproval'],
@@ -132,6 +129,11 @@ export const OPERATION_REQUIREMENTS: Record<string, readonly string[]> = {
 
 /** 业务错误码目录：code → 人读含义 + 调用方该做什么。 */
 export const ACCESS_ERROR_CATALOG: readonly { code: string; meaning: string; hint: string }[] = [
+  {
+    code: 'OFFICIAL_TEMPLATE_READ_ONLY',
+    meaning: '内置官方节点模板不可改名、覆盖或删除',
+    hint: '插入到已打开的画布，修改后用 node.library.compose 保存个人副本'
+  },
   {
     code: 'SKILL_CATALOG_PROJECT_INACTIVE',
     meaning: '技能目录要求目标项目已在桌面打开且有可信本机保存',

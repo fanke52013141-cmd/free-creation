@@ -38,7 +38,6 @@ export type IconName =
   | 'structured'
   | 'code'
   | 'storyboard'
-  | 'director'
   | 'upload'
   | 'assets'
   | 'workflow'
@@ -320,13 +319,6 @@ const PATHS: Record<IconName, React.ReactNode> = {
     <>
       <rect x="3" y="9" width="18" height="11" rx="1.5" />
       <path d="M3 9V6l16-4 1 4L3 10M7 5l3 3M13 3.5l3 3" />
-    </>
-  ),
-  // 3D 预演台：摄影机 + 透视地面网格 = 机位与空间，不再和深度视频共用菱形叠层。
-  director: (
-    <>
-      <rect x="3.5" y="7" width="10" height="8" rx="2" />
-      <path d="m13.5 9.5 5-2v7l-5-2" />
     </>
   ),
   upload: (

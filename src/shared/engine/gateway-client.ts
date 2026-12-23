@@ -122,6 +122,8 @@ export interface GatewayClient {
   /** 下载本地 SenseVoice 模型。 */
   asrDownloadModel?(): Promise<IpcEnvelope<import('../contracts').AsrLocalStatus>>
   /** 时间线素材元数据（时长/宽高/音轨）；只读探测，未接线时调用方按未知时长处理。 */
+  /** Bounded timeline lists must resolve against the current project's asset catalogue. */
+  listProjectMedia?(projectId: string): Promise<IpcEnvelope<MediaAsset[]>>
   probeMediaMetadata?(input: MediaMetadataProbeInput): Promise<IpcEnvelope<MediaMetadataProbeResult>>
   separateVocals(input: VocalSeparateInput): Promise<IpcEnvelope<VocalSeparationResult>>
   /** Best-effort cleanup for intermediate assets created inside a composite media operation. */

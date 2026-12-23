@@ -68,10 +68,7 @@ describe('标准连线 · 允许的组合', () => {
     expect(canConnect('sound-adjust', 'out-audio', 'speech', 'in-audio')).toBe(true)
     expect(canConnect('sound-adjust', 'out-video', 'video-frame', 'in-video')).toBe(true)
   })
-  it('导演台发布机位只连接到 camera 输入，不混入工程 JSON', () => {
-    expect(canConnect('director', 'out-camera', 'director', 'in-camera-preset')).toBe(true)
-    expect(canConnect('director', 'out-project', 'director', 'in-camera-preset')).toBe(false)
-  })
+
 
   it('文本 → 文本类节点（生图/视频/对话/配音/脚本/代码）', () => {
     const textOut = [
@@ -119,8 +116,8 @@ describe('标准连线 · 允许的组合', () => {
     expect(canConnect('video-clip', 'out-video', 'video-frame', 'in-video')).toBe(true)
   })
 
-  it('预演视频 → 视频运动参考（真实 video 端口连接）', () => {
-    expect(canConnect('director', 'out-preview-video', 'video', 'in-reference-video')).toBe(true)
+  it('白模视频 → 视频运动参考（真实 video 端口连接）', () => {
+    expect(canConnect('video-clay', 'out-video', 'video', 'in-reference-video')).toBe(true)
   })
 
   it('对话 markdown 输出 → 文本输入（text 与 markdown 互连）', () => {

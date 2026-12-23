@@ -25,14 +25,10 @@ describe('覆盖层点击外部关闭', () => {
     expect(search).not.toContain('aria-modal')
   })
 
-  it('确认对话框点击背景按取消处理，导演台背景点击关闭且保持焦点语义', () => {
+  it('确认对话框点击背景按取消处理', () => {
     const confirm = read('src/renderer/src/components/ConfirmDialog.tsx')
-    const director = read('src/renderer/src/canvas/DirectorStudioPanel.tsx')
     expect(confirm).toContain('<ModalShell')
     expect(confirm).toContain('onClose={() => resolve(false)}')
-    expect(director).toContain('onPointerDown={(event) => event.stopPropagation()}')
-    expect(director).toContain('if (event.target === event.currentTarget) onClose()')
-    expect(director).toContain('previousFocusRef.current?.isConnected')
   })
 
   it('媒体预览与图像/视频工作台关闭背景点击且不把指针事件交给画布', () => {

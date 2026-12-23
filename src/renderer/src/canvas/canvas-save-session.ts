@@ -36,6 +36,23 @@ export class CanvasSaveSession {
     return !reference || !sameDocument(reference, editor.store.getStoreSnapshot('document'))
   }
 
+  /** Latest graph reads must reflect new documents and edits that tldraw has not
+   * delivered to the debounced listener yet, without triggering a save. */
+  isUnsaved(
+    editor: Editor,
+    state: {
+      dirtyVersion: number
+      persistedVersion: number
+      inFlight: boolean
+    }
+  ): boolean {
+    return (
+      state.inFlight ||
+      state.dirtyVersion !== state.persistedVersion ||
+      this.hasUncommittedDocument(editor)
+    )
+  }
+
   hasChanges(
     changes: {
       added: object

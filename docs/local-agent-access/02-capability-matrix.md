@@ -185,7 +185,6 @@ A1.4 首包接续：[查询交付台账](08-a1-4-read-only-queries.md)。该包�
 | `storyboard@1`    | 分镜板    | A2 读写与确定性校验          | 无               | 保留字段标题映射，禁止隐式改 shots 语义                                |
 | `ai-process@1`    | AI 处理   | A2 读写；A3 模型任务         | 无               | 先定义输入/输出与供应商适配再开放                                      |
 | `iterate@2`       | 循环      | A2 读写；A4 执行             | 无               | 子流程、暂停、取消、并行、恢复需与宿主等价                             |
-| `director@3`      | 3D 预演台 | A2 读写；A4 `manual-publish` | 无               | Agent 只能准备输入/请求发布，不能绕过人工发布                          |
 | `agent@1`         | Agent     | A2 读写；A3 专用 Flow 协议   | 专用协议         | 使用任务、租约、最小输入、固定结果与恢复，不作为普通 target            |
 | `state-machine@1` | 状态机    | A2 读写；确定性执行          | 支持独立执行    | 执行不经网关，事件/条件/迁移由可信宿主裁决；外部接入执行仍按 A2/A3 推进 |
 | `ai-review@1`     | AI 审核   | A2 读写；A3 专用审核协议     | 专用协议         | 固定资产/规则/报告；质量拒绝不等于技术失败                             |
@@ -232,7 +231,7 @@ A1.4 首包接续：[查询交付台账](08-a1-4-read-only-queries.md)。该包�
 | A1   | Agent 列项目 → 新建 → 打开语义 DTO → 更新元数据 → 保存重开 → 导出；诊断包可查到安全关联                  | 重试不重复创建；版本冲突；导出失败清理临时文件；API Key/未授权路径不进入结果，正文不进入诊断 |
 | A2   | Agent 枚举 32 节点 → 读取每个契约 → 创建/更新/连线/保存重开；确定性节点产生可连接结果                    | 非 Active/legacy 新建拒绝；schema/基数/exclusiveGroup 拒绝；不合法边零部分提交               |
 | A3   | 对已适配模型节点提交固定输入 → `accepted` → 查询 → 成果资产/端口投影 → 项目重开；审核/任务沿既有协议继续 | 取消、供应商超时、unknown、命令冲突、语义修订冲突、重复 operationId；不会重放副作用          |
-| A4   | 导演台人工发布、代码 sandbox、循环恢复及可选 HTTP 分别完成专项路径                                       | 删除确认失效、sandbox 越权、网络越权、localhost Origin/令牌/DNS rebinding 防护               |
+| A4   | 代码 sandbox、循环恢复及可选 HTTP 分别完成专项路径                                       | 删除确认失效、sandbox 越权、网络越权、localhost Origin/令牌/DNS rebinding 防护               |
 
 对 A3/A4 的真实桌面验收必须使用隔离数据目录和有标识测试窗口，并在退出后清理；不得把单元测试数量写成“所有外部 Agent 已支持”。当前已有命令账本、流控、恢复和桌面测试位于 [flow-commands.ipc.ts](../../src/main/ipc/flow-commands.ipc.ts)、[command-ledger.ts](../../src/main/agent-flow/command-ledger.ts) 与 `test/agent-flow-*.test.ts`；对外适配器还必须增加与手动/桌面同源行为的 parity 测试。
 

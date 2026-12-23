@@ -8,8 +8,6 @@ import { jsonExecutor } from '@renderer/engine/executors/json'
 import { structuredExecutor } from '@renderer/engine/executors/structured'
 import { processorExecutor } from '@renderer/engine/executors/processor'
 import { storyboardExecutor } from '@renderer/engine/executors/storyboard'
-import { directorExecutor } from '@renderer/engine/executors/director'
-import { createDirectorProject } from '@renderer/nodes/director-data'
 import type { NodeExecutionContext, NodeExecutionResult } from '@renderer/engine/executor-types'
 import type { GatewayClient } from '@shared/engine/gateway-client'
 import type { NodeValue } from '@renderer/nodes/nodeValues'
@@ -460,110 +458,7 @@ describe('storyboardExecutor · 分镜解析分支', () => {
   })
 })
 
-describe('directorExecutor · 手动发布门禁', () => {
-  const camera = {
-    x: 0,
-    y: 1.6,
-    z: 5,
-    heading: 0,
-    pitch: 0,
-    focalLengthMm: 35,
-    aspectRatio: '16:9',
-    durationSec: 5,
-    fps: 25
-  }
 
-  it('没有已发布的媒体资产时跳过，不伪装成工作流成功', () => {
-    const { ctx } = makeCtx({
-      nodeType: 'director',
-      meta: {
-        nodeResult: JSON.stringify({
-          kind: 'director-publish',
-          version: 1,
-          publishedAt: 1,
-          shotId: 'shot-1',
-          camera
-        })
-      }
-    })
-    expect(directorExecutor(ctx)).toMatchObject({ status: 'skipped' })
-  })
-
-  it('有合法发布帧时允许工作流复用已发布输出', () => {
-    const project = createDirectorProject()
-    const shotId = project.activeShotId
-    const { ctx } = makeCtx({
-      nodeType: 'director',
-      config: JSON.stringify(project),
-      meta: {
-        nodeResult: JSON.stringify({
-          kind: 'director-publish',
-          version: 1,
-          publishedAt: 1,
-          projectRevision: 1,
-          shotId,
-          camera,
-          frame: { mediaId: 'asset-1', mediaPath: 'projects/p/frame.png', mime: 'image/png' }
-        })
-      }
-    })
-    expect(directorExecutor(ctx)).toEqual({ status: 'done' })
-  })
-
-  it('发布记录与当前导演工程修订不一致时必须跳过，并说明是「改过」而不是「没发布」', () => {
-    const project = createDirectorProject()
-    project.revision = 2
-    const { ctx } = makeCtx({
-      nodeType: 'director',
-      config: JSON.stringify(project),
-      meta: {
-        nodeResult: JSON.stringify({
-          kind: 'director-publish',
-          version: 1,
-          publishedAt: 1,
-          projectRevision: 1,
-          shotId: project.activeShotId,
-          camera,
-          frame: { mediaId: 'asset-1', mediaPath: 'projects/p/frame.png', mime: 'image/png' }
-        })
-      }
-    })
-    const result = directorExecutor(ctx)
-    expect(result).toMatchObject({ status: 'skipped' })
-    const reason = String((result as { reason?: string }).reason)
-    expect(reason).toContain('上次发布之后工程又改过')
-    expect(reason).not.toContain('尚未发布')
-    // 没连任何输入时不该扯「同步连线输入」，否则原因里出现了用户没做过的动作。
-    expect(reason).not.toContain('同步连线输入')
-  })
-
-  it('连了分镜但从未同步发布时，原因点名连线而不是让用户以为读不到', () => {
-    const project = createDirectorProject()
-    const { ctx } = makeCtx({
-      nodeType: 'director',
-      config: JSON.stringify(project),
-      inputs: new Map([
-        [
-          'in-storyboard',
-          [
-            {
-              type: 'json',
-              value: { kind: 'json', data: { shots: [] } },
-              source: { nodeId: 'u', portId: 'out-shots', runId: 'r1' },
-              createdAt: 0
-            }
-          ]
-        ]
-      ])
-    })
-    const result = directorExecutor(ctx)
-    const reason = String((result as { reason?: string }).reason)
-    expect(result.status).toBe('skipped')
-    expect(reason).toContain('尚未发布过输出')
-    expect(reason).toContain('已连接 分镜')
-    expect(reason).toContain('同步连线输入')
-  })
-})
 
 describe('执行器返回类型完整性', () => {
   it('所有执行器返回的对象 status 限于 done/skipped/failed', () => {
@@ -571,7 +466,7 @@ describe('执行器返回类型完整性', () => {
     results.push(jsonExecutor(makeCtx({ nodeType: 'json', text: '{}' }).ctx))
     results.push(processorExecutor(makeCtx({ nodeType: 'processor', text: '' }).ctx))
     results.push(storyboardExecutor(makeCtx({ nodeType: 'storyboard', text: '' }).ctx))
-    results.push(directorExecutor(makeCtx({ nodeType: 'director', text: '' }).ctx))
+
     for (const r of results) {
       expect(['done', 'skipped', 'failed']).toContain(r.status)
     }

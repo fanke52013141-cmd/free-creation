@@ -1,6 +1,6 @@
 import { FlowSkillStore } from '../agent-flow/skill-store'
 import { accessSkillAgent, chatNodeAgent, installAccessSkill, skillSummary } from './skills'
-import { listWorkflowTemplates, saveWorkflowTemplate } from '../store/workspace-state.repo'
+import { saveWorkflowTemplate } from '../store/workspace-state.repo'
 import { AgentRuntimeError } from '../../shared/agent-flow/runtime-contracts'
 import { createHash, createHmac, randomBytes, randomUUID } from 'node:crypto'
 import {
@@ -69,7 +69,6 @@ import {
   readHumanTaskOp,
   readStateMachineOp
 } from './flow-state-human-ops'
-import { runDirectorPublishOperation } from './director-publish-ops'
 import {
   assertProjectHasNoActiveTasks,
   buildImpactToken,
@@ -77,7 +76,7 @@ import {
   runProjectDelete,
   runProjectDeletePrecheck
 } from './project-delete-ops'
-import { runNodeLibraryOperation } from './node-library-ops'
+import { listNodeLibraryEntries, runNodeLibraryOperation } from './node-library-ops'
 import { runCompositeOperation } from './composite-ops'
 import { CompositeSelectionInput } from '../../shared/agent-access/composite-selection'
 import { COMPOSITE_OPERATION_IDS } from '../../shared/agent-access/ops/composite'
@@ -640,7 +639,7 @@ export class LocalAccessService {
           metadataCommitted = true
         })
       } else if (operationId === 'graph.patch.propose') {
-        result = proposeGraphPatchOp(this.options, id!, active, input)
+        result = await proposeGraphPatchOp(this.options, id!, active, input)
       } else if (operationId === 'graph.patch.confirm') {
         result = await confirmGraphPatchOp(
           this.options,
@@ -658,22 +657,6 @@ export class LocalAccessService {
         result = await executeGraphLayoutOp(this.options, id!, active, input, () => {
           metadataCommitted = true
         })
-      } else if (
-        operationId === 'director.publish.prepare' ||
-        operationId === 'director.publish.status' ||
-        operationId === 'director.publish.continue'
-      ) {
-        result = await runDirectorPublishOperation(
-          this.options,
-          operationId,
-          id!,
-          active,
-          input,
-          () => {
-            metadataCommitted = true
-          },
-          () => metadataCommitted
-        )
       } else if (
         operationId === 'project.open' ||
         // 仅"需要协调活动画布"的写入走 flush 握手；画布无关写入（如 media.import）
@@ -1448,20 +1431,8 @@ export class LocalAccessService {
       }
       case 'chat.skill.bind':
         throw new AccessFailure('ACTIVE_PROJECT_REQUIRED', 'desktop-ownership')
-      case 'director.publish.prepare':
-      case 'director.publish.status':
-      case 'director.publish.continue':
-        // 发布授权协议在 dispatch 里按桌面握手处理；走到这里说明宿主前置条件不成立。
-        throw new AccessFailure('ACTIVE_PROJECT_REQUIRED', 'desktop-ownership')
-      case 'node.library.list': {
-        const all = listWorkflowTemplates()
-        return {
-          total: all.length,
-          items: all
-            .slice(input.offset as number, (input.offset as number) + (input.limit as number))
-            .map(({ id, name, createdAt, nodeCount }) => ({ id, name, createdAt, nodeCount }))
-        }
-      }
+      case 'node.library.list':
+        return listNodeLibraryEntries(input)
       case 'node.library.save': {
         const file = projects.openProject(id)
         if (!file) throw new AccessFailure('NOT_FOUND', 'read')
@@ -1648,9 +1619,7 @@ export class LocalAccessService {
           errorCatalog: ACCESS_ERROR_CATALOG,
           limitations: [
             'DESKTOP_HANDSHAKE_REQUIRED',
-            'EXPORT_DIRECTORY_ONLY',
-            // 导演台是 manual-publish：外部只能申请，必须由人在 GUI 授权后继续。
-            'DIRECTOR_PUBLISH_REQUIRES_HUMAN_AUTHORIZATION'
+            'EXPORT_DIRECTORY_ONLY'
           ]
         }
       case 'node.type.list':

@@ -33,7 +33,7 @@ export function speechPorts(backend: SpeechBackend): {
     'audio',
     backend === 'indextts'
       ? '本地 IndexTTS 2.5 的音色参考音频：节点内可上传一段，或连接上游音频；单段不超过 15 秒（超出会被模型截断）。'
-      : `火山引擎语音合成 1.0 的可选参考音频；最多 ${VOLC_REFERENCE_AUDIO_MAX_COUNT} 段，节点上传项追加在连线音频之后；单段不超过 ${VOLC_REFERENCE_AUDIO_MAX_SECONDS} 秒 / ${VOLC_REFERENCE_AUDIO_MAX_BYTES / (1024 * 1024)} MB，支持 wav、mp3、pcm、ogg_opus。speaker ID 可与参考音频同时使用。`,
+      : `火山 1.5：WAV/MP3，每段 2–30 秒、≤15 MB，参考音频与 speaker 合计最多 6 段。1.0：最多 ${VOLC_REFERENCE_AUDIO_MAX_COUNT} 段，节点上传项追加在连线音频之后；单段不超过 ${VOLC_REFERENCE_AUDIO_MAX_SECONDS} 秒 / ${VOLC_REFERENCE_AUDIO_MAX_BYTES / (1024 * 1024)} MB，支持 wav、mp3、pcm、ogg_opus。speaker ID 可与参考音频同时使用。`,
     { cardinality: 'many' }
   )
   const inText = input(
@@ -42,7 +42,7 @@ export function speechPorts(backend: SpeechBackend): {
     'text',
     backend === 'minimax'
       ? '节点正文与上游文本合并后朗读。MiniMax 支持语气词标签和读音纠正；读音纠正格式为“词/(拼音)(拼音)”，例如“重庆/(chong2)(qing4)”，示例已预填在节点配置中。'
-      : '节点正文与一个或多个上游文本合并后进行朗读。',
+      : '节点正文与上游文本合并；方舟声音设计可写环境、音效或配乐提示。',
     {
       cardinality: 'many'
     }
@@ -55,13 +55,13 @@ export function speechPorts(backend: SpeechBackend): {
       ? 'MiniMax 异步语音合成（t2a_async_v2，默认通道）；支持语气词标签、音色 ID、情绪、语速、音量和音调。'
       : backend === 'indextts'
         ? '本地 IndexTTS 2.5 以参考音频克隆音色合成；输出 22050Hz 单声道 wav，不需要云端供应商与模型配置。'
-        : '火山引擎语音合成 1.0；参考音频可选，可使用 speaker ID，并调节语速、音量和音调；可选返回字幕时间轴。'
+        : '火山音频生成；参考音频可选，可使用 speaker ID，并调节语速、音量和音调；可选返回字幕时间轴。'
   )
   const outSubtitle = output(
     'out-subtitle',
     '字幕时间轴',
     'json',
-    '火山语音合成 1.0 在开启字幕时返回的分句时间轴；MiniMax 不产生该输出。',
+    '火山在开启字幕时返回的分句时间轴；MiniMax 不产生该输出。',
     { required: false, schema: VOICE_SUBTITLE }
   )
 

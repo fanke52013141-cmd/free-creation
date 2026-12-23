@@ -563,16 +563,6 @@
   background: rgba(251, 113, 133, 0.06);
 }
 
-.director-studio {
-  border: 1px solid rgba(231, 238, 247, 0.12);
-  box-shadow: 0 28px 72px rgba(0, 0, 0, 0.48);
-}
-
-.director-topbar,
-.director-panel-head {
-  border-color: rgba(231, 238, 247, 0.1);
-}
-
 /* ── P2: shared controls and result surfaces ───────────────────────────── */
 .side-panel :is(input:not([type='range'], [type='checkbox'], .assets-search), select, textarea),
 .node-contract-panel :is(input:not([type='range']):not([type='checkbox']), select, textarea),
@@ -1702,7 +1692,7 @@ button {
 }
 
 /* 统一可交互下拉框，保留原生 option 的可访问性，不再使用浏览器默认外观。 */
-:is(.node-card, .side-panel, .node-contract-panel, .chat-side-panel, .gw-panel, .director-studio)
+:is(.node-card, .side-panel, .node-contract-panel, .chat-side-panel, .gw-panel)
   select {
   min-height: 36px;
   padding: 0 34px 0 10px;
@@ -1733,13 +1723,13 @@ button {
     box-shadow 140ms ease;
 }
 
-:is(.node-card, .side-panel, .node-contract-panel, .chat-side-panel, .gw-panel, .director-studio)
+:is(.node-card, .side-panel, .node-contract-panel, .chat-side-panel, .gw-panel)
   select:hover {
   border-color: rgba(111, 207, 249, 0.42);
   background-color: var(--control-hover);
 }
 
-:is(.node-card, .side-panel, .node-contract-panel, .chat-side-panel, .gw-panel, .director-studio)
+:is(.node-card, .side-panel, .node-contract-panel, .chat-side-panel, .gw-panel)
   select:focus {
   border-color: rgba(99, 202, 249, 0.8);
   box-shadow: 0 0 0 3px var(--control-focus);
@@ -1747,12 +1737,12 @@ button {
 }
 
 .canvas-theme-light
-  :is(.node-card, .side-panel, .node-contract-panel, .chat-side-panel, .gw-panel, .director-studio)
+  :is(.node-card, .side-panel, .node-contract-panel, .chat-side-panel, .gw-panel)
   select {
   color-scheme: light;
 }
 
-:is(.node-card, .side-panel, .node-contract-panel, .chat-side-panel, .gw-panel, .director-studio)
+:is(.node-card, .side-panel, .node-contract-panel, .chat-side-panel, .gw-panel)
   select
   option {
   background: var(--canvas-raised-surface);
@@ -1760,7 +1750,7 @@ button {
 }
 
 .canvas-theme-light
-  :is(.node-card, .side-panel, .node-contract-panel, .chat-side-panel, .gw-panel, .director-studio)
+  :is(.node-card, .side-panel, .node-contract-panel, .chat-side-panel, .gw-panel)
   select
   option {
   color: #263743;
@@ -1927,7 +1917,7 @@ button {
 }
 
 .canvas-theme-light
-  :is(.node-card, .side-panel, .node-contract-panel, .chat-side-panel, .gw-panel, .director-studio)
+  :is(.node-card, .side-panel, .node-contract-panel, .chat-side-panel, .gw-panel)
   select {
   border-color: rgba(54, 69, 82, 0.2);
   background-color: rgba(255, 255, 255, 0.8);
@@ -4587,28 +4577,6 @@ button {
   border-color: color-mix(in srgb, var(--node-accent) 20%, var(--line));
 }
 
-.node-card.type-director .director-node-body {
-  box-sizing: border-box;
-  gap: 9px;
-  padding: 9px;
-}
-
-.node-card.type-director .director-node-preview {
-  border: 1px solid color-mix(in srgb, var(--node-accent) 29%, transparent);
-  border-radius: 10px;
-  background: linear-gradient(180deg, var(--card), var(--control-hover));
-}
-
-.node-card.type-director .director-node-frame {
-  border-color: color-mix(in srgb, var(--node-accent) 45%, #59616c);
-  box-shadow: 0 0 20px color-mix(in srgb, var(--node-accent) 10%, transparent);
-}
-
-.node-card.type-director .director-node-publish {
-  border-color: color-mix(in srgb, var(--node-accent) 20%, transparent);
-  background: color-mix(in srgb, var(--node-accent) 5%, #20242d);
-}
-
 .node-card :is(.node-audio-player, .vocal-result-card, .file-asset, .video-asset-card) {
   border-color: color-mix(in srgb, var(--node-accent) 22%, var(--line));
   border-radius: 9px;
@@ -5096,7 +5064,7 @@ button {
 
 @media (prefers-reduced-motion: reduce) {
   .node-card .node-empty-icon,
-  .node-card :is(.node-media, .node-audio-player, .director-node-preview) {
+  .node-card :is(.node-media, .node-audio-player) {
     animation: none !important;
     transition: none !important;
   }

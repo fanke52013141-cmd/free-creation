@@ -22,7 +22,7 @@ import { exportCanvasFlowGraph } from '../src/main/agent-flow/graph-canvas-expor
 
 const localMedia = [
   { kind: 'node', id: 'asr-subtitle', version: '1', outputPort: 'out-subtitle' },
-  { kind: 'node', id: 'timeline', version: '2', outputPort: 'out-video' }
+  { kind: 'node', id: 'timeline', version: '3', outputPort: 'out-video' }
 ] as const
 
 describe('FlowGraph capability admission matches the actual direct adapters', () => {
@@ -203,7 +203,7 @@ function scopedMediaGraph() {
         kind: 'capability',
         joinPolicy: 'all',
         participation: 'autonomous',
-        capability: 'timeline@2',
+        capability: 'timeline@3',
         params: { assembleMode: 'auto', render: { width: 640, height: 360 } },
         scopedInputs: { budgetBytes: 65536, selectors: [video, subtitle] }
       }

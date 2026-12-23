@@ -62,14 +62,14 @@
 | `image-edit` | P图 | 相框 + 斜向画笔（节点身份） | `image-gen`、`edit` |
 | `edit` | 通用编辑动作 | 铅笔/单笔触（只作动作） | `image-edit` |
 | `website` | 网址节点 | 浏览器窗 + 地址栏 + 地球 | `external`（动作）、`link` |
-| `video` | 视频生成 | 视频框（18×17，占满高度）+ 居中播放三角（不加下方箭头） | `director`、`video-asset` |
+| `video` | 视频生成 | 视频框（18×17，占满高度）+ 居中播放三角（不加下方箭头） | `video-asset` |
 | `video-asset` | 视频素材 | 胶片条 + 齿孔 + 播放三角 | `video`、`frame` |
 | `frame` | 视频取帧 | 加高胶片条 + 一条竖线 | `crop`、`clip` |
 | `clip` | 视频截取 | 加高胶片条 + 两条竖线（入点/出点） | `frame`、`split` |
 | `split` | 分割（动作） | 左右方括号实心 + 中间虚线切点 | `clip`、`split-left` |
 | `split-left` | 向左分割（保左删右） | 左方括号实心、右方括号虚线 | `split`、`split-right` |
 | `split-right` | 向右分割（保右删左） | 左方括号虚线、右方括号实心 | `split`、`split-left` |
-| `depth` | 深度视频 | 高重叠前后两框 + 斜向 Z 轴箭头 | `director`、`layers` |
+| `depth` | 深度视频 | 高重叠前后两框 + 斜向 Z 轴箭头 | `layers` |
 | `clay` | 白模视频 | 立体方块 + 右面播放三角 | `assets`、`depth` |
 | `audio` | 音频 | 五根节奏不同的声波线 | `video` |
 | `video-audio` | 截音频 | 完整音频波形被竖线切成两段 | `audio`、`speech` |
@@ -91,7 +91,6 @@
 | `json` | 结构化数据 | 花括号 + 三条平铺字段线 | `code`、`structured` |
 | `code` | 代码 | 尖括号 + 斜杠 | `json` |
 | `storyboard` | 分镜 | 胶片分格 | `video` |
-| `director` | 3D 预演台 | 单个摄影机（无地面底座） | `video`、`depth` |
 | `grid` | 布局/表格动作 | 四个独立方块 | `storyboard`、`image-split` |
 
 **节点图标与工具/动作图标互斥**：`mic` 只用于录音控件，`speech` 独占“文本行 + 喇叭 + 声波”作为语音合成节点身份；`check` 只表示“通过”动作，`ai-review` 用盾牌对勾表示审核节点；`workflow` 只表示流程入口，`state-machine` 用“三个状态圆 + 闭环迁移箭头”；`website` 用浏览器窗 + 地球，不再复用 `external` 动作箭头；`image-edit` 用相框 + 画笔，铅笔 `edit` 只作动作；`spark` 是品牌/AI 装饰点，`agent`、`ai-process` 各有独立轮廓。节点标题图标只描述“对象”，不得借用动作或状态语义。
@@ -128,7 +127,7 @@
 
 - 输出视觉母版与本规范。
 - 保持现有 `Icon.tsx` 的 public API，不改节点契约、不改任何布局和执行逻辑。
-- 识别需要优先重绘的高频图标：`image-gen`、`edit`、`frame`、`clip`、`processor`、`json`、`storyboard`、`director`、`assets`、`workflow`。
+- 识别需要优先重绘的高频图标：`image-gen`、`edit`、`frame`、`clip`、`processor`、`json`、`storyboard`、`assets`、`workflow`。
 
 ### I1 — 基础图标重绘
 

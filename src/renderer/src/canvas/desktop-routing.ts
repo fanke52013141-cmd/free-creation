@@ -24,8 +24,6 @@ const owners: Record<DesktopRequest['action'], 'app' | 'canvas'> = {
   'execute-canvas': 'canvas',
   'execute-nodes': 'canvas',
   'cancel-run': 'canvas',
-  'publish-authorize': 'canvas',
-  'director-publish': 'canvas',
   'flow-build': 'canvas',
   'flow-graph': 'canvas',
   history: 'canvas',
