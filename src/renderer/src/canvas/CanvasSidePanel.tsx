@@ -137,7 +137,7 @@ function WorkflowPanel({
   const [renamingTemplate, setRenamingTemplate] = useState<WorkflowTemplate | null>(null)
   const scrollRef = useRef<HTMLDivElement>(null)
   const needle = query.trim().toLocaleLowerCase()
-  const officialTemplates = useMemo(listOfficialFlowTemplates, [])
+  const officialTemplates = useMemo(() => listOfficialFlowTemplates(), [])
   const visibleOfficial = source === 'personal' || focusedCapabilityId ? [] : officialTemplates.filter(template =>
     [template.name, ...template.nodes.flatMap(node => [node.title, node.nodeType])]
       .some(value => value.toLocaleLowerCase().includes(needle)))

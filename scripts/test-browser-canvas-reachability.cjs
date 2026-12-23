@@ -67,7 +67,30 @@ async function main() {
           assert.ok((await page.getByLabel('搜索运行记录').boundingBox()).width > 120)
           assert.ok((await page.locator('.side-panel-title').boundingBox()).height <= 24)
         }
-        if (name !== '打开流程总览') await page.locator('.side-panel-empty').waitFor()
+        if (name === '打开节点流') {
+          // An empty project still ships with official flows. Check both that populated
+          // default view and the genuine personal/search empty states at each viewport.
+          const panel = page.locator('.workflow-panel')
+          const filters = panel.getByRole('group', { name: '节点流来源' })
+          const official = panel.getByRole('region', { name: '官方节点流模板' })
+          const master = official.getByRole('button', { name: '插入 人物标准设定', exact: true })
+          const status = panel.getByRole('status')
+          assert.equal(await filters.getByRole('button', { name: '全部' }).getAttribute('aria-pressed'), 'true')
+          await master.waitFor()
+          await filters.getByRole('button', { name: '我的' }).click()
+          await status.filter({ hasText: '右键画布节点，选择“保存节点”即可复用。' }).waitFor()
+          assert.equal(await official.count(), 0)
+          await filters.getByRole('button', { name: '官方模板' }).click()
+          await master.waitFor()
+          const search = panel.getByRole('textbox', { name: '搜索节点流' })
+          await search.fill('__qa_no_flow_matches__')
+          await status.filter({ hasText: '没有匹配的节点流。' }).waitFor()
+          assert.equal(await official.count(), 0)
+          await search.fill('')
+          await master.waitFor()
+        } else if (name !== '打开流程总览') {
+          await page.locator('.side-panel-empty').waitFor()
+        }
         await close.click()
         assert.equal(await button('切换编排虚线').getAttribute('aria-pressed'), original)
       }
@@ -129,7 +152,14 @@ async function main() {
     await page.locator('.project-create-category').first().waitFor()
     const chooseAll = page.locator('.project-create-category button').filter({ hasText: /^全选$/ })
     for (let i = 0; i < 6 && await chooseAll.count(); i++) await chooseAll.first().click()
-    assert.equal(await page.locator('.project-create-node.is-selected').count(), 35)
+    const activeLabels = await page.evaluate(async () =>
+      (await import('/src/nodes/registry.tsx')).allNodeTypes().map((node) => node.label).sort()
+    )
+    assert.ok(activeLabels.includes('分镜板'), 'expected active node registry')
+    assert.deepEqual(
+      (await page.locator('.project-create-node.is-selected .project-create-node-label').allTextContents()).sort(),
+      activeLabels, '全选应覆盖每一种可创建节点，不应包含下架节点'
+    )
     await click('保存设置')
     await page.locator('.project-create-category').first().waitFor({ state: 'detached' })
     for (const [width, height] of sizes) {
@@ -138,15 +168,15 @@ async function main() {
       const menu = page.locator('.node-menu')
       const categories = menu.locator('.node-menu-category-item')
       await categories.first().waitFor()
-      let count = 0
+      const reachableLabels = []
       for (const category of await categories.all()) {
         await category.hover()
         await category.locator('xpath=self::*[contains(@class,"active")]').waitFor()
         const buttons = await menu.locator('.node-menu-submenu .node-menu-item').all()
         for (const item of buttons) assert.ok(await hit(item), await item.innerText())
-        count += buttons.length
+        reachableLabels.push(...await menu.locator('.node-menu-submenu .node-menu-label').allTextContents())
       }
-      assert.equal(count, 35)
+      assert.deepEqual(reachableLabels.sort(), activeLabels, '右键菜单须覆盖每个已选节点且不重复')
       assert.ok(await hit(menu.getByLabel('后续版本开放')))
       await categories.filter({ hasText: '视频创作' }).hover()
       await menu.locator('.node-menu-submenu .node-menu-item').first().click()

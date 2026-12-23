@@ -31,15 +31,25 @@ export function arkOutputUrl(raw: unknown): string {
     throw new Error('方舟产物地址不属于受支持的 HTTPS 下载域名')
   return u.href
 }
+type ArkAudioReference = { type: 'audio_url'; audio_url: { url: string }; role: 'reference_audio' }
+type ArkAudioBody = {
+  model: typeof ARK_AUDIO_MODEL
+  content: [{ type: 'text'; text: string }, ...ArkAudioReference[]]
+  output_format: 'wav'
+  audio_config: { sample_rate: number; speech_rate?: number; loudness_rate?: number; pitch_rate?: number }
+  include?: 'subtitles.srt'[]
+  watermark: boolean
+}
+
 export function buildArkAudioBody(
   text: string,
   cfg: SpeechConfig,
   voiceId: string,
   urls: readonly string[]
-) {
+): ArkAudioBody {
   const mode = cfg.arkMode ?? 'speech'
   const speaker = voiceId.trim()
-  if (speaker && !/^[A-Za-z0-9_\-]+$/.test(speaker)) throw new Error('无效的方舟 speaker ID')
+  if (speaker && !/^[A-Za-z0-9_-]+$/.test(speaker)) throw new Error('无效的方舟 speaker ID')
   if (urls.length + Number(Boolean(speaker)) > 6) throw new Error('参考音频及音色 ID 合计最多 6 段')
   const refs = [...urls, ...(speaker ? ['speaker://' + speaker] : [])]
   const prompt = arkAudioPromptPrefix(mode, refs.length) + text.trim()
@@ -49,7 +59,7 @@ export function buildArkAudioBody(
     model: ARK_AUDIO_MODEL,
     content: [
       { type: 'text', text: prompt },
-      ...refs.map((url) => ({
+      ...refs.map((url): ArkAudioReference => ({
         type: 'audio_url',
         audio_url: { url },
         role: 'reference_audio'
@@ -71,7 +81,7 @@ export function buildArkAudioBody(
   }
 }
 type Artifact = { url?: unknown; format?: unknown }
-export function arkArtifacts(value: unknown) {
+export function arkArtifacts(value: unknown): { audio: string; subtitle: string | undefined } {
   const c = (value as { content?: { audios?: Artifact[]; subtitles?: Artifact[] } } | null)?.content
   if (!Array.isArray(c?.audios) || c.audios.length !== 1) throw new Error('方舟未返回单个音频产物')
   const sub = Array.isArray(c.subtitles) ? c.subtitles.find((x) => x?.format === 'srt') : undefined
@@ -83,7 +93,7 @@ export function arkArtifacts(value: unknown) {
 export async function readArkResult(
   url: string, limit: number, signal?: AbortSignal, allowEmpty = false,
   diagnostics?: GatewayDiagnosticsContext
-) {
+): Promise<Buffer> {
   // Signed URLs and raw network errors may contain tokens. Only record the bounded byte count and static phase.
   const phase = allowEmpty ? 'subtitle-download' : 'audio-download'
   const start = performance.now()
@@ -101,7 +111,7 @@ export async function readArkResult(
     throw error
   }
 }
-async function downloadArkBytes(url: string, limit: number, signal: AbortSignal | undefined, allowEmpty: boolean) {
+async function downloadArkBytes(url: string, limit: number, signal: AbortSignal | undefined, allowEmpty: boolean): Promise<Buffer> {
   const res = await fetch(arkOutputUrl(url), {
     redirect: 'error',
     signal: signal
@@ -132,7 +142,7 @@ async function downloadArkBytes(url: string, limit: number, signal: AbortSignal 
 }
 export function parseArkSubtitle(srt: string): SpeechSubtitle | undefined {
   if (!srt.trim()) return undefined
-  const ms = (s: string) => {
+  const ms = (s: string): number => {
     const [h, m, t, f] = s.split(/[:,.]/).map(Number)
     return ((h * 60 + m) * 60 + t) * 1000 + f
   }

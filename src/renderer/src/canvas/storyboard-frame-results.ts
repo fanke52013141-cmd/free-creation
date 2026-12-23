@@ -4,11 +4,13 @@ import { stableInputJson } from '@shared/engine/input-fingerprint'
 import type { NodeCardShape } from './NodeCardShape'
 import { deriveGraph } from './graph'
 
+type FrameTarget = { loop: TLShapeId; generator: TLShapeId }
+
 /** Look up a shot in its actual loop(s); position/finishing order and similarly named cards are irrelevant. */
-export function storyboardFrameTargets(editor: Editor, boardId: string) {
+export function storyboardFrameTargets(editor: Editor, boardId: string): FrameTarget[] {
   const graph = deriveGraph(editor)
   const byId = new Map(graph.nodes.map((n) => [n.id, n]))
-  const pairs: { loop: TLShapeId; generator: TLShapeId }[] = []
+  const pairs: FrameTarget[] = []
   for (const edge of graph.edges) {
     if (
       edge.from.nodeId !== boardId ||

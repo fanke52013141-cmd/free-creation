@@ -30,7 +30,7 @@ export async function saveImageContactSheet(
   projectId: string,
   assets: MediaAsset[],
   current: () => boolean
-) {
+): Promise<MediaAsset> {
   const cells = contactSheetLayout(assets.length)
   if (assets.some((a) => a.kind !== 'image')) throw new Error('看版只接受图片素材')
   const canvas = document.createElement('canvas')

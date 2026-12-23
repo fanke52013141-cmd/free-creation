@@ -21,8 +21,7 @@ describe('whole canvas admission binds real inputs and owns only its own prompt'
   it.each([
     ['human-task', 'humanTaskPending'],
     ['human-task', 'humanTaskView'],
-    ['human-task', 'humanTaskDraft'],
-    ['director', 'nodeResult']
+    ['human-task', 'humanTaskDraft']
   ])(
     '%s.%s changes while hashing reject the old plan, even without a new saved revision',
     async (nodeType, field) => {
@@ -32,6 +31,31 @@ describe('whole canvas admission binds real inputs and owns only its own prompt'
       await expect(pending).rejects.toThrow('REVISION_CONFLICT')
     }
   )
+
+  it('replacing a pinned text asset while hashing rejects the stale input, even at the same revision', async () => {
+    const pinned = (text: string): string =>
+      JSON.stringify({ version: 1, outputs: { 'out-text': { kind: 'text', text } } })
+    const { editor, node } = buildFlowEditor([
+      {
+        id: 'shape:asset',
+        nodeType: 'text',
+        meta: {
+          flowAssetRef: JSON.stringify({
+            assetId: 'asset-a',
+            versionId: 'v1',
+            sourcePortId: 'out-text'
+          }),
+          pinnedOutput: pinned('first')
+        }
+      }
+    ])
+    const first = await planWholeCanvas(editor, 'p')
+    const pending = planWholeCanvas(editor, 'p')
+    Object.assign(node('shape:asset')!.meta, { pinnedOutput: pinned('second') })
+    await expect(pending).rejects.toThrow('REVISION_CONFLICT')
+    expect(() => first.assertCurrent()).toThrow('REVISION_CONFLICT')
+    expect((await planWholeCanvas(editor, 'p')).scopeHash).not.toBe(first.scopeHash)
+  })
 
   it('same-revision edit during real fee confirmation prevents the first executor call', async () => {
     const { editor, node } = buildFlowEditor([

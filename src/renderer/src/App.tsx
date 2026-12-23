@@ -11,6 +11,7 @@ import { ProviderSettingsPanel } from './gateway/ProviderSettingsPanel'
 import { ModelCatalogPanel } from './gateway/ModelCatalogPanel'
 import { desktopOwner } from './canvas/desktop-routing'
 import { prepareCanvasDeparture } from './canvas/canvas-navigation'
+import { committedCanvasOpenVersion } from './canvas/agent-open-receipt'
 import { ensureCanvasSaved } from './canvas/flow-asset-actions'
 import { useEditorStore } from './stores/editor'
 import { useSaveCoordinator } from './stores/save-coordinator'
@@ -195,20 +196,20 @@ function Content(): React.JSX.Element {
               useEditorStore.getState().editor &&
               (before === request.projectId ||
                 useEditorStore.getState().editor !== previousEditor) &&
-              coordinator.deps &&
+              coordinator.deps?.projectId === request.projectId &&
               (before === request.projectId || coordinator.deps !== previousSaver) &&
-              coordinator.phase === 'saved' &&
               document.querySelector(`[data-local-agent-project="${request.projectId}"]`)
             )
               break
             if (Date.now() > deadline) throw new Error('CANVAS_NOT_READY')
             await new Promise((done) => setTimeout(done, 20))
           }
+          const graphVersion = await committedCanvasOpenVersion(request.projectId, request.expiresAt)
           window.api.replyLocalAgentDesktop({
             requestId: request.requestId,
             projectId: request.projectId,
             ok: true,
-            graphVersion: result.data.meta.graphVersion
+            graphVersion
           })
         } catch {
           // project:open claims main-process ownership before the new canvas mounts.

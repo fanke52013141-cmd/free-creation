@@ -7,6 +7,7 @@
 import { describe, it, expect, beforeAll } from 'vitest'
 import { registerAllNodeTypes } from './helpers/registerNodes'
 import { registerNodeType, unregisterNodeType } from '@renderer/nodes/registry'
+import { resolveCodePorts } from '@shared/engine/code-ports'
 import { iterationItemValue } from '@shared/engine/inputs'
 import {
   collectContractInputs,
@@ -526,6 +527,18 @@ describe('collectContractInputs · 成功路径', () => {
   })
 })
 
+// 代码节点仍支持 camera 动态端口；与画布一样，先按配置解析端口，再收集/封装数据包。
+function cameraCodeNode(id: string): CanvasNode {
+  const config = JSON.stringify({
+    source: 'return { camera: args.camera }',
+    params: [{ name: 'camera', type: 'camera' }],
+    outputName: 'camera',
+    outputType: 'camera'
+  })
+  const ports = resolveCodePorts(config)
+  return makeNode(id, 'code', { ports: [...ports.in, ...ports.out] })
+}
+
 describe('collectContractInputs · camera Schema', () => {
   it('接受机位 NodeValue 并把 camera Schema 校验应用到输入包', () => {
     const camera = {
@@ -539,20 +552,20 @@ describe('collectContractInputs · camera Schema', () => {
       durationSec: 5,
       fps: 25
     }
-    const edge = makeEdge('camera-edge', 'source', 'out-camera', 'target', 'in-camera-preset')
+    const edge = makeEdge('camera-edge', 'source', 'out-camera', 'target', 'in-param-camera')
     const outputs = outputsMap('source', {
       'out-camera': makePacket('camera', { kind: 'camera', data: camera }, {
         id: 'previs.camera',
         version: 1
       })
     })
-    const result = collectContractInputs(makeNode('target', 'director'), [edge], outputs)
+    const result = collectContractInputs(cameraCodeNode('target'), [edge], outputs)
     expect(result.errors).toEqual([])
-    expect(inputValue(result.value, 'in-camera-preset')).toEqual({ kind: 'camera', data: camera })
+    expect(inputValue(result.value, 'in-param-camera')).toEqual({ kind: 'camera', data: camera })
   })
 
   it('拒绝带错误 Schema 的机位包', () => {
-    const edge = makeEdge('camera-edge', 'source', 'out-camera', 'target', 'in-camera-preset')
+    const edge = makeEdge('camera-edge', 'source', 'out-camera', 'target', 'in-param-camera')
     const outputs = outputsMap('source', {
       'out-camera': makePacket(
         'camera',
@@ -560,8 +573,9 @@ describe('collectContractInputs · camera Schema', () => {
         { id: 'previs.camera', version: 1 }
       )
     })
-    const result = collectContractInputs(makeNode('target', 'director'), [edge], outputs)
-    expect(result.errors.some((error) => error.includes('校验失败'))).toBe(true)
+    const result = collectContractInputs(cameraCodeNode('target'), [edge], outputs)
+    expect(result.errors).toContainEqual(expect.stringMatching(/in-param-camera.*校验失败/))
+    expect(inputValue(result.value, 'in-param-camera')).toBeNull()
   })
 })
 
@@ -603,13 +617,14 @@ describe('buildOutputPackets · 输出契约校验', () => {
   })
 
   it('camera 输出按 previs.camera Schema 校验', () => {
-    const node = makeNode('director', 'director')
+    const node = cameraCodeNode('camera-output')
     const result = buildOutputPackets(
       node,
       { 'out-camera': { kind: 'camera', data: { focalLengthMm: 'bad' } } },
       'r1'
     )
-    expect(result.errors.some((error) => error.includes('previs.camera'))).toBe(true)
+    expect(result.errors).toContainEqual(expect.stringMatching(/out-camera.*previs\.camera@1/))
+    expect(result.value['out-camera']).toBeUndefined()
   })
 
   it('合法输出产生带来源的数据包', () => {

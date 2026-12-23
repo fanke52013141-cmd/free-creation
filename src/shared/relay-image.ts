@@ -1,3 +1,5 @@
+import type { Capability } from '@free-creation/model-contracts'
+
 // Fixed provider contract, not inferred from similarly named models at other origins.
 export const RELAY_IMAGE_BASE = 'https://api.999555999.com/v1'
 export const RELAY_IMAGE_MODELS = [
@@ -12,7 +14,7 @@ export const isRelayImageBase = (url: string | undefined): boolean =>
   url?.trim().replace(/\/+$/, '') === RELAY_IMAGE_BASE
 export const isRelayImageModel = (id: string): boolean =>
   (RELAY_IMAGE_MODELS as readonly string[]).includes(id)
-export const relayImageCapability = () => ({
+export const relayImageCapability = (): Capability => ({
   operation: 'image.generate' as const,
   asynchronous: false,
   streaming: false,

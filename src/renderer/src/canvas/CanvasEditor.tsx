@@ -1337,7 +1337,7 @@ export function CanvasEditor({
               window.api.replyLocalAgentDesktop({
                 requestId: request.requestId, projectId: project.id, ok: true, graphVersion,
                 result: planAgentCompositeSelection(deriveGraph(editor), request.compositeSelection, {
-                  graphVersion, unsaved: state.dirtyVersion !== state.persistedVersion
+                  graphVersion, unsaved: saveSession.current.isUnsaved(editor, state)
                 })
               })
               return
@@ -1432,7 +1432,7 @@ export function CanvasEditor({
                 graphVersion: graphVersionRef.current,
                 result: {
                   graphVersion: graphVersionRef.current,
-                  unsaved: save.dirtyVersion !== save.persistedVersion,
+                  unsaved: saveSession.current.isUnsaved(editor, save),
                   ...view
                 }
               })

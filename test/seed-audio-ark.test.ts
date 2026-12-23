@@ -33,9 +33,6 @@ vi.mock(
   '../src/main/gateway/factory',
   async () => await import('../src/main/gateway/gateway-error')
 )
-vi.mock('../src/main/gateway/generation-admission', () => ({
-  generationAdmission: { run: (_v: unknown, f: () => unknown) => f() }
-}))
 const base = 'https://ark.cn-beijing.volces.com/api/v3'
 const audio = 'https://ark-acg-cn-beijing.tos-cn-beijing.volces.com/files/result.wav'
 const sub = 'https://ark-acg-cn-beijing.tos-cn-beijing.volces.com/files/result.srt'

@@ -42,7 +42,7 @@ it('emits an actual 3840x2160 labelled PNG in selected order while leaving each 
     }
   })
   vi.stubGlobal('createImageBitmap', async (b: Blob) =>
-    Object.assign(await loadImage(Buffer.from(await b.arrayBuffer())), { close() {} })
+    Object.assign(await loadImage(Buffer.from(await b.arrayBuffer())), { close: () => undefined })
   )
   vi.stubGlobal('window', { api: { importMediaBuffer: persisted } })
   const before = JSON.stringify(src)

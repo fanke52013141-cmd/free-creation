@@ -25,6 +25,7 @@ import { agentOutputValue } from '@shared/agent-flow/video-adapter'
 import {
   buildOutputPackets,
   collectContractInputs,
+  type CollectedContractInputs,
   type ContractInputInjection,
   type ContractOutputs,
   portsOf
@@ -1363,7 +1364,7 @@ async function collectNodeInputs(
     getNodeType(node.type)?.ports.in.find((port) => port.id === injection.targetPortId)?.type
   if (node.type === 'image-gen' && injection.targetPortId === 'in-prompt' && injection.item.kind === FRAME_ITEM_KIND) {
     const incoming = executionPlan(ctx).incoming.get(node.id) ?? []
-    const collected = (injections: ContractInputInjection[]) => collectContractInputs(node, incoming, ctx.outputs, {
+    const collected = (injections: ContractInputInjection[]): CollectedContractInputs => collectContractInputs(node, incoming, ctx.outputs, {
       sourceNodes: executionPlan(ctx).byId, skippedNodes: ctx.skippedNodes,
       ignoreEdgeIds: controlEdges.map(edge => edge.id), injections
     })

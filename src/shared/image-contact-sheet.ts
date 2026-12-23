@@ -1,7 +1,10 @@
 /** A review copy, not a generator: never write to any input asset. */
 export const CONTACT_SHEET = { width: 3840, height: 2160, maxItems: 64 } as const
 
-export function contactSheetLayout(count: number) {
+type SheetRect = { x: number; y: number; width: number; height: number }
+type SheetCell = SheetRect & { label: string }
+
+export function contactSheetLayout(count: number): SheetCell[] {
   if (!Number.isInteger(count) || count < 1 || count > CONTACT_SHEET.maxItems)
     throw new Error('看版需要 1 至 64 张图片')
   const cols = Math.ceil(Math.sqrt(count))
@@ -23,10 +26,10 @@ export function contactSheetLayout(count: number) {
 }
 
 export function fitContactImage(
-  cell: ReturnType<typeof contactSheetLayout>[number],
+  cell: SheetCell,
   w: number,
   h: number
-) {
+): SheetRect {
   if (!Number.isFinite(w) || !Number.isFinite(h) || w <= 0 || h <= 0)
     throw new Error('无法读取图片尺寸')
   const scale = Math.min(cell.width / w, cell.height / h)
