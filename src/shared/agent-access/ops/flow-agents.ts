@@ -152,6 +152,7 @@ const flowTaskView = z
       nodeId: flowId, taskId: flowId, state: z.string().max(40)
     }).strict()).max(128).optional(),
     waitRevision: z.number().int().nonnegative(),
+    paused: z.boolean().optional(),
     humanGate: HumanGateViewSchema.optional(),
     humanDecisionPending: HumanDecisionPendingSchema.optional(),
     decisions: z.number().int().nonnegative(),

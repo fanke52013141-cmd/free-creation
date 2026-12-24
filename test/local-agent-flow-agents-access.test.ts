@@ -405,6 +405,7 @@ describe('flowAgent.inspect', () => {
       state: 'waiting',
       waitKind: null,
       waitReason: 'active-child',
+      paused: false,
       children: [{ nodeId: 'shape:child', taskId: 'task-child', state: 'running' }]
     })
   })

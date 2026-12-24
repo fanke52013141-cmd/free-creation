@@ -27,7 +27,7 @@ afterEach(() => {
   directories.splice(0).forEach((dir) => rmSync(dir, { recursive: true, force: true }))
 })
 
-function fixture(options: { dbPath?: string; optionalRetained?: boolean; secondTextPort?: boolean; adoption?: boolean; separateSource?: boolean; retainedOverBudget?: boolean; duplicateShortTextMarkdown?: boolean } = {}) {
+function fixture(options: { dbPath?: string; optionalRetained?: boolean; secondTextPort?: boolean; adoption?: boolean; separateSource?: boolean; retainedOverBudget?: boolean; duplicateShortTextMarkdown?: boolean; delegatedReceipts?: boolean } = {}) {
   const db = new Database(options.dbPath ?? ':memory:')
   dbs.push(db)
   migrateDatabase(db)
@@ -56,8 +56,8 @@ function fixture(options: { dbPath?: string; optionalRetained?: boolean; secondT
     }
   }
   const retainedNodeId = options.separateSource ? 'aux' : 'source'
-  const textRef = putAsset('out-text', { kind: 'text', text }, 1)
-  const jsonRef = putAsset('out-json', { kind: 'json', data: json }, 2, retainedNodeId)
+  const textRef = putAsset('out-text', { kind: 'text', text }, 1, options.delegatedReceipts ? 'underlying-processor' : 'source')
+  const jsonRef = putAsset('out-json', { kind: 'json', data: json }, 2, options.delegatedReceipts ? 'aux-processor' : retainedNodeId)
   const bigRef = options.duplicateShortTextMarkdown
     ? putAsset('out-big', { kind: 'text', text: 'b'.repeat(1200) }, 3)
     : null
@@ -167,6 +167,24 @@ function fixture(options: { dbPath?: string; optionalRetained?: boolean; secondT
           meta: {}
         }
       ]))
+    }
+  }
+  if (options.delegatedReceipts) {
+    // Desktop specialists finish with the processor's committed refs, not aliases on their own cards.
+    const rows = [
+      { nodeId: 'source', ref: textRef, port: 'out-text', value: { kind: 'text', text } },
+      { nodeId: 'aux', ref: jsonRef, port: 'out-json', value: { kind: 'json', data: json } }
+    ]
+    const snapshot = file.tldrawSnapshot as { store: Record<string, { meta: Record<string, unknown> }> }
+    for (const { nodeId, ref, port, value } of rows) {
+      const taskId = nodeId + '-task'
+      db.prepare(`INSERT INTO flow_agent_tasks
+        (thread,project_id,task_id,agent_node_id,snapshot_json,skills_json,state,output_refs_json)
+        VALUES (?, 'p', ?, ?, '{}', '[]', 'completed', ?)`).run(nodeId, taskId, nodeId, JSON.stringify([ref]))
+      snapshot.store[nodeId].meta = {
+        nodeRun: { runId: taskId, status: 'success', startedAt: 1, inputs: {} },
+        nodeResult: JSON.stringify({ schemaVersion: 1, taskId, outputs: { [port]: value } })
+      }
     }
   }
   const config = {
@@ -554,6 +572,25 @@ describe('human context budget admission through the public coordinator', () => 
       .contextManifest!.budget.usedBytes).toBe(1024)
     await expect(f.host.run({ ...exact, contextMaterial: 'changed' })).rejects.toMatchObject({ code: 'RESUME_CONFLICT' })
     expect(f.commands).toHaveLength(1)
+  })
+
+  it('resumes after a layout-only save when completed specialists returned their processors’ immutable refs', async () => {
+    const f = await waiting({ separateSource: true, delegatedReceipts: true })
+    expect(f.store.overview('p', 'main')!.contextMaterialWait?.retainedBytes).toBe(402)
+    const receipts = () => f.db.prepare('SELECT COUNT(*) AS n FROM flow_asset_submissions').get()
+    expect(receipts()).toEqual({ n: 0 })
+    await expect(f.host.run({ ...f.resume, contextMaterial: 'z'.repeat(800) })).rejects.toMatchObject({ code: 'FLOW_CONTEXT_OVER_BUDGET' })
+    expect(receipts()).toEqual({ n: 0 })
+    expect(f.store.latest('p', 'main')).toEqual(f.initial)
+    f.file.meta.graphVersion++ // A layout save does not change semantic revision.
+    await expect(f.host.run({ ...f.resume, contextMaterial: 'short' }))
+      .resolves.toMatchObject({ task: { state: 'waiting', code: 'HUMAN_ADOPTION_REQUIRED' } })
+    expect(f.commands).toHaveLength(1)
+    expect(f.commands[0].contextMaterial).toEqual({ targetPortId: 'in-text', text: 'short' })
+    expect(f.commands[0].inputs).toMatchObject([{ targetPortId: 'in-voice', assets: [{ sourceNodeId: 'aux', sourcePortId: 'out-json' }] }])
+    const child = f.store.latest('p', 'main')!.children.find((item) => item.nodeId === 'cap')!
+    expect(child.contextManifest?.entries).toMatchObject([{ value: 'y'.repeat(400) }, { value: 'short' }])
+    expect(receipts()).toEqual({ n: 1 })
   })
 
   it('reopens the same SQLite wait, rejects stale or unconfirmed resumes, and admits one corrected command', async () => {

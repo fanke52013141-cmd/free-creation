@@ -9,7 +9,6 @@ const os = require('node:os')
 const path = require('node:path')
 const {
   root,
-  sleep,
   cli,
   ok,
   launchApp,
@@ -281,18 +280,19 @@ async function run() {
     }
     const overview = async (mode, identity) =>
       (await drive(mode, 'flowRun.overview', identity)).overview
-    const recoveryStatus = async (mode) => ({
-      appStatus: await drive(mode, 'app.status', {}),
-      activeProjectId: await page.evaluate(async () => {
-        const { useAppStore } = await import('/src/stores/app.ts')
-        return useAppStore.getState().currentProject?.id ?? null
-      })
-    })
+    // The main process publishes its descriptor before the renderer restores the last
+    // project. Observe the actual project-specific tldraw canvas (not dev-only store
+    // imports or a second project.open that would contend with the waiting task).
+    const waitForCanvas = async (projectId) => {
+      const target = `.canvas-page[data-local-agent-project=${JSON.stringify(projectId)}] .tl-container`
+      await page.locator(target).first().waitFor({ state: 'visible', timeout: 60000 })
+    }
 
     const executePath = async (mode, restartAtAdoption) => {
       const created = await drive(mode, 'project.create', { name: `[TEST] ${mode} 多输入补料` })
       const projectId = created.meta.id
       await drive(mode, 'project.open', { projectId })
+      await waitForCanvas(projectId)
       const proposed = await drive(mode, 'flowGraph.propose', { projectId, graph: flowGraph() })
       assert(proposed.ok && proposed.preview?.buildId, `${mode} 真实建图预览生成`)
       const confirming = drive(mode, 'flowGraph.confirm', { projectId, buildId: proposed.preview.buildId })
@@ -300,7 +300,7 @@ async function run() {
       await confirming
       const identity = { projectId, nodeId: proposed.preview.coordinatorNodeId }
       const started = await drive(mode, 'flowAgent.run', { ...identity, action: 'start' })
-      assert(started.task.state === 'waiting' && started.task.code === 'FLOW_CONTEXT_OVER_BUDGET',
+      assert(started.task.paused === false && started.task.state === 'waiting' && started.task.code === 'FLOW_CONTEXT_OVER_BUDGET',
         `${mode} start 到达真实上下文超限等待`)
 
       let waiting = await overview(mode, identity)
@@ -348,9 +348,11 @@ async function run() {
         const relaunched = await launchApp(dir, '[TEST] 多输入补料与人工采用（重开）')
         app = relaunched.app
         page = relaunched.page
-        mcp = await startMcp(dir, relaunched)
+        mcp = await startMcp(dir, relaunched, 'full')
+        await waitForCanvas(projectId)
+        await attachCanvas(mode, identity)
         const reopenedTask = (await drive(mode, 'flowAgent.inspect', identity)).task
-        assert(reopenedTask.taskId === adoptedWait.task.taskId &&
+        assert(reopenedTask.paused === false && reopenedTask.taskId === adoptedWait.task.taskId &&
           reopenedTask.waitRevision === adoptedWait.task.waitRevision &&
           reopenedTask.code === 'HUMAN_ADOPTION_REQUIRED', `${mode} 重开保留同一采用等待和 waitRevision`)
         const persisted = await readRun(app, dir, adoptedWait.task.taskId)
@@ -359,42 +361,19 @@ async function run() {
           `${mode} 重开后采用标记和两份真实能力输出仍在`)
       }
 
-      const recovery = { firstError: null, attempts: [], samples: [] }
-      receipt.diagnostics ??= {}
-      receipt.diagnostics[mode] = { ...(receipt.diagnostics[mode] ?? {}), recovery }
-      let done
-      let lastError
-      for (let attempt = 0; attempt < 3 && !done; attempt++) {
-        try {
-          await attachCanvas(mode, identity)
-          const adoptionPending = drive(mode, 'flowAgent.run', {
-            ...identity,
-            action: 'continue',
-            eventId: `adoption-${mode}-${attempt}`,
-            expectedTaskId: adoptedWait.task.taskId,
-            expectedWaitRevision: adoptedWait.task.waitRevision
-          })
-          await confirm('允许继续')
-          done = await adoptionPending
-        } catch (error) {
-          lastError = error
-          recovery.firstError ??= String(error?.stack || error)
-          if (!String(error?.message ?? error).includes('FLOW_PROJECT_INACTIVE')) throw error
-          recovery.attempts.push({ attempt, error: String(error?.message ?? error) })
-          let active = false
-          for (let poll = 0; poll < 120; poll++) {
-            const sample = await recoveryStatus(mode)
-            recovery.samples.push(sample)
-            if (sample.activeProjectId === projectId) {
-              active = true
-              break
-            }
-            await sleep(250)
-          }
-          if (!active) break
-        }
-      }
-      if (!done) throw lastError
+      // Submit the persisted adoption once, after its matching canvas is ready.
+      // A failed write is evidence, not a reason to issue a fresh event ID.
+      if (!restartAtAdoption) await attachCanvas(mode, identity)
+      const [done] = await Promise.all([
+        drive(mode, 'flowAgent.run', {
+          ...identity,
+          action: 'continue',
+          eventId: `adoption-${mode}`,
+          expectedTaskId: adoptedWait.task.taskId,
+          expectedWaitRevision: adoptedWait.task.waitRevision
+        }),
+        confirm('允许继续')
+      ])
       assert(done.task.state === 'completed', `${mode} 人工采用后流程完成`)
       assert(done.outputs?.['out-text']?.text === MATERIAL, `${mode} 最终公开文本来自真实补料`)
 
@@ -454,7 +433,7 @@ async function run() {
     }
 
     receipt.runs.cli = await executePath('cli', false)
-    mcp = await startMcp(dir, launched)
+    mcp = await startMcp(dir, launched, 'full')
     receipt.runs.mcp = await executePath('mcp', true)
 
     fs.mkdirSync(path.dirname(evidenceFile), { recursive: true })

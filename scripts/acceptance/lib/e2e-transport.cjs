@@ -111,7 +111,7 @@ async function launchApp(dir, title = '[TEST] Agent remediation E2E', rendererUr
   }
 }
 
-async function startMcp(dir, expected) {
+async function startMcp(dir, expected, profile = 'core') {
   if (expected) {
     const current = readConnection(dir)
     if (current.instanceId !== expected.instanceId || current.pid !== expected.pid) {
@@ -120,7 +120,7 @@ async function startMcp(dir, expected) {
   }
   const transport = new StdioClientTransport({
     command: electronBinary(),
-    args: [cliEntry, 'mcp', 'serve', '--stdio', '--data-dir', dir],
+    args: [cliEntry, 'mcp', 'serve', '--stdio', '--profile', profile, '--data-dir', dir],
     env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' },
     stderr: 'pipe'
   })

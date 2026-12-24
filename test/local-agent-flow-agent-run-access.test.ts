@@ -223,6 +223,32 @@ describe('flowAgent 运行控制', () => {
     expect(data.refs).toEqual([])
   })
 
+  it.each(['cli', 'mcp-0123456789abcdef'])(
+    '%s returns a strict task receipt for a coordinator material wait, without rerunning it',
+    async (clientId) => {
+      const project = createProject('协调器等待回执')
+      active = project.id
+      const input = { projectId: project.id, nodeId: 'shape:coordinator', action: 'start' }
+      const task = {
+        ...taskView('waiting'), waitReason: 'human', code: 'FLOW_CONTEXT_OVER_BUDGET',
+        paused: false, children: [{ nodeId: 'shape:source', taskId: 'child-source', state: 'completed' }]
+      }
+      const port = publishFakePort({ runReply: { task, refs: [], outputs: {} } })
+      const idem = key()
+      const response = await call('flowAgent.run', input, idem, clientId)
+      expect(response.status, JSON.stringify(response.error)).toBe('completed')
+      expect(response.data).toMatchObject({ task })
+      expect((await call('flowAgent.run', input, idem, clientId)).data).toEqual(response.data)
+      expect(port.runs).toHaveLength(1)
+      const { operationResponseSchema } = await import('../src/shared/agent-access/registry')
+      const schema = operationResponseSchema('flowAgent.run')
+      const data = response.data as Record<string, unknown>
+      expect(schema.safeParse({ ...response, data: { ...data, task: { ...task, paused: true } } }).success).toBe(true)
+      expect(schema.safeParse({ ...response, data: { ...data, task: { ...task, paused: 'false' } } }).success).toBe(false)
+      expect(schema.safeParse({ ...response, data: { ...data, task: { ...task, internalPayload: {} } } }).success).toBe(false)
+    }
+  )
+
   it('预检失败时宿主 run 一次都不会被调用（付费路径不被触发）', async () => {
     const project = createProject('运行-预检失败')
     active = project.id

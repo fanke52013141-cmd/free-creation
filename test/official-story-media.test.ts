@@ -144,14 +144,24 @@ it('one reference per shot: missing named and unnamed bindings do not dispatch; 
     mime: 'image/png'
   })
   const observed: string[][] = []
+  const files = new Set(['hero', 'phone', 'yard'])
+  const checked: string[][] = []
   const restore = installWindowApi({
     ...fullModelCatalogApi(),
-    listMedia: async () => ({ ok: true, data: ['hero', 'phone', 'yard'].map(image) }),
+    listMedia: async () => ({ ok: true, data: [...files].map(image) }),
+    checkProjectMediaFiles: async (projectId: string, ids: string[]) => {
+      checked.push([...ids])
+      return {
+        ok: true,
+        data: { missingMediaIds: ids.filter((id) => projectId !== project || !files.has(id)) }
+      }
+    },
     gateway: {
       ...(makeChatGatewayApi().gateway as object),
       imageGenerate: async (r: { referenceMediaIds: string[] }) => {
         observed.push(r.referenceMediaIds)
         const id = 'out-' + observed.length
+        files.add(id)
         return mediaEnvelopeOk(id, 'projects/' + project + '/media/' + id + '.png', 'image/png')
       }
     }
@@ -190,6 +200,7 @@ it('one reference per shot: missing named and unnamed bindings do not dispatch; 
     expect(observed.map((i) => i.join(',')).sort()).toEqual(['hero', 'phone', 'yard'])
     expect((await run()).every((i) => i.status === 'reused')).toBe(true)
     expect(observed).toHaveLength(3)
+    expect(checked.map((ids) => [...ids].sort())).toEqual([['out-1'], ['out-1', 'out-2', 'out-3']])
   } finally {
     restore()
     undo()

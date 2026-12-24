@@ -2067,13 +2067,13 @@ export class FlowCoordinatorHost {
     const round = body ? (iterations[body.carrierId] ?? 1) : iterations[stage.nodeId]
     const taskId = this.graphStageTaskId(run, stage.nodeId, round)
     return this.capabilityMaterialPlan(run, file, node, stage, facts, taskId,
-      this.selectedIncomingEdges(run, stage, graph, facts, edgeState)).retainedBytes
+      this.selectedIncomingEdges(run, stage, graph, facts, edgeState), 'preview').retainedBytes
   }
 
   /** Resolve the very same pinned ports for admission, the UI budget and command dispatch. */
   private capabilityMaterialPlan(
     run: CoordinationRun, file: ProjectFile, node: CanvasNode, next: FlowNode, facts: StageEntryFacts,
-    taskId: string, selectedEdges: FlowGraph['edges']
+    taskId: string, selectedEdges: FlowGraph['edges'], mode: 'preview' | 'dispatch'
   ): CapabilityMaterialPlan {
     const materialRefs = new Map<FlowGraph['edges'][number], AgentFlowAssetRef>()
     const inputPorts = node.ports.filter((port) => port.dir === 'in')
@@ -2113,6 +2113,8 @@ export class FlowCoordinatorHost {
     }
     const plans: MaterialEdgePlan[] = []
     for (const edge of materialEdges) {
+      // This entire target is replaced. Its immutable delivery was already validated to build the original manifest.
+      if (edge.to.portId === materialPortId) continue
       const upstream = run.children
         .filter((child) => child.nodeId === edge.from.nodeId && child.state === 'completed')
         .at(-1)
@@ -2127,7 +2129,7 @@ export class FlowCoordinatorHost {
       if (ref) value = this.assets.resolveInputs(run.projectId, [ref])[0]!.value
       else {
         try {
-          const version = this.assets.submit({
+          const request = {
             projectId: run.projectId,
             nodeId: edge.from.nodeId,
             portId: edge.from.portId,
@@ -2135,9 +2137,15 @@ export class FlowCoordinatorHost {
             expectedGraphVersion: file.meta.graphVersion,
             traceId: run.traceId,
             spanId: run.spanId
-          })
-          ref = version.ref
-          value = version.value
+          }
+          // Never commit an alias while merely estimating the human wait. A later layout
+          // save may advance graphVersion, but must not conflict with a phantom first submit.
+          if (mode === 'preview') value = this.assets.previewSubmission(request)
+          else {
+            const version = this.assets.submit(request)
+            ref = version.ref
+            value = version.value
+          }
         } catch (error) {
           if (
             port.required === false &&
@@ -2148,7 +2156,7 @@ export class FlowCoordinatorHost {
           throw error
         }
       }
-      materialRefs.set(edge, ref)
+      if (ref) materialRefs.set(edge, ref)
       const sourceFact = facts.deliveries.find(
         (delivery) => delivery.stageKey === edge.from.nodeId
       )
@@ -2165,9 +2173,7 @@ export class FlowCoordinatorHost {
         ], { includeAllCandidates: true })
       })
     }
-    const retainedPlans = plans.filter(
-      (plan) => plan.edge.to.portId !== materialPortId && plan.manifest.entries.length > 0
-    )
+    const retainedPlans = plans.filter((plan) => plan.manifest.entries.length > 0)
     // Preserve the exact per-edge values. assembleContextManifest performs the
     // only global dedupe, so a prior global projection cannot drop or swap them.
     const preserved = retainedPlans.flatMap((plan) => plan.manifest.entries)
@@ -2242,7 +2248,7 @@ export class FlowCoordinatorHost {
       contextManifest = original
       selectedEdges = this.selectedIncomingEdges(run, next, graph, facts, edgeState)
       if (!material && next.inputs.overflow === 'ask-human' && original.budget.exceeded) {
-        const plan = this.capabilityMaterialPlan(run, file, node, next, facts, taskId, selectedEdges)
+        const plan = this.capabilityMaterialPlan(run, file, node, next, facts, taskId, selectedEdges, 'preview')
         return this.waitForContextBudget(run, original, plan.retainedBytes)
       }
       if (original.missing.some((entry) => entry.required))
@@ -2256,7 +2262,7 @@ export class FlowCoordinatorHost {
         // Original overflow may already have dropped optional candidates. Rebuild the
         // complete contribution universe before applying the confirmed replacement,
         // then re-apply the original budget to the exact effective set.
-        const plan = this.capabilityMaterialPlan(run, file, node, next, facts, taskId, selectedEdges)
+        const plan = this.capabilityMaterialPlan(run, file, node, next, facts, taskId, selectedEdges, 'dispatch')
         materialPortId = plan.materialPortId
         materialRefs = plan.materialRefs
         const { retainedPlans, preserved, retainedBytes } = plan

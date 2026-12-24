@@ -2459,16 +2459,19 @@ if (
           const {createEdge}=await import('/src/canvas/graph.ts');
           for(const [from,port,to,target] of [['shape:cg-source','out-text','shape:cg-first','in-text'],['shape:cg-source','out-text','shape:cg-p1','in-value'],['shape:cg-first','out-text','shape:cg-cap','in-value']])if(!createEdge(editor,{shapeId:from,portId:port},{shapeId:to,portId:target}))throw new Error('CG_EDGE_MISSING');
           await ensureCanvasSaved();await delay();
+          window.__reviewAcceptanceStage='capability-initial-context-wait';
           const button=document.querySelector('[data-node-id="shape:cg-root"] .node-standard-primary');if(!button||button.disabled)throw new Error('CG_ROOT_BUTTON_UNAVAILABLE');button.click();
           const inspectRoot=()=>window.api.inspectFlowAgent({projectId,nodeId:'shape:cg-root'}).then(value);
           let root;for(let i=0;i<600;i++){root=await inspectRoot();if(root?.state==='waiting'&&root.code==='FLOW_CONTEXT_OVER_BUDGET')break;if(root?.state==='completed')break;if(root&&['blocked','failed'].includes(root.state))throw new Error(root.code||'CG_ROOT_FAILED');await delay();}
           if(!root||root.state!=='waiting'||root.code!=='FLOW_CONTEXT_OVER_BUDGET')throw new Error('CG_CONTEXT_WAIT_MISSING');
+          window.__reviewAcceptanceStage='capability-material-form';
           const panelBtn=document.querySelector('[aria-label="打开流程总览"]');if(!panelBtn)throw new Error('CG_PANEL_BUTTON_MISSING');panelBtn.click();
           let field;for(let i=0;i<100&&!field;i++){field=document.querySelector('textarea[aria-label="替代上下文材料"]');if(!field)await delay();}
           if(!field)throw new Error('CG_CONTEXT_FORM_MISSING');
           const setFieldValue=(el,txt)=>{Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(el,txt);el.dispatchEvent(new Event('input',{bubbles:true}));};
           setFieldValue(field,'隔离补料');await delay();
           const submitButton=[...document.querySelectorAll('.fo-now-cta')].find(button=>button.textContent.trim()==='提交材料并继续');
+          window.__reviewAcceptanceStage='capability-submit-material-for-adoption';
           if(!submitButton||submitButton.disabled)throw new Error('CG_CONTEXT_SUBMIT_UNAVAILABLE');submitButton.click();
           // BL-21：capability 声明 decider:'human'——AI 产出先等待人工采用，再放行下游。
           let adoptionWait=null;
@@ -2493,6 +2496,7 @@ if (
           const currentWait=await inspectRoot();
           if(currentWait?.taskId!==adoptionWait.taskId||currentWait.state!=='waiting'||currentWait.waitRevision!==adoptionWait.waitRevision||
              currentWait.code!=='HUMAN_ADOPTION_REQUIRED'||!adoptButton.isConnected||adoptButton.disabled)throw new Error('CG_ADOPTION_WAIT_CHANGED');
+          window.__reviewAcceptanceStage='capability-adopt-fixed-output';
           adoptButton.click();
           for(let i=0;i<1800;i++){root=await inspectRoot();if(root?.state==='completed')break;if(root&&['blocked','failed'].includes(root.state))throw new Error(root.code||'CG_ROOT_FAILED');await delay();}
           if(root?.state!=='completed')throw new Error('CG_ROOT_TIMEOUT');

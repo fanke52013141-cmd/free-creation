@@ -25,9 +25,11 @@ import {
   FlowAssetError,
   type AssetSubmit,
   type FlowAssetVersion,
+  type FlowAssetValue,
   type FlowAssetSummary
 } from '../../shared/agent-flow/assets'
 
+const fixedContentSha256 = z.string().regex(/^[a-f0-9]{64}$/)
 const id = AssetSubmitSchema.shape.projectId
 const humanEditSchema = z
   .object({
@@ -93,10 +95,20 @@ export class FlowAssetStore {
     private readonly project: (id: string) => ProjectFile | null
   ) {}
 
-  submit(
-    raw: AssetSubmit,
-    commandPermit?: { commandId: string; leaseId: string }
-  ): FlowAssetVersion {
+  submit(raw: AssetSubmit, commandPermit?: { commandId: string; leaseId: string }): FlowAssetVersion {
+    return this.projectSubmission(raw, 'commit', commandPermit)
+  }
+
+  /** Main-only read: validate the same source and output as submit, without issuing a fixed version or receipt. */
+  previewSubmission(raw: AssetSubmit): FlowAssetValue {
+    return this.projectSubmission(raw, 'preview')
+  }
+
+  private projectSubmission(raw: AssetSubmit, mode: 'preview'): FlowAssetValue
+  private projectSubmission(raw: AssetSubmit, mode: 'commit', commandPermit?: { commandId: string; leaseId: string }): FlowAssetVersion
+  private projectSubmission(
+    raw: AssetSubmit, mode: 'preview' | 'commit', commandPermit?: { commandId: string; leaseId: string }
+  ): FlowAssetVersion | FlowAssetValue {
     const input = AssetSubmitSchema.parse(raw)
     const signature = hash(JSON.stringify([input.nodeId, input.portId, input.expectedGraphVersion]))
     let phase = 'project-read'
@@ -115,7 +127,7 @@ export class FlowAssetStore {
           phase = 'receipt-read'
           const version = this.read(input.projectId, previous.version_id)
           phase = 'transaction-commit'
-          return version
+          return mode === 'preview' ? version.value : version
         }
         phase = 'revision'
         if (project.meta.graphVersion !== input.expectedGraphVersion)
@@ -344,8 +356,15 @@ export class FlowAssetStore {
           )
             fail('ASSET_OUTPUT_INVALID')
         }
-        const body = JSON.stringify(value)
+        // Canvas media may omit a digest; fixed image/audio values never may. Both
+        // paths expose exactly the same checked value after its bytes were verified above.
+        const fixedValue: FlowAssetValue =
+          value.kind === 'image' || value.kind === 'audio'
+            ? { ...value, contentSha256: fixedContentSha256.parse(value.contentSha256) }
+            : value
+        const body = JSON.stringify(fixedValue)
         if (Buffer.byteLength(body, 'utf8') > 1024 * 1024) fail('ASSET_VALUE_TOO_LARGE')
+        if (mode === 'preview') return fixedValue
         phase = 'version-persist'
         const versionId =
           fixedAgentOutput && fixedAgentOutput.digest === hash(body)
