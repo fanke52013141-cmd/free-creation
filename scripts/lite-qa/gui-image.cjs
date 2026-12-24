@@ -65,9 +65,9 @@ async function pick(page,scope,label,choice,beforeChoose){
   await trigger(scope,label).click()
   const menu=page.locator('.app-select-content')
   await menu.waitFor()
-  const choices=await menu.getByRole('option').allTextContents()
+  const choices=await menu.getByRole('option',{disabled:false}).allTextContents()
   assert.ok(choices.includes(choice),'requested GUI option absent: '+label)
-  if(beforeChoose)await beforeChoose(choices)
+  if(beforeChoose)await beforeChoose(choices,menu)
   await menu.getByRole('option',{name:choice,exact:true}).click()
   await menu.waitFor({state:'detached'})
   return choices
@@ -83,7 +83,7 @@ function providerButton(modal,name){
 }
 async function newProvider(modal,name,baseURL){
   await modal.getByRole('button',{name:'新建',exact:true}).click()
-  await modal.getByRole('button',{name:/OpenAI 兼容端点/}).click()
+  await modal.getByRole('button',{name:/^OpenAI 兼容端点（/u}).click()
   await modal.getByLabel('名称',{exact:true}).fill(name)
   await modal.getByLabel('Base URL',{exact:true}).fill(baseURL)
 }
@@ -128,7 +128,8 @@ async function configureExactRelayViaGui(page,evidence){
     const model=trigger(modal,'模型 ID（第 1 行）')
     await model.waitFor()
     assert.equal(await model.innerText(),modelId,'exact image relay must default to 2.6')
-    const choices=await pick(page,modal,'模型 ID（第 1 行）',modelId,async items=>{
+    const choices=await pick(page,modal,'模型 ID（第 1 行）',modelId,async (items,menu)=>{
+      assert.deepEqual(await menu.getByRole('option',{disabled:true}).allTextContents(),['选择文生图模型'],'only the placeholder may be disabled')
       assert.deepEqual(items.slice().sort(),relayModels.slice().sort(),'exact relay must offer only its five image models')
       await evidence('04-exact-relay-model-list') // before entering any dummy token
     })

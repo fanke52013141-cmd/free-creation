@@ -133,7 +133,7 @@ async function modelSettings(page) {
 async function configureEditModel(page, fixture, evidence) {
   const modal = await modelSettings(page)
   await modal.getByRole('button', { name: '新建', exact: true }).click()
-  await modal.getByRole('button', { name: /OpenAI 兼容端点/ }).click()
+  await modal.getByRole('button', { name: /^OpenAI 兼容端点（/u }).click()
   await modal.getByLabel('名称', { exact: true }).fill(providerName)
   await modal.getByLabel('Base URL', { exact: true }).fill(fixture.baseURL)
   const rows = modal.locator('.gw-model-row')

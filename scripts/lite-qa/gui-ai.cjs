@@ -83,7 +83,7 @@ async function configureTextViaGui(page,fixture,evidence){
   const panel=page.getByRole('dialog',{name:'模型供应商',exact:true})
   await panel.waitFor()
   await panel.getByRole('button',{name:'新建',exact:true}).click()
-  await panel.getByRole('button',{name:/OpenAI 兼容端点/}).click()
+  await panel.getByRole('button',{name:/^OpenAI 兼容端点（/u}).click()
   await panel.getByLabel('名称',{exact:true}).fill(providerName)
   await panel.getByLabel('Base URL',{exact:true}).fill(fixture.baseURL)
   const rows=panel.locator('.gw-model-row')

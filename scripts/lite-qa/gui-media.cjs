@@ -241,7 +241,10 @@ async function timelineDrop(page,dialog,asset,trackIndex) {
   const lane=dialog.locator('.tl-lane').nth(trackIndex)
   const bounds=await lane.boundingBox()
   assert.ok(bounds&&bounds.width>12&&bounds.height>0,'missing visible timeline lane')
-  await drag(page,source,{x:bounds.x+4,y:bounds.y+bounds.height/2})
+  // Aim 25ms from the start at the actual displayed CSS/time scale.
+  const dx=await lane.evaluate(el=>Number(el.dataset.timelinePps)*0.025*el.getBoundingClientRect().width/el.offsetWidth)
+  assert.ok(Number.isFinite(dx)&&dx>0&&dx<bounds.width,'timeline lane scale invalid')
+  await drag(page,source,{x:bounds.x+dx,y:bounds.y+bounds.height/2})
   await lane.locator('.tl-clip[data-media-id='+JSON.stringify(asset.id)+']').waitFor({timeout:30000})
 }
 async function guiTimelineCase(page,id,root,resources,video,audio,evidence) {
