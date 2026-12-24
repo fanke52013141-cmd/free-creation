@@ -1,3 +1,4 @@
+import { CANVAS_STRUCTURE_TRANSFER_AVAILABLE } from './canvas-quick-actions'
 import { TopbarIconButton } from '../components/TopbarIconButton'
 import { useState } from 'react'
 import type { ProjectMeta } from '@shared/types'
@@ -12,8 +13,10 @@ interface CanvasTransferMenuProps {
   project: ProjectMeta
 }
 
-export function CanvasTransferMenu({ project }: CanvasTransferMenuProps): React.JSX.Element {
+export function CanvasTransferMenu({ project }: CanvasTransferMenuProps): React.JSX.Element | null {
   const [busy, setBusy] = useState(false)
+  // Portable editions accept project backups, not reusable .canvasflow structures.
+  if (!CANVAS_STRUCTURE_TRANSFER_AVAILABLE) return null
 
   const exportStructure = async (): Promise<void> => {
     const editor = useEditorStore.getState().editor

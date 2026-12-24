@@ -96,6 +96,16 @@ describe('webSearch.run 执行与归一', () => {
     })
   })
 
+  it('rejects a pinned image relay registered under the search connection ID before sending', async () => {
+    mockedGetProvider.mockResolvedValue({
+      id: 'doubao-search', baseURL: 'https://api.999555999.com/v1', apiKey: 'fixture-only'
+    } as never)
+    await expect(runWebSearchOperation('webSearch.run', {
+      query:'测试', confirmNetwork:true, confirmCost:true
+    })).rejects.toMatchObject({ code:'WEB_SEARCH_NO_KEY' })
+    expect(mockedSearch).not.toHaveBeenCalled()
+  })
+
   it('上游 GatewayError 归一为稳定码', async () => {
     mockedGetProvider.mockResolvedValue({ id: 'doubao-search', apiKey: 'vault-key' } as never)
     mockedSearch.mockRejectedValue(new GatewayError('WEB_SEARCH_RATE_LIMITED', 'rate limited'))

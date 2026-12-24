@@ -195,7 +195,7 @@ describe('pinned text-only relay', () => {
       }
       vi.stubEnv('OPENAI_API_KEY', key)
       vi.stubEnv('OPENAI_BASE_URL', RELAY_IMAGE_BASE)
-      await expect(host.saveConnection({ ...cn, apiKey: key })).rejects.toThrow('环境密钥')
+      await expect(host.saveConnection({ ...cn, apiKey: key })).rejects.toThrow('SECRET_ENCRYPTION_UNAVAILABLE')
       await host.saveConnection(cn)
       const model = {
         id: 'm-999',

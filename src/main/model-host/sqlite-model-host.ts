@@ -1,5 +1,5 @@
 import { isRelayImageBase, isRelayImageModel, relayImageCapability } from '../../shared/relay-image'
-import { relayEnvSecret } from '../gateway/relay-image-env'
+import { relayEnvSecret, relayImageCredentialTarget } from '../gateway/relay-image-env'
 // Desktop host for the new model module. It starts from its own tables and never reads or
 // converts the legacy gateway providers table. Provider adapters receive secrets only through
 // readSecretForRequest(); renderer and model catalog callers only receive the redacted Connection shape.
@@ -28,7 +28,7 @@ import type {
   VoicePort
 } from '@free-creation/model-runtime'
 import { endpointBindingChanged, originOf } from '@free-creation/model-runtime'
-import { decryptSecret, encryptSecret, parseVaultRef, vaultRef } from '../gateway/keycrypto'
+import { decryptSecret, encryptSecret, encryptRelayImageSecret, isEncryptedSecret, parseVaultRef, vaultRef } from '../gateway/keycrypto'
 import { assertLicenseActive } from '../security/license/gate'
 import { getActiveVault } from '../security/keystore/vault'
 import { cliMediaCapabilities, cliMediaEntry, DREAMINA_CATALOG_ORIGIN, isCliMediaProtocol } from '../../shared/cli-media-catalog'
@@ -171,9 +171,9 @@ export class SqliteModelHost
     const nextUrl = input.baseUrl.trim().replace(/\/+$/, '')
     const nextHeaders = JSON.stringify(input.headers ?? {})
     const nextApiKey = input.apiKey?.trim()
-    if (isRelayImageBase(nextUrl) && (nextApiKey || Object.keys(input.headers ?? {}).length ||
+    if (isRelayImageBase(nextUrl) && (Object.keys(input.headers ?? {}).length ||
       !['custom', 'openai-compatible', 'openai'].includes(input.protocol) || input.metadata?.adapterId !== undefined))
-      throw new Error('此图片连接使用环境密钥和固定协议，请勿输入密钥、自定义头或适配器')
+      throw new Error('此图片连接使用固定的 OpenAI 兼容协议，不支持自定义头或适配器')
     const metadata = { ...input.metadata }
     // Only the signed-in local CLI can establish an account identity. It is not
     // caller-controlled metadata, and a rename must not silently unbind it.
@@ -192,7 +192,7 @@ export class SqliteModelHost
         }
       }
     }
-    const secretBindingChanged = Boolean(existing && endpointBindingChanged(
+    const secretBindingChanged = Boolean(existing && (isRelayImageBase(existing.base_url) !== isRelayImageBase(nextUrl) || endpointBindingChanged(
       {
         protocol: existing.protocol as Connection['protocol'],
         baseUrl: existing.base_url,
@@ -203,7 +203,7 @@ export class SqliteModelHost
         baseUrl: nextUrl,
         headers: input.headers ?? {}
       }
-    ))
+    )))
     if (existing?.secret_ref && secretBindingChanged && !nextApiKey) {
       throw new Error('连接端点已变化，必须重新输入 API Key；旧密钥不能复用到新端点')
     }
@@ -223,7 +223,7 @@ export class SqliteModelHost
         })
         secret = vaultRef('connection', input.id)
       } else {
-        secret = encryptSecret(nextApiKey)
+        secret = isRelayImageBase(nextUrl) ? encryptRelayImageSecret(nextApiKey) : encryptSecret(nextApiKey)
       }
     } else {
       secret = existing?.secret_ref ?? null
@@ -474,7 +474,12 @@ export class SqliteModelHost
   async readSecretForRequest(connectionId: string, targetUrl: string): Promise<string | null> {
     assertLicenseActive('model.secret.read')
     const row = this.db.prepare('SELECT secret_ref, base_url FROM model_connections WHERE id = ?').get(connectionId) as { secret_ref: string | null; base_url: string } | undefined
-    if (row && isRelayImageBase(row.base_url)) return relayEnvSecret(row.base_url, targetUrl) ?? null
+    if (row && isRelayImageBase(row.base_url)) {
+      if (!relayImageCredentialTarget(row.base_url, targetUrl)) return null
+      // A saved key is authoritative. Never silently switch billing accounts.
+      if (!row.secret_ref) return relayEnvSecret(row.base_url, targetUrl) ?? null
+      if (!isEncryptedSecret(row.secret_ref) && !parseVaultRef(row.secret_ref)) return null
+    }
     if (!row?.secret_ref) return null
     const targetOrigin = originOf(targetUrl)
     const connectionOrigin = originOf(row.base_url)

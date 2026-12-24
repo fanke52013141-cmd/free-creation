@@ -3,6 +3,7 @@ import type { Editor } from 'tldraw'
 import type { LibraryResourceSummary } from '@shared/library/types'
 import { Icon } from '../components/Icon'
 import { LibraryCardCover } from './LibraryCardCover'
+import { cannotReuseResourceInEdition } from './library-edition-availability'
 import { useConfirmStore } from '../stores/confirm'
 import { useToastStore } from '../stores/toast'
 import { insertLibraryResourceById } from './insertResource'
@@ -35,6 +36,7 @@ function PickerResults({ projectId, initialResourceId, editor }: LibraryResource
   const [result, setResult] = useState<{
     query: typeof query
     items: LibraryResourceSummary[]
+    blockedReuseId?: string
     nextCursor?: string | null
     consumed?: ReadonlySet<string>
     loadingMore?: boolean
@@ -55,7 +57,12 @@ function PickerResults({ projectId, initialResourceId, editor }: LibraryResource
           const response = await window.api.getLibraryResource({ resourceId: query.resourceId })
           if (cancelled) return
           if (!response.ok) throw new Error(response.error.message)
-          setResult({ query, items: response.data ? [response.data] : [] })
+          setResult({
+            query,
+            items: response.data ? [response.data] : [],
+            ...(response.data && cannotReuseResourceInEdition(response.data)
+              ? { blockedReuseId: response.data.id } : {})
+          })
         } else {
           const response = await window.api.searchLibrary({
             query: query.keyword.trim() || undefined,
@@ -199,6 +206,7 @@ function PickerResults({ projectId, initialResourceId, editor }: LibraryResource
               resource={resource}
               busy={busyId !== null}
               paging={!!current.loadingMore}
+              reuseBlocked={current.blockedReuseId === resource.id}
               onAdd={() => void addResource(resource)}
               onDrop={(x, y) => void addResource(resource, { x, y })}
               onDelete={() => void handleDelete(resource)}
@@ -232,6 +240,7 @@ function LibraryCard({
   resource,
   busy,
   paging,
+  reuseBlocked,
   onAdd,
   onDrop,
   onDelete
@@ -239,6 +248,7 @@ function LibraryCard({
   resource: LibraryResourceSummary
   busy: boolean
   paging: boolean
+  reuseBlocked: boolean
   onAdd: () => void
   onDrop: (x: number, y: number) => void
   onDelete: () => void
@@ -252,12 +262,12 @@ function LibraryCard({
         type="button"
         className="library-picker-add"
         aria-label={`加入资源「${resource.title}」`}
-        disabled={busy}
+        disabled={busy || reuseBlocked}
         onPointerDown={(e) =>
-          !busy && startDrag(e, { label: resource.title, icon: resource.iconKind ?? 'assets' }, onDrop)
+          !busy && !reuseBlocked && startDrag(e, { label: resource.title, icon: resource.iconKind ?? 'assets' }, onDrop)
         }
         onClick={(event) => {
-          if (!busy) {
+          if (!busy && !reuseBlocked) {
             if (event.detail === 0) onAdd()
             else handleClick(onAdd)
           }
@@ -268,9 +278,13 @@ function LibraryCard({
           <span className="asset-name" title={resource.title}>
             {resource.title}
           </span>
-          <time className="asset-meta" title={timestamp} aria-label={timestamp} dateTime={new Date(resource.updatedAt).toISOString()}>
-            {timestamp.slice(5, 10)}
-          </time>
+          {reuseBlocked ? (
+            <span className="asset-meta">当前版本不支持加入画布</span>
+          ) : (
+            <time className="asset-meta" title={timestamp} aria-label={timestamp} dateTime={new Date(resource.updatedAt).toISOString()}>
+              {timestamp.slice(5, 10)}
+            </time>
+          )}
         </span>
       </button>
 

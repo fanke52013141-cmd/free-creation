@@ -1,0 +1,281 @@
+'use strict'
+// Native extracted workbench UI, exclusively local stand-in provider. Website
+// reference content is entered manually; no browsing or scraping is performed.
+const assert=require('node:assert/strict')
+const http=require('node:http')
+const fs=require('node:fs')
+const path=require('node:path')
+const {until}=require('./gateway.cjs')
+const providerName='Lite GUI text fixture',modelId='lite-gui-text-fixture'
+const fake='not-a-credential-local-fixture'
+const webpageName='Offline webpage reference'
+const webpageText='FC-GUI-WEB-REFERENCE: a blue ceramic cup on a shelf.'
+const processSystem='FC-GUI-PROCESS-SYSTEM: summarize the supplied reference in one short line.'
+const processOutput='FC-GUI-PROCESS-RESULT: blue ceramic cup.'
+const chatPrompt='FC-GUI-CHAT-PROMPT: repeat the supplied summary.'
+const chatOutput='FC-GUI-CHAT-RESULT: blue ceramic cup on a shelf.'
+
+async function startGuiTextFixture(){
+  const counts={validation:0,process:0,chat:0,invalidWire:0,unexpected:0,badAuth:0}
+  const srv=http.createServer((req,res)=>{
+    const json=(code,data)=>res.writeHead(code,{'Content-Type':'application/json'}).end(JSON.stringify(data))
+    if(req.headers.authorization!=='Bearer '+fake){counts.badAuth++;return json(401,{error:{message:'invalid local fixture authorization'}})}
+    if(req.method!=='POST'||req.url!=='/v1/chat/completions'){
+      counts.unexpected++
+      return json(422,{error:{message:'text-only fixture rejects this route'}})
+    }
+    let length=0;const chunks=[]
+    req.on('data',b=>{length+=b.length;if(length>262144){counts.invalidWire++;req.destroy();return}chunks.push(b)})
+    req.on('end',()=>{
+      try{
+        const body=JSON.parse(Buffer.concat(chunks).toString('utf8'))
+        assert.equal(body.model,modelId)
+        assert.ok(Array.isArray(body.messages))
+        const user=JSON.stringify(body.messages.filter(m=>m.role==='user'))
+        const system=JSON.stringify(body.messages.filter(m=>m.role==='system'||m.role==='developer'))
+        if(user.includes('Reply with OK.')&&!body.stream){
+          assert.equal(counts.validation,0);assert.equal(counts.process,0);assert.equal(counts.chat,0)
+          assert.equal(body.messages.length,1)
+          assert.equal(body.messages[0].content,'Reply with OK.')
+          counts.validation++
+          return json(200,{id:'fc-gui-validation',object:'chat.completion',created:1,model:modelId,choices:[{index:0,message:{role:'assistant',content:'OK'},finish_reason:'stop'}],usage:{prompt_tokens:5,completion_tokens:1,total_tokens:6}})
+        }
+        assert.equal(counts.validation,1)
+        assert.equal(body.stream,true,'the actual node must execute a streaming provider request')
+        let output
+        if(user.includes(webpageText)&&system.includes(processSystem)&&!user.includes(chatPrompt)){
+          assert.equal(counts.process,0);assert.equal(counts.chat,0)
+          counts.process++;output=processOutput
+        }else if(user.includes(chatPrompt)&&user.includes(processOutput)){
+          assert.equal(counts.process,1);assert.equal(counts.chat,0)
+          counts.chat++;output=chatOutput
+        }else throw Error('missing explicit intent or connected upstream text')
+        const pieces=[{role:'assistant',content:output},{}].map((delta,i)=>
+          'data: '+JSON.stringify({id:'fc-gui-turn-'+(counts.process+counts.chat),object:'chat.completion.chunk',created:1,model:modelId,choices:[{index:0,delta,finish_reason:i?'stop':null}]})+'\n\n'
+        ).join('')
+        res.writeHead(200,{'Content-Type':'text/event-stream'}).end(pieces+'data: [DONE]\n\n')
+      }catch{
+        counts.invalidWire++
+        json(422,{error:{message:'unexpected local text wire or upstream context'}})
+      }
+    })
+  })
+  await new Promise((resolve,reject)=>{srv.once('error',reject);srv.listen(0,'127.0.0.1',resolve)})
+  const origin='http://127.0.0.1:'+srv.address().port
+  return {baseURL:origin+'/v1',webpageURL:origin+'/offline-reference',state:()=>({...counts}),
+    close:()=>new Promise(resolve=>{srv.close(resolve);srv.closeAllConnections()})}
+}
+function assertWire(fixture,expected={validation:1,process:1,chat:1}){
+  const state=fixture.state()
+  assert.deepEqual(state,{...expected,invalidWire:0,unexpected:0,badAuth:0},'validation, processing and dialogue must be unique local requests')
+  return state
+}
+const trigger=(scope,label)=>scope.locator('.app-select-trigger[aria-label="'+label+'"]')
+async function select(page,scope,label,value){
+  await trigger(scope,label).click()
+  const menu=page.locator('.app-select-content')
+  await menu.waitFor()
+  await menu.getByRole('option',{name:value,exact:true}).click()
+  await menu.waitFor({state:'detached'})
+}
+async function configureTextViaGui(page,fixture,evidence){
+  await page.getByRole('button',{name:'模型设置',exact:true}).click()
+  const panel=page.getByRole('dialog',{name:'模型供应商',exact:true})
+  await panel.waitFor()
+  await panel.getByRole('button',{name:'新建',exact:true}).click()
+  await panel.getByRole('button',{name:/OpenAI 兼容端点/}).click()
+  await panel.getByLabel('名称',{exact:true}).fill(providerName)
+  await panel.getByLabel('Base URL',{exact:true}).fill(fixture.baseURL)
+  const rows=panel.locator('.gw-model-row')
+  for(let i=0;i<10&&await rows.count();i++)
+    await rows.first().getByRole('button',{name:/^删除模型 /}).click()
+  assert.equal(await rows.count(),0)
+  await panel.getByRole('button',{name:'添加',exact:true}).click()
+  await panel.getByLabel('模型 ID（第 1 行）',{exact:true}).fill(modelId)
+  await select(page,panel,'模型类别（第 1 行）','文本')
+  assert.equal(await trigger(panel,'模型类别（第 1 行）').innerText(),'文本')
+  await panel.getByLabel('API Key',{exact:true}).fill(fake)
+  await panel.getByRole('button',{name:'保存',exact:true}).click()
+  const saved=panel.locator('.gw-provider-list').getByRole('button',{name:new RegExp('^'+providerName+'(?: |$)')})
+  await saved.waitFor()
+  await panel.getByRole('button',{name:'模型管理与验证',exact:true}).click()
+  await panel.waitFor({state:'hidden'})
+  const catalog=page.getByRole('dialog',{name:'模型管理',exact:true})
+  await catalog.waitFor()
+  await catalog.locator('.gw-connections button.gw-item').filter({has:page.getByText(providerName,{exact:true})}).click()
+  assert.equal(await catalog.getByLabel('连接名称',{exact:true}).inputValue(),providerName)
+  assert.match(fixture.baseURL,/^http:\/\/127\.0\.0\.1:\d+\/v1$/)
+  assert.equal(await catalog.getByLabel('API 地址',{exact:true}).inputValue(),fixture.baseURL)
+  assert.equal(await catalog.getByLabel('API Key',{exact:true}).inputValue(),'')
+  const model=catalog.locator('.gw-model-card').filter({has:page.locator('strong[title="'+modelId+'"]')})
+  await model.waitFor()
+  assert.match(await model.locator('.gw-model-card-meta').first().innerText(),/文本模型/)
+  await model.getByText('普通能力：待验证',{exact:true}).waitFor()
+  assertWire(fixture,{validation:0,process:0,chat:0})
+  await model.getByRole('button',{name:'验证模型 '+modelId,exact:true}).click()
+  const confirm=page.getByRole('dialog',{name:'验证模型「'+modelId+'」',exact:true})
+  await confirm.waitFor()
+  assert.match(await confirm.innerText(),/text\.generate/)
+  assert.doesNotMatch(await confirm.innerText(),/image\.generate|image\.edit|voice\.clone/)
+  await confirm.getByRole('button',{name:'开始验证',exact:true}).click()
+  await confirm.waitFor({state:'hidden'})
+  await model.locator('.gw-status-verified').filter({hasText:'普通能力：已验证'}).waitFor({timeout:45000})
+  assertWire(fixture,{validation:1,process:0,chat:0})
+  await evidence('20-gui-text-model-verified')
+  await page.keyboard.press('Escape')
+  await catalog.waitFor({state:'hidden'})
+}
+const card=(page,type)=>page.locator('.node-card-wrap').filter({has:page.locator('.node-card[data-node-type="'+type+'"]')})
+const byId=(page,id)=>page.locator('.node-card-wrap[data-node-id='+JSON.stringify(id)+']')
+async function fit(page){
+  await page.getByRole('button',{name:'定位画布内容',exact:true}).click()
+  await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))))
+  await page.waitForTimeout(320)
+}
+async function createNode(page,group,label,type){
+  const category=page.getByRole('button',{name:group,exact:true})
+  await category.focus()
+  if(await category.getAttribute('aria-expanded')!=='true')await category.click()
+  await page.locator('.palette-node-flyout').getByRole('button',{name:'添加'+label+'节点',exact:true}).press('Enter')
+  const node=card(page,type)
+  await node.waitFor()
+  assert.equal(await node.count(),1,'expected one independent '+type+' node')
+  const id=await node.getAttribute('data-node-id')
+  assert.ok(id?.startsWith('shape:'))
+  await fit(page)
+  return id
+}
+async function connect(page,from,to){
+  await fit(page)
+  const source=byId(page,from).locator('.port-dot.out[data-port-id="out-text"]')
+  const target=byId(page,to).locator('.port-dot.in[data-port-id="in-text"]')
+  const a=await source.boundingBox(),b=await target.boundingBox()
+  assert.ok(a&&b&&a.width>0&&b.width>0,'real visible input/output ports absent')
+  await page.mouse.move(a.x+a.width/2,a.y+a.height/2)
+  await page.mouse.down()
+  try{
+    await page.mouse.move(a.x+a.width/2+35,a.y+a.height/2,{steps:5})
+    await page.mouse.move(b.x+b.width/2,b.y+b.height/2,{steps:22})
+  }finally{await page.mouse.up()}
+  await byId(page,to).locator('.port-dot.in.connected[data-port-id="in-text"]').waitFor({state:'attached'})
+}
+async function closeNodePanel(page){
+  const panel=page.locator('.node-contract-panel')
+  await panel.getByRole('button',{name:'关闭节点说明面板',exact:true}).click()
+  await panel.waitFor({state:'hidden'})
+}
+async function websiteToAiViaGui(page,fixture,readPalette,evidence){
+  const {found}=await readPalette(page)
+  assert.ok(found.get('网址节点')&&found.get('AI 处理')&&found.get('AI 对话'))
+  const webId=await createNode(page,found.get('网址节点'),'网址节点','website')
+  const website=byId(page,webId)
+  await website.getByRole('button',{name:'配置网址',exact:true}).click()
+  const webSettings=page.locator('.website-settings')
+  await webSettings.waitFor()
+  await webSettings.getByLabel('名称',{exact:true}).fill(webpageName)
+  await webSettings.getByLabel('网址',{exact:true}).fill(fixture.webpageURL)
+  await webSettings.getByLabel('参考正文（可选）',{exact:true}).fill(webpageText)
+  await webSettings.getByRole('button',{name:'保存网址',exact:true}).click()
+  assert.equal(await webSettings.getByLabel('参考正文（可选）',{exact:true}).inputValue(),webpageText)
+  await evidence('21-gui-website-reference')
+  await closeNodePanel(page)
+  await website.locator('.website-node-url').waitFor()
+  assert.equal(await website.locator('.website-node-url').innerText(),fixture.webpageURL)
+  const processId=await createNode(page,found.get('AI 处理'),'AI 处理','ai-process')
+  const processor=byId(page,processId)
+  await connect(page,webId,processId)
+  await processor.getByRole('button',{name:'配置处理设置',exact:true}).click()
+  const processSettings=page.locator('.ai-process-settings')
+  await processSettings.waitFor()
+  await processSettings.getByLabel('系统提示词',{exact:true}).fill(processSystem)
+  await select(page,processSettings,'模型',providerName+' · '+modelId)
+  assert.equal(await trigger(processSettings,'模型').innerText(),modelId)
+  const format=processSettings.getByLabel('输出类型',{exact:true})
+  assert.equal(await format.innerText(),'文本')
+  await closeNodePanel(page)
+  await fit(page)
+  await processor.hover()
+  await processor.getByRole('button',{name:'运行节点',exact:true}).click()
+  const result=processor.getByRole('textbox',{name:'完整处理结果',exact:true})
+  await result.waitFor({timeout:45000})
+  assert.equal(await result.innerText(),processOutput)
+  await processor.locator('.node-status-success').waitFor({state:'attached',timeout:45000})
+  assertWire(fixture,{validation:1,process:1,chat:0})
+  await evidence('22-gui-ai-process-result')
+  const chatId=await createNode(page,found.get('AI 对话'),'AI 对话','chat')
+  const chat=byId(page,chatId)
+  await connect(page,processId,chatId)
+  await chat.getByRole('button',{name:'打开对话',exact:true}).click()
+  const dialog=page.getByRole('dialog',{name:'悬浮对话',exact:true})
+  await dialog.waitFor()
+  await select(page,dialog,'发送方式','对话')
+  await select(page,dialog,'对话模型',providerName+' · '+modelId)
+  assert.equal(await trigger(dialog,'对话模型').innerText(),modelId)
+  await dialog.getByRole('textbox',{name:'输入消息',exact:true}).fill(chatPrompt)
+  await dialog.getByRole('button',{name:'发送消息',exact:true}).click()
+  const reply=dialog.locator('.chat-float-msg.is-assistant:not(.is-streaming)').filter({hasText:chatOutput})
+  await reply.waitFor({timeout:45000})
+  await chat.locator('.node-status-success').waitFor({state:'attached',timeout:45000})
+  assert.match(await reply.innerText(),/FC-GUI-CHAT-RESULT: blue ceramic cup on a shelf\./)
+  const wire=assertWire(fixture)
+  await evidence('23-gui-ai-chat-result')
+  await dialog.getByRole('button',{name:'收起对话窗',exact:true}).click()
+  await dialog.waitFor({state:'hidden'})
+  return {webId,processId,chatId,wire}
+}
+function checkGuiAiProject(root,id,fixture,ids){
+  const file=JSON.parse(fs.readFileSync(path.join(root,'projects',id,'project.json'),'utf8'))
+  assert.equal(file.meta.id,id)
+  const shapes=Object.values(file.tldrawSnapshot?.store??{}).filter(r=>r.typeName==='shape'&&r.type==='node-card')
+  assert.equal(shapes.length,3)
+  const get=(id,type)=>{
+    const node=shapes.find(r=>r.id===id&&r.props.nodeType===type)
+    assert.ok(node,'missing saved '+type)
+    return node
+  }
+  const web=JSON.parse(get(ids.webId,'website').props.config)
+  assert.deepEqual([web.name,web.url,web.referenceText],[webpageName,fixture.webpageURL,webpageText])
+  const processor=get(ids.processId,'ai-process'),cfg=JSON.parse(processor.props.config)
+  assert.equal(cfg.system,processSystem)
+  assert.ok(cfg.modelKey?.endsWith('::'+modelId),'AI processing did not persist selected model')
+  const result=JSON.parse(processor.meta.nodeResult)
+  assert.equal(result.text,processOutput)
+  const chat=JSON.parse(get(ids.chatId,'chat').props.text)
+  assert.ok(chat.modelKey?.endsWith('::'+modelId),'dialogue did not persist selected model')
+  assert.ok(chat.messages.some(m=>m.role==='user'&&m.content===chatPrompt),'missing actual user message')
+  assert.ok(chat.messages.some(m=>m.role==='assistant'&&m.content===chatOutput&&m.completion==='complete'),'missing actual completed assistant reply')
+  for(const [from,to] of [[ids.webId,ids.processId],[ids.processId,ids.chatId]])
+    assert.ok(file.edges.some(e=>e.from.nodeId===from&&e.from.portId==='out-text'&&e.to.nodeId===to&&e.to.portId==='in-text'),'missing saved GUI connection')
+  assert.equal(file.edges.length,2)
+  return {manualWebpageReferenceSaved:true,actualGuiAiProcess:true,actualGuiDialogue:true,connections:2,wire:assertWire(fixture),persistedResults:true,
+    screenshots:['20-gui-text-model-verified.png','21-gui-website-reference.png','22-gui-ai-process-result.png','23-gui-ai-chat-result.png']}
+}
+async function guiAiViaGui({page,home,open,extent,readPalette,dataRoot,evidence}){
+  const fixture=await startGuiTextFixture()
+  try{
+    await home(page)
+    await configureTextViaGui(page,fixture,evidence)
+    const projectName='QA webpage, processing and dialogue'
+    await page.getByRole('button',{name:'新建项目',exact:true}).click()
+    await page.getByPlaceholder('给这个项目起个名字').fill(projectName)
+    await page.getByRole('button',{name:'创建项目',exact:true}).click()
+    const id=await extent()
+    const receipt=await websiteToAiViaGui(page,fixture,readPalette,evidence)
+    await home(page)
+    const saved=checkGuiAiProject(dataRoot,id,fixture,receipt)
+    await open(projectName,id)
+    await fit(page)
+    assert.equal(await byId(page,receipt.processId).getByRole('textbox',{name:'完整处理结果',exact:true}).innerText(),processOutput)
+    await byId(page,receipt.chatId).getByRole('button',{name:'打开对话',exact:true}).click()
+    const dialog=page.getByRole('dialog',{name:'悬浮对话',exact:true})
+    await dialog.waitFor()
+    await dialog.locator('.chat-float-msg.is-assistant:not(.is-streaming)').filter({hasText:chatOutput}).waitFor()
+    assert.equal(await trigger(dialog,'对话模型').innerText(),modelId)
+    await evidence('24-gui-ai-reopened')
+    await dialog.getByRole('button',{name:'收起对话窗',exact:true}).click()
+    await dialog.waitFor({state:'hidden'})
+    await home(page)
+    return {...saved,reopened:true,wire:assertWire(fixture),screenshots:[...saved.screenshots,'24-gui-ai-reopened.png']}
+  }finally{await fixture.close()}
+}
+module.exports={guiAiViaGui,startGuiTextFixture,assertWire,checkGuiAiProject,modelId,webpageName,webpageText,processSystem,processOutput,chatPrompt,chatOutput}

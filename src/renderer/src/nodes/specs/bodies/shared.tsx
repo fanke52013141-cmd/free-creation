@@ -14,6 +14,7 @@ import {
   type TLShapeId
 } from 'tldraw'
 import { findNodeContinuationPlacement } from '../../../canvas/node-placement'
+import { availableImageContinuations } from '../../../canvas/canvas-quick-actions'
 import { canvasPerfPolicy } from '../../../canvas/canvas-performance-tier'
 import { modelsByModality, useGatewayStore } from '../../../stores/gateway'
 import type { NodeCardShape, NodeCardProps } from '../../../canvas/NodeCardShape'
@@ -330,18 +331,7 @@ export function ImageContinuationActions({
   extra?: React.ReactNode
   variant?: 'default' | 'image-node'
 }): React.JSX.Element {
-  const actions: Array<{
-    type: 'image-crop' | 'image-split' | 'image-gen' | 'image-edit' | 'video'
-    label: string
-    title: string
-  }> = [
-    { type: 'image-crop', label: '裁剪', title: '创建裁剪节点并连接当前图片' },
-    { type: 'image-split', label: '拆分', title: '创建图片拆分节点并连接当前图片' },
-    { type: 'image-gen', label: '生图', title: '创建生图节点并连接当前图片' },
-    { type: 'image-edit', label: 'P图', title: '对当前图片添加标注并 P 图' },
-    { type: 'video', label: '视频生成', title: '创建视频节点并将当前图片作为多参素材' }
-  ]
-  const actionButtons = actions.map((action) => {
+  const actionButtons = availableImageContinuations((type) => Boolean(getNodeType(type))).map((action) => {
     const imageNodeAction = variant === 'image-node'
     return (
       <button

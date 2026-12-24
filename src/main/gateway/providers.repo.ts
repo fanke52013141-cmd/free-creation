@@ -1,5 +1,5 @@
 import { isRelayImageBase, isRelayImageModel } from '../../shared/relay-image'
-import { relayEnvSecret } from './relay-image-env'
+import { relayEnvSecret, relayImageCredentialTarget } from './relay-image-env'
 // 供应商配置仓库：providers 表 CRUD（表结构 db.ts 迁移已建）
 // api_key_ref 存 safeStorage 密文（enc:）；加密上线前写入的裸明文行由
 // upgradeLegacyApiKeys() 在启动时收口。
@@ -7,7 +7,7 @@ import { nanoid } from 'nanoid'
 import type { GatewayModelInfo, ProviderConfig, ProviderSummary } from '../../shared/types'
 import type { SaveProviderInput } from '../../shared/contracts'
 import { getDb } from '../store/db'
-import { decryptSecret, encryptionAvailable, encryptSecret, isEncryptedSecret, parseVaultRef, vaultRef } from './keycrypto'
+import { decryptSecret, encryptionAvailable, encryptSecret, encryptRelayImageSecret, isEncryptedSecret, parseVaultRef, vaultRef } from './keycrypto'
 import { getActiveVault } from '../security/keystore/vault'
 import {
   cliMediaCapabilities,
@@ -52,6 +52,7 @@ const catalogSpec = (protocol: string): ProviderConfig['specId'] => {
   if (protocol === 'vidu-cli') return 'vidu'
   if (protocol === 'dreamina-cli') return 'dreamina'
   if (protocol === 'minimax') return 'minimax'
+  if (protocol === 'seedance') return 'seedance'
   if (protocol === 'toapis') return 'toapis'
   if (protocol === 'volcengine') return 'volc-speech'
   if (protocol === 'openrouter') return 'openrouter'
@@ -93,7 +94,11 @@ function catalogModels(row: CatalogRow): GatewayModelInfo[] {
 
 /** 请求路径读取连接密钥：目标来源必须与持久化连接端点一致。 */
 async function readConnectionSecret(connectionId: string, ref: string | null, currentBaseUrl: string, targetUrl: string): Promise<string> {
-  if (isRelayImageBase(currentBaseUrl)) return relayEnvSecret(currentBaseUrl, targetUrl) ?? ''
+  if (isRelayImageBase(currentBaseUrl)) {
+    if (!relayImageCredentialTarget(currentBaseUrl, targetUrl)) return ''
+    if (!ref) return relayEnvSecret(currentBaseUrl, targetUrl) ?? ''
+    if (!isEncryptedSecret(ref) && !parseVaultRef(ref)) return ''
+  }
   if (!ref) return ''
   const targetOrigin = originOf(targetUrl)
   if (!targetOrigin || targetOrigin !== originOf(currentBaseUrl)) return ''
@@ -114,7 +119,11 @@ async function readConnectionSecret(connectionId: string, ref: string | null, cu
 
 /** 请求路径读取旧 providers 表密钥；目标来源必须与当前 base_url 一致。 */
 async function readProviderSecret(id: string, ref: string | null, currentBaseUrl: string, targetUrl: string): Promise<string> {
-  if (isRelayImageBase(currentBaseUrl)) return relayEnvSecret(currentBaseUrl, targetUrl) ?? ''
+  if (isRelayImageBase(currentBaseUrl)) {
+    if (!relayImageCredentialTarget(currentBaseUrl, targetUrl)) return ''
+    if (!ref) return relayEnvSecret(currentBaseUrl, targetUrl) ?? ''
+    if (!isEncryptedSecret(ref) && !parseVaultRef(ref)) return ''
+  }
   if (!ref) return ''
   const targetOrigin = originOf(targetUrl)
   if (!targetOrigin || targetOrigin !== originOf(currentBaseUrl)) return ''
@@ -262,6 +271,7 @@ export async function bootstrapLegacyProvidersToCatalog(
     const cli = cliProtocolForSpec(specId)
     if (cli) return cli
     if (specId === 'minimax') return 'minimax'
+    if (specId === 'seedance') return 'seedance'
     if (specId === 'toapis') return 'toapis'
     if (specId === 'volc-speech') return 'volcengine'
     if (specId === 'openrouter') return 'openrouter'
@@ -363,7 +373,8 @@ export async function bootstrapLegacyProvidersToCatalog(
       name: provider.name,
       protocol,
       baseUrl,
-      ...(secretChanged || (protocol === 'vidu-cli' && endpointChanged) ? { apiKey: provider.apiKey } : {})
+      ...((secretChanged || (protocol === 'vidu-cli' && endpointChanged)) &&
+        (!isRelayImageBase(baseUrl) || row.api_key_ref) ? { apiKey: provider.apiKey } : {})
     })
     for (const model of managedModels) {
       if (!nextModelIds.has(model.modelId) || (!cli && changedCapabilityModelIds.has(model.modelId))) {
@@ -432,10 +443,12 @@ function toConfig(row: ProviderRow, decryptedApiKey: string): ProviderConfig {
   return {
     id: row.id,
     name: row.name,
-    specId: row.spec_id as ProviderConfig['specId'],
+    specId: isRelayImageBase(row.base_url) ? 'image-relay-999' : row.spec_id as ProviderConfig['specId'],
     baseURL: row.base_url,
     apiKey: decryptedApiKey,
-    models: list,
+    models: isRelayImageBase(row.base_url)
+      ? list.filter(model => isRelayImageModel(model.id)).map(model => ({ ...model, modality: 'image' as const }))
+      : list,
     createdAt: row.created_at
   }
 }
@@ -453,7 +466,10 @@ function toSummary(row: ProviderRow): ProviderSummary {
   // P2 起密钥写在**设备绑定 vault** 里，`api_key_ref` 是 `vault:provider:<id>` 指针，
   // 不是可解密文——只用 decryptSecret 判断会把"有密钥"误报成 false。
   // 因此：vault 指针只要格式合法就视为已保存（是否真能读取由 getProvider/请求时校验）。
-  const decrypted = decryptSecret(row.api_key_ref)
+  const relay = isRelayImageBase(row.base_url)
+  const decrypted = relay
+    ? (isEncryptedSecret(row.api_key_ref) ? decryptSecret(row.api_key_ref) : '')
+    : decryptSecret(row.api_key_ref)
   return {
     id: row.id,
     name: row.name,
@@ -461,12 +477,16 @@ function toSummary(row: ProviderRow): ProviderSummary {
     baseURL: row.base_url,
     models: Array.isArray(models)
       ? models.map(normalizeModel).filter((model): model is GatewayModelInfo => model !== null)
+          .flatMap(model => relay
+            ? (isRelayImageModel(model.id) ? [{ ...model, modality: 'image' as const }] : [])
+            : [model])
       : [],
     createdAt: row.created_at,
-    hasApiKey: parseVaultRef(row.api_key_ref) !== null || Boolean(decrypted),
+    hasApiKey: parseVaultRef(row.api_key_ref) !== null || Boolean(decrypted) ||
+      (relay && !row.api_key_ref && Boolean(relayEnvSecret(row.base_url, row.base_url))),
     // vault 指针在同步路径里解不开，预览交给 listProviders/catalog 异步路径补；
     // 旧明文行仍能给出可辨认的首尾片段。
-    ...(apiKeyPreview(decrypted) ? { apiKeyPreview: apiKeyPreview(decrypted) } : {})
+    ...(!relay && apiKeyPreview(decrypted) ? { apiKeyPreview: apiKeyPreview(decrypted) } : {})
   }
 }
 
@@ -501,7 +521,8 @@ export async function listProviders(options?: { metadataOnly?: boolean }): Promi
   const remainingLegacy = legacy
     .map((provider) => {
       const target = migrated.get(`legacy-${provider.id}`)
-      if (!target || target.specId !== provider.specId) return provider
+      if (!target || (target.specId !== provider.specId &&
+        !(isRelayImageBase(provider.baseURL) && isRelayImageBase(target.baseURL)))) return provider
       if (cliProtocolForSpec(provider.specId)) {
         // Never return a partial editable CLI draft. Saving just the unverified
         // remainder would remove the already-verified siblings on migration.
@@ -554,6 +575,11 @@ export async function saveProvider(input: SaveProviderInput): Promise<ProviderSu
   const id = input.id ?? nanoid(10)
   const baseURL = input.baseURL.trim().replace(/\/+$/, '')
   const apiKey = input.apiKey?.trim() ?? ''
+  const relay = isRelayImageBase(baseURL)
+  if (relay && (!['relay', 'openai', 'image-relay-999'].includes(input.specId) ||
+      !models.length || models.some(model => !isRelayImageModel(model.id) || model.modality !== 'image') ||
+      models.length !== input.models.length || new Set(models.map(model => model.id)).size !== models.length))
+    throw new Error('此图片接口只支持五款文生图模型；请选择图片模态与兼容协议')
   if (protocol === 'vidu-cli') validateViduBaseURL(baseURL)
   if (protocol === 'dreamina-cli' && (apiKey || (baseURL && baseURL !== DREAMINA_CATALOG_ORIGIN)))
     throw new Error('即梦使用本机 CLI 登录态，不接受自定义地址或 API Key')
@@ -567,6 +593,7 @@ export async function saveProvider(input: SaveProviderInput): Promise<ProviderSu
   const endpointChanged = Boolean(existingRow && (
     existingRow.spec_id !== input.specId ||
     existingOrigin !== nextOrigin ||
+    isRelayImageBase(existingRow.base_url) !== isRelayImageBase(baseURL) ||
     (existingOrigin === null && existingRow.base_url !== baseURL)
   ))
   if (existingRow?.api_key_ref && endpointChanged && !apiKey) {
@@ -574,7 +601,8 @@ export async function saveProvider(input: SaveProviderInput): Promise<ProviderSu
   }
   const existing = input.id ? await getProvider(input.id) : null
   // 本机 CLI 通道（即梦）没有 API Key：凭据是机器上的 OAuth 登录态，不是密钥列。
-  if (driverForSpec(input.specId) !== 'local-cli' && !apiKey && !existing)
+  if (driverForSpec(input.specId) !== 'local-cli' && !apiKey && !existing &&
+      !(relay && relayEnvSecret(baseURL, baseURL)))
     throw new Error('新建供应商必须提供 API Key')
 
   // P2 起新 key 写入设备绑定 vault（来源绑定该供应商 baseURL），引用列存 vault: 指针。
@@ -593,7 +621,7 @@ export async function saveProvider(input: SaveProviderInput): Promise<ProviderSu
       })
       apiKeyRef = vaultRef('provider', id)
     } else {
-      apiKeyRef = encryptSecret(apiKey)
+      apiKeyRef = relay ? encryptRelayImageSecret(apiKey) : encryptSecret(apiKey)
     }
   } else {
     apiKeyRef = existingRow ? existingRow.api_key_ref : null
@@ -618,7 +646,7 @@ export async function saveProvider(input: SaveProviderInput): Promise<ProviderSu
     )
     .run(row)
   const saved = getDb().prepare('SELECT * FROM providers WHERE id = ?').get(id) as ProviderRow
-  const preview = apiKeyPreview(apiKey || existing?.apiKey)
+  const preview = relay ? undefined : apiKeyPreview(apiKey || existing?.apiKey)
   const summary: ProviderSummary = {
     ...toSummary(saved),
     ...(preview ? { apiKeyPreview: preview } : {})

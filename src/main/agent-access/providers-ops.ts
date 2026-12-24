@@ -3,6 +3,7 @@
 // 唯一实现：复用 `providers.repo` 的 listProviders / listVerifiedProviders（GUI 模型设置页
 // 与节点模型选择器的同一来源），本模块只做**字段白名单投影**：不返回 baseURL、鉴权头、
 // 密钥密文或密钥引用。
+import { isRelayImageBase } from '../../shared/relay-image'
 import type { ProviderSummary } from '../../shared/types'
 import type { AccessOperationId } from '../../shared/agent-access/registry'
 import { getProvider, listProviders, listVerifiedProviders } from '../gateway/providers.repo'
@@ -70,7 +71,7 @@ export async function runProviderOperation(
     return { items: await Promise.all(providers.slice(0, 100).map((provider) => toDtoVerified(provider, false))) }
   }
   if (operationId === 'provider.exportableConnections') {
-    const providers = await listVerifiedProviders()
+    const providers = (await listVerifiedProviders()).filter(provider => !isRelayImageBase(provider.baseURL))
     return { items: await Promise.all(providers.slice(0, 200).map((provider) => toDtoVerified(provider, false))) }
   }
   // provider.list：新目录 + 遗留档案合并（与 GUI 同一 listProviders 语义）。

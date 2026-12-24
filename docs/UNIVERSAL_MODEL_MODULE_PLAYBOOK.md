@@ -69,7 +69,7 @@
 | 共享契约   | `packages/model-contracts`                       | Zod 契约、操作枚举、验证与绑定结构                                                 |
 | 运行时     | `packages/model-runtime`                         | 只解析已验证绑定；不允许绕过验证直接执行                                           |
 | 持久化     | `src/main/model-host/sqlite-model-host.ts`       | SQLite 目录 CRUD、加密密钥、绑定前二次校验                                         |
-| 供应商协议 | `src/main/model-host/http-validation-adapter.ts` | OpenAI 兼容、OpenRouter、Google、Anthropic、MiniMax、火山、ToAPIs 与自定义协议验证 |
+| 供应商协议 | `src/main/model-host/http-validation-adapter.ts` | OpenAI 兼容、OpenRouter、Google、Anthropic、MiniMax、火山、Seedance 专用视频、ToAPIs 与自定义协议验证 |
 | 进程边界   | `src/main/ipc/models.ipc.ts`                     | 渲染层只能经 IPC 管理和解析目录                                                    |
 | 执行器     | `src/shared/engine/executors/*`                  | 按 `featureKey + operation` 解析已验证模型，再发起业务调用                         |
 | 配置入口   | `src/renderer/src/gateway/ModelCatalogPanel.tsx` | 建连接、登记能力、付费确认后验证、建立功能绑定                                     |

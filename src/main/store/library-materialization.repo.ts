@@ -10,7 +10,8 @@ import { nanoid } from 'nanoid'
 import type { MediaAsset } from '../../shared/types'
 import type { LibraryResourceComponent } from '../../shared/library/types'
 import { getDataDir, getDb } from './db'
-import { deleteMedia, saveBufferAsset } from './media.repo'
+import { deleteMedia, extractFileAssetText, saveBufferAsset } from './media.repo'
+import { extensionForMime as standardExtensionForMime } from '../../shared/mime'
 import { getResourceDetail } from './library.repo'
 
 export interface MaterializedLibraryResource {
@@ -85,7 +86,11 @@ export async function materializeResource(input: {
         throw new Error(`资源文件哈希校验失败：${component.role}`)
       if (buffer.byteLength !== component.sizeBytes)
         throw new Error(`资源文件大小校验失败：${component.fileName ?? component.role}`)
-      const ext = extname(component.fileName ?? '') || extensionForMime(component.mime)
+      // storeBlob uses resource.bin as its filename-less placeholder. Recover a
+      // known format from the declared MIME in that case instead of hiding its
+      // parser behind the generic .bin extension.
+      const ext = (component.fileName === 'resource.bin' ? '' : extname(component.fileName ?? '')) ||
+        extensionForMime(component.mime)
       const asset = await saveBufferAsset(
         input.projectId,
         buffer,
@@ -93,6 +98,13 @@ export async function materializeResource(input: {
         component.fileName ?? component.role
       )
       assets.push(asset)
+      // File nodes rely on the extracted body for their out-text port. The
+      // resource library has already verified these bytes; use the same
+      // bounded decoder as direct disk import, without rereading the file.
+      if (asset.kind === 'file') {
+        const text = await extractFileAssetText(ext, buffer.byteLength, async () => buffer)
+        if (text !== undefined) asset.textContent = text
+      }
       componentAssets.push({ componentId: component.id, asset })
     }
     const recipeIds = new Map<string, string>()
@@ -207,5 +219,5 @@ function extensionForMime(mime?: string): string {
   if (mime === 'video/webm') return '.webm'
   if (mime === 'text/markdown') return '.md'
   if (mime === 'text/plain') return '.txt'
-  return '.bin'
+  return (mime && standardExtensionForMime(mime)) || '.bin'
 }

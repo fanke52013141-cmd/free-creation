@@ -1,3 +1,4 @@
+import { isRelayImageBase } from '../../shared/relay-image'
 import { fixedFlowMedia, type FlowMediaRef } from '../agent-flow/image-assets'
 import { videoReworkPrompt } from '../agent-flow/video-rework'
 import { boundVideoRecoveryTask, isScopedVideoRecovery } from '../agent-flow/scoped-video-recovery'
@@ -957,6 +958,7 @@ function adaptersFor(p: ProviderConfig, run?: LiveVideoRun): {
   submit: (p: ProviderConfig, input: VideoSubmitInput, beforeSend?: BeforeSend) => Promise<string>
   poll: (p: ProviderConfig, upstreamId: string) => Promise<UpstreamState>
 } {
+  if (isRelayImageBase(p.baseURL)) throw new GatewayError('INVALID_INPUT', '该连接仅提供文生图，不支持视频')
   const cliInput = (provider: ProviderConfig, input: VideoSubmitInput): VideoSubmitInput => {
     const sent = withCliVideoDefaults(provider, input)
     if (run) run.dispatchedParams = sent.params
@@ -995,6 +997,7 @@ function sleep(ms: number): Promise<void> {
 async function requireLiveProvider(providerId: string): Promise<ProviderConfig> {
   const p = await getProvider(providerId)
   if (!p) throw new GatewayError('PROVIDER_NOT_FOUND', '供应商已被删除')
+  if (isRelayImageBase(p.baseURL)) throw new GatewayError('TASK_OUTCOME_UNKNOWN', UNKNOWN_VIDEO)
   return p
 }
 
@@ -1844,7 +1847,7 @@ export async function resumePendingVideoTasks(send: Send): Promise<void> {
     const p = await getProvider(row.provider_id)
     if (
       state.cancelRequested ||
-      (p && state.credentialHash && credentialHash(p) !== state.credentialHash)
+      (p && (isRelayImageBase(p.baseURL) || (state.credentialHash && credentialHash(p) !== state.credentialHash)))
     ) {
       markUnknown(row.id)
       emitGatewayEvent(

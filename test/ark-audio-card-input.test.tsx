@@ -69,3 +69,12 @@ it('displays the actual control-prefix budget and counts Unicode code points onl
   expect(card('speech', '水'.repeat(limit), false).generate.disabled).toBe(false)
   expect(card('speech', '水'.repeat(limit + 1), false).generate.disabled).toBe(true)
 })
+
+it('never enables speech generation or offers a model with only another verified audio operation',()=>{
+  const original=useGatewayStore.getState().providers
+  try {
+    useGatewayStore.setState({providers:original.map(provider=>({...provider,models:provider.models.map(model=>({...model,operations:['speech.transcribe']}))}))})
+    expect(card('speech','测试文本',false).generate.disabled).toBe(true)
+  }finally{useGatewayStore.setState({providers:original})}
+  expect(card('speech','测试文本',false).generate.disabled).toBe(false)
+})

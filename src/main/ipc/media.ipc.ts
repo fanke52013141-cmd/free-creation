@@ -43,6 +43,7 @@ import {
   getMediaAbsPath,
   importMedia,
   listMedia,
+  readProjectFileAssetForReuse,
   saveBufferAsset,
   saveFileAsset,
   updateMediaMetadata
@@ -1048,10 +1049,25 @@ export function registerMediaIpc(): void {
       }
     }
   )
-  ipcMain.handle(IPC.media.list, (_e, projectId: string): IpcEnvelope<MediaAsset[]> => {
-    if (!projectId) return err('INVALID_INPUT', '参数不完整')
-    return ok(listMedia(projectId))
-  })
+  ipcMain.handle(
+    IPC.media.list,
+    (_e, projectId: string, options?: unknown): IpcEnvelope<MediaAsset[]> | Promise<IpcEnvelope<MediaAsset[]>> => {
+      if (!projectId) return err('INVALID_INPUT', '参数不完整')
+      if (options === undefined) return ok(listMedia(projectId))
+      // Only this renderer-specific opt-in returns a single file body. Existing
+      // metadata list and Agent service contracts are unchanged.
+      if (!options || typeof options !== 'object' || Array.isArray(options) ||
+        Object.keys(options).length !== 1 || !('textAssetId' in options) ||
+        typeof options.textAssetId !== 'string' || !/^[A-Za-z0-9_-]{1,80}$/.test(options.textAssetId) ||
+        typeof projectId !== 'string' || !/^[A-Za-z0-9_-]{1,80}$/.test(projectId))
+        return err('INVALID_INPUT', '素材正文请求参数无效')
+      return readProjectFileAssetForReuse(projectId, options.textAssetId)
+        .then((asset): IpcEnvelope<MediaAsset[]> => asset
+          ? ok([asset])
+          : err('MEDIA_NOT_FOUND', '当前项目中没有可读取的文件素材'))
+        .catch(() => err('READ_FAILED', '文件素材已缺失或无法读取，请重新导入'))
+    }
+  )
 
   ipcMain.handle(
     IPC.media.delete,

@@ -9,6 +9,7 @@ import { assertLicenseActive, licenseSnapshot } from '../security/license/gate'
 import { DISTRIBUTION_EDITION } from '../../shared/edition'
 import { getActiveVault } from '../security/keystore/vault'
 import { encryptSecret, vaultRef } from './keycrypto'
+import { isRelayImageBase } from '../../shared/relay-image'
 
 function originOfSafe(baseUrl: string): string {
   try {
@@ -104,6 +105,8 @@ async function exportableProviders(providerIds: string[]): Promise<PortableProvi
   const providers = await Promise.all(providerIds.map((id) => getProvider(id)))
   if (providers.some((provider) => !provider)) throw new Error('所选供应商不可用，请刷新列表后重试')
   const selected = providers as ProviderConfig[]
+  if (selected.some(provider => isRelayImageBase(provider.baseURL)))
+    throw new Error('专用图片接口的 API Key 仅限本机使用，不支持配置文件导出')
   const missingKeys = selected.filter((provider) => !provider.apiKey)
   if (missingKeys.length) {
     throw new Error(

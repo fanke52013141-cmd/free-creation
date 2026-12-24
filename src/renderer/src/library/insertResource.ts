@@ -6,6 +6,7 @@ import { markUndoPoint } from '../canvas/history'
 import { useMediaStore } from '../stores/media'
 import { missingRecipeVariables, resourceReusePreview } from './reusePreview'
 import { useResourceInsertRequest } from './insertRequestStore'
+import { cannotReuseResourceInEdition } from './library-edition-availability'
 
 export async function insertLibraryResourceById(
   editor: Editor,
@@ -19,6 +20,8 @@ export async function insertLibraryResourceById(
   if (!result.ok) throw new Error(result.error.message)
   if (!result.data) throw new Error('资源详情不存在或已被删除')
   const { data } = result
+  if (cannotReuseResourceInEdition(data))
+    throw new Error('此资源包含当前版本无法加入画布的内容。原资源仍可在资源库查看和备份。')
   const componentIds = data.components.map((component) => component.id)
   // 有变量时复用原有的填值、文件检查和确认流程，不能提前复制文件或创建节点。
   if (missingRecipeVariables(data, componentIds, {}).length) {
@@ -137,7 +140,7 @@ export async function insertResource(
         props: {
           nodeType: node.nodeType,
           title: node.title,
-          text: node.text ?? '',
+          text: node.text ?? asset?.textContent ?? '',
           w: node.spec.defaultSize.w,
           h: node.spec.defaultSize.h,
           ...(asset ? { mediaId: asset.id, mediaPath: asset.path, mediaMime: asset.mime } : {})

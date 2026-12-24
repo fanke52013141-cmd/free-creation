@@ -1,4 +1,7 @@
+import { isEditionNodeTypeAllowed } from '@shared/edition'
 import { AppSelect } from '../components/AppSelect'
+import { editionAcceptsDroppedFile } from '../canvas/edition-media'
+import { categoryAvailableForNewResource } from './library-edition-availability'
 import { useLayoutEffect, useRef, useState } from 'react'
 // 先加载库级基础样式，再加载本表单的局部视觉层，保证同权重规则以局部样式收口。
 import './library.css'
@@ -192,9 +195,10 @@ export function LibraryResourceForm({
   onCancel,
   onSave
 }: LibraryResourceFormProps): React.JSX.Element {
+  const compatibleCategories = categories.filter(categoryAvailableForNewResource)
   const availableCategories = detail?.category
-    ? [...categories.filter((item) => item.id !== detail.category!.id), detail.category]
-    : categories
+    ? [...compatibleCategories.filter((item) => item.id !== detail.category!.id), detail.category]
+    : compatibleCategories
   const [selectedCategoryKey, setSelectedCategoryKey] = useState(
     detail?.category ? categoryKey(detail.category) : ''
   )
@@ -265,6 +269,7 @@ export function LibraryResourceForm({
   }
 
   const addSlotComponent = (slot: LibraryNodeSlot): void => {
+    if (!isEditionNodeTypeAllowed(slot.nodeType)) return
     if (invalid?.field !== 'title') setInvalid(null)
     const valueType = valueTypeForSlot(slot)
     setComponents((items) => [
@@ -281,9 +286,14 @@ export function LibraryResourceForm({
   const addUnmappedFiles = (files: FileList | null): void => {
     if (!files?.length) return
     if (invalid?.field === 'contents') setInvalid(null)
-    const accepted = Array.from(files).filter((file) => file.size <= MAX_COMPONENT_BYTES)
-    if (accepted.length !== files.length) setError('单个文件不能超过 128 MB')
-    else setError('')
+    const selected = Array.from(files)
+    const supported = selected.filter(editionAcceptsDroppedFile)
+    const accepted = supported.filter((file) => file.size <= MAX_COMPONENT_BYTES)
+    const messages = [
+      ...(supported.length < selected.length ? ['图片版不支持添加音频或视频'] : []),
+      ...(accepted.length < supported.length ? ['单个文件不能超过 128 MB'] : [])
+    ]
+    setError(messages.join('；'))
     setComponents((items) => [
       ...items,
       ...accepted.map((file) => ({
@@ -306,6 +316,10 @@ export function LibraryResourceForm({
 
   const replaceFile = (component: ComponentDraft, file?: File): void => {
     if (!file) return
+    if (!editionAcceptsDroppedFile(file)) {
+      setError('图片版不支持添加音频或视频')
+      return
+    }
     if (file.size > MAX_COMPONENT_BYTES) {
       setError('单个文件不能超过 128 MB')
       return
@@ -315,6 +329,10 @@ export function LibraryResourceForm({
       ? component.metadata.librarySlotId
       : undefined
     const mappedSlot = selectedCategory?.blueprint.slots.find((slot) => slot.id === mappedSlotId)
+    if (mappedSlot && !isEditionNodeTypeAllowed(mappedSlot.nodeType)) {
+      setError('当前版本不支持向此槽位添加新内容')
+      return
+    }
     if (mappedSlot && mappedSlot.nodeType !== 'file' && actualType !== component.valueType) {
       setError(`「${component.role}」需要选择${component.valueType === 'image' ? '图片' : component.valueType === 'audio' ? '音频' : component.valueType === 'video' ? '视频' : '文件'}类型`)
       return
@@ -477,7 +495,8 @@ export function LibraryResourceForm({
         <div className="library-component-file">
           {component.blobPath && component.valueType === 'image' && <img src={mediaUrl(component.blobPath)} alt={component.fileName ?? component.role} />}
           <span>{component.file?.name ?? component.fileName ?? '尚未选择文件'}</span>
-          <label>选择文件<input type="file" aria-invalid={invalid?.field === component.key} accept={acceptForValueType(component.valueType)} onChange={(event) => { replaceFile(component, event.currentTarget.files?.[0]); event.currentTarget.value = '' }} /></label>
+          {(!slot || isEditionNodeTypeAllowed(slot.nodeType)) &&
+            <label>选择文件<input type="file" aria-invalid={invalid?.field === component.key} accept={acceptForValueType(component.valueType)} onChange={(event) => { replaceFile(component, event.currentTarget.files?.[0]); event.currentTarget.value = '' }} /></label>}
         </div>
       )}
       {!TEXT_TYPES.has(component.valueType) && validation(component.key)}
@@ -577,13 +596,16 @@ export function LibraryResourceForm({
                 const slotComponents = components.filter((item) =>
                   item.metadata.librarySlotId === slot.id && acceptsValue(slot, item.valueType)
                 )
-                const canAdd = slot.multiple || slotComponents.length === 0
+                const available = isEditionNodeTypeAllowed(slot.nodeType)
+                if (!available && slotComponents.length === 0) return null
+                const canAdd = available && (slot.multiple || slotComponents.length === 0)
                 return (
                   <section className="library-category-content-slot" key={slot.id} data-library-field={`slot:${slot.id}`}>
                     {validation(`slot:${slot.id}`)}
                     <header><div><strong>{slot.label}</strong><span>{LIBRARY_NODE_ADAPTERS[slot.nodeType].label}{slot.required ? ' · 必填' : ' · 可选'}{slot.multiple ? ' · 可多项' : ''}</span></div>
                       {canAdd && <button type="button" onClick={() => addSlotComponent(slot)}><Icon name="add" size={13} />添加</button>}
                     </header>
+                    {!available && <p className="library-slot-empty">此内容已保留，当前版本不支持加入画布。</p>}
                     {slotComponents.map((component, index) => renderComponent(component, index, slot))}
                     {slotComponents.length === 0 && <p className="library-slot-empty">此槽位暂未添加内容</p>}
                   </section>
@@ -597,7 +619,7 @@ export function LibraryResourceForm({
                   slot.id === item.metadata.librarySlotId && acceptsValue(slot, item.valueType)
                 )).map((component, index) => {
                   const options = selectedCategory.blueprint.slots
-                    .filter((slot) => acceptsValue(slot, component.valueType))
+                    .filter((slot) => isEditionNodeTypeAllowed(slot.nodeType) && acceptsValue(slot, component.valueType))
                     .map((slot) => ({
                       slot,
                       occupied: !slot.multiple && components.some((item) => item.key !== component.key && item.metadata.librarySlotId === slot.id)

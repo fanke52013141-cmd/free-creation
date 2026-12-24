@@ -3106,7 +3106,8 @@ export function CanvasEditor({
     assets.forEach((asset, i) => {
       // 文本类文件（txt/md/json）：内容直接填进文本节点，可编辑
       const isTextFile = asset.kind === 'file' &&
-        (!LITE_EDITION || ['text/plain', 'text/markdown'].includes(asset.mime))
+        (!LITE_EDITION ||
+          (['text/plain', 'text/markdown'].includes(asset.mime) && asset.textContent !== undefined))
       const nodeType = isTextFile ? 'text' : assetNodeTypeFor(asset.kind)
       const spec = getNodeType(nodeType)
       if (!spec) return
@@ -3137,6 +3138,45 @@ export function CanvasEditor({
     if (!connected) {
       pendingConnectRef.current = null
       markUndoPoint(editor, 'import-media')
+    }
+  }
+
+  /** Asset-center/search results contain metadata only. Resolve just the file
+   * being reused, then place it at the original canvas coordinate. A response
+   * from a closed/switched page or cancelled drop must not create a new node. */
+  const createExistingMediaNode = async (asset: MediaAsset, x: number, y: number): Promise<void> => {
+    if (asset.kind !== 'file' || asset.textContent !== undefined) {
+      createMediaNodes([asset], x, y)
+      return
+    }
+    const editor = editorRef.current
+    if (!editor || editor.isDisposed) return
+    const pageId = editor.getCurrentPageId()
+    const point = editor.screenToPage({ x, y })
+    const pending = pendingConnectRef.current
+    let cancelled = false
+    const onKey = (event: KeyboardEvent): void => {
+      if (event.key === 'Escape') cancelled = true
+    }
+    const current = (): boolean =>
+      !cancelled && editorRef.current === editor && !editor.isDisposed &&
+      editor.getCurrentPageId() === pageId && pendingConnectRef.current === pending &&
+      useAppStore.getState().currentProject?.id === project.id
+    window.addEventListener('keydown', onKey, true)
+    try {
+      const result = await window.api.listMedia(project.id, { textAssetId: asset.id })
+      if (!current()) return
+      if (!result.ok) throw new Error(result.error.message)
+      const [fresh] = result.data
+      if (result.data.length !== 1 || fresh?.id !== asset.id ||
+        fresh.kind !== 'file' || fresh.path !== asset.path)
+        throw new Error('素材已变化，请重新选择')
+      const screen = editor.pageToScreen(point)
+      createMediaNodes([fresh], screen.x, screen.y)
+    } catch {
+      if (current()) toast('无法读取文件素材，请重新导入后再试。')
+    } finally {
+      window.removeEventListener('keydown', onKey, true)
     }
   }
 
@@ -4083,7 +4123,7 @@ export function CanvasEditor({
           }}
           onCreateNode={handleNodePick}
           onDropNode={(type, x, y) => createNodeAt(type, x, y, undefined, true)}
-          onDropMedia={(asset, x, y) => createMediaNodes([asset], x, y)}
+          onDropMedia={(asset, x, y) => void createExistingMediaNode(asset, x, y)}
           visibleNodeTypeIds={workspaceProfile?.visibleNodeTypeIds}
         />
       )}
@@ -4141,7 +4181,7 @@ export function CanvasEditor({
         onDropMedia={(asset, clientX, clientY) => {
           if (!editorRef.current) return
           // 以光标落点为中心创建媒体节点，与节点面板拖拽落点一致。
-          createMediaNodes([asset], clientX, clientY)
+          void createExistingMediaNode(asset, clientX, clientY)
         }}
       />
       {!panelTab && editorInstance && nodePanelKind === 'contract' && nodePanelShapeId && (

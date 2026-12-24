@@ -16,6 +16,7 @@ import type {
   SaveProviderInput
 } from '@shared/contracts'
 import { driverForSpec, guessModelModality } from '@shared/provider-driver'
+import { RELAY_IMAGE_MODELS, isRelayImageBase, isRelayImageModel } from '@shared/relay-image'
 import { cliMediaCatalog, cliMediaEntry, cliProtocolForSpec } from '@shared/cli-media-catalog'
 import { DreaminaSessionControls } from './DreaminaSessionControls'
 import { QianwenSessionControls } from './QianwenSessionControls'
@@ -57,12 +58,16 @@ const newDraft = (specId: ProviderSpecId): Draft => {
   }
 }
 
-const specLabel = (id: string): string => PROVIDER_SPECS.find((s) => s.id === id)?.label ?? id
+const specLabel = (id: string): string =>
+  id === 'image-relay-999' ? '文生图中转站' : PROVIDER_SPECS.find((s) => s.id === id)?.label ?? id
 
 /** Product-level compatibility boundary. A model row cannot be classified into a node family
  * that its selected provider adapter cannot execute. */
 const allModalitiesForSpec = (specId: ProviderSpecId): GatewayModelInfo['modality'][] => {
-  if (specId === 'toapis') return ['image']
+  if (specId === 'toapis' || specId === 'image-relay-999') return ['image']
+  // These templates share OpenAI-compatible image and text transports. Do not
+  // grant image access to the other vendor-specific text-only templates.
+  if (specId === 'relay' || specId === 'openai') return ['text', 'image']
   // OpenRouter 的 chat/completions 适配器可执行文本，也可保留图片模型；旧版错误地
   // 限制为图片，导致用户已添加的文本模型被改类，聊天和 AI 处理节点始终提示未配置。
   if (specId === 'openrouter') return ['text', 'image']
@@ -76,8 +81,11 @@ const allModalitiesForSpec = (specId: ProviderSpecId): GatewayModelInfo['modalit
   return ['text']
 }
 
-const modalitiesForSpec = (specId: ProviderSpecId): GatewayModelInfo['modality'][] =>
-  allModalitiesForSpec(specId).filter((kind) => !LITE_IMAGE_EDITION || kind === 'text' || kind === 'image')
+const exactRelayImage = (specId: ProviderSpecId, url?: string): boolean =>
+  ['relay', 'openai', 'image-relay-999'].includes(specId) && isRelayImageBase(url)
+
+const modalitiesForSpec = (specId: ProviderSpecId, url?: string): GatewayModelInfo['modality'][] =>
+  (exactRelayImage(specId, url) ? ['image' as const] : allModalitiesForSpec(specId)).filter((kind) => !LITE_IMAGE_EDITION || kind === 'text' || kind === 'image')
 
 const editionProviderAllowed = (specId: ProviderSpecId): boolean =>
   !LITE_IMAGE_EDITION || modalitiesForSpec(specId).length > 0
@@ -92,11 +100,15 @@ const normalizeModelsForSpec = (
     const entry = cliMediaEntry(protocol, model.id)
     return entry && (!LITE_IMAGE_EDITION || allowed.includes(entry.modality)) ? [{ ...model, id: entry.id, name: model.name ?? entry.name, modality: entry.modality }] : []
   })
-  if (LITE_IMAGE_EDITION) return models.filter((model) => allowed.includes(model.modality))
+  if (LITE_IMAGE_EDITION || ['relay', 'openai', 'image-relay-999'].includes(specId))
+    return models.filter((model) => allowed.includes(model.modality))
   return models.map((model) =>
     allowed.includes(model.modality) ? model : { ...model, modality: allowed[0] }
   )
 }
+
+const providerExportable = (provider: ProviderSummary): boolean =>
+  provider.hasApiKey && provider.specId !== 'image-relay-999' && !isRelayImageBase(provider.baseURL)
 
 const categoryLabel = (modality: GatewayModelInfo['modality'], specId: ProviderSpecId): string => {
   if (modality !== 'audio')
@@ -286,7 +298,8 @@ export function ProviderSettingsPanel(): React.JSX.Element | null {
       setTransferError({ field: 'confirm', message: '两次输入的密码不一致' })
       return
     }
-    if (transferMode === 'export' && transferProviderIds.size === 0) {
+    if (transferMode === 'export' && (transferProviderIds.size === 0 ||
+      [...transferProviderIds].some(id => !providers.some(provider => provider.id === id && providerExportable(provider))))) {
       setTransferError({ field: 'selection', message: '请选择需要导出的供应商' })
       return
     }
@@ -353,11 +366,14 @@ export function ProviderSettingsPanel(): React.JSX.Element | null {
   if (!open) return null
 
   const cliProtocol = draft && cliProtocolForSpec(draft.specId)
+  const relayImageDraft = !!draft && exactRelayImage(draft.specId, draft.baseURL)
   const controlsLocked = providerPhase !== 'ready' || busy !== null
   const filteredFetched = fetchedModels.filter((id) =>
     id.toLowerCase().includes(modelSearch.trim().toLowerCase())
   )
-  const canAddModel = !cliProtocol || (
+  const canAddModel = relayImageDraft
+    ? !!draft && !draft.models.some(model => !model.id) && RELAY_IMAGE_MODELS.some(id => !draft.models.some(model => model.id === id))
+    : !cliProtocol || (
     !draft.models.some((model) => !model.id) &&
     cliMediaCatalog(cliProtocol).filter((entry) => !LITE_IMAGE_EDITION || entry.modality === 'image').some((entry) => !draft.models.some((model) => model.id === entry.id))
   )
@@ -390,6 +406,23 @@ export function ProviderSettingsPanel(): React.JSX.Element | null {
   }
   const patch = (p: Partial<Draft>): void => setDraft((d) => (d ? { ...d, ...p } : d))
 
+  const changeBaseUrl = (baseURL: string): void => {
+    setCredentialError(null)
+    setDraft((d) => {
+      if (!d) return d
+      if (!exactRelayImage(d.specId, baseURL) || exactRelayImage(d.specId, d.baseURL))
+        return { ...d, baseURL }
+      // Exact-origin adapter exposes only documented text-to-image IDs. Never
+      // relabel a text model as image or claim reference-image support.
+      const permitted = d.models.filter(model => model.modality === 'image' && isRelayImageModel(model.id))
+      const defaultSelection = [{ id: RELAY_IMAGE_MODELS[0], modality: 'image' as const }]
+      const suggestions = newDraft(d.specId).models
+      const untouched = !d.id && d.models.length === suggestions.length &&
+        d.models.every((model, index) => model.id === suggestions[index]?.id && !model.name)
+      return { ...d, baseURL, models: untouched || !permitted.length ? defaultSelection : permitted }
+    })
+  }
+
   const changeSpec = (specId: ProviderSpecId): void => {
     setCredentialError(null)
     const spec = PROVIDER_SPECS.find((s) => s.id === specId)
@@ -417,6 +450,10 @@ export function ProviderSettingsPanel(): React.JSX.Element | null {
     if (!checkCredentials(draft)) return
     if (!draft.models.length) return toast('至少添加一个模型')
     const modelsForSave = cliProtocol ? normalizeModelsForSpec(draft.models, draft.specId) : draft.models
+    if (relayImageDraft && (modelsForSave.some(model => model.modality !== 'image' || !isRelayImageModel(model.id)) ||
+      new Set(modelsForSave.map(model => model.id)).size !== modelsForSave.length)) {
+      return toast('请选择不同的受支持文生图模型')
+    }
     if (cliProtocol && modelsForSave.length !== draft.models.length) return toast('请先选择有效的 CLI 模型')
     if (cliProtocol && new Set(modelsForSave.map((model) => model.id)).size !== modelsForSave.length)
       return toast('同一模型只能添加一次')
@@ -442,7 +479,7 @@ export function ProviderSettingsPanel(): React.JSX.Element | null {
   }
 
   const test = async (): Promise<void> => {
-    if (!draft || controlsLocked || !providerReady.current) return
+    if (!draft || controlsLocked || !providerReady.current || relayImageDraft) return
     setProviderError('')
     if (!checkCredentials(draft)) return
     const generation = settingsGeneration.current
@@ -483,7 +520,11 @@ export function ProviderSettingsPanel(): React.JSX.Element | null {
     patch({
       models: [
         ...draft.models,
-        ...[...pickedModelIds].map((id) => ({ id, modality: modalitiesForSpec(draft.specId)[0] }))
+        ...[...pickedModelIds].map((id) => {
+          const allowed = modalitiesForSpec(draft.specId, draft.baseURL)
+          const inferred = guessModelModality(id, draft.specId)
+          return { id, modality: allowed.includes(inferred) ? inferred : allowed[0] }
+        })
       ]
     })
     closeModelPicker()
@@ -830,6 +871,11 @@ export function ProviderSettingsPanel(): React.JSX.Element | null {
                       value={draft.specId}
                       onChange={(e) => changeSpec(e.target.value as ProviderSpecId)}
                     >
+                      {/* Keep a catalog-projected, already-saved exact connection editable
+                          without offering a second public template for the fixed endpoint. */}
+                      {draft.specId === 'image-relay-999' && (
+                        <option value="image-relay-999">文生图中转站（固定接口）</option>
+                      )}
                       {PROVIDER_SPECS.filter((s) => editionProviderAllowed(s.id)).map((s) => (
                         <option key={s.id} value={s.id}>
                           {s.label}
@@ -853,7 +899,7 @@ export function ProviderSettingsPanel(): React.JSX.Element | null {
                           placeholder="https://…（以 /v1 结尾）"
                           aria-invalid={credentialError?.field === 'url' || undefined}
                           aria-describedby={credentialError?.field === 'url' ? 'gw-credential-error' : undefined}
-                          onChange={(e) => { setCredentialError(null); patch({ baseURL: e.target.value }) }}
+                          onChange={(e) => changeBaseUrl(e.target.value)}
                         />
                       </label>
                       <label className="gw-row">
@@ -893,7 +939,7 @@ export function ProviderSettingsPanel(): React.JSX.Element | null {
                       patch({
                         models: [
                           ...draft.models,
-                          { id: '', modality: modalitiesForSpec(draft.specId)[0] }
+                          { id: '', modality: modalitiesForSpec(draft.specId, draft.baseURL)[0] }
                         ]
                       })
                     }
@@ -915,7 +961,21 @@ export function ProviderSettingsPanel(): React.JSX.Element | null {
                 <div className="gw-models">
                   {draft.models.map((m, i) => (
                     <div className="gw-model-row" key={i}>
-                      {cliProtocol ? (
+                      {relayImageDraft ? (
+                        <AppSelect
+                          className="gw-input grow"
+                          value={m.id}
+                          aria-label={`模型 ID（第 ${i + 1} 行）`}
+                          onChange={(e) => patch({ models: draft.models.map((x, j) => j === i
+                            ? { ...x, id: e.target.value, modality: 'image' } : x) })}
+                        >
+                          <option value="" disabled>选择文生图模型</option>
+                          {RELAY_IMAGE_MODELS.map((id) => (
+                            <option key={id} value={id}
+                              disabled={draft.models.some((x, j) => j !== i && x.id === id)}>{id}</option>
+                          ))}
+                        </AppSelect>
+                      ) : cliProtocol ? (
                         <AppSelect
                           className="gw-input grow"
                           value={m.id}
@@ -967,7 +1027,7 @@ export function ProviderSettingsPanel(): React.JSX.Element | null {
                       <AppSelect
                         className="gw-input w86"
                         value={m.modality}
-                        disabled={!!cliProtocol}
+                        disabled={!!cliProtocol || relayImageDraft}
                         aria-label={`模型类别（第 ${i + 1} 行）`}
                         onChange={(e) =>
                           patch({
@@ -979,7 +1039,7 @@ export function ProviderSettingsPanel(): React.JSX.Element | null {
                           })
                         }
                       >
-                        {modalitiesForSpec(draft.specId).map((modality) => (
+                        {modalitiesForSpec(draft.specId, draft.baseURL).map((modality) => (
                           <option key={modality} value={modality}>
                             {categoryLabel(modality, draft.specId)}
                           </option>
@@ -999,6 +1059,7 @@ export function ProviderSettingsPanel(): React.JSX.Element | null {
                   )}
                 </div>
 
+                {relayImageDraft && <p className="gw-capability">此接口仅提供文生图，不需要文本模型。保存连接后可按需验证图片生成（会生成测试图片，可能收费）。</p>}
                 {testMsg && <div className="gw-test-msg">{testMsg}</div>}
 
                 {isProviderProtocolProbeEnabled() &&
@@ -1076,7 +1137,7 @@ export function ProviderSettingsPanel(): React.JSX.Element | null {
 
                 {providerError && <p className="gw-provider-error" role="alert">{providerError}</p>}
                 <div className="gw-foot">
-                  <button
+                  {!relayImageDraft && <button
                     ref={pickerTrigger}
                     className="btn-ghost"
                     disabled={controlsLocked}
@@ -1087,7 +1148,7 @@ export function ProviderSettingsPanel(): React.JSX.Element | null {
                       : cliProtocol
                         ? '检测本机 CLI'
                         : '测试并拉取模型'}
-                  </button>
+                  </button>}
                   <div className="gw-foot-right">
                     {!draft.id && (
                       <button
@@ -1237,7 +1298,7 @@ export function ProviderSettingsPanel(): React.JSX.Element | null {
                   >
                     <legend>选择要导出的模型配置（含 API 密钥）</legend>
                     {providers
-                      .filter((provider) => provider.hasApiKey)
+                      .filter(providerExportable)
                       .map((provider) => (
                         <label key={provider.id} className="gw-transfer-option">
                           <input
@@ -1256,7 +1317,7 @@ export function ProviderSettingsPanel(): React.JSX.Element | null {
                           <span>{provider.name}</span>
                         </label>
                       ))}
-                    {!providers.some((provider) => provider.hasApiKey) && (
+                    {!providers.some(providerExportable) && (
                       <span>暂无可导出的供应商</span>
                     )}
                   </fieldset>

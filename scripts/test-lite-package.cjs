@@ -9,8 +9,15 @@ const assert=require('node:assert/strict')
 const {api,parseArgs,assertLab,checkPalette,nativeExecutable,assetPath,hash,typeIds}=require('./lite-qa/native-utils.cjs')
 const {gatewayCase,until}=require('./lite-qa/gateway.cjs')
 const {imageCases,mediaCases}=require('./lite-qa/media.cjs')
+const {guiFileReuseViaGui}=require('./lite-qa/gui-file-reuse.cjs')
+const {runGuiMedia,checkGuiMediaProject}=require('./lite-qa/gui-media.cjs')
+const {guiAiViaGui}=require('./lite-qa/gui-ai.cjs')
+const {guiImageEditViaGui}=require('./lite-qa/gui-image-edit.cjs')
+const {startGuiMediaProviderFixture,configureGuiMediaProviders,runGuiMediaProviders,checkGuiMediaProviderProject}=require('./lite-qa/gui-media-provider.cjs')
 const {deadline,isLive,waitExited,terminateOwned,observe,startupReceipt,withStartupFailure}=require('./lite-qa/native-lifecycle.cjs')
 const {renderErrorCodes,viewSnapshot,canvasExtent,readProjectAtHome,assertIndependentGraph}=require('./lite-qa/project-acceptance.cjs')
+const {startGuiImageFixture,configureExactRelayViaGui,configureGuiImageProvider,generateViaGui,checkGuiImageProject,verifyGuiImageReopened}=require('./lite-qa/gui-image.cjs')
+const {paidFreeImageTransformsViaGui,checkGuiCropSplitProject}=require('./lite-qa/gui-image-transforms.cjs')
 
 function childEnvironment() {
   // Whitelist ordinary OS runtime variables. Do not leak CI, repo, provider or user credentials.
@@ -81,10 +88,10 @@ async function start() {
   const opt=parseArgs(process.argv.slice(2))
   fs.mkdirSync(opt.evidence,{recursive:true})
   assert.ok(fs.readdirSync(opt.evidence).length===0,'Evidence directory must be empty')
-  const summary={schema:1,profile:opt.profile,platform:process.platform,arch:process.arch,status:'running',checks:[],notCovered:['real paid vendor output or vendor account/credentials','manual AI node prompt configuration and chat UI send (packaged node/Pi gateway is exercised with a local fixture)','live TTS and video synthesis vendor acceptance','download trust warnings, signing and notarization from a fresh consumer account','iOS/iPadOS and non-native architectures']}
+  const summary={schema:1,profile:opt.profile,platform:process.platform,arch:process.arch,status:'running',checks:[],notCovered:['real paid vendor output or vendor account/credentials','live third-party text/image/video/audio model output (all GUI supplier wires use isolated loopback fixtures)','download trust warnings, signing and notarization from a fresh consumer account','iOS/iPadOS and non-native architectures']}
   const save=()=>fs.writeFileSync(path.join(opt.evidence,'summary.json'),JSON.stringify(summary,null,2)+'\n')
-  const stages=['native-environment','cold-process-1','fresh-home-resource-library-model-settings','create-project-and-exclusive-palette','canvas-connect-run-and-readback','real-image-import-crop-split','create-every-allowed-node-and-read-from-disk','capture-find-and-reuse-library-asset-in-another-project','local-provider-pi-queue-and-image-wires',opt.profile==='lite-media'?'offline-video-frame-clip-audio-vad-timeline':'image-edition-has-no-media-runtime','save-duplicate-independent-project','cold-process-2','cold-process-3']
-  let app,page,identity,dataRoot,lastStage,launchObserver,bootStarted,interaction
+  const stages=['native-environment','cold-process-1','fresh-home-resource-library-model-settings','create-project-and-exclusive-palette','canvas-connect-run-and-readback','real-image-import-crop-split','create-every-allowed-node-and-read-from-disk','capture-find-and-reuse-library-asset-in-another-project','gui-file-import-reuse-reopen','local-provider-pi-queue-and-image-wires','gui-website-ai-process-and-chat','gui-image-edit',opt.profile==='lite-media'?'offline-video-frame-clip-audio-vad-timeline':'image-edition-has-no-media-runtime',...(opt.profile==='lite-media'?['gui-local-media-transforms-and-timeline','gui-video-and-speech-generation']:[]),'save-duplicate-independent-project','cold-process-2','cold-process-3']
+  let app,page,identity,dataRoot,lastStage,launchObserver,bootStarted,interaction,guiFixture,guiImageProject
   const rendererErrors=new Set()
   const rememberError=value=>{for(const code of renderErrorCodes(value))rendererErrors.add(code)}
   const phase=name=>{interaction=name;console.log('[native QA] '+name)}
@@ -120,7 +127,7 @@ async function start() {
     }
     catch(e){summary.checks.push({name,status:'failed',ms:Date.now()-t,kind:e.name||'Error',reason:formatFailure(e)});save();throw e}
   }
-  const source='Lite QA '+crypto.randomUUID().slice(0,8),copy=source+' copy'
+  const source='Lite QA '+crypto.randomUUID().slice(0,8),copy=source+' copy',guiImageName=source+' GUI image'
   const extent=(expectedId=null,expectedGraph=false)=>canvasExtent(page,expectedId,expectedGraph)
   const open=async(name,expectedId=null,expectedGraph=false)=>{
     await home(page)
@@ -164,7 +171,12 @@ async function start() {
       await page.getByRole('button',{name:'返回项目列表'}).click()
       await page.getByRole('button',{name:'模型设置',exact:true}).click();await page.getByRole('dialog').first().waitFor()
       await page.keyboard.press('Escape');await page.getByRole('dialog').first().waitFor({state:'hidden'})
-      return {screenshot:'01-library.png'}
+      phase('model settings: configure exact image relay without network')
+      const exactRelay=await configureExactRelayViaGui(page,evidence)
+      phase('model settings: create actual custom loopback image-only provider')
+      guiFixture=await startGuiImageFixture()
+      const guiImageSettings=await configureGuiImageProvider(page,guiFixture,evidence)
+      return {screenshot:'01-library.png',exactRelay,guiImageSettings}
     })
     await check('create-project-and-exclusive-palette',async()=>{
       await page.getByRole('button',{name:'新建项目',exact:true}).click();await page.getByPlaceholder('给这个项目起个名字').fill(source);await page.getByRole('button',{name:'创建项目',exact:true}).click();id=await extent()
@@ -206,10 +218,60 @@ async function start() {
       assert.ok(inserted.assets.some(a=>hash(fs.readFileSync(assetPath(dataRoot,modelsProject,a)))===originalSha),'library reused bytes are missing or different')
       return {assetStored:true,resourceFound:true,materializedInOtherProject:true,identicalBytes:true}
     })
-    await check('local-provider-pi-queue-and-image-wires',()=>gatewayCase(page,modelsProject,dataRoot,modelNodeIds))
+    await check('gui-file-import-reuse-reopen',()=>guiFileReuseViaGui({app,page,home,open,extent,readPalette,dataRoot,evidence}))
+    await check('local-provider-pi-queue-and-image-wires',async()=>{
+      const lowLevel=await gatewayCase(page,modelsProject,dataRoot,modelNodeIds)
+      // Independent real-user flow. The old direct gateway cases must still
+      // pass, but cannot substitute for configuring/running the visible node.
+      phase('image GUI: create a new independent project')
+      await home(page)
+      await page.getByRole('button',{name:'新建项目',exact:true}).click()
+      await page.getByPlaceholder('给这个项目起个名字').fill(guiImageName)
+      await page.getByRole('button',{name:'创建项目',exact:true}).click()
+      guiImageProject=await extent()
+      phase('image GUI: choose added image model and click generate')
+      const guiImageRun=await generateViaGui(page,guiFixture,evidence)
+      phase('image GUI: save project and verify the real PNG and node record on disk')
+      await home(page)
+      const guiImageSaved=checkGuiImageProject(dataRoot,guiImageProject)
+      return {...lowLevel,guiImageRun,guiImageSaved}
+    })
+    await check('gui-website-ai-process-and-chat',()=>guiAiViaGui({page,home,open,extent,readPalette,dataRoot,evidence}))
+    await check('gui-image-edit',()=>guiImageEditViaGui({app,page,home,open,extent,dataRoot,evidence}))
     await open(source)
-    if(opt.profile==='lite-media')await check('offline-video-frame-clip-audio-vad-timeline',()=>mediaCases(page,id,dataRoot,identity.resources))
-    else await check('image-edition-has-no-media-runtime',async()=>{
+    if(opt.profile==='lite-media'){
+      await check('offline-video-frame-clip-audio-vad-timeline',()=>mediaCases(page,id,dataRoot,identity.resources))
+      await check('gui-local-media-transforms-and-timeline',async()=>{
+      phase('media GUI: independent project and actual node controls')
+      await home(page)
+      await page.getByRole('button',{name:'新建项目',exact:true}).click()
+      await page.getByPlaceholder('给这个项目起个名字').fill(source+' GUI media')
+      await page.getByRole('button',{name:'创建项目',exact:true}).click()
+      const guiMediaProject=await extent()
+      const gui=await runGuiMedia(page,guiMediaProject,dataRoot,identity.resources,evidence)
+      await home(page)
+      const guiMedia=checkGuiMediaProject(dataRoot,guiMediaProject,gui)
+      await open(source)
+      return guiMedia
+    })
+      await check('gui-video-and-speech-generation',async()=>{
+        const av=await startGuiMediaProviderFixture()
+        try{
+          await home(page)
+          const config=await configureGuiMediaProviders(page,av,evidence)
+          await home(page)
+          await page.getByRole('button',{name:'新建项目',exact:true}).click()
+          await page.getByPlaceholder('给这个项目起个名字').fill(source+' GUI providers')
+          await page.getByRole('button',{name:'创建项目',exact:true}).click()
+          const avProject=await extent()
+          const receipt=await runGuiMediaProviders(page,avProject,dataRoot,av,evidence)
+          await home(page)
+          const guiProviders=checkGuiMediaProviderProject(dataRoot,avProject,receipt,av)
+          await open(source)
+          return {config,guiProviders}
+        }finally{await av.close()}
+      })
+    } else await check('image-edition-has-no-media-runtime',async()=>{
       for(const bin of ['ffmpeg','ffmpeg.exe','ffprobe','ffprobe.exe']) assert.ok(!fs.existsSync(path.join(identity.resources,'bin',bin)),'media binary found in image edition')
     })
     await check('save-duplicate-independent-project',async()=>{
@@ -256,8 +318,18 @@ async function start() {
         await page.locator('.node-card[data-node-type="text"]').first().waitFor({state:'attached'})
         await home(page)
         const stored=await readProjectAtHome(page,reopenedId);assert.equal(stored.nodes.length,2);assert.equal(stored.edges.length,1)
+        let guiImageReopened,guiImageTransforms
+        if(n===2){
+          phase('cold-process-2: reopen the actual GUI-generated image project')
+          assert.equal(await open(guiImageName,guiImageProject),guiImageProject)
+          guiImageReopened=await verifyGuiImageReopened(page,guiFixture,dataRoot,guiImageProject,evidence)
+          phase('cold-process-2: actual image card continuation crop and grid split')
+          const transforms=await paidFreeImageTransformsViaGui(page,opt.profile,evidence)
+          await home(page)
+          guiImageTransforms=checkGuiCropSplitProject(dataRoot,guiImageProject,transforms)
+        }
         if(n===3)await closeOwned()
-        return {...details,reopened:true,nodes:2,edges:1}
+        return {...details,reopened:true,nodes:2,edges:1,...(guiImageReopened?{guiImageReopened,guiImageTransforms}:{})}
       })
     }
     assert.deepEqual(summary.checks.filter(c=>c.status==='passed').map(c=>c.name), stages,'incomplete acceptance evidence')
@@ -279,6 +351,9 @@ async function start() {
     save()
   }finally{
     if(app)summary.cleanup=await closeOwned(true).catch(()=>({failed:true,reason:'OWNED_PROCESS_CLEANUP_FAILED'}))
+    if(guiFixture)await deadline(guiFixture.close(),3000,'GUI image fixture close').catch(()=>{
+      summary.status='failed';summary.fixtureCleanup='failed'
+    })
     summary.notRun=stages.filter(name=>!summary.checks.some(c=>c.name===name))
     save()
     // After a failure only: do not leave Playwright, an unreturned IPC or

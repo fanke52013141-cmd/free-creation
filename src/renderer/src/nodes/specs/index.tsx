@@ -281,7 +281,9 @@ export function registerBaseNodeTypes(): void {
           'out-images',
           '图片集合',
           'json',
-          '所有格子对应的真实图片资产引用列表，可连接循环节点批处理。',
+          LITE_EDITION
+            ? '所有格子对应的真实图片资产引用列表。'
+            : '所有格子对应的真实图片资产引用列表，可连接循环节点批处理。',
           {
             schema: LIST_ITEMS
           }

@@ -7,6 +7,7 @@
 // - 直接返回结构化搜索结果，不做资产结算（固定资产候选仍是 agent 内部路径专属）。
 import type { AccessOperationId } from '../../shared/agent-access/registry'
 import { getProvider } from '../gateway/providers.repo'
+import { isRelayImageBase } from '../../shared/relay-image'
 import { searchDoubao } from '../gateway/doubao-search'
 import { GatewayError } from '../gateway/factory'
 import { DOUBAO_SEARCH_CONNECTION_ID } from '../agent-flow/search-tool'
@@ -36,7 +37,7 @@ export async function runWebSearchOperation(
   const count = typeof input.count === 'number' ? input.count : undefined
   // 只按 well-known id 读设备密钥库；外部无法借此注入密钥或地址。
   const provider = await getProvider(DOUBAO_SEARCH_CONNECTION_ID)
-  if (!provider?.apiKey)
+  if (!provider?.apiKey || isRelayImageBase(provider.baseURL))
     refuse('WEB_SEARCH_NO_KEY', 'configure the doubao-search connection key in the device vault')
   try {
     const result = await searchDoubao(provider.apiKey, {

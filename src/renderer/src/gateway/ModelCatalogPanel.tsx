@@ -9,6 +9,7 @@ import {
   DREAMINA_CATALOG_ORIGIN,
   isCliMediaProtocol
 } from '@shared/cli-media-catalog'
+import { guessModelModality } from '@shared/provider-driver'
 import { VIDU_BASE_URL } from '@shared/vidu-cli'
 import { DreaminaSessionControls } from './DreaminaSessionControls'
 import { useGatewayStore } from '../stores/gateway'
@@ -43,7 +44,7 @@ const operationLabels: Partial<Record<ModelOperation, string>> = {
 const protocolOptions: Array<{ value: Connection['protocol']; label: string }> = [
   { value: 'vidu-cli', label: 'Vidu（本机 CLI）' },
   { value: 'dreamina-cli', label: '即梦（本机 CLI）' },
-  { value: 'openai-compatible', label: 'OpenAI 兼容（中转站 / 自定义）' }, { value: 'openai', label: 'OpenAI 官方' }, { value: 'openrouter', label: 'OpenRouter' }, { value: 'google', label: 'Google Gemini' }, { value: 'anthropic', label: 'Anthropic Claude' }, { value: 'minimax', label: 'MiniMax' }, { value: 'volcengine', label: '火山引擎 / 豆包' }, { value: 'toapis', label: 'ToAPIs' }, { value: 'custom', label: '其他自定义协议' }
+  { value: 'openai-compatible', label: 'OpenAI 兼容（中转站 / 自定义）' }, { value: 'openai', label: 'OpenAI 官方' }, { value: 'openrouter', label: 'OpenRouter' }, { value: 'google', label: 'Google Gemini' }, { value: 'anthropic', label: 'Anthropic Claude' }, { value: 'minimax', label: 'MiniMax' }, { value: 'seedance', label: 'Seedance（火山方舟）' }, { value: 'volcengine', label: '火山引擎 / 豆包' }, { value: 'toapis', label: 'ToAPIs' }, { value: 'custom', label: '其他自定义协议' }
 ]
 const uuid = (): string => crypto.randomUUID()
 const categoryOf = (model: ModelDefinition): Category => {
@@ -108,6 +109,8 @@ export function ModelCatalogEditor({
   const [modelId, setModelId] = useState('')
   const [modelName, setModelName] = useState('')
   const [category, setCategory] = useState<Category>('text')
+  // Suggestions are not capability proofs. Explicit manual type selection wins.
+  const categoryChosen = useRef(false)
   const [imageEdit, setImageEdit] = useState(false)
   const [imageInput, setImageInput] = useState(false)
   const [audioInput, setAudioInput] = useState(false)
@@ -136,6 +139,7 @@ export function ModelCatalogEditor({
     setModelId('')
     setModelName('')
     setCategory('text')
+    categoryChosen.current = false
     setImageEdit(false)
     setImageInput(false)
     setAudioInput(false)
@@ -228,6 +232,7 @@ export function ModelCatalogEditor({
     setBusy(false)
   }
   const currentConnection = connections.find((x) => x.id === connectionId)
+  const selectedCategory: Category = currentConnection?.protocol === 'seedance' ? 'video' : category
   const cli = isCliMediaProtocol(currentConnection?.protocol) ? currentConnection.protocol : undefined
   const relayImage = isRelayImageBase(currentConnection?.baseUrl)
   const selectedCliModel = cliMediaEntry(cli, modelId)
@@ -265,6 +270,17 @@ export function ModelCatalogEditor({
       setConnectionName('')
     }
   }
+  const inferredImageCategory = (id: string): Category =>
+    protocol === 'seedance' ? 'video' : ['openai-compatible', 'openai', 'openrouter', 'toapis'].includes(protocol) &&
+    guessModelModality(id, protocol === 'toapis' ? 'toapis' : 'relay') === 'image'
+      ? 'image'
+      : 'text'
+
+  const changeModelId = (id: string): void => {
+    setModelId(id)
+    if (!categoryChosen.current && !editingModelId) setCategory(inferredImageCategory(id))
+  }
+
   const selectDiscovered = (id: string, name?: string): void => {
     const entry = cliMediaEntry(cli, id)
     resetModel()
@@ -272,6 +288,7 @@ export function ModelCatalogEditor({
     setModelId(id)
     setModelName(name ?? entry?.name ?? id)
     if (relayImage) { setCategory('image'); setImageEdit(false) }
+    else if (!entry) setCategory(inferredImageCategory(id))
     if (entry) {
       setCategory(entry.modality)
       setImageEdit(entry.operations.includes('image.edit'))
@@ -303,7 +320,7 @@ export function ModelCatalogEditor({
       return toast(protocol === 'vidu-cli' ? '请填写 Vidu Token' : '新连接必须填写 API Key')
     if (!start()) return
     try {
-      const result = await window.api.models.saveConnection({ id: connectionId || uuid(), name: connectionName.trim(), baseUrl: baseUrl.trim(), apiKey: isRelayImageBase(baseUrl) ? undefined : apiKey.trim() || undefined, protocol })
+      const result = await window.api.models.saveConnection({ id: connectionId || uuid(), name: connectionName.trim(), baseUrl: baseUrl.trim(), apiKey: apiKey.trim() || undefined, protocol })
       if (!result.ok) return toast('保存连接失败：' + result.error.message)
       chooseConnection(result.data)
       await Promise.all([refresh(), useGatewayStore.getState().load(true)])
@@ -343,6 +360,7 @@ export function ModelCatalogEditor({
   }
   const saveModel = async (): Promise<void> => {
     const effectiveModelId = relayImage ? modelId || RELAY_IMAGE_MODELS[0] : modelId
+    if (!relayImage && !selectedCliModel && !supportedCategory(selectedCategory)) return toast('当前版本不支持该模型类别')
     if (!connectionId || !effectiveModelId.trim()) return toast(connectionId ? '请填写模型 ID' : '请先保存或选择一个连接')
     if (relayImage && !isRelayImageModel(effectiveModelId)) return toast('请选择支持的文生图模型')
     if (cli && !selectedCliModel) return toast('请从 CLI 支持清单中选择模型')
@@ -350,13 +368,13 @@ export function ModelCatalogEditor({
       return toast('当前连接已有这个模型，请直接在下方验证或编辑')
     const capabilities = relayImage ? [relayImageCapability()] : selectedCliModel
       ? cliMediaCapabilities(selectedCliModel)
-      : makeCapabilities(category, imageEdit, imageInput, audioInput)
+      : makeCapabilities(selectedCategory, imageEdit, imageInput, audioInput)
     if (!start()) return
     try {
       const result = await window.api.models.saveDefinition({
         id: editingModelId || uuid(), connectionId, modelId: effectiveModelId.trim(),
         name: modelName.trim() || selectedCliModel?.name || effectiveModelId.trim(), capabilities,
-        metadata: { category: relayImage ? 'image' : selectedCliModel?.modality ?? category }
+        metadata: { category: relayImage ? 'image' : selectedCliModel?.modality ?? selectedCategory }
       })
       if (!result.ok) return toast(`保存模型失败：${result.error.message}`)
       const wasEditing = Boolean(editingModelId); resetModel(); await Promise.all([refresh(), useGatewayStore.getState().load(true)]); toast(wasEditing ? '模型已更新' : '模型已添加')
@@ -366,7 +384,7 @@ export function ModelCatalogEditor({
       finish()
     }
   }
-  const editModel = (model: ModelDefinition): void => { const next = categoryOf(model); setModelFormOpen(true); setEditingModelId(model.id); setModelId(model.modelId); setModelName(model.name); setCategory(next); setImageEdit(next === 'image' && model.capabilities.some((x) => x.operation === 'image.edit')); setImageInput(next === 'text' && model.capabilities.some((x) => x.operation === 'text.generate' && x.acceptedAssetKinds.includes('image'))); setAudioInput(next === 'text' && model.capabilities.some((x) => x.operation === 'text.generate' && x.acceptedAssetKinds.includes('audio'))) }
+  const editModel = (model: ModelDefinition): void => { const next = categoryOf(model); categoryChosen.current = true; setModelFormOpen(true); setEditingModelId(model.id); setModelId(model.modelId); setModelName(model.name); setCategory(next); setImageEdit(next === 'image' && model.capabilities.some((x) => x.operation === 'image.edit')); setImageInput(next === 'text' && model.capabilities.some((x) => x.operation === 'text.generate' && x.acceptedAssetKinds.includes('image'))); setAudioInput(next === 'text' && model.capabilities.some((x) => x.operation === 'text.generate' && x.acceptedAssetKinds.includes('audio'))) }
   const validateModel = async (model: ModelDefinition, single?: ModelOperation): Promise<void> => {
     if (!canEdit || model.connectionId !== connectionId) return
     const stamp = capture()
@@ -377,7 +395,9 @@ export function ModelCatalogEditor({
     const includesVoiceClone = operations.includes('voice.clone')
     const includesImageInput = model.capabilities.some((capability) => capability.operation === 'text.generate' && capability.acceptedAssetKinds.includes('image'))
     const includesAudioInput = model.capabilities.some((capability) => capability.operation === 'text.generate' && capability.acceptedAssetKinds.includes('audio'))
-    const confirmationMessage = cli && single
+    const confirmationMessage = relayImage
+      ? '将使用已保存的连接执行一次文生图验证，生成一张测试图片（供应商可能收费）。不会调用文本模型或图片编辑。'
+      : cli && single
       ? `将使用已保存的「${currentConnection?.name}」执行一次${operationLabels[single]}，使用内置测试素材，不上传项目内容。供应商可能扣费，账号或会员权限不足时可能失败。验证不会自动运行其他能力。`
       : includesVoiceClone
       ? `将验证 ${operations.join('、')}。语音克隆会先合成约 20 秒的机器测试语音，再上传并登记临时音色，之后用该音色合成一句短文本；其他已声明能力也会分别发起真实请求。MiniMax 可能按各项请求收费，临时音色会保留在 MiniMax 账号中，最长 7 天未调用后由服务端清理。验证通过后，语音克隆节点即可选择此模型。`
@@ -488,9 +508,9 @@ export function ModelCatalogEditor({
     }
   }
   const toggle = (modelId: string): void => setSelected((current) => { const next = new Set(current); next.has(modelId) ? next.delete(modelId) : next.add(modelId); return next })
-  const options = categories.find((x) => x.value === category)!
+  const options = categories.find((x) => x.value === selectedCategory)!
   const declaredOperations = relayImage ? ['image.generate'] : selectedCliModel?.operations ?? options.operations.filter(
-    (operation) => category !== 'image' || imageEdit || operation !== 'image.edit'
+    (operation) => selectedCategory !== 'image' || imageEdit || operation !== 'image.edit'
   )
   const statusMessage = <>
     {phase === 'loading' && <p className="gw-subtitle gw-load-state" role="status">正在读取连接与模型…</p>}
@@ -521,7 +541,7 @@ export function ModelCatalogEditor({
             <span>{close ? '服务商类型' : '厂商模板'}</span>
             <AppSelect className="gw-input" value={protocol} disabled={!canEdit || !!cli}
               onChange={(e) => selectProtocol(e.target.value as Connection['protocol'])}>
-              {protocolOptions.map((x) => <option key={x.value} value={x.value}>{x.label}</option>)}
+              {protocolOptions.filter((x) => !LITE_IMAGE_EDITION || x.value !== 'seedance').map((x) => <option key={x.value} value={x.value}>{x.label}</option>)}
             </AppSelect>
           </label>
           {protocol !== 'dreamina-cli' && <>
@@ -536,12 +556,13 @@ export function ModelCatalogEditor({
             </label>
             <label className="wide">
               <span>{protocol === 'vidu-cli' ? 'Vidu Token' : 'API Key'}</span>
-              <input className="gw-input" disabled={!canEdit || isRelayImageBase(baseUrl)} type="password" value={isRelayImageBase(baseUrl) ? '' : apiKey}
-                placeholder={isRelayImageBase(baseUrl) ? '读取已绑定到本接口的 OPENAI_API_KEY' : connectionId ? '留空以保留已保存的密钥' : '粘贴密钥，仅加密保存于本机'}
+              <input className="gw-input" disabled={!canEdit} type="password" value={apiKey}
+                placeholder={isRelayImageBase(baseUrl) ? (connectionId ? '留空保留已保存密钥，或使用已配置环境变量' : '粘贴密钥，或留空使用已配置环境变量') : connectionId ? '留空以保留已保存的密钥' : '粘贴密钥，仅加密保存于本机'}
                 onChange={(e) => { setApiKey(e.target.value); setCliStatus('') }} />
             </label>
           </>}
         </div>
+        {isRelayImageBase(baseUrl) && <p className="gw-capability">仅文生图，不需要文本模型；手动密钥加密保存在本机。</p>}
         {protocol === 'dreamina-cli' && <DreaminaSessionControls key={connectionId} disabled={!canEdit} onSessionChange={() => setCliStatus('')} />}
         {close && <div className="gw-actions">
           <button className="btn-primary" disabled={!canEdit} onClick={() => void saveConnection()}>保存连接</button>
@@ -575,20 +596,20 @@ export function ModelCatalogEditor({
                   {cliMediaCatalog(cli).filter((entry) => supportedCategory(entry.modality)).map((entry) =>
                     <option key={entry.id} value={entry.id}>{entry.modality === 'image' ? '图片 · ' : '视频 · '}{entry.name}</option>)}
                 </AppSelect>
-              : <input className="gw-input" disabled={!canEdit} value={modelId} placeholder="例如 gpt-image-1" onChange={(e) => setModelId(e.target.value)} />}
+              : <input className="gw-input" disabled={!canEdit} value={modelId} placeholder="例如 gpt-image-1" onChange={(e) => changeModelId(e.target.value)} />}
           </label>
           <label><span>显示名称</span><input className="gw-input" disabled={!canEdit} value={modelName} placeholder="默认使用模型 ID" onChange={(e) => setModelName(e.target.value)} /></label>
           {!cli && !relayImage && <>
-            <label><span>模型分类</span><AppSelect className="gw-input" disabled={!canEdit} value={category} onChange={(e) => setCategory(e.target.value as Category)}>{categories.filter((item) => supportedCategory(item.value)).map((x) => <option key={x.value} value={x.value}>{x.label}</option>)}</AppSelect></label>
-            {category === 'text' && <label className="gw-check"><input type="checkbox" disabled={!canEdit} checked={imageInput} onChange={(e) => setImageInput(e.target.checked)} />支持图片输入（识图）</label>}
-            {category === 'text' && <label className="gw-check"><input type="checkbox" disabled={!canEdit} checked={audioInput} onChange={(e) => setAudioInput(e.target.checked)} />支持音频输入（听音）</label>}
-            {category === 'image' && <label className="gw-check"><input type="checkbox" disabled={!canEdit} checked={imageEdit} onChange={(e) => setImageEdit(e.target.checked)} />同时支持图片编辑</label>}
+            <label><span>模型分类</span><AppSelect className="gw-input" disabled={!canEdit} value={selectedCategory} onChange={(e) => { categoryChosen.current = true; setCategory(e.target.value as Category) }}>{categories.filter((item) => supportedCategory(item.value) && (currentConnection?.protocol !== 'seedance' || item.value === 'video')).map((x) => <option key={x.value} value={x.value}>{x.label}</option>)}</AppSelect></label>
+            {selectedCategory === 'text' && <label className="gw-check"><input type="checkbox" disabled={!canEdit} checked={imageInput} onChange={(e) => setImageInput(e.target.checked)} />支持图片输入（识图）</label>}
+            {selectedCategory === 'text' && <label className="gw-check"><input type="checkbox" disabled={!canEdit} checked={audioInput} onChange={(e) => setAudioInput(e.target.checked)} />支持音频输入（听音）</label>}
+            {selectedCategory === 'image' && <label className="gw-check"><input type="checkbox" disabled={!canEdit} checked={imageEdit} onChange={(e) => setImageEdit(e.target.checked)} />同时支持图片编辑</label>}
           </>}
         </div>
         {(!cli || selectedCliModel) && <p className="gw-capability" title={declaredOperations.join('、')}>
           声明能力：{declaredOperations.map((operation) => operationLabels[operation] ?? operation).join('、')}
-          {category === 'text' && imageInput ? ' · 可接收图片（需真实验证）' : ''}
-          {category === 'text' && audioInput ? ' · 可接收音频（需真实验证）' : ''}
+          {selectedCategory === 'text' && imageInput ? ' · 可接收图片（需真实验证）' : ''}
+          {selectedCategory === 'text' && audioInput ? ' · 可接收音频（需真实验证）' : ''}
           {selectedCliModel?.operations.includes('image.edit') && ' · 带参考图还需验证图片编辑'}
         </p>}
         <button className="btn-primary" disabled={!canEdit || (!!cli && !selectedCliModel)} onClick={() => void saveModel()}>{editingModelId ? '保存模型' : '添加模型'}</button>

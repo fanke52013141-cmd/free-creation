@@ -2,7 +2,7 @@ import { emitDomainEvent } from '../diagnostics/ipc-domain-events'
 // 媒体仓库：文件落项目媒体目录 + SQLite 索引（见《技术框架与规范》§9）
 // 异步复制：大文件导入不阻塞主进程
 import { nanoid } from 'nanoid'
-import { copyFile, mkdir, readFile, realpath, rename, stat, unlink, writeFile } from 'fs/promises'
+import { copyFile, mkdir, readFile, realpath, rename, stat, lstat, open, unlink, writeFile } from 'fs/promises'
 import { basename, dirname, extname, isAbsolute, join, relative, sep } from 'path'
 import type { MediaAsset, MediaKind } from '../../shared/types'
 import { BINARY_DOC_EXTS, INLINE_TEXT_EXTS, mimeForExtension } from '../../shared/mime'
@@ -88,6 +88,24 @@ async function resolveAllowedSource(
   }
 }
 
+/**
+ * Restore the text projection of a file asset regardless of its import path.
+ * The read callback stays lazy: oversized/unsupported files are never loaded
+ * just for extracting text. A failed Office/PDF parse keeps the original file.
+ */
+export async function extractFileAssetText(
+  extension: string,
+  sizeBytes: number,
+  read: () => Promise<Buffer>
+): Promise<string | undefined> {
+  const ext = extension.toLowerCase()
+  if (sizeBytes <= MAX_TEXT_INLINE_BYTES && INLINE_TEXT_EXTS.includes(ext))
+    return decodeTextFile(await read())
+  if (sizeBytes <= MAX_DOC_BYTES && BINARY_DOC_EXTS.includes(ext))
+    return (await extractDocumentText(ext, await read())) || undefined
+  return undefined
+}
+
 export async function importMedia(
   projectId: string,
   srcAbsPath: string,
@@ -127,22 +145,9 @@ export async function importMedia(
       createdAt: now,
       name: basename(sourcePath, ext)
     }
-    if (
-      options?.includeTextContent !== false &&
-      kind === 'file' &&
-      st.size <= MAX_TEXT_INLINE_BYTES &&
-      INLINE_TEXT_EXTS.includes(ext)
-    ) {
-      asset.textContent = decodeTextFile(await readFile(destAbs))
-    } else if (
-      options?.includeTextContent !== false &&
-      kind === 'file' &&
-      st.size <= MAX_DOC_BYTES &&
-      BINARY_DOC_EXTS.includes(ext)
-    ) {
-      // Office / PDF 在导入时就抽取正文：out-text 与节点预览共用同一份结果，失败则只留原始文件。
-      const text = await extractDocumentText(ext, await readFile(destAbs))
-      if (text) asset.textContent = text
+    if (options?.includeTextContent !== false && kind === 'file') {
+      const text = await extractFileAssetText(ext, st.size, () => readFile(destAbs))
+      if (text !== undefined) asset.textContent = text
     }
     return { ok: true, asset }
   } catch (e) {
@@ -267,6 +272,73 @@ export async function readMediaBuffer(
     return { buf: await readFile(abs), mime: row.mime }
   } catch {
     return null
+  }
+}
+
+/**
+ * GUI-only, single-file hydration for reusing a previously imported asset.
+ * The ordinary media list stays metadata-only. Never accept a path from the renderer.
+ */
+export async function readProjectFileAssetForReuse(
+  projectId: string,
+  mediaId: string
+): Promise<MediaAsset | null> {
+  const validId = (key: unknown): key is string =>
+    typeof key === 'string' && /^[A-Za-z0-9_-]{1,80}$/.test(key)
+  if (!validId(projectId) || !validId(mediaId)) return null
+  const prefix = `projects/${projectId}/media/`
+  const row = getDb().prepare(
+    `SELECT m.id, m.kind, m.mime, m.path, m.size_bytes, m.created_at, m.name
+     FROM media m JOIN projects p ON p.id = ? AND p.deleted = 0
+     WHERE m.id = ? AND m.kind = 'file' AND substr(m.path, 1, length(?)) = ?`
+  ).get(projectId, mediaId, prefix, prefix) as {
+    id: string; kind: 'file'; mime: string; path: string
+    size_bytes: number; created_at: number; name: string | null
+  } | undefined
+  if (!row || !row.path.startsWith(prefix)) return null
+  const filename = row.path.slice(prefix.length)
+  if (!filename || filename === '.' || filename === '..' || /[\\/]/.test(filename)) return null
+  const directory = join(getDataDir(), 'projects', projectId, 'media')
+  const path = join(directory, filename)
+  // Both the root and file must be real descendants of the owning project.
+  // Reject symlinks/junctions pointing at any other project or outside the data tree.
+  const canonicalData = await realpath(getDataDir())
+  const canonicalDirectory = await realpath(directory)
+  const expectedDirectory = join(canonicalData, 'projects', projectId, 'media')
+  if (relative(expectedDirectory, canonicalDirectory) !== '') return null
+  const original = await lstat(path)
+  if (!original.isFile() || original.isSymbolicLink()) return null
+  const canonicalFile = await realpath(path)
+  if (relative(join(canonicalDirectory, filename), canonicalFile) !== '') return null
+  const extension = extname(filename).toLowerCase()
+  const handle = await open(canonicalFile, 'r')
+  try {
+    const actual = await handle.stat()
+    if (!actual.isFile() || actual.size !== row.size_bytes ||
+      actual.dev !== original.dev || actual.ino !== original.ino) return null
+    const text = await extractFileAssetText(extension, actual.size, async () => {
+      // A size check followed by readFile() can race with a growing file.
+      // Allocate at most the already-admitted size and read exactly that.
+      const buffer = Buffer.alloc(actual.size)
+      let offset = 0
+      while (offset < buffer.length) {
+        const { bytesRead } = await handle.read(buffer, offset, buffer.length - offset, offset)
+        if (!bytesRead) throw new Error('FILE_CHANGED_DURING_READ')
+        offset += bytesRead
+      }
+      const after = await handle.stat()
+      if (after.size !== actual.size || after.mtimeMs !== actual.mtimeMs)
+        throw new Error('FILE_CHANGED_DURING_READ')
+      return buffer
+    })
+    return {
+      id: row.id, kind: row.kind, mime: row.mime, path: row.path,
+      sizeBytes: row.size_bytes, createdAt: row.created_at,
+      ...(row.name ? { name: row.name } : {}),
+      ...(text !== undefined ? { textContent: text } : {})
+    }
+  } finally {
+    await handle.close()
   }
 }
 

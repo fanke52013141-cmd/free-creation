@@ -10,6 +10,7 @@
  *
  * 错误提示不区分「错密码」与「错设备」（协议层统一 SIGNATURE_INVALID）。
  */
+import { isRelayImageBase } from '../../../shared/relay-image'
 import { randomUUID } from 'node:crypto'
 import { Buffer } from 'node:buffer'
 import {
@@ -107,7 +108,7 @@ export class KeyPackageService {
   async listExportableConnections(): Promise<ConnectionPreview[]> {
     assertLicenseActive('keys.package.seal')
     this.requireExportCapability()
-    return this.deps.host.listConnections().map((connection) => ({
+    return this.deps.host.listConnections().filter(connection => !isRelayImageBase(connection.baseUrl)).map((connection) => ({
       id: connection.id,
       name: connection.name,
       protocol: connection.protocol,
@@ -157,6 +158,7 @@ export class KeyPackageService {
     for (const connectionId of input.connectionIds) {
       const connection = this.deps.host.listConnections().find((c) => c.id === connectionId)
       if (!connection) throw new Error(`连接不存在: ${connectionId}`)
+      if (isRelayImageBase(connection.baseUrl)) throw new Error('专用图片接口的密钥仅限本机使用，不支持设备密钥包导出')
       const plain = await this.deps.vault.readSecret('connection', connectionId)
       if (!plain) throw new Error(`连接「${connection.name}」没有可导出的密钥`)
       const models = this.deps.host.listModels(connectionId).map((model) => ({

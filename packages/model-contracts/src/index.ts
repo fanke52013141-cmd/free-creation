@@ -68,6 +68,7 @@ export const ConnectionProtocolSchema = z.enum([
   'anthropic',
   'google',
   'minimax',
+  'seedance',
   'volcengine',
   'openrouter',
   'toapis',

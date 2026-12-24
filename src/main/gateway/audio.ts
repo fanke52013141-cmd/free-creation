@@ -1,3 +1,4 @@
+import { isRelayImageBase } from '../../shared/relay-image'
 import { arkAudioEndpoint, arkArtifacts, buildArkAudioBody, parseArkSubtitle, readArkResult } from './seed-audio-ark'
 import { generationAdmission } from './generation-admission'
 // 音频生成（TTS）：按供应商协议分派
@@ -125,6 +126,7 @@ async function generateAudioToAssetAfterAdmission(input: AudioGenerateInput): Pr
 
   const p = await getProvider(input.providerId)
   if (!p) throw new GatewayError('PROVIDER_NOT_FOUND', '供应商不存在')
+  if (isRelayImageBase(p.baseURL)) throw new GatewayError('INVALID_INPUT', '该连接仅提供文生图，不支持语音')
 
   if (p.specId === 'minimax') return generateViaMiniMax(p, input)
   return generateViaOpenAICompatible(p, input)
@@ -168,6 +170,7 @@ async function generateSpeechToAssetAfterAdmission(
 
   const p = await getProvider(input.providerId)
   if (!p) throw new GatewayError('PROVIDER_NOT_FOUND', '供应商不存在')
+  if (isRelayImageBase(p.baseURL)) throw new GatewayError('INVALID_INPUT', '该连接仅提供文生图，不支持语音')
   if (!p.apiKey) {
     throw new GatewayError('PROVIDER_NO_KEY', '语音合成供应商的 API Key 不可用，请在模型供应商中重新配置密钥')
   }

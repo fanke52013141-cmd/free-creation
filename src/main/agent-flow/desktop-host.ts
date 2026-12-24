@@ -44,6 +44,7 @@ import { createAgentTelemetry } from './runtime-diagnostics'
 import { createLedgerToolPort } from './ledger-tool'
 import { createSearchPort } from './search-tool'
 import { getProvider } from '../gateway/providers.repo'
+import { isRelayImageBase } from '../../shared/relay-image'
 import { stopAgentVideos } from './video-tasks'
 import { controlVideoTask } from '../gateway/video'
 import {
@@ -2061,7 +2062,10 @@ export class FlowAgentDesktopHost {
         } : {}),
         tools: {
           ...nativeToolPort,
-          search: createSearchPort(this.assets, async (id) => (await getProvider(id))?.apiKey ?? '')
+          search: createSearchPort(this.assets, async (id) => {
+            const provider = await getProvider(id)
+            return provider && !isRelayImageBase(provider.baseURL) ? provider.apiKey : ''
+          })
         },
         telemetry,
         diagnostics: { traceId: input.traceId, spanId: input.spanId },

@@ -21,7 +21,7 @@ export async function requireProvider(providerId: string): Promise<ProviderConfi
   // 因此不套用密钥校验，否则每次调用都会报“未配置 Base URL”。
   if (driverForSpec(p.specId) === 'local-cli') return p
   if (!p.baseURL) throw new GatewayError('PROVIDER_NO_URL', `供应商「${p.name}」未配置 Base URL`)
-  if (!p.apiKey && isRelayImageBase(p.baseURL)) throw new GatewayError('PROVIDER_NO_KEY', '请在启动环境设置 OPENAI_API_KEY，并将 OPENAI_BASE_URL 绑定到此图片接口')
+  if (!p.apiKey && isRelayImageBase(p.baseURL)) throw new GatewayError('PROVIDER_NO_KEY', '请在模型管理中填写此图片接口的 API Key；若使用环境变量，须同时绑定 OPENAI_API_KEY 和 OPENAI_BASE_URL')
   if (!p.apiKey) {
     throw new GatewayError(
       'PROVIDER_NO_KEY',
@@ -32,7 +32,7 @@ export async function requireProvider(providerId: string): Promise<ProviderConfi
 }
 
 function createCompatible(
-  p: ProviderConfig,
+  p: Pick<ProviderConfig, 'id' | 'baseURL' | 'apiKey' | 'headers'>,
   trustedFinalFetch?: typeof fetch
 ): ReturnType<typeof createOpenAICompatible> {
   return createOpenAICompatible({
@@ -70,6 +70,18 @@ export function createCatalogChatModel(
   }).chatModel(input.modelId)
 }
 
+/** Main-only image validation uses exactly the production compatible SDK route,
+ * without creating a project or persisting a disposable test image. */
+export function createCatalogImageModel(
+  input: CatalogChatModelInput,
+  trustedFinalFetch?: typeof fetch
+): ImageModel {
+  if (isRelayImageBase(input.baseURL)) throw new GatewayError('INVALID_INPUT', '此连接使用专用文生图接口')
+  return createCompatible({
+    id: input.connectionId, baseURL: input.baseURL, apiKey: input.apiKey ?? '', headers: input.headers
+  }, trustedFinalFetch).imageModel(input.modelId)
+}
+
 export async function createChatModel(
   providerId: string,
   modelId: string,
@@ -82,6 +94,7 @@ export async function createChatModel(
 
 export async function createImageModel(providerId: string, modelId: string): Promise<ImageModel> {
   const p = await requireProvider(providerId)
+  if (isRelayImageBase(p.baseURL)) throw new GatewayError('INVALID_INPUT', '此连接使用专用文生图接口')
   return createCompatible(p).imageModel(modelId)
 }
 

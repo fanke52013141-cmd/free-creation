@@ -27,7 +27,7 @@ const usesLocalSession = ({ connection, adapter }: ResolvedWithAdapter): boolean
 const adapterFromConnection = (connection: Connection): string | null =>
   typeof connection.metadata.adapterId === 'string'
     ? connection.metadata.adapterId
-    : ['openai', 'openai-compatible', 'openrouter', 'anthropic', 'google', 'minimax', 'volcengine', 'toapis', 'custom'].includes(connection.protocol)
+    : ['openai', 'openai-compatible', 'openrouter', 'anthropic', 'google', 'minimax', 'seedance', 'volcengine', 'toapis', 'custom'].includes(connection.protocol)
       ? 'http'
       : connection.protocol
 

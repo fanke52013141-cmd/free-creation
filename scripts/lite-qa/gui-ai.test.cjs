@@ -1,0 +1,60 @@
+'use strict'
+const {test}=require('node:test'),assert=require('node:assert/strict')
+const fs=require('node:fs'),os=require('node:os'),path=require('node:path')
+const {startGuiTextFixture,assertWire,checkGuiAiProject,modelId,webpageName,webpageText,processSystem,processOutput,chatPrompt,chatOutput}=require('./gui-ai.cjs')
+const headers={'Authorization':'Bearer not-a-credential-local-fixture','Content-Type':'application/json'}
+const send=(f,body,h=headers,url='/chat/completions')=>fetch(f.baseURL+url,{method:'POST',headers:h,body:JSON.stringify({...body,model:modelId})})
+const validation={messages:[{role:'user',content:'Reply with OK.'}],max_tokens:1}
+const process={stream:true,messages:[{role:'system',content:processSystem},{role:'user',content:webpageText}]}
+const chat={stream:true,messages:[{role:'user',content:processOutput+'\n\n'+chatPrompt}]}
+test('text-only fixture enforces separate validation, AI process using website reference, dialogue using output, exactly once',async()=>{
+  const f=await startGuiTextFixture()
+  try{
+    const v=await send(f,validation);assert.equal(v.status,200);assert.equal((await v.json()).choices[0].message.content,'OK')
+    const p=await send(f,process);assert.equal(p.status,200);assert.match(await p.text(),/FC-GUI-PROCESS-RESULT/)
+    const c=await send(f,chat);assert.equal(c.status,200);assert.match(await c.text(),/FC-GUI-CHAT-RESULT/)
+    assert.deepEqual(assertWire(f),{validation:1,process:1,chat:1,invalidWire:0,unexpected:0,badAuth:0})
+  }finally{await f.close()}
+})
+test('text fixture rejects nonauthorized, nontext, unvalidated, missing reference or duplicate calls',async()=>{
+  const f=await startGuiTextFixture()
+  try{
+    assert.equal((await send(f,validation,{})).status,401)
+    assert.equal((await send(f,validation,headers,'/images/generations')).status,422)
+    assert.equal((await send(f,process)).status,422)
+    assert.equal((await send(f,validation)).status,200)
+    assert.equal((await send(f,{...process,messages:[{role:'system',content:processSystem},{role:'user',content:'no actual webpage reference'}]})).status,422)
+    assert.equal((await send(f,process)).status,200)
+    assert.equal((await send(f,process)).status,422)
+    assert.equal((await send(f,{...chat,messages:[{role:'user',content:chatPrompt}]})).status,422)
+    assert.equal((await send(f,chat)).status,200)
+    assert.deepEqual(f.state(),{validation:1,process:1,chat:1,invalidWire:4,unexpected:1,badAuth:1})
+    assert.throws(()=>assertWire(f),/must be unique/)
+  }finally{await f.close()}
+})
+test('disk receipt enforces manual website, selected model, complete replies and real links',()=>{
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),'fc-gui-ai-')),id='qa',folder=path.join(root,'projects',id)
+  try{
+    fs.mkdirSync(folder,{recursive:true})
+    const ids={webId:'shape:web',processId:'shape:process',chatId:'shape:chat'}
+    const wire={validation:1,process:1,chat:1,invalidWire:0,unexpected:0,badAuth:0}
+    const fixture={state:()=>wire,webpageURL:'http://127.0.0.1:10001/offline-reference'}
+    const web={id:ids.webId,typeName:'shape',type:'node-card',props:{nodeType:'website',config:JSON.stringify({name:webpageName,url:fixture.webpageURL,referenceText:webpageText})}}
+    const proc={id:ids.processId,typeName:'shape',type:'node-card',props:{nodeType:'ai-process',config:JSON.stringify({modelKey:'provider::'+modelId,system:processSystem})},meta:{nodeResult:JSON.stringify({kind:'text',text:processOutput})}}
+    const chatData={modelKey:'provider::'+modelId,messages:[{role:'user',content:chatPrompt},{role:'assistant',content:chatOutput,completion:'complete'}]}
+    const dialogue={id:ids.chatId,typeName:'shape',type:'node-card',props:{nodeType:'chat',text:JSON.stringify(chatData)}}
+    const edge=(from,to)=>({from:{nodeId:from,portId:'out-text'},to:{nodeId:to,portId:'in-text'}})
+    const file={meta:{id},tldrawSnapshot:{store:{web,proc,dialogue}},edges:[edge(ids.webId,ids.processId),edge(ids.processId,ids.chatId)]}
+    const write=()=>fs.writeFileSync(path.join(folder,'project.json'),JSON.stringify(file))
+    write()
+    assert.equal(checkGuiAiProject(root,id,fixture,ids).persistedResults,true)
+    const e=file.edges.pop();write()
+    assert.throws(()=>checkGuiAiProject(root,id,fixture,ids),/missing saved GUI connection/)
+    file.edges.push(e)
+    chatData.messages[1].completion='streaming';dialogue.props.text=JSON.stringify(chatData);write()
+    assert.throws(()=>checkGuiAiProject(root,id,fixture,ids),/missing actual completed assistant reply/)
+    chatData.messages[1].completion='complete';dialogue.props.text=JSON.stringify(chatData);write()
+    proc.meta.nodeResult=JSON.stringify({kind:'text',text:'wrong'});write()
+    assert.throws(()=>checkGuiAiProject(root,id,fixture,ids),/Expected values/)
+  }finally{fs.rmSync(root,{recursive:true,force:true})}
+})

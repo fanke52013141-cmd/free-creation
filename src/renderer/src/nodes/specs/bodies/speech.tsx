@@ -123,6 +123,7 @@ export function SpeechBody({ shape, openPreview }: NodeBodyProps): React.JSX.Ele
     : modelsByModality(providers, 'audio').filter(
         (option) =>
           acceptsProvider(config.backend, option.provider.specId) &&
+          (!option.model.operations || option.model.operations.includes('speech.synthesize')) &&
           (config.backend === 'minimax'
             ? MINIMAX_ASYNC_SPEECH_MODELS.includes(option.model.id)
             : ['seed-audio-1.0', ARK_AUDIO_MODEL].includes(option.model.id))

@@ -1,3 +1,4 @@
+import { isRelayImageBase } from '../../shared/relay-image'
 import { arkAudioEndpoint, buildArkAudioBody, arkArtifacts } from './seed-audio-ark'
 import { ARK_AUDIO_MODEL } from '../../shared/speech'
 // 供应商协议自检：把「视频/原生语音供应商能不能跑通」从只能靠付费生成来验证，
@@ -137,6 +138,7 @@ async function probeVideoBody(
 
 /** 按 specId 列出该供应商协议会发出的全部请求。纯构造，不发网络。 */
 export async function buildProbeSpecs(p: ProviderConfig): Promise<ProbeSpec[]> {
+  if (isRelayImageBase(p.baseURL)) return [] // Only the explicitly confirmed image validation may send a request.
   const base = p.baseURL.replace(/\/+$/, '')
   const specs: ProbeSpec[] = []
 
@@ -443,6 +445,7 @@ async function runPaidProbe(
 
 export async function probeProvider(input: ProbeProviderInput): Promise<ProbeProviderResult> {
   const p = await draftToConfig(input)
+  if (isRelayImageBase(p.baseURL)) return { items: [], summary: '固定文生图目录；请在模型管理中确认后进行真实图片验证' }
   if (cliProtocolForSpec(p.specId) || p.specId === 'qianwen-web')
     return { items: [], summary: await freeConnectionMessage(p) }
   const specs = await buildProbeSpecs(p)
@@ -482,6 +485,7 @@ export async function probeProvider(input: ProbeProviderInput): Promise<ProbePro
 
 /** 供 testProvider 复用的一句话结论：不新增按钮也能知道密钥是否被接受。 */
 export async function freeConnectionMessage(p: ProviderConfig): Promise<string> {
+  if (isRelayImageBase(p.baseURL)) return '固定文生图目录；实际可用性请在模型管理中验证'
   // 千问创作网页额度：只读查询登录态与积分；不提交生成，不消耗积分。
   if (p.specId === 'qianwen-web') {
     const status = await qianwenSessionStatus()

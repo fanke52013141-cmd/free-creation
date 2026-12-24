@@ -5,6 +5,7 @@
 // - 默认不执行（必须 confirmNetwork=true；validate 还需 confirmCost=true）；
 // - 外部不提供密钥/地址，只给已保存 id；
 // - 回执去敏（不含地址、密钥、请求/响应正文）。
+import { isRelayImageBase, RELAY_IMAGE_MODELS } from '../../shared/relay-image'
 import type { AccessOperationId } from '../../shared/agent-access/registry'
 import { cliProtocolForSpec } from '../../shared/cli-media-catalog'
 import { freeConnectionMessage } from '../gateway/provider-check'
@@ -57,6 +58,9 @@ export async function runProviderNetworkOperation(
       // 只传 id：密钥由 main 从设备密钥库读取，外部无法借此探测或注入密钥。
       const provider = await getProvider(providerId) ?? await getCliProviderForProbe(providerId)
       if (!provider) throw new Error('PROVIDER_NOT_FOUND')
+      if (isRelayImageBase(provider.baseURL))
+        return { providerId, reachable: false, modelCount: RELAY_IMAGE_MODELS.length,
+          message: '已加载固定文生图目录，尚未联网验证；请确认费用后验证具体图片模型' }
       if (cliProtocolForSpec(provider.specId)) {
         const message = await freeConnectionMessage(provider)
         // CLI identity probes never enumerate or verify a single entitled model.

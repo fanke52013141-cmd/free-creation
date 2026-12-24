@@ -668,8 +668,12 @@ const api = {
     projectId: string, imageIds?: string[]
   ): Promise<IpcEnvelope<{ missingMediaIds: string[] }>> =>
     ipcRenderer.invoke(IPC.media.checkProjectFiles, projectId, imageIds),
-  listMedia: (projectId: string): Promise<IpcEnvelope<MediaAsset[]>> =>
-    ipcRenderer.invoke(IPC.media.list, projectId),
+  listMedia: (
+    projectId: string, options?: { textAssetId: string }
+  ): Promise<IpcEnvelope<MediaAsset[]>> =>
+    options === undefined
+      ? ipcRenderer.invoke(IPC.media.list, projectId)
+      : ipcRenderer.invoke(IPC.media.list, projectId, options),
   deleteMedia: (mediaId: string, projectId: string): Promise<IpcEnvelope<boolean>> =>
     ipcRenderer.invoke(IPC.media.delete, mediaId, projectId),
   // 媒体文件操作：资源管理器定位 / 复制绝对路径 / 系统默认程序打开

@@ -42,6 +42,19 @@ export function encryptSecret(plain: string): string {
   }
 }
 
+/** Exact relay BYOK must be protected by this device, not the Linux basic_text fallback.
+ * Never expose native encryption exception text, since it can contain arguments. */
+export function encryptRelayImageSecret(plain: string): string {
+  try {
+    if (process.platform === 'linux' &&
+        ['basic_text', 'unknown'].includes(safeStorage.getSelectedStorageBackend?.() ?? 'unknown'))
+      throw new Error('NO_SECURE_STORAGE')
+    return encryptSecret(plain)
+  } catch {
+    throw new Error('SECRET_ENCRYPTION_UNAVAILABLE: 本机安全存储不可用，图片接口密钥未保存')
+  }
+}
+
 /** 判断存储串是否为 vault 引用（由 SecretVault 解密，调用方不得交给 decryptSecret）。 */
 export function isVaultRef(stored: string | null): boolean {
   return !!stored && stored.startsWith(VAULT_PREFIX)

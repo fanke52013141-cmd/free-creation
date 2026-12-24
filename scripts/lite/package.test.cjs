@@ -64,15 +64,15 @@ test('empty, stale or wrong-platform acceptance receipts cannot certify an archi
   assert.throws(()=>checkReceipt(f,profile('lite-image'),'win32','x64'))
   assert.throws(()=>checkReceipt({...f,status:'failed'},profile('lite-media'),'darwin','arm64'))
 })
-test('accepts all thirteen real native QA names, rejects any missing or duplicate result',()=>{
+test('accepts all original plus expanded real native QA names, rejects any missing or duplicate result',()=>{
   const {checkReceipt}=require('./archive.cjs')
   for(const id of ['lite-image','lite-media']){
     const p=profile(id), names=['native-environment','cold-process-1','fresh-home-resource-library-model-settings',
       'create-project-and-exclusive-palette','canvas-connect-run-and-readback','real-image-import-crop-split',
       'create-every-allowed-node-and-read-from-disk','capture-find-and-reuse-library-asset-in-another-project',
       'local-provider-pi-queue-and-image-wires',p.media?'offline-video-frame-clip-audio-vad-timeline':'image-edition-has-no-media-runtime',
-      'save-duplicate-independent-project','cold-process-2','cold-process-3']
-    assert.equal(names.length,13)
+      'save-duplicate-independent-project','cold-process-2','cold-process-3','gui-file-import-reuse-reopen','gui-website-ai-process-and-chat','gui-image-edit',...(p.media?['gui-local-media-transforms-and-timeline','gui-video-and-speech-generation']:[])]
+    assert.equal(names.length,p.media?18:16)
     const receipt={status:'passed',profile:id,platform:'darwin',arch:'arm64',checks:names.map(name=>({name,status:'passed'}))}
     checkReceipt(receipt,p,'darwin','arm64')
     for(const missing of names)assert.throws(()=>checkReceipt({...receipt,checks:receipt.checks.filter(c=>c.name!==missing)},p,'darwin','arm64'))
@@ -85,4 +85,52 @@ test('Mac native architecture check uses input-first lipo syntax and fails close
   assert.deepEqual(script.split(/\r?\n/).map(line=>line.trim()).filter(line=>line.startsWith('lipo ')),['lipo "$f" -verify_arch arm64'])
   assert.match(script,/^set -euo pipefail\r?$/m)
   assert.match(script,/^for t in ffmpeg ffprobe; do\r?\n  f=/m)
+})
+
+// Draft planner uses local synthetic bytes to test shipment integrity. No GitHub write or network call.
+function draftFixture(t){
+  const dir=fs.mkdtempSync(path.join(os.tmpdir(),'fc-lite-draft-'));t.after(()=>fs.rmSync(dir,{recursive:true,force:true}))
+  const env={GITHUB_SHA:sha,GITHUB_REF:'refs/heads/lite/portable-test',GITHUB_EVENT_NAME:'push'}, zips=[]
+  for(const id of ['lite-image','lite-media'])for(const target of ['windows-x64','macos-arm64']){
+    const name=archiveName(profile(id),target,sha)+'.zip',zip=path.join(dir,name),bytes=Buffer.from('synthetic archive '+id+' '+target)
+    const digest=require('node:crypto').createHash('sha256').update(bytes).digest('hex')
+    write(zip,bytes);write(zip+'.sha256',digest+'  '+name+'\n')
+    write(zip.slice(0,-4)+'.json',JSON.stringify({filename:name,sourceSha:sha,profile:id,target,sha256:digest,archiveBytes:bytes.length,nativeExtractedAcceptance:'passed'}))
+    zips.push(zip)
+  }
+  return {dir,env,zips}
+}
+test('draft includes exactly four verified ZIP attachments, keeps checksum inputs and all hashes in notes',async t=>{
+  const {prepareDraftRelease}=require('./release-draft.cjs'), f=draftFixture(t)
+  const args=await prepareDraftRelease(f.dir,f.env)
+  assert.deepEqual(args.slice(-4),f.zips)
+  assert.equal(args.filter(a=>a.endsWith('.zip')).length,4)
+  assert.ok(args.includes('--draft'));assert.equal(args[args.indexOf('--target')+1],sha)
+  assert.ok(!args.some(a=>a.endsWith('.sha256')||a.endsWith('.json')||a==='--clobber'))
+  const notes=fs.readFileSync(args[args.indexOf('--notes-file')+1],'utf8')
+  assert.ok(notes.includes(sha));assert.ok(notes.includes('Actions artifacts'))
+  assert.equal(fs.readdirSync(f.dir).length,13)
+  for(const zip of f.zips){
+    const r=JSON.parse(fs.readFileSync(zip.slice(0,-4)+'.json','utf8'))
+    assert.ok(notes.includes(r.sha256));assert.ok(notes.includes(String(r.archiveBytes)));assert.ok(fs.existsSync(zip+'.sha256'))
+  }
+})
+for(const bad of ['changed ZIP bytes','wrong SHA256 file','wrong source revision','failed native QA','wrong size','missing metadata','extra stale ZIP','unapproved branch','non-push event','invalid revision'])test('reject before draft: '+bad,async t=>{
+  const {prepareDraftRelease}=require('./release-draft.cjs'), f=draftFixture(t)
+  const zip=f.zips[0],meta=zip.slice(0,-4)+'.json'
+  const changeMetadata=patch=>write(meta,JSON.stringify({...JSON.parse(fs.readFileSync(meta,'utf8')),...patch}))
+  switch(bad){
+    case 'changed ZIP bytes': fs.appendFileSync(zip,'extra');break
+    case 'wrong SHA256 file': write(zip+'.sha256','a'.repeat(64)+'  '+path.basename(zip));break
+    case 'wrong source revision': changeMetadata({sourceSha:'2'.repeat(40)});break
+    case 'failed native QA':changeMetadata({nativeExtractedAcceptance:'failed'});break
+    case 'wrong size':changeMetadata({archiveBytes:999});break
+    case 'missing metadata':fs.unlinkSync(meta);break
+    case 'extra stale ZIP':write(path.join(f.dir,'past-build.zip'));break
+    case 'unapproved branch':f.env.GITHUB_REF='refs/heads/main';break
+    case 'non-push event':f.env.GITHUB_EVENT_NAME='workflow_dispatch';break
+    case 'invalid revision':f.env.GITHUB_SHA='HEAD';break
+  }
+  await assert.rejects(()=>prepareDraftRelease(f.dir,f.env))
+  assert.ok(!fs.existsSync(path.join(f.dir,'release-notes.md')))
 })

@@ -9,6 +9,7 @@ import type {
   ProviderValidationRequest
 } from '@free-creation/model-runtime'
 import { emitDomainEvent } from '../diagnostics/ipc-domain-events'
+import { emitGatewayEvent, ensureRequestId } from '../diagnostics/gateway-events'
 import { randomUUID } from 'node:crypto'
 import { DEFAULT_SPEECH_CONFIG } from '../../shared/speech'
 import {
@@ -17,11 +18,16 @@ import {
   MINIMAX_VOICE_CLONE_MODELS
 } from '../../shared/tts'
 import type { ProviderConfig } from '../../shared/types'
-import { decodeImageDataUrl, extractFirstImageValue, receiptId, receiptState, isFailure, isComplete } from '../gateway/image-protocol'
+import { boundedBytes, decodeImageDataUrl, verifiedImage, extractFirstImageValue, receiptId, receiptState, isFailure, isComplete } from '../gateway/image-protocol'
 import { opaqueId, parseProtocolJson } from '../gateway/protocol-ids'
 import { glmRequestBody } from '../gateway/glm-request'
-import { buildMiniMaxAsyncTtsBody, generateMiniMaxAsyncAudioBuffer } from '../gateway/audio'
+import { buildSeedanceRequestBody, seedanceTasksUrl, buildMiniMaxH3RequestBody, minimaxApiUrl } from '../gateway/video'
+import { isSeedanceGatewayProxy, normalizeVideoGenParams, videoCapabilitiesFor } from '../../shared/video-capabilities'
+import { buildVolcSpeechBody, buildMiniMaxAsyncTtsBody, generateMiniMaxAsyncAudioBuffer } from '../gateway/audio'
 import { buildVoiceCloneBody } from '../gateway/voice'
+import { generateImage } from 'ai'
+import { createCatalogImageModel } from '../gateway/factory'
+import { imageCapabilitiesFor } from '../../shared/image-capabilities'
 
 type JsonRecord = Record<string, unknown>
 
@@ -81,8 +87,10 @@ function authHeaders(request: ProviderValidationRequest): Record<string, string>
     ...request.connection.headers
   }
   // Native Volcengine TTS uses a different scheme; all other supported providers accept Bearer.
-  if (request.connection.protocol === 'volcengine' && request.operation !== 'text.generate' && !(request.operation === 'speech.synthesize' && request.model.modelId === ARK_AUDIO_MODEL))
+  if (request.connection.protocol === 'volcengine' && request.operation !== 'text.generate' && !(request.operation === 'speech.synthesize' && request.model.modelId === ARK_AUDIO_MODEL)) {
     headers['X-Api-Key'] = request.secret
+    if (request.operation === 'speech.synthesize') headers['X-Api-Request-Id'] = randomUUID()
+  }
   else headers.Authorization = 'Bearer ' + request.secret
   return headers
 }
@@ -146,7 +154,37 @@ function pathFor(operation: ModelOperation, protocol: string): string | null {
   }
 }
 
-function requestFor(request: ProviderValidationRequest): { url: string; body: JsonRecord } | null {
+async function requestFor(request: ProviderValidationRequest): Promise<{ url: string; body: JsonRecord } | null> {
+  // Do not infer video protocol from an endpoint ID or a model name. The user's
+  // explicit Seedance connection uses the same Ark or gateway path/body as the node.
+  if (request.connection.protocol === 'seedance' || (request.connection.protocol === 'minimax' && request.operation === 'video.generate')) {
+    if (request.operation !== 'video.generate') return null
+    const p: ProviderConfig = {
+      id: request.connection.id, name: request.connection.name, specId: request.connection.protocol,
+      baseURL: request.connection.baseUrl, apiKey: request.secret,
+      models: [], createdAt: 0
+    }
+    const caps = videoCapabilitiesFor(p.specId, request.model.modelId, { gatewayProxy: isSeedanceGatewayProxy(p.specId,p.baseURL), mode:'text' })
+    if (!caps.modes.includes('text')) return null
+    const input = {
+      projectId:'model-validation', nodeId:'model-validation', providerId:p.id,
+      modelId:request.model.modelId, mode:'text' as const, prompt:'A stationary plain blue screen.',
+      params:normalizeVideoGenParams(caps,{generateAudio:false})
+    }
+    return p.specId === 'seedance'
+      ? {url:seedanceTasksUrl(p),body:await buildSeedanceRequestBody(p,input)}
+      : {url:minimaxApiUrl(p,'/v2/video_generation'),body:await buildMiniMaxH3RequestBody(input)}
+
+  }
+  if (request.connection.protocol === 'volcengine' && request.operation === 'speech.synthesize' && request.model.modelId !== ARK_AUDIO_MODEL) {
+    if (request.model.modelId !== 'seed-audio-1.0') return null
+    // The v3 native TTS is synchronous JSON/Base64, not OpenAI /audio/speech.
+    return {
+      url:trimUrl(request.connection.baseUrl)+'/api/v3/tts/create',
+      body:buildVolcSpeechBody({modelId:request.model.modelId,text:'验证',voiceId:''},
+        {...DEFAULT_SPEECH_CONFIG,backend:'volc',modelId:request.model.modelId,format:'wav'})
+    }
+  }
   if (request.operation === 'speech.synthesize' && request.model.modelId === ARK_AUDIO_MODEL) {
     if (request.connection.protocol !== 'volcengine') return null
     return { url: arkAudioEndpoint(request.connection.baseUrl),
@@ -215,6 +253,23 @@ function requestFor(request: ProviderValidationRequest): { url: string; body: Js
   return path ? { url: `${trimUrl(request.connection.baseUrl)}${path}`, body } : null
 }
 
+/** Validate actual audio data, not the mere presence of a Base64 field. */
+function isNonemptyWave(bytes: Buffer): boolean {
+  if(bytes.length<44 || bytes.toString('ascii',0,4)!=='RIFF' || bytes.toString('ascii',8,12)!=='WAVE') return false
+  const limit=bytes.readUInt32LE(4)+8
+  if(limit>bytes.length || limit<44) return false
+  let format=false, data=false
+  for(let cursor=12;cursor+8<=limit;){
+    const id=bytes.toString('ascii',cursor,cursor+4), size=bytes.readUInt32LE(cursor+4)
+    const end=cursor+8+size
+    if(end>limit)return false
+    if(id==='fmt '&&size>=16)format=true
+    if(id==='data'&&size>0)data=true
+    cursor=end+(size%2)
+  }
+  return format&&data
+}
+
 function responseText(body: string): string {
   let payload: JsonRecord
   try {
@@ -281,6 +336,75 @@ function responseMessage(status: number, body: string): ProviderValidationFindin
   }
 }
 
+/** OpenAI-compatible P图 uses the actual production AI SDK multipart path.
+ * No project media or upload helper is involved; this disposable test proves
+ * the request and a decodable returned image, not artistic quality. */
+async function validateCompatibleImageEdit(request: ProviderValidationRequest): Promise<ProviderValidationFinding> {
+  const fixture = Buffer.from(VISION_PROBE_PNG, 'base64')
+  const caps = imageCapabilitiesFor('relay', request.model.modelId, { hasReferences: true })
+  const timeout = AbortSignal.timeout(caps.syncWaitTimeoutMs ?? 240_000)
+  const signal = request.signal ? AbortSignal.any([request.signal, timeout]) : timeout
+  const noReceipt = {
+    status: 'failed' as const,
+    message: '上游未返回可解码的单张图片编辑结果，不能确认此能力',
+    action: '检查图片编辑接口是否支持 OpenAI Images multipart，并返回实际图片数据'
+  }
+  const diagnostic = { requestId: ensureRequestId(undefined), correlationMissing: true }
+  const attributes = { operation: 'image.edit' }
+  let startedAt: number | undefined
+  let verified = false
+  try {
+    const model = createCatalogImageModel({
+      connectionId: request.connection.id,
+      baseURL: request.connection.baseUrl, apiKey: request.secret,
+      headers: request.connection.headers, modelId: request.model.modelId
+    }, async (input, init) => {
+      signal.throwIfAborted()
+      await request.beforeSubmit?.()
+      // Keep the production redirect guard and a second explicit safeguard at
+      // the transport. Validate the raw envelope before the SDK strips fields.
+      startedAt = performance.now()
+      emitGatewayEvent('model.request.started', '开始验证图片编辑请求', diagnostic, { attributes })
+      const response = await fetch(input, { ...init, redirect: 'error' })
+      if (!response.ok) return response
+      const bytes = await boundedBytes(response, 16 * 1024 * 1024)
+      const payload = parseJsonRecord(bytes.toString('utf8'))
+      if (!payload) throw new Error('INVALID_IMAGE_EDIT_RECEIPT')
+      const state = receiptState(payload)
+      const data = payload.data
+      if ((state && !isComplete(state)) || !Array.isArray(data) || data.length !== 1 ||
+          typeof data[0]?.b64_json !== 'string' || !/^[a-zA-Z0-9+/]+={0,2}$/.test(data[0].b64_json))
+        throw new Error('INVALID_IMAGE_EDIT_RECEIPT')
+      return new Response(new Uint8Array(bytes), { status: response.status, headers: response.headers })
+    })
+    const result = await generateImage({
+      model, prompt: { text: 'Change the red square to blue.', images: [fixture, fixture] },
+      n: 1, size: '1024x1024', maxRetries: 0, abortSignal: signal
+    })
+    if (result.images.length !== 1) return noReceipt
+    const output = result.images[0]
+    await verifiedImage(Buffer.from(output.uint8Array), output.mediaType)
+    verified = true
+    return { status: 'verified', message: '已收到并解码图片编辑结果（未评估编辑效果）' }
+  } catch (error) {
+    // Do not persist arbitrary upstream error bodies (including echoed keys).
+    if (signal.aborted)
+      return { status: 'failed', message: '图片编辑验证已取消或超时；请核对供应商是否已受理，避免重复计费' }
+    const status = (error as { statusCode?: number } | null)?.statusCode
+    if (status === 401 || status === 403 || status === 404) return responseMessage(status, '')
+    return noReceipt
+  } finally {
+    // Only actual outbound attempts have a terminal event; never attach the
+    // upstream response, URL, credentials or thrown error to diagnostics.
+    if (startedAt !== undefined)
+      emitGatewayEvent(verified ? 'model.request.completed' : 'model.request.failed',
+        verified ? '图片编辑验证请求完成' : '图片编辑验证请求未通过', diagnostic, {
+          attributes, status: verified ? 'success' : 'failed',
+          durationMs: Math.max(0, Math.round(performance.now() - startedAt))
+        })
+  }
+}
+
 /**
  * A deliberately small HTTP adapter for documented OpenAI-style, ToAPIs, MiniMax and Volcengine
  * routes. HTTP success is necessary but not sufficient: validate each operation's receipt.
@@ -303,6 +427,9 @@ export class HttpValidationAdapter implements ProviderAdapter {
         size: '1024x1024', apiKey:request.secret, signal:request.signal, fetcher:fetch })
       return { status: 'verified', message: '已验证文生图并解码 1254 × 1254 PNG' }
     }
+    if (request.operation === 'image.edit' &&
+        ['openai', 'openai-compatible', 'custom'].includes(request.connection.protocol))
+      return validateCompatibleImageEdit(request)
     if (request.operation === 'voice.clone') return validateMiniMaxVoiceClone(request)
     if (
       wantsImageInput(request.model, request.operation) &&
@@ -328,7 +455,7 @@ export class HttpValidationAdapter implements ProviderAdapter {
       status: 'unsupported', message: '正式调用只支持 OpenAI 兼容协议，不能用原生协议响应证明可用',
       action: '请使用同一供应商提供的 OpenAI 兼容连接'
     }
-    const outgoing = requestFor(request)
+    const outgoing = await requestFor(request)
     if (!outgoing)
       return {
         status: 'unsupported',
@@ -338,7 +465,7 @@ export class HttpValidationAdapter implements ProviderAdapter {
     const timeout = AbortSignal.timeout(90_000)
     const signal = request.signal ? AbortSignal.any([request.signal, timeout]) : timeout
     const references = new Set<string>()
-    if (request.operation === 'image.edit') {
+    if (request.operation === 'image.edit' && request.connection.protocol === 'toapis') {
       // The cost gate lives at both GUI and Agent entry points. Use our own test
       // pixel, not any project media, and the same upload -> reference_images route.
       const form = new FormData()
@@ -380,7 +507,7 @@ export class HttpValidationAdapter implements ProviderAdapter {
       body: JSON.stringify(bodyWithPolicy),
       signal, redirect: 'error'
     })
-    if (response.ok && request.operation === 'speech.synthesize' && request.model.modelId !== ARK_AUDIO_MODEL &&
+    if (response.ok && request.operation === 'speech.synthesize' && request.connection.protocol !== 'volcengine' && request.model.modelId !== ARK_AUDIO_MODEL &&
         response.headers.get('content-type')?.toLowerCase().startsWith('audio/')) {
       const bytes = Buffer.from(await response.arrayBuffer())
       if (bytes.length > 12 && (/^(ID3|RIFF|OggS|fLaC)/.test(bytes.toString('ascii', 0, 4)) ||
@@ -407,6 +534,13 @@ export class HttpValidationAdapter implements ProviderAdapter {
     if (request.operation === 'speech.synthesize' && request.model.modelId === ARK_AUDIO_MODEL) {
       try { arkArtifacts(payload) } catch { return noReceipt }
       return { status: 'verified', message:'已收到方舟音频地址，未验证下载或音质' }
+    }
+    if (request.connection.protocol === 'seedance' && request.operation === 'video.generate')
+      return opaqueId(payload.id) ? accepted : noReceipt
+    if (request.connection.protocol === 'volcengine' && request.operation === 'speech.synthesize' && request.model.modelId === 'seed-audio-1.0') {
+      if ((payload.code !== undefined && payload.code !== 0) || typeof payload.audio !== 'string' ||
+          !isNonemptyWave(Buffer.from(payload.audio,'base64'))) return noReceipt
+      return {status:'verified',message:'已收到并验证火山语音合成返回的 WAV 音频'}
     }
     if (request.operation === 'video.generate' || request.operation === 'speech.synthesize')
       return opaqueId(payload.task_id ?? payload.taskId ?? payload.id) ? accepted : noReceipt

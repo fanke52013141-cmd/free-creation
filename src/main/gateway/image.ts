@@ -265,6 +265,9 @@ async function generateImageWithReference(
     })
     images = result.images
   } catch (error) {
+    // A stopped local wait does not cancel an already accepted provider order.
+    // In particular, never follow a late URL fallback after this signal.
+    signal?.throwIfAborted()
     if (controller.signal.aborted) {
       throw new GatewayError(
         'TIMEOUT',
@@ -289,9 +292,11 @@ async function generateImageWithReference(
   } finally {
     clearTimeout(timeout)
   }
+  signal?.throwIfAborted()
   if (!images?.length) throw new GatewayError('EMPTY_RESULT', '模型未返回图片')
   const img = images[0]
   const { buf, ext } = await verifiedImage(Buffer.from(img.uint8Array), img.mediaType)
+  signal?.throwIfAborted()
   return saveBufferAsset(input.projectId, buf, ext, prompt.slice(0, 24))
 }
 
@@ -518,6 +523,7 @@ async function downloadImageAsAsset(
   name: string,
   diag?: MediaDiag
 ): Promise<MediaAsset> {
+  diag?.signal?.throwIfAborted()
   const mediaAttributes = { operation: 'image.generate' }
   emitGatewayEvent('media.download_started', '开始下载生成结果', diag?.diagnostics, {
     attributes: mediaAttributes
@@ -585,6 +591,7 @@ async function downloadImageAsAsset(
     attributes: { ...mediaAttributes, mime }
   })
   try {
+    diag?.signal?.throwIfAborted()
     const asset = await saveBufferAsset(projectId, buf, ext, name)
     emitGatewayEvent('media.persist_completed', '生成结果已入库', diag?.diagnostics, {
       ...(diag?.taskId ? { upstreamTaskId: diag.taskId } : {}),
@@ -921,14 +928,16 @@ export async function generateImageEditToAsset(
   maskImage?: Buffer,
   signal?: AbortSignal
 ): Promise<MediaAsset> {
-  return generationAdmission.run({ projectId: input.projectId, providerId: input.providerId, signal }, () => generateImageEditToAssetAfterAdmission(input, referenceImages, maskImage))
+  return generationAdmission.run({ projectId: input.projectId, providerId: input.providerId, signal }, () => generateImageEditToAssetAfterAdmission(input, referenceImages, maskImage, signal))
 }
 
 async function generateImageEditToAssetAfterAdmission(
   input: ImageEditInput,
   referenceImages: readonly Buffer[],
-  maskImage?: Buffer
+  maskImage?: Buffer,
+  signal?: AbortSignal
 ): Promise<MediaAsset> {
+  signal?.throwIfAborted()
   const prompt = input.prompt?.trim() ?? ''
   if (!prompt) throw new GatewayError('INVALID_INPUT', '修改说明不能为空')
   if (Array.from(prompt).length > 8000) throw new GatewayError('INVALID_INPUT', '修改说明超过 8000 字')
@@ -936,12 +945,13 @@ async function generateImageEditToAssetAfterAdmission(
     throw new GatewayError('INVALID_INPUT', '图片修改尺寸不受支持')
   }
   const provider = await requireProvider(input.providerId)
+  signal?.throwIfAborted()
   const capabilities = imageCapabilitiesFor(isRelayImageBase(provider.baseURL) ? 'image-relay-999' : provider.specId, input.modelId, {
     hasReferences: true, outputFormat: input.config.outputFormat
   })
   if (capabilities.driver === 'relay-text-images') throw new GatewayError('INVALID_INPUT', '该连接不提供图片编辑或参考图')
   if (capabilities.referenceMode === 'local-path')
-    return generateWithImageCli(provider, input, capabilities, undefined, undefined, referenceImages)
+    return generateWithImageCli(provider, input, capabilities, undefined, signal, referenceImages)
   if (input.config.outputFormat !== undefined || input.config.gifPreset !== undefined)
     throw new GatewayError('INVALID_INPUT', '当前图片编辑模型不支持指定输出格式')
 
@@ -950,10 +960,10 @@ async function generateImageEditToAssetAfterAdmission(
   if (capabilities.driver === 'toapis-task') {
     return withGenerationReceipt('image.edit', input, provider, async (journal) => {
       if (journal?.original?.taskId)
-        return retrieveToapisResult(provider, input, journal.original.taskId, journal)
+        return retrieveToapisResult(provider, input, journal.original.taskId, journal, undefined, signal)
       const referenceUrls: string[] = []
       for (const buf of referenceImages) {
-        referenceUrls.push(await toapisUploadReference(provider, { buf, mime: 'image/png' }))
+        referenceUrls.push(await toapisUploadReference(provider, { buf, mime: 'image/png' }, signal))
       }
       const size =
         input.config?.aspectRatio && input.config.aspectRatio !== 'auto'
@@ -976,7 +986,7 @@ async function generateImageEditToAssetAfterAdmission(
         body.quality = 'low'
       }
       if (referenceUrls.length > 0) body.reference_images = referenceUrls
-      return submitToapis(provider, input, body, referenceUrls, journal)
+      return submitToapis(provider, input, body, referenceUrls, journal, undefined, signal)
     })
   }
 
@@ -1004,7 +1014,8 @@ async function generateImageEditToAssetAfterAdmission(
       Object.keys(providerOptions).length > 0 ? providerOptions : undefined,
       maskImage,
       capabilities,
-      diagnostics
+      diagnostics,
+      signal
     )
     emitGatewayEvent('model.request.completed', '图片修改请求完成', diagnostics, {
       status: 'success',

@@ -1,0 +1,202 @@
+// Real SQLite, native PNG decoding and file persistence, with an isolated IPC
+// transport, test-only secure storage substitute and deterministic upstream.
+// Never invokes the external provider. No product environment credential is read.
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { mkdtemp, readFile, rm, stat } from 'node:fs/promises'
+import { join } from 'node:path'
+import { tmpdir } from 'node:os'
+import { createCanvas } from '@napi-rs/canvas'
+import { IPC } from '../src/shared/contracts'
+import { RELAY_IMAGE_BASE, RELAY_IMAGE_MODELS, relayImageCapability } from '../src/shared/relay-image'
+import { closeDb, getDb } from '../src/main/store/db'
+import { SqliteModelHost } from '../src/main/model-host/sqlite-model-host'
+import { createDesktopModelRuntime } from '../src/main/model-host/runtime'
+import { registerModelIpc } from '../src/main/ipc/models.ipc'
+import { registerGatewayIpc } from '../src/main/ipc/gateway.ipc'
+import { getProvider, saveProvider, bootstrapLegacyProvidersToCatalog } from '../src/main/gateway/providers.repo'
+import { setImageNetworkFetch } from '../src/main/gateway/image'
+import { setGatewayEventSink } from '../src/main/diagnostics/gateway-events'
+import { createChatModel } from '../src/main/gateway/factory'
+import { generateAudioToAsset } from '../src/main/gateway/audio'
+import { resumePendingVideoTasks } from '../src/main/gateway/video'
+import { runProviderOperation } from '../src/main/agent-access/providers-ops'
+import { runProviderNetworkOperation } from '../src/main/agent-access/provider-network-ops'
+import { probeProvider } from '../src/main/gateway/provider-check'
+import { exportProviders } from '../src/main/gateway/provider-transfer'
+import type { BrowserWindow } from 'electron'
+
+const state = vi.hoisted(() => ({
+  handlers: new Map<string, (...args: any[]) => any>(),
+  canEncrypt: true, decryptFails: false, storageBackend: 'gnome_libsecret',
+  captured: [] as unknown[]
+}))
+// Only simulates the OS secret storage API. Real Windows DPAPI / macOS Keychain
+// must additionally be exercised by native GUI QA, not inferred from this fixture.
+vi.mock('electron', () => ({
+  app: { getPath: () => '', getAppPath: () => '', isPackaged: false },
+  ipcMain: { handle: (channel: string, fn: (...args: any[]) => any) => state.handlers.set(channel, fn) },
+  safeStorage: {
+    isEncryptionAvailable: () => state.canEncrypt,
+    getSelectedStorageBackend: () => state.storageBackend,
+    encryptString: (value: string) => Buffer.from(value).map(b => b ^ 0x53),
+    decryptString: (value: Buffer) => {
+      if (state.decryptFails) throw new Error('fixture decryption failed')
+      return Buffer.from(value).map(b => b ^ 0x53).toString()
+    }
+  },
+  dialog: {}, shell: {}, clipboard: {}, nativeImage: {}
+}))
+vi.mock('electron-log/main', () => ({ default: {
+  info: (...args: unknown[]) => state.captured.push(...args),
+  warn: (...args: unknown[]) => state.captured.push(...args),
+  error: (...args: unknown[]) => state.captured.push(...args)
+} }))
+// Enables the historical provider-file export path for a meaningful negative test.
+vi.mock('../src/shared/edition', async original => ({
+  ...await original<typeof import('../src/shared/edition')>(), DISTRIBUTION_EDITION: true
+}))
+const key = 'fixture-relay-local-not-real-00001'
+const envKey = 'fixture-relay-env-not-real-00002'
+const body = { model:'gpt-image-2.6', prompt:'A simple fixture.', n:1, size:'1024x1024' }
+const frame = {}
+const event = { sender: { id:23, mainFrame:frame, isDestroyed:()=>false, once:vi.fn(), on:vi.fn() }, senderFrame:frame }
+const owner = { isDestroyed:()=>false, webContents:event.sender } as unknown as BrowserWindow
+let dir: string
+let host: SqliteModelHost
+let png: Buffer
+let wire: ReturnType<typeof vi.fn>
+async function ipc(channel: string, ...args: any[]) {
+  return state.handlers.get(channel)!(event, ...args)
+}
+beforeEach(async () => {
+  state.handlers.clear(); state.captured.length=0; state.canEncrypt=true; state.decryptFails=false
+  state.storageBackend='gnome_libsecret'
+  dir=await mkdtemp(join(tmpdir(),'relay-byok-'))
+  vi.stubEnv('CANVAS_DATA_DIR',dir)
+  vi.stubEnv('OPENAI_API_KEY','')
+  vi.stubEnv('OPENAI_BASE_URL','')
+  closeDb()
+  host=new SqliteModelHost(getDb())
+  registerModelIpc(host, createDesktopModelRuntime(host))
+  registerGatewayIpc(owner, undefined, {deferVideoRecovery:true})
+  png=createCanvas(1254,1254).toBuffer('image/png')
+  wire=vi.fn(async (_url: unknown, _init?: RequestInit) => Response.json({data:[{b64_json:png.toString('base64')}]}))
+  vi.stubGlobal('fetch',wire)
+  setImageNetworkFetch(wire as typeof fetch)
+  setGatewayEventSink(value=>state.captured.push(value))
+})
+afterEach(async () => {
+  setImageNetworkFetch(undefined);setGatewayEventSink(null)
+  vi.unstubAllEnvs();vi.unstubAllGlobals()
+  closeDb()
+  await rm(dir,{recursive:true,force:true})
+})
+
+describe('relay BYOK with actual persisted catalog and image gateway',()=>{
+  it('legacy UI save → unverified image-only model → explicit validation → actual node-generation IPC; no account switching or egress',async()=>{
+    const input={id:'chosen-relay',name:'Picture connection',specId:'relay',baseURL:RELAY_IMAGE_BASE,apiKey:key,
+      models:[{id:body.model,modality:'image'}]} as const
+    const saved=await ipc(IPC.gateway.saveProvider,input)
+    expect(saved.ok, JSON.stringify(saved.error)).toBe(true)
+    const id='legacy-'+saved.data.id
+    const model=host.listModels(id)[0]
+    expect(model.capabilities).toEqual([relayImageCapability()])
+    expect(model.validation?.['image.generate']).toBeUndefined()
+    expect(wire).not.toHaveBeenCalled()
+    const discovery=await ipc(IPC.models.discover,{connectionId:id})
+    expect(discovery.data.map((x:{id:string})=>x.id)).toEqual([...RELAY_IMAGE_MODELS])
+    expect(discovery.data.every((x:any)=>x.modality==='image')).toBe(true)
+    const validation={connectionId:id,modelDefinitionId:model.id,operation:'image.generate'}
+    expect((await ipc(IPC.models.validate,{...validation,allowCost:false})).ok).toBe(false)
+    expect(wire).not.toHaveBeenCalled()
+
+    // Test the old environment route simultaneously; explicit saved key wins.
+    vi.stubEnv('OPENAI_API_KEY',envKey);vi.stubEnv('OPENAI_BASE_URL',RELAY_IMAGE_BASE)
+    const validated=await ipc(IPC.models.validate,{...validation,allowCost:true})
+    expect(validated.data?.status,JSON.stringify(validated)).toBe('verified')
+    expect(wire).toHaveBeenCalledTimes(1)
+    const listed=await ipc(IPC.gateway.executableProviders)
+    expect(listed.data).toMatchObject([{id,specId:'image-relay-999',hasApiKey:true,models:[{id:body.model,modality:'image',operations:['image.generate']}]}])
+    const props={projectId:'fixture-project',providerId:id,modelId:body.model,prompt:body.prompt,size:body.size}
+    const asset=await ipc(IPC.gateway.imageGenerate,props,'fixture-request-001')
+    expect(asset.ok,JSON.stringify(asset.error)).toBe(true)
+    expect(await readFile(join(dir,asset.data.path))).toEqual(png)
+    expect(wire).toHaveBeenCalledTimes(2)
+    for (const [url,init] of wire.mock.calls) {
+      expect(url).toBe(RELAY_IMAGE_BASE+'/images/generations')
+      expect(new Headers(init?.headers).get('Authorization')).toBe('Bearer '+key)
+      expect(init?.redirect).toBe('error')
+      expect(Object.keys(JSON.parse(String(init?.body))).sort()).toEqual(['model','n','prompt','size'])
+      expect(JSON.parse(String(init?.body))).toMatchObject({model:body.model,n:1,size:body.size})
+    }
+    expect(JSON.parse(String(wire.mock.calls[1][1]?.body))).toEqual(body)
+    expect(JSON.stringify(saved.data)).not.toContain(key)
+    expect(saved.data.apiKeyPreview).toBeUndefined()
+    const settings=await ipc(IPC.gateway.providers)
+    expect(settings.data).toHaveLength(1)
+    expect(settings.data[0].apiKeyPreview).toBeUndefined()
+    expect(JSON.stringify([listed,settings,host.listConnections(),host.listModels(),asset,state.captured])).not.toContain(key)
+    expect(getDb().serialize().includes(Buffer.from(key))).toBe(false)
+    const ref=getDb().prepare('SELECT secret_ref FROM model_connections WHERE id=?').get(id) as {secret_ref:string}
+    expect(ref.secret_ref).toMatch(/^enc:/)
+    for(const target of [RELAY_IMAGE_BASE+'/chat/completions', RELAY_IMAGE_BASE+'/models', 'https://somewhere.invalid/v1'])
+      expect(await host.readSecretForRequest(id,target)).toBeNull()
+    expect(await host.readSecretForRequest(id,RELAY_IMAGE_BASE)).toBe(key)
+    await expect(host.saveConnection({...host.listConnections()[0],baseUrl:RELAY_IMAGE_BASE+'/elsewhere'})).rejects.toThrow('端点已变化')
+    state.decryptFails=true
+    expect(await host.readSecretForRequest(id,RELAY_IMAGE_BASE)).toBeNull()
+    expect((await getProvider(id))?.apiKey).toBe('')
+    state.decryptFails=false
+    await expect(createChatModel(id,body.model)).rejects.toThrow('不支持对话')
+    await expect(generateAudioToAsset({projectId:'fixture-project',providerId:id,modelId:'tts',text:'test'} as never)).rejects.toThrow('不支持语音')
+    // An old pending video with no frozen receipt must not spend or forward
+    // the newly configured relay's image credential on a video status endpoint.
+    getDb().prepare(
+      "INSERT INTO tasks(id,provider_id,model_id,node_id,project_id,kind,status,input,created_at,updated_at) VALUES (?,?,?,?,?,'video','running',?,0,0)"
+    ).run('old-video',id,'old-model','shape:old','fixture-project',JSON.stringify({prompt:'old',upstreamTaskId:'old-receipt'}))
+    await resumePendingVideoTasks(()=>{})
+    expect((getDb().prepare('SELECT status FROM tasks WHERE id=?').get('old-video') as {status:string}).status).toBe('unknown')
+    expect((await probeProvider({ ...input, specId:'minimax', apiKey:key, runItemId:'video-submit',allowCost:true } as never)).items).toEqual([])
+    expect(await runProviderOperation('provider.exportableConnections',{})).toEqual({items:[]})
+    expect(await runProviderOperation('provider.listExecutable',{})).toMatchObject({items:[{id}]})
+    expect(await runProviderNetworkOperation('provider.testConnection',{providerId:id,confirmNetwork:true})).toMatchObject({
+      providerId:id, reachable:false, modelCount:5
+    })
+    await expect(runProviderNetworkOperation('provider.testConnection',{providerId:id})).rejects.toMatchObject({code:'NETWORK_CONFIRM_REQUIRED'})
+    const file=join(dir,'not-exported.canvasproviders')
+    await expect(exportProviders(file,'test-fixture-password',[id])).rejects.toThrow('不支持配置文件导出')
+    await expect(stat(file)).rejects.toMatchObject({code:'ENOENT'})
+    expect(wire).toHaveBeenCalledTimes(2)
+  })
+  it('direct model catalog securely stores manual keys, rejects custom headers / wrong models / nonimage ops, preserves rename and fails closed',async()=>{
+    const cn={id:'direct',name:'direct',protocol:'openai-compatible' as const,baseUrl:RELAY_IMAGE_BASE,apiKey:key}
+    const saved=await host.saveConnection(cn)
+    expect(JSON.stringify(saved)).not.toContain(key)
+    await expect(host.saveConnection({...cn,headers:{Authorization:'override'}})).rejects.toThrow('不支持自定义头')
+    await expect(host.saveConnection({...cn,protocol:'minimax'})).rejects.toThrow('固定')
+    const model={id:'direct-image',connectionId:cn.id,name:'gpt-image-2.6',modelId:body.model,capabilities:[relayImageCapability()]}
+    expect(()=>host.saveModel({...model,modelId:'not-listed'})).toThrow()
+    expect(()=>host.saveModel({...model,capabilities:[{...relayImageCapability(),operation:'text.generate'}]})).toThrow()
+    host.saveModel(model)
+    await host.saveConnection({...cn,name:'renamed',apiKey:undefined})
+    expect(await host.readSecretForRequest(cn.id,RELAY_IMAGE_BASE+'/images/generations')).toBe(key)
+    state.canEncrypt=false
+    await expect(host.saveConnection({...cn,apiKey:'new-fixture-key'})).rejects.toThrow('SECRET_ENCRYPTION_UNAVAILABLE')
+    state.canEncrypt=true
+    expect(await host.readSecretForRequest(cn.id,RELAY_IMAGE_BASE)).toBe(key)
+    expect(wire).not.toHaveBeenCalled()
+  })
+  it('legacy malformed model is rejected before save; environment compatibility does not persist its credential',async()=>{
+    vi.stubEnv('OPENAI_API_KEY',envKey);vi.stubEnv('OPENAI_BASE_URL',RELAY_IMAGE_BASE)
+    const input={id:'env-fixture',name:'relay',specId:'relay' as const,baseURL:RELAY_IMAGE_BASE,models:[{id:body.model,modality:'image' as const}]}
+    await expect(saveProvider({...input,models:[{id:body.model,modality:'text'}]})).rejects.toThrow('请选择图片模态')
+    expect(getDb().prepare('SELECT COUNT(*) AS n FROM providers').get()).toEqual({n:0})
+    await saveProvider(input)
+    await bootstrapLegacyProvidersToCatalog(host)
+    expect(await host.readSecretForRequest('legacy-env-fixture',RELAY_IMAGE_BASE)).toBe(envKey)
+    expect(getDb().prepare('SELECT secret_ref FROM model_connections WHERE id=?').get('legacy-env-fixture')).toEqual({secret_ref:null})
+    expect(getDb().prepare('SELECT api_key_ref FROM providers WHERE id=?').get(input.id)).toEqual({api_key_ref:null})
+    expect(getDb().serialize().includes(Buffer.from(envKey))).toBe(false)
+    expect(wire).not.toHaveBeenCalled()
+  })
+})

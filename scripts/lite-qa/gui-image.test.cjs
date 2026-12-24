@@ -1,0 +1,60 @@
+'use strict'
+const {test}=require('node:test'),assert=require('node:assert/strict')
+const fs=require('node:fs'),path=require('node:path'),os=require('node:os')
+const {startGuiImageFixture,assertWire,checkGuiImageProject,modelId,prompt,validationPrompt}=require('./gui-image.cjs')
+const key='not-a-credential-local-fixture'
+const request={model:modelId,prompt,n:1,size:'1024x1024'}
+const fixturePng=path.join(__dirname,'../../qa-fixtures/media/images/I-P.png')
+test('local image-only fixture validates real discovery and image JSON, returns existing PNG',async()=>{
+  const f=await startGuiImageFixture()
+  const headers={Authorization:'Bearer '+key,'Content-Type':'application/json'}
+  try{
+    const model=await fetch(f.baseURL+'/models',{headers})
+    assert.equal(model.status,200)
+    assert.deepEqual((await model.json()).data,[{id:modelId,object:'model'}])
+    const validation=await fetch(f.baseURL+'/images/generations',{method:'POST',headers,body:JSON.stringify({model:modelId,prompt:validationPrompt,n:1})})
+    assert.equal(validation.status,200)
+    assert.deepEqual(Buffer.from((await validation.json()).data[0].b64_json,'base64'),fs.readFileSync(fixturePng))
+    assert.deepEqual(f.state(),{discovery:1,validation:1,generation:0,unexpected:0,badAuth:0,invalidWire:0})
+    const image=await fetch(f.baseURL+'/images/generations',{method:'POST',headers,body:JSON.stringify(request)})
+    assert.equal(image.status,200)
+    assert.deepEqual(Buffer.from((await image.json()).data[0].b64_json,'base64'),fs.readFileSync(fixturePng))
+    assert.deepEqual(assertWire(f),{discovery:1,validation:1,generation:1,unexpected:0,badAuth:0,invalidWire:0})
+  }finally{await f.close()}
+})
+test('fixture rejects non-image route, wrong authentication and incorrect image payload',async()=>{
+  const f=await startGuiImageFixture()
+  const headers={Authorization:'Bearer '+key,'Content-Type':'application/json'}
+  try{
+    assert.equal((await fetch(f.baseURL+'/models')).status,401)
+    assert.equal((await fetch(f.baseURL+'/chat/completions',{method:'POST',headers,body:'{}'})).status,422)
+    assert.equal((await fetch(f.baseURL+'/images/generations',{method:'POST',headers,body:JSON.stringify({...request,model:'text'})})).status,422)
+    assert.equal((await fetch(f.baseURL+'/images/generations',{method:'POST',headers,body:JSON.stringify(request)})).status,422)
+    assert.equal((await fetch(f.baseURL+'/images/generations',{method:'POST',headers,body:JSON.stringify({model:modelId,prompt:validationPrompt,n:2})})).status,422)
+    assert.deepEqual(f.state(),{discovery:0,validation:0,generation:0,unexpected:1,badAuth:1,invalidWire:3})
+    assert.throws(()=>assertWire(f),/GUI must use exactly one validation/)
+  }finally{await f.close()}
+})
+test('disk receipt checks actual saved model identity, result binding and PNG bytes',()=>{
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),'fc-lite-gui-image-test-')),id='qa'
+  const folder=path.join(root,'projects',id),mediaPath='projects/'+id+'/media/result.png'
+  try{
+    fs.mkdirSync(path.dirname(path.join(root,mediaPath)),{recursive:true})
+    fs.copyFileSync(fixturePng,path.join(root,mediaPath))
+    const props={nodeType:'image-gen',text:prompt,config:JSON.stringify({modelKey:'provider::'+modelId,providerKey:'provider',count:1,aspectRatio:'1:1'})}
+    const result={mediaId:'result',mediaPath}
+    const gen={typeName:'shape',type:'node-card',props,meta:{nodeResult:JSON.stringify({results:[result]})}}
+    const image={typeName:'shape',type:'node-card',props:{nodeType:'image',...result}}
+    const write=()=>fs.writeFileSync(path.join(folder,'project.json'),JSON.stringify({meta:{id},tldrawSnapshot:{store:{gen,image}}}))
+    write()
+    assert.equal(checkGuiImageProject(root,id).artifactMatchesResult,true)
+    props.config=JSON.stringify({modelKey:'provider::text',providerKey:'provider',count:1,aspectRatio:'1:1'})
+    write();assert.throws(()=>checkGuiImageProject(root,id),/selected GUI model did not persist/)
+    props.config=JSON.stringify({modelKey:'provider::'+modelId,providerKey:'provider',count:1,aspectRatio:'1:1'})
+    gen.meta.nodeResult=JSON.stringify({results:[{mediaId:'different',mediaPath}]})
+    write();assert.throws(()=>checkGuiImageProject(root,id),/result and image node/)
+    gen.meta.nodeResult=JSON.stringify({results:[result]})
+    write();fs.truncateSync(path.join(root,mediaPath),10)
+    assert.throws(()=>checkGuiImageProject(root,id),/persisted byte-for-byte/)
+  }finally{fs.rmSync(root,{recursive:true,force:true})}
+})
