@@ -24,7 +24,7 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm typecheck
       - run: pnpm test:contract
-      - run: node scripts/run-vitest.cjs run test/lite-core-editions.test.ts test/lite-renderer-surface.test.ts test/lite-runtime-ipc.test.ts test/lite-storage-boundaries.test.ts test/lite-website-reference.test.ts test/website-node.test.ts test/ffmpeg-path-parity.test.ts --maxWorkers=1 --minWorkers=1
+      - run: node scripts/run-vitest.cjs run test/lite-core-editions.test.ts test/lite-startup-diagnostics.test.ts test/lite-renderer-surface.test.ts test/lite-runtime-ipc.test.ts test/lite-storage-boundaries.test.ts test/lite-website-reference.test.ts test/website-node.test.ts test/ffmpeg-path-parity.test.ts --maxWorkers=1 --minWorkers=1
       - run: pnpm test:model
       - run: pnpm verify:agent-access
       - run: node scripts/audit-business-actions.cjs
@@ -58,7 +58,7 @@ jobs:
       - name: Verify native host and utility scripts
         run: |
           node -e "if(require('./scripts/lite/profiles.cjs').platform()!=='${{ matrix.target }}')process.exit(1)"
-          node --test scripts/lite/package.test.cjs scripts/lite/build.test.cjs
+          node --test scripts/lite/package.test.cjs scripts/lite/build.test.cjs scripts/lite-qa/native-lifecycle.test.cjs scripts/lite-qa/native-utils.test.cjs
       - run: pnpm install --frozen-lockfile
       - run: node scripts/lite/native-rebuild.cjs
       # The pnpm .bin shim injects NODE_PATH even on a clean runner.
@@ -99,7 +99,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: qa-${{ matrix.profile }}-${{ matrix.target }}-${{ github.sha }}
-          path: lite-evidence/summary.json
+          path: |
+            lite-evidence/summary.json
+            lite-evidence/*.png
           if-no-files-found: ignore
           retention-days: 14
 

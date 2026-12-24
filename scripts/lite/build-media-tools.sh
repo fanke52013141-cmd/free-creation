@@ -81,7 +81,7 @@ for t in ffmpeg ffprobe; do
     objdump -p "$f" > "$tmp/imports"
     if grep -Ei 'DLL Name:.*(msys-|cygwin|libgcc|libstdc|winpthread|zlib[0-9]*\.dll|libx264|avcodec|avformat|avutil|swresample|swscale)' "$tmp/imports"; then exit 1; fi
   else
-    lipo -verify_arch arm64 "$f"
+    lipo "$f" -verify_arch arm64
     otool -L "$f" | tail -n +2 | awk '{print $1}' > "$tmp/imports"
     if grep -Ev '^(/usr/lib/|/System/Library/)' "$tmp/imports"; then exit 1; fi
   fi

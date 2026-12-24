@@ -1,16 +1,15 @@
 // Dedicated entry: Lite has no license window, external controller, agent socket or workflow host.
 // Only the two node-local Pi operations are registered. Paid and self-use products use another entry.
 import { app, BrowserWindow, Menu, dialog, net, shell } from 'electron'
-import { mkdirSync, statSync } from 'node:fs'
+import { statSync } from 'node:fs'
 import { join, delimiter, isAbsolute } from 'node:path'
-import { electronApp } from '@electron-toolkit/utils'
 import { LITE_IDENTITY, LITE_MEDIA_EDITION } from '../../shared/edition'
 import {
   DiagnosticsProducer,
   newProducerId,
   DIAGNOSTICS_QUIT_FLUSH_TIMEOUT_MS
 } from '../../shared/observability'
-import { declareMediaScheme, registerMediaProtocol } from '../media/desktop-protocol'
+import { registerMediaProtocol } from '../media/desktop-protocol'
 import { registerProjectIpc, drainInFlightProjectSaves } from '../ipc/project.ipc'
 import { ProjectFileWatcher } from '../ipc/project-watcher'
 import { registerLibraryIpc } from '../ipc/library.ipc'
@@ -36,14 +35,7 @@ import { closeDb, getDataDir, getDb } from '../store/db'
 import { recoverProjectDeletions } from '../store/project-deletion'
 import { registerLocalAgentTaskReports } from '../agent-access/reports'
 
-if (!LITE_IDENTITY) throw new Error('LITE_PROFILE_REQUIRED')
-app.setName(LITE_IDENTITY.productName)
-const root = join(app.getPath('appData'), LITE_IDENTITY.dataDirectory)
-mkdirSync(root, { recursive: true })
-app.setPath('userData', root)
-app.setPath('sessionData', root)
-electronApp.setAppUserModelId(LITE_IDENTITY.appId)
-declareMediaScheme()
+import { markLiteStartup, failLiteStartup } from './startup-diagnostics'
 
 let window: BrowserWindow | null = null
 let ownership: ProcessLock | undefined
@@ -56,6 +48,7 @@ const currentWindow = (): BrowserWindow | null => (window && !window.isDestroyed
 const watcher = new ProjectFileWatcher(currentWindow)
 function openWindow(): void {
   if (currentWindow() || closing) return
+  markLiteStartup('window-create')
   const w = new BrowserWindow({
     title: LITE_IDENTITY!.productName,
     width: 1440,
@@ -72,7 +65,7 @@ function openWindow(): void {
         }
       : {}),
     webPreferences: {
-      preload: join(__dirname, '../preload/index.js'),
+      preload: join(app.getAppPath(), 'out', 'preload', 'index.js'),
       contextIsolation: true,
       nodeIntegration: false,
       webviewTag: false,
@@ -100,7 +93,12 @@ function openWindow(): void {
           : [{ role: 'copy' }]
       ).popup({ window: w })
   })
-  w.once('ready-to-show', () => w.show())
+  w.once('ready-to-show', () => {
+    markLiteStartup('window-ready')
+    w.show()
+    markLiteStartup('window-shown')
+  })
+  w.webContents.on('render-process-gone', () => failLiteStartup(null, 'RENDERER_PROCESS_GONE'))
   // Drain the renderer first on an ordinary close, then allow its own beforeunload
   // project.saveSync/recovery handshake to run while the DB and owner lock are still live.
   let drainedClose = false
@@ -121,7 +119,9 @@ function openWindow(): void {
       watcher.stopWatching()
     }
   })
-  void w.loadFile(join(__dirname, '../renderer/index.html')).catch(() => {
+  markLiteStartup('window-load')
+  void w.loadFile(join(app.getAppPath(), 'out', 'renderer', 'index.html')).catch(() => {
+    failLiteStartup(null, 'RENDERER_LOAD_FAILED')
     dialog.showErrorBox('Free Creation Lite', '无法加载工作台，请重新下载完整压缩包。')
     app.quit()
   })
@@ -183,10 +183,16 @@ async function seedCatalog(): Promise<void> {
 }
 
 async function start(): Promise<void> {
+  markLiteStartup('app-ready')
+  markLiteStartup('diagnostics-transport')
   initializeDesktopDiagnosticTransport()
-  ownership = acquireProcessLock('desktop-data-owner')
+  markLiteStartup('database')
   const db = getDb()
+  markLiteStartup('owner-lock')
+  ownership = acquireProcessLock('desktop-data-owner', db)
+  markLiteStartup('recovery')
   recoverProjectDeletions()
+  markLiteStartup('diagnostics-store')
   try {
     diagnostics = await initDiagnosticsService({
       dataDir: getDataDir(),
@@ -207,28 +213,42 @@ async function start(): Promise<void> {
   } catch {
     reportDesktopLifecycleFallback('LITE_DIAGNOSTICS_UNAVAILABLE')
   }
+  markLiteStartup('media-protocol')
   registerMediaProtocol()
   setImageNetworkFetch((input, init) => net.fetch(input instanceof URL ? input.href : input, init))
+  markLiteStartup('project-ipc')
   registerProjectIpc(watcher)
+  markLiteStartup('library-ipc')
   registerLibraryIpc()
+  markLiteStartup('media-ipc')
   registerMediaIpc()
+  markLiteStartup('diagnostics-ipc')
   registerDiagnosticsIpc()
+  markLiteStartup('workspace-ipc')
   registerWorkspaceStateIpc(
     () => watcher.activeProjectId,
     (id, version) => watcher.notifySelfSave(version, id, watcher.generation)
   )
+  markLiteStartup('chrome-ipc')
   registerWindowChromeIpc(currentWindow)
+  markLiteStartup('provider-seed')
   try {
     await seedCatalog()
   } catch {
     reportDesktopLifecycleFallback('LITE_OPTIONAL_PROVIDER_PRESET_UNAVAILABLE')
   }
+  markLiteStartup('model-host')
   const host = new SqliteModelHost(db)
+  markLiteStartup('catalog-bootstrap')
   await bootstrapLegacyProvidersToCatalog(host)
+  markLiteStartup('model-ipc')
   registerModelIpc(host, createDesktopModelRuntime(host))
+  markLiteStartup('gateway-ipc')
   registerGatewayIpc(currentWindow)
+  markLiteStartup('pi-ipc')
   registerNodePiIpc(currentWindow, (id) => Boolean(id) && watcher.activeProjectId === id)
   // Only the workbench's own busy reports: no socket, external operation or CLI service.
+  markLiteStartup('gui-busy')
   registerLocalAgentTaskReports(currentWindow, false)
   app.on('browser-window-focus', (_event, w) => {
     if (w === window) watcher.notifyExternalWrite()
@@ -237,8 +257,7 @@ async function start(): Promise<void> {
   openWindow()
 }
 
-if (!app.requestSingleInstanceLock()) app.exit(0)
-else {
+{ // The lightweight bootstrap has already admitted this instance.
   app.on('second-instance', () => {
     const w = currentWindow()
     if (w?.isMinimized()) w.restore()
@@ -247,7 +266,8 @@ else {
   void app
     .whenReady()
     .then(start)
-    .catch(() => {
+    .catch((error: unknown) => {
+      failLiteStartup(error)
       // Never log third-party payloads, credentials or file paths on boot errors.
       dialog.showErrorBox(
         'Free Creation Lite',

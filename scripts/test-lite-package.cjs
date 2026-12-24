@@ -9,6 +9,7 @@ const assert=require('node:assert/strict')
 const {api,parseArgs,assertLab,checkPalette,nativeExecutable,assetPath,hash,typeIds}=require('./lite-qa/native-utils.cjs')
 const {gatewayCase,until}=require('./lite-qa/gateway.cjs')
 const {imageCases,mediaCases}=require('./lite-qa/media.cjs')
+const {deadline,isLive,waitExited,terminateOwned,observe,startupReceipt,withStartupFailure}=require('./lite-qa/native-lifecycle.cjs')
 
 function childEnvironment() {
   // Whitelist ordinary OS runtime variables. Do not leak CI, repo, provider or user credentials.
@@ -71,8 +72,7 @@ async function graphCase(page, groups){
 }
 async function home(page){
   if(await page.locator('.canvas-page').isVisible()){
-    await page.getByRole('button',{name:'项目菜单',exact:true}).click()
-    await page.getByRole('button',{name:'回到主页',exact:true}).click()
+    await page.locator('.canvas-page .topbar-actions').getByRole('button',{name:'回到主页',exact:true}).click()
   }
   await page.locator('.project-home').waitFor()
 }
@@ -83,12 +83,37 @@ async function start() {
   const summary={schema:1,profile:opt.profile,platform:process.platform,arch:process.arch,status:'running',checks:[],notCovered:['real paid vendor output or vendor account/credentials','manual AI node prompt configuration and chat UI send (packaged node/Pi gateway is exercised with a local fixture)','live TTS and video synthesis vendor acceptance','download trust warnings, signing and notarization from a fresh consumer account','iOS/iPadOS and non-native architectures']}
   const save=()=>fs.writeFileSync(path.join(opt.evidence,'summary.json'),JSON.stringify(summary,null,2)+'\n')
   const stages=['native-environment','cold-process-1','fresh-home-resource-library-model-settings','create-project-and-exclusive-palette','canvas-connect-run-and-readback','real-image-import-crop-split','create-every-allowed-node-and-read-from-disk','capture-find-and-reuse-library-asset-in-another-project','local-provider-pi-queue-and-image-wires',opt.profile==='lite-media'?'offline-video-frame-clip-audio-vad-timeline':'image-edition-has-no-media-runtime','save-duplicate-independent-project','cold-process-2','cold-process-3']
-  let app,page,identity,dataRoot,lastStage
+  let app,page,identity,dataRoot,lastStage,launchObserver,bootStarted
+  async function closeOwned(force=false){
+    if(!app)return
+    const child=launchObserver?.child??app.process()
+    assert.ok(child,'local Electron ChildProcess missing during close')
+    console.log('[native QA] '+(force?'cleanup':'close')+' owned process')
+    try{
+      if(force)return await terminateOwned(child)
+      try{
+        await deadline(app.close(),15000,'graceful Electron close')
+        await deadline(waitExited(child),5000,'Electron child exit')
+        return 'graceful'
+      }catch(error){
+        summary.cleanup=await terminateOwned(child)
+        throw error
+      }
+    }finally{
+      if(!isLive(child)){app=null;page=null;launchObserver=null}
+    }
+  }
   const evidence=async(name)=>{await page.screenshot({path:path.join(opt.evidence,name+'.png'),timeout:12000});return name+'.png'}
   async function check(name,fn){
     lastStage=name
     const t=Date.now()
-    try{const details=await fn();summary.checks.push({name,status:'passed',ms:Date.now()-t,...(details?{details}:{})});save()}
+    console.log('[native QA] BEGIN '+name)
+    try{
+      const details=await deadline(fn(),name.startsWith('cold-process-')?220000:180000,'stage '+name)
+      summary.checks.push({name,status:'passed',ms:Date.now()-t,...(details?{details}:{})})
+      save()
+      console.log('[native QA] PASS '+name+' '+(Date.now()-t)+'ms')
+    }
     catch(e){summary.checks.push({name,status:'failed',ms:Date.now()-t,kind:e.name||'Error',reason:formatFailure(e)});save();throw e}
   }
   const source='Lite QA '+crypto.randomUUID().slice(0,8),copy=source+' copy'
@@ -97,9 +122,15 @@ async function start() {
   let exe, id, cloneId, originalSha,sourceAssetId,modelsProject,modelNodeIds
   async function boot(n){
     const t=Date.now()
-    app=await require('playwright')._electron.launch({executablePath:exe,env:childEnvironment(),timeout:60000})
-    page=await app.firstWindow({timeout:60000});page.setDefaultTimeout(20000)
-    await page.locator('.project-home, .canvas-page').first().waitFor({timeout:65000})
+    bootStarted=t
+    // Resolve all paths from the copied distribution, not the source checkout.
+    app=await require('playwright')._electron.launch({executablePath:exe,cwd:path.dirname(exe),env:childEnvironment(),timeout:60000})
+    launchObserver=observe(app)
+    console.log('[native QA] launch '+n+' inspector connected; awaiting genuine firstWindow')
+    const startup=()=>startupReceipt(opt.profile,bootStarted)
+    page=await withStartupFailure(app.firstWindow({timeout:60000}),startup);page.setDefaultTimeout(20000)
+    console.log('[native QA] launch '+n+' renderer created; awaiting workbench')
+    await withStartupFailure(page.locator('.project-home, .canvas-page').first().waitFor({timeout:65000}),startup)
     assert.ok(page.url().startsWith('file:'),'expected local production renderer')
     const meta=await app.evaluate(({app,BrowserWindow})=>{
       const w=BrowserWindow.getAllWindows()[0];w.setBounds({x:0,y:0,width:1480,height:900});return {packaged:app.isPackaged,exec:process.execPath,resources:process.resourcesPath,appData:app.getPath('appData'),userData:app.getPath('userData'),sessionData:app.getPath('sessionData')}
@@ -181,13 +212,15 @@ async function start() {
       return {originalNodes:2,duplicateNodes:2,duplicateEdges:1,duplicateAssets:assets.length,separateProjectIds:true}
     })
     for(let n=2;n<=3;n++) {
-      await app.close();app=null
       await check('cold-process-'+n,async()=>{
+        await closeOwned()
         const details=await boot(n);const chosen=n===2?source:copy
         const reopenedId=await open(chosen);assert.equal(reopenedId,n===2?id:cloneId)
         await page.locator('.node-card[data-node-type="text"]').first().waitFor({state:'attached'})
         const stored=await api(page,'openProject',reopenedId);assert.equal(stored.nodes.length,2);assert.equal(stored.edges.length,1)
-        await home(page);return {...details,reopened:true,nodes:2,edges:1}
+        await home(page)
+        if(n===3)await closeOwned()
+        return {...details,reopened:true,nodes:2,edges:1}
       })
     }
     assert.deepEqual(summary.checks.filter(c=>c.status==='passed').map(c=>c.name), stages,'incomplete acceptance evidence')
@@ -195,10 +228,19 @@ async function start() {
   }catch(err){
     summary.status='failed';summary.failedStage=lastStage
     console.error('FAILED',lastStage,formatFailure(err));process.exitCode=1
+    // A startup receipt with only fixed error codes survives before firstWindow.
+    if(bootStarted!==undefined && lastStage?.startsWith('cold-process-')){
+      summary.startup=startupReceipt(opt.profile,bootStarted)
+      if(launchObserver)summary.launch=await launchObserver.snapshot().catch(()=>({inspectorConnected:true,probe:'unavailable'}))
+    }
+    save()
   }finally{
-    if(app)await app.close().catch(()=>{})
+    if(app)summary.cleanup=await closeOwned(true).catch(()=>({failed:true,reason:'OWNED_PROCESS_CLEANUP_FAILED'}))
     summary.notRun=stages.filter(name=>!summary.checks.some(c=>c.name===name))
     save()
+    // After a failure only: do not leave Playwright, an unreturned IPC or
+    // a fixture socket spinning until the outer 20-minute archive timeout.
+    if(summary.status==='failed')process.exit(1)
   }
 }
 if(require.main===module) start().catch(err=>{console.error('QA harness:',formatFailure(err));process.exitCode=1})

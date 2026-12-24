@@ -79,3 +79,10 @@ test('accepts all thirteen real native QA names, rejects any missing or duplicat
     assert.throws(()=>checkReceipt({...receipt,checks:[...receipt.checks,receipt.checks[0]]},p,'darwin','arm64'))
   }
 })
+
+test('Mac native architecture check uses input-first lipo syntax and fails closed',()=>{
+  const script=fs.readFileSync(path.join(__dirname,'build-media-tools.sh'),'utf8')
+  assert.deepEqual(script.split(/\r?\n/).map(line=>line.trim()).filter(line=>line.startsWith('lipo ')),['lipo "$f" -verify_arch arm64'])
+  assert.match(script,/^set -euo pipefail\r?$/m)
+  assert.match(script,/^for t in ffmpeg ffprobe; do\r?\n  f=/m)
+})

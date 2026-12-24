@@ -68,7 +68,7 @@ export function appBuildConfig({ mode, command }: ConfigEnv): UserConfig {
         ...commercialOutput('main'),
         emptyOutDir: true,
         rollupOptions: {
-          input: profile.lite ? { index: resolve('src/main/lite/index.ts') } : {
+          input: profile.lite ? { index: resolve('src/main/lite/bootstrap.ts') } : {
             index: resolve('src/main/index.ts'),
             'local-agent': resolve('src/local-agent/index.ts'),
             ...(mode === 'qa' ? qaEntries : {})
