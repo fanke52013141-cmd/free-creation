@@ -52,7 +52,7 @@ export function ResourceQueuePanel({ projectId }: { projectId: string }): React.
   }
   const visible = tasks.filter((task) => task.projectId === projectId)
   const running = visible.filter((task) => task.status === 'running').length
-  const queued = visible.filter((task) => task.status === 'queued').length
+  const queued = visible.filter((task) => task.status !== 'running').length
   const statusLabel = `${running} 个任务运行中，${queued} 个任务排队中`
   return (
     <details
@@ -114,7 +114,7 @@ export function ResourceQueuePanel({ projectId }: { projectId: string }): React.
           {visible.map((task) => (
             <div key={task.id} style={{ display: 'flex', alignItems: 'flex-start', gap: 8, marginTop: 8 }}>
               <span style={{ flex: 1, minWidth: 0, overflowWrap: 'anywhere' }}>
-                {task.workload && `${({ image: '图片', audio: '音频', ai: 'AI', video: '视频' })[task.workload]} · `}{task.label} · {task.status === 'queued' ? '等待额度' : '运行中'}
+                {task.workload && `${({ image: '图片', audio: '音频', ai: 'AI', video: '视频' })[task.workload]} · `}{task.label} · {task.status === 'preparing' ? '解析连接' : task.status === 'queued' ? '等待额度' : '运行中'}
               </span>
               <button type="button" className="btn-ghost small" onClick={task.cancel}>
                 {task.resource.startsWith('video-recovery:') ? '停止等待' : task.stopsWorkflow ? '停止本次流程' : '取消'}

@@ -843,10 +843,14 @@ export const FLOW_AGENTS_OUTPUTS = {
           goal: z.string().max(16384),
           paused: z.boolean(),
           code: z.string().max(120).optional(),
+          waitRevision: z.number().int().nonnegative().optional(),
+          waitReason: flowTaskView.shape.waitReason,
+          canResumeDispatch: z.boolean().optional(),
           contextMaterialWait: z.object({
             stageKey: flowId,
             waitRevision: z.number().int().nonnegative(),
-            limitBytes: z.number().int().positive().optional()
+            limitBytes: z.number().int().positive().optional(),
+            retainedBytes: z.number().int().nonnegative().optional()
           }).strict().optional(),
           executionMode: z.enum(['model', 'fixed-order', 'graph']).optional(),
           sourceGraph: z.object({
@@ -894,6 +898,7 @@ export const FLOW_AGENTS_OUTPUTS = {
                   state: z.string().max(40),
                   goal: z.string().max(8192).optional(),
                   waitKind: z.enum(['human', 'reconcile', 'tool', 'host']).optional(),
+                  adoptionPending: z.literal(true).optional(),
                   compositeWait: z.object({ runId: flowId, stepKey: flowId }).strict().optional()
                 })
                 .strict()

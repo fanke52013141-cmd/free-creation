@@ -70,28 +70,6 @@
   }
 }
 
-/* Preserve the existing alternate theme while dark remains the active product theme. */
-.canvas-page.canvas-theme-light .node-card-wrap {
-  --node-edge: #d7dce2;
-  --node-edge-strong: #8b96a5;
-  --node-edge-hover: #6b7887;
-  --node-divider: #e6eaee;
-  --node-input-bg: #f7f9fb;
-  --node-control-bg: #f1f4f7;
-  --node-control-bg-hover: #e7ecf1;
-  --node-action-surface: var(--node-control-bg);
-  --node-action-hover: var(--node-control-bg-hover);
-  --node-action-border: var(--node-edge-strong);
-  --node-control-bg-active: #eef1f5;
-  --node-text: #1c2530;
-  --node-text-muted: #5c6b7a;
-  --node-focus: #47788a;
-  --node-field-focus: #00000040;
-  --node-selection: #655e73;
-  --node-selection-light: #53495f;
-}
-.canvas-page.canvas-theme-light .node-header .node-seq { color: #17677d; }
-
 .canvas-page .node-card-wrap::after {
   box-shadow: none;
   border-color: var(--node-focus);
@@ -117,9 +95,6 @@
 
 .canvas-page .tl-selection__fg__outline {
   stroke: #3cdde3 !important;
-}
-.canvas-page.canvas-theme-light .tl-selection__fg__outline {
-  stroke: #655e73 !important;
 }
 
 .data-edge-layer .data-edge-glow { display: none; }

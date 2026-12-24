@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { createHash } from 'node:crypto'
-import { describe, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { createOpenAICompatible } from '@ai-sdk/openai-compatible'
 import { scopedExitRefs } from '../src/main/agent-flow/scoped-exit-delivery'
 import { AgentSdkModel } from '../src/main/agent-flow/runtime-model'
@@ -15,8 +15,11 @@ import {
   projectId,
   scopedGraph,
   shapeId,
-  sink
+  sink,
+  useNodeFetchAbortSignals
 } from './helpers/agent-flow-minimum-input-fixture'
+
+beforeEach(useNodeFetchAbortSignals)
 
 const method = '先看转折，再查连续性。'
 const skill = {

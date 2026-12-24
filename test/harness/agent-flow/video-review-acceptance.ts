@@ -1,7 +1,9 @@
 // Isolated real-desktop acceptance helper, never imported by the application.
 import type { BrowserWindow } from 'electron'
 import { join } from 'node:path'
-import { writeFileSync } from 'node:fs'
+import { readFileSync, writeFileSync } from 'node:fs'
+import { openProject } from '../../../src/main/store/projects.repo'
+import { assertVideoReviewReopen, negativeReviewCheckpoint, type ReviewCheckpoint } from './video-review-checkpoint'
 import { importMedia } from '../../../src/main/store/media.repo'
 
 export async function acceptVideoReview(input: {
@@ -12,6 +14,21 @@ export async function acceptVideoReview(input: {
   common: string
 }): Promise<unknown> {
   const { window, directory, projectId, phase, common } = input
+  const checkpoint = async (): Promise<ReviewCheckpoint> => {
+    const file = openProject(projectId)
+    const snapshot = file?.tldrawSnapshot as { store?: Record<string, { meta?: { nodeResult?: string } }> } | undefined
+    const saved = snapshot?.store?.['shape:visual-review']?.meta?.nodeResult
+    const live = await window.webContents.executeJavaScript(
+      "window.__canvasEditor?.getShape('shape:visual-review')?.meta?.nodeResult"
+    )
+    if (!file || file.meta.id !== projectId || typeof saved !== 'string' || typeof live !== 'string')
+      throw new Error('VISUAL_REVIEW_PERSISTED_OR_DISPLAYED_NODE_MISSING')
+    return negativeReviewCheckpoint(projectId, file.meta.graphVersion, JSON.parse(saved), JSON.parse(live))
+  }
+  if (phase === 'reopen') {
+    const prior = JSON.parse(readFileSync(join(directory, 'agent-state.json'), 'utf8'))
+    assertVideoReviewReopen(prior.checkpoint, await checkpoint())
+  }
   const media =
     phase === 'execute'
       ? await importMedia(projectId, join(directory, 'review-blue.mp4'))
@@ -58,5 +75,5 @@ export async function acceptVideoReview(input: {
       (await window.webContents.capturePage()).toPNG()
     )
   }
-  return report
+  return phase === 'execute' ? { ...report, checkpoint: await checkpoint() } : report
 }

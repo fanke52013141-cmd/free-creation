@@ -204,6 +204,10 @@ export interface NodeExecutionContext {
     | { kind: 'text'; text: string; logs?: string[] }
     | { kind: 'json'; data: unknown; logs?: string[] }
   >
+  /** Direct out-item → image-gen/in-prompt targets, not unrelated text-only loop bodies. */
+  frameGeneratorIds?: string[]
+  /** Read-only, current-project file checks for reusable storyboard output IDs. */
+  missingFrameImages?: (ids: string[]) => Promise<ReadonlySet<string>>
   resolveHumanTaskMedia?: (
     kind: 'image' | 'video', mediaId: string
   ) => Promise<import('./values').MediaNodeValue<'image' | 'video'> | null>

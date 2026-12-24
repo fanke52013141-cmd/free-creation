@@ -6,6 +6,10 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { DiagnosticsEventInput } from '../../src/shared/observability'
 import { setGatewayEventSink } from '../../src/main/diagnostics/gateway-events'
+// Load the SUT once during test collection. Cold TS transforms are not a task
+// lifecycle; timing them inside the first case lets its pending continuation
+// run against the *following* case's replacement DB rows and diagnostic sink.
+import { controlVideoTask, resumePendingVideoTasks, submitVideoTask } from '../../src/main/gateway/video'
 import { pollVideoWithQianwen } from '../../src/main/gateway/qianwen-web-video'
 import { qianwenPageFetch } from '../../src/main/gateway/qianwen-web-bridge'
 
@@ -193,7 +197,6 @@ describe('L04 视频链路结构化事件', () => {
   })
 
   it('P1-B · 运行中查询/取消携带渲染器传入的真实 trace；无 trace 时显式标记缺失', async () => {
-    const { controlVideoTask } = await import('../../src/main/gateway/video')
     // 两个独立 taskId，避免 controls 去重复用同一 work。
     runningRows = [
       { ...TASK_ROW, id: 'task-trace-1', input: JSON.stringify({ upstreamTaskId: 'up-1' }) },
@@ -230,7 +233,6 @@ describe('L04 视频链路结构化事件', () => {
     })
     vi.stubGlobal('fetch', fetchMock)
 
-    const { resumePendingVideoTasks } = await import('../../src/main/gateway/video')
     await resumePendingVideoTasks((event: unknown) => sendEvents.push(event))
     await vi.waitFor(() => expect(runningRows[0].status).toBe('success'), { timeout: 4000 })
 
@@ -274,7 +276,6 @@ describe('L04 视频链路结构化事件', () => {
       return completedVideo(String(url).split('/').at(-1)!)
     })
     vi.stubGlobal('fetch', fetchMock)
-    const { resumePendingVideoTasks } = await import('../../src/main/gateway/video')
     await resumePendingVideoTasks(() => {})
     await vi.waitFor(() => expect(runningRows.map((r) => r.status)).toEqual(['success', 'success']))
     expect(fetchMock.mock.calls.some(([,init]) => init?.method === 'POST')).toBe(false)
@@ -293,7 +294,6 @@ describe('L04 视频链路结构化事件', () => {
     const fetchMock = vi.fn()
     vi.stubGlobal('fetch', fetchMock)
 
-    const { resumePendingVideoTasks } = await import('../../src/main/gateway/video')
     await resumePendingVideoTasks((event: unknown) => sendEvents.push(event))
 
     const blocked = events.filter((event) => event.event === 'task.resume_blocked')
@@ -318,7 +318,6 @@ describe('L04 视频链路结构化事件', () => {
     })
     vi.stubGlobal('fetch', fetchMock)
 
-    const { submitVideoTask } = await import('../../src/main/gateway/video')
     const result = await submitVideoTask((event: unknown) => sendEvents.push(event), {
       projectId: 'project-1',
       nodeId: 'shape:video-9',

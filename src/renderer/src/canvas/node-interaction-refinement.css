@@ -221,17 +221,3 @@
     linear-gradient(#000 0 0);
   mask-composite: exclude;
 }
-.canvas-page.canvas-theme-light
-  .node-card-wrap
-  .node-card
-  .node-body
-  :is(input:not([type='checkbox']), textarea, [contenteditable='true']) {
-  border-color: #00000020;
-}
-.canvas-page.canvas-theme-light
-  .node-card-wrap
-  .node-card
-  .node-body
-  :is(input:not([type='checkbox']), textarea, [contenteditable='true']):focus {
-  border-color: #00000040;
-}

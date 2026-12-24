@@ -73,3 +73,33 @@ describe('resource queue', () => {
     ).toHaveLength(2)
   })
 })
+
+it('parks unresolved connection discovery without consuming project slots, preserves FIFO and cancels before lookup completes', async () => {
+  setResourceLimit('provider', 8)
+  let lookup!: (id: string) => void
+  const pending = new Promise<string>(r => { lookup = r })
+  const reserve = (nodeId: string, lane: string | Promise<string>) => acquireNodeResource({
+    projectId:'lookup', nodeId, resource:'provider', connectionId:lane, label:nodeId, cancel: () => undefined
+  })
+  const first = reserve('one', pending)
+  expect(reserve('one', 'B')).toBeNull() // synchronous reservation before lookup
+  const second = reserve('two', 'A')
+  const third = reserve('three', 'A')
+  const b = reserve('other', 'B')
+  const unused = reserve('never', pending)
+  const rows = () => useResourceQueue.getState().tasks.filter(t => t.projectId === 'lookup')
+  try {
+    expect(rows().filter(t => t.status === 'running')).toHaveLength(0)
+    rows().find(t => t.ownerNodeId === 'never')!.cancel()
+    lookup('A')
+    const one = (await first)!
+    const two = (await second)!
+    const other = (await b)!
+    expect(await unused).toBeNull()
+    expect(rows().filter(t => t.status === 'running').map(t => t.ownerNodeId)).toEqual(['one','two','other'])
+    expect(rows().find(t => t.ownerNodeId === 'three')!.status).toBe('queued')
+    one(); (await third)!() // oldest remaining A admitted exactly once
+    two(); other()
+    expect(rows()).toHaveLength(0)
+  } finally { lookup('A'); for (const t of rows()) t.cancel() }
+})

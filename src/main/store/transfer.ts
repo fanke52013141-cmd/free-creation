@@ -14,6 +14,7 @@ import {
   realpathSync,
   renameSync,
   rmSync,
+  statSync,
   writeFileSync
 } from 'fs'
 import { join, relative, isAbsolute } from 'path'
@@ -21,7 +22,8 @@ import { nanoid } from 'nanoid'
 import type { MediaAsset, ProjectFile } from '../../shared/types'
 import { mimeForExtension } from '../../shared/mime'
 import { remapMediaReferences } from '../../shared/media-reference-remap'
-import { savedNodeMediaIds, timelineMediaIds } from '../../shared/timeline-document'
+import { savedNodeMediaIds } from '../../shared/timeline-document'
+import { extractSnapshotMediaIds } from '../../shared/history-restore'
 import { getDb, getProjectsDir } from './db'
 import { getProject } from './projects.repo'
 import { listArtifactRecipes, saveArtifactRecipe } from './artifact-recipes.repo'
@@ -166,14 +168,7 @@ export function exportProject(
     for (const node of file.nodes) {
       if (node?.type === 'timeline') for (const ref of savedNodeMediaIds(node)) required.add(ref)
     }
-    const snapshot = file.tldrawSnapshot as {
-      store?: Record<string, { type?: string; props?: { nodeType?: string; text?: unknown } }>
-    } | undefined
-    for (const record of Object.values(snapshot?.store ?? {})) {
-      if (record?.type === 'node-card' && record.props?.nodeType === 'timeline') {
-        for (const ref of timelineMediaIds(record.props.text)) required.add(ref)
-      }
-    }
+    for (const ref of extractSnapshotMediaIds(file.tldrawSnapshot)) required.add(ref)
     for (const asset of projectMedia) required.delete(asset.id)
     missingReferences = required.size
   }
@@ -225,7 +220,8 @@ export function exportProject(
       const child = relative(mediaRoot, realpathSync(abs))
       if (!child || child.startsWith('..') || isAbsolute(child))
         throw new Error('FLOW_TRANSFER_MEDIA_INVALID')
-      zip.addLocalFile(abs, 'media')
+      if (media.kind === 'image' && statSync(abs).size === 0) missingMediaCount += 1
+      else zip.addLocalFile(abs, 'media')
     } else missingMediaCount += 1
   }
 

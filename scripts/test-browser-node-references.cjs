@@ -1,6 +1,7 @@
 /* eslint-disable @typescript-eslint/no-require-imports, @typescript-eslint/explicit-function-return-type */
 const { qaOutputPath } = require('./qa-output.cjs')
 const { launchQaBrowser } = require('./qa-browser.cjs')
+const { setSystemSchemeAndAssertDark } = require('./qa-dark-canvas.cjs')
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
 ;(async () => {
@@ -107,7 +108,7 @@ const fs = require('node:fs')
     assert.ok((await page.locator('.reference-detail pre').textContent()).includes('minimax'))
     assert.ok((await page.locator('.reference-detail pre').textContent()).includes('voice_id_long_example_12345'))
     await page.keyboard.press('Escape')
-    await page.evaluate(()=>document.querySelectorAll('.canvas-host,.canvas-page').forEach(el=>{el.classList.remove('canvas-theme-dark');el.classList.add('canvas-theme-light')}))
+    await setSystemSchemeAndAssertDark(page, 'light')
     await page.mouse.move(100,600)
     await page.locator('.connected-input-item').hover()
     await page.waitForSelector('.reference-fullview')
@@ -120,7 +121,7 @@ const fs = require('node:fs')
     assert.ok(theme.inside)
     assert.ok(theme.z<theme.modal)
     assert.ok(!theme.background.startsWith('rgba('),'详情背景不透明')
-    await page.screenshot({path:qaOutputPath('qa/reference-standard/voice-light-detail.png')})
+    await page.screenshot({path:qaOutputPath('qa/reference-standard/voice-os-light-detail.png')})
     await page.keyboard.press('Escape')
     await page.evaluate(async()=>{
       const e=(await import('/src/stores/editor.ts')).useEditorStore.getState().editor

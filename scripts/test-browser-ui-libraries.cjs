@@ -150,6 +150,7 @@ async function main() {
     await page.getByLabel('分类名称', { exact: true }).fill('演示')
     assert.equal(await page.getByText('请填写分类名称', { exact: true }).count(), 0)
     await page.keyboard.press('Escape')
+    await page.getByRole('dialog', { name: '放弃未保存的修改？' }).getByRole('button', { name: '放弃修改' }).click()
     await button('导入资产包').click()
     await button('新建资源').click()
     await page.getByLabel('资源名称', { exact: true }).fill('草稿')

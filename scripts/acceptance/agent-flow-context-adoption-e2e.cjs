@@ -305,6 +305,10 @@ async function run() {
 
       let waiting = await overview(mode, identity)
       assert(waiting.contextMaterialWait?.stageKey.endsWith('mid'), `${mode} 总览给出中间 capability 补料表单`)
+      const retained = Buffer.byteLength(JSON.stringify(VOICE), 'utf8')
+      assert(waiting.contextMaterialWait.limitBytes === 1024 && waiting.contextMaterialWait.retainedBytes === retained &&
+        Object.keys(waiting.contextMaterialWait).every((key) => ['stageKey', 'waitRevision', 'limitBytes', 'retainedBytes'].includes(key)),
+        `${mode} 总览与画布共用保留输入字节计数，不泄露内容`)
       const materialContinuation = {
         ...identity,
         action: 'continue',
@@ -314,6 +318,18 @@ async function run() {
         contextMaterial: MATERIAL
       }
       await attachCanvas(mode, identity)
+      const before = await readRun(app, dir, started.task.taskId)
+      const overflow = drive(mode, 'flowAgent.run', {
+        ...materialContinuation, contextMaterial: 'a'.repeat(1024 - retained - 1)
+      }).then(() => 'unexpected success', (error) => String(error?.message ?? error))
+      await confirm('提交材料并继续')
+      const rejected = await overflow
+      assert(rejected.includes('FLOW_CONTEXT_OVER_BUDGET'), `${mode} 超出一字节按预算错误拒绝`)
+      waiting = await overview(mode, identity)
+      const after = await readRun(app, dir, started.task.taskId)
+      assert(waiting.state === 'waiting' && waiting.contextMaterialWait.waitRevision === started.task.waitRevision &&
+        before.run.revision === after.run.revision && before.commands.length === after.commands.length,
+        `${mode} 超限不消耗确认事件，不执行命令`)
       const materialPending = drive(mode, 'flowAgent.run', materialContinuation)
       await confirm('提交材料并继续')
       const adoptedWait = await materialPending

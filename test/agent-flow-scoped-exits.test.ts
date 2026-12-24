@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it } from 'vitest'
 import { createOpenAICompatible } from '@ai-sdk/openai-compatible'
 import { AgentSdkModel } from '../src/main/agent-flow/runtime-model'
 import { createScopedAgentFetchTransport } from '../src/main/agent-flow/scoped-model-input'
@@ -18,8 +18,11 @@ import {
   projectId,
   scopedGraph,
   shapeId,
-  sink
+  sink,
+  useNodeFetchAbortSignals
 } from './helpers/agent-flow-minimum-input-fixture'
+
+beforeEach(useNodeFetchAbortSignals)
 
 function sdk(url: string, assets: ConstructorParameters<typeof AgentSdkModel>[2], taskId: string) {
   const transport = createScopedAgentFetchTransport(

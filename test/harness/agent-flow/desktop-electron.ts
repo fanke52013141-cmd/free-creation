@@ -1,3 +1,4 @@
+import { videoReviewSurfaceProbe } from './video-review-checkpoint'
 import { verifyMandatoryHumanGate } from './mandatory-human-gate-acceptance'
 import { deriveFlowPhaseStateMachine } from '../../../src/shared/agent-flow/flow-graph-compiler'
 import { IPC } from '../../../src/shared/contracts'
@@ -445,18 +446,30 @@ if (
       }
       stage = 'setup-canvas'
       const deadline = Date.now() + 60000
-      while (
-        !(await active.webContents.executeJavaScript(
-          "import('/src/stores/editor.ts').then(m=>!!m.useEditorStore.getState().editor)"
-        ))
-      ) {
-        if (Date.now() > deadline) throw new Error('AGENT_CANVAS_TIMEOUT')
-        await new Promise((done) => setTimeout(done, 100))
+      const sampledVideo = videoReview && !videoRework && !parallelMedia
+      if (sampledVideo) {
+        const probe = videoReviewSurfaceProbe(projectId)
+        while (true) {
+          const surface = await active.webContents.executeJavaScript(probe)
+          if (surface === 'READY') break
+          if (['BOOT_FAILED', 'RECOVERY_REQUIRED', 'WRONG_PROJECT'].includes(surface) || Date.now() >= deadline)
+            throw new Error('AGENT_CANVAS_' + surface)
+          await new Promise((done) => setTimeout(done, 100))
+        }
+      } else {
+        while (
+          !(await active.webContents.executeJavaScript(
+            "import('/src/stores/editor.ts').then(m=>!!m.useEditorStore.getState().editor)"
+          ))
+        ) {
+          if (Date.now() > deadline) throw new Error('AGENT_CANVAS_TIMEOUT')
+          await new Promise((done) => setTimeout(done, 100))
+        }
       }
       stage = phase ?? 'execute'
       const common = `
         const projectId=${JSON.stringify(projectId)};
-        const editor=(await import('/src/stores/editor.ts')).useEditorStore.getState().editor;
+        const editor=${sampledVideo ? 'window.__canvasEditor' : "(await import('/src/stores/editor.ts')).useEditorStore.getState().editor"};
         const {ensureCanvasSaved}=await import('/src/canvas/flow-asset-actions.ts');
         const value=(reply)=>{if(!reply.ok)throw new Error(reply.error.code);return reply.data};
         const inspect=()=>window.api.inspectFlowAgent({projectId,nodeId:'shape:c3-agent'}).then(value);

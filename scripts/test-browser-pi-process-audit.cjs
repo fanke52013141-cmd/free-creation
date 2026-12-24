@@ -4,6 +4,7 @@
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
 const { launchQaBrowser } = require('./qa-browser.cjs')
+const { setSystemSchemeAndAssertDark } = require('./qa-dark-canvas.cjs')
 const { qaOutputPath } = require('./qa-output.cjs')
 
 const widths = [[1366, 768], [1024, 650], [800, 560]].filter(([width]) =>
@@ -273,12 +274,9 @@ async function audit(browser, width, height) {
     await snap('run-success')
     await drawer.getByRole('button', { name: /关闭/ }).first().click()
     await park()
-    // Historical light compatibility. Project has no current theme toggle.
-    await page.evaluate(() => document.querySelectorAll('.canvas-page.canvas-theme-dark,.canvas-host.canvas-theme-dark')
-      .forEach(el => el.classList.replace('canvas-theme-dark', 'canvas-theme-light')))
-    await snap('light-result')
-    await page.evaluate(() => document.querySelectorAll('.canvas-page.canvas-theme-light,.canvas-host.canvas-theme-light')
-      .forEach(el => el.classList.replace('canvas-theme-light', 'canvas-theme-dark')))
+    await setSystemSchemeAndAssertDark(page, 'light')
+    await snap('os-light-result')
+    await setSystemSchemeAndAssertDark(page, 'dark')
     findings.calls = await page.evaluate(() => window.processAudit.calls.map(call => ({
       expectedSource: call.input.messages.some(m => typeof m.content === 'string' && m.content.includes('女孩推开面包店的门')),
       taskId: call.taskId

@@ -2,67 +2,9 @@
  * UI Surfaces — P0/P1/P2 component layer.
  *
  * Foundation owns tokens, canvas, cards and icon states. This file owns reusable application
- * surfaces: panels, menus, forms, result cards and the light canvas theme. Keeping this layer
+ * surfaces: panels, menus, forms and result cards. Keeping this layer
  * separate prevents component-specific rules from leaking back into the canvas foundation.
  */
-
-/* ── P0: theme boundary ────────────────────────────────────────────────── */
-.canvas-theme-light {
-  /* 历史浅色画布沿用白底。派生色在 :root 已计算，须在主题边界一起重置。 */
-  --canvas-surface: #f7f9fb;
-  --canvas-raised-surface: #ffffff;
-  --bg: var(--canvas-surface);
-  --sunk: var(--canvas-surface);
-  --panel: var(--canvas-raised-surface);
-  --card: var(--canvas-raised-surface);
-  --control-surface: var(--sunk);
-  --control-hover: #e7ecf1;
-  --control-pressed: #dde4ec;
-  --control-selected: #e1e7ee;
-  --control-edge: #8b96a5;
-  --control-focus: #47788a;
-  --control-danger: #a52835;
-  --surface-divider: #d7dce2;
-  --node-identity-strength: 55%;
-  --line: rgba(42, 55, 67, 0.14);
-  --border-soft: rgba(42, 55, 67, 0.18);
-  --txt: #17232d;
-  --muted: #657382;
-  --txt-dim: #7d8a97;
-  --elevation-1: 0 14px 32px rgba(50, 43, 34, 0.12);
-  --elevation-float: 0 18px 46px rgba(50, 43, 34, 0.17);
-}
-
-.canvas-theme-light .node-title,
-.canvas-theme-light .asset-empty > span,
-.canvas-theme-light .crop-empty > span {
-  color: #1d2a34;
-}
-
-.canvas-theme-light .node-seq {
-  border-color: color-mix(in srgb, var(--node-accent, #42b9f5) 48%, transparent);
-  background: color-mix(in srgb, var(--node-accent, #42b9f5) 11%, var(--card));
-  color: color-mix(in srgb, var(--node-accent, #42b9f5) 78%, #17232d);
-}
-
-.canvas-theme-light .node-card-wrap.is-selected::after {
-  border-color: color-mix(in srgb, var(--node-accent, #42b9f5) 78%, #17232d);
-  box-shadow:
-    0 0 0 1px color-mix(in srgb, var(--node-accent, #42b9f5) 18%, transparent),
-    0 0 18px color-mix(in srgb, var(--node-accent, #42b9f5) 15%, transparent);
-}
-
-.canvas-theme-light .node-card-wrap:hover .node-info-btn,
-.canvas-theme-light .node-card-wrap.is-selected .node-info-btn {
-  color: color-mix(in srgb, var(--node-accent, #42b9f5) 82%, #17232d);
-}
-
-.canvas-theme-light .node-card textarea,
-.canvas-theme-light .node-card input,
-.canvas-theme-light .node-card select,
-.canvas-theme-light .node-media {
-  background: #ffffff;
-}
 
 /* 图片边缘警戒线（2026-10-05 用户要求）：白底图在画布上边界不清，看不出比例和范围。
    内圈黑色实线贴住图片边缘（白底上醒目），外圈半透明浅线保证深色画布上同样可辨；
@@ -71,54 +13,6 @@
   box-shadow:
     0 0 0 1px #05070b,
     0 0 0 2px rgba(165, 185, 210, 0.4);
-}
-
-/* 浅色主题沿用相同的端口环与柔光，端口颜色仍来自输入输出契约类型。 */
-.canvas-theme-light .port-dot::after {
-  background: var(--node-port-color, var(--pc, #42b9f5));
-  border-color: color-mix(in srgb, var(--card) 90%, white);
-  box-shadow:
-    0 0 0 2px color-mix(in srgb, var(--node-port-color, var(--pc, #42b9f5)) 28%, transparent),
-    0 0 8px color-mix(in srgb, var(--node-port-color, var(--pc, #42b9f5)) 22%, transparent),
-    0 1px 3px rgba(35, 45, 53, 0.22);
-}
-
-.canvas-theme-light .port-dot.connected::after,
-.canvas-theme-light .port-dot.ok::after {
-  background: var(--pc, #42b9f5);
-  box-shadow:
-    0 0 0 2px color-mix(in srgb, var(--pc, #42b9f5) 38%, transparent),
-    0 0 10px color-mix(in srgb, var(--pc, #42b9f5) 34%, transparent),
-    0 1px 3px rgba(35, 45, 53, 0.22);
-}
-
-.canvas-theme-light .node-media-actions,
-.canvas-theme-light .node-media-next-actions,
-.canvas-theme-light .media-result-collection {
-  background: rgba(247, 243, 236, 0.9);
-}
-
-.canvas-theme-light .node-status {
-  box-shadow: 0 0 0 2px var(--card);
-}
-
-.canvas-theme-light .node-card .btn-ghost.small {
-  border-color: rgba(42, 55, 67, 0.18);
-  background: rgba(42, 55, 67, 0.045);
-  color: #3b5161;
-}
-
-.canvas-theme-light .node-card .btn-ghost.small:hover {
-  border-color: rgba(24, 143, 202, 0.45);
-  background: rgba(66, 185, 245, 0.12);
-  color: #11658e;
-}
-
-.canvas-theme-light .node-media-file-actions .icon-btn,
-.canvas-theme-light .media-result-tile-actions .icon-btn {
-  border-color: rgba(42, 55, 67, 0.16);
-  background: rgba(255, 253, 250, 0.88);
-  color: #3d5262;
 }
 
 /* ── P1: one panel material ────────────────────────────────────────────── */
@@ -703,12 +597,6 @@
   border-color: rgba(255, 218, 218, 0.76);
 }
 
-.canvas-theme-light .node-run-btn {
-  border-color: rgba(24, 143, 202, 0.25);
-  background: rgba(66, 185, 245, 0.1);
-  color: #11658e;
-}
-
 @keyframes node-status-pulse {
   50% {
     box-shadow:
@@ -778,89 +666,6 @@
   font-size: 9px;
   font-weight: 650;
   letter-spacing: 0.02em;
-}
-
-.canvas-theme-light .node-card-wrap {
-  --node-status-ring: var(--card);
-}
-
-.canvas-theme-light .media-result-summary strong {
-  color: #0a78ab;
-}
-
-.canvas-theme-light .media-result-selected {
-  border-color: rgba(18, 125, 171, 0.24);
-  background: rgba(231, 248, 255, 0.92);
-  color: #09628c;
-}
-
-/* 浅色画布必须连同导航层一起切换；不能保留深色孤岛。 */
-.canvas-page.canvas-theme-light {
-  --line: rgba(42, 55, 67, 0.14);
-  --border-soft: rgba(42, 55, 67, 0.18);
-  --txt: #17232d;
-  --muted: #657382;
-  --txt-dim: #7d8a97;
-}
-
-.canvas-page.canvas-theme-light .canvas-topbar {
-  border-bottom-color: rgba(54, 69, 82, 0.14);
-  background: linear-gradient(180deg, rgba(255, 254, 251, 0.98), rgba(246, 241, 233, 0.96));
-  box-shadow: 0 7px 22px rgba(73, 61, 45, 0.09);
-}
-
-.canvas-page.canvas-theme-light .canvas-topbar::after {
-  background: linear-gradient(90deg, transparent, rgba(76, 96, 113, 0.18), transparent);
-}
-
-.canvas-page.canvas-theme-light .logo-btn,
-.canvas-page.canvas-theme-light .canvas-title {
-  color: #1e2c36;
-}
-
-.canvas-page.canvas-theme-light .canvas-title.editable:hover,
-.canvas-page.canvas-theme-light .logo-btn:hover {
-  border-color: rgba(54, 69, 82, 0.13);
-  background: rgba(54, 69, 82, 0.045);
-}
-
-.canvas-page.canvas-theme-light :is(.engine-controls, .topbar-actions, .undo-redo-group) {
-  border-color: rgba(54, 69, 82, 0.13);
-  background: rgba(255, 253, 249, 0.76);
-  box-shadow: inset 0 1px rgba(255, 255, 255, 0.9);
-  /* 深色侧改为纯净胶囊后，浅色的毛玻璃在这里单独保留。 */
-  backdrop-filter: blur(16px);
-}
-
-.canvas-page.canvas-theme-light :is(.undo-redo-btn, .topbar-shortcut, .run-btn.search-trigger) {
-  color: #566674;
-}
-
-.canvas-page.canvas-theme-light
-  :is(.undo-redo-btn, .topbar-shortcut, .run-btn.search-trigger):hover {
-  border-color: rgba(48, 88, 111, 0.17);
-  background: rgba(57, 139, 183, 0.09);
-  color: #1b5c7c;
-}
-
-.canvas-theme-light .node-palette,
-.canvas-theme-light .palette-node-scroll {
-  overflow-x: hidden;
-}
-
-.canvas-theme-light .palette-label {
-  color: #354553;
-}
-
-.canvas-theme-light .palette-divider {
-  background: linear-gradient(90deg, transparent, rgba(54, 69, 82, 0.2), transparent);
-}
-
-.canvas-theme-light
-  :is(.dock-minimap, .dock-controls, .multi-select-toolbar, .dock-tool-group, .dock-zoom) {
-  border-color: rgba(54, 69, 82, 0.14);
-  background: rgba(255, 253, 249, 0.92);
-  box-shadow: 0 8px 22px rgba(65, 54, 41, 0.12);
 }
 
 /* ── UI-R2: top bar and right panels use the same restrained workstation material ── */
@@ -1313,12 +1118,6 @@ button {
   text-align: center;
 }
 
-.canvas-theme-light .engine-controls,
-.canvas-theme-light .topbar-actions {
-  border-color: rgba(42, 55, 67, 0.12);
-  background: rgba(255, 253, 250, 0.56);
-}
-
 @media (max-width: 820px) {
   .engine-version {
     display: none;
@@ -1590,21 +1389,6 @@ button {
   }
 }
 
-.canvas-theme-light .palette-node-flyout {
-  border-color: rgba(42, 55, 67, 0.15);
-  background: rgba(255, 253, 250, 0.97);
-  box-shadow: 0 14px 34px rgba(58, 49, 38, 0.16);
-}
-
-.canvas-theme-light .palette-node-flyout-head {
-  border-bottom-color: rgba(42, 55, 67, 0.12);
-  color: #263743;
-}
-
-.canvas-theme-light .palette-node-flyout-head small {
-  color: #70808c;
-}
-
 @media (max-width: 1040px) {
   .palette-category-item {
     width: 48px;
@@ -1667,19 +1451,6 @@ button {
   background: color-mix(in srgb, #22c55e 8%, var(--surface-2, #1e2530));
 }
 
-.canvas-theme-light .local-capability-alert {
-  color: #3f2a00;
-  background: #fff7e4;
-}
-.canvas-theme-light .local-capability-alert span,
-.canvas-theme-light .local-capability-alert small {
-  color: #6b521e;
-}
-.canvas-theme-light .local-capability-ok {
-  color: #166534;
-  background: #effcf3;
-}
-
 /* 让底部小地图入口与左栏图标的中心线一致，其余缩放控件仍向右延展。 */
 .canvas-dock {
   left: 12px;
@@ -1736,24 +1507,11 @@ button {
   outline: none;
 }
 
-.canvas-theme-light
-  :is(.node-card, .side-panel, .node-contract-panel, .chat-side-panel, .gw-panel)
-  select {
-  color-scheme: light;
-}
-
 :is(.node-card, .side-panel, .node-contract-panel, .chat-side-panel, .gw-panel)
   select
   option {
   background: var(--canvas-raised-surface);
   color: var(--txt);
-}
-
-.canvas-theme-light
-  :is(.node-card, .side-panel, .node-contract-panel, .chat-side-panel, .gw-panel)
-  select
-  option {
-  color: #263743;
 }
 
 /* 契约抽屉本身就是节点的说明书，不能为了紧凑牺牲文字可读性。 */
@@ -1864,69 +1622,6 @@ button {
   font-size: 11px;
 }
 
-/* 浅色模式必须完整切换右侧三个抽屉，不能残留深色底 + 深色字。 */
-.canvas-theme-light :is(.side-panel, .node-contract-panel, .chat-side-panel) {
-  border-left-color: rgba(54, 69, 82, 0.15);
-}
-
-.canvas-theme-light .contract-head strong,
-.canvas-theme-light .contract-overview-grid strong,
-.canvas-theme-light .contract-section h4,
-.canvas-theme-light .contract-port strong {
-  color: #17232d;
-}
-
-.canvas-theme-light
-  :is(
-    .contract-head small,
-    .contract-description,
-    .contract-rule,
-    .contract-overview-grid small,
-    .contract-settings-hint,
-    .contract-empty,
-    .contract-port small,
-    .contract-port p,
-    .contract-port em
-  ) {
-  color: #405466;
-}
-
-.canvas-theme-light .contract-tabs {
-  border-color: rgba(54, 69, 82, 0.14);
-  background: rgba(225, 235, 241, 0.48);
-}
-
-.canvas-theme-light .contract-tabs button {
-  color: #405466;
-}
-
-.canvas-theme-light .contract-tabs button:hover {
-  background: rgba(255, 255, 255, 0.55);
-}
-
-.canvas-theme-light .contract-tabs button.active {
-  background: color-mix(in srgb, var(--contract-accent, #2dabde) 16%, white);
-  color: #0e5478;
-}
-
-.canvas-theme-light .contract-port,
-.canvas-theme-light .contract-overview-grid > span,
-.canvas-theme-light .contract-run-record {
-  border-color: rgba(54, 69, 82, 0.13);
-  background: rgba(255, 255, 255, 0.6);
-}
-
-.canvas-theme-light
-  :is(.node-card, .side-panel, .node-contract-panel, .chat-side-panel, .gw-panel)
-  select {
-  border-color: rgba(54, 69, 82, 0.2);
-  background-color: rgba(255, 255, 255, 0.8);
-  background-image:
-    linear-gradient(45deg, transparent 50%, #405466 50%),
-    linear-gradient(135deg, #405466 50%, transparent 50%);
-  color: #17232d;
-}
-
 /* 选中节点后的运行与工作流复用是明确的主动作，和排版按钮区分开。 */
 .ms-run {
   border-color: rgba(103, 234, 166, 0.34);
@@ -1949,17 +1644,6 @@ button {
   border-color: rgba(150, 190, 255, 0.54);
   background: rgba(104, 155, 255, 0.15);
   color: #e0eaff;
-}
-
-.canvas-theme-light .ms-run {
-  border-color: rgba(22, 142, 79, 0.3);
-  background: rgba(49, 184, 106, 0.13);
-  color: #167a45;
-}
-
-.canvas-theme-light .ms-template {
-  border-color: rgba(55, 104, 192, 0.26);
-  color: #305fbd;
 }
 
 /* ── Canvas interaction polish: final layer after legacy CSS ──────────── */
@@ -2000,8 +1684,7 @@ button {
 }
 
 /* 序号比名称更醒目，无底框。 */
-.node-seq,
-.canvas-theme-light .node-seq {
+.node-seq {
   min-width: 0;
   height: auto;
   padding: 0;
@@ -2012,10 +1695,6 @@ button {
   font-size: 19px;
   font-weight: 800;
   line-height: inherit;
-}
-
-.canvas-theme-light .node-seq {
-  color: #e53935;
 }
 
 .image-asset-empty > svg {
@@ -2077,8 +1756,7 @@ button {
 }
 
 /* 节点选中属于卡片状态，右上角动作保持中性，仅承担图标操作。 */
-.node-run-btn,
-.canvas-theme-light .node-run-btn {
+.node-run-btn {
   width: 22px;
   height: 22px;
   border-radius: 6px;
@@ -2107,9 +1785,7 @@ button {
 
 /* Selecting a card must not make its header actions look selected. */
 .node-card-wrap.is-selected .node-info-btn,
-.node-card-wrap.is-selected .node-run-btn:not(:disabled),
-.canvas-theme-light .node-card-wrap.is-selected .node-info-btn,
-.canvas-theme-light .node-card-wrap.is-selected .node-run-btn:not(:disabled) {
+.node-card-wrap.is-selected .node-run-btn:not(:disabled) {
   background: transparent;
   box-shadow: none;
   color: var(--txt-dim, #8b98a7);
@@ -2118,8 +1794,7 @@ button {
 }
 
 /* The explanation action reacts only to its own hover, never to card hover. */
-.node-card-wrap:hover .node-info-btn,
-.canvas-theme-light .node-card-wrap:hover .node-info-btn {
+.node-card-wrap:hover .node-info-btn {
   background: transparent;
   box-shadow: none;
   color: var(--txt-dim, #8b98a7);
@@ -2127,9 +1802,7 @@ button {
 }
 
 .node-card-wrap:hover .node-info-btn:hover,
-.node-card-wrap.is-selected .node-info-btn:hover,
-.canvas-theme-light .node-card-wrap:hover .node-info-btn:hover,
-.canvas-theme-light .node-card-wrap.is-selected .node-info-btn:hover {
+.node-card-wrap.is-selected .node-info-btn:hover {
   background: transparent;
   box-shadow: none;
   color: var(--txt, #e5edf5);
@@ -2137,8 +1810,7 @@ button {
 }
 
 /* 运行按钮常驻：不可用时置灰而不是消失（用户 2026-09-18 拍板）。 */
-.node-run-btn:disabled,
-.canvas-theme-light .node-run-btn:disabled {
+.node-run-btn:disabled {
   color: rgba(158, 173, 189, 0.42);
   filter: none;
   transform: none;
@@ -2297,22 +1969,6 @@ button {
   line-height: 1.45;
 }
 
-.canvas-theme-light .contract-run-actions button {
-  border-color: #d9e3ef;
-  background: #f7fbff;
-  color: #1f609c;
-}
-
-.canvas-theme-light .contract-run-empty {
-  border-color: #e1e7ee;
-  background: #fafbfd;
-  color: #263544;
-}
-
-.canvas-theme-light .contract-run-empty small {
-  color: #718091;
-}
-
 /* 选中态保持无边框悬浮，通过阴影光晕表达选中，不再出现硬边框。 */
 .node-card-wrap.is-selected .node-card,
 .tl-shape__inner--selected .node-card {
@@ -2339,18 +1995,14 @@ button {
 
 /* 不让运行 / 保存工作流抢走多选工具栏的统一节奏。 */
 .ms-run,
-.ms-template,
-.canvas-theme-light .ms-run,
-.canvas-theme-light .ms-template {
+.ms-template {
   border-color: transparent;
   background: transparent;
   color: var(--muted);
 }
 
 .ms-run:hover,
-.ms-template:hover,
-.canvas-theme-light .ms-run:hover,
-.canvas-theme-light .ms-template:hover {
+.ms-template:hover {
   border-color: rgba(231, 238, 247, 0.12);
   background: rgba(66, 185, 245, 0.1);
   color: #72cdf8;
@@ -2900,107 +2552,6 @@ button {
   white-space: pre-wrap;
 }
 
-/* 浅色详情：白色阅读底、灰色层级，仅主操作和当前页使用蓝色。 */
-.canvas-theme-light .node-contract-panel {
-  --txt: #18212d;
-  --muted: #5f6b7a;
-  width: min(420px, calc(100vw - 96px));
-  color: var(--txt);
-  border-left: 1px solid #e2e6eb;
-}
-
-.canvas-theme-light .node-contract-panel .contract-tabs {
-  background: #f5f6f8;
-  border: 0;
-  box-shadow: none;
-  padding: 4px;
-  border-radius: 10px;
-}
-
-.canvas-theme-light .node-contract-panel .contract-tabs button.active {
-  background: #fff;
-  border-color: #e2e6eb;
-  color: #1768c4;
-  box-shadow: 0 1px 3px rgb(24 33 45 / 6%);
-}
-
-.canvas-theme-light
-  .node-contract-panel
-  :is(
-    .contract-port,
-    .contract-test-input,
-    .contract-overview-grid > span
-  ) {
-  background: #fafbfc;
-  border: 1px solid #e5e8ed;
-  border-radius: 12px;
-  padding: 14px;
-  box-shadow: none;
-}
-
-.canvas-theme-light
-  .node-contract-panel
-  :is(input:not([type='checkbox']):not([type='range']), textarea, select) {
-  background-color: #fff;
-  color: #18212d;
-  border: 1px solid #cbd2dc;
-  border-radius: 8px;
-  box-shadow: none;
-  font-size: 14px;
-  line-height: 1.6;
-}
-
-.canvas-theme-light .node-contract-panel .contract-run-record {
-  background: #fafbfc;
-  border: 1px solid #e5e8ed;
-  border-radius: 12px;
-}
-
-.canvas-theme-light .node-contract-panel .contract-run-value pre {
-  background: #fff;
-  border-color: #e5e8ed;
-  color: #18212d;
-}
-
-.canvas-theme-light .node-contract-panel :is(input, textarea, select):focus {
-  border-color: #2878d4;
-  outline: 3px solid rgb(40 120 212 / 12%);
-}
-
-.canvas-theme-light
-  .node-contract-panel
-  :is(.contract-port code, .contract-settings-code, .contract-test-result pre) {
-  background: #f0f2f5;
-  color: #485466;
-  border: 0;
-  font-size: 12px;
-}
-
-.canvas-theme-light .node-contract-panel .contract-test-input strong {
-  font-size: 14px;
-}
-
-.canvas-theme-light .node-contract-panel .contract-test-run {
-  background: #246fc9;
-  color: #fff;
-  border: 0;
-  font-size: 14px;
-}
-
-.canvas-theme-light .node-contract-panel .contract-test-run:hover:not(:disabled) {
-  background: #1c5fad;
-}
-
-.canvas-theme-light .node-contract-panel .contract-test-result {
-  background: #fafbfc;
-  border: 1px solid #e5e8ed;
-  color: #18212d;
-}
-
-.canvas-theme-light .node-contract-panel .contract-test-result.failed {
-  border-color: #e5e8ed;
-}
-
 @media (prefers-reduced-motion: reduce) {
   .palette-item,
   .palette-item::before,
@@ -3470,51 +3021,6 @@ button {
   filter: none;
 }
 
-.canvas-theme-light .video-gen-section {
-  border-color: rgba(42, 55, 67, 0.14);
-  background: linear-gradient(145deg, #fff 0%, #f6f9fc 100%);
-  box-shadow:
-    0 3px 10px rgb(45 62 74 / 5%),
-    inset 0 1px #fff;
-}
-
-.canvas-theme-light .video-gen-section-heading {
-  color: #203544;
-}
-
-.canvas-theme-light .video-gen-section-hint,
-.canvas-theme-light .video-prompt-toolbar,
-.canvas-theme-light .video-prompt-section .video-prompt-meta {
-  color: #728393;
-}
-
-.canvas-theme-light .video-prompt-section {
-  border-color: rgba(24, 143, 202, 0.22);
-  background: linear-gradient(145deg, #f4fbff 0%, #fff 100%);
-}
-
-.canvas-theme-light .video-gen-panel .video-model-mode-row .gen-select,
-.canvas-theme-light .video-gen-panel .video-gen-prompt {
-  border-color: rgba(42, 55, 67, 0.18);
-  background: #fff;
-  color: #203544;
-}
-
-.canvas-theme-light .video-gen-panel .video-param-grid > label {
-  border-color: rgba(42, 55, 67, 0.12);
-  background: #fbfcfd;
-}
-
-.canvas-theme-light .video-gen-panel .video-param-grid > label > span,
-.canvas-theme-light .video-gen-panel .video-checkbox {
-  color: #617486;
-}
-
-.canvas-theme-light .video-gen-panel .video-gen-submit:disabled {
-  background: #edf1f5;
-  color: #708090;
-}
-
 @media (prefers-reduced-motion: reduce) {
   .video-gen-panel .video-gen-submit {
     transition: none;
@@ -3543,7 +3049,7 @@ button {
 
 /* 2026-10-31 参考截图风格：左下工具条收敛为一枚深色圆角胶囊——小地图与缩放簇
    共用同一底材，中间以细分隔线分组；按钮改为小尺寸圆角方块，悬停中性微亮。
-   仅深色主题生效，浅色主题沿用上方 quiet daylight 玻璃胶囊。 */
+   仅深色主题生效。 */
 .canvas-theme-dark .dock-controls {
   gap: 2px;
   padding: 4px;
@@ -3585,66 +3091,6 @@ button {
   }
 }
 
-/* ── UI-R4: quiet daylight canvas ─────────────────────────────────────── */
-/* 浅色不是深色反相：采用低对比冷灰画布、干净白色操作面和深墨文字，减少米黄玻璃
-   堆叠产生的“旧后台”感。颜色只在画布主题边界内生效，不影响项目列表等页面。 */
-.canvas-theme-light,
-.canvas-page.canvas-theme-light {
-  color-scheme: light;
-  --canvas-drawer-shadow: -6px 3px 18px rgb(24 33 45 / 12%);
-  --bg: var(--canvas-surface);
-  --line: rgba(35, 52, 66, 0.14);
-  --border-soft: rgba(35, 52, 66, 0.18);
-  --txt: #17212b;
-  --muted: #5e6c78;
-  --txt-dim: #7a8792;
-  --elevation-1: 0 8px 24px rgba(31, 47, 61, 0.1);
-  --elevation-float: 0 16px 42px rgba(31, 47, 61, 0.14);
-}
-
-.canvas-theme-light .tl-background {
-  background-color: var(--canvas-surface) !important;
-  background-image:
-    radial-gradient(circle at 1px 1px, rgba(74, 96, 112, 0.16) 0.68px, transparent 0.8px),
-    radial-gradient(ellipse at 48% 36%, rgba(80, 153, 196, 0.055), transparent 52%) !important;
-  background-size:
-    24px 24px,
-    100% 100% !important;
-}
-
-.canvas-page.canvas-theme-light .canvas-topbar {
-  border-bottom-color: rgba(35, 52, 66, 0.13);
-  background: rgba(255, 255, 255, 0.9);
-  box-shadow: 0 4px 18px rgba(31, 47, 61, 0.08);
-}
-
-.canvas-theme-light :is(.node-palette, .palette-node-scroll) {
-  background: transparent;
-}
-
-.canvas-theme-light .palette-category-item:hover,
-.canvas-theme-light .palette-category-item.is-active {
-  background: transparent;
-  color: #1976a8;
-  box-shadow: none;
-}
-
-.canvas-theme-light .palette-node-flyout {
-  border-color: rgba(35, 52, 66, 0.14);
-  background: rgba(255, 255, 255, 0.98);
-  box-shadow: 0 16px 38px rgba(31, 47, 61, 0.16);
-}
-
-.canvas-theme-light .palette-node-flyout-head {
-  border-bottom-color: rgba(35, 52, 66, 0.11);
-  color: #1c2c38;
-}
-
-.canvas-theme-light .palette-node-flyout .palette-node-item:hover {
-  background: transparent;
-  border-color: transparent;
-}
-
 .palette-node-flyout .palette-node-item:hover {
   border-color: transparent;
   background: transparent;
@@ -3677,22 +3123,6 @@ button {
 .palette-node-flyout {
   width: max-content;
   max-width: none !important;
-}
-
-.canvas-theme-light
-  :is(
-    .engine-controls,
-    .topbar-actions,
-    .undo-redo-group,
-    .dock-minimap,
-    .dock-controls,
-    .multi-select-toolbar,
-    .dock-tool-group,
-    .dock-zoom
-  ) {
-  border-color: rgba(35, 52, 66, 0.13);
-  background: rgba(255, 255, 255, 0.94);
-  box-shadow: 0 6px 18px rgba(31, 47, 61, 0.1);
 }
 
 /* ── Node overview: shared inspector hierarchy from the supplied reference ── */
@@ -3826,65 +3256,6 @@ button {
   50% {
     box-shadow: 0 0 0 5px color-mix(in srgb, var(--overview-state) 9%, transparent);
   }
-}
-
-.canvas-theme-light #contract-tabpanel-overview .contract-description {
-  color: #334a5d;
-}
-
-.canvas-theme-light #contract-tabpanel-overview .contract-rule {
-  border-color: rgba(14, 116, 164, 0.16);
-  background: linear-gradient(135deg, rgba(56, 189, 248, 0.1), rgba(255, 255, 255, 0.72));
-  color: #3d566a;
-}
-
-.canvas-theme-light #contract-tabpanel-overview .contract-rule-icon {
-  border-color: rgba(14, 116, 164, 0.18);
-  background: rgba(56, 189, 248, 0.12);
-  color: #1177a6;
-}
-
-.canvas-theme-light #contract-tabpanel-overview .contract-overview-stat {
-  border-color: rgba(54, 69, 82, 0.13);
-  background: rgba(255, 255, 255, 0.72);
-  box-shadow: inset 0 1px rgba(255, 255, 255, 0.65);
-}
-
-.canvas-theme-light #contract-tabpanel-overview .contract-overview-stat small {
-  color: #617486;
-}
-
-.canvas-theme-light #contract-tabpanel-overview .contract-overview-stat strong {
-  color: #172b3a;
-}
-
-.canvas-theme-light #contract-tabpanel-overview .contract-overview-stat-status {
-  --overview-state: #64748b;
-}
-
-.canvas-theme-light #contract-tabpanel-overview .contract-overview-stat-status[data-exec='pending'],
-.canvas-theme-light #contract-tabpanel-overview .contract-overview-stat-status[data-exec='queued'] {
-  --overview-state: #0e7490;
-}
-
-.canvas-theme-light
-  #contract-tabpanel-overview
-  .contract-overview-stat-status[data-exec='running'] {
-  --overview-state: #a16207;
-}
-
-.canvas-theme-light
-  #contract-tabpanel-overview
-  .contract-overview-stat-status[data-exec='success'] {
-  --overview-state: #047857;
-}
-
-.canvas-theme-light #contract-tabpanel-overview .contract-overview-stat-status[data-exec='failed'] {
-  --overview-state: #be123c;
-}
-
-.canvas-theme-light #contract-tabpanel-overview .contract-overview-stat-status[data-exec='cached'] {
-  --overview-state: #1d4ed8;
 }
 
 @media (max-width: 380px) {
@@ -4643,18 +4014,6 @@ button {
   color: #34d399;
 }
 
-.canvas-theme-light .node-media-file-actions .media-file-action-btn {
-  border-color: rgba(42, 55, 67, 0.18);
-  background: rgba(255, 253, 250, 0.92);
-  color: #3d5262;
-}
-
-.canvas-theme-light .node-media-file-actions .media-file-action-btn:hover:not(:disabled) {
-  border-color: rgba(24, 143, 202, 0.45);
-  background: rgba(66, 185, 245, 0.12);
-  color: #11658e;
-}
-
 /* 媒体节点（图片/视频）精简操作条：主操作、替换、分隔线与文件操作沿用同一套按钮层级。
    2026-11-02 用户裁决：视频节点撤掉独立浮层底/描边/阴影/模糊，与图片节点保持一致。 */
 .node-card .node-media-next-actions.media-action-toolbar {
@@ -4741,18 +4100,6 @@ button {
   flex: 0 0 auto;
   gap: 4px;
   margin-left: 0;
-}
-
-.canvas-theme-light .node-card .media-action-toolbar .media-action-button {
-  border-color: rgba(42, 55, 67, 0.18);
-  background: rgba(255, 253, 250, 0.92);
-  color: #3b5161;
-}
-
-.canvas-theme-light .node-card .media-action-toolbar .media-action-button:hover:not(:disabled) {
-  border-color: rgba(24, 143, 202, 0.45);
-  background: rgba(66, 185, 245, 0.12);
-  color: #11658e;
 }
 
 .node-card.type-ai-process .ai-process-body {
@@ -5377,22 +4724,6 @@ button {
   display: flex;
   align-items: center;
   gap: 8px;
-}
-
-.canvas-theme-light
-  .node-card
-  :is(.node-empty-icon, .asset-empty > svg, .website-node-icon, .sound-adjust-body-icon),
-.canvas-theme-light .node-card.type-image-crop .crop-empty > svg,
-.canvas-theme-light .node-card.type-file .file-asset-empty > svg {
-  background: color-mix(in srgb, var(--node-accent) 12%, var(--card));
-  border-color: color-mix(in srgb, var(--node-accent) 30%, var(--line));
-}
-
-.canvas-theme-light
-  .node-card
-  :is(.node-empty-state, .text-empty-state, .chat-body-hero, .ai-process-hero, .asset-empty)
-  > :is(strong, span:not(.node-wiring):not(.node-empty-icon)) {
-  color: var(--txt);
 }
 
 .resource-queue-summary {

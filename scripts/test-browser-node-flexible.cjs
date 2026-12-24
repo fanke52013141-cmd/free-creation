@@ -1,6 +1,7 @@
 /* eslint-disable @typescript-eslint/no-require-imports, @typescript-eslint/explicit-function-return-type */
 const { qaOutputPath } = require('./qa-output.cjs')
 const { launchQaBrowser } = require('./qa-browser.cjs')
+const { setSystemSchemeAndAssertDark } = require('./qa-dark-canvas.cjs')
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
 ;(async () => {
@@ -136,15 +137,12 @@ const fs = require('node:fs')
       const editor = (await import('/src/stores/editor.ts')).useEditorStore.getState().editor
       editor.updateShape({id:'shape:flex-image-gen',type:'node-card',meta:{nodeHeightMode:'auto'}})
       editor.deleteShape('shape:flex-image')
-      document.querySelectorAll('.canvas-host,.canvas-page').forEach((el) => {
-        el.classList.remove('canvas-theme-dark')
-        el.classList.add('canvas-theme-light')
-      })
     })
+    await setSystemSchemeAndAssertDark(page, 'light')
     await page.waitForTimeout(300)
     assert.equal(await page.locator('[data-node-type="image-gen"] .connected-inputs').count(), 0)
     assert.equal((await inspect()).find(n=>n.type==='image-gen').h,300,'移除引用后恢复默认高度')
-    await page.screenshot({ path: `${output}/light-no-reference.png` })
+    await page.screenshot({ path: `${output}/os-light-no-reference.png` })
     // 已有视频只能提供缩略预览，竖屏固有比例不得触发自动高度或滚动。
     await page.evaluate(async () => {
       const editor = (await import('/src/stores/editor.ts')).useEditorStore.getState().editor

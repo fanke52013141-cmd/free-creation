@@ -1243,3 +1243,41 @@ it('ENG-04/GW01 separates long nested run IDs and marks only unique stable IDs',
   expect(seen.every((row) => row.runId.length <= 128)).toBe(true)
   expect(new Set(seen.map((row) => row.runId)).size).toBe(10)
 })
+
+
+it('storyboard rows can drive text-only loops: reusing their text never requires frame files or calls the body again', async () => {
+  const options = { list: [{ id: 'S1', kind: 'storyboard.first-frame@1', prompt: 'test' }], text: JSON.stringify({runMode:'changed'}) }
+  const first = makeCtx(options)
+  await iterateExecutor(first.ctx)
+  const second = makeCtx({...options, previousResult: first.result.value!})
+  second.ctx.frameGeneratorIds = []
+  second.ctx.missingFrameImages = vi.fn().mockRejectedValue(new Error('unreachable'))
+  second.ctx.runSubflow = vi.fn()
+  expect((await iterateExecutor(second.ctx)).status).toBe('done')
+  expect(parseIterateResult(second.result.value!)?.items[0].status).toBe('reused')
+  expect(second.ctx.runSubflow).not.toHaveBeenCalled()
+  expect(second.ctx.missingFrameImages).not.toHaveBeenCalled()
+})
+
+it('a missing image in a partial paid checkpoint cannot be published or silently resubmitted', async () => {
+  const options = { list: [{ id: 'S1', kind:'storyboard.first-frame@1' }], text: JSON.stringify({runMode:'changed'}) }
+  const first = makeCtx(options)
+  await iterateExecutor(first.ctx)
+  const saved = parseIterateResult(first.result.value!)!
+  saved.items[0].status = 'failed'
+  delete saved.items[0].outputs
+  saved.items[0].partialOutputs = { gen: { 'out-image': {
+    type:'image', value: {kind:'image', mediaId:'deleted', mediaPath:'projects/p1/media/deleted.png', mime:'image/png'},
+    source:{nodeId:'gen',portId:'out-image',runId:'old'}, createdAt:0
+  } } }
+  const resumed = makeCtx({...options, previousResult:JSON.stringify(saved)})
+  resumed.ctx.frameGeneratorIds = ['gen']
+  resumed.ctx.missingFrameImages = vi.fn(async (ids:string[]) => new Set(ids))
+  resumed.ctx.runSubflow = vi.fn()
+  expect((await iterateExecutor(resumed.ctx)).status).toBe('failed')
+  const item = parseIterateResult(resumed.result.value!)!.items[0]
+  expect(item.frameOutputMissing).toBe(true)
+  expect(item.outputs).toBeUndefined()
+  expect(item.partialOutputs).toBeUndefined()
+  expect(resumed.ctx.runSubflow).not.toHaveBeenCalled()
+})

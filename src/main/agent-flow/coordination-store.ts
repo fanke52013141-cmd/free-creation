@@ -59,6 +59,7 @@ export interface CoordinationRun extends CoordinationTiming {
   code?: string
   contextWaitStageKey?: string
   contextWaitLimitBytes?: number
+  contextWaitRetainedBytes?: number
   traceId: string
   spanId: string
   children: Array<{
@@ -509,6 +510,7 @@ export class CoordinationStore {
       ...(run.state === 'waiting' && run.code === 'FLOW_CONTEXT_OVER_BUDGET' &&
         run.contextWaitStageKey ? { contextMaterialWait: {
           stageKey: run.contextWaitStageKey, waitRevision: run.waitRevision,
+          ...(run.contextWaitRetainedBytes ? { retainedBytes: run.contextWaitRetainedBytes } : {}),
           ...(run.contextWaitLimitBytes ? { limitBytes: run.contextWaitLimitBytes } : {})
         } } : {}),
       executionMode: (run.config.executionMode ?? 'model') as 'model' | 'fixed-order' | 'graph',

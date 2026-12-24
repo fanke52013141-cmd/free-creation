@@ -52,7 +52,7 @@ export function extractSnapshotMediaIds(snapshot: unknown): string[] {
     const shape = record as {
       type?: string
       props?: { nodeType?: string; text?: string; mediaId?: unknown; config?: unknown }
-      meta?: { nodeResult?: unknown; nodeExtra?: unknown; pinnedOutput?: unknown }
+      meta?: { nodeResult?: unknown; nodeExtra?: unknown; pinnedOutput?: unknown; storyboardFrameRefs?: unknown }
     }
     if (shape.type !== 'node-card') continue
     if (shape.props?.nodeType === 'chat' && shape.props.text) {
@@ -62,6 +62,17 @@ export function extractSnapshotMediaIds(snapshot: unknown): string[] {
     }
     if (shape.props?.nodeType === 'timeline') {
       for (const id of timelineMediaIds(shape.props.text)) add(id)
+    }
+    if (shape.props?.nodeType === 'storyboard') {
+      const pinsByShot = shape.meta?.storyboardFrameRefs
+      if (pinsByShot && typeof pinsByShot === 'object' && !Array.isArray(pinsByShot)) {
+        for (const pins of Object.values(pinsByShot)) {
+          if (!Array.isArray(pins)) continue
+          for (const pin of pins) {
+            if (pin && typeof pin === 'object') add((pin as { mediaId?: unknown }).mediaId)
+          }
+        }
+      }
     }
     add(shape.props?.mediaId)
     parseContainer(shape.props?.config)

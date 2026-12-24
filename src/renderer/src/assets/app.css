@@ -761,11 +761,6 @@ select:focus-visible {
   filter: drop-shadow(0 1px 3px rgba(0, 0, 0, 0.3));
 }
 
-/* ── 画布配色：米黄色主题 ── */
-.canvas-theme-light .tl-canvas {
-  background: transparent;
-}
-
 .drop-hint {
   position: absolute;
   display: inline-flex;
@@ -1310,12 +1305,6 @@ select:focus-visible {
   border-radius: 12px;
   background: var(--card);
   box-shadow: 0 10px 28px rgba(0, 0, 0, 0.45);
-}
-
-.canvas-theme-light .node-menu-submenu {
-  background: var(--card);
-  border-color: var(--line);
-  box-shadow: 0 10px 28px rgba(20, 32, 44, 0.18);
 }
 
 .node-menu-submenu .node-menu-list {
@@ -12286,37 +12275,6 @@ canvas.tl-canvas-indicators {
 
 .node-card.type-voice-design .audio-player-actions {
   grid-area: actions;
-}
-
-.canvas-theme-light .node-card.type-voice-design .node-voice-design {
-  --voice-design-input: #f7f9fc;
-  --voice-design-edge: rgba(42, 55, 67, 0.15);
-  --voice-design-text: #172b3a;
-  --voice-design-muted: #617486;
-  --voice-design-accent: #1177a6;
-}
-
-.canvas-theme-light
-  .node-card.type-voice-design
-  .voice-design-provider-section
-  [data-purpose='config-model-button'] {
-  border-color: var(--voice-design-edge);
-  background: #eef3f8;
-  color: #3b5161;
-}
-
-.canvas-theme-light
-  .node-card.type-voice-design
-  .voice-design-provider-section
-  [data-purpose='config-model-button']:hover {
-  border-color: rgba(24, 143, 202, 0.4);
-  background: #e6f4fa;
-  color: #11658e;
-}
-
-.canvas-theme-light .node-card.type-voice-design .voice-id-card {
-  border-color: rgba(17, 119, 166, 0.2);
-  background: rgba(17, 119, 166, 0.06);
 }
 
 @media (prefers-reduced-motion: reduce) {
