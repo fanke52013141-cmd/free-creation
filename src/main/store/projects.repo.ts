@@ -448,21 +448,17 @@ function cloneEntityIdMap(file: ProjectFile, newProjectId: string): Map<string, 
     if (
       record.typeName === 'shape' ||
       record.typeName === 'binding' ||
-      record.typeName === 'page' ||
-      record.typeName === 'asset' ||
-      record.typeName === 'instance_page_state'
+      record.typeName === 'asset'
     ) {
       add(typeof record.id === 'string' ? record.id : key)
     }
   }
-  // tldraw camera records are keyed by their page ID rather than owning a standalone ID.
-  for (const [key, raw] of Object.entries(store as Record<string, unknown>)) {
-    if (!key.startsWith('camera:') || !raw || typeof raw !== 'object' || Array.isArray(raw))
-      continue
-    const pageId = key.slice('camera:'.length)
-    const clonedPageId = ids.get(pageId)
-    if (clonedPageId) ids.set(key, `camera:${clonedPageId}`)
-  }
+  // Page IDs (and their derived camera/instance-page-state IDs) are scoped to
+  // each independent tldraw Store, not shared project entities. Preserve them.
+  // Renaming the initial page when loading a clone into an already-mounted
+  // tldraw 4.5.12 Editor leaves computed current-page state invalid and crashes
+  // selection / rendering / disposal. Nodes, bindings and assets still get
+  // fresh IDs, and every project media row/path is independently copied.
   return ids
 }
 

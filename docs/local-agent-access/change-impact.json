@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "reason": "Weekly regression round 2: optional existing boolean paused in seven strict task response views; no input, operation, permission or cost changes. Read-only retained-port budget validation, freeze only confirmed retained values with same SHA integrity; exact version CAS and consent preserved. See regression evidence and native CI.",
+  "reason": "Project clone preserves store-scoped page/camera/session identities while every project node, edge, binding and media identity remains independently remapped; public Agent contracts unchanged.",
   "declaration": "Registry, transport, persistence, logging and compatibility impact reviewed. See delivery ledger for evidence.",
   "sourceHashes": {
     "scripts/check-agent-access.cjs": "5fdb007cd7cfab60d1cc3b791ebed04e65e79b6889057d3f8e26781f0945c828",
@@ -223,7 +223,7 @@
     "src/main/store/process-lock.ts": "f62589aa46e5a2eb9288636856fdbdb841d01f0f21c9cdb7e502d3115e15efa7",
     "src/main/store/project-batch-journal.ts": "69d61fe64d4c65fb812835c0d868302df938c7fcb1621496230d3db011da1758",
     "src/main/store/project-deletion.ts": "1391dc2695716fa53727f13d5a0dacecb67ddc9aeaa67f168c5d17b523750168",
-    "src/main/store/projects.repo.ts": "30665ffdae988a34cde57b6141b0ebee74e567bd69059f83c66c9e3baa5fbd81",
+    "src/main/store/projects.repo.ts": "f679d0a9c9cc50d9692dd4a22ebdae6db8baef8f4c1383137eb42bec3e365f38",
     "src/main/store/transfer.ts": "f4242dc35f0d1d6ac229d361b75f2273285ec8f64f18563b96d90471ecc7ea8e",
     "src/preload/index.ts": "78d26c33e346fb1d67f083a32962c54c85e82611e87d8716776effa2c4fd6c98",
     "src/renderer/src/App.tsx": "e552c37af68c80d7ac479a4dd2529becc6b137365baa0dcf3279a4d587f0059b",
