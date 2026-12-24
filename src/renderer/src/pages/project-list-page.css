@@ -229,9 +229,11 @@
   padding-bottom: 64px;
 }
 
+/* 首页项目卡片网格：使用 auto-fit CSS Grid 居中排布，卡片定宽 280px。 */
 .project-home-grid {
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(280px, 100%), 280px));
+  justify-content: center;
   align-items: flex-start;
   gap: 20px;
 }
