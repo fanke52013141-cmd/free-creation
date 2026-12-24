@@ -44,10 +44,20 @@ test('disk receipt enforces manual website, selected model, complete replies and
     const chatData={modelKey:'provider::'+modelId,messages:[{role:'user',content:chatPrompt},{role:'assistant',content:chatOutput,completion:'complete'}]}
     const dialogue={id:ids.chatId,typeName:'shape',type:'node-card',props:{nodeType:'chat',text:JSON.stringify(chatData)}}
     const edge=(from,to)=>({from:{nodeId:from,portId:'out-text'},to:{nodeId:to,portId:'in-text'}})
-    const file={meta:{id},tldrawSnapshot:{store:{web,proc,dialogue}},edges:[edge(ids.webId,ids.processId),edge(ids.processId,ids.chatId)]}
+    const artifact={id:'shape:artifact',typeName:'shape',type:'node-card',props:{nodeType:'text',text:processOutput},meta:{artifactProducerId:ids.processId,artifactProducerPortId:'out-text',artifactDocumentKind:'text',artifactRunId:'gui-run'}}
+    const file={meta:{id},tldrawSnapshot:{store:{web,proc,dialogue,artifact}},edges:[edge(ids.webId,ids.processId),edge(ids.processId,ids.chatId)]}
     const write=()=>fs.writeFileSync(path.join(folder,'project.json'),JSON.stringify(file))
     write()
     assert.equal(checkGuiAiProject(root,id,fixture,ids).persistedResults,true)
+    artifact.meta.artifactProducerId=ids.chatId;write()
+    assert.throws(()=>checkGuiAiProject(root,id,fixture,ids),/invalid AI result artifact/)
+    artifact.meta.artifactProducerId=ids.processId
+    file.edges.push(edge(ids.processId,artifact.id));write()
+    assert.throws(()=>checkGuiAiProject(root,id,fixture,ids))
+    file.edges.pop()
+    delete file.tldrawSnapshot.store.artifact;write()
+    assert.throws(()=>checkGuiAiProject(root,id,fixture,ids))
+    file.tldrawSnapshot.store.artifact=artifact;write()
     const e=file.edges.pop();write()
     assert.throws(()=>checkGuiAiProject(root,id,fixture,ids),/missing saved GUI connection/)
     file.edges.push(e)

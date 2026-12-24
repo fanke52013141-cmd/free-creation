@@ -182,9 +182,12 @@ async function websiteToAiViaGui(page,fixture,readPalette,evidence){
   await webSettings.waitFor()
   await webSettings.getByLabel('名称',{exact:true}).fill(webpageName)
   await webSettings.getByLabel('网址',{exact:true}).fill(fixture.webpageURL)
-  await webSettings.getByLabel('参考正文（可选）',{exact:true}).fill(webpageText)
+  // The controlled textarea may contribute its saved content to its wrapping
+  // label's accessible name; use the actual scoped placeholder through save.
+  const reference=webSettings.getByPlaceholder('粘贴网页中选取的参考内容',{exact:true})
+  await reference.fill(webpageText)
   await webSettings.getByRole('button',{name:'保存网址',exact:true}).click()
-  assert.equal(await webSettings.getByLabel('参考正文（可选）',{exact:true}).inputValue(),webpageText)
+  assert.equal(await reference.inputValue(),webpageText)
   await evidence('21-gui-website-reference')
   await closeNodePanel(page)
   await website.locator('.website-node-url').waitFor()
@@ -195,7 +198,7 @@ async function websiteToAiViaGui(page,fixture,readPalette,evidence){
   await processor.getByRole('button',{name:'配置处理设置',exact:true}).click()
   const processSettings=page.locator('.ai-process-settings')
   await processSettings.waitFor()
-  await processSettings.getByLabel('系统提示词',{exact:true}).fill(processSystem)
+  await processSettings.getByPlaceholder('例如：把上游脚本拆成镜头，保留动作、景别和时长。',{exact:true}).fill(processSystem)
   await select(page,processSettings,'模型',providerName+' · '+modelId)
   assert.equal(await trigger(processSettings,'模型').innerText(),modelId)
   const format=processSettings.getByLabel('输出类型',{exact:true})
@@ -235,7 +238,15 @@ function checkGuiAiProject(root,id,fixture,ids){
   const file=JSON.parse(fs.readFileSync(path.join(root,'projects',id,'project.json'),'utf8'))
   assert.equal(file.meta.id,id)
   const shapes=Object.values(file.tldrawSnapshot?.store??{}).filter(r=>r.typeName==='shape'&&r.type==='node-card')
-  assert.equal(shapes.length,3)
+  // An independently run AI processing node produces a real text artifact
+  // before the chat node is added. Its provenance is not an implicit graph edge.
+  assert.equal(shapes.length,4)
+  const artifacts=shapes.filter(shape=>shape.props.nodeType==='text')
+  assert.equal(artifacts.length,1,'expected one independent AI result')
+  const artifact=artifacts[0]
+  assert.ok(artifact.meta?.artifactProducerId===ids.processId && artifact.meta.artifactProducerPortId==='out-text' &&
+    artifact.meta.artifactDocumentKind==='text' && typeof artifact.meta.artifactRunId==='string' &&
+    artifact.meta.artifactRunId.length>0 && artifact.props.text===processOutput,'invalid AI result artifact provenance or text')
   const get=(id,type)=>{
     const node=shapes.find(r=>r.id===id&&r.props.nodeType===type)
     assert.ok(node,'missing saved '+type)
@@ -255,7 +266,7 @@ function checkGuiAiProject(root,id,fixture,ids){
   for(const [from,to] of [[ids.webId,ids.processId],[ids.processId,ids.chatId]])
     assert.ok(file.edges.some(e=>e.from.nodeId===from&&e.from.portId==='out-text'&&e.to.nodeId===to&&e.to.portId==='in-text'),'missing saved GUI connection')
   assert.equal(file.edges.length,2)
-  return {manualWebpageReferenceSaved:true,actualGuiAiProcess:true,actualGuiDialogue:true,connections:2,wire:assertWire(fixture),persistedResults:true,
+  return {manualWebpageReferenceSaved:true,actualGuiAiProcess:true,actualGuiDialogue:true,connections:2,artifactId:artifact.id,wire:assertWire(fixture),persistedResults:true,
     screenshots:['20-gui-text-model-verified.png','21-gui-website-reference.png','22-gui-ai-process-result.png','23-gui-ai-chat-result.png']}
 }
 async function guiAiViaGui({page,home,open,extent,readPalette,dataRoot,evidence}){
@@ -273,6 +284,8 @@ async function guiAiViaGui({page,home,open,extent,readPalette,dataRoot,evidence}
     const saved=checkGuiAiProject(dataRoot,id,fixture,receipt)
     await open(projectName,id)
     await fit(page)
+    await byId(page,saved.artifactId).waitFor()
+    assert.ok((await byId(page,saved.artifactId).innerText()).includes(processOutput),'reopened AI text artifact missing')
     assert.equal(await byId(page,receipt.processId).getByRole('textbox',{name:'完整处理结果',exact:true}).innerText(),processOutput)
     await byId(page,receipt.chatId).getByRole('button',{name:'打开对话',exact:true}).click()
     const dialog=page.getByRole('dialog',{name:'悬浮对话',exact:true})
@@ -283,6 +296,7 @@ async function guiAiViaGui({page,home,open,extent,readPalette,dataRoot,evidence}
     await dialog.getByRole('button',{name:'收起对话窗',exact:true}).click()
     await dialog.waitFor({state:'hidden'})
     await home(page)
+    checkGuiAiProject(dataRoot,id,fixture,receipt)
     return {...saved,reopened:true,wire:assertWire(fixture),screenshots:[...saved.screenshots,'24-gui-ai-reopened.png']}
   }finally{await fixture.close()}
 }
