@@ -7,7 +7,6 @@ const fs = require('node:fs')
 const os = require('node:os')
 const path = require('node:path')
 const crypto = require('node:crypto')
-const AdmZip = require('adm-zip')
 const { until } = require('./gateway.cjs')
 const { hash, assetPath } = require('./native-utils.cjs')
 
@@ -123,6 +122,8 @@ async function guiFileReuseViaGui({ app, page, home, open, extent, readPalette, 
     const nameDocx = 'qa-file-docx-' + suffix
     const markers = { txt: 'QA-TXT-' + suffix, docx: 'QA-DOCX-' + suffix }
     const txt = Buffer.from(markers.txt, 'utf8')
+    // Dependency is needed only by the real native DOCX exercise, after install.
+    const AdmZip = require('adm-zip')
     const zip = new AdmZip()
     zip.addFile('word/document.xml', Buffer.from('<w:document><w:body><w:p><w:r><w:t>' +
       markers.docx + '</w:t></w:r></w:p></w:body></w:document>', 'utf8'))
