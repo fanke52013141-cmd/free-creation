@@ -28,7 +28,7 @@ export function initializeDesktopDiagnosticTransport(): void {
 }
 
 export function reportDesktopLifecycleFallback(
-  code: 'LITE_DIAGNOSTICS_UNAVAILABLE' | 'LITE_OPTIONAL_PROVIDER_PRESET_UNAVAILABLE' | 'LITE_SHUTDOWN_INCOMPLETE'
+  code: 'LITE_DIAGNOSTICS_UNAVAILABLE' | 'LITE_OPTIONAL_PROVIDER_PRESET_UNAVAILABLE' | 'LITE_SHUTDOWN_INCOMPLETE' | 'LITE_VIDEO_RECOVERY_FAILED'
 ): void {
   log.warn(code)
 }

@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "reason": "Independent Lite compile profiles: unchanged full 208 operations/34 active nodes and original licensing; 10/19 node visibility, IPC and storage guards only on Lite, preserve node-local Pi and queue/authorization, manual website material and unified diagnostics transport. No external contract change in full edition.",
+  "reason": "Independent Lite profiles preserve full external contract (208 operations /34 nodes); defer video-task recovery until the first actual Lite Media window, skip it only in Image edition, maintain session-bound routing, existing authorization, and no duplicate provider work. No full-edition behavior or schema change.",
   "declaration": "Registry, transport, persistence, logging and compatibility impact reviewed. See delivery ledger for evidence.",
   "sourceHashes": {
     "scripts/check-agent-access.cjs": "5fdb007cd7cfab60d1cc3b791ebed04e65e79b6889057d3f8e26781f0945c828",
@@ -172,7 +172,7 @@
     "src/main/ipc/flow-agents.ipc.ts": "cfbea8ec4a9df5f3a77c300490cd54628f073b6b0d10d4906fd0c9b53a6e8760",
     "src/main/ipc/flow-assets.ipc.ts": "186132a2330603e4bbaf7b2adadd0feadb1f518bbb5012e089308e27944ef1c1",
     "src/main/ipc/flow-commands.ipc.ts": "cd93088ce787c2ed3171a685716555c597f9ddc64d0ba0c642304146e059c7c3",
-    "src/main/ipc/gateway.ipc.ts": "b1033be0ecfa9590d7b64c32848d9abca2ded5c6c743cabe62493bd6d093da57",
+    "src/main/ipc/gateway.ipc.ts": "29e56470dce6ca510e9042e1894096e2916f51856b5e4457f136da1136ca2416",
     "src/main/ipc/media.ipc.ts": "5b7f98fc74e553ae18660b304a61bde2a441b389dd20ce9e51cac6eaf8c56320",
     "src/main/ipc/pi-capabilities.ipc.ts": "9d6aebe616282d3f387d9e8953528204c3631e9e54306e99c21194516d1468b6",
     "src/main/ipc/project-watcher.ts": "f4f3cb3bc8d680c63a29dad6881d12c2bffbcbf146512755685da2eb9e58fd7b",

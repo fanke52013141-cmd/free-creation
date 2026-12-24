@@ -244,7 +244,7 @@ async function start(): Promise<void> {
   markLiteStartup('model-ipc')
   registerModelIpc(host, createDesktopModelRuntime(host))
   markLiteStartup('gateway-ipc')
-  registerGatewayIpc(currentWindow)
+  const recoverVideo = registerGatewayIpc(currentWindow, undefined, { deferVideoRecovery: true })
   markLiteStartup('pi-ipc')
   registerNodePiIpc(currentWindow, (id) => Boolean(id) && watcher.activeProjectId === id)
   // Only the workbench's own busy reports: no socket, external operation or CLI service.
@@ -255,6 +255,10 @@ async function start(): Promise<void> {
   })
   operational = true
   openWindow()
+  // openWindow assigns the true owner synchronously. Do not re-run this on activate
+  // or bind pending task callbacks to a replacement window.
+  if (LITE_MEDIA_EDITION)
+    void recoverVideo().catch(() => reportDesktopLifecycleFallback('LITE_VIDEO_RECOVERY_FAILED'))
 }
 
 { // The lightweight bootstrap has already admitted this instance.

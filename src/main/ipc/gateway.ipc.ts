@@ -2,6 +2,7 @@
 import { dialog, shell, type BrowserWindow } from 'electron'
 import { ipcMain } from '../security/license/business-ipc'
 import { IPC } from '../../shared/contracts'
+import { LITE_IMAGE_EDITION } from '../../shared/edition'
 import type {
   DreaminaLoginCheckResult,
   DreaminaLoginMaterial,
@@ -110,8 +111,9 @@ export interface GatewayKeysService {
 
 export function registerGatewayIpc(
   source: BrowserWindow | (() => BrowserWindow | null),
-  keysService?: GatewayKeysService
-): void {
+  keysService?: GatewayKeysService,
+  options?: { deferVideoRecovery?: boolean }
+): () => Promise<void> {
   const getWindow = typeof source === 'function' ? source : () => source
   const currentWindow = (): BrowserWindow => {
     const win = getWindow()
@@ -546,6 +548,17 @@ export function registerGatewayIpc(
       (signal) => designMiniMaxVoice(input, signal)))
   )
 
-  // 启动恢复：重启前仍在途的视频任务继续轮询
-  resumePendingVideoTasks(eventSink())
+  // 注册 handler 不应该要求一个已经存在的窗口。完整版仍在注册时
+  // 自动恢复；便携版由启动器在首窗创建之后调用。恢复只轮询既有任务，不提交新任务。
+  // 捕获当前窗口并一次性消费，避免 macOS 再次打开窗口时重复轮询。
+  let recoveryStarted = false
+  const startVideoRecovery = (): Promise<void> => {
+    if (LITE_IMAGE_EDITION || recoveryStarted) return Promise.resolve()
+    const sink = eventSink()
+    recoveryStarted = true
+    return resumePendingVideoTasks(sink)
+  }
+  if (!options?.deferVideoRecovery) void startVideoRecovery()
+  // 把同步 window admission 失败也归为 rejection，供延迟启动者统一处理。
+  return async () => { await startVideoRecovery() }
 }

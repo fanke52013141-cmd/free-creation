@@ -24,7 +24,7 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm typecheck
       - run: pnpm test:contract
-      - run: node scripts/run-vitest.cjs run test/lite-core-editions.test.ts test/lite-startup-diagnostics.test.ts test/lite-renderer-surface.test.ts test/lite-runtime-ipc.test.ts test/lite-storage-boundaries.test.ts test/lite-website-reference.test.ts test/website-node.test.ts test/ffmpeg-path-parity.test.ts --maxWorkers=1 --minWorkers=1
+      - run: node scripts/run-vitest.cjs run test/lite-core-editions.test.ts test/lite-startup-diagnostics.test.ts test/lite-gateway-startup.test.ts test/lite-main-startup-recovery.test.ts test/lite-renderer-surface.test.ts test/lite-runtime-ipc.test.ts test/lite-storage-boundaries.test.ts test/lite-website-reference.test.ts test/website-node.test.ts test/ffmpeg-path-parity.test.ts --maxWorkers=1 --minWorkers=1
       - run: pnpm test:model
       - run: pnpm verify:agent-access
       - run: node scripts/audit-business-actions.cjs
