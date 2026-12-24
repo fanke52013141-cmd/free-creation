@@ -52,11 +52,21 @@ function nativeExecutable(file) {
   return fs.realpathSync(file)
 }
 function assetPath(root, projectId, asset) {
-  assert.ok(typeof asset?.path === 'string' && asset.path.startsWith('projects/' + projectId + '/media/'), 'media outside project')
-  const folder = path.join(root, 'projects', projectId, 'media')
-  const absolute = fs.realpathSync(path.join(root, asset.path))
-  assert.ok(inside(folder, absolute), 'media escaped project')
-  assert.ok(fs.statSync(absolute).size > 0, 'empty persisted media')
+  // Persisted media paths use portable forward-slash components, never local navigation.
+  const valid = part => part.length > 0 && part !== '.' && part !== '..' && !/[\\:\x00/]/.test(part)
+  assert.ok(typeof projectId === 'string' && valid(projectId) &&
+    typeof asset?.path === 'string' && asset.path.startsWith('projects/' + projectId + '/media/') &&
+    asset.path.split('/').every(valid), 'media outside project')
+  // macOS user-data/temp paths can begin with /var while realpath returns /private/var.
+  // Resolve the data-root alias first; do NOT permit a project/media directory symlink
+  // to change which project's directory is authoritative.
+  const folder = path.join(fs.realpathSync(root), 'projects', projectId, 'media')
+  const canonicalFolder = fs.realpathSync(folder)
+  assert.equal(path.relative(folder, canonicalFolder), '', 'project media folder redirected')
+  const absolute = fs.realpathSync(path.join(folder, ...asset.path.split('/').slice(3)))
+  assert.ok(inside(canonicalFolder, absolute), 'media escaped project')
+  const stat = fs.statSync(absolute)
+  assert.ok(stat.isFile() && stat.size > 0, 'not a nonempty persisted media file')
   return absolute
 }
 function pngSize(bytes) {

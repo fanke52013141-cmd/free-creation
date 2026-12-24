@@ -20,13 +20,42 @@ test('native runner guard: never accept Linux dev shell or unspecified customers
   }
   assert.throws(()=>h.assertLab('linux',{FC_LITE_QA_EPHEMERAL_HOST:'1'}))
 })
-test('asset path requires exact project containment and nonempty actual file',()=>{
+test('asset path requires exact project containment and nonempty actual file',t=>{
   const temp=fs.mkdtempSync(path.join(os.tmpdir(),'fc-lite-path-'))
-  try{
-    fs.mkdirSync(path.join(temp,'projects/p/media'),{recursive:true});fs.writeFileSync(path.join(temp,'projects/p/media/one'),'x');fs.writeFileSync(path.join(temp,'projects/p/two'),'x')
-    assert.equal(h.assetPath(temp,'p',{path:'projects/p/media/one'}),fs.realpathSync(path.join(temp,'projects/p/media/one')))
-    assert.throws(()=>h.assetPath(temp,'p',{path:'projects/q/media/one'}));assert.throws(()=>h.assetPath(temp,'p',{path:'projects/p/media/../two'}))
-  }finally{fs.rmSync(temp,{recursive:true,force:true})}
+  t.after(()=>fs.rmSync(temp,{recursive:true,force:true}))
+  const folder=path.join(temp,'projects','p','media')
+  fs.mkdirSync(folder,{recursive:true});fs.writeFileSync(path.join(folder,'one'),'x')
+  fs.writeFileSync(path.join(temp,'projects','p','two'),'x');fs.writeFileSync(path.join(folder,'empty'),'')
+  fs.mkdirSync(path.join(folder,'directory'))
+  assert.equal(h.assetPath(temp,'p',{path:'projects/p/media/one'}),fs.realpathSync(path.join(folder,'one')))
+  for(const invalid of ['projects/q/media/one','projects/p/media/../two','projects/p/media/./one',
+    'projects/p/media/directory/../one','projects/p/media/..\\two','projects/p/media/empty',
+    'projects/p/media/directory','projects/p/media/missing','projects/p/media/'])
+    assert.throws(()=>h.assetPath(temp,'p',{path:invalid}))
+  assert.throws(()=>h.assetPath(temp,'p/../p',{path:'projects/p/../p/media/one'}))
+})
+test('only the data-root alias is trusted; redirects inside the media tree or its parent cannot escape',t=>{
+  const temp=fs.mkdtempSync(path.join(os.tmpdir(),'fc-lite-alias-'))
+  t.after(()=>fs.rmSync(temp,{recursive:true,force:true}))
+  const data=path.join(temp,'actual'), alias=path.join(temp,'alias')
+  const p=path.join(data,'projects','p','media'), q=path.join(data,'projects','q','media')
+  const outside=path.join(temp,'outside'), sibling=path.join(data,'projects','p','media-extra')
+  for(const dir of [p,q,outside,sibling]) {
+    fs.mkdirSync(dir,{recursive:true});fs.writeFileSync(path.join(dir,'one'),'x')
+  }
+  // Windows directory junctions and POSIX directory links need no file-link privileges.
+  const link=(target,from)=>fs.symlinkSync(fs.realpathSync(target),from,process.platform==='win32'?'junction':'dir')
+  link(data,alias)
+  assert.equal(h.assetPath(alias,'p',{path:'projects/p/media/one'}),fs.realpathSync(path.join(p,'one')))
+  for(const [name,dir] of [['other-project',q],['external',outside],['similar-prefix',sibling]]) {
+    link(dir,path.join(p,name))
+    assert.throws(()=>h.assetPath(alias,'p',{path:'projects/p/media/'+name+'/one'}),/escaped project/)
+  }
+  link(path.dirname(q),path.join(data,'projects','p-linked'))
+  assert.throws(()=>h.assetPath(alias,'p-linked',{path:'projects/p-linked/media/one'}))
+  const redirected=path.join(data,'projects','redirected');fs.mkdirSync(redirected)
+  link(outside,path.join(redirected,'media'))
+  assert.throws(()=>h.assetPath(alias,'redirected',{path:'projects/redirected/media/one'}),/folder redirected/)
 })
 test('real checked-in raster decodes dimensions (no generated customer content)',()=>{
   const png=fs.readFileSync(path.join(__dirname,'../../qa-fixtures/media/images/I-GRID2.png'))

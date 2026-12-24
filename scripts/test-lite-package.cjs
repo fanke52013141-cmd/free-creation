@@ -10,6 +10,7 @@ const {api,parseArgs,assertLab,checkPalette,nativeExecutable,assetPath,hash,type
 const {gatewayCase,until}=require('./lite-qa/gateway.cjs')
 const {imageCases,mediaCases}=require('./lite-qa/media.cjs')
 const {deadline,isLive,waitExited,terminateOwned,observe,startupReceipt,withStartupFailure}=require('./lite-qa/native-lifecycle.cjs')
+const {renderErrorCodes,viewSnapshot,canvasExtent,readProjectAtHome,assertIndependentGraph}=require('./lite-qa/project-acceptance.cjs')
 
 function childEnvironment() {
   // Whitelist ordinary OS runtime variables. Do not leak CI, repo, provider or user credentials.
@@ -83,7 +84,10 @@ async function start() {
   const summary={schema:1,profile:opt.profile,platform:process.platform,arch:process.arch,status:'running',checks:[],notCovered:['real paid vendor output or vendor account/credentials','manual AI node prompt configuration and chat UI send (packaged node/Pi gateway is exercised with a local fixture)','live TTS and video synthesis vendor acceptance','download trust warnings, signing and notarization from a fresh consumer account','iOS/iPadOS and non-native architectures']}
   const save=()=>fs.writeFileSync(path.join(opt.evidence,'summary.json'),JSON.stringify(summary,null,2)+'\n')
   const stages=['native-environment','cold-process-1','fresh-home-resource-library-model-settings','create-project-and-exclusive-palette','canvas-connect-run-and-readback','real-image-import-crop-split','create-every-allowed-node-and-read-from-disk','capture-find-and-reuse-library-asset-in-another-project','local-provider-pi-queue-and-image-wires',opt.profile==='lite-media'?'offline-video-frame-clip-audio-vad-timeline':'image-edition-has-no-media-runtime','save-duplicate-independent-project','cold-process-2','cold-process-3']
-  let app,page,identity,dataRoot,lastStage,launchObserver,bootStarted
+  let app,page,identity,dataRoot,lastStage,launchObserver,bootStarted,interaction
+  const rendererErrors=new Set()
+  const rememberError=value=>{for(const code of renderErrorCodes(value))rendererErrors.add(code)}
+  const phase=name=>{interaction=name;console.log('[native QA] '+name)}
   async function closeOwned(force=false){
     if(!app)return
     const child=launchObserver?.child??app.process()
@@ -105,7 +109,7 @@ async function start() {
   }
   const evidence=async(name)=>{await page.screenshot({path:path.join(opt.evidence,name+'.png'),timeout:12000});return name+'.png'}
   async function check(name,fn){
-    lastStage=name
+    lastStage=name;interaction=null;rendererErrors.clear()
     const t=Date.now()
     console.log('[native QA] BEGIN '+name)
     try{
@@ -117,8 +121,12 @@ async function start() {
     catch(e){summary.checks.push({name,status:'failed',ms:Date.now()-t,kind:e.name||'Error',reason:formatFailure(e)});save();throw e}
   }
   const source='Lite QA '+crypto.randomUUID().slice(0,8),copy=source+' copy'
-  const extent=async()=>{await page.locator('.canvas-page .tl-container').waitFor();const id=await page.locator('.canvas-page').getAttribute('data-local-agent-project');assert.ok(id);return id}
-  const open=async(name)=>{await home(page);await page.getByRole('button',{name:'打开项目 '+name,exact:true}).click();return await extent()}
+  const extent=(expectedId=null,expectedGraph=false)=>canvasExtent(page,expectedId,expectedGraph)
+  const open=async(name,expectedId=null,expectedGraph=false)=>{
+    await home(page)
+    await page.getByRole('button',{name:'打开项目 '+name,exact:true}).click()
+    return await extent(expectedId,expectedGraph)
+  }
   let exe, id, cloneId, originalSha,sourceAssetId,modelsProject,modelNodeIds
   async function boot(n){
     const t=Date.now()
@@ -129,6 +137,8 @@ async function start() {
     console.log('[native QA] launch '+n+' inspector connected; awaiting genuine firstWindow')
     const startup=()=>startupReceipt(opt.profile,bootStarted)
     page=await withStartupFailure(app.firstWindow({timeout:60000}),startup);page.setDefaultTimeout(20000)
+    page.on('pageerror',error=>rememberError(error?.stack||error?.message))
+    page.on('console',message=>{if(message.type()==='error')rememberError(message.text())})
     console.log('[native QA] launch '+n+' renderer created; awaiting workbench')
     await withStartupFailure(page.locator('.project-home, .canvas-page').first().waitFor({timeout:65000}),startup)
     assert.ok(page.url().startsWith('file:'),'expected local production renderer')
@@ -180,7 +190,7 @@ async function start() {
         // Keyboard activation uses the same public create action, not injected editor calls.
         await page.getByRole('button',{name:'添加'+n+'节点',exact:true}).press('Enter')
       }
-      await home(page);const saved=await api(page,'openProject',pid)
+      await home(page);const saved=await readProjectAtHome(page,pid)
       assert.deepEqual(saved.nodes.map(n=>n.type).sort(),names.map(n=>typeIds[n]).sort(),'not all requested node types persisted')
       modelNodeIds=Object.fromEntries(saved.nodes.map(n=>[n.type,n.id]))
       modelsProject=await open(scratch)
@@ -203,22 +213,49 @@ async function start() {
       for(const bin of ['ffmpeg','ffmpeg.exe','ffprobe','ffprobe.exe']) assert.ok(!fs.existsSync(path.join(identity.resources,'bin',bin)),'media binary found in image edition')
     })
     await check('save-duplicate-independent-project',async()=>{
-      await home(page);const stored=await api(page,'openProject',id);assert.equal(stored.nodes.length,2);assert.equal(stored.edges.length,1)
-      await page.getByRole('button',{name:'复制项目 '+source,exact:true}).click();await page.locator('#project-clone-form input').fill(copy);await page.getByRole('button',{name:'创建副本',exact:true}).click()
-      cloneId=await open(copy);assert.notEqual(cloneId,id)
+      phase('clone: source save and readback')
       await home(page)
-      const storedCopy=await api(page,'openProject',cloneId);assert.equal(storedCopy.nodes.length,2);assert.equal(storedCopy.edges.length,1)
-      const assets=await api(page,'listMedia',cloneId);assert.ok(assets.some(a=>a.kind==='image' && hash(fs.readFileSync(assetPath(dataRoot,cloneId,a)))===originalSha),'clone did not copy original image bytes')
-      return {originalNodes:2,duplicateNodes:2,duplicateEdges:1,duplicateAssets:assets.length,separateProjectIds:true}
+      const stored=await readProjectAtHome(page,id)
+      assert.equal(stored.nodes.length,2);assert.equal(stored.edges.length,1)
+      const originalAssets=await api(page,'listMedia',id)
+      phase('clone: submit real copy dialog')
+      await page.getByRole('button',{name:'复制项目 '+source,exact:true}).click()
+      await page.locator('#project-clone-form input').fill(copy)
+      await page.getByRole('button',{name:'创建副本',exact:true}).click()
+      await page.getByRole('button',{name:'打开项目 '+copy,exact:true}).waitFor()
+      phase('clone: verify independent disk graph and media')
+      const copies=(await api(page,'listProjects')).filter(p=>p.name===copy)
+      assert.equal(copies.length,1,'copy project absent or duplicated')
+      cloneId=copies[0].id
+      const storedCopy=await readProjectAtHome(page,cloneId)
+      assertIndependentGraph(stored,storedCopy)
+      const assets=await api(page,'listMedia',cloneId)
+      const originalIds=new Set(originalAssets.map(a=>a.id))
+      assert.ok(assets.every(a=>!originalIds.has(a.id)),'clone reused original asset identity')
+      const byteManifest=(pid,items)=>items.map(a=>a.kind+':'+hash(fs.readFileSync(assetPath(dataRoot,pid,a)))).sort()
+      assert.deepEqual(byteManifest(cloneId,assets),byteManifest(id,originalAssets),'clone did not copy every original asset byte-for-byte')
+      assert.ok(assets.some(a=>a.kind==='image' && hash(fs.readFileSync(assetPath(dataRoot,cloneId,a)))===originalSha),'clone did not copy original image bytes')
+      // The storage receipt alone is NOT a pass; the actual copy must open
+      // and render both text nodes and the connected input, then close cleanly.
+      summary.cloneStorageReadback={nodes:2,edges:1,assets:assets.length,allBytesIdentical:true}
+      save()
+      phase('clone: open real copied workbench and verify rendered graph')
+      assert.equal(await open(copy,cloneId,true),cloneId)
+      await evidence('03-clone-graph')
+      phase('clone: leave copied workbench and read graph again')
+      await home(page)
+      assertIndependentGraph(stored,await readProjectAtHome(page,cloneId))
+      return {originalNodes:2,duplicateNodes:2,duplicateEdges:1,duplicateAssets:assets.length,separateProjectIds:true,renderedGraph:true,screenshot:'03-clone-graph.png'}
     })
     for(let n=2;n<=3;n++) {
       await check('cold-process-'+n,async()=>{
         await closeOwned()
         const details=await boot(n);const chosen=n===2?source:copy
-        const reopenedId=await open(chosen);assert.equal(reopenedId,n===2?id:cloneId)
+        phase('cold-process-'+n+': reopen and render saved graph')
+        const reopenedId=await open(chosen,n===2?id:cloneId,true);assert.equal(reopenedId,n===2?id:cloneId)
         await page.locator('.node-card[data-node-type="text"]').first().waitFor({state:'attached'})
-        const stored=await api(page,'openProject',reopenedId);assert.equal(stored.nodes.length,2);assert.equal(stored.edges.length,1)
         await home(page)
+        const stored=await readProjectAtHome(page,reopenedId);assert.equal(stored.nodes.length,2);assert.equal(stored.edges.length,1)
         if(n===3)await closeOwned()
         return {...details,reopened:true,nodes:2,edges:1}
       })
@@ -228,10 +265,16 @@ async function start() {
   }catch(err){
     summary.status='failed';summary.failedStage=lastStage
     console.error('FAILED',lastStage,formatFailure(err));process.exitCode=1
+    if(interaction)summary.lastInteraction=interaction
+    if(page&&!page.isClosed()){
+      summary.failedView=await deadline(viewSnapshot(page),3000,'failure view probe').catch(()=>({unavailable:true}))
+      summary.rendererErrors=[...rendererErrors].sort()
+      summary.failureScreenshot=await evidence('99-failed-state').catch(()=>null)
+    }
+    if(launchObserver)summary.launch=await launchObserver.snapshot().catch(()=>({inspectorConnected:true,probe:'unavailable'}))
     // A startup receipt with only fixed error codes survives before firstWindow.
     if(bootStarted!==undefined && lastStage?.startsWith('cold-process-')){
       summary.startup=startupReceipt(opt.profile,bootStarted)
-      if(launchObserver)summary.launch=await launchObserver.snapshot().catch(()=>({inspectorConnected:true,probe:'unavailable'}))
     }
     save()
   }finally{

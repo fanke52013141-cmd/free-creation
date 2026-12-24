@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "reason": "Independent Lite profiles preserve full external contract (208 operations /34 nodes); defer video-task recovery until the first actual Lite Media window, skip it only in Image edition, maintain session-bound routing, existing authorization, and no duplicate provider work. No full-edition behavior or schema change.",
+  "reason": "Project clone preserves store-scoped page/camera/session identities while every project node, edge, binding and media identity remains independently remapped; public Agent contracts unchanged.",
   "declaration": "Registry, transport, persistence, logging and compatibility impact reviewed. See delivery ledger for evidence.",
   "sourceHashes": {
     "scripts/check-agent-access.cjs": "5fdb007cd7cfab60d1cc3b791ebed04e65e79b6889057d3f8e26781f0945c828",
@@ -224,7 +224,7 @@
     "src/main/store/process-lock.ts": "f62589aa46e5a2eb9288636856fdbdb841d01f0f21c9cdb7e502d3115e15efa7",
     "src/main/store/project-batch-journal.ts": "69d61fe64d4c65fb812835c0d868302df938c7fcb1621496230d3db011da1758",
     "src/main/store/project-deletion.ts": "1391dc2695716fa53727f13d5a0dacecb67ddc9aeaa67f168c5d17b523750168",
-    "src/main/store/projects.repo.ts": "f2c44824a342678f4a5698660f48e1aca3bfa7ca99a5340b7a338f9c6b417ca2",
+    "src/main/store/projects.repo.ts": "ad43ec3ea272dce7376bc2b20ff8b3210c4adafe720cf31b60d1e1100297216a",
     "src/main/store/transfer.ts": "ca7dd428405b8063cb43cab13cfcbf604407ac00cad7bbdcdd082964db979773",
     "src/preload/index.ts": "1a8d381ce294472756737a99fdc7c2dce8b5ddce344207037dee42998b45d9e1",
     "src/renderer/src/App.tsx": "482c64bab1447ea7479a5d2a8205af2937244ab49bc2eeecc3a40a5cd21dbea2",
