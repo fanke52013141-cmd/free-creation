@@ -259,7 +259,8 @@ describe('CI verify:checks 组合', () => {
     expect(names.length).toBe(new Set(names).size)
     expect(names.filter((name) => !scripts[name])).toEqual([])
     for (const name of [
-      'guard:agent-parity', 'verify:acceptance:fast', 'test:agent-flow-parallel-media',
+      'guard:agent-parity', 'verify:acceptance:fast', 'acceptance:agent-flow-context-adoption',
+      'test:agent-flow-parallel-media',
       'test:agent-flow-parallel-queue', 'test:agent-flow-parallel-review',
       'test:agent-flow-cmd08-gate', 'test:agent-flow-cmd08-unknown-footer',
       'test:agent-flow-panel-churn', 'test:agent-flow-hum07-pause', 'test:agent-close-conflict'

@@ -1,5 +1,6 @@
 /* eslint-disable @typescript-eslint/no-require-imports, @typescript-eslint/explicit-function-return-type */
 const { launchQaBrowser } = require('./qa-browser.cjs')
+const { setSystemSchemeAndAssertDark } = require('./qa-dark-canvas.cjs')
 const { qaOutputPath } = require('./qa-output.cjs')
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
@@ -90,10 +91,7 @@ const path = require('node:path')
     assert.equal(await asset.getByRole('button',{name:'复制文件路径',exact:true}).count(),0)
     assert.deepEqual(await page.evaluate(()=>window.__v22FileCalls),[['locate','v22-image']])
     for (const theme of ['dark', 'light']) {
-      await page.locator('.canvas-page').evaluate((node, selectedTheme) => {
-        node.classList.toggle('canvas-theme-dark', selectedTheme === 'dark')
-        node.classList.toggle('canvas-theme-light', selectedTheme === 'light')
-      }, theme)
+      await setSystemSchemeAndAssertDark(page, theme)
       for (const button of await asset.locator('.node-header :is(.node-info-btn, .node-run-btn, .media-file-action-btn):not(:disabled)').all()) {
         await button.hover()
         await page.waitForTimeout(250)
@@ -103,10 +101,7 @@ const path = require('node:path')
       assert.equal(await asset.locator('.node-hover-spot').evaluate(node=>getComputedStyle(node).opacity),'1',`${theme} 悬浮时显示跟随光`)
       assert.notEqual(await asset.evaluate(node=>getComputedStyle(node,'::before').content), '""', `${theme} 不叠加额外伪元素光层`)
     }
-    await page.locator('.canvas-page').evaluate(node => {
-      node.classList.add('canvas-theme-dark')
-      node.classList.remove('canvas-theme-light')
-    })
+    await setSystemSchemeAndAssertDark(page, 'dark')
 
     await page.evaluate(async () => {
       const { useEditorStore } = await import('/src/stores/editor.ts')

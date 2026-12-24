@@ -75,10 +75,9 @@ describe('统一画布视觉基础', () => {
     )
     expect(connectionLayer).not.toContain('radialGradient')
     expect(connectionLayer).not.toContain('conn-cursor-glass')
-    // 卡面统一，仍保留端口身份呈现的历史主题规则。
+    // 媒体图像仍有独立边界；其自身底色不是应用主题。
     const surfaces = readFileSync(resolve(root, 'src/renderer/src/assets/ui-surfaces.css'), 'utf8')
-    expect(surfaces).not.toMatch(/\.canvas-theme-light \.node-card\s*\{[^}]*background:/)
-    expect(surfaces).toMatch(/\.canvas-theme-light \.port-dot::after\s*\{/)
+    expect(surfaces).toMatch(/\.node-card img\s*\{[^}]*box-shadow:/)
   })
 
   it('节点外壳结构类只有一个权威来源：ui-foundation.css（呈现规范 §14）', () => {
@@ -98,7 +97,7 @@ describe('统一画布视觉基础', () => {
     }
     expect(legacy).not.toContain('.node-color-bar')
     expect(legacy).not.toContain('.node-hover-toolbar')
-    // ui-surfaces.css 只保留浅色主题变体，不再收口结构定义。
+    // ui-surfaces.css 不再定义外壳结构。
     expect(surfaces).not.toMatch(/(^|\n)\.node-header\s*\{/)
     expect(surfaces).not.toMatch(/(^|\n)\.node-color-bar\s*\{/)
     // 类型色不再占用横向色条，以右上角 CSS 切角呈现，不挤压正文高度。

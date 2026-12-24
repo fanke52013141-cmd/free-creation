@@ -21,7 +21,7 @@ export interface FlowRunOverview {
   waitReason?: FlowAgentView['waitReason']
   canResumeDispatch?: boolean
   code?: string
-  contextMaterialWait?: { stageKey: string; waitRevision: number; limitBytes?: number }
+  contextMaterialWait?: { stageKey: string; waitRevision: number; limitBytes?: number; retainedBytes?: number }
   executionMode: 'model' | 'fixed-order' | 'graph'
   sourceGraph?: import('./flow-definition').FlowGraphSource
   canvasVersion?: { buildId: string; diverged: boolean; sourceGraph?: import('./flow-definition').FlowGraphSource }

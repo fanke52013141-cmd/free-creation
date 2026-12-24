@@ -11,6 +11,7 @@
 // 每项结果带 source（index / itemId）与 status，失败的项保留原因；中止后续跑时，
 // 已成功项的复用只发生在本节点的 nodeResult 记录内（resume 模式按 identity 跳过），
 // 不存在下游节点「已生成则复用」机制，跨运行复用不被假设。
+import { FRAME_ITEM_KIND } from '../storyboard-frames'
 import { inputJson } from '../inputs'
 import { readNodeConfig } from '../node-config'
 import type { NodeExecutionContext, NodeExecutionResult, SubflowOutput } from '../executor-types'
@@ -51,6 +52,8 @@ export interface IterateItemResult {
   partialOutputs?: SubflowOutput
   /** 远端是否受理无法确认时，不在续跑或重试中再次提交。 */
   remoteUnknown?: true
+  /** Missing paid output: ordinary resume must not silently purchase a replacement. */
+  frameOutputMissing?: true
   /** 失败 / 跳过原因。 */
   error?: string
   /** 本项实际执行时使用的独立运行 ID；复用旧产物时保留原 ID 以便追溯。 */
@@ -463,8 +466,43 @@ export const iterateExecutor = async (ctx: NodeExecutionContext): Promise<NodeEx
       diagnosticPhase: 'input',
       reason: '部分请求的远端受理状态未知。请先核实任务和费用，再决定是否全部重跑。'
     }
+  // Check completed first frames as a single read-only preflight. A tombstone binds to the
+  // same item fingerprint (including the explicit take); never infer permission to pay.
+  const frameIds = new Map<number, string[]>()
+  const blockedFrames = new Set<number>()
+  if (config.runMode !== 'all') {
+    for (let i = 0; i < prior.length; i++) {
+      const entry = prior[i]
+      if (!entry || items[i].kind !== FRAME_ITEM_KIND) continue
+      if (entry.frameOutputMissing) { blockedFrames.add(i); continue }
+      const completed = entry.status === 'done' || entry.status === 'reused'
+      const outputs = completed ? entry.outputs : entry.partialOutputs && collectAllOutputs(entry.partialOutputs)
+      const generators = ctx.frameGeneratorIds ?? Object.keys(outputs ?? {}).filter(id => outputs?.[id]?.['out-image'])
+      if (!generators.length) continue // The same storyboard rows can also drive text-only loops.
+      const ids: string[] = []
+      for (const generator of generators) {
+        if (!completed && !outputs?.[generator]) continue // not yet submitted when interrupted
+        const val = outputs?.[generator]?.['out-image'] as { kind?: unknown; mediaId?: unknown } | undefined
+        if (val?.kind === 'image' && typeof val.mediaId === 'string' && val.mediaId) ids.push(val.mediaId)
+        else blockedFrames.add(i)
+      }
+      if (ids.length) frameIds.set(i, ids)
+    }
+  }
+  if (frameIds.size) {
+    try {
+      if (!ctx.missingFrameImages) throw new Error('UNSUPPORTED')
+      const missing = await ctx.missingFrameImages([...new Set([...frameIds.values()].flat())])
+      for (const [i, ids] of frameIds) if (ids.some(id => missing.has(id))) blockedFrames.add(i)
+    } catch {
+      // Ambiguous I/O must keep the previous checkpoint intact, not turn a transient fault into loss.
+      return { status: 'failed', diagnosticPhase: 'input', reason: '无法核对首帧文件，未重新生成；请重试' }
+    }
+  }
+  if (ctx.signal.cancelled) return { status: 'skipped', reason: '已取消' }
   const reusable = (index: number): IterateItemResult | undefined => {
     const entry = prior[index]
+    if (blockedFrames.has(index)) return undefined
     if (!entry || (entry.status !== 'done' && entry.status !== 'reused')) return undefined
     if (!entry.outputs || !Object.keys(entry.outputs).length) return undefined
     const { item, source } = results[index]
@@ -474,7 +512,14 @@ export const iterateExecutor = async (ctx: NodeExecutionContext): Promise<NodeEx
   const pending: number[] = []
   for (let index = 0; index < results.length; index++) {
     const reuse = config.runMode !== 'all' && reusable(index)
-    if (reuse) {
+    if (blockedFrames.has(index)) {
+      results[index] = {
+        ...results[index], status: 'failed', frameOutputMissing: true,
+        ...(bodyFingerprint ? { bodyFingerprint } : {}),
+        error: '首帧文件不可用，未重新生成；请明确标记本镜重做'
+      }
+      slots.push({ runId: null })
+    } else if (reuse) {
       results[index] = reuse
       slots.push({ runId: null, retainedRunId: reuse.runId, retainedMediaIds: retainedMediaIds(reuse) })
     } else if (config.runMode === 'failed' && prior[index]?.status !== 'failed') {
@@ -501,7 +546,7 @@ export const iterateExecutor = async (ctx: NodeExecutionContext): Promise<NodeEx
             pending.length
         )
       : 0
-  if (config.runMode === 'failed' && !pending.length) {
+  if (config.runMode === 'failed' && !pending.length && !blockedFrames.size) {
     // No mutations, including canvas projections: keep the last usable ledger intact.
     return {
       status: 'failed',
@@ -624,6 +669,7 @@ export const iterateExecutor = async (ctx: NodeExecutionContext): Promise<NodeEx
     ctx.updateMeta?.({ iterationCheckpoint: '' })
   ctx.updateProps({ config: JSON.stringify(config) })
   if (ctx.signal.cancelled) return { status: 'skipped', reason: '已取消' }
+  if (blockedFrames.size) return { status: 'failed', diagnosticPhase: 'input', reason: '部分首帧文件不可用，未自动重新生成；可标记对应镜头重做' }
   if (failedAny && config.onFailure === 'fail')
     return { status: 'failed', reason: '迭代中存在失败项' }
   if (

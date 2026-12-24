@@ -1,8 +1,21 @@
 // MiniMax 云端语音复刻节点执行器。
 import { inputMedia } from '../inputs'
+import type { GatewayModelInfo, ProviderSummary } from '../../types'
 import type { NodeExecutionContext, NodeExecutionResult } from '../executor-types'
 import { readNodeConfig } from '../node-config'
 import { MINIMAX_VOICE_CLONE_MODELS, parseTtsConfig } from '@shared/tts'
+
+export function cloneVoiceOption(providers: NodeExecutionContext['providers'], config: ReturnType<typeof parseTtsConfig>):
+  { provider: ProviderSummary; model: GatewayModelInfo } | undefined {
+  const candidates = providers
+    .filter((provider) => provider.specId === 'minimax')
+    .flatMap((provider) => provider.models.map((model) => ({ provider, model })))
+    .filter(({ model }) => model.modality === 'audio' && MINIMAX_VOICE_CLONE_MODELS.includes(model.id))
+  return candidates.find(({ provider, model }) =>
+      provider.id === config.providerId &&
+      model.id === config.modelId
+    ) ?? (!config.providerId ? candidates[0] : undefined)
+}
 
 export const ttsExecutor = async (ctx: NodeExecutionContext): Promise<NodeExecutionResult> => {
   const trace = ctx.trace ?? (() => undefined)
@@ -22,14 +35,7 @@ export const ttsExecutor = async (ctx: NodeExecutionContext): Promise<NodeExecut
   )
 
   const effectiveConfig = { ...config }
-  const candidates = ctx.providers
-    .filter((provider) => provider.specId === 'minimax')
-    .flatMap((provider) => provider.models.map((model) => ({ provider, model })))
-    .filter(({ model }) => model.modality === 'audio' && MINIMAX_VOICE_CLONE_MODELS.includes(model.id))
-  const option = candidates.find(({ provider, model }) =>
-      provider.id === config.providerId &&
-      model.id === config.modelId
-    ) ?? (!config.providerId ? candidates[0] : undefined)
+  const option = cloneVoiceOption(ctx.providers, config)
   if (!option) {
     const reason = '当前 MiniMax 语音模型不可用，请在节点中重新选择已配置的模型'
     trace('capability', 'error', reason)

@@ -102,7 +102,12 @@ const scope = [
   'src/renderer/src/canvas/graph.ts', 'src/renderer/src/canvas/node-page-index.ts',
   'src/renderer/src/canvas/batch-connection.ts', 'src/renderer/src/canvas/agent-flow-declarations.ts',
   'src/renderer/src/engine/topology.ts', 'src/renderer/src/engine/workflow-inputs.ts',
-  'src/renderer/src/engine/isolated-composite-topology.ts'
+  'src/renderer/src/engine/isolated-composite-topology.ts',
+  'src/renderer/src/engine/whole-canvas-run.ts', 'src/renderer/src/engine/resource-queue.ts',
+  'src/renderer/src/engine/ready-canvas-segments.ts', 'src/renderer/src/engine/connection-lanes.ts',
+  'src/renderer/src/engine/storyboard-media.ts', 'src/renderer/src/canvas/storyboard-frame-results.ts',
+  'src/shared/history-restore.ts', 'src/main/store/canvas-restore.repo.ts',
+  'src/main/ipc/check-project-images.ts', 'src/renderer/src/canvas/FlowOverviewPanel.tsx'
 ]
 const SOURCE_FILE = /\.(ts|tsx|cjs)$/
 function matchesScope(file, prefix) {

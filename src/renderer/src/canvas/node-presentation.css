@@ -226,10 +226,6 @@
   padding: 8px var(--node-standard-padding) 7px;
   gap: 8px;
 }
-/* 浅色卡片有 1px 实体边框，底边距按卡片外沿计量。 */
-.canvas-theme-light .node-standard-action-bar {
-  padding-bottom: 7px;
-}
 /* v1.5（2026-11-02 用户裁决）：卡片正文不使用节点分类色。
    端口、卡外标题栏、空态身份图标仍保留类型色；其余正文边框/底色统一中性灰。 */
 .node-card .node-body {

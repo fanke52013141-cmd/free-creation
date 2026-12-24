@@ -23,6 +23,8 @@ const desktop = [
   'test:diagnostics-window-close',
   'test:agent-flow-assets',
   'test:agent-flow-commands',
+  // Real GUI/CLI/MCP context-budget correction and exact human adoption.
+  'acceptance:agent-flow-context-adoption',
   'test:agent-flow-desktop',
   'test:agent-flow-collaboration',
   'test:agent-flow-coordination',

@@ -46,7 +46,9 @@ async function main() {
     await shot('home-populated')
     const card = page.locator('.project-home-card').first()
     const b = await card.boundingBox()
-    assert.ok(b.height >= 112 && b.height <= 128)
+    // main's restored project-card design uses a 158px border box; keep the
+    // long-title geometry and real rename/open checks below as separate gates.
+    assert.equal(b.height, 158, 'restored desktop card height')
     const name = '镜头'.repeat(42)
     await card.hover()
     await card.getByRole('button', {name:/重命名项目/}).click()

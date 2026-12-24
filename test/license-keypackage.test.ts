@@ -204,7 +204,12 @@ describe('.cskeys v2 密钥包', () => {
 
     // 篡改一个负载字节（保持 JSON 合法）→ 签名失败（同一对外码）。
     const parsed = JSON.parse(sealed.fileText) as { payload: string }
-    parsed.payload = 'Z' + parsed.payload.slice(1)
+    const original = parsed.payload
+    const bytes = Buffer.from(original, 'base64url')
+    expect(bytes.length).toBeGreaterThan(0)
+    bytes[0] ^= 1
+    parsed.payload = bytes.toString('base64url')
+    expect(parsed.payload).not.toBe(original)
     const tampered = JSON.stringify(parsed)
     await expect(
       openKeyPackage({

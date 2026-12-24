@@ -2,6 +2,7 @@
 const { qaOutputPath } = require('./qa-output.cjs')
 // 实际渲染验收：所有节点标题、分类、菜单和详情图标保持相同身份色。
 const { launchQaBrowser } = require('./qa-browser.cjs')
+const { setSystemSchemeAndAssertDark } = require('./qa-dark-canvas.cjs')
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
 
@@ -46,12 +47,7 @@ function contrast(a, b) {
     })
     await page.waitForTimeout(800)
     for (const theme of ['dark', 'light']) {
-      await page.evaluate((theme) => {
-        document.querySelectorAll('.canvas-host, .canvas-page').forEach((element) => {
-          element.classList.toggle('canvas-theme-dark', theme === 'dark')
-          element.classList.toggle('canvas-theme-light', theme === 'light')
-        })
-      }, theme)
+      await setSystemSchemeAndAssertDark(page, theme)
       const colors = await page.evaluate(() => [...document.querySelectorAll('.node-card-wrap')].map((wrap) => {
         const icon = wrap.querySelector('.node-icon'), card = wrap.querySelector('.node-card')
         const bodyIcon = card.querySelector('.node-standard-identity-icon, .node-empty-icon, .asset-empty > svg, .audio-empty-icon, .sound-adjust-body-icon, .website-node-icon')
@@ -61,8 +57,7 @@ function contrast(a, b) {
       for (const node of colors) {
         const expected = nodes.find((item) => item.id === node.id)
         const actual = rgb(node.color)
-        const base = rgb(expected.color)
-        const target = theme === 'dark' ? base : base.map((channel, i) => channel * 0.55 + [23, 35, 45][i] * 0.45)
+        const target = rgb(expected.color)
         actual.forEach((channel, i) => assert.ok(Math.abs(channel - target[i]) < 1, `${theme} ${node.id} 身份色`))
         assert.equal(node.opacity, '1', `${node.id} 图标不得淡化`)
         assert.deepEqual(rgb(node.stroke), actual)
@@ -73,16 +68,16 @@ function contrast(a, b) {
           // 2026-11-02 起空态身份图标改为无框大图标（无底板）。没有底板时按卡片底色测量，
           // 否则 `rgba(0, 0, 0, 0)` 会被解析成黑色，得到 2.x 的假失败。
           const hasPlate = Boolean(node.bodyBackground) && node.bodyBackground !== 'transparent' && !/^rgba?\(\s*0,\s*0,\s*0,\s*0\s*\)$/.test(node.bodyBackground)
-          const background = hasPlate ? (theme === 'light' ? node.bodyBackground : '#303640') : node.cardBackground
+          const background = hasPlate ? '#303640' : node.cardBackground
           node.bodyContrast = contrast(node.bodyColor, background)
           assert.ok(node.bodyContrast >= 3, `${theme} ${node.id} 图标底板对比度 ${node.bodyContrast}`)
         }
         node.sectionIcons.forEach((color) => rgb(color).forEach((channel, i) => assert.ok(Math.abs(channel - actual[i]) < 1, `${theme} ${node.id} 配置区图标`)))
       }
       evidence.themes[theme] = colors
-      await page.screenshot({ path: `${output}/all-nodes-${theme}.png`, timeout: 60000 })
+      await page.screenshot({ path: `${output}/all-nodes-os-${theme}.png`, timeout: 60000 })
     }
-    await page.evaluate(() => document.querySelectorAll('.canvas-host, .canvas-page').forEach((el) => { el.classList.remove('canvas-theme-light'); el.classList.add('canvas-theme-dark') }))
+    await setSystemSchemeAndAssertDark(page, 'dark')
     // 默认工作区可见集覆盖全部六个分类，逐一核对分类图标色与飞出节点身份色。
     for (const label of ['输入与素材', '图片创作', '视频创作', '声音创作', 'AI 与自动化', '数据与代码']) {
       const category = page.getByRole('button', { name: `展开${label}节点`, exact: true })
@@ -162,6 +157,6 @@ function contrast(a, b) {
     }
     await page.screenshot({ path: `${output}/create-menu.png` })
     fs.writeFileSync(`${output}/evidence.json`, JSON.stringify(evidence, null, 2))
-    console.log(`Node colors passed: ${nodes.length} nodes, two themes, ${Object.keys(evidence.categories).length} menus, search, panel, project dialog and create menu. Minimum contrast: ${Math.min(...Object.values(evidence.themes).flat().flatMap((item) => [item.contrast, item.bodyContrast ?? Infinity])).toFixed(2)}:1`)
+    console.log(`Node colors passed: ${nodes.length} nodes, dark canvas under both OS preferences, ${Object.keys(evidence.categories).length} menus, search, panel, project dialog and create menu. Minimum contrast: ${Math.min(...Object.values(evidence.themes).flat().flatMap((item) => [item.contrast, item.bodyContrast ?? Infinity])).toFixed(2)}:1`)
   } finally { await browser.close() }
 })().catch((error) => { console.error(error); process.exitCode = 1 })

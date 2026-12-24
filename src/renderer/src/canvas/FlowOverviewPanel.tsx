@@ -1,3 +1,4 @@
+import { contextMaterialBudget } from '../../../shared/agent-flow/material-budget'
 import { publishFlowGraphFromCanvas, restoreFlowGraph } from './flow-build-actions'
 import { continueObservedFlow, controlFlowDispatch, flowDispatchAction, flowDispatchLabel, useFlowCoordinator, useFlowDispatchBusy } from './flow-controls'
 import { useFlowRunReadout } from './use-flow-run-readout'
@@ -248,8 +249,9 @@ export function FlowOverviewPanel({ editor, projectId, onClose }: FlowOverviewPa
     ? JSON.stringify([projectId, selected, overview.taskId, materialWait.waitRevision, materialWait.stageKey])
     : ''
   const materialText = materialKey && materialDraft.key === materialKey ? materialDraft.text : ''
-  const materialBytes = new TextEncoder().encode(JSON.stringify(materialText)).byteLength
-  const materialTooLarge = Boolean(materialWait?.limitBytes && materialBytes > materialWait.limitBytes)
+  const retainedBytes = materialWait?.retainedBytes ?? 0
+  const budget = contextMaterialBudget(materialText, retainedBytes, materialWait?.limitBytes ?? Infinity)
+  const materialTooLarge = budget.exceeded || new TextEncoder().encode(budget.text).byteLength > 4096
   const progress = useMemo(() => flowProgress(steps), [steps])
   const [eventPage, setEventPage] = useState({ key: '', count: 8 })
   const historyKey = JSON.stringify([projectId, selected, overview?.taskId])
@@ -354,7 +356,7 @@ export function FlowOverviewPanel({ editor, projectId, onClose }: FlowOverviewPa
         (materialKey && (!materialText.trim() || materialTooLarge))) return
     await runOperation(async () => {
       const result = await continueObservedFlow(editor, projectId, selected as TLShapeId, overview, isCurrent,
-        materialKey ? { material: materialText, materialWaitRevision: materialWait?.waitRevision } : { adoption })
+        materialKey ? { material: budget.text, materialWaitRevision: materialWait?.waitRevision } : { adoption })
       if (!result.ok && isCurrent()) toast(result.message ?? '继续流程失败，请核对运行状态。')
     }, '继续流程失败，请核对运行状态。')
   }
@@ -468,8 +470,9 @@ export function FlowOverviewPanel({ editor, projectId, onClose }: FlowOverviewPa
         )}
         {materialWait?.limitBytes !== undefined && (
           <p id="flow-material-budget" className={'fo-now-detail' + (materialTooLarge ? ' fo-material-over' : '')}>
-            {materialText.trim() ? materialBytes + ' / ' : '上限 '}{materialWait.limitBytes} 字节
-            {materialTooLarge ? '，请精简后提交。' : '（含材料格式开销）'}
+            {materialText.trim() ? budget.totalBytes + ' / ' : '上限 '}{materialWait.limitBytes} 字节
+            {retainedBytes > 0 ? '（含其他输入 ' + retainedBytes + ' 字节）' : '（含材料格式开销）'}
+            {materialTooLarge && '，请精简后提交。'}
           </p>
         )}
       </div>

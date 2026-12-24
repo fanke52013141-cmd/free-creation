@@ -39,6 +39,8 @@ function capture(
         mediaMime: shape.props.mediaMime,
         // Variable cards can source frozen output/manifest rather than their display text.
         pinnedOutput: shape.meta?.pinnedOutput,
+        storyboardFrameRefs: shape.meta?.storyboardFrameRefs,
+        storyboardFrameTakes: shape.meta?.storyboardFrameTakes,
         flowAssetRef: shape.meta?.flowAssetRef,
         compositeManifest: shape.meta?.compositeManifest,
         compositeVersion: shape.meta?.compositeVersion,

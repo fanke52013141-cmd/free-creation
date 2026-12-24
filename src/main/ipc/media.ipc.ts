@@ -1,3 +1,4 @@
+import { missingProjectImages } from './check-project-images'
 import { getDataDir } from '../store/db'
 import { emitDomainEvent } from '../diagnostics/ipc-domain-events'
 // 媒体 IPC：拖拽导入 + 系统对话框选择导入（见《技术框架与规范》§10）
@@ -987,9 +988,20 @@ export function registerMediaIpc(): void {
 
   ipcMain.handle(
     IPC.media.checkProjectFiles,
-    async (_e, projectId: string): Promise<IpcEnvelope<{ missingMediaIds: string[] }>> => {
+    async (_e, projectId: string, imageIds?: unknown): Promise<IpcEnvelope<{ missingMediaIds: string[] }>> => {
       if (typeof projectId !== 'string' || !projectId) return err('INVALID_INPUT', '项目身份无效')
       try {
+        if (imageIds !== undefined) {
+          if (!Array.isArray(imageIds) || imageIds.length > 64 ||
+              imageIds.some(id => typeof id !== 'string' || !id || id.length > 256)) {
+            return err('INVALID_INPUT', '图片校验批次无效')
+          }
+          const missingMediaIds = await missingProjectImages(projectId, imageIds)
+          emitDomainEvent('media.files_preflight', '项目图片预检完成', {
+            status: 'success', attributes: { projectId, missingCount: missingMediaIds.length }
+          })
+          return ok({ missingMediaIds })
+        }
         // 异步并发 stat：打开大项目时不再用同步 fs 逐个阻塞主进程事件循环。
         const assets = listMedia(projectId)
         const checks = await Promise.all(

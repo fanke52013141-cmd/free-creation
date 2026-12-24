@@ -28147,6 +28147,9 @@
                         "minimum": 0,
                         "maximum": 9007199254740991
                       },
+                      "paused": {
+                        "type": "boolean"
+                      },
                       "humanGate": {
                         "type": "object",
                         "properties": {
@@ -29204,6 +29207,9 @@
                         "type": "integer",
                         "minimum": 0,
                         "maximum": 9007199254740991
+                      },
+                      "paused": {
+                        "type": "boolean"
                       },
                       "humanGate": {
                         "type": "object",
@@ -31317,6 +31323,24 @@
                         "type": "string",
                         "maxLength": 120
                       },
+                      "waitRevision": {
+                        "type": "integer",
+                        "minimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "waitReason": {
+                        "type": "string",
+                        "enum": [
+                          "human",
+                          "active-child",
+                          "pending-review",
+                          "blocked",
+                          "paused"
+                        ]
+                      },
+                      "canResumeDispatch": {
+                        "type": "boolean"
+                      },
                       "contextMaterialWait": {
                         "type": "object",
                         "properties": {
@@ -31334,6 +31358,11 @@
                           "limitBytes": {
                             "type": "integer",
                             "exclusiveMinimum": 0,
+                            "maximum": 9007199254740991
+                          },
+                          "retainedBytes": {
+                            "type": "integer",
+                            "minimum": 0,
                             "maximum": 9007199254740991
                           }
                         },
@@ -31684,6 +31713,10 @@
                                 "tool",
                                 "host"
                               ]
+                            },
+                            "adoptionPending": {
+                              "type": "boolean",
+                              "const": true
                             },
                             "compositeWait": {
                               "type": "object",
@@ -46309,6 +46342,9 @@
                     "minimum": 0,
                     "maximum": 9007199254740991
                   },
+                  "paused": {
+                    "type": "boolean"
+                  },
                   "humanGate": {
                     "type": "object",
                     "properties": {
@@ -47734,6 +47770,9 @@
                     "minimum": 0,
                     "maximum": 9007199254740991
                   },
+                  "paused": {
+                    "type": "boolean"
+                  },
                   "humanGate": {
                     "type": "object",
                     "properties": {
@@ -48898,6 +48937,9 @@
                     "minimum": 0,
                     "maximum": 9007199254740991
                   },
+                  "paused": {
+                    "type": "boolean"
+                  },
                   "humanGate": {
                     "type": "object",
                     "properties": {
@@ -49513,6 +49555,9 @@
                     "minimum": 0,
                     "maximum": 9007199254740991
                   },
+                  "paused": {
+                    "type": "boolean"
+                  },
                   "humanGate": {
                     "type": "object",
                     "properties": {
@@ -50041,6 +50086,9 @@
                     "type": "integer",
                     "minimum": 0,
                     "maximum": 9007199254740991
+                  },
+                  "paused": {
+                    "type": "boolean"
                   },
                   "humanGate": {
                     "type": "object",

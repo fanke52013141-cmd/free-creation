@@ -1,6 +1,7 @@
 /* eslint-disable @typescript-eslint/no-require-imports, @typescript-eslint/explicit-function-return-type */
 const { qaOutputPath } = require('./qa-output.cjs')
 const { launchQaBrowser } = require('./qa-browser.cjs')
+const { setSystemSchemeAndAssertDark } = require('./qa-dark-canvas.cjs')
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
 function contrast(first, second) {
@@ -248,11 +249,11 @@ function contrast(first, second) {
     // All cards must remain inside the viewport at the largest tested zoom.
     await page.setViewportSize({width:Math.ceil((210 + columns * 355 + 60) * 1.5),height:4200})
     for (const theme of ['dark','light']) for (const zoom of [.75,1,1.5]) {
-      await page.evaluate(async ({theme,zoom})=>{
-        document.querySelectorAll('.canvas-host,.canvas-page').forEach(el=>{el.classList.toggle('canvas-theme-dark',theme==='dark');el.classList.toggle('canvas-theme-light',theme==='light')})
+      await setSystemSchemeAndAssertDark(page, theme)
+      await page.evaluate(async (zoom)=>{
         const editor=(await import('/src/stores/editor.ts')).useEditorStore.getState().editor
         editor.setCamera({x:0,y:0,z:zoom},{immediate:true})
-      },{theme,zoom})
+      },zoom)
       await page.waitForTimeout(100)
       const cameraProbe = await page.evaluate(async () => {
         const editor = (await import('/src/stores/editor.ts')).useEditorStore.getState().editor
@@ -264,6 +265,6 @@ function contrast(first, second) {
       const descriptions=await page.locator('.node-standard-description').evaluateAll(els=>els.map(el=>({height:getComputedStyle(el).height,color:getComputedStyle(el).color,background:getComputedStyle(el.closest('.node-card')).backgroundColor})))
       for (const d of descriptions) {assert.equal(d.height,'36px');assert.ok(contrast(d.color,d.background)>=4.5,`${theme} description contrast ${contrast(d.color,d.background)}`)}
     }
-    console.log('全部节点几何、主动作、文本增长/回落、手动边界、恢复自动、旧尺寸/快照恢复、深浅主题与三档缩放通过')
+    console.log('全部节点几何、主动作、文本增长/回落、手动边界、恢复自动、旧尺寸/快照恢复、两种系统配色偏好下的暗色画布与三档缩放通过')
   } finally { await browser.close() }
 })().catch((error) => { console.error(error); process.exitCode = 1 })

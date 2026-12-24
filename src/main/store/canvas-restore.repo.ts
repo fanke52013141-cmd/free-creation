@@ -153,12 +153,15 @@ function availableMedia(projectId: string, snapshot: unknown): Set<string> {
     if (!targets.has(asset.id)) continue
     try {
       const path = join(getDataDir(), asset.path)
-      if (lstatSync(path).isFile()) {
+      const stat = lstatSync(path)
+      if (stat.isFile() && (asset.kind !== 'image' || stat.size > 0)) {
         accessSync(path, constants.R_OK)
         available.add(asset.id)
       }
-    } catch {
-      /* A missing/unreadable file is not restorable. */
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code
+      if (code !== 'ENOENT' && code !== 'ENOTDIR')
+        fail('SNAPSHOT_UNRESTORABLE', '无法核对目标版本的素材文件，请稍后重试；未修改画布')
     }
   }
   return available

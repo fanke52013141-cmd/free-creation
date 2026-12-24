@@ -580,7 +580,10 @@ export function installBrowserMock(): void {
       ok: true,
       data: demoRecipes.get(`${input.projectId}:${input.mediaId}`) ?? null
     }),
-    checkProjectMediaFiles: () => Promise.resolve({ ok: true, data: { missingMediaIds: [] } }),
+    checkProjectMediaFiles: (projectId: string, imageIds?: string[]) => Promise.resolve({
+      ok: true, data: { missingMediaIds: (imageIds ?? []).filter(id =>
+        !media.list(projectId).some(asset => asset.id === id && asset.kind === 'image')) }
+    }),
     listMedia: (projectId: string) => Promise.resolve({ ok: true, data: media.list(projectId) }),
     deleteMedia: (id, projectId) => Promise.resolve({
       ok: true, data: media.list(projectId).some((asset) => asset.id === id) && media.remove(id)

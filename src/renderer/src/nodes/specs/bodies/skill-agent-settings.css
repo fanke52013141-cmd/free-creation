@@ -362,8 +362,3 @@
     margin: 0;
   }
 }
-
-/* A light canvas is not the ink color for a cyan primary action. */
-.canvas-theme-light .cap-dialog .modal-btn-primary {
-  --primary-ink: var(--txt);
-}

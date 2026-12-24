@@ -1678,6 +1678,7 @@ GUI 节点流面板条目卡片移除「运行」按钮（运行走画布既有�
 画布和选区沿用每节点 `workflow.task_queued/admitted/cancelled`。共享网关另以
 `generation.queue.waiting/admitted/cancelled/failed` 记录通道或项目限额等待及出队耗时；
 与供应商请求起止分开。只允许短连接 ID、诊断关联与耗时，无提示词、密钥、远端 URL 或响应。
+跨连接调度仅复用现有排队/准入事件；连接提示解析不代表已发起模型请求，不重复记录或打印模型凭据。
 项目额度写入的完成/失败由 `project.generation_concurrency.saved/failed` 记录。
 人工决策及供应商已受理回执仍由原路径记录；待派发队列不跨重启恢复。
 
@@ -1698,6 +1699,10 @@ graph.get 复用已有读操作诊断，仅调整输出投影与分页，不新�
 - `graph.runPlan`、`graph.execute`、`run.get/wait/cancel` 复用 `agent.access.*`；主进程先记录唯一任务 ID 再发往权威画布。宿主实际开始与终态走 `agent.access.task_*`，整图事件标记 `operation=graph.execute`。可重查的不确定回执、取消已登记和宿主收到取消不等于已经停止；人工接管记 `handed-off`，不记成功或取消。
 - 画布仍用原 `workflow.*`、`node.*` 与生成队列日志，不加第二套节点轨迹。日志只关联项目、任务与稳定错误码；不增加原始画布、文本、媒体路径、提示词、范围摘要或模型请求正文。任务账本的范围摘要不写入诊断属性。
 - 服务、执行器和桌面桥用独立项目做情况覆盖；关闭工作台的编译后 transport 与打开桌面的正向验收分别记录，不用测试夹具替代真实 Electron 会话。
+
+### 分镜首帧：确认、恢复与复用
+
+整图确认仍以原有 `REVISION_CONFLICT` 拒绝已变更的逐镜参考或重做标记，不记录引用或画面。恢复与备份沿用原有缺失计数与拒绝回执。循环复用和查看首帧只调用现有本地 `media.files_preflight`：记录项目标识、缺失数或读取失败阶段，不记录路径、图片、提示词或原始镜头列表。缺失项不走生成队列；只有显式重做才重新进入原有确认和模型调用链。
 
 ### 999555999 文生图适配
 画布与本机 Agent 调用同一 image.generate 网关，沿用 model.request.started/completed/failed，供应商排队沿用 generation.queue.*。专用适配只记录接口状态/次数，不抄录异常正文、含凭据的 URL、提示词、生成响应或环境变量。命令行的本地元数据（非诊断日志）允许存放用户要求的 prompt、revised_prompt 和 usage，入盘前脱敏。基于 URL 的产物下载独立于生成请求；日志只包含固定失败类目，不记录带签名的 URL，也不向下载站发送用户凭据。真实断连重试可能重复计费，不声称供应商支持幂等。

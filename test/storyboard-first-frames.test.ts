@@ -81,11 +81,15 @@ it('canvas Run: 9 independently referenced first frames, one missing reference n
   const restore = installWindowApi({
     ...fullModelCatalogApi(),
     listMedia: async () => ({ ok: true, data: catalog }),
+    checkProjectMediaFiles: async (_p: string, ids: string[]) => ({
+      ok: true, data: { missingMediaIds: ids.filter(id => !catalog.some(a => a.id === id)) }
+    }),
     gateway: {
       ...(makeChatGatewayApi().gateway as object),
       imageGenerate: async (input: { prompt: string; referenceMediaIds: string[] }) => {
         const shot = 'S' + input.prompt.match(/镜头(\d+)/)?.[1]
         receipts.push({ shot, ids: input.referenceMediaIds })
+        catalog.push(propsFor(shot + '-' + receipts.length))
         return mediaEnvelopeOk(
           shot + '-' + receipts.length,
           'projects/' + project + '/media/' + shot + '.png',
@@ -151,7 +155,7 @@ it('canvas Run: 9 independently referenced first frames, one missing reference n
     expect(repaired.map((s) => s.source.itemId)).toEqual(rows.map((s) => s.id).reverse())
     expect(receipts).toHaveLength(9)
     for (const item of firstFrameItems(rows, pins))
-      expect(storyboardCurrentFrameIds(editor, 'board', item)).toEqual([expect.stringContaining(String(item.id) + '-')])
+      expect(await storyboardCurrentFrameIds(editor, 'board', item, project)).toEqual([expect.stringContaining(String(item.id) + '-')])
     for (const x of repaired)
       expect(x.outputs?.gen?.['out-image']?.mediaId).toContain(x.source.itemId + '-')
     for (const row of receipts)

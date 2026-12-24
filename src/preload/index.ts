@@ -664,9 +664,9 @@ const api = {
     mediaId: string
   }): Promise<IpcEnvelope<ArtifactRecipe | null>> => ipcRenderer.invoke(IPC.media.getRecipe, input),
   checkProjectMediaFiles: (
-    projectId: string
+    projectId: string, imageIds?: string[]
   ): Promise<IpcEnvelope<{ missingMediaIds: string[] }>> =>
-    ipcRenderer.invoke(IPC.media.checkProjectFiles, projectId),
+    ipcRenderer.invoke(IPC.media.checkProjectFiles, projectId, imageIds),
   listMedia: (projectId: string): Promise<IpcEnvelope<MediaAsset[]>> =>
     ipcRenderer.invoke(IPC.media.list, projectId),
   deleteMedia: (mediaId: string, projectId: string): Promise<IpcEnvelope<boolean>> =>

@@ -53,6 +53,31 @@ export function LibraryCategoryEditor({
   const [nameInvalid, setNameInvalid] = useState(false)
   const [busy, setBusy] = useState(false)
   const nameRef = useRef<HTMLInputElement>(null)
+  // Compare the immutable draft only on dismissal, not on each keystroke.
+  const [originalDraft] = useState(draft)
+  const confirmingClose = useRef(false)
+  const requestClose = async (): Promise<void> => {
+    if (busy || confirmingClose.current) return
+    if (draft === originalDraft || JSON.stringify(draft) === JSON.stringify(originalDraft)) {
+      onClose()
+      return
+    }
+    // Clicking a backdrop can leave focus on body. Give the confirmation
+    // a valid return target in the editor in that case.
+    const dialog = nameRef.current?.closest('[role="dialog"]')
+    if (!dialog?.contains(document.activeElement)) nameRef.current?.focus({ preventScroll: true })
+    confirmingClose.current = true
+    try {
+      if (await useConfirmStore.getState().confirm({
+        title: '放弃未保存的修改？',
+        cancelText: '继续编辑',
+        confirmText: '放弃修改',
+        danger: true
+      })) onClose()
+    } finally {
+      confirmingClose.current = false
+    }
+  }
   const updateSlot = (id: string, patch: Partial<LibraryNodeSlot>): void =>
     setDraft((current) => ({
       ...current,
@@ -100,6 +125,7 @@ export function LibraryCategoryEditor({
       }
     }))
   const save = async (): Promise<void> => {
+    if (busy || confirmingClose.current) return
     setError('')
     if (!draft.name.trim()) {
       setNameInvalid(true)
@@ -157,7 +183,8 @@ export function LibraryCategoryEditor({
       // 2026-11-21 迁到 ModalShell 时漏了这个类，聚焦回落到 library.css 的全局蓝色
       // box-shadow（test-browser-library-forms.cjs 断言失败）。只加作用域类，不套用旧壳布局。
       className="library-category-dialog"
-      onClose={() => !busy && onClose()}
+      onClose={() => void requestClose()}
+      closeDisabled={busy}
       closeOnEscape={!busy}
       closeOnOverlay={!busy}
       initialFocusRef={nameRef}
@@ -172,7 +199,7 @@ export function LibraryCategoryEditor({
             type="button"
             className={modalBtn('secondary')}
             disabled={busy}
-            onClick={onClose}
+            onClick={() => void requestClose()}
           >
             取消
           </button>

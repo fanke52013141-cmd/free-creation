@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { describe, expect, it, vi } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { ServerResponse } from 'node:http'
 import { FlowGraphSchema } from '../src/shared/agent-flow/flow-graph'
 import {
@@ -34,8 +34,11 @@ import {
   scopedGraph,
   sendTool,
   shapeId,
-  sink
+  sink,
+  useNodeFetchAbortSignals
 } from './helpers/agent-flow-minimum-input-fixture'
+
+beforeEach(useNodeFetchAbortSignals)
 
 // Native SQLite + real OpenAI-compatible SDK/HTTP on an isolated loopback and the production Flow
 // host/renderer execution bridge. No actual third-party Skill, credentials, provider, or live tools.

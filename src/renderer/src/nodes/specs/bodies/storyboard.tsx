@@ -1,4 +1,5 @@
 import { NodeIdentity, NodePrimaryButton } from '../../../canvas/NodePresentation'
+import { useAppStore } from '../../../stores/app'
 import { storyboardCurrentFrameIds } from '../../../canvas/storyboard-frame-results'
 import { firstFrameItems, type ShotReferencePin } from '@shared/engine/storyboard-frames'
 import { StoryboardShotReferences } from '../../StoryboardShotReferences'
@@ -319,10 +320,16 @@ export function StoryboardBody({ shape }: NodeBodyProps): React.JSX.Element {
                         meta: { storyboardFrameRefs: JSON.parse(JSON.stringify({ ...frameRefs, [shot.id]: pins })) } })
                     }} />
                   <div className="storyboard-row-action-buttons">
-                    <button type="button" aria-label={`查看镜头 ${i + 1} 首帧`} onClick={() => {
+                    <button type="button" aria-label={`查看镜头 ${i + 1} 首帧`} onClick={async () => {
                       const current = firstFrameItems(data.shots, frameRefs, retakes)[i]
-                      const ids = new Set(storyboardCurrentFrameIds(editor, shape.id, current))
-                      if (!ids.size) return toast('本镜还没有与当前描述和参考图匹配的首帧')
+                      const projectId = useAppStore.getState().currentProject?.id
+                      if (!projectId) return
+                      let ids: Set<string>
+                      try {
+                        ids = new Set(await storyboardCurrentFrameIds(editor, shape.id, current, projectId))
+                      } catch { return toast('无法核对首帧文件，请重试') }
+                      if (useAppStore.getState().currentProject?.id !== projectId) return
+                      if (!ids.size) return toast('本镜没有可用的匹配首帧；如文件已删除，可标记本镜重做')
                       const cards = editor.getCurrentPageShapes().filter(card => card.type === 'node-card' &&
                         ids.has((card as NodeCardShape).props.mediaId))
                       if (!cards.length) return toast('首帧已生成，画布资产卡已移除；请从循环记录查看')

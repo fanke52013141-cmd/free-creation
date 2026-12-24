@@ -73,7 +73,36 @@ async function main() {
       await page.keyboard.type('slot-'+n)
       if(n===3) await capture(page,'LIB-02')
     }
-    await button(category,'取消').click()
+    const categoryName=category.getByLabel('分类名称',{exact:true})
+    await categoryName.fill('素材整理·角色'); await slot.last().fill('衣着细节')
+    await page.evaluate(()=>{
+      window.categorySaveCalls=0
+      window.api.saveLibraryCategory=async()=>{window.categorySaveCalls++;return {ok:false,error:{message:'保存失败，请重试'}}}
+    })
+    for(const action of ['Escape','backdrop','关闭','取消']) {
+      await slot.last().focus()
+      if(action==='Escape') await page.keyboard.press('Escape')
+      else if(action==='backdrop') await page.mouse.click(10,10)
+      else await button(category,action).click()
+      await confirm.waitFor()
+      await page.waitForFunction(()=>document.activeElement?.textContent==='继续编辑')
+      if(action==='Escape') {await capture(page,'LIB-08');await page.keyboard.press('Escape')}
+      else await button(confirm,'继续编辑').click()
+      await confirm.waitFor({state:'detached'})
+      assert.equal(await categoryName.inputValue(),'素材整理·角色')
+      assert.equal(await slot.count(),3);assert.equal(await slot.last().inputValue(),'衣着细节')
+      assert.ok(await category.evaluate(el=>el.contains(document.activeElement)))
+    }
+    assert.equal(await page.evaluate(()=>window.categorySaveCalls),0)
+    await button(category,'保存分类').click()
+    await category.getByText('保存失败，请重试').waitFor()
+    assert.equal(await slot.last().inputValue(),'衣着细节')
+    await button(category,'取消').click();await button(confirm,'放弃修改').click()
+    await category.waitFor({state:'detached'})
+    assert.equal(await page.evaluate(()=>window.categorySaveCalls),1)
+    await button(page,'新建分类').click()
+    assert.equal(await categoryName.inputValue(),'');assert.equal(await slot.count(),1)
+    await page.keyboard.press('Escape');await category.waitFor({state:'detached'})
     await button(page,'返回项目列表').click()
     for (const size of [{width:1366,height:768},{width:1024,height:650}]) {
       await page.setViewportSize(size)
@@ -144,7 +173,7 @@ async function main() {
     assert.equal(await button(image,'定位来源').count(),0)
     await image.hover(); await capture(page,'LIB-06')
     await first.hover(); await button(first,'定位来源').click()
-    console.log('PASS: LIB-01..07; clean/dirty close, slot focus, result counts, action hitboxes, protocol return, source visibility and single video drag')
+    console.log('PASS: LIB-01..08; clean/dirty close, slot focus, result counts, action hitboxes, protocol return, source visibility and single video drag')
   } finally { await browser.close() }
 }
 main().catch(error=>{console.error(error);process.exitCode=1})

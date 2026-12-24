@@ -174,6 +174,7 @@ function taskDto(view: FlowAgentView): Record<string, unknown> {
         }
       : {}),
     waitRevision: view.waitRevision,
+    ...(typeof view.paused === 'boolean' ? { paused: view.paused } : {}),
     ...(view.humanGate ? { humanGate: view.humanGate } : {}),
     ...(view.humanDecisionPending ? { humanDecisionPending: view.humanDecisionPending } : {}),
     decisions: view.decisions,
@@ -244,6 +245,7 @@ function inspectCoordinationReadOnly(projectId: string, nodeId: string): FlowAge
     waitKind: waitReason === 'human' ? 'human' : null,
     ...(waitReason ? { waitReason } : {}),
     waitRevision: run.waitRevision,
+    paused: run.paused,
     decisions: run.decisions,
     tools: run.children.length,
     code: run.code,

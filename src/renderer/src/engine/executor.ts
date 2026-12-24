@@ -9,6 +9,7 @@
 //
 // 节点卡片内的手动生成与全局运行共用同一输出投影（nodes/nodeValues.ts），
 // 因此执行器只需把运行结果写回 shape props / meta，投影交给运行器统一处理。
+import { missingFrameImages } from './storyboard-media'
 import { humanTaskContext } from '@shared/agent-flow/human-task-view'
 import type { Editor, TLShapeId } from 'tldraw'
 import { compositeVersionKey } from '@shared/composite/expansion'
@@ -59,6 +60,7 @@ import { toast } from '../stores/toast'
 import { useConfirmStore } from '../stores/confirm'
 import { deriveRunPlan, formatRunPlan, paidReruns, type RunPlanEntry } from './run-plan'
 import { compileIterationGraph, type IterationGraphPlan } from './topology'
+import { connectionLaneResolver } from './connection-lanes'
 import { runReadyCanvasSegments } from './ready-canvas-segments'
 import { prepareIsolatedCompositeStep } from './isolated-composite-topology'
 import { iterationBodyFingerprint } from './iteration-fingerprint'
@@ -134,6 +136,7 @@ interface RunControl {
 
 interface WorkflowContext {
   handoffStandaloneHuman?: boolean
+  canvasLanes?: ReadonlyMap<string, string | undefined>
   plan?: IterationGraphPlan
   iteration?: NodeExecutionContext['iteration']
   ownsNode?: () => boolean
@@ -330,7 +333,7 @@ function cancelRunControl(control: RunControl, originKey?: string): void {
   releasePause(control)
   fireCancelListeners(control)
   for (const task of useResourceQueue.getState().tasks) {
-    if (task.status === 'queued' && task.key !== originKey && queuedControls.get(task.key) === control)
+    if (task.status !== 'running' && task.key !== originKey && queuedControls.get(task.key) === control)
       task.cancel()
   }
   if (activeWorkflow === control) useEngineStore.getState().setStopping()
@@ -1047,6 +1050,7 @@ async function invokeExecutor(
     iteration: ctx.iteration,
     contextMaterial: ctx.contextMaterial,
     expectedAgentResume: ctx.expectedAgentResume,
+    missingFrameImages: ids => missingFrameImages(ctx.projectId, ids),
     resolveHumanTaskMedia: async (kind, mediaId) => {
       const response = await window.api.listMedia(ctx.projectId)
       const media = response.ok
@@ -1262,6 +1266,9 @@ async function invokeExecutor(
       return { status: 'failed', diagnosticPhase: 'input', reason: plan.invalidScope ?? '循环体存在循环依赖' }
     if (body?.external.some(({ from }) => !ctx.outputs.get(from.nodeId)?.[from.portId]))
       return { status: 'failed', diagnosticPhase: 'input', reason: '循环体的外部输入尚未就绪，请先运行上游节点' }
+    nodeCtx.frameGeneratorIds = outgoing
+      .filter(e => e.fromPortId === 'out-item' && e.toPortId === 'in-prompt' && plan.byId.get(e.nodeId)?.type === 'image-gen')
+      .map(e => e.nodeId)
     nodeCtx.bodyFingerprint = iterationBodyFingerprint(plan, node.id, ctx.outputs)
     const invocation: WorkflowContext = {
       ...ctx, plan, projection: undefined, subflowBaseInputs: new Map()
@@ -1548,12 +1555,20 @@ async function executeNodeOnce(
   }
   const resourceNodeId = ctx.itemRunId ? `${node.id}::${ctx.itemRunId}` : node.id
   const taskKey = `${ctx.projectId}/${resourceNodeId}`
+  const resource = nodeResource(node, ctx.projectId)
+  // Composite dispatch, iteration items and leased Flow commands own an explicit
+  // admission/stop boundary. Do not insert a second phase into their fixed plan.
+  const ownedPlan = ctx.compositeRunContext || ctx.itemRunId || ctx.command
+  const connectionId = resource !== 'provider' || ownedPlan ? undefined : ctx.canvasLanes?.has(node.id)
+    ? ctx.canvasLanes.get(node.id)
+    : connectionLaneResolver(ctx.providers, executionGateway(ctx.token, ctx.projectId))(node)
   const pending = acquireNodeResource({
     projectId: ctx.projectId,
     nodeId: resourceNodeId,
     ownerNodeId: node.id,
     label: node.title || node.type,
-    resource: nodeResource(node, ctx.projectId),
+    resource,
+    connectionId,
     workload: nodeGenerationWorkload(node),
     stopsWorkflow: ctx.token === activeWorkflow,
     cancel: () => cancelRunControl(ctx.token, taskKey)
@@ -1580,7 +1595,7 @@ async function executeNodeOnce(
   queuedControls.set(taskKey, ctx.token)
   const stopQueued = dispatchGate?.onStop(() => {
     if (queuedControls.get(taskKey) !== ctx.token) return
-    useResourceQueue.getState().tasks.find((task) => task.key === taskKey && task.status === 'queued')?.cancel()
+    useResourceQueue.getState().tasks.find((task) => task.key === taskKey && task.status !== 'running')?.cancel()
   })
   emitWorkflowEvent('workflow.task_queued', '节点进入资源调度', ctx)
   if (node.type === 'video') {
@@ -3008,9 +3023,18 @@ async function runCanvasSchedule(
       .every((port) => supplied.some((input) => input.nodeId === node.id && input.portId === port.id) ||
         (!port.required && options.skippedPorts?.some((input) => input.nodeId === node.id && input.portId === port.id)))
   }
+  const lanes = new Map<string, string | undefined>()
+  ctx = { ...ctx, canvasLanes: lanes }
   return runReadyCanvasSegments(order, canOverlap,
     (node) => (plan.incoming.get(node.id) ?? []).map((edge) => edge.from.nodeId),
-    runOne, () => ctx.token.cancelled)
+    runOne, () => ctx.token.cancelled, async (nodes) => {
+      const resolveLane = connectionLaneResolver(ctx.providers, executionGateway(ctx.token, ctx.projectId))
+      // Bound discovery as well as execution. No work past an interactive barrier
+      // is looked up; cancellation cannot start provider work as a side effect.
+      for (let cursor = 0; cursor < nodes.length && !ctx.token.cancelled; cursor += 8)
+        await Promise.all(nodes.slice(cursor, cursor + 8).map(async n => { lanes.set(n.id, await resolveLane(n)) }))
+      return lanes
+    })
 }
 
 export async function runWorkflow(

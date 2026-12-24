@@ -11,7 +11,7 @@ import { graphCanvasVersion } from './graph-canvas-version'
 import { createHash } from 'node:crypto'
 import { Annotation, StateGraph, START, END } from '@langchain/langgraph'
 import { AsyncLocalStorageProviderSingleton } from '@langchain/core/singletons'
-import type { ProjectFile, PortDecl } from '../../shared/types'
+import type { ProjectFile, CanvasNode, PortDecl } from '../../shared/types'
 import {
   AgentNodeConfigSchema,
   ReviewNodeConfigSchema,
@@ -64,12 +64,14 @@ import {
 import {
   assembleContextManifest,
   buildContextManifest,
-  contextManifestBlocking
+  contextManifestBlocking,
+  uniqueContextContributions
 } from '../../shared/agent-flow/context-manifest'
 import {
   composeExecutionEnvelope,
   type ExecutionEnvelope
 } from '../../shared/agent-flow/execution-envelope'
+import { contextMaterialBudget } from '../../shared/agent-flow/material-budget'
 import { canonicalFlowJson } from '../../shared/agent-flow/semantic-revision'
 import type { AgentModelPort } from './runtime'
 import type { FlowAgentDesktopHost } from './desktop-host'
@@ -113,6 +115,14 @@ import {
 } from './coordinator-reviews'
 
 type Identity = { projectId: string; nodeId: string }
+type MaterialEdgePlan = { edge: FlowGraph['edges'][number]; manifest: ContextManifest }
+type CapabilityMaterialPlan = {
+  materialPortId: string
+  materialRefs: Map<FlowGraph['edges'][number], AgentFlowAssetRef>
+  retainedPlans: MaterialEdgePlan[]
+  preserved: ContextManifest['entries']
+  retainedBytes: number
+}
 const hash = (value: unknown): string =>
   createHash('sha256').update(canonicalFlowJson(value)).digest('hex')
 function scopeRevision(
@@ -676,6 +686,18 @@ export class FlowCoordinatorHost {
       const waitingStage = run.contextWaitStageKey
       if (input.contextMaterial && (run.code !== 'FLOW_CONTEXT_OVER_BUDGET' || !waitingStage))
         throw new AgentRuntimeError('FLOW_CONTEXT_MATERIAL_UNEXPECTED', 'resume')
+      // Refuse before consuming the event ID, transitioning state, or starting a command.
+      // Rejected edits can be corrected on exactly the same human wait after a restart.
+      if (input.contextMaterial && run.contextWaitLimitBytes !== undefined) {
+        const waiting = run
+        const material = input.contextMaterial
+        const limit = run.contextWaitLimitBytes
+        this.db.transaction(() => {
+          const retained = waiting.contextWaitRetainedBytes ?? this.previousMaterialReservation(waiting, file)
+          if (contextMaterialBudget(material, retained, limit).exceeded)
+            throw new AgentRuntimeError('FLOW_CONTEXT_OVER_BUDGET', 'graph-context')
+        })()
+      }
     } else run = this.bind(input)
     const fixed = run!
     if (this.active.has(taskKey(fixed)))
@@ -1613,24 +1635,7 @@ export class FlowCoordinatorHost {
       }
     }
     const file = this.check(run)
-    const nodeById = new Map(file.nodes.map((node) => [node.id, node]))
-    const publicPorts = new Map<string, PortDecl[]>()
-    const isRequiredInput = (nodeId: string, portId: string): boolean => {
-      const node = nodeById.get(nodeId)
-      if (graph.inputProtocol === 'scoped-v2' && node?.type === 'composite') {
-        const ports = publicPorts.get(nodeId) ?? scopedCompositePublicInputs(this.db, file, nodeId, graph)
-        publicPorts.set(nodeId, ports)
-        return ports.some((p) => p.id === portId && p.required)
-      }
-      if (!node?.ports.some((port) => port.dir === 'in' && port.id === portId && port.required)) {
-        return false
-      }
-      if (node.type !== 'composite') return true
-      const manifest = readCompositeInstanceManifest(shape(file, nodeId))
-      return !manifest?.inputs.some((port) =>
-        `in-${port.id}` === portId && port.defaultValue !== undefined
-      )
-    }
+    const isRequiredInput = this.requiredGraphInput(file, graph)
     this.recordStageDeliveries(run)
     const bodies = loopBodyInfo(graph)
     const loopIterations = { ...(run.loopIterations ?? {}) }
@@ -1641,13 +1646,7 @@ export class FlowCoordinatorHost {
       if (review.state === 'passed') delivered.add(review.nodeId)
     }
     let facts = this.graphFacts(run, { bodies, loopIterations })
-    const executionSkipped = new Set(run.children
-      .filter((child) => {
-        if (child.state !== 'skipped') return false
-        const body = [...bodies.values()].find((info) => info.body.has(child.nodeId))
-        return !body || (child.round ?? 1) === (loopIterations[body.carrierId] ?? 1)
-      })
-      .map((child) => child.nodeId))
+    const executionSkipped = this.executionSkipped(run, bodies, loopIterations)
     let route = nextReadyNodes(
       graph, facts, delivered, loopIterations, isRequiredInput, executionSkipped
     )
@@ -1955,6 +1954,7 @@ export class FlowCoordinatorHost {
   ): Promise<boolean> {
     if (run.contextWaitStageKey === (options.stageKey ?? next.nodeId)) {
       run.contextWaitStageKey = undefined
+      run.contextWaitRetainedBytes = undefined
       run.contextWaitLimitBytes = undefined
     }
     const assignmentInput = { ...input }
@@ -2014,6 +2014,171 @@ export class FlowCoordinatorHost {
       envelope ? new Map([[next.nodeId, envelope]]) : undefined,
       input.routedInputEdgeIds
     )
+  }
+
+  private requiredGraphInput(file: ProjectFile, graph: FlowGraph) {
+    const nodeById = new Map(file.nodes.map((node) => [node.id, node]))
+    const publicPorts = new Map<string, PortDecl[]>()
+    return (nodeId: string, portId: string): boolean => {
+      const node = nodeById.get(nodeId)
+      if (graph.inputProtocol === 'scoped-v2' && node?.type === 'composite') {
+        const ports = publicPorts.get(nodeId) ?? scopedCompositePublicInputs(this.db, file, nodeId, graph)
+        publicPorts.set(nodeId, ports)
+        return ports.some((p) => p.id === portId && p.required)
+      }
+      if (!node?.ports.some((port) => port.dir === 'in' && port.id === portId && port.required)) {
+        return false
+      }
+      if (node.type !== 'composite') return true
+      const manifest = readCompositeInstanceManifest(shape(file, nodeId))
+      return !manifest?.inputs.some((port) =>
+        `in-${port.id}` === portId && port.defaultValue !== undefined
+      )
+    }
+  }
+
+  private executionSkipped(
+    run: CoordinationRun, bodies: Map<string, LoopBodyInfo>, loopIterations: Record<string, number>
+  ): Set<string> {
+    return new Set(run.children
+      .filter((child) => {
+        if (child.state !== 'skipped') return false
+        const body = [...bodies.values()].find((info) => info.body.has(child.nodeId))
+        return !body || (child.round ?? 1) === (loopIterations[body.carrierId] ?? 1)
+      })
+      .map((child) => child.nodeId))
+  }
+
+  private previousMaterialReservation(run: CoordinationRun, file: ProjectFile): number {
+    if (!run.config.graph) return 0
+    const graph = flowBusinessGraph(run.config.graph)
+    const stage = graph.nodes.find((item) => item.nodeId === run.contextWaitStageKey)
+    if (stage?.kind !== 'capability' || !stage.inputs) return 0
+    const node = file.nodes.find((item) => item.id === stage.nodeId)
+    if (!node) throw new AgentRuntimeError('FLOW_GRAPH_SCOPE_INVALID', 'graph-context')
+    const bodies = loopBodyInfo(graph)
+    const iterations = run.loopIterations ?? {}
+    const facts = this.graphFacts(run, { bodies, loopIterations: iterations })
+    const delivered = this.roundScopedDelivered(run, bodies, iterations)
+    for (const review of run.reviews ?? []) if (review.state === 'passed') delivered.add(review.nodeId)
+    const { edgeState } = flowRouteState(graph, facts, delivered, iterations,
+      this.requiredGraphInput(file, graph), this.executionSkipped(run, bodies, iterations))
+    const body = [...bodies.values()].find((loop) => loop.body.has(stage.nodeId))
+    const round = body ? (iterations[body.carrierId] ?? 1) : iterations[stage.nodeId]
+    const taskId = this.graphStageTaskId(run, stage.nodeId, round)
+    return this.capabilityMaterialPlan(run, file, node, stage, facts, taskId,
+      this.selectedIncomingEdges(run, stage, graph, facts, edgeState), 'preview').retainedBytes
+  }
+
+  /** Resolve the very same pinned ports for admission, the UI budget and command dispatch. */
+  private capabilityMaterialPlan(
+    run: CoordinationRun, file: ProjectFile, node: CanvasNode, next: FlowNode, facts: StageEntryFacts,
+    taskId: string, selectedEdges: FlowGraph['edges'], mode: 'preview' | 'dispatch'
+  ): CapabilityMaterialPlan {
+    const materialRefs = new Map<FlowGraph['edges'][number], AgentFlowAssetRef>()
+    const inputPorts = node.ports.filter((port) => port.dir === 'in')
+    const materialEdges = selectedEdges
+    const portOf = (edge: FlowGraph['edges'][number]): PortDecl | undefined =>
+      inputPorts.find((port) => port.id === edge.to.portId)
+    const textPorts = [
+      ...new Set(
+        materialEdges
+          .filter((edge) => ['text', 'markdown'].includes(portOf(edge)?.type ?? ''))
+          .map((edge) => edge.to.portId)
+      )
+    ]
+    if (textPorts.length > 1)
+      throw new AgentRuntimeError('FLOW_CONTEXT_MATERIAL_AMBIGUOUS', 'graph-context')
+    let materialPortId: string
+    if (textPorts.length === 1) materialPortId = textPorts[0]
+    else {
+      const anyPorts = [
+        ...new Set(
+          materialEdges
+            .filter((edge) => {
+              const port = portOf(edge)
+              return port?.type === 'any' && port.cardinality === 'one'
+            })
+            .map((edge) => edge.to.portId)
+        )
+      ]
+      if (anyPorts.length !== 1)
+        throw new AgentRuntimeError(
+          anyPorts.length > 1
+            ? 'FLOW_CONTEXT_MATERIAL_AMBIGUOUS'
+            : 'FLOW_CONTEXT_MATERIAL_UNSUPPORTED',
+          'graph-context'
+        )
+      materialPortId = anyPorts[0]
+    }
+    const plans: MaterialEdgePlan[] = []
+    for (const edge of materialEdges) {
+      // This entire target is replaced. Its immutable delivery was already validated to build the original manifest.
+      if (edge.to.portId === materialPortId) continue
+      const upstream = run.children
+        .filter((child) => child.nodeId === edge.from.nodeId && child.state === 'completed')
+        .at(-1)
+      if (!upstream) throw new AgentRuntimeError('FLOW_HANDOFF_INPUT_REJECTED', 'graph-capability')
+      const port = portOf(edge)
+      if (!port) throw new AgentRuntimeError('AGENT_INPUT_TYPE_UNSUPPORTED', 'graph-capability')
+      let ref = upstream.outputs.find(
+        (output) =>
+          output.sourceNodeId === edge.from.nodeId && output.sourcePortId === edge.from.portId
+      )
+      let value: FlowAssetValue
+      if (ref) value = this.assets.resolveInputs(run.projectId, [ref])[0]!.value
+      else {
+        try {
+          const request = {
+            projectId: run.projectId,
+            nodeId: edge.from.nodeId,
+            portId: edge.from.portId,
+            submissionId: `cap-input:${hash([taskId, edge.from.nodeId, edge.from.portId, edge.to.portId])}`,
+            expectedGraphVersion: file.meta.graphVersion,
+            traceId: run.traceId,
+            spanId: run.spanId
+          }
+          // Never commit an alias while merely estimating the human wait. A later layout
+          // save may advance graphVersion, but must not conflict with a phantom first submit.
+          if (mode === 'preview') value = this.assets.previewSubmission(request)
+          else {
+            const version = this.assets.submit(request)
+            ref = version.ref
+            value = version.value
+          }
+        } catch (error) {
+          if (
+            port.required === false &&
+            error instanceof FlowAssetError &&
+            error.code === 'ASSET_OUTPUT_UNAVAILABLE'
+          )
+            continue
+          throw error
+        }
+      }
+      if (ref) materialRefs.set(edge, ref)
+      const sourceFact = facts.deliveries.find(
+        (delivery) => delivery.stageKey === edge.from.nodeId
+      )
+      plans.push({
+        edge,
+        manifest: buildContextManifest(next.nodeId, next.inputs!, [
+          {
+            stageKey: edge.from.nodeId,
+            nodeId: edge.from.nodeId,
+            outputs: [value],
+            humanDecided: sourceFact?.humanDecided ?? false,
+            ...(sourceFact?.handoffNote ? { handoffNote: sourceFact.handoffNote } : {})
+          }
+        ], { includeAllCandidates: true })
+      })
+    }
+    const retainedPlans = plans.filter((plan) => plan.manifest.entries.length > 0)
+    // Preserve the exact per-edge values. assembleContextManifest performs the
+    // only global dedupe, so a prior global projection cannot drop or swap them.
+    const preserved = retainedPlans.flatMap((plan) => plan.manifest.entries)
+    const retainedBytes = uniqueContextContributions(preserved).reduce((sum, entry) => sum + entry.bytes, 0)
+    return { materialPortId, materialRefs, retainedPlans, preserved, retainedBytes }
   }
 
   /**
@@ -2077,13 +2242,15 @@ export class FlowCoordinatorHost {
     let contextManifest: ContextManifest | undefined
     let selectedEdges: FlowGraph['edges'] | undefined
     let materialIncoming: FlowGraph['edges'] | undefined
-    const materialRefs = new Map<FlowGraph['edges'][number], AgentFlowAssetRef>()
+    let materialRefs = new Map<FlowGraph['edges'][number], AgentFlowAssetRef>()
     if (next.inputs) {
       const original = buildContextManifest(next.nodeId, next.inputs, facts.deliveries)
       contextManifest = original
       selectedEdges = this.selectedIncomingEdges(run, next, graph, facts, edgeState)
-      if (!material && next.inputs.overflow === 'ask-human' && original.budget.exceeded)
-        return this.waitForContextBudget(run, original)
+      if (!material && next.inputs.overflow === 'ask-human' && original.budget.exceeded) {
+        const plan = this.capabilityMaterialPlan(run, file, node, next, facts, taskId, selectedEdges, 'preview')
+        return this.waitForContextBudget(run, original, plan.retainedBytes)
+      }
       if (original.missing.some((entry) => entry.required))
         throw new AgentRuntimeError('FLOW_CONTEXT_REQUIRED_MISSING', 'graph-context')
       if (!material && contextManifestBlocking(original))
@@ -2095,103 +2262,12 @@ export class FlowCoordinatorHost {
         // Original overflow may already have dropped optional candidates. Rebuild the
         // complete contribution universe before applying the confirmed replacement,
         // then re-apply the original budget to the exact effective set.
-        const inputPorts = node.ports.filter((port) => port.dir === 'in')
-        const materialEdges = selectedEdges ?? []
-        const portOf = (edge: FlowGraph['edges'][number]): PortDecl | undefined =>
-          inputPorts.find((port) => port.id === edge.to.portId)
-        const textPorts = [
-          ...new Set(
-            materialEdges
-              .filter((edge) => ['text', 'markdown'].includes(portOf(edge)?.type ?? ''))
-              .map((edge) => edge.to.portId)
-          )
-        ]
-        if (textPorts.length > 1)
-          throw new AgentRuntimeError('FLOW_CONTEXT_MATERIAL_AMBIGUOUS', 'graph-context')
-        if (textPorts.length === 1) materialPortId = textPorts[0]
-        else {
-          const anyPorts = [
-            ...new Set(
-              materialEdges
-                .filter((edge) => {
-                  const port = portOf(edge)
-                  return port?.type === 'any' && port.cardinality === 'one'
-                })
-                .map((edge) => edge.to.portId)
-            )
-          ]
-          if (anyPorts.length !== 1)
-            throw new AgentRuntimeError(
-              anyPorts.length > 1
-                ? 'FLOW_CONTEXT_MATERIAL_AMBIGUOUS'
-                : 'FLOW_CONTEXT_MATERIAL_UNSUPPORTED',
-              'graph-context'
-            )
-          materialPortId = anyPorts[0]
-        }
-        const plans: Array<{
-          edge: FlowGraph['edges'][number]
-          manifest: ContextManifest
-        }> = []
-        for (const edge of materialEdges) {
-          const upstream = run.children
-            .filter((child) => child.nodeId === edge.from.nodeId && child.state === 'completed')
-            .at(-1)
-          if (!upstream) throw new AgentRuntimeError('FLOW_HANDOFF_INPUT_REJECTED', 'graph-capability')
-          const port = portOf(edge)
-          if (!port) throw new AgentRuntimeError('AGENT_INPUT_TYPE_UNSUPPORTED', 'graph-capability')
-          let ref = upstream.outputs.find(
-            (output) =>
-              output.sourceNodeId === edge.from.nodeId && output.sourcePortId === edge.from.portId
-          )
-          let value: FlowAssetValue
-          if (ref) value = this.assets.resolveInputs(run.projectId, [ref])[0]!.value
-          else {
-            try {
-              const version = this.assets.submit({
-                projectId: run.projectId,
-                nodeId: edge.from.nodeId,
-                portId: edge.from.portId,
-                submissionId: `cap-input:${hash([taskId, edge.from.nodeId, edge.from.portId, edge.to.portId])}`,
-                expectedGraphVersion: file.meta.graphVersion,
-                traceId: run.traceId,
-                spanId: run.spanId
-              })
-              ref = version.ref
-              value = version.value
-            } catch (error) {
-              if (
-                port.required === false &&
-                error instanceof FlowAssetError &&
-                error.code === 'ASSET_OUTPUT_UNAVAILABLE'
-              )
-                continue
-              throw error
-            }
-          }
-          materialRefs.set(edge, ref)
-          const sourceFact = facts.deliveries.find(
-            (delivery) => delivery.stageKey === edge.from.nodeId
-          )
-          plans.push({
-            edge,
-            manifest: buildContextManifest(next.nodeId, next.inputs, [
-              {
-                stageKey: edge.from.nodeId,
-                nodeId: edge.from.nodeId,
-                outputs: [value],
-                humanDecided: sourceFact?.humanDecided ?? false,
-                ...(sourceFact?.handoffNote ? { handoffNote: sourceFact.handoffNote } : {})
-              }
-            ], { includeAllCandidates: true })
-          })
-        }
-        const retainedPlans = plans.filter(
-          (plan) => plan.edge.to.portId !== materialPortId && plan.manifest.entries.length > 0
-        )
-        // Preserve the exact per-edge values. assembleContextManifest performs the
-        // only global dedupe, so a prior global projection cannot drop or swap them.
-        const preserved = retainedPlans.flatMap((plan) => plan.manifest.entries)
+        const plan = this.capabilityMaterialPlan(run, file, node, next, facts, taskId, selectedEdges, 'dispatch')
+        materialPortId = plan.materialPortId
+        materialRefs = plan.materialRefs
+        const { retainedPlans, preserved, retainedBytes } = plan
+        if (contextMaterialBudget(material, retainedBytes, original.budget.limitBytes).exceeded)
+          throw new AgentRuntimeError('FLOW_CONTEXT_OVER_BUDGET', 'graph-context')
         const replacement = buildContextManifest(next.nodeId, next.inputs, facts.deliveries, {
           humanMaterial: material
         })
@@ -2221,6 +2297,7 @@ export class FlowCoordinatorHost {
     }
     if (material && run.contextWaitStageKey === next.nodeId) {
       run.contextWaitStageKey = undefined
+      run.contextWaitRetainedBytes = undefined
       run.contextWaitLimitBytes = undefined
     }
     const inputPorts = node.ports.filter((port) => port.dir === 'in')
@@ -2457,6 +2534,7 @@ export class FlowCoordinatorHost {
         child.routedInputEdgeIds = this.routedGraphCanvasEdgeIds(graph, file, edgeState, next.nodeId, incoming)
         if (material) {
           run.contextWaitStageKey = undefined
+          run.contextWaitRetainedBytes = undefined
           run.contextWaitLimitBytes = undefined
         }
       }
@@ -3452,9 +3530,10 @@ export class FlowCoordinatorHost {
       }
     }
   }
-  private waitForContextBudget(run: CoordinationRun, manifest: ContextManifest): false {
+  private waitForContextBudget(run: CoordinationRun, manifest: ContextManifest, retainedBytes = 0): false {
     run.code = 'FLOW_CONTEXT_OVER_BUDGET'
     run.contextWaitStageKey = manifest.stageKey
+    run.contextWaitRetainedBytes = retainedBytes
     run.contextWaitLimitBytes = manifest.budget.limitBytes
     emitGatewayEvent('agent.coordination.stage_context_blocked', '阶段输入超限，等待人工处理', {
       projectId: run.projectId, nodeId: run.nodeId, taskId: run.taskId,

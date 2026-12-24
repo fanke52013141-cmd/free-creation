@@ -2,6 +2,7 @@ import type { Editor, TLShapeId } from 'tldraw'
 import { parseIterateResult } from '@shared/engine/executors/iterate'
 import { stableInputJson } from '@shared/engine/input-fingerprint'
 import type { NodeCardShape } from './NodeCardShape'
+import { missingFrameImages } from '../engine/storyboard-media'
 import { deriveGraph } from './graph'
 
 type FrameTarget = { loop: TLShapeId; generator: TLShapeId }
@@ -31,7 +32,7 @@ export function storyboardFrameTargets(editor: Editor, boardId: string): FrameTa
   }
   return pairs
 }
-export function storyboardCurrentFrameIds(
+function recordedFrameIds(
   editor: Editor,
   boardId: string,
   item: Record<string, unknown>
@@ -54,4 +55,14 @@ export function storyboardCurrentFrameIds(
     if (value?.kind === 'image' && typeof value.mediaId === 'string') result.add(value.mediaId)
   }
   return [...result]
+}
+
+export async function storyboardCurrentFrameIds(
+  editor: Editor, boardId: string, item: Record<string, unknown>, projectId: string
+): Promise<string[]> {
+  const recorded = recordedFrameIds(editor, boardId, item)
+  if (!recorded.length) return []
+  const missing = await missingFrameImages(projectId, recorded)
+  const current = new Set(recordedFrameIds(editor, boardId, item))
+  return recorded.filter(id => !missing.has(id) && current.has(id))
 }

@@ -1,7 +1,13 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import Database from 'better-sqlite3'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { FLOW_AGENTS_OUTPUTS } from '../src/shared/agent-access/ops/flow-agents'
 import { createHash } from 'node:crypto'
 import { canonicalCompositeJson, type CompositeManifest } from '../src/shared/composite/manifest'
+import { coordinationScopePayload } from '../src/main/agent-flow/coordinator-reviews'
+import { canonicalFlowJson } from '../src/shared/agent-flow/semantic-revision'
 import { FlowCoordinatorHost } from '../src/main/agent-flow/coordinator-host'
 import { migrateDatabase } from '../src/main/store/db-migrations'
 import { FlowGraphSchema, type FlowGraph, type FlowNode } from '../src/shared/agent-flow/flow-graph'
@@ -13,14 +19,16 @@ import type { FlowAgentRun } from '../src/shared/agent-flow/desktop-tasks'
 import type { StageEntryFacts } from '../src/shared/agent-flow/stage-contracts'
 import type { NodeExecuteCommand } from '../src/shared/agent-flow/commands'
 
+const directories: string[] = []
 const dbs: Database.Database[] = []
 afterEach(() => {
   vi.restoreAllMocks()
-  dbs.splice(0).forEach((db) => db.close())
+  dbs.splice(0).forEach((db) => { if (db.open) db.close() })
+  directories.splice(0).forEach((dir) => rmSync(dir, { recursive: true, force: true }))
 })
 
-function fixture(options: { optionalRetained?: boolean; secondTextPort?: boolean; adoption?: boolean; separateSource?: boolean; retainedOverBudget?: boolean; duplicateShortTextMarkdown?: boolean } = {}) {
-  const db = new Database(':memory:')
+function fixture(options: { dbPath?: string; optionalRetained?: boolean; secondTextPort?: boolean; adoption?: boolean; separateSource?: boolean; retainedOverBudget?: boolean; duplicateShortTextMarkdown?: boolean; delegatedReceipts?: boolean } = {}) {
+  const db = new Database(options.dbPath ?? ':memory:')
   dbs.push(db)
   migrateDatabase(db)
   db.prepare('INSERT INTO projects(id,name,created_at,updated_at) VALUES (?,?,0,0)').run('p', 'isolated')
@@ -48,8 +56,8 @@ function fixture(options: { optionalRetained?: boolean; secondTextPort?: boolean
     }
   }
   const retainedNodeId = options.separateSource ? 'aux' : 'source'
-  const textRef = putAsset('out-text', { kind: 'text', text }, 1)
-  const jsonRef = putAsset('out-json', { kind: 'json', data: json }, 2, retainedNodeId)
+  const textRef = putAsset('out-text', { kind: 'text', text }, 1, options.delegatedReceipts ? 'underlying-processor' : 'source')
+  const jsonRef = putAsset('out-json', { kind: 'json', data: json }, 2, options.delegatedReceipts ? 'aux-processor' : retainedNodeId)
   const bigRef = options.duplicateShortTextMarkdown
     ? putAsset('out-big', { kind: 'text', text: 'b'.repeat(1200) }, 3)
     : null
@@ -161,6 +169,24 @@ function fixture(options: { optionalRetained?: boolean; secondTextPort?: boolean
       ]))
     }
   }
+  if (options.delegatedReceipts) {
+    // Desktop specialists finish with the processor's committed refs, not aliases on their own cards.
+    const rows = [
+      { nodeId: 'source', ref: textRef, port: 'out-text', value: { kind: 'text', text } },
+      { nodeId: 'aux', ref: jsonRef, port: 'out-json', value: { kind: 'json', data: json } }
+    ]
+    const snapshot = file.tldrawSnapshot as { store: Record<string, { meta: Record<string, unknown> }> }
+    for (const { nodeId, ref, port, value } of rows) {
+      const taskId = nodeId + '-task'
+      db.prepare(`INSERT INTO flow_agent_tasks
+        (thread,project_id,task_id,agent_node_id,snapshot_json,skills_json,state,output_refs_json)
+        VALUES (?, 'p', ?, ?, '{}', '[]', 'completed', ?)`).run(nodeId, taskId, nodeId, JSON.stringify([ref]))
+      snapshot.store[nodeId].meta = {
+        nodeRun: { runId: taskId, status: 'success', startedAt: 1, inputs: {} },
+        nodeResult: JSON.stringify({ schemaVersion: 1, taskId, outputs: { [port]: value } })
+      }
+    }
+  }
   const config = {
     schemaVersion: 1,
     role: 'coordinator',
@@ -193,8 +219,8 @@ function fixture(options: { optionalRetained?: boolean; secondTextPort?: boolean
       ],
       relations: []
     },
-    scopeIds: [],
-    scopeRevision: 'a'.repeat(64),
+    scopeIds: nodes.map((node) => node.id),
+    scopeRevision: createHash('sha256').update(canonicalFlowJson(coordinationScopePayload(file, nodes.map((node) => node.id)))).digest('hex'),
     childIds: ['source', ...(options.separateSource ? ['aux'] : []), 'cap', 'sink'],
     state: 'running',
     phase: 'working',
@@ -240,16 +266,18 @@ function fixture(options: { optionalRetained?: boolean; secondTextPort?: boolean
       }
     })
   }
-  const host = new FlowCoordinatorHost(
-    db,
-    () => file,
-    () => true,
-    specialists as never,
-    async () => { throw new Error('no model') },
-    async () => undefined
-  )
-  const hostInternals = host as unknown as { check: () => ProjectFile }
-  vi.spyOn(hostInternals, 'check').mockReturnValue(file)
+  const makeHost = (database: Database.Database): FlowCoordinatorHost => {
+    const host = new FlowCoordinatorHost(
+      database,
+      (project) => project === 'p' ? file : null,
+      (project) => project === 'p',
+      specialists as never,
+      async () => { throw new Error('no model') },
+      async () => undefined
+    )
+    return host
+  }
+  const host = makeHost(db)
   const input = {
     projectId: 'p', nodeId: 'main', requestId: 'resume', traceId: 'trace', spanId: 'span',
     action: 'continue', eventId: 'resume', expectedTaskId: 'run', expectedWaitRevision: 1,
@@ -282,7 +310,7 @@ function fixture(options: { optionalRetained?: boolean; secondTextPort?: boolean
     {},
     new AbortController().signal
   )
-  return { db, host, run, cap, graph, input, commands, dispatch, textRef }
+  return { db, file, host, makeHost, run, cap, graph, input, commands, dispatch, textRef }
 }
 
 describe('BL-40 effective context inputs', () => {
@@ -500,5 +528,127 @@ describe('BL-40 effective context inputs', () => {
     expect(persisted.children.find((child) => child.nodeId === 'cap')?.humanDecided).toBe(true)
     expect(coordination.overview('p', 'main')!.children.some((child) => child.adoptionPending)).toBe(false)
     expect(persisted.stageDeliveries?.find((record) => record.nodeId === 'cap')?.humanDecided).toBe(true)
+  })
+})
+
+describe('human context budget admission through the public coordinator', () => {
+  async function waiting(options: Parameters<typeof fixture>[0] = {}) {
+    const f = fixture({ adoption: true, ...options })
+    f.run.stateConfig.transitions.push({ from: 'waiting', event: 'human.continue', to: 'working' })
+    // Establish the wait using the production capability path, rather than hand-writing its budget.
+    f.input.contextMaterial = ''
+    await f.dispatch()
+    const store = new CoordinationStore(f.db)
+    const initial = store.latest('p', 'main')!
+    expect(initial).toMatchObject({ state: 'waiting', code: 'FLOW_CONTEXT_OVER_BUDGET' })
+    return { ...f, store, initial, resume: { ...f.input, expectedWaitRevision: initial.waitRevision } }
+  }
+
+  it.each([false, true])('keeps the entire wait and its single-use receipt untouched (optional retained=%s)', async (optionalRetained) => {
+    const f = await waiting({ optionalRetained })
+    const overview = f.store.overview('p', 'main')!
+    const baseline = JSON.stringify(overview)
+    expect(overview.contextMaterialWait).toEqual({ stageKey: 'cap', waitRevision: f.initial.waitRevision,
+      limitBytes: 1024, retainedBytes: 402 })
+    const wire = FLOW_AGENTS_OUTPUTS['flowRun.overview'].parse({ projectId: 'p', overview })
+    expect(wire.overview?.contextMaterialWait).toEqual(overview.contextMaterialWait)
+    expect(baseline).not.toContain('y'.repeat(400))
+    for (const material of ['a'.repeat(800), '乐'.repeat(1080), 'a'.repeat(621)]) {
+      await expect(f.host.run({ ...f.resume, contextMaterial: material }))
+        .rejects.toMatchObject({ code: 'FLOW_CONTEXT_OVER_BUDGET' })
+      expect(f.store.latest('p', 'main')).toEqual(f.initial)
+      expect(JSON.stringify(f.store.overview('p', 'main'))).toBe(baseline)
+      expect(f.commands).toHaveLength(0)
+    }
+    const exact = { ...f.resume, contextMaterial: 'a'.repeat(620) } // 622 + 402 = 1024
+    expect((await f.host.run(exact)).task).toMatchObject({ state: 'waiting', code: 'HUMAN_ADOPTION_REQUIRED' })
+    const adopted = f.store.overview('p', 'main')!
+    expect(FLOW_AGENTS_OUTPUTS['flowRun.overview'].parse({ projectId: 'p', overview: adopted })
+      .overview?.children.find((item) => item.nodeId === 'cap')?.adoptionPending).toBe(true)
+    expect((await f.host.run(exact)).task.code).toBe('HUMAN_ADOPTION_REQUIRED')
+    expect(f.commands).toHaveLength(1)
+    expect(f.commands[0].inputs[0].assets[0].versionId).toBe('version-source-out-json')
+    expect(f.store.latest('p', 'main')!.children.find((child) => child.nodeId === 'cap')!
+      .contextManifest!.budget.usedBytes).toBe(1024)
+    await expect(f.host.run({ ...exact, contextMaterial: 'changed' })).rejects.toMatchObject({ code: 'RESUME_CONFLICT' })
+    expect(f.commands).toHaveLength(1)
+  })
+
+  it('resumes after a layout-only save when completed specialists returned their processors’ immutable refs', async () => {
+    const f = await waiting({ separateSource: true, delegatedReceipts: true })
+    expect(f.store.overview('p', 'main')!.contextMaterialWait?.retainedBytes).toBe(402)
+    const receipts = () => f.db.prepare('SELECT COUNT(*) AS n FROM flow_asset_submissions').get()
+    expect(receipts()).toEqual({ n: 0 })
+    await expect(f.host.run({ ...f.resume, contextMaterial: 'z'.repeat(800) })).rejects.toMatchObject({ code: 'FLOW_CONTEXT_OVER_BUDGET' })
+    expect(receipts()).toEqual({ n: 0 })
+    expect(f.store.latest('p', 'main')).toEqual(f.initial)
+    f.file.meta.graphVersion++ // A layout save does not change semantic revision.
+    await expect(f.host.run({ ...f.resume, contextMaterial: 'short' }))
+      .resolves.toMatchObject({ task: { state: 'waiting', code: 'HUMAN_ADOPTION_REQUIRED' } })
+    expect(f.commands).toHaveLength(1)
+    expect(f.commands[0].contextMaterial).toEqual({ targetPortId: 'in-text', text: 'short' })
+    expect(f.commands[0].inputs).toMatchObject([{ targetPortId: 'in-voice', assets: [{ sourceNodeId: 'aux', sourcePortId: 'out-json' }] }])
+    const child = f.store.latest('p', 'main')!.children.find((item) => item.nodeId === 'cap')!
+    expect(child.contextManifest?.entries).toMatchObject([{ value: 'y'.repeat(400) }, { value: 'short' }])
+    expect(receipts()).toEqual({ n: 1 })
+  })
+
+  it('reopens the same SQLite wait, rejects stale or unconfirmed resumes, and admits one corrected command', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'flow-material-reopen-'))
+    directories.push(dir)
+    const dbPath = join(dir, 'run.db')
+    const f = await waiting({ dbPath })
+    const over = { ...f.resume, contextMaterial: 'z'.repeat(800) }
+    await expect(f.host.run(over)).rejects.toMatchObject({ code: 'FLOW_CONTEXT_OVER_BUDGET' })
+    f.db.close()
+    const reopenedDb = new Database(dbPath)
+    dbs.push(reopenedDb)
+    const reopened = f.makeHost(reopenedDb)
+    expect(new CoordinationStore(reopenedDb).latest('p', 'main')).toEqual(f.initial)
+    const repaired = { ...f.resume, contextMaterial: 'short' }
+    await expect(reopened.run({ ...repaired, humanConfirmed: undefined }))
+      .rejects.toMatchObject({ name: 'ZodError' }) // wire schema rejects unconfirmed material
+    await expect(reopened.run({ ...repaired, humanConfirmed: undefined, contextMaterial: undefined }))
+      .rejects.toMatchObject({ code: 'HUMAN_CONFIRMATION_REQUIRED' })
+    await expect(reopened.run({ ...repaired, projectId: 'another-project' }))
+      .rejects.toMatchObject({ code: 'FLOW_PROJECT_INACTIVE' })
+    await expect(reopened.run({ ...repaired, expectedTaskId: 'another-run' }))
+      .rejects.toMatchObject({ code: 'RESUME_CONFLICT' })
+    await expect(reopened.run({ ...repaired, expectedWaitRevision: f.initial.waitRevision + 1 }))
+      .rejects.toMatchObject({ code: 'RESUME_CONFLICT' })
+    expect(f.commands).toHaveLength(0)
+    expect((await reopened.run(repaired)).task.code).toBe('HUMAN_ADOPTION_REQUIRED')
+    expect(f.commands).toHaveLength(1)
+  })
+
+  it('rejects a changed canvas semantic revision even with an otherwise valid correction', async () => {
+    const f = await waiting()
+    f.file.nodes.find((node) => node.id === 'source')!.params.config = 'changed since the preview'
+    await expect(f.host.run({ ...f.resume, contextMaterial: 'short' })).rejects.toMatchObject({ code: 'FLOW_REVISION_CONFLICT' })
+    expect(f.store.latest('p', 'main')).toEqual(f.initial)
+    expect(f.commands).toHaveLength(0)
+  })
+
+  it('does not reopen a stopped wait', async () => {
+    const f = await waiting()
+    await expect(f.host.run({ ...f.resume, contextMaterial: 'x'.repeat(800) }))
+      .rejects.toMatchObject({ code: 'FLOW_CONTEXT_OVER_BUDGET' })
+    const repaired = { ...f.resume, contextMaterial: '新材料' }
+    expect(f.host.stop({ projectId: 'p', nodeId: 'main' })?.state).toBe('cancelled')
+    await expect(f.host.run(repaired)).rejects.toMatchObject({ code: 'RESUME_CONFLICT' })
+    expect(f.commands).toHaveLength(0)
+  })
+
+  it('rejects a too-large edit even for a previously saved wait without reservation counts', async () => {
+    const f = await waiting()
+    const prior = { ...f.initial }
+    delete prior.contextWaitRetainedBytes
+    f.store.save(prior)
+    await expect(f.host.run({ ...f.resume, contextMaterial: 'a'.repeat(800) }))
+      .rejects.toMatchObject({ code: 'FLOW_CONTEXT_OVER_BUDGET' })
+    expect(f.store.latest('p', 'main')).toEqual(prior)
+    expect(f.commands).toHaveLength(0)
+    expect((await f.host.run({ ...f.resume, contextMaterial: '湿地与麋鹿。' })).task.code).toBe('HUMAN_ADOPTION_REQUIRED')
+    expect(f.commands).toHaveLength(1)
   })
 })

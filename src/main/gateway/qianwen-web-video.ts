@@ -324,7 +324,7 @@ export async function submitVideoWithQianwen(
         )
       }
       for (const mediaId of frameIds as string[]) {
-        attachments.push({ type: 'image', materialId: await upload(mediaId, 'image') })
+        uploaded.images.push(await upload(mediaId, 'image'))
       }
     } else {
       const images = uniqueIds(input.referenceImageMediaIds)
@@ -336,10 +336,11 @@ export async function submitVideoWithQianwen(
       for (const mediaId of images) uploaded.images.push(await upload(mediaId, 'image'))
       for (const mediaId of videos) uploaded.videos.push(await upload(mediaId, 'video'))
       for (const mediaId of audios) uploaded.audios.push(await upload(mediaId, 'audio'))
-      for (const materialId of uploaded.images) attachments.push({ type: 'image', materialId })
-      for (const materialId of uploaded.videos) attachments.push({ type: 'video', materialId })
-      for (const materialId of uploaded.audios) attachments.push({ type: 'audio', materialId })
     }
+    // Build attachments and rewrite mentions from the same ordered slots, including frames.
+    for (const materialId of uploaded.images) attachments.push({ type: 'image', materialId })
+    for (const materialId of uploaded.videos) attachments.push({ type: 'video', materialId })
+    for (const materialId of uploaded.audios) attachments.push({ type: 'audio', materialId })
 
     wirePrompt = qianwenPromptText(input.prompt, uploaded, frames).trim()
     if (!wirePrompt) throw new GatewayError('INVALID_INPUT', '提示词不能为空')
@@ -397,9 +398,13 @@ export async function pollVideoWithQianwen(upstreamId: string): Promise<Upstream
     '查询千问视频任务失败',
     transient
   )
-  const content = (data?.list ?? []).find(
-    (item) => item?.content?.record_id === upstreamId || !item?.content?.record_id
-  )?.content
+  // The paid submission returns a recordId, not a task_id. A single anonymous
+  // reply can answer this one-record query; never assign a mixed batch by order.
+  const records = Array.isArray(data?.list) ? data.list : []
+  const matches = records.filter((row) => row?.content?.record_id === upstreamId)
+  const only = records.length === 1 ? records[0]?.content : undefined
+  const content = matches.length === 1 ? matches[0].content :
+    (only?.record_id == null && only?.task_id == null ? only : undefined)
   if (!content) return { status: 'running' }
   const status = Number(content.status)
   if (status === 1) {

@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import { contextValueBytes } from './material-budget'
 import { z } from 'zod'
 import { canonicalFlowJson } from './semantic-revision'
 import {
@@ -100,7 +101,7 @@ export function buildContextManifest(
       const candidateKey = canonicalFlowJson([selector.sourceStageKey, contentHash])
       const prior = candidatesByHash.get(candidateKey)
       if (prior && (prior.required || !selector.required)) continue
-      const bytes = Buffer.byteLength(JSON.stringify(value ?? null), 'utf8')
+      const bytes = contextValueBytes(value)
       const entry: ContextManifestEntry = {
         sourceStageKey: selector.sourceStageKey,
         path: selector.path,
@@ -147,7 +148,7 @@ export function buildContextManifest(
       budgetBytes: inputs.budgetBytes
     }, [{
       stageKey: 'human:context', nodeId: stageKey, humanDecided: true,
-      outputs: [{ kind: 'text', text: options.humanMaterial }]
+      outputs: [{ kind: 'text', text: options.humanMaterial.trim() }]
     }], { modelCapacityBytes: options.modelCapacityBytes })
     if (!contextManifestBlocking(replacement)) return replacement
   }
@@ -198,7 +199,7 @@ export function validCompiledContextManifest(manifest: ContextManifest): boolean
     manifest.entries.reduce((bytes, entry) => bytes + entry.bytes, 0) === manifest.budget.usedBytes &&
     manifest.entries.every((entry) =>
       entry.value !== undefined &&
-      entry.bytes === Buffer.byteLength(JSON.stringify(entry.value ?? null), 'utf8') &&
+      entry.bytes === contextValueBytes(entry.value) &&
       entry.contentHash === sha256(canonicalFlowJson(entry.value))
     )
   )
@@ -215,6 +216,18 @@ export function contextManifestEntryKey(entry: ContextManifestEntry): string {
   ])
 }
 
+/** The preview and final manifest share the same cross-edge identity and required precedence. */
+export function uniqueContextContributions(candidates: ContextManifestEntry[]): ContextManifestEntry[] {
+  const candidatesByHash = new Map<string, ContextManifestEntry>()
+  for (const entry of candidates) {
+    const candidateKey = canonicalFlowJson([entry.sourceStageKey, entry.contentHash])
+    const prior = candidatesByHash.get(candidateKey)
+    if (prior && (prior.required || !entry.required)) continue
+    candidatesByHash.set(candidateKey, entry)
+  }
+  return [...candidatesByHash.values()]
+}
+
 /**
  * Rebuild a manifest from the exact effective contributions that will be dispatched.
  * Optional entries which no longer fit are reported, never silently admitted.
@@ -225,21 +238,15 @@ export function assembleContextManifest(
   candidates: ContextManifestEntry[],
   missing: ContextManifest['missing'] = []
 ): ContextManifest {
-  const candidatesByHash = new Map<string, ContextManifestEntry>()
-  for (const entry of candidates) {
-    const candidateKey = canonicalFlowJson([entry.sourceStageKey, entry.contentHash])
-    const prior = candidatesByHash.get(candidateKey)
-    if (prior && (prior.required || !entry.required)) continue
-    candidatesByHash.set(candidateKey, entry)
-  }
+  const unique = uniqueContextContributions(candidates)
   const entries: ContextManifestEntry[] = []
   const dropped: ContextManifest['dropped'] = []
-  const requiredBytes = [...candidatesByHash.values()].reduce(
+  const requiredBytes = unique.reduce(
     (total, entry) => total + (entry.required ? entry.bytes : 0),
     0
   )
   let usedBytes = requiredBytes
-  for (const entry of candidatesByHash.values()) {
+  for (const entry of unique) {
     if (entry.required) entries.push(entry)
     else if (usedBytes + entry.bytes <= limitBytes) {
       entries.push(entry)
