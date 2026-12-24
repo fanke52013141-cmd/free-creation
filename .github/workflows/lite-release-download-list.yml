@@ -1,0 +1,45 @@
+name: Simplify private Lite download list
+on:
+  push:
+    branches:
+      - maintenance/lite-release-download-list-20261224
+    paths:
+      - '.github/workflows/lite-release-download-list.yml'
+permissions:
+  contents: write
+jobs:
+  remove-duplicate-download-metadata:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Validate release and remove only eight named metadata files
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import json, subprocess, os
+          repo = "fanke52013141-cmd/free-creation"
+          release_id = 495873603
+          assert os.environ["GITHUB_REPOSITORY"] == repo
+          expected = {a["id"]: a for a in json.loads('''[{"id":933490814,"name":"Free-Creation-lite-image-macos-arm64-a22ab2e05d4e.json","size":564,"digest":"sha256:bc078773c96ff86f735129f84870954a2d7d6aeb54a70ea413101b4d0ea7d39f"},{"id":933490726,"name":"Free-Creation-lite-image-macos-arm64-a22ab2e05d4e.zip","size":197337367,"digest":"sha256:eafa4c55157afdb71c6a8ff6dbdcd34bcf107476e6be05d478be29b10a6571d6"},{"id":933490743,"name":"Free-Creation-lite-image-macos-arm64-a22ab2e05d4e.zip.sha256","size":120,"digest":"sha256:44e02928e8dd4e42b5f4934a6d6f8f953eabb2595d91f1f89bd169c01ddf85c0"},{"id":933490740,"name":"Free-Creation-lite-image-windows-x64-a22ab2e05d4e.json","size":568,"digest":"sha256:bbc16a8232e790b564c9b8d315291410f90a21354ed35eac03ed3b7896b5e7c9"},{"id":933490729,"name":"Free-Creation-lite-image-windows-x64-a22ab2e05d4e.zip","size":218325553,"digest":"sha256:bf0b5830e30605e57ab7d5105a3c8d144621380e6e21d12576543fd2cf5f52fa"},{"id":933490728,"name":"Free-Creation-lite-image-windows-x64-a22ab2e05d4e.zip.sha256","size":120,"digest":"sha256:492b1aa52be3273b3cdae1b808b8394e6d665576fe2c521fc6d988da3673bd60"},{"id":933490994,"name":"Free-Creation-lite-media-macos-arm64-a22ab2e05d4e.json","size":564,"digest":"sha256:71bb59630a50e3406bd1f57352d4f79c2e270abc7e4e712bde57a62c55e03a22"},{"id":933490920,"name":"Free-Creation-lite-media-macos-arm64-a22ab2e05d4e.zip","size":261186317,"digest":"sha256:425ab4f5ea36b50df8f725140dd2c7136192afe8a3f2966191db993122aba8aa"},{"id":933490935,"name":"Free-Creation-lite-media-macos-arm64-a22ab2e05d4e.zip.sha256","size":120,"digest":"sha256:d06873323b998582b35752a52f5db5a41b8d170496c70c4829b623c69cae2313"},{"id":933490878,"name":"Free-Creation-lite-media-windows-x64-a22ab2e05d4e.json","size":568,"digest":"sha256:ea8cd97f1adce3d5bda6afef26c959d6d7ed1631f8101beb4d1483547127a733"},{"id":933490809,"name":"Free-Creation-lite-media-windows-x64-a22ab2e05d4e.zip","size":290222090,"digest":"sha256:2530524bbe59406690e8e0dba3d967cb98452ddcfb21a2a4a4b78bb11a3125fa"},{"id":933490863,"name":"Free-Creation-lite-media-windows-x64-a22ab2e05d4e.zip.sha256","size":120,"digest":"sha256:6086b942aaeb4cc2235241b48c4b36c0a198e205cefff2f17ebbcc765e0f4840"}]''')}
+          keep = {i for i,a in expected.items() if a["name"].endswith(".zip")}
+          remove = set(expected) - keep
+          assert len(keep) == 4 and len(remove) == 8
+          assert all(expected[i]["name"].endswith((".json", ".zip.sha256")) for i in remove)
+          def get():
+              r = json.loads(subprocess.check_output(["gh","api",f"repos/{repo}/releases/{release_id}"],text=True))
+              assert r["id"] == release_id and r["draft"] is True and r["target_commitish"] == "a22ab2e05d4ecf6820bf4829a8f3154d5dcdb1a0" and r["tag_name"] == "lite-portable-a22ab2e05d4e"
+              actual = {a["id"]: {k:a[k] for k in ("id","name","size","digest")} for a in r["assets"]}
+              assert set(actual) <= set(expected) and keep <= set(actual)
+              assert all(a == expected[i] for i,a in actual.items())
+              assert all(expected[i]["digest"].split(":")[1] in r["body"] for i in keep)
+              return actual
+          actual = get()
+          for i in sorted(remove & set(actual)):
+              subprocess.run(["gh","api","--method","DELETE",f"repos/{repo}/releases/assets/{i}"],check=True)
+              print("Removed report/checksum:",expected[i]["name"])
+          actual = get()
+          assert set(actual) == keep
+          print("Verified only the four identical ZIP assets remain:",json.dumps(list(actual.values())))
+          PY
