@@ -47,6 +47,7 @@ export function appBuildConfig({ mode, command }: ConfigEnv): UserConfig {
     approvedRootKid: COMMERCIAL_OFFLINE_RELEASE.approvedRootKid
   })
   const editionDefine = {
+    __CANVAS_LITE_EDITION__: JSON.stringify(profile.lite ?? null),
     __CANVAS_DISTRIBUTION__: JSON.stringify(profile.distribution),
     __CANVAS_OWNER__: JSON.stringify(profile.owner),
     __CANVAS_COMMERCIAL_OFFLINE__: JSON.stringify(profile.commercial)
@@ -67,7 +68,7 @@ export function appBuildConfig({ mode, command }: ConfigEnv): UserConfig {
         ...commercialOutput('main'),
         emptyOutDir: true,
         rollupOptions: {
-          input: {
+          input: profile.lite ? { index: resolve('src/main/lite/index.ts') } : {
             index: resolve('src/main/index.ts'),
             'local-agent': resolve('src/local-agent/index.ts'),
             ...(mode === 'qa' ? qaEntries : {})
@@ -92,7 +93,7 @@ export function appBuildConfig({ mode, command }: ConfigEnv): UserConfig {
           input: {
             index: resolve('src/preload/index.ts'),
             // 授权窗隔离 preload：与业务 preload 完全分离（方案 §3.3）。
-            license: resolve('src/preload/license.ts')
+            ...(profile.lite ? {} : { license: resolve('src/preload/license.ts') })
           }
         }
       },
@@ -118,7 +119,7 @@ export function appBuildConfig({ mode, command }: ConfigEnv): UserConfig {
           input: {
             index: resolve('src/renderer/index.html'),
             // 授权窗第二入口（极简页面，不引入业务模块）。
-            license: resolve('src/renderer/license.html')
+            ...(profile.lite ? {} : { license: resolve('src/renderer/license.html') })
           }
         }
       },

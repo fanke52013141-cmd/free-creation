@@ -1,3 +1,4 @@
+import { LITE_EDITION } from '@shared/edition'
 import { DiagnosticsProducer, newProducerId, newTraceId, newSpanId } from '@shared/observability'
 import { emitDiagnosticsEvent } from './engine/diagnosticsReporter'
 import { Component, useEffect, useState, type ReactNode } from 'react'
@@ -76,7 +77,7 @@ function Content(): React.JSX.Element {
   const [bootState, setBootState] = useState<BootState>({ kind: 'loading' })
 
   useEffect(() => {
-    if (bootState.kind !== 'ready') return
+    if (LITE_EDITION || bootState.kind !== 'ready') return
     return window.api.onLocalAgentDesktopRequest?.((request) => {
       if (desktopOwner(request.action) !== 'app') return
       if (request.action === 'workbench-ready') {

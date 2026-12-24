@@ -1,3 +1,4 @@
+import { assertLiteProject } from './lite-project-guard'
 import { readCompositeCanvasBinding } from '../../shared/composite/instance-config'
 import { getVerifiedCompositeVersion } from './composite.repo'
 import { createHash, randomUUID } from 'node:crypto'
@@ -67,6 +68,7 @@ function checkDocument(doc: CanvasHistoryDocument): void {
     !Array.isArray(doc.graph.groups)
   )
     fail('SNAPSHOT_UNRESTORABLE', '快照缺少与画布一致的结构数据')
+  assertLiteProject(doc.graph, doc.snapshot)
   try {
     canvasDocumentRecords(doc.snapshot)
   } catch {

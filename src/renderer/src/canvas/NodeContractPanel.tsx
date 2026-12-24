@@ -1,3 +1,4 @@
+import { LITE_EDITION } from '@shared/edition'
 import { useEffect, useRef, useState } from 'react'
 import { useValue, type Editor, type TLShapeId } from 'tldraw'
 import type { MediaAsset, PortDecl, PortType, ProviderSummary } from '@shared/types'
@@ -1009,12 +1010,12 @@ export function NodeContractPanel({
                 connections={links?.outgoing ?? new Map()}
                 previews={outputPreviews}
               />
-              <FlowAssetPanel
+              {!LITE_EDITION && <FlowAssetPanel
                 key={JSON.stringify([projectId, shape.id, shape.props.nodeType])}
                 editor={editor}
                 shape={shape}
                 projectId={projectId}
-              />
+              />}
             </div>
           )}
           {activeTab === 'settings' && (

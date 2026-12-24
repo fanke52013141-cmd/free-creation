@@ -1,3 +1,4 @@
+import { LITE_EDITION, LITE_IMAGE_EDITION } from '@shared/edition'
 import { PROCESSOR_PORTS, PROCESSOR_CONTRACT_VERSION } from '@shared/agent-flow/processor-contract'
 // 节点 Spec 注册（见《技术框架与规范》§5.1）
 // 端口声明对齐路线图的节点类型表；any 万能口，其余类型需一致才可连
@@ -168,8 +169,10 @@ function speechStaticPorts(): {
 }
 
 export function registerBaseNodeTypes(): void {
-  registerAgentFlowNodeTypes()
-  registerHumanTaskNodeType()
+  if (!LITE_EDITION) {
+    registerAgentFlowNodeTypes()
+    registerHumanTaskNodeType()
+  }
   registerNodeType({
     type: 'text',
     contractVersion: 3,
@@ -206,7 +209,8 @@ export function registerBaseNodeTypes(): void {
       out: [
         output('out-website', '网址', 'json', '已配置的网页名称和标准化 HTTP(S) 链接。', {
           schema: { id: 'website.link', version: 1 }
-        })
+        }),
+        ...(LITE_EDITION ? [output('out-text', '文本', 'text', '用户粘贴的网页参考正文。', { required: false })] : [])
       ]
     },
     projectOutputs: projectWebsiteOutputs,
@@ -349,7 +353,7 @@ export function registerBaseNodeTypes(): void {
     SettingsPanel: ImageEditSettings,
     Body: ImageEditBody
   })
-  registerNodeType({
+  if (!LITE_IMAGE_EDITION) registerNodeType({
     type: 'video',
     initialConfig: JSON.stringify({ modelKey: '', mode: 'reference', params: {} }),
     contractVersion: 7,
@@ -401,7 +405,7 @@ export function registerBaseNodeTypes(): void {
     executor: videoExecutor,
     Body: VideoBody
   })
-  registerNodeType({
+  if (!LITE_IMAGE_EDITION) registerNodeType({
     type: 'video-asset',
     contractVersion: 2,
     label: '视频素材',
@@ -416,7 +420,7 @@ export function registerBaseNodeTypes(): void {
     executor: videoAssetExecutor,
     Body: VideoBody
   })
-  registerNodeType({
+  if (!LITE_IMAGE_EDITION) registerNodeType({
     type: 'video-frame',
     contractVersion: 4,
     label: '抽帧',
@@ -434,7 +438,7 @@ export function registerBaseNodeTypes(): void {
     SettingsPanel: VideoFrameSettings,
     Body: VideoFrameBody
   })
-  registerNodeType({
+  if (!LITE_IMAGE_EDITION) registerNodeType({
     type: 'video-clip',
     contractVersion: 6,
     label: '视频截取',
@@ -460,7 +464,7 @@ export function registerBaseNodeTypes(): void {
     SettingsPanel: VideoClipSettings,
     Body: VideoClipBody
   })
-  registerNodeType({
+  if (!LITE_EDITION) registerNodeType({
     type: 'video-depth',
     contractVersion: 1,
     label: '深度视频',
@@ -478,7 +482,7 @@ export function registerBaseNodeTypes(): void {
     SettingsPanel: VideoAiSettings,
     Body: VideoAiBody
   })
-  registerNodeType({
+  if (!LITE_EDITION) registerNodeType({
     type: 'video-clay',
     initialConfig: serializeVideoClayConfig(DEFAULT_VIDEO_CLAY_CONFIG),
     contractVersion: 1,
@@ -497,7 +501,7 @@ export function registerBaseNodeTypes(): void {
     SettingsPanel: VideoAiSettings,
     Body: VideoAiBody
   })
-  registerNodeType({
+  if (!LITE_EDITION) registerNodeType({
     type: 'video-audio',
     contractVersion: 4,
     label: '截音频',
@@ -517,7 +521,7 @@ export function registerBaseNodeTypes(): void {
     SettingsPanel: VideoAudioSettings,
     Body: VideoAudioBody
   })
-  registerNodeType({
+  if (!LITE_EDITION) registerNodeType({
     type: 'vocal-separate',
     contractVersion: 4,
     label: '人声分离',
@@ -545,7 +549,7 @@ export function registerBaseNodeTypes(): void {
     SettingsPanel: VocalSeparateSettings,
     Body: VocalSeparateBody
   })
-  registerNodeType({
+  if (!LITE_IMAGE_EDITION) registerNodeType({
     type: 'audio',
     contractVersion: 3,
     label: '音频',
@@ -563,7 +567,7 @@ export function registerBaseNodeTypes(): void {
     executor: audioExecutor,
     Body: AudioBody
   })
-  registerNodeType({
+  if (!LITE_IMAGE_EDITION) registerNodeType({
     type: 'sound-adjust',
     contractVersion: 1,
     label: '声音调整',
@@ -595,7 +599,7 @@ export function registerBaseNodeTypes(): void {
     SettingsPanel: SoundAdjustSettings,
     Body: SoundAdjustBody
   })
-  registerNodeType({
+  if (!LITE_IMAGE_EDITION) registerNodeType({
     type: 'silence-trim',
     contractVersion: 1,
     label: '去气口',
@@ -613,7 +617,7 @@ export function registerBaseNodeTypes(): void {
     SettingsPanel: SilenceTrimSettings,
     Body: SilenceTrimBody
   })
-  registerNodeType({
+  if (!LITE_EDITION) registerNodeType({
     type: 'asr-subtitle',
     contractVersion: 1,
     label: '语音转字幕',
@@ -666,7 +670,7 @@ export function registerBaseNodeTypes(): void {
     executor: fileExecutor,
     Body: FileBody
   })
-  registerNodeType({
+  if (!LITE_IMAGE_EDITION) registerNodeType({
     type: 'speech',
     contractVersion: 4,
     label: '语音合成',
@@ -682,7 +686,7 @@ export function registerBaseNodeTypes(): void {
     SettingsPanel: SpeechSettings,
     Body: SpeechBody
   })
-  registerNodeType({
+  if (!LITE_EDITION) registerNodeType({
     type: 'tts',
     contractVersion: 4,
     label: '语音克隆',
@@ -704,7 +708,7 @@ export function registerBaseNodeTypes(): void {
     executor: ttsExecutor,
     Body: TtsBody
   })
-  registerNodeType({
+  if (!LITE_EDITION) registerNodeType({
     type: 'voice-design',
     contractVersion: 1,
     label: '音色设计',
@@ -772,7 +776,7 @@ export function registerBaseNodeTypes(): void {
   })
 
   // 组合能力节点：非面板新建类型，由“发布组合/节点流插入”创建。
-  registerNodeType({
+  if (!LITE_EDITION) registerNodeType({
     type: 'composite',
     contractVersion: COMPOSITE_NODE_CONTRACT_VERSION,
     label: '组合能力',
@@ -805,7 +809,7 @@ export function registerBaseNodeTypes(): void {
 // 脚本节点（LibTV 1.2.6 基础版）：剧本文本 + 手工分镜表；
 // AI 拆解 / 批量生图在 M4 模型接入后开放
 export function registerScriptNodeType(): void {
-  registerNodeType({
+  if (!LITE_EDITION) registerNodeType({
     type: 'script',
     contractVersion: 1,
     label: '脚本',
@@ -842,7 +846,7 @@ export function registerExtendedNodeTypes(): void {
   unregisterNodeType('group')
   unregisterNodeType('compose')
 
-  registerNodeType({
+  if (!LITE_EDITION) registerNodeType({
     type: 'processor',
     contractVersion: PROCESSOR_CONTRACT_VERSION,
     label: '数据处理',
@@ -856,7 +860,7 @@ export function registerExtendedNodeTypes(): void {
     executor: processorExecutor,
     Body: ProcessorBody
   })
-  registerNodeType({
+  if (!LITE_EDITION) registerNodeType({
     type: 'json',
     contractVersion: 1,
     label: 'JSON',
@@ -893,7 +897,7 @@ export function registerExtendedNodeTypes(): void {
     executor: jsonExecutor,
     Body: JsonBody
   })
-  registerNodeType({
+  if (!LITE_EDITION) registerNodeType({
     type: 'structured',
     contractVersion: 1,
     label: '结构数据',
@@ -951,7 +955,7 @@ export function registerExtendedNodeTypes(): void {
     executor: structuredExecutor,
     Body: StructuredBody
   })
-  registerNodeType({
+  if (!LITE_EDITION) registerNodeType({
     type: 'code',
     contractVersion: 3,
     label: '代码',
@@ -984,7 +988,7 @@ export function registerExtendedNodeTypes(): void {
     executor: codeExecutor,
     Body: CodeBody
   })
-  registerNodeType({
+  if (!LITE_EDITION) registerNodeType({
     type: 'storyboard',
     contractVersion: 1,
     label: '分镜板',
@@ -1032,7 +1036,7 @@ export function registerExtendedNodeTypes(): void {
     SettingsPanel: AiProcessSettings,
     Body: AiProcessBody
   })
-  registerNodeType({
+  if (!LITE_EDITION) registerNodeType({
     type: 'iterate',
     contractVersion: 2,
     label: '循环',
@@ -1073,7 +1077,7 @@ export function registerExtendedNodeTypes(): void {
     executor: iterateExecutor,
     Body: IterateBody
   })
-  registerNodeType({
+  if (!LITE_IMAGE_EDITION) registerNodeType({
     type: 'timeline',
     contractVersion: 3,
     label: '轨道线',

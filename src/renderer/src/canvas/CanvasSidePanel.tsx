@@ -1,3 +1,4 @@
+import { LITE_EDITION } from '@shared/edition'
 import { RunTimeline } from './RunTimeline'
 // 画布右侧抽屉面板：资产中心 / 节点流 / 历史记录（LibTV 侧栏入口落地）
 // 资产中心：项目级媒体库——导入/搜索/筛选/缩略图预览/点击拖到画布/删除
@@ -1195,7 +1196,7 @@ export function CanvasSidePanel({
   // 审核复审等状态来自主控运行事实，不写画布或改变任务权限。
   const inboxPageId = useValue(
     'inbox page',
-    () => tab === 'tasks' && editor ? editor.getCurrentPageId() : null,
+    () => !LITE_EDITION && tab === 'tasks' && editor ? editor.getCurrentPageId() : null,
     [tab, editor]
   )
   const inboxScope = useMemo<InboxScope | null>(
@@ -1287,7 +1288,7 @@ export function CanvasSidePanel({
             <strong className="side-panel-title">
               {meta.title}
               {tab === 'runs' && <span className="side-panel-count">（共 {runEntries.length} 条）</span>}
-              {tab === 'tasks' && (humanInbox.length > 0 || (!overviewInbox.pending && !overviewInbox.staleCount)) &&
+              {!LITE_EDITION && tab === 'tasks' && (humanInbox.length > 0 || (!overviewInbox.pending && !overviewInbox.staleCount)) &&
                 <span className="side-panel-count">（共 {humanInbox.length} 项）</span>}
             </strong>
             <button className="side-panel-close" aria-label="关闭面板" onClick={onClose}>
@@ -1306,7 +1307,7 @@ export function CanvasSidePanel({
               onDropMedia={onDropMedia}
             />
           )}
-          {tab === 'workflow' && (
+          {!LITE_EDITION && tab === 'workflow' && (
             <WorkflowPanel
               key={searchDestination?.selection}
               initialCapabilityId={
@@ -1330,8 +1331,8 @@ export function CanvasSidePanel({
               onClearFocus={() => setRunFocus(null)}
             />
           )}
-          {tab === 'tasks' && <TasksPanel editor={editor} items={humanInbox} overview={overviewInbox} />}
-          {tab === 'flow' && <FlowOverviewPanel editor={editor} projectId={projectId} onClose={onClose} />}
+          {!LITE_EDITION && tab === 'tasks' && <TasksPanel editor={editor} items={humanInbox} overview={overviewInbox} />}
+          {!LITE_EDITION && tab === 'flow' && <FlowOverviewPanel editor={editor} projectId={projectId} onClose={onClose} />}
         </div>
       )}
       {historyRestore.dialog && (
@@ -1342,7 +1343,7 @@ export function CanvasSidePanel({
           onRefresh={historyRestore.refresh}
         />
       )}
-      {canvasEdit && (
+      {!LITE_EDITION && canvasEdit && (
         <CompositeCanvasEditor
           target={{
             kind: 'composite',
@@ -1355,7 +1356,7 @@ export function CanvasSidePanel({
           onSaved={() => setLibraryRefreshKey((key) => key + 1)}
         />
       )}
-      {templateEdit && (
+      {!LITE_EDITION && templateEdit && (
         <CompositeCanvasEditor
           target={{ kind: 'template', template: templateEdit }}
           projectId={projectId}
@@ -1363,7 +1364,7 @@ export function CanvasSidePanel({
           onSaved={() => setLibraryRefreshKey((key) => key + 1)}
         />
       )}
-      {settingsDialog && (
+      {!LITE_EDITION && settingsDialog && (
         <CompositeVersionDialog
           capability={settingsDialog}
           onClose={() => setSettingsDialog(null)}

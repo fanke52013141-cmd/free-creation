@@ -3,7 +3,7 @@ import Database from 'better-sqlite3'
 import { app } from 'electron'
 import { join } from 'path'
 import { mkdirSync } from 'fs'
-import { COMMERCIAL_OFFLINE_EDITION, COMMERCIAL_OFFLINE_USER_DATA_DIR } from '../../shared/edition'
+import { COMMERCIAL_OFFLINE_EDITION, COMMERCIAL_OFFLINE_USER_DATA_DIR, LITE_IDENTITY } from '../../shared/edition'
 import { migrateDatabase } from './db-migrations'
 
 let db: Database.Database | null = null
@@ -27,6 +27,13 @@ export function getDataDir(): string {
     const commercialDir = join(appData, COMMERCIAL_OFFLINE_USER_DATA_DIR, 'data')
     ensureDir(commercialDir)
     return commercialDir
+  }
+  if (LITE_IDENTITY) {
+    const appData = app?.getPath('appData')
+    if (!appData) throw new Error('LITE_DATA_ROOT_UNAVAILABLE')
+    const dir = join(appData, LITE_IDENTITY.dataDirectory, 'data')
+    ensureDir(dir)
+    return dir
   }
   // CLI/MCP 进程没有 Electron app；显式环境变量优先，保证它们与桌面端可以访问
   // 同一数据根目录，同时避免在 Node 下调用 app.getPath() 崩溃。

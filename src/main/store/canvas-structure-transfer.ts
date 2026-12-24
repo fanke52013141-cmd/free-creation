@@ -1,3 +1,4 @@
+import { assertLiteProject } from './lite-project-guard'
 import { existsSync, readFileSync, writeFileSync } from 'fs'
 import { basename } from 'path'
 import { ACTIVE_NODE_TYPE_IDS, type ProjectMeta, type ProjectFile } from '../../shared/types'
@@ -260,6 +261,7 @@ function parseBundle(value: unknown): {
   if (typeof value.projectName !== 'string' || !value.projectName.trim()) {
     throw new Error('画布结构文件缺少项目名称')
   }
+  assertLiteProject(value.graph, value.tldrawSnapshot)
   const graph = cleanGraph(value.graph as CanvasStructureExportInput['graph'])
   const tldrawSnapshot = cleanSnapshot(value.tldrawSnapshot)
   return {

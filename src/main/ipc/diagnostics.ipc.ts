@@ -21,6 +21,18 @@ import { buildNodeRunDiagnosticsReport } from '../diagnostics/node-run-export'
 
 let diagnosticsService: DiagnosticsService | null = null
 
+/** The legacy desktop transport is owned by the diagnostics module; bootstrap can only
+ * report one of these fixed lifecycle conditions, never provider responses or user paths. */
+export function initializeDesktopDiagnosticTransport(): void {
+  log.initialize()
+}
+
+export function reportDesktopLifecycleFallback(
+  code: 'LITE_DIAGNOSTICS_UNAVAILABLE' | 'LITE_OPTIONAL_PROVIDER_PRESET_UNAVAILABLE' | 'LITE_SHUTDOWN_INCOMPLETE'
+): void {
+  log.warn(code)
+}
+
 /** main/diagnostics 服务注入（L02）；测试或降级路径可为 null。 */
 export function setDiagnosticsService(service: DiagnosticsService | null): void {
   diagnosticsService = service

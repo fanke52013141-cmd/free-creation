@@ -1,3 +1,4 @@
+import { LITE_MEDIA_EDITION } from '../../shared/edition'
 import { mkdtemp, readFile, readdir, rm, stat } from 'fs/promises'
 import { tmpdir } from 'os'
 import { join } from 'path'
@@ -66,7 +67,7 @@ export async function getLocalMediaCapabilities(): Promise<LocalMediaCapabilitie
   return {
     ffmpeg: await check(ffmpegBinary, ['-version'], ffmpegHint),
     ffprobe: await check(resolveFfprobeBinary(), ['-version'], FFPROBE_MISSING_HINT),
-    audioSeparator: await check(
+    audioSeparator: LITE_MEDIA_EDITION ? { available: false, message: '本版本不含人声分离。' } : await check(
       audioSeparatorBinary,
       ['--version'],
       '未找到本机 audio-separator。请安装并加入 PATH，或设置 CANVAS_STUDIO_AUDIO_SEPARATOR_PATH。'

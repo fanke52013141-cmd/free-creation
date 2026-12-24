@@ -1,0 +1,122 @@
+name: Free Creation Lite portable packages
+on:
+  push:
+    branches: ['lite/portable-*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+concurrency:
+  group: free-creation-lite-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  full-compatibility:
+    name: Full desktop remains unchanged
+    runs-on: windows-2025
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: '22', cache: pnpm }
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm typecheck
+      - run: pnpm test:contract
+      - run: node scripts/run-vitest.cjs run test/lite-core-editions.test.ts test/lite-renderer-surface.test.ts test/lite-runtime-ipc.test.ts test/lite-storage-boundaries.test.ts test/lite-website-reference.test.ts test/website-node.test.ts test/ffmpeg-path-parity.test.ts --maxWorkers=1 --minWorkers=1
+      - run: pnpm test:model
+      - run: pnpm verify:agent-access
+      - run: node scripts/audit-business-actions.cjs
+      - run: pnpm build:production
+
+  package:
+    name: ${{ matrix.profile }} / ${{ matrix.target }}
+    timeout-minutes: 110
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: [lite-image, lite-media]
+        target: [windows-x64, macos-arm64]
+        include:
+          - target: windows-x64
+            runner: windows-2025
+            builder: --win --x64
+          - target: macos-arm64
+            runner: macos-15
+            builder: --mac --arm64
+    env:
+      CANVAS_BUILD_PROFILE: ${{ matrix.profile }}
+      CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: '22', cache: pnpm }
+      - name: Verify native host and utility scripts
+        run: |
+          node -e "if(require('./scripts/lite/profiles.cjs').platform()!=='${{ matrix.target }}')process.exit(1)"
+          node --test scripts/lite/package.test.cjs
+      - run: pnpm install --frozen-lockfile
+      - run: node scripts/lite/native-rebuild.cjs
+      - run: pnpm exec electron-vite build --mode ${{ matrix.profile }}
+      - run: node scripts/check-build-entries.cjs --lite
+      - name: Install media compiler (Windows; build time only)
+        if: matrix.profile == 'lite-media' && runner.os == 'Windows'
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          update: false
+          install: >-
+            make diffutils patch xz curl tar pkgconf
+            mingw-w64-x86_64-gcc mingw-w64-x86_64-binutils mingw-w64-x86_64-pkgconf
+            mingw-w64-x86_64-nasm
+      - name: Build redistributable media tools (Windows)
+        if: matrix.profile == 'lite-media' && runner.os == 'Windows'
+        shell: msys2 {0}
+        run: bash scripts/lite/build-media-tools.sh
+      - name: Build redistributable media tools (Mac)
+        if: matrix.profile == 'lite-media' && runner.os == 'macOS'
+        run: bash scripts/lite/build-media-tools.sh
+      - name: Native directory build
+        run: pnpm exec electron-builder --config scripts/lite/builder.cjs --dir ${{ matrix.builder }} --publish never
+      - name: Archive, extract and exercise the submitted desktop build
+        run: node scripts/lite/archive.cjs
+      - name: Save tested distribution only on success
+        uses: actions/upload-artifact@v4
+        with:
+          name: portable-${{ matrix.profile }}-${{ matrix.target }}-${{ github.sha }}
+          path: lite-delivery/*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 30
+      - name: Save sanitized native QA receipt (even when red)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: qa-${{ matrix.profile }}-${{ matrix.target }}-${{ github.sha }}
+          path: lite-evidence/summary.json
+          if-no-files-found: ignore
+          retention-days: 14
+
+  draft:
+    name: Private draft with the four tested ZIP files
+    needs: [full-compatibility, package]
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/heads/lite/portable-')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions: { contents: write }
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: portable-*-${{ github.sha }}
+          merge-multiple: true
+          path: lite-delivery
+      - name: Verify exact revision, all sizes and hashes before creating an unpublished draft
+        run: node scripts/lite/release-draft.cjs
+        env:
+          GH_TOKEN: ${{ github.token }}

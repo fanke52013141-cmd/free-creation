@@ -1,3 +1,4 @@
+import { assertLiteProject } from './lite-project-guard'
 // 本机工作区附属状态：用户工作流模板 + 按项目保存的手动历史版本。
 // 它们只能经主进程 SQLite 访问，渲染进程不使用 localStorage 保存创作数据。
 import { templateWithoutChatAttachments } from '../../shared/engine/chat-data'
@@ -397,13 +398,15 @@ export function readHistorySnapshot(
   if (!row) return null
   const snapshot = parseJson(row.snapshot)
   if (snapshot === null) return null
+  const graph = parseGraphJson(row.graph_json ?? null)
+  assertLiteProject(graph, snapshot)
   return {
     id: row.id,
     label: row.label,
     timestamp: row.created_at,
     nodeCount: row.node_count,
     snapshot,
-    graph: parseGraphJson(row.graph_json ?? null)
+    graph
   }
 }
 
@@ -442,6 +445,7 @@ export function saveHistorySnapshot(
     throw new Error('版本快照超过 8MB 限制，请减少画布内容后重试')
   }
   const graph = options.graph ?? persistedSnapshotGraph(input.projectId, serialized)
+  assertLiteProject(graph, input.snapshot)
   let graphJson: string | null = graph ? JSON.stringify(graph) : null
   // 图谱超过同一上限时不写恢复图数据：GUI 保存快照不能因此失败，只是不可外部恢复。
   if (graphJson && Buffer.byteLength(graphJson, 'utf8') > MAX_SNAPSHOT_BYTES) graphJson = null

@@ -47,8 +47,9 @@ const CONFLICTING_BUILD_INPUTS = [
 
 export type CommercialTrustRoot = Readonly<{ kid: string; publicKey: string }>
 export type BuildProfile =
-  | Readonly<{ commercial: false; owner: boolean; distribution: boolean; trustedRoot: null }>
+  | Readonly<{ lite?: 'lite-image' | 'lite-media'; commercial: false; owner: boolean; distribution: boolean; trustedRoot: null }>
   | Readonly<{
+      lite?: never
       commercial: true
       owner: false
       distribution: false
@@ -155,6 +156,19 @@ export function resolveBuildProfile(
   const isCommercial = requested === PROFILE
   const rootPath = env[ROOT_FILE]
 
+  const liteMode = (s: string | undefined): s is 'lite-image' | 'lite-media' =>
+    s === 'lite-image' || s === 'lite-media'
+  if (liteMode(requested) || liteMode(selection.mode)) {
+    if (!liteMode(requested) || selection.mode !== requested || selection.command !== 'build') {
+      return fail('COMMERCIAL_BUILD_PROFILE_MODE_MISMATCH')
+    }
+    if (rootPath || CONFLICTING_BUILD_INPUTS.some(key => Boolean(env[key])) ||
+        (env.NODE_ENV !== undefined && env.NODE_ENV !== 'production') ||
+        Object.keys(env).some(key => /^(?:CANVAS_QA_|CS_LICENSE_QA_)/i.test(key) && Boolean(env[key]))) {
+      return fail('COMMERCIAL_BUILD_PROFILE_CONFLICT')
+    }
+    return { lite: requested, commercial: false, owner: false, distribution: false, trustedRoot: null }
+  }
   if (requested && !isCommercial) return fail('COMMERCIAL_BUILD_PROFILE_UNKNOWN')
   if (
     isCommercial !== (selection.mode === PROFILE) ||

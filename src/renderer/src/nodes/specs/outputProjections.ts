@@ -4,8 +4,11 @@
 // 这些函数由各自 NodeTypeSpec 直接注册。运行器和手动触发都只调用
 // projectNodeOutputs(shape)，不再维护按 nodeType 分支的中央投影器。
 import type { NodeCardShape } from '../../canvas/NodeCardShape'
-import { projectAiProcessOutputsShared, projectStoryboardOutputsShared } from '@shared/engine/family-projections'
-import { readWebsiteLink } from '@shared/website-link'
+import {
+  projectAiProcessOutputsShared,
+  projectStoryboardOutputsShared,
+  projectWebsiteOutputsShared
+} from '@shared/engine/family-projections'
 import { parseChat, chatOutputText } from '@shared/engine/chat-data'
 import { validateNodeSchema } from '@shared/node-schemas'
 import { readNodeConfig } from '../../canvas/node-persistence'
@@ -87,10 +90,7 @@ export {
   projectAsrSubtitleOutputs
 } from '@shared/engine/deterministic-projections'
 
-export const projectWebsiteOutputs = (shape: NodeCardShape): RawNodeOutputs => {
-  const link = readWebsiteLink(shape.props.config)
-  return link ? { 'out-website': { kind: 'json', data: link } } : {}
-}
+export const projectWebsiteOutputs = projectWebsiteOutputsShared
 
 export const projectImageGenOutputs = (shape: NodeCardShape): RawNodeOutputs =>
   latestResultMediaOutput(shape, 'image', 'out-image')

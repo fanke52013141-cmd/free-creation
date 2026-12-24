@@ -1,4 +1,4 @@
-import { DISTRIBUTION_EDITION, DISTRIBUTION_HIDDEN_NODE_TYPES } from './edition'
+import { DISTRIBUTION_EDITION, DISTRIBUTION_HIDDEN_NODE_TYPES, LITE_EDITION, isEditionNodeTypeAllowed } from './edition'
 import { ACTIVE_NODE_TYPE_IDS } from './types'
 /** Per-project node visibility. IDs are stable node protocol IDs, never labels. */
 export interface WorkspaceProfile {
@@ -57,12 +57,13 @@ export function allWorkspaceProfile(): WorkspaceProfile {
   return {
     schemaVersion: 1,
     presetId: 'all',
-    visibleNodeTypeIds: creatable,
+    visibleNodeTypeIds: LITE_EDITION ? creatable.filter(isEditionNodeTypeAllowed) : creatable,
     nodeSetRevision: WORKSPACE_NODE_SET_REVISION
   }
 }
 
 export function defaultWorkspaceProfile(): WorkspaceProfile {
+  if (LITE_EDITION) return allWorkspaceProfile()
     // 发行版：默认可见集合排除裁剪节点（与调色板过滤同一清单）。
     const visibleTypes = DISTRIBUTION_EDITION
       ? GENERAL_WORKSPACE_NODE_TYPES.filter((type) => !DISTRIBUTION_HIDDEN_NODE_TYPES.has(type))
@@ -145,7 +146,7 @@ export function normalizeWorkspaceProfile(value: unknown): WorkspaceProfile | nu
   return {
     schemaVersion: 1,
     presetId,
-    visibleNodeTypeIds: ids,
+    visibleNodeTypeIds: LITE_EDITION ? ids.filter(isEditionNodeTypeAllowed) : ids,
     nodeSetRevision: Math.max(revision, WORKSPACE_NODE_SET_REVISION)
   }
 }

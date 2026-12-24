@@ -16,7 +16,8 @@ import type {
 } from '../shared/composite/types'
 import { contextBridge, ipcRenderer, webUtils } from 'electron'
 import { electronAPI } from '@electron-toolkit/preload'
-import { COMMERCIAL_OFFLINE_EDITION } from '../shared/edition'
+import { liteBridgePolicy } from '../shared/lite-bridge-policy'
+import { COMMERCIAL_OFFLINE_EDITION, LITE_EDITION, LITE_MEDIA_EDITION } from '../shared/edition'
 import { IPC } from '../shared/contracts'
 import {
   ACCESS_DESKTOP_REQUEST,
@@ -1007,11 +1008,12 @@ export type Api = typeof api
 // 仅在开发构建暴露 electronAPI（方便调试）。生产构建不暴露，避免一旦渲染层被
 // 攻陷（如 Markdown/远程图片触发的漏洞），攻击者通过 electronAPI 拿到比最小
 // 必要集更宽的能力。已确认渲染层代码零处使用 window.electron。
-const isDev = !COMMERCIAL_OFFLINE_EDITION && process.env.NODE_ENV !== 'production'
+const publishedApi = LITE_EDITION ? liteBridgePolicy(LITE_MEDIA_EDITION).expose(api) : api
+const isDev = !LITE_EDITION && !COMMERCIAL_OFFLINE_EDITION && process.env.NODE_ENV !== 'production'
 
 if (process.contextIsolated) {
   try {
-    contextBridge.exposeInMainWorld('api', api)
+    contextBridge.exposeInMainWorld('api', publishedApi)
     if (isDev) contextBridge.exposeInMainWorld('electron', electronAPI)
   } catch {
     const producer = new DiagnosticsProducer({
@@ -1027,9 +1029,9 @@ if (process.contextIsolated) {
     )
     if (event) void ipcRenderer.invoke(IPC.diagnostics.event, event).catch(() => undefined)
   }
-} else if (!COMMERCIAL_OFFLINE_EDITION) {
+} else if (!COMMERCIAL_OFFLINE_EDITION && !LITE_EDITION) {
   // @ts-ignore (define in dts)
-  window.api = api
+  window.api = publishedApi
   if (isDev) {
     // @ts-ignore (define in dts)
     window.electron = electronAPI

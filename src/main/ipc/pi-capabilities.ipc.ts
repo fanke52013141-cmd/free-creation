@@ -1,3 +1,4 @@
+import { LITE_EDITION } from '../../shared/edition'
 import { dialog, safeStorage, type BrowserWindow } from 'electron'
 import { businessMediaAllowed, ipcMain } from '../security/license/business-ipc'
 import { IPC, type IpcEnvelope } from '../../shared/contracts'
@@ -75,7 +76,7 @@ export function registerPiCapabilityIpc(
     }
   })
   registerPiBroker(host)
-  publishPiAccess((request) => host.dispatch(request, 'external'))
+  if (!LITE_EDITION) publishPiAccess((request) => host.dispatch(request, 'external'))
   ipcMain.handle(
     IPC.piCapabilities.manage,
     async (event, raw: unknown): Promise<IpcEnvelope<PiCapabilityCatalog>> => {

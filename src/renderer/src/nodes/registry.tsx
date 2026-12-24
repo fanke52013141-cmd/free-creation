@@ -13,7 +13,7 @@ import { nodeSchemaRegistered } from '@shared/node-schemas'
 import { portCompatible } from '@shared/port-compatibility'
 export { portCompatible }
 import { NODE_CATEGORY_IDS, type NodeCategoryId } from '@shared/palette-preferences'
-import { DISTRIBUTION_EDITION, DISTRIBUTION_HIDDEN_NODE_TYPES } from '@shared/edition'
+import { LITE_EDITION, isEditionNodeTypeAllowed, DISTRIBUTION_EDITION, DISTRIBUTION_HIDDEN_NODE_TYPES } from '@shared/edition'
 import type { NodeExecutor } from '../engine/executor-types'
 import type { NodeCardShape } from '../canvas/NodeCardShape'
 import { NODE_UI, STORYBOARD_UI } from '../canvas/node-ui-tokens'
@@ -450,6 +450,7 @@ function validateNodeTypeSpec(spec: NodeTypeSpec): void {
 }
 
 export function registerNodeType(spec: NodeTypeSpec): void {
+  if (LITE_EDITION && !isEditionNodeTypeAllowed(spec.type)) return
   validateNodeTypeSpec(spec)
   // 发行版裁剪（src/shared/edition.ts）：注册保留（外部接口/既有工程兼容），
   // 但不可创建——Dock、拖线菜单与新建项目选择器不再出现这些入口。

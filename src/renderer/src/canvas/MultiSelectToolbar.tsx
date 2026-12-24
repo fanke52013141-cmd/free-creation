@@ -1,3 +1,4 @@
+import { LITE_EDITION } from '@shared/edition'
 import { ungroupCanvasShapes } from './stack-collapse'
 import { createShapeId, type Editor, type TLShapeId } from 'tldraw'
 import { Icon } from '../components/Icon'
@@ -217,7 +218,7 @@ export function MultiSelectToolbar({
               </button>
             </>
           )}
-          {selectedIds.length > 1 && (
+          {!LITE_EDITION && selectedIds.length > 1 && (
             <SaveNodesButton iconOnly onClick={() => onSaveWorkflow(selectedIds)} />
           )}
           {selectedGroupIds.length > 0 && (

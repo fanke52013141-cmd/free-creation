@@ -55,9 +55,8 @@ import {
 import { ReviewRequestSchema, type ReviewRequest } from '../../shared/agent-flow/review'
 import { guardFlowPiRecipientFetch, requireFlowPiRecipient } from '../model-host/flow-pi-recipient'
 import { providerNetworkFetch } from '../gateway/glm-request'
-import { registerPiCapabilityIpc } from './pi-capabilities.ipc'
+import { registerNodePiIpc } from './node-pi.ipc'
 import { registerFlowPiSkillsIpc } from './flow-pi-skills.ipc'
-import { registerSkillLibraryIpc } from './skill-library.ipc'
 
 export function registerFlowAgentsIpc(
   window: () => BrowserWindow | null,
@@ -74,9 +73,8 @@ export function registerFlowAgentsIpc(
 ): FlowAgentDesktopHost {
   const isSavedActiveProject = (projectId: string): boolean =>
     desktop.isActive(projectId) && hasSavedProjectSnapshot(projectId)
-  registerSkillLibraryIpc(window, isSavedActiveProject)
+  registerNodePiIpc(window, (projectId) => desktop.isActive(projectId))
   registerFlowPiSkillsIpc(window, isSavedActiveProject)
-  registerPiCapabilityIpc(window, (projectId) => desktop.isActive(projectId))
   process.env.LANGSMITH_TRACING = 'false'
   process.env.LANGCHAIN_TRACING_V2 = 'false'
   const catalog = new SqliteModelHost(getDb())

@@ -4,11 +4,17 @@ import type { NodeBodyProps, NodeSettingsProps } from '../../registry'
 import { Icon } from '../../../components/Icon'
 import { markUndoPoint } from '../../../canvas/history'
 import { useNodePanelStore } from '../../../stores/nodePanel'
-import { readWebsiteLink } from '@shared/website-link'
+import {
+  readWebsiteLink,
+  readWebsiteReferenceText,
+  WEBSITE_REFERENCE_TEXT_MAX
+} from '@shared/website-link'
+import { LITE_EDITION } from '@shared/edition'
 
 interface WebsiteDraft {
   name: string
   url: string
+  referenceText: string
 }
 
 function parseDraft(config: string): WebsiteDraft {
@@ -16,10 +22,11 @@ function parseDraft(config: string): WebsiteDraft {
     const value = JSON.parse(config || '{}') as Record<string, unknown>
     return {
       name: typeof value.name === 'string' ? value.name : '',
-      url: typeof value.url === 'string' ? value.url : ''
+      url: typeof value.url === 'string' ? value.url : '',
+      referenceText: LITE_EDITION ? readWebsiteReferenceText(config) : ''
     }
   } catch {
-    return { name: '', url: '' }
+    return { name: '', url: '', referenceText: '' }
   }
 }
 
@@ -64,7 +71,9 @@ export function WebsiteBody({ shape }: NodeBodyProps): React.JSX.Element {
         <span className="website-node-url">{link.url}</span>
       </div>
       <div className="website-node-actions">
-        <NodePrimaryButton onClick={() => useNodePanelStore.getState().open('contract', shape.id, 'settings')}>
+        <NodePrimaryButton
+          onClick={() => useNodePanelStore.getState().open('contract', shape.id, 'settings')}
+        >
           修改网址
         </NodePrimaryButton>
         <NodePrimaryButton
@@ -101,7 +110,12 @@ export function WebsiteSettings({ shape, editor }: NodeSettingsProps): React.JSX
     const link = readWebsiteLink(JSON.stringify({ name, url: current.url }))
     if (!name) return false
     if (!link) return false
-    const config = JSON.stringify(link)
+    const config = JSON.stringify({
+      ...link,
+      ...(LITE_EDITION && current.referenceText.trim()
+        ? { referenceText: current.referenceText.trim() }
+        : {})
+    })
     if (config === shape.props.config && shape.props.title === link.name) return true
     // 2026-11-03 用户裁决：确定网址名称后，节点标题同步为该名称。
     editor.updateShape({
@@ -150,7 +164,12 @@ export function WebsiteSettings({ shape, editor }: NodeSettingsProps): React.JSX
     if (!name) return setError('请填写网址名称')
     if (!link) return setError('请输入有效的 HTTP 或 HTTPS 网址')
 
-    const config = JSON.stringify(link)
+    const config = JSON.stringify({
+      ...link,
+      ...(LITE_EDITION && draft.referenceText.trim()
+        ? { referenceText: draft.referenceText.trim() }
+        : {})
+    })
     // 2026-11-03 用户裁决：确定网址名称后，节点标题同步为该名称。
     editor.updateShape({
       id: shape.id,
@@ -158,7 +177,7 @@ export function WebsiteSettings({ shape, editor }: NodeSettingsProps): React.JSX
       props: { config, title: link.name }
     })
     markUndoPoint(editor, 'website-config')
-    setDraft(link)
+    setDraft({ ...link, referenceText: LITE_EDITION ? draft.referenceText.trim() : '' })
     setSavedConfig(config)
     setError('')
   }
@@ -190,7 +209,7 @@ export function WebsiteSettings({ shape, editor }: NodeSettingsProps): React.JSX
           placeholder="https://example.com"
           spellCheck={false}
           onChange={(event) => {
-            setDraft((current) => ({ ...current, url: event.target.value }))
+            setDraft((current) => ({ ...current, url: event.target.value, referenceText: '' }))
             setError('')
             scheduleSave()
           }}
@@ -206,6 +225,24 @@ export function WebsiteSettings({ shape, editor }: NodeSettingsProps): React.JSX
           }}
         />
       </label>
+      {LITE_EDITION && (
+        <label className="settings-field" htmlFor={`website-reference-${shape.id}`}>
+          参考正文（可选）
+          <textarea
+            id={`website-reference-${shape.id}`}
+            rows={5}
+            maxLength={WEBSITE_REFERENCE_TEXT_MAX}
+            value={draft.referenceText}
+            placeholder="粘贴网页中选取的参考内容"
+            onChange={(event) => {
+              setDraft((current) => ({ ...current, referenceText: event.target.value }))
+              setError('')
+              scheduleSave()
+            }}
+            onBlur={flushSave}
+          />
+        </label>
+      )}
       <p className="contract-settings-hint">
         未填写协议时会自动补上 https://；只允许打开 HTTP 或 HTTPS 网页。修改会自动保存。
       </p>

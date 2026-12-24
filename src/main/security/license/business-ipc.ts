@@ -5,9 +5,11 @@
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { ipcMain as nativeIpc } from 'electron'
 import { IPC } from '../../../shared/contracts'
-import { COMMERCIAL_OFFLINE_EDITION } from '../../../shared/edition'
+import { liteBridgePolicy } from '../../../shared/lite-bridge-policy'
+import { COMMERCIAL_OFFLINE_EDITION, LITE_EDITION, LITE_MEDIA_EDITION } from '../../../shared/edition'
 import type { CommercialDesktop } from './commercial-desktop'
 
+const lite = LITE_EDITION ? liteBridgePolicy(LITE_MEDIA_EDITION) : null
 let desktop: CommercialDesktop | undefined
 
 export function bindCommercialDesktop(session: CommercialDesktop): void {
@@ -40,6 +42,7 @@ function blocked(): { ok: false; error: { code: string; message: string } } {
 
 export const ipcMain: Pick<Electron.IpcMain, 'handle' | 'on'> = {
   handle(channel, handler) {
+    if (lite && !lite.allowsChannel(channel)) return
     if (!COMMERCIAL_OFFLINE_EDITION) return nativeIpc.handle(channel, handler)
     nativeIpc.handle(channel, (event, ...args) => {
       if (!desktop?.allows(event, channel, args[0])) {
@@ -54,6 +57,7 @@ export const ipcMain: Pick<Electron.IpcMain, 'handle' | 'on'> = {
     })
   },
   on(channel, listener) {
+    if (lite && !lite.allowsChannel(channel)) return nativeIpc
     if (!COMMERCIAL_OFFLINE_EDITION) return nativeIpc.on(channel, listener)
     return nativeIpc.on(channel, (event, ...args) => {
       if (desktop?.allows(event, channel, args[0])) {

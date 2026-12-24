@@ -1,3 +1,4 @@
+import { LITE_EDITION } from '../../shared/edition'
 import { type BrowserWindow } from 'electron'
 import { ipcMain } from '../security/license/business-ipc'
 import { IPC, type IpcEnvelope } from '../../shared/contracts'
@@ -23,7 +24,7 @@ export function registerSkillLibraryIpc(
     getDb(),
     (projectId) => Boolean(currentWindow() && isSavedActiveProject?.(projectId))
   )
-  publishSkillCatalogAccess((projectId, page) => catalog.list(projectId, page))
+  if (!LITE_EDITION) publishSkillCatalogAccess((projectId, page) => catalog.list(projectId, page))
   ipcMain.handle(
     IPC.skillLibrary.catalog,
     (event, raw: unknown): IpcEnvelope<SkillCatalog> => {

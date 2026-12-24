@@ -1,3 +1,4 @@
+import { LITE_IMAGE_EDITION } from '@shared/edition'
 // 模型供应商设置面板：配置 BaseURL / API Key / 模型列表（M4 网关）
 // 配置存主进程 SQLite（providers 表），渲染端只经 IPC 读写，密钥不落渲染层存储
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
@@ -60,7 +61,7 @@ const specLabel = (id: string): string => PROVIDER_SPECS.find((s) => s.id === id
 
 /** Product-level compatibility boundary. A model row cannot be classified into a node family
  * that its selected provider adapter cannot execute. */
-const modalitiesForSpec = (specId: ProviderSpecId): GatewayModelInfo['modality'][] => {
+const allModalitiesForSpec = (specId: ProviderSpecId): GatewayModelInfo['modality'][] => {
   if (specId === 'toapis') return ['image']
   // OpenRouter 的 chat/completions 适配器可执行文本，也可保留图片模型；旧版错误地
   // 限制为图片，导致用户已添加的文本模型被改类，聊天和 AI 处理节点始终提示未配置。
@@ -75,6 +76,12 @@ const modalitiesForSpec = (specId: ProviderSpecId): GatewayModelInfo['modality']
   return ['text']
 }
 
+const modalitiesForSpec = (specId: ProviderSpecId): GatewayModelInfo['modality'][] =>
+  allModalitiesForSpec(specId).filter((kind) => !LITE_IMAGE_EDITION || kind === 'text' || kind === 'image')
+
+const editionProviderAllowed = (specId: ProviderSpecId): boolean =>
+  !LITE_IMAGE_EDITION || modalitiesForSpec(specId).length > 0
+
 const normalizeModelsForSpec = (
   models: GatewayModelInfo[],
   specId: ProviderSpecId
@@ -83,8 +90,9 @@ const normalizeModelsForSpec = (
   const protocol = cliProtocolForSpec(specId)
   if (protocol) return models.flatMap((model) => {
     const entry = cliMediaEntry(protocol, model.id)
-    return entry ? [{ ...model, id: entry.id, name: model.name ?? entry.name, modality: entry.modality }] : []
+    return entry && (!LITE_IMAGE_EDITION || allowed.includes(entry.modality)) ? [{ ...model, id: entry.id, name: model.name ?? entry.name, modality: entry.modality }] : []
   })
+  if (LITE_IMAGE_EDITION) return models.filter((model) => allowed.includes(model.modality))
   return models.map((model) =>
     allowed.includes(model.modality) ? model : { ...model, modality: allowed[0] }
   )
@@ -207,7 +215,7 @@ export function ProviderSettingsPanel(): React.JSX.Element | null {
       }))
       warmRead.current = { startedAt: performance.now(), result }
       void result.then((snapshot) => {
-        if (snapshot.ok && firstOpen.current) setProviders(snapshot.data)
+        if (snapshot.ok && firstOpen.current) setProviders(snapshot.data.filter((provider) => editionProviderAllowed(provider.specId)))
       })
     }, { timeout: 300 })
     return () => window.cancelIdleCallback(idle)
@@ -234,7 +242,7 @@ export function ProviderSettingsPanel(): React.JSX.Element | null {
         setProviderPhase('error')
         return
       }
-      setProviders(result.data)
+      setProviders(result.data.filter((provider) => editionProviderAllowed(provider.specId)))
       setSelectedProviderIds((ids) => new Set([...ids].filter((id) =>
         result.data.some((item) => item.id === id &&
           !(cliProtocolForSpec(item.specId) && item.models.some((model) => !!model.operations?.length)))
@@ -351,7 +359,7 @@ export function ProviderSettingsPanel(): React.JSX.Element | null {
   )
   const canAddModel = !cliProtocol || (
     !draft.models.some((model) => !model.id) &&
-    cliMediaCatalog(cliProtocol).some((entry) => !draft.models.some((model) => model.id === entry.id))
+    cliMediaCatalog(cliProtocol).filter((entry) => !LITE_IMAGE_EDITION || entry.modality === 'image').some((entry) => !draft.models.some((model) => model.id === entry.id))
   )
   const closeModelPicker = (): void => {
     setModelPickerOpen(false)
@@ -653,7 +661,7 @@ export function ProviderSettingsPanel(): React.JSX.Element | null {
             {picking ? (
               <div className="gw-spec-picker gw-side-actions">
                 <div className="gw-spec-options">
-                  {PROVIDER_SPECS.map((s) => (
+                  {PROVIDER_SPECS.filter((s) => editionProviderAllowed(s.id)).map((s) => (
                     <button
                       key={s.id}
                       className="gw-spec-btn"
@@ -822,7 +830,7 @@ export function ProviderSettingsPanel(): React.JSX.Element | null {
                       value={draft.specId}
                       onChange={(e) => changeSpec(e.target.value as ProviderSpecId)}
                     >
-                      {PROVIDER_SPECS.map((s) => (
+                      {PROVIDER_SPECS.filter((s) => editionProviderAllowed(s.id)).map((s) => (
                         <option key={s.id} value={s.id}>
                           {s.label}
                         </option>
@@ -831,7 +839,7 @@ export function ProviderSettingsPanel(): React.JSX.Element | null {
                   </label>
                   {draft.specId === 'dreamina' ? (
                     <DreaminaSessionControls onSessionChange={() => setTestMsg('')} />
-                  ) : draft.specId === 'qianwen-web' ? (
+                  ) : !LITE_IMAGE_EDITION && draft.specId === 'qianwen-web' ? (
                     <QianwenSessionControls onSessionChange={() => setTestMsg('')} />
                   ) : (
                     <>
@@ -919,7 +927,7 @@ export function ProviderSettingsPanel(): React.JSX.Element | null {
                           }}
                         >
                           <option value="" disabled>选择模型</option>
-                          {cliMediaCatalog(cliProtocol).map((entry) => (
+                          {cliMediaCatalog(cliProtocol).filter((entry) => !LITE_IMAGE_EDITION || entry.modality === 'image').map((entry) => (
                             <option key={entry.id} value={entry.id}
                               disabled={draft.models.some((x, j) => j !== i && x.id === entry.id)}>
                               {entry.name}

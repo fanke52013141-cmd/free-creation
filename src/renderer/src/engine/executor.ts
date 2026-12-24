@@ -9,6 +9,7 @@
 //
 // 节点卡片内的手动生成与全局运行共用同一输出投影（nodes/nodeValues.ts），
 // 因此执行器只需把运行结果写回 shape props / meta，投影交给运行器统一处理。
+import { isEditionNodeTypeAllowed } from '../../../shared/edition'
 import { missingFrameImages } from './storyboard-media'
 import { humanTaskContext } from '@shared/agent-flow/human-task-view'
 import type { Editor, TLShapeId } from 'tldraw'
@@ -450,6 +451,8 @@ export async function runNodeTest(
     const graph = deriveGraph(editor)
     const node = graph.nodes.find((item) => item.id === nodeId)
     const shape = editor.getShape<NodeCardShape>(nodeId)
+    if (node && !isEditionNodeTypeAllowed(node.type))
+      return { status: 'failed', reason: '此版本不支持该节点类型', outputs: {} }
     const spec = node ? getNodeType(node.type) : null
     if (!node || !shape || !spec?.executor) {
       return { status: 'skipped', reason: '节点不存在或未实现执行器', outputs: {} }
@@ -1515,6 +1518,7 @@ async function executeNodeOnce(
   injection?: IterationItemInjection
 ): Promise<ScheduledNodeResult> {
   if (ctx.token.cancelled) return { status: 'skipped', reason: '任务已取消', cancelled: true }
+  if (!isEditionNodeTypeAllowed(node.type)) return { status: 'failed', reason: '此版本不支持该节点类型' }
   const dispatchGate = ctx.compositeRunContext?.dispatchGate
   if (dispatchGate?.stopped) return stopUnsentCompositeStep()
   if (compositeDeadlineExceeded(ctx)) return { status: 'skipped', reason: '节点流执行超时，未启动该步骤' }
@@ -2639,6 +2643,7 @@ export async function runNodeManually(
   const fullGraph = prepared?.graph ?? deriveGraph(editor)
   const node = prepared?.target ?? fullGraph.nodes.find((item) => item.id === nodeId)
   if (!node) return { status: 'skipped', reason: '节点不存在或尚未保存到画布' }
+  if (!isEditionNodeTypeAllowed(node.type)) return { status: 'failed', reason: '此版本不支持该节点类型' }
   if (!command && !publication && !compositeRunContext && agentFlowControlledNodeIds(fullGraph).has(nodeId))
     return { status: 'skipped', reason: '该节点由主 Agent 协调，请运行对应流程' }
   const graph = node.type === 'iterate' ? workflowScope(fullGraph, [nodeId]).graph : fullGraph
@@ -3051,6 +3056,10 @@ export async function runWorkflow(
   }
   admitted?.assertCurrent()
   const graph = admitted?.graph ?? withoutAgentFlowControlledNodes(deriveGraph(editor))
+  if (graph.nodes.some(n => !isEditionNodeTypeAllowed(n.type))) {
+    toast('此版本不支持图中的部分节点，未运行任何节点。')
+    return 'failed'
+  }
   if (graph.nodes.length === 0) return toast('画布上没有可执行节点')
   const compiled = compileIterationGraph(graph)
   const order = compiled.order
@@ -3191,6 +3200,7 @@ export async function runWorkflowForNodes(
     if (targets.some((id) => controlled.has(id)))
       return toast('该节点由主 Agent 协调，请运行对应流程')
     const { graph, required } = workflowScope(fullGraph, targets)
+    if (graph.nodes.some(n => !isEditionNodeTypeAllowed(n.type))) return toast('此版本不支持图中的部分节点，未运行任何节点。')
     if ([...required].some((id) => controlled.has(id)))
       return toast('所选流程包含由主 Agent 协调的节点，请运行对应流程')
     for (const input of inputOptions?.inputs ?? []) {

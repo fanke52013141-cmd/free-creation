@@ -1,3 +1,5 @@
+import { LITE_EDITION, LITE_IMAGE_EDITION, isEditionNodeTypeAllowed } from '@shared/edition'
+import { editionAcceptsDroppedFile } from './edition-media'
 import { requestSnapshotProposal, readSnapshotProposal } from './agent-snapshot-proposals'
 import { canvasHistoryKey } from '@shared/history-restore'
 import { bindCanvasHistorySession, isCanvasRestoreCommitting } from './history-restore-session'
@@ -532,6 +534,7 @@ export function CanvasEditor({
   // 节点右上角 info 图标显式打开的面板目标（选中不触发；对话节点→聊天，其余→契约窗）
   const nodePanelKind = useNodePanelStore((s) => s.kind)
   const openSidePanel = (tab: SidePanelTab): void => {
+    if (LITE_EDITION && (tab === 'flow' || tab === 'workflow' || tab === 'tasks')) return
     // Dismiss the prior inspector on click, not on pointerdown: otherwise
     // the toolbar jumps under the pointer and the intended click disappears.
     const inspector = useNodePanelStore.getState()
@@ -630,7 +633,7 @@ export function CanvasEditor({
       .catch(() => reportCanvasFailure(project.id, 'model-defaults'))
   }, [project.id])
   useEffect(() => {
-    if (!editorInstance) return
+    if (LITE_EDITION || !editorInstance) return
     const unsubscribeAgent = window.api.onFlowAgentPublication?.((grant) => {
       void publishFlowAgent(editorInstance, grant)
     })
@@ -1281,7 +1284,7 @@ export function CanvasEditor({
   }
 
   useEffect(
-    () =>
+    () => LITE_EDITION ? undefined :
       window.api.onLocalAgentDesktopRequest?.((request) => {
         if (desktopOwner(request.action) !== 'canvas' || request.projectId !== project.id) return
         void (async () => {
@@ -3095,10 +3098,15 @@ export function CanvasEditor({
   const createMediaNodes = (assets: MediaAsset[], screenX: number, screenY: number): void => {
     const editor = editorRef.current
     if (!editor) return
+    if (LITE_EDITION && assets.some((asset) => !isEditionNodeTypeAllowed(assetNodeTypeFor(asset.kind)))) {
+      toast('当前版本不支持此类型的素材。')
+      return
+    }
     let firstId: TLShapeId | null = null
     assets.forEach((asset, i) => {
       // 文本类文件（txt/md/json）：内容直接填进文本节点，可编辑
-      const isTextFile = asset.kind === 'file'
+      const isTextFile = asset.kind === 'file' &&
+        (!LITE_EDITION || ['text/plain', 'text/markdown'].includes(asset.mime))
       const nodeType = isTextFile ? 'text' : assetNodeTypeFor(asset.kind)
       const spec = getNodeType(nodeType)
       if (!spec) return
@@ -3257,8 +3265,10 @@ export function CanvasEditor({
     e.stopPropagation()
     setDragOver(false)
     setDropPoint(null)
-    const files = Array.from(e.dataTransfer.files)
-    if (files.length === 0) return
+    const dropped = Array.from(e.dataTransfer.files)
+    const files = LITE_IMAGE_EDITION ? dropped.filter(editionAcceptsDroppedFile) : dropped
+    if (dropped.length !== files.length) toast('图片版不支持导入音频或视频。')
+    if (files.length === 0) { pendingConnectRef.current = null; return }
     if (dropImportInFlightRef.current) return
     dropImportInFlightRef.current = true
     try {
@@ -3868,12 +3878,12 @@ export function CanvasEditor({
           cullOffscreenEdges={perfPolicy.cullOffscreenEdges}
         />
       )}
-      {editorInstance && <AgentFlowRelationLayer editor={editorInstance} hostRef={wrapRef} />}
-      {editorInstance && <FlowStageRail editor={editorInstance} projectId={project.id} onOpenOverview={() => openSidePanel('flow')} />}
-      {editorInstance && (
+      {!LITE_EDITION && editorInstance && <AgentFlowRelationLayer editor={editorInstance} hostRef={wrapRef} />}
+      {!LITE_EDITION && editorInstance && <FlowStageRail editor={editorInstance} projectId={project.id} onOpenOverview={() => openSidePanel('flow')} />}
+      {!LITE_EDITION && editorInstance && (
         <FlowBuildPreviewLayer editor={editorInstance} hostRef={wrapRef} projectId={project.id} />
       )}
-      {editorInstance && <FlowGraphPreviewPanel editor={editorInstance} projectId={project.id} />}
+      {!LITE_EDITION && editorInstance && <FlowGraphPreviewPanel editor={editorInstance} projectId={project.id} />}
       {/* 左侧节点面板：一级分类保持鱼眼 Dock，二级节点在右侧抽屉中展开。 */}
       <div className="node-palette">
         <div
@@ -3995,7 +4005,7 @@ export function CanvasEditor({
               <span className="palette-label">资产</span>
             </button>
           </Tooltip>
-          <Tooltip label="打开节点流">
+          {!LITE_EDITION && <Tooltip label="打开节点流">
             <button
               className="palette-item"
               aria-label="打开节点流"
@@ -4009,7 +4019,7 @@ export function CanvasEditor({
               </span>
               <span className="palette-label">节点流</span>
             </button>
-          </Tooltip>
+          </Tooltip>}
           <Tooltip label="打开历史记录">
             <button
               className="palette-item"
@@ -4034,7 +4044,7 @@ export function CanvasEditor({
               <span className="palette-label">运行</span>
             </button>
           </Tooltip>
-          <Tooltip label="打开待你处理收件箱">
+          {!LITE_EDITION && <Tooltip label="打开待你处理收件箱">
             <button
               className="palette-item"
               aria-label="打开待你处理收件箱"
@@ -4045,8 +4055,8 @@ export function CanvasEditor({
               </span>
               <span className="palette-label">待办</span>
             </button>
-          </Tooltip>
-          <Tooltip label="打开流程总览：实时进度 / 审核门禁 / 待你处理">
+          </Tooltip>}
+          {!LITE_EDITION && <Tooltip label="打开流程总览：实时进度 / 审核门禁 / 待你处理">
             <button
               className="palette-item"
               aria-label="打开流程总览"
@@ -4057,7 +4067,7 @@ export function CanvasEditor({
               </span>
               <span className="palette-label">流程</span>
             </button>
-          </Tooltip>
+          </Tooltip>}
         </div>
       </div>
       {editorInstance && (
@@ -4093,7 +4103,7 @@ export function CanvasEditor({
         />
       )}
       {editorInstance && <ResourceInsertRequest editor={editorInstance} projectId={project.id} />}
-      {editorInstance && workflowSaveSelection && (
+      {!LITE_EDITION && editorInstance && workflowSaveSelection && (
         <WorkflowSaveDialog
           editor={editorInstance}
           nodeIds={workflowSaveSelection}
@@ -4159,7 +4169,7 @@ export function CanvasEditor({
           shapeId={chatFloatingShapeId}
         />
       )}
-      {!panelTab && editorInstance && nodePanelKind === 'stage-studio' && nodePanelShapeId && (
+      {!LITE_EDITION && !panelTab && editorInstance && nodePanelKind === 'stage-studio' && nodePanelShapeId && (
         <AgentStageStudio
           key={nodePanelShapeId}
           editor={editorInstance}
@@ -4242,7 +4252,7 @@ export function CanvasEditor({
           onClose={closeMenu}
         />
       )}
-      {upgradeTarget && editorInstance && (
+      {!LITE_EDITION && upgradeTarget && editorInstance && (
         <CompositeUpgradeDialog
           editor={editorInstance}
           projectId={project.id}

@@ -1,3 +1,4 @@
+import { LITE_EDITION } from '@shared/edition'
 // Search the active canvas and workspace libraries.
 // T02：新增「创建工具」分组——搜索即可创建节点（F04：搜索承担创建入口）。
 import { useEffect, useMemo, useRef, useState } from 'react'
@@ -109,7 +110,7 @@ function SearchPaletteInner({
   const [resources, setResources] = useState<{ query: string; items: LibraryResourceSummary[] }>()
   const [loadIssues, setLoadIssues] = useState<string[]>([])
   const [resourceIssue, setResourceIssue] = useState('')
-  const [sourceReadsPending, setSourceReadsPending] = useState(3)
+  const [sourceReadsPending, setSourceReadsPending] = useState(LITE_EDITION ? 1 : 3)
   const searchRef = useRef<HTMLDivElement>(null)
   const searchTerm = focused ? query.trim() : ''
 
@@ -120,7 +121,7 @@ function SearchPaletteInner({
     setFocused(true)
     const hasQuery = Boolean(value.trim())
     if (hasQuery && !started) {
-      setSourceReadsPending(3)
+      setSourceReadsPending(LITE_EDITION ? 1 : 3)
       setLoadIssues([])
       setResources(undefined)
       setResourceIssue('')
@@ -165,13 +166,13 @@ function SearchPaletteInner({
     const onSourceSettled = (): void => {
       if (!cancelled) setSourceReadsPending((remaining) => remaining - 1)
     }
-    const finishTemplates = trackSearchRead(projectId, 'templates')
+    const finishTemplates = LITE_EDITION ? undefined : trackSearchRead(projectId, 'templates')
     const finishMedia = trackSearchRead(projectId, 'media')
-    const finishFlows = trackSearchRead(projectId, 'flows')
-    void loadLibrary()
-      .then(() => finishTemplates('success'))
+    const finishFlows = LITE_EDITION ? undefined : trackSearchRead(projectId, 'flows')
+    if (!LITE_EDITION) void loadLibrary()
+      .then(() => finishTemplates?.('success'))
       .catch(() => {
-        finishTemplates('failed')
+        finishTemplates?.('failed')
         report('节点流模板')
       })
       .finally(onSourceSettled)
@@ -195,7 +196,7 @@ function SearchPaletteInner({
         const result = await window.api.composite.search({ limit, offset })
         if (cancelled) return
         if (!result.ok) {
-          finishFlows('failed')
+          finishFlows?.('failed')
           return report('节点流')
         }
         const priorSize = byId.size
@@ -236,20 +237,20 @@ function SearchPaletteInner({
       }
       if (!cancelled) {
         setFlows(indexed)
-        finishFlows(incomplete ? 'failed' : 'success')
+        finishFlows?.(incomplete ? 'failed' : 'success')
       }
     }
-    void loadFlows()
+    if (!LITE_EDITION) void loadFlows()
       .catch(() => {
-        finishFlows('failed')
+        finishFlows?.('failed')
         report('节点流')
       })
       .finally(onSourceSettled)
     return () => {
       cancelled = true
-      finishTemplates('cancelled')
+      finishTemplates?.('cancelled')
       finishMedia('cancelled')
-      finishFlows('cancelled')
+      finishFlows?.('cancelled')
     }
   }, [projectId, loadLibrary, started])
 
@@ -328,7 +329,7 @@ function SearchPaletteInner({
       }
     }
 
-    const library: LibrarySearchHit[] = templates.flatMap((entry) => {
+    const library: LibrarySearchHit[] = LITE_EDITION ? [] : templates.flatMap((entry) => {
       const matchingNodes = entry.nodes.filter((node) => {
         const specLabel = getNodeType(node.nodeType)?.label ?? ''
         return [node.title, specLabel, node.nodeType, node.text ?? ''].some((value) =>
@@ -353,7 +354,7 @@ function SearchPaletteInner({
       runStatus: 'all',
       timeRange: 'all'
     })
-    const published = flows.flatMap((flow) => {
+    const published = LITE_EDITION ? [] : flows.flatMap((flow) => {
       const manifests = flow.manifests ?? []
       const node = manifests
         .flatMap((manifest) => manifest.graph.nodes)
@@ -530,7 +531,7 @@ function SearchPaletteInner({
           ref={inputRef}
           className="search-input"
           aria-label="全局搜索关键词"
-          placeholder="搜节点、素材、节点流"
+          placeholder={LITE_EDITION ? '搜节点、素材' : '搜节点、素材、节点流'}
           value={query}
           maxLength={200}
           onFocus={() => activate(query)}

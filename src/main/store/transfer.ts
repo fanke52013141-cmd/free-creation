@@ -1,3 +1,5 @@
+import { assertLiteProject } from './lite-project-guard'
+import { LITE_EDITION } from '../../shared/edition'
 // 项目导出/导入（路线图 R7 / 发布与数据安全）
 //
 // 把单个项目打包为自包含 zip（.canvasbundle），内含 project.json + 该项目 media/* 文件，
@@ -257,6 +259,14 @@ export function importProject(srcPath: string): ProjectMetaInfo {
       `项目版本不兼容：文件为 v${file.version}，当前支持 v${SUPPORTED_PROJECT_VERSION}`
     )
   }
+  assertLiteProject(file, file.tldrawSnapshot)
+  const assetsEntry = zip.getEntry('flow-assets.json')
+  const flowRows = parseFlowVersions(
+    assetsEntry ? JSON.parse(assetsEntry.getData().toString('utf-8')) : [],
+    file.meta.id
+  )
+  if (LITE_EDITION && flowRows.length)
+    throw new Error('LITE_UNSUPPORTED_NODE_TYPE：此项目包包含当前版本不支持的 Agent Flow。未导入。')
   let bundleProjectName = file.meta.name
   const bundleEntry = zip.getEntry('bundle.json')
   if (bundleEntry) {
@@ -317,11 +327,6 @@ export function importProject(srcPath: string): ProjectMetaInfo {
       : []
     if (!Array.isArray(recipes) || recipes.length > 100000) throw new Error('生成来源记录无效')
     const importedRecipes = recipes.map((recipe) => artifactRecipeSchema.parse(recipe))
-    const assetsEntry = zip.getEntry('flow-assets.json')
-    const flowRows = parseFlowVersions(
-      assetsEntry ? JSON.parse(assetsEntry.getData().toString('utf-8')) : [],
-      file.meta.id
-    )
     validateFlowMedia(flowRows, (value) => {
       const ref = mediaRefs.find(
         (item) => item.oldId === value.mediaId && item.oldPath === value.mediaPath

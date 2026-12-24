@@ -8,6 +8,7 @@
  */
 declare const __CANVAS_DISTRIBUTION__: boolean
 declare const __CANVAS_OWNER__: boolean
+declare const __CANVAS_LITE_EDITION__: string | null
 declare const __CANVAS_COMMERCIAL_OFFLINE__: boolean
 
 const distributionRequested =
@@ -18,8 +19,32 @@ const ownerRequested = typeof __CANVAS_OWNER__ === 'boolean' && __CANVAS_OWNER__
 export const COMMERCIAL_OFFLINE_EDITION: boolean =
   typeof __CANVAS_COMMERCIAL_OFFLINE__ === 'boolean' && __CANVAS_COMMERCIAL_OFFLINE__
 
+const requestedLite = typeof __CANVAS_LITE_EDITION__ === 'string' ? __CANVAS_LITE_EDITION__ : null
+const independentLite = !COMMERCIAL_OFFLINE_EDITION && !distributionRequested && !ownerRequested
+export const LITE_IMAGE_EDITION = independentLite && requestedLite === 'lite-image'
+export const LITE_MEDIA_EDITION = independentLite && requestedLite === 'lite-media'
+export const LITE_EDITION = LITE_IMAGE_EDITION || LITE_MEDIA_EDITION
+export const LITE_IDENTITY = LITE_EDITION ? Object.freeze({
+  appId: LITE_IMAGE_EDITION ? 'com.canvas-studio.lite-image' : 'com.canvas-studio.lite-media',
+  dataDirectory: LITE_IMAGE_EDITION ? 'canvas-studio-lite-image' : 'canvas-studio-lite-media',
+  productName: LITE_IMAGE_EDITION ? 'Free Creation Lite Image' : 'Free Creation Lite Media'
+}) : null
+
+const imageNodes = new Set([
+  'text', 'file', 'website', 'image', 'image-gen', 'image-edit', 'image-crop', 'image-split',
+  'ai-process', 'chat'
+])
+const mediaNodes = new Set([
+  'video', 'video-asset', 'video-clip', 'video-frame', 'timeline', 'speech', 'audio',
+  'sound-adjust', 'silence-trim'
+])
+/** Internal node type IDs, not palette labels. An unknown/new ID is never implicitly exposed in Lite. */
+export function isEditionNodeTypeAllowed(type: string): boolean {
+  return !LITE_EDITION || imageNodes.has(type) || (LITE_MEDIA_EDITION && mediaNodes.has(type))
+}
+
 export const COMMERCIAL_OFFLINE_EDITION_CONFLICT =
-  COMMERCIAL_OFFLINE_EDITION && (distributionRequested || ownerRequested)
+  COMMERCIAL_OFFLINE_EDITION && (distributionRequested || ownerRequested || requestedLite !== null)
 export const COMMERCIAL_OFFLINE_APP_ID = 'com.canvas-studio.commercial-offline'
 export const COMMERCIAL_OFFLINE_USER_DATA_DIR = 'canvas-studio-commercial-offline'
 
@@ -35,7 +60,7 @@ export const DISTRIBUTION_EDITION: boolean = !COMMERCIAL_OFFLINE_EDITION && dist
 export const OWNER_EDITION: boolean = !COMMERCIAL_OFFLINE_EDITION && ownerRequested
 
 /** 历史免授权发行版和本机自用版。独立付费版不使用这些开关。 */
-export const LICENSE_GATE_DISABLED: boolean = DISTRIBUTION_EDITION || OWNER_EDITION
+export const LICENSE_GATE_DISABLED: boolean = DISTRIBUTION_EDITION || OWNER_EDITION || LITE_EDITION
 
 /**
  * 发行版裁剪的节点类型。

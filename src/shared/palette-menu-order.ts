@@ -1,5 +1,5 @@
 import type { PaletteCategoryId } from './palette-preferences'
-import { DISTRIBUTION_EDITION } from './edition'
+import { DISTRIBUTION_EDITION, LITE_EDITION, isEditionNodeTypeAllowed } from './edition'
 
 /** 默认按常见创作流程的使用频率估计排序；修改数组位置即可调整菜单。 */
 const FULL_CATEGORY_ORDER: readonly PaletteCategoryId[] = [
@@ -42,12 +42,21 @@ const DISTRIBUTION_NODE_GROUPS = {
   data: [] as readonly string[]
 } satisfies Record<PaletteCategoryId, readonly string[]>
 
-export const DEFAULT_PALETTE_CATEGORY_ORDER: readonly PaletteCategoryId[] =
-  DISTRIBUTION_EDITION ? DISTRIBUTION_CATEGORY_ORDER : FULL_CATEGORY_ORDER
+function litePaletteGroups(): Record<PaletteCategoryId, readonly string[]> {
+  const groups: Record<PaletteCategoryId, readonly string[]> = { ...FULL_NODE_GROUPS }
+  for (const category of FULL_CATEGORY_ORDER) {
+    groups[category] = groups[category].filter(isEditionNodeTypeAllowed)
+  }
+  return groups
+}
 
 /** 每个分类内从常用到进阶排列；左侧菜单和拖线菜单共用。 */
 export const PALETTE_NODE_GROUPS: Record<PaletteCategoryId, readonly string[]> =
-  DISTRIBUTION_EDITION ? DISTRIBUTION_NODE_GROUPS : FULL_NODE_GROUPS
+  LITE_EDITION ? litePaletteGroups() : DISTRIBUTION_EDITION ? DISTRIBUTION_NODE_GROUPS : FULL_NODE_GROUPS
+
+export const DEFAULT_PALETTE_CATEGORY_ORDER: readonly PaletteCategoryId[] = LITE_EDITION
+  ? FULL_CATEGORY_ORDER.filter((category) => PALETTE_NODE_GROUPS[category].length > 0)
+  : DISTRIBUTION_EDITION ? DISTRIBUTION_CATEGORY_ORDER : FULL_CATEGORY_ORDER
 
 /** 保留同类型不同端口的候选项，以及未来尚未配置排序的节点。 */
 export function sortPaletteNodes<T extends { type: string }>(nodes: readonly T[]): T[] {

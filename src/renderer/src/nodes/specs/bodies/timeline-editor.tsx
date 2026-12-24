@@ -1,3 +1,4 @@
+import { LITE_EDITION } from '@shared/edition'
 import { AppSelect } from '../../../components/AppSelect'
 import { RangeInput } from '../../../components/RangeInput'
 // 轨道线全屏编辑器（2026-11-03）：CapCut / 剪映 形态的「素材库 + 预览 + 时间轴」三段式。
@@ -293,7 +294,7 @@ export function TimelineEditorStage({
   }, [importMenuOpen])
   const stageRef = useRef<HTMLDivElement | null>(null)
   const subtitleCanvasRef = useRef<HTMLCanvasElement | null>(null)
-  const [asrBackend, setAsrBackend] = useState<AsrBackendKind>('local')
+  const [asrBackend, setAsrBackend] = useState<AsrBackendKind>(LITE_EDITION ? 'volc-flash' : 'local')
   const [fonts, setFonts] = useState<FontListItem[]>([])
   const [fontRevision, setFontRevision] = useState(0)
 
@@ -734,13 +735,13 @@ export function TimelineEditorStage({
                   <div className="tl-sub-engine-row">
                     <span className="tl-sub-card-title">语音引擎</span>
                     <div className="tl-sub-segmented" role="group" aria-label="语音识别引擎">
-                      <button
+                      {!LITE_EDITION && <button
                         type="button"
                         className={asrBackend === 'local' ? 'is-active' : ''}
                         onClick={() => setAsrBackend('local')}
                       >
                         本地 SenseVoice
-                      </button>
+                      </button>}
                       <button
                         type="button"
                         className={asrBackend === 'volc-flash' ? 'is-active' : ''}

@@ -1,3 +1,6 @@
+import { assertLiteNodeTypes } from './lite-project-guard'
+import { LITE_EDITION } from '../../shared/edition'
+import { componentSlotId, legacyCategory } from '../../shared/library/blueprint'
 import { artifactRecipeSchema, copyArtifactRecipe } from '../../shared/artifact-recipe'
 import { saveArtifactRecipe } from './artifact-recipes.repo'
 import { createHash } from 'crypto'
@@ -35,10 +38,20 @@ export async function materializeResource(input: {
     .prepare('SELECT id FROM library_revisions WHERE id = ? AND resource_id = ?')
     .get(input.revisionId, input.resourceId)
   if (!resource) throw new Error('选择的资源版本不存在')
-  const components = (
-    getResourceDetail(input.resourceId, input.revisionId)?.components ?? []
-  ).filter((component) => input.componentIds.includes(component.id))
+  const detail = getResourceDetail(input.resourceId, input.revisionId)
+  const components = (detail?.components ?? []).filter((component) => input.componentIds.includes(component.id))
   if (components.length !== new Set(input.componentIds).size) throw new Error('部分资源组件不存在')
+  if (LITE_EDITION && detail) {
+    const category = detail.category ?? legacyCategory(detail.formPreset, detail.components)
+    const slots = new Map(category.blueprint.slots.map((slot) => [slot.id, slot.nodeType]))
+    // Use the very same blueprint projection as the renderer, not MIME or the file extension.
+    const selected = new Set(input.componentIds)
+    assertLiteNodeTypes(detail.components.flatMap((component, index) =>
+      selected.has(component.id)
+        ? [slots.get(category.id.startsWith('legacy-') ? `legacy-${index}` : componentSlotId(component) ?? '')]
+        : []
+    ))
+  }
   const bindings = input.nodeBindings ?? []
   if (
     bindings.length &&

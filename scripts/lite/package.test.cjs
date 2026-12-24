@@ -1,0 +1,65 @@
+'use strict'
+const test=require('node:test'), assert=require('node:assert/strict'), fs=require('node:fs'), os=require('node:os'), path=require('node:path')
+const {profile,platform,archiveName,findUnpacked,resources}=require('./profiles.cjs')
+const {audit}=require('./packed-audit.cjs'), {fileDigest}=require('./archive.cjs')
+const sha='1'.repeat(40)
+function write(f,s='x'){fs.mkdirSync(path.dirname(f),{recursive:true});fs.writeFileSync(f,s)}
+function fixture(t,id,host){
+  const p=profile(id),arch=host==='win32'?'x64':'arm64',dir=fs.mkdtempSync(path.join(os.tmpdir(),'fcl-test-'));t.after(()=>fs.rmSync(dir,{recursive:true,force:true}))
+  const app=path.join(dir,p.product+(host==='darwin'?'.app':'')), res=resources(app,host), root=path.join(res,'app')
+  for(const n of ['out/main/index.js','out/preload/index.js','out/renderer/index.html','resources/icon.png','node_modules/better-sqlite3/build/Release/better_sqlite3.node','node_modules/@napi-rs/canvas-xx/skia.xx.node'])write(path.join(root,n))
+  write(path.join(root,'package.json'),JSON.stringify({name:'free-creation-'+p.id}))
+  if(p.media){
+    for(const t of ['ffmpeg','ffprobe'])write(path.join(res,'bin',t+(host==='win32'?'.exe':'')))
+    write(path.join(res,'third-party/media-sources/SOURCES.sha256'));write(path.join(root,'resources/models/silero_vad.onnx'))
+    write(path.join(root,'node_modules/onnxruntime-node/bin/napi-v6',host,arch,'onnxruntime_binding.node'))
+  }
+  return {app,res,root,p,options:{os:host,arch}}
+}
+test('four target filenames are distinct and revision bound',()=>{
+  const keys=['lite-image','lite-media'].flatMap(id=>['windows-x64','macos-arm64'].map(os=>archiveName(profile(id),os,sha)))
+  assert.equal(new Set(keys).size,4); assert.match(keys[3],/lite-media-macos-arm64-1{12}$/)
+  assert.throws(()=>profile('full')); assert.throws(()=>platform('darwin','x64')); assert.throws(()=>archiveName(profile('lite-image'),'darwin',sha));assert.throws(()=>archiveName(profile('lite-image'),'windows-x64','HEAD'))
+})
+for(const id of ['lite-image','lite-media']) for(const host of ['win32','darwin']) test('payload audit '+id+'/'+host,t=>{const f=fixture(t,id,host);assert.ok(audit(f.app,f.p,f.options).installedFiles>=6)})
+test('missing FFprobe/ONNX native binding or wrong architecture blocks media',t=>{
+  const f=fixture(t,'lite-media','darwin')
+  const probe=path.join(f.res,'bin/ffprobe');fs.unlinkSync(probe);assert.throws(()=>audit(f.app,f.p,f.options),/Missing/);write(probe)
+  const bind=path.join(f.root,'node_modules/onnxruntime-node/bin/napi-v6/darwin/arm64/onnxruntime_binding.node')
+  fs.unlinkSync(bind);write(bind.replace('/arm64/','/x64/'));assert.throws(()=>audit(f.app,f.p,f.options),/Silero/)
+})
+test('unrelated data, CLI, activation entries and media-only runtimes rejected',t=>{
+  const f=fixture(t,'lite-image','win32')
+  for (const n of ['out/main/local-agent.js','out/preload/license.js','out/renderer/license.html','node_modules/test-pkg/credentials.json','node_modules/onnxruntime-node/bin/unused']){const target=path.join(f.root,n);write(target);assert.throws(()=>audit(f.app,f.p,f.options));fs.unlinkSync(target)}
+  write(path.join(f.res,'bin/ffmpeg.exe')); assert.throws(()=>audit(f.app,f.p,f.options))
+})
+test('separate pristine builder directory checked, not mixed stale apps',t=>{
+  const d=fs.mkdtempSync(path.join(os.tmpdir(),'fcl-')),p=profile('lite-image');t.after(()=>fs.rmSync(d,{recursive:true,force:true}))
+  write(path.join(d,'win-unpacked',p.product+'.exe'))
+  assert.equal(findUnpacked(d,p,'win32'),path.join(d,'win-unpacked'))
+  write(path.join(d,'stale',p.product+'.exe'));assert.throws(()=>findUnpacked(d,p,'win32'))
+})
+test('streamed checksum exactly matches known contents',async t=>{
+  const f=fixture(t,'lite-image','darwin'), file=path.join(f.root,'data');write(file,'abc');assert.equal(await fileDigest(file),'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad')
+})
+test('empty, stale or wrong-platform acceptance receipts cannot certify an archive',()=>{
+  const {checkReceipt}=require('./archive.cjs')
+  const f={status:'passed',profile:'lite-image',platform:'win32',arch:'x64',checks:[]}
+  assert.throws(()=>checkReceipt(f,profile('lite-image'),'win32','x64'))
+  assert.throws(()=>checkReceipt({...f,status:'failed'},profile('lite-media'),'darwin','arm64'))
+})
+test('accepts all thirteen real native QA names, rejects any missing or duplicate result',()=>{
+  const {checkReceipt}=require('./archive.cjs')
+  for(const id of ['lite-image','lite-media']){
+    const p=profile(id), names=['native-environment','cold-process-1','fresh-home-resource-library-model-settings',
+      'create-project-and-exclusive-palette','canvas-connect-run-and-readback','real-image-import-crop-split',
+      'create-every-allowed-node-and-read-from-disk','capture-find-and-reuse-library-asset-in-another-project',
+      'local-provider-pi-queue-and-image-wires',p.media?'offline-video-frame-clip-audio-vad-timeline':'image-edition-has-no-media-runtime',
+      'save-duplicate-independent-project','cold-process-2','cold-process-3']
+    assert.equal(names.length,13)
+    const receipt={status:'passed',profile:id,platform:'darwin',arch:'arm64',checks:names.map(name=>({name,status:'passed'}))}
+    checkReceipt(receipt,p,'darwin','arm64')
+    for(const missing of names)assert.throws(()=>checkReceipt({...receipt,checks:receipt.checks.filter(c=>c.name!==missing)},p,'darwin','arm64'))
+    assert.throws(()=>checkReceipt({...receipt,checks:[...receipt.checks,receipt.checks[0]]},p,'darwin','arm64'))
+  }
+})

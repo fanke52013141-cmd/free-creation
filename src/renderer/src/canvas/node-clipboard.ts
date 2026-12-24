@@ -1,3 +1,4 @@
+import { LITE_EDITION, isEditionNodeTypeAllowed } from '@shared/edition'
 import { createShapeId, type Editor, type TLShapeId } from 'tldraw'
 import type { CanvasEdge } from '@shared/types'
 import type { NodeCardProps, NodeCardShape } from './NodeCardShape'
@@ -41,6 +42,9 @@ export async function importClipboardMedia(
   projectId: string,
   isCurrent: () => boolean
 ): Promise<NodeClipboard> {
+  if (LITE_EDITION && clipboard.nodes.items.some((item) => !isEditionNodeTypeAllowed(item.props.nodeType))) {
+    throw new Error('剪贴板包含当前版本不支持的节点。')
+  }
   const imported = new Map<string, Pick<NodeCardProps, 'mediaId' | 'mediaPath' | 'mediaMime'>>()
   const items: CardCopy[] = []
   for (const item of clipboard.nodes.items) {
@@ -137,6 +141,10 @@ export function pasteNodes(
   clipboard: NodeClipboard,
   anchor: { x: number; y: number }
 ): number {
+  if (LITE_EDITION && clipboard.items.some((item) => !isEditionNodeTypeAllowed(item.props.nodeType))) {
+    toast('剪贴板包含当前版本不支持的节点。')
+    return 0
+  }
   const ids = new Map<string, TLShapeId>()
   let skipped = 0
   markUndoPoint(editor, 'paste-nodes')

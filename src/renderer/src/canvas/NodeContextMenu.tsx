@@ -1,3 +1,4 @@
+import { LITE_EDITION } from '@shared/edition'
 import { useEffect, useRef } from 'react'
 import { useMenuBounds } from './use-menu-bounds'
 import type { Editor, TLShapeId } from 'tldraw'
@@ -82,8 +83,8 @@ export function NodeContextMenu({
         <Icon name="copy" size={16} />
         复制
       </button>
-      <SaveNodesButton onClick={() => run(() => onSaveWorkflow?.(ids))} />
-      {ids.length === 1 &&
+      {!LITE_EDITION && <SaveNodesButton onClick={() => run(() => onSaveWorkflow?.(ids))} />}
+      {!LITE_EDITION && ids.length === 1 &&
         (editor.getShape(ids[0]) as { props?: { nodeType?: string } } | undefined)?.props
           ?.nodeType === 'composite' && (
           <button className="node-menu-item" onClick={() => run(() => onUpgrade?.(ids[0]))}>

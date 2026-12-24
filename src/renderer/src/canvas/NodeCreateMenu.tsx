@@ -1,3 +1,4 @@
+import { LITE_EDITION } from '@shared/edition'
 // LibTV 式节点创建菜单：双击空白画布弹出（指南 1.2.1）
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { allNodeTypes, getNodeType, nodeIconColor } from '../nodes/registry'
@@ -227,24 +228,26 @@ export function NodeCreateMenu({
         {!showTabs && renderChoices()}
         {!source && !minimal && (
           <>
+            {!LITE_EDITION && <>
             <div className="node-menu-divider" />
             <div className="node-menu-title">节点流</div>
             <button className="node-menu-action" onClick={onTemplate}>
               剧本 → 分镜
             </button>
+            </>}
             <div className="node-menu-divider" />
             <div className="node-menu-title">添加资源</div>
             <button className="node-menu-action" onClick={onUpload}>
               上传本地文件
             </button>
-            <button
+            {!LITE_EDITION && <button
               className="node-menu-action"
               disabled
               aria-label="后续版本开放"
               onClick={onGallery}
             >
               从图库选择
-            </button>
+            </button>}
           </>
         )}
       </div>

@@ -1,3 +1,4 @@
+import { LITE_EDITION, LITE_IMAGE_EDITION } from '@shared/edition'
 import { RELAY_IMAGE_MODELS, isRelayImageBase, isRelayImageModel, relayImageCapability } from '@shared/relay-image'
 import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { Capability, Connection, ModelDefinition, ModelOperation } from '@free-creation/model-contracts'
@@ -27,6 +28,9 @@ const categories: Array<{ value: Category; label: string; operations: ModelOpera
   { value: 'clone', label: '语音克隆', operations: ['voice.clone'] },
   { value: 'design', label: '音色设计', operations: ['voice.design'] }
 ]
+const supportedCategory = (category: Category): boolean =>
+  !LITE_EDITION || category === 'text' || category === 'image' ||
+  (!LITE_IMAGE_EDITION && (category === 'video' || category === 'speech'))
 const operationLabels: Partial<Record<ModelOperation, string>> = {
   'text.generate': '文本生成',
   'image.generate': '图片生成',
@@ -227,7 +231,7 @@ export function ModelCatalogEditor({
   const cli = isCliMediaProtocol(currentConnection?.protocol) ? currentConnection.protocol : undefined
   const relayImage = isRelayImageBase(currentConnection?.baseUrl)
   const selectedCliModel = cliMediaEntry(cli, modelId)
-  const connectionModels = useMemo(() => models.filter((x) => x.connectionId === connectionId), [models, connectionId])
+  const connectionModels = useMemo(() => models.filter((x) => x.connectionId === connectionId && supportedCategory(categoryOf(x))), [models, connectionId])
   const matches = (item: ModelDefinition, value: string): boolean =>
     (item.name + ' ' + item.modelId).toLowerCase().includes(value.trim().toLowerCase())
   const visibleModels = connectionModels.filter((model) => matches(model, query))
@@ -450,7 +454,7 @@ export function ModelCatalogEditor({
       const result = await window.api.models.discover({ connectionId })
       if (revision !== connectionRevision.current) return
       if (!result.ok) return toast(result.error.message)
-      setDiscovered(result.data)
+      setDiscovered(cli && LITE_IMAGE_EDITION ? result.data.filter((entry) => cliMediaEntry(cli, entry.id)?.modality === 'image') : result.data)
       toast((cli || relayImage) ? `当前版本支持 ${result.data.length} 个模型，需按能力验证` : `已拉取 ${result.data.length} 个可用模型`)
     } catch {
       toast('未能读取模型清单，请重试。')
@@ -568,14 +572,14 @@ export function ModelCatalogEditor({
               ? <AppSelect className="gw-input" value={modelId} disabled={!canEdit || !!editingModelId} aria-label="选择 CLI 模型"
                   onChange={(e) => selectDiscovered(e.target.value)}>
                   <option value="" disabled>选择图片或视频模型</option>
-                  {cliMediaCatalog(cli).map((entry) =>
+                  {cliMediaCatalog(cli).filter((entry) => supportedCategory(entry.modality)).map((entry) =>
                     <option key={entry.id} value={entry.id}>{entry.modality === 'image' ? '图片 · ' : '视频 · '}{entry.name}</option>)}
                 </AppSelect>
               : <input className="gw-input" disabled={!canEdit} value={modelId} placeholder="例如 gpt-image-1" onChange={(e) => setModelId(e.target.value)} />}
           </label>
           <label><span>显示名称</span><input className="gw-input" disabled={!canEdit} value={modelName} placeholder="默认使用模型 ID" onChange={(e) => setModelName(e.target.value)} /></label>
           {!cli && !relayImage && <>
-            <label><span>模型分类</span><AppSelect className="gw-input" disabled={!canEdit} value={category} onChange={(e) => setCategory(e.target.value as Category)}>{categories.map((x) => <option key={x.value} value={x.value}>{x.label}</option>)}</AppSelect></label>
+            <label><span>模型分类</span><AppSelect className="gw-input" disabled={!canEdit} value={category} onChange={(e) => setCategory(e.target.value as Category)}>{categories.filter((item) => supportedCategory(item.value)).map((x) => <option key={x.value} value={x.value}>{x.label}</option>)}</AppSelect></label>
             {category === 'text' && <label className="gw-check"><input type="checkbox" disabled={!canEdit} checked={imageInput} onChange={(e) => setImageInput(e.target.checked)} />支持图片输入（识图）</label>}
             {category === 'text' && <label className="gw-check"><input type="checkbox" disabled={!canEdit} checked={audioInput} onChange={(e) => setAudioInput(e.target.checked)} />支持音频输入（听音）</label>}
             {category === 'image' && <label className="gw-check"><input type="checkbox" disabled={!canEdit} checked={imageEdit} onChange={(e) => setImageEdit(e.target.checked)} />同时支持图片编辑</label>}

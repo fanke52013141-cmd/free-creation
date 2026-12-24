@@ -1,3 +1,4 @@
+import { LITE_IMAGE_EDITION } from '@shared/edition'
 import { useEffect, useRef, useState } from 'react'
 import type { Editor } from 'tldraw'
 import { DiagnosticsProducer, newProducerId, newSpanId, newTraceId } from '@shared/observability'
@@ -38,13 +39,17 @@ const batchDiagnostics = new DiagnosticsProducer({
   producerId: newProducerId('renderer')
 })
 
-const TYPE_FILTERS: { key: MediaKind | 'all'; label: string }[] = [
+const ALL_TYPE_FILTERS: { key: MediaKind | 'all'; label: string }[] = [
   { key: 'all', label: '全部' },
   { key: 'image', label: '图片' },
   { key: 'video', label: '视频' },
   { key: 'audio', label: '音频' },
   { key: 'file', label: '文件' }
 ]
+
+const TYPE_FILTERS = LITE_IMAGE_EDITION
+  ? ALL_TYPE_FILTERS.filter((item) => item.key !== 'audio' && item.key !== 'video')
+  : ALL_TYPE_FILTERS
 
 const RUN_STATUS_OPTIONS: { value: MediaRunFilter; label: string }[] = [
   { value: 'all', label: '全部状态' },

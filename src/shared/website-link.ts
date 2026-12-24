@@ -35,3 +35,17 @@ export function readWebsiteLink(config: string): WebsiteLink | null {
   const url = typeof data.url === 'string' ? normalizeWebsiteUrl(data.url) : null
   return name && url ? { name, url } : null
 }
+
+/** Optional, user-selected page text. A link never silently fetches or executes a web page. */
+export const WEBSITE_REFERENCE_TEXT_MAX = 16000
+
+export function readWebsiteReferenceText(config: string): string {
+  if (!readWebsiteLink(config)) return ''
+  try {
+    const data = JSON.parse(config) as Record<string, unknown>
+    const text = typeof data.referenceText === 'string' ? data.referenceText.trim() : ''
+    return text.length <= WEBSITE_REFERENCE_TEXT_MAX ? text : ''
+  } catch {
+    return ''
+  }
+}

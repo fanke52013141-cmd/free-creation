@@ -1,3 +1,4 @@
+import { LITE_EDITION } from '@shared/edition'
 import { TopbarIconButton } from '../components/TopbarIconButton'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { ProjectMeta } from '@shared/types'
@@ -327,7 +328,7 @@ export function ProjectListPage(): React.JSX.Element {
             >
               <Icon name="download" size={16} />
             </TopbarIconButton>
-            <TopbarIconButton
+            {!LITE_EDITION && <TopbarIconButton
               type="button"
               className="project-home-tool-btn project-home-agent-guide"
               aria-label="复制 Agent 对接说明"
@@ -335,7 +336,7 @@ export function ProjectListPage(): React.JSX.Element {
               onClick={() => void copyExternalAgentGuide()}
             >
               <Icon name={agentGuideCopied ? 'check' : 'agent'} size={16} />
-            </TopbarIconButton>
+            </TopbarIconButton>}
             {/* 2026-11-28 用户裁决：开发重载按钮与左侧 Agent 按钮保持一致的纯图标样式。 */}
             {devReloadAvailable && (
               <TopbarIconButton

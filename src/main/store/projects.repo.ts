@@ -1,3 +1,4 @@
+import { assertLiteProject } from './lite-project-guard'
 import { listArtifactRecipes, saveArtifactRecipe } from './artifact-recipes.repo'
 import { copyArtifactRecipe } from '../../shared/artifact-recipe'
 // 项目仓库：SQLite 索引 + project.json 图数据（见《技术框架与规范》§9）
@@ -170,11 +171,15 @@ function readProjectText(p: string, stat: { ino: number; size: number; mtimeMs: 
 
 function readProjectSnapshot(id: string): { file: ProjectFile; fromBackup: boolean } | null {
   const path = projectJsonPath(id)
+  let prior: ReturnType<typeof pendingBatch>
   try {
-    const prior = pendingBatch(id, path)
-    if (prior) return { file: prior.original, fromBackup: false }
+    prior = pendingBatch(id, path)
   } catch {
     return null
+  }
+  if (prior) {
+    assertLiteProject(prior.original, prior.original.tldrawSnapshot)
+    return { file: prior.original, fromBackup: false }
   }
   for (const p of [path, path + '.bak']) {
     let stat: { isFile(): boolean; ino: number; size: number; mtimeMs: number }
@@ -184,13 +189,16 @@ function readProjectSnapshot(id: string): { file: ProjectFile; fromBackup: boole
       continue
     }
     if (!stat.isFile()) continue
+    let file: ProjectFile
     try {
-      const file = JSON.parse(readProjectText(p, stat)) as ProjectFile
+      file = JSON.parse(readProjectText(p, stat)) as ProjectFile
       if (!validSnapshot(file, id)) continue
-      return { file, fromBackup: p !== path }
     } catch {
       continue
     }
+    // Unsupported is not corrupt: never substitute an older, allowed .bak.
+    assertLiteProject(file, file.tldrawSnapshot)
+    return { file, fromBackup: p !== path }
   }
   return null
 }
@@ -206,6 +214,7 @@ function writeProjectSnapshot(
   fromBackup: boolean,
   updateIndex: () => void
 ): void {
+  assertLiteProject(file, file.tldrawSnapshot)
   const path = projectJsonPath(id),
     tmp = path + '.tmp',
     bak = path + '.bak'
@@ -266,6 +275,7 @@ async function writeProjectSnapshotAsync(
   fromBackup: boolean,
   updateIndex: () => void
 ): Promise<void> {
+  assertLiteProject(file, file.tldrawSnapshot)
   const path = projectJsonPath(id)
   const tmp = path + '.tmp'
   const bak = path + '.bak'
@@ -804,6 +814,7 @@ export function saveProjectRestore(
 ): { graphVersion: number } | null {
   return withProjectVersionLock(input.id, input.expectedGraphVersion, (before, fromBackup) => {
     if (fromBackup) throw new ProjectSaveStorageError('read-snapshot', true, false, null)
+    assertLiteProject(input.graph, input.tldrawSnapshot)
     prepare(before)
     return saveProjectUnlocked(input, (expected) => {
       const actual = readProjectSnapshot(input.id)
@@ -824,6 +835,7 @@ export function saveProjectGraphBatch(
   }[],
   finalize: () => void
 ): void {
+  for (const change of changes) assertLiteProject(change.graph, change.tldrawSnapshot)
   const ordered = [...changes].sort((left, right) => left.id.localeCompare(right.id))
   const releases: Array<() => void> = []
   const original = new Map<string, ProjectFile>()
@@ -1047,6 +1059,7 @@ function writeRecoveryCopy(input: Parameters<typeof saveRecoveryCopySync>[0]): b
       updatedAt: Date.now()
     }
   }
+  assertLiteProject(file, file.tldrawSnapshot)
   const tmp = p + '.tmp'
   try {
     writeFileSync(tmp, JSON.stringify(file), 'utf-8')
@@ -1094,12 +1107,15 @@ function recoveryShape(file: ProjectFile, id: string): boolean {
 export function readRecoveryCopy(id: string): ProjectFile | null {
   const p = recoveryCopyPath(id)
   if (!p || !existsSync(p)) return null
+  let file: ProjectFile
   try {
-    const file = JSON.parse(readFileSync(p, 'utf-8')) as ProjectFile
-    return recoveryShape(file, id) ? file : null
+    file = JSON.parse(readFileSync(p, 'utf-8')) as ProjectFile
+    if (!recoveryShape(file, id)) return null
   } catch {
     return null
   }
+  assertLiteProject(file, file.tldrawSnapshot)
+  return file
 }
 
 function removeRecoveryCopy(id: string): boolean {

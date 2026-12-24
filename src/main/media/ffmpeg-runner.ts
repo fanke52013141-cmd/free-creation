@@ -37,7 +37,7 @@ export const FFPROBE_MISSING_HINT =
 export function resolveFfmpegBinary(): string {
   const configured = process.env.CANVAS_STUDIO_FFMPEG_PATH?.trim()
   if (configured) return configured
-  return bundledFfmpegPath('ffmpeg.exe') ?? 'ffmpeg'
+  return bundledFfmpegPath(process.platform === 'win32' ? 'ffmpeg.exe' : 'ffmpeg') ?? 'ffmpeg'
 }
 
 /** FFprobe 与 FFmpeg 同目录；配置了 ffmpeg 路径时按文件名替换推导。 */
@@ -46,7 +46,7 @@ export function resolveFfprobeBinary(): string {
   if (probe) return probe
   const configured = process.env.CANVAS_STUDIO_FFMPEG_PATH?.trim()
   if (configured) return configured.replace(/ffmpeg(\.exe)?$/i, 'ffprobe$1')
-  return bundledFfmpegPath('ffprobe.exe') ?? 'ffprobe'
+  return bundledFfmpegPath(process.platform === 'win32' ? 'ffprobe.exe' : 'ffprobe') ?? 'ffprobe'
 }
 
 export interface RunProcessOptions {

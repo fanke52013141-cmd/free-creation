@@ -1,3 +1,4 @@
+import { isEditionNodeTypeAllowed } from '@shared/edition'
 import { useId, useMemo, useRef, useState } from 'react'
 import type { WorkspaceProfile } from '@shared/workspace-profile'
 import { allWorkspaceProfile, WORKSPACE_NODE_SET_REVISION } from '@shared/workspace-profile'
@@ -48,7 +49,7 @@ export function ProjectCreateDialog({
     : (initialProfile ?? allWorkspaceProfile())
   const [preset, setPreset] = useState<WorkspaceProfile['presetId']>(baseProfile.presetId)
   const [selected, setSelected] = useState<Set<string>>(
-    () => new Set(baseProfile.visibleNodeTypeIds)
+    () => new Set(baseProfile.visibleNodeTypeIds.filter(isEditionNodeTypeAllowed))
   )
   const [highlightedSelected, setHighlightedSelected] = useState<Set<string>>(() => new Set())
   const [keyword, setKeyword] = useState('')

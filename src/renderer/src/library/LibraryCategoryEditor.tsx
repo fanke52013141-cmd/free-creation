@@ -1,3 +1,4 @@
+import { isEditionNodeTypeAllowed } from '@shared/edition'
 import { useLayoutEffect, useRef, useState } from 'react'
 // 先加载库级基础样式，再加载本编辑器的局部视觉层，保证同权重规则以局部样式收口。
 import './library.css'
@@ -335,7 +336,7 @@ export function LibraryCategoryEditor({
                       }))
                     }}
                   >
-                    {Object.entries(LIBRARY_NODE_ADAPTERS).map(([type, adapter]) => (
+                    {Object.entries(LIBRARY_NODE_ADAPTERS).filter(([type]) => isEditionNodeTypeAllowed(type)).map(([type, adapter]) => (
                       <option key={type} value={type}>
                         {adapter.label}
                       </option>

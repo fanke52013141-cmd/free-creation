@@ -1,3 +1,5 @@
+import { LITE_IMAGE_EDITION, LITE_MEDIA_EDITION } from '../../shared/edition'
+import { mimeForExtension } from '../../shared/mime'
 import { missingProjectImages } from './check-project-images'
 import { getDataDir } from '../store/db'
 import { emitDomainEvent } from '../diagnostics/ipc-domain-events'
@@ -6,7 +8,7 @@ import { dialog, clipboard, shell, nativeImage } from 'electron'
 import { ipcMain } from '../security/license/business-ipc'
 import log from 'electron-log/main'
 import { constants as fsConstants } from 'fs'
-import { copyFile, lstat, mkdtemp, rm } from 'fs/promises'
+import { copyFile, lstat, mkdtemp, readFile, rm } from 'fs/promises'
 import { tmpdir } from 'os'
 import { basename, extname, join } from 'path'
 import { IPC } from '../../shared/contracts'
@@ -240,6 +242,10 @@ async function importAll(projectId: string, paths: string[]): Promise<MediaImpor
   const assets: MediaAsset[] = []
   const errors: MediaImportError[] = []
   for (const p of paths) {
+    if (LITE_IMAGE_EDITION && (typeof p !== 'string' || /^(audio|video)\//.test(mimeForExtension(extname(p))))) {
+      errors.push({ path: typeof p === 'string' ? p : '', reason: '图片版不支持导入音频或视频。' })
+      continue
+    }
     const r = await importMedia(projectId, p)
     if (r.ok) {
       assets.push(r.asset)
@@ -257,6 +263,14 @@ async function backfillMediaMetadata(asset: MediaAsset): Promise<void> {
   try {
     const abs = getMediaAbsPath(asset.path)
     if (!abs) return
+    if (LITE_IMAGE_EDITION) {
+      // No FFprobe or external PATH dependency in the portable image edition.
+      if (asset.kind !== 'image' || asset.sizeBytes > 20 * 1024 * 1024 || asset.mime === 'image/svg+xml') return
+      const { loadImage } = await import('@napi-rs/canvas')
+      const image = await loadImage(await readFile(abs))
+      updateMediaMetadata(asset.id, { width: image.width, height: image.height, durationSec: null })
+      return
+    }
     const probe = await probeMedia(abs)
     if (!probe.ok) return
     updateMediaMetadata(asset.id, {
@@ -623,6 +637,10 @@ export function registerMediaIpc(): void {
   ipcMain.handle(
     IPC.media.asrTranscribe,
     async (_e, input: AsrTranscribeInput) => {
+      // Lite retains only the timeline's cloud subtitles command, not a standalone
+      // ASR node or a downloadable local speech recognition runtime.
+      if (LITE_MEDIA_EDITION && (input?.sourceMediaId || !input?.timelineAudioClips?.length || input.config?.backend !== 'volc-flash'))
+        return err('EDITION_UNSUPPORTED', '影音版仅支持轨道线内的云端字幕识别。')
       const backend = input?.config?.backend === 'volc-flash' ? 'volc-flash' : 'local'
       const context = { traceId: newTraceId(), spanId: newSpanId(), projectId: input?.projectId }
       emitGatewayEvent('media.asr.started', '语音转字幕开始', context, {
@@ -861,6 +879,8 @@ export function registerMediaIpc(): void {
         })
         return err('INVALID_INPUT', '仅支持图片或视频缓冲数据')
       }
+      if (LITE_IMAGE_EDITION && !input.mime.startsWith('image/'))
+        return err('EDITION_UNSUPPORTED', '图片版不支持导入音频或视频。')
       const buffer = Buffer.from(input.data)
       if (buffer.length === 0 || buffer.length > 200 * 1024 * 1024) {
         emitGatewayEvent('media.buffer_import.failed', '媒体附件体积无效', context, {
@@ -979,7 +999,7 @@ export function registerMediaIpc(): void {
       const result = await dialog.showOpenDialog({
         title: '选择要上传的文件',
         properties: ['openFile', 'multiSelections'],
-        filters: MEDIA_FILTERS
+        filters: LITE_IMAGE_EDITION ? MEDIA_FILTERS.map(filter => ({ ...filter, extensions: filter.extensions.filter(ext => !/^(audio|video)\//.test(mimeForExtension('.' + ext))) })) : MEDIA_FILTERS
       })
       if (result.canceled || result.filePaths.length === 0) return ok({ assets: [], errors: [] })
       return ok(await importAll(projectId, result.filePaths))
