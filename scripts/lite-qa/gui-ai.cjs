@@ -149,13 +149,21 @@ async function connect(page,from,to){
   await fit(page)
   const source=byId(page,from).locator('.port-dot.out[data-port-id="out-text"]')
   const target=byId(page,to).locator('.port-dot.in[data-port-id="in-text"]')
-  const a=await source.boundingBox(),b=await target.boundingBox()
-  assert.ok(a&&b&&a.width>0&&b.width>0,'real visible input/output ports absent')
-  await page.mouse.move(a.x+a.width/2,a.y+a.height/2)
+  // Website's primary connector is JSON; reverse from the real text input
+  // so the compatible text output is revealed before measuring it.
+  await target.waitFor({state:'visible',timeout:5000})
+  assert.equal(await target.count(),1,'unique downstream text input')
+  const b=await target.boundingBox()
+  assert.ok(b&&b.width>0&&b.height>0,'real visible input port absent')
+  await page.mouse.move(b.x+b.width/2,b.y+b.height/2)
   await page.mouse.down()
   try{
-    await page.mouse.move(a.x+a.width/2+35,a.y+a.height/2,{steps:5})
-    await page.mouse.move(b.x+b.width/2,b.y+b.height/2,{steps:22})
+    await page.mouse.move(b.x+b.width/2-35,b.y+b.height/2,{steps:5})
+    await source.waitFor({state:'visible',timeout:5000})
+    assert.equal(await source.count(),1,'unique revealed source text output')
+    const a=await source.boundingBox()
+    assert.ok(a&&a.width>0&&a.height>0,'reverse drag did not reveal text output')
+    await page.mouse.move(a.x+a.width/2,a.y+a.height/2,{steps:22})
   }finally{await page.mouse.up()}
   await byId(page,to).locator('.port-dot.in.connected[data-port-id="in-text"]').waitFor({state:'attached'})
 }
