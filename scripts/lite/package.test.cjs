@@ -22,11 +22,27 @@ test('four target filenames are distinct and revision bound',()=>{
   assert.throws(()=>profile('full')); assert.throws(()=>platform('darwin','x64')); assert.throws(()=>archiveName(profile('lite-image'),'darwin',sha));assert.throws(()=>archiveName(profile('lite-image'),'windows-x64','HEAD'))
 })
 for(const id of ['lite-image','lite-media']) for(const host of ['win32','darwin']) test('payload audit '+id+'/'+host,t=>{const f=fixture(t,id,host);assert.ok(audit(f.app,f.p,f.options).installedFiles>=6)})
-test('missing FFprobe/ONNX native binding or wrong architecture blocks media',t=>{
-  const f=fixture(t,'lite-media','darwin')
-  const probe=path.join(f.res,'bin/ffprobe');fs.unlinkSync(probe);assert.throws(()=>audit(f.app,f.p,f.options),/Missing/);write(probe)
-  const bind=path.join(f.root,'node_modules/onnxruntime-node/bin/napi-v6/darwin/arm64/onnxruntime_binding.node')
-  fs.unlinkSync(bind);write(bind.replace('/arm64/','/x64/'));assert.throws(()=>audit(f.app,f.p,f.options),/Silero/)
+for(const host of ['win32','darwin'])test('missing FFprobe/ONNX native binding or wrong architecture blocks media '+host,t=>{
+  const f=fixture(t,'lite-media',host)
+  const probe=path.join(f.res,'bin',host==='win32'?'ffprobe.exe':'ffprobe')
+  fs.unlinkSync(probe);assert.throws(()=>audit(f.app,f.p,f.options),/Missing/);write(probe)
+  const root=path.join(f.root,'node_modules','onnxruntime-node','bin','napi-v6',host)
+  const actual=path.join(root,f.options.arch,'onnxruntime_binding.node')
+  const wrong=path.join(root,f.options.arch==='arm64'?'x64':'arm64','onnxruntime_binding.node')
+  assert.notEqual(actual,wrong)
+  fs.unlinkSync(actual);assert.throws(()=>audit(f.app,f.p,f.options),/Silero/)
+  write(wrong);assert.equal(fs.existsSync(actual),false)
+  assert.throws(()=>audit(f.app,f.p,f.options),/Silero/)
+  write(actual);assert.ok(audit(f.app,f.p,f.options).installedFiles>=6)
+})
+test('opposite architecture path construction works with both native path separators',()=>{
+  for(const adapter of [path.posix,path.win32]) {
+    const root=adapter.join('tmp','node_modules','onnxruntime-node','bin','napi-v6','darwin')
+    const correct=adapter.join(root,'arm64','onnxruntime_binding.node')
+    const wrong=adapter.join(root,'x64','onnxruntime_binding.node')
+    assert.notEqual(correct,wrong);assert.equal(adapter.basename(adapter.dirname(wrong)),'x64')
+    assert.equal(adapter.basename(adapter.dirname(correct)),'arm64')
+  }
 })
 test('unrelated data, CLI, activation entries and media-only runtimes rejected',t=>{
   const f=fixture(t,'lite-image','win32')

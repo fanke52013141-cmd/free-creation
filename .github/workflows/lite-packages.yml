@@ -8,7 +8,7 @@ permissions:
   contents: read
 concurrency:
   group: free-creation-lite-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: true
 
 jobs:
   full-compatibility:
@@ -58,10 +58,12 @@ jobs:
       - name: Verify native host and utility scripts
         run: |
           node -e "if(require('./scripts/lite/profiles.cjs').platform()!=='${{ matrix.target }}')process.exit(1)"
-          node --test scripts/lite/package.test.cjs
+          node --test scripts/lite/package.test.cjs scripts/lite/build.test.cjs
       - run: pnpm install --frozen-lockfile
       - run: node scripts/lite/native-rebuild.cjs
-      - run: pnpm exec electron-vite build --mode ${{ matrix.profile }}
+      # The pnpm .bin shim injects NODE_PATH even on a clean runner.
+      # Run the lockfile-installed CLI directly; do not weaken build-profile isolation.
+      - run: node scripts/lite/build.cjs
       - run: node scripts/check-build-entries.cjs --lite
       - name: Install media compiler (Windows; build time only)
         if: matrix.profile == 'lite-media' && runner.os == 'Windows'
