@@ -6,7 +6,7 @@ import { stopEventPropagation, useEditor } from 'tldraw'
 import { CLI_FLOW_PINNED_MAX_BYTES } from '@shared/cli-media-catalog'
 import { useComputedValue } from '../../../canvas/use-computed-value'
 import {
-  imageCapabilitiesFor,
+  imageCapabilitiesForProvider,
   imageGenerationIssues,
   IMAGE_GENERATION_ASPECT_RATIOS,
   normalizeImageGenerationConfig,
@@ -66,7 +66,7 @@ export function ImageGenerateBody({ shape }: NodeBodyProps): React.JSX.Element {
   const options = modelsByModality(providers, 'image').filter(
     ({ model, provider }) =>
       (!model.operations || model.operations.includes('image.generate')) &&
-      imageCapabilitiesFor(provider.specId, model.id).ratios.length > 0
+      imageCapabilitiesForProvider(provider, model.id).ratios.length > 0
   )
   const rawConfig = readNodeConfig(shape)
   const raw = parseJsonObj(rawConfig)
@@ -142,7 +142,7 @@ export function ImageGenerateBody({ shape }: NodeBodyProps): React.JSX.Element {
     }))
   const hasReferences = imageEdges > 0
   const capabilities = selected
-    ? imageCapabilitiesFor(selected.provider.specId, selected.model.id, {
+    ? imageCapabilitiesForProvider(selected.provider, selected.model.id, {
         hasReferences,
         outputFormat: data.outputFormat
       })
@@ -189,10 +189,10 @@ export function ImageGenerateBody({ shape }: NodeBodyProps): React.JSX.Element {
   const selectModel = (next: (typeof options)[number] | undefined): void => {
     if (!next) return
     const { provider, model, key } = next
-    const base = imageCapabilitiesFor(provider.specId, model.id, { hasReferences })
+    const base = imageCapabilitiesForProvider(provider, model.id, { hasReferences })
     const keepGif = gif && base.outputFormats?.includes('gif')
     const target = keepGif
-      ? imageCapabilitiesFor(provider.specId, model.id, { hasReferences, outputFormat: 'gif' })
+      ? imageCapabilitiesForProvider(provider, model.id, { hasReferences, outputFormat: 'gif' })
       : base
     const source = config ?? data
     const nextConfig = normalizeImageGenerationConfig(
@@ -201,13 +201,14 @@ export function ImageGenerateBody({ shape }: NodeBodyProps): React.JSX.Element {
         providerKey: provider.id,
         modelKey: key,
         outputFormat: keepGif ? 'gif' : undefined,
-        background: target.referenceMode === 'local-path' ? undefined : source.background,
-        seed: target.referenceMode === 'local-path' ? undefined : source.seed,
+        background: target.referenceMode === 'local-path' || target.driver === 'relay-text-images' ? undefined : source.background,
+        seed: target.referenceMode === 'local-path' || target.driver === 'relay-text-images' ? undefined : source.seed,
         gifPreset:
           keepGif && source.gifPreset && target.gifPresets?.includes(source.gifPreset)
             ? source.gifPreset
             : undefined,
         resolution:
+          target.driver === 'relay-text-images' ? undefined :
           target.resolutions.length &&
           (!source.resolution || !target.resolutions.includes(source.resolution))
             ? target.defaultResolution
@@ -297,6 +298,7 @@ export function ImageGenerateBody({ shape }: NodeBodyProps): React.JSX.Element {
             onChange={(e) => update({ ...config, count: Number(e.target.value) })}
             aria-label="生成图片数量"
             title="每张图分别提交一次，按实际生成请求计费"
+            disabled={capabilities.driver === 'relay-text-images' && Boolean(configIssue)}
           >
             {Array.from({ length: 9 }, (_, index) => index + 1).map((count) => (
               <option key={count} value={count}>
@@ -311,7 +313,7 @@ export function ImageGenerateBody({ shape }: NodeBodyProps): React.JSX.Element {
               value={config}
               labelPrefix="图片"
               onChange={(patch) => {
-                const target = imageCapabilitiesFor(selected.provider.specId, selected.model.id, {
+                const target = imageCapabilitiesForProvider(selected.provider, selected.model.id, {
                   hasReferences,
                   outputFormat: patch.outputFormat
                 })
@@ -333,17 +335,24 @@ export function ImageGenerateBody({ shape }: NodeBodyProps): React.JSX.Element {
             <AppSelect
               className="gen-select gen-aspect"
               aria-label="图片画幅"
-              value={config.aspectRatio}
+              value={capabilities.driver === 'relay-text-images' && configIssue ? 'invalid' : config.aspectRatio}
               onPointerDown={(e) => e.stopPropagation()}
               onChange={(e) => {
                 const ratio = e.target.value as ImageAspectRatio
                 update({
                   ...config,
+                  ...(capabilities.driver === 'relay-text-images' ? {
+                    resolution: undefined, background: undefined, seed: undefined,
+                    outputFormat: undefined, gifPreset: undefined
+                  } : {}),
                   aspectRatio: ratio,
                   size: sizesForImageAspectRatio(capabilities, ratio)[0]?.value ?? 'auto'
                 })
               }}
             >
+              {capabilities.driver === 'relay-text-images' && configIssue && (
+                <option value="invalid" disabled>原参数不适用，请重选</option>
+              )}
               {orderedRatios.map((ratio) => (
                 <option key={ratio} value={ratio}>
                   {ratio === 'auto' ? '自动' : ratio}

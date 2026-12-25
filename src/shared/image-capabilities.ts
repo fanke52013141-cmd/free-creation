@@ -1,5 +1,5 @@
-import { isRelayImageModel } from './relay-image'
-import type { ProviderSpecId } from './types'
+import { isRelayImageBase, isRelayImageModel } from './relay-image'
+import type { ProviderSpecId, ProviderSummary } from './types'
 import { parseRetryConfig } from './engine/retry'
 import { DREAMINA_IMAGE_RATIOS, dreaminaImageProfile } from './dreamina-models'
 import {
@@ -332,6 +332,22 @@ export function imageCapabilitiesFor(
   }
 }
 
+/** Resolve the actual connection, not only its editable protocol preset.
+ *  Legacy/custom relay settings summaries retain their original specId.
+ *  The exact endpoint's restricted contract must be identical in UI, executor and gateway.
+ */
+export function imageCapabilitiesForProvider(
+  provider: Pick<ProviderSummary, 'specId' | 'baseURL'>,
+  modelId = '',
+  context: ImageCapabilityContext = {}
+): ImageCapabilities {
+  return imageCapabilitiesFor(
+    isRelayImageBase(provider.baseURL) ? 'image-relay-999' : provider.specId,
+    modelId,
+    context
+  )
+}
+
 export interface ImageCapabilityRequest {
   prompt?: string
   resolution?: string
@@ -400,6 +416,10 @@ export function imageGenerationIssues(
     if (raw.size !== undefined && raw.size !== 'auto' && !caps.sizeOptions.some(s => s.value === raw.size) && !caps.ratios.some(r => r === raw.size))
       return ['此接口只支持 1024×1024 或 1536×1024，不支持 2048 尺寸']
     if (raw.aspectRatio !== undefined && raw.aspectRatio !== 'auto' && !caps.ratios.some(r => r === raw.aspectRatio)) return ['此接口仅支持 1:1 或 4:3 实际画幅']
+    const sizeRatio = caps.sizeOptions.find(s => s.value === raw.size)?.ratio ??
+      (caps.ratios.some(r => r === raw.size) ? raw.size : undefined)
+    if (sizeRatio && raw.aspectRatio && raw.aspectRatio !== 'auto' && raw.aspectRatio !== sizeRatio)
+      return ['图片画幅和尺寸不一致，请重新选择 1:1 或 4:3']
     if (raw.background || raw.seed !== undefined || raw.resolution) return ['此接口不接受独立的背景、种子或分辨率参数']
     if (raw.outputFormat || raw.gifPreset) return ['此接口固定返回 PNG']
   }
@@ -509,8 +529,11 @@ export function normalizeImageGenerationConfig(
         ? '9:16'
         : input.aspectRatio
   const legacyRatio =
-    legacySizeRatio[input.size ?? ''] ?? imageAspectRatioForSize(capabilities, input.size ?? '')
-  const preferredRatio = legacyInputRatio ?? legacyRatio
+    capabilities.driver === 'relay-text-images' && isImageAspectRatio(input.size) && ratios.includes(input.size)
+      ? input.size
+      : legacySizeRatio[input.size ?? ''] ?? imageAspectRatioForSize(capabilities, input.size ?? '')
+  const preferredRatio = capabilities.driver === 'relay-text-images' && legacyInputRatio === 'auto'
+    ? legacyRatio : legacyInputRatio ?? legacyRatio
   const requestedRatio =
     preferredRatio === 'auto' &&
     ratios.some((ratio) => ratio !== 'auto') &&

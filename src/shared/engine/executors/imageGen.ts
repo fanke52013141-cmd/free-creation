@@ -9,6 +9,7 @@ import { readNodeConfig } from '../node-config'
 import { appendMediaResult, serializeMediaResultCollection } from '../values'
 import {
   imageCapabilitiesFor,
+  imageCapabilitiesForProvider,
   imageGenerationIssues,
   isImageAspectRatio,
   normalizeImageGenerationConfig,
@@ -93,7 +94,7 @@ export const imageGenExecutor = async (ctx: NodeExecutionContext): Promise<NodeE
   const { prompt, referenceMediaIds } = orderImageReferences(merged, [
     ...new Set(referenceImages.map((image) => image.mediaId))
   ])
-  const capabilities = imageCapabilitiesFor(option.provider.specId, option.model.id, {
+  const capabilities = imageCapabilitiesForProvider(option.provider, option.model.id, {
     hasReferences: referenceMediaIds.length > 0,
     outputFormat: data.outputFormat
   })

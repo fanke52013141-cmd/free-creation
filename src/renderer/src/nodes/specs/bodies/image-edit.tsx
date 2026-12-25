@@ -20,7 +20,7 @@ import { resolveImageModelOption } from '@shared/engine/models'
 import { parseJsonObj } from '@shared/engine/helpers'
 import { GenerationImageOptions } from './generation-image-options'
 import {
-  imageCapabilitiesFor,
+  imageCapabilitiesForProvider,
   imageCapabilityIssues,
   imageEditSendsAspectRatio,
   imageEditSendsMask
@@ -263,7 +263,8 @@ function ImageEditEditorCore({
   const noSourceLine = useSourceWiringNotice(editor, shape.id, 'in-image', '原图')
   const providers = useGatewayStore((s) => s.providers)
   const options = modelsByModality(providers, 'image').filter(
-    ({ model }) => !model.operations || model.operations.includes('image.edit')
+    ({ model, provider }) => imageCapabilitiesForProvider(provider, model.id).driver !== 'relay-text-images' &&
+      (!model.operations || model.operations.includes('image.edit'))
   )
   const loaded = useGatewayStore((s) => s.loaded)
   const load = useGatewayStore((s) => s.load)
@@ -286,7 +287,7 @@ function ImageEditEditorCore({
     fallbackToDefault: !config.modelKey
   })
   const capabilities = selectedOption
-    ? imageCapabilitiesFor(selectedOption.provider.specId, selectedOption.model.id, {
+    ? imageCapabilitiesForProvider(selectedOption.provider, selectedOption.model.id, {
         hasReferences: true,
         outputFormat: config.outputFormat
       })
@@ -872,7 +873,7 @@ function ImageEditEditorCore({
           onChange={(modelKey) => {
             const next = options.find((item) => item.key === modelKey)
             if (!next) return
-            const caps = imageCapabilitiesFor(next.provider.specId, next.model.id, {
+            const caps = imageCapabilitiesForProvider(next.provider, next.model.id, {
               hasReferences: true
             })
             const keepFormat =

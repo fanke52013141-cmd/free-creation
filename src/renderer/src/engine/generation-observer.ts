@@ -4,7 +4,7 @@ import {
   imageTimingResolution,
   type GenerationRoute
 } from '@shared/generation-timing'
-import { imageCapabilitiesFor } from '@shared/image-capabilities'
+import { imageCapabilitiesForProvider } from '@shared/image-capabilities'
 import { isViduImage26, VIDU_DEFAULT_GIF_PRESET } from '@shared/vidu-models'
 import { newNodeExecutionId } from '@shared/observability'
 import type { MediaAsset, ProviderSummary } from '@shared/types'
@@ -26,7 +26,7 @@ export function imageRoute(
   const settings = edit ? input.config : input
   const caps =
     provider &&
-    imageCapabilitiesFor(provider.specId, input.modelId, {
+    imageCapabilitiesForProvider(provider, input.modelId, {
       hasReferences: edit || Boolean(input.referenceMediaId || input.referenceMediaIds?.length),
       outputFormat: settings.outputFormat
     })

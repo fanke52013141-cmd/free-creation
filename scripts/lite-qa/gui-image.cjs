@@ -91,7 +91,7 @@ async function closeSettings(page,modal){
   await page.keyboard.press('Escape')
   await modal.waitFor({state:'hidden'})
 }
-async function assertSavedProvider(page,modal,name,baseURL,exact){
+async function assertSavedProvider(page,modal,name,baseURL,exact,expectedModelId=modelId){
   const provider=providerButton(modal,name)
   await provider.waitFor()
   await provider.click()
@@ -102,7 +102,7 @@ async function assertSavedProvider(page,modal,name,baseURL,exact){
     assert.equal(await legacy.innerText(),'图片')
     if(exact){
       assert.ok(await legacy.isDisabled())
-      assert.equal(await trigger(modal,'模型 ID（第 1 行）').innerText(),modelId)
+      assert.equal(await trigger(modal,'模型 ID（第 1 行）').innerText(),expectedModelId)
     }else{
       assert.equal(await modal.getByLabel('模型 ID（第 1 行）',{exact:true}).inputValue(),modelId)
     }
@@ -112,11 +112,11 @@ async function assertSavedProvider(page,modal,name,baseURL,exact){
     await row.first().waitFor()
     assert.equal(await row.count(),1)
     const text=await row.innerText()
-    assert.ok(text.includes(modelId)&&text.includes('图片模型')&&!text.includes('文本模型'),'catalog readback lost image-only category')
+    assert.ok(text.includes(expectedModelId)&&text.includes('图片模型')&&!text.includes('文本模型'),'catalog readback lost image-only category')
   }
   assert.equal(await modal.getByLabel('API Key',{exact:true}).inputValue(),'','stored key must not be echoed into editing input')
 }
-async function configureExactRelayViaGui(page,evidence){
+async function configureExactRelayViaGui(page,evidence,home,extent){
   // No external request is intentionally issued. Legacy/canonical save paths
   // are local DB + secure storage. Detect unexpected renderer requests too.
   let rendererRequests=0
@@ -128,7 +128,8 @@ async function configureExactRelayViaGui(page,evidence){
     const model=trigger(modal,'模型 ID（第 1 行）')
     await model.waitFor()
     assert.equal(await model.innerText(),modelId,'exact image relay must default to 2.6')
-    const choices=await pick(page,modal,'模型 ID（第 1 行）',modelId,async (items,menu)=>{
+    const exactModelId='gpt-image-2.5'
+    const choices=await pick(page,modal,'模型 ID（第 1 行）',exactModelId,async (items,menu)=>{
       assert.deepEqual(await menu.getByRole('option',{disabled:true}).allTextContents(),['选择文生图模型'],'only the placeholder may be disabled')
       assert.deepEqual(items.slice().sort(),relayModels.slice().sort(),'exact relay must offer only its five image models')
       await evidence('04-exact-relay-model-list') // before entering any dummy token
@@ -141,8 +142,35 @@ async function configureExactRelayViaGui(page,evidence){
     await providerButton(modal,exactName).waitFor()
     await closeSettings(page,modal)
     modal=await settings(page)
-    await assertSavedProvider(page,modal,exactName,exactURL,true)
+    await assertSavedProvider(page,modal,exactName,exactURL,true,exactModelId)
     assert.equal(await modal.getByRole('button',{name:'测试并拉取模型',exact:true}).count(),0)
+    // Exercise exact-endpoint legacy model selection in the actual packaged
+    // canvas, without invoking the paid route (even with a dummy key).
+    await closeSettings(page,modal)
+    await page.getByRole('button',{name:'新建项目',exact:true}).click()
+    await page.getByPlaceholder('给这个项目起个名字').fill('QA exact relay UI only')
+    await page.getByRole('button',{name:'创建项目',exact:true}).click()
+    await extent()
+    const palette=page.getByRole('button',{name:'展开图片创作节点',exact:true})
+    await palette.focus()
+    if(await palette.getAttribute('aria-expanded')!=='true')await palette.click()
+    await page.getByRole('button',{name:'添加生图节点',exact:true}).press('Enter')
+    const card=generator(page)
+    await card.waitFor()
+    await pick(page,card,'选择供应商',exactName)
+    await pick(page,card,'图片模型',exactName+' · '+exactModelId)
+    assert.equal(await trigger(card,'图片模型').innerText(),exactModelId)
+    const ratios=await pick(page,card,'图片画幅','4:3',async values=>{
+      assert.deepEqual(values.slice().sort(),['1:1','4:3'])
+      await evidence('04b-exact-relay-node-ratios')
+    })
+    assert.equal(await trigger(card,'图片画幅').innerText(),'4:3')
+    await pick(page,card,'图片画幅','1:1')
+    assert.equal(await trigger(card,'图片画幅').innerText(),'1:1')
+    assert.equal(await card.getByRole('button',{name:'生成图片',exact:true}).isDisabled(),true,'empty prompt must not run')
+    await home(page)
+    modal=await settings(page)
+    await assertSavedProvider(page,modal,exactName,exactURL,true,exactModelId)
     // Dispose ONLY the test-created dummy connection, using the GUI, so no
     // later test can accidentally select it and contact the real hostname.
     await modal.getByRole('button',{name:'删除供应商',exact:true}).click()
@@ -152,7 +180,7 @@ async function configureExactRelayViaGui(page,evidence){
     await providerButton(modal,exactName).waitFor({state:'detached'})
     await closeSettings(page,modal)
     assert.equal(rendererRequests,0,'exact configuration attempted a renderer network request')
-    return {configuredViaGui:true,modelId,allowedModels:choices.sort(),savedAndReopened:true,removedDummyConnection:true,rendererRequests,networkProbeInvoked:false,generationInvoked:false,screenshot:'04-exact-relay-model-list.png'}
+    return {configuredViaGui:true,modelId:exactModelId,defaultModelId:modelId,guiNodeRatios:ratios.sort(),allowedModels:choices.sort(),savedAndReopened:true,removedDummyConnection:true,rendererRequests,networkProbeInvoked:false,generationInvoked:false,screenshot:'04-exact-relay-model-list.png'}
   }finally{page.off('request',observe)}
 }
 async function configureGuiImageProvider(page,fixture,evidence){

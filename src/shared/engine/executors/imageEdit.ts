@@ -4,7 +4,7 @@ import { featureKeyOf, modelKeyOf, resolveFeatureOptionDetailed } from '../model
 import { readNodeConfig } from '../node-config'
 import { parseJsonObj } from '../helpers'
 import {
-  imageCapabilitiesFor,
+  imageCapabilitiesForProvider,
   imageEditSendsMask,
   imageGenerationIssues
 } from '@shared/image-capabilities'
@@ -89,7 +89,7 @@ export const imageEditExecutor = async (
   const annotationLines = annotationInstructionLines(config.annotations)
   // 遮罩提示词必须与网关的实际行为一致：TOAPIS 那条异步任务通道没有 mask 字段，
   // 画了遮罩也不会发送，此时再写「请仅修改遮罩指定区域」就是让模型猜一个不存在的输入。
-  const caps = imageCapabilitiesFor(option.provider.specId, option.model.id, {
+  const caps = imageCapabilitiesForProvider(option.provider, option.model.id, {
     hasReferences: true,
     outputFormat: config.outputFormat
   })

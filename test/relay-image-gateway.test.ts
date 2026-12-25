@@ -23,6 +23,7 @@ import {
 import { setGatewayEventSink } from '../src/main/diagnostics/gateway-events'
 import { createChatModel, requireProvider, testProvider } from '../src/main/gateway/factory'
 import type { ProviderConfig } from '../src/shared/types'
+import { imageGenExecutor } from '../src/shared/engine/executors/imageGen'
 
 // This suite uses the actual DB and native PNG decoder, not a running Electron window.
 vi.mock('electron-log/main', () => ({ default: { info: vi.fn(), warn: vi.fn(), error: vi.fn() } }))
@@ -112,6 +113,93 @@ describe('pinned text-only relay', () => {
       { seed: 42 }
     ])
       expect(imageGenerationIssues(caps, v, { referenceImageCount: 0 }).length).toBeGreaterThan(0)
+  })
+  // A real settings summary can retain the editable generic preset while
+  // the main process recognizes this exact endpoint. Exercise the full
+  // renderer/shared executor -> main gateway -> injected fetch contract.
+  const fromCard = (
+    modelId: string,
+    config: Record<string, unknown>,
+    inputs = new Map(),
+    baseURL = RELAY_IMAGE_BASE
+  ) => {
+    const imageGenerate = vi.fn(async (input: Parameters<typeof generateImageToAsset>[0]) => ({
+      ok: true,
+      data: await generateImageToAsset(input)
+    }))
+    const ctx = {
+      projectId: 'p',
+      node: { id: 'image-node', type: 'image-gen' },
+      runId: 'relay-qa',
+      shape: { props: { text: req.prompt, config: JSON.stringify({
+        modelKey: provider.id + '::' + modelId, ...config
+      }) }, meta: {} },
+      providers: [{
+        id: provider.id, name: '中转站 / 自定义', specId: 'relay',
+        baseURL, hasApiKey: true, createdAt: 0, models: [{ id: modelId, modality: 'image' }]
+      }],
+      inputs, signal: { cancelled: false }, updateResult: vi.fn(), emitArtifact: vi.fn(),
+      gateway: { imageGenerate }
+    }
+    return {
+      ctx, imageGenerate,
+      execute: () => imageGenExecutor(ctx as unknown as Parameters<typeof imageGenExecutor>[0])
+    }
+  }
+  it.each(RELAY_IMAGE_MODELS.flatMap(model => [
+    { model, config: {}, size: '1024x1024', w: 1254, h: 1254 },
+    { model, config: { aspectRatio: '1:1', size: '1024x1024' }, size: '1024x1024', w: 1254, h: 1254 },
+    { model, config: { aspectRatio: '4:3', size: '1536x1024' }, size: '1536x1024', w: 1448, h: 1086 },
+    { model, config: { aspectRatio: 'auto', size: '1536x1024' }, size: '1536x1024', w: 1448, h: 1086 }
+  ]))('legacy custom relay card → executor → pinned gateway: $model $size $config', async ({model, config, size, w, h}) => {
+    lookup.mockResolvedValue(provider)
+    const noExternal = vi.fn(() => { throw Error('unexpected external transport') })
+    vi.stubGlobal('fetch', noExternal)
+    const png = createCanvas(w, h).toBuffer('image/png')
+    save.mockResolvedValue({ id: 'result', path: 'media/result.png', mime: 'image/png' })
+    const spy = vi.fn(async (_url: unknown, _init?: RequestInit) =>
+      Response.json({ data: [{ b64_json: png.toString('base64') }] }))
+    setImageNetworkFetch(spy)
+    const { execute, ctx, imageGenerate } = fromCard(model, config)
+    expect(await execute()).toEqual({ status: 'done' })
+    expect(imageGenerate).toHaveBeenCalledTimes(1)
+    expect(imageGenerate.mock.calls[0][0]).not.toHaveProperty('aspectRatio')
+    expect(spy).toHaveBeenCalledTimes(1)
+    const [url, init] = spy.mock.calls[0]
+    expect(url).toBe(RELAY_IMAGE_BASE + '/images/generations')
+    expect(JSON.parse(String(init?.body))).toEqual({ model, prompt: req.prompt, n: 1, size })
+    expect(save).toHaveBeenCalledWith('p', png, '.png', '文生图')
+    expect(ctx.emitArtifact).toHaveBeenCalledTimes(1)
+    expect(noExternal).not.toHaveBeenCalled()
+  })
+  it.each([
+    { config: { aspectRatio: '16:9', size: 'auto' }, ref: false },
+    { config: { size: '2048x2048' }, ref: false },
+    { config: { size: '1024x1024', aspectRatio: '4:3' }, ref: false },
+    { config: { resolution: '2k' }, ref: false },
+    { config: { seed: 1 }, ref: false },
+    { config: { requireReference: true }, ref: false },
+    { config: {}, ref: true }
+  ])('reject actual card before submission (%j)', async ({ config, ref }) => {
+    const wire = vi.fn()
+    setImageNetworkFetch(wire)
+    const packets = ref ? new Map([['in-images', [{ value: {
+      kind: 'image', mediaId: 'ref-1', mediaPath: 'media/r.png', mime: 'image/png'
+    } }]]]) : new Map()
+    const { execute, imageGenerate, ctx } = fromCard('gpt-image-2.5', config, packets)
+    expect(await execute()).toMatchObject({ status: 'failed' })
+    expect(imageGenerate).not.toHaveBeenCalled()
+    expect(wire).not.toHaveBeenCalled()
+    expect(ctx.emitArtifact).not.toHaveBeenCalled()
+  })
+  it('keeps the same image model on other origins generic', async () => {
+    const { execute, imageGenerate } = fromCard('gpt-image-2.5', { aspectRatio: '16:9' },
+      new Map(), 'https://other.example.invalid/v1')
+    imageGenerate.mockResolvedValue({ ok: true, data: {
+      id: 'm', path: 'media/m.png', mime: 'image/png'
+    } as Awaited<ReturnType<typeof generateImageToAsset>> })
+    expect(await execute()).toEqual({ status: 'done' })
+    expect(imageGenerate).toHaveBeenCalledWith(expect.objectContaining({ aspectRatio: '16:9' }))
   })
   it('scopes environment credentials to the intentionally enabled endpoint', async () => {
     vi.stubEnv('OPENAI_API_KEY', key)

@@ -28,7 +28,7 @@ import { join } from 'node:path'
 import log from 'electron-log/main'
 import type { ImageEditInput, ImageGenerateInput } from '../../shared/contracts'
 import { IMAGE_EDIT_SIZES } from '../../shared/image-edit'
-import { imageCapabilitiesFor, imageCapabilityIssues, type ImageCapabilities } from '../../shared/image-capabilities'
+import { imageCapabilitiesForProvider, imageCapabilityIssues, type ImageCapabilities } from '../../shared/image-capabilities'
 import type { MediaAsset, ProviderConfig } from '../../shared/types'
 import { describeUpstreamHttpError } from '../../shared/upstream-error'
 import { readMediaBuffer, saveBufferAsset } from '../store/media.repo'
@@ -90,7 +90,7 @@ async function generateImageToAssetAfterAdmission(
   if (!input.prompt?.trim()) throw new GatewayError('INVALID_INPUT', '提示词不能为空')
   const provider = await requireProvider(input.providerId)
   signal?.throwIfAborted()
-  const capabilities = imageCapabilitiesFor(isRelayImageBase(provider.baseURL) ? 'image-relay-999' : provider.specId, input.modelId, {
+  const capabilities = imageCapabilitiesForProvider(provider, input.modelId, {
     hasReferences: Boolean(input.referenceMediaId || input.referenceMediaIds?.length),
     outputFormat: input.outputFormat
   })
@@ -946,7 +946,7 @@ async function generateImageEditToAssetAfterAdmission(
   }
   const provider = await requireProvider(input.providerId)
   signal?.throwIfAborted()
-  const capabilities = imageCapabilitiesFor(isRelayImageBase(provider.baseURL) ? 'image-relay-999' : provider.specId, input.modelId, {
+  const capabilities = imageCapabilitiesForProvider(provider, input.modelId, {
     hasReferences: true, outputFormat: input.config.outputFormat
   })
   if (capabilities.driver === 'relay-text-images') throw new GatewayError('INVALID_INPUT', '该连接不提供图片编辑或参考图')
