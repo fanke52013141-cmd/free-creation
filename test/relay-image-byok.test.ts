@@ -213,7 +213,7 @@ describe('relay BYOK with actual persisted catalog and image gateway',()=>{
     const x = Math.floor((sourceW - outputW) / 2)
     const y = Math.floor((sourceH - outputH) / 2)
     const expected = sourceCtx.getImageData(x, y, outputW, outputH).data
-    expect(Buffer.from(actual)).toEqual(Buffer.from(expected))
+    expect(Buffer.from(actual).equals(Buffer.from(expected))).toBe(true)
     expect(wire).toHaveBeenCalledTimes(1)
     expect(wire.mock.calls[0][0]).toBe(RELAY_IMAGE_BASE+'/images/generations')
     expect(JSON.parse(String(wire.mock.calls[0][1]?.body))).toEqual({
