@@ -12,6 +12,7 @@ import {
   imageGenerationAspectSelection,
   IMAGE_GENERATION_ASPECT_RATIOS,
   normalizeImageGenerationConfig,
+  normalizeSelectedImageGenerationConfig,
   type ImageAspectRatio,
   type ImageGenerationConfig,
   type ImageResolution
@@ -183,7 +184,13 @@ export function ImageGenerateBody({ shape }: NodeBodyProps): React.JSX.Element {
     editor.updateShape({ id: shape.id, type: 'node-card', props: { config: JSON.stringify(next) } })
   }
   const update = (next: ImageGenData): void => {
-    if (capabilities) save(normalizeImageGenerationConfig(next, capabilities))
+    if (!capabilities || !selected) return
+    // The only available model may already be selected visually but not stored.
+    // Persist that displayed identity atomically with this explicit parameter edit.
+    save(normalizeSelectedImageGenerationConfig(next, capabilities, {
+      modelKey: selected.key,
+      providerKey: selected.provider.id
+    }))
   }
 
   // 用户主动切换时才重新映射有效参数；加载、连线和切换主题不改变项目。

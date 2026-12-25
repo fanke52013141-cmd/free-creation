@@ -556,6 +556,20 @@ export function imageEditSendsAspectRatio(capabilities: ImageCapabilities): bool
   return capabilities.driver === 'toapis-task' || capabilities.forwardsAspectRatio
 }
 
+/**
+ * Explicit node parameter edits pin the model shown by the picker. A default
+ * picker choice can be visible even when a new node has no stored identity,
+ * since selecting the single already-active item dispatches no change event.
+ * Use this only on user actions, not when rendering/loading a node.
+ */
+export function normalizeSelectedImageGenerationConfig(
+  input: Partial<ImageGenerationConfig>,
+  capabilities: ImageCapabilities,
+  selection: { modelKey: string; providerKey: string }
+): ImageGenerationConfig {
+  return normalizeImageGenerationConfig({ ...input, ...selection }, capabilities)
+}
+
 /** 将旧 size-only 配置和模型切换后的无效值收敛为能力表中的合法组合。 */
 export function normalizeImageGenerationConfig(
   input: Partial<ImageGenerationConfig>,

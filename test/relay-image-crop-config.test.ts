@@ -3,7 +3,8 @@ import {
   imageCapabilitiesForProvider,
   imageGenerationAspectSelection,
   imageGenerationIssues,
-  normalizeImageGenerationConfig
+  normalizeImageGenerationConfig,
+  normalizeSelectedImageGenerationConfig
 } from '@shared/image-capabilities'
 import {
   RELAY_IMAGE_BASE, RELAY_IMAGE_CROP_SIZES, RELAY_IMAGE_MODELS,
@@ -71,6 +72,33 @@ describe('文生图中转站：原生与明确选择的本地裁剪画幅', () =
     { aspectRatio: '3:2', size: '1536x1024' }
   ])('过去或外部导入的不明确配置不应擅自裁剪/计费：%j', raw => {
     expect(imageGenerationIssues(caps, raw, context)).not.toEqual([])
+  })
+  it('唯一默认可见模型：加载不写身份，首次明确改变画幅固定当前实际模型', () => {
+    const raw = {}
+    const viewed = normalizeImageGenerationConfig(raw, caps)
+    expect(raw).toEqual({})
+    expect(viewed.modelKey).toBe('')
+    expect(viewed).not.toHaveProperty('providerKey')
+    const actualModel = { modelKey: 'actual-connection::gpt-image-2.5', providerKey: 'actual-connection' }
+    for (const ratio of ['4:3', '16:9', '1:1'] as const) {
+      const choice = imageGenerationAspectSelection(caps, ratio)
+      // The ratio control, not the model dropdown, initiates this edit.
+      const saved = normalizeSelectedImageGenerationConfig({ ...viewed, ...choice }, caps, actualModel)
+      expect(saved).toMatchObject({ ...actualModel, aspectRatio: ratio, size: choice.size })
+      expect(saved.localCropAspectRatio).toBe(choice.localCropAspectRatio)
+      const persisted = JSON.parse(JSON.stringify(saved))
+      expect(imageGenerationIssues(caps, persisted, context)).toEqual([])
+      expect(normalizeImageGenerationConfig(persisted, caps)).toEqual(saved)
+    }
+  })
+  it('明确改变数量也绑定可见模型，且当前解析身份优于旧或空配置', () => {
+    const expected = { modelKey: 'active::gpt-image-2.5', providerKey: 'active' }
+    const saved = normalizeSelectedImageGenerationConfig({
+      ...normalizeImageGenerationConfig({}, caps),
+      modelKey: 'stale::other', providerKey: 'stale', count: 2
+    }, caps, expected)
+    expect(saved).toMatchObject({ ...expected, aspectRatio: '1:1', size: '1024x1024', count: 2 })
+    expect(saved).not.toHaveProperty('localCropAspectRatio')
   })
   it('普通 OpenAI 兼容中转站保持此前原生参数逻辑，不使用本地裁剪', () => {
     expect(generic.forwardsAspectRatio).toBe(true)

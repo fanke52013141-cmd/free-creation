@@ -41,8 +41,9 @@ function checkExactRelayRatioOnDisk(root,id,item,expectedModelId='gpt-image-2.5'
   assert.equal(nodes.length,1)
   assert.equal(shapes.filter(s=>s.props.nodeType==='image').length,0,'exact endpoint inspection must never generate an image')
   const stored=JSON.parse(nodes[0].props.config)
-  assert.ok(stored.modelKey?.endsWith('::'+expectedModelId),'exact relay model identity lost on save')
-  assert.equal(stored.providerKey,stored.modelKey.slice(0,-('::'+expectedModelId).length))
+  assert.ok(typeof stored.modelKey==='string'&&stored.modelKey.endsWith('::'+expectedModelId),'exact relay model identity lost on save')
+  assert.ok(typeof stored.providerKey==='string'&&stored.providerKey.trim(),'exact relay provider identity lost on save')
+  assert.equal(stored.providerKey,stored.modelKey.slice(0,-('::'+expectedModelId).length),'exact relay model/provider identities disagree on save')
   assert.equal(stored.aspectRatio,item.ratio)
   assert.equal(stored.size,item.size)
   if(item.crop)assert.equal(stored.localCropAspectRatio,item.crop,'missing explicit local crop intent')
@@ -193,6 +194,12 @@ async function configureExactRelayViaGui(page,evidence,home,extent,dataRoot){
     await page.getByRole('button',{name:'添加生图节点',exact:true}).press('Enter')
     const card=generator(page)
     await card.waitFor()
+    // Only one connection/model exists in this fresh profile. It is the
+    // visible implicit default, and selecting the same Radix item may not
+    // fire onChange. The subsequent explicit ratio edit must pin the model
+    // itself, without relying on a supplier/model switch or a paid click.
+    assert.equal(await trigger(card,'选择供应商').innerText(),exactName,'expected sole implicit supplier')
+    assert.equal(await trigger(card,'图片模型').innerText(),exactModelId,'expected sole implicit model')
     await pick(page,card,'选择供应商',exactName)
     await pick(page,card,'图片模型',exactName+' · '+exactModelId)
     assert.equal(await trigger(card,'图片模型').innerText(),exactModelId)
@@ -222,6 +229,8 @@ async function configureExactRelayViaGui(page,evidence,home,extent,dataRoot){
       await page.getByRole('button',{name:'打开项目 '+projectName,exact:true}).click()
       await extent(projectId)
       await card.waitFor()
+      assert.equal(await trigger(card,'选择供应商').innerText(),exactName,'reopened exact relay supplier changed')
+      assert.equal(await trigger(card,'图片模型').innerText(),exactModelId,'reopened exact relay model changed')
       verifyExactRatioTrigger(await trigger(card,'图片画幅').innerText(),item)
       assert.equal(await card.getByPlaceholder('描述要生成的画面…',{exact:true}).inputValue(),'Exact relay aspect ratio local acceptance fixture')
       await until(async()=>await card.getByRole('button',{name:'生成图片',exact:true}).isEnabled(),'reopened exact relay ratio remains runnable')

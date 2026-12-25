@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "reason": "2026-12-25 Lite 专用文生图画幅恢复：保留原生1:1/4:3；增加显式 localCropAspectRatio 节点配置与本地主进程IPC字段，四种其他常用画幅只能使用匹配的原生尺寸，一次请求后按整数最简比例中心裁剪；非专用供应商拒绝该字段。现有操作和权限保持；Agent config Guide/Profile 明确裁剪非原生模型能力。",
+  "reason": "2026-12-25 Lite 专用文生图画幅恢复：原生1:1/4:3保留，四个其他画幅显式localCropAspectRatio配合已验证原生size，一次请求后本地裁剪；额外字段仅本地，不增加授权或操作。原生四包的六画幅界面可见，但真实新建节点仅一个默认模型时同值选择不会触发写入，调参后模型身份未落盘。修复显式用户调参原子保存当前已选模型与供应商，不在加载时写入，避免整图/Agent错误使用其他模型；保留六个画幅原生保存重开和身份检查，添加新回归。",
   "declaration": "Registry, transport, persistence, logging and compatibility impact reviewed. See delivery ledger for evidence.",
   "sourceHashes": {
     "scripts/check-agent-access.cjs": "5fdb007cd7cfab60d1cc3b791ebed04e65e79b6889057d3f8e26781f0945c828",
@@ -334,7 +334,7 @@
     "src/renderer/src/nodes/specs/bodies/generation-prompt.ts": "e355e1abf4fd69f0aca3ca960a51a969b674091bf6cdc8896a9d311d993bf100",
     "src/renderer/src/nodes/specs/bodies/image-crop.tsx": "2247ca8d8291c5fcaed963ab1ecef0566c49041d17ee9656aa3d925351c2ad4a",
     "src/renderer/src/nodes/specs/bodies/image-edit.tsx": "8a50bcc9a775c0f6d666d1a9a9ecc0222efe7c094b1f2fad607e98b264ca0fb1",
-    "src/renderer/src/nodes/specs/bodies/image-gen.tsx": "a63f70bd84c284a8b5f5aabf0a13dc19c99fe594324aa1fa9970e89fd9a5d34a",
+    "src/renderer/src/nodes/specs/bodies/image-gen.tsx": "b3954c86e286fb6f5f22f10e852fd04a4846bbdeb1733c48d198cac7f71e1bdf",
     "src/renderer/src/nodes/specs/bodies/image-split.tsx": "3d81ae3b4b928c947ea4678d2d3a4c48821bdd54486d47b583b362fe1a684285",
     "src/renderer/src/nodes/specs/bodies/image.tsx": "0048e18c8b40ff55a0bcd3061b6d705a3c0d60d91fea84d4fed2e5d0aae816d0",
     "src/renderer/src/nodes/specs/bodies/index.tsx": "6e0b2953efa9b2aaf30d829108ee41e6857d46222bceb3ca986467027948b146",

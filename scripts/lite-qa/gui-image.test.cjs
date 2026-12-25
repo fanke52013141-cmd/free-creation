@@ -73,6 +73,17 @@ test('every exact relay UI ratio receipt preserves request size and explicit cro
       }}}))
       write()
       assert.equal(checkExactRelayRatioOnDisk(root,id,item).localCrop,item.crop??null)
+      // Visible default dropdowns without explicit stored identity are not
+      // sufficient. Reproduce the real package gate failure and asymmetric
+      // provider/key drift, even when the ratio itself is correct.
+      config.modelKey=''
+      write();assert.throws(()=>checkExactRelayRatioOnDisk(root,id,item),/model identity lost on save/)
+      config.modelKey=modelKey
+      config.providerKey=''
+      write();assert.throws(()=>checkExactRelayRatioOnDisk(root,id,item),/provider identity lost on save/)
+      config.providerKey='different-provider'
+      write();assert.throws(()=>checkExactRelayRatioOnDisk(root,id,item),/identities disagree on save/)
+      config.providerKey='provider'
       verifyExactRatioTrigger(item.label,item)
       if(item.crop){
         assert.throws(()=>verifyExactRatioTrigger(item.ratio,item),/distinguish local crops/)
