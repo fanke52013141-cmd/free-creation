@@ -172,7 +172,7 @@ async function start() {
       await page.getByRole('button',{name:'模型设置',exact:true}).click();await page.getByRole('dialog').first().waitFor()
       await page.keyboard.press('Escape');await page.getByRole('dialog').first().waitFor({state:'hidden'})
       phase('model settings: configure exact image relay without network')
-      const exactRelay=await configureExactRelayViaGui(page,evidence,home,extent)
+      const exactRelay=await configureExactRelayViaGui(page,evidence,home,extent,dataRoot)
       phase('model settings: create actual custom loopback image-only provider')
       guiFixture=await startGuiImageFixture()
       const guiImageSettings=await configureGuiImageProvider(page,guiFixture,evidence)

@@ -1151,6 +1151,8 @@ export interface ImageGenerateInput {
   seed?: number
   /** 宽高比（部分供应商支持） */
   aspectRatio?: string
+  /** 文生图固定中转站专用：收到原生 PNG 后本地居中裁剪，绝不作为供应商参数发送。 */
+  localCropAspectRatio?: import('../relay-image').RelayImageCropAspectRatio
   /** Vidu Image 2.6 only; GIF presets determine geometry and frame count. */
   outputFormat?: import('../image-capabilities').ImageOutputFormat
   gifPreset?: import('../image-capabilities').ImageGifPreset

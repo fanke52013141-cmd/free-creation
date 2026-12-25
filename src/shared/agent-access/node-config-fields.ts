@@ -11,6 +11,7 @@ import {
   imageGenerationRatios
 } from '../image-capabilities'
 import { IMAGE_EDIT_RESOLUTIONS, MAX_IMAGE_EDIT_INSTRUCTION } from '../image-edit'
+import { RELAY_IMAGE_CROP_SIZES } from '../relay-image'
 import { DEFAULT_IMAGE_SPLIT_CONFIG, MAX_IMAGE_SPLIT_TILES } from '../image-split'
 import {
   DEFAULT_IMAGE_CROP_CONFIG,
@@ -157,6 +158,7 @@ const schemaByType: Readonly<Partial<Record<string, z.ZodType>>> = {
     ...image,
     requireReference: bool.describe('Require at least one bound image; never fall back to paid text-only generation.'),
     providerKey: string,
+    localCropAspectRatio: z.enum(['16:9', '9:16', '3:4', '21:9']).describe('Explicit opt-in to local center cropping after one native generation, only for image-relay-999; must match aspectRatio and the supported native request size.'),
     count: z.int().min(1).max(9),
     background: z.literal('transparent')
   }),
@@ -348,7 +350,12 @@ export function agentModelProfile(
         outputFormats: caps.outputFormats,
         gifPresets: caps.gifPresets,
         supportsTransparentBackground: caps.supportsTransparentBackground,
-        maxReferenceImages: caps.maxReferenceImages
+        maxReferenceImages: caps.maxReferenceImages,
+        ...(typeId === 'image-gen' && caps.driver === 'relay-text-images' && caps.ratios.length > 0 ? {
+          nativeRatios: ['1:1', '4:3'],
+          localCropAspectRatioSizes: RELAY_IMAGE_CROP_SIZES,
+          localCropRequiresExplicitOptIn: true
+        } : {})
       }
     }
   }

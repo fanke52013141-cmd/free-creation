@@ -1,7 +1,7 @@
 'use strict'
 const {test}=require('node:test'),assert=require('node:assert/strict')
 const fs=require('node:fs'),path=require('node:path'),os=require('node:os')
-const {startGuiImageFixture,assertWire,checkGuiImageProject,modelId,prompt,validationPrompt}=require('./gui-image.cjs')
+const {startGuiImageFixture,assertWire,checkGuiImageProject,checkExactRelayRatioOnDisk,verifyExactRatioTrigger,exactRatioCases,modelId,prompt,validationPrompt}=require('./gui-image.cjs')
 const key='not-a-credential-local-fixture'
 const request={model:modelId,prompt,n:1,size:'1024x1024'}
 const fixturePng=path.join(__dirname,'../../qa-fixtures/media/images/I-P.png')
@@ -56,5 +56,39 @@ test('disk receipt checks actual saved model identity, result binding and PNG by
     gen.meta.nodeResult=JSON.stringify({results:[result]})
     write();fs.truncateSync(path.join(root,mediaPath),10)
     assert.throws(()=>checkGuiImageProject(root,id),/persisted byte-for-byte/)
+  }finally{fs.rmSync(root,{recursive:true,force:true})}
+})
+
+test('every exact relay UI ratio receipt preserves request size and explicit crop, native clears it',()=>{
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),'fc-lite-exact-ratio-test-')),id='qa'
+  const folder=path.join(root,'projects',id)
+  fs.mkdirSync(folder,{recursive:true})
+  try{
+    assert.deepEqual(exactRatioCases.map(x=>x.ratio).sort(),['1:1','16:9','21:9','3:4','4:3','9:16'].sort())
+    for(const item of exactRatioCases){
+      const modelKey='provider::gpt-image-2.5'
+      const config={modelKey,providerKey:'provider',count:1,aspectRatio:item.ratio,size:item.size,...(item.crop?{localCropAspectRatio:item.crop}:{})}
+      const write=()=>fs.writeFileSync(path.join(folder,'project.json'),JSON.stringify({meta:{id},tldrawSnapshot:{store:{
+        gen:{typeName:'shape',type:'node-card',props:{nodeType:'image-gen',config:JSON.stringify(config)}}
+      }}}))
+      write()
+      assert.equal(checkExactRelayRatioOnDisk(root,id,item).localCrop,item.crop??null)
+      verifyExactRatioTrigger(item.label,item)
+      if(item.crop){
+        assert.throws(()=>verifyExactRatioTrigger(item.ratio,item),/distinguish local crops/)
+        delete config.localCropAspectRatio
+        write();assert.throws(()=>checkExactRelayRatioOnDisk(root,id,item),/missing explicit local crop/)
+        config.localCropAspectRatio=item.crop
+      }else{
+        config.localCropAspectRatio='16:9'
+        write();assert.throws(()=>checkExactRelayRatioOnDisk(root,id,item),/old local crop intent/)
+        delete config.localCropAspectRatio
+      }
+      config.size='auto'
+      write();assert.throws(()=>checkExactRelayRatioOnDisk(root,id,item),/Expected values/)
+      config.size=item.size
+      config.resolution='2k'
+      write();assert.throws(()=>checkExactRelayRatioOnDisk(root,id,item),/unsupported exact relay parameter/)
+    }
   }finally{fs.rmSync(root,{recursive:true,force:true})}
 })

@@ -6,6 +6,7 @@ import { gatewayDiagnostics } from '../executor-diagnostics'
 import { featureKeyOf, modelKeyOf, resolveFeatureOption } from '../models'
 import { mergedPrompt, parseJsonObj, promptBundleText } from '../helpers'
 import { readNodeConfig } from '../node-config'
+import { isRelayImageCropAspectRatio } from '@shared/relay-image'
 import { appendMediaResult, serializeMediaResultCollection } from '../values'
 import {
   imageCapabilitiesFor,
@@ -99,7 +100,8 @@ export const imageGenExecutor = async (ctx: NodeExecutionContext): Promise<NodeE
     outputFormat: data.outputFormat
   })
   const raw = parseJsonObj(rawConfig)
-  if (!raw && rawConfig.trim() && capabilities.referenceMode === 'local-path')
+  if (!raw && rawConfig.trim() &&
+      (capabilities.referenceMode === 'local-path' || capabilities.driver === 'relay-text-images'))
     return { status: 'failed', reason: '图片配置不是有效的 JSON 对象，请重新选择模型和参数' }
   const issues = imageGenerationIssues(capabilities, raw ?? {}, {
     prompt,
@@ -110,7 +112,11 @@ export const imageGenExecutor = async (ctx: NodeExecutionContext): Promise<NodeE
   // Generic legacy parsing maps 1536×1024 to 16:9; this relay actually delivers 4:3.
   const config = normalizeImageGenerationConfig(capabilities.driver === 'relay-text-images'
     ? { ...data, size: typeof raw?.size === 'string' ? raw.size : undefined,
-      aspectRatio: isImageAspectRatio(raw?.aspectRatio) ? raw.aspectRatio : undefined } : data, capabilities)
+      aspectRatio: isImageAspectRatio(raw?.aspectRatio) ? raw.aspectRatio : undefined,
+      localCropAspectRatio: isRelayImageCropAspectRatio(raw?.localCropAspectRatio)
+        ? raw.localCropAspectRatio : undefined } : data, capabilities)
+  if (config.localCropAspectRatio)
+    ctx.trace?.('capability', 'info', '已明确选择生成后本地裁剪画幅（单次生图请求）')
   if (config.resolution && !capabilities.resolutions.includes(config.resolution))
     ctx.trace?.('capability', 'info', `分辨率 ${config.resolution} 不被当前模型支持，本次不发送`)
   if (referenceMediaIds.length > capabilities.maxReferenceImages)
@@ -143,6 +149,9 @@ export const imageGenExecutor = async (ctx: NodeExecutionContext): Promise<NodeE
         modelId: option.model.id,
         prompt,
         size: config.size,
+        ...(capabilities.driver === 'relay-text-images' && config.localCropAspectRatio
+          ? { localCropAspectRatio: config.localCropAspectRatio }
+          : {}),
         ...(config.outputFormat ? { outputFormat: config.outputFormat } : {}),
         ...(config.gifPreset ? { gifPreset: config.gifPreset } : {}),
         ...(capabilities.forwardsAspectRatio && config.aspectRatio !== 'auto'

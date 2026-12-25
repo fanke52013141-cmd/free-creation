@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mkdtemp, readFile, rm, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { createCanvas } from '@napi-rs/canvas'
+import { createCanvas, loadImage } from '@napi-rs/canvas'
 import { IPC } from '../src/shared/contracts'
 import { RELAY_IMAGE_BASE, RELAY_IMAGE_MODELS, relayImageCapability } from '../src/shared/relay-image'
 import { closeDb, getDb } from '../src/main/store/db'
@@ -167,6 +167,101 @@ describe('relay BYOK with actual persisted catalog and image gateway',()=>{
     await expect(exportProviders(file,'test-fixture-password',[id])).rejects.toThrow('不支持配置文件导出')
     await expect(stat(file)).rejects.toMatchObject({code:'ENOENT'})
     expect(wire).toHaveBeenCalledTimes(2)
+  })
+  it.each([
+    ['16:9', '1536x1024', 1448, 1086, 1440, 810],
+    ['21:9', '1536x1024', 1448, 1086, 1442, 618],
+    ['9:16', '1024x1024', 1254, 1254, 702, 1248],
+    ['3:4', '1024x1024', 1254, 1254, 939, 1252]
+  ] as const)('IPC %s output is an exact, unscaled center crop of one native response', async (
+    ratio, size, sourceW, sourceH, outputW, outputH
+  ) => {
+    const saved = await ipc(IPC.gateway.saveProvider, {
+      id: 'crop-fixture', name: 'Crop fixture', specId: 'relay',
+      baseURL: RELAY_IMAGE_BASE, apiKey: key,
+      models: [{ id: 'gpt-image-2.5', modality: 'image' }]
+    })
+    expect(saved.ok, JSON.stringify(saved.error)).toBe(true)
+    // Non-periodic pixel coordinates distinguish actual cropping from resampling.
+    const source = createCanvas(sourceW, sourceH)
+    const sourceCtx = source.getContext('2d')
+    const pattern = sourceCtx.createImageData(sourceW, sourceH)
+    for (let y = 0; y < sourceH; y++) {
+      for (let x = 0; x < sourceW; x++) {
+        const i = (y * sourceW + x) * 4
+        pattern.data[i] = x % 251
+        pattern.data[i + 1] = y % 239
+        pattern.data[i + 2] = (x + 7 * y) % 233
+        pattern.data[i + 3] = 255
+      }
+    }
+    sourceCtx.putImageData(pattern, 0, 0)
+    png = source.toBuffer('image/png')
+    const asset = await ipc(IPC.gateway.imageGenerate, {
+      projectId: 'fixture-project', providerId: saved.data.id, modelId: 'gpt-image-2.5',
+      prompt: body.prompt, size, localCropAspectRatio: ratio
+    }, 'crop-request-001')
+    expect(asset.ok, JSON.stringify(asset.error)).toBe(true)
+    expect(asset.data.mime).toBe('image/png')
+    const image = await loadImage(await readFile(join(dir, asset.data.path)))
+    expect([image.width, image.height]).toEqual([outputW, outputH])
+    const result = createCanvas(outputW, outputH)
+    const resultCtx = result.getContext('2d')
+    resultCtx.imageSmoothingEnabled = false
+    resultCtx.drawImage(image, 0, 0)
+    const actual = resultCtx.getImageData(0, 0, outputW, outputH).data
+    const x = Math.floor((sourceW - outputW) / 2)
+    const y = Math.floor((sourceH - outputH) / 2)
+    const expected = sourceCtx.getImageData(x, y, outputW, outputH).data
+    expect(Buffer.from(actual)).toEqual(Buffer.from(expected))
+    expect(wire).toHaveBeenCalledTimes(1)
+    expect(wire.mock.calls[0][0]).toBe(RELAY_IMAGE_BASE+'/images/generations')
+    expect(JSON.parse(String(wire.mock.calls[0][1]?.body))).toEqual({
+      model: 'gpt-image-2.5', prompt: body.prompt, n: 1, size
+    })
+    expect(getDb().prepare("SELECT COUNT(*) AS n FROM media").get()).toMatchObject({ n: 1 })
+  })
+  it('retains native landscape bytes and rejects forged crop requests before egress', async () => {
+    const saved = await ipc(IPC.gateway.saveProvider, {
+      id: 'crop-guard', name: 'Crop fixture', specId: 'relay',
+      baseURL: RELAY_IMAGE_BASE, apiKey: key,
+      models: [{ id: 'gpt-image-2.5', modality: 'image' }]
+    })
+    expect(saved.ok).toBe(true)
+    const props = {
+      projectId: 'fixture-project', providerId: saved.data.id, modelId: 'gpt-image-2.5',
+      prompt: body.prompt, size: '1536x1024'
+    }
+    for (const bad of [
+      { localCropAspectRatio: '1:1' },
+      { localCropAspectRatio: '4:3' },
+      { localCropAspectRatio: '9:16' },
+      { localCropAspectRatio: '16:9', size: '2048x1024' },
+      { localCropAspectRatio: '16:9', aspectRatio: '16:9' },
+      { localCropAspectRatio: '16:9', referenceMediaId: 'fixture-reference' },
+      { localCropAspectRatio: null }
+    ]) {
+      const asset = await ipc(IPC.gateway.imageGenerate, { ...props, ...bad }, 'crop-invalid-001')
+      expect(asset.ok).toBe(false)
+    }
+    expect(wire).not.toHaveBeenCalled()
+    const generic = await ipc(IPC.gateway.saveProvider, {
+      id: 'generic-crop-guard', name: 'Generic fixture', specId: 'relay',
+      baseURL: 'https://example.invalid/v1', apiKey: key,
+      models: [{ id: 'gpt-image-2.5', modality: 'image' }]
+    })
+    expect(generic.ok, JSON.stringify(generic.error)).toBe(true)
+    const other = await ipc(IPC.gateway.imageGenerate, {
+      ...props, providerId: generic.data.id, localCropAspectRatio: '16:9'
+    }, 'crop-generic-001')
+    expect(other.ok).toBe(false)
+    expect(other.error.message).toContain('本地画幅裁剪仅支持')
+    expect(wire).not.toHaveBeenCalled()
+    png = createCanvas(1448, 1086).toBuffer('image/png')
+    const native = await ipc(IPC.gateway.imageGenerate, props, 'crop-native-001')
+    expect(native.ok, JSON.stringify(native.error)).toBe(true)
+    expect(await readFile(join(dir, native.data.path))).toEqual(png)
+    expect(wire).toHaveBeenCalledTimes(1)
   })
   it('direct model catalog securely stores manual keys, rejects custom headers / wrong models / nonimage ops, preserves rename and fails closed',async()=>{
     const cn={id:'direct',name:'direct',protocol:'openai-compatible' as const,baseUrl:RELAY_IMAGE_BASE,apiKey:key}

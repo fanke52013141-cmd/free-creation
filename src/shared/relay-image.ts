@@ -10,6 +10,17 @@ export const RELAY_IMAGE_MODELS = [
   'gpt-image-2.5-sunburst'
 ] as const
 export const RELAY_IMAGE_SIZES = { '1024x1024': [1254, 1254], '1536x1024': [1448, 1086] } as const
+
+/** Additional output ratios are local center crops, never additional provider sizes. */
+export const RELAY_IMAGE_CROP_SIZES = {
+  '16:9': '1536x1024',
+  '21:9': '1536x1024',
+  '9:16': '1024x1024',
+  '3:4': '1024x1024'
+} as const satisfies Record<string, keyof typeof RELAY_IMAGE_SIZES>
+export type RelayImageCropAspectRatio = keyof typeof RELAY_IMAGE_CROP_SIZES
+export const isRelayImageCropAspectRatio = (value: unknown): value is RelayImageCropAspectRatio =>
+  typeof value === 'string' && Object.hasOwn(RELAY_IMAGE_CROP_SIZES, value)
 export const isRelayImageBase = (url: string | undefined): boolean =>
   url?.trim().replace(/\/+$/, '') === RELAY_IMAGE_BASE
 export const isRelayImageModel = (id: string): boolean =>

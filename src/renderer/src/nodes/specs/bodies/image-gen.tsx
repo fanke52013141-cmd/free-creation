@@ -4,13 +4,14 @@ import { NodePrimaryButton } from '../../../canvas/NodePresentation'
 import { useEffect, useRef, useState } from 'react'
 import { stopEventPropagation, useEditor } from 'tldraw'
 import { CLI_FLOW_PINNED_MAX_BYTES } from '@shared/cli-media-catalog'
+import { isRelayImageCropAspectRatio } from '@shared/relay-image'
 import { useComputedValue } from '../../../canvas/use-computed-value'
 import {
   imageCapabilitiesForProvider,
   imageGenerationIssues,
+  imageGenerationAspectSelection,
   IMAGE_GENERATION_ASPECT_RATIOS,
   normalizeImageGenerationConfig,
-  sizesForImageAspectRatio,
   type ImageAspectRatio,
   type ImageGenerationConfig,
   type ImageResolution
@@ -186,7 +187,7 @@ export function ImageGenerateBody({ shape }: NodeBodyProps): React.JSX.Element {
   }
 
   // 用户主动切换时才重新映射有效参数；加载、连线和切换主题不改变项目。
-  const selectModel = (next: (typeof options)[number] | undefined): void => {
+  const selectModel = (next: (typeof options)[number] | undefined, repair = false): void => {
     if (!next) return
     const { provider, model, key } = next
     const base = imageCapabilitiesForProvider(provider, model.id, { hasReferences })
@@ -200,6 +201,10 @@ export function ImageGenerateBody({ shape }: NodeBodyProps): React.JSX.Element {
         ...source,
         providerKey: provider.id,
         modelKey: key,
+        ...(target.driver === 'relay-text-images' && repair
+          ? imageGenerationAspectSelection(target,
+              source.aspectRatio === '4:3' ? '4:3' : '1:1')
+          : target.driver !== 'relay-text-images' ? { localCropAspectRatio: undefined } : {}),
         outputFormat: keepGif ? 'gif' : undefined,
         background: target.referenceMode === 'local-path' || target.driver === 'relay-text-images' ? undefined : source.background,
         seed: target.referenceMode === 'local-path' || target.driver === 'relay-text-images' ? undefined : source.seed,
@@ -335,6 +340,9 @@ export function ImageGenerateBody({ shape }: NodeBodyProps): React.JSX.Element {
             <AppSelect
               className="gen-select gen-aspect"
               aria-label="图片画幅"
+              title={capabilities.driver === 'relay-text-images'
+                ? '原生画幅直接生成；其他画幅生成后在本地居中裁剪，不拉伸、不额外生成'
+                : undefined}
               value={capabilities.driver === 'relay-text-images' && configIssue ? 'invalid' : config.aspectRatio}
               onPointerDown={(e) => e.stopPropagation()}
               onChange={(e) => {
@@ -345,8 +353,7 @@ export function ImageGenerateBody({ shape }: NodeBodyProps): React.JSX.Element {
                     resolution: undefined, background: undefined, seed: undefined,
                     outputFormat: undefined, gifPreset: undefined
                   } : {}),
-                  aspectRatio: ratio,
-                  size: sizesForImageAspectRatio(capabilities, ratio)[0]?.value ?? 'auto'
+                  ...imageGenerationAspectSelection(capabilities, ratio)
                 })
               }}
             >
@@ -354,8 +361,13 @@ export function ImageGenerateBody({ shape }: NodeBodyProps): React.JSX.Element {
                 <option value="invalid" disabled>原参数不适用，请重选</option>
               )}
               {orderedRatios.map((ratio) => (
-                <option key={ratio} value={ratio}>
-                  {ratio === 'auto' ? '自动' : ratio}
+                <option key={ratio} value={ratio}
+                  data-trigger-label={capabilities.driver === 'relay-text-images'
+                    ? (isRelayImageCropAspectRatio(ratio) ? ratio + ' · 裁剪' : ratio)
+                    : undefined}>
+                  {ratio === 'auto' ? '自动' : capabilities.driver === 'relay-text-images'
+                    ? ratio + (isRelayImageCropAspectRatio(ratio) ? '（生成后裁剪）' : '（原生）')
+                    : ratio}
                 </option>
               ))}
             </AppSelect>
@@ -414,9 +426,11 @@ export function ImageGenerateBody({ shape }: NodeBodyProps): React.JSX.Element {
               type="button"
               className="btn-ghost small"
               onPointerDown={stopEventPropagation}
-              onClick={() => selectModel(selected)}
+              onClick={() => selectModel(selected, true)}
             >
-              按当前模型调整
+              {capabilities?.driver === 'relay-text-images'
+                ? ('恢复原生 ' + (config?.aspectRatio === '4:3' ? '4:3' : '1:1'))
+                : '按当前模型调整'}
             </button>
           )}
           {!issue && capabilities?.maxPromptChars && (

@@ -1,4 +1,4 @@
-import { isRelayImageBase } from '../../shared/relay-image'
+import { isRelayImageBase, isRelayImageCropAspectRatio, RELAY_IMAGE_CROP_SIZES } from '../../shared/relay-image'
 import { requestRelayPng } from './relay-image'
 import { generationAdmission } from './generation-admission'
 // 图片生成链路：按供应商能力表分发（能力契约见 shared/image-capabilities.ts）
@@ -32,6 +32,7 @@ import { imageCapabilitiesForProvider, imageCapabilityIssues, type ImageCapabili
 import type { MediaAsset, ProviderConfig } from '../../shared/types'
 import { describeUpstreamHttpError } from '../../shared/upstream-error'
 import { readMediaBuffer, saveBufferAsset } from '../store/media.repo'
+import { cropImageBufferToAspectRatio } from '../media/image-transform'
 import { emitGatewayEvent, ensureRequestId } from '../diagnostics/gateway-events'
 import type { GatewayDiagnosticsContext } from '../../shared/contracts'
 import { createImageModel, GatewayError, requireProvider } from './factory'
@@ -94,6 +95,11 @@ async function generateImageToAssetAfterAdmission(
     hasReferences: Boolean(input.referenceMediaId || input.referenceMediaIds?.length),
     outputFormat: input.outputFormat
   })
+  const cropRatio = input.localCropAspectRatio
+  if (cropRatio !== undefined && (
+    capabilities.driver !== 'relay-text-images' || !isRelayImageBase(provider.baseURL) ||
+    !isRelayImageCropAspectRatio(cropRatio) || input.size !== RELAY_IMAGE_CROP_SIZES[cropRatio]
+  )) throw new GatewayError('INVALID_INPUT', '本地画幅裁剪仅支持该文生图接口及匹配的原生尺寸')
   if (capabilities.referenceMode !== 'local-path' &&
       (input.outputFormat !== undefined || input.gifPreset !== undefined))
     throw new GatewayError('INVALID_INPUT', '当前图片模型不支持指定输出格式')
@@ -123,7 +129,19 @@ async function generateImageToAssetAfterAdmission(
         if (!isRelayImageBase(provider.baseURL) || uniqueReferenceIds(input).length || input.resolution || input.background || input.aspectRatio || input.seed !== undefined) {
           throw new GatewayError('INVALID_INPUT', '此供应商仅支持无参考图的标准尺寸文生图')
         }
-        const buf = await requestRelayPng({ model: input.modelId, prompt: input.prompt, size: input.size, apiKey: provider.apiKey, signal, fetcher: imageFetch })
+        const nativePng = await requestRelayPng({ model: input.modelId, prompt: input.prompt, size: input.size, apiKey: provider.apiKey, signal, fetcher: imageFetch })
+        let buf = nativePng
+        if (cropRatio !== undefined) {
+          // 仅本地处理已校验原生 PNG：供应商仍只收到原尺寸请求，不增加生成次数。
+          const [width, height] = cropRatio.split(':').map(Number)
+          try {
+            buf = await cropImageBufferToAspectRatio(nativePng, width, height, signal)
+          } catch {
+            signal?.throwIfAborted()
+            throw new GatewayError('INVALID_IMAGE', '生图完成，但本地画幅裁剪失败；未自动重试')
+          }
+        }
+        signal?.throwIfAborted()
         asset = await saveBufferAsset(input.projectId, buf, '.png', '文生图')
         break
       }

@@ -61,3 +61,17 @@ it('projects the effective Image 2.6 GIF profile, not all portable enum values',
       ?.availableOptions
   ).toMatchObject({ modes: [] })
 })
+
+
+it('advertises exact relay crop opt-in separately from native ratios', () => {
+  const settings = nodeContract('image-gen', { provider: 'image-relay-999', modelId: 'gpt-image-2.5' })
+  expect(settings?.modelProfile?.availableOptions).toMatchObject({
+    nativeRatios: ['1:1', '4:3'],
+    localCropAspectRatioSizes: { '16:9': '1536x1024', '21:9': '1536x1024', '9:16': '1024x1024', '3:4': '1024x1024' },
+    localCropRequiresExplicitOptIn: true
+  })
+  expect(agentNodeConfigIssue('image-gen', { localCropAspectRatio: '16:9' }, '{}')).toBeUndefined()
+  expect(agentNodeConfigIssue('image-gen', { localCropAspectRatio: '1:1' }, '{}')).toContain('localCropAspectRatio')
+  const generic = nodeContract('image-gen', { provider: 'relay', modelId: 'gpt-image-2.5' })
+  expect(generic?.modelProfile?.availableOptions).not.toHaveProperty('localCropAspectRatioSizes')
+})

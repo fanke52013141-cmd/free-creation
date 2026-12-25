@@ -99,6 +99,43 @@ async function loadProjectImage(
   return { image, sourceName }
 }
 
+/**
+ * 固定整数比例的最大内切居中裁剪；与矩形裁剪/拆分共用逐像素、不缩放的渲染器。
+ * 使用最简整数比（例如 21:9 = 7:3），保留最大像素数，避免拉伸及插值。
+ */
+export async function cropImageBufferToAspectRatio(
+  png: Buffer,
+  widthPart: number,
+  heightPart: number,
+  signal?: AbortSignal
+): Promise<Buffer> {
+  signal?.throwIfAborted()
+  if (
+    !Number.isSafeInteger(widthPart) || widthPart < 1 ||
+    !Number.isSafeInteger(heightPart) || heightPart < 1
+  ) throw new Error('图片裁剪比例无效')
+  let divisor = widthPart
+  let remainder = heightPart
+  while (remainder !== 0) [divisor, remainder] = [remainder, divisor % remainder]
+  const unitWidth = widthPart / divisor
+  const unitHeight = heightPart / divisor
+  const image = await loadImage(png)
+  signal?.throwIfAborted()
+  if (!image.width || !image.height || image.width * image.height > MAX_IMAGE_PIXELS)
+    throw new Error('图片裁剪尺寸无效')
+  const scale = Math.floor(Math.min(image.width / unitWidth, image.height / unitHeight))
+  if (scale < 1) throw new Error('原图尺寸不足以裁剪')
+  const width = scale * unitWidth
+  const height = scale * unitHeight
+  return renderPixelRect(
+    image,
+    Math.floor((image.width - width) / 2),
+    Math.floor((image.height - height) / 2),
+    width,
+    height
+  )
+}
+
 function renderRect(image: CanvasImage, config: Pick<ImageCropConfig, 'rect'>): Buffer {
   const { x, y, width, height } = config.rect
   const sourceX = Math.floor(image.width * x)

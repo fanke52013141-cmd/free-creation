@@ -65,7 +65,7 @@ export interface NodeContractRecord {
 export const NODE_CONFIG_GUIDES: Readonly<Partial<Record<string, NodeConfigGuide>>> = {
   'image-gen': {
     summary:
-      '提示词放 props.text 或连入 in-text；参考图统一按顺序连入 in-images。config 支持 modelKey（可选，留空走默认绑定）、aspectRatio、resolution（1k/1.5k/2k/4k）、count（普通画布 1–9 张，逐张独立提交和计费；Agent Flow 自动执行仅限 1 张、不可自动重试）、background（transparent，仅支持透明背景的模型）。Agent Flow 固定素材每份最多 20 MiB，模型限制另计。CLI 带参考需另验 image.edit；Vidu Image 2.6 可选 outputFormat=png/gif，GIF 仅 1:1、1k，gifPreset=896x896_9 或 640x640_16。',
+      '提示词放 props.text 或连入 in-text；参考图统一按顺序连入 in-images。config 支持 modelKey（可选，留空走默认绑定）、aspectRatio、resolution（1k/1.5k/2k/4k）、count（普通画布 1–9 张，逐张独立提交和计费；Agent Flow 自动执行仅限 1 张、不可自动重试）、background（transparent，仅支持透明背景的模型）。Agent Flow 固定素材每份最多 20 MiB，模型限制另计。专用 image-relay-999 仅原生 1:1/4:3，其他四个常用画幅须显式设置匹配的 localCropAspectRatio 和原生 size（横向1536x1024，纵向1024x1024），一次生成后本地裁剪，不拉伸；其他供应商不得设置该字段。CLI 带参考需另验 image.edit；Vidu Image 2.6 可选 outputFormat=png/gif，GIF 仅 1:1、1k，gifPreset=896x896_9 或 640x640_16。',
     example: { aspectRatio: '16:9', resolution: '2k', count: 1 }
   },
   video: {

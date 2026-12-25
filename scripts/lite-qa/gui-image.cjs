@@ -17,6 +17,41 @@ const validationPrompt='A single blue dot on a white background.'
 const fake='not-a-credential-local-fixture'
 const png=fs.readFileSync(path.join(__dirname,'../../qa-fixtures/media/images/I-P.png'))
 const relayModels=['gpt-image-2','gpt-image-2.5','gpt-image-2.5-flare','gpt-image-2.5-sunburst','gpt-image-2.6']
+// Actual output ratios, not the two API request dimensions. A crop intention
+// must round-trip through node persistence, without ever clicking the paid action.
+const exactRatioCases=[
+  {ratio:'1:1',size:'1024x1024',label:'1:1（原生）'},
+  {ratio:'16:9',size:'1536x1024',label:'16:9（生成后裁剪）',crop:'16:9'},
+  {ratio:'9:16',size:'1024x1024',label:'9:16（生成后裁剪）',crop:'9:16'},
+  {ratio:'4:3',size:'1536x1024',label:'4:3（原生）'},
+  {ratio:'3:4',size:'1024x1024',label:'3:4（生成后裁剪）',crop:'3:4'},
+  {ratio:'21:9',size:'1536x1024',label:'21:9（生成后裁剪）',crop:'21:9'}
+]
+const exactRatioLabels=exactRatioCases.map(r=>r.label).sort()
+function verifyExactRatioTrigger(text,item){
+  const label=String(text).trim()
+  const valid=item.crop?[item.label,item.ratio+' · 裁剪',item.ratio+'·裁剪']:[item.label,item.ratio]
+  assert.ok(valid.includes(label),'exact relay ratio trigger must reflect choice and distinguish local crops: '+item.ratio)
+}
+function checkExactRelayRatioOnDisk(root,id,item,expectedModelId='gpt-image-2.5'){
+  const file=JSON.parse(fs.readFileSync(path.join(root,'projects',id,'project.json'),'utf8'))
+  assert.equal(file.meta.id,id)
+  const shapes=Object.values(file.tldrawSnapshot?.store??{}).filter(r=>r.typeName==='shape'&&r.type==='node-card')
+  const nodes=shapes.filter(s=>s.props.nodeType==='image-gen')
+  assert.equal(nodes.length,1)
+  assert.equal(shapes.filter(s=>s.props.nodeType==='image').length,0,'exact endpoint inspection must never generate an image')
+  const stored=JSON.parse(nodes[0].props.config)
+  assert.ok(stored.modelKey?.endsWith('::'+expectedModelId),'exact relay model identity lost on save')
+  assert.equal(stored.providerKey,stored.modelKey.slice(0,-('::'+expectedModelId).length))
+  assert.equal(stored.aspectRatio,item.ratio)
+  assert.equal(stored.size,item.size)
+  if(item.crop)assert.equal(stored.localCropAspectRatio,item.crop,'missing explicit local crop intent')
+  else assert.equal(Object.hasOwn(stored,'localCropAspectRatio'),false,'old local crop intent survived selecting a native ratio')
+  for(const field of ['resolution','background','seed','outputFormat','gifPreset'])
+    assert.equal(Object.hasOwn(stored,field),false,'unsupported exact relay parameter retained: '+field)
+  return {ratio:item.ratio,requestedSize:item.size,localCrop:item.crop??null}
+}
+
 
 async function startGuiImageFixture(){
   const counts={discovery:0,validation:0,generation:0,unexpected:0,badAuth:0,invalidWire:0}
@@ -116,7 +151,7 @@ async function assertSavedProvider(page,modal,name,baseURL,exact,expectedModelId
   }
   assert.equal(await modal.getByLabel('API Key',{exact:true}).inputValue(),'','stored key must not be echoed into editing input')
 }
-async function configureExactRelayViaGui(page,evidence,home,extent){
+async function configureExactRelayViaGui(page,evidence,home,extent,dataRoot){
   // No external request is intentionally issued. Legacy/canonical save paths
   // are local DB + secure storage. Detect unexpected renderer requests too.
   let rendererRequests=0
@@ -148,9 +183,10 @@ async function configureExactRelayViaGui(page,evidence,home,extent){
     // canvas, without invoking the paid route (even with a dummy key).
     await closeSettings(page,modal)
     await page.getByRole('button',{name:'新建项目',exact:true}).click()
-    await page.getByPlaceholder('给这个项目起个名字').fill('QA exact relay UI only')
+    const projectName='QA exact relay UI only'
+    await page.getByPlaceholder('给这个项目起个名字').fill(projectName)
     await page.getByRole('button',{name:'创建项目',exact:true}).click()
-    await extent()
+    const projectId=await extent()
     const palette=page.getByRole('button',{name:'展开图片创作节点',exact:true})
     await palette.focus()
     if(await palette.getAttribute('aria-expanded')!=='true')await palette.click()
@@ -160,14 +196,38 @@ async function configureExactRelayViaGui(page,evidence,home,extent){
     await pick(page,card,'选择供应商',exactName)
     await pick(page,card,'图片模型',exactName+' · '+exactModelId)
     assert.equal(await trigger(card,'图片模型').innerText(),exactModelId)
-    const ratios=await pick(page,card,'图片画幅','4:3',async values=>{
-      assert.deepEqual(values.slice().sort(),['1:1','4:3'])
+    const first=exactRatioCases.find(r=>r.ratio==='4:3')
+    const ratios=await pick(page,card,'图片画幅',first.label,async values=>{
+      assert.deepEqual(values.slice().sort(),exactRatioLabels)
       await evidence('04b-exact-relay-node-ratios')
     })
-    assert.equal(await trigger(card,'图片画幅').innerText(),'4:3')
-    await pick(page,card,'图片画幅','1:1')
-    assert.equal(await trigger(card,'图片画幅').innerText(),'1:1')
+    verifyExactRatioTrigger(await trigger(card,'图片画幅').innerText(),first)
     assert.equal(await card.getByRole('button',{name:'生成图片',exact:true}).isDisabled(),true,'empty prompt must not run')
+    // Nonempty prompt => the normal manual action is available. Deliberately
+    // do not click it: this endpoint is real, even with a dummy credential.
+    const editor=card.getByPlaceholder('描述要生成的画面…',{exact:true})
+    await editor.fill('Exact relay aspect ratio local acceptance fixture')
+    await editor.blur()
+    const ratioReadback=[]
+    // Test every ratio through the exact GUI option. Return from actual home and
+    // reopen each persisted project (no IPC writes or injected editor state).
+    // Ending with square also proves stale crop intent is cleared on native selection.
+    const sequence=[first,...exactRatioCases.filter(r=>r!==first&&r.ratio!=='1:1'),exactRatioCases[0]]
+    for(const item of sequence){
+      await pick(page,card,'图片画幅',item.label,values=>assert.deepEqual(values.slice().sort(),exactRatioLabels))
+      await until(async()=>{try{verifyExactRatioTrigger(await trigger(card,'图片画幅').innerText(),item);return true}catch{return false}},'exact relay ratio reflected after GUI selection')
+      await until(async()=>await card.getByRole('button',{name:'生成图片',exact:true}).isEnabled(),'supported exact relay ratio remains runnable')
+      await home(page)
+      const receipt=checkExactRelayRatioOnDisk(dataRoot,projectId,item,exactModelId)
+      await page.getByRole('button',{name:'打开项目 '+projectName,exact:true}).click()
+      await extent(projectId)
+      await card.waitFor()
+      verifyExactRatioTrigger(await trigger(card,'图片画幅').innerText(),item)
+      assert.equal(await card.getByPlaceholder('描述要生成的画面…',{exact:true}).inputValue(),'Exact relay aspect ratio local acceptance fixture')
+      await until(async()=>await card.getByRole('button',{name:'生成图片',exact:true}).isEnabled(),'reopened exact relay ratio remains runnable')
+      ratioReadback.push({...receipt,savedAndReopened:true})
+    }
+    await evidence('04c-exact-relay-ratios-reopened')
     await home(page)
     modal=await settings(page)
     await assertSavedProvider(page,modal,exactName,exactURL,true,exactModelId)
@@ -180,7 +240,7 @@ async function configureExactRelayViaGui(page,evidence,home,extent){
     await providerButton(modal,exactName).waitFor({state:'detached'})
     await closeSettings(page,modal)
     assert.equal(rendererRequests,0,'exact configuration attempted a renderer network request')
-    return {configuredViaGui:true,modelId:exactModelId,defaultModelId:modelId,guiNodeRatios:ratios.sort(),allowedModels:choices.sort(),savedAndReopened:true,removedDummyConnection:true,rendererRequests,networkProbeInvoked:false,generationInvoked:false,screenshot:'04-exact-relay-model-list.png'}
+    return {configuredViaGui:true,modelId:exactModelId,defaultModelId:modelId,guiNodeRatios:exactRatioCases.map(r=>r.ratio).sort(),guiRatioOptions:ratios.sort(),ratioReadback,allowedModels:choices.sort(),savedAndReopened:true,removedDummyConnection:true,rendererRequests,networkProbeInvoked:false,generationInvoked:false,screenshot:'04-exact-relay-model-list.png'}
   }finally{page.off('request',observe)}
 }
 async function configureGuiImageProvider(page,fixture,evidence){
@@ -315,4 +375,4 @@ async function verifyGuiImageReopened(page,fixture,root,id,evidence){
   await evidence('07-gui-image-reopened')
   return {...checkGuiImageProject(root,id),...preview,wire:assertWire(fixture),reopenedAfterColdProcess:true,screenshot:'07-gui-image-reopened.png'}
 }
-module.exports={startGuiImageFixture,configureExactRelayViaGui,configureGuiImageProvider,generateViaGui,verifyGuiImageReopened,checkGuiImageProject,assertWire,modelId,providerName,prompt,validationPrompt}
+module.exports={startGuiImageFixture,configureExactRelayViaGui,configureGuiImageProvider,generateViaGui,verifyGuiImageReopened,checkGuiImageProject,checkExactRelayRatioOnDisk,verifyExactRatioTrigger,exactRatioCases,assertWire,modelId,providerName,prompt,validationPrompt}

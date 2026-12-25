@@ -1,4 +1,10 @@
-import { isRelayImageBase, isRelayImageModel } from './relay-image'
+import {
+  isRelayImageBase,
+  isRelayImageCropAspectRatio,
+  isRelayImageModel,
+  RELAY_IMAGE_CROP_SIZES,
+  type RelayImageCropAspectRatio
+} from './relay-image'
 import type { ProviderSpecId, ProviderSummary } from './types'
 import { parseRetryConfig } from './engine/retry'
 import { DREAMINA_IMAGE_RATIOS, dreaminaImageProfile } from './dreamina-models'
@@ -107,6 +113,8 @@ export interface ImageGenerationConfig {
   providerKey?: string
   size: string
   aspectRatio: ImageAspectRatio
+  /** Explicit choice: use the native request size then crop locally to this output ratio. */
+  localCropAspectRatio?: RelayImageCropAspectRatio
   outputFormat?: ImageOutputFormat
   gifPreset?: ImageGifPreset
   /** 分辨率是用户意图；当前供应商不支持时仅不发送，配置保留以便切回。 */
@@ -288,10 +296,15 @@ export function imageCapabilitiesFor(
       return {
         ...OPENAI_IMAGE_CAPABILITIES, supportsReferenceImages: false, maxReferenceImages: 0,
         supportsQuality: false, syncWaitTimeoutMs: 360_000, driver: 'relay-text-images',
-        ratios: isRelayImageModel(modelId) ? ['1:1', '4:3'] : [],
+        ratios: isRelayImageModel(modelId) ? ['1:1', '4:3', '16:9', '9:16', '3:4', '21:9'] : [],
         sizeOptions: [
-          { value: '1024x1024', label: '1254 × 1254', ratio: '1:1' },
-          { value: '1536x1024', label: '1448 × 1086', ratio: '4:3' }
+          { value: '1024x1024', label: '1254 × 1254（原生）', ratio: '1:1' },
+          { value: '1536x1024', label: '1448 × 1086（原生）', ratio: '4:3' },
+          ...Object.entries(RELAY_IMAGE_CROP_SIZES).map(([ratio, value]) => ({
+            value,
+            ratio: ratio as RelayImageCropAspectRatio,
+            label: ratio + '（生成后裁剪）'
+          }))
         ]
       }
     case 'toapis':
@@ -415,13 +428,27 @@ export function imageGenerationIssues(
     if (context.referenceImageCount) return ['此接口仅支持文生图，请选择支持参考图的生图模型']
     if (raw.size !== undefined && raw.size !== 'auto' && !caps.sizeOptions.some(s => s.value === raw.size) && !caps.ratios.some(r => r === raw.size))
       return ['此接口只支持 1024×1024 或 1536×1024，不支持 2048 尺寸']
-    if (raw.aspectRatio !== undefined && raw.aspectRatio !== 'auto' && !caps.ratios.some(r => r === raw.aspectRatio)) return ['此接口仅支持 1:1 或 4:3 实际画幅']
-    const sizeRatio = caps.sizeOptions.find(s => s.value === raw.size)?.ratio ??
-      (caps.ratios.some(r => r === raw.size) ? raw.size : undefined)
-    if (sizeRatio && raw.aspectRatio && raw.aspectRatio !== 'auto' && raw.aspectRatio !== sizeRatio)
-      return ['图片画幅和尺寸不一致，请重新选择 1:1 或 4:3']
+    if (raw.aspectRatio !== undefined && raw.aspectRatio !== 'auto' && !caps.ratios.some(r => r === raw.aspectRatio))
+      return ['此接口仅支持 1:1、4:3 原生画幅，或明确选择生成后裁剪的常用画幅']
+    if (isRelayImageCropAspectRatio(raw.aspectRatio) || isRelayImageCropAspectRatio(raw.size) ||
+        raw.localCropAspectRatio !== undefined) {
+      // A stored legacy wide/portrait ratio is not consent to crop. Require the
+      // exact user-selected target and its native generation size before spending.
+      if (!isRelayImageCropAspectRatio(raw.aspectRatio) || raw.localCropAspectRatio !== raw.aspectRatio)
+        return ['此画幅需要生成后裁剪，请重新选择画幅确认']
+      if (raw.size !== RELAY_IMAGE_CROP_SIZES[raw.aspectRatio])
+        return ['本地裁剪画幅与原生生成尺寸不一致，请重新选择画幅']
+    } else {
+      // Entries for native ratios intentionally precede cropped aliases.
+      const sizeRatio = caps.sizeOptions.find(s => s.value === raw.size)?.ratio ??
+        (caps.ratios.some(r => r === raw.size) ? raw.size : undefined)
+      if (sizeRatio && raw.aspectRatio && raw.aspectRatio !== 'auto' && raw.aspectRatio !== sizeRatio)
+        return ['图片画幅和尺寸不一致，请重新选择画幅']
+    }
     if (raw.background || raw.seed !== undefined || raw.resolution) return ['此接口不接受独立的背景、种子或分辨率参数']
     if (raw.outputFormat || raw.gifPreset) return ['此接口固定返回 PNG']
+  } else if (raw.localCropAspectRatio !== undefined) {
+    return ['本地裁剪仅支持文生图中转站，请重新选择模型或画幅']
   }
   const cli = caps.referenceMode === 'local-path'
   if (!cli && raw.outputFormat === undefined && raw.gifPreset === undefined) return []
@@ -477,6 +504,24 @@ export function sizesForImageAspectRatio(
   return capabilities.sizeOptions.filter((item) => item.ratio === ratio)
 }
 
+/**
+ * Only an explicit ratio selection may record local crop intent. Merely
+ * normalizing an old config must not re-interpret an unsupported saved ratio.
+ */
+export function imageGenerationAspectSelection(
+  capabilities: ImageCapabilities,
+  ratio: ImageAspectRatio
+): Pick<ImageGenerationConfig, 'aspectRatio' | 'size' | 'localCropAspectRatio'> {
+  return {
+    aspectRatio: ratio,
+    size: sizesForImageAspectRatio(capabilities, ratio)[0]?.value ?? 'auto',
+    localCropAspectRatio:
+      capabilities.driver === 'relay-text-images' && isRelayImageCropAspectRatio(ratio)
+        ? ratio
+        : undefined
+  }
+}
+
 export function imageAspectRatioForSize(
   capabilities: ImageCapabilities,
   size: string
@@ -486,6 +531,8 @@ export function imageAspectRatioForSize(
 
 function defaultImageAspectRatio(capabilities: ImageCapabilities): ImageAspectRatio {
   const ratios = imageGenerationRatios(capabilities)
+  // Never default to a locally cropped output: the default remains native.
+  if (capabilities.driver === 'relay-text-images' && ratios.includes('1:1')) return '1:1'
   return DEFAULT_IMAGE_ASPECT_RATIOS.find((ratio) => ratios.includes(ratio)) ?? ratios[0] ?? 'auto'
 }
 
@@ -566,6 +613,12 @@ export function normalizeImageGenerationConfig(
       : {}),
     size: requestedSize,
     aspectRatio: requestedRatio,
+    ...(capabilities.driver === 'relay-text-images' &&
+    isRelayImageCropAspectRatio(requestedRatio) &&
+    input.localCropAspectRatio === requestedRatio &&
+    input.size === RELAY_IMAGE_CROP_SIZES[requestedRatio]
+      ? { localCropAspectRatio: requestedRatio }
+      : {}),
     ...(resolution ? { resolution } : {}),
     ...(input.outputFormat === 'png' || input.outputFormat === 'gif'
       ? { outputFormat: input.outputFormat }
