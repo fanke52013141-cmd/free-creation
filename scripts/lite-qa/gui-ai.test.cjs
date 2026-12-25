@@ -1,7 +1,7 @@
 'use strict'
 const {test}=require('node:test'),assert=require('node:assert/strict')
 const fs=require('node:fs'),os=require('node:os'),path=require('node:path')
-const {startGuiTextFixture,assertWire,checkGuiAiProject,modelId,webpageName,webpageText,processSystem,processOutput,chatPrompt,chatOutput}=require('./gui-ai.cjs')
+const {openFloatingChatFromCard,startGuiTextFixture,assertWire,checkGuiAiProject,modelId,webpageName,webpageText,processSystem,processOutput,chatPrompt,chatOutput}=require('./gui-ai.cjs')
 const headers={'Authorization':'Bearer not-a-credential-local-fixture','Content-Type':'application/json'}
 const send=(f,body,h=headers,url='/chat/completions')=>fetch(f.baseURL+url,{method:'POST',headers:h,body:JSON.stringify({...body,model:modelId})})
 const validation={messages:[{role:'user',content:'Reply with OK.'}],max_tokens:1}
@@ -67,4 +67,28 @@ test('disk receipt enforces manual website, selected model, complete replies and
     proc.meta.nodeResult=JSON.stringify({kind:'text',text:'wrong'});write()
     assert.throws(()=>checkGuiAiProject(root,id,fixture,ids),/Expected values/)
   }finally{fs.rmSync(root,{recursive:true,force:true})}
+})
+
+test('opening the chat card exercises modal workbench before switching to floating',async()=>{
+  const calls=[]
+  const verify=(actual,expected)=>assert.deepEqual(actual,expected)
+  const chat={getByRole:(role,opts)=>{
+    verify([role,opts],['button',{name:'打开对话',exact:true}])
+    return {click:async()=>{calls.push('card open')}}
+  }}
+  const workbench={
+    waitFor:async opts=>{calls.push('modal '+opts.state)},
+    getByRole:(role,opts)=>{
+      verify([role,opts],['button',{name:'转为悬浮对话窗',exact:true}])
+      return {click:async()=>{calls.push('user pop-out')}}
+    }
+  }
+  const floating={waitFor:async opts=>{calls.push('floating '+opts.state)}}
+  const page={getByRole:(role,opts)=>{
+    assert.equal(role,'dialog');assert.equal(opts.exact,true)
+    if(opts.name==='AI 对话')return workbench
+    assert.equal(opts.name,'悬浮对话');return floating
+  }}
+  assert.equal(await openFloatingChatFromCard(page,chat),floating)
+  assert.deepEqual(calls,['card open','modal visible','user pop-out','modal hidden','floating visible'])
 })

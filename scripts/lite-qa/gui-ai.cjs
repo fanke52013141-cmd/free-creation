@@ -172,6 +172,18 @@ async function closeNodePanel(page){
   await panel.getByRole('button',{name:'关闭节点说明面板',exact:true}).click()
   await panel.waitFor({state:'hidden'})
 }
+async function openFloatingChatFromCard(page,chat){
+  // The node's default "打开对话" opens the full modal workbench, not the
+  // floating window. Exercise the actual user-visible pop-out action.
+  await chat.getByRole('button',{name:'打开对话',exact:true}).click()
+  const workbench=page.getByRole('dialog',{name:'AI 对话',exact:true})
+  await workbench.waitFor({state:'visible'})
+  await workbench.getByRole('button',{name:'转为悬浮对话窗',exact:true}).click()
+  await workbench.waitFor({state:'hidden'})
+  const floating=page.getByRole('dialog',{name:'悬浮对话',exact:true})
+  await floating.waitFor({state:'visible'})
+  return floating
+}
 async function websiteToAiViaGui(page,fixture,readPalette,evidence){
   const {found}=await readPalette(page)
   assert.ok(found.get('网址节点')&&found.get('AI 处理')&&found.get('AI 对话'))
@@ -216,13 +228,14 @@ async function websiteToAiViaGui(page,fixture,readPalette,evidence){
   const chatId=await createNode(page,found.get('AI 对话'),'AI 对话','chat')
   const chat=byId(page,chatId)
   await connect(page,processId,chatId)
-  await chat.getByRole('button',{name:'打开对话',exact:true}).click()
-  const dialog=page.getByRole('dialog',{name:'悬浮对话',exact:true})
-  await dialog.waitFor()
+  console.log('[native QA] chat GUI: open full workbench and switch to floating')
+  const dialog=await openFloatingChatFromCard(page,chat)
+  console.log('[native QA] chat GUI: select text mode and verified model')
   await select(page,dialog,'发送方式','对话')
   await select(page,dialog,'对话模型',providerName+' · '+modelId)
   assert.equal(await trigger(dialog,'对话模型').innerText(),modelId)
   await dialog.getByRole('textbox',{name:'输入消息',exact:true}).fill(chatPrompt)
+  console.log('[native QA] chat GUI: send actual upstream-dependent message')
   await dialog.getByRole('button',{name:'发送消息',exact:true}).click()
   const reply=dialog.locator('.chat-float-msg.is-assistant:not(.is-streaming)').filter({hasText:chatOutput})
   await reply.waitFor({timeout:45000})
@@ -287,9 +300,8 @@ async function guiAiViaGui({page,home,open,extent,readPalette,dataRoot,evidence}
     await byId(page,saved.artifactId).waitFor()
     assert.ok((await byId(page,saved.artifactId).innerText()).includes(processOutput),'reopened AI text artifact missing')
     assert.equal(await byId(page,receipt.processId).getByRole('textbox',{name:'完整处理结果',exact:true}).innerText(),processOutput)
-    await byId(page,receipt.chatId).getByRole('button',{name:'打开对话',exact:true}).click()
-    const dialog=page.getByRole('dialog',{name:'悬浮对话',exact:true})
-    await dialog.waitFor()
+    console.log('[native QA] chat GUI: reopen saved dialogue via full workbench and floating')
+    const dialog=await openFloatingChatFromCard(page,byId(page,receipt.chatId))
     await dialog.locator('.chat-float-msg.is-assistant:not(.is-streaming)').filter({hasText:chatOutput}).waitFor()
     assert.equal(await trigger(dialog,'对话模型').innerText(),modelId)
     await evidence('24-gui-ai-reopened')
@@ -300,4 +312,4 @@ async function guiAiViaGui({page,home,open,extent,readPalette,dataRoot,evidence}
     return {...saved,reopened:true,wire:assertWire(fixture),screenshots:[...saved.screenshots,'24-gui-ai-reopened.png']}
   }finally{await fixture.close()}
 }
-module.exports={guiAiViaGui,startGuiTextFixture,assertWire,checkGuiAiProject,modelId,webpageName,webpageText,processSystem,processOutput,chatPrompt,chatOutput}
+module.exports={guiAiViaGui,openFloatingChatFromCard,startGuiTextFixture,assertWire,checkGuiAiProject,modelId,webpageName,webpageText,processSystem,processOutput,chatPrompt,chatOutput}
