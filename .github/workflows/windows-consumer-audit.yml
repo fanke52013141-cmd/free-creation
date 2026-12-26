@@ -17,10 +17,13 @@ jobs:
       AUDIT_ZIP: Free-Creation-lite-image-windows-x64-7a3e1109bd22.zip
       AUDIT_DIGEST: c6597df2823f7760d526f2d0d60a874e64025c51199eeca53fd723b1be1fde54
       AUDIT_BYTES: '218340911'
-      INPUT_DIR: ${{ runner.temp }}/fc-consumer-input
-      EVIDENCE_DIR: ${{ runner.temp }}/fc-consumer-evidence
-      MANIFEST: ${{ runner.temp }}/fc-consumer-manifest.json
     steps:
+      - name: Initialize audit paths
+        shell: pwsh
+        run: |
+          "INPUT_DIR=$env:RUNNER_TEMP/fc-consumer-input" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
+          "EVIDENCE_DIR=$env:RUNNER_TEMP/fc-consumer-evidence" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
+          "MANIFEST=$env:RUNNER_TEMP/fc-consumer-manifest.json" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
       - uses: actions/checkout@v4
         with:
           ref: 7a3e1109bd228af6775aa66afe60b1e11d13effa
