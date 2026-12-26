@@ -4,7 +4,7 @@ import type {
   FeatureBinding,
   MediaTask,
   ModelDefinition,
-  ModelOperation,
+  ModelValidationKey,
   TaskEvent,
   VoiceResource
 } from '@free-creation/model-contracts'
@@ -21,7 +21,7 @@ import type {
 } from './ports.js'
 
 const copy = <T>(value: T): T => structuredClone(value)
-const validationKey = (connectionId: string, modelId: string, operation: ModelOperation): string =>
+const validationKey = (connectionId: string, modelId: string, operation: ModelValidationKey): string =>
   `${connectionId}\u0000${modelId}\u0000${operation}`
 
 /** Test/demo host. Production hosts supply encrypted secrets and persistent stores. */
@@ -59,7 +59,7 @@ export class InMemoryModelHost
     return secret && targetOrigin && secret.origin === targetOrigin ? secret.value : null
   }
   async saveValidation(record: ValidationRecord): Promise<void> { this.validations.set(validationKey(record.connectionId, record.modelDefinitionId, record.operation), copy(record)) }
-  async getValidation(connectionId: string, modelDefinitionId: string, operation: ModelOperation): Promise<ValidationRecord | null> {
+  async getValidation(connectionId: string, modelDefinitionId: string, operation: ModelValidationKey): Promise<ValidationRecord | null> {
     const value = this.validations.get(validationKey(connectionId, modelDefinitionId, operation))
     return value ? copy(value) : null
   }

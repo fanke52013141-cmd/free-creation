@@ -1,8 +1,8 @@
+import { chatRequestSettings } from './chat-capabilities'
 import type { AgentTool, StreamFn } from '@earendil-works/pi-agent-core'
 import type { AssistantMessage, JsonObject, Message, ToolCall } from '@earendil-works/pi-ai'
 import { jsonSchema, streamText, type ModelMessage } from 'ai'
 import type { ChatStartInput } from '../../shared/contracts'
-import { supportsDeepSeekFlashThinkingToggle } from '../../shared/model-reasoning'
 import { createChatModel } from './factory'
 import { providerNetworkFetch } from './glm-request'
 
@@ -124,6 +124,7 @@ export async function createPiModelStream(
 ): Promise<StreamFn> {
   const { createAssistantMessageEventStream, validateToolCall } =
     await import('@earendil-works/pi-ai')
+  const { maxOutputTokens, providerOptions } = chatRequestSettings(input, tools.length > 0, input.nodeAgent?.kind === 'ai-process' && input.nodeAgent.mode === 'json')
   const maxBytes = requestBudget(initial)
   let dispatched = false
   let responseStatus: number | undefined
@@ -166,14 +167,8 @@ export async function createPiModelStream(
       maxRetries: 0,
       onError: (): void => {},
       temperature: input.temperature,
-      maxOutputTokens: input.maxTokens,
-      providerOptions:
-        input.nodeAgent?.kind === 'ai-process' &&
-        supportsDeepSeekFlashThinkingToggle(input.modelId)
-          ? { [input.providerId]: { thinking: { type: 'disabled' } } }
-          : input.reasoningEffort
-            ? { [input.providerId]: { reasoningEffort: input.reasoningEffort } }
-            : undefined,
+      maxOutputTokens,
+      providerOptions,
       abortSignal: signal
     })
     let text = ''

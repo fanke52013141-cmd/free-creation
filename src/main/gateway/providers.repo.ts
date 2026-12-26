@@ -1,3 +1,4 @@
+import { chatControls, ChatModelSettingsSchema } from '@free-creation/model-contracts'
 import { isRelayImageBase, isRelayImageModel } from '../../shared/relay-image'
 import { relayEnvSecret } from './relay-image-env'
 // 供应商配置仓库：providers 表 CRUD（表结构 db.ts 迁移已建）
@@ -64,31 +65,49 @@ const operationModality: Record<string, GatewayModelInfo['modality'] | undefined
   'voice.clone': 'audio', 'voice.design': 'audio'
 }
 
-function catalogRows(onlyId?: string): CatalogRow[] {
+function catalogRows(onlyId?: string, includeUnverified = false): CatalogRow[] {
   return getDb().prepare(`SELECT c.id AS connection_id, m.id AS definition_id, c.name, c.protocol, c.base_url, c.secret_ref, c.created_at, c.headers_json, c.metadata_json,
       m.model_id, m.name AS model_name, m.capabilities_json
-    FROM model_connections c JOIN model_definitions m ON m.connection_id = c.id
-    WHERE c.enabled = 1 AND m.enabled = 1
+    FROM model_connections c LEFT JOIN model_definitions m ON m.connection_id = c.id
+    WHERE c.enabled = 1 AND ((? = 1 AND m.id IS NULL) OR m.enabled = 1)
       AND (? IS NULL OR c.id = ?)
-      AND EXISTS (SELECT 1 FROM model_validations v WHERE v.connection_id = c.id
-        AND v.model_definition_id = m.id AND v.status = 'verified')
-    ORDER BY c.created_at ASC, m.name ASC`).all(onlyId ?? null, onlyId ?? null) as CatalogRow[]
+      AND (? = 1 OR EXISTS (SELECT 1 FROM model_validations v WHERE v.connection_id = c.id
+        AND v.model_definition_id = m.id AND v.status = 'verified'))
+    ORDER BY c.created_at ASC, m.name ASC`).all(Number(includeUnverified), onlyId ?? null, onlyId ?? null, Number(includeUnverified)) as CatalogRow[]
 }
 
 function catalogModels(row: CatalogRow): GatewayModelInfo[] {
   let capabilities: Array<{ operation?: string }> = []
   try { capabilities = JSON.parse(row.capabilities_json) as Array<{ operation?: string }> } catch { /* invalid rows stay invisible */ }
-  const verified = new Set((getDb().prepare(`SELECT operation FROM model_validations WHERE connection_id = ? AND model_definition_id = ? AND status = 'verified'`).all(row.connection_id, row.definition_id) as Array<{ operation: string }>).map((v) => v.operation))
+  const statuses = new Map((getDb().prepare(`SELECT operation, status FROM model_validations WHERE connection_id = ? AND model_definition_id = ?`).all(row.connection_id, row.definition_id) as Array<{ operation: string; status: string }>).map(v => [v.operation, v.status]))
   const cliEntry = cliMediaEntry(row.protocol, row.model_id)
   const byModality = new Map<GatewayModelInfo['modality'], string[]>()
   for (const capability of capabilities) {
     const operation = capability.operation
-    if (!operation || !verified.has(operation)) continue
+    if (!operation || (statuses.get(operation) !== 'verified' &&
+        !(operation === 'text.generate' && statuses.get('chat:text') === 'verified'))) continue
     if (isCliMediaProtocol(row.protocol) && !cliEntry?.operations.some((op) => op === operation)) continue
     const modality = operationModality[operation]
     if (modality) byModality.set(modality, [...(byModality.get(modality) ?? []), operation])
   }
-  return [...byModality.entries()].map(([modality, verifiedOperations]) => ({ id: row.model_id, name: row.model_name, modality, operations: verifiedOperations }))
+  const text = (capabilities as Capability[]).find(item => item.operation === 'text.generate')
+  const controls = chatControls(text)
+  const mediaVerified = (kind: 'image' | 'audio'): boolean =>
+    text?.acceptedAssetKinds.includes(kind) === true &&
+    (statuses.get(`chat:${kind}`) ?? statuses.get('text.generate')) === 'verified'
+  return [...byModality.entries()].map(([modality, verifiedOperations]) => ({
+    id: row.model_id, name: row.model_name, modality, operations: verifiedOperations,
+    ...(modality === 'text' && text ? {
+      imageInput: mediaVerified('image'),
+      audioInput: mediaVerified('audio')
+    } : {}),
+    ...(modality === 'text' && controls ? {
+      contextLimit: controls.contextWindow,
+      outputLimit: controls.maxOutputTokens,
+      toolCalling: controls.toolCalling,
+      reasoningEfforts: controls.reasoningEfforts.filter(effort => statuses.get(`chat:${effort}`) === 'verified')
+    } : {})
+  }))
 }
 
 /** 请求路径读取连接密钥：目标来源必须与持久化连接端点一致。 */
@@ -153,19 +172,19 @@ async function migratedCliId(config: ProviderConfig): Promise<string | undefined
   return await readProviderSecret(legacyId, row.api_key_ref, row.base_url, config.baseURL) === config.apiKey ? legacyId : undefined
 }
 
-function catalogEntries(onlyId?: string): Array<{ row: CatalogRow; config: ProviderConfig }> {
+function catalogEntries(onlyId?: string, includeUnverified = false): Array<{ row: CatalogRow; config: ProviderConfig }> {
   const grouped = new Map<string, { row: CatalogRow; config: ProviderConfig }>()
-  for (const row of catalogRows(onlyId)) {
+  for (const row of catalogRows(onlyId, includeUnverified)) {
     const relayImage = isRelayImageBase(row.base_url)
-    const models = catalogModels(row).filter(model => !relayImage ||
+    const models = (row.model_id ? catalogModels(row) : []).filter(model => !relayImage ||
       (isRelayImageModel(model.id) && model.modality === 'image' && model.operations?.includes('image.generate')))
       .map(model => relayImage ? { ...model, operations: ['image.generate'] } : model)
-    if (!models.length) continue
+    if (!models.length && !includeUnverified) continue
     const current = grouped.get(row.connection_id)
     if (current) { current.config.models.push(...models); continue }
     const headers: Record<string, string> = row.headers_json ? JSON.parse(row.headers_json) : {}
     const fingerprint = row.protocol === 'dreamina-cli' ? dreaminaFingerprint(row.metadata_json) : undefined
-    if (row.protocol === 'dreamina-cli' && !fingerprint) continue
+    if (row.protocol === 'dreamina-cli' && !fingerprint && !includeUnverified) continue
     const config: ProviderConfig = {
       ...(Object.keys(headers).length ? { headers } : {}),
       ...(fingerprint ? { dreaminaAccountFingerprint: fingerprint } : {}),
@@ -198,7 +217,7 @@ async function catalogConfigs(onlyId?: string, targetUrl?: string): Promise<Prov
 
 async function catalogSettingsSummaries(): Promise<ProviderSummary[]> {
   const summaries: ProviderSummary[] = []
-  for (const { row, config } of catalogEntries()) {
+  for (const { row, config } of catalogEntries(undefined, true)) {
     const ref = parseVaultRef(row.secret_ref)
     const needsViduIdentity = config.specId === 'vidu' && config.id.startsWith('legacy-')
     // The settings list needs credential presence, not the decrypted value.
@@ -208,7 +227,7 @@ async function catalogSettingsSummaries(): Promise<ProviderSummary[]> {
     }
     const migrated = await migratedCliId(config)
     if (migrated) config.legacyProviderId = migrated
-    const summary = catalogToSummary(config)
+    const summary = { ...catalogToSummary(config), catalogManaged: true }
     if (config.specId !== 'image-relay-999' && ref?.kind === 'connection' && ref.id === config.id && !needsViduIdentity && row.protocol !== 'dreamina-cli') {
       const meta = getActiveVault()?.getMeta('connection', config.id)
       summary.hasApiKey = Boolean(meta && meta.origin === originOf(config.baseURL))
@@ -334,7 +353,7 @@ export async function bootstrapLegacyProvidersToCatalog(
     // Explicit catalog additions are not owned by the compatibility panel. A
     // restart must not delete them or reset sibling model verifications.
     const managedModelId = (id: string): string => `legacy-${provider.id}-${id}`.replace(/[^a-zA-Z0-9_-]/g, '_')
-    const managedModels = currentModels.filter((model) => !cli || model.id === managedModelId(model.modelId))
+    const managedModels = currentModels.filter(model => model.id === managedModelId(model.modelId))
     const currentModelIds = new Set(managedModels.map((model) => model.modelId))
     const modelListChanged =
       currentModelIds.size !== nextModelIds.size ||
@@ -373,20 +392,35 @@ export async function bootstrapLegacyProvidersToCatalog(
     for (const model of provider.models) {
       const operations = operationsFor(provider, model)
       if (!operations.length) continue
-      const previous = cli ? currentModels.find((item) => item.modelId === model.id) : undefined
+      const previous = currentModels.find(item => item.modelId === model.id)
       const modelDefinitionId = previous?.id ?? managedModelId(model.id)
       const entry = cliMediaEntry(protocol, model.id)
-      const capabilities = entry ? cliMediaCapabilities(entry).map((capability) =>
-        previous?.capabilities.find((old) => old.operation === capability.operation) ?? capability
-      ) : capabilitiesFor(operations)
-      if (!previous || changedCapabilityModelIds.has(model.id)) host.saveModel({
-        id: modelDefinitionId,
-        connectionId,
-        modelId: model.id,
-        name: previous?.name || model.name || entry?.name || model.id,
-        ...(previous ? { enabled: previous.enabled, metadata: previous.metadata } : {}),
-        capabilities
+      const configured = model.chatSettings
+      const capabilities = (entry ? cliMediaCapabilities(entry) : capabilitiesFor(operations)).map(capability => {
+        const old = previous?.capabilities.find(item => item.operation === capability.operation)
+        if (capability.operation === 'text.generate' && configured) {
+          return {
+            ...capability,
+            streaming: configured.streaming,
+            acceptedAssetKinds: [
+              ...(configured.imageInput ? ['image' as const] : []),
+              ...(configured.audioInput ? ['audio' as const] : [])
+            ],
+            controls: { ...old?.controls, chat: configured.controls as unknown as Capability['controls'][string] }
+          }
+        }
+        return old ?? capability
       })
+      const wasDeleted = !cli && changedCapabilityModelIds.has(model.id)
+      const name = cli ? previous?.name || model.name || entry?.name || model.id : model.name || model.id
+      if (!previous || wasDeleted || previous.name !== name ||
+          JSON.stringify(previous.capabilities) !== JSON.stringify(capabilities)) {
+        host.saveModel({
+          id: modelDefinitionId, connectionId, modelId: model.id, name,
+          ...(previous ? { enabled: previous.enabled, metadata: previous.metadata } : {}),
+          capabilities
+        })
+      }
       entries.push({
         legacyProviderId: provider.id,
         modelId: model.id,
@@ -413,7 +447,8 @@ function normalizeModel(v: unknown): GatewayModelInfo | null {
       name: typeof o.name === 'string' && o.name.trim() ? o.name.trim() : undefined,
       modality,
       contextLimit: typeof o.contextLimit === 'number' ? o.contextLimit : undefined,
-      outputLimit: typeof o.outputLimit === 'number' ? o.outputLimit : undefined
+      outputLimit: typeof o.outputLimit === 'number' ? o.outputLimit : undefined,
+      ...(o.chatSettings !== undefined && modality === 'text' ? { chatSettings: ChatModelSettingsSchema.parse(o.chatSettings) } : {})
     }
   }
   return null
@@ -509,16 +544,16 @@ export async function listProviders(options?: { metadataOnly?: boolean }): Promi
         const allMigrated = provider.models.every((model) => target.models.some((item) => item.id === model.id))
         return allMigrated ? { ...provider, models: [] } : provider
       }
-      if (target.baseURL !== provider.baseURL) return provider
-      return {
-        ...provider,
-        models: provider.models.filter((model) =>
-          !target.models.some((entry) => entry.id === model.id && entry.modality === model.modality)
-        )
-      }
+      return provider
     })
     .filter((provider) => provider.models.length > 0)
-  return [...catalog, ...remainingLegacy]
+  const editableLegacy = new Map(remainingLegacy
+    .filter(provider => !cliProtocolForSpec(provider.specId))
+    .map(provider => [`legacy-${provider.id}`, provider]))
+  return [...catalog.filter(provider => {
+    const legacy = editableLegacy.get(provider.id)
+    return !legacy || provider.models.some(model => !legacy.models.some(item => item.id === model.id))
+  }), ...remainingLegacy]
 }
 
 /** The sole source used by canvas node selectors and executors. */
@@ -558,7 +593,7 @@ export async function saveProvider(input: SaveProviderInput): Promise<ProviderSu
   if (protocol === 'dreamina-cli' && (apiKey || (baseURL && baseURL !== DREAMINA_CATALOG_ORIGIN)))
     throw new Error('即梦使用本机 CLI 登录态，不接受自定义地址或 API Key')
   if (input.id && (getDb().prepare('SELECT id AS catalog_id FROM model_connections WHERE id=?').get(input.id) as { catalog_id?: string } | undefined)?.catalog_id === input.id)
-    throw new Error('该连接由模型目录管理，请在模型管理与验证中编辑')
+    throw new Error('该连接由模型目录管理，请在模型供应商面板中打开该连接并编辑')
   const existingRow = input.id
     ? (getDb().prepare('SELECT * FROM providers WHERE id = ?').get(id) as ProviderRow | undefined)
     : undefined

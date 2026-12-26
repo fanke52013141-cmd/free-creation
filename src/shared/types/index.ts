@@ -306,6 +306,11 @@ export interface GatewayModelInfo {
   operations?: string[]
   contextLimit?: number
   outputLimit?: number
+  imageInput?: boolean
+  audioInput?: boolean
+  reasoningEfforts?: import('@free-creation/model-contracts').ReasoningEffort[]
+  toolCalling?: boolean
+  chatSettings?: import('@free-creation/model-contracts').ChatModelSettings
 }
 
 export type ProviderSpecId =
@@ -353,6 +358,7 @@ export interface ProviderSummary {
   specId: ProviderSpecId
   baseURL: string
   models: GatewayModelInfo[]
+  catalogManaged?: boolean
   createdAt: number
   hasApiKey: boolean
   /** 脱敏预览，如 `sk-ab…wxyz1`；仅用于设置面板展示，禁止用于请求/日志/导出。 */

@@ -77,6 +77,7 @@ import {
   runProjectDeletePrecheck
 } from './project-delete-ops'
 import { listNodeLibraryEntries, runNodeLibraryOperation } from './node-library-ops'
+import { runCompositeExpand } from './composite-expand-ops'
 import { runCompositeOperation } from './composite-ops'
 import { CompositeSelectionInput } from '../../shared/agent-access/composite-selection'
 import { COMPOSITE_OPERATION_IDS } from '../../shared/agent-access/ops/composite'
@@ -203,6 +204,7 @@ const GLOBAL_LOCK_OPERATIONS: ReadonlySet<AccessOperationId> = new Set([
 const F7_DISPATCH_OPERATIONS: ReadonlySet<AccessOperationId> = new Set([
   'node.library.compose',
   'node.library.update',
+  'node.library.duplicate',
   'node.library.replace',
   'node.library.delete',
   'node.library.get',
@@ -784,7 +786,10 @@ export class LocalAccessService {
             throw new DesktopAccessError('DESKTOP_CHANGED', true)
           activeCanvas = { id: activeCompositeProject, graphVersion: flushed.graphVersion }
         }
-        result = operationId.startsWith('composite.')
+        if (operationId === 'composite.expand') {
+          result = await runCompositeExpand(input, { ...f7Context, desktop: this.options.desktop })
+          metadataCommitted = true
+        } else result = operationId.startsWith('composite.')
           ? operationId === 'composite.upgrade.apply'
             ? await this.applyCompositeUpgrade(input, () => {
                 metadataCommitted = true
@@ -1465,6 +1470,7 @@ export class LocalAccessService {
       }
       case 'node.library.compose':
       case 'node.library.update':
+      case 'node.library.duplicate':
       case 'node.library.replace':
       case 'node.library.delete':
       case 'node.library.get':

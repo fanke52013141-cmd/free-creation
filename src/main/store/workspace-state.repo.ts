@@ -18,6 +18,11 @@ import {
 import { VIDU_GIF_PRESETS } from '../../shared/vidu-models'
 import { getDb, getSetting, setSetting } from './db'
 import { openProject } from './projects.repo'
+import {
+  getOfficialFlowTemplate,
+  listOfficialFlowTemplates,
+  type OfficialFlowTemplate
+} from '../../shared/official-flows'
 
 const MAX_HISTORY_SNAPSHOTS = 30
 const MAX_SNAPSHOT_BYTES = 8 * 1024 * 1024
@@ -36,6 +41,19 @@ interface TemplateRow {
   name: string
   payload: string
   created_at: number
+}
+
+interface OfficialFlowOverrideRow {
+  template_id: string
+  template_version: number
+  name: string | null
+  payload: string | null
+  hidden: number
+}
+
+type EffectiveOfficialTemplate = WorkflowTemplateRecord & {
+  version: number
+  category: OfficialFlowTemplate['category']
 }
 
 interface SnapshotRow {
@@ -275,11 +293,77 @@ function rowToTemplate(row: TemplateRow): WorkflowTemplateRecord | null {
   }
 }
 
+/** Official flows are immutable release assets. This row supplies an optional local edit
+ * for the exact shipped version, or suppresses it from the user's local library. */
+function officialOverride(template: OfficialFlowTemplate): OfficialFlowOverrideRow | null {
+  return (getDb()
+    .prepare(
+      `SELECT template_id, template_version, name, payload, hidden
+       FROM official_flow_overrides WHERE template_id = ? AND template_version = ?`
+    )
+    .get(template.id, template.version) as OfficialFlowOverrideRow | undefined) ?? null
+}
+
+function effectiveOfficialTemplate(template: OfficialFlowTemplate): EffectiveOfficialTemplate | null {
+  const override = officialOverride(template)
+  if (override?.hidden) return null
+  if (!override) return template
+  const payload = override.payload ? parseJson(override.payload) : null
+  const data = payload && typeof payload === 'object' && !Array.isArray(payload)
+    ? payload as Record<string, unknown>
+    : null
+  const nodes = data && Array.isArray(data.nodes) ? data.nodes.map(templateWithoutChatAttachments) : template.nodes
+  const edges = data && Array.isArray(data.edges) ? data.edges : template.edges
+  const nodeCount = data && typeof data.nodeCount === 'number' ? data.nodeCount : nodes.length
+  return {
+    ...template,
+    ...(override.name?.trim() ? { name: override.name } : {}),
+    nodes,
+    edges,
+    nodeCount
+  }
+}
+
+function persistOfficialOverride(
+  template: OfficialFlowTemplate,
+  patch: { name?: string; payload?: Pick<SaveWorkflowTemplateInput, 'nodes' | 'edges' | 'nodeCount'>; hidden: boolean }
+): EffectiveOfficialTemplate | null {
+  const current = officialOverride(template)
+  const name = patch.name ?? current?.name ?? null
+  const payload = patch.payload
+    ? JSON.stringify({
+        nodes: patch.payload.nodes.map(templateWithoutChatAttachments),
+        edges: patch.payload.edges,
+        nodeCount: patch.payload.nodeCount
+      })
+    : current?.payload ?? null
+  getDb()
+    .prepare(
+      `INSERT INTO official_flow_overrides (template_id, template_version, name, payload, hidden, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?)
+       ON CONFLICT(template_id, template_version) DO UPDATE SET
+         name = excluded.name, payload = excluded.payload, hidden = excluded.hidden, updated_at = excluded.updated_at`
+    )
+    .run(template.id, template.version, name, payload, patch.hidden ? 1 : 0, Date.now())
+  return effectiveOfficialTemplate(template)
+}
+
+function getPersonalWorkflowTemplate(id: string): WorkflowTemplateRecord | null {
+  const row = getDb().prepare('SELECT * FROM workflow_templates WHERE id = ?').get(id) as
+    | TemplateRow
+    | undefined
+  return row ? rowToTemplate(row) : null
+}
+
 export function listWorkflowTemplates(): WorkflowTemplateRecord[] {
   const rows = getDb()
     .prepare('SELECT * FROM workflow_templates ORDER BY created_at DESC')
     .all() as TemplateRow[]
-  return rows.map(rowToTemplate).filter((item): item is WorkflowTemplateRecord => item !== null)
+  const personal = rows.map(rowToTemplate).filter((item): item is WorkflowTemplateRecord => item !== null)
+  const official = listOfficialFlowTemplates()
+    .map(effectiveOfficialTemplate)
+    .filter((item): item is EffectiveOfficialTemplate => item !== null)
+  return [...personal, ...official]
 }
 
 export function saveWorkflowTemplate(input: SaveWorkflowTemplateInput): WorkflowTemplateRecord {
@@ -307,11 +391,16 @@ export function updateWorkflowTemplateContent(
   id: string,
   input: Pick<SaveWorkflowTemplateInput, 'nodes' | 'edges' | 'nodeCount'>
 ): WorkflowTemplateRecord | null {
-  const existing = getWorkflowTemplate(id)
-  if (!existing) return null
   if (!Array.isArray(input.nodes) || input.nodes.length === 0)
     throw new Error('模板至少需要一个节点')
   if (!Array.isArray(input.edges)) throw new Error('模板连线格式无效')
+  const official = getOfficialFlowTemplate(id)
+  if (official) {
+    if (!effectiveOfficialTemplate(official)) return null
+    return persistOfficialOverride(official, { payload: input, hidden: false })
+  }
+  const existing = getPersonalWorkflowTemplate(id)
+  if (!existing) return null
   const record: WorkflowTemplateRecord = {
     ...existing,
     nodes: input.nodes.map(templateWithoutChatAttachments),
@@ -325,22 +414,33 @@ export function updateWorkflowTemplateContent(
 }
 
 export function deleteWorkflowTemplate(id: string): boolean {
+  const official = getOfficialFlowTemplate(id)
+  if (official) {
+    if (!effectiveOfficialTemplate(official)) return false
+    persistOfficialOverride(official, { hidden: true })
+    return true
+  }
   return getDb().prepare('DELETE FROM workflow_templates WHERE id = ?').run(id).changes > 0
 }
 
 export function getWorkflowTemplate(id: string): WorkflowTemplateRecord | null {
-  const row = getDb().prepare('SELECT * FROM workflow_templates WHERE id = ?').get(id) as
-    | TemplateRow
-    | undefined
-  return row ? rowToTemplate(row) : null
+  const personal = getPersonalWorkflowTemplate(id)
+  if (personal) return personal
+  const official = getOfficialFlowTemplate(id)
+  return official ? effectiveOfficialTemplate(official) : null
 }
 
 /** 只改条目名称；内容（nodes/edges）与画布不受影响。 */
 export function renameWorkflowTemplate(id: string, name: string): WorkflowTemplateRecord | null {
-  const existing = getWorkflowTemplate(id)
-  if (!existing) return null
   const trimmed = name.trim()
   if (!trimmed) throw new Error('模板名称不能为空')
+  const official = getOfficialFlowTemplate(id)
+  if (official) {
+    if (!effectiveOfficialTemplate(official)) return null
+    return persistOfficialOverride(official, { name: trimmed.slice(0, 120), hidden: false })
+  }
+  const existing = getPersonalWorkflowTemplate(id)
+  if (!existing) return null
   const record: WorkflowTemplateRecord = { ...existing, name: trimmed.slice(0, 120) }
   getDb()
     .prepare('UPDATE workflow_templates SET name = ?, payload = ? WHERE id = ?')

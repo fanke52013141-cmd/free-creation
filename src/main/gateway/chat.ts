@@ -1,3 +1,5 @@
+import { supportsDeepSeekFlashThinkingToggle } from '../../shared/model-reasoning'
+import { chatRequestSettings } from './chat-capabilities'
 import { generationAdmission } from './generation-admission'
 // 聊天链路：主进程 streamText 消费流，经 IPC 事件分片转发渲染端
 // L03：请求边界发射 model.request.* 结构化事件（首片/完成/失败/取消），
@@ -6,7 +8,6 @@ import { streamText, stepCountIs, type ModelMessage } from 'ai'
 import { nanoid } from 'nanoid'
 import type { GatewayEvent } from '../../shared/contracts'
 import type { ChatStartInput } from '../../shared/contracts'
-import { supportsDeepSeekFlashThinkingToggle } from '../../shared/model-reasoning'
 import { emitGatewayEvent, ensureRequestId } from '../diagnostics/gateway-events'
 import { createChatModel, GatewayError } from './factory'
 import { runPiNode } from './pi-agent'
@@ -243,6 +244,11 @@ export function startChat(send: Send, input: ChatStartInput): string {
           })
           return
         }
+        const settings = flowJson?.success ? {
+          maxOutputTokens: input.maxTokens,
+          providerOptions: supportsDeepSeekFlashThinkingToggle(input.modelId)
+            ? { [input.providerId]: { thinking: { type: 'disabled' } } } : undefined
+        } : chatRequestSettings(input, !!input.imageSkill)
         const result = streamText({
           model: transport?.model ?? (await createChatModel(input.providerId, input.modelId)),
           ...(transport ? { maxRetries: 0, onError: (): void => {} } : {}),
@@ -270,16 +276,8 @@ export function startChat(send: Send, input: ChatStartInput): string {
             : {}),
           messages: await chatMessages(input),
           temperature: input.temperature,
-          // AI SDK v7 使用 maxOutputTokens；IPC 仍保留 maxTokens 以保持现有 UI 数据兼容。
-          maxOutputTokens: input.maxTokens,
-          // @ai-sdk/openai-compatible 会将该配置转换为 reasoning_effort；仅由执行器
-          // 在确认是推理模型时传入，因此普通模型不会收到未知参数。
-          providerOptions:
-            flowJson?.success && supportsDeepSeekFlashThinkingToggle(input.modelId)
-              ? { [input.providerId]: { thinking: { type: 'disabled' } } }
-              : input.reasoningEffort
-                ? { [input.providerId]: { reasoningEffort: input.reasoningEffort } }
-                : undefined,
+          maxOutputTokens: settings.maxOutputTokens,
+          providerOptions: settings.providerOptions,
           abortSignal: ctrl.signal
         })
         let receivedTextDelta = false

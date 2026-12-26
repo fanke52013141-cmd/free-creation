@@ -61,55 +61,6 @@
 }
 .composite-io-row + .composite-io-row { margin-top: 6px; }
 .composite-io-badge { color: #00e5ff; font: 500 10px 'JetBrains Mono', monospace; }
-/* 节点流卡片动作：与资产中心一致，悬浮才显示的纯图标圆钮（编辑节点 / 编辑名称 / 复制 / 删除）。
-   删除复用 .asset-delete（右上，悬浮红）；编辑节点/编辑名称/复制用同材质圆钮，定位封面左上。
-   名称留在底部保持可点击（点击卡片=插入实例，拖拽=落点插入）。 */
-.composite-card-edit,
-.composite-card-settings,
-.composite-card-copy {
-  position: absolute;
-  top: 4px;
-  width: 22px;
-  height: 22px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  border: 1px solid rgba(255, 255, 255, 0.12);
-  border-radius: 50%;
-  background: var(--control-surface);
-  backdrop-filter: blur(6px);
-  color: var(--muted);
-  cursor: pointer;
-  opacity: 0;
-  transition:
-    opacity 0.15s ease,
-    background-color 0.15s ease,
-    border-color 0.15s ease;
-}
-.composite-card-edit {
-  left: 4px;
-}
-.composite-card-settings {
-  left: 30px;
-}
-.composite-card-copy {
-  left: 56px;
-}
-.composite-card-edit:hover,
-.composite-card-settings:hover,
-.composite-card-copy:hover {
-  background: var(--control-hover);
-  border-color: transparent;
-  color: var(--txt);
-}
-.asset-card:hover .composite-card-edit,
-.asset-card:hover .composite-card-settings,
-.asset-card:hover .composite-card-copy,
-.composite-card-edit:focus-visible,
-.composite-card-settings:focus-visible,
-.composite-card-copy:focus-visible {
-  opacity: 1;
-}
 .composite-settings-hint {
   margin: 0 0 8px;
   color: var(--muted);

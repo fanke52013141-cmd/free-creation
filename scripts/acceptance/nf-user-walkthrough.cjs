@@ -1,6 +1,6 @@
 /* eslint-disable */
 // 节点流用户视角全流程走查（2026-11-11 新 UI）：
-// 画布建节点 → 保存为节点流 1.0 → 面板卡片三按钮 → 编辑节点（加节点/保存/取消）
+// 画布建节点 → 保存为节点流 1.0 → 面板列表五按钮 → 编辑节点（加节点/保存/取消）
 // → 恢复草稿 → 另存为新版本 2.0 → 历史版本弹层切换旧版本 → 编辑基础信息（保存/另存为）
 // → 卡片插入实例 → 跨项目拆分并移库 → 移除无引用条目。
 // 隔离数据目录 + [TEST] 窗口标题；截图留证 qa/nf-walkthrough/；退出关闭应用并清理临时目录。
@@ -133,7 +133,7 @@ function ok(res, label) {
       ok(await cli(dir, ['project', 'open'], { projectId }), 'UNPACK_FIXTURE_REOPEN')
       await page.locator('.node-card-wrap [data-node-type="composite"]').waitFor()
       await page.getByRole('button', { name: '打开节点流' }).click()
-      const card = page.locator('.workflow-panel .asset-card', { has: page.getByText(name, { exact: true }) })
+      const card = page.locator('.workflow-panel .flow-row', { has: page.getByText(name, { exact: true }) })
       await card.hover()
       await card.getByRole('button', { name: `删除 ${name}` }).click()
       const confirm = page.getByRole('dialog', { name: `删除节点流「${name}」` })
@@ -253,10 +253,10 @@ function ok(res, label) {
     const v1 = ok(await cli(dir, ['composite', 'get'], { capabilityId: 'nf-walk', version: '1.0' }), 'GET_10')
     check('多选保存为节点流「角色到分镜」1.0（创建弹窗）')
 
-    // ── 3. 节点流面板：卡片四按钮（编辑节点 / 编辑名称 / 复制 / 删除）──
+    // ── 3. 节点流面板：列表五按钮──
     await page.click('button[aria-label="打开节点流"]')
     await page.waitForSelector('.workflow-panel', { timeout: 10000 })
-    const libCard = (name) => page.locator('.workflow-panel .asset-card', { has: page.locator(`.asset-name:text-is("${name}")`) })
+    const libCard = (name) => page.locator('.workflow-panel .flow-row', { has: page.locator(`.flow-name:text-is("${name}")`) })
     const cardAction = async (name, label) => {
       // 契约面板等动作会收起侧栏；用卡片动作前确保节点流面板开着。
       if (!(await page.locator('.workflow-panel').isVisible().catch(() => false))) {
@@ -265,28 +265,25 @@ function ok(res, label) {
       }
       const c = libCard(name)
       const btn = c.locator(`button[aria-label="${label} ${name}"]`)
-      // 悬浮才显示动作（opacity:0 默认）。真实悬浮 reveal 已由
-      // nf-debug-hover.cjs 验证；走查用原生 click 推进业务流程，
-      // 避免自动化可命中检查与悬浮层竞态。
-      await btn.evaluate((el) => el.click())
+      await btn.click()
     }
     const card = libCard('角色到分镜')
     await card.waitFor({ timeout: 10000 })
-    const btnLabels = await card.locator('button[aria-label]').evaluateAll((els) =>
+    const btnLabels = await card.locator('.flow-action').evaluateAll((els) =>
       els.map((el) => el.getAttribute('aria-label').replace(/\s+角色到分镜$/, ''))
     )
-    if (JSON.stringify(btnLabels.sort()) !== JSON.stringify(['删除', '复制', '编辑名称', '编辑节点'].sort()))
+    if (JSON.stringify(btnLabels) !== JSON.stringify(['删除', '复制', '编辑', '铺开画布', '编辑内部节点']))
       throw new Error(`CARD_BUTTONS_WRONG:${JSON.stringify(btnLabels)}`)
-    // 卡片只显示名称：无版本/节点流字样；动作悬浮才可见。
+    // 列表只显示名称和常驻操作。
     const cardText = await card.innerText()
     if (cardText.includes('v1.0') || cardText.includes('节点流')) throw new Error(`CARD_META_PRESENT:${cardText}`)
-    const actionsOpacity = await card.locator('.composite-card-edit').evaluate((el) => getComputedStyle(el).opacity)
-    if (actionsOpacity !== '0') throw new Error(`CARD_ACTIONS_NOT_HOVER_ONLY:${actionsOpacity}`)
+    const actionsOpacity = await card.locator('.flow-action').first().evaluate((el) => getComputedStyle(el).opacity)
+    if (actionsOpacity !== '1') throw new Error(`ROW_ACTIONS_HIDDEN:${actionsOpacity}`)
     await shot('03-library-card')
-    check('卡片动作 = 编辑节点 / 编辑名称 / 复制 / 删除（无归档）')
+    check('行内动作 = 删除 / 复制 / 编辑 / 铺开画布 / 编辑内部节点')
 
     // ── 4. 编辑节点：全屏画布复刻检查 + 加分镜板 + 保存 + 取消 ──
-    await cardAction('角色到分镜', '编辑节点')
+    await cardAction('角色到分镜', '编辑内部节点')
     await page.waitForSelector('.composite-canvas-overlay', { timeout: 15000 })
     await sleep(900)
     const editActions = page.getByRole('group', { name: '节点流编辑动作' })
@@ -422,7 +419,7 @@ function ok(res, label) {
     check('保存=草稿（CLI 复核含新节点）；取消直接退出（无未保存修改）')
 
     // ── 5. 重新编辑节点：草稿恢复 → 改正文 → 另存为新版本 2.0 ──
-    await cardAction('角色到分镜', '编辑节点')
+    await cardAction('角色到分镜', '编辑内部节点')
     await page.waitForSelector('.composite-canvas-overlay', { timeout: 15000 })
     await sleep(900)
     if ((await innerCount()) !== before + 1) throw new Error('DRAFT_NOT_RESTORED_IN_EDITOR')
@@ -452,7 +449,7 @@ function ok(res, label) {
     check('公开边界自动推导：文本输入 + 汇节点单个主输出，无手动挑选')
 
     // ── 6. 历史版本底部弹层：查看列表 → 切换为 1.0 ──
-    await cardAction('角色到分镜', '编辑节点')
+    await cardAction('角色到分镜', '编辑内部节点')
     await page.waitForSelector('.composite-canvas-overlay', { timeout: 15000 })
     await sleep(700)
     await editActions.getByRole('button', { name: '历史版本', exact: true }).click()
@@ -476,7 +473,7 @@ function ok(res, label) {
     check('切换为 1.0 → 以旧内容发布 3.0（历史保留，CLI 复核）')
 
     // ── 6b. 取消即退出：有未保存修改也不弹二次确认 ──
-    await cardAction('角色到分镜', '编辑节点')
+    await cardAction('角色到分镜', '编辑内部节点')
     await page.waitForSelector('.composite-canvas-overlay', { timeout: 15000 })
     await sleep(700)
     await typeIntoCard(
@@ -490,7 +487,7 @@ function ok(res, label) {
     check('取消立即退出，无二次确认')
 
     // ── 7. 编辑名称：仅名称输入 + 取消/保存；改名不产生新版本 ──
-    await cardAction('角色到分镜', '编辑名称')
+    await cardAction('角色到分镜', '编辑')
     const info = page.locator('.workflow-save-dialog[aria-label="编辑名称"]')
     await info.waitFor({ timeout: 10000 })
     await info.locator('input').first().waitFor({ timeout: 10000 })
@@ -526,7 +523,7 @@ function ok(res, label) {
     check('复制生成「原名称+副本」独立节点流（1.0，内容与原流一致，原流不变）')
 
     // ── 8. 卡片点击插入实例（固定最新版本 3.0）──
-    await libCard('角色到分镜·改').locator('.asset-name').click()
+    await libCard('角色到分镜·改').locator('.flow-name').click()
     await sleep(1200)
     let graphNow = ok(await cli(dir, ['graph', 'get'], { projectId }), 'GRAPH_AFTER_INSERT')
     let inst = graphNow.nodes.find((n) => n.type === 'composite' && n.title === '角色到分镜·改')

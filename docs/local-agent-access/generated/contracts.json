@@ -16174,7 +16174,7 @@
       "idempotent": false,
       "destructive": false,
       "cost": "none",
-      "description": "重命名个人节点库条目；官方模板只读，画布不受影响",
+      "description": "重命名个人或当前版本官方节点流条目；官方编辑只保存在本机，画布不受影响",
       "interactive": false,
       "responseTimeoutMs": 15000,
       "openWorld": false,
@@ -16313,7 +16313,7 @@
       "idempotent": false,
       "destructive": true,
       "cost": "none",
-      "description": "用当前项目画布上选中的节点及其连线原位覆盖节点库条目的内容（同 GUI「编辑节点」保存路径）；条目名称与画布不受影响，媒体引用随内容重新记录",
+      "description": "用当前项目画布上选中的节点及其连线原位覆盖节点库条目的内容（同 GUI「编辑节点」保存路径）；官方编辑只覆盖本机当前模板版本，条目名称与画布不受影响，媒体引用随内容重新记录",
       "interactive": false,
       "responseTimeoutMs": 15000,
       "openWorld": false,
@@ -16465,7 +16465,7 @@
       "idempotent": false,
       "destructive": true,
       "cost": "none",
-      "description": "删除个人节点库条目；官方模板只读，已插入的副本不受影响",
+      "description": "删除个人节点库条目或在本机隐藏当前版本官方节点流；已插入的副本不受影响",
       "interactive": false,
       "responseTimeoutMs": 15000,
       "openWorld": false,
@@ -16530,6 +16530,144 @@
             "required": [
               "entryId",
               "deleted"
+            ],
+            "additionalProperties": false
+          },
+          "error": {
+            "type": "object",
+            "properties": {
+              "code": {
+                "type": "string"
+              },
+              "phase": {
+                "type": "string"
+              },
+              "retryable": {
+                "type": "boolean"
+              },
+              "detail": {
+                "type": "string",
+                "maxLength": 300
+              },
+              "currentGraphVersion": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "taskId": {
+                "type": "string",
+                "pattern": "^[a-zA-Z0-9_-]{1,80}$"
+              }
+            },
+            "required": [
+              "code",
+              "phase",
+              "retryable"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "apiVersion",
+          "requestId",
+          "operationId",
+          "traceId",
+          "status"
+        ],
+        "additionalProperties": false
+      },
+      "transports": [
+        "cli",
+        "mcp-stdio",
+        "mcp-sse"
+      ]
+    },
+    {
+      "operationId": "node.library.duplicate",
+      "operationVersion": 1,
+      "effect": "write",
+      "idempotent": false,
+      "destructive": false,
+      "cost": "none",
+      "description": "把个人或官方节点流复制为可编辑的个人条目；不修改来源条目或画布",
+      "interactive": false,
+      "responseTimeoutMs": 15000,
+      "openWorld": false,
+      "requires": [
+        "nodeLibraryEntry"
+      ],
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "entryId": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9_-]{1,80}$"
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120
+          }
+        },
+        "required": [
+          "entryId"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "apiVersion": {
+            "type": "number",
+            "const": 1
+          },
+          "requestId": {
+            "type": "string"
+          },
+          "operationId": {
+            "type": "string",
+            "const": "node.library.duplicate"
+          },
+          "traceId": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "completed",
+              "failed",
+              "unknown"
+            ]
+          },
+          "idempotencyKey": {
+            "type": "string"
+          },
+          "data": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "pattern": "^[a-zA-Z0-9_-]{1,80}$"
+              },
+              "name": {
+                "type": "string"
+              },
+              "createdAt": {
+                "type": "number"
+              },
+              "nodeCount": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              }
+            },
+            "required": [
+              "id",
+              "name",
+              "createdAt",
+              "nodeCount"
             ],
             "additionalProperties": false
           },
@@ -25767,6 +25905,251 @@
               "capabilityId",
               "projectInstances",
               "nestedVersions"
+            ],
+            "additionalProperties": false
+          },
+          "error": {
+            "type": "object",
+            "properties": {
+              "code": {
+                "type": "string"
+              },
+              "phase": {
+                "type": "string"
+              },
+              "retryable": {
+                "type": "boolean"
+              },
+              "detail": {
+                "type": "string",
+                "maxLength": 300
+              },
+              "currentGraphVersion": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "taskId": {
+                "type": "string",
+                "pattern": "^[a-zA-Z0-9_-]{1,80}$"
+              }
+            },
+            "required": [
+              "code",
+              "phase",
+              "retryable"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "apiVersion",
+          "requestId",
+          "operationId",
+          "traceId",
+          "status"
+        ],
+        "additionalProperties": false
+      },
+      "transports": [
+        "cli",
+        "mcp-stdio",
+        "mcp-sse"
+      ]
+    },
+    {
+      "operationId": "composite.expand",
+      "operationVersion": 1,
+      "effect": "write",
+      "idempotent": false,
+      "destructive": false,
+      "cost": "none",
+      "description": "把指定已发布固定版本的内部节点和连线复制为当前已打开画布上的独立可编辑节点。原节点流、既有实例和运行历史不变；固定媒体只复用目标项目已拥有的素材，版本或媒体无法安全解析时拒绝写入。",
+      "interactive": false,
+      "responseTimeoutMs": 15000,
+      "openWorld": false,
+      "requires": [
+        "openProject"
+      ],
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "projectId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120
+          },
+          "capabilityId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 80
+          },
+          "version": {
+            "type": "string",
+            "pattern": "^\\d+\\.\\d+(?:\\.0)?$"
+          },
+          "expectedGraphVersion": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "x": {
+            "type": "number"
+          },
+          "y": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "projectId",
+          "capabilityId",
+          "expectedGraphVersion"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "apiVersion": {
+            "type": "number",
+            "const": 1
+          },
+          "requestId": {
+            "type": "string"
+          },
+          "operationId": {
+            "type": "string",
+            "const": "composite.expand"
+          },
+          "traceId": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "completed",
+              "failed",
+              "unknown"
+            ]
+          },
+          "idempotencyKey": {
+            "type": "string"
+          },
+          "data": {
+            "type": "object",
+            "properties": {
+              "projectId": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 120
+              },
+              "capabilityId": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 80
+              },
+              "version": {
+                "type": "string",
+                "pattern": "^\\d+\\.\\d+(?:\\.0)?$"
+              },
+              "graphVersion": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "saved": {
+                "type": "boolean",
+                "const": true
+              },
+              "created": {
+                "maxItems": 500,
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "ref": {
+                      "type": "string"
+                    },
+                    "nodeId": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "nodeId"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "applied": {
+                "type": "object",
+                "properties": {
+                  "nodeCreated": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "nodeUpdated": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "nodeDeleted": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "edgeCreated": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "edgeDeleted": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  }
+                },
+                "required": [
+                  "nodeCreated",
+                  "nodeUpdated",
+                  "nodeDeleted",
+                  "edgeCreated",
+                  "edgeDeleted"
+                ],
+                "additionalProperties": false
+              },
+              "media": {
+                "maxItems": 200,
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "sourceMediaId": {
+                      "type": "string"
+                    },
+                    "mediaId": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "sourceMediaId",
+                    "mediaId"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            },
+            "required": [
+              "projectId",
+              "capabilityId",
+              "version",
+              "graphVersion",
+              "saved",
+              "created",
+              "applied",
+              "media"
             ],
             "additionalProperties": false
           },
@@ -55098,6 +55481,84 @@
                         "status"
                       ],
                       "additionalProperties": false
+                    },
+                    "chatControls": {
+                      "type": "object",
+                      "properties": {
+                        "toolCalling": {
+                          "type": "boolean"
+                        },
+                        "structuredOutput": {
+                          "type": "boolean"
+                        },
+                        "reasoningEfforts": {
+                          "default": [],
+                          "maxItems": 5,
+                          "type": "array",
+                          "items": {
+                            "type": "string",
+                            "enum": [
+                              "off",
+                              "low",
+                              "medium",
+                              "high",
+                              "xhigh"
+                            ]
+                          }
+                        },
+                        "defaultReasoning": {
+                          "type": "string",
+                          "enum": [
+                            "off",
+                            "low",
+                            "medium",
+                            "high",
+                            "xhigh"
+                          ]
+                        },
+                        "contextWindow": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 100000000
+                        },
+                        "maxOutputTokens": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 100000000
+                        }
+                      },
+                      "required": [
+                        "reasoningEfforts"
+                      ],
+                      "additionalProperties": false
+                    },
+                    "chatValidation": {
+                      "type": "object",
+                      "propertyNames": {
+                        "type": "string",
+                        "enum": [
+                          "text",
+                          "image",
+                          "audio",
+                          "streaming",
+                          "structured",
+                          "off",
+                          "low",
+                          "medium",
+                          "high",
+                          "xhigh"
+                        ]
+                      },
+                      "additionalProperties": {
+                        "type": "string",
+                        "enum": [
+                          "unverified",
+                          "validating",
+                          "verified",
+                          "unsupported",
+                          "failed"
+                        ]
+                      }
                     }
                   },
                   "required": [
@@ -62224,6 +62685,21 @@
             "minLength": 1,
             "maxLength": 60
           },
+          "chatCheck": {
+            "type": "string",
+            "enum": [
+              "text",
+              "image",
+              "audio",
+              "streaming",
+              "structured",
+              "off",
+              "low",
+              "medium",
+              "high",
+              "xhigh"
+            ]
+          },
           "confirmNetwork": {
             "type": "boolean"
           },
@@ -62288,6 +62764,30 @@
                   "verified",
                   "failed",
                   "pending"
+                ]
+              },
+              "chatCheck": {
+                "type": "string",
+                "enum": [
+                  "text",
+                  "image",
+                  "audio",
+                  "streaming",
+                  "structured",
+                  "off",
+                  "low",
+                  "medium",
+                  "high",
+                  "xhigh"
+                ]
+              },
+              "chatStatus": {
+                "type": "string",
+                "enum": [
+                  "verified",
+                  "failed",
+                  "unsupported",
+                  "validating"
                 ]
               },
               "message": {
@@ -64206,6 +64706,74 @@
                 "name": {
                   "type": "string",
                   "maxLength": 200
+                },
+                "chatSettings": {
+                  "type": "object",
+                  "properties": {
+                    "imageInput": {
+                      "type": "boolean"
+                    },
+                    "audioInput": {
+                      "type": "boolean"
+                    },
+                    "streaming": {
+                      "type": "boolean"
+                    },
+                    "controls": {
+                      "type": "object",
+                      "properties": {
+                        "toolCalling": {
+                          "type": "boolean"
+                        },
+                        "structuredOutput": {
+                          "type": "boolean"
+                        },
+                        "reasoningEfforts": {
+                          "default": [],
+                          "maxItems": 5,
+                          "type": "array",
+                          "items": {
+                            "type": "string",
+                            "enum": [
+                              "off",
+                              "low",
+                              "medium",
+                              "high",
+                              "xhigh"
+                            ]
+                          }
+                        },
+                        "defaultReasoning": {
+                          "type": "string",
+                          "enum": [
+                            "off",
+                            "low",
+                            "medium",
+                            "high",
+                            "xhigh"
+                          ]
+                        },
+                        "contextWindow": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 100000000
+                        },
+                        "maxOutputTokens": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 100000000
+                        }
+                      },
+                      "additionalProperties": false
+                    }
+                  },
+                  "required": [
+                    "imageInput",
+                    "audioInput",
+                    "streaming",
+                    "controls"
+                  ],
+                  "additionalProperties": false
                 }
               },
               "required": [

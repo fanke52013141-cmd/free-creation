@@ -163,12 +163,10 @@ export async function runModelAdminOperation(
     .listModels(connectionId)
     .find((candidate) => candidate.id === modelDefinitionId)
   if (!model) refuse('NOT_FOUND', `model:${modelDefinitionId}`)
-  const validation = getDb()
-    .prepare(
-      `SELECT status FROM model_validations WHERE connection_id=? AND model_definition_id=? AND operation=?`
-    )
-    .get(connectionId, modelDefinitionId, operation) as { status?: string } | undefined
-  if (validation?.status !== 'verified')
+  const validation = model.validation[operation as keyof typeof model.validation]
+  const verified = validation?.status === 'verified' ||
+    (operation === 'text.generate' && model.chatValidation?.text?.status === 'verified')
+  if (!verified)
     refuse(
       'MODEL_NOT_VERIFIED',
       'this model capability has not been verified; validation requires provider access and is not open to external callers'

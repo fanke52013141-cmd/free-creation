@@ -1225,7 +1225,7 @@ describe('2026-11-02 空模型引导统一身份块', () => {
 })
 
 describe('模型目录：已有连接可直接管理模型', () => {
-  const catalog = read('src/renderer/src/gateway/ModelCatalogPanel.tsx')
+  const catalog = read('src/renderer/src/gateway/ModelCatalogEditor.tsx')
   const modelHost = read('src/main/model-host/sqlite-model-host.ts')
   const modelIpc = read('src/main/ipc/models.ipc.ts')
   const contracts = read('src/shared/contracts/index.ts')
@@ -1234,10 +1234,11 @@ describe('模型目录：已有连接可直接管理模型', () => {
     expect(catalog).not.toContain('添加模型步骤')
     expect(catalog).toContain("{ value: 'text', label: '文本模型'")
     expect(catalog).toContain("{ value: 'design', label: '音色设计'")
-    expect(catalog).toContain('编辑连接')
+    expect(catalog).toContain('厂商模板')
     expect(catalog).toContain('拉取可用模型')
     expect(catalog).toContain('export function ModelCatalogEditor')
-    expect(catalog).toContain('if (!close) return editor')
+    expect(catalog).toContain('gw-provider-catalog')
+    expect(catalog).not.toContain('<ModalShell')
   })
 
   it('删除模型会同时清除所有功能绑定与验证记录', () => {
@@ -1247,7 +1248,7 @@ describe('模型目录：已有连接可直接管理模型', () => {
     expect(modelHost).toContain('DELETE FROM model_feature_bindings WHERE model_definition_id = ?')
     expect(modelHost).toContain('DELETE FROM model_validations WHERE model_definition_id = ?')
     expect(modelHost).toContain('DELETE FROM model_definitions WHERE id = ?')
-    expect(catalog).toContain('删除所选（{selected.size}）')
+    expect(catalog).toContain('deleteModels([x.id])')
     expect(catalog).toContain('window.api.models.deleteDefinitions')
   })
 })

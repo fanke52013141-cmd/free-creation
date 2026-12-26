@@ -98,6 +98,7 @@ describe('SQLite user_version migrations', () => {
     expect(schemas.at(45)).toContain('flow_mcp_command_bindings')
     expect(schemas.at(46)).toContain('confirmed_failure')
     expect(schemas.at(47)).toContain('canvas_restore_receipts')
+    expect(schemas.at(48)).toContain('official_flow_overrides')
   })
 
   it('每个迁移整体包在单个事务里：迁移语句与 user_version 推进同提交', () => {
@@ -172,6 +173,13 @@ describe('SQLite user_version migrations', () => {
       sqlite
         .prepare(
           "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'artifact_recipes'"
+        )
+        .get()
+    ).toBeDefined()
+    expect(
+      sqlite
+        .prepare(
+          "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'official_flow_overrides'"
         )
         .get()
     ).toBeDefined()

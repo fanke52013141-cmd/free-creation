@@ -1,3 +1,4 @@
+import { ReasoningEffortSchema } from '@free-creation/model-contracts'
 // 聊天数据解析（从 renderer/nodes/chatData.ts 移入共享层，纯函数无环境依赖）
 import type { ChatMessage } from '../types'
 import { parseChatImageSkill, type ChatImageSkillSettings } from '../chat-image-skill'
@@ -37,7 +38,7 @@ export interface ChatData {
   temperature: number
   maxTokens: number
   /** 推理模型的思考强度；普通模型会忽略此配置。 */
-  reasoningEffort?: 'off' | 'high'
+  reasoningEffort?: import('@free-creation/model-contracts').ReasoningEffort | 'default'
   documents?: ChatDocument[]
   summary?: string
   autoCompress?: boolean
@@ -268,7 +269,7 @@ export function parseChat(text: string): ChatData {
       messages: activeConversation?.messages ?? messages,
       temperature: typeof value.temperature === 'number' ? value.temperature : 0.7,
       maxTokens: typeof value.maxTokens === 'number' ? value.maxTokens : 4096,
-      reasoningEffort: value.reasoningEffort === 'off' ? 'off' : 'high',
+      reasoningEffort: value.reasoningEffort === 'default' ? 'default' : ReasoningEffortSchema.safeParse(value.reasoningEffort).data ?? 'high',
       documents: activeConversation ? (activeConversation.documents ?? []) : documents,
       summary: activeConversation
         ? (activeConversation.summary ?? '')

@@ -56,11 +56,14 @@ describe('节点流条目卡片：无「运行」按钮，编辑名称入口接�
     expect(panelSource).not.toContain('requestWorkflowInput')
   })
 
-  it('卡片动作与组合能力卡片一致：编辑名称 + 删除，点击/拖拽铺开编辑', () => {
-    expect(panelSource).toContain('title="点击铺开到画布编辑，或直接拖到画布"')
-    expect(panelSource).toContain('aria-label={`编辑名称 ${template.name}`}')
-    expect(panelSource).toContain('className="composite-card-settings"')
-    expect(panelSource).toContain('aria-label={`删除节点流条目 ${template.name}`}')
+  it('我的、官方和已发布组合共用单行布局与五个操作', () => {
+    const row = readFileSync(resolve(process.cwd(), 'src/renderer/src/canvas/FlowRow.tsx'), 'utf8')
+    expect(panelSource.match(/<FlowRow\b/g)).toHaveLength(2)
+    expect(row).not.toMatch(/nodeCount|asset-card|onRun/)
+    expect(row).toContain('startDrag(event')
+    expect(row).toContain('onExpand ?? (() => onApply())')
+    expect([...row.matchAll(/\['([^']+)', '/g)].map(match => match[1]))
+      .toEqual(['删除', '复制', '编辑', '铺开画布', '编辑内部节点'])
   })
 
   it('改名走 ModalShell 统一弹窗，空名与同名禁用保存', () => {
@@ -98,10 +101,8 @@ describe('节点流条目卡片：无「运行」按钮，编辑名称入口接�
   })
 
   it('卡片「编辑节点」打开同一个全屏编辑页（不在主画布上铺开改）', () => {
-    expect(panelSource).toContain('aria-label={`编辑节点 ${template.name}`}')
-    expect(panelSource).toContain('className="composite-card-edit"')
     // Template actions are guarded separately from capability editing and canvas insertion.
-    const templateCard = panelSource.match(/<WorkflowCard\b[\s\S]*?\/>/)?.[0]
+    const templateCard = panelSource.match(/<FlowRow\s+key=\{tmpl.id\}[\s\S]*?\/>/)?.[0]
     expect(templateCard).toMatch(/onEditNodes=\{\(\) => void openReviewedTemplateEditor\(tmpl, onEditTemplateNodes\)\}/)
     expect(templateCard).toContain('onApply={(dropScreen) => handleApply(tmpl, dropScreen)}')
     expect(panelSource).toContain('onEditTemplateNodes={setTemplateEdit}')

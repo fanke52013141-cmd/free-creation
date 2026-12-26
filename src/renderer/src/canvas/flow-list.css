@@ -1,0 +1,67 @@
+.workflow-source-filter {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.workflow-source-filter button {
+  min-height: 28px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  padding: 3px 8px;
+  background: transparent;
+  color: var(--txt-dim);
+}
+.workflow-source-filter button[aria-pressed="true"] {
+  background: var(--card);
+  border-color: var(--line);
+  color: var(--txt);
+}
+.flow-list {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 5px;
+  flex: 0 0 auto;
+}
+.flow-row {
+  display: flex;
+  align-items: center;
+  padding: 4px 5px 4px 10px;
+  color: var(--txt);
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+.flow-row button {
+  background: transparent;
+  border: 0;
+  padding: 0;
+  cursor: pointer;
+  border-radius: 5px;
+}
+.flow-row .flow-name {
+  flex: 1;
+  min-width: 0;
+  line-height: 30px;
+  text-align: left;
+  color: inherit;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  margin-right: 4px;
+}
+.flow-action {
+  flex: 0 0 26px;
+  height: 28px;
+  display: grid;
+  place-items: center;
+  color: var(--txt-dim);
+}
+.flow-row .flow-action:hover, .workflow-source-filter button:hover {
+  background: var(--control-hover);
+  color: var(--txt);
+}
+.flow-row .flow-action[title="删除"]:hover { color: var(--red); }
+.flow-row button:focus-visible, .workflow-source-filter button:focus-visible {
+  outline: 2px solid var(--control-focus);
+  outline-offset: -2px;
+}

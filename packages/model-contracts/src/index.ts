@@ -108,6 +108,37 @@ export const CapabilitySchema = z.object({
 })
 export type Capability = z.infer<typeof CapabilitySchema>
 
+export const ReasoningEffortSchema = z.enum(['off', 'low', 'medium', 'high', 'xhigh'])
+export type ReasoningEffort = z.infer<typeof ReasoningEffortSchema>
+export const ChatCheckSchema = z.enum(['text', 'image', 'audio', 'streaming', 'structured', ...ReasoningEffortSchema.options])
+export type ChatCheck = z.infer<typeof ChatCheckSchema>
+export type ModelValidationKey = ModelOperation | `chat:${ChatCheck}`
+export const ChatControlsSchema = z.object({
+  toolCalling: z.boolean().optional(),
+  structuredOutput: z.boolean().optional(),
+  reasoningEfforts: z.array(ReasoningEffortSchema).max(5).default([]),
+  defaultReasoning: ReasoningEffortSchema.optional(),
+  contextWindow: z.number().int().min(1).max(100_000_000).optional(),
+  maxOutputTokens: z.number().int().min(1).max(100_000_000).optional()
+}).strict().refine(
+  value => (!value.defaultReasoning || value.reasoningEfforts.includes(value.defaultReasoning)) &&
+    (!value.contextWindow || !value.maxOutputTokens || value.maxOutputTokens <= value.contextWindow),
+  '默认思考深度须在支持的档位内，输出上限须小于或等于上下文上限'
+)
+export type ChatControls = z.infer<typeof ChatControlsSchema>
+
+export const ChatModelSettingsSchema = z.object({
+  imageInput: z.boolean(),
+  audioInput: z.boolean(),
+  streaming: z.boolean(),
+  controls: ChatControlsSchema
+}).strict()
+export type ChatModelSettings = z.infer<typeof ChatModelSettingsSchema>
+
+export function chatControls(capability: Capability | undefined): ChatControls | undefined {
+  return ChatControlsSchema.safeParse(capability?.controls?.chat).data
+}
+
 /** State of a probe against one concrete connection + model + operation target. */
 export const ValidationStatusSchema = z.enum([
   'unverified',
@@ -152,11 +183,22 @@ export const ModelDefinitionSchema = z.object({
   capabilities: z.array(CapabilitySchema).min(1),
   validation: z.partialRecord(ModelOperationSchema, ModelValidationSnapshotSchema).default({}),
   /** Separate proof; text.generate alone does not establish Agent tool-call support. */
+  chatValidation: z.partialRecord(ChatCheckSchema, ModelValidationSnapshotSchema).optional(),
   agentToolCallingValidation: ModelValidationSnapshotSchema.optional(),
   enabled: z.boolean().default(true),
   metadata: z.record(z.string(), JsonValueSchema).default({})
 })
 export type ModelDefinition = z.infer<typeof ModelDefinitionSchema>
+
+export function hasVerifiedChatInput(
+  model: Pick<ModelDefinition, 'enabled' | 'capabilities' | 'validation' | 'chatValidation'>,
+  kind: 'image' | 'audio'
+): boolean {
+  return model.enabled &&
+    model.capabilities.some(capability =>
+      capability.operation === 'text.generate' && capability.acceptedAssetKinds.includes(kind)
+    ) && (model.chatValidation?.[kind]?.status ?? model.validation['text.generate']?.status) === 'verified'
+}
 
 /** Maps a product feature to one verified model operation without coupling it to a UI or node system. */
 export const FeatureBindingSchema = z.object({

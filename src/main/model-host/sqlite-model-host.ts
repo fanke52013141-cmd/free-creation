@@ -1,3 +1,4 @@
+import { ChatCheckSchema, ChatControlsSchema, type ModelValidationKey } from '@free-creation/model-contracts'
 import { isRelayImageBase, isRelayImageModel, relayImageCapability } from '../../shared/relay-image'
 import { relayEnvSecret } from '../gateway/relay-image-env'
 // Desktop host for the new model module. It starts from its own tables and never reads or
@@ -281,6 +282,10 @@ export class SqliteModelHost
     const mergedCapabilities = isRelayImageBase(connection.base_url) || existing?.id === input.id
       ? input.capabilities
       : [...previousCapabilities.filter((old) => !input.capabilities.some((next) => next.operation === old.operation)), ...input.capabilities]
+    for (const capability of mergedCapabilities) {
+      if (capability.operation === 'text.generate' && capability.controls?.chat !== undefined)
+        ChatControlsSchema.parse(capability.controls.chat)
+    }
     const definitionId = existing?.id ?? input.id
     const previousTextCapability = previousCapabilities.find((item) => item.operation === 'text.generate')
     const nextTextCapability = mergedCapabilities.find((item) => item.operation === 'text.generate')
@@ -316,6 +321,8 @@ export class SqliteModelHost
     if (toolCallingDefinitionChanged)
       this.db.prepare('DELETE FROM agent_tool_calling_validations WHERE model_definition_id = ?').run(definitionId)
     this.db.prepare("DELETE FROM model_validations WHERE model_definition_id=? AND status='validating'").run(definitionId)
+    if (changedOperations.has('text.generate'))
+      this.db.prepare("DELETE FROM model_validations WHERE model_definition_id = ? AND operation LIKE 'chat:%'").run(definitionId)
     for (const operation of changedOperations) {
       this.db.prepare('DELETE FROM model_validations WHERE model_definition_id = ? AND operation = ?').run(definitionId, operation)
       this.db.prepare('DELETE FROM model_feature_bindings WHERE model_definition_id = ? AND operation = ?').run(definitionId, operation)
@@ -355,8 +362,9 @@ export class SqliteModelHost
     const model = this.db.prepare('SELECT model_id, connection_id FROM model_definitions WHERE id = ?').get(input.modelDefinitionId) as { model_id: string; connection_id: string } | undefined
     if (!model || model.connection_id !== input.connectionId) throw new Error('功能引用的模型不存在或不属于该连接')
     const validation = this.db.prepare(`SELECT status FROM model_validations
-      WHERE connection_id = ? AND model_definition_id = ? AND operation = ?`).get(
-      input.connectionId, input.modelDefinitionId, input.operation
+      WHERE connection_id = ? AND model_definition_id = ? AND (operation = ? OR (? = 'text.generate' AND operation = 'chat:text'))
+      ORDER BY CASE WHEN status = 'verified' THEN 0 ELSE 1 END LIMIT 1`).get(
+      input.connectionId, input.modelDefinitionId, input.operation, input.operation
     ) as { status: string } | undefined
     if (validation?.status !== 'verified') throw new Error('该模型能力尚未通过验证，不能被功能引用')
     const now = new Date().toISOString()
@@ -401,15 +409,19 @@ export class SqliteModelHost
   }
 
   private modelFromRow(row: ModelRow): ModelDefinition {
-    const validationRows = this.db.prepare('SELECT operation, status, checked_at, verified_at, message FROM model_validations WHERE model_definition_id = ? AND connection_id = ?').all(row.id, row.connection_id) as Array<{ operation: ModelOperation; status: 'unverified' | 'validating' | 'verified' | 'failed' | 'unsupported'; checked_at: string | null; verified_at: string | null; message: string | null }>
+    const validationRows = this.db.prepare('SELECT operation, status, checked_at, verified_at, message FROM model_validations WHERE model_definition_id = ? AND connection_id = ?').all(row.id, row.connection_id) as Array<{ operation: ModelValidationKey; status: 'unverified' | 'validating' | 'verified' | 'failed' | 'unsupported'; checked_at: string | null; verified_at: string | null; message: string | null }>
     const validation: ModelDefinition['validation'] = {}
+    const chatValidation: NonNullable<ModelDefinition['chatValidation']> = {}
     for (const item of validationRows) {
-      validation[item.operation] = {
+      const snapshot: ModelValidationSnapshot = {
         status: item.status,
         ...(item.checked_at ? { checkedAt: item.checked_at } : {}),
         ...(item.verified_at ? { verifiedAt: item.verified_at } : {}),
         ...(item.message ? { message: item.message } : {})
       }
+      const chatCheck = ChatCheckSchema.safeParse(item.operation.slice(5))
+      if (item.operation.startsWith('chat:') && chatCheck.success) chatValidation[chatCheck.data] = snapshot
+      else if (!item.operation.startsWith('chat:')) validation[item.operation as ModelOperation] = snapshot
     }
     const agentValidation = this.db.prepare(`SELECT v.status, v.message, v.checked_at, v.verified_at,
       v.connection_revision, v.model_revision, c.agent_tool_calling_revision AS current_connection_revision
@@ -436,6 +448,7 @@ export class SqliteModelHost
       capabilities: json<Capability[]>(row.capabilities_json, []),
       validation,
       agentToolCallingValidation,
+      ...(Object.keys(chatValidation).length ? { chatValidation } : {}),
       metadata: json(row.metadata_json, {}),
       enabled: Boolean(row.enabled)
     }
@@ -491,8 +504,12 @@ export class SqliteModelHost
     return decryptSecret(row.secret_ref) || null
   }
 
-  async getValidation(connectionId: string, modelDefinitionId: string, operation: ModelOperation): Promise<ValidationRecord | null> {
-    const row = this.db.prepare('SELECT * FROM model_validations WHERE connection_id = ? AND model_definition_id = ? AND operation = ?').get(connectionId, modelDefinitionId, operation) as
+  async getValidation(connectionId: string, modelDefinitionId: string, operation: ModelValidationKey): Promise<ValidationRecord | null> {
+    const row = this.db.prepare(`SELECT * FROM model_validations
+      WHERE connection_id = ? AND model_definition_id = ?
+        AND (operation = ? OR (? = 'text.generate' AND operation = 'chat:text'))
+      ORDER BY CASE WHEN status = 'verified' THEN 0 ELSE 1 END, checked_at DESC LIMIT 1`)
+      .get(connectionId, modelDefinitionId, operation, operation) as
       | { status: ValidationRecord['status']; message: string | null; action: string | null; checked_at: string; verified_at: string | null }
       | undefined
     return row ? { connectionId, modelDefinitionId, operation, status: row.status, message: row.message ?? undefined, action: row.status === 'validating' ? undefined : row.action ?? undefined, checkedAt: row.checked_at, verifiedAt: row.verified_at ?? undefined } : null
@@ -531,7 +548,7 @@ export class SqliteModelHost
   beginValidation(
     connectionId: string,
     modelDefinitionId: string,
-    operation: ModelOperation,
+    operation: ModelValidationKey,
     checkedAt: string
   ): ValidationAttempt | null {
     const token = randomUUID()
@@ -550,9 +567,11 @@ export class SqliteModelHost
     let original = snapshot()
     if (!original) return () => false
     let lock: ProcessLock | undefined
-    if (isCliMediaProtocol(original.protocol)) {
+    const cli = isCliMediaProtocol(original.protocol)
+    if (cli || operation.startsWith('chat:')) {
       try {
-        lock = acquireProcessLock('cli-model-validation:' + JSON.stringify([connectionId, original.model, operation]), this.db)
+        lock = acquireProcessLock((cli ? 'cli-model-validation:' : 'chat-model-validation:') +
+          JSON.stringify([connectionId, original.model, operation]), this.db)
       } catch (error) {
         if (error instanceof GraphWriteInProgressError) return null
         throw error
@@ -587,7 +606,7 @@ export class SqliteModelHost
       }
       if (lock) {
         const owned = lock
-        attempt.admissionToken = token
+        if (cli) attempt.admissionToken = token
         attempt.release = () => owned.release()
         attempt.isCurrent = () => {
           try {

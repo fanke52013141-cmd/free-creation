@@ -165,7 +165,7 @@ export interface ChatInput {
   messages: ChatMessage[]
   temperature?: number
   maxTokens?: number
-  reasoningEffort?: 'high'
+  reasoningEffort?: import('@free-creation/model-contracts').ReasoningEffort
   nodeAgent?: import('../engine/skill-agent').NodeAgentRequest
   imageSkill?: import('../chat-image-skill').ChatImageSkillTarget
   /** 诊断关联（L03）：renderer 生成 requestId，一次逻辑对话一个；不含正文。 */

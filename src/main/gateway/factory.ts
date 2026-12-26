@@ -1,3 +1,6 @@
+import { simulateStreamingMiddleware, wrapLanguageModel } from 'ai'
+import { SqliteModelHost } from '../model-host/sqlite-model-host'
+import { getDb } from '../store/db'
 import { RELAY_IMAGE_MODELS, isRelayImageBase } from '../../shared/relay-image'
 // 模型工厂：按供应商配置创建 AI SDK 实例。
 // 全部文本/图片走 @ai-sdk/openai-compatible（调研结论：官方厂商端点均 OpenAI 兼容，
@@ -77,7 +80,12 @@ export async function createChatModel(
 ): Promise<LanguageModel> {
   const p = await requireProvider(providerId)
   if (isRelayImageBase(p.baseURL)) throw new GatewayError('INVALID_INPUT', '此连接仅文生图，不支持对话')
-  return createCompatible(p, trustedFinalFetch).chatModel(modelId)
+  const model = createCompatible(p, trustedFinalFetch).chatModel(modelId)
+  const definition = new SqliteModelHost(getDb()).listModels(providerId).find(item => item.enabled && item.modelId === modelId)
+  const capability = definition?.capabilities.find(item => item.operation === 'text.generate')
+  return capability?.streaming === false
+    ? wrapLanguageModel({ model, middleware: simulateStreamingMiddleware() })
+    : model
 }
 
 export async function createImageModel(providerId: string, modelId: string): Promise<ImageModel> {

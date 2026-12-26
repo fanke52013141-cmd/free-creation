@@ -38,3 +38,9 @@ Vidu、即梦是模型供应商的本机 CLI 协议，与 Free Creation 对外 C
 - [02 能力矩阵](./02-capability-matrix.md)、[03 门禁设计](./03-change-enforcement.md)、[15 开发计划](./15-gui-cli-mcp-parity-plan.md)和[16 节点动作规划](./16-node-action-coverage.md)保留早期阶段、故障和迁移依据；当前完整动作以机器清单及映射为准。
 - [14 能力快照](./14-current-capabilities.md)是 2026-11-07 的记录。历史交付按主题查看：[A0+A1](./05-a0-a1-minimal-delivery.md)、[图与运行](./18-graph-access-delivery.md)、[资源包传输](./24-transfer-delivery.md)、[Flow 命令](./29-flow-commands-delivery.md)、[三入口门禁](./33-three-entry-parity-gate.md)。
 - 保留 [62 人工 runbook](./62-manual-runbook.md) 的原试验范围；新调用按现行指南的幂等、确认、失败/未知规则，不按旧请求样例原封照发。
+
+### 文本模型高级配置
+
+`model.definition.save` 的文本能力可设置 `streaming`、`acceptedAssetKinds` 及 `controls.chat`。高级字段包括 `toolCalling`、`structuredOutput`、`reasoningEfforts`、`defaultReasoning`、`contextWindow` 和 `maxOutputTokens`。`model.definition.list` 返回可选的 `chatControls` 和单项验证状态 `chatValidation`。用 `model.validate` 的可选 `chatCheck` 验证文本、图片、音频、流式、JSON 或单个思考档位。工具调用继续用 `model.validateAgentToolCalling`。请求字段保持加性兼容，网络和费用确认维持现行要求。检测验证已保存连接接受具体请求，档位检测无法观测供应商内部计算过程。文本传输采用 Chat Completions，视频审核使用抽帧。
+
+原「模型供应商」面板中新增的文本模型也可就地配置和保存。`provider.save` 接受可选的 `models[].chatSettings`，分别记录图片、音频、流式以及 `controls`。CLI/MCP 使用同一供应商保存路径。旧客户端可省略新字段，模型目录继续维护对应的能力验证。

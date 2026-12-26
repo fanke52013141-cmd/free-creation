@@ -1,3 +1,4 @@
+import { listOfficialFlowTemplates } from '@shared/official-flows'
 // 浏览器直连 vite dev 时的 window.api 模拟：Electron 内 preload 已提供真实 api，
 // 此 mock 仅在开发期用浏览器验证画布交互；媒体仅保存在当前浏览器会话。
 import type { MediaAsset, ProjectMeta, ProjectFile, ProviderSummary } from '@shared/types'
@@ -122,7 +123,7 @@ export function installBrowserMock(): void {
   const rawProviders = readSession(providersKey, defaultProviders)
   const hasToapis = rawProviders.some((p) => p.specId === 'toapis' || p.id === 'mock-toapis')
   const providers = hasToapis ? rawProviders : [defaultProviders[0], ...rawProviders]
-  const templates: Array<Record<string, unknown>> = []
+  const templates: Array<Record<string, unknown>> = listOfficialFlowTemplates().map(item => ({ ...item }))
   const snapshots: Array<Record<string, unknown> & { projectId: string }> = []
   let palettePreferences: PalettePreferences = defaultPalettePreferences()
   // 浏览器演示没有 SQLite，因此只在当前页内存中模拟这一 API；绝不写入 localStorage。
@@ -650,7 +651,7 @@ export function installBrowserMock(): void {
     workspace: {
       listTemplates: () =>
         // F16-legacy：演示模板存的是宽松 Record，形状分歧局部 cast
-        Promise.resolve({ ok: true, data: templates }) as unknown as ReturnType<
+        Promise.resolve({ ok: true, data: structuredClone(templates) }) as unknown as ReturnType<
           WindowApi['workspace']['listTemplates']
         >,
       // F16-legacy：演示模板存的是宽松 Record（接口无索引签名，参数型不兼容），整体 cast

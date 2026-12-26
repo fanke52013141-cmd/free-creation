@@ -8,7 +8,6 @@ import { Toast } from './components/Toast'
 import { TopNotice } from './components/TopNotice'
 import { ConfirmDialog } from './components/ConfirmDialog'
 import { ProviderSettingsPanel } from './gateway/ProviderSettingsPanel'
-import { ModelCatalogPanel } from './gateway/ModelCatalogPanel'
 import { desktopOwner } from './canvas/desktop-routing'
 import { prepareCanvasDeparture } from './canvas/canvas-navigation'
 import { committedCanvasOpenVersion } from './canvas/agent-open-receipt'
@@ -282,7 +281,6 @@ export default function App(): React.JSX.Element {
       <TopNotice />
       <ConfirmDialog />
       <ProviderSettingsPanel />
-      <ModelCatalogPanel />
     </AppErrorBoundary>
   )
 }

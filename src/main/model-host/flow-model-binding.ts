@@ -1,4 +1,4 @@
-import type { Connection, ModelDefinition } from '@free-creation/model-contracts'
+import { chatControls, type Connection, type ModelDefinition } from '@free-creation/model-contracts'
 import { supportsSampledVideoReview } from '../../shared/agent-flow/video-review'
 import { supportsReviewAudioInput } from '../../shared/agent-flow/media-review'
 import { AgentRuntimeError } from '../../shared/agent-flow/runtime-contracts'
@@ -51,15 +51,12 @@ export async function resolveFlowToolModelBinding(
   const capability = definition && textCapability(definition)
   if (!definition?.enabled || !capability)
     throw new AgentRuntimeError('AGENT_MODEL_UNAVAILABLE', 'model-capability')
-  if (definition.agentToolCallingValidation?.status !== 'verified')
+  if (definition.agentToolCallingValidation?.status !== 'verified' || chatControls(capability)?.toolCalling === false)
     throw new AgentRuntimeError('AGENT_MODEL_TOOL_UNVERIFIED', 'model-capability')
   if (stage === 'preflight') {
     // Preserve preflight's original generic error and first-declared operation evidence.
-    const verified = definition.validation['text.generate']?.status === 'verified'
-    if (
-      (requirements.image && (!capability.acceptedAssetKinds.includes('image') || !verified)) ||
-      (requirements.audio && (!capability.acceptedAssetKinds.includes('audio') || !verified))
-    )
+    if ((requirements.image && !supportsSampledVideoReview(definition)) ||
+        (requirements.audio && !supportsReviewAudioInput(definition)))
       throw new AgentRuntimeError('AGENT_MODEL_UNAVAILABLE', 'model-capability')
   } else {
     if (requirements.image && !supportsSampledVideoReview(definition))

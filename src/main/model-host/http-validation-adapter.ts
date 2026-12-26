@@ -1,3 +1,5 @@
+import { reasoningParameters } from '../../shared/model-reasoning'
+import { chatControls, type ChatCheck } from '@free-creation/model-contracts'
 import { isRelayImageBase, isRelayImageModel } from '../../shared/relay-image'
 import { requestRelayPng } from '../gateway/relay-image'
 import { arkAudioEndpoint, buildArkAudioBody, arkArtifacts } from '../gateway/seed-audio-ark'
@@ -146,19 +148,29 @@ function pathFor(operation: ModelOperation, protocol: string): string | null {
   }
 }
 
+function canProbeChat(request: ProviderValidationRequest, check: ChatCheck): boolean {
+  const capability = request.model.capabilities.find(item => item.operation === 'text.generate')
+  const controls = chatControls(capability)
+  if (check === 'text') return true
+  if (check === 'image' || check === 'audio') return capability?.acceptedAssetKinds.includes(check) === true
+  if (check === 'streaming') return capability?.streaming === true
+  if (check === 'structured') return controls?.structuredOutput === true
+  return controls?.reasoningEfforts.includes(check) === true
+}
+
 function requestFor(request: ProviderValidationRequest): { url: string; body: JsonRecord } | null {
   if (request.operation === 'speech.synthesize' && request.model.modelId === ARK_AUDIO_MODEL) {
     if (request.connection.protocol !== 'volcengine') return null
     return { url: arkAudioEndpoint(request.connection.baseUrl),
       body: buildArkAudioBody('验证', DEFAULT_SPEECH_CONFIG, '', []) }
   }
-  const vision = wantsImageInput(request.model, request.operation)
-  const audio = wantsAudioInput(request.model, request.operation)
+  const vision = request.chatCheck ? request.chatCheck === 'image' : wantsImageInput(request.model, request.operation)
+  const audio = request.chatCheck ? request.chatCheck === 'audio' : wantsAudioInput(request.model, request.operation)
   // The desktop chat gateway currently sends OpenAI-compatible messages. Do not certify a
   // native protocol's vision route until its normal execution route accepts the same payload.
   if (
     (vision || audio) &&
-    !['openai', 'openai-compatible', 'openrouter', 'custom'].includes(request.connection.protocol)
+    !['openai', 'openai-compatible', 'openrouter', 'toapis', 'custom'].includes(request.connection.protocol)
   )
     return null
   if (request.connection.protocol === 'minimax' && request.operation === 'speech.synthesize') {
@@ -212,7 +224,22 @@ function requestFor(request: ProviderValidationRequest): { url: string; body: Js
       }
     }
   }
+  const check = request.chatCheck
+  if (check) {
+    body.max_tokens = Math.min(chatControls(request.model.capabilities.find(item => item.operation === 'text.generate'))?.maxOutputTokens ?? 256, 256)
+    body.stream = check === 'streaming'
+    if (check === 'structured') {
+      body.response_format = { type: 'json_object' }
+      body.messages = [{ role: 'user', content: 'Reply with a JSON object with the key ok set to true.' }]
+    }
+    if (check === 'off' || check === 'low' || check === 'medium' || check === 'high' || check === 'xhigh')
+      Object.assign(body, reasoningParameters(request.model.modelId, check))
+  }
   return path ? { url: `${trimUrl(request.connection.baseUrl)}${path}`, body } : null
+}
+
+function responseObject(body: string): JsonRecord {
+  try { return parseProtocolJson(body) ?? {} } catch { return {} }
 }
 
 function responseText(body: string): string {
@@ -306,7 +333,7 @@ export class HttpValidationAdapter implements ProviderAdapter {
     if (request.operation === 'voice.clone') return validateMiniMaxVoiceClone(request)
     if (
       wantsImageInput(request.model, request.operation) &&
-      !['openai', 'openai-compatible', 'openrouter', 'custom'].includes(request.connection.protocol)
+      !['openai', 'openai-compatible', 'openrouter', 'toapis', 'custom'].includes(request.connection.protocol)
     ) {
       return {
         status: 'unsupported',
@@ -316,7 +343,7 @@ export class HttpValidationAdapter implements ProviderAdapter {
     }
     if (
       wantsAudioInput(request.model, request.operation) &&
-      !['openai', 'openai-compatible', 'openrouter', 'custom'].includes(request.connection.protocol)
+      !['openai', 'openai-compatible', 'openrouter', 'toapis', 'custom'].includes(request.connection.protocol)
     ) {
       return {
         status: 'unsupported',
@@ -328,6 +355,8 @@ export class HttpValidationAdapter implements ProviderAdapter {
       status: 'unsupported', message: '正式调用只支持 OpenAI 兼容协议，不能用原生协议响应证明可用',
       action: '请使用同一供应商提供的 OpenAI 兼容连接'
     }
+    if (request.chatCheck && !canProbeChat(request, request.chatCheck))
+      return { status: 'unsupported', message: '请先在模型设置中启用这项能力' }
     const outgoing = requestFor(request)
     if (!outgoing)
       return {
@@ -372,8 +401,11 @@ export class HttpValidationAdapter implements ProviderAdapter {
     }
     signal.throwIfAborted()
     const bodyWithPolicy = glmRequestBody(outgoing.url, outgoing.body)
+    if (request.chatCheck === 'off' && bodyWithPolicy !== outgoing.body)
+      return { status: 'unsupported', message: '此连接的 GLM 模型始终使用思考模式' }
     // A one-token probe cannot establish a usable reply from an always-thinking model.
     if (bodyWithPolicy !== outgoing.body) bodyWithPolicy.max_tokens = 256
+    await request.beforeSubmit?.()
     const response = await fetch(outgoing.url, {
       method: 'POST',
       headers: authHeaders(request),
@@ -388,8 +420,21 @@ export class HttpValidationAdapter implements ProviderAdapter {
       return { status: 'failed', message: '未收到可用音频' }
     }
     const body = await response.text().catch(() => '')
+    if (request.chatCheck === 'streaming') {
+      const streaming = response.ok && response.headers.get('content-type')?.includes('text/event-stream') &&
+        body.split(/\r?\n/).some(line => {
+          if (!line.startsWith('data:') || line.slice(5).trim() === '[DONE]') return false
+          const choice = (responseObject(line.slice(5)).choices as JsonRecord[] | undefined)?.[0]
+          const text = (choice?.delta as JsonRecord | undefined)?.content
+          return typeof text === 'string' && text.trim().length > 0
+        })
+      return streaming ? { status: 'verified', message: '已收到流式文本分片' } : { status: 'failed', message: '未收到可用的流式文本分片' }
+    }
     const finding = responseMessage(response.status, body)
-    if (finding.status !== 'verified') return finding
+    if (finding.status !== 'verified') {
+      if (!request.chatCheck) return finding
+      return { status: 'failed', message: `供应商未完成该检测（HTTP ${response.status}）` }
+    }
     const payload = parseProtocolJson(body)
     const state = receiptState(payload)
     const noReceipt = { status: 'failed' as const, message: '模型未返回有效的操作结果或任务号，不能确认此能力' }
@@ -419,6 +464,17 @@ export class HttpValidationAdapter implements ProviderAdapter {
     }
     const answer = responseText(body)
     if (!answer.trim()) return { status: 'failed', message: '模型未返回可用正文，不能确认此能力已通过验证' }
+    if (request.chatCheck === 'structured')
+      return responseObject(answer).ok === true
+        ? { status: 'verified', message: '已收到符合要求的 JSON 对象' } : noReceipt
+    if (request.chatCheck === 'image')
+      return /^(?:red|红色?)[.!。]?$/iu.test(answer.trim())
+        ? { status: 'verified', message: '模型已正确识别测试图片' } : noReceipt
+    if (request.chatCheck === 'audio')
+      return /^tone[.!]?$/iu.test(answer.trim())
+        ? { status: 'verified', message: '模型已正确识别测试音调' } : noReceipt
+    if (request.chatCheck)
+      return { status: 'verified', message: request.chatCheck === 'text' ? '已收到文本' : '该思考参数已被接口接受并返回正文' }
     if (!wantsImageInput(request.model, request.operation) && !wantsAudioInput(request.model, request.operation))
       return { status: 'verified', message: '模型已返回非空文本' }
     const visionVerified =

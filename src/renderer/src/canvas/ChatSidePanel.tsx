@@ -1,3 +1,4 @@
+import { ReasoningEffortSchema } from '@free-creation/model-contracts'
 // 对话始终在场，设置并排显示；模型仅由注册执行器调用。
 import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
@@ -80,9 +81,10 @@ export function ChatSidePanel({ editor, shapeId, onClose }: ChatSidePanelProps):
       !model.option &&
       !messages.some((message) => message.images?.length))
   const dialogStateRef = useRef({ showSettings, onClose, preview, fullscreen, closePreview })
-  const selectedModelSupportsReasoning = Boolean(
-    model.option && isReasoningModelId(model.option.model.id)
-  )
+  const reasoningEfforts = model.option?.model.reasoningEfforts ??
+    (model.option && isReasoningModelId(model.option.model.id) ? ['high'] as const : [])
+  const reasoningLabel = { off: '关闭', low: '低', medium: '中', high: '高', xhigh: '极高' }
+
 
   useEffect(() => {
     dialogStateRef.current = { showSettings, onClose, preview, fullscreen, closePreview }
@@ -228,7 +230,7 @@ export function ChatSidePanel({ editor, shapeId, onClose }: ChatSidePanelProps):
             <option value="">使用生图功能默认模型</option>
             {imageOptions.map((option) => (
               <option key={option.key} value={option.key}>
-                {option.label}
+                {option.label}{option.model.imageInput === true ? ' · 支持识图' : ''}
               </option>
             ))}
           </AppSelect>
@@ -239,15 +241,17 @@ export function ChatSidePanel({ editor, shapeId, onClose }: ChatSidePanelProps):
           高级参数
           <Icon name="chevron-down" size={14} />
         </summary>
-        {selectedModelSupportsReasoning && (
-          <label className="chat-dialog-toggle">
-            <input
-              type="checkbox"
-              disabled={running}
-              checked={data.reasoningEffort !== 'off'}
-              onChange={(event) => save({ reasoningEffort: event.target.checked ? 'high' : 'off' })}
-            />
-            显示模型返回的思考过程
+        {reasoningEfforts.length > 0 && (
+          <label>
+            <span className="chat-dialog-parameter-name">思考深度</span>
+            <AppSelect disabled={running} value={reasoningEfforts.some(item => item === data.reasoningEffort)
+              ? data.reasoningEffort : 'default'} onChange={event => {
+              const effort = ReasoningEffortSchema.safeParse(event.target.value).data
+              save({ reasoningEffort: effort ?? 'default' })
+            }}>
+              <option value="default">模型默认</option>
+              {reasoningEfforts.map(effort => <option key={effort} value={effort}>{reasoningLabel[effort]}</option>)}
+            </AppSelect>
           </label>
         )}
         <label>

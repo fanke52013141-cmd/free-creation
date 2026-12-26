@@ -79,6 +79,7 @@ beforeEach(async () => {
 })
 
 afterEach(() => {
+  vi.unstubAllGlobals()
   setActiveVault(null)
   closeDb()
   if (originalDirectory === undefined) delete process.env.CANVAS_DATA_DIR
@@ -113,6 +114,75 @@ describe('模型连接与受控凭据写入', () => {
     expect(ask).toHaveBeenCalledTimes(2)
     expect(JSON.stringify(events)).not.toContain('fixture-private-cookie')
   })
+  it('原供应商表单与 provider.save 共用文本模型高级配置', async () => {
+    const input = {
+      id: 'inline-provider', specId: 'relay', name: '原供应商', baseUrl: 'https://example.invalid/v1',
+      apiKey: SECRET_MARKER,
+      models: [{ id: 'text-model', name: '文本模型', chatSettings: {
+        imageInput: true, audioInput: false, streaming: false,
+        controls: { reasoningEfforts: ['medium'], defaultReasoning: 'medium', maxOutputTokens: 8192 }
+      } }]
+    }
+    const added = await write('provider.save', input)
+    expect(added.status, JSON.stringify(added.error)).toBe('completed')
+    const list = async () => (await call('model.definition.list', { connectionId: 'legacy-inline-provider' })).data
+    expect(await list()).toMatchObject({ models: [{
+      chatControls: { defaultReasoning: 'medium', maxOutputTokens: 8192 },
+      capabilities: [{ operation: 'text.generate', streaming: false, acceptedAssetKinds: ['image'] }]
+    }] })
+    const olderClient = await write('provider.save', { ...input, apiKey: undefined, models: [{ id: 'text-model', name: '改名' }] })
+    expect(olderClient.status, JSON.stringify(olderClient.error)).toBe('completed')
+    expect(await list()).toMatchObject({ models: [{ name: '改名', chatControls: { maxOutputTokens: 8192 } }] })
+    expect(JSON.stringify(events)).not.toContain(SECRET_MARKER)
+  })
+
+  it('单项验证保留独立结果，且更改模型能力后旧结果失效', async () => {
+    expect((await write('model.connection.save', connectionInput({ apiKey: SECRET_MARKER }))).status).toBe('completed')
+    const definition = {
+      id: 'advanced-text', connectionId: 'conn-test', modelId: 'fixture-text', name: '文本模型',
+      capabilities: [{
+        operation: 'text.generate', streaming: true, acceptedAssetKinds: ['image'],
+        controls: { chat: { reasoningEfforts: ['medium'], defaultReasoning: 'medium', maxOutputTokens: 128 } }
+      }]
+    }
+    expect((await write('model.definition.save', definition)).status).toBe('completed')
+    const requests = vi.fn(async (_url: string, init: RequestInit) => {
+      const body = JSON.parse(String(init.body))
+      return Response.json({ choices: [{ message: { content: body.reasoning_effort ? 'fixture-answer' : 'red' } }] })
+    })
+    vi.stubGlobal('fetch', requests)
+    const request = { connectionId: 'conn-test', modelDefinitionId: 'advanced-text',
+      operation: 'text.generate', chatCheck: 'image', confirmNetwork: true }
+    expect((await write('model.validate', request)).error?.code).toBe('COST_CONFIRM_REQUIRED')
+    expect(requests).not.toHaveBeenCalled()
+    const checked = await write('model.validate', { ...request, confirmCost: true })
+    expect(checked.data, JSON.stringify(checked.error)).toMatchObject({ chatCheck: 'image', chatStatus: 'verified' })
+    expect((await write('model.validate', { ...request, chatCheck: 'medium', confirmCost: true })).data)
+      .toMatchObject({ chatCheck: 'medium', chatStatus: 'verified' })
+    expect((await call('model.definition.list', { connectionId: 'conn-test' })).data).toMatchObject({
+      models: [{ chatValidation: { image: 'verified', medium: 'verified' }, chatControls: { maxOutputTokens: 128 } }]
+    })
+    const { chatRequestSettings } = await import('../src/main/gateway/chat-capabilities')
+    const message = { role: 'user' as const, content: 'fixture', images: [{
+      mediaId: 'project-image', mediaPath: 'fixture.png', name: 'fixture.png', mime: 'image/png'
+    }] }
+    const input = { providerId: 'conn-test', modelId: 'fixture-text', messages: [message], maxTokens: 512 }
+    expect(chatRequestSettings(input)).toMatchObject({
+      maxOutputTokens: 128, providerOptions: { 'conn-test': { reasoningEffort: 'medium' } }
+    })
+    expect(chatRequestSettings({ ...input, reasoningEffort: 'high' }).providerOptions).toBeUndefined()
+    expect(JSON.stringify(events)).not.toMatch(/fixture-answer|FAKE-CREDENTIAL-MARKER/)
+    const updated = { ...definition, capabilities: [{
+      ...definition.capabilities[0], controls: { chat: { reasoningEfforts: ['low'] } }
+    }] }
+    expect((await write('model.definition.save', updated)).status).toBe('completed')
+    const list = (await call('model.definition.list', { connectionId: 'conn-test' })).data as {
+      models: Array<{ chatValidation?: unknown }>
+    }
+    expect(list.models[0].chatValidation).toBeUndefined()
+    expect(() => chatRequestSettings(input)).toThrow('尚未验证图片输入')
+  })
+
   it('写入连接与密钥：明文不回传、不进事件，密钥进入设备绑定密钥库', async () => {
     const response = await write(
       'model.connection.save',

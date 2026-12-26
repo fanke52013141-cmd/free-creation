@@ -1,3 +1,4 @@
+import { ChatCheckSchema } from '@free-creation/model-contracts'
 import { z } from 'zod'
 import { CapabilitySchema } from '@free-creation/model-contracts'
 import { identifier, LONG_RESPONSE_TIMEOUT_MS, MODEL_RESPONSE_TIMEOUT_MS } from './common'
@@ -41,6 +42,7 @@ export const PROVIDER_NETWORK_OPERATIONS = {
         connectionId: identifier,
         modelDefinitionId: identifier,
         operation: z.string().min(1).max(60),
+        chatCheck: ChatCheckSchema.optional(),
         confirmNetwork: z.boolean().optional(),
         confirmCost: z.boolean().optional()
       })
@@ -91,6 +93,8 @@ export const PROVIDER_NETWORK_OUTPUTS = {
       modelDefinitionId: identifier,
       operation: z.string().max(60),
       status: z.enum(['verified', 'failed', 'pending']),
+      chatCheck: ChatCheckSchema.optional(),
+      chatStatus: z.enum(['verified', 'failed', 'unsupported', 'validating']).optional(),
       message: z.string().max(400)
     })
     .strict(),

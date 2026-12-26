@@ -50,6 +50,36 @@ function connection(protocol: Connection['protocol'] = 'openai-compatible'): Con
 afterEach(() => vi.unstubAllGlobals())
 
 describe('text model with image input', () => {
+  it('probes streaming, JSON and individual thinking levels without sending media', async () => {
+    const requests: Record<string, unknown>[] = []
+    vi.stubGlobal('fetch', vi.fn(async (_url: string, options: RequestInit) => {
+      const body = JSON.parse(String(options.body))
+      requests.push(body)
+      if (body.stream) return new Response('data: {"choices":[{"delta":{"content":"ok"}}]}\n\ndata: [DONE]\n\n', {
+        headers: { 'content-type': 'text/event-stream' }
+      })
+      return Response.json({ choices: [{ message: { content: body.response_format ? '{"ok":true}' : 'ok' } }] })
+    }))
+    const adapter = new HttpValidationAdapter()
+    const definition = model(true, true)
+    definition.capabilities[0].controls.chat = {
+      reasoningEfforts: ['medium'], structuredOutput: true, maxOutputTokens: 128
+    }
+    const request = {
+      connection: connection(), model: definition, operation: 'text.generate' as const,
+      target: { connectionId: definition.connectionId, modelId: definition.modelId, operation: 'text.generate' as const },
+      secret: 'fixture'
+    }
+    for (const chatCheck of ['streaming', 'structured', 'medium'] as const)
+      expect(await adapter.validate({ ...request, chatCheck })).toMatchObject({ status: 'verified' })
+    expect(requests[0]).toMatchObject({ stream: true })
+    expect(requests[1]).toMatchObject({ response_format: { type: 'json_object' } })
+    expect(requests[2]).toMatchObject({ reasoning_effort: 'medium', max_tokens: 128, stream: false })
+    expect(JSON.stringify(requests)).not.toMatch(/image_url|input_audio/)
+    expect(await adapter.validate({ ...request, chatCheck: 'high' })).toMatchObject({ status: 'unsupported' })
+    expect(requests).toHaveLength(3)
+  })
+
   it('requires real GLM text and keeps thinking probes within a small explicit budget', async () => {
     const bodies: Record<string, unknown>[] = []
     vi.stubGlobal(

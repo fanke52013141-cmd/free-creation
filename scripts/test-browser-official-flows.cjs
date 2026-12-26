@@ -161,6 +161,8 @@ async function main() {
     })
     const picker = page.getByRole('button', { name: '打开节点流', exact: true })
     await picker.click()
+    const officialTab = page.getByRole('button', { name: '官方', exact: true })
+    await officialTab.click()
     const official = page.locator('[data-official-flow-id]')
     await official.first().waitFor()
     const entries = await official.evaluateAll((nodes) =>
@@ -180,7 +182,10 @@ async function main() {
       requests = 0,
       vision = 0
     for (const [index, entry] of entries.entries()) {
-      if (!(await official.first().isVisible())) await picker.click()
+      if (!(await official.first().isVisible())) {
+        if (!(await officialTab.isVisible())) await picker.click()
+        await officialTab.click()
+      }
       const before = await page.evaluate(() => window.officialQA.read())
       const prior = new Set(before.nodes.map((n) => n[0]))
       await page.locator('[data-official-flow-id="' + entry.id + '"]').click()

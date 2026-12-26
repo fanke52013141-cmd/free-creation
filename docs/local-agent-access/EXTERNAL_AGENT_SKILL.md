@@ -76,6 +76,7 @@ MCP 直达工具也收 `{input, requestId?, idempotencyKey?}`；通过元工具�
 | 场景 | 调用与判定 |
 | --- | --- |
 | 发现和固定版本 | `composite.search` 默认只查未归档已发布项，纯草稿从 `composite.draft.get` 读。传 `query / limit / offset` 可翻页；`data.total` 是**本页**条数，不是全库总量。用同一过滤器翻下一页；库变动时偏移分页不是快照。再用 `composite.get` 取得所选发布版本及摘要；需要可重现结果时显式固定版本。 |
+| 铺开画布 | `composite.expand` 使用已打开的 `projectId`、`expectedGraphVersion` 和 `capabilityId`，可指定 `version`、`x`、`y`。它将内部节点和连线复制到画布，不运行、不归档。固定素材须能在目标项目中核对。 |
 | 提交与读取 | `composite.execute`（直达 `composite_execute`）要求 `confirmCost:true`，无论传输如何都不省略许可步骤。`input.inputs[].portId` 必须用 `in-<id>`，不写裸 ID。返回 `runId` 和受理状态后，用 `composite.execute.wait` / `composite.run.get` 查询。等待时长不等于业务截止，超时可再查原运行。 |
 | 完整和部分输出 | wait 的正式输出是 `data.outputs`，run.get 在 `data.run.outputValues`；对外键用 `out-<id>`。`data.status:completed` 且 `partial:true` 表示必需输出已交付但有分支未完成，应标注部分成功。`failed` 的 `partialOutputs` 仅供核查，不是正式交付，不能自动喂给下游。run.get 中 `partial / partialOutputs` 归于 `data.run`。 |
 | 失败定位 | wait 的 `data.failure` 可含 `code / phase / nodeId / portId / publicPortId`；run.get 的业务记录可能有 `failurePublicPortId`。前者的公开 ID 通常不带 in-/out-，不要当作业务包的端口键。旧记录可能没有该值，不需解析中文补齐。 |
@@ -123,9 +124,13 @@ MCP 直达工具也收 `{input, requestId?, idempotencyKey?}`；通过元工具�
    ```
 3. 打开目标画布。把回执中的 `data.patch` 原样作为 `graph.patch.propose` 的输入，经画布人工确认落盘。有直接编辑权限时也可交给既有 `graph.patch`。二者都是单批写入，不必逐素材落盘；`expectedGraphVersion` 已绑定，冲突需重读、重规划，不自动重放。写入回执核对 ref → nodeId 后再用 `graph.get` 核对坐标，`node.get` 核对正文和内容。计划本身不会运行节点。
 
+### 节点流列表兼容说明
+
+已有查询和编辑操作的入参及响应结构保持兼容。官方 ID 现在允许改名、修改和本机隐藏，调用方不应再依赖只读拒绝保护原件。删除之后，同一版本的旧 ID 将返回 `NOT_FOUND`，后续发布的新版本单独处理。对写入请求使用幂等键，结果不明时按原键核对。
+
 ### 官方模板：先发现，复制到打开的画布，最后再决定是否运行
 
 1. `node.library.search({"source":"official","query":"分镜","limit":10})` 与画布的官方目录一致，按模板名称、节点标题及节点类型匹配（个人模板另支持正文检索）；`node.library.list` 只列摘要。两者 `source` 可选：`all`（默认）、`official`、`personal`。先过滤再分页；摘要不含源提示词或素材。使用返回的 `id`（包含固定模板版本），不要猜测 ID。
-2. `node.library.get({"entryId":"<id>"})` 核对版本、节点与端口拓扑。官方 `source=official`、`templateVersion` 标识随软件发布的只读结构，不是用户持久化资源。个人条目没有模板版本号。
+2. `node.library.get({"entryId":"<id>"})` 核对版本、节点与端口拓扑。官方 `source=official`、`templateVersion` 标识模板来源和发布版本，读取结果包含本机改动。个人条目没有模板版本号。
 3. 打开目标画布后，带 `projectId`、`expectedGraphVersion`、`entryId` 和可选落点 `x,y` 提交 `node.library.insert`；写操作使用幂等键。回执只表示复制与保存，不表示运行、生成、计费或发布。用户或 Agent 随后可以修改副本、绑定真实素材，并按正常费用及运行门槛执行。
-4. 官方定义不可改名、覆盖或删除（`OFFICIAL_TEMPLATE_READ_ONLY`）；若需保存自定义版本，将编辑后的实例选择后 `node.library.compose`。若要把组合变成可独立执行的固定版本，仍须按正常流程验证并发布；官方 `entryId` 不是 `composite.execute` 的能力 ID。
+4. `node.library.update`、`node.library.replace`、`node.library.delete` 分别改名、更新内容和移除条目，官方模板仅修改本机对应版本。用 `node.library.duplicate` 将当前有效内容复制到个人库。若要把组合变成可独立执行的固定版本，仍须按正常流程验证并发布；官方 `entryId` 不是 `composite.execute` 的能力 ID。

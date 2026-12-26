@@ -6,7 +6,41 @@ const { launchQaBrowser } = require('./qa-browser.cjs')
   const browser = await launchQaBrowser()
   try {
     const page = await browser.newPage({ viewport: { width: 1500, height: 950 } })
-    await page.goto(process.env.CANVAS_QA_URL || 'http://127.0.0.1:5295')
+    await page.goto(process.env.CANVAS_QA_URL || 'http://127.0.0.1:5295', { waitUntil: 'domcontentloaded', timeout: 120000 })
+    await page.locator('.node-palette').waitFor()
+    // Isolated mock workspace. Editing the library must never insert shapes as a side effect.
+    const button = name => page.getByRole('button', { name, exact: true })
+    const canvasIds = () => page.evaluate(async () => {
+      const editor = (await import('/src/stores/editor.ts')).useEditorStore.getState().editor
+      return [...editor.getCurrentPageShapeIds()].sort()
+    })
+    const before = await canvasIds()
+    await button('打开节点流').click()
+    await button('官方').click()
+    await button('编辑 人物标准设定').click()
+    const title = page.getByPlaceholder('输入新的节点流名称')
+    await title.fill('本机设定')
+    await title.press('Enter')
+    await button('复制 本机设定').click()
+    await button('插入 本机设定副本').waitFor()
+    assert.equal(await button('我的').getAttribute('aria-pressed'), 'true')
+    await button('官方').click()
+    await button('编辑内部节点 本机设定').click()
+    const flowEditor = page.getByRole('dialog', { name: '本机设定', exact: true })
+    await flowEditor.getByTitle('退出编辑，返回画布').click()
+    await flowEditor.waitFor({ state: 'hidden' })
+    await button('删除 本机设定').click()
+    await button('插入 本机设定').waitFor({ state: 'detached' })
+    assert.deepEqual(await canvasIds(), before)
+    await button('我的').click()
+    await button('铺开画布 本机设定副本').click()
+    await page.waitForFunction(async () => {
+      const editor = (await import('/src/stores/editor.ts')).useEditorStore.getState().editor
+      return editor.getCurrentPageShapes().some(shape => shape.type === 'node-card')
+    })
+    assert.ok((await canvasIds()).length > before.length)
+    await button('关闭面板').click()
+    await page.reload({ waitUntil: 'domcontentloaded' })
     await page.locator('.node-palette').waitFor()
     await page.evaluate(async () => {
       const editor = (await import('/src/stores/editor.ts')).useEditorStore.getState().editor
@@ -138,7 +172,7 @@ const { launchQaBrowser } = require('./qa-browser.cjs')
       return [...editor.getCurrentPageShapeIds()].sort()
     })
     const originalIds = await mainIds()
-    const openEditor = name => page.getByRole('button', { name: '编辑节点 ' + name, exact: true }).click()
+    const openEditor = name => page.getByRole('button', { name: '编辑内部节点 ' + name, exact: true }).click()
     const editor = name => page.getByRole('dialog', { name, exact: true })
     const modern = '保存的文案模板'
     const legacy = '旧文案模板'
@@ -162,7 +196,7 @@ const { launchQaBrowser } = require('./qa-browser.cjs')
     await editor(legacy).waitFor({ state: 'hidden' })
     assert.deepEqual(await mainIds(), originalIds)
     // 2026-11-23 用户裁决：条目卡片不再有「运行」按钮；点击卡片铺开到画布后运行。
-    await page.locator('.asset-card').filter({ hasText: '保存的文案模板' }).first().click()
+    await page.locator('.flow-name').filter({ hasText: '保存的文案模板' }).first().click()
     // 面板收起后画布运行入口才可见。
     await page.getByRole('button', { name: '关闭面板' }).click()
     // 铺开后卡片本身不保持选中：显式选中模板刚插入的节点再运行。

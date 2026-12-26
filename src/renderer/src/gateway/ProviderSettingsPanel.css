@@ -82,3 +82,20 @@
   padding-inline-start: 82px;
   line-height: 1.5;
 }
+
+.gw-provider-model-item {
+  width: 100%;
+  min-width: 0;
+}
+.gw-provider-model-item > .gw-model-advanced {
+  border-top: 0;
+  margin: 0 0 2px;
+  padding: 2px 0;
+}
+.gw-provider-model-item > .gw-model-advanced[open] {
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--line);
+}
+.gw-provider-model-checks {
+  margin-top: 8px;
+}

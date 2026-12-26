@@ -13,7 +13,7 @@
 // - 幂等由 dispatch 的 local_agent_operations 账本承担：同一幂等键重放原回执，
 //   不产生第二份节点/媒体。
 import { storyboardTemplateText } from '../../shared/engine/storyboard-template-text'
-import { listOfficialFlowTemplates, getOfficialFlowTemplate, isOfficialFlowId } from '../../shared/official-flows'
+import { isOfficialFlowId } from '../../shared/official-flows'
 import { templateEdgeOrder } from '../../shared/template-edge-order'
 import { prepareTimelineOps } from './graph-patch-ops'
 import { extensionForMime } from '../../shared/mime'
@@ -84,6 +84,8 @@ interface LibraryEntry {
   edges: LibraryEdge[]
 }
 
+export type NodeLibraryInsertEntry = LibraryEntry
+
 function refuse(code: string, phase: string, detail?: string): never {
   throw new DesktopAccessError(code, false, `${phase}${detail ? `:${detail.slice(0, 240)}` : ''}`)
 }
@@ -93,7 +95,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 function requireEntry(entryId: string): WorkflowTemplateRecord {
-  const entry = getOfficialFlowTemplate(entryId) ?? getWorkflowTemplate(entryId)
+  const entry = getWorkflowTemplate(entryId)
   if (!entry) refuse('NOT_FOUND', 'entry-read', entryId)
   return entry
 }
@@ -104,16 +106,14 @@ function libraryOrigin(entry: WorkflowTemplateRecord): { source: 'personal' | 'o
     : { source: 'personal' }
 }
 
-/** Official definitions are static and never written into the mutable personal-template table. */
 function libraryEntries(source: unknown): WorkflowTemplateRecord[] {
-  return [
-    ...(source === 'personal' ? [] : listOfficialFlowTemplates()),
-    ...(source === 'official' ? [] : listWorkflowTemplates())
-  ]
-}
-
-function requirePersonalEntry(id: string): void {
-  if (isOfficialFlowId(id)) refuse('OFFICIAL_TEMPLATE_READ_ONLY', 'template-validation', id)
+  return listWorkflowTemplates().filter((entry) =>
+    source === 'all' || source === undefined
+      ? true
+      : source === 'official'
+        ? isOfficialFlowId(entry.id)
+        : !isOfficialFlowId(entry.id)
+  )
 }
 
 function summary(entry: WorkflowTemplateRecord): {
@@ -131,7 +131,7 @@ function summary(entry: WorkflowTemplateRecord): {
 }
 
 /** 解析并校验条目 payload；损坏或超出实例化上限的条目明确拒绝（不静默截断）。 */
-function parseEntry(entry: WorkflowTemplateRecord): LibraryEntry {
+function parseEntry(entry: Pick<WorkflowTemplateRecord, 'nodes' | 'edges'>): LibraryEntry {
   if (entry.nodes.length > NODE_LIBRARY_MAX_NODES)
     refuse('ENTRY_TOO_LARGE', 'entry-read', 'nodes')
   if (entry.edges.length > NODE_LIBRARY_MAX_EDGES)
@@ -408,7 +408,6 @@ function composeEntry(input: Record<string, unknown>): unknown {
 /** node.library.replace：原位覆盖条目内容；名称与画布不受影响（与 GUI「编辑节点」
  *  保存路径共用 updateWorkflowTemplateContent 同一写口与校验）。 */
 function replaceEntry(input: Record<string, unknown>): unknown {
-  requirePersonalEntry(input.entryId as string)
   const file = openProjectForEntryPayload(input)
   const payload = collectEntryPayload(file, input.nodeIds as string[])
   const entry = updateWorkflowTemplateContent(input.entryId as string, {
@@ -425,7 +424,6 @@ function round2(value: number): number {
 }
 
 function updateEntry(input: Record<string, unknown>): unknown {
-  requirePersonalEntry(input.entryId as string)
   const entry = renameWorkflowTemplate(input.entryId as string, input.name as string)
   if (!entry) refuse('NOT_FOUND', 'entry-read', input.entryId as string)
   return summary(entry)
@@ -433,9 +431,22 @@ function updateEntry(input: Record<string, unknown>): unknown {
 
 function deleteEntry(input: Record<string, unknown>): unknown {
   const entryId = input.entryId as string
-  requirePersonalEntry(entryId)
   if (!deleteWorkflowTemplate(entryId)) refuse('NOT_FOUND', 'entry-read', entryId)
   return { entryId, deleted: true as const }
+}
+
+/** Copies the resolved entry. Official local edits are included, while the new row is always personal. */
+function duplicateEntry(input: Record<string, unknown>): unknown {
+  const entry = requireEntry(input.entryId as string)
+  const requestedName = typeof input.name === 'string' ? input.name.trim() : ''
+  const name = requestedName || `${entry.name.slice(0, 118)}副本`
+  const copy = saveWorkflowTemplate({
+    name,
+    nodes: entry.nodes,
+    edges: entry.edges,
+    nodeCount: entry.nodeCount
+  })
+  return summary(copy)
 }
 
 function getEntry(input: Record<string, unknown>): unknown {
@@ -578,29 +589,33 @@ export function buildInsertOps(
 }
 
 /** 实例化到目标项目画布：媒体复制 → 权威宿主 graph-patch 握手 → 重读核对。 */
-async function insertEntry(
-  input: Record<string, unknown>,
+export async function insertNodeLibraryEntry(
+  input: {
+    projectId: string
+    expectedGraphVersion: number
+    origin: { x: number; y: number }
+    entry: Pick<WorkflowTemplateRecord, 'nodes' | 'edges'>
+    /** Included for node.library.insert's established receipt shape. */
+    entryId?: string
+    /** Composite expansion may only reuse media already owned by the target project. */
+    requireExistingTargetMedia?: boolean
+  },
   context: NodeLibraryContext
 ): Promise<unknown> {
-  const projectId = input.projectId as string
-  const entryId = input.entryId as string
+  const { projectId } = input
   if (context.activeProjectId() !== projectId || !context.desktop)
     refuse(
       'ACTIVE_PROJECT_REQUIRED',
       'desktop-ownership',
       'project.open the target canvas first, then retry node.library.insert'
     )
-  const entry = requireEntry(entryId)
-  const payload = parseEntry(entry)
+  const payload = parseEntry(input.entry)
   const file = projects.openProject(projectId)
   if (!file) refuse('NOT_FOUND', 'read')
-  const expected = input.expectedGraphVersion as number
+  const expected = input.expectedGraphVersion
   if (file.meta.graphVersion !== expected)
     throw new GraphVersionConflictError(expected, file.meta.graphVersion)
-  const origin = {
-    x: typeof input.x === 'number' ? input.x : 0,
-    y: typeof input.y === 'number' ? input.y : 0
-  }
+  const origin = input.origin
   // 结构预检在任何副作用之前：引用可解析、条目配置可迁移（此时还没有复制媒体）。
   const structural = buildInsertOps(payload, origin, new Map(), false)
   prepareTimelineOps(file, structural.ops)
@@ -622,9 +637,13 @@ async function insertEntry(
     ...(context.diagnostics?.spanId ? { spanId: context.diagnostics.spanId } : {}),
     projectId
   }
-  // 媒体：把条目引用的源媒体复制进目标项目（每个项目一份受控媒体，跨画布不串用）。
+  // 媒体：默认把条目引用复制进目标项目。组合铺开要求使用目标项目已拥有的素材，
+  // 这样 GUI 与外部入口都不会跨项目复用文件路径或媒体 ID。
   const mediaMap = new Map<string, string>()
   const copied: Array<{ entryMediaId: string; mediaId: string }> = []
+  const existingTargetMedia = input.requireExistingTargetMedia
+    ? new Set(listMedia(projectId).map(asset => asset.id))
+    : undefined
   const rollbackCopies = async (): Promise<void> => {
     for (const item of copied) {
       try {
@@ -639,6 +658,12 @@ async function insertEntry(
   try {
     for (const ref of entryMediaRefs(payload)) {
       if (mediaMap.has(ref.mediaId)) continue
+      if (existingTargetMedia) {
+        if (!existingTargetMedia.has(ref.mediaId))
+          refuse('MEDIA_NOT_FOUND', 'media-target-project', ref.mediaId)
+        mediaMap.set(ref.mediaId, ref.mediaId)
+        continue
+      }
       const read = await readMediaBuffer(ref.mediaId)
       if (!read) refuse('MEDIA_NOT_FOUND', 'media-copy', ref.mediaId)
       emitGatewayEvent('media.buffer_import.started', '节点库媒体复制开始', diagnostics, {
@@ -679,10 +704,10 @@ async function insertEntry(
   try {
     const targetMedia = new Map(listMedia(projectId).map((asset) => [asset.id, asset]))
     const mediaResolutions: MediaResolutionMap = {}
-    for (const item of copied) {
-      const asset = targetMedia.get(item.mediaId)
-      if (!asset) refuse('MEDIA_NOT_FOUND', 'media-copy', item.mediaId)
-      mediaResolutions[item.mediaId] = {
+    for (const targetMediaId of mediaMap.values()) {
+      const asset = targetMedia.get(targetMediaId)
+      if (!asset) refuse('MEDIA_NOT_FOUND', 'media-copy', targetMediaId)
+      mediaResolutions[targetMediaId] = {
         mediaId: asset.id,
         mediaPath: asset.path,
         mediaMime: asset.mime,
@@ -745,7 +770,7 @@ async function insertEntry(
     projectId,
     graphVersion: handshake.graphVersion,
     saved: true as const,
-    entryId,
+    ...(input.entryId ? { entryId: input.entryId } : {}),
     created: createdIds.map((item) => ({
       ...(item.ref ? { ref: item.ref } : {}),
       nodeId: item.nodeId
@@ -754,6 +779,28 @@ async function insertEntry(
     media: copied,
     skippedEdges
   }
+}
+
+/** Resolves a named library entry before routing it through the shared insertion transaction. */
+async function insertEntry(
+  input: Record<string, unknown>,
+  context: NodeLibraryContext
+): Promise<unknown> {
+  const entryId = input.entryId as string
+  const entry = requireEntry(entryId)
+  return insertNodeLibraryEntry(
+    {
+      projectId: input.projectId as string,
+      expectedGraphVersion: input.expectedGraphVersion as number,
+      origin: {
+        x: typeof input.x === 'number' ? input.x : 0,
+        y: typeof input.y === 'number' ? input.y : 0
+      },
+      entry,
+      entryId
+    },
+    context
+  )
 }
 
 /** node.library.* 的统一入口；未知分支由类型系统与 dispatch 双重兜底。 */
@@ -771,6 +818,8 @@ export function runNodeLibraryOperation(
       return replaceEntry(input)
     case 'node.library.delete':
       return deleteEntry(input)
+    case 'node.library.duplicate':
+      return duplicateEntry(input)
     case 'node.library.get':
       return getEntry(input)
     case 'node.library.search':

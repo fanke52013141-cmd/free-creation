@@ -1,3 +1,4 @@
+import { chatRequestSettings } from './chat-capabilities'
 import type { AgentTool } from '@earendil-works/pi-agent-core'
 import type { ToolCall } from '@earendil-works/pi-ai'
 import type { ModelMessage } from 'ai'
@@ -131,6 +132,7 @@ export async function runPiNode(
   let host: PiNodeTools | undefined
   let closeFailed = false
   try {
+    const modelLimits = chatRequestSettings(input)
     const settings = nodeAgentSettings(policy)
     const { agent, piCapabilities } = settings
     const { runAgentLoop } = await import('@earendil-works/pi-agent-core')
@@ -238,8 +240,8 @@ export async function runPiNode(
           input: ['text', 'image'],
           cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
           reasoning: !!input.reasoningEffort,
-          contextWindow: 0,
-          maxTokens: input.maxTokens ?? 4096
+          contextWindow: modelLimits.contextWindow ?? 0,
+          maxTokens: modelLimits.maxOutputTokens ?? 4096
         },
         toolExecution: 'sequential',
         convertToLlm: (messages) => messages,

@@ -71,12 +71,14 @@ export const OPERATION_REQUIREMENTS: Record<string, readonly string[]> = {
   'library.materialization.discard': ['openProject'],
   'node.library.save': ['openProject', 'chatNode'],
   'node.library.insert': ['openProject', 'nodeLibraryEntry'],
+  'node.library.duplicate': ['nodeLibraryEntry'],
   'node.library.update': ['nodeLibraryEntry'],
   'node.library.delete': ['nodeLibraryEntry'],
   'node.library.get': ['nodeLibraryEntry'],
   'composite.search': [],
   'composite.planFromSelection': ['openProject'],
   'composite.get': [],
+  'composite.expand': ['openProject'],
   'composite.execute': ['openWorkbench','costConfirm'],
   'composite.run.retry': ['openWorkbench'],
   'composite.run.resume': ['openWorkbench'],
@@ -129,11 +131,6 @@ export const OPERATION_REQUIREMENTS: Record<string, readonly string[]> = {
 
 /** 业务错误码目录：code → 人读含义 + 调用方该做什么。 */
 export const ACCESS_ERROR_CATALOG: readonly { code: string; meaning: string; hint: string }[] = [
-  {
-    code: 'OFFICIAL_TEMPLATE_READ_ONLY',
-    meaning: '内置官方节点模板不可改名、覆盖或删除',
-    hint: '插入到已打开的画布，修改后用 node.library.compose 保存个人副本'
-  },
   {
     code: 'SKILL_CATALOG_PROJECT_INACTIVE',
     meaning: '技能目录要求目标项目已在桌面打开且有可信本机保存',

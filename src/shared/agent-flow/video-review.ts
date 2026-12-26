@@ -1,3 +1,4 @@
+import { hasVerifiedChatInput } from '@free-creation/model-contracts'
 import type { ModelDefinition } from '@free-creation/model-contracts'
 import { z } from 'zod'
 
@@ -36,14 +37,7 @@ export interface VideoReviewSamples {
 
 /** A registered and currently verified image-input operation; tool probes remain mandatory. */
 export function supportsSampledVideoReview(
-  model: Pick<ModelDefinition, 'enabled' | 'capabilities' | 'validation'>
+  model: Pick<ModelDefinition, 'enabled' | 'capabilities' | 'validation' | 'chatValidation'>
 ): boolean {
-  return (
-    model.enabled &&
-    model.capabilities.some(
-      (capability) =>
-        capability.operation === 'text.generate' && capability.acceptedAssetKinds.includes('image')
-    ) &&
-    model.validation['text.generate']?.status === 'verified'
-  )
+  return hasVerifiedChatInput(model, 'image')
 }

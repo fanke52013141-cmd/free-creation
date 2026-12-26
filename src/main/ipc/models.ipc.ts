@@ -1,4 +1,5 @@
-﻿// IPC surface for the reusable model catalog. This is intentionally separate from gateway.ipc:
+import { ChatCheckSchema } from '@free-creation/model-contracts'
+// IPC surface for the reusable model catalog. This is intentionally separate from gateway.ipc:
 // callers configure named connections and model definitions, then verify each exact capability.
 import { ipcMain } from '../security/license/business-ipc'
 import { emitDomainEvent } from '../diagnostics/ipc-domain-events'
@@ -67,7 +68,12 @@ export function registerModelIpc(host: SqliteModelHost, runtime: ModelRuntime): 
     try {
       if (input.allowCost !== true) throw new Error('模型真实验证可能产生供应商费用，必须显式确认')
       required(input.connectionId, '连接 ID'); required(input.modelDefinitionId, '模型定义 ID')
-      const result = await runtime.validateModel(input.connectionId, input.modelDefinitionId, input.operation)
+      const chatCheck = input.chatCheck === undefined ? undefined : ChatCheckSchema.parse(input.chatCheck)
+      emitDomainEvent('configuration.validation_started', '模型能力验证开始', {
+        connectionId: input.connectionId,
+        attributes: { modelId: input.modelDefinitionId, operation: chatCheck ? `chat:${chatCheck}` : input.operation }
+      })
+      const result = await runtime.validateModel(input.connectionId, input.modelDefinitionId, input.operation, undefined, chatCheck)
       // A different entry point already owns this attempt. Its eventual
       // result is authoritative; do not emit a fabricated failed terminal.
       if (result.status === 'validating') return ok(result)
@@ -76,12 +82,12 @@ export function registerModelIpc(host: SqliteModelHost, runtime: ModelRuntime): 
         verified ? '模型能力验证通过' : '模型能力验证未通过', {
           status: verified ? 'success' : 'failed',
           connectionId: input.connectionId,
-          attributes: { modelId: input.modelDefinitionId, operation: input.operation, state: result.status }
+          attributes: { modelId: input.modelDefinitionId, operation: chatCheck ? `chat:${chatCheck}` : input.operation, state: result.status }
         })
       return ok(result)
     } catch (error) {
       emitDomainEvent('configuration.validation_failed', '模型能力验证失败', {
-        error,
+        status: 'failed',
         connectionId: input?.connectionId,
         attributes: { modelId: input?.modelDefinitionId }
       })

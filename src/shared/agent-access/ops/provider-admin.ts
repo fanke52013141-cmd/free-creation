@@ -1,3 +1,4 @@
+import { ChatModelSettingsSchema } from '@free-creation/model-contracts'
 import { z } from 'zod'
 import { identifier } from './common'
 
@@ -31,7 +32,7 @@ export const PROVIDER_ADMIN_OPERATIONS = {
         baseUrl: z.string().trim().min(1).max(500),
         apiKey: z.string().min(1).max(400).optional(),
         models: z
-          .array(z.object({ id: z.string().min(1).max(200), name: z.string().max(200).optional() }).strict())
+          .array(z.object({ id: z.string().min(1).max(200), name: z.string().max(200).optional(), chatSettings: ChatModelSettingsSchema.optional() }).strict())
           .max(200)
           .optional()
       })

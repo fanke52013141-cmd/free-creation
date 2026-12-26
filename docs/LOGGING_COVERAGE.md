@@ -1710,3 +1710,17 @@ graph.get 复用已有读操作诊断，仅调整输出投影与分页，不新�
 ### 官方节点流目录与插入（2026-12-22）
 
 内置蓝图查询、只读拒绝和复制复用已有 `agent.access` 操作追踪、`node.library.insert` 宿主保存与版本检查；没有第二个终态、数据库初始化写入、网络请求或付费任务。摘要与诊断不返回节点指令、模型凭据、素材或会话。GUI 入口与个人模板共用结构插入行为；既有模型/运行/媒体日志只在实际执行时产生。
+
+### 官方节点流本机编辑与隐藏（2026-12-26）
+
+官方模板按条目 ID 和发布版本保存本机编辑或隐藏记录。改名、编辑内部节点复用 `workspace.template.rename.*`、`workspace.template.update.*`。外部入口复用 `agent.access.*`。模板结构保存在数据库中，诊断不记录名称、正文、配置、提示词或连线。
+
+列表读取、保存（含复制）、删除由 IPC 发出 `workspace.template.storage.started/completed/failed`，同一次调用共用 trace/span，记录操作和存储阶段，删除不存在项为 skipped。已发布组合的 GUI 铺开由 `composite.expand.started/completed/failed` 记录画布应用结果，切换画布为 cancelled。只记项目、条目标识和阶段，不记录名称、图内容、文件路径、原始异常、请求或响应。外部 `composite.expand` 复用 agent.access 和已有画布写入诊断，不重复记录模型或执行终态。GUI 画布应用成功仅表示已插入，后续项目落盘由保存链路负责。
+
+验证见 `test/observability/flow-list-diagnostics.test.ts`（存储成功、失败、脱敏与日志故障隔离）、`test/local-agent-access.test.ts`（真实 CLI、MCP 传输，画布宿主使用测试替身）及 `test/local-agent-node-library-access.test.ts`（版本冲突和重复请求）。未验证真实用户库、安装包或付费模型请求。
+
+### 文本模型高级配置与单项验证
+
+模型编辑沿用配置存储和模型能力失效路径。GUI 和 CLI/MCP 复用模型验证运行时及其配置版本核对。独立检测使用连接、模型定义、能力项和已有验证阶段记录结果。运行前的能力拒绝走节点已有 capability 失败阶段或工作流提示。网关继续记录实际模型请求的开始、终态与稳定错误码。诊断只记录受控标识、能力项、状态与阶段，禁止记录测试回复、用户内容、凭据和供应商原文。真实网络检测由用户确认，自动化使用合成响应。
+
+模型供应商面板的折叠配置与本行模型一并经 `gateway.saveProvider` 保存并同步到模型目录，验证仍走 `models.validate`。复用供应商保存与模型验证诊断，折叠、展开不写日志。不记录配置值、模型输入、检测回复或凭据。

@@ -979,9 +979,10 @@
     "ipc.workspace.saveTemplate": {
       "label": "节点库保存",
       "channel": "workspace:templates:save",
-      "gui": "保存工作流对话框",
+      "gui": "保存工作流对话框、节点流列表复制到我的",
       "phase": "external",
       "external": [
+        "node.library.duplicate",
         "node.library.save",
         "node.library.compose"
       ],
@@ -1000,7 +1001,7 @@
     "ipc.workspace.updateTemplate": {
       "label": "节点库内容更新",
       "channel": "workspace:templates:update",
-      "gui": "节点流面板条目卡片「编辑节点」→ 全屏节点流编辑页「保存」",
+      "gui": "节点流面板列表「编辑内部节点」→ 全屏节点流编辑页「保存」",
       "phase": "external",
       "external": [
         "node.library.replace"
@@ -1394,7 +1395,7 @@
       "external": [
         "model.definition.save"
       ],
-      "note": "模型定义能力由真实 CLI 命令 profile 约束；图片/视频及模型操作分别声明，不用模型名字猜可用权限。注册不等于已验证。"
+      "note": "本机 CLI 媒体能力由其命令配置约束。文本模型可在 controls.chat 配置工具、JSON、思考档位和容量。登记的能力与实际检测结果分开。"
     },
     "ipc.models.deleteDefinition": {
       "label": "模型定义删除",
@@ -1444,7 +1445,7 @@
       "external": [
         "model.validate"
       ],
-      "note": "复用 GUI 同一 model-runtime.validateModel；每项真实操作须 confirmNetwork=true 与 confirmCost=true；实际产物验证通过才标 verified。同连接/模型/操作重复验证须拒绝并发重复提交；失败不自动启新单。本批仅模拟供应商。"
+      "note": "GUI 和 CLI/MCP 共用验证运行时。外部入口需确认网络与可能的费用。chatCheck 可独立检测文本、图片、音频、流式、JSON 及思考档位。按连接、模型和检测项记录结果，避免并发重复提交。"
     },
     "ipc.models.validateAgentToolCalling": {
       "label": "Agent 工具调用验证",
@@ -2194,6 +2195,15 @@
       ],
       "note": "默认入口维持物理删除保护；unpack=true 复用同一全项目拆分与归档实现，GUI 显示实例数量并确认"
     },
+    "canvas.composite.expand": {
+      "label": "铺开已发布节点流",
+      "gui": "节点流列表 → 铺开画布",
+      "phase": "external",
+      "external": [
+        "composite.expand"
+      ],
+      "note": "读取指定发布版本，将内部节点和连线作为可编辑副本插入当前画布，不删除或归档原能力，不执行。"
+    },
     "canvas.composite.delete": {
       "label": "节点流拆分并移库",
       "gui": "节点流卡片 → 删除",
@@ -2287,7 +2297,7 @@
       "external": [
         "provider.save"
       ],
-      "note": "F9：新建/更新供应商连接（复用 GUI 同一 saveProvider）；更新时 apiKey 留空=保留已保存密钥；**回执不回显密钥**，只给 id/名称/协议/模型数/是否有密钥"
+      "note": "原供应商面板新增模型及高级配置共用 provider.save。可选 models[].chatSettings 复用模型目录能力契约，保存后由同一检测入口验证。"
     },
     "ipc.gateway.deleteProvider": {
       "label": "供应商删除",

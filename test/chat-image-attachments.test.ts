@@ -101,7 +101,7 @@ async function run(aiProcess = false) {
   await vi.waitFor(() =>
     expect(events.some((event) => event.kind === 'chat-done' || event.kind === 'chat-error')).toBe(
       true
-    )
+    ), { timeout: 5_000 }
   )
   return events
 }

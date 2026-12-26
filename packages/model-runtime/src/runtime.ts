@@ -1,3 +1,4 @@
+import type { ChatCheck, ModelValidationKey } from '@free-creation/model-contracts'
 import type { Connection, ModelOperation, ModelTarget, ValidationStatus } from '@free-creation/model-contracts'
 import { isModelOperationVerified } from '@free-creation/model-contracts'
 import { ModelRuntimeError } from './errors.js'
@@ -57,13 +58,16 @@ export class ModelRuntime {
     return secret || null
   }
 
-  async validateModel(connectionId: string, modelDefinitionId: string, operation: ModelOperation, signal?: AbortSignal): Promise<ValidationResult> {
+  async validateModel(connectionId: string, modelDefinitionId: string, operation: ModelOperation, signal?: AbortSignal, chatCheck?: ChatCheck): Promise<ValidationResult> {
     const checkedAt = this.now().toISOString()
     const port = this.options.ports.validations
-    const key = JSON.stringify([connectionId, modelDefinitionId, operation])
+    if (chatCheck && operation !== 'text.generate')
+      return { status: 'unsupported', checkedAt, message: '此项检查仅适用于文本模型' }
+    const validationKey: ModelValidationKey = chatCheck ? `chat:${chatCheck}` : operation
+    const key = JSON.stringify([connectionId, modelDefinitionId, validationKey])
     const owner = Symbol()
     const generations = pending.get(port) ?? new Map<string, symbol>()
-    const persist = port.beginValidation?.(connectionId, modelDefinitionId, operation, checkedAt)
+    const persist = port.beginValidation?.(connectionId, modelDefinitionId, validationKey, checkedAt)
     if (persist === null)
       return { status: 'validating', checkedAt, message: '该模型的此项能力正在验证，未重复提交。请等待原验证结果' }
     pending.set(port, generations)
@@ -78,7 +82,7 @@ export class ModelRuntime {
       if (status !== 'verified') message = withReceipt(message)
       if (generations.get(key) !== owner) return stale
       generations.delete(key)
-      const result: ValidationRecord = { connectionId, modelDefinitionId, operation, status, message, action, checkedAt, ...(status === 'verified' ? { verifiedAt: checkedAt } : {}) }
+      const result: ValidationRecord = { connectionId, modelDefinitionId, operation: validationKey, status, message, action, checkedAt, ...(status === 'verified' ? { verifiedAt: checkedAt } : {}) }
       if (persist) {
         if (!persist(result)) return stale
       } else await port.saveValidation(result)
@@ -99,10 +103,10 @@ export class ModelRuntime {
       if (isCli(resolved.connection.protocol) && !persist?.admissionToken)
         return await record('failed', '无法确认本机 CLI 验证的执行归属，未向供应商提交')
       try {
-        const beforeSubmit = persist?.admissionToken
+        const beforeSubmit = persist?.isCurrent
           ? async (): Promise<void> => {
               signal?.throwIfAborted()
-              if (!persist.isCurrent?.())
+              if (!persist?.isCurrent?.())
                 throw Object.assign(new Error('验证配置或原执行已变更，未提交供应商任务'), { code: 'PROVIDER_DRIFTED' })
             }
           : undefined
@@ -116,7 +120,7 @@ export class ModelRuntime {
             }
           : undefined
         const finding = await resolved.adapter.validate({
-          ...resolved, secret, signal,
+          ...resolved, secret, signal, chatCheck,
           ...(beforeSubmit && { beforeSubmit, admissionToken: persist?.admissionToken, recordAccepted })
         })
         return await record(finding.status, finding.message, finding.action)

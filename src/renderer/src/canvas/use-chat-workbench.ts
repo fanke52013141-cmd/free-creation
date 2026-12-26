@@ -296,6 +296,9 @@ export function useChatWorkbench(editor: Editor, shapeId: TLShapeId): ChatWorkbe
       if (pending.images?.length)
         return toast('图片附件可在对话模式中分析，生图模式暂不支持图片附件')
     } else if (!model.option) return toast(model.reason || '正在读取对话模型，请稍后重试')
+    else if (model.option.model.imageInput === false &&
+      (draftImages.length || messages.some(message => message.role === 'user' && message.images?.length)))
+      return toast('当前对话模型尚未验证图片输入，请选择已验证的识图模型。')
     const isCurrentNode = nodeLifetime(editor, shapeId)
     const original = editor.getShape<NodeCardShape>(shapeId)?.props.text
     if (original === undefined) return

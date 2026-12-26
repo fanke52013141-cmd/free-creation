@@ -1,3 +1,4 @@
+import { ChatCheckSchema, ChatControlsSchema } from '@free-creation/model-contracts'
 import { z } from 'zod'
 import { ModelOperationSchema } from '@free-creation/model-contracts'
 import { PALETTE_CATEGORY_IDS } from '../../palette-preferences'
@@ -227,7 +228,9 @@ const definitionSummary = z
     capabilitiesTruncated: z.boolean(),
     capabilities: z.array(capabilitySummary).max(32),
     validation: z.array(validationSummary).max(12),
-    agentToolCalling: agentToolCallingSummary
+    agentToolCalling: agentToolCallingSummary,
+    chatControls: ChatControlsSchema.optional(),
+    chatValidation: z.partialRecord(ChatCheckSchema, z.enum(['unverified', 'validating', 'verified', 'unsupported', 'failed'])).optional()
   })
   .strict()
 

@@ -533,6 +533,7 @@ export interface ValidateModelDefinitionInput {
   modelDefinitionId: string
   operation: ModelOperation
   /** 真实验证会按该模型的最低请求计费，调用方必须显式确认。 */
+  chatCheck?: import('@free-creation/model-contracts').ChatCheck
   allowCost: true
 }
 
@@ -1113,7 +1114,7 @@ export interface ChatStartInput {
   maxTokens?: number
   /** Graph JSON executor pins one verified feature/model and bounds the actual SDK body. */
   flowJsonModel?: import('../agent-flow/flow-json-model').FlowJsonModelPin
-  reasoningEffort?: 'high'
+  reasoningEffort?: import('@free-creation/model-contracts').ReasoningEffort
   nodeAgent?: import('../engine/skill-agent').NodeAgentRequest
   imageSkill?: import('../chat-image-skill').ChatImageSkillTarget
   /** Bounded tool loop; absent preserves the existing three-step image dialogue. */

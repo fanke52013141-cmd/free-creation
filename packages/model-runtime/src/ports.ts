@@ -4,6 +4,7 @@ import type {
   FeatureBinding,
   MediaTask,
   ModelDefinition,
+  ModelValidationKey,
   ModelOperation,
   ModelTarget,
   TaskEvent,
@@ -14,7 +15,7 @@ import type {
 export interface ValidationRecord {
   connectionId: string
   modelDefinitionId: string
-  operation: ModelOperation
+  operation: ModelValidationKey
   status: ValidationStatus
   message?: string
   action?: string
@@ -46,8 +47,8 @@ export type ValidationAttempt = ((record: ValidationRecord) => boolean) & {
 
 export interface ValidationPort {
   /** null means an active paid verification already owns this exact target. */
-  beginValidation?(connectionId: string, modelDefinitionId: string, operation: ModelOperation, checkedAt: string): ValidationAttempt | null
-  getValidation(connectionId: string, modelDefinitionId: string, operation: ModelOperation): Promise<ValidationRecord | null>
+  beginValidation?(connectionId: string, modelDefinitionId: string, operation: ModelValidationKey, checkedAt: string): ValidationAttempt | null
+  getValidation(connectionId: string, modelDefinitionId: string, operation: ModelValidationKey): Promise<ValidationRecord | null>
   saveValidation(record: ValidationRecord): Promise<void>
 }
 

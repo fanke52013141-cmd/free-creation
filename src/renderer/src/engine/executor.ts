@@ -46,7 +46,8 @@ import { COMPOSITE_DISPATCH_STOPPED } from '../composite/dispatch-gate'
 import { checkpointIterationStep, restoreIterationStep } from './iteration-step'
 import {
   preflightAgentDecisionModels,
-  preflightReviewDecisionModels
+  preflightReviewDecisionModels,
+  preflightWorkflowImageModels
 } from './agent-model-preflight'
 import { placeFlowAsset } from '../canvas/flow-asset-actions'
 import { operationPatchViolation } from '@shared/engine/node-invariants'
@@ -3063,6 +3064,16 @@ export async function runWorkflow(
   const unbindAbort = bindAbort(token, inputOptions?.abortSignal)
   try {
     if (token.cancelled) return 'cancelled'
+    const imagePreflight = preflightWorkflowImageModels(
+      graph, providers, executionGateway(token, projectId), inputOptions?.inputs
+    )
+    const invalidImageModels = imagePreflight ? await imagePreflight : []
+    if (token.cancelled) return 'cancelled'
+    if (invalidImageModels.length) {
+      const message = `AI 处理节点「${invalidImageModels.join('、')}」需要通过图片输入验证的模型。`
+      if (admitted) throw new Error(message)
+      return toast(message)
+    }
     const initialProps = snapshotNodeProps(editor, graph.nodes)
     const lifetimes = new Map(Array.from(initialProps.keys(), (id) => [id, nodeLifetime(editor, id)]))
     const agentConfigs = graph.nodes
@@ -3216,6 +3227,15 @@ export async function runWorkflowForNodes(
     if (!order) return toast('所选子图存在循环连线，无法执行')
     if (graph.nodes.some((node) => agentNeedsDecisionModel(editor, node)))
       return toast('请在节点设置中选择决策模型。')
+    const imagePreflight = preflightWorkflowImageModels(
+      graph, providers, executionGateway(token, projectId), inputOptions?.inputs
+    )
+    const invalidImageModels = imagePreflight ? await imagePreflight : []
+    if (token.cancelled) return 'cancelled'
+    if (invalidImageModels.length) {
+      const message = `AI 处理节点「${invalidImageModels.join('、')}」需要通过图片输入验证的模型。`
+      return toast(message)
+    }
     const initialProps = snapshotNodeProps(editor, graph.nodes)
     const lifetimes = new Map(Array.from(initialProps.keys(), (id) => [id, nodeLifetime(editor, id)]))
     const agentConfigs = graph.nodes

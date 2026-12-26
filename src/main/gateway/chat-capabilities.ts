@@ -1,0 +1,51 @@
+import type { streamText } from 'ai'
+import { chatControls, hasVerifiedChatInput, type ReasoningEffort } from '@free-creation/model-contracts'
+import type { ChatStartInput } from '../../shared/contracts'
+import { reasoningParameters, supportsDeepSeekFlashThinkingToggle } from '../../shared/model-reasoning'
+import { SqliteModelHost } from '../model-host/sqlite-model-host'
+import { getDb } from '../store/db'
+import { GatewayError } from './gateway-error'
+
+export function chatRequestSettings(input: Pick<ChatStartInput,
+  'providerId' | 'modelId' | 'reasoningEffort' | 'maxTokens' | 'messages'>, useTools = false, json = false): {
+  maxOutputTokens?: number
+  contextWindow?: number
+  providerOptions?: Parameters<typeof streamText>[0]['providerOptions']
+} {
+  const definition = new SqliteModelHost(getDb()).listModels(input.providerId)
+    .find(model => model.enabled && model.modelId === input.modelId)
+  const capability = definition?.capabilities.find(item => item.operation === 'text.generate')
+  const controls = chatControls(capability)
+  const hasImages = input.messages.some(message => message.role === 'user' && message.images?.length)
+  if (hasImages && (!definition || !hasVerifiedChatInput(definition, 'image')))
+    throw new GatewayError('CAPABILITY_UNAVAILABLE', '当前模型尚未验证图片输入，请在「模型供应商」对应模型的「高级」中验证图片能力。')
+  if (useTools && controls?.toolCalling === false)
+    throw new GatewayError('CAPABILITY_UNAVAILABLE', '当前模型已关闭工具调用，请选择允许工具调用的模型。')
+
+  const requested = input.reasoningEffort ?? controls?.defaultReasoning
+  const verified = (effort: ReasoningEffort): boolean =>
+    controls?.reasoningEfforts.includes(effort) === true &&
+    definition?.chatValidation?.[effort]?.status === 'verified'
+  const effort = requested && verified(requested) ? requested : undefined
+  const legacyEffort = !controls && input.reasoningEffort === 'high'
+  const wire = effort ? reasoningParameters(input.modelId, effort) : undefined
+  const reasoning = wire ? typeof wire.reasoning_effort === 'string'
+    ? { reasoningEffort: wire.reasoning_effort }
+    : { thinking: wire.thinking }
+    : !controls && json && supportsDeepSeekFlashThinkingToggle(input.modelId)
+      ? reasoningParameters(input.modelId, 'off')
+      : legacyEffort ? { reasoningEffort: 'high' } : {}
+  const options = {
+    ...reasoning,
+    ...(json && controls?.structuredOutput && definition?.chatValidation?.structured?.status === 'verified'
+      ? { response_format: { type: 'json_object' } } : {})
+  }
+  const maxOutputTokens = controls?.maxOutputTokens === undefined
+    ? input.maxTokens
+    : Math.min(input.maxTokens ?? controls.maxOutputTokens, controls.maxOutputTokens)
+  return {
+    maxOutputTokens,
+    contextWindow: controls?.contextWindow,
+    providerOptions: Object.keys(options).length ? { [input.providerId]: options } : undefined
+  }
+}

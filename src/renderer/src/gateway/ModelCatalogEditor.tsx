@@ -1,3 +1,4 @@
+import { chatControls, ChatControlsSchema, type ChatCheck, type ChatControls } from '@free-creation/model-contracts'
 import { RELAY_IMAGE_MODELS, isRelayImageBase, isRelayImageModel, relayImageCapability } from '@shared/relay-image'
 import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { Capability, Connection, ModelDefinition, ModelOperation } from '@free-creation/model-contracts'
@@ -15,8 +16,8 @@ import { toast } from '../stores/toast'
 import { useConfirmStore } from '../stores/confirm'
 import { AppSelect } from '../components/AppSelect'
 import { Icon } from '../components/Icon'
-import { ModalShell } from '../components/ModalShell'
-import './ModelCatalogPanel.css'
+import { ChatModelAdvanced } from './ChatModelAdvanced'
+import './ModelCatalogEditor.css'
 
 type Category = 'text' | 'image' | 'video' | 'speech' | 'clone' | 'design'
 const categories: Array<{ value: Category; label: string; operations: ModelOperation[] }> = [
@@ -51,6 +52,10 @@ const categoryOf = (model: ModelDefinition): Category => {
   if (ops.includes('voice.design')) return 'design'
   return 'text'
 }
+const chatCheckLabels: Record<ChatCheck, string> = {
+  text: '文本', image: '图片输入', audio: '音频输入', streaming: '流式输出',
+  structured: '结构化输出', off: '关闭', low: '低', medium: '中', high: '高', xhigh: '极高'
+}
 const makeCapabilities = (category: Category, imageEdit: boolean, imageInput: boolean, audioInput: boolean): Capability[] => {
   const all = categories.find((x) => x.value === category)!.operations
   const ops: ModelOperation[] = category === 'image' && !imageEdit ? ['image.generate'] : all
@@ -58,47 +63,20 @@ const makeCapabilities = (category: Category, imageEdit: boolean, imageInput: bo
 }
 
 type ListedConnection = Pick<Connection, 'id' | 'name' | 'protocol' | 'baseUrl'>
-interface CatalogListing {
-  scope?: string | null
-  connections: ListedConnection[]
-  models: ModelDefinition[]
-}
-
-export function ModelCatalogPanel(): React.JSX.Element | null {
-  const open = useGatewayStore((s) => s.catalogOpen)
-  const requestedConnection = useGatewayStore((s) => s.catalogConnectionId)
-  const close = useGatewayStore((s) => s.closeCatalog)
-  // Keep the last successful *listing* in this window only. Closing the
-  // editor still destroys every draft, password, selection and write token.
-  const [listing, setListing] = useState<CatalogListing>()
-  if (!open) return null
-  return <ModelCatalogEditor key={requestedConnection ?? ''} requestedConnection={requestedConnection} close={close}
-    initialListing={listing?.scope === requestedConnection ? listing : undefined} onListing={setListing} />
-}
-
 export function ModelCatalogEditor({
   requestedConnection,
-  close,
-  onConnectionDeleted,
-  initialListing,
-  onListing
+  onConnectionDeleted
 }: {
-  requestedConnection?: string | null
-  close?: () => void
-  onConnectionDeleted?: () => void
-  initialListing?: CatalogListing
-  onListing?: (listing: CatalogListing) => void
+  requestedConnection: string
+  onConnectionDeleted: () => void
 }): React.JSX.Element {
-  const preview = requestedConnection
-    ? initialListing?.connections.find((item) => item.id === requestedConnection)
-    : initialListing?.connections[0]
-  const [connections, setConnections] = useState<ListedConnection[]>(initialListing?.connections ?? [])
-  const [models, setModels] = useState<ModelDefinition[]>(initialListing?.models ?? [])
-  const [connectionId, setConnectionId] = useState(preview?.id ?? '')
-  const [connectionName, setConnectionName] = useState(preview?.name ?? '')
-  const [baseUrl, setBaseUrl] = useState(preview?.baseUrl ?? 'https://api.openai.com/v1')
+  const [connections, setConnections] = useState<ListedConnection[]>([])
+  const [models, setModels] = useState<ModelDefinition[]>([])
+  const [connectionId, setConnectionId] = useState('')
+  const [connectionName, setConnectionName] = useState('')
+  const [baseUrl, setBaseUrl] = useState('')
   const [apiKey, setApiKey] = useState('')
-  const [protocol, setProtocol] = useState<Connection['protocol']>(preview?.protocol ?? 'openai-compatible')
+  const [protocol, setProtocol] = useState<Connection['protocol']>('openai-compatible')
   const [editingModelId, setEditingModelId] = useState('')
   const [modelFormOpen, setModelFormOpen] = useState(false)
   const [modelId, setModelId] = useState('')
@@ -107,8 +85,8 @@ export function ModelCatalogEditor({
   const [imageEdit, setImageEdit] = useState(false)
   const [imageInput, setImageInput] = useState(false)
   const [audioInput, setAudioInput] = useState(false)
-  const [query, setQuery] = useState('')
-  const [selected, setSelected] = useState<Set<string>>(new Set())
+  const [advanced, setAdvanced] = useState<ChatControls>({ reasoningEfforts: [], toolCalling: false })
+  const [streaming, setStreaming] = useState(true)
   const [discovered, setDiscovered] = useState<Array<{ id: string; name: string }>>([])
   const [cliStatus, setCliStatus] = useState('')
   const [busy, setBusy] = useState(false)
@@ -120,7 +98,6 @@ export function ModelCatalogEditor({
     setPhase('loading')
   }
   const dataEpoch = useRef({ ready: false })
-  const queryEpoch = useRef(0)
   const writeLock = useRef(false)
   const mainRef = useRef<HTMLElement>(null)
   const formRef = useRef<HTMLElement>(null)
@@ -135,6 +112,8 @@ export function ModelCatalogEditor({
     setImageEdit(false)
     setImageInput(false)
     setAudioInput(false)
+    setStreaming(true)
+    setAdvanced({ reasoningEfforts: [], toolCalling: false })
   }, [])
   // Selection and editable fields must refer to the same connection. Never
   // carry a model draft or a key from the previous connection into this one.
@@ -149,12 +128,9 @@ export function ModelCatalogEditor({
     setApiKey('')
     setCliStatus('')
     setDiscovered([])
-    setSelected(new Set())
-    setQuery('')
     resetModel()
   }, [resetModel])
-  const resetConnection = (): void => chooseConnection()
-  const load = useCallback((select: 'keep' | 'first' | 'restore' = 'keep'): Promise<void> => {
+  const load = useCallback((select: 'keep' | 'restore' = 'keep'): Promise<void> => {
     const epoch = { ready: false }
     dataEpoch.current = epoch
     const revision = connectionRevision.current
@@ -162,7 +138,7 @@ export function ModelCatalogEditor({
     return Promise.resolve().then(() => current()
       ? Promise.all([
           window.api.models.listConnections(),
-          window.api.models.listDefinitions(close ? undefined : requestedConnection ?? undefined)
+          window.api.models.listDefinitions(requestedConnection)
         ])
       : undefined
     ).then((reply) => {
@@ -173,43 +149,38 @@ export function ModelCatalogEditor({
         return
       }
       const listed = connections.data.map(({ id, name, protocol, baseUrl }) => ({ id, name, protocol, baseUrl }))
-      onListing?.({ scope: requestedConnection, connections: listed, models: definitions.data })
       setConnections(listed)
       setModels(definitions.data)
       if (revision === connectionRevision.current) {
         const selected = connections.data.find((item) => item.id === (
           select === 'restore' ? requestedConnection ?? lastConnectionId.current : lastConnectionId.current
         ))
-        if (select === 'restore') chooseConnection(selected ?? (close ? connections.data[0] : undefined))
-        else if (select === 'first' || (lastConnectionId.current && !selected))
-          chooseConnection(connections.data[0])
+        if (select === 'restore' || (lastConnectionId.current && !selected))
+          chooseConnection(selected)
       }
-      const known = new Set(definitions.data.map((model) => model.id))
-      setSelected((previous) => new Set([...previous].filter((id) => known.has(id))))
       epoch.ready = true
       setPhase('ready')
     }).catch(() => {
       if (current()) setPhase('error')
     })
-  }, [chooseConnection, close, onListing, requestedConnection])
+  }, [chooseConnection, requestedConnection])
   useLayoutEffect(() => {
     void load('restore')
     return () => { dataEpoch.current = { ready: false } }
   }, [load])
   useLayoutEffect(() => {
-    if (!editingModelId && (close || !modelFormOpen)) return
+    if (!editingModelId && !modelFormOpen) return
     formRef.current?.scrollIntoView({ block: 'start' })
     formRef.current?.querySelector<HTMLElement>('input:not([disabled]), button[role="combobox"]:not([disabled])')?.focus({ preventScroll: true })
-  }, [close, editingModelId, modelFormOpen])
-  const refresh = async (select: 'keep' | 'first' | 'restore' = 'keep'): Promise<void> => {
+  }, [editingModelId, modelFormOpen])
+  const refresh = async (select: 'keep' | 'restore' = 'keep'): Promise<void> => {
     setPhase('loading')
     await load(select)
   }
   const canEdit = phase === 'ready' && !busy
-  const capture = (): { epoch: { ready: boolean }; revision: number; query: number } => ({
+  const capture = (): { epoch: { ready: boolean }; revision: number } => ({
     epoch: dataEpoch.current,
-    revision: connectionRevision.current,
-    query: queryEpoch.current
+    revision: connectionRevision.current
   })
   const start = (captured = capture()): boolean => {
     if (!captured.epoch.ready || captured.epoch !== dataEpoch.current ||
@@ -228,17 +199,6 @@ export function ModelCatalogEditor({
   const relayImage = isRelayImageBase(currentConnection?.baseUrl)
   const selectedCliModel = cliMediaEntry(cli, modelId)
   const connectionModels = useMemo(() => models.filter((x) => x.connectionId === connectionId), [models, connectionId])
-  const matches = (item: ModelDefinition, value: string): boolean =>
-    (item.name + ' ' + item.modelId).toLowerCase().includes(value.trim().toLowerCase())
-  const visibleModels = connectionModels.filter((model) => matches(model, query))
-  const updateQuery = (value: string): void => {
-    queryEpoch.current++
-    setQuery(value)
-    const visible = new Set(connectionModels.filter((model) => matches(model, value)).map((model) => model.id))
-    setSelected((prev) => new Set([...prev].filter((id) => visible.has(id))))
-  }
-  // Hooks must run in the same order while the catalog opens/closes. Keep this return after
-  // all hooks; otherwise the first open adds useMemo and React raises production error #310.
   const selectProtocol = (next: Connection['protocol']): void => {
     if (next === protocol) return
     if (connectionId && (isCliMediaProtocol(next) || isCliMediaProtocol(protocol))) {
@@ -322,14 +282,8 @@ export function ModelCatalogEditor({
     try {
       const result = await window.api.models.deleteConnection({ connectionId: currentConnection.id })
       if (!result.ok) return toast('删除连接失败：' + result.error.message)
-      if (onConnectionDeleted) {
-        onConnectionDeleted()
-        void useGatewayStore.getState().load(true)
-        toast('连接及其模型已删除')
-        return
-      }
-      resetConnection()
-      await Promise.all([refresh('first'), useGatewayStore.getState().load(true)])
+      onConnectionDeleted()
+      void useGatewayStore.getState().load(true)
       toast('连接及其模型已删除')
     } catch {
       toast('删除结果未确认，请重新读取后核对。')
@@ -344,9 +298,15 @@ export function ModelCatalogEditor({
     if (cli && !selectedCliModel) return toast('请从 CLI 支持清单中选择模型')
     if (cli && !editingModelId && connectionModels.some((model) => model.modelId === modelId))
       return toast('当前连接已有这个模型，请直接在下方验证或编辑')
+    const checkedControls = ChatControlsSchema.safeParse(advanced)
+    if (category === 'text' && !checkedControls.success) return toast(checkedControls.error.issues[0].message)
     const capabilities = relayImage ? [relayImageCapability()] : selectedCliModel
       ? cliMediaCapabilities(selectedCliModel)
-      : makeCapabilities(category, imageEdit, imageInput, audioInput)
+      : makeCapabilities(category, imageEdit, imageInput, audioInput).map(capability =>
+          capability.operation === 'text.generate'
+            ? { ...capability, streaming, controls: { chat: advanced as unknown as Capability['controls'][string] } }
+            : capability
+        )
     if (!start()) return
     try {
       const result = await window.api.models.saveDefinition({
@@ -362,7 +322,50 @@ export function ModelCatalogEditor({
       finish()
     }
   }
-  const editModel = (model: ModelDefinition): void => { const next = categoryOf(model); setModelFormOpen(true); setEditingModelId(model.id); setModelId(model.modelId); setModelName(model.name); setCategory(next); setImageEdit(next === 'image' && model.capabilities.some((x) => x.operation === 'image.edit')); setImageInput(next === 'text' && model.capabilities.some((x) => x.operation === 'text.generate' && x.acceptedAssetKinds.includes('image'))); setAudioInput(next === 'text' && model.capabilities.some((x) => x.operation === 'text.generate' && x.acceptedAssetKinds.includes('audio'))) }
+  const editModel = (model: ModelDefinition): void => {
+    const next = categoryOf(model)
+    const capability = model.capabilities.find(item => item.operation === 'text.generate')
+    setModelFormOpen(true)
+    setEditingModelId(model.id)
+    setModelId(model.modelId)
+    setModelName(model.name)
+    setCategory(next)
+    setImageEdit(next === 'image' && model.capabilities.some(item => item.operation === 'image.edit'))
+    setImageInput(capability?.acceptedAssetKinds.includes('image') ?? false)
+    setAudioInput(capability?.acceptedAssetKinds.includes('audio') ?? false)
+    setStreaming(capability?.streaming ?? true)
+    setAdvanced(chatControls(capability) ?? { reasoningEfforts: [], toolCalling: model.agentToolCallingValidation?.status === 'verified' || undefined })
+  }
+  const checkChat = async (model: ModelDefinition, checks: ChatCheck[], checkTools = false): Promise<void> => {
+    if (!canEdit || model.connectionId !== connectionId) return
+    const stamp = capture()
+    if (!await useConfirmStore.getState().confirm({
+      title: '检测模型能力',
+      message: `即将发送 ${checks.length + (checkTools ? 2 : 0)} 次合成验证请求。供应商可能收费。`,
+      confirmText: '开始检测'
+    })) return
+    if (!start(stamp)) return
+    try {
+      for (const chatCheck of checks) {
+        const result = await window.api.models.validate({
+          connectionId: model.connectionId, modelDefinitionId: model.id,
+          operation: 'text.generate', chatCheck, allowCost: true
+        })
+        if (!result.ok) { toast(result.error.message); break }
+      }
+      if (checkTools) {
+        const result = await window.api.models.validateAgentToolCalling({
+          connectionId: model.connectionId, modelDefinitionId: model.id, allowCost: true
+        })
+        if (!result.ok) toast(result.error.message)
+      }
+      await Promise.all([refresh(), useGatewayStore.getState().load(true)])
+    } catch {
+      toast('检测结果未确认，请刷新模型状态后核对。')
+    } finally {
+      finish()
+    }
+  }
   const validateModel = async (model: ModelDefinition, single?: ModelOperation): Promise<void> => {
     if (!canEdit || model.connectionId !== connectionId) return
     const stamp = capture()
@@ -418,6 +421,8 @@ export function ModelCatalogEditor({
   const validateAgentToolCalling = async (model: ModelDefinition): Promise<void> => {
     if (!canEdit || model.connectionId !== connectionId) return
     const stamp = capture()
+    if (chatControls(model.capabilities.find(item => item.operation === 'text.generate'))?.toolCalling === false)
+      return toast('请先在高级配置中启用工具调用')
     if (!model.capabilities.some((capability) => capability.operation === 'text.generate'))
       return toast('Agent 工具调用验证只适用于文本生成模型')
     if (!await useConfirmStore.getState().confirm({
@@ -460,7 +465,7 @@ export function ModelCatalogEditor({
   }
   const deleteModels = async (ids: string[]): Promise<void> => {
     if (!canEdit || !ids.length) return
-    const targets = visibleModels.filter((model) => ids.includes(model.id))
+    const targets = connectionModels.filter((model) => ids.includes(model.id))
     if (targets.length !== ids.length) return
     const stamp = capture()
     if (!await useConfirmStore.getState().confirm({
@@ -469,12 +474,12 @@ export function ModelCatalogEditor({
         '\n\n会一并删除验证记录及功能指定；画布中的模型设置不会被自动改动。',
       confirmText: '删除模型', danger: true
     })) return
-    if (stamp.query !== queryEpoch.current || !start(stamp))
+    if (!start(stamp))
       return toast('模型列表已变化，请重新核对删除对象。')
     try {
       const result = await window.api.models.deleteDefinitions({ modelDefinitionIds: ids })
       if (!result.ok) return toast('删除模型失败：' + result.error.message)
-      setSelected(new Set()); resetModel()
+      resetModel()
       await Promise.all([refresh(), useGatewayStore.getState().load(true)])
       toast('已删除 ' + result.data + ' 个模型')
     } catch {
@@ -483,7 +488,6 @@ export function ModelCatalogEditor({
       finish()
     }
   }
-  const toggle = (modelId: string): void => setSelected((current) => { const next = new Set(current); next.has(modelId) ? next.delete(modelId) : next.add(modelId); return next })
   const options = categories.find((x) => x.value === category)!
   const declaredOperations = relayImage ? ['image.generate'] : selectedCliModel?.operations ?? options.operations.filter(
     (operation) => category !== 'image' || imageEdit || operation !== 'image.edit'
@@ -495,26 +499,15 @@ export function ModelCatalogEditor({
       <button type="button" className="btn-ghost small" disabled={busy} onClick={() => void refresh('restore')}>重新读取</button>
     </div>}
   </>
-  const editor = (
-    <main className={close ? 'gw-main gw-catalog-main' : 'gw-main gw-provider-catalog'} ref={mainRef} aria-busy={phase === 'loading'}>
-      {!close && statusMessage}
-      {(!close && !connectionId) ? null : <>
+  return (
+    <main className="gw-main gw-provider-catalog" ref={mainRef} aria-busy={phase === 'loading'}>
+      {statusMessage}
+      {connectionId && <>
       <section className="gw-card">
-        {close && <div className="gw-card-head">
-          <div>
-            <h2>{connectionId ? '编辑连接' : '添加连接'}</h2>
-            <p>{protocol === 'vidu-cli'
-              ? 'Vidu Token 加密保存在本机。新模型需 CLI 0.2.47 或更高版本。'
-              : protocol === 'dreamina-cli'
-                ? '新模型建议使用即梦 CLI 1.4.22 或更高版本。首次验证会绑定当前账号，切换账号请新建连接。'
-                : '编辑时 API Key 留空即保留原值。'}</p>
-          </div>
-          {connectionId && <button className="btn-ghost small danger gw-delete-connection" disabled={!canEdit} onClick={() => void deleteConnection()}>删除连接</button>}
-        </div>}
         <div className="gw-grid">
-          <label><span>{close ? '连接名称' : '名称'}</span><input className="gw-input" disabled={!canEdit} value={connectionName} onChange={(e) => setConnectionName(e.target.value)} /></label>
+          <label><span>名称</span><input className="gw-input" disabled={!canEdit} value={connectionName} onChange={(e) => setConnectionName(e.target.value)} /></label>
           <label>
-            <span>{close ? '服务商类型' : '厂商模板'}</span>
+            <span>厂商模板</span>
             <AppSelect className="gw-input" value={protocol} disabled={!canEdit || !!cli}
               onChange={(e) => selectProtocol(e.target.value as Connection['protocol'])}>
               {protocolOptions.map((x) => <option key={x.value} value={x.value}>{x.label}</option>)}
@@ -522,7 +515,7 @@ export function ModelCatalogEditor({
           </label>
           {protocol !== 'dreamina-cli' && <>
             <label className="wide">
-              <span>{close ? 'API 地址' : 'Base URL'}</span>
+              <span>Base URL</span>
               {protocol === 'vidu-cli'
                 ? <AppSelect className="gw-input" disabled={!canEdit} value={baseUrl} onChange={(e) => { setBaseUrl(e.target.value); setApiKey(''); setCliStatus('') }}>
                     <option value={VIDU_BASE_URL}>{VIDU_BASE_URL}</option>
@@ -539,24 +532,19 @@ export function ModelCatalogEditor({
           </>}
         </div>
         {protocol === 'dreamina-cli' && <DreaminaSessionControls key={connectionId} disabled={!canEdit} onSessionChange={() => setCliStatus('')} />}
-        {close && <div className="gw-actions">
-          <button className="btn-primary" disabled={!canEdit} onClick={() => void saveConnection()}>保存连接</button>
-          {cli && <button className="btn-ghost" disabled={!canEdit} onClick={() => void probeCli()}>检测本机 CLI</button>}
-          {connectionId && <button className="btn-ghost" disabled={!canEdit} onClick={() => void discover()}>{cli ? '查看支持清单' : '拉取可用模型'}</button>}
-        </div>}
         {cliStatus && <p role="status" className="gw-capability">{cliStatus}（仅检测连接，不验证生成能力）</p>}
       </section>
-      {!close && <div className="gw-models-head">
+      <div className="gw-models-head">
         <span className="gw-label gw-model-count">模型列表 · {connectionModels.length}</span>
         <button className="btn-ghost small" disabled={!canEdit} onClick={() => { resetModel(); setModelFormOpen(true) }}>＋ 添加</button>
-      </div>}
-      {connectionId && (close || modelFormOpen) && <section className="gw-card" ref={formRef}>
+      </div>
+      {modelFormOpen && <section className="gw-card" ref={formRef}>
         <div className="gw-card-head">
           <div>
             <h2>{editingModelId ? '编辑模型' : '添加模型'}</h2>
             <p>{cli ? '清单仅表示版本支持，实际可用性取决于登录、额度和模型权限。' : '按输出类型选择分类。文本模型还可接收图片和音频。'}</p>
           </div>
-          {(editingModelId || !close) && <button className="btn-ghost small" onClick={resetModel}>取消</button>}
+          <button className="btn-ghost small" onClick={resetModel}>取消</button>
         </div>
         <div className="gw-grid gw-model-fields">
           <label>
@@ -576,8 +564,15 @@ export function ModelCatalogEditor({
           <label><span>显示名称</span><input className="gw-input" disabled={!canEdit} value={modelName} placeholder="默认使用模型 ID" onChange={(e) => setModelName(e.target.value)} /></label>
           {!cli && !relayImage && <>
             <label><span>模型分类</span><AppSelect className="gw-input" disabled={!canEdit} value={category} onChange={(e) => setCategory(e.target.value as Category)}>{categories.map((x) => <option key={x.value} value={x.value}>{x.label}</option>)}</AppSelect></label>
-            {category === 'text' && <label className="gw-check"><input type="checkbox" disabled={!canEdit} checked={imageInput} onChange={(e) => setImageInput(e.target.checked)} />支持图片输入（识图）</label>}
-            {category === 'text' && <label className="gw-check"><input type="checkbox" disabled={!canEdit} checked={audioInput} onChange={(e) => setAudioInput(e.target.checked)} />支持音频输入（听音）</label>}
+            {category === 'text' && <ChatModelAdvanced key={editingModelId ?? 'new'}
+              value={{ imageInput, audioInput, streaming, controls: advanced }}
+              disabled={!canEdit}
+              onChange={next => {
+                setImageInput(next.imageInput)
+                setAudioInput(next.audioInput)
+                setStreaming(next.streaming)
+                setAdvanced(next.controls)
+              }} />}
             {category === 'image' && <label className="gw-check"><input type="checkbox" disabled={!canEdit} checked={imageEdit} onChange={(e) => setImageEdit(e.target.checked)} />同时支持图片编辑</label>}
           </>}
         </div>
@@ -601,12 +596,35 @@ export function ModelCatalogEditor({
             <span>{cli ? (cliMediaEntry(cli, x.id)?.modality === 'image' ? '图片 · ' : '视频 · ') : ''}{x.name}</span><em>使用</em>
           </button>)}</div>
       </section>}
-     {connectionId && <section className="gw-model-section">{close && <div className="gw-card-head"><div><h2>已添加的模型</h2><p>{cli ? '每次只验证一项能力，确认后可能扣费。已通过的能力才会出现在节点中。' : '普通能力验证与 Agent 工具调用验证分别记录；文本生成验证本身不代表支持 Agent。'}</p></div><div className="gw-actions"><input className="gw-input gw-search" value={query} aria-label="搜索模型" placeholder="搜索模型" onChange={(e) => updateQuery(e.target.value)} />{selected.size > 0 && <button className="btn-ghost small danger" disabled={!canEdit} onClick={() => void deleteModels([...selected])}>删除所选（{selected.size}）</button>}</div></div>}{!close && visibleModels.length > 0 && <div className="gw-model-column-head"><span>模型名称</span><span>显示名称</span><span>类别</span></div>}<div className="gw-models">{visibleModels.map((x) => {
+     {connectionId && <section className="gw-model-section">{connectionModels.length > 0 && <div className="gw-model-column-head"><span>模型名称</span><span>显示名称</span><span>类别</span></div>}<div className="gw-models">{connectionModels.map((x) => {
   const imageInput = x.capabilities.some((capability) => capability.operation === 'text.generate' && capability.acceptedAssetKinds.includes('image'))
   const audioInput = x.capabilities.some((capability) => capability.operation === 'text.generate' && capability.acceptedAssetKinds.includes('audio'))
-  const status = x.capabilities.every((capability) => x.validation[capability.operation]?.status === 'verified') ? 'verified' : x.capabilities.some((capability) => x.validation[capability.operation]?.status === 'failed' || x.validation[capability.operation]?.status === 'unsupported') ? 'failed' : 'pending'
-  const toolStatus = x.agentToolCallingValidation?.status === 'verified' ? 'verified' : ['failed', 'unsupported'].includes(x.agentToolCallingValidation?.status ?? '') ? 'failed' : 'pending'
-  const actions = <div className="gw-model-card-actions">{!cli && <button className="gw-icon-action" title="验证已声明能力"  aria-label={`验证模型 ${x.name}`} disabled={!canEdit} onClick={() => void validateModel(x)}><Icon name="check" size={15} /></button>}{x.capabilities.some((capability) => capability.operation === 'text.generate') && <button className="gw-verify-tool-button" aria-label={`验证 Agent 工具调用 ${x.name}`} disabled={!canEdit} onClick={() => void validateAgentToolCalling(x)}>Agent验证</button>}{close && <button className="gw-icon-action" title="编辑" aria-label={`编辑模型 ${x.name}`} disabled={!canEdit} onClick={() => editModel(x)}><Icon name="edit" size={15} /></button>}<button className="gw-icon-action is-danger" title="删除" aria-label={`删除模型 ${x.name}`} disabled={!canEdit} onClick={() => void deleteModels([x.id])}><Icon name="trash" size={15} /></button></div>
+  const status = x.capabilities.every((capability) =>
+    x.validation[capability.operation]?.status === 'verified' ||
+    (capability.operation === 'text.generate' && x.chatValidation?.text?.status === 'verified')) ? 'verified' : x.capabilities.some((capability) => x.validation[capability.operation]?.status === 'failed' || x.validation[capability.operation]?.status === 'unsupported') ? 'failed' : 'pending'
+  const textCapability = x.capabilities.find(capability => capability.operation === 'text.generate')
+  const controls = chatControls(textCapability)
+  const checks: ChatCheck[] = ['text']
+  if (imageInput) checks.push('image')
+  if (audioInput) checks.push('audio')
+  if (textCapability?.streaming) checks.push('streaming')
+  if (controls?.structuredOutput) checks.push('structured')
+  checks.push(...(controls?.reasoningEfforts ?? []))
+  const checkButtons = textCapability && <div className="gw-model-advanced-checks">
+    <button type="button" className="gw-verify-tool-button" disabled={!canEdit} onClick={() => void checkChat(x, checks, controls?.toolCalling === true)}>检测已声明能力</button>
+    {checks.map(check => {
+      const status = x.chatValidation?.[check]?.status
+      const legacy = x.validation['text.generate']?.status
+      const verified = status === 'verified' || (!status && ['text', 'image', 'audio'].includes(check) && legacy === 'verified')
+      const checkLabel = check === 'off' || check === 'low' || check === 'medium' || check === 'high' || check === 'xhigh'
+        ? '思考 · ' + chatCheckLabels[check] : chatCheckLabels[check]
+      return <button key={check} type="button" className="gw-verify-tool-button" disabled={!canEdit}
+        onClick={() => void checkChat(x, [check])}>
+        {checkLabel} · {verified ? '已验证' : status === 'failed' ? '未通过' : status === 'unsupported' ? '不支持' : status === 'validating' ? '检测中' : '待检测'}
+      </button>
+    })}
+  </div>
+  const actions = <div className="gw-model-card-actions">{!cli && !textCapability && <button className="gw-icon-action" title="验证模型能力"  aria-label={`验证模型 ${x.name}`} disabled={!canEdit} onClick={() => void validateModel(x)}><Icon name="check" size={15} /></button>}{x.capabilities.some((capability) => capability.operation === 'text.generate') && <button className="gw-verify-tool-button" aria-label={`验证 Agent 工具调用 ${x.name}`} disabled={!canEdit || controls?.toolCalling === false} onClick={() => void validateAgentToolCalling(x)}>Agent验证</button>}<button className="gw-icon-action is-danger" title="删除" aria-label={`删除模型 ${x.name}`} disabled={!canEdit} onClick={() => void deleteModels([x.id])}><Icon name="trash" size={15} /></button></div>
   const capabilityActions = (cli || (protocol === 'minimax' && x.capabilities.length > 1)) && <div className="gw-model-card-meta">{x.capabilities.map(({ operation }) => {
       const proof = x.validation[operation]?.status
       const label = operationLabels[operation] ?? operation
@@ -614,7 +632,7 @@ export function ModelCatalogEditor({
       return <button key={operation} className="btn-ghost small" disabled={!canEdit} title={x.validation[operation]?.message}
         aria-label={`验证 ${x.name} ${label}`} onClick={() => void validateModel(x, operation)}>{label} · {state}</button>
     })}</div>
-  if (!close) return (
+  return (
     <article className="gw-provider-model" key={x.id}>
       <div className="gw-model-row">
         <span className="gw-input" title={x.modelId}>{x.modelId}</span>
@@ -627,25 +645,17 @@ export function ModelCatalogEditor({
         {capabilityActions}
         {actions}
       </div>
+      {checkButtons}
     </article>
   )
-  return <article className="gw-model-card" key={x.id}><input aria-label={`选择 ${x.name}`} type="checkbox" disabled={!canEdit} checked={selected.has(x.id)} onChange={() => toggle(x.id)} /><div className="gw-model-card-main"><strong title={x.name}>{x.name}</strong><span className="gw-model-card-meta">{x.modelId} · {categories.find((item) => item.value === categoryOf(x))?.label}{imageInput ? ' · 可接收图片' : ''}{audioInput ? ' · 可接收音频' : ''}{!cli && <em className={`gw-status gw-status-${status}`}>普通能力：{status === 'verified' ? '已验证' : status === 'failed' ? '验证失败' : '待验证'}</em>}{x.capabilities.some((capability) => capability.operation === 'text.generate') && <em className={`gw-status gw-status-${toolStatus}`}>Agent 工具：{toolStatus === 'verified' ? '已验证' : toolStatus === 'failed' ? '验证失败' : '待验证'}</em>}</span>
-    {capabilityActions}
-    </div>{actions}</article>
-})}{!visibleModels.length && <div className="gw-empty big">{query ? '没有匹配的模型' : cli ? '请选择并添加模型，然后按需验证。' : '还没有模型。可手动添加，或从 URL 拉取可用模型。'}</div>}</div></section>}
-      {!close && <div className="gw-foot">
+})}{!connectionModels.length && <div className="gw-empty big">{cli ? '请选择并添加模型，然后按需验证。' : '还没有模型。可手动添加，或从 URL 拉取可用模型。'}</div>}</div></section>}
+      <div className="gw-foot">
         <button className="btn-ghost" disabled={!canEdit} onClick={() => void discover()}>{cli ? '查看支持清单' : '拉取可用模型'}</button>
         {cli && <button className="btn-ghost" disabled={!canEdit} onClick={() => void probeCli()}>检测本机 CLI</button>}
         <div className="gw-foot-right">
           <button className="btn-ghost danger" disabled={!canEdit} onClick={() => void deleteConnection()}>删除供应商</button>
           <button className="btn-primary" disabled={!canEdit} onClick={() => void saveConnection()}>保存</button>
         </div>
-      </div>}</>}</main>
+      </div></>}</main>
   )
-  if (!close) return editor
-  return (<ModalShell size="l" title="模型管理" ariaLabel="模型管理" bodyClassName="modal-shell-body--flush" onClose={close}>
-    <div className="gw-catalog-shell">
-    {statusMessage}
-    <div className="gw-body"><aside className="gw-side gw-connections"><div className="gw-side-head"><b>连接</b><button className="gw-side-add" disabled={!canEdit} onClick={resetConnection}>+ 添加连接</button></div>{connections.map((x) => <button key={x.id} className={`gw-item ${connectionId === x.id ? 'active' : ''}`} disabled={busy} onClick={() => chooseConnection(x)}><span className="gw-item-name" title={x.name}>{x.name}</span><span className="gw-item-sub" title={x.baseUrl}>{x.protocol === 'dreamina-cli' ? '即梦 · 本机登录' : x.baseUrl}</span></button>)}{phase === 'ready' && !connections.length && <p className="gw-empty">还没有连接</p>}</aside>{editor}</div>
-  </div></ModalShell>)
 }

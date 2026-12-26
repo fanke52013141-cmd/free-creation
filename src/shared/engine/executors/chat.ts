@@ -238,9 +238,10 @@ export const chatExecutor = async (ctx: NodeExecutionContext): Promise<NodeExecu
         temperature: data.temperature,
         maxTokens: data.maxTokens,
         reasoningEffort:
-          data.reasoningEffort !== 'off' && isReasoningModelId(option.model.id)
-            ? 'high'
-            : undefined,
+          data.reasoningEffort && data.reasoningEffort !== 'default' &&
+          (option.model.reasoningEfforts?.includes(data.reasoningEffort) === true ||
+            (option.model.reasoningEfforts === undefined && data.reasoningEffort === 'high' && isReasoningModelId(option.model.id)))
+            ? data.reasoningEffort : undefined,
         diagnostics: requestDiagnostics,
         nodeAgent: {
           kind: 'chat',

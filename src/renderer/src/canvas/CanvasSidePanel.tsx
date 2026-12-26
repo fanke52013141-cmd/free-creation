@@ -4,8 +4,9 @@ import { RunTimeline } from './RunTimeline'
 // 节点流：列出用户保存的单节点或多节点组合，并允许搜索、添加和删除。
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useValue, type Editor, type TLShapeId } from 'tldraw'
-import { listOfficialFlowTemplates } from '@shared/official-flows'
-import { OfficialFlowCards } from './OfficialFlowCards'
+import { isOfficialFlowId } from '@shared/official-flows'
+import { traceFlowExpansion } from './canvas-diagnostics'
+import { FlowRow } from './FlowRow'
 import type { MediaAsset } from '@shared/types'
 import type { CompositeCapabilitySummary } from '@shared/composite/types'
 import type { NodeCardShape } from './NodeCardShape'
@@ -20,7 +21,7 @@ import { runNodeManually } from '../engine/executor'
 import { useGatewayStore } from '../stores/gateway'
 import { useWorkflowStore, type WorkflowTemplate } from '../stores/workflow'
 import { useSaveCoordinator } from '../stores/save-coordinator'
-import { addNodeLibraryEntry, insertPublishedNodeFlow, openReviewedTemplateEditor, reviewLegacyTemplate, unmarkedTemplateEdges } from './node-library'
+import { addNodeLibraryEntry, expandPublishedNodeFlow, insertPublishedNodeFlow, openReviewedTemplateEditor, reviewLegacyTemplate, unmarkedTemplateEdges } from './node-library'
 import { CompositeVersionDialog } from '../composite/CompositeVersionDialog'
 import { CompositeCanvasEditor } from '../composite/CompositeCanvasEditor'
 import { showNodeBesidePanel } from './side-panel-location'
@@ -34,11 +35,9 @@ import { useCanvasHistoryRestore } from './use-canvas-history-restore'
 import { Icon, type IconName } from '../components/Icon'
 import { ModalShell } from '../components/ModalShell'
 import { modalBtn } from '../components/modal-btn'
-import { LibraryCardCover } from '../library/LibraryCardCover'
 import { AppSelect } from '../components/AppSelect'
 import { AssetsPanel } from './side-panel/AssetsPanel'
 import { FlowOverviewPanel } from './FlowOverviewPanel'
-import { useDragToCanvas } from './drag-to-canvas'
 import {
   currentHumanInbox,
   humanInboxFromOverview,
@@ -126,7 +125,7 @@ function WorkflowPanel({
   const wfRemove = useWorkflowStore((s) => s.remove)
   const wfRename = useWorkflowStore((s) => s.rename)
   const [query, setQuery] = useState('')
-  const [source, setSource] = useState<'all' | 'personal' | 'official'>('all')
+  const [source, setSource] = useState<'personal' | 'official'>('personal')
   const [focusedCapabilityId, setFocusedCapabilityId] = useState(initialCapabilityId)
   const [compositePage, setCompositePage] = useState<{
     key: string
@@ -137,18 +136,12 @@ function WorkflowPanel({
   const [renamingTemplate, setRenamingTemplate] = useState<WorkflowTemplate | null>(null)
   const scrollRef = useRef<HTMLDivElement>(null)
   const needle = query.trim().toLocaleLowerCase()
-  const officialTemplates = useMemo(() => listOfficialFlowTemplates(), [])
-  const visibleOfficial = source === 'personal' || focusedCapabilityId ? [] : officialTemplates.filter(template =>
-    [template.name, ...template.nodes.flatMap(node => [node.title, node.nodeType])]
-      .some(value => value.toLocaleLowerCase().includes(needle)))
-  const showPersonal = source !== 'official'
-  const visibleTemplates = !showPersonal || focusedCapabilityId
-    ? []
-    : templates.filter((template) =>
-        [template.name, ...template.nodes.flatMap((node) => [node.title, node.nodeType])].some(
-          (value) => value.toLocaleLowerCase().includes(needle)
-        )
-      )
+  const showPersonal = source === 'personal'
+  const visibleTemplates = focusedCapabilityId ? [] : templates.filter((template) =>
+    isOfficialFlowId(template.id) === (source === 'official') &&
+    [template.name, ...template.nodes.flatMap((node) => [node.title, node.nodeType])]
+      .some((value) => value.toLocaleLowerCase().includes(needle))
+  )
   const compositeQuery = focusedCapabilityId ?? query.trim()
   const compositeKey = JSON.stringify([refreshKey, projectId, focusedCapabilityId, compositeQuery])
   const activePage = compositePage?.key === compositeKey ? compositePage : undefined
@@ -210,12 +203,13 @@ function WorkflowPanel({
 
   useEffect(() => {
     const gate = compositeRequest.current
+    if (!showPersonal) return
     const timer = window.setTimeout(() => refreshComposites(), 100)
     return () => {
       window.clearTimeout(timer)
       ++gate.generation
     }
-  }, [refreshComposites])
+  }, [refreshComposites, showPersonal])
 
   const handleDeleteComposite = async (
     capability: CompositeCapabilitySummary
@@ -321,8 +315,18 @@ function WorkflowPanel({
       .catch((error) => toast(`删除节点流条目失败：${String(error)}`))
   }
 
-  // 2026-11-23 用户裁决：节点流条目卡片不提供「运行」入口——点击/拖拽卡片铺开到画布
-  // 编辑才是本面板的用法；条目名称走「编辑名称」按钮（与外部 node.library.update 同一事务）。
+  const duplicateTemplate = async (tmpl: WorkflowTemplate): Promise<void> => {
+    try {
+      const copy = await useWorkflowStore.getState().save(tmpl.name.slice(0, 118) + '副本', tmpl)
+      setQuery('')
+      setSource('personal')
+      if (scrollRef.current) scrollRef.current.scrollTop = 0
+      toast(`已复制到“我的”：${copy.name}`)
+    } catch (error) {
+      toast(`复制节点流失败：${String(error)}`)
+    }
+  }
+
   const handleRenameTemplate = async (tmpl: WorkflowTemplate, name: string): Promise<void> => {
     await wfRename(tmpl.id, name)
       .then(() => toast(`已重命名为「${name}」`))
@@ -347,31 +351,48 @@ function WorkflowPanel({
           />
         </label>
         <div role="group" aria-label="节点流来源" className="workflow-source-filter">
-          {([['all', '全部'], ['personal', '我的'], ['official', '官方模板']] as const).map(([id, label]) => (
+          {([['personal', '我的'], ['official', '官方']] as const).map(([id, label]) => (
             <button type="button" key={id} aria-pressed={source === id} onClick={() => {
               setFocusedCapabilityId(undefined)
               setSource(id)
             }}>{label}</button>
           ))}
         </div>
-        {showPersonal && (templateFailed || activePage?.failed) ? (
+        {templateFailed || (showPersonal && activePage?.failed) ? (
           <p className="side-panel-empty" role="alert">部分节点流读取失败，请重试。</p>
-        ) : visibleTemplates.length === 0 && visibleComposites.length === 0 && visibleOfficial.length === 0 && (
+        ) : visibleTemplates.length === 0 && visibleComposites.length === 0 && (
           <p className="side-panel-empty" role="status">
-            {showPersonal && (!templatesLoaded || !activePage)
+            {!templatesLoaded || (showPersonal && !activePage)
               ? '正在读取节点流…'
               : needle || focusedCapabilityId
                 ? '没有匹配的节点流。'
-                : '右键画布节点，选择“保存节点”即可复用。'}
+                : showPersonal ? '右键画布节点，选择“保存节点”即可复用。' : '暂无官方节点流。'}
           </p>
         )}
         {(visibleTemplates.length > 0 || visibleComposites.length > 0) && (
-          <div className="assets-grid">
+          <section className="flow-list" aria-label={showPersonal ? '我的节点流' : '官方节点流模板'}>
+            {visibleTemplates.map((tmpl) => (
+              <FlowRow
+                key={tmpl.id}
+                name={tmpl.name}
+                officialId={showPersonal ? undefined : tmpl.id}
+                onDuplicate={() => void duplicateTemplate(tmpl)}
+                onApply={(dropScreen) => handleApply(tmpl, dropScreen)}
+                onEditNodes={() => void openReviewedTemplateEditor(tmpl, onEditTemplateNodes)}
+                onEditInfo={() => setRenamingTemplate(tmpl)}
+                onDelete={() => handleRemoveTemplate(tmpl)}
+              />
+            ))}
             {visibleComposites.map((capability) => (
-              <CompositeCard
+              <FlowRow
                 key={`composite-${capability.id}`}
-                capability={capability}
-                onInsert={(dropScreen) => {
+                name={capability.name}
+                onExpand={() => {
+                  if (editor) void traceFlowExpansion(projectId, capability.id, () =>
+                    expandPublishedNodeFlow(editor, capability)
+                  )
+                }}
+                onApply={(dropScreen) => {
                   if (editor) void insertPublishedNodeFlow(editor, capability, dropScreen)
                 }}
                 onEditNodes={() => onEditNodes(capability)}
@@ -380,19 +401,8 @@ function WorkflowPanel({
                 onDelete={() => void handleDeleteComposite(capability)}
               />
             ))}
-            {visibleTemplates.map((tmpl) => (
-              <WorkflowCard
-                key={tmpl.id}
-                template={tmpl}
-                onApply={(dropScreen) => handleApply(tmpl, dropScreen)}
-                onEditNodes={() => void openReviewedTemplateEditor(tmpl, onEditTemplateNodes)}
-                onRename={() => setRenamingTemplate(tmpl)}
-                onRemove={() => handleRemoveTemplate(tmpl)}
-              />
-            ))}
-          </div>
+          </section>
         )}
-        {visibleOfficial.length > 0 && <OfficialFlowCards templates={visibleOfficial} onApply={handleApply} />}
         {showPersonal && activePage?.nextOffset != null && (
           <button type="button" className="btn-ghost small" disabled={paging}
             onClick={() => {
@@ -415,169 +425,6 @@ function WorkflowPanel({
         />
       )}
     </>
-  )
-}
-
-/** 组合能力卡片：与资产中心一致的悬浮纯图标动作；点击/拖拽到画布即插入固定版本实例。 */
-function CompositeCard({
-  capability,
-  onInsert,
-  onEditNodes,
-  onEditInfo,
-  onDuplicate,
-  onDelete
-}: {
-  capability: CompositeCapabilitySummary
-  onInsert: (dropScreen?: { x: number; y: number }) => void
-  onEditNodes: () => void
-  onEditInfo: () => void
-  onDuplicate: () => void
-  onDelete: () => void
-}): React.JSX.Element {
-  const { startDrag, handleClick } = useDragToCanvas()
-  return (
-    <article
-      className="asset-card"
-      title="点击添加到画布，或直接拖到画布"
-      onPointerDown={(e) =>
-        startDrag(e, { label: capability.name, icon: 'node-library' }, (x, y) => onInsert({ x, y }))
-      }
-      onClick={() => handleClick(() => onInsert())}
-    >
-      <LibraryCardCover icon="node-library" compact />
-      <button
-        type="button"
-        className="composite-card-edit"
-        title="铺开画布编辑内部节点：可添加任意节点、调整内容与连线"
-        aria-label={`编辑节点 ${capability.name}`}
-        onPointerDown={(event) => event.stopPropagation()}
-        onClick={(event) => {
-          event.stopPropagation()
-          onEditNodes()
-        }}
-      >
-        <Icon name="edit" size={12} />
-      </button>
-      <button
-        type="button"
-        className="composite-card-settings"
-        title="编辑名称"
-        aria-label={`编辑名称 ${capability.name}`}
-        onPointerDown={(event) => event.stopPropagation()}
-        onClick={(event) => {
-          event.stopPropagation()
-          onEditInfo()
-        }}
-      >
-        <Icon name="settings" size={12} />
-      </button>
-      <button
-        type="button"
-        className="composite-card-copy"
-        title="复制节点流（名称后加「副本」）"
-        aria-label={`复制 ${capability.name}`}
-        onPointerDown={(event) => event.stopPropagation()}
-        onClick={(event) => {
-          event.stopPropagation()
-          onDuplicate()
-        }}
-      >
-        <Icon name="copy" size={12} />
-      </button>
-      <div className="asset-info">
-        <span className="asset-name" title={capability.name}>
-          {capability.name}
-        </span>
-      </div>
-      <button
-        type="button"
-        className="asset-delete"
-        title="拆开各项目的实例并移除节点流"
-        aria-label={`删除 ${capability.name}`}
-        onPointerDown={(event) => event.stopPropagation()}
-        onClick={(event) => {
-          event.stopPropagation()
-          onDelete()
-        }}
-      >
-        <Icon name="trash" size={12} />
-      </button>
-    </article>
-  )
-}
-
-/** 节点流卡片：与项目素材共用 .asset-card 材质；只显示名称，点击/拖拽铺开到画布编辑。 */
-function WorkflowCard({
-  template,
-  onApply,
-  onEditNodes,
-  onRename,
-  onRemove
-}: {
-  template: WorkflowTemplate
-  onApply: (dropScreen?: { x: number; y: number }) => void
-  onEditNodes: () => void
-  onRename: () => void
-  onRemove: () => void
-}): React.JSX.Element {
-  const { startDrag, handleClick } = useDragToCanvas()
-  return (
-    <article
-      className="asset-card"
-      title="点击铺开到画布编辑，或直接拖到画布"
-      onPointerDown={(e) =>
-        startDrag(e, { label: template.name, icon: 'node-library' }, (x, y) => onApply({ x, y }))
-      }
-      onClick={() => handleClick(() => onApply())}
-    >
-      <LibraryCardCover icon="node-library" compact />
-      {/* 2026-11-23 用户裁决：卡片不再有「运行」按钮；动作与组合能力卡片一致——
-          编辑节点（同一个全屏编辑页，保存即覆盖此条目）/编辑名称/删除。 */}
-      <button
-        type="button"
-        className="composite-card-edit"
-        title="编辑内部节点：在全屏编辑页里修改节点与连线，保存后覆盖此节点流"
-        aria-label={`编辑节点 ${template.name}`}
-        onPointerDown={(event) => event.stopPropagation()}
-        onClick={(event) => {
-          event.stopPropagation()
-          onEditNodes()
-        }}
-      >
-        <Icon name="edit" size={12} />
-      </button>
-      <button
-        type="button"
-        className="composite-card-settings"
-        title="编辑名称"
-        aria-label={`编辑名称 ${template.name}`}
-        onPointerDown={(event) => event.stopPropagation()}
-        onClick={(event) => {
-          event.stopPropagation()
-          onRename()
-        }}
-      >
-        <Icon name="settings" size={12} />
-      </button>
-      <div className="asset-info">
-        <span className="asset-name" title={template.name}>
-          {template.name}
-        </span>
-      </div>
-      <button
-        type="button"
-        className="asset-delete"
-        title="删除节点流条目（画布上已创建的节点不受影响）"
-        aria-label={`删除节点流条目 ${template.name}`}
-        onPointerDown={(event) => event.stopPropagation()}
-        onClick={(e) => {
-          e.stopPropagation()
-          onRemove()
-        }}
-      >
-        <Icon name="trash" size={12} />
-      </button>
-    </article>
   )
 }
 

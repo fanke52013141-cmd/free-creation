@@ -9,7 +9,7 @@ export interface MigrationDatabase {
   prepare?(sql: string): { all(): unknown[] }
 }
 
-export const DB_SCHEMA_VERSION = 48
+export const DB_SCHEMA_VERSION = 49
 
 const migrations: ReadonlyArray<(database: MigrationDatabase) => void> = [
   (database) => {
@@ -771,6 +771,21 @@ const migrations: ReadonlyArray<(database: MigrationDatabase) => void> = [
         state TEXT NOT NULL CHECK(state IN ('prepared','applied','not-applied')),
         created_at INTEGER NOT NULL,
         PRIMARY KEY (project_id, restore_id)
+      );
+    `
+  ),
+  // M49: official definitions ship with the application. Keep only local, version-bound
+  // edits or hiding decisions so a newer official definition is never overwritten by stale data.
+  (database) => database.exec(
+    `
+      CREATE TABLE official_flow_overrides (
+        template_id TEXT NOT NULL,
+        template_version INTEGER NOT NULL,
+        name TEXT,
+        payload TEXT,
+        hidden INTEGER NOT NULL DEFAULT 0 CHECK (hidden IN (0, 1)),
+        updated_at INTEGER NOT NULL,
+        PRIMARY KEY (template_id, template_version)
       );
     `
   )

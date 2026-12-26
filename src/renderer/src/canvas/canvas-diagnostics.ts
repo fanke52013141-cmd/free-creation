@@ -14,3 +14,29 @@ export function reportCanvasFailure(projectId: string, phase: string): void {
   )
   emitDiagnosticsEvent(event ? { ...event, phase } : null)
 }
+
+export async function traceFlowExpansion(
+  projectId: string,
+  entryId: string,
+  expand: () => Promise<'success' | 'cancelled' | 'failed'>
+): Promise<void> {
+  const context = { projectId, traceId: newTraceId(), spanId: newSpanId() }
+  function report(status: 'started' | 'success' | 'cancelled' | 'failed'): void {
+    try {
+      const stage = status === 'success' || status === 'cancelled' ? 'completed' : status
+      emitDiagnosticsEvent(producer.build(`composite.expand.${stage}`, undefined, '铺开节点流', context, {
+        attributes: { entryId, phase: 'canvas-apply', operation: 'expand' },
+        ...(status === 'started' ? {} : { status })
+      }))
+    } catch {
+      // Diagnostics are best effort and must not affect the canvas.
+    }
+  }
+  report('started')
+  let status: 'success' | 'cancelled' | 'failed' = 'failed'
+  try {
+    status = await expand()
+  } finally {
+    report(status)
+  }
+}
