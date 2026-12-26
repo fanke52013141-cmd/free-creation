@@ -155,7 +155,7 @@ export function ProjectListPage(): React.JSX.Element {
     const request = ++listRequest.current
     const res = await window.api.listProjects().catch(() => null)
     if (request !== listRequest.current) return
-    setProjects(res?.ok ? res.data : [])
+    setProjects(res?.ok ? [...res.data].sort((a, b) => b.updatedAt - a.updatedAt) : [])
     setListState(res?.ok ? 'ready' : 'failed')
   }, [])
 
