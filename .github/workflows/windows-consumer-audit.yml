@@ -25,6 +25,8 @@ jobs:
         with:
           ref: 7a3e1109bd228af6775aa66afe60b1e11d13effa
           persist-credentials: false
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12' }
       - uses: actions/download-artifact@v4
         with:
           github-token: ${{ github.token }}
