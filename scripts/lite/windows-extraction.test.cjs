@@ -2,7 +2,8 @@
 const assert=require('node:assert/strict')
 const test=require('node:test')
 const fs=require('node:fs'),path=require('node:path'),os=require('node:os')
-const {treeManifest,assertExactTree,consumerDestination}=require('./windows-extraction.cjs')
+const {treeManifest,assertExactTree,consumerDestination,verifyWindowsConsumerZip,inboxPowerShellEnvironment,inboxPowerShellExecutable}=require('./windows-extraction.cjs')
+const {execFileSync}=require('node:child_process')
 function fixture(t) {
   const temp=fs.mkdtempSync(path.join(os.tmpdir(),'fc-win-consumer-'))
   t.after(()=>fs.rmSync(temp,{recursive:true,force:true}))
@@ -42,10 +43,35 @@ test('the Windows consumer path simulates localized Downloads + both archive def
 })
 test('Explorer helper uses asynchronous completion checks and no third-party fallback',()=>{
   const script=fs.readFileSync(path.join(__dirname,'windows-extract.ps1'),'utf8')
-  assert.match(script,/Expand-Archive -LiteralPath/)
+  assert.match(script,/Microsoft\.PowerShell\.Archive\\Expand-Archive -LiteralPath/)
+  assert.match(script,/Microsoft\.PowerShell\.Archive\.psd1/)
+  assert.match(script,/Import-Module -Name \$manifest/)
+  assert.match(script,/\$command\.Module\.ModuleBase/)
+  assert.match(script,/\$env:PSModulePath = \$systemModules/)
   assert.match(script,/New-Object -ComObject Shell\.Application/)
   assert.match(script,/CopyHere\(\$source\.Items\(\), 1556\)/)
   assert.match(script,/\$completeScans -ge 2/)
   assert.match(script,/AddMinutes\(5\)/)
   assert.doesNotMatch(script,/7z\.exe|7-Zip|LongPathsEnabled/)
+})
+
+test('intermediate child cannot inherit PowerShell 7 module path or choose a PATH shim',()=>{
+  const env={PATH:'C:\\Program Files\\PowerShell\\7',SystemRoot:'C:\\Windows',PSModulePath:'C:\\Program Files\\PowerShell\\7\\Modules',psmodulepath:'D:\\foreign'}
+  const clean=inboxPowerShellEnvironment(env)
+  assert.deepEqual(clean,{PATH:env.PATH,SystemRoot:env.SystemRoot})
+  assert.ok(env.PSModulePath&&env.psmodulepath,'source environment must not be changed')
+  assert.equal(inboxPowerShellExecutable(env),'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe')
+  assert.throws(()=>inboxPowerShellExecutable({PATH:env.PATH}),/SystemRoot/)
+  assert.throws(()=>inboxPowerShellExecutable({SystemRoot:'Windows'}),/SystemRoot/)
+})
+test('on native Windows, exercise both real inbox extractors before building the large package even with a foreign PSModulePath', {skip:process.platform!=='win32'}, t=>{
+  const f=fixture(t),zip=path.join(path.dirname(f.dest),'small.zip')
+  execFileSync('7z',['a','-tzip',zip,f.folder],{cwd:path.dirname(f.source),timeout:30000,stdio:'pipe'})
+  const expected=treeManifest(f.source)
+  const result=verifyWindowsConsumerZip({stage:path.dirname(f.dest),zipped:zip,folderName:f.folder,outerName:'FC-WI',
+    archiveName:'FC-Win-Image-0123456789ab',expected,pathBudget:{files:expected.files,directories:expected.directories+1},
+    environment:{...process.env,PSModulePath:'C:\\Program Files\\PowerShell\\7\\Modules'},timeoutMs:90000})
+  assert.equal(result.receipt.powerShellBuiltIn,true)
+  assert.equal(result.receipt.explorerBuiltIn,true)
+  assert.equal(assertExactTree(result.destination,f.folder,expected).treeSha256,expected.treeSha256)
 })

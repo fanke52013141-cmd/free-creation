@@ -7,6 +7,17 @@ const path=require('node:path')
 const {createHash}=require('node:crypto')
 const {execFileSync}=require('node:child_process')
 
+// The runner launches Node from PowerShell 7, whose PSModulePath would otherwise
+// be inherited through the intermediate process by Windows PowerShell 5.1.
+// Restrict only the owned child, not the user's environment or installed modules.
+function inboxPowerShellEnvironment(env=process.env) {
+  return Object.fromEntries(Object.entries(env).filter(([key])=>!/^PSModulePath$/i.test(key)))
+}
+function inboxPowerShellExecutable(env=process.env) {
+  const root=Object.entries(env).find(([key,value])=>/^SystemRoot$/i.test(key)&&value)?.[1]
+  if(!root||!path.win32.isAbsolute(root))throw Error('Windows SystemRoot is required for the inbox extractor')
+  return path.win32.join(root,'System32','WindowsPowerShell','v1.0','powershell.exe')
+}
 function hash(bytes){return createHash('sha256').update(bytes).digest('hex')}
 function treeManifest(root) {
   if(!fs.statSync(root).isDirectory())throw Error('Expected a complete package directory')
@@ -56,7 +67,7 @@ function consumerDestination(stage,outerName,archiveName,minimumPrefix=100,pathA
   return shortage>1?pathApi.join(base,'用户'.repeat(Math.floor((shortage-1)/2))+('目录'.slice(0,(shortage-1)%2)),outerName,archiveName):plain
 }
 
-function verifyWindowsConsumerZip({stage,zipped,folderName,outerName,archiveName,expected,pathBudget}) {
+function verifyWindowsConsumerZip({stage,zipped,folderName,outerName,archiveName,expected,pathBudget,environment=process.env,timeoutMs=6*60*1000}) {
   if(process.platform!=='win32')throw Error('Native Windows extractors required')
   const testedPathPrefixChars={}
   let explorerDestination
@@ -72,9 +83,9 @@ function verifyWindowsConsumerZip({stage,zipped,folderName,outerName,archiveName
       if(dest.length+1+entry.path.length>(entry.directory?247:259))
         throw Error('Consumer destination exceeds Windows safe path budget: '+entry.path)
     console.log('[native QA] BEGIN Windows built-in '+mode+' consumer extraction')
-    execFileSync('powershell.exe',['-NoProfile','-NonInteractive','-File',path.join(__dirname,'windows-extract.ps1'),
+    execFileSync(inboxPowerShellExecutable(environment),['-NoProfile','-NonInteractive','-File',path.join(__dirname,'windows-extract.ps1'),
       '-Mode',mode,'-ZipPath',localZip,'-Destination',dest,'-ExpectedFiles',String(expected.files),'-ExpectedBytes',String(expected.bytes)],
-      {stdio:'inherit',timeout:6*60*1000,windowsHide:true})
+      {stdio:'inherit',timeout:timeoutMs,windowsHide:true,env:inboxPowerShellEnvironment(environment)})
     assertExactTree(dest,folderName,expected)
     fs.rmSync(localZip,{force:true}) // only the owned temporary duplicate
     console.log('[native QA] PASS '+mode+' exact tree ('+expected.files+' files / '+expected.treeSha256+')')
@@ -86,4 +97,4 @@ function verifyWindowsConsumerZip({stage,zipped,folderName,outerName,archiveName
     powerShellBuiltIn:true,explorerBuiltIn:true,files:expected.files,directories:expected.directories,bytes:expected.bytes,
     treeSha256:expected.treeSha256,nativeLaunchSource:'explorer',testedPathPrefixChars,pathBudget}}
 }
-module.exports={treeManifest,assertExactTree,consumerDestination,verifyWindowsConsumerZip}
+module.exports={treeManifest,assertExactTree,consumerDestination,verifyWindowsConsumerZip,inboxPowerShellEnvironment,inboxPowerShellExecutable}
