@@ -1,14 +1,13 @@
 /* Global UI rule: conceal scrollbar chrome, preserve existing overflow and scrolling.
  * !important prevents legacy hover/focus rules from revealing tracks or reserving gutters.
- * The resource library grid is the user-requested exception for fast navigation.
  */
-*:not(.library-resource-browser) {
+* {
   scrollbar-width: none !important;
   scrollbar-gutter: auto !important;
   -ms-overflow-style: none !important;
 }
 
-*:not(.library-resource-browser)::-webkit-scrollbar {
+*::-webkit-scrollbar {
   display: none !important;
   width: 0 !important;
   height: 0 !important;

@@ -45,6 +45,7 @@ export type IconName =
   | 'history'
   | 'theme'
   | 'search'
+  | 'eye'
   | 'settings'
   | 'home'
   | 'minimap'
@@ -118,6 +119,8 @@ export type IconName =
   | 'minimize'
   | 'chevron-down'
   | 'chevron-up'
+  | 'chevron-left'
+  | 'chevron-right'
   | 'arrow-up'
   | 'star'
 
@@ -363,6 +366,12 @@ const PATHS: Record<IconName, React.ReactNode> = {
     <>
       <circle cx="10.8" cy="10.8" r="6.3" />
       <path d="m16 16 4.5 4.5" />
+    </>
+  ),
+  eye: (
+    <>
+      <path d="M2.5 12s3.5-6.2 9.5-6.2S21.5 12 21.5 12s-3.5 6.2-9.5 6.2S2.5 12 2.5 12Z" />
+      <circle cx="12" cy="12" r="2.6" />
     </>
   ),
   settings: (
@@ -864,6 +873,8 @@ const PATHS: Record<IconName, React.ReactNode> = {
   minimize: <path d="M5.5 12h13" />,
   'chevron-down': <path d="m6.5 9.5 5.5 5.5 5.5-5.5" />,
   'chevron-up': <path d="m6.5 14.5 5.5-5.5 5.5 5.5" />,
+  'chevron-left': <path d="m14.5 6.5-5.5 5.5 5.5 5.5" />,
+  'chevron-right': <path d="m9.5 6.5 5.5 5.5-5.5 5.5" />,
   'arrow-up': (
     <>
       <path d="M12 19V5" />

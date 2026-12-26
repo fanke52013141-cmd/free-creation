@@ -17,6 +17,32 @@
   /* 2026-11-06 用户裁决：资源库顶栏与内容区统一纯黑 #0d0d0d，与首页/画布一致。 */
   background: #0d0d0d;
 }
+/* 详情打开时采用主从分栏：资源墙保留在左侧并可继续点选，不使用整页遮罩把画板清空。 */
+.resource-library-page:has(> .library-detail-mask) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) min(420px, 34vw);
+  grid-template-rows: var(--window-caption-height, 44px) auto minmax(0, 1fr);
+}
+.resource-library-page:has(> .library-detail-mask) > .library-page-header {
+  grid-column: 1 / -1;
+  grid-row: 1;
+}
+.resource-library-page:has(> .library-detail-mask) > .library-filter-row {
+  grid-column: 1 / -1;
+  grid-row: 2;
+}
+.resource-library-page:has(> .library-detail-mask) > .library-workspace {
+  grid-column: 1;
+  grid-row: 3;
+  min-width: 0;
+}
+@media (min-width: 981px) {
+  .resource-library-page:has(> .library-detail-mask) > .library-detail-mask {
+    grid-column: 2;
+    grid-row: 3;
+    top: auto;
+  }
+}
 
 /* ── 顶部导航（与画布顶栏/首页同高同色） ─────────────────── */
 .library-page-header {
@@ -69,6 +95,93 @@
   white-space: nowrap;
 }
 .library-header-label svg { color: var(--txt); }
+
+/* 顶部搜索：默认收起为图标，点击后字段向左展开；展开宽度由脚本读取筛选行
+   「仅看收藏」左边缘计算，保证左边缘与它对齐、右边缘与图标右缘对齐。 */
+.library-search-slot {
+  position: relative;
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+}
+.library-search-trigger {
+  display: grid;
+  width: 30px;
+  height: 30px;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: #c6cdd7;
+  cursor: pointer;
+  transition: background 0.16s ease, color 0.16s ease;
+}
+.library-search-trigger:hover,
+.library-search-trigger[aria-expanded='true'] {
+  background: rgba(255, 255, 255, 0.07);
+  color: #fff;
+}
+.library-search-trigger.is-active { color: #8bdcff; }
+.library-search-trigger:focus-visible {
+  outline: 2px solid var(--control-focus);
+  outline-offset: 1px;
+}
+.library-search-field {
+  position: absolute;
+  top: 50%;
+  right: 0;
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 32px;
+  min-width: 200px;
+  padding: 0 8px 0 10px;
+  color: var(--txt-dim);
+  background: var(--canvas-raised-surface, var(--sunk));
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  border-radius: 8px;
+  box-shadow: 0 10px 28px rgb(0 0 0 / 45%);
+  transform: translateY(-50%);
+}
+.library-search-field:focus-within {
+  border-color: rgba(148, 163, 184, 0.62);
+}
+.library-search-field > svg { flex: 0 0 auto; }
+.library-search-field input {
+  flex: 1 1 auto;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  outline: 0;
+  background: transparent;
+  color: var(--txt);
+  font-size: 13px;
+}
+.library-search-field input::placeholder { color: var(--txt-dim); }
+.library-search-clear {
+  display: grid;
+  flex: 0 0 auto;
+  width: 18px;
+  height: 18px;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--txt-dim);
+  cursor: pointer;
+}
+.library-search-clear:hover {
+  background: rgba(255, 255, 255, 0.16);
+  color: #fff;
+}
 
 /* 顶部图标工具组：与首页/画布顶栏同一块深色玻璃材质。 */
 .library-tool-group {
@@ -693,31 +806,49 @@
   padding: 0 16px;
 }
 
-/* ── 详情右侧抽屉 ───────────────────────────────────────── */
+/* ── 详情右侧栏：桌面端为常驻主从分栏，窄屏退化为浮层抽屉 ── */
 .library-detail-mask {
-  position: fixed;
-  inset: 44px 0 0;
-  z-index: var(--z-modal);
-  display: flex;
-  justify-content: flex-end;
+  position: relative;
+  inset: auto;
+  z-index: auto;
+  display: block;
+  min-height: 0;
   background: var(--canvas-surface);
 }
 .library-detail-panel {
-  width: min(420px, 96vw);
+  width: 100%;
   height: 100%;
   display: flex;
   flex-direction: column;
   color: var(--txt);
-  background: var(--panel);
+  background: var(--card);
   border-left: 1px solid var(--line);
-  box-shadow: var(--canvas-drawer-shadow);
+  box-shadow: -8px 0 24px rgb(0 0 0 / 24%);
+}
+@media (max-width: 980px) {
+  .resource-library-page:has(> .library-detail-mask) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .library-detail-mask {
+    position: fixed;
+    inset: 44px 0 0;
+    z-index: var(--z-modal);
+    display: flex;
+    justify-content: flex-end;
+    background: rgb(0 0 0 / 42%);
+  }
+  .library-detail-panel {
+    width: min(420px, 92vw);
+    box-shadow: var(--canvas-drawer-shadow);
+  }
 }
 .library-detail-header {
-  flex: 0 0 52px;
+  flex: 0 0 38px;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 0 18px;
+  gap: 10px;
+  padding: 0 12px;
   border-bottom: 1px solid var(--line);
 }
 .library-detail-header-title {
@@ -727,8 +858,8 @@
   text-overflow: ellipsis;
   white-space: nowrap;
   color: var(--txt);
-  font-size: 16px;
-  font-weight: 600;
+  font-size: 13px;
+  font-weight: 650;
 }
 .library-detail-header .library-icon-button { flex-shrink: 0; }
 .library-icon-button {
@@ -748,7 +879,7 @@
 .library-detail-scroll {
   flex: 1;
   overflow: auto;
-  padding: 20px;
+  padding: 14px;
 }
 .library-archived-badge {
   display: inline-block;
@@ -1877,7 +2008,7 @@
 .library-detail-section:last-child { border-bottom: 1px solid var(--node-edge); }
 .library-detail-section-title h3 { font-size: 14px; }
 .library-detail-component-row:last-child { margin-bottom: 0; }
-.library-detail-actions { background: var(--panel); }
+.library-detail-actions { background: var(--card); }
 .library-detail-actions .library-detail-delete:focus-visible,
 .library-detail-actions .library-primary:focus-visible { outline: 2px solid #67d6e9; outline-offset: 2px; }
 
@@ -1892,6 +2023,7 @@
 .asset-thumb.library-card-cover-compact:not(:has(> img)) { background: transparent; }
 
 .library-detail-description { margin: 0 0 10px; color: var(--txt-dim); white-space: pre-wrap; overflow-wrap: anywhere; }
+.library-detail-section-title .library-copy-prompt { margin-top: 0; flex: 0 0 auto; }
 
 .library-resource-cover video,
 .library-card-cover-compact video {
@@ -2171,6 +2303,51 @@ body:has(.resource-library-page) .global-toast {
   right: auto;
   left: 8px;
 }
+.library-card-preview {
+  position: absolute;
+  z-index: 3;
+  top: 8px;
+  right: 44px;
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  color: #f8fafc;
+  background: rgba(13, 13, 13, 0.74);
+  border: 1px solid rgba(255, 255, 255, 0.24);
+  border-radius: 999px;
+  box-shadow: 0 2px 8px rgb(0 0 0 / 32%);
+  backdrop-filter: blur(6px);
+  cursor: pointer;
+  opacity: 0;
+  pointer-events: none;
+  transition:
+    opacity 0.14s ease,
+    color 0.14s ease,
+    background-color 0.14s ease,
+    border-color 0.14s ease,
+    transform 0.14s ease;
+}
+.library-resource-card-shell:hover .library-card-preview,
+.library-card-preview:focus,
+.library-card-preview:focus-visible {
+  opacity: 1;
+  pointer-events: auto;
+}
+.library-card-preview:hover {
+  color: #ffffff;
+  background: rgba(34, 37, 43, 0.95);
+  border-color: rgba(255, 255, 255, 0.48);
+  transform: scale(1.06);
+}
+.library-card-preview:focus-visible {
+  outline: 2px solid #ffffff;
+  outline-offset: 2px;
+}
+.library-resource-card-shell.is-batch-mode .library-card-preview {
+  display: none;
+}
 
 .library-favorite-only {
   display: inline-flex;
@@ -2195,4 +2372,202 @@ body:has(.resource-library-page) .global-toast {
   margin: 0;
   cursor: pointer;
   accent-color: var(--txt);
+}
+
+/* ── 视觉风格参考墙：竖版海报卡 + 16:9 影视横卡两种画框 ──
+   竖卡画框在图片加载后贴合素材自然比例（--library-cover-ratio，限幅 3:5–4:5），
+   消除把 3:4 / 2:3 海报硬塞进固定 9:16 框造成的上下大块填充；加载前回退 3:4。
+   影视横卡保持 16:9。分类页使用同质网格；全部/收藏等混合来源按横竖形态落位。 */
+.library-resource-grid.layout-poster,
+.library-resource-grid.layout-still {
+  display: grid;
+  gap: 18px;
+  align-items: start;
+}
+.library-resource-grid.layout-poster {
+  grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
+}
+.library-resource-grid.layout-still {
+  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+}
+.library-resource-grid.layout-mixed {
+  display: block;
+  column-width: clamp(240px, 18vw, 300px);
+  column-gap: 18px;
+}
+.library-resource-grid.layout-mixed .library-resource-card-shell {
+  width: 100%;
+  margin: 0 0 18px;
+  break-inside: avoid;
+  -webkit-column-break-inside: avoid;
+  page-break-inside: avoid;
+}
+
+.library-resource-grid .library-resource-cover {
+  container-type: normal;
+  background: #090a0d;
+}
+.library-resource-grid .library-cover-ambient {
+  position: absolute;
+  z-index: 0;
+  inset: -8%;
+  background-position: center;
+  background-size: cover;
+  filter: blur(24px) brightness(0.34) saturate(1.12);
+  transform: scale(1.08);
+  pointer-events: none;
+}
+.library-resource-grid.layout-poster .library-resource-cover {
+  aspect-ratio: var(--library-cover-ratio, 3 / 4);
+  background: #090a0d;
+}
+.library-resource-grid.layout-poster .library-resource-cover > img {
+  border-radius: 0;
+  box-shadow: 0 12px 30px rgb(0 0 0 / 46%);
+}
+.library-resource-grid.layout-still .library-resource-cover {
+  aspect-ratio: 16 / 9;
+}
+.library-resource-grid.layout-mixed .library-resource-cover {
+  aspect-ratio: 16 / 9;
+}
+.library-resource-grid.layout-mixed .library-resource-cover[data-media-shape='portrait'] {
+  aspect-ratio: var(--library-cover-ratio, 3 / 4);
+}
+.library-resource-grid .library-resource-cover > img,
+.library-resource-grid .library-resource-cover > video {
+  position: relative;
+  z-index: 1;
+  width: 100%;
+  height: 100%;
+  max-height: none;
+  object-fit: contain;
+  background: transparent;
+  background-image: none;
+}
+.library-resource-grid .library-resource-card {
+  user-select: none;
+}
+.library-resource-grid .library-resource-card-body {
+  padding: 12px 14px 14px;
+}
+.library-resource-grid .library-resource-card-title strong {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+/* 双击卡片后的大图预览层：聚焦图片本身，不承载提示词编辑。 */
+.library-lightbox {
+  position: fixed;
+  top: var(--window-caption-height, 44px);
+  right: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 2000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.library-lightbox-backdrop {
+  position: absolute;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.88);
+  backdrop-filter: blur(10px);
+}
+.library-lightbox-dialog {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  width: min(96vw, 1560px);
+  height: 100%;
+  padding: 16px 24px 18px;
+  box-sizing: border-box;
+}
+.library-lightbox-header {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 2px 0 12px;
+  color: var(--txt);
+}
+.library-lightbox-title {
+  display: flex;
+  min-width: 0;
+  align-items: baseline;
+  gap: 12px;
+}
+.library-lightbox-title strong {
+  overflow: hidden;
+  font-size: 14px;
+  font-weight: 650;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.library-lightbox-title span {
+  flex: 0 0 auto;
+  color: var(--muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.library-lightbox-close {
+  flex: 0 0 auto;
+}
+.library-lightbox-stage {
+  position: relative;
+  display: grid;
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: hidden;
+  place-items: center;
+}
+.library-lightbox-image {
+  width: auto;
+  height: auto;
+  max-width: 100%;
+  max-height: calc(100dvh - var(--window-caption-height, 46px) - 92px);
+  object-fit: contain;
+  border-radius: 12px;
+  box-shadow: 0 24px 80px rgb(0 0 0 / 55%);
+}
+.library-lightbox-nav {
+  position: absolute;
+  z-index: 2;
+  top: 50%;
+  display: grid;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  place-items: center;
+  color: rgba(255, 255, 255, 0.86);
+  background: rgba(20, 22, 28, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  border-radius: 999px;
+  box-shadow: 0 8px 28px rgb(0 0 0 / 35%);
+  backdrop-filter: blur(8px);
+  line-height: 0;
+  cursor: pointer;
+  transform: translateY(-50%);
+  transition: background-color 140ms ease, border-color 140ms ease, transform 140ms ease;
+}
+.library-lightbox-nav:hover {
+  background: rgba(38, 42, 52, 0.94);
+  border-color: rgba(255, 255, 255, 0.34);
+  transform: translateY(-50%) scale(1.04);
+}
+.library-lightbox-prev { left: 18px; }
+.library-lightbox-next { right: 18px; }
+
+/* 资源库滚动区遵循全局 §6：保留滚轮/触控板滚动，但不显示原生滚动条。 */
+.library-workspace,
+.library-detail-scroll {
+  scrollbar-width: none;
+}
+.library-workspace::-webkit-scrollbar,
+.library-detail-scroll::-webkit-scrollbar {
+  width: 0;
+  height: 0;
+  display: none;
 }

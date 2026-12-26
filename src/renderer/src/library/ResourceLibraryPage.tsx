@@ -13,6 +13,7 @@ import { mediaUrl } from '../nodes/registry'
 import { useConfirmStore } from '../stores/confirm'
 import { useToastStore } from '../stores/toast'
 import { LibraryCardCover } from './LibraryCardCover'
+import { LibraryPreviewLightbox } from './LibraryPreviewLightbox'
 import { LibraryResourceForm } from './LibraryResourceForm'
 import { LibraryCategoryEditor } from './LibraryCategoryEditor'
 import { libraryValueTypeLabel, libraryVersionLabel } from './value-type-labels'
@@ -34,17 +35,43 @@ function formatRevisionDate(timestamp: number): string {
   return revisionDate.format(timestamp).replaceAll('/', '-')
 }
 
-function ResourceCard({ resource, onOpen, onDragStart, selected, favoriteBusy, onToggleFavorite }: { resource: LibraryResourceSummary; onOpen: React.MouseEventHandler<HTMLButtonElement>; selected?: boolean; onDragStart?: React.DragEventHandler<HTMLButtonElement>; favoriteBusy?: boolean; onToggleFavorite: (resource: LibraryResourceSummary) => void }): React.JSX.Element {
+function ResourceCard({ resource, onOpen, onPreview, onDragStart, selected, favoriteBusy, onToggleFavorite }: { resource: LibraryResourceSummary; onOpen: React.MouseEventHandler<HTMLButtonElement>; onPreview: (resource: LibraryResourceSummary) => void; selected?: boolean; onDragStart?: React.DragEventHandler<HTMLButtonElement>; favoriteBusy?: boolean; onToggleFavorite: (resource: LibraryResourceSummary) => void }): React.JSX.Element {
   const isFavorite = resource.isFavorite === true
   return (
     <div className={`library-resource-card-shell${isFavorite ? ' is-favorite' : ''}${selected !== undefined ? ' is-batch-mode' : ''}`}>
-      <button type="button" className="library-resource-card" aria-pressed={selected} title={resource.title} draggable={Boolean(onDragStart)} onDragStart={onDragStart} onClick={onOpen}>
+      <button
+        type="button"
+        className="library-resource-card"
+        aria-pressed={selected}
+        title={`${resource.title}\n单击查看详情`}
+        draggable={Boolean(onDragStart)}
+        onDragStart={onDragStart}
+        onClick={onOpen}
+      >
         {selected !== undefined && <span className="library-card-selection" aria-hidden="true">{selected ? '✓' : ''}</span>}
         {resource.iconKind && <LibraryCardCover icon={resource.iconKind} path={resource.iconKind === 'video' ? resource.videoPreviewPath : resource.coverPath} />}
         <div className="library-resource-card-body">
           <div className="library-resource-card-title"><strong>{resource.title}</strong></div>
         </div>
       </button>
+      {selected === undefined && resource.coverPath && (
+        <button
+          type="button"
+          className="library-card-preview"
+          data-resource-id={resource.id}
+          aria-label={`预览大图：${resource.title}`}
+          title="预览大图"
+          onPointerDown={(event) => event.stopPropagation()}
+          onDragStart={(event) => { event.preventDefault(); event.stopPropagation() }}
+          onClick={(event) => {
+            event.preventDefault()
+            event.stopPropagation()
+            onPreview(resource)
+          }}
+        >
+          <Icon name="eye" size={15} />
+        </button>
+      )}
       <button
         type="button"
         className="library-favorite-star"
@@ -136,10 +163,16 @@ export function ResourceLibraryPage({ onBack }: { onBack: () => void }): React.J
   const [categoryState, setCategoryState] = useState<'loading' | 'ready' | 'failed'>('loading')
   const categoryRequest = useRef(0)
   const [categoryId, setCategoryId] = useState('')
-  const [categoryEditor, setCategoryEditor] = useState<{ initial?: LibraryCategory } | null>(null)
   const [query, setQuery] = useState('')
+  const [searchOpen, setSearchOpen] = useState(false)
+  const [searchWidth, setSearchWidth] = useState(0)
+  const searchInputRef = useRef<HTMLInputElement>(null)
+  const searchSlotRef = useRef<HTMLDivElement>(null)
+  const headerRef = useRef<HTMLElement>(null)
+  const [categoryEditor, setCategoryEditor] = useState<{ initial?: LibraryCategory } | null>(null)
   const [favoriteOnly, setFavoriteOnly] = useState(false)
   const [favoriteBusyIds, setFavoriteBusyIds] = useState<ReadonlySet<string>>(new Set())
+  const [preview, setPreview] = useState<{ filter: LibraryFilter; index: number } | null>(null)
   const [page, setPage] = useState<LibraryPage | null>(null)
   const [refreshVersion, setRefreshVersion] = useState(0)
   const [readFailure, setReadFailure] = useState<{ filter: LibraryFilter; message: string; more: boolean } | null>(null)
@@ -167,8 +200,44 @@ export function ResourceLibraryPage({ onBack }: { onBack: () => void }): React.J
   // 切换 A → B → A 时，先前 A 的卡片不能在新结果返回前重新激活。
   const filter = useMemo(() => ({ categoryId, query, favoriteOnly, refreshVersion }), [categoryId, query, favoriteOnly, refreshVersion])
   const failure = readFailure?.filter === filter ? readFailure : null
+  // 预览绑定打开时的筛选条件：切换分类/收藏/关键词后旧预览自动失效，无须额外 effect 复位。
+  const previewIndex = preview && preview.filter === filter ? preview.index : null
   const batchReady = page?.filter === filter && (!failure || failure.more)
   const nextCursor = page?.nextCursor
+  // 风格库只保留两种卡片比例：海报/杂志为 9:16 竖墙，电影/动画为 16:9 横墙；
+  // 全部、我的收藏、未分类是混合来源，使用按图片形态落位的瀑布流。
+  const gridLayout = useMemo<'mixed' | 'poster' | 'still'>(() => {
+    if (!categoryId || categoryId === LIBRARY_FAVORITES_CATEGORY_ID || categoryId === 'legacy') return 'mixed'
+    const categoryName = categories.find((item) => item.id === categoryId)?.name ?? ''
+    if (/海报|平面|杂志|封面/.test(categoryName)) return 'poster'
+    if (/电影|动画|视觉|影像/.test(categoryName)) return 'still'
+    return 'mixed'
+  }, [categoryId, categories])
+  // 顶部搜索默认收起为图标；点击后字段向左展开，左边缘与筛选行「仅看收藏」左对齐。
+  const measureSearchWidth = useCallback((): void => {
+    const slot = searchSlotRef.current
+    const header = headerRef.current
+    const favorite = header?.parentElement?.querySelector<HTMLElement>('.library-favorite-only') ?? null
+    if (!slot || !header || !favorite) return
+    const slotRect = slot.getBoundingClientRect()
+    const favRect = favorite.getBoundingClientRect()
+    const titleRight = header.querySelector('.library-header-label')?.getBoundingClientRect().right ?? 0
+    const desired = slotRect.right - favRect.left
+    const maxWidth = Math.max(200, slotRect.right - titleRight - 24)
+    setSearchWidth(Math.round(Math.max(200, Math.min(desired, maxWidth))))
+  }, [])
+  useEffect(() => {
+    if (!searchOpen) return
+    const remeasure = (): void => measureSearchWidth()
+    window.addEventListener('resize', remeasure)
+    const actions = headerRef.current?.parentElement?.querySelector('.library-row-actions')
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(remeasure)
+    if (actions) observer?.observe(actions)
+    return () => {
+      window.removeEventListener('resize', remeasure)
+      observer?.disconnect()
+    }
+  }, [searchOpen, measureSearchWidth])
   const filterRef = useRef(filter)
   const requestVersion = useRef(0)
   useLayoutEffect(() => {
@@ -205,7 +274,6 @@ export function ResourceLibraryPage({ onBack }: { onBack: () => void }): React.J
   const [formOpen, setFormOpen] = useState(false)
   const [detailError, setDetailError] = useState('')
   const [detailRetry, setDetailRetry] = useState(0)
-  const searchInputRef = useRef<HTMLInputElement>(null)
   const drawerRef = useRef<HTMLElement>(null)
   const triggerRef = useRef<HTMLElement | null>(null)
   const openDetail = (resourceId: string, revisionId: string): void => {
@@ -218,7 +286,7 @@ export function ResourceLibraryPage({ onBack }: { onBack: () => void }): React.J
   useLayoutEffect(() => {
     if (!selectedId) {
       if (triggerRef.current?.isConnected) triggerRef.current.focus({ preventScroll: true })
-      else if (triggerRef.current) searchInputRef.current?.focus()
+      else tabsRef.current?.querySelector<HTMLButtonElement>('button.active')?.focus({ preventScroll: true })
       triggerRef.current = null
       return
     }
@@ -484,11 +552,13 @@ export function ResourceLibraryPage({ onBack }: { onBack: () => void }): React.J
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent): void => {
       if (event.defaultPrevented || event.isComposing) return
-      const shortcut = (event.metaKey || event.ctrlKey) && ['n', 'k'].includes(event.key.toLowerCase())
+      const shortcut = (event.metaKey || event.ctrlKey) && ['n'].includes(event.key.toLowerCase())
       if (categoryEditor || formOpen || document.querySelector('.modal-shell-overlay')) {
         if (shortcut) event.preventDefault()
         return
       }
+      // 大图预览是详情之上的临时层；Esc 只关闭预览，保留背后的详情分栏。
+      if (previewIndex !== null) return
       if (selectedId) {
         if (shortcut) event.preventDefault()
         if (event.key === 'Tab') {
@@ -507,34 +577,107 @@ export function ResourceLibraryPage({ onBack }: { onBack: () => void }): React.J
         }
         if (event.key !== 'Escape') return
       }
-      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'n') {
+      if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
+        event.preventDefault()
+        measureSearchWidth()
+        setSearchOpen(true)
+        window.setTimeout(() => searchInputRef.current?.focus(), 0)
+      } else if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'n') {
         event.preventDefault()
         setSelectedId(null)
         setFormOpen(true)
-      } else if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 'k') {
-        event.preventDefault()
-        searchInputRef.current?.focus()
       } else if (event.key === 'Escape') {
         // 内层浮层（AppSelect 下拉、菜单）打开时，Esc 属于它：先让它关闭，
         // 不能在这里把编辑器/页面一起关掉（与 ModalShell 的优先级一致）。
         // Radix 会在 document 层先卸载浮层，所以这里用捕获阶段留下的归属标记判断。
         if (consumeEscapeClaim()) return
+        if (searchOpen && headerRef.current?.contains(document.activeElement)) {
+          setQuery('')
+          setSearchOpen(false)
+          return
+        }
         if (selectedId) setSelectedId(null)
         else onBack()
       }
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [categoryEditor, formOpen, onBack, selectedId])
+  }, [categoryEditor, formOpen, measureSearchWidth, onBack, previewIndex, searchOpen, selectedId])
 
   return (
     <div className="resource-library-page">
-      <header className="library-page-header">
+      <header ref={headerRef} className="library-page-header">
         <div className="library-header-context">
           <span className="library-header-label"><Icon name="assets" size={15} />资源库</span>
         </div>
         <div className="library-page-actions">
-          <label className="library-search library-header-search"><Icon name="search" size={15} /><input ref={searchInputRef} aria-label="搜索资源" placeholder={categoryId ? '搜索当前分类' : '搜索全部资源'} value={query} onChange={(event) => { clearBatchSelection(); setQuery(event.currentTarget.value) }} /></label>
+          <div ref={searchSlotRef} className="library-search-slot">
+            <TopbarIconButton
+              type="button"
+              className={`library-search-trigger${query.trim() ? ' is-active' : ''}`}
+              aria-label="搜索资源"
+              aria-expanded={searchOpen}
+              title="搜索资源（Ctrl+K）"
+              onClick={() => {
+                if (searchOpen) {
+                  searchInputRef.current?.focus()
+                  return
+                }
+                measureSearchWidth()
+                setSearchOpen(true)
+                window.setTimeout(() => searchInputRef.current?.focus(), 0)
+              }}
+            >
+              <Icon name="search" size={16} />
+            </TopbarIconButton>
+            {searchOpen && (
+              <div
+                className="library-search-field"
+                style={{ width: searchWidth ? `${searchWidth}px` : undefined }}
+                onMouseDown={(event) => {
+                  if (event.target === event.currentTarget) {
+                    event.preventDefault()
+                    searchInputRef.current?.focus()
+                  }
+                }}
+              >
+                <Icon name="search" size={14} />
+                <input
+                  ref={searchInputRef}
+                  aria-label="搜索资源"
+                  placeholder={categoryId ? '搜索当前分类' : '搜索全部资源'}
+                  value={query}
+                  onChange={(event) => { clearBatchSelection(); setQuery(event.currentTarget.value) }}
+                  onKeyDown={(event) => {
+                    if (event.key === 'Escape') {
+                      event.preventDefault()
+                      event.stopPropagation()
+                      // Esc 一次收干净：清空关键词并收起字段，避免留下看不见的筛选条件。
+                      setQuery('')
+                      setSearchOpen(false)
+                    }
+                  }}
+                  onBlur={(event) => {
+                    const next = event.relatedTarget as Node | null
+                    if (!event.currentTarget.value.trim() && !event.currentTarget.closest('.library-search-slot')?.contains(next)) {
+                      setSearchOpen(false)
+                    }
+                  }}
+                />
+                {query && (
+                  <button
+                    type="button"
+                    className="library-search-clear"
+                    aria-label="清空搜索"
+                    onMouseDown={(event) => event.preventDefault()}
+                    onClick={() => { setQuery(''); searchInputRef.current?.focus() }}
+                  >
+                    <Icon name="close" size={12} />
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
           <div className="library-tool-group" role="group" aria-label="资源库工具">
             {transfer && <span className="library-batch-status" role="status">{transfer === 'import' ? '导入中…' : '导出中…'}</span>}
             <TopbarIconButton type="button" className="library-tool-btn" aria-label="导入资产包" disabled={!!transfer || batchBusy} onClick={() => void transferLibrary('import')}><Icon name="upload" size={16} /></TopbarIconButton>
@@ -669,13 +812,34 @@ export function ResourceLibraryPage({ onBack }: { onBack: () => void }): React.J
             )}
             {batchReady && !resources.length && !nextCursor && (
               <div className="library-empty-state" role="status">
-                <h2>{query.trim() ? '没有匹配的资源' : categoryId === LIBRARY_FAVORITES_CATEGORY_ID ? '还没有收藏的资源' : categoryId ? '该分类还没有资源' : '资源库暂无内容'}</h2>
-                <p>{query.trim() ? '请修改关键词或清空搜索。' : categoryId === LIBRARY_FAVORITES_CATEGORY_ID ? '将鼠标移到资源封面上，点击右上角星标即可收藏。' : categoryId ? '可切换分类，或新建资源。' : '可新建资源或导入资产包。'}</p>
+                <h2>{query.trim() ? '没有匹配的资源' : favoriteOnly || categoryId === LIBRARY_FAVORITES_CATEGORY_ID ? '还没有收藏的资源' : categoryId ? '该分类还没有资源' : '资源库暂无内容'}</h2>
+                {(query.trim() || favoriteOnly || categoryId === LIBRARY_FAVORITES_CATEGORY_ID || categoryId) && (
+                  <p>{query.trim() ? '请修改关键词或清空搜索。' : favoriteOnly || categoryId === LIBRARY_FAVORITES_CATEGORY_ID ? '将鼠标移到资源封面上，点击右上角星标即可收藏。' : '可切换分类，或新建资源。'}</p>
+                )}
               </div>
             )}
             {batchReady && resources.length > 0 && (
-              <div className="library-resource-grid">
-                {resources.map((resource) => <ResourceCard key={resource.id} resource={resource} selected={batchMode ? batchIds.has(resource.id) : undefined} favoriteBusy={favoriteBusyIds.has(resource.id)} onToggleFavorite={(target) => void toggleFavorite(target)} onOpen={(event) => { if (batchMode) { if (!batchBusy && batchReady) selectCard(resource.id, event.shiftKey); return } triggerRef.current = event.currentTarget; openDetail(resource.id, resource.latestRevisionId) }} onDragStart={batchMode ? undefined : (event) => event.dataTransfer.setData('application/x-canvas-library-resource', resource.id)} />)}
+              <div className={`library-resource-grid layout-${gridLayout}`}>
+                {resources.map((resource, index) => <ResourceCard
+                  key={resource.id}
+                  resource={resource}
+                  selected={batchMode ? batchIds.has(resource.id) : undefined}
+                  favoriteBusy={favoriteBusyIds.has(resource.id)}
+                  onToggleFavorite={(target) => void toggleFavorite(target)}
+                  onPreview={(target) => {
+                    const targetIndex = resources.findIndex((item) => item.id === target.id)
+                    setPreview({ filter, index: targetIndex >= 0 ? targetIndex : index })
+                  }}
+                  onOpen={(event) => {
+                    if (batchMode) {
+                      if (!batchBusy && batchReady) selectCard(resource.id, event.shiftKey)
+                      return
+                    }
+                    triggerRef.current = event.currentTarget
+                    openDetail(resource.id, resource.latestRevisionId)
+                  }}
+                  onDragStart={batchMode ? undefined : (event) => event.dataTransfer.setData('application/x-canvas-library-resource', resource.id)}
+                />)}
               </div>
             )}
             {batchReady && nextCursor && (
@@ -705,7 +869,14 @@ export function ResourceLibraryPage({ onBack }: { onBack: () => void }): React.J
               <>
                 <div className="library-detail-scroll">
                   <div className="library-detail-section">
-                    <div className="library-detail-section-title"><h3>资源内容</h3></div>
+                    <div className="library-detail-section-title">
+                      <h3>资源内容</h3>
+                      {detail.selectedDescription && (
+                        <button type="button" className="library-copy-text library-copy-prompt" onClick={() => void copyText(detail.selectedDescription ?? '')}>
+                          <Icon name="copy" size={13} />复制提示词
+                        </button>
+                      )}
+                    </div>
                     {detail.selectedDescription && <p className="library-detail-description">{detail.selectedDescription}</p>}
                     <div className="library-detail-tags">{detail.tags.map((tag) => <span key={tag}>{tag}</span>)}</div>
                     {detail.components.map((component) => (
@@ -752,6 +923,15 @@ export function ResourceLibraryPage({ onBack }: { onBack: () => void }): React.J
             )}
           </aside>
         </div>
+      )}
+
+      {previewIndex !== null && (
+        <LibraryPreviewLightbox
+          items={resources}
+          index={Math.min(previewIndex, resources.length - 1)}
+          onClose={() => setPreview(null)}
+          onIndexChange={(next) => setPreview((current) => (current ? { ...current, index: next } : current))}
+        />
       )}
 
       {formOpen && <LibraryResourceForm categories={categories} categoryState={categoryState} onRetryCategories={loadPageData} detail={selectedId ? detail ?? undefined : undefined} onCancel={() => setFormOpen(false)} onSave={saveResource} />}
