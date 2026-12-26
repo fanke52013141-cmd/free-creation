@@ -55,3 +55,12 @@
 
 - 收藏是本机库私有状态，不随 `.canvaslib` 跨机同步（与“本库个人偏好”语义一致；若后续需要资产包携带收藏，另起显式字段与迁移）。
 - 未做安装包安装后实测（本包在开发版 Electron 与 worktree 隔离实例验收，安装/发布层级分开报告）。
+
+### 3.3 合回主仓库与正式环境交付验收（2026-12-26 16:10–16:35 实际执行）
+
+- **主仓库合入**：分支提交 `9ee4c1b8` + M51 避让修订 `3475289e`（`DB_SCHEMA_VERSION = 51`：M50=`projects.last_operated_at` 并行迁移原样 SQL，M51=`library_resources.favorite_at`）已线性合入 `main`（HEAD `3475289e`）。另一路正在主仓库工作区进行的「项目切换后台运行 / Project Switcher」未提交代码通过逐文件 3-way 合并完整保留（`service.ts` 同时含双方改动，零冲突标记），未替其提交任何未完成的源文件。
+- **正式 `out/` 构建**：取自干净 worktree（不混入其他任务尚未验收的工作区半成品）的生产构建产物同步至 `D:\software\free-creation\out`（`BUILD_ENTRY_CHECK` production 6 项通过）。
+- **正式库真实迁移**：升级前先用 Python sqlite3 在线 backup 备份正式库 v49 到 `C:\Users\Administrator\Desktop\CanvasStudio_v51升级前DB备份\app_v49_backup.db`（1,433,600 字节，`user_version=49`、`integrity_check=ok`）。启动正式窗口（`electron.exe D:\software\free-creation --local-agent-access`）后正式库自动迁移至 **v51**：`user_version=51`、`integrity_check=ok`、`favorite_at` 与 `last_operated_at` 两列均在、24 个既有项目的 `last_operated_at` 全部非空回填、防内置分类触发器 `trg_library_no_builtin_seed` 保留、原有 1 条归档资源 `pHMFDtkQRMCe` 完整保留、`library_collections` 表仍为 0 行（我的收藏未落分类表）。
+- **正式窗口真实 GUI 验收（原生 UIA + 真实鼠标点击 + PrintWindow 实拍截图）**：在正式窗口（标题 `无限画布创作平台`）上真实点击 `资源库` 进入页面：页签 UIA 顺序精确为 `全部/我的收藏/未分类`（X=124/228/380，Y 同为 121）；`仅看收藏` 复选框位于 `批量管理` 左侧（中心线 Y 偏差 0 物理像素），初始 `ToggleState=0`，真实鼠标点击后 `ToggleState=1`（截图可见勾选勾），再次点击恢复 `ToggleState=0`；点击 `我的收藏` 显示空态标题 `还没有收藏的资源` 与提示 `将鼠标移到资源封面上，点击右上角星标即可收藏。`；最后切回 `全部` 未勾选态留给用户。截图与回执位于桌面 `收藏功能验收截图\`（`formal-01-all-tab.png`、`formal-02-favorite-only-checked.png`、`formal-03-my-favorites-tab.png`、`formal-gui-uia-receipt.json`）。
+- **正式环境真实 CLI / MCP 验收**：在正式窗口运行期间（`--local-agent-access` 服务开启），真实 CLI `capability list` 含 `library.resource.favorite`；对既有归档资源做「CLI 收藏 → 验证正式库 `favorite_at` 落盘非 NULL → CLI `favoriteOnly:true` 与 `categoryId:'favorites'` 均查出该 ID → CLI 取消收藏恢复」闭环，最终正式库 `favorite_at` 非空行数为 0，零测试残留；真实 MCP stdio（`--profile full`）连接列出 211 个工具（含 `library_resource_favorite`、`library_resource_list`），`callTool` 调 `library_resource_list(categoryId='favorites')` 成功无错误（回执 `formal-cli-mcp-receipt.json`）。
+- 星标悬停显隐、金色实心常显、点击不打开详情、批量模式避让左上、5 张真实封面收藏跨进程重启保留的完整行为证据见 §3.2 隔离实例 11/11 验收截图（使用同一 commit 构建产物）。
