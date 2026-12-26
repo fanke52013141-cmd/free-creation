@@ -1,0 +1,226 @@
+name: One-off Windows consumer ZIP audit
+on:
+  push:
+    branches:
+      - 'lite/consumer-audit-*'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  consumer-audit:
+    runs-on: windows-2025
+    timeout-minutes: 35
+    env:
+      AUDIT_SHA: 7a3e1109bd228af6775aa66afe60b1e11d13effa
+      AUDIT_ARTIFACT: portable-lite-image-windows-x64-7a3e1109bd228af6775aa66afe60b1e11d13effa
+      AUDIT_ZIP: Free-Creation-lite-image-windows-x64-7a3e1109bd22.zip
+      AUDIT_DIGEST: c6597df2823f7760d526f2d0d60a874e64025c51199eeca53fd723b1be1fde54
+      AUDIT_BYTES: '218340911'
+      INPUT_DIR: ${{ runner.temp }}/fc-consumer-input
+      EVIDENCE_DIR: ${{ runner.temp }}/fc-consumer-evidence
+      MANIFEST: ${{ runner.temp }}/fc-consumer-manifest.json
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 7a3e1109bd228af6775aa66afe60b1e11d13effa
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
+          run-id: 51915895191
+          name: portable-lite-image-windows-x64-7a3e1109bd228af6775aa66afe60b1e11d13effa
+          path: ${{ runner.temp }}/fc-consumer-input
+      - name: Verify exact downloaded inner ZIP and audit every entry
+        id: inspect
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force $env:EVIDENCE_DIR | Out-Null
+          @'
+          import hashlib, json, os, pathlib, re, stat, sys, unicodedata, zipfile
+          def digest_file(p):
+              with open(p, 'rb') as f: return hashlib.file_digest(f,'sha256').hexdigest()
+          def utf16(s): return len(s.encode('utf-16-le'))//2
+          env=os.environ
+          report_dir=pathlib.Path(env['EVIDENCE_DIR'])
+          input_dir=pathlib.Path(env['INPUT_DIR'])
+          zipname=env['AUDIT_ZIP']
+          zp=input_dir/zipname
+          receipt=json.loads((input_dir/(zp.stem+'.json')).read_text('utf-8'))
+          files=[p.name for p in input_dir.iterdir() if p.is_file()]
+          checksum=(input_dir/(zipname+'.sha256')).read_text('ascii').strip()
+          digest=digest_file(zp)
+          assert sorted(files)==sorted([zipname,zp.stem+'.json',zipname+'.sha256']),files
+          assert receipt['sourceSha']==env['AUDIT_SHA'] and receipt['nativeExtractedAcceptance']=='passed'
+          assert receipt['profile']=='lite-image' and receipt['target']=='windows-x64'
+          assert zp.stat().st_size==receipt['archiveBytes']==int(env['AUDIT_BYTES'])
+          assert receipt['sha256']==digest==env['AUDIT_DIGEST'] and checksum==digest+'  '+zipname
+          reserved=re.compile(r'^(CON|PRN|AUX|NUL|COM[1-9¹²³]|LPT[1-9¹²³])$',re.I)
+          names={}; seen={}; errors=[]; files_manifest={}; folder_set=set()
+          native_root=pathlib.Path(env['USERPROFILE'])/'Downloads'
+          projections={
+              'directExplorer': str(native_root/zp.stem),
+              'nestedActionsExplorer': str(native_root/env['AUDIT_ARTIFACT']/zp.stem),
+              'chineseFolder': str(native_root/'创作素材及项目归档'/'2026 年 12 月'/'图片版安装包'/zp.stem),
+              'short': r'C:\FC'
+          }
+          unsafe=[]; longest=[]
+          with zipfile.ZipFile(zp) as z:
+              entries=z.infolist()
+              total=sum(i.file_size for i in entries if not i.is_dir())
+              assert total==receipt['extractedBytes']==564713588,(total,receipt['extractedBytes'])
+              for i in entries:
+                  raw=i.filename.rstrip('/')
+                  parts=raw.split('/')
+                  if any(not c or c in ('.','..') or c[-1:] in ('.',' ') or reserved.match(c.split('.')[0]) or re.search(r'[<>:"\\|?*\x00-\x1f]',c) or utf16(c)>255 for c in parts):
+                      errors.append({'kind':'unsafeName','name':raw})
+                  if stat.S_ISLNK(i.external_attr>>16): errors.append({'kind':'symbolicLink','name':raw})
+                  key=unicodedata.normalize('NFC',raw).casefold()
+                  if key in names: errors.append({'kind':'duplicateOrCaseCollision','name':raw,'prior':names[key]})
+                  names[key]=raw
+                  for d in range(1,len(parts)+1):
+                      node='/'.join(parts[:d]); k=unicodedata.normalize('NFC',node).casefold()
+                      isdir=d<len(parts) or i.is_dir()
+                      old=seen.setdefault(k,(node,isdir))
+                      if old!=(node,isdir): errors.append({'kind':'hierarchyCollision','name':node,'prior':old})
+                  relative=raw.replace('/','\\')
+                  projected={k:utf16(v+'\\'+relative) for k,v in projections.items()}
+                  longest.append({'name':raw,'relativeUTF16Units':utf16(relative),'projectedUTF16Units':projected,'isDirectory':i.is_dir()})
+                  if i.is_dir(): folder_set.add(raw)
+              report={'sourceSha':env['AUDIT_SHA'],'sha256':digest,'archiveBytes':zp.stat().st_size,
+                  'expectedFiles':len([i for i in entries if not i.is_dir()]),'uncompressedBytes':total,
+                  'directories':len(folder_set),'maxRelativeUTF16Units':max(x['relativeUTF16Units'] for x in longest),
+                  'longestEntries':sorted(longest,key=lambda x:x['relativeUTF16Units'],reverse=True)[:10],
+                  'maxProjected':{k:max(x['projectedUTF16Units'][k] for x in longest) for k in projections},
+                  'projected259OrMore':{k:sum(x['projectedUTF16Units'][k]>=259 for x in longest) for k in projections},
+                  'invalidNameOrCollisionCount':len(errors),'invalidExamples':errors[:20]}
+              (report_dir/'archive-audit.json').write_text(json.dumps(report,indent=2,ensure_ascii=True),'utf-8')
+              print(json.dumps(report,indent=2))
+              assert not errors,'unsafe or ambiguous archive entries; refusing extraction'
+              for i in entries:
+                  if not i.is_dir():
+                      with z.open(i) as f:
+                          files_manifest[i.filename]=[i.file_size,hashlib.file_digest(f,'sha256').hexdigest()]
+              # Reading every file also validates zip CRC and catches malformed compression.
+          pathlib.Path(env['MANIFEST']).write_text(json.dumps(files_manifest),'utf-8')
+          '@ | python -
+          if ($LASTEXITCODE -ne 0) { throw 'Input ZIP/manifest rejected' }
+      - name: Prepare shared verification helper
+        if: steps.inspect.outcome == 'success'
+        shell: pwsh
+        run: |
+          @'
+          import hashlib,json,os,pathlib,sys
+          p=pathlib.Path(sys.argv[1]); mode=sys.argv[2]
+          expected=json.loads(pathlib.Path(os.environ['MANIFEST']).read_text('utf-8'))
+          root=pathlib.Path('\\\\?\\'+str(p.absolute()))
+          found={}
+          for f in root.rglob('*'):
+              if f.is_file():
+                  name=f.relative_to(root).as_posix()
+                  with open(f,'rb') as stream:
+                      found[name]=[f.stat().st_size,hashlib.file_digest(stream,'sha256').hexdigest()]
+          missing=sorted(set(expected)-set(found))
+          extras=sorted(set(found)-set(expected))
+          changed=sorted(k for k in set(expected)&set(found) if expected[k]!=found[k])
+          report={'mode':mode,'expectedFiles':len(expected),'actualFiles':len(found),'missing':len(missing),'extra':len(extras),'changed':len(changed),'missingExamples':missing[:10],'extraExamples':extras[:10],'changedExamples':changed[:10],'passed':not (missing or extras or changed)}
+          pathlib.Path(os.environ['EVIDENCE_DIR'],mode+'.json').write_text(json.dumps(report,indent=2),'utf-8')
+          print(json.dumps(report))
+          sys.exit(0 if report['passed'] else 2)
+          '@ | Set-Content -LiteralPath (Join-Path $env:RUNNER_TEMP 'fc-verify.py') -Encoding utf8
+      - name: Windows built-in Expand-Archive in default Downloads-style folder
+        id: expand
+        if: steps.inspect.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 8
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $parent = Join-Path $env:USERPROFILE 'Downloads\FC Expand 验收'
+          $folder = Join-Path $parent ([IO.Path]::GetFileNameWithoutExtension($env:AUDIT_ZIP))
+          New-Item -ItemType Directory -Force $parent | Out-Null
+          $zip = Join-Path $env:INPUT_DIR $env:AUDIT_ZIP
+          $unzipOk = $true
+          try { Expand-Archive -LiteralPath $zip -DestinationPath $folder -ErrorAction Stop }
+          catch {
+            $unzipOk = $false
+            $_.Exception.Message | Set-Content (Join-Path $env:EVIDENCE_DIR 'expand-exception.txt')
+          }
+          python (Join-Path $env:RUNNER_TEMP 'fc-verify.py') $folder 'expand'
+          if ($LASTEXITCODE -ne 0 -or -not $unzipOk) { throw 'Expand-Archive failed exact verification' }
+          "EXPAND_ROOT=$folder" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
+      - name: Windows Explorer ZIP shell COM extraction (no 7-Zip)
+        id: shellzip
+        if: steps.inspect.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 8
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $parent = Join-Path $env:USERPROFILE ('Downloads\' + $env:AUDIT_ARTIFACT)
+          $folder = Join-Path $parent ([IO.Path]::GetFileNameWithoutExtension($env:AUDIT_ZIP))
+          New-Item -ItemType Directory -Force $folder | Out-Null
+          $zip = Join-Path $parent $env:AUDIT_ZIP
+          Copy-Item -LiteralPath (Join-Path $env:INPUT_DIR $env:AUDIT_ZIP) -Destination $zip
+          $manifest = Get-Content $env:MANIFEST -Raw | ConvertFrom-Json -AsHashtable
+          $shell = New-Object -ComObject Shell.Application
+          $from = $shell.NameSpace([string]$zip)
+          $to = $shell.NameSpace([string]$folder)
+          if (!$from -or !$to) { throw 'Explorer compressed-folder shell unavailable on runner' }
+          # COM CopyHere is asynchronous, so never trust its return value as a success receipt.
+          $to.CopyHere($from.Items(), 1556)
+          $deadline = (Get-Date).AddMinutes(5)
+          do {
+            Start-Sleep -Seconds 4
+            $count = @(Get-ChildItem -LiteralPath $folder -Recurse -File -Force -ErrorAction SilentlyContinue).Count
+            if ($count -eq $manifest.Count) {
+              python (Join-Path $env:RUNNER_TEMP 'fc-verify.py') $folder 'shellzip'
+              if ($LASTEXITCODE -eq 0) {
+                "SHELLZIP_ROOT=$folder" | Out-File $env:GITHUB_ENV -Append -Encoding utf8
+                exit 0
+              }
+            }
+          } while ((Get-Date) -lt $deadline)
+          python (Join-Path $env:RUNNER_TEMP 'fc-verify.py') $folder 'shellzip'
+          throw 'Explorer shell extraction timed out or produced incomplete content'
+      - uses: pnpm/action-setup@v4
+        if: steps.expand.outcome == 'success' || steps.shellzip.outcome == 'success'
+      - uses: actions/setup-node@v4
+        if: steps.expand.outcome == 'success' || steps.shellzip.outcome == 'success'
+        with: { node-version: '22', cache: pnpm }
+      - name: Install test harness dependencies only
+        if: steps.expand.outcome == 'success' || steps.shellzip.outcome == 'success'
+        run: pnpm install --frozen-lockfile --ignore-scripts
+      - name: Open actual extracted EXE through the exact original native acceptance harness
+        if: steps.expand.outcome == 'success' || steps.shellzip.outcome == 'success'
+        id: executable
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = if ($env:SHELLZIP_ROOT) { $env:SHELLZIP_ROOT } else { $env:EXPAND_ROOT }
+          $exe = Join-Path $root 'Free Creation Lite Image\Free Creation Lite Image.exe'
+          if (!(Test-Path -LiteralPath $exe -PathType Leaf)) { throw 'Entrypoint missing after exact manifest check' }
+          $evidence = Join-Path $env:RUNNER_TEMP 'fc-consumer-native'
+          node scripts/test-lite-package.cjs --profile lite-image --executable $exe --evidence $evidence
+          if (Test-Path (Join-Path $evidence 'summary.json')) {
+            Copy-Item (Join-Path $evidence 'summary.json') (Join-Path $env:EVIDENCE_DIR 'native-summary.json')
+          }
+          if ($LASTEXITCODE -ne 0) { throw 'Native launch or acceptance from consumer-extracted ZIP failed' }
+      - name: Archive compact audit evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-consumer-zip-audit-${{ github.run_id }}
+          path: ${{ runner.temp }}/fc-consumer-evidence/*
+          if-no-files-found: warn
+          retention-days: 14
+      - name: Require both native extraction methods and application acceptance
+        if: always()
+        shell: pwsh
+        run: |
+          Add-Content $env:GITHUB_STEP_SUMMARY "ZIP SHA/content: ${{ steps.inspect.outcome }}; built-in Expand-Archive: ${{ steps.expand.outcome }}; Explorer shell: ${{ steps.shellzip.outcome }}; packaged EXE acceptance: ${{ steps.executable.outcome }}"
+          if ('${{ steps.inspect.outcome }}' -ne 'success' -or '${{ steps.expand.outcome }}' -ne 'success' -or '${{ steps.shellzip.outcome }}' -ne 'success' -or '${{ steps.executable.outcome }}' -ne 'success') {
+            throw 'One or more consumer delivery gates failed'
+          }
