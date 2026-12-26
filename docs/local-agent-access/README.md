@@ -44,3 +44,7 @@ Vidu、即梦是模型供应商的本机 CLI 协议，与 Free Creation 对外 C
 `model.definition.save` 的文本能力可设置 `streaming`、`acceptedAssetKinds` 及 `controls.chat`。高级字段包括 `toolCalling`、`structuredOutput`、`reasoningEfforts`、`defaultReasoning`、`contextWindow` 和 `maxOutputTokens`。`model.definition.list` 返回可选的 `chatControls` 和单项验证状态 `chatValidation`。用 `model.validate` 的可选 `chatCheck` 验证文本、图片、音频、流式、JSON 或单个思考档位。工具调用继续用 `model.validateAgentToolCalling`。请求字段保持加性兼容，网络和费用确认维持现行要求。检测验证已保存连接接受具体请求，档位检测无法观测供应商内部计算过程。文本传输采用 Chat Completions，视频审核使用抽帧。
 
 原「模型供应商」面板中新增的文本模型也可就地配置和保存。`provider.save` 接受可选的 `models[].chatSettings`，分别记录图片、音频、流式以及 `controls`。CLI/MCP 使用同一供应商保存路径。旧客户端可省略新字段，模型目录继续维护对应的能力验证。
+
+## 资源库收藏星标与筛选（2026-12-26）
+
+- [资源库收藏星标、我的收藏与仅看收藏交付台账](./66-library-favorite-star.md)

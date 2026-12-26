@@ -11,7 +11,8 @@ import type {
   CaptureProjectMediaInput,
   CaptureProjectNodesInput,
   LibraryResourceDetail,
-  PublishLibraryRevisionInput
+  PublishLibraryRevisionInput,
+  LibraryFavoriteInput
 } from '../../shared/library/types'
 import * as library from '../store/library.repo'
 import { emitDomainEvent } from '../diagnostics/ipc-domain-events'
@@ -48,6 +49,39 @@ function categoryOperation<T>(operation: 'list' | 'save' | 'delete', action: () 
       })
     })
     return err(failureCode, error)
+  }
+}
+
+function favoriteOperation(input: LibraryFavoriteInput, action: () => boolean): IpcEnvelope<boolean> {
+  const context = { traceId: newTraceId(), spanId: newSpanId() }
+  const attributes = { favorite: input.favorite }
+  emitDomainEvent('library.favorite.started', '资源收藏状态更新开始', { context, attributes })
+  try {
+    const updated = action()
+    if (!updated) {
+      emitDomainEvent('library.favorite.failed', '资源收藏状态更新失败', {
+        context,
+        attributes: { ...attributes, phase: 'repository', code: 'NOT_FOUND' },
+        status: 'failed',
+        error: Object.assign(new Error('资源不存在或已删除'), { code: 'NOT_FOUND' })
+      })
+      return err('NOT_FOUND', '资源不存在或已删除')
+    }
+    emitDomainEvent('library.favorite.completed', '资源收藏状态更新完成', {
+      context,
+      attributes,
+      status: 'success'
+    })
+    return ok(input.favorite)
+  } catch (error) {
+    emitDomainEvent('library.favorite.failed', '资源收藏状态更新失败', {
+      context,
+      attributes: { ...attributes, phase: 'repository', code: 'UPDATE_FAILED' },
+      status: 'failed',
+      // 存储异常可能含用户标题/标签，日志只写边界固定文案与固定错误码。
+      error: Object.assign(new Error('资源收藏状态更新未完成'), { code: 'UPDATE_FAILED' })
+    })
+    return err('UPDATE_FAILED', '资源收藏状态更新失败')
   }
 }
 
@@ -242,6 +276,22 @@ export function registerLibraryIpc(): void {
       }
     }
   )
+  ipcMain.handle(IPC.library.setFavorite, (_event, input: LibraryFavoriteInput) => {
+    if (!input || typeof input.resourceId !== 'string' || !input.resourceId || typeof input.favorite !== 'boolean') {
+      emitDomainEvent('library.favorite.failed', '资源收藏参数校验未通过', {
+        context: { traceId: newTraceId(), spanId: newSpanId() },
+        attributes: {
+          ...(input && typeof input.favorite === 'boolean' ? { favorite: input.favorite } : {}),
+          phase: 'validate',
+          code: 'INVALID_INPUT'
+        },
+        status: 'failed',
+        error: Object.assign(new Error('收藏参数不完整'), { code: 'INVALID_INPUT' })
+      })
+      return err('INVALID_INPUT', '收藏参数不完整')
+    }
+    return favoriteOperation(input, () => library.setResourceFavorite(input.resourceId, input.favorite))
+  })
   ipcMain.handle(IPC.library.delete, (_event, input: { resourceId: string }) => {
     if (!input?.resourceId) return err('INVALID_INPUT', '资源 ID 不完整')
     try {

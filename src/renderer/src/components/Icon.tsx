@@ -119,6 +119,7 @@ export type IconName =
   | 'chevron-down'
   | 'chevron-up'
   | 'arrow-up'
+  | 'star'
 
 interface IconProps extends Omit<SVGProps<SVGSVGElement>, 'name'> {
   name: IconName
@@ -581,6 +582,11 @@ const PATHS: Record<IconName, React.ReactNode> = {
   check: (
     <>
       <path d="m5 12.5 4.5 4.5L19 7.5" />
+    </>
+  ),
+  star: (
+    <>
+      <path d="M12 3.1l2.72 5.51 6.08.88-4.4 4.29 1.04 6.06L12 17.02l-5.44 2.86 1.04-6.06-4.4-4.29 6.08-.88L12 3.1z" />
     </>
   ),
   grid: (

@@ -9,7 +9,7 @@ export interface MigrationDatabase {
   prepare?(sql: string): { all(): unknown[] }
 }
 
-export const DB_SCHEMA_VERSION = 49
+export const DB_SCHEMA_VERSION = 50
 
 const migrations: ReadonlyArray<(database: MigrationDatabase) => void> = [
   (database) => {
@@ -787,6 +787,14 @@ const migrations: ReadonlyArray<(database: MigrationDatabase) => void> = [
         updated_at INTEGER NOT NULL,
         PRIMARY KEY (template_id, template_version)
       );
+    `
+  ),
+  // M50: 本地资源收藏星标（可空时间戳，默认 NULL=未收藏）。
+  // 属于用户库内筛选状态，不改 updated_at、不生成修订、不写入 .canvaslib 资产包。
+  (database) => database.exec(
+    `
+      ALTER TABLE library_resources ADD COLUMN favorite_at INTEGER;
+      CREATE INDEX IF NOT EXISTS idx_library_resources_favorite ON library_resources(archived_at, favorite_at);
     `
   )
 

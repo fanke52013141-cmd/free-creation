@@ -34,6 +34,7 @@ import type {
   LibraryFolder,
   LibraryResourceDetail,
   LibraryResourceSummary,
+  LibraryFavoriteInput,
   LibrarySearchInput,
   PublishLibraryRevisionInput,
   SetLibraryCollectionsInput
@@ -241,6 +242,7 @@ export const IPC = {
     captureProjectNodes: 'library:capture-project-nodes',
     publishRevision: 'library:publish-revision',
     archive: 'library:archive',
+    setFavorite: 'library:set-favorite',
     delete: 'library:delete',
     listCollections: 'library:collections:list',
     createCollection: 'library:collections:create',
@@ -640,6 +642,7 @@ export type {
   LibraryFolder,
   LibraryResourceDetail,
   LibraryResourceSummary,
+  LibraryFavoriteInput,
   LibrarySearchInput,
   PublishLibraryRevisionInput,
   SetLibraryCollectionsInput

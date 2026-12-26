@@ -77,6 +77,7 @@ const listInput = z
     query: z.string().max(300).optional(),
     formPreset: formPreset.or(z.literal('all')).optional(),
     categoryId: z.string().min(1).max(100).optional(),
+    favoriteOnly: z.boolean().optional().describe('true 时只返回已收藏资源，可与其他筛选叠加'),
     collectionId: collectionIdSchema.optional(),
     folderId: folderIdSchema.or(z.literal('root')).optional(),
     includeArchived: z.boolean().default(false),
@@ -99,7 +100,7 @@ export const LIBRARY_OPERATIONS = {
     idempotent: true,
     destructive: false,
     cost: 'none',
-    description: '分页检索资源库摘要（分类/文件夹/集合/类型/归档过滤）；不返回组件正文与媒体路径',
+    description: '分页检索资源库摘要（分类/文件夹/集合/类型/归档/收藏过滤）；favoriteOnly=true 或 categoryId="favorites" 只看已收藏（categoryId="legacy" 为未分类）；不返回组件正文与媒体路径',
     input: listInput
   },
   'library.resource.get': {
@@ -202,6 +203,15 @@ export const LIBRARY_OPERATIONS = {
     description:
       '归档/取消归档资源（可逆的「隐藏」标记）：归档后默认检索不返回，includeArchived 可查回；不删除内容',
     input: z.object({ resourceId: resourceIdSchema, archived: z.boolean() }).strict()
+  },
+  'library.resource.favorite': {
+    effect: 'write',
+    idempotent: true,
+    destructive: false,
+    cost: 'none',
+    description:
+      '设置或取消资源收藏星标（与 GUI 封面右上角星标同一业务函数）：favorite=true 收藏、false 取消；目标状态幂等，资源不存在返回 NOT_FOUND；不生成修订、不改资源正文，也不写收藏集（收藏集请用 library.resource.set_collections）',
+    input: z.object({ resourceId: resourceIdSchema, favorite: z.boolean() }).strict()
   },
   'library.resource.set_folder': {
     effect: 'write',
@@ -383,6 +393,7 @@ const resourceSummaryDto = z
     revisionNumber: z.number().int().positive(),
     componentCount: z.number().int().nonnegative(),
     archived: z.boolean(),
+    isFavorite: z.boolean(),
     updatedAt: z.number()
   })
   .strict()
@@ -514,6 +525,7 @@ export const LIBRARY_OUTPUTS = {
     })
     .strict(),
   'library.resource.archive': resourceSummaryDto,
+  'library.resource.favorite': resourceSummaryDto,
   'library.resource.set_folder': resourceSummaryDto,
   'library.resource.set_collections': resourceSummaryDto,
   'library.folder.list': z

@@ -1,14 +1,14 @@
 {
   "schemaVersion": 1,
   "generatedFrom": {
-    "ipcChannels": 231,
+    "ipcChannels": 232,
     "canvasActions": 50,
-    "externalOperations": 210
+    "externalOperations": 211
   },
   "totals": {
-    "actions": 281,
+    "actions": 282,
     "byPhase": {
-      "external": 221,
+      "external": 222,
       "excluded": 60
     }
   },
@@ -1256,6 +1256,16 @@
         "library.resource.archive"
       ],
       "note": "2026-11-06 用户裁决后 GUI 页面已无归档入口（删除即彻底删除）；IPC 与 repo 仍在，外部同源提供可逆归档，includeArchived 可查回"
+    },
+    "ipc.library.setFavorite": {
+      "label": "资源收藏星标设置/取消",
+      "channel": "library:set-favorite",
+      "gui": "资源库-封面右上角星标/我的收藏/仅看收藏",
+      "phase": "external",
+      "external": [
+        "library.resource.favorite"
+      ],
+      "note": "与 GUI 复用 library.repo.setResourceFavorite；本地持久化标记，不生成修订不改 updated_at；「我的收藏」为写死虚拟分类 categoryId=favorites（不落分类表、不可删除），「仅看收藏」传 favoriteOnly=true，CLI/MCP 的 library.resource.list 同样支持两种参数"
     },
     "ipc.library.delete": {
       "label": "资源删除",

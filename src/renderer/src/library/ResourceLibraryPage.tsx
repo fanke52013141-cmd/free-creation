@@ -3,6 +3,7 @@ import { DiagnosticsProducer, newProducerId, newSpanId, newTraceId } from '@shar
 import { emitDiagnosticsEvent } from '../engine/diagnosticsReporter'
 import { GenerationLoadingOverlay } from '../canvas/GenerationLoadingOverlay'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { LIBRARY_FAVORITES_CATEGORY_ID } from '@shared/library/types'
 import type { LibraryResourceDetail, LibraryResourceSummary, CreateLibraryResourceInput, PublishLibraryRevisionInput } from '@shared/library/types'
 import type { LibraryCategory } from '@shared/library/blueprint'
 import { Icon } from '../components/Icon'
@@ -33,15 +34,36 @@ function formatRevisionDate(timestamp: number): string {
   return revisionDate.format(timestamp).replaceAll('/', '-')
 }
 
-function ResourceCard({ resource, onOpen, onDragStart, selected }: { resource: LibraryResourceSummary; onOpen: React.MouseEventHandler<HTMLButtonElement>; selected?: boolean; onDragStart?: React.DragEventHandler<HTMLButtonElement> }): React.JSX.Element {
+function ResourceCard({ resource, onOpen, onDragStart, selected, favoriteBusy, onToggleFavorite }: { resource: LibraryResourceSummary; onOpen: React.MouseEventHandler<HTMLButtonElement>; selected?: boolean; onDragStart?: React.DragEventHandler<HTMLButtonElement>; favoriteBusy?: boolean; onToggleFavorite: (resource: LibraryResourceSummary) => void }): React.JSX.Element {
+  const isFavorite = resource.isFavorite === true
   return (
-    <button className="library-resource-card" aria-pressed={selected} title={resource.title} draggable={Boolean(onDragStart)} onDragStart={onDragStart} onClick={onOpen}>
-      {selected !== undefined && <span className="library-card-selection" aria-hidden="true">{selected ? '✓' : ''}</span>}
-      {resource.iconKind && <LibraryCardCover icon={resource.iconKind} path={resource.iconKind === 'video' ? resource.videoPreviewPath : resource.coverPath} />}
-      <div className="library-resource-card-body">
-        <div className="library-resource-card-title"><strong>{resource.title}</strong></div>
-      </div>
-    </button>
+    <div className={`library-resource-card-shell${isFavorite ? ' is-favorite' : ''}${selected !== undefined ? ' is-batch-mode' : ''}`}>
+      <button type="button" className="library-resource-card" aria-pressed={selected} title={resource.title} draggable={Boolean(onDragStart)} onDragStart={onDragStart} onClick={onOpen}>
+        {selected !== undefined && <span className="library-card-selection" aria-hidden="true">{selected ? '✓' : ''}</span>}
+        {resource.iconKind && <LibraryCardCover icon={resource.iconKind} path={resource.iconKind === 'video' ? resource.videoPreviewPath : resource.coverPath} />}
+        <div className="library-resource-card-body">
+          <div className="library-resource-card-title"><strong>{resource.title}</strong></div>
+        </div>
+      </button>
+      <button
+        type="button"
+        className="library-favorite-star"
+        data-resource-id={resource.id}
+        aria-label={`${isFavorite ? '取消收藏' : '收藏'}：${resource.title}`}
+        aria-pressed={isFavorite}
+        title={isFavorite ? '取消收藏' : '收藏'}
+        disabled={Boolean(favoriteBusy)}
+        onPointerDown={(event) => event.stopPropagation()}
+        onDragStart={(event) => { event.preventDefault(); event.stopPropagation() }}
+        onClick={(event) => {
+          event.preventDefault()
+          event.stopPropagation()
+          if (!favoriteBusy) onToggleFavorite(resource)
+        }}
+      >
+        <Icon name="star" size={15} fill={isFavorite ? 'currentColor' : 'none'} />
+      </button>
+    </div>
   )
 }
 
@@ -97,6 +119,7 @@ function ComponentPreview({ component, onCopy }: { component: LibraryResourceDet
 interface LibraryFilter {
   categoryId: string
   query: string
+  favoriteOnly: boolean
   refreshVersion: number
 }
 
@@ -115,6 +138,8 @@ export function ResourceLibraryPage({ onBack }: { onBack: () => void }): React.J
   const [categoryId, setCategoryId] = useState('')
   const [categoryEditor, setCategoryEditor] = useState<{ initial?: LibraryCategory } | null>(null)
   const [query, setQuery] = useState('')
+  const [favoriteOnly, setFavoriteOnly] = useState(false)
+  const [favoriteBusyIds, setFavoriteBusyIds] = useState<ReadonlySet<string>>(new Set())
   const [page, setPage] = useState<LibraryPage | null>(null)
   const [refreshVersion, setRefreshVersion] = useState(0)
   const [readFailure, setReadFailure] = useState<{ filter: LibraryFilter; message: string; more: boolean } | null>(null)
@@ -140,7 +165,7 @@ export function ResourceLibraryPage({ onBack }: { onBack: () => void }): React.J
     return () => observer.disconnect()
   }, [categoryId, categories])
   // 切换 A → B → A 时，先前 A 的卡片不能在新结果返回前重新激活。
-  const filter = useMemo(() => ({ categoryId, query, refreshVersion }), [categoryId, query, refreshVersion])
+  const filter = useMemo(() => ({ categoryId, query, favoriteOnly, refreshVersion }), [categoryId, query, favoriteOnly, refreshVersion])
   const failure = readFailure?.filter === filter ? readFailure : null
   const batchReady = page?.filter === filter && (!failure || failure.more)
   const nextCursor = page?.nextCursor
@@ -236,7 +261,7 @@ export function ResourceLibraryPage({ onBack }: { onBack: () => void }): React.J
     const cursor = previous?.nextCursor ?? undefined
     setReadFailure(null)
     const result = await window.api.searchLibrary({
-      query, categoryId: categoryId || undefined, cursor, limit: 48
+      query, categoryId: categoryId || undefined, favoriteOnly: favoriteOnly || undefined, cursor, limit: 48
     }).catch(() => null)
     if (requestVersion.current !== version) return false
     if (!result?.ok) {
@@ -248,7 +273,7 @@ export function ResourceLibraryPage({ onBack }: { onBack: () => void }): React.J
     }
 
     // 跨页可能收到相同资源（例如列表在滚动时更新）。保留原顺序，摘要取最近结果。
-    const items = result.data.items.filter((item) => !item.archivedAt)
+    const items = result.data.items.filter((item) => !item.archivedAt && (!(categoryId === LIBRARY_FAVORITES_CATEGORY_ID || favoriteOnly) || item.isFavorite))
     setResources((current) => {
       const byId = new Map((previous ? current : []).map((item) => [item.id, item]))
       for (const item of items) byId.set(item.id, item)
@@ -259,7 +284,36 @@ export function ResourceLibraryPage({ onBack }: { onBack: () => void }): React.J
     const next = result.data.nextCursor
     setPage({ filter, version, consumed, nextCursor: next && !consumed.has(next) ? next : null })
     return true
-  }, [categoryId, query, filter])
+  }, [categoryId, query, favoriteOnly, filter])
+
+  const toggleFavorite = async (target: LibraryResourceSummary): Promise<void> => {
+    if (favoriteBusyIds.has(target.id)) return
+    const nextFavorite = !target.isFavorite
+    setFavoriteBusyIds((current) => new Set(current).add(target.id))
+    try {
+      const result = await window.api.setLibraryResourceFavorite({ resourceId: target.id, favorite: nextFavorite })
+      if (!result.ok) {
+        notify(`收藏状态更新失败：${result.error.message}`)
+        return
+      }
+      setDetail((current) => current && current.id === target.id ? { ...current, isFavorite: nextFavorite } : current)
+      const insideFavoriteFilter = categoryId === LIBRARY_FAVORITES_CATEGORY_ID || favoriteOnly
+      if (insideFavoriteFilter && !nextFavorite) {
+        // 在收藏筛选视图里取消收藏：重新拉取第一页，保证 OFFSET 分页与卡片移除一致。
+        void loadResources()
+      } else {
+        setResources((current) => current.map((item) => item.id === target.id ? { ...item, isFavorite: nextFavorite } : item))
+      }
+    } catch {
+      notify('收藏状态更新失败，请重试')
+    } finally {
+      setFavoriteBusyIds((current) => {
+        const next = new Set(current)
+        next.delete(target.id)
+        return next
+      })
+    }
+  }
 
   // 只在新页提交后检查下一页；Promise 结束时 DOM 和游标可能仍停在前一页。
   useEffect(() => {
@@ -542,6 +596,7 @@ export function ResourceLibraryPage({ onBack }: { onBack: () => void }): React.J
             }}
           >
             <button className={!categoryId ? 'active' : ''} onClick={() => { clearBatchSelection(); setCategoryId('') }}>全部</button>
+            <button className={categoryId === LIBRARY_FAVORITES_CATEGORY_ID ? 'active' : ''} onClick={() => { clearBatchSelection(); setCategoryId(LIBRARY_FAVORITES_CATEGORY_ID) }}>我的收藏</button>
             <button className={categoryId === 'legacy' ? 'active' : ''} onClick={() => { clearBatchSelection(); setCategoryId('legacy') }}>未分类</button>
             {categories.map((category) => (
               <button
@@ -558,6 +613,10 @@ export function ResourceLibraryPage({ onBack }: { onBack: () => void }): React.J
         </div>
 
         <div className="library-row-actions">
+          <label className={`library-favorite-only${favoriteOnly ? ' is-checked' : ''}`} title="只展示已收藏的资源">
+            <input type="checkbox" checked={favoriteOnly} onChange={(event) => { clearBatchSelection(); setFavoriteOnly(event.currentTarget.checked) }} />
+            <span>仅看收藏</span>
+          </label>
           <button type="button" className="library-secondary" disabled={batchBusy || !!transfer} aria-pressed={batchMode} onClick={() => { clearBatchSelection(); setBatchMode(!batchMode) }}>
             {batchMode ? '退出批量管理' : '批量管理'}
           </button>
@@ -610,13 +669,13 @@ export function ResourceLibraryPage({ onBack }: { onBack: () => void }): React.J
             )}
             {batchReady && !resources.length && !nextCursor && (
               <div className="library-empty-state" role="status">
-                <h2>{query.trim() ? '没有匹配的资源' : categoryId ? '该分类还没有资源' : '资源库暂无内容'}</h2>
-                <p>{query.trim() ? '请修改关键词或清空搜索。' : categoryId ? '可切换分类，或新建资源。' : '可新建资源或导入资产包。'}</p>
+                <h2>{query.trim() ? '没有匹配的资源' : categoryId === LIBRARY_FAVORITES_CATEGORY_ID ? '还没有收藏的资源' : categoryId ? '该分类还没有资源' : '资源库暂无内容'}</h2>
+                <p>{query.trim() ? '请修改关键词或清空搜索。' : categoryId === LIBRARY_FAVORITES_CATEGORY_ID ? '将鼠标移到资源封面上，点击右上角星标即可收藏。' : categoryId ? '可切换分类，或新建资源。' : '可新建资源或导入资产包。'}</p>
               </div>
             )}
             {batchReady && resources.length > 0 && (
               <div className="library-resource-grid">
-                {resources.map((resource) => <ResourceCard key={resource.id} resource={resource} selected={batchMode ? batchIds.has(resource.id) : undefined} onOpen={(event) => { if (batchMode) { if (!batchBusy && batchReady) selectCard(resource.id, event.shiftKey); return } triggerRef.current = event.currentTarget; openDetail(resource.id, resource.latestRevisionId) }} onDragStart={batchMode ? undefined : (event) => event.dataTransfer.setData('application/x-canvas-library-resource', resource.id)} />)}
+                {resources.map((resource) => <ResourceCard key={resource.id} resource={resource} selected={batchMode ? batchIds.has(resource.id) : undefined} favoriteBusy={favoriteBusyIds.has(resource.id)} onToggleFavorite={(target) => void toggleFavorite(target)} onOpen={(event) => { if (batchMode) { if (!batchBusy && batchReady) selectCard(resource.id, event.shiftKey); return } triggerRef.current = event.currentTarget; openDetail(resource.id, resource.latestRevisionId) }} onDragStart={batchMode ? undefined : (event) => event.dataTransfer.setData('application/x-canvas-library-resource', resource.id)} />)}
               </div>
             )}
             {batchReady && nextCursor && (

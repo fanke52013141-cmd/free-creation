@@ -1794,6 +1794,7 @@ export class LocalAccessService {
       case 'library.resource.delete':
       case 'library.resource.delete_many':
       case 'library.resource.archive':
+      case 'library.resource.favorite':
       case 'library.resource.set_folder':
       case 'library.resource.set_collections':
       case 'library.folder.list':

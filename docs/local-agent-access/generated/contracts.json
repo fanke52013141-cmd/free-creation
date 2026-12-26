@@ -11171,7 +11171,7 @@
       "idempotent": true,
       "destructive": false,
       "cost": "none",
-      "description": "分页检索资源库摘要（分类/文件夹/集合/类型/归档过滤）；不返回组件正文与媒体路径",
+      "description": "分页检索资源库摘要（分类/文件夹/集合/类型/归档/收藏过滤）；favoriteOnly=true 或 categoryId=\"favorites\" 只看已收藏（categoryId=\"legacy\" 为未分类）；不返回组件正文与媒体路径",
       "interactive": false,
       "responseTimeoutMs": 15000,
       "openWorld": false,
@@ -11207,6 +11207,10 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 100
+          },
+          "favoriteOnly": {
+            "description": "true 时只返回已收藏资源，可与其他筛选叠加",
+            "type": "boolean"
           },
           "collectionId": {
             "type": "string",
@@ -11371,6 +11375,9 @@
                     "archived": {
                       "type": "boolean"
                     },
+                    "isFavorite": {
+                      "type": "boolean"
+                    },
                     "updatedAt": {
                       "type": "number"
                     }
@@ -11388,6 +11395,7 @@
                     "revisionNumber",
                     "componentCount",
                     "archived",
+                    "isFavorite",
                     "updatedAt"
                   ],
                   "additionalProperties": false
@@ -11617,6 +11625,9 @@
               "archived": {
                 "type": "boolean"
               },
+              "isFavorite": {
+                "type": "boolean"
+              },
               "updatedAt": {
                 "type": "number"
               },
@@ -11822,6 +11833,7 @@
               "revisionNumber",
               "componentCount",
               "archived",
+              "isFavorite",
               "updatedAt",
               "selectedRevisionId",
               "selectedRevisionNumber",
@@ -12296,6 +12308,9 @@
               "archived": {
                 "type": "boolean"
               },
+              "isFavorite": {
+                "type": "boolean"
+              },
               "updatedAt": {
                 "type": "number"
               },
@@ -12501,6 +12516,7 @@
               "revisionNumber",
               "componentCount",
               "archived",
+              "isFavorite",
               "updatedAt",
               "selectedRevisionId",
               "selectedRevisionNumber",
@@ -12836,6 +12852,9 @@
               "archived": {
                 "type": "boolean"
               },
+              "isFavorite": {
+                "type": "boolean"
+              },
               "updatedAt": {
                 "type": "number"
               },
@@ -13041,6 +13060,7 @@
               "revisionNumber",
               "componentCount",
               "archived",
+              "isFavorite",
               "updatedAt",
               "selectedRevisionId",
               "selectedRevisionNumber",
@@ -13530,6 +13550,9 @@
               "archived": {
                 "type": "boolean"
               },
+              "isFavorite": {
+                "type": "boolean"
+              },
               "updatedAt": {
                 "type": "number"
               }
@@ -13547,6 +13570,235 @@
               "revisionNumber",
               "componentCount",
               "archived",
+              "isFavorite",
+              "updatedAt"
+            ],
+            "additionalProperties": false
+          },
+          "error": {
+            "type": "object",
+            "properties": {
+              "code": {
+                "type": "string"
+              },
+              "phase": {
+                "type": "string"
+              },
+              "retryable": {
+                "type": "boolean"
+              },
+              "detail": {
+                "type": "string",
+                "maxLength": 300
+              },
+              "currentGraphVersion": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "taskId": {
+                "type": "string",
+                "pattern": "^[a-zA-Z0-9_-]{1,80}$"
+              }
+            },
+            "required": [
+              "code",
+              "phase",
+              "retryable"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "apiVersion",
+          "requestId",
+          "operationId",
+          "traceId",
+          "status"
+        ],
+        "additionalProperties": false
+      },
+      "transports": [
+        "cli",
+        "mcp-stdio",
+        "mcp-sse"
+      ]
+    },
+    {
+      "operationId": "library.resource.favorite",
+      "operationVersion": 1,
+      "effect": "write",
+      "idempotent": true,
+      "destructive": false,
+      "cost": "none",
+      "description": "设置或取消资源收藏星标（与 GUI 封面右上角星标同一业务函数）：favorite=true 收藏、false 取消；目标状态幂等，资源不存在返回 NOT_FOUND；不生成修订、不改资源正文，也不写收藏集（收藏集请用 library.resource.set_collections）",
+      "interactive": false,
+      "responseTimeoutMs": 15000,
+      "openWorld": false,
+      "requires": [],
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "resourceId": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9_-]{1,80}$"
+          },
+          "favorite": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "resourceId",
+          "favorite"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "apiVersion": {
+            "type": "number",
+            "const": 1
+          },
+          "requestId": {
+            "type": "string"
+          },
+          "operationId": {
+            "type": "string",
+            "const": "library.resource.favorite"
+          },
+          "traceId": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "completed",
+              "failed",
+              "unknown"
+            ]
+          },
+          "idempotencyKey": {
+            "type": "string"
+          },
+          "data": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "pattern": "^[a-zA-Z0-9_-]{1,80}$"
+              },
+              "resourceId": {
+                "type": "string",
+                "pattern": "^[a-zA-Z0-9_-]{1,80}$"
+              },
+              "title": {
+                "type": "string",
+                "maxLength": 200
+              },
+              "formPreset": {
+                "type": "string",
+                "enum": [
+                  "image",
+                  "prompt",
+                  "character",
+                  "scene",
+                  "style",
+                  "custom"
+                ]
+              },
+              "description": {
+                "type": "string",
+                "maxLength": 20000
+              },
+              "tags": {
+                "maxItems": 40,
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "maxLength": 48
+                }
+              },
+              "collectionIds": {
+                "maxItems": 100,
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "pattern": "^[a-zA-Z0-9_-]{1,80}$"
+                }
+              },
+              "folderIds": {
+                "maxItems": 100,
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "pattern": "^[a-zA-Z0-9_-]{1,80}$"
+                }
+              },
+              "category": {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "maxLength": 100
+                  },
+                  "version": {
+                    "type": "integer",
+                    "exclusiveMinimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "name": {
+                    "type": "string",
+                    "maxLength": 100
+                  }
+                },
+                "required": [
+                  "id",
+                  "version",
+                  "name"
+                ],
+                "additionalProperties": false
+              },
+              "latestRevisionId": {
+                "type": "string",
+                "pattern": "^[a-zA-Z0-9_-]{1,80}$"
+              },
+              "revisionNumber": {
+                "type": "integer",
+                "exclusiveMinimum": 0,
+                "maximum": 9007199254740991
+              },
+              "componentCount": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "archived": {
+                "type": "boolean"
+              },
+              "isFavorite": {
+                "type": "boolean"
+              },
+              "updatedAt": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "id",
+              "resourceId",
+              "title",
+              "formPreset",
+              "description",
+              "tags",
+              "collectionIds",
+              "folderIds",
+              "latestRevisionId",
+              "revisionNumber",
+              "componentCount",
+              "archived",
+              "isFavorite",
               "updatedAt"
             ],
             "additionalProperties": false
@@ -13762,6 +14014,9 @@
               "archived": {
                 "type": "boolean"
               },
+              "isFavorite": {
+                "type": "boolean"
+              },
               "updatedAt": {
                 "type": "number"
               }
@@ -13779,6 +14034,7 @@
               "revisionNumber",
               "componentCount",
               "archived",
+              "isFavorite",
               "updatedAt"
             ],
             "additionalProperties": false
@@ -13991,6 +14247,9 @@
               "archived": {
                 "type": "boolean"
               },
+              "isFavorite": {
+                "type": "boolean"
+              },
               "updatedAt": {
                 "type": "number"
               }
@@ -14008,6 +14267,7 @@
               "revisionNumber",
               "componentCount",
               "archived",
+              "isFavorite",
               "updatedAt"
             ],
             "additionalProperties": false

@@ -48,6 +48,7 @@ import type {
   RenameLibraryFolderInput,
   CaptureProjectNodesInput,
   LibraryArchiveInput,
+  LibraryFavoriteInput,
   LibraryDetailInput,
   LibraryExportInput,
   LibraryMaterializeInput,
@@ -488,6 +489,8 @@ const api = {
     ipcRenderer.invoke(IPC.library.publishRevision, input),
   archiveLibraryResource: (input: LibraryArchiveInput): Promise<IpcEnvelope<boolean>> =>
     ipcRenderer.invoke(IPC.library.archive, input),
+  setLibraryResourceFavorite: (input: LibraryFavoriteInput): Promise<IpcEnvelope<boolean>> =>
+    ipcRenderer.invoke(IPC.library.setFavorite, input),
   deleteLibraryResource: (input: { resourceId: string }): Promise<IpcEnvelope<boolean>> =>
     ipcRenderer.invoke(IPC.library.delete, input),
   listLibraryCollections: (): Promise<IpcEnvelope<LibraryCollection[]>> =>

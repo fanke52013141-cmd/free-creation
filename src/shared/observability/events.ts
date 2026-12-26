@@ -742,6 +742,13 @@ export const DIAGNOSTICS_EVENTS: Record<string, DiagnosticsEventDefinition> = Ob
       phase: 'short',
       code: 'short'
     }),
+    def('library.favorite.started', 'info', 'main/ipc/library.ipc.ts', { favorite: 'flag' }),
+    def('library.favorite.completed', 'info', 'main/ipc/library.ipc.ts', { favorite: 'flag' }),
+    def('library.favorite.failed', 'error', 'main/ipc/library.ipc.ts', {
+      favorite: 'flag',
+      phase: 'short',
+      code: 'short'
+    }),
     def('library.revision_published', 'info', 'main/ipc/library.ipc.ts'),
     def('library.materialization_completed', 'info', 'main/ipc/library.ipc.ts'),
     def('library.materialization_failed', 'error', 'main/ipc/library.ipc.ts'),

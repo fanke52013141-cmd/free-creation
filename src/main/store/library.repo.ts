@@ -6,6 +6,7 @@ import AdmZip from 'adm-zip'
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, renameSync, rmSync, statSync, writeFileSync } from 'fs'
 import { basename, extname, isAbsolute, join, relative } from 'path'
 import { nanoid } from 'nanoid'
+import { LIBRARY_FAVORITES_CATEGORY_ID } from '../../shared/library/types'
 import type {
   CreateLibraryCollectionInput,
   CreateLibraryFolderInput,
@@ -40,6 +41,7 @@ interface ResourceRow {
   description: string
   latest_revision_id: string
   archived_at: number | null
+  favorite_at: number | null
   created_at: number
   updated_at: number
   revision_number: number
@@ -171,14 +173,15 @@ function resourceSummary(row: ResourceRow): LibraryResourceSummary {
     collectionIds: resourceCollections(row.id),
     folderIds: resourceFolderIds(row.id),
     updatedAt: row.updated_at,
-    ...(row.archived_at ? { archivedAt: row.archived_at } : {})
+    ...(row.archived_at ? { archivedAt: row.archived_at } : {}),
+    isFavorite: row.favorite_at !== null && row.favorite_at !== undefined
   }
 }
 
 function summarySql(): string {
   return `
     SELECT r.id, r.form_preset, r.title, r.description, r.latest_revision_id,
-      r.archived_at, r.created_at, r.updated_at, rev.revision_number,
+      r.archived_at, r.favorite_at, r.created_at, r.updated_at, rev.revision_number,
       COUNT(c.id) AS component_count,
       (SELECT b.path FROM library_components cover
         JOIN library_blobs b ON b.id = cover.blob_id
@@ -402,7 +405,10 @@ export function searchResources(input: LibrarySearchInput = {}): {
     conditions.push('r.form_preset = ?')
     params.push(input.formPreset)
   }
-  if (input.categoryId) {
+  if (input.favoriteOnly || input.categoryId === LIBRARY_FAVORITES_CATEGORY_ID) {
+    conditions.push('r.favorite_at IS NOT NULL')
+  }
+  if (input.categoryId && input.categoryId !== LIBRARY_FAVORITES_CATEGORY_ID) {
     if (input.categoryId === 'legacy') conditions.push('NOT EXISTS (SELECT 1 FROM library_revision_blueprints bp WHERE bp.revision_id = rev.id)')
     else {
       conditions.push('EXISTS (SELECT 1 FROM library_revision_blueprints bp WHERE bp.revision_id = rev.id AND bp.category_id = ?)')
@@ -738,6 +744,17 @@ export function archiveResource(id: string, archived: boolean): boolean {
   const result = getDb().prepare(
     'UPDATE library_resources SET archived_at = ?, updated_at = ? WHERE id = ?'
   ).run(archived ? Date.now() : null, Date.now(), id)
+  return result.changes > 0
+}
+
+/**
+ * 设置/取消资源收藏星标：只更新 favorite_at 目标状态。
+ * 刻意不推 updated_at、不发新修订，避免点星后卡片在更新时间序里跳动或版本膨胀。
+ */
+export function setResourceFavorite(id: string, favorite: boolean): boolean {
+  const result = getDb().prepare(
+    'UPDATE library_resources SET favorite_at = ? WHERE id = ?'
+  ).run(favorite ? Date.now() : null, id)
   return result.changes > 0
 }
 

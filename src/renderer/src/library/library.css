@@ -2097,3 +2097,102 @@ body:has(.resource-library-page) .global-toast {
 .composite-body-step-skipped .composite-body-step-status {
   color: var(--warning, #b7791f);
 }
+
+
+/* ── 资源收藏：封面右上角星标（悬停显现 / 收藏常显实心）与工具栏「仅看收藏」 ── */
+.library-resource-card-shell {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.library-resource-card-shell > .library-resource-card {
+  flex: 1 1 auto;
+  width: 100%;
+}
+.library-favorite-star {
+  position: absolute;
+  z-index: 3;
+  top: 8px;
+  right: 8px;
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  color: #f8fafc;
+  background: rgba(13, 13, 13, 0.74);
+  border: 1px solid rgba(255, 255, 255, 0.24);
+  border-radius: 999px;
+  box-shadow: 0 2px 8px rgb(0 0 0 / 32%);
+  backdrop-filter: blur(6px);
+  cursor: pointer;
+  opacity: 0;
+  pointer-events: none;
+  transition:
+    opacity 0.14s ease,
+    color 0.14s ease,
+    background-color 0.14s ease,
+    border-color 0.14s ease,
+    transform 0.14s ease;
+}
+.library-resource-card-shell:hover .library-favorite-star,
+.library-favorite-star:focus,
+.library-favorite-star:focus-visible,
+.library-resource-card-shell.is-favorite .library-favorite-star {
+  opacity: 1;
+  pointer-events: auto;
+}
+.library-favorite-star:hover {
+  color: #ffffff;
+  background: rgba(34, 37, 43, 0.95);
+  border-color: rgba(255, 255, 255, 0.48);
+  transform: scale(1.06);
+}
+.library-favorite-star:focus-visible {
+  outline: 2px solid #ffffff;
+  outline-offset: 2px;
+}
+.library-favorite-star[aria-pressed='true'] {
+  color: #f59e0b;
+  background: rgba(26, 21, 12, 0.84);
+  border-color: rgba(245, 158, 11, 0.5);
+}
+.library-favorite-star[aria-pressed='true']:hover {
+  color: #fbbf24;
+  background: rgba(34, 27, 14, 0.94);
+}
+.library-favorite-star:disabled {
+  cursor: progress;
+  opacity: 0.65;
+}
+/* 批量管理模式下右上角已有勾选框，星标移到左上角避让，仍保持常显。 */
+.library-resource-card-shell.is-batch-mode .library-favorite-star {
+  right: auto;
+  left: 8px;
+}
+
+.library-favorite-only {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 30px;
+  padding: 0 4px;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  user-select: none;
+}
+.library-favorite-only:hover,
+.library-favorite-only.is-checked {
+  color: var(--txt);
+}
+.library-favorite-only input[type='checkbox'] {
+  width: 14px;
+  height: 14px;
+  margin: 0;
+  cursor: pointer;
+  accent-color: var(--txt);
+}
