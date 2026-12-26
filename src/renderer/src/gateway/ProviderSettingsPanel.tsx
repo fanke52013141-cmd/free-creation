@@ -15,6 +15,7 @@ import type {
   ProviderProbeItem,
   SaveProviderInput
 } from '@shared/contracts'
+import { isToapisImageBase, isToapisImageModel, isToapisImageRoute } from '@shared/toapis-image'
 import { driverForSpec, guessModelModality } from '@shared/provider-driver'
 import { RELAY_IMAGE_MODELS, isRelayImageBase, isRelayImageModel } from '@shared/relay-image'
 import { cliMediaCatalog, cliMediaEntry, cliProtocolForSpec } from '@shared/cli-media-catalog'
@@ -1004,7 +1005,10 @@ export function ProviderSettingsPanel(): React.JSX.Element | null {
                         onChange={(e) =>
                           patch({
                             models: draft.models.map((x, j) =>
-                              j === i ? { ...x, id: e.target.value } : x
+                              j === i ? { ...x, id: e.target.value,
+                                ...(isToapisImageBase(draft.baseURL) && isToapisImageModel(e.target.value) &&
+                                  isToapisImageRoute(draft.specId, draft.baseURL, e.target.value)
+                                  ? { modality: 'image' as const } : {}) } : x
                             )
                           })
                         }

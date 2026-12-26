@@ -46,7 +46,7 @@ export function relayIsPublicAddress(address: string): boolean {
     : family === 6 && globalV6.check(address, 'ipv6') && !deniedV6.check(address, 'ipv6')
 }
 const fail = (reason: string): GatewayError => new GatewayError('INVALID_IMAGE', '图片下载失败：' + reason)
-function parseReceiptUrl(raw: string, apiKey: string): URL {
+export function parsePublicArtifactUrl(raw: string, apiKey: string): URL {
   if (
     raw.length > 16_384 ||
     !/^https:\/\/[^/?#]+/i.test(raw) ||
@@ -105,10 +105,11 @@ export async function downloadRelayImage(
   raw: string,
   apiKey: string,
   signal: AbortSignal,
-  net = nativeNet
+  net = nativeNet,
+  acceptedMediaTypes: readonly string[] = ['image/png']
 ): Promise<Buffer> {
   try {
-    const url = parseReceiptUrl(raw, apiKey)
+    const url = parsePublicArtifactUrl(raw, apiKey)
     const hostname = url.hostname.replace(/^\[|\]$/g, '')
     if (
       !isIP(hostname) &&
@@ -141,7 +142,7 @@ export async function downloadRelayImage(
           servername: isIP(hostname) ? '' : hostname,
           checkServerIdentity: (_name, cert) => checkServerIdentity(hostname, cert),
           signal: deadline,
-          headers: { Host: url.host, Accept: 'image/png', 'Accept-Encoding': 'identity' }
+          headers: { Host: url.host, Accept: acceptedMediaTypes.join(', '), 'Accept-Encoding': 'identity' }
         },
         (res) => {
           const invalid = (why: string): void => {
@@ -158,8 +159,8 @@ export async function downloadRelayImage(
             .split(';')[0]
             .trim()
             .toLowerCase()
-          if (type && type !== 'image/png' && type !== 'application/octet-stream')
-            return invalid('不是 PNG')
+          if (type && !acceptedMediaTypes.includes(type) && type !== 'application/octet-stream')
+            return invalid(acceptedMediaTypes.length === 1 ? '不是 PNG' : '不是受支持的成品图片')
           if (res.headers['content-encoding'] && res.headers['content-encoding'] !== 'identity')
             return invalid('不接受压缩传输')
           const header = res.headers['content-length']

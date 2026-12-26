@@ -8,7 +8,8 @@ import { HttpValidationAdapter } from '../src/main/model-host/http-validation-ad
 import {
   getProvider,
   listProviders,
-  listVerifiedProviders
+  listVerifiedProviders,
+  bootstrapLegacyProvidersToCatalog
 } from '../src/main/gateway/providers.repo'
 import { resolveFeatureOptionDetailed } from '../src/shared/engine/models'
 import { recipeGateway } from '../src/renderer/src/engine/recipeGateway'
@@ -113,6 +114,164 @@ it('requires the actual edit protocol, keeps generation separate and reports acc
   await expect(
     service.resolveForExecution('account', 'definition', 'image.generate')
   ).rejects.toThrow()
+})
+
+const toapisBase = 'https://api.toapis.cn/v1'
+const toapisGemini = 'gemini-2.5-flash-image-preview'
+const toapisVip = 'gpt-image-2-vip'
+const imageTask = (status: string, id = 'fixture-image-task') => ({
+  id, object: 'generation.task', status
+})
+
+it.each([
+  [toapisGemini, 'openai-compatible', { metadata: { resolution: '1K' } }],
+  [toapisVip, 'custom', { resolution: '1k', quality: 'low', response_format: 'url' }],
+  [toapisVip, 'toapis', { resolution: '1k', quality: 'low', response_format: 'url' }]
+] as const)('uses registered ToAPIS image task wire for %s via %s, verifies acceptance only', async (modelId, protocol, params) => {
+  await host().saveConnection({ ...saved, baseUrl: toapisBase, protocol })
+  host().saveModel({ ...definition, modelId, capabilities: [capability('image.generate')] })
+  const wire = vi.fn().mockResolvedValueOnce(Response.json(imageTask('pending')))
+  vi.stubGlobal('fetch', wire)
+  const service = runtime(host())
+  service.register(new HttpValidationAdapter())
+  const result = await service.validateModel(saved.id, definition.id, 'image.generate')
+  expect(result).toMatchObject({ status: 'verified', message: expect.stringContaining('未验证最终产物和下载') })
+  expect(wire).toHaveBeenCalledOnce()
+  const [url, init] = wire.mock.calls[0]
+  expect(url).toBe(toapisBase + '/images/generations')
+  expect(new Headers(init.headers).get('authorization')).toBe('Bearer fixture-only')
+  expect(init.redirect).toBe('error')
+  expect(JSON.parse(init.body)).toEqual({
+    model: modelId, prompt: 'A single blue dot on a white background.', n: 1, size: '1:1', ...params
+  })
+  expect((await listVerifiedProviders())[0].models[0].id).toBe(modelId)
+  expect(JSON.stringify(result)).not.toContain('fixture-only')
+})
+
+it.each([
+  [toapisGemini, 'image_urls'],
+  [toapisVip, 'reference_images']
+] as const)('legacy compatible target %s uses async edit upload + %s, not /images/edits', async (modelId, field) => {
+  await host().saveConnection({ ...saved, baseUrl: toapisBase, protocol: 'openai-compatible' })
+  host().saveModel({ ...definition, modelId, capabilities: [capability('image.edit')] })
+  const ref = 'https://files.toapis.com/fixture-transparent.png'
+  const wire = vi.fn().mockResolvedValueOnce(Response.json({ url: ref }))
+    .mockResolvedValueOnce(Response.json(imageTask('queued')))
+  vi.stubGlobal('fetch', wire)
+  const service = runtime(host())
+  service.register(new HttpValidationAdapter())
+  const result = await service.validateModel(saved.id, definition.id, 'image.edit')
+  expect(result).toMatchObject({ status: 'verified', message: expect.stringContaining('未验证最终产物') })
+  expect(wire.mock.calls.map(call => call[0])).toEqual([
+    toapisBase + '/uploads/images', toapisBase + '/images/generations'
+  ])
+  expect(wire.mock.calls[0][1].body.get('file').type).toBe('image/png')
+  const body = JSON.parse(wire.mock.calls[1][1].body)
+  expect(body[field]).toEqual([ref])
+  expect(body).not.toHaveProperty(field === 'image_urls' ? 'reference_images' : 'image_urls')
+  expect(body).not.toHaveProperty('mask')
+})
+
+it.each([
+  imageTask('failed'), imageTask('cancelled'), imageTask('unknown'), imageTask('completed'),
+  imageTask('pending', 'bad/id'),
+  { ...imageTask('pending'), data: [{ status: 'failed' }] },
+  { ...imageTask('pending'), data: { status: 'unknown' } },
+  { ...imageTask('pending'), data: { id: 'other-task' } },
+  { ...imageTask('completed'), status_url: 'https://files.toapis.com/fixture.png' },
+  { ...imageTask('completed'), input: { url: 'https://files.toapis.com/fixture.png' } }
+])('rejects a terminal, ambiguous or missing-output task %j without another submission', async payload => {
+  await host().saveConnection({ ...saved, baseUrl: toapisBase, protocol: 'openai-compatible' })
+  host().saveModel({ ...definition, modelId: toapisGemini, capabilities: [capability('image.generate')] })
+  const wire = vi.fn().mockResolvedValueOnce(Response.json(payload))
+  vi.stubGlobal('fetch', wire)
+  const service = runtime(host())
+  service.register(new HttpValidationAdapter())
+  expect((await service.validateModel(saved.id, definition.id, 'image.generate')).status).toBe('failed')
+  expect(wire).toHaveBeenCalledOnce()
+  expect(await listVerifiedProviders()).toEqual([])
+})
+
+it('does not route a lookalike custom origin to ToAPIS even if the model name matches', async () => {
+  await host().saveConnection({ ...saved, baseUrl: 'https://api.toapis.cn.example/v1' })
+  host().saveModel({ ...definition, modelId: toapisGemini, capabilities: [capability('image.generate')] })
+  const wire = vi.fn().mockResolvedValueOnce(Response.json(imageTask('queued')))
+  vi.stubGlobal('fetch', wire)
+  const service = runtime(host())
+  service.register(new HttpValidationAdapter())
+  expect((await service.validateModel(saved.id, definition.id, 'image.generate')).status).toBe('failed')
+  expect(wire).toHaveBeenCalledOnce()
+  expect(JSON.parse(wire.mock.calls[0][1].body)).toEqual({
+    model: toapisGemini, prompt: 'A single blue dot on a white background.', n: 1
+  })
+})
+
+it('verifies an immediately completed exact ToAPIS response only after downloading decodable bytes without a key', async () => {
+  await host().saveConnection({ ...saved, baseUrl: toapisBase })
+  host().saveModel({ ...definition, modelId: toapisGemini, capabilities: [capability('image.generate')] })
+  const url = 'https://files.toapis.com/fixture-generated.png'
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAAABHNCSVQICAgIfAhkiAAAAAFzUkdCAK7OHOkAAAAvSURBVFiF7c4xAQAwDIAwNv+eW16ZaCgAAABJRU5ErkJggg==', 'base64')
+  // First verify that a completion URL alone does not pass if its bytes are invalid.
+  const wire = vi.fn().mockResolvedValueOnce(Response.json({
+    ...imageTask('completed'), result: { type: 'image', data: [{ url }] }
+  })).mockResolvedValueOnce(new Response(png, { headers: { 'Content-Type': 'image/png' } }))
+  vi.stubGlobal('fetch', wire)
+  const service = runtime(host())
+  service.register(new HttpValidationAdapter())
+  expect((await service.validateModel(saved.id, definition.id, 'image.generate')).status).toBe('failed')
+  expect(wire.mock.calls.map(call => call[0])).toEqual([toapisBase + '/images/generations', url])
+  const init = wire.mock.calls[1][1]
+  expect(init).toMatchObject({ method: 'GET', redirect: 'error', credentials: 'omit' })
+  expect(new Headers(init.headers).has('authorization')).toBe(false)
+  const actualPng = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAAABHNCSVQICAgIfAhkiAAAAAFzUkdCAK7OHOkAAAAvSURBVFiF7c4xAQAwDIAwNv+eWxl9ggHypqbD/uUcAAAAAAAAAAAAAAAAAACgagEw4wI+0ujnJgAAAABJRU5ErkJggg==', 'base64')
+  wire.mockResolvedValueOnce(Response.json({
+    ...imageTask('completed'), result: { type: 'image', data: [{ url }] }
+  })).mockResolvedValueOnce(new Response(actualPng, { headers: { 'Content-Type': 'image/png' } }))
+  expect(await service.validateModel(saved.id, definition.id, 'image.generate')).toMatchObject({
+    status: 'verified', message: expect.stringContaining('下载解码')
+  })
+  expect(wire).toHaveBeenCalledTimes(4)
+})
+
+it('preserves verified legacy ToAPIS image keys only for identical account and managed model definitions', async () => {
+  const oldId = 'toapis-legacy-fixture', catalogId = 'legacy-' + oldId
+  const models = [toapisGemini, toapisVip].map(id => ({ id, modality: 'image' }))
+  const ref = 'plain:' + Buffer.from('synthetic-legacy-account-only').toString('base64')
+  state.db.prepare('INSERT INTO providers VALUES (?,?,?,?,?,?,?)').run(
+    oldId, 'ToAPIS legacy', 'relay', toapisBase, ref, JSON.stringify(models), 1
+  )
+  await host().saveConnection({ id: catalogId, name: 'ToAPIS legacy', baseUrl: toapisBase, protocol: 'openai-compatible' })
+  state.db.prepare('UPDATE model_connections SET secret_ref=? WHERE id=?').run(ref, catalogId)
+  await bootstrapLegacyProvidersToCatalog(host())
+  const migrated = host().listModels(catalogId)
+  expect(migrated).toHaveLength(2)
+  expect(migrated.every(m => m.capabilities.some(c => c.operation === 'image.edit'))).toBe(true)
+  const gemini = migrated.find(m => m.modelId === toapisGemini)!
+  await host().saveValidation({ connectionId: catalogId, modelDefinitionId: gemini.id,
+    operation: 'image.generate', status: 'verified', checkedAt: new Date().toISOString() })
+  let rows = await listProviders()
+  expect(rows.find(row => row.id === oldId)?.models).toMatchObject(models)
+  expect(rows.find(row => row.id === catalogId)?.legacyProviderId).toBe(oldId)
+  const resolve = (providers: typeof rows) => resolveFeatureOptionDetailed(
+    {} as never, providers, 'image.generate', 'image.generate', oldId + '::' + toapisGemini
+  )
+  expect((await resolve(rows)).option?.provider.id).toBe(catalogId)
+  expect((await getProvider(catalogId))?.apiKey).toBe('synthetic-legacy-account-only')
+  // A changed tenant routing header must not silently redirect old project keys.
+  state.db.prepare('UPDATE model_connections SET headers_json=? WHERE id=?')
+    .run('{"X-Workspace":"other"}', catalogId)
+  rows = await listProviders()
+  expect(rows.find(row => row.id === catalogId)?.legacyProviderId).toBeUndefined()
+  expect(rows.find(row => row.id === oldId)?.models).toHaveLength(2)
+  expect((await resolve(rows)).option?.provider.id).toBe(oldId)
+  // Different API keys likewise never establish the original identity.
+  state.db.prepare('UPDATE model_connections SET headers_json=?,secret_ref=? WHERE id=?')
+    .run('{}', 'plain:' + Buffer.from('synthetic-other-account-only').toString('base64'), catalogId)
+  rows = await listProviders()
+  expect(rows.find(row => row.id === catalogId)?.legacyProviderId).toBeUndefined()
+  expect((await resolve(rows)).option?.provider.id).toBe(oldId)
+  expect((await getProvider(catalogId))?.apiKey).toBe('synthetic-other-account-only')
+  expect((await getProvider(oldId))?.apiKey).toBe('synthetic-legacy-account-only')
 })
 
 it('only verifies text from compatible routes and does not claim an audio test', async () => {

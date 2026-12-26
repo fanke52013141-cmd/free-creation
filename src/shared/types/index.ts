@@ -1,6 +1,7 @@
 // 核心数据模型（双进程共享单一事实源，见《技术框架与规范》§4）
 
 import type { WorkspaceProfile } from '../workspace-profile'
+import { TOAPIS_IMAGE_BASE, TOAPIS_GEMINI_FLASH_IMAGE, TOAPIS_GPT_IMAGE_VIP } from '../toapis-image'
 import { DREAMINA_IMAGE_MODELS, DREAMINA_VIDEO_MODELS } from '../dreamina-models'
 import { QIANWEN_WEB_VIDEO_MODELS } from '../qianwen-web-models'
 import { VIDU_BASE_URL } from '../vidu-cli'
@@ -382,10 +383,10 @@ export const PROVIDER_SPECS: ProviderSpec[] = [
   {
     id: 'toapis',
     label: 'ToAPIS',
-    desc: 'ToAPIS 生图（gpt-image-2 异步任务端点；大陆可用 toapis.cn）',
-    baseURL: 'https://toapis.com/v1',
+    desc: 'ToAPIS 图片生成（异步任务）',
+    baseURL: TOAPIS_IMAGE_BASE,
     modality: 'image',
-    suggestions: ['gpt-image-2']
+    suggestions: ['gpt-image-2', TOAPIS_GEMINI_FLASH_IMAGE, TOAPIS_GPT_IMAGE_VIP]
   },
   {
     id: 'dreamina',

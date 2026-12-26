@@ -105,6 +105,61 @@ describe('image gateway drivers', () => {
   })
 
   describe('toapis-task 驱动', () => {
+    // Public ToAPIs docs use a generation.task id, then result.data[].url.
+    // A 200/queued submission alone is NOT proof that the node generated an image.
+    for (const model of ['gemini-2.5-flash-image-preview', 'gpt-image-2-vip']) {
+      for (const specId of ['toapis', 'relay'] as const) {
+        it(`ToAPIs square image: ${specId} / ${model} resolves one billed task, polls and saves its decoded PNG`, async () => {
+          const base = 'https://api.toapis.cn/v1'
+          const at = base + '/images/generations'
+          const cdn = 'https://files.toapis.com/generated/toapis-qa.png'
+          const task = 'img_qa_square_123'
+          const key = 'qa-only-not-a-credential'
+          const prompt = '极简商业产品摄影，透明玻璃瓶，自然柔光'
+          const p = { ...makeProvider(specId), id: 'qa-' + specId + model, baseURL: base, apiKey: key }
+          requireProviderMock.mockReturnValue(p)
+          let poll = 0
+          const calls: string[] = []
+          const transport = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+            const url = String(input), method = init?.method ?? 'GET'
+            const hdr = new Headers(init?.headers)
+            calls.push(method + ' ' + url)
+            if (url === cdn && method === 'GET') {
+              expect(hdr.get('authorization')).toBeNull()
+              expect(hdr.get('x-api-key')).toBeNull()
+              return new Response(new Uint8Array(validPng), { headers: { 'content-type': 'image/png' } })
+            }
+            expect(hdr.get('authorization')).toBe('Bearer ' + key)
+            if (url === at && method === 'POST') {
+              const body = JSON.parse(String(init?.body))
+              expect(body).toEqual(model === 'gpt-image-2-vip'
+                ? { model, prompt, size:'1:1', n:1, resolution:'1k', quality:'low', response_format:'url' }
+                : { model, prompt, size:'1:1', n:1, metadata:{ resolution:'1K' } })
+              return jsonResponse({ id:task, object:'generation.task', model, status:'queued', progress:0 })
+            }
+            if (url === at + '/' + task && method === 'GET') {
+              poll++
+              return jsonResponse({ id:task, object:'generation.task', model,
+                ...(poll === 1 ? {status:'in_progress', progress:45}
+                  : {status:'completed', progress:100, result:{type:'image', data:[{url:cdn}]}}) })
+            }
+            throw new Error('Unexpected fixture route')
+          })
+          setImageNetworkFetch(transport)
+          // No request to any real vendor, no fallback SDK generation.
+          vi.stubGlobal('fetch', vi.fn(() => { throw new Error('Unexpected unmocked request') }))
+          const image = generateImageToAsset(makeInput({ providerId:p.id, modelId:model, prompt, size:'1:1', aspectRatio:'1:1', resolution:'1k' }))
+          const outcome = image.then(v=>({value:v}), err=>({error:String(err)}))
+          await advancePolling(10)
+          expect(await outcome).toMatchObject({value:{id:'asset-1', kind:'image'}})
+          expect(calls).toEqual(['POST '+at,'GET '+at+'/'+task,'GET '+at+'/'+task,'GET '+cdn])
+          expect(saveBufferAssetMock).toHaveBeenCalledTimes(1)
+          expect(saveBufferAssetMock).toHaveBeenCalledWith('proj-1',validPng,'.png',prompt)
+          expect(generateImageMock).not.toHaveBeenCalled()
+        })
+      }
+    }
+
     it('文生图：提交体只带文档化字段（比例串 size、分辨率、透明背景），轮询完成后下载落盘', async () => {
       const pollResponses = [
         { id: 'task_1', status: 'in_progress', progress: 40 },

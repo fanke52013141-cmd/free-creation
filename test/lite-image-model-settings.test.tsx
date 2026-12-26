@@ -123,6 +123,25 @@ describe('image model setup through actual forms',()=>{
     expect(opts.map(o=>o.model.id)).toContain('gpt-image-2.6')
     expect(modelsByModality(useGatewayStore.getState().providers,'text')).toHaveLength(0)
   })
+  it('ToAPIs preset exposes both requested models as images without contacting a provider', async () => {
+    await newProvider('ToAPIS')
+    expect(labelControl('Base URL').value).toBe('https://api.toapis.cn/v1')
+    await fill(labelControl('API Key'),'fixture-only')
+    await click('保存')
+    const models = (api.gateway.saveProvider.mock.lastCall?.[0] as { models: Array<{id:string,modality:string}> }).models
+    for (const id of ['gemini-2.5-flash-image-preview','gpt-image-2-vip'])
+      expect(models).toContainEqual(expect.objectContaining({ id, modality:'image' }))
+    expect(api.gateway.testProvider).not.toHaveBeenCalled()
+  })
+  it.each(['gemini-2.5-flash-image-preview','gpt-image-2-vip'])(
+    'typing %s on the exact ToAPIs base classifies even a blank text-default row as image', async id => {
+      await newProvider('中转站 / 自定义')
+      await fill(labelControl('Base URL'),'https://api.toapis.cn/v1')
+      await click('添加')
+      await fill(document.querySelector('[aria-label="模型 ID（第 3 行）"]')!,id)
+      expect((document.querySelector('[aria-label="模型类别（第 3 行）"]') as HTMLSelectElement).value).toBe('image')
+    }
+  )
   it('exact relay lists its five image IDs only and preserves typed key without text probing',async()=>{
     await newProvider('中转站 / 自定义')
     await fill(labelControl('Base URL'),RELAY_IMAGE_BASE)

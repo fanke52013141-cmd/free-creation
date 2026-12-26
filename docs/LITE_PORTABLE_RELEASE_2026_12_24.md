@@ -103,3 +103,16 @@ Mac 包的顶层目录分别为 Free Creation Lite Image / Free Creation Lite Me
 - GLM 5.3 Flash 用户授权的实际兼容文本服务测试：旧非流式验证 max_tokens=1，HTTP 200、finish_reason=length、只有思考而无正文；512 非流式返回 HTTP 503。改用与实际节点一致的流式兼容 SDK，512 token、90秒上限、单次请求、完成且有实际正文才通过。真实复测 HTTP 200/已验证。AI 处理文本、JSON 两种模式正确输出合成校验码；两轮对话准确复述上一轮校验码。无用户 API Key、生产素材或对话原文进入仓库/CI。真实验证通过是当次服务可用的证据，不保证第三方永远可用。
 - Lite 新建 AI 处理节点默认最大输出 4096，用户显式保存的参数保留，输入上限仍为 500000；Full 原默认不变。真实 JSON 模式 4096 请求成功。国产中转站没有被强行写入官方 GLM thinking 参数。
 - 原生解包验收新增既有生图节点在模型验证前保存、验证后无需重新选择即可运行，以及文本模型流式验证和实际 AI 处理、对话链路；全部使用无付费、合成响应。图片真实供应商未再次调用。
+
+### 2026-12-26：ToAPIs 两款图片模型专项兼容
+
+对于 `https://api.toapis.cn/v1`，推荐直接选择 ToAPIS 供应商；已保存为通用兼容渠道的两款指定图片模型，也使用相同的专用异步驱动，不改变同一连接中的其他模型协议。模型目录验证仅在真正收到明确的排队/生成状态及任务 ID 时表示受理，不将它当作成品；失败、未知状态、错误或缺少有效产物均不会被视为生成成功。旧模型身份延续须证明同端点、同凭据、同管理模型定义，无跨账户回退。
+
+- `gemini-2.5-flash-image-preview`：比例字符串 `size`，`n:1`，`metadata.resolution: "1K"`。该模型无可选质量参数，不注入 GPT 的 `quality` 或顶层 `resolution`。参考图走 `image_urls`，最多 3 张、每张 20 MB，先上传再使用 URL。
+- `gpt-image-2-vip`：比例字符串 `size`，默认 `resolution: "1k"`，`quality: "low"` 固定，`n:1`。不开放 medium/high；显式选择 2K/4K 时依旧是 low。参考图走 `reference_images`。
+- 提交一次 POST 后读取原任务 GET，只有匹配任务 ID、完成状态、官方结果字段和有效实际图片才能进入落盘；下载不转发供应商凭据，不因结果校验失败发起第二次生图。旧 999 中转站和普通 OpenAI 兼容协议不得被这两款模型的名称误识别。
+- 官方参考：[Gemini 图片接口](https://docs.toapis.com/docs/en/api-reference/images/gemini-2.5-flash/generation)、[GPT Image VIP](https://docs.toapis.com/docs/en/api-reference/images/gpt-image-2-vip/generation)、[任务状态](https://docs.toapis.com/docs/en/api-reference/tasks/image-status)。
+- 打包验收添加两模型实际 GUI 配置、验证受理、节点点生成、轮询、图片解码入库和冷重开的本地合成供应商场景；请求体、次数、结果字节和凭据隔离均有独立断言。
+
+用户明确授权真实最小出图测试：同一提示词、1:1、1K，每模型仅一次生成 POST；真实生产图片网关（请求/查询/下载/解码代码原样，供应商凭据仅进程内注入，测试媒体存储落入临时目录）实测通过 2/2。Gemini 40.615 秒，1024×1024 PNG，1,195,098 bytes；VIP 固定 low，35.155 秒，1024×1024 PNG，999,705 bytes。两次均 HTTP 200 受理，3 次同单查询，完成后 1 次无供应商凭据的下载，无重复生成 POST。此实测不是 Mac 原生 UI 的真实扣费测试；真实 GUI 与持久化另由原生包合成供应商测试覆盖。不上传原始密钥、请求响应正文、任务号或签名 URL。
+最终专项回归还发现底层图像解码器可能容忍截断 PNG；ToAPIs 成品现额外校验 PNG chunk 边界、CRC、非空 IDAT 和文件末尾 IEND，错误不进入资源库。上述两张真实回图原始字节均通过新结构检查与重新解码；没有再次调用供应商。独立旧候选四条（两模型×两种连接）仅 1/4，通过适配后 4/4；图片网关完整18/18，UI/能力专项35/35，发布收据与模拟防护27/27。新增门禁后图片版应为每平台17项，媒体版保持每平台18项。

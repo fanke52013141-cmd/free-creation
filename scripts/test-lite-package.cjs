@@ -12,6 +12,7 @@ const {imageCases,mediaCases}=require('./lite-qa/media.cjs')
 const {guiFileReuseViaGui}=require('./lite-qa/gui-file-reuse.cjs')
 const {runGuiMedia,checkGuiMediaProject}=require('./lite-qa/gui-media.cjs')
 const {guiAiViaGui}=require('./lite-qa/gui-ai.cjs')
+const {checkGuiToapis,verifyToapisReopened}=require('./lite-qa/gui-toapis.cjs')
 const {guiImageEditViaGui}=require('./lite-qa/gui-image-edit.cjs')
 const {startGuiMediaProviderFixture,configureGuiMediaProviders,runGuiMediaProviders,checkGuiMediaProviderProject}=require('./lite-qa/gui-media-provider.cjs')
 const {deadline,isLive,waitExited,terminateOwned,observe,startupReceipt,withStartupFailure}=require('./lite-qa/native-lifecycle.cjs')
@@ -90,7 +91,7 @@ async function start() {
   assert.ok(fs.readdirSync(opt.evidence).length===0,'Evidence directory must be empty')
   const summary={schema:1,profile:opt.profile,platform:process.platform,arch:process.arch,status:'running',checks:[],notCovered:['real paid vendor output or vendor account/credentials','live third-party text/image/video/audio model output (GUI supplier wires use isolated loopback or in-memory fixtures)','download trust warnings, signing and notarization from a fresh consumer account','iOS/iPadOS and non-native architectures']}
   const save=()=>fs.writeFileSync(path.join(opt.evidence,'summary.json'),JSON.stringify(summary,null,2)+'\n')
-  const stages=['native-environment','cold-process-1','fresh-home-resource-library-model-settings','create-project-and-exclusive-palette','canvas-connect-run-and-readback','real-image-import-crop-split','create-every-allowed-node-and-read-from-disk','capture-find-and-reuse-library-asset-in-another-project','gui-file-import-reuse-reopen','local-provider-pi-queue-and-image-wires','gui-website-ai-process-and-chat','gui-image-edit',opt.profile==='lite-media'?'offline-video-frame-clip-audio-vad-timeline':'image-edition-has-no-media-runtime',...(opt.profile==='lite-media'?['gui-local-media-transforms-and-timeline','gui-video-and-speech-generation']:[]),'save-duplicate-independent-project','cold-process-2','cold-process-3']
+  const stages=['native-environment','cold-process-1','fresh-home-resource-library-model-settings','create-project-and-exclusive-palette','canvas-connect-run-and-readback','real-image-import-crop-split','create-every-allowed-node-and-read-from-disk','capture-find-and-reuse-library-asset-in-another-project','gui-file-import-reuse-reopen','local-provider-pi-queue-and-image-wires','gui-website-ai-process-and-chat','gui-image-edit',...(opt.profile==='lite-image'?['gui-toapis-image-models']:[]),opt.profile==='lite-media'?'offline-video-frame-clip-audio-vad-timeline':'image-edition-has-no-media-runtime',...(opt.profile==='lite-media'?['gui-local-media-transforms-and-timeline','gui-video-and-speech-generation']:[]),'save-duplicate-independent-project','cold-process-2','cold-process-3']
   let app,page,identity,dataRoot,lastStage,launchObserver,bootStarted,interaction,guiFixture,guiImageProject,exactRelay
   const rendererErrors=new Set()
   const rememberError=value=>{for(const code of renderErrorCodes(value))rendererErrors.add(code)}
@@ -134,7 +135,7 @@ async function start() {
     await page.getByRole('button',{name:'打开项目 '+name,exact:true}).click()
     return await extent(expectedId,expectedGraph)
   }
-  let exe, id, cloneId, originalSha,sourceAssetId,modelsProject,modelNodeIds
+  let toapis, exe, id, cloneId, originalSha,sourceAssetId,modelsProject,modelNodeIds
   async function boot(n){
     const t=Date.now()
     bootStarted=t
@@ -238,6 +239,9 @@ async function start() {
     })
     await check('gui-website-ai-process-and-chat',()=>guiAiViaGui({page,home,open,extent,readPalette,dataRoot,evidence}))
     await check('gui-image-edit',()=>guiImageEditViaGui({app,page,home,open,extent,dataRoot,evidence}))
+    if(opt.profile==='lite-image')await check('gui-toapis-image-models',async()=>{
+      toapis=await checkGuiToapis({app,page,home,extent,dataRoot,evidence});return toapis
+    })
     await open(source)
     if(opt.profile==='lite-media'){
       await check('offline-video-frame-clip-audio-vad-timeline',()=>mediaCases(page,id,dataRoot,identity.resources))
@@ -320,6 +324,10 @@ async function start() {
         const stored=await readProjectAtHome(page,reopenedId);assert.equal(stored.nodes.length,2);assert.equal(stored.edges.length,1)
         let guiImageReopened,guiImageTransforms,exactRelayReopened
         if(n===2){
+          if(toapis){
+            details.toapisReopened=[]
+            for(const r of toapis.generated){await open(r.projectName,r.id);details.toapisReopened.push(await verifyToapisReopened(page,dataRoot,r))}
+          }
           phase('cold-process-2: reopen both variable-size exact-relay generated PNGs')
           exactRelayReopened=[]
           for(const receipt of exactRelay.generated){

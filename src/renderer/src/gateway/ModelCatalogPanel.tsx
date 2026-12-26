@@ -1,3 +1,4 @@
+import { TOAPIS_IMAGE_BASE, isToapisImageRoute } from '@shared/toapis-image'
 import { LITE_EDITION, LITE_IMAGE_EDITION } from '@shared/edition'
 import { RELAY_IMAGE_MODELS, isRelayImageBase, isRelayImageModel, relayImageCapability } from '@shared/relay-image'
 import { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react'
@@ -259,7 +260,10 @@ export function ModelCatalogEditor({
     setCliStatus('')
     resetModel()
     setProtocol(next)
-    if (next === 'vidu-cli') {
+    if (next === 'toapis' && !connectionId && (!baseUrl || isCliMediaProtocol(protocol) || baseUrl === 'https://api.openai.com/v1')) {
+      setBaseUrl(TOAPIS_IMAGE_BASE)
+      if (!connectionName || isCliMediaProtocol(protocol)) setConnectionName('ToAPIS')
+    } else if (next === 'vidu-cli') {
       setBaseUrl(VIDU_BASE_URL)
       setConnectionName('Vidu')
     } else if (next === 'dreamina-cli') {
@@ -271,8 +275,8 @@ export function ModelCatalogEditor({
     }
   }
   const inferredImageCategory = (id: string): Category =>
-    protocol === 'seedance' ? 'video' : ['openai-compatible', 'openai', 'openrouter', 'toapis'].includes(protocol) &&
-    guessModelModality(id, protocol === 'toapis' ? 'toapis' : 'relay') === 'image'
+    protocol === 'seedance' ? 'video' : isToapisImageRoute(protocol, baseUrl, id) ? 'image' : ['openai-compatible', 'openai', 'openrouter'].includes(protocol) &&
+    guessModelModality(id, 'relay') === 'image'
       ? 'image'
       : 'text'
 

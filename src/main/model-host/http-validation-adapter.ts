@@ -1,5 +1,7 @@
 import { isRelayImageBase, isRelayImageModel } from '../../shared/relay-image'
 import { requestRelayPng } from '../gateway/relay-image'
+import { isToapisImageBase, isToapisImageModel, isToapisImageRoute } from '../../shared/toapis-image'
+import { buildToapisImageBody, fetchToapisResult, toapisDeliveredUrl } from '../gateway/toapis-image-spec'
 import { arkAudioEndpoint, buildArkAudioBody, arkArtifacts } from '../gateway/seed-audio-ark'
 import { ARK_AUDIO_MODEL } from '../../shared/speech'
 import type { ModelDefinition, ModelOperation } from '@free-creation/model-contracts'
@@ -19,7 +21,7 @@ import {
 } from '../../shared/tts'
 import type { ProviderConfig } from '../../shared/types'
 import { boundedBytes, decodeImageDataUrl, verifiedImage, extractFirstImageValue, receiptId, receiptState, isFailure, isComplete } from '../gateway/image-protocol'
-import { opaqueId, parseProtocolJson } from '../gateway/protocol-ids'
+import { assertMatchingId, opaqueId, parseProtocolJson } from '../gateway/protocol-ids'
 import { glmRequestBody } from '../gateway/glm-request'
 import { buildSeedanceRequestBody, seedanceTasksUrl, buildMiniMaxH3RequestBody, minimaxApiUrl } from '../gateway/video'
 import { isSeedanceGatewayProxy, normalizeVideoGenParams, videoCapabilitiesFor } from '../../shared/video-capabilities'
@@ -34,6 +36,9 @@ type JsonRecord = Record<string, unknown>
 const trimUrl = (value: string): string => value.replace(/\/+$/, '')
 const isGlm53TextModel = (request: ProviderValidationRequest): boolean =>
   request.operation === 'text.generate' && /^glm-5\.3(?:-flash)?$/i.test(request.model.modelId)
+const isToapisImageValidation = (request: ProviderValidationRequest): boolean =>
+  (request.operation === 'image.generate' || request.operation === 'image.edit') &&
+  isToapisImageRoute(request.connection.protocol, request.connection.baseUrl, request.model.modelId)
 
 // Small, opaque, solid-red PNG. A successful HTTP status alone cannot prove image understanding.
 const VISION_PROBE_PNG =
@@ -338,6 +343,138 @@ function responseMessage(status: number, body: string): ProviderValidationFindin
   }
 }
 
+/** Match ToAPIS production task submission, including exact-origin image
+ * models saved using a generic compatible connection. Validation does not
+ * poll a queued task or submit another paid request. A queue receipt proves
+ * acceptance only; final image retrieval belongs to a generation run. */
+async function validateToapisImage(
+  request: ProviderValidationRequest
+): Promise<ProviderValidationFinding> {
+  const timeout = AbortSignal.timeout(90_000)
+  const signal = request.signal ? AbortSignal.any([request.signal, timeout]) : timeout
+  const base = trimUrl(request.connection.baseUrl)
+  const strict = isToapisImageBase(base) && isToapisImageModel(request.model.modelId)
+  const failed = (message: string): ProviderValidationFinding => ({ status: 'failed', message })
+  const noReceipt = failed('模型未返回有效的图片结果或明确的任务受理状态，不能确认此能力')
+  const blockedResponse = (status: number): ProviderValidationFinding =>
+    failed('ToAPIS 验证请求失败（HTTP ' + status + '），未自动重试')
+  const references = new Set<string>()
+  try {
+    const referenceUrls: string[] = []
+    if (request.operation === 'image.edit') {
+      const form = new FormData()
+      form.append('file', new Blob([new Uint8Array(Buffer.from(VISION_PROBE_PNG, 'base64'))],
+        { type: 'image/png' }), 'probe.png')
+      const headers = new Headers(authHeaders(request))
+      headers.delete('content-type')
+      const diagnostic = {
+        connectionId: request.connection.id,
+        attributes: { operation: request.operation, modelId: request.model.id }
+      }
+      emitDomainEvent('model.request.started', '开始验证图片编辑参考图上传', diagnostic)
+      try {
+        signal.throwIfAborted()
+        const upload = await fetch(base + '/uploads/images', {
+          method: 'POST', headers, body: form, signal, redirect: 'error'
+        })
+        if (!upload.ok) {
+          await upload.body?.cancel().catch(() => {})
+          return blockedResponse(upload.status)
+        }
+        const uploaded = parseProtocolJson((await boundedBytes(upload, 1024 * 1024)).toString('utf8'))
+        const url = extractFirstImageValue(uploaded)
+        if (!url || !/^https?:\/\//i.test(url) || url.includes(request.secret))
+          return failed('测试参考图上传失败，未发起图片编辑')
+        if (strict) {
+          const parsed = new URL(url)
+          if (parsed.protocol !== 'https:' || parsed.username || parsed.password || parsed.hash)
+            return failed('测试参考图未返回安全 HTTPS 地址，未发起图片编辑')
+        }
+        references.add(url)
+        referenceUrls.push(url)
+      } finally {
+        if (references.size)
+          emitDomainEvent('model.request.completed', '测试参考图已上传', { ...diagnostic, status: 'success' })
+        else
+          emitDomainEvent('model.request.failed', '测试参考图未上传', { ...diagnostic, status: 'failed' })
+      }
+    }
+    const body = buildToapisImageBody({
+      modelId: request.model.modelId,
+      prompt: request.operation === 'image.edit'
+        ? 'Change the red square to blue.'
+        : 'A single blue dot on a white background.',
+      size: '1:1',
+      resolution: '1k',
+      referenceUrls
+    })
+    signal.throwIfAborted()
+    const response = await fetch(base + '/images/generations', {
+      method: 'POST',
+      headers: authHeaders(request),
+      body: JSON.stringify(body),
+      signal, redirect: 'error'
+    })
+    if (!response.ok) {
+      await response.body?.cancel().catch(() => {})
+      return blockedResponse(response.status)
+    }
+    const payload = parseProtocolJson((await boundedBytes(response, 96 * 1024 * 1024)).toString('utf8'))
+    signal.throwIfAborted()
+    if (!payload || typeof payload !== 'object' || Array.isArray(payload)) return noReceipt
+    const state = receiptState(payload)
+    // ToAPIS wrappers may also expose per-item failure in an array. Never
+    // accept a failed receipt merely because a task ID was returned.
+    const nestedResult = payload.result && typeof payload.result === 'object' && !Array.isArray(payload.result)
+      ? payload.result as JsonRecord : {}
+    const items = [
+      ...(Array.isArray(payload.data) ? payload.data : []),
+      ...(Array.isArray(nestedResult.data) ? nestedResult.data : [])
+    ]
+    if (isFailure(state) || isFailure(receiptState(nestedResult)) ||
+      items.some(item => item && typeof item === 'object' && isFailure(receiptState(item as JsonRecord))))
+      return failed('ToAPIS 返回任务失败状态，未自动重试')
+    const taskId = receiptId(payload)
+    if (taskId) {
+      assertMatchingId(payload, taskId)
+      if (payload.data && typeof payload.data === 'object' && !Array.isArray(payload.data))
+        assertMatchingId(payload.data as JsonRecord, taskId)
+      if (taskId.includes(request.secret)) return noReceipt
+      const queued = ['pending', 'queued', 'in_progress']
+      const nested = payload.data && typeof payload.data === 'object' && !Array.isArray(payload.data)
+        ? payload.data as JsonRecord : {}
+      if (queued.includes(state) && [payload.status, nested.status].every(value =>
+        value === undefined || value === null ||
+        (typeof value === 'string' &&
+          (queued.includes(value.trim().toLowerCase()) || isComplete(value.trim().toLowerCase())))))
+        return { status: 'verified', message: '上游已受理并返回任务号，未验证最终产物和下载' }
+    }
+    if ((state && !isComplete(state)) || (!state && taskId)) return noReceipt
+    const url = strict ? toapisDeliveredUrl(payload, references) : extractFirstImageValue(payload, references)
+    const b64 = (payload.data as JsonRecord[] | undefined)?.[0]?.b64_json
+    if (!strict && typeof b64 === 'string') {
+      await decodeImageDataUrl('data:image/png;base64,' + b64)
+      return { status: 'verified', message: '已收到并解码实际图片结果' }
+    }
+    if (!url) return noReceipt
+    if (url.startsWith('data:image/')) {
+      await decodeImageDataUrl(url)
+      return { status: 'verified', message: '已收到并解码实际图片结果' }
+    }
+    if (strict) {
+      await fetchToapisResult(url, request.secret, signal, fetch)
+      return { status: 'verified', message: '已收到并下载解码实际图片结果' }
+    }
+    return URL.canParse(url)
+      ? { status: 'verified', message: '已收到图片结果；远端地址未做下载验证' }
+      : noReceipt
+  } catch {
+    return failed(signal.aborted
+      ? 'ToAPIS 验证等待超时或已取消，未自动重试'
+      : 'ToAPIS 验证请求或结果校验失败，未自动重试')
+  }
+}
+
 /** Use the same compatible SSE transport as the production chat/Pi node for
  *  always-thinking GLM 5.3 text models. Some relays do not serve non-stream
  *  probes reliably. Never treat reasoning alone as text or replay a failed
@@ -498,6 +635,7 @@ export class HttpValidationAdapter implements ProviderAdapter {
         size: '1024x1024', apiKey:request.secret, signal:request.signal, fetcher:fetch })
       return { status: 'verified', message: `已验证文生图并解码 ${png.readUInt32BE(16)} × ${png.readUInt32BE(20)} PNG` }
     }
+    if (isToapisImageValidation(request)) return validateToapisImage(request)
     if (request.operation === 'image.edit' &&
         ['openai', 'openai-compatible', 'custom'].includes(request.connection.protocol))
       return validateCompatibleImageEdit(request)
@@ -539,39 +677,6 @@ export class HttpValidationAdapter implements ProviderAdapter {
         !wantsImageInput(request.model, request.operation) &&
         !wantsAudioInput(request.model, request.operation))
       return validateGlm53Text(request, signal)
-    const references = new Set<string>()
-    if (request.operation === 'image.edit' && request.connection.protocol === 'toapis') {
-      // The cost gate lives at both GUI and Agent entry points. Use our own test
-      // pixel, not any project media, and the same upload -> reference_images route.
-      const form = new FormData()
-      form.append('file', new Blob([new Uint8Array(Buffer.from(VISION_PROBE_PNG, 'base64'))],
-        { type: 'image/png' }), 'probe.png')
-      const headers = new Headers(authHeaders(request))
-      headers.delete('content-type')
-      const diagnostic = {
-        connectionId: request.connection.id,
-        attributes: { operation: request.operation, modelId: request.model.id }
-      }
-      emitDomainEvent('model.request.started', '开始验证图片编辑参考图上传', diagnostic)
-      try {
-        const upload = await fetch(trimUrl(request.connection.baseUrl) + '/uploads/images', {
-          method: 'POST', headers, body: form, signal, redirect: 'error'
-        })
-        const uploaded = await upload.json().catch(() => null)
-        const url = upload.ok ? extractFirstImageValue(uploaded) : null
-        if (!url || !/^https?:\/\//i.test(url))
-          return { status: 'failed', message: '测试参考图上传失败，未发起图片编辑' }
-        references.add(url)
-        outgoing.body.reference_images = [url]
-      } finally {
-        if (references.size)
-          emitDomainEvent('model.request.completed', '测试参考图已上传', { ...diagnostic, status: 'success' })
-        else
-          emitDomainEvent('model.request.failed', '测试参考图未上传', { ...diagnostic, status: 'failed' })
-      }
-      if (['gpt-image-2-vip', 'gpt-image-2-official'].includes(request.model.modelId))
-        outgoing.body.quality = 'low'
-    }
     signal.throwIfAborted()
     const policyBody = glmRequestBody(outgoing.url, outgoing.body)
     // A declared image/audio capability still needs its own actual media
@@ -601,9 +706,8 @@ export class HttpValidationAdapter implements ProviderAdapter {
     const noReceipt = { status: 'failed' as const, message: '模型未返回有效的操作结果或任务号，不能确认此能力' }
     const accepted = { status: 'verified' as const, message: '上游已受理并返回任务号，未验证最终产物和下载' }
     if (request.operation === 'image.generate' || request.operation === 'image.edit') {
-      if (request.connection.protocol === 'toapis' && receiptId(payload) && !isComplete(state)) return accepted
       if (state && !isComplete(state)) return noReceipt
-      const url = extractFirstImageValue(payload, references)
+      const url = extractFirstImageValue(payload)
       const b64 = (payload.data as JsonRecord[] | undefined)?.[0]?.b64_json
       if (url?.startsWith('data:') || typeof b64 === 'string') {
         try { await decodeImageDataUrl(url ?? 'data:image/png;base64,' + String(b64)) } catch { return noReceipt }

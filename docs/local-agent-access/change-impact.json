@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "reason": "2026-12-26 Lite 一次性使用补漏：专用生图响应动态尺寸+六画幅仍保留；同端点、同实际密钥、历史管理模型定义以及无ID冲突才建立旧节点目录别名，部分验证保留完整旧配置，跨账户不绑定。GLM5.3/Flash纯文本验证采用与节点一致的兼容流式512 token，必须有完整正文，无失败重发；官方特定参数不发往中转；Lite默认AI处理4096、显式值和Full默认不变。真实文本服务验证、文本/JSON处理和两轮对话测试，密钥未入仓库或CI，原生包通过合成联网桩验收。",
+  "reason": "2026-12-26 Lite 一次性使用补漏：专用生图响应动态尺寸+六画幅仍保留；同端点、同实际密钥、历史管理模型定义以及无ID冲突才建立旧节点目录别名，部分验证保留完整旧配置，跨账户不绑定。GLM5.3/Flash纯文本验证采用与节点一致的兼容流式512 token，必须有完整正文，无失败重发；官方特定参数不发往中转；Lite默认AI处理4096、显式值和Full默认不变。真实文本服务验证、文本/JSON处理和两轮对话测试，密钥未入仓库或CI，原生包通过合成联网桩验收。；ToAPIs 两模型按端点和模型分协议：Gemini 1K metadata/image_urls，VIP 默认1K固定low；同单轮询、已交付结果解码及无密钥下载，既有账户身份严格核对。真实2/2，原生回归加两模型。",
   "declaration": "Registry, transport, persistence, logging and compatibility impact reviewed. See delivery ledger for evidence.",
   "sourceHashes": {
     "scripts/check-agent-access.cjs": "5fdb007cd7cfab60d1cc3b791ebed04e65e79b6889057d3f8e26781f0945c828",
@@ -145,20 +145,21 @@
     "src/main/gateway/generation-timing.ts": "c159c1a542f1b84d4f01988a92ade0baaa516442fc0736e88ed590e864e52e19",
     "src/main/gateway/glm-request.ts": "8a030604929f01f77e65ed3b42c780339dfdcc63f5c5509d8362c31595e28189",
     "src/main/gateway/image-protocol.ts": "6aadbbc54fecd4482397190d9fb3212b2dde7ab0e90c8119dcb703c74db96081",
-    "src/main/gateway/image.ts": "dd065441f9bad48910e89f07830ed8815b1afa5f93feeff905546fc24d7cd8a1",
+    "src/main/gateway/image.ts": "70f5858b4d60533a6dbbc6ea421d6e9ec3a2f1055960d1040cd414984358ede6",
     "src/main/gateway/keycrypto.ts": "00a60e2b0a31ed85e8df89cedf6d8ec08866c406f5ad4564c9650cdac72138d5",
     "src/main/gateway/pi-agent.ts": "c115dcf83a45504c2565fab41f01064e00e7a6b0375a61c1f4f93c6f392bc82f",
     "src/main/gateway/pi-model-adapter.ts": "a7d9fc98afee583ce442b79f62f0f90b6100dcb75e0eab3c2a4286ae8318788e",
     "src/main/gateway/protocol-ids.ts": "d707d5d5c9494b9785bbfe52e63739ea785a07db2231a9d6cc5728c10de11273",
     "src/main/gateway/provider-check.ts": "ced996237e2adb376641ec8cee114c69bd3bfc08ede5a0f302a6de46cef01694",
     "src/main/gateway/provider-transfer.ts": "7fd46b0356a7adf4c9d8a9e6124d933d6ec1357222c14a808cff2596d1e4be5f",
-    "src/main/gateway/providers.repo.ts": "23332ab1c490fd022dde08f3465beb464838eebc2b81b5d707ad4f0fd144e662",
+    "src/main/gateway/providers.repo.ts": "d78087fedfe3ad5cc6160478424d9658d382120526dfa9e2b19dc7e7e674ae07",
     "src/main/gateway/qianwen-web-bridge.ts": "fe620331689c39b0473292cab46efbf4c9e5c678d81daeffcf625da1d2a9c1fa",
     "src/main/gateway/qianwen-web-video.ts": "be12b06cb9c4bce4a14c12718763ae61925984971770687129bc44ec3bfdf8ad",
-    "src/main/gateway/relay-image-download.ts": "635b512d56b915b809c00c34742ea1869ab3454ae0db0394064f2672fed0dae0",
+    "src/main/gateway/relay-image-download.ts": "7c8de1a43c8539fa8efb9f0e968cc134523628189c0d7aafaf123b2f624b4328",
     "src/main/gateway/relay-image-env.ts": "c0c2b4d5e50dcf4be594b06b65bc5a1515b90575152c013ef8980880456a4ad3",
     "src/main/gateway/relay-image.ts": "80a5a8a3040f172e96ccd9752511e88eb1b78dc9f433e797dedfbfaed0d6f95a",
     "src/main/gateway/seed-audio-ark.ts": "7328c5d99ad808d8861f0bec2f5b6edff1fb564ccffdb703ee822e9ca4eb852b",
+    "src/main/gateway/toapis-image-spec.ts": "fc6bf9ed7d3cd4460fb904dfb30ec2b757799e3a638e6e03dfc03bf91db91a8f",
     "src/main/gateway/upstream-fetch.ts": "741e97aa6f334e737c28280967f45167a5a8dee02a8c22b30d6da726e7b33631",
     "src/main/gateway/video-materialization.ts": "e7954bd7ae6e94d3c9cb2af6678344ab2cc01bed232768a79d432f58c469953e",
     "src/main/gateway/video-task-control.ts": "3743ef6f805d49f019ea119d605f3c313171a3cc729646711cfce1207cea9e5c",
@@ -578,6 +579,6 @@
     "src/shared/timeline-document.ts": "cbe62d60140f1aa7603e0645b635dc1c1b0080ac055bd26990b8343238f80f67",
     "src/shared/timeline-playback.ts": "01327c41b32a4803341c404166895d5445b9f5dd35f104a64775724feab91108",
     "src/shared/timeline.ts": "4614f65e34670b5e5cf3eb22a1824a105a3caa614d8d158d4ae9620650ada113",
-    "src/shared/types/index.ts": "2bdb90c3b9729a2ebd932f3bb556e0ab238aebe0199ca2bbf04ff307aec3730a"
+    "src/shared/types/index.ts": "313161b7a9fb411b066b225011560b2cd4b0c1c0b0554e4eb7a707f015febbd9"
   }
 }

@@ -128,3 +128,25 @@ it.each([
   render()
   expect(ratioSelect().value).toBe('16:9')
 })
+
+it.each([
+  ['gemini-2.5-flash-image-preview',['1k'],false],
+  ['gpt-image-2-vip',['1k','2k','4k'],true]
+] as const)('ToAPIs %s: actual node shows accurate controls and persists square intent + identity', (id, resolutions, transparent) => {
+  const baseURL='https://api.toapis.cn/v1'
+  const {graph, render} = mount(baseURL, {}, [{id:'customer-toapis',name:'Image supplier',specId:'relay',
+    baseURL,hasApiKey:true,createdAt:0,models:[{id,modality:'image',operations:['image.generate']}]}])
+  const resolution=host.querySelector<HTMLSelectElement>('select[aria-label="选择分辨率"]')!
+  expect(Array.from(resolution.options, o=>o.value)).toEqual(resolutions)
+  expect(resolution.value).toBe('1k')
+  expect(!!host.querySelector('input[type="checkbox"]')).toBe(transparent)
+  act(() => {
+    ratioSelect().value = '1:1'
+    ratioSelect().dispatchEvent(new Event('change',{bubbles:true}))
+  })
+  expect(JSON.parse(graph.node('image')!.props.config)).toMatchObject({
+    size:'1:1',aspectRatio:'1:1',resolution:'1k',modelKey:'customer-toapis::'+id,providerKey:'customer-toapis'
+  })
+  render()
+  expect(ratioSelect().value).toBe('1:1')
+})

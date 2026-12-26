@@ -1,5 +1,6 @@
 import { isRelayImageBase, isRelayImageModel } from '../../shared/relay-image'
 import { relayEnvSecret, relayImageCredentialTarget } from './relay-image-env'
+import { isToapisImageBase, isToapisImageModel, isToapisImageRoute } from '../../shared/toapis-image'
 // 供应商配置仓库：providers 表 CRUD（表结构 db.ts 迁移已建）
 // api_key_ref 存 safeStorage 密文（enc:）；加密上线前写入的裸明文行由
 // upgradeLegacyApiKeys() 在启动时收口。
@@ -162,19 +163,28 @@ async function migratedCliId(config: ProviderConfig): Promise<string | undefined
   return await readProviderSecret(legacyId, row.api_key_ref, row.base_url, config.baseURL) === config.apiKey ? legacyId : undefined
 }
 
-/** The fixed image relay has a locally saved provider and a separately verified
- * catalog projection. Preserve the old project key only when they still name
- * the same endpoint, credential and managed definitions. A similar name or
- * model ID alone never establishes an account identity. */
-async function migratedRelayImageId(config: ProviderConfig): Promise<string | undefined> {
-  if (config.specId !== 'image-relay-999' || !isRelayImageBase(config.baseURL) ||
-      !config.id.startsWith('legacy-') || !config.apiKey) return
+const isExactToapisImageProvider = (provider: Pick<ProviderConfig, 'specId' | 'baseURL' | 'models'>): boolean =>
+  isToapisImageBase(provider.baseURL) && provider.models.some(model =>
+    model.modality === 'image' && isToapisImageModel(model.id) &&
+    isToapisImageRoute(provider.specId, provider.baseURL, model.id))
+
+/** Fixed-endpoint image models have locally saved providers and separately
+ * verified catalog projections. Preserve the old project key only when they
+ * still name the same endpoint, credential and managed definitions. Do not
+ * relabel the entire ToAPIS connection (it may also contain other modalities). */
+async function migratedImageProviderId(config: ProviderConfig): Promise<string | undefined> {
+  const relay = config.specId === 'image-relay-999' && isRelayImageBase(config.baseURL)
+  const toapis = isExactToapisImageProvider(config)
+  if ((!relay && !toapis) || !config.id.startsWith('legacy-') || !config.apiKey) return
+  // Legacy provider rows never stored routing headers. A changed catalog
+  // workspace/tenant header can select another account even with the same key.
+  if (toapis && Object.keys(config.headers ?? {}).length) return
   const legacyId = config.id.slice('legacy-'.length)
   if (!legacyId) return
   const row = getDb().prepare(`SELECT * FROM providers WHERE id = ?
     AND NOT EXISTS (SELECT 1 FROM model_connections WHERE id = ?)`).get(legacyId, legacyId) as ProviderRow | undefined
   if (!row || row.base_url !== config.baseURL ||
-      !['relay', 'openai', 'image-relay-999'].includes(row.spec_id)) return
+      !(relay ? ['relay', 'openai', 'image-relay-999'] : ['relay', 'openai', 'toapis']).includes(row.spec_id)) return
   const legacyModels = toConfig(row, '').models
   const definitions = getDb().prepare(`SELECT id, model_id FROM model_definitions WHERE connection_id = ?`)
     .all(config.id) as Array<{ id: string; model_id: string }>
@@ -189,7 +199,9 @@ async function migratedRelayImageId(config: ProviderConfig): Promise<string | un
 }
 
 async function migratedProviderId(config: ProviderConfig): Promise<string | undefined> {
-  return config.specId === 'image-relay-999' ? migratedRelayImageId(config) : migratedCliId(config)
+  return config.specId === 'image-relay-999' || isExactToapisImageProvider(config)
+    ? migratedImageProviderId(config)
+    : migratedCliId(config)
 }
 
 function catalogEntries(onlyId?: string): Array<{ row: CatalogRow; config: ProviderConfig }> {
@@ -240,15 +252,16 @@ async function catalogSettingsSummaries(): Promise<ProviderSummary[]> {
   for (const { row, config } of catalogEntries()) {
     const ref = parseVaultRef(row.secret_ref)
     const needsViduIdentity = config.specId === 'vidu' && config.id.startsWith('legacy-')
+    const needsToapisIdentity = isExactToapisImageProvider(config) && config.id.startsWith('legacy-')
     // The settings list needs credential presence, not the decrypted value.
     // A migrated Vidu alias still requires exact token equality to keep accounts separate.
-    if (config.specId === 'image-relay-999' || (row.protocol !== 'dreamina-cli' && (!ref || needsViduIdentity))) {
+    if (config.specId === 'image-relay-999' || (row.protocol !== 'dreamina-cli' && (!ref || needsViduIdentity || needsToapisIdentity))) {
       config.apiKey = await readConnectionSecret(config.id, row.secret_ref, config.baseURL, config.baseURL)
     }
     const migrated = await migratedProviderId(config)
     if (migrated) config.legacyProviderId = migrated
     const summary = catalogToSummary(config)
-    if (config.specId !== 'image-relay-999' && ref?.kind === 'connection' && ref.id === config.id && !needsViduIdentity && row.protocol !== 'dreamina-cli') {
+    if (config.specId !== 'image-relay-999' && ref?.kind === 'connection' && ref.id === config.id && !needsViduIdentity && !needsToapisIdentity && row.protocol !== 'dreamina-cli') {
       const meta = getActiveVault()?.getMeta('connection', config.id)
       summary.hasApiKey = Boolean(meta && meta.origin === originOf(config.baseURL))
     }
@@ -314,7 +327,8 @@ export async function bootstrapLegacyProvidersToCatalog(
     // ToAPIS gpt-image-2 的生产驱动使用同一异步任务接口完成图生图；将两个能力
     // 一起登记，但 image.edit 仍须独立真实验收后才能被功能键绑定。
     if (model.modality === 'image')
-      return provider.specId === 'toapis' ? ['image.generate', 'image.edit'] : ['image.generate']
+      return isToapisImageRoute(provider.specId, provider.baseURL, model.id)
+        ? ['image.generate', 'image.edit'] : ['image.generate']
     if (model.modality === 'audio') {
       return provider.specId === 'minimax'
         ? ['speech.synthesize', 'voice.design', 'voice.clone']
@@ -551,9 +565,11 @@ export async function listProviders(options?: { metadataOnly?: boolean }): Promi
   const remainingLegacy = legacy
     .map((provider) => {
       const target = migrated.get(`legacy-${provider.id}`)
-      if (!target || (target.specId !== provider.specId &&
-        !(isRelayImageBase(provider.baseURL) && isRelayImageBase(target.baseURL)))) return provider
-      if (isRelayImageBase(provider.baseURL) && isRelayImageBase(target.baseURL)) {
+      if (!target) return provider
+      const sameRelay = isRelayImageBase(provider.baseURL) && isRelayImageBase(target.baseURL)
+      const sameToapis = isExactToapisImageProvider(provider) && isExactToapisImageProvider(target)
+      if (target.specId !== provider.specId && !sameRelay && !sameToapis) return provider
+      if (sameRelay || sameToapis) {
         // A partially verified legacy settings row is still editable. Keep its
         // entire model list so a later save cannot delete verified siblings.
         // If endpoint/account/definition identity cannot be proven, never hide

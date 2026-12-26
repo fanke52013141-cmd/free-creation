@@ -6,6 +6,7 @@ import {
   type RelayImageCropAspectRatio
 } from './relay-image'
 import type { ProviderSpecId, ProviderSummary } from './types'
+import { isToapisImageRoute, TOAPIS_GEMINI_FLASH_IMAGE, TOAPIS_GPT_IMAGE_VIP } from './toapis-image'
 import { parseRetryConfig } from './engine/retry'
 import { DREAMINA_IMAGE_RATIOS, dreaminaImageProfile } from './dreamina-models'
 import {
@@ -193,6 +194,27 @@ const TOAPIS_CAPABILITIES: ImageCapabilities = {
   referenceMode: 'upload-url'
 }
 
+// Nano Banana's preview endpoint does not have GPT's resolution, transparency or
+// reference-count contract. Do not offer controls the provider cannot honor.
+const TOAPIS_GEMINI_RATIOS: ImageAspectRatio[] = [
+  '1:1', '3:2', '2:3', '4:3', '3:4', '5:4', '4:5', '16:9', '9:16', '21:9'
+]
+const TOAPIS_GEMINI_CAPABILITIES: ImageCapabilities = {
+  ...TOAPIS_CAPABILITIES,
+  ratios: TOAPIS_GEMINI_RATIOS,
+  sizeOptions: TOAPIS_GEMINI_RATIOS.map(ratio => ({ value: ratio, label: ratio, ratio })),
+  maxReferenceImages: 3,
+  resolutions: ['1k'],
+  defaultResolution: '1k',
+  supportsTransparentBackground: false,
+  // The documented limit is tokens, not characters. Don't pretend we can count them.
+  maxPromptChars: undefined
+}
+const TOAPIS_VIP_CAPABILITIES: ImageCapabilities = {
+  ...TOAPIS_CAPABILITIES,
+  defaultResolution: '1k'
+}
+
 /** ChatGPT/OpenAI 官方 images 端点：固定像素尺寸，无 1k/2k/4k 档，质量固定 low。 */
 const OPENAI_IMAGE_CAPABILITIES: ImageCapabilities = {
   ratios: ['auto', '1:1', '3:2', '2:3'],
@@ -308,6 +330,8 @@ export function imageCapabilitiesFor(
         ]
       }
     case 'toapis':
+      if (modelId === TOAPIS_GEMINI_FLASH_IMAGE) return TOAPIS_GEMINI_CAPABILITIES
+      if (modelId === TOAPIS_GPT_IMAGE_VIP) return TOAPIS_VIP_CAPABILITIES
       return TOAPIS_CAPABILITIES
     case 'openai':
       return OPENAI_IMAGE_CAPABILITIES
@@ -355,7 +379,8 @@ export function imageCapabilitiesForProvider(
   context: ImageCapabilityContext = {}
 ): ImageCapabilities {
   return imageCapabilitiesFor(
-    isRelayImageBase(provider.baseURL) ? 'image-relay-999' : provider.specId,
+    isRelayImageBase(provider.baseURL) ? 'image-relay-999'
+      : isToapisImageRoute(provider.specId, provider.baseURL, modelId) ? 'toapis' : provider.specId,
     modelId,
     context
   )

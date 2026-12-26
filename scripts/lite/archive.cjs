@@ -13,7 +13,7 @@ async function fileDigest(file) {
 function checkReceipt(s,p,os=process.platform,arch=process.arch) {
   const expected=['native-environment','cold-process-1','cold-process-2','cold-process-3','fresh-home-resource-library-model-settings','create-project-and-exclusive-palette',
     'canvas-connect-run-and-readback','real-image-import-crop-split','capture-find-and-reuse-library-asset-in-another-project','local-provider-pi-queue-and-image-wires','save-duplicate-independent-project',
-    'create-every-allowed-node-and-read-from-disk','gui-file-import-reuse-reopen','gui-website-ai-process-and-chat','gui-image-edit',p.media?'offline-video-frame-clip-audio-vad-timeline':'image-edition-has-no-media-runtime',...(p.media?['gui-local-media-transforms-and-timeline','gui-video-and-speech-generation']:[])]
+    'create-every-allowed-node-and-read-from-disk','gui-file-import-reuse-reopen','gui-website-ai-process-and-chat','gui-image-edit',p.media?'offline-video-frame-clip-audio-vad-timeline':'image-edition-has-no-media-runtime',...(p.media?['gui-local-media-transforms-and-timeline','gui-video-and-speech-generation']:['gui-toapis-image-models'])]
   if(s?.status!=='passed'||s.profile!==p.id||s.platform!==os||s.arch!==arch||!Array.isArray(s.checks)||
     s.checks.length!==expected.length||s.checks.some(c=>c.status!=='passed')||new Set(s.checks.map(c=>c.name)).size!==s.checks.length||expected.some(n=>!s.checks.some(c=>c.name===n))) throw Error('Invalid native QA receipt')
 }

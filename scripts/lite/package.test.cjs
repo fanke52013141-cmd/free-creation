@@ -71,8 +71,8 @@ test('accepts all original plus expanded real native QA names, rejects any missi
       'create-project-and-exclusive-palette','canvas-connect-run-and-readback','real-image-import-crop-split',
       'create-every-allowed-node-and-read-from-disk','capture-find-and-reuse-library-asset-in-another-project',
       'local-provider-pi-queue-and-image-wires',p.media?'offline-video-frame-clip-audio-vad-timeline':'image-edition-has-no-media-runtime',
-      'save-duplicate-independent-project','cold-process-2','cold-process-3','gui-file-import-reuse-reopen','gui-website-ai-process-and-chat','gui-image-edit',...(p.media?['gui-local-media-transforms-and-timeline','gui-video-and-speech-generation']:[])]
-    assert.equal(names.length,p.media?18:16)
+      'save-duplicate-independent-project','cold-process-2','cold-process-3','gui-file-import-reuse-reopen','gui-website-ai-process-and-chat','gui-image-edit',...(p.media?['gui-local-media-transforms-and-timeline','gui-video-and-speech-generation']:['gui-toapis-image-models'])]
+    assert.equal(names.length,p.media?18:17)
     const receipt={status:'passed',profile:id,platform:'darwin',arch:'arm64',checks:names.map(name=>({name,status:'passed'}))}
     checkReceipt(receipt,p,'darwin','arm64')
     for(const missing of names)assert.throws(()=>checkReceipt({...receipt,checks:receipt.checks.filter(c=>c.name!==missing)},p,'darwin','arm64'))
