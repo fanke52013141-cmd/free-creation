@@ -55,7 +55,7 @@ export const CANVAS_HISTORY_OPERATIONS = {
     destructive: false,
     cost: 'none',
     description:
-      '保存并关闭当前打开的项目画布，回到项目列表（与 GUI 项目菜单"返回"同一动作）；只能关闭当前打开的画布，未打开的项目不会被误关',
+      '保存并关闭当前打开的项目画布，回到项目列表。已交接的独立生图继续运行。',
     input: z.object({ projectId: identifier }).strict()
   }
 } as const

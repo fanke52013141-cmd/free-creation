@@ -4,12 +4,16 @@ const producer = new DiagnosticsProducer({
   process: 'renderer',
   producerId: newProducerId('renderer')
 })
-export function reportCanvasFailure(projectId: string, phase: string): void {
+export function reportCanvasFailure(
+  projectId: string,
+  phase: string,
+  run?: { traceId: string; runId: string; nodeId: string }
+): void {
   const event = producer.build(
     'project.canvas_failed',
     undefined,
     '画布数据操作失败',
-    { projectId, traceId: newTraceId(), spanId: newSpanId() },
+    { projectId, traceId: newTraceId(), spanId: newSpanId(), ...run },
     { status: 'failed' }
   )
   emitDiagnosticsEvent(event ? { ...event, phase } : null)

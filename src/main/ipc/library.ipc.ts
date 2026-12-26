@@ -73,7 +73,7 @@ function favoriteOperation(input: LibraryFavoriteInput, action: () => boolean): 
       status: 'success'
     })
     return ok(input.favorite)
-  } catch (error) {
+  } catch {
     emitDomainEvent('library.favorite.failed', '资源收藏状态更新失败', {
       context,
       attributes: { ...attributes, phase: 'repository', code: 'UPDATE_FAILED' },

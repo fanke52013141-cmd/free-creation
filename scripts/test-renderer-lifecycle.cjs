@@ -604,6 +604,201 @@ async function main() {
     assert.equal(other.projectB.phase, 'idle')
     assert.deepEqual(other.terminal.inheritedErrors, [])
 
+    await page.evaluate(() => {
+      window.clean()
+      window.backgroundB = window.ap.getState().currentProject.id
+      window.backgroundCalls = []
+      window.backgroundRelease = {}
+      window.api.gateway.imageGenerate = async (input) => {
+        window.backgroundCalls.push(input.projectId)
+        await new Promise((resolve) => { window.backgroundRelease[input.projectId] = resolve })
+        return { ok: true, data: { id: `img-${input.projectId}`, mime: 'image/png',
+          path: `projects/${input.projectId}/media/result.png`, name: 'result.png' } }
+      }
+      window.addNode('shape:bg-b', 'image-gen', 'BG B')
+      window.bgB = window.exe.runNodeManually(window.st.getState().editor, window.backgroundB,
+        window.providers, 'shape:bg-b')
+    })
+    await page.waitForFunction(() => window.backgroundRelease[window.backgroundB])
+    const projectTrigger = page.getByRole('button', { name: '项目', exact: true })
+    await projectTrigger.hover()
+    const projectChooser = page.getByRole('region', { name: '切换项目' })
+    await projectChooser.waitFor()
+    const triggerPosition = await projectTrigger.boundingBox()
+    const uploadPosition = await page.getByRole('button', { name: '上传本地文件', exact: true }).boundingBox()
+    const chooserPosition = await projectChooser.boundingBox()
+    assert.ok(triggerPosition.x < uploadPosition.x && chooserPosition.x < triggerPosition.x)
+    await projectChooser.getByRole('textbox').fill('浏览器')
+    assert.equal(await projectChooser.getByRole('button', { name: 'project-B', exact: true }).count(), 0)
+    await projectChooser.getByRole('button', { name: '浏览器演示项目', exact: true }).click()
+    await page.waitForFunction(() => window.ap.getState().currentProject?.id === 'demo' &&
+      window.sc.getState().deps?.projectId === 'demo' && window.st.getState().editor)
+    await page.evaluate(() => {
+      window.addNode('shape:bg-a', 'image-gen', 'BG A')
+      window.bgA = window.exe.runNodeManually(window.st.getState().editor, 'demo', window.providers, 'shape:bg-a')
+    })
+    await page.waitForFunction(() => window.backgroundRelease.demo)
+    await page.getByRole('button', { name: '回到主页', exact: true }).click()
+    await page.waitForFunction(() => !window.st.getState().editor)
+    const backgroundResult = await page.evaluate(async () => {
+      window.backgroundRelease[window.backgroundB]()
+      window.backgroundRelease.demo()
+      const runs = await Promise.all([window.bgA, window.bgB])
+      const inspect = async (projectId, nodeId) => {
+        const file = (await window.api.openProject(projectId)).data
+        const records = Object.values(file.tldrawSnapshot.store)
+        const node = records.find((record) => record.id === nodeId)
+        return { projectId, status: node?.meta.nodeRun?.status,
+          asset: records.find((record) => record.meta?.artifactProducerId === nodeId)?.props.mediaId }
+      }
+      const saved = await Promise.all([inspect('demo', 'shape:bg-a'), inspect(window.backgroundB, 'shape:bg-b')])
+      window.ap.getState().openProject((await window.api.openProject(window.backgroundB)).data.meta)
+      return { results: runs.map((run) => run.status), saved, calls: window.backgroundCalls }
+    })
+    note('B21-image-runs-survive-switch-and-home', backgroundResult)
+    assert.deepEqual(backgroundResult.results, ['done', 'done'])
+    assert.deepEqual(backgroundResult.saved.map(({ status, asset }) => [status, asset]),
+      backgroundResult.saved.map(({ projectId }) => ['success', `img-${projectId}`]))
+    assert.equal(new Set(backgroundResult.calls).size, 2)
+    assert.equal(backgroundResult.calls.length, 2)
+    await page.waitForFunction(() => window.sc.getState().deps?.projectId === window.backgroundB &&
+      window.st.getState().editor?.getShape('shape:bg-b')?.meta.nodeRun?.status === 'success')
+
+    await page.evaluate(async () => {
+      window.queue.setResourceLimit('provider', 1)
+      window.holdImageQueue = await window.queue.acquireNodeResource({ projectId: 'queue-fixture',
+        nodeId: 'hold', resource: 'provider', label: 'control', cancel: () => undefined })
+      window.canLeaveImage = (await import('/src/engine/background-image-runs.ts')).canLeaveImageTask
+      window.addNode('shape:bg-queued', 'image-gen', 'BG queued')
+      delete window.backgroundRelease[window.backgroundB]
+      window.queuedImage = window.exe.runNodeManually(window.st.getState().editor, window.backgroundB,
+        window.providers, 'shape:bg-queued')
+    })
+    await page.waitForFunction(() => window.canLeaveImage(window.backgroundB, 'shape:bg-queued') &&
+      window.queue.useResourceQueue.getState().tasks.some((t) => t.ownerNodeId === 'shape:bg-queued' && t.status === 'queued'))
+    await projectTrigger.click()
+    await projectChooser.getByRole('button', { name: '浏览器演示项目', exact: true }).click()
+    await page.waitForFunction(() => window.sc.getState().deps?.projectId === 'demo')
+    await page.evaluate(() => window.holdImageQueue())
+    await page.waitForFunction(() => window.backgroundRelease[window.backgroundB])
+    await projectTrigger.click()
+    await projectChooser.getByRole('button', { name: 'project-B', exact: true }).click()
+    await page.waitForFunction(() => window.sc.getState().deps?.projectId === window.backgroundB &&
+      window.st.getState().editor?.getShape('shape:bg-queued'))
+    const queued = await page.evaluate(async () => {
+      window.addNode('shape:bg-unrelated-edit', 'text', 'editing while a background task runs')
+      window.backgroundRelease[window.backgroundB]()
+      const result = await window.queuedImage
+      const file = (await window.api.openProject(window.backgroundB)).data
+      return { result: result.status, saved: file.tldrawSnapshot.store['shape:bg-queued'].meta.nodeRun?.status,
+        keptEdit: Boolean(file.tldrawSnapshot.store['shape:bg-unrelated-edit']) }
+    })
+    note('B22-queued-image-switch-and-reopen', queued)
+    assert.deepEqual(queued, { result: 'done', saved: 'success', keptEdit: true })
+    for (const [width, height] of [[1440, 900], [1366, 768], [1024, 650]]) {
+      await page.setViewportSize({ width, height })
+      await projectTrigger.focus()
+      await page.keyboard.press('Enter')
+      await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === '按名称筛选项目')
+      const bounds = await projectChooser.boundingBox()
+      assert.ok(bounds.x >= 0 && bounds.y >= 0 && bounds.x + bounds.width <= width && bounds.y + bounds.height <= height)
+      await page.keyboard.press('Escape')
+      await projectChooser.waitFor({ state: 'hidden' })
+      assert.equal(await projectTrigger.evaluate((trigger) => trigger === document.activeElement), true)
+    }
+    const accepted = await page.evaluate(() => {
+      window.addNode('shape:bg-external', 'image-gen', 'external background stop')
+      delete window.backgroundRelease[window.backgroundB]
+      return window.dispatchDesktop('execute-nodes', {
+        projectId: window.backgroundB, taskId: 'bg-external', mode: 'single', nodeIds: ['shape:bg-external'],
+        expectedGraphVersion: window.sc.getState().deps.getGraphVersion()
+      })?.ok
+    })
+    assert.equal(accepted, true)
+    await page.waitForFunction(() => window.backgroundRelease[window.backgroundB])
+    await page.evaluate(() => {
+      window.dispatchDesktop('close-project', { projectId: window.backgroundB })
+    })
+    await page.waitForFunction(() => window.ap.getState().view === 'home' && !window.st.getState().editor)
+    assert.equal(await page.evaluate(() => window.dispatchDesktop('cancel-run', {
+      projectId: window.backgroundB, taskId: 'bg-external'
+    })?.ok), true)
+    await page.evaluate(() => window.backgroundRelease[window.backgroundB]())
+    await page.waitForFunction(() => window.taskReports.some((report) => report.taskId === 'bg-external' && report.status === 'cancelled'))
+    const external = await page.evaluate(async () => {
+      const file = (await window.api.openProject(window.backgroundB)).data
+      window.ap.getState().openProject(file.meta)
+      return { saved: file.tldrawSnapshot.store['shape:bg-external'].meta.nodeRun?.status }
+    })
+    note('B23-desktop-task-cancel-while-closed', external)
+    assert.deepEqual(external, { saved: 'cancelled' })
+    await page.waitForFunction(() => window.sc.getState().deps?.projectId === window.backgroundB && window.st.getState().editor)
+    await page.setViewportSize({ width: 1440, height: 900 })
+    await page.evaluate(async () => {
+      const editor = window.clean()
+      editor.setCamera({ x: 0, y: 0, z: 1 })
+      const image = document.createElement('canvas')
+      image.width = 300
+      image.height = 160
+      const paint = image.getContext('2d')
+      paint.fillStyle = '#fff'
+      paint.fillRect(0, 0, 300, 160)
+      const bytes = Uint8Array.from(atob(image.toDataURL().split(',')[1]), (byte) => byte.charCodeAt(0))
+      const media = await window.api.importMediaBuffer({ projectId: window.backgroundB,
+        mime: 'image/png', name: 'white-qa.png', data: bytes })
+      for (const [id, selector] of [['shape:cover-left', '.node-palette'], ['shape:cover-utility', '.palette-utility']]) {
+        const bounds = document.querySelector(selector).getBoundingClientRect()
+        const isUtility = selector === '.palette-utility'
+        const point = editor.screenToPage({ x: bounds.left + (isUtility ? 60 : 8),
+          y: bounds.top + (isUtility ? -115 : 8) })
+        editor.createShape({ id, type: 'node-card', x: point.x, y: point.y, opacity: 0,
+          props: { nodeType: 'image', w: 340, h: 300,
+            mediaId: media.data.id, mediaPath: media.data.path, mediaMime: media.data.mime } })
+      }
+    })
+    const covers = (selector) => page.locator(`${selector}[data-dock-covering-node]`)
+    const black = 'rgb(13, 13, 13)'
+    assert.equal(await covers('.node-palette').count(), 0)
+    assert.equal(await covers('.palette-utility').count(), 0)
+    await page.locator('.node-palette .palette-category-item').first().hover()
+    await page.locator('.palette-node-flyout').waitFor()
+    assert.equal(await covers('.palette-node-flyout').count(), 0)
+    await page.evaluate(() => window.st.getState().editor.updateShapes([
+      { id: 'shape:cover-left', type: 'node-card', opacity: 1 },
+      { id: 'shape:cover-utility', type: 'node-card', opacity: 1 }
+    ]))
+    for (const selector of ['.node-palette', '.palette-node-flyout', '.palette-utility']) {
+      const menu = covers(selector)
+      await menu.waitFor()
+      const style = await menu.evaluate((element) => {
+        const backdrop = getComputedStyle(element, '::before')
+        return { base: backdrop.backgroundColor, border: backdrop.borderTopWidth,
+          left: parseFloat(backdrop.left), right: parseFloat(backdrop.right) }
+      })
+      assert.equal(style.base, black)
+      assert.equal(style.border, '0px')
+      assert.ok(style.left <= -8 && style.right <= -12)
+    }
+    const treatment = await covers('.palette-utility').evaluate((menu) => {
+      const upload = menu.querySelector('button[aria-label="上传本地文件"]')
+      const box = upload.getBoundingClientRect()
+      return { canClick: upload.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2)) }
+    })
+    assert.deepEqual(treatment, { canClick: true })
+    if (process.env.DOCK_OVERLAP_SCREENSHOT) {
+      await page.getByText('已取消', { exact: true }).waitFor({ state: 'hidden' })
+      await page.screenshot({ path: process.env.DOCK_OVERLAP_SCREENSHOT })
+    }
+    await page.evaluate(() => window.st.getState().editor.setCamera({ x: 1200, y: 0, z: 1 }))
+    for (const selector of ['.node-palette', '.palette-node-flyout', '.palette-utility'])
+      await covers(selector).waitFor({ state: 'hidden' })
+    await page.mouse.move(650, 100)
+    note('B24-dock-menu-backgrounds', { ...treatment, base: black, padded: true, borderless: true, overlapOnly: true })
+    if (process.argv.includes('--project-switch-only')) {
+      assert.deepEqual(errors, {}, '项目切换期间不应出现未捕获异常')
+      return
+    }
+
     // Give both projects distinct assets and snapshots; late responses cannot become current.
     await page.evaluate(async () => {
       window.historyStore = (await import('/src/stores/history-snapshots.ts')).useHistorySnapshots

@@ -347,11 +347,12 @@
     "ipc.project.list": {
       "label": "项目列表",
       "channel": "project:list",
-      "gui": "项目页",
+      "gui": "项目页与画布底部项目浮层",
       "phase": "external",
       "external": [
         "project.list"
-      ]
+      ],
+      "note": "外部可用 query 和 sort=last-operated-asc，按名称筛选、旧到新排序后分页，默认保留原顺序。"
     },
     "ipc.project.create": {
       "label": "新建项目",
@@ -432,11 +433,12 @@
     "ipc.project.open": {
       "label": "打开项目",
       "channel": "project:open",
-      "gui": "项目页",
+      "gui": "项目页与画布底部项目浮层",
       "phase": "external",
       "external": [
         "project.open"
-      ]
+      ],
+      "note": "画布切换先完成保存与生图交接。CLI/MCP 的 project.open 等待同一个桌面宿主确认。"
     },
     "ipc.project.save": {
       "label": "保存项目",
@@ -512,7 +514,7 @@
       "external": [
         "project.close"
       ],
-      "note": "F2：保存并关闭当前打开的画布回到项目列表（与项目菜单\"返回\"同一动作）；只能关闭当前打开的画布，未打开的项目不会被误关"
+      "note": "保存并关闭当前画布回到项目列表。GUI 与 CLI/MCP 共用保存和交接屏障，已交接独立生图继续运行。"
     },
     "ipc.project.export": {
       "label": "导出项目",

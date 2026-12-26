@@ -8,8 +8,9 @@ import { Toast } from './components/Toast'
 import { TopNotice } from './components/TopNotice'
 import { ConfirmDialog } from './components/ConfirmDialog'
 import { ProviderSettingsPanel } from './gateway/ProviderSettingsPanel'
-import { desktopOwner } from './canvas/desktop-routing'
-import { prepareCanvasDeparture } from './canvas/canvas-navigation'
+import { cancelDesktopTask, desktopOwner } from './canvas/desktop-routing'
+import { leaveCanvas } from './canvas/canvas-navigation'
+import { waitForBackgroundImageWrite } from './engine/background-image-runs'
 import { committedCanvasOpenVersion } from './canvas/agent-open-receipt'
 import { ensureCanvasSaved } from './canvas/flow-asset-actions'
 import { useEditorStore } from './stores/editor'
@@ -160,6 +161,14 @@ function Content(): React.JSX.Element {
         void handleHeadlessCompositeExecute(request)
         return
       }
+      if (request.action === 'cancel-run') {
+        const ok = Date.now() < request.expiresAt && cancelDesktopTask(request.projectId, request.taskId)
+        window.api.replyLocalAgentDesktop({
+          requestId: request.requestId, projectId: request.projectId, ok, graphVersion: 0,
+          ...(!ok ? { validated: true, errorCode: 'TASK_NOT_ACTIVE' } : {})
+        })
+        return
+      }
       if (request.action !== 'open') return
       void (async () => {
         const before = useAppStore.getState().currentProject?.id
@@ -167,25 +176,24 @@ function Content(): React.JSX.Element {
         const previousSaver = useSaveCoordinator.getState().deps
         try {
           if (Date.now() >= request.expiresAt) throw new Error('REQUEST_EXPIRED')
-          const flush = before ? await prepareCanvasDeparture(before) : null
-          if (useAppStore.getState().currentProject?.id !== before)
-            throw new Error('CANVAS_CHANGED')
-          if (Date.now() >= request.expiresAt) throw new Error('REQUEST_EXPIRED')
-          const admission = await window.api.commitLocalAgentDesktop({
-            requestId: request.requestId,
-            projectId: request.projectId,
-            graphVersion: 0
+          const open = async (): Promise<() => void> => {
+            if (Date.now() >= request.expiresAt || useAppStore.getState().currentProject?.id !== before)
+              throw new Error('CANVAS_CHANGED')
+            const admission = await window.api.commitLocalAgentDesktop({
+              requestId: request.requestId, projectId: request.projectId, graphVersion: 0
+            })
+            if (!admission.ok) throw new Error('PROJECT_SWITCH_NOT_ADMITTED')
+            if (before === request.projectId) return () => {}
+            await waitForBackgroundImageWrite(request.projectId)
+            const result = await window.api.openProject(request.projectId)
+            if (!result.ok || result.data?.meta.id !== request.projectId) throw new Error('PROJECT_OPEN_FAILED')
+            const meta = result.data.meta
+            return () => useAppStore.getState().openProject(meta)
+          }
+          if (before && before !== request.projectId) await leaveCanvas(before, open, () => {
+            if (Date.now() >= request.expiresAt) throw new Error('REQUEST_EXPIRED')
           })
-          if (!admission.ok) throw new Error('PROJECT_SWITCH_NOT_ADMITTED')
-          const result = await window.api.openProject(request.projectId)
-          if (!result.ok || result.data?.meta.id !== request.projectId) throw new Error('PROJECT_OPEN_FAILED')
-          await flush?.()
-          if (
-            Date.now() >= request.expiresAt ||
-            useAppStore.getState().currentProject?.id !== before
-          )
-            throw new Error('CANVAS_CHANGED')
-          useAppStore.getState().openProject(result.data.meta)
+          else (await open())()
           const deadline = Math.min(Date.now() + 8000, request.expiresAt)
           while (true) {
             if (useAppStore.getState().currentProject?.id !== request.projectId)

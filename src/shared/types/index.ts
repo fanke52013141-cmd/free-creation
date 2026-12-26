@@ -193,6 +193,7 @@ export interface GroupDecl {
 }
 
 export interface ProjectMeta {
+  lastOperatedAt?: number
   id: string
   name: string
   createdAt: number

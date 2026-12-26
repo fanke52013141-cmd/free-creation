@@ -42,6 +42,7 @@ interface ProjectRow {
   name: string
   created_at: number
   updated_at: number
+  last_operated_at: number | null
   cover_media_id: string | null
   graph_version: number
 }
@@ -52,6 +53,7 @@ function rowToMeta(row: ProjectRow): ProjectMeta {
     name: row.name,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
+    lastOperatedAt: row.last_operated_at ?? row.created_at,
     coverMediaId: row.cover_media_id ?? undefined,
     graphVersion: row.graph_version
   }
@@ -312,6 +314,13 @@ export function listProjects(): ProjectMeta[] {
     .prepare('SELECT * FROM projects WHERE deleted = 0 ORDER BY created_at DESC')
     .all() as ProjectRow[]
   return rows.map(rowToMeta)
+}
+
+/** Only a user-facing operation advances recency. Snapshot write-back never does. */
+export function markProjectOperated(id: string, now = Date.now()): number {
+  getDb().prepare(`UPDATE projects SET last_operated_at = MAX(COALESCE(last_operated_at, created_at), ?)
+    WHERE id = ? AND deleted = 0`).run(now, id)
+  return now
 }
 
 export function createProject(
@@ -642,8 +651,8 @@ export function cloneProject(sourceId: string, requestedName: string): ProjectMe
 export function renameProject(id: string, name: string): ProjectMeta | null {
   const now = Date.now()
   const result = getDb()
-    .prepare('UPDATE projects SET name = ?, updated_at = ? WHERE id = ? AND deleted = 0')
-    .run(name, now, id)
+    .prepare('UPDATE projects SET name = ?, updated_at = ?, last_operated_at = ? WHERE id = ? AND deleted = 0')
+    .run(name, now, now, id)
   if (result.changes === 0) return null
   return getProject(id)
 }
@@ -659,8 +668,8 @@ export function renameProjectAtVersion(
     file.meta = { ...file.meta, name, updatedAt: now, graphVersion: file.meta.graphVersion + 1 }
     writeProjectSnapshot(id, file, fromBackup, () => {
       getDb()
-        .prepare('UPDATE projects SET name=?,updated_at=?,graph_version=? WHERE id=?')
-        .run(name, now, file.meta.graphVersion, id)
+        .prepare('UPDATE projects SET name=?,updated_at=?,last_operated_at=?,graph_version=? WHERE id=?')
+        .run(name, now, now, file.meta.graphVersion, id)
     })
     return getProject(id)
   })

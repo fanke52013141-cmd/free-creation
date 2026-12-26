@@ -23,7 +23,7 @@ import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import AdmZip from 'adm-zip'
 vi.mock('electron', () => ({ app: undefined }))
 import { closeDb, getDb, getDataDir } from '../src/main/store/db'
-import { createProject, hasSavedProjectSnapshot, openProject, saveProject } from '../src/main/store/projects.repo'
+import { createProject, hasSavedProjectSnapshot, markProjectOperated, openProject, saveProject } from '../src/main/store/projects.repo'
 import { publishSkillCatalogAccess } from '../src/main/agent-access/skill-catalog-ops'
 import { SkillCatalogStore } from '../src/main/skill-catalog'
 import { PiCapabilityService } from '../src/main/pi-capabilities/service'
@@ -1068,6 +1068,20 @@ describe('local Agent vertical slice', () => {
       error: { code: 'RESOURCE_BUSY', phase: 'recovery-ownership' }
     })
     expect(active).toBe(current.id)
+  })
+
+  it('filters project names and pages by operation time without reordering on background saves', async () => {
+    const first = createProject('镜头 Ａ')
+    const second = createProject('镜头 B')
+    createProject('素材')
+    const recent = Date.now() + 30_000
+    markProjectOperated(first.id, recent)
+    markProjectOperated(second.id, recent - 1000)
+    expect(saveProject({ id: second.id, expectedGraphVersion: 0 })).toEqual({ graphVersion: 1 })
+    expect((await call('project.list', { query: '镜头', sort: 'last-operated-asc', limit: 1 })).data)
+      .toMatchObject({ total: 2, projects: [{ id: second.id, lastOperatedAt: recent - 1000 }] })
+    expect((await call('project.list', { query: 'a', sort: 'last-operated-asc' })).data)
+      .toMatchObject({ total: 1, projects: [{ id: first.id, lastOperatedAt: recent }] })
   })
 
   it('opens through the desktop and does not replay an unknown handshake', async () => {

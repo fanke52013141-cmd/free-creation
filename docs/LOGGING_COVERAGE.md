@@ -4,6 +4,8 @@
 
 ## 当前定位表（执行、持久化与恢复）
 
+独立生图离开画布后继续复用原 `workflow.*`、`node.*`、网关回执与 `project.save.*`。画布诊断补充目录读取、切换拒绝、挂起交接和后台写回失败阶段，使用项目 ID，并以原 trace/runId 关联交接及结果写回失败。后台快照写回受原项目版本保护，冲突时素材留在原项目，执行器回报写回失败。新增诊断阶段不采集筛选词、项目名称、提示词、凭据或响应正文。浏览器隔离回归见 `scripts/test-renderer-lifecycle.cjs` 的 B21–B23，原生 Electron、CLI 和 MCP 同包用本地供应商替身验收。真实供应商和整个应用退出后的任务核对仍按网关专项验证。
+
 | 要核对什么 | 现行诊断和业务真值 | 可复跑证据 / 缺口 |
 | --- | --- | --- |
 | 节点流的创建、失败、等待、子任务撤销 | `main/ipc/composite.ipc` 只在 SQLite 真正更新时发 `composite.run.*`；失败阶段、code、节点/内部端口/公开端口按实际记录投影。等待只记 stepKey，撤销只关联所属的子运行；未知回执仍查原运行号和 SQLite，不由日志重派发 | [运行事件脱敏](../test/composite-diagnostics.test.ts)、[回执和恢复](../test/composite-receipt-recovery.test.ts)、[派发与父链](../test/composite-dispatch-regression.test.ts)。没有证明真实供应商取消或费用 |

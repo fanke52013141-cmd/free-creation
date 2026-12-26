@@ -1,4 +1,6 @@
 import { requestSnapshotProposal, readSnapshotProposal } from './agent-snapshot-proposals'
+import { ProjectSwitcher } from './ProjectSwitcher'
+import { useDockNodeOverlap } from './use-dock-node-overlap'
 import { canvasHistoryKey } from '@shared/history-restore'
 import { bindCanvasHistorySession, isCanvasRestoreCommitting } from './history-restore-session'
 import { invalidateNodeLifetimes } from '../engine/node-lifetime'
@@ -78,8 +80,8 @@ import {
 } from './graph'
 import { mergeUnsavedLocalRecords, type StoreSnapshotLike } from './external-reload'
 import { CanvasSaveSession } from './canvas-save-session'
-import { assertCanvasIdle } from './canvas-navigation'
-import { desktopOwner, registerDesktopTask, cancelDesktopTask, abortDesktopProjectTasks } from './desktop-routing'
+import { leaveCanvas } from './canvas-navigation'
+import { desktopOwner, registerDesktopTask, abortDesktopProjectTasks } from './desktop-routing'
 import { planWholeCanvas, assertWholeCanvasAdmission, runAdmittedWholeCanvas } from '../engine/whole-canvas-run'
 import { NODE_PORT_OUTSET, NODE_PORT_SIZE } from './edge-geometry'
 import { NODE_UI } from './node-ui-tokens'
@@ -603,6 +605,7 @@ export function CanvasEditor({
   const nodeScrollRef = useRef<HTMLDivElement>(null)
   const nodeFlyoutRef = useRef<HTMLDivElement>(null)
   const paletteUtilityRef = useRef<HTMLDivElement>(null)
+  useDockNodeOverlap(editorInstance, wrapRef)
   const nodeMagnify = useDockMagnify(nodeScrollRef, {
     direction: 'vertical',
     maxScale: 1.28,
@@ -2178,6 +2181,7 @@ export function CanvasEditor({
                 try {
                   let outcome: 'completed' | 'failed' | 'cancelled'
                   let failureReason: string | undefined
+                  let backgroundSaved = false
                   if (executeMode === 'single') {
                     const result = await runNodeManually(
                       editor,
@@ -2188,10 +2192,11 @@ export function CanvasEditor({
                       useGatewayStore.getState().providers,
                       executeNodeIds[0] as TLShapeId,
                       undefined, undefined, undefined,
-                      { inputs: request.inputs, confirmPaidRerun: request.confirmPaidRerun, abortSignal: task.signal }
+                      { inputs: request.inputs, confirmPaidRerun: request.confirmPaidRerun, abortSignal: task.signal,
+                        onBackgroundImageCommitted: () => { backgroundSaved = true } }
                     )
                     if (result.status === 'done') outcome = 'completed'
-                    else if (task.signal.aborted) outcome = 'cancelled'
+                    else if (result.cancelled || task.signal.aborted) outcome = 'cancelled'
                     else {
                       outcome = 'failed'
                       failureReason = result.reason ?? '节点未执行'
@@ -2214,7 +2219,7 @@ export function CanvasEditor({
                   }
                   task.committing()
                   // 终态前保存屏障：正式结果落盘后才报告 completed（保存失败如实报 failed）。
-                  if (outcome === 'completed') {
+                  if (outcome === 'completed' && !backgroundSaved) {
                     try {
                       await ensureCanvasSaved(project.id)
                     } catch (saveError) {
@@ -2231,18 +2236,6 @@ export function CanvasEditor({
                 requestId: request.requestId,
                 projectId: project.id,
                 ok: true,
-                graphVersion: graphVersionRef.current
-              })
-              return
-            }
-            // F3：只通知对应任务。并行的单节点和子图不会互相取消。
-            if (request.action === 'cancel-run') {
-              const cancelled = cancelDesktopTask(project.id, request.taskId)
-              window.api.replyLocalAgentDesktop({
-                requestId: request.requestId,
-                projectId: project.id,
-                ok: cancelled,
-                ...(!cancelled ? { validated: true, errorCode: 'TASK_NOT_ACTIVE' } : {}),
                 graphVersion: graphVersionRef.current
               })
               return
@@ -2374,19 +2367,19 @@ export function CanvasEditor({
             }
             // ── F2 关闭项目：先保存再回项目列表（与项目菜单"返回"同一动作）──
             if (request.action === 'close-project') {
-              assertCanvasIdle(project.id)
-              if (saveTimerRef.current) clearTimeout(saveTimerRef.current)
-              saveTimerRef.current = null
-              await ensureCanvasSaved(project.id)
-              assertCanvasIdle(project.id)
+              await leaveCanvas(project.id, async () => {
+                const result = await window.api.closeProject()
+                if (!result.ok || !result.data) throw new Error('PROJECT_CLOSE_FAILED')
+                return () => useAppStore.getState().setHome()
+              }, () => {
+                if (Date.now() >= request.expiresAt) throw new Error('REQUEST_EXPIRED')
+              })
               window.api.replyLocalAgentDesktop({
                 requestId: request.requestId,
                 projectId: project.id,
                 ok: true,
                 graphVersion: graphVersionRef.current
               })
-              // 保存屏障成功后才离开画布：先回执再切视图，避免 main 收到"已关闭但未保存"。
-              useAppStore.getState().setHome()
               return
             }
             if (request.action !== 'bind-skills' && request.action !== 'rename')
@@ -3875,7 +3868,7 @@ export function CanvasEditor({
       )}
       {editorInstance && <FlowGraphPreviewPanel editor={editorInstance} projectId={project.id} />}
       {/* 左侧节点面板：一级分类保持鱼眼 Dock，二级节点在右侧抽屉中展开。 */}
-      <div className="node-palette">
+      <div className="node-palette" data-dock-overlap-target>
         <div
           className="palette-node-scroll"
           ref={nodeScrollRef}
@@ -3914,7 +3907,7 @@ export function CanvasEditor({
         </div>
       </div>
       {activePaletteCategory && (
-        <div className="palette-node-flyout" style={{ left: 174, top: activePaletteCategory.top }}>
+        <div className="palette-node-flyout" data-dock-overlap-target style={{ left: 174, top: activePaletteCategory.top }}>
           <div
             className="palette-node-flyout-list"
             ref={nodeFlyoutRef}
@@ -3957,11 +3950,13 @@ export function CanvasEditor({
       )}
       <div
         className="palette-utility"
+        data-dock-overlap-target
         ref={paletteUtilityRef}
         onPointerMove={utilityMagnify.onPointerMove}
         onPointerLeave={utilityMagnify.onPointerLeave}
       >
         <div className="palette-section">
+          <ProjectSwitcher projectId={project.id} />
           <Tooltip label="上传本地文件">
             <button
               className="palette-item"

@@ -18,6 +18,9 @@ import {
 } from '../engine/run-index'
 import { guiWorkflowInputOptions } from '../stores/workflowInput'
 import { runNodeManually } from '../engine/executor'
+import { backgroundImageProjectName } from '../engine/background-image-runs'
+import { useResourceQueue } from '../engine/resource-queue'
+import { switchCanvasProject } from './canvas-navigation'
 import { useGatewayStore } from '../stores/gateway'
 import { useWorkflowStore, type WorkflowTemplate } from '../stores/workflow'
 import { useSaveCoordinator } from '../stores/save-coordinator'
@@ -515,6 +518,11 @@ function RunsPanel({
   const [retrying, setRetrying] = useState<string | null>(null)
   const [timelineRunId, setTimelineRunId] = useState<string | null>(null)
   const [exporting, setExporting] = useState(false)
+  const queue = useResourceQueue((state) => state.tasks)
+  const background = queue.flatMap((task) => {
+    const projectName = task.projectId === projectId ? undefined : backgroundImageProjectName(task.projectId, task.ownerNodeId)
+    return projectName ? [{ task, projectName }] : []
+  })
 
   const exportBundle = async (traceId: string): Promise<void> => {
     setExporting(true)
@@ -567,6 +575,14 @@ function RunsPanel({
 
   return (
     <div className="side-panel-body runs-panel">
+      {background.length > 0 && <section className="runs-list" aria-label="其他项目正在运行">
+        <div className="runs-focus-note">其他项目正在运行</div>
+        {background.map(({ task, projectName }) => <div key={task.id} className="runs-focus-note">
+          <span>{projectName} · {task.label} · {task.status === 'running' ? '运行中' : '排队中'}</span>
+          <button onClick={() => void switchCanvasProject(projectId, task.projectId).catch((error) => toast(error.message))}>进入项目</button>
+          <button onClick={task.cancel}>停止</button>
+        </div>)}
+      </section>}
       <div className="runs-toolbar">
         <label className="assets-search-row">
           <Icon name="search" size={14} />

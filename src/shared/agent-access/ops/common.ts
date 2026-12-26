@@ -53,6 +53,7 @@ export const metadata = z
     name: z.string(),
     createdAt: z.number(),
     updatedAt: z.number(),
+    lastOperatedAt: z.number().optional(),
     graphVersion: z.number().int().nonnegative(),
     coverMediaId: z.string().optional()
   })

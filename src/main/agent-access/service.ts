@@ -39,6 +39,7 @@ import {
 import { newTraceId, newSpanId } from '../../shared/observability'
 import { getDb, getSetting, setSetting } from '../store/db'
 import * as projects from '../store/projects.repo'
+import { projectDirectory } from '../../shared/project-directory'
 import { deleteMedia, importMedia, listMedia } from '../store/media.repo'
 import { listArtifactRecipes } from '../store/artifact-recipes.repo'
 import { exportProject } from '../store/transfer'
@@ -71,6 +72,7 @@ import {
 } from './flow-state-human-ops'
 import {
   assertProjectHasNoActiveTasks,
+  assertProjectCanNavigate,
   buildImpactToken,
   isProjectTaskOccupied,
   runProjectDelete,
@@ -455,6 +457,8 @@ export class LocalAccessService {
         id &&
         spec.effect !== 'read' &&
         operationId !== 'run.cancel' &&
+        operationId !== 'project.open' &&
+        operationId !== 'project.close' &&
         operationId !== 'project.generationConcurrency.set' &&
         operationId !== 'history.recovery.resolve' &&
         operationId !== 'flow.command.reconcile' &&
@@ -612,9 +616,9 @@ export class LocalAccessService {
         } else {
           const updated = requestExternalRunCancel(row.id)!
           let delivered = false
-          if (id === active && this.options.desktop) {
+          if (this.options.desktop && (id === active || row.mode === 'single')) {
             try {
-              if (row.mode === 'canvas' && this.options.desktop.cancelTask) {
+              if (this.options.desktop.cancelTask) {
                 delivered = await this.options.desktop.cancelTask(id, row.id)
               } else {
                 await this.options.desktop.run({
@@ -673,13 +677,15 @@ export class LocalAccessService {
           target.meta.graphVersion !== input.expectedGraphVersion
         )
           throw new AccessFailure('REVISION_CONFLICT', 'storage')
-        if (active) this.assertNoActiveTasks(active)
+        if (active && operationId !== 'project.open') this.assertNoActiveTasks(active)
         if (operationId === 'project.open') {
+          if (active) assertProjectCanNavigate(active)
+          assertProjectCanNavigate(id!)
           await this.options.desktop.run({ action: 'open', projectId: id! }, () => {
             if (this.options.activeProjectId() !== active)
               throw new AccessFailure('RESOURCE_BUSY', 'desktop-ownership')
-            if (active) this.assertNoActiveTasks(active)
-            this.assertNoActiveTasks(id!)
+            if (active) assertProjectCanNavigate(active)
+            assertProjectCanNavigate(id!)
             const meta = projects.getProject(id!)
             if (!meta) throw new AccessFailure('NOT_FOUND', 'read')
             return meta
@@ -917,11 +923,14 @@ export class LocalAccessService {
         // 复用 keys-bridge 发布的同一个 KeyPackageService；回执不返回包正文。
         result = await runKeyPackageOperation(operationId, input, { exportRoot: this.exportRoot })
       } else if (CANVAS_HISTORY_OPERATION_IDS.has(operationId)) {
+        if (operationId === 'project.close' && id) assertProjectCanNavigate(id)
         // F2：撤销/重做与关闭项目必须由权威宿主执行（历史栈在 editor 里；关画布要先保存）。
         result = await runCanvasHistoryOperation(operationId, input, {
           activeProjectId: this.options.activeProjectId,
           desktop: this.options.desktop,
-          clearLastProject: () => setSetting('lastProjectId', '')
+          clearLastProject: () => {
+            if (getSetting('lastProjectId') === id) setSetting('lastProjectId', '')
+          }
         })
       } else if (
         operationId === 'diagnostics.query' ||
@@ -1640,15 +1649,20 @@ export class LocalAccessService {
         return contract
       }
       case 'project.list': {
-        const all = projects.listProjects()
+        const all = projectDirectory(
+          projects.listProjects(),
+          (input.query as string | undefined) ?? '',
+          input.sort === 'last-operated-asc'
+        )
         return {
           projects: all
             .slice(input.offset as number, (input.offset as number) + (input.limit as number))
-            .map(({ id, name, createdAt, updatedAt, graphVersion }) => ({
+            .map(({ id, name, createdAt, updatedAt, lastOperatedAt, graphVersion }) => ({
               id,
               name,
               createdAt,
               updatedAt,
+              lastOperatedAt,
               graphVersion
             })),
           total: all.length

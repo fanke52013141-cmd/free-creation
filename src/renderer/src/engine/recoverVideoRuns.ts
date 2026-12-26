@@ -7,6 +7,7 @@ import type { NodeCardShape } from '../canvas/NodeCardShape'
 import type { VideoTaskInfo } from '@shared/types'
 import { nodeLifetime } from './node-lifetime'
 import { acquireNodeResource, hasNodeTask } from './resource-queue'
+import { canLeaveImageTask } from './background-image-runs'
 import type { Editor, TLShapeId } from 'tldraw'
 import {
   readNodeRunRecord,
@@ -280,7 +281,7 @@ export function recoverRunningNodes(editor: Editor, projectId: string): () => vo
     const run = readNodeRunRecord(shape.meta?.nodeRun)
     const exec = shape.props.exec
     if (!isRunningStatus(exec) && run?.status !== 'running') continue
-    if (hasNodeTask(projectId, shape.id)) continue
+    if (hasNodeTask(projectId, shape.id) || canLeaveImageTask(projectId, shape.id)) continue
     // A terminal run beside a new queued state belongs to *the previous attempt*.
     const active = run?.status === 'running' ? run : null
     const taskId =

@@ -8,6 +8,7 @@ import { useAppStore } from '../stores/app'
 import { useEngineStore, issueSummary } from '../engine/store'
 import { usePendingInputs } from '../stores/workflowInput'
 import { bindProjectQueuePolicy } from '../engine/project-queue-policy'
+import { waitForBackgroundImageWrite } from '../engine/background-image-runs'
 import { ResourceQueuePanel } from '../engine/ResourceQueuePanel'
 import { leaveCanvas, returnToProjectList } from '../canvas/canvas-navigation'
 import { reportCanvasFailure } from '../canvas/canvas-diagnostics'
@@ -85,6 +86,8 @@ export function CanvasPage({ projectId }: CanvasPageProps): React.JSX.Element {
     let cancelled = false
     const queuePolicy = bindProjectQueuePolicy(projectId, window.api)
     void (async () => {
+      await waitForBackgroundImageWrite(projectId)
+      if (cancelled || useAppStore.getState().currentProject?.id !== projectId) return
       const [res] = await Promise.all([window.api.openProject(projectId), queuePolicy.ready])
       if (cancelled) return
       if (res.ok && res.data) {

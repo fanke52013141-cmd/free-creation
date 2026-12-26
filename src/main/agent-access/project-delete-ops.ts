@@ -4,7 +4,7 @@ import * as projects from '../store/projects.repo'
 import { AccessFailure } from './access-failure'
 import { isGuiRunBusy } from './gui-busy'
 
-export function isProjectTaskOccupied(id: string): boolean {
+export function isProjectTaskOccupied(id: string, allowImageHandoff = false): boolean {
   const db = getDb()
   return !!(
     db
@@ -20,15 +20,23 @@ export function isProjectTaskOccupied(id: string): boolean {
     db.prepare('SELECT 1 FROM flow_coordination_scope WHERE project_id=? LIMIT 1').get(id) ||
     db
       .prepare(
-        "SELECT 1 FROM tasks WHERE project_id=? AND status NOT IN ('completed','done','success','failed','cancelled') LIMIT 1"
+        `SELECT 1 FROM tasks WHERE project_id=? AND status NOT IN ('completed','done','success','failed','cancelled')
+         AND (? = 0 OR kind <> 'image.generate') LIMIT 1`
       )
-      .get(id) ||
+      .get(id, allowImageHandoff ? 1 : 0) ||
     db
       .prepare(
-        "SELECT 1 FROM external_runs WHERE project_id=? AND status IN ('accepted','running','cancel-requested') LIMIT 1"
+        `SELECT 1 FROM external_runs WHERE project_id=? AND status IN ('accepted','running','cancel-requested')
+         AND (? = 0 OR mode <> 'single') LIMIT 1`
       )
-      .get(id)
+      .get(id, allowImageHandoff ? 1 : 0)
   )
+}
+
+/** Navigation awaits a renderer handoff; file recovery and other durable owners still block. */
+export function assertProjectCanNavigate(id: string): void {
+  if (projects.hasRecoveryCopy(id)) throw new AccessFailure('RESOURCE_BUSY', 'recovery-ownership')
+  if (isProjectTaskOccupied(id, true)) throw new AccessFailure('RESOURCE_BUSY', 'task-occupancy')
 }
 
 export function assertProjectHasNoActiveTasks(id: string): void {

@@ -655,6 +655,8 @@ export interface RenameProjectInput {
 
 export interface SaveProjectInput {
   id: string
+  /** Detached execution writes can race a project reopening in the same renderer. */
+  backgroundImage?: true
   tldrawSnapshot?: unknown
   graph?: { nodes: unknown[]; edges: unknown[]; groups: unknown[] }
   /**

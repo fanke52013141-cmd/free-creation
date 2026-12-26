@@ -45,7 +45,7 @@ export function registerLocalAgentTaskReports(
     if (!parsed.success) return
     if (parsed.data.taskId.startsWith(GUI_LOCAL_RUN_TASK_PREFIX)) {
       if (parsed.data.status === 'handed-off' || parsed.data.handoffNodeId !== undefined) return
-      setGuiRunBusy(parsed.data.projectId, parsed.data.status === 'running')
+      setGuiRunBusy(parsed.data.projectId, parsed.data.status === 'running', parsed.data.taskId)
       return
     }
     if (!externalEnabled) return
