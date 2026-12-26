@@ -291,11 +291,14 @@ export const chatExecutor = async (ctx: NodeExecutionContext): Promise<NodeExecu
   const compression = data.autoCompress ? splitChatForCompression(completedMessages) : null
   if (compression && !ctx.signal.cancelled) {
     try {
-      summary = await waitForChat(
+      const nextSummary = await waitForChat(
         ctx.gateway,
         {
           providerId: option.provider.id,
           modelId: option.model.id,
+          // Compression is a second request in the same project, so it must
+          // enter the same project admission gate as the primary answer.
+          projectId: ctx.projectId,
           messages: [
             {
               role: 'user',
@@ -312,6 +315,11 @@ export const chatExecutor = async (ctx: NodeExecutionContext): Promise<NodeExecu
         },
         ctx.signal
       )
+      // A transport may finish without a usable summary. Keep the previous summary
+      // and all messages until we have a non-empty replacement; the main reply
+      // already succeeded and must not be discarded or automatically replayed.
+      if (!nextSummary.trim()) throw new Error('模型返回空摘要')
+      summary = nextSummary
       // Keep generated images visible even when older text history is summarized.
       persistedMessages = [
         ...compression.earlier.filter((message) => message.images?.length),

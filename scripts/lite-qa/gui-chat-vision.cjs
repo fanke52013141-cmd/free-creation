@@ -15,17 +15,17 @@ function readRequest(body,c){
   assert.ok(users?.length)
   const content=users.at(-1).content,parts=Array.isArray(content)?content:[],text=typeof content==='string'?content:parts.filter(p=>p.type==='text').map(p=>p.text).join('\n')
   const media=parts.filter(p=>p.type==='image_url')
-  if(!body.stream&&body.model===textModel){
-    assert.equal(users.length,1);assert.equal(text,'Reply with OK.');assert.equal(media.length,0);assert.equal(c.textVerified,0);c.textVerified++;return 'OK'
+  assert.equal(body.stream,true)
+  if(body.model===textModel&&text==='Reply with OK.'){
+    assert.equal(users.length,1);assert.equal(body.max_tokens,512);assert.equal(media.length,0);assert.equal(c.textVerified,0);c.textVerified++;return 'OK'
   }
-  if(!body.stream&&body.model===visionModel){
-    assert.equal(users.length,1);assert.match(text,/main color/);assert.equal(media.length,1)
+  if(body.model===visionModel&&/main color/.test(text)){
+    assert.equal(users.length,1);assert.equal(body.max_tokens,512);assert.equal(media.length,1)
     const proof=media[0].image_url.url
     assert.match(proof,/^data:image\/png;base64,/)
     assert.notEqual(proof,'data:image/png;base64,'+png.toString('base64'),'model-verification probe must not be the project attachment')
     assert.equal(c.visionVerified,0);c.visionVerified++;return 'red'
   }
-  assert.equal(body.stream,true)
   if(body.model===visionModel){
     assert.equal(c.visionVerified,1);assert.equal(users.length,1);assert.equal(text,prompt);assert.equal(media.length,1)
     assert.equal(media[0].image_url.url,'data:image/png;base64,'+png.toString('base64'),'must receive exact imported PNG once, not its path/preview')
@@ -50,7 +50,6 @@ async function fixture(){
       for await(const c of req){len+=c.length;assert.ok(len<256*1024);chunks.push(c)}
       const body=JSON.parse(Buffer.concat(chunks).toString('utf8')),out=readRequest(body,counts)
       if(out===null)return json(400,{error:{message:'Synthetic request rejected. Retry the message.',type:'invalid_request_error'}})
-      if(!body.stream)return json(200,{id:'fc-verify',object:'chat.completion',created:1,model:body.model,choices:[{index:0,message:{role:'assistant',content:out},finish_reason:'stop'}]})
       const sse=[{role:'assistant',content:out},{}].map((delta,i)=>'data: '+JSON.stringify({id:'fc-chat',object:'chat.completion.chunk',created:1,model:body.model,choices:[{index:0,delta,finish_reason:i?'stop':null}]})+'\n\n').join('')
       res.writeHead(200,{'content-type':'text/event-stream'}).end(sse+'data: [DONE]\n\n')
     }catch{counts.invalid++;json(422,{error:{message:'fixture did not receive the expected model, media or single-turn history'}})}
@@ -140,12 +139,31 @@ async function guiChatVision({page,home,extent,readPalette,dataRoot,evidence}){
     const alert=dlg.locator('.chat-turn-failure[role="alert"]')
     await alert.waitFor({timeout:45000});assert.match(await alert.innerText(),/400|供应商拒绝请求参数/);assert.equal(await users.count(),2)
     assert.deepEqual(local.state(),{...afterConfig,visionSent:1,freshText:1,failedText:1})
-    await evidence('27-chat-visible-failure');await alert.getByRole('button',{name:'重试此条消息',exact:true}).click()
+    await evidence('27-chat-visible-failure')
+    const retry=alert.getByRole('button',{name:'重试此条消息',exact:true})
+    const review=page.getByRole('dialog',{name:'核对原任务后再运行',exact:true})
+    const failedState={...afterConfig,visionSent:1,freshText:1,failedText:1}
+    await retry.click()
+    await review.waitFor()
+    assert.deepEqual(local.state(),failedState,'retry awaiting explicit confirmation must not submit')
+    await evidence('28-chat-retry-review')
+    await review.getByRole('button',{name:'暂不重跑',exact:true}).click()
+    await review.waitFor({state:'hidden'})
+    await retry.waitFor()
+    assert.match(await alert.innerText(), /400|供应商拒绝请求参数/)
+    assert.equal(await users.count(),2);assert.equal(await replies.count(),1)
+    assert.deepEqual(local.state(),failedState,'declining retry must leave the unsuccessful turn retryable and never submit')
+    await retry.click()
+    await review.waitFor()
+    assert.deepEqual(local.state(),failedState,'second review still must not submit without confirmation')
+    await review.getByRole('button',{name:'已核对，重新发起',exact:true}).click()
+    await review.waitFor({state:'hidden'})
     await replies.filter({hasText:retryReply}).waitFor({timeout:45000});await alert.waitFor({state:'hidden'})
+    await evidence('29-chat-retry-recovered')
     assert.equal(await users.count(),2);assert.equal(await replies.count(),2)
     const state=local.state();assert.deepEqual(state,{...afterConfig,visionSent:1,freshText:1,failedText:1,retriedText:1})
     await dlg.getByRole('button',{name:'关闭对话',exact:true}).click();await home(page);verifyDisk(dataRoot,id,shapeId)
-    return {liveSupplier:false,blockedImageDraftPreserved:true,blockedRequests:0,verifiedImageInRequestMatchesFile:true,newTextSessionIsolated:true,failedTurnRecoveredWithoutDuplicate:true,wire:state}
+    return {liveSupplier:false,blockedImageDraftPreserved:true,blockedRequests:0,verifiedImageInRequestMatchesFile:true,newTextSessionIsolated:true,retryReviewRequired:true,declinedRetryRequests:0,failedTurnRecoveredWithoutDuplicate:true,wire:state}
   }finally{await local.close()}
 }
 module.exports={guiChatVision,readRequest,fixture,baseCounts,png,textModel,visionModel,prompt,answer,hello,helloReply,failurePrompt,retryReply}

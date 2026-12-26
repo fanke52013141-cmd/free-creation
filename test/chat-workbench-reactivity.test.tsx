@@ -249,6 +249,38 @@ describe('对话工作台中实际发送与失败反馈', () => {
     expect(host.querySelector('[role=alert]')).toBeNull()
   })
 
+  it('拒绝核对原任务不是新的失败：保留准确原因和原有消息；拒绝新发消息时恢复草稿', async () => {
+    const reason = '原任务可能已经提交或计费。请先核对供应商记录及本地素材，再决定是否重新生成。'
+    const run = vi
+      .spyOn(executor, 'runNodeManually')
+      .mockResolvedValueOnce({ status: 'failed', reason: '供应商拒绝请求参数（HTTP 400）' })
+      .mockResolvedValue({ status: 'skipped', reason })
+    act(() => chat.setDraft('首次提交'))
+    await act(async () => {
+      await chat.send()
+    })
+    const first = editor.getShape<NodeCardShape>(chatId)!
+    expect(host.querySelector('[role=alert]')?.textContent).toContain('供应商拒绝请求参数')
+    await act(async () => {
+      ;(host.querySelector('[role=alert] button') as HTMLButtonElement).click()
+    })
+    expect(editor.getShape<NodeCardShape>(chatId)!.props.text).toBe(first.props.text)
+    expect(editor.getShape<NodeCardShape>(chatId)!.meta.chatTurnFailure).toEqual(
+      first.meta.chatTurnFailure
+    )
+    expect(host.querySelector('[role=alert]')?.textContent).toContain('供应商拒绝请求参数')
+    act(() => chat.setDraft('用户想另发的消息'))
+    await act(async () => {
+      await chat.send()
+    })
+    expect(chat.draft).toBe('用户想另发的消息')
+    expect(chat.messages.map((m) => m.content)).toEqual(['旧问题', '旧回答', '首次提交'])
+    expect(editor.getShape<NodeCardShape>(chatId)!.meta.chatTurnFailure).toEqual(
+      first.meta.chatTurnFailure
+    )
+    expect(run).toHaveBeenCalledTimes(3)
+  })
+
   it('异常返回和意外reject均有反馈，不把供应商原文持久化到失败提示', async () => {
     vi.spyOn(executor, 'runNodeManually').mockRejectedValueOnce(
       new Error('HTTP 401 synthetic-secret-do-not-persist')

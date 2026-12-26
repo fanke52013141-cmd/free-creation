@@ -31,7 +31,17 @@ async function prepareDraftRelease(dir='lite-delivery',env=process.env){
   return ['release','create',tag,'--draft','--target',sha,'--title','Free Creation Lite · '+sha.slice(0,12),'--notes-file',notes,...archives]
 }
 async function main(){
-  execFileSync('gh',await prepareDraftRelease(),{stdio:'inherit'})
+  const args=await prepareDraftRelease()
+  const retention=require('./release-retention.cjs'),env=process.env
+  const managed=env.GITHUB_REPOSITORY===retention.REPO && env.GITHUB_REF===retention.REF
+  const api=managed?retention.githubApi(env.GITHUB_REPOSITORY,env.GITHUB_REF.slice('refs/heads/'.length)):null
+  if(api && api.head()!==env.GITHUB_SHA)throw Error('Branch advanced; no stale draft will be created')
+  execFileSync('gh',args,{stdio:'inherit'})
+  if(api){
+    const data={repo:env.GITHUB_REPOSITORY,ref:env.GITHUB_REF,sha:env.GITHUB_SHA,event:env.GITHUB_EVENT_NAME,expected:retention.expectedFromPrepared(args,env.GITHUB_SHA)}
+    const result=retention.pruneVerifiedDrafts(data,api)
+    console.log('Lite draft retention: '+JSON.stringify(result))
+  }
 }
 module.exports={prepareDraftRelease}
 if(require.main===module)main().catch(e=>{console.error(e.message);process.exitCode=1})

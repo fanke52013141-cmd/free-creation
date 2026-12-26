@@ -1,7 +1,7 @@
 'use strict'
 const test=require('node:test')
 const assert=require('node:assert/strict')
-const {singleNewAsset,verifySavedMediaGraph}=require('./gui-media.cjs')
+const {singleNewAsset,verifySavedMediaGraph,compareTimelineSpeech}=require('./gui-media.cjs')
 
 function graphFixture(){
   const asset=(id,kind)=>({id,kind,path:'projects/p/media/'+id})
@@ -63,4 +63,21 @@ test('one new asset only, not an old cached artifact or duplicate',()=>{
   assert.equal(singleNewAsset([old,other],prior,'video'),undefined)
   assert.deepEqual(singleNewAsset([old,other,next],prior,'video'),next)
   assert.throws(()=>singleNewAsset([next,{id:'duplicate',kind:'video'}],prior,'video'),/duplicate/)
+})
+
+test('decoded timeline audio must reproduce the placed speech, not merely have an audio track',()=>{
+  // 8kHz mono test signal with a deterministic changing envelope, no external assets.
+  const make=(offset,gain,flat=false)=>{
+    const out=Buffer.alloc(8000*2)
+    for(let i=offset;i<8000;i++){
+      const t=i-offset,k=Math.floor(t/160),level=flat?12000:1500+((k*1031)%7)**2*350
+      out.writeInt16LE(Math.round(gain*level*Math.sin(2*Math.PI*t/20)),i*2)
+    }
+    return out
+  }
+  const source=make(0,1)
+  assert.ok(compareTimelineSpeech(source,make(320,.7)).envelopeCorrelation>.98)
+  assert.throws(()=>compareTimelineSpeech(source,make(0,0)),/lost|attenuated/)
+  assert.throws(()=>compareTimelineSpeech(source,make(320,.005)),/lost|attenuated/)
+  assert.throws(()=>compareTimelineSpeech(source,make(0,1,true)),/does not match/)
 })

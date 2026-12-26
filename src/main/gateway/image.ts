@@ -14,6 +14,7 @@ import {
   boundedBytes,
   decodeImageDataUrl,
   verifiedImage,
+  imageMimeFromHeader,
   extractFirstImageValue,
   hasTerminalFailure,
   isComplete,
@@ -999,7 +1000,15 @@ async function generateImageEditToAssetAfterAdmission(
         resolution: input.config.resolution
       }
       buildToapisImageBody(bodyInput)
-      const referenceMedia = referenceImages.map(buf => ({ buf, mime: 'image/png' }))
+      // The P图 materializer has already decoded the original file but preserves
+      // its original bytes. It may be JPEG or WebP; only the rendered
+      // annotated reference is PNG. Match the actual bytes before uploading.
+      const referenceMedia = referenceImages.map(buf => {
+        const mime = imageMimeFromHeader(buf)
+        if (!mime)
+          throw new GatewayError('INVALID_INPUT', '无法识别参考图片格式，请使用 PNG、JPEG 或 WebP 图片')
+        return { buf, mime }
+      })
       for (const media of referenceMedia) assertToapisReference(input.modelId, media)
       const referenceUrls: string[] = []
       for (const media of referenceMedia)

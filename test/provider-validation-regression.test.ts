@@ -277,7 +277,7 @@ it('preserves verified legacy ToAPIS image keys only for identical account and m
 it('only verifies text from compatible routes and does not claim an audio test', async () => {
   const fetcher = vi
     .fn()
-    .mockResolvedValueOnce(Response.json({ choices: [{ message: { content: 'OK' } }] }))
+    .mockResolvedValueOnce(glmProbeSse('same-name', 'OK', 'stop'))
   vi.stubGlobal('fetch', fetcher)
   const service = runtime(host())
   service.register(new HttpValidationAdapter())
@@ -285,8 +285,8 @@ it('only verifies text from compatible routes and does not claim an audio test',
   expect(result.status).toBe('verified')
   expect(result.message).not.toContain('音调')
   expect(fetcher.mock.calls[0][0]).toBe(saved.baseUrl + '/chat/completions')
-  expect(fetcher.mock.calls[0][1].headers['X-Catalog-Route']).toBe('private-value')
-  expect(JSON.parse(fetcher.mock.calls[0][1].body).max_tokens).toBe(1)
+  expect(new Headers(fetcher.mock.calls[0][1].headers).get('X-Catalog-Route')).toBe('private-value')
+  expect(JSON.parse(fetcher.mock.calls[0][1].body)).toMatchObject({ stream: true, max_tokens: 512 })
   for (const protocol of ['google', 'anthropic'] as Connection['protocol'][]) {
     host().saveConnection({ ...saved, protocol })
     expect((await service.validateModel(...target)).status).toBe('unsupported')
@@ -308,8 +308,8 @@ function glmProbeSse(modelId: string, content: string, finish: string | null): R
   )
 }
 
-it.each(['glm-5.3', 'glm-5.3-flash', 'GLM-5.3-FLASH'])(
-  'verifies reasoning-model relay %s using one bounded substantive-text probe',
+it.each(['glm-5.3', 'glm-5.3-flash', 'GLM-5.3-FLASH', 'deepseek-v4-1-flash-1214-261214', 'custom-reasoning-model'])(
+  'verifies compatible reasoning-model relay %s using one bounded substantive-text probe',
   async (modelId) => {
     // A prior live relay reply to the 1-token probe was HTTP 200, finish_reason
     // length, with only reasoning and no answer. Reproduce both branches here
@@ -359,13 +359,16 @@ it.each(['glm-5.3', 'glm-5.3-flash', 'GLM-5.3-FLASH'])(
   }
 )
 
-it.each([
-  ['reasoning-only stop', () => glmProbeSse('glm-5.3-flash', '', 'stop')],
-  ['reasoning-only length', () => glmProbeSse('glm-5.3-flash', '', 'length')],
-  ['missing terminal finish', () => glmProbeSse('glm-5.3-flash', 'partial', null)],
+const failedCompatibleProbeCases = [
+  ['reasoning-only stop', () => glmProbeSse('test-model', '', 'stop')],
+  ['reasoning-only length', () => glmProbeSse('test-model', '', 'length')],
+  ['missing terminal finish', () => glmProbeSse('test-model', 'partial', null)],
   ['HTTP 503', () => Response.json({ error: 'fixture-only private-value' }, { status: 503 })]
-] as const)('does not certify or automatically resend failed GLM stream: %s', async (kind, response) => {
-  host().saveModel({ ...definition, modelId: 'glm-5.3-flash' })
+] as const
+it.each(['glm-5.3-flash','deepseek-v4-1-flash-1214-261214'].flatMap(modelId =>
+  failedCompatibleProbeCases.map(([kind,response]) => [modelId, kind, response] as const)
+))('does not certify or automatically resend failed compatible stream %s: %s', async (modelId, kind, response) => {
+  host().saveModel({ ...definition, modelId })
   const fetcher = vi.fn().mockResolvedValueOnce(response())
   vi.stubGlobal('fetch', fetcher)
   const service = runtime(host())

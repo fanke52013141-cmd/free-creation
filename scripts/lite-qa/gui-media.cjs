@@ -23,6 +23,43 @@ function inspectMedia(resources, file) {
   assert.ok(Number.isFinite(seconds) && seconds > 0, 'media duration is not positive')
   return {seconds,streams:probe.streams.map(s=>({kind:s.codec_type,width:s.width,height:s.height}))}
 }
+// Track metadata alone cannot distinguish the intended speech from a silent
+// AAC bed. Compare the time-varying energy of the *decoded* reference and
+// render; tolerate mono downmix, AAC delay and the <80ms timeline snap.
+function compareTimelineSpeech(reference,render) {
+  const envelope=(pcm)=>{
+    assert.ok(Buffer.isBuffer(pcm)&&pcm.length%2===0,'invalid decoded mono PCM')
+    const energy=[]
+    for(let offset=0;offset+320<=pcm.length;offset+=320){
+      let sum=0
+      for(let i=offset;i<offset+320;i+=2)sum+=(pcm.readInt16LE(i)/32768)**2
+      energy.push(Math.sqrt(sum/160))
+    }
+    assert.ok(energy.length>=25,'not enough decoded speech to compare')
+    return energy
+  }
+  const a=envelope(reference),b=envelope(render)
+  const db=x=>10*Math.log10(Math.max(1e-12,x.reduce((s,v)=>s+v*v,0)/x.length))
+  const sourceDb=db(a),outputDb=db(b)
+  assert.ok(sourceDb>-55,'the speech fixture is not audible')
+  assert.ok(outputDb>sourceDb-18,'timeline lost or severely attenuated the speech track')
+  let best=-1
+  for(let shift=-5;shift<=5;shift++){
+    const start=Math.max(0,-shift),end=Math.min(a.length,b.length-shift),n=end-start
+    if(n<25)continue
+    let x=0,y=0,xx=0,yy=0,xy=0
+    for(let i=start;i<end;i++){const u=a[i],v=b[i+shift];x+=u;y+=v;xx+=u*u;yy+=v*v;xy+=u*v}
+    const denominator=Math.sqrt(Math.max(0,xx-x*x/n)*Math.max(0,yy-y*y/n))
+    if(denominator>1e-12)best=Math.max(best,(xy-x*y/n)/denominator)
+  }
+  assert.ok(best>.75,'timeline speech does not match the placed source')
+  return {sourceDbFS:+sourceDb.toFixed(1),outputDbFS:+outputDb.toFixed(1),envelopeCorrelation:+best.toFixed(3)}
+}
+function decodeSpeech(resources,file){
+  return cp.execFileSync(mediaTool(resources,'ffmpeg'),[
+    '-nostdin','-v','error','-i',file,'-map','0:a:0','-t','10','-ac','1','-ar','8000','-c:a','pcm_s16le','-f','s16le','pipe:1'
+  ],{timeout:20000,maxBuffer:1024*1024,windowsHide:true})
+}
 const byId=(page,id)=>page.locator('.node-card-wrap[data-node-id='+JSON.stringify(id)+']')
 const wraps=(page,type)=>page.locator('.node-card-wrap').filter({
   has:page.locator('.node-card[data-node-type="'+type+'"]')
@@ -273,7 +310,8 @@ async function guiTimelineCase(page,id,root,resources,video,audio,evidence) {
   await dialog.waitFor({state:'hidden'})
   await success(card,90000)
   await fit(page);await evidence('16-gui-timeline-render')
-  return {timeline,composed,timelineSeconds:measured.seconds}
+  const speechMetric=compareTimelineSpeech(decodeSpeech(resources,assetPath(root,id,audio)),decodeSpeech(resources,assetPath(root,id,composed)))
+  return {timeline,composed,timelineSeconds:measured.seconds,speechMetric}
 }
 async function runGuiMedia(page,projectId,root,resources,evidence) {
   const imported=await seedFixtures(page,projectId,root,resources)
@@ -330,9 +368,9 @@ function checkGuiMediaProject(root,id,receipt) {
   // Public acceptance summary intentionally contains metrics only, not local paths or IDs.
   return {...graph,frame:[1280,720],clipSeconds:receipt.clipSeconds,
     sourceAudioSeconds:receipt.sourceDuration,adjustedAudioSeconds:receipt.adjustedDuration,
-    trimmedAudioSeconds:receipt.trimmedDuration,timelineSeconds:receipt.timelineSeconds,
+    trimmedAudioSeconds:receipt.trimmedDuration,timelineSeconds:receipt.timelineSeconds,timelineSpeech:receipt.speechMetric,
     independentAssets:7,realGuiVideoFrame:true,realGuiVideoClip:true,
     realGuiSoundAdjust:true,realGuiSilenceTrim:true,realGuiTimelineExport:true,
     screenshots:['11-gui-video-frame.png','12-gui-video-clip.png','13-gui-sound-adjust.png','14-gui-silence-trim.png','15-gui-timeline-tracks.png','16-gui-timeline-render.png']}
 }
-module.exports={runGuiMedia,checkGuiMediaProject,verifySavedMediaGraph,singleNewAsset}
+module.exports={runGuiMedia,checkGuiMediaProject,verifySavedMediaGraph,singleNewAsset,compareTimelineSpeech}

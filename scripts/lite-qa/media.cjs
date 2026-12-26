@@ -42,6 +42,21 @@ async function mediaCases(page,id,root,resources) {
   console.log('[native QA] media: import MP4 buffer')
   const video = await importFile(page,id,'sample.mp4','video/mp4',fx('video','V-SILENT.mp4'))
   const source = {projectId:id,sourceMediaId:video.id}
+  // Real packaged IPC error, followed by supported work on the same source.
+  // A rejected extraction must not leave an asset row or a partial media file.
+  const ids=async()=>(await api(page,'listMedia',id)).map(a=>a.id).sort()
+  const mediaDir=path.dirname(assetPath(root,id,video))
+  const files=()=>fs.readdirSync(mediaDir).sort()
+  const previousIds=await ids(),previousFiles=files()
+  const failedAudio=await page.evaluate(input=>window.api.extractVideoAudio(input),{
+    ...source,config:{version:2,startMs:0,endMs:1000,format:'wav',sampleRate:44100}
+  })
+  assert.equal(failedAudio?.ok,false,'audio extraction from a picture-only source unexpectedly succeeded')
+  assert.equal(failedAudio.error?.code,'VIDEO_AUDIO_FAILED')
+  assert.match(failedAudio.error.message,/没有音轨/)
+  assert.match(failedAudio.error.message,/带声音|截取画面/)
+  assert.deepEqual(await ids(),previousIds,'failed extraction created a phantom asset')
+  assert.deepEqual(files(),previousFiles,'failed extraction left a partial project media file')
   const frame = await api(page,'extractVideoFrame',{...source,config:{version:2,mode:'custom',timeMs:500,format:'png'}})
   assert.deepEqual(pngSize(fs.readFileSync(assetPath(root,id,frame))),[1280,720])
   const clip = await api(page,'clipVideo',{...source,requireExactRange:true,config:{version:3,startMs:600,endMs:1800,keepVideo:true,keepAudio:false,includeAudio:false,quality:'balanced',audioFormat:'wav',audioSampleRate:48000,extractVocals:false,vocalMode:'fast'}})
@@ -74,6 +89,6 @@ async function mediaCases(page,id,root,resources) {
   const tl=probe(assetPath(root,id,timeline))
   assert.ok(tl.streams.some(s=>s.codec_type==='video'&&s.width===320&&s.height===180)&&tl.streams.some(s=>s.codec_type==='audio'),'missing timeline stream')
   assert.ok(Math.abs(+tl.format.duration-.8)<.25,'bad timeline duration')
-  return {frame:[1280,720],clipSeconds:ds,speechSeconds:dur,adjustedSeconds:adur,trimSeconds,timelineSeconds:+tl.format.duration}
+  return {noAudioFailedClearly:true,noPartialAssetOrFile:true,sameSourceRecovery:true,frame:[1280,720],clipSeconds:ds,speechSeconds:dur,adjustedSeconds:adur,trimSeconds,timelineSeconds:+tl.format.duration}
 }
 module.exports={imageCases,mediaCases,importAudioFile}

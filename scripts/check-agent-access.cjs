@@ -84,7 +84,7 @@ const scope = [
   'src/main/store/db.ts', 'src/main/store/process-lock.ts',
   'src/main/index.ts', 'src/shared/observability/', 'scripts/check-agent-access.cjs'
   , 'src/preload/index.ts', 'src/renderer/src/App.tsx', 'src/renderer/src/pages/CanvasPage.tsx',
-  'src/main/model-host/sqlite-model-host.ts', 'src/main/model-host/flow-model-binding.ts', 'src/main/store/library.repo.ts',
+  'src/main/model-host/sqlite-model-host.ts', 'src/main/model-host/http-validation-adapter.ts', 'src/main/model-host/flow-model-binding.ts', 'src/main/store/library.repo.ts',
   'src/renderer/src/canvas/CanvasEditor.tsx', 'src/renderer/src/stores/save-coordinator.ts',
   'src/renderer/src/canvas/agent-open-receipt.ts', 'src/renderer/src/canvas/canvas-save-session.ts',
   'src/renderer/src/canvas/flow-asset-actions.ts',

@@ -27,7 +27,7 @@ import { buildSeedanceRequestBody, seedanceTasksUrl, buildMiniMaxH3RequestBody, 
 import { isSeedanceGatewayProxy, normalizeVideoGenParams, videoCapabilitiesFor } from '../../shared/video-capabilities'
 import { buildVolcSpeechBody, buildMiniMaxAsyncTtsBody, generateMiniMaxAsyncAudioBuffer } from '../gateway/audio'
 import { buildVoiceCloneBody } from '../gateway/voice'
-import { generateImage, streamText } from 'ai'
+import { generateImage, streamText, type ModelMessage } from 'ai'
 import { createCatalogChatModel, createCatalogImageModel } from '../gateway/factory'
 import { imageCapabilitiesFor } from '../../shared/image-capabilities'
 
@@ -47,6 +47,17 @@ const VISION_PROBE_QUESTION =
   'What is the main color of this image? Reply with only the English color name.'
 const AUDIO_PROBE_QUESTION =
   'Does the attached audio contain a steady audible tone or silence? Reply with exactly tone or silence.'
+const IMAGE_AUDIO_PROBE_QUESTION =
+  'What is the main color of the image and does the attached audio contain a steady audible tone or silence? Reply with exactly two words: the English color name, then tone or silence.'
+const exactProbeAnswer = (answer: string, vision: boolean, audio: boolean): boolean => {
+  // A refusal such as “I cannot see the image; it might be red”, or “not red”,
+  // must never be promoted to verified image input. The synthetic challenge
+  // proves only this sample and protocol, not general perceptual quality.
+  const normalized = answer.trim().replace(/[.。]$/, '').trim().replace(/\s+/g, ' ').toLowerCase()
+  return vision && audio ? /^(?:red|红色?) tone$/u.test(normalized)
+    : vision ? /^(?:red|红色?)$/u.test(normalized)
+    : audio ? normalized === 'tone' : Boolean(normalized)
+}
 const AUDIO_PROBE_WAV = (() => {
   const sampleRate = 16000
   const sampleCount = sampleRate / 2
@@ -197,15 +208,6 @@ async function requestFor(request: ProviderValidationRequest): Promise<{ url: st
     return { url: arkAudioEndpoint(request.connection.baseUrl),
       body: buildArkAudioBody('验证', DEFAULT_SPEECH_CONFIG, '', []) }
   }
-  const vision = wantsImageInput(request.model, request.operation)
-  const audio = wantsAudioInput(request.model, request.operation)
-  // The desktop chat gateway currently sends OpenAI-compatible messages. Do not certify a
-  // native protocol's vision route until its normal execution route accepts the same payload.
-  if (
-    (vision || audio) &&
-    !['openai', 'openai-compatible', 'openrouter', 'custom'].includes(request.connection.protocol)
-  )
-    return null
   if (request.connection.protocol === 'minimax' && request.operation === 'speech.synthesize') {
     const config = { ...DEFAULT_SPEECH_CONFIG, modelId: request.model.modelId }
     return {
@@ -222,41 +224,6 @@ async function requestFor(request: ProviderValidationRequest): Promise<{ url: st
   // native probe (Google generateContent / Anthropic messages) cannot certify it.
   if (['google', 'anthropic'].includes(request.connection.protocol)) return null
   const path = pathFor(request.operation, request.connection.protocol)
-  if ((vision || audio) && path) {
-    const content: JsonRecord[] = [
-      {
-        type: 'text',
-        text: [
-          vision ? VISION_PROBE_QUESTION : '',
-          audio ? AUDIO_PROBE_QUESTION : ''
-        ].filter(Boolean).join(' ')
-      },
-      ...(vision
-        ? [
-            {
-              type: 'image_url',
-              image_url: { url: `data:image/png;base64,${VISION_PROBE_PNG}` }
-            }
-          ]
-        : []),
-      ...(audio
-        ? [
-            {
-              type: 'input_audio',
-              input_audio: { data: AUDIO_PROBE_WAV, format: 'wav' }
-            }
-          ]
-        : [])
-    ]
-    return {
-      url: `${trimUrl(request.connection.baseUrl)}${path}`,
-      body: {
-        model: request.model.modelId,
-        messages: [{ role: 'user', content }],
-        max_tokens: 64
-      }
-    }
-  }
   return path ? { url: `${trimUrl(request.connection.baseUrl)}${path}`, body } : null
 }
 
@@ -475,13 +442,17 @@ async function validateToapisImage(
   }
 }
 
-/** Use the same compatible SSE transport as the production chat/Pi node for
- *  always-thinking GLM 5.3 text models. Some relays do not serve non-stream
- *  probes reliably. Never treat reasoning alone as text or replay a failed
- *  request with a different transport. */
-async function validateGlm53Text(
+/** Validate text and declared multimodal input against the same compatible SSE transport as
+ * the production chat/Pi node. Non-stream success cannot prove streaming works;
+ * a one-token response cap can also strand reasoning models before their answer.
+ * Never treat reasoning alone as text or replay with another transport. Compatible
+ * media review uses the same SDK file parts; specialized media-generation protocols
+ * (speech, video, image) remain unchanged. */
+async function validateCompatibleText(
   request: ProviderValidationRequest,
-  signal: AbortSignal
+  signal: AbortSignal,
+  vision: boolean,
+  audio: boolean
 ): Promise<ProviderValidationFinding> {
   let status: number | undefined
   let dispatched = false
@@ -512,21 +483,29 @@ async function validateGlm53Text(
       status = response.status
       return response
     })
+    const messages: ModelMessage[] = [{
+      role: 'user',
+      content: vision || audio ? [
+        { type: 'text', text: vision && audio ? IMAGE_AUDIO_PROBE_QUESTION : vision ? VISION_PROBE_QUESTION : AUDIO_PROBE_QUESTION },
+        ...(vision ? [{ type: 'file' as const, data: Buffer.from(VISION_PROBE_PNG, 'base64'), mediaType: 'image/png' }] : []),
+        ...(audio ? [{ type: 'file' as const, data: Buffer.from(AUDIO_PROBE_WAV, 'base64'), mediaType: 'audio/wav' }] : [])
+      ] : 'Reply with OK.'
+    }]
     const result = streamText({
       model,
-      messages: [{ role: 'user', content: 'Reply with OK.' }],
+      messages,
       maxOutputTokens: 512,
       maxRetries: 0,
       abortSignal: signal,
       onError: (): void => {}
     })
     let complete = false
-    let substantiveText = false
+    let answer = ''
     for await (const part of result.fullStream) {
       signal.throwIfAborted()
       if (part.type === 'error' || part.type === 'abort' || part.type === 'tool-error')
         return transportFailure()
-      if (part.type === 'text-delta' && part.text.trim()) substantiveText = true
+      if (part.type === 'text-delta') answer += part.text
       if (part.type === 'finish') {
         if (part.finishReason === 'length')
           return failed('模型验证输出被截断，不能确认模型已返回完整正文')
@@ -535,9 +514,14 @@ async function validateGlm53Text(
     }
     signal.throwIfAborted()
     if (!complete) return failed('未收到完整的模型流式响应，不能确认验证通过')
-    if (!substantiveText) substantiveText = Boolean((await result.text).trim())
-    if (!substantiveText) return failed('模型未返回可用正文，不能确认此能力已通过验证')
-    return { status: 'verified', message: '模型已完成流式验证并返回非空正文' }
+    if (!answer.trim()) answer = await result.text
+    if (!answer.trim()) return failed('模型未返回可用正文，不能确认此能力已通过验证')
+    if ((vision || audio) && !exactProbeAnswer(answer, vision, audio))
+      return {
+        ...failed(vision && audio ? '模型未正确识别完整的图片和音频联合测试' : vision ? '图片请求已返回，但模型未正确识别测试图片' : '音频请求已返回，但模型未正确识别测试音调'),
+        action: '检查模型是否支持对应媒体输入及当前连接的多模态请求格式'
+      }
+    return { status: 'verified', message: vision && audio ? '模型已在流式响应中识别测试图片和测试音调' : vision ? '模型已在流式响应中正确识别测试图片' : audio ? '模型已在流式响应中正确识别测试音调' : '模型已完成流式验证并返回非空正文' }
   } catch {
     // Never persist upstream errors/probe payloads, reasoning or credentials.
     return transportFailure()
@@ -673,18 +657,17 @@ export class HttpValidationAdapter implements ProviderAdapter {
       }
     const timeout = AbortSignal.timeout(90_000)
     const signal = request.signal ? AbortSignal.any([request.signal, timeout]) : timeout
-    if (isGlm53TextModel(request) &&
-        !wantsImageInput(request.model, request.operation) &&
-        !wantsAudioInput(request.model, request.operation))
-      return validateGlm53Text(request, signal)
+    if (request.operation === 'text.generate' &&
+        (['openai', 'openai-compatible', 'openrouter', 'custom'].includes(request.connection.protocol) ||
+          isGlm53TextModel(request)))
+      return validateCompatibleText(request, signal, wantsImageInput(request.model, request.operation), wantsAudioInput(request.model, request.operation))
+    // Defense in depth: the raw fallback is never proof of a declared media
+    // input. Any newly introduced transport must explicitly implement a
+    // production-shaped media probe before it can receive verification.
+    if (wantsImageInput(request.model, request.operation) || wantsAudioInput(request.model, request.operation))
+      return { status: 'unsupported', message: '此连接未实现对应媒体输入的正式验证请求' }
     signal.throwIfAborted()
-    const policyBody = glmRequestBody(outgoing.url, outgoing.body)
-    // A declared image/audio capability still needs its own actual media
-    // probe; the pure-text SSE probe above must not certify that capability.
-    const bodyWithPolicy =
-      isGlm53TextModel(request)
-        ? { ...policyBody, max_tokens: 512 }
-        : policyBody
+    const bodyWithPolicy = glmRequestBody(outgoing.url, outgoing.body)
     const response = await fetch(outgoing.url, {
       method: 'POST',
       headers: authHeaders(request),
@@ -736,29 +719,7 @@ export class HttpValidationAdapter implements ProviderAdapter {
     }
     const answer = responseText(body)
     if (!answer.trim()) return { status: 'failed', message: '模型未返回可用正文，不能确认此能力已通过验证' }
-    if (!wantsImageInput(request.model, request.operation) && !wantsAudioInput(request.model, request.operation))
-      return { status: 'verified', message: '模型已返回非空文本' }
-    const visionVerified =
-      !wantsImageInput(request.model, request.operation) || /\bred\b|红/iu.test(answer)
-    const audioVerified =
-      !wantsAudioInput(request.model, request.operation) || /\btone\b/iu.test(answer)
-    if (visionVerified && audioVerified)
-      return {
-        status: 'verified',
-        message:
-          visionVerified && audioVerified &&
-          wantsImageInput(request.model, request.operation) &&
-          wantsAudioInput(request.model, request.operation)
-            ? '模型已识别测试图片并听到测试音调'
-            : visionVerified && wantsImageInput(request.model, request.operation)
-              ? '模型已正确识别测试图片，并返回文本'
-              : '模型已正确识别测试音调，并返回文本'
-      }
-    return {
-      status: 'failed',
-      message: !visionVerified ? '图片请求已返回，但模型未正确识别测试图片' : '音频请求已返回，但模型未正确识别测试音调',
-      action: '检查模型是否支持对应媒体输入及当前连接的多模态请求格式'
-    }
+    return { status: 'verified', message: '模型已返回非空文本' }
   }
 }
 

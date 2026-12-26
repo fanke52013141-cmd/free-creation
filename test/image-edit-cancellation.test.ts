@@ -10,7 +10,7 @@ import type { ProviderConfig } from '@shared/types'
 import { generateImage } from 'ai'
 import { generateImageWithVidu } from '../src/main/gateway/vidu-cli'
 import { generateImageWithDreamina } from '../src/main/gateway/dreamina-cli'
-import { setImageNetworkFetch } from '../src/main/gateway/image'
+import { generateImageEditToAsset, setImageNetworkFetch } from '../src/main/gateway/image'
 import { transformImageEdit } from '../src/main/media/image-edit'
 import { saveBufferAsset } from '../src/main/store/media.repo'
 import { DEFAULT_IMAGE_EDIT_CONFIG } from '../src/shared/image-edit'
@@ -216,3 +216,70 @@ describe('P图 abort propagates without claiming a remote order was revoked', ()
     expect(receipts()).toEqual([])
   })
 })
+
+describe('ToAPIs P图真实参考图格式契约', () => {
+  it.each([
+    ['gemini-2.5-flash-image-preview', 'image/jpeg', '.jpg'],
+    ['gemini-2.5-flash-image-preview', 'image/webp', '.webp'],
+    ['gpt-image-2-vip', 'image/jpeg', '.jpg'],
+    ['gpt-image-2-vip', 'image/webp', '.webp']
+  ] as const)('%s 保留原始 %s 字节、正确 MIME 与独立 PNG 标注', async (model, mime, ext) => {
+    configure('toapis', model)
+    f.provider.baseURL = 'https://api.toapis.cn/v1'
+    const original = createCanvas(32, 32).toBuffer(mime)
+    const src = await saveBufferAsset('p', original, ext, '真实参考图')
+    sourceId = src.id
+    const urls = ['https://files.toapis.com/source-1', 'https://files.toapis.com/source-2']
+    const output = 'https://files.toapis.com/output.png'
+    const captured: { type: string; bytes: Buffer }[] = []
+    let submitted = 0
+    const transport = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      const headers = new Headers(init?.headers)
+      if (url === f.provider.baseURL + '/uploads/images') {
+        const file = (init?.body as FormData).get('file') as Blob
+        captured.push({ type: file.type, bytes: Buffer.from(await file.arrayBuffer()) })
+        return Response.json({ url: urls[captured.length - 1] })
+      }
+      if (url === f.provider.baseURL + '/images/generations') {
+        submitted++
+        const payload = JSON.parse(String(init?.body))
+        expect(payload).toMatchObject(model === 'gpt-image-2-vip'
+          ? { model, resolution: '1k', quality: 'low', reference_images: urls }
+          : { model, metadata: { resolution: '1K' }, image_urls: urls })
+        return Response.json({ id: 'fixture-mime-order', status: 'completed', result: { data: [{ url: output }] } })
+      }
+      if (url === output) {
+        expect(headers.get('authorization')).toBeNull()
+        return new Response(new Uint8Array(png), { headers: { 'content-type': 'image/png' } })
+      }
+      throw new Error('unexpected fixture route')
+    })
+    setImageNetworkFetch(transport as typeof fetch)
+    const result = await transformImageEdit(request())
+    expect(captured).toHaveLength(2)
+    expect(captured[0]).toEqual({ type: mime, bytes: original })
+    expect(captured[1].type).toBe('image/png')
+    expect(captured[1].bytes.subarray(0, 8).toString('hex')).toBe('89504e470d0a1a0a')
+    expect(submitted).toBe(1)
+    expect(transport).toHaveBeenCalledTimes(4)
+    expect(readFileSync(join(f.dir, src.path))).toEqual(original)
+    expect(readFileSync(join(f.dir, result.path))).toEqual(png)
+    expect(result.id).not.toBe(src.id)
+  })
+})
+
+it.each(['gemini-2.5-flash-image-preview', 'gpt-image-2-vip'])(
+  '%s 验证所有参考图片格式后才上传第一张',
+  async model => {
+    configure('toapis', model)
+    f.provider.baseURL = 'https://api.toapis.cn/v1'
+    const reject = vi.fn(async () => { throw new Error('unexpected upload') })
+    setImageNetworkFetch(reject as typeof fetch)
+    await expect(generateImageEditToAsset(request(), [png, Buffer.from('unknown fixture bytes')]))
+      .rejects.toThrow('无法识别参考图片格式')
+    expect(reject).not.toHaveBeenCalled()
+    onlySource()
+    expect(receipts()).toEqual([])
+  }
+)

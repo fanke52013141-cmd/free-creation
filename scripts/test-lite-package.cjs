@@ -10,6 +10,7 @@ const {api,parseArgs,assertLab,checkPalette,nativeExecutable,assetPath,hash,type
 const {gatewayCase,until}=require('./lite-qa/gateway.cjs')
 const {imageCases,mediaCases}=require('./lite-qa/media.cjs')
 const {guiFileReuseViaGui}=require('./lite-qa/gui-file-reuse.cjs')
+const {guiLibraryLifecycle,verifyLibraryReopened}=require('./lite-qa/gui-library-lifecycle.cjs')
 const {runGuiMedia,checkGuiMediaProject}=require('./lite-qa/gui-media.cjs')
 const {guiChatVision}=require('./lite-qa/gui-chat-vision.cjs')
 const {guiAiViaGui}=require('./lite-qa/gui-ai.cjs')
@@ -92,7 +93,7 @@ async function start() {
   assert.ok(fs.readdirSync(opt.evidence).length===0,'Evidence directory must be empty')
   const summary={schema:1,profile:opt.profile,platform:process.platform,arch:process.arch,status:'running',checks:[],notCovered:['real paid vendor output or vendor account/credentials','live third-party text/image/video/audio model output (GUI supplier wires use isolated loopback or in-memory fixtures)','download trust warnings, signing and notarization from a fresh consumer account','iOS/iPadOS and non-native architectures']}
   const save=()=>fs.writeFileSync(path.join(opt.evidence,'summary.json'),JSON.stringify(summary,null,2)+'\n')
-  const stages=['native-environment','cold-process-1','fresh-home-resource-library-model-settings','create-project-and-exclusive-palette','canvas-connect-run-and-readback','real-image-import-crop-split','create-every-allowed-node-and-read-from-disk','capture-find-and-reuse-library-asset-in-another-project','gui-file-import-reuse-reopen','local-provider-pi-queue-and-image-wires','gui-website-ai-process-and-chat','gui-chat-vision-recovery','gui-image-edit',...(opt.profile==='lite-image'?['gui-toapis-image-models']:[]),opt.profile==='lite-media'?'offline-video-frame-clip-audio-vad-timeline':'image-edition-has-no-media-runtime',...(opt.profile==='lite-media'?['gui-local-media-transforms-and-timeline','gui-video-and-speech-generation']:[]),'save-duplicate-independent-project','cold-process-2','cold-process-3']
+  const stages=['native-environment','cold-process-1','fresh-home-resource-library-model-settings','create-project-and-exclusive-palette','canvas-connect-run-and-readback','real-image-import-crop-split','create-every-allowed-node-and-read-from-disk','capture-find-and-reuse-library-asset-in-another-project','gui-library-create-revise-reuse','gui-file-import-reuse-reopen','local-provider-pi-queue-and-image-wires','gui-website-ai-process-and-chat','gui-chat-vision-recovery','gui-image-edit','gui-toapis-image-models',opt.profile==='lite-media'?'offline-video-frame-clip-audio-vad-timeline':'image-edition-has-no-media-runtime',...(opt.profile==='lite-media'?['gui-local-media-transforms-and-timeline','gui-video-and-speech-generation']:[]),'save-duplicate-independent-project','cold-process-2','cold-process-3']
   let app,page,identity,dataRoot,lastStage,launchObserver,bootStarted,interaction,guiFixture,guiImageProject,exactRelay
   const rendererErrors=new Set()
   const rememberError=value=>{for(const code of renderErrorCodes(value))rendererErrors.add(code)}
@@ -136,7 +137,7 @@ async function start() {
     await page.getByRole('button',{name:'打开项目 '+name,exact:true}).click()
     return await extent(expectedId,expectedGraph)
   }
-  let toapis, exe, id, cloneId, originalSha,sourceAssetId,modelsProject,modelNodeIds
+  let toapis, guiLibrary, exe, id, cloneId, originalSha,sourceAssetId,modelsProject,modelNodeIds
   async function boot(n){
     const t=Date.now()
     bootStarted=t
@@ -220,6 +221,10 @@ async function start() {
       assert.ok(inserted.assets.some(a=>hash(fs.readFileSync(assetPath(dataRoot,modelsProject,a)))===originalSha),'library reused bytes are missing or different')
       return {assetStored:true,resourceFound:true,materializedInOtherProject:true,identicalBytes:true}
     })
+    await check('gui-library-create-revise-reuse',async()=>{
+      guiLibrary=await guiLibraryLifecycle({page,home,extent,dataRoot,evidence})
+      return {newResource:true,invalidInputRejected:true,revisionHistory:2,emptyAndFilteredSearch:true,latestRevisionReused:true}
+    })
     await check('gui-file-import-reuse-reopen',()=>guiFileReuseViaGui({app,page,home,open,extent,readPalette,dataRoot,evidence}))
     await check('local-provider-pi-queue-and-image-wires',async()=>{
       const lowLevel=await gatewayCase(page,modelsProject,dataRoot,modelNodeIds)
@@ -241,7 +246,7 @@ async function start() {
     await check('gui-website-ai-process-and-chat',()=>guiAiViaGui({page,home,open,extent,readPalette,dataRoot,evidence}))
     await check('gui-chat-vision-recovery',()=>guiChatVision({page,home,extent,readPalette,dataRoot,evidence}))
     await check('gui-image-edit',()=>guiImageEditViaGui({app,page,home,open,extent,dataRoot,evidence}))
-    if(opt.profile==='lite-image')await check('gui-toapis-image-models',async()=>{
+    await check('gui-toapis-image-models',async()=>{
       toapis=await checkGuiToapis({app,page,home,extent,dataRoot,evidence});return toapis
     })
     await open(source)
@@ -344,7 +349,11 @@ async function start() {
           await home(page)
           guiImageTransforms=checkGuiCropSplitProject(dataRoot,guiImageProject,transforms)
         }
-        if(n===3)await closeOwned()
+        if(n===3){
+          phase('cold-process-3: verify resource versions and reused text after restart')
+          details.libraryReopened=await verifyLibraryReopened({page,home,open,dataRoot,evidence},guiLibrary)
+          await closeOwned()
+        }
         return {...details,reopened:true,nodes:2,edges:1,...(guiImageReopened?{guiImageReopened,guiImageTransforms,exactRelayReopened}:{})}
       })
     }

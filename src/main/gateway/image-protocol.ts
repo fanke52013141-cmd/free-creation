@@ -95,13 +95,9 @@ export async function boundedBytes(res: Response, maxBytes = MAX_IMAGE_BYTES): P
   return Buffer.concat(parts, length)
 }
 
-/** Enforce agreement between payload, declared type, file extension and actual decoder. */
-export async function verifiedImage(
-  buf: Buffer,
-  claimedType?: string
-): Promise<{ buf: Buffer; mime: string; ext: string }> {
-  if (!buf.length || buf.length > MAX_IMAGE_BYTES) throw new Error('生成图片为空或超过大小上限')
-  const mime = buf.subarray(0, 8).equals(Buffer.from('89504e470d0a1a0a', 'hex'))
+/** Recognize raster MIME from its signature rather than a file extension or guessed type. */
+export function imageMimeFromHeader(buf: Buffer): string {
+  return buf.subarray(0, 8).equals(Buffer.from('89504e470d0a1a0a', 'hex'))
     ? 'image/png'
     : buf.subarray(0, 3).equals(Buffer.from('ffd8ff', 'hex'))
       ? 'image/jpeg'
@@ -110,6 +106,15 @@ export async function verifiedImage(
         : /^GIF8[79]a$/.test(buf.toString('ascii', 0, 6))
           ? 'image/gif'
           : ''
+}
+
+/** Enforce agreement between payload, declared type, file extension and actual decoder. */
+export async function verifiedImage(
+  buf: Buffer,
+  claimedType?: string
+): Promise<{ buf: Buffer; mime: string; ext: string }> {
+  if (!buf.length || buf.length > MAX_IMAGE_BYTES) throw new Error('生成图片为空或超过大小上限')
+  const mime = imageMimeFromHeader(buf)
   const declared = claimedType
     ?.split(';')[0]
     ?.trim()

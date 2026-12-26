@@ -317,6 +317,7 @@ export function useChatWorkbench(editor: Editor, shapeId: TLShapeId): ChatWorkbe
     }
     setRunning(true)
     let accepted = false
+    let declinedPaidRerun = false
     let failure: ReturnType<typeof chatFailureKind> | undefined
     try {
       const result = await runNodeManually(
@@ -330,7 +331,12 @@ export function useChatWorkbench(editor: Editor, shapeId: TLShapeId): ChatWorkbe
         guiWorkflowInputOptions
       )
       accepted = result.status === 'done'
-      if (!accepted) failure = chatFailureKind(result.reason ?? '')
+      // Declining the mandatory result-check dialog is a deliberate decision not to submit.
+      // Do not overwrite the earlier provider failure with a synthetic cancellation.
+      declinedPaidRerun =
+        result.status === 'skipped' &&
+        result.reason?.startsWith('原任务可能已经提交或计费。') === true
+      if (!accepted && !declinedPaidRerun) failure = chatFailureKind(result.reason ?? '')
     } catch (error) {
       failure = chatFailureKind(error instanceof Error ? error.message : '')
     } finally {
@@ -339,13 +345,18 @@ export function useChatWorkbench(editor: Editor, shapeId: TLShapeId): ChatWorkbe
       // later turns. Only restore an unchanged pending branch of this exact node.
       if (
         !accepted &&
-        !clearDraft &&
+        (!clearDraft || declinedPaidRerun) &&
         isCurrentNode() &&
         useAppStore.getState().currentProject?.id === project.id &&
         editor.getShape<NodeCardShape>(shapeId)?.props.text === serializeChat(next)
       ) {
         // The original revision is live again; its edit draft becomes visible.
         editor.updateShape({ id: shapeId, type: 'node-card', props: { text: original } })
+        if (clearDraft && declinedPaidRerun) {
+          // This exact newly entered turn was never sent or billed. Restore its original draft.
+          setDraft(draft)
+          setDraftImages(draftImages)
+        }
       } else if (!clearDraft) {
         // The confirmed turn was kept. cancelEdit only clears this exact draft,
         // not a later edit made in another window or conversation.

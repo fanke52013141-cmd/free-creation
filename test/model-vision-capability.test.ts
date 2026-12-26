@@ -49,6 +49,28 @@ function connection(protocol: Connection['protocol'] = 'openai-compatible'): Con
 
 afterEach(() => vi.unstubAllGlobals())
 
+function textProbeSse(content: string, finishReason: string | null = 'stop'): Response {
+  const chunk = (delta: object, finish_reason: string | null) =>
+    'data: ' + JSON.stringify({ id: 'fixture', object: 'chat.completion.chunk', created: 1,
+      model: 'test-model', choices: [{ index: 0, delta, finish_reason }] }) + '\n\n'
+  return new Response(
+    chunk({ role: 'assistant', reasoning_content: 'fixture-hidden-thinking' }, null) +
+    (content ? chunk({ content }, null) : '') +
+    (finishReason === null ? '' : chunk({}, finishReason)) + 'data: [DONE]\n\n',
+    { headers: { 'Content-Type': 'text/event-stream' } }
+  )
+}
+
+function visionRequest(protocol: Connection['protocol'] = 'openai-compatible') {
+  return {
+    connection: { ...connection(protocol), headers: { 'X-Catalog-Probe-Route': 'fixture-private-route' } },
+    model: model(true), operation: 'text.generate' as const,
+    target: { connectionId: 'connection-1', modelId: 'test-model', operation: 'text.generate' as const },
+    secret: 'test-secret'
+  }
+}
+
+
 describe('text model with image input', () => {
   it('requires real GLM text and keeps thinking probes within a small explicit budget', async () => {
     const bodies: Record<string, unknown>[] = []
@@ -96,12 +118,7 @@ describe('text model with image input', () => {
       'fetch',
       vi.fn(async (_url: string, options: RequestInit) => {
         requests.push(JSON.parse(String(options.body)) as Record<string, unknown>)
-        return new Response(
-          JSON.stringify({
-            choices: [{ message: { content: requests.length === 1 ? 'blue' : 'red' } }]
-          }),
-          { status: 200 }
-        )
+        return textProbeSse(requests.length === 1 ? 'blue' : 'red')
       })
     )
     const adapter = new HttpValidationAdapter()
@@ -126,6 +143,63 @@ describe('text model with image input', () => {
     expect(content.find((part) => part.type === 'image_url')?.image_url?.url).toMatch(
       /^data:image\/png;base64,/
     )
+    expect(requests).toHaveLength(2)
+    expect(requests[0]).toMatchObject({ stream: true, max_tokens: 512 })
+  })
+
+  it.each(['openai', 'openai-compatible', 'openrouter', 'custom'] as const)(
+    'validates the exact configured %s streaming vision endpoint and original credential',
+    async (protocol) => {
+      const fetcher = vi.fn(async (_url: string, options: RequestInit) => {
+        const body = JSON.parse(String(options.body))
+        // Reproduce a model that accepts the native SDK stream but rejects a raw non-stream probe.
+        if (!body.stream) return Response.json({ error: 'fixture rejects nonstream' }, { status: 503 })
+        return textProbeSse('Red.')
+      })
+      vi.stubGlobal('fetch', fetcher)
+      const result = await new HttpValidationAdapter().validate(visionRequest(protocol))
+      expect(result.status).toBe('verified')
+      expect(fetcher).toHaveBeenCalledOnce()
+      const [url, options] = fetcher.mock.calls[0]
+      expect(url).toBe('https://example.test/v1/chat/completions')
+      expect(options.redirect).toBe('manual')
+      const headers = new Headers(options.headers)
+      expect(headers.get('authorization')).toBe('Bearer test-secret')
+      expect(headers.get('x-catalog-probe-route')).toBe('fixture-private-route')
+      const body = JSON.parse(String(options.body))
+      expect(body).toMatchObject({ model: 'test-model', stream: true, max_tokens: 512 })
+      expect(body.messages).toHaveLength(1)
+      expect(body.messages[0].content.map((part: { type: string }) => part.type)).toEqual(['text', 'image_url'])
+      expect(body.messages[0].content[1].image_url.url).toMatch(/^data:image\/png;base64,/)
+      expect(JSON.stringify(result)).not.toMatch(/test-secret|fixture-private-route|fixture-hidden-thinking|base64/)
+    }
+  )
+
+  it.each(['not red', 'I cannot see the image; it might be red', '不是红色', 'red or blue', 'blue', '']) (
+    'does not certify misleading or empty visual answer %j', async (answer) => {
+      const fetcher = vi.fn(async (_url: string, options: RequestInit) =>
+        JSON.parse(String(options.body)).stream ? textProbeSse(answer)
+          : Response.json({ choices: [{ message: { content: answer } }] }))
+      vi.stubGlobal('fetch', fetcher)
+      expect((await new HttpValidationAdapter().validate(visionRequest())).status).toBe('failed')
+      expect(fetcher).toHaveBeenCalledOnce()
+    }
+  )
+
+  it.each([
+    ['HTTP 400', () => Response.json({ error: 'test-secret private upstream' }, { status: 400 })],
+    ['redirect', () => new Response('', { status: 302, headers: { location: 'https://foreign.invalid/' } })],
+    ['truncated', () => textProbeSse('red', 'length')],
+    ['no terminal finish', () => textProbeSse('red', null)],
+    ['reasoning only', () => textProbeSse('')],
+    ['non-stream response', () => Response.json({ choices: [{ message: { content: 'red' } }] })]
+  ] as const)('does not certify or retry bad vision transport: %s', async (_kind, response) => {
+    const fetcher = vi.fn(async () => response())
+    vi.stubGlobal('fetch', fetcher)
+    const result = await new HttpValidationAdapter().validate(visionRequest())
+    expect(result.status).toBe('failed')
+    expect(fetcher).toHaveBeenCalledOnce()
+    expect(JSON.stringify(result)).not.toMatch(/test-secret|private upstream|foreign\.invalid|fixture-hidden-thinking/)
   })
 
   it('sends a WAV tone and requires an audio-grounded answer before verification', async () => {
@@ -134,12 +208,7 @@ describe('text model with image input', () => {
       'fetch',
       vi.fn(async (_url: string, options: RequestInit) => {
         requests.push(JSON.parse(String(options.body)) as Record<string, unknown>)
-        return new Response(
-          JSON.stringify({
-            choices: [{ message: { content: requests.length === 1 ? 'silence' : 'tone' } }]
-          }),
-          { status: 200 }
-        )
+        return textProbeSse(requests.length === 1 ? 'I cannot hear a tone' : 'tone')
       })
     )
     const adapter = new HttpValidationAdapter()
@@ -162,6 +231,7 @@ describe('text model with image input', () => {
       }>
     )[0].content
     const audio = content.find((part) => part.type === 'input_audio')?.input_audio
+    expect(requests[0]).toMatchObject({ stream: true, max_tokens: 512 })
     expect(audio?.format).toBe('wav')
     expect(Buffer.from(audio?.data ?? '', 'base64').toString('ascii', 0, 4)).toBe('RIFF')
     expect(JSON.stringify(requests)).not.toContain('test-secret')
@@ -173,9 +243,7 @@ describe('text model with image input', () => {
       'fetch',
       vi.fn(async (_url: string, options: RequestInit) => {
         request = JSON.parse(String(options.body)) as Record<string, unknown>
-        return new Response(JSON.stringify({ choices: [{ message: { content: 'red tone' } }] }), {
-          status: 200
-        })
+        return textProbeSse('red tone')
       })
     )
     const result = await new HttpValidationAdapter().validate({
@@ -194,6 +262,20 @@ describe('text model with image input', () => {
       request!.messages as Array<{ content: Array<{ type: string }> }>
     )[0].content
     expect(content.map((part) => part.type)).toEqual(['text', 'image_url', 'input_audio'])
+    expect(request).toMatchObject({ stream: true, max_tokens: 512 })
+  })
+
+  it.each((['minimax', 'volcengine', 'seedance', 'toapis', 'google', 'anthropic', 'vidu-cli', 'dreamina-cli'] as const).flatMap(protocol =>
+    ([[true, false], [false, true], [true, true]] as const).map(([vision, audio]) => [protocol, vision, audio] as const)
+  ))('refuses media declarations on native/unsupported protocol %s (image %s, audio %s) before any request', async (protocol, vision, audio) => {
+    const fetcher = vi.fn(async () => textProbeSse('red tone'))
+    vi.stubGlobal('fetch', fetcher)
+    const request = visionRequest(protocol)
+    // Even a previously special-cased reasoning model must not escape the protocol guard.
+    request.model = { ...model(vision, audio), modelId: 'glm-5.3' }
+    const result = await new HttpValidationAdapter().validate(request)
+    expect(result.status).toBe('unsupported')
+    expect(fetcher).not.toHaveBeenCalled()
   })
 
   it('invalidates old verification and binding when image input is enabled', () => {
