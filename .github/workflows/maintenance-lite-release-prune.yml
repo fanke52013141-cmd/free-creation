@@ -1,0 +1,61 @@
+name: Remove five superseded Lite draft releases
+on:
+  push:
+    branches: ['maintenance/lite-release-prune-20261226']
+permissions:
+  contents: write
+jobs:
+  prune-approved-old-drafts:
+    if: github.repository == 'fanke52013141-cmd/free-creation' && github.ref == 'refs/heads/maintenance/lite-release-prune-20261226'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Keep the existing newest draft, delete only five exact superseded draft objects
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          node <<'NODE'
+          const {execFileSync}=require('node:child_process')
+          const assert=require('node:assert/strict')
+          const repo='fanke52013141-cmd/free-creation'
+          assert.equal(process.env.GITHUB_REPOSITORY,repo)
+          assert.equal(process.env.GITHUB_REF,'refs/heads/maintenance/lite-release-prune-20261226')
+          const kept=[498063382,'ffacc61f92805ccb8179ccfeee26d0fcc6605afe']
+          const obsolete=[
+            [498024772,'333c74c195fd66b199071aff80a2213b4a410ad7'],
+            [496899460,'d347ae9fbf0442e2837f4ac17cc3c7076a427b23'],
+            [496953851,'aa7f6fdfc255b2ee53e0d510293d8767c7aec78a'],
+            [496768908,'1758ad26b577085485fa5a15010b965a2ae9839f'],
+            [495873603,'a22ab2e05d4ecf6820bf4829a8f3154d5dcdb1a0']
+          ]
+          function get(id){return JSON.parse(execFileSync('gh',['api','repos/'+repo+'/releases/'+id],{encoding:'utf8'}))}
+          function identity([id,sha],r){
+            assert.equal(r.id,id);assert.equal(r.draft,true);assert.equal(r.target_commitish,sha)
+            assert.equal(r.tag_name,'lite-portable-'+sha.slice(0,12));assert.equal(r.name,'Free Creation Lite · '+sha.slice(0,12))
+            assert.equal(r.body.split(/\r?\n/)[0],'内测便携包（非公开草稿），来源提交：'+sha)
+          }
+          function current(){
+            const r=get(kept[0]);identity(kept,r)
+            const expected=[
+              ['Free-Creation-lite-image-macos-arm64-ffacc61f9280.zip',197349569,'8ce297b6413ff2fe4b5ae07a9307a267093b44704ae8ca6273c8b0434bd3fa0e'],
+              ['Free-Creation-lite-image-windows-x64-ffacc61f9280.zip',218337649,'243c82cbeba444a8a2839885bfdea91c1ec51cbcbd40e820afe4660c5a5ec264'],
+              ['Free-Creation-lite-media-macos-arm64-ffacc61f9280.zip',261198482,'a0f616cbacdf977ccb23c2aaf28f47cdbb231f0b0d3f4807e942f56225097cfc'],
+              ['Free-Creation-lite-media-windows-x64-ffacc61f9280.zip',290235971,'683075e6da8f88467a4b0c6c9dde89dc59b8644e173fb01a44a17d69752f9722']
+            ]
+            assert.equal(r.assets.length,4)
+            for(const [name,size,digest] of expected) assert.ok(r.assets.some(a=>a.name===name&&a.size===size&&a.digest==='sha256:'+digest&&a.state==='uploaded'))
+          }
+          current()
+          for(const entry of obsolete)identity(entry,get(entry[0]))
+          for(const entry of obsolete){
+            current();identity(entry,get(entry[0]))
+            execFileSync('gh',['api','--method','DELETE','repos/'+repo+'/releases/'+entry[0]],{stdio:'inherit'})
+            console.log('Removed obsolete draft release '+entry[0])
+          }
+          current()
+          const listed=JSON.parse(execFileSync('gh',['api','--paginate','--slurp','repos/'+repo+'/releases?per_page=100'],{encoding:'utf8'})).flat()
+          for(const [id] of obsolete)assert.ok(!listed.some(r=>r.id===id))
+          assert.ok(listed.some(r=>r.id===kept[0]))
+          console.log('Verified old five draft objects absent; kept release '+kept[0]+'. Tags, source history, CI artifacts unchanged.')
+          NODE
