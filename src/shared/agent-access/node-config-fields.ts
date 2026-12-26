@@ -29,7 +29,7 @@ import { DEFAULT_SOUND_ADJUST_CONFIG } from '../sound-adjust'
 import { ARK_AUDIO_MODEL, DEFAULT_SPEECH_CONFIG, SPEECH_BACKENDS, isSpeechLanguageBoostSupported } from '../speech'
 import { VIDU_GIF_PRESETS } from '../vidu-models'
 import { videoCapabilitiesFor } from '../video-capabilities'
-import { AI_PROCESS_MAX_OUTPUT_TOKENS } from '../engine/ai-process-limits'
+import { AI_PROCESS_DEFAULT_OUTPUT_TOKENS, AI_PROCESS_MAX_OUTPUT_TOKENS } from '../engine/ai-process-limits'
 
 const opt = <T extends z.ZodRawShape>(shape: T): z.ZodType => z.looseObject(shape).partial()
 const bool = z.boolean()
@@ -286,7 +286,7 @@ const defaultsByType: Readonly<Record<string, Record<string, string | number | b
     volumePercent: DEFAULT_SOUND_ADJUST_CONFIG.volumePercent,
     targetDurationMs: DEFAULT_SOUND_ADJUST_CONFIG.targetDurationMs
   },
-  'ai-process': { mode: 'text', temperature: 0.7, maxTokens: AI_PROCESS_MAX_OUTPUT_TOKENS }
+  'ai-process': { mode: 'text', temperature: 0.7, maxTokens: AI_PROCESS_DEFAULT_OUTPUT_TOKENS }
 }
 const schemaCache = new Map<string, Record<string, unknown>>()
 

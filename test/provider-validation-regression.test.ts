@@ -127,11 +127,99 @@ it('only verifies text from compatible routes and does not claim an audio test',
   expect(result.message).not.toContain('音调')
   expect(fetcher.mock.calls[0][0]).toBe(saved.baseUrl + '/chat/completions')
   expect(fetcher.mock.calls[0][1].headers['X-Catalog-Route']).toBe('private-value')
+  expect(JSON.parse(fetcher.mock.calls[0][1].body).max_tokens).toBe(1)
   for (const protocol of ['google', 'anthropic'] as Connection['protocol'][]) {
     host().saveConnection({ ...saved, protocol })
     expect((await service.validateModel(...target)).status).toBe('unsupported')
   }
   expect(fetcher).toHaveBeenCalledOnce()
+})
+
+function glmProbeSse(modelId: string, content: string, finish: string | null): Response {
+  const chunk = (delta: object, finish_reason: string | null) =>
+    'data: ' + JSON.stringify({
+      id: 'fixture', object: 'chat.completion.chunk', created: 1, model: modelId,
+      choices: [{ index: 0, delta, finish_reason }]
+    }) + '\n\n'
+  return new Response(
+    chunk({ role: 'assistant', reasoning_content: 'fixture-private-reasoning' }, null) +
+    (content ? chunk({ content }, null) : '') +
+    (finish === null ? '' : chunk({}, finish)) + 'data: [DONE]\n\n',
+    { headers: { 'Content-Type': 'text/event-stream' } }
+  )
+}
+
+it.each(['glm-5.3', 'glm-5.3-flash', 'GLM-5.3-FLASH'])(
+  'verifies reasoning-model relay %s using one bounded substantive-text probe',
+  async (modelId) => {
+    // A prior live relay reply to the 1-token probe was HTTP 200, finish_reason
+    // length, with only reasoning and no answer. Reproduce both branches here
+    // without contacting a live service. A larger non-stream probe later
+    // produced HTTP 503; the relay's normal streaming node calls worked.
+    host().saveConnection({ ...saved, baseUrl: 'https://glm-relay.invalid/v1' })
+    host().saveModel({ ...definition, modelId })
+    const fetcher = vi.fn(async (_url: string, options: RequestInit) => {
+      const body = JSON.parse(String(options.body))
+      if (body.max_tokens === 1)
+        return Response.json({
+          choices: [{ message: { content: '', reasoning_content: 'fixture-private-reasoning' }, finish_reason: 'length' }]
+        })
+      if (!body.stream) return Response.json({ error: 'fixture 503' }, { status: 503 })
+      return glmProbeSse(modelId, 'OK', 'stop')
+    })
+    vi.stubGlobal('fetch', fetcher)
+    const service = runtime(host())
+    service.register(new HttpValidationAdapter())
+    const result = await service.validateModel(...target)
+    expect(result.status).toBe('verified')
+    expect(fetcher).toHaveBeenCalledOnce()
+    const [url, options] = fetcher.mock.calls[0]
+    expect(url).toBe('https://glm-relay.invalid/v1/chat/completions')
+    expect(options).toMatchObject({ method: 'POST', redirect: 'manual' })
+    const headers = new Headers(options.headers)
+    expect(headers.get('authorization')).toBe('Bearer fixture-only')
+    expect(headers.get('x-catalog-route')).toBe('private-value')
+    expect(headers.get('content-type')).toBe('application/json')
+    const body = JSON.parse(String(options.body))
+    expect(body).toMatchObject({
+      model: modelId,
+      messages: [{ role: 'user', content: 'Reply with OK.' }],
+      max_tokens: 512,
+      stream: true
+    })
+    expect(body).not.toHaveProperty('thinking')
+    expect(body).not.toHaveProperty('reasoning_effort')
+    expect(body).not.toHaveProperty('tools')
+    const validation = await host().getValidation(...target)
+    expect(validation?.status).toBe('verified')
+    const catalog = await listVerifiedProviders()
+    expect(catalog[0].models[0].id).toBe(modelId)
+    expect(JSON.stringify({ result, validation, catalog })).not.toMatch(
+      /fixture-only|private-value|fixture-private-reasoning/
+    )
+  }
+)
+
+it.each([
+  ['reasoning-only stop', () => glmProbeSse('glm-5.3-flash', '', 'stop')],
+  ['reasoning-only length', () => glmProbeSse('glm-5.3-flash', '', 'length')],
+  ['missing terminal finish', () => glmProbeSse('glm-5.3-flash', 'partial', null)],
+  ['HTTP 503', () => Response.json({ error: 'fixture-only private-value' }, { status: 503 })]
+] as const)('does not certify or automatically resend failed GLM stream: %s', async (kind, response) => {
+  host().saveModel({ ...definition, modelId: 'glm-5.3-flash' })
+  const fetcher = vi.fn().mockResolvedValueOnce(response())
+  vi.stubGlobal('fetch', fetcher)
+  const service = runtime(host())
+  service.register(new HttpValidationAdapter())
+  const result = await service.validateModel(...target)
+  expect(result.status).toBe('failed')
+  expect(fetcher).toHaveBeenCalledOnce()
+  expect(JSON.parse(fetcher.mock.calls[0][1].body)).toMatchObject({ max_tokens: 512, stream: true })
+  if (kind === 'HTTP 503') expect(result.message).toContain('503')
+  expect(await listVerifiedProviders()).toEqual([])
+  expect(JSON.stringify({ result, validation: await host().getValidation(...target) })).not.toMatch(
+    /fixture-only|private-value|fixture-private-reasoning/
+  )
 })
 
 it.each([

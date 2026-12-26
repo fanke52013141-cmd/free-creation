@@ -9,6 +9,7 @@ test('exact relay native harness transport is synthetic, denies network bypass a
   const url='https://api.999555999.com/v1/images/generations'
   const b64=fs.readFileSync(fixturePng).toString('base64')
   const cases=[{ratio:'16:9',prompt:'landscape'},{ratio:'4:3',prompt:'native fallback'}]
+  const exactValidationPrompt='One blue ceramic cup on white, no lettering.'
   let originalCalls=0,guard
   const net={fetch:()=>{originalCalls++;throw new Error('unexpected real transport')}}
   const originalGlobalFetch=globalThis.fetch
@@ -16,21 +17,26 @@ test('exact relay native harness transport is synthetic, denies network bypass a
   const session={defaultSession:{webRequest:{onBeforeRequest:(filter,callback)=>{
     assert.deepEqual(filter,{urls:['http://*/*','https://*/*']});guard=callback
   }}}}
-  const send=(p)=>net.fetch(url,{method:'POST',redirect:'error',headers:{Authorization:'Bearer '+key,'Content-Type':'application/json'},body:JSON.stringify({model:modelId,n:1,prompt:p,size:'1536x1024'})})
+  const opts=(p,size)=>({method:'POST',redirect:'error',headers:{Authorization:'Bearer '+key,'Content-Type':'application/json'},body:JSON.stringify({model:modelId,n:1,prompt:p,size})})
+  const send=(p)=>net.fetch(url,opts(p,'1536x1024'))
   try{
-    installExactRelayTransport({net,session},{url,model:modelId,key,cases,b64})
+    installExactRelayTransport({net,session},{url,model:modelId,key,cases,b64,validationPrompt:exactValidationPrompt})
+    const probe=await globalThis.fetch(url,opts(exactValidationPrompt,'1024x1024'))
+    assert.equal(probe.status,200)
+    assert.deepEqual(await probe.json(),{data:[{b64_json:b64}]})
     for(const item of cases){
       const res=await send(item.prompt)
       assert.equal(res.status,200)
       assert.deepEqual(await res.json(),{data:[{b64_json:b64}]})
     }
-    assert.deepEqual(globalThis.__fcQaExactRelay.state,{requests:2,invalid:0,blockedNetwork:0,completed:['16:9','4:3']})
+    assert.deepEqual(globalThis.__fcQaExactRelay.state,{requests:3,validation:1,generation:2,invalid:0,blockedNetwork:0,completed:['16:9','4:3']})
     assert.equal((await send(cases[0].prompt)).status,422)
+    assert.equal((await globalThis.fetch(url,opts(exactValidationPrompt,'1024x1024'))).status,422)
     guard({url:'http://127.0.0.1:12345/fixture'},result=>assert.deepEqual(result,{cancel:false}))
     guard({url},result=>assert.deepEqual(result,{cancel:true}))
     guard({url:'https://unrelated.example.invalid/'},result=>assert.deepEqual(result,{cancel:true}))
-    await assert.rejects(globalThis.fetch(url),/blocked non-loopback/)
-    assert.deepEqual(globalThis.__fcQaExactRelay.state,{requests:3,invalid:1,blockedNetwork:3,completed:['16:9','4:3']})
+    await assert.rejects(globalThis.fetch('https://unrelated.example.invalid/'),/blocked non-loopback/)
+    assert.deepEqual(globalThis.__fcQaExactRelay.state,{requests:5,validation:1,generation:3,invalid:2,blockedNetwork:3,completed:['16:9','4:3']})
     assert.equal(originalCalls,0)
   }finally{delete globalThis.__fcQaExactRelay;globalThis.fetch=originalGlobalFetch}
 })

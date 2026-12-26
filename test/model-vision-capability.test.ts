@@ -56,18 +56,16 @@ describe('text model with image input', () => {
       'fetch',
       vi.fn(async (_url: string, options: RequestInit) => {
         bodies.push(JSON.parse(String(options.body)))
+        const chunk = (delta: object, finish_reason: string | null) =>
+          'data: ' + JSON.stringify({
+            id: 'fixture', object: 'chat.completion.chunk', created: 1, model: 'glm-5.3',
+            choices: [{ index: 0, delta, finish_reason }]
+          }) + '\n\n'
         return new Response(
-          JSON.stringify({
-            choices: [
-              {
-                message: {
-                  content: bodies.length === 1 ? '' : 'OK',
-                  reasoning_content: 'private-reasoning'
-                }
-              }
-            ]
-          }),
-          { status: 200 }
+          chunk({ role: 'assistant', reasoning_content: 'private-reasoning' }, null) +
+          (bodies.length === 1 ? '' : chunk({ content: 'OK' }, null)) +
+          chunk({}, bodies.length === 1 ? 'length' : 'stop') + 'data: [DONE]\n\n',
+          { status: 200, headers: { 'Content-Type': 'text/event-stream' } }
         )
       })
     )
@@ -86,7 +84,8 @@ describe('text model with image input', () => {
     expect((await adapter.validate(request)).status).toBe('failed')
     expect((await adapter.validate(request)).status).toBe('verified')
     expect(bodies[0]).toMatchObject({
-      max_tokens: 256,
+      max_tokens: 512,
+      stream: true,
       thinking: { type: 'enabled' },
       reasoning_effort: 'low'
     })

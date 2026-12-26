@@ -25,13 +25,15 @@ import { buildSeedanceRequestBody, seedanceTasksUrl, buildMiniMaxH3RequestBody, 
 import { isSeedanceGatewayProxy, normalizeVideoGenParams, videoCapabilitiesFor } from '../../shared/video-capabilities'
 import { buildVolcSpeechBody, buildMiniMaxAsyncTtsBody, generateMiniMaxAsyncAudioBuffer } from '../gateway/audio'
 import { buildVoiceCloneBody } from '../gateway/voice'
-import { generateImage } from 'ai'
-import { createCatalogImageModel } from '../gateway/factory'
+import { generateImage, streamText } from 'ai'
+import { createCatalogChatModel, createCatalogImageModel } from '../gateway/factory'
 import { imageCapabilitiesFor } from '../../shared/image-capabilities'
 
 type JsonRecord = Record<string, unknown>
 
 const trimUrl = (value: string): string => value.replace(/\/+$/, '')
+const isGlm53TextModel = (request: ProviderValidationRequest): boolean =>
+  request.operation === 'text.generate' && /^glm-5\.3(?:-flash)?$/i.test(request.model.modelId)
 
 // Small, opaque, solid-red PNG. A successful HTTP status alone cannot prove image understanding.
 const VISION_PROBE_PNG =
@@ -336,6 +338,75 @@ function responseMessage(status: number, body: string): ProviderValidationFindin
   }
 }
 
+/** Use the same compatible SSE transport as the production chat/Pi node for
+ *  always-thinking GLM 5.3 text models. Some relays do not serve non-stream
+ *  probes reliably. Never treat reasoning alone as text or replay a failed
+ *  request with a different transport. */
+async function validateGlm53Text(
+  request: ProviderValidationRequest,
+  signal: AbortSignal
+): Promise<ProviderValidationFinding> {
+  let status: number | undefined
+  let dispatched = false
+  const failed = (message: string): ProviderValidationFinding => ({ status: 'failed', message })
+  const transportFailure = (): ProviderValidationFinding => {
+    if (signal.aborted)
+      return failed(request.signal?.aborted ? '模型验证已取消' : '模型验证超过 90 秒，未自动重试')
+    if (status === 401 || status === 403)
+      return failed('鉴权或模型权限被拒绝（HTTP ' + status + '）')
+    if (status === 404)
+      return failed('验证端点不存在（HTTP 404），请检查模型 ID 与 API 地址')
+    if (status && status >= 300)
+      return failed('供应商拒绝模型验证请求（HTTP ' + status + '），未自动重试')
+    return failed('模型流式验证请求未完成，未自动重试')
+  }
+  try {
+    const model = createCatalogChatModel({
+      connectionId: request.connection.id,
+      baseURL: trimUrl(request.connection.baseUrl),
+      apiKey: request.secret,
+      headers: request.connection.headers,
+      modelId: request.model.modelId
+    }, async (url, init) => {
+      signal.throwIfAborted()
+      if (dispatched) throw new Error('duplicate probe')
+      dispatched = true
+      const response = await fetch(url, init)
+      status = response.status
+      return response
+    })
+    const result = streamText({
+      model,
+      messages: [{ role: 'user', content: 'Reply with OK.' }],
+      maxOutputTokens: 512,
+      maxRetries: 0,
+      abortSignal: signal,
+      onError: (): void => {}
+    })
+    let complete = false
+    let substantiveText = false
+    for await (const part of result.fullStream) {
+      signal.throwIfAborted()
+      if (part.type === 'error' || part.type === 'abort' || part.type === 'tool-error')
+        return transportFailure()
+      if (part.type === 'text-delta' && part.text.trim()) substantiveText = true
+      if (part.type === 'finish') {
+        if (part.finishReason === 'length')
+          return failed('模型验证输出被截断，不能确认模型已返回完整正文')
+        complete = part.finishReason === 'stop'
+      }
+    }
+    signal.throwIfAborted()
+    if (!complete) return failed('未收到完整的模型流式响应，不能确认验证通过')
+    if (!substantiveText) substantiveText = Boolean((await result.text).trim())
+    if (!substantiveText) return failed('模型未返回可用正文，不能确认此能力已通过验证')
+    return { status: 'verified', message: '模型已完成流式验证并返回非空正文' }
+  } catch {
+    // Never persist upstream errors/probe payloads, reasoning or credentials.
+    return transportFailure()
+  }
+}
+
 /** OpenAI-compatible P图 uses the actual production AI SDK multipart path.
  * No project media or upload helper is involved; this disposable test proves
  * the request and a decodable returned image, not artistic quality. */
@@ -464,6 +535,10 @@ export class HttpValidationAdapter implements ProviderAdapter {
       }
     const timeout = AbortSignal.timeout(90_000)
     const signal = request.signal ? AbortSignal.any([request.signal, timeout]) : timeout
+    if (isGlm53TextModel(request) &&
+        !wantsImageInput(request.model, request.operation) &&
+        !wantsAudioInput(request.model, request.operation))
+      return validateGlm53Text(request, signal)
     const references = new Set<string>()
     if (request.operation === 'image.edit' && request.connection.protocol === 'toapis') {
       // The cost gate lives at both GUI and Agent entry points. Use our own test
@@ -498,9 +573,13 @@ export class HttpValidationAdapter implements ProviderAdapter {
         outgoing.body.quality = 'low'
     }
     signal.throwIfAborted()
-    const bodyWithPolicy = glmRequestBody(outgoing.url, outgoing.body)
-    // A one-token probe cannot establish a usable reply from an always-thinking model.
-    if (bodyWithPolicy !== outgoing.body) bodyWithPolicy.max_tokens = 256
+    const policyBody = glmRequestBody(outgoing.url, outgoing.body)
+    // A declared image/audio capability still needs its own actual media
+    // probe; the pure-text SSE probe above must not certify that capability.
+    const bodyWithPolicy =
+      isGlm53TextModel(request)
+        ? { ...policyBody, max_tokens: 512 }
+        : policyBody
     const response = await fetch(outgoing.url, {
       method: 'POST',
       headers: authHeaders(request),

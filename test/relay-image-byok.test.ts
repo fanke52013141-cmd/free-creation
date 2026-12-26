@@ -8,6 +8,8 @@ import { tmpdir } from 'node:os'
 import { createCanvas, loadImage } from '@napi-rs/canvas'
 import { IPC } from '../src/shared/contracts'
 import { RELAY_IMAGE_BASE, RELAY_IMAGE_MODELS, relayImageCapability } from '../src/shared/relay-image'
+import { matchesModelKey, modelsByModality, resolveFeatureOptionDetailed } from '../src/shared/engine/models'
+import type { GatewayClient } from '../src/shared/engine/gateway-client'
 import { closeDb, getDb } from '../src/main/store/db'
 import { SqliteModelHost } from '../src/main/model-host/sqlite-model-host'
 import { createDesktopModelRuntime } from '../src/main/model-host/runtime'
@@ -93,12 +95,74 @@ afterEach(async () => {
 })
 
 describe('relay BYOK with actual persisted catalog and image gateway',()=>{
+  it('keeps both old exact-relay siblings runnable across partial verification and no alias for a changed account',async()=>{
+    const input={id:'Qu-fixture',name:'Picture connection',specId:'relay',baseURL:RELAY_IMAGE_BASE,apiKey:key,
+      models:[{id:body.model,modality:'image'},{id:'gpt-image-2.5',modality:'image'}]} as const
+    const saved=await ipc(IPC.gateway.saveProvider,input)
+    expect(saved.ok).toBe(true)
+    const oldId=saved.data.id, catalogId='legacy-'+oldId
+    const model=host.listModels(catalogId).find(m=>m.modelId===body.model)!
+    const validation={connectionId:catalogId,modelDefinitionId:model.id,operation:'image.generate',allowCost:true}
+    expect((await ipc(IPC.models.validate,validation)).data?.status).toBe('verified')
+    const settings=(await ipc(IPC.gateway.providers)).data
+    const selected=async(id:string, providers=settings)=> (await resolveFeatureOptionDetailed(
+      {} as GatewayClient,providers,'image.generate','image.generate',oldId+'::'+id)).option
+    expect(settings.find((p:any)=>p.id===catalogId)?.legacyProviderId).toBe(oldId)
+    // A partial editable legacy row must retain the complete model list, or the
+    // next settings save could delete the verified sibling's definition.
+    expect(settings.find((p:any)=>p.id===oldId)?.models.map((m:any)=>m.id).sort())
+      .toEqual([body.model,'gpt-image-2.5'].sort())
+    expect((await selected(body.model))?.provider.id).toBe(catalogId)
+    expect((await selected('gpt-image-2.5'))?.provider.id).toBe(oldId)
+    expect((await getProvider(catalogId))?.apiKey).toBe(key)
+    // A deliberate catalog account change is not equivalent to the old account.
+    const otherAccount='fixture-relay-other-account-00003'
+    await host.saveConnection({...host.listConnections().find(c=>c.id===catalogId)!,apiKey:otherAccount})
+    expect((await ipc(IPC.models.validate,validation)).data?.status).toBe('verified')
+    const after=(await ipc(IPC.gateway.providers)).data
+    expect(after.find((p:any)=>p.id===catalogId)?.legacyProviderId).toBeUndefined()
+    expect(after.find((p:any)=>p.id===oldId)?.models.map((m:any)=>m.id).sort())
+      .toEqual([body.model,'gpt-image-2.5'].sort())
+    expect((await selected(body.model,after))?.provider.id).toBe(oldId)
+    expect((await getProvider(oldId))?.apiKey).toBe(key)
+    expect((await getProvider(catalogId))?.apiKey).toBe(otherAccount)
+    expect(wire).toHaveBeenCalledTimes(2)
+  })
+  it.each(['manual-extra-model','legacy-id-collision'] as const)('does not prove a relay migration for %s',async scenario=>{
+    const oldId='Qu-fixture', catalogId='legacy-'+oldId
+    await saveProvider({id:oldId,name:'Picture connection',specId:'relay',baseURL:RELAY_IMAGE_BASE,apiKey:key,
+      models:[{id:body.model,modality:'image'}]})
+    const model=host.listModels(catalogId)[0]
+    const validate=async(definitionId:string)=>ipc(IPC.models.validate,{
+      connectionId:catalogId,modelDefinitionId:definitionId,operation:'image.generate',allowCost:true})
+    expect((await validate(model.id)).data?.status).toBe('verified')
+    expect((await ipc(IPC.gateway.executableProviders)).data[0].legacyProviderId).toBe(oldId)
+    if(scenario==='manual-extra-model'){
+      const added=host.saveModel({id:'manually-added-fixture',connectionId:catalogId,modelId:'gpt-image-2.5',
+        name:'Extra model',capabilities:[relayImageCapability()]})
+      expect((await validate(added.id)).data?.status).toBe('verified')
+    }else{
+      await host.saveConnection({id:oldId,name:'Different catalog connection',protocol:'openai-compatible',
+        baseUrl:RELAY_IMAGE_BASE,apiKey:'fixture-unrelated-account-00004'})
+      expect(await getProvider(oldId)).toBeNull()
+    }
+    const settings=(await ipc(IPC.gateway.providers)).data
+    expect(settings.find((p:any)=>p.id===catalogId)?.legacyProviderId).toBeUndefined()
+    if(scenario==='manual-extra-model'){
+      expect(settings.find((p:any)=>p.id===oldId)?.models.map((m:any)=>m.id)).toEqual([body.model])
+      const extraOld=(await resolveFeatureOptionDetailed({} as GatewayClient,settings,'image.generate','image.generate',oldId+'::gpt-image-2.5')).option
+      expect(extraOld).toBeNull()
+    }
+  })
   it('legacy UI save → unverified image-only model → explicit validation → actual node-generation IPC; no account switching or egress',async()=>{
     const input={id:'chosen-relay',name:'Picture connection',specId:'relay',baseURL:RELAY_IMAGE_BASE,apiKey:key,
       models:[{id:body.model,modality:'image'}]} as const
     const saved=await ipc(IPC.gateway.saveProvider,input)
     expect(saved.ok, JSON.stringify(saved.error)).toBe(true)
     const id='legacy-'+saved.data.id
+    const oldModelKey=saved.data.id+'::'+body.model
+    expect(modelsByModality((await ipc(IPC.gateway.providers)).data,'image')
+      .find(option=>matchesModelKey(option,oldModelKey))?.provider.id).toBe(saved.data.id)
     const model=host.listModels(id)[0]
     expect(model.capabilities).toEqual([relayImageCapability()])
     expect(model.validation?.['image.generate']).toBeUndefined()
@@ -117,7 +181,15 @@ describe('relay BYOK with actual persisted catalog and image gateway',()=>{
     expect(wire).toHaveBeenCalledTimes(1)
     const listed=await ipc(IPC.gateway.executableProviders)
     expect(listed.data).toMatchObject([{id,specId:'image-relay-999',hasApiKey:true,models:[{id:body.model,modality:'image',operations:['image.generate']}]}])
-    const props={projectId:'fixture-project',providerId:id,modelId:body.model,prompt:body.prompt,size:body.size}
+    // An existing project created before verification already has the old key.
+    // The real renderer summary and executor must both continue resolving it.
+    const afterValidation=(await ipc(IPC.gateway.providers)).data
+    const resolution=await resolveFeatureOptionDetailed({} as GatewayClient,afterValidation,'image.generate','image.generate',oldModelKey)
+    expect((await getProvider(saved.data.id))?.apiKey).toBe(key)
+    expect(modelsByModality(afterValidation,'image').find(option=>matchesModelKey(option,oldModelKey))?.provider.id).toBe(id)
+    expect(resolution.option?.provider.id).toBe(id)
+    expect(listed.data[0].legacyProviderId).toBe(saved.data.id)
+    const props={projectId:'fixture-project',providerId:resolution.option!.provider.id,modelId:resolution.option!.model.id,prompt:body.prompt,size:body.size}
     const asset=await ipc(IPC.gateway.imageGenerate,props,'fixture-request-001')
     expect(asset.ok,JSON.stringify(asset.error)).toBe(true)
     expect(await readFile(join(dir,asset.data.path))).toEqual(png)

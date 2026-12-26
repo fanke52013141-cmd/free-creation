@@ -162,6 +162,36 @@ async function migratedCliId(config: ProviderConfig): Promise<string | undefined
   return await readProviderSecret(legacyId, row.api_key_ref, row.base_url, config.baseURL) === config.apiKey ? legacyId : undefined
 }
 
+/** The fixed image relay has a locally saved provider and a separately verified
+ * catalog projection. Preserve the old project key only when they still name
+ * the same endpoint, credential and managed definitions. A similar name or
+ * model ID alone never establishes an account identity. */
+async function migratedRelayImageId(config: ProviderConfig): Promise<string | undefined> {
+  if (config.specId !== 'image-relay-999' || !isRelayImageBase(config.baseURL) ||
+      !config.id.startsWith('legacy-') || !config.apiKey) return
+  const legacyId = config.id.slice('legacy-'.length)
+  if (!legacyId) return
+  const row = getDb().prepare(`SELECT * FROM providers WHERE id = ?
+    AND NOT EXISTS (SELECT 1 FROM model_connections WHERE id = ?)`).get(legacyId, legacyId) as ProviderRow | undefined
+  if (!row || row.base_url !== config.baseURL ||
+      !['relay', 'openai', 'image-relay-999'].includes(row.spec_id)) return
+  const legacyModels = toConfig(row, '').models
+  const definitions = getDb().prepare(`SELECT id, model_id FROM model_definitions WHERE connection_id = ?`)
+    .all(config.id) as Array<{ id: string; model_id: string }>
+  // A provider-wide alias must not expose model IDs which were never part of
+  // the old provider, nor be established by a manually added definition.
+  if (!config.models.length || !config.models.every(model =>
+    legacyModels.some(old => old.id === model.id && old.modality === model.modality) &&
+    definitions.some(def => def.model_id === model.id &&
+      def.id === `legacy-${legacyId}-${model.id}`.replace(/[^a-zA-Z0-9_-]/g, '_')))) return
+  const legacyKey = await readProviderSecret(legacyId, row.api_key_ref, row.base_url, config.baseURL)
+  return legacyKey === config.apiKey ? legacyId : undefined
+}
+
+async function migratedProviderId(config: ProviderConfig): Promise<string | undefined> {
+  return config.specId === 'image-relay-999' ? migratedRelayImageId(config) : migratedCliId(config)
+}
+
 function catalogEntries(onlyId?: string): Array<{ row: CatalogRow; config: ProviderConfig }> {
   const grouped = new Map<string, { row: CatalogRow; config: ProviderConfig }>()
   for (const row of catalogRows(onlyId)) {
@@ -198,7 +228,7 @@ async function catalogConfigs(onlyId?: string, targetUrl?: string): Promise<Prov
   for (const { row, config } of catalogEntries(onlyId)) {
     if (row.protocol !== 'dreamina-cli')
       config.apiKey = await readConnectionSecret(config.id, row.secret_ref, config.baseURL, targetUrl ?? config.baseURL)
-    const migrated = await migratedCliId(config)
+    const migrated = await migratedProviderId(config)
     if (migrated) config.legacyProviderId = migrated
     configs.push(config)
   }
@@ -215,7 +245,7 @@ async function catalogSettingsSummaries(): Promise<ProviderSummary[]> {
     if (config.specId === 'image-relay-999' || (row.protocol !== 'dreamina-cli' && (!ref || needsViduIdentity))) {
       config.apiKey = await readConnectionSecret(config.id, row.secret_ref, config.baseURL, config.baseURL)
     }
-    const migrated = await migratedCliId(config)
+    const migrated = await migratedProviderId(config)
     if (migrated) config.legacyProviderId = migrated
     const summary = catalogToSummary(config)
     if (config.specId !== 'image-relay-999' && ref?.kind === 'connection' && ref.id === config.id && !needsViduIdentity && row.protocol !== 'dreamina-cli') {
@@ -523,6 +553,16 @@ export async function listProviders(options?: { metadataOnly?: boolean }): Promi
       const target = migrated.get(`legacy-${provider.id}`)
       if (!target || (target.specId !== provider.specId &&
         !(isRelayImageBase(provider.baseURL) && isRelayImageBase(target.baseURL)))) return provider
+      if (isRelayImageBase(provider.baseURL) && isRelayImageBase(target.baseURL)) {
+        // A partially verified legacy settings row is still editable. Keep its
+        // entire model list so a later save cannot delete verified siblings.
+        // If endpoint/account/definition identity cannot be proven, never hide
+        // this old connection merely because the catalog has a similar model.
+        if (target.legacyProviderId !== provider.id) return provider
+        const allMigrated = provider.models.every(model => target.models.some(entry =>
+          entry.id === model.id && entry.modality === model.modality))
+        return allMigrated ? { ...provider, models: [] } : provider
+      }
       if (cliProtocolForSpec(provider.specId)) {
         // Never return a partial editable CLI draft. Saving just the unverified
         // remainder would remove the already-verified siblings on migration.

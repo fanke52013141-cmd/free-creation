@@ -4,7 +4,7 @@ import { NodePrimaryButton } from '../../../canvas/NodePresentation'
 import { useEffect, useRef, useState } from 'react'
 import { stopEventPropagation, useEditor } from 'tldraw'
 import { CLI_FLOW_PINNED_MAX_BYTES } from '@shared/cli-media-catalog'
-import { isRelayImageCropAspectRatio } from '@shared/relay-image'
+import { isRelayImageBase, isRelayImageCropAspectRatio } from '@shared/relay-image'
 import { useComputedValue } from '../../../canvas/use-computed-value'
 import {
   imageCapabilitiesForProvider,
@@ -73,12 +73,21 @@ export function ImageGenerateBody({ shape }: NodeBodyProps): React.JSX.Element {
   const rawConfig = readNodeConfig(shape)
   const raw = parseJsonObj(rawConfig)
   const data = readImageSelection(raw ?? {})
-  const selectedProviderId = data.providerKey
+  // A verified relay catalog projection and its unverified legacy siblings can
+  // coexist. Resolve an explicit model within that proven provider family
+  // before choosing the provider row, not the first matching alias alone.
+  const exactRelaySelection = data.providerKey && data.modelKey
+    ? options.find((option) =>
+        isRelayImageBase(option.provider.baseURL) &&
+        (option.provider.id === data.providerKey || option.provider.legacyProviderId === data.providerKey) &&
+        matchesModelKey(option, data.modelKey))
+    : undefined
+  const selectedProviderId = exactRelaySelection?.provider.id ?? (data.providerKey
     ? (options.find(
         ({ provider }) =>
           provider.id === data.providerKey || provider.legacyProviderId === data.providerKey
       )?.provider.id ?? data.providerKey)
-    : (resolveExplicitProviderId(options, data) ?? defaultImageProviderId(options))
+    : (resolveExplicitProviderId(options, data) ?? defaultImageProviderId(options)))
   const providerIds = [...new Set(options.map((option) => option.provider.id))]
   const providerModels = options.filter((option) => option.provider.id === selectedProviderId)
   // 显式选择已失效时不得默默使用同一供应商的第一个模型。

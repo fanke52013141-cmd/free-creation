@@ -49,6 +49,20 @@ afterEach(() => {
 })
 
 describe('isolated Lite editions', () => {
+  it.each(names)('%s uses a bounded fresh AI Processing default without changing explicit settings', async (profile) => {
+    await bind(profile)
+    const { AI_PROCESS_DEFAULT_OUTPUT_TOKENS, AI_PROCESS_MAX_OUTPUT_TOKENS } = await import('../src/shared/engine/ai-process-limits')
+    const { parseAiProcess } = await import('../src/shared/engine/ai-process-policy')
+    expect(AI_PROCESS_DEFAULT_OUTPUT_TOKENS).toBe(4096)
+    expect(AI_PROCESS_MAX_OUTPUT_TOKENS).toBe(500_000)
+    expect(parseAiProcess('{}').maxTokens).toBe(4096)
+    expect(parseAiProcess('{"maxTokens":500000}').maxTokens).toBe(500_000)
+  })
+  it('preserves the Full AI Processing default', async () => {
+    await bind(null)
+    const { parseAiProcess } = await import('../src/shared/engine/ai-process-policy')
+    expect(parseAiProcess('{}').maxTokens).toBe(500_000)
+  })
   it.each(names)('%s admits exact build+mode only', (profile) => {
     expect(
       resolveBuildProfile({ CANVAS_BUILD_PROFILE: profile }, { ...selection, mode: profile })

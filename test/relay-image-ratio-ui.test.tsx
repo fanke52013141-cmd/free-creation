@@ -7,6 +7,7 @@ import type { Editor } from 'tldraw'
 import { ImageGenerateBody } from '@renderer/nodes/specs/bodies/image-gen'
 import { useGatewayStore } from '@renderer/stores/gateway'
 import { RELAY_IMAGE_BASE } from '@shared/relay-image'
+import type { ProviderSummary } from '@shared/types'
 import { buildFlowEditor } from './helpers/flowHarness'
 import { registerAllNodeTypes } from './helpers/registerNodes'
 
@@ -45,10 +46,10 @@ afterEach(() => {
 })
 
 const ratioSelect = () => host.querySelector<HTMLSelectElement>('select[aria-label="图片画幅"]')!
-function mount(baseURL: string, config: Record<string, unknown> = {}) {
+function mount(baseURL: string, config: Record<string, unknown> = {}, providers?: ProviderSummary[]) {
   useGatewayStore.setState({
     loaded: true,
-    providers: [{ id: 'fixture', name: 'image fixture', specId: 'relay', baseURL, hasApiKey: true,
+    providers: providers ?? [{ id: 'fixture', name: 'image fixture', specId: 'relay', baseURL, hasApiKey: true,
       createdAt: 0, models: [fixtureModel] }]
   })
   const graph = buildFlowEditor([{ id: 'image', nodeType: 'image-gen', text: 'Fixture prompt', config }])
@@ -99,4 +100,31 @@ it('does not display the fixed endpoint crop policy for another compatible provi
   expect(labels).toContain('16:9')
   expect(labels.join(' ')).not.toContain('裁剪')
   expect(select.title).not.toContain('裁剪')
+})
+
+it.each([
+  ['gpt-image-2.6', 'legacy-Qu-fixture'],
+  ['gpt-image-2.5', 'Qu-fixture']
+] as const)('reopens old key %s even when only one sibling was verified', (modelId, expectedProvider) => {
+  const legacy: ProviderSummary = { id: 'Qu-fixture', name: 'relay fixture', specId: 'relay',
+    hasApiKey: true, baseURL: RELAY_IMAGE_BASE, createdAt: 0,
+    models: [fixtureModel, { ...fixtureModel, id: 'gpt-image-2.5' }] }
+  const catalog: ProviderSummary = { ...legacy, id: 'legacy-Qu-fixture', legacyProviderId: legacy.id,
+    specId: 'image-relay-999', models: [fixtureModel] }
+  const { graph, render } = mount(RELAY_IMAGE_BASE, {
+    modelKey: legacy.id+'::'+modelId, providerKey: legacy.id, aspectRatio: '4:3', size: '1536x1024'
+  }, [catalog, legacy])
+  expect(host.querySelector<HTMLSelectElement>('select[aria-label="选择供应商"]')?.value).toBe(expectedProvider)
+  expect(host.querySelector<HTMLSelectElement>('select[aria-label="图片模型"]')?.value).toBe(expectedProvider+'::'+modelId)
+  expect(ratioSelect().value).toBe('4:3')
+  expect(JSON.parse(graph.node('image')!.props.config).modelKey).toBe(legacy.id+'::'+modelId)
+  act(() => {
+    ratioSelect().value = '16:9'
+    ratioSelect().dispatchEvent(new Event('change', { bubbles: true }))
+  })
+  expect(JSON.parse(graph.node('image')!.props.config)).toMatchObject({
+    modelKey: expectedProvider+'::'+modelId, providerKey: expectedProvider, localCropAspectRatio: '16:9'
+  })
+  render()
+  expect(ratioSelect().value).toBe('16:9')
 })

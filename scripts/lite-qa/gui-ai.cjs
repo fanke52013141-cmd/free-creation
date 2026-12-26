@@ -6,7 +6,8 @@ const http=require('node:http')
 const fs=require('node:fs')
 const path=require('node:path')
 const {until}=require('./gateway.cjs')
-const providerName='Lite GUI text fixture',modelId='lite-gui-text-fixture'
+const providerName='Lite GUI text fixture',modelId='glm-5.3-flash'
+const validationBudget=512,defaultOutputBudget=4096
 const fake='not-a-credential-local-fixture'
 const webpageName='Offline webpage reference'
 const webpageText='FC-GUI-WEB-REFERENCE: a blue ceramic cup on a shelf.'
@@ -14,6 +15,9 @@ const processSystem='FC-GUI-PROCESS-SYSTEM: summarize the supplied reference in 
 const processOutput='FC-GUI-PROCESS-RESULT: blue ceramic cup.'
 const chatPrompt='FC-GUI-CHAT-PROMPT: repeat the supplied summary.'
 const chatOutput='FC-GUI-CHAT-RESULT: blue ceramic cup on a shelf.'
+const chatFollowup='FC-GUI-CHAT-FOLLOWUP: Which color was it?'
+const chatFollowupOutput='FC-GUI-CHAT-FOLLOWUP-RESULT: Blue.'
+const fixtureReasoning='SYNTHETIC-REASONING-FIXTURE'
 
 async function startGuiTextFixture(){
   const counts={validation:0,process:0,chat:0,invalidWire:0,unexpected:0,badAuth:0}
@@ -31,27 +35,38 @@ async function startGuiTextFixture(){
         const body=JSON.parse(Buffer.concat(chunks).toString('utf8'))
         assert.equal(body.model,modelId)
         assert.ok(Array.isArray(body.messages))
-        const user=JSON.stringify(body.messages.filter(m=>m.role==='user'))
+        const users=body.messages.filter(m=>m.role==='user')
+        const user=JSON.stringify(users), lastUser=JSON.stringify(users.at(-1))
+        const assistants=JSON.stringify(body.messages.filter(m=>m.role==='assistant'))
         const system=JSON.stringify(body.messages.filter(m=>m.role==='system'||m.role==='developer'))
-        if(user.includes('Reply with OK.')&&!body.stream){
+        assert.equal(body.stream,true,'GLM validation and actual node requests must use streaming')
+        let output,turnId
+        if(user.includes('Reply with OK.')){
           assert.equal(counts.validation,0);assert.equal(counts.process,0);assert.equal(counts.chat,0)
           assert.equal(body.messages.length,1)
           assert.equal(body.messages[0].content,'Reply with OK.')
+          assert.equal(body.max_tokens,validationBudget,'GLM thinking-aware verification output budget')
           counts.validation++
-          return json(200,{id:'fc-gui-validation',object:'chat.completion',created:1,model:modelId,choices:[{index:0,message:{role:'assistant',content:'OK'},finish_reason:'stop'}],usage:{prompt_tokens:5,completion_tokens:1,total_tokens:6}})
+          output='OK';turnId='fc-gui-validation'
+        }else{
+          assert.equal(counts.validation,1)
+          assert.equal(body.max_tokens,defaultOutputBudget,'fresh Lite node must send the unchanged 4096-token default')
+          if(user.includes(webpageText)&&system.includes(processSystem)&&!user.includes(chatPrompt)){
+            assert.equal(counts.process,0);assert.equal(counts.chat,0)
+            counts.process++;output=processOutput
+          }else if(lastUser?.includes(chatPrompt)&&user.includes(processOutput)){
+            assert.equal(counts.process,1);assert.equal(counts.chat,0)
+            counts.chat++;output=chatOutput
+          }else if(lastUser?.includes(chatFollowup)&&user.includes(chatPrompt)&&assistants.includes(chatOutput)){
+            assert.equal(counts.process,1);assert.equal(counts.chat,1)
+            counts.chat++;output=chatFollowupOutput
+          }else throw Error('missing explicit intent, connected upstream text or prior dialogue')
+          turnId='fc-gui-turn-'+(counts.process+counts.chat)
         }
-        assert.equal(counts.validation,1)
-        assert.equal(body.stream,true,'the actual node must execute a streaming provider request')
-        let output
-        if(user.includes(webpageText)&&system.includes(processSystem)&&!user.includes(chatPrompt)){
-          assert.equal(counts.process,0);assert.equal(counts.chat,0)
-          counts.process++;output=processOutput
-        }else if(user.includes(chatPrompt)&&user.includes(processOutput)){
-          assert.equal(counts.process,1);assert.equal(counts.chat,0)
-          counts.chat++;output=chatOutput
-        }else throw Error('missing explicit intent or connected upstream text')
-        const pieces=[{role:'assistant',content:output},{}].map((delta,i)=>
-          'data: '+JSON.stringify({id:'fc-gui-turn-'+(counts.process+counts.chat),object:'chat.completion.chunk',created:1,model:modelId,choices:[{index:0,delta,finish_reason:i?'stop':null}]})+'\n\n'
+        // GLM streams thinking first; neither the model-verification proof nor
+        // the actual AI processing result may mistake reasoning for final text.
+        const pieces=[{role:'assistant',reasoning_content:fixtureReasoning},{content:output},{}].map((delta,i)=>
+          'data: '+JSON.stringify({id:turnId,object:'chat.completion.chunk',created:1,model:modelId,choices:[{index:0,delta,finish_reason:i===2?'stop':null}],...(i===2?{usage:{prompt_tokens:16,completion_tokens:18,total_tokens:34}}:{})})+'\n\n'
         ).join('')
         res.writeHead(200,{'Content-Type':'text/event-stream'}).end(pieces+'data: [DONE]\n\n')
       }catch{
@@ -65,7 +80,7 @@ async function startGuiTextFixture(){
   return {baseURL:origin+'/v1',webpageURL:origin+'/offline-reference',state:()=>({...counts}),
     close:()=>new Promise(resolve=>{srv.close(resolve);srv.closeAllConnections()})}
 }
-function assertWire(fixture,expected={validation:1,process:1,chat:1}){
+function assertWire(fixture,expected={validation:1,process:1,chat:2}){
   const state=fixture.state()
   assert.deepEqual(state,{...expected,invalidWire:0,unexpected:0,badAuth:0},'validation, processing and dialogue must be unique local requests')
   return state
@@ -215,6 +230,12 @@ async function websiteToAiViaGui(page,fixture,readPalette,evidence){
   assert.equal(await trigger(processSettings,'模型').innerText(),modelId)
   const format=processSettings.getByLabel('输出类型',{exact:true})
   assert.equal(await format.innerText(),'文本')
+  await processSettings.locator('.process-advanced > summary').click()
+  const outputBudget=processSettings.getByRole('spinbutton',{name:'最大输出',exact:true})
+  await outputBudget.waitFor({state:'visible'})
+  assert.equal(await outputBudget.inputValue(),String(defaultOutputBudget),'fresh Lite AI process default is not 4096')
+  // Leave the value unchanged; the mock wire checks the actual token budget.
+  await processSettings.locator('.process-advanced > summary').click()
   await closeNodePanel(page)
   await fit(page)
   await processor.hover()
@@ -241,6 +262,12 @@ async function websiteToAiViaGui(page,fixture,readPalette,evidence){
   await reply.waitFor({timeout:45000})
   await chat.locator('.node-status-success').waitFor({state:'attached',timeout:45000})
   assert.match(await reply.innerText(),/FC-GUI-CHAT-RESULT: blue ceramic cup on a shelf\./)
+  assertWire(fixture,{validation:1,process:1,chat:1})
+  await dialog.getByRole('textbox',{name:'输入消息',exact:true}).fill(chatFollowup)
+  await dialog.getByRole('button',{name:'发送消息',exact:true}).click()
+  const followup=dialog.locator('.chat-float-msg.is-assistant:not(.is-streaming)').filter({hasText:chatFollowupOutput})
+  await followup.waitFor({timeout:45000})
+  await chat.locator('.node-status-success').waitFor({state:'attached',timeout:45000})
   const wire=assertWire(fixture)
   await evidence('23-gui-ai-chat-result')
   await dialog.getByRole('button',{name:'收起对话窗',exact:true}).click()
@@ -270,16 +297,19 @@ function checkGuiAiProject(root,id,fixture,ids){
   const processor=get(ids.processId,'ai-process'),cfg=JSON.parse(processor.props.config)
   assert.equal(cfg.system,processSystem)
   assert.ok(cfg.modelKey?.endsWith('::'+modelId),'AI processing did not persist selected model')
+  assert.ok(cfg.maxTokens===undefined||cfg.maxTokens===defaultOutputBudget,'unexpected persisted AI process output budget')
   const result=JSON.parse(processor.meta.nodeResult)
   assert.equal(result.text,processOutput)
   const chat=JSON.parse(get(ids.chatId,'chat').props.text)
   assert.ok(chat.modelKey?.endsWith('::'+modelId),'dialogue did not persist selected model')
   assert.ok(chat.messages.some(m=>m.role==='user'&&m.content===chatPrompt),'missing actual user message')
   assert.ok(chat.messages.some(m=>m.role==='assistant'&&m.content===chatOutput&&m.completion==='complete'),'missing actual completed assistant reply')
+  assert.ok(chat.messages.some(m=>m.role==='user'&&m.content===chatFollowup),'missing actual follow-up message')
+  assert.ok(chat.messages.some(m=>m.role==='assistant'&&m.content===chatFollowupOutput&&m.completion==='complete'),'missing actual completed follow-up reply')
   for(const [from,to] of [[ids.webId,ids.processId],[ids.processId,ids.chatId]])
     assert.ok(file.edges.some(e=>e.from.nodeId===from&&e.from.portId==='out-text'&&e.to.nodeId===to&&e.to.portId==='in-text'),'missing saved GUI connection')
   assert.equal(file.edges.length,2)
-  return {manualWebpageReferenceSaved:true,actualGuiAiProcess:true,actualGuiDialogue:true,connections:2,artifactId:artifact.id,wire:assertWire(fixture),persistedResults:true,
+  return {manualWebpageReferenceSaved:true,actualGuiAiProcess:true,actualGuiDialogue:true,modelId,validationBudget,defaultOutputBudget,chatTurns:2,connections:2,artifactId:artifact.id,wire:assertWire(fixture),persistedResults:true,
     screenshots:['20-gui-text-model-verified.png','21-gui-website-reference.png','22-gui-ai-process-result.png','23-gui-ai-chat-result.png']}
 }
 async function guiAiViaGui({page,home,open,extent,readPalette,dataRoot,evidence}){
@@ -303,6 +333,7 @@ async function guiAiViaGui({page,home,open,extent,readPalette,dataRoot,evidence}
     console.log('[native QA] chat GUI: reopen saved dialogue via full workbench and floating')
     const dialog=await openFloatingChatFromCard(page,byId(page,receipt.chatId))
     await dialog.locator('.chat-float-msg.is-assistant:not(.is-streaming)').filter({hasText:chatOutput}).waitFor()
+    await dialog.locator('.chat-float-msg.is-assistant:not(.is-streaming)').filter({hasText:chatFollowupOutput}).waitFor()
     assert.equal(await trigger(dialog,'对话模型').innerText(),modelId)
     await evidence('24-gui-ai-reopened')
     await dialog.getByRole('button',{name:'收起对话窗',exact:true}).click()
@@ -312,4 +343,4 @@ async function guiAiViaGui({page,home,open,extent,readPalette,dataRoot,evidence}
     return {...saved,reopened:true,wire:assertWire(fixture),screenshots:[...saved.screenshots,'24-gui-ai-reopened.png']}
   }finally{await fixture.close()}
 }
-module.exports={guiAiViaGui,openFloatingChatFromCard,startGuiTextFixture,assertWire,checkGuiAiProject,modelId,webpageName,webpageText,processSystem,processOutput,chatPrompt,chatOutput}
+module.exports={guiAiViaGui,openFloatingChatFromCard,startGuiTextFixture,assertWire,checkGuiAiProject,modelId,webpageName,webpageText,processSystem,processOutput,chatPrompt,chatOutput,chatFollowup,chatFollowupOutput,fixtureReasoning,validationBudget,defaultOutputBudget}
