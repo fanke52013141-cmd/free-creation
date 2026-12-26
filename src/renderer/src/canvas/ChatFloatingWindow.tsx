@@ -7,6 +7,7 @@ import type { Editor, TLShapeId } from 'tldraw'
 import { useChatFloatingStore } from '../stores/chatFloating'
 import { useNodePanelStore } from '../stores/nodePanel'
 import { Icon, type IconName } from '../components/Icon'
+import { ChatTurnFailure } from './ChatTurnFailure'
 import { ChatImageGallery } from './ChatImageGallery'
 import { ChatImagePreview } from './ChatImagePreview'
 import {
@@ -652,6 +653,7 @@ export function ChatFloatingWindow({
               )}
             </>
           )}
+          <ChatTurnFailure chat={chat} />
         </main>
 
         <ChatComposer chat={chat} floating />

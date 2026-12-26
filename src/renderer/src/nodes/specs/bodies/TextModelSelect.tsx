@@ -12,6 +12,7 @@ export function TextModelSelect({
   ariaLabel = '模型',
   className = 'gen-select',
   modal,
+  requiresImageInput = false,
   menuSide
 }: {
   value: string
@@ -22,6 +23,7 @@ export function TextModelSelect({
   ariaLabel?: string
   className?: string
   modal?: boolean
+  requiresImageInput?: boolean
   menuSide?: 'top' | 'bottom'
 }): React.JSX.Element {
   const { option, options, loading, reason } = useTextModelState(value, featureKey)
@@ -63,8 +65,13 @@ export function TextModelSelect({
         </option>
       )}
       {options.map((entry) => (
-        <option key={entry.key} value={entry.key} data-trigger-label={displayName(entry)}>
-          {entry.label}
+        <option
+          key={entry.key}
+          value={entry.key}
+          disabled={requiresImageInput && !entry.model.verifiedImageInput}
+          data-trigger-label={displayName(entry)}
+        >
+          {entry.label}{requiresImageInput && (entry.model.verifiedImageInput ? ' · 已验证识图' : ' · 未验证识图')}
         </option>
       ))}
     </AppSelect>

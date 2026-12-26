@@ -305,6 +305,8 @@ export interface GatewayModelInfo {
   modality: ModelModality
   /** 已验证且允许节点调用的精确操作；旧供应商记录缺省时保持兼容。 */
   operations?: string[]
+  /** Renderer hint from the enabled catalog definition and its current verified text.generate proof, never a user-supplied credential or grant. */
+  verifiedImageInput?: true
   contextLimit?: number
   outputLimit?: number
 }

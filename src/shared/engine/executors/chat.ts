@@ -1,6 +1,7 @@
 import { TEXT_MERGE_SEPARATOR } from '../helpers'
 // 对话节点执行器：把显式输入端口或已持久化的待发送消息作为本轮用户消息。
 import { chatTextInputs, currentChatRequest } from '../chat-text-inputs'
+import { chatPromptWindow } from '../chat-prompt-window'
 import type { NodeExecutionContext, NodeExecutionResult } from '../executor-types'
 import { gatewayDiagnostics } from '../executor-diagnostics'
 import {
@@ -229,12 +230,7 @@ export const chatExecutor = async (ctx: NodeExecutionContext): Promise<NodeExecu
         modelId: option.model.id,
         projectId: ctx.projectId,
         system: effectiveSystem(data),
-        messages:
-          data.autoCompress &&
-          data.summary &&
-          promptMessages.some((message) => message.images?.length)
-            ? promptMessages.slice(-40)
-            : promptMessages,
+        messages: chatPromptWindow(promptMessages, !!(data.autoCompress && data.summary)),
         temperature: data.temperature,
         maxTokens: data.maxTokens,
         reasoningEffort:

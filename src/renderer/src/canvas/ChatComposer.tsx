@@ -4,8 +4,10 @@ import { AppSelect } from '../components/AppSelect'
 import { Icon } from '../components/Icon'
 import { canPinChatReply } from '../nodes/chatData'
 import { TextModelSelect } from '../nodes/specs/bodies/shared'
+import { useGatewayStore } from '../stores/gateway'
 import { chatImageResolutionLabel } from './chat-image-resolution'
 import { copyText } from './chat-clipboard'
+import { chatVisionBlockReason, chatVisionImageSource, chatVisionWindowIsCompressed } from './chat-vision-readiness'
 import type { ChatWorkbench } from './use-chat-workbench'
 import './chat-workbench.css'
 
@@ -40,6 +42,10 @@ export function ChatComposer({ chat, floating = false }: WorkspaceProps): React.
     mode === 'image' &&
     (!imageOptions.length ||
       (!!imageSkill.modelKey && !imageOptions.some((item) => item.key === imageSkill.modelKey)))
+  const compressed = chatVisionWindowIsCompressed(data)
+  const proposed = [...chat.messages, { role: 'user' as const, images: draftImages }]
+  const requiresImageInput = mode === 'chat' && !!chatVisionImageSource(proposed, compressed)
+  const visionReason = requiresImageInput ? chatVisionBlockReason(proposed, model.option?.model, compressed) : ''
   const reason = !project
     ? '项目未就绪'
     : importingAttachments
@@ -47,7 +53,7 @@ export function ChatComposer({ chat, floating = false }: WorkspaceProps): React.
       : chat.editingIndex !== null
         ? '先保存或取消消息修改'
         : mode === 'chat'
-          ? model.reason
+          ? model.reason || visionReason
           : imageUnavailable
             ? '请选择可用的图片模型'
             : draftImages.length
@@ -78,6 +84,7 @@ export function ChatComposer({ chat, floating = false }: WorkspaceProps): React.
           className={modelClass}
           value={data.modelKey}
           featureKey={featureKey}
+          requiresImageInput={requiresImageInput}
           disabled={busy}
           onChange={(modelKey) => save({ modelKey })}
         />
@@ -247,6 +254,11 @@ export function ChatComposer({ chat, floating = false }: WorkspaceProps): React.
         {reason && (
           <div className="chat-compose-reason" role="status">
             {reason}
+            {visionReason && !model.options.some(entry => entry.model.verifiedImageInput) && (
+              <button type="button" className="btn-ghost small" onClick={() => useGatewayStore.getState().openCatalog()}>
+                到模型管理验证识图
+              </button>
+            )}
           </div>
         )}
         {floating ? <div className="chat-float-toolbar">{toolbar}</div> : toolbar}

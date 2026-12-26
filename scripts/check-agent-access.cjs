@@ -59,6 +59,7 @@ const scope = [
   'src/renderer/src/canvas/RunTimeline.tsx', 'src/renderer/src/canvas/CanvasSidePanel.tsx',
   'src/renderer/src/canvas/ChatSidePanel.tsx', 'src/renderer/src/canvas/ChatFloatingWindow.tsx',
   'src/renderer/src/canvas/ChatComposer.tsx', 'src/renderer/src/canvas/use-chat-workbench.ts',
+  'src/renderer/src/canvas/ChatTurnFailure.tsx', 'src/renderer/src/canvas/chat-turn-failure.ts', 'src/renderer/src/canvas/chat-vision-readiness.ts',
   'src/renderer/src/canvas/chat-session.ts', 'src/renderer/src/canvas/chat-patch.ts',
   'src/renderer/src/canvas/ChatImagePreview.tsx', 'src/renderer/src/canvas/chat-ui-interactions.ts',
   'src/renderer/src/stores/nodePanel.ts', 'src/renderer/src/canvas/ai-process-readiness.ts',

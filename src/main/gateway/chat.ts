@@ -95,11 +95,21 @@ async function chatMessages(input: ChatStartInput): Promise<ModelMessage[]> {
   const host = new SqliteModelHost(getDb())
   const model = host.listModels(input.providerId).find((item) => item.modelId === input.modelId)
   const connection = host.listConnections().find((item) => item.id === input.providerId)
-  if (!connection?.enabled || !model || !supportsSampledVideoReview(model))
+  if (!connection?.enabled || !model?.enabled)
     throw new GatewayError(
       'CAPABILITY_UNAVAILABLE',
-      '当前模型尚未验证图片理解能力，请在模型设置中选择并验证支持图片输入的模型'
+      '当前连接或模型不可用，请在模型设置中重新选择。请求未发送。'
     )
+  if (!supportsSampledVideoReview(model)) {
+    const latest = input.messages.at(-1)
+    const hasCurrentImage = latest?.role === 'user' && Boolean(latest.images?.length)
+    throw new GatewayError(
+      'CAPABILITY_UNAVAILABLE',
+      hasCurrentImage
+        ? '本条消息含图片，当前模型没有可用的图片理解能力，请改选支持识图的对话模型后重试。请求未发送。'
+        : '历史消息含图片，当前模型无法读取这段历史。请切换到支持识图的对话模型，或新建会话继续纯文本对话。请求未发送。'
+    )
+  }
   const assets = new Map(listMedia(input.projectId).map((asset) => [asset.id, asset]))
   const result: ModelMessage[] = []
   for (const message of input.messages) {

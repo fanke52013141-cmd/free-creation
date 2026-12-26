@@ -7,6 +7,9 @@ import { Editor, createShapeId, createTLStore, defaultBindingUtils, defaultTools
 import { NodeCardUtil, type NodeCardShape } from '@renderer/canvas/NodeCardShape'
 import { CarrierArrowUtil } from '@renderer/canvas/CarrierArrowUtil'
 import { createEdge } from '@renderer/canvas/graph'
+import * as executor from '@renderer/engine/executor'
+import { ChatTurnFailure } from '@renderer/canvas/ChatTurnFailure'
+import { parseChat, serializeChat, updateActiveChatConversation } from '@renderer/nodes/chatData'
 import { useChatWorkbench, type ChatWorkbench } from '@renderer/canvas/use-chat-workbench'
 import { useAppStore } from '@renderer/stores/app'
 import { useGatewayStore } from '@renderer/stores/gateway'
@@ -32,9 +35,17 @@ function Probe() {
     render()
   }, [value])
   return (
-    <output data-mode={value.mode} data-active={value.activeConversation.id}>
-      {JSON.stringify([value.draft, value.editingText, value.data.documents ?? [], value.sources])}
-    </output>
+    <>
+      <ChatTurnFailure chat={value} />
+      <output data-mode={value.mode} data-active={value.activeConversation.id}>
+        {JSON.stringify([
+          value.draft,
+          value.editingText,
+          value.data.documents ?? [],
+          value.sources
+        ])}
+      </output>
+    </>
   )
 }
 
@@ -113,6 +124,7 @@ afterEach(() => {
   useAppStore.getState().setHome()
   useGatewayStore.setState(useGatewayStore.getInitialState(), true)
   useToastStore.getState().clear()
+  vi.restoreAllMocks()
   vi.clearAllMocks()
   vi.unstubAllGlobals()
 })
@@ -190,5 +202,89 @@ describe('C21: 实际 tldraw 节点信号和对话草稿范围', () => {
     } finally {
       flush.mockRestore()
     }
+  })
+})
+
+describe('对话工作台中实际发送与失败反馈', () => {
+  it('失败显示在当前对话而非回复正文；切换与重开视图仍在，点击重试不重复用户消息', async () => {
+    const run = vi
+      .spyOn(executor, 'runNodeManually')
+      .mockResolvedValueOnce({ status: 'failed', reason: '模型返回为空' })
+    const original = chat.activeConversation.id
+    act(() => chat.setDraft('这是什么？'))
+    await act(async () => {
+      await chat.send()
+    })
+    expect(run).toHaveBeenCalledTimes(1)
+    expect(host.querySelector('[role=alert]')?.textContent).toContain('模型没有返回可显示的正文')
+    expect(chat.messages.map((m) => m.content)).toEqual(['旧问题', '旧回答', '这是什么？'])
+    expect(chat.draft).toBe('')
+    act(() => chat.switchSession())
+    expect(host.querySelector('[role=alert]')).toBeNull()
+    act(() => chat.switchSession(original))
+    // Failure must outlive a transient toast and a closed/reopened workspace.
+    act(() => root.render(null))
+    act(() => root.render(<Probe />))
+    expect(host.querySelector('[role=alert] button')?.textContent).toBe('重试此条消息')
+    run.mockImplementationOnce(async () => {
+      const value = parseChat(editor.getShape<NodeCardShape>(chatId)!.props.text)
+      expect(value.messages.filter((m) => m.content === '这是什么？')).toHaveLength(1)
+      const done = updateActiveChatConversation(value, [
+        ...value.messages,
+        { role: 'assistant', content: '正常回复' }
+      ])
+      editor.updateShape({ id: chatId, type: nodeType, props: { text: serializeChat(done) } })
+      return { status: 'done' }
+    })
+    await act(async () => {
+      ;(host.querySelector('[role=alert] button') as HTMLButtonElement).click()
+    })
+    expect(run).toHaveBeenCalledTimes(2)
+    expect(chat.messages.map((m) => m.content)).toEqual([
+      '旧问题',
+      '旧回答',
+      '这是什么？',
+      '正常回复'
+    ])
+    expect(host.querySelector('[role=alert]')).toBeNull()
+  })
+
+  it('异常返回和意外reject均有反馈，不把供应商原文持久化到失败提示', async () => {
+    vi.spyOn(executor, 'runNodeManually').mockRejectedValueOnce(
+      new Error('HTTP 401 synthetic-secret-do-not-persist')
+    )
+    act(() => chat.setDraft('hello'))
+    await act(async () => {
+      await chat.send()
+    })
+    expect(host.querySelector('[role=alert]')?.textContent).toContain('供应商鉴权失败')
+    const stored = JSON.stringify(editor.getShape<NodeCardShape>(chatId)!.meta.chatTurnFailure)
+    expect(stored).not.toContain('synthetic-secret')
+    expect(stored).not.toContain('hello')
+  })
+
+  it('视觉未验证时入口在清空草稿之前拦截，切回纯文本后正常提交', async () => {
+    const run = vi
+      .spyOn(executor, 'runNodeManually')
+      .mockResolvedValue({ status: 'failed', reason: '模型返回为空' })
+    act(() => {
+      chat.setDraft('识图')
+      chat.setDraftImages([
+        { mediaId: 'm1', mediaPath: 'media/a.png', mime: 'image/png', name: 'a.png' }
+      ])
+    })
+    await act(async () => {
+      await chat.send()
+    })
+    expect(run).not.toHaveBeenCalled()
+    expect(chat.draft).toBe('识图')
+    expect(chat.draftImages).toHaveLength(1)
+    expect(chat.messages).toHaveLength(2)
+    act(() => chat.setDraftImages([]))
+    await act(async () => {
+      await chat.send()
+    })
+    expect(run).toHaveBeenCalledTimes(1)
+    expect(chat.messages.at(-1)?.content).toBe('识图')
   })
 })

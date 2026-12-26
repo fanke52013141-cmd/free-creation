@@ -59,7 +59,7 @@ jobs:
       - name: Verify native host and utility scripts
         run: |
           node -e "if(require('./scripts/lite/profiles.cjs').platform()!=='${{ matrix.target }}')process.exit(1)"
-          node --test scripts/lite/package.test.cjs scripts/lite/build.test.cjs scripts/lite-qa/native-lifecycle.test.cjs scripts/lite-qa/native-utils.test.cjs scripts/lite-qa/media-import.test.cjs scripts/lite-qa/gui-image.test.cjs scripts/lite-qa/gui-image-transforms.test.cjs scripts/lite-qa/gui-media.test.cjs scripts/lite-qa/gui-media-provider.test.cjs scripts/lite-qa/gui-ai.test.cjs scripts/lite-qa/gui-image-edit.test.cjs scripts/lite-qa/gui-toapis.test.cjs
+          node --test scripts/lite/package.test.cjs scripts/lite/build.test.cjs scripts/lite-qa/native-lifecycle.test.cjs scripts/lite-qa/native-utils.test.cjs scripts/lite-qa/media-import.test.cjs scripts/lite-qa/gui-image.test.cjs scripts/lite-qa/gui-image-transforms.test.cjs scripts/lite-qa/gui-media.test.cjs scripts/lite-qa/gui-media-provider.test.cjs scripts/lite-qa/gui-ai.test.cjs scripts/lite-qa/gui-chat-vision.test.cjs scripts/lite-qa/gui-image-edit.test.cjs scripts/lite-qa/gui-toapis.test.cjs
       - run: pnpm install --frozen-lockfile
       - run: node --test scripts/lite-qa/project-acceptance.test.cjs
       - run: node scripts/lite/native-rebuild.cjs

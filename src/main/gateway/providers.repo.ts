@@ -78,8 +78,8 @@ function catalogRows(onlyId?: string): CatalogRow[] {
 }
 
 function catalogModels(row: CatalogRow): GatewayModelInfo[] {
-  let capabilities: Array<{ operation?: string }> = []
-  try { capabilities = JSON.parse(row.capabilities_json) as Array<{ operation?: string }> } catch { /* invalid rows stay invisible */ }
+  let capabilities: Array<{ operation?: string; acceptedAssetKinds?: unknown }> = []
+  try { capabilities = JSON.parse(row.capabilities_json) as Array<{ operation?: string; acceptedAssetKinds?: unknown }> } catch { /* invalid rows stay invisible */ }
   const verified = new Set((getDb().prepare(`SELECT operation FROM model_validations WHERE connection_id = ? AND model_definition_id = ? AND status = 'verified'`).all(row.connection_id, row.definition_id) as Array<{ operation: string }>).map((v) => v.operation))
   const cliEntry = cliMediaEntry(row.protocol, row.model_id)
   const byModality = new Map<GatewayModelInfo['modality'], string[]>()
@@ -90,7 +90,16 @@ function catalogModels(row: CatalogRow): GatewayModelInfo[] {
     const modality = operationModality[operation]
     if (modality) byModality.set(modality, [...(byModality.get(modality) ?? []), operation])
   }
-  return [...byModality.entries()].map(([modality, verifiedOperations]) => ({ id: row.model_id, name: row.model_name, modality, operations: verifiedOperations }))
+  // catalogRows already excludes disabled models/connections. A pass for plain text,
+  // image generation, or the same model name on another account is not a vision proof.
+  const declaredImageInput = capabilities.some((capability) =>
+    capability.operation === 'text.generate' &&
+    Array.isArray(capability.acceptedAssetKinds) && capability.acceptedAssetKinds.includes('image'))
+  return [...byModality.entries()].map(([modality, operations]) => ({
+    id: row.model_id, name: row.model_name, modality, operations,
+    ...(modality === 'text' && operations.includes('text.generate') && declaredImageInput
+      ? { verifiedImageInput: true as const } : {})
+  }))
 }
 
 /** 请求路径读取连接密钥：目标来源必须与持久化连接端点一致。 */

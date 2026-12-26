@@ -17,6 +17,7 @@ import {
   ChatMessageDetails
 } from './ChatComposer'
 import { useChatWorkbench } from './use-chat-workbench'
+import { ChatTurnFailure } from './ChatTurnFailure'
 import { ChatImageGallery } from './ChatImageGallery'
 import { ChatImagePreview } from './ChatImagePreview'
 import {
@@ -489,6 +490,7 @@ export function ChatSidePanel({ editor, shapeId, onClose }: ChatSidePanelProps):
               {!messages.length && !running && (
                 <div className="chat-dialog-empty">有什么可以帮你？</div>
               )}
+              <ChatTurnFailure chat={chat} />
             </main>
             <ChatComposer chat={chat} />
           </div>

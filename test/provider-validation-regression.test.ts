@@ -564,3 +564,26 @@ it('records actual merged video prompts and ordered references without secrets',
   ])
   expect(JSON.stringify(captured)).not.toContain('private-key')
 })
+
+it('projects verified image input only for that account, after a real eligible catalog validation', async () => {
+  const checkedAt = new Date().toISOString()
+  const pass = async (id: string, modelDefinitionId: string) => host().saveValidation({
+    connectionId: id, modelDefinitionId, operation: 'text.generate', status: 'verified', checkedAt
+  })
+  const second = { ...saved, id: 'other-vision' }
+  host().saveConnection(second)
+  host().saveModel({ ...definition, id:'other-definition', connectionId:second.id,
+    capabilities:[{ ...capability('text.generate'), acceptedAssetKinds:['image'] }] })
+  await pass(saved.id, definition.id)
+  const models = async () => new Map((await listVerifiedProviders()).map(p => [p.id, p.models[0]]))
+  expect((await models()).get(saved.id)?.verifiedImageInput).toBeUndefined() // plain text has a pass
+  expect((await models()).has(second.id)).toBe(false) // declared but no pass
+  await pass(second.id, 'other-definition')
+  expect((await models()).get(second.id)?.verifiedImageInput).toBe(true)
+  expect((await models()).get(saved.id)?.verifiedImageInput).toBeUndefined()
+  host().saveModel({ ...definition, id:'other-definition', connectionId:second.id,
+    capabilities:[capability('text.generate')] })
+  expect((await models()).has(second.id)).toBe(false) // capability change invalidates old proof
+  await pass(second.id, 'other-definition')
+  expect((await models()).get(second.id)?.verifiedImageInput).toBeUndefined()
+})

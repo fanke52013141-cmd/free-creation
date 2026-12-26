@@ -34,6 +34,8 @@ import {
   chatImageResolutionAfterModelChange,
   chatImageResolutionOptions
 } from './chat-image-resolution'
+import { chatFailureKind, chatFailureNotice } from './chat-turn-failure'
+import { chatVisionBlockReason, chatVisionWindowIsCompressed } from './chat-vision-readiness'
 import { useChatSession } from './chat-session'
 import { readConnectedNodeInputs } from './graph'
 import { useComputedValue } from './use-computed-value'
@@ -57,6 +59,7 @@ export interface ChatWorkbench extends ReturnType<typeof useChatSession> {
   activeConversation: ChatConversation
   messages: ChatData['messages']
   conversations: ChatConversation[]
+  failureNotice: ReturnType<typeof chatFailureNotice>
   running: boolean
   model: ReturnType<typeof useTextModelState>
   featureKey: string
@@ -296,6 +299,14 @@ export function useChatWorkbench(editor: Editor, shapeId: TLShapeId): ChatWorkbe
       if (pending.images?.length)
         return toast('图片附件可在对话模式中分析，生图模式暂不支持图片附件')
     } else if (!model.option) return toast(model.reason || '正在读取对话模型，请稍后重试')
+    if (pending?.intent !== 'image') {
+      const reason = chatVisionBlockReason(
+        next.messages,
+        model.option?.model,
+        chatVisionWindowIsCompressed(next)
+      )
+      if (reason) return toast(reason)
+    }
     const isCurrentNode = nodeLifetime(editor, shapeId)
     const original = editor.getShape<NodeCardShape>(shapeId)?.props.text
     if (original === undefined) return
@@ -306,6 +317,7 @@ export function useChatWorkbench(editor: Editor, shapeId: TLShapeId): ChatWorkbe
     }
     setRunning(true)
     let accepted = false
+    let failure: ReturnType<typeof chatFailureKind> | undefined
     try {
       const result = await runNodeManually(
         editor,
@@ -318,6 +330,9 @@ export function useChatWorkbench(editor: Editor, shapeId: TLShapeId): ChatWorkbe
         guiWorkflowInputOptions
       )
       accepted = result.status === 'done'
+      if (!accepted) failure = chatFailureKind(result.reason ?? '')
+    } catch (error) {
+      failure = chatFailureKind(error instanceof Error ? error.message : '')
     } finally {
       setRunning(false)
       // Rejecting an edit/retry before the provider starts must not destroy
@@ -335,6 +350,37 @@ export function useChatWorkbench(editor: Editor, shapeId: TLShapeId): ChatWorkbe
         // The confirmed turn was kept. cancelEdit only clears this exact draft,
         // not a later edit made in another window or conversation.
         cancelEdit()
+      }
+      if (failure && isCurrentNode() && useAppStore.getState().currentProject?.id === project.id) {
+        const latest = editor.getShape<NodeCardShape>(shapeId)
+        if (latest) {
+          const latestData = parseChat(latest.props.text)
+          const requested = activeChatConversation(next)
+          const displayed = activeChatConversation(latestData)
+          const retryIndex = requested.messages.length - 1
+          const requestMessage = requested.messages[retryIndex]
+          const now = displayed.messages[retryIndex]
+          // Preserve the original edit/retry branch on rejection. Only offer a retry when the
+          // intended user message (including its attachment identity) is still the shown turn.
+          const sameUserTurn =
+            now?.role === 'user' &&
+            now.content === requestMessage?.content &&
+            JSON.stringify(now.images ?? []) === JSON.stringify(requestMessage.images ?? [])
+          if (displayed.id === requested.id && (sameUserTurn || latest.props.text === original)) {
+            editor.updateShape({
+              id: shapeId,
+              type: 'node-card',
+              meta: {
+                chatTurnFailure: {
+                  sessionId: displayed.id,
+                  revision: displayed.updatedAt,
+                  kind: failure,
+                  retryIndex: sameUserTurn ? retryIndex : -1
+                }
+              }
+            })
+          }
+        }
       }
     }
   }
@@ -421,6 +467,7 @@ export function useChatWorkbench(editor: Editor, shapeId: TLShapeId): ChatWorkbe
     activeConversation,
     messages,
     conversations,
+    failureNotice: chatFailureNotice(shape?.meta.chatTurnFailure, activeConversation),
     running,
     model,
     featureKey,
