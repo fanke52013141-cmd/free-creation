@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "reason": "新增资源库收藏星标（library.resource.favorite、list 支持 favoriteOnly 与 categoryId=favorites、摘要新增 isFavorite），GUI/CLI/MCP 同源增量扩展，无破坏性输入变更",
+  "reason": "避让主仓库并行未提交 M50（projects.last_operated_at）：原样收录其 SQL 为 M50，收藏 favorite_at 顺延为 M51，DB_SCHEMA_VERSION=51，防止双 M50 互吞",
   "declaration": "Registry, transport, persistence, logging and compatibility impact reviewed. See delivery ledger for evidence.",
   "sourceHashes": {
     "scripts/check-agent-access.cjs": "5fdb007cd7cfab60d1cc3b791ebed04e65e79b6889057d3f8e26781f0945c828",
@@ -217,7 +217,7 @@
     "src/main/store/composite-run-wait.repo.ts": "63f5e74ed8be123f8b5a58a323efede3e7d2c3f0d3a754e4fedeaecda7064093",
     "src/main/store/composite-run.repo.ts": "3544f1b66f7f46b83a415d14ff9d27fb4a179b16ef1f95ecaada880a5acd9cef",
     "src/main/store/composite.repo.ts": "5c5c40ddd5be59378f434abda0db291981c84c53320261b34000d7c23cfe7e32",
-    "src/main/store/db-migrations.ts": "ac40cf6b98cabde96e0c28928416f321dd58966b4291747db9dcfb1627da4883",
+    "src/main/store/db-migrations.ts": "5cb9616b8512a9bb439d86f5ed2914d7b824812780c131a14d6d5ab3ff728a12",
     "src/main/store/db.ts": "c8b32ce29f196f096e03e00ddbb4452ada3ba80e4fb1a61c682dcb3d8b5608fb",
     "src/main/store/flow-transfer.ts": "785136b587b6bd6ffbff246cde8644fffa740290d134720b3433329d1aa6ea5d",
     "src/main/store/library.repo.ts": "2bdf8488c485ed2807d384f4d3fe0b23c2c22d46cd0a7615a8b8e35dee7a0de2",

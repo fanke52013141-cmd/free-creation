@@ -9,7 +9,7 @@ export interface MigrationDatabase {
   prepare?(sql: string): { all(): unknown[] }
 }
 
-export const DB_SCHEMA_VERSION = 50
+export const DB_SCHEMA_VERSION = 51
 
 const migrations: ReadonlyArray<(database: MigrationDatabase) => void> = [
   (database) => {
@@ -789,7 +789,12 @@ const migrations: ReadonlyArray<(database: MigrationDatabase) => void> = [
       );
     `
   ),
-  // M50: 本地资源收藏星标（可空时间戳，默认 NULL=未收藏）。
+  // M50: operation time is independent of automated snapshot writes.
+  (database) => database.exec(`
+    ALTER TABLE projects ADD COLUMN last_operated_at INTEGER;
+    UPDATE projects SET last_operated_at = updated_at;
+  `),
+  // M51: 本地资源收藏星标（可空时间戳，默认 NULL=未收藏）。
   // 属于用户库内筛选状态，不改 updated_at、不生成修订、不写入 .canvaslib 资产包。
   (database) => database.exec(
     `

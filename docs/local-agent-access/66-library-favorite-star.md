@@ -14,10 +14,13 @@
 | CLI | `canvas-studio library.resource.favorite` / `library.resource.list`（`--input` JSON） | `LocalAccessService.dispatch` → `runLibraryOperation` → `library.repo.setResourceFavorite` |
 | MCP | `library_resource_favorite` 工具 / `library_resource_list`（`favoriteOnly` 或 `categoryId="favorites"`） | 同上，共用公共契约与 `resourceSummaryDto` |
 
-- 持久化模型：`library_resources.favorite_at INTEGER NULL`（DB schema v50）。点星属于本机筛选/收藏状态，**不生成新修订、不改 `updated_at`、不进 `.canvaslib` 导出包**，避免卡片列表按更新时间重排或版本膨胀。
+- 持久化模型：`library_resources.favorite_at INTEGER NULL`（DB schema v51）。点星属于本机筛选/收藏状态，**不生成新修订、不改 `updated_at`、不进 `.canvaslib` 导出包**，避免卡片列表按更新时间重排或版本膨胀。
 - 「我的收藏」是写死虚拟页签 `LIBRARY_FAVORITES_CATEGORY_ID = 'favorites'`：不写入 `library_categories` / `library_category_versions` 表，因此「编辑分类」下拉与分类管理弹窗不会出现它，无法被删除，也不会占用自定义分类位置。
 - 批量管理模式下卡片原有勾选框位于右上角，星标自动避让到左上角（`.is-batch-mode .library-favorite-star`）；非批量模式点击星标不冒泡、不触发勾选或详情打开。
 - 契约兼容：向后兼容增量扩展。`library.resource.list` 输入只新增可选 `favoriteOnly`（原 `categoryId` Schema 未改）；资源摘要输出新增必填布尔 `isFavorite`（`resourceSummaryDto` 同步声明）；新增操作 `library.resource.favorite`（`effect: write`、`idempotent: true`、`destructive: false`、`cost: none`，需 `idempotencyKey`）。无破坏性输入变更。
+
+
+> **并行迁移版本避让说明（2026-12-26 16:05 修订）**：主仓库工作区有另一路未提交的「项目切换/最后操作时间」改动占用了 M50（`ALTER TABLE projects ADD COLUMN last_operated_at ...`，`DB_SCHEMA_VERSION = 50`）。为避免两个不同 M50 在 v49 库上互吞（先跑者把 `user_version` 推到 50 导致后跑者被永久跳过），本分支在合并前将版本链调整为 **M50 = `projects.last_operated_at`（原样收录同一 SQL 与注释）→ M51 = `library_resources.favorite_at`（`DB_SCHEMA_VERSION = 51`）**。新库与 v49 正式库都会一次事务链拿到两个列；另一路后续合并 `main` 时 M50 块内容完全一致，只需保留 `DB_SCHEMA_VERSION = 51` 与 M51。
 
 ## 3. 验证与证据层级
 
@@ -34,7 +37,7 @@
 
 隔离实例使用真实 `electron.exe`（Playwright `_electron` 驱动）、复制真实设备授权目录 `security`、复制正式库 `app.db` 的在线 SQLite 一致性快照（初始 `user_version=49`、`integrity_check=ok`）作为 `CANVAS_DATA_DIR`，Chromium profile 独立；验收结束后已清理全部临时目录。收据与截图存于 worktree `qa/library-favorite-acceptance/2026-12-26T07-57-58-036Z/`（11/11 步骤通过，`ACCEPTANCE_OK=true`）：
 
-1. **真实迁移 v49→v50**：在真实主库快照上自动升到 `user_version=50`，新增 `favorite_at` 列，`integrity_check=ok`，防内置分类触发器 `trg_library_no_builtin_seed` 仍在，原有 1 条归档资源完整保留。
+1. **真实迁移 v49→v51**：在真实主库快照上自动升到 `user_version=51`，新增 `favorite_at` 列，`integrity_check=ok`，防内置分类触发器 `trg_library_no_builtin_seed` 仍在，原有 1 条归档资源完整保留。
 2. **真实 CLI 播种**：通过真实 `local-agent.js` 执行 `library.resource.create` 从本机绝对路径导入 5 张真实封面图资源，GUI 渲染 5 张卡片。
 3. **页签顺序与不可删性**：页签精确为 `['全部','我的收藏','未分类']`；「编辑分类」下拉选项不含「我的收藏」；分类表无 `favorites` 记录（专项测试还验证了 `library.category.delete` 对 `favorites` 返回失败且不删资源）。
 4. **星标交互**：未收藏时鼠标移开 `opacity=0 / pointer-events=none`；悬停 `opacity=1` 且位于封面右上（`top=8px, right=8px`）；点击后 `aria-pressed=true`、`fill=currentColor` 实心、金色 `rgb(245,158,11)`，鼠标移开仍常显；点击不打开详情抽屉。

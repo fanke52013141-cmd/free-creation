@@ -1,4 +1,4 @@
-// 资源收藏星标专项测试：存储层、DB 迁移 v50、LocalAccessService 外部入口（CLI/MCP 共用服务层）。
+// 资源收藏星标专项测试：存储层、DB 迁移 v51（M51）、LocalAccessService 外部入口（CLI/MCP 共用服务层）。
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -75,7 +75,7 @@ async function createTextResource(
   return { id: data.resourceId, revisionNumber: data.revisionNumber, updatedAt: data.updatedAt }
 }
 
-describe('数据库迁移 v50：library_resources.favorite_at', () => {
+describe('数据库迁移 v51（M51）：library_resources.favorite_at', () => {
   it('新库迁移包含 favorite_at 列与索引，既有行默认 NULL=未收藏', () => {
     const sqlite = new DatabaseSync(':memory:')
     const adapter: MigrationDatabase = {
@@ -87,9 +87,9 @@ describe('数据库迁移 v50：library_resources.favorite_at', () => {
             )
           : sqlite.exec(`PRAGMA ${statement}`)
     }
-    expect(DB_SCHEMA_VERSION).toBe(50)
+    expect(DB_SCHEMA_VERSION).toBe(51)
     expect(migrateDatabase(adapter)).toBe(0)
-    expect(Number(adapter.pragma('user_version', { simple: true }))).toBe(50)
+    expect(Number(adapter.pragma('user_version', { simple: true }))).toBe(51)
 
     const columns = sqlite.prepare('PRAGMA table_info(library_resources)').all() as Array<{
       name: string
@@ -98,6 +98,9 @@ describe('数据库迁移 v50：library_resources.favorite_at', () => {
     const favCol = columns.find((c) => c.name === 'favorite_at')
     expect(favCol).toBeDefined()
     expect(favCol?.dflt_value ?? null).toBeNull()
+    // M50（并行 last_operated_at）与 M51（favorite_at）必须同时生效，不允许两个不同 M50 互吞。
+    const projectCols = sqlite.prepare('PRAGMA table_info(projects)').all() as Array<{ name: string }>
+    expect(projectCols.some((c) => c.name === 'last_operated_at')).toBe(true)
 
     sqlite.exec(
       "INSERT INTO library_resources (id, form_preset, title, latest_revision_id, created_at, updated_at) VALUES ('r-default', 'prompt', '默认未收藏', 'rev-1', 1, 2)"

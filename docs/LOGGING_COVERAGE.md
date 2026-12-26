@@ -57,7 +57,7 @@ FlowGraph 校验保留已有参数错误码并附稳定原因。专家预检及�
 
 ## 2026-12-26 资源库收藏星标、我的收藏与仅看收藏
 
-- 新增持久化列 `library_resources.favorite_at`（迁移 M50，可空时间戳，NULL=未收藏；不改 `updated_at`、不生成资源修订、不进 `.canvaslib` 资产包）。写死虚拟页签「我的收藏」（`categoryId=favorites`，不落 `library_categories` 表，故不出现在分类编辑/删除清单中且无法删除）与工具栏「批量管理」左侧「仅看收藏」复选项都复用 `library.repo.setResourceFavorite` / `searchResources` 同一事实源；星标点击不冒泡触发卡片打开或批量勾选。
+- 新增持久化列 `library_resources.favorite_at`（迁移 M51，可空时间戳，NULL=未收藏；不改 `updated_at`、不生成资源修订、不进 `.canvaslib` 资产包）。写死虚拟页签「我的收藏」（`categoryId=favorites`，不落 `library_categories` 表，故不出现在分类编辑/删除清单中且无法删除）与工具栏「批量管理」左侧「仅看收藏」复选项都复用 `library.repo.setResourceFavorite` / `searchResources` 同一事实源；星标点击不冒泡触发卡片打开或批量勾选。
 - GUI 收藏开关走公共 IPC `library:set-favorite`（`main/ipc/library.ipc.ts` 的 `favoriteOperation`），进入执行发 `library.favorite.started` 与同 trace/span 唯一终态 `library.favorite.completed`（attributes 仅 `favorite` 布尔）或 `library.favorite.failed`（`phase=repository` 与 `code=NOT_FOUND/UPDATE_FAILED`）；前置参数校验失败不发 started，直接记单条 `library.favorite.failed`（`phase=validate, code=INVALID_INPUT`）。失败回执给界面固定脱敏文案，不记录原始异常消息、资源标题、资源 ID、文件路径或 SQL；日志写入抛错不改变业务回执。
 - CLI / MCP 外部操作 `library.resource.favorite` 与 `library.resource.list`（新增可选 `favoriteOnly`，并识别 `categoryId="favorites"`）复用 `LocalAccessService` 分发的既有 `agent.access.started/completed/failed` 事件与幂等台账，不在 `library-ops.ts` 重复记终态。
 - 验证：新增 `test/observability/library-favorite-diagnostics.test.ts`（内存与真实 diagnostics service 落盘双重验证事件配对、字段白名单、脱敏与 logger 异常隔离），`test/library-favorite.test.ts`（迁移、同源读写、过滤、持久化、非法拒绝与幂等）。未覆盖边界：本包不声称磁盘掉电或跨介质故障恢复。
