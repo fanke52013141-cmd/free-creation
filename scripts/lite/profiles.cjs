@@ -12,9 +12,27 @@ function platform(os = process.platform, arch = process.arch) {
   if (os === 'darwin' && arch === 'arm64') return 'macos-arm64'
   throw Error('No native acceptance target for ' + os + '-' + arch)
 }
+/** Short ordinary filenames avoid legacy Windows shell extraction path limits.
+ * The full commit identity remains in each receipt, SOURCE.txt and release tag. */
+function deliveryIdentity(p,target) {
+  if(!['windows-x64','macos-arm64'].includes(target)||!['lite-image','lite-media'].includes(p?.id)) throw Error('Invalid delivery target or product')
+  const variant=p.id==='lite-image'?'Image':'Media', host=target==='windows-x64'?'Win':'Mac'
+  return {variant,host}
+}
 function archiveName(p, target, sha) {
-  if (!/^[0-9a-f]{40}$/.test(sha) || !['windows-x64', 'macos-arm64'].includes(target)) throw Error('Invalid target or source revision')
-  return 'Free-Creation-' + p.id + '-' + target + '-' + sha.slice(0, 12)
+  if (typeof sha!=='string'||!/^[0-9a-f]{40}$/.test(sha)) throw Error('Invalid target or source revision')
+  const {variant,host}=deliveryIdentity(p,target)
+  return 'FC-'+host+'-'+variant+'-'+sha.slice(0,12)
+}
+function archiveFolder(p,target) {
+  const {variant,host}=deliveryIdentity(p,target)
+  return host==='Win'?'FC-'+variant:p.product
+}
+// The Actions wrapper is NOT the normal download. Eliminate duplicate full
+// revision/path prefixes, while staying unique inside the current workflow run.
+function artifactName(p,target) {
+  const {variant,host}=deliveryIdentity(p,target)
+  return 'FC-'+host[0]+variant[0]
 }
 function findUnpacked(out, p, os = process.platform) {
   const matches = readdirSync(out).map(e => join(out, e)).filter(e =>
@@ -25,4 +43,4 @@ function findUnpacked(out, p, os = process.platform) {
 function resources(app, os = process.platform) {
   return join(app, ...(os === 'win32' ? ['resources'] : ['Contents', 'Resources']))
 }
-module.exports = { profile, platform, archiveName, findUnpacked, resources }
+module.exports = { profile, platform, archiveName, archiveFolder, artifactName, findUnpacked, resources }

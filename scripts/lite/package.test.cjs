@@ -1,6 +1,6 @@
 'use strict'
 const test=require('node:test'), assert=require('node:assert/strict'), fs=require('node:fs'), os=require('node:os'), path=require('node:path')
-const {profile,platform,archiveName,findUnpacked,resources}=require('./profiles.cjs')
+const {profile,platform,archiveName,archiveFolder,artifactName,findUnpacked,resources}=require('./profiles.cjs')
 const {audit}=require('./packed-audit.cjs'), {fileDigest}=require('./archive.cjs')
 const sha='1'.repeat(40)
 function write(f,s='x'){fs.mkdirSync(path.dirname(f),{recursive:true});fs.writeFileSync(f,s)}
@@ -18,7 +18,11 @@ function fixture(t,id,host){
 }
 test('four target filenames are distinct and revision bound',()=>{
   const keys=['lite-image','lite-media'].flatMap(id=>['windows-x64','macos-arm64'].map(os=>archiveName(profile(id),os,sha)))
-  assert.equal(new Set(keys).size,4); assert.match(keys[3],/lite-media-macos-arm64-1{12}$/)
+  assert.deepEqual(keys,['FC-Win-Image-','FC-Mac-Image-','FC-Win-Media-','FC-Mac-Media-'].map(n=>n+sha.slice(0,12)))
+  assert.deepEqual(['lite-image','lite-media'].flatMap(id=>['windows-x64','macos-arm64'].map(os=>artifactName(profile(id),os))),['FC-WI','FC-MI','FC-WM','FC-MM'])
+  assert.equal(archiveFolder(profile('lite-image'),'windows-x64'),'FC-Image');assert.equal(archiveFolder(profile('lite-media'),'windows-x64'),'FC-Media')
+  assert.equal(archiveFolder(profile('lite-image'),'macos-arm64'),profile('lite-image').product)
+  assert.equal(profile('lite-image').product,'Free Creation Lite Image')
   assert.throws(()=>profile('full')); assert.throws(()=>platform('darwin','x64')); assert.throws(()=>archiveName(profile('lite-image'),'darwin',sha));assert.throws(()=>archiveName(profile('lite-image'),'windows-x64','HEAD'))
 })
 for(const id of ['lite-image','lite-media']) for(const host of ['win32','darwin']) test('payload audit '+id+'/'+host,t=>{const f=fixture(t,id,host);assert.ok(audit(f.app,f.p,f.options).installedFiles>=6)})
@@ -95,7 +99,14 @@ function draftFixture(t){
     const name=archiveName(profile(id),target,sha)+'.zip',zip=path.join(dir,name),bytes=Buffer.from('synthetic archive '+id+' '+target)
     const digest=require('node:crypto').createHash('sha256').update(bytes).digest('hex')
     write(zip,bytes);write(zip+'.sha256',digest+'  '+name+'\n')
-    write(zip.slice(0,-4)+'.json',JSON.stringify({filename:name,sourceSha:sha,profile:id,target,sha256:digest,archiveBytes:bytes.length,nativeExtractedAcceptance:'passed'}))
+    const meta={filename:name,sourceSha:sha,profile:id,target,sha256:digest,archiveBytes:bytes.length,nativeExtractedAcceptance:'passed'}
+    if(target==='windows-x64'){
+      const folder=archiveFolder(profile(id),target)
+      const pathBudget=require('./windows-consumer-paths.cjs').windowsConsumerPathBudget([{path:folder,directory:true},{path:folder+'/app.exe',directory:false}],profile(id),sha)
+      meta.extractedBytes=bytes.length
+      meta.windowsConsumerExtraction={powerShellBuiltIn:true,explorerBuiltIn:true,files:1,directories:0,bytes:bytes.length,treeSha256:digest,nativeLaunchSource:'explorer',testedPathPrefixChars:{powerShell:104,explorer:104},pathBudget}
+    }
+    write(zip.slice(0,-4)+'.json',JSON.stringify(meta))
     zips.push(zip)
   }
   return {dir,env,zips}
@@ -132,5 +143,27 @@ for(const bad of ['changed ZIP bytes','wrong SHA256 file','wrong source revision
     case 'invalid revision':f.env.GITHUB_SHA='HEAD';break
   }
   await assert.rejects(()=>prepareDraftRelease(f.dir,f.env))
+  assert.ok(!fs.existsSync(path.join(f.dir,'release-notes.md')))
+})
+
+for(const bad of ['missing extraction','missing powershell','missing explorer','not launched Explorer copy','mismatched file count','mismatched dir count','mismatched bytes','bad tree digest','short test path','oversized file','oversized folder','missing scenario','wrong scenario prefix'])test('refuse Windows draft without built-in-extractor coverage: '+bad,async t=>{
+  const {prepareDraftRelease}=require('./release-draft.cjs'),f=draftFixture(t),meta=f.zips[0].slice(0,-4)+'.json'
+  const r=JSON.parse(fs.readFileSync(meta,'utf8')),v=r.windowsConsumerExtraction,b=v.pathBudget
+  switch(bad){
+    case 'missing extraction':delete r.windowsConsumerExtraction;break
+    case 'missing powershell':v.powerShellBuiltIn=false;break
+    case 'missing explorer':v.explorerBuiltIn=false;break
+    case 'not launched Explorer copy':v.nativeLaunchSource='7zip';break
+    case 'mismatched file count':v.files++;break
+    case 'mismatched dir count':v.directories++;break
+    case 'mismatched bytes':v.bytes++;break
+    case 'bad tree digest':v.treeSha256='bad';break
+    case 'short test path':v.testedPathPrefixChars.explorer=80;break
+    case 'oversized file':b.maxFilePath=260;break
+    case 'oversized folder':b.maxDirectoryPath=248;break
+    case 'missing scenario':b.scenarios.pop();break
+    case 'wrong scenario prefix':b.scenarios[0].prefixCodeUnits++;break
+  }
+  write(meta,JSON.stringify(r));await assert.rejects(()=>prepareDraftRelease(f.dir,f.env),/Invalid Windows built-in extraction receipt/)
   assert.ok(!fs.existsSync(path.join(f.dir,'release-notes.md')))
 })

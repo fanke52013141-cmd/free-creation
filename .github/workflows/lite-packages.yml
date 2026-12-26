@@ -30,7 +30,7 @@ jobs:
       - name: Chat and Pi end-to-end contract regression
         run: node scripts/run-vitest.cjs run test/chat-executor-session.test.ts test/chat-image-agent-loop.test.ts test/chat-image-skill.test.ts test/chat-memory.test.ts test/chat-model-binding.test.ts test/chat-sessions.test.ts test/pi-node-runtime.test.ts test/provider-chat-stream-order.test.ts test/local-agent-chat-access.test.ts --maxWorkers=1 --minWorkers=1
       - name: Media runtime and lifecycle regression
-        run: node scripts/run-vitest.cjs run test/video-task-recovery.test.ts test/provider-original-receipts.test.ts test/main-generation-wire-concurrency.test.ts test/timeline-export-lifecycle.test.ts test/video-reference-validation.test.ts test/timeline-compose.test.ts test/timeline-render-regression.test.ts --maxWorkers=1 --minWorkers=1
+        run: node scripts/run-vitest.cjs run test/video-task-recovery.test.ts test/provider-original-receipts.test.ts test/main-generation-wire-concurrency.test.ts test/timeline-export-lifecycle.test.ts test/video-reference-validation.test.ts test/timeline-compose.test.ts test/timeline-render-regression.test.ts test/video-transform.test.ts test/node-workbench-actions.test.ts test/node-ui-decisions.test.ts --maxWorkers=1 --minWorkers=1
       - run: python -m unittest discover -s test/relay-cli
       - run: pnpm test:model
       - run: pnpm verify:agent-access
@@ -65,7 +65,7 @@ jobs:
       - name: Verify native host and utility scripts
         run: |
           node -e "if(require('./scripts/lite/profiles.cjs').platform()!=='${{ matrix.target }}')process.exit(1)"
-          node --test scripts/lite/package.test.cjs scripts/lite/build.test.cjs scripts/lite-qa/native-lifecycle.test.cjs scripts/lite-qa/native-utils.test.cjs scripts/lite-qa/media-import.test.cjs scripts/lite-qa/gui-image.test.cjs scripts/lite-qa/gui-image-transforms.test.cjs scripts/lite-qa/gui-media.test.cjs scripts/lite-qa/gui-media-provider.test.cjs scripts/lite-qa/gui-ai.test.cjs scripts/lite-qa/gui-chat-vision.test.cjs scripts/lite-qa/gui-image-edit.test.cjs scripts/lite-qa/gui-toapis.test.cjs scripts/lite-qa/gui-library-lifecycle.test.cjs
+          node --test scripts/lite/package.test.cjs scripts/lite/build.test.cjs scripts/lite-qa/native-lifecycle.test.cjs scripts/lite-qa/native-utils.test.cjs scripts/lite-qa/media-import.test.cjs scripts/lite-qa/gui-image.test.cjs scripts/lite-qa/gui-image-transforms.test.cjs scripts/lite-qa/gui-media.test.cjs scripts/lite-qa/gui-media-provider.test.cjs scripts/lite-qa/gui-ai.test.cjs scripts/lite-qa/gui-chat-vision.test.cjs scripts/lite-qa/gui-image-edit.test.cjs scripts/lite-qa/gui-toapis.test.cjs scripts/lite-qa/gui-library-lifecycle.test.cjs scripts/lite/windows-consumer-paths.test.cjs scripts/lite/windows-extraction.test.cjs
       - name: Install locked dependencies (transient network retry only)
         shell: bash
         run: bash scripts/lite/install-deps.sh
@@ -96,10 +96,13 @@ jobs:
         run: pnpm exec electron-builder --config scripts/lite/builder.cjs --dir ${{ matrix.builder }} --publish never
       - name: Archive, extract and exercise the submitted desktop build
         run: node scripts/lite/archive.cjs
+      - name: Resolve compact artifact label
+        id: delivery
+        run: node -e "const {profile,platform,artifactName}=require('./scripts/lite/profiles.cjs');require('node:fs').appendFileSync(process.env.GITHUB_OUTPUT,'name='+artifactName(profile(),platform())+'\n')"
       - name: Save tested distribution only on success
         uses: actions/upload-artifact@v4
         with:
-          name: portable-${{ matrix.profile }}-${{ matrix.target }}-${{ github.sha }}
+          name: ${{ steps.delivery.outputs.name }}
           path: lite-delivery/*
           if-no-files-found: error
           compression-level: 0
@@ -127,7 +130,9 @@ jobs:
         with: { persist-credentials: false }
       - uses: actions/download-artifact@v4
         with:
-          pattern: portable-*-${{ github.sha }}
+          pattern: FC-*
+          # download-artifact defaults to this workflow run; the draft script
+          # still checks each filename, full commit SHA, hash and full quartet.
           merge-multiple: true
           path: lite-delivery
       - name: Verify draft retention safety without network writes

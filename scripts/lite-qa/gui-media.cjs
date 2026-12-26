@@ -133,22 +133,27 @@ async function createNode(page,label,type) {
   return id
 }
 async function seedFixtures(page,projectId,root,resources) {
-  // Preserve existing fixture speech. Only add pauses; no composed audio,
-  // microphone, real credentials or outside service.
+  // Preserve existing fixture speech. Add pauses for trimming, and mux the
+  // same speech into the local video to verify the retained audio-only mode.
   const dir=fs.mkdtempSync(path.join(os.tmpdir(),'fc-lite-gui-media-'))
   const padded=path.join(dir,'gui-speech-with-pauses.wav')
+  const voiced=path.join(dir,'gui-video-with-speech.mp4')
   try {
     cp.execFileSync(mediaTool(resources,'ffmpeg'),[
       '-hide_banner','-loglevel','error','-i',fixtures.speech,
       '-af','adelay=800:all=1,apad=pad_dur=0.8','-c:a','pcm_s16le',padded
     ],{timeout:45000,windowsHide:true})
-    const imported=await api(page,'importMedia',{projectId,paths:[fixtures.video,padded]})
+    cp.execFileSync(mediaTool(resources,'ffmpeg'),[
+      '-hide_banner','-loglevel','error','-i',fixtures.video,'-i',fixtures.speech,
+      '-map','0:v:0','-map','1:a:0','-c:v','copy','-c:a','aac','-af','apad','-shortest',voiced
+    ],{timeout:45000,windowsHide:true})
+    const imported=await api(page,'importMedia',{projectId,paths:[voiced,padded]})
     assert.deepEqual(imported.errors,[],'fixture import error')
     assert.equal(imported.assets.length,2)
     const video=imported.assets.find(a=>a.kind==='video')
     const audio=imported.assets.find(a=>a.kind==='audio')
     assert.ok(video&&audio,'fixture kinds not identified')
-    assert.equal(hash(fs.readFileSync(assetPath(root,projectId,video))),hash(fs.readFileSync(fixtures.video)))
+    assert.equal(hash(fs.readFileSync(assetPath(root,projectId,video))),hash(fs.readFileSync(voiced)))
     assert.equal(hash(fs.readFileSync(assetPath(root,projectId,audio))),hash(fs.readFileSync(padded)))
     return {video,audio}
   }finally{fs.rmSync(dir,{recursive:true,force:true})}
@@ -232,7 +237,27 @@ async function guiVideoCases(page,id,root,resources,source,evidence) {
   assert.ok(Math.abs(measured.seconds-4.2)<0.22,'GUI clip duration mismatch')
   assert.ok(measured.streams.some(s=>s.kind==='video')&&!measured.streams.some(s=>s.kind==='audio'),'GUI video-only clip has wrong streams')
   await fit(page);await evidence('12-gui-video-clip')
-  return {frameNode,clipNode,frame,clip,clipSeconds:measured.seconds}
+  // This is the exact user-visible path which used to be blocked by the
+  // Lite bridge. No direct IPC to substitute for clicking the actual node.
+  before=await assetIds(page,id);cards=await cardIds(page,'video-clip')
+  dialog=await workbench(page,source,'视频截取')
+  await setTime(dialog,'起始',0,page)
+  await setTime(dialog,'截止',3,page)
+  await dialog.getByRole('radio',{name:'仅音频',exact:true}).check()
+  assert.equal(await dialog.getByRole('button',{name:'提取人声',exact:true}).count(),0,'unbundled vocal separation was presented in Lite')
+  await dialog.getByRole('button',{name:'提取原音频',exact:true}).click()
+  await dialog.waitFor({state:'hidden'})
+  const extractNode=await newCard(page,'video-clip',cards)
+  await success(byId(page,extractNode))
+  const extracted=await waitAsset(page,id,before,'audio')
+  const audioPath=assetPath(root,id,extracted)
+  const audioProbe=inspectMedia(resources,audioPath)
+  assert.ok(Math.abs(audioProbe.seconds-3)<.18,'GUI extracted audio duration mismatch')
+  assert.deepEqual(audioProbe.streams.map(s=>s.kind),['audio'],'GUI audio-only mode must not emit video')
+  assert.equal((await api(page,'listMedia',id)).filter(a=>!before.has(a.id)).length,1,'GUI audio-only mode emitted duplicate/extra material')
+  const extractedSpeech=compareTimelineSpeech(decodeSpeech(resources,fixtures.speech),decodeSpeech(resources,audioPath))
+  await fit(page);await evidence('12b-gui-video-audio-extraction')
+  return {frameNode,clipNode,extractNode,frame,clip,extracted,clipSeconds:measured.seconds,extractedSeconds:audioProbe.seconds,extractedSpeech}
 }
 async function fillNumber(card,name,value) {
   const spin=card.getByRole('spinbutton',{name,exact:true})
@@ -339,17 +364,20 @@ function verifySavedMediaGraph(file,receipt) {
   }
   const edge=(a,b,o,i)=>assert.ok(file.edges.some(e=>e.from.nodeId===a&&e.to.nodeId===b&&e.from.portId===o&&e.to.portId===i),'saved GUI edge missing: '+i)
   const vs=shape(receipt.videoSource,'video-asset'),as=shape(receipt.audioSource,'audio'),
-    frame=shape(receipt.frameNode,'video-frame'),clip=shape(receipt.clipNode,'video-clip'),
+    frame=shape(receipt.frameNode,'video-frame'),clip=shape(receipt.clipNode,'video-clip'),extract=shape(receipt.extractNode,'video-clip'),
     adjustment=shape(receipt.adjustment,'sound-adjust'),trim=shape(receipt.trimNode,'silence-trim'),timeline=shape(receipt.timeline,'timeline')
   assert.equal(vs.props.mediaId,receipt.imported.video.id);assert.equal(as.props.mediaId,receipt.imported.audio.id)
   edge(vs.id,frame.id,'out-video','in-video')
   edge(vs.id,clip.id,'out-video','in-video')
+  edge(vs.id,extract.id,'out-video','in-video')
   edge(as.id,adjustment.id,'out-audio','in-audio')
   edge(as.id,trim.id,'out-audio','in-audio')
-  for(const [record,asset] of [[frame,receipt.frame],[clip,receipt.clip],[adjustment,receipt.adjusted],[trim,receipt.trimmed],[timeline,receipt.composed]])result(record,asset)
+  for(const [record,asset] of [[frame,receipt.frame],[clip,receipt.clip],[extract,receipt.extracted],[adjustment,receipt.adjusted],[trim,receipt.trimmed],[timeline,receipt.composed]])result(record,asset)
   const frameConfig=JSON.parse(frame.props.config),clipConfig=JSON.parse(clip.props.config),soundConfig=JSON.parse(adjustment.props.config),trimConfig=JSON.parse(trim.props.config)
   assert.deepEqual([frameConfig.mode,frameConfig.timeMs,frameConfig.format],['custom',500,'png'])
   assert.deepEqual([clipConfig.startMs,clipConfig.endMs,clipConfig.keepVideo,clipConfig.includeAudio],[600,4800,true,false])
+  const ec=JSON.parse(extract.props.config)
+  assert.deepEqual([ec.startMs,ec.endMs,ec.keepVideo,ec.keepAudio,ec.extractVocals,ec.audioFormat],[0,3000,false,true,false,'wav'])
   assert.deepEqual([soundConfig.mode,soundConfig.rate,soundConfig.volumePercent],['rate',1.2,85])
   assert.deepEqual([trimConfig.engine,trimConfig.marginMs,trimConfig.keepGapMs],['silence',70,100])
   const document=JSON.parse(timeline.props.text)
@@ -357,20 +385,21 @@ function verifySavedMediaGraph(file,receipt) {
   assert.ok(vc&&ac&&vc.trackId!==ac.trackId,'timeline clips missing or on the same track')
   assert.equal(document.clips.length,2)
   assert.ok(Math.abs(vc.startMs)<80&&Math.abs(ac.startMs)<80,'timeline clips not aligned near zero')
-  return {savedNodes:true,edgesVerified:4,placedTracks:2,persistedConfig:true}
+  return {savedNodes:true,edgesVerified:5,placedTracks:2,persistedConfig:true}
 }
 function checkGuiMediaProject(root,id,receipt) {
   const file=JSON.parse(fs.readFileSync(path.join(root,'projects',id,'project.json'),'utf8'))
   assert.equal(file.meta.id,id)
   const graph=verifySavedMediaGraph(file,receipt)
-  for(const asset of [receipt.imported.video,receipt.imported.audio,receipt.frame,receipt.clip,receipt.adjusted,receipt.trimmed,receipt.composed])assetPath(root,id,asset)
-  assert.equal(new Set([receipt.imported.video.id,receipt.imported.audio.id,receipt.frame.id,receipt.clip.id,receipt.adjusted.id,receipt.trimmed.id,receipt.composed.id]).size,7,'GUI transformations reused source asset identity')
+  for(const asset of [receipt.imported.video,receipt.imported.audio,receipt.frame,receipt.clip,receipt.extracted,receipt.adjusted,receipt.trimmed,receipt.composed])assetPath(root,id,asset)
+  assert.equal(new Set([receipt.imported.video.id,receipt.imported.audio.id,receipt.frame.id,receipt.clip.id,receipt.extracted.id,receipt.adjusted.id,receipt.trimmed.id,receipt.composed.id]).size,8,'GUI transformations reused source asset identity')
   // Public acceptance summary intentionally contains metrics only, not local paths or IDs.
   return {...graph,frame:[1280,720],clipSeconds:receipt.clipSeconds,
     sourceAudioSeconds:receipt.sourceDuration,adjustedAudioSeconds:receipt.adjustedDuration,
     trimmedAudioSeconds:receipt.trimmedDuration,timelineSeconds:receipt.timelineSeconds,timelineSpeech:receipt.speechMetric,
-    independentAssets:7,realGuiVideoFrame:true,realGuiVideoClip:true,
+    extractedAudioSeconds:receipt.extractedSeconds,extractedSpeech:receipt.extractedSpeech,
+    independentAssets:8,realGuiVideoFrame:true,realGuiVideoClip:true,realGuiVideoAudioExtraction:true,
     realGuiSoundAdjust:true,realGuiSilenceTrim:true,realGuiTimelineExport:true,
-    screenshots:['11-gui-video-frame.png','12-gui-video-clip.png','13-gui-sound-adjust.png','14-gui-silence-trim.png','15-gui-timeline-tracks.png','16-gui-timeline-render.png']}
+    screenshots:['11-gui-video-frame.png','12-gui-video-clip.png','12b-gui-video-audio-extraction.png','13-gui-sound-adjust.png','14-gui-silence-trim.png','15-gui-timeline-tracks.png','16-gui-timeline-render.png']}
 }
 module.exports={runGuiMedia,checkGuiMediaProject,verifySavedMediaGraph,singleNewAsset,compareTimelineSpeech}

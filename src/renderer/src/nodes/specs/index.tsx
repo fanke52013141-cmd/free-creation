@@ -447,7 +447,9 @@ export function registerBaseNodeTypes(): void {
     icon: 'clip',
     color: NODE_ACCENTS['video-clip'],
     defaultSize: { w: NODE_UI.width, h: NODE_UI.height.default },
-    description: '按起止毫秒截取视频，可选择画面或音频；提取音频时可在同次操作中提取人声。',
+    description: LITE_EDITION
+      ? '按起止毫秒截取视频，可选择画面或原音频。'
+      : '按起止毫秒截取视频，可选择画面或音频；提取音频时可在同次操作中提取人声。',
     category: 'video',
     ports: {
       in: [input('in-video','源视频','video','源视频与音频二选一。',{exclusiveGroup:'source-media'}), input('in-audio','源音频','audio','连接独立音频进行剪取。',{exclusiveGroup:'source-media'})],

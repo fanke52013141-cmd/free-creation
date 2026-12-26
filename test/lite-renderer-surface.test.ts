@@ -15,6 +15,11 @@ describe('portable renderer edition', () => {
       const { PALETTE_NODE_GROUPS, DEFAULT_PALETTE_CATEGORY_ORDER } = await import('@shared/palette-menu-order')
       const { compatibleUpstreamCreateChoices } = await import('@renderer/canvas/node-create-options')
       expect(allNodeTypes().map(s => s.type).sort()).toEqual([...expected].sort())
+      if (flavor === 'lite-media') {
+        expect(getNodeType('video-clip')?.description).toContain('原音频')
+        expect(getNodeType('video-clip')?.description).not.toContain('人声')
+      }
+      expect(getNodeType('vocal-separate')).toBeUndefined()
       expect(DEFAULT_PALETTE_CATEGORY_ORDER.flatMap(id => PALETTE_NODE_GROUPS[id]).sort()).toEqual([...expected].sort())
       for (const blocked of ['composite', 'storyboard', 'human-task', 'state-machine']) expect(getNodeType(blocked)).toBeUndefined()
       const choices = compatibleUpstreamCreateChoices({ shapeId: 'shape:target', direction: 'in', portId: 'in-text', portType: 'text' })

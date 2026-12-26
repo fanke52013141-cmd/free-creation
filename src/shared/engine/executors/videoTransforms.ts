@@ -1,3 +1,4 @@
+import { LITE_EDITION } from '@shared/edition'
 import { inputMedia } from '../inputs'
 import type { MediaResultItem } from '../values'
 import type { NodeExecutionContext, NodeExecutionResult } from '../executor-types'
@@ -117,6 +118,8 @@ export async function videoClipExecutor(ctx: NodeExecutionContext): Promise<Node
     config.keepVideo = false
     config.keepAudio = true
   }
+  if (LITE_EDITION && config.extractVocals)
+    return { status: 'failed', reason: '当前便携版不支持人声分离，请选择保留原音频' }
   const videoName = mediaDisplayName(source, audioOnly ? '音频' : '视频')
   if (!config.keepVideo && !config.keepAudio)
     return { status: 'failed', reason: '请至少选择保留画面或音频' }

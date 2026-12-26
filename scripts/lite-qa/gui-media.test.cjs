@@ -6,10 +6,10 @@ const {singleNewAsset,verifySavedMediaGraph,compareTimelineSpeech}=require('./gu
 function graphFixture(){
   const asset=(id,kind)=>({id,kind,path:'projects/p/media/'+id})
   const receipt={
-    videoSource:'shape:v',audioSource:'shape:a',frameNode:'shape:f',clipNode:'shape:c',
+    videoSource:'shape:v',audioSource:'shape:a',frameNode:'shape:f',clipNode:'shape:c',extractNode:'shape:e',
     adjustment:'shape:j',trimNode:'shape:t',timeline:'shape:l',
     imported:{video:asset('source-video','video'),audio:asset('source-audio','audio')},
-    frame:asset('frame','image'),clip:asset('clip','video'),adjusted:asset('adjusted','audio'),
+    frame:asset('frame','image'),clip:asset('clip','video'),extracted:asset('extracted','audio'),adjusted:asset('adjusted','audio'),
     trimmed:asset('trimmed','audio'),composed:asset('timeline','video')
   }
   const store={}
@@ -26,6 +26,7 @@ function graphFixture(){
   media(receipt.audioSource,'audio',receipt.imported.audio)
   processor(receipt.frameNode,'video-frame',receipt.frame,{mode:'custom',timeMs:500,format:'png'})
   processor(receipt.clipNode,'video-clip',receipt.clip,{startMs:600,endMs:4800,keepVideo:true,includeAudio:false})
+  processor(receipt.extractNode,'video-clip',receipt.extracted,{startMs:0,endMs:3000,keepVideo:false,keepAudio:true,extractVocals:false,audioFormat:'wav'})
   processor(receipt.adjustment,'sound-adjust',receipt.adjusted,{mode:'rate',rate:1.2,volumePercent:85})
   processor(receipt.trimNode,'silence-trim',receipt.trimmed,{engine:'silence',marginMs:70,keepGapMs:100})
   processor(receipt.timeline,'timeline',receipt.composed,{},JSON.stringify({
@@ -35,18 +36,21 @@ function graphFixture(){
   const file={tldrawSnapshot:{store},edges:[
     edge(receipt.videoSource,receipt.frameNode,'out-video','in-video'),
     edge(receipt.videoSource,receipt.clipNode,'out-video','in-video'),
+    edge(receipt.videoSource,receipt.extractNode,'out-video','in-video'),
     edge(receipt.audioSource,receipt.adjustment,'out-audio','in-audio'),
     edge(receipt.audioSource,receipt.trimNode,'out-audio','in-audio')
   ]}
   return {file,receipt}
 }
-test('accepts a complete media graph with distinct artifact cards and all four real GUI connections',()=>{
+test('accepts a complete media graph with distinct artifact cards and all five real GUI connections',()=>{
   const {file,receipt}=graphFixture()
-  assert.deepEqual(verifySavedMediaGraph(file,receipt),{savedNodes:true,edgesVerified:4,placedTracks:2,persistedConfig:true})
+  assert.deepEqual(verifySavedMediaGraph(file,receipt),{savedNodes:true,edgesVerified:5,placedTracks:2,persistedConfig:true})
 })
 test('rejects missing edge, missing card, wrong parameter, wrong result, same track and unaligned clips',()=>{
   for(const mutate of [
     ({file})=>file.edges.pop(),
+    ({file,receipt})=>{file.edges=file.edges.filter(e=>e.to.nodeId!==receipt.extractNode)},
+    ({file,receipt})=>{const row=file.tldrawSnapshot.store[receipt.extractNode];row.props.config=JSON.stringify({...JSON.parse(row.props.config),extractVocals:true})},
     ({file})=>delete file.tldrawSnapshot.store['shape:asset-frame'],
     ({file,receipt})=>file.tldrawSnapshot.store[receipt.frameNode].props.config=JSON.stringify({mode:'first',timeMs:0,format:'png'}),
     ({file,receipt})=>file.tldrawSnapshot.store[receipt.trimNode].meta.nodeResult=JSON.stringify({results:[{mediaId:'incorrect',mediaPath:'incorrect'}]}),

@@ -1,3 +1,4 @@
+import { LITE_EDITION } from '@shared/edition'
 import { RangeInput } from '../../../components/RangeInput'
 import { NodeIdentity, NodePrimaryButton } from '../../../canvas/NodePresentation'
 import { useCallback, useEffect, useRef, useState } from 'react'
@@ -710,7 +711,7 @@ export function VideoOperationsWorkbench({
         aspectRatio: String(videoAspectRatio)
       }
     : undefined
-  const needsVocalSeparation = mode === 'clip' && clipOutput === 'audio-only' && extractVocals
+  const needsVocalSeparation = !LITE_EDITION && mode === 'clip' && clipOutput === 'audio-only' && extractVocals
   const ffmpegAvailable = localCapabilities?.ok ? localCapabilities.data.ffmpeg.available : null
   const separatorAvailable = localCapabilities?.ok
     ? localCapabilities.data.audioSeparator.available
@@ -1356,7 +1357,7 @@ export function VideoOperationsWorkbench({
                     ))}
                   </div>
                 </div>
-                {clipOutput === 'audio-only' && (
+                {clipOutput === 'audio-only' && !LITE_EDITION && (
                   <div className="video-operations-option-line">
                     <span className="video-operations-option-label">音频处理</span>
                     <div className="video-operations-choice-row" role="group" aria-label="音频处理">
@@ -1494,7 +1495,7 @@ export function VideoOperationsWorkbench({
               : mode === 'frame'
                 ? '抽取当前帧'
                 : clipOutput === 'audio-only'
-                  ? extractVocals
+                  ? needsVocalSeparation
                     ? '提取人声'
                     : '提取原音频'
                   : clipOutput === 'video-only'
@@ -1954,6 +1955,15 @@ function VideoTransformSettings({
         </div>
       )}
       {mediaEngineReady === true && <div className="local-capability-ok">本机 FFmpeg 已就绪</div>}
+      {LITE_EDITION && isClip && clipCfg.extractVocals && (
+        <div className="local-capability-alert" role="alert">
+          <span>当前便携版不支持原配置中的人声分离。</span>
+          <button type="button" className="btn-ghost small"
+            onClick={() => patchClip({ extractVocals: false }, 'video-clip-use-original-audio')}>
+            改为保留原音频
+          </button>
+        </div>
+      )}
       {isClip && (source || sourceAudio) && (
         <fieldset>
           <legend>截取区间</legend>

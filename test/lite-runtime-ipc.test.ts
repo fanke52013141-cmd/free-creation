@@ -107,6 +107,16 @@ describe.each(['image', 'media'] as const)('portable %s', (edition) => {
     expect(typeof api.gateway.qianwenLoginOpen).toBe(edition === 'media' ? 'function' : 'undefined')
     expect(typeof api.gateway.videoSubmit).toBe(edition === 'media' ? 'function' : 'undefined')
     expect(typeof api.composeTimeline).toBe(edition === 'media' ? 'function' : 'undefined')
+    // The retained video-clip node supports the “仅音频” output. Its executor
+    // calls this internal media transform, NOT a removed standalone node.
+    expect(typeof api.extractVideoAudio).toBe(edition === 'media' ? 'function' : 'undefined')
+    if (edition === 'media') {
+      const input = { projectId: 'p', sourceMediaId: 'video', config: {
+        version: 2, startMs: 600, endMs: 1800, format: 'wav', sampleRate: 44100
+      }} as const
+      await api.extractVideoAudio(input)
+      expect(st.invoke).toHaveBeenLastCalledWith(IPC.media.videoAudio, input)
+    }
     expect(typeof api.gateway.speechGenerate).toBe(edition === 'media' ? 'function' : 'undefined')
   })
   it('does not register unlisted handlers/listeners, including unknown future operations', async () => {
@@ -115,6 +125,7 @@ describe.each(['image', 'media'] as const)('portable %s', (edition) => {
       IPC.project.open,
       IPC.media.imageSplit,
       IPC.media.videoClip,
+      IPC.media.videoAudio,
       IPC.flowAgents.run,
       IPC.gateway.keys.exportCredential,
       IPC.gateway.keys.importPackage,
@@ -129,7 +140,7 @@ describe.each(['image', 'media'] as const)('portable %s', (edition) => {
     expect([...st.received.keys()]).toEqual([
       IPC.project.open,
       IPC.media.imageSplit,
-      ...(edition === 'media' ? [IPC.media.videoClip] : [])
+      ...(edition === 'media' ? [IPC.media.videoClip, IPC.media.videoAudio] : [])
     ])
   })
   it('tracks active GUI work while ignoring external runs and wrong-frame reports', async () => {
@@ -226,4 +237,30 @@ it('media ASR rejects standalone requests and local-model downloads; the allowed
       { projectId: 'p', nodeId: 'n', timelineAudioClips: [{}], config: { backend: 'volc-flash' } }
     )
   ).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } })
+})
+
+
+it('portable video-clip rejects an imported human-voice-separation setting before creating media', async () => {
+  st.edition = 'media'
+  const { videoClipExecutor } = await import('@shared/engine/executors/videoTransforms')
+  const gateway = { clipVideo: vi.fn(), extractVideoAudio: vi.fn(), separateVocals: vi.fn() }
+  const ctx = {
+    projectId: 'p',
+    node: { id: 'clip', type: 'video-clip' },
+    shape: { props: { config: JSON.stringify({
+      version: 3, startMs: 600, endMs: 1800, keepVideo: false, keepAudio: true,
+      audioFormat: 'wav', audioSampleRate: 44100, extractVocals: true, vocalMode: 'fast'
+    }) }, meta: {} },
+    inputs: new Map([['in-video', [{ value: { kind: 'video', mediaId: 'v', mediaPath: 'projects/p/media/v.mp4', mime: 'video/mp4' } }]]]),
+    signal: { cancelled: false },
+    gateway, updateResult: vi.fn(), emitArtifact: vi.fn()
+  } as unknown as Parameters<typeof videoClipExecutor>[0]
+  expect(await videoClipExecutor(ctx)).toEqual({
+    status: 'failed', reason: '当前便携版不支持人声分离，请选择保留原音频'
+  })
+  expect(gateway.clipVideo).not.toHaveBeenCalled()
+  expect(gateway.extractVideoAudio).not.toHaveBeenCalled()
+  expect(gateway.separateVocals).not.toHaveBeenCalled()
+  expect(ctx.updateResult).not.toHaveBeenCalled()
+  expect(ctx.emitArtifact).not.toHaveBeenCalled()
 })

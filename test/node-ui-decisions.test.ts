@@ -11,6 +11,7 @@ import { TEXT_MERGE_SEPARATOR, mergedPrompt } from '@shared/engine/helpers'
 import { speechPorts } from '@shared/engine/speech-ports'
 import { ARK_AUDIO_MODEL, type SpeechConfig } from '@shared/speech'
 import { speechPromptMode } from '../src/renderer/src/nodes/speech-prompt-mode'
+import { availableImageContinuations } from '../src/renderer/src/canvas/canvas-quick-actions'
 
 const root = resolve(__dirname, '..')
 const read = (path: string): string => readFileSync(resolve(root, path), 'utf8')
@@ -210,11 +211,20 @@ describe('v1.2 §16.4 无必要提示语', () => {
 
 describe('v1.2 §16.5 媒体后续动作按钮只放文字', () => {
   it('图片节点后续按钮无图标且包含 P图', () => {
-    const actions = read('src/renderer/src/nodes/specs/bodies/shared.tsx')
-    const block = actions.match(/const actions: Array<\{[\s\S]*?\n {2}\]/)?.[0] ?? ''
-    expect(block).not.toBe('')
-    expect(block).not.toContain('icon:')
-    expect(block).toContain("label: 'P图'")
+    // The action definitions moved to canvas-quick-actions; test the actual
+    // filtered data plus the real JSX branch, not the removed inline array.
+    const actions = availableImageContinuations(() => true)
+    expect(actions.find(action => action.type === 'image-edit')).toMatchObject({ label: 'P图' })
+    expect(actions.every(action => !('icon' in action))).toBe(true)
+    const block = sharedBodies.slice(sharedBodies.indexOf('export function ImageContinuationActions'),
+      sharedBodies.indexOf('export function createVideoContinuation'))
+    expect(block).toContain("const imageNodeAction = variant === 'image-node'")
+    expect(block).toContain('availableImageContinuations((type) => Boolean(getNodeType(type)))')
+    // The actual image-card variant is iconless. Other continuations retain
+    // accessible named controls and may draw their existing guarded icon.
+    expect(block.match(/<Icon\b/g)).toHaveLength(1)
+    expect(block).toMatch(/\{!imageNodeAction\s*&&\s*\(\s*<Icon\b/)
+    expect(block).toContain('action.label')
   })
 
   it('视频节点操作只保留抽帧 / 视频截取，人声提取由视频操作处理', () => {
@@ -929,7 +939,16 @@ describe('v1.2 §16.23 图片族：遮罩与画幅按网关真实发送字段呈
   it('续跑的下游节点标题统一为「视频生成」', () => {
     expect(stripComments(sharedBodies)).not.toContain('图片生成视频')
     expect(stripComments(sidePanel)).not.toContain('图片生成视频')
-    expect(sharedBodies).toContain("{ type: 'video', label: '视频生成'")
+    expect(availableImageContinuations(() => true).find(action => action.type === 'video')).toMatchObject({
+      label: '视频生成'
+    })
+    // The new shape's persisted title is independently selected by the actual
+    // continuation constructor, not merely a button label from the registry.
+    const create = sharedBodies.slice(sharedBodies.indexOf('export function createImageContinuation'),
+      sharedBodies.indexOf('export function ImageContinuationActions'))
+    expect(create).toMatch(/targetType === 'image-edit'\s*\? 'P图'\s*:\s*'视频生成'/)
+    expect(create).toMatch(/props:\s*\{\s*nodeType:\s*targetType,\s*title,/)
+    expect(create).toContain("targetType === 'video'")
   })
 })
 

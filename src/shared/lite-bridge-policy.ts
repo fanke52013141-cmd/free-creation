@@ -132,6 +132,7 @@ const media = {
   'gateway.qianwenLogout': IPC.gateway.qianwenLogout,
   extractVideoFrame: IPC.media.videoFrame,
   clipVideo: IPC.media.videoClip,
+  extractVideoAudio: IPC.media.videoAudio, // retained video-clip node: audio-only and audio+video
   soundAdjust: IPC.media.soundAdjust,
   silenceTrim: IPC.media.silenceTrim,
   composeTimeline: IPC.media.timelineCompose,
