@@ -17,15 +17,20 @@ const generic = imageCapabilitiesForProvider({ ...exactProvider, baseURL: 'https
 const context = { referenceImageCount: 0 }
 const native = { '1:1': '1024x1024', '4:3': '1536x1024' } as const
 
-describe('文生图中转站：原生与明确选择的本地裁剪画幅', () => {
-  it.each(RELAY_IMAGE_MODELS)('模型 %s 提供 6 种画幅，仅请求已验证的 2 个原生尺寸', model => {
+describe('文生图中转站：基础请求尺寸与六种本地适配画幅', () => {
+  it.each(RELAY_IMAGE_MODELS)('模型 %s 提供 6 种画幅，仅请求已验证的 2 个尺寸', model => {
     const actual = imageCapabilitiesForProvider(exactProvider, model)
     expect(actual.ratios).toEqual(['1:1', '4:3', '16:9', '9:16', '3:4', '21:9'])
     expect(new Set(actual.sizeOptions.map(s => s.value))).toEqual(new Set(['1024x1024', '1536x1024']))
+    expect(Object.fromEntries(actual.sizeOptions.map(s => [s.ratio, s.label]))).toEqual({
+      '1:1': '1:1（必要时裁剪）', '4:3': '4:3（必要时裁剪）',
+      '16:9': '16:9（生成后裁剪）', '9:16': '9:16（生成后裁剪）',
+      '3:4': '3:4（生成后裁剪）', '21:9': '21:9（生成后裁剪）'
+    })
     expect(actual.forwardsAspectRatio).toBe(false)
     expect(actual.maxReferenceImages).toBe(0)
   })
-  it('空配置仍选择原生方图；原生尺寸存量记录不产生裁剪意图', () => {
+  it('空配置仍选择方图；两个基础请求尺寸的存量记录无需显式扩展画幅裁剪标记', () => {
     for (const input of [{}, { aspectRatio: 'auto' as const, size: 'auto' }]) {
       const result = normalizeImageGenerationConfig(input, caps)
       expect(result).toMatchObject({ aspectRatio: '1:1', size: '1024x1024' })

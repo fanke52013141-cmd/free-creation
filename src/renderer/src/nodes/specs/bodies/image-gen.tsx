@@ -348,7 +348,7 @@ export function ImageGenerateBody({ shape }: NodeBodyProps): React.JSX.Element {
               className="gen-select gen-aspect"
               aria-label="图片画幅"
               title={capabilities.driver === 'relay-text-images'
-                ? '原生画幅直接生成；其他画幅生成后在本地居中裁剪，不拉伸、不额外生成'
+                ? '实际画幅匹配时保留原图，否则在本地居中裁剪。不拉伸、不额外生成，像素尺寸以实际结果为准。'
                 : undefined}
               value={capabilities.driver === 'relay-text-images' && configIssue ? 'invalid' : config.aspectRatio}
               onPointerDown={(e) => e.stopPropagation()}
@@ -373,7 +373,7 @@ export function ImageGenerateBody({ shape }: NodeBodyProps): React.JSX.Element {
                     ? (isRelayImageCropAspectRatio(ratio) ? ratio + ' · 裁剪' : ratio)
                     : undefined}>
                   {ratio === 'auto' ? '自动' : capabilities.driver === 'relay-text-images'
-                    ? ratio + (isRelayImageCropAspectRatio(ratio) ? '（生成后裁剪）' : '（原生）')
+                    ? (capabilities.sizeOptions.find((option) => option.ratio === ratio)?.label ?? ratio)
                     : ratio}
                 </option>
               ))}
@@ -436,7 +436,7 @@ export function ImageGenerateBody({ shape }: NodeBodyProps): React.JSX.Element {
               onClick={() => selectModel(selected, true)}
             >
               {capabilities?.driver === 'relay-text-images'
-                ? ('恢复原生 ' + (config?.aspectRatio === '4:3' ? '4:3' : '1:1'))
+                ? ('恢复画幅 ' + (config?.aspectRatio === '4:3' ? '4:3' : '1:1'))
                 : '按当前模型调整'}
             </button>
           )}

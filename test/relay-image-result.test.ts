@@ -47,3 +47,26 @@ it('decodes URL-only PNG through the dedicated downloader without repeating gene
     dlSpy.mockRestore()
   }
 })
+
+it.each([[1024,1024],[1536,1024],[1600,1200],[1080,1440]])(
+  'accepts verified variable PNG %i×%i without resubmission', async (width,height)=>{
+    const png=createCanvas(width,height).toBuffer('image/png')
+    const post=vi.fn(async()=>Response.json({data:[{b64_json:png.toString('base64')}]}))
+    await expect(requestRelayPng({...req,fetcher:post})).resolves.toEqual(png)
+    expect(post).toHaveBeenCalledTimes(1)
+  }
+)
+
+it.each([
+  ['not PNG',Buffer.from('not an image'),'完整 PNG'],
+  ['missing IEND',image.subarray(0,-12),'完整 PNG'],
+  ['tiny placeholder',createCanvas(16,16).toBuffer('image/png'),'安全范围'],
+  ['zero dimension',(()=>{const b=Buffer.from(image);b.writeUInt32BE(0,16);return b})(),'安全范围'],
+  ['oversized edge',(()=>{const b=Buffer.from(image);b.writeUInt32BE(8193,16);return b})(),'安全范围'],
+  ['oversized pixels',(()=>{const b=Buffer.from(image);b.writeUInt32BE(8192,16);b.writeUInt32BE(8192,20);return b})(),'安全范围'],
+  ['invalid IHDR tag',(()=>{const b=Buffer.from(image);b.write('JUNK',12);return b})(),'完整 PNG']
+] as const)('rejects %s responses without another POST',async (_name,buf,reason)=>{
+  const post=vi.fn(async()=>Response.json({data:[{b64_json:buf.toString('base64')}]}))
+  await expect(requestRelayPng({...req,fetcher:post})).rejects.toThrow(reason)
+  expect(post).toHaveBeenCalledTimes(1)
+})

@@ -7,7 +7,9 @@ Key facts encoded directly (zero external dependencies):
   gpt-image-2.5-sunburst, gpt-image-2.6 (default: gpt-image-2.6).
 - Endpoint: POST {base_url}/images/generations with body {model, prompt, n, size}.
   Prefer data[].b64_json; a URL-only response uses anonymous, public HTTPS retrieval. Never calls chat/completions.
-- Sizes: 1024x1024 (actual ~1254x1254) and 1536x1024 (actual ~1448x1086).
+- Request sizes: 1024x1024 (previously observed 1254x1254) and 1536x1024
+  (previously observed 1448x1086). The actual PNG dimensions may vary.
+  Preserve the original validated PNG and report its measured dimensions.
   2048 is rejected upfront (upstream rejects it with a misleading content_policy_violation).
 - Reliability: HTTP timeout >= 300s (default 360s), 2 disconnect retries (3 attempts),
   batch concurrency capped at <= 2.
@@ -59,7 +61,10 @@ DEFAULT_OUTPUT_DIR = Path("outputs")
 
 _PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 MAX_RESPONSE_BYTES = 96 * 1024 * 1024
-EXPECTED_PIXELS = {"1024x1024": (1254, 1254), "1536x1024": (1448, 1086)}
+MAX_RESULT_PNG_BYTES = 64 * 1024 * 1024
+MIN_RESULT_AXIS = 512
+MAX_RESULT_AXIS = 8192
+MAX_RESULT_PIXELS = 32_000_000
 _BEARER_RE = re.compile(r"(Bearer\s+)[A-Za-z0-9._\-]{8,}", re.IGNORECASE)
 _SK_KEY_RE = re.compile(r"\bsk-[A-Za-z0-9._\-]{12,}\b")
 
@@ -138,12 +143,19 @@ def slugify(text: str, fallback: str = "image", max_len: int = 40) -> str:
 
 
 def read_png_dimensions(png_bytes: bytes) -> tuple[int, int] | None:
-    if len(png_bytes) < 24 or png_bytes[:8] != _PNG_SIGNATURE:
+    if len(png_bytes) < 33 or png_bytes[:8] != _PNG_SIGNATURE:
         return None
-    if png_bytes[12:16] != b"IHDR":
+    if png_bytes[8:16] != b"\x00\x00\x00\x0dIHDR":
         return None
     width, height = struct.unpack(">II", png_bytes[16:24])
     return int(width), int(height)
+
+
+def _safe_result_dimensions(dims: tuple[int, int]) -> bool:
+    width, height = dims
+    return (MIN_RESULT_AXIS <= width <= MAX_RESULT_AXIS
+            and MIN_RESULT_AXIS <= height <= MAX_RESULT_AXIS
+            and width * height <= MAX_RESULT_PIXELS)
 
 
 def _url_contains_key(value: str, api_key: str) -> bool:
@@ -193,7 +205,10 @@ def _png_pixels_complete(compressed, width, height, depth, color, interlace):
 
 def _has_complete_png(png: bytes) -> bool:
     """Do not mistake dimensions in a truncated/corrupt response for an image."""
-    if not png.startswith(_PNG_SIGNATURE):
+    if len(png) > MAX_RESULT_PNG_BYTES:
+        return False
+    dims = read_png_dimensions(png)
+    if dims is None or not _safe_result_dimensions(dims):
         return False
     offset, saw_data, first = len(_PNG_SIGNATURE), False, True
     idat = bytearray()
@@ -412,6 +427,8 @@ def generate_and_save(
         b64_payload = entry.get("b64_json")
         returned_url = entry.get("url")
         if isinstance(b64_payload, str) and b64_payload:
+            if len(b64_payload) > ((MAX_RESULT_PNG_BYTES + 2) // 3) * 4:
+                raise ImageGenError("PNG exceeds its size limit.")
             try:
                 png_bytes = base64.b64decode(b64_payload, validate=True)
             except (ValueError, TypeError):
@@ -425,11 +442,17 @@ def generate_and_save(
                 png_bytes = download_png(returned_url)
             except DownloadError as exc:
                 raise ImageGenError(str(exc)) from None
+        if len(png_bytes) > MAX_RESULT_PNG_BYTES:
+            raise ImageGenError("PNG exceeds its size limit.")
         if isinstance(returned_url, str) and returned_url and returned_url.encode() in png_bytes:
             raise ImageGenError("Image metadata contains a private download URL.")
         dims = read_png_dimensions(png_bytes)
-        if dims != EXPECTED_PIXELS[clean_size]:
-            raise ImageGenError(f"Unexpected PNG dimensions: {dims}, expected {EXPECTED_PIXELS[clean_size]}.")
+        if dims is None:
+            raise ImageGenError("Image result is not a valid PNG header.")
+        if not _safe_result_dimensions(dims):
+            raise ImageGenError(f"Unsafe PNG dimensions: {dims[0]}x{dims[1]}; "
+                                f"each axis must be {MIN_RESULT_AXIS}..{MAX_RESULT_AXIS}, "
+                                f"total pixels at most {MAX_RESULT_PIXELS}.")
         if api_key.encode() in png_bytes or not _has_complete_png(png_bytes):
             raise ImageGenError("PNG failed artifact integrity check.")
         suffix = "" if len(items) == 1 else f"-{idx + 1}"

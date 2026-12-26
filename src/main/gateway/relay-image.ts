@@ -1,11 +1,40 @@
 import { RELAY_IMAGE_BASE, RELAY_IMAGE_SIZES, isRelayImageModel } from '../../shared/relay-image'
 import { GatewayError } from './gateway-error'
-import { boundedBytes, verifiedImage } from './image-protocol'
+import { boundedBytes, MAX_IMAGE_BYTES, verifiedImage } from './image-protocol'
 import { GenerationAdmission } from './generation-admission'
 import { downloadRelayImage } from './relay-image-download'
 
 // A second provider ID (or a concurrent validation) still shares this endpoint's two slots.
 const relayQuota = new GenerationAdmission(() => 2, 2, 2)
+
+// Treat upstream pixel dimensions as data, not a fixed capability. Keep a separate
+// bounded decode policy to reject placeholders and oversized/untrusted results.
+const MIN_RELAY_IMAGE_EDGE = 512
+const MAX_RELAY_IMAGE_EDGE = 8192
+const MAX_RELAY_IMAGE_PIXELS = 32_000_000
+const PNG_SIGNATURE = Buffer.from('89504e470d0a1a0a', 'hex')
+const PNG_IEND = Buffer.from('0000000049454e44ae426082', 'hex')
+
+async function verifyRelayPng(buf: Buffer): Promise<void> {
+  if (
+    buf.length < 45 || buf.length > MAX_IMAGE_BYTES ||
+    !buf.subarray(0, 8).equals(PNG_SIGNATURE) ||
+    buf.readUInt32BE(8) !== 13 || buf.toString('ascii', 12, 16) !== 'IHDR' ||
+    !buf.subarray(-12).equals(PNG_IEND)
+  ) throw new GatewayError('INVALID_IMAGE', '图片服务返回的内容不是完整 PNG，未自动重试')
+  const width = buf.readUInt32BE(16)
+  const height = buf.readUInt32BE(20)
+  if (
+    width < MIN_RELAY_IMAGE_EDGE || height < MIN_RELAY_IMAGE_EDGE ||
+    width > MAX_RELAY_IMAGE_EDGE || height > MAX_RELAY_IMAGE_EDGE ||
+    width * height > MAX_RELAY_IMAGE_PIXELS
+  ) throw new GatewayError('INVALID_IMAGE', `PNG 实际尺寸 ${width}×${height} 超出安全范围（短边至少 512、单边至多 8192、总像素至多 3200 万），未自动重试`)
+  try {
+    await verifiedImage(buf, 'image/png')
+  } catch {
+    throw new GatewayError('INVALID_IMAGE', 'PNG 解码失败，未自动重试')
+  }
+}
 
 const disconnected = (error: unknown): boolean => {
   let current: unknown = error
@@ -81,14 +110,7 @@ export async function requestRelayPng(input: {
         } else throw new GatewayError('INVALID_IMAGE', '缺少 b64_json 和可用的图片地址')
         if (buf.includes(Buffer.from(apiKey)))
           throw new GatewayError('INVALID_IMAGE', 'PNG 内容无效')
-        const expected = RELAY_IMAGE_SIZES[size as keyof typeof RELAY_IMAGE_SIZES]
-        if (
-          buf.length < 45 ||
-          buf.readUInt32BE(16) !== expected[0] ||
-          buf.readUInt32BE(20) !== expected[1]
-        )
-          throw new GatewayError('INVALID_IMAGE', 'PNG 实际尺寸与所选规格不符')
-        await verifiedImage(buf, 'image/png')
+        await verifyRelayPng(buf)
         return buf
       } catch (e) {
         signal?.throwIfAborted()

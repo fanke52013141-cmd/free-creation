@@ -10,7 +10,7 @@ def png(width, height):
     return gen._PNG_SIGNATURE + chunk(b'IHDR',struct.pack('>IIBBBBB',width,height,8,0,0,0,0)) + chunk(b'IDAT',zlib.compress(bytes((width+1)*height))) + chunk(b'IEND',b'')
 class TestRelay(unittest.TestCase):
     def test_cli(self):
-        for size,wh in gen.EXPECTED_PIXELS.items():
+        for size,wh in [('1024x1024',(1254,1254)),('1536x1024',(1448,1086))]:
             with self.subTest(size=size), tempfile.TemporaryDirectory() as path:
                 image=png(*wh); called=[]
                 def post(url, payload, **opts):
@@ -28,6 +28,56 @@ class TestRelay(unittest.TestCase):
                 self.assertEqual(p.read_bytes(),image); self.assertNotIn(key,meta)
                 data=json.loads(meta); self.assertEqual(data['prompt'],'red vase');self.assertEqual(data['actual_size'],dict(zip(('width','height'),wh)))
                 self.assertEqual(data['attempts'],3);self.assertEqual(data['usage']['tokens'],1650)
+    def test_variable_safe_dimensions_keep_raw_png_and_requested_size(self):
+        for model in gen.ALLOWED_MODELS:
+            for size,wh in [('1024x1024',(1024,1024)),('1024x1024',(1080,1440)),
+                            ('1536x1024',(1536,1024)),('1536x1024',(1536,864)),
+                            ('1536x1024',(1254,1254))]:
+                with self.subTest(model=model,size=size,wh=wh), tempfile.TemporaryDirectory() as path:
+                    image=png(*wh)
+                    post=mock.Mock(return_value={'data':[{'b64_json':base64.b64encode(image).decode()}]})
+                    row=gen.generate_and_save(prompt='red vase', api_key=key, output_dir=Path(path),
+                                              model=model, size=size, opener=post)[0]
+                    post.assert_called_once_with(gen.DEFAULT_BASE_URL+'/images/generations',
+                                                {'model':model,'prompt':'red vase','n':1,'size':size},
+                                                api_key=key,timeout=gen.DEFAULT_TIMEOUT_SEC)
+                    self.assertEqual(Path(row['png_path']).read_bytes(),image)
+                    meta=json.loads(Path(row['json_path']).read_text())
+                    self.assertEqual(meta['requested_size'],size)
+                    self.assertEqual(meta['actual_size'],dict(zip(('width','height'),wh)))
+                    self.assertEqual((row['width'],row['height'],row['attempts']),(*wh,1))
+    def test_geometry_bounds_and_malformed_headers_do_not_replay(self):
+        good=png(512,512)
+        self.assertTrue(gen._has_complete_png(good))
+        self.assertTrue(gen._safe_result_dimensions((8192,512)))
+        self.assertTrue(gen._safe_result_dimensions((6400,5000)))
+        def header(width,height):
+            data=b'IHDR'+struct.pack('>IIBBBBB',width,height,8,0,0,0,0)
+            return gen._PNG_SIGNATURE+struct.pack('>I',13)+data+struct.pack('>I',zlib.crc32(data))
+        for media,error in [
+            (header(511,512),'Unsafe PNG dimensions: 511x512'),
+            (header(0,512),'Unsafe PNG dimensions: 0x512'),
+            (header(8193,512),'Unsafe PNG dimensions: 8193x512'),
+            (header(6401,5000),'Unsafe PNG dimensions: 6401x5000'),
+            (good[:24],'not a valid PNG header'),
+            (good[:8]+struct.pack('>I',12)+good[12:],'not a valid PNG header'),
+            (b'<html>bad','not a valid PNG header'),
+            (good[:-3],'artifact integrity check'),
+        ]:
+            with self.subTest(error=error), tempfile.TemporaryDirectory() as path:
+                post=mock.Mock(return_value={'data':[{'b64_json':base64.b64encode(media).decode()}]})
+                with self.assertRaisesRegex(gen.ImageGenError,error):
+                    gen.generate_and_save(prompt='x',api_key=key,output_dir=Path(path),opener=post)
+                self.assertEqual(post.call_count,1)
+                self.assertFalse(list(Path(path).iterdir()))
+    def test_inline_byte_limit_without_network_replay_or_artifacts(self):
+        media=png(1024,1024)
+        post=mock.Mock(return_value={'data':[{'b64_json':base64.b64encode(media).decode()}]})
+        with tempfile.TemporaryDirectory() as path, mock.patch.object(gen,'MAX_RESULT_PNG_BYTES',len(media)-1):
+            with self.assertRaisesRegex(gen.ImageGenError,'size limit'):
+                gen.generate_and_save(prompt='x',api_key=key,output_dir=Path(path),opener=post)
+            self.assertEqual(post.call_count,1)
+            self.assertFalse(list(Path(path).iterdir()))
     def test_reject_before_network(self):
         for opts in [{'size':'2048x2048'}, {'base_url':'https://unauthorized.invalid/v1'}, {'model':'gpt-4'}, {'retries':3}, {'timeout':20},{'n':0}]:
             with self.subTest(opts=opts):

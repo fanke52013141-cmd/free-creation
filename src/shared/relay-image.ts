@@ -9,7 +9,9 @@ export const RELAY_IMAGE_MODELS = [
   'gpt-image-2.5-flare',
   'gpt-image-2.5-sunburst'
 ] as const
-export const RELAY_IMAGE_SIZES = { '1024x1024': [1254, 1254], '1536x1024': [1448, 1086] } as const
+// Request sizes are a transport allowlist. Values are the canvas's default target
+// ratios, NOT promised upstream pixel dimensions (which can vary per result).
+export const RELAY_IMAGE_SIZES = { '1024x1024': '1:1', '1536x1024': '4:3' } as const
 
 /** Additional output ratios are local center crops, never additional provider sizes. */
 export const RELAY_IMAGE_CROP_SIZES = {

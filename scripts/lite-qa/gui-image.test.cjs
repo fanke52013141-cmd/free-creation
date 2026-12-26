@@ -1,10 +1,39 @@
 'use strict'
 const {test}=require('node:test'),assert=require('node:assert/strict')
 const fs=require('node:fs'),path=require('node:path'),os=require('node:os')
-const {startGuiImageFixture,assertWire,checkGuiImageProject,checkExactRelayRatioOnDisk,verifyExactRatioTrigger,exactRatioCases,modelId,prompt,validationPrompt}=require('./gui-image.cjs')
+const {startGuiImageFixture,assertWire,checkGuiImageProject,checkExactRelayRatioOnDisk,verifyExactRatioTrigger,exactRatioCases,installExactRelayTransport,modelId,prompt,validationPrompt}=require('./gui-image.cjs')
 const key='not-a-credential-local-fixture'
 const request={model:modelId,prompt,n:1,size:'1024x1024'}
 const fixturePng=path.join(__dirname,'../../qa-fixtures/media/images/I-P.png')
+test('exact relay native harness transport is synthetic, denies network bypass and duplicate generation',async()=>{
+  const url='https://api.999555999.com/v1/images/generations'
+  const b64=fs.readFileSync(fixturePng).toString('base64')
+  const cases=[{ratio:'16:9',prompt:'landscape'},{ratio:'4:3',prompt:'native fallback'}]
+  let originalCalls=0,guard
+  const net={fetch:()=>{originalCalls++;throw new Error('unexpected real transport')}}
+  const originalGlobalFetch=globalThis.fetch
+  globalThis.fetch=()=>{originalCalls++;throw new Error('unexpected real global transport')}
+  const session={defaultSession:{webRequest:{onBeforeRequest:(filter,callback)=>{
+    assert.deepEqual(filter,{urls:['http://*/*','https://*/*']});guard=callback
+  }}}}
+  const send=(p)=>net.fetch(url,{method:'POST',redirect:'error',headers:{Authorization:'Bearer '+key,'Content-Type':'application/json'},body:JSON.stringify({model:modelId,n:1,prompt:p,size:'1536x1024'})})
+  try{
+    installExactRelayTransport({net,session},{url,model:modelId,key,cases,b64})
+    for(const item of cases){
+      const res=await send(item.prompt)
+      assert.equal(res.status,200)
+      assert.deepEqual(await res.json(),{data:[{b64_json:b64}]})
+    }
+    assert.deepEqual(globalThis.__fcQaExactRelay.state,{requests:2,invalid:0,blockedNetwork:0,completed:['16:9','4:3']})
+    assert.equal((await send(cases[0].prompt)).status,422)
+    guard({url:'http://127.0.0.1:12345/fixture'},result=>assert.deepEqual(result,{cancel:false}))
+    guard({url},result=>assert.deepEqual(result,{cancel:true}))
+    guard({url:'https://unrelated.example.invalid/'},result=>assert.deepEqual(result,{cancel:true}))
+    await assert.rejects(globalThis.fetch(url),/blocked non-loopback/)
+    assert.deepEqual(globalThis.__fcQaExactRelay.state,{requests:3,invalid:1,blockedNetwork:3,completed:['16:9','4:3']})
+    assert.equal(originalCalls,0)
+  }finally{delete globalThis.__fcQaExactRelay;globalThis.fetch=originalGlobalFetch}
+})
 test('local image-only fixture validates real discovery and image JSON, returns existing PNG',async()=>{
   const f=await startGuiImageFixture()
   const headers={Authorization:'Bearer '+key,'Content-Type':'application/json'}

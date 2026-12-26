@@ -423,9 +423,9 @@ export class HttpValidationAdapter implements ProviderAdapter {
       if (request.operation !== 'image.generate' || !isRelayImageModel(request.model.modelId) ||
         request.model.capabilities.some(c => c.operation === 'image.generate' && c.acceptedAssetKinds.length))
         return { status: 'unsupported', message: '该连接只提供已列出的五款文生图模型，不支持参考图、文本或编辑' }
-      await requestRelayPng({ model:request.model.modelId, prompt: 'One blue ceramic cup on white, no lettering.',
+      const png = await requestRelayPng({ model:request.model.modelId, prompt: 'One blue ceramic cup on white, no lettering.',
         size: '1024x1024', apiKey:request.secret, signal:request.signal, fetcher:fetch })
-      return { status: 'verified', message: '已验证文生图并解码 1254 × 1254 PNG' }
+      return { status: 'verified', message: `已验证文生图并解码 ${png.readUInt32BE(16)} × ${png.readUInt32BE(20)} PNG` }
     }
     if (request.operation === 'image.edit' &&
         ['openai', 'openai-compatible', 'custom'].includes(request.connection.protocol))

@@ -1,4 +1,4 @@
-import { isRelayImageBase, isRelayImageCropAspectRatio, RELAY_IMAGE_CROP_SIZES } from '../../shared/relay-image'
+import { isRelayImageBase, isRelayImageCropAspectRatio, RELAY_IMAGE_CROP_SIZES, RELAY_IMAGE_SIZES } from '../../shared/relay-image'
 import { requestRelayPng } from './relay-image'
 import { generationAdmission } from './generation-admission'
 // 图片生成链路：按供应商能力表分发（能力契约见 shared/image-capabilities.ts）
@@ -131,14 +131,19 @@ async function generateImageToAssetAfterAdmission(
         }
         const nativePng = await requestRelayPng({ model: input.modelId, prompt: input.prompt, size: input.size, apiKey: provider.apiKey, signal, fetcher: imageFetch })
         let buf = nativePng
-        if (cropRatio !== undefined) {
-          // 仅本地处理已校验原生 PNG：供应商仍只收到原尺寸请求，不增加生成次数。
-          const [width, height] = cropRatio.split(':').map(Number)
+        // 所有选择的画幅都是最终成品比例。请求规格仅决定上游输入；
+        // 历史原生画幅匹配时保留原始字节，不匹配时按真实像素居中裁剪。
+        const targetRatio = cropRatio ?? RELAY_IMAGE_SIZES[(input.size || '1024x1024') as keyof typeof RELAY_IMAGE_SIZES]
+        const [width, height] = targetRatio.split(':').map(Number)
+        const actualWidth = nativePng.readUInt32BE(16)
+        const actualHeight = nativePng.readUInt32BE(20)
+        if (actualWidth * height !== actualHeight * width) {
+          // 仅本地处理已校验 PNG：不拉伸，不提交第二次付费请求。
           try {
             buf = await cropImageBufferToAspectRatio(nativePng, width, height, signal)
           } catch {
             signal?.throwIfAborted()
-            throw new GatewayError('INVALID_IMAGE', '生图完成，但本地画幅裁剪失败；未自动重试')
+            throw new GatewayError('INVALID_IMAGE', `生图完成，实际 PNG ${actualWidth}×${actualHeight}，但本地 ${targetRatio} 画幅裁剪失败；未自动重试`)
           }
         }
         signal?.throwIfAborted()

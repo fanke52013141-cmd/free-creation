@@ -153,6 +153,47 @@ describe('exact relay six retained aspect ratios', () => {
     }
   )
 
+
+  // The upstream's historical pixel sizes were observations, not a contract.
+  // Exercise independently sized true PNGs, including both formerly 'native'
+  // ratios with a mismatch, without a second submission or resizing.
+  it.each([
+    {ratio:'1:1',size:'1024x1024',source:[1024,768],out:[768,768]},
+    {ratio:'4:3',size:'1536x1024',source:[1536,1024],out:[1364,1023]},
+    {ratio:'16:9',size:'1536x1024',source:[1536,1024],out:[1536,864],crop:'16:9'},
+    {ratio:'16:9',size:'1536x1024',source:[1600,1200],out:[1600,900],crop:'16:9'},
+    {ratio:'21:9',size:'1536x1024',source:[1536,1024],out:[1533,657],crop:'21:9'},
+    {ratio:'21:9',size:'1536x1024',source:[1600,1200],out:[1596,684],crop:'21:9'},
+    {ratio:'9:16',size:'1024x1024',source:[1024,1024],out:[576,1024],crop:'9:16'},
+    {ratio:'3:4',size:'1024x1024',source:[1080,1440],out:[1080,1440],crop:'3:4'},
+    {ratio:'1:1',size:'1024x1024',source:[1024,1024],out:[1024,1024]},
+    {ratio:'4:3',size:'1536x1024',source:[1600,1200],out:[1600,1200]}
+  ])('2.6 $ratio from variable upstream $source produces $out using one request', async row=>{
+    const source=chart(row.source[0],row.source[1])
+    const {wire,noRemote}=fixture(source)
+    const config={aspectRatio:row.ratio,size:row.size,...(row.crop?{localCropAspectRatio:row.crop}:{})}
+    const {run,imageGenerate,ctx}=card('gpt-image-2.6',config)
+    expect(await run()).toEqual({status:'done'})
+    expect(imageGenerate).toHaveBeenCalledTimes(1)
+    expect(wire).toHaveBeenCalledTimes(1)
+    expect(JSON.parse(String(wire.mock.calls[0][1]?.body))).toEqual({
+      model:'gpt-image-2.6',prompt,n:1,size:row.size
+    })
+    expect(noRemote).not.toHaveBeenCalled()
+    expect(save).toHaveBeenCalledTimes(1)
+    expect(ctx.emitArtifact).toHaveBeenCalledTimes(1)
+    const bytes=save.mock.calls[0][1] as Buffer
+    const bitmap=await loadImage(bytes)
+    const [w,h]=row.out
+    expect([bitmap.width,bitmap.height]).toEqual([w,h])
+    if(w===source.width&&h===source.height) expect(bytes.equals(source.png)).toBe(true)
+    else {
+      const canvas=createCanvas(w,h), ctx=canvas.getContext('2d')
+      ctx.drawImage(bitmap,0,0)
+      expect(Buffer.from(ctx.getImageData(0,0,w,h).data).equals(sourceCrop(source,w,h))).toBe(true)
+    }
+  })
+
   it.each([
     [{},'1024x1024','1:1'],[{aspectRatio:'auto',size:'1024x1024'},'1024x1024','1:1'],
     [{aspectRatio:'auto',size:'1536x1024'},'1536x1024','4:3'],

@@ -1,7 +1,7 @@
 'use strict'
-// Native GUI test, using only a disposable loopback for model generation.
-// No window.api writes, generation calls, editor injection or real provider
-// requests. The exact relay settings test never invokes a probe/generation.
+// Native GUI test: loopback suppliers plus an in-memory exact-relay transport
+// fixture installed only in the disposable inspected Electron main process.
+// No production test routing, injected editor state or live supplier requests.
 const assert=require('node:assert/strict')
 const http=require('node:http')
 const fs=require('node:fs')
@@ -18,12 +18,12 @@ const fake='not-a-credential-local-fixture'
 const png=fs.readFileSync(path.join(__dirname,'../../qa-fixtures/media/images/I-P.png'))
 const relayModels=['gpt-image-2','gpt-image-2.5','gpt-image-2.5-flare','gpt-image-2.5-sunburst','gpt-image-2.6']
 // Actual output ratios, not the two API request dimensions. A crop intention
-// must round-trip through node persistence, without ever clicking the paid action.
+// must round-trip through node persistence before the offline generation cases.
 const exactRatioCases=[
-  {ratio:'1:1',size:'1024x1024',label:'1:1（原生）'},
+  {ratio:'1:1',size:'1024x1024',label:'1:1（必要时裁剪）'},
   {ratio:'16:9',size:'1536x1024',label:'16:9（生成后裁剪）',crop:'16:9'},
   {ratio:'9:16',size:'1024x1024',label:'9:16（生成后裁剪）',crop:'9:16'},
-  {ratio:'4:3',size:'1536x1024',label:'4:3（原生）'},
+  {ratio:'4:3',size:'1536x1024',label:'4:3（必要时裁剪）'},
   {ratio:'3:4',size:'1024x1024',label:'3:4（生成后裁剪）',crop:'3:4'},
   {ratio:'21:9',size:'1536x1024',label:'21:9（生成后裁剪）',crop:'21:9'}
 ]
@@ -33,13 +33,13 @@ function verifyExactRatioTrigger(text,item){
   const valid=item.crop?[item.label,item.ratio+' · 裁剪',item.ratio+'·裁剪']:[item.label,item.ratio]
   assert.ok(valid.includes(label),'exact relay ratio trigger must reflect choice and distinguish local crops: '+item.ratio)
 }
-function checkExactRelayRatioOnDisk(root,id,item,expectedModelId='gpt-image-2.5'){
+function checkExactRelayRatioOnDisk(root,id,item,expectedModelId='gpt-image-2.5',expectedImages=0){
   const file=JSON.parse(fs.readFileSync(path.join(root,'projects',id,'project.json'),'utf8'))
   assert.equal(file.meta.id,id)
   const shapes=Object.values(file.tldrawSnapshot?.store??{}).filter(r=>r.typeName==='shape'&&r.type==='node-card')
   const nodes=shapes.filter(s=>s.props.nodeType==='image-gen')
   assert.equal(nodes.length,1)
-  assert.equal(shapes.filter(s=>s.props.nodeType==='image').length,0,'exact endpoint inspection must never generate an image')
+  assert.equal(shapes.filter(s=>s.props.nodeType==='image').length,expectedImages,'unexpected exact-relay result count')
   const stored=JSON.parse(nodes[0].props.config)
   assert.ok(typeof stored.modelKey==='string'&&stored.modelKey.endsWith('::'+expectedModelId),'exact relay model identity lost on save')
   assert.ok(typeof stored.providerKey==='string'&&stored.providerKey.trim(),'exact relay provider identity lost on save')
@@ -53,6 +53,129 @@ function checkExactRelayRatioOnDisk(root,id,item,expectedModelId='gpt-image-2.5'
   return {ratio:item.ratio,requestedSize:item.size,localCrop:item.crop??null}
 }
 
+// Both cases exercise the user's requested upstream size at the actual
+// production gateway. The supplier returns 1536x1024 instead of the previously
+// assumed 1448x1086. One explicitly selected crop and one native fallback.
+const exactGenerationCases=[
+  {ratio:'16:9',prompt:'QA variable relay landscape crop fixture',pixels:[1536,864]},
+  {ratio:'4:3',prompt:'QA variable relay native fallback fixture',pixels:[1364,1023]}
+]
+function installExactRelayTransport({net,session},fixture){
+    // Independent fail-closed Chromium guard: if the expected main-process
+    // net.fetch path is accidentally bypassed, it still cannot reach a public
+    // HTTP(S) host. Keep this guard for the lifetime of the QA process.
+    if(globalThis.__fcQaExactRelay)throw new Error('duplicate relay fixture')
+    const state={requests:0,invalid:0,blockedNetwork:0,completed:[]}
+    const original=net.fetch
+    const originalGlobalFetch=globalThis.fetch
+    const isLoopback=url=>{
+      try{return ['127.0.0.1','[::1]'].includes(new URL(url).hostname)}catch{return false}
+    }
+    session.defaultSession.webRequest.onBeforeRequest({urls:['http://*/*','https://*/*']},(details,done)=>{
+      // The fixtures bind numerically to 127.0.0.1, not a DNS name.
+      const local=isLoopback(details.url)
+      if(!local)state.blockedNetwork++
+      done({cancel:!local})
+    })
+    // Also fail closed if a gateway regression uses Node's fetch rather than
+    // the production Electron transport. Never delegate this to the supplier.
+    globalThis.fetch=async (url,init)=>{
+      if(!isLoopback(url instanceof Request?url.url:String(url))){
+        state.blockedNetwork++
+        throw new Error('offline relay QA blocked non-loopback fetch')
+      }
+      return originalGlobalFetch(url,init)
+    }
+    const handler=async (url,init)=>{
+      state.requests++
+      const expected=fixture.cases[state.requests-1]
+      let valid=false
+      try{
+        const hdr=new Headers(init?.headers)
+        const body=JSON.parse(String(init?.body))
+        valid=String(url)===fixture.url&&init?.method==='POST'&&init?.redirect==='error'&&
+          hdr.get('authorization')==='Bearer '+fixture.key&&hdr.get('content-type')==='application/json'&&
+          expected&&Object.keys(body).sort().join(',')==='model,n,prompt,size'&&
+          body.model===fixture.model&&body.n===1&&body.prompt===expected.prompt&&body.size==='1536x1024'
+      }catch{}
+      if(!valid){state.invalid++;return new Response('',{status:422})}
+      init?.signal?.throwIfAborted()
+      state.completed.push(expected.ratio)
+      return Response.json({data:[{b64_json:fixture.b64}]})
+    }
+    net.fetch=handler
+    if(net.fetch!==handler)throw new Error('unable to bind fail-closed relay fixture')
+    globalThis.__fcQaExactRelay={state,original,originalGlobalFetch,handler}
+}
+async function startExactRelayFixture(app){
+  // Lazy require: standalone utility tests also run before pnpm install.
+  const {createCanvas}=require('@napi-rs/canvas')
+  const canvas=createCanvas(1536,1024), ctx=canvas.getContext('2d')
+  ctx.fillStyle='#173a67';ctx.fillRect(0,0,1536,1024)
+  ctx.fillStyle='#ea7865';ctx.fillRect(55,31,650,470)
+  ctx.fillStyle='#5fb484';ctx.fillRect(807,150,690,800)
+  const b64=canvas.toBuffer('image/png').toString('base64')
+  await app.evaluate(installExactRelayTransport,{url:exactURL+'/images/generations',model:modelId,key:fake,cases:exactGenerationCases,b64})
+  const state=()=>app.evaluate(()=>globalThis.__fcQaExactRelay.state)
+  return {state,async restore(){
+    const counts=await state()
+    assert.deepEqual(counts,{requests:2,invalid:0,blockedNetwork:0,completed:['16:9','4:3']},'unexpected exact relay transport')
+    await app.evaluate(({net})=>{
+      const fixture=globalThis.__fcQaExactRelay
+      if(net.fetch!==fixture.handler)throw new Error('relay fixture was replaced')
+      net.fetch=fixture.original
+      globalThis.fetch=fixture.originalGlobalFetch
+      delete globalThis.__fcQaExactRelay
+    })
+    return counts
+  }}
+}
+
+function checkExactRelayGeneratedOnDisk(root,id,scenario){
+  const item=exactRatioCases.find(r=>r.ratio===scenario.ratio)
+  const ratio=checkExactRelayRatioOnDisk(root,id,item,modelId,1)
+  const file=JSON.parse(fs.readFileSync(path.join(root,'projects',id,'project.json'),'utf8'))
+  const shapes=Object.values(file.tldrawSnapshot?.store??{}).filter(r=>r.typeName==='shape'&&r.type==='node-card')
+  const gen=shapes.find(s=>s.props.nodeType==='image-gen')
+  const img=shapes.find(s=>s.props.nodeType==='image').props
+  assert.equal(gen.props.text,scenario.prompt)
+  assert.ok(img.mediaId,'missing persisted exact-relay output identity')
+  const bytes=fs.readFileSync(assetPath(root,id,{path:img.mediaPath}))
+  assert.deepEqual(pngSize(bytes),scenario.pixels,'saved exact-relay output has wrong actual dimensions')
+  const out=JSON.parse(gen.meta.nodeResult)
+  assert.ok(out.results?.some(r=>r.mediaId===img.mediaId&&r.mediaPath===img.mediaPath),'exact-relay node result and PNG disagree')
+  return {...ratio,projectId:id,actualPixels:scenario.pixels,pngSha256:hash(bytes),artifactMatchesResult:true}
+}
+
+async function generateExactRelayViaGui(page,fixture,scenario,ordinal,evidence,home,dataRoot,id){
+  const item=exactRatioCases.find(r=>r.ratio===scenario.ratio)
+  const card=generator(page);await card.waitFor()
+  assert.equal(await trigger(card,'选择供应商').innerText(),exactName)
+  assert.equal(await trigger(card,'图片模型').innerText(),modelId)
+  await pick(page,card,'生成图片数量','1 张')
+  await pick(page,card,'图片画幅',item.label,values=>assert.deepEqual(values.slice().sort(),exactRatioLabels))
+  verifyExactRatioTrigger(await trigger(card,'图片画幅').innerText(),item)
+  const editor=card.getByPlaceholder('描述要生成的画面…',{exact:true})
+  await editor.fill(scenario.prompt);await editor.blur()
+  const generate=card.getByRole('button',{name:'生成图片',exact:true})
+  await generate.click()
+  await until(async()=> (await fixture.state()).requests>=ordinal,'exact relay GUI invocation',30000)
+  const preview=await verifyImagePreview(page,scenario.pixels)
+  await until(async()=>await generate.isEnabled(),'exact relay GUI invocation completes',30000)
+  assert.deepEqual(await fixture.state(),{requests:ordinal,invalid:0,blockedNetwork:0,completed:exactGenerationCases.slice(0,ordinal).map(x=>x.ratio)})
+  const screenshot=await evidence('04d-exact-relay-'+scenario.ratio.replace(':','-')+'-generated')
+  await home(page)
+  return {...checkExactRelayGeneratedOnDisk(dataRoot,id,scenario),...preview,screenshot,generatedFromGui:true}
+}
+
+async function verifyExactRelayReopened(page,dataRoot,receipt,evidence){
+  const scenario=exactGenerationCases.find(r=>r.ratio===receipt.ratio)
+  const preview=await verifyImagePreview(page,scenario.pixels)
+  const actual=checkExactRelayGeneratedOnDisk(dataRoot,receipt.projectId,scenario)
+  assert.equal(actual.pngSha256,receipt.pngSha256,'exact-relay PNG bytes changed after restart')
+  const screenshot=await evidence('04e-exact-relay-'+scenario.ratio.replace(':','-')+'-reopened')
+  return {...actual,...preview,screenshot,reopenedAfterColdProcess:true}
+}
 
 async function startGuiImageFixture(){
   const counts={discovery:0,validation:0,generation:0,unexpected:0,badAuth:0,invalidWire:0}
@@ -152,9 +275,10 @@ async function assertSavedProvider(page,modal,name,baseURL,exact,expectedModelId
   }
   assert.equal(await modal.getByLabel('API Key',{exact:true}).inputValue(),'','stored key must not be echoed into editing input')
 }
-async function configureExactRelayViaGui(page,evidence,home,extent,dataRoot){
-  // No external request is intentionally issued. Legacy/canonical save paths
-  // are local DB + secure storage. Detect unexpected renderer requests too.
+async function configureExactRelayViaGui(app,page,evidence,home,extent,dataRoot){
+  // Fixture is installed before the exact dummy connection can exist.
+  const fixture=await startExactRelayFixture(app)
+  // Legacy/canonical save paths are local DB + secure storage.
   let rendererRequests=0
   const observe=req=>{try{if(new URL(req.url()).hostname==='api.999555999.com')rendererRequests++}catch{}}
   page.on('request',observe)
@@ -164,7 +288,7 @@ async function configureExactRelayViaGui(page,evidence,home,extent,dataRoot){
     const model=trigger(modal,'模型 ID（第 1 行）')
     await model.waitFor()
     assert.equal(await model.innerText(),modelId,'exact image relay must default to 2.6')
-    const exactModelId='gpt-image-2.5'
+    const exactModelId=modelId
     const choices=await pick(page,modal,'模型 ID（第 1 行）',exactModelId,async (items,menu)=>{
       assert.deepEqual(await menu.getByRole('option',{disabled:true}).allTextContents(),['选择文生图模型'],'only the placeholder may be disabled')
       assert.deepEqual(items.slice().sort(),relayModels.slice().sort(),'exact relay must offer only its five image models')
@@ -181,10 +305,10 @@ async function configureExactRelayViaGui(page,evidence,home,extent,dataRoot){
     await assertSavedProvider(page,modal,exactName,exactURL,true,exactModelId)
     assert.equal(await modal.getByRole('button',{name:'测试并拉取模型',exact:true}).count(),0)
     // Exercise exact-endpoint legacy model selection in the actual packaged
-    // canvas, without invoking the paid route (even with a dummy key).
+    // canvas. The generation action below uses the inspected test transport.
     await closeSettings(page,modal)
     await page.getByRole('button',{name:'新建项目',exact:true}).click()
-    const projectName='QA exact relay UI only'
+    const projectName='QA exact relay 16:9'
     await page.getByPlaceholder('给这个项目起个名字').fill(projectName)
     await page.getByRole('button',{name:'创建项目',exact:true}).click()
     const projectId=await extent()
@@ -210,8 +334,8 @@ async function configureExactRelayViaGui(page,evidence,home,extent,dataRoot){
     })
     verifyExactRatioTrigger(await trigger(card,'图片画幅').innerText(),first)
     assert.equal(await card.getByRole('button',{name:'生成图片',exact:true}).isDisabled(),true,'empty prompt must not run')
-    // Nonempty prompt => the normal manual action is available. Deliberately
-    // do not click it: this endpoint is real, even with a dummy credential.
+    // Nonempty prompt => the normal manual action is available. First
+    // round-trip the six choices without invoking even the fixture.
     const editor=card.getByPlaceholder('描述要生成的画面…',{exact:true})
     await editor.fill('Exact relay aspect ratio local acceptance fixture')
     await editor.blur()
@@ -237,7 +361,18 @@ async function configureExactRelayViaGui(page,evidence,home,extent,dataRoot){
       ratioReadback.push({...receipt,savedAndReopened:true})
     }
     await evidence('04c-exact-relay-ratios-reopened')
-    await home(page)
+    assert.deepEqual(await fixture.state(),{requests:0,invalid:0,blockedNetwork:0,completed:[]})
+    const generated=[{projectName,...await generateExactRelayViaGui(page,fixture,exactGenerationCases[0],1,evidence,home,dataRoot,projectId)}]
+    const nativeProject='QA exact relay 4:3'
+    await page.getByRole('button',{name:'新建项目',exact:true}).click()
+    await page.getByPlaceholder('给这个项目起个名字').fill(nativeProject)
+    await page.getByRole('button',{name:'创建项目',exact:true}).click()
+    const nativeId=await extent()
+    const nativePalette=page.getByRole('button',{name:'展开图片创作节点',exact:true})
+    await nativePalette.focus()
+    if(await nativePalette.getAttribute('aria-expanded')!=='true')await nativePalette.click()
+    await page.getByRole('button',{name:'添加生图节点',exact:true}).press('Enter')
+    generated.push({projectName:nativeProject,...await generateExactRelayViaGui(page,fixture,exactGenerationCases[1],2,evidence,home,dataRoot,nativeId)})
     modal=await settings(page)
     await assertSavedProvider(page,modal,exactName,exactURL,true,exactModelId)
     // Dispose ONLY the test-created dummy connection, using the GUI, so no
@@ -249,7 +384,8 @@ async function configureExactRelayViaGui(page,evidence,home,extent,dataRoot){
     await providerButton(modal,exactName).waitFor({state:'detached'})
     await closeSettings(page,modal)
     assert.equal(rendererRequests,0,'exact configuration attempted a renderer network request')
-    return {configuredViaGui:true,modelId:exactModelId,defaultModelId:modelId,guiNodeRatios:exactRatioCases.map(r=>r.ratio).sort(),guiRatioOptions:ratios.sort(),ratioReadback,allowedModels:choices.sort(),savedAndReopened:true,removedDummyConnection:true,rendererRequests,networkProbeInvoked:false,generationInvoked:false,screenshot:'04-exact-relay-model-list.png'}
+    const transport=await fixture.restore()
+    return {configuredViaGui:true,modelId:exactModelId,defaultModelId:modelId,guiNodeRatios:exactRatioCases.map(r=>r.ratio).sort(),guiRatioOptions:ratios.sort(),ratioReadback,allowedModels:choices.sort(),savedAndReopened:true,removedDummyConnection:true,rendererRequests,networkProbeInvoked:false,generationInvoked:true,liveProviderInvoked:false,upstreamFixturePixels:[1536,1024],transport,generated,screenshot:'04-exact-relay-model-list.png'}
   }finally{page.off('request',observe)}
 }
 async function configureGuiImageProvider(page,fixture,evidence){
@@ -322,8 +458,8 @@ async function configureGuiImageProvider(page,fixture,evidence){
   return {modelId,manualImageCategory:true,discoveredImageCategory:true,savedAndReopenedViaGui:true,validationViaGui:true,validationRequests:1,discoveryRequests:1,manualCategories:categories.sort(),screenshots:['05-gui-image-model-category.png','05b-local-image-model-verified.png']}
 }
 const generator=page=>page.locator('.node-card[data-node-type="image-gen"]')
-async function verifyImagePreview(page){
-  const [w,h]=pngSize(png)
+async function verifyImagePreview(page,pixels=pngSize(png)){
+  const [w,h]=pixels
   // ImageBody uses an aspect-preserving thumbnail URL. The visible preview
   // need not have full intrinsic dimensions; exact original bytes are checked
   // against the persisted artifact separately.
@@ -384,4 +520,4 @@ async function verifyGuiImageReopened(page,fixture,root,id,evidence){
   await evidence('07-gui-image-reopened')
   return {...checkGuiImageProject(root,id),...preview,wire:assertWire(fixture),reopenedAfterColdProcess:true,screenshot:'07-gui-image-reopened.png'}
 }
-module.exports={startGuiImageFixture,configureExactRelayViaGui,configureGuiImageProvider,generateViaGui,verifyGuiImageReopened,checkGuiImageProject,checkExactRelayRatioOnDisk,verifyExactRatioTrigger,exactRatioCases,assertWire,modelId,providerName,prompt,validationPrompt}
+module.exports={startGuiImageFixture,configureExactRelayViaGui,configureGuiImageProvider,generateViaGui,verifyGuiImageReopened,checkGuiImageProject,checkExactRelayRatioOnDisk,verifyExactRelayReopened,verifyExactRatioTrigger,exactRatioCases,installExactRelayTransport,assertWire,modelId,providerName,prompt,validationPrompt}

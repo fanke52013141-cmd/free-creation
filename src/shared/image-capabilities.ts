@@ -298,8 +298,8 @@ export function imageCapabilitiesFor(
         supportsQuality: false, syncWaitTimeoutMs: 360_000, driver: 'relay-text-images',
         ratios: isRelayImageModel(modelId) ? ['1:1', '4:3', '16:9', '9:16', '3:4', '21:9'] : [],
         sizeOptions: [
-          { value: '1024x1024', label: '1254 × 1254（原生）', ratio: '1:1' },
-          { value: '1536x1024', label: '1448 × 1086（原生）', ratio: '4:3' },
+          { value: '1024x1024', label: '1:1（必要时裁剪）', ratio: '1:1' },
+          { value: '1536x1024', label: '4:3（必要时裁剪）', ratio: '4:3' },
           ...Object.entries(RELAY_IMAGE_CROP_SIZES).map(([ratio, value]) => ({
             value,
             ratio: ratio as RelayImageCropAspectRatio,
@@ -429,7 +429,7 @@ export function imageGenerationIssues(
     if (raw.size !== undefined && raw.size !== 'auto' && !caps.sizeOptions.some(s => s.value === raw.size) && !caps.ratios.some(r => r === raw.size))
       return ['此接口只支持 1024×1024 或 1536×1024，不支持 2048 尺寸']
     if (raw.aspectRatio !== undefined && raw.aspectRatio !== 'auto' && !caps.ratios.some(r => r === raw.aspectRatio))
-      return ['此接口仅支持 1:1、4:3 原生画幅，或明确选择生成后裁剪的常用画幅']
+      return ['此接口仅支持 1:1、4:3（必要时裁剪），或明确选择生成后裁剪的常用画幅']
     if (isRelayImageCropAspectRatio(raw.aspectRatio) || isRelayImageCropAspectRatio(raw.size) ||
         raw.localCropAspectRatio !== undefined) {
       // A stored legacy wide/portrait ratio is not consent to crop. Require the
@@ -437,9 +437,9 @@ export function imageGenerationIssues(
       if (!isRelayImageCropAspectRatio(raw.aspectRatio) || raw.localCropAspectRatio !== raw.aspectRatio)
         return ['此画幅需要生成后裁剪，请重新选择画幅确认']
       if (raw.size !== RELAY_IMAGE_CROP_SIZES[raw.aspectRatio])
-        return ['本地裁剪画幅与原生生成尺寸不一致，请重新选择画幅']
+        return ['本地裁剪画幅与请求尺寸不一致，请重新选择画幅']
     } else {
-      // Entries for native ratios intentionally precede cropped aliases.
+      // Entries for the two base request sizes intentionally precede cropped aliases.
       const sizeRatio = caps.sizeOptions.find(s => s.value === raw.size)?.ratio ??
         (caps.ratios.some(r => r === raw.size) ? raw.size : undefined)
       if (sizeRatio && raw.aspectRatio && raw.aspectRatio !== 'auto' && raw.aspectRatio !== sizeRatio)

@@ -172,7 +172,13 @@ describe('relay BYOK with actual persisted catalog and image gateway',()=>{
     ['16:9', '1536x1024', 1448, 1086, 1440, 810],
     ['21:9', '1536x1024', 1448, 1086, 1442, 618],
     ['9:16', '1024x1024', 1254, 1254, 702, 1248],
-    ['3:4', '1024x1024', 1254, 1254, 939, 1252]
+    ['3:4', '1024x1024', 1254, 1254, 939, 1252],
+    ['16:9', '1536x1024', 1536, 1024, 1536, 864],
+    ['21:9', '1536x1024', 1600, 1200, 1596, 684],
+    ['9:16', '1024x1024', 1024, 1024, 576, 1024],
+    ['3:4', '1024x1024', 1080, 1440, 1080, 1440],
+    ['1:1', '1024x1024', 1024, 768, 768, 768],
+    ['4:3', '1536x1024', 1536, 1024, 1364, 1023]
   ] as const)('IPC %s output is an exact, unscaled center crop of one native response', async (
     ratio, size, sourceW, sourceH, outputW, outputH
   ) => {
@@ -199,7 +205,7 @@ describe('relay BYOK with actual persisted catalog and image gateway',()=>{
     png = source.toBuffer('image/png')
     const asset = await ipc(IPC.gateway.imageGenerate, {
       projectId: 'fixture-project', providerId: saved.data.id, modelId: 'gpt-image-2.5',
-      prompt: body.prompt, size, localCropAspectRatio: ratio
+      prompt: body.prompt, size, ...((ratio === '1:1' || ratio === '4:3') ? {} : {localCropAspectRatio: ratio})
     }, 'crop-request-001')
     expect(asset.ok, JSON.stringify(asset.error)).toBe(true)
     expect(asset.data.mime).toBe('image/png')

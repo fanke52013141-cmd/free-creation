@@ -110,10 +110,23 @@ class Output(unittest.TestCase):
         self.assertFalse(gen._has_complete_png(invalid))
 
     def test_downloaded_wrong_payload_no_artifacts(self):
-        for media in (b'<html>bad', png(1448,1086), png(1254,1254)[:-3]):
+        for media in (b'<html>bad', png(511,512), png(1254,1254)[:-3]):
             with tempfile.TemporaryDirectory() as folder, mock.patch.object(gen,'download_png',return_value=media):
                 with self.assertRaises(gen.ImageGenError): self.call(folder,{'url':URL})
                 self.assertFalse(list(Path(folder).iterdir()))
+
+    def test_downloaded_variable_dimensions_keep_raw_png_without_replay(self):
+        image=png(1536,1024)
+        post=mock.Mock(return_value={'data':[{'url':URL}]})
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(gen,'download_png',return_value=image) as dl:
+            row=gen.generate_and_save(prompt='red vase',api_key=key,output_dir=Path(folder),
+                                      size='1536x1024',opener=post)[0]
+            post.assert_called_once()
+            dl.assert_called_once_with(URL)
+            self.assertEqual(Path(row['png_path']).read_bytes(),image)
+            meta=json.loads(Path(row['json_path']).read_text())
+            self.assertEqual(meta['requested_size'],'1536x1024')
+            self.assertEqual(meta['actual_size'],{'width':1536,'height':1024})
 
 class ExplicitProxy(unittest.TestCase):
     proxy = ('proxy.example.org', 80)

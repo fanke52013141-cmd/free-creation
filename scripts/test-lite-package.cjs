@@ -16,7 +16,7 @@ const {guiImageEditViaGui}=require('./lite-qa/gui-image-edit.cjs')
 const {startGuiMediaProviderFixture,configureGuiMediaProviders,runGuiMediaProviders,checkGuiMediaProviderProject}=require('./lite-qa/gui-media-provider.cjs')
 const {deadline,isLive,waitExited,terminateOwned,observe,startupReceipt,withStartupFailure}=require('./lite-qa/native-lifecycle.cjs')
 const {renderErrorCodes,viewSnapshot,canvasExtent,readProjectAtHome,assertIndependentGraph}=require('./lite-qa/project-acceptance.cjs')
-const {startGuiImageFixture,configureExactRelayViaGui,configureGuiImageProvider,generateViaGui,checkGuiImageProject,verifyGuiImageReopened}=require('./lite-qa/gui-image.cjs')
+const {startGuiImageFixture,configureExactRelayViaGui,configureGuiImageProvider,generateViaGui,checkGuiImageProject,verifyGuiImageReopened,verifyExactRelayReopened}=require('./lite-qa/gui-image.cjs')
 const {paidFreeImageTransformsViaGui,checkGuiCropSplitProject}=require('./lite-qa/gui-image-transforms.cjs')
 
 function childEnvironment() {
@@ -88,10 +88,10 @@ async function start() {
   const opt=parseArgs(process.argv.slice(2))
   fs.mkdirSync(opt.evidence,{recursive:true})
   assert.ok(fs.readdirSync(opt.evidence).length===0,'Evidence directory must be empty')
-  const summary={schema:1,profile:opt.profile,platform:process.platform,arch:process.arch,status:'running',checks:[],notCovered:['real paid vendor output or vendor account/credentials','live third-party text/image/video/audio model output (all GUI supplier wires use isolated loopback fixtures)','download trust warnings, signing and notarization from a fresh consumer account','iOS/iPadOS and non-native architectures']}
+  const summary={schema:1,profile:opt.profile,platform:process.platform,arch:process.arch,status:'running',checks:[],notCovered:['real paid vendor output or vendor account/credentials','live third-party text/image/video/audio model output (GUI supplier wires use isolated loopback or in-memory fixtures)','download trust warnings, signing and notarization from a fresh consumer account','iOS/iPadOS and non-native architectures']}
   const save=()=>fs.writeFileSync(path.join(opt.evidence,'summary.json'),JSON.stringify(summary,null,2)+'\n')
   const stages=['native-environment','cold-process-1','fresh-home-resource-library-model-settings','create-project-and-exclusive-palette','canvas-connect-run-and-readback','real-image-import-crop-split','create-every-allowed-node-and-read-from-disk','capture-find-and-reuse-library-asset-in-another-project','gui-file-import-reuse-reopen','local-provider-pi-queue-and-image-wires','gui-website-ai-process-and-chat','gui-image-edit',opt.profile==='lite-media'?'offline-video-frame-clip-audio-vad-timeline':'image-edition-has-no-media-runtime',...(opt.profile==='lite-media'?['gui-local-media-transforms-and-timeline','gui-video-and-speech-generation']:[]),'save-duplicate-independent-project','cold-process-2','cold-process-3']
-  let app,page,identity,dataRoot,lastStage,launchObserver,bootStarted,interaction,guiFixture,guiImageProject
+  let app,page,identity,dataRoot,lastStage,launchObserver,bootStarted,interaction,guiFixture,guiImageProject,exactRelay
   const rendererErrors=new Set()
   const rememberError=value=>{for(const code of renderErrorCodes(value))rendererErrors.add(code)}
   const phase=name=>{interaction=name;console.log('[native QA] '+name)}
@@ -171,8 +171,8 @@ async function start() {
       await page.getByRole('button',{name:'返回项目列表'}).click()
       await page.getByRole('button',{name:'模型设置',exact:true}).click();await page.getByRole('dialog').first().waitFor()
       await page.keyboard.press('Escape');await page.getByRole('dialog').first().waitFor({state:'hidden'})
-      phase('model settings: configure exact image relay without network')
-      const exactRelay=await configureExactRelayViaGui(page,evidence,home,extent,dataRoot)
+      phase('model settings: configure exact image relay and execute variable-size synthetic PNGs')
+      exactRelay=await configureExactRelayViaGui(app,page,evidence,home,extent,dataRoot)
       phase('model settings: create actual custom loopback image-only provider')
       guiFixture=await startGuiImageFixture()
       const guiImageSettings=await configureGuiImageProvider(page,guiFixture,evidence)
@@ -318,8 +318,14 @@ async function start() {
         await page.locator('.node-card[data-node-type="text"]').first().waitFor({state:'attached'})
         await home(page)
         const stored=await readProjectAtHome(page,reopenedId);assert.equal(stored.nodes.length,2);assert.equal(stored.edges.length,1)
-        let guiImageReopened,guiImageTransforms
+        let guiImageReopened,guiImageTransforms,exactRelayReopened
         if(n===2){
+          phase('cold-process-2: reopen both variable-size exact-relay generated PNGs')
+          exactRelayReopened=[]
+          for(const receipt of exactRelay.generated){
+            assert.equal(await open(receipt.projectName,receipt.projectId),receipt.projectId)
+            exactRelayReopened.push(await verifyExactRelayReopened(page,dataRoot,receipt,evidence))
+          }
           phase('cold-process-2: reopen the actual GUI-generated image project')
           assert.equal(await open(guiImageName,guiImageProject),guiImageProject)
           guiImageReopened=await verifyGuiImageReopened(page,guiFixture,dataRoot,guiImageProject,evidence)
@@ -329,7 +335,7 @@ async function start() {
           guiImageTransforms=checkGuiCropSplitProject(dataRoot,guiImageProject,transforms)
         }
         if(n===3)await closeOwned()
-        return {...details,reopened:true,nodes:2,edges:1,...(guiImageReopened?{guiImageReopened,guiImageTransforms}:{})}
+        return {...details,reopened:true,nodes:2,edges:1,...(guiImageReopened?{guiImageReopened,guiImageTransforms,exactRelayReopened}:{})}
       })
     }
     assert.deepEqual(summary.checks.filter(c=>c.status==='passed').map(c=>c.name), stages,'incomplete acceptance evidence')
