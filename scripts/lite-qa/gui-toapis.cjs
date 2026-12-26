@@ -17,7 +17,9 @@ function installToapis({net,session},fixture){
   const state={models:Object.fromEntries(fixture.models.map(id=>[id,{verified:0,generated:0,polls:0,downloads:0}])),invalid:0,blocked:0}
   const nodeFetch=globalThis.fetch, desktopFetch=net.fetch
   const ok=(expr)=>{if(!expr)throw Error('invalid protocol')}
-  const pathFor=id=>fixture.base+'/images/generations/task_'+id
+  // Provider model names may contain dots; remote task IDs must be opaque URL-safe IDs.
+  const receiptFor=(id,formal)=>(formal?'task_':'verify_')+(fixture.models.indexOf(id)+1)
+  const pathFor=id=>fixture.base+'/images/generations/'+receiptFor(id,true)
   const output=id=>'https://files.toapis.com/generated/'+encodeURIComponent(id)+'.png'
   const guard=(url)=>{try{return ['127.0.0.1','[::1]'].includes(new URL(url).hostname)}catch{return false}}
   // Prevent an unmocked Chromium request from escaping if the driver changes.
@@ -47,14 +49,14 @@ function installToapis({net,session},fixture){
         }
         if(formal){ok(rec.verified===1&&rec.generated===0);rec.generated++}
         else{ok(rec.verified===0&&rec.generated===0);rec.verified++}
-        return Response.json({id:(formal?'task_':'verify_')+b.model,object:'generation.task',status:'queued',progress:0,model:b.model})
+        return Response.json({id:receiptFor(b.model,formal),object:'generation.task',status:'queued',progress:0,model:b.model})
       }
       for(const model of fixture.models){
         const rec=state.models[model]
         if(method==='GET'&&url===pathFor(model)){
           ok(headers.get('authorization')==='Bearer '+fixture.key&&rec.generated===1&&rec.polls<2)
           rec.polls++
-          return Response.json({id:'task_'+model,object:'generation.task',model,status:rec.polls===1?'in_progress':'completed',
+          return Response.json({id:receiptFor(model,true),object:'generation.task',model,status:rec.polls===1?'in_progress':'completed',
             progress:rec.polls===1?45:100,...(rec.polls===2?{result:{type:'image',data:[{url:output(model)}]}}:{})})
         }
         if(method==='GET'&&url===output(model)){

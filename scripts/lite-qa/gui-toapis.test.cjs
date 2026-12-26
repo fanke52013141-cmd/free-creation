@@ -2,6 +2,7 @@
 const test=require('node:test')
 const assert=require('node:assert/strict')
 const {installToapis}=require('./gui-toapis.cjs')
+const {opaqueId,assertMatchingId}=require('../../src/main/gateway/protocol-ids.ts')
 const ids=['gemini-2.5-flash-image-preview','gpt-image-2-vip']
 const base='https://api.toapis.cn/v1', key='synthetic-not-a-credential', prompt='local test bottle'
 const bytes=Buffer.from('offline fixture bytes')
@@ -25,12 +26,13 @@ test('image QA counts validation and real generation separately; both signatures
     for(const id of ids){
       const url=base+'/images/generations'
       const accepted=await (await globalThis.fetch(url,post(id,'probe'))).json()
-      assert.equal(accepted.status,'queued');assert.equal(accepted.id,'verify_'+id)
+      assert.equal(accepted.status,'queued');assert.equal(opaqueId(accepted.id),accepted.id,'validation fixture must satisfy production task-ID contract');assert.equal(accepted.id,'verify_'+(ids.indexOf(id)+1))
       const task=await (await f.net.fetch(url,post(id,prompt))).json()
+      assert.equal(opaqueId(task.id),task.id,'generation fixture must satisfy production task-ID contract');assert.equal(task.id,'task_'+(ids.indexOf(id)+1));assert.notEqual(task.id,accepted.id)
       const poll=url+'/'+task.id
-      assert.equal((await (await f.net.fetch(poll,{headers})).json()).status,'in_progress')
+      const progress=await (await f.net.fetch(poll,{headers})).json();assert.equal(progress.status,'in_progress');assertMatchingId(progress,task.id)
       const done=await (await f.net.fetch(poll,{headers})).json()
-      assert.equal(done.status,'completed')
+      assert.equal(done.status,'completed');assertMatchingId(done,task.id)
       const out=await f.net.fetch(done.result.data[0].url)
       assert.equal(out.status,200);assert.deepEqual(Buffer.from(await out.arrayBuffer()),bytes)
     }
@@ -49,7 +51,7 @@ test('image QA refuses mismatched model requests, repeated submissions, validati
     assert.equal((await f.net.fetch(url,post(ids[0],'probe'))).status,422)
     assert.equal((await f.net.fetch(url,post(ids[0],prompt))).status,200)
     assert.equal((await f.net.fetch(url,post(ids[0],prompt))).status,422)
-    const poll=url+'/task_'+ids[0]
+    const poll=url+'/task_1'
     await f.net.fetch(poll,{headers});const done=await (await f.net.fetch(poll,{headers})).json()
     assert.equal((await f.net.fetch(done.result.data[0].url,{headers})).status,422)
     assert.equal((await globalThis.fetch('https://example.invalid/not-expected')).status,422)
