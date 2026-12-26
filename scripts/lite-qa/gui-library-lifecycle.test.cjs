@@ -1,6 +1,6 @@
 'use strict'
 const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs'),os=require('node:os'),path=require('node:path')
-const {verifyLibraryProject}=require('./gui-library-lifecycle.cjs')
+const {verifyLibraryProject,insertLibraryResourceViaGui}=require('./gui-library-lifecycle.cjs')
 test('reused resource readback requires latest body and exactly one real persisted text node', t=>{
   const root=fs.mkdtempSync(path.join(os.tmpdir(),'fc-library-readback-'))
   t.after(()=>fs.rmSync(root,{recursive:true,force:true}))
@@ -13,4 +13,31 @@ test('reused resource readback requires latest body and exactly one real persist
   node.props.text=receipt.v1;save();assert.throws(()=>verifyLibraryProject(root,id,receipt),/latest revision body/)
   node.props.text=receipt.v2;store.duplicate={...node,id:'shape:duplicate'};save();assert.throws(()=>verifyLibraryProject(root,id,receipt),/exactly one node/)
   delete store.duplicate;node.props.nodeType='file';save();assert.throws(()=>verifyLibraryProject(root,id,receipt))
+})
+
+
+test('reuse on a blank canvas opens the asset manager before using its resource tab',async()=>{
+  const calls=[]
+  const locator=(scope)=>({
+    getByRole:(role,{name})=>locator(scope+' > '+role+':'+name),
+    locator:selector=>locator(scope+' > '+selector),
+    getByPlaceholder:label=>locator(scope+' > input:'+label),
+    filter:({hasText})=>locator(scope+' > text:'+hasText),
+    click:async()=>calls.push(['click',scope]),
+    waitFor:async options=>calls.push(['wait',scope,options?.state]),
+    fill:async text=>calls.push(['fill',scope,text]),
+    press:async key=>calls.push(['press',scope,key])
+  })
+  await insertLibraryResourceViaGui(locator('page'),{title:'fixture',v2:'revision 2'})
+  assert.deepEqual(calls,[
+    ['click','page > button:打开资产管理'],
+    ['wait','page > .assets-panel','visible'],
+    ['click','page > .assets-panel > button:资源库'],
+    ['wait','page > .assets-panel > .library-picker','visible'],
+    ['fill','page > .assets-panel > .library-picker > input:搜索资源库','fixture'],
+    ['press','page > .assets-panel > .library-picker > button:加入资源「fixture」','Enter'],
+    ['wait','page > .node-card[data-node-type="text"] > text:revision 2',undefined],
+    ['click','page > button:关闭面板'],
+    ['wait','page > .assets-panel','hidden']
+  ])
 })

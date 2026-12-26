@@ -76,6 +76,22 @@ function verifyLibraryProject(root,id,receipt){
   return rows[0].id
 }
 function node(page,receipt){return page.locator('.node-card[data-node-type="text"]').filter({hasText:receipt.v2})}
+async function insertLibraryResourceViaGui(page,receipt){
+  console.log('[native QA] library: open canvas asset management and select its resource tab')
+  // The resource tab belongs to the side panel, not the canvas itself. A freshly
+  // created project has no side panel mounted (as the native failure screenshots prove).
+  await page.getByRole('button',{name:'打开资产管理',exact:true}).click()
+  const panel=page.locator('.assets-panel')
+  await panel.waitFor({state:'visible'})
+  await panel.getByRole('button',{name:'资源库',exact:true}).click()
+  const picker=panel.locator('.library-picker')
+  await picker.waitFor({state:'visible'})
+  await picker.getByPlaceholder('搜索资源库').fill(receipt.title)
+  await picker.getByRole('button',{name:'加入资源「'+receipt.title+'」',exact:true}).press('Enter')
+  await node(page,receipt).waitFor()
+  await page.getByRole('button',{name:'关闭面板',exact:true}).click()
+  await panel.waitFor({state:'hidden'})
+}
 async function guiLibraryLifecycle({page,home,extent,dataRoot,evidence}){
   const suffix=crypto.randomUUID().slice(0,8)
   const receipt={title:'QA resource '+suffix,v1:'QA library initial '+suffix,v2:'QA library revised '+suffix,projectName:'QA resource project '+suffix}
@@ -88,11 +104,7 @@ async function guiLibraryLifecycle({page,home,extent,dataRoot,evidence}){
   await page.getByPlaceholder('给这个项目起个名字').fill(receipt.projectName)
   await page.getByRole('button',{name:'创建项目',exact:true}).click()
   receipt.projectId=await extent()
-  await page.getByRole('button',{name:'资源库',exact:true}).click()
-  await page.getByPlaceholder('搜索资源库').fill(receipt.title)
-  await page.getByRole('button',{name:'加入资源「'+receipt.title+'」',exact:true}).press('Enter')
-  await node(page,receipt).waitFor()
-  await page.getByRole('button',{name:'关闭面板',exact:true}).click()
+  await insertLibraryResourceViaGui(page,receipt)
   await evidence('29-library-reused-latest')
   await home(page)
   receipt.nodeId=verifyLibraryProject(dataRoot,receipt.projectId,receipt)
@@ -120,4 +132,4 @@ async function verifyLibraryReopened({page,home,open,dataRoot,evidence},receipt)
   assert.equal(verifyLibraryProject(dataRoot,receipt.projectId,receipt),receipt.nodeId)
   return {revisions:2,searchResult:true,latestBodyReused:true,deleteCancelled:true,reopened:true}
 }
-module.exports={guiLibraryLifecycle,verifyLibraryReopened,createAndReviseResource,verifyLibraryProject}
+module.exports={guiLibraryLifecycle,verifyLibraryReopened,createAndReviseResource,verifyLibraryProject,insertLibraryResourceViaGui}
