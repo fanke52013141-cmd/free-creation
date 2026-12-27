@@ -303,6 +303,235 @@
       ]
     }
   },
-  "revisions": {},
+  "revisions": {
+    "AGENT_ACCESS_SPEC.md": {
+      "implementation": "partial",
+      "verificationLayers": [
+        "unit"
+      ],
+      "tests": [
+        {
+          "path": "test/independent-v2-saved-output-alias.test.ts",
+          "name": "O/H saved-card foreign-pin: preview is read-only, commit cannot resolve the wrong formal output"
+        },
+        {
+          "path": "test/agent-flow-human-gate-acceptance.test.ts",
+          "name": "H07 durable formal synthetic decision survives SQLite close/reopen and is consumed once"
+        }
+      ],
+      "gaps": [
+        "只证明原文件相应增量的隔离单元/同进程宿主回归，不代表整份规范或三入口、真实桌面、付费供应商已验收。",
+        "外部真实 MCP/CLI 与打开原生工作台仍需 E3/E4。"
+      ],
+      "receipt": "docs/spec-evidence/f2966e363090-20261227065633971/receipt.json"
+    },
+    "AGENT_PARITY_SPEC.md": {
+      "implementation": "partial",
+      "verificationLayers": [
+        "unit"
+      ],
+      "tests": [
+        {
+          "path": "test/agent-flow-human-gate-acceptance.test.ts",
+          "name": "H07 durable formal synthetic decision survives SQLite close/reopen and is consumed once"
+        },
+        {
+          "path": "test/agent-flow-human-edited-output.test.ts",
+          "name": "Agent Flow human-edited fixed delivery resolves the exact event again after a real SQLite reopen; conflicting authorization or content fails closed"
+        },
+        {
+          "path": "test/v2-adoption-preview-ui.test.tsx",
+          "name": "H09 complete candidates, exact version, Escape cancels only review"
+        }
+      ],
+      "gaps": [
+        "只证明原文件相应增量的隔离单元/同进程宿主回归，不代表整份规范或三入口、真实桌面、付费供应商已验收。",
+        "真实三入口身份、确认和读回需另验；synthetic decision 非真人。"
+      ],
+      "receipt": "docs/spec-evidence/f2966e363090-20261227065633971/receipt.json"
+    },
+    "NODE_CONTRACT_SPEC.md": {
+      "implementation": "partial",
+      "verificationLayers": [
+        "unit"
+      ],
+      "tests": [
+        {
+          "path": "test/composite-effective-input-v2-foundation.test.ts",
+          "name": "I01-I05 fixed real node inputs exclusive packet count rejects zero/two; repeated ASR instances each count one independently"
+        },
+        {
+          "path": "test/clip-range-roundtrip.test.ts",
+          "name": "N01 explicit run B cannot expose audio, video, or a list from earlier A; a complete current batch is the adjacent positive"
+        },
+        {
+          "path": "test/independent-v2-saved-output-alias.test.ts",
+          "name": "O/H saved-card foreign-pin: preview is read-only, commit cannot resolve the wrong formal output"
+        },
+        {
+          "path": "test/composite-effective-input-v2-foundation.test.ts",
+          "name": "I01-I05 fixed real node inputs current ASR catalog exposes only actual grouped ports through explicit opt-in"
+        },
+        {
+          "path": "test/composite-public-boundary.test.ts",
+          "name": "O04 isolated failed JSON step never delivers the authored document, with adjacent valid input and restart controls"
+        }
+      ],
+      "gaps": [
+        "只证明原文件相应增量的隔离单元/同进程宿主回归，不代表整份规范或三入口、真实桌面、付费供应商已验收。",
+        "N/O/I 全量逐端口和外部三入口未验证。"
+      ],
+      "receipt": "docs/spec-evidence/f2966e363090-20261227065633971/receipt.json"
+    },
+    "docs/AGENT_FLOW_SPEC.md": {
+      "implementation": "partial",
+      "verificationLayers": [
+        "unit"
+      ],
+      "tests": [
+        {
+          "path": "test/agent-flow-human-gate-acceptance.test.ts",
+          "name": "H07 durable formal synthetic decision survives SQLite close/reopen and is consumed once"
+        },
+        {
+          "path": "test/agent-flow-human-edited-output.test.ts",
+          "name": "Agent Flow human-edited fixed delivery resolves the exact event again after a real SQLite reopen; conflicting authorization or content fails closed"
+        },
+        {
+          "path": "test/agent-flow-scoped-exits.test.ts",
+          "name": "scoped-v2 business exits skips only officially skipped exits, deduplicates one version, rejects stale, internal and incomplete receipts"
+        },
+        {
+          "path": "test/retry-persisted-command.test.ts",
+          "name": "persists the original bridge receipt through real SQL reopen: host-ack-lost"
+        },
+        {
+          "path": "test/agent-flow-short-ad-acceptance.test.ts",
+          "name": "repairs a rejected character only; committed set and prop siblings each execute once"
+        }
+      ],
+      "gaps": [
+        "只证明原文件相应增量的隔离单元/同进程宿主回归，不代表整份规范或三入口、真实桌面、付费供应商已验收。",
+        "真人决定与 E4/E6/E7 全路径仍开放。"
+      ],
+      "receipt": "docs/spec-evidence/f2966e363090-20261227065633971/receipt.json"
+    },
+    "docs/NODE_FLOW_SPEC.md": {
+      "implementation": "partial",
+      "verificationLayers": [
+        "unit"
+      ],
+      "tests": [
+        {
+          "path": "test/composite-effective-input-v2-foundation.test.ts",
+          "name": "I01-I05 fixed real node inputs exclusive packet count rejects zero/two; repeated ASR instances each count one independently"
+        },
+        {
+          "path": "test/clip-range-roundtrip.test.ts",
+          "name": "N01 explicit run B cannot expose audio, video, or a list from earlier A; a complete current batch is the adjacent positive"
+        },
+        {
+          "path": "test/composite-public-boundary.test.ts",
+          "name": "NF-4.4 nested historical fixed proof derives only actual registered JSON/child ports; current version may not replace it"
+        },
+        {
+          "path": "test/composite-public-boundary.test.ts",
+          "name": "NF-4.4 historical recovery refuses bad-digest in isolated and external execution before any step"
+        },
+        {
+          "path": "test/composite-concurrency.test.ts",
+          "name": "S03/S04: 先收敛并行模型，再开放人工等待；续跑恢复有序多值，已提交模型不重复"
+        },
+        {
+          "path": "test/composite-concurrency.test.ts",
+          "name": "V2 recovery relocation denies changed-value before new internal steps or provider calls"
+        },
+        {
+          "path": "test/composite-manifest.test.ts",
+          "name": "组合能力 manifest（P1 契约） 按媒体 MIME 判断固定输入能否满足必填端口：真实资产源与真实处理端口"
+        },
+        {
+          "path": "test/composite-manifest.test.ts",
+          "name": "组合能力 manifest（P1 契约） 同 MIME 不能让伪造的处理卡端口抵消必填缺口（旧 MIME 测试反例应保留）"
+        }
+      ],
+      "gaps": [
+        "只证明原文件相应增量的隔离单元/同进程宿主回归，不代表整份规范或三入口、真实桌面、付费供应商已验收。",
+        "E2/E5 三入口、历史版本差异与重开仍需逐行核验。"
+      ],
+      "receipt": "docs/spec-evidence/f2966e363090-20261227065633971/receipt.json"
+    },
+    "docs/NODE_UI_STANDARD.md": {
+      "implementation": "partial",
+      "verificationLayers": [
+        "unit"
+      ],
+      "tests": [
+        {
+          "path": "test/independent-v2-saved-output-alias.test.ts",
+          "name": "O/H saved-card foreign-pin: preview is read-only, commit cannot resolve the wrong formal output"
+        },
+        {
+          "path": "test/text-merge-accumulation.test.ts",
+          "name": "文本节点：结果只落运行记录，不改写正文（D-01 终版） 普通运行不触碰正文，合并结果进 nodeResult（含 runId）"
+        }
+      ],
+      "gaps": [
+        "只证明原文件相应增量的隔离单元/同进程宿主回归，不代表整份规范或三入口、真实桌面、付费供应商已验收。",
+        "全节点 GUI 未重跑。"
+      ],
+      "receipt": "docs/spec-evidence/f2966e363090-20261227065633971/receipt.json"
+    },
+    "docs/PI_AGENT_NODE_SPEC.md": {
+      "implementation": "partial",
+      "verificationLayers": [
+        "unit"
+      ],
+      "tests": [
+        {
+          "path": "test/retry-admission-wire.test.ts",
+          "name": "sends trusted local evidence only from real pre-dispatch admission: trust-local-refusal"
+        },
+        {
+          "path": "test/retry-independent-card-grant.test.ts",
+          "name": "limits the extra-purchase prompt to the actual interactive single card: admission-denied"
+        },
+        {
+          "path": "test/retry-reopened-ordinary.test.ts",
+          "name": "does not resubmit a paid item after saving and reopening the real graph executor: loop-unknown"
+        },
+        {
+          "path": "test/retry-persisted-composite.test.ts",
+          "name": "runs through SQL-backed composite and checks original receipt without repurchasing: direct-unproven-ports"
+        }
+      ],
+      "gaps": [
+        "只证明原文件相应增量的隔离单元/同进程宿主回归，不代表整份规范或三入口、真实桌面、付费供应商已验收。",
+        "真实付费测试禁止，使用本地替身。"
+      ],
+      "receipt": "docs/spec-evidence/f2966e363090-20261227065633971/receipt.json"
+    },
+    "docs/UI_MODAL_STANDARD.md": {
+      "implementation": "partial",
+      "verificationLayers": [
+        "unit"
+      ],
+      "tests": [
+        {
+          "path": "test/v2-adoption-preview-ui.test.tsx",
+          "name": "H09 complete candidates, exact version, Escape cancels only review"
+        },
+        {
+          "path": "test/v2-adoption-preview-ui.test.tsx",
+          "name": "H05 image load error never enables adoption"
+        }
+      ],
+      "gaps": [
+        "只证明原文件相应增量的隔离单元/同进程宿主回归，不代表整份规范或三入口、真实桌面、付费供应商已验收。",
+        "原生真人决定并未执行。"
+      ],
+      "receipt": "docs/spec-evidence/f2966e363090-20261227065633971/receipt.json"
+    }
+  },
   "migrations": {}
 }
