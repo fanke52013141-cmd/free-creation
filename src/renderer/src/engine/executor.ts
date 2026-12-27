@@ -1,3 +1,6 @@
+import { hasFixedFlowAssetMarker } from '@shared/engine/output-visibility'
+import { sameFixedBinding, verifyFixedVersion } from './fixed-version-proof'
+import { canvasVisibility, prepareTaskRead } from './resultFreshness'
 // 工作流执行编排层（契约规范 P3 / 路线图 R1 / R4）。
 //
 // 这里只保留运行器：拓扑排序 → 收集输入 → 契约校验 → 按节点执行器执行
@@ -51,7 +54,8 @@ import {
 } from './agent-model-preflight'
 import { placeFlowAsset } from '../canvas/flow-asset-actions'
 import { operationPatchViolation } from '@shared/engine/node-invariants'
-import { fingerprintNodeInputs, scopedCommandTopology } from './resultFreshness'
+import { currentNodeFingerprint, fingerprintNodeInputs, scopedCommandTopology } from './resultFreshness'
+import { useAppStore } from '../stores/app'
 import { recipeParams } from '@shared/artifact-recipe'
 import { recipeGateway } from './recipeGateway'
 import { runCodeTransform } from './codeRuntime'
@@ -121,7 +125,6 @@ import {
   workflowInputValue,
   type WorkflowInputOptions
 } from './workflow-inputs'
-import { readPinnedOutputs } from '@shared/engine/deterministic-projections'
 
 export interface NodeCommandRunOptions {
   grant: FlowCommandGrant
@@ -141,6 +144,8 @@ interface RunControl {
 interface WorkflowContext {
   backgroundImageReady?: () => void
   backgroundImageDetached?: () => boolean
+  /** Set only by a user-facing single-card run, never by CLI/MCP or a graph run. */
+  chargeConfirmationNodeId?: string
   handoffStandaloneHuman?: boolean
   canvasLanes?: ReadonlyMap<string, string | undefined>
   plan?: IterationGraphPlan
@@ -499,6 +504,10 @@ export async function runNodeTest(
       props: { ...shape.props },
       meta: { ...(shape.meta ?? {}) }
     }
+    // Scratch execution owns a fresh result/receipt. Never substitute an earlier
+    // version for the test output or mutate the original card's frozen binding.
+    for (const key of ['nodeRun','nodeRunHistory','nodeResult','archivedDeliveries',
+      'flowAssetRef','pinnedOutput','flowAssetProjectId']) delete testShape.meta[key]
     const token: RunControl = createRunControl()
     const context: NodeExecutionContext = {
       node,
@@ -556,10 +565,9 @@ export async function runNodeTest(
       if (result.status !== 'done') return { ...result, outputs: {} }
       const outputShape: NodeCardShape = {
         ...testShape,
-        meta: {
-          ...(testShape.meta ?? {}),
-          nodeRun: { runId, status: 'success', startedAt: Date.now() }
-        }
+        meta: mergeShapeMeta(testShape.meta, {
+          nodeRun: { runId, status: 'success', startedAt: Date.now(), inputs: inputSources(collected.value) }
+        })
       }
       const output = buildOutputPackets(node, projectNodeOutputs(outputShape), runId)
       if (output.errors.length > 0) {
@@ -1000,7 +1008,8 @@ async function invokeExecutor(
   inputs: NodeExecutionContext['inputs'],
   runSubflow: (request: SubflowRequest) => Promise<Record<string, ContractOutputs>>,
   record: NodeRunRecord,
-  temporaryText?: string
+  temporaryText?: string,
+  stageBody?: (text:string)=>void
 ): Promise<NodeExecutionResult> {
   const spec = getNodeType(node.type)
   if (!spec?.executor) return { status: 'failed', reason: `未实现节点类型：${node.type}` }
@@ -1050,7 +1059,27 @@ async function invokeExecutor(
     }
   }
   let gridDelivered = false
+  // Bind the extra purchase to the live canvas and to this execution, not a setting supplied by CLI/MCP.
+  const confirmExtraChat = node.type === 'ai-process' && !ctx.command && !ctx.itemRunId && !ctx.compositeRunContext &&
+    ctx.chargeConfirmationNodeId === node.id && useAppStore.getState().currentProject?.id === ctx.projectId
+  const original = confirmExtraChat ? currentNodeFingerprint(ctx.editor, shape) : undefined
   const nodeCtx: NodeExecutionContext = {
+    onChatReceipt: code => ctx.onKnownOutcome?.(code),
+    ...(confirmExtraChat ? { confirmCompletedChatRegeneration: async ({ attempt, providerId, modelId }) => {
+      const current = (): boolean => {
+        const latest = ctx.editor.getShape<NodeCardShape>(id)
+        return !ctx.token.cancelled && (!ctx.ownsNode || ctx.ownsNode()) &&
+          useAppStore.getState().currentProject?.id === ctx.projectId && !!latest &&
+          latest.props.config === shape.props.config && currentNodeFingerprint(ctx.editor, latest) === original &&
+          readNodeRunRecord(latest.meta.nodeRun)?.nodeExecutionId === record.nodeExecutionId
+      }
+      if (!current()) return false
+      const allowed = await useConfirmStore.getState().confirm({
+        title: '重新生成这一次？', message: '原请求已完整结束，但结果格式无效。使用 ' + providerId + ' / ' + modelId +
+          ' 再发起 1 次，可能再次计费；这是本次运行的第 ' + attempt + ' 次尝试。', confirmText: '允许这一次', cancelText: '停止'
+      }, stop => ctx.token.onCancel(stop))
+      return allowed && current()
+    } } : {}),
     handoffStandaloneHuman: ctx.handoffStandaloneHuman,
     executionId: record.nodeExecutionId,
     iteration: ctx.iteration,
@@ -1145,6 +1174,13 @@ async function invokeExecutor(
       if (temporaryText !== undefined && Object.keys(patch).every((key) => key === 'text')) return
       const violation = operationPatchViolation(node.type, patch)
       if (violation) throw new Error(violation)
+      if(stageBody && typeof patch.text==='string') {
+        stageBody(patch.text)
+        const rest={...patch}
+        delete rest.text
+        if(Object.keys(rest).length) ctx.editor.updateShape({id,type:'node-card',props:rest})
+        return
+      }
       if (node.type === 'chat' && typeof patch.text === 'string') {
         const current = ctx.editor.getShape<NodeCardShape>(id)
         if (!current || chatChanged) return
@@ -1241,6 +1277,7 @@ async function invokeExecutor(
         // not the generic editor execution ID or the coordinator task ID.
         parentCommandRunId: ctx.command?.grant.runId,
         onRemoteSubmission: ctx.onRemoteSubmission,
+        onKnownOutcome: ctx.onKnownOutcome,
         signal: ctx.token
       }),
     compositeRunContext: ctx.compositeRunContext,
@@ -1337,7 +1374,7 @@ async function collectNodeInputs(
       injections: commandInputInjections(ctx.command.grant, Date.now())
     })
   }
-  if (ctx.compositeResumeInputs && ctx.compositeResumeInputs.length > 0) {
+  if (ctx.compositeResumeInputs !== undefined) {
     const injections = ctx.compositeResumeInputs.flatMap((input) => {
       const port = portsOf(node).in.find((candidate) => candidate.id === input.portId)
       if (!port) return []
@@ -1732,7 +1769,9 @@ async function executeNodeUnscheduled(
   }
   // Ordinary nodes have no durable provider ledger. Mark possible side effects at
   // the gateway boundary, not by classifying translated timeout/error strings.
-  if (!ctx.command && !ctx.compositeRunContext && !ctx.itemRunId &&
+  const controlledChat = !!ctx.command && (node.type === 'ai-process' || node.type === 'chat')
+  if (controlledChat) record.requiresResultCheck = false
+  if ((!ctx.command || controlledChat) && !ctx.compositeRunContext && !ctx.itemRunId &&
       node.type !== 'iterate' && node.type !== 'composite') {
     const owner = ctx
     let unsettled = 0
@@ -1744,13 +1783,15 @@ async function executeNodeUnscheduled(
         writeRunRecord(owner, shapeId, record)
         owner.onRemoteSubmission?.()
       },
-      onKnownOutcome() {
+      onKnownOutcome(code) {
+        if (code === 'TASK_RECOVERABLE') return
         unsettled = Math.max(0, unsettled - 1)
         if (!unsettled) {
-          delete record.requiresResultCheck
+          if (controlledChat) record.requiresResultCheck = false
+          else delete record.requiresResultCheck
           writeRunRecord(owner, shapeId, record)
         }
-        owner.onKnownOutcome?.()
+        owner.onKnownOutcome?.(code)
       }
     }
   }
@@ -1981,6 +2022,8 @@ async function executeNodeUnscheduled(
         ? { ...runtimeShape, props: { ...runtimeShape.props, text: temporaryText } }
         : runtimeShape
     ctx.backgroundImageReady?.()
+    let bodyCandidate:string|undefined
+    const stageBody = node.type==='json' || node.type==='storyboard' ? (body:string): void => {bodyCandidate=body}:undefined
     const result = await invokeExecutor(
       ctx,
       node,
@@ -1988,7 +2031,8 @@ async function executeNodeUnscheduled(
       collected.value,
       runSubflow,
       record,
-      temporaryText
+      temporaryText,
+      stageBody
     )
     // A host-acknowledged pause is resumed through the task ledger / gate CAS, not
     // retried as a new provider request. Unacknowledged submissions stay protected.
@@ -2009,11 +2053,17 @@ async function executeNodeUnscheduled(
         props: {
           ...latest.props,
           ...temporaryMedia,
+          ...(bodyCandidate!==undefined?{text:bodyCandidate}:{}),
           ...(temporaryText === undefined ? {} : { text: temporaryText })
         },
         meta: { ...(latest.meta ?? {}), nodeRun: { ...record, status: 'success' as const } }
       } as unknown as NodeCardShape
-      const projected = buildOutputPackets(node, projectNodeOutputs(outputShape), ctx.runId)
+      const fixed = hasFixedFlowAssetMarker(latest.meta) ? await verifyFixedVersion(ctx.projectId,latest) : undefined
+      if (ctx.token.cancelled) return finishCancelled()
+      const owner = editor.getShape<NodeCardShape>(shapeId)
+      const fixedMismatch = fixed && (!owner || !sameFixedBinding(owner,fixed))
+      const projected = buildOutputPackets(node, fixedMismatch ? {} : projectNodeOutputs(outputShape), ctx.runId)
+      if (fixedMismatch) projected.errors.push('固定资产版本缺失或与当前节点不符')
       if (projected.errors.length > 0) {
         setExec(ctx, shapeId, 'failed')
         reportRunError(
@@ -2180,6 +2230,14 @@ async function executeNodeUnscheduled(
           error: { phase: 'output', reason }
         })
         return { status: 'failed', reason }
+      }
+      if(bodyCandidate!==undefined) {
+        const live=editor.getShape<NodeCardShape>(shapeId), receipt=readNodeRunRecord(live?.meta.nodeRun)
+        if(ctx.token.cancelled || (ctx.ownsNode && !ctx.ownsNode()) || !live ||
+          live.props.nodeType!==shape.props.nodeType || live.props.text!==shape.props.text ||
+          live.props.config!==shape.props.config || live.props.title!==shape.props.title || receipt?.runId!==record.runId ||
+          receipt.nodeExecutionId!==record.nodeExecutionId || receipt.status!=='running') return finishCancelled()
+        editor.updateShape({id:shapeId,type:'node-card',props:{text:bodyCandidate}})
       }
       ctx.outputs.set(node.id, projected.value)
       setExec(ctx, shapeId, 'success')
@@ -2357,6 +2415,7 @@ async function runSubflowForIterate(
   // 工作流级 runId，否则 nodeRunHistory 会按相同 runId 去重，资产也无法精确定位。
   // L01：批次关联用稳定 batchId + itemId（有则用），不用数组位置冒充身份。
   let unconfirmed = 0
+  let completedInvalid = false
   const itemCtx: WorkflowContext = {
     ...ctx,
     onRemoteSubmission: () => {
@@ -2364,9 +2423,11 @@ async function runSubflowForIterate(
       request.onRemoteSubmission?.()
       ctx.onRemoteSubmission?.()
     },
-    onKnownOutcome: () => {
+    onKnownOutcome: (code) => {
+      if (code === 'TASK_RECOVERABLE') return
       unconfirmed = Math.max(0, unconfirmed - 1)
-      ctx.onKnownOutcome?.()
+      if (code === 'CHAT_COMPLETED_INVALID') completedInvalid = true
+      ctx.onKnownOutcome?.(code)
     },
     ...(request.itemRunId ? {
       runId: request.itemRunId,
@@ -2429,7 +2490,8 @@ async function runSubflowForIterate(
   const incomplete = (reason: string): Error =>
     Object.assign(new Error(reason), {
       ...(Object.keys(partialOutputs).length ? { partialOutputs } : {}),
-      ...(unconfirmed > 0 ? { remoteUnknown: true } : {})
+      ...(unconfirmed > 0 ? { remoteUnknown: true } : {}),
+      ...(completedInvalid ? { completedInvalid: true } : {})
     })
   let failureReason: string | null = null
   for (const nodeId of nodeIds) {
@@ -2588,38 +2650,31 @@ export function isFreeLocalExecutionNode(nodeType: string): boolean {
 function seedPersistedOutputs(
   ctx: WorkflowContext,
   sources: readonly CanvasNode[] = ctx.graph.nodes
-): void {
-  for (const node of sources) {
-    const shape = ctx.editor.getShape<NodeCardShape>(node.id as TLShapeId)
-    if (!shape) continue
-    // The projection owns document/run/pinned visibility. A second status gate
-    // here would incorrectly mute a fixed output after an unsuccessful retry.
-    const projected = buildOutputPackets(node, projectNodeOutputs(shape), ctx.runId)
-    const status = readStoredNodeRunStatus(shape.meta?.nodeRun)
-    if (projected.errors.length === 0 &&
-        (Object.keys(projected.value).length > 0 || status === 'success')) {
-      if (shape.meta?.flowAssetRef && readPinnedOutputs(shape.meta.pinnedOutput)) {
-        let raw: unknown
-        try {
-          raw = JSON.parse(String(shape.meta.flowAssetRef))
-        } catch {
-          raw = null
+): Promise<void>|undefined {
+  const {scope,wait}=prepareTaskRead(ctx.editor,ctx.projectId,sources.map(node=>node.id))
+  const seed=():void=>{
+    for (const node of sources) {
+      const shape = ctx.editor.getShape<NodeCardShape>(node.id as TLShapeId)
+      if (!shape) continue
+      const visible=canvasVisibility(ctx.editor,shape,scope)
+      const status=readStoredNodeRunStatus(shape.meta?.nodeRun)
+      const skipped=status==='skipped' && !(shape.meta?.nodeRun as {waitingForInput?:boolean})?.waitingForInput
+      if(visible.kind==='blocked' && !skipped)continue
+      const projected=buildOutputPackets(node,visible.outputs,ctx.runId)
+      if(!projected.errors.length && (Object.keys(projected.value).length || status==='success')){
+        if(visible.kind==='pinned' && hasFixedFlowAssetMarker(shape.meta)){
+          // A blocked/malformed binding cannot reach this branch.
+          const ref=AgentFlowAssetRefSchema.parse(JSON.parse(String(shape.meta.flowAssetRef)))
+          for (const packet of Object.values(projected.value)) if(packet)
+            Object.assign(packet.source,{assetId:ref.assetId,versionId:ref.versionId})
         }
-        const ref = AgentFlowAssetRefSchema.safeParse(raw)
-        if (ref.success)
-          for (const packet of Object.values(projected.value)) {
-            if (packet)
-              Object.assign(packet.source, {
-                assetId: ref.data.assetId,
-                versionId: ref.data.versionId
-              })
-          }
-      }
-      ctx.outputs.set(node.id, projected.value)
-    } else if (status === 'skipped') {
-      ctx.skippedNodes.add(node.id)
+        ctx.outputs.set(node.id,projected.value)
+      }else if(skipped)ctx.skippedNodes.add(node.id)
     }
   }
+  if(wait)return wait.then(seed)
+  seed()
+  return undefined
 }
 
 /**
@@ -2680,13 +2735,20 @@ export async function runNodeManually(
   }
 
   const previous = readNodeRunRecord(editor.getShape<NodeCardShape>(nodeId)?.meta?.nodeRun)
+  const guardedChat = node.type === 'ai-process' || node.type === 'chat'
   if (!command && !publication && !compositeRunContext && previous?.requiresResultCheck &&
-      !inputOptions?.confirmPaidRerun) {
+      (guardedChat || !inputOptions?.confirmPaidRerun)) {
+    const oldShape = editor.getShape<NodeCardShape>(nodeId)
+    const originalIntent = oldShape && currentNodeFingerprint(editor, oldShape)
     const reason = '原任务可能已经提交或计费。请先核对供应商记录及本地素材，再决定是否重新生成。'
     if (!inputOptions?.requestInputs || !await useConfirmStore.getState().confirm({
       title: '核对原任务后再运行', message: reason, confirmText: '已核对，重新发起', cancelText: '暂不重跑'
     })) return { status: 'skipped', reason }
+    const latest = editor.getShape<NodeCardShape>(nodeId)
     if (hasNodeTask(projectId, nodeId) || inputOptions.abortSignal?.aborted ||
+        (guardedChat && (useAppStore.getState().currentProject?.id !== projectId || !latest ||
+          !originalIntent || oldShape?.props.config !== latest.props.config ||
+          currentNodeFingerprint(editor, latest) !== originalIntent)) ||
         readNodeRunRecord(editor.getShape<NodeCardShape>(nodeId)?.meta?.nodeRun)?.nodeExecutionId !== previous.nodeExecutionId)
       return { status: 'skipped', reason: '节点状态已变化，请重新核对' }
   }
@@ -2730,6 +2792,8 @@ export async function runNodeManually(
   if (backgroundImage) lifetimes.set(nodeId, backgroundImage.ownsNode)
   const ctx: WorkflowContext = {
     editor: backgroundImage?.editor ?? editor,
+    ...(inputOptions?.requestInputs && !command && !publication && !compositeRunContext && node.type === 'ai-process'
+      ? { chargeConfirmationNodeId: String(nodeId) } : {}),
     backgroundImageReady: backgroundImage?.ready,
     backgroundImageDetached: backgroundImage?.isDetached,
     projectId,
@@ -2771,8 +2835,14 @@ export async function runNodeManually(
   try {
     if (parentSignal?.cancelled) cancelRunControl(token)
     // Scoped commands consume only their frozen projection, never the live canvas outputs.
-    if (!command?.grant.command.effectiveInputPlanHash)
-      seedPersistedOutputs(ctx, prepared?.directSources)
+    if (!command?.grant.command.effectiveInputPlanHash) {
+      const direct=prepared?.directSources ?? (()=> {
+        const upstream=new Set(graph.edges.filter(e=>e.to.nodeId===node.id).map(e=>e.from.nodeId))
+        return graph.nodes.filter(n=>upstream.has(n.id))
+      })()
+      const verification=seedPersistedOutputs(ctx,direct)
+      if(verification)await verification
+    }
     result = await executeNodeOnce(ctx, node, runSubflow)
   } finally {
     unsubscribe?.()
@@ -3029,7 +3099,7 @@ async function runCanvasSchedule(
       return null
     }
     const previous = readNodeRunRecord(ctx.editor.getShape<NodeCardShape>(node.id as TLShapeId)?.meta?.nodeRun)
-    if (previous?.requiresResultCheck && !ctx.workflowInputs?.confirmPaidRerun) {
+    if (previous?.requiresResultCheck && ((node.type === 'ai-process' || node.type === 'chat') || !ctx.workflowInputs?.confirmPaidRerun)) {
       roots.set(node.id, [node.id])
       store.addError(node.title || node.type, '原任务结果待核对，未再次提交。先核对供应商任务，再单独运行此节点。', {
         nodeId: node.id, phase: 'execution', kind: 'review'

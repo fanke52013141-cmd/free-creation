@@ -1,3 +1,4 @@
+import { verifyV2Routes } from './v2-routing-native'
 import { videoReviewSurfaceProbe } from './video-review-checkpoint'
 import { verifyMandatoryHumanGate } from './mandatory-human-gate-acceptance'
 import { deriveFlowPhaseStateMachine } from '../../../src/shared/agent-flow/flow-graph-compiler'
@@ -2434,6 +2435,9 @@ if (
           return {projectId,checks:['preview survives fresh process','public commit button saves complete graph','repeated commit creates no duplicates','built flow runs through public executors','two independent specialists','real transformed text output']};
         })()`)
         if (phase === 'execute') writeFileSync(statePath, JSON.stringify(report))
+      } else if (capabilityGraph && process.env.CANVAS_V2_ROUTING_NATIVE === '1') {
+        if (real) throw new Error('V2_NATIVE_FIXTURE_ONLY')
+        report = await verifyV2Routes(active, projectId, directory)
       } else if (capabilityGraph) {
         report = await active.webContents.executeJavaScript(`(async()=>{
           const projectId=${JSON.stringify(projectId)};

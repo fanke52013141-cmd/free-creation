@@ -52,6 +52,8 @@ export interface IterateItemResult {
   partialOutputs?: SubflowOutput
   /** 远端是否受理无法确认时，不在续跑或重试中再次提交。 */
   remoteUnknown?: true
+  /** A complete paid reply failed the output contract. Nested replay cannot authorize repurchase. */
+  completedInvalid?: true
   /** Missing paid output: ordinary resume must not silently purchase a replacement. */
   frameOutputMissing?: true
   /** 失败 / 跳过原因。 */
@@ -345,18 +347,19 @@ async function runItem(
       // 中途取消不是失败：runSubflowForIterate 在取消时抛错而非返回部分输出。
       // 该项必须标记为已取消（不参与 onFailure 重试），resume 模式才不会把
       // 残缺产物当 done 复用（F08）。
-      const details = e as { partialOutputs?: SubflowOutput; remoteUnknown?: boolean } | undefined
+      const details = e as { partialOutputs?: SubflowOutput; remoteUnknown?: boolean; completedInvalid?: boolean } | undefined
       const partialOutputs = details?.partialOutputs ?? resumeOutputs
       const recovery = {
         ...(partialOutputs ? { partialOutputs } : {}),
-        ...(details?.remoteUnknown ? { remoteUnknown: true as const } : {})
+        ...(details?.remoteUnknown ? { remoteUnknown: true as const } : {}),
+        ...(details?.completedInvalid ? { completedInvalid: true as const } : {})
       }
       if (ctx.signal.cancelled)
         return { item, status: 'skipped', error: '已取消', ...base, ...recovery }
       const msg = e instanceof Error ? e.message : String(e)
       if (
         !remoteSubmitted &&
-        !details?.remoteUnknown &&
+        !details?.remoteUnknown && !details?.completedInvalid &&
         config.onFailure === 'retry' &&
         retries < config.maxRetries
       ) {
@@ -466,6 +469,14 @@ export const iterateExecutor = async (ctx: NodeExecutionContext): Promise<NodeEx
       diagnosticPhase: 'input',
       reason: '部分请求的远端受理状态未知。请先核实任务和费用，再决定是否全部重跑。'
     }
+  const blockedPaid = new Set<number>()
+  if (config.runMode !== 'all') {
+    const bound = new Set(prior.filter(Boolean))
+    // Reordering stable identities is safe. Changed/ambiguous identities must not discard a paid receipt.
+    if (previous?.items.some(entry => entry?.completedInvalid && !bound.has(entry)))
+      return { status:'failed', diagnosticPhase:'input', reason:'原付费回复未满足输出契约，无法绑定相同输入，未重新提交。' }
+    prior.forEach((entry, i) => { if (entry?.completedInvalid) blockedPaid.add(i) })
+  }
   // Check completed first frames as a single read-only preflight. A tombstone binds to the
   // same item fingerprint (including the explicit take); never infer permission to pay.
   const frameIds = new Map<number, string[]>()
@@ -512,7 +523,11 @@ export const iterateExecutor = async (ctx: NodeExecutionContext): Promise<NodeEx
   const pending: number[] = []
   for (let index = 0; index < results.length; index++) {
     const reuse = config.runMode !== 'all' && reusable(index)
-    if (blockedFrames.has(index)) {
+    if (blockedPaid.has(index)) {
+      const entry = prior[index]!
+      results[index] = { ...entry, item: results[index].item, source: results[index].source, status: 'failed' }
+      slots.push({ runId:null, retainedRunId:entry.runId, retainedMediaIds:retainedMediaIds(entry) })
+    } else if (blockedFrames.has(index)) {
       results[index] = {
         ...results[index], status: 'failed', frameOutputMissing: true,
         ...(bodyFingerprint ? { bodyFingerprint } : {}),
@@ -543,7 +558,7 @@ export const iterateExecutor = async (ctx: NodeExecutionContext): Promise<NodeEx
       ? Math.max(
           0,
           (previous?.items.filter((entry) => entry?.status === 'failed').length ?? 0) -
-            pending.length
+            pending.length - blockedPaid.size
         )
       : 0
   if (config.runMode === 'failed' && !pending.length && !blockedFrames.size) {
@@ -669,6 +684,7 @@ export const iterateExecutor = async (ctx: NodeExecutionContext): Promise<NodeEx
     ctx.updateMeta?.({ iterationCheckpoint: '' })
   ctx.updateProps({ config: JSON.stringify(config) })
   if (ctx.signal.cancelled) return { status: 'skipped', reason: '已取消' }
+  if (blockedPaid.size) return { status:'failed', reason:'原付费回复未满足输出契约，未自动重新生成。' }
   if (blockedFrames.size) return { status: 'failed', diagnosticPhase: 'input', reason: '部分首帧文件不可用，未自动重新生成；可标记对应镜头重做' }
   if (failedAny && config.onFailure === 'fail')
     return { status: 'failed', reason: '迭代中存在失败项' }

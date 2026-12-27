@@ -1,3 +1,8 @@
+import { NodeExecuteCommandSchema, type FlowCommandReceipt } from '../../shared/agent-flow/commands'
+import { savedCard, buildProjectionShape, DETERMINISTIC_OUTPUT_SOURCES } from '../../shared/agent-access/run-ops'
+import { savedNodeOutputs } from '../../shared/agent-access/saved-output'
+import { visibleOutputs, matchesPinnedAsset } from '../../shared/engine/output-visibility'
+import type { RawNodeOutputs } from '../../shared/engine/values'
 import { projectCompositeOutputs } from '../../shared/composite/outputs'
 import { resolveCompositeTarget } from './composite-target'
 import { fixedFlowImage, fixedFlowMedia, FLOW_VIDEO_OUTPUT_MAX_BYTES } from './image-assets'
@@ -95,6 +100,34 @@ export class FlowAssetStore {
     private readonly project: (id: string) => ProjectFile | null
   ) {}
 
+  readSavedOutputs(file:ProjectFile,nodeId:string):RawNodeOutputs {
+    return savedNodeOutputs(file,nodeId,id=>this.read(file.meta.id,id))
+  }
+
+  private readRoutedOutputs(file:ProjectFile,nodeId:string):RawNodeOutputs {
+    const projectId=file.meta.id
+    return savedNodeOutputs(file,nodeId,id=>this.read(projectId,id),(node,r,outputs)=>{
+      if(!r.commandId||!r.commandLeaseId||!r.runId||!r.nodeExecutionId||!r.inputFingerprint||r.effectiveInputPlanHash)return undefined
+      const row=this.db.prepare("SELECT command_json,receipt_json FROM flow_commands WHERE project_id=? AND target_node_id=? AND command_id=? AND lease_id=? AND run_id=? AND admitted=1 AND state='committed'").get(projectId,node,r.commandId,r.commandLeaseId,r.runId) as {command_json:string;receipt_json:string}|undefined
+      if(!row)return undefined
+      try {
+        const c=NodeExecuteCommandSchema.parse(JSON.parse(row.command_json)), proof=JSON.parse(row.receipt_json) as FlowCommandReceipt
+        if(!c.routedInputEdgeIds||c.effectiveInputPlanHash||proof.effectiveInputPlanHash||c.projectId!==projectId||c.targetNodeId!==node||c.commandId!==r.commandId||proof.projectId!==projectId||proof.targetNodeId!==node||proof.commandId!==r.commandId||proof.runId!==r.runId||proof.taskId!==c.taskId||proof.state!=='committed'||proof.nodeExecutionId!==r.nodeExecutionId||proof.inputFingerprint!==r.inputFingerprint||canonicalFlowJson(c.inputs)!==canonicalFlowJson(r.fixedInputs)||canonicalFlowJson(proof.inputs)!==canonicalFlowJson(c.inputs))return undefined
+        const pairs=Object.entries(outputs)
+        if(!pairs.length||proof.outputRefs.length!==pairs.length)return undefined
+        for(const [port,value] of pairs){
+          const ref=proof.outputRefs.find(v=>v.sourceNodeId===node&&v.sourcePortId===port)
+          if(!ref||!matchesPinnedAsset(projectId,ref,{[port]:value},this.read(projectId,ref.versionId)))return undefined
+        }
+        return c.routedInputEdgeIds
+      } catch{return undefined}
+    })
+  }
+
+  /** Explicitly privileged graph handoff. The ordinary IPC endpoint never takes this selector. */
+  submitForFlow(raw:AssetSubmit): FlowAssetVersion {return this.projectSubmission(raw,'commit',undefined,'flow')}
+  previewForFlow(raw:AssetSubmit): FlowAssetValue {return this.projectSubmission(raw,'preview',undefined,'flow')}
+
   submit(raw: AssetSubmit, commandPermit?: { commandId: string; leaseId: string }): FlowAssetVersion {
     return this.projectSubmission(raw, 'commit', commandPermit)
   }
@@ -104,10 +137,10 @@ export class FlowAssetStore {
     return this.projectSubmission(raw, 'preview')
   }
 
-  private projectSubmission(raw: AssetSubmit, mode: 'preview'): FlowAssetValue
-  private projectSubmission(raw: AssetSubmit, mode: 'commit', commandPermit?: { commandId: string; leaseId: string }): FlowAssetVersion
+  private projectSubmission(raw: AssetSubmit, mode: 'preview',commandPermit?:undefined,scope?:'canvas'|'flow'): FlowAssetValue
+  private projectSubmission(raw: AssetSubmit, mode: 'commit', commandPermit?: { commandId: string; leaseId: string },scope?:'canvas'|'flow'): FlowAssetVersion
   private projectSubmission(
-    raw: AssetSubmit, mode: 'preview' | 'commit', commandPermit?: { commandId: string; leaseId: string }
+    raw: AssetSubmit, mode: 'preview' | 'commit', commandPermit?: { commandId: string; leaseId: string },scope:'canvas'|'flow'='canvas'
   ): FlowAssetVersion | FlowAssetValue {
     const input = AssetSubmitSchema.parse(raw)
     const signature = hash(JSON.stringify([input.nodeId, input.portId, input.expectedGraphVersion]))
@@ -135,11 +168,14 @@ export class FlowAssetStore {
         phase = 'occupancy'
         this.assertWritable(input.projectId, input.nodeId, commandPermit)
         phase = 'source-projection'
-        const snapshot = project.tldrawSnapshot as { store?: Record<string, unknown> } | undefined
-        const record = snapshot?.store?.[input.nodeId] as
-          (NodeShape & { id: string; type: string }) | undefined
-        if (!record || record.id !== input.nodeId || record.type !== 'node-card')
-          fail('ASSET_NODE_MISSING')
+        const card = savedCard(project, input.nodeId)
+        if (card.invalid) fail('ASSET_OUTPUT_UNAVAILABLE')
+        if (!card.record || typeof card.record.id !== 'string') fail('ASSET_NODE_MISSING')
+        const shape = buildProjectionShape(project, input.nodeId)
+        const record = (shape
+          ? { ...card.record, props: { ...card.record.props as Record<string, unknown>, ...shape.props }, meta: shape.meta }
+          : card.record
+        ) as unknown as NodeShape & { id: string; type: string }
         const projection =
           DETERMINISTIC_PROJECTIONS[
             record.props?.nodeType as keyof typeof DETERMINISTIC_PROJECTIONS
@@ -151,6 +187,10 @@ export class FlowAssetStore {
         )
         // Same pinned-first rule as the public renderer projection.
         const runStatus = readStoredNodeRunStatus(record.meta?.nodeRun)
+        if(commandPermit) {
+          const receipt=record.meta?.nodeRun as {commandId?:string;commandLeaseId?:string}|undefined
+          if(pinned || runStatus!=='success'||receipt?.commandId!==commandPermit.commandId||receipt?.commandLeaseId!==commandPermit.leaseId)fail('ASSET_OUTPUT_UNAVAILABLE')
+        }
         if (
           !pinned &&
           [
@@ -280,6 +320,17 @@ export class FlowAssetStore {
         const strictLocalOutput =
           record.props.nodeType === 'asr-subtitle' ||
           (record.props.nodeType === 'timeline' && Boolean(commandPermit))
+        const ordinary=():RawNodeOutputs=>{
+          if (!commandPermit && project.nodes.some(n=>n.id===input.nodeId)) return scope==='flow'?this.readRoutedOutputs(project,input.nodeId):this.readSavedOutputs(project,input.nodeId)
+          const view=visibleOutputs(record,DETERMINISTIC_OUTPUT_SOURCES[record.props.nodeType],()=>projection(record))
+          const rawRef=(record.meta as Record<string,unknown>|undefined)?.flowAssetRef
+          if(view.kind==='pinned' && rawRef!=null) {
+            try {const ref=AgentFlowAssetRefSchema.parse(JSON.parse(String(rawRef)))
+              if(!matchesPinnedAsset(input.projectId,ref,view.outputs,this.read(input.projectId,ref.versionId))) return {}
+            } catch{return {}}
+          }
+          return view.outputs
+        }
         let value = strictLocalOutput
           ? projectCurrentFlowLocalMediaOutput(record, input.portId)
           : composite
@@ -287,7 +338,7 @@ export class FlowAssetStore {
                 ...record,
                 meta: { ...record.meta, compositeManifest: composite.manifest }
               })[input.portId]
-            : (pinned ?? projection(record))[input.portId]
+            : ordinary()[input.portId]
         if (!value) fail('ASSET_OUTPUT_UNAVAILABLE')
         if (
           (record.props.nodeType === 'json' && value.kind !== 'json') ||

@@ -20,7 +20,9 @@ function reserveLoopbackPort() {
 }
 ;(async () => {
   const directory = await mkdtemp(join(tmpdir(), 'canvas-flow-agent-'))
-  const evidence = qaOutputPath('qa/agent-capability-graph/desktop')
+  const v2 = process.argv.includes('--v2-routing')
+  if (v2 && (process.env.CANVAS_AGENT_PROBE_KEY || process.env.CANVAS_AGENT_DESKTOP_BUILD_DIR || process.env.CANVAS_LOCAL_AGENT_INSTALL_ROOT)) throw new Error('V2_NATIVE_FIXTURE_ONLY')
+  const evidence = qaOutputPath(v2 ? 'qa/v2-e6-routing/desktop' : 'qa/agent-capability-graph/desktop')
   await mkdir(evidence, { recursive: true })
   let requests = 0
   const provider = createServer(async (request, response) => {
@@ -71,17 +73,29 @@ function reserveLoopbackPort() {
       if (Date.now() > deadline) throw new Error('CAP_VITE_TIMEOUT')
       await new Promise((done) => setTimeout(done, 250))
     }
-    const env = { ...process.env, CANVAS_AGENT_RENDERER_URL: rendererUrl, CANVAS_AGENT_FIXTURE_BASE_URL: `http://127.0.0.1:${provider.address().port}/v1` }
+    const env = { ...process.env, CANVAS_V2_ROUTING_NATIVE: v2 ? '1' : '0', CANVAS_AGENT_RENDERER_URL: rendererUrl, CANVAS_AGENT_FIXTURE_BASE_URL: `http://127.0.0.1:${provider.address().port}/v1` }
     delete env.ELECTRON_RUN_AS_NODE
     const exit = await new Promise((done, reject) => {
       const child = spawn(require('electron'), [resolve('out/main/agent-flow-desktop.js'), `--agent-directory=${directory}`, '--agent-phase=execute', '--capability-graph'], { env, stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true })
       let stderr = ''
       child.stderr.on('data', (chunk) => { stderr += chunk })
-      const timer = setTimeout(() => { child.kill(); reject(new Error('CAP_ELECTRON_TIMEOUT')) }, 240000)
+      const timer = setTimeout(() => { child.kill(); reject(new Error('CAP_ELECTRON_TIMEOUT')) }, v2 ? 720000 : 240000)
       child.on('error', (error) => { clearTimeout(timer); reject(error) })
       child.on('exit', (code, signal) => { clearTimeout(timer); if (stderr) require('node:fs').writeFileSync(join(directory, 'harness-stderr.log'), stderr); done({ code, signal }) })
     })
-    const report = JSON.parse(await readFile(join(directory, 'execute-report.json'), 'utf8'))
+    if (v2) {
+      const { copyFile } = require('node:fs/promises')
+      try { await copyFile(join(directory,'v2-routing-partial.json'),join(evidence,'v2-routing-partial.json')) } catch (e) { if (e.code !== 'ENOENT') throw e }
+    }
+    let report
+    try { report = JSON.parse(await readFile(join(directory,'execute-report.json'),'utf8')) }
+    catch(error) {
+      if (v2) {
+        await require('node:fs/promises').copyFile(join(directory,'harness-stderr.log'),join(evidence,'harness-stderr.log')).catch(()=>{})
+        throw new Error('V2_DESKTOP_NO_REPORT: exit='+exit.code+' signal='+exit.signal)
+      }
+      throw error
+    }
     await writeFile(join(evidence, 'execute-report.json'), JSON.stringify(report, null, 2))
     if (exit.code !== 0 || report.status !== 'pass') throw new Error(`CAP_ACCEPTANCE_FAILED: code=${exit.code} report=${JSON.stringify(report).slice(0, 300)}`)
     console.log(`Capability graph desktop passed: ${evidence}`)

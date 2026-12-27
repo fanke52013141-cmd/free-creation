@@ -1,3 +1,4 @@
+import { currentCanvasOutputs, outputReadScope } from '../engine/resultFreshness'
 import { useEffect, useRef, useState } from 'react'
 import { useValue, type Editor, type TLShapeId } from 'tldraw'
 import type { MediaAsset, PortDecl, PortType, ProviderSummary } from '@shared/types'
@@ -5,7 +6,7 @@ import { getNodePorts, getNodeType, nodeIconColor, PORT_TYPE_LABELS } from '../n
 import type { NodeCardShape } from './NodeCardShape'
 import { Icon } from '../components/Icon'
 import { AppSelect } from '../components/AppSelect'
-import { projectNodeOutputs, type NodeValue } from '../nodes/nodeValues'
+import { type NodeValue } from '../nodes/nodeValues'
 import { useNodePanelStore, type NodePanelInitialTab } from '../stores/nodePanel'
 import { useSaveCoordinator } from '../stores/save-coordinator'
 import { usePanelDraftPending } from './panel-autosave'
@@ -142,7 +143,7 @@ interface PortLink {
 }
 
 // 与运行时一致：带接入顺序的边优先，其余遵循画布顺序。按边保留预览，不按文案去重。
-function panelLinks(editor: Editor, id: TLShapeId): {
+function panelLinks(editor: Editor, id: TLShapeId, projectId: string): {
   incoming: Map<string, PortLink[]>
   outgoing: Map<string, PortLink[]>
 } {
@@ -159,7 +160,7 @@ function panelLinks(editor: Editor, id: TLShapeId): {
     if (seen.has(key)) continue
     seen.add(key)
     const links = incoming.get(toPort) ?? []
-    const preview = valuePreview(projectNodeOutputs(source)[fromPort])
+    const preview = valuePreview(currentCanvasOutputs(editor,source,outputReadScope(projectId))[fromPort])
     links.push({
       id: edge.arrowId,
       label: `${source.props.title} · ${fromPort}`,
@@ -708,10 +709,11 @@ export function NodeContractPanel({
     return () => window.removeEventListener('pointerdown', onPointerDown, true)
   }, [onClose, shapeId, shape])
 
+  const ownOutputs = useValue('inspector current outputs',()=>shape ? currentCanvasOutputs(editor,shape,outputReadScope(projectId)) : {},[editor,shape,projectId])
   const links = useValue(
     'node inspector port links',
-    () => (shapeId && tab === 'io' ? panelLinks(editor, shapeId) : null),
-    [editor, shapeId, tab]
+    () => (shapeId && tab === 'io' ? panelLinks(editor, shapeId, projectId) : null),
+    [editor, shapeId, tab, projectId]
   )
 
   if (!shapeId) return null
@@ -732,7 +734,7 @@ export function NodeContractPanel({
   const nodeExec = shape.props.exec
 
   const outputPreviews = new Map<string, string>()
-  const ownOutputs = projectNodeOutputs(shape)
+
   const runRecord = readNodeRunRecord(shape.meta?.nodeRun)
   // Processing can be started from the card or another workbench. Do not show
   // clickable duplicate run actions just because this inspector did not start it.

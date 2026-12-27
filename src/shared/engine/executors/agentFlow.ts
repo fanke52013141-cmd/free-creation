@@ -55,6 +55,9 @@ export const agentExecutor: NodeExecutor = async (ctx) => {
   if (expectedResume && (task?.state !== 'waiting' || task.taskId !== expectedResume.taskId ||
       task.waitRevision !== expectedResume.waitRevision))
     return { status: 'failed', reason: '当前流程的等待状态已变化，请重新核对，不会启动新任务。', diagnosticPhase: 'input' }
+  if(task?.code==='HUMAN_ADOPTION_REQUIRED'&&task.state==='waiting'&&
+      (!expectedResume?.adoptionDigest || !expectedResume.adoptionEventId))
+    return {status:'failed',reason:'请在流程总览核对这一批全部候选并明确采用，普通重跑不会推进。',diagnosticPhase:'input'}
   const action = expectedResume ? ('continue' as const) :
     task?.state === 'blocked' ||
     (task?.state === 'waiting' &&
@@ -77,11 +80,12 @@ export const agentExecutor: NodeExecutor = async (ctx) => {
     ...(task ? { expectedTaskId: task.taskId } : {}),
     ...(material ? { contextMaterial: material.text } : {}),
     // 渲染器宿主发起的继续本身就是人的操作（BL-21 人采用 / BL-40 补料都依赖该可信标记）。
+    ...(expectedResume?.adoptionDigest?{adoptionDigest:expectedResume.adoptionDigest}:{}),
     ...(action === 'continue' ? expectedResume?.dispatchOnly
       ? { dispatchResume: true as const }
       : { humanConfirmed: 'gui' as const } : {}),
     ...(['waiting', 'blocked'].includes(task?.state)
-      ? { eventId: requestId, expectedWaitRevision: task.waitRevision }
+      ? { eventId: expectedResume?.adoptionEventId??requestId, expectedWaitRevision: task.waitRevision }
       : {})
   }
   let stopRequested = false

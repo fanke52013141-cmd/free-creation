@@ -46,8 +46,7 @@ import { Icon } from '../components/Icon'
 import { NODE_UI, STORYBOARD_UI, resolveNodeHeight } from './node-ui-tokens'
 import { watchNodeGrowth } from './reveal-node-growth'
 import { nodeExecLabel } from './node-status'
-import { currentNodeFingerprint, successfulInputFingerprint } from '../engine/resultFreshness'
-import { projectNodeOutputs } from '../nodes/nodeValues'
+import { currentCanvasOutputs, outputReadScope, currentNodeFingerprint, successfulInputFingerprint } from '../engine/resultFreshness'
 import { deriveNodeReadiness } from './node-readiness'
 import { readCompositeInstanceManifest } from '@shared/composite/outputs'
 import { runNodeManually } from '../engine/executor'
@@ -59,8 +58,8 @@ import { NODE_PORT_OUTSET, NODE_PORT_SIZE } from './edge-geometry'
 import { createNodePortLayout } from './node-port-layout'
 import { ConnectedInputPreview } from './ConnectedInputPreview'
 import { FlowReviewFeedback } from './FlowReviewFeedback'
+import { hasFixedFlowAssetMarker } from '@shared/engine/output-visibility'
 import { FixedFlowAssetBody } from './FixedFlowAssetBody'
-import { readFlowAssetSnapshot } from './flow-asset-snapshot'
 import { IterationSnapshotBody } from './IterationSnapshotBody'
 import { IterationTemplateBody } from './IterationTemplateBody'
 import { IterationBoundaryBody } from './IterationBoundaryBody'
@@ -236,6 +235,7 @@ const MemoizedNodeBody = memo(function MemoizedNodeBody({
   shape,
   openPreview,
   upstreamToken,
+  currentOutputs,
   blockedInput
 }: {
   Body: NonNullable<ReturnType<typeof getNodeType>>['Body']
@@ -243,10 +243,11 @@ const MemoizedNodeBody = memo(function MemoizedNodeBody({
   openPreview: OpenMediaPreviewFn
   /** 上游连线或上游投影变化时推进引用，确保依赖 gatherInputs/gatherUpstreamMedia 的 Body 及时刷新。 */
   upstreamToken: readonly unknown[]
+  currentOutputs?: NodeBodyProps['currentOutputs']
   blockedInput?: NodeBodyProps['blockedInput']
 }): React.JSX.Element {
   void upstreamToken
-  return <Body shape={shape} openPreview={openPreview} blockedInput={blockedInput} />
+  return <Body shape={shape} currentOutputs={currentOutputs} openPreview={openPreview} blockedInput={blockedInput} />
 })
 
 const EXEC_COLORS: Record<string, string> = {
@@ -607,10 +608,10 @@ export function NodeCardView({ shape }: { shape: NodeCardShape }): React.JSX.Ele
       ? Math.max(1, Math.min(9, Math.floor(nodeConfig.count)))
       : 1)
   // Timing is recorded by the executor, including unmounted/parallel shadow nodes.
-  const projectedOutputs = useMemo(
-    () => (spec?.projectOutputs?.(shape) ?? {}),
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- shape props/meta are immutable
-    [spec, shape.props, shape.meta]
+  const projectedOutputs = useValue(
+    'current canvas output ports',
+    () => currentCanvasOutputs(editor, shape, outputReadScope(project?.id)),
+    [editor, shape, project?.id]
   )
 
   const readinessState = useComputedValue(
@@ -624,6 +625,7 @@ export function NodeCardView({ shape }: { shape: NodeCardShape }): React.JSX.Ele
       const outgoingPortIds = new Set<string>()
       const upstreamRefs: unknown[] = []
       const pageIndex = nodePageIndex(editor)
+      const outputScope = outputReadScope(project?.id)
       for (const edge of pageIndex.incomingByNode.get(shape.id) ?? []) {
         if (edge.toPort && edge.endId === shape.id) {
           incomingCounts.set(edge.toPort, (incomingCounts.get(edge.toPort) ?? 0) + 1)
@@ -631,7 +633,7 @@ export function NodeCardView({ shape }: { shape: NodeCardShape }): React.JSX.Ele
           const source = edge.startId ? editor.getShape<NodeCardShape>(edge.startId) : undefined
           const sourceOutput =
             source?.type === 'node-card' && edge.fromPort
-              ? projectNodeOutputs(source)[edge.fromPort]
+              ? currentCanvasOutputs(editor, source, outputScope)[edge.fromPort]
               : undefined
           upstreamRefs.push(edge.arrowId, edge.fromPort ?? '', edge.toPort, sourceOutput)
           if (sourceOutput) {
@@ -713,7 +715,7 @@ export function NodeCardView({ shape }: { shape: NodeCardShape }): React.JSX.Ele
       prev.signature === next.signature &&
       prev.upstreamRefs.length === next.upstreamRefs.length &&
       prev.upstreamRefs.every((item, idx) => Object.is(item, next.upstreamRefs[idx])),
-    [editor, shape, spec, inPorts, modelAvailable, processing, projectedOutputs]
+    [editor, shape, spec, inPorts, modelAvailable, processing, projectedOutputs, project?.id]
   )
   const readiness = readinessState.readiness
   const readinessWithFreshness = priorIssue ? { ...readiness, ...priorIssue } :
@@ -1506,11 +1508,12 @@ export function NodeCardView({ shape }: { shape: NodeCardShape }): React.JSX.Ele
                         </div>
                       ) : iterationSnapshot ? (
                         <IterationSnapshotBody shape={shape} />
-                      ) : readFlowAssetSnapshot(shape) ? (
+                      ) : hasFixedFlowAssetMarker(shape.meta) ? (
                         <FixedFlowAssetBody shape={shape} openPreview={openMediaPreview} />
                       ) : (
                         <MemoizedNodeBody
                           Body={spec.Body}
+                          currentOutputs={projectedOutputs}
                           shape={shape}
                           openPreview={openMediaPreview}
                           upstreamToken={readinessState.upstreamRefs}

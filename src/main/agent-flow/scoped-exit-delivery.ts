@@ -40,6 +40,7 @@ export function scopedExitRefs(run: CoordinationRun): AgentFlowAssetRef[] {
       (child.round ?? 1) !== round ||
       !scope ||
       scope.taskId !== child.taskId ||
+      scope.round !== round ||
       scope.runId !== run.taskId ||
       scope.stageKey !== nodeId ||
       scope.projectId !== run.projectId
@@ -63,13 +64,13 @@ export function scopedExitRefs(run: CoordinationRun): AgentFlowAssetRef[] {
       )
         return invalid()
     }
-    // Optional ports can be absent. Only the official, non-stale delivery is a source.
-    if (!child.outputs.length) return []
+    // An empty ordinary projection is not a proof of review or an erased delivery.
+    const historicalDelivery = run.stageDeliveries?.some(
+      (item) => item.nodeId === nodeId && item.taskId === child.taskId
+    )
     const delivery = run.stageDeliveries?.find(
       (item) => item.nodeId === nodeId && item.taskId === child.taskId && !item.stale
     )
-    if (!delivery || canonicalFlowJson(delivery.outputRefs) !== canonicalFlowJson(child.outputs))
-      return invalid()
     for (const cycle of reviews) {
       if (
         cycle.state !== 'passed' ||
@@ -78,6 +79,12 @@ export function scopedExitRefs(run: CoordinationRun): AgentFlowAssetRef[] {
       )
         return invalid()
     }
+    if (!child.outputs.length) {
+      if (node.professional || reviews.length || historicalDelivery) return invalid()
+      return []
+    }
+    if (!delivery || delivery.stageKey !== nodeId ||
+        canonicalFlowJson(delivery.outputRefs) !== canonicalFlowJson(child.outputs)) return invalid()
     return child.outputs
   }
 

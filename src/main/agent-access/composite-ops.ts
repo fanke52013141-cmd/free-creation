@@ -1,18 +1,21 @@
+import { validateStoredCompositeRuntime } from './composite-runtime-version'
+import { compositeDefaultInputValue } from '../../shared/composite/public-values'
 import { DesktopAccessError } from './desktop'
 import { unpackAndArchiveComposite } from './composite-unpack-ops'
 import type { CompositeManifest } from '../../shared/composite/manifest'
 import { validateCompositeManifest } from '../../shared/composite/validate'
 import { CompositePublishError } from '../../shared/composite/errors'
 import { readCompositeCanvasBinding } from '../../shared/composite/instance-config'
-import { compositeRuntimeVersion } from '../../shared/composite/manifest'
+import { canonicalCompositeJson, compositeRuntimeVersion } from '../../shared/composite/manifest'
 import { planCompositeUpgrade, type CompositeConnectedPort } from '../../shared/composite/upgrade'
 import type { CompositeReferenceReport } from '../../shared/composite/types'
 import * as projects from '../store/projects.repo'
 import {
   archiveCompositeCapability,
   compositeInstanceHasActiveRun,
-  compositeVersionIntact,
   getVerifiedCompositeVersion,
+  checkCompositeVersion,
+  fixedComparisonTree,
   deleteCompositeCapability,
   getCompositeCapability,
   getCompositeDraft,
@@ -187,6 +190,7 @@ export function previewCompositeUpgrade(
   runtimeVersion?: number
   issues?: Array<{ code: string; path: string; message: string }>
   impact: ReturnType<typeof planCompositeUpgrade>['impact'] | null
+  publishedTarget?: boolean
   previousManifest: CompositeManifest
   nextManifest: CompositeManifest
 } {
@@ -223,12 +227,22 @@ export function previewCompositeUpgrade(
   if (compositeInstanceHasActiveRun(projectId, nodeId))
     return block('RESOURCE_BUSY', 'runtime', '节点流还在运行或等待输入，请先结束本次运行再切换版本。')
 
-  const plan = planCompositeUpgrade(previous, next, connectedPorts(projectId, nodeId, previous))
+  const checked = checkCompositeVersion(next.capabilityId,next.version)
+  if (checked.status === 'inconsistent') return block('STORAGE_INCONSISTENT','version','已发布目标损坏')
+  if (checked.record && canonicalCompositeJson(checked.record.manifest) !== canonicalCompositeJson(next))
+    return block('VERSION_IMMUTABLE','version','同版本正文与已发布内容不一致')
+  const tree=fixedComparisonTree(previous,next)
+  if (!tree.ok) return block(tree.issue.code,tree.issue.path,tree.issue.message)
+  const plan = planCompositeUpgrade(previous, next, connectedPorts(projectId, nodeId, previous), tree.lookup)
+  const invalidDefaults=next.inputs.flatMap((p,i)=>p.defaultValue!==undefined && !compositeDefaultInputValue(p)
+    ? [{code:'INPUT_DEFAULT_INVALID',path:'inputs['+i+'].defaultValue',message:'目标默认值不符合固定输入契约'}] : [])
   return {
+    ...(invalidDefaults.length?{issues:invalidDefaults}:{}),
     previousVersion: previous.version,
     nextVersion: next.version,
     runtimeVersion: compositeRuntimeVersion(previous),
     ok: plan.ok,
+    publishedTarget: !!checked.record,
     impact: plan.impact,
     previousManifest: previous,
     nextManifest: next
@@ -317,8 +331,7 @@ export async function runCompositeOperation(
       if (!version) throw new DesktopAccessError('NOT_FOUND', false, 'published-version')
       const record = getCompositeVersion(capabilityId, version)
       if (!record) throw new DesktopAccessError('NOT_FOUND', false, 'published-version')
-      const validation = validateCompositeManifest(record.manifest)
-      if (!validation.ok || !compositeVersionIntact(record))
+      if (!validateStoredCompositeRuntime(record))
         throw new DesktopAccessError('STORAGE_INCONSISTENT', true, 'manifest-invalid')
       return {
         capabilityId: record.capabilityId,
@@ -372,13 +385,18 @@ export async function runCompositeOperation(
         String(input.nodeId ?? ''),
         input.nextManifest
       )
+      const expanded = input.includeInputContracts === true
+      const {defaultChanged: _changes, narrowedGroups: _groups, ...legacyImpact} = preview.impact ?? {}
+      void _changes
+      void _groups
       return {
+        ...(expanded ? {application:!preview.ok ? 'blocked' : preview.publishedTarget ? 'eligible' : 'candidate-only'} : {}),
         previousVersion: preview.previousVersion,
         nextVersion: preview.nextVersion,
         ok: preview.ok,
         ...(preview.runtimeVersion !== undefined ? { runtimeVersion: preview.runtimeVersion } : {}),
         ...(preview.issues ? { issues: preview.issues } : {}),
-        impact: preview.impact
+        impact: !preview.impact ? null : expanded ? preview.impact : legacyImpact
       }
     }
     case 'composite.version.list':

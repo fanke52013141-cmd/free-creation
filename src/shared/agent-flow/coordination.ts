@@ -76,7 +76,27 @@ export interface CoordinationContext {
   }>
   completed: Array<{ nodeId: string; taskId: string; outputs: FlowAgentReply['refs'] }>
 }
+export const AdoptionQuerySchema = z.object({
+  projectId: z.string().min(1).max(128).regex(/^[a-zA-Z0-9_.:-]+$/),
+  nodeId: z.string().min(1).max(128).regex(/^[a-zA-Z0-9_.:-]+$/),
+  expectedTaskId: z.string().min(1).max(128).regex(/^[a-zA-Z0-9_.:-]+$/),
+  expectedWaitRevision: z.number().int().positive()
+}).strict()
+export type AdoptionQuery = z.infer<typeof AdoptionQuerySchema>
+export interface AdoptionPreview {
+  digest: string
+  binding: {
+    projectId: string; coordinatorNodeId: string; parentTaskId: string; waitRevision: number
+    childNodeId: string; childTaskId: string; round: number; reworkRound: number
+    scopeRevision: string
+    candidates: Array<{ref:FlowAgentReply['refs'][number]; digest:string}>
+    downstream: string[]
+  }
+  values: import('./assets').FlowAssetValue[]
+}
 export interface CoordinatorPort {
+  previewAdoption?(input: AdoptionQuery): AdoptionPreview
+  continuationReceipt?(input: import('./desktop-tasks').FlowAgentRun): FlowAgentReply | null
   run(raw: unknown): Promise<FlowAgentReply>
   inspect(input: { projectId: string; nodeId: string }): FlowAgentView | null
   stop(input: { projectId: string; nodeId: string }): FlowAgentView | null

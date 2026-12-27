@@ -6,7 +6,9 @@ import { admitHumanTaskSubmission } from '../src/shared/agent-flow/human-task-su
 import { readyAssignmentIds } from '../src/main/agent-flow/parallel-admission'
 import { graphCanvasScopeHash } from '../src/main/agent-flow/graph-canvas-version'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import { tmpdir } from 'node:os'
 import Database from 'better-sqlite3'
 import type { CanvasNode, ProjectFile } from '../src/shared/types'
 import { migrateDatabase } from '../src/main/store/db-migrations'
@@ -36,7 +38,7 @@ import { compileFlowGraph } from '../src/shared/agent-flow/flow-graph-compiler'
 const dbs: Database.Database[] = []
 afterEach(() => {
   vi.restoreAllMocks()
-  dbs.splice(0).forEach((db) => db.close())
+  dbs.splice(0).forEach((db) => { if (db.open) db.close() })
   setGatewayEventSink(null)
 })
 const input = {
@@ -50,6 +52,7 @@ const input = {
 function fixture(
   options: {
     coordinate?: (ctx: CoordinationContext) => Promise<CoordinationDecision>
+    specialistDecide?: AgentModelPort['decide']
     parallel?: boolean
     deliveryDuring?: (nodeId: string, taskId: string) => Promise<void>
     human?: boolean
@@ -69,13 +72,15 @@ function fixture(
     graph?: import('../src/shared/agent-flow/flow-graph').FlowGraph
     /** BL-11：额外第三个 agent 节点（子图循环验收）。 */
     thirdAgent?: boolean
+    skipCommand?: (nodeId: string, taskId: string) => boolean
+    restoreFrom?: string
     humanFailure?: boolean
   } = {}
 ) {
-  const db = new Database(':memory:')
+  const db = new Database(options.restoreFrom ?? ':memory:')
   dbs.push(db)
   migrateDatabase(db)
-  db.prepare('INSERT INTO projects(id,name,created_at,updated_at) VALUES (?,?,0,0)').run(
+  if (!options.restoreFrom) db.prepare('INSERT INTO projects(id,name,created_at,updated_at) VALUES (?,?,0,0)').run(
     'p',
     'isolated'
   )
@@ -297,7 +302,7 @@ function fixture(
                 updateResult: (value: string | null) => { target.meta.nodeResult = value }
               } as unknown as Parameters<typeof humanTaskExecutor>[0])
             : undefined
-          const humanWaiting = human?.status === 'skipped'
+          const humanWaiting = human?.status === 'skipped' || options.skipCommand?.(c.targetNodeId, c.taskId) === true
           const humanFailed = isHuman && (options.humanFailure || human?.status === 'failed')
           target.meta.nodeRun = {
             runId: grant.runId,
@@ -358,7 +363,7 @@ function fixture(
       }
     },
     async () => ({
-      decide: async (ctx) =>
+      decide: options.specialistDecide ?? (async (ctx) =>
         ctx.receipts.length < 2
           ? {
               kind: 'execute',
@@ -368,7 +373,7 @@ function fixture(
             }
           : ctx.mode === 'collaborative' && !ctx.humanAccepted
             ? { kind: 'wait' }
-            : { kind: 'finish', outputs: ctx.receipts.at(-1)!.outputRefs }
+            : { kind: 'finish', outputs: ctx.receipts.at(-1)!.outputRefs })
     })
   )
   const model: AgentModelPort = {
@@ -945,6 +950,7 @@ describe('C3.3 coordinator sequential handoff', () => {
     // Initial collaborative task must complete its existing confirmation before quality review.
     let root = await f.host.run(input)
     const firstWait = f.host.inspect({ projectId: 'p', nodeId: 'first' })!
+    await submitTestSelection(f.host,'first','first-confirm')
     await f.host.run({
       ...input,
       nodeId: 'first',
@@ -984,6 +990,7 @@ describe('C3.3 coordinator sequential handoff', () => {
       expectedTaskId: prepared.taskId
     })
     expect(revised.task.state).toBe('waiting')
+    await submitTestSelection(f.host,'first','explicit-rework')
     await f.host.run({
       ...input,
       nodeId: 'first',
@@ -1094,6 +1101,7 @@ describe('C3.3 coordinator sequential handoff', () => {
     expect(f.count().executions).toBe(4)
     const child = first.task.children![1],
       waiting = f.host.inspect({ projectId: 'p', nodeId: child.nodeId })!
+    await submitTestSelection(f.host,child.nodeId,'human-child')
     const resumed = await f.host.run({
       ...input,
       nodeId: child.nodeId,
@@ -1115,7 +1123,8 @@ describe('C3.3 coordinator sequential handoff', () => {
     await expect(f.host.run({ ...continuation, eventId: 'competing-event' }))
       .rejects.toMatchObject({ code: 'RESUME_CONFLICT' })
     const done = await accepted
-    expect(await f.host.run(continuation)).toEqual(done)
+    const {historicalReplay,...historical}=await f.host.run(continuation)
+    expect(historicalReplay).toBe(true);expect(historical).toEqual(done)
     await expect(f.host.run({ ...continuation, expectedWaitRevision: first.task.waitRevision + 1 }))
       .rejects.toMatchObject({ code: 'RESUME_CONFLICT' })
     expect(done.task.state).toBe('completed')
@@ -1905,6 +1914,7 @@ describe('bounded parallel coordination', () => {
     expect(reconciled.task.children?.map((child) => child.state)).toEqual(['waiting', 'queued'])
 
     const child = f.host.inspect({ projectId: 'p', nodeId: 'first' })!
+    await submitTestSelection(f.host,'first','queue-continue')
     const completed = await f.host.run({
       ...input,
       nodeId: 'first',
@@ -2008,6 +2018,7 @@ describe('bounded parallel coordination', () => {
       ])
 
       const child = f.host.inspect({ projectId: 'p', nodeId: 'first' })!
+      await submitTestSelection(f.host,'first','per03-child-'+wave)
       const childDone = await f.host.run({
         ...input,
         nodeId: 'first',
@@ -2200,6 +2211,7 @@ describe('bounded parallel coordination', () => {
       const waiting = await f.host.run(input)
       expect(waiting.task.state).toBe('waiting')
       const child = f.host.inspect({ projectId: 'p', nodeId: 'second' })!
+      await submitTestSelection(f.host,'second','second-continue')
       await f.host.run({
         ...input,
         nodeId: 'second',
@@ -2364,11 +2376,15 @@ describe('O4-P3 graph mode execution（声明式图路由，mock 模型）', () 
     let { task } = await f.host.run(input)
     expect(task.state).toBe('waiting')
     const atOpen = f.count()
+    const saved=f.coordinator.store.latest('p','main')
+    const events=()=>f.db.prepare('SELECT count(*) n FROM flow_coordination_events').get()
+    const beforeEvents=events()
     for (let i = 0; i < 4; i++) {
       const again = await f.resume(task, 'poll-' + i, false)
       expect(again.task.state).toBe('waiting')
       expect(again.task.decisions).toBe(1)
       expect(f.count()).toEqual(atOpen)
+      expect(events()).toEqual(beforeEvents);expect(f.coordinator.store.latest('p','main')).toEqual(saved)
       task = again.task
     }
     const done = await f.resume(task, 'accepted')
@@ -2612,7 +2628,8 @@ describe('O4-P3 graph mode execution（声明式图路由，mock 模型）', () 
       expectedWaitRevision: task.waitRevision,
       humanConfirmed: 'gui' as const
     }
-    expect(await f.host.run(replay)).toEqual(accepted)
+    const {historicalReplay,...original}=await f.host.run(replay)
+    expect(historicalReplay).toBe(true);expect(original).toEqual(accepted)
     await expect(f.host.run({ ...replay, contextMaterial: 'changed' })).rejects.toMatchObject({
       code: 'RESUME_CONFLICT'
     })
@@ -3095,6 +3112,239 @@ describe('O4-P3 graph mode execution（声明式图路由，mock 模型）', () 
     expect(run.children.map((child) => child.round)).toEqual([1, 2])
     expect(new Set(run.children.map((child) => child.taskId)).size).toBe(2)
     expect(f.count().executions).toBe(2)
+  })
+
+  // Compiles legal contracts and drives the real isolated coordinator and ledger.
+  // Only local deterministic command fixture and model are supplied, never real approvals.
+  function mountRoutingGraph(graph: ReturnType<typeof FlowGraphSchema.parse>, firstValue: string,
+    options: { skipCommand?: (id: string, taskId: string) => boolean; specialistDecide?: AgentModelPort['decide'] } = {}) {
+    const compiled = compileFlowGraph(graph)
+    expect(compiled.runtimeErrors, JSON.stringify(compiled.runtimeErrors)).toEqual([])
+    const f = fixture({graph, ...options})
+    for (const n of graph.nodes) {
+      if (n.kind === 'agent') continue
+      const compiledNode = compiled.nodes.find(c => c.id === `shape:${n.nodeId}`)!
+      if (!f.byId[n.nodeId]) addProcessorFixture(f,n.nodeId)
+      const target = f.file.nodes.find(x => x.id === n.nodeId)!
+      target.type = compiledNode.type as CanvasNode['type']
+      target.contractVersion = compiledNode.contractVersion
+      target.params.config = compiledNode.config
+      target.ports = flowTargetPorts(target)
+      Object.assign(f.byId[n.nodeId].props,{nodeType: compiledNode.type, config: compiledNode.config,
+        text: n.nodeId === graph.entry ? firstValue : compiledNode.text})
+    }
+    f.file.edges = graph.edges.map((e,i) => ({id: `edge-${i}`,from:e.from,to:e.to}))
+    return f
+  }
+
+  async function afterColdReopen(f: ReturnType<typeof fixture>, graph: ReturnType<typeof FlowGraphSchema.parse>,
+    audit: (reopened: ReturnType<typeof fixture>) => Promise<void>) {
+    const dir = await mkdtemp(join(tmpdir(),'flow-v2-restart-'))
+    try {
+      const path = join(dir,'isolated.sqlite')
+      await f.db.backup(path)
+      await writeFile(join(dir,'canvas.json'),JSON.stringify(f.file))
+      f.db.close()
+      const reopened=fixture({graph,restoreFrom:path})
+      const serialized=JSON.parse(await readFile(join(dir,'canvas.json'),'utf8'))
+      Object.assign(reopened.file,serialized)
+      Object.assign(reopened.byId,serialized.tldrawSnapshot.store)
+      reopened.file.tldrawSnapshot={...serialized.tldrawSnapshot,store:reopened.byId}
+      try {await audit(reopened)} finally {reopened.db.close()}
+    } finally {await rm(dir,{recursive:true,force:true})}
+  }
+
+  it.each(['left', 'right'])('F01/F02 XOR converges on the same optional port exactly once: %s', async (choice) => {
+    const ids = ['process-first', 'b', 'c']
+    const edge = (from: string, to: string) => ({kind:'data', from:{nodeId:from,portId:'out-value'},
+      to:{nodeId:to,portId:to==='first'?'in-text':'in-value'}})
+    const graph = FlowGraphSchema.parse({ schemaVersion:1,graphId:'f01-xor', name:'XOR',goal:'choose one',
+      nodes:[...ids.map(nodeId=>({nodeId, title:nodeId,kind:'capability',capability:'text-pass@1',
+        participation:'autonomous', goal:'pass value',completion:'one result'})), {...graphNode('first'),modelDefinitionId:'fixture',allowedNodeIds:['process-first']}],
+      entry:'process-first', exits:['first'], edges:[{...edge('process-first','b'),condition:[{kind:'output-field',stageKey:'process-first',
+        path:'text',op:'equals',value:'left'}]}, {...edge('process-first','c'),otherwise:true},
+        edge('b','first'),edge('c','first')]})
+    const f = mountRoutingGraph(graph, choice)
+    const dispatch = vi.spyOn(f.host,'executeNodeCommand')
+    const agentJobs = vi.spyOn(f.host,'runAssignment')
+    const result = await f.host.run(input)
+    expect(result.task.state).toBe('completed')
+    expect(dispatch.mock.calls.map(([c])=>c.targetNodeId)).toEqual(['process-first', choice==='left'?'b':'c'])
+    expect(agentJobs.mock.calls.map(([r])=>r.nodeId)).toEqual(['first'])
+    const saved = new CoordinationStore(f.db).byTask('p',result.task.taskId)!
+    expect(saved.skippedNodeIds).toEqual([choice === 'left'?'c':'b'])
+    expect(saved.outputs).toEqual(saved.children.find(child => child.nodeId==='first')!.outputs)
+  })
+
+  it('F05 rejects ambiguous conditional exits after two actual committed specialist outputs and dispatches neither branch', async () => {
+    const atomic = (id: string) => ({ nodeId: id, title: id, kind: 'capability', participation:'autonomous',
+      capability:'text-pass@1', goal:'fixture', completion:'one result' })
+    const edge = (id: string, match: string) => ({kind:'data',from:{nodeId:'first',portId:'out-text'},
+      to:{nodeId:id,portId:'in-value'},condition:[{kind:'output-field',stageKey:'first',path:'text',op:'equals',value:match}]})
+    const graph = FlowGraphSchema.parse({schemaVersion:1,graphId:'f05-actual-ambiguity',name:'two outputs',goal:'no guess',
+      nodes:[{...graphNode('first'),modelDefinitionId:'fixture',allowedNodeIds:['b','c']},atomic('b'),atomic('c')],
+      entry:'first',exits:['b','c'],edges:[edge('b','left'),edge('c','right')]})
+    const f = mountRoutingGraph(graph,'unused',{specialistDecide:async(ctx) => ctx.receipts.length < 2
+      ? {kind:'execute',targetNodeId:['b','c'][ctx.receipts.length]}
+      : {kind:'finish',outputs:ctx.receipts.flatMap(receipt=>receipt.outputRefs)} })
+    const first=f.byId.first
+    const firstCfg={...JSON.parse(first.props.config),allowedNodeIds:['b','c']}
+    first.props.config=JSON.stringify(firstCfg)
+    f.file.nodes.find(n=>n.id==='first')!.params.config=first.props.config
+    for(const [id,value] of [['b','left'],['c','right']]) {
+      f.byId[id].props.text=value
+      f.file.nodes.find(n=>n.id===id)!.content={kind:'text',text:value}
+    }
+    const assignments=vi.spyOn(f.host,'runAssignment')
+    const graphCapabilityDispatch = vi.spyOn(f.host,'executeNodeCommand')
+    await expect(f.host.run(input)).rejects.toMatchObject({ code:'FLOW_BRANCH_AMBIGUOUS' })
+    const saved=f.coordinator.store.latest('p','main')!
+    expect(saved.children.map(c=>c.nodeId)).toEqual(['first'])
+    expect(saved.children[0].outputs.map(r=>f.assets.read('p',r.versionId).value)).toEqual([
+      {kind:'text',text:'left'},{kind:'text',text:'right'}])
+    expect(assignments).toHaveBeenCalledTimes(1)
+    expect(graphCapabilityDispatch).not.toHaveBeenCalled()
+    expect(f.db.prepare('SELECT target_node_id, state FROM flow_commands ORDER BY rowid')
+      .all()).toEqual([{target_node_id:'b',state:'committed'},{target_node_id:'c',state:'committed'}])
+  })
+
+  it('F04 verified execution skip allows an optional input without fabricating an asset', async () => {
+    const graph = FlowGraphSchema.parse({schemaVersion:1,graphId:'optional-receipt', name:'optional',goal:'skip',
+      nodes:['a','d'].map(nodeId=>({nodeId, title:nodeId,kind:'capability',capability:'text-pass@1',
+        participation:'autonomous', goal:'pass',completion:'one result'})),
+      entry:'a',exits:['d'],edges:[{kind:'data',from:{nodeId:'a',portId:'out-value'},to:{nodeId:'d',portId:'in-value'}}]})
+    const f=mountRoutingGraph(graph,'unused',{skipCommand: id=>id==='a'})
+    const dispatch=vi.spyOn(f.host,'executeNodeCommand')
+    const done=await f.host.run(input)
+    expect(done.task.state).toBe('completed')
+    expect(dispatch.mock.calls.map(([c])=>[c.targetNodeId,c.inputs])).toEqual([['a',[]],['d',[]]])
+    const saved=f.coordinator.store.latest('p','main')!
+    expect(saved.children.map(c=>[c.nodeId,c.state])).toEqual([['a','skipped'],['d','completed']])
+    expect(saved.children[0].outputs).toEqual([])
+  })
+
+  it.each([false, true])('F04 production admission: unselected image branch never dispatches through optional port, reversed=%s', async (reverse) => {
+    const cap = (nodeId: string, capability: string) => ({
+      nodeId, title: nodeId, participation: 'autonomous', kind: 'capability', capability,
+      goal: 'fixed fixture', completion: 'one result'
+    })
+    const nodes = [cap('a', 'text-pass@1'), cap('b', 'image-gen@3'), cap('c', 'image-edit@2'),
+      cap('d', 'text-pass@1'), cap('e', 'text-pass@1')]
+    const edge = (from: string, out: string, to: string, port: string) => ({
+      kind: 'data', from: {nodeId: from, portId: out}, to: {nodeId: to, portId: port}
+    })
+    const graph = FlowGraphSchema.parse({
+      schemaVersion: 1, graphId: 'f04-required-optional', name: 'F04', goal: 'route right',
+      entry: 'a', exits: ['d','e'], nodes: reverse ? nodes.reverse() : nodes,
+      edges: [
+        {...edge('a','out-value','b','in-text'),condition: [
+          {kind: 'output-field', stageKey: 'a', path: 'text', op: 'equals', value: 'left'}]},
+        {...edge('a','out-value','e','in-value'),otherwise:true},
+        edge('b','out-image','c','in-image'),edge('c','out-image','d','in-value')
+      ]
+    })
+    const f = mountRoutingGraph(graph, 'right')
+    const dispatch = vi.spyOn(f.host, 'executeNodeCommand')
+    const done = await f.host.run(input)
+    expect(done.task.state).toBe('completed')
+    expect(dispatch.mock.calls.map(([c])=>c.targetNodeId)).toEqual(['a','e'])
+    const snapshot = new CoordinationStore(f.db).byTask('p', done.task.taskId)!
+    expect(snapshot.skippedNodeIds?.slice().sort()).toEqual(['b','c','d'])
+    expect(snapshot.children.map(c=>c.nodeId)).toEqual(['a','e'])
+    await afterColdReopen(f,graph,async restarted=>{
+      const replay = await restarted.host.run({...input, action:'reconcile', requestId:'f04-readback',
+        eventId:'f04-readback',expectedTaskId:done.task.taskId,expectedWaitRevision:done.task.waitRevision})
+      expect(replay.task.state).toBe('completed')
+      expect(replay.refs).toEqual(done.refs)
+      expect(restarted.count()).toEqual({executions:0,modelCalls:0})
+    })
+    expect(dispatch).toHaveBeenCalledTimes(2)
+  })
+
+  it('F05 route facts retain an outer valid review but exclude old-version approval after a loop advances', async () => {
+    const graph=FlowGraphSchema.parse({
+      schemaVersion:1,graphId:'review-facts',name:'audit',goal:'two rounds',
+      entry:'process-first',exits:['process-first'],edges:[],
+      nodes:[{nodeId:'process-first',title:'processor',kind:'capability',participation:'autonomous',
+        capability:'text-pass@1',goal:'pass',completion:'one result',
+        loop:{maxIterations:2,exitCondition:[{kind:'output-field',stageKey:'process-first',path:'text',op:'equals',value:'never'}]}}]
+    })
+    const f=fixture({graph})
+    await f.host.run(input)
+    const run=f.coordinator.store.latest('p','main')!
+    const [r1,r2]=run.children
+    expect(r1.outputs[0].versionId).not.toBe(r2.outputs[0].versionId)
+    const verdict = (nodeId:string,owner:string,subjects:typeof r1.outputs) => ({
+      nodeId,requestId:nodeId,state:'passed' as const,round:0,responsibleNodeId:owner,
+      decision:{schemaVersion:1 as const, reviewId:nodeId,cycleId:nodeId,reviewNodeId:nodeId,
+        reviewRevision:'sha256:'+'4'.repeat(64),rulesVersion:'1',subjects,passed:true,
+        feedback:'isolated routing fixture',evidenceScope:'complete-text-json' as const,issues:[]}
+    })
+    run.reviews=[verdict('prior-review','process-first',r1.outputs),
+      verdict('current-review','process-first',r2.outputs),verdict('outer-review','material',r1.outputs)]
+    const current=f.coordinator['graphFacts'](run,{bodies:new Map(),loopIterations:{'process-first':2}})
+    expect(current.reviews.map(r=>r.nodeId)).toEqual(['current-review','outer-review'])
+    expect(current.deliveries.map(d=>d.nodeId)).toEqual(['process-first','current-review','outer-review'])
+    expect(f.count().executions).toBe(2)
+  })
+
+  it('F05 legacy exit never publishes a previous round when the current exit execution skipped', async () => {
+    const node=(nodeId:string)=>({nodeId,title:nodeId,kind:'capability',capability:'text-pass@1',participation:'autonomous',goal:'pass',completion:'one result'})
+    const edge=(from:string,to:string)=>({kind:'data',from:{nodeId:from,portId:'out-value'},to:{nodeId:to,portId:'in-value'}})
+    const graph=FlowGraphSchema.parse({schemaVersion:1,graphId:'alternating-exit',name:'alternate',goal:'current only',
+      entry:'a',exits:['prior','active'],nodes:[node('a'),node('active'),{...node('prior'),loop:{maxIterations:2,
+        exitCondition:[{kind:'output-field',stageKey:'prior',path:'text',op:'equals',value:'never'}]}}],
+      edges:[edge('a','active'),edge('a','prior')]})
+    let rounds=0
+    const f=mountRoutingGraph(graph,'selected',{skipCommand:id=>id==='prior' && ++rounds===2})
+    const done=await f.host.run(input)
+    expect(done.task.state).toBe('completed')
+    const saved=f.coordinator.store.latest('p','main')!
+    expect(saved.children.map(c=>[c.nodeId,c.state])).toEqual([['a','completed'],['active','completed'],['prior','completed'],['prior','skipped']])
+    expect(done.refs).toEqual(saved.children[1].outputs)
+    expect(done.refs).not.toEqual(saved.children[2].outputs)
+    saved.outputs = saved.children[2].outputs
+    f.coordinator.store.save(saved)
+    await afterColdReopen(f,graph,async restarted=>{
+      await expect(restarted.host.run({...input,action:'reconcile',requestId:'previous-round',
+        eventId:'previous-round',expectedTaskId:done.task.taskId,expectedWaitRevision:done.task.waitRevision}))
+        .rejects.toMatchObject({code:'AGENT_OUTPUT_UNVERIFIED'})
+      expect(restarted.count()).toEqual({executions:0,modelCalls:0})
+    })
+  })
+
+  it('F05 verified first-round execution skip does not poison second-round dispatch or completion', async () => {
+    const graph = FlowGraphSchema.parse({
+      schemaVersion: 1, graphId:'f05-rounds',name:'F05',goal:'two rounds',
+      nodes:[{nodeId:'process-first', title:'pass', participation:'autonomous',kind:'capability',
+        capability:'text-pass@1',goal:'pass',completion:'one output',
+        loop:{body:['process-first'],maxIterations:2,exitCondition:[{kind:'output-field',
+          stageKey:'process-first',path:'text',op:'equals',value:'__never__'}]}}],
+      edges:[{from:{nodeId:'process-first',portId:'out-value'},to:{nodeId:'process-first',portId:'in-value'},kind:'data'}],
+      entry:'process-first',exits:['process-first']
+    })
+    let calls=0
+    const f = fixture({graph, skipCommand: id => id === 'process-first' && ++calls === 1})
+    const done=await f.host.run(input)
+    expect(done.task.state).toBe('completed')
+    const saved = new CoordinationStore(f.db).byTask('p',done.task.taskId)!
+    expect(saved.children.map(c=>[c.round,c.state])).toEqual([[1,'skipped'],[2,'completed']])
+    expect(new Set(saved.children.map(c=>c.taskId)).size).toBe(2)
+    expect(done.refs).toEqual(saved.children[1].outputs)
+    expect(done.refs.length).toBeGreaterThan(0)
+    expect(f.db.prepare('SELECT state FROM flow_commands WHERE project_id=? AND task_id=?').get(
+      'p', saved.children[0].taskId)).toMatchObject({state:'skipped'})
+    saved.state='blocked'
+    f.coordinator.store.reoccupy(saved,saved.scopeIds)
+    f.coordinator.store.save(saved)
+    await afterColdReopen(f,graph,async restarted=>{
+      const reconciled=await restarted.host.run({...input,action:'restore',requestId:'f05-readback',
+        eventId:'f05-readback',expectedTaskId:done.task.taskId,expectedWaitRevision:done.task.waitRevision})
+      expect(reconciled.task.state).toBe('completed')
+      expect(reconciled.refs).toEqual(done.refs)
+      expect(restarted.count()).toEqual({executions:0,modelCalls:0})
+    })
+    expect(calls).toBe(2)
   })
 
   it('graph 出口落定但仍有未完成子节点时拒绝提前完成', async () => {
@@ -3839,3 +4089,15 @@ it('A-18: refill both spare slots while the first branch is pending and match th
   expect(parent[1][1]).toBe('completed')
   expect(result.task.state).toBe('completed')
 })
+
+/** Synthetic test-only formal human-gate selection. Never used by native E4. */
+async function submitTestSelection(host:FlowAgentDesktopHost,nodeId:string,tag:string):Promise<void> {
+  const query={projectId:'p',nodeId}
+  const task=host.inspect(query)!
+  const view=host.collaboration(query)!
+  const gate=task.humanGate
+  expect(gate).toBeTruthy()
+  await host.cooperate({...query,taskId:task.taskId,waitRevision:task.waitRevision,revision:view.revision,
+    eventId:'test-selection-'+tag,action:'submit',decision:'approve',gateId:gate!.gateId,
+    selectedOutputs:gate!.proposalRefs,text:''})
+}

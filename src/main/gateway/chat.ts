@@ -1,6 +1,6 @@
 import { supportsDeepSeekFlashThinkingToggle } from '../../shared/model-reasoning'
 import { chatRequestSettings } from './chat-capabilities'
-import { generationAdmission } from './generation-admission'
+import { ChatAdmissionDbBusy, generationAdmission } from './generation-admission'
 // 聊天链路：主进程 streamText 消费流，经 IPC 事件分片转发渲染端
 // L03：请求边界发射 model.request.* 结构化事件（首片/完成/失败/取消），
 // 只记录统计与错误码，不记录提示词、回复或 reasoning 正文。
@@ -251,7 +251,8 @@ export function startChat(send: Send, input: ChatStartInput): string {
         } : chatRequestSettings(input, !!input.imageSkill)
         const result = streamText({
           model: transport?.model ?? (await createChatModel(input.providerId, input.modelId)),
-          ...(transport ? { maxRetries: 0, onError: (): void => {} } : {}),
+          maxRetries: 0,
+          ...(transport ? { onError: (): void => {} } : {}),
           system:
             [input.system?.trim(), input.imageSkill ? loadImageSkillInstructions() : '']
               .filter(Boolean)
@@ -271,7 +272,6 @@ export function startChat(send: Send, input: ChatStartInput): string {
                     ? Math.min(12, Math.max(1, input.toolStepLimit!))
                     : 3
                 ),
-                maxRetries: 0
               }
             : {}),
           messages: await chatMessages(input),
@@ -395,6 +395,7 @@ export function startChat(send: Send, input: ChatStartInput): string {
       send({
         kind: 'chat-error',
         taskId,
+        ...(e instanceof ChatAdmissionDbBusy ? { dispatchEvidence: 'local-not-sent' as const } : {}),
         error: realError instanceof Error ? realError.message : String(realError)
       })
     } finally {

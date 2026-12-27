@@ -236,6 +236,8 @@ const api = {
     input: import('../shared/agent-flow/desktop-tasks').FlowAgentRun
   ): Promise<IpcEnvelope<import('../shared/agent-flow/desktop-tasks').FlowAgentReply>> =>
     ipcRenderer.invoke(IPC.flowAgents.run, input),
+  previewFlowAdoption:(input:import('../shared/agent-flow/coordination').AdoptionQuery):Promise<IpcEnvelope<import('../shared/agent-flow/coordination').AdoptionPreview>> =>ipcRenderer.invoke(IPC.flowAgents.adoptionPreview,input),
+  readFlowAdoptionReceipt:(input:import('../shared/agent-flow/coordination').AdoptionQuery&{eventId:string}):Promise<IpcEnvelope<import('../shared/agent-flow/desktop-tasks').FlowAgentReply|null>> =>ipcRenderer.invoke(IPC.flowAgents.adoptionReceipt,input),
   inspectFlowAgent: (input: {
     projectId: string
     nodeId: string

@@ -167,7 +167,7 @@ export interface NodeExecutionContext {
   /** Desktop form submission scoped to the observed coordinator wait. */
   contextMaterial?: { taskId: string; waitRevision: number; text: string }
   /** Explicit resume from a verified pending human decision; never fall back to a new start. */
-  expectedAgentResume?: { taskId: string; waitRevision: number; dispatchOnly?: true }
+  expectedAgentResume?: { taskId: string; waitRevision: number; dispatchOnly?: true; adoptionDigest?:string; adoptionEventId?:string }
   node: CanvasNode
   shape: NodeShape
   inputs: ContractInputMap
@@ -187,6 +187,10 @@ export interface NodeExecutionContext {
   signal: CancelSignal
   /** Best-effort, redacted stage logging persisted with this run and relayed to main.log. */
   trace?: (phase: NodeExecutionPhase, level: 'info' | 'error', message: string) => void
+  /** Created by the interactive host only; permission is for one *additional* model call. */
+  confirmCompletedChatRegeneration?: (input: { attempt: number; providerId: string; modelId: string }) => Promise<boolean>
+  /** Receipt facts are observed, never inferred from translated provider error strings. */
+  onChatReceipt?: (code: 'CHAT_NOT_DISPATCHED' | 'CHAT_COMPLETED' | 'CHAT_COMPLETED_INVALID') => void
   /** Provider/model identifiers only; secrets and request bodies must never be included. */
   setDiagnosticTarget?: (target: NodeExecutionTarget) => void
   /** 结构化诊断上下文（L01）；最小 mock 可不注入。 */

@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import Database from 'better-sqlite3'
+import { planCompositeInputBindings } from '../src/shared/composite/runtime'
 import { nodeContract } from '../src/shared/agent-access/node-contracts'
 import { canonicalCompositeJson, type CompositeGraphNode, type CompositeManifest } from '../src/shared/composite/manifest'
 
@@ -321,5 +322,49 @@ describe('节点流持久化与发布摘要', () => {
     await expect(saveCompositeDraft(manifest({ capabilityId: 'draft-write-failed' }), 0)).rejects.toThrow('controlled-storage-failure')
     expect(getCompositeCapability('draft-write-failed')).toBeNull()
     expect(listCompositeCapabilities()).toEqual(visible)
+  })
+})
+
+describe('V2 published input baseline', () => {
+  it('V04 rejects minor removal of a valid required default, atomically retains latest/draft; major succeeds', async () => {
+    const original = manifest()
+    const defaulted = {...original,inputs: original.inputs.map(input => ({...input,defaultValue:'原内容'}))}
+    const first = await publishCompositeVersion(defaulted)
+    const bindings=planCompositeInputBindings(first.record.manifest,new Map())
+    expect(bindings.issues).toEqual([])
+    expect(bindings.bindings.map(x=>x.value)).toEqual([{kind:'text',text:'原内容'}])
+    const versions=fixture.db.prepare('SELECT * FROM composite_versions ORDER BY version').all()
+    const next = {...original,version:'1.1'}
+    await saveCompositeDraft(next)
+    const beforeDraft = getCompositeDraft(original.capabilityId)
+    await expect(publishCompositeVersion(next)).rejects.toMatchObject({code:'PUBLISH_INVALID',details:{issues:[expect.objectContaining({code:'MAJOR_VERSION_REQUIRED'})]}})
+    expect(getCompositeDraft(original.capabilityId)).toEqual(beforeDraft)
+    expect(getCompositeCapability(original.capabilityId)?.latestVersion).toBe('1.0')
+    expect(getVerifiedCompositeVersion(original.capabilityId,'1.0')?.contentHash).toBe(first.record.contentHash)
+    expect(getCompositeVersion(original.capabilityId,'1.1')).toBeNull()
+    expect(fixture.db.prepare('SELECT * FROM composite_versions ORDER BY version').all()).toEqual(versions)
+    expect((await publishCompositeVersion({...next,version:'2.0'})).created).toBe(true)
+  })
+  it('V01 healthy unchanged input baseline permits the identical compatible minor used with damaged controls', async()=>{
+    const initial=manifest()
+    await publishCompositeVersion(initial)
+    expect((await publishCompositeVersion({...initial,version:'1.1'})).created).toBe(true)
+    expect(getCompositeCapability(initial.capabilityId)?.latestVersion).toBe('1.1')
+  })
+  it.each(['absent','corrupt-digest','invalid-json'])('V04 damaged latest %s is not a fresh publication',async (mode) => {
+    const initial=manifest()
+    await publishCompositeVersion(initial)
+    const target={...initial,version:'1.1'}
+    await saveCompositeDraft(target)
+    const draft=getCompositeDraft(initial.capabilityId)
+    const sql = mode==='absent'?'DELETE FROM composite_versions': mode==='corrupt-digest'?"UPDATE composite_versions SET manifest=json_set(manifest,'$.name','tampered')":"UPDATE composite_versions SET manifest='['"
+    fixture.db.exec(sql)
+    const raw=()=>fixture.db.prepare('SELECT * FROM composite_versions ORDER BY version').all()
+    const versions=raw()
+    await expect(publishCompositeVersion(target)).rejects.toMatchObject({code:'STORAGE_INCONSISTENT'})
+    expect(getCompositeCapability(initial.capabilityId)?.latestVersion).toBe('1.0')
+    expect(raw()).toEqual(versions)
+    expect(getCompositeVersion(initial.capabilityId,'1.1')).toBeNull()
+    expect(getCompositeDraft(initial.capabilityId)).toEqual(draft)
   })
 })

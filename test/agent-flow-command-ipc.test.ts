@@ -568,3 +568,20 @@ it('accepts desktop dispatch controls only from the business main frame and only
   await expect(handler(f.event, dispatch)).resolves.toMatchObject({ ok: true, data: { paused: false } })
   expect(control).toHaveBeenCalledExactlyOnceWith(dispatch)
 })
+
+it('H06 narrow preview rejects external actor and client approval fields; trusted query only',async()=>{
+  const f=fixture()
+  const host=registerFlowAgentsIpc(()=>f.window as never,f.desktop)
+  const query={projectId:'p',nodeId:'shape:agent',expectedTaskId:'fixture-wait',expectedWaitRevision:1}
+  const preview=vi.spyOn(host,'previewAdoption').mockReturnValue({
+    binding:{projectId:'p',coordinatorNodeId:query.nodeId,parentTaskId:query.expectedTaskId,waitRevision:1,
+      childNodeId:'child',childTaskId:'child-task',round:1,reworkRound:0,scopeRevision:'fixture',candidates:[],downstream:[]},
+    values:[],digest:'a'.repeat(64)})
+  const handler=state.handlers.get(IPC.flowAgents.adoptionPreview)!
+  await expect(handler({sender:f.contents,senderFrame:{}},query)).resolves.toMatchObject({ok:false,error:{code:'FLOW_SENDER_REJECTED'}})
+  for(const raw of [{...query,humanConfirmed:'gui'},{...query,receiptActorScope:'a'.repeat(64)},{...query,adoptionDigest:'b'.repeat(64)}])
+    await expect(handler(f.event,raw)).resolves.toMatchObject({ok:false,error:{code:'AGENT_INPUT_INVALID'}})
+  expect(preview).not.toHaveBeenCalled()
+  await expect(handler(f.event,query)).resolves.toMatchObject({ok:true})
+  expect(preview).toHaveBeenCalledExactlyOnceWith(query)
+})

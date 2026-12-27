@@ -1,3 +1,4 @@
+import { decodeCompositeInputReceipt, encodeCompositeInputReceipt, type CompositeInputReceipt } from '../../shared/composite/input-receipt'
 import { getDb } from './db'
 import type { CompositeRunReceiptQuery, CompositeRunReceiptRead } from '../../shared/engine/composite-run-contract'
 import { getLatestCompositeRunWait } from './composite-run-wait.repo'
@@ -181,7 +182,7 @@ function rowToRun(row: RunRow): CompositeRunRecord {
     failurePublicPortId: row.failure_public_port_id ?? null,
     outputSummary: parseOutputSummary(row.output_summary),
     outputValues: parseOutputValues(row.output_values),
-    inputValues: parseOutputValues(row.input_values),
+    inputValues: decodeCompositeInputReceipt(row.input_values).values,
     retryOf: row.retry_of ?? null,
     manualSubmission: row.manual_submission === 1,
     createdAt: row.created_at
@@ -238,7 +239,7 @@ function insertCompositeRun(input: CompositeRunStart, status: 'accepted' | 'runn
       input.instanceNodeId ?? null,
       input.parentRunId ?? null,
       input.retryOf ?? null,
-      input.inputValues ? JSON.stringify(input.inputValues) : null,
+      input.inputValues ? encodeCompositeInputReceipt(input.inputValues) : null,
       status,
       now,
       now,
@@ -338,6 +339,12 @@ export function createCompositeRun(input: CompositeRunStart): CompositeRunRecord
   }).immediate()
 }
 
+export function readCompositeInputReceipt(runId: string): CompositeInputReceipt {
+  const row = getDb().prepare('SELECT input_values FROM composite_runs WHERE id = ?').get(runId) as
+    {input_values: string | null} | undefined
+  return row ? decodeCompositeInputReceipt(row.input_values) : {format:'invalid', values:null}
+}
+
 /** W4 受控重试：落盘 headless 执行的公开输入值（仅公开端口值，不存媒体路径）。 */
 export function attachCompositeRunInputs(
   runId: string,
@@ -345,8 +352,8 @@ export function attachCompositeRunInputs(
 ): boolean {
   return (
     getDb()
-      .prepare('UPDATE composite_runs SET input_values = ? WHERE id = ?')
-      .run(JSON.stringify(inputValues), runId).changes > 0
+      .prepare('UPDATE composite_runs SET input_values = ? WHERE id = ? AND input_values IS NULL')
+      .run(encodeCompositeInputReceipt(inputValues), runId).changes > 0
   )
 }
 

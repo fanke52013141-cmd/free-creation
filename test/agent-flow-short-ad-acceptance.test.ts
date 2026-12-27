@@ -1737,6 +1737,8 @@ it('P5 reuses a single published production graph twice through draft, restart, 
     }
     expect(useResourceQueue.getState().tasks).toHaveLength(0)
     const adopted = new Set<string>()
+    let firstAdoption: Parameters<typeof f.host.run>[0]|undefined
+    let firstReturned:P5Reply|undefined
     for (let n = 0; n < 2; n++) {
       const state = f.coordinator.store.byTask(projectId, first.task.taskId)!
       expect(state).toMatchObject({ state: 'waiting', code: 'HUMAN_ADOPTION_REQUIRED' })
@@ -1749,7 +1751,20 @@ it('P5 reuses a single published production graph twice through draft, restart, 
       expect(pending[0].outputs).toHaveLength(1)
       const image = f.assets.read(projectId, pending[0].outputs[0].versionId).value
       expect(image.kind).toBe('image')
+      if(n===0){
+        firstAdoption={projectId,nodeId:f.root,action:'continue',requestId:'history-transport',
+          traceId:'history-trace',spanId:'history-span',eventId:'resume-'+result.task.waitRevision,
+          expectedTaskId:result.task.taskId,expectedWaitRevision:result.task.waitRevision}
+      }
       result = await f.advance(result.task)
+      if(n===0)firstReturned=result
+      const before=f.coordinator.store.byTask(projectId,first.task.taskId)
+      const ledgerCount=()=>f.db.prepare('SELECT count(*) n FROM flow_commands').get()
+      const count=ledgerCount()
+      const replay=await f.host.run(firstAdoption)
+      expect(replay).toEqual({...firstReturned,historicalReplay:true})
+      expect(f.coordinator.store.byTask(projectId,first.task.taskId)).toEqual(before)
+      expect(ledgerCount()).toEqual(count)
     }
     expect(adopted).toEqual(new Set([shapeId('art1'), shapeId('art2')]))
     expect(result.task).toMatchObject({ state: 'completed', taskId: first.task.taskId })

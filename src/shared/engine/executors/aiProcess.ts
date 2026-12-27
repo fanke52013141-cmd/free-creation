@@ -14,7 +14,7 @@ import { aiProcessPolicy, AI_PROCESS_POLICY_MESSAGES, type AiProcessConfig } fro
 import { featureKeyOf, modelKeyOf, resolveFeatureOptionDetailed } from '../models'
 import { waitForChat } from '../helpers'
 import { readNodeConfig } from '../node-config'
-import { withRetry } from '../retry'
+import { ChatRetryFact, withRetry } from '../retry'
 import { gatewayDiagnostics } from '../executor-diagnostics'
 import { envelopeSystemSuffix, envelopeUserPrefix } from '../../agent-flow/execution-envelope'
 
@@ -100,8 +100,9 @@ export const aiProcessExecutor = async (
   // AF-03：固定阶段职责/方法/输出约束追加到 system（不覆盖节点原 system 安全边界）。
   const envelopeSuffix = envelopeSystemSuffix(ctx.executionEnvelope)
 
-  // W1：模型调用与输出规范化整体纳入重试。可重试错误（空返回 / 坏 JSON / Schema
-  // 校验不过 / 瞬时网络错误）按指数退避重试；配置类错误立即失败。取消随时生效。
+  // V2：入站事件、同任务终态和当次授权决定能否再提交，不能根据错误字符串推断远端未受理。
+  const standalone = !pin && !assisted && !ctx.iteration && !ctx.compositeRunContext && !ctx.flowCommand
+  const logical = gatewayDiagnostics(ctx)
   let result: AiProcessConfig['result']
   try {
     // A tool turn may have external effects: never replay the whole task automatically.
@@ -139,22 +140,45 @@ export const aiProcessExecutor = async (
                       : {})
                   },
                   projectId: ctx.projectId,
-                  diagnostics: gatewayDiagnostics(ctx)
+                  diagnostics: logical
                 }),
             temperature: config.temperature,
             maxTokens: config.maxTokens
           },
           ctx.signal
-        )
+        ).catch((error: unknown) => {
+          if (error instanceof ChatRetryFact && error.fact === 'local-not-sent') ctx.onChatReceipt?.('CHAT_NOT_DISPATCHED')
+          throw error
+        })
         if (ctx.signal.cancelled) throw new Error('已取消')
-        // text/markdown 模式空回复不得标成功：零输出会把错误推迟到下游 skipped，
-        // 难以定位（R-19）；json 模式的空回复会在 normalizeResult 里报「不是合法 JSON」。
-        // 两者都属可重试的模型随机性失败，交给 withRetry 分类处理。
-        if (config.mode !== 'json' && !reply.trim()) throw new Error('模型返回为空')
-        return { reply, result: normalizeResult(reply, config.mode, config.jsonSchema) }
+        // waitForChat returns only on a terminal event matched to THIS task ID.
+        let normalized: AiProcessConfig['result']
+        // Keep bookkeeping out of the parsing boundary. A failed receipt write is never
+        // evidence of invalid model output, and must not offer a new paid generation.
+        const receipt = (fact: 'CHAT_COMPLETED' | 'CHAT_COMPLETED_INVALID'): void => {
+          try { ctx.onChatReceipt?.(fact) } catch { throw new Error('CHAT_RECEIPT_RECORD_FAILED') }
+        }
+        try {
+          if (config.mode !== 'json' && !reply.trim()) throw new Error('模型返回为空')
+          normalized = normalizeResult(reply, config.mode, config.jsonSchema)
+        } catch (cause) {
+          receipt('CHAT_COMPLETED_INVALID')
+          throw new ChatRetryFact('completed-invalid', cause instanceof Error ? cause.message : '模型输出格式不符合要求')
+        }
+        receipt('CHAT_COMPLETED')
+        return { reply, result: normalized }
       },
       {
-        retry: pin || assisted ? { ...config.retry, maxRetries: 0 } : config.retry,
+        retry: standalone ? config.retry : { ...config.retry, maxRetries: 0 },
+        authorizeRegeneration: standalone && ctx.confirmCompletedChatRegeneration ? async attempt => {
+          const grant = ctx.confirmCompletedChatRegeneration!
+          const approved = await grant({ attempt, providerId: option.provider.id, modelId: option.model.id })
+          if (!approved || ctx.signal.cancelled) return false
+          // A model binding may have changed while the modal was visible.
+          const now = await resolveFeatureOptionDetailed(ctx.gateway, ctx.providers,
+            featureKeyOf(config, 'text.process'), 'text.generate', modelKeyOf(config))
+          return now.option?.key === option.key && !ctx.signal.cancelled
+        } : undefined,
         signal: ctx.signal,
         onRetry: (attempt, reason, delayMs) =>
           ctx.trace?.(

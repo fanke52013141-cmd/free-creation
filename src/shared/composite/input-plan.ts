@@ -275,7 +275,10 @@ function portTypeAllowed(type: string): type is CompositePort['type'] {
 /** 与 validate.ts hasContractFixedInput 严格同口径：仅文本节点的正文可替代 in-text；固定媒体按 MIME 替代同类型媒体口。 */
 function fixedInputSatisfied(node: InputPlanNode, port: InputPlanPort): boolean {
   if (node.nodeType === 'text' && node.text?.trim() && port.id === 'in-text') return true
-  return (node.mediaMimes ?? []).some((mime) => {
+  const sourceType = node.nodeType === 'video-asset' ? 'video' : node.nodeType
+  if (!['image','video-asset','audio','file'].includes(node.nodeType) ||
+      port.id !== 'in-'+sourceType || port.type !== sourceType) return false
+  return (node.mediaMimes ?? []).slice(0,1).some((mime) => {
     if (port.type === 'file') return true
     if (port.type === 'image' || port.type === 'video' || port.type === 'audio') {
       return mime.toLowerCase().startsWith(`${port.type}/`)

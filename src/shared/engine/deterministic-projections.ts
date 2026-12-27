@@ -32,6 +32,7 @@ export function currentTextResult(shape: NodeShape): string | null {
     const raw = shape.meta?.nodeResult
     if (typeof raw !== 'string' || !raw) return null
     const parsed = JSON.parse(raw) as { kind?: unknown; text?: unknown; runId?: unknown }
+    if (readStoredNodeRunStatus(shape.meta?.nodeRun) !== 'success') return null
     const runId = (shape.meta?.nodeRun as { runId?: unknown } | undefined)?.runId
     if (
       parsed.kind === 'text' &&
@@ -222,8 +223,8 @@ export function projectImageEditOutputs(shape: NodeShape): RawNodeOutputs {
 }
 
 /**
- * 视频截取（契约 v5）一次运行可物化画面与音频两条产物：按本次运行 runId 圈定，
- * 再按 MIME 主类型各取最近一条；无匹配 runId 的旧数据回退原行为（R-06）。
+ * 视频截取的一次运行可物化画面、声音和完整有序集合。带运行号的结果按本次运行圈定；
+ * 整个旧集合确无任何 runId 时保留既有兼容读，不能把明确标有别次运行的媒体回退为本次。
  */
 export function projectVideoClipOutputs(shape: NodeShape): RawNodeOutputs {
   const collection = parseMediaResultCollection(shape.meta?.nodeResult ?? '')
@@ -235,10 +236,10 @@ export function projectVideoClipOutputs(shape: NodeShape): RawNodeOutputs {
     runMeta && typeof runMeta === 'object' && readStoredNodeRunStatus(runMeta)
       ? (runMeta as { runId?: unknown; status?: unknown })
       : null
-  if (run && run.status === 'failed') return {}
+  if (run && run.status !== 'success') return {}
   const currentRunResults =
     run && typeof run.runId === 'string' ? results.filter((item) => item.runId === run.runId) : []
-  const effective = currentRunResults.length > 0 ? currentRunResults : results
+  const effective = run && results.some(item => !!item.runId) ? currentRunResults : results
   const byKind = (kind: 'video' | 'audio'): (typeof results)[number] | undefined =>
     effective.filter((item) => (item.mime ?? '').startsWith(`${kind}/`)).at(-1)
   const output: RawNodeOutputs = {}
@@ -258,13 +259,17 @@ export function projectVideoClipOutputs(shape: NodeShape): RawNodeOutputs {
       }
   }
   // Only a complete run with the batch tag should ever be fed to iterate, never previous outputs.
-  const last = results.at(-1)
+  const last = effective.at(-1)
   const activeRun = run && typeof run.runId === 'string' ? run.runId : last?.runId
   const batchId=last?.clipRange?.batchId
-  const batch = activeRun && batchId && (!run || (run.status !== 'cancelled' && run.status !== 'skipped'))
-    ? results.filter(v => v.runId === activeRun && v.clipRange?.batchId===batchId)
+  const batch = activeRun && batchId
+    ? effective.filter(v => v.runId === activeRun && v.clipRange?.batchId===batchId)
     : []
-  if (batch.length && batch.length===last?.clipRange?.total && batch.every((v,i)=>v.clipRange?.index===i+1))
+  if (batch.length && new Set(batch.map(v=>v.mediaId)).size===batch.length && batch.every((v,i)=>
+    v.clipRange?.index===i+1 && v.clipRange.total===batch.length &&
+    Number.isFinite(v.clipRange.startMs) && Number.isFinite(v.clipRange.endMs) &&
+    v.clipRange.startMs>=0 && v.clipRange.endMs>v.clipRange.startMs &&
+    (v.mime?.startsWith('video/') || v.mime?.startsWith('audio/'))))
     output['out-items'] = {
       kind: 'json',
       data: batch.map((v, index) => ({

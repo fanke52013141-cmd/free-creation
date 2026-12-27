@@ -27,6 +27,12 @@ const portContract = z
   })
   .strict()
 
+// Input multiplicity constraints never apply to projections; the baseline strict
+// output DTO is unchanged, even for callers opting into the richer input contract.
+const inputPortContract = portContract.extend({
+  exclusiveGroup: z.string().min(1).max(80).optional()
+})
+
 export const NODE_CATALOG_OPERATIONS = {
   'node.type.get': {
     effect: 'read',
@@ -35,7 +41,7 @@ export const NODE_CATALOG_OPERATIONS = {
     cost: 'none',
     description:
       '读取某类节点的契约：契约版本、端口（输入/输出、类型、必填、基数、Schema）、初始配置、执行方式、输出真值来源与是否需要动态端口二次读取；不需要创建实例',
-    input: z.object({ typeId: z.enum(ACTIVE_NODE_TYPE_IDS), modelProfile: agentModelProfileInput.optional() }).strict()
+    input: z.object({ typeId: z.enum(ACTIVE_NODE_TYPE_IDS), modelProfile: agentModelProfileInput.optional(), includeInputContracts: z.boolean().optional() }).strict()
   }
 } as const
 
@@ -59,7 +65,7 @@ export const NODE_CATALOG_OUTPUTS = {
       dynamicPorts: z.boolean(),
       ports: z
         .object({
-          in: z.array(portContract).max(32),
+          in: z.array(inputPortContract).max(32),
           out: z.array(portContract).max(32)
         })
         .strict(),

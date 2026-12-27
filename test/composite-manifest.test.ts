@@ -367,3 +367,27 @@ describe('组合能力 manifest（P1 契约）', () => {
     )
   })
 })
+
+it('N02 fixed video-clip@5 remains readable history but cannot publish as v6; migration names both paths and preserves the old manifest', () => {
+  const contract = (version:number):CompositeManifest => ({
+    schemaVersion:1,runtimeVersion:2,capabilityId:'historical-video-clip',version:'1.0',name:'历史片段',
+    description:'离线兼容夹具',tags:[],
+    inputs:[{id:'source',label:'素材',type:'video',cardinality:'one',required:true,targets:[{nodeId:'clip',portId:'in-video'}]}],
+    outputs:[{id:'result',label:'画面',type:'video',cardinality:'one',required:false,source:{nodeId:'clip',portId:'out-video'}}],
+    graph:{nodes:[{id:'clip',nodeType:'video-clip',contractVersion:version,title:'片段',dx:0,dy:0,w:300,h:200,config:'{}',
+      ports:[
+        {id:'in-audio',name:'端口',dir:'in',type:'audio',required:false,cardinality:'one'},
+        {id:'in-video',name:'端口',dir:'in',type:'video',required:false,cardinality:'one'},
+        {id:'out-video',name:'端口',dir:'out',type:'video',required:false,cardinality:'one'},
+        {id:'out-audio',name:'端口',dir:'out',type:'audio',required:false,cardinality:'one'},
+        {id:'out-items',name:'端口',dir:'out',type:'json',required:false,cardinality:'one',schemaRef:{id:'list.items',version:1}}
+      ]}],edges:[]}, dependencies:[{kind:'node',id:'video-clip',contractVersion:version}],
+    executionPolicy:{timeoutMs:60_000,maxDepth:2,maxExpandedNodes:2,waitForInput:true}
+  })
+  const archived=contract(5),before=JSON.stringify(archived),current=contract(6)
+  expect(parseCompositeManifest(archived).ok).toBe(true)
+  const issues=validateCompositePublication(archived).issues
+  expect(issues).toEqual(expect.arrayContaining([expect.objectContaining({path:'graph.nodes[0].contractVersion',code:'NODE_CONTRACT_VERSION_UNAVAILABLE',message:expect.stringContaining('迁移')})]))
+  expect(JSON.stringify(archived)).toBe(before)
+  expect(validateCompositePublication(current).issues).toEqual([])
+})

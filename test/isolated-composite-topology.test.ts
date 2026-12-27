@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { afterEach, beforeAll, beforeEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeAll, beforeEach, expect, it, vi, onTestFinished } from 'vitest'
 import { createShapeId, createTLStore, defaultBindingUtils, defaultTools, Editor } from 'tldraw'
 import { NodeCardUtil, type NodeCardShape } from '@renderer/canvas/NodeCardShape'
 import { CarrierArrowUtil } from '@renderer/canvas/CarrierArrowUtil'
@@ -150,7 +150,20 @@ it('falls back for dynamic, nested and unknown nodes and changed node registrati
 it('the executor projects only direct inputs in connection order and reads current pinned versions', async () => {
   mount()
   const derive = vi.spyOn(graph, 'deriveGraph')
-  const project = vi.spyOn(values, 'projectNodeOutputs')
+  // The immutable version must be readable from the same project; the snapshot
+  // alone is not a version receipt. Keep both prior revisions and every order assertion.
+  const versions = new Map(['1','2'].map(revision=>['v'+revision,{
+    projectId,ref:{assetId:'asset-a',versionId:'v'+revision,sourceNodeId:a,sourcePortId:'out-text'},
+    value:{kind:'text',text:'A'+revision}
+  }]))
+  const lookups: string[] = []
+  const restore = installWindowApi({readFlowAsset: async (q:{projectId:string;versionId:string})=>{
+    lookups.push(q.projectId+':'+q.versionId)
+    const item=q.projectId === projectId ? versions.get(q.versionId) : undefined
+    return item ? {ok:true,data:item} : {ok:false,error:{code:'ASSET_VERSION_MISSING'}}
+  }})
+  onTestFinished(restore)
+  const project = vi.spyOn(values, 'projectNodeVisibility')
   const run = () =>
     runNodeManually(editor, projectId, stubProviders(), target, undefined, undefined, {
       chain: [],
@@ -192,5 +205,7 @@ it('the executor projects only direct inputs in connection order and reads curre
     expect(JSON.stringify(current)).not.toContain('MUST_NOT_LEAK')
   }
   expect(derive).toHaveBeenCalledTimes(1)
+  expect(lookups).toEqual([projectId+':v1',projectId+':v2'])
+  expect(project.mock.calls.map(([node]) => node.id)).toEqual(expect.arrayContaining([a,b]))
   expect(project.mock.calls.map(([node]) => node.id)).not.toContain(other)
 })

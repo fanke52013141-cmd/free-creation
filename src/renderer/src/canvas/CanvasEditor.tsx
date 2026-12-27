@@ -37,7 +37,7 @@ import { NodeCardUtil, type NodeCardProps, type NodeCardShape } from './NodeCard
 import { CarrierArrowUtil } from './CarrierArrowUtil'
 import { BackdropShapeUtil } from './BackdropShape'
 import { syncBackdropLayouts } from './backdrop-layout'
-import { repairTldrawSnapshot } from './tldrawSnapshotRepair'
+import { repairTldrawSnapshot, loadInitialCanvasSnapshot } from './tldrawSnapshotRepair'
 import { migrateLegacyImageGenNodes } from './migrate-legacy-image-gen'
 import { migrateLegacyFlowTestInputs } from './flow-test-input-drafts'
 import { enterNodeGroup, navigateNodeGroup } from './node-menu-keyboard'
@@ -3398,8 +3398,7 @@ export function CanvasEditor({
       try {
         // 保留 running 状态：视频任务可能仍在主进程轮询；加载完成后由
         // recoverRunningNodes 按持久化 taskId 接回，无任务号的才标记中断。
-        const repairedSnapshot = repairTldrawSnapshot(initialSnapshot)
-        editor.store.loadStoreSnapshot(editor.store.migrateSnapshot(repairedSnapshot as never))
+        loadInitialCanvasSnapshot(editor, initialSnapshot)
       } catch {
         reportCanvasFailure(project.id, 'mount-restore')
         restoreFailedRef.current = true

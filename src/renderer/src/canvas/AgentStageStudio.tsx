@@ -27,7 +27,8 @@ import { useGatewayStore } from '../stores/gateway'
 import { useMediaStore } from '../stores/media'
 import { toast } from '../stores/toast'
 import { getNodeType, mediaUrl } from '../nodes/registry'
-import { projectNodeOutputs, type NodeValue } from '../nodes/nodeValues'
+import {currentCanvasOutputs,outputReadScope} from '../engine/resultFreshness'
+import { type NodeValue } from '../nodes/nodeValues'
 import { runNodeManually } from '../engine/executor'
 import { ensureCanvasSaved } from './flow-asset-actions'
 import { deriveGraph } from './graph'
@@ -324,7 +325,7 @@ export function AgentStageStudio({
         seen.add(upstreamKey)
         const src = editor.getShape<NodeCardShape>(edge.from.nodeId as TLShapeId)
         if (!src || src.type !== 'node-card') continue
-        const projected = projectNodeOutputs(src)
+        const projected = currentCanvasOutputs(editor,src,outputReadScope(projectId))
         const val = projected[edge.from.portId]
         items.push({
           nodeId: upstreamKey,
@@ -335,7 +336,7 @@ export function AgentStageStudio({
       }
       return items
     },
-    [editor, shapeId, scopedDeclared, ownerId]
+    [editor, shapeId, scopedDeclared, ownerId, projectId]
   )
 
   const isHuman = shape?.props.nodeType === 'human-task'
@@ -355,7 +356,7 @@ export function AgentStageStudio({
       for (const s of editor.getCurrentPageShapes()) {
         if (s.type !== 'node-card' || s.id === shapeId) continue
         const card = s as NodeCardShape
-        const projected = projectNodeOutputs(card)
+        const projected = currentCanvasOutputs(editor,card,outputReadScope(projectId))
         const first = Object.values(projected).find((v) => {
           if (!v) return false
           if (deliveryType === 'text') return v.kind === 'text' || v.kind === 'markdown'
@@ -366,7 +367,7 @@ export function AgentStageStudio({
       }
       return list
     },
-    [editor, shapeId, deliveryType, pending?.submissionId, managed]
+    [editor, shapeId, deliveryType, pending?.submissionId, managed, projectId]
   )
 
   const { load: collabLoad, reload: loadCollab, replaceView } = useAgentCollaboration(
@@ -517,12 +518,15 @@ export function AgentStageStudio({
   }, [collabView, collaborationScopeKey, projectId])
 
   const configuration = useFlowConfigLock(editor, projectId, shapeId, shape?.props.nodeType)
+  const projectedSelf = useValue<ReturnType<typeof currentCanvasOutputs>>(
+    'stage-studio-current-output',()=>shape ? currentCanvasOutputs(editor,shape,outputReadScope(projectId)) : {},
+    [editor,shape,projectId]
+  )
   if (!shape) return null
 
   const mode = detectStageMode(shape)
   const meta = modeMeta(mode)
   const archived = readArchivedDeliveries(shape)
-  const projectedSelf = projectNodeOutputs(shape)
   const firstSelfOutput = Object.values(projectedSelf).find((v) => v !== undefined)
 
   const reviewDecision = mode === 'review' ? readCurrentReviewDecision(shape) : null

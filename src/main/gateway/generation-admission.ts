@@ -16,6 +16,10 @@ interface Admission {
   /** The bounded chat-image tool can use one reserved provider without acquiring a second slot. */
   imageTool?: { projectId: string; providerId: string }
 }
+/** Only constructed while acquiring a local slot, before work() can be called. */
+export class ChatAdmissionDbBusy extends Error {
+  constructor() { super('本地准入繁忙，本次请求尚未发出') }
+}
 type Release = () => void
 interface Waiter {
   projects: string[]
@@ -63,7 +67,8 @@ export class GenerationAdmission {
       } catch (err) {
         this.waiting.splice(i, 1)
         w.signal?.removeEventListener('abort', w.onAbort)
-        w.reject(err) // Do not dispatch with an unreadable policy.
+        w.reject(err instanceof Error && (err as Error & { code?: string }).code === 'SQLITE_BUSY'
+          ? new ChatAdmissionDbBusy() : err) // Do not dispatch with an unreadable policy.
         continue
       }
       if (blocked) { i++; continue }

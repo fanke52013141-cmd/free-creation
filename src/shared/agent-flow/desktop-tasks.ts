@@ -54,6 +54,8 @@ export const FlowAgentRunSchema = FlowAgentQuerySchema.extend({
    * 缺省表示没有人工确认证据——人工等待的继续必须被拒，不能默认当作"人已采用"。
    */
   humanConfirmed: z.enum(['gui', 'desktop-confirm']).optional(),
+  adoptionDigest: z.string().regex(/^[a-f0-9]{64}$/).optional(),
+  receiptActorScope: z.string().regex(/^[a-f0-9]{64}$/).optional(),
   // A resume from a dispatch-only pause is not a human adoption or a general reconcile.
   dispatchResume: z.literal(true).optional(),
   contextMaterial: HandoffNoteSchema.optional(),
@@ -64,6 +66,10 @@ export const FlowAgentRunSchema = FlowAgentQuerySchema.extend({
 })
   .strict()
   .superRefine((input, context) => {
+    if (input.adoptionDigest && (input.action !== 'continue' || !input.humanConfirmed || input.contextMaterial || input.dispatchResume))
+      context.addIssue({ code: 'custom', message: 'Adoption requires a separate reviewed continuation' })
+    if (input.receiptActorScope && input.runOrigin !== 'external')
+      context.addIssue({code: 'custom', message: 'External trusted receipt scope required'})
     if (input.dispatchResume && (input.action !== 'continue' ||
         input.humanConfirmed || input.contextMaterial || input.runOrigin))
       context.addIssue({ code: 'custom', message: 'Dispatch resume cannot carry a human confirmation or material' })

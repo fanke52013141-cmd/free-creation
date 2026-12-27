@@ -1,3 +1,4 @@
+import { effectiveCompositeInputIssues } from './effective-inputs'
 import type { CompositeInput, CompositeManifest, CompositeOutput } from './manifest'
 import type { ContractInputMap } from '../engine/inputs'
 import type { NodeValue } from '../engine/values'
@@ -18,6 +19,8 @@ export type CompositeRuntimeIssueCode =
   | 'INPUT_PORT_UNKNOWN'
   | 'INPUT_TYPE_UNSUPPORTED'
   | 'INPUT_VALUE_INVALID'
+  | 'INPUT_DEFAULT_INVALID'
+  | 'INPUT_EXCLUSIVE_GROUP'
   | 'OUTPUT_SOURCE_MISSING'
   | 'REQUIRED_OUTPUT_MISSING'
   | 'OUTPUT_TYPE_MISMATCH'
@@ -143,30 +146,13 @@ export function planCompositeInputBindings(
   inputs: ContractInputMap
 ): CompositeInputPlan {
   const bindings: CompositeInputBinding[] = []
-  const issues: CompositeRuntimeIssue[] = []
-  const declared = new Set(manifest.inputs.map(({ id }) => 'in-' + id))
-  for (const portId of inputs.keys()) {
-    const publicId = portId.startsWith('in-') ? portId.slice(3) : portId
-    if (!declared.has(portId)) {
-      issues.push(
-        issue('INPUT_PORT_UNKNOWN', 'input', `未知公开输入端口「${publicId}」`, {
-          publicPortId: publicId
-        })
-      )
-    }
-  }
-  issues.push(...preflightCompositeRequiredInputs(manifest, inputs))
+  const issues = preflightCompositeRequiredInputs(manifest, inputs)
   for (const input of manifest.inputs) {
     const packets = inputs.get(`in-${input.id}`) ?? []
     if (packets.length === 0) {
       if (input.defaultValue === undefined) continue
       const defaultValue = compositeDefaultInputValue(input)
-      if (!defaultValue) {
-        issues.push(issue('INPUT_VALUE_INVALID', 'input', '公开输入的默认值不符合端口契约', {
-          publicPortId: input.id
-        }))
-        continue
-      }
+      if (!defaultValue) continue // preflight already records INPUT_DEFAULT_INVALID
       const source = sourceForValue(defaultValue, input.type)
       if (!source) {
         issues.push(
@@ -244,6 +230,10 @@ export function planCompositeInputBindings(
       }
     }
   }
+  if (!issues.length && manifest.runtimeVersion === 2)
+    for(const problem of effectiveCompositeInputIssues(manifest,()=>null,inputs,false))
+      issues.push(issue(problem.code==='REQUIRED_INPUT_UNBOUND'?'INPUT_REQUIRED':problem.code,'input',problem.message,
+        {nodeId:problem.nodeId,portId:problem.portId}))
   return { bindings, issues }
 }
 
@@ -252,7 +242,23 @@ export function preflightCompositeRequiredInputs(
   manifest: CompositeManifest,
   inputs: ContractInputMap
 ): CompositeRuntimeIssue[] {
-  return manifest.inputs
+  const issues: CompositeRuntimeIssue[] = []
+  const declared = new Set(manifest.inputs.map(({ id }) => 'in-' + id))
+  for (const portId of inputs.keys()) {
+    const publicId = portId.startsWith('in-') ? portId.slice(3) : portId
+    if (!declared.has(portId)) {
+      issues.push(
+        issue('INPUT_PORT_UNKNOWN', 'input', `未知公开输入端口「${publicId}」`, {
+          publicPortId: publicId
+        })
+      )
+    }
+  }
+  for (const input of manifest.inputs) {
+    if(input.defaultValue !== undefined && !compositeDefaultInputValue(input))
+      issues.push(issue('INPUT_DEFAULT_INVALID','input','默认值不符合固定输入契约',{publicPortId:input.id}))
+  }
+  return issues.concat(manifest.inputs
     .filter((input) =>
       input.required &&
       input.defaultValue === undefined &&
@@ -262,7 +268,7 @@ export function preflightCompositeRequiredInputs(
       issue('INPUT_REQUIRED', 'input', `缺少必需输入「${input.label}」（${input.id}）`, {
         publicPortId: input.id
       })
-    )
+    ))
 }
 
 /**

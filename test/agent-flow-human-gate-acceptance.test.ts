@@ -69,7 +69,7 @@ function fixture(
   } = {}
 ) {
   const path = mkdtempSync(join(tmpdir(), 'flow-gate-qa-'))
-  const db = new Database(join(path, 'isolated.sqlite'))
+  let db = new Database(join(path, 'isolated.sqlite'))
   dbRoots.push({ path, db })
   // Match the host's on-disk WAL journal while preserving the fixture's prior FULL durability.
   // Keep the 15s test limit and real adoption assertions; avoid extra rollback-journal flushes.
@@ -242,15 +242,15 @@ function fixture(
     })
   }
   const openProject = (id: string) => (file.meta.id === id ? file : null)
-  const ledger = new FlowCommandLedger(db, openProject)
-  const assets = new FlowAssetStore(db, openProject)
+  let ledger = new FlowCommandLedger(db, openProject)
+  let assets = new FlowAssetStore(db, openProject)
   const coupled: Array<{ nodeId: string; refs: Ref[]; inputValues: unknown[] }> = []
   let finishBeforeHuman = 0
   let modelEntered!: () => void
   const entered = new Promise<void>((done) => {
     modelEntered = done
   })
-  const host = new FlowAgentDesktopHost(
+  const makeHost = () => new FlowAgentDesktopHost(
     db,
     openProject,
     {
@@ -344,6 +344,7 @@ function fixture(
       }
     })
   )
+  let host=makeHost()
   const coordinatorModel: AgentModelPort = {
     decide: async () => {
       throw new Error('Fixture coordinator must not act as a specialist')
@@ -362,6 +363,7 @@ function fixture(
     }
   }
   const publish = (id: string, reply: FlowAgentReply): void => {
+    if(reply.historicalReplay)return
     const item = byId[id]
     item.meta.agentTask = JSON.stringify(reply.task)
     item.meta.nodeRun = {
@@ -382,7 +384,7 @@ function fixture(
         : null
     file.meta.graphVersion++
   }
-  const coordinator = new FlowCoordinatorHost(
+  const makeCoordinator=()=>new FlowCoordinatorHost(
     db,
     openProject,
     () => true,
@@ -402,6 +404,7 @@ function fixture(
       )
     }
   )
+  let coordinator=makeCoordinator()
   host.setCoordinator(coordinator)
   const read = (nodeId: string) => host.collaboration(ctl(nodeId))
   const start = async (requestId = 'qa-run-1') => {
@@ -493,7 +496,17 @@ function fixture(
       file.meta.graphVersion++
     }
   }
+  const restart=():void=>{
+    const entry=dbRoots.find(record=>record.db===db)!
+    db.close()
+    db=new Database(join(path,'isolated.sqlite'))
+    entry.db=db
+    db.pragma('journal_mode=WAL');db.pragma('synchronous=FULL');db.pragma('foreign_keys=ON')
+    assets=new FlowAssetStore(db,openProject);ledger=new FlowCommandLedger(db,openProject)
+    host=makeHost();coordinator=makeCoordinator();host.setCoordinator(coordinator)
+  }
   return {
+    restart,
     assets,
     byId,
     coordinator,
@@ -804,4 +817,25 @@ describe('Agent Flow P0 mandatory human adoption, independent production-host ac
     expect(f.current().task.state).not.toBe('completed')
     expect(f.downstreamCommands()).toEqual([])
   })
+})
+
+it('H07 durable formal synthetic decision survives SQLite close/reopen and is consumed once',async()=>{
+  const f=fixture('graph')
+  const started=await f.start()
+  const current=f.current(),gate=f.readGate(current)!
+  expect(gate.proposalRefs).toHaveLength(1)
+  await f.send(current,'fixture-h07-submit',{gateId:gate.gateId,decision:'approve',selectedOutputs:gate.proposalRefs})
+  expect(f.current().task.humanDecisionPending?.state).toBe('pending-resume')
+  const before=f.durableCounts()
+  expect(f.downstreamCommands()).toHaveLength(0)
+  f.restart()
+  expect(f.durableCounts()).toEqual(before)
+  expect(f.current().task.humanDecisionPending?.gateId).toBe(gate.gateId)
+  const end=await f.advance(root,'fixture-h07-resume',started.task)
+  expect(end.task.state).toBe('completed')
+  expect(f.downstreamCommands()).toHaveLength(1)
+  expect(f.downstreamCommands()[0].inputValues).toEqual([draft])
+  const after=f.durableCounts()
+  expect(await f.advance(root,'fixture-h07-resume',started.task)).toEqual({...end,historicalReplay:true})
+  expect(f.durableCounts()).toEqual(after)
 })

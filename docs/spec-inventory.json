@@ -1,0 +1,308 @@
+{
+  "version": 1,
+  "sourceCommit": "b639c03e91f28d7ee3113e14dffed3291a3b8987",
+  "legacy": {
+    "AGENT_ACCESS_SPEC.md": {
+      "bodySha256": "7440dcd9edd22097b634dd4fc8504c0454079eebd54136636488d6d634ed96a6",
+      "baselineCommit": "a9be61f",
+      "lastVerified": "2026-12-16",
+      "verificationEvidence": "[本地外部接入现行入口与证据](docs/local-agent-access/README.md)",
+      "implementation": "partial",
+      "verificationLayers": [],
+      "gaps": [
+        "历史规则仍生效；本轮仅登记旧头部，没有据此上调当前候选实现或验证状态。",
+        "原依据若不可达或缺项，保留其缺口；后续按实际范围补证。"
+      ]
+    },
+    "AGENT_PARITY_SPEC.md": {
+      "bodySha256": "bb78089c9e6737ba8ca43c734144c241974903d52eb76ee2b1fcaff66e6e155a",
+      "baselineCommit": "cdef32cc",
+      "lastVerified": "2026-12-14",
+      "verificationEvidence": "[外部接入现行入口与分层证据](docs/local-agent-access/README.md)",
+      "implementation": "partial",
+      "verificationLayers": [],
+      "gaps": [
+        "历史规则仍生效；本轮仅登记旧头部，没有据此上调当前候选实现或验证状态。",
+        "原依据若不可达或缺项，保留其缺口；后续按实际范围补证。"
+      ]
+    },
+    "LOGGING_SPEC.md": {
+      "bodySha256": "ee436184cb930ed9a0a0af03d3c59f54f031ee2393767d40041d2526f79b3d5f",
+      "baselineCommit": "fa54dd7d",
+      "lastVerified": "2026-12-13",
+      "verificationEvidence": "[复核分工、证据与未通过项](docs/VERIFICATION_2026_12_13.md)",
+      "implementation": "partial",
+      "verificationLayers": [],
+      "gaps": [
+        "历史规则仍生效；本轮仅登记旧头部，没有据此上调当前候选实现或验证状态。",
+        "原依据若不可达或缺项，保留其缺口；后续按实际范围补证。"
+      ]
+    },
+    "NODE_CONTRACT_SPEC.md": {
+      "bodySha256": "59acf242051b1ee4d9c6251725587cc8bd723b36f97e1989ef6cfe03fc872ec6",
+      "baselineCommit": "a9be61f",
+      "lastVerified": "2026-12-16",
+      "verificationEvidence": "[节点与节点流协议复核](docs/NODE_PROTOCOL_REVIEW_2026_12_14.md)；[本版 Agent Flow 媒体链](test/agent-flow-local-media-graph.test.ts)",
+      "implementation": "partial",
+      "verificationLayers": [],
+      "gaps": [
+        "历史规则仍生效；本轮仅登记旧头部，没有据此上调当前候选实现或验证状态。",
+        "原依据若不可达或缺项，保留其缺口；后续按实际范围补证。"
+      ]
+    },
+    "docs/AGENT_FLOW_SPEC.md": {
+      "bodySha256": "60b7c41282c52e61847998c0130e299d48e791b7c641fb2122ce6955790b3dc5",
+      "baselineCommit": "a9be61f",
+      "lastVerified": "2026-12-16",
+      "verificationEvidence": "./AGENT_FLOW_SPEC.md#19-日志与验收",
+      "implementation": "partial",
+      "verificationLayers": [],
+      "gaps": [
+        "历史规则仍生效；本轮仅登记旧头部，没有据此上调当前候选实现或验证状态。",
+        "原依据若不可达或缺项，保留其缺口；后续按实际范围补证。"
+      ]
+    },
+    "docs/CHAT_IMAGE_SKILL_SPEC.md": {
+      "bodySha256": "e16a4d322506289e8f3d103670c6421737fcc634855f7fdf4355c9ac48048604",
+      "baselineCommit": "cd21796f",
+      "lastVerified": "2026-12-16",
+      "verificationEvidence": "[Pi 主进程回环用例](../test/pi-node-runtime.test.ts)、[对话执行器用例](../test/chat-image-skill.test.ts)、[输入边界用例](../test/pi-node-context.test.ts)",
+      "implementation": "partial",
+      "verificationLayers": [],
+      "gaps": [
+        "历史规则仍生效；本轮仅登记旧头部，没有据此上调当前候选实现或验证状态。",
+        "原依据若不可达或缺项，保留其缺口；后续按实际范围补证。"
+      ]
+    },
+    "docs/DREAMINA_CLI_PARAMETERS.md": {
+      "bodySha256": "630c5cf298da3335a4f94b01cdfe54782ef14fef987335f7af18647915834ca9",
+      "baselineCommit": null,
+      "lastVerified": "2026-12-14",
+      "verificationEvidence": null,
+      "implementation": "partial",
+      "verificationLayers": [],
+      "gaps": [
+        "历史规则仍生效；本轮仅登记旧头部，没有据此上调当前候选实现或验证状态。",
+        "原依据若不可达或缺项，保留其缺口；后续按实际范围补证。"
+      ]
+    },
+    "docs/GENERATION_LOADING.md": {
+      "bodySha256": "81ad5bb7e2d05370a1ddd347b9b473fd67a39e9354b04c16cca9803770851d28",
+      "baselineCommit": null,
+      "lastVerified": "2026-12-14",
+      "verificationEvidence": null,
+      "implementation": "partial",
+      "verificationLayers": [],
+      "gaps": [
+        "历史规则仍生效；本轮仅登记旧头部，没有据此上调当前候选实现或验证状态。",
+        "原依据若不可达或缺项，保留其缺口；后续按实际范围补证。"
+      ]
+    },
+    "docs/IMAGE_GENERATION_PROGRESS_PLAN.md": {
+      "bodySha256": "084406e2048de74516e4103ffd5abc98038acb9c0f409ea050c5820188b9319b",
+      "baselineCommit": null,
+      "lastVerified": "2026-12-14",
+      "verificationEvidence": null,
+      "implementation": "partial",
+      "verificationLayers": [],
+      "gaps": [
+        "历史规则仍生效；本轮仅登记旧头部，没有据此上调当前候选实现或验证状态。",
+        "原依据若不可达或缺项，保留其缺口；后续按实际范围补证。"
+      ]
+    },
+    "docs/NODE_CANVAS_PRESENTATION_SPEC.md": {
+      "bodySha256": "ba8a76291287ef36da202523f846c97cf0f13387a782d2153fce6cf9c13f9b85",
+      "baselineCommit": "1f87e5a2",
+      "lastVerified": "2026-12-14",
+      "verificationEvidence": "[界面规范索引](./UI_DESIGN_GUIDE.md)；[前次结果与未通过项](./VERIFICATION_2026_12_13.md)",
+      "implementation": "partial",
+      "verificationLayers": [],
+      "gaps": [
+        "历史规则仍生效；本轮仅登记旧头部，没有据此上调当前候选实现或验证状态。",
+        "原依据若不可达或缺项，保留其缺口；后续按实际范围补证。"
+      ]
+    },
+    "docs/NODE_COLOR_SPEC.md": {
+      "bodySha256": "1984ffac373a5f195ad815529b07accbb6978970eae8a5b03268f879198583c7",
+      "baselineCommit": "1f87e5a2",
+      "lastVerified": "2026-12-14",
+      "verificationEvidence": "[2026-12-13 历史复核基线](./VERIFICATION_2026_12_13.md)",
+      "implementation": "partial",
+      "verificationLayers": [],
+      "gaps": [
+        "历史规则仍生效；本轮仅登记旧头部，没有据此上调当前候选实现或验证状态。",
+        "原依据若不可达或缺项，保留其缺口；后续按实际范围补证。"
+      ]
+    },
+    "docs/NODE_COMPLIANCE_MATRIX.md": {
+      "bodySha256": "992bffe5596acbe438dfc30a1dd6b27db6cabc7673e43c2349473122713e44cc",
+      "baselineCommit": "14b91caf",
+      "lastVerified": "2026-12-14",
+      "verificationEvidence": "[节点与节点流协议复核](./NODE_PROTOCOL_REVIEW_2026_12_14.md)",
+      "implementation": "partial",
+      "verificationLayers": [],
+      "gaps": [
+        "历史规则仍生效；本轮仅登记旧头部，没有据此上调当前候选实现或验证状态。",
+        "原依据若不可达或缺项，保留其缺口；后续按实际范围补证。"
+      ]
+    },
+    "docs/NODE_FLOW_SPEC.md": {
+      "bodySha256": "7b2d23d6b3f909f10194887957239f40758f6b682801d023f185bc2f7432e040",
+      "baselineCommit": "14b91caf",
+      "lastVerified": "2026-12-14",
+      "verificationEvidence": "./NODE_PROTOCOL_REVIEW_2026_12_14.md",
+      "implementation": "partial",
+      "verificationLayers": [],
+      "gaps": [
+        "历史规则仍生效；本轮仅登记旧头部，没有据此上调当前候选实现或验证状态。",
+        "原依据若不可达或缺项，保留其缺口；后续按实际范围补证。"
+      ]
+    },
+    "docs/NODE_OVERVIEW_PANEL_STANDARD.md": {
+      "bodySha256": "32b67c5dd4e47df10b9901ca23f2dee21a7cdcefa81b684878b98e6e63ee59fd",
+      "baselineCommit": "1f87e5a2",
+      "lastVerified": "2026-12-14",
+      "verificationEvidence": "[2026-12-13 历史复核基线](./VERIFICATION_2026_12_13.md)",
+      "implementation": "partial",
+      "verificationLayers": [],
+      "gaps": [
+        "历史规则仍生效；本轮仅登记旧头部，没有据此上调当前候选实现或验证状态。",
+        "原依据若不可达或缺项，保留其缺口；后续按实际范围补证。"
+      ]
+    },
+    "docs/NODE_REFERENCE_SPEC.md": {
+      "bodySha256": "1e60b1e957f722d2697647d0f28e47b6a2923f6da53b211c31a143eb0dbc04c9",
+      "baselineCommit": "1f87e5a2",
+      "lastVerified": "2026-12-14",
+      "verificationEvidence": "[复核分工、证据与未通过项](./VERIFICATION_2026_12_13.md)",
+      "implementation": "partial",
+      "verificationLayers": [],
+      "gaps": [
+        "历史规则仍生效；本轮仅登记旧头部，没有据此上调当前候选实现或验证状态。",
+        "原依据若不可达或缺项，保留其缺口；后续按实际范围补证。"
+      ]
+    },
+    "docs/NODE_UI_STANDARD.md": {
+      "bodySha256": "1c5c06ad37da79b993f28243c71aa56a3d91f5c7bd4483d0c64efea3f8f8530c",
+      "baselineCommit": "1f87e5a2",
+      "lastVerified": "2026-12-14",
+      "verificationEvidence": "[界面规范索引与验收口径](./UI_DESIGN_GUIDE.md)；[前次复核及未通过项](./VERIFICATION_2026_12_13.md)",
+      "implementation": "partial",
+      "verificationLayers": [],
+      "gaps": [
+        "历史规则仍生效；本轮仅登记旧头部，没有据此上调当前候选实现或验证状态。",
+        "原依据若不可达或缺项，保留其缺口；后续按实际范围补证。"
+      ]
+    },
+    "docs/PI_AGENT_NODE_SPEC.md": {
+      "bodySha256": "1d674653ad891bbd422a3e0fb1efe4238bab43b7ab3cde81a1be75547ce0687d",
+      "baselineCommit": "c534ca7",
+      "lastVerified": "2026-12-16",
+      "verificationEvidence": "[能力中心协议](local-agent-access/pi-node-capabilities.md)",
+      "implementation": "partial",
+      "verificationLayers": [],
+      "gaps": [
+        "历史规则仍生效；本轮仅登记旧头部，没有据此上调当前候选实现或验证状态。",
+        "原依据若不可达或缺项，保留其缺口；后续按实际范围补证。"
+      ]
+    },
+    "docs/STORYBOARD_TABLE_STANDARD.md": {
+      "bodySha256": "698489bbc2ca094ef881de4a516b2812debe05836c47e4670f98e4b2dae42556",
+      "baselineCommit": "1f87e5a2",
+      "lastVerified": "2026-12-14",
+      "verificationEvidence": "[复核分工、证据与未通过项](./VERIFICATION_2026_12_13.md)",
+      "implementation": "partial",
+      "verificationLayers": [],
+      "gaps": [
+        "历史规则仍生效；本轮仅登记旧头部，没有据此上调当前候选实现或验证状态。",
+        "原依据若不可达或缺项，保留其缺口；后续按实际范围补证。"
+      ]
+    },
+    "docs/UI_DARK_COLOR_STANDARD.md": {
+      "bodySha256": "babdcd6860d1340758b64ac4639299ee75bb6c63c8a535e7cf37fce485d7e6c4",
+      "baselineCommit": null,
+      "lastVerified": "2026-12-14",
+      "verificationEvidence": null,
+      "implementation": "partial",
+      "verificationLayers": [],
+      "gaps": [
+        "历史规则仍生效；本轮仅登记旧头部，没有据此上调当前候选实现或验证状态。",
+        "原依据若不可达或缺项，保留其缺口；后续按实际范围补证。"
+      ]
+    },
+    "docs/UI_DESIGN_GUIDE.md": {
+      "bodySha256": "84887ca73fd2de8a79877878aa329fa97b12d30fe3e6d78e91ddd6902eb18fed",
+      "baselineCommit": "1f87e5a2",
+      "lastVerified": "2026-12-14",
+      "verificationEvidence": null,
+      "implementation": "partial",
+      "verificationLayers": [],
+      "gaps": [
+        "历史规则仍生效；本轮仅登记旧头部，没有据此上调当前候选实现或验证状态。",
+        "原依据若不可达或缺项，保留其缺口；后续按实际范围补证。"
+      ]
+    },
+    "docs/UI_ICON_SYSTEM.md": {
+      "bodySha256": "1f952e3d22cba778e057ec700d6ab08531f7b64549e44f1cf8ef69269107ce33",
+      "baselineCommit": null,
+      "lastVerified": "2026-12-14",
+      "verificationEvidence": null,
+      "implementation": "partial",
+      "verificationLayers": [],
+      "gaps": [
+        "历史规则仍生效；本轮仅登记旧头部，没有据此上调当前候选实现或验证状态。",
+        "原依据若不可达或缺项，保留其缺口；后续按实际范围补证。"
+      ]
+    },
+    "docs/UI_MODAL_STANDARD.md": {
+      "bodySha256": "5f5b186496838e845759763f8ef8bfa82bcd95381441ac5b09316b957cfe83ba",
+      "baselineCommit": "1f87e5a2",
+      "lastVerified": "2026-12-14",
+      "verificationEvidence": "[界面规范索引](./UI_DESIGN_GUIDE.md)；[前次复核边界](./VERIFICATION_2026_12_13.md)",
+      "implementation": "partial",
+      "verificationLayers": [],
+      "gaps": [
+        "历史规则仍生效；本轮仅登记旧头部，没有据此上调当前候选实现或验证状态。",
+        "原依据若不可达或缺项，保留其缺口；后续按实际范围补证。"
+      ]
+    },
+    "docs/VIDEO_CLAY_RENDERING_STANDARD.md": {
+      "bodySha256": "6f1630b5edf5c444460c4791981ab57030dfc4ec6b9be51b6aca2efd57b3e3ba",
+      "baselineCommit": "fa54dd7d",
+      "lastVerified": "2026-12-13",
+      "verificationEvidence": "[复核分工、证据与未通过项](./VERIFICATION_2026_12_13.md)",
+      "implementation": "partial",
+      "verificationLayers": [],
+      "gaps": [
+        "历史规则仍生效；本轮仅登记旧头部，没有据此上调当前候选实现或验证状态。",
+        "原依据若不可达或缺项，保留其缺口；后续按实际范围补证。"
+      ]
+    },
+    "docs/VIDU_CLI_PARAMETERS.md": {
+      "bodySha256": "2961dad93ec342523728bdc49372f5007a32fde1b3804f19c594b986717c3db6",
+      "baselineCommit": null,
+      "lastVerified": "2026-12-14",
+      "verificationEvidence": null,
+      "implementation": "partial",
+      "verificationLayers": [],
+      "gaps": [
+        "历史规则仍生效；本轮仅登记旧头部，没有据此上调当前候选实现或验证状态。",
+        "原依据若不可达或缺项，保留其缺口；后续按实际范围补证。"
+      ]
+    },
+    "docs/local-agent-access/65-AGENT-PARITY-IRON-RULE.md": {
+      "bodySha256": "f8329601ce45609c3be0ebf351a9577f540638804aebb86aadd754184fa28e92",
+      "baselineCommit": "cdef32cc",
+      "lastVerified": "2026-12-14",
+      "verificationEvidence": "[外部接入现行入口与分层证据](./README.md)",
+      "implementation": "partial",
+      "verificationLayers": [],
+      "gaps": [
+        "历史规则仍生效；本轮仅登记旧头部，没有据此上调当前候选实现或验证状态。",
+        "原依据若不可达或缺项，保留其缺口；后续按实际范围补证。"
+      ]
+    }
+  },
+  "revisions": {},
+  "migrations": {}
+}

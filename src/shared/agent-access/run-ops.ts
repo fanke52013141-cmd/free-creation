@@ -147,23 +147,25 @@ export const DETERMINISTIC_OUTPUT_SOURCES: Record<string, 'document' | 'run' | '
   composite: 'run'
 }
 
-export function readSnapshotShapeMeta(
-  file: ProjectFile,
-  nodeId: string
-): Record<string, unknown> | null {
-  const snapshot = file.tldrawSnapshot as { store?: unknown } | undefined
-  if (!snapshot || typeof snapshot.store !== 'object' || snapshot.store === null) return null
-  const record = (snapshot.store as Record<string, unknown>)[
-    nodeId.startsWith('shape:') ? nodeId : `shape:${nodeId}`
-  ]
-  if (!record || typeof record !== 'object') return null
-  const candidate = record as { type?: unknown; meta?: unknown }
-  if (candidate.type !== 'node-card') return null
-  return candidate.meta && typeof candidate.meta === 'object'
-    ? (candidate.meta as Record<string, unknown>)
-    : {}
+/** Alias resolution is scoped to the same semantic node. Two competing cards have no authoritative owner. */
+export function savedCard(file:ProjectFile,nodeId:string): {record: Record<string,unknown>|null;invalid:boolean} {
+  const store=(file.tldrawSnapshot as {store?: Record<string,unknown>}|undefined)?.store
+  if (!store || typeof store!=='object') return {record:null,invalid:false}
+  const bare=nodeId.replace(/^shape:/,'')
+  const keys=[bare,'shape:'+bare].filter(id=>Object.hasOwn(store,id))
+  if(keys.length===0) return {record:null,invalid:false}
+  if(keys.length!==1) return {record:null,invalid:true}
+  const key=keys[0],record=store[key] as Record<string,unknown>|null
+  const type=file.nodes.find(n=>n.id===nodeId)?.type
+  const props=record?.props as Record<string,unknown>|undefined
+  if(!record || record.type!=='node-card' || (record.id!=null && record.id!==key) ||
+     (type && props?.nodeType!=null && props.nodeType!==type))return {record:null,invalid:true}
+  return {record,invalid:false}
 }
-
+export function readSnapshotShapeMeta(file:ProjectFile,nodeId:string):Record<string,unknown>|null{
+  const {record}=savedCard(file,nodeId)
+  return record && record.meta && typeof record.meta==='object' ? record.meta as Record<string,unknown>:null
+}
 export interface ProjectionShape {
   props: Record<string, unknown>
   meta: Record<string, unknown>
@@ -173,18 +175,23 @@ export interface ProjectionShape {
 export function buildProjectionShape(file: ProjectFile, nodeId: string): ProjectionShape | null {
   const node = file.nodes.find((candidate) => candidate.id === nodeId)
   if (!node) return null
-  const meta = readSnapshotShapeMeta(file, nodeId) ?? {}
-  const config = node.params.config
+  const {record,invalid}=savedCard(file,nodeId)
+  if(invalid)return null
+  const meta = (record?.meta && typeof record.meta==='object'?record.meta:{}) as Record<string,unknown>
+  const local=record?.props as Record<string,unknown>|undefined
+  const config = node.params?.config
   return {
     props: {
       nodeType: node.type,
       title: node.title,
       config: typeof config === 'string' ? config : '',
-      text: node.content.kind === 'text' ? node.content.text : '',
-      mediaId: node.content.kind === 'media' ? node.content.mediaId : '',
-      mediaPath: typeof node.params.mediaPath === 'string' ? node.params.mediaPath : '',
-      mediaMime: typeof node.params.mediaMime === 'string' ? node.params.mediaMime : '',
-      exec: node.exec?.status ?? 'idle'
+      text: node.content?.kind === 'text' ? node.content.text : '',
+      mediaId: node.content?.kind === 'media' ? node.content.mediaId : '',
+      mediaPath: typeof node.params?.mediaPath === 'string' ? node.params.mediaPath : '',
+      mediaMime: typeof node.params?.mediaMime === 'string' ? node.params.mediaMime : '',
+      exec: node.exec?.status ?? 'idle',
+      ...Object.fromEntries(['text','config','mediaId','mediaPath','mediaMime','exec'].flatMap(key=>
+        local?.nodeType===node.type && typeof local?.[key]==='string'?[[key,local[key]]]:[]))
     },
     meta
   }

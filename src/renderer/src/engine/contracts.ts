@@ -1,3 +1,4 @@
+import { compositeDefaultInputValue } from '@shared/composite/public-values'
 import { exclusiveInputErrors } from '@shared/engine/input-constraints'
 import { readCompositeInstanceManifest } from '@shared/composite/outputs'
 import type { CanvasEdge, CanvasNode, PortDecl, PortType } from '@shared/types'
@@ -121,7 +122,7 @@ export function defaultedInputPorts(
   shape: Parameters<typeof readCompositeInstanceManifest>[0]
 ): ReadonlySet<string> {
   const manifest = type === 'composite' ? readCompositeInstanceManifest(shape) : null
-  return new Set(manifest?.inputs.filter(input => input.defaultValue !== undefined).map(input => `in-${input.id}`))
+  return new Set(manifest?.inputs.filter(input => compositeDefaultInputValue(input) !== null).map(input => `in-${input.id}`))
 }
 
 export function collectContractInputs(

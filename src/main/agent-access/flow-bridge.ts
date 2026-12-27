@@ -22,6 +22,9 @@
 export interface FlowAgentAccessPort {
   /** 与 GUI 面板完全同一运行入口；raw 由调用方按 FlowAgentRunSchema 构造。 */
   run(raw: unknown): Promise<unknown>
+  /** Narrow readonly review, kept in trusted adapter: no raw proof bypass through CLI/MCP tools. */
+  previewAdoption?(query:import('../../shared/agent-flow/coordination').AdoptionQuery):import('../../shared/agent-flow/coordination').AdoptionPreview
+  continuationReceipt?(input:import('../../shared/agent-flow/desktop-tasks').FlowAgentRun):import('../../shared/agent-flow/desktop-tasks').FlowAgentReply|null
   inspect?(query: { projectId: string; nodeId: string }): import('../../shared/agent-flow/desktop-tasks').FlowAgentView | null
   pause(query: { projectId: string; nodeId: string }): unknown
   stop(query: { projectId: string; nodeId: string }): unknown

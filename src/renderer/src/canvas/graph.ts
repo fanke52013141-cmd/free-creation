@@ -15,7 +15,8 @@ import {
 import { nodePageIndex } from './node-page-index'
 import { BatchConnectionIndex } from './batch-connection'
 import type { BatchConnectionMember, ConnectionFrom } from '../stores/connection'
-import { projectNodeOutputs, type NodeValue } from '../nodes/nodeValues'
+import type { NodeValue } from '../nodes/nodeValues'
+import { currentCanvasOutputs } from '../engine/resultFreshness'
 import { TEXT_MERGE_SEPARATOR } from '@shared/engine/helpers'
 
 const EMPTY_CONNECTED_INPUTS: ConnectedNodeInput[] = Object.freeze([]) as unknown as ConnectedNodeInput[]
@@ -1152,7 +1153,7 @@ export function readConnectedNodeInputs(
       sourcePortType: sourcePort.type,
       sourcePortSchema: sourcePort.schema,
       order,
-      value: projectNodeOutputs(source)[sourcePort.id] ?? null
+      value: currentCanvasOutputs(editor, source)[sourcePort.id] ?? null
     })
   }
   if (connected.length === 0) return EMPTY_CONNECTED_INPUTS
@@ -1210,7 +1211,7 @@ export function gatherUpstreamText(
     const connectionKey = `${edge.startId}:${fromPort}->${edge.endId}:${targetPortId}`
     if (seenConnections.has(connectionKey)) continue
     seenConnections.add(connectionKey)
-    const output = projectNodeOutputs(src)[fromPort]
+    const output = currentCanvasOutputs(editor, src)[fromPort]
     if ((output?.kind === 'text' || output?.kind === 'markdown') && output.text.trim()) {
       const text = output.text.trim()
       const seen = seenTextsBySource.get(edge.startId) ?? new Set<string>()
@@ -1240,7 +1241,7 @@ export function gatherUpstreamJson(
       continue
     const source = editor.getShape<NodeCardShape>(edge.startId)
     if (!source || source.type !== 'node-card') continue
-    const output = projectNodeOutputs(source)[edge.fromPort]
+    const output = currentCanvasOutputs(editor, source)[edge.fromPort]
     if (output?.kind === 'json' || output?.kind === 'camera') return output.data
   }
   return null
@@ -1265,7 +1266,7 @@ export function gatherUpstreamMedia<K extends 'image' | 'video' | 'audio' | 'fil
       continue
     const source = editor.getShape<NodeCardShape>(edge.startId)
     if (!source || source.type !== 'node-card') continue
-    const output = projectNodeOutputs(source)[edge.fromPort]
+    const output = currentCanvasOutputs(editor, source)[edge.fromPort]
     if (output?.kind === kind) return output as Extract<NodeValue, { kind: K }>
   }
   return null
@@ -1305,7 +1306,7 @@ export function gatherUpstreamMediaSources<K extends 'image' | 'video' | 'audio'
       continue
     const source = editor.getShape<NodeCardShape>(edge.startId)
     if (!source || source.type !== 'node-card') continue
-    const output = projectNodeOutputs(source)[edge.fromPort]
+    const output = currentCanvasOutputs(editor, source)[edge.fromPort]
     if (output?.kind === kind)
       assets.push({ source, value: output as Extract<NodeValue, { kind: K }> })
   }

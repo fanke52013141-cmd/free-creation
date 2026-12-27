@@ -3,15 +3,22 @@
 // + renderer/tldraw. Only the Electron channel and provider directory are substituted.
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { randomUUID } from 'node:crypto'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { createCanvas } from '@napi-rs/canvas'
+import { createProject,openProject,saveProject } from '../src/main/store/projects.repo'
+import { getMediaAsset, saveBufferAsset } from '../src/main/store/media.repo'
+import { transformImageCrop } from '../src/main/media/image-transform'
+import { runCompositeIsolated } from '@renderer/composite/run-composite'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { IPC } from '../src/shared/contracts'
 import type { AccessResponse } from '../src/shared/agent-access/registry'
 import type { NodeValue } from '../src/shared/engine/values'
+import type { NodeValuePacket } from '../src/shared/engine/inputs'
 import type { CanvasEdge, CanvasNode, PortDecl } from '../src/shared/types'
 import { nodeContract } from '../src/shared/agent-access/node-contracts'
-import { getCompositeRun } from '../src/main/store/composite-run.repo'
+import { createCompositeRun,getCompositeRun,recordCompositeRunStep,recordCompositeStepOutput,waitCompositeRun } from '../src/main/store/composite-run.repo'
+import { openCompositeRunWait } from '../src/main/store/composite-run-wait.repo'
 import { closeDb, getDb } from '../src/main/store/db'
 import { LocalAccessService } from '../src/main/agent-access/service'
 import { registerCompositeIpc } from '../src/main/ipc/composite.ipc'
@@ -21,8 +28,9 @@ import { buildCompositeManifestFromGraph } from '@renderer/composite/build-manif
 import { handleHeadlessCompositeExecute } from '@renderer/composite/headless-execute'
 import { compositeManifestPorts, verifyCompositeSnapshotTree } from '../src/shared/composite/node-snapshot'
 import { planCompositeUnpack } from '../src/shared/composite/unpack'
-import type { CompositeManifest } from '../src/shared/composite/manifest'
-import { bindSaveCoordinator, installWindowApi, resetEnginePhase, stubProviders } from './helpers/flowHarness'
+import { compositeContentHash, type CompositeManifest } from '../src/shared/composite/manifest'
+import { getVerifiedCompositeVersion,publishCompositeVersion } from '../src/main/store/composite.repo'
+import { bindSaveCoordinator, fullModelCatalogApi, installWindowApi, makeChatGatewayApi, resetEnginePhase, stubProviders } from './helpers/flowHarness'
 import { registerAllNodeTypes } from './helpers/registerNodes'
 
 const ipc = vi.hoisted(() => new Map<string, (event: object, input: unknown) => unknown>())
@@ -121,7 +129,7 @@ async function run(capabilityId: string, inputs: Array<{ portId: string; value: 
   return { result, ledger: getCompositeRun(runId)! }
 }
 
-function node(id: string, type: 'json' | 'text' | 'image' | 'image-gen' = 'text', text = ''): CanvasNode {
+function node(id: string, type: 'json' | 'text' | 'image' | 'image-gen' | 'image-crop' | 'ai-process' = 'text', text = ''): CanvasNode {
   const spec = nodeContract(type)!
   const ports = [...spec.ports.in, ...spec.ports.out].map(({ schema, ...port }) => {
     const [id, version] = schema?.split('@') ?? []
@@ -321,3 +329,570 @@ describe('封装扇入的顺序和广播身份', () => {
     if (!built.ok) expect(built.issues[0]?.message).toContain('交错')
   })
 })
+
+it('O04 isolated failed JSON step never delivers the authored document, with adjacent valid input and restart controls', async () => {
+  const m=manifest('document-failure-boundary')
+  m.graph.nodes[0]!.text='{"kept":"B"}'
+  m.inputs=[{id:'x',label:'输入文本',type:'text',required:true,cardinality:'one',targets:[{nodeId:'n1',portId:'in-text'}]}]
+  const version=await success('composite.publish',{manifest:m})
+  const good=await run(m.capabilityId,[{portId:'in-x',value:textValue('{"kept":"A"}')}])
+  expect(good.result.outputs['out-y']).toEqual(jsonValue({kept:'A'}))
+  const bad=await run(m.capabilityId,[{portId:'in-x',value:textValue('invalid JSON')}])
+  expect(bad.result.outputs).toBeUndefined();expect(bad.ledger.run.outputValues).toBeNull()
+  expect(bad.ledger.run.failurePhase).toBe('step')
+  expect(bad.ledger.steps).toEqual(expect.arrayContaining([expect.objectContaining({status:'failed'})]))
+  closeDb()
+  expect(getCompositeRun(good.result.runId)?.run.status).toBe('completed')
+  expect(getCompositeRun(bad.result.runId)?.run.outputValues).toBeNull()
+  expect((await callIpc('versionGet',version)).data.manifest.graph.nodes[0].text).toBe('{"kept":"B"}')
+})
+
+describe('V2 fixed sources before isolated dispatch (real SQLite, local crop; simulated model)', () => {
+  it('I01 I02 rejects optional and absent source without spending; owned image is cropped once, original untouched',async()=>{
+    const built=build('foundation-crop-counter',[node('shape:crop','image-crop'),node('shape:ai','ai-process','independent fixture')])
+    expect(built.ok).toBe(true)
+    if(!built.ok) throw Error('invalid crop fixture')
+    const m=built.manifest,crop=m.graph.nodes.find(n=>n.nodeType==='image-crop')!, ai=m.graph.nodes.find(n=>n.nodeType==='ai-process')!
+    m.executionPolicy={...m.executionPolicy,maxConcurrency:2}
+    m.inputs=[{id:'source',label:'原图',type:'image',required:false,cardinality:'one',targets:[{nodeId:crop.id,portId:'in-image'}]}]
+    m.inputs.push({id:'prompt',label:'分支',type:'text',required:true,cardinality:'one',defaultValue:'counted fixture input',targets:[{nodeId:ai.id,portId:'in-text'}]})
+    m.outputs=[{id:'result',label:'裁剪',type:'image',required:true,cardinality:'one',source:{nodeId:crop.id,portId:'out-image'}}]
+    const project=createProject('fixture').id
+    const image=createCanvas(4,4);const context=image.getContext('2d');context.fillStyle='#b56';context.fillRect(0,0,4,4)
+    const bytes=image.toBuffer('image/png'),asset=await saveBufferAsset(project,bytes,'.png','fixture')
+    const api=window.api, {gateway}=makeChatGatewayApi() as {gateway:Record<string,any>}
+    const model=vi.fn(gateway.chatStart)
+    const cutter=vi.fn(async(input:Parameters<typeof transformImageCrop>[0])=>({ok:true,data:await transformImageCrop(input)}))
+    const cleanup=installWindowApi({...api,...fullModelCatalogApi(),cropImage:cutter,gateway:{...api.gateway,...gateway,chatStart:model}})
+    try{
+      const validate=await callIpc('validate',{manifest:m})
+      expect(validate.data.issues.map((x:{code:string})=>x.code)).toContain('REQUIRED_INPUT_UNBOUND')
+      expect((await callIpc('publish',{manifest:m})).error.code).toBe('PUBLISH_INVALID')
+      const execute=(inputs:Map<string,NodeValuePacket[]>)=>runCompositeIsolated({} as never,project,stubProviders(),{manifest:m,inputs,headless:true})
+      // Historical version predates the new publish gate. Store exact immutable bytes/digest only in this disposable DB.
+      const history={...structuredClone(m),capabilityId:'historical-crop-counter'}
+      const raw=JSON.stringify(history),hash=await compositeContentHash(history)
+      getDb().prepare('INSERT INTO composite_capabilities(id,name,description,tags,latest_version,created_at,updated_at) VALUES(?,?,?,?,?,?,?)').run(history.capabilityId,history.name,'','[]',history.version,1,1)
+      getDb().prepare('INSERT INTO composite_versions(capability_id,version,manifest,content_hash,published_at) VALUES(?,?,?,?,?)').run(history.capabilityId,history.version,raw,hash,1)
+      const fixed=getVerifiedCompositeVersion(history.capabilityId,history.version)!
+      expect(fixed.contentHash).toBe(hash)
+      const old=await runCompositeIsolated({} as never,project,stubProviders(),{manifest:fixed.manifest,inputs:new Map(),headless:true})
+      expect(getDb().prepare('SELECT manifest,content_hash FROM composite_versions WHERE capability_id=?').get(history.capabilityId)).toEqual({manifest:raw,content_hash:hash})
+      expect(getDb().prepare('SELECT count(*) AS n FROM media WHERE path LIKE ?').get('projects/'+project+'/media/%')).toMatchObject({n:1})
+      expect(old,JSON.stringify(old)).toMatchObject({status:'failed',failure:{code:'INPUT_REQUIRED',nodeId:crop.id,portId:'in-image'}})
+      expect(getCompositeRun(old.runId)!.steps).toHaveLength(0);expect(model).toHaveBeenCalledTimes(0);expect(cutter).toHaveBeenCalledTimes(0)
+      m.inputs[0]!.required=true
+      expect((await callIpc('publish',{manifest:m})).ok).toBe(true)
+      const empty=await execute(new Map())
+      expect(empty).toMatchObject({status:'failed',failure:{code:'INPUT_REQUIRED'}})
+      expect(getCompositeRun(empty.runId)!.steps).toHaveLength(0);expect(model).toHaveBeenCalledTimes(0);expect(cutter).toHaveBeenCalledTimes(0)
+      const good=await execute(new Map([['in-source',[{type:'image',value:{kind:'image',mediaId:asset.id,mediaPath:asset.path,mime:asset.mime},source:{nodeId:'owned-asset',portId:'out-image',runId:'fixture'},createdAt:1}]]]))
+      expect(good,JSON.stringify(good)).toMatchObject({status:'done',outputs:{result:{kind:'image'}}})
+      expect(cutter).toHaveBeenCalledTimes(1);expect(cutter.mock.calls[0]![0]).toMatchObject({sourceMediaId:asset.id,projectId:project})
+      expect(model,JSON.stringify(getCompositeRun(good.runId)?.steps)).toHaveBeenCalledTimes(1)
+      const value=good.outputs!.result!
+      if(value.kind!=='image')throw Error('expected image output')
+      expect(value.mediaId).not.toBe(asset.id);expect(getMediaAsset(value.mediaId)?.path).toBe(value.mediaPath)
+      expect(readFileSync(join(dir,asset.path))).toEqual(bytes)
+      expect(readFileSync(join(dir,value.mediaPath)).subarray(1,4).toString()).toBe('PNG')
+    }finally{cleanup()}
+  },30000)
+  it.each([0,false,null])('V04 legacy fixed literal %s reaches registered JSON node unchanged',async(d)=>{
+    const m=manifest('fixed-json-'+String(d));m.inputs[0]!.defaultValue=d
+    await success('composite.publish',{manifest:m})
+    const {result,ledger}=await run(m.capabilityId,[])
+    expect(result.outputs['out-y']).toEqual(jsonValue(d))
+    expect(ledger.steps.filter(s=>s.status==='completed')).toHaveLength(1)
+  })
+})
+
+async function isolatedAsrFixture(){
+  const project=createProject('V06 disposable group fixture').id
+  const audio=await saveBufferAsset(project,Buffer.from('fixture-audio'),'.wav','a.wav')
+  const video=await saveBufferAsset(project,Buffer.from('fixture-video'),'.mp4','v.mp4')
+  const spec=nodeContract('asr-subtitle')!
+  const child=(version:string,combined:boolean):CompositeManifest=>{
+    const flow=manifest('group-child')
+    flow.version=version; flow.graph.edges=[]
+    flow.graph.nodes=(combined?['first']:['first','second']).map(id=>({id,title:id,dx:0,dy:0,w:320,h:220,nodeType:spec.typeId,contractVersion:spec.contractVersion,
+      config:JSON.stringify({backend:'local'}), ports:[...spec.ports.in,...spec.ports.out].map(p=>({id:p.id,name:p.id,dir:p.dir,type:p.type as 'audio',required:p.required,cardinality:p.cardinality,
+        ...(p.schema?{schemaRef:{id:p.schema.split('@')[0]!,version:Number(p.schema.split('@')[1])}}:{})}))}))
+    flow.inputs=(['audio','video'] as const).map(type=>({id:type,label:type,type,required:false,cardinality:'one',targets:[{nodeId:type==='audio'||combined?'first':'second',portId:'in-'+type}]}))
+    flow.outputs=[{id:'caption',label:'caption',type:'text',required:true,cardinality:'one',source:{nodeId:'first',portId:'out-text'}}]
+    flow.dependencies=[{kind:'node',id:spec.typeId,contractVersion:spec.contractVersion}]
+    return flow
+  }
+  const outer= (c:CompositeManifest,version:string,contentHash:string):CompositeManifest=>{
+    const m=structuredClone(c);m.version=version;m.capabilityId='group-parent'
+    m.graph.nodes=[{id:'use',title:'use',dx:0,dy:0,w:320,h:220,nodeType:'composite',contractVersion:1,config:JSON.stringify({ref:{capabilityId:c.capabilityId,version:c.version,contentHash}}),
+      ports:[...c.inputs.map(p=>({id:'in-'+p.id,name:p.label,dir:'in' as const,type:p.type,required:p.required,cardinality:p.cardinality})),
+        ...c.outputs.map(p=>({id:'out-'+p.id,name:p.label,dir:'out' as const,type:p.type,required:p.required,cardinality:p.cardinality}))]}]
+    m.inputs.forEach(p=>{p.targets=[{nodeId:'use',portId:'in-'+p.id}]}); m.outputs[0]!.source={nodeId:'use',portId:'out-caption'}
+    m.dependencies=[{kind:'node',id:'composite',contractVersion:1},{kind:'capability',id:c.capabilityId,version:c.version}]
+    return m
+  }
+  const transcribe=vi.fn(async()=>({ok:true,data:{backend:'local',text:'stub transcript',subtitle:{text:'stub transcript',sentences:[{text:'stub transcript',start_time:0,end_time:80}]},chunkCount:1,durationMs:125}}))
+  const restoreMedia=installWindowApi({...window.api,asrTranscribe:transcribe,getLocalMediaCapabilities:async()=>({ok:true,data:{ffmpeg:{available:true},ffprobe:{available:true}}})})
+  const packets=(kinds:('audio'|'video')[]):Map<string,NodeValuePacket[]>=>new Map(kinds.map(type=>{
+    const asset=type==='audio'?audio:video
+    return ['in-'+type,[{type,value:{kind:type,mediaId:asset.id,mediaPath:asset.path,mime:asset.mime},
+      source:{nodeId:'fixture',portId:'out-'+type,runId:'seed'},createdAt:1}]]
+  }))
+  const execute=(m:CompositeManifest,kinds:('audio'|'video')[])=>runCompositeIsolated({} as never,project,stubProviders(),{manifest:m,inputs:packets(kinds),headless:true})
+  return {child,outer,execute,transcribe,restoreMedia}
+}
+
+it('V06 same caller ABI: old dual inputs execute twice, rejected minor changes no rows, new fixed single executes once and dual dispatches zero times',async()=>{
+  const {child,outer,execute,transcribe,restoreMedia}=await isolatedAsrFixture()
+  try{
+    const a=child('1.0',false),b=child('2.0',true)
+    const childA=await success('composite.publish',{manifest:a})
+    const childB=await success('composite.publish',{manifest:b})
+    const aParent=outer(a,'1.0',childA.contentHash)
+    await success('composite.publish',{manifest:aParent})
+    const liveA=await execute(aParent,['audio','video'])
+    expect(liveA,JSON.stringify(liveA)).toMatchObject({status:'done',outputs:{caption:{kind:'text',text:'stub transcript'}}})
+    expect(transcribe).toHaveBeenCalledTimes(2);transcribe.mockClear()
+    const unchanged=getDb().prepare("SELECT * FROM composite_versions WHERE capability_id='group-parent' ORDER BY version").all()
+    const bad=await callIpc('publish',{manifest:outer(b,'1.1',childB.contentHash)})
+    expect(bad,JSON.stringify(bad)).toMatchObject({ok:false})
+    expect(bad).toMatchObject({error:{code:'PUBLISH_INVALID'}})
+    await expect(publishCompositeVersion(outer(b,'1.1',childB.contentHash))).rejects.toMatchObject({details:{issues:[{code:'MAJOR_VERSION_REQUIRED'}]}})
+    expect(getDb().prepare("SELECT * FROM composite_versions WHERE capability_id='group-parent' ORDER BY version").all()).toEqual(unchanged)
+    const bParent=outer(b,'2.0',childB.contentHash)
+    await success('composite.publish',{manifest:bParent})
+    const single=await execute(bParent,['audio']);expect(single,JSON.stringify(single)).toMatchObject({status:'done',outputs:{caption:{kind:'text',text:'stub transcript'}}})
+    expect(transcribe).toHaveBeenCalledTimes(1);transcribe.mockClear()
+    const double=await execute(bParent,['audio','video'])
+    expect(double,JSON.stringify(double)).toMatchObject({status:'failed',failure:{code:'INPUT_EXCLUSIVE_GROUP'}})
+    expect(transcribe).toHaveBeenCalledTimes(0);expect(getCompositeRun(double.runId)?.steps).toEqual([])
+    const rootsBefore=getDb().prepare("SELECT * FROM composite_versions WHERE capability_id='group-parent' ORDER BY version").all()
+    getDb().prepare("UPDATE composite_versions SET content_hash='bad' WHERE capability_id='group-child' AND version='2.0'").run()
+    const repair=outer(a,'3.0',childA.contentHash)
+    await expect(publishCompositeVersion(repair)).rejects.toMatchObject({code:'STORAGE_INCONSISTENT'})
+    expect(getDb().prepare("SELECT * FROM composite_versions WHERE capability_id='group-parent' ORDER BY version").all()).toEqual(rootsBefore)
+  }finally{restoreMedia()}
+},30000)
+
+it.each([
+  ['empty','{}','A',false],['recorded','{"x":{"kind":"json","data":"ORIGINAL"}}','ORIGINAL',false],['missing',null,'blocked',false],
+  ['historical-empty','{}','A',true],['historical-recorded','{"x":{"kind":"json","data":"ORIGINAL"}}','ORIGINAL',true],
+  ['historical-missing',null,'blocked',true]
+] as const)(
+  'I08 real headless consumption after reopen (%s): pinned A or recorded input, never latest B, completed branch not replayed',
+  async(label,raw,expected,historical)=>{
+    const built=build('resume-consume',[node('shape:result','json'),node('shape:already','ai-process','fixed independent test')])
+    if(!built.ok) throw Error('invalid recovery fixture')
+    const a=built.manifest, result=a.graph.nodes.find(n=>n.nodeType==='json')!, prior=a.graph.nodes.find(n=>n.nodeType==='ai-process')!
+    a.inputs=[{id:'x',label:'x',type:'json',schemaRef:openJson,cardinality:'one',required:true,defaultValue:'A',targets:[{nodeId:result.id,portId:'in-json'}]},
+      {id:'tag',label:'tag',type:'text',cardinality:'one',required:true,defaultValue:'counted offline fixture',targets:[{nodeId:prior.id,portId:'in-text'}]}]
+    a.outputs=[{id:'result',label:'result',type:'json',schemaRef:openJson,required:true,cardinality:'one',source:{nodeId:result.id,portId:'out-json'}}]
+    const complete=structuredClone(a)
+    if(historical)for(const n of a.graph.nodes)delete n.ports
+    const hash=historical?await seedHistorical(a):(await publishCompositeVersion(a)).record.contentHash
+    const project=createProject('isolated recovery').id, runId='resume-'+label
+    createCompositeRun({id:runId,projectId:project,capabilityId:a.capabilityId,capabilityVersion:a.version,contentHash:hash})
+    expect(recordCompositeRunStep({runId,stepKey:prior.id,nodeType:prior.nodeType,status:'running'})).toBe(true)
+    expect(recordCompositeStepOutput({runId,nodeId:prior.id,nodeResult:'{"kind":"text","text":"previous"}',nodeRun:{status:'done'}})).toBe(true)
+    expect(recordCompositeRunStep({runId,stepKey:prior.id,nodeType:prior.nodeType,status:'completed'})).toBe(true)
+    const completedBefore=getCompositeRun(runId)!.steps
+    getDb().prepare('UPDATE composite_runs SET input_values=? WHERE id=?').run(raw,runId)
+    expect(waitCompositeRun({runId,stepKey:result.id})).toBe(true)
+    openCompositeRunWait({runId,stepKey:result.id,kind:'input',requestId:'input-'+label,fields:[]})
+    // Simulated non-human input wait fixture only. No human-approval field or audit row is produced.
+    expect(getDb().prepare("UPDATE composite_run_waits SET state='satisfied' WHERE run_id=? AND kind='input'").run(runId).changes).toBe(1)
+    await publishCompositeVersion({...complete,version:'1.1',inputs:complete.inputs.map(p=>p.id==='x'?{...p,defaultValue:'B'}:p)})
+    const frozen=()=>getDb().prepare('SELECT manifest,content_hash FROM composite_versions WHERE capability_id=? AND version=?').get(a.capabilityId,a.version)
+    const untouched=frozen()
+    closeDb()
+    const {gateway}=makeChatGatewayApi() as {gateway:Record<string,any>}
+    const counter=vi.fn(gateway.chatStart)
+    const dispose=installWindowApi({...window.api,...fullModelCatalogApi(),gateway:{...window.api.gateway,...gateway,chatStart:counter}})
+    try{
+      const response=await call('composite.run.resume',{runId})
+      await Promise.all(jobs)
+      const after=getCompositeRun(runId)!
+      if(raw===null) {
+        expect(response.error?.code).toBe('INPUTS_NOT_RECORDED');expect(launches).toBe(0)
+        expect(after.run.status).toBe('waiting-input');expect(after.steps).toEqual(completedBefore)
+      }else{
+        expect(response.status,JSON.stringify(response)).toBe('completed');expect(launches).toBe(1)
+        expect(after.run.status,JSON.stringify(after)).toBe('completed')
+        expect(after.run.outputValues).toEqual({result:jsonValue(expected)})
+        expect(after.steps.filter(s=>s.stepKey===result.id && s.status==='completed')).toHaveLength(1)
+        expect(after.steps.filter(s=>s.stepKey===prior.id)).toEqual(completedBefore)
+      }
+      expect(getDb().prepare('SELECT input_values FROM composite_runs WHERE id=?').get(runId)).toEqual({input_values:raw})
+      expect(frozen()).toEqual(untouched);expect(counter).toHaveBeenCalledTimes(0)
+    }finally{dispose()}
+  },30000)
+
+async function persistedBoundProject(m:CompositeManifest,wire=false):Promise<{id:string;nodeId:string;version:number}> {
+  let contentHash:string
+  if (m.version.split('.').length===3) {
+    // Create data as actually persisted by an older version. New publication must not accept this spelling.
+    await expect(publishCompositeVersion(m)).rejects.toMatchObject({code:'PUBLISH_INVALID',details:{issues:expect.arrayContaining([expect.objectContaining({code:'VERSION_FORMAT_INVALID'})])}})
+    contentHash=await compositeContentHash(m)
+    getDb().prepare('INSERT INTO composite_capabilities(id,name,description,tags,latest_version,created_at,updated_at) VALUES(?,?,?,?,?,?,?)').run(m.capabilityId,m.name,'','[]',m.version,1,1)
+    getDb().prepare('INSERT INTO composite_versions(capability_id,version,manifest,content_hash,published_at) VALUES(?,?,?,?,?)').run(m.capabilityId,m.version,JSON.stringify(m),contentHash,1)
+  } else contentHash=(await publishCompositeVersion(m)).record.contentHash
+  const project=createProject('version controls'),nodeId='shape:group'
+  const p=compositeManifestPorts(m)
+  const instance={...node(nodeId),type:'composite',contractVersion:1,params:{config:JSON.stringify({ref:{capabilityId:m.capabilityId,version:m.version,contentHash}})},ports:[...p.in,...p.out]}
+  const source=node('shape:source',m.inputs[0]!.type==='json'?'json':'text','explicit')
+  const edges=wire?[{id:'shape:wire',from:{nodeId:source.id,portId:'out-'+m.inputs[0]!.type},to:{nodeId,portId:'in-'+m.inputs[0]!.id},connectOrder:1}]:[]
+  const version=saveProject({id:project.id,graph:{nodes:[source,instance],edges,groups:[]},expectedGraphVersion:project.graphVersion})
+  expect(version).not.toBeNull()
+  return {id:project.id,nodeId,version:version!.graphVersion}
+}
+function defaultFixture(id:string,kind:'text'|'json',value:unknown):CompositeManifest{
+  if(kind==='json'){
+    const m=manifest(id);m.inputs[0]!.defaultValue=value;return m
+  }
+  const built=build(id,[node('shape:a','text')]);if(!built.ok)throw Error('text fixture')
+  const m=built.manifest
+  m.inputs=[{id:'x',label:'x',type:'text',required:true,cardinality:'one',defaultValue:value,targets:[{nodeId:m.graph.nodes[0]!.id,portId:'in-text'}]}]
+  return m
+}
+
+it.each(['blank','wrapped','wrong-schema'] as const)('V04 invalid default (%s) is rejected even at major publication and existing-instance apply, with fixed records preserved',async(c)=>{
+  const m=defaultFixture('invalid-default',c==='wrong-schema'?'json':'text',c==='wrong-schema'?{shots:[]}:'A')
+  if(c==='wrong-schema') m.inputs[0]!.schemaRef=shots
+  const p=await persistedBoundProject(m), next=structuredClone(m);next.version='2.0'
+  next.inputs[0]!.defaultValue=c==='blank'?' \t ':c==='wrapped'?{kind:'text',text:'forged-literal'}:{shots:'bad'}
+  const initial=openProject(p.id)
+  const before=getDb().prepare('SELECT version,manifest,content_hash FROM composite_versions').all()
+  const preview=await success('composite.upgrade.preview',{projectId:p.id,nodeId:p.nodeId,nextManifest:next,includeInputContracts:true})
+  expect(preview).toMatchObject({ok:false,application:'blocked',issues:[{code:'INPUT_DEFAULT_INVALID',path:'inputs[0].defaultValue'}],impact:{breaking:[{portId:'in-x'}],defaultChanged:[]}})
+  await expect(publishCompositeVersion(next)).rejects.toMatchObject({code:'PUBLISH_INVALID',details:{issues:expect.arrayContaining([expect.objectContaining({code:'INPUT_DEFAULT_INVALID'})])}})
+  const apply=await call('composite.upgrade.apply',{projectId:p.id,nodeId:p.nodeId,nextManifest:next,expectedGraphVersion:p.version})
+  expect(apply.error?.code).toBe('UPGRADE_BLOCKED')
+  expect(openProject(p.id)).toEqual(initial);expect(getDb().prepare('SELECT version,manifest,content_hash FROM composite_versions').all()).toEqual(before)
+  const bad=await run(m.capabilityId,[{portId:'x',value:c==='wrong-schema'?jsonValue({shots:[]}):textValue('X')}])
+  expect(bad.ledger.steps).toHaveLength(0);expect(bad.result.failure?.code).toBe('INPUT_PORT_UNKNOWN')
+})
+
+it.each([false,true])('V02/V03 published vs candidate default removal, real outer edge=%s; eligibility does not execute or accept invalid values',async(wire)=>{
+  const m=defaultFixture('removal-control','json',{shots:[]});m.inputs[0]!.schemaRef=shots
+  const p=await persistedBoundProject(m,wire), next=structuredClone(m);next.version='2.0';delete next.inputs[0]!.defaultValue
+  const before=openProject(p.id)
+  const query={projectId:p.id,nodeId:p.nodeId,nextManifest:next,includeInputContracts:true}
+  const draft=await success('composite.upgrade.preview',query,'mcp')
+  const change={portId:'in-x',change:'removed',callerMustProvide:true,connections:wire?[{nodeId:'shape:source',edgeId:'shape:wire'}]:[]}
+  expect(draft).toMatchObject({ok:wire,application:wire?'candidate-only':'blocked',impact:{defaultChanged:[change]}})
+  const apply={projectId:p.id,nodeId:p.nodeId,nextManifest:next,expectedGraphVersion:p.version}
+  expect((await call('composite.upgrade.apply',apply)).error?.code).toBe(wire?'NOT_FOUND':'UPGRADE_BLOCKED')
+  await success('composite.publish',{manifest:next})
+  const ready=await success('composite.upgrade.preview',query)
+  expect(ready).toMatchObject({ok:wire,application:wire?'eligible':'blocked',previousVersion:'1.0',impact:{defaultChanged:[change]}})
+  expect(openProject(p.id)).toEqual(before);expect(launches).toBe(0)
+  if(!wire)expect((await call('composite.upgrade.apply',apply)).error?.code).toBe('UPGRADE_BLOCKED')
+  else {
+    const literal={shots:[],source:'explicit override'}
+    const valid=await run(m.capabilityId,[{portId:'in-x',value:jsonValue(literal)}])
+    expect(valid.result.outputs['out-y']).toEqual(jsonValue(literal))
+    const invalid=await run(m.capabilityId,[{portId:'in-x',value:jsonValue({shots:'bad'})}])
+    expect(invalid.result.failure?.code).toBe('INPUT_VALUE_INVALID');expect(invalid.ledger.steps).toHaveLength(0)
+  }
+},30000)
+
+it.each(['changed','added'] as const)('V05 %s default: GUI IPC, CLI service and MCP operation parser produce the same redacted impact; explicit input wins',async(change)=>{
+  const m=defaultFixture('semantic-default','json','private-old-value')
+  if(change==='added') delete m.inputs[0]!.defaultValue
+  const p=await persistedBoundProject(m),next=structuredClone(m);next.version='1.1';next.inputs[0]!.defaultValue='private-new-value'
+  const input={projectId:p.id,nodeId:p.nodeId,nextManifest:next}
+  const gui=await callIpc('upgradePreview',input); expect(gui.ok).toBe(true)
+  const cli=await success('composite.upgrade.preview',{...input,includeInputContracts:true},'cli')
+  const mcp=await success('composite.upgrade.preview',{...input,includeInputContracts:true},'mcp')
+  expect(mcp.impact).toEqual(cli.impact);expect(gui.data.impact).toEqual(cli.impact)
+  for(const view of [cli,mcp,gui]) {
+    expect(JSON.stringify(view)).not.toContain('private-old-value')
+    expect(JSON.stringify(view)).not.toContain('private-new-value')
+  }
+  expect(cli).toMatchObject({ok:true,application:'candidate-only',impact:{defaultChanged:[{portId:'in-x',change,callerMustProvide:false,connections:[]}]}})
+  expect(await success('composite.upgrade.preview',input)).not.toHaveProperty('impact.defaultChanged')
+  const old=await run(m.capabilityId,[{portId:'in-x',value:jsonValue('X')}])
+  expect(old.result.outputs['out-y']).toEqual(jsonValue('X'))
+  await success('composite.publish',{manifest:next})
+  const fallback=await run(m.capabilityId,[]), explicit=await run(m.capabilityId,[{portId:'in-x',value:jsonValue('X')}])
+  expect(fallback.result.outputs['out-y']).toEqual(jsonValue('private-new-value'));expect(explicit.result.outputs['out-y']).toEqual(jsonValue('X'))
+},30000)
+
+it('V08 historical major.minor.0 stays byte-identical: unknown candidate and same-version different target cannot be applied',async()=>{
+  const base=defaultFixture('legacy-version','json','A');base.version='1.0.0'
+  const p=await persistedBoundProject(base);const original=openProject(p.id)
+  const fixed=getDb().prepare('SELECT manifest, content_hash FROM composite_versions WHERE capability_id=? AND version=?')
+  const row=fixed.get(base.capabilityId,base.version)
+  for (const [label,version] of [['draft','2.0'],['same','1.0.0']]) {
+    const next=structuredClone(base);next.version=version!;next.name='new display'
+    const query={projectId:p.id,nodeId:p.nodeId,nextManifest:next}
+    const preview=await success('composite.upgrade.preview',{...query,includeInputContracts:true})
+    expect(preview.previousVersion).toBe('1.0.0')
+    expect(preview.application).toBe(label==='draft'?'candidate-only':'blocked')
+    const apply=await call('composite.upgrade.apply',{...query,expectedGraphVersion:p.version},'mcp')
+    expect(apply.error?.code).toBe(label==='draft'?'NOT_FOUND':'UPGRADE_BLOCKED')
+    expect(openProject(p.id)).toEqual(original)
+    expect(fixed.get(base.capabilityId,base.version)).toEqual(row);expect(launches).toBe(0)
+  }
+  expect((await run(base.capabilityId,[])).result.outputs['out-y']).toEqual(jsonValue('A'))
+  expect(fixed.get(base.capabilityId,base.version)).toEqual(row)
+},30000)
+
+it('I03 fixed document text appears once when optional outside input is absent',async()=>{
+  const buildResult=build('fixed-text-once',[node('shape:text','text','original literal')])
+  if(!buildResult.ok)throw Error('build failed')
+  const m=buildResult.manifest,id=m.graph.nodes[0]!.id
+  m.inputs=[{id:'optional',label:'optional',type:'text',cardinality:'one',required:false,targets:[{nodeId:id,portId:'in-text'}]}]
+  m.outputs=[{id:'body',label:'body',type:'text',required:true,cardinality:'one',source:{nodeId:id,portId:'out-text'}}]
+  const r=await publishCompositeVersion(m)
+  const frozen=()=>getDb().prepare('SELECT manifest,content_hash FROM composite_versions WHERE capability_id=?').get(m.capabilityId)
+  const original=frozen()
+  const empty=await run(m.capabilityId,[])
+  expect(empty.result.outputs['out-body']).toEqual(textValue('original literal'))
+  expect(empty.ledger.steps.filter(s=>s.status==='completed')).toHaveLength(1)
+  expect(frozen()).toEqual(original);expect(frozen()).toMatchObject({content_hash:r.record.contentHash})
+})
+
+it('I05 separate ASRs and shared broadcast; I07 reusing a fixed child twice reports the failing occurrence before any ASR',async()=>{
+  const {child,outer,execute,transcribe,restoreMedia}=await isolatedAsrFixture()
+  try{
+    const pair=child('1.0',false)
+    pair.inputs[0]!.targets.push({nodeId:'second',portId:'in-audio'})
+    const nested=child('1.0',true)
+    nested.capabilityId='single-child'
+    const published=await publishCompositeVersion(nested)
+    const outerBase=outer(nested,'1.0',published.record.contentHash)
+    const first=outerBase.graph.nodes[0]!, second=structuredClone(first);second.id='other'
+    outerBase.graph.nodes.push(second)
+    const baseline=structuredClone(outerBase)
+    baseline.inputs[0]!.targets.push({nodeId:'other',portId:'in-audio'})
+    baseline.inputs[1]!.targets=[{nodeId:'other',portId:'in-video'}]
+    await publishCompositeVersion(pair)
+    const both=await execute(pair,['audio']);expect(both,JSON.stringify(both)).toMatchObject({status:'done'});expect(transcribe).toHaveBeenCalledTimes(2)
+    transcribe.mockClear()
+    const secondDual=await execute(pair,['audio','video'])
+    expect(secondDual,JSON.stringify(secondDual)).toMatchObject({status:'failed',failure:{code:'INPUT_EXCLUSIVE_GROUP',nodeId:'second'}})
+    expect(transcribe).toHaveBeenCalledTimes(0);expect(getCompositeRun(secondDual.runId)!.steps).toHaveLength(0)
+    await publishCompositeVersion(baseline)
+    const shared=await execute(baseline,['audio'])
+    expect(shared,JSON.stringify(shared)).toMatchObject({status:'done'});expect(transcribe).toHaveBeenCalledTimes(2);transcribe.mockClear()
+    // Distinct occurrences; only use the first input on the first, second input on the second.
+    const missing=structuredClone(baseline);missing.capabilityId='two-calls'
+    missing.inputs[0]!.targets=[{nodeId:'use',portId:'in-audio'}]
+    const mReceipt=await publishCompositeVersion(missing)
+    const actual=await execute(missing,['audio'])
+    expect(actual,JSON.stringify(actual)).toMatchObject({status:'failed',failure:{code:'INPUT_EXCLUSIVE_GROUP',nodeId:'other'}})
+    expect(actual.reason).toContain('graph.nodes.other.first')
+    expect(getCompositeRun(actual.runId)!.run.errorMessage).toContain('graph.nodes.other.first')
+    expect(transcribe).toHaveBeenCalledTimes(0);expect(getCompositeRun(actual.runId)!.steps).toHaveLength(0)
+    const healthy=await execute(missing,['audio','video'])
+    expect(healthy,JSON.stringify(healthy)).toMatchObject({status:'done'});expect(transcribe).toHaveBeenCalledTimes(2);transcribe.mockClear()
+    const deep=outer(missing,'1.0',mReceipt.record.contentHash)
+    deep.capabilityId='deep-root'
+    deep.graph.nodes[0]!.id='middle'
+    for(const p of deep.inputs) for(const target of p.targets) target.nodeId='middle'
+    deep.outputs[0]!.source.nodeId='middle'
+    await publishCompositeVersion(deep)
+    const deepHealthy=await execute(deep,['audio','video'])
+    expect(deepHealthy,JSON.stringify(deepHealthy)).toMatchObject({status:'done'})
+    expect(transcribe).toHaveBeenCalledTimes(2);transcribe.mockClear()
+    getDb().prepare("UPDATE composite_versions SET content_hash='bad' WHERE capability_id='single-child' AND version='1.0'").run()
+    const corrupt=await execute(deep,['audio','video'])
+    expect(corrupt,JSON.stringify(corrupt)).toMatchObject({status:'failed',failure:{code:'COMPOSITE_REF_NOT_RESOLVED'}})
+    expect(corrupt.reason).toContain('graph.nodes.middle.graph.nodes.use.config')
+    expect(getCompositeRun(corrupt.runId)!.run.errorMessage).toContain('graph.nodes.middle.graph.nodes.use.config')
+    expect(transcribe).toHaveBeenCalledTimes(0);expect(getCompositeRun(corrupt.runId)!.steps).toHaveLength(0)
+  }finally{restoreMedia()}
+},30000)
+
+it.each(['removed','type','cardinality','schema','required','display'] as const)('V06 fixed repository NF-11 with and without persisted edges: %s',async(mode)=>{
+  const m=defaultFixture('published-change',mode==='cardinality'?'text':'json',mode==='cardinality'?'A':{shots:[]})
+  const emptyProject=await persistedBoundProject(m,false), wiredProject=await persistedBoundProject(m,true)
+  const initial=[emptyProject,wiredProject].map(({id})=>openProject(id))
+  const next=mode==='type'?defaultFixture(m.capabilityId,'text','A'):structuredClone(m)
+  next.version='1.1'
+  switch(mode){
+    case 'removed':next.inputs=[];break
+    case 'type':next.outputs[0]!.id=m.outputs[0]!.id;break
+    case 'cardinality':next.inputs[0]!.cardinality='many';break
+    case 'schema':next.inputs[0]!.schemaRef=shots;break
+    case 'required':next.inputs[0]!.required=false;break
+    case 'display':next.name='new display';next.inputs[0]!.label='new label';break
+  }
+  const durable=()=>getDb().prepare('SELECT version,manifest,content_hash FROM composite_versions ORDER BY version').all()
+  const original=durable()
+  if(mode!=='display'){
+    await expect(publishCompositeVersion(next)).rejects.toMatchObject({code:'PUBLISH_INVALID',details:{issues:expect.arrayContaining([expect.objectContaining({code:'MAJOR_VERSION_REQUIRED'})])}})
+    expect(durable()).toEqual(original)
+    next.version='2.0'
+  }
+  await publishCompositeVersion(next)
+  for(const [i,p] of [emptyProject,wiredProject].entries()){
+    const blocked=i===1&&!['required','display'].includes(mode)
+    const preview=await success('composite.upgrade.preview',{projectId:p.id,nodeId:p.nodeId,nextManifest:next,includeInputContracts:true})
+    expect(preview,JSON.stringify(preview)).toMatchObject({ok:!blocked,application:blocked?'blocked':'eligible',previousVersion:'1.0',nextVersion:next.version})
+    if(blocked)expect(preview.impact.breaking).toEqual(expect.arrayContaining([expect.objectContaining({portId:'in-x',nodeId:'shape:source',edgeId:'shape:wire'})]))
+    else expect(preview.impact.breaking).toEqual([])
+    if(mode==='required')expect(preview.impact.requiredChanged).toContainEqual({portId:'in-x',from:true,to:false})
+    expect(openProject(p.id)).toEqual(initial[i])
+  }
+  expect(launches).toBe(0);expect(durable()).toHaveLength(2);expect(durable()[0]).toEqual(original[0])
+},30000)
+
+it('I05 broadcast into required and optional consumers: optional sibling cannot relax requirement, both receive one explicit packet',async()=>{
+  const required=defaultFixture('fixed-required','text',undefined),optional=defaultFixture('fixed-optional','text',undefined)
+  optional.inputs[0]!.required=false
+  const a=await publishCompositeVersion(required), b=await publishCompositeVersion(optional)
+  const consumer=(id:string,m:CompositeManifest,hash:string)=>{
+    const ports=compositeManifestPorts(m)
+    return {...m.graph.nodes[0]!,id,nodeType:'composite',contractVersion:1,config:JSON.stringify({ref:{capabilityId:m.capabilityId,version:m.version,contentHash:hash}}),
+      ports:[...ports.in,...ports.out].map(({schema,description:_description,...p})=>({...p,...(schema?{schemaRef:schema}:{})}))}
+  }
+  const root=defaultFixture('mixed-broadcast','text',undefined)
+  root.graph.nodes=[consumer('strict',required,a.record.contentHash),consumer('relaxed',optional,b.record.contentHash)]
+  root.inputs[0]!.targets=[{nodeId:'strict',portId:'in-x'},{nodeId:'relaxed',portId:'in-x'}]
+  root.inputs[0]!.required=false
+  root.outputs=[required,optional].map((m,i)=>({id:i?'b':'a',type:'text' as const,label:'result',required:true,cardinality:'one' as const,source:{nodeId:i?'relaxed':'strict',portId:'out-'+m.outputs[0]!.id}}))
+  root.dependencies=[{kind:'node',id:'composite',contractVersion:1},...[required,optional].map(m=>({kind:'capability' as const,id:m.capabilityId,version:m.version}))]
+  await expect(publishCompositeVersion(root)).rejects.toMatchObject({code:'PUBLISH_INVALID',details:{issues:expect.arrayContaining([expect.objectContaining({code:'REQUIRED_INPUT_UNBOUND'})])}})
+  root.inputs[0]!.required=true
+  await publishCompositeVersion(root)
+  const bad=await run(root.capabilityId,[])
+  expect(bad.result).toMatchObject({status:'failed',failure:{code:'INPUT_REQUIRED'}})
+  expect(bad.ledger.steps).toHaveLength(0)
+  const good=await run(root.capabilityId,[{portId:'in-x',value:textValue('one actual packet')}])
+  expect(good.result.outputs).toEqual({'out-a':textValue('one actual packet'),'out-b':textValue('one actual packet')})
+  expect(good.ledger.steps.filter(s=>s.status==='completed')).toHaveLength(2)
+},30000)
+
+it.each(['v1','v2','missing-ports','wrong-contract'] as const)('I08 fresh input vs incorrect bare key on historical fixed %s: real host and isolated canvas runner',async(variant)=>{
+  const buildResult=build('fixed-history-'+variant,[node('shape:comment','text','fixed text'),node('shape:photo','image')])
+  if(!buildResult.ok)throw Error('shape fixture unavailable')
+  const m=buildResult.manifest,body=m.graph.nodes.find(n=>n.nodeType==='text')!, photo=m.graph.nodes.find(n=>n.nodeType==='image')!
+  m.runtimeVersion=variant==='v1'?1:2
+  const project=createProject('synthetic original').id
+  const bytes=createCanvas(2,2).toBuffer('image/png'),asset=await saveBufferAsset(project,bytes,'.png','own fixture')
+  photo.mediaRefs=[{mediaId:asset.id,mediaPath:asset.path,mime:asset.mime}]
+  m.inputs=[{id:'x',label:'input',type:'text',cardinality:'one',required:true,targets:[{nodeId:body.id,portId:'in-text'}]}]
+  m.outputs=[{id:'picture',label:'current fixture',type:'image',required:true,cardinality:'one',source:{nodeId:photo.id,portId:'out-image'}}]
+  if(variant==='missing-ports')for(const n of m.graph.nodes)delete n.ports
+  if(variant==='wrong-contract'){body.contractVersion=999;const dep=m.dependencies.find(d=>d.id==='text')!;dep.contractVersion=999}
+  const raw=JSON.stringify(m), hash=await compositeContentHash(m)
+  getDb().prepare('INSERT INTO composite_capabilities(id,name,description,tags,latest_version,created_at,updated_at) VALUES(?,?,?,?,?,?,?)').run(m.capabilityId,m.name,'','[]',m.version,1,1)
+  getDb().prepare('INSERT INTO composite_versions(capability_id,version,manifest,content_hash,published_at) VALUES(?,?,?,?,?)').run(m.capabilityId,m.version,raw,hash,1)
+  const original=()=>getDb().prepare('SELECT manifest,content_hash FROM composite_versions WHERE capability_id=?').get(m.capabilityId)
+  for(const [k,valid] of [['in-x',true],['x',false]] as const) {
+    const packet={type:'text' as const,value:textValue('actual'),source:{nodeId:'document',portId:'out-text',runId:'fixture'},createdAt:1}
+    const gui=await runCompositeIsolated({} as never,project,stubProviders(),{manifest:m,inputs:new Map([[k,[packet]]])})
+    if(!valid||variant==='wrong-contract'){
+      expect(gui,JSON.stringify(gui)).toMatchObject({status:'failed',failure:{code:!valid?'INPUT_PORT_UNKNOWN':'NODE_CONTRACT_VERSION_UNAVAILABLE'}})
+      expect(getCompositeRun(gui.runId)!.steps).toHaveLength(0)
+    }else{
+      // NF-4.4: the v1 live receipt is `media`; the persisted fixed output map still
+      // proves the same picture id. Never equate successful status with an actual product.
+      expect(getCompositeRun(gui.runId)!.run.outputValues).toMatchObject({picture:{kind:'image',mediaId:asset.id}})
+      if(variant==='v1')expect(gui,JSON.stringify(gui)).toMatchObject({status:'done',media:{mediaId:asset.id,mediaPath:asset.path}})
+      else expect(gui,JSON.stringify(gui)).toMatchObject({status:'done',outputs:{picture:{kind:'image',mediaId:asset.id}}})
+      expect(getCompositeRun(gui.runId)!.steps.filter(s=>s.status==='completed')).toHaveLength(2)
+    }
+    const before=launches
+    const response=await call('composite.execute',{capabilityId:m.capabilityId,version:m.version,confirmCost:true,inputs:[{portId:k,value:textValue('actual')}]})
+
+    expect(response.status,JSON.stringify(response)).toBe('completed')
+    expect(launches).toBe(before+1)
+    await Promise.all(jobs)
+    const ledger=getCompositeRun((response.data as {runId:string}).runId)!
+    if(!valid||variant==='wrong-contract'){
+      expect(ledger.run.errorCode,JSON.stringify(ledger)).toBe(!valid?'INPUT_PORT_UNKNOWN':'NODE_CONTRACT_VERSION_UNAVAILABLE')
+      expect(ledger.steps).toHaveLength(0)
+    }else{
+      expect(ledger.run.status,JSON.stringify(ledger)).toBe('completed');expect(ledger.steps.filter(s=>s.status==='completed')).toHaveLength(2)
+      expect(ledger.run.outputValues).toMatchObject({picture:{kind:'image',mediaId:asset.id}})
+      // The original immutable DTO is readable; port recovery must not change its digest.
+      expect(await success('composite.get',{capabilityId:m.capabilityId,version:m.version})).toMatchObject({manifest:m,contentHash:hash})
+    }
+    expect(original()).toEqual({manifest:raw,content_hash:hash});expect(readFileSync(join(dir,asset.path))).toEqual(bytes)
+  }
+},30000)
+
+async function seedHistorical(m:CompositeManifest, digest?:string):Promise<string>{
+  const hash=digest??await compositeContentHash(m)
+  getDb().prepare('INSERT INTO composite_capabilities(id,name,description,tags,latest_version,created_at,updated_at) VALUES(?,?,?,?,?,?,?)').run(m.capabilityId,m.name,'','[]',m.version,1,1)
+  getDb().prepare('INSERT INTO composite_versions(capability_id,version,manifest,content_hash,published_at) VALUES(?,?,?,?,?)').run(m.capabilityId,m.version,JSON.stringify(m),hash,1)
+  return hash
+}
+
+it.each(['no-fixed-row','bad-digest','explicit-empty','wrong-contract','wrong-target','bad-version-child'] as const)('NF-4.4 historical recovery refuses %s in isolated and external execution before any step',async(variant)=>{
+  const built=build('recover-reject-'+variant,[node('shape:doc','text','fixed source')])
+  if(!built.ok)throw Error('fixture')
+  const m=built.manifest
+  m.graph.nodes[0]!.ports=undefined
+  if(variant==='explicit-empty'){
+    // Whole omission in one node cannot repair explicitly empty ports in another.
+    const original=built.manifest.graph.nodes[0]!
+    m.graph.nodes.push({...structuredClone(original),id:'bad',ports:[]})
+    m.outputs[0]!.source.nodeId='bad'
+  }
+  if(variant==='wrong-target')m.outputs[0]!.source.portId='never-declared'
+  if(variant==='wrong-contract'){m.graph.nodes[0]!.contractVersion=999;m.dependencies[0]!.contractVersion=999}
+  if(variant==='bad-version-child'){
+    const child=manifest('bad-ref-child')
+    delete child.graph.nodes[0]!.ports
+    const hash=await seedHistorical(child)
+    const ports=compositeManifestPorts(child)
+    m.graph.nodes.push({...m.graph.nodes[0]!,id:'nested',nodeType:'composite',contractVersion:1,ports:undefined,
+      config:JSON.stringify({ref:{capabilityId:child.capabilityId,version:child.version,contentHash:hash==='0'.repeat(64)?'1'.repeat(64):'0'.repeat(64)}})})
+    m.dependencies.push({kind:'node',id:'composite',contractVersion:1},{kind:'capability',id:child.capabilityId,version:child.version})
+    m.inputs=[{id:'json',type:'json',schemaRef:openJson,label:'json',required:true,cardinality:'one',defaultValue:'x',targets:[{nodeId:'nested',portId:ports.in[0]!.id}]}]
+  }
+  // Canonical JSON cannot contain undefined. Delete fields exactly as historic persisted bytes do.
+  for(const n of m.graph.nodes)if(n.ports===undefined)delete n.ports
+  if(variant!=='no-fixed-row')await seedHistorical(m,variant==='bad-digest'?'0'.repeat(64):undefined)
+  const project=createProject('isolated historical negative').id
+  const direct=await runCompositeIsolated({} as never,project,stubProviders(),{manifest:m,inputs:new Map()})
+  expect(direct,JSON.stringify(direct)).toMatchObject({status:'failed',failure:{code:variant==='bad-version-child'?'COMPOSITE_REF_NOT_RESOLVED':'STORAGE_INCONSISTENT',phase:'input'}})
+  expect(getCompositeRun(direct.runId)!.steps).toHaveLength(0)
+  expect(getCompositeRun(direct.runId)!.run.outputValues).toBeNull()
+  for(const caller of ['cli','mcp']){
+    const before=launches
+    const reply=await call('composite.execute',{capabilityId:m.capabilityId,version:m.version,confirmCost:true,inputs:[]},caller)
+    expect(reply.error,JSON.stringify(reply)).toMatchObject({code:['no-fixed-row','bad-digest'].includes(variant)?'NOT_FOUND':'STORAGE_INCONSISTENT'})
+    expect(launches).toBe(before)
+  }
+},30000)
+
+it('NF-4.4 nested historical fixed proof derives only actual registered JSON/child ports; current version may not replace it',async()=>{
+  const child=manifest('fixed-legacy-child')
+  // All registered JSON ports derive exactly from fixed contract, not arbitrary public labels.
+  delete child.graph.nodes[0]!.ports
+  const hash=await seedHistorical(child)
+  const root=manifest('fixed-legacy-parent')
+  const consumer=root.graph.nodes[0]!
+  consumer.nodeType='composite'
+  consumer.contractVersion=1
+  consumer.config=JSON.stringify({ref:{capabilityId:child.capabilityId,version:child.version,contentHash:hash}})
+  delete consumer.ports
+  root.inputs[0]!.targets=[{nodeId:consumer.id,portId:'in-x'}]
+  root.outputs[0]!.source={nodeId:consumer.id,portId:'out-y'}
+  root.dependencies=[{kind:'node',id:'composite',contractVersion:1},{kind:'capability',id:child.capabilityId,version:child.version}]
+  const rootHash=await seedHistorical(root)
+  const newer=manifest(child.capabilityId)
+  newer.version='1.1';newer.inputs[0]!.defaultValue='NEW'
+  await publishCompositeVersion(newer)
+  const before=getDb().prepare('SELECT * FROM composite_versions ORDER BY capability_id,version').all()
+  const packet={type:'json' as const,value:jsonValue({value:'old fixed'}),source:{nodeId:'local',portId:'out-json',runId:'fixture'},createdAt:1}
+  const gui=await runCompositeIsolated({} as never,createProject('nested old').id,stubProviders(),{manifest:root,inputs:new Map([['in-x',[packet]]])})
+  expect(gui.status,JSON.stringify(gui)).toBe('done')
+  expect(gui.outputs).toEqual({y:packet.value})
+  for(const caller of ['cli','mcp']){
+    const received=await success('composite.execute',{capabilityId:root.capabilityId,version:root.version,confirmCost:true,
+      inputs:[{portId:'in-x',value:packet.value}]},caller)
+    await Promise.all(jobs)
+    const stored=getCompositeRun(received.runId)!
+    expect(stored.run.status,JSON.stringify(stored)).toBe('completed')
+    expect(stored.run.outputValues).toEqual({y:packet.value})
+    expect(stored.steps).toHaveLength(1)
+    expect(await success('composite.get',{capabilityId:root.capabilityId,version:root.version},caller)).toMatchObject({manifest:root,contentHash:rootHash})
+  }
+  expect(getDb().prepare('SELECT * FROM composite_versions ORDER BY capability_id,version').all()).toEqual(before)
+},30000)

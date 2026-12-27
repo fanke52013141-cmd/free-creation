@@ -1,0 +1,536 @@
+{
+  "version": 1,
+  "rules": [
+    {
+      "id": "EP-01",
+      "ownerDoc": "docs/EXECUTION_PROTOCOL_SPEC.md",
+      "anchor": "ep-01-身份",
+      "scope": "身份",
+      "implementation": "partial",
+      "status": "open",
+      "tests": [
+        "test/composite-concurrency.test.ts",
+        "test/composite-input-receipt-v2-foundation.test.ts",
+        "test/agent-flow-composite-target.test.ts"
+      ],
+      "evidence": [],
+      "gaps": [
+        "现有定向回归与最终同候选逐项验收尚须关联；真实桌面/CLI/MCP 与对应 E 组以逐行实测为准。"
+      ]
+    },
+    {
+      "id": "EP-02",
+      "ownerDoc": "docs/EXECUTION_PROTOCOL_SPEC.md",
+      "anchor": "ep-02-输入",
+      "scope": "输入",
+      "implementation": "partial",
+      "status": "open",
+      "tests": [
+        "test/composite-effective-input-v2-foundation.test.ts",
+        "test/host-effective-input-plan.test.ts",
+        "test/composite-public-boundary.test.ts"
+      ],
+      "evidence": [],
+      "gaps": [
+        "现有定向回归与最终同候选逐项验收尚须关联；真实桌面/CLI/MCP 与对应 E 组以逐行实测为准。"
+      ]
+    },
+    {
+      "id": "EP-03",
+      "ownerDoc": "docs/EXECUTION_PROTOCOL_SPEC.md",
+      "anchor": "ep-03-输出",
+      "scope": "输出",
+      "implementation": "partial",
+      "status": "open",
+      "tests": [
+        "test/output-source-parity.test.ts",
+        "test/clip-range-roundtrip.test.ts",
+        "test/independent-v2-saved-output-alias.test.ts"
+      ],
+      "evidence": [],
+      "gaps": [
+        "现有定向回归与最终同候选逐项验收尚须关联；真实桌面/CLI/MCP 与对应 E 组以逐行实测为准。"
+      ]
+    },
+    {
+      "id": "EP-04",
+      "ownerDoc": "docs/EXECUTION_PROTOCOL_SPEC.md",
+      "anchor": "ep-04-进度",
+      "scope": "进度",
+      "implementation": "partial",
+      "status": "open",
+      "tests": [
+        "test/flow-graph-router.test.ts",
+        "test/agent-flow-scoped-exits.test.ts",
+        "test/agent-flow-output-set.test.ts"
+      ],
+      "evidence": [],
+      "gaps": [
+        "现有定向回归与最终同候选逐项验收尚须关联；真实桌面/CLI/MCP 与对应 E 组以逐行实测为准。"
+      ]
+    },
+    {
+      "id": "EP-05",
+      "ownerDoc": "docs/EXECUTION_PROTOCOL_SPEC.md",
+      "anchor": "ep-05-副作用",
+      "scope": "副作用",
+      "implementation": "partial",
+      "status": "open",
+      "tests": [
+        "test/retry-loopback-matrix.test.ts",
+        "test/retry-admission-wire.test.ts",
+        "test/retry-persisted-command.test.ts"
+      ],
+      "evidence": [],
+      "gaps": [
+        "现有定向回归与最终同候选逐项验收尚须关联；真实桌面/CLI/MCP 与对应 E 组以逐行实测为准。"
+      ]
+    },
+    {
+      "id": "EP-06",
+      "ownerDoc": "docs/EXECUTION_PROTOCOL_SPEC.md",
+      "anchor": "ep-06-人工决定",
+      "scope": "人工决定",
+      "implementation": "partial",
+      "status": "open",
+      "tests": [
+        "test/agent-flow-human-gate-acceptance.test.ts",
+        "test/agent-flow-human-edited-output.test.ts",
+        "test/local-agent-human-gates.test.ts"
+      ],
+      "evidence": [],
+      "gaps": [
+        "现有定向回归与最终同候选逐项验收尚须关联；真实桌面/CLI/MCP 与对应 E 组以逐行实测为准。"
+      ]
+    },
+    {
+      "id": "EP-07",
+      "ownerDoc": "docs/EXECUTION_PROTOCOL_SPEC.md",
+      "anchor": "ep-07-兼容",
+      "scope": "兼容",
+      "implementation": "partial",
+      "status": "open",
+      "tests": [
+        "test/composite-upgrade.test.ts",
+        "test/composite-semver-access.test.ts",
+        "test/clip-range-roundtrip.test.ts"
+      ],
+      "evidence": [],
+      "gaps": [
+        "现有定向回归与最终同候选逐项验收尚须关联；真实桌面/CLI/MCP 与对应 E 组以逐行实测为准。"
+      ]
+    },
+    {
+      "id": "EP-08",
+      "ownerDoc": "docs/EXECUTION_PROTOCOL_SPEC.md",
+      "anchor": "ep-08-证据",
+      "scope": "证据",
+      "implementation": "partial",
+      "status": "open",
+      "tests": [
+        "test/daily-gate-plan.test.ts",
+        "test/output-source-parity.test.ts",
+        "test/composite-agent-access.test.ts"
+      ],
+      "evidence": [],
+      "gaps": [
+        "现有定向回归与最终同候选逐项验收尚须关联；真实桌面/CLI/MCP 与对应 E 组以逐行实测为准。"
+      ]
+    },
+    {
+      "id": "NC-1.1",
+      "ownerDoc": "NODE_CONTRACT_SPEC.md",
+      "anchor": "11-节点附加功能与快捷操作的判定",
+      "scope": "单节点",
+      "implementation": "partial",
+      "status": "open",
+      "tests": [
+        "test/node-compliance.test.ts"
+      ],
+      "evidence": [],
+      "gaps": [
+        "现有定向回归与最终同候选逐项验收尚须关联；真实桌面/CLI/MCP 与对应 E 组以逐行实测为准。"
+      ]
+    },
+    {
+      "id": "NC-3.1",
+      "ownerDoc": "NODE_CONTRACT_SPEC.md",
+      "anchor": "31-契约版本",
+      "scope": "单节点",
+      "implementation": "partial",
+      "status": "open",
+      "tests": [
+        "test/clip-range-roundtrip.test.ts"
+      ],
+      "evidence": [],
+      "gaps": [
+        "现有定向回归与最终同候选逐项验收尚须关联；真实桌面/CLI/MCP 与对应 E 组以逐行实测为准。"
+      ]
+    },
+    {
+      "id": "NC-4.3",
+      "ownerDoc": "NODE_CONTRACT_SPEC.md",
+      "anchor": "43-cardinality",
+      "scope": "单节点",
+      "implementation": "partial",
+      "status": "open",
+      "tests": [
+        "test/composite-effective-input-v2-foundation.test.ts"
+      ],
+      "evidence": [],
+      "gaps": [
+        "现有定向回归与最终同候选逐项验收尚须关联；真实桌面/CLI/MCP 与对应 E 组以逐行实测为准。"
+      ]
+    },
+    {
+      "id": "NC-4.4",
+      "ownerDoc": "NODE_CONTRACT_SPEC.md",
+      "anchor": "44-json-schema",
+      "scope": "单节点",
+      "implementation": "partial",
+      "status": "open",
+      "tests": [
+        "test/composite-public-boundary.test.ts"
+      ],
+      "evidence": [],
+      "gaps": [
+        "现有定向回归与最终同候选逐项验收尚须关联；真实桌面/CLI/MCP 与对应 E 组以逐行实测为准。"
+      ]
+    },
+    {
+      "id": "NC-4.5",
+      "ownerDoc": "NODE_CONTRACT_SPEC.md",
+      "anchor": "45-ai-节点的失败重试w1",
+      "scope": "单节点",
+      "implementation": "partial",
+      "status": "open",
+      "tests": [
+        "test/retry-loopback-matrix.test.ts"
+      ],
+      "evidence": [],
+      "gaps": [
+        "现有定向回归与最终同候选逐项验收尚须关联；真实桌面/CLI/MCP 与对应 E 组以逐行实测为准。"
+      ]
+    },
+    {
+      "id": "NC-4.6",
+      "ownerDoc": "NODE_CONTRACT_SPEC.md",
+      "anchor": "46-outputsource输出真值来源",
+      "scope": "单节点",
+      "implementation": "partial",
+      "status": "open",
+      "tests": [
+        "test/output-source-parity.test.ts"
+      ],
+      "evidence": [],
+      "gaps": [
+        "现有定向回归与最终同候选逐项验收尚须关联；真实桌面/CLI/MCP 与对应 E 组以逐行实测为准。"
+      ]
+    },
+    {
+      "id": "NC-6.1",
+      "ownerDoc": "NODE_CONTRACT_SPEC.md",
+      "anchor": "61-已连接端口的缺席原因",
+      "scope": "单节点",
+      "implementation": "partial",
+      "status": "open",
+      "tests": [
+        "test/composite-runtime.test.ts"
+      ],
+      "evidence": [],
+      "gaps": [
+        "现有定向回归与最终同候选逐项验收尚须关联；真实桌面/CLI/MCP 与对应 E 组以逐行实测为准。"
+      ]
+    },
+    {
+      "id": "NC-10",
+      "ownerDoc": "NODE_CONTRACT_SPEC.md",
+      "anchor": "10-新增节点检查清单",
+      "scope": "单节点",
+      "implementation": "partial",
+      "status": "open",
+      "tests": [
+        "test/node-compliance.test.ts"
+      ],
+      "evidence": [],
+      "gaps": [
+        "现有定向回归与最终同候选逐项验收尚须关联；真实桌面/CLI/MCP 与对应 E 组以逐行实测为准。"
+      ]
+    },
+    {
+      "id": "NC-11",
+      "ownerDoc": "NODE_CONTRACT_SPEC.md",
+      "anchor": "11-节点身份与产物不变式强制",
+      "scope": "单节点",
+      "implementation": "partial",
+      "status": "open",
+      "tests": [
+        "test/independent-v2-saved-output-alias.test.ts",
+        "test/clip-range-roundtrip.test.ts"
+      ],
+      "evidence": [],
+      "gaps": [
+        "现有定向回归与最终同候选逐项验收尚须关联；真实桌面/CLI/MCP 与对应 E 组以逐行实测为准。"
+      ]
+    },
+    {
+      "id": "NF-4",
+      "ownerDoc": "docs/NODE_FLOW_SPEC.md",
+      "anchor": "4-manifest-契约",
+      "scope": "固定组合",
+      "implementation": "partial",
+      "status": "open",
+      "tests": [
+        "test/composite-manifest.test.ts"
+      ],
+      "evidence": [],
+      "gaps": [
+        "现有定向回归与最终同候选逐项验收尚须关联；真实桌面/CLI/MCP 与对应 E 组以逐行实测为准。"
+      ]
+    },
+    {
+      "id": "NF-5",
+      "ownerDoc": "docs/NODE_FLOW_SPEC.md",
+      "anchor": "5-公开边界",
+      "scope": "固定组合",
+      "implementation": "partial",
+      "status": "open",
+      "tests": [
+        "test/composite-public-boundary.test.ts"
+      ],
+      "evidence": [],
+      "gaps": [
+        "现有定向回归与最终同候选逐项验收尚须关联；真实桌面/CLI/MCP 与对应 E 组以逐行实测为准。"
+      ]
+    },
+    {
+      "id": "NF-6",
+      "ownerDoc": "docs/NODE_FLOW_SPEC.md",
+      "anchor": "6-内部图校验发布门禁",
+      "scope": "固定组合",
+      "implementation": "partial",
+      "status": "open",
+      "tests": [
+        "test/composite-effective-input-v2-foundation.test.ts"
+      ],
+      "evidence": [],
+      "gaps": [
+        "现有定向回归与最终同候选逐项验收尚须关联；真实桌面/CLI/MCP 与对应 E 组以逐行实测为准。"
+      ]
+    },
+    {
+      "id": "NF-7",
+      "ownerDoc": "docs/NODE_FLOW_SPEC.md",
+      "anchor": "7-运行语义",
+      "scope": "固定组合",
+      "implementation": "partial",
+      "status": "open",
+      "tests": [
+        "test/composite-runtime.test.ts",
+        "test/composite-effective-input-v2-foundation.test.ts"
+      ],
+      "evidence": [],
+      "gaps": [
+        "现有定向回归与最终同候选逐项验收尚须关联；真实桌面/CLI/MCP 与对应 E 组以逐行实测为准。"
+      ]
+    },
+    {
+      "id": "NF-8",
+      "ownerDoc": "docs/NODE_FLOW_SPEC.md",
+      "anchor": "8-串联与并联语义",
+      "scope": "固定组合",
+      "implementation": "partial",
+      "status": "open",
+      "tests": [
+        "test/composite-concurrency.test.ts"
+      ],
+      "evidence": [],
+      "gaps": [
+        "现有定向回归与最终同候选逐项验收尚须关联；真实桌面/CLI/MCP 与对应 E 组以逐行实测为准。"
+      ]
+    },
+    {
+      "id": "NF-9",
+      "ownerDoc": "docs/NODE_FLOW_SPEC.md",
+      "anchor": "9-缺席跳过与等待",
+      "scope": "固定组合",
+      "implementation": "partial",
+      "status": "open",
+      "tests": [
+        "test/composite-human-wait.test.ts"
+      ],
+      "evidence": [],
+      "gaps": [
+        "现有定向回归与最终同候选逐项验收尚须关联；真实桌面/CLI/MCP 与对应 E 组以逐行实测为准。"
+      ]
+    },
+    {
+      "id": "NF-11",
+      "ownerDoc": "docs/NODE_FLOW_SPEC.md",
+      "anchor": "11-版本升级与兼容",
+      "scope": "固定组合",
+      "implementation": "partial",
+      "status": "open",
+      "tests": [
+        "test/composite-upgrade.test.ts",
+        "test/composite-semver-access.test.ts"
+      ],
+      "evidence": [],
+      "gaps": [
+        "现有定向回归与最终同候选逐项验收尚须关联；真实桌面/CLI/MCP 与对应 E 组以逐行实测为准。"
+      ]
+    },
+    {
+      "id": "NF-12",
+      "ownerDoc": "docs/NODE_FLOW_SPEC.md",
+      "anchor": "12-副作用计费与外部调用",
+      "scope": "固定组合",
+      "implementation": "partial",
+      "status": "open",
+      "tests": [
+        "test/retry-persisted-composite.test.ts"
+      ],
+      "evidence": [],
+      "gaps": [
+        "现有定向回归与最终同候选逐项验收尚须关联；真实桌面/CLI/MCP 与对应 E 组以逐行实测为准。"
+      ]
+    },
+    {
+      "id": "NF-13.4",
+      "ownerDoc": "docs/NODE_FLOW_SPEC.md",
+      "anchor": "13-作为-agent-flow-能力跨层接口",
+      "scope": "固定组合",
+      "implementation": "partial",
+      "status": "open",
+      "tests": [
+        "test/agent-flow-composite-target.test.ts"
+      ],
+      "evidence": [],
+      "gaps": [
+        "现有定向回归与最终同候选逐项验收尚须关联；真实桌面/CLI/MCP 与对应 E 组以逐行实测为准。"
+      ]
+    },
+    {
+      "id": "AF-8",
+      "ownerDoc": "docs/AGENT_FLOW_SPEC.md",
+      "anchor": "8-路由与流转语义",
+      "scope": "Agent Flow",
+      "implementation": "partial",
+      "status": "open",
+      "tests": [
+        "test/flow-graph-router.test.ts",
+        "test/agent-flow-scoped-exits.test.ts"
+      ],
+      "evidence": [],
+      "gaps": [
+        "现有定向回归与最终同候选逐项验收尚须关联；真实桌面/CLI/MCP 与对应 E 组以逐行实测为准。"
+      ]
+    },
+    {
+      "id": "AF-9",
+      "ownerDoc": "docs/AGENT_FLOW_SPEC.md",
+      "anchor": "9-节点三形态人--ai--人ai",
+      "scope": "Agent Flow",
+      "implementation": "partial",
+      "status": "open",
+      "tests": [
+        "test/agent-flow-human-gate-acceptance.test.ts"
+      ],
+      "evidence": [],
+      "gaps": [
+        "现有定向回归与最终同候选逐项验收尚须关联；真实桌面/CLI/MCP 与对应 E 组以逐行实测为准。"
+      ]
+    },
+    {
+      "id": "AF-10",
+      "ownerDoc": "docs/AGENT_FLOW_SPEC.md",
+      "anchor": "10-最小必要输入",
+      "scope": "Agent Flow",
+      "implementation": "partial",
+      "status": "open",
+      "tests": [
+        "test/host-effective-input-plan.test.ts"
+      ],
+      "evidence": [],
+      "gaps": [
+        "现有定向回归与最终同候选逐项验收尚须关联；真实桌面/CLI/MCP 与对应 E 组以逐行实测为准。"
+      ]
+    },
+    {
+      "id": "AF-11",
+      "ownerDoc": "docs/AGENT_FLOW_SPEC.md",
+      "anchor": "11-交付与资产",
+      "scope": "Agent Flow",
+      "implementation": "partial",
+      "status": "open",
+      "tests": [
+        "test/agent-flow-output-set.test.ts",
+        "test/agent-flow-human-edited-output.test.ts"
+      ],
+      "evidence": [],
+      "gaps": [
+        "现有定向回归与最终同候选逐项验收尚须关联；真实桌面/CLI/MCP 与对应 E 组以逐行实测为准。"
+      ]
+    },
+    {
+      "id": "AF-14",
+      "ownerDoc": "docs/AGENT_FLOW_SPEC.md",
+      "anchor": "14-命令幂等与恢复",
+      "scope": "Agent Flow",
+      "implementation": "partial",
+      "status": "open",
+      "tests": [
+        "test/retry-persisted-command.test.ts"
+      ],
+      "evidence": [],
+      "gaps": [
+        "现有定向回归与最终同候选逐项验收尚须关联；真实桌面/CLI/MCP 与对应 E 组以逐行实测为准。"
+      ]
+    },
+    {
+      "id": "AF-16.2",
+      "ownerDoc": "docs/AGENT_FLOW_SPEC.md",
+      "anchor": "162-归属与记录",
+      "scope": "Agent Flow",
+      "implementation": "partial",
+      "status": "open",
+      "tests": [
+        "test/agent-flow-human-gate-acceptance.test.ts"
+      ],
+      "evidence": [],
+      "gaps": [
+        "现有定向回归与最终同候选逐项验收尚须关联；真实桌面/CLI/MCP 与对应 E 组以逐行实测为准。"
+      ]
+    },
+    {
+      "id": "AF-17",
+      "ownerDoc": "docs/AGENT_FLOW_SPEC.md",
+      "anchor": "17-外部接入cli--mcp",
+      "scope": "Agent Flow",
+      "implementation": "partial",
+      "status": "open",
+      "tests": [
+        "test/local-agent-human-gates.test.ts"
+      ],
+      "evidence": [],
+      "gaps": [
+        "现有定向回归与最终同候选逐项验收尚须关联；真实桌面/CLI/MCP 与对应 E 组以逐行实测为准。"
+      ]
+    },
+    {
+      "id": "AF-19",
+      "ownerDoc": "docs/AGENT_FLOW_SPEC.md",
+      "anchor": "19-日志与验收",
+      "scope": "Agent Flow",
+      "implementation": "partial",
+      "status": "open",
+      "tests": [
+        "test/daily-gate-plan.test.ts"
+      ],
+      "evidence": [],
+      "gaps": [
+        "现有定向回归与最终同候选逐项验收尚须关联；真实桌面/CLI/MCP 与对应 E 组以逐行实测为准。"
+      ]
+    }
+  ]
+}

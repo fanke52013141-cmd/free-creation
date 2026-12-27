@@ -88,9 +88,9 @@ function isProcessing(shape: NodeCardShape): boolean {
 }
 
 /** 只展示正式投影，避免把旧 Schema 的结果当成本次已通过的结果。 */
-export function AiProcessBody({ shape, blockedInput }: NodeBodyProps): React.JSX.Element {
+export function AiProcessBody({ shape, blockedInput, currentOutputs }: NodeBodyProps): React.JSX.Element {
   const config = parseAiProcess(readNodeConfig(shape))
-  const result = Object.values(projectNodeOutputs(shape)).find(
+  const result = Object.values(currentOutputs ?? projectNodeOutputs(shape)).find(
     (value) => value?.kind === 'text' || value?.kind === 'markdown' || value?.kind === 'json'
   )
   const task = config.system.trim()

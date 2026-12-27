@@ -1,5 +1,5 @@
 import { createServer, type Server, type Socket } from 'node:net'
-import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
+import { randomBytes, randomUUID, timingSafeEqual, createHash } from 'node:crypto'
 import {
   chmodSync,
   closeSync,
@@ -114,6 +114,7 @@ export async function startLocalAccessServer(options: {
             token?: unknown
             instanceId?: unknown
             request?: unknown
+            actorProof?: unknown
           }
           const supplied =
             typeof message.token === 'string' ? Buffer.from(message.token) : Buffer.alloc(0)
@@ -138,7 +139,9 @@ export async function startLocalAccessServer(options: {
               : 0
           // 已认证请求按 shared 中的操作元数据覆盖人工确认、长轮询与模型/网络长操作。
           socket.setTimeout(responseTimeoutMs(operationId, requestedWaitMs), () => socket.destroy())
-          const result = await service.dispatch(message.request)
+          const actorScope=typeof message.actorProof==='string'&&/^[a-f0-9]{64}$/.test(message.actorProof)
+            ?createHash('sha256').update(message.actorProof).digest('hex'):undefined
+          const result = await service.dispatch(message.request,actorScope)
           const encoded = JSON.stringify(result)
           if (Buffer.byteLength(encoded) > ACCESS_MAX_BYTES) {
             const effect = ACCESS_OPERATIONS[operationId as AccessOperationId]?.effect

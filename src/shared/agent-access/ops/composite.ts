@@ -135,7 +135,8 @@ export const COMPOSITE_OPERATIONS = {
       .object({
         projectId: z.string().min(1).max(120),
         nodeId: z.string().min(1).max(180),
-        nextManifest: manifest
+        nextManifest: manifest,
+        includeInputContracts: z.boolean().optional()
       })
       .strict()
   },
@@ -388,6 +389,7 @@ export const COMPOSITE_OUTPUTS = {
     .strict(),
   'composite.upgrade.preview': z
     .object({
+      application: z.enum(['blocked','eligible','candidate-only']).optional(),
       previousVersion: semver,
       nextVersion: semver,
       ok: z.boolean(),
@@ -439,6 +441,8 @@ export const COMPOSITE_OUTPUTS = {
                 .strict()
             )
             .max(64),
+          narrowedGroups: z.array(z.object({nodeId:z.string().max(80),portIds:z.array(z.string().max(100)).max(64)}).strict()).max(500).optional(),
+          defaultChanged: z.array(z.object({portId:z.string().max(100),change:z.enum(['added','removed','changed']),callerMustProvide:z.boolean(),connections:z.array(z.object({edgeId:z.string().max(180).optional(),nodeId:z.string().max(180).optional()}).strict()).max(500)}).strict()).max(64).optional(),
           addedRequiredInputs: z.array(z.string().max(100)).max(64),
           breaking: z
             .array(

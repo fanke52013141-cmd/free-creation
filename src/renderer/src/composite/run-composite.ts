@@ -1,3 +1,8 @@
+import { currentCanvasOutputs, prepareTaskRead, relocatedCompositeInputFingerprint } from '../engine/resultFreshness'
+import { checksPublishedInputFingerprint } from '@shared/engine/output-visibility'
+import { readNodeRunRecord } from '../engine/runRecord'
+import { historicalPortGraphs, validateRecoveredPortBoundary } from '@shared/composite/historical-ports'
+import { effectiveCompositeInputIssues } from '@shared/composite/effective-inputs'
 import {
   createShapeId,
   createTLStore,
@@ -40,7 +45,6 @@ import { BackdropShapeUtil } from '../canvas/BackdropShape'
 import { createEdge } from '../canvas/graph'
 import { runNodeManually } from '../engine/executor'
 import { mountIsolatedCompositeTopology } from '../engine/isolated-composite-topology'
-import { projectNodeOutputs } from '../nodes/nodeValues'
 import { OPTIONAL_BRANCH_WAIT, OPTIONAL_BRANCH_WAIT_MESSAGE, PARTIAL_BRANCH_FAILURE } from '@shared/engine/composite-run-contract'
 import { COMPOSITE_DISPATCH_STOPPED, createCompositeDispatchGate } from './dispatch-gate'
 import { readStoredNodeRunStatus } from '@shared/engine/run-status'
@@ -256,11 +260,38 @@ async function execute(
       deadlineAt,
       signal: request.signal,
       onRemoteSubmission: request.onRemoteSubmission,
+      onKnownOutcome: request.onKnownOutcome,
       ...(headless ? { headless: true } : {})
     }
     // The frozen expansion already bounds/validates dependencies. Check every
     // reachable v2 node contract before a sibling can submit external work.
-    const violation = verifyCompositeSnapshotTree(manifest, cachedCapability)
+    // Recover only from proven publications; the in-memory projection never replaces
+    // the manifest hashed for ownership nor the original checkpoint/run identity.
+    for (const graph of historicalPortGraphs(manifest, cachedCapability)) {
+      let intact = false
+      try {
+        const key = compositeVersionKey(graph.capabilityId, graph.version)
+        // Reuse the already verified closure snapshot for a referenced child, even
+        // across nested execution. Standalone/inline recovery needs repository proof.
+        const stored = expansion.versions.get(key) ?? await window.api.composite.versionGet({
+          capabilityId: graph.capabilityId, version: graph.version
+        }).then((evidence) => evidence.ok ? evidence.data : null)
+        intact = Boolean(stored && stored.manifest.capabilityId === graph.capabilityId &&
+          stored.manifest.version === graph.version &&
+          stored.contentHash === await compositeContentHash(stored.manifest) &&
+          stored.contentHash === await compositeContentHash(graph))
+      } catch {
+        // Failure to obtain fixed-version evidence is never a reason to guess ports.
+      }
+      if (!intact || !validateRecoveredPortBoundary(graph, cachedCapability)) {
+        failure = { code: 'STORAGE_INCONSISTENT', phase: 'input' }
+        const reason = '历史节点流缺少可核实的固定端口快照'
+        await finish('failed', { errorCode: failure.code, errorMessage: reason, failurePhase: failure.phase })
+        return { runId, status: 'failed', reason, failure, stepCount: 0 }
+      }
+    }
+    const violation = verifyCompositeSnapshotTree(manifest, cachedCapability) ??
+      effectiveCompositeInputIssues(manifest, cachedCapability, request.inputs)[0]
     if (violation) {
       failure = {
         code: violation.code, phase: 'input', nodeId: violation.nodeId,
@@ -507,7 +538,10 @@ async function execute(
           onRemoteSubmission: () => { unresolvedSubmissions++; runContext.onRemoteSubmission?.() },
           onKnownOutcome: (code) => {
             // TASK_RECOVERABLE identifies a previous job; its final result is not confirmed.
-            if (code && code !== 'TASK_RECOVERABLE') unresolvedSubmissions = Math.max(0, unresolvedSubmissions - 1)
+            if (code && code !== 'TASK_RECOVERABLE') {
+              unresolvedSubmissions = Math.max(0, unresolvedSubmissions - 1)
+              runContext.onKnownOutcome?.(code)
+            }
           },
           onStepFailure: (reason, cancelled) => {
             if (!request.signal?.cancelled) noteFailure(nodeId, reason, cancelled)
@@ -564,6 +598,45 @@ async function execute(
       noteFailure(nodeId, '可选分支在上一执行段失败，未重复执行')
       blocked.add(nodeId)
       for (const child of compositeDownstreamOf(nodeId, predecessors)) blocked.add(child)
+    }
+    // A newly allocated isolated editor has new shape IDs, including virtual input
+    // sources. A completed checkpoint's exact input fingerprint belongs to the old
+    // ID namespace. Verify the stored receipt and reconstruct that fingerprint
+    // before changing the temporary instance; never whitelist resumed output.
+    if (resuming && runtimeVersion === 2) {
+      const consumedSources = new Set([
+        ...manifest.graph.edges.map(edge => edge.from.nodeId),
+        ...manifest.outputs.map(output => output.source.nodeId)
+      ])
+      for (const nodeId of nodeOrder) {
+        const nodeType = nodeTypeById.get(nodeId) ?? ''
+        if (!completedSteps.has(nodeId) || !consumedSources.has(nodeId) ||
+          !checksPublishedInputFingerprint(nodeType)) continue
+        const checkpoint = request.stepOutputs?.[nodeId]
+        const id = shapeByNode.get(nodeId)
+        const shape = id ? runEditor.getShape<NodeCardShape>(id) : undefined
+        const record = shape ? readNodeRunRecord(shape.meta.nodeRun) : null
+        const proof = await readReceipt(nodeId)
+        const validReceipt = Boolean(checkpoint && proof?.run.id === runId && proof.run.status === 'running' &&
+          proof.step?.status === (record?.status === 'skipped' ? 'skipped' : 'completed') &&
+          proof.step.nodeType === nodeType && proof.checkpoint != null &&
+          canonicalFlowJson(proof.checkpoint) === canonicalFlowJson(checkpoint))
+        if (validReceipt && record?.status === 'skipped') continue // Proven skip cannot supply a restored output.
+        let relocated: string | null = null
+        if (validReceipt && record?.status === 'success' && shape && record.inputFingerprint) {
+          const { scope, wait } = prepareTaskRead(runEditor, projectId, [shape.id])
+          if (wait) await wait
+          relocated = relocatedCompositeInputFingerprint(runEditor, shape, record, scope)
+        }
+        if (!relocated || !shape || !record) {
+          failure = { code: 'COMPOSITE_RESUME_INPUT_UNVERIFIED', phase: 'input', nodeId }
+          const reason = '无法核实节点流已完成步骤的原始输入，未重新执行或复用'
+          await finish('failed', { errorCode: failure.code, errorMessage: reason, failurePhase: failure.phase })
+          return { runId, status: 'failed', reason, failure, stepCount: 0 }
+        }
+        if (relocated !== record.inputFingerprint)
+          runEditor.updateShape({id:shape.id,type:'node-card',meta:{nodeRun:{...record,inputFingerprint:relocated}}} as never)
+      }
     }
     // AF-07：续跑跳过已完成步骤（保护已付费任务，不自动重做）。
     for (const nodeId of nodeOrder) {
@@ -745,6 +818,12 @@ async function execute(
       return { runId, status: 'failed', reason, failure, stepCount: successfulSteps }
     }
 
+    const publicSourceIds = manifest.outputs.flatMap(out=>{
+      const id=shapeByNode.get(out.source.nodeId)
+      return succeeded.has(out.source.nodeId) && id ? [id] : []
+    })
+    const {scope:publicReadScope,wait}=prepareTaskRead(runEditor,projectId,publicSourceIds)
+    if(wait)await wait
     const read = (
       nodeId: string,
       portId: string
@@ -755,7 +834,7 @@ async function execute(
       const shapeId = shapeByNode.get(nodeId)
       const shape = shapeId ? runEditor.getShape<NodeCardShape>(shapeId) : undefined
       if (!shape) return undefined
-      return projectNodeOutputs(shape)[portId]
+      return currentCanvasOutputs(runEditor,shape,publicReadScope)[portId]
     }
     const collected = collectCompositeOutputs(manifest, read)
     if (firstFailure) {

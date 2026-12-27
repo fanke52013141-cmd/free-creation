@@ -63,6 +63,8 @@ export const IPC = {
     // O1：协调器可信状态投影（main→renderer，正常模式可用；来源 agent，仅内部）。
     stateProjection: 'flowAgents:stateProjection',
     run: 'flow-agents:run',
+    adoptionPreview:'flow-agents:adoption-preview',
+    adoptionReceipt:'flow-agents:adoption-receipt',
     inspect: 'flow-agents:inspect',
     // 流程总览（只读投影）：与外部 flowRun.overview 同一 CoordinationStore.overview 实现。
     overview: 'flow-agents:overview',
@@ -1334,7 +1336,7 @@ export type GatewayEvent =
   | { kind: 'chat-reasoning'; taskId: string; text: string }
   | { kind: 'chat-image'; taskId: string; image: import('../types').ChatImageAttachment }
   | { kind: 'chat-done'; taskId: string }
-  | { kind: 'chat-error'; taskId: string; error: string }
+  | { kind: 'chat-error'; taskId: string; error: string; dispatchEvidence?: 'local-not-sent' }
   | { kind: 'video-status'; taskId: string; status: string; message?: string }
   | {
       kind: 'video-done'

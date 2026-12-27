@@ -1,7 +1,6 @@
-import { isLegacyArchivedExecutionResult } from '@shared/engine/archived-execution-result'
+import { visibleOutputs } from '@shared/engine/output-visibility'
 import type { NodeCardShape } from '../canvas/NodeCardShape'
 import { getNodeType } from './registry'
-import { readNodeRunRecord } from '../engine/runRecord'
 import type {
   GenParamSummary,
   MediaResultCollection,
@@ -17,7 +16,6 @@ import {
 
 import type { RawNodeOutputs } from '@shared/engine/values'
 export type { NodeValue, RawNodeOutputs, MediaNodeValue } from '@shared/engine/values'
-import { readPinnedOutputs } from '@shared/engine/deterministic-projections'
 export { readPinnedOutputs } from '@shared/engine/deterministic-projections'
 export {
   parseStoredNodeValue,
@@ -96,88 +94,12 @@ export function parseNodeExtra(stored: unknown): Record<string, unknown> {
  * 用户改完即真值，与运行无关——这类节点此前被同一个闸门误伤：空正文点一次「运行」得到
  * skipped，之后照常用双击填好正文，下游却永远读不到，卡片上状态点还显示「未运行」。
  */
-interface CachedOutputProjection {
-  nodeType: unknown
-  text: unknown
-  config: unknown
-  mediaId: unknown
-  mediaPath: unknown
-  storyboardFrameRefs: unknown
-  storyboardFrameTakes: unknown
-  pinnedOutput: unknown
-  nodeResult: unknown
-  nodeExtra: unknown
-  nodeRun: unknown
-  nodeRunStatus: unknown
-  outputs: RawNodeOutputs
-}
-
-const outputProjectionCache = new WeakMap<
-  NodeCardShape['props'],
-  WeakMap<NodeCardShape['meta'], CachedOutputProjection>
->()
-
-export function projectNodeOutputs(shape: NodeCardShape): RawNodeOutputs {
-  const nodeRun = shape.meta?.nodeRun
-  const nodeRunStatus =
-    nodeRun && typeof nodeRun === 'object' ? (nodeRun as { status?: unknown }).status : undefined
-  let byMeta = outputProjectionCache.get(shape.props)
-  const cached = byMeta?.get(shape.meta)
-  if (
-    cached &&
-    cached.nodeType === shape.props.nodeType &&
-    cached.text === shape.props.text &&
-    cached.config === shape.props.config &&
-    cached.mediaId === shape.props.mediaId &&
-    cached.mediaPath === shape.props.mediaPath &&
-    cached.storyboardFrameRefs === shape.meta?.storyboardFrameRefs &&
-    cached.storyboardFrameTakes === shape.meta?.storyboardFrameTakes &&
-    cached.pinnedOutput === shape.meta?.pinnedOutput &&
-    cached.nodeResult === shape.meta?.nodeResult &&
-    cached.nodeExtra === shape.meta?.nodeExtra &&
-    cached.nodeRun === nodeRun &&
-    cached.nodeRunStatus === nodeRunStatus
-  ) {
-    return cached.outputs
-  }
+export function projectNodeVisibility(shape: NodeCardShape, options: {stale?:boolean; projectId?:string}={}): ReturnType<typeof visibleOutputs> {
   const spec = getNodeType(shape.props.nodeType)
-  const pinned = readPinnedOutputs(shape.meta?.pinnedOutput)
-  let result: RawNodeOutputs
-  if (pinned) {
-    result = pinned
-  } else if (isLegacyArchivedExecutionResult(shape)) {
-    result = {}
-  } else if (spec?.projectsCommittedHistory) {
-    // A new turn does not revoke a previously committed handoff. The spec must
-    // project only immutable or completed history, never the in-flight partial.
-    result = spec.projectOutputs?.(shape) ?? {}
-  } else if (spec?.outputSource !== 'document') {
-    const lastRun = readNodeRunRecord(nodeRun)
-    if (lastRun && lastRun.status !== 'success') return {}
-    result = spec?.projectOutputs?.(shape) ?? {}
-  } else {
-    result = spec?.projectOutputs?.(shape) ?? {}
-  }
-  if (!byMeta) {
-    byMeta = new WeakMap()
-    outputProjectionCache.set(shape.props, byMeta)
-  }
-  byMeta.set(shape.meta, {
-    nodeType: shape.props.nodeType,
-    text: shape.props.text,
-    config: shape.props.config,
-    mediaId: shape.props.mediaId,
-    mediaPath: shape.props.mediaPath,
-    storyboardFrameRefs: shape.meta?.storyboardFrameRefs,
-    storyboardFrameTakes: shape.meta?.storyboardFrameTakes,
-    pinnedOutput: shape.meta?.pinnedOutput,
-    nodeResult: shape.meta?.nodeResult,
-    nodeExtra: shape.meta?.nodeExtra,
-    nodeRun,
-    nodeRunStatus,
-    outputs: result
+  return visibleOutputs(shape,spec?.outputSource,()=>spec?.projectOutputs?.(shape)??{},{
+    ...options,committedHistory:spec?.projectsCommittedHistory
   })
-  return result
 }
-
-/** A pinned snapshot is independent of later runs/candidate selection and survives reopening. */
+export function projectNodeOutputs(shape: NodeCardShape): RawNodeOutputs {
+  return projectNodeVisibility(shape).outputs
+}

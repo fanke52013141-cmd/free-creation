@@ -10,12 +10,12 @@ export function readStoredNodeRunStatus(value: unknown): StoredNodeRunStatus | n
     inputs?: unknown
   }
   if (
-    typeof record.runId !== 'string' ||
+    typeof record.runId !== 'string' || !record.runId.trim() ||
     typeof record.status !== 'string' ||
     !['running', 'success', 'failed', 'skipped', 'cancelled'].includes(record.status) ||
-    typeof record.startedAt !== 'number' ||
+    typeof record.startedAt !== 'number' || !Number.isFinite(record.startedAt) ||
     !record.inputs ||
-    typeof record.inputs !== 'object'
+    typeof record.inputs !== 'object' || Array.isArray(record.inputs)
   )
     return null
   return record.status as StoredNodeRunStatus

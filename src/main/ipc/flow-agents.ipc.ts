@@ -1,3 +1,5 @@
+import { z } from 'zod'
+import { AdoptionQuerySchema } from '../../shared/agent-flow/coordination'
 import { admitAgentModel } from '../agent-flow/admitted-model'
 import { graphCanvasVersion } from '../agent-flow/graph-canvas-version'
 import type { BrowserWindow } from 'electron'
@@ -304,7 +306,7 @@ export function registerFlowAgentsIpc(
   const preflightKey = (projectId: string, nodeId: string, requestId: string): string =>
     JSON.stringify([projectId, nodeId, requestId])
   for (const phase of [
-    'run',
+    'run','adoptionPreview','adoptionReceipt',
     'build',
     'review',
     'inspect',
@@ -323,7 +325,7 @@ export function registerFlowAgentsIpc(
       const dispatch = phase === 'pause' ? FlowDispatchControlSchema.safeParse(raw) : null
       const query = stop ?? dispatch ?? FlowAgentQuerySchema.safeParse(
         [
-          'run',
+          'run','adoptionPreview','adoptionReceipt',
           'cooperate',
           'build',
           'review',
@@ -375,8 +377,13 @@ export function registerFlowAgentsIpc(
         if (preflight) preflight.cancelled = true
         if (phase === 'run') {
           const run = FlowAgentRunSchema.safeParse(raw)
-          if (run.success && run.data.runOrigin)
+          if (!run.success || run.data.runOrigin || run.data.receiptActorScope)
             throw new AgentRuntimeError('AGENT_INPUT_INVALID', 'validation')
+          const history=run.success&&run.data.action==='continue'?host.continuationReceipt(run.data):null
+          if(history){
+            emitGatewayEvent('agent.desktop.completed','画布 Agent 历史回执已读取',context,{status:'success',attributes:{phase,action}})
+            return {ok:true,data:history}
+          }
           if (run.success && ['start', 'continue'].includes(run.data.action)) {
             const key = preflightKey(run.data.projectId, run.data.nodeId, run.data.requestId)
             if (preflightAdmissions.has(key))
@@ -405,7 +412,11 @@ export function registerFlowAgentsIpc(
             await assertReviewToolCalling(request.data.projectId, request.data.nodeId)
         }
         const data =
-          phase === 'stageRework'
+          phase === 'adoptionPreview'
+            ? host.previewAdoption(parseAdoptionPreview(raw))
+            : phase === 'adoptionReceipt'
+              ? host.continuationReceipt(parseAdoptionReceipt(raw,context))
+              : phase === 'stageRework'
             ? host.reworkStage(query.data, String((raw as { stageKey?: unknown }).stageKey ?? ''))
             : phase === 'stageReworkPreview'
               ? host.previewStageRework(
@@ -423,14 +434,7 @@ export function registerFlowAgentsIpc(
                 : phase === 'build'
                   ? await builder.handle(raw)
                   : phase === 'run'
-                    ? // P0-2/P0-3：这条通道只对可信渲染器开放（上方已校验 sender/主框架），
-                      // 因此 continue 可以标记为"人在 GUI 上亲自确认"，不需要再次弹确认框。
-                      await host.run(
-                        (raw as { action?: unknown }).action === 'continue' &&
-                        (raw as { dispatchResume?: unknown }).dispatchResume !== true
-                          ? { ...(raw as Record<string, unknown>), humanConfirmed: 'gui' }
-                          : raw
-                      )
+                    ? await host.run(raw)
                     : phase === 'cooperate'
                       ? await host.cooperate(raw)
                       : phase === 'collaboration'
@@ -673,6 +677,8 @@ export function registerFlowAgentsIpc(
   // 外部 run/pause/stop/build/review 一律经由它调用；另建实例会出现两个权威并互相覆盖事实。
   publishFlowAgentAccessPort({
     run: (raw) => host.run(raw),
+    previewAdoption:(query)=>host.previewAdoption(query),
+    continuationReceipt:(input)=>host.continuationReceipt(input),
     inspect: (query) => host.inspect(query),
     pause: (query) => host.pause(query),
     stop: (query) => host.stop(query),
@@ -699,4 +705,16 @@ export function registerFlowAgentsIpc(
     listGraphPreviews: (projectId) => builder.listGraphPreviews(projectId)
   })
   return host
+}
+
+function parseAdoptionReceipt(raw:unknown,context:{traceId:string;spanId:string}):import('../../shared/agent-flow/desktop-tasks').FlowAgentRun {
+  const input=AdoptionQuerySchema.extend({eventId:z.string().min(1).max(128).regex(/^[a-zA-Z0-9_.:-]+$/)}).strict().safeParse(raw)
+  if(!input.success)throw new AgentRuntimeError('AGENT_INPUT_INVALID','validation')
+  return {...input.data,...context,requestId:input.data.eventId,action:'continue'}
+}
+
+function parseAdoptionPreview(raw:unknown):import('../../shared/agent-flow/coordination').AdoptionQuery {
+  const parsed=AdoptionQuerySchema.safeParse(raw)
+  if(!parsed.success)throw new AgentRuntimeError('AGENT_INPUT_INVALID','validation')
+  return parsed.data
 }

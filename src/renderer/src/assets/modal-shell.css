@@ -309,3 +309,10 @@
 .modal-shell :is(.modal-btn-secondary, .modal-btn-danger, .modal-shell-close):active:not(:disabled) {
   background: var(--control-pressed);
 }
+
+/* Exact human adoption: keep full content scrollable at narrow desktop sizes. */
+.adoption-candidates, .adoption-candidates section { min-width:0; width:100%; overflow-wrap:anywhere; }
+.adoption-candidates { display:grid; gap:12px; }
+.adoption-candidates section { box-sizing:border-box; border:1px solid var(--border); border-radius:8px; padding:12px; }
+.adoption-candidates pre, .adoption-external-message { white-space:pre-wrap; overflow-wrap:anywhere; word-break:break-word; min-width:0; max-width:100%; }
+.adoption-candidates img, .adoption-candidates video, .adoption-candidates audio { display:block; max-width:100%; height:auto; }
