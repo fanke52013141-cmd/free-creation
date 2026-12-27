@@ -1751,3 +1751,10 @@ V2 重试：同一 AI 处理意图复用本地请求关联号；允许的退避�
 - 验证只派生内存副本，不写 manifest、摘要、迁移或 checkpoint；已完成步骤沿用归属与 CAS 核对，不重新提交模型。测试在临时数据库使用本地素材、模拟输入等待和替代供应商计数；真实桌面与传输层、真人批准未替代验收。
 
 - 节点流恢复与输出权威交叉：隔离恢复将旧输入来源 ID 映射到本次独立编辑器 ID。已完成且还会被内部边/公开输出消费的指纹受控步骤，先按已认领运行和执行代读原步骤及 checkpoint 回执；按原端口/次序/值与固定契约回构旧指纹，完全相同才允许临时实例重映射。缺证、值变化和旧指纹不符以 `COMPOSITE_RESUME_INPUT_UNVERIFIED` / input 失败，沿用 `composite.run.failed`，不派发新步骤，不写回原 checkpoint，不记录原值或指纹正文。复用同一固定版与等待修订，不修改普通画布的陈旧输出规则。
+
+- NF-6.2 固定素材：按真实 source-only 端口和首条 mediaRef 的类型记录是否可消费，处理卡旧结果或错误 MIME 不能替代输入。确定缺席的必填消费方沿用 `REQUIRED_INPUT_UNBOUND / INPUT_REQUIRED`，显式坏引用沿用 `PORT_TYPE_MISMATCH`；复用发布拒绝及既有运行 input/failed 事件，错误只定位固定实例/端口，零内部步骤，不记录媒体路径、原 MIME 字符串或字节内容。
+
+### V2 图出口与审核返工的轮次区分
+
+- scoped-v2 的正式出口及历史回放区分图循环轮次与当前专家审核返工尝试；必须匹配持久审核任务、审核修订及固定产物。错误沿用 `AGENT_OUTPUT_UNVERIFIED` / `graph-exits` 与既有 `agent.coordination.*` 终态；审核、模型和命令继续复用现有生命周期，不新增日志字段、网络派发、授权或公开操作，正文不入日志。
+- 回归证据：`test/agent-flow-short-ad-acceptance.test.ts`「repairs a rejected character only」真实隔离主控、HTTP 模型替身、正式命令台账；保留角色两次、兄弟各一次，增加审核任务/轮次/固定版本错配拒绝与同请求/冷重启零新派发。无付费调用或真人批准；原生三入口及完整门禁独立验收。

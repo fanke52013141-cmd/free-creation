@@ -16,6 +16,8 @@ import {createCompositeRun,recordCompositeRunStep,recordCompositeStepOutput,fini
 import {buildFlowEditor,fullModelCatalogApi,installWindowApi,stubProviders,resetEnginePhase,bindSaveCoordinator} from './helpers/flowHarness'
 import {registerAllNodeTypes} from './helpers/registerNodes'
 import type {CompositeManifest} from '@shared/composite/manifest'
+import {getVerifiedCompositeVersion} from '../src/main/store/composite.repo'
+import {publishCurrentRetryComposite} from './helpers/retryCompositePublication'
 beforeAll(()=>{registerAllNodeTypes();bindSaveCoordinator()})
 it.each(['ordinary','loop','composite','loop-composite'] as const)('only queries the existing operation after host ACK loss and rejects changed intent: %s',async which=>{
  const dir=mkdtempSync(join(tmpdir(),'v2-known-original-')),env=process.env.CANVAS_DATA_DIR
@@ -25,6 +27,7 @@ it.each(['ordinary','loop','composite','loop-composite'] as const)('only queries
  const addr=server.address();if(!addr||typeof addr==='string')throw Error('not bound')
  const ls=new Set<(e:Record<string,unknown>)=>void>();const ok=<T>(data:T)=>Promise.resolve({ok:true,data})
  const api={...fullModelCatalogApi(),composite:{
+ versionGet:({capabilityId,version}:{capabilityId:string;version:string})=>ok(getVerifiedCompositeVersion(capabilityId,version)),
  runStart:(x:Parameters<typeof createCompositeRun>[0])=>ok(createCompositeRun(x)),runStep:(x:Parameters<typeof recordCompositeRunStep>[0])=>ok(recordCompositeRunStep(x)),runStepOutput:(x:Parameters<typeof recordCompositeStepOutput>[0])=>ok(recordCompositeStepOutput(x)),
  runFinish:(x:Parameters<typeof finishCompositeRun>[0])=>ok(finishCompositeRun(x)),runGet:(x:Parameters<typeof readCompositeReceipt>[0])=>ok(readCompositeReceipt(x))},
  gateway:{onEvent:(f:(e:Record<string,unknown>)=>void)=>{ls.add(f);return()=>ls.delete(f)},chatCancel:async()=>ok(true),chatStart:async()=>{
@@ -39,9 +42,10 @@ it.each(['ordinary','loop','composite','loop-composite'] as const)('only queries
     outputs:[{id:'json',type:'json',label:'answer',required:true,cardinality:'one',source:{nodeId:'ai',portId:'out-json'}}],
     graph:{nodes:[{id:'ai',nodeType:'ai-process',contractVersion:1,title:'fixture',dx:0,dy:0,w:340,h:240,config:JSON.stringify(cfg)}],edges:[]}}
    const composite=which.includes('composite'),loop=which.includes('loop'),cid='shape:consumer',lid='shape:loop',sid='shape:src'
+   const fixed=composite?await publishCurrentRetryComposite(inner):null
    const h=buildFlowEditor([{id:sid,nodeType:'structured',text:JSON.stringify([{id:'one'}]),config:{schema:{id:'list.items',version:1}}},
      ...(loop?[{id:lid,nodeType:'iterate',config:{runMode:'all'}}]:[]),
-     {id:cid,nodeType:composite?'composite':'ai-process',config:composite?{manifest:inner}:cfg,meta:composite?{compositeManifest:inner}:{}}],
+     {id:cid,nodeType:composite?'composite':'ai-process',config:fixed?{ref:fixed.ref}:cfg,meta:fixed?{compositeManifest:fixed.manifest}:{}}],
      [...(loop?[{from:sid,fromPort:'out-json',to:lid,toPort:'in-list'}]:[]),{from:loop?lid:sid,fromPort:loop?'out-item':'out-json',to:cid,toPort:'in-json'}])
    const file=saveProject({id:p.id,graph:deriveGraph(h.editor),tldrawSnapshot:{store:Object.fromEntries(h.shapes)}})!
    const id=(loop?lid:cid),bind=Date.now()+":"+randomUUID(),input={projectId:p.id,nodeIds:[id],expectedGraphVersion:file.graphVersion,mode:'single',confirmPaidRerun:true}

@@ -227,19 +227,40 @@ describe('组合能力 manifest（P1 契约）', () => {
     expect(issues()).toEqual([expect.objectContaining({ code: 'SCHEMA_INCOMPATIBLE' })])
   })
 
-  it('按媒体 MIME 判断固定输入能否满足必填端口', () => {
+  it('按媒体 MIME 判断固定输入能否满足必填端口：真实资产源与真实处理端口', () => {
     const manifest = characterDesign()
-    const node = manifest.graph.nodes[2]
-    node.ports = [{
-      id: 'in-audio', name: '音频', dir: 'in', type: 'audio',
-      required: true, cardinality: 'one'
-    }]
-    node.mediaRefs = [{ mediaId: 'asset-1', mediaPath: 'assets/asset-1', mime: 'audio/wav' }]
-    const missing = () => validateCompositeManifest(manifest).issues.some(({ code }) =>
-      code === 'REQUIRED_INPUT_UNBOUND'
-    )
+    manifest.inputs = []
+    manifest.graph.nodes = [
+      {id:'source',nodeType:'audio',contractVersion:3,title:'音频素材',dx:0,dy:0,w:340,h:260,
+        ports:[{id:'out-audio',name:'音频',dir:'out',type:'audio',required:true,cardinality:'one'}],
+        mediaRefs:[{mediaId:'asset-1',mediaPath:'assets/asset-1',mime:'audio/wav'}]},
+      {id:'trim',nodeType:'silence-trim',contractVersion:1,title:'去气口',dx:380,dy:0,w:340,h:260,
+        ports:[{id:'in-audio',name:'音频',dir:'in',type:'audio',required:true,cardinality:'one'},
+          {id:'out-audio',name:'结果',dir:'out',type:'audio',required:true,cardinality:'one'}]}
+    ]
+    manifest.dependencies=[{kind:'node',id:'audio',contractVersion:3},{kind:'node',id:'silence-trim',contractVersion:1}]
+    manifest.graph.edges=[{from:{nodeId:'source',portId:'out-audio'},to:{nodeId:'trim',portId:'in-audio'}}]
+    manifest.outputs=[{id:'audio',label:'结果',type:'audio',required:true,cardinality:'one',source:{nodeId:'trim',portId:'out-audio'}}]
+    const missing = () => validateCompositePublication(manifest).issues.some(({code})=>code==='REQUIRED_INPUT_UNBOUND')
+    // Preserve the original meaningful positive/negative contract, now using an
+    // actual immutable asset source feeding an actual registered required input.
     expect(missing()).toBe(false)
-    node.mediaRefs[0].mime = 'image/png'
+    expect(validateCompositePublication(manifest)).toEqual({ok:true,issues:[]})
+    manifest.graph.nodes[0]!.mediaRefs![0]!.mime='image/png'
+    expect(missing()).toBe(true)
+    expect(validateCompositePublication(manifest)).toMatchObject({ok:false,issues:expect.arrayContaining([
+      expect.objectContaining({code:'REQUIRED_INPUT_UNBOUND',nodeId:'trim',portId:'in-audio'})
+    ])})
+  })
+  it('同 MIME 不能让伪造的处理卡端口抵消必填缺口（旧 MIME 测试反例应保留）', () => {
+    const manifest=characterDesign()
+    const node=manifest.graph.nodes[2]!
+    node.ports=[{id:'in-audio',name:'音频',dir:'in',type:'audio',required:true,cardinality:'one'}]
+    node.mediaRefs=[{mediaId:'asset-1',mediaPath:'assets/asset-1',mime:'audio/wav'}]
+    // image-gen never consumes an in-audio port; its retained media is not input.
+    const missing=()=>validateCompositeManifest(manifest).issues.some(({code})=>code==='REQUIRED_INPUT_UNBOUND')
+    expect(missing()).toBe(true)
+    node.mediaRefs[0]!.mime='image/png'
     expect(missing()).toBe(true)
   })
   it('人物设计示例可解析，结构校验通过', () => {

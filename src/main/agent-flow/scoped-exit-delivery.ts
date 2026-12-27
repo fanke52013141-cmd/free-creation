@@ -29,10 +29,40 @@ export function scopedExitRefs(run: CoordinationRun): AgentFlowAssetRef[] {
       !['agent', 'human-task', 'capability'].includes(node.kind)
     )
       return invalid()
-    const carrier = bodies.find((info) => info.body.has(nodeId))?.carrierId ?? nodeId
+    const body = bodies.find((info) => info.body.has(nodeId))
+    const carrier = body?.carrierId ?? nodeId
     const round = run.loopIterations?.[carrier] ?? 1
     const child = run.children.findLast((entry) => entry.nodeId === nodeId)
     const scope = child?.effectiveInputPlan?.receipt.scope
+    const reviews = (run.reviews ?? []).filter((cycle) => cycle.responsibleNodeId === nodeId)
+    // Graph iteration and specialist review attempts are separate counters. The
+    // latter can advance only for the accepted, persisted rework of this exact
+    // non-loop Agent. Never let a higher scope round alone prove a current delivery.
+    const reworks = reviews.filter((cycle) => cycle.round !== 0 || cycle.reworkTaskId !== undefined)
+    let inputRound = round
+    if (reworks.length) {
+      const [cycle] = reworks
+      const review = nodes.get(cycle.nodeId)
+      if (
+        reworks.length !== 1 ||
+        node.kind !== 'agent' ||
+        node.loop ||
+        body ||
+        round !== 1 ||
+        review?.kind !== 'review' ||
+        review.review?.rejectPolicy !== 'rework' ||
+        !Number.isInteger(cycle.round) ||
+        cycle.round < 1 ||
+        cycle.round > review.review.maxReworks ||
+        !child ||
+        cycle.reworkTaskId !== child.taskId ||
+        cycle.state !== 'passed' ||
+        !cycle.decision?.passed ||
+        cycle.decision.reviewRevision !== cycle.round
+      )
+        return invalid()
+      inputRound = cycle.round + 1
+    }
     if (
       !child ||
       child.state !== 'completed' ||
@@ -40,13 +70,12 @@ export function scopedExitRefs(run: CoordinationRun): AgentFlowAssetRef[] {
       (child.round ?? 1) !== round ||
       !scope ||
       scope.taskId !== child.taskId ||
-      scope.round !== round ||
+      scope.round !== inputRound ||
       scope.runId !== run.taskId ||
       scope.stageKey !== nodeId ||
       scope.projectId !== run.projectId
     )
       return invalid()
-    const reviews = (run.reviews ?? []).filter((cycle) => cycle.responsibleNodeId === nodeId)
     if (node.professional) {
       const accepted = child.professionalDelivery?.binding
       if (
@@ -75,6 +104,8 @@ export function scopedExitRefs(run: CoordinationRun): AgentFlowAssetRef[] {
       if (
         cycle.state !== 'passed' ||
         !cycle.decision?.passed ||
+        cycle.decision.reviewNodeId !== cycle.nodeId ||
+        cycle.decision.reviewRevision !== cycle.round ||
         canonicalFlowJson(cycle.decision.subjects) !== canonicalFlowJson(child.outputs)
       )
         return invalid()

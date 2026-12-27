@@ -7,7 +7,7 @@ import {
   planCompositeInputBindings
 } from '../src/shared/composite/runtime'
 import { projectCompositeOutputs } from '../src/shared/composite/outputs'
-import { validateCompositeManifest } from '../src/shared/composite/validate'
+import { validateCompositeManifest, validateCompositePublication } from '../src/shared/composite/validate'
 import { compositeExecutor } from '../src/shared/engine/executors/composite'
 import type { NodeExecutionContext } from '../src/shared/engine/executor-types'
 import type { NodeValue } from '../src/shared/engine/values'
@@ -275,25 +275,46 @@ describe('W3 输出收集 · 多输出与媒体产物', () => {
 })
 
 describe('W3 发布校验 · 媒体资产固定输入', () => {
-  it('资产节点 mediaRefs 可满足必填媒体输入：无公开输入也可发布', () => {
-    const base = multiManifest()
-    const manifest = multiManifest({
-      inputs: [],
-      graph: {
-        nodes: base.graph.nodes.map((node) =>
-          node.id === 'n1'
-            ? {
-                ...node,
-                mediaRefs: [{ mediaId: 'm-asset', mediaPath: 'projects/asset.png', mime: 'image/png' }]
-              }
-            : node
-        ),
-        edges: []
-      }
+  it('资产节点 mediaRefs 可满足必填媒体输入：无公开输入也可发布（真实素材源连处理节点）', () => {
+    const manifest = multiManifest({ inputs: [] })
+    const crop=manifest.graph.nodes[0]!
+    crop.nodeType='image-crop'
+    crop.contractVersion=2
+    crop.title='裁剪'
+    manifest.graph.nodes[2]!.text='{}'
+    manifest.graph.nodes.unshift({
+      id:'fixed-image',nodeType:'image',contractVersion:3,title:'固定素材',
+      dx:-380,dy:0,w:340,h:260,
+      ports:[{id:'out-image',name:'图',dir:'out',type:'image',required:true,cardinality:'one'}],
+      mediaRefs:[{mediaId:'m-asset',mediaPath:'projects/asset.png',mime:'image/png'}]
     })
-    const result = validateCompositeManifest(manifest)
-    expect(result.issues.filter((issue) => issue.code === 'REQUIRED_INPUT_UNBOUND')).toEqual([])
-    expect(result.ok).toBe(true)
+    manifest.graph.edges=[{from:{nodeId:'fixed-image',portId:'out-image'},to:{nodeId:'n1',portId:'in-image'}}]
+    manifest.dependencies=manifest.graph.nodes.map(node=>({kind:'node',id:node.nodeType,contractVersion:node.contractVersion}))
+    const result=validateCompositePublication(manifest)
+    // Same no-public-input positive, but actually satisfy the downstream contract
+    // from a registered source. A retained result on image-gen is not an input.
+    expect(result.issues.filter(issue=>issue.code==='REQUIRED_INPUT_UNBOUND')).toEqual([])
+    expect(result.ok,JSON.stringify(result.issues)).toBe(true)
+    expect(manifest.inputs).toEqual([])
+    delete manifest.graph.nodes[0]!.mediaRefs
+    expect(validateCompositePublication(manifest)).toMatchObject({ok:false,issues:expect.arrayContaining([
+      expect.objectContaining({code:'REQUIRED_INPUT_UNBOUND',nodeId:'n1',portId:'in-image'})
+    ])})
+  })
+
+  it('旧处理卡的同 MIME 产物 mediaRefs 不得冒充必填输入', () => {
+    const base=multiManifest()
+    const manifest=multiManifest({
+      inputs:[],
+      graph:{nodes:base.graph.nodes.map(node=>node.id==='n1'?{...node,
+        mediaRefs:[{mediaId:'m-asset',mediaPath:'projects/asset.png',mime:'image/png'}]
+      }:node),edges:[]}
+    })
+    const result=validateCompositeManifest(manifest)
+    expect(result.issues.filter(issue=>issue.code==='REQUIRED_INPUT_UNBOUND')).toEqual([
+      expect.objectContaining({code:'REQUIRED_INPUT_UNBOUND',path:'graph.nodes.n1'})
+    ])
+    expect(result.ok).toBe(false)
   })
 
   it('无 mediaRefs 的必填媒体输入仍被拒绝（不豁免未知来源）', () => {

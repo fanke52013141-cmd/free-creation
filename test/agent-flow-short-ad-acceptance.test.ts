@@ -17,6 +17,8 @@ import { startChat } from '../src/main/gateway/chat'
 import { SqliteModelHost } from '../src/main/model-host/sqlite-model-host'
 import { FlowSkillStore, BUILTIN_FLOW_SKILLS } from '../src/main/agent-flow/skill-store'
 import { canonicalFlowJson } from '../src/shared/agent-flow/semantic-revision'
+import { scopedExitRefs } from '../src/main/agent-flow/scoped-exit-delivery'
+import type { CoordinationRun } from '../src/main/agent-flow/coordination-store'
 import { admitHumanTaskSubmission } from '../src/shared/agent-flow/human-task-submission'
 import { readHumanTaskView } from '../src/shared/agent-flow/human-task-view'
 import { HumanTaskInstanceSchema } from '../src/shared/agent-flow/node-contracts'
@@ -1219,6 +1221,62 @@ it('repairs a rejected character only; committed set and prop siblings each exec
   const approved = stage('actor')[1].receipt.outputRefs[0]
   expect(done.refs).not.toContainEqual(rejected)
   expect(done.refs).toContainEqual(approved)
+  expect(done.refs).toEqual([
+    approved,
+    ...stage('set')[0].receipt.outputRefs,
+    ...stage('prop')[0].receipt.outputRefs
+  ])
+
+  const saved = f.coordinator.store.byTask(projectId, done.task.taskId)!
+  const currentActor = (run: CoordinationRun) =>
+    run.children.find((child) => child.nodeId === shapeId('actor'))!
+  const currentReview = (run: CoordinationRun) =>
+    run.reviews!.find((review) => review.nodeId === shapeId('actor-audit'))!
+  const actor = currentActor(saved)
+  const reviewed = currentReview(saved)
+  expect(actor.round ?? 1).toBe(1)
+  expect(actor.effectiveInputPlan?.receipt.scope).toMatchObject({ round: 2, taskId: actor.taskId })
+  expect(reviewed).toMatchObject({
+    round: 1, reworkTaskId: actor.taskId, state: 'passed',
+    decision: { reviewRevision: 1, subjects: [approved], passed: true }
+  })
+  expect(reviewed.originalInputs).toEqual([rejected])
+  expect(actor.professionalDelivery?.evidenceId).toBe(reviewed.decision?.reviewId)
+  expect(scopedExitRefs(saved)).toEqual(done.refs)
+  // Reproduce crossed review/graph rounds using isolated copies of the actual
+  // terminal facts, not a different caller-side mock graph.
+  const badReceipts: Array<(copy: CoordinationRun) => void> = [
+    (copy) => { currentActor(copy).effectiveInputPlan!.receipt.scope.round = 1 },
+    (copy) => { currentActor(copy).round = 2 },
+    (copy) => { currentReview(copy).reworkTaskId = 'old-task' },
+    (copy) => { delete currentReview(copy).reworkTaskId },
+    (copy) => { currentReview(copy).decision!.reviewRevision = 0 },
+    (copy) => { currentReview(copy).decision!.subjects = [rejected] },
+    (copy) => { currentReview(copy).state = 'rejected' }
+  ]
+  for (const mutate of badReceipts) {
+    const copy = structuredClone(saved)
+    mutate(copy)
+    expect(() => scopedExitRefs(copy)).toThrowError('AGENT_OUTPUT_UNVERIFIED')
+  }
+  const count = () => [p.vendor.length, p.audit.length, p.requests.length, f.observed.length]
+  const beforeReplay = count()
+  const replay = await f.start()
+  expect(replay.task.taskId).toBe(done.task.taskId)
+  expect(replay.refs).toEqual(done.refs)
+  expect(count()).toEqual(beforeReplay)
+  expect(branches.map((s) => stage(s).length)).toEqual([2, 1, 1])
+  const directory = f.closeForRestart()
+  const reopened = await mount(data, {
+    scopedModel: sdk, respond: p.respond, providers, resumeDirectory: directory
+  })
+  const coldReplay = await reopened.start()
+  expect(coldReplay.task.taskId).toBe(done.task.taskId)
+  expect(coldReplay.task.state).toBe('completed')
+  expect(coldReplay.refs).toEqual(done.refs)
+  expect(reopened.observed).toHaveLength(0)
+  expect(reopened.requests).toHaveLength(0)
+  expect(count()).toEqual(beforeReplay)
 }, 20000)
 
 it('turns an idea into a typed draft through the real JSON gateway, then sends only the adopted revision onward', async () => {

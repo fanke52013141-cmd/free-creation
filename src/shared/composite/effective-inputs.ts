@@ -5,19 +5,30 @@ import { compositeDefaultInputValue } from './public-values'
 type Supply = {known:number; pending:boolean; optional:boolean}
 type Lookup = (id:string,version:string) => CompositeManifest | null
 export interface EffectiveInputIssue {
-  code:'REQUIRED_INPUT_UNBOUND'|'INPUT_REQUIRED'|'INPUT_EXCLUSIVE_GROUP'
+  code:'REQUIRED_INPUT_UNBOUND'|'INPUT_REQUIRED'|'INPUT_EXCLUSIVE_GROUP'|'PORT_TYPE_MISMATCH'
   path:string
   nodeId:string
   portId:string
   message:string
 }
 export function fixedCompositeInput(node: CompositeGraphNode, port:{id:string;type:string}):boolean {
-  if (node.nodeType === 'text' && port.id === 'in-text') return !!node.text?.trim()
-  const sourceType = node.nodeType==='video-asset' ? 'video' : node.nodeType
-  if (!['image','video-asset','audio','file'].includes(node.nodeType) || port.id !== 'in-'+sourceType ||
-      sourceType !== port.type) return false
-  const ref = node.mediaRefs?.[0]
-  return !!(ref?.mediaId && ref.mediaPath && (port.type==='file'||ref.mime.toLowerCase().startsWith(port.type+'/')))
+  // Media asset cards are source-only in the registered contract, not consumers.
+  // A stored processing result, or a fabricated asset input, cannot fill an input.
+  return node.nodeType==='text' && port.id==='in-text' && port.type==='text' && !!node.text?.trim()
+}
+
+function fixedAssetKind(node: CompositeGraphNode): 'image'|'video'|'audio'|'file'|undefined {
+  switch(node.nodeType){
+    case 'image':case 'audio':case 'file':return node.nodeType
+    case 'video-asset':return 'video'
+    default:return undefined
+  }
+}
+
+function hasFixedAssetOutput(node:CompositeGraphNode,kind:NonNullable<ReturnType<typeof fixedAssetKind>>):boolean {
+  // The isolated editor restores mediaRefs[0], never searches later entries for a matching MIME.
+  const ref=node.mediaRefs?.[0]
+  return !!(ref?.mediaId && ref.mediaPath && ref.mime && (kind==='file'||ref.mime.toLowerCase().startsWith(kind+'/')))
 }
 
 /** Evaluate each occurrence independently: two references to one immutable version can have different inputs. */
@@ -48,10 +59,12 @@ export function effectiveCompositeInputIssues(
           // Runtime packets may be absent for optional successful outputs; defer their count until dispatch.
           const src=m.graph.nodes.find((n)=>n.id===edge.from.nodeId)
           // A declared required output is not a materialized packet.
-          const kind=src?.nodeType==='video-asset'?'video':src?.nodeType
-          if(src && kind && ['image','video-asset','audio','file'].includes(src.nodeType) &&
-            edge.from.portId==='out-'+kind && fixedCompositeInput(src,{id:'in-'+kind,type:kind})) state.known++
-          else state.pending=true
+          const kind=src && fixedAssetKind(src)
+          if(src && kind){
+            // A source-only asset with no materialized, matching reference cannot
+            // become ready later. Do not disguise a deterministic absence as a pending executor.
+            if(edge.from.portId==='out-'+kind && hasFixedAssetOutput(src,kind)) state.known++
+          } else state.pending=true
         }
         for(const p of m.inputs){
           if(!p.targets.some(t=>t.nodeId===node.id&&t.portId===port.id)) continue
@@ -77,6 +90,15 @@ export function effectiveCompositeInputIssues(
         const nested=ref?lookup(ref.capabilityId,ref.version):readCompositeManifest(node.config)
         if(nested) visit(nested,supplies,active,prefix+node.id+'.',owner??node.id)
       }
+    }
+    // A malformed explicit asset reference must not be returned as a typed
+    // public output even if no required input consumes it. Keep the consumer's
+    // missing-input diagnosis first when both conditions apply.
+    for(const node of m.graph.nodes){
+      const kind=fixedAssetKind(node)
+      if(kind && node.mediaRefs?.length && !hasFixedAssetOutput(node,kind))
+        issues.push({code:'PORT_TYPE_MISMATCH',nodeId:owner??node.id,portId:'out-'+kind,path:prefix+node.id,
+          message:'固定素材 '+prefix+node.id+' 的原引用不符合 '+kind+' 类型'})
     }
   }
   visit(manifest,counts,new Set(),'graph.nodes.')

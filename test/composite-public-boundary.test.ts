@@ -896,3 +896,61 @@ it('NF-4.4 nested historical fixed proof derives only actual registered JSON/chi
   }
   expect(getDb().prepare('SELECT * FROM composite_versions ORDER BY capability_id,version').all()).toEqual(before)
 },30000)
+
+it('NF-6.2 fixed source MIME uses the actual first asset and never dispatches a required consumer for absent/wrong media',async()=>{
+  const built=build('fixed-mime-source',[node('shape:source','image'),node('shape:crop','image-crop')])
+  if(!built.ok)throw Error('fixed asset fixture')
+  const m=built.manifest
+  const source=m.graph.nodes.find(n=>n.nodeType==='image')!
+  const crop=m.graph.nodes.find(n=>n.nodeType==='image-crop')!
+  const project=createProject('fixed MIME fixture').id
+  const bytes=createCanvas(8,8).toBuffer('image/png'), asset=await saveBufferAsset(project,bytes,'.png','own image')
+  source.mediaRefs=[{mediaId:asset.id,mediaPath:asset.path,mime:asset.mime}]
+  m.inputs=[]
+  m.graph.edges=[{from:{nodeId:source.id,portId:'out-image'},to:{nodeId:crop.id,portId:'in-image'}}]
+  m.outputs=[{id:'image',label:'裁剪',type:'image',required:true,cardinality:'one',source:{nodeId:crop.id,portId:'out-image'}}]
+  const api=window.api
+  const cutter=vi.fn(async(input:Parameters<typeof transformImageCrop>[0])=>({ok:true,data:await transformImageCrop(input)}))
+  const cleanup=installWindowApi({...api,cropImage:cutter})
+  try {
+    await publishCompositeVersion(m)
+    const good=await runCompositeIsolated({} as never,project,stubProviders(),{manifest:m,inputs:new Map()})
+    expect(good,JSON.stringify(good)).toMatchObject({status:'done',outputs:{image:{kind:'image'}}})
+    expect(cutter).toHaveBeenCalledTimes(1)
+    expect(cutter.mock.calls[0]![0]).toMatchObject({sourceMediaId:asset.id,projectId:project})
+    expect(getCompositeRun(good.runId)!.steps.map(s=>s.status)).toEqual(['completed','completed'])
+    for(const mode of ['wrong-mime','missing','first-invalid','direct-output'] as const){
+      cutter.mockClear()
+      const bad=structuredClone(m)
+      bad.capabilityId='fixed-mime-'+mode
+      const current=bad.graph.nodes.find(n=>n.id===source.id)!
+      if(mode==='missing')delete current.mediaRefs
+      else{
+        const valid=structuredClone(current.mediaRefs![0]!)
+        current.mediaRefs![0]!.mime='audio/wav'
+        if(mode==='first-invalid')current.mediaRefs!.push(valid)
+      }
+      if(mode==='direct-output'){
+        bad.graph.nodes=[current];bad.graph.edges=[];bad.dependencies=[{kind:'node',id:'image',contractVersion:current.contractVersion}]
+        bad.outputs[0]!.source={nodeId:source.id,portId:'out-image'}
+      }
+      const publicationCode=mode==='direct-output'?'PORT_TYPE_MISMATCH':'REQUIRED_INPUT_UNBOUND'
+      await expect(publishCompositeVersion(bad)).rejects.toMatchObject({code:'PUBLISH_INVALID',details:{issues:expect.arrayContaining([expect.objectContaining({code:publicationCode})])}})
+      const hash=await seedHistorical(bad)
+      const before=getDb().prepare('SELECT manifest,content_hash FROM composite_versions WHERE capability_id=?').get(bad.capabilityId)
+      const direct=await runCompositeIsolated({} as never,project,stubProviders(),{manifest:bad,inputs:new Map()})
+      const code=mode==='direct-output'?'PORT_TYPE_MISMATCH':'INPUT_REQUIRED'
+      expect(direct,JSON.stringify(direct)).toMatchObject({status:'failed',failure:{code,phase:'input'},stepCount:0})
+      expect(getCompositeRun(direct.runId)!.steps).toEqual([])
+      expect(cutter).toHaveBeenCalledTimes(0)
+      const external=await success('composite.execute',{capabilityId:bad.capabilityId,version:bad.version,confirmCost:true,inputs:[]},'mcp')
+      await Promise.all(jobs)
+      const failed=getCompositeRun(external.runId)!
+      expect(failed.run).toMatchObject({status:'failed',errorCode:code,outputValues:null,contentHash:hash})
+      expect(failed.steps).toEqual([])
+      expect(cutter).toHaveBeenCalledTimes(0)
+      expect(getDb().prepare('SELECT manifest,content_hash FROM composite_versions WHERE capability_id=?').get(bad.capabilityId)).toEqual(before)
+    }
+    expect(readFileSync(join(dir,asset.path))).toEqual(bytes)
+  }finally{cleanup()}
+},30000)
