@@ -323,7 +323,7 @@
         "只证明原文件相应增量的隔离单元/同进程宿主回归，不代表整份规范或三入口、真实桌面、付费供应商已验收。",
         "外部真实 MCP/CLI 与打开原生工作台仍需 E3/E4。"
       ],
-      "receipt": "docs/spec-evidence/2faa1c3dca86-20261228062825907/receipt.json"
+      "receipt": "docs/spec-evidence/bc3134896782-20261228083644867/receipt.json"
     },
     "AGENT_PARITY_SPEC.md": {
       "implementation": "partial",
@@ -360,7 +360,7 @@
         "只证明原文件相应增量的隔离单元/同进程宿主回归，不代表整份规范或三入口、真实桌面、付费供应商已验收。",
         "真实三入口身份、确认和读回需另验；synthetic decision 非真人。"
       ],
-      "receipt": "docs/spec-evidence/2faa1c3dca86-20261228062825907/receipt.json"
+      "receipt": "docs/spec-evidence/bc3134896782-20261228083644867/receipt.json"
     },
     "NODE_CONTRACT_SPEC.md": {
       "implementation": "partial",
@@ -453,7 +453,7 @@
         "只证明原文件相应增量的隔离单元/同进程宿主回归，不代表整份规范或三入口、真实桌面、付费供应商已验收。",
         "N/O/I 全量逐端口和外部三入口未验证。"
       ],
-      "receipt": "docs/spec-evidence/2faa1c3dca86-20261228062825907/receipt.json"
+      "receipt": "docs/spec-evidence/bc3134896782-20261228083644867/receipt.json"
     },
     "docs/AGENT_FLOW_SPEC.md": {
       "implementation": "partial",
@@ -570,7 +570,7 @@
         "只证明原文件相应增量的隔离单元/同进程宿主回归，不代表整份规范或三入口、真实桌面、付费供应商已验收。",
         "真人决定与 E4/E6/E7 全路径仍开放。"
       ],
-      "receipt": "docs/spec-evidence/2faa1c3dca86-20261228062825907/receipt.json"
+      "receipt": "docs/spec-evidence/bc3134896782-20261228083644867/receipt.json"
     },
     "docs/NODE_FLOW_SPEC.md": {
       "implementation": "partial",
@@ -743,7 +743,7 @@
         "只证明原文件相应增量的隔离单元/同进程宿主回归，不代表整份规范或三入口、真实桌面、付费供应商已验收。",
         "E2/E5 三入口、历史版本差异与重开仍需逐行核验。"
       ],
-      "receipt": "docs/spec-evidence/2faa1c3dca86-20261228062825907/receipt.json"
+      "receipt": "docs/spec-evidence/bc3134896782-20261228083644867/receipt.json"
     },
     "docs/NODE_UI_STANDARD.md": {
       "implementation": "partial",
@@ -758,13 +758,21 @@
         {
           "path": "test/text-merge-accumulation.test.ts",
           "name": "文本节点：结果只落运行记录，不改写正文（D-01 终版） 普通运行不触碰正文，合并结果进 nodeResult（含 runId）"
+        },
+        {
+          "path": "test/node-scrollbars.test.ts",
+          "name": "全局隐藏滚动条规则 应用入口加载公共规则，未来区域自动继承"
+        },
+        {
+          "path": "test/node-scrollbars.test.ts",
+          "name": "全局隐藏滚动条规则 保留 overflow 和交互，不再创建可见阅读滑块"
         }
       ],
       "gaps": [
         "只证明原文件相应增量的隔离单元/同进程宿主回归，不代表整份规范或三入口、真实桌面、付费供应商已验收。",
         "全节点 GUI 未重跑。"
       ],
-      "receipt": "docs/spec-evidence/2faa1c3dca86-20261228062825907/receipt.json"
+      "receipt": "docs/spec-evidence/bc3134896782-20261228083644867/receipt.json"
     },
     "docs/PI_AGENT_NODE_SPEC.md": {
       "implementation": "partial",
@@ -793,7 +801,7 @@
         "只证明原文件相应增量的隔离单元/同进程宿主回归，不代表整份规范或三入口、真实桌面、付费供应商已验收。",
         "真实付费测试禁止，使用本地替身。"
       ],
-      "receipt": "docs/spec-evidence/2faa1c3dca86-20261228062825907/receipt.json"
+      "receipt": "docs/spec-evidence/bc3134896782-20261228083644867/receipt.json"
     },
     "docs/UI_MODAL_STANDARD.md": {
       "implementation": "partial",
@@ -814,7 +822,7 @@
         "只证明原文件相应增量的隔离单元/同进程宿主回归，不代表整份规范或三入口、真实桌面、付费供应商已验收。",
         "原生真人决定并未执行。"
       ],
-      "receipt": "docs/spec-evidence/2faa1c3dca86-20261228062825907/receipt.json"
+      "receipt": "docs/spec-evidence/bc3134896782-20261228083644867/receipt.json"
     },
     "LOGGING_SPEC.md": {
       "implementation": "partial",
@@ -854,7 +862,7 @@
       "gaps": [
         "隔离单元及同进程诊断服务，不是全部业务事件、真实原生桌面、三入口、供应商或用户数据验收。"
       ],
-      "receipt": "docs/spec-evidence/2faa1c3dca86-20261228062825907/receipt.json"
+      "receipt": "docs/spec-evidence/bc3134896782-20261228083644867/receipt.json"
     },
     "docs/VIDEO_CLAY_RENDERING_STANDARD.md": {
       "implementation": "partial",
@@ -890,7 +898,27 @@
       "gaps": [
         "配置/兼容性测试不代表模型推理、真实样片视频/音轨、GPU 性能、真人画质评审或原生桌面节点验收。"
       ],
-      "receipt": "docs/spec-evidence/2faa1c3dca86-20261228062825907/receipt.json"
+      "receipt": "docs/spec-evidence/bc3134896782-20261228083644867/receipt.json"
+    },
+    "docs/UI_DESIGN_GUIDE.md": {
+      "implementation": "partial",
+      "verificationLayers": [
+        "unit"
+      ],
+      "tests": [
+        {
+          "path": "test/node-scrollbars.test.ts",
+          "name": "全局隐藏滚动条规则 应用入口加载公共规则，未来区域自动继承"
+        },
+        {
+          "path": "test/node-scrollbars.test.ts",
+          "name": "全局隐藏滚动条规则 保留 overflow 和交互，不再创建可见阅读滑块"
+        }
+      ],
+      "gaps": [
+        "单元测试验证隐藏滚动条入口和 overflow 规则；Windows真实界面与全部设计规范须另行验收。"
+      ],
+      "receipt": "docs/spec-evidence/bc3134896782-20261228083644867/receipt.json"
     }
   },
   "migrations": {}
