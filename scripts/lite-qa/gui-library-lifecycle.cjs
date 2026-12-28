@@ -24,6 +24,13 @@ async function leave(page){
   await library(page).getByRole('button',{name:'返回项目列表',exact:true}).click()
   await page.locator('.project-home').waitFor()
 }
+async function openLibrarySearch(page){
+  const scope=library(page), toggle=scope.getByRole('button',{name:'搜索资源',exact:true})
+  if(await toggle.getAttribute('aria-expanded')!=='true')await toggle.click()
+  const input=scope.getByRole('textbox',{name:'搜索资源',exact:true})
+  await input.waitFor({state:'visible'})
+  return input
+}
 async function checkVersions(page,receipt){
   await preview(page).filter({hasText:receipt.v2}).waitFor()
   assert.equal(await preview(page).innerText(),receipt.v2)
@@ -58,13 +65,20 @@ async function createAndReviseResource(page,receipt,evidence){
   await checkVersions(page,receipt)
   await evidence('28-library-versions')
   await detail(page).getByRole('button',{name:'关闭详情',exact:true}).click()
-  const search=library(page).getByRole('textbox',{name:'搜索资源',exact:true})
+  const search=await openLibrarySearch(page)
   await search.fill(receipt.title+'-absent')
   await library(page).getByRole('heading',{name:'没有匹配的资源',exact:true}).waitFor()
   assert.equal(await library(page).locator('.library-resource-card').count(),0)
   await search.fill(receipt.title)
   await card(page,receipt.title).waitFor()
   assert.equal(await library(page).locator('.library-resource-card').count(),1)
+  await card(page,receipt.title).hover()
+  await library(page).getByRole('button',{name:'收藏：'+receipt.title,exact:true}).click()
+  await library(page).getByRole('button',{name:'取消收藏：'+receipt.title,exact:true}).waitFor()
+  await library(page).getByRole('checkbox',{name:'仅看收藏',exact:true}).check()
+  await card(page,receipt.title).waitFor()
+  assert.equal(await library(page).locator('.library-resource-card').count(),1)
+  assert.equal((await api(page,'searchLibrary',{query:receipt.title,favoriteOnly:true,limit:2})).items[0]?.title,receipt.title)
 }
 function verifyLibraryProject(root,id,receipt){
   const file=JSON.parse(fs.readFileSync(path.join(root,'projects',id,'project.json'),'utf8'))
@@ -112,10 +126,15 @@ async function guiLibraryLifecycle({page,home,extent,dataRoot,evidence}){
 }
 async function verifyLibraryReopened({page,home,open,dataRoot,evidence},receipt){
   await enter(page,home)
-  await library(page).getByRole('textbox',{name:'搜索资源',exact:true}).fill(receipt.title)
+  await library(page).getByRole('button',{name:'我的收藏',exact:true}).click()
+  const search=await openLibrarySearch(page)
+  await search.fill(receipt.title)
+  await card(page,receipt.title).hover()
+  assert.equal(await library(page).getByRole('button',{name:'取消收藏：'+receipt.title,exact:true}).getAttribute('aria-pressed'),'true')
   await card(page,receipt.title).click()
   await checkVersions(page,receipt)
   const resource=await api(page,'getLibraryResource',{resourceId:receipt.resourceId})
+  assert.equal(resource.isFavorite,true)
   assert.equal(resource.revisions.length,2)
   assert.equal(resource.selectedRevisionNumber,2)
   const remove=detail(page).getByRole('button',{name:'删除资源',exact:true})
@@ -125,11 +144,17 @@ async function verifyLibraryReopened({page,home,open,dataRoot,evidence},receipt)
   await confirm.waitFor({state:'hidden'})
   await preview(page).filter({hasText:receipt.v2}).waitFor()
   await evidence('30-library-after-restart')
+  await detail(page).getByRole('button',{name:'关闭详情',exact:true}).click()
+  await card(page,receipt.title).hover()
+  await library(page).getByRole('button',{name:'取消收藏：'+receipt.title,exact:true}).click()
+  await library(page).getByRole('heading',{name:'没有匹配的资源',exact:true}).waitFor()
+  assert.equal((await api(page,'searchLibrary',{query:receipt.title,favoriteOnly:true,limit:2})).items.length,0)
+  assert.equal((await api(page,'getLibraryResource',{resourceId:receipt.resourceId})).revisions.length,2)
   await leave(page)
   assert.equal(await open(receipt.projectName,receipt.projectId),receipt.projectId)
   await node(page,receipt).waitFor()
   await home(page)
   assert.equal(verifyLibraryProject(dataRoot,receipt.projectId,receipt),receipt.nodeId)
-  return {revisions:2,searchResult:true,latestBodyReused:true,deleteCancelled:true,reopened:true}
+  return {revisions:2,favoritePersisted:true,unfavoriteFiltered:true,searchResult:true,latestBodyReused:true,deleteCancelled:true,reopened:true}
 }
-module.exports={guiLibraryLifecycle,verifyLibraryReopened,createAndReviseResource,verifyLibraryProject,insertLibraryResourceViaGui}
+module.exports={openLibrarySearch,guiLibraryLifecycle,verifyLibraryReopened,createAndReviseResource,verifyLibraryProject,insertLibraryResourceViaGui}

@@ -110,28 +110,20 @@ async function pickTrigger(page,trigger,choice) {
   await menu.waitFor({state:'detached'})
 }
 const select=(scope,label)=>scope.locator('.app-select-trigger[aria-label='+JSON.stringify(label)+']')
-function labeledSelect(page,scope,label) {
-  return scope.locator('label').filter({has:page.getByText(label,{exact:true})}).locator('.app-select-trigger')
-}
-async function catalogConnection(page,catalog,{name,protocol,url,key,modelId,category,operation}) {
-  await catalog.getByRole('button',{name:'+ 添加连接',exact:true}).click()
-  await catalog.getByLabel('连接名称',{exact:true}).fill(name)
-  await pickTrigger(page,labeledSelect(page,catalog,'服务商类型'),protocol)
+async function catalogConnection(page,modal,{name,protocol,url,key,modelId,category,operation}) {
+  const {newProvider,openCatalog,modelRow}=require('./settings-navigation.cjs')
   assert.match(url,/^http:\/\/127\.0\.0\.1:\d+(?:\/v1)?$/)
-  await catalog.getByLabel('API 地址',{exact:true}).fill(url)
-  await catalog.getByLabel('API Key',{exact:true}).fill(key)
-  await catalog.getByRole('button',{name:'保存连接',exact:true}).click()
-  const conn=catalog.locator('.gw-connections button.gw-item').filter({has:page.getByText(name,{exact:true})})
-  await conn.waitFor()
-  await until(async()=>await catalog.getByLabel('API Key',{exact:true}).inputValue()===''&&await catalog.getByLabel('模型 ID',{exact:true}).isEnabled(),'saved model connection draft reset')
-  assert.equal(await catalog.getByLabel('API 地址',{exact:true}).inputValue(),url)
-  await catalog.getByLabel('模型 ID',{exact:true}).fill(modelId)
-  await pickTrigger(page,labeledSelect(page,catalog,'模型分类'),category)
-  await catalog.getByRole('button',{name:'添加模型',exact:true}).click()
-  const model=catalog.locator('.gw-model-card').filter({has:page.locator('strong[title='+JSON.stringify(modelId)+']')})
+  await newProvider(page,modal,{
+    template:protocol==='seedance'?/^Seedance（火山方舟）/:/^火山引擎语音合成/,
+    name,baseURL:url,apiKey:key,models:[{id:modelId,category:protocol==='seedance'?'视频':'语音合成'}]
+  })
+  const catalog=await openCatalog(page,modal,name)
+  assert.equal(await catalog.getByLabel('API Key',{exact:true}).inputValue(),'')
+  assert.equal(await catalog.getByLabel('Base URL',{exact:true}).inputValue(),url)
+  const model=modelRow(page,catalog,modelId)
   await model.waitFor()
-  assert.match(await model.locator('.gw-model-card-meta').first().innerText(),new RegExp(category))
-  await model.getByText('普通能力：待验证',{exact:true}).waitFor()
+  await model.locator('.gw-model-row').getByText(category,{exact:true}).waitFor()
+  await model.locator('.gw-status-pending').filter({hasText:/^待验证$/}).waitFor()
   // The image-only credential remains untouched; only the specific AV operation
   // on our loopback account is ever confirmed.
   assert.equal(await model.getByRole('button',{name:'验证 Agent 工具调用 '+modelId,exact:true}).count(),0)
@@ -143,26 +135,20 @@ async function catalogConnection(page,catalog,{name,protocol,url,key,modelId,cat
   assert.doesNotMatch(text,/text\.generate|image\.generate|image\.edit|voice\.clone|voice\.design/)
   await confirm.getByRole('button',{name:'开始验证',exact:true}).click()
   await confirm.waitFor({state:'hidden'})
-  await model.locator('.gw-status-verified').filter({hasText:'普通能力：已验证'}).waitFor({timeout:45000})
+  await model.locator('.gw-status-verified').filter({hasText:/^已验证$/}).waitFor({timeout:45000})
   return {name,modelId,category,operation}
 }
 async function configureGuiMediaProviders(page,fixture,evidence) {
-  await page.getByRole('button',{name:'模型设置',exact:true}).click()
-  const settings=page.getByRole('dialog',{name:'模型供应商',exact:true})
-  await settings.waitFor()
-  await settings.getByRole('button',{name:'模型管理与验证',exact:true}).click()
-  await settings.waitFor({state:'hidden'})
-  const catalog=page.getByRole('dialog',{name:'模型管理',exact:true})
-  await catalog.waitFor()
-  await catalogConnection(page,catalog,{name:videoName,protocol:'Seedance（火山方舟）',url:fixture.videoBase,
+  const modal=await require('./settings-navigation.cjs').settings(page)
+  await catalogConnection(page,modal,{name:videoName,protocol:'seedance',url:fixture.videoBase,
     key:fakeVideo,modelId:videoId,category:'视频模型',operation:'video.generate'})
   assert.equal(fixture.state().videoValidation,1);assert.equal(fixture.state().videoGeneration,0)
   await evidence('17-gui-video-model-verified')
-  await catalogConnection(page,catalog,{name:speechName,protocol:'火山引擎 / 豆包',url:fixture.speechBase,
+  await catalogConnection(page,modal,{name:speechName,protocol:'volcengine',url:fixture.speechBase,
     key:fakeSpeech,modelId:speechId,category:'语音合成',operation:'speech.synthesize'})
   assertConfiguredWire(fixture)
   await evidence('18-gui-speech-model-verified')
-  await page.keyboard.press('Escape');await catalog.waitFor({state:'hidden'})
+  await page.keyboard.press('Escape');await modal.waitFor({state:'hidden'})
   return {verifiedVideo:true,verifiedSpeech:true,ordinaryCapabilityOnly:true,validationCalls:2}
 }
 const cards=(page,type)=>page.locator('.node-card-wrap').filter({has:page.locator('.node-card[data-node-type="'+type+'"]')})

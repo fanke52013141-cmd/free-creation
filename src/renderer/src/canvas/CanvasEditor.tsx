@@ -1,6 +1,8 @@
 import { LITE_EDITION, LITE_IMAGE_EDITION, isEditionNodeTypeAllowed } from '@shared/edition'
 import { editionAcceptsDroppedFile } from './edition-media'
 import { requestSnapshotProposal, readSnapshotProposal } from './agent-snapshot-proposals'
+import { ProjectSwitcher } from './ProjectSwitcher'
+import { useDockNodeOverlap } from './use-dock-node-overlap'
 import { canvasHistoryKey } from '@shared/history-restore'
 import { bindCanvasHistorySession, isCanvasRestoreCommitting } from './history-restore-session'
 import { invalidateNodeLifetimes } from '../engine/node-lifetime'
@@ -25,7 +27,6 @@ import { localTldrawAssets } from './tldraw-assets'
 import 'tldraw/tldraw.css'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { ProjectMeta, MediaAsset, NodeTypeId } from '@shared/types'
-import type { WorkspaceProfile } from '@shared/workspace-profile'
 import {
   parseStateMachineInstance,
   projectFlowPhase,
@@ -80,8 +81,8 @@ import {
 } from './graph'
 import { mergeUnsavedLocalRecords, type StoreSnapshotLike } from './external-reload'
 import { CanvasSaveSession } from './canvas-save-session'
-import { assertCanvasIdle } from './canvas-navigation'
-import { desktopOwner, registerDesktopTask, cancelDesktopTask, abortDesktopProjectTasks } from './desktop-routing'
+import { leaveCanvas } from './canvas-navigation'
+import { desktopOwner, registerDesktopTask, abortDesktopProjectTasks } from './desktop-routing'
 import { planWholeCanvas, assertWholeCanvasAdmission, runAdmittedWholeCanvas } from '../engine/whole-canvas-run'
 import { NODE_PORT_OUTSET, NODE_PORT_SIZE } from './edge-geometry'
 import { NODE_UI } from './node-ui-tokens'
@@ -261,7 +262,6 @@ function migrateLegacyNodeSizes(editor: Editor): number {
 interface CanvasEditorProps {
   project: ProjectMeta
   initialSnapshot: unknown
-  workspaceProfile?: WorkspaceProfile
 }
 
 interface CreateMenuState {
@@ -418,8 +418,7 @@ const SAVE_FAILED_TOAST_THROTTLE_MS = 30_000
 
 export function CanvasEditor({
   project,
-  initialSnapshot,
-  workspaceProfile
+  initialSnapshot
 }: CanvasEditorProps): React.JSX.Element {
   const editorRef = useRef<Editor | null>(null)
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -579,7 +578,8 @@ export function CanvasEditor({
   }, [editorInstance, panelTab, nodePanelKind, nodePanelShapeId])
 
   // 对话节点的悬浮对话窗：非模态，不占用右侧区域，也不与下列详情面板互斥。
-  const chatFloatingShapeId = useChatFloatingStore((s) => s.shapeId)
+  const chatFloatingShapeIds = useChatFloatingStore((s) => s.shapeIds)
+  useEffect(() => () => useChatFloatingStore.getState().close(), [project.id])
   // 右侧区域是单例：节点详情请求（info 图标、卡片配置按钮、选中对话节点）
   // 到达时，若资产/工作流/历史/运行中心等侧栏面板正开着，必须先关闭它再渲染详情，
   // 否则打开动作会被静默吞掉（QA-NODE-AUDIT-2026-09-06 P1-2）。
@@ -606,6 +606,7 @@ export function CanvasEditor({
   const nodeScrollRef = useRef<HTMLDivElement>(null)
   const nodeFlyoutRef = useRef<HTMLDivElement>(null)
   const paletteUtilityRef = useRef<HTMLDivElement>(null)
+  useDockNodeOverlap(editorInstance, wrapRef)
   const nodeMagnify = useDockMagnify(nodeScrollRef, {
     direction: 'vertical',
     maxScale: 1.28,
@@ -1004,10 +1005,7 @@ export function CanvasEditor({
   }, [editorInstance])
 
   // 左侧节点面板：点击在视口中心创建；拖拽到画布在落点创建
-  const visibleNodeTypeIds = workspaceProfile ? new Set(workspaceProfile.visibleNodeTypeIds) : null
-  const nodeTypes = allNodeTypes().filter(
-    (node) => !visibleNodeTypeIds || visibleNodeTypeIds.has(node.type)
-  )
+  const nodeTypes = allNodeTypes()
   const paletteCategories = DEFAULT_PALETTE_CATEGORY_ORDER.filter(
     (category) => nodesForPaletteCategory(nodeTypes, category).length > 0
   )
@@ -2181,6 +2179,7 @@ export function CanvasEditor({
                 try {
                   let outcome: 'completed' | 'failed' | 'cancelled'
                   let failureReason: string | undefined
+                  let backgroundSaved = false
                   if (executeMode === 'single') {
                     const result = await runNodeManually(
                       editor,
@@ -2191,10 +2190,11 @@ export function CanvasEditor({
                       useGatewayStore.getState().providers,
                       executeNodeIds[0] as TLShapeId,
                       undefined, undefined, undefined,
-                      { inputs: request.inputs, confirmPaidRerun: request.confirmPaidRerun, abortSignal: task.signal }
+                      { inputs: request.inputs, confirmPaidRerun: request.confirmPaidRerun, abortSignal: task.signal,
+                        onBackgroundImageCommitted: () => { backgroundSaved = true } }
                     )
                     if (result.status === 'done') outcome = 'completed'
-                    else if (task.signal.aborted) outcome = 'cancelled'
+                    else if (result.cancelled || task.signal.aborted) outcome = 'cancelled'
                     else {
                       outcome = 'failed'
                       failureReason = result.reason ?? '节点未执行'
@@ -2217,7 +2217,7 @@ export function CanvasEditor({
                   }
                   task.committing()
                   // 终态前保存屏障：正式结果落盘后才报告 completed（保存失败如实报 failed）。
-                  if (outcome === 'completed') {
+                  if (outcome === 'completed' && !backgroundSaved) {
                     try {
                       await ensureCanvasSaved(project.id)
                     } catch (saveError) {
@@ -2234,18 +2234,6 @@ export function CanvasEditor({
                 requestId: request.requestId,
                 projectId: project.id,
                 ok: true,
-                graphVersion: graphVersionRef.current
-              })
-              return
-            }
-            // F3：只通知对应任务。并行的单节点和子图不会互相取消。
-            if (request.action === 'cancel-run') {
-              const cancelled = cancelDesktopTask(project.id, request.taskId)
-              window.api.replyLocalAgentDesktop({
-                requestId: request.requestId,
-                projectId: project.id,
-                ok: cancelled,
-                ...(!cancelled ? { validated: true, errorCode: 'TASK_NOT_ACTIVE' } : {}),
                 graphVersion: graphVersionRef.current
               })
               return
@@ -2377,19 +2365,19 @@ export function CanvasEditor({
             }
             // ── F2 关闭项目：先保存再回项目列表（与项目菜单"返回"同一动作）──
             if (request.action === 'close-project') {
-              assertCanvasIdle(project.id)
-              if (saveTimerRef.current) clearTimeout(saveTimerRef.current)
-              saveTimerRef.current = null
-              await ensureCanvasSaved(project.id)
-              assertCanvasIdle(project.id)
+              await leaveCanvas(project.id, async () => {
+                const result = await window.api.closeProject()
+                if (!result.ok || !result.data) throw new Error('PROJECT_CLOSE_FAILED')
+                return () => useAppStore.getState().setHome()
+              }, () => {
+                if (Date.now() >= request.expiresAt) throw new Error('REQUEST_EXPIRED')
+              })
               window.api.replyLocalAgentDesktop({
                 requestId: request.requestId,
                 projectId: project.id,
                 ok: true,
                 graphVersion: graphVersionRef.current
               })
-              // 保存屏障成功后才离开画布：先回执再切视图，避免 main 收到"已关闭但未保存"。
-              useAppStore.getState().setHome()
               return
             }
             if (request.action !== 'bind-skills' && request.action !== 'rename')
@@ -2608,6 +2596,11 @@ export function CanvasEditor({
     const onNodeDoubleClick = (event: MouseEvent): void => {
       const target = document.elementFromPoint(event.clientX, event.clientY) as HTMLElement | null
       if (!target) return
+      const nodeTitle = target.closest<HTMLElement>('[data-node-interactive="node-title"]')
+      if (nodeTitle) {
+        if (nodeTitle.getAttribute('contenteditable') !== 'true') dispatchEditNodeTitle(nodeTitle, event)
+        return
+      }
       const field = nodeTextField(target)
       const fieldShapeId = field?.closest<HTMLElement>('.node-card-wrap')?.dataset.nodeId
       if (field && fieldShapeId) {
@@ -2668,11 +2661,6 @@ export function CanvasEditor({
         )
           return
         dispatchNodeDoubleClick(mediaBody, event)
-        return
-      }
-      const nodeTitle = target.closest<HTMLElement>('[data-node-interactive="node-title"]')
-      if (nodeTitle && nodeTitle.getAttribute('contenteditable') !== 'true') {
-        dispatchEditNodeTitle(nodeTitle, event)
         return
       }
       // 循环体模板卡：双击=展开/收起（正文下方的提示文案承诺的行为），
@@ -3925,7 +3913,7 @@ export function CanvasEditor({
       )}
       {!LITE_EDITION && editorInstance && <FlowGraphPreviewPanel editor={editorInstance} projectId={project.id} />}
       {/* 左侧节点面板：一级分类保持鱼眼 Dock，二级节点在右侧抽屉中展开。 */}
-      <div className="node-palette">
+      <div className="node-palette" data-dock-overlap-target>
         <div
           className="palette-node-scroll"
           ref={nodeScrollRef}
@@ -3964,7 +3952,7 @@ export function CanvasEditor({
         </div>
       </div>
       {activePaletteCategory && (
-        <div className="palette-node-flyout" style={{ left: 174, top: activePaletteCategory.top }}>
+        <div className="palette-node-flyout" data-dock-overlap-target style={{ left: 174, top: activePaletteCategory.top }}>
           <div
             className="palette-node-flyout-list"
             ref={nodeFlyoutRef}
@@ -4007,11 +3995,13 @@ export function CanvasEditor({
       )}
       <div
         className="palette-utility"
+        data-dock-overlap-target
         ref={paletteUtilityRef}
         onPointerMove={utilityMagnify.onPointerMove}
         onPointerLeave={utilityMagnify.onPointerLeave}
       >
         <div className="palette-section">
+          <ProjectSwitcher projectId={project.id} />
           <Tooltip label="上传本地文件">
             <button
               className="palette-item"
@@ -4124,7 +4114,6 @@ export function CanvasEditor({
           onCreateNode={handleNodePick}
           onDropNode={(type, x, y) => createNodeAt(type, x, y, undefined, true)}
           onDropMedia={(asset, x, y) => void createExistingMediaNode(asset, x, y)}
-          visibleNodeTypeIds={workspaceProfile?.visibleNodeTypeIds}
         />
       )}
       <CanvasBottomDock editor={editorInstance} />
@@ -4202,13 +4191,14 @@ export function CanvasEditor({
         />
       )}
       {/* 对话节点的悬浮对话窗（点节点标题栏右上角的悬浮图标打开；可拖动，不遮挡画布操作） */}
-      {editorInstance && chatFloatingShapeId && (
+      {editorInstance && chatFloatingShapeIds.map((shapeId, slot) => (
         <ChatFloatingWindow
-          key={chatFloatingShapeId}
+          key={shapeId}
           editor={editorInstance}
-          shapeId={chatFloatingShapeId}
+          shapeId={shapeId}
+          slot={slot}
         />
-      )}
+      ))}
       {!LITE_EDITION && !panelTab && editorInstance && nodePanelKind === 'stage-studio' && nodePanelShapeId && (
         <AgentStageStudio
           key={nodePanelShapeId}
@@ -4276,7 +4266,6 @@ export function CanvasEditor({
           }}
           onClose={closeMenu}
           source={menu.source ?? null}
-          visibleNodeTypeIds={workspaceProfile?.visibleNodeTypeIds}
           onAnchorChange={menu.source ? updateCreateMenuAnchor : undefined}
         />
       )}

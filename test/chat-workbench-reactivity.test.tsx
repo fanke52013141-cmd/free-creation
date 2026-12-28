@@ -8,6 +8,8 @@ import { NodeCardUtil, type NodeCardShape } from '@renderer/canvas/NodeCardShape
 import { CarrierArrowUtil } from '@renderer/canvas/CarrierArrowUtil'
 import { createEdge } from '@renderer/canvas/graph'
 import * as executor from '@renderer/engine/executor'
+import { ChatComposer } from '@renderer/canvas/ChatComposer'
+import { ProviderSettingsPanel } from '@renderer/gateway/ProviderSettingsPanel'
 import { ChatTurnFailure } from '@renderer/canvas/ChatTurnFailure'
 import { parseChat, serializeChat, updateActiveChatConversation } from '@renderer/nodes/chatData'
 import { useChatWorkbench, type ChatWorkbench } from '@renderer/canvas/use-chat-workbench'
@@ -28,7 +30,7 @@ const sourceId = createShapeId('source')
 const otherId = createShapeId('unrelated')
 const nodeType = 'node-card' as const
 
-function Probe() {
+function Probe({ composer = false }: { composer?: boolean } = {}) {
   const value = useChatWorkbench(editor, chatId)
   useLayoutEffect(() => {
     chat = value
@@ -37,6 +39,7 @@ function Probe() {
   return (
     <>
       <ChatTurnFailure chat={value} />
+      {composer && <><ChatComposer chat={value} /><ProviderSettingsPanel /></>}
       <output data-mode={value.mode} data-active={value.activeConversation.id}>
         {JSON.stringify([
           value.draft,
@@ -130,6 +133,28 @@ afterEach(() => {
 })
 
 describe('C21: 实际 tldraw 节点信号和对话草稿范围', () => {
+  it('不可识图时直接打开当前版本的模型设置，关闭后附件和输入仍在，零请求', async () => {
+    const listProviders = vi.fn().mockResolvedValue({ ok: true, data: useGatewayStore.getState().providers })
+    vi.stubGlobal('api', { gateway: { chatStart: start, listProviders } })
+    await act(async () => {
+      root.render(<Probe composer />)
+      chat.setDraft('这张图是什么？')
+      chat.setDraftImages([{ mediaId: 'one', mediaPath: 'media/one.png', name: 'one.png', mime: 'image/png' }])
+    })
+    const action = Array.from(host.querySelectorAll('button')).find(button => button.textContent === '到模型设置启用识图')
+    expect(action).toBeDefined()
+    expect(host.querySelector<HTMLButtonElement>('button[aria-label="发送消息"]')?.disabled).toBe(true)
+    await act(async () => { action!.click() })
+    expect(useGatewayStore.getState().settingsOpen).toBe(true)
+    const dialog = document.querySelector('[role="dialog"]')
+    expect(dialog?.textContent).toContain('模型供应商')
+    expect(listProviders).toHaveBeenCalled()
+    act(() => useGatewayStore.getState().closeSettings())
+    expect(chat.draft).toBe('这张图是什么？')
+    expect(chat.draftImages.map(x => x.mediaId)).toEqual(['one'])
+    expect(start).not.toHaveBeenCalled()
+  })
+
   it('无关节点写入 100 次零重绘；只有直连可见摘要变化或当前节点变化会重绘', () => {
     expect(chat.sources).toMatchObject([
       { title: expect.stringContaining('来源'), available: true }
@@ -202,6 +227,43 @@ describe('C21: 实际 tldraw 节点信号和对话草稿范围', () => {
     } finally {
       flush.mockRestore()
     }
+  })
+
+  it('只显示当前会话的安全失败提示，不把旧运行错误带入新对话', () => {
+    act(() =>
+      editor.updateShape({
+        id: chatId,
+        type: nodeType,
+        props: {
+          text: serializeChat(
+            updateActiveChatConversation(chat.data, [{ role: 'user', content: '待回复的问题' }])
+          )
+        }
+      })
+    )
+    const finishedAt = chat.activeConversation.updatedAt + 2
+    act(() =>
+      editor.updateShape({
+        id: chatId,
+        type: nodeType,
+        meta: {
+          nodeRun: {
+            runId: 'failed-chat-run',
+            status: 'failed',
+            startedAt: finishedAt - 1,
+            finishedAt,
+            inputs: {},
+            error: {
+              phase: 'execution',
+              reason: '模型没有返回可显示的内容，请检查图片输入能力和供应商响应'
+            }
+          }
+        }
+      })
+    )
+    expect(chat.failureMessage).toBe('模型没有返回可显示的内容，请检查图片输入能力和供应商响应')
+    act(() => chat.switchSession())
+    expect(chat.failureMessage).toBeUndefined()
   })
 })
 

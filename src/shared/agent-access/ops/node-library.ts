@@ -12,8 +12,8 @@ import { identifier, nodeId, revision, templateSummary } from './common'
  * 登记但无实现的幽灵操作不能存在。共享字段请从 ./common 引入。
  *
  * 兼容边界：既有 `node.library.save`（AI 对话技能预设子集，只接收单个 chat 节点）
- * 保持原样不动；通用组合保存是新增的 `node.library.compose`，两者写入同一张
- * workflow_templates 表、同一保存策略（GUI 节点库面板可见），不静默改变旧接口。
+ * 保持原样不动；通用组合保存是新增的 `node.library.compose`。官方节点流的本机
+ * 覆盖与个人条目同由主进程仓库投影，GUI 节点库面板和外部入口读取同一有效条目。
  */
 
 /** 单个组合条目的节点/连线上限；insert 会展开成同一批 graph.patch 操作。 */
@@ -53,7 +53,7 @@ export const NODE_LIBRARY_OPERATIONS = {
     idempotent: false,
     destructive: false,
     cost: 'none',
-    description: '重命名个人节点库条目；官方模板只读，画布不受影响',
+    description: '重命名个人或当前版本官方节点流条目；官方编辑只保存在本机，画布不受影响',
     input: z.object({ entryId, name: z.string().trim().min(1).max(120) }).strict()
   },
   'node.library.replace': {
@@ -62,7 +62,7 @@ export const NODE_LIBRARY_OPERATIONS = {
     destructive: true,
     cost: 'none',
     description:
-      '用当前项目画布上选中的节点及其连线原位覆盖节点库条目的内容（同 GUI「编辑节点」保存路径）；条目名称与画布不受影响，媒体引用随内容重新记录',
+      '用当前项目画布上选中的节点及其连线原位覆盖节点库条目的内容（同 GUI「编辑节点」保存路径）；官方编辑只覆盖本机当前模板版本，条目名称与画布不受影响，媒体引用随内容重新记录',
     input: revision
       .extend({
         entryId,
@@ -75,8 +75,16 @@ export const NODE_LIBRARY_OPERATIONS = {
     idempotent: false,
     destructive: true,
     cost: 'none',
-    description: '删除个人节点库条目；官方模板只读，已插入的副本不受影响',
+    description: '删除个人节点库条目或在本机隐藏当前版本官方节点流；已插入的副本不受影响',
     input: z.object({ entryId }).strict()
+  },
+  'node.library.duplicate': {
+    effect: 'write',
+    idempotent: false,
+    destructive: false,
+    cost: 'none',
+    description: '把个人或官方节点流复制为可编辑的个人条目；不修改来源条目或画布',
+    input: z.object({ entryId, name: z.string().trim().min(1).max(120).optional() }).strict()
   },
   'node.library.get': {
     effect: 'read',
@@ -145,6 +153,7 @@ export const NODE_LIBRARY_OUTPUTS = {
   'node.library.delete': z
     .object({ entryId, deleted: z.literal(true) })
     .strict(),
+  'node.library.duplicate': templateSummary,
   'node.library.get': z
     .object({
       entryId,

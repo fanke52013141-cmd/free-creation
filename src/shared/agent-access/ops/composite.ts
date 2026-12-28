@@ -305,6 +305,24 @@ export const COMPOSITE_OPERATIONS = {
       '删除前引用检查：列出各项目画布上绑定该能力的实例（含固定版本）与其他节点流发布版本的嵌套依赖；归档不阻断引用',
     input: z.object({ capabilityId }).strict()
   },
+  'composite.expand': {
+    effect: 'write',
+    idempotent: false,
+    destructive: false,
+    cost: 'none',
+    description:
+      '把指定已发布固定版本的内部节点和连线复制为当前已打开画布上的独立可编辑节点。原节点流、既有实例和运行历史不变；固定媒体只复用目标项目已拥有的素材，版本或媒体无法安全解析时拒绝写入。',
+    input: z
+      .object({
+        projectId: z.string().min(1).max(120),
+        capabilityId,
+        version: semver.optional(),
+        expectedGraphVersion: z.number().int().nonnegative(),
+        x: z.number().finite().optional(),
+        y: z.number().finite().optional()
+      })
+      .strict()
+  },
   'composite.delete': {
     effect: 'write',
     idempotent: false,
@@ -347,6 +365,26 @@ export const COMPOSITE_OUTPUTS = {
     .strict(),
   'composite.validate': z
     .object({ ok: z.boolean(), issues: z.array(validationIssue).max(200) })
+    .strict(),
+  'composite.expand': z
+    .object({
+      projectId: z.string().min(1).max(120),
+      capabilityId,
+      version: semver,
+      graphVersion: z.number().int().nonnegative(),
+      saved: z.literal(true),
+      created: z.array(z.object({ ref: z.string().optional(), nodeId: z.string() }).strict()).max(500),
+      applied: z
+        .object({
+          nodeCreated: z.number().int().nonnegative(),
+          nodeUpdated: z.number().int().nonnegative(),
+          nodeDeleted: z.number().int().nonnegative(),
+          edgeCreated: z.number().int().nonnegative(),
+          edgeDeleted: z.number().int().nonnegative()
+        })
+        .strict(),
+      media: z.array(z.object({ sourceMediaId: z.string(), mediaId: z.string() }).strict()).max(200)
+    })
     .strict(),
   'composite.upgrade.preview': z
     .object({

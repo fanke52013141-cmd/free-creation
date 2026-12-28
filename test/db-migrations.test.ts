@@ -98,6 +98,9 @@ describe('SQLite user_version migrations', () => {
     expect(schemas.at(45)).toContain('flow_mcp_command_bindings')
     expect(schemas.at(46)).toContain('confirmed_failure')
     expect(schemas.at(47)).toContain('canvas_restore_receipts')
+    expect(schemas.at(48)).toContain('official_flow_overrides')
+    expect(schemas.at(49)).toContain('ADD COLUMN last_operated_at')
+    expect(schemas.at(50)).toContain('ADD COLUMN favorite_at')
   })
 
   it('每个迁移整体包在单个事务里：迁移语句与 user_version 推进同提交', () => {
@@ -172,6 +175,13 @@ describe('SQLite user_version migrations', () => {
       sqlite
         .prepare(
           "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'artifact_recipes'"
+        )
+        .get()
+    ).toBeDefined()
+    expect(
+      sqlite
+        .prepare(
+          "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'official_flow_overrides'"
         )
         .get()
     ).toBeDefined()
@@ -253,6 +263,16 @@ describe('SQLite user_version migrations', () => {
     )
     sqlite.exec(
       'CREATE TABLE library_collection_items (collection_id TEXT NOT NULL, resource_id TEXT NOT NULL, added_at INTEGER NOT NULL, PRIMARY KEY(collection_id, resource_id))'
+    )
+    // M50 给 projects 加 last_operated_at 列；projects 由早期迁移创建，本夹具从 v7 起步，按 M50 所需列补齐。
+    sqlite.exec('CREATE TABLE projects (id TEXT PRIMARY KEY, updated_at INTEGER NOT NULL)')
+    // M51 给 library_resources 加 favorite_at 列；该表由 M7 创建，真实 v7 库必然存在，按 M7 原列补齐。
+    sqlite.exec(
+      `CREATE TABLE library_resources (
+        id TEXT PRIMARY KEY, form_preset TEXT NOT NULL, title TEXT NOT NULL,
+        description TEXT NOT NULL DEFAULT '', latest_revision_id TEXT NOT NULL,
+        archived_at INTEGER, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
+      )`
     )
     // M29 在 media(path) 上建索引；media 由 M1 创建、M5 加 name 列，
     // 真实 v7 库必然存在，按事实补齐（含 M5 后的 name 列）。

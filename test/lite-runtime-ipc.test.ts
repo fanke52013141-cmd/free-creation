@@ -119,6 +119,34 @@ describe.each(['image', 'media'] as const)('portable %s', (edition) => {
     }
     expect(typeof api.gateway.speechGenerate).toBe(edition === 'media' ? 'function' : 'undefined')
   })
+  it('routes resource favorites from the actual preload to the registered library handler', async () => {
+    // One isolated transport, no user database. The persistence suite exercises
+    // SQLite separately; native acceptance tests the same action in the app.
+    const repo = await import('../src/main/store/library.repo')
+    const update = vi.spyOn(repo, 'setResourceFavorite').mockReturnValue(true)
+    try {
+      const { registerLibraryIpc } = await import('../src/main/ipc/library.ipc')
+      registerLibraryIpc()
+      await import('../src/preload/index')
+      const api = st.exposed.get('api')!
+      expect(typeof api.setLibraryResourceFavorite).toBe('function')
+      const handler = st.received.get(IPC.library.setFavorite)
+      expect(handler).toBeTypeOf('function')
+      for (const favorite of [true, false]) {
+        const input = { resourceId: 'isolated-fixture', favorite }
+        st.invoke.mockImplementationOnce((channel, value) => {
+          expect(channel).toBe(IPC.library.setFavorite)
+          return handler!({}, value)
+        })
+        await expect(Promise.resolve(api.setLibraryResourceFavorite(input))).resolves.toEqual({ ok: true, data: favorite })
+        expect(update).toHaveBeenLastCalledWith(input.resourceId, favorite)
+      }
+      expect(handler!({}, { resourceId: '', favorite: true })).toMatchObject({ ok: false, error: { code: 'INVALID_INPUT' } })
+      expect(update).toHaveBeenCalledTimes(2)
+    } finally {
+      update.mockRestore()
+    }
+  })
   it('does not register unlisted handlers/listeners, including unknown future operations', async () => {
     const { ipcMain } = await import('../src/main/security/license/business-ipc')
     for (const channel of [

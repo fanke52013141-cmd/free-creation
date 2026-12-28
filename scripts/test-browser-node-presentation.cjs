@@ -1,11 +1,11 @@
 /* eslint-disable @typescript-eslint/no-require-imports, @typescript-eslint/explicit-function-return-type */
 // Browser mock only; no real projects or model requests.
-const { chromium } = require('playwright')
+const { launchQaBrowser } = require('./qa-browser.cjs')
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
 ;(async () => {
   fs.mkdirSync('qa/node-presentation', { recursive: true })
-  const browser = await chromium.launch({ channel: 'chrome', headless: true })
+  const browser = await launchQaBrowser()
   try {
     const page = await browser.newPage({ viewport: { width: 1500, height: 1000 } })
     await page.goto(process.env.CANVAS_QA_URL || 'http://127.0.0.1:5173')
@@ -83,7 +83,7 @@ const fs = require('node:fs')
       const actions = message.querySelector('.chat-dialog-message-actions')
       return { role: message.classList.contains('assistant') ? 'assistant' : 'user', buttons: [...actions.querySelectorAll('button')].map((button) => button.getAttribute('aria-label')), below: actions.getBoundingClientRect().top >= bubble.bottom - 1 }
     }))
-    assert.deepEqual(actions.find((item) => item.role === 'assistant').buttons, ['复制', '重新生成', '固定为下游输出'])
+    assert.deepEqual(actions.find((item) => item.role === 'assistant').buttons, ['复制', '重新生成'])
     assert.deepEqual(actions.find((item) => item.role === 'user').buttons, ['复制', '编辑', '重新生成'])
     assert.ok(actions.every((item) => item.below))
     await page.waitForTimeout(350)

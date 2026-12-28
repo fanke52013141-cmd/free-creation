@@ -2,7 +2,9 @@ import { LITE_IMAGE_EDITION } from '@shared/edition'
 // 模型供应商设置面板：配置 BaseURL / API Key / 模型列表（M4 网关）
 // 配置存主进程 SQLite（providers 表），渲染端只经 IPC 读写，密钥不落渲染层存储
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { ModelCatalogEditor } from './ModelCatalogPanel'
+import { ChatModelSettingsSchema, chatControls, type ChatModelSettings, type ModelDefinition, type ChatCheck } from '@free-creation/model-contracts'
+import { ChatModelAdvanced } from './ChatModelAdvanced'
+import { ModelCatalogEditor } from './ModelCatalogEditor'
 import {
   PROVIDER_SPECS,
   type GatewayModelInfo,
@@ -34,6 +36,7 @@ import { modalBtn } from '../components/modal-btn'
 interface Draft extends Omit<SaveProviderInput, 'apiKey'> {
   apiKey: string
   createdAt?: number
+  catalogManaged?: boolean
   hasApiKey?: boolean
   /** 脱敏预览（首尾各 5 位）；由主进程返回，只用于展示，不回填输入框。 */
   apiKeyPreview?: string
@@ -91,6 +94,15 @@ const modalitiesForSpec = (specId: ProviderSpecId, url?: string): GatewayModelIn
 const editionProviderAllowed = (specId: ProviderSpecId): boolean =>
   !LITE_IMAGE_EDITION || modalitiesForSpec(specId).length > 0
 
+/** Keep one editable settings row. Both IDs remain available to the canvas;
+ * only a connection whose account and whole visible model set were proven can
+ * be folded into its existing original settings row. */
+function visibleSettingsRows(rows: ProviderSummary[]): ProviderSummary[] {
+  return rows.filter(item => editionProviderAllowed(item.specId) && !(item.legacyProviderId &&
+    rows.some(source => source.id === item.legacyProviderId) && !cliProtocolForSpec(item.specId) &&
+    !isRelayImageBase(item.baseURL) && !isToapisImageBase(item.baseURL)))
+}
+
 const normalizeModelsForSpec = (
   models: GatewayModelInfo[],
   specId: ProviderSpecId
@@ -126,6 +138,7 @@ function draftFromConfig(p: ProviderSummary): Draft {
     apiKey: '',
     models: cliProtocolForSpec(p.specId) ? normalizeModelsForSpec(p.models, p.specId) : p.models.map((model) => ({ ...model })),
     createdAt: p.createdAt,
+    catalogManaged: p.catalogManaged,
     hasApiKey: p.hasApiKey,
     apiKeyPreview: p.apiKeyPreview
   }
@@ -134,7 +147,7 @@ function draftFromConfig(p: ProviderSummary): Draft {
 export function ProviderSettingsPanel(): React.JSX.Element | null {
   const open = useGatewayStore((s) => s.settingsOpen)
   const close = useGatewayStore((s) => s.closeSettings)
-  const openCatalog = useGatewayStore((s) => s.openCatalog)
+  const [definitions, setDefinitions] = useState<ModelDefinition[]>([])
   const [providers, setProviders] = useState<ProviderSummary[]>([])
   const [providerPhase, setProviderPhase] = useState<'loading' | 'ready' | 'error'>('loading')
   const [previousOpen, setPreviousOpen] = useState(open)
@@ -155,6 +168,7 @@ export function ProviderSettingsPanel(): React.JSX.Element | null {
   const draftId = useRef<string | undefined>(undefined)
   const deleting = useRef(false)
 
+  const [validationView,setValidationView] = useState<{ source: string; connection: string } | null>(null)
   const [draft, setDraft] = useState<Draft | null>(null)
   const credentialScope = JSON.stringify([draft?.id, draft?.specId])
   const credentialError = credentialIssue?.scope === credentialScope ? credentialIssue : null
@@ -228,7 +242,7 @@ export function ProviderSettingsPanel(): React.JSX.Element | null {
       }))
       warmRead.current = { startedAt: performance.now(), result }
       void result.then((snapshot) => {
-        if (snapshot.ok && firstOpen.current) setProviders(snapshot.data.filter((provider) => editionProviderAllowed(provider.specId)))
+        if (snapshot.ok && firstOpen.current) setProviders(visibleSettingsRows(snapshot.data))
       })
     }, { timeout: 300 })
     return () => window.cancelIdleCallback(idle)
@@ -255,7 +269,7 @@ export function ProviderSettingsPanel(): React.JSX.Element | null {
         setProviderPhase('error')
         return
       }
-      setProviders(result.data.filter((provider) => editionProviderAllowed(provider.specId)))
+      setProviders(visibleSettingsRows(result.data))
       setSelectedProviderIds((ids) => new Set([...ids].filter((id) =>
         result.data.some((item) => item.id === id &&
           !(cliProtocolForSpec(item.specId) && item.models.some((model) => !!model.operations?.length)))
@@ -350,6 +364,7 @@ export function ProviderSettingsPanel(): React.JSX.Element | null {
   }, [open, loadSettingsProviders])
   useLayoutEffect(() => {
     draftId.current = draft?.id
+    setValidationView(view => view?.source === draft?.id ? view : null)
   }, [draft?.id])
 
 
@@ -359,10 +374,30 @@ export function ProviderSettingsPanel(): React.JSX.Element | null {
     return useGatewayStore.subscribe((next, previous) => {
       if (!previous.settingsOpen || next.settingsOpen) return
       finishProviderTransfer()
+      setValidationView(null)
       setModelPickerOpen(false)
       setKeysDialog(null)
     })
   }, [])
+
+  const readDefinitions = useCallback(async (providerId: string): Promise<void> => {
+    try {
+      const result = await window.api.models?.listDefinitions?.(`legacy-${providerId}`)
+      if (result?.ok && draftId.current === providerId && useGatewayStore.getState().settingsOpen) setDefinitions(result.data)
+    } catch {
+      // The provider form remains editable if the verification list cannot be read.
+    }
+  }, [])
+
+  useEffect(() => {
+    const id = draft?.id
+    if (!open || !id) return
+    let active = true
+    void Promise.resolve().then(async () => {
+      if (active) await readDefinitions(id)
+    })
+    return () => { active = false }
+  }, [open, draft?.id, readDefinitions])
 
   if (!open) return null
 
@@ -378,6 +413,21 @@ export function ProviderSettingsPanel(): React.JSX.Element | null {
     !draft.models.some((model) => !model.id) &&
     cliMediaCatalog(cliProtocol).filter((entry) => !LITE_IMAGE_EDITION || entry.modality === 'image').some((entry) => !draft.models.some((model) => model.id === entry.id))
   )
+  const managedDraft = !!draft && (draft.catalogManaged || draft.models.some(model => !!model.operations?.length))
+  const currentCatalog = draft?.id && (managedDraft ? draft.id : validationView?.source === draft.id ? validationView.connection : undefined)
+  const savedDraft = providers.find(item => item.id === draft?.id)
+  const unsavedSettings = !draft || !savedDraft || !!draft.apiKey.trim() || draft.name !== savedDraft.name ||
+    draft.baseURL !== savedDraft.baseURL || draft.specId !== savedDraft.specId || JSON.stringify(draft.models) !== JSON.stringify(draftFromConfig(savedDraft).models)
+  const openValidation = async (): Promise<void> => {
+    const source = draft?.id, modelId = draft?.models[0]?.id
+    if (!source || !modelId || controlsLocked || unsavedSettings) return
+    const generation = settingsGeneration.current
+    const result = await window.api.models.listConnections({legacyProviderId:source, modelId}).catch(() => null)
+    if (generation !== settingsGeneration.current || draftId.current !== source || !useGatewayStore.getState().settingsOpen) return
+    if (!result?.ok || result.data.length !== 1 || result.data[0].id !== 'legacy-'+source)
+      return toast('无法核对该供应商的原模型连接，请检查并保存配置。')
+    setValidationView({source,connection:result.data[0].id})
+  }
   const closeModelPicker = (): void => {
     setModelPickerOpen(false)
     window.requestAnimationFrame(() => {
@@ -405,6 +455,43 @@ export function ProviderSettingsPanel(): React.JSX.Element | null {
     }
     return true
   }
+  const verifyInline = async (model: ModelDefinition, check: ChatCheck | 'tools'): Promise<void> => {
+    const providerId = draft?.id
+    if (!providerId || controlsLocked) return
+    const generation = settingsGeneration.current
+    if (!await useConfirmStore.getState().confirm({
+      title: '验证模型能力',
+      message: check === 'tools'
+        ? '将发送两次合成请求验证工具调用，供应商可能收费。'
+        : '将向已保存的供应商发送一次合成验证请求，可能产生费用。',
+      confirmText: '开始验证'
+    })) return
+    if (settingsGeneration.current !== generation || draftId.current !== providerId || !providerReady.current) return
+    setBusy('test')
+    try {
+      const exact = await window.api.models.listConnections({legacyProviderId:providerId,modelId:model.modelId})
+      if (settingsGeneration.current !== generation || draftId.current !== providerId ||
+          !exact.ok || exact.data.length !== 1 || exact.data[0].id !== model.connectionId) {
+        toast('未发起验证：当前模型与已保存的供应商连接不一致，请重新读取。')
+        return
+      }
+      const target = { connectionId: model.connectionId, modelDefinitionId: model.id, allowCost: true as const }
+      const result = check === 'tools'
+        ? await window.api.models.validateAgentToolCalling(target)
+        : await window.api.models.validate({ ...target, operation: 'text.generate', chatCheck: check })
+      if (check === 'image' && result.ok && result.data.message === '该连接没有可用 API Key') {
+        toast('图片验证未发送：此连接没有可用 API Key。请先保存当前供应商设置，再验证图片输入。')
+      } else {
+        toast(result.ok ? result.data.message : result.error.message)
+      }
+      await Promise.all([readDefinitions(providerId), useGatewayStore.getState().load(true)])
+    } catch {
+      toast('未能确认验证结果，请重新读取后核对。')
+    } finally {
+      setBusy(null)
+    }
+  }
+
   const patch = (p: Partial<Draft>): void => setDraft((d) => (d ? { ...d, ...p } : d))
 
   const changeBaseUrl = (baseURL: string): void => {
@@ -450,6 +537,7 @@ export function ProviderSettingsPanel(): React.JSX.Element | null {
     if (!draft.name.trim()) return toast('供应商名称不能为空')
     if (!checkCredentials(draft)) return
     if (!draft.models.length) return toast('至少添加一个模型')
+    if (draft.models.some(model => !model.id.trim())) return toast('请填写新增模型的 ID')
     const modelsForSave = cliProtocol ? normalizeModelsForSpec(draft.models, draft.specId) : draft.models
     if (relayImageDraft && (modelsForSave.some(model => model.modality !== 'image' || !isRelayImageModel(model.id)) ||
       new Set(modelsForSave.map(model => model.id)).size !== modelsForSave.length)) {
@@ -458,6 +546,8 @@ export function ProviderSettingsPanel(): React.JSX.Element | null {
     if (cliProtocol && modelsForSave.length !== draft.models.length) return toast('请先选择有效的 CLI 模型')
     if (cliProtocol && new Set(modelsForSave.map((model) => model.id)).size !== modelsForSave.length)
       return toast('同一模型只能添加一次')
+    const invalid = modelsForSave.find(model => model.chatSettings && !ChatModelSettingsSchema.safeParse(model.chatSettings).success)
+    if (invalid) return toast(`模型「${invalid.name || invalid.id || '未命名'}」的高级配置无效，请检查思考档位和 Token 上限。`)
     setBusy('save')
     const res = await window.api.gateway.saveProvider({
       id: draft.id,
@@ -470,13 +560,14 @@ export function ProviderSettingsPanel(): React.JSX.Element | null {
     setBusy(null)
     if (!res.ok) return toast(`保存失败：${res.error.message}`)
     setDraft(draftFromConfig(res.data))
+    void readDefinitions(res.data.id)
     setProviders((current) => {
       const next = current.filter((provider) => provider.id !== res.data.id)
       return [...next, res.data]
     })
     void refreshSettingsProviders()
     void useGatewayStore.getState().load(true)
-    toast(cliProtocol ? '连接已保存。请到「模型管理与验证」单独验证需要的能力。' : '供应商已保存')
+    toast(cliProtocol ? '连接已保存，可以在当前面板验证模型。' : '供应商已保存')
   }
 
   const test = async (): Promise<void> => {
@@ -691,11 +782,6 @@ export function ProviderSettingsPanel(): React.JSX.Element | null {
       className="gw-provider-shell"
       bodyClassName="modal-shell-body--flush"
       onClose={close}
-      headerActions={
-        <button className="btn-ghost small" onClick={openCatalog}>
-          模型管理与验证
-        </button>
-      }
     >
       {/* 2026-11-21 弹窗统一：壳换 ModalShell（面板型正文 flush），侧栏/主区结构原样保留。 */}
       <div className="gw-body">
@@ -759,7 +845,7 @@ export function ProviderSettingsPanel(): React.JSX.Element | null {
                     <label className="gw-item gw-item-selectable" key={p.id}>
                       <input
                         type="checkbox"
-                        disabled={controlsLocked || p.models.some((model) => !!model.operations?.length)}
+                        disabled={controlsLocked || p.catalogManaged || p.models.some((model) => !!model.operations?.length)}
                         checked={selectedProviderIds.has(p.id)}
                         onChange={() => toggleProviderSelection(p.id)}
                       />
@@ -768,7 +854,7 @@ export function ProviderSettingsPanel(): React.JSX.Element | null {
                         <span className="gw-item-sub">
                           {specLabel(p.specId)} · {p.models.length} 模型
                           {p.models.some((model) => !!model.operations?.length) &&
-                            ' · 已验证，请在模型管理与验证中维护'}
+                            ' · 已验证'}
                         </span>
                       </span>
                     </label>
@@ -778,6 +864,7 @@ export function ProviderSettingsPanel(): React.JSX.Element | null {
                       className={`gw-item ${draft?.id === p.id ? 'active' : ''}`}
                       disabled={controlsLocked}
                       onClick={() => {
+                        setValidationView(null)
                         setDraft(draftFromConfig(p))
                         setProviderError('')
                         setPicking(false)
@@ -832,11 +919,11 @@ export function ProviderSettingsPanel(): React.JSX.Element | null {
               </div>
             )}
           </div>
-          {providerPhase === 'ready' && !selecting && !picking && draft?.id &&
-          draft.models.some((model) => !!model.operations?.length) ? (
+          {providerPhase === 'ready' && !selecting && !picking && currentCatalog ? (
             <ModelCatalogEditor
-              key={draft.id}
-              requestedConnection={draft.id}
+              key={currentCatalog}
+              requestedConnection={currentCatalog}
+              onReturn={validationView && !managedDraft ? () => setValidationView(null) : undefined}
               onConnectionDeleted={() => {
                 setDraft(null)
                 void refreshSettingsProviders()
@@ -960,8 +1047,29 @@ export function ProviderSettingsPanel(): React.JSX.Element | null {
                   <span>类别</span>
                 </div>
                 <div className="gw-models">
-                  {draft.models.map((m, i) => (
-                    <div className="gw-model-row" key={i}>
+                  {draft.models.map((m, i) => {
+                    const definition = definitions.find(model => model.connectionId === `legacy-${draft.id}` && model.modelId === m.id)
+                    const text = definition?.capabilities.find(item => item.operation === 'text.generate')
+                    const configured: ChatModelSettings = m.chatSettings ?? {
+                      imageInput: text?.acceptedAssetKinds.includes('image') ?? false,
+                      audioInput: text?.acceptedAssetKinds.includes('audio') ?? false,
+                      streaming: text?.streaming ?? true,
+                      controls: chatControls(text) ?? { reasoningEfforts: [] }
+                    }
+                    const saved = providers.find(provider => provider.id === draft.id)
+                    const savedModel = saved?.models.find(model => model.id === m.id && model.modality === m.modality)
+                    const checks: Array<{ key: ChatCheck; label: string }> = [{ key: 'text', label: '文本' }]
+                    if (configured.imageInput) checks.push({ key: 'image', label: '图片输入' })
+                    if (configured.audioInput) checks.push({ key: 'audio', label: '音频输入' })
+                    if (configured.streaming) checks.push({ key: 'streaming', label: '流式输出' })
+                    if (configured.controls.structuredOutput) checks.push({ key: 'structured', label: '结构化输出' })
+                    checks.push(...configured.controls.reasoningEfforts.map(key => ({
+                      key, label: `思考 · ${{ off: '关闭', low: '低', medium: '中', high: '高', xhigh: '极高' }[key]}`
+                    })))
+                    const changed = JSON.stringify(savedModel?.chatSettings) !== JSON.stringify(m.chatSettings) ||
+                      !saved || saved.baseURL !== draft.baseURL || saved.specId !== draft.specId || !!draft.apiKey.trim()
+                    return <div className="gw-provider-model-item" key={i}>
+                      <div className="gw-model-row">
                       {relayImageDraft ? (
                         <AppSelect
                           className="gw-input grow"
@@ -1057,7 +1165,34 @@ export function ProviderSettingsPanel(): React.JSX.Element | null {
                         <Icon name="close" size={14} />
                       </button>
                     </div>
-                  ))}
+                      {m.modality === 'text' && !cliProtocol && <ChatModelAdvanced key={draft.id ?? 'new'}
+                        value={configured} disabled={controlsLocked}
+                        onChange={chatSettings => patch({
+                          models: draft.models.map((model, index) => index === i ? { ...model, chatSettings } : model)
+                        })}
+                      >
+                        {configured.imageInput && (changed || !definition) && (
+                          <small>保存后即可在对话中尝试发送图片。也可单独检测，检测可能产生费用。</small>
+                        )}
+                        {definition && !changed && <div className="gw-model-advanced-checks gw-provider-model-checks">
+                          {checks.map(({ key, label }) => {
+                            const status = definition.chatValidation?.[key]?.status ??
+                              (key === 'text' ? definition.validation['text.generate']?.status : undefined)
+                            return <button key={key} type="button" className="gw-verify-tool-button" disabled={controlsLocked}
+                              onClick={() => void verifyInline(definition, key)}>
+                              {label} · {status === 'verified' ? '已验证' : status === 'failed' ? '未通过' : status === 'unsupported' ? '不支持' : status === 'validating' ? '检测中' : '待检测'}
+                            </button>
+                          })}
+                          {configured.controls.toolCalling !== false && <button type="button"
+                            className="gw-verify-tool-button" disabled={controlsLocked}
+                            onClick={() => void verifyInline(definition, 'tools')}>
+                            工具调用 · {definition.agentToolCallingValidation?.status === 'verified' ? '已验证' :
+                              definition.agentToolCallingValidation?.status === 'failed' ? '未通过' : '待检测'}
+                          </button>}
+                        </div>}
+                      </ChatModelAdvanced>}
+                    </div>
+                  })}
                   {!draft.models.length && (
                     <div className="gw-empty">还没有模型，点击“添加”或使用下方“测试并拉取”</div>
                   )}
@@ -1154,6 +1289,9 @@ export function ProviderSettingsPanel(): React.JSX.Element | null {
                         : '测试并拉取模型'}
                   </button>}
                   <div className="gw-foot-right">
+                    {draft.id && draft.models.length > 0 && <button type="button" className="btn-ghost"
+                      disabled={controlsLocked || unsavedSettings} title={unsavedSettings ? '请先保存修改，再验证当前连接' : undefined}
+                      onClick={() => void openValidation()}>模型能力与验证</button>}
                     {!draft.id && (
                       <button
                         className="btn-ghost"
@@ -1236,7 +1374,7 @@ export function ProviderSettingsPanel(): React.JSX.Element | null {
                 <p className="dim">
                   文本和图片：使用 OpenAI 兼容接口，中转站填写 Base URL。
                   <br />
-                  本机 CLI：Vidu 用 Vidu Token，即梦使用本机登录态。新增后，到「模型管理与验证」启用所需模型能力。
+                  本机 CLI：Vidu 用 Vidu Token，即梦使用本机登录态。新增后，在此面板验证所需模型能力。
                 </p>
               </div>
             )}

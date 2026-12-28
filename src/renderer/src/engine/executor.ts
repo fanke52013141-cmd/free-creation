@@ -47,7 +47,8 @@ import { COMPOSITE_DISPATCH_STOPPED } from '../composite/dispatch-gate'
 import { checkpointIterationStep, restoreIterationStep } from './iteration-step'
 import {
   preflightAgentDecisionModels,
-  preflightReviewDecisionModels
+  preflightReviewDecisionModels,
+  preflightWorkflowImageModels
 } from './agent-model-preflight'
 import { placeFlowAsset } from '../canvas/flow-asset-actions'
 import { operationPatchViolation } from '@shared/engine/node-invariants'
@@ -69,6 +70,9 @@ import { ownsLane, prepareIterationProjection, type IterationProjection } from '
 import { useEngineStore, issueSummary, type RunError } from './store'
 import { mergeChatReply } from '@shared/engine/chat-data'
 import { nodeLifetime } from './node-lifetime'
+import { trackBackgroundImageRun } from './background-image-runs'
+import { useEditorStore } from '../stores/editor'
+import type { IpcEnvelope } from '@shared/contracts'
 import { acquireNodeResource, hasNodeTask, useResourceQueue, withReleasedSlot } from './resource-queue'
 import {
   appendNodeRunHistory,
@@ -136,6 +140,8 @@ interface RunControl {
 }
 
 interface WorkflowContext {
+  backgroundImageReady?: () => void
+  backgroundImageDetached?: () => boolean
   handoffStandaloneHuman?: boolean
   canvasLanes?: ReadonlyMap<string, string | undefined>
   plan?: IterationGraphPlan
@@ -1611,6 +1617,19 @@ async function executeNodeOnce(
     })
   }
   setExec(ctx, node.id as TLShapeId, 'queued')
+  const availabilityBridge: Partial<typeof window.api> | undefined = window.api
+  const checkAvailability = (): Promise<IpcEnvelope<null> | { ok: false }> | undefined => availabilityBridge?.checkFlowNodeAvailability?.({
+    projectId: ctx.projectId, nodeId: node.id,
+    ...(ctx.controlledRequestId ? { controlledRequestId: ctx.controlledRequestId } : {})
+  }).catch(() => ({ ok: false as const }))
+  // A standalone image with its own prompt needs neither an upstream execution
+  // nor a renderer input dialog, so it can transfer even while holding no slot.
+  const queuedAvailability = ctx.backgroundImageReady &&
+    ctx.initialProps?.get(node.id)?.text?.trim() && !executionPlan(ctx).incoming.get(node.id)?.length
+    ? checkAvailability()?.then((available) => {
+      if (available.ok && ownsNode() && !ctx.token.cancelled) ctx.backgroundImageReady?.()
+      return available
+    }) : undefined
   const release = await pending
   stopQueued?.()
   if (queuedControls.get(taskKey) === ctx.token) queuedControls.delete(taskKey)
@@ -1635,21 +1654,14 @@ async function executeNodeOnce(
     if (
       !ctx.command &&
       !ctx.itemRunId &&
-      !ctx.compositeRunContext?.headless &&
-      window.api?.checkFlowNodeAvailability
+      !ctx.compositeRunContext?.headless
     ) {
-      const available = await window.api
-        .checkFlowNodeAvailability({
-          projectId: ctx.projectId,
-          nodeId: node.id,
-          ...(ctx.controlledRequestId ? { controlledRequestId: ctx.controlledRequestId } : {})
-        })
-        .catch(() => ({ ok: false as const }))
+      const available = await (queuedAvailability || checkAvailability())
       if (ctx.token.cancelled) {
         setExec(ctx, node.id as TLShapeId, 'cancelled')
         return { status: 'skipped', reason: '任务已取消', cancelled: true }
       }
-      if (!available.ok) {
+      if (available && !available.ok) {
         ctx.outputs.delete(node.id)
         ctx.skippedNodes.add(node.id)
         setExec(ctx, node.id as TLShapeId, node.exec.status)
@@ -1770,7 +1782,9 @@ async function executeNodeUnscheduled(
     let collected = await collectNodeInputs(ctx, node, injection)
     let temporaryText: string | undefined
     let temporaryMedia: Partial<NodeCardProps> | undefined
-    const workflowInputs = ctx.workflowInputs
+    const workflowInputs = ctx.backgroundImageDetached?.() && ctx.workflowInputs
+      ? { ...ctx.workflowInputs, requestInput: undefined, requestInputs: undefined }
+      : ctx.workflowInputs
     const requestInput = <T>(request: () => Promise<T | null>): Promise<T | null> =>
       withReleasedSlot(
         ctx.projectId, ctx.itemRunId ? `${node.id}::${ctx.itemRunId}` : node.id,
@@ -1970,6 +1984,7 @@ async function executeNodeUnscheduled(
       node.type === 'structured' && temporaryText !== undefined
         ? { ...runtimeShape, props: { ...runtimeShape.props, text: temporaryText } }
         : runtimeShape
+    ctx.backgroundImageReady?.()
     const result = await invokeExecutor(
       ctx,
       node,
@@ -2711,8 +2726,17 @@ export async function runNodeManually(
       flowCommandControls.set(commandKey, token)
     }
   }
+  const runId = command?.grant.runId ?? publication?.taskId ?? crypto.randomUUID()
+  const traceId = command?.grant.command.traceId ?? publication?.traceId ?? newTraceId()
+  const backgroundImage = node.type === 'image-gen' && !command && !publication && !compositeRunContext &&
+    editor === useEditorStore.getState().editor
+    ? trackBackgroundImageRun(editor, projectId, nodeId, { traceId, runId, signal: inputOptions?.abortSignal })
+    : undefined
+  if (backgroundImage) lifetimes.set(nodeId, backgroundImage.ownsNode)
   const ctx: WorkflowContext = {
-    editor,
+    editor: backgroundImage?.editor ?? editor,
+    backgroundImageReady: backgroundImage?.ready,
+    backgroundImageDetached: backgroundImage?.isDetached,
     projectId,
     providers,
     token,
@@ -2725,8 +2749,8 @@ export async function runNodeManually(
     outputs: new Map<string, ContractOutputs>(),
     skippedNodes: new Set<string>(),
     subflowBaseInputs: new Map(),
-    runId: command?.grant.runId ?? publication?.taskId ?? crypto.randomUUID(),
-    traceId: command?.grant.command.traceId ?? publication?.traceId ?? newTraceId(),
+    runId,
+    traceId,
     workflowSpanId: newSpanId(),
     workflowParentSpanId: command?.grant.command.spanId ?? publication?.spanId,
     command,
@@ -2745,6 +2769,7 @@ export async function runNodeManually(
     runSubflowForIterate(ctx, runSubflow, request)
 
   let result: NodeExecutionResult
+  let backgroundProjectName: string | undefined
   const unbindAbort = bindAbort(token, inputOptions?.abortSignal)
   const parentSignal = compositeRunContext?.signal
   const unsubscribe = parentSignal?.onCancel?.(() => cancelRunControl(token))
@@ -2759,16 +2784,28 @@ export async function runNodeManually(
     unbindAbort()
     if (commandKey && flowCommandControls.get(commandKey) === token)
       flowCommandControls.delete(commandKey)
-    markUndoPoint(editor, 'node-manual-run')
+    try {
+      markUndoPoint(ctx.editor, 'node-manual-run')
+    } finally {
+      if (backgroundImage) {
+        try {
+          backgroundProjectName = await backgroundImage.finish()
+          if (backgroundProjectName !== undefined) inputOptions?.onBackgroundImageCommitted?.()
+        } catch {
+          result = { status: 'failed', reason: '生图结果未能写回原画布，请到原项目资产中核对' }
+        }
+      }
+    }
   }
 
+  const label = `${backgroundProjectName ? `「${backgroundProjectName}」` : ''}${node.title || node.type}`
   if (result.status === 'done') {
     const partial = node.type === 'composite' &&
       Boolean(editor.getShape<NodeCardShape>(nodeId)?.meta.compositePartial)
-    toast(`${node.title || node.type} ${partial ? '部分完成，请查看运行步骤' : '已完成'}`)
+    toast(`${label} ${partial ? '部分完成，请查看运行步骤' : '已完成'}`)
   } else if (result.status === 'failed') {
     const detail = result.reason?.trim() ?? ''
-    toast(`${node.title || node.type} 执行失败${detail ? `：${detail}` : ''}`)
+    toast(`${label} 执行失败${detail ? `：${detail}` : ''}`)
   } else if (result.reason) toast(result.reason)
   emitWorkflowEvent(
     token.cancelled
@@ -3072,6 +3109,16 @@ export async function runWorkflow(
   const unbindAbort = bindAbort(token, inputOptions?.abortSignal)
   try {
     if (token.cancelled) return 'cancelled'
+    const imagePreflight = preflightWorkflowImageModels(
+      graph, providers, executionGateway(token, projectId), inputOptions?.inputs
+    )
+    const invalidImageModels = imagePreflight ? await imagePreflight : []
+    if (token.cancelled) return 'cancelled'
+    if (invalidImageModels.length) {
+      const message = `AI 处理节点「${invalidImageModels.join('、')}」需要通过图片输入验证的模型。`
+      if (admitted) throw new Error(message)
+      return toast(message)
+    }
     const initialProps = snapshotNodeProps(editor, graph.nodes)
     const lifetimes = new Map(Array.from(initialProps.keys(), (id) => [id, nodeLifetime(editor, id)]))
     const agentConfigs = graph.nodes
@@ -3226,6 +3273,15 @@ export async function runWorkflowForNodes(
     if (!order) return toast('所选子图存在循环连线，无法执行')
     if (graph.nodes.some((node) => agentNeedsDecisionModel(editor, node)))
       return toast('请在节点设置中选择决策模型。')
+    const imagePreflight = preflightWorkflowImageModels(
+      graph, providers, executionGateway(token, projectId), inputOptions?.inputs
+    )
+    const invalidImageModels = imagePreflight ? await imagePreflight : []
+    if (token.cancelled) return 'cancelled'
+    if (invalidImageModels.length) {
+      const message = `AI 处理节点「${invalidImageModels.join('、')}」需要通过图片输入验证的模型。`
+      return toast(message)
+    }
     const initialProps = snapshotNodeProps(editor, graph.nodes)
     const lifetimes = new Map(Array.from(initialProps.keys(), (id) => [id, nodeLifetime(editor, id)]))
     const agentConfigs = graph.nodes

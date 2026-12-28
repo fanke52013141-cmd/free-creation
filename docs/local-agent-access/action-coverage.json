@@ -347,11 +347,12 @@
     "ipc.project.list": {
       "label": "项目列表",
       "channel": "project:list",
-      "gui": "项目页",
+      "gui": "项目页与画布底部项目浮层",
       "phase": "external",
       "external": [
         "project.list"
-      ]
+      ],
+      "note": "外部可用 query 和 sort=last-operated-asc，按名称筛选、旧到新排序后分页，默认保留原顺序。"
     },
     "ipc.project.create": {
       "label": "新建项目",
@@ -401,13 +402,13 @@
     "ipc.project.saveWorkspaceProfile": {
       "label": "工作区配置保存",
       "channel": "project:workspace-profile:save",
-      "gui": "画布工作区设置",
+      "gui": "工作台自动展示全部可创建节点",
       "phase": "external",
       "external": [
         "project.nodeVisibility.get",
         "project.nodeVisibility.set"
       ],
-      "note": "F9：同一 workspaceProfile 事实读/写。get 等价于 GUI 打开项目后读取当前可见集（旧项目无配置时如实返回 legacy-all-visible=全部可创建节点）；set 替换可见集并经 projects.repo.saveWorkspaceProfile 正式保存（不推进 graphVersion），未知/重复/空集合显式拒绝"
+      "note": "工作台始终展示当前版本全部可创建节点。get 区分历史存档与全量生效集，set 仅兼容全量重置，子集拒绝 ALL_NODES_REQUIRED"
     },
     "ipc.project.rename": {
       "label": "项目重命名",
@@ -432,11 +433,12 @@
     "ipc.project.open": {
       "label": "打开项目",
       "channel": "project:open",
-      "gui": "项目页",
+      "gui": "项目页与画布底部项目浮层",
       "phase": "external",
       "external": [
         "project.open"
-      ]
+      ],
+      "note": "画布切换先完成保存与生图交接。CLI/MCP 的 project.open 等待同一个桌面宿主确认。"
     },
     "ipc.project.save": {
       "label": "保存项目",
@@ -512,7 +514,7 @@
       "external": [
         "project.close"
       ],
-      "note": "F2：保存并关闭当前打开的画布回到项目列表（与项目菜单\"返回\"同一动作）；只能关闭当前打开的画布，未打开的项目不会被误关"
+      "note": "保存并关闭当前画布回到项目列表。GUI 与 CLI/MCP 共用保存和交接屏障，已交接独立生图继续运行。"
     },
     "ipc.project.export": {
       "label": "导出项目",
@@ -979,9 +981,10 @@
     "ipc.workspace.saveTemplate": {
       "label": "节点库保存",
       "channel": "workspace:templates:save",
-      "gui": "保存工作流对话框",
+      "gui": "保存工作流对话框、节点流列表复制到我的",
       "phase": "external",
       "external": [
+        "node.library.duplicate",
         "node.library.save",
         "node.library.compose"
       ],
@@ -1000,7 +1003,7 @@
     "ipc.workspace.updateTemplate": {
       "label": "节点库内容更新",
       "channel": "workspace:templates:update",
-      "gui": "节点流面板条目卡片「编辑节点」→ 全屏节点流编辑页「保存」",
+      "gui": "节点流面板列表「编辑内部节点」→ 全屏节点流编辑页「保存」",
       "phase": "external",
       "external": [
         "node.library.replace"
@@ -1245,6 +1248,16 @@
       ],
       "note": "2026-11-06 用户裁决后 GUI 页面已无归档入口（删除即彻底删除）；IPC 与 repo 仍在，外部同源提供可逆归档，includeArchived 可查回"
     },
+    "ipc.library.setFavorite": {
+      "label": "资源收藏星标设置/取消",
+      "channel": "library:set-favorite",
+      "gui": "资源库-封面右上角星标/我的收藏/仅看收藏",
+      "phase": "external",
+      "external": [
+        "library.resource.favorite"
+      ],
+      "note": "与 GUI 复用 library.repo.setResourceFavorite；本地持久化标记，不生成修订不改 updated_at；「我的收藏」为写死虚拟分类 categoryId=favorites（不落分类表、不可删除），「仅看收藏」传 favoriteOnly=true，CLI/MCP 的 library.resource.list 同样支持两种参数"
+    },
     "ipc.library.delete": {
       "label": "资源删除",
       "channel": "library:delete",
@@ -1394,7 +1407,7 @@
       "external": [
         "model.definition.save"
       ],
-      "note": "模型定义能力由真实 CLI 命令 profile 约束；图片/视频及模型操作分别声明，不用模型名字猜可用权限。注册不等于已验证。"
+      "note": "本机 CLI 媒体能力由其命令配置约束。文本模型可在 controls.chat 配置工具、JSON、思考档位和容量。登记的能力与实际检测结果分开。"
     },
     "ipc.models.deleteDefinition": {
       "label": "模型定义删除",
@@ -1444,7 +1457,7 @@
       "external": [
         "model.validate"
       ],
-      "note": "复用 GUI 同一 model-runtime.validateModel；每项真实操作须 confirmNetwork=true 与 confirmCost=true；实际产物验证通过才标 verified。同连接/模型/操作重复验证须拒绝并发重复提交；失败不自动启新单。本批仅模拟供应商。"
+      "note": "GUI 和 CLI/MCP 共用验证运行时。外部入口需确认网络与可能的费用。chatCheck 可独立检测文本、图片、音频、流式、JSON 及思考档位。按连接、模型和检测项记录结果，避免并发重复提交。"
     },
     "ipc.models.validateAgentToolCalling": {
       "label": "Agent 工具调用验证",
@@ -1943,17 +1956,6 @@
       ],
       "note": "F2 新增：persisted 视图任意项目可读；latest 视图限当前打开项目"
     },
-    "canvas.chat.delivery": {
-      "label": "固定已完成回复为下游输出或恢复自动输出",
-      "gui": "对话工作台和悬浮窗",
-      "phase": "external",
-      "external": [
-        "graph.patch",
-        "chat.read",
-        "chat.messages"
-      ],
-      "note": "chat.patch 的 chat.delivery.pin/release 与 GUI 共用快照逻辑；目录仅含版本，正文限显式读取对应会话"
-    },
     "canvas.chat.read-messages": {
       "label": "对话面板读取会话目录与消息正文",
       "gui": "对话侧栏",
@@ -2194,6 +2196,15 @@
       ],
       "note": "默认入口维持物理删除保护；unpack=true 复用同一全项目拆分与归档实现，GUI 显示实例数量并确认"
     },
+    "canvas.composite.expand": {
+      "label": "铺开已发布节点流",
+      "gui": "节点流列表 → 铺开画布",
+      "phase": "external",
+      "external": [
+        "composite.expand"
+      ],
+      "note": "读取指定发布版本，将内部节点和连线作为可编辑副本插入当前画布，不删除或归档原能力，不执行。"
+    },
     "canvas.composite.delete": {
       "label": "节点流拆分并移库",
       "gui": "节点流卡片 → 删除",
@@ -2287,7 +2298,7 @@
       "external": [
         "provider.save"
       ],
-      "note": "F9：新建/更新供应商连接（复用 GUI 同一 saveProvider）；更新时 apiKey 留空=保留已保存密钥；**回执不回显密钥**，只给 id/名称/协议/模型数/是否有密钥"
+      "note": "原供应商面板新增模型及高级配置共用 provider.save。可选 models[].chatSettings 复用模型目录能力契约，保存后由同一检测入口验证。"
     },
     "ipc.gateway.deleteProvider": {
       "label": "供应商删除",

@@ -4769,6 +4769,30 @@ button {
   will-change: transform;
 }
 
+/* 底板延伸到布局盒外，留出鱼眼放大空间，同时保持按钮布局与命中区。 */
+.canvas-host > [data-dock-covering-node]::before {
+  content: '';
+  position: absolute;
+  inset: -8px -12px;
+  z-index: -1;
+  border-radius: 12px;
+  background: var(--bg);
+  pointer-events: none;
+}
+
+.canvas-host > .node-palette[data-dock-covering-node]::before {
+  right: -24px;
+}
+
+.canvas-host > .palette-node-flyout[data-dock-covering-node]::before {
+  left: -8px;
+  right: -44px;
+}
+
+.canvas-host > [data-dock-covering-node] .palette-label {
+  color: var(--txt);
+}
+
 .canvas-topbar,
 .dock-minimap-popup,
 .multiselect-toolbar__island {

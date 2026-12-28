@@ -1,3 +1,5 @@
+import { chatRequestSettings } from './chat-capabilities'
+import { GatewayError } from './gateway-error'
 import type { AgentTool } from '@earendil-works/pi-agent-core'
 import type { ToolCall } from '@earendil-works/pi-ai'
 import type { ModelMessage } from 'ai'
@@ -106,7 +108,8 @@ export async function runPiNode(
   initial: ModelMessage[],
   runId: string,
   signal: AbortSignal,
-  observer: PiNodeObserver
+  observer: PiNodeObserver,
+  catalogId = input.providerId
 ): Promise<void> {
   signal.throwIfAborted()
   const parsed = NodeAgentRequestSchema.safeParse(input.nodeAgent)
@@ -131,6 +134,7 @@ export async function runPiNode(
   let host: PiNodeTools | undefined
   let closeFailed = false
   try {
+    const modelLimits = chatRequestSettings(input, false, false, catalogId)
     const settings = nodeAgentSettings(policy)
     const { agent, piCapabilities } = settings
     const { runAgentLoop } = await import('@earendil-works/pi-agent-core')
@@ -222,7 +226,7 @@ export async function runPiNode(
           invoked.add(key)
         }
       }
-    })
+    }, catalogId)
     // The full initial request is fixed at the adapter boundary. Pi tracks the
     // current user turn and subsequent validated tool results, never old grants.
     await runAgentLoop(
@@ -238,8 +242,8 @@ export async function runPiNode(
           input: ['text', 'image'],
           cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
           reasoning: !!input.reasoningEffort,
-          contextWindow: 0,
-          maxTokens: input.maxTokens ?? 4096
+          contextWindow: modelLimits.contextWindow ?? 0,
+          maxTokens: modelLimits.maxOutputTokens ?? 4096
         },
         toolExecution: 'sequential',
         convertToLlm: (messages) => messages,
@@ -295,7 +299,9 @@ export async function runPiNode(
                   : '输出为空。请直接返回完整的处理结果。'
               return { action: 'continue' }
             }
-          } else if (policy.kind === 'chat' && !text.trim()) throw new PiNodeError('模型返回为空')
+          } else if (policy.kind === 'chat' && !text.trim()) {
+            throw new PiNodeError('模型没有返回可显示的内容，请检查图片输入能力和供应商响应', 'EMPTY_RESULT')
+          }
           return undefined
         }
       },
@@ -313,7 +319,8 @@ export async function runPiNode(
   } catch (error) {
     // Never expose SDK bodies, provider keys or third-party exception strings.
     signal.throwIfAborted()
-    throw error instanceof PiNodeError
+    throw error instanceof PiNodeError ||
+      (error instanceof GatewayError && error.code === 'CAPABILITY_UNAVAILABLE')
       ? error
       : new PiNodeError('节点 Agent 执行失败，请检查模型和能力配置')
   } finally {

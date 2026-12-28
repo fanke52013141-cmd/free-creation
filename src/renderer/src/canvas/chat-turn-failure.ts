@@ -2,9 +2,9 @@ import type { ChatConversation } from '../nodes/chatData'
 
 // Store a bounded classification only, never a provider's raw error/body, prompt or credentials.
 const explanations = {
-  vision: '当前模型没有可用的图片理解能力。请选择已验证支持识图的模型；如需只聊文字，可新建会话。',
+  vision: '当前模型没有可用的图片理解能力。请在所选模型的高级设置中启用识图，或改选支持识图的模型；如需只聊文字，可新建会话。',
   historyVision:
-    '历史消息含图片，当前模型无法读取这段历史。请切换到已验证支持识图的模型，或新建会话只聊文字。',
+    '历史消息含图片，当前模型无法读取这段历史。请切换到支持识图的模型，或新建会话只聊文字。',
   unsupported: '供应商拒绝了图片输入。请确认该模型支持识图，或换用已验证的视觉模型。',
   attachment: '图片附件无法用于本次请求。请检查格式和大小，重新添加图片。',
   empty: '模型没有返回可显示的正文。',
@@ -25,7 +25,7 @@ export type ChatFailureKind = keyof typeof explanations
 export function chatFailureKind(raw: string): ChatFailureKind {
   if (/历史消息含图片，当前模型无法读取这段历史/.test(raw)) return 'historyVision'
   if (
-    /本条消息含图片，当前模型没有可用的图片理解能力|未验证.*(图片|识图|视觉)|(?:视觉|图片理解).*未验证/.test(
+    /当前连接未启用图片输入|本条消息含图片，当前模型没有可用的图片理解能力|未验证.*(图片|识图|视觉)|(?:视觉|图片理解).*未验证/.test(
       raw
     )
   )

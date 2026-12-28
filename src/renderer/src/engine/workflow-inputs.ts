@@ -49,6 +49,8 @@ export type RequestWorkflowInputs = (request: {
 }) => Promise<readonly FormInput[] | null>
 
 export interface WorkflowInputOptions {
+  /** The detached run already acknowledged its own project save. */
+  onBackgroundImageCommitted?: () => void
   /** External task cancellation is scoped to its own run, never the global toolbar. */
   abortSignal?: AbortSignal
   inputs?: readonly FormInput[]

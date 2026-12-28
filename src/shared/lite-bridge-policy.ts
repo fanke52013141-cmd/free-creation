@@ -34,6 +34,7 @@ const common = {
   captureLibraryMedia: IPC.library.captureProjectMedia,
   publishLibraryRevision: IPC.library.publishRevision,
   archiveLibraryResource: IPC.library.archive,
+  setLibraryResourceFavorite: IPC.library.setFavorite,
   deleteLibraryResource: IPC.library.delete,
   listLibraryCollections: IPC.library.listCollections,
   createLibraryCollection: IPC.library.createCollection,

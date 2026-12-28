@@ -4,6 +4,8 @@
 
 ## 当前定位表（执行、持久化与恢复）
 
+独立生图离开画布后继续复用原 `workflow.*`、`node.*`、网关回执与 `project.save.*`。画布诊断补充目录读取、切换拒绝、挂起交接和后台写回失败阶段，使用项目 ID，并以原 trace/runId 关联交接及结果写回失败。后台快照写回受原项目版本保护，冲突时素材留在原项目，执行器回报写回失败。新增诊断阶段不采集筛选词、项目名称、提示词、凭据或响应正文。浏览器隔离回归见 `scripts/test-renderer-lifecycle.cjs` 的 B21–B23，原生 Electron、CLI 和 MCP 同包用本地供应商替身验收。真实供应商和整个应用退出后的任务核对仍按网关专项验证。
+
 | 要核对什么 | 现行诊断和业务真值 | 可复跑证据 / 缺口 |
 | --- | --- | --- |
 | 节点流的创建、失败、等待、子任务撤销 | `main/ipc/composite.ipc` 只在 SQLite 真正更新时发 `composite.run.*`；失败阶段、code、节点/内部端口/公开端口按实际记录投影。等待只记 stepKey，撤销只关联所属的子运行；未知回执仍查原运行号和 SQLite，不由日志重派发 | [运行事件脱敏](../test/composite-diagnostics.test.ts)、[回执和恢复](../test/composite-receipt-recovery.test.ts)、[派发与父链](../test/composite-dispatch-regression.test.ts)。没有证明真实供应商取消或费用 |
@@ -54,6 +56,13 @@ FlowGraph 校验保留已有参数错误码并附稳定原因。专家预检及�
 - CI 汇总仅保存步骤、退出码、耗时、依赖状态和版本类型；Windows ACL 断言只输出计数与布尔值，CLI 诊断只暴露允许的错误类别；不上传原始输出、路径、令牌、权限主体、测试项目或签名。验证记录见 [分项复核](./VERIFICATION_2026_12_13.md)。
 
 - 资源分类级联删除复用资源记录删除与无引用文件清理。GUI 记录 `library.category.started/completed/failed`，外部调用沿用 `agent.access` 调度日志，均不记录分类名、文件路径或内容。文件无法清理时回执包含失败数量，界面展示该数量。
+
+## 2026-12-26 资源库收藏星标、我的收藏与仅看收藏
+
+- 新增持久化列 `library_resources.favorite_at`（迁移 M51，可空时间戳，NULL=未收藏；不改 `updated_at`、不生成资源修订、不进 `.canvaslib` 资产包）。写死虚拟页签「我的收藏」（`categoryId=favorites`，不落 `library_categories` 表，故不出现在分类编辑/删除清单中且无法删除）与工具栏「批量管理」左侧「仅看收藏」复选项都复用 `library.repo.setResourceFavorite` / `searchResources` 同一事实源；星标点击不冒泡触发卡片打开或批量勾选。
+- GUI 收藏开关走公共 IPC `library:set-favorite`（`main/ipc/library.ipc.ts` 的 `favoriteOperation`），进入执行发 `library.favorite.started` 与同 trace/span 唯一终态 `library.favorite.completed`（attributes 仅 `favorite` 布尔）或 `library.favorite.failed`（`phase=repository` 与 `code=NOT_FOUND/UPDATE_FAILED`）；前置参数校验失败不发 started，直接记单条 `library.favorite.failed`（`phase=validate, code=INVALID_INPUT`）。失败回执给界面固定脱敏文案，不记录原始异常消息、资源标题、资源 ID、文件路径或 SQL；日志写入抛错不改变业务回执。
+- CLI / MCP 外部操作 `library.resource.favorite` 与 `library.resource.list`（新增可选 `favoriteOnly`，并识别 `categoryId="favorites"`）复用 `LocalAccessService` 分发的既有 `agent.access.started/completed/failed` 事件与幂等台账，不在 `library-ops.ts` 重复记终态。
+- 验证：新增 `test/observability/library-favorite-diagnostics.test.ts`（内存与真实 diagnostics service 落盘双重验证事件配对、字段白名单、脱敏与 logger 异常隔离），`test/library-favorite.test.ts`（迁移、同源读写、过滤、持久化、非法拒绝与幂等）。未覆盖边界：本包不声称磁盘掉电或跨介质故障恢复。
 
 ### 2026-12-02 节点流跨项目拆分并移库
 
@@ -334,6 +343,32 @@ unknown 分支恢复到 `waiting/reconcile`。**不新增诊断事件**：修复
 状态机选择事件继续写入既有 pending 并由原执行器校验修订、记录终态；下拉选择不新增业务执行或日志。桌面已验证第二事件迁移与重载，未做本批诊断包脱敏扫描。
 
 音色档案端口可达性只改变展示和布局，复用原有执行与产物事件。即梦参考音频增加提交前本地时长校验，采用仅能在远端提交前产生的专用错误码，让任务进入明确失败而非未知；不记录音频路径。即梦 P 图沿用图片请求与媒体入库事件，CLI 临时文件在 finally 清理；CLI 通用失败不向用户返回原始路径。短音频桌面拒绝、有效音频生成与音色端口真实连线通过；即梦 P 图及诊断包敏感数据扫描尚待验证。对话生图按能力允许即梦默认质量，复用既有请求和技能事件，定向测试与 2K 真实生图通过。
+
+## 2026-12-28：旧供应商识图校验、工作台和主页
+
+交互式 AI 对话允许已启用图片输入的模型直接发送带图消息。单项检测可选，发图不会自动建立验证证明。普通对话与 Pi 共用网关判定及原有 `model.request` 终态，供应商拒绝或空响应视为失败，图片请求不自动重试。AI 处理和受控媒体审核继续使用既有验证规则。GUI／CLI／MCP 复用相同执行逻辑，契约不变。协议回归覆盖未验证直发、图片数据、供应商拒绝、未启用和附件归属校验。
+
+旧 HTTP 供应商显式保存时，若同一端点、同一协议的有效迁移连接缺少凭据引用，且模型由兼容面板管理、没有自定义请求头，则沿用现有保存事务和凭据库填补引用，验证仍需单独执行。启动扫描、改址、自定义路由和已有凭据不触发此补齐。GUI 与 CLI/MCP 继续复用供应商保存路径，Schema 不变。复用既有配置保存诊断，不记录凭据或请求头。隔离回归覆盖缺少引用、启动不补齐、端点不匹配、路由不匹配及补齐后仍待验证。
+
+模型设置优化第一批将迁移配置读取覆盖到纯文本、带图对话和 Pi 请求。目录有自定义请求头时不复用旧连接能力记录，以免使用不同路由的证明。普通聊天和 Pi 的输出上限与流式模式通过最终请求夹具验证，真实供应商仍待单验。开始、提交前失败、响应完成和取消沿用网关既有事件，不新增凭据、请求头、正文和附件日志。CLI、MCP 与 GUI 复用相同网关及既有模型设置与验证操作，契约和存储格式不变。
+
+追加隔离 Electron 验收，使用 QA 构建和本地 HTTP 夹具。通过真实桌面 IPC 保存连接、导入图片、完成单项验证。验证前聊天没有请求到达夹具，验证后普通对话、Pi 和桌面上传发送均完成。夹具核对实际请求的图片数据、非流式模式及 128 Token 上限。产物为 `qa/model-chat-desktop-result.json` 和 `qa/model-chat-desktop-result.png`。测试目录与窗口已清理。本轮未验证真实供应商账号。
+
+旧 HTTP 连接的图片输入在原有 `model.request.started` 后核对迁移目录。仅在原编号未被目录占用、模型归属、启用状态、协议、端点和凭据一致时使用迁移目录的能力记录。原请求身份保持不变。普通聊天和 Pi 校验均复用原请求与节点失败终态，能力不足仍以 `CAPABILITY_UNAVAILABLE` 拒绝，不发请求、不重试，不记录地址、凭据、文件和正文。验证见 `test/chat-image-attachments.test.ts` 和 `test/cli-media-catalog.test.ts` 的离线夹具。未对用户账号发起付费验证。
+
+品牌按钮复用 `returnToProjectList` 的离开保存和失败诊断。调色板显示全部可创建节点，打开旧项目不改写存档。外部全量重置沿用项目保存与外部操作台账，子集拒绝发生在写入前。测试见 `test/local-agent-diagnostics-visibility-access.test.ts`。悬浮尺寸无日志影响。
+
+## 2026-12-28：对话空结果与附件预览
+
+待发送和已发送的图片显示缩略图，复用媒体路径和悬停预览。固定输出已移除，旧项目读取时忽略固定字段并输出当前会话最新完成的回复，下次正常保存时清理字段。GUI／CLI／MCP 同步移除固定与解除操作，旧请求按现有 Schema 校验拒绝。此兼容调整移除了读取结果中的固定快照字段，保留回复与端口。复用既有配置变更与输出诊断。
+
+可同时打开多个节点的对话悬浮窗。打开、置顶和关闭仅改变本地窗口状态，不创建执行或网络事件。节点标题双击恢复进入原编辑入口，重命名复用画布保存及既有外部图编辑操作。
+
+双击悬浮窗当前会话标题进入编辑，GUI 与 `graph.patch` 的 `chat.session.rename` 共用名称校验和会话更新函数。保存沿用画布既有诊断，不记录名称、对话内容或其他项目数据。占用时禁用编辑，不影响其他已打开节点。
+
+对话流结束但没有可见正文或生成图片时，以 `EMPTY_RESULT` 走既有 `model.request.failed` 和 `chat-error`，复用请求 ID、任务 ID 和节点运行记录，不再发成功终态。界面仅展示固定提示，不反显供应商原始响应。图片与文档沿用既有导入和抽取诊断。附件图标展示、视频本地临时对象 URL、窗口停靠、标题栏避让和技能入口调整不增加网络、项目文件或数据库写入，不记录文件名、路径、预览内容、对话正文或密钥。
+
+验证见 `test/chat-image-attachments.test.ts` 和 `scripts/test-browser-chat-images.cjs`。使用本地响应夹具与项目内测试视频，覆盖图片请求构造、空流失败、工作台错误提示、附件悬停与键盘操作。未实测收费供应商，未核对用户原始请求。GUI、CLI、MCP 继续使用既有对话执行与配置契约，无新增业务操作、Schema 或存储格式。视频仅限本地预览，不进入模型请求。
 
 ## 2026-10-28：对话图片附件与文件导入
 
@@ -1716,3 +1751,17 @@ graph.get 复用已有读操作诊断，仅调整输出投影与分页，不新�
 - 预启动（原生依赖装载之前）不能依赖 SQLite 或现有诊断服务。独立 Lite 入口记录固定阶段与失败类别到本 SKU 数据根的 `lite-startup.json`；首窗显示后停止记录，后续仍使用现有结构化业务诊断服务。
 - 收据最多 26 阶段，不记录原始异常、调用参数、路径或用户输入。收据写入失败不改变启动行为。错误窗仍显示用户可理解提示，独立验收失败时读取固定状态并收尾退出。
 - `window-shown` 只证明调用了窗口显示，绝不代替真实首页、项目、节点或双平台测试。Windows / macOS 压缩包最终启动结果须由 native QA 确认；此处不把故障归因于尚未观测的模块。
+
+### 官方节点流本机编辑与隐藏（2026-12-26）
+
+官方模板按条目 ID 和发布版本保存本机编辑或隐藏记录。改名、编辑内部节点复用 `workspace.template.rename.*`、`workspace.template.update.*`。外部入口复用 `agent.access.*`。模板结构保存在数据库中，诊断不记录名称、正文、配置、提示词或连线。
+
+列表读取、保存（含复制）、删除由 IPC 发出 `workspace.template.storage.started/completed/failed`，同一次调用共用 trace/span，记录操作和存储阶段，删除不存在项为 skipped。已发布组合的 GUI 铺开由 `composite.expand.started/completed/failed` 记录画布应用结果，切换画布为 cancelled。只记项目、条目标识和阶段，不记录名称、图内容、文件路径、原始异常、请求或响应。外部 `composite.expand` 复用 agent.access 和已有画布写入诊断，不重复记录模型或执行终态。GUI 画布应用成功仅表示已插入，后续项目落盘由保存链路负责。
+
+验证见 `test/observability/flow-list-diagnostics.test.ts`（存储成功、失败、脱敏与日志故障隔离）、`test/local-agent-access.test.ts`（真实 CLI、MCP 传输，画布宿主使用测试替身）及 `test/local-agent-node-library-access.test.ts`（版本冲突和重复请求）。未验证真实用户库、安装包或付费模型请求。
+
+### 文本模型高级配置与单项验证
+
+模型编辑沿用配置存储和模型能力失效路径。GUI 和 CLI/MCP 复用模型验证运行时及其配置版本核对。独立检测使用连接、模型定义、能力项和已有验证阶段记录结果。运行前的能力拒绝走节点已有 capability 失败阶段或工作流提示。网关继续记录实际模型请求的开始、终态与稳定错误码。诊断只记录受控标识、能力项、状态与阶段，禁止记录测试回复、用户内容、凭据和供应商原文。真实网络检测由用户确认，自动化使用合成响应。
+
+模型供应商面板的折叠配置与本行模型一并经 `gateway.saveProvider` 保存并同步到模型目录，验证仍走 `models.validate`。复用供应商保存与模型验证诊断，折叠、展开不写日志。不记录配置值、模型输入、检测回复或凭据。

@@ -661,6 +661,24 @@ export const DIAGNOSTICS_EVENTS: Record<string, DiagnosticsEventDefinition> = Ob
       phase: 'short',
       code: 'short'
     }),
+    def('workspace.template.storage.started', 'info', 'main/ipc/workspace-state.ipc.ts', {
+      entryId: 'id', operation: 'short', phase: 'short'
+    }),
+    def('workspace.template.storage.completed', 'info', 'main/ipc/workspace-state.ipc.ts', {
+      entryId: 'id', operation: 'short', phase: 'short'
+    }),
+    def('workspace.template.storage.failed', 'error', 'main/ipc/workspace-state.ipc.ts', {
+      entryId: 'id', operation: 'short', phase: 'short'
+    }),
+    def('composite.expand.started', 'info', 'renderer/canvas/canvas-diagnostics.ts', {
+      entryId: 'id', operation: 'short', phase: 'short'
+    }),
+    def('composite.expand.completed', 'info', 'renderer/canvas/canvas-diagnostics.ts', {
+      entryId: 'id', operation: 'short', phase: 'short'
+    }),
+    def('composite.expand.failed', 'error', 'renderer/canvas/canvas-diagnostics.ts', {
+      entryId: 'id', operation: 'short', phase: 'short'
+    }),
     // workspace.template.*：节点库条目改名（GUI 入口，与外部 node.library.update 同一 repo 事务）。
     // 只记条目 ID 与终态；新旧名称正文不入日志（脱敏口径同 project-rename）。
     def('workspace.template.rename.started', 'info', 'main/ipc/workspace-state.ipc.ts', {
@@ -721,6 +739,13 @@ export const DIAGNOSTICS_EVENTS: Record<string, DiagnosticsEventDefinition> = Ob
     def('library.category.completed', 'info', 'main/ipc/library.ipc.ts', { operation: 'short' }),
     def('library.category.failed', 'error', 'main/ipc/library.ipc.ts', {
       operation: 'short',
+      phase: 'short',
+      code: 'short'
+    }),
+    def('library.favorite.started', 'info', 'main/ipc/library.ipc.ts', { favorite: 'flag' }),
+    def('library.favorite.completed', 'info', 'main/ipc/library.ipc.ts', { favorite: 'flag' }),
+    def('library.favorite.failed', 'error', 'main/ipc/library.ipc.ts', {
+      favorite: 'flag',
       phase: 'short',
       code: 'short'
     }),

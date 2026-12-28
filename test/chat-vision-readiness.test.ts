@@ -11,10 +11,12 @@ const text: GatewayModelInfo = { id: 'same-name', modality: 'text', operations: 
 const vision: GatewayModelInfo = { ...text, verifiedImageInput: true }
 
 describe('image question preflight agrees with actual outbound history', () => {
-  it('blocks attached questions on text-only and unverified models; keeps ordinary text working', () => {
+  it('blocks attached questions on models without image input; keeps ordinary text working', () => {
     expect(chatVisionBlockReason([withImage], text)).toContain('移除本次图片')
     expect(chatVisionBlockReason([plain], text)).toBe('')
     expect(chatVisionBlockReason([withImage], vision)).toBe('')
+    expect(chatVisionBlockReason([withImage], { ...text, declaredImageInput: true })).toBe('')
+    expect(chatVisionBlockReason([withImage, plain], { ...text, declaredImageInput: true })).toBe('')
     expect(chatVisionBlockReason([withImage], undefined)).toBe('') // normal no-model guard owns this
   })
   it('blocks a text follow-up when previous user picture would still be sent', () => {

@@ -1,0 +1,73 @@
+.project-switcher {
+  position: fixed;
+  z-index: 72;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  border: 1px solid var(--control-edge);
+  border-radius: 12px;
+  background: var(--surface-2);
+  color: var(--txt);
+  box-shadow: 0 10px 32px rgb(0 0 0 / 38%);
+  font: inherit;
+}
+
+.project-switcher-filter {
+  box-sizing: border-box;
+  width: 100%;
+  min-height: 34px;
+  padding: 5px 9px;
+  border: 1px solid var(--control-edge);
+  border-radius: 7px;
+  background: var(--control-surface);
+  color: inherit;
+  font: inherit;
+}
+
+.project-switcher-list {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  max-height: 320px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.project-switcher-row {
+  display: block;
+  flex: none;
+  width: 100%;
+  padding: 7px 9px;
+  min-height: 32px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  font: inherit;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+
+.project-switcher-row:is(:hover, [aria-current='page']):not(:disabled) {
+  background: var(--control-hover);
+}
+
+.project-switcher-row[aria-current='page'] {
+  font-weight: 600;
+}
+
+.project-switcher-row:focus-visible,
+.project-switcher-filter:focus-visible {
+  outline: 2px solid var(--control-focus);
+  outline-offset: -2px;
+}
+
+.project-switcher-message {
+  padding: 7px 9px;
+  color: var(--muted);
+}

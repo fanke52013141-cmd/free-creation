@@ -1,3 +1,4 @@
+import { ReasoningEffortSchema } from '@free-creation/model-contracts'
 // 对话始终在场，设置并排显示；模型仅由注册执行器调用。
 import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
@@ -6,13 +7,12 @@ import { isReasoningModelId } from '@shared/model-reasoning'
 import { AppSelect } from '../components/AppSelect'
 import { Icon } from '../components/Icon'
 import { RangeInput } from '../components/RangeInput'
-import { ChatSkillAgentSettings } from '../nodes/specs/bodies/SkillAgentSettings'
 import { InlineNoModelHint, TextModelSelect } from '../nodes/specs/bodies/shared'
 import { useChatFloatingStore } from '../stores/chatFloating'
 import { usePanelAutosave } from './panel-autosave'
 import {
   ChatComposer,
-  ChatDeliveryBar,
+  ChatFailureNotice,
   ChatMessageActions,
   ChatMessageDetails
 } from './ChatComposer'
@@ -42,7 +42,6 @@ interface ChatSidePanelProps {
 export function ChatSidePanel({ editor, shapeId, onClose }: ChatSidePanelProps): React.JSX.Element {
   const chat = useChatWorkbench(editor, shapeId)
   const {
-    shape,
     project,
     data,
     model,
@@ -81,9 +80,10 @@ export function ChatSidePanel({ editor, shapeId, onClose }: ChatSidePanelProps):
       !model.option &&
       !messages.some((message) => message.images?.length))
   const dialogStateRef = useRef({ showSettings, onClose, preview, fullscreen, closePreview })
-  const selectedModelSupportsReasoning = Boolean(
-    model.option && isReasoningModelId(model.option.model.id)
-  )
+  const reasoningEfforts = model.option?.model.reasoningEfforts ??
+    (model.option && isReasoningModelId(model.option.model.id) ? ['high'] as const : [])
+  const reasoningLabel = { off: '关闭', low: '低', medium: '中', high: '高', xhigh: '极高' }
+
 
   useEffect(() => {
     dialogStateRef.current = { showSettings, onClose, preview, fullscreen, closePreview }
@@ -199,13 +199,7 @@ export function ChatSidePanel({ editor, shapeId, onClose }: ChatSidePanelProps):
         />
         {!model.loading && model.reason && <InlineNoModelHint text={model.reason} />}
       </div>
-      <p className="chat-output-policy">
-        下游输出 ·{' '}
-        {data.delivery
-          ? '固定版本 ' + data.delivery.versionId.slice(0, 8)
-          : '当前会话最新完成的回复'}
-      </p>
-      {shape && <ChatSkillAgentSettings shape={shape} editor={editor} disabled={running} />}
+      <p className="chat-output-policy">下游输出 · 当前会话最新完成的回复</p>
       <fieldset className="chat-dialog-image-settings" disabled={running}>
         <legend>生图技能</legend>
         <label className="chat-dialog-toggle">
@@ -229,7 +223,7 @@ export function ChatSidePanel({ editor, shapeId, onClose }: ChatSidePanelProps):
             <option value="">使用生图功能默认模型</option>
             {imageOptions.map((option) => (
               <option key={option.key} value={option.key}>
-                {option.label}
+                {option.label}{option.model.imageInput === true ? ' · 支持识图' : ''}
               </option>
             ))}
           </AppSelect>
@@ -240,15 +234,17 @@ export function ChatSidePanel({ editor, shapeId, onClose }: ChatSidePanelProps):
           高级参数
           <Icon name="chevron-down" size={14} />
         </summary>
-        {selectedModelSupportsReasoning && (
-          <label className="chat-dialog-toggle">
-            <input
-              type="checkbox"
-              disabled={running}
-              checked={data.reasoningEffort !== 'off'}
-              onChange={(event) => save({ reasoningEffort: event.target.checked ? 'high' : 'off' })}
-            />
-            显示模型返回的思考过程
+        {reasoningEfforts.length > 0 && (
+          <label>
+            <span className="chat-dialog-parameter-name">思考深度</span>
+            <AppSelect disabled={running} value={reasoningEfforts.some(item => item === data.reasoningEffort)
+              ? data.reasoningEffort : 'default'} onChange={event => {
+              const effort = ReasoningEffortSchema.safeParse(event.target.value).data
+              save({ reasoningEffort: effort ?? 'default' })
+            }}>
+              <option value="default">模型默认</option>
+              {reasoningEfforts.map(effort => <option key={effort} value={effort}>{reasoningLabel[effort]}</option>)}
+            </AppSelect>
           </label>
         )}
         <label>
@@ -380,7 +376,7 @@ export function ChatSidePanel({ editor, shapeId, onClose }: ChatSidePanelProps):
         </header>
         <div className="chat-dialog-workspace" inert={!!preview}>
           <div className="chat-dialog-thread">
-            <ChatDeliveryBar chat={chat} />
+            <ChatFailureNotice chat={chat} />
             {activeConversation.summary && (
               <div className="chat-dialog-summary">
                 <Icon name="history" size={13} /> 已压缩较早历史；改写任意消息将重建上下文。
@@ -449,9 +445,16 @@ export function ChatSidePanel({ editor, shapeId, onClose }: ChatSidePanelProps):
                                 live={running && index === messages.length - 1 && !message.content}
                               />
                             )}
+                          {message.role === 'user' && Boolean(message.images?.length) && project && (
+                            <ChatImageGallery compact
+                              images={message.images!}
+                              projectId={project.id}
+                              onPreview={openPreview}
+                            />
+                          )}
                           <ChatMessageDetails message={message} live={isStreaming} />
                           <MarkdownMessage content={message.content} />
-                          {Boolean(message.images?.length) && project && (
+                          {message.role !== 'user' && Boolean(message.images?.length) && project && (
                             <ChatImageGallery
                               images={message.images!}
                               projectId={project.id}
@@ -492,7 +495,7 @@ export function ChatSidePanel({ editor, shapeId, onClose }: ChatSidePanelProps):
               )}
               <ChatTurnFailure chat={chat} />
             </main>
-            <ChatComposer chat={chat} />
+            <ChatComposer key={chat.activeConversation.id} chat={chat} />
           </div>
           {settings}
         </div>

@@ -6535,14 +6535,8 @@ select:focus-visible {
     var(--card);
 }
 
-/* 节点库面板：卡片网格随侧栏整体滚动，不再嵌套滚动条。 */
 .workflow-panel {
   gap: 8px;
-}
-
-.workflow-panel .assets-grid {
-  flex: 0 0 auto;
-  overflow: visible;
 }
 
 /* 视频封面中心使用低对比度播放标记。 */

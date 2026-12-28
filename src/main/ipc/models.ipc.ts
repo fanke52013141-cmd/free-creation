@@ -1,4 +1,5 @@
-﻿// IPC surface for the reusable model catalog. This is intentionally separate from gateway.ipc:
+import { ChatCheckSchema } from '@free-creation/model-contracts'
+// IPC surface for the reusable model catalog. This is intentionally separate from gateway.ipc:
 // callers configure named connections and model definitions, then verify each exact capability.
 import { ipcMain } from '../security/license/business-ipc'
 import { emitDomainEvent } from '../diagnostics/ipc-domain-events'
@@ -6,6 +7,7 @@ import type { ModelRuntime } from '@free-creation/model-runtime'
 import { IPC, type DeleteModelConnectionInput, type DeleteModelDefinitionInput, type DeleteModelDefinitionsInput, type DiscoverModelDefinitionsInput, type DiscoveredModel, type IpcEnvelope, type ResolveModelFeatureInput, type ResolvedModelFeature, type SaveModelConnectionInput, type SaveModelDefinitionInput, type SaveModelFeatureBindingInput, type ValidateModelDefinitionInput } from '../../shared/contracts'
 import type { Connection, ModelDefinition } from '@free-creation/model-contracts'
 import { SqliteModelHost } from '../model-host/sqlite-model-host'
+import { resolveLegacyValidationConnectionId } from '../gateway/providers.repo'
 import { discoverConnectionModels } from '../model-host/discovery'
 import { validateAgentToolCallingOnHost } from '../model-host/agent-tool-calling'
 
@@ -21,7 +23,13 @@ function required(value: string, label: string): string {
 /** Register once at startup. All responses are redacted Connection values (auth is always none). */
 export function registerModelIpc(host: SqliteModelHost, runtime: ModelRuntime): void {
 
-  ipcMain.handle(IPC.models.connections, (): IpcEnvelope<Connection[]> => ok(host.listConnections()))
+  ipcMain.handle(IPC.models.connections, async (_event, scope?: { legacyProviderId: string; modelId: string }): Promise<IpcEnvelope<Connection[]>> => {
+    if (scope === undefined) return ok(host.listConnections())
+    try {
+      const id = await resolveLegacyValidationConnectionId(required(scope.legacyProviderId, '供应商'), required(scope.modelId, '模型'))
+      return ok(id ? host.listConnections().filter(item => item.id === id) : [])
+    } catch { return fail(new Error('无法核对保存的供应商与模型目录连接')) }
+  })
   ipcMain.handle(IPC.models.definitions, (_event, connectionId?: string): IpcEnvelope<ModelDefinition[]> =>
     ok(host.listModels(connectionId))
   )
@@ -67,7 +75,12 @@ export function registerModelIpc(host: SqliteModelHost, runtime: ModelRuntime): 
     try {
       if (input.allowCost !== true) throw new Error('模型真实验证可能产生供应商费用，必须显式确认')
       required(input.connectionId, '连接 ID'); required(input.modelDefinitionId, '模型定义 ID')
-      const result = await runtime.validateModel(input.connectionId, input.modelDefinitionId, input.operation)
+      const chatCheck = input.chatCheck === undefined ? undefined : ChatCheckSchema.parse(input.chatCheck)
+      emitDomainEvent('configuration.validation_started', '模型能力验证开始', {
+        connectionId: input.connectionId,
+        attributes: { modelId: input.modelDefinitionId, operation: chatCheck ? `chat:${chatCheck}` : input.operation }
+      })
+      const result = await runtime.validateModel(input.connectionId, input.modelDefinitionId, input.operation, undefined, chatCheck)
       // A different entry point already owns this attempt. Its eventual
       // result is authoritative; do not emit a fabricated failed terminal.
       if (result.status === 'validating') return ok(result)
@@ -76,12 +89,12 @@ export function registerModelIpc(host: SqliteModelHost, runtime: ModelRuntime): 
         verified ? '模型能力验证通过' : '模型能力验证未通过', {
           status: verified ? 'success' : 'failed',
           connectionId: input.connectionId,
-          attributes: { modelId: input.modelDefinitionId, operation: input.operation, state: result.status }
+          attributes: { modelId: input.modelDefinitionId, operation: chatCheck ? `chat:${chatCheck}` : input.operation, state: result.status }
         })
       return ok(result)
     } catch (error) {
       emitDomainEvent('configuration.validation_failed', '模型能力验证失败', {
-        error,
+        status: 'failed',
         connectionId: input?.connectionId,
         attributes: { modelId: input?.modelDefinitionId }
       })

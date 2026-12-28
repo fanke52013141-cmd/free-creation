@@ -318,6 +318,7 @@ export function registerProjectIpc(watcher?: ProjectFileWatcher): void {
   ipcMain.handle(IPC.project.open, (_e, id: string): IpcEnvelope<ProjectFile | null> => {
     const file = repo.openProject(id)
     if (file) {
+      if (getSetting('lastProjectId') !== id) file.meta.lastOperatedAt = repo.markProjectOperated(id)
       setSetting('lastProjectId', id)
       watcher?.startWatching(id)
     } else {
@@ -350,11 +351,18 @@ export function registerProjectIpc(watcher?: ProjectFileWatcher): void {
         try {
           const generation = watcher?.generation
           const result = await repo.saveProjectAsync(input)
-          if (result) watcher?.notifySelfSave(result.graphVersion, input.id, generation)
+          if (!result) {
+            emitDomainEvent('project.save.failed', '项目已不存在，保存未完成', {
+              context, status: 'failed', attributes: { phase: 'read-snapshot', code: 'NOT_FOUND' }
+            })
+            return ok(null)
+          }
+          if (input.backgroundImage === true) watcher?.notifyExternalWrite()
+          else watcher?.notifySelfSave(result.graphVersion, input.id, generation)
           emitDomainEvent('project.save.completed', '项目保存完成', {
             context,
             status: 'success',
-            attributes: { graphVersion: result?.graphVersion }
+            attributes: { graphVersion: result.graphVersion }
           })
           return ok(result)
         } catch (e) {

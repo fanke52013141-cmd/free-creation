@@ -1,23 +1,22 @@
-import { TopbarIconButton } from '../components/TopbarIconButton'
 import { ModalShell } from '../components/ModalShell'
 import { modalBtn } from '../components/modal-btn'
 import { useEffect, useRef, useState } from 'react'
 import type { ProjectFile } from '@shared/types'
-import type { WorkspaceProfile } from '@shared/workspace-profile'
 import { useAppStore } from '../stores/app'
 import { useEngineStore, issueSummary } from '../engine/store'
 import { usePendingInputs } from '../stores/workflowInput'
 import { bindProjectQueuePolicy } from '../engine/project-queue-policy'
+import { waitForBackgroundImageWrite } from '../engine/background-image-runs'
 import { ResourceQueuePanel } from '../engine/ResourceQueuePanel'
-import { leaveCanvas, returnToProjectList } from '../canvas/canvas-navigation'
+import { returnToProjectList } from '../canvas/canvas-navigation'
 import { reportCanvasFailure } from '../canvas/canvas-diagnostics'
 import { CanvasEditor } from '../canvas/CanvasEditor'
-import { ProjectMenu } from '../canvas/ProjectMenu'
+import freeCreationLogo from '../assets/free-creation-logo.png'
 import { Icon } from '../components/Icon'
 import { Tooltip } from '../components/Tooltip'
 import { CanvasTopHistory } from '../canvas/CanvasHistoryDock'
 import { CanvasTransferMenu } from '../canvas/CanvasTransferMenu'
-import { ProjectCreateDialog } from '../components/ProjectCreateDialog'
+import { TopbarIconButton } from '../components/TopbarIconButton'
 import { toast } from '../stores/toast'
 
 interface CanvasPageProps {
@@ -53,8 +52,6 @@ export function CanvasPage({ projectId }: CanvasPageProps): React.JSX.Element {
   const awaitingInput = usePendingInputs((state) => Boolean(state.request))
   const isPaused = enginePhase === 'paused'
   const [showErrors, setShowErrors] = useState(true)
-  const [showCreateDialog, setShowCreateDialog] = useState(false)
-  const [showWorkspaceDialog, setShowWorkspaceDialog] = useState(false)
 
   // Ctrl+K 聚焦常驻搜索框
   useEffect(() => {
@@ -85,6 +82,8 @@ export function CanvasPage({ projectId }: CanvasPageProps): React.JSX.Element {
     let cancelled = false
     const queuePolicy = bindProjectQueuePolicy(projectId, window.api)
     void (async () => {
+      await waitForBackgroundImageWrite(projectId)
+      if (cancelled || useAppStore.getState().currentProject?.id !== projectId) return
       const [res] = await Promise.all([window.api.openProject(projectId), queuePolicy.ready])
       if (cancelled) return
       if (res.ok && res.data) {
@@ -162,37 +161,6 @@ export function CanvasPage({ projectId }: CanvasPageProps): React.JSX.Element {
     }
   }
 
-  const createProject = async (name: string, workspaceProfile: WorkspaceProfile): Promise<void> => {
-    await leaveCanvas(projectId, async () => {
-      const result = await window.api.createProject({ name, workspaceProfile })
-      if (!result.ok) throw new Error(result.error.message)
-      return () => {
-        setShowCreateDialog(false)
-        openProject(result.data)
-      }
-    })
-  }
-
-  const saveWorkspaceProfile = async (
-    _name: string,
-    workspaceProfile: WorkspaceProfile
-  ): Promise<void> => {
-    const result = await window.api.saveWorkspaceProfile({ projectId, workspaceProfile })
-    if (!result.ok) throw new Error(result.error.message)
-    if (!isCurrent() || result.data?.id !== projectId) throw new Error('项目已切换，未更新当前画布')
-    setFile((current) =>
-      current
-        ? {
-            ...current,
-            meta: result.data!,
-            workspaceProfile
-          }
-        : current
-    )
-    openProject(result.data)
-    setShowWorkspaceDialog(false)
-  }
-
   if (loading) {
     return <div className="canvas-loading">打开项目中…</div>
   }
@@ -250,12 +218,15 @@ export function CanvasPage({ projectId }: CanvasPageProps): React.JSX.Element {
   return (
     <div ref={pageRef} className="canvas-page canvas-theme-dark" data-local-agent-project={projectId}>
       <div className="canvas-topbar">
-        {/* 左侧：项目菜单（撤销/重做已移到画布右侧历史簇） */}
-        <ProjectMenu
-          project={currentProject ?? file.meta}
-          onCreateProject={() => setShowCreateDialog(true)}
-          onConfigureWorkspace={() => setShowWorkspaceDialog(true)}
-        />
+        <button
+          type="button"
+          className="logo-btn"
+          aria-label="项目标志，返回主页"
+          title="回到主页"
+          onClick={() => void returnToProjectList(projectId)}
+        >
+          <img className="canvas-brand-icon" src={freeCreationLogo} alt="" draggable={false} />
+        </button>
 
         {/* 中间：项目名称（绝对居中） */}
         <div className="topbar-center">
@@ -365,7 +336,6 @@ export function CanvasPage({ projectId }: CanvasPageProps): React.JSX.Element {
 
         <div className="topbar-actions">
           <CanvasTransferMenu project={currentProject ?? file.meta} />
-          {/* 回到主页：常驻顶栏快捷按钮 */}
           <TopbarIconButton
             className="topbar-shortcut"
             aria-label="回到主页"
@@ -419,26 +389,7 @@ export function CanvasPage({ projectId }: CanvasPageProps): React.JSX.Element {
         key={file.meta.id}
         project={currentProject?.id === file.meta.id ? currentProject : file.meta}
         initialSnapshot={file.tldrawSnapshot}
-        workspaceProfile={file.workspaceProfile}
       />
-      {showCreateDialog && (
-        <ProjectCreateDialog
-          title="新建项目"
-          submitLabel="创建项目"
-          onCancel={() => setShowCreateDialog(false)}
-          onSubmit={createProject}
-        />
-      )}
-      {showWorkspaceDialog && (
-        <ProjectCreateDialog
-          title="工作台节点设置"
-          nameRequired={false}
-          initialProfile={file.workspaceProfile}
-          submitLabel="保存设置"
-          onCancel={() => setShowWorkspaceDialog(false)}
-          onSubmit={saveWorkspaceProfile}
-        />
-      )}
     </div>
   )
 }

@@ -2868,67 +2868,6 @@
                             "properties": {
                               "action": {
                                 "type": "string",
-                                "const": "chat.delivery.pin"
-                              },
-                              "sessionId": {
-                                "type": "string",
-                                "minLength": 1,
-                                "maxLength": 80
-                              },
-                              "index": {
-                                "type": "integer",
-                                "minimum": 0,
-                                "maximum": 9007199254740991
-                              },
-                              "expectedUpdatedAt": {
-                                "type": "number"
-                              },
-                              "expectedVersion": {
-                                "anyOf": [
-                                  {
-                                    "type": "string",
-                                    "format": "uuid",
-                                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-                                  },
-                                  {
-                                    "type": "null"
-                                  }
-                                ]
-                              }
-                            },
-                            "required": [
-                              "action",
-                              "sessionId",
-                              "index",
-                              "expectedUpdatedAt",
-                              "expectedVersion"
-                            ],
-                            "additionalProperties": false
-                          },
-                          {
-                            "type": "object",
-                            "properties": {
-                              "action": {
-                                "type": "string",
-                                "const": "chat.delivery.release"
-                              },
-                              "versionId": {
-                                "type": "string",
-                                "format": "uuid",
-                                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-                              }
-                            },
-                            "required": [
-                              "action",
-                              "versionId"
-                            ],
-                            "additionalProperties": false
-                          },
-                          {
-                            "type": "object",
-                            "properties": {
-                              "action": {
-                                "type": "string",
                                 "const": "chat.message.append"
                               },
                               "message": {
@@ -4099,67 +4038,6 @@
                             "required": [
                               "action",
                               "sessionId"
-                            ],
-                            "additionalProperties": false
-                          },
-                          {
-                            "type": "object",
-                            "properties": {
-                              "action": {
-                                "type": "string",
-                                "const": "chat.delivery.pin"
-                              },
-                              "sessionId": {
-                                "type": "string",
-                                "minLength": 1,
-                                "maxLength": 80
-                              },
-                              "index": {
-                                "type": "integer",
-                                "minimum": 0,
-                                "maximum": 9007199254740991
-                              },
-                              "expectedUpdatedAt": {
-                                "type": "number"
-                              },
-                              "expectedVersion": {
-                                "anyOf": [
-                                  {
-                                    "type": "string",
-                                    "format": "uuid",
-                                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-                                  },
-                                  {
-                                    "type": "null"
-                                  }
-                                ]
-                              }
-                            },
-                            "required": [
-                              "action",
-                              "sessionId",
-                              "index",
-                              "expectedUpdatedAt",
-                              "expectedVersion"
-                            ],
-                            "additionalProperties": false
-                          },
-                          {
-                            "type": "object",
-                            "properties": {
-                              "action": {
-                                "type": "string",
-                                "const": "chat.delivery.release"
-                              },
-                              "versionId": {
-                                "type": "string",
-                                "format": "uuid",
-                                "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-                              }
-                            },
-                            "required": [
-                              "action",
-                              "versionId"
                             ],
                             "additionalProperties": false
                           },
@@ -5826,7 +5704,7 @@
       "idempotent": false,
       "destructive": false,
       "cost": "possible",
-      "description": "向当前打开项目提交节点执行（single=仅该节点读取已持久化上游；subgraph=所选节点及其上游闭包）；subgraph 可传 inputs 补齐缺失端口（媒体使用项目 mediaId）；计费上游及循环体（含 single 循环）需获用户同意后传 confirmPaidRerun=true；返回持久任务ID，最终状态以 run.get 为准",
+      "description": "向当前打开项目提交节点执行（single=仅该节点读取已持久化上游；subgraph=所选节点及其上游闭包）；subgraph 可传 inputs 补齐缺失端口（媒体使用项目 mediaId）；计费上游及循环体（含 single 循环）需获用户同意后传 confirmPaidRerun=true。已交接的独立生图可在关画布后继续。返回持久任务 ID，最终状态以 run.get 为准。",
       "interactive": false,
       "responseTimeoutMs": 15000,
       "openWorld": true,
@@ -6410,7 +6288,7 @@
       "idempotent": false,
       "destructive": true,
       "cost": "none",
-      "description": "请求取消当前打开项目上的在途任务；取消请求与取消确认分开，最终状态以 run.get 为准",
+      "description": "请求取消指定项目的在途任务。可取消已交接的独立生图。取消请求与取消确认分开，最终状态以 run.get 为准。",
       "interactive": false,
       "responseTimeoutMs": 15000,
       "openWorld": false,
@@ -7358,25 +7236,6 @@
                   }
                 ]
               },
-              "delivery": {
-                "type": "object",
-                "properties": {
-                  "sessionId": {
-                    "type": "string",
-                    "maxLength": 80
-                  },
-                  "versionId": {
-                    "type": "string",
-                    "format": "uuid",
-                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-                  }
-                },
-                "required": [
-                  "sessionId",
-                  "versionId"
-                ],
-                "additionalProperties": false
-              },
               "conversations": {
                 "maxItems": 50,
                 "type": "array",
@@ -7573,29 +7432,6 @@
                 "type": "string",
                 "maxLength": 80
               },
-              "delivery": {
-                "type": "object",
-                "properties": {
-                  "sessionId": {
-                    "type": "string",
-                    "maxLength": 80
-                  },
-                  "versionId": {
-                    "type": "string",
-                    "format": "uuid",
-                    "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
-                  },
-                  "content": {
-                    "type": "string"
-                  }
-                },
-                "required": [
-                  "sessionId",
-                  "versionId",
-                  "content"
-                ],
-                "additionalProperties": false
-              },
               "total": {
                 "type": "integer",
                 "minimum": 0,
@@ -7629,11 +7465,6 @@
                         "streaming",
                         "complete"
                       ]
-                    },
-                    "deliveryVersion": {
-                      "type": "string",
-                      "format": "uuid",
-                      "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$"
                     },
                     "reasoning": {
                       "type": "string"
@@ -9436,7 +9267,7 @@
       "idempotent": true,
       "destructive": false,
       "cost": "none",
-      "description": "分页读取项目摘要",
+      "description": "分页读取项目摘要。可筛选名称，并按项目操作时间由旧到新排序。",
       "interactive": false,
       "responseTimeoutMs": 15000,
       "openWorld": false,
@@ -9456,6 +9287,14 @@
             "type": "integer",
             "minimum": 1,
             "maximum": 100
+          },
+          "query": {
+            "type": "string",
+            "maxLength": 200
+          },
+          "sort": {
+            "type": "string",
+            "const": "last-operated-asc"
           }
         },
         "additionalProperties": false
@@ -9508,6 +9347,9 @@
                       "type": "number"
                     },
                     "updatedAt": {
+                      "type": "number"
+                    },
+                    "lastOperatedAt": {
                       "type": "number"
                     },
                     "graphVersion": {
@@ -9662,6 +9504,9 @@
                     "type": "number"
                   },
                   "updatedAt": {
+                    "type": "number"
+                  },
+                  "lastOperatedAt": {
                     "type": "number"
                   },
                   "graphVersion": {
@@ -9835,6 +9680,9 @@
                   "updatedAt": {
                     "type": "number"
                   },
+                  "lastOperatedAt": {
+                    "type": "number"
+                  },
                   "graphVersion": {
                     "type": "integer",
                     "minimum": 0,
@@ -9920,7 +9768,7 @@
       "idempotent": false,
       "destructive": false,
       "cost": "none",
-      "description": "保存当前画布后在桌面打开项目；等待画布就绪",
+      "description": "保存当前画布后在桌面打开项目，已交接的独立生图继续运行。等待目标画布就绪。",
       "interactive": false,
       "responseTimeoutMs": 15000,
       "openWorld": false,
@@ -9985,6 +9833,9 @@
                     "type": "number"
                   },
                   "updatedAt": {
+                    "type": "number"
+                  },
+                  "lastOperatedAt": {
                     "type": "number"
                   },
                   "graphVersion": {
@@ -10153,6 +10004,9 @@
                   "updatedAt": {
                     "type": "number"
                   },
+                  "lastOperatedAt": {
+                    "type": "number"
+                  },
                   "graphVersion": {
                     "type": "integer",
                     "minimum": 0,
@@ -10315,6 +10169,9 @@
                     "type": "number"
                   },
                   "updatedAt": {
+                    "type": "number"
+                  },
+                  "lastOperatedAt": {
                     "type": "number"
                   },
                   "graphVersion": {
@@ -10610,6 +10467,9 @@
                     "type": "number"
                   },
                   "updatedAt": {
+                    "type": "number"
+                  },
+                  "lastOperatedAt": {
                     "type": "number"
                   },
                   "graphVersion": {
@@ -11171,7 +11031,7 @@
       "idempotent": true,
       "destructive": false,
       "cost": "none",
-      "description": "分页检索资源库摘要（分类/文件夹/集合/类型/归档过滤）；不返回组件正文与媒体路径",
+      "description": "分页检索资源库摘要（分类/文件夹/集合/类型/归档/收藏过滤）；favoriteOnly=true 或 categoryId=\"favorites\" 只看已收藏（categoryId=\"legacy\" 为未分类）；不返回组件正文与媒体路径",
       "interactive": false,
       "responseTimeoutMs": 15000,
       "openWorld": false,
@@ -11207,6 +11067,10 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 100
+          },
+          "favoriteOnly": {
+            "description": "true 时只返回已收藏资源，可与其他筛选叠加",
+            "type": "boolean"
           },
           "collectionId": {
             "type": "string",
@@ -11371,6 +11235,9 @@
                     "archived": {
                       "type": "boolean"
                     },
+                    "isFavorite": {
+                      "type": "boolean"
+                    },
                     "updatedAt": {
                       "type": "number"
                     }
@@ -11388,6 +11255,7 @@
                     "revisionNumber",
                     "componentCount",
                     "archived",
+                    "isFavorite",
                     "updatedAt"
                   ],
                   "additionalProperties": false
@@ -11617,6 +11485,9 @@
               "archived": {
                 "type": "boolean"
               },
+              "isFavorite": {
+                "type": "boolean"
+              },
               "updatedAt": {
                 "type": "number"
               },
@@ -11822,6 +11693,7 @@
               "revisionNumber",
               "componentCount",
               "archived",
+              "isFavorite",
               "updatedAt",
               "selectedRevisionId",
               "selectedRevisionNumber",
@@ -12296,6 +12168,9 @@
               "archived": {
                 "type": "boolean"
               },
+              "isFavorite": {
+                "type": "boolean"
+              },
               "updatedAt": {
                 "type": "number"
               },
@@ -12501,6 +12376,7 @@
               "revisionNumber",
               "componentCount",
               "archived",
+              "isFavorite",
               "updatedAt",
               "selectedRevisionId",
               "selectedRevisionNumber",
@@ -12836,6 +12712,9 @@
               "archived": {
                 "type": "boolean"
               },
+              "isFavorite": {
+                "type": "boolean"
+              },
               "updatedAt": {
                 "type": "number"
               },
@@ -13041,6 +12920,7 @@
               "revisionNumber",
               "componentCount",
               "archived",
+              "isFavorite",
               "updatedAt",
               "selectedRevisionId",
               "selectedRevisionNumber",
@@ -13530,6 +13410,9 @@
               "archived": {
                 "type": "boolean"
               },
+              "isFavorite": {
+                "type": "boolean"
+              },
               "updatedAt": {
                 "type": "number"
               }
@@ -13547,6 +13430,235 @@
               "revisionNumber",
               "componentCount",
               "archived",
+              "isFavorite",
+              "updatedAt"
+            ],
+            "additionalProperties": false
+          },
+          "error": {
+            "type": "object",
+            "properties": {
+              "code": {
+                "type": "string"
+              },
+              "phase": {
+                "type": "string"
+              },
+              "retryable": {
+                "type": "boolean"
+              },
+              "detail": {
+                "type": "string",
+                "maxLength": 300
+              },
+              "currentGraphVersion": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "taskId": {
+                "type": "string",
+                "pattern": "^[a-zA-Z0-9_-]{1,80}$"
+              }
+            },
+            "required": [
+              "code",
+              "phase",
+              "retryable"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "apiVersion",
+          "requestId",
+          "operationId",
+          "traceId",
+          "status"
+        ],
+        "additionalProperties": false
+      },
+      "transports": [
+        "cli",
+        "mcp-stdio",
+        "mcp-sse"
+      ]
+    },
+    {
+      "operationId": "library.resource.favorite",
+      "operationVersion": 1,
+      "effect": "write",
+      "idempotent": true,
+      "destructive": false,
+      "cost": "none",
+      "description": "设置或取消资源收藏星标（与 GUI 封面右上角星标同一业务函数）：favorite=true 收藏、false 取消；目标状态幂等，资源不存在返回 NOT_FOUND；不生成修订、不改资源正文，也不写收藏集（收藏集请用 library.resource.set_collections）",
+      "interactive": false,
+      "responseTimeoutMs": 15000,
+      "openWorld": false,
+      "requires": [],
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "resourceId": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9_-]{1,80}$"
+          },
+          "favorite": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "resourceId",
+          "favorite"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "apiVersion": {
+            "type": "number",
+            "const": 1
+          },
+          "requestId": {
+            "type": "string"
+          },
+          "operationId": {
+            "type": "string",
+            "const": "library.resource.favorite"
+          },
+          "traceId": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "completed",
+              "failed",
+              "unknown"
+            ]
+          },
+          "idempotencyKey": {
+            "type": "string"
+          },
+          "data": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "pattern": "^[a-zA-Z0-9_-]{1,80}$"
+              },
+              "resourceId": {
+                "type": "string",
+                "pattern": "^[a-zA-Z0-9_-]{1,80}$"
+              },
+              "title": {
+                "type": "string",
+                "maxLength": 200
+              },
+              "formPreset": {
+                "type": "string",
+                "enum": [
+                  "image",
+                  "prompt",
+                  "character",
+                  "scene",
+                  "style",
+                  "custom"
+                ]
+              },
+              "description": {
+                "type": "string",
+                "maxLength": 20000
+              },
+              "tags": {
+                "maxItems": 40,
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "maxLength": 48
+                }
+              },
+              "collectionIds": {
+                "maxItems": 100,
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "pattern": "^[a-zA-Z0-9_-]{1,80}$"
+                }
+              },
+              "folderIds": {
+                "maxItems": 100,
+                "type": "array",
+                "items": {
+                  "type": "string",
+                  "pattern": "^[a-zA-Z0-9_-]{1,80}$"
+                }
+              },
+              "category": {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "maxLength": 100
+                  },
+                  "version": {
+                    "type": "integer",
+                    "exclusiveMinimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "name": {
+                    "type": "string",
+                    "maxLength": 100
+                  }
+                },
+                "required": [
+                  "id",
+                  "version",
+                  "name"
+                ],
+                "additionalProperties": false
+              },
+              "latestRevisionId": {
+                "type": "string",
+                "pattern": "^[a-zA-Z0-9_-]{1,80}$"
+              },
+              "revisionNumber": {
+                "type": "integer",
+                "exclusiveMinimum": 0,
+                "maximum": 9007199254740991
+              },
+              "componentCount": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "archived": {
+                "type": "boolean"
+              },
+              "isFavorite": {
+                "type": "boolean"
+              },
+              "updatedAt": {
+                "type": "number"
+              }
+            },
+            "required": [
+              "id",
+              "resourceId",
+              "title",
+              "formPreset",
+              "description",
+              "tags",
+              "collectionIds",
+              "folderIds",
+              "latestRevisionId",
+              "revisionNumber",
+              "componentCount",
+              "archived",
+              "isFavorite",
               "updatedAt"
             ],
             "additionalProperties": false
@@ -13762,6 +13874,9 @@
               "archived": {
                 "type": "boolean"
               },
+              "isFavorite": {
+                "type": "boolean"
+              },
               "updatedAt": {
                 "type": "number"
               }
@@ -13779,6 +13894,7 @@
               "revisionNumber",
               "componentCount",
               "archived",
+              "isFavorite",
               "updatedAt"
             ],
             "additionalProperties": false
@@ -13991,6 +14107,9 @@
               "archived": {
                 "type": "boolean"
               },
+              "isFavorite": {
+                "type": "boolean"
+              },
               "updatedAt": {
                 "type": "number"
               }
@@ -14008,6 +14127,7 @@
               "revisionNumber",
               "componentCount",
               "archived",
+              "isFavorite",
               "updatedAt"
             ],
             "additionalProperties": false
@@ -16174,7 +16294,7 @@
       "idempotent": false,
       "destructive": false,
       "cost": "none",
-      "description": "重命名个人节点库条目；官方模板只读，画布不受影响",
+      "description": "重命名个人或当前版本官方节点流条目；官方编辑只保存在本机，画布不受影响",
       "interactive": false,
       "responseTimeoutMs": 15000,
       "openWorld": false,
@@ -16313,7 +16433,7 @@
       "idempotent": false,
       "destructive": true,
       "cost": "none",
-      "description": "用当前项目画布上选中的节点及其连线原位覆盖节点库条目的内容（同 GUI「编辑节点」保存路径）；条目名称与画布不受影响，媒体引用随内容重新记录",
+      "description": "用当前项目画布上选中的节点及其连线原位覆盖节点库条目的内容（同 GUI「编辑节点」保存路径）；官方编辑只覆盖本机当前模板版本，条目名称与画布不受影响，媒体引用随内容重新记录",
       "interactive": false,
       "responseTimeoutMs": 15000,
       "openWorld": false,
@@ -16465,7 +16585,7 @@
       "idempotent": false,
       "destructive": true,
       "cost": "none",
-      "description": "删除个人节点库条目；官方模板只读，已插入的副本不受影响",
+      "description": "删除个人节点库条目或在本机隐藏当前版本官方节点流；已插入的副本不受影响",
       "interactive": false,
       "responseTimeoutMs": 15000,
       "openWorld": false,
@@ -16530,6 +16650,144 @@
             "required": [
               "entryId",
               "deleted"
+            ],
+            "additionalProperties": false
+          },
+          "error": {
+            "type": "object",
+            "properties": {
+              "code": {
+                "type": "string"
+              },
+              "phase": {
+                "type": "string"
+              },
+              "retryable": {
+                "type": "boolean"
+              },
+              "detail": {
+                "type": "string",
+                "maxLength": 300
+              },
+              "currentGraphVersion": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "taskId": {
+                "type": "string",
+                "pattern": "^[a-zA-Z0-9_-]{1,80}$"
+              }
+            },
+            "required": [
+              "code",
+              "phase",
+              "retryable"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "apiVersion",
+          "requestId",
+          "operationId",
+          "traceId",
+          "status"
+        ],
+        "additionalProperties": false
+      },
+      "transports": [
+        "cli",
+        "mcp-stdio",
+        "mcp-sse"
+      ]
+    },
+    {
+      "operationId": "node.library.duplicate",
+      "operationVersion": 1,
+      "effect": "write",
+      "idempotent": false,
+      "destructive": false,
+      "cost": "none",
+      "description": "把个人或官方节点流复制为可编辑的个人条目；不修改来源条目或画布",
+      "interactive": false,
+      "responseTimeoutMs": 15000,
+      "openWorld": false,
+      "requires": [
+        "nodeLibraryEntry"
+      ],
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "entryId": {
+            "type": "string",
+            "pattern": "^[a-zA-Z0-9_-]{1,80}$"
+          },
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120
+          }
+        },
+        "required": [
+          "entryId"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "apiVersion": {
+            "type": "number",
+            "const": 1
+          },
+          "requestId": {
+            "type": "string"
+          },
+          "operationId": {
+            "type": "string",
+            "const": "node.library.duplicate"
+          },
+          "traceId": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "completed",
+              "failed",
+              "unknown"
+            ]
+          },
+          "idempotencyKey": {
+            "type": "string"
+          },
+          "data": {
+            "type": "object",
+            "properties": {
+              "id": {
+                "type": "string",
+                "pattern": "^[a-zA-Z0-9_-]{1,80}$"
+              },
+              "name": {
+                "type": "string"
+              },
+              "createdAt": {
+                "type": "number"
+              },
+              "nodeCount": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              }
+            },
+            "required": [
+              "id",
+              "name",
+              "createdAt",
+              "nodeCount"
             ],
             "additionalProperties": false
           },
@@ -25820,6 +26078,251 @@
       ]
     },
     {
+      "operationId": "composite.expand",
+      "operationVersion": 1,
+      "effect": "write",
+      "idempotent": false,
+      "destructive": false,
+      "cost": "none",
+      "description": "把指定已发布固定版本的内部节点和连线复制为当前已打开画布上的独立可编辑节点。原节点流、既有实例和运行历史不变；固定媒体只复用目标项目已拥有的素材，版本或媒体无法安全解析时拒绝写入。",
+      "interactive": false,
+      "responseTimeoutMs": 15000,
+      "openWorld": false,
+      "requires": [
+        "openProject"
+      ],
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "projectId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 120
+          },
+          "capabilityId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 80
+          },
+          "version": {
+            "type": "string",
+            "pattern": "^\\d+\\.\\d+(?:\\.0)?$"
+          },
+          "expectedGraphVersion": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          "x": {
+            "type": "number"
+          },
+          "y": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "projectId",
+          "capabilityId",
+          "expectedGraphVersion"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "type": "object",
+        "properties": {
+          "apiVersion": {
+            "type": "number",
+            "const": 1
+          },
+          "requestId": {
+            "type": "string"
+          },
+          "operationId": {
+            "type": "string",
+            "const": "composite.expand"
+          },
+          "traceId": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "completed",
+              "failed",
+              "unknown"
+            ]
+          },
+          "idempotencyKey": {
+            "type": "string"
+          },
+          "data": {
+            "type": "object",
+            "properties": {
+              "projectId": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 120
+              },
+              "capabilityId": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 80
+              },
+              "version": {
+                "type": "string",
+                "pattern": "^\\d+\\.\\d+(?:\\.0)?$"
+              },
+              "graphVersion": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "saved": {
+                "type": "boolean",
+                "const": true
+              },
+              "created": {
+                "maxItems": 500,
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "ref": {
+                      "type": "string"
+                    },
+                    "nodeId": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "nodeId"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              "applied": {
+                "type": "object",
+                "properties": {
+                  "nodeCreated": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "nodeUpdated": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "nodeDeleted": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "edgeCreated": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  },
+                  "edgeDeleted": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 9007199254740991
+                  }
+                },
+                "required": [
+                  "nodeCreated",
+                  "nodeUpdated",
+                  "nodeDeleted",
+                  "edgeCreated",
+                  "edgeDeleted"
+                ],
+                "additionalProperties": false
+              },
+              "media": {
+                "maxItems": 200,
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "sourceMediaId": {
+                      "type": "string"
+                    },
+                    "mediaId": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "sourceMediaId",
+                    "mediaId"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            },
+            "required": [
+              "projectId",
+              "capabilityId",
+              "version",
+              "graphVersion",
+              "saved",
+              "created",
+              "applied",
+              "media"
+            ],
+            "additionalProperties": false
+          },
+          "error": {
+            "type": "object",
+            "properties": {
+              "code": {
+                "type": "string"
+              },
+              "phase": {
+                "type": "string"
+              },
+              "retryable": {
+                "type": "boolean"
+              },
+              "detail": {
+                "type": "string",
+                "maxLength": 300
+              },
+              "currentGraphVersion": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 9007199254740991
+              },
+              "taskId": {
+                "type": "string",
+                "pattern": "^[a-zA-Z0-9_-]{1,80}$"
+              }
+            },
+            "required": [
+              "code",
+              "phase",
+              "retryable"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "apiVersion",
+          "requestId",
+          "operationId",
+          "traceId",
+          "status"
+        ],
+        "additionalProperties": false
+      },
+      "transports": [
+        "cli",
+        "mcp-stdio",
+        "mcp-sse"
+      ]
+    },
+    {
       "operationId": "composite.delete",
       "operationVersion": 1,
       "effect": "write",
@@ -27245,6 +27748,9 @@
                   "updatedAt": {
                     "type": "number"
                   },
+                  "lastOperatedAt": {
+                    "type": "number"
+                  },
                   "graphVersion": {
                     "type": "integer",
                     "minimum": 0,
@@ -27439,6 +27945,9 @@
                     "type": "number"
                   },
                   "updatedAt": {
+                    "type": "number"
+                  },
+                  "lastOperatedAt": {
                     "type": "number"
                   },
                   "graphVersion": {
@@ -55098,6 +55607,84 @@
                         "status"
                       ],
                       "additionalProperties": false
+                    },
+                    "chatControls": {
+                      "type": "object",
+                      "properties": {
+                        "toolCalling": {
+                          "type": "boolean"
+                        },
+                        "structuredOutput": {
+                          "type": "boolean"
+                        },
+                        "reasoningEfforts": {
+                          "default": [],
+                          "maxItems": 5,
+                          "type": "array",
+                          "items": {
+                            "type": "string",
+                            "enum": [
+                              "off",
+                              "low",
+                              "medium",
+                              "high",
+                              "xhigh"
+                            ]
+                          }
+                        },
+                        "defaultReasoning": {
+                          "type": "string",
+                          "enum": [
+                            "off",
+                            "low",
+                            "medium",
+                            "high",
+                            "xhigh"
+                          ]
+                        },
+                        "contextWindow": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 100000000
+                        },
+                        "maxOutputTokens": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 100000000
+                        }
+                      },
+                      "required": [
+                        "reasoningEfforts"
+                      ],
+                      "additionalProperties": false
+                    },
+                    "chatValidation": {
+                      "type": "object",
+                      "propertyNames": {
+                        "type": "string",
+                        "enum": [
+                          "text",
+                          "image",
+                          "audio",
+                          "streaming",
+                          "structured",
+                          "off",
+                          "low",
+                          "medium",
+                          "high",
+                          "xhigh"
+                        ]
+                      },
+                      "additionalProperties": {
+                        "type": "string",
+                        "enum": [
+                          "unverified",
+                          "validating",
+                          "verified",
+                          "unsupported",
+                          "failed"
+                        ]
+                      }
                     }
                   },
                   "required": [
@@ -57314,7 +57901,7 @@
       "idempotent": true,
       "destructive": false,
       "cost": "none",
-      "description": "读取项目已保存的节点可见集（预设/可见类型/节点集版本）与当前可创建类型；旧项目从未保存过配置时如实表达\"全部可创建节点可见\"，不伪造 general 预设",
+      "description": "读取历史存档与当前有效节点集。所有项目显示当前版本的全部可创建节点，历史配置不限制工作台",
       "interactive": false,
       "responseTimeoutMs": 15000,
       "openWorld": false,
@@ -57527,7 +58114,7 @@
       "idempotent": false,
       "destructive": false,
       "cost": "none",
-      "description": "替换项目的节点可见集（决定调色板里出现哪些节点）；只接受当前可创建类型 ID，未知/重复/空集合显式拒绝；经项目正式保存机制落盘，重开项目后生效",
+      "description": "将历史配置重置为全部可创建节点。仅接受完整集合，子集返回 ALL_NODES_REQUIRED，工作台始终展示全部可创建节点",
       "interactive": false,
       "responseTimeoutMs": 15000,
       "openWorld": false,
@@ -61450,7 +62037,7 @@
       "idempotent": false,
       "destructive": false,
       "cost": "none",
-      "description": "保存并关闭当前打开的项目画布，回到项目列表（与 GUI 项目菜单\"返回\"同一动作）；只能关闭当前打开的画布，未打开的项目不会被误关",
+      "description": "保存并关闭当前打开的项目画布，回到项目列表。已交接的独立生图继续运行。",
       "interactive": false,
       "responseTimeoutMs": 15000,
       "openWorld": false,
@@ -62226,6 +62813,21 @@
             "minLength": 1,
             "maxLength": 60
           },
+          "chatCheck": {
+            "type": "string",
+            "enum": [
+              "text",
+              "image",
+              "audio",
+              "streaming",
+              "structured",
+              "off",
+              "low",
+              "medium",
+              "high",
+              "xhigh"
+            ]
+          },
           "confirmNetwork": {
             "type": "boolean"
           },
@@ -62290,6 +62892,30 @@
                   "verified",
                   "failed",
                   "pending"
+                ]
+              },
+              "chatCheck": {
+                "type": "string",
+                "enum": [
+                  "text",
+                  "image",
+                  "audio",
+                  "streaming",
+                  "structured",
+                  "off",
+                  "low",
+                  "medium",
+                  "high",
+                  "xhigh"
+                ]
+              },
+              "chatStatus": {
+                "type": "string",
+                "enum": [
+                  "verified",
+                  "failed",
+                  "unsupported",
+                  "validating"
                 ]
               },
               "message": {
@@ -64208,6 +64834,74 @@
                 "name": {
                   "type": "string",
                   "maxLength": 200
+                },
+                "chatSettings": {
+                  "type": "object",
+                  "properties": {
+                    "imageInput": {
+                      "type": "boolean"
+                    },
+                    "audioInput": {
+                      "type": "boolean"
+                    },
+                    "streaming": {
+                      "type": "boolean"
+                    },
+                    "controls": {
+                      "type": "object",
+                      "properties": {
+                        "toolCalling": {
+                          "type": "boolean"
+                        },
+                        "structuredOutput": {
+                          "type": "boolean"
+                        },
+                        "reasoningEfforts": {
+                          "default": [],
+                          "maxItems": 5,
+                          "type": "array",
+                          "items": {
+                            "type": "string",
+                            "enum": [
+                              "off",
+                              "low",
+                              "medium",
+                              "high",
+                              "xhigh"
+                            ]
+                          }
+                        },
+                        "defaultReasoning": {
+                          "type": "string",
+                          "enum": [
+                            "off",
+                            "low",
+                            "medium",
+                            "high",
+                            "xhigh"
+                          ]
+                        },
+                        "contextWindow": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 100000000
+                        },
+                        "maxOutputTokens": {
+                          "type": "integer",
+                          "minimum": 1,
+                          "maximum": 100000000
+                        }
+                      },
+                      "additionalProperties": false
+                    }
+                  },
+                  "required": [
+                    "imageInput",
+                    "audioInput",
+                    "streaming",
+                    "controls"
+                  ],
+                  "additionalProperties": false
                 }
               },
               "required": [

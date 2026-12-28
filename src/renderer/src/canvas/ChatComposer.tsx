@@ -1,13 +1,15 @@
+import { useState } from 'react'
+import { ChatAttachment } from './ChatAttachment'
 import type { ChatMessage } from '@shared/types'
 import type { ChatImageResolution } from '@shared/chat-image-skill'
 import { AppSelect } from '../components/AppSelect'
 import { Icon } from '../components/Icon'
-import { canPinChatReply } from '../nodes/chatData'
+import { mediaUrl } from '../nodes/registry'
 import { TextModelSelect } from '../nodes/specs/bodies/shared'
 import { useGatewayStore } from '../stores/gateway'
 import { chatImageResolutionLabel } from './chat-image-resolution'
 import { copyText } from './chat-clipboard'
-import { chatVisionBlockReason, chatVisionImageSource, chatVisionWindowIsCompressed } from './chat-vision-readiness'
+import { canTryChatImageInput, chatVisionBlockReason, chatVisionImageSource, chatVisionWindowIsCompressed } from './chat-vision-readiness'
 import type { ChatWorkbench } from './use-chat-workbench'
 import './chat-workbench.css'
 
@@ -149,7 +151,7 @@ export function ChatComposer({ chat, floating = false }: WorkspaceProps): React.
         type="button"
         className={floating ? 'chat-float-iconbtn' : 'chat-dialog-add-file'}
         aria-label="添加附件"
-        title="添加图片、文本或文档附件"
+        title="添加图片、文本或文档，视频仅本地预览"
         disabled={busy}
         onClick={() => fileInputRef.current?.click()}
       >
@@ -168,43 +170,42 @@ export function ChatComposer({ chat, floating = false }: WorkspaceProps): React.
       </button>
     </>
   )
-  const attachments = [
-    ...draftImages.map((image) => ({
-      key: image.mediaId,
-      name: image.name,
-      scope: '本次消息',
-      icon: 'image' as const,
-      remove: () => setDraftImages((list) => list.filter((item) => item.mediaId !== image.mediaId))
-    })),
-    ...(data.documents ?? []).map((document, index) => ({
-      key: document.name + '-' + index,
-      name: document.name,
-      scope: '当前会话',
-      icon: 'document' as const,
-      remove: () => chat.removeDocument(index)
-    }))
-  ]
+  const [videos, setVideos] = useState<File[]>([])
   const attachmentList = (
     <div className={prefix + 'attachments'} role="group" aria-label="已添加的附件">
-      {attachments.map((item) => (
-        <span
-          className={prefix + 'attachment'}
-          key={item.key}
-          title={item.scope + '：' + item.name}
-        >
-          <Icon name={item.icon} size={14} />
-          <span>{item.name}</span>
-          <button
-            type="button"
-            className={prefix + 'attachment-remove'}
-            aria-label={'移除 ' + item.name}
-            disabled={busy}
-            onClick={item.remove}
-          >
-            <Icon name="close" size={12} />
-          </button>
-        </span>
+      {draftImages.map((image) => (
+        <ChatAttachment
+          key={image.mediaId}
+          icon="image"
+          name={image.name}
+          thumbnail={mediaUrl(image.mediaPath)}
+          busy={busy}
+          preview={<img src={mediaUrl(image.mediaPath)} alt={image.name} />}
+          onRemove={() =>
+            setDraftImages((list) => list.filter((item) => item.mediaId !== image.mediaId))
+          }
+        />
       ))}
+      {(data.documents ?? []).map((doc, index) => (
+        <ChatAttachment
+          key={doc.name + index}
+          icon="document"
+          name={doc.name}
+          busy={busy}
+          preview={<small>{doc.content.trim().slice(0, 360) || '文件没有可展示的文本'}</small>}
+          onRemove={() => chat.removeDocument(index)}
+        />
+      ))}
+      {videos.map((file, index) => (
+        <ChatAttachment
+          key={'video-' + index}
+          icon="video"
+          name={file.name}
+          preview={file}
+          onRemove={() => setVideos((list) => list.filter((_, i) => i !== index))}
+        />
+      ))}
+      {!!videos.length && <small>视频仅本地预览，不发送给模型</small>}
     </div>
   )
   return (
@@ -226,14 +227,7 @@ export function ChatComposer({ chat, floating = false }: WorkspaceProps): React.
             </span>
           </div>
         )}
-        {attachments.length > 2 ? (
-          <details className="chat-attachment-drawer">
-            <summary>已添加 {attachments.length} 个附件</summary>
-            {attachmentList}
-          </details>
-        ) : attachments.length > 0 ? (
-          attachmentList
-        ) : null}
+        {draftImages.length || data.documents?.length || videos.length ? attachmentList : null}
         <textarea
           ref={inputRef}
           aria-label="输入消息"
@@ -254,9 +248,9 @@ export function ChatComposer({ chat, floating = false }: WorkspaceProps): React.
         {reason && (
           <div className="chat-compose-reason" role="status">
             {reason}
-            {visionReason && !model.options.some(entry => entry.model.verifiedImageInput) && (
-              <button type="button" className="btn-ghost small" onClick={() => useGatewayStore.getState().openCatalog()}>
-                到模型管理验证识图
+            {visionReason && !model.options.some(entry => canTryChatImageInput(entry.model)) && (
+              <button type="button" className="btn-ghost small" onClick={() => useGatewayStore.getState().openSettings()}>
+                到模型设置启用识图
               </button>
             )}
           </div>
@@ -266,34 +260,31 @@ export function ChatComposer({ chat, floating = false }: WorkspaceProps): React.
       <input
         ref={fileInputRef}
         type="file"
-        accept=".txt,.md,.json,.csv,.log,.xml,.html,.htm,.js,.ts,.py,.yaml,.yml,.png,.jpg,.jpeg,.webp,.gif,.pdf,.docx,.xlsx,.pptx"
+        accept=".txt,.md,.json,.csv,.log,.xml,.html,.htm,.js,.ts,.py,.yaml,.yml,.png,.jpg,.jpeg,.webp,.gif,.pdf,.docx,.xlsx,.pptx,.mp4,.webm,.mov"
         multiple
         hidden
-        onChange={(event) => void chat.handleFileUpload(event)}
+        onChange={(event) => {
+          const files = Array.from(event.target.files ?? [])
+          event.target.value = ''
+          const isVideo = (file: File): boolean => /\.(mp4|webm|mov)$/i.test(file.name)
+          const clips = files.filter(isVideo)
+          if (clips.length) setVideos((list) => [...list, ...clips])
+          void chat.handleFileUpload(files.filter((file) => !isVideo(file)))
+        }}
       />
     </>
   )
 }
 
-export function ChatDeliveryBar({ chat }: WorkspaceProps): React.JSX.Element | null {
-  const { delivery } = chat.data
-  if (!delivery) return null
-  const source = chat.conversations.find((item) => item.id === delivery.sessionId)?.title
+export function ChatFailureNotice({ chat }: WorkspaceProps): React.JSX.Element | null {
+  const { failureMessage } = chat
+  if (!failureMessage || chat.failureNotice) return null
   return (
-    <div className="chat-output-bar">
-      <Icon name="link" size={14} />
-      <span title={(source ?? '固定版本') + ' · ' + delivery.versionId + '\n' + delivery.content}>
-        <strong>已固定输出</strong> · {delivery.content.slice(0, 160)}
+    <div className="chat-output-bar" data-alert="true" role="status">
+      <Icon name="warning" size={14} />
+      <span title={failureMessage}>
+        <strong>本轮对话未完成</strong> · {failureMessage}
       </span>
-      <button
-        type="button"
-        aria-label="恢复自动输出"
-        title="恢复输出当前会话最新完成的回复"
-        disabled={chat.running || chat.importingAttachments}
-        onClick={chat.release}
-      >
-        恢复自动输出
-      </button>
     </div>
   )
 }
@@ -306,7 +297,6 @@ export function ChatMessageActions({
   const message = chat.messages[index]
   const disabled = chat.running || chat.importingAttachments || chat.editingIndex !== null
   const iconClass = floating ? 'chat-float-iconbtn' : 'chat-dialog-icon-btn'
-  const pinned = !!chat.data.delivery && message.deliveryVersion === chat.data.delivery.versionId
   return (
     <div className={floating ? 'chat-float-msg-actions' : 'chat-dialog-message-actions'}>
       <button
@@ -340,26 +330,6 @@ export function ChatMessageActions({
       >
         <Icon name="refresh" size={13} />
       </button>
-      {canPinChatReply(message) && (
-        <button
-          type="button"
-          className="chat-use-reply"
-          aria-label="固定为下游输出"
-          aria-pressed={pinned}
-          disabled={disabled || pinned}
-          title={
-            pinned
-              ? '已固定，后续回复不会替换此版本'
-              : chat.data.delivery
-                ? '用这条回复替换当前固定的输出'
-                : '固定后，即使继续对话或切换会话，下游仍使用此版本'
-          }
-          onClick={() => chat.pin(index)}
-        >
-          <Icon name={pinned ? 'check' : 'link'} size={13} />
-          {pinned ? '已固定' : '固定输出'}
-        </button>
-      )}
     </div>
   )
 }

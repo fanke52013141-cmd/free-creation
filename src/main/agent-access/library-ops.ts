@@ -281,6 +281,7 @@ function summaryDto(detail: LibraryResourceSummary): LibraryResourceSummaryDto {
     revisionNumber: detail.revisionNumber,
     componentCount: detail.componentCount,
     archived: detail.archivedAt !== undefined,
+    isFavorite: detail.isFavorite === true,
     updatedAt: detail.updatedAt
   }
 }
@@ -396,6 +397,7 @@ function listResources(input: Record<string, unknown>): LibraryOutcome<unknown> 
         ? { formPreset: input.formPreset as LibraryPreset | 'all' }
         : {}),
       ...(typeof input.categoryId === 'string' ? { categoryId: input.categoryId } : {}),
+      ...(input.favoriteOnly === true ? { favoriteOnly: true } : {}),
       ...(typeof input.collectionId === 'string' ? { collectionId: input.collectionId } : {}),
       ...(typeof input.folderId === 'string' ? { folderId: input.folderId } : {}),
       includeArchived: input.includeArchived === true,
@@ -562,6 +564,19 @@ function archiveResource(input: Record<string, unknown>): LibraryOutcome<unknown
     return detail ? ok(summaryDto(detail)) : fail('STORAGE_INCONSISTENT', 'archive')
   } catch (error) {
     return failureOf(error, 'ARCHIVE_FAILED', 'library-archive')
+  }
+}
+
+function setFavorite(input: Record<string, unknown>): LibraryOutcome<unknown> {
+  const resourceId = input.resourceId as string
+  try {
+    if (!findDetail(resourceId)) return fail('NOT_FOUND', 'read', '资源不存在')
+    if (!library.setResourceFavorite(resourceId, input.favorite === true))
+      return fail('NOT_FOUND', 'library-favorite', '资源不存在')
+    const detail = findDetail(resourceId)
+    return detail ? ok(summaryDto(detail)) : fail('STORAGE_INCONSISTENT', 'library-favorite')
+  } catch (error) {
+    return failureOf(error, 'UPDATE_FAILED', 'library-favorite')
   }
 }
 
@@ -948,6 +963,8 @@ export async function runLibraryOperation(
       return deleteResources(input)
     case 'library.resource.archive':
       return archiveResource(input)
+    case 'library.resource.favorite':
+      return setFavorite(input)
     case 'library.resource.set_folder':
       return setFolder(input)
     case 'library.resource.set_collections':

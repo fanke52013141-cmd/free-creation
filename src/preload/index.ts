@@ -49,6 +49,7 @@ import type {
   RenameLibraryFolderInput,
   CaptureProjectNodesInput,
   LibraryArchiveInput,
+  LibraryFavoriteInput,
   LibraryDetailInput,
   LibraryExportInput,
   LibraryMaterializeInput,
@@ -489,6 +490,8 @@ const api = {
     ipcRenderer.invoke(IPC.library.publishRevision, input),
   archiveLibraryResource: (input: LibraryArchiveInput): Promise<IpcEnvelope<boolean>> =>
     ipcRenderer.invoke(IPC.library.archive, input),
+  setLibraryResourceFavorite: (input: LibraryFavoriteInput): Promise<IpcEnvelope<boolean>> =>
+    ipcRenderer.invoke(IPC.library.setFavorite, input),
   deleteLibraryResource: (input: { resourceId: string }): Promise<IpcEnvelope<boolean>> =>
     ipcRenderer.invoke(IPC.library.delete, input),
   listLibraryCollections: (): Promise<IpcEnvelope<LibraryCollection[]>> =>
@@ -969,8 +972,8 @@ const api = {
     }
   },
   models: {
-    listConnections: (): Promise<IpcEnvelope<Connection[]>> =>
-      ipcRenderer.invoke(IPC.models.connections),
+    listConnections: (scope?: { legacyProviderId: string; modelId: string }): Promise<IpcEnvelope<Connection[]>> =>
+      ipcRenderer.invoke(IPC.models.connections, scope),
     listDefinitions: (connectionId?: string): Promise<IpcEnvelope<ModelDefinition[]>> =>
       ipcRenderer.invoke(IPC.models.definitions, connectionId),
     listBindings: (): Promise<

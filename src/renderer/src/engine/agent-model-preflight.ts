@@ -1,3 +1,9 @@
+import type { CanvasEdge, CanvasNode, ProviderSummary } from '@shared/types'
+import type { GatewayClient } from '@shared/engine/gateway-client'
+import { featureKeyOf, modelKeyOf, resolveFeatureOptionDetailed } from '@shared/engine/models'
+import { parseAiProcess } from '@shared/engine/ai-process-policy'
+import type { FormInput } from './workflow-inputs'
+import { hasVerifiedChatInput } from '@free-creation/model-contracts'
 import { AgentNodeConfigSchema, ReviewNodeConfigSchema } from '@shared/agent-flow/node-contracts'
 
 const supportedProtocols = new Set(['openai', 'openai-compatible', 'openrouter', 'toapis'])
@@ -47,7 +53,7 @@ export async function preflightAgentDecisionModels(configs: unknown[]): Promise<
       )
         return '所选文本模型不可用，请检查模型设置。'
       if (definition.agentToolCallingValidation?.status !== 'verified')
-        return '所选文本模型尚未验证 Agent 工具调用能力，请在模型管理中执行验证。'
+        return '所选文本模型尚未验证 Agent 工具调用能力，请在「模型供应商」对应模型中验证。'
       const connection = connections.find((item) => item.id === definition.connectionId)
       if (!connection?.enabled || !supportedProtocols.has(connection.protocol))
         return '所选文本模型不可用，请检查模型设置。'
@@ -108,19 +114,52 @@ export async function preflightReviewDecisionModels(configs: unknown[]): Promise
       const connection = connectionsReply.data.find((item) => item.id === definition.connectionId)
       if (!connection?.enabled || !supportedProtocols.has(connection.protocol))
         return '所选审核模型不可用，请检查模型设置。'
-      const textCapability = definition.capabilities.find(
-        (capability) => capability.operation === 'text.generate'
-      )
-      const validation = definition.validation['text.generate']?.status === 'verified'
-      if (requirement.image && (!textCapability?.acceptedAssetKinds.includes('image') || !validation))
+      if (requirement.image && !hasVerifiedChatInput(definition, 'image'))
         return '所选审核模型未通过图像输入能力验证，请检查模型设置。'
-      if (requirement.audio && (!textCapability?.acceptedAssetKinds.includes('audio') || !validation))
+      if (requirement.audio && !hasVerifiedChatInput(definition, 'audio'))
         return '所选审核模型未通过音频输入能力验证，请检查模型设置。'
       if (definition.agentToolCallingValidation?.status !== 'verified')
-        return '所选审核模型尚未验证 Agent 工具调用能力，请在模型管理中执行验证。'
+        return '所选审核模型尚未验证 Agent 工具调用能力，请在「模型供应商」对应模型中验证。'
     }
     return null
   } catch {
     return '无法核验审核模型，请检查模型设置后重试。'
   }
+}
+
+export function preflightWorkflowImageModels(
+  graph: { nodes: CanvasNode[]; edges: CanvasEdge[] },
+  providers: ProviderSummary[],
+  gateway: GatewayClient,
+  directInputs: readonly FormInput[] = []
+): Promise<string[]> | undefined {
+  const candidates = graph.nodes.filter(node => node.type === 'ai-process' && (
+    graph.edges.some(edge => edge.to.nodeId === node.id && edge.to.portId === 'in-images') ||
+    directInputs.some(input => input.nodeId === node.id && input.portId === 'in-images')
+  ))
+  if (!candidates.length) return
+  return checkImageModels(candidates, providers, gateway)
+}
+
+async function checkImageModels(
+  candidates: CanvasNode[],
+  providers: ProviderSummary[],
+  gateway: GatewayClient
+): Promise<string[]> {
+  const resolved = new Map<string, ReturnType<typeof resolveFeatureOptionDetailed>>()
+  const labels: string[] = []
+  for (const node of candidates) {
+    const config = parseAiProcess(typeof node.params.config === 'string' ? node.params.config : '')
+    const feature = featureKeyOf(config, 'text.process')
+    const modelKey = modelKeyOf(config)
+    const key = JSON.stringify([feature, modelKey])
+    let result = resolved.get(key)
+    if (!result) {
+      result = resolveFeatureOptionDetailed(gateway, providers, feature, 'text.generate', modelKey)
+      resolved.set(key, result)
+    }
+    const { option } = await result
+    if (option?.model.imageInput === false) labels.push(node.title)
+  }
+  return labels
 }

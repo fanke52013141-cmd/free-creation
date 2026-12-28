@@ -1,4 +1,5 @@
 'use strict'
+const {openCatalog,modelRow}=require('./settings-navigation.cjs')
 // Native GUI test: loopback suppliers plus an in-memory exact-relay transport
 // fixture installed only in the disposable inspected Electron main process.
 // No production test routing, injected editor state or live supplier requests.
@@ -315,26 +316,17 @@ async function assertSavedProvider(page,modal,name,baseURL,exact,expectedModelId
 }
 async function openExactRelayCatalog(page){
   const modal=await settings(page)
-  await modal.getByRole('button',{name:'模型管理与验证',exact:true}).click()
-  await modal.waitFor({state:'hidden'})
-  const catalog=page.getByRole('dialog',{name:'模型管理',exact:true})
-  await catalog.waitFor()
-  const connection=catalog.locator('.gw-connections button.gw-item').filter({
-    has:page.getByText(exactName,{exact:true})
-  })
-  await connection.waitFor()
-  await connection.click()
-  assert.equal(await catalog.getByLabel('连接名称',{exact:true}).inputValue(),exactName)
-  assert.equal(await catalog.getByLabel('API 地址',{exact:true}).inputValue(),exactURL)
+  const catalog=await openCatalog(page,modal,exactName)
+  assert.equal(await catalog.getByLabel('Base URL',{exact:true}).inputValue(),exactURL)
   assert.equal(await catalog.getByLabel('API Key',{exact:true}).inputValue(),'')
-  return {catalog,connection}
+  return {catalog}
 }
 async function validateExactRelayViaGui(page,fixture,legacyReceipt,evidence){
   const {catalog}=await openExactRelayCatalog(page)
-  const model=catalog.locator('.gw-model-card').filter({has:page.locator('strong[title="'+modelId+'"]')})
+  const model=modelRow(page,catalog,modelId)
   await model.waitFor()
-  assert.match(await model.locator('.gw-model-card-meta').first().innerText(),/图片模型/)
-  await model.getByText('普通能力：待验证',{exact:true}).waitFor()
+  assert.match(await model.locator('.gw-model-row').innerText(),/图片模型/)
+  await model.getByText('待验证',{exact:true}).waitFor()
   assert.equal(await model.getByRole('button',{name:'验证 Agent 工具调用 '+modelId,exact:true}).count(),0)
   await model.getByRole('button',{name:'验证模型 '+modelId,exact:true}).click()
   const confirm=page.getByRole('dialog',{name:'验证模型「'+modelId+'」',exact:true})
@@ -342,7 +334,7 @@ async function validateExactRelayViaGui(page,fixture,legacyReceipt,evidence){
   assert.match(await confirm.innerText(),/一次文生图验证/)
   await confirm.getByRole('button',{name:'开始验证',exact:true}).click()
   await confirm.waitFor({state:'hidden'})
-  await model.locator('.gw-status-verified').filter({hasText:'普通能力：已验证'}).waitFor({timeout:45000})
+  await model.locator('.gw-status-verified').filter({hasText:'已验证'}).waitFor({timeout:45000})
   // Validation refreshes gateway selectors asynchronously; wait until the
   // actual model action is unlocked (the validation finally block finished).
   await until(async()=>await model.getByRole('button',{name:'验证模型 '+modelId,exact:true}).isEnabled(),'validated model refresh completed')
@@ -533,22 +525,14 @@ async function configureGuiImageProvider(page,fixture,evidence){
   // Legacy saving is not necessarily a capability proof. Open the ordinary
   // model catalogue, inspect the real connection and explicitly validate
   // exactly one local model. Never confirm validation on the exact real URL.
-  await modal.getByRole('button',{name:'模型管理与验证',exact:true}).click()
-  await modal.waitFor({state:'hidden'})
-  const catalog=page.getByRole('dialog',{name:'模型管理',exact:true})
-  await catalog.waitFor()
-  const connection=catalog.locator('.gw-connections button.gw-item').filter({
-    has:page.getByText(providerName,{exact:true})
-  })
-  await connection.click()
-  assert.equal(await catalog.getByLabel('连接名称',{exact:true}).inputValue(),providerName)
+  const catalog=await openCatalog(page,modal,providerName)
   assert.match(fixture.baseURL,/^http:\/\/127\.0\.0\.1:\d+\/v1$/)
-  assert.equal(await catalog.getByLabel('API 地址',{exact:true}).inputValue(),fixture.baseURL)
+  assert.equal(await catalog.getByLabel('Base URL',{exact:true}).inputValue(),fixture.baseURL)
   assert.equal(await catalog.getByLabel('API Key',{exact:true}).inputValue(),'')
-  const model=catalog.locator('.gw-model-card').filter({has:page.locator('strong[title="'+modelId+'"]')})
+  const model=modelRow(page,catalog,modelId)
   await model.waitFor()
-  assert.match(await model.locator('.gw-model-card-meta').first().innerText(),/图片模型/)
-  await model.getByText('普通能力：待验证',{exact:true}).waitFor()
+  assert.match(await model.locator('.gw-model-row').innerText(),/图片模型/)
+  await model.getByText('待验证',{exact:true}).waitFor()
   assert.equal(await model.getByRole('button',{name:'验证 Agent 工具调用 '+modelId,exact:true}).count(),0)
   await model.getByRole('button',{name:'验证模型 '+modelId,exact:true}).click()
   const confirm=page.getByRole('dialog',{name:'验证模型「'+modelId+'」',exact:true})
@@ -557,7 +541,7 @@ async function configureGuiImageProvider(page,fixture,evidence){
   assert.doesNotMatch(await confirm.innerText(),/text\.generate|image\.edit/)
   await confirm.getByRole('button',{name:'开始验证',exact:true}).click()
   await confirm.waitFor({state:'hidden'})
-  await model.locator('.gw-status-verified').filter({hasText:'普通能力：已验证'}).waitFor({timeout:45000})
+  await model.locator('.gw-status-verified').filter({hasText:'已验证'}).waitFor({timeout:45000})
   assert.deepEqual(fixture.state(),{discovery:1,validation:1,generation:0,unexpected:0,badAuth:0,invalidWire:0},'GUI validation did not produce exactly one valid image wire')
   await evidence('05b-local-image-model-verified')
   await closeSettings(page,catalog)

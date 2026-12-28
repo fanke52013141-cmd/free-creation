@@ -1,3 +1,5 @@
+import { supportsDeepSeekFlashThinkingToggle } from '../../shared/model-reasoning'
+import { assertChatImageInput, chatRequestSettings } from './chat-capabilities'
 import { generationAdmission } from './generation-admission'
 // 聊天链路：主进程 streamText 消费流，经 IPC 事件分片转发渲染端
 // L03：请求边界发射 model.request.* 结构化事件（首片/完成/失败/取消），
@@ -6,7 +8,6 @@ import { streamText, stepCountIs, type ModelMessage } from 'ai'
 import { nanoid } from 'nanoid'
 import type { GatewayEvent } from '../../shared/contracts'
 import type { ChatStartInput } from '../../shared/contracts'
-import { supportsDeepSeekFlashThinkingToggle } from '../../shared/model-reasoning'
 import { emitGatewayEvent, ensureRequestId } from '../diagnostics/gateway-events'
 import { createChatModel, GatewayError } from './factory'
 import { runPiNode } from './pi-agent'
@@ -14,7 +15,6 @@ import { createChatImageTool, loadImageSkillInstructions } from './chat-image-sk
 import { getDb } from '../store/db'
 import { listMedia, readMediaBuffer } from '../store/media.repo'
 import { SqliteModelHost } from '../model-host/sqlite-model-host'
-import { supportsSampledVideoReview } from '../../shared/agent-flow/video-review'
 import { FlowJsonModelPinSchema } from '../../shared/agent-flow/flow-json-model'
 import { prepareFlowJsonChatTransport } from '../agent-flow/catalog-json-generation'
 import { ScopedAgentRequestError } from '../agent-flow/scoped-model-input'
@@ -95,21 +95,8 @@ async function chatMessages(input: ChatStartInput): Promise<ModelMessage[]> {
   const host = new SqliteModelHost(getDb())
   const model = host.listModels(input.providerId).find((item) => item.modelId === input.modelId)
   const connection = host.listConnections().find((item) => item.id === input.providerId)
-  if (!connection?.enabled || !model?.enabled)
-    throw new GatewayError(
-      'CAPABILITY_UNAVAILABLE',
-      '当前连接或模型不可用，请在模型设置中重新选择。请求未发送。'
-    )
-  if (!supportsSampledVideoReview(model)) {
-    const latest = input.messages.at(-1)
-    const hasCurrentImage = latest?.role === 'user' && Boolean(latest.images?.length)
-    throw new GatewayError(
-      'CAPABILITY_UNAVAILABLE',
-      hasCurrentImage
-        ? '本条消息含图片，当前模型没有可用的图片理解能力，请改选支持识图的对话模型后重试。请求未发送。'
-        : '历史消息含图片，当前模型无法读取这段历史。请切换到支持识图的对话模型，或新建会话继续纯文本对话。请求未发送。'
-    )
-  }
+  assertChatImageInput(connection?.enabled ? model : undefined, input.nodeAgent,
+    input.messages.at(-1)?.role === 'user' && !!input.messages.at(-1)?.images?.length ? 'current' : 'history')
   const assets = new Map(listMedia(input.projectId).map((asset) => [asset.id, asset]))
   const result: ModelMessage[] = []
   for (const message of input.messages) {
@@ -190,6 +177,19 @@ export function startChat(send: Send, input: ChatStartInput): string {
     let attempt = 0
     let toolCallCount = 0
     try {
+      // Compatibility settings use the original provider ID, while verification
+      // is stored against the migrated catalog connection.
+      let capabilityInput = input
+      if (!flowJson) {
+        const host = new SqliteModelHost(getDb())
+        const connections = host.listConnections()
+        if (!connections.some(c => c.id === input.providerId) &&
+            connections.some(c => c.id === 'legacy-' + input.providerId)) {
+          const { resolveChatCatalogId } = await import('./providers.repo')
+          const providerId = await resolveChatCatalogId(input.providerId, input.modelId)
+          capabilityInput = { ...input, providerId }
+        }
+      }
       const transport = flowJson?.success
         ? await prepareFlowJsonChatTransport(getDb(), flowJson.data)
         : undefined
@@ -223,7 +223,7 @@ export function startChat(send: Send, input: ChatStartInput): string {
       }
       const consume = async (): Promise<void> => {
         if (input.nodeAgent !== undefined) {
-          await runPiNode(input, await chatMessages(input), taskId, ctrl.signal, {
+          await runPiNode(input, await chatMessages(capabilityInput), taskId, ctrl.signal, {
             dispatch: (requestBytes, requestLimitBytes) => {
               emitGatewayEvent(
                 'model.request.attempt_started',
@@ -250,12 +250,22 @@ export function startChat(send: Send, input: ChatStartInput): string {
               if (status === 'running') toolCallCount += 1
               send({ kind: 'chat-tool', taskId, name, status })
             }
-          })
+          }, capabilityInput.providerId)
           return
         }
+        const settings = flowJson?.success ? {
+          maxOutputTokens: input.maxTokens,
+          providerOptions: supportsDeepSeekFlashThinkingToggle(input.modelId)
+            ? { [input.providerId]: { thinking: { type: 'disabled' } } } : undefined
+        } : chatRequestSettings(input, !!input.imageSkill, false, capabilityInput.providerId)
         const result = streamText({
-          model: transport?.model ?? (await createChatModel(input.providerId, input.modelId)),
-          ...(transport ? { maxRetries: 0, onError: (): void => {} } : {}),
+          model: transport?.model ?? (await createChatModel(
+            input.providerId, input.modelId, undefined, capabilityInput.providerId
+          )),
+          // A plain-text turn (including conversation summarization) is a paid operation too.
+          // Recover explicitly from the UI; do not replay a provider's ambiguous 5xx.
+          maxRetries: 0,
+          onError: (): void => {},
           system:
             [input.system?.trim(), input.imageSkill ? loadImageSkillInstructions() : '']
               .filter(Boolean)
@@ -274,28 +284,19 @@ export function startChat(send: Send, input: ChatStartInput): string {
                   Number.isInteger(input.toolStepLimit)
                     ? Math.min(12, Math.max(1, input.toolStepLimit!))
                     : 3
-                ),
-                maxRetries: 0
+                )
               }
             : {}),
-          messages: await chatMessages(input),
+          messages: await chatMessages(capabilityInput),
           temperature: input.temperature,
-          // AI SDK v7 使用 maxOutputTokens；IPC 仍保留 maxTokens 以保持现有 UI 数据兼容。
-          maxOutputTokens: input.maxTokens,
-          // @ai-sdk/openai-compatible 会将该配置转换为 reasoning_effort；仅由执行器
-          // 在确认是推理模型时传入，因此普通模型不会收到未知参数。
-          providerOptions:
-            flowJson?.success && supportsDeepSeekFlashThinkingToggle(input.modelId)
-              ? { [input.providerId]: { thinking: { type: 'disabled' } } }
-              : input.reasoningEffort
-                ? { [input.providerId]: { reasoningEffort: input.reasoningEffort } }
-                : undefined,
+          maxOutputTokens: settings.maxOutputTokens,
+          providerOptions: settings.providerOptions,
           abortSignal: ctrl.signal
         })
-        let receivedTextDelta = false
+        let hasVisibleText = false
         for await (const part of result.fullStream) {
           if (part.type === 'text-delta') {
-            receivedTextDelta = true
+            if (part.text.trim()) hasVisibleText = true
             acceptText(part.text)
           } else if (part.type === 'reasoning-delta') {
             acceptReasoning(part.text)
@@ -312,15 +313,26 @@ export function startChat(send: Send, input: ChatStartInput): string {
         }
         // 部分 OpenAI 兼容中转站只在最终聚合结果中给出正文，不发送 text-delta。
         // 若不回退，模型实际已回答，节点却只会收到 chat-done 并显示空白回复。
-        if (!receivedTextDelta) {
+        if (!hasVisibleText) {
           const finalText = await result.text
-          outputChars += finalText.length
-          if (finalText.trim()) send({ kind: 'chat-delta', taskId, text: finalText })
+          if (finalText.trim()) {
+            hasVisibleText = true
+            acceptText(finalText)
+          }
         }
-        if (!outputChars && generatedImages) {
+        if (!hasVisibleText && generatedImages) {
           send({ kind: 'chat-delta', taskId, text: '已生成图片。' })
           outputChars += 6
         }
+        // A provider can terminate an otherwise valid stream without a visible
+        // text part. Treat that as a failed request instead of reporting
+        // chat-done: the executor would otherwise leave the user with only
+        // their image/question and no explanation of why no reply appeared.
+        if (!hasVisibleText && !generatedImages)
+          throw new GatewayError(
+            'EMPTY_RESULT',
+            '模型没有返回可显示的内容，请检查图片输入能力和供应商响应'
+          )
       }
       const budgetBytes = flowJson?.success ? flowJson.data.requestBudgetBytes : undefined
       const measured = await generationAdmission.run({

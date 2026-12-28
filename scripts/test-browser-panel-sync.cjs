@@ -46,26 +46,13 @@ async function addNode(page, label) {
   throw new Error(`两级菜单没有节点入口：${label}；实际入口：${available.join('、')}`)
 }
 
-// 工作台默认可见集是「通用」预设（24 个常用节点），拆分/裁剪不在里面。
-// 这条门禁要验证拆分卡片与设置面板共享 config，先经 GUI 自己的工作台设置把拆分开出来。
-async function enableNodeType(page, label) {
-  await page.getByRole('button', { name: '项目菜单', exact: true }).click()
-  await page.getByRole('button', { name: '工作台节点设置', exact: true }).click()
-  const dialog = page.getByRole('dialog', { name: '工作台节点设置' })
-  await dialog.waitFor()
-  const checkbox = dialog.getByRole('checkbox', { name: label, exact: true })
-  if (!(await checkbox.isChecked())) await checkbox.check()
-  await dialog.getByRole('button', { name: '保存设置', exact: true }).click()
-  await dialog.waitFor({ state: 'detached' })
-}
-
 async function main() {
   const browser = await launchBrowser()
   const page = await browser.newPage({ viewport: { width: 1707, height: 900 } })
   page.setDefaultTimeout(10_000)
   await page.goto(`${ORIGIN}/`)
 
-  await enableNodeType(page, '拆分')
+  // 全部当前节点默认可创建，拆分不需要先经项目级筛选启用。
   await addNode(page, '拆分')
   const topbarBottom = await page.evaluate(() => {
     const bar = document.querySelector('.canvas-topbar')

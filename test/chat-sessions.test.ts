@@ -7,8 +7,6 @@ import {
   parseChat,
   updateChatDocuments,
   mergeChatReply,
-  pinChatReply,
-  releaseChatReply,
   chatOutputText,
   prepareChatRegeneration,
   selectChatConversation,
@@ -112,33 +110,14 @@ describe('会话边界与固定交付', () => {
     expect(serializeChat(saved)).not.toContain('secret')
     expect(editChatMessage(saved,0,'改写')?.messages[0].inputRefs).toBeUndefined()
   })
-  it('固定回复保存独立版本；重生成、改写、新建会话、恢复不替换交付；旧版本无法释放新版',()=>{
-    const original=parseChat(legacyText)
-    const target={sessionId:'legacy-current',index:1,expectedUpdatedAt:0,expectedVersion:null}
-    const first=pinChatReply(original,target)!
-    expect(first.delivery?.content).toBe('第一答')
-    const firstId=first.delivery!.versionId
-    expect(pinChatReply(first,target)).toBeNull()
-    expect(chatOutputText(prepareChatRegeneration(first,1)!)).toBe('第一答')
-    const edited=editChatMessage(first,0,'全新分支')!
-    expect(chatOutputText(parseChat(serializeChat(createChatConversation(edited,44))))).toBe('第一答')
-    const second=pinChatReply(first,{...target,index:3,expectedUpdatedAt:activeChatConversation(first).updatedAt,expectedVersion:firstId})!
-    expect(second.delivery?.versionId).not.toEqual(firstId)
-    expect(releaseChatReply(second,firstId)).toBeNull()
-    expect(chatOutputText(releaseChatReply(second,second.delivery!.versionId)!)).toEqual('第二答')
-  })
-  it('排除用户、未完成回复、过期会话与旧修订，自动输出也不使用半句',()=>{
-    const target={sessionId:'legacy-current',index:1,expectedUpdatedAt:0,expectedVersion:null}
-    const current=parseChat(legacyText)
-    expect(pinChatReply(current,{...target,index:0})).toBeNull()
-    expect(pinChatReply(current,{...target,sessionId:'other'})).toBeNull()
-    expect(pinChatReply(current,{...target,expectedUpdatedAt:1})).toBeNull()
-    for (const partial of [{completion:'streaming'},{agentSteps:[{name:'lookup',status:'running'}]}]){
-      const raw=JSON.parse(legacyText)
-      Object.assign(raw.messages[3],partial)
-      const data=parseChat(JSON.stringify(raw))
-      expect(pinChatReply(data,{...target,index:3})).toBeNull()
-      expect(chatOutputText(data)).toBe('第一答')
-    }
+  it('旧固定输出和消息版本在解析及重存时移除，输出最近完整回复', () => {
+    const raw = JSON.parse(legacyText)
+    raw.delivery = { versionId: 'old', sessionId: 'legacy-current', content: '第一答' }
+    raw.messages[1].deliveryVersion = 'old'
+    const data = parseChat(JSON.stringify(raw))
+    expect(chatOutputText(data)).toBe('第二答')
+    expect(serializeChat(data)).not.toMatch(/"delivery"|"deliveryVersion"/)
+    raw.messages[3].completion = 'streaming'
+    expect(chatOutputText(parseChat(JSON.stringify(raw)))).toBe('第一答')
   })
 })

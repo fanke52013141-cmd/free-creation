@@ -1,4 +1,5 @@
 'use strict'
+const {openCatalog,modelRow}=require('./settings-navigation.cjs')
 // Native edit-only acceptance with a standard OpenAI-compatible loopback.
 // Never route this fixture through the exact 999 text-image provider.
 // Real settings, validation, import button, continuation, workbench, annotation,
@@ -156,20 +157,15 @@ async function configureEditModel(page, fixture, evidence) {
   await saved.click()
   assert.equal(await modal.getByLabel('Base URL', { exact: true }).inputValue(), fixture.baseURL)
   assert.equal(await modal.getByLabel('API Key', { exact: true }).inputValue(), '')
-  await modal.getByRole('button', { name: '模型管理与验证', exact: true }).click()
-  await modal.waitFor({ state: 'hidden' })
-  const catalog = page.getByRole('dialog', { name: '模型管理', exact: true })
-  await catalog.waitFor()
-  await catalog.locator('.gw-connections button.gw-item')
-    .filter({ has: page.getByText(providerName, { exact: true }) }).click()
-  assert.equal(await catalog.getByLabel('API 地址', { exact: true }).inputValue(), fixture.baseURL)
+  const catalog=await openCatalog(page,modal,providerName)
+  assert.equal(await catalog.getByLabel('Base URL', { exact: true }).inputValue(), fixture.baseURL)
   assert.match(fixture.baseURL, /^http:\/\/127\.0\.0\.1:\d+\/v1$/)
-  const initial = catalog.locator('.gw-model-card').filter({ has: page.locator('strong[title="' + modelId + '"]') })
+  const initial = modelRow(page,catalog,modelId)
   await initial.getByRole('button', { name: '编辑模型 ' + modelId, exact: true }).click()
   await catalog.getByPlaceholder('默认使用模型 ID').fill(displayName)
   await catalog.getByRole('checkbox', { name: '同时支持图片编辑', exact: true }).check()
   await catalog.getByRole('button', { name: '保存模型', exact: true }).click()
-  const model = catalog.locator('.gw-model-card').filter({ has: page.locator('strong[title=' + JSON.stringify(displayName) + ']') })
+  const model = modelRow(page,catalog,modelId)
   await model.waitFor()
   await model.getByRole('button', { name: '验证模型 ' + displayName, exact: true }).click()
   const confirm = page.getByRole('dialog', { name: '验证模型「' + displayName + '」', exact: true })
@@ -180,7 +176,7 @@ async function configureEditModel(page, fixture, evidence) {
   assert.doesNotMatch(description, /text\.generate/)
   await confirm.getByRole('button', { name: '开始验证', exact: true }).click()
   await confirm.waitFor({ state: 'hidden' })
-  await model.locator('.gw-status-verified').filter({ hasText: '普通能力：已验证' }).waitFor({ timeout: 45000 })
+  await model.locator('.gw-status-verified').filter({ hasText: '已验证' }).waitFor({ timeout: 45000 })
   assert.deepEqual(fixture.state(), {
     discovery: 1, generationValidation: 1, editValidation: 1, edit: 0,
     originalIncluded: false, annotatedReferenceIncluded: false, unexpected: 0, badAuth: 0, invalidWire: 0

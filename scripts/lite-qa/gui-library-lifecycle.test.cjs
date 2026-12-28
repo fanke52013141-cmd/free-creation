@@ -41,3 +41,15 @@ test('reuse on a blank canvas opens the asset manager before using its resource 
     ['wait','page > .assets-panel','hidden']
   ])
 })
+
+test('collapsed library search is opened through its visible button before filling',async()=>{
+  const {openLibrarySearch}=require('./gui-library-lifecycle.cjs')
+  for(const initiallyOpen of [false,true]){
+    let expanded=initiallyOpen;const calls=[]
+    const input={waitFor:async({state})=>{assert.equal(state,'visible');assert.equal(expanded,true);calls.push('input-visible')}}
+    const button={getAttribute:async n=>{assert.equal(n,'aria-expanded');return String(expanded)},click:async()=>{expanded=true;calls.push('click')}}
+    const page={locator:selector=>{assert.equal(selector,'.resource-library-page');return {getByRole:(role,{name,exact})=>{assert.equal(name,'搜索资源');assert.equal(exact,true);return role==='button'?button:input}}}}
+    assert.equal(await openLibrarySearch(page),input)
+    assert.deepEqual(calls,initiallyOpen?['input-visible']:['click','input-visible'])
+  }
+})

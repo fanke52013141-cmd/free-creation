@@ -1,4 +1,5 @@
-﻿// Agent 工具调用能力验证的**共享实现**（从 ipc/models.ipc.ts 抽出）。
+import { chatControls } from '@free-creation/model-contracts'
+// Agent 工具调用能力验证的**共享实现**（从 ipc/models.ipc.ts 抽出）。
 //
 // 会向供应商发送真实请求（可能计费），因此：
 // - 必须显式 allowCost=true 才允许发起；
@@ -52,6 +53,8 @@ export async function validateAgentToolCallingOnHost(
       !modelDefinition.capabilities.some((capability) => capability.operation === 'text.generate')
     )
       throw new Error('所选文本模型不可用，请检查模型设置')
+    if (chatControls(modelDefinition?.capabilities.find(capability => capability.operation === 'text.generate'))?.toolCalling === false)
+      throw new Error('此模型已关闭工具调用，请先在高级配置中启用')
     const connection = await host.getConnection(connectionId)
     if (!connection?.enabled) throw new Error('模型连接不可用，请检查模型设置')
     if (!SUPPORTED_PROTOCOLS.includes(connection.protocol))

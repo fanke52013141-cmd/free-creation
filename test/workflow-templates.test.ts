@@ -4,13 +4,20 @@ import type { Editor, TLShapeId } from 'tldraw'
 import type { CanvasNode } from '@shared/types'
 import { initialConfigString } from '@renderer/canvas/initial-node-config'
 import { getOfficialFlowTemplate, isOfficialFlowId, listOfficialFlowTemplates } from '@shared/official-flows'
+import type { CompositeManifest } from '@shared/composite/manifest'
 import type { NodeCardShape } from '@renderer/canvas/NodeCardShape'
 import { BUILTIN_TEMPLATES } from './fixtures/workflow-builtin-fixtures'
 import { getNodePorts, getNodeType, portCompatible } from '@renderer/nodes/registry'
 import { nodeSchemasCompatible } from '@shared/node-schemas'
 import { registerAllNodeTypes } from './helpers/registerNodes'
 import { deriveGraph } from '@renderer/canvas/graph'
-import { addNodeLibraryEntry, unmarkedTemplateEdges, reviewLegacyTemplate, openReviewedTemplateEditor } from '@renderer/canvas/node-library'
+import {
+  addNodeLibraryEntry,
+  expandCompositeManifestToCanvas,
+  unmarkedTemplateEdges,
+  reviewLegacyTemplate,
+  openReviewedTemplateEditor
+} from '@renderer/canvas/node-library'
 import { useConfirmStore } from '@renderer/stores/confirm'
 import { useAppStore } from '@renderer/stores/app'
 import { useMediaStore } from '@renderer/stores/media'
@@ -213,7 +220,8 @@ function recordingEditor(): Editor {
         bindings.delete(id)
       }
     },
-    run: (fn: () => void) => fn()
+    run: (fn: () => void) => fn(),
+    select: () => undefined
   }
   return editor as unknown as Editor
 }
@@ -478,5 +486,68 @@ describe('官方模板：与用户保存的节点流走同一插入及读回入�
       expect(payload.nodes[index]!.config).toEqual(agentConfig)
       expect(templateNodeProps(node)).toMatchObject({ mediaId: '', mediaMime: '', mediaPath: '' })
     }
+  })
+})
+
+describe('已发布节点流铺开', () => {
+  it('复制固定内部节点、媒体与连接，并保留发布条目本身', () => {
+    const [source, target] = promptToImageGen()
+    const sourceSpec = getNodeType(source.nodeType)!
+    const targetSpec = getNodeType(target.nodeType)!
+    const manifest: CompositeManifest = {
+      schemaVersion: 1,
+      runtimeVersion: 2,
+      capabilityId: 'expandable-flow',
+      version: '1.0',
+      name: '可铺开节点流',
+      inputs: [],
+      outputs: [{
+        id: 'image', label: '图片', type: 'image', required: true, cardinality: 'one',
+        source: { nodeId: 'image', portId: 'out-image' }
+      }],
+      graph: {
+        nodes: [
+          {
+            id: 'prompt', nodeType: source.nodeType, contractVersion: sourceSpec.contractVersion,
+            title: source.title, dx: 0, dy: 0, w: source.w, h: source.h, text: source.text,
+            config: source.config, mediaRefs: [{ mediaId: 'fixed-image', mediaPath: 'ignored', mime: 'image/png' }]
+          },
+          {
+            id: 'image', nodeType: target.nodeType, contractVersion: targetSpec.contractVersion,
+            title: target.title, dx: 420, dy: 0, w: target.w, h: target.h, text: target.text, config: target.config
+          }
+        ],
+        edges: [{ from: { nodeId: 'prompt', portId: 'out-json' }, to: { nodeId: 'image', portId: 'in-prompt' } }]
+      },
+      dependencies: [
+        { kind: 'node', id: source.nodeType, contractVersion: sourceSpec.contractVersion },
+        { kind: 'node', id: target.nodeType, contractVersion: targetSpec.contractVersion }
+      ]
+    }
+    const editor = recordingEditor()
+    const expanded = expandCompositeManifestToCanvas(
+      editor,
+      manifest,
+      new Map(),
+      false,
+      undefined,
+      new Map([['fixed-image', { mediaId: 'fixed-image', mediaPath: 'projects/current/fixed.png', mediaMime: 'image/png' }]])
+    )
+    expect(expanded).toMatchObject({ ok: true })
+    if (!expanded.ok) return
+    expect(expanded.nodeIds).toHaveLength(2)
+    expect(editor.getShape<NodeCardShape>(expanded.nodeIds[0])!.props).toMatchObject({ mediaId: 'fixed-image', mediaMime: 'image/png' })
+    expect(deriveGraph(editor).edges).toMatchObject([{ from: { portId: 'out-json' }, to: { portId: 'in-prompt' } }])
+  })
+
+  it('does not alter the canvas if the fixed contract cannot be restored', () => {
+    const editor = recordingEditor()
+    const result = expandCompositeManifestToCanvas(editor, {
+      schemaVersion: 1, capabilityId: 'missing', version: '1.0', name: '失效流', inputs: [],
+      outputs: [{ id: 'value', label: '值', type: 'text', required: true, cardinality: 'one', source: { nodeId: 'gone', portId: 'out' } }],
+      graph: { nodes: [{ id: 'gone', nodeType: 'retired-node', contractVersion: 1, title: '失效', dx: 0, dy: 0, w: 200, h: 200 }], edges: [] }
+    }, new Map(), false)
+    expect(result).toMatchObject({ ok: false })
+    expect(editor.getCurrentPageShapes()).toEqual([])
   })
 })

@@ -257,8 +257,8 @@ const buildManifestUrl = fsModuleUrl('src/renderer/src/composite/build-manifest.
     },
     { inputPlanUrl, buildManifestUrl })
     await page.click('[aria-label="打开节点流"]')
-    await page.waitForSelector('[aria-label="编辑节点 验收剥离"]', { timeout: 10000 })
-    await page.click('[aria-label="编辑节点 验收剥离"]')
+    await page.waitForSelector('[aria-label="编辑内部节点 验收剥离"]', { timeout: 10000 })
+    await page.click('[aria-label="编辑内部节点 验收剥离"]')
     const save = page.getByTestId('nf-save-open')
     await save.waitFor()
     await page.evaluate(() => {

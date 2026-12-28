@@ -17,14 +17,18 @@ export function chatVisionImageSource(messages: MessageShape[], compressed = fal
   const last = effective.at(-1)
   return last?.role === 'user' && last.images?.length ? 'current' : null
 }
+type VisualChatHint = Pick<GatewayModelInfo, 'declaredImageInput' | 'verifiedImageInput' | 'chatSettings'>
+export function canTryChatImageInput(model: VisualChatHint): boolean {
+  return model.verifiedImageInput === true || (model.declaredImageInput ?? model.chatSettings?.imageInput) === true
+}
 export function chatVisionBlockReason(
   messages: MessageShape[],
-  model: Pick<GatewayModelInfo, 'verifiedImageInput'> | null | undefined,
+  model: VisualChatHint | null | undefined,
   compressed = false
 ): string {
-  if (!model || model.verifiedImageInput === true) return ''
+  if (!model || canTryChatImageInput(model)) return ''
   const source = chatVisionImageSource(messages, compressed)
-  if (source === 'history') return '本次会话的历史中含有图片。请切换到已验证识图的模型，或新建会话只聊文字。'
-  if (source === 'current') return '当前模型未验证识图。请切换到已验证识图的模型，或移除本次图片。'
+  if (source === 'history') return '本次会话的历史中含有图片。请切换到支持识图的模型，或新建会话只聊文字。'
+  if (source === 'current') return '当前模型未启用识图。请切换到支持识图的模型，或移除本次图片。'
   return ''
 }

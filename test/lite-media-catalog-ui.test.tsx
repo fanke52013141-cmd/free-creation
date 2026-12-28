@@ -3,7 +3,7 @@ import * as React from 'react'
 import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { ModelCatalogPanel } from '../src/renderer/src/gateway/ModelCatalogPanel'
+import { ModelCatalogEditor } from '../src/renderer/src/gateway/ModelCatalogEditor'
 import { useGatewayStore } from '../src/renderer/src/stores/gateway'
 const edition=vi.hoisted(()=>({image:false}))
 vi.mock('../src/shared/edition',async original=>({...await original<typeof import('../src/shared/edition')>(),LITE_EDITION:true,get LITE_IMAGE_EDITION(){return edition.image}}))
@@ -17,15 +17,16 @@ const control=(label:string)=>[...document.querySelectorAll('label')].find(l=>l.
 beforeEach(()=>{
   edition.image=false;vi.clearAllMocks();vi.stubGlobal('React',React);vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT',true)
   vi.stubGlobal('api',{models,gateway:{listProviders:vi.fn(async()=>ok([]))}})
-  HTMLElement.prototype.scrollIntoView=vi.fn()
+  HTMLElement.prototype.scrollIntoView=vi.fn(); HTMLElement.prototype.scrollTo=vi.fn()
   container=document.createElement('div');document.body.append(container);root=createRoot(container)
 })
 afterEach(()=>{
   act(()=>root.unmount());container.remove();useGatewayStore.setState(useGatewayStore.getInitialState(),true);vi.unstubAllGlobals()
 })
 it('Seedance explicitly writes only video.generate even with an opaque model endpoint ID',async()=>{
-  await act(async()=>{root.render(<ModelCatalogPanel/>);useGatewayStore.getState().openCatalogFor(connection.id)})
-  expect((control('服务商类型') as HTMLSelectElement).value).toBe('seedance')
+  await act(async()=>{root.render(<ModelCatalogEditor requestedConnection={connection.id} onConnectionDeleted={()=>{}} />)})
+  expect((control('厂商模板') as HTMLSelectElement).value).toBe('seedance')
+  await act(async()=>[...document.querySelectorAll('button')].find(b=>b.textContent?.trim()==='＋ 添加')!.click())
   const category=control('模型分类') as HTMLSelectElement
   expect([...category.options].map(o=>o.value)).toEqual(['video'])
   expect(category.value).toBe('video')
@@ -38,6 +39,6 @@ it('Seedance explicitly writes only video.generate even with an opaque model end
 })
 it('Lite Image deliberately does not offer the media protocol',async()=>{
   edition.image=true
-  await act(async()=>{root.render(<ModelCatalogPanel/>);useGatewayStore.getState().openCatalogFor(connection.id)})
-  expect([...(control('服务商类型') as HTMLSelectElement).options].map(o=>o.value)).not.toContain('seedance')
+  await act(async()=>{root.render(<ModelCatalogEditor requestedConnection={connection.id} onConnectionDeleted={()=>{}} />)})
+  expect([...(control('厂商模板') as HTMLSelectElement).options].map(o=>o.value)).not.toContain('seedance')
 })

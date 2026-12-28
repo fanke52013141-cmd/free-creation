@@ -4,9 +4,8 @@ import * as React from 'react'
 import { act } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { ModelCatalogPanel } from '../src/renderer/src/gateway/ModelCatalogPanel'
+import { ModelCatalogEditor } from '../src/renderer/src/gateway/ModelCatalogEditor'
 import { useConfirmStore } from '../src/renderer/src/stores/confirm'
-import { useGatewayStore } from '../src/renderer/src/stores/gateway'
 
 vi.mock('../src/renderer/src/gateway/DreaminaSessionControls', () => ({
   DreaminaSessionControls: () => null
@@ -29,7 +28,9 @@ const models = {
   listConnections: vi.fn(),
   listDefinitions: vi.fn(),
   deleteConnection: vi.fn(),
-  deleteDefinitions: vi.fn()
+  deleteDefinitions: vi.fn(),
+  saveDefinition: vi.fn(),
+  validate: vi.fn()
 }
 const confirm = vi.fn()
 const realConfirm = useConfirmStore.getState().confirm
@@ -37,10 +38,16 @@ const realConfirm = useConfirmStore.getState().confirm
 describe('模型管理只允许在当前完成的读取代次里操作', () => {
   let root: Root
   let mount: HTMLElement
-  const panel = () => document.querySelector('.gw-catalog-shell')!
+  const panel = () => document.querySelector('.gw-provider-catalog')!
   const button = (name: string) =>
     [...panel().querySelectorAll('button')].find((x) => x.textContent?.trim() === name)!
   const click = async (name: string) => await act(async () => button(name).click())
+  const mountEditor = async (id = connection.id) => {
+    await act(async () => root.render(<ModelCatalogEditor key={id} requestedConnection={id} onConnectionDeleted={() => {}} />))
+  }
+  const closeEditor = async () => {
+    await act(async () => root.render(null))
+  }
   beforeEach(async () => {
     vi.stubGlobal('React', React)
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
@@ -56,54 +63,89 @@ describe('模型管理只允许在当前完成的读取代次里操作', () => {
     mount = document.createElement('div')
     document.body.append(mount)
     root = createRoot(mount)
-    await act(async () => {
-      root.render(<ModelCatalogPanel />)
-      useGatewayStore.getState().openCatalog()
-    })
+    await mountEditor()
   })
   afterEach(() => {
     act(() => root.unmount())
     mount.remove()
-    useGatewayStore.getState().closeCatalog()
     useConfirmStore.setState({ confirm: realConfirm })
     vi.unstubAllGlobals()
   })
 
+  it('区分图片声明和单项验证，并以现有保存入口提交高级配置', async () => {
+    const textModel = {
+      ...model,
+      capabilities: [{
+        operation: 'text.generate', streaming: true, acceptedAssetKinds: ['image'],
+        controls: { chat: { reasoningEfforts: ['medium'] } }
+      }],
+      chatValidation: { image: { status: 'verified' }, medium: { status: 'failed' } }
+    }
+    models.listDefinitions.mockResolvedValue(success([textModel]))
+    models.saveDefinition.mockResolvedValue(success(textModel))
+    models.validate.mockResolvedValue(success({ status: 'verified' }))
+    await closeEditor()
+    await mountEditor()
+    expect(button('图片输入 · 已验证')).toBeTruthy()
+    expect(button('思考 · 中 · 未通过')).toBeTruthy()
+    await click('图片输入 · 已验证')
+    expect(models.validate).toHaveBeenCalledWith({
+      connectionId: connection.id, modelDefinitionId: model.id,
+      operation: 'text.generate', chatCheck: 'image', allowCost: true
+    })
+    const edit = panel().querySelector<HTMLButtonElement>('button[aria-label="编辑模型 指定模型"]')!
+    await act(async () => edit.click())
+    const advanced = panel().querySelector<HTMLDetailsElement>('details.gw-model-advanced')!
+    expect(advanced.open).toBe(false)
+    await act(async () => advanced.querySelector('summary')!.click())
+    expect(advanced.open).toBe(true)
+    const preset = panel().querySelector<HTMLButtonElement>('button[aria-label="最大输出 Token 8K"]')!
+    await act(async () => preset.click())
+    await click('保存模型')
+    expect(models.saveDefinition).toHaveBeenCalledWith(expect.objectContaining({
+      capabilities: [expect.objectContaining({
+        controls: { chat: expect.objectContaining({ maxOutputTokens: 8192, reasoningEfforts: ['medium'] }) }
+      })]
+    }))
+  })
+
   it('部分列表读取失败不允许删除或保存；重读成功后仅删用户确认的连接', async () => {
-    expect(button('删除连接').disabled).toBe(false)
-    await act(async () => useGatewayStore.getState().closeCatalog())
+    expect(button('删除供应商').disabled).toBe(false)
+    models.saveDefinition.mockResolvedValue(success(model))
     models.listDefinitions.mockResolvedValue(failure)
-    await act(async () => useGatewayStore.getState().openCatalog())
+    const edit = panel().querySelector<HTMLButtonElement>('button[aria-label="编辑模型 指定模型"]')!
+    await act(async () => edit.click())
+    await click('保存模型')
     expect(panel().textContent).toContain('上次的列表只供查看')
-    expect(panel().querySelectorAll('.gw-model-card')).toHaveLength(2)
-    expect(button('删除连接').disabled).toBe(true)
-    expect(button('保存连接').disabled).toBe(true)
-    await click('删除连接')
+    expect(panel().querySelectorAll('.gw-provider-model')).toHaveLength(2)
+    expect(button('删除供应商').disabled).toBe(true)
+    expect(button('保存').disabled).toBe(true)
+    await click('删除供应商')
     expect(models.deleteConnection).not.toHaveBeenCalled()
     models.listDefinitions.mockResolvedValue(success([model, second]))
     await click('重新读取')
-    expect(button('删除连接').disabled).toBe(false)
-    await click('删除连接')
+    expect(button('删除供应商').disabled).toBe(false)
+    await click('删除供应商')
     expect(models.deleteConnection).toHaveBeenCalledExactlyOnceWith({ connectionId: connection.id })
   })
 
   it('重开指定的新账号失败时不展示其他范围的模型，也不能发起保存', async () => {
-    await act(async () => useGatewayStore.getState().closeCatalog())
+    await closeEditor()
     models.listDefinitions.mockResolvedValue(failure)
-    await act(async () => useGatewayStore.getState().openCatalogFor('another-link'))
-    expect(panel().querySelectorAll('.gw-model-card')).toHaveLength(0)
+    await mountEditor('another-link')
+    expect(panel().querySelectorAll('.gw-provider-model')).toHaveLength(0)
     expect(panel().textContent).not.toContain('指定模型')
     expect(panel().textContent).not.toContain('上次的列表只供查看')
-    expect(button('保存连接').disabled).toBe(true)
+    expect(button('保存')).toBeUndefined()
     expect(models.deleteConnection).not.toHaveBeenCalled()
   })
 
   it('打开确认后关闭/重开代次，即使继续确认，也不会向旧目标发删除', async () => {
     let accept!: (ok: boolean) => void
     confirm.mockReturnValue(new Promise((resolve) => { accept = resolve }))
-    await click('删除连接')
-    await act(async () => useGatewayStore.getState().closeCatalog())
-    await act(async () => useGatewayStore.getState().openCatalog())
+    await click('删除供应商')
+    await closeEditor()
+    await mountEditor()
     await act(async () => accept(true))
     expect(models.deleteConnection).not.toHaveBeenCalled()
   })

@@ -1,3 +1,4 @@
+import { hasVerifiedChatInput } from '@free-creation/model-contracts'
 import type { ModelDefinition } from '@free-creation/model-contracts'
 import { z } from 'zod'
 
@@ -79,14 +80,7 @@ export interface AudioVideoReviewInput {
 
 /** Model capabilities are declared and probed separately; arbitrary text models are never assumed to hear audio. */
 export function supportsReviewAudioInput(
-  model: Pick<ModelDefinition, 'enabled' | 'capabilities' | 'validation'>
+  model: Pick<ModelDefinition, 'enabled' | 'capabilities' | 'validation' | 'chatValidation'>
 ): boolean {
-  return (
-    model.enabled &&
-    model.capabilities.some(
-      (capability) =>
-        capability.operation === 'text.generate' && capability.acceptedAssetKinds.includes('audio')
-    ) &&
-    model.validation['text.generate']?.status === 'verified'
-  )
+  return hasVerifiedChatInput(model, 'audio')
 }

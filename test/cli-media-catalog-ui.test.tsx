@@ -3,7 +3,7 @@ import * as React from 'react'
 import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { ModelCatalogPanel } from '../src/renderer/src/gateway/ModelCatalogPanel'
+import { ModelCatalogEditor } from '../src/renderer/src/gateway/ModelCatalogEditor'
 import { ProviderSettingsPanel } from '../src/renderer/src/gateway/ProviderSettingsPanel'
 import { useGatewayStore } from '../src/renderer/src/stores/gateway'
 import { useConfirmStore } from '../src/renderer/src/stores/confirm'
@@ -18,6 +18,7 @@ const connections = [
 ]
 let definitions: ModelDefinition[]
 let root: ReturnType<typeof createRoot>
+let mount: HTMLDivElement
 const ok = <T,>(data: T) => ({ ok: true, data })
 const api = {
   gateway: {
@@ -56,11 +57,15 @@ beforeEach(() => {
   vi.stubGlobal('React', React)
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   vi.stubGlobal('fetch', vi.fn(() => { throw new Error('offline test') }))
-  root = createRoot(document.createElement('div'))
+  Element.prototype.scrollIntoView = vi.fn()
+  mount = document.createElement('div')
+  document.body.append(mount)
+  root = createRoot(mount)
 })
 
 afterEach(() => {
   act(() => root.unmount())
+  mount.remove()
   useGatewayStore.setState(useGatewayStore.getInitialState(), true)
   useConfirmStore.setState(useConfirmStore.getInitialState(), true)
   useToastStore.getState().clear()
@@ -79,6 +84,12 @@ async function click(target: string | HTMLElement) {
   await act(async () => { (typeof target === 'string' ? button(target) : target).click() })
 }
 
+async function openEditor(connectionId: string): Promise<void> {
+  await act(async () => root.render(
+    <ModelCatalogEditor key={connectionId} requestedConnection={connectionId} onConnectionDeleted={() => {}} />
+  ))
+}
+
 it.each([
   ['a', 'Image 2.6 Fast', 'vidu-image-3.2_image_2_6_fast', 'image', '图片生成', 'image.generate'],
   ['a', 'HappyWan', 'happywan', 'video', '视频生成', 'video.generate'],
@@ -87,10 +98,7 @@ it.each([
 ])('catalog %s → %s: choose, save, cancel, then verify precisely one operation', async (
   connectionId, name, modelId, category, label, operation
 ) => {
-  await act(async () => {
-    useGatewayStore.getState().openCatalogFor(connectionId)
-    root.render(<ModelCatalogPanel />)
-  })
+  await openEditor(connectionId)
   expect(document.querySelector('input[type=password]') !== null).toBe(connectionId === 'a')
   if (connectionId === 'b') {
     await click('登录即梦')
@@ -124,21 +132,18 @@ it.each([
   }
 })
 it('switching accounts clears discovery, status and the old model draft', async () => {
-  await act(async () => {
-    useGatewayStore.getState().openCatalogFor('a')
-    root.render(<ModelCatalogPanel />)
-  })
+  await openEditor('a')
   await click('查看支持清单')
   await click(document.querySelector<HTMLButtonElement>('.gw-discovered-row')!)
   await click('检测本机 CLI')
-  const scroller = document.querySelector<HTMLElement>('.gw-catalog-main')!
+  const scroller = document.querySelector<HTMLElement>('.gw-provider-catalog')!
   scroller.scrollTop = 240
-  await click(document.querySelectorAll<HTMLButtonElement>('.gw-item')[1])
-  expect(scroller.scrollTop).toBe(0)
+  await openEditor('b')
+  expect(document.querySelector<HTMLElement>('.gw-provider-catalog')?.scrollTop).toBe(0)
   expect(document.querySelector('.gw-discovered-row')).toBeNull()
   expect(document.body.textContent).not.toContain('已连接，仅检查登录')
   expect(document.querySelector('input[type=password]')).toBeNull()
-  expect(button('添加模型').disabled).toBe(true)
+  expect(document.querySelector('.gw-model-fields')).toBeNull()
 })
 it('verified legacy provider opens the inline model editor scoped to that account, never a shadow writer', async () => {
   const legacy = { ...connections[1], id: 'legacy-old', name: '已验证的旧账号' }
@@ -146,12 +151,12 @@ it('verified legacy provider opens the inline model editor scoped to that accoun
   const scopedList = api.models.listDefinitions
   await act(async () => {
     useGatewayStore.getState().openSettings()
-    root.render(<><ProviderSettingsPanel /><ModelCatalogPanel /></>)
+    root.render(<ProviderSettingsPanel />)
   })
   const verified = Array.from(document.querySelectorAll<HTMLButtonElement>('.gw-item'))
     .find((item) => item.textContent?.includes('verified'))
   await click(verified!)
-  expect(useGatewayStore.getState()).toMatchObject({ catalogOpen: false, settingsOpen: true })
+  expect(useGatewayStore.getState()).toMatchObject({ settingsOpen: true })
   const editor = document.querySelector<HTMLElement>('.gw-provider-catalog')!
   expect(editor).not.toBeNull()
   expect(scopedList).toHaveBeenCalledWith(legacy.id)
@@ -165,10 +170,7 @@ it('verified legacy provider opens the inline model editor scoped to that accoun
 
 
 it('race with a CLI or MCP validation is shown as in progress, not a failure', async () => {
-  await act(async () => {
-    useGatewayStore.getState().openCatalogFor('a')
-    root.render(<ModelCatalogPanel />)
-  })
+  await openEditor('a')
   await click('查看支持清单')
   const model = Array.from(document.querySelectorAll<HTMLButtonElement>('.gw-discovered-row'))
     .find((item) => item.textContent?.includes('HappyWan'))!

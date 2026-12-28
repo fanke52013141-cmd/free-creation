@@ -45,6 +45,7 @@ export type IconName =
   | 'history'
   | 'theme'
   | 'search'
+  | 'eye'
   | 'settings'
   | 'home'
   | 'minimap'
@@ -108,6 +109,7 @@ export type IconName =
   | 'download'
   | 'fold'
   | 'unfold'
+  | 'sidebar-right'
   | 'layers'
   | 'magnet'
   | 'link'
@@ -118,7 +120,10 @@ export type IconName =
   | 'minimize'
   | 'chevron-down'
   | 'chevron-up'
+  | 'chevron-left'
+  | 'chevron-right'
   | 'arrow-up'
+  | 'star'
 
 interface IconProps extends Omit<SVGProps<SVGSVGElement>, 'name'> {
   name: IconName
@@ -364,6 +369,12 @@ const PATHS: Record<IconName, React.ReactNode> = {
       <path d="m16 16 4.5 4.5" />
     </>
   ),
+  eye: (
+    <>
+      <path d="M2.5 12s3.5-6.2 9.5-6.2S21.5 12 21.5 12s-3.5 6.2-9.5 6.2S2.5 12 2.5 12Z" />
+      <circle cx="12" cy="12" r="2.6" />
+    </>
+  ),
   settings: (
     // 2026-10-31 用户裁决：原齿轮在小尺寸下发糊难看，改用「调节旋钮」造型（Lucide settings-2）
     <>
@@ -583,6 +594,11 @@ const PATHS: Record<IconName, React.ReactNode> = {
       <path d="m5 12.5 4.5 4.5L19 7.5" />
     </>
   ),
+  star: (
+    <>
+      <path d="M12 3.1l2.72 5.51 6.08.88-4.4 4.29 1.04 6.06L12 17.02l-5.44 2.86 1.04-6.06-4.4-4.29 6.08-.88L12 3.1z" />
+    </>
+  ),
   grid: (
     <>
       <rect x="4" y="4" width="6" height="6" rx="1" />
@@ -699,6 +715,12 @@ const PATHS: Record<IconName, React.ReactNode> = {
     </>
   ),
   folder: <path d="M3 6a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6Z" />,
+  'sidebar-right': (
+    <>
+      <rect x="3" y="4" width="18" height="16" rx="2" />
+      <path d="M15 4v16" />
+    </>
+  ),
   layers: (
     <>
       <path d="m12 2 10 5-10 5L2 7Z" />
@@ -858,6 +880,8 @@ const PATHS: Record<IconName, React.ReactNode> = {
   minimize: <path d="M5.5 12h13" />,
   'chevron-down': <path d="m6.5 9.5 5.5 5.5 5.5-5.5" />,
   'chevron-up': <path d="m6.5 14.5 5.5-5.5 5.5 5.5" />,
+  'chevron-left': <path d="m14.5 6.5-5.5 5.5 5.5 5.5" />,
+  'chevron-right': <path d="m9.5 6.5 5.5 5.5-5.5 5.5" />,
   'arrow-up': (
     <>
       <path d="M12 19V5" />

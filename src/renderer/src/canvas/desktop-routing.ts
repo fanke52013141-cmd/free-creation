@@ -23,7 +23,7 @@ const owners: Record<DesktopRequest['action'], 'app' | 'canvas'> = {
   'canvas-run-plan': 'canvas',
   'execute-canvas': 'canvas',
   'execute-nodes': 'canvas',
-  'cancel-run': 'canvas',
+  'cancel-run': 'app',
   'flow-build': 'canvas',
   'flow-graph': 'canvas',
   history: 'canvas',
@@ -43,8 +43,8 @@ interface DesktopTask {
 type TaskEntry = { controller: AbortController; committing: boolean; canvasRun: boolean }
 const projects = new Map<string, Map<string, TaskEntry>>()
 
-export function hasDesktopTask(projectId: string): boolean {
-  return Boolean(projects.get(projectId)?.size)
+export function hasDesktopTask(projectId: string, canLeave?: (signal: AbortSignal) => boolean): boolean {
+  return [...(projects.get(projectId)?.values() ?? [])].some((task) => !canLeave?.(task.controller.signal))
 }
 
 export function registerDesktopTask(projectId: string, taskId: string, canvasRun = false): DesktopTask | null {

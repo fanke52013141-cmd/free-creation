@@ -1,3 +1,4 @@
+import { publishedTextFlow } from './fixtures/published-text-flow'
 // F7 节点库外部接入测试：node.library.compose / update / delete / get / search / insert。
 //
 // 覆盖：全类型组合保存（含连线拓扑与媒体引用、排除聊天历史）、旧 chat 预设保存兼容、
@@ -18,7 +19,14 @@ import { createProject, openProject, saveProject } from '../src/main/store/proje
 import { deleteMedia, listMedia } from '../src/main/store/media.repo'
 import { addClip, addSubtitleClip, createEmptyTimeline, parseTimeline, serializeTimeline } from '../src/shared/timeline'
 import { exportProject } from '../src/main/store/transfer'
-import { getWorkflowTemplate, saveWorkflowTemplate } from '../src/main/store/workspace-state.repo'
+import {
+  deleteWorkflowTemplate,
+  getWorkflowTemplate,
+  listWorkflowTemplates,
+  renameWorkflowTemplate,
+  saveWorkflowTemplate,
+  updateWorkflowTemplateContent
+} from '../src/main/store/workspace-state.repo'
 import { LocalAccessService } from '../src/main/agent-access/service'
 import { DesktopAccessError, type AccessDesktop } from '../src/main/agent-access/desktop'
 import { setGatewayEventSink } from '../src/main/diagnostics/gateway-events'
@@ -947,7 +955,7 @@ describe('轨道线项目包与仅结构包', () => {
 })
 
 describe('official default flow parity', () => {
-  it('lists the immutable catalog across pages without storing a copy, rejects definition edits', async () => {
+  it('lists official entries across pages, keeps version-bound local edits, then hides them locally', async () => {
     const flows = listOfficialFlowTemplates()
     expect(flows).toHaveLength(11)
     const listed = await call('node.library.list', { source: 'official', offset: 4, limit: 2 })
@@ -960,17 +968,54 @@ describe('official default flow parity', () => {
     expect((await call('node.library.search', { source: 'personal' })).data)
       .toEqual({total:0, items:[]})
     expect((await call('node.library.list', {})).data).toMatchObject({total:flows.length})
-    const project=createProject('目录只读')
-    for (const [operation, input] of [
-      ['node.library.update', { entryId:pick.id, name:'试图覆盖' }],
-      ['node.library.replace', { entryId:pick.id, projectId:project.id,
-        expectedGraphVersion:project.graphVersion, nodeIds:['shape:n'] }],
-      ['node.library.delete', { entryId:pick.id }]
-    ] as const) {
-      expect((await call(operation, input, key())).error?.code).toBe('OFFICIAL_TEMPLATE_READ_ONLY')
+    expect((await call('node.library.update', { entryId: pick.id, name: '本机官方改名' }, key())).data)
+      .toMatchObject({ name: '本机官方改名' })
+    expect(getWorkflowTemplate(pick.id)).toMatchObject({ name: '本机官方改名' })
+    const localContent = updateWorkflowTemplateContent(pick.id, {
+      nodes: [{ ...pick.nodes[0]!, title: '本机内部节点' }], edges: [], nodeCount: 1
+    })
+    expect(localContent).toMatchObject({ name: '本机官方改名', nodes: [{ title: '本机内部节点' }] })
+    expect(renameWorkflowTemplate(pick.id, '二次改名')).toMatchObject({ name: '二次改名' })
+    expect((await call('node.library.get', {entryId:pick.id})).data)
+      .toMatchObject({name:'二次改名', impact:{nodeCount:1,edgeCount:0}})
+    const duplicate = await call('node.library.duplicate', { entryId: pick.id }, key())
+    expect(duplicate.data).toMatchObject({ name: '二次改名副本', nodeCount: 1 })
+    const duplicateId = (duplicate.data as { id: string }).id
+    expect(getWorkflowTemplate(duplicateId)).toMatchObject({ name: '二次改名副本' })
+    expect((await call('node.library.search', { source:'personal' })).data)
+      .toMatchObject({ total: 1, items: [{ id: duplicateId, source: 'personal' }] })
+    expect((await call('node.library.delete', { entryId:pick.id }, key())).data)
+      .toEqual({ entryId: pick.id, deleted: true })
+    expect((await call('node.library.get', {entryId:pick.id})).error?.code).toBe('NOT_FOUND')
+    expect(listWorkflowTemplates().some(entry => entry.id === pick.id)).toBe(false)
+    expect(renameWorkflowTemplate(pick.id, '不得复活')).toBeNull()
+    expect(updateWorkflowTemplateContent(pick.id, {
+      nodes: pick.nodes, edges: pick.edges, nodeCount: pick.nodeCount
+    })).toBeNull()
+    expect(deleteWorkflowTemplate(pick.id)).toBe(false)
+    // The personal duplicate remains available after hiding its official source.
+    expect(deleteWorkflowTemplate(duplicateId)).toBe(true)
+  })
+
+  it('铺开固定版本需要当前画布，重放同一请求不重复创建，也不改原版本', async () => {
+    const { publishCompositeVersion, getVerifiedCompositeVersion } = await import('../src/main/store/composite.repo')
+    const { record } = await publishCompositeVersion(publishedTextFlow())
+    withDesktop(createFakeHost().host)
+    const project = createProject('展开')
+    const input = {
+      projectId: project.id, expectedGraphVersion: openProject(project.id)!.meta.graphVersion,
+      capabilityId: record.capabilityId, version: record.version, x: 400, y: 200
     }
-    expect((await call('node.library.get', {entryId:pick.id})).data).toMatchObject({name:pick.name})
-    expect(getWorkflowTemplate(pick.id)).toBeNull()
+    expect((await call('composite.expand', input, key())).error?.code).toBe('ACTIVE_PROJECT_REQUIRED')
+    active = project.id
+    const requestKey = key()
+    const result = await call('composite.expand', input, requestKey)
+    expect(result.status, JSON.stringify(result.error)).toBe('completed')
+    expect(result.data).toMatchObject({ saved: true, applied: { nodeCreated: 1 }, version: '1.0' })
+    expect((await call('composite.expand', input, requestKey)).data).toEqual(result.data)
+    expect((await call('composite.expand', input, key())).error?.code).toBe('REVISION_CONFLICT')
+    expect(openProject(project.id)!.nodes).toMatchObject([{ type: 'text', x: 420, y: 230 }])
+    expect(getVerifiedCompositeVersion(record.capabilityId, record.version)?.contentHash).toBe(record.contentHash)
   })
 
   it('copies all official blueprints into individual open canvases; rereads topology and replays without running', async () => {
@@ -998,7 +1043,7 @@ describe('official default flow parity', () => {
       const ids=saved.nodes.map(n=>n.id)
       expect(saved.edges.map(e=>[ids.indexOf(e.from.nodeId),ids.indexOf(e.to.nodeId),e.from.portId,e.to.portId])).toEqual(
         template.edges.map(e=>[e.fromIdx,e.toIdx,e.fromPort,e.toPort]))
-      expect(getWorkflowTemplate(template.id)).toBeNull()
+      expect(getWorkflowTemplate(template.id)).toMatchObject({ id: template.id, version: template.version })
       expect(listMedia(project.id)).toHaveLength(0)
     }
     expect(host.calls.map(request=>request.action)).toEqual(Array(11).fill('graph-patch'))

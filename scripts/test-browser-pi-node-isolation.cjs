@@ -167,7 +167,7 @@ async function probe(browser, viewport) {
   const input = page.locator('textarea[aria-label="输入消息"]')
   const mode = async () =>
     (await page.getByRole('combobox', { name: '发送方式', exact: true }).innerText()).trim()
-  const attachment = page.getByLabel('已添加的附件').getByText('脚本甲的附件.txt')
+  const attachment = page.getByLabel('已添加的附件').getByRole('button', { name: '预览附件 脚本甲的附件.txt' })
   const projection = async () =>
     page.evaluate(async () => {
       const qa = window.__piQa
@@ -226,7 +226,7 @@ async function probe(browser, viewport) {
     check('浮窗保留模式', await mode(), '生图')
     await screenshot('floating-image')
     await pick('发送方式', '生图')
-    await btn('打开完整对话工作台').click()
+    await btn('最大化并打开完整对话工作台').click()
     await btn('对话设置').waitFor()
     check('工作台保留模式', await mode(), '生图')
     check('工作台保留草稿', await input.inputValue(), '请画出镜头一')
@@ -266,17 +266,7 @@ async function probe(browser, viewport) {
     await surfaces('发送五轮')
     await screenshot('five-turns')
     check('旧行为：自动输出两端口均取最新', await projection(), ['回复甲5', '回复甲5'])
-    await page.getByRole('button', { name: '固定为下游输出' }).nth(1).click()
-    await btn('恢复自动输出').waitFor()
-    check('明确采用第二条后两端口同时变更', await projection(), ['回复甲2', '回复甲2'])
-    const originalPin = await page.evaluate(() => window.__piQa.get().delivery)
-    check(
-      '固定结果版本和来源',
-      !!originalPin?.versionId && originalPin?.sessionId === 'first',
-      true
-    )
-    await surfaces('采用历史回复')
-    await screenshot('adopted-output')
+    check('对话没有固定输出入口', await btn('固定为下游输出').count(), 0)
     await input.fill('甲的草稿')
     await pick('发送方式', '生图')
     await beforeDocumentNotifications(async () => {
@@ -292,15 +282,7 @@ async function probe(browser, viewport) {
     const next = await page.evaluate(() => JSON.stringify(window.__piQa.calls[5]))
     check('新对话不发送甲附件', next.includes('文档甲的内容指纹'), false)
     check('新对话不发送甲回复', next.includes('回复甲1'), false)
-    check(
-      '跨会话继续生成仍保持原版本',
-      await page.evaluate(() => window.__piQa.get().delivery),
-      originalPin
-    )
-    check('跨会话两端口仍输出固定版本', await projection(), ['回复甲2', '回复甲2'])
-    check('新对话没有带入固定输出', next.includes('回复甲2'), false)
-    await btn('恢复自动输出').click()
-    check('释放后改用当前会话最新回复', await projection(), ['回复甲6', '回复甲6'])
+    check('跨会话输出当前最新回复', await projection(), ['回复甲6', '回复甲6'])
     await input.fill('乙的草稿')
     await pick('历史对话', '脚本甲')
     check('切回保留甲草稿', await input.inputValue(), '甲的草稿')
@@ -410,10 +392,6 @@ async function probe(browser, viewport) {
     await screenshot('card')
     check('卡片展示最近回复', (await page.getByText(/回复甲5/).count()) > 0, true)
     await btn(/^(打开对话|继续对话)$/).click()
-    const pins = page.getByRole('button', { name: '固定为下游输出' })
-    await pins.first().click()
-    await btn('恢复自动输出').waitFor()
-    check('采用第一条', await projection(), ['回复甲1', '回复甲1'])
     await page.evaluate(() => {
       window.__piQa.hold = true
     })
@@ -431,25 +409,17 @@ async function probe(browser, viewport) {
     await page.getByText('下一段测试回复', { exact: true }).waitFor({ state: 'attached' })
     check('流式更新不打断查看历史', await thread.evaluate(el => el.scrollTop), 0)
     check('流式中不能新建对话', await btn('新建对话').isDisabled(), true)
-    check('流式中不能采用半成品', await pins.count(), 5)
-    check('固定结果在下一轮流式中依然可读', await projection(), ['回复甲1', '回复甲1'])
+    check('流式中仍可读最近完成回复', await projection(), ['回复甲5', '回复甲5'])
     await btn('转为悬浮对话窗').click()
     await page.getByRole('dialog', { name: '悬浮对话' }).waitFor()
     await input.fill('待发送的新草稿')
     check('跨窗口运行中不允许发送', await btn('发送消息').isDisabled(), true)
-    await btn('打开完整对话工作台').click()
+    await btn('最大化并打开完整对话工作台').click()
     await page.evaluate(() => window.__piQa.fail())
-    await page.waitForFunction(
-      () => document.querySelector('[aria-label="恢复自动输出"]')?.disabled === false
-    )
-    check('运行失败后下游仍取得原固定内容', await projection(), ['回复甲1', '回复甲1'])
+    await page.getByText('回复中断，未作为下游输出。可重新生成。', { exact: true }).waitFor()
+    check('运行失败后下游仍取得最近完成回复', await projection(), ['回复甲5', '回复甲5'])
     check('运行失败保留未发送草稿', await input.inputValue(), '待发送的新草稿')
-    check('运行失败仍只可采用已成功回复', await pins.count(), 5)
     await screenshot('failed-stream')
-    await btn('恢复自动输出').click()
-    check('解除固定后仍返回最近成功回答', await projection(), ['回复甲5', '回复甲5'])
-    await pins.nth(1).click()
-    check('失败后主动重新采用第二条应可交付', await projection(), ['回复甲2', '回复甲2'])
     await page.evaluate(() => {
       const qa = window.__piQa
       qa.editor.updateShape({
@@ -468,7 +438,7 @@ async function probe(browser, viewport) {
     await page.getByRole('button', { name: '重新生成' }).nth(1).click()
     await page.waitForFunction(() => document.body.innerText.includes('上游引用已变更'))
     check('上游改变后不发起请求', await page.evaluate(() => window.__piQa.calls.length), 7)
-    check('上游改变后重试旧回答不丢失原历史和固定版本', await snapshot(), before)
+    check('上游改变后重试旧回答不丢失原历史', await snapshot(), before)
     check('上游改变后重试旧回答不丢失草稿', await input.inputValue(), '待发送的新草稿')
     await screenshot('history-on-stale-regen')
     const originalBranch = await snapshot()
@@ -553,7 +523,8 @@ async function probe(browser, viewport) {
     const failed = checks.filter((c) => !c.pass)
     fs.writeFileSync(path.join(out, 'checks.json'), JSON.stringify({ checks, reports }, null, 2))
     console.log(JSON.stringify({ checked: checks.length, failed, reports }, null, 2))
-    if (failed.length || checks.length !== 231) process.exitCode = 1
+    // 67 assertions per viewport after removing the fixed-output workflow.
+    if (failed.length || checks.length !== 201) process.exitCode = 1
     await browser.close()
   }
 })().catch((err) => {

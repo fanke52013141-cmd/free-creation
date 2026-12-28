@@ -1,4 +1,5 @@
 import { stopEventPropagation } from 'tldraw'
+import { canTryChatImageInput } from '../../../canvas/chat-vision-readiness'
 import { AppSelect } from '../../../components/AppSelect'
 import { useTextModelState, type TextModelOption } from './useTextModelState'
 
@@ -68,10 +69,10 @@ export function TextModelSelect({
         <option
           key={entry.key}
           value={entry.key}
-          disabled={requiresImageInput && !entry.model.verifiedImageInput}
+          disabled={requiresImageInput && !canTryChatImageInput(entry.model)}
           data-trigger-label={displayName(entry)}
         >
-          {entry.label}{requiresImageInput && (entry.model.verifiedImageInput ? ' · 已验证识图' : ' · 未验证识图')}
+          {entry.label}{requiresImageInput && (entry.model.verifiedImageInput ? ' · 已验证识图' : canTryChatImageInput(entry.model) ? ' · 已启用识图' : ' · 未启用识图')}
         </option>
       ))}
     </AppSelect>

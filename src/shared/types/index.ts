@@ -194,6 +194,7 @@ export interface GroupDecl {
 }
 
 export interface ProjectMeta {
+  lastOperatedAt?: number
   id: string
   name: string
   createdAt: number
@@ -280,7 +281,6 @@ export interface ChatMessage {
   agentSteps?: Array<{ name: string; status: 'running' | 'done' | 'failed' }>
   /** 旧会话无此标记，兼容为已完成。 */
   completion?: 'streaming' | 'complete'
-  deliveryVersion?: string
   role: 'system' | 'user' | 'assistant'
   content: string
   /** 模型明确返回的推理文本；不生成、不推测，仅用于折叠展示。 */
@@ -307,8 +307,15 @@ export interface GatewayModelInfo {
   operations?: string[]
   /** Renderer hint from the enabled catalog definition and its current verified text.generate proof, never a user-supplied credential or grant. */
   verifiedImageInput?: true
+  /** Plain chat may attempt an explicitly declared image input without certifying it for AI Processing. */
+  declaredImageInput?: boolean
   contextLimit?: number
   outputLimit?: number
+  imageInput?: boolean
+  audioInput?: boolean
+  reasoningEfforts?: import('@free-creation/model-contracts').ReasoningEffort[]
+  toolCalling?: boolean
+  chatSettings?: import('@free-creation/model-contracts').ChatModelSettings
 }
 
 export type ProviderSpecId =
@@ -356,6 +363,7 @@ export interface ProviderSummary {
   specId: ProviderSpecId
   baseURL: string
   models: GatewayModelInfo[]
+  catalogManaged?: boolean
   createdAt: number
   hasApiKey: boolean
   /** 脱敏预览，如 `sk-ab…wxyz1`；仅用于设置面板展示，禁止用于请求/日志/导出。 */

@@ -71,6 +71,10 @@ function fixture(
   const path = mkdtempSync(join(tmpdir(), 'flow-gate-qa-'))
   const db = new Database(join(path, 'isolated.sqlite'))
   dbRoots.push({ path, db })
+  // Match the host's on-disk WAL journal while preserving the fixture's prior FULL durability.
+  // Keep the 15s test limit and real adoption assertions; avoid extra rollback-journal flushes.
+  db.pragma('journal_mode = WAL')
+  db.pragma('synchronous = FULL')
   db.pragma('foreign_keys=ON')
   migrateDatabase(db)
   db.prepare('INSERT INTO projects(id,name,created_at,updated_at) VALUES (?,?,0,0)').run(

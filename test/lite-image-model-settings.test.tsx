@@ -4,7 +4,7 @@ import { act } from 'react'
 import { createRoot } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ProviderSettingsPanel } from '../src/renderer/src/gateway/ProviderSettingsPanel'
-import { ModelCatalogPanel } from '../src/renderer/src/gateway/ModelCatalogPanel'
+import { ModelCatalogEditor } from '../src/renderer/src/gateway/ModelCatalogEditor'
 import { modelsByModality, useGatewayStore } from '../src/renderer/src/stores/gateway'
 import { imageCapabilitiesFor } from '../src/shared/image-capabilities'
 import type { ProviderSummary } from '../src/shared/types'
@@ -85,6 +85,7 @@ beforeEach(()=>{
   vi.stubGlobal('React',React)
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT',true)
   vi.stubGlobal('fetch',vi.fn(()=>{throw Error('No live requests allowed')}))
+  if(!HTMLElement.prototype.scrollTo)HTMLElement.prototype.scrollTo=vi.fn()
   if(!HTMLElement.prototype.scrollIntoView)HTMLElement.prototype.scrollIntoView=vi.fn()
   mount=document.createElement('div');document.body.append(mount);root=createRoot(mount)
 })
@@ -174,13 +175,43 @@ describe('image model setup through actual forms',()=>{
     expect((labelControl('API Key') as HTMLInputElement).value).toBe('')
     expect(api.gateway.testProvider).not.toHaveBeenCalled()
   })
+  it.each([true,false])('a saved supplier opens only its own migrated validation editor; exact=%s',async(exact)=>{
+    providers=[{id:'old-acct',name:'original',specId:'relay',baseURL:'https://fixture.invalid/v1',hasApiKey:true,createdAt:1,models:[{id:'gpt-image-2.6',modality:'image'}]}]
+    connections=[{id:exact?'legacy-old-acct':'another',name:'local catalog',protocol:'openai-compatible',baseUrl:'https://fixture.invalid/v1',auth:{kind:'none'},headers:{},metadata:{},createdAt:'',updatedAt:''} as Connection]
+    await act(async()=>{useGatewayStore.getState().openSettings();root.render(<ProviderSettingsPanel/>)})
+    await act(async()=>document.querySelector<HTMLButtonElement>('.gw-provider-list .gw-item')!.click())
+    expect(document.querySelector('.gw-provider-catalog')).toBeNull()
+    await click('模型能力与验证')
+    expect(api.models.listConnections).toHaveBeenCalledWith({legacyProviderId:'old-acct',modelId:'gpt-image-2.6'})
+    if(exact){
+      expect(document.querySelector('.gw-provider-catalog')).toBeTruthy()
+      await click('返回供应商设置')
+      expect(labelControl('名称').value).toBe('original')
+    } else expect(document.querySelector('.gw-provider-catalog')).toBeNull()
+    expect(api.gateway.testProvider).not.toHaveBeenCalled()
+  })
+  it('keeps one editable settings row and one verified canvas choice without dropping unverified siblings',async()=>{
+    const raw: ProviderSummary={id:'original',name:'models',specId:'relay',baseURL:'https://unit.invalid/v1',hasApiKey:true,createdAt:1,models:[
+      {id:'vision',modality:'text',chatSettings:{imageInput:true,audioInput:false,streaming:true,controls:{reasoningEfforts:[]}}},
+      {id:'other',modality:'text'}]}
+    providers=[{...raw,id:'legacy-original',legacyProviderId:'original',catalogManaged:true,models:[
+      {id:'vision',modality:'text',operations:['text.generate'],verifiedImageInput:true}]},raw]
+    await act(async()=>{useGatewayStore.getState().openSettings();root.render(<ProviderSettingsPanel/>);await useGatewayStore.getState().load(true)})
+    expect(document.querySelectorAll('.gw-provider-list .gw-item')).toHaveLength(1)
+    await act(async()=>document.querySelector<HTMLButtonElement>('.gw-provider-list .gw-item')!.click())
+    expect(modelId().value).toBe('vision')
+    const options=modelsByModality(useGatewayStore.getState().providers,'text')
+    expect(options.map(o=>[o.provider.id,o.model.id])).toEqual([['legacy-original','vision'],['original','other']])
+    expect(options[0].model.verifiedImageInput).toBe(true)
+  })
   it('a text-only provider does not gain image options',async()=>{
     await newProvider('DeepSeek')
     expect(Array.from(modelCategory().options).map(o=>o.value)).toEqual(['text'])
   })
   it('catalog manual image ID saves a single image-generation capability',async()=>{
     connections=[{id:'generic',name:'generic',protocol:'openai-compatible',baseUrl:'https://image-fixture.invalid/v1',auth:{kind:'none'},headers:{},metadata:{},createdAt:'',updatedAt:''} as Connection]
-    await act(async()=>{useGatewayStore.getState().openCatalogFor('generic');root.render(<ModelCatalogPanel/>)})
+    await act(async()=>{root.render(<ModelCatalogEditor requestedConnection="generic" onConnectionDeleted={()=>{}} />)})
+    await click('＋ 添加')
     await fill(labelControl('模型 ID'),'gpt-image-2.6')
     expect((labelControl('模型分类') as HTMLSelectElement).value).toBe('image')
     await click('添加模型')

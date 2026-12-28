@@ -40,7 +40,7 @@ export interface ModalShellProps {
   className?: string
   /** 显式 aria-label（缺省用 title 作为可访问名称） */
   ariaLabel?: string
-  /** 标题栏关闭钮左侧的动作按钮插槽（如「模型管理与验证」、全屏切换） */
+  /** 标题栏关闭钮左侧的动作按钮插槽（如全屏切换） */
   headerActions?: ReactNode
   /** 正文区附加类（面板型内容用 modal-shell-body--flush 去内边距、由内部窗格布局） */
   bodyClassName?: string

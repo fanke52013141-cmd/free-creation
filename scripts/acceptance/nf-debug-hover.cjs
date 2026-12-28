@@ -59,9 +59,9 @@ const ok = (r, l) => { if (r.code !== 0 || !r.response || r.response.error) thro
     await dlg.waitFor({ state: 'detached', timeout: 30000 })
     await page.click('button[aria-label="打开节点流"]')
     await page.waitForSelector('.workflow-panel')
-    const card = page.locator('.workflow-panel .asset-card', { has: page.locator('.asset-name:text-is("悬浮调试")') })
+    const card = page.locator('.workflow-panel .flow-row', { has: page.locator('.flow-name:text-is("悬浮调试")') })
     await card.waitFor({ timeout: 10000 })
-    dump.before = await card.locator('.composite-card-actions').evaluate((el) => {
+    dump.before = await card.locator('.flow-action').first().evaluate((el) => {
       const cs = getComputedStyle(el)
       return { opacity: cs.opacity, pointerEvents: cs.pointerEvents, position: cs.position, rect: el.getBoundingClientRect() }
     })
@@ -84,7 +84,7 @@ const ok = (r, l) => { if (r.code !== 0 || !r.response || r.response.error) thro
         cardRect: r
       }
     })
-    dump.afterHover = await card.locator('.composite-card-actions').evaluate((el) => {
+    dump.afterHover = await card.locator('.flow-action').first().evaluate((el) => {
       const cs = getComputedStyle(el)
       return { opacity: cs.opacity, pointerEvents: cs.pointerEvents, rect: el.getBoundingClientRect() }
     })

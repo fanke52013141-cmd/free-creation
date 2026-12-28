@@ -39,6 +39,7 @@ import {
 import { newTraceId, newSpanId } from '../../shared/observability'
 import { getDb, getSetting, setSetting } from '../store/db'
 import * as projects from '../store/projects.repo'
+import { projectDirectory } from '../../shared/project-directory'
 import { deleteMedia, importMedia, listMedia } from '../store/media.repo'
 import { listArtifactRecipes } from '../store/artifact-recipes.repo'
 import { exportProject } from '../store/transfer'
@@ -71,12 +72,14 @@ import {
 } from './flow-state-human-ops'
 import {
   assertProjectHasNoActiveTasks,
+  assertProjectCanNavigate,
   buildImpactToken,
   isProjectTaskOccupied,
   runProjectDelete,
   runProjectDeletePrecheck
 } from './project-delete-ops'
 import { listNodeLibraryEntries, runNodeLibraryOperation } from './node-library-ops'
+import { runCompositeExpand } from './composite-expand-ops'
 import { runCompositeOperation } from './composite-ops'
 import { CompositeSelectionInput } from '../../shared/agent-access/composite-selection'
 import { COMPOSITE_OPERATION_IDS } from '../../shared/agent-access/ops/composite'
@@ -203,6 +206,7 @@ const GLOBAL_LOCK_OPERATIONS: ReadonlySet<AccessOperationId> = new Set([
 const F7_DISPATCH_OPERATIONS: ReadonlySet<AccessOperationId> = new Set([
   'node.library.compose',
   'node.library.update',
+  'node.library.duplicate',
   'node.library.replace',
   'node.library.delete',
   'node.library.get',
@@ -453,6 +457,8 @@ export class LocalAccessService {
         id &&
         spec.effect !== 'read' &&
         operationId !== 'run.cancel' &&
+        operationId !== 'project.open' &&
+        operationId !== 'project.close' &&
         operationId !== 'project.generationConcurrency.set' &&
         operationId !== 'history.recovery.resolve' &&
         operationId !== 'flow.command.reconcile' &&
@@ -610,9 +616,9 @@ export class LocalAccessService {
         } else {
           const updated = requestExternalRunCancel(row.id)!
           let delivered = false
-          if (id === active && this.options.desktop) {
+          if (this.options.desktop && (id === active || row.mode === 'single')) {
             try {
-              if (row.mode === 'canvas' && this.options.desktop.cancelTask) {
+              if (this.options.desktop.cancelTask) {
                 delivered = await this.options.desktop.cancelTask(id, row.id)
               } else {
                 await this.options.desktop.run({
@@ -671,13 +677,15 @@ export class LocalAccessService {
           target.meta.graphVersion !== input.expectedGraphVersion
         )
           throw new AccessFailure('REVISION_CONFLICT', 'storage')
-        if (active) this.assertNoActiveTasks(active)
+        if (active && operationId !== 'project.open') this.assertNoActiveTasks(active)
         if (operationId === 'project.open') {
+          if (active) assertProjectCanNavigate(active)
+          assertProjectCanNavigate(id!)
           await this.options.desktop.run({ action: 'open', projectId: id! }, () => {
             if (this.options.activeProjectId() !== active)
               throw new AccessFailure('RESOURCE_BUSY', 'desktop-ownership')
-            if (active) this.assertNoActiveTasks(active)
-            this.assertNoActiveTasks(id!)
+            if (active) assertProjectCanNavigate(active)
+            assertProjectCanNavigate(id!)
             const meta = projects.getProject(id!)
             if (!meta) throw new AccessFailure('NOT_FOUND', 'read')
             return meta
@@ -784,7 +792,10 @@ export class LocalAccessService {
             throw new DesktopAccessError('DESKTOP_CHANGED', true)
           activeCanvas = { id: activeCompositeProject, graphVersion: flushed.graphVersion }
         }
-        result = operationId.startsWith('composite.')
+        if (operationId === 'composite.expand') {
+          result = await runCompositeExpand(input, { ...f7Context, desktop: this.options.desktop })
+          metadataCommitted = true
+        } else result = operationId.startsWith('composite.')
           ? operationId === 'composite.upgrade.apply'
             ? await this.applyCompositeUpgrade(input, () => {
                 metadataCommitted = true
@@ -912,11 +923,14 @@ export class LocalAccessService {
         // 复用 keys-bridge 发布的同一个 KeyPackageService；回执不返回包正文。
         result = await runKeyPackageOperation(operationId, input, { exportRoot: this.exportRoot })
       } else if (CANVAS_HISTORY_OPERATION_IDS.has(operationId)) {
+        if (operationId === 'project.close' && id) assertProjectCanNavigate(id)
         // F2：撤销/重做与关闭项目必须由权威宿主执行（历史栈在 editor 里；关画布要先保存）。
         result = await runCanvasHistoryOperation(operationId, input, {
           activeProjectId: this.options.activeProjectId,
           desktop: this.options.desktop,
-          clearLastProject: () => setSetting('lastProjectId', '')
+          clearLastProject: () => {
+            if (getSetting('lastProjectId') === id) setSetting('lastProjectId', '')
+          }
         })
       } else if (
         operationId === 'diagnostics.query' ||
@@ -939,7 +953,7 @@ export class LocalAccessService {
               activeProjectId: this.options.activeProjectId,
               ...(this.options.desktop ? { desktop: this.options.desktop } : {})
             })
-          : runProjectSettingsOperation(operationId, input, f9ReadContext)
+          : runProjectSettingsOperation(operationId, input)
       } else result = await this.execute(operationId, input)
       base.status = 'completed'
       // Repositories use optional undefined properties; the wire contract is JSON.
@@ -1465,6 +1479,7 @@ export class LocalAccessService {
       }
       case 'node.library.compose':
       case 'node.library.update':
+      case 'node.library.duplicate':
       case 'node.library.replace':
       case 'node.library.delete':
       case 'node.library.get':
@@ -1634,15 +1649,20 @@ export class LocalAccessService {
         return contract
       }
       case 'project.list': {
-        const all = projects.listProjects()
+        const all = projectDirectory(
+          projects.listProjects(),
+          (input.query as string | undefined) ?? '',
+          input.sort === 'last-operated-asc'
+        )
         return {
           projects: all
             .slice(input.offset as number, (input.offset as number) + (input.limit as number))
-            .map(({ id, name, createdAt, updatedAt, graphVersion }) => ({
+            .map(({ id, name, createdAt, updatedAt, lastOperatedAt, graphVersion }) => ({
               id,
               name,
               createdAt,
               updatedAt,
+              lastOperatedAt,
               graphVersion
             })),
           total: all.length
@@ -1788,6 +1808,7 @@ export class LocalAccessService {
       case 'library.resource.delete':
       case 'library.resource.delete_many':
       case 'library.resource.archive':
+      case 'library.resource.favorite':
       case 'library.resource.set_folder':
       case 'library.resource.set_collections':
       case 'library.folder.list':
@@ -1925,9 +1946,6 @@ export class LocalAccessService {
           graphVersion: file.meta.graphVersion,
           nodeId: chatNode.id,
           modelKey: readData.modelKey.slice(0, 200),
-          ...(readData.delivery ? {
-            delivery: { sessionId: readData.delivery.sessionId, versionId: readData.delivery.versionId }
-          } : {}),
           system: readData.system.slice(0, 2000),
           activeConversationId: readData.activeConversationId ?? null,
           conversations: conversations.slice(0, 50).map((conversation) => ({
@@ -1963,16 +1981,12 @@ export class LocalAccessService {
           projectId: id,
           nodeId: chatNode.id,
           sessionId: conversation.id,
-          ...(msgData.delivery?.sessionId === conversation.id ? { delivery: msgData.delivery } : {}),
           total: conversation.messages.length,
           offset: input.offset as number,
           messages: messages.map((message) => ({
             role: message.role,
             content: message.content,
             ...(message.completion ? { completion: message.completion } : {}),
-            ...(message.deliveryVersion === msgData.delivery?.versionId && message.deliveryVersion
-              ? { deliveryVersion: message.deliveryVersion }
-              : {}),
             ...(message.reasoning ? { reasoning: message.reasoning.slice(0, 20000) } : {}),
             ...(message.intent ? { intent: message.intent } : {}),
             ...(message.images?.length

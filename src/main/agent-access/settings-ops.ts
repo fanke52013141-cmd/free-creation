@@ -1,3 +1,4 @@
+import { chatControls } from '@free-creation/model-contracts'
 // F9（二/四）「模型设置」与「环境」页动作的外部实现。
 //
 // 三入口同一实现：本模块不写执行器、不直写 SQLite、不复制 GUI 规则，
@@ -198,6 +199,10 @@ function listDefinitions(input: Record<string, unknown>): unknown {
         capabilities: definition.capabilities.slice(0, 32).map(capabilityDto),
         // 验证 message 是供应商/探测原文，不进外部投影（与 model.list 口径一致）。
         validation: validation.slice(0, 12),
+        chatControls: chatControls(definition.capabilities.find(item => item.operation === 'text.generate')),
+        chatValidation: definition.chatValidation && Object.fromEntries(
+          Object.entries(definition.chatValidation).map(([key, snapshot]) => [key, snapshot.status])
+        ),
         agentToolCalling: {
           status: agentToolCalling.status,
           ...(agentToolCalling.checkedAt ? { checkedAt: agentToolCalling.checkedAt } : {}),

@@ -18,14 +18,9 @@ interface GatewayState {
   modelBindings: FeatureBinding[]
   loaded: boolean
   settingsOpen: boolean
-  catalogOpen: boolean
-  catalogConnectionId?: string
-  openCatalogFor: (id: string) => void
   load: (forceRefresh?: boolean) => Promise<void>
   openSettings: () => void
   closeSettings: () => void
-  openCatalog: () => void
-  closeCatalog: () => void
 }
 
 // 首屏 N 个模型节点同时看到 loaded=false 会各自调用 load()，
@@ -51,7 +46,6 @@ export const useGatewayStore = create<GatewayState>((set, get) => ({
   modelBindings: [],
   loaded: false,
   settingsOpen: false,
-  catalogOpen: false,
   load: (forceRefresh = false) => {
     // 已加载后的显式刷新（如保存供应商后）仍发起新请求；只合并首次加载风暴。
     if (!forceRefresh && loadInFlight && !get().loaded) return loadInFlight
@@ -66,7 +60,14 @@ export const useGatewayStore = create<GatewayState>((set, get) => ({
         if (bindings.ok) modelBindings = bindings.data
       }
       if (generation === loadGeneration && res.ok) {
+        const mirrors = new Map(res.data.filter(p => p.legacyProviderId).map(p => [p.legacyProviderId,p]))
         const providers = res.data.flatMap((provider) => {
+          const mirror=mirrors.get(provider.id)
+          if (mirror) {
+            const remaining=provider.models.filter(model => !mirror.models.some(item => item.id === model.id && item.modality === model.modality))
+            if (!remaining.length) return []
+            if (!cliProtocolForSpec(provider.specId)) return [{...provider,models:remaining}]
+          }
           if (!cliProtocolForSpec(provider.specId)) return [provider]
           const models = provider.models.filter((model) => model.operations?.length)
           return models.length ? [{ ...provider, models }] : []
@@ -79,13 +80,8 @@ export const useGatewayStore = create<GatewayState>((set, get) => ({
     })
     return loadInFlight
   },
-  // The compatibility panel keeps the original provider setup flow available.
-  openSettings: () => set({ settingsOpen: true, catalogOpen: false }),
-  closeSettings: () => set({ settingsOpen: false }),
-  // The model catalog owns capability verification used by the new node selectors.
-  openCatalog: () => set({ settingsOpen: false, catalogOpen: true, catalogConnectionId: undefined }),
-  openCatalogFor: (id) => set({ settingsOpen: false, catalogOpen: true, catalogConnectionId: id }),
-  closeCatalog: () => set({ catalogOpen: false })
+  openSettings: () => set({ settingsOpen: true }),
+  closeSettings: () => set({ settingsOpen: false })
 }))
 
 /** 全部供应商里指定模态的模型，展平成下拉选项（按 providers 引用缓存，避免每张卡每次渲染重建数组）。 */

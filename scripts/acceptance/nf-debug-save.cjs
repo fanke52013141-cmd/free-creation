@@ -59,7 +59,7 @@ const ok = (r, l) => { if (r.code !== 0 || !r.response || r.response.error) thro
     // 打开编辑器
     await page.click('button[aria-label="打开节点流"]')
     await page.waitForSelector('.workflow-panel')
-    const card = page.locator('.workflow-panel .asset-card', { has: page.locator('.asset-name:text-is("调试流")') })
+    const card = page.locator('.workflow-panel .flow-row', { has: page.locator('.flow-name:text-is("调试流")') })
     await card.locator('button:text-is("编辑节点")').click()
     await page.waitForSelector('.composite-canvas-overlay', { timeout: 15000 })
     await sleep(1000)

@@ -57,7 +57,7 @@ export const PROJECT_SETTINGS_OPERATIONS = {
     destructive: false,
     cost: 'none',
     description:
-      '读取项目已保存的节点可见集（预设/可见类型/节点集版本）与当前可创建类型；旧项目从未保存过配置时如实表达"全部可创建节点可见"，不伪造 general 预设',
+      '读取历史存档与当前有效节点集。所有项目显示当前版本的全部可创建节点，历史配置不限制工作台',
     input: project
   },
   'project.nodeVisibility.set': {
@@ -66,7 +66,7 @@ export const PROJECT_SETTINGS_OPERATIONS = {
     destructive: false,
     cost: 'none',
     description:
-      '替换项目的节点可见集（决定调色板里出现哪些节点）；只接受当前可创建类型 ID，未知/重复/空集合显式拒绝；经项目正式保存机制落盘，重开项目后生效',
+      '将历史配置重置为全部可创建节点。仅接受完整集合，子集返回 ALL_NODES_REQUIRED，工作台始终展示全部可创建节点',
     input: project
       .extend({
         /** 要可见的节点类型 ID 全集（替换语义，不是增量）。空数组会被执行层拒绝。 */

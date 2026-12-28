@@ -1,3 +1,4 @@
+import type { ChatCheck } from '@free-creation/model-contracts'
 // F9：供应商连通性测试与模型真实验证的外部实现。
 //
 // 唯一实现：复用 `gateway/factory.testProvider`（GUI 供应商测试同一函数）与
@@ -102,7 +103,10 @@ export async function runProviderNetworkOperation(
     try {
       const host = new SqliteModelHost(getDb())
       const runtime = createDesktopModelRuntime(host)
-      const result = await runtime.validateModel(connectionId, modelDefinitionId, operation)
+      const chatCheck = input.chatCheck as ChatCheck | undefined
+      const result = chatCheck
+        ? await runtime.validateModel(connectionId, modelDefinitionId, operation, undefined, chatCheck)
+        : await runtime.validateModel(connectionId, modelDefinitionId, operation)
       const status =
         result?.status === 'verified' ? 'verified' : result?.status === 'failed' ? 'failed' : 'pending'
       return {
@@ -110,6 +114,7 @@ export async function runProviderNetworkOperation(
         modelDefinitionId,
         operation: String(operation),
         status,
+        ...(chatCheck ? { chatCheck, chatStatus: result.status } : {}),
         message: safeMessage(result?.message ?? '')
       }
     } catch (error) {

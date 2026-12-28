@@ -10,9 +10,8 @@ import {
   createChatConversation,
   editChatMessage,
   parseChat,
-  pinChatReply,
+  renameChatConversation,
   prepareChatRegeneration,
-  releaseChatReply,
   selectChatConversation,
   serializeChat,
   updateActiveChatConversation,
@@ -42,6 +41,33 @@ import { useComputedValue } from './use-computed-value'
 
 type ChatInputSource = { title: string; available: boolean }
 
+const EMPTY_CHAT_REPLY_MESSAGE = '模型没有返回可显示的内容，请检查图片输入能力和供应商响应'
+
+function currentChatFailure(
+  nodeRun: unknown,
+  conversation: ChatConversation
+): string | undefined {
+  const record = readNodeRunRecord(nodeRun)
+  if (
+    record?.status !== 'failed' ||
+    !record.error?.reason.trim() ||
+    !record.finishedAt ||
+    record.finishedAt < conversation.updatedAt
+  )
+    return undefined
+  // The error only applies while the current turn is still the unanswered
+  // user message. This keeps it out of completed and blank new sessions.
+  if (conversation.messages.at(-1)?.role !== 'user') return undefined
+  // Supplier errors can contain arbitrary remote text. The chat surface shows
+  // only a fixed, safe explanation while full diagnostics stay in the run view.
+  if (record.error.reason.startsWith('当前连接未启用图片输入')) {
+    return '请检查对话所选连接和模型的图片输入设置。'
+  }
+  return record.error.reason === EMPTY_CHAT_REPLY_MESSAGE
+    ? EMPTY_CHAT_REPLY_MESSAGE
+    : '请查看节点运行记录，确认请求状态后再决定是否重试。'
+}
+
 function sameSources(before: ChatInputSource[], after: ChatInputSource[]): boolean {
   return (
     before.length === after.length &&
@@ -69,16 +95,16 @@ export interface ChatWorkbench extends ReturnType<typeof useChatSession> {
   resolutionOptions: ChatImageResolution[]
   effectiveResolution: ChatImageResolution
   sources: ChatInputSource[]
+  failureMessage?: string
   inputRef: React.RefObject<HTMLTextAreaElement | null>
   fileInputRef: React.RefObject<HTMLInputElement | null>
   focusComposer(): void
   save(patch: Partial<ChatData>): void
   selectImageModel(modelKey: string): void
-  handleFileUpload(event: React.ChangeEvent<HTMLInputElement>): Promise<void>
+  handleFileUpload(files: File[]): Promise<void>
   removeDocument(index: number): void
   switchSession(id?: string): void
-  pin(index: number): void
-  release(): void
+  renameSession(id: string, title: string): boolean
   send(): Promise<void>
   regenerateFrom(index: number): Promise<void>
   applyEdit(index: number, content: string): Promise<void>
@@ -226,9 +252,7 @@ export function useChatWorkbench(editor: Editor, shapeId: TLShapeId): ChatWorkbe
     data
   ])
 
-  async function handleFileUpload(event: React.ChangeEvent<HTMLInputElement>): Promise<void> {
-    const files = Array.from(event.target.files ?? [])
-    event.target.value = ''
+  async function handleFileUpload(files: File[]): Promise<void> {
     if (importingAttachments || running || !files.length) return
     setImportingAttachments(true)
     try {
@@ -266,24 +290,13 @@ export function useChatWorkbench(editor: Editor, shapeId: TLShapeId): ChatWorkbe
     update(id ? selectChatConversation(current, id) : createChatConversation(current))
     focusComposer()
   }
-  function pin(index: number): void {
+  function renameSession(id: string, title: string): boolean {
     const current = latestEditable(false)
-    const pinned =
-      current &&
-      pinChatReply(current, {
-        sessionId: activeConversation.id,
-        index,
-        expectedUpdatedAt: activeConversation.updatedAt,
-        expectedVersion: data.delivery?.versionId ?? null
-      })
-    if (!pinned) return toast('回复或输出已变化，请重新选择')
-    update(pinned)
-  }
-  function release(): void {
-    const current = latestEditable(false)
-    const released = current && data.delivery && releaseChatReply(current, data.delivery.versionId)
-    if (!released) return toast('输出已变化，请重新确认')
-    update(released)
+    if (!current || running || importingAttachments) return false
+    const next = renameChatConversation(current, id, title)
+    if (!next) return false
+    if (next !== current) update(next)
+    return true
   }
   async function execute(next: ChatData, clearDraft = false): Promise<void> {
     if (!project) return toast('项目未就绪')
@@ -402,7 +415,7 @@ export function useChatWorkbench(editor: Editor, shapeId: TLShapeId): ChatWorkbe
     const content = draft.trim()
     // Persist only user input; never paste upstream text into the message, title or next turn.
     const titled =
-      !messages.length && activeConversation.title.startsWith('新会话')
+      !messages.length && /^新会话\s*\d*$/.test(activeConversation.title)
         ? {
             ...current,
             conversations: current.conversations?.map((conversation) =>
@@ -480,6 +493,7 @@ export function useChatWorkbench(editor: Editor, shapeId: TLShapeId): ChatWorkbe
     conversations,
     failureNotice: chatFailureNotice(shape?.meta.chatTurnFailure, activeConversation),
     running,
+    failureMessage: currentChatFailure(shape?.meta?.nodeRun, activeConversation),
     model,
     featureKey,
     imageOptions,
@@ -496,8 +510,7 @@ export function useChatWorkbench(editor: Editor, shapeId: TLShapeId): ChatWorkbe
     handleFileUpload,
     removeDocument,
     switchSession,
-    pin,
-    release,
+    renameSession,
     send,
     regenerateFrom,
     applyEdit

@@ -75,13 +75,16 @@ async function main() {
           const official = panel.getByRole('region', { name: '官方节点流模板' })
           const master = official.getByRole('button', { name: '插入 人物标准设定', exact: true })
           const status = panel.getByRole('status')
-          assert.equal(await filters.getByRole('button', { name: '全部' }).getAttribute('aria-pressed'), 'true')
-          await master.waitFor()
-          await filters.getByRole('button', { name: '我的' }).click()
+          assert.equal(await filters.getByRole('button', { name: '我的' }).getAttribute('aria-pressed'), 'true')
           await status.filter({ hasText: '右键画布节点，选择“保存节点”即可复用。' }).waitFor()
           assert.equal(await official.count(), 0)
-          await filters.getByRole('button', { name: '官方模板' }).click()
+          await filters.getByRole('button', { name: '官方' }).click()
           await master.waitFor()
+          const row = official.locator('.flow-row').filter({ hasText: '人物标准设定' })
+          assert.equal(await row.innerText(), '人物标准设定')
+          assert.deepEqual(await row.locator('.flow-action').evaluateAll(actions => actions.map(el => el.title)),
+            ['删除', '复制', '编辑', '铺开画布', '编辑内部节点'])
+          assert.ok(await row.evaluate(el => el.scrollWidth <= el.clientWidth))
           const search = panel.getByRole('textbox', { name: '搜索节点流' })
           await search.fill('__qa_no_flow_matches__')
           await status.filter({ hasText: '没有匹配的节点流。' }).waitFor()
@@ -147,21 +150,12 @@ async function main() {
     process.stdout.write('PASS: browser rejects history save with desktop guidance; read-only history has a visible semantic time label\n')
     await click('关闭面板')
     await select([])
-    await click('项目菜单')
-    await page.getByText('工作台节点设置', { exact: true }).click()
-    await page.locator('.project-create-category').first().waitFor()
-    const chooseAll = page.locator('.project-create-category button').filter({ hasText: /^全选$/ })
-    for (let i = 0; i < 6 && await chooseAll.count(); i++) await chooseAll.first().click()
+    // Every canvas starts with the complete current node set. This must hold
+    // without visiting a project-level node visibility dialog.
     const activeLabels = await page.evaluate(async () =>
       (await import('/src/nodes/registry.tsx')).allNodeTypes().map((node) => node.label).sort()
     )
     assert.ok(activeLabels.includes('分镜板'), 'expected active node registry')
-    assert.deepEqual(
-      (await page.locator('.project-create-node.is-selected .project-create-node-label').allTextContents()).sort(),
-      activeLabels, '全选应覆盖每一种可创建节点，不应包含下架节点'
-    )
-    await click('保存设置')
-    await page.locator('.project-create-category').first().waitFor({ state: 'detached' })
     for (const [width, height] of sizes) {
       await page.setViewportSize({ width, height })
       await page.mouse.click(width - 45, height - 98, { button: 'right' })
@@ -249,7 +243,7 @@ async function main() {
     assert.equal(actual.presetId, 'all')
     assert.deepEqual([...actual.visibleNodeTypeIds].sort(), expected)
     assert.deepEqual(errors, [])
-    process.stdout.write('PASS: panel and menu hit targets, title editing, snapshot and local queue reachability\n')
+    process.stdout.write('PASS: panel and menu hit targets, full node set, title editing, snapshot and local queue reachability\n')
   } finally {
     await browser.close()
   }

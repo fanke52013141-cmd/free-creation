@@ -1,3 +1,4 @@
+import { newSpanId, newTraceId } from '../../shared/observability'
 import {
   CanvasRestoreFailure, captureCanvasHistoryInPlace, createCanvasRestoreService
 } from '../store/canvas-restore.repo'
@@ -57,6 +58,32 @@ function wrap<T>(fn: () => T): IpcEnvelope<T> {
   }
 }
 
+function templateStorage<T>(
+  operation: 'list' | 'save' | 'delete',
+  action: () => T,
+  entryId?: string
+): IpcEnvelope<T> {
+  const context = { traceId: newTraceId(), spanId: newSpanId() }
+  const attributes = { operation, entryId, phase: 'storage' }
+  emitDomainEvent('workspace.template.storage.started', '节点流存储操作开始', { context, attributes })
+  const result = wrap(action)
+  if (!result.ok) {
+    emitDomainEvent('workspace.template.storage.failed', '节点流存储操作失败', {
+      context, attributes, status: 'failed'
+    })
+  } else {
+    const saved = result.data
+    emitDomainEvent('workspace.template.storage.completed', '节点流存储操作完成', {
+      context, status: saved === false ? 'skipped' : 'success',
+      attributes: {
+        ...attributes,
+        entryId: saved && typeof saved === 'object' && 'id' in saved ? saved.id : entryId
+      }
+    })
+  }
+  return result
+}
+
 export function registerWorkspaceStateIpc(
   activeProject: () => string | null = () => null,
   recordLocalCommit: (projectId: string, graphVersion: number) => void = () => undefined
@@ -91,15 +118,15 @@ export function registerWorkspaceStateIpc(
   )
 
   ipcMain.handle(IPC.workspace.listTemplates, (): IpcEnvelope<WorkflowTemplateRecord[]> =>
-    wrap(listWorkflowTemplates)
+    templateStorage('list', listWorkflowTemplates)
   )
   ipcMain.handle(
     IPC.workspace.saveTemplate,
     (_event, input: SaveWorkflowTemplateInput): IpcEnvelope<WorkflowTemplateRecord> =>
-      wrap(() => saveWorkflowTemplate(input))
+      templateStorage('save', () => saveWorkflowTemplate(input))
   )
   ipcMain.handle(IPC.workspace.deleteTemplate, (_event, id: string): IpcEnvelope<boolean> =>
-    wrap(() => deleteWorkflowTemplate(id ?? ''))
+    templateStorage('delete', () => deleteWorkflowTemplate(id ?? ''), id)
   )
   // 节点库条目改名（GUI 入口）：与外部 node.library.update 同一个 repo 事务与校验。
   // 正式域事件只记条目 ID 与终态，不记录新旧名称正文（脱敏规则同 project-rename）。

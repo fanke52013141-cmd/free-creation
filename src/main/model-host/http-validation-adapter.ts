@@ -1,3 +1,5 @@
+import { reasoningParameters } from '../../shared/model-reasoning'
+import { chatControls, type ChatCheck } from '@free-creation/model-contracts'
 import { isRelayImageBase, isRelayImageModel } from '../../shared/relay-image'
 import { requestRelayPng } from '../gateway/relay-image'
 import { isToapisImageBase, isToapisImageModel, isToapisImageRoute } from '../../shared/toapis-image'
@@ -172,6 +174,16 @@ function pathFor(operation: ModelOperation, protocol: string): string | null {
   }
 }
 
+function canProbeChat(request: ProviderValidationRequest, check: ChatCheck): boolean {
+  const capability = request.model.capabilities.find(item => item.operation === 'text.generate')
+  const controls = chatControls(capability)
+  if (check === 'text') return true
+  if (check === 'image' || check === 'audio') return capability?.acceptedAssetKinds.includes(check) === true
+  if (check === 'streaming') return capability?.streaming === true
+  if (check === 'structured') return controls?.structuredOutput === true
+  return controls?.reasoningEfforts.includes(check) === true
+}
+
 async function requestFor(request: ProviderValidationRequest): Promise<{ url: string; body: JsonRecord } | null> {
   // Do not infer video protocol from an endpoint ID or a model name. The user's
   // explicit Seedance connection uses the same Ark or gateway path/body as the node.
@@ -208,6 +220,15 @@ async function requestFor(request: ProviderValidationRequest): Promise<{ url: st
     return { url: arkAudioEndpoint(request.connection.baseUrl),
       body: buildArkAudioBody('验证', DEFAULT_SPEECH_CONFIG, '', []) }
   }
+  const vision = request.chatCheck ? request.chatCheck === 'image' : wantsImageInput(request.model, request.operation)
+  const audio = request.chatCheck ? request.chatCheck === 'audio' : wantsAudioInput(request.model, request.operation)
+  // The desktop chat gateway currently sends OpenAI-compatible messages. Do not certify a
+  // native protocol's vision route until its normal execution route accepts the same payload.
+  if (
+    (vision || audio) &&
+    !['openai', 'openai-compatible', 'openrouter', 'custom'].includes(request.connection.protocol)
+  )
+    return null
   if (request.connection.protocol === 'minimax' && request.operation === 'speech.synthesize') {
     const config = { ...DEFAULT_SPEECH_CONFIG, modelId: request.model.modelId }
     return {
@@ -224,6 +245,52 @@ async function requestFor(request: ProviderValidationRequest): Promise<{ url: st
   // native probe (Google generateContent / Anthropic messages) cannot certify it.
   if (['google', 'anthropic'].includes(request.connection.protocol)) return null
   const path = pathFor(request.operation, request.connection.protocol)
+  if ((vision || audio) && path) {
+    const content: JsonRecord[] = [
+      {
+        type: 'text',
+        text: [
+          vision ? VISION_PROBE_QUESTION : '',
+          audio ? AUDIO_PROBE_QUESTION : ''
+        ].filter(Boolean).join(' ')
+      },
+      ...(vision
+        ? [
+            {
+              type: 'image_url',
+              image_url: { url: `data:image/png;base64,${VISION_PROBE_PNG}` }
+            }
+          ]
+        : []),
+      ...(audio
+        ? [
+            {
+              type: 'input_audio',
+              input_audio: { data: AUDIO_PROBE_WAV, format: 'wav' }
+            }
+          ]
+        : [])
+    ]
+    return {
+      url: `${trimUrl(request.connection.baseUrl)}${path}`,
+      body: {
+        model: request.model.modelId,
+        messages: [{ role: 'user', content }],
+        max_tokens: 64
+      }
+    }
+  }
+  const check = request.chatCheck
+  if (check) {
+    body.max_tokens = Math.min(chatControls(request.model.capabilities.find(item => item.operation === 'text.generate'))?.maxOutputTokens ?? 256, 256)
+    body.stream = check === 'streaming'
+    if (check === 'structured') {
+      body.response_format = { type: 'json_object' }
+      body.messages = [{ role: 'user', content: 'Reply with a JSON object with the key ok set to true.' }]
+    }
+    if (check === 'off' || check === 'low' || check === 'medium' || check === 'high' || check === 'xhigh')
+      Object.assign(body, reasoningParameters(request.model.modelId, check))
+  }
   return path ? { url: `${trimUrl(request.connection.baseUrl)}${path}`, body } : null
 }
 
@@ -242,6 +309,11 @@ function isNonemptyWave(bytes: Buffer): boolean {
     cursor=end+(size%2)
   }
   return format&&data
+
+}
+
+function responseObject(body: string): JsonRecord {
+  try { return parseProtocolJson(body) ?? {} } catch { return {} }
 }
 
 function responseText(body: string): string {
@@ -341,6 +413,7 @@ async function validateToapisImage(
       emitDomainEvent('model.request.started', '开始验证图片编辑参考图上传', diagnostic)
       try {
         signal.throwIfAborted()
+        await request.beforeSubmit?.()
         const upload = await fetch(base + '/uploads/images', {
           method: 'POST', headers, body: form, signal, redirect: 'error'
         })
@@ -376,6 +449,7 @@ async function validateToapisImage(
       referenceUrls
     })
     signal.throwIfAborted()
+    await request.beforeSubmit?.()
     const response = await fetch(base + '/images/generations', {
       method: 'POST',
       headers: authHeaders(request),
@@ -478,6 +552,7 @@ async function validateCompatibleText(
     }, async (url, init) => {
       signal.throwIfAborted()
       if (dispatched) throw new Error('duplicate probe')
+      await request.beforeSubmit?.()
       dispatched = true
       const response = await fetch(url, init)
       status = response.status
@@ -494,7 +569,7 @@ async function validateCompatibleText(
     const result = streamText({
       model,
       messages,
-      maxOutputTokens: 512,
+      maxOutputTokens: Math.min(512, chatControls(request.model.capabilities.find(item => item.operation === 'text.generate'))?.maxOutputTokens ?? 512),
       maxRetries: 0,
       abortSignal: signal,
       onError: (): void => {}
@@ -616,7 +691,10 @@ export class HttpValidationAdapter implements ProviderAdapter {
         request.model.capabilities.some(c => c.operation === 'image.generate' && c.acceptedAssetKinds.length))
         return { status: 'unsupported', message: '该连接只提供已列出的五款文生图模型，不支持参考图、文本或编辑' }
       const png = await requestRelayPng({ model:request.model.modelId, prompt: 'One blue ceramic cup on white, no lettering.',
-        size: '1024x1024', apiKey:request.secret, signal:request.signal, fetcher:fetch })
+        size: '1024x1024', apiKey:request.secret, signal:request.signal, fetcher:async (input, init) => {
+          await request.beforeSubmit?.()
+          return fetch(input, init)
+        } })
       return { status: 'verified', message: `已验证文生图并解码 ${png.readUInt32BE(16)} × ${png.readUInt32BE(20)} PNG` }
     }
     if (isToapisImageValidation(request)) return validateToapisImage(request)
@@ -648,6 +726,8 @@ export class HttpValidationAdapter implements ProviderAdapter {
       status: 'unsupported', message: '正式调用只支持 OpenAI 兼容协议，不能用原生协议响应证明可用',
       action: '请使用同一供应商提供的 OpenAI 兼容连接'
     }
+    if (request.chatCheck && !canProbeChat(request, request.chatCheck))
+      return { status: 'unsupported', message: '请先在模型设置中启用这项能力' }
     const outgoing = await requestFor(request)
     if (!outgoing)
       return {
@@ -657,17 +737,26 @@ export class HttpValidationAdapter implements ProviderAdapter {
       }
     const timeout = AbortSignal.timeout(90_000)
     const signal = request.signal ? AbortSignal.any([request.signal, timeout]) : timeout
-    if (request.operation === 'text.generate' &&
+    const explicitSseInput = !!request.chatCheck && ['text', 'image', 'audio'].includes(request.chatCheck) &&
+      request.model.capabilities.some(cap => cap.operation === 'text.generate' && cap.streaming)
+    if ((!request.chatCheck || explicitSseInput) && request.operation === 'text.generate' &&
         (['openai', 'openai-compatible', 'openrouter', 'custom'].includes(request.connection.protocol) ||
           isGlm53TextModel(request)))
-      return validateCompatibleText(request, signal, wantsImageInput(request.model, request.operation), wantsAudioInput(request.model, request.operation))
+      return validateCompatibleText(request, signal,
+        request.chatCheck ? request.chatCheck === 'image' : wantsImageInput(request.model, request.operation),
+        request.chatCheck ? request.chatCheck === 'audio' : wantsAudioInput(request.model, request.operation))
     // Defense in depth: the raw fallback is never proof of a declared media
     // input. Any newly introduced transport must explicitly implement a
     // production-shaped media probe before it can receive verification.
-    if (wantsImageInput(request.model, request.operation) || wantsAudioInput(request.model, request.operation))
+    if (!request.chatCheck && (wantsImageInput(request.model, request.operation) || wantsAudioInput(request.model, request.operation)))
       return { status: 'unsupported', message: '此连接未实现对应媒体输入的正式验证请求' }
     signal.throwIfAborted()
     const bodyWithPolicy = glmRequestBody(outgoing.url, outgoing.body)
+    if (request.chatCheck === 'off' && bodyWithPolicy !== outgoing.body)
+      return { status: 'unsupported', message: '此连接的 GLM 模型始终使用思考模式' }
+    // A one-token probe cannot establish a usable reply from an always-thinking model.
+    if (bodyWithPolicy !== outgoing.body) bodyWithPolicy.max_tokens = Math.min(256, chatControls(request.model.capabilities.find(cap => cap.operation === 'text.generate'))?.maxOutputTokens ?? 256)
+    await request.beforeSubmit?.()
     const response = await fetch(outgoing.url, {
       method: 'POST',
       headers: authHeaders(request),
@@ -682,8 +771,21 @@ export class HttpValidationAdapter implements ProviderAdapter {
       return { status: 'failed', message: '未收到可用音频' }
     }
     const body = await response.text().catch(() => '')
+    if (request.chatCheck === 'streaming') {
+      const streaming = response.ok && response.headers.get('content-type')?.includes('text/event-stream') &&
+        body.split(/\r?\n/).some(line => {
+          if (!line.startsWith('data:') || line.slice(5).trim() === '[DONE]') return false
+          const choice = (responseObject(line.slice(5)).choices as JsonRecord[] | undefined)?.[0]
+          const text = (choice?.delta as JsonRecord | undefined)?.content
+          return typeof text === 'string' && text.trim().length > 0
+        })
+      return streaming ? { status: 'verified', message: '已收到流式文本分片' } : { status: 'failed', message: '未收到可用的流式文本分片' }
+    }
     const finding = responseMessage(response.status, body)
-    if (finding.status !== 'verified') return finding
+    if (finding.status !== 'verified') {
+      if (!request.chatCheck) return finding
+      return { status: 'failed', message: `供应商未完成该检测（HTTP ${response.status}）` }
+    }
     const payload = parseProtocolJson(body)
     const state = receiptState(payload)
     const noReceipt = { status: 'failed' as const, message: '模型未返回有效的操作结果或任务号，不能确认此能力' }
@@ -719,6 +821,17 @@ export class HttpValidationAdapter implements ProviderAdapter {
     }
     const answer = responseText(body)
     if (!answer.trim()) return { status: 'failed', message: '模型未返回可用正文，不能确认此能力已通过验证' }
+    if (request.chatCheck === 'structured')
+      return responseObject(answer).ok === true
+        ? { status: 'verified', message: '已收到符合要求的 JSON 对象' } : noReceipt
+    if (request.chatCheck === 'image')
+      return /^(?:red|红色?)[.!。]?$/iu.test(answer.trim())
+        ? { status: 'verified', message: '模型已正确识别测试图片' } : noReceipt
+    if (request.chatCheck === 'audio')
+      return /^tone[.!]?$/iu.test(answer.trim())
+        ? { status: 'verified', message: '模型已正确识别测试音调' } : noReceipt
+    if (request.chatCheck)
+      return { status: 'verified', message: request.chatCheck === 'text' ? '已收到文本' : '该思考参数已被接口接受并返回正文' }
     return { status: 'verified', message: '模型已返回非空文本' }
   }
 }
@@ -834,6 +947,7 @@ async function runMiniMaxVoiceCloneValidation(
   )
   const uploadHeaders = { ...request.connection.headers, Authorization: `Bearer ${request.secret}` }
   delete uploadHeaders['Content-Type']
+  await request.beforeSubmit?.()
   const uploadResponse = await fetch(`${base}/v1/files/upload`, {
     method: 'POST',
     headers: uploadHeaders,
@@ -861,6 +975,7 @@ async function runMiniMaxVoiceCloneValidation(
 
   const voiceId = `canvas-check-${randomUUID()}`
   const cloneConfig = { ...DEFAULT_TTS_CONFIG, modelId: request.model.modelId }
+  await request.beforeSubmit?.()
   const cloneResponse = await fetch(`${base}/v1/voice_clone`, {
     method: 'POST',
     headers,

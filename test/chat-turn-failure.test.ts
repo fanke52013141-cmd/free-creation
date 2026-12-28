@@ -12,6 +12,7 @@ const session: ChatConversation = {
 
 describe('renderer safe chat failure categories', () => {
   it.each([
+    ['当前连接未启用图片输入，本条消息含图片。请求未发送。', 'vision', '高级设置'],
     [
       '本条消息含图片，当前模型没有可用的图片理解能力，请改选支持识图的对话模型后重试。请求未发送。',
       'vision',

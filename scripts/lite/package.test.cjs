@@ -68,16 +68,32 @@ test('empty, stale or wrong-platform acceptance receipts cannot certify an archi
   assert.throws(()=>checkReceipt(f,profile('lite-image'),'win32','x64'))
   assert.throws(()=>checkReceipt({...f,status:'failed'},profile('lite-media'),'darwin','arm64'))
 })
-test('accepts all original plus expanded real native QA names, rejects any missing or duplicate result',()=>{
-  const {checkReceipt}=require('./archive.cjs')
-  for(const id of ['lite-image','lite-media']){
+function nativeFixture(id,platform,arch){
     const p=profile(id), names=['native-environment','cold-process-1','fresh-home-resource-library-model-settings',
       'create-project-and-exclusive-palette','canvas-connect-run-and-readback','real-image-import-crop-split',
       'create-every-allowed-node-and-read-from-disk','capture-find-and-reuse-library-asset-in-another-project','gui-library-create-revise-reuse',
       'local-provider-pi-queue-and-image-wires',p.media?'offline-video-frame-clip-audio-vad-timeline':'image-edition-has-no-media-runtime',
       'save-duplicate-independent-project','cold-process-2','cold-process-3','gui-file-import-reuse-reopen','gui-website-ai-process-and-chat','gui-chat-vision-recovery','gui-image-edit','gui-toapis-image-models',...(p.media?['gui-local-media-transforms-and-timeline','gui-video-and-speech-generation']:[])]
     assert.equal(names.length,p.media?21:19)
-    const receipt={status:'passed',profile:id,platform:'darwin',arch:'arm64',checks:names.map(name=>({name,status:'passed'}))}
+    const checked={
+      'gui-chat-vision-recovery':{twoFloatingWindowsIsolated:true,floatingDraftAndTitleRestored:true,projectSwitchClearsFloatingChats:true,decodedCompactImageThumbnails:2,floatingNavigationRequests:0,blockedImageDraftPreserved:true,blockedRequests:0,verifiedImageInRequestMatchesFile:true,newTextSessionIsolated:true,retryReviewRequired:true,declinedRetryRequests:0,failedTurnRecoveredWithoutDuplicate:true,wire:{textVerified:1,visionTextVerified:1,visionVerified:1,visionSent:1,freshText:1,failedText:1,retriedText:1,invalid:0}},
+      'gui-library-create-revise-reuse':{newResource:true,invalidInputRejected:true,revisionHistory:2,latestRevisionReused:true},
+      'cold-process-3':{libraryReopened:{favoritePersisted:true,unfavoriteFiltered:true,reopened:true}},
+      'gui-website-ai-process-and-chat':{actualGuiAiProcess:true,actualGuiDialogue:true,chatTurns:2,reopened:true,persistedResults:true,wire:{validation:1,process:1,chat:2,invalidWire:0,unexpected:0,badAuth:0}},
+    }
+    const receipt={status:'passed',profile:id,platform,arch,sourceSha:sha,checks:names.map(name=>({name,status:'passed',details:checked[name]}))}
+  return {p,names,receipt,checked}
+}
+test('accepts all original plus expanded real native QA names, rejects any missing or duplicate result',()=>{
+  const {checkReceipt}=require('./archive.cjs')
+  for(const id of ['lite-image','lite-media']){
+    const {p,names,receipt,checked}=nativeFixture(id,'darwin','arm64')
+    for(const [name,fields] of Object.entries(checked)){
+      for(const key of Object.keys(fields)){
+        const incomplete=structuredClone(receipt);delete incomplete.checks.find(x=>x.name===name).details[key]
+        assert.throws(()=>checkReceipt(incomplete,p,'darwin','arm64'),/Missing native GUI proof/)
+      }
+    }
     checkReceipt(receipt,p,'darwin','arm64')
     for(const missing of names)assert.throws(()=>checkReceipt({...receipt,checks:receipt.checks.filter(c=>c.name!==missing)},p,'darwin','arm64'))
     assert.throws(()=>checkReceipt({...receipt,checks:[...receipt.checks,receipt.checks[0]]},p,'darwin','arm64'))
@@ -94,18 +110,23 @@ test('Mac native architecture check uses input-first lipo syntax and fails close
 // Draft planner uses local synthetic bytes to test shipment integrity. No GitHub write or network call.
 function draftFixture(t){
   const dir=fs.mkdtempSync(path.join(os.tmpdir(),'fc-lite-draft-'));t.after(()=>fs.rmSync(dir,{recursive:true,force:true}))
-  const env={GITHUB_SHA:sha,GITHUB_REF:'refs/heads/lite/portable-test',GITHUB_EVENT_NAME:'push'}, zips=[]
+  const qaDir=fs.mkdtempSync(path.join(os.tmpdir(),'fc-lite-qa-'));t.after(()=>fs.rmSync(qaDir,{recursive:true,force:true}))
+  const env={LITE_QA_RECEIPTS_DIR:qaDir,GITHUB_SHA:sha,GITHUB_REF:'refs/heads/lite/portable-test',GITHUB_EVENT_NAME:'push'}, zips=[]
   for(const id of ['lite-image','lite-media'])for(const target of ['windows-x64','macos-arm64']){
     const name=archiveName(profile(id),target,sha)+'.zip',zip=path.join(dir,name),bytes=Buffer.from('synthetic archive '+id+' '+target)
     const digest=require('node:crypto').createHash('sha256').update(bytes).digest('hex')
     write(zip,bytes);write(zip+'.sha256',digest+'  '+name+'\n')
     const meta={filename:name,sourceSha:sha,profile:id,target,sha256:digest,archiveBytes:bytes.length,nativeExtractedAcceptance:'passed'}
+    const summary=JSON.stringify(nativeFixture(id,target==='windows-x64'?'win32':'darwin',target==='windows-x64'?'x64':'arm64').receipt)
+    write(path.join(qaDir,'qa-'+id+'-'+target+'-'+sha,'summary.json'),summary)
+    meta.acceptanceReceiptSHA256=require('node:crypto').createHash('sha256').update(summary).digest('hex')
     if(target==='windows-x64'){
       const folder=archiveFolder(profile(id),target)
       const pathBudget=require('./windows-consumer-paths.cjs').windowsConsumerPathBudget([{path:folder,directory:true},{path:folder+'/app.exe',directory:false}],profile(id),sha)
       meta.extractedBytes=bytes.length
       meta.windowsConsumerExtraction={powerShellBuiltIn:true,explorerBuiltIn:true,files:1,directories:0,bytes:bytes.length,treeSha256:digest,nativeLaunchSource:'explorer',testedPathPrefixChars:{powerShell:104,explorer:104},pathBudget}
     }
+    if(target==='macos-arm64'){meta.extractedBytes=bytes.length;meta.macConsumerExtraction={nativeLaunchSource:'ditto',bytes:bytes.length,files:42,links:5,directories:12,treeSha256:digest}}
     write(zip.slice(0,-4)+'.json',JSON.stringify(meta))
     zips.push(zip)
   }
@@ -126,7 +147,7 @@ test('draft includes exactly four verified ZIP attachments, keeps checksum input
     assert.ok(notes.includes(r.sha256));assert.ok(notes.includes(String(r.archiveBytes)));assert.ok(fs.existsSync(zip+'.sha256'))
   }
 })
-for(const bad of ['changed ZIP bytes','wrong SHA256 file','wrong source revision','failed native QA','wrong size','missing metadata','extra stale ZIP','unapproved branch','non-push event','invalid revision'])test('reject before draft: '+bad,async t=>{
+for(const bad of ['changed ZIP bytes','wrong SHA256 file','wrong source revision','failed native QA','wrong size','raw acceptance hashes differ','raw acceptance missing','rehashed nonpassing native evidence','rehashed other-candidate native evidence','missing metadata','extra stale ZIP','unapproved branch','non-push event','invalid revision'])test('reject before draft: '+bad,async t=>{
   const {prepareDraftRelease}=require('./release-draft.cjs'), f=draftFixture(t)
   const zip=f.zips[0],meta=zip.slice(0,-4)+'.json'
   const changeMetadata=patch=>write(meta,JSON.stringify({...JSON.parse(fs.readFileSync(meta,'utf8')),...patch}))
@@ -136,6 +157,14 @@ for(const bad of ['changed ZIP bytes','wrong SHA256 file','wrong source revision
     case 'wrong source revision': changeMetadata({sourceSha:'2'.repeat(40)});break
     case 'failed native QA':changeMetadata({nativeExtractedAcceptance:'failed'});break
     case 'wrong size':changeMetadata({archiveBytes:999});break
+    case 'raw acceptance hashes differ':changeMetadata({acceptanceReceiptSHA256:'a'.repeat(64)});break
+    case 'raw acceptance missing':fs.unlinkSync(path.join(f.env.LITE_QA_RECEIPTS_DIR,'qa-lite-image-windows-x64-'+sha,'summary.json'));break
+    case 'rehashed nonpassing native evidence':
+    case 'rehashed other-candidate native evidence':{
+      const raw=path.join(f.env.LITE_QA_RECEIPTS_DIR,'qa-lite-image-windows-x64-'+sha,'summary.json'),receipt=JSON.parse(fs.readFileSync(raw))
+      if(bad.includes('nonpassing'))receipt.checks[0].status='failed';else receipt.sourceSha='2'.repeat(40)
+      const bytes=JSON.stringify(receipt);write(raw,bytes);changeMetadata({acceptanceReceiptSHA256:require('node:crypto').createHash('sha256').update(bytes).digest('hex')});break
+    }
     case 'missing metadata':fs.unlinkSync(meta);break
     case 'extra stale ZIP':write(path.join(f.dir,'past-build.zip'));break
     case 'unapproved branch':f.env.GITHUB_REF='refs/heads/main';break
@@ -165,5 +194,16 @@ for(const bad of ['missing extraction','missing powershell','missing explorer','
     case 'wrong scenario prefix':b.scenarios[0].prefixCodeUnits++;break
   }
   write(meta,JSON.stringify(r));await assert.rejects(()=>prepareDraftRelease(f.dir,f.env),/Invalid Windows built-in extraction receipt/)
+  assert.ok(!fs.existsSync(path.join(f.dir,'release-notes.md')))
+})
+
+for(const bad of ['source','bytes','links','digest'])test('refuse incomplete macOS bundle extraction receipt: '+bad,async t=>{
+  const {prepareDraftRelease}=require('./release-draft.cjs'),f=draftFixture(t),meta=f.zips[1].slice(0,-4)+'.json'
+  const r=JSON.parse(fs.readFileSync(meta,'utf8'))
+  if(bad==='source')delete r.macConsumerExtraction
+  else if(bad==='bytes')r.macConsumerExtraction.bytes++
+  else if(bad==='links')r.macConsumerExtraction.links=0
+  else r.macConsumerExtraction.treeSha256='invalid'
+  write(meta,JSON.stringify(r));await assert.rejects(()=>prepareDraftRelease(f.dir,f.env),/Invalid macOS bundle extraction receipt/)
   assert.ok(!fs.existsSync(path.join(f.dir,'release-notes.md')))
 })

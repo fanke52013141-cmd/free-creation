@@ -1,26 +1,8 @@
-// F9（三）项目节点可见集：读/写 GUI「工作台节点设置」保存的 workspaceProfile。
-//
-// 为什么需要外部读写：本轮修复过"外部 project.create 默认少 8 类节点"（台账 34）——
-// 可见集直接决定调色板里有哪些节点，Agent 必须能解释"某个节点为什么不在面板里"，
-// 也必须能按用户意图调整。
-//
-// 口径：
-// - 读取走 projects.repo.openProject（与 GUI 打开项目同一条读路径，含旧配置归一化）；
-//   旧项目从未保存过配置时返回 profile=null + source=legacy-all-visible（运行时按
-//   "显示全部当前可创建节点"解释），不伪造成 general 预设。
-// - 写入只接受当前可创建类型（allWorkspaceProfile()：Active 集 ∩ 非发行版裁剪），
-//   未知/退役/重复/空集合由执行层显式拒绝并给稳定错误码；
-//   落盘走 projects.repo.saveWorkspaceProfile（正式保存机制：锁 + tmp/rename + 索引更新），
-//   随后重读项目核对，避免"回执说保存了但文件没变"。
-// - 写入不推进 graphVersion（与 GUI 同语义：可见集是工作台配置，不是图内容）。
+// 所有项目显示全部可创建节点，旧配置只供兼容读取。
 import type { WorkspaceProfile } from '../../shared/workspace-profile'
-import { WORKSPACE_NODE_SET_REVISION, allWorkspaceProfile } from '../../shared/workspace-profile'
+import { allWorkspaceProfile } from '../../shared/workspace-profile'
 import { DesktopAccessError } from './desktop'
 import * as projects from '../store/projects.repo'
-
-export interface ProjectSettingsContext {
-  activeProjectId: () => string | null
-}
 
 function refuse(code: string, detail?: string): never {
   throw new DesktopAccessError(code, false, `node-visibility:${detail ?? code}`)
@@ -75,7 +57,7 @@ function getVisibility(input: Record<string, unknown>): unknown {
       source: 'legacy-all-visible' as const
     }
   }
-  const effective = saved.visibleNodeTypeIds.filter((type) => creatableSet.has(type))
+  const effective = creatable
   const savedButNotCreatable = saved.visibleNodeTypeIds.filter((type) => !creatableSet.has(type))
   return {
     ...base,
@@ -87,7 +69,7 @@ function getVisibility(input: Record<string, unknown>): unknown {
   }
 }
 
-function setVisibility(input: Record<string, unknown>, context: ProjectSettingsContext): unknown {
+function setVisibility(input: Record<string, unknown>): unknown {
   const projectId = projectIdOf(input)
   const before = projects.openProject(projectId)
   if (!before) refuse('NOT_FOUND', 'project')
@@ -106,21 +88,10 @@ function setVisibility(input: Record<string, unknown>, context: ProjectSettingsC
   }
   if (duplicates.length > 0)
     refuse('DUPLICATE_NODE_TYPE', [...new Set(duplicates)].slice(0, 5).join(','))
-  // 按当前可创建顺序归一：调色板顺序稳定，回执与文件内容可逐字节比较。
-  const ordered = creatable.filter((type) => seen.has(type))
-  const presetId: WorkspaceProfile['presetId'] =
-    ordered.length === creatable.length ? 'all' : 'custom'
-  // 显式写入必须按请求原样保存：携带当前节点集版本，避免共享 normalize 因为
-  // "版本落后"把新节点（如 timeline）静默补回用户刚下掉的集合。GUI 对话框不传版本号，
-  // 走的是"补新节点"的旧口径；外部显式集合是精确替换，两者在文件里的结果都可能出现，
-  // 但外部回执给出 added/removed，不会静默改用户意图。
-  const profile: WorkspaceProfile = {
-    schemaVersion: 1,
-    presetId,
-    visibleNodeTypeIds: ordered,
-    nodeSetRevision: WORKSPACE_NODE_SET_REVISION
-  }
-  const previous = before.workspaceProfile?.visibleNodeTypeIds ?? creatable
+  if (seen.size !== creatable.length) refuse('ALL_NODES_REQUIRED', 'all-creatable-nodes-required')
+  const profile = allWorkspaceProfile()
+  const ordered = profile.visibleNodeTypeIds
+  const previous = creatable
   let meta
   try {
     // 正式保存机制：写锁 + tmp/rename + 索引更新时间；不推进 graphVersion。
@@ -150,22 +121,20 @@ function setVisibility(input: Record<string, unknown>, context: ProjectSettingsC
     visibleCount: savedIds.length,
     added: savedIds.filter((type) => !previousSet.has(type)),
     removed: previous.filter((type) => !savedSet.has(type)),
-    // 画布打开时 GUI 持有一份内存配置：必须重开项目才能看到新可见集（如实告知）。
-    desktopReloadRequired: context.activeProjectId() === projectId
+    desktopReloadRequired: false
   }
 }
 
 /** project.nodeVisibility.* 的统一入口。 */
 export function runProjectSettingsOperation(
   operation: string,
-  input: Record<string, unknown>,
-  context: ProjectSettingsContext
+  input: Record<string, unknown>
 ): unknown {
   switch (operation) {
     case 'project.nodeVisibility.get':
       return getVisibility(input)
     case 'project.nodeVisibility.set':
-      return setVisibility(input, context)
+      return setVisibility(input)
     default:
       throw new DesktopAccessError('UNSUPPORTED_OPERATION', false, 'project-settings-dispatch')
   }

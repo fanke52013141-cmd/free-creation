@@ -14,11 +14,14 @@ describe('覆盖层点击外部关闭', () => {
     expect(provider).toMatch(/<ModalShell\s[^>]*className="gw-model-picker-dialog"[^>]*onClose=\{closeModelPicker\}/)
   })
 
-  it('模型目录隔离遮罩点击，底栏搜索只隔离自身的指针事件', () => {
-    const catalog = read('src/renderer/src/gateway/ModelCatalogPanel.tsx')
+  it('模型目录只嵌在供应商弹窗内，底栏搜索只隔离自身的指针事件', () => {
+    const catalog = read('src/renderer/src/gateway/ModelCatalogEditor.tsx')
     const search = read('src/renderer/src/canvas/SearchPalette.tsx')
-    expect(catalog).toContain('<ModalShell')
-    expect(catalog).toContain('bodyClassName="modal-shell-body--flush"')
+    expect(catalog).not.toContain('<ModalShell')
+    expect(read('src/renderer/src/App.tsx')).not.toContain('<ModelCatalogPanel')
+    const store = read('src/renderer/src/stores/gateway.ts')
+    expect(store).not.toMatch(/catalogOpen|openCatalog/)
+    expect(read('src/renderer/src/gateway/ProviderSettingsPanel.tsx')).not.toContain('模型管理与验证')
     expect(search).toContain('onPointerDown={(event) => stopEventPropagation(event)}')
     expect(search).toContain("document.addEventListener('pointerdown', dismiss, true)")
     expect(search).toMatch(/role="search"\s+aria-label="全局搜索"/)

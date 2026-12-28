@@ -1,6 +1,6 @@
 'use strict'
 const fs=require('node:fs'), {join,basename}=require('node:path'), {execFileSync}=require('node:child_process')
-const {profile,archiveName}=require('./profiles.cjs'), {fileDigest}=require('./archive.cjs')
+const {profile,archiveName}=require('./profiles.cjs'), {fileDigest,checkReceipt}=require('./archive.cjs')
 const {windowsConsumerRoots,WINDOWS_FILE_PATH_LIMIT,WINDOWS_DIRECTORY_PATH_LIMIT}=require('./windows-consumer-paths.cjs')
 
 function assertWindowsConsumerReceipt(r,p,sha){
@@ -37,7 +37,21 @@ async function prepareDraftRelease(dir='lite-delivery',env=process.env){
     const r=JSON.parse(fs.readFileSync(metadata,'utf8')), actual=await fileDigest(zip)
     if(r.sourceSha!==sha || r.profile!==id || r.target!==platform || r.filename!==name+'.zip' || r.nativeExtractedAcceptance!=='passed' ||
        r.sha256!==actual || r.archiveBytes!==fs.statSync(zip).size || fs.readFileSync(checksum,'utf8').trim()!==actual+'  '+name+'.zip') throw Error('Invalid artifact: '+name)
+    // Downloaded separately from the same workflow run, never trust just the
+    // 'passed' flag carried beside the ZIP. Re-check its original native proof.
+    const raw=join(env.LITE_QA_RECEIPTS_DIR||'lite-raw-qa','qa-'+id+'-'+platform+'-'+sha,'summary.json')
+    if(!fs.lstatSync(raw).isFile() || r.acceptanceReceiptSHA256!==await fileDigest(raw))throw Error('Native receipt hash mismatch: '+name)
+    const proof=JSON.parse(fs.readFileSync(raw,'utf8'))
+    if(proof.sourceSha!==sha)throw Error('Native receipt belongs to another source revision: '+name)
+    checkReceipt(proof,profile(id),platform==='windows-x64'?'win32':'darwin',platform==='windows-x64'?'x64':'arm64')
     if(platform==='windows-x64')assertWindowsConsumerReceipt(r,profile(id),sha)
+    else {
+      const v=r.macConsumerExtraction
+      if(v?.nativeLaunchSource!=='ditto'||!Number.isSafeInteger(v.files)||v.files<1||
+         !Number.isSafeInteger(v.links)||v.links<1||!Number.isSafeInteger(v.directories)||v.directories<1||
+         !Number.isSafeInteger(v.bytes)||v.bytes<=0||v.bytes!==r.extractedBytes||
+         !/^[0-9a-f]{64}$/.test(v.treeSha256||''))throw Error('Invalid macOS bundle extraction receipt: '+r.filename)
+    }
     expected.push(zip,checksum,metadata); archives.push(zip)
     lines.push('| '+id+' | '+platform+' | '+name+'.zip | '+r.archiveBytes+' | `'+r.sha256+'` |')
   }
@@ -45,7 +59,7 @@ async function prepareDraftRelease(dir='lite-delivery',env=process.env){
   if(received.length!==expected.length||expected.some(f=>!received.includes(basename(f)))) throw Error('Unexpected or duplicate candidate attachments')
   lines.push('','下载区仅提供四个 ZIP；每包 SHA256 已在上表列出，原始验收收据及 .sha256 继续保留在同提交的 Actions artifacts。')
   lines.push('','Windows：只下载本页对应 FC-Win-Image-…zip 或 FC-Win-Media-…zip（均为 x64），不要下载 Actions 的外层压缩包。在文件资源管理器右键选择「全部解压缩」，等待完整解压，再打开 FC-Image 或 FC-Media 文件夹双击同名 Free Creation Lite Image.exe 或 Free Creation Lite Media.exe。不要在压缩包预览中双击 exe、也不要只复制 exe。Mac（Apple 芯片）：解压后打开同名目录内的 Free Creation Lite Image.app 或 Free Creation Lite Media.app，可将整个 .app 拖到“应用程序”。无需单独安装运行库。')
-  lines.push('','Windows 两个包通过系统内置 PowerShell/资源管理器分别完整解压和逐文件校验，并从资源管理器解包目录启动验收；其他平台从 ZIP 解包后在目标系统运行内测。不代表所有付费供应商实单测试。Windows 未签名，macOS 为 ad hoc 签名、未经公证；不适用于 Intel Mac/iOS。不得据此认定具备公开商业分发授权。')
+  lines.push('','Windows 两个包通过系统内置 PowerShell/资源管理器分别完整解压和逐文件校验，并从资源管理器解包目录启动验收；Mac 包经系统 ditto 解压，核对全部文件内容、软链接和可执行权限后启动验收。不代表所有付费供应商实单测试。Windows 未签名，macOS 为 ad hoc 签名、未经公证；不适用于 Intel Mac/iOS。不得据此认定具备公开商业分发授权。')
   const notes=join(dir,'release-notes.md');fs.writeFileSync(notes,lines.join('\n')+'\n',{flag:'wx'})
   // Never overwrite a published tag or replace an existing asset.
   return ['release','create',tag,'--draft','--target',sha,'--title','Free Creation Lite · '+sha.slice(0,12),'--notes-file',notes,...archives]

@@ -9,7 +9,7 @@ export interface MigrationDatabase {
   prepare?(sql: string): { all(): unknown[] }
 }
 
-export const DB_SCHEMA_VERSION = 48
+export const DB_SCHEMA_VERSION = 51
 
 const migrations: ReadonlyArray<(database: MigrationDatabase) => void> = [
   (database) => {
@@ -772,6 +772,34 @@ const migrations: ReadonlyArray<(database: MigrationDatabase) => void> = [
         created_at INTEGER NOT NULL,
         PRIMARY KEY (project_id, restore_id)
       );
+    `
+  ),
+  // M49: official definitions ship with the application. Keep only local, version-bound
+  // edits or hiding decisions so a newer official definition is never overwritten by stale data.
+  (database) => database.exec(
+    `
+      CREATE TABLE official_flow_overrides (
+        template_id TEXT NOT NULL,
+        template_version INTEGER NOT NULL,
+        name TEXT,
+        payload TEXT,
+        hidden INTEGER NOT NULL DEFAULT 0 CHECK (hidden IN (0, 1)),
+        updated_at INTEGER NOT NULL,
+        PRIMARY KEY (template_id, template_version)
+      );
+    `
+  ),
+  // M50: operation time is independent of automated snapshot writes.
+  (database) => database.exec(`
+    ALTER TABLE projects ADD COLUMN last_operated_at INTEGER;
+    UPDATE projects SET last_operated_at = updated_at;
+  `),
+  // M51: 本地资源收藏星标（可空时间戳，默认 NULL=未收藏）。
+  // 属于用户库内筛选状态，不改 updated_at、不生成修订、不写入 .canvaslib 资产包。
+  (database) => database.exec(
+    `
+      ALTER TABLE library_resources ADD COLUMN favorite_at INTEGER;
+      CREATE INDEX IF NOT EXISTS idx_library_resources_favorite ON library_resources(archived_at, favorite_at);
     `
   )
 

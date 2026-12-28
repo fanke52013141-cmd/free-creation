@@ -85,6 +85,12 @@ export const aiProcessExecutor = async (
       reason: `功能 text.process 尚未绑定已验证文本模型${resolution.reason ? `：${resolution.reason}` : ''}`
     }
   const option = resolution.option
+  if (images.length && option.model.imageInput === false)
+    return {
+      status: 'failed',
+      reason: '所选 AI 处理模型未通过图片输入验证。请在「模型供应商」对应模型的「高级」中验证识图能力，或更换绑定的模型。',
+      diagnosticPhase: 'capability'
+    }
   if (pin && option.key !== pin.expectedModelKey)
     return {
       status: 'failed',

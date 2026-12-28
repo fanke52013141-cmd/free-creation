@@ -125,10 +125,10 @@ export async function runProviderAdminOperation(
       specId: input.specId as never,
       baseURL: input.baseUrl as string,
       ...(typeof input.apiKey === 'string' ? { apiKey: input.apiKey } : {}),
-      models: ((input.models as Array<{ id: string; name?: string }> | undefined) ?? []).map(
+      models: ((input.models as Array<{ id: string; name?: string; chatSettings?: import('@free-creation/model-contracts').ChatModelSettings }> | undefined) ?? []).map(
         (model) => {
           const entry = cliMediaEntry(cliProtocol, model.id)
-          return { id: model.id, name: model.name ?? entry?.name ?? model.id, modality: entry?.modality ?? 'text' }
+          return { id: model.id, name: model.name ?? entry?.name ?? model.id, modality: entry?.modality ?? 'text', chatSettings: model.chatSettings }
         }
       ) as never
     })

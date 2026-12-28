@@ -1,5 +1,6 @@
 import { legacyCategory, planResourceNodes, type LibraryNodePlan } from '@shared/library/blueprint'
 import type { LibraryResourceDetail } from '@shared/library/types'
+import { recipeVariableLabel } from './recipe-metadata'
 
 export function missingRecipeVariables(
   detail: LibraryResourceDetail,
@@ -26,7 +27,13 @@ export function resourceReusePreview(
   values: Record<string, Record<string, string>>
 ): { nodes: LibraryNodePlan[]; fileCount: number; revision: number } {
   const missing = missingRecipeVariables(detail, ids, values)
-  if (missing.length) throw new Error(`请填写变量：${missing.map((item) => item.name).join('、')}`)
+  if (missing.length) {
+    const labels = [...new Set(missing.map((item) => {
+      const component = detail.components.find((c) => c.id === item.componentId)
+      return recipeVariableLabel(component?.metadata ?? {}, item.name)
+    }))]
+    throw new Error(`请填写：${labels.join('、')}`)
+  }
   const category = detail.category ?? legacyCategory(detail.formPreset, detail.components)
   const nodes = planResourceNodes(category, detail.components, detail.selectedTitle, ids, values)
   return {

@@ -8,8 +8,7 @@ import {
   createChatConversation,
   editChatMessage,
   parseChat,
-  pinChatReply,
-  releaseChatReply,
+  renameChatConversation,
   selectChatConversation,
   serializeChat,
   updateActiveChatConversation,
@@ -70,19 +69,6 @@ function deleteConversation(data: ChatData, sessionId: string): ChatData | null 
   return selectChatConversation(next, fallback!.id)
 }
 
-function renameConversation(data: ChatData, sessionId: string, title: string): ChatData | null {
-  const conversations = chatConversations(data)
-  if (!conversations.some((conversation) => conversation.id === sessionId)) return null
-  return {
-    ...data,
-    conversations: conversations.map((conversation) =>
-      conversation.id === sessionId
-        ? { ...conversation, title: title.trim(), updatedAt: Date.now() }
-        : conversation
-    )
-  }
-}
-
 /** 按顺序应用 chat.* 操作；任何失败返回带序号的稳定错误码。
  *
  * 附件的外部输入只有 mediaId：main 预检解析出的项目相对路径与 MIME 经桌面载荷
@@ -127,25 +113,13 @@ export function planChatPatch(
         break
       }
       case 'chat.session.rename': {
-        const renamed = renameConversation(data, op.sessionId, op.title)
+        if (!op.title.trim()) return fail(index, 'INVALID_INPUT')
+        const renamed = renameChatConversation(data, op.sessionId, op.title)
         if (!renamed) return fail(index, 'SESSION_NOT_FOUND')
         data = renamed
         break
       }
-      case 'chat.delivery.pin': {
-        const pinned = pinChatReply(data, op)
-        if (!pinned) return fail(index, 'CHAT_DELIVERY_STALE_OR_UNAVAILABLE')
-        data = pinned
-        break
-      }
-      case 'chat.delivery.release': {
-        const released = releaseChatReply(data, op.versionId)
-        if (!released) return fail(index, 'CHAT_DELIVERY_STALE_OR_UNAVAILABLE')
-        data = released
-        break
-      }
       case 'chat.session.delete': {
-        if (data.delivery?.sessionId === op.sessionId) return fail(index, 'CHAT_DELIVERY_IN_USE')
         const removed = deleteConversation(data, op.sessionId)
         if (!removed) return fail(index, 'SESSION_NOT_FOUND')
         data = removed

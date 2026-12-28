@@ -1,4 +1,5 @@
 import type {
+  ChatCheck,
   Connection,
   ModelDefinition,
   ModelOperation,
@@ -16,6 +17,7 @@ export interface ProviderValidationRequest {
   model: ModelDefinition
   target: ModelTarget
   operation: ModelOperation
+  chatCheck?: ChatCheck
   secret: string
   signal?: AbortSignal
   /** Local paid CLI validation: call again immediately before the one upstream write. */

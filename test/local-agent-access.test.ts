@@ -1,3 +1,4 @@
+import { publishedTextFlow } from './fixtures/published-text-flow'
 import { ACTIVE_NODE_TYPE_IDS } from '../src/shared/types'
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
@@ -22,10 +23,11 @@ import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import AdmZip from 'adm-zip'
 vi.mock('electron', () => ({ app: undefined }))
 import { closeDb, getDb, getDataDir } from '../src/main/store/db'
-import { createProject, hasSavedProjectSnapshot, openProject, saveProject } from '../src/main/store/projects.repo'
+import { createProject, hasSavedProjectSnapshot, markProjectOperated, openProject, saveProject } from '../src/main/store/projects.repo'
 import { publishSkillCatalogAccess } from '../src/main/agent-access/skill-catalog-ops'
 import { SkillCatalogStore } from '../src/main/skill-catalog'
 import { PiCapabilityService } from '../src/main/pi-capabilities/service'
+import { isOfficialFlowId } from '../src/shared/official-flows'
 import { listWorkflowTemplates, saveWorkflowTemplate } from '../src/main/store/workspace-state.repo'
 import { LocalAccessService } from '../src/main/agent-access/service'
 import { setGatewayEventSink } from '../src/main/diagnostics/gateway-events'
@@ -136,6 +138,36 @@ describe('local Agent vertical slice', () => {
     expect(JSON.parse(result.stdout)).toEqual(JSON.parse(JSON.stringify({
       apiVersion: 1, operations: operationDirectory(), nodes: nodeAccessDirectory()
     })))
+  }, 100000)
+
+  it('CLI 和 MCP 使用同一节点流写入契约，拒绝缺少来源的请求', async () => {
+    const cliPath = currentCli()
+    const file = join(directory, 'invalid-flow-input.json')
+    const args = { input: {}, idempotencyKey: key() }
+    writeFileSync(file, JSON.stringify(args))
+    const client = new Client({ name: 'flow-list', version: '1' }, { capabilities: {} })
+    const transport = new StdioClientTransport({
+      command: process.execPath,
+      args: [cliPath, 'mcp', 'serve', '--profile', 'full', '--data-dir', directory],
+      env: { ELECTRON_RUN_AS_NODE: '1' }, stderr: 'pipe'
+    })
+    try {
+      await client.connect(transport)
+      const { tools } = await client.listTools()
+      for (const operation of ['node.library.duplicate', 'composite.expand']) {
+        const name = operation.replaceAll('.', '_')
+        expect(tools.find(tool => tool.name === name)?.annotations?.readOnlyHint).toBe(false)
+        const cli = spawnSync(process.execPath, [
+          cliPath, ...operation.split('.'), '--input-file', file, '--data-dir', directory
+        ], { env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' }, encoding: 'utf8', windowsHide: true, timeout: 30000 })
+        expect(cli.status).toBe(2)
+        expect(JSON.parse(cli.stdout)).toMatchObject({ error: { code: 'INVALID_INPUT' } })
+        const result = await client.callTool({ name, arguments: args })
+        expect(result.structuredContent).toMatchObject({ error: { code: 'INVALID_INPUT' } })
+      }
+    } finally {
+      await client.close()
+    }
   }, 100000)
 
   it('exposes the read-only skill catalog at real CLI and MCP versioned boundaries', async () => {
@@ -438,6 +470,28 @@ describe('local Agent vertical slice', () => {
       expect(replay.structuredContent).toMatchObject({data:copied})
       expect(openProject(target.id)?.nodes).toHaveLength(info.nodeCount)
       expect(blueprintDesktop.calls.map(c=>c.action)).toEqual(['graph-patch'])
+
+      const { publishCompositeVersion } = await import('../src/main/store/composite.repo')
+      const { record } = await publishCompositeVersion(publishedTextFlow())
+      for (const [operation, input] of [
+        ['node.library.duplicate', { entryId }],
+        ['composite.expand', {
+          projectId: target.id, capabilityId: record.capabilityId,
+          version: record.version, expectedGraphVersion: openProject(target.id)!.meta.graphVersion
+        }]
+      ] as const) {
+        const request = { input, idempotencyKey: key() }
+        writeFileSync(searchFile, JSON.stringify(request))
+        const result = await runCli(operation.split('.'), searchFile)
+        expect(result.code, result.output).toBe(0)
+        const receipt = JSON.parse(result.output).data
+        const same = await client.callTool({ name: operation.replaceAll('.', '_'), arguments: request })
+        expect(same.isError).toBe(false)
+        expect(same.structuredContent).toMatchObject({ data: receipt })
+      }
+      expect(openProject(target.id)?.nodes).toHaveLength(info.nodeCount + 1)
+      expect(blueprintDesktop.calls.map(c => c.action)).toEqual(['graph-patch', 'graph-patch'])
+      expect(listWorkflowTemplates().filter(item => !isOfficialFlowId(item.id) && item.name === info.name + '副本')).toHaveLength(1)
     } finally {
       await client.close()
       await transport.close()
@@ -536,7 +590,7 @@ describe('local Agent vertical slice', () => {
     expect(saved.status).toBe('completed')
     expect(saved.data).toMatchObject({ name: '我的角色设计助手', nodeCount: 1 })
     expect((await call('node.library.save', saveInput, saveKey)).data).toEqual(saved.data)
-    const templates = listWorkflowTemplates()
+    const templates = listWorkflowTemplates().filter(entry => !isOfficialFlowId(entry.id))
     expect(templates).toHaveLength(1)
     expect(JSON.stringify(templates)).not.toContain('private-chat-history-and-attachment')
     expect(JSON.stringify(templates)).toContain('private-instructions')
@@ -1014,6 +1068,20 @@ describe('local Agent vertical slice', () => {
       error: { code: 'RESOURCE_BUSY', phase: 'recovery-ownership' }
     })
     expect(active).toBe(current.id)
+  })
+
+  it('filters project names and pages by operation time without reordering on background saves', async () => {
+    const first = createProject('镜头 Ａ')
+    const second = createProject('镜头 B')
+    createProject('素材')
+    const recent = Date.now() + 30_000
+    markProjectOperated(first.id, recent)
+    markProjectOperated(second.id, recent - 1000)
+    expect(saveProject({ id: second.id, expectedGraphVersion: 0 })).toEqual({ graphVersion: 1 })
+    expect((await call('project.list', { query: '镜头', sort: 'last-operated-asc', limit: 1 })).data)
+      .toMatchObject({ total: 2, projects: [{ id: second.id, lastOperatedAt: recent - 1000 }] })
+    expect((await call('project.list', { query: 'a', sort: 'last-operated-asc' })).data)
+      .toMatchObject({ total: 1, projects: [{ id: first.id, lastOperatedAt: recent }] })
   })
 
   it('opens through the desktop and does not replay an unknown handshake', async () => {

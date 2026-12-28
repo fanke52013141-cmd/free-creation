@@ -1,3 +1,4 @@
+import { ReasoningEffortSchema } from '@free-creation/model-contracts'
 // 聊天数据解析（从 renderer/nodes/chatData.ts 移入共享层，纯函数无环境依赖）
 import type { ChatMessage } from '../types'
 import { parseChatImageSkill, type ChatImageSkillSettings } from '../chat-image-skill'
@@ -22,22 +23,14 @@ export interface ChatConversation {
   updatedAt: number
 }
 
-export interface ChatDelivery {
-  readonly versionId: string
-  readonly sessionId: string
-  readonly content: string
-}
-
 export interface ChatData {
-  /** 节点级下游快照：后续会话切换、编辑和重新生成均不隐式替换。 */
-  delivery?: ChatDelivery
   system: string
   modelKey: string
   messages: ChatMessage[]
   temperature: number
   maxTokens: number
   /** 推理模型的思考强度；普通模型会忽略此配置。 */
-  reasoningEffort?: 'off' | 'high'
+  reasoningEffort?: import('@free-creation/model-contracts').ReasoningEffort | 'default'
   documents?: ChatDocument[]
   summary?: string
   autoCompress?: boolean
@@ -108,27 +101,8 @@ function metadataFrom(message: Record<string, unknown>): Partial<ChatMessage> {
     ...(agentSteps.length ? { agentSteps } : {}),
     ...(message.completion === 'streaming' || message.completion === 'complete'
       ? { completion: message.completion }
-      : {}),
-    ...(typeof message.deliveryVersion === 'string'
-      ? { deliveryVersion: message.deliveryVersion }
       : {})
   }
-}
-
-function deliveryFrom(value: unknown): ChatDelivery | undefined {
-  if (!value || typeof value !== 'object') return
-  const { versionId, sessionId, content } = value as Record<string, unknown>
-  if (
-    typeof versionId !== 'string' ||
-    !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(versionId) ||
-    typeof sessionId !== 'string' ||
-    !sessionId ||
-    sessionId.length > 80 ||
-    typeof content !== 'string' ||
-    !content.trim()
-  )
-    return
-  return { versionId, sessionId, content }
 }
 
 function messagesFrom(value: unknown): ChatMessage[] {
@@ -244,7 +218,6 @@ export function parseChat(text: string): ChatData {
     }
     const messages = messagesFrom(value.messages)
     const documents = documentsFrom(value.documents)
-    const delivery = deliveryFrom(value.delivery)
     const conversations = conversationsFrom(value.conversations)
     const activeConversationId =
       typeof value.activeConversationId === 'string' &&
@@ -259,7 +232,6 @@ export function parseChat(text: string): ChatData {
       activeConversation.documents = documents
     }
     return {
-      ...(delivery ? { delivery } : {}),
       system: typeof value.system === 'string' ? value.system : '',
       modelKey: typeof value.modelKey === 'string' ? value.modelKey : '',
       // Keep top-level fields in sync with the active conversation.  They are
@@ -268,7 +240,7 @@ export function parseChat(text: string): ChatData {
       messages: activeConversation?.messages ?? messages,
       temperature: typeof value.temperature === 'number' ? value.temperature : 0.7,
       maxTokens: typeof value.maxTokens === 'number' ? value.maxTokens : 4096,
-      reasoningEffort: value.reasoningEffort === 'off' ? 'off' : 'high',
+      reasoningEffort: value.reasoningEffort === 'default' ? 'default' : ReasoningEffortSchema.safeParse(value.reasoningEffort).data ?? 'high',
       documents: activeConversation ? (activeConversation.documents ?? []) : documents,
       summary: activeConversation
         ? (activeConversation.summary ?? '')
@@ -429,7 +401,25 @@ export function updateChatDocuments(data: ChatData, documents: ChatDocument[]): 
   return updateActiveChatConversation({ ...data, documents }, activeChatConversation(data).messages)
 }
 
-export function canPinChatReply(message?: ChatMessage): boolean {
+export function renameChatConversation(
+  data: ChatData,
+  sessionId: string,
+  title: string
+): ChatData | null {
+  const name = title.trim()
+  const conversations = chatConversations(data)
+  const conversation = conversations.find(item => item.id === sessionId)
+  if (!name || name.length > 120 || !conversation) return null
+  if (name === conversation.title) return data
+  return {
+    ...data,
+    conversations: conversations.map(item => item.id === sessionId
+      ? { ...item, title: name, updatedAt: Math.max(Date.now(), item.updatedAt + 1) }
+      : item)
+  }
+}
+
+export function isCompletedChatReply(message?: ChatMessage): boolean {
   return (
     message?.role === 'assistant' &&
     message.completion !== 'streaming' &&
@@ -438,45 +428,11 @@ export function canPinChatReply(message?: ChatMessage): boolean {
   )
 }
 
-/** 默认输出最近已完成回复；仅显式固定后使用独立快照。 */
+/** 输出当前会话最近完成的回复。 */
 export function chatOutputText(data: ChatData): string {
-  if (data.delivery) return data.delivery.content
   return (
-    activeChatConversation(data).messages.slice().reverse().find(canPinChatReply)?.content ?? ''
+    activeChatConversation(data).messages.slice().reverse().find(isCompletedChatReply)?.content ?? ''
   )
-}
-
-export function pinChatReply(
-  data: ChatData,
-  target: {
-    sessionId: string
-    index: number
-    expectedUpdatedAt: number
-    expectedVersion: string | null
-  }
-): ChatData | null {
-  const session = activeChatConversation(data)
-  const message = session.messages[target.index]
-  if (
-    target.sessionId !== session.id ||
-    target.expectedUpdatedAt !== session.updatedAt ||
-    target.expectedVersion !== (data.delivery?.versionId ?? null) ||
-    !canPinChatReply(message)
-  )
-    return null
-  if (data.delivery && message.deliveryVersion === data.delivery.versionId) return data
-  const versionId = crypto.randomUUID()
-  const messages = session.messages.slice()
-  messages[target.index] = { ...message, deliveryVersion: versionId }
-  return {
-    ...updateActiveChatConversation(data, messages),
-    delivery: { versionId, sessionId: session.id, content: message.content }
-  }
-}
-
-export function releaseChatReply(data: ChatData, versionId: string): ChatData | null {
-  if (!versionId || versionId !== data.delivery?.versionId) return null
-  return { ...data, delivery: undefined }
 }
 
 export function serializeChat(data: ChatData): string {

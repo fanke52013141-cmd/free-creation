@@ -3,31 +3,33 @@
 // chooser as the reported incident. Local deterministic endpoint; no paid calls.
 const assert=require('node:assert/strict'),http=require('node:http'),fs=require('node:fs'),path=require('node:path')
 const crypto=require('node:crypto')
+const {settings,newProvider}=require('./settings-navigation.cjs')
 const {until}=require('./gateway.cjs'),{assetPath}=require('./native-utils.cjs')
 const provider='QA chat image input',textModel='fc-qa-text-only',visionModel='fc-qa-vision',fake='not-a-credential-local-fixture'
 const png=Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAEUlEQVR4nGPgMD6AFTEMLQkAVzA+wcaVlFEAAAAASUVORK5CYII=','base64')
 const fileName='qa-blue-square.png',prompt='这是什么？',answer='FC-VISION: blue square',hello='FC-NEW-SESSION: hello',helloReply='FC-TEXT: hello'
 const failurePrompt='FC-CHAT-RECOVERABLE',retryReply='FC-CHAT-RECOVERED'
 const hash=b=>crypto.createHash('sha256').update(b).digest('hex')
-const baseCounts={textVerified:0,visionVerified:0,visionSent:0,freshText:0,failedText:0,retriedText:0,invalid:0}
+const baseCounts={textVerified:0,visionTextVerified:0,visionVerified:0,visionSent:0,freshText:0,failedText:0,retriedText:0,invalid:0}
 function readRequest(body,c){
   const users=body.messages?.filter(m=>m.role==='user')
   assert.ok(users?.length)
   const content=users.at(-1).content,parts=Array.isArray(content)?content:[],text=typeof content==='string'?content:parts.filter(p=>p.type==='text').map(p=>p.text).join('\n')
   const media=parts.filter(p=>p.type==='image_url')
   assert.equal(body.stream,true)
-  if(body.model===textModel&&text==='Reply with OK.'){
-    assert.equal(users.length,1);assert.equal(body.max_tokens,512);assert.equal(media.length,0);assert.equal(c.textVerified,0);c.textVerified++;return 'OK'
+  if([textModel,visionModel].includes(body.model)&&text==='Reply with OK.'){
+    const label=body.model===textModel?'textVerified':'visionTextVerified'
+    assert.equal(users.length,1);assert.equal(body.max_tokens,512);assert.equal(media.length,0);assert.equal(c[label],0);c[label]++;return 'OK'
   }
   if(body.model===visionModel&&/main color/.test(text)){
     assert.equal(users.length,1);assert.equal(body.max_tokens,512);assert.equal(media.length,1)
     const proof=media[0].image_url.url
-    assert.match(proof,/^data:image\/png;base64,/)
+    assert.equal(proof,'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAYAAABzenr0AAAABHNCSVQICAgIfAhkiAAAAAFzUkdCAK7OHOkAAAAvSURBVFiF7c4xAQAwDIAwNv+eWxl9ggHypqbD/uUcAAAAAAAAAAAAAAAAAACgagEw4wI+0ujnJgAAAABJRU5ErkJggg==','only the disposable synthetic 32px red verification image may be sent')
     assert.notEqual(proof,'data:image/png;base64,'+png.toString('base64'),'model-verification probe must not be the project attachment')
     assert.equal(c.visionVerified,0);c.visionVerified++;return 'red'
   }
   if(body.model===visionModel){
-    assert.equal(c.visionVerified,1);assert.equal(users.length,1);assert.equal(text,prompt);assert.equal(media.length,1)
+    assert.equal(c.visionTextVerified,1);assert.equal(c.visionVerified,1);assert.equal(users.length,1);assert.equal(text,prompt);assert.equal(media.length,1)
     assert.equal(media[0].image_url.url,'data:image/png;base64,'+png.toString('base64'),'must receive exact imported PNG once, not its path/preview')
     assert.equal(c.visionSent,0);c.visionSent++;return answer
   }
@@ -58,29 +60,33 @@ async function fixture(){
   return {base:'http://127.0.0.1:'+server.address().port+'/v1',state:()=>({...counts}),close:()=>new Promise(r=>{server.close(r);server.closeAllConnections()})}
 }
 async function configure(page,local){
-  await page.getByRole('button',{name:'模型设置',exact:true}).click()
-  await page.getByRole('dialog',{name:'模型供应商',exact:true}).getByRole('button',{name:'模型管理与验证',exact:true}).click()
-  const cat=page.getByRole('dialog',{name:'模型管理',exact:true})
-  await cat.getByRole('button',{name:'+ 添加连接',exact:true}).click()
-  await cat.getByLabel('连接名称',{exact:true}).fill(provider)
-  await cat.getByLabel('API 地址',{exact:true}).fill(local.base)
-  await cat.getByLabel('API Key',{exact:true}).fill(fake)
-  await cat.getByRole('button',{name:'保存连接',exact:true}).click()
-  await until(async()=>await cat.getByLabel('API Key',{exact:true}).inputValue()===''&&await cat.getByLabel('模型 ID',{exact:true}).isEnabled(),'new local vision endpoint saved')
-  for(const id of [textModel,visionModel]){
-    await cat.getByLabel('模型 ID',{exact:true}).fill(id)
-    const checkbox=cat.getByLabel('支持图片输入（识图）',{exact:true})
-    if(id===visionModel)await checkbox.check()
-    else assert.equal(await checkbox.isChecked(),false)
-    await cat.getByRole('button',{name:'添加模型',exact:true}).click()
-    const card=cat.locator('.gw-model-card').filter({has:page.locator('strong[title='+JSON.stringify(id)+']')})
-    await card.getByRole('button',{name:'验证模型 '+id,exact:true}).click()
-    const confirm=page.getByRole('dialog',{name:'验证模型「'+id+'」',exact:true})
-    if(id===visionModel)assert.match(await confirm.innerText(),/红色测试图片/)
-    await confirm.getByRole('button',{name:'开始验证',exact:true}).click()
-    await card.locator('.gw-status-verified').filter({hasText:'普通能力：已验证'}).waitFor({timeout:45000})
+  const modal=await settings(page)
+  await newProvider(page,modal,{template:/^中转站 \/ 自定义/u,name:provider,baseURL:local.base,apiKey:fake,
+    models:[{id:textModel,category:'文本'},{id:visionModel,category:'文本'}]})
+  // New model settings: the saved provider owns both editable model rows.
+  // Exercise the actual '高级' declaration, then each separately billable validation.
+  const rows=modal.locator('.gw-provider-model-item')
+  const row=index=>rows.filter({has:page.getByLabel('模型 ID（第 '+(index+1)+' 行）',{exact:true})})
+  async function advanced(r){
+    const details=r.locator('details.gw-model-advanced')
+    if(await details.getAttribute('open')===null)await details.locator('summary').click()
+    await details.getByLabel('流式输出',{exact:true}).waitFor()
+    assert.ok(await details.getByLabel('流式输出',{exact:true}).isChecked())
+    return details
   }
-  await page.keyboard.press('Escape');await cat.waitFor({state:'hidden'})
+  const textRow=row(0),visualRow=row(1)
+  assert.equal(await (await advanced(textRow)).getByLabel('支持图片输入（识图）',{exact:true}).isChecked(),false)
+  await (await advanced(visualRow)).getByLabel('支持图片输入（识图）',{exact:true}).check()
+  await modal.getByRole('button',{name:'保存',exact:true}).click()
+  for(const [r,label] of [[textRow,'文本'],[visualRow,'文本'],[visualRow,'图片输入']]){
+    const d=await advanced(r)
+    await d.getByRole('button',{name:label+' · 待检测',exact:true}).click()
+    const confirm=page.getByRole('dialog',{name:'验证模型能力',exact:true})
+    assert.match(await confirm.innerText(),/合成验证请求.*可能产生费用/)
+    await confirm.getByRole('button',{name:'开始验证',exact:true}).click()
+    await d.getByRole('button',{name:label+' · 已验证',exact:true}).waitFor({timeout:45000})
+  }
+  await page.keyboard.press('Escape');await modal.waitFor({state:'hidden'})
 }
 function verifyDisk(root,id,shapeId){
   const f=JSON.parse(fs.readFileSync(path.join(root,'projects',id,'project.json'),'utf8')),shape=f.tldrawSnapshot.store[shapeId]
@@ -97,7 +103,7 @@ async function guiChatVision({page,home,extent,readPalette,dataRoot,evidence}){
   const local=await fixture()
   try{
     await home(page);await configure(page,local)
-    const afterConfig={...baseCounts,textVerified:1,visionVerified:1};assert.deepEqual(local.state(),afterConfig)
+    const afterConfig={...baseCounts,textVerified:1,visionTextVerified:1,visionVerified:1};assert.deepEqual(local.state(),afterConfig)
     await page.getByRole('button',{name:'新建项目',exact:true}).click()
     await page.getByPlaceholder('给这个项目起个名字').fill('QA chat image input')
     await page.getByRole('button',{name:'创建项目',exact:true}).click()
@@ -123,6 +129,12 @@ async function guiChatVision({page,home,extent,readPalette,dataRoot,evidence}){
     await (await chooser).setFiles({name:fileName,mimeType:'image/png',buffer:png})
     const chip=dlg.getByRole('button',{name:'移除 '+fileName,exact:true})
     await chip.waitFor();await dlg.locator('.chat-compose-reason[role="status"]').filter({hasText:'识图'}).waitFor()
+    const thumbWithin=async(scope)=>{
+      const t=scope.getByRole('button',{name:'预览附件 '+fileName,exact:true}).locator('img')
+      await t.waitFor()
+      await until(()=>t.evaluate(el=>el.complete&&el.naturalWidth===8&&el.naturalHeight===8),'decode exact 8×8 PNG for user-visible thumbnail')
+    }
+    await thumbWithin(dlg.getByRole('group',{name:'已添加的附件'}))
     assert.ok(await send.isDisabled())
     await input.press('Enter')
     assert.equal(await input.inputValue(),prompt);assert.ok(await chip.isVisible());assert.equal(await users.count(),0)
@@ -131,7 +143,7 @@ async function guiChatVision({page,home,extent,readPalette,dataRoot,evidence}){
     assert.equal(await input.inputValue(),prompt);assert.ok(await chip.isVisible())
     await send.click();await replies.filter({hasText:answer}).waitFor({timeout:45000})
     await card.locator('.node-status-success').waitFor({state:'attached'});assert.equal(await users.count(),1)
-    assert.deepEqual(local.state(),{...afterConfig,visionSent:1});await evidence('26-chat-vision-answered')
+    await thumbWithin(users.first());assert.deepEqual(local.state(),{...afterConfig,visionSent:1});await evidence('26-chat-vision-answered')
     await dlg.getByRole('button',{name:'新建对话',exact:true}).click();await choose(textModel);await input.fill(hello);await send.click()
     await replies.filter({hasText:helloReply}).waitFor({timeout:45000});await card.locator('.node-status-success').waitFor({state:'attached'})
     assert.equal(await users.count(),1);assert.equal(await replies.count(),1)
@@ -162,8 +174,54 @@ async function guiChatVision({page,home,extent,readPalette,dataRoot,evidence}){
     await evidence('29-chat-retry-recovered')
     assert.equal(await users.count(),2);assert.equal(await replies.count(),2)
     const state=local.state();assert.deepEqual(state,{...afterConfig,visionSent:1,freshText:1,failedText:1,retriedText:1})
-    await dlg.getByRole('button',{name:'关闭对话',exact:true}).click();await home(page);verifyDisk(dataRoot,id,shapeId)
-    return {liveSupplier:false,blockedImageDraftPreserved:true,blockedRequests:0,verifiedImageInRequestMatchesFile:true,newTextSessionIsolated:true,retryReviewRequired:true,declinedRetryRequests:0,failedTurnRecoveredWithoutDuplicate:true,wire:state}
+    await dlg.getByRole('button',{name:'关闭对话',exact:true}).click()
+    async function addChat(){
+      const {found}=await readPalette(page)
+      const category=page.getByRole('button',{name:found.get('AI 对话'),exact:true})
+      if(await category.getAttribute('aria-expanded')!=='true')await category.click()
+      await page.getByRole('button',{name:'添加AI 对话节点',exact:true}).press('Enter')
+    }
+    await addChat()
+    await until(async()=>await card.count()===2,'second independent chat node')
+    const a=card.and(page.locator('[data-node-id='+JSON.stringify(shapeId)+']'))
+    const bId=(await card.evaluateAll(items=>items.map(el=>el.dataset.nodeId))).find(x=>x&&x!==shapeId)
+    assert.ok(bId)
+    const b=card.and(page.locator('[data-node-id='+JSON.stringify(bId)+']'))
+    const floatButton=n=>n.getByRole('button',{name:'打开悬浮对话',exact:true})
+    await floatButton(a).press('Enter');await floatButton(b).press('Enter')
+    const windows=page.getByRole('dialog',{name:'悬浮对话',exact:true})
+    const first=windows.nth(0),second=windows.nth(1)
+    const draft=w=>w.getByRole('textbox',{name:'输入消息',exact:true})
+    const title=w=>w.locator('.chat-float-title-text')
+    await second.waitFor();assert.equal(await windows.count(),2)
+    const firstTitle=await title(first).textContent()
+    await draft(first).fill('FC-FLOAT-A');await draft(second).fill('FC-FLOAT-B')
+    await title(second).dblclick()
+    await second.getByRole('textbox',{name:'对话名称',exact:true}).fill('QA 第二个悬浮对话')
+    await second.getByRole('button',{name:'保存对话名称',exact:true}).click()
+    await title(second).filter({hasText:'QA 第二个悬浮对话'}).waitFor()
+    assert.equal(await title(first).textContent(),firstTitle)
+    assert.equal(await draft(first).inputValue(),'FC-FLOAT-A')
+    assert.equal(await draft(second).inputValue(),'FC-FLOAT-B')
+    assert.equal(await second.getByText(helloReply,{exact:true}).count(),0)
+    await evidence('29b-chat-two-floating-windows')
+    await second.getByRole('button',{name:'收起对话窗',exact:true}).click()
+    await until(async()=>await windows.count()===1,'only the second chat window closed')
+    await floatButton(b).press('Enter');await title(second).filter({hasText:'QA 第二个悬浮对话'}).waitFor()
+    assert.equal(await draft(second).inputValue(),'FC-FLOAT-B');assert.equal(await draft(first).inputValue(),'FC-FLOAT-A')
+    await home(page);verifyDisk(dataRoot,id,shapeId);assert.equal(await windows.count(),0)
+    await page.getByRole('button',{name:'新建项目',exact:true}).click()
+    await page.getByPlaceholder('给这个项目起个名字').fill('QA empty project chat isolation')
+    await page.getByRole('button',{name:'创建项目',exact:true}).click()
+    assert.notEqual(await extent(),id);assert.equal(await windows.count(),0)
+    await addChat()
+    await floatButton(card).press('Enter');await first.waitFor();assert.equal(await windows.count(),1)
+    assert.equal(await draft(first).inputValue(),'');assert.notEqual(await title(first).textContent(),'QA 第二个悬浮对话')
+    assert.equal(await first.getByText(helloReply,{exact:true}).count(),0)
+    assert.equal(await first.locator('.chat-file-image').count(),0)
+    assert.deepEqual(local.state(),state,'window switching and editing must not submit network requests')
+    await home(page)
+    return {liveSupplier:false,twoFloatingWindowsIsolated:true,floatingDraftAndTitleRestored:true,projectSwitchClearsFloatingChats:true,decodedCompactImageThumbnails:2,floatingNavigationRequests:0,blockedImageDraftPreserved:true,blockedRequests:0,verifiedImageInRequestMatchesFile:true,newTextSessionIsolated:true,retryReviewRequired:true,declinedRetryRequests:0,failedTurnRecoveredWithoutDuplicate:true,wire:state}
   }finally{await local.close()}
 }
 module.exports={guiChatVision,readRequest,fixture,baseCounts,png,textModel,visionModel,prompt,answer,hello,helloReply,failurePrompt,retryReply}
