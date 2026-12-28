@@ -1,3 +1,4 @@
+import { useDesktopWorkbenchFullscreen } from '../../../canvas/use-desktop-workbench-fullscreen'
 import { RangeInput } from '../../../components/RangeInput'
 import { NodeIdentity, NodePrimaryButton } from '../../../canvas/NodePresentation'
 import { useCallback, useEffect, useRef, useState } from 'react'
@@ -596,27 +597,6 @@ function MediaTimeline({
 
 // ── 裁剪工作台弹窗（A2：抽帧/截视频/截音频从右侧面板改为弹窗，看得更清晰）──
 
-function useVideoWorkbenchFullscreen(): void {
-  useEffect(() => {
-    const root = document.documentElement
-    const chrome = window.api?.windowChrome
-    if (!chrome || !root.classList.contains('desktop-window-overlay') ||
-        root.classList.contains('is-os-fullscreen')) return
-
-    // Windows draws its caption buttons above the renderer, including portals.
-    let open = true
-    void chrome.setFullscreen(true).then((full) => {
-      if (open) root.classList.toggle('is-os-fullscreen', full)
-    }).catch(() => undefined)
-    return () => {
-      open = false
-      void chrome.setFullscreen(false).then((full) => {
-        root.classList.toggle('is-os-fullscreen', full)
-      }).catch(() => undefined)
-    }
-  }, [])
-}
-
 function VideoTrimWorkbench({
   shape,
   editor,
@@ -630,7 +610,7 @@ function VideoTrimWorkbench({
   mode: BodyMode
   onClose: () => void
 }): React.JSX.Element {
-  useVideoWorkbenchFullscreen()
+  useDesktopWorkbenchFullscreen()
   const title = mode === 'frame' ? '抽帧' : mode === 'clip' ? '视频截取' : '截音频'
   return createPortal(
     <ModalShell
@@ -677,7 +657,7 @@ export function VideoOperationsWorkbench({
   initialMode?: VideoOperationMode
   onClose: () => void
 }): React.JSX.Element {
-  useVideoWorkbenchFullscreen()
+  useDesktopWorkbenchFullscreen()
 
   const videoRef = useRef<HTMLVideoElement>(null)
   const previewWrapRef = useRef<HTMLDivElement>(null)

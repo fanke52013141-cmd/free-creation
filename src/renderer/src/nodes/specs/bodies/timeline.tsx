@@ -1,4 +1,5 @@
 import { RangeInput } from '../../../components/RangeInput'
+import { useDesktopWorkbenchFullscreen } from '../../../canvas/use-desktop-workbench-fullscreen'
 // 时间线节点 Body（M2）
 //
 // 交互契约（NODE_UI_STANDARD §19）：
@@ -217,11 +218,13 @@ function TimelineSurface({
   // 缩放：按钮按倍数微调，Ctrl/⌘+滚轮按 1.12 倍细调，范围见 TIMELINE_UI。
   const ZOOM_BUTTON_FACTOR = 1.3
   const ZOOM_WHEEL_FACTOR = 1.12
+  const minZoom = TIMELINE_UI.pixelsPerSecondMin
+  const maxZoom = TIMELINE_UI.pixelsPerSecondMax
+  const zoomSpan = maxZoom / minZoom
+  // Match the multiplicative buttons and wheel with equal slider travel per zoom ratio.
+  const zoomPosition = Math.round(100 * Math.log(pixelsPerSecond / minZoom) / Math.log(zoomSpan))
   const clampZoom = (value: number): number =>
-    Math.min(
-      TIMELINE_UI.pixelsPerSecondMax,
-      Math.max(TIMELINE_UI.pixelsPerSecondMin, Math.round(value))
-    )
+    Math.min(maxZoom, Math.max(minZoom, Math.round(value * 10) / 10))
   const tracks = useMemo(
     () => data.tracks.map((track) => ({ track, clips: clipsOfTrack(data, track.id) })),
     [data]
@@ -577,23 +580,26 @@ function TimelineSurface({
             type="button"
             className="tl-zoom-step"
             aria-label="时间轴缩小"
+            disabled={pixelsPerSecond <= minZoom}
             onClick={() => onZoom(clampZoom(pixelsPerSecond / ZOOM_BUTTON_FACTOR))}
           >
             <Icon name="zoom-out" size={16} />
           </button>
           <RangeInput
             aria-label="时间轴缩放"
-            min={TIMELINE_UI.pixelsPerSecondMin}
-            max={TIMELINE_UI.pixelsPerSecondMax}
+            aria-valuetext={`${pixelsPerSecond} 像素每秒`}
+            min={0}
+            max={100}
             step={1}
-            value={Math.round(pixelsPerSecond)}
+            value={zoomPosition}
             onPointerDown={(event) => event.stopPropagation()}
-            onChange={(event) => onZoom(clampZoom(Number(event.target.value)))}
+            onChange={(event) => onZoom(clampZoom(minZoom * zoomSpan ** (Number(event.target.value) / 100)))}
           />
           <button
             type="button"
             className="tl-zoom-step"
             aria-label="时间轴放大"
+            disabled={pixelsPerSecond >= maxZoom}
             onClick={() => onZoom(clampZoom(pixelsPerSecond * ZOOM_BUTTON_FACTOR))}
           >
             <Icon name="zoom-in" size={16} />
@@ -1030,6 +1036,7 @@ export function TimelineBody({ shape }: NodeBodyProps): React.JSX.Element {
   }
   const [pixelsPerSecond, setPixelsPerSecond] = useState<number>(TIMELINE_UI.defaultPixelsPerSecond)
   const [fullscreen, setFullscreen] = useState(false)
+  useDesktopWorkbenchFullscreen(fullscreen)
   const [exporting, setExporting] = useState(false)
   const [snapEnabled, setSnapEnabled] = useState(true)
   // 全屏编辑时时间轴区的高度（像素）：默认三条轨道，可拖动分隔条调整（2026-11-03 用户裁决）。
@@ -1807,6 +1814,7 @@ export function TimelineBody({ shape }: NodeBodyProps): React.JSX.Element {
                   resolution={resolutionLabel}
                   playheadMs={playheadMs}
                   onSeek={setPlayheadMs}
+                  onScrub={seekFromRuler}
                   seekRevision={seekRevision}
                   onSelectClip={selectClip}
                   onAddAssets={(assets, trackId, startMs) =>

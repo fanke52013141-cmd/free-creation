@@ -57,11 +57,26 @@ export function MultiSelectToolbar({
   const disconnectSelected = (): void => {
     const ids = new Set(selectedIds)
     const edges = listEdges(editor).filter(({ from, to }) => ids.has(from) || ids.has(to))
-    if (!edges.length) return toast('所选节点没有连线')
+    const provenance = editor.getCurrentPageShapes().filter((shape) => {
+      const producer = shape.meta.artifactProducerId
+      return shape.type === 'node-card' && shape.meta.artifactLinkHidden !== true &&
+        typeof producer === 'string' && editor.getShape(producer as TLShapeId)?.type === 'node-card' &&
+        (ids.has(shape.id) || ids.has(producer as TLShapeId))
+    })
+    if (!edges.length && !provenance.length) return toast('所选节点没有连线')
     editor.markHistoryStoppingPoint('disconnect-selected-nodes')
-    editor.deleteShapes(edges.map(({ arrowId }) => arrowId))
+    editor.run(() => {
+      editor.deleteShapes(edges.map(({ arrowId }) => arrowId))
+      editor.updateShapes(provenance.map(({ id }) => ({
+        id, type: 'node-card', meta: { artifactLinkHidden: true }
+      })))
+    })
     useEdgeSelectionStore.getState().clear()
-    toast(`已断开 ${edges.length} 条连线`)
+    const messages = [
+      edges.length ? `已断开 ${edges.length} 条连线` : '',
+      provenance.length ? `已隐藏 ${provenance.length} 条追溯线` : ''
+    ]
+    toast(messages.filter(Boolean).join('，'))
   }
 
 

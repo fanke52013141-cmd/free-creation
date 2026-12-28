@@ -190,6 +190,7 @@ export interface TimelineEditorStageProps {
   resolution: string
   playheadMs: number
   onSeek: (ms: number) => void
+  onScrub: (ms: number) => void
   seekRevision?: number
   onSelectClip?: (clipId: string) => void
   /** 左侧面板内容：与轨道线连接的引用素材（连线 + 本地/画布导入）。 */
@@ -220,6 +221,7 @@ export function TimelineEditorStage({
   resolution,
   playheadMs,
   onSeek,
+  onScrub,
   seekRevision = 0,
   onSelectClip,
   references,
@@ -1273,7 +1275,17 @@ export function TimelineEditorStage({
                 <i>/</i>
                 {formatClock(totalMs)}
               </span>
-              <span className="tl-transport-spacer" />
+              <RangeInput
+                className="tl-transport-scrub"
+                aria-label="预览播放进度"
+                data-node-pointer="control"
+                min={0}
+                max={Math.max(1, totalMs)}
+                step={1}
+                value={Math.min(playheadMs, totalMs)}
+                disabled={totalMs <= 0}
+                onChange={(event) => onScrub(Number(event.currentTarget.value))}
+              />
               <span className="tl-transport-ratio">
                 <Icon name="rectangle" size={12} />
                 <AppSelect

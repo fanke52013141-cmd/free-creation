@@ -43,7 +43,7 @@ export const TIMELINE_UI = {
   /** 缩放档位：每秒像素数（保留给历史数据/参考；界面已改为连续缩放） */
   pixelsPerSecondSteps: [10, 20, 40, 80, 160] as const,
   /** 缩放的连续范围（2026-11-03 用户裁决：Ctrl+滚轮细粒度缩放） */
-  pixelsPerSecondMin: 8,
+  pixelsPerSecondMin: 2,
   pixelsPerSecondMax: 240,
   defaultPixelsPerSecond: 40,
   /** 全屏编辑器时间轴区默认高度：正好三条轨道（工具栏 36 + 刻度尺 24 + 3×56 + 内边距 12）。 */

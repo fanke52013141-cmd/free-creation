@@ -1619,9 +1619,14 @@ body.tl-asset-dragging {
   height: 16px;
 }
 
-.tl-zoom-step:hover {
+.tl-zoom-step:hover:not(:disabled) {
   background: rgb(255 255 255 / 8%);
   color: var(--txt);
+}
+
+.tl-zoom-step:disabled {
+  opacity: 0.4;
+  cursor: default;
 }
 
 .tl-clip-thumb-img {
@@ -1685,8 +1690,14 @@ body.tl-asset-dragging {
 }
 
 /* 播放条：比例下拉、间距 */
-.tl-transport-spacer {
-  flex: 1 1 auto;
+.tl-transport-scrub {
+  flex: 1 1 0;
+  min-width: 24px;
+  width: 0;
+}
+
+.desktop-window-overlay:not(.is-os-fullscreen) .tl-modal .tl-editor-head {
+  padding-right: calc(var(--window-caption-width) + 12px);
 }
 
 .tl-transport-ratio {
