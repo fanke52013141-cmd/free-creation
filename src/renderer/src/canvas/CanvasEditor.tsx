@@ -1657,7 +1657,7 @@ export function CanvasEditor({
                 return
               }
               let autoLayoutResult: { mode: 'flow' | 'lanes' | 'grid'; moved: number } | undefined
-              const applyPatch = () => {
+              const applyPatch = (): void => {
                 editor.run(() => {
                   replanned.plan.apply(editor)
                   // L2：autoLayout 与建图同一撤销步；布局只改坐标，不碰配置。

@@ -8,7 +8,7 @@ const crypto = require('node:crypto')
 const { spawnSync, execFileSync } = require('node:child_process')
 const diag = require('./full-diagnostics.cjs')
 const { stripVTControlCharacters } = require('node:util')
-const MANIFEST_HASH = '1a33faf79e6bd10cb7cccbe5846dc654a9de56c8f5a92ee77cc0303f5bb363ad'
+const MANIFEST_HASH = '2e58620e4ba0a4038115188ce6c146930c7bbf6f797cdbe23270d5aa19c1b4d1'
 const manifestPath = path.join(__dirname, 'windows-ci-manifest.json')
 const hash = value => crypto.createHash('sha256').update(value).digest('hex')
 const requireThat = (ok, reason) => { if (!ok) throw new Error(reason) }
@@ -47,6 +47,8 @@ function loadManifest() {
     m.mappedEvidenceFiles.length === m.mappedEvidenceFileCount &&
     uniq(m.mappedEvidenceFiles).length === m.mappedEvidenceFileCount &&
     m.mappedEvidenceFiles.every(x=>testPath.test(x) && !x.includes('..')), 'MAPPED_TEST_SCOPE')
+  requireThat(Array.isArray(m.repairCoverage) && m.repairCoverage.length === 5 &&
+    uniq(m.repairCoverage).length === 5 && m.repairCoverage.every(x => testPath.test(x) && !x.includes('..')), 'REPAIR_TEST_SCOPE')
   requireThat(m.caseKeys.length === 418 && m.caseKeys.every(x => Array.isArray(x) && x.length === 3 && x.every(k => typeof k === 'string' && k.trim())) &&
     new Set(m.caseKeys.map(k => JSON.stringify(k))).size === 418 &&
     new Set(m.caseKeys.map(k => k[0])).size === 82, 'MANIFEST_CASE_SCOPE')
@@ -167,7 +169,7 @@ function main() {
   git('merge-base', '--is-ancestor', m.base, sha)
   const affected = git('diff', '--name-only', '--diff-filter=AMRT', '-z', m.base, sha, '--', 'test').toString().split('\0')
     .filter(p => testPath.test(p))
-  const additional = uniq([...m.supplement, ...m.mappedEvidenceFiles, ...affected]).filter(p => !m.primary.includes(p))
+  const additional = uniq([...m.supplement, ...m.mappedEvidenceFiles, ...m.repairCoverage, ...affected]).filter(p => !m.primary.includes(p))
   const selected = uniq([...m.primary, ...additional])
   for (const name of selected) requireThat(!name.includes('..') && fs.statSync(path.join(root, name)).isFile(), 'MISSING_TEST_FILE')
   const write = (filename, object) => fs.writeFileSync(path.join(publicRoot, filename), JSON.stringify(sanitizeObject(object, roots), null, 2) + '\n', { flag: 'wx' })
@@ -195,7 +197,7 @@ function main() {
   write('candidate.json', { stamp, ...initial, toolVersion: process.version, platform: process.platform,
     runId: process.env.GITHUB_RUN_ID, runAttempt: process.env.GITHUB_RUN_ATTEMPT, base: m.base,
     source: m.source, derivedManifestSha256: MANIFEST_HASH, selected, primary: m.primary, additional, planned,
-    mappedFileListSha256: m.mappedFileListSha256, mappedEvidenceFiles: m.mappedEvidenceFiles,
+    mappedFileListSha256: m.mappedFileListSha256, mappedEvidenceFiles: m.mappedEvidenceFiles, repairCoverage: m.repairCoverage,
     addedPaidRequestsAuthorized: 0, humanApproval: 'not-performed', fixtureDecisions: 'programmatic synthetic fixtures only', nativeClaim: 'source QA Electron on hosted Windows, not packaged distribution' })
   // This intentionally does not reproduce user manual text or award row verdicts.
   write('case-keys.json', { stamp, source: m.source, rows: m.caseKeys.map(([id, entry, variant]) =>

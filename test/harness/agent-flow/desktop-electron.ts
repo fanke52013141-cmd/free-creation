@@ -1,3 +1,4 @@
+import { isIsolatedCapabilityReview } from './synthetic-capability-adoption'
 import { verifyV2Routes } from './v2-routing-native'
 import { videoReviewSurfaceProbe } from './video-review-checkpoint'
 import { verifyMandatoryHumanGate } from './mandatory-human-gate-acceptance'
@@ -2439,6 +2440,16 @@ if (
         if (real) throw new Error('V2_NATIVE_FIXTURE_ONLY')
         report = await verifyV2Routes(active, projectId, directory)
       } else if (capabilityGraph) {
+        // An actual person must handle any real-model run. Only the dedicated
+        // freshly-created, loopback-only, deterministic fixture may exercise
+        // both dialog choices programmatically. This is NEVER E4 human evidence.
+        const fixtureReview = isIsolatedCapabilityReview({
+          real, phase, launcherFlag: process.argv.includes('--synthetic-capability-review'),
+          providerUrl: process.env.CANVAS_AGENT_FIXTURE_BASE_URL,
+          rendererUrl: process.env.CANVAS_AGENT_RENDERER_URL
+        })
+        if (!real && !fixtureReview) throw new Error('CG_SYNTHETIC_FIXTURE_NOT_AUTHORIZED')
+        if (real) active.show()
         report = await active.webContents.executeJavaScript(`(async()=>{
           const projectId=${JSON.stringify(projectId)};
           const editor=(await import('/src/stores/editor.ts')).useEditorStore.getState().editor;
@@ -2502,6 +2513,51 @@ if (
              currentWait.code!=='HUMAN_ADOPTION_REQUIRED'||!adoptButton.isConnected||adoptButton.disabled)throw new Error('CG_ADOPTION_WAIT_CHANGED');
           window.__reviewAcceptanceStage='capability-adopt-fixed-output';
           adoptButton.click();
+          if(${JSON.stringify(fixtureReview)}){
+            // Do not mistake the overview CTA for approval. Bind the visible
+            // fixed-version dialog to this exact, synthetic, one-child wait.
+            const query={projectId,nodeId:'shape:cg-root',expectedTaskId:currentWait.taskId,expectedWaitRevision:currentWait.waitRevision};
+            const checkPreview=async()=>{
+              const preview=value(await window.api.previewFlowAdoption(query));
+              if(preview.binding.projectId!==projectId||preview.binding.coordinatorNodeId!==query.nodeId||
+                 preview.binding.parentTaskId!==query.expectedTaskId||preview.binding.waitRevision!==query.expectedWaitRevision||
+                 preview.binding.childNodeId!=='shape:cg-cap'||preview.binding.childTaskId!==waitingChild.taskId||
+                 !preview.binding.candidates.length||preview.binding.candidates.length!==preview.values.length||
+                 !preview.values.every(v=>v.kind==='text'&&v.text==='隔离补料'))
+                throw Error('CG_SYNTHETIC_CANDIDATE_MISMATCH');
+              const modal=()=>[...document.querySelectorAll('.modal-shell-overlay--confirm [role="dialog"]')].find(dialog=>{
+                const body=dialog.querySelector('[data-adoption-preview]');
+                return body&&body.getAttribute('data-adoption-preview')===preview.digest&&
+                  preview.binding.candidates.every(({ref})=>body.textContent.includes(ref.versionId)&&body.textContent.includes(ref.assetId))&&
+                  body.textContent.includes('隔离补料');
+              });
+              let dialog;
+              for(let i=0;i<70&&!dialog;i++){dialog=modal();if(!dialog)await delay();}
+              if(!dialog)throw Error('CG_BOUND_PREVIEW_MISSING');
+              return {dialog,preview};
+            };
+            const first=await checkPreview();
+            const findAction=(dialog,text)=>[...dialog.querySelectorAll('button')].find(b=>b.textContent.trim()===text&&!b.disabled&&b.getClientRects().length);
+            const cancel=findAction(first.dialog,'取消');
+            if(!cancel)throw Error('CG_CANCEL_UNAVAILABLE');
+            cancel.click();
+            let repeat;
+            for(let i=0;i<70&&!repeat;i++){
+              const live=document.querySelector(adoptSelector);
+              if(!first.dialog.isConnected&&live&&!live.disabled&&live.getClientRects().length)repeat=live;
+              if(!repeat)await delay();
+            }
+            const preserved=await inspectRoot();
+            if(!repeat||preserved?.state!=='waiting'||preserved.code!=='HUMAN_ADOPTION_REQUIRED'||
+               preserved.taskId!==query.expectedTaskId||preserved.waitRevision!==query.expectedWaitRevision)
+              throw Error('CG_CANCEL_DID_NOT_PRESERVE_WAIT');
+            repeat.click();
+            const second=await checkPreview();
+            if(first.preview.digest!==second.preview.digest)throw Error('CG_CANDIDATE_CHANGED');
+            const fixtureAccept=findAction(second.dialog,'采用并继续');
+            if(!fixtureAccept)throw Error('CG_EXPLICIT_FIXTURE_ACCEPT_UNAVAILABLE');
+            fixtureAccept.click();
+          }
           for(let i=0;i<1800;i++){root=await inspectRoot();if(root?.state==='completed')break;if(root&&['blocked','failed'].includes(root.state))throw new Error(root.code||'CG_ROOT_FAILED');await delay();}
           if(root?.state!=='completed')throw new Error('CG_ROOT_TIMEOUT');
           await ensureCanvasSaved();
@@ -2512,7 +2568,7 @@ if (
           if(!capChild||capChild.state!=='completed')throw new Error('CG_CAP_CHILD_NOT_COMPLETED');
           if(!capShape.meta.nodeResult)throw new Error('CG_CAP_NO_OUTPUT');
           if(!String(capShape.meta.nodeResult||'').includes('隔离补料'))throw new Error('CG_CONTEXT_MATERIAL_NOT_INJECTED');
-          return {status:'pass',projectId,rootTaskId:root.taskId,capRunStatus:capRun.status,capChildState:capChild.state,checks:['capability graph node executes via the shared node.execute ledger port','capability AI output waits for human adoption before downstream','human continuation adopts the fixed delivery and resumes routing','graph routing adopts the capability delivery as final output','coordinator completes in graph mode']};
+          return {status:'pass',adoptionEvidence:${JSON.stringify(fixtureReview ? 'synthetic-protocol-only' : 'interactive-run')},projectId,rootTaskId:root.taskId,capRunStatus:capRun.status,capChildState:capChild.state,checks:['capability graph node executes via the shared node.execute ledger port','capability AI output waits for human adoption before downstream','explicit continuation adopts the reviewed fixed delivery and resumes routing','graph routing adopts the capability delivery as final output','coordinator completes in graph mode']};
         })()`)
         {
           const database = getDb()

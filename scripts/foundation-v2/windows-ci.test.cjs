@@ -20,6 +20,13 @@ test('derived pinned scope contains all 57+11 and 82/418 identifiers',()=>{
   assert.equal(d.mappedEvidenceFiles.length,d.mappedEvidenceFileCount)
   assert.equal(d.mappedEvidenceFileCount,new Set(d.mappedEvidenceFiles).size)
   assert.ok(d.mappedEvidenceFiles.includes('test/daily-gate-plan.test.ts'))
+  assert.deepEqual(d.repairCoverage, [
+    "test/agent-flow-minimum-input-acceptance.test.ts",
+    "test/scoped-flow-graph-contract.test.ts",
+    "test/host-effective-input-plan.test.ts",
+    "test/node-scrollbars.test.ts",
+    "test/synthetic-capability-review-boundary.test.ts"
+  ])
 })
 test('accepts exact test report only',()=>assert.equal(assessTests(good(),files,root).valid,true))
 for(const [label, mutate] of [

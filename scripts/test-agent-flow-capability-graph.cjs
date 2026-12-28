@@ -81,7 +81,7 @@ function reserveLoopbackPort() {
     const env = { ...process.env, CANVAS_V2_ROUTING_NATIVE: v2 ? '1' : '0', CANVAS_AGENT_RENDERER_URL: rendererUrl, CANVAS_AGENT_FIXTURE_BASE_URL: `http://127.0.0.1:${provider.address().port}/v1` }
     delete env.ELECTRON_RUN_AS_NODE
     const exit = await new Promise((done, reject) => {
-      const child = spawn(require('electron'), [resolve('out/main/agent-flow-desktop.js'), `--agent-directory=${directory}`, '--agent-phase=execute', '--capability-graph'], { env, stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true })
+      const child = spawn(require('electron'), [resolve('out/main/agent-flow-desktop.js'), `--agent-directory=${directory}`, '--agent-phase=execute', '--capability-graph', ...(!v2 ? ['--synthetic-capability-review'] : [])], { env, stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true })
       let stderr = ''
       child.stderr.on('data', (chunk) => { stderr += chunk })
       const timer = setTimeout(() => { child.kill(); reject(new Error('CAP_ELECTRON_TIMEOUT')) }, v2 ? 720000 : 240000)

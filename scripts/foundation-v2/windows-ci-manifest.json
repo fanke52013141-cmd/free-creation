@@ -140,6 +140,13 @@
     "test/v2-output-authority.test.ts",
     "test/video-transform.test.ts"
   ],
+  "repairCoverage": [
+    "test/agent-flow-minimum-input-acceptance.test.ts",
+    "test/scoped-flow-graph-contract.test.ts",
+    "test/host-effective-input-plan.test.ts",
+    "test/node-scrollbars.test.ts",
+    "test/synthetic-capability-review-boundary.test.ts"
+  ],
   "caseKeys": [
     ["R01", "网关", "timeout"],
     ["R01", "网关", "ECONNRESET"],

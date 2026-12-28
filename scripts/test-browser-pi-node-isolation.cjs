@@ -167,7 +167,7 @@ async function probe(browser, viewport) {
   const input = page.locator('textarea[aria-label="输入消息"]')
   const mode = async () =>
     (await page.getByRole('combobox', { name: '发送方式', exact: true }).innerText()).trim()
-  const attachment = page.getByLabel('已添加的附件').getByText('脚本甲的附件.txt')
+  const attachment = page.getByLabel('已添加的附件').getByRole('button', {name:'预览附件 脚本甲的附件.txt', exact:true})
   const projection = async () =>
     page.evaluate(async () => {
       const qa = window.__piQa
@@ -226,7 +226,7 @@ async function probe(browser, viewport) {
     check('浮窗保留模式', await mode(), '生图')
     await screenshot('floating-image')
     await pick('发送方式', '生图')
-    await btn('打开完整对话工作台').click()
+    await btn('最大化并打开完整对话工作台').click()
     await btn('对话设置').waitFor()
     check('工作台保留模式', await mode(), '生图')
     check('工作台保留草稿', await input.inputValue(), '请画出镜头一')
@@ -437,7 +437,7 @@ async function probe(browser, viewport) {
     await page.getByRole('dialog', { name: '悬浮对话' }).waitFor()
     await input.fill('待发送的新草稿')
     check('跨窗口运行中不允许发送', await btn('发送消息').isDisabled(), true)
-    await btn('打开完整对话工作台').click()
+    await btn('最大化并打开完整对话工作台').click()
     await page.evaluate(() => window.__piQa.fail())
     await page.waitForFunction(
       () => document.querySelector('[aria-label="恢复自动输出"]')?.disabled === false
