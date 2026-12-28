@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "reason": "V2 foundation QA: reviewed exact original recovery, fixed composite admission, publication and retained latest main chat and library contracts.",
+  "reason": "V2修复候选仅为画布局部applyPatch补void类型标注，聊天预览限制浮窗遮挡，公开211操作与节点能力契约不变。真实Windows新候选6986单测、UI门禁、5类桌面及三入口专项通过；登记兼容影响并保留全部原标准。",
   "declaration": "Registry, transport, persistence, logging and compatibility impact reviewed. See delivery ledger for evidence.",
   "sourceHashes": {
     "scripts/check-agent-access.cjs": "ccdc2261076cbb47c52feec4653510cc003968e92081b7db3a0ae753fc61c713",
@@ -233,7 +233,7 @@
     "src/renderer/src/App.tsx": "6ccd600f8830f5eace9c1748f5c2e82279cd5dda3637cfe7b997959053db1ce8",
     "src/renderer/src/canvas/AgentStageStudio.tsx": "139b4b1f9a9627f73c08a97cebbd115ffc73f85b945e81450a462c491deb09e6",
     "src/renderer/src/canvas/AgentWorkbenchSections.tsx": "d6e660ceb366e66ce380434c92c223d20a14c53639221cf7bcf0aabfeb006a96",
-    "src/renderer/src/canvas/CanvasEditor.tsx": "f6555ccadb20fb525866e979097d35cb22573abc47b3de34295d155921da63ba",
+    "src/renderer/src/canvas/CanvasEditor.tsx": "aac0f9fefe6cd42fbafa5e83651e22e0f94ea16bdaf67f55462c10f545dff58f",
     "src/renderer/src/canvas/CanvasSidePanel.tsx": "74d35b218decf4dd3cae72bbee8e2ca2172cf2b4dd6dafb15fd34a24762e4b36",
     "src/renderer/src/canvas/ChatComposer.tsx": "beff9d8e4e2f84a4c105f4d7dc3d690f485324113d7b5f0b66851e6de777a348",
     "src/renderer/src/canvas/ChatFloatingWindow.tsx": "81524138053549f261d0dd17198a89eb8db742e8dfaa46698094da21d558f5d0",

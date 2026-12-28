@@ -5,8 +5,16 @@ import {mkdtempSync,rmSync} from 'node:fs'
 import {tmpdir} from 'node:os'
 import {join} from 'node:path'
 import {createServer} from 'node:http'
+import {startChat,cancelChat} from '../src/main/gateway/chat'
+import type {ChatStartInput,GatewayEvent} from '../src/shared/contracts'
+const receiver=vi.hoisted(()=>({baseURL:''}))
+vi.mock('electron',()=>({app:{getAppPath:()=>process.cwd()}}))
+vi.mock('../src/main/gateway/providers.repo',()=>({getProvider:async(id:string)=>{
+ if(id!=='stub-text')throw Error('unexpected fixture provider')
+ return {id,specId:'openai',baseURL:receiver.baseURL,apiKey:'test-only',name:'loopback',models:[]}
+}}))
 import {closeDb} from '../src/main/store/db'
-import {createProject, saveProject} from '../src/main/store/projects.repo'
+import {createProject, openProject, saveProject} from '../src/main/store/projects.repo'
 import {LocalAccessService} from '../src/main/agent-access/service'
 import {DesktopAccessError} from '../src/main/agent-access/desktop'
 import {reportExternalRun} from '../src/main/agent-access/runs'
@@ -23,17 +31,32 @@ it.each(['ordinary','loop','composite','loop-composite'] as const)('only queries
  const dir=mkdtempSync(join(tmpdir(),'v2-known-original-')),env=process.env.CANVAS_DATA_DIR
  closeDb();process.env.CANVAS_DATA_DIR=dir;vi.stubGlobal('crypto',webcrypto);resetEnginePhase()
  let starts=0,posts=0,launches=0
- const server=createServer((_,res)=>{++posts;res.end('{"ok":true}')});await new Promise<void>(r=>server.listen(0,'127.0.0.1',r))
+ let vendor='', proof=''
+ const requests:string[]=[],localIds:string[]=[],models:string[]=[]
+ const server=createServer(async(req,res)=>{
+   const chunks:Buffer[]=[]
+   for await(const c of req)chunks.push(Buffer.from(c))
+   requests.push(req.method+' '+req.url)
+   if(req.method!=='POST'||req.url!=='/v1/chat/completions'){res.writeHead(404);res.end();return}
+   posts++; vendor='vendor-'+randomUUID();proof='proof-'+randomUUID()
+   models.push(JSON.parse(Buffer.concat(chunks).toString()).model)
+   const envelope={id:vendor,object:'chat.completion.chunk',created:1,model:'m-chat'}
+   const chunksOut=[{content:JSON.stringify({proof})},{}].map((delta,i)=>
+     'data: '+JSON.stringify({...envelope,choices:[{index:0,delta,finish_reason:i?'stop':null}]})+'\n\n')
+   res.writeHead(200,{'content-type':'text/event-stream'});res.end(chunksOut.join('')+'data: [DONE]\n\n')
+ })
+ await new Promise<void>((r,reject)=>{server.once('error',reject);server.listen(0,'127.0.0.1',r)})
  const addr=server.address();if(!addr||typeof addr==='string')throw Error('not bound')
- const ls=new Set<(e:Record<string,unknown>)=>void>();const ok=<T>(data:T)=>Promise.resolve({ok:true,data})
+ receiver.baseURL='http://127.0.0.1:'+addr.port+'/v1'
+ const ls=new Set<(e:GatewayEvent)=>void>();const ok=<T>(data:T)=>Promise.resolve({ok:true,data})
  const api={...fullModelCatalogApi(),composite:{
  versionGet:({capabilityId,version}:{capabilityId:string;version:string})=>ok(getVerifiedCompositeVersion(capabilityId,version)),
  runStart:(x:Parameters<typeof createCompositeRun>[0])=>ok(createCompositeRun(x)),runStep:(x:Parameters<typeof recordCompositeRunStep>[0])=>ok(recordCompositeRunStep(x)),runStepOutput:(x:Parameters<typeof recordCompositeStepOutput>[0])=>ok(recordCompositeStepOutput(x)),
  runFinish:(x:Parameters<typeof finishCompositeRun>[0])=>ok(finishCompositeRun(x)),runGet:(x:Parameters<typeof readCompositeReceipt>[0])=>ok(readCompositeReceipt(x))},
- gateway:{onEvent:(f:(e:Record<string,unknown>)=>void)=>{ls.add(f);return()=>ls.delete(f)},chatCancel:async()=>ok(true),chatStart:async()=>{
-   const taskId='local-'+ ++starts,reply=await fetch('http://127.0.0.1:'+addr.port,{method:'POST'}),text=await reply.text()
-   for(const f of ls){f({kind:'chat-delta',taskId,text});f({kind:'chat-done',taskId})}
-   return ok({taskId})}}}
+ gateway:{onEvent:(f:(e:GatewayEvent)=>void)=>{ls.add(f);return()=>ls.delete(f)},
+ chatCancel:async(id:string)=>ok(cancelChat(id)),chatStart:async(input:ChatStartInput)=>{
+   starts++;const taskId=startChat(e=>{for(const f of ls)f(e)},input)
+   localIds.push(taskId);return ok({taskId})}}}
  const restore=installWindowApi(api)
  try{
    const p=createProject('temporary'), cfg={mode:'json',modelKey:'stub-text::m-chat',system:'offline',jsonSchema:{id:'json.any',version:1},retry:{maxRetries:1,backoffMs:100}}
@@ -67,13 +90,24 @@ it.each(['ordinary','loop','composite','loop-composite'] as const)('only queries
    expect((await call('run.get',{projectId:p.id,taskId:original})).data).toMatchObject({state:'running'})
    const result=await job;expect(result,JSON.stringify(result)).toMatchObject({status:'done'})
    expect([launches,starts,posts]).toEqual([1,1,1])
+   expect(new Set([original,vendor,...localIds]).size).toBe(3)
+   expect(requests).toEqual(['POST /v1/chat/completions'])
+   // The fixture service draws these independently. The nonce in its returned
+   // JSON is not a task ID, and neither local ID is a recoverable supplier ID.
+   const final=saveProject({id:p.id,graph:deriveGraph(h.editor),tldrawSnapshot:{store:Object.fromEntries(h.shapes)}})!
+   expect(final.graphVersion).toBe(file.graphVersion + 1)
+   expect(JSON.stringify(openProject(p.id)?.tldrawSnapshot)).toContain(proof)
    expect(reportExternalRun(original,'completed',{projectId:p.id})).toBeTruthy()
    closeDb();s=service()
+   expect(JSON.stringify(openProject(p.id)?.tldrawSnapshot)).toContain(proof)
    for(let i=0;i<2;i++){
      expect((await call('node.execute',input,bind)).error?.taskId).toBe(original)
      expect((await call('run.wait',{projectId:p.id,taskId:original,timeoutMs:1000})).data).toMatchObject({state:'completed'})
    }
    const changed=await call('node.execute',{...input,nodeIds:[sid]},bind);expect(changed).toMatchObject({status:'failed',error:{code:'IDEMPOTENCY_CONFLICT'}})
    expect([launches,starts,posts]).toEqual([1,1,1])
+   expect(requests).toEqual(['POST /v1/chat/completions'])
+   expect(models).toEqual(['m-chat'])
+   if(process.env.FC_QA_RECEIPT_TRACE==='1')console.info('R07_E1_RECEIPT',JSON.stringify({which,providerResponseId:vendor,localGatewayTask:localIds[0],originalHostOperation:original,requests,starts,launches,postReopenMatchingProof:proof,lookupsAfterReopen:2}))
  }finally{restore();vi.unstubAllGlobals();server.closeAllConnections();await new Promise<void>(r=>server.close(()=>r()));closeDb();if(env===undefined)delete process.env.CANVAS_DATA_DIR;else process.env.CANVAS_DATA_DIR=env;rmSync(dir,{recursive:true,force:true})}
 })

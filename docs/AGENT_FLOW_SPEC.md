@@ -153,6 +153,8 @@ machine-truth: src/shared/agent-flow/*.ts · src/main/agent-flow/coordinator-hos
 | 决策维度：`executor: human \| ai \| mixed` × `decider: none \| human \| ai-review` | ✅ BL-21：旧 participation 自动映射，capability 可显式 `decider: human` | 角色归属按节点 `humanRole`（未声明 `roles` 时回退 `owner`）归档，不引入多身份 |
 | 顶层新增 `roles[]`，节点可声明 `humanRole` | ✅ BL-15 / BL-21：schema、V13–V15、编译、actor 记录、收件箱与角色视图 | V13–V15 按 `resolveFlowNodeDimensions` 校验凡含人工执行或人工采用（`executor=human` 或 `decider=human`）的节点角色归属 |
 
+私有载体、固定内容和外部工具在声明、预览、发布、运行四阶段的不同准入条件见 §6「私有能力阶段表」。
+
 ---
 
 ## 5. 构建流程（外部构建者 → 画布）
@@ -191,6 +193,16 @@ machine-truth: src/shared/agent-flow/*.ts · src/main/agent-flow/coordinator-hos
 **AF-6.3【现行 · BL-03 修复】编译重映射**：编译器把边条件、`decisions.when`、`inputs.selectors.sourceStageKey` 中的节点引用，与 `loop.exitCondition` 一起映射为画布 id。`scoped-v2` 同步映射选择器来源、接收节点、`allowedNodeIds`、`toolOf` 与 `observations[].toolNodeId`；端口、字段路径和业务内容不按节点 ID 做文本替换。修复前，带条件分支或最小输入声明的外部图一进契约校验就失败，根本无法编译落画布。
 
 **AF-6.2【现行 · BL-05/BL-11/2026-11-26 审查修复】校验即准入（静态与运行必需绑定）**：种类白名单 `FLOW_GRAPH_DISPATCHABLE_KINDS`、能力目录、真实端口/类型、`params` 与运行必需绑定均由 validate、compile、建图准入共用。Agent 必须声明 `modelDefinitionId`，工具默认包含 `node.execute@1`；旧图缺省范围只从直接 capability/human-task 载体推导，`scoped-v2` 必须显式授权私有工具；Review 必须声明模型并能无歧义推导负责 Agent、审核来源与门禁节点。`compileFlowGraph` 返回 `runnable/runtimeErrors`，builder 在 propose 与 commit 两侧拒绝不可运行图，不再把缺失绑定留到首次运行。
+
+**私有能力阶段表（AF-4、AF-6、AF-10 共用）**。此处的“预览”指静态编译，“发布”指写入独立的不可变图版本，两者都不是运行回执。
+
+| 声明对象 | 可声明 / 静态预览 | 可发布 | 可运行 | 本机批准 |
+|---|---|---|---|---|
+| 普通私有能力 `toolOf` | 是；归属与拥有者白名单必须相互匹配 | 合法图和可调度能力可发布 | 只在拥有者任务内，按冻结的输入和目标调度 | 归属不是批准；保留具体能力原有的确认要求 |
+| 固定 Pi 文本 `piSkillMethod` | 是；仅限受控专业阶段，固定内容及资源选项 | 可发布声明；版本不携带本机授权或资源正文 | 只允许已安装、启用、固定且获得该阶段及模型接收方授权的文本；不是授权工具执行 | 本机 GUI 单独批准；撤销或接收方、内容范围变化后旧批准失效 |
+| 私有 MCP `flowMcpTool` | 是；静态编译可显示载体，即使 `runnable=false` | 默认产品宿主没有审查通过的适配器，运行校验拒绝发布 | 默认不可运行。隔离测试可注入专用适配器并验证一次执行；不能据此宣称产品可执行任意 MCP | 接收方与参数须固定，每个具体外部动作在本机确认；拒绝时不发送，授权变化须在实际发送前重验 |
+
+测试替身的按钮响应不等于真人批准；外部 CLI/MCP 不能把建图声明、预览、已安装、模型回复或成功测试当作本机授权。
 
 **边界**：校验通过只证明图结构与运行准入一致，不证明真实模型可用、供应商请求成功、GUI 鼠标路径或安装包行为；这些仍按 §19 的证据等级单独验收。
 
@@ -344,6 +356,8 @@ machine-truth: src/shared/agent-flow/*.ts · src/main/agent-flow/coordinator-hos
 每项 `selectors[]` 指定 `sourceStageKey / sourcePortId / path / consumer / required`，可加 `purpose` 和 `as`。必须能在图与画布上唯一匹配同一条真实边，不能靠同名字段、首个兼容口或旧轮产物猜测。JSON 点路径相对 `data`；文本可选 `text`；空路径明确授权整个值。`as: "text"` 只接收字符串，不隐式串化对象；`json` 保留 JSON 结构，`native` 保持相应类型。禁止原型链路径。模型与人工的媒体投影不携带本机文件路径。
 
 **AF-10.6【现行】私有工具不是另一条业务线。** Agent 的非空 `allowedNodeIds` 只能列出由 `toolOf` 明确归属它的自主 capability。私有载体保留在画布上，由拥有者声明其输入；不作入口、出口、业务步骤、分支或循环体成员，也不能通过反向数据边给业务步骤直接送数。要让模型看到工具的特定结果，额外声明 `scopedInputs.observations[]`（`toolNodeId / sourcePortId / path / required`，可加 `as / purpose`）。只能读取本任务已提交的自有工具回执；未声明不回灌正文。下游选择业务 Agent 的逻辑输出口时，应绑定对应的原始物理版本，不能只因端口名不同而复制成新版本。
+
+私有载体能否发布或执行，另见 §6「私有能力阶段表」；已经完成的工具命令不能替代专业阶段缺失的必需交付。
 
 **AF-10.7【现行】两种预算不能混用。**
 

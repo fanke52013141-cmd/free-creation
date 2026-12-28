@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { beforeAll, expect, it, vi } from 'vitest'
-import { webcrypto } from 'node:crypto'
+import { webcrypto, randomUUID } from 'node:crypto'
 import { createServer } from 'node:http'
 import { mkdtempSync, writeFileSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -20,6 +20,15 @@ import { registerAllNodeTypes } from './helpers/registerNodes'
 import type { ProjectFile } from '../src/shared/types'
 import type { NodeExecuteCommand } from '../src/shared/agent-flow/commands'
 vi.mock('@renderer/canvas/flow-asset-actions', async original=>({...await original<typeof import('@renderer/canvas/flow-asset-actions')>(),ensureCanvasSaved:vi.fn()}))
+import {startChat,cancelChat} from '../src/main/gateway/chat'
+import {closeDb} from '../src/main/store/db'
+import type {ChatStartInput,GatewayEvent} from '../src/shared/contracts'
+const receiver=vi.hoisted(()=>({baseURL:''}))
+vi.mock('electron',()=>({app:{getAppPath:()=>process.cwd()}}))
+vi.mock('../src/main/gateway/providers.repo',()=>({getProvider:async(id:string)=>{
+ if(id!=='stub-text')throw Error('unexpected fixture provider')
+ return {id,specId:'openai',baseURL:receiver.baseURL,apiKey:'fixture-only',name:'loopback',models:[]}
+}}))
 beforeAll(()=>registerAllNodeTypes())
 
 it.each(['lost-ack','invalid','valid','host-ack-lost','diagnostic-refused','admission-refused'] as const)('persists the original bridge receipt through real SQL reopen: %s', async scenario=>{
@@ -47,9 +56,24 @@ it.each(['lost-ack','invalid','valid','host-ack-lost','diagnostic-refused','admi
     CREATE TRIGGER trace_terminal AFTER UPDATE OF state ON flow_commands WHEN NEW.state IN ('failed','committed','cancelled','skipped') AND NEW.state != OLD.state
     BEGIN INSERT INTO fixture_terminal_audit VALUES(NEW.state); END`)
   let posts=0,starts=0,diagnosticWrites=0
-  const server=createServer((_,res)=>{ posts++; res.end(scenario==='invalid'?'bad':JSON.stringify({id:'ok'})) })
+  let proof='',vendor=''
+  const localIds:string[]=[],paths:string[]=[]
+  const server=createServer((req,res)=>{ posts++;paths.push(req.method+' '+req.url)
+    if(scenario==='host-ack-lost') {
+      if(req.method!=='POST'||req.url!=='/v1/chat/completions'){res.writeHead(404);res.end();return}
+      vendor='upstream-'+randomUUID();proof='delivery-'+randomUUID()
+      const events=[{content:JSON.stringify({proof})},{}].map((delta,i)=>'data: '+JSON.stringify({
+        id:vendor,object:'chat.completion.chunk',created:1,model:'m-chat',
+        choices:[{index:0,delta,finish_reason:i?'stop':null}]})+'\n\n')
+      res.writeHead(200,{'content-type':'text/event-stream'});res.end(events.join('')+'data: [DONE]\n\n');return
+    }res.end(scenario==='invalid'?'bad':JSON.stringify({id:'ok'}))
+  })
   await new Promise<void>(r=>server.listen(0,'127.0.0.1',r))
   const addr=server.address();if(!addr||typeof addr==='string')throw Error('Missing loopback address')
+  if(scenario==='host-ack-lost'){
+    closeDb();vi.stubEnv('CANVAS_DATA_DIR',join(dir,'main-gateway'))
+    receiver.baseURL='http://127.0.0.1:'+addr.port+'/v1'
+  }
   const listeners=new Set<(e:Record<string,unknown>)=>void>()
   const call=<T>(op:()=>T)=>{try{return {ok:true,data:op()}} catch(e){return {ok:false,error:{code:String((e as Error).message),message:String(e)}}}}
   const api={
@@ -61,8 +85,13 @@ it.each(['lost-ack','invalid','valid','host-ack-lost','diagnostic-refused','admi
     markFlowCommandUnknown:(x:Parameters<typeof ledger.unknown>[0])=>Promise.resolve(call(()=>ledger.unknown(x))),
     lookupFlowCommand:(x:{projectId:string;commandId:string})=>Promise.resolve(call(()=>ledger.lookup(x))),
     abortUnstartedFlowCommand:(x:Parameters<typeof ledger.abortUnstarted>[0])=>Promise.resolve(call(()=>ledger.abortUnstarted(x))),
-    gateway:{onEvent:(f:(e:Record<string,unknown>)=>void)=>{listeners.add(f);return()=>listeners.delete(f)},chatCancel:async()=>({ok:true}),
-      chatStart:async()=>{const taskId='supplier-'+ ++starts;const reply=await fetch('http://127.0.0.1:'+addr.port,{method:'POST'});const text=await reply.text()
+    gateway:{onEvent:(f:(e:Record<string,unknown>)=>void)=>{listeners.add(f);return()=>listeners.delete(f)},chatCancel:async(id:string)=>({ok:true,data:cancelChat(id)}),
+      chatStart:async(input:ChatStartInput)=>{
+        if(scenario==='host-ack-lost'){
+          starts++;const taskId=startChat((event:GatewayEvent)=>{for(const f of listeners)f(event)},input)
+          localIds.push(taskId);return {ok:true,data:{taskId}}
+        }
+        const taskId='test-transport-'+ ++starts;const reply=await fetch('http://127.0.0.1:'+addr.port,{method:'POST'});const text=await reply.text()
         if(scenario==='lost-ack')throw Error('transport failed after acceptance')
         for(const f of listeners){f({kind:'chat-delta',taskId,text});f({kind:'chat-done',taskId})}
         return {ok:true,data:{taskId}}}}}
@@ -97,5 +126,14 @@ it.each(['lost-ack','invalid','valid','host-ack-lost','diagnostic-refused','admi
     expect((db.prepare('SELECT COUNT(*) n FROM fixture_terminal_audit').get() as {n:number}).n).toBe(scenario==='lost-ack'?0:1)
     if(scenario==='lost-ack')expect(()=>ledger.prepare({...command,commandId:'another-command'})).toThrow('FLOW_NODE_OCCUPIED')
     expect({starts,posts}).toEqual({starts:1,posts:1})
-  }finally{unset();vi.unstubAllGlobals();db.close();server.closeAllConnections();await new Promise<void>(r=>server.close(()=>r()));rmSync(dir,{recursive:true,force:true})}
+    if(scenario==='host-ack-lost'){
+      expect(new Set([vendor,command.commandId,command.taskId,first.runId,...localIds]).size).toBe(5)
+      expect(paths).toEqual(['POST /v1/chat/completions'])
+      expect(JSON.stringify(read(meta.id)?.tldrawSnapshot)).toContain(proof)
+      expect(ledger.lookup({projectId:meta.id,commandId:command.commandId}).outputRefs).toEqual(first.outputRefs)
+      const delivered=new FlowAssetStore(db,read).read(meta.id,first.outputRefs[0]!.versionId)
+      expect(delivered.value).toMatchObject({kind:'json',data:{proof}})
+      if(process.env.FC_QA_RECEIPT_TRACE==='1')console.info('R07_E1_RECEIPT',JSON.stringify({which:'controlled',providerResponseId:vendor,localGatewayTask:localIds[0],originalCommand:command.commandId,runId:first.runId,paths,posts,starts,durableOutputRef:delivered.ref.versionId,postReopenMatchingProof:proof}))
+    }
+  }finally{unset();vi.unstubAllGlobals();db.close();if(scenario==='host-ack-lost'){closeDb();vi.unstubAllEnvs()}server.closeAllConnections();await new Promise<void>(r=>server.close(()=>r()));rmSync(dir,{recursive:true,force:true})}
 })

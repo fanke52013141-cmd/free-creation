@@ -145,7 +145,10 @@
     "test/scoped-flow-graph-contract.test.ts",
     "test/host-effective-input-plan.test.ts",
     "test/node-scrollbars.test.ts",
-    "test/synthetic-capability-review-boundary.test.ts"
+    "test/synthetic-capability-review-boundary.test.ts",
+    "test/af-p4b2-controlled-host-independent.test.ts",
+    "test/af-p4b3a-real-mcp-runtime-independent.test.ts",
+    "test/flow-professional-contract.test.ts"
   ],
   "caseKeys": [
     ["R01", "网关", "timeout"],

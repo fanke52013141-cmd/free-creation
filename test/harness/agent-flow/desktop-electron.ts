@@ -1,5 +1,6 @@
 import { isIsolatedCapabilityReview } from './synthetic-capability-adoption'
 import { verifyV2Routes } from './v2-routing-native'
+import { prepareExtraImageFixture } from './v2-extra-native'
 import { videoReviewSurfaceProbe } from './video-review-checkpoint'
 import { verifyMandatoryHumanGate } from './mandatory-human-gate-acceptance'
 import { deriveFlowPhaseStateMachine } from '../../../src/shared/agent-flow/flow-graph-compiler'
@@ -399,6 +400,14 @@ if (
           checkedAt: new Date().toISOString(),
           verifiedAt: new Date().toISOString()
         })
+      let e6ImageFixture: Awaited<ReturnType<typeof prepareExtraImageFixture>> | undefined
+      if (process.env.CANVAS_V2_ROUTING_EXTRA === '1') {
+        if (!capabilityGraph || process.env.CANVAS_V2_ROUTING_NATIVE !== '1' ||
+            !isIsolatedCapabilityReview({real,phase:'execute',launcherFlag:true,providerUrl:process.env.CANVAS_AGENT_FIXTURE_BASE_URL,rendererUrl:process.env.CANVAS_AGENT_RENDERER_URL}) ||
+            process.env.CANVAS_AGENT_PROBE_KEY || process.env.CANVAS_AGENT_DESKTOP_BUILD_DIR || process.env.CANVAS_LOCAL_AGENT_INSTALL_ROOT)
+          throw new Error('V2_NATIVE_FIXTURE_ONLY')
+        if (phase==='execute') e6ImageFixture = await prepareExtraImageFixture(host, projectId)
+      }
       stage = 'setup-ipc'
       registerProjectIpc()
       registerLibraryIpc()
@@ -2438,7 +2447,10 @@ if (
         if (phase === 'execute') writeFileSync(statePath, JSON.stringify(report))
       } else if (capabilityGraph && process.env.CANVAS_V2_ROUTING_NATIVE === '1') {
         if (real) throw new Error('V2_NATIVE_FIXTURE_ONLY')
-        report = await verifyV2Routes(active, projectId, directory)
+        try {
+          report = await verifyV2Routes(active, projectId, directory, e6ImageFixture, process.env.CANVAS_V2_ROUTING_EXTRA==='1'&&phase==='reopen')
+          if(e6ImageFixture)writeFileSync(statePath,JSON.stringify({projectId}))
+        } finally { e6ImageFixture?.cleanup() }
       } else if (capabilityGraph) {
         // An actual person must handle any real-model run. Only the dedicated
         // freshly-created, loopback-only, deterministic fixture may exercise

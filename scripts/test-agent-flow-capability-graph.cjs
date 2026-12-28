@@ -20,24 +20,29 @@ function reserveLoopbackPort() {
 }
 ;(async () => {
   const directory = await mkdtemp(join(tmpdir(), 'canvas-flow-agent-'))
-  const v2 = process.argv.includes('--v2-routing')
+  const extra = process.argv.includes('--v2-routing-extra')
+  const v2 = extra || process.argv.includes('--v2-routing')
   if (v2 && (process.env.CANVAS_AGENT_PROBE_KEY || process.env.CANVAS_AGENT_DESKTOP_BUILD_DIR || process.env.CANVAS_LOCAL_AGENT_INSTALL_ROOT)) throw new Error('V2_NATIVE_FIXTURE_ONLY')
-  const evidence = qaOutputPath(v2 ? 'qa/v2-e6-routing/desktop' : 'qa/agent-capability-graph/desktop')
+  const evidence = qaOutputPath(extra ? 'qa/v2-e6-routing-extra/desktop' : v2 ? 'qa/v2-e6-routing/desktop' : 'qa/agent-capability-graph/desktop')
   await mkdir(evidence, { recursive: true })
   const parallel = v2 ? require('./foundation-v2/parallel-native-fixture.cjs').createParallelFixture(directory) : null
+  const extension=extra ? require('./foundation-v2/e6-native-extra-fixture.cjs').extraFixture(directory) : null
   let requests = 0
   const provider = createServer(async (request, response) => {
     try {
       let body = ''
       for await (const chunk of request) body += chunk
       const ordinal=++requests
-      if (ordinal > (v2 ? 64 : 40)) throw new Error('FIXTURE_BUDGET')
+      if (ordinal > (extra ? 100 : v2 ? 64 : 40)) throw new Error('FIXTURE_BUDGET')
       const json = JSON.parse(body)
+      const image=extension?.image(request,json)
+      if(image){response.writeHead(200,{'Content-Type':'application/json'});response.end(JSON.stringify(image));return}
       const names = (json.tools ?? []).map((tool) => tool.function.name)
       const userContent = json.messages.filter((message) => message.role === 'user').at(-1).content
-      const input = JSON.parse(userContent)
+      const extraDecision=extension?.decide(userContent,names)
+      const input = extraDecision ? null : JSON.parse(userContent)
       let name, args
-      const decision = parallel ? await parallel(input) : null
+      const decision = extraDecision || (parallel ? await parallel(input) : null)
       if (decision) {
         name = decision.name; args = decision.args
       } else if (names.includes('dispatch_agent')) {
@@ -78,16 +83,17 @@ function reserveLoopbackPort() {
       if (Date.now() > deadline) throw new Error('CAP_VITE_TIMEOUT')
       await new Promise((done) => setTimeout(done, 250))
     }
-    const env = { ...process.env, CANVAS_V2_ROUTING_NATIVE: v2 ? '1' : '0', CANVAS_AGENT_RENDERER_URL: rendererUrl, CANVAS_AGENT_FIXTURE_BASE_URL: `http://127.0.0.1:${provider.address().port}/v1` }
+    const env = { ...process.env, CANVAS_V2_ROUTING_NATIVE: v2 ? '1' : '0', CANVAS_V2_ROUTING_EXTRA: extra ? '1':'0', CANVAS_AGENT_RENDERER_URL: rendererUrl, CANVAS_AGENT_FIXTURE_BASE_URL: `http://127.0.0.1:${provider.address().port}/v1` }
     delete env.ELECTRON_RUN_AS_NODE
-    const exit = await new Promise((done, reject) => {
-      const child = spawn(require('electron'), [resolve('out/main/agent-flow-desktop.js'), `--agent-directory=${directory}`, '--agent-phase=execute', '--capability-graph', ...(!v2 ? ['--synthetic-capability-review'] : [])], { env, stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true })
+    const launch = phase => new Promise((done, reject) => {
+      const child = spawn(require('electron'), [resolve('out/main/agent-flow-desktop.js'), `--agent-directory=${directory}`, '--agent-phase='+phase, '--capability-graph', ...(!v2 ? ['--synthetic-capability-review'] : [])], { env, stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true })
       let stderr = ''
       child.stderr.on('data', (chunk) => { stderr += chunk })
       const timer = setTimeout(() => { child.kill(); reject(new Error('CAP_ELECTRON_TIMEOUT')) }, v2 ? 720000 : 240000)
       child.on('error', (error) => { clearTimeout(timer); reject(error) })
-      child.on('exit', (code, signal) => { clearTimeout(timer); if (stderr) require('node:fs').writeFileSync(join(directory, 'harness-stderr.log'), stderr); done({ code, signal }) })
+      child.on('exit', (code, signal) => { clearTimeout(timer); if (stderr) require('node:fs').writeFileSync(join(directory, 'harness-'+phase+'-stderr.log'), stderr); done({ code, signal }) })
     })
+    const exit=await launch('execute')
     if (v2) {
       const { copyFile } = require('node:fs/promises')
       try { await copyFile(join(directory,'v2-routing-partial.json'),join(evidence,'v2-routing-partial.json')) } catch (e) { if (e.code !== 'ENOENT') throw e }
@@ -96,13 +102,21 @@ function reserveLoopbackPort() {
     try { report = JSON.parse(await readFile(join(directory,'execute-report.json'),'utf8')) }
     catch(error) {
       if (v2) {
-        await require('node:fs/promises').copyFile(join(directory,'harness-stderr.log'),join(evidence,'harness-stderr.log')).catch(()=>{})
+        await require('node:fs/promises').copyFile(join(directory,'harness-execute-stderr.log'),join(evidence,'harness-stderr.log')).catch(()=>{})
         throw new Error('V2_DESKTOP_NO_REPORT: exit='+exit.code+' signal='+exit.signal)
       }
       throw error
     }
     await writeFile(join(evidence, 'execute-report.json'), JSON.stringify(report, null, 2))
     if (exit.code !== 0 || report.status !== 'pass') throw new Error(`CAP_ACCEPTANCE_FAILED: code=${exit.code} report=${JSON.stringify(report).slice(0, 300)}`)
+    if(extra){
+      const before=requests
+      const reopened=await launch('reopen')
+      const reopenedReport=JSON.parse(await readFile(join(directory,'reopen-report.json'),'utf8'))
+      await writeFile(join(evidence,'reopen-report.json'),JSON.stringify(reopenedReport,null,2))
+      if(reopened.code!==0||reopenedReport.status!=='pass'||requests!==before)throw Error('E6_REOPEN_FAILED')
+      await writeFile(join(evidence,'supplier-reopen-check.json'),JSON.stringify({before,after:requests,addedRequests:requests-before},null,2))
+    }
     console.log(`Capability graph desktop passed: ${evidence}`)
   } finally {
     server.kill()

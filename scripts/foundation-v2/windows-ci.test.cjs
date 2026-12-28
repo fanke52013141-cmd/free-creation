@@ -25,7 +25,10 @@ test('derived pinned scope contains all 57+11 and 82/418 identifiers',()=>{
     "test/scoped-flow-graph-contract.test.ts",
     "test/host-effective-input-plan.test.ts",
     "test/node-scrollbars.test.ts",
-    "test/synthetic-capability-review-boundary.test.ts"
+    "test/synthetic-capability-review-boundary.test.ts",
+    "test/af-p4b2-controlled-host-independent.test.ts",
+    "test/af-p4b3a-real-mcp-runtime-independent.test.ts",
+    "test/flow-professional-contract.test.ts"
   ])
 })
 test('accepts exact test report only',()=>assert.equal(assessTests(good(),files,root).valid,true))
@@ -193,3 +196,5 @@ test('isolated fast acceptance archives only the two current producers and rejec
 
 // Native graph driver readback controls also run when CI calls this file directly.
 require('./end-to-end-native.test.cjs')
+
+require("./e6-extra-native-verifier.test.cjs")

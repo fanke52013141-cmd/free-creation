@@ -7,8 +7,9 @@ const path = require('node:path')
 const crypto = require('node:crypto')
 const { spawnSync, execFileSync } = require('node:child_process')
 const diag = require('./full-diagnostics.cjs')
+const {nativeExtraPass}=require('./e6-extra-native-verifier.cjs')
 const { stripVTControlCharacters } = require('node:util')
-const MANIFEST_HASH = '2e58620e4ba0a4038115188ce6c146930c7bbf6f797cdbe23270d5aa19c1b4d1'
+const MANIFEST_HASH = '4e6dff959015f73de68610c6602c3adc0b427d2a31e7f88726e052c0a4168e43'
 const manifestPath = path.join(__dirname, 'windows-ci-manifest.json')
 const hash = value => crypto.createHash('sha256').update(value).digest('hex')
 const requireThat = (ok, reason) => { if (!ok) throw new Error(reason) }
@@ -47,8 +48,8 @@ function loadManifest() {
     m.mappedEvidenceFiles.length === m.mappedEvidenceFileCount &&
     uniq(m.mappedEvidenceFiles).length === m.mappedEvidenceFileCount &&
     m.mappedEvidenceFiles.every(x=>testPath.test(x) && !x.includes('..')), 'MAPPED_TEST_SCOPE')
-  requireThat(Array.isArray(m.repairCoverage) && m.repairCoverage.length === 5 &&
-    uniq(m.repairCoverage).length === 5 && m.repairCoverage.every(x => testPath.test(x) && !x.includes('..')), 'REPAIR_TEST_SCOPE')
+  requireThat(Array.isArray(m.repairCoverage) && m.repairCoverage.length === 8 &&
+    uniq(m.repairCoverage).length === 8 && m.repairCoverage.every(x => testPath.test(x) && !x.includes('..')), 'REPAIR_TEST_SCOPE')
   requireThat(m.caseKeys.length === 418 && m.caseKeys.every(x => Array.isArray(x) && x.length === 3 && x.every(k => typeof k === 'string' && k.trim())) &&
     new Set(m.caseKeys.map(k => JSON.stringify(k))).size === 418 &&
     new Set(m.caseKeys.map(k => k[0])).size === 82, 'MANIFEST_CASE_SCOPE')
@@ -179,7 +180,7 @@ function main() {
   const receipts = []
   const planned = ['candidate-specs','candidate-log','candidate-access','candidate-parity','baseline','supplemental','retry-node24',
     'contract','lint','types','qa-build','G09-negative-roots','desktop-adoption','desktop-composite','desktop-legacy','desktop-graph',
-    'desktop-v2-routing','full','work-diff','index-diff']
+    'desktop-v2-routing','desktop-v2-routing-extra','full','work-diff','index-diff']
   const noBypasses = ['CANVAS_AGENT_DESKTOP_BUILD_DIR','CANVAS_LOCAL_AGENT_INSTALL_ROOT','CANVAS_AGENT_PROBE_KEY',
     'CANVAS_NODE_CONTRACTS_WRITE','CANVAS_ACCEPTANCE_KEEP_FIXTURE','CANVAS_LICENSE_DEV_BYPASS','CANVAS_PER03_WAIT_REPORT','CANVAS_DISTRIBUTION']
   const baseEnv = { ...process.env, CANVAS_QA_OUTPUT_ROOT: rawQa }
@@ -191,7 +192,9 @@ function main() {
     'desktop-legacy': [path.join(root, 'qa/local-agent-access/composite-legacy-runtime-e2e/report.json')],
     'desktop-graph': [path.join(rawQa, 'qa/agent-end-to-end-graph/desktop/execute-report.json')],
     'desktop-v2-routing': [path.join(rawQa, 'qa/v2-e6-routing/desktop/execute-report.json'),
-      path.join(rawQa, 'qa/v2-e6-routing/desktop/v2-routing-partial.json')]
+      path.join(rawQa, 'qa/v2-e6-routing/desktop/v2-routing-partial.json')],
+    'desktop-v2-routing-extra': ['execute-report.json','reopen-report.json','supplier-reopen-check.json','v2-routing-partial.json']
+      .map(name=>path.join(rawQa,'qa/v2-e6-routing-extra/desktop',name))
   }
   for (const files of Object.values(native)) for (const file of files) requireThat(!fs.existsSync(file), 'STALE_NATIVE_RECEIPT')
   write('candidate.json', { stamp, ...initial, toolVersion: process.version, platform: process.platform,
@@ -352,6 +355,10 @@ function main() {
           record.buildUnchanged = stillSameBuild()
           record.nativeFixtureSourceSha256 = hash(fs.readFileSync(path.join(root, opt.length ? script : require(path.join(root,'package.json')).scripts[script].split(' ')[1])))
           if (!record.buildUnchanged || !fs.existsSync(native[label][0])) return false
+          if(label==='desktop-v2-routing-extra'){
+            if(files.length!==native[label].length)return false
+            return nativeExtraPass(...native[label].map(readJSON))
+          }
           return nativePass(label, readJSON(native[label][0]))
         }
       }
@@ -363,6 +370,7 @@ function main() {
     desktop('desktop-legacy','acceptance:agent-composite-legacy-runtime')
     desktop('desktop-graph','test:agent-flow-end-to-end-graph')
     desktop('desktop-v2-routing','scripts/test-agent-flow-capability-graph.cjs',['--v2-routing'])
+    desktop('desktop-v2-routing-extra','scripts/test-agent-flow-capability-graph.cjs',['--v2-routing-extra'])
     // Full verify owns its QA rebuild and default production rebuild. Do not
     // run any source QA desktop script after it.
     const full = pnpm('full','verify',{env:{CANVAS_V2_CAPTURE_FULL:'1'},timeout:6_600_000, inspect(stdout) {

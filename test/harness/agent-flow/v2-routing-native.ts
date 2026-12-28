@@ -15,6 +15,7 @@ import { CoordinationStore } from '../../../src/main/agent-flow/coordination-sto
 import { FlowGraphSchema } from '../../../src/shared/agent-flow/flow-graph'
 import { compileFlowGraph } from '../../../src/shared/agent-flow/flow-graph-compiler'
 import { makeParallelGraph, parallelScenarios, verifyParallelOrder } from './v2-parallel-scenario'
+import { verifyExtraRoutes,verifyExtraReopen,prepareExtraImageFixture } from './v2-extra-native'
 import type { ParallelScenario } from './v2-parallel-scenario'
 import type { FlowAgentView } from '../../../src/shared/agent-flow/desktop-tasks'
 
@@ -40,7 +41,7 @@ function graphFor(key: string, scenario: Scenario): {graph: ReturnType<typeof Fl
   return {graph,compiled:compileFlowGraph(graph)}
 }
 const nonce=():string=>Date.now()+':'+randomUUID()
-export async function verifyV2Routes(win:BrowserWindow,projectId:string,directory:string):Promise<unknown>{
+export async function verifyV2Routes(win:BrowserWindow,projectId:string,directory:string,extra?:Awaited<ReturnType<typeof prepareExtraImageFixture>>,reopenExtra=false):Promise<unknown>{
   assert.equal(realpathSync(dirname(directory)),realpathSync(tmpdir()))
   assert.ok(basename(directory).startsWith('canvas-flow-agent-'))
   assert.equal(realpathSync(process.env.CANVAS_DATA_DIR!),realpathSync(directory))
@@ -73,6 +74,15 @@ export async function verifyV2Routes(win:BrowserWindow,projectId:string,director
   }
   try {
     await mcp.connect(transport)
+    if(reopenExtra)return await verifyExtraReopen(win,projectId,directory,call)
+    if(extra){
+      await verifyExtraRoutes(win,projectId,directory,call,extra,entry=>{
+        matrix.push(entry)
+        writeFileSync(join(directory,'v2-routing-partial.json'),JSON.stringify(matrix,null,2))
+      })
+      assert.equal(matrix.length,6)
+      return {projectId,matrix,fixture:'isolated-autonomous-only',humanApproval:'not-performed'}
+    }
     for (const scenario of ['dead-three-hop','xor-left','xor-right',...parallelScenarios] as Scenario[]) {
       for (const surface of ['GUI','CLI','MCP'] as Surface[]) {
         const key='v2-'+scenario+'-'+surface.toLowerCase()
