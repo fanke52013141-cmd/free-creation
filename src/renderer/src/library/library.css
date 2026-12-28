@@ -1976,7 +1976,6 @@
   color: #d99a9a;
   background: rgba(255, 255, 255, 0.03);
   border-radius: 8px;
-  box-shadow: inset 0 0 0 1px rgba(237, 142, 142, 0.28);
   font-size: 12px;
   cursor: pointer;
   transition: color 150ms ease, background-color 150ms ease;
@@ -1997,7 +1996,7 @@
 .library-detail-tags:empty { display: none; }
 .library-detail-actions { justify-content: flex-end; gap: 10px; }
 .library-detail-actions .library-detail-delete, .library-detail-actions .library-primary { display: inline-flex; align-items: center; justify-content: center; gap: 7px; min-height: 36px; padding: 0 14px; border-radius: 7px; line-height: 1; }
-.library-detail-actions .library-detail-delete { background: rgba(182, 75, 80, 0.08); box-shadow: inset 0 0 0 1px #714449; color: #e6a3a3; }
+.library-detail-actions .library-detail-delete { background: rgba(182, 75, 80, 0.08); color: #e6a3a3; }
 .library-resource-form-dialog .library-form-field > .app-select { width: 100%; min-height: 38px; }
 
 .library-category-dialog .app-select { width: 100%; min-height: 36px; }
