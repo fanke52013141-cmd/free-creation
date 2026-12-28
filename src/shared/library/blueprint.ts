@@ -190,7 +190,13 @@ export function planResourceNodes(
             /\{\{\s*([A-Za-z_][A-Za-z0-9_-]{0,63})\s*\}\}/g,
             (_match, key: string) => {
               const value = variables[component.id]?.[key]
-              if (!value?.trim()) throw new Error(`请填写「${slot.label}」的变量 ${key}`)
+              if (!value?.trim()) {
+                const labels = component.metadata.variableLabels
+                const label = labels && typeof labels === 'object' && !Array.isArray(labels) && typeof (labels as Record<string, unknown>)[key] === 'string'
+                  ? String((labels as Record<string, unknown>)[key])
+                  : key
+                throw new Error(`请填写「${slot.label}」的「${label}」`)
+              }
               return value
             }
           )

@@ -17,6 +17,7 @@ import { LibraryPreviewLightbox } from './LibraryPreviewLightbox'
 import { LibraryResourceForm } from './LibraryResourceForm'
 import { LibraryCategoryEditor } from './LibraryCategoryEditor'
 import { libraryValueTypeLabel, libraryVersionLabel } from './value-type-labels'
+import { recipeVariableLabel, recipeVariablePlaceholder } from './recipe-metadata'
 import './library.css'
 
 const batchDiagnostics = new DiagnosticsProducer({ process: 'renderer', producerId: newProducerId('renderer') })
@@ -105,7 +106,7 @@ function RecipePreview({ component, onCopy }: { component: LibraryResourceDetail
   return (
     <div className="library-recipe-preview">
       <div className="library-recipe-inputs">
-        {variables.map((name) => <label key={name}><span>{name}</span><input value={values[name] ?? ''} onChange={(event) => { const value = event.currentTarget.value; setValues((current) => ({ ...current, [name]: value })) }} placeholder={`填写 ${name}`} /></label>)}
+        {variables.map((name) => <label key={name}><span>{recipeVariableLabel(component.metadata, name)}</span><input value={values[name] ?? ''} onChange={(event) => { const value = event.currentTarget.value; setValues((current) => ({ ...current, [name]: value })) }} placeholder={recipeVariablePlaceholder(component.metadata, name)} /></label>)}
         {variables.length === 0 && <small>这个配方没有变量，可直接查看或复制模板。</small>}
       </div>
       <pre>{preview || '（空提示词模板）'}</pre>
@@ -204,11 +205,13 @@ export function ResourceLibraryPage({ onBack }: { onBack: () => void }): React.J
   const previewIndex = preview && preview.filter === filter ? preview.index : null
   const batchReady = page?.filter === filter && (!failure || failure.more)
   const nextCursor = page?.nextCursor
-  // 风格库只保留两种卡片比例：海报/杂志为 9:16 竖墙，电影/动画为 16:9 横墙；
-  // 全部、我的收藏、未分类是混合来源，使用按图片形态落位的瀑布流。
-  const gridLayout = useMemo<'mixed' | 'poster' | 'still'>(() => {
+  // 风格库只保留两种画框：影视横卡占一个基础行，海报竖卡占两个基础行；
+  // 全部、我的收藏、未分类是混合来源，按图片真实横竖形态落位；
+  // 手绘风格库原图以 1:1 方图为主，使用统一方形画框图鉴墙避免拉伸与大面积模糊留边。
+  const gridLayout = useMemo<'mixed' | 'poster' | 'still' | 'swatch'>(() => {
     if (!categoryId || categoryId === LIBRARY_FAVORITES_CATEGORY_ID || categoryId === 'legacy') return 'mixed'
     const categoryName = categories.find((item) => item.id === categoryId)?.name ?? ''
+    if (/画风图鉴|手绘风格库/.test(categoryName)) return 'swatch'
     if (/海报|平面|杂志|封面/.test(categoryName)) return 'poster'
     if (/电影|动画|视觉|影像/.test(categoryName)) return 'still'
     return 'mixed'
@@ -293,7 +296,47 @@ export function ResourceLibraryPage({ onBack }: { onBack: () => void }): React.J
     if (!formOpen) drawerRef.current?.querySelector<HTMLElement>('.library-icon-button')?.focus()
   }, [selectedId, formOpen])
   const browserRef = useRef<HTMLElement | null>(null)
+  const gridRef = useRef<HTMLDivElement | null>(null)
   const loadMoreRef = useRef<HTMLDivElement | null>(null)
+
+  // 固定基础行高仅用于「全部 / 收藏 / 未分类」等横竖混排流：横卡占 1 行、竖卡占 2 行。
+  // 海报、影视、方图图鉴都是单一画框比例，CSS 直接按宽高比自然排布，避免测量时序/异常窗口尺寸把封面压塌。
+  useLayoutEffect(() => {
+    const grid = gridRef.current
+    if (!grid || resources.length === 0 || gridLayout !== 'mixed') return
+
+    let frame = 0
+    const measure = (): void => {
+      const card = grid.querySelector<HTMLElement>('.library-resource-card')
+      const cover = card?.querySelector<HTMLElement>('.library-resource-cover')
+      const body = card?.querySelector<HTMLElement>('.library-resource-card-body')
+      if (!card || !cover || !body) return
+
+      const cardStyle = window.getComputedStyle(card)
+      const borderHeight = Number.parseFloat(cardStyle.borderTopWidth) + Number.parseFloat(cardStyle.borderBottomWidth)
+      const coverWidth = cover.clientWidth
+      if (coverWidth <= 0) return
+
+      const rowHeight = Math.ceil((coverWidth * 9) / 16 + body.offsetHeight + borderHeight)
+      grid.style.setProperty('--library-row-height', `${rowHeight}px`)
+    }
+
+    measure()
+    const observer = new ResizeObserver(() => {
+      cancelAnimationFrame(frame)
+      frame = requestAnimationFrame(measure)
+    })
+    observer.observe(grid)
+    const firstCard = grid.querySelector<HTMLElement>('.library-resource-card')
+    if (firstCard) observer.observe(firstCard)
+    if (document.fonts) void document.fonts.ready.then(measure)
+
+    return () => {
+      cancelAnimationFrame(frame)
+      observer.disconnect()
+    }
+  }, [resources.length, gridLayout, categoryId, selectedId, batchMode])
+
   // 离开本页只撤下本页仍在展示的消息，不清掉其他任务之后发出的通知。
   const lastNotice = useRef<ReturnType<typeof setTimeout> | null>(null)
   const notify = (message: string): void => {
@@ -819,7 +862,7 @@ export function ResourceLibraryPage({ onBack }: { onBack: () => void }): React.J
               </div>
             )}
             {batchReady && resources.length > 0 && (
-              <div className={`library-resource-grid layout-${gridLayout}`}>
+              <div ref={gridRef} className={`library-resource-grid layout-${gridLayout}`}>
                 {resources.map((resource, index) => <ResourceCard
                   key={resource.id}
                   resource={resource}
@@ -873,7 +916,7 @@ export function ResourceLibraryPage({ onBack }: { onBack: () => void }): React.J
                       <h3>资源内容</h3>
                       {detail.selectedDescription && (
                         <button type="button" className="library-copy-text library-copy-prompt" onClick={() => void copyText(detail.selectedDescription ?? '')}>
-                          <Icon name="copy" size={13} />复制提示词
+                          <Icon name="copy" size={13} />复制
                         </button>
                       )}
                     </div>

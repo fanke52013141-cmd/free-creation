@@ -35,13 +35,9 @@ export function LibraryCardCover({
               const image = event.currentTarget
               if (image.naturalWidth && image.naturalHeight) {
                 const ratio = image.naturalWidth / image.naturalHeight
+                const shape = ratio < 0.88 ? 'portrait' : ratio > 1.12 ? 'landscape' : 'square'
                 image.style.setProperty('--library-image-ratio', String(ratio))
-                // 风格库按横竖形态分画框：竖版海报贴合自然比例（限幅 3:5–4:5），避免固定 9:16 框上下留大块空隙；其余剧照/原画进 16:9。
-                const portrait = ratio < 0.95
-                image.parentElement?.setAttribute('data-media-shape', portrait ? 'portrait' : 'landscape')
-                if (portrait) {
-                  image.parentElement?.style.setProperty('--library-cover-ratio', String(Math.min(0.8, Math.max(0.6, ratio))))
-                }
+                image.parentElement?.setAttribute('data-media-shape', shape)
               }
             }}
           />
