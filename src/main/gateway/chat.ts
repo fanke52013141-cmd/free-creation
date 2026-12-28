@@ -1,5 +1,5 @@
 import { supportsDeepSeekFlashThinkingToggle } from '../../shared/model-reasoning'
-import { chatRequestSettings } from './chat-capabilities'
+import { assertChatImageInput, chatRequestSettings } from './chat-capabilities'
 import { generationAdmission } from './generation-admission'
 // 聊天链路：主进程 streamText 消费流，经 IPC 事件分片转发渲染端
 // L03：请求边界发射 model.request.* 结构化事件（首片/完成/失败/取消），
@@ -15,7 +15,6 @@ import { createChatImageTool, loadImageSkillInstructions } from './chat-image-sk
 import { getDb } from '../store/db'
 import { listMedia, readMediaBuffer } from '../store/media.repo'
 import { SqliteModelHost } from '../model-host/sqlite-model-host'
-import { supportsSampledVideoReview } from '../../shared/agent-flow/video-review'
 import { FlowJsonModelPinSchema } from '../../shared/agent-flow/flow-json-model'
 import { prepareFlowJsonChatTransport } from '../agent-flow/catalog-json-generation'
 import { ScopedAgentRequestError } from '../agent-flow/scoped-model-input'
@@ -96,11 +95,7 @@ async function chatMessages(input: ChatStartInput): Promise<ModelMessage[]> {
   const host = new SqliteModelHost(getDb())
   const model = host.listModels(input.providerId).find((item) => item.modelId === input.modelId)
   const connection = host.listConnections().find((item) => item.id === input.providerId)
-  if (!connection?.enabled || !model || !supportsSampledVideoReview(model))
-    throw new GatewayError(
-      'CAPABILITY_UNAVAILABLE',
-      '当前模型尚未验证图片理解能力，请在模型设置中选择并验证支持图片输入的模型'
-    )
+  assertChatImageInput(connection?.enabled ? model : undefined, input.nodeAgent)
   const assets = new Map(listMedia(input.projectId).map((asset) => [asset.id, asset]))
   const result: ModelMessage[] = []
   for (const message of input.messages) {
@@ -266,6 +261,9 @@ export function startChat(send: Send, input: ChatStartInput): string {
           model: transport?.model ?? (await createChatModel(
             input.providerId, input.modelId, undefined, capabilityInput.providerId
           )),
+          ...(input.messages.some(message => message.role === 'user' && message.images?.length)
+            ? { maxRetries: 0, onError: (): void => {} }
+            : {}),
           ...(transport ? { maxRetries: 0, onError: (): void => {} } : {}),
           system:
             [input.system?.trim(), input.imageSkill ? loadImageSkillInstructions() : '']

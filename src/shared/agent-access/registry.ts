@@ -1052,7 +1052,6 @@ export const ACCESS_OUTPUTS = {
       modelKey: z.string().max(200),
       system: z.string().max(2000),
       activeConversationId: z.string().max(80).nullable(),
-      delivery: z.object({ sessionId: z.string().max(80), versionId: z.string().uuid() }).strict().optional(),
       conversations: z
         .array(
           z
@@ -1074,9 +1073,6 @@ export const ACCESS_OUTPUTS = {
       projectId: identifier,
       nodeId,
       sessionId: z.string().max(80),
-      delivery: z.object({
-        sessionId: z.string().max(80), versionId: z.string().uuid(), content: z.string()
-      }).strict().optional(),
       total: z.number().int().nonnegative(),
       offset: z.number().int().nonnegative(),
       messages: z
@@ -1086,7 +1082,6 @@ export const ACCESS_OUTPUTS = {
               role: z.enum(['system', 'user', 'assistant']),
               content: z.string(),
               completion: z.enum(['streaming', 'complete']).optional(),
-              deliveryVersion: z.string().uuid().optional(),
               reasoning: z.string().optional(),
               intent: z.string().max(40).optional(),
               images: z

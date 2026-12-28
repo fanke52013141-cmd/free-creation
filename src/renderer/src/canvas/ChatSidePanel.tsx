@@ -12,7 +12,7 @@ import { useChatFloatingStore } from '../stores/chatFloating'
 import { usePanelAutosave } from './panel-autosave'
 import {
   ChatComposer,
-  ChatDeliveryBar,
+  ChatFailureNotice,
   ChatMessageActions,
   ChatMessageDetails
 } from './ChatComposer'
@@ -198,12 +198,7 @@ export function ChatSidePanel({ editor, shapeId, onClose }: ChatSidePanelProps):
         />
         {!model.loading && model.reason && <InlineNoModelHint text={model.reason} />}
       </div>
-      <p className="chat-output-policy">
-        下游输出 ·{' '}
-        {data.delivery
-          ? '固定版本 ' + data.delivery.versionId.slice(0, 8)
-          : '当前会话最新完成的回复'}
-      </p>
+      <p className="chat-output-policy">下游输出 · 当前会话最新完成的回复</p>
       <fieldset className="chat-dialog-image-settings" disabled={running}>
         <legend>生图技能</legend>
         <label className="chat-dialog-toggle">
@@ -380,7 +375,7 @@ export function ChatSidePanel({ editor, shapeId, onClose }: ChatSidePanelProps):
         </header>
         <div className="chat-dialog-workspace" inert={!!preview}>
           <div className="chat-dialog-thread">
-            <ChatDeliveryBar chat={chat} />
+            <ChatFailureNotice chat={chat} />
             {activeConversation.summary && (
               <div className="chat-dialog-summary">
                 <Icon name="history" size={13} /> 已压缩较早历史；改写任意消息将重建上下文。

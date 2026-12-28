@@ -10,9 +10,8 @@ import {
   createChatConversation,
   editChatMessage,
   parseChat,
-  pinChatReply,
+  renameChatConversation,
   prepareChatRegeneration,
-  releaseChatReply,
   selectChatConversation,
   serializeChat,
   updateActiveChatConversation,
@@ -59,8 +58,8 @@ function currentChatFailure(
   if (conversation.messages.at(-1)?.role !== 'user') return undefined
   // Supplier errors can contain arbitrary remote text. The chat surface shows
   // only a fixed, safe explanation while full diagnostics stay in the run view.
-  if (record.error.reason.includes('尚未验证图片')) {
-    return '图片输入未通过验证。请在「模型供应商」保存模型后，展开「高级」，点击「图片输入」完成验证。'
+  if (record.error.reason.startsWith('当前连接未启用图片输入')) {
+    return '请检查对话所选连接和模型的图片输入设置。'
   }
   return record.error.reason === EMPTY_CHAT_REPLY_MESSAGE
     ? EMPTY_CHAT_REPLY_MESSAGE
@@ -102,8 +101,7 @@ export interface ChatWorkbench extends ReturnType<typeof useChatSession> {
   handleFileUpload(files: File[]): Promise<void>
   removeDocument(index: number): void
   switchSession(id?: string): void
-  pin(index: number): void
-  release(): void
+  renameSession(id: string, title: string): boolean
   send(): Promise<void>
   regenerateFrom(index: number): Promise<void>
   applyEdit(index: number, content: string): Promise<void>
@@ -289,24 +287,13 @@ export function useChatWorkbench(editor: Editor, shapeId: TLShapeId): ChatWorkbe
     update(id ? selectChatConversation(current, id) : createChatConversation(current))
     focusComposer()
   }
-  function pin(index: number): void {
+  function renameSession(id: string, title: string): boolean {
     const current = latestEditable(false)
-    const pinned =
-      current &&
-      pinChatReply(current, {
-        sessionId: activeConversation.id,
-        index,
-        expectedUpdatedAt: activeConversation.updatedAt,
-        expectedVersion: data.delivery?.versionId ?? null
-      })
-    if (!pinned) return toast('回复或输出已变化，请重新选择')
-    update(pinned)
-  }
-  function release(): void {
-    const current = latestEditable(false)
-    const released = current && data.delivery && releaseChatReply(current, data.delivery.versionId)
-    if (!released) return toast('输出已变化，请重新确认')
-    update(released)
+    if (!current || running || importingAttachments) return false
+    const next = renameChatConversation(current, id, title)
+    if (!next) return false
+    if (next !== current) update(next)
+    return true
   }
   async function execute(next: ChatData, clearDraft = false): Promise<void> {
     if (!project) return toast('项目未就绪')
@@ -322,9 +309,6 @@ export function useChatWorkbench(editor: Editor, shapeId: TLShapeId): ChatWorkbe
       if (pending.images?.length)
         return toast('图片附件可在对话模式中分析，生图模式暂不支持图片附件')
     } else if (!model.option) return toast(model.reason || '正在读取对话模型，请稍后重试')
-    else if (model.option.model.imageInput === false &&
-      (draftImages.length || messages.some(message => message.role === 'user' && message.images?.length)))
-      return toast('当前对话模型尚未验证图片输入，请选择已验证的识图模型。')
     const isCurrentNode = nodeLifetime(editor, shapeId)
     const original = editor.getShape<NodeCardShape>(shapeId)?.props.text
     if (original === undefined) return
@@ -374,7 +358,7 @@ export function useChatWorkbench(editor: Editor, shapeId: TLShapeId): ChatWorkbe
     const content = draft.trim()
     // Persist only user input; never paste upstream text into the message, title or next turn.
     const titled =
-      !messages.length && activeConversation.title.startsWith('新会话')
+      !messages.length && /^新会话\s*\d*$/.test(activeConversation.title)
         ? {
             ...current,
             conversations: current.conversations?.map((conversation) =>
@@ -468,8 +452,7 @@ export function useChatWorkbench(editor: Editor, shapeId: TLShapeId): ChatWorkbe
     handleFileUpload,
     removeDocument,
     switchSession,
-    pin,
-    release,
+    renameSession,
     send,
     regenerateFrom,
     applyEdit

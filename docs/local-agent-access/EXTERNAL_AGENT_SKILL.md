@@ -6,6 +6,8 @@
 
 ## 1. 启动和发现
 
+AI 对话的下游输出取当前会话最新完成的回复。旧固定输出字段在读取时忽略，`chat.read` 与 `chat.messages` 不再提供固定版本，`graph.patch` 内的 `chat.delivery.pin` 和 `chat.delivery.release` 已移出契约。
+
 先在**同一数据目录**启用 Canvas Studio 的本地接入（应用启动参数 `--local-agent-access`）。下面的入口是源码构建产物 `out/main/local-agent.js`；是否已随某个安装包交付须另验。适配器不会替你打开应用、项目或绕过授权。
 
 ```bash

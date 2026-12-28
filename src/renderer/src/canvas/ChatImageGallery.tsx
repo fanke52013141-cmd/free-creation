@@ -111,6 +111,8 @@ export function ChatImageGallery({
             key={image.mediaId}
             icon="image"
             name={image.name}
+            thumbnail={mediaUrl(image.mediaPath)}
+            inMessage
             preview={card}
             onOpen={() => onPreview(image)}
           />

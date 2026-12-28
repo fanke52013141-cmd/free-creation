@@ -6,13 +6,14 @@
 
 /* 默认靠右下，使用标题栏下方可用高度的 5/7。用户拖动后改用 left/top 定位。 */
 .chat-float {
+  --chat-float-width: min(var(--side-panel-width, 420px), calc(100vw - 32px));
   position: fixed;
-  right: 24px;
+  right: min(max(16px, calc(100vw - var(--chat-float-width) - 8px)), calc(24px + var(--chat-float-slot, 0) * (var(--chat-float-width) + 12px)));
   top: auto;
   bottom: 8px;
   z-index: var(--z-floating);
   display: flex;
-  width: min(440px, calc(100vw - 32px));
+  width: var(--chat-float-width);
   height: calc((100dvh - var(--window-caption-height, 44px) - 8px) * 5 / 7);
   min-height: 320px;
   box-sizing: border-box;
@@ -26,6 +27,36 @@
   color: var(--txt);
   font-size: 14px;
   animation: chat-float-in 160ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+.chat-float.is-front {
+  z-index: calc(var(--z-floating) + 1);
+}
+.chat-float-name-actions,
+.chat-float-rename {
+  display: flex;
+  flex: 1 1 0;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  max-width: calc(50% - 16px);
+  margin: 0;
+}
+.chat-float-rename input {
+  width: 100%;
+  min-width: 0;
+  height: 32px;
+  padding: 0 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--sunk);
+  color: var(--txt);
+  font: inherit;
+  cursor: text;
+}
+@media (max-width: 900px) {
+  .chat-float:not(.is-dragged, .is-docked) {
+    bottom: min(18dvh, calc(8px + var(--chat-float-slot, 0) * 44px));
+  }
 }
 
 /* Retain the direct flex layout while hiding covered controls from keyboard focus. */
@@ -167,10 +198,12 @@
 
 /* 把手标识：标题栏正中的六点握柄，与「拖动手柄」的通用认知一致 */
 .chat-float-grip {
-  width: 18px;
-  height: 12px;
-  flex: 0 0 auto;
-  margin: 0 auto;
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 21px;
+  height: 14px;
+  transform: translate(-50%, -50%);
   border-radius: 3px;
   background-image: radial-gradient(circle, var(--muted) 1.2px, transparent 1.4px);
   background-position: 0 0;
@@ -178,6 +211,7 @@
   opacity: 0.55;
   transition: opacity 140ms ease;
 }
+
 
 .chat-float-header:hover .chat-float-grip {
   opacity: 1;
@@ -190,8 +224,7 @@
   flex: 0 1 auto;
   height: 32px;
   align-items: center;
-  gap: 6px;
-  padding: 0 10px 0 14px;
+  overflow: hidden;
   border: 0;
   border-radius: 999px;
   background: var(--control-hover);
@@ -209,21 +242,44 @@
   box-shadow: inset 0 0 0 1px var(--line);
 }
 
-.chat-float-title > svg {
+.chat-float-history-toggle {
   flex: 0 0 auto;
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
   color: var(--muted);
+  cursor: pointer;
+}
+
+.chat-float-history-toggle > svg {
   transition: transform 160ms ease;
 }
 
-.chat-float-title.is-open > svg {
+.chat-float-title.is-open .chat-float-history-toggle > svg {
   transform: rotate(180deg);
 }
 
 .chat-float-title-text {
   min-width: 0;
+  height: 100%;
+  padding: 0 0 0 14px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: text;
   overflow: hidden;
   white-space: nowrap;
   text-overflow: ellipsis;
+}
+
+.chat-float-title :is(button):focus-visible {
+  outline: 1px solid var(--muted);
+  outline-offset: -2px;
 }
 
 .chat-float-actions {

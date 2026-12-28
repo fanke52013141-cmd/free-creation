@@ -280,7 +280,6 @@ export interface ChatMessage {
   agentSteps?: Array<{ name: string; status: 'running' | 'done' | 'failed' }>
   /** 旧会话无此标记，兼容为已完成。 */
   completion?: 'streaming' | 'complete'
-  deliveryVersion?: string
   role: 'system' | 'user' | 'assistant'
   content: string
   /** 模型明确返回的推理文本；不生成、不推测，仅用于折叠展示。 */

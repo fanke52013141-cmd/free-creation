@@ -2,13 +2,13 @@
   "schemaVersion": 1,
   "generatedFrom": {
     "ipcChannels": 232,
-    "canvasActions": 50,
+    "canvasActions": 49,
     "externalOperations": 211
   },
   "totals": {
-    "actions": 282,
+    "actions": 281,
     "byPhase": {
-      "external": 222,
+      "external": 221,
       "excluded": 60
     }
   },
@@ -1966,17 +1966,6 @@
         "node.get"
       ],
       "note": "F2 新增：persisted 视图任意项目可读；latest 视图限当前打开项目"
-    },
-    "canvas.chat.delivery": {
-      "label": "固定已完成回复为下游输出或恢复自动输出",
-      "gui": "对话工作台和悬浮窗",
-      "phase": "external",
-      "external": [
-        "graph.patch",
-        "chat.read",
-        "chat.messages"
-      ],
-      "note": "chat.patch 的 chat.delivery.pin/release 与 GUI 共用快照逻辑；目录仅含版本，正文限显式读取对应会话"
     },
     "canvas.chat.read-messages": {
       "label": "对话面板读取会话目录与消息正文",

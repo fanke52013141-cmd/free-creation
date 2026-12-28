@@ -4,7 +4,6 @@ import type { ChatMessage } from '@shared/types'
 import type { ChatImageResolution } from '@shared/chat-image-skill'
 import { AppSelect } from '../components/AppSelect'
 import { Icon } from '../components/Icon'
-import { canPinChatReply } from '../nodes/chatData'
 import { mediaUrl } from '../nodes/registry'
 import { TextModelSelect } from '../nodes/specs/bodies/shared'
 import { chatImageResolutionLabel } from './chat-image-resolution'
@@ -172,6 +171,7 @@ export function ChatComposer({ chat, floating = false }: WorkspaceProps): React.
           key={image.mediaId}
           icon="image"
           name={image.name}
+          thumbnail={mediaUrl(image.mediaPath)}
           busy={busy}
           preview={<img src={mediaUrl(image.mediaPath)} alt={image.name} />}
           onRemove={() =>
@@ -264,43 +264,16 @@ export function ChatComposer({ chat, floating = false }: WorkspaceProps): React.
   )
 }
 
-export function ChatDeliveryBar({ chat }: WorkspaceProps): React.JSX.Element | null {
-  const { delivery } = chat.data
+export function ChatFailureNotice({ chat }: WorkspaceProps): React.JSX.Element | null {
   const { failureMessage } = chat
-  if (!delivery && !failureMessage) return null
-  const source = delivery
-    ? chat.conversations.find((item) => item.id === delivery.sessionId)?.title
-    : undefined
+  if (!failureMessage) return null
   return (
-    <>
-      {failureMessage && (
-        <div className="chat-output-bar" data-alert="true" role="status">
-          <Icon name="warning" size={14} />
-          <span title={failureMessage}>
-            <strong>本轮对话未完成</strong> · {failureMessage}
-          </span>
-        </div>
-      )}
-      {delivery && (
-        <div className="chat-output-bar">
-          <Icon name="link" size={14} />
-          <span
-            title={(source ?? '固定版本') + ' · ' + delivery.versionId + '\n' + delivery.content}
-          >
-            <strong>已固定输出</strong> · {delivery.content.slice(0, 160)}
-          </span>
-          <button
-            type="button"
-            aria-label="恢复自动输出"
-            title="恢复输出当前会话最新完成的回复"
-            disabled={chat.running || chat.importingAttachments}
-            onClick={chat.release}
-          >
-            恢复自动输出
-          </button>
-        </div>
-      )}
-    </>
+    <div className="chat-output-bar" data-alert="true" role="status">
+      <Icon name="warning" size={14} />
+      <span title={failureMessage}>
+        <strong>本轮对话未完成</strong> · {failureMessage}
+      </span>
+    </div>
   )
 }
 
@@ -312,7 +285,6 @@ export function ChatMessageActions({
   const message = chat.messages[index]
   const disabled = chat.running || chat.importingAttachments || chat.editingIndex !== null
   const iconClass = floating ? 'chat-float-iconbtn' : 'chat-dialog-icon-btn'
-  const pinned = !!chat.data.delivery && message.deliveryVersion === chat.data.delivery.versionId
   return (
     <div className={floating ? 'chat-float-msg-actions' : 'chat-dialog-message-actions'}>
       <button
@@ -346,26 +318,6 @@ export function ChatMessageActions({
       >
         <Icon name="refresh" size={13} />
       </button>
-      {canPinChatReply(message) && (
-        <button
-          type="button"
-          className="chat-use-reply"
-          aria-label="固定为下游输出"
-          aria-pressed={pinned}
-          disabled={disabled || pinned}
-          title={
-            pinned
-              ? '已固定，后续回复不会替换此版本'
-              : chat.data.delivery
-                ? '用这条回复替换当前固定的输出'
-                : '固定后，即使继续对话或切换会话，下游仍使用此版本'
-          }
-          onClick={() => chat.pin(index)}
-        >
-          <Icon name={pinned ? 'check' : 'link'} size={13} />
-          {pinned ? '已固定' : '固定输出'}
-        </button>
-      )}
     </div>
   )
 }

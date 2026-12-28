@@ -30,7 +30,7 @@
   white-space: normal;
   overflow-wrap: anywhere;
 }
-:is(.chat-dialog, .chat-float) :is(.chat-use-reply, .chat-output-bar button) {
+:is(.chat-dialog, .chat-float) .chat-output-bar button {
   display: inline-flex;
   align-items: center;
   gap: 4px;
@@ -42,15 +42,9 @@
   color: var(--muted);
   cursor: pointer;
 }
-:is(.chat-dialog, .chat-float) :is(.chat-use-reply, .chat-output-bar button):hover:not(:disabled) {
+:is(.chat-dialog, .chat-float) .chat-output-bar button:hover:not(:disabled) {
   color: var(--txt);
   background: var(--control-hover);
-}
-:is(.chat-dialog, .chat-float) .chat-use-reply[aria-pressed='true'] {
-  color: var(--txt);
-  background: var(--control-hover);
-  opacity: 1;
-  cursor: default;
 }
 :is(.chat-dialog, .chat-float) .chat-compose-reason {
   grid-column: 1 / -1;
@@ -101,6 +95,27 @@
   background: var(--control-hover);
   border-radius: 8px;
 }
+.chat-file-image {
+  flex-basis: 48px;
+}
+.chat-file-image.in-message {
+  flex-basis: 76px;
+}
+.chat-file-image .chat-file-open {
+  width: 48px;
+  height: 48px;
+  overflow: hidden;
+}
+.chat-file-image.in-message .chat-file-open {
+  width: 76px;
+  height: 76px;
+}
+.chat-file-image .chat-file-open img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
 .chat-file-chip .chat-file-remove {
   position: absolute;
   right: -4px;
@@ -115,6 +130,7 @@
   opacity: 1;
 }
 .chat-file-preview:popover-open {
+  overflow: auto;
   position: fixed;
   inset: auto;
   margin: 0;

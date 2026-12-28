@@ -4,7 +4,7 @@ import { stopEventPropagation } from 'tldraw'
 import { CHAT_FEATURE_KEY, featureKeyOf } from '@shared/engine/models'
 import {
   activeChatConversation,
-  canPinChatReply,
+  isCompletedChatReply,
   parseChat,
   serializeChat,
   type ChatData
@@ -21,21 +21,14 @@ import './chat-settings.css'
 export function ChatBody({ shape }: NodeBodyProps): React.JSX.Element {
   const data = useMemo(() => parseChat(shape.props.text), [shape.props.text])
   const active = activeChatConversation(data)
-  const latest = active.messages.slice().reverse().find(canPinChatReply)
-  const preview = latest?.content || data.delivery?.content
+  const latest = active.messages.slice().reverse().find(isCompletedChatReply)
+  const preview = latest?.content
   return (
     <div className="chat-body-compact">
       {preview ? (
         <div className="chat-reply-preview">
           <div>
-            <span>{latest ? '最近回复' : '下游输出'}</span>
-            {data.delivery && (
-              <span title={'下游输出版本 ' + data.delivery.versionId}>
-                {latest && latest.deliveryVersion !== data.delivery.versionId
-                  ? '已固定其他回复'
-                  : '已固定输出'}
-              </span>
-            )}
+            <span>最近回复</span>
           </div>
           <p>{preview.slice(0, 280)}</p>
         </div>
@@ -102,9 +95,7 @@ export function ChatSettings({ shape, editor }: NodeSettingsProps): React.JSX.El
       <p className="contract-settings-hint">
         本节点的上游文本经 <code>in-text</code> 按轮引用。<code>out-text</code> 与{' '}
         <code>out-markdown</code>
-        {data.delivery
-          ? ' 已固定输出版本 ' + data.delivery.versionId.slice(0, 8) + '。'
-          : ' 默认输出当前会话最新完成的回复。'}
+        输出当前会话最新完成的回复。
       </p>
       <details className="chat-node-parameters">
         <summary>

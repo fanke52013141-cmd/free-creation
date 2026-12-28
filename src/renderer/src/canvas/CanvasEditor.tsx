@@ -575,7 +575,8 @@ export function CanvasEditor({
   }, [editorInstance, panelTab, nodePanelKind, nodePanelShapeId])
 
   // 对话节点的悬浮对话窗：非模态，不占用右侧区域，也不与下列详情面板互斥。
-  const chatFloatingShapeId = useChatFloatingStore((s) => s.shapeId)
+  const chatFloatingShapeIds = useChatFloatingStore((s) => s.shapeIds)
+  useEffect(() => () => useChatFloatingStore.getState().close(), [project.id])
   // 右侧区域是单例：节点详情请求（info 图标、卡片配置按钮、选中对话节点）
   // 到达时，若资产/工作流/历史/运行中心等侧栏面板正开着，必须先关闭它再渲染详情，
   // 否则打开动作会被静默吞掉（QA-NODE-AUDIT-2026-09-06 P1-2）。
@@ -2592,6 +2593,11 @@ export function CanvasEditor({
     const onNodeDoubleClick = (event: MouseEvent): void => {
       const target = document.elementFromPoint(event.clientX, event.clientY) as HTMLElement | null
       if (!target) return
+      const nodeTitle = target.closest<HTMLElement>('[data-node-interactive="node-title"]')
+      if (nodeTitle) {
+        if (nodeTitle.getAttribute('contenteditable') !== 'true') dispatchEditNodeTitle(nodeTitle, event)
+        return
+      }
       const field = nodeTextField(target)
       const fieldShapeId = field?.closest<HTMLElement>('.node-card-wrap')?.dataset.nodeId
       if (field && fieldShapeId) {
@@ -2652,11 +2658,6 @@ export function CanvasEditor({
         )
           return
         dispatchNodeDoubleClick(mediaBody, event)
-        return
-      }
-      const nodeTitle = target.closest<HTMLElement>('[data-node-interactive="node-title"]')
-      if (nodeTitle && nodeTitle.getAttribute('contenteditable') !== 'true') {
-        dispatchEditNodeTitle(nodeTitle, event)
         return
       }
       // 循环体模板卡：双击=展开/收起（正文下方的提示文案承诺的行为），
@@ -4140,13 +4141,14 @@ export function CanvasEditor({
         />
       )}
       {/* 对话节点的悬浮对话窗（点节点标题栏右上角的悬浮图标打开；可拖动，不遮挡画布操作） */}
-      {editorInstance && chatFloatingShapeId && (
+      {editorInstance && chatFloatingShapeIds.map((shapeId, slot) => (
         <ChatFloatingWindow
-          key={chatFloatingShapeId}
+          key={shapeId}
           editor={editorInstance}
-          shapeId={chatFloatingShapeId}
+          shapeId={shapeId}
+          slot={slot}
         />
-      )}
+      ))}
       {!panelTab && editorInstance && nodePanelKind === 'stage-studio' && nodePanelShapeId && (
         <AgentStageStudio
           key={nodePanelShapeId}

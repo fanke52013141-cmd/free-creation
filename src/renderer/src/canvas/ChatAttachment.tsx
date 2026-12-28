@@ -22,6 +22,8 @@ export function ChatAttachment({
   name,
   icon,
   preview,
+  thumbnail,
+  inMessage = false,
   onOpen,
   onRemove,
   busy
@@ -29,6 +31,8 @@ export function ChatAttachment({
   name: string
   icon: IconName
   preview: ReactNode | File
+  thumbnail?: string
+  inMessage?: boolean
   onOpen?: () => void
   onRemove?: () => void
   busy?: boolean
@@ -36,6 +40,7 @@ export function ChatAttachment({
   const anchor = useRef<HTMLDivElement>(null)
   const popup = useRef<HTMLDivElement>(null)
   const [open, setOpen] = useState(false)
+  const [brokenThumbnail, setBrokenThumbnail] = useState<string>()
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   function show(): void {
     clearTimeout(timer.current)
@@ -53,18 +58,18 @@ export function ChatAttachment({
     box.showPopover()
     const position = (): void => {
       const r = trigger.getBoundingClientRect()
+      const thread = inMessage ? trigger.closest('.chat-dialog-messages, .chat-float-messages') : null
+      const top = Math.max(8, thread?.getBoundingClientRect().top ?? 8)
+      const above = r.top - top - 6
+      const below = innerHeight - r.bottom - 14
+      const placeAbove = above >= box.offsetHeight || above > below
+      box.style.maxHeight = Math.max(24, placeAbove ? above : below) + 'px'
       box.style.left =
         Math.max(
           8,
           Math.min(innerWidth - box.offsetWidth - 8, r.left + r.width / 2 - box.offsetWidth / 2)
         ) + 'px'
-      box.style.top =
-        Math.max(
-          8,
-          r.top >= box.offsetHeight + 12
-            ? r.top - box.offsetHeight - 6
-            : Math.min(innerHeight - box.offsetHeight - 8, r.bottom + 6)
-        ) + 'px'
+      box.style.top = (placeAbove ? r.top - box.offsetHeight - 6 : r.bottom + 6) + 'px'
     }
     const observer = new ResizeObserver(position)
     observer.observe(box)
@@ -86,11 +91,11 @@ export function ChatAttachment({
       window.removeEventListener('resize', close)
       if (box.isConnected) box.hidePopover()
     }
-  }, [open])
+  }, [inMessage, open])
   return (
     <div
       ref={anchor}
-      className="chat-file-chip"
+      className={thumbnail ? 'chat-file-chip chat-file-image' + (inMessage ? ' in-message' : '') : 'chat-file-chip'}
       onMouseEnter={show}
       onMouseLeave={leave}
       onFocus={show}
@@ -109,7 +114,11 @@ export function ChatAttachment({
           } else show()
         }}
       >
-        <Icon name={icon} size={16} />
+        {thumbnail && brokenThumbnail !== thumbnail ? (
+          <img src={thumbnail} alt="" loading="lazy" onError={() => setBrokenThumbnail(thumbnail)} />
+        ) : (
+          <Icon name={icon} size={16} />
+        )}
       </button>
       {onRemove && (
         <button

@@ -421,7 +421,11 @@ export function ProviderSettingsPanel(): React.JSX.Element | null {
       const result = check === 'tools'
         ? await window.api.models.validateAgentToolCalling(target)
         : await window.api.models.validate({ ...target, operation: 'text.generate', chatCheck: check })
-      toast(result.ok ? result.data.message : result.error.message)
+      if (check === 'image' && result.ok && result.data.message === '该连接没有可用 API Key') {
+        toast('图片验证未发送：此连接没有可用 API Key。请先保存当前供应商设置，再验证图片输入。')
+      } else {
+        toast(result.ok ? result.data.message : result.error.message)
+      }
       await Promise.all([readDefinitions(providerId), useGatewayStore.getState().load(true)])
     } catch {
       toast('未能确认验证结果，请重新读取后核对。')
@@ -1062,7 +1066,7 @@ export function ProviderSettingsPanel(): React.JSX.Element | null {
                         })}
                       >
                         {configured.imageInput && (changed || !definition) && (
-                          <small>保存后，请在「高级」点击「图片输入」验证识图能力。验证可能产生费用。</small>
+                          <small>保存后即可在对话中尝试发送图片。也可单独检测，检测可能产生费用。</small>
                         )}
                         {definition && !changed && <div className="gw-model-advanced-checks gw-provider-model-checks">
                           {checks.map(({ key, label }) => {

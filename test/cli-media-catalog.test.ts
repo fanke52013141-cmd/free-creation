@@ -148,12 +148,16 @@ it('matches HTTP vision proof only to the migrated account with the same endpoin
   const id = 'vision-source'
   const modelId = 'glm-5.3-flash'
   const target = 'legacy-' + id
-  await saveProvider({
+  const provider = {
     id, name: id, specId: 'relay', baseURL: 'https://example.invalid/v1', apiKey: 'fixture-only',
     models: [{ id: modelId, modality: 'text', chatSettings: {
       imageInput: true, audioInput: false, streaming: true, controls: { reasoningEfforts: [] }
     } }]
-  })
+  } as const
+  const input = { ...provider, models: [{ ...provider.models[0], chatSettings: {
+    ...provider.models[0].chatSettings, controls: { reasoningEfforts: [] }
+  } }] }
+  await saveProvider(input)
   const [model] = host.listModels(target)
   expect(model.capabilities[0].acceptedAssetKinds).toContain('image')
   expect(await resolveChatCatalogId(id, modelId)).toBe(target)
@@ -166,6 +170,20 @@ it('matches HTTP vision proof only to the migrated account with the same endpoin
   expect(await resolveChatCatalogId(id, modelId)).toBe(id)
   state.db.prepare('UPDATE model_connections SET base_url = ?, secret_ref = NULL WHERE id = ?').run('https://example.invalid/v1', target)
   expect(await resolveChatCatalogId(id, modelId)).toBe(id)
+  await bootstrapLegacyProvidersToCatalog(host)
+  expect(await resolveChatCatalogId(id, modelId)).toBe(id)
+  state.db.prepare('UPDATE model_connections SET base_url = ? WHERE id = ?').run('https://other.invalid/v1', target)
+  const resave = { ...input, apiKey: undefined }
+  await saveProvider(resave)
+  expect(await host.readSecretForRequest(target, 'https://other.invalid/v1')).toBeNull()
+  state.db.prepare('UPDATE model_connections SET base_url = ?, headers_json = ? WHERE id = ?')
+    .run(provider.baseURL, JSON.stringify({ 'x-route': 'other' }), target)
+  await saveProvider(resave)
+  expect(await host.readSecretForRequest(target, provider.baseURL)).toBeNull()
+  state.db.prepare('UPDATE model_connections SET headers_json = ? WHERE id = ?').run('{}', target)
+  await saveProvider(resave)
+  expect(await resolveChatCatalogId(id, modelId)).toBe(target)
+  expect(host.listModels(target)[0].chatValidation?.image).toBeUndefined()
 })
 
 describe.each(protocols)('%s GUI and external catalog share capability gates', (protocol) => {

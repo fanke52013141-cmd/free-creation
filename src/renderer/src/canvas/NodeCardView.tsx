@@ -438,7 +438,7 @@ export function NodeCardView({ shape }: { shape: NodeCardShape }): React.JSX.Ele
     [editor, shape.id]
   )
   // 悬浮对话窗是否正绑定本节点；选择器返回布尔值，其他节点开合不会让这张卡重渲染。
-  const chatFloatingOpen = useChatFloatingStore((s) => s.shapeId === shape.id)
+  const chatFloatingOpen = useChatFloatingStore((s) => s.shapeIds.includes(shape.id))
 
   // 行首 info 图标统一打开节点契约详情；聊天工作区仍由聊天节点选中/工作区入口打开。
   const handleInfoOpen = (e: React.PointerEvent<HTMLButtonElement>): void => {

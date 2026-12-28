@@ -180,7 +180,7 @@ describe('模型连接与受控凭据写入', () => {
       models: Array<{ chatValidation?: unknown }>
     }
     expect(list.models[0].chatValidation).toBeUndefined()
-    expect(() => chatRequestSettings(input)).toThrow('尚未验证图片输入')
+    expect(() => chatRequestSettings(input)).not.toThrow()
   })
 
   it('写入连接与密钥：明文不回传、不进事件，密钥进入设备绑定密钥库', async () => {

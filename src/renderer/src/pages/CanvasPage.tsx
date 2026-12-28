@@ -16,6 +16,7 @@ import { Icon } from '../components/Icon'
 import { Tooltip } from '../components/Tooltip'
 import { CanvasTopHistory } from '../canvas/CanvasHistoryDock'
 import { CanvasTransferMenu } from '../canvas/CanvasTransferMenu'
+import { TopbarIconButton } from '../components/TopbarIconButton'
 import { toast } from '../stores/toast'
 
 interface CanvasPageProps {
@@ -220,7 +221,7 @@ export function CanvasPage({ projectId }: CanvasPageProps): React.JSX.Element {
         <button
           type="button"
           className="logo-btn"
-          aria-label="回到主页"
+          aria-label="项目标志，返回主页"
           title="回到主页"
           onClick={() => void returnToProjectList(projectId)}
         >
@@ -335,6 +336,13 @@ export function CanvasPage({ projectId }: CanvasPageProps): React.JSX.Element {
 
         <div className="topbar-actions">
           <CanvasTransferMenu project={currentProject ?? file.meta} />
+          <TopbarIconButton
+            className="topbar-shortcut"
+            aria-label="回到主页"
+            onClick={() => void returnToProjectList(projectId)}
+          >
+            <Icon name="home" size={16} />
+          </TopbarIconButton>
         </div>
       </div>
       {engineErrors.length > 0 && showErrors && (

@@ -1,13 +1,27 @@
 import type { streamText } from 'ai'
-import { chatControls, hasVerifiedChatInput, type ReasoningEffort } from '@free-creation/model-contracts'
+import { chatControls, hasVerifiedChatInput, type ModelDefinition, type ReasoningEffort } from '@free-creation/model-contracts'
 import type { ChatStartInput } from '../../shared/contracts'
 import { reasoningParameters, supportsDeepSeekFlashThinkingToggle } from '../../shared/model-reasoning'
 import { SqliteModelHost } from '../model-host/sqlite-model-host'
 import { getDb } from '../store/db'
 import { GatewayError } from './gateway-error'
 
+export function assertChatImageInput(
+  definition: ModelDefinition | undefined,
+  nodeAgent: ChatStartInput['nodeAgent']
+): void {
+  if (!definition?.enabled || !definition.capabilities.some(capability =>
+    capability.operation === 'text.generate' && capability.acceptedAssetKinds.includes('image')
+  )) {
+    throw new GatewayError('CAPABILITY_UNAVAILABLE', '当前连接未启用图片输入，请检查所选模型的图片输入设置。')
+  }
+  if (nodeAgent?.kind === 'ai-process' && !hasVerifiedChatInput(definition, 'image')) {
+    throw new GatewayError('CAPABILITY_UNAVAILABLE', 'AI 处理节点的图片输入尚未验证。')
+  }
+}
+
 export function chatRequestSettings(input: Pick<ChatStartInput,
-  'providerId' | 'modelId' | 'reasoningEffort' | 'maxTokens' | 'messages'>, useTools = false, json = false,
+  'providerId' | 'modelId' | 'reasoningEffort' | 'maxTokens' | 'messages' | 'nodeAgent'>, useTools = false, json = false,
   catalogId = input.providerId): {
   maxOutputTokens?: number
   contextWindow?: number
@@ -18,8 +32,7 @@ export function chatRequestSettings(input: Pick<ChatStartInput,
   const capability = definition?.capabilities.find(item => item.operation === 'text.generate')
   const controls = chatControls(capability)
   const hasImages = input.messages.some(message => message.role === 'user' && message.images?.length)
-  if (hasImages && (!definition || !hasVerifiedChatInput(definition, 'image')))
-    throw new GatewayError('CAPABILITY_UNAVAILABLE', '当前模型尚未验证图片输入，请在「模型供应商」对应模型的「高级」中验证图片能力。')
+  if (hasImages) assertChatImageInput(definition, input.nodeAgent)
   if (useTools && controls?.toolCalling === false)
     throw new GatewayError('CAPABILITY_UNAVAILABLE', '当前模型已关闭工具调用，请选择允许工具调用的模型。')
 

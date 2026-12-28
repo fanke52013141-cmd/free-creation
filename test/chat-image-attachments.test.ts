@@ -9,6 +9,7 @@ const fixture = vi.hoisted(() => ({
   owner: true,
   migrated: false,
   streaming: true,
+  rejected: false,
   empty: false,
   whitespace: false
 }))
@@ -63,6 +64,9 @@ vi.mock('../src/main/gateway/glm-request', () => {
   const fetchFinal: typeof fetch = async (_url, init) => {
     const body = JSON.parse(String(init?.body))
     fixture.requests.push(body)
+    if (fixture.rejected) {
+      return Response.json({ error: { message: 'Image input unsupported' } }, { status: 400 })
+    }
     if (!body.stream)
       return Response.json({
         id: '1',
@@ -122,6 +126,7 @@ beforeEach(() => {
   fixture.empty = false
   fixture.migrated = false
   fixture.streaming = true
+  fixture.rejected = false
   fixture.whitespace = false
 })
 async function run(mode: boolean | 'chat' = false, withImage = true) {
@@ -184,17 +189,31 @@ it('已验证视觉模型收到真正的图片内容', async () => {
   expect(fixture.requests[0].stream).toBe(true)
 })
 
-it.each([true, false])(
-  'uses migrated vision proof without bypassing verification (Pi: %s)',
-  async (pi) => {
+it.each(['chat', false] as const)(
+  'sends declared images without a separate probe (mode: %s)',
+  async (mode) => {
     fixture.migrated = true
-    expect((await run(pi)).at(-1)?.kind).toBe('chat-done')
-    expect(fixture.requests).toHaveLength(1)
     fixture.verified = false
-    expect((await run(pi)).at(-1)?.kind).toBe('chat-error')
+    expect((await run(mode)).at(-1)?.kind).toBe('chat-done')
     expect(fixture.requests).toHaveLength(1)
+    expect(JSON.stringify(fixture.requests[0])).toContain('data:image/png;base64,AQIDBA==')
   }
 )
+
+it('AI 处理仍要求图片能力已验证', async () => {
+  fixture.verified = false
+  expect((await run(true)).at(-1)?.kind).toBe('chat-error')
+  expect(fixture.requests).toHaveLength(0)
+})
+
+it.each(['chat', false] as const)('供应商拒绝图片时结束本轮并且只请求一次：%s', async (mode) => {
+  fixture.verified = false
+  fixture.rejected = true
+  const events = await run(mode)
+  expect(events.at(-1)?.kind).toBe('chat-error')
+  expect(events.some(event => event.kind === 'chat-done')).toBe(false)
+  expect(fixture.requests).toHaveLength(1)
+})
 
 it.each(['empty', 'whitespace'] as const)('图片请求的空响应明确失败：%s', async (kind) => {
   fixture[kind] = true
@@ -225,8 +244,8 @@ it('AI 处理通过 Pi 执行链发送真实图片，模型不支持视觉时提
   expect(rejected.at(-1)?.kind).toBe('chat-error')
   expect(fixture.requests).toHaveLength(0)
 })
-it.each(['vision', 'verified', 'enabled', 'owner'] as const)(
-  '不支持、未验证或不属于项目时阻止提交：%s',
+it.each(['vision', 'enabled', 'owner'] as const)(
+  '未启用或图片不属于项目时阻止提交：%s',
   async (key) => {
     fixture[key] = false
     const events = await run()

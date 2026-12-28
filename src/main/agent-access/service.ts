@@ -1946,9 +1946,6 @@ export class LocalAccessService {
           graphVersion: file.meta.graphVersion,
           nodeId: chatNode.id,
           modelKey: readData.modelKey.slice(0, 200),
-          ...(readData.delivery ? {
-            delivery: { sessionId: readData.delivery.sessionId, versionId: readData.delivery.versionId }
-          } : {}),
           system: readData.system.slice(0, 2000),
           activeConversationId: readData.activeConversationId ?? null,
           conversations: conversations.slice(0, 50).map((conversation) => ({
@@ -1984,16 +1981,12 @@ export class LocalAccessService {
           projectId: id,
           nodeId: chatNode.id,
           sessionId: conversation.id,
-          ...(msgData.delivery?.sessionId === conversation.id ? { delivery: msgData.delivery } : {}),
           total: conversation.messages.length,
           offset: input.offset as number,
           messages: messages.map((message) => ({
             role: message.role,
             content: message.content,
             ...(message.completion ? { completion: message.completion } : {}),
-            ...(message.deliveryVersion === msgData.delivery?.versionId && message.deliveryVersion
-              ? { deliveryVersion: message.deliveryVersion }
-              : {}),
             ...(message.reasoning ? { reasoning: message.reasoning.slice(0, 20000) } : {}),
             ...(message.intent ? { intent: message.intent } : {}),
             ...(message.images?.length

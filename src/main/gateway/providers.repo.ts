@@ -307,11 +307,12 @@ export interface LegacyCatalogEntry {
  * 旧供应商面板曾直接写 providers 表，而当前节点运行要求模型能力通过真实验证。
  * 把旧配置同步到目录连接供用户验证；保留旧记录，配置或模型清单变化时清掉过期验证，
  * 绝不把“已保存”冒充为“已验证”。已有目录连接的凭据由目录管理，只有明确通过
- * 旧设置或导入为对应连接提交新密钥时，才允许与旧表重新同步。
+ * 旧设置或导入为对应连接提交新密钥时才允许替换。显式保存可为同一迁移连接补齐空引用。
  */
 export async function bootstrapLegacyProvidersToCatalog(
   host: SqliteModelHost,
-  explicitCredentialProviderIds: ReadonlySet<string> = new Set()
+  explicitCredentialProviderIds: ReadonlySet<string> = new Set(),
+  savedProviderId?: string
 ): Promise<LegacyCatalogEntry[]> {
   const operationsFor = (provider: ProviderConfig, model: GatewayModelInfo): ModelOperation[] => {
     const cli = cliProtocolForSpec(provider.specId)
@@ -359,9 +360,9 @@ export async function bootstrapLegacyProvidersToCatalog(
       return entry ? [{ ...model, id: entry.id, modality: entry.modality }] : []
     })
     const currentConnection = getDb()
-      .prepare('SELECT protocol, base_url, secret_ref FROM model_connections WHERE id = ?')
+      .prepare('SELECT protocol, base_url, secret_ref, headers_json, enabled FROM model_connections WHERE id = ?')
       .get(connectionId) as
-      | { protocol: Connection['protocol']; base_url: string; secret_ref: string | null }
+      | { protocol: Connection['protocol']; base_url: string; secret_ref: string | null; headers_json: string; enabled: number }
       | undefined
     // Never overwrite a manually configured CLI connection from an unrelated
     // old provider, nor transfer an API secret into a local OAuth session.
@@ -371,16 +372,23 @@ export async function bootstrapLegacyProvidersToCatalog(
     const secretChanged = protocol !== 'dreamina-cli' && (
       !currentConnection || (await readConnectionSecret(connectionId, currentConnection.secret_ref, currentConnection.base_url, currentConnection.base_url)) !== provider.apiKey
     )
-    // Startup (and edits that do not carry a new Token) must never revert a
-    // deliberate catalog change or attach old model settings to a new account.
-    if (currentConnection && (endpointChanged || secretChanged) &&
-        !explicitCredentialProviderIds.has(provider.id)) continue
     const currentModels = host.listModels(connectionId)
     const nextModelIds = new Set(provider.models.map((model) => model.id))
     // Explicit catalog additions are not owned by the compatibility panel. A
     // restart must not delete them or reset sibling model verifications.
     const managedModelId = (id: string): string => `legacy-${provider.id}-${id}`.replace(/[^a-zA-Z0-9_-]/g, '_')
     const managedModels = currentModels.filter(model => model.id === managedModelId(model.modelId))
+    // An explicit save may fill a missing credential on its own migrated HTTP
+    // connection. Existing credentials, disabled links and custom routes stay
+    // under catalog control.
+    const restoreMissingCredential =
+      savedProviderId === provider.id && !cli && !isRelayImageBase(baseUrl) &&
+      currentConnection?.secret_ref === null && currentConnection.enabled === 1 &&
+      currentConnection.protocol === protocol && !endpointChanged &&
+      currentConnection.headers_json === '{}' &&
+      managedModels.length > 0 && managedModels.length === currentModels.length
+    if (currentConnection && (endpointChanged || secretChanged) &&
+        !explicitCredentialProviderIds.has(provider.id) && !restoreMissingCredential) continue
     const currentModelIds = new Set(managedModels.map((model) => model.modelId))
     const modelListChanged =
       currentModelIds.size !== nextModelIds.size ||
@@ -687,7 +695,8 @@ export async function saveProvider(input: SaveProviderInput): Promise<ProviderSu
   }
   await bootstrapLegacyProvidersToCatalog(
     new SqliteModelHost(getDb()),
-    apiKey ? new Set([id]) : undefined
+    apiKey ? new Set([id]) : undefined,
+    id
   )
   return summary
 }
