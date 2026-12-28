@@ -77,16 +77,28 @@ jobs:
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
+      # Order the requested image/Mac job first and use the alternative standard
+      # Apple Silicon label. The previous macos-15 image jobs were cancelled in
+      # the runner queue; all other jobs keep their validated native runner.
+      # These are four explicit cells, not a matrix that can duplicate a target.
       matrix:
-        profile: [lite-image, lite-media]
-        target: [windows-x64, macos-arm64]
         include:
-          - target: windows-x64
+          - profile: lite-image
+            target: macos-arm64
+            runner: macos-26
+            builder: --mac --arm64
+          - profile: lite-image
+            target: windows-x64
             runner: windows-2025
             builder: --win --x64
-          - target: macos-arm64
+          - profile: lite-media
+            target: macos-arm64
             runner: macos-15
             builder: --mac --arm64
+          - profile: lite-media
+            target: windows-x64
+            runner: windows-2025
+            builder: --win --x64
     env:
       CANVAS_BUILD_PROFILE: ${{ matrix.profile }}
       CSC_IDENTITY_AUTO_DISCOVERY: 'false'

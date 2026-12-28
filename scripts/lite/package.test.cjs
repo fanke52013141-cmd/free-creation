@@ -3,6 +3,28 @@ const test=require('node:test'), assert=require('node:assert/strict'), fs=requir
 const {profile,platform,archiveName,archiveFolder,artifactName,findUnpacked,resources}=require('./profiles.cjs')
 const {audit}=require('./packed-audit.cjs'), {fileDigest}=require('./archive.cjs')
 const sha='1'.repeat(40)
+
+test('all four native package cells remain unique while Mac image uses alternate Apple Silicon runner',()=>{
+  const workflow=fs.readFileSync(path.join(__dirname,'../../.github/workflows/lite-packages.yml'),'utf8').replace(/\r\n/g,'\n')
+  const block=workflow.match(/^ {6}matrix:\n {8}include:\n([\s\S]+?)(?=^ {4}env:\n)/m)
+  assert.ok(block,'package workflow must use explicit native matrix cells')
+  const cells=block[1].trimEnd().split(/(?=^ {10}- profile: )/m).filter(Boolean).map(row=>{
+    const m=row.match(/^ {10}- profile: (lite-image|lite-media)\n {12}target: (windows-x64|macos-arm64)\n {12}runner: (\S+)\n {12}builder: (.+?)\n?$/)
+    assert.ok(m,'invalid or extra native matrix cell')
+    return m.slice(1)
+  })
+  assert.deepEqual(cells,[
+    ['lite-image','macos-arm64','macos-26','--mac --arm64'],
+    ['lite-image','windows-x64','windows-2025','--win --x64'],
+    ['lite-media','macos-arm64','macos-15','--mac --arm64'],
+    ['lite-media','windows-x64','windows-2025','--win --x64']
+  ])
+  assert.equal(new Set(cells.map(([id,target])=>artifactName(profile(id),target))).size,4)
+  assert.match(workflow,/^ {6}fail-fast: false$/m)
+  assert.match(workflow,/^ {4}needs: \[full-compatibility, package\]$/m)
+  assert.match(workflow,/node scripts\/lite\/archive\.cjs\b/)
+  assert.match(workflow,/\.platform\(\)!=='\$\{\{ matrix\.target \}\}'/)
+})
 function write(f,s='x'){fs.mkdirSync(path.dirname(f),{recursive:true});fs.writeFileSync(f,s)}
 function fixture(t,id,host){
   const p=profile(id),arch=host==='win32'?'x64':'arm64',dir=fs.mkdtempSync(path.join(os.tmpdir(),'fcl-test-'));t.after(()=>fs.rmSync(dir,{recursive:true,force:true}))
