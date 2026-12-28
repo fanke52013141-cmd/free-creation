@@ -1,3 +1,4 @@
+import { useSaveCoordinator, waitForCanvasCommit } from '../stores/save-coordinator'
 import { currentCanvasOutputs, prepareTaskRead, relocatedCompositeInputFingerprint } from '../engine/resultFreshness'
 import { checksPublishedInputFingerprint } from '@shared/engine/output-visibility'
 import { readNodeRunRecord } from '../engine/runRecord'
@@ -159,6 +160,12 @@ async function execute(
 
   const shapeByNode = new Map<string, TLShapeId>()
   try {
+    // Newly placed or edited root bindings must be on disk before main compares them.
+    // Headless and nested virtual canvases keep their own frozen execution contracts.
+    // Background work reads its own persisted project, not another project's active saver.
+    if (!resuming && request.instanceNodeId && !request.parentContext && !headless &&
+        useSaveCoordinator.getState().deps?.projectId === projectId)
+      await waitForCanvasCommit(projectId)
     const contentHash = await compositeContentHash(manifest)
     // 领取已落盘但回执丢失时也需按 attemptId 清理，不能留下永远 running 的空壳。
     // 若该行未认领成功或已被其他执行代接管，终态写入会被归属校验拒绝。

@@ -8,6 +8,7 @@ import { NodeCardUtil, type NodeCardShape } from '@renderer/canvas/NodeCardShape
 import { CarrierArrowUtil } from '@renderer/canvas/CarrierArrowUtil'
 import { createEdge } from '@renderer/canvas/graph'
 import { useChatWorkbench, type ChatWorkbench } from '@renderer/canvas/use-chat-workbench'
+import { serializeChat, updateActiveChatConversation } from '@shared/engine/chat-data'
 import { useAppStore } from '@renderer/stores/app'
 import { useGatewayStore } from '@renderer/stores/gateway'
 import { useToastStore } from '@renderer/stores/toast'
@@ -190,5 +191,42 @@ describe('C21: 实际 tldraw 节点信号和对话草稿范围', () => {
     } finally {
       flush.mockRestore()
     }
+  })
+
+  it('只显示当前会话的安全失败提示，不把旧运行错误带入新对话', () => {
+    act(() =>
+      editor.updateShape({
+        id: chatId,
+        type: nodeType,
+        props: {
+          text: serializeChat(
+            updateActiveChatConversation(chat.data, [{ role: 'user', content: '待回复的问题' }])
+          )
+        }
+      })
+    )
+    const finishedAt = chat.activeConversation.updatedAt + 2
+    act(() =>
+      editor.updateShape({
+        id: chatId,
+        type: nodeType,
+        meta: {
+          nodeRun: {
+            runId: 'failed-chat-run',
+            status: 'failed',
+            startedAt: finishedAt - 1,
+            finishedAt,
+            inputs: {},
+            error: {
+              phase: 'execution',
+              reason: '模型没有返回可显示的内容，请检查图片输入能力和供应商响应'
+            }
+          }
+        }
+      })
+    )
+    expect(chat.failureMessage).toBe('模型没有返回可显示的内容，请检查图片输入能力和供应商响应')
+    act(() => chat.switchSession())
+    expect(chat.failureMessage).toBeUndefined()
   })
 })

@@ -101,6 +101,7 @@ export interface CoordinationRun extends CoordinationTiming {
     humanTaskViewHash?: string
     humanTaskAttempt?: { commandId: string; submissionHash?: string }
     routedInputEdgeIds?: string[]
+    publicationInputEdges?: import('../../shared/types').CanvasEdge[]
   }>
   outputs: FlowAgentReply['refs']
   reviews?: CoordinationReview[]

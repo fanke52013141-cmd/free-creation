@@ -76,12 +76,13 @@ export function createCatalogChatModel(
 export async function createChatModel(
   providerId: string,
   modelId: string,
-  trustedFinalFetch?: typeof fetch
+  trustedFinalFetch?: typeof fetch,
+  catalogId = providerId
 ): Promise<LanguageModel> {
   const p = await requireProvider(providerId)
   if (isRelayImageBase(p.baseURL)) throw new GatewayError('INVALID_INPUT', '此连接仅文生图，不支持对话')
   const model = createCompatible(p, trustedFinalFetch).chatModel(modelId)
-  const definition = new SqliteModelHost(getDb()).listModels(providerId).find(item => item.enabled && item.modelId === modelId)
+  const definition = new SqliteModelHost(getDb()).listModels(catalogId).find(item => item.enabled && item.modelId === modelId)
   const capability = definition?.capabilities.find(item => item.operation === 'text.generate')
   return capability?.streaming === false
     ? wrapLanguageModel({ model, middleware: simulateStreamingMiddleware() })

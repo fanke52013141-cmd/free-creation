@@ -1,3 +1,4 @@
+import { matchPublicationInputs } from '@shared/agent-flow/publication-route'
 import { hasFixedFlowAssetMarker } from '@shared/engine/output-visibility'
 import { sameFixedBinding, verifyFixedVersion } from './fixed-version-proof'
 import { canvasVisibility, prepareTaskRead } from './resultFreshness'
@@ -187,7 +188,8 @@ interface WorkflowContext {
   /** 当前循环项的独立 runId：并发隔离时资源占用/排队键加此维度，避免各项互踩。 */
   itemRunId?: string
   onRemoteSubmission?: () => void
-  onKnownOutcome?: (code?: string) => void
+  onKnownOutcome?: (code?: string, imageNodeId?: string, savedPrefix?: number) => void
+  recoveryOnlyImageNode?: string
   /** 影子隔离时的真实编辑器引用：运行历史（按项 runId 去重、追加安全）仍写真实卡供资产回溯。 */
   realEditor?: Editor
   /** 当前循环项的画布泳道（runSubflowForIterate 创建）；产物落点与提示词注入读它。 */
@@ -391,11 +393,12 @@ function executionGateway(
   control: RunControl,
   projectId: string,
   onRemoteSubmission?: () => void,
-  onKnownOutcome?: (code?: string) => void,
+  onKnownOutcome?: (code?: string, imageReceipt?: boolean, savedPrefix?: number) => void,
   ownsNode?: () => boolean,
   checkDispatch?: (mayBill: boolean) => boolean,
   timing?: Omit<GenerationObserver,'active'>,
-  compositeRun?: WorkflowContext['compositeRunContext']
+  compositeRun?: WorkflowContext['compositeRunContext'],
+  recoveryOnlyImage = false
 ): NodeExecutionContext['gateway'] {
   return createExecutionGateway((mayBill) => {
     if (control.cancelled || (ownsNode && !ownsNode())) throw new Error('已取消')
@@ -416,7 +419,7 @@ function executionGateway(
       offStop?.()
       if (deadline !== undefined) clearTimeout(deadline)
     }
-  })
+  }, recoveryOnlyImage)
 }
 
 function snapshotNodeProps(editor: Editor, nodes: readonly CanvasNode[]): Map<string, NodeCardProps> {
@@ -1130,9 +1133,9 @@ async function invokeExecutor(
       record.target = target
       writeRunRecord(ctx, id, record)
     },
-    gateway: recipeGateway(executionGateway(ctx.token, ctx.projectId, ctx.onRemoteSubmission, (code) => {
+    gateway: recipeGateway(executionGateway(ctx.token, ctx.projectId, ctx.onRemoteSubmission, (code, imageReceipt, savedPrefix) => {
       if (code === 'GENERATION_QUEUE_CANCELLED' && !ctx.token.cancelled) ctx.checkDispatch?.(true)
-      ctx.onKnownOutcome?.(code)
+      ctx.onKnownOutcome?.(code, imageReceipt && node.type === 'image-gen' ? node.id : undefined, savedPrefix)
     }, ctx.ownsNode, ctx.checkDispatch, {
       providers: ctx.providers,
       nodeExecutionId: record.nodeExecutionId,
@@ -1160,7 +1163,7 @@ async function invokeExecutor(
           writeRunRecord(ctx, id, { ...running, estimateDurationMs: durationMs })
         }).catch(() => undefined)
       }
-    }, ctx.compositeRunContext), (request) => {
+    }, ctx.compositeRunContext, ctx.recoveryOnlyImageNode === node.id), (request) => {
       submittedRecipe = request
     }),
     runCode: (source, args) => runCodeTransform(source, args),
@@ -1219,6 +1222,9 @@ async function invokeExecutor(
       // Agent commands publish from their committed fixed version. Adding an
       // artifact before receipt commit would change the admitted semantic graph.
       if (ctx.command) return
+      // An original-only read may return a paid image already visible on this canvas.
+      // Keep its ID, placement and external links. A newly recovered suffix still emits.
+      if (ctx.recoveryOnlyImageNode === node.id && ctx.projection?.retainOriginalImage(node.id, artifact)) return
       // 循环项产物落进该项分支：挂在生图快照卡右侧，溯源指向生图快照。
       const lane = ctx.iterationLane
       const genShape = lane ? ctx.editor.getShape<NodeCardShape>(lane.genCardId) : undefined
@@ -2416,6 +2422,7 @@ async function runSubflowForIterate(
   // L01：批次关联用稳定 batchId + itemId（有则用），不用数组位置冒充身份。
   let unconfirmed = 0
   let completedInvalid = false
+  let recoverableImageNode = request.recoverableImageNode
   const itemCtx: WorkflowContext = {
     ...ctx,
     onRemoteSubmission: () => {
@@ -2423,8 +2430,19 @@ async function runSubflowForIterate(
       request.onRemoteSubmission?.()
       ctx.onRemoteSubmission?.()
     },
-    onKnownOutcome: (code) => {
-      if (code === 'TASK_RECOVERABLE') return
+    onKnownOutcome: (code, imageNodeId, savedPrefix = 0) => {
+      if (code === 'TASK_RECOVERABLE') {
+        // A nested receipt cannot be generalized to a sibling paid operation.
+        // Only image-generation in this exact iteration gets a restricted recovery.
+        // Each previously acknowledged image in this exact batch is in the main
+        // receipt journal. Still block any unrelated or unconfirmed paid request.
+        if (imageNodeId && unconfirmed === 1 + savedPrefix &&
+            (!recoverableImageNode || recoverableImageNode === imageNodeId)) {
+          recoverableImageNode = imageNodeId
+          unconfirmed = 0
+        }
+        return
+      }
       unconfirmed = Math.max(0, unconfirmed - 1)
       if (code === 'CHAT_COMPLETED_INVALID') completedInvalid = true
       ctx.onKnownOutcome?.(code)
@@ -2450,6 +2468,10 @@ async function runSubflowForIterate(
   }
   const plan = executionPlan(ctx)
   const nodeIds = plan.bodies.get(request.iterationNodeId ?? '')?.order ?? request.nodeIds
+  if (recoverableImageNode && (!nodeIds.includes(recoverableImageNode) ||
+      plan.byId.get(recoverableImageNode)?.type !== 'image-gen' ||
+      request.resumeOutputs?.[recoverableImageNode]))
+    throw Object.assign(new Error('无法核验原生图节点，未提交'), { recoverableImageNode, remoteUnknown: true })
   const index = request.index ?? 0
   const cards = ctx.projection?.lanes.get(index)
   if (cards && request.iterationNodeId && cards.runId === itemCtx.runId) {
@@ -2491,6 +2513,7 @@ async function runSubflowForIterate(
     Object.assign(new Error(reason), {
       ...(Object.keys(partialOutputs).length ? { partialOutputs } : {}),
       ...(unconfirmed > 0 ? { remoteUnknown: true } : {}),
+      recoverableImageNode: recoverableImageNode ?? null,
       ...(completedInvalid ? { completedInvalid: true } : {})
     })
   let failureReason: string | null = null
@@ -2515,8 +2538,10 @@ async function runSubflowForIterate(
     let result: ScheduledNodeResult
     try {
       // 拒绝残缺前缀：不能在尚有后续已完成步骤时擅自重放一个丢失的付费步骤。
-      if (!restoring && pendingRestores.size && !isDocumentOutputNode(node.type) && node.type !== 'structured')
+      if (!restoring && (pendingRestores.size || (request.recoverableImageNode && recoverableImageNode &&
+          nodeId !== recoverableImageNode)) && !isDocumentOutputNode(node.type) && node.type !== 'structured')
         throw new Error('循环项缺少已完成步骤，未自动重提')
+      itemCtx.recoveryOnlyImageNode = request.recoverableImageNode === nodeId ? nodeId : undefined
       result = restoring
         ? await restoreSubflowStep(itemCtx, node, injection, partialOutputs[nodeId])
         : await executeNodeOnce(itemCtx, node, runSubflow, injection)
@@ -2545,6 +2570,7 @@ async function runSubflowForIterate(
           break
         }
         partialOutputs[nodeId] = checkpointIterationStep(nodeId, record.inputFingerprint, outputs)
+        if (recoverableImageNode === nodeId) recoverableImageNode = undefined
         unconfirmed = 0
       }
       results[node.id] = outputs
@@ -2711,7 +2737,15 @@ export async function runNodeManually(
   if (!node) return { status: 'skipped', reason: '节点不存在或尚未保存到画布' }
   if (!command && !publication && !compositeRunContext && agentFlowControlledNodeIds(fullGraph).has(nodeId))
     return { status: 'skipped', reason: '该节点由主 Agent 协调，请运行对应流程' }
-  const graph = node.type === 'iterate' ? workflowScope(fullGraph, [nodeId]).graph : fullGraph
+  let graph = node.type === 'iterate' ? workflowScope(fullGraph, [nodeId]).graph : fullGraph
+  if (publication?.inputEdges !== undefined) {
+    if (publication.kind === 'review' || publication.projectId !== projectId || publication.nodeId !== nodeId ||
+        node.type !== 'agent' || !matchPublicationInputs(fullGraph.edges, nodeId, publication.inputEdges))
+      return {status:'failed', reason:'FLOW_PUBLICATION_ROUTE_MISMATCH'}
+    const selected = new Set(publication.inputEdges.map(e => e.id))
+    // Only the replay's receiver is narrowed. Ordinary manual runs and other nodes retain their graph.
+    graph = { ...fullGraph, edges:fullGraph.edges.filter(e => e.to.nodeId !== nodeId || selected.has(e.id)) }
+  }
   const initialProps = snapshotNodeProps(editor, prepared ? [node] : graph.nodes)
   const lifetimes = new Map(Array.from(initialProps.keys(), (id) => [id, nodeLifetime(editor, id)]))
   if (agentNeedsDecisionModel(editor, node)) {

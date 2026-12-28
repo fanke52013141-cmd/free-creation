@@ -7,12 +7,13 @@ import { getDb } from '../store/db'
 import { GatewayError } from './gateway-error'
 
 export function chatRequestSettings(input: Pick<ChatStartInput,
-  'providerId' | 'modelId' | 'reasoningEffort' | 'maxTokens' | 'messages'>, useTools = false, json = false): {
+  'providerId' | 'modelId' | 'reasoningEffort' | 'maxTokens' | 'messages'>, useTools = false, json = false,
+  catalogId = input.providerId): {
   maxOutputTokens?: number
   contextWindow?: number
   providerOptions?: Parameters<typeof streamText>[0]['providerOptions']
 } {
-  const definition = new SqliteModelHost(getDb()).listModels(input.providerId)
+  const definition = new SqliteModelHost(getDb()).listModels(catalogId)
     .find(model => model.enabled && model.modelId === input.modelId)
   const capability = definition?.capabilities.find(item => item.operation === 'text.generate')
   const controls = chatControls(capability)

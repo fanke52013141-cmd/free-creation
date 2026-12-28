@@ -24,7 +24,6 @@ import {
   ChatMessageDetails
 } from './ChatComposer'
 import { useChatWorkbench } from './use-chat-workbench'
-import { ChatSkillAgentSettings } from '../nodes/specs/bodies/SkillAgentSettings'
 import aiAvatar from '../assets/chat-ai-avatar.jpg'
 import './chat-floating.css'
 
@@ -74,7 +73,6 @@ interface ComposerSuggestion {
 }
 
 const VIEWPORT_MARGIN = 8
-const TOPBAR_SAFE_TOP = 64
 const MIN_WIDTH = 320
 const MIN_HEIGHT = 320
 const DRAG_THRESHOLD = 4
@@ -83,8 +81,9 @@ const DRAG_THRESHOLD = 4
 let sessionBounds: FloatingBounds | null = null
 
 function clampBounds(bounds: FloatingBounds): FloatingBounds {
+  const safeTop = document.querySelector('.canvas-topbar')?.getBoundingClientRect().bottom ?? 46
   const maxWidth = Math.max(MIN_WIDTH, window.innerWidth - VIEWPORT_MARGIN * 2)
-  const maxHeight = Math.max(MIN_HEIGHT, window.innerHeight - TOPBAR_SAFE_TOP - VIEWPORT_MARGIN)
+  const maxHeight = Math.max(MIN_HEIGHT, window.innerHeight - safeTop - VIEWPORT_MARGIN)
   const width = Math.min(Math.max(bounds.width, MIN_WIDTH), maxWidth)
   const height = Math.min(Math.max(bounds.height, MIN_HEIGHT), maxHeight)
   return {
@@ -95,8 +94,8 @@ function clampBounds(bounds: FloatingBounds): FloatingBounds {
       window.innerWidth - width - VIEWPORT_MARGIN
     ),
     top: Math.min(
-      Math.max(bounds.top, TOPBAR_SAFE_TOP),
-      Math.max(TOPBAR_SAFE_TOP, window.innerHeight - height - VIEWPORT_MARGIN)
+      Math.max(bounds.top, safeTop),
+      Math.max(safeTop, window.innerHeight - height - VIEWPORT_MARGIN)
     )
   }
 }
@@ -170,7 +169,7 @@ export function ChatFloatingWindow({
   const close = useChatFloatingStore((state) => state.close)
   const [historyOpen, setHistoryOpen] = useState(false)
   const [bounds, setBounds] = useState<FloatingBounds | null>(sessionBounds)
-  const [maximized, setMaximized] = useState(false)
+  const [docked, setDocked] = useState(false)
   const [gestureKind, setGestureKind] = useState<GestureKind | null>(null)
   const { preview, openPreview, closePreview } = useChatImagePreview()
   const { scrollRef, onScroll } = useChatThreadScroll(activeConversation.id, messages, running)
@@ -178,7 +177,6 @@ export function ChatFloatingWindow({
   const windowRef = useRef<HTMLDivElement>(null)
   const gestureRef = useRef<Gesture | null>(null)
   const suppressClickRef = useRef(false)
-  const previousBoundsRef = useRef<FloatingBounds | null>(sessionBounds)
 
   // 非模态窗口不做焦点陷阱：打开时聚焦输入框，收起后把焦点还给触发它的节点图标。
   useEffect(() => {
@@ -201,7 +199,6 @@ export function ChatFloatingWindow({
   )
   useEffect(() => {
     sessionBounds = bounds
-    if (bounds) previousBoundsRef.current = bounds
   }, [bounds])
   // 应用窗口缩放后仍保证悬浮窗留在视口内
   useEffect(() => {
@@ -225,23 +222,6 @@ export function ChatFloatingWindow({
         gesture.active = true
         suppressClickRef.current = true
         setGestureKind('move')
-        // 最大化状态下直接拖动标题栏：先还原成原来的大小，指针保持在标题栏的相对位置
-        if (maximized) {
-          const width = gesture.rect.width
-          const restored = previousBoundsRef.current ?? {
-            left: gesture.rect.left,
-            top: gesture.rect.top,
-            width: Math.min(440, window.innerWidth - VIEWPORT_MARGIN * 2),
-            height: Math.min(640, window.innerHeight - 156)
-          }
-          const ratio = Math.min(Math.max((event.clientX - gesture.rect.left) / width, 0.1), 0.9)
-          setMaximized(false)
-          gesture.rect = {
-            ...restored,
-            left: event.clientX - restored.width * ratio - dx,
-            top: event.clientY - 16 - dy
-          }
-        }
       }
       setBounds(
         clampBounds({
@@ -271,7 +251,7 @@ export function ChatFloatingWindow({
       window.removeEventListener('pointerup', onUp)
       window.removeEventListener('pointercancel', onUp)
     }
-  }, [maximized])
+  }, [])
 
   useEffect(() => {
     if (!historyOpen) return
@@ -352,24 +332,25 @@ export function ChatFloatingWindow({
   }
   const handleHeaderPointerDown = (event: React.PointerEvent<HTMLElement>): void => {
     if (!(event.target instanceof HTMLElement)) return
+    if (docked) return
     // 右上角动作区与历史对话弹层是普通交互区；其余整条标题栏（含会话标题胶囊）都可拖动
     if (event.target.closest('.chat-float-actions, .chat-float-history')) return
     if (!event.target.closest('button, a')) event.preventDefault()
     beginGesture(event, 'move')
   }
-  // 双击标题栏：恢复默认大小与位置
+  // 双击标题栏：恢复默认大小与位置，并退出右侧停靠。
   const resetLayout = (): void => {
-    setMaximized(false)
+    setDocked(false)
     setBounds(null)
   }
   const stop = (event: React.SyntheticEvent): void => event.stopPropagation()
   return createPortal(
     <div
-      className={`chat-float${bounds || maximized ? ' is-dragged' : ''}${
-        maximized ? ' is-maximized' : ''
+      className={`chat-float${bounds && !docked ? ' is-dragged' : ''}${
+        docked ? ' is-docked' : ''
       }${gestureKind ? ' is-gesturing' : ''}`}
       style={
-        bounds && !maximized
+        bounds && !docked
           ? { left: bounds.left, top: bounds.top, width: bounds.width, height: bounds.height }
           : undefined
       }
@@ -425,15 +406,6 @@ export function ChatFloatingWindow({
             <button
               type="button"
               className="chat-float-iconbtn"
-              aria-label={maximized ? '还原窗口大小' : '最大化'}
-              title={maximized ? '还原窗口大小' : '最大化'}
-              onClick={() => setMaximized((current) => !current)}
-            >
-              <Icon name={maximized ? 'fullscreen-exit' : 'fullscreen'} size={18} />
-            </button>
-            <button
-              type="button"
-              className="chat-float-iconbtn"
               aria-label="新建对话"
               title="新建对话"
               disabled={running || importingAttachments}
@@ -444,11 +416,21 @@ export function ChatFloatingWindow({
             <button
               type="button"
               className="chat-float-iconbtn"
-              aria-label="打开完整对话工作台"
-              title="打开完整对话工作台"
+              aria-label="最大化并打开完整对话工作台"
+              title="最大化并打开完整对话工作台"
               onClick={openWorkbench}
             >
-              <Icon name="external" size={18} />
+              <Icon name="fullscreen" size={18} />
+            </button>
+            <button
+              type="button"
+              className="chat-float-iconbtn"
+              aria-label={docked ? '取消固定在右侧' : '固定在画布右侧'}
+              title={docked ? '取消固定在右侧' : '固定在画布右侧'}
+              aria-pressed={docked}
+              onClick={() => setDocked((current) => !current)}
+            >
+              <Icon name="sidebar-right" size={18} />
             </button>
             <button
               type="button"
@@ -503,7 +485,7 @@ export function ChatFloatingWindow({
             </div>
           )}
         </header>
-        {!maximized &&
+        {!docked &&
           RESIZE_HANDLES.map((kind) => (
             <span
               key={kind}
@@ -511,8 +493,6 @@ export function ChatFloatingWindow({
               onPointerDown={(event) => beginGesture(event, kind)}
             />
           ))}
-
-        <ChatSkillAgentSettings shape={shape} editor={editor} disabled={running} compact />
         <ChatDeliveryBar chat={chat} floating />
         <main
           className="chat-float-messages"
@@ -600,6 +580,14 @@ export function ChatFloatingWindow({
                         </div>
                       ) : (
                         <>
+                          {message.role === 'user' && Boolean(message.images?.length) && project && (
+                            <ChatImageGallery compact
+                              skin="float"
+                              images={message.images!}
+                              projectId={project.id}
+                              onPreview={openPreview}
+                            />
+                          )}
                           <ChatMessageDetails message={message} live={isStreaming} />
                           {message.role === 'assistant' && message.reasoning && (
                             <ReasoningBlock
@@ -622,7 +610,7 @@ export function ChatFloatingWindow({
                               </div>
                             )
                           )}
-                          {Boolean(message.images?.length) && project && (
+                          {message.role !== 'user' && Boolean(message.images?.length) && project && (
                             <ChatImageGallery
                               skin="float"
                               images={message.images!}
@@ -654,7 +642,7 @@ export function ChatFloatingWindow({
           )}
         </main>
 
-        <ChatComposer chat={chat} floating />
+        <ChatComposer key={chat.activeConversation.id} chat={chat} floating />
       </div>
       {preview && (
         <ChatImagePreview image={preview} projectId={project?.id} floating close={closePreview} />

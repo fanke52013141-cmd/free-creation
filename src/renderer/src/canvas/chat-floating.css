@@ -4,16 +4,16 @@
  * 高于画布内容，低于顶栏与弹窗。本文件是悬浮窗及其节点标题栏入口呈现的唯一权威。
  */
 
-/* 默认贴画布右下角，但停在底部工具栏与搜索框之上；高度同时为顶栏（56px）留出空间，
-   矮窗口里不会顶进顶栏。用户拖动后改用 left/top 定位。 */
+/* 默认靠右下，使用标题栏下方可用高度的 5/7。用户拖动后改用 left/top 定位。 */
 .chat-float {
   position: fixed;
   right: 24px;
-  bottom: 84px;
+  top: auto;
+  bottom: 8px;
   z-index: var(--z-floating);
   display: flex;
   width: min(440px, calc(100vw - 32px));
-  height: min(640px, calc(100vh - 156px));
+  height: calc((100dvh - var(--window-caption-height, 44px) - 8px) * 5 / 7);
   min-height: 320px;
   box-sizing: border-box;
   flex-direction: column;
@@ -37,15 +37,16 @@
   bottom: auto;
 }
 
-/* 最大化：铺满顶栏之下的画布区域，四周留出与默认位置一致的边距。 */
-.chat-float.is-maximized {
-  top: 64px;
-  min-height: 0;
-  right: 12px;
-  bottom: 12px;
-  left: 12px;
-  width: auto;
+/* 右侧停靠：沿用画布侧栏的尺寸和贴边方式，对话仍在当前窗口内继续。 */
+.chat-float.is-docked {
+  top: var(--window-caption-height, 44px);
+  right: 0;
+  bottom: 0;
+  left: auto;
+  width: min(var(--side-panel-width), 100vw);
   height: auto;
+  min-height: 0;
+  border-radius: 0;
 }
 
 /* 手势进行中：窗口内的文字与图片不可被拖选，标题栏保持抓取中的光标。 */

@@ -1,3 +1,4 @@
+import { saveAgentRebinding } from '../composite/save-agent-rebinding'
 import { requestSnapshotProposal, readSnapshotProposal } from './agent-snapshot-proposals'
 import { ProjectSwitcher } from './ProjectSwitcher'
 import { useDockNodeOverlap } from './use-dock-node-overlap'
@@ -25,7 +26,6 @@ import { localTldrawAssets } from './tldraw-assets'
 import 'tldraw/tldraw.css'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { ProjectMeta, MediaAsset, NodeTypeId } from '@shared/types'
-import type { WorkspaceProfile } from '@shared/workspace-profile'
 import {
   parseStateMachineInstance,
   projectFlowPhase,
@@ -261,7 +261,6 @@ function migrateLegacyNodeSizes(editor: Editor): number {
 interface CanvasEditorProps {
   project: ProjectMeta
   initialSnapshot: unknown
-  workspaceProfile?: WorkspaceProfile
 }
 
 interface CreateMenuState {
@@ -418,8 +417,7 @@ const SAVE_FAILED_TOAST_THROTTLE_MS = 30_000
 
 export function CanvasEditor({
   project,
-  initialSnapshot,
-  workspaceProfile
+  initialSnapshot
 }: CanvasEditorProps): React.JSX.Element {
   const editorRef = useRef<Editor | null>(null)
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -1004,10 +1002,7 @@ export function CanvasEditor({
   }, [editorInstance])
 
   // 左侧节点面板：点击在视口中心创建；拖拽到画布在落点创建
-  const visibleNodeTypeIds = workspaceProfile ? new Set(workspaceProfile.visibleNodeTypeIds) : null
-  const nodeTypes = allNodeTypes().filter(
-    (node) => !visibleNodeTypeIds || visibleNodeTypeIds.has(node.type)
-  )
+  const nodeTypes = allNodeTypes()
   const paletteCategories = DEFAULT_PALETTE_CATEGORY_ORDER.filter(
     (category) => nodesForPaletteCategory(nodeTypes, category).length > 0
   )
@@ -1662,17 +1657,29 @@ export function CanvasEditor({
                 return
               }
               let autoLayoutResult: { mode: 'flow' | 'lanes' | 'grid'; moved: number } | undefined
-              editor.run(() => {
-                replanned.plan.apply(editor)
-                // L2：autoLayout 与建图同一撤销步；布局只改坐标，不碰配置。
-                if (request.autoLayout)
-                  autoLayoutResult = applyFlowLayout(editor, 'auto', undefined, {
-                    undo: false,
-                    focus: false
-                  })
-              })
-              markUndoPoint(editor, 'agent-graph-patch')
-              await ensureCanvasSaved()
+              const applyPatch = () => {
+                editor.run(() => {
+                  replanned.plan.apply(editor)
+                  // L2：autoLayout 与建图同一撤销步；布局只改坐标，不碰配置。
+                  if (request.autoLayout)
+                    autoLayoutResult = applyFlowLayout(editor, 'auto', undefined, {
+                      undo: false,
+                      focus: false
+                    })
+                })
+                markUndoPoint(editor, 'agent-graph-patch')
+              }
+              // Only the standalone version binding has this isolated owner.
+              // Never attempt node-scoped rollback for layout or mixed patches.
+              const op = request.ops?.length === 1 ? request.ops[0] : undefined
+              if (!request.autoLayout && op?.action === 'node.update' &&
+                  Object.keys(op).every(k => ['action','nodeId','config'].includes(k)) &&
+                  request.compositeResolutions?.['node:' + op.nodeId]) {
+                await saveAgentRebinding(editor, op.nodeId as TLShapeId, applyPatch, () => ensureCanvasSaved(project.id))
+              } else {
+                applyPatch()
+                await ensureCanvasSaved()
+              }
               window.api.replyLocalAgentDesktop({
                 requestId: request.requestId,
                 projectId: project.id,
@@ -4068,7 +4075,6 @@ export function CanvasEditor({
           onCreateNode={handleNodePick}
           onDropNode={(type, x, y) => createNodeAt(type, x, y, undefined, true)}
           onDropMedia={(asset, x, y) => createMediaNodes([asset], x, y)}
-          visibleNodeTypeIds={workspaceProfile?.visibleNodeTypeIds}
         />
       )}
       <CanvasBottomDock editor={editorInstance} />
@@ -4220,7 +4226,6 @@ export function CanvasEditor({
           }}
           onClose={closeMenu}
           source={menu.source ?? null}
-          visibleNodeTypeIds={workspaceProfile?.visibleNodeTypeIds}
           onAnchorChange={menu.source ? updateCreateMenuAnchor : undefined}
         />
       )}

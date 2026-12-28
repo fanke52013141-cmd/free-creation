@@ -40,6 +40,33 @@ import { useComputedValue } from './use-computed-value'
 
 type ChatInputSource = { title: string; available: boolean }
 
+const EMPTY_CHAT_REPLY_MESSAGE = '模型没有返回可显示的内容，请检查图片输入能力和供应商响应'
+
+function currentChatFailure(
+  nodeRun: unknown,
+  conversation: ChatConversation
+): string | undefined {
+  const record = readNodeRunRecord(nodeRun)
+  if (
+    record?.status !== 'failed' ||
+    !record.error?.reason.trim() ||
+    !record.finishedAt ||
+    record.finishedAt < conversation.updatedAt
+  )
+    return undefined
+  // The error only applies while the current turn is still the unanswered
+  // user message. This keeps it out of completed and blank new sessions.
+  if (conversation.messages.at(-1)?.role !== 'user') return undefined
+  // Supplier errors can contain arbitrary remote text. The chat surface shows
+  // only a fixed, safe explanation while full diagnostics stay in the run view.
+  if (record.error.reason.includes('尚未验证图片')) {
+    return '图片输入未通过验证。请在「模型供应商」保存模型后，展开「高级」，点击「图片输入」完成验证。'
+  }
+  return record.error.reason === EMPTY_CHAT_REPLY_MESSAGE
+    ? EMPTY_CHAT_REPLY_MESSAGE
+    : '请查看节点运行记录，确认请求状态后再决定是否重试。'
+}
+
 function sameSources(before: ChatInputSource[], after: ChatInputSource[]): boolean {
   return (
     before.length === after.length &&
@@ -66,12 +93,13 @@ export interface ChatWorkbench extends ReturnType<typeof useChatSession> {
   resolutionOptions: ChatImageResolution[]
   effectiveResolution: ChatImageResolution
   sources: ChatInputSource[]
+  failureMessage?: string
   inputRef: React.RefObject<HTMLTextAreaElement | null>
   fileInputRef: React.RefObject<HTMLInputElement | null>
   focusComposer(): void
   save(patch: Partial<ChatData>): void
   selectImageModel(modelKey: string): void
-  handleFileUpload(event: React.ChangeEvent<HTMLInputElement>): Promise<void>
+  handleFileUpload(files: File[]): Promise<void>
   removeDocument(index: number): void
   switchSession(id?: string): void
   pin(index: number): void
@@ -223,9 +251,7 @@ export function useChatWorkbench(editor: Editor, shapeId: TLShapeId): ChatWorkbe
     data
   ])
 
-  async function handleFileUpload(event: React.ChangeEvent<HTMLInputElement>): Promise<void> {
-    const files = Array.from(event.target.files ?? [])
-    event.target.value = ''
+  async function handleFileUpload(files: File[]): Promise<void> {
     if (importingAttachments || running || !files.length) return
     setImportingAttachments(true)
     try {
@@ -425,6 +451,7 @@ export function useChatWorkbench(editor: Editor, shapeId: TLShapeId): ChatWorkbe
     messages,
     conversations,
     running,
+    failureMessage: currentChatFailure(shape?.meta?.nodeRun, activeConversation),
     model,
     featureKey,
     imageOptions,

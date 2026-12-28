@@ -21,6 +21,7 @@ import { PROCESSOR_PORTS } from '../src/shared/agent-flow/processor-contract'
 import { computeInputFingerprint } from '../src/shared/engine/input-fingerprint'
 import type { AgentModelPort } from '../src/main/agent-flow/runtime'
 import type {
+  AgentPublication,
   CoordinationContext,
   CoordinationDecision
 } from '../src/shared/agent-flow/coordination'
@@ -416,6 +417,7 @@ function fixture(
         : null
     file.meta.graphVersion++
   }
+  const publicationGrants: AgentPublication[] = []
   const coordinator = new FlowCoordinatorHost(
     db,
     open,
@@ -423,6 +425,7 @@ function fixture(
     host,
     async () => model,
     async (grant) => {
+      publicationGrants.push(structuredClone(grant))
       if (options.publicationFails) throw new Error('unconfirmed')
       await options.publicationDuring?.()
       if (grant.kind === 'review') {
@@ -496,6 +499,7 @@ function fixture(
     reviews,
     publish,
     deliveryErrors,
+    publicationGrants,
     count: () => ({ executions, modelCalls })
   }
 }
@@ -3117,7 +3121,7 @@ describe('O4-P3 graph mode execution（声明式图路由，mock 模型）', () 
   // Compiles legal contracts and drives the real isolated coordinator and ledger.
   // Only local deterministic command fixture and model are supplied, never real approvals.
   function mountRoutingGraph(graph: ReturnType<typeof FlowGraphSchema.parse>, firstValue: string,
-    options: { skipCommand?: (id: string, taskId: string) => boolean; specialistDecide?: AgentModelPort['decide'] } = {}) {
+    options: { skipCommand?: (id: string, taskId: string) => boolean; specialistDecide?: AgentModelPort['decide']; publicationFails?: boolean } = {}) {
     const compiled = compileFlowGraph(graph)
     expect(compiled.runtimeErrors, JSON.stringify(compiled.runtimeErrors)).toEqual([])
     const f = fixture({graph, ...options})
@@ -3154,16 +3158,19 @@ describe('O4-P3 graph mode execution（声明式图路由，mock 模型）', () 
     } finally {await rm(dir,{recursive:true,force:true})}
   }
 
-  it.each(['left', 'right'])('F01/F02 XOR converges on the same optional port exactly once: %s', async (choice) => {
+  function publicationXorGraph() {
     const ids = ['process-first', 'b', 'c']
     const edge = (from: string, to: string) => ({kind:'data', from:{nodeId:from,portId:'out-value'},
       to:{nodeId:to,portId:to==='first'?'in-text':'in-value'}})
-    const graph = FlowGraphSchema.parse({ schemaVersion:1,graphId:'f01-xor', name:'XOR',goal:'choose one',
+    return FlowGraphSchema.parse({ schemaVersion:1,graphId:'f01-xor', name:'XOR',goal:'choose one',
       nodes:[...ids.map(nodeId=>({nodeId, title:nodeId,kind:'capability',capability:'text-pass@1',
         participation:'autonomous', goal:'pass value',completion:'one result'})), {...graphNode('first'),modelDefinitionId:'fixture',allowedNodeIds:['process-first']}],
       entry:'process-first', exits:['first'], edges:[{...edge('process-first','b'),condition:[{kind:'output-field',stageKey:'process-first',
         path:'text',op:'equals',value:'left'}]}, {...edge('process-first','c'),otherwise:true},
         edge('b','first'),edge('c','first')]})
+  }
+  it.each(['left', 'right'])('F01/F02 XOR converges on the same optional port exactly once: %s', async (choice) => {
+    const graph=publicationXorGraph()
     const f = mountRoutingGraph(graph, choice)
     const dispatch = vi.spyOn(f.host,'executeNodeCommand')
     const agentJobs = vi.spyOn(f.host,'runAssignment')
@@ -3174,6 +3181,28 @@ describe('O4-P3 graph mode execution（声明式图路由，mock 模型）', () 
     const saved = new CoordinationStore(f.db).byTask('p',result.task.taskId)!
     expect(saved.skippedNodeIds).toEqual([choice === 'left'?'c':'b'])
     expect(saved.outputs).toEqual(saved.children.find(child => child.nodeId==='first')!.outputs)
+  })
+
+  it('restores the frozen XOR receiver route after a real database close/reopen and a lost publication',async()=>{
+    const graph=publicationXorGraph()
+    const f=mountRoutingGraph(graph,'left',{publicationFails:true})
+    await expect(f.host.run(input)).rejects.toThrow()
+    const broken=f.coordinator.store.latest('p','main')!
+    const edge=f.file.edges.find(e=>e.from.nodeId==='b'&&e.to.nodeId==='first')!
+    const original=f.publicationGrants.at(-1)!
+    expect(original).toMatchObject({nodeId:'first',inputEdges:[edge]})
+    await afterColdReopen(f,graph,async reopened=>{
+      const child=reopened.coordinator.store.byTask('p',broken.taskId)!.children.find(c=>c.nodeId==='first')!
+      expect(child.taskId).toBe(original.taskId)
+      expect(child.publicationInputEdges).toEqual([edge])
+      const before=reopened.count()
+      const recovery=await reopened.host.run({...input,action:'restore',requestId:'restore-route',
+        eventId:'restore-route',expectedTaskId:broken.taskId,expectedWaitRevision:broken.waitRevision})
+      expect(recovery.task.state).toBe('waiting')
+      expect(reopened.publicationGrants).toHaveLength(1)
+      expect(reopened.publicationGrants[0]).toMatchObject({taskId:original.taskId,nodeId:'first',inputEdges:[edge]})
+      expect(reopened.count()).toEqual(before)
+    })
   })
 
   it('F05 rejects ambiguous conditional exits after two actual committed specialist outputs and dispatches neither branch', async () => {

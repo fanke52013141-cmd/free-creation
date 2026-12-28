@@ -10,6 +10,7 @@ import {
 } from './human-task-recovery'
 import type Database from 'better-sqlite3'
 import { graphCanvasVersion } from './graph-canvas-version'
+import { freezePublicationInputs } from '../../shared/agent-flow/publication-route'
 import { createHash } from 'node:crypto'
 import { Annotation, StateGraph, START, END } from '@langchain/langgraph'
 import { AsyncLocalStorageProviderSingleton } from '@langchain/core/singletons'
@@ -1343,7 +1344,10 @@ export class FlowCoordinatorHost {
         ...(candidates.get(assignment.nodeId)?.piSkillTaskPin
           ? { piSkillTaskPin: candidates.get(assignment.nodeId)!.piSkillTaskPin }
           : {}),
-        ...(childRoutedInputEdgeIds ? { routedInputEdgeIds: childRoutedInputEdgeIds } : {})
+        ...(childRoutedInputEdgeIds ? {
+          routedInputEdgeIds: childRoutedInputEdgeIds,
+          publicationInputEdges: freezePublicationInputs(file.edges, assignment.nodeId, childRoutedInputEdgeIds)
+        } : {})
       }
     })
     run.children.push(...children)
@@ -3556,6 +3560,7 @@ export class FlowCoordinatorHost {
               projectId: run.projectId,
               nodeId: child.nodeId,
               taskId: child.taskId,
+              ...(child.publicationInputEdges ? {inputEdges: child.publicationInputEdges} : {}),
               semanticRevision: projectSemanticRevision(this.check(run)),
               traceId: input.traceId,
               spanId: input.spanId
@@ -3692,6 +3697,7 @@ export class FlowCoordinatorHost {
         projectId: run.projectId,
         nodeId,
         taskId: reply.task.taskId,
+        ...(child.publicationInputEdges ? {inputEdges: child.publicationInputEdges} : {}),
         semanticRevision: projectSemanticRevision(this.check(run)),
         traceId: run.traceId,
         spanId: run.spanId

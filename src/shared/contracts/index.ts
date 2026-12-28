@@ -1137,6 +1137,8 @@ export interface IterationIdentity {
   itemRunId: string
 }
 export interface GenerationScope {
+  /** A resume may retrieve an existing receipt only. Never authorize a new submission. */
+  recoveryOnly?: true
   nodeId: string
   iteration?: IterationIdentity
   index?: number

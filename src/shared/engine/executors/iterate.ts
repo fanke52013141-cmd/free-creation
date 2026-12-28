@@ -52,6 +52,8 @@ export interface IterateItemResult {
   partialOutputs?: SubflowOutput
   /** 远端是否受理无法确认时，不在续跑或重试中再次提交。 */
   remoteUnknown?: true
+  /** Only this image node may perform original-task-only recovery. */
+  recoverableImageNode?: string
   /** A complete paid reply failed the output contract. Nested replay cannot authorize repurchase. */
   completedInvalid?: true
   /** Missing paid output: ordinary resume must not silently purchase a replacement. */
@@ -315,14 +317,17 @@ async function runItem(
   source: IterateItemSource,
   itemIdUnique: boolean,
   submitted: () => void,
-  resumeOutputs?: SubflowOutput
+  resumeOutputs?: SubflowOutput,
+  recoverableImageNode?: string
 ): Promise<IterateItemResult> {
   const base = { source, ...(ctx.bodyFingerprint ? { bodyFingerprint: ctx.bodyFingerprint } : {}) }
-  if (ctx.signal.cancelled) return { item, status: 'skipped', error: '已取消', ...base }
+  if (ctx.signal.cancelled) return { item, status: 'skipped', error: '已取消', ...base,
+    ...(recoverableImageNode ? { recoverableImageNode } : {}) }
 
   let retries = 0
   for (;;) {
-    if (ctx.signal.cancelled) return { item, status: 'skipped', error: '已取消', ...base }
+    if (ctx.signal.cancelled) return { item, status: 'skipped', error: '已取消', ...base,
+    ...(recoverableImageNode ? { recoverableImageNode } : {}) }
     let output: Record<string, unknown> | undefined
     let remoteSubmitted = false
     try {
@@ -336,6 +341,7 @@ async function runItem(
         itemIdUnique,
         itemRunId,
         ...(resumeOutputs ? { resumeOutputs } : {}),
+        ...(recoverableImageNode ? { recoverableImageNode } : {}),
         onRemoteSubmission: () => {
           remoteSubmitted = true
           submitted()
@@ -347,11 +353,13 @@ async function runItem(
       // 中途取消不是失败：runSubflowForIterate 在取消时抛错而非返回部分输出。
       // 该项必须标记为已取消（不参与 onFailure 重试），resume 模式才不会把
       // 残缺产物当 done 复用（F08）。
-      const details = e as { partialOutputs?: SubflowOutput; remoteUnknown?: boolean; completedInvalid?: boolean } | undefined
+      const details = e as { partialOutputs?: SubflowOutput; remoteUnknown?: boolean; completedInvalid?: boolean; recoverableImageNode?: string | null } | undefined
       const partialOutputs = details?.partialOutputs ?? resumeOutputs
+      const recoveryNode = details?.recoverableImageNode === null ? undefined : details?.recoverableImageNode ?? recoverableImageNode
       const recovery = {
         ...(partialOutputs ? { partialOutputs } : {}),
         ...(details?.remoteUnknown ? { remoteUnknown: true as const } : {}),
+        ...(recoveryNode ? { recoverableImageNode: recoveryNode } : {}),
         ...(details?.completedInvalid ? { completedInvalid: true as const } : {})
       }
       if (ctx.signal.cancelled)
@@ -359,7 +367,7 @@ async function runItem(
       const msg = e instanceof Error ? e.message : String(e)
       if (
         !remoteSubmitted &&
-        !details?.remoteUnknown && !details?.completedInvalid &&
+        !details?.remoteUnknown && !details?.completedInvalid && !recovery.recoverableImageNode &&
         config.onFailure === 'retry' &&
         retries < config.maxRetries
       ) {
@@ -473,6 +481,8 @@ export const iterateExecutor = async (ctx: NodeExecutionContext): Promise<NodeEx
   if (config.runMode !== 'all') {
     const bound = new Set(prior.filter(Boolean))
     // Reordering stable identities is safe. Changed/ambiguous identities must not discard a paid receipt.
+    if (previous?.items.some(entry => entry?.recoverableImageNode && !bound.has(entry)))
+      return { status:'failed', diagnosticPhase:'input', reason:'原生图回执无法绑定同一循环项，未重新提交。' }
     if (previous?.items.some(entry => entry?.completedInvalid && !bound.has(entry)))
       return { status:'failed', diagnosticPhase:'input', reason:'原付费回复未满足输出契约，无法绑定相同输入，未重新提交。' }
     prior.forEach((entry, i) => { if (entry?.completedInvalid) blockedPaid.add(i) })
@@ -514,7 +524,7 @@ export const iterateExecutor = async (ctx: NodeExecutionContext): Promise<NodeEx
   const reusable = (index: number): IterateItemResult | undefined => {
     const entry = prior[index]
     if (blockedFrames.has(index)) return undefined
-    if (!entry || (entry.status !== 'done' && entry.status !== 'reused')) return undefined
+    if (!entry || entry.recoverableImageNode || (entry.status !== 'done' && entry.status !== 'reused')) return undefined
     if (!entry.outputs || !Object.keys(entry.outputs).length) return undefined
     const { item, source } = results[index]
     return { ...entry, item, source, status: 'reused' }
@@ -530,6 +540,7 @@ export const iterateExecutor = async (ctx: NodeExecutionContext): Promise<NodeEx
     } else if (blockedFrames.has(index)) {
       results[index] = {
         ...results[index], status: 'failed', frameOutputMissing: true,
+        ...(prior[index]?.recoverableImageNode ? { recoverableImageNode:prior[index]?.recoverableImageNode } : {}),
         ...(bodyFingerprint ? { bodyFingerprint } : {}),
         error: '首帧文件不可用，未重新生成；请明确标记本镜重做'
       }
@@ -538,11 +549,22 @@ export const iterateExecutor = async (ctx: NodeExecutionContext): Promise<NodeEx
       results[index] = reuse
       slots.push({ runId: null, retainedRunId: reuse.runId, retainedMediaIds: retainedMediaIds(reuse) })
     } else if (config.runMode === 'failed' && prior[index]?.status !== 'failed') {
-      results[index] = { ...results[index], status: 'skipped', error: '本项没有匹配的失败记录' }
+      results[index] = {
+        ...results[index], status: 'skipped', error: '本项没有匹配的失败记录',
+        ...(prior[index]?.recoverableImageNode ? {
+          recoverableImageNode:prior[index]?.recoverableImageNode,
+          partialOutputs:prior[index]?.partialOutputs,
+          bodyFingerprint:prior[index]?.bodyFingerprint
+        } : {})
+      }
       slots.push({ runId: null })
     } else {
       pending.push(index)
       // The initial checkpoint must not lose already verified steps on a second interruption.
+      if (config.runMode !== 'all' && prior[index]?.recoverableImageNode) {
+        results[index].recoverableImageNode = prior[index]?.recoverableImageNode
+        results[index].bodyFingerprint = bodyFingerprint
+      }
       if (config.runMode !== 'all' && prior[index]?.partialOutputs) {
         results[index].partialOutputs = prior[index]?.partialOutputs
         if (bodyFingerprint) results[index].bodyFingerprint = bodyFingerprint
@@ -647,7 +669,8 @@ export const iterateExecutor = async (ctx: NodeExecutionContext): Promise<NodeEx
         () => {
           paid = true
         },
-        results[index].partialOutputs
+        results[index].partialOutputs,
+        results[index].recoverableImageNode
       )
       if (result.status === 'failed') failedAny = true
       persist(index, result, paid)

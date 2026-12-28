@@ -1,4 +1,5 @@
 /* eslint-disable @typescript-eslint/explicit-function-return-type -- repository documentation check */
+import { sameEvidenceSource } from './spec-source-fingerprint.mjs'
 import { createHash } from 'node:crypto'
 import { execFileSync } from 'node:child_process'
 import { existsSync, lstatSync, readFileSync, realpathSync, statSync } from 'node:fs'
@@ -173,6 +174,7 @@ for (const rev of ['HEAD', 'HEAD^', 'refs/remotes/origin/main']) {
 for (const path of Object.keys(revisions)) targets.add(path)
 for (const path of Object.keys(migrations)) targets.add(path)
 
+const sourceMatches = new Map()
 function verifyNamedEvidence(path, row) {
   const bad = (message) => { fail(path, message); return false }
   if (!row || !['unimplemented', 'partial', 'implemented'].includes(row.implementation) ||
@@ -212,9 +214,8 @@ function verifyNamedEvidence(path, row) {
       receipt.command.slice(3,6).join(' ') !== '--maxWorkers=1 --minWorkers=1 --reporter=json' ||
       receipt.command[6] !== '--outputFile=<isolated-report>' ||
       receipt.command.slice(7).sort().join('\n') !== [...receipt.testFiles].sort().join('\n')) return bad('执行命令、收据与报告文件集合不一致')
-  const changed = tryGit('diff', '--name-only', '-z', commit, '--', 'src/', 'test/', 'scripts/', 'package.json', 'pnpm-lock.yaml', 'electron.vite.config.ts', 'vitest.config.ts')
-  const untracked = tryGit('ls-files', '--others', '--exclude-standard', '-z', '--', 'src/', 'test/', 'scripts/')
-  if (changed === undefined || changed || untracked === undefined || untracked) return bad('证据之后的运行源码或测试发生变化，须重新取证')
+  if (!sourceMatches.has(commit)) sourceMatches.set(commit, sameEvidenceSource(tryGit, commit))
+  if (!sourceMatches.get(commit)) return bad('证据之后的运行源码或测试发生变化，须重新取证（仅允许 G1 收据、投影和索引差异）')
 
   if (treeFile(commit, path) !== file(path)) return bad('规范内容与被证候选不符')
   for (const test of row.tests) {

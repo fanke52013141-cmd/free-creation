@@ -181,6 +181,19 @@ export function startChat(send: Send, input: ChatStartInput): string {
     let attempt = 0
     let toolCallCount = 0
     try {
+      // Compatibility settings use the original provider ID, while verification
+      // is stored against the migrated catalog connection.
+      let capabilityInput = input
+      if (!flowJson) {
+        const host = new SqliteModelHost(getDb())
+        const connections = host.listConnections()
+        if (!connections.some(c => c.id === input.providerId) &&
+            connections.some(c => c.id === 'legacy-' + input.providerId)) {
+          const { resolveChatCatalogId } = await import('./providers.repo')
+          const providerId = await resolveChatCatalogId(input.providerId, input.modelId)
+          capabilityInput = { ...input, providerId }
+        }
+      }
       const transport = flowJson?.success
         ? await prepareFlowJsonChatTransport(getDb(), flowJson.data)
         : undefined
@@ -214,7 +227,7 @@ export function startChat(send: Send, input: ChatStartInput): string {
       }
       const consume = async (): Promise<void> => {
         if (input.nodeAgent !== undefined) {
-          await runPiNode(input, await chatMessages(input), taskId, ctrl.signal, {
+          await runPiNode(input, await chatMessages(capabilityInput), taskId, ctrl.signal, {
             dispatch: (requestBytes, requestLimitBytes) => {
               emitGatewayEvent(
                 'model.request.attempt_started',
@@ -241,16 +254,18 @@ export function startChat(send: Send, input: ChatStartInput): string {
               if (status === 'running') toolCallCount += 1
               send({ kind: 'chat-tool', taskId, name, status })
             }
-          })
+          }, capabilityInput.providerId)
           return
         }
         const settings = flowJson?.success ? {
           maxOutputTokens: input.maxTokens,
           providerOptions: supportsDeepSeekFlashThinkingToggle(input.modelId)
             ? { [input.providerId]: { thinking: { type: 'disabled' } } } : undefined
-        } : chatRequestSettings(input, !!input.imageSkill)
+        } : chatRequestSettings(input, !!input.imageSkill, false, capabilityInput.providerId)
         const result = streamText({
-          model: transport?.model ?? (await createChatModel(input.providerId, input.modelId)),
+          model: transport?.model ?? (await createChatModel(
+            input.providerId, input.modelId, undefined, capabilityInput.providerId
+          )),
           maxRetries: 0,
           ...(transport ? { onError: (): void => {} } : {}),
           system:
@@ -274,16 +289,16 @@ export function startChat(send: Send, input: ChatStartInput): string {
                 ),
               }
             : {}),
-          messages: await chatMessages(input),
+          messages: await chatMessages(capabilityInput),
           temperature: input.temperature,
           maxOutputTokens: settings.maxOutputTokens,
           providerOptions: settings.providerOptions,
           abortSignal: ctrl.signal
         })
-        let receivedTextDelta = false
+        let hasVisibleText = false
         for await (const part of result.fullStream) {
           if (part.type === 'text-delta') {
-            receivedTextDelta = true
+            if (part.text.trim()) hasVisibleText = true
             acceptText(part.text)
           } else if (part.type === 'reasoning-delta') {
             acceptReasoning(part.text)
@@ -300,15 +315,26 @@ export function startChat(send: Send, input: ChatStartInput): string {
         }
         // 部分 OpenAI 兼容中转站只在最终聚合结果中给出正文，不发送 text-delta。
         // 若不回退，模型实际已回答，节点却只会收到 chat-done 并显示空白回复。
-        if (!receivedTextDelta) {
+        if (!hasVisibleText) {
           const finalText = await result.text
-          outputChars += finalText.length
-          if (finalText.trim()) send({ kind: 'chat-delta', taskId, text: finalText })
+          if (finalText.trim()) {
+            hasVisibleText = true
+            acceptText(finalText)
+          }
         }
-        if (!outputChars && generatedImages) {
+        if (!hasVisibleText && generatedImages) {
           send({ kind: 'chat-delta', taskId, text: '已生成图片。' })
           outputChars += 6
         }
+        // A provider can terminate an otherwise valid stream without a visible
+        // text part. Treat that as a failed request instead of reporting
+        // chat-done: the executor would otherwise leave the user with only
+        // their image/question and no explanation of why no reply appeared.
+        if (!hasVisibleText && !generatedImages)
+          throw new GatewayError(
+            'EMPTY_RESULT',
+            '模型没有返回可显示的内容，请检查图片输入能力和供应商响应'
+          )
       }
       const budgetBytes = flowJson?.success ? flowJson.data.requestBudgetBytes : undefined
       const measured = await generationAdmission.run({

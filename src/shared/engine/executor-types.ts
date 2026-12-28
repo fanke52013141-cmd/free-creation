@@ -116,6 +116,8 @@ export interface SubflowRequest {
   itemRunId?: string
   /** Incomplete attempts may provide verified prior steps; hosts must revalidate them. */
   resumeOutputs?: Record<string, ContractOutputs>
+  /** Exact interrupted image node. Recovery is read-only and cannot replay a missing paid prefix. */
+  recoverableImageNode?: string
   /** 一旦子流程发起可能计费的请求，禁止整项自动重放。 */
   onRemoteSubmission?: () => void
   iterationNodeId?: string

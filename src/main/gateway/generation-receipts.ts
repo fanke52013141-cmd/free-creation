@@ -87,20 +87,31 @@ export async function withGenerationReceipt(
   active.add(id)
   try {
     const row = db
-      .prepare('SELECT input, output, status, created_at, updated_at FROM tasks WHERE id=? AND project_id=? AND kind=?')
-      .get(id, input.projectId, operation) as
-      { input: string; output: string | null; status: string; created_at: number; updated_at: number } | undefined
+      .prepare('SELECT input, output, status, created_at, updated_at, project_id, kind, node_id, provider_id, model_id FROM tasks WHERE id=?')
+      .get(id) as
+      { input: string; output: string | null; status: string; created_at: number; updated_at: number
+        project_id: string; kind: string; node_id: string; provider_id: string; model_id: string } | undefined
+    // A conflicting existing ID must block before any reference-upload POST,
+    // not merely at the subsequent reservation INSERT. No cross-owner readback.
+    if (row && (row.project_id !== input.projectId || row.kind !== operation ||
+        row.node_id !== nodeId || row.provider_id !== input.providerId || row.model_id !== input.modelId))
+      throw new GatewayError('TASK_OUTCOME_UNKNOWN', '原生成任务归属或模型不一致，未重新提交')
     let original: RemoteReceipt | undefined
+    if (scope.recoveryOnly && (!row || !['running','success'].includes(row.status)))
+      throw new GatewayError('TASK_OUTCOME_UNKNOWN', '没有可核验的原生成任务回执，未重新提交')
     if (row) {
       const saved = JSON.parse(row.input) as { connection: string; receipt?: RemoteReceipt }
       if (saved.connection !== connection)
         throw new GatewayError('PROVIDER_DRIFTED', '原生成任务尚未取回，请恢复原供应商连接后核对')
       if (row.status === 'success' && row.output) {
         const asset = getMediaAsset(JSON.parse(row.output).mediaId)
-        if (asset?.path.startsWith('projects/' + input.projectId + '/media/')) return asset
+        if (asset?.path.startsWith('projects/' + input.projectId + '/media/'))
+          return scope.recoveryOnly ? { ...asset, generationRecovered: true } : asset
         throw new GatewayError('MEDIA_NOT_FOUND', '批次中已完成的素材不存在，未重复提交')
       }
       original = saved.receipt
+      if (scope.recoveryOnly && (row.status !== 'running' || !opaqueId(original?.taskId)))
+        throw new GatewayError('TASK_OUTCOME_UNKNOWN', '原生成任务缺少有效任务号，未重新提交')
       if (!original || (!opaqueId(original.taskId) && !opaqueId(original.fileId))) {
         if (
           operation === 'speech.synthesize' && row.status === 'submitted' &&
@@ -142,6 +153,8 @@ export async function withGenerationReceipt(
     const journal: GenerationJournal = {
       original,
       reserve() {
+        if (scope.recoveryOnly)
+          throw new GatewayError('TASK_OUTCOME_UNKNOWN', '原单恢复不允许发起新生成请求')
         const now = Date.now()
         const inserted = db
           .prepare(

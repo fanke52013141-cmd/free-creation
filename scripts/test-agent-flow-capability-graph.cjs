@@ -24,18 +24,23 @@ function reserveLoopbackPort() {
   if (v2 && (process.env.CANVAS_AGENT_PROBE_KEY || process.env.CANVAS_AGENT_DESKTOP_BUILD_DIR || process.env.CANVAS_LOCAL_AGENT_INSTALL_ROOT)) throw new Error('V2_NATIVE_FIXTURE_ONLY')
   const evidence = qaOutputPath(v2 ? 'qa/v2-e6-routing/desktop' : 'qa/agent-capability-graph/desktop')
   await mkdir(evidence, { recursive: true })
+  const parallel = v2 ? require('./foundation-v2/parallel-native-fixture.cjs').createParallelFixture(directory) : null
   let requests = 0
   const provider = createServer(async (request, response) => {
     try {
       let body = ''
       for await (const chunk of request) body += chunk
-      if (++requests > 40) throw new Error('FIXTURE_BUDGET')
+      const ordinal=++requests
+      if (ordinal > (v2 ? 64 : 40)) throw new Error('FIXTURE_BUDGET')
       const json = JSON.parse(body)
       const names = (json.tools ?? []).map((tool) => tool.function.name)
       const userContent = json.messages.filter((message) => message.role === 'user').at(-1).content
       const input = JSON.parse(userContent)
       let name, args
-      if (names.includes('dispatch_agent')) {
+      const decision = parallel ? await parallel(input) : null
+      if (decision) {
+        name = decision.name; args = decision.args
+      } else if (names.includes('dispatch_agent')) {
         // 图模式协调器不应调用主控决策模型；若调用则直接完成（验收会断言 modelCalls）。
         name = 'finish_flow'
         args = { outputs: input.completed?.at(-1)?.outputs ?? [] }
@@ -47,7 +52,7 @@ function reserveLoopbackPort() {
         args = { outputs: input.receipts.at(-1).outputRefs }
       }
       const chunks = [
-        { id: 'fixture', object: 'chat.completion.chunk', created: 1, model: 'fixture', choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: `call-${requests}`, type: 'function', function: { name, arguments: JSON.stringify(args) } }] }, finish_reason: null }] },
+        { id: 'fixture', object: 'chat.completion.chunk', created: 1, model: 'fixture', choices: [{ index: 0, delta: { tool_calls: [{ index: 0, id: `call-${ordinal}`, type: 'function', function: { name, arguments: JSON.stringify(args) } }] }, finish_reason: null }] },
         { id: 'fixture', object: 'chat.completion.chunk', created: 1, model: 'fixture', choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }] }
       ]
       response.writeHead(200, { 'Content-Type': 'text/event-stream' })

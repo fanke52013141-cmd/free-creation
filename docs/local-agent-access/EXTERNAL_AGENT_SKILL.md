@@ -2,6 +2,8 @@
 
 > 现行用法，核对目标：2026-12-16 开发候选（含画布 Agent Flow 增量）。按 [机器契约](./generated/contracts.json) 查 Schema，按本机 `capability.list` 查 Registry。已公开、可被编排、当前可运行、已实测是不同事实，见[证据地图](./README.md)。
 
+工作台显示当前发行版的全部可创建节点。使用 `project.nodeVisibility.get` 的 `effectiveVisibleNodeTypeIds` 查看实际集合，`profile` 仅表示历史存档。原有 `project.nodeVisibility.set` 保留全量重置，传入完整的 `creatableNodeTypeIds` 即可。子集请求现在返回 `ALL_NODES_REQUIRED`，不会写入。输入输出 Schema 未变，依赖隐藏节点的旧客户端需要调整。该操作不改变画布图版本。
+
 ## 1. 启动和发现
 
 先在**同一数据目录**启用 Canvas Studio 的本地接入（应用启动参数 `--local-agent-access`）。下面的入口是源码构建产物 `out/main/local-agent.js`；是否已随某个安装包交付须另验。适配器不会替你打开应用、项目或绕过授权。

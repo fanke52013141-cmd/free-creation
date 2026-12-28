@@ -28,6 +28,7 @@ export function ChatModelAdvanced({
         <label className="gw-check"><input type="checkbox" disabled={disabled} checked={streaming} onChange={e => setStreaming(e.target.checked)} />流式输出</label>
         <label className="gw-check"><input type="checkbox" disabled={disabled} checked={advanced.structuredOutput === true} onChange={e => setAdvanced({ ...advanced, structuredOutput: e.target.checked })} />结构化输出（JSON）</label>
       </div>
+      <p className="gw-probe-hint">请单独验证图片输入。音频输入适用于媒体审核。JSON 用于结构化任务。</p>
       <fieldset disabled={disabled}>
         <legend>支持的思考档位</legend>
         {ReasoningEffortSchema.options.map(effort => <label className="gw-check" key={effort}>
@@ -48,6 +49,7 @@ export function ChatModelAdvanced({
           {advanced.reasoningEfforts.map(effort => <option key={effort} value={effort}>{chatCheckLabels[effort]}</option>)}
         </AppSelect>
       </label>
+      <p className="gw-probe-hint">默认思考档位通过验证后生效，未通过时使用供应商默认。</p>
       <div className="gw-model-advanced-limits">
       {([['contextWindow', '上下文上限', [32, 64, 128, 256]], ['maxOutputTokens', '最大输出 Token', [8, 16, 32, 64]]] as const).map(([key, label, presets]) =>
         <div key={key} className="gw-model-advanced-limit">

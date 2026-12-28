@@ -8,6 +8,7 @@ import { resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { PROVIDER_SPECS } from '@shared/types'
 import { TEXT_MERGE_SEPARATOR, mergedPrompt } from '@shared/engine/helpers'
+import { visibleOutputs } from '@shared/engine/output-visibility'
 import { speechPorts } from '@shared/engine/speech-ports'
 import { ARK_AUDIO_MODEL, type SpeechConfig } from '@shared/speech'
 import { speechPromptMode } from '../src/renderer/src/nodes/speech-prompt-mode'
@@ -1169,9 +1170,18 @@ describe('v1.2 §16.30 文档真值节点：跳过运行不得静音输出，卡
 
   it('契约声明 outputSource，缺省仍是 run：旧的「失败运行不暴露产物」语义一字未动', () => {
     expect(registry).toMatch(/outputSource\?:\s*'run'\s*\|\s*'document'/)
-    expect(nodeValues).toMatch(/if \(spec\?\.outputSource !== 'document'\) \{/)
-    // 静音闸门仍在，只是不再作用在 document 型上。
-    expect(nodeValues).toContain("if (lastRun && lastRun.status !== 'success') return {}")
+    // The renderer now delegates to the shared visibility contract instead of a
+    // duplicate inline status gate. Verify the wiring AND the real decision.
+    expect(nodeValues).toMatch(/visibleOutputs\(shape,\s*spec\?\.outputSource,/)
+    const props = { nodeType: 'processor', title: 'fixture', text: '', config: '', exec: 'idle',
+      mediaId: '', mediaPath: '', mediaMime: '', w: 340, h: 260 }
+    const outputs = { 'out-text': { kind: 'text' as const, text: 'saved' } }
+    for (const status of ['running', 'failed', 'cancelled', 'skipped', 'success'] as const) {
+      const shape = { props, meta: { nodeRun: { runId: 'r', inputs: {}, startedAt: 0, status } } }
+      expect(visibleOutputs(shape, undefined, () => outputs).outputs).toEqual(status === 'success' ? outputs : {})
+      expect(visibleOutputs(shape, 'run', () => outputs).outputs).toEqual(status === 'success' ? outputs : {})
+      expect(visibleOutputs(shape, 'document', () => outputs).outputs).toEqual(outputs)
+    }
   })
 
   it('只有投影完全只读 props 的文本 / 资产节点才声明 document', () => {

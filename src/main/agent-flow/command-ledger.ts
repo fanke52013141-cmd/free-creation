@@ -571,6 +571,13 @@ export class FlowCommandLedger {
         )
           return edge.from
         const source = savedShape(project, edge.from.nodeId)
+        if (source.props.nodeType === 'agent' && !source.meta?.flowAssetRef) {
+          try {
+            const original = this.assets.publishedAgentPortVersion(project, edge.from.nodeId, edge.from.portId)
+            if (canonicalFlowJson(original.ref) === canonicalFlowJson(version.ref)) return edge.from
+          } catch { /* invalid, stale, aggregate or unverifiable publication: reject below */ }
+          fail('FLOW_INPUT_SOURCE_MISMATCH', 'input')
+        }
         let ref: unknown
         try {
           ref = JSON.parse(String(source.meta?.flowAssetRef ?? ''))

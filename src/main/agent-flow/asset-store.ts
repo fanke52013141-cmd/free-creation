@@ -11,6 +11,7 @@ import { z } from 'zod'
 import { createHash, randomUUID } from 'node:crypto'
 import type { ProjectFile } from '../../shared/types'
 import type { NodeShape } from '../../shared/engine/executor-types'
+import { CoordinationStore } from './coordination-store'
 import { FlowReviewStore } from './review-store'
 import {
   DETERMINISTIC_PROJECTIONS,
@@ -20,6 +21,7 @@ import {
   AgentFlowAssetRefSchema,
   type AgentFlowAssetRef
 } from '../../shared/agent-flow/node-contracts'
+import { isLegacyArchivedExecutionResult } from '../../shared/engine/archived-execution-result'
 import { readStoredNodeRunStatus } from '../../shared/engine/run-status'
 import { canonicalFlowJson } from '../../shared/agent-flow/semantic-revision'
 import { agentReplyOutputProjection } from '../../shared/agent-flow/agent-outputs'
@@ -128,6 +130,90 @@ export class FlowAssetStore {
   submitForFlow(raw:AssetSubmit): FlowAssetVersion {return this.projectSubmission(raw,'commit',undefined,'flow')}
   previewForFlow(raw:AssetSubmit): FlowAssetValue {return this.projectSubmission(raw,'preview',undefined,'flow')}
 
+  /** A canvas edge names a publisher; the version names its actual producer. Prove
+   * one-to-one relay from the saved successful task AND its project-local SQLite row.
+   * A composite JSON envelope is not itself any one of the contained versions. */
+  publishedAgentPortVersion(file: ProjectFile, nodeId: string, portId: string): FlowAssetVersion {
+    return this.agentPortOrigin(file,nodeId,portId).origin
+  }
+
+  private agentPortOrigin(file: ProjectFile, nodeId: string, portId: string, legacyReviewId?: string):
+    {origin: FlowAssetVersion; legacy: boolean} {
+    if (portId !== 'out-text' && portId !== 'out-json') fail('ASSET_PORT_INVALID')
+    const record = buildProjectionShape(file, nodeId)
+    const run = record?.meta.nodeRun as { runId?: string } | undefined
+    if (!record || record.props.nodeType !== 'agent' || isLegacyArchivedExecutionResult(record) ||
+      readPinnedOutputs(record.meta.pinnedOutput) ||
+      readStoredNodeRunStatus(run) !== 'success') fail('ASSET_OUTPUT_UNAVAILABLE')
+    let result
+    try { result = JSON.parse(String(record.meta.nodeResult ?? '')) }
+    catch { fail('ASSET_OUTPUT_INVALID') }
+    if (result?.schemaVersion !== 1 || typeof result.taskId !== 'string' || !result.taskId)
+      fail('ASSET_OUTPUT_INVALID')
+    const projectId = file.meta.id
+    const task = this.completedAgentOutputRefs(projectId, nodeId, result.taskId)
+    if (!task) fail('ASSET_OUTPUT_UNAVAILABLE')
+    const legacy = !Object.hasOwn(result,'refs')
+    if (legacy) {
+      // Earlier professional renderers saved a presentation run ID and no refs.
+      // This is admissible ONLY for their bound review, proven by both durable
+      // task owners and the frozen graph. It is never a normal command handoff.
+      if (!legacyReviewId) fail('ASSET_OUTPUT_INVALID')
+      const parent = this.db.prepare(
+        "SELECT json_extract(snapshot_json,'$.coordinatorTaskId') AS id FROM flow_agent_tasks WHERE project_id=? AND agent_node_id=? AND task_id=? AND state='completed'"
+      ).get(projectId,nodeId,result.taskId) as {id:string|null}|undefined
+      const run = parent?.id ? new CoordinationStore(this.db).byTask(projectId,parent.id) : null
+      const graph = run?.config.graph, child = run?.children.filter(c=>c.nodeId===nodeId).at(-1)
+      if (!run || !graph || graph.inputProtocol==='scoped-v2' || child?.state!=='completed' || child.taskId!==result.taskId ||
+        canonicalFlowJson(child.outputs)!==canonicalFlowJson(task) ||
+        !graph.nodes.some(n=>n.nodeId===nodeId && n.kind==='agent' && !!n.professional) ||
+        !graph.edges.some(e=>e.from.nodeId===nodeId && e.from.portId===portId && e.to.nodeId===legacyReviewId) ||
+        !run.reviews?.some(r=>r.nodeId===legacyReviewId && r.responsibleNodeId===nodeId)) fail('ASSET_OUTPUT_INVALID')
+    } else if (run?.runId !== result.taskId || !Array.isArray(result.refs) ||
+       canonicalFlowJson(task) !== canonicalFlowJson(result.refs)) fail('ASSET_OUTPUT_INVALID')
+    const versions = this.resolveInputs(projectId, task)
+    const projected = agentReplyOutputProjection(task, versions.map(v => v.value))
+    if (!projected[portId] || !result.outputs || canonicalFlowJson(result.outputs) !== canonicalFlowJson(projected))
+      fail('ASSET_OUTPUT_INVALID')
+    const ports = versions.map(v => v.value.kind === 'text' || v.value.kind === 'markdown' ? 'out-text' : 'out-json')
+    if (ports.length !== new Set(ports).size) fail('FLOW_REVIEW_SUBJECT_SELECTION_REQUIRED')
+    const version = versions[ports.indexOf(portId)]
+    // JSON-encoded media descriptors are projections, not fixed media payloads.
+    if (!version || !['text','markdown','json'].includes(version.value.kind))
+      fail('FLOW_REVIEW_SUBJECT_SELECTION_REQUIRED')
+    return {origin:version,legacy}
+  }
+
+  /** Original for all modern cards; a dedicated host-only receipt for explicitly
+   * supported historical professional cards. No public submission ID can create it. */
+  reviewAgentPort(file:ProjectFile, source:{nodeId:string;portId:string}, reviewNodeId:string,
+    bindingSignature:string, index:number, submit?:{traceId:string;spanId:string}): {origin:FlowAssetVersion; reviewed:FlowAssetVersion} {
+    const {origin,legacy} = this.agentPortOrigin(file,source.nodeId,source.portId,reviewNodeId)
+    if (!legacy) return {origin,reviewed:origin}
+    const submissionId = hash(canonicalFlowJson(['legacy-origin@1',reviewNodeId,bindingSignature,index,origin.ref]))
+    const reviewed = submit ? this.submitForReview({...submit,...source,projectId:file.meta.id,
+      expectedGraphVersion:file.meta.graphVersion,submissionId}) : this.readSubmission(file.meta.id,'review/'+submissionId)
+    if (!reviewed || reviewed.ref.sourceNodeId!==source.nodeId || reviewed.ref.sourcePortId!==source.portId)
+      fail('ASSET_OUTPUT_INVALID')
+    return {origin,reviewed}
+  }
+
+  private completedAgentOutputRefs(projectId: string, nodeId: string, taskId: string): AgentFlowAssetRef[] | null {
+    const row = this.db.prepare(
+      "SELECT output_refs_json FROM flow_agent_tasks WHERE project_id=? AND agent_node_id=? AND task_id=? AND state='completed'"
+    ).get(projectId, nodeId, taskId) as {output_refs_json: string} | undefined ??
+      this.db.prepare(
+        "SELECT json_extract(body_json,'$.outputs') AS output_refs_json FROM flow_coordination_runs WHERE project_id=? AND node_id=? AND task_id=? AND json_extract(body_json,'$.state')='completed'"
+      ).get(projectId, nodeId, taskId) as {output_refs_json: string} | undefined
+    if (!row) return null
+    return z.array(AgentFlowAssetRefSchema).max(128).parse(JSON.parse(row.output_refs_json))
+  }
+
+  /** Unrepresentable as a public submission ID. Scope is assigned here after validating the caller's ID. */
+  submitForReview(raw: AssetSubmit): FlowAssetVersion {
+    return this.projectSubmission(raw, 'commit', undefined, 'review')
+  }
+
   submit(raw: AssetSubmit, commandPermit?: { commandId: string; leaseId: string }): FlowAssetVersion {
     return this.projectSubmission(raw, 'commit', commandPermit)
   }
@@ -138,11 +224,12 @@ export class FlowAssetStore {
   }
 
   private projectSubmission(raw: AssetSubmit, mode: 'preview',commandPermit?:undefined,scope?:'canvas'|'flow'): FlowAssetValue
-  private projectSubmission(raw: AssetSubmit, mode: 'commit', commandPermit?: { commandId: string; leaseId: string },scope?:'canvas'|'flow'): FlowAssetVersion
+  private projectSubmission(raw: AssetSubmit, mode: 'commit', commandPermit?: { commandId: string; leaseId: string },scope?:'canvas'|'flow'|'review'): FlowAssetVersion
   private projectSubmission(
-    raw: AssetSubmit, mode: 'preview' | 'commit', commandPermit?: { commandId: string; leaseId: string },scope:'canvas'|'flow'='canvas'
+    raw: AssetSubmit, mode: 'preview' | 'commit', commandPermit?: { commandId: string; leaseId: string },scope:'canvas'|'flow'|'review'='canvas'
   ): FlowAssetVersion | FlowAssetValue {
     const input = AssetSubmitSchema.parse(raw)
+    const receiptId = scope === 'review' ? 'review/' + input.submissionId : input.submissionId
     const signature = hash(JSON.stringify([input.nodeId, input.portId, input.expectedGraphVersion]))
     let phase = 'project-read'
     try {
@@ -153,7 +240,7 @@ export class FlowAssetStore {
           .prepare(
             'SELECT signature, version_id FROM flow_asset_submissions WHERE project_id = ? AND submission_id = ?'
           )
-          .get(input.projectId, input.submissionId) as
+          .get(input.projectId, receiptId) as
           { signature: string; version_id: string } | undefined
         if (previous) {
           if (previous.signature !== signature) fail('ASSET_SUBMISSION_CONFLICT')
@@ -260,21 +347,8 @@ export class FlowAssetStore {
           if (runStatus !== 'success') fail('ASSET_OUTPUT_UNAVAILABLE')
           const result = JSON.parse(record.meta?.nodeResult ?? '{}')
           if (typeof result.taskId !== 'string') fail('ASSET_OUTPUT_UNAVAILABLE')
-          const task =
-            (this.db
-              .prepare(
-                "SELECT output_refs_json FROM flow_agent_tasks WHERE project_id=? AND agent_node_id=? AND task_id=? AND state='completed'"
-              )
-              .get(input.projectId, input.nodeId, result.taskId) as
-              { output_refs_json: string } | undefined) ??
-            (this.db
-              .prepare(
-                "SELECT json_extract(body_json,'$.outputs') AS output_refs_json FROM flow_coordination_runs WHERE project_id=? AND node_id=? AND task_id=? AND json_extract(body_json,'$.state')='completed'"
-              )
-              .get(input.projectId, input.nodeId, result.taskId) as
-              { output_refs_json: string } | undefined)
-          if (!task || pinned) fail('ASSET_OUTPUT_UNAVAILABLE')
-          const outputRefs = JSON.parse(task.output_refs_json) as AgentFlowAssetRef[]
+          const outputRefs = this.completedAgentOutputRefs(input.projectId, input.nodeId, result.taskId)
+          if (!outputRefs || pinned) fail('ASSET_OUTPUT_UNAVAILABLE')
           const versions = this.resolveInputs(input.projectId, outputRefs)
           const expected = agentReplyOutputProjection(
             outputRefs,
@@ -430,7 +504,7 @@ export class FlowAssetStore {
         phase = 'receipt-persist'
         this.db
           .prepare('INSERT INTO flow_asset_submissions VALUES (?, ?, ?, ?)')
-          .run(input.projectId, input.submissionId, signature, versionId)
+          .run(input.projectId, receiptId, signature, versionId)
         const version = this.read(input.projectId, versionId)
         phase = 'transaction-commit'
         return version

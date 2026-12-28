@@ -6,8 +6,9 @@ const fs = require('node:fs')
 const path = require('node:path')
 const crypto = require('node:crypto')
 const { spawnSync, execFileSync } = require('node:child_process')
+const diag = require('./full-diagnostics.cjs')
 const { stripVTControlCharacters } = require('node:util')
-const MANIFEST_HASH = 'a0a1405c86f32617df5282a0e40ff3b1fec73c317705732f6282bca2b85e79eb'
+const MANIFEST_HASH = '1a33faf79e6bd10cb7cccbe5846dc654a9de56c8f5a92ee77cc0303f5bb363ad'
 const manifestPath = path.join(__dirname, 'windows-ci-manifest.json')
 const hash = value => crypto.createHash('sha256').update(value).digest('hex')
 const requireThat = (ok, reason) => { if (!ok) throw new Error(reason) }
@@ -109,11 +110,27 @@ function nativePass(label, report) {
         report.humanConfirmations.every(h => h.mode === 'windows-uia-invoke')))
   }
   if (report.status !== 'pass' || report.model !== 'fixture') return false
-  if (label !== 'desktop-v2-routing') return true
-  const expected = ['dead-three-hop','xor-left','xor-right'].flatMap(s=>['GUI','CLI','MCP'].map(e=>s+':'+e))
+  if (label === 'desktop-graph') {
+    const graph=report.report
+    const rework=graph?.localRework
+    return graph?.status==='pass' && typeof graph.projectId==='string' && !!graph.projectId &&
+      typeof graph.rootTaskId==='string' && !!graph.rootTaskId &&
+      graph.collaborationRounds===2 && graph.reviewRevision===1 &&
+      graph.finalOutput==='交付：private-e2-material' && rework?.keptDeliveries===2 &&
+      same(rework.impacted,['shape:e2-review','shape:e2-down']) &&
+      typeof rework.oldDownstreamTask==='string' && !!rework.oldDownstreamTask &&
+      typeof rework.newDownstreamTask==='string' && !!rework.newDownstreamTask &&
+      rework.newDownstreamTask!==rework.oldDownstreamTask
+  }
+  if (label !== 'desktop-v2-routing') return false
+  const expected = ['dead-three-hop','xor-left','xor-right','parallel-forward','parallel-reverse'].flatMap(s=>['GUI','CLI','MCP'].map(e=>s+':'+e))
   const matrix = report.report?.matrix
   return Array.isArray(matrix) && same(sorted(expected),sorted(matrix.map(x=>x.scenario+':'+x.surface))) &&
     matrix.every(x=>x.excludedCommandCount===0 && !!x.exit?.length && same(x.reconciled,['CLI','MCP'])) &&
+    matrix.filter(x=>x.scenario.startsWith('parallel-')).every(x=>
+      x.firstCommittedBeforeSecond===true && same(x.toolCommandCounts,[1,1]) && same(x.declaredOrder,['left','right']) &&
+      same([x.observedFirst,x.observedSecond],x.scenario==='parallel-forward'?['left','right']:['right','left']) &&
+      x.exit.length===2 && x.exit.every(ref=>typeof ref.versionId==='string' && ref.versionId) && x.exit[0].versionId!==x.exit[1].versionId) &&
     report.report.e7WrongPortCount===2
 }
 function main() {
@@ -141,6 +158,7 @@ function main() {
     const clean = git('status', '--porcelain=v1', '-uall').length === 0
     return { head, tree, clean }
   }
+  const diagnostic = diag.diagnosticSource(root,sha)
   const initial = candidate()
   requireThat(initial.head === sha && initial.clean, 'CANDIDATE_NOT_CLEAN_EXACT_SHA')
   const stamp = hash(JSON.stringify(initial))
@@ -227,7 +245,7 @@ function main() {
     } finally {
       if (fd !== undefined) fs.closeSync(fd)
       record.end = candidate()
-      if (!same(record.end, initial)) { record.result = 'blocked'; record.reason = 'CANDIDATE_CHANGED' }
+      if (!same(record.end, initial)) { record.result = 'blocked'; record.reason = 'CANDIDATE_CHANGED'; record.drift = diag.workState(root,sha,diagnostic.files) }
       record.finishedAt = new Date().toISOString()
       publicReceipt(record)
     }
@@ -345,7 +363,7 @@ function main() {
     desktop('desktop-v2-routing','scripts/test-agent-flow-capability-graph.cjs',['--v2-routing'])
     // Full verify owns its QA rebuild and default production rebuild. Do not
     // run any source QA desktop script after it.
-    const full = pnpm('full','verify',{timeout:6_600_000, inspect(stdout) {
+    const full = pnpm('full','verify',{env:{CANVAS_V2_CAPTURE_FULL:'1'},timeout:6_600_000, inspect(stdout) {
       const refs=[...stdout.matchAll(/^Verification evidence:\s*(.+?)\s*$/gm)]
       if(refs.length!==1) return false
       const reported=path.resolve(refs[0][1].trim())
@@ -354,7 +372,16 @@ function main() {
       const summary=readJSON(path.join(reported,'checks.json'))
       const wanted=require(path.join(root,'scripts/verification-plan.cjs')).steps.map(s=>s.script)
       write('full.verify.json',{stamp,status,summary,wanted,rawVerifyLogSha256:hash(fs.readFileSync(path.join(reported,'verify.log')))})
-      return assessFull(status,summary,wanted)
+      const rawTests=path.join(reported,'private-full.vitest.json')
+      const rawUi=path.join(reported,'qa','ui-checks.json')
+      const tests=fs.existsSync(rawTests)?diag.failedTests(readJSON(rawTests),root,diagnostic.files,diagnostic.source):null
+      const ui=fs.existsSync(rawUi)?diag.uiResults(readJSON(rawUi),diagnostic.files):null
+      write('full.failures.json',{stamp,tests,ui,fullVitestSha256:tests?hash(fs.readFileSync(rawTests)):null,
+        uiReportSha256:ui?hash(fs.readFileSync(rawUi)):null})
+      return assessFull(status,summary,wanted) && !!tests?.failureCountMatches && tests.observedFailedTests===0 &&
+        !!ui?.length && ui.every(s=>s.passed && s.attempts?.at(-1)===0 && s.script.path) &&
+        summary.results.every(s=>s.transportEvidence?.attempted===true && s.transportEvidence.before?.matches===true &&
+          s.transportEvidence.after?.matches===true && s.transportEvidence.childExit===0)
     }})
     command('work-diff','git',['diff','--check']); command('index-diff','git',['diff','--cached','--check'])
     checkCandidate()

@@ -5,6 +5,7 @@ import { useResourceInsertRequest, type InsertRequest } from './insertRequestSto
 import type { Editor } from 'tldraw'
 import type { LibraryResourceDetail } from '@shared/library/types'
 import { insertResource } from './insertResource'
+import { recipeVariableLabel, recipeVariablePlaceholder } from './recipe-metadata'
 import { missingRecipeVariables, resourceReusePreview } from './reusePreview'
 import { useConfirmStore } from '../stores/confirm'
 import { ModalShell } from '../components/ModalShell'
@@ -49,12 +50,24 @@ function InsertDialog({ request, editor }: { request: InsertRequest; editor: Edi
     }
   }, [request])
   const current = detail
-  const variables = current ? missingRecipeVariables(current, request.componentIds, {}) : []
+  let missingLabels: string[] = []
   let preview: string[] = []
   let invalid = ''
   if (current) {
+    missingLabels = [...new Set(
+      missingRecipeVariables(current, request.componentIds, values).map((item) => {
+        const component = current.components.find((c) => c.id === item.componentId)
+        return recipeVariableLabel(component?.metadata ?? {}, item.name)
+      })
+    )]
     try {
-      preview = resourceReusePreview(current, request.componentIds, values).nodes.map((node) => node.title)
+      // 节点名称与数量只取决于槽位映射而非变量取值：未填变量时以占位文本推演预览，
+      // 让用户立即看到将生成的节点，而不必面对空列表与红色报错。
+      const previewValues: Record<string, Record<string, string>> = {}
+      for (const item of missingRecipeVariables(current, request.componentIds, {})) {
+        previewValues[item.componentId] = { ...previewValues[item.componentId], [item.name]: '预览' }
+      }
+      preview = resourceReusePreview(current, request.componentIds, previewValues).nodes.map((node) => node.title)
     } catch (cause) {
       invalid = cause instanceof Error ? cause.message : String(cause)
     }
@@ -107,7 +120,7 @@ function InsertDialog({ request, editor }: { request: InsertRequest; editor: Edi
           <button
             type="button"
             className={modalBtn('primary')}
-            disabled={busy || !current || Boolean(invalid)}
+            disabled={busy || !current || missingLabels.length > 0 || Boolean(invalid)}
             onClick={() => void insert()}
           >
             {busy ? '加入中…' : '加入画布'}
@@ -124,11 +137,16 @@ function InsertDialog({ request, editor }: { request: InsertRequest; editor: Edi
         .map((component) => (
           <div key={component.id}>
             <strong>{component.role}</strong>
-            {variables.filter((item) => item.componentId === component.id).map(({ name }) => (
+            {[...new Set(
+              component.valueType === 'recipe'
+                ? [...(component.text ?? '').matchAll(/\{\{\s*([A-Za-z_][A-Za-z0-9_-]{0,63})\s*\}\}/g)].map((m) => m[1])
+                : []
+            )].map((name) => (
               <label className="library-form-field" key={name}>
-                <span>{name}</span>
+                <span>{recipeVariableLabel(component.metadata, name)}</span>
                 <input
                   disabled={busy}
+                  placeholder={recipeVariablePlaceholder(component.metadata, name)}
                   value={values[component.id]?.[name] ?? ''}
                   onChange={(event) => {
                     const value = event.currentTarget.value
@@ -142,7 +160,7 @@ function InsertDialog({ request, editor }: { request: InsertRequest; editor: Edi
             ))}
           </div>
         ))}
-      <p>将按资源当前保存的版本生成以下节点。</p>
+      <p>{missingLabels.length > 0 ? `填写上方变量（${missingLabels.join('、')}）后将生成以下节点：` : '将按资源当前保存的版本生成以下节点。'}</p>
       <ul>
         {preview.map((title, index) => (
           <li key={index}>{title}</li>

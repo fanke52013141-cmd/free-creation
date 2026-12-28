@@ -85,6 +85,7 @@ function runSpecGate(
     mkdirSync(dirname(gate), { recursive: true })
     mkdirSync(join(directory, 'docs'), { recursive: true })
     copyFileSync(resolve('scripts/check-specs.mjs'), gate)
+    copyFileSync(resolve('scripts/spec-source-fingerprint.mjs'), join(dirname(gate), 'spec-source-fingerprint.mjs'))
     if (!files['AGENTS.md']) writeFixture(directory, 'AGENTS.md', '# Fixture constitution\n')
     for (const extra of [
       'docs/NODE_COMPLIANCE_MATRIX.md',

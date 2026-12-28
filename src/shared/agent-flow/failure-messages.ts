@@ -142,6 +142,8 @@ const messages: Record<string, string> = {
   ASSET_AUDIO_CHANGED: '固定参考音频不可用、内容已变化或超过 20 MiB，请检查原素材并核对任务记录。',
   ASSET_VIDEO_CHANGED:
     '固定参考视频不可用或内容发生变化（上限 20 MiB），请检查原素材并核对任务记录。',
+  FLOW_REVIEW_RECHECK_REQUIRED: '旧审核关联的是转存副本，无法证明对应原始交付；请重新发起审核。',
+  FLOW_REVIEW_SUBJECT_SELECTION_REQUIRED: '这个端口是多项结果或媒体摘要，请选择要审核的原始固定资产。',
   ASSET_OUTPUT_UNAVAILABLE: '输入尚无可提交的结果，请检查来源节点并保存。',
   ASSET_SOURCE_OCCUPIED: '输入节点有未确认执行，请先核对原运行记录。',
   // BL-03/04：图路由停滞与分支歧义（不再报成"等待人工"）。

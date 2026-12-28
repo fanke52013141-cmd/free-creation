@@ -14,14 +14,7 @@ async function main() {
     if (await openDemo.count()) await openDemo.click()
     await page.waitForSelector('.tl-canvas')
 
-    // 用真实用户路径开启全部视频节点：项目菜单 → 工作台节点设置 →
-    // 全选视频创作 → 保存设置。这一步同时钉住「设置里开启的节点真的回到 Dock」。
-    await page.getByRole('button', { name: '项目菜单', exact: true }).click()
-    await page.getByRole('button', { name: '工作台节点设置', exact: true }).click()
-    await page.getByRole('button', { name: '选择视频创作全部节点', exact: true }).click()
-    await page.getByRole('button', { name: '保存设置', exact: true }).click()
-    await page.locator('.modal-shell-overlay').waitFor({ state: 'detached' })
-
+    // 每个工作台直接提供完整节点集，视频节点无需通过项目菜单启用。
     await page.getByRole('button', { name: '展开视频创作节点', exact: true }).click()
     await page.getByRole('button', {name: /添加.*视频截取.*节点/}).first().waitFor()
     assert.equal(await page.getByRole('button', {name: /添加.*(?:3D 预演台|导演台).*节点/}).count(), 0)

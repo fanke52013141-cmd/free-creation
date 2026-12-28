@@ -416,11 +416,11 @@ async function main() {
       return { hidden: (data?.hiddenNodeIds ?? []).length }
     })
 
-    await step('project.nodeVisibility.set（收窄可见节点类型再读回）', async () => {
+    await step('project.nodeVisibility.set（全量重置再读回）', async () => {
       const data = ok(
         await call('project.nodeVisibility.set', {
           projectId,
-          visibleNodeTypeIds: ['text']
+          visibleNodeTypeIds: ok(await call('project.nodeVisibility.get', { projectId }), 'nodeVisibility.get').creatableNodeTypeIds
         }),
         'nodeVisibility.set'
       )
@@ -429,7 +429,7 @@ async function main() {
       graphVersion = await currentVersion()
       const reread = ok(await call('project.nodeVisibility.get', { projectId }), 'nodeVisibility.get after set')
       const visible = reread.effectiveVisibleNodeTypeIds ?? reread.profile?.visibleNodeTypeIds ?? []
-      expect(visible.includes('text'), '可见类型未生效：' + JSON.stringify(visible))
+      expect(visible.includes('text') && visible.length === reread.creatableCount, '可见类型未生效：' + JSON.stringify(visible))
       graphVersion = await currentVersion()
       return { visible }
     })

@@ -1,3 +1,4 @@
+import { ChatAttachment } from './ChatAttachment'
 import { useState } from 'react'
 import type { ChatImageAttachment } from '@shared/types'
 import { mediaUrl } from '../nodes/registry'
@@ -25,80 +26,98 @@ export function ChatImageGallery({
   images,
   projectId,
   onPreview,
+  compact = false,
   skin = 'dialog'
 }: {
   images: ChatImageAttachment[]
   projectId: string
   onPreview: (image: ChatImageAttachment) => void
+  compact?: boolean
   skin?: ChatMessageSkin
 }): React.JSX.Element {
   const [busy, setBusy] = useState(BUSY_NONE)
   const [failed, setFailed] = useState<string[]>([])
   const prefix = `chat-${skin}-image`
   return (
-    <div className={`${prefix}-gallery`} aria-label="生成的图片">
-      {images.map((image) => (
-        <figure className={prefix} key={image.mediaId}>
-          {failed.includes(image.mediaId) ? (
-            <p role="alert">图片文件缺失或无法读取</p>
-          ) : (
-            <button
-              type="button"
-              className={`${prefix}-open`}
-              aria-label={`预览图片 ${image.name}`}
-              onClick={() => onPreview(image)}
-            >
-              <img
-                src={mediaUrl(image.mediaPath)}
-                alt={image.name}
-                loading="lazy"
-                onError={() => setFailed((current) => [...current, image.mediaId])}
-              />
-            </button>
-          )}
-          <figcaption>
-            <span title={image.name}>{image.name}</span>
-            <div className={`${prefix}-actions`}>
+    <div
+      className={compact ? 'chat-sent-files' : `${prefix}-gallery`}
+      aria-label={compact ? '图片附件' : '生成的图片'}
+    >
+      {images.map((image) => {
+        const card = (
+          <figure className={prefix} key={image.mediaId}>
+            {failed.includes(image.mediaId) ? (
+              <p role="alert">图片文件缺失或无法读取</p>
+            ) : (
               <button
                 type="button"
-                aria-label={`放大图片 ${image.name}`}
-                title="放大预览"
-                disabled={failed.includes(image.mediaId)}
+                className={`${prefix}-open`}
+                aria-label={`预览图片 ${image.name}`}
                 onClick={() => onPreview(image)}
               >
-                <Icon name="search" size={14} />
-                预览
+                <img
+                  src={mediaUrl(image.mediaPath)}
+                  alt={image.name}
+                  loading="lazy"
+                  onError={() => setFailed((current) => [...current, image.mediaId])}
+                />
               </button>
-              <button
-                type="button"
-                aria-label={`复制图片 ${image.name}`}
-                title="复制图片，可粘贴到画布"
-                disabled={failed.includes(image.mediaId) || Boolean(busy)}
-                onClick={() => {
-                  setBusy(image.mediaId)
-                  void copyChatImage(image).finally(() => setBusy(BUSY_NONE))
-                }}
-              >
-                <Icon name="copy" size={14} />
-                复制
-              </button>
-              <button
-                type="button"
-                aria-label={`下载图片 ${image.name}`}
-                title="下载到本地"
-                disabled={Boolean(busy)}
-                onClick={() => {
-                  setBusy(image.mediaId)
-                  void downloadChatImage(projectId, image).finally(() => setBusy(BUSY_NONE))
-                }}
-              >
-                <Icon name="download" size={14} />
-                {busy === image.mediaId ? '处理中' : '下载'}
-              </button>
-            </div>
-          </figcaption>
-        </figure>
-      ))}
+            )}
+            <figcaption>
+              <span title={image.name}>{image.name}</span>
+              <div className={`${prefix}-actions`}>
+                <button
+                  type="button"
+                  aria-label={`放大图片 ${image.name}`}
+                  title="放大预览"
+                  disabled={failed.includes(image.mediaId)}
+                  onClick={() => onPreview(image)}
+                >
+                  <Icon name="search" size={14} />
+                  预览
+                </button>
+                <button
+                  type="button"
+                  aria-label={`复制图片 ${image.name}`}
+                  title="复制图片，可粘贴到画布"
+                  disabled={failed.includes(image.mediaId) || Boolean(busy)}
+                  onClick={() => {
+                    setBusy(image.mediaId)
+                    void copyChatImage(image).finally(() => setBusy(BUSY_NONE))
+                  }}
+                >
+                  <Icon name="copy" size={14} />
+                  复制
+                </button>
+                <button
+                  type="button"
+                  aria-label={`下载图片 ${image.name}`}
+                  title="下载到本地"
+                  disabled={Boolean(busy)}
+                  onClick={() => {
+                    setBusy(image.mediaId)
+                    void downloadChatImage(projectId, image).finally(() => setBusy(BUSY_NONE))
+                  }}
+                >
+                  <Icon name="download" size={14} />
+                  {busy === image.mediaId ? '处理中' : '下载'}
+                </button>
+              </div>
+            </figcaption>
+          </figure>
+        )
+        return compact ? (
+          <ChatAttachment
+            key={image.mediaId}
+            icon="image"
+            name={image.name}
+            preview={card}
+            onOpen={() => onPreview(image)}
+          />
+        ) : (
+          card
+        )
+      })}
     </div>
   )
 }

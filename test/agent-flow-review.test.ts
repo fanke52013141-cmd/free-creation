@@ -2,12 +2,13 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import Database from 'better-sqlite3'
 import { migrateDatabase } from '../src/main/store/db-migrations'
 import { FlowReviewHost } from '../src/main/agent-flow/review-host'
-import { FlowReviewStore } from '../src/main/agent-flow/review-store'
+import { FlowReviewStore, reviewBinding, reviewDigest } from '../src/main/agent-flow/review-store'
 import { FlowCommandLedger } from '../src/main/agent-flow/command-ledger'
 import { FlowAssetStore } from '../src/main/agent-flow/asset-store'
 import type { ProjectFile } from '../src/shared/types'
 import type { AgentModelPort } from '../src/main/agent-flow/runtime'
 import type { ReviewModelVerdict } from '../src/shared/agent-flow/review'
+import { agentReplyOutputProjection } from '../src/shared/agent-flow/agent-outputs'
 import { projectReviewOutputs } from '../src/shared/agent-flow/review'
 const databases: Database.Database[] = []
 afterEach(() => {
@@ -123,7 +124,7 @@ function fixture(
     },
     publish: (decision: unknown) => {
       store.review.meta.nodeResult = JSON.stringify(decision)
-      store.review.meta.nodeRun = { runId: 'r', status: 'success', startedAt: 0, inputs: [] }
+      store.review.meta.nodeRun = { runId: 'r', status: 'success', startedAt: 0, inputs: {} }
     }
   }
 }
@@ -229,13 +230,97 @@ describe('fixed-version AI review and bounded manual rework', () => {
       'FLOW_REVIEW_NOT_READY'
     )
   })
+  it.each(['current','uncommitted','changed-body','substituted-ref','wrong-task'] as const)(
+    'reviews a specialist projection by the exact originating asset, never by a same-value alias: %s',
+    async (scenario) => {
+      const f = fixture()
+      const assets = new FlowAssetStore(f.db, () => f.file)
+      const original = assets.submit({ projectId: 'p', nodeId: 'text', portId: 'out-text',
+        submissionId: 'producer', expectedGraphVersion: 0, traceId: 't', spanId: 's' })
+      const sameTextDifferentVersion = assets.submit({ projectId: 'p', nodeId: 'text', portId: 'out-text',
+        submissionId: 'producer-other', expectedGraphVersion: 0, traceId: 't', spanId: 's' })
+      expect(sameTextDifferentVersion.ref.versionId).not.toBe(original.ref.versionId)
+      const card = f.store.target
+      card.props.nodeType = 'agent'
+      card.meta.nodeRun = {runId:scenario==='wrong-task'?'older-task':'specialist-task',status:'success',inputs:{},startedAt:1}
+      const delivered = scenario === 'changed-body' ? {kind:'text',text:'not the receipt'} : original.value
+      card.meta.nodeResult = JSON.stringify({schemaVersion:1,taskId:'specialist-task',
+        outputs:{'out-text':delivered},refs:[scenario==='substituted-ref'?sameTextDifferentVersion.ref:original.ref]})
+      const n = f.file.nodes.find(node => node.id === 'target')!
+      n.type = 'agent'; n.ports = [{id:'out-text',dir:'out',type:'text',required:false,cardinality:'one'}]
+      f.file.edges[0].from.nodeId = 'target'
+      const config = JSON.parse(f.store.review.props.config)
+      config.subjectSources = [{nodeId:'target',portId:'out-text'}]
+      config.responsibleNodeId = 'target'; config.gatedNodeIds = ['text']
+      f.store.review.props.config = JSON.stringify(config)
+      if(scenario !== 'uncommitted') f.db.prepare(
+        'INSERT INTO flow_agent_tasks(thread,project_id,task_id,agent_node_id,snapshot_json,skills_json,state,output_refs_json) VALUES(?,?,?,?,?,?,?,?)'
+      ).run('test-thread','p','specialist-task','target','{}','[]','completed',JSON.stringify([original.ref]))
+      if(scenario !== 'current') {
+        await expect(f.host.run(request)).rejects.toThrow()
+        expect(f.calls()).toBe(0)
+        return
+      }
+      const decision = await f.host.run(request)
+      expect(decision.subjects).toEqual([original.ref])
+      expect(f.calls()).toBe(1)
+      expect(assets.list('p','target','out-text')).toHaveLength(0)
+    }
+  )
+
+  it.each(['markdown', 'ambiguous', 'distinct-ports'] as const)(
+    'binds an Agent review port only to identifiable originals without silently aliasing: %s',
+    async scenario => {
+      const observed: unknown[] = []
+      const f = fixture({ review: async context => {
+        observed.push(...context.subjects)
+        return { passed: true, feedback: 'verified fixture', issues: [] }
+      } })
+      const assets = new FlowAssetStore(f.db, () => f.file)
+      const input = {projectId:'p', expectedGraphVersion:0, traceId:'t',spanId:'s'}
+      const first = assets.submit({...input,nodeId:'text',portId:'out-text',submissionId:'source-a'})
+      // Publish an actual processor result through the normal immutable asset API.
+      f.store.target.meta.nodeRun = {runId:'processor-run',status:'success',inputs:{},startedAt:1}
+      f.store.target.meta.nodeResult = JSON.stringify(scenario === 'distinct-ports'
+        ? {kind:'json',data:{ok:true}} : {kind:'markdown',text:'# Header'})
+      const second = assets.submit({...input,nodeId:'target',portId:'out-value',submissionId:'source-b'})
+      const versions = scenario === 'markdown' ? [second] : [first,second]
+      const refs = versions.map(v=>v.ref)
+      const portId = scenario === 'markdown' ? 'out-text' : 'out-json'
+      const card = f.store.target
+      card.props.nodeType = 'agent'
+      card.meta.nodeRun = {runId:'specialist-task',status:'success',inputs:{},startedAt:2}
+      card.meta.nodeResult = JSON.stringify({schemaVersion:1,taskId:'specialist-task',refs,
+        outputs:agentReplyOutputProjection(refs, versions.map(v=>v.value))})
+      const node=f.file.nodes.find(n=>n.id==='target')!
+      node.type='agent';node.ports=[{id:portId,dir:'out',type:portId==='out-text'?'text':'json',required:false,cardinality:'one'}]
+      f.file.edges[0].from={nodeId:'target',portId}
+      f.file.edges[0].to.portId=portId==='out-text'?'in-text':'in-json'
+      const config=JSON.parse(f.store.review.props.config)
+      config.subjectSources=[{nodeId:'target',portId}];config.responsibleNodeId='target';config.gatedNodeIds=['text']
+      f.store.review.props.config=JSON.stringify(config)
+      f.db.prepare('INSERT INTO flow_agent_tasks(thread,project_id,task_id,agent_node_id,snapshot_json,skills_json,state,output_refs_json) VALUES(?,?,?,?,?,?,?,?)')
+        .run('test-thread','p','specialist-task','target','{}','[]','completed',JSON.stringify(refs))
+      if (scenario === 'ambiguous') {
+        await expect(f.host.run(request)).rejects.toMatchObject({code:'FLOW_REVIEW_SUBJECT_SELECTION_REQUIRED'})
+        expect(observed).toEqual([])
+        expect(new FlowReviewStore(f.db).latest('p','review')).toBeNull()
+      } else {
+        const decision = await f.host.run(request)
+        expect(decision.subjects).toEqual([second.ref])
+        expect(observed).toEqual([second.value])
+      }
+      expect(assets.list('p','target',portId)).toEqual([])
+    }
+  )
+
   it('reviews materialized fixed assets through their actual canvas port while retaining original provenance', async () => {
     const f = fixture()
     f.store.target.meta.nodeResult = JSON.stringify({
       kind: 'text',
       text: 'private-review-material'
     })
-    f.store.target.meta.nodeRun = { runId: 'producer', status: 'success', startedAt: 0, inputs: [] }
+    f.store.target.meta.nodeRun = { runId: 'producer', status: 'success', startedAt: 0, inputs: {} }
     const version = new FlowAssetStore(f.db, () => f.file).submit({
       projectId: 'p',
       nodeId: 'target',
@@ -370,4 +455,41 @@ describe('fixed-version AI review and bounded manual rework', () => {
       code: 'AGENT_MODEL_ACTION_INVALID'
     })
   })
+})
+
+it('independent: public canvas asset receipt cannot pre-claim the exact immutable specialist review origin', async()=>{
+  const f=fixture(), assets=new FlowAssetStore(f.db,()=>f.file)
+  const original=assets.submit({projectId:'p',nodeId:'text',portId:'out-text',submissionId:'real-source',expectedGraphVersion:0,traceId:'t',spanId:'s'})
+  const card=f.store.target
+  card.props.nodeType='agent'
+  card.meta.nodeRun={runId:'specialist-task',status:'success',inputs:{},startedAt:1}
+  card.meta.nodeResult=JSON.stringify({schemaVersion:1,taskId:'specialist-task',outputs:{'out-text':original.value},refs:[original.ref]})
+  const node=f.file.nodes.find(n=>n.id==='target')!
+  node.type='agent';node.ports=[{id:'out-text',dir:'out',type:'text',required:false,cardinality:'one'}]
+  f.file.edges[0].from.nodeId='target'
+  const config=JSON.parse(f.store.review.props.config)
+  config.subjectSources=[{nodeId:'target',portId:'out-text'}]
+  config.responsibleNodeId='target';config.gatedNodeIds=['text']
+  f.store.review.props.config=JSON.stringify(config)
+  f.db.prepare('INSERT INTO flow_agent_tasks(thread,project_id,task_id,agent_node_id,snapshot_json,skills_json,state,output_refs_json) VALUES(?,?,?,?,?,?,?,?)').run('thread','p','specialist-task','target','{}','[]','completed',JSON.stringify([original.ref]))
+  const sig=reviewBinding(f.file,'review').signature
+  const collided=assets.submit({projectId:'p',nodeId:'target',portId:'out-text',
+     submissionId:'review-'+reviewDigest(['review',sig,0]).slice(0,32),expectedGraphVersion:0,traceId:'t',spanId:'s'})
+  expect(collided.ref.versionId).not.toBe(original.ref.versionId)
+  const decision=await f.host.run(request)
+  expect(decision.subjects).toEqual([original.ref])
+  // A historical alias with an ordinary/public receipt is preserved for inspection only.
+  const store=new FlowReviewStore(f.db)
+  const historic=store.forRequest('p',request.requestId)!
+  historic.decision.subjects=[collided.ref]
+  f.db.prepare('UPDATE flow_reviews SET body_json=? WHERE project_id=? AND request_id=?')
+    .run(JSON.stringify(historic),'p',request.requestId)
+  f.publish(historic.decision)
+  f.store.review.meta.nodeRun={runId:'review-run',status:'success',startedAt:0,inputs:{}}
+  expect(store.forRequest('p',request.requestId)!.decision.subjects).toEqual([collided.ref])
+  expect(store.approval(f.file,'review')).toBeNull()
+  await expect(f.host.run(request)).rejects.toMatchObject({code:'FLOW_REVIEW_RECHECK_REQUIRED'})
+  const confirmed=await f.host.run({...request,requestId:'new-review'})
+  expect(confirmed.subjects).toEqual([original.ref])
+  expect(f.calls()).toBe(2)
 })

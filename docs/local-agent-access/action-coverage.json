@@ -422,13 +422,13 @@
     "ipc.project.saveWorkspaceProfile": {
       "label": "工作区配置保存",
       "channel": "project:workspace-profile:save",
-      "gui": "画布工作区设置",
+      "gui": "工作台自动展示全部可创建节点",
       "phase": "external",
       "external": [
         "project.nodeVisibility.get",
         "project.nodeVisibility.set"
       ],
-      "note": "F9：同一 workspaceProfile 事实读/写。get 等价于 GUI 打开项目后读取当前可见集（旧项目无配置时如实返回 legacy-all-visible=全部可创建节点）；set 替换可见集并经 projects.repo.saveWorkspaceProfile 正式保存（不推进 graphVersion），未知/重复/空集合显式拒绝"
+      "note": "工作台始终展示当前版本全部可创建节点。get 区分历史存档与全量生效集，set 仅兼容全量重置，子集拒绝 ALL_NODES_REQUIRED"
     },
     "ipc.project.rename": {
       "label": "项目重命名",

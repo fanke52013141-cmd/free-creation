@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from 'vitest'
 import Database from 'better-sqlite3'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, rmSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import { FlowAssetStore } from '../src/main/agent-flow/asset-store'
@@ -63,6 +63,7 @@ function fixture(
   mode: Mode,
   options: {
     autonomous?: boolean
+    humanRole?: string
     voluntaryWait?: boolean
     blockModel?: Promise<void>
     allowed?: Decision[]
@@ -110,6 +111,7 @@ function fixture(
     tools: [{ id: 'node.execute', version: '1' }],
     allowedNodeIds: [target],
     maxSteps: 12,
+    ...(options.humanRole && interactionMode === 'collaborative' ? { humanRole: options.humanRole } : {}),
     relations: []
   })
   const graph = FlowGraphSchema.parse({
@@ -119,12 +121,14 @@ function fixture(
     goal: 'Edit or confirm then deliver',
     entry: expert,
     exits: [downstream],
+    ...(options.humanRole ? { roles: [{ roleId: options.humanRole, name: '编写者' }, { roleId: 'reviewer', name: '审核者' }] } : {}),
     nodes: [
       {
         nodeId: expert,
         kind: 'agent',
         title: 'Expert',
         participation: interaction,
+        ...(options.humanRole ? { humanRole: options.humanRole } : {}),
         goal: 'Prepare a draft',
         completion: 'Make a fixed deliverable',
         ...(!options.autonomous ? { decisions: { allowed } } : {})
@@ -497,6 +501,13 @@ function fixture(
     }
   }
   const restart=():void=>{
+    // Re-open both saved canvas bytes and the actual durable event database.
+    const pathToCanvas=join(path,'canvas.json')
+    writeFileSync(pathToCanvas,JSON.stringify(file))
+    const persisted=JSON.parse(readFileSync(pathToCanvas,'utf8')) as ProjectFile
+    Object.assign(file,persisted)
+    Object.assign(byId,(persisted.tldrawSnapshot as {store: typeof byId}).store)
+    file.tldrawSnapshot={store:byId}
     const entry=dbRoots.find(record=>record.db===db)!
     db.close()
     db=new Database(join(path,'isolated.sqlite'))
@@ -507,6 +518,7 @@ function fixture(
   }
   return {
     restart,
+    overview: () => coordinator.store.overview(file.meta.id,root,file),
     assets,
     byId,
     coordinator,
@@ -838,4 +850,40 @@ it('H07 durable formal synthetic decision survives SQLite close/reopen and is co
   const after=f.durableCounts()
   expect(await f.advance(root,'fixture-h07-resume',started.task)).toEqual({...end,historicalReplay:true})
   expect(f.durableCounts()).toEqual(after)
+})
+
+// F10 host boundary: a role is assignment metadata, not a role chosen by a UI
+// view filter. The companion native overview harness covers the filter surface;
+// this local test covers actual recorded decision identity, not a real person.
+it('F10 fixed node humanRole determines the durable synthetic decision actor after canvas and SQLite reopen', async () => {
+  const f = fixture('graph', { humanRole: 'writer' })
+  const started = await f.start('f10-role-run')
+  expect(started.task.state).toBe('waiting')
+  const first = f.current()
+  const gate = f.readGate(first)!
+  expect(gate).toMatchObject({ roleId: 'writer', taskId: first.task.taskId })
+  const view = f.overview()!
+  expect(view.graph?.roles).toEqual([{ roleId: 'writer', name: '编写者' }, { roleId: 'reviewer', name: '审核者' }])
+  expect(view.graph?.nodes.find(n=>n.nodeId === expert)?.humanRole).toBe('writer')
+  const counts = f.durableCounts()
+  // The presentation can select any role, but an injected view-role field is not
+  // an admissible collaboration payload and must not forge a historical actor.
+  const decision = { gateId: gate.gateId, decision: 'approve', selectedOutputs: gate.proposalRefs }
+  await expect(f.send(first,'f10-role-spoof',{ ...decision, roleId: 'reviewer' })).rejects.toBeDefined()
+  expect(f.durableCounts()).toEqual(counts)
+  await f.send(first,'f10-role-decision',decision)
+  expect(f.current().messages.find(m=>m.eventId==='f10-role-decision')?.actor)
+    .toEqual({ kind: 'user', roleId: 'writer' })
+  const after = f.durableCounts()
+  f.restart()
+  expect(f.durableCounts()).toEqual(after)
+  const saved = f.current()
+  expect(f.readGate(saved)).toMatchObject({ roleId: 'writer', gateId: gate.gateId })
+  expect(saved.messages.find(m=>m.eventId==='f10-role-decision')?.actor)
+    .toEqual({ kind: 'user', roleId:'writer' })
+  const done=await f.advance(root,'f10-role-resume',started.task)
+  expect(done.task.state).toBe('completed')
+  expect(f.current().messages.find(m=>m.eventId==='f10-role-decision')?.actor)
+    .toEqual({ kind:'user', roleId:'writer' })
+  expect(f.downstreamCommands()).toHaveLength(1)
 })

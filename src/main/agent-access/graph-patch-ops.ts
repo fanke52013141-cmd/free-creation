@@ -16,7 +16,7 @@ import { isAbsolute, join, relative, sep } from 'node:path'
 import * as projects from '../store/projects.repo'
 import { listMedia, getMediaAbsPath, updateMediaMetadata } from '../store/media.repo'
 import { probeMedia } from '../media/media-probe'
-import { getVerifiedCompositeVersion } from '../store/composite.repo'
+import { compositeInstanceHasActiveRun, getVerifiedCompositeVersion } from '../store/composite.repo'
 import { AccessFailure, type AccessDiagnosticsContext } from './access-failure'
 import { previewCompositeUpgrade } from './composite-ops'
 import type { AccessDesktop } from './desktop'
@@ -284,7 +284,13 @@ export async function applyCompositeUpgradeOp(
         }
       ]
     },
-    markCommitted
+    markCommitted,
+    () => {
+      // The original preview is read-only; a durable runner can claim this
+      // instance while the desktop validates the patch, without editing the graph.
+      if (compositeInstanceHasActiveRun(projectId, nodeId))
+        throw new AccessFailure('UPGRADE_BLOCKED', 'patch-admission', 'RESOURCE_BUSY')
+    }
   )) as { graphVersion: number }
   return {
     projectId,
@@ -509,7 +515,8 @@ export async function executeGraphPatchOp(
   id: string,
   activeId: string | null | undefined,
   input: Record<string, unknown>,
-  markCommitted: () => void
+  markCommitted: () => void,
+  validateAdmission?: () => void
 ): Promise<unknown> {
   if (id !== activeId || !ctx.desktop)
     throw new AccessFailure(
@@ -617,6 +624,7 @@ export async function executeGraphPatchOp(
       const rechecked = prepareTimelineOps(admitted,input.ops as GraphPatchOp[])
       if (JSON.stringify(rechecked)!==JSON.stringify(patchOps)) throw new AccessFailure('REVISION_CONFLICT','patch-admission','timeline-source-changed')
       resolveNodeMedia(admitted, patchOps)
+      validateAdmission?.()
       markCommitted()
       return admitted.meta
     }

@@ -2732,27 +2732,52 @@ if (
           const button=document.querySelector('[data-node-id="shape:e2-main"] .node-standard-primary');if(!button||button.disabled)throw new Error('E2_ROOT_BUTTON_UNAVAILABLE');button.click();
           const collaborate=async(action,text,accepted)=>{const task=await inspectNode('shape:e2-org');const view=value(await window.api.flowAgentCollaboration({projectId,nodeId:'shape:e2-org'}));return value(await window.api.cooperateFlowAgent({projectId,nodeId:'shape:e2-org',taskId:task.taskId,waitRevision:task.waitRevision,revision:view.revision,eventId:'e2-'+action+'-'+view.revision,text,action,...(accepted!==undefined?{accepted}:{})}));};
           let root=await inspectNode('shape:e2-main');let rounds=0;let discussed=false;
+          const submissions=new Set();
+          const failIfTerminal=(task,fallback)=>{if(task&&['blocked','failed','cancelled','unknown'].includes(task.state))throw Error(task.code||fallback)};
           for(let i=0;i<120&&root?.state!=='completed';i++){
-            if(root&&['blocked','failed'].includes(root.state))throw new Error(root.code||'E2_ROOT_FAILED');
+            failIfTerminal(root,'E2_ROOT_FAILED');
             const org=await inspectNode('shape:e2-org');
-            if(org?.state==='waiting'){
-              rounds++;
+            // A specialist can be waiting before the coordinator's matching wait has been saved.
+            // Starting that running parent again is not a continuation of the observed wait.
+            const gateKey=org?JSON.stringify([org.taskId,org.waitRevision]):undefined;
+            const parentOwnsWait=root?.state==='waiting'&&root.children?.some(c=>c.nodeId==='shape:e2-org'&&c.taskId===org?.taskId&&c.state==='waiting');
+            if(org?.state==='waiting' && org.waitKind==='human' && parentOwnsWait && !submissions.has(gateKey)){
               if(!discussed){await collaborate('note','private-e2-note');await collaborate('discuss','private-e2-discuss');discussed=true;}
               await collaborate('submit','明确接受整理成果',true);
+              submissions.add(gateKey);rounds++;
               root=await publicRun('shape:e2-main');
             } else if(org?.state==='ready'&&org?.prepared){
               value(await window.api.runFlowAgent({projectId,nodeId:'shape:e2-org',action:'start',requestId:org.taskId,expectedTaskId:org.taskId,traceId:'trace-e2-rework',spanId:'span-e2-rework'}));
               root=await publicRun('shape:e2-main');
-              for(let j=0;j<600;j++){const t=await inspectNode('shape:e2-org');if(t?.state==='waiting'||root?.state==='completed')break;if(t&&['blocked','failed'].includes(t.state))throw new Error(t.code||'E2_REWORK_FAILED');if(root&&['blocked','failed'].includes(root.state))throw new Error(root.code||'E2_ROOT_FAILED');await delay();}
+              for(let j=0;j<600;j++){
+                root=await inspectNode('shape:e2-main');
+                failIfTerminal(root,'E2_ROOT_FAILED');
+                if(root?.state==='completed')break;
+                const t=await inspectNode('shape:e2-org');
+                failIfTerminal(t,'E2_REWORK_FAILED');
+                if(t?.state==='waiting')break;
+                await delay();
+              }
             } else {await delay();root=await inspectNode('shape:e2-main');}
           }
-          if(root?.state!=='completed')throw new Error('E2_ROOT_TIMEOUT');
+          if(root?.state!=='completed'){
+            // Only fixture role names and allow-listed states leave the renderer. Never
+            // serialize a task, error body, project ID, user input or relation payload.
+            const stateOf=t=>!t?'absent':['ready','queued','running','waiting','completed','blocked','failed','skipped','cancelled'].includes(t.state)?t.state:'other';
+            const known=['FLOW_PUBLICATION_UNCONFIRMED','FLOW_CONTEXT_OVER_BUDGET','FLOW_REVIEW_NOT_READY','HUMAN_DECISION_REQUIRED','HUMAN_ADOPTION_REQUIRED','ASSET_OUTPUT_UNAVAILABLE','AGENT_OUTPUT_UNVERIFIED'];
+            const roles=['analysis','org','review','down'];
+            window.__reviewAcceptanceStage=['root:'+stateOf(root),'code:'+(known.includes(root?.code)?root.code:'other'),'submissions:'+rounds,
+              ...roles.map(role=>role+':'+stateOf(root?.children?.filter(c=>c.nodeId==='shape:e2-'+role).at(-1)))
+            ].join('|');
+            throw new Error('E2_ROOT_TIMEOUT');
+          }
           await ensureCanvasSaved();
           const decision=JSON.parse(editor.getShape('shape:e2-review').meta.nodeResult);
           if(!decision.passed||decision.reviewRevision!==1)throw new Error('E2_REVIEW_REWORK_INVALID');
           const downRun=editor.getShape('shape:e2-downp').meta.nodeRun;
           if(downRun?.status!=='success')throw new Error('E2_DOWNSTREAM_NOT_EXECUTED');
           const history=value(await window.api.flowAgentCollaboration({projectId,nodeId:'shape:e2-org'}));
+          if(rounds!==2)throw new Error('E2_DISTINCT_ORIGINAL_AND_REWORK_WAITS_REQUIRED');
           const actions=history.messages.map(m=>m.kind);
           if(!actions.includes('note')||!actions.includes('discuss')||!actions.includes('submit'))throw new Error('E2_COLLABORATION_HISTORY_MISSING');
           const outputs=(await import('/src/nodes/nodeValues.ts')).projectNodeOutputs(editor.getShape('shape:e2-main'));

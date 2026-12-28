@@ -14,12 +14,15 @@ import { getDb } from '../../../src/main/store/db'
 import { CoordinationStore } from '../../../src/main/agent-flow/coordination-store'
 import { FlowGraphSchema } from '../../../src/shared/agent-flow/flow-graph'
 import { compileFlowGraph } from '../../../src/shared/agent-flow/flow-graph-compiler'
+import { makeParallelGraph, parallelScenarios, verifyParallelOrder } from './v2-parallel-scenario'
+import type { ParallelScenario } from './v2-parallel-scenario'
 import type { FlowAgentView } from '../../../src/shared/agent-flow/desktop-tasks'
 
 type Surface='GUI'|'CLI'|'MCP'
-type Scenario='xor-left'|'xor-right'|'dead-three-hop'
+type Scenario='xor-left'|'xor-right'|'dead-three-hop'|ParallelScenario
 type AccessWire={status:string;error?:{code:string};data?:{task?:FlowAgentView;refs?:unknown[];ok?:boolean;preview?:unknown;errors?:{code:string}[]}}
 function graphFor(key: string, scenario: Scenario): {graph: ReturnType<typeof FlowGraphSchema.parse>;compiled:ReturnType<typeof compileFlowGraph>} {
+  if(scenario==='parallel-forward'||scenario==='parallel-reverse')return makeParallelGraph(key)
   const id=(s:string):string=>key+'-'+s
   const cap=(n:string,capability='text-pass@1')=>({nodeId:id(n),title:n,kind:'capability',participation:'autonomous',capability,goal:'pass',completion:'one output'})
   const edge=(from:string,fromPort:string,to:string,toPort:string)=>({kind:'data',from:{nodeId:id(from),portId:fromPort},to:{nodeId:id(to),portId:toPort}})
@@ -70,7 +73,7 @@ export async function verifyV2Routes(win:BrowserWindow,projectId:string,director
   }
   try {
     await mcp.connect(transport)
-    for (const scenario of ['dead-three-hop','xor-left','xor-right'] as Scenario[]) {
+    for (const scenario of ['dead-three-hop','xor-left','xor-right',...parallelScenarios] as Scenario[]) {
       for (const surface of ['GUI','CLI','MCP'] as Surface[]) {
         const key='v2-'+scenario+'-'+surface.toLowerCase()
         const {graph,compiled}=graphFor(key,scenario)
@@ -90,6 +93,22 @@ export async function verifyV2Routes(win:BrowserWindow,projectId:string,director
           await ensureCanvasSaved(); const b=editor.getShapePageBounds(${JSON.stringify(root)}); if(!b)throw Error('ROOT_MISSING'); editor.zoomToBounds(b,{inset:20});
         })()`)
         const initial={projectId,nodeId:root,action:'start'}
+        const isParallel = scenario==='parallel-forward' || scenario==='parallel-reverse'
+        const node=(n:string):string=>'shape:'+key+'-'+n
+        const firstSide=scenario==='parallel-forward'?'left':'right'
+        const secondSide=firstSide==='left'?'right':'left'
+        let firstCommittedBeforeSecond=false, observationError:unknown
+        const barrier=isParallel ? setInterval(()=>{
+          try {
+            if (firstCommittedBeforeSecond || observationError) return
+            const state=(side:string):unknown=>(getDb().prepare('SELECT state FROM flow_agent_tasks WHERE project_id=? AND agent_node_id=? ORDER BY rowid DESC LIMIT 1').get(projectId,node(side)) as {state:string}|undefined)?.state
+            if (state(firstSide)!=='completed') return
+            assert.ok(state(secondSide) && state(secondSide)!=='completed','V2_OVERLAP_REQUIRED')
+            writeFileSync(join(directory,key+'-first-committed'),firstSide,{flag:'wx'})
+            firstCommittedBeforeSecond=true
+          } catch(error){ observationError=error }
+        },25):undefined
+        try {
         if(surface==='GUI') {
           await win.webContents.executeJavaScript(`(async()=>{for(let i=0;i<100;i++){const b=document.querySelector('[data-node-id="${root}"] .node-standard-primary');if(b&&!b.disabled){b.click();return}await new Promise(r=>setTimeout(r,80))}throw Error('ROOT_BUTTON_UNAVAILABLE')})()`)
         } else {
@@ -104,15 +123,21 @@ export async function verifyV2Routes(win:BrowserWindow,projectId:string,director
           if(reply.data&&['failed','blocked','waiting','unknown'].includes(reply.data.state))throw Error(reply.data.code||reply.data.state);
           await new Promise(r=>setTimeout(r,120))}throw Error('ROOT_TIMEOUT')})()`) as FlowAgentView
         const run=new CoordinationStore(getDb()).byTask(projectId,task.taskId)!
-        const node=(n:string):string=>'shape:'+key+'-'+n
         const children=run.children.map(c=>c.nodeId)
         const skips=(run.skippedNodeIds||[]).slice().sort()
-        const expected=(scenario==='dead-three-hop'?['a','e']:['a',scenario==='xor-left'?'b':'c','join']).map(node)
-        const excluded=(scenario==='dead-three-hop'?['b','c','d']:[scenario==='xor-left'?'c':'b']).map(node).sort()
-        assert.deepEqual(children,expected); assert.deepEqual(skips,excluded)
+        const expected=(isParallel?['a','left','right']:scenario==='dead-three-hop'?['a','e']:['a',scenario==='xor-left'?'b':'c','join']).map(node)
+        const excluded=(isParallel?[]:scenario==='dead-three-hop'?['b','c','d']:[scenario==='xor-left'?'c':'b']).map(node).sort()
+        if(isParallel)assert.deepEqual([...children].sort(),[...expected].sort())
+        else assert.deepEqual(children,expected)
+        assert.deepEqual(skips,excluded)
         for(const n of excluded)assert.equal((getDb().prepare('SELECT count(*) AS n FROM flow_commands WHERE project_id=? AND target_node_id=?').get(projectId,n) as {n:number}).n,0)
         assert.ok(run.outputs.length>0)
-        assert.deepEqual(run.outputs,run.children.at(-1)?.outputs)
+        if(isParallel){
+          if(observationError) throw observationError
+          assert.ok(firstCommittedBeforeSecond,'V2_NO_DURABLE_FIRST_FINISH')
+          verifyParallelOrder(run,key)
+          for(const side of ['left','right'])assert.equal((getDb().prepare('SELECT count(*) AS n FROM flow_commands WHERE project_id=? AND target_node_id=?').get(projectId,node('tool-'+side)) as {n:number}).n,1)
+        } else assert.deepEqual(run.outputs,run.children.at(-1)?.outputs)
         const count=():number=>(getDb().prepare('SELECT count(*) AS n FROM flow_commands WHERE project_id=?').get(projectId) as {n:number}).n
         const beforeReconcile=count()
         for(const s of ['CLI','MCP'] as const){
@@ -123,7 +148,7 @@ export async function verifyV2Routes(win:BrowserWindow,projectId:string,director
         }
         assert.deepEqual(new CoordinationStore(getDb()).byTask(projectId,task.taskId)!.children,run.children)
         assert.equal(count(),beforeReconcile)
-        matrix.push({surface,scenario,taskId:task.taskId,children,skips,exit:run.outputs,excludedCommandCount:0,reconciled:['CLI','MCP']})
+        matrix.push({surface,scenario,taskId:task.taskId,children,skips,exit:run.outputs,...(isParallel?{observedFirst:firstSide,observedSecond:secondSide,firstCommittedBeforeSecond,declaredOrder:['left','right'],toolCommandCounts:[1,1]}:{}),excludedCommandCount:0,reconciled:['CLI','MCP']})
         writeFileSync(join(directory,'v2-routing-partial.json'),JSON.stringify(matrix,null,2))
         if(scenario==='dead-three-hop' && surface==='GUI'){
           const bad=structuredClone(graph);bad.edges[0].to.portId='not-a-port'
@@ -139,11 +164,12 @@ export async function verifyV2Routes(win:BrowserWindow,projectId:string,director
             negativePorts++
           }
         }
+        } finally {if(barrier) clearInterval(barrier)}
       }
     }
-    assert.equal(matrix.length,9)
+    assert.equal(matrix.length,15)
     assert.equal(negativePorts,2)
     return {projectId,matrix,e7WrongPortCount:negativePorts,e7WrongPortPreview:'CLI + MCP rejected; not full recipient/authority E7',
-      missing:['parallel positive/reverse, cross-round skip, rework + empty via native surfaces','real human approval (never simulated)']}
+      missing:['cross-round skip, rework + empty via native surfaces','real human approval (never simulated)']}
   } finally {await mcp.close();await transport.close();local.close()}
 }

@@ -109,6 +109,7 @@ export type IconName =
   | 'download'
   | 'fold'
   | 'unfold'
+  | 'sidebar-right'
   | 'layers'
   | 'magnet'
   | 'link'
@@ -714,6 +715,12 @@ const PATHS: Record<IconName, React.ReactNode> = {
     </>
   ),
   folder: <path d="M3 6a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6Z" />,
+  'sidebar-right': (
+    <>
+      <rect x="3" y="4" width="18" height="16" rx="2" />
+      <path d="M15 4v16" />
+    </>
+  ),
   layers: (
     <>
       <path d="m12 2 10 5-10 5L2 7Z" />

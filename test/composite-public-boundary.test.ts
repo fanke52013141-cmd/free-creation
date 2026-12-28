@@ -1,3 +1,4 @@
+import { useSaveCoordinator } from '@renderer/stores/save-coordinator'
 // @vitest-environment jsdom
 // Public acceptance: LocalAccessService + registered Electron handlers + real SQLite
 // + renderer/tldraw. Only the Electron channel and provider directory are substituted.
@@ -5,7 +6,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 import { randomUUID } from 'node:crypto'
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { createCanvas } from '@napi-rs/canvas'
-import { createProject,openProject,saveProject } from '../src/main/store/projects.repo'
+import { createProject,openProject,saveProject,saveProjectAsync } from '../src/main/store/projects.repo'
 import { getMediaAsset, saveBufferAsset } from '../src/main/store/media.repo'
 import { transformImageCrop } from '../src/main/media/image-transform'
 import { runCompositeIsolated } from '@renderer/composite/run-composite'
@@ -17,9 +18,10 @@ import type { NodeValue } from '../src/shared/engine/values'
 import type { NodeValuePacket } from '../src/shared/engine/inputs'
 import type { CanvasEdge, CanvasNode, PortDecl } from '../src/shared/types'
 import { nodeContract } from '../src/shared/agent-access/node-contracts'
-import { createCompositeRun,getCompositeRun,recordCompositeRunStep,recordCompositeStepOutput,waitCompositeRun } from '../src/main/store/composite-run.repo'
+import { createCompositeRun,finishCompositeRun,getCompositeRun,recordCompositeRunStep,recordCompositeStepOutput,waitCompositeRun } from '../src/main/store/composite-run.repo'
 import { openCompositeRunWait } from '../src/main/store/composite-run-wait.repo'
 import { closeDb, getDb } from '../src/main/store/db'
+import { applyCompositeUpgradeOp } from '../src/main/agent-access/graph-patch-ops'
 import { LocalAccessService } from '../src/main/agent-access/service'
 import { registerCompositeIpc } from '../src/main/ipc/composite.ipc'
 import { parseOpsCallArgs } from '../src/local-agent/mcp-profile'
@@ -954,3 +956,144 @@ it('NF-6.2 fixed source MIME uses the actual first asset and never dispatches a 
     expect(readFileSync(join(dir,asset.path))).toEqual(bytes)
   }finally{cleanup()}
 },30000)
+
+// V07: a clean preview does not reserve the pinned version. Occupancy may appear
+// after it, before either the interactive/asynchronous or synchronous durable save.
+// Only the temporary project and its own SQLite rows are used; no real approval.
+it.each([
+  ['sync','running'], ['async','running'], ['sync','waiting-input'], ['async','waiting-input']
+] as const)('V07 %s persistence rejects a late %s owner, keeps old binding + edge + ledger across reopen',async (writer,status)=>{
+  const a=defaultFixture('v07-late-owner','json','A'), p=await persistedBoundProject(a,true)
+  const b={...a,version:'2.0'}
+  const aRecord=getVerifiedCompositeVersion(a.capabilityId,a.version)!
+  const bRecord=(await publishCompositeVersion(b)).record
+  const preview=await success('composite.upgrade.preview',{projectId:p.id,nodeId:p.nodeId,nextManifest:b,includeInputContracts:true})
+  expect(preview).toMatchObject({ok:true,application:'eligible'})
+  const before=openProject(p.id)!, runId='v07-active'
+  createCompositeRun({id:runId,projectId:p.id,instanceNodeId:p.nodeId,capabilityId:a.capabilityId,capabilityVersion:a.version,contentHash:aRecord.contentHash})
+  if(status==='waiting-input')expect(waitCompositeRun({runId,stepKey:'n1'})).toBe(true)
+  expect(getCompositeRun(runId)!.run.status).toBe(status)
+  const save=async (nodes:CanvasNode[],revision:number)=> (writer==='sync'?saveProject:saveProjectAsync)({
+    id:p.id,graph:{nodes,edges:before.edges,groups:before.groups},expectedGraphVersion:revision
+  })
+  // An ordinary title edit is still legal while a run owns the same instance.
+  const edited=before.nodes.map(n=>n.id===p.nodeId?{...n,title:'retained edit'}:n)
+  const ordinary=await save(edited,p.version);expect(ordinary).not.toBeNull()
+  const snapshot=openProject(p.id)!
+  const change=edited.map(n=>n.id!==p.nodeId?n:{...n,params:{...n.params,config:JSON.stringify({capabilityId:b.capabilityId,version:b.version,contentHash:bRecord.contentHash})}})
+  await expect(save(change,ordinary!.graphVersion)).rejects.toThrow('COMPOSITE_INSTANCE_BUSY')
+  closeDb()
+  expect(openProject(p.id)).toEqual(snapshot)
+  expect(getCompositeRun(runId)!.run).toMatchObject({status,capabilityVersion:a.version,contentHash:aRecord.contentHash})
+  expect(getVerifiedCompositeVersion(a.capabilityId,a.version)!.contentHash).toBe(aRecord.contentHash)
+  expect(getVerifiedCompositeVersion(b.capabilityId,b.version)!.contentHash).toBe(bRecord.contentHash)
+  expect(launches).toBe(0)
+})
+
+it.each(['sync','async'] as const)('V07 %s save fault, stale revision and successful re-open preserve historical result + actual asset + wire',async(writer)=>{
+  const a=defaultFixture('v07-fault','json','A'), p=await persistedBoundProject(a,true)
+  const b={...a,version:'2.0'}
+  const fixedA=getVerifiedCompositeVersion(a.capabilityId,a.version)!, fixedB=(await publishCompositeVersion(b)).record
+  const asset=await saveBufferAsset(p.id,createCanvas(2,2).toBuffer('image/png'),'.png','v07 history')
+  const runId='v07-old-output'
+  createCompositeRun({id:runId,projectId:p.id,instanceNodeId:p.nodeId,capabilityId:a.capabilityId,capabilityVersion:a.version,contentHash:fixedA.contentHash})
+  expect(finishCompositeRun({runId,status:'completed',outputValues:{y:{kind:'json',data:{asset:asset.id}}}})).toBe(true)
+  const oldRun=getCompositeRun(runId),oldAsset=getMediaAsset(asset.id)
+  const base=openProject(p.id)!
+  const nodes=base.nodes.map(n=>n.id!==p.nodeId?n:{...n,params:{...n.params,config:JSON.stringify({capabilityId:b.capabilityId,version:b.version,contentHash:fixedB.contentHash})}})
+  const save=async(version:number)=>(writer==='sync'?saveProject:saveProjectAsync)({id:p.id,expectedGraphVersion:version,graph:{nodes,edges:base.edges,groups:base.groups}})
+  await expect(save(p.version-1)).rejects.toThrow()
+  expect(openProject(p.id)).toEqual(base)
+  // Fail at the last index write, after the new JSON has been promoted. SQLite
+  // raises the error; no mocks may manufacture a passing rollback or readback.
+  getDb().exec("CREATE TEMP TRIGGER v07_fault BEFORE UPDATE OF graph_version ON projects BEGIN SELECT RAISE(ABORT,'controlled v07 failure'); END;")
+  await expect(save(p.version)).rejects.toMatchObject({phase:'update-db',rollbackFailed:false})
+  closeDb() // TEMP trigger disappears with the connection.
+  expect(openProject(p.id)).toEqual(base)
+  expect(getCompositeRun(runId)).toEqual(oldRun)
+  expect(getMediaAsset(asset.id)).toEqual(oldAsset)
+  expect((await save(p.version))?.graphVersion).toBe(p.version+1)
+  closeDb()
+  const reopened=openProject(p.id)!
+  expect(reopened.meta.graphVersion).toBe(p.version+1)
+  expect(reopened.nodes).toEqual(nodes);expect(reopened.edges).toEqual(base.edges)
+  expect(getCompositeRun(runId)).toEqual(oldRun)
+  expect(getMediaAsset(asset.id)).toEqual(oldAsset)
+  expect(readFileSync(join(dir,asset.path))).toEqual(createCanvas(2,2).toBuffer('image/png'))
+  expect(getVerifiedCompositeVersion(a.capabilityId,a.version)!.contentHash).toBe(fixedA.contentHash)
+  expect(getVerifiedCompositeVersion(b.capabilityId,b.version)!.contentHash).toBe(fixedB.contentHash)
+})
+
+it.each(['running','waiting-input'] as const)('V07 late %s ownership denies the actual upgrade admission callback before commit', async state => {
+  const a=defaultFixture('v07-admission','json','A'), p=await persistedBoundProject(a,true)
+  const b={...a,version:'2.0'}, hash=getVerifiedCompositeVersion(a.capabilityId,a.version)!.contentHash
+  await publishCompositeVersion(b)
+  const before=openProject(p.id), mark=vi.fn()
+  await expect(applyCompositeUpgradeOp({
+    activeProjectId:()=>p.id,
+    desktop:{ async run(request,admit) {
+      expect(request.action).toBe('graph-patch')
+      const runId='claim-at-admission'
+      createCompositeRun({id:runId,projectId:p.id,instanceNodeId:p.nodeId,capabilityId:a.capabilityId,capabilityVersion:a.version,contentHash:hash})
+      if(state==='waiting-input')expect(waitCompositeRun({runId,stepKey:'n1'})).toBe(true)
+      if(!admit)throw Error('fixture: missing production callback')
+      admit(p.version)
+      throw Error('BUG: admitted late-running owner')
+    }}
+  },{projectId:p.id,nodeId:p.nodeId,nextManifest:b,expectedGraphVersion:p.version},mark)).rejects.toMatchObject({code:'UPGRADE_BLOCKED'})
+  expect(mark).not.toHaveBeenCalled()
+  closeDb();expect(openProject(p.id)).toEqual(before)
+  expect(getCompositeRun('claim-at-admission')!.run).toMatchObject({status:state,capabilityVersion:'1.0',contentHash:hash})
+})
+
+it('V07 durable claim during asynchronous file write leaves the old graph and SQLite revision after reopen',async()=>{
+  const a=defaultFixture('v07-during-write','json','A'),p=await persistedBoundProject(a,true)
+  const b={...a,version:'2.0'},fixedB=(await publishCompositeVersion(b)).record
+  const fixedA=getVerifiedCompositeVersion(a.capabilityId,a.version)!,before=openProject(p.id)!
+  const nodes=before.nodes.map(n=>n.id!==p.nodeId?n:{...n,params:{...n.params,config:JSON.stringify({capabilityId:b.capabilityId,version:b.version,contentHash:fixedB.contentHash})}})
+  // saveProjectAsync checks the revision and first claim check synchronously.
+  // Its file write yields: claim now, before the final DB transaction, deterministically.
+  const pending=saveProjectAsync({id:p.id,expectedGraphVersion:p.version,graph:{nodes,edges:before.edges,groups:before.groups}})
+  createCompositeRun({id:'late-in-flight',projectId:p.id,instanceNodeId:p.nodeId,
+    capabilityId:a.capabilityId,capabilityVersion:a.version,contentHash:fixedA.contentHash})
+  await expect(pending).rejects.toMatchObject({phase:'update-db',rollbackFailed:false})
+  closeDb()
+  expect(getDb().prepare('SELECT graph_version FROM projects WHERE id=?').get(p.id)).toEqual({graph_version:p.version})
+  expect(openProject(p.id)).toEqual(before)
+  expect(getCompositeRun('late-in-flight')!.run).toMatchObject({status:'running',capabilityVersion:'1.0'})
+})
+
+
+it('V07 rejects stale top-level canvas runStart after a committed binding replacement; the current version still runs',async()=>{
+  const a=defaultFixture('v07-stale-canvas-start','json','A'), p=await persistedBoundProject(a,true)
+  const b={...a,version:'2.0'}, fixedA=getVerifiedCompositeVersion(a.capabilityId,a.version)!
+  const fixedB=(await publishCompositeVersion(b)).record
+  const before=openProject(p.id)!
+  const nodes=before.nodes.map(n=>n.id!==p.nodeId?n:{...n,params:{...n.params,config:JSON.stringify({capabilityId:b.capabilityId,version:b.version,contentHash:fixedB.contentHash})}})
+  await saveProjectAsync({id:p.id,expectedGraphVersion:p.version,graph:{nodes,edges:before.edges,groups:before.groups}})
+  closeDb()
+  const start={id:'stale-start',projectId:p.id,instanceNodeId:p.nodeId,capabilityId:a.capabilityId,capabilityVersion:a.version,contentHash:fixedA.contentHash}
+  const rejected=await callIpc('runStart',start)
+  expect(rejected).toMatchObject({ok:false})
+  expect(getCompositeRun(start.id)).toBeNull()
+  const admitted=await callIpc('runStart',{...start,id:'current-start',capabilityVersion:b.version,contentHash:fixedB.contentHash})
+  expect(admitted).toMatchObject({ok:true,data:{id:'current-start',status:'running'}})
+  expect(getCompositeRun('current-start')!.run.contentHash).toBe(fixedB.contentHash)
+})
+
+it('V07 background canvas runs its own pinned version without saving the unrelated active project',async()=>{
+  const m=defaultFixture('v07-bg-owner','text','background'),p=await persistedBoundProject(m)
+  const active=createProject('unrelated active editor'),unexpected=vi.fn(async()=>{throw Error('unexpected foreign flush')})
+  useSaveCoordinator.getState().bind({projectId:active.id,save:unexpected,onConflict:()=>{},onFailure:()=>{}})
+  useSaveCoordinator.getState().markDirty()
+  try{
+    const before=openProject(active.id)
+    const out=await runCompositeIsolated({} as never,p.id,stubProviders(),{manifest:m,instanceNodeId:p.nodeId,inputs:new Map()})
+    expect(out.status,JSON.stringify(out)).toBe('done')
+    expect(Object.values(out.outputs??{})).toContainEqual({kind:'text',text:'background'})
+    expect(getCompositeRun(out.runId)!.run).toMatchObject({projectId:p.id,instanceNodeId:p.nodeId,capabilityVersion:m.version,status:'completed'})
+    expect(unexpected).not.toHaveBeenCalled()
+    expect(openProject(active.id)).toEqual(before)
+    expect(useSaveCoordinator.getState().phase).toBe('dirty')
+  }finally{bindSaveCoordinator()}
+})
