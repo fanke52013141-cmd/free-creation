@@ -1,7 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import Database from 'better-sqlite3'
 import { createCanvas } from '@napi-rs/canvas'
-import { existsSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import type { ModelOperation } from '@free-creation/model-contracts'
 import { migrateDatabase } from '../src/main/store/db-migrations'
 import { registerModelIpc } from '../src/main/ipc/models.ipc'
@@ -352,6 +354,36 @@ describe('Vidu accepted artifacts must be downloadable and valid media', () => {
       expect(fetch).toHaveBeenCalledTimes(1)
     })
   }
+
+  it('rejects a valid downloaded MP4 when the real FFprobe binary is unavailable, keeping the original task', async () => {
+    const missingProbe = mkdtempSync(join(tmpdir(), 'fc-missing-probe-'))
+    vi.stubEnv('CANVAS_STUDIO_FFPROBE_PATH', join(missingProbe, 'missing-ffprobe' + (process.platform === 'win32' ? '.exe' : '')))
+    try {
+      await host.saveConnection(connection('vidu-cli'))
+      const model = host.saveModel(definition('vidu-cli', '3.2'))
+      state.artifactResponse = async () => {
+        expect(await host.getValidation('vidu-cli', model.id, 'video.generate')).toMatchObject({
+          status: 'validating', message: expect.stringContaining('vidu-video')
+        })
+        return new Response(new Uint8Array(validVideo), { headers: { 'content-type': 'video/mp4' } })
+      }
+      const result = await runProviderNetworkOperation('model.validate', {
+        connectionId: 'vidu-cli', modelDefinitionId: model.id, operation: 'video.generate',
+        confirmCost: true, confirmNetwork: true
+      })
+      expect(result).toMatchObject({ status: 'failed', message: expect.stringContaining('原任务 vidu-video') })
+      expect(await host.getValidation('vidu-cli', model.id, 'video.generate')).toMatchObject({
+        status: 'failed', message: expect.stringContaining('vidu-video')
+      })
+      expect(JSON.stringify(result)).not.toMatch(/fixture-private-signature|fc-missing-probe-/)
+      expect(await listVerifiedProviders()).toEqual([])
+      expect(state.commands).toHaveLength(1)
+      expect(fetch).toHaveBeenCalledTimes(1)
+    } finally {
+      vi.unstubAllEnvs()
+      rmSync(missingProbe, { recursive: true, force: true })
+    }
+  })
 
   it('rejects an unsafe result address without performing a download or a second submission', async () => {
     const target = connection('vidu-cli')
