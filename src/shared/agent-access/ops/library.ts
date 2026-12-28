@@ -304,7 +304,7 @@ export const LIBRARY_OPERATIONS = {
   },
   'library.category.delete': {
     effect: 'delete', idempotent: false, destructive: true, cost: 'none',
-    description: '永久删除指定版本的自定义分类和当前归属该分类的资源及其版本，清理无其他引用的库文件',
+    description: '永久删除指定版本的预设或自定义分类和当前归属该分类的资源及其版本，清理无其他引用的库文件。固定筛选入口不可删除',
     input: z.object({ categoryId: identifier, expectedVersion: z.number().int().positive() }).strict()
   },
   'library.resource.materialize': {

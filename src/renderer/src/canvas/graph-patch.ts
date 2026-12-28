@@ -477,12 +477,22 @@ export function planGraphPatch(
           applySteps.push((ed) => ed.deleteShapes([id]))
         } else if (op.action === 'backdrop.update') {
           const { title, color, fillOpacity } = op
+          const addedMembers = op.addNodeIds?.map((raw) => refToId.get(raw) ?? idOf(raw))
+          if (addedMembers?.some((member) => !nodes.get(member)?.exists))
+            return fail(index, 'NODE_NOT_FOUND', 'addNodeIds')
           const props = {
             ...(title !== undefined ? { title } : {}),
             ...(color !== undefined ? { color: color.toUpperCase() } : {}),
             ...(fillOpacity !== undefined ? { fillOpacity } : {})
           }
-          applySteps.push((ed) => ed.updateShape({ id, type: 'backdrop', props }))
+          applySteps.push((ed) => {
+            const board = ed.getShape(id)
+            if (board?.type !== 'backdrop') return
+            ed.updateShape({ id, type: 'backdrop', props: {
+              ...props,
+              ...(addedMembers ? { memberIds: [...new Set([...board.props.memberIds, ...addedMembers])] } : {})
+            } })
+          })
         } else {
           applySteps.push((ed) => {
             const board = ed.getShape(id)

@@ -32,7 +32,7 @@
 
 
 
-.desktop-window-overlay .video-operations-mask {
+.desktop-window-overlay:not(.is-os-fullscreen) .modal-shell-overlay:has(> :is(.video-operations-dialog, .video-trim-dialog)) {
   top: var(--window-caption-height);
   -webkit-app-region: no-drag;
 }
@@ -505,18 +505,19 @@
   position: absolute;
   z-index: 3;
   inset: -18px auto -5px var(--played);
-  width: 28px;
+  width: 32px;
   transform: translateX(-50%);
-  background: linear-gradient(#b7d8ec, #b7d8ec) center / 1.5px 100% no-repeat;
-  pointer-events: none;
+  background: linear-gradient(#b7d8ec, #b7d8ec) center / 3px 100% no-repeat;
+  cursor: ew-resize;
+  touch-action: none;
 }
 
 .video-operations-playhead::before {
   position: absolute;
   top: 0;
   left: 50%;
-  width: 6px;
-  height: 6px;
+  width: 14px;
+  height: 14px;
   transform: translate(-50%, -50%);
   border-radius: 50%;
   background: #b7d8ec;

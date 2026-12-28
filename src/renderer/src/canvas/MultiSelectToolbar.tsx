@@ -4,6 +4,9 @@ import { Icon } from '../components/Icon'
 import { SaveNodesButton } from './SaveNodesButton'
 import { applyBackdropAction } from './backdrop-actions'
 import { useComputedValue } from './use-computed-value'
+import { listEdges } from './graph'
+import { toast } from '../stores/toast'
+import { useEdgeSelectionStore } from '../stores/edgeSelection'
 
 interface MultiSelectToolbarProps {
   editor: Editor
@@ -50,6 +53,16 @@ export function MultiSelectToolbar({
 
   // 单选时工具栏没有任何可用操作，不能留下空的灰色圆角岛。
   if (selectedIds.length < 2 && selectedGroupIds.length === 0) return null
+
+  const disconnectSelected = (): void => {
+    const ids = new Set(selectedIds)
+    const edges = listEdges(editor).filter(({ from, to }) => ids.has(from) || ids.has(to))
+    if (!edges.length) return toast('所选节点没有连线')
+    editor.markHistoryStoppingPoint('disconnect-selected-nodes')
+    editor.deleteShapes(edges.map(({ arrowId }) => arrowId))
+    useEdgeSelectionStore.getState().clear()
+    toast(`已断开 ${edges.length} 条连线`)
+  }
 
 
   const getBounds = (): ShapeBounds[] =>
@@ -206,6 +219,14 @@ export function MultiSelectToolbar({
                 <Icon name="rectangle" size={16} />
               </button>
               <span className="ms-divider" />
+              <button
+                className="ms-btn"
+                aria-label="断开所选节点的全部连线"
+                title="断开所选节点的所有入线和出线"
+                onClick={disconnectSelected}
+              >
+                <Icon name="link-off" size={16} />
+              </button>
               <button
                 className="ms-btn ms-run"
                 data-tool="run"

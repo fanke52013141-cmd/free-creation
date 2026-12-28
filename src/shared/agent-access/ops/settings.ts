@@ -87,7 +87,7 @@ export const SETTINGS_OPERATIONS = {
     destructive: false,
     cost: 'none',
     description:
-      '只读探测本机媒体工具（FFmpeg/FFprobe/audio-separator）与本地推理环境（Python/GPU/IndexTTS）就绪状态；不安装、不下载、不联网，缺依赖如实报告不可用',
+      '只读探测本机媒体工具（FFmpeg/FFprobe/DBS-TIGER 对白分离）与本地推理环境（Python/GPU/IndexTTS）就绪状态；不安装、不下载、不联网，缺依赖如实报告不可用',
     input: empty
   },
   'environment.videoEngine.status': {

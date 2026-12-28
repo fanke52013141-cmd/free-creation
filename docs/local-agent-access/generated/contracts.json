@@ -3167,6 +3167,23 @@
                       "type": "string",
                       "maxLength": 100
                     },
+                    "addNodeIds": {
+                      "minItems": 1,
+                      "maxItems": 200,
+                      "type": "array",
+                      "items": {
+                        "anyOf": [
+                          {
+                            "type": "string",
+                            "pattern": "^shape:[a-zA-Z0-9_-]{1,160}$"
+                          },
+                          {
+                            "type": "string",
+                            "pattern": "^[a-zA-Z0-9_-]{1,64}$"
+                          }
+                        ]
+                      }
+                    },
                     "color": {
                       "type": "string",
                       "pattern": "^#[0-9a-f]{6}$"
@@ -4344,6 +4361,23 @@
                     "title": {
                       "type": "string",
                       "maxLength": 100
+                    },
+                    "addNodeIds": {
+                      "minItems": 1,
+                      "maxItems": 200,
+                      "type": "array",
+                      "items": {
+                        "anyOf": [
+                          {
+                            "type": "string",
+                            "pattern": "^shape:[a-zA-Z0-9_-]{1,160}$"
+                          },
+                          {
+                            "type": "string",
+                            "pattern": "^[a-zA-Z0-9_-]{1,64}$"
+                          }
+                        ]
+                      }
                     },
                     "color": {
                       "type": "string",
@@ -15627,7 +15661,7 @@
       "idempotent": false,
       "destructive": true,
       "cost": "none",
-      "description": "永久删除指定版本的自定义分类和当前归属该分类的资源及其版本，清理无其他引用的库文件",
+      "description": "永久删除指定版本的预设或自定义分类和当前归属该分类的资源及其版本，清理无其他引用的库文件。固定筛选入口不可删除",
       "interactive": false,
       "responseTimeoutMs": 15000,
       "openWorld": false,
@@ -56147,7 +56181,7 @@
       "idempotent": true,
       "destructive": false,
       "cost": "none",
-      "description": "只读探测本机媒体工具（FFmpeg/FFprobe/audio-separator）与本地推理环境（Python/GPU/IndexTTS）就绪状态；不安装、不下载、不联网，缺依赖如实报告不可用",
+      "description": "只读探测本机媒体工具（FFmpeg/FFprobe/DBS-TIGER 对白分离）与本地推理环境（Python/GPU/IndexTTS）就绪状态；不安装、不下载、不联网，缺依赖如实报告不可用",
       "interactive": false,
       "responseTimeoutMs": 15000,
       "openWorld": false,

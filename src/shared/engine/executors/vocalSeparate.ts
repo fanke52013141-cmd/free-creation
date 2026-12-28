@@ -59,7 +59,7 @@ export async function vocalSeparateExecutor(
       return { status: 'failed', reason: capabilityFailure(key, capabilityReason) }
   }
   try {
-    // 取消立即请求主进程终止 audio-separator/ffmpeg；迟到完成的人声/伴奏删除，不留孤儿。
+    // 取消立即终止对白分离或 FFmpeg 作业；迟到完成的人声/伴奏删除，不留孤儿。
     const outcome = await runCancellableMedia(
       ctx,
       () =>

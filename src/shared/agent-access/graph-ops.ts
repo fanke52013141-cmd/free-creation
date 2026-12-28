@@ -156,6 +156,7 @@ const backdropUpdate = z.object({
   action: z.literal('backdrop.update'),
   backdropId: accessNodeId,
   title: z.string().trim().max(100).optional(),
+  addNodeIds: z.array(z.union([accessNodeId, accessClientRef])).min(1).max(GRAPH_PATCH_MAX_OPS).optional(),
   color: z.string().regex(/^#[0-9a-f]{6}$/i).optional(),
   fillOpacity: z.number().min(0).max(1).optional()
 }).strict()

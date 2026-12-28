@@ -9,7 +9,7 @@ export interface MigrationDatabase {
   prepare?(sql: string): { all(): unknown[] }
 }
 
-export const DB_SCHEMA_VERSION = 51
+export const DB_SCHEMA_VERSION = 52
 
 const migrations: ReadonlyArray<(database: MigrationDatabase) => void> = [
   (database) => {
@@ -801,8 +801,11 @@ const migrations: ReadonlyArray<(database: MigrationDatabase) => void> = [
       ALTER TABLE library_resources ADD COLUMN favorite_at INTEGER;
       CREATE INDEX IF NOT EXISTS idx_library_resources_favorite ON library_resources(archived_at, favorite_at);
     `
-  )
-
+  ),
+  // M52: keep deleted default library categories from being seeded again.
+  (database) => database.exec(`
+    CREATE TABLE library_deleted_default_categories (category_id TEXT PRIMARY KEY NOT NULL);
+  `)
 ]
 
 // The same immutable statements create new databases and identify pre-release

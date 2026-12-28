@@ -2786,6 +2786,13 @@ button {
   white-space: nowrap;
 }
 
+.video-run-failure {
+  color: var(--danger);
+  font-size: 12px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
 .video-gen-panel .video-model-mode-row {
   grid-template-columns: minmax(92px, 0.8fr) minmax(0, 1.4fr);
   gap: 7px;

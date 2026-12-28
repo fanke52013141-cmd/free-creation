@@ -1,5 +1,5 @@
-import { mkdtemp, readFile, readdir, rm, stat } from 'fs/promises'
-import { tmpdir } from 'os'
+import { mkdtemp, readFile, rm, stat } from 'fs/promises'
+import { homedir, tmpdir } from 'os'
 import { join } from 'path'
 import { getDb } from '../store/db'
 import { deleteMedia, getMediaAbsPath, saveFileAsset } from '../store/media.repo'
@@ -30,6 +30,18 @@ import {
 } from '../../shared/video-transform'
 import type { MediaAsset } from '../../shared/types'
 import { parseSoundAdjustConfig, soundAdjustRate, soundAtempoFilters } from '../../shared/sound-adjust'
+import dbsDialogueScript from './dbs-dialogue.py?raw'
+
+const dbsUnavailable = '本机未配置 DBS-TIGER 对白分离，请安装 Python 推理环境及模型。'
+
+function dbsCommand(args: string[] = []): { binary: string; args: string[] } {
+  const root = process.env.CANVAS_STUDIO_DBS_DIR?.trim() ||
+    join(process.env.LOCALAPPDATA || join(homedir(), '.local', 'share'), 'CanvasStudio', 'dbs-dialogue')
+  return {
+    binary: process.env.CANVAS_STUDIO_DBS_PYTHON?.trim() || (process.platform === 'win32' ? 'python' : 'python3'),
+    args: ['-c', dbsDialogueScript, root, ...args]
+  }
+}
 
 interface VideoSource {
   path: string
@@ -60,16 +72,15 @@ export async function getLocalMediaCapabilities(): Promise<LocalMediaCapabilitie
     }
   }
   const ffmpegBinary = resolveFfmpegBinary()
-  const audioSeparatorBinary =
-    process.env.CANVAS_STUDIO_AUDIO_SEPARATOR_PATH?.trim() || 'audio-separator'
+  const dbs = dbsCommand()
   const ffmpegHint = '未找到本机 FFmpeg。请安装并加入 PATH，或设置 CANVAS_STUDIO_FFMPEG_PATH。'
   return {
     ffmpeg: await check(ffmpegBinary, ['-version'], ffmpegHint),
     ffprobe: await check(resolveFfprobeBinary(), ['-version'], FFPROBE_MISSING_HINT),
     audioSeparator: await check(
-      audioSeparatorBinary,
-      ['--version'],
-      '未找到本机 audio-separator。请安装并加入 PATH，或设置 CANVAS_STUDIO_AUDIO_SEPARATOR_PATH。'
+      dbs.binary,
+      dbs.args,
+      dbsUnavailable
     ),
     sileroVad: await sileroVadAvailable()
   }
@@ -309,37 +320,30 @@ async function enhanceWithFfmpeg(input: VocalSeparateInput): Promise<VocalSepara
   }
 }
 
-/** 高质量模式：调用本地 audio-separator（UVR/MDX/RoFormer 模型）。 */
+/** 高质量模式：用 DBS-TIGER 提取对白，音乐和环境音合成原有伴奏输出。 */
 async function separateWithModel(input: VocalSeparateInput): Promise<VocalSeparationResult> {
   const source = await resolveAudioSource(input.projectId, input.sourceMediaId)
   const dir = await mkdtemp(join(tmpdir(), 'canvas-studio-vocal-'))
   const inputWav = join(dir, 'source.wav')
-  const outputDir = join(dir, 'separated')
+  const vocalsPath = join(dir, 'dialogue.wav')
+  const backingPath = join(dir, 'backing.wav')
+  const config = parseVocalSeparationConfig(JSON.stringify(input.config))
   try {
     await runFfmpeg(['-i', source.path, '-vn', '-c:a', 'pcm_s16le', '-ar', '44100', '-y', inputWav])
-    await runAudioSeparator([
-      inputWav,
-      '--model_filename',
-      'UVR-MDX-NET-Inst_HQ_3.onnx',
-      '--output_dir',
-      outputDir
-    ])
-    const files = await readdir(outputDir).catch(() => [])
-    const vocal = files.find((name) => /\(vocals\)|vocal/i.test(name))
-    if (!vocal) throw new Error('本地分离模型没有返回人声轨，请检查 audio-separator 与模型文件。')
-    const config = parseVocalSeparationConfig(JSON.stringify(input.config))
-    const accompaniment = files.find((name) =>
-      /\(instrumental\)|instrumental|accompaniment/i.test(name)
-    )
-    if (config.outputAccompaniment && !accompaniment) {
-      throw new Error('本地分离模型没有返回伴奏轨；请取消“同时输出伴奏”或更换模型。')
+    const dbs = dbsCommand([inputWav, vocalsPath, ...(config.outputAccompaniment ? [backingPath] : [])])
+    await runProcess(dbs.binary, dbs.args, dbsUnavailable)
+    const vocals = await stat(vocalsPath).catch(() => null)
+    if (!vocals?.isFile() || !vocals.size) throw new Error('DBS-TIGER 没有返回对白轨')
+    if (config.outputAccompaniment) {
+      const backing = await stat(backingPath).catch(() => null)
+      if (!backing?.isFile() || !backing.size) throw new Error('DBS-TIGER 没有返回伴奏轨')
     }
 
     const created: MediaAsset[] = []
     try {
       const vocals = await saveFileAsset(
         input.projectId,
-        join(outputDir, vocal),
+        vocalsPath,
         '.wav',
         '分离人声'
       )
@@ -347,7 +351,7 @@ async function separateWithModel(input: VocalSeparateInput): Promise<VocalSepara
       if (!config.outputAccompaniment) return { vocals }
       const backing = await saveFileAsset(
         input.projectId,
-        join(outputDir, accompaniment as string),
+        backingPath,
         '.wav',
         '分离伴奏'
       )
@@ -567,13 +571,4 @@ export async function probeMediaDurationMs(absPath: string): Promise<number> {
   const ms = Math.round(Number(parsed.format?.duration ?? 0) * 1000)
   if (!Number.isFinite(ms) || ms <= 0) throw new Error('FFprobe 没有读出有效时长')
   return ms
-}
-
-function runAudioSeparator(args: string[]): Promise<string> {
-  const binary = process.env.CANVAS_STUDIO_AUDIO_SEPARATOR_PATH?.trim() || 'audio-separator'
-  return runProcess(
-    binary,
-    args,
-    '未找到本机 audio-separator。请安装 audio-separator（含 UVR/MDX 模型），或设置 CANVAS_STUDIO_AUDIO_SEPARATOR_PATH。'
-  )
 }

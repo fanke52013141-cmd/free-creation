@@ -224,8 +224,12 @@ async function main() {
     assert.deepEqual(await readPositions(), beforeDrag.map(([x, y]) => [x - 24, y + 36]))
     await page.evaluate(() => { window.__canvasEditor.undo() })
     assert.deepEqual(await readPositions(), beforeDrag)
-    await page.evaluate((id) => { window.__canvasEditor.select(id) }, boardId)
-    await page.getByRole('button', { name: '删除背景板' }).click()
+    await page.evaluate((id) => {
+      document.activeElement?.blur()
+      window.__canvasEditor.select(id)
+    }, boardId)
+    await page.keyboard.press('Delete')
+    await page.waitForFunction((id) => !window.__canvasEditor.getShape(id), boardId)
     const retained = await page.evaluate(({ first, second }) => {
       const editor = window.__canvasEditor
       return [editor.getShape(first)?.type, editor.getShape(second)?.type]

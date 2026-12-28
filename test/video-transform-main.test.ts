@@ -26,9 +26,13 @@ vi.mock('child_process', () => ({ spawn }))
 vi.mock('fs/promises', () => ({
   mkdtemp: vi.fn(async () => '/tmp/canvas-video-test'),
   readFile: vi.fn(),
-  readdir: vi.fn(async () => state.separatorFiles),
   rm: vi.fn(async () => undefined),
-  stat: vi.fn(async () => ({ isFile: () => true }))
+  stat: vi.fn(async (path: string) => {
+    const output = path.split(/[/\\]/).at(-1)
+    if ((output === 'dialogue.wav' || output === 'backing.wav') && !state.separatorFiles.includes(output))
+      throw new Error('missing output')
+    return { isFile: () => true, size: 8 }
+  })
 }))
 vi.mock('../src/main/store/db', () => ({
   getDb: () => ({
@@ -82,7 +86,7 @@ describe('主进程人声分离媒体回归', () => {
   })
 
   it('高质量模式请求伴奏但模型未返回伴奏时失败，且不写入半套媒体', async () => {
-    state.separatorFiles = ['source_(Vocals).wav']
+    state.separatorFiles = ['dialogue.wav']
 
     await expect(
       separateVocals({
@@ -97,7 +101,7 @@ describe('主进程人声分离媒体回归', () => {
   })
 
   it('保存第二条轨道失败时回收已登记的人声音频', async () => {
-    state.separatorFiles = ['source_(Vocals).wav', 'source_(Instrumental).wav']
+    state.separatorFiles = ['dialogue.wav', 'backing.wav']
     state.saveFailureAt = 2
 
     await expect(

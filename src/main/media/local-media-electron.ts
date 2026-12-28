@@ -570,9 +570,9 @@ async function mediaScenario(args: {
   }
 
   // ── 高质量人声分离：能力探测分支 ──
-  // 本机装了 audio-separator 就真跑一次；没装则断言稳定前置失败（不是异常崩溃）。
+  // 本机装了 DBS-TIGER 就真跑一次；没装则断言稳定的前置失败。
   createNode('shape:lm-vocal-quality', 'vocal-separate', 560, 1600, {
-    config: JSON.stringify({ version: 1, mode: 'quality', outputAccompaniment: false })
+    config: JSON.stringify({ version: 1, mode: 'quality', outputAccompaniment: true })
   })
   await delay(150)
   connect('shape:lm-audio', 'out-audio', 'shape:lm-vocal-quality', 'in-audio')
@@ -599,7 +599,14 @@ async function mediaScenario(args: {
     if (qualityRun.status !== 'done') {
       throw new Error(`MEDIA_QUALITY_VOCAL_FAILED:${qualityRun.reason}`)
     }
-    if ((collection('shape:lm-vocal-quality')?.results.length ?? 0) !== 1) {
+    const qualityShape = editor.getShape('shape:lm-vocal-quality')
+    const result = qualityShape?.meta?.nodeResult
+    const parsed = typeof result === 'string'
+      ? JSON.parse(result) as { vocals?: { mediaId?: string }; accompaniment?: { mediaId?: string } }
+      : null
+    const vocals = nodeValues.projectNodeOutputs(qualityShape)['out-audio']
+    if (vocals?.kind !== 'audio' || vocals.mediaId !== parsed?.vocals?.mediaId ||
+        !parsed?.accompaniment?.mediaId || parsed.accompaniment.mediaId === vocals.mediaId) {
       throw new Error('MEDIA_QUALITY_VOCAL_NO_RESULT')
     }
     qualitySeparator = 'done'

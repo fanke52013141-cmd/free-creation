@@ -5,6 +5,10 @@ export type LibraryPreset = 'image' | 'prompt' | 'character' | 'scene' | 'style'
 /** GUI「我的收藏」与外部检索共用的虚拟分类 id（不落 library_categories 表，不可删除）。 */
 export const LIBRARY_FAVORITES_CATEGORY_ID = 'favorites'
 
+export function isLibraryVirtualCategory(id: string): boolean {
+  return id === '' || id === LIBRARY_FAVORITES_CATEGORY_ID || id === 'legacy'
+}
+
 export type LibraryValueType = 'text' | 'markdown' | 'image' | 'audio' | 'video' | 'file' | 'json' | 'recipe'
 
 /** Binary payloads only cross IPC during explicit import/capture operations. */

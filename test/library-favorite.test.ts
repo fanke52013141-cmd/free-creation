@@ -87,9 +87,8 @@ describe('数据库迁移 v51（M51）：library_resources.favorite_at', () => {
             )
           : sqlite.exec(`PRAGMA ${statement}`)
     }
-    expect(DB_SCHEMA_VERSION).toBe(51)
     expect(migrateDatabase(adapter)).toBe(0)
-    expect(Number(adapter.pragma('user_version', { simple: true }))).toBe(51)
+    expect(Number(adapter.pragma('user_version', { simple: true }))).toBe(DB_SCHEMA_VERSION)
 
     const columns = sqlite.prepare('PRAGMA table_info(library_resources)').all() as Array<{
       name: string

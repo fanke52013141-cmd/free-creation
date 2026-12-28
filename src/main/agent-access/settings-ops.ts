@@ -319,7 +319,7 @@ async function localEnvironment(): Promise<unknown> {
   // IndexTTS 探测按 GUI 同款规则不缓存且可能扫描本机安装位置（有界），因此这里只投影
   // 粗粒度就绪状态，不返回解释器/模型目录（GUI 文案里含本机绝对路径）。
   // FFmpeg/FFprobe 额外用同一个二进制读 `-version`（同一 ffmpeg-runner 与同一句缺失提示），
-  // 让外部能判断工具代次；audio-separator 没有稳定版本接口，只保留可用性。
+  // 让外部能判断工具代次；audioSeparator 保留兼容字段，报告当前对白分离器的可用性。
   try {
     const [media, engine, indexTts, ffmpegVersion, ffprobeVersion] = await Promise.all([
       getLocalMediaCapabilities(),

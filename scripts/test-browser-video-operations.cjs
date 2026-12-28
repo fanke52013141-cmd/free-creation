@@ -14,6 +14,11 @@ async function main() {
     const videoData = `data:video/mp4;base64,${readFileSync(path.join(__dirname, '../test/fixtures/agent-video.mp4')).toString('base64')}`
     await page.evaluate(async (videoData) => {
       document.documentElement.classList.add('desktop-window-overlay')
+      window.__videoFullscreenRequests = []
+      window.api.windowChrome.setFullscreen = async (full) => {
+        window.__videoFullscreenRequests.push(full)
+        return false
+      }
       window.api.getLocalMediaCapabilities = async () => ({ ok: true, data: { ffmpeg: { available: true }, audioSeparator: { available: false } } })
       window.api.generateVideoThumbnails = async () => ({ ok: true, data: { thumbnails: ['data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42nP4z3D4PwQGAQ8Ai/1+GQAAAABJRU5ErkJggg=='] } })
       window.__revealedVideoIds = []
@@ -88,7 +93,8 @@ async function main() {
     await page.getByRole('button', { name: '视频截取', exact: true }).click()
     const dialog = page.getByRole('dialog', { name: '视频操作工作台' })
     await dialog.waitFor()
-    const shell = dialog.locator('.video-operations-dialog')
+    const shell = dialog
+    await shell.evaluate((element) => Promise.all(element.getAnimations().map((animation) => animation.finished)))
     const initialSize = await shell.boundingBox()
     await dialog.getByRole('radio', { name: '仅画面', exact: true }).check()
     assert.equal(await dialog.getByRole('button', { name: '截取画面', exact: true }).count(), 1)
@@ -103,10 +109,11 @@ async function main() {
     await page.getByRole('option', { name: 'M4A（体积小）' }).click()
     assert.match(await dialog.getByRole('combobox', { name: '音频格式', exact: true }).innerText(), /M4A/)
     await settings.click()
-    const dialogTop = await dialog.locator('.video-operations-dialog').evaluate((element) =>
+    const dialogTop = await shell.evaluate((element) =>
       element.getBoundingClientRect().top
     )
     assert.ok(dialogTop >= 46, 'workbench header stays below the native drag region')
+    assert.deepEqual(await page.evaluate(() => window.__videoFullscreenRequests), [true])
     const video = dialog.locator('video.video-operations-preview')
     await video.waitFor()
     await video.evaluate((element) => element.readyState >= 1 ? Promise.resolve() : new Promise((resolve) => element.addEventListener('loadedmetadata', resolve, { once: true })))
@@ -171,7 +178,8 @@ async function main() {
     assert.equal(clipPointerStyle.width, clipPointerStyle.height, '播放针顶部使用等宽高圆点')
     assert.equal(clipPointerStyle.radius, '50%')
     assert.equal(clipPointerStyle.background, 'none', '播放针无中段双线拖柄')
-    assert.equal(framePointerStyle.needle, clipPointerStyle.needle)
+    assert.equal(parseFloat(clipPointerStyle.needle), 3)
+    assert.equal(parseFloat(clipPointerStyle.width), 14)
     assert.notEqual(framePointerStyle.background, 'none', '抽帧仍保留双线拖柄')
     assert.ok(parseFloat(framePointerStyle.needle) <= 2, '针线保持纤细，拖动热区独立保留')
     const frameBeforeDrag = Number(await marker.getAttribute('aria-valuenow'))
@@ -186,7 +194,73 @@ async function main() {
       await page.waitForTimeout(200)
       await page.screenshot({ path: process.env.VIDEO_FRAME_SCREENSHOT })
     }
-    console.log('PASS: desktop caption clearance, video aspect ratio, 30 tab clicks and keyboard navigation')
+    await page.evaluate(() => document.documentElement.classList.add('is-os-fullscreen'))
+    assert.equal(await shell.evaluate((element) => getComputedStyle(element.parentElement).top), '0px')
+    await dialog.getByRole('button', { name: '关闭工作台' }).click()
+    await dialog.waitFor({ state: 'hidden' })
+    assert.deepEqual(await page.evaluate(() => window.__videoFullscreenRequests), [true, false])
+
+    await page.evaluate(async () => {
+      const { useEditorStore } = await import('/src/stores/editor.ts')
+      const { createEdge } = await import('/src/canvas/graph.ts')
+      const editor = useEditorStore.getState().editor
+      editor.createShape({
+        id: 'shape:saved-clip',
+        type: 'node-card',
+        x: 800,
+        y: 150,
+        props: {
+          nodeType: 'video-clip',
+          title: '已保存的人声截取',
+          config: JSON.stringify({
+            version: 3, startMs: 100, endMs: 400, keepVideo: false, keepAudio: true,
+            includeAudio: false, audioFormat: 'wav', audioSampleRate: 48000,
+            extractVocals: true, vocalMode: 'quality', quality: 'balanced',
+            preview: { timeMs: 275, volume: 0.45, muted: true, playing: false, outputSettingsOpen: true }
+          })
+        }
+      })
+      if (!createEdge(editor, { shapeId: 'shape:video-operation-test', portId: 'out-video' },
+        { shapeId: 'shape:saved-clip', portId: 'in-video' })) throw new Error('Saved clip wiring failed')
+    })
+    const savedClip = page.locator('[data-node-id="shape:saved-clip"]')
+    await savedClip.locator('.node-seq').click()
+    const titleEditor = savedClip.locator('.node-title[contenteditable="true"]')
+    await titleEditor.waitFor()
+    await titleEditor.fill('重新命名的截取节点')
+    await titleEditor.press('Enter')
+    assert.equal(await savedClip.locator('.node-title').innerText(), '重新命名的截取节点')
+    await savedClip.locator('.node-title').dblclick()
+    await page.waitForFunction(() => document.activeElement?.matches('.node-title[contenteditable="true"]'))
+    await titleEditor.press('Enter')
+    await savedClip.getByRole('button', { name: '配置视频截取' }).click()
+    await dialog.waitFor()
+    assert.equal(await dialog.getByRole('radio', { name: '仅音频', exact: true }).isChecked(), true)
+    assert.equal(await dialog.getByRole('group', { name: '音频处理' })
+      .getByRole('button', { name: '提取人声' }).getAttribute('aria-pressed'), 'true')
+    assert.equal(await dialog.locator('video.video-operations-preview').getAttribute('src'), videoData)
+    await dialog.locator('.video-operations-axis:last-child .video-timeline-thumbnails img').waitFor()
+    assert.equal(await dialog.getByRole('slider', { name: '起始时间' }).getAttribute('aria-valuenow'), '100')
+    assert.equal(await dialog.getByRole('slider', { name: '结束时间' }).getAttribute('aria-valuenow'), '400')
+    const preview = dialog.locator('video.video-operations-preview')
+    await preview.evaluate((video) => video.readyState >= 1 ? undefined :
+      new Promise((resolve) => video.addEventListener('loadedmetadata', resolve, { once: true })))
+    assert.deepEqual(await preview.evaluate((video) => ({
+      timeMs: Math.round(video.currentTime * 1000), volume: video.volume, muted: video.muted, paused: video.paused
+    })), { timeMs: 275, volume: 0.45, muted: true, paused: true })
+    assert.equal(await dialog.locator('.video-operations-output-settings').evaluate((details) => details.open), true)
+    const playhead = await dialog.locator('.video-operations-playhead').boundingBox()
+    await page.mouse.move(playhead.x + playhead.width / 2, playhead.y + 2)
+    await page.mouse.down()
+    await page.mouse.move(playhead.x + playhead.width / 2 + 80, playhead.y + 2, { steps: 4 })
+    await page.mouse.up()
+    assert.ok(await preview.evaluate((video) => video.currentTime > 0.275))
+    assert.equal(await dialog.getByRole('slider', { name: '起始时间' }).getAttribute('aria-valuenow'), '100')
+    assert.equal(await dialog.getByRole('slider', { name: '结束时间' }).getAttribute('aria-valuenow'), '400')
+    await dialog.getByRole('button', { name: '关闭工作台' }).click()
+    await dialog.waitFor({ state: 'hidden' })
+    assert.deepEqual(await page.evaluate(() => window.__videoFullscreenRequests), [true, false, true, false])
+    console.log('PASS: window fullscreen, caption clearance, tab navigation and saved clip reopening')
   } finally {
     await browser.close()
   }

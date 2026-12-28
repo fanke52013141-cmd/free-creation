@@ -468,6 +468,37 @@ describe('分类、文件夹与收藏集归属', () => {
     const deleted = await call('library.category.delete', { categoryId, expectedVersion: 1 }, key())
     expect(deleted.status).toBe('completed')
     expect(deleted.data).toEqual({ deletedCount: 0, cleanupFailed: 0 })
+
+    const created = await call('library.resource.create', {
+      title: '预设分类中的提示词',
+      formPreset: 'prompt',
+      category: { id: next.id, version: 2 },
+      components: [{
+        role: '提示词',
+        valueType: 'text',
+        text: '示例提示词',
+        metadata: { librarySlotId: 'slot-0' }
+      }]
+    }, key())
+    expect(created.status).toBe('completed')
+    const staleDelete = await call('library.category.delete', {
+      categoryId: next.id, expectedVersion: 1
+    }, key())
+    expect(staleDelete.status).toBe('failed')
+    const deletedDefault = await call('library.category.delete', {
+      categoryId: next.id, expectedVersion: 2
+    }, key())
+    expect(deletedDefault.status).toBe('completed')
+    expect(deletedDefault.data).toEqual({ deletedCount: 1, cleanupFailed: 0 })
+    const listed = await call('library.category.list')
+    expect(listed.status).toBe('completed')
+    expect((listed.data as any).categories).not.toContainEqual(
+      expect.objectContaining({ categoryId: next.id })
+    )
+    const removedResource = await call('library.resource.get', {
+      resourceId: (created.data as any).resourceId
+    })
+    expect(removedResource.error?.code).toBe('NOT_FOUND')
   })
 })
 

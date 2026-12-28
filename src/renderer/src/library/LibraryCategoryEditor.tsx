@@ -9,6 +9,7 @@ import {
   type LibraryNodeSlot,
   type LibraryNodeType
 } from '@shared/library/blueprint'
+import { isLibraryVirtualCategory } from '@shared/library/types'
 import { Icon } from '../components/Icon'
 import { AppSelect } from '../components/AppSelect'
 import { ModalShell } from '../components/ModalShell'
@@ -188,7 +189,7 @@ export function LibraryCategoryEditor({
       closeOnEscape={!busy}
       closeOnOverlay={!busy}
       initialFocusRef={nameRef}
-      footerLeft={initial && !initial.id.startsWith('builtin-') && onDeleted && (
+      footerLeft={initial && !isLibraryVirtualCategory(initial.id) && onDeleted && (
         <button type="button" className={modalBtn('danger')} disabled={busy} onClick={() => void remove()}>
           删除分类
         </button>

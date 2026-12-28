@@ -38,6 +38,7 @@ import {
 } from '../../../canvas/graph'
 import { readNodeConfig } from '../../../canvas/node-persistence'
 import { runNodeManually } from '../../../engine/executor'
+import { readNodeRunRecord } from '../../../engine/runRecord'
 import { guiWorkflowInputOptions } from '../../../stores/workflowInput'
 import { useAppStore } from '../../../stores/app'
 import { modelsByModality, useGatewayStore } from '../../../stores/gateway'
@@ -191,6 +192,13 @@ export function VideoBody({ shape, openPreview }: NodeBodyProps): React.JSX.Elem
   const loaded = useGatewayStore((s) => s.loaded)
   const loadProviders = useGatewayStore((s) => s.load)
   const isAssetNode = shape.props.nodeType === 'video-asset'
+  const runRecord = readNodeRunRecord(shape.meta?.nodeRun)
+  const runFailure = !isAssetNode && runRecord?.status === 'failed' && runRecord.error?.reason
+  const failureResult = runFailure ? (
+    <div className="video-run-failure" role="status">
+      {runFailure.replace(/^(?:视频生成异常：)?千问创作网页返回失败：/, '')}
+    </div>
+  ) : null
   const [failedPath, setFailedPath] = useState<string | null>(null)
   const [videoOperationsMode, setVideoOperationsMode] = useState<'clip' | 'frame'>('clip')
   const [videoOperationsOpen, setVideoOperationsOpen] = useState(false)
@@ -499,6 +507,7 @@ export function VideoBody({ shape, openPreview }: NodeBodyProps): React.JSX.Elem
     }
     return (
       <div className="node-media-wrap video-thumbnail-wrap">
+        {failureResult}
         <div className="video-thumbnail-stage">
           <div
             className="node-media"
@@ -889,6 +898,7 @@ export function VideoBody({ shape, openPreview }: NodeBodyProps): React.JSX.Elem
       >
         {submitting ? '提交中…' : engineBusy ? '节点执行中，稍候…' : '生成视频'}
       </NodePrimaryButton>
+      {failureResult}
     </div>
   )
 }

@@ -84,7 +84,7 @@ function getArrowBindings(editor: Editor, arrowId: TLShapeId): ArrowBindings {
 }
 
 /** 现有全部连线（仅两端都是 node-card 的 arrow） */
-function listEdges(editor: Editor): { arrowId: TLShapeId; from: TLShapeId; to: TLShapeId }[] {
+export function listEdges(editor: Editor): { arrowId: TLShapeId; from: TLShapeId; to: TLShapeId }[] {
   const result: { arrowId: TLShapeId; from: TLShapeId; to: TLShapeId }[] = []
   for (const shape of editor.getCurrentPageShapes()) {
     if (shape.type !== 'arrow') continue

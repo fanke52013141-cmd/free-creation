@@ -6,7 +6,7 @@ import AdmZip from 'adm-zip'
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, renameSync, rmSync, statSync, writeFileSync } from 'fs'
 import { basename, extname, isAbsolute, join, relative } from 'path'
 import { nanoid } from 'nanoid'
-import { LIBRARY_FAVORITES_CATEGORY_ID } from '../../shared/library/types'
+import { isLibraryVirtualCategory, LIBRARY_FAVORITES_CATEGORY_ID } from '../../shared/library/types'
 import type {
   CreateLibraryCollectionInput,
   CreateLibraryFolderInput,
@@ -825,8 +825,8 @@ export function deleteCategoryWithResources(categoryId: string, expectedVersion:
   deletedCount: number
   cleanupFailed: number
 } {
-  if (typeof categoryId !== 'string' || !categoryId || categoryId.startsWith('builtin-'))
-    throw new Error('只能删除自定义分类')
+  if (typeof categoryId !== 'string' || isLibraryVirtualCategory(categoryId))
+    throw new Error('不能删除固定筛选分类')
   const database = getDb()
   const result = database.transaction(() => {
     const row = database.prepare('SELECT MAX(version) AS version FROM library_category_versions WHERE category_id = ?')
@@ -839,6 +839,10 @@ export function deleteCategoryWithResources(categoryId: string, expectedVersion:
     for (const resource of resources)
       for (const blobId of deleteResourceRecords(resource.id) ?? []) blobs.add(blobId)
     database.prepare('DELETE FROM library_category_versions WHERE category_id = ?').run(categoryId)
+    if (categoryId.startsWith('builtin-')) {
+      database.prepare('INSERT INTO library_deleted_default_categories (category_id) VALUES (?)')
+        .run(categoryId)
+    }
     return { deletedCount: resources.length, blobs }
   })()
   return { deletedCount: result.deletedCount, cleanupFailed: cleanDeletedLibraryBlobs(result.blobs) }

@@ -16,6 +16,8 @@ import { NodeCardView } from './NodeCardView'
 import { shouldMountNodeCardView } from './node-viewport-gate'
 import { NODE_UI } from './node-ui-tokens'
 import { getNodeType } from '../nodes/registry'
+import { planGraphPatch } from './graph-patch'
+import { toast } from '../stores/toast'
 
 // 声明合并：把 node-card 并入 tldraw 的 TLShape 联合类型（官方扩展点）
 declare module '@tldraw/tlschema' {
@@ -242,8 +244,33 @@ export class NodeCardUtil extends BaseBoxShapeUtil<NodeCardShape> {
     this.editor.updateShapes(updates)
   }
 
-  override onTranslateEnd(): void {
+  override onTranslateEnd(initial: NodeCardShape, current: NodeCardShape): void {
     this.templateDrag = null
+    if (current.parentId !== this.editor.getCurrentPageId() || initial.parentId !== current.parentId ||
+        current.meta.iterationTemplateCard || current.meta.iterationBoundary) return
+    const dx = current.x - initial.x
+    const dy = current.y - initial.y
+    if (dx === 0 && dy === 0) return
+    const bounds = this.editor.getShapePageBounds(current.id)
+    if (!bounds) return
+    const x = bounds.center.x
+    const y = bounds.center.y
+    const boards = this.editor.getCurrentPageShapes().filter((shape) => shape.type === 'backdrop')
+    if (boards.some((board) => board.props.memberIds.includes(current.id))) return
+    const target = boards.filter((board) =>
+      !board.isLocked &&
+      x > board.x && x < board.x + board.props.w &&
+      y > board.y && y < board.y + board.props.h &&
+      !(x - dx > board.x && x - dx < board.x + board.props.w &&
+        y - dy > board.y && y - dy < board.y + board.props.h)
+    ).sort((a, b) => a.props.w * a.props.h - b.props.w * b.props.h)[0]
+    if (!target) return
+    const result = planGraphPatch(this.editor, [
+      { action: 'backdrop.update', backdropId: target.id, addNodeIds: [current.id] }
+    ], [])
+    if (!result.ok) return
+    result.plan.apply(this.editor)
+    toast(`已加入背景板「${target.props.title || '背景板'}」`)
   }
 
   override onTranslateCancel(): void {

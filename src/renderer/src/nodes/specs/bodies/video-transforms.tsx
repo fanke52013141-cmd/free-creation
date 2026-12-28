@@ -5,7 +5,7 @@ import { createPortal } from 'react-dom'
 import { stopEventPropagation, useEditor, type Editor, type TLShapeId } from 'tldraw'
 import type { NodeBodyProps, NodeSettingsProps } from '../../registry'
 import { mediaUrl } from '../../registry'
-import { gatherUpstreamMedia, countIncomingConnections } from '../../../canvas/graph'
+import { gatherUpstreamMedia, gatherUpstreamMediaSources, countIncomingConnections } from '../../../canvas/graph'
 import { markUndoPoint } from '../../../canvas/history'
 import { readNodeConfig } from '../../../canvas/node-persistence'
 import type { NodeCardShape } from '../../../canvas/NodeCardShape'
@@ -319,7 +319,7 @@ function MediaTimeline({
 
   const drag = useRef<{
     pointerId: number
-    kind: 'point' | 'start' | 'end'
+    kind: 'point' | 'start' | 'end' | 'playhead'
     offsetMs: number
   } | null>(null)
 
@@ -328,9 +328,11 @@ function MediaTimeline({
     return rect.width > 0 ? ((event.clientX - rect.left) / rect.width) * max : 0
   }
 
-  const applyDrag = (kind: 'point' | 'start' | 'end', timeMs: number): void => {
+  const applyDrag = (kind: 'point' | 'start' | 'end' | 'playhead', timeMs: number): void => {
     const ms = clamp(timeMs, max)
-    if (kind === 'point') {
+    if (kind === 'playhead') {
+      onSeek(ms)
+    } else if (kind === 'point') {
       onSeek(ms)
       onPoint?.(ms)
     } else if (kind === 'start') {
@@ -350,6 +352,11 @@ function MediaTimeline({
     stopEventPropagation(event)
     const ms = clientXToMs(event)
     const handle = (event.target as Element).closest<HTMLElement>('[data-handle]')
+    if (handle?.dataset.handle === 'playhead') {
+      drag.current = { pointerId: event.pointerId, kind: 'playhead', offsetMs: ms - (progressMs ?? 0) }
+      event.currentTarget.setPointerCapture(event.pointerId)
+      return
+    }
     const kind = isPoint
       ? 'point'
       : handle?.dataset.handle === 'start' ||
@@ -437,7 +444,7 @@ function MediaTimeline({
           </div>
         )}
         {integrated && typeof progressMs === 'number' && (
-          <span className="video-operations-playhead" aria-hidden="true" />
+          <span className="video-operations-playhead" data-handle="playhead" aria-hidden="true" />
         )}
         {isPoint ? (
           <div
@@ -589,6 +596,27 @@ function MediaTimeline({
 
 // ── 裁剪工作台弹窗（A2：抽帧/截视频/截音频从右侧面板改为弹窗，看得更清晰）──
 
+function useVideoWorkbenchFullscreen(): void {
+  useEffect(() => {
+    const root = document.documentElement
+    const chrome = window.api?.windowChrome
+    if (!chrome || !root.classList.contains('desktop-window-overlay') ||
+        root.classList.contains('is-os-fullscreen')) return
+
+    // Windows draws its caption buttons above the renderer, including portals.
+    let open = true
+    void chrome.setFullscreen(true).then((full) => {
+      if (open) root.classList.toggle('is-os-fullscreen', full)
+    }).catch(() => undefined)
+    return () => {
+      open = false
+      void chrome.setFullscreen(false).then((full) => {
+        root.classList.toggle('is-os-fullscreen', full)
+      }).catch(() => undefined)
+    }
+  }, [])
+}
+
 function VideoTrimWorkbench({
   shape,
   editor,
@@ -602,19 +630,14 @@ function VideoTrimWorkbench({
   mode: BodyMode
   onClose: () => void
 }): React.JSX.Element {
-  useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent): void => {
-      if (event.key === 'Escape') onClose()
-    }
-    window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
-  }, [onClose])
+  useVideoWorkbenchFullscreen()
   const title = mode === 'frame' ? '抽帧' : mode === 'clip' ? '视频截取' : '截音频'
   return createPortal(
     <ModalShell
       size="xl"
       title={`${title}工作台`}
       ariaLabel={`${title}工作台`}
+      className="video-trim-dialog"
       bodyClassName="modal-shell-body--flush"
       onClose={onClose}
     >
@@ -641,25 +664,35 @@ type ClipOutput = 'video-only' | 'audio-only' | 'video-with-audio'
 /** 从视频来源统一打开的工作台；配置先保存在弹窗状态，确认后才创建真实节点。 */
 export function VideoOperationsWorkbench({
   source,
+  sourceMedia,
+  editingClip,
   editor,
   initialMode = 'clip',
   onClose
 }: {
   source: NodeCardShape
+  sourceMedia?: { mediaId: string; mediaPath: string }
+  editingClip?: NodeCardShape
   editor: Editor
   initialMode?: VideoOperationMode
   onClose: () => void
 }): React.JSX.Element {
+  useVideoWorkbenchFullscreen()
+
   const videoRef = useRef<HTMLVideoElement>(null)
   const previewWrapRef = useRef<HTMLDivElement>(null)
   const playerRef = useRef<HTMLDivElement>(null)
   const project = useAppStore((state) => state.currentProject)
   const providers = useGatewayStore((state) => state.providers)
   const videoOutput = projectNodeOutputs(source)['out-video']
-  const sourceMediaId =
-    videoOutput?.kind === 'video' ? videoOutput.mediaId : (source.props.mediaId ?? '')
-  const sourceMediaPath =
-    videoOutput?.kind === 'video' ? videoOutput.mediaPath : (source.props.mediaPath ?? '')
+  const sourceMediaId = sourceMedia?.mediaId ??
+    (videoOutput?.kind === 'video' ? videoOutput.mediaId : (source.props.mediaId ?? ''))
+  const sourceMediaPath = sourceMedia?.mediaPath ??
+    (videoOutput?.kind === 'video' ? videoOutput.mediaPath : (source.props.mediaPath ?? ''))
+  const [savedClip] = useState(() =>
+    editingClip ? parseVideoClipConfig(readNodeConfig(editingClip)) : undefined
+  )
+  const needsInitialRange = useRef(!savedClip)
 
   const [mode, setMode] = useState<VideoOperationMode>(initialMode)
   const [durationMs, setDurationMs] = useState(0)
@@ -668,24 +701,31 @@ export function VideoOperationsWorkbench({
     projectId: string
     thumbnails: string[]
   } | null>(null)
-  const [currentTimeMs, setCurrentTimeMs] = useState(0)
+  const savedPreview = savedClip?.preview
+  const restoredTimeMs = savedPreview?.timeMs ?? savedClip?.startMs ?? 0
+  const [currentTimeMs, setCurrentTimeMs] = useState(restoredTimeMs)
   const [previewBounds, setPreviewBounds] = useState({ width: 0, height: 0 })
   const [fps, setFps] = useState<number | null>(null)
   const [videoAspectRatio, setVideoAspectRatio] = useState<number | null>(null)
   const [isPlaying, setIsPlaying] = useState(false)
-  const [isMuted, setIsMuted] = useState(false)
-  const [volume, setVolume] = useState(1)
+  const [isMuted, setIsMuted] = useState(savedPreview?.muted ?? false)
+  const [volume, setVolume] = useState(savedPreview?.volume ?? 1)
+  const outputSettingsRef = useRef<HTMLDetailsElement>(null)
   const [isFullscreen, setIsFullscreen] = useState(false)
-  const [clipCfg, setClipCfg] = useState<VideoClipConfig>(() => ({
+  const [clipCfg, setClipCfg] = useState<VideoClipConfig>(() => savedClip ?? ({
     ...parseVideoClipConfig(''),
     quality: 'balanced'
   }))
   const [frameCfg, setFrameCfg] = useState<VideoFrameConfig>(() => parseVideoFrameConfig(''))
-  const [clipOutput, setClipOutput] = useState<ClipOutput>('video-with-audio')
-  const [extractVocals, setExtractVocals] = useState(false)
+  const [clipOutput, setClipOutput] = useState<ClipOutput>(() => {
+    if (savedClip?.keepAudio && !savedClip.keepVideo) return 'audio-only'
+    if (savedClip?.keepVideo && !savedClip.includeAudio) return 'video-only'
+    return 'video-with-audio'
+  })
+  const [extractVocals, setExtractVocals] = useState(savedClip?.extractVocals ?? false)
   const [vocalCfg, setVocalCfg] = useState<VocalSeparationConfig>(() => ({
     ...parseVocalSeparationConfig(''),
-    mode: 'quality',
+    mode: savedClip?.vocalMode ?? 'quality',
     outputAccompaniment: false
   }))
   const [localCapabilities, setLocalCapabilities] = useState<Awaited<
@@ -717,26 +757,19 @@ export function VideoOperationsWorkbench({
     : null
   const syncDuration = useCallback((nextDurationMs: number): void => {
     if (nextDurationMs <= 0) return
+    const initialize = needsInitialRange.current
+    needsInitialRange.current = false
     setDurationMs(nextDurationMs)
-    setClipCfg((previous) => ({
-      ...previous,
-      startMs: Math.min(previous.startMs, nextDurationMs - 1),
-      endMs:
-        previous.endMs <= 1000 || previous.endMs > nextDurationMs ? nextDurationMs : previous.endMs
-    }))
+    setClipCfg((previous) => {
+      const startMs = Math.min(previous.startMs, nextDurationMs - 1)
+      const endMs = initialize ? nextDurationMs : Math.min(previous.endMs, nextDurationMs)
+      return { ...previous, startMs, endMs: Math.max(startMs + 1, endMs) }
+    })
     setFrameCfg((previous) => ({
       ...previous,
       timeMs: Math.min(previous.timeMs, Math.max(0, nextDurationMs - 1))
     }))
   }, [])
-
-  useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent): void => {
-      if (event.key === 'Escape') onClose()
-    }
-    window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
-  }, [onClose])
 
   useEffect(() => {
     let active = true
@@ -855,7 +888,6 @@ export function VideoOperationsWorkbench({
     if (!project) return toast('项目未就绪')
     if (!sourceMediaId || !sourceMediaPath) return toast('当前视频没有可用的媒体文件')
     setSubmitting(true)
-    let clipNodeId: TLShapeId | null = null
     let targetNodeId: TLShapeId | null = null
 
     editor.run(() => {
@@ -868,6 +900,13 @@ export function VideoOperationsWorkbench({
 
       const clipConfig: VideoClipConfig = {
         ...clipCfg,
+        preview: {
+          timeMs: Math.round((videoRef.current?.currentTime ?? currentTimeMs / 1000) * 1000),
+          volume: videoRef.current?.volume ?? volume,
+          muted: videoRef.current?.muted ?? isMuted,
+          playing: videoRef.current ? !videoRef.current.paused && !videoRef.current.ended : false,
+          outputSettingsOpen: outputSettingsRef.current?.open ?? false
+        },
         keepVideo: clipOutput !== 'audio-only',
         keepAudio: clipOutput === 'audio-only',
         includeAudio: clipOutput === 'video-with-audio',
@@ -875,51 +914,36 @@ export function VideoOperationsWorkbench({
         extractVocals: needsVocalSeparation,
         vocalMode: vocalCfg.mode
       }
-      clipNodeId = createVideoContinuation(editor, source, 'video-clip', {
-        title:
-          clipOutput === 'audio-only'
-            ? needsVocalSeparation
-              ? '提取人声'
-              : '提取音频'
-            : '视频截取',
-        config: serializeVideoClipConfig(clipConfig)
-      })
-      if (!clipNodeId) return
-      targetNodeId = clipNodeId
+      const config = serializeVideoClipConfig(clipConfig)
+      if (editingClip) {
+        editor.updateShape({ id: editingClip.id, type: 'node-card', props: { config } })
+        targetNodeId = editingClip.id
+        return
+      }
+      const title = clipOutput === 'audio-only'
+        ? (needsVocalSeparation ? '提取人声' : '提取音频')
+        : '视频截取'
+      targetNodeId = createVideoContinuation(editor, source, 'video-clip', { title, config })
     })
 
     if (!targetNodeId) {
       setSubmitting(false)
       return toast('无法创建视频操作节点，请检查来源视频与连线')
     }
-    markUndoPoint(editor, 'video-operation-create')
-    const clipId = clipNodeId
+    markUndoPoint(editor, editingClip && mode === 'clip' ? 'video-clip-config' : 'video-operation-create')
     const targetId = targetNodeId
     onClose()
     window.setTimeout(() => {
-      if (clipId) {
-        void runNodeManually(
-          editor,
-          project.id,
-          providers,
-          clipId,
-          undefined,
-          undefined,
-          undefined,
-          guiWorkflowInputOptions
-        )
-      } else {
-        void runNodeManually(
-          editor,
-          project.id,
-          providers,
-          targetId,
-          undefined,
-          undefined,
-          undefined,
-          guiWorkflowInputOptions
-        )
-      }
+      void runNodeManually(
+        editor,
+        project.id,
+        providers,
+        targetId,
+        undefined,
+        undefined,
+        undefined,
+        guiWorkflowInputOptions
+      )
     }, 0)
   }
 
@@ -1034,8 +1058,13 @@ export function VideoOperationsWorkbench({
                       onLoadedMetadata={(event) => {
                         const video = event.currentTarget
                         const seconds = video.duration
-                        if (Number.isFinite(seconds) && seconds > 0)
+                        if (Number.isFinite(seconds) && seconds > 0) {
                           syncDuration(Math.round(seconds * 1000))
+                          video.currentTime = Math.min(restoredTimeMs / 1000, seconds)
+                        }
+                        video.volume = savedPreview?.volume ?? 1
+                        video.muted = savedPreview?.muted ?? false
+                        if (savedPreview?.playing) void video.play().catch(() => undefined)
                         setCurrentTimeMs(Math.round(video.currentTime * 1000))
                         if (video.videoWidth > 0 && video.videoHeight > 0)
                           setVideoAspectRatio(video.videoWidth / video.videoHeight)
@@ -1390,7 +1419,7 @@ export function VideoOperationsWorkbench({
                           setVocalCfg((previous) => ({ ...previous, mode: nextMode }))
                         }}
                       >
-                        <option value="quality">高质量分离（本地 AI）</option>
+                        <option value="quality">高质量分离（DBS-TIGER）</option>
                         <option value="fast">快速人声增强（效果有限）</option>
                       </AppSelect>
                     </label>
@@ -1398,10 +1427,10 @@ export function VideoOperationsWorkbench({
                 )}
                 {separatorUnavailable && (
                   <div className="video-operations-capability" role="alert">
-                    本机缺少高质量分离器；可安装 audio-separator，或选择快速人声增强。
+                    本机未配置 DBS-TIGER 对白分离。请配置本地模型，或选择快速人声增强。
                   </div>
                 )}
-                <details className="video-operations-output-settings">
+                <details ref={outputSettingsRef} className="video-operations-output-settings" open={savedPreview?.outputSettingsOpen}>
                   <summary className="video-operations-output-heading">输出参数设置</summary>
                   {clipOutput !== 'audio-only' && (
                     <div className="video-operations-option-line">
@@ -1531,7 +1560,19 @@ export function VideoTransformBody({
     ) : null
   // 空态文案与节点 label / 视频节点底部按钮保持同一套命名（用户 2026-09-18 拍板）。
   const label = mode === 'frame' ? '抽帧' : mode === 'clip' ? '视频截取' : '截音频'
-  const workbenchEl = workbenchOpen ? (
+  const clipConfig = workbenchOpen && mode === 'clip' ? parseVideoClipConfig(readNodeConfig(shape)) : null
+  const clipVideo = clipConfig && !clipConfig.ranges && !(clipConfig.keepVideo && clipConfig.keepAudio)
+    ? gatherUpstreamMediaSources(editor, shape.id, 'in-video', 'video')[0]
+    : undefined
+  const workbenchEl = !workbenchOpen ? null : clipVideo ? (
+    <VideoOperationsWorkbench
+      source={clipVideo.source}
+      sourceMedia={clipVideo.value}
+      editingClip={shape}
+      editor={editor}
+      onClose={() => setWorkbenchOpen(false)}
+    />
+  ) : (
     <VideoTrimWorkbench
       shape={shape}
       editor={editor}
@@ -1539,7 +1580,7 @@ export function VideoTransformBody({
       mode={mode}
       onClose={() => setWorkbenchOpen(false)}
     />
-  ) : null
+  )
   const operationsEl = operationsOpen ? (
     <VideoOperationsWorkbench
       source={shape}

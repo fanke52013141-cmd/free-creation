@@ -46,6 +46,13 @@ export function validClipRanges(value: unknown): value is ClipRange[] {
     Number.isSafeInteger(r.startMs) && Number.isSafeInteger(r.endMs) && r.startMs>=0 && r.endMs-r.startMs>=1 && r.endMs<=24*60*60*1000)
 }
 export interface VideoClipConfig {
+  preview?: {
+    timeMs: number
+    volume: number
+    muted: boolean
+    playing: boolean
+    outputSettingsOpen: boolean
+  }
   /** Ordered, independent outputs, not an automatic concatenation. */
   ranges?: ClipRange[]
   version: 3
@@ -164,8 +171,19 @@ export function parseVideoClipConfig(text: string): VideoClipConfig {
     const audioSampleRate = parseSampleRate(raw.audioSampleRate ?? raw.sampleRate)
     if (raw.version === 3 || (raw.version === undefined && raw.ranges !== undefined)) {
       const hasKeepFlags = typeof raw.keepVideo === 'boolean' || typeof raw.keepAudio === 'boolean'
+      const preview = raw.preview as Partial<NonNullable<VideoClipConfig['preview']>> | undefined
       return {
         version: 3,
+        ...(preview && Number.isFinite(preview.timeMs) ? {
+          preview: {
+            timeMs: clampTime(preview.timeMs, startMs),
+            volume: typeof preview.volume === 'number' && Number.isFinite(preview.volume)
+              ? Math.min(1, Math.max(0, preview.volume)) : 1,
+            muted: preview.muted === true,
+            playing: preview.playing === true,
+            outputSettingsOpen: preview.outputSettingsOpen === true
+          }
+        } : {}),
         ...(Array.isArray(raw.ranges) && validClipRanges(raw.ranges) ? {ranges:raw.ranges}:{}),
         startMs,
         endMs,

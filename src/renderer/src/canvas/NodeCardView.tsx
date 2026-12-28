@@ -24,7 +24,7 @@ import type { Editor } from 'tldraw'
 // NodeCard 卡片视图：头部（序号/图标/标题/状态灯）+ 类型化内容体 + 端口圆点 + 媒体预览浮层
 import { HTMLContainer, stopEventPropagation, useEditor, useValue, getPointerInfo, isShapeId } from 'tldraw'
 import { nodeOwnsPointer, nodeSelectableText, nodeTextField } from './node-pointer-policy'
-import { memo, useCallback, useEffect, useRef, useState, useMemo } from 'react'
+import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, useMemo } from 'react'
 import { createPortal } from 'react-dom'
 import { ZoomablePreviewImage } from './ZoomablePreviewImage'
 import { getNodePorts, getNodeType, nodeIconColor, PORT_TYPE_LABELS } from '../nodes/registry'
@@ -455,13 +455,14 @@ export function NodeCardView({ shape }: { shape: NodeCardShape }): React.JSX.Ele
   const beginTitleEditing = useCallback((): void => {
     if (!titleEditable) return
     setEditing(true)
-    requestAnimationFrame(() => {
-      const title = titleRef.current
-      if (!title?.isContentEditable) return
-      title.focus()
-      window.getSelection()?.selectAllChildren(title)
-    })
   }, [titleEditable])
+
+  useLayoutEffect(() => {
+    const title = titleRef.current
+    if (!editing || !title?.isContentEditable) return
+    title.focus({ preventScroll: true })
+    window.getSelection()?.selectAllChildren(title)
+  }, [editing])
 
   // 双击标题进入编辑模式。原生 CustomEvent 是画布捕获指针后的可靠桥接，
   // 否则 tldraw 会把第二击的 dblclick 重定向到画布而不是标题元素。
@@ -471,11 +472,6 @@ export function NodeCardView({ shape }: { shape: NodeCardShape }): React.JSX.Ele
     title.addEventListener('canvas:edit-node-title', beginTitleEditing)
     return () => title.removeEventListener('canvas:edit-node-title', beginTitleEditing)
   }, [beginTitleEditing])
-
-  const handleTitleDoubleClick = (e: React.MouseEvent): void => {
-    stopEventPropagation(e)
-    beginTitleEditing()
-  }
 
   const handleTitlePointerDown = (e: React.PointerEvent): void => {
     if (editing) stopEventPropagation(e)
@@ -1269,7 +1265,28 @@ export function NodeCardView({ shape }: { shape: NodeCardShape }): React.JSX.Ele
           }
         }}
       >
-        <div className="node-header">
+        <div
+          className="node-header"
+          data-node-pointer={titleEditable ? 'control' : undefined}
+          onPointerDown={(event) => {
+            if (!titleEditable || event.button !== 0 || event.shiftKey || event.ctrlKey ||
+                event.metaKey ||
+                (event.target as Element).closest('button, a, input, select, [role="button"], [tabindex="0"]'))
+              return
+            event.stopPropagation()
+            if (editing) return
+            // Begin before the canvas can capture the pointer and retarget the click.
+            event.preventDefault()
+            beginTitleEditing()
+          }}
+          onClick={(event) => {
+            if (!titleEditable || editing || event.shiftKey || event.ctrlKey || event.metaKey ||
+                (event.target as Element).closest('button, a, input, select, [role="button"], [tabindex="0"]'))
+              return
+            event.stopPropagation()
+            beginTitleEditing()
+          }}
+        >
           {/* 标题行布局：左侧依次为 序号 → 图标 → 名称 → 可选字数 → 查看输入输出说明；
                 状态灯保留在标题行，运行动作独立浮在卡片右上角，避免挤压标题。 */}
           <span className="node-seq" title={`节点序号 ${seq}`}>
@@ -1294,7 +1311,11 @@ export function NodeCardView({ shape }: { shape: NodeCardShape }): React.JSX.Ele
             contentEditable={editing}
             suppressContentEditableWarning
             spellCheck={false}
-            onDoubleClick={handleTitleDoubleClick}
+            onDoubleClick={(event) => {
+              if (editing) return
+              stopEventPropagation(event)
+              beginTitleEditing()
+            }}
             onBlur={handleTitleBlur}
             onPointerDown={handleTitlePointerDown}
             onCopy={(event) => {

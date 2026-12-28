@@ -36,6 +36,7 @@ import { NodeCardUtil, type NodeCardProps, type NodeCardShape } from './NodeCard
 import { CarrierArrowUtil } from './CarrierArrowUtil'
 import { BackdropShapeUtil } from './BackdropShape'
 import { syncBackdropLayouts } from './backdrop-layout'
+import { applyBackdropAction } from './backdrop-actions'
 import { repairTldrawSnapshot } from './tldrawSnapshotRepair'
 import { migrateLegacyImageGenNodes } from './migrate-legacy-image-gen'
 import { migrateLegacyFlowTestInputs } from './flow-test-input-drafts'
@@ -2788,9 +2789,18 @@ export function CanvasEditor({
         // 轨道线已明确选中片段时，让其 window 捕获处理器接手。不能先删除整个节点。
         // DOM 标志只在本画布单选该卡且片段仍存在时挂载；框选及卡头点击仍是画布操作。
         if (editor.getContainer().querySelector('[data-timeline-selected="true"]')) return
+        const selectedShapes = editor.getSelectedShapes()
+        const selectedBackdrop = selectedShapes.length === 1 && selectedShapes[0].type === 'backdrop'
+          ? selectedShapes[0]
+          : undefined
+        if (selectedBackdrop) {
+          e.preventDefault()
+          e.stopPropagation()
+          applyBackdropAction(editor, { action: 'backdrop.delete', backdropId: selectedBackdrop.id })
+          return
+        }
         // 节点/分组批量删除会一起回收关联线。
-        const selected = editor
-          .getSelectedShapes()
+        const selected = selectedShapes
           .filter((shape) => shape.type === 'node-card' || shape.type === 'group')
           .map((shape) => shape.id)
         if (selected.length > 0) {

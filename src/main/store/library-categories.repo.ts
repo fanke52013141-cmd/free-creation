@@ -7,7 +7,7 @@ import {
   type LibraryNodeType,
   type SaveLibraryCategoryInput
 } from '../../shared/library/blueprint'
-import type { LibraryComponentInput } from '../../shared/library/types'
+import { isLibraryVirtualCategory, type LibraryComponentInput } from '../../shared/library/types'
 import { getDb } from './db'
 
 const seeds: Array<[string, string, Array<[string, LibraryNodeType]>]> = [
@@ -58,7 +58,10 @@ const seeds: Array<[string, string, Array<[string, LibraryNodeType]>]> = [
 export function listCategories(): LibraryCategory[] {
   const db = getDb()
   const insert = db.prepare(
-    'INSERT OR IGNORE INTO library_category_versions (category_id, version, body_json) VALUES (?, 1, ?)'
+    `INSERT OR IGNORE INTO library_category_versions (category_id, version, body_json)
+     SELECT ?, 1, ? WHERE NOT EXISTS (
+       SELECT 1 FROM library_deleted_default_categories WHERE category_id = ?
+     )`
   )
   db.transaction(() => {
     for (const [id, name, slots] of seeds) {
@@ -82,7 +85,7 @@ export function listCategories(): LibraryCategory[] {
           }))
         }
       }
-      insert.run(category.id, JSON.stringify(category))
+      insert.run(category.id, JSON.stringify(category), category.id)
     }
   })()
   return (
@@ -112,6 +115,7 @@ export function getCategory(id: string, version: number): LibraryCategory {
 }
 export function saveCategory(input: SaveLibraryCategoryInput): LibraryCategory {
   const category = parseCategory(input?.category)
+  if (isLibraryVirtualCategory(category.id)) throw new Error('不能保存固定筛选分类')
   if (
     !Number.isInteger(input.baseVersion) ||
     input.baseVersion < 0 ||
@@ -120,6 +124,8 @@ export function saveCategory(input: SaveLibraryCategoryInput): LibraryCategory {
     throw new Error('分类版本无效')
   const db = getDb()
   db.transaction(() => {
+    if (db.prepare('SELECT 1 FROM library_deleted_default_categories WHERE category_id = ?').get(category.id))
+      throw new Error('分类已删除，请刷新后重试')
     const row = db
       .prepare(
         'SELECT MAX(version) AS version FROM library_category_versions WHERE category_id = ?'

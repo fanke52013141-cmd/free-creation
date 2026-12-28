@@ -150,12 +150,10 @@ export function VocalSeparateSettings({ shape, editor }: NodeSettingsProps): Rea
           <span>
             {localCapabilities?.ok
               ? localCapabilities.data.audioSeparator.message
-              : '无法读取 audio-separator 状态。'}
+              : '无法读取 DBS-TIGER 状态。'}
           </span>
           <small>
-            安装方法：用 Python 执行 <code>pip install audio-separator</code>（提供 audio-separator
-            命令行），或把已安装的可执行文件路径写入环境变量
-            CANVAS_STUDIO_AUDIO_SEPARATOR_PATH，然后重新打开此面板即可再次检测。也可先切换为“快速增强”。
+            配置本地 DBS-TIGER 模型和 Python 推理环境后，重新打开此面板检测。也可先切换为“快速增强”。
           </small>
         </div>
       )}
@@ -172,7 +170,7 @@ export function VocalSeparateSettings({ shape, editor }: NodeSettingsProps): Rea
           onChange={(event) => saveMode(event.currentTarget.value as VocalMode)}
         >
           <option value="fast">快速增强（FFmpeg 滤镜）</option>
-          <option value="quality">高质量分离（本地 AI 模型）</option>
+          <option value="quality">高质量分离（DBS-TIGER）</option>
         </AppSelect>
       </label>
 
@@ -183,8 +181,7 @@ export function VocalSeparateSettings({ shape, editor }: NodeSettingsProps): Rea
         </p>
       ) : (
         <p className="crop-coordinate-hint">
-          高质量模式调用本地 audio-separator（BS-RoFormer 等），需要 Python
-          环境。未安装时会明确报错，不静默降级。
+          DBS-TIGER 将对白、音乐和音效分开。选择同时输出伴奏时，音乐和音效会合成一轨。
         </p>
       )}
 
