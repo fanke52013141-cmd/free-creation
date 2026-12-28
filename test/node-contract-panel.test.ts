@@ -13,7 +13,10 @@ const surfaceSource = readFileSync(
 
 describe('节点详情面板', () => {
   it('对话节点不再被排除，所有有 Spec 的节点都可查看真实输入输出', () => {
-    expect(panelSource).not.toContain("shape.props.nodeType === 'chat'")
+    const io = panelSource.indexOf("{activeTab === 'io' &&")
+    expect(io).toBeGreaterThan(0)
+    expect(panelSource.slice(0, io)).not.toContain("shape.props.nodeType === 'chat'")
+    expect(panelSource.slice(io)).toMatch(/<ChatSkillAgentSettings[^>]+\/>\s*<\/section>\s*\)}\s*<PortRows/)
     expect(panelSource).toContain('const ports = getNodePorts(spec, shape)')
   })
 

@@ -615,7 +615,7 @@ export function ModelCatalogEditor({
     {checks.map(check => {
       const status = x.chatValidation?.[check]?.status
       const legacy = x.validation['text.generate']?.status
-      const verified = status === 'verified' || (!status && ['text', 'image', 'audio'].includes(check) && legacy === 'verified')
+      const verified = status === 'verified' || (!status && check === 'text' && legacy === 'verified')
       const checkLabel = check === 'off' || check === 'low' || check === 'medium' || check === 'high' || check === 'xhigh'
         ? '思考 · ' + chatCheckLabels[check] : chatCheckLabels[check]
       return <button key={check} type="button" className="gw-verify-tool-button" disabled={!canEdit}

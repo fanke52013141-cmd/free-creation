@@ -1,8 +1,11 @@
+import { useState } from 'react'
+import { ChatAttachment } from './ChatAttachment'
 import type { ChatMessage } from '@shared/types'
 import type { ChatImageResolution } from '@shared/chat-image-skill'
 import { AppSelect } from '../components/AppSelect'
 import { Icon } from '../components/Icon'
 import { canPinChatReply } from '../nodes/chatData'
+import { mediaUrl } from '../nodes/registry'
 import { TextModelSelect } from '../nodes/specs/bodies/shared'
 import { chatImageResolutionLabel } from './chat-image-resolution'
 import { copyText } from './chat-clipboard'
@@ -142,7 +145,7 @@ export function ChatComposer({ chat, floating = false }: WorkspaceProps): React.
         type="button"
         className={floating ? 'chat-float-iconbtn' : 'chat-dialog-add-file'}
         aria-label="添加附件"
-        title="添加图片、文本或文档附件"
+        title="添加图片、文本或文档，视频仅本地预览"
         disabled={busy}
         onClick={() => fileInputRef.current?.click()}
       >
@@ -161,43 +164,41 @@ export function ChatComposer({ chat, floating = false }: WorkspaceProps): React.
       </button>
     </>
   )
-  const attachments = [
-    ...draftImages.map((image) => ({
-      key: image.mediaId,
-      name: image.name,
-      scope: '本次消息',
-      icon: 'image' as const,
-      remove: () => setDraftImages((list) => list.filter((item) => item.mediaId !== image.mediaId))
-    })),
-    ...(data.documents ?? []).map((document, index) => ({
-      key: document.name + '-' + index,
-      name: document.name,
-      scope: '当前会话',
-      icon: 'document' as const,
-      remove: () => chat.removeDocument(index)
-    }))
-  ]
+  const [videos, setVideos] = useState<File[]>([])
   const attachmentList = (
     <div className={prefix + 'attachments'} role="group" aria-label="已添加的附件">
-      {attachments.map((item) => (
-        <span
-          className={prefix + 'attachment'}
-          key={item.key}
-          title={item.scope + '：' + item.name}
-        >
-          <Icon name={item.icon} size={14} />
-          <span>{item.name}</span>
-          <button
-            type="button"
-            className={prefix + 'attachment-remove'}
-            aria-label={'移除 ' + item.name}
-            disabled={busy}
-            onClick={item.remove}
-          >
-            <Icon name="close" size={12} />
-          </button>
-        </span>
+      {draftImages.map((image) => (
+        <ChatAttachment
+          key={image.mediaId}
+          icon="image"
+          name={image.name}
+          busy={busy}
+          preview={<img src={mediaUrl(image.mediaPath)} alt={image.name} />}
+          onRemove={() =>
+            setDraftImages((list) => list.filter((item) => item.mediaId !== image.mediaId))
+          }
+        />
       ))}
+      {(data.documents ?? []).map((doc, index) => (
+        <ChatAttachment
+          key={doc.name + index}
+          icon="document"
+          name={doc.name}
+          busy={busy}
+          preview={<small>{doc.content.trim().slice(0, 360) || '文件没有可展示的文本'}</small>}
+          onRemove={() => chat.removeDocument(index)}
+        />
+      ))}
+      {videos.map((file, index) => (
+        <ChatAttachment
+          key={'video-' + index}
+          icon="video"
+          name={file.name}
+          preview={file}
+          onRemove={() => setVideos((list) => list.filter((_, i) => i !== index))}
+        />
+      ))}
+      {!!videos.length && <small>视频仅本地预览，不发送给模型</small>}
     </div>
   )
   return (
@@ -219,14 +220,7 @@ export function ChatComposer({ chat, floating = false }: WorkspaceProps): React.
             </span>
           </div>
         )}
-        {attachments.length > 2 ? (
-          <details className="chat-attachment-drawer">
-            <summary>已添加 {attachments.length} 个附件</summary>
-            {attachmentList}
-          </details>
-        ) : attachments.length > 0 ? (
-          attachmentList
-        ) : null}
+        {draftImages.length || data.documents?.length || videos.length ? attachmentList : null}
         <textarea
           ref={inputRef}
           aria-label="输入消息"
@@ -254,10 +248,17 @@ export function ChatComposer({ chat, floating = false }: WorkspaceProps): React.
       <input
         ref={fileInputRef}
         type="file"
-        accept=".txt,.md,.json,.csv,.log,.xml,.html,.htm,.js,.ts,.py,.yaml,.yml,.png,.jpg,.jpeg,.webp,.gif,.pdf,.docx,.xlsx,.pptx"
+        accept=".txt,.md,.json,.csv,.log,.xml,.html,.htm,.js,.ts,.py,.yaml,.yml,.png,.jpg,.jpeg,.webp,.gif,.pdf,.docx,.xlsx,.pptx,.mp4,.webm,.mov"
         multiple
         hidden
-        onChange={(event) => void chat.handleFileUpload(event)}
+        onChange={(event) => {
+          const files = Array.from(event.target.files ?? [])
+          event.target.value = ''
+          const isVideo = (file: File): boolean => /\.(mp4|webm|mov)$/i.test(file.name)
+          const clips = files.filter(isVideo)
+          if (clips.length) setVideos((list) => [...list, ...clips])
+          void chat.handleFileUpload(files.filter((file) => !isVideo(file)))
+        }}
       />
     </>
   )
@@ -265,24 +266,41 @@ export function ChatComposer({ chat, floating = false }: WorkspaceProps): React.
 
 export function ChatDeliveryBar({ chat }: WorkspaceProps): React.JSX.Element | null {
   const { delivery } = chat.data
-  if (!delivery) return null
-  const source = chat.conversations.find((item) => item.id === delivery.sessionId)?.title
+  const { failureMessage } = chat
+  if (!delivery && !failureMessage) return null
+  const source = delivery
+    ? chat.conversations.find((item) => item.id === delivery.sessionId)?.title
+    : undefined
   return (
-    <div className="chat-output-bar">
-      <Icon name="link" size={14} />
-      <span title={(source ?? '固定版本') + ' · ' + delivery.versionId + '\n' + delivery.content}>
-        <strong>已固定输出</strong> · {delivery.content.slice(0, 160)}
-      </span>
-      <button
-        type="button"
-        aria-label="恢复自动输出"
-        title="恢复输出当前会话最新完成的回复"
-        disabled={chat.running || chat.importingAttachments}
-        onClick={chat.release}
-      >
-        恢复自动输出
-      </button>
-    </div>
+    <>
+      {failureMessage && (
+        <div className="chat-output-bar" data-alert="true" role="status">
+          <Icon name="warning" size={14} />
+          <span title={failureMessage}>
+            <strong>本轮对话未完成</strong> · {failureMessage}
+          </span>
+        </div>
+      )}
+      {delivery && (
+        <div className="chat-output-bar">
+          <Icon name="link" size={14} />
+          <span
+            title={(source ?? '固定版本') + ' · ' + delivery.versionId + '\n' + delivery.content}
+          >
+            <strong>已固定输出</strong> · {delivery.content.slice(0, 160)}
+          </span>
+          <button
+            type="button"
+            aria-label="恢复自动输出"
+            title="恢复输出当前会话最新完成的回复"
+            disabled={chat.running || chat.importingAttachments}
+            onClick={chat.release}
+          >
+            恢复自动输出
+          </button>
+        </div>
+      )}
+    </>
   )
 }
 

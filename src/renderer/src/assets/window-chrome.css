@@ -1,6 +1,8 @@
-/* Windows native caption buttons occupy the final 138 CSS pixels. */
+/* Electron reports the usable title bar in CSS pixels, including zoom changes.
+   The fullscreen IPC and native caption geometry can change on different frames. */
 .desktop-window-overlay {
-  --window-caption-width: 138px;
+  --caption-fallback: 138px;
+  --window-caption-width: max(0px, 100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, calc(100vw - var(--caption-fallback))));
   --window-caption-height: 46px;
 }
 
@@ -120,13 +122,12 @@
   display: none;
 }
 
-.desktop-window-overlay.is-os-fullscreen .canvas-topbar,
-.desktop-window-overlay.is-os-fullscreen .project-home-topbar {
-  padding-right: 12px;
+.desktop-window-overlay.is-os-fullscreen {
+  --caption-fallback: 0px;
 }
 
 .desktop-window-overlay.is-os-fullscreen .canvas-topbar::after,
 .desktop-window-overlay.is-os-fullscreen .project-home-topbar::after,
 .desktop-window-overlay.is-os-fullscreen .library-page-header::after {
-  display: none;
+  display: none !important;
 }

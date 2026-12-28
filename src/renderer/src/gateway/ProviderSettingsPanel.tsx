@@ -1061,10 +1061,13 @@ export function ProviderSettingsPanel(): React.JSX.Element | null {
                           models: draft.models.map((model, index) => index === i ? { ...model, chatSettings } : model)
                         })}
                       >
+                        {configured.imageInput && (changed || !definition) && (
+                          <small>保存后，请在「高级」点击「图片输入」验证识图能力。验证可能产生费用。</small>
+                        )}
                         {definition && !changed && <div className="gw-model-advanced-checks gw-provider-model-checks">
                           {checks.map(({ key, label }) => {
                             const status = definition.chatValidation?.[key]?.status ??
-                              (['text', 'image', 'audio'].includes(key) ? definition.validation['text.generate']?.status : undefined)
+                              (key === 'text' ? definition.validation['text.generate']?.status : undefined)
                             return <button key={key} type="button" className="gw-verify-tool-button" disabled={controlsLocked}
                               onClick={() => void verifyInline(definition, key)}>
                               {label} · {status === 'verified' ? '已验证' : status === 'failed' ? '未通过' : status === 'unsupported' ? '不支持' : status === 'validating' ? '检测中' : '待检测'}

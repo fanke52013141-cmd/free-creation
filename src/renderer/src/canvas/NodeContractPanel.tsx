@@ -37,6 +37,7 @@ import { guiWorkflowInputOptions } from '../stores/workflowInput'
 import { FlowAssetPanel } from './FlowAssetPanel'
 import { declaredFlowPiStartIssue, graphControlledPiRunNotice } from './flow-pi-readiness'
 import { AgentCollaborationPanel } from '../nodes/specs/AgentCollaborationPanel'
+import { ChatSkillAgentSettings } from '../nodes/specs/bodies/SkillAgentSettings'
 import {
   isFlowTestNode, readFlowTestDrafts, readSavedTestInputs, TEST_INPUT_TYPES, TEST_INPUTS_KEY,
   writeFlowTestDraft, type TestDraft
@@ -982,6 +983,12 @@ export function NodeContractPanel({
           )}
           {activeTab === 'io' && (
             <div role="tabpanel" id="contract-tabpanel-io">
+              {shape.props.nodeType === 'chat' && (
+                <section className="contract-section" aria-label="技能与 MCP 工具">
+                  <h4>技能与 MCP 工具</h4>
+                  <ChatSkillAgentSettings shape={shape} editor={editor} />
+                </section>
+              )}
               <PortRows
                 title="输入"
                 ports={ports.in}

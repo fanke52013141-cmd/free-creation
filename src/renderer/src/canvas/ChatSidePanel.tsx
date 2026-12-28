@@ -7,7 +7,6 @@ import { isReasoningModelId } from '@shared/model-reasoning'
 import { AppSelect } from '../components/AppSelect'
 import { Icon } from '../components/Icon'
 import { RangeInput } from '../components/RangeInput'
-import { ChatSkillAgentSettings } from '../nodes/specs/bodies/SkillAgentSettings'
 import { InlineNoModelHint, TextModelSelect } from '../nodes/specs/bodies/shared'
 import { useChatFloatingStore } from '../stores/chatFloating'
 import { usePanelAutosave } from './panel-autosave'
@@ -42,7 +41,6 @@ interface ChatSidePanelProps {
 export function ChatSidePanel({ editor, shapeId, onClose }: ChatSidePanelProps): React.JSX.Element {
   const chat = useChatWorkbench(editor, shapeId)
   const {
-    shape,
     project,
     data,
     model,
@@ -206,7 +204,6 @@ export function ChatSidePanel({ editor, shapeId, onClose }: ChatSidePanelProps):
           ? '固定版本 ' + data.delivery.versionId.slice(0, 8)
           : '当前会话最新完成的回复'}
       </p>
-      {shape && <ChatSkillAgentSettings shape={shape} editor={editor} disabled={running} />}
       <fieldset className="chat-dialog-image-settings" disabled={running}>
         <legend>生图技能</legend>
         <label className="chat-dialog-toggle">
@@ -452,9 +449,16 @@ export function ChatSidePanel({ editor, shapeId, onClose }: ChatSidePanelProps):
                                 live={running && index === messages.length - 1 && !message.content}
                               />
                             )}
+                          {message.role === 'user' && Boolean(message.images?.length) && project && (
+                            <ChatImageGallery compact
+                              images={message.images!}
+                              projectId={project.id}
+                              onPreview={openPreview}
+                            />
+                          )}
                           <ChatMessageDetails message={message} live={isStreaming} />
                           <MarkdownMessage content={message.content} />
-                          {Boolean(message.images?.length) && project && (
+                          {message.role !== 'user' && Boolean(message.images?.length) && project && (
                             <ChatImageGallery
                               images={message.images!}
                               projectId={project.id}
@@ -494,7 +498,7 @@ export function ChatSidePanel({ editor, shapeId, onClose }: ChatSidePanelProps):
                 <div className="chat-dialog-empty">有什么可以帮你？</div>
               )}
             </main>
-            <ChatComposer chat={chat} />
+            <ChatComposer key={chat.activeConversation.id} chat={chat} />
           </div>
           {settings}
         </div>

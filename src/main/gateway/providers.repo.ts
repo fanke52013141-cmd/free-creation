@@ -203,6 +203,42 @@ function catalogEntries(onlyId?: string, includeUnverified = false): Array<{ row
   }))
 }
 
+const protocolFor = (specId: ProviderConfig['specId']): Connection['protocol'] => {
+  const cli = cliProtocolForSpec(specId)
+  if (cli) return cli
+  if (specId === 'minimax') return 'minimax'
+  if (specId === 'toapis') return 'toapis'
+  if (specId === 'volc-speech') return 'volcengine'
+  if (specId === 'openrouter') return 'openrouter'
+  return 'openai-compatible'
+}
+
+/** Only the exact migrated account can supply proof for a saved HTTP provider. */
+export async function resolveChatCatalogId(id: string, modelId: string): Promise<string> {
+  const row = getDb().prepare(`SELECT * FROM providers WHERE id = ?
+    AND NOT EXISTS (SELECT 1 FROM model_connections WHERE id = ?)`).get(id, id) as ProviderRow | undefined
+  if (!row || cliProtocolForSpec(row.spec_id as ProviderConfig['specId'])) return id
+  const target = 'legacy-' + id
+  const connection = getDb().prepare('SELECT protocol, base_url, secret_ref, headers_json FROM model_connections WHERE id = ? AND enabled = 1')
+    .get(target) as { protocol: string; base_url: string; secret_ref: string | null; headers_json: string } | undefined
+  if (!connection || connection.base_url !== row.base_url ||
+      connection.protocol !== protocolFor(row.spec_id as ProviderConfig['specId'])) return id
+  // The legacy HTTP transport sends no custom headers. A catalog connection
+  // with custom headers can route to a different deployment on the same URL.
+  try {
+    const headers = JSON.parse(connection.headers_json) as unknown
+    if (!headers || typeof headers !== 'object' || Array.isArray(headers) || Object.keys(headers).length) return id
+  } catch {
+    return id
+  }
+  const managedId = (target + '-' + modelId).replace(/[^a-zA-Z0-9_-]/g, '_')
+  const definition = new SqliteModelHost(getDb()).listModels(target).find(model => model.modelId === modelId)
+  if (!definition?.enabled || definition.id !== managedId) return id
+  const key = await readProviderSecret(id, row.api_key_ref, row.base_url, row.base_url)
+  if (!key || key !== await readConnectionSecret(target, connection.secret_ref, row.base_url, row.base_url)) return id
+  return target
+}
+
 async function catalogConfigs(onlyId?: string, targetUrl?: string): Promise<ProviderConfig[]> {
   const configs: ProviderConfig[] = []
   for (const { row, config } of catalogEntries(onlyId)) {
@@ -277,15 +313,6 @@ export async function bootstrapLegacyProvidersToCatalog(
   host: SqliteModelHost,
   explicitCredentialProviderIds: ReadonlySet<string> = new Set()
 ): Promise<LegacyCatalogEntry[]> {
-  const protocolFor = (specId: ProviderConfig['specId']): Connection['protocol'] => {
-    const cli = cliProtocolForSpec(specId)
-    if (cli) return cli
-    if (specId === 'minimax') return 'minimax'
-    if (specId === 'toapis') return 'toapis'
-    if (specId === 'volc-speech') return 'volcengine'
-    if (specId === 'openrouter') return 'openrouter'
-    return 'openai-compatible'
-  }
   const operationsFor = (provider: ProviderConfig, model: GatewayModelInfo): ModelOperation[] => {
     const cli = cliProtocolForSpec(provider.specId)
     if (cli) return [...(cliMediaEntry(cli, model.id)?.operations ?? [])]

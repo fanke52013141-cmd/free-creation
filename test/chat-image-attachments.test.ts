@@ -1,5 +1,4 @@
 import { beforeEach, expect, it, vi } from 'vitest'
-import { createOpenAICompatible } from '@ai-sdk/openai-compatible'
 import type { GatewayEvent } from '../src/shared/contracts'
 
 const fixture = vi.hoisted(() => ({
@@ -7,7 +6,11 @@ const fixture = vi.hoisted(() => ({
   enabled: true,
   vision: true,
   verified: true,
-  owner: true
+  owner: true,
+  migrated: false,
+  streaming: true,
+  empty: false,
+  whitespace: false
 }))
 vi.mock('electron', () => ({ app: { getAppPath: () => process.cwd() } }))
 vi.mock('../src/main/store/db', () => ({ getDb: () => ({}) }))
@@ -18,18 +21,37 @@ vi.mock('../src/main/store/media.repo', () => ({
       : [],
   readMediaBuffer: async () => ({ buf: Buffer.from([1, 2, 3, 4]), mime: 'image/png' })
 }))
+vi.mock('../src/main/gateway/providers.repo', () => ({
+  resolveChatCatalogId: async (id: string) => 'legacy-' + id,
+  getProvider: async (id: string) => {
+    expect(id).toBe('provider')
+    return {
+      id,
+      name: id,
+      specId: 'relay',
+      baseURL: 'https://example.invalid/v1',
+      apiKey: 'fixture'
+    }
+  }
+}))
 vi.mock('../src/main/model-host/sqlite-model-host', () => ({
   SqliteModelHost: class {
     listConnections() {
-      return [{ id: 'provider', enabled: fixture.enabled }]
+      return [{ id: fixture.migrated ? 'legacy-provider' : 'provider', enabled: fixture.enabled }]
     }
-    listModels() {
+    listModels(id: string) {
+      if (fixture.migrated && id !== 'legacy-provider') return []
       return [
         {
           modelId: 'model',
           enabled: true,
           capabilities: [
-            { operation: 'text.generate', acceptedAssetKinds: fixture.vision ? ['image'] : [] }
+            {
+              operation: 'text.generate',
+              streaming: fixture.streaming,
+              acceptedAssetKinds: fixture.vision ? ['image'] : [],
+              controls: { chat: { reasoningEfforts: [], maxOutputTokens: 128 } }
+            }
           ],
           validation: { 'text.generate': { status: fixture.verified ? 'verified' : 'unverified' } }
         }
@@ -37,44 +59,53 @@ vi.mock('../src/main/model-host/sqlite-model-host', () => ({
     }
   }
 }))
-vi.mock('../src/main/gateway/factory', () => ({
-  GatewayError: class extends Error {
-    constructor(
-      public code: string,
-      message: string
-    ) {
-      super(message)
-    }
-  },
-  createChatModel: () =>
-    createOpenAICompatible({
-      name: 'fixture',
-      baseURL: 'https://example.invalid/v1',
-      fetch: async (_url, init) => {
-        fixture.requests.push(JSON.parse(String(init?.body)))
-        return new Response(
-          'data: ' +
-            JSON.stringify({
-              id: '1',
-              object: 'chat.completion.chunk',
-              created: 1,
-              model: 'model',
-              choices: [{ index: 0, delta: { content: '看到了' }, finish_reason: null }]
-            }) +
-            '\n\ndata: ' +
-            JSON.stringify({
-              id: '1',
-              object: 'chat.completion.chunk',
-              created: 1,
-              model: 'model',
-              choices: [{ index: 0, delta: {}, finish_reason: 'stop' }]
-            }) +
-            '\n\ndata: [DONE]\n\n',
-          { headers: { 'content-type': 'text/event-stream' } }
-        )
+vi.mock('../src/main/gateway/glm-request', () => {
+  const fetchFinal: typeof fetch = async (_url, init) => {
+    const body = JSON.parse(String(init?.body))
+    fixture.requests.push(body)
+    if (!body.stream)
+      return Response.json({
+        id: '1',
+        object: 'chat.completion',
+        created: 1,
+        model: 'model',
+        choices: [
+          { index: 0, message: { role: 'assistant', content: '看到了' }, finish_reason: 'stop' }
+        ]
+      })
+    const chunks = [
+      !fixture.empty && {
+        id: '1',
+        object: 'chat.completion.chunk',
+        created: 1,
+        model: 'model',
+        choices: [
+          {
+            index: 0,
+            delta: { content: fixture.whitespace ? ' \n' : '看到了' },
+            finish_reason: null
+          }
+        ]
+      },
+      {
+        id: '1',
+        object: 'chat.completion.chunk',
+        created: 1,
+        model: 'model',
+        choices: [{ index: 0, delta: {}, finish_reason: 'stop' }]
       }
-    }).chatModel('model')
-}))
+    ].filter(Boolean)
+    return new Response(
+      chunks.map((chunk) => `data: ${JSON.stringify(chunk)}\n\n`).join('') + 'data: [DONE]\n\n',
+      { headers: { 'content-type': 'text/event-stream' } }
+    )
+  }
+  return {
+    providerNetworkFetch: fetchFinal,
+    glmCompatibleFetch: fetchFinal,
+    createGlmCompatibleFetch: (fetcher = fetchFinal) => fetcher
+  }
+})
 import { startChat } from '../src/main/gateway/chat'
 import { parseChat, serializeChat } from '../src/shared/engine/chat-data'
 import { remapMediaReferences } from '../src/shared/media-reference-remap'
@@ -88,28 +119,100 @@ const attachment = {
 beforeEach(() => {
   fixture.requests.length = 0
   fixture.enabled = fixture.vision = fixture.verified = fixture.owner = true
+  fixture.empty = false
+  fixture.migrated = false
+  fixture.streaming = true
+  fixture.whitespace = false
 })
-async function run(aiProcess = false) {
+async function run(mode: boolean | 'chat' = false, withImage = true) {
   const events: GatewayEvent[] = []
   startChat((event) => events.push(event), {
     providerId: 'provider',
     modelId: 'model',
     projectId: 'p',
-    messages: [{ role: 'user', content: '图片是什么？', images: [attachment] }],
-    ...(aiProcess ? { nodeAgent: { kind: 'ai-process', nodeId: 'process-node', mode: 'text', agent: { skills: [], maxSteps: 2 } } } : {})
+    messages: [
+      { role: 'user', content: '图片是什么？', ...(withImage ? { images: [attachment] } : {}) }
+    ],
+    maxTokens: 512,
+    ...(mode === 'chat'
+      ? {
+          nodeAgent: {
+            kind: 'chat',
+            nodeId: 'chat-node',
+            sessionId: 'session',
+            agent: { skills: [], maxSteps: 2 }
+          }
+        }
+      : mode
+        ? {
+            nodeAgent: {
+              kind: 'ai-process',
+              nodeId: 'process-node',
+              mode: 'text',
+              agent: { skills: [], maxSteps: 2 }
+            }
+          }
+        : {})
   })
-  await vi.waitFor(() =>
-    expect(events.some((event) => event.kind === 'chat-done' || event.kind === 'chat-error')).toBe(
-      true
-    ), { timeout: 5_000 }
+  await vi.waitFor(
+    () =>
+      expect(
+        events.some((event) => event.kind === 'chat-done' || event.kind === 'chat-error')
+      ).toBe(true),
+    { timeout: 5_000 }
   )
   return events
 }
+it.each([true, false])(
+  'legacy text chat uses the saved output cap and streaming option (Pi: %s)',
+  async (pi) => {
+    fixture.migrated = true
+    fixture.streaming = false
+    fixture.vision = false
+    expect((await run(pi, false)).at(-1)?.kind).toBe('chat-done')
+    expect(fixture.requests).toHaveLength(1)
+    expect(fixture.requests[0]).toMatchObject({ max_tokens: 128 })
+    expect(fixture.requests[0].stream).not.toBe(true)
+  }
+)
+
 it('已验证视觉模型收到真正的图片内容', async () => {
   const events = await run()
   expect(events.at(-1)?.kind).toBe('chat-done')
   expect(JSON.stringify(fixture.requests[0])).toContain('data:image/png;base64,AQIDBA==')
   expect(JSON.stringify(fixture.requests[0])).toContain('图片是什么')
+  expect(fixture.requests[0].stream).toBe(true)
+})
+
+it.each([true, false])(
+  'uses migrated vision proof without bypassing verification (Pi: %s)',
+  async (pi) => {
+    fixture.migrated = true
+    expect((await run(pi)).at(-1)?.kind).toBe('chat-done')
+    expect(fixture.requests).toHaveLength(1)
+    fixture.verified = false
+    expect((await run(pi)).at(-1)?.kind).toBe('chat-error')
+    expect(fixture.requests).toHaveLength(1)
+  }
+)
+
+it.each(['empty', 'whitespace'] as const)('图片请求的空响应明确失败：%s', async (kind) => {
+  fixture[kind] = true
+  const events = await run()
+  expect(events.at(-1)).toMatchObject({
+    kind: 'chat-error',
+    error: '模型没有返回可显示的内容，请检查图片输入能力和供应商响应'
+  })
+  expect(events.some((event) => event.kind === 'chat-done')).toBe(false)
+})
+
+it('Pi 对话空回复与普通对话显示相同失败原因', async () => {
+  fixture.empty = true
+  expect((await run('chat')).at(-1)).toMatchObject({
+    kind: 'chat-error',
+    error: '模型没有返回可显示的内容，请检查图片输入能力和供应商响应'
+  })
+  expect(fixture.requests).toHaveLength(1)
 })
 
 it('AI 处理通过 Pi 执行链发送真实图片，模型不支持视觉时提交前拒绝', async () => {

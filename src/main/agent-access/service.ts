@@ -953,7 +953,7 @@ export class LocalAccessService {
               activeProjectId: this.options.activeProjectId,
               ...(this.options.desktop ? { desktop: this.options.desktop } : {})
             })
-          : runProjectSettingsOperation(operationId, input, f9ReadContext)
+          : runProjectSettingsOperation(operationId, input)
       } else result = await this.execute(operationId, input)
       base.status = 'completed'
       // Repositories use optional undefined properties; the wire contract is JSON.

@@ -15,7 +15,6 @@ import { Icon } from '../../../components/Icon'
 import type { NodeBodyProps, NodeSettingsProps } from '../../registry'
 import type { NodeCardShape } from '../../../canvas/NodeCardShape'
 import { useNodePanelStore } from '../../../stores/nodePanel'
-import { ChatSkillAgentSettings } from './SkillAgentSettings'
 import { usePanelAutosave } from '../../../canvas/panel-autosave'
 import './chat-settings.css'
 
@@ -107,7 +106,6 @@ export function ChatSettings({ shape, editor }: NodeSettingsProps): React.JSX.El
           ? ' 已固定输出版本 ' + data.delivery.versionId.slice(0, 8) + '。'
           : ' 默认输出当前会话最新完成的回复。'}
       </p>
-      <ChatSkillAgentSettings shape={shape} editor={editor} />
       <details className="chat-node-parameters">
         <summary>
           高级参数

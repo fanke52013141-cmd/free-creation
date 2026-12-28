@@ -333,7 +333,7 @@ describe('project.nodeVisibility', () => {
     expect(legacyData.visibleCount).toBe(ACTIVE_NODE_TYPE_IDS.length)
   })
 
-  it('writes a subset through the formal save path and reads it back', async () => {
+  it('keeps legacy subsets visible in storage but always exposes the full palette', async () => {
     const project = createProject('可见集写入')
     const before = openProject(project.id)!
     const versionBefore = before.meta.graphVersion
@@ -352,29 +352,15 @@ describe('project.nodeVisibility', () => {
       { projectId: project.id, visibleNodeTypeIds: requested },
       key()
     )
-    expect(set.status).toBe('completed')
-    const receipt = set.data as any
-    expect(receipt).toMatchObject({
-      projectId: project.id,
-      saved: true,
-      profile: { presetId: 'custom' },
-      visibleCount: requested.length,
-      desktopReloadRequired: false
-    })
-    expect(receipt.added).toEqual([])
-    expect(receipt.removed).toEqual(
-      ACTIVE_NODE_TYPE_IDS.filter((type) => !requested.includes(type))
-    )
-    // 正式保存机制落盘：重新 openProject 读回一致，图版本不因可见集推进
-    const after = openProject(project.id)!
-    expect(after.meta.graphVersion).toBe(versionBefore)
-    expect(after.workspaceProfile?.visibleNodeTypeIds).toEqual(requested)
-    expect(after.workspaceProfile?.presetId).toBe('custom')
-    const reread = (await call('project.nodeVisibility.get', { projectId: project.id }))
-      .data as any
+    expect(set.error?.code).toBe('ALL_NODES_REQUIRED')
+    expect(openProject(project.id)!.meta.graphVersion).toBe(versionBefore)
+    const path = projectJsonPath(project.id)
+    const raw = JSON.parse(readFileSync(path, 'utf8'))
+    raw.workspaceProfile = { ...allWorkspaceProfile(), presetId: 'custom', visibleNodeTypeIds: requested }
+    writeFileSync(path, JSON.stringify(raw), 'utf8')
+    const reread = (await call('project.nodeVisibility.get', { projectId: project.id })).data as any
     expect(reread.profile.visibleNodeTypeIds).toEqual(requested)
-    expect(reread.visibleCount).toBe(requested.length)
-    // 画布打开时明确告知需要重开项目
+    expect(reread.effectiveVisibleNodeTypeIds).toEqual([...ACTIVE_NODE_TYPE_IDS])
     active = project.id
     const activeSet = await call(
       'project.nodeVisibility.set',
@@ -382,7 +368,7 @@ describe('project.nodeVisibility', () => {
       key()
     )
     expect(activeSet.data).toMatchObject({
-      desktopReloadRequired: true,
+      desktopReloadRequired: false,
       profile: { presetId: 'all' },
       visibleCount: ACTIVE_NODE_TYPE_IDS.length
     })
@@ -480,7 +466,7 @@ describe('project.nodeVisibility', () => {
     const bytesA = readFileSync(projectJsonPath(a.id), 'utf8')
     const set = await call(
       'project.nodeVisibility.set',
-      { projectId: b.id, visibleNodeTypeIds: ['text', 'json'] },
+      { projectId: b.id, visibleNodeTypeIds: [...ACTIVE_NODE_TYPE_IDS] },
       key()
     )
     expect(set.status).toBe('completed')
@@ -489,7 +475,7 @@ describe('project.nodeVisibility', () => {
     const aData = (await call('project.nodeVisibility.get', { projectId: a.id })).data as any
     expect(aData.profile.presetId).toBe('all')
     const bData = (await call('project.nodeVisibility.get', { projectId: b.id })).data as any
-    expect(bData.profile.visibleNodeTypeIds).toEqual(['text', 'json'])
+    expect(bData.profile.visibleNodeTypeIds).toEqual([...ACTIVE_NODE_TYPE_IDS])
   })
 
   it('replays an idempotent write without a second save', async () => {
@@ -497,7 +483,7 @@ describe('project.nodeVisibility', () => {
     const writeKey = key()
     const first = await call(
       'project.nodeVisibility.set',
-      { projectId: project.id, visibleNodeTypeIds: ['text', 'chat'] },
+      { projectId: project.id, visibleNodeTypeIds: [...ACTIVE_NODE_TYPE_IDS] },
       writeKey
     )
     expect(first.status).toBe('completed')
@@ -505,7 +491,7 @@ describe('project.nodeVisibility', () => {
     const metaAfterFirst = openProject(project.id)!.meta
     const replay = await call(
       'project.nodeVisibility.set',
-      { projectId: project.id, visibleNodeTypeIds: ['text', 'chat'] },
+      { projectId: project.id, visibleNodeTypeIds: [...ACTIVE_NODE_TYPE_IDS] },
       writeKey
     )
     expect(replay.data).toEqual(first.data)

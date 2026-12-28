@@ -25,7 +25,6 @@ import { localTldrawAssets } from './tldraw-assets'
 import 'tldraw/tldraw.css'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { ProjectMeta, MediaAsset, NodeTypeId } from '@shared/types'
-import type { WorkspaceProfile } from '@shared/workspace-profile'
 import {
   parseStateMachineInstance,
   projectFlowPhase,
@@ -261,7 +260,6 @@ function migrateLegacyNodeSizes(editor: Editor): number {
 interface CanvasEditorProps {
   project: ProjectMeta
   initialSnapshot: unknown
-  workspaceProfile?: WorkspaceProfile
 }
 
 interface CreateMenuState {
@@ -418,8 +416,7 @@ const SAVE_FAILED_TOAST_THROTTLE_MS = 30_000
 
 export function CanvasEditor({
   project,
-  initialSnapshot,
-  workspaceProfile
+  initialSnapshot
 }: CanvasEditorProps): React.JSX.Element {
   const editorRef = useRef<Editor | null>(null)
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -1004,10 +1001,7 @@ export function CanvasEditor({
   }, [editorInstance])
 
   // 左侧节点面板：点击在视口中心创建；拖拽到画布在落点创建
-  const visibleNodeTypeIds = workspaceProfile ? new Set(workspaceProfile.visibleNodeTypeIds) : null
-  const nodeTypes = allNodeTypes().filter(
-    (node) => !visibleNodeTypeIds || visibleNodeTypeIds.has(node.type)
-  )
+  const nodeTypes = allNodeTypes()
   const paletteCategories = DEFAULT_PALETTE_CATEGORY_ORDER.filter(
     (category) => nodesForPaletteCategory(nodeTypes, category).length > 0
   )
@@ -4069,7 +4063,6 @@ export function CanvasEditor({
           onCreateNode={handleNodePick}
           onDropNode={(type, x, y) => createNodeAt(type, x, y, undefined, true)}
           onDropMedia={(asset, x, y) => createMediaNodes([asset], x, y)}
-          visibleNodeTypeIds={workspaceProfile?.visibleNodeTypeIds}
         />
       )}
       <CanvasBottomDock editor={editorInstance} />
@@ -4221,7 +4214,6 @@ export function CanvasEditor({
           }}
           onClose={closeMenu}
           source={menu.source ?? null}
-          visibleNodeTypeIds={workspaceProfile?.visibleNodeTypeIds}
           onAnchorChange={menu.source ? updateCreateMenuAnchor : undefined}
         />
       )}

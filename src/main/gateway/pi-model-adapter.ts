@@ -120,11 +120,16 @@ export async function createPiModelStream(
   system: string,
   tools: AgentTool[],
   signal: AbortSignal,
-  hooks: PiStreamHooks
+  hooks: PiStreamHooks,
+  catalogId = input.providerId
 ): Promise<StreamFn> {
   const { createAssistantMessageEventStream, validateToolCall } =
     await import('@earendil-works/pi-ai')
-  const { maxOutputTokens, providerOptions } = chatRequestSettings(input, tools.length > 0, input.nodeAgent?.kind === 'ai-process' && input.nodeAgent.mode === 'json')
+  const { maxOutputTokens, providerOptions } = chatRequestSettings(
+    input, tools.length > 0,
+    input.nodeAgent?.kind === 'ai-process' && input.nodeAgent.mode === 'json',
+    catalogId
+  )
   const maxBytes = requestBudget(initial)
   let dispatched = false
   let responseStatus: number | undefined
@@ -144,7 +149,7 @@ export async function createPiModelStream(
     const response = await providerNetworkFetch(url, init)
     responseStatus = response.status
     return response
-  })
+  }, catalogId)
   const declarations = Object.fromEntries(
     tools.map((tool) => [
       tool.name,
