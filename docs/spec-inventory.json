@@ -323,7 +323,7 @@
         "只证明原文件相应增量的隔离单元/同进程宿主回归，不代表整份规范或三入口、真实桌面、付费供应商已验收。",
         "外部真实 MCP/CLI 与打开原生工作台仍需 E3/E4。"
       ],
-      "receipt": "docs/spec-evidence/f2966e363090-20261227065633971/receipt.json"
+      "receipt": "docs/spec-evidence/2faa1c3dca86-20261228062825907/receipt.json"
     },
     "AGENT_PARITY_SPEC.md": {
       "implementation": "partial",
@@ -342,13 +342,25 @@
         {
           "path": "test/v2-adoption-preview-ui.test.tsx",
           "name": "H09 complete candidates, exact version, Escape cancels only review"
+        },
+        {
+          "path": "test/cli-image-gateway-receipts.test.ts",
+          "name": "CLI generation: public gateway, SQLite receipts, raster validation and real project files original-only recovery never invokes a new dreamina submission"
+        },
+        {
+          "path": "test/cli-image-gateway-receipts.test.ts",
+          "name": "CLI generation: public gateway, SQLite receipts, raster validation and real project files original-only recovery never invokes a new vidu submission"
+        },
+        {
+          "path": "test/cli-image-gateway-receipts.test.ts",
+          "name": "CLI generation: public gateway, SQLite receipts, raster validation and real project files two-image original-only recovery uses two POSTs total, exact disk SQLite reopen, and two real PNG files over loopback HTTP"
         }
       ],
       "gaps": [
         "只证明原文件相应增量的隔离单元/同进程宿主回归，不代表整份规范或三入口、真实桌面、付费供应商已验收。",
         "真实三入口身份、确认和读回需另验；synthetic decision 非真人。"
       ],
-      "receipt": "docs/spec-evidence/f2966e363090-20261227065633971/receipt.json"
+      "receipt": "docs/spec-evidence/2faa1c3dca86-20261228062825907/receipt.json"
     },
     "NODE_CONTRACT_SPEC.md": {
       "implementation": "partial",
@@ -375,13 +387,73 @@
         {
           "path": "test/composite-public-boundary.test.ts",
           "name": "O04 isolated failed JSON step never delivers the authored document, with adjacent valid input and restart controls"
+        },
+        {
+          "path": "test/provider-original-receipts.test.ts",
+          "name": "explicit original-only image receipt recovery actual loopback HTTP: restart then original GET; failed remote task does not authorize another POST or imply a refund"
+        },
+        {
+          "path": "test/provider-original-receipts.test.ts",
+          "name": "explicit original-only image receipt recovery never sends a second POST after a lost acknowledgement, or falls back to sync generation"
+        },
+        {
+          "path": "test/provider-original-receipts.test.ts",
+          "name": "explicit original-only image receipt recovery ordinary or recovery call rejects same receipt ID with corrupt kind before any request"
+        },
+        {
+          "path": "test/provider-original-receipts.test.ts",
+          "name": "explicit original-only image receipt recovery ordinary or recovery call rejects same receipt ID with corrupt model_id before any request"
+        },
+        {
+          "path": "test/provider-original-receipts.test.ts",
+          "name": "explicit original-only image receipt recovery ordinary or recovery call rejects same receipt ID with corrupt node_id before any request"
+        },
+        {
+          "path": "test/provider-original-receipts.test.ts",
+          "name": "explicit original-only image receipt recovery ordinary or recovery call rejects same receipt ID with corrupt project_id before any request"
+        },
+        {
+          "path": "test/provider-original-receipts.test.ts",
+          "name": "explicit original-only image receipt recovery ordinary or recovery call rejects same receipt ID with corrupt provider_id before any request"
+        },
+        {
+          "path": "test/provider-original-receipts.test.ts",
+          "name": "explicit original-only image receipt recovery reads the completed first image and queries only the original second image after SQLite reopen"
+        },
+        {
+          "path": "test/provider-original-receipts.test.ts",
+          "name": "explicit original-only image receipt recovery rejects a mismatched explicit task ID in a terminal submission; recovery queries the original order only"
+        },
+        {
+          "path": "test/provider-original-receipts.test.ts",
+          "name": "explicit original-only image receipt recovery rejects a mismatched explicit taskId nested inside a result array, keeps original receipt and accepts ordinary image ID"
+        },
+        {
+          "path": "test/provider-original-receipts.test.ts",
+          "name": "explicit original-only image receipt recovery rejects a mismatched explicit task_id nested inside a result array, keeps original receipt and accepts ordinary image ID"
+        },
+        {
+          "path": "test/provider-original-receipts.test.ts",
+          "name": "explicit original-only image receipt recovery requires the exact persisted request, denies missing/mismatched/unknown rows and recovers by original GET only after reopen"
+        },
+        {
+          "path": "test/cli-image-gateway-receipts.test.ts",
+          "name": "CLI generation: public gateway, SQLite receipts, raster validation and real project files two-image original-only recovery uses two POSTs total, exact disk SQLite reopen, and two real PNG files over loopback HTTP"
+        },
+        {
+          "path": "test/chat-merge-retry-wire.test.ts",
+          "name": "merged legacy vision and no hidden POST retry (Pi: false)"
+        },
+        {
+          "path": "test/chat-merge-retry-wire.test.ts",
+          "name": "merged legacy vision and no hidden POST retry (Pi: true)"
         }
       ],
       "gaps": [
         "只证明原文件相应增量的隔离单元/同进程宿主回归，不代表整份规范或三入口、真实桌面、付费供应商已验收。",
         "N/O/I 全量逐端口和外部三入口未验证。"
       ],
-      "receipt": "docs/spec-evidence/f2966e363090-20261227065633971/receipt.json"
+      "receipt": "docs/spec-evidence/2faa1c3dca86-20261228062825907/receipt.json"
     },
     "docs/AGENT_FLOW_SPEC.md": {
       "implementation": "partial",
@@ -408,13 +480,97 @@
         {
           "path": "test/agent-flow-short-ad-acceptance.test.ts",
           "name": "repairs a rejected character only; committed set and prop siblings each execute once"
+        },
+        {
+          "path": "test/agent-flow-coordinator.test.ts",
+          "name": "C3.3 coordinator sequential handoff gives two isolated specialists minimum fixed inputs across autosave, publishes real handoff and completes only with receipts"
+        },
+        {
+          "path": "test/agent-flow-coordinator.test.ts",
+          "name": "C3.3 coordinator sequential handoff does not repeat completed specialists while a collaborative child waits for a human"
+        },
+        {
+          "path": "test/agent-flow-coordinator.test.ts",
+          "name": "O4-P3 graph mode execution（声明式图路由，mock 模型） restores the frozen XOR receiver route after a real database close/reopen and a lost publication"
+        },
+        {
+          "path": "test/agent-flow-review.test.ts",
+          "name": "fixed-version AI review and bounded manual rework reviews a specialist projection by the exact originating asset, never by a same-value alias: current"
+        },
+        {
+          "path": "test/agent-flow-review.test.ts",
+          "name": "fixed-version AI review and bounded manual rework reviews a specialist projection by the exact originating asset, never by a same-value alias: uncommitted"
+        },
+        {
+          "path": "test/agent-flow-review.test.ts",
+          "name": "fixed-version AI review and bounded manual rework reviews a specialist projection by the exact originating asset, never by a same-value alias: changed-body"
+        },
+        {
+          "path": "test/agent-flow-review.test.ts",
+          "name": "fixed-version AI review and bounded manual rework reviews a specialist projection by the exact originating asset, never by a same-value alias: substituted-ref"
+        },
+        {
+          "path": "test/agent-flow-review.test.ts",
+          "name": "fixed-version AI review and bounded manual rework reviews a specialist projection by the exact originating asset, never by a same-value alias: wrong-task"
+        },
+        {
+          "path": "test/agent-flow-review.test.ts",
+          "name": "fixed-version AI review and bounded manual rework binds an Agent review port only to identifiable originals without silently aliasing: markdown"
+        },
+        {
+          "path": "test/agent-flow-review.test.ts",
+          "name": "fixed-version AI review and bounded manual rework binds an Agent review port only to identifiable originals without silently aliasing: ambiguous"
+        },
+        {
+          "path": "test/agent-flow-review.test.ts",
+          "name": "fixed-version AI review and bounded manual rework binds an Agent review port only to identifiable originals without silently aliasing: distinct-ports"
+        },
+        {
+          "path": "test/agent-flow-review.test.ts",
+          "name": "independent: public canvas asset receipt cannot pre-claim the exact immutable specialist review origin"
+        },
+        {
+          "path": "test/flow-professional-delivery.test.ts",
+          "name": "professional deliveries from persisted host evidence legacy professional review accepts only an origin-bound host receipt, never a preclaimed or stale alias"
+        },
+        {
+          "path": "test/flow-professional-delivery.test.ts",
+          "name": "professional deliveries from persisted host evidence requires the exact persisted review job and renderer projection, not a cached verdict or equal bytes"
+        },
+        {
+          "path": "test/agent-flow-native-publication-route.test.ts",
+          "name": "publication of a previously dispatched specialist at a conditional join freezes only receiver wires in scene order; rejects swapped wires and changed explicit order"
+        },
+        {
+          "path": "test/agent-flow-native-publication-route.test.ts",
+          "name": "publication of a previously dispatched specialist at a conditional join uses only the admitted incoming edge to replay and publish the same completed task"
+        },
+        {
+          "path": "test/agent-flow-native-parallel-script.test.ts",
+          "name": "two native-script specialists await each other and the durable first task (forward)"
+        },
+        {
+          "path": "test/agent-flow-native-parallel-script.test.ts",
+          "name": "two native-script specialists await each other and the durable first task (reverse)"
+        },
+        {
+          "path": "test/agent-flow-human-gate-acceptance.test.ts",
+          "name": "F10 fixed node humanRole determines the durable synthetic decision actor after canvas and SQLite reopen"
+        },
+        {
+          "path": "test/agent-flow-native-round-script.test.ts",
+          "name": "E6 genuine first-round skip, second-round distinct command and on-disk image provenance: owned"
+        },
+        {
+          "path": "test/agent-flow-native-round-script.test.ts",
+          "name": "E6 genuine first-round skip, second-round distinct command and on-disk image provenance: foreign"
         }
       ],
       "gaps": [
         "只证明原文件相应增量的隔离单元/同进程宿主回归，不代表整份规范或三入口、真实桌面、付费供应商已验收。",
         "真人决定与 E4/E6/E7 全路径仍开放。"
       ],
-      "receipt": "docs/spec-evidence/f2966e363090-20261227065633971/receipt.json"
+      "receipt": "docs/spec-evidence/2faa1c3dca86-20261228062825907/receipt.json"
     },
     "docs/NODE_FLOW_SPEC.md": {
       "implementation": "partial",
@@ -453,13 +609,141 @@
         {
           "path": "test/composite-manifest.test.ts",
           "name": "组合能力 manifest（P1 契约） 同 MIME 不能让伪造的处理卡端口抵消必填缺口（旧 MIME 测试反例应保留）"
+        },
+        {
+          "path": "test/flow-transfer.test.ts",
+          "name": "portable immutable Flow assets and graph references round trips fixed image bytes, ports, snapshot and result with fresh media/version identities"
+        },
+        {
+          "path": "test/flow-transfer.test.ts",
+          "name": "portable immutable Flow assets and graph references round trips fixed video bytes, ports, snapshot and result with fresh media/version identities"
+        },
+        {
+          "path": "test/flow-transfer.test.ts",
+          "name": "portable immutable Flow assets and graph references round trips fixed audio bytes, ports, snapshot and result with fresh media/version identities"
+        },
+        {
+          "path": "test/flow-transfer.test.ts",
+          "name": "portable immutable Flow assets and graph references does not legitimize a fixed card that declares a different project owner"
+        },
+        {
+          "path": "test/flow-transfer.test.ts",
+          "name": "portable immutable Flow assets and graph references binds a legacy fixed card without an owner only after validating its bundled version"
+        },
+        {
+          "path": "test/c4-combined-recovery.test.ts",
+          "name": "C4 combined failure acceptance unknown + stopped prepared + save promoted crash + concurrent resume retains one result and editable snapshot"
+        },
+        {
+          "path": "test/c4-combined-recovery.test.ts",
+          "name": "C4 combined failure acceptance unknown + stopped prepared + save tmp crash + concurrent resume retains one result and editable snapshot"
+        },
+        {
+          "path": "test/c4-combined-recovery.test.ts",
+          "name": "C4 combined failure acceptance unknown + stopped prepared + save transaction crash + concurrent resume retains one result and editable snapshot"
+        },
+        {
+          "path": "test/composite-agent-upgrade-save.test.ts",
+          "name": "V07 stand-alone external binding save fails-during-title-edit: pinned result & history protected"
+        },
+        {
+          "path": "test/composite-agent-upgrade-save.test.ts",
+          "name": "V07 stand-alone external binding save fails: pinned result & history protected"
+        },
+        {
+          "path": "test/composite-agent-upgrade-save.test.ts",
+          "name": "V07 stand-alone external binding save succeeds: pinned result & history protected"
+        },
+        {
+          "path": "test/composite-binding-scoped-rollback.test.ts",
+          "name": "V07 rollback after concurrent editing refuses to overwrite a replacement binding or refreshed output with stale data"
+        },
+        {
+          "path": "test/composite-binding-scoped-rollback.test.ts",
+          "name": "V07 rollback after concurrent editing restores only changed binding fields, preserves later shape movement, title, metadata and deleted unrelated annotations"
+        },
+        {
+          "path": "test/composite-public-boundary.test.ts",
+          "name": "V07 async persistence rejects a late running owner, keeps old binding + edge + ledger across reopen"
+        },
+        {
+          "path": "test/composite-public-boundary.test.ts",
+          "name": "V07 async persistence rejects a late waiting-input owner, keeps old binding + edge + ledger across reopen"
+        },
+        {
+          "path": "test/composite-public-boundary.test.ts",
+          "name": "V07 async save fault, stale revision and successful re-open preserve historical result + actual asset + wire"
+        },
+        {
+          "path": "test/composite-public-boundary.test.ts",
+          "name": "V07 durable claim during asynchronous file write leaves the old graph and SQLite revision after reopen"
+        },
+        {
+          "path": "test/composite-public-boundary.test.ts",
+          "name": "V07 late running ownership denies the actual upgrade admission callback before commit"
+        },
+        {
+          "path": "test/composite-public-boundary.test.ts",
+          "name": "V07 late waiting-input ownership denies the actual upgrade admission callback before commit"
+        },
+        {
+          "path": "test/composite-public-boundary.test.ts",
+          "name": "V07 rejects stale top-level canvas runStart after a committed binding replacement; the current version still runs"
+        },
+        {
+          "path": "test/composite-public-boundary.test.ts",
+          "name": "V07 sync persistence rejects a late running owner, keeps old binding + edge + ledger across reopen"
+        },
+        {
+          "path": "test/composite-public-boundary.test.ts",
+          "name": "V07 sync persistence rejects a late waiting-input owner, keeps old binding + edge + ledger across reopen"
+        },
+        {
+          "path": "test/composite-public-boundary.test.ts",
+          "name": "V07 sync save fault, stale revision and successful re-open preserve historical result + actual asset + wire"
+        },
+        {
+          "path": "test/project-save-crash-recovery.test.ts",
+          "name": "C4 main project save hard termination V07 fixed binding at binding-committed exposes only the committed revision to a live reader and after process death"
+        },
+        {
+          "path": "test/project-save-crash-recovery.test.ts",
+          "name": "C4 main project save hard termination V07 fixed binding at binding-promoted exposes only the committed revision to a live reader and after process death"
+        },
+        {
+          "path": "test/scheduler-concurrency.test.ts",
+          "name": "S06/S07 batch: completed first image then GENERATION_REJECTED preserves the correct recovery boundary"
+        },
+        {
+          "path": "test/scheduler-concurrency.test.ts",
+          "name": "S06/S07 batch: completed first image then TASK_OUTCOME_UNKNOWN preserves the correct recovery boundary"
+        },
+        {
+          "path": "test/scheduler-concurrency.test.ts",
+          "name": "S06/S07 batch: completed first image then TASK_RECOVERABLE preserves the correct recovery boundary"
+        },
+        {
+          "path": "test/scheduler-concurrency.test.ts",
+          "name": "S06/S07: TASK_RECOVERABLE corrupt，显式恢复只执行未完成的后缀"
+        },
+        {
+          "path": "test/scheduler-concurrency.test.ts",
+          "name": "S06/S07: TASK_RECOVERABLE valid，显式恢复只执行未完成的后缀"
+        },
+        {
+          "path": "test/composite-public-boundary.test.ts",
+          "name": "V07 background canvas runs its own pinned version without saving the unrelated active project"
+        },
+        {
+          "path": "test/composite-dispatch-regression.test.ts",
+          "name": "F15 parent Agent Flow resumes its waiting composite once, denies standalone and stale revisions, and never reruns completed work"
         }
       ],
       "gaps": [
         "只证明原文件相应增量的隔离单元/同进程宿主回归，不代表整份规范或三入口、真实桌面、付费供应商已验收。",
         "E2/E5 三入口、历史版本差异与重开仍需逐行核验。"
       ],
-      "receipt": "docs/spec-evidence/f2966e363090-20261227065633971/receipt.json"
+      "receipt": "docs/spec-evidence/2faa1c3dca86-20261228062825907/receipt.json"
     },
     "docs/NODE_UI_STANDARD.md": {
       "implementation": "partial",
@@ -480,7 +764,7 @@
         "只证明原文件相应增量的隔离单元/同进程宿主回归，不代表整份规范或三入口、真实桌面、付费供应商已验收。",
         "全节点 GUI 未重跑。"
       ],
-      "receipt": "docs/spec-evidence/f2966e363090-20261227065633971/receipt.json"
+      "receipt": "docs/spec-evidence/2faa1c3dca86-20261228062825907/receipt.json"
     },
     "docs/PI_AGENT_NODE_SPEC.md": {
       "implementation": "partial",
@@ -509,7 +793,7 @@
         "只证明原文件相应增量的隔离单元/同进程宿主回归，不代表整份规范或三入口、真实桌面、付费供应商已验收。",
         "真实付费测试禁止，使用本地替身。"
       ],
-      "receipt": "docs/spec-evidence/f2966e363090-20261227065633971/receipt.json"
+      "receipt": "docs/spec-evidence/2faa1c3dca86-20261228062825907/receipt.json"
     },
     "docs/UI_MODAL_STANDARD.md": {
       "implementation": "partial",
@@ -530,7 +814,83 @@
         "只证明原文件相应增量的隔离单元/同进程宿主回归，不代表整份规范或三入口、真实桌面、付费供应商已验收。",
         "原生真人决定并未执行。"
       ],
-      "receipt": "docs/spec-evidence/f2966e363090-20261227065633971/receipt.json"
+      "receipt": "docs/spec-evidence/2faa1c3dca86-20261228062825907/receipt.json"
+    },
+    "LOGGING_SPEC.md": {
+      "implementation": "partial",
+      "verificationLayers": [
+        "unit"
+      ],
+      "tests": [
+        {
+          "path": "test/observability/schema.test.ts",
+          "name": "事件注册表与 producer 构造 注册表内每个事件都有 family/owner/attributes 定义，event 名不带动态值"
+        },
+        {
+          "path": "test/observability/schema.test.ts",
+          "name": "事件注册表与 producer 构造 attributes 白名单之外的字段被丢弃并计数，不记录原值"
+        },
+        {
+          "path": "test/observability/schema.test.ts",
+          "name": "事件注册表与 producer 构造 message 中的密钥/Bearer/私有值在构造期被脱敏（最后一道防线）"
+        },
+        {
+          "path": "test/observability/diagnostics-storage.test.ts",
+          "name": "分片 writer（L02） 写入 JSONL、按大小轮转、读取可跳过尾部坏行"
+        },
+        {
+          "path": "test/observability/diagnostics-storage.test.ts",
+          "name": "分片 writer（L02） 拒写故障进入降级并计数；恢复后继续写入"
+        },
+        {
+          "path": "test/observability/diagnostics-storage.test.ts",
+          "name": "诊断服务端到端（L02） renderer 上游未确认时即使 main 队列落盘也保留未完整会话标记"
+        },
+        {
+          "path": "test/observability/diagnostics-storage.test.ts",
+          "name": "L05 诊断包导出 Agent failed diagnostic bundle preserves safe task context while excluding private prompt and credentials"
+        }
+      ],
+      "gaps": [
+        "隔离单元及同进程诊断服务，不是全部业务事件、真实原生桌面、三入口、供应商或用户数据验收。"
+      ],
+      "receipt": "docs/spec-evidence/2faa1c3dca86-20261228062825907/receipt.json"
+    },
+    "docs/VIDEO_CLAY_RENDERING_STANDARD.md": {
+      "implementation": "partial",
+      "verificationLayers": [
+        "unit"
+      ],
+      "tests": [
+        {
+          "path": "test/video-clay-config.test.ts",
+          "name": "白模渲染配置与历史复跑 显式新配置使用标准 v2，空/损坏旧配置不静默升级"
+        },
+        {
+          "path": "test/video-clay-config.test.ts",
+          "name": "白模渲染配置与历史复跑 旧版本及无版本存量参数继续走原渲染，不修改输出尺寸与光源"
+        },
+        {
+          "path": "test/video-clay-config.test.ts",
+          "name": "白模渲染配置与历史复跑 拒绝空值与错误类型，限制参数范围"
+        },
+        {
+          "path": "test/video-clay-config.test.ts",
+          "name": "白模渲染配置与历史复跑 soft 预设修改后稳定序列化与恢复"
+        },
+        {
+          "path": "test/video-clay-config.test.ts",
+          "name": "白模渲染配置与历史复跑 studio 预设修改后稳定序列化与恢复"
+        },
+        {
+          "path": "test/video-clay-config.test.ts",
+          "name": "白模渲染配置与历史复跑 structure 预设修改后稳定序列化与恢复"
+        }
+      ],
+      "gaps": [
+        "配置/兼容性测试不代表模型推理、真实样片视频/音轨、GPU 性能、真人画质评审或原生桌面节点验收。"
+      ],
+      "receipt": "docs/spec-evidence/2faa1c3dca86-20261228062825907/receipt.json"
     }
   },
   "migrations": {}
