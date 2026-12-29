@@ -12,6 +12,7 @@ const { basename, dirname, join, resolve } = require('node:path')
 const { createCanvas } = require('@napi-rs/canvas')
 const { _electron } = require('playwright')
 const { cli, ok, startMcp, mcpOk, sleep, root } = require('./lib/e2e-transport.cjs')
+const { revealNativeAction } = require('./lib/reveal-native-action.cjs')
 const operations = ['image-gen', 'video', 'speech', 'ai-process', 'chat']
 const marker = (op) => `QA_BG_${op.replaceAll('-', '_').toUpperCase()}`
 const answer = (op) => `QA_COMPLETE_${op}`
@@ -167,13 +168,21 @@ async function runNative() {
       const a=await create(name,ops); const row={operation:op,projectId:a.id,nodeId:a.nodeId,phase:'created',ok:false};receipt.cases.push(row)
       await card(a).waitFor()
       await card(a).hover()
+      // A tall speech card can extend under the intentionally fixed bottom dock
+      // at 1024x720. Navigate the canvas as a user would, then click the actual
+      // same node button with normal Playwright pointer actionability checks.
+      const label={'image-gen':'生成图片',video:'生成视频',speech:'合成语音','ai-process':'运行节点',chat:'打开悬浮对话'}[op]
+      const mainAction=card(a).getByRole('button',{name:label,exact:true})
+      row.pointerReveal=[]
+      row.zoomOutSteps=await revealNativeAction(page,mainAction,{
+        samples:row.pointerReveal,
+        onObscured:()=>page.screenshot({path:join(out,`${op}-pointer-obscured.png`)}),
+        onRevealed:()=>page.screenshot({path:join(out,`${op}-pointer-revealed.png`)})
+      })
+      await mainAction.click()
       if(op==='chat') {
-        await card(a).getByRole('button',{name:'打开悬浮对话',exact:true}).click()
         await page.getByRole('textbox',{name:'输入消息'}).fill(marker(op))
         await page.getByRole('button',{name:'发送消息',exact:true}).click()
-      } else {
-        const label={'image-gen':'生成图片',video:'生成视频',speech:'合成语音','ai-process':'运行节点'}[op]
-        await card(a).getByRole('button',{name:label,exact:true}).click()
       }
       await waitFor(()=>fixture.pending.has(op),`live provider request ${op}`,90_000);row.phase='submitted';row.requestsBeforeNavigation=fixture.facts.posts.filter(item=>item===op).length
       assert.equal(row.requestsBeforeNavigation,1)
