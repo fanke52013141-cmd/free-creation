@@ -323,7 +323,7 @@
         "只证明原文件相应增量的隔离单元/同进程宿主回归，不代表整份规范或三入口、真实桌面、付费供应商已验收。",
         "外部真实 MCP/CLI 与打开原生工作台仍需 E3/E4。"
       ],
-      "receipt": "docs/spec-evidence/6d39a30c1bc1-20261228103820795/receipt.json"
+      "receipt": "docs/spec-evidence/7bd85f6fcac3-20261229063738368/receipt.json"
     },
     "AGENT_PARITY_SPEC.md": {
       "implementation": "partial",
@@ -358,9 +358,11 @@
       ],
       "gaps": [
         "只证明原文件相应增量的隔离单元/同进程宿主回归，不代表整份规范或三入口、真实桌面、付费供应商已验收。",
-        "真实三入口身份、确认和读回需另验；synthetic decision 非真人。"
+        "真实三入口身份、确认和读回需另验；synthetic decision 非真人。",
+        "O06 CLI/MCP socket 写入要求相同原生 Electron 运行版本的真实 IPC 收据。fixture 的 CLI/MCP schema 可达性不等于此验收。",
+        "新增 O06 原生套接字写入，在 Linux 被独立 AF_UNIX listen EPERM 对照阻断；test/local-agent-chat-access.test.ts 保留完整 Windows 全文件验收，不能用当前单元收据代替。"
       ],
-      "receipt": "docs/spec-evidence/6d39a30c1bc1-20261228103820795/receipt.json"
+      "receipt": "docs/spec-evidence/7bd85f6fcac3-20261229063738368/receipt.json"
     },
     "NODE_CONTRACT_SPEC.md": {
       "implementation": "partial",
@@ -463,13 +465,25 @@
         {
           "path": "test/retry-supplier-nested-wire.test.ts",
           "name": "actual nested image supplier: one submit, disk reopen and original-only recovery (no-ack)"
+        },
+        {
+          "path": "test/v2-output-authority.test.ts",
+          "name": "O06 running: frozen and automatic chat replies survive reopen; streaming text never escapes"
+        },
+        {
+          "path": "test/v2-output-authority.test.ts",
+          "name": "O06 failed: frozen and automatic chat replies survive reopen; streaming text never escapes"
+        },
+        {
+          "path": "test/chat-executor-session.test.ts",
+          "name": "O06 same-millisecond stream patches retain a concurrent freeze and persist the full completed reply"
         }
       ],
       "gaps": [
         "只证明原文件相应增量的隔离单元/同进程宿主回归，不代表整份规范或三入口、真实桌面、付费供应商已验收。",
         "N/O/I 全量逐端口和外部三入口未验证。"
       ],
-      "receipt": "docs/spec-evidence/6d39a30c1bc1-20261228103820795/receipt.json"
+      "receipt": "docs/spec-evidence/7bd85f6fcac3-20261229063738368/receipt.json"
     },
     "docs/AGENT_FLOW_SPEC.md": {
       "implementation": "partial",
@@ -604,13 +618,45 @@
         {
           "path": "test/af-p4b3a-real-mcp-runtime-independent.test.ts",
           "name": "P4b.3a independent real LangGraph runtime, real MCP SDK, inert local endpoint F16 isolated grant cannot promote a separate default-registry runtime"
+        },
+        {
+          "path": "test/flow-external-root-readback.test.ts",
+          "name": "external root projection uses a committed host receipt, never a second node execution cannot report success for a missing saved result or altered output body"
+        },
+        {
+          "path": "test/flow-external-root-readback.test.ts",
+          "name": "external root projection uses a committed host receipt, never a second node execution historical receipts never replace a newer card"
+        },
+        {
+          "path": "test/flow-external-root-readback.test.ts",
+          "name": "external root projection uses a committed host receipt, never a second node execution does not dispatch after the project or authoritative task changed"
+        },
+        {
+          "path": "test/agent-flow-native-publication-route.test.ts",
+          "name": "external root receipt is materialization, not a fresh model run restores a verified output with the model available"
+        },
+        {
+          "path": "test/agent-flow-native-publication-route.test.ts",
+          "name": "external root receipt is materialization, not a fresh model run restores a verified output with the model removed"
+        },
+        {
+          "path": "test/agent-flow-native-publication-route.test.ts",
+          "name": "external root receipt is materialization, not a fresh model run still blocks a new manual run when the model has been removed"
+        },
+        {
+          "path": "test/agent-flow-native-publication-route.test.ts",
+          "name": "external root receipt is materialization, not a fresh model run rejects a nonterminal or historical receipt before modifying the card"
+        },
+        {
+          "path": "test/agent-flow-native-publication-route.test.ts",
+          "name": "external root receipt is materialization, not a fresh model run still verifies the actual persisted fixed asset version before claiming success"
         }
       ],
       "gaps": [
         "只证明原文件相应增量的隔离单元/同进程宿主回归，不代表整份规范或三入口、真实桌面、付费供应商已验收。",
         "真人决定与 E4/E6/E7 全路径仍开放。"
       ],
-      "receipt": "docs/spec-evidence/6d39a30c1bc1-20261228103820795/receipt.json"
+      "receipt": "docs/spec-evidence/7bd85f6fcac3-20261229063738368/receipt.json"
     },
     "docs/NODE_FLOW_SPEC.md": {
       "implementation": "partial",
@@ -803,7 +849,7 @@
         "只证明原文件相应增量的隔离单元/同进程宿主回归，不代表整份规范或三入口、真实桌面、付费供应商已验收。",
         "E2/E5 三入口、历史版本差异与重开仍需逐行核验。"
       ],
-      "receipt": "docs/spec-evidence/6d39a30c1bc1-20261228103820795/receipt.json"
+      "receipt": "docs/spec-evidence/7bd85f6fcac3-20261229063738368/receipt.json"
     },
     "docs/NODE_UI_STANDARD.md": {
       "implementation": "partial",
@@ -832,7 +878,7 @@
         "只证明原文件相应增量的隔离单元/同进程宿主回归，不代表整份规范或三入口、真实桌面、付费供应商已验收。",
         "全节点 GUI 未重跑。"
       ],
-      "receipt": "docs/spec-evidence/6d39a30c1bc1-20261228103820795/receipt.json"
+      "receipt": "docs/spec-evidence/7bd85f6fcac3-20261229063738368/receipt.json"
     },
     "docs/PI_AGENT_NODE_SPEC.md": {
       "implementation": "partial",
@@ -861,7 +907,7 @@
         "只证明原文件相应增量的隔离单元/同进程宿主回归，不代表整份规范或三入口、真实桌面、付费供应商已验收。",
         "真实付费测试禁止，使用本地替身。"
       ],
-      "receipt": "docs/spec-evidence/6d39a30c1bc1-20261228103820795/receipt.json"
+      "receipt": "docs/spec-evidence/7bd85f6fcac3-20261229063738368/receipt.json"
     },
     "docs/UI_MODAL_STANDARD.md": {
       "implementation": "partial",
@@ -882,7 +928,7 @@
         "只证明原文件相应增量的隔离单元/同进程宿主回归，不代表整份规范或三入口、真实桌面、付费供应商已验收。",
         "原生真人决定并未执行。"
       ],
-      "receipt": "docs/spec-evidence/6d39a30c1bc1-20261228103820795/receipt.json"
+      "receipt": "docs/spec-evidence/7bd85f6fcac3-20261229063738368/receipt.json"
     },
     "LOGGING_SPEC.md": {
       "implementation": "partial",
@@ -922,7 +968,7 @@
       "gaps": [
         "隔离单元及同进程诊断服务，不是全部业务事件、真实原生桌面、三入口、供应商或用户数据验收。"
       ],
-      "receipt": "docs/spec-evidence/6d39a30c1bc1-20261228103820795/receipt.json"
+      "receipt": "docs/spec-evidence/7bd85f6fcac3-20261229063738368/receipt.json"
     },
     "docs/VIDEO_CLAY_RENDERING_STANDARD.md": {
       "implementation": "partial",
@@ -958,7 +1004,7 @@
       "gaps": [
         "配置/兼容性测试不代表模型推理、真实样片视频/音轨、GPU 性能、真人画质评审或原生桌面节点验收。"
       ],
-      "receipt": "docs/spec-evidence/6d39a30c1bc1-20261228103820795/receipt.json"
+      "receipt": "docs/spec-evidence/7bd85f6fcac3-20261229063738368/receipt.json"
     },
     "docs/UI_DESIGN_GUIDE.md": {
       "implementation": "partial",
@@ -978,7 +1024,468 @@
       "gaps": [
         "单元测试验证隐藏滚动条入口和 overflow 规则；Windows真实界面与全部设计规范须另行验收。"
       ],
-      "receipt": "docs/spec-evidence/6d39a30c1bc1-20261228103820795/receipt.json"
+      "receipt": "docs/spec-evidence/7bd85f6fcac3-20261229063738368/receipt.json"
+    },
+    "docs/DREAMINA_CLI_PARAMETERS.md": {
+      "implementation": "partial",
+      "verificationLayers": [
+        "unit"
+      ],
+      "tests": [
+        {
+          "path": "test/dreamina-capabilities.test.ts",
+          "name": "即梦图片能力表 5.0 只提供 2k/4k，并默认停在最便宜的 2k"
+        },
+        {
+          "path": "test/dreamina-capabilities.test.ts",
+          "name": "即梦图片能力表 3.0 / 3.1 只支持文生图；4.x 支持编辑且可选 2k 或 4k"
+        },
+        {
+          "path": "test/dreamina-capabilities.test.ts",
+          "name": "即梦图片能力表 未知型号不暴露可提交能力"
+        },
+        {
+          "path": "test/dreamina-capabilities.test.ts",
+          "name": "即梦视频能力表 seedance2.5：480p 起、4–30 秒、允许纯音频参考"
+        },
+        {
+          "path": "test/dreamina-capabilities.test.ts",
+          "name": "即梦视频能力表 未知型号不可运行，不能回落到费用不同的默认模型"
+        },
+        {
+          "path": "test/dreamina-cli-args.test.ts",
+          "name": "buildImageArgs 有参考图时走 image2image，并按顺序重复 --images"
+        },
+        {
+          "path": "test/dreamina-cli-args.test.ts",
+          "name": "buildImageArgs 模型、画幅、清晰度和编辑能力逐一拒绝错误值"
+        },
+        {
+          "path": "test/dreamina-cli-args.test.ts",
+          "name": "buildVideoArgs 首尾帧视频"
+        },
+        {
+          "path": "test/dreamina-cli-args.test.ts",
+          "name": "buildVideoArgs 参考生视频：图/视频/音频各自重复成独立 flag"
+        }
+      ],
+      "gaps": [
+        "未调官方发布入口或实际命令二进制、真实账号、供应商队列、价格和产物；历史官方目录版本不升级。",
+        "本次仅隔离单元/同进程专项；未闭合全部条款、GUI、原生安装、CLI/MCP、真人审批或真实供应商，历史覆盖仅作追溯。"
+      ],
+      "receipt": "docs/spec-evidence/7bd85f6fcac3-20261229063738368/receipt.json"
+    },
+    "docs/GENERATION_LOADING.md": {
+      "implementation": "partial",
+      "verificationLayers": [
+        "unit"
+      ],
+      "tests": [
+        {
+          "path": "test/image-generation-progress.test.ts",
+          "name": "image generation estimated progress uses a conservative estimate until local timing samples exist"
+        },
+        {
+          "path": "test/image-generation-progress.test.ts",
+          "name": "image generation estimated progress grows from elapsed time and plateaus at 99 percent"
+        },
+        {
+          "path": "test/image-generation-progress.test.ts",
+          "name": "image generation estimated progress prefers recent selected-model samples and falls back to the provider average"
+        },
+        {
+          "path": "test/generation-time-estimate.test.ts",
+          "name": "generation duration by channel averages successful timings for the selected channel and model"
+        },
+        {
+          "path": "test/generation-time-estimate.test.ts",
+          "name": "generation duration by channel uses the first-run estimate for a channel with no history"
+        }
+      ],
+      "gaps": [
+        "星场 600ms 绘制、各界面挂载缩放、页面隐藏暂停与 reduced-motion 必须浏览器真实采样；本单元层不证明这些交互或实时性能。",
+        "本次仅隔离单元/同进程专项；未闭合全部条款、GUI、原生安装、CLI/MCP、真人审批或真实供应商，历史覆盖仅作追溯。"
+      ],
+      "receipt": "docs/spec-evidence/7bd85f6fcac3-20261229063738368/receipt.json"
+    },
+    "docs/IMAGE_GENERATION_PROGRESS_PLAN.md": {
+      "implementation": "partial",
+      "verificationLayers": [
+        "unit"
+      ],
+      "tests": [
+        {
+          "path": "test/generation-timing-routing.test.ts",
+          "name": "actual generation routes / SQLite timing persists parallel per-request images, isolates accounts and tiers, and deduplicates replay"
+        },
+        {
+          "path": "test/generation-timing-routing.test.ts",
+          "name": "actual generation routes / SQLite timing never samples an unaccepted, cancelled, missing, stale, or receipt-only result"
+        },
+        {
+          "path": "test/generation-timing-routing.test.ts",
+          "name": "actual generation routes / SQLite timing owns one timing at the actual video submit → poll → materialize → success path"
+        },
+        {
+          "path": "test/generation-timing-routing.test.ts",
+          "name": "actual generation routes / SQLite timing stores no more than twenty per precise tier; rejects untrusted fields and invalid batch sizes"
+        },
+        {
+          "path": "test/generation-timing-routing.test.ts",
+          "name": "generation ETA / frozen progress uses exact tiers and accounts; only unknown history can seed a new tier"
+        },
+        {
+          "path": "test/generation-timing-routing.test.ts",
+          "name": "generation ETA / frozen progress matches exact video and P-image parameters; scales audio from actual input length"
+        },
+        {
+          "path": "test/generation-timing-routing.test.ts",
+          "name": "generation ETA / frozen progress freezes even across remounts and never reaches 100 before a true terminal event"
+        },
+        {
+          "path": "test/image-generation-timing.test.ts",
+          "name": "图片生成耗时统计契约 按 provider + model 保存原始样本，读取按记录时间倒序返回"
+        },
+        {
+          "path": "test/image-generation-timing.test.ts",
+          "name": "图片生成耗时统计契约 每个 provider/model 最多保留最近 20 条，持久化项白名单排除 prompt/API key/媒体字段"
+        },
+        {
+          "path": "test/image-generation-timing.test.ts",
+          "name": "图片生成耗时统计契约 同一 runId 幂等去重，重载或重试回调不能重复采样"
+        }
+      ],
+      "gaps": [
+        "只验证受控合成响应与测试 SQLite，不证明真实账号、供应商时延、所有模型计费或界面每帧。",
+        "本次仅隔离单元/同进程专项；未闭合全部条款、GUI、原生安装、CLI/MCP、真人审批或真实供应商，历史覆盖仅作追溯。"
+      ],
+      "receipt": "docs/spec-evidence/7bd85f6fcac3-20261229063738368/receipt.json"
+    },
+    "docs/NODE_CANVAS_PRESENTATION_SPEC.md": {
+      "implementation": "partial",
+      "verificationLayers": [
+        "unit"
+      ],
+      "tests": [
+        {
+          "path": "test/canvas-ui-interactions.test.ts",
+          "name": "canvas interaction details lets connector dots follow the pointer within a bounded outer semicircle"
+        },
+        {
+          "path": "test/canvas-ui-interactions.test.ts",
+          "name": "canvas interaction details removes the canvas focus rule and the default multi-selection handles"
+        },
+        {
+          "path": "test/canvas-ui-interactions.test.ts",
+          "name": "canvas interaction details shows one connector per distinct input/output type and merges repeated same-type ports"
+        },
+        {
+          "path": "test/canvas-interaction.test.ts",
+          "name": "画布创建节点交互 节点拖近时只通过统一契约校验自动连接，不绕过端口规则"
+        },
+        {
+          "path": "test/canvas-interaction.test.ts",
+          "name": "画布创建节点交互 双节点框选后，连线可在目标附近吸附，缩放不会改变屏幕吸附范围"
+        },
+        {
+          "path": "test/canvas-interaction.test.ts",
+          "name": "画布创建节点交互 端口兼容判断统一走 portPairCompatible(out, in)，不再出现参数顺序写反"
+        }
+      ],
+      "gaps": [
+        "真实画布拖拽、缩放、组内关系、各类型节点几何、交互性与全窗口逐项验收仍须独立执行。",
+        "本次仅隔离单元/同进程专项；未闭合全部条款、GUI、原生安装、CLI/MCP、真人审批或真实供应商，历史覆盖仅作追溯。"
+      ],
+      "receipt": "docs/spec-evidence/7bd85f6fcac3-20261229063738368/receipt.json"
+    },
+    "docs/NODE_COLOR_SPEC.md": {
+      "implementation": "partial",
+      "verificationLayers": [
+        "unit"
+      ],
+      "tests": [
+        {
+          "path": "test/node-color-spec.test.ts",
+          "name": "节点颜色规范 所有节点身份色均与规范文件中登记的颜色一致，包括历史 ID"
+        },
+        {
+          "path": "test/node-color-spec.test.ts",
+          "name": "节点颜色规范 六大分类使用规范主色，每个可创建节点都有唯一展示分类"
+        }
+      ],
+      "gaps": [
+        "未重新逐档视口测实际颜色与状态、可辨识性、对比和各种视觉材质。",
+        "本次仅隔离单元/同进程专项；未闭合全部条款、GUI、原生安装、CLI/MCP、真人审批或真实供应商，历史覆盖仅作追溯。"
+      ],
+      "receipt": "docs/spec-evidence/7bd85f6fcac3-20261229063738368/receipt.json"
+    },
+    "docs/NODE_COMPLIANCE_MATRIX.md": {
+      "implementation": "partial",
+      "verificationLayers": [
+        "unit"
+      ],
+      "tests": [
+        {
+          "path": "test/compliance-matrix-doc.test.ts",
+          "name": "NODE_COMPLIANCE_MATRIX · 文档端口与注册契约一致 至少解析出 15 个节点行（解析本身失效也要被发现）"
+        },
+        {
+          "path": "test/compliance-matrix-doc.test.ts",
+          "name": "NODE_COMPLIANCE_MATRIX · 文档端口与注册契约一致 每个可创建节点在表里都有一行"
+        },
+        {
+          "path": "test/compliance-matrix-doc.test.ts",
+          "name": "NODE_COMPLIANCE_MATRIX · 文档端口与注册契约一致 文档中每一处「N 个可创建节点」计数均与注册表实际数量一致"
+        },
+        {
+          "path": "test/compliance-matrix-doc.test.ts",
+          "name": "NODE_COMPLIANCE_MATRIX · 文档端口与注册契约一致 每个 creatable=false 的注册节点都列入历史节点表，主表结论为退役"
+        },
+        {
+          "path": "test/compliance-matrix-doc.test.ts",
+          "name": "NODE_COMPLIANCE_MATRIX · 文档端口与注册契约一致 历史节点表列出的类型确实全部不可创建（或已不再注册）"
+        }
+      ],
+      "gaps": [
+        "表解析与注册契约不证明每节点正常和异常运行、真实安装或所有供应商。",
+        "本次仅隔离单元/同进程专项；未闭合全部条款、GUI、原生安装、CLI/MCP、真人审批或真实供应商，历史覆盖仅作追溯。"
+      ],
+      "receipt": "docs/spec-evidence/7bd85f6fcac3-20261229063738368/receipt.json"
+    },
+    "docs/NODE_OVERVIEW_PANEL_STANDARD.md": {
+      "implementation": "partial",
+      "verificationLayers": [
+        "unit"
+      ],
+      "tests": [
+        {
+          "path": "test/node-contract-panel.test.ts",
+          "name": "节点详情面板 对话节点不再被排除，所有有 Spec 的节点都可查看真实输入输出"
+        },
+        {
+          "path": "test/node-contract-panel.test.ts",
+          "name": "节点详情面板 在输入输出页提供未连线测试，而不是把测试入口藏在运行页"
+        },
+        {
+          "path": "test/node-contract-panel.test.ts",
+          "name": "节点详情面板 tab 固定为概览→输入输出→设置→运行，协作 tab 覆盖全部 Agent 系节点"
+        },
+        {
+          "path": "test/node-contract-panel.test.ts",
+          "name": "节点详情面板 详情侧栏在点击面板外时关闭，而不会拦截侧栏内控件"
+        }
+      ],
+      "gaps": [
+        "未实测网格宽高、字体、视觉、各窗口宽度、滚到末端和真实指针关闭；来源是当前源码与单元。",
+        "本次仅隔离单元/同进程专项；未闭合全部条款、GUI、原生安装、CLI/MCP、真人审批或真实供应商，历史覆盖仅作追溯。"
+      ],
+      "receipt": "docs/spec-evidence/7bd85f6fcac3-20261229063738368/receipt.json"
+    },
+    "docs/NODE_REFERENCE_SPEC.md": {
+      "implementation": "partial",
+      "verificationLayers": [
+        "unit"
+      ],
+      "tests": [
+        {
+          "path": "test/reference-layout.test.ts",
+          "name": "single-row references keeps a single source marker compact and media proportional"
+        },
+        {
+          "path": "test/reference-layout.test.ts",
+          "name": "single-row references reserves the overflow counter before selecting complete media"
+        },
+        {
+          "path": "test/reference-layout.test.ts",
+          "name": "single-row references fits mixed references and preserves the leading input order"
+        },
+        {
+          "path": "test/reference-identity.test.ts",
+          "name": "compact reference source identity uses the real source number and preserves full numbers beyond two digits"
+        },
+        {
+          "path": "test/reference-identity.test.ts",
+          "name": "compact reference source identity distinguishes file/audio/schema-identified voice references without guessing titles"
+        },
+        {
+          "path": "test/reference-port-order.test.ts",
+          "name": "真实多图接入与提交 两批 A/B+C/D；显式上移；图卡预览、实际请求及普通模板重插一致"
+        },
+        {
+          "path": "test/reference-port-order.test.ts",
+          "name": "真实多图接入与提交 旧图冲突编号及未标号边采用历史实际顺序；旧图只读无改动、追加 E 及撤销不改变其他口"
+        },
+        {
+          "path": "test/reference-port-order.test.ts",
+          "name": "真实多图接入与提交 筛选普通模板时，已绑定的 iterationProvenance 视觉箭头不变为数据边"
+        }
+      ],
+      "gaps": [
+        "jsdom 与合成执行器，不证明真实窗口 hover Portal、媒体播放、复制触及和所有节点裁剪状态。",
+        "本次仅隔离单元/同进程专项；未闭合全部条款、GUI、原生安装、CLI/MCP、真人审批或真实供应商，历史覆盖仅作追溯。"
+      ],
+      "receipt": "docs/spec-evidence/7bd85f6fcac3-20261229063738368/receipt.json"
+    },
+    "docs/STORYBOARD_TABLE_STANDARD.md": {
+      "implementation": "partial",
+      "verificationLayers": [
+        "unit"
+      ],
+      "tests": [
+        {
+          "path": "test/storyboard-editor.test.ts",
+          "name": "storyboard-editor · 逐镜编辑数据模型 保留自定义标题并合并不同记录字段，内部 ID 不作为列显示"
+        },
+        {
+          "path": "test/storyboard-editor.test.ts",
+          "name": "storyboard-editor · 逐镜编辑数据模型 编辑只更新目标镜头且不就地修改旧数据"
+        },
+        {
+          "path": "test/storyboard-editor.test.ts",
+          "name": "storyboard-editor · 逐镜编辑数据模型 排序、边界保护和删除都保持分镜数据可序列化"
+        },
+        {
+          "path": "test/storyboard-editor.test.ts",
+          "name": "storyboard-editor · 逐镜编辑数据模型 逐镜编辑往返保留镜头上的额外字段"
+        },
+        {
+          "path": "test/storyboard-editor.test.ts",
+          "name": "storyboard-editor · 逐镜编辑数据模型 表格字段编辑可更新任意扩展字段并保留分镜其它数据"
+        },
+        {
+          "path": "test/node-ui-standard-spec.test.ts",
+          "name": "BL-31 NODE_UI_STANDARD v3：单一现行版与数值真值表 §27 与分镜板/轨道线尺寸令牌一致"
+        }
+      ],
+      "gaps": [
+        "未实测实际表格拖动、换行、最后单元格键盘焦点、双向滚动、恢复自动后原生保存重开。",
+        "本次仅隔离单元/同进程专项；未闭合全部条款、GUI、原生安装、CLI/MCP、真人审批或真实供应商，历史覆盖仅作追溯。"
+      ],
+      "receipt": "docs/spec-evidence/7bd85f6fcac3-20261229063738368/receipt.json"
+    },
+    "docs/UI_DARK_COLOR_STANDARD.md": {
+      "implementation": "partial",
+      "verificationLayers": [
+        "unit"
+      ],
+      "tests": [
+        {
+          "path": "test/canvas-dark-theme.test.ts",
+          "name": "canvas theme keeps the canvas on dark mode and removes the theme-switch control"
+        },
+        {
+          "path": "test/canvas-dark-theme.test.ts",
+          "name": "canvas theme does not ship light-theme overrides in any renderer stylesheet"
+        }
+      ],
+      "gaps": [
+        "未逐组件实测整套颜色 token、视觉对比度、资源详情、浮窗、禁用和错误态，不能称全站视觉验收。",
+        "本次仅隔离单元/同进程专项；未闭合全部条款、GUI、原生安装、CLI/MCP、真人审批或真实供应商，历史覆盖仅作追溯。"
+      ],
+      "receipt": "docs/spec-evidence/7bd85f6fcac3-20261229063738368/receipt.json"
+    },
+    "docs/UI_ICON_SYSTEM.md": {
+      "implementation": "partial",
+      "verificationLayers": [
+        "unit"
+      ],
+      "tests": [
+        {
+          "path": "test/icon-system.test.ts",
+          "name": "UI 图标系统 保留每个节点类别和多选操作需要的统一图标"
+        },
+        {
+          "path": "test/icon-system.test.ts",
+          "name": "UI 图标系统 不允许图标注册表出现重复名称"
+        },
+        {
+          "path": "test/icon-system.test.ts",
+          "name": "UI 图标系统 节点身份图标各自独立：声音 6 个、AI 5 个、循环不再复用 grid"
+        },
+        {
+          "path": "test/icon-system.test.ts",
+          "name": "UI 图标系统 所有可创建节点引用的图标都存在于 PATHS/ICON_NAMES"
+        }
+      ],
+      "gaps": [
+        "未实测图标具体几何、像素对齐、不同背景/状态的视觉辨识及主题对比。",
+        "本次仅隔离单元/同进程专项；未闭合全部条款、GUI、原生安装、CLI/MCP、真人审批或真实供应商，历史覆盖仅作追溯。"
+      ],
+      "receipt": "docs/spec-evidence/7bd85f6fcac3-20261229063738368/receipt.json"
+    },
+    "docs/VIDU_CLI_PARAMETERS.md": {
+      "implementation": "partial",
+      "verificationLayers": [
+        "unit"
+      ],
+      "tests": [
+        {
+          "path": "test/vidu-cli.test.ts",
+          "name": "Vidu CLI task contract Q4 reference video sends image references and supports 1–16 second durations"
+        },
+        {
+          "path": "test/vidu-cli.test.ts",
+          "name": "Vidu CLI task contract Q3 first/last frame uses ordered images, Q3 model and required transition"
+        },
+        {
+          "path": "test/vidu-cli.test.ts",
+          "name": "Vidu CLI task contract rejects mode/model substitution and invalid resolutions, duration, and reference counts"
+        },
+        {
+          "path": "test/vidu-cli.test.ts",
+          "name": "Vidu CLI task contract maps Q4 to reference/single frame (never two frames) and preserves all four Q3 operations"
+        },
+        {
+          "path": "test/vidu-cli.test.ts",
+          "name": "Vidu v0.2.47 model-specific constraints keeps the 3.1 image/video binding distinct and never truncates direct image references"
+        },
+        {
+          "path": "test/vidu-cli.test.ts",
+          "name": "Vidu v0.2.47 model-specific constraints defaults to PNG, rejects incompatible output roles and never silently substitutes a GIF preset"
+        },
+        {
+          "path": "test/vidu-cli.test.ts",
+          "name": "Vidu v0.2.47 model-specific constraints sends false for optional generated audio but never conflates this field with reference audio"
+        }
+      ],
+      "gaps": [
+        "未调官方发布入口或真实 Vidu 管线及当前账号、费用、队列、原生 CLI 实测；不升级历史 v0.2.47 官方版本事实。",
+        "本次仅隔离单元/同进程专项；未闭合全部条款、GUI、原生安装、CLI/MCP、真人审批或真实供应商，历史覆盖仅作追溯。"
+      ],
+      "receipt": "docs/spec-evidence/7bd85f6fcac3-20261229063738368/receipt.json"
+    },
+    "docs/local-agent-access/65-AGENT-PARITY-IRON-RULE.md": {
+      "implementation": "partial",
+      "verificationLayers": [
+        "unit"
+      ],
+      "tests": [
+        {
+          "path": "test/local-agent-parity.test.ts",
+          "name": "CLI / MCP 目录派生 MCP 工具名唯一且符合 MCP 命名规则"
+        },
+        {
+          "path": "test/local-agent-parity.test.ts",
+          "name": "CLI / MCP 目录派生 CLI 命令不会被保留子命令遮蔽，status 别名只指向 app.status"
+        },
+        {
+          "path": "test/local-agent-parity.test.ts",
+          "name": "CLI / MCP 目录派生 每个操作都有唯一 effect 与可读描述（目录不是空壳）"
+        },
+        {
+          "path": "test/local-agent-parity.test.ts",
+          "name": "运行时目录与 Registry 一致 capability.list 返回的操作目录与 Registry 完全相同（含顺序）"
+        },
+        {
+          "path": "test/local-agent-parity.test.ts",
+          "name": "运行时目录与 Registry 一致 node.type.list 覆盖全部 Active 节点并给出逐动作状态与证据"
+        }
+      ],
+      "gaps": [
+        "本铁律的全业务变化覆盖与原生桌面分层验收不得只凭目录宣称；本次还要保留实际 Windows 三入口回归和独立真人批准门禁。",
+        "本次仅隔离单元/同进程专项；未闭合全部条款、GUI、原生安装、CLI/MCP、真人审批或真实供应商，历史覆盖仅作追溯。"
+      ],
+      "receipt": "docs/spec-evidence/7bd85f6fcac3-20261229063738368/receipt.json"
     }
   },
   "migrations": {}
