@@ -18,45 +18,143 @@ jobs:
       CANVAS_OWNER: '1'
     steps:
       - uses: actions/checkout@v4
+        id: checkout
         with:
           fetch-depth: 0
       - uses: pnpm/action-setup@v4
+        id: pnpm_setup
         with:
           run_install: false
       - uses: actions/setup-node@v4
+        id: node_setup
         with:
           node-version: 22
           cache: pnpm
       - name: Install pinned dependencies
+        id: dependencies
         run: pnpm install --frozen-lockfile
       - name: Prepare verified FFmpeg and FFprobe
+        id: media_tools
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $zip = Join-Path $env:RUNNER_TEMP 'ffmpeg-7.1.1.zip'
+          # Inspect every native command's exit code ourselves; a failed curl
+          # transport must reach the verified fallback instead of aborting early.
+          $PSNativeCommandUseErrorActionPreference = $false
+          New-Item -ItemType Directory -Force qa/background-native | Out-Null
+          # Microsoft WinGet Gyan.FFmpeg.Essentials 7.1.1 and the existing V2
+          # workflow pin these exact bytes. The asset ID is the official GitHub
+          # release's uploaded ZIP (92,234,348 bytes); do not trust an alternative
+          # checksum, substitute a version, or use an unverified preinstalled binary.
+          $expected = '04861D3339C5EBE38B56C19A15CF2C0CC97F5DE4FA8910E4D47E5E6404E4A2D4'
+          $expectedBytes = 92234348
+          $routes = @(
+            @{ name = 'official-asset-api'; url = 'https://api.github.com/repos/GyanD/codexffmpeg/releases/assets/236740574' },
+            @{ name = 'official-release-url'; url = 'https://github.com/GyanD/codexffmpeg/releases/download/7.1.1/ffmpeg-7.1.1-essentials_build.zip' }
+          )
           $folder = Join-Path $env:RUNNER_TEMP 'canvas-media-tools'
-          Invoke-WebRequest -Uri 'https://github.com/GyanD/codexffmpeg/releases/download/ffmpeg-7.1.1/ffmpeg-7.1.1-essentials_build.zip' -OutFile $zip
-          if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne '04861D3339C5EBE38B56C19A15CF2C0CC97F5DE4FA8910E4D47E5E6404E4A2D4') { throw 'CI_MEDIA_ARCHIVE_DIGEST_MISMATCH' }
-          Expand-Archive -Path $zip -DestinationPath $folder
-          $bin = Join-Path $folder 'ffmpeg-7.1.1-essentials_build/bin'
-          foreach ($name in 'ffmpeg', 'ffprobe') {
-            $log = & (Join-Path $bin "$name.exe") -version
-            if ($LASTEXITCODE -ne 0 -or $log[0] -notmatch "^$name version 7\.1\.1(?:-|\s)") { throw "CI_MEDIA_VERSION_MISMATCH:$name" }
+          $receipt = [ordered]@{
+            candidateSha = $env:GITHUB_SHA
+            expectedSha256 = $expected
+            expectedBytes = $expectedBytes
+            stage = 'download'
+            archiveVerified = $false
+            toolsVerified = $false
+            attempts = @()
+            tools = @()
+            outcome = 'failed'
           }
-          $bin | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+          try {
+            $zip = $null
+            foreach ($route in $routes) {
+              $target = Join-Path $env:RUNNER_TEMP ("ffmpeg-7.1.1-" + $route.name + '.zip')
+              $curlArgs = @('--fail', '--location', '--silent', '--show-error', '--proto', '=https', '--proto-redir', '=https', '--connect-timeout', '15', '--max-time', '150', '--retry', '1', '--retry-max-time', '160', '--header', 'Accept: application/octet-stream', '--header', 'User-Agent: FreeCreation-QA', '--output', $target, '--write-out', '%{http_code}', $route.url)
+              $attempt = [ordered]@{ route = $route.name; outcome = 'download-failed'; httpStatus = $null; curlExit = $null; bytes = $null; sha256 = $null }
+              # No credential headers, signed redirect URLs, or temporary paths are saved.
+              $status = & curl.exe @curlArgs 2>$null
+              $attempt.curlExit = $LASTEXITCODE
+              if ("$status" -match '^\d{3}$') { $attempt.httpStatus = [int]$status }
+              if ($attempt.curlExit -eq 0 -and (Test-Path -LiteralPath $target -PathType Leaf)) {
+                $attempt.bytes = (Get-Item -LiteralPath $target).Length
+                $attempt.sha256 = (Get-FileHash -LiteralPath $target -Algorithm SHA256).Hash
+                if ($attempt.bytes -eq $expectedBytes -and $attempt.sha256 -eq $expected) {
+                  $attempt.outcome = 'verified'
+                  $zip = $target
+                } else { $attempt.outcome = 'archive-mismatch' }
+              }
+              $receipt.attempts += [pscustomobject]$attempt
+              Write-Host ("CI_MEDIA_DOWNLOAD " + ($attempt | ConvertTo-Json -Compress))
+              if ($zip) { break }
+            }
+            if (-not $zip) { throw 'CI_MEDIA_ARCHIVE_UNAVAILABLE_OR_DIGEST_MISMATCH' }
+            $receipt.archiveVerified = $true
+            $receipt.stage = 'expand'
+            Expand-Archive -LiteralPath $zip -DestinationPath $folder
+            $bin = Join-Path $folder 'ffmpeg-7.1.1-essentials_build/bin'
+            $receipt.stage = 'version-check'
+            foreach ($name in 'ffmpeg', 'ffprobe') {
+              $log = & (Join-Path $bin "$name.exe") -version
+              $exitCode = $LASTEXITCODE
+              $verified = $exitCode -eq 0 -and $log[0] -match "^$name version 7\.1\.1(?:-|\s)"
+              $receipt.tools += [pscustomobject]@{ name = $name; exitCode = $exitCode; exactVersion = $verified }
+              if (-not $verified) { throw "CI_MEDIA_VERSION_MISMATCH:$name" }
+            }
+            $receipt.toolsVerified = $true
+            $bin | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+            $receipt.stage = 'complete'
+            $receipt.outcome = 'passed'
+          } finally {
+            $receipt | ConvertTo-Json -Depth 8 | Set-Content qa/background-native/media-preflight.json -Encoding utf8
+          }
       - name: Build exact personal QA desktop app
+        id: qa_build
         run: pnpm build:qa
       - name: Verify loopback fixture protocol
+        id: fixture
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force qa/background-native | Out-Null
           node scripts/acceptance/project-switch-background-all-e2e.cjs --fixture-self-test 2>&1 | Tee-Object qa/background-native/fixture-self-test.log
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Actual native Windows UI with loopback supplier and real SQLite
+        id: native_test
         shell: pwsh
         run: |
           node scripts/acceptance/project-switch-background-all-e2e.cjs 2>&1 | Tee-Object qa/background-native/native.log
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      # Record runner step outcomes even if media preparation or any earlier
+      # prerequisite fails. A skipped native step is not product acceptance.
+      - name: Write prerequisite and native-step receipt
+        if: always()
+        shell: pwsh
+        env:
+          CHECKOUT_RESULT: ${{ steps.checkout.outcome }}
+          PNPM_RESULT: ${{ steps.pnpm_setup.outcome }}
+          NODE_RESULT: ${{ steps.node_setup.outcome }}
+          DEPS_RESULT: ${{ steps.dependencies.outcome }}
+          MEDIA_RESULT: ${{ steps.media_tools.outcome }}
+          BUILD_RESULT: ${{ steps.qa_build.outcome }}
+          FIXTURE_RESULT: ${{ steps.fixture.outcome }}
+          NATIVE_RESULT: ${{ steps.native_test.outcome }}
+        run: |
+          New-Item -ItemType Directory -Force qa/background-native | Out-Null
+          $nativeStarted = $env:NATIVE_RESULT -in @('success', 'failure', 'cancelled')
+          $receipt = [ordered]@{
+            candidateSha = $env:GITHUB_SHA
+            runnerOS = $env:RUNNER_OS
+            checkout = $env:CHECKOUT_RESULT
+            pnpmSetup = $env:PNPM_RESULT
+            nodeSetup = $env:NODE_RESULT
+            dependencies = $env:DEPS_RESULT
+            mediaTools = $env:MEDIA_RESULT
+            qaBuild = $env:BUILD_RESULT
+            fixtureSelfTest = $env:FIXTURE_RESULT
+            nativeStepStarted = $nativeStarted
+            nativeStepOutcome = $env:NATIVE_RESULT
+            nativeProductReceiptPresent = (Test-Path -LiteralPath qa/background-native/receipt.json -PathType Leaf)
+            note = 'This is prerequisite/step evidence, not product acceptance. Read the exact-SHA product receipt and all five case outcomes; an absent receipt or skipped step is not a pass.'
+          }
+          $receipt | ConvertTo-Json -Depth 4 | Set-Content qa/background-native/preflight-receipt.json -Encoding utf8
       - name: Preserve native result receipts and synthetic-only screenshots
         if: always()
         uses: actions/upload-artifact@v4
@@ -64,6 +162,8 @@ jobs:
           name: background-native-${{ github.sha }}
           path: |
             qa/background-native/receipt.json
+            qa/background-native/preflight-receipt.json
+            qa/background-native/media-preflight.json
             qa/background-native/*.log
             qa/background-native/*.png
           if-no-files-found: error
