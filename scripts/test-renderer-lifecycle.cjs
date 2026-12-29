@@ -218,7 +218,7 @@ async function main() {
     await page.locator('.chat-float [aria-label="编辑"]').first().click({ force: true })
     const edit = page.locator('.chat-float-edit textarea')
     await edit.fill('draft-for-chatA')
-    await page.locator('.chat-float-title').click()
+    await page.getByRole('button', { name: '切换历史对话', exact: true }).click()
     await page.locator('.chat-float-history-item').filter({ hasText: 'chatB' }).click()
     const chat = await page.evaluate(() => ({
       active: document.querySelector('.chat-float-title-text')?.innerText,
@@ -795,6 +795,20 @@ async function main() {
     await page.mouse.move(650, 100)
     note('B24-dock-menu-backgrounds', { ...treatment, base: black, padded: true, borderless: true, overlapOnly: true })
     if (process.argv.includes('--project-switch-only')) {
+      const stale = await page.evaluate(async () => {
+        const event = window.reloadProject
+        const origin = window.ap.getState().currentProject.id
+        const opened = [], open = window.api.openProject
+        window.api.openProject = (...args) => { opened.push(args[0]); return open(...args) }
+        try {
+          window.ap.getState().setHome()
+          event({ projectId: origin, graphVersion: 999 })
+          await Promise.resolve()
+          return { view: window.ap.getState().view, opened }
+        } finally { window.api.openProject = open }
+      })
+      note('B25-late-change-does-not-reopen-project', stale)
+      assert.deepEqual(stale, { view: 'home', opened: [] })
       assert.deepEqual(errors, {}, '项目切换期间不应出现未捕获异常')
       return
     }

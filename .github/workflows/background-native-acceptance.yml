@@ -1,0 +1,70 @@
+# Only dedicated QA branches automatically run this native fixture; no release or writes.
+name: Background generation native Windows acceptance
+on:
+  push:
+    branches:
+      - 'qa/background-native-*'
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: background-native-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  native:
+    runs-on: windows-2025
+    timeout-minutes: 35
+    env:
+      CANVAS_OWNER: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: pnpm/action-setup@v4
+        with:
+          run_install: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - name: Install pinned dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Prepare verified FFmpeg and FFprobe
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $zip = Join-Path $env:RUNNER_TEMP 'ffmpeg-7.1.1.zip'
+          $folder = Join-Path $env:RUNNER_TEMP 'canvas-media-tools'
+          Invoke-WebRequest -Uri 'https://github.com/GyanD/codexffmpeg/releases/download/ffmpeg-7.1.1/ffmpeg-7.1.1-essentials_build.zip' -OutFile $zip
+          if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne '04861D3339C5EBE38B56C19A15CF2C0CC97F5DE4FA8910E4D47E5E6404E4A2D4') { throw 'CI_MEDIA_ARCHIVE_DIGEST_MISMATCH' }
+          Expand-Archive -Path $zip -DestinationPath $folder
+          $bin = Join-Path $folder 'ffmpeg-7.1.1-essentials_build/bin'
+          foreach ($name in 'ffmpeg', 'ffprobe') {
+            $log = & (Join-Path $bin "$name.exe") -version
+            if ($LASTEXITCODE -ne 0 -or $log[0] -notmatch "^$name version 7\.1\.1(?:-|\s)") { throw "CI_MEDIA_VERSION_MISMATCH:$name" }
+          }
+          $bin | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+      - name: Build exact personal QA desktop app
+        run: pnpm build:qa
+      - name: Verify loopback fixture protocol
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force qa/background-native | Out-Null
+          node scripts/acceptance/project-switch-background-all-e2e.cjs --fixture-self-test 2>&1 | Tee-Object qa/background-native/fixture-self-test.log
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Actual native Windows UI with loopback supplier and real SQLite
+        shell: pwsh
+        run: |
+          node scripts/acceptance/project-switch-background-all-e2e.cjs 2>&1 | Tee-Object qa/background-native/native.log
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Preserve native result receipts and synthetic-only screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: background-native-${{ github.sha }}
+          path: |
+            qa/background-native/receipt.json
+            qa/background-native/*.log
+            qa/background-native/*.png
+          if-no-files-found: error
+          retention-days: 14

@@ -449,7 +449,7 @@
       "external": [
         "project.open"
       ],
-      "note": "画布切换先完成保存与生图交接。CLI/MCP 的 project.open 等待同一个桌面宿主确认。"
+      "note": "CLI/MCP 的 project.open 与 GUI 共用保存和项目内单节点生成交接；后台队列按原项目/节点/运行重新核对占用。未完成输入交互、Pi 授权或受控流程仍要求原画布。"
     },
     "ipc.project.save": {
       "label": "保存项目",
@@ -525,7 +525,7 @@
       "external": [
         "project.close"
       ],
-      "note": "保存并关闭当前画布回到项目列表。GUI 与 CLI/MCP 共用保存和交接屏障，已交接独立生图继续运行。"
+      "note": "保存并关闭当前画布回到项目列表。GUI 与 CLI/MCP 共用保存和交接屏障，已交接的独立生成任务在程序内继续，不转移受控流程，不表示应用退出后仍可运行。"
     },
     "ipc.project.export": {
       "label": "导出项目",

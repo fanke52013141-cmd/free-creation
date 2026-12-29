@@ -357,8 +357,9 @@ export function registerProjectIpc(watcher?: ProjectFileWatcher): void {
             })
             return ok(null)
           }
-          if (input.backgroundImage === true) watcher?.notifyExternalWrite()
-          else watcher?.notifySelfSave(result.graphVersion, input.id, generation)
+          if (input.backgroundGeneration === true || input.backgroundImage === true) {
+            if (watcher?.activeProjectId === input.id) watcher.notifyExternalWrite()
+          } else watcher?.notifySelfSave(result.graphVersion, input.id, generation)
           emitDomainEvent('project.save.completed', '项目保存完成', {
             context,
             status: 'success',
