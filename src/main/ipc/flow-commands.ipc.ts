@@ -39,6 +39,9 @@ export function registerFlowCommandsIpc(
 ): FlowCommandLedger {
   const ledger = new FlowCommandLedger(getDb(), openProject)
   let activeProjectId: string | null = null
+  // A reopened canvas with the same ID is not the same attachment. A queued
+  // reservation may survive that boundary, but only for a saved target.
+  let activeProjectEpoch = 0
   let attachedSession = (): boolean => true
   const isActive = (projectId: string): boolean =>
     activeProjectId === projectId && attachedSession() && businessOperationAllowed()
@@ -151,15 +154,30 @@ export function registerFlowCommandsIpc(
   // and to every window created later. At crash time only the window that is
   // still the registered target marks pending commands unknown — a replaced
   // window dying late must not disturb the live session.
+  // The visible project is still required to reserve. Admission rechecks the live
+  // ledger (including ownership acquired while queued); no command/grant is created.
+  const queuedManual = new Map<string, {
+    owner: BrowserWindow
+    allowed: () => boolean
+    projectEpoch: number
+    persistedTarget: boolean
+  }>()
+  function forgetQueue(source: BrowserWindow): void {
+    for (const [key, ticket] of queuedManual) if (ticket.owner === source) queuedManual.delete(key)
+  }
   const onRendererLost = (source: BrowserWindow): void => {
+    forgetQueue(source)
     if (window() !== source) return
     recover('renderer-lost', () => ledger.loseRenderer())
   }
+  function watchRenderer(owner: BrowserWindow): void {
+    owner.webContents.on('render-process-gone', () => onRendererLost(owner))
+    owner.webContents.on('destroyed', () => forgetQueue(owner))
+    owner.webContents.on('did-navigate', () => forgetQueue(owner))
+  }
   const initial = window()
-  initial?.webContents.on('render-process-gone', () => onRendererLost(initial))
-  app.on('browser-window-created', (_event, created) =>
-    created.webContents.on('render-process-gone', () => onRendererLost(created))
-  )
+  if (initial) watchRenderer(initial)
+  app.on('browser-window-created', (_event, created) => watchRenderer(created))
   recover('startup', () => ledger.recoverAbandoned())
   function handle<T extends { projectId: string; commandId?: string; nodeId?: string }, R>(
     channel: string,
@@ -210,10 +228,7 @@ export function registerFlowCommandsIpc(
       try {
         if (!authorized) throw new FlowCommandError('FLOW_SENDER_REJECTED', 'authorize')
         if (!parsed.success) throw new FlowCommandError('FLOW_INPUT_INVALID', 'validation')
-        if (
-          ['prepare', 'dispatch', 'admission', 'manual-occupancy'].includes(phase) &&
-          !isActive(parsed.data.projectId)
-        )
+        if (['prepare', 'dispatch', 'admission'].includes(phase) && !isActive(parsed.data.projectId))
           throw new FlowCommandError('FLOW_PROJECT_INACTIVE', 'active-project')
         const data = run(parsed.data)
         const result = data as { state?: string; outputRefs?: Array<{ versionId: string }> } | null
@@ -268,11 +283,15 @@ export function registerFlowCommandsIpc(
     )
       throw new FlowCommandError('FLOW_STORAGE_FAILED', 'active-project')
     attachedSession = captureBusinessOperation()
+    if (activeProjectId !== input.projectId) activeProjectEpoch += 1
     activeProjectId = input.projectId
     return null
   })
   handle(IPC.flowCommands.detach, 'canvas-detach', FlowCanvasSchema, (input) => {
-    if (activeProjectId === input.projectId) activeProjectId = null
+    if (activeProjectId === input.projectId) {
+      activeProjectEpoch += 1
+      activeProjectId = null
+    }
     return null
   })
   handle(IPC.flowCommands.prepare, 'prepare', NodeExecuteCommandSchema, (input) => {
@@ -285,7 +304,35 @@ export function registerFlowCommandsIpc(
     return null
   })
   handle(IPC.flowCommands.availability, 'manual-occupancy', NodeAvailabilitySchema, (input) => {
+    const { projectId, nodeId, queuedRun } = input
+    const key = queuedRun && JSON.stringify([projectId, nodeId, queuedRun.runId])
+    const owner = window()!
+    if (key && queuedRun?.phase !== 'reserve') {
+      const ticket = queuedManual.get(key)
+      if (!ticket || ticket.owner !== owner)
+        throw new FlowCommandError('FLOW_LEASE_REJECTED', 'manual-occupancy')
+      queuedManual.delete(key) // exactly one admission, including a denied recheck
+      if (queuedRun?.phase === 'release') return null
+      if (!ticket.allowed() || !businessOperationAllowed())
+        throw new FlowCommandError('FLOW_LEASE_REJECTED', 'manual-occupancy')
+      const mustCheckPersistedTarget = ticket.persistedTarget ||
+        ticket.projectEpoch !== activeProjectEpoch || !isActive(projectId)
+      if (mustCheckPersistedTarget && !openProject(projectId)?.nodes.some((node) => node.id === nodeId))
+        throw new FlowCommandError('FLOW_NODE_MISSING', 'manual-occupancy')
+    } else {
+      if (!isActive(projectId)) throw new FlowCommandError('FLOW_PROJECT_INACTIVE', 'active-project')
+      if (key && (queuedManual.has(key) || queuedManual.size >= 2048))
+        throw new FlowCommandError('FLOW_LEASE_REJECTED', 'manual-occupancy')
+    }
     ledger.assertNodeAvailable(input)
+    if (key && queuedRun?.phase === 'reserve') {
+      queuedManual.set(key, {
+        owner,
+        allowed: captureBusinessOperation(),
+        projectEpoch: activeProjectEpoch,
+        persistedTarget: openProject(projectId)?.nodes.some((node) => node.id === nodeId) === true
+      })
+    }
     return null
   })
   handle(IPC.flowCommands.dispatch, 'dispatch', NodeExecuteCommandSchema, (input) => {

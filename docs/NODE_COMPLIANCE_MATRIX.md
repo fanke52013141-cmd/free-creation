@@ -3,7 +3,7 @@
 > status: active
 > last-verified: 2026-12-29
 > verification-scope: 当前注册契约和合规矩阵：可建/退役行、实际数量和端口文档门禁；仅当前候选具名单元/同进程回归，其余范围开放（见证据索引 gaps）。
-> baseline-commit: 00356d9284f08cbc7d27e40d172b295962e62ae0
+> baseline-commit: 7bd85f6fcac3c97f111c35601c3564f141177ee8
 > verification-evidence: [当前候选具名断言及缺口索引](spec-inventory.json)（旧凭据见索引 legacy）
 > 早期审计基线：`f519ac3` · 2026-08-31。详细审计、连线关系和参考项目差异见 [NODE_PROTOCOL_AUDIT_2026_08_31.md](./NODE_PROTOCOL_AUDIT_2026_08_31.md)。
 

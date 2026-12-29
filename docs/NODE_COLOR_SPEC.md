@@ -2,7 +2,7 @@
 
 > status: active
 > last-verified: 2026-12-29
-> baseline-commit: 00356d9284f08cbc7d27e40d172b295962e62ae0
+> baseline-commit: 7bd85f6fcac3c97f111c35601c3564f141177ee8
 > verification-evidence: [当前候选具名断言及缺口索引](spec-inventory.json)（旧凭据见索引 legacy）
 > verification-scope: 规范色板逐注册 ID/历史 ID 一致，六类主色及创建分类唯一；仅当前候选具名单元/同进程回归，其余范围开放（见证据索引 gaps）。
 

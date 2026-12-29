@@ -437,6 +437,18 @@ describe('G01-G05/G08 真实 Git 规范维护反例', () => {
       expect(denied.output).toContain('缺结构化证据')
     }
   })
+  it('G05 an object present only in a developer clone cannot be a current baseline', () => {
+    const denied = runSpecGate({}, (root) => {
+      const tree = fixtureGit(root, 'rev-parse', 'HEAD^{tree}')
+      const orphan = fixtureGit(root, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@invalid',
+        'commit-tree', tree, '-m', 'unpublished local baseline')
+      expect(fixtureGit(root, 'cat-file', '-t', orphan)).toBe('commit')
+      writeFixture(root, nested, original.replace('> status: active', '> status: active\n> baseline-commit: ' + orphan))
+    }, ['--list'])
+    expect(denied.status).toBe(1)
+    expect(denied.output).toContain('baseline-commit 不在当前候选历史')
+    expect(denied.output).toContain('"baselineStatus": "outside-history"')
+  })
   it('G02 missing status on pre-existing SPEC fails, G03 impossible UTC date fails', () => {
     const missing = runSpecGate({ 'OLD_SPEC.md': '# Missing status\n> last-verified: ' + today })
     expect(missing.status).toBe(1)

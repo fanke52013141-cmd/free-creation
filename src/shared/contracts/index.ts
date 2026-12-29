@@ -657,8 +657,10 @@ export interface RenameProjectInput {
 
 export interface SaveProjectInput {
   id: string
-  /** Detached execution writes can race a project reopening in the same renderer. */
+  /** Old image-only clients use the same scoped notification semantics. */
   backgroundImage?: true
+  /** Detached execution writes can race a project reopening in the same renderer. */
+  backgroundGeneration?: true
   tldrawSnapshot?: unknown
   graph?: { nodes: unknown[]; edges: unknown[]; groups: unknown[] }
   /**

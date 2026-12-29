@@ -2,7 +2,7 @@
 
 > status: active
 > last-verified: 2026-12-29
-> baseline-commit: 00356d9284f08cbc7d27e40d172b295962e62ae0
+> baseline-commit: 7bd85f6fcac3c97f111c35601c3564f141177ee8
 > verification-evidence: [当前候选具名断言及缺口索引](docs/spec-inventory.json)（旧凭据见索引 legacy）
 > verification-scope: 既有事件注册、脱敏、JSONL 写入与拒写降级、未完整会话；仅当前候选具名单元/同进程回归，其余范围开放（见证据索引 gaps）。
 >

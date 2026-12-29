@@ -146,6 +146,12 @@ function resolveCommit(ref) {
   if (!/^[0-9a-f]{7,40}$/.test(ref ?? '')) return null
   return tryGit('rev-parse', '--verify', `${ref}^{commit}`)?.trim() ?? null
 }
+// Resolving an object is insufficient: a local-only commit may not travel with this candidate.
+const ancestors = new Map()
+function inCandidateHistory(commit) {
+  if (!ancestors.has(commit)) ancestors.set(commit, tryGit('merge-base', '--is-ancestor', commit, 'HEAD') !== undefined)
+  return ancestors.get(commit)
+}
 const shallow = tryGit('rev-parse', '--is-shallow-repository')?.trim() === 'true'
 const baselineAvailable = resolveCommit(INITIAL_BASELINE) === INITIAL_BASELINE
 if (!baselineAvailable) fail(INVENTORY, shallow ? '浅克隆：无法核验原 active 集合；须补完整历史' : '原始评审基线 SHA 不可达')
@@ -238,9 +244,10 @@ for (const path of [...targets].sort()) {
   const verified = meta(body, 'last-verified')
   const ref = meta(body, 'baseline-commit')
   const refCommit = resolveCommit(ref)
+  const reachable = refCommit && inCandidateHistory(refCommit)
   const original = baseline.get(path)
   const unchanged = original === body
-  const row = { path, status: state ?? null, lastVerified: verified ?? null, baselineCommit: ref ?? null, baselineStatus: refCommit ? 'reachable' : (ref ? (shallow ? 'shallow-unresolved' : 'unreachable') : 'missing'), evidence: meta(body,'verification-evidence') ?? null, coverage: 'not-verified-here', legacy: Boolean(original) }
+  const row = { path, status: state ?? null, lastVerified: verified ?? null, baselineCommit: ref ?? null, baselineStatus: refCommit ? (reachable ? 'reachable' : 'outside-history') : (ref ? (shallow ? 'shallow-unresolved' : 'unreachable') : 'missing'), evidence: meta(body,'verification-evidence') ?? null, coverage: 'not-verified-here', legacy: Boolean(original) }
   rows.push(row)
   if (!state) fail(path, '缺少合法的 status')
   if (state === 'active') {
@@ -249,6 +256,7 @@ for (const path of [...targets].sort()) {
     else if (Date.parse(today) - Date.parse(verified) > 14 * DAY) fail(path, `距上次验证超过 14 天（${verified}）`)
     const sameLegacyRef = Boolean(original) && ref === meta(original,'baseline-commit')
     if (!refCommit) (sameLegacyRef ? warn : fail)(path, ref ? `${shallow ? '浅克隆：' : ''}baseline-commit 无法解析 ${ref}${sameLegacyRef ? '（原历史缺口，待补验）' : ''}` : 'baseline-commit 缺失（历史缺口须登记）')
+    else if (!reachable) (sameLegacyRef ? warn : fail)(path, `baseline-commit 不在当前候选历史：${ref}`)
     const ev = meta(body,'verification-evidence')
     if (!ev) (original && ev === meta(original,'verification-evidence') ? warn : fail)(path, 'verification-evidence 缺失')
     else if (!ev.includes('](')) localLink(path, ev, (m) => fail(path, `verification-evidence ${m}`))

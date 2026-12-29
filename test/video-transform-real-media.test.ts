@@ -585,11 +585,23 @@ describe.skipIf(!toolsReady)('真实 FFmpeg 媒体处理器', () => {
   })
 })
 
-describe.skipIf(toolsReady)('本机缺少 FFmpeg/FFprobe 时跳过真实媒体验收', () => {
+describe('缺少 FFmpeg/FFprobe 的真实能力探测', () => {
   it('给出可操作的缺失提示', async () => {
     const { getLocalMediaCapabilities } = await import('../src/main/media/video-transform')
-    const caps = await getLocalMediaCapabilities()
-    expect(caps.ffmpeg.available).toBe(false)
-    expect(caps.ffmpeg.message).toContain('CANVAS_STUDIO_FFMPEG_PATH')
+    // Use the production executable resolver and real ENOENT, even when CI has both tools on PATH.
+    const missing = join(h.dataDir, 'absent-tools')
+    vi.stubEnv('CANVAS_STUDIO_FFMPEG_PATH', join(missing, 'ffmpeg'))
+    vi.stubEnv('CANVAS_STUDIO_FFPROBE_PATH', join(missing, 'ffprobe'))
+    vi.stubEnv('CANVAS_STUDIO_DBS_PYTHON', join(missing, 'python'))
+    try {
+      const caps = await getLocalMediaCapabilities()
+      expect(caps.ffmpeg.available).toBe(false)
+      expect(caps.ffmpeg.message).toContain('CANVAS_STUDIO_FFMPEG_PATH')
+      expect(caps.ffprobe.available).toBe(false)
+      expect(caps.ffprobe.message).toContain('未找到本机 FFprobe')
+      expect(caps.ffprobe.message).toContain('PATH')
+    } finally {
+      vi.unstubAllEnvs()
+    }
   })
 })

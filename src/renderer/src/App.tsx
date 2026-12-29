@@ -10,7 +10,7 @@ import { ConfirmDialog } from './components/ConfirmDialog'
 import { ProviderSettingsPanel } from './gateway/ProviderSettingsPanel'
 import { cancelDesktopTask, desktopOwner } from './canvas/desktop-routing'
 import { leaveCanvas } from './canvas/canvas-navigation'
-import { waitForBackgroundImageWrite } from './engine/background-image-runs'
+import { waitForBackgroundGenerationWrite } from './engine/background-image-runs'
 import { committedCanvasOpenVersion } from './canvas/agent-open-receipt'
 import { ensureCanvasSaved } from './canvas/flow-asset-actions'
 import { useEditorStore } from './stores/editor'
@@ -184,7 +184,7 @@ function Content(): React.JSX.Element {
             })
             if (!admission.ok) throw new Error('PROJECT_SWITCH_NOT_ADMITTED')
             if (before === request.projectId) return () => {}
-            await waitForBackgroundImageWrite(request.projectId)
+            await waitForBackgroundGenerationWrite(request.projectId)
             const result = await window.api.openProject(request.projectId)
             if (!result.ok || result.data?.meta.id !== request.projectId) throw new Error('PROJECT_OPEN_FAILED')
             const meta = result.data.meta

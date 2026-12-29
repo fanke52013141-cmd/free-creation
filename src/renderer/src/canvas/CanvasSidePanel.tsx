@@ -18,7 +18,7 @@ import {
 } from '../engine/run-index'
 import { guiWorkflowInputOptions } from '../stores/workflowInput'
 import { runNodeManually } from '../engine/executor'
-import { backgroundImageProjectName } from '../engine/background-image-runs'
+import { backgroundGenerationProjectName } from '../engine/background-image-runs'
 import { useResourceQueue } from '../engine/resource-queue'
 import { switchCanvasProject } from './canvas-navigation'
 import { useGatewayStore } from '../stores/gateway'
@@ -520,7 +520,7 @@ function RunsPanel({
   const [exporting, setExporting] = useState(false)
   const queue = useResourceQueue((state) => state.tasks)
   const background = queue.flatMap((task) => {
-    const projectName = task.projectId === projectId ? undefined : backgroundImageProjectName(task.projectId, task.ownerNodeId)
+    const projectName = task.projectId === projectId ? undefined : backgroundGenerationProjectName(task.projectId, task.ownerNodeId)
     return projectName ? [{ task, projectName }] : []
   })
 

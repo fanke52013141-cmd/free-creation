@@ -1790,3 +1790,11 @@ V2 重试：同一 AI 处理意图复用本地请求关联号；允许的退避�
 - CLI/MCP root completion uses the same renderer output validation, node-run diagnostics and save barrier as GUI. The projection never starts a model or tool call. Its trust boundary is the original project, node, task, wait revision and semantic revision; historical receipts do not repaint current output.
 - The external operation remains unconfirmed when the saved result cannot be independently read back; use the existing task for reconciliation. Do not log receipt contents, asset payloads or user paths. The V2 full gate's two formerly silent desktop failures report only fixed stage/check labels or numeric stack coordinates.
 - 已完成且身份匹配的原任务回读不再查询当前模型目录；仍校验节点配置和固定资产项目/版本，继续使用既有的 publication 与输出校验诊断。新执行及人工批准链路不变。
+
+### 项目后台生成：队列准入（单节点）
+
+在原项目入队、后台取得额度和取消仍走原工作流队列、节点与模型事件。排队占用凭据按项目、节点、运行及当前桌面会话隔离，只复查占用，不新增命令或供应商调用。申请、出队核对、撤回沿用主进程 `command.operation.started/completed/failed`：每次一条开始和一个终态，不记录提示词、媒体内容或凭据。断开、重载或权限失效不会授予后台新能力。覆盖见 `background-generation-admission.test.ts` 与 `agent-flow-command-ipc.test.ts`，不代替原生桌面和真实供应商验收。
+
+- V2 复核与项目后台交接：允许原请求继续写原画布，已脱离的影子实例不再获得追加计费确认，即使原项目再次打开也不例外。确认中离开原画布取消本次额外支付对话，不取消原提交；不新增收费请求、审批或诊断正文。仅通过本地模拟验证交叉条件，参见 retry-independent-card-grant.test.ts。
+
+- 原请求待核对（requiresResultCheck）的交互确认也绑定实际挂载的同一画布 editor；切走或替换实例即撤回该确认。原项目重开不复用旧确认。回归使用 loopback 模拟实际原请求确认丢失，参见 retry-reopened-card-mount.test.ts。

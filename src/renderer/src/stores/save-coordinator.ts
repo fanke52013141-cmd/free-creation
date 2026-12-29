@@ -8,6 +8,7 @@
 // ④ REVISION_CONFLICT 交给注入的 onConflict（渲染层重载），协调器停在 dirty 等 reset，
 //    绝不显示「已保存」。
 import { create } from 'zustand'
+import type { Editor } from 'tldraw'
 
 export type SavePhase = 'saved' | 'dirty' | 'saving' | 'failed' | 'paused'
 
@@ -25,6 +26,8 @@ export interface SaveCoordinatorState {
 
 export interface SaveCoordinatorDeps {
   projectId?: string
+  /** Store identity, not just a matching id, while old and new canvases mount. */
+  ownsReadyEditor?: (editor: Editor) => boolean
   getGraphVersion?: () => number
   /** Detect synchronous editor changes before tldraw dispatches its batched listener. */
   hasUncommittedDocument?: () => boolean

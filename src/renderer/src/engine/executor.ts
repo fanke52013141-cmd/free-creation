@@ -74,7 +74,8 @@ import { ownsLane, prepareIterationProjection, type IterationProjection } from '
 import { useEngineStore, issueSummary, type RunError } from './store'
 import { mergeChatReply } from '@shared/engine/chat-data'
 import { nodeLifetime } from './node-lifetime'
-import { trackBackgroundImageRun } from './background-image-runs'
+import { hasBackgroundGeneration, trackBackgroundGenerationRun } from './background-image-runs'
+import { nodeAgentSettings } from '@shared/engine/skill-agent'
 import { useEditorStore } from '../stores/editor'
 import type { IpcEnvelope } from '@shared/contracts'
 import { acquireNodeResource, hasNodeTask, useResourceQueue, withReleasedSlot } from './resource-queue'
@@ -143,8 +144,8 @@ interface RunControl {
 }
 
 interface WorkflowContext {
-  backgroundImageReady?: () => void
-  backgroundImageDetached?: () => boolean
+  backgroundGenerationReady?: () => void
+  backgroundGenerationDetached?: () => boolean
   /** Set only by a user-facing single-card run, never by CLI/MCP or a graph run. */
   chargeConfirmationNodeId?: string
   handoffStandaloneHuman?: boolean
@@ -1072,7 +1073,11 @@ async function invokeExecutor(
     ...(confirmExtraChat ? { confirmCompletedChatRegeneration: async ({ attempt, providerId, modelId }) => {
       const current = (): boolean => {
         const latest = ctx.editor.getShape<NodeCardShape>(id)
-        return !ctx.token.cancelled && (!ctx.ownsNode || ctx.ownsNode()) &&
+        // A detached editor is the original snapshot, not a new live canvas even
+        // after the user reopens the same project. The old turn cannot authorize
+        // another paid request against that shadow.
+        return !ctx.token.cancelled && !ctx.backgroundGenerationDetached?.() &&
+          (!ctx.ownsNode || ctx.ownsNode()) &&
           useAppStore.getState().currentProject?.id === ctx.projectId && !!latest &&
           latest.props.config === shape.props.config && currentNodeFingerprint(ctx.editor, latest) === original &&
           readNodeRunRecord(latest.meta.nodeRun)?.nodeExecutionId === record.nodeExecutionId
@@ -1081,7 +1086,13 @@ async function invokeExecutor(
       const allowed = await useConfirmStore.getState().confirm({
         title: '重新生成这一次？', message: '原请求已完整结束，但结果格式无效。使用 ' + providerId + ' / ' + modelId +
           ' 再发起 1 次，可能再次计费；这是本次运行的第 ' + attempt + ' 次尝试。', confirmText: '允许这一次', cancelText: '停止'
-      }, stop => ctx.token.onCancel(stop))
+      }, stop => {
+        const offCancel = ctx.token.onCancel(stop)
+        const offProject = useAppStore.subscribe(state => {
+          if (state.currentProject?.id !== ctx.projectId || ctx.backgroundGenerationDetached?.()) stop()
+        })
+        return () => { offCancel(); offProject() }
+      })
       return allowed && current()
     } } : {}),
     handoffStandaloneHuman: ctx.handoffStandaloneHuman,
@@ -1511,6 +1522,20 @@ function nodeGenerationWorkload(node: CanvasNode): import('./resource-queue').Ge
     default: return undefined
   }
 }
+// Only data-producing standalone work can outlive this canvas. Control, human
+// decisions and Pi host grants still require the original interactive project.
+function transferableGeneration(node: CanvasNode): boolean {
+  if (node.type === 'ai-process' || node.type === 'chat') {
+    try {
+      if (nodeAgentSettings(JSON.parse(String(node.params.config || '{}'))).piCapabilities) return false
+    } catch { return false }
+  }
+  return Boolean(nodeGenerationWorkload(node)) || [
+    'image-crop', 'image-split', 'video-frame', 'video-clip', 'video-depth',
+    'video-clay', 'timeline', 'sound-adjust', 'silence-trim', 'vocal-separate', 'video-audio'
+  ].includes(node.type)
+}
+
 function nodeResource(node: CanvasNode, projectId: string): string {
   if (node.type === 'speech') {
     const speech = parseSpeechConfig(String(node.params.config ?? ''))
@@ -1659,22 +1684,37 @@ async function executeNodeOnce(
   }
   setExec(ctx, node.id as TLShapeId, 'queued')
   const availabilityBridge: Partial<typeof window.api> | undefined = window.api
-  const checkAvailability = (): Promise<IpcEnvelope<null> | { ok: false }> | undefined => availabilityBridge?.checkFlowNodeAvailability?.({
+  const unavailable: IpcEnvelope<null> = { ok: false, error: { code: 'FLOW_AVAILABILITY_UNKNOWN', message: '暂时无法确认节点占用' } }
+  const checkAvailability = (phase?: 'reserve' | 'admit' | 'release'): Promise<IpcEnvelope<null>> | undefined => availabilityBridge?.checkFlowNodeAvailability?.({
+    ...(phase ? { queuedRun: { phase, runId: ctx.runId } } : {}),
     projectId: ctx.projectId, nodeId: node.id,
     ...(ctx.controlledRequestId ? { controlledRequestId: ctx.controlledRequestId } : {})
-  }).catch(() => ({ ok: false as const }))
-  // A standalone image with its own prompt needs neither an upstream execution
-  // nor a renderer input dialog, so it can transfer even while holding no slot.
-  const queuedAvailability = ctx.backgroundImageReady &&
-    ctx.initialProps?.get(node.id)?.text?.trim() && !executionPlan(ctx).incoming.get(node.id)?.length
-    ? checkAvailability()?.then((available) => {
-      if (available.ok && ownsNode() && !ctx.token.cancelled) ctx.backgroundImageReady?.()
+  }).catch(() => unavailable)
+  // Do not detach a GUI input dialog. Use the same frozen upstream projections
+  // as the executor and check actual missing ports, not the mere presence of a wire.
+  const queuedAvailability = ctx.backgroundGenerationReady && availabilityBridge?.checkFlowNodeAvailability
+    ? collectNodeInputs(ctx, node, injection).then(async (preview) => {
+      const supplied = ctx.workflowInputs?.inputs ?? []
+      const gaps = missingWorkflowPorts(node, ctx.initialProps.get(node.id)?.text ?? '',
+        executionPlan(ctx).incoming.get(node.id) ?? [], preview.value, supplied)
+      if (ctx.token.cancelled || preview.errors.length || preview.skippedRequiredPorts.length ||
+          gaps.some((port) => !supplied.some((entry) => entry.nodeId === node.id && entry.portId === port.id) &&
+            (port.required || !ctx.workflowInputs?.skippedPorts?.some((entry) => entry.nodeId === node.id && entry.portId === port.id))))
+        return undefined
+      const available = await checkAvailability('reserve')
+      if (available?.ok && ownsNode() && !ctx.token.cancelled) ctx.backgroundGenerationReady?.()
       return available
-    }) : undefined
+    }).catch(() => unavailable) : undefined
+  let consumed = false
+  const abandon = (): void => {
+    if (!consumed && queuedAvailability)
+      void queuedAvailability.then((result) => result?.ok ? checkAvailability('release') : undefined)
+  }
   const release = await pending
   stopQueued?.()
   if (queuedControls.get(taskKey) === ctx.token) queuedControls.delete(taskKey)
   if (!release) {
+    abandon()
     emitWorkflowEvent(
       'workflow.task_cancelled',
       dispatchGate?.stopped ? '节点流停止派发，撤回排队节点' : '排队节点已取消',
@@ -1697,7 +1737,9 @@ async function executeNodeOnce(
       !ctx.itemRunId &&
       !ctx.compositeRunContext?.headless
     ) {
-      const available = await (queuedAvailability || checkAvailability())
+      const reserved = await queuedAvailability
+      consumed = reserved?.ok === true
+      const available = consumed ? await checkAvailability('admit') : reserved ?? await checkAvailability()
       if (ctx.token.cancelled) {
         setExec(ctx, node.id as TLShapeId, 'cancelled')
         return { status: 'skipped', reason: '任务已取消', cancelled: true }
@@ -1730,6 +1772,7 @@ async function executeNodeOnce(
     ctx.compositeRunContext?.onStepFailure?.()
     throw error
   } finally {
+    abandon()
     release()
   }
 }
@@ -1827,7 +1870,7 @@ async function executeNodeUnscheduled(
     let collected = await collectNodeInputs(ctx, node, injection)
     let temporaryText: string | undefined
     let temporaryMedia: Partial<NodeCardProps> | undefined
-    const workflowInputs = ctx.backgroundImageDetached?.() && ctx.workflowInputs
+    const workflowInputs = ctx.backgroundGenerationDetached?.() && ctx.workflowInputs
       ? { ...ctx.workflowInputs, requestInput: undefined, requestInputs: undefined }
       : ctx.workflowInputs
     const requestInput = <T>(request: () => Promise<T | null>): Promise<T | null> =>
@@ -2029,7 +2072,7 @@ async function executeNodeUnscheduled(
       node.type === 'structured' && temporaryText !== undefined
         ? { ...runtimeShape, props: { ...runtimeShape.props, text: temporaryText } }
         : runtimeShape
-    ctx.backgroundImageReady?.()
+    ctx.backgroundGenerationReady?.()
     let bodyCandidate:string|undefined
     const stageBody = node.type==='json' || node.type==='storyboard' ? (body:string): void => {bodyCandidate=body}:undefined
     const result = await invokeExecutor(
@@ -2728,7 +2771,7 @@ export async function runNodeManually(
   if (inputOptions?.abortSignal?.aborted || compositeRunContext?.signal?.cancelled)
     return { status: 'skipped', reason: '任务已取消', cancelled: true }
   if (compositeRunContext?.dispatchGate?.stopped) return stopUnsentCompositeStep()
-  if (hasNodeTask(projectId, nodeId) || nodeTests.has(nodeTestKey(projectId, nodeId)))
+  if (hasBackgroundGeneration(projectId, nodeId) || hasNodeTask(projectId, nodeId) || nodeTests.has(nodeTestKey(projectId, nodeId)))
     return { status: 'skipped', reason: '当前节点已在运行或排队' }
 
   const prepared = !command && !publication
@@ -2784,12 +2827,24 @@ export async function runNodeManually(
     const oldShape = editor.getShape<NodeCardShape>(nodeId)
     const originalIntent = oldShape && currentNodeFingerprint(editor, oldShape)
     const reason = '原任务可能已经提交或计费。请先核对供应商记录及本地素材，再决定是否重新生成。'
-    if (!inputOptions?.requestInputs || !await useConfirmStore.getState().confirm({
+    // This confirmation belongs to the original live editor instance. Reopening
+    // the same project must not let a retained editor authorize a new request.
+    const sameMountedChat = (): boolean => !guardedChat || (
+      useAppStore.getState().currentProject?.id === projectId &&
+      useEditorStore.getState().editor === editor
+    )
+    if (!inputOptions?.requestInputs || !sameMountedChat() || !await useConfirmStore.getState().confirm({
       title: '核对原任务后再运行', message: reason, confirmText: '已核对，重新发起', cancelText: '暂不重跑'
-    })) return { status: 'skipped', reason }
+    }, guardedChat ? stop => {
+      const check = (): void => { if (!sameMountedChat()) stop() }
+      const offProject = useAppStore.subscribe(check)
+      const offEditor = useEditorStore.subscribe(check)
+      return () => { offProject(); offEditor() }
+    } : undefined)) return { status: 'skipped', reason }
+    if (!sameMountedChat()) return { status: 'skipped', reason: '画布已切换，请重新核对' }
     const latest = editor.getShape<NodeCardShape>(nodeId)
-    if (hasNodeTask(projectId, nodeId) || inputOptions.abortSignal?.aborted ||
-        (guardedChat && (useAppStore.getState().currentProject?.id !== projectId || !latest ||
+    if (hasBackgroundGeneration(projectId, nodeId) || hasNodeTask(projectId, nodeId) || inputOptions.abortSignal?.aborted ||
+        (guardedChat && (!sameMountedChat() || !latest ||
           !originalIntent || oldShape?.props.config !== latest.props.config ||
           currentNodeFingerprint(editor, latest) !== originalIntent)) ||
         readNodeRunRecord(editor.getShape<NodeCardShape>(nodeId)?.meta?.nodeRun)?.nodeExecutionId !== previous.nodeExecutionId)
@@ -2828,17 +2883,17 @@ export async function runNodeManually(
   }
   const runId = command?.grant.runId ?? publication?.taskId ?? crypto.randomUUID()
   const traceId = command?.grant.command.traceId ?? publication?.traceId ?? newTraceId()
-  const backgroundImage = node.type === 'image-gen' && !command && !publication && !compositeRunContext &&
+  const backgroundRun = transferableGeneration(node) && !command && !publication && !compositeRunContext &&
     editor === useEditorStore.getState().editor
-    ? trackBackgroundImageRun(editor, projectId, nodeId, { traceId, runId, signal: inputOptions?.abortSignal })
+    ? trackBackgroundGenerationRun(editor, projectId, nodeId, { traceId, runId, signal: inputOptions?.abortSignal })
     : undefined
-  if (backgroundImage) lifetimes.set(nodeId, backgroundImage.ownsNode)
+  if (backgroundRun) lifetimes.set(nodeId, backgroundRun.ownsNode)
   const ctx: WorkflowContext = {
-    editor: backgroundImage?.editor ?? editor,
+    editor: backgroundRun?.editor ?? editor,
     ...(inputOptions?.requestInputs && !command && !publication && !compositeRunContext && node.type === 'ai-process'
       ? { chargeConfirmationNodeId: String(nodeId) } : {}),
-    backgroundImageReady: backgroundImage?.ready,
-    backgroundImageDetached: backgroundImage?.isDetached,
+    backgroundGenerationReady: backgroundRun?.ready,
+    backgroundGenerationDetached: backgroundRun?.isDetached,
     projectId,
     providers,
     token,
@@ -2896,12 +2951,13 @@ export async function runNodeManually(
     try {
       markUndoPoint(ctx.editor, 'node-manual-run')
     } finally {
-      if (backgroundImage) {
+      if (backgroundRun) {
         try {
-          backgroundProjectName = await backgroundImage.finish()
-          if (backgroundProjectName !== undefined) inputOptions?.onBackgroundImageCommitted?.()
+          backgroundProjectName = await backgroundRun.finish()
+          if (backgroundProjectName !== undefined)
+            (inputOptions?.onBackgroundGenerationCommitted ?? inputOptions?.onBackgroundImageCommitted)?.()
         } catch {
-          result = { status: 'failed', reason: '生图结果未能写回原画布，请到原项目资产中核对' }
+          result = { status: 'failed', reason: '生成结果未能写回原画布，请回原项目核对，不要重复提交' }
         }
       }
     }

@@ -372,6 +372,7 @@ const api = {
     projectId: string
     nodeId: string
     controlledRequestId?: string
+    queuedRun?: { runId: string; phase: 'reserve' | 'admit' | 'release' }
   }): Promise<IpcEnvelope<null>> => ipcRenderer.invoke(IPC.flowCommands.availability, input),
   dispatchFlowCommand: (
     input: NodeExecuteCommand

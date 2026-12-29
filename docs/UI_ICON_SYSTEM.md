@@ -3,7 +3,7 @@
 > status: active
 > last-verified: 2026-12-29
 > verification-evidence: [当前候选具名断言及缺口索引](spec-inventory.json)（旧凭据见索引 legacy）
-> baseline-commit: 00356d9284f08cbc7d27e40d172b295962e62ae0
+> baseline-commit: 7bd85f6fcac3c97f111c35601c3564f141177ee8
 > verification-scope: 公共图标注册名称无重复、各节点类型身份图标独立、注册完整；仅当前候选具名单元/同进程回归，其余范围开放（见证据索引 gaps）。
 
 > 状态：已定稿的设计与接入规范。新节点、新工具和重做既有图标时必须遵循本文件。

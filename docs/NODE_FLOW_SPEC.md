@@ -3,7 +3,7 @@ title: 节点流（composite）规范
 status: active
 version: 1.0
 last-verified: 2026-12-29
-baseline-commit: 00356d9284f08cbc7d27e40d172b295962e62ae0
+baseline-commit: 7bd85f6fcac3c97f111c35601c3564f141177ee8
 verification-evidence: [当前候选具名断言及缺口索引](spec-inventory.json)（旧凭据见索引 legacy）
 verification-scope: 既有 F/S 单元、输入绑定、版本升级、保存回滚及固定结果专项；仅当前候选具名单元/同进程回归，其余范围开放（见证据索引 gaps）。
 owner: Canvas Studio 规范组
