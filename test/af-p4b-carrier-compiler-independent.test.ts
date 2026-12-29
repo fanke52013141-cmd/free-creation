@@ -7,6 +7,8 @@ import {
 import { FlowGraphSchema, validateFlowGraph } from '../src/shared/agent-flow/flow-graph'
 import { compileFlowGraph } from '../src/shared/agent-flow/flow-graph-compiler'
 import { flowBusinessGraph } from '../src/shared/agent-flow/scoped-graph-contract'
+import { FlowDefinitionStore } from '../src/main/agent-flow/definition-store'
+import { mountedRecords, Project } from './p4b2-support'
 import { buildCapabilityCatalog } from '../src/shared/agent-flow/capability-catalog'
 
 const SOURCE = 'p4b-source'
@@ -139,6 +141,26 @@ describe('P4b independent static tool carrier declaration', () => {
     expect(
       buildCapabilityCatalog().some(({ capabilityRef }) => capabilityRef.id === 'flow-mcp-tool')
     ).toBe(false)
+  })
+  it('F16 the production definition store refuses to publish the preview-only tool and writes no revision', () => {
+    const f = mountedRecords()
+    try {
+      const definitions = new FlowDefinitionStore(
+        f.db,
+        (id) => (id === Project ? f.file : null),
+        () => buildCapabilityCatalog()
+      )
+      const id = 'qa-f16-guarded-definition'
+      const graph = FlowGraphSchema.parse(fixture())
+      expect(compileFlowGraph(graph).runnable).toBe(false)
+      expect(() =>
+        definitions.publishGraph({ projectId: Project, definitionId: id, name: 'QA', graph })
+      ).toThrowError(expect.objectContaining({ code: 'FLOW_MCP_HOST_UNAVAILABLE' }))
+      expect(definitions.getGraph(Project, id)).toBeNull()
+      expect(f.db.prepare('SELECT COUNT(*) AS n FROM flow_mcp_intents').get()).toEqual({ n: 0 })
+    } finally {
+      f.close()
+    }
   })
   it.each([
     [{ endpoint: NOT_A_RECIPIENT }],

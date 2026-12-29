@@ -358,6 +358,8 @@ export function prepareFlowImport(
   for (const row of rows) checkRefs(stripTransferCredentials(JSON.parse(row.value_json)))
   for (const record of Object.values(snapshot?.store ?? {})) {
     if (record.type !== 'node-card' || typeof record.meta?.flowAssetRef !== 'string') continue
+    if (record.meta.flowAssetProjectId != null && record.meta.flowAssetProjectId !== file.meta.id)
+      throw new Error('FLOW_TRANSFER_OWNER_MISMATCH')
     const ref = JSON.parse(record.meta.flowAssetRef)
     const row = byVersion.get(ref.versionId)
     if (!row) throw new Error('FLOW_TRANSFER_REFERENCE_MISSING')
@@ -379,6 +381,9 @@ export function prepareFlowImport(
     for (const [key, record] of Object.entries(store)) {
       if (record.type === 'node-card') {
         record.meta = { ...record.meta }
+        // All pinned refs and bundled values were validated above. The new rows and card
+        // must refer to the same destination owner; never trust a foreign owner on import.
+        if (typeof record.meta.flowAssetRef === 'string') record.meta.flowAssetProjectId = projectId
         for (const field of ['agentTask', 'nodeRun', 'nodeRunHistory']) delete record.meta[field]
         if (record.props?.nodeType === 'ai-review') delete record.meta.nodeResult
         if (record.props) record.props.exec = 'idle'

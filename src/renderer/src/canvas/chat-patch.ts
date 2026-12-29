@@ -5,6 +5,7 @@ import type { ChatMessage } from '@shared/types'
 import {
   activeChatConversation,
   chatConversations,
+  changeChatOutput,
   createChatConversation,
   editChatMessage,
   parseChat,
@@ -89,6 +90,13 @@ export function planChatPatch(
   for (let index = 0; index < ops.length; index++) {
     const op = ops[index]
     switch (op.action) {
+      case 'chat.output.freeze':
+      case 'chat.output.auto': {
+        const next = changeChatOutput(data, op)
+        if (!next) return fail(index, 'CHAT_OUTPUT_STALE_OR_UNAVAILABLE')
+        data = next
+        break
+      }
       case 'chat.session.create': {
         data = createChatConversation(data)
         if (op.title && op.title.trim()) {
@@ -120,6 +128,8 @@ export function planChatPatch(
         break
       }
       case 'chat.session.delete': {
+        if (chatConversations(data).find(item => item.id === op.sessionId)?.outputPolicy?.mode === 'frozen')
+          return fail(index, 'CHAT_OUTPUT_IN_USE')
         const removed = deleteConversation(data, op.sessionId)
         if (!removed) return fail(index, 'SESSION_NOT_FOUND')
         data = removed
@@ -160,6 +170,7 @@ export function planChatPatch(
         data = updateActiveChatConversation(data, messages.slice(0, op.index), '')
         break
       }
+      default: return fail(index, 'INVALID_INPUT')
     }
   }
   // parseChat 原样返回已保存数据；此前所有变更都经 updateActiveChatConversation /

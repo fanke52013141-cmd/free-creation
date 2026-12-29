@@ -7,6 +7,7 @@ import { createShapeId, type Editor, type TLShapeId } from 'tldraw'
 import { Icon, type IconName } from '../components/Icon'
 import { AppSelect } from '../components/AppSelect'
 import { useNodePanelStore } from '../stores/nodePanel'
+import { recoverAdoptionBookmark } from './adoption-receipt'
 import { useConfirmStore } from '../stores/confirm'
 import { toast } from '../stores/toast'
 import { declaredFlowPiIssues } from './flow-pi-readiness'
@@ -174,6 +175,16 @@ export function FlowOverviewPanel({ editor, projectId, onClose }: FlowOverviewPa
   const selected = selection.coordinator?.nodeId ?? null
   const { overview, canvasVersion, loaded, refreshFailed } = useFlowRunReadout(projectId, selected)
   const [continuing, setContinuing] = useState(false)
+  useEffect(()=>{
+    if(!selected)return
+    let current=true
+    void recoverAdoptionBookmark(projectId,selected).then(result=>{
+      if(!current)return
+      if(result==='returned')toast('已恢复原采用事件的只读回执，不重复执行。')
+      if(result==='unknown')toast('原采用事件结果待核对，不要重复提交。')
+    })
+    return ()=>{current=false}
+  },[projectId,selected])
   const [materialDraft, setMaterialDraft] = useState({ key: '', text: '' })
   const working = useRef(false)
   const scopeRef = useRef({ editor, projectId, selected })

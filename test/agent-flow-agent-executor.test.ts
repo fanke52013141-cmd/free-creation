@@ -184,3 +184,15 @@ describe('Agent shares the registered node executor', () => {
     expect(f.updateResult).toHaveBeenCalled()
   })
 })
+
+it('H06 card rerun cannot approve candidates with a generic marker',async()=>{
+  const f=context()
+  f.shape.meta={agentTask:JSON.stringify({...f.task,code:'HUMAN_ADOPTION_REQUIRED'})}
+  expect(await agentExecutor(f.ctx)).toMatchObject({status:'failed',diagnosticPhase:'input'})
+  f.ctx.expectedAgentResume={taskId:f.task.taskId,waitRevision:f.task.waitRevision}
+  expect(await agentExecutor(f.ctx)).toMatchObject({status:'failed',diagnosticPhase:'input'})
+  expect(f.runFlowAgent).not.toHaveBeenCalled()
+  f.ctx.expectedAgentResume={...f.ctx.expectedAgentResume,adoptionDigest:'a'.repeat(64),adoptionEventId:'reviewed-fixture'}
+  await agentExecutor(f.ctx)
+  expect(f.runFlowAgent.mock.calls[0][0]).toMatchObject({eventId:'reviewed-fixture',adoptionDigest:'a'.repeat(64)})
+})

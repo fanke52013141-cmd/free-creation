@@ -168,3 +168,18 @@ describe('node.type.get 节点契约查询', () => {
     }
   })
 })
+
+it('G07/I09 production host: default/false keeps strict v1; opt-in returns one-of group on actual node.type.get',async()=>{
+  for(const typeId of ['video-clip','sound-adjust','asr-subtitle']){
+    const [plain,legacy,expanded]=await Promise.all([call('node.type.get',{typeId}),call('node.type.get',{typeId,includeInputContracts:false}),call('node.type.get',{typeId,includeInputContracts:true})])
+    for(const item of [plain,legacy,expanded])expect(item.status).toBe('completed')
+    expect(plain.data).toEqual(legacy.data)
+    type Value={ports:{in:Array<{id:string;exclusiveGroup?:string}>}}
+    const p=(plain.data as Value).ports.in,e=(expanded.data as Value).ports.in
+    for(const id of ['in-audio','in-video']){
+      expect(p.find(x=>x.id===id)).toBeDefined()
+      expect(p.find(x=>x.id===id)).not.toHaveProperty('exclusiveGroup')
+      expect(e.find(x=>x.id===id)?.exclusiveGroup).toBe('source-media')
+    }
+  }
+})

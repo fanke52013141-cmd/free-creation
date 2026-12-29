@@ -31,9 +31,18 @@ const path = require('node:path')
     const input = page.getByRole('textbox', { name: '全局搜索关键词' })
     await input.waitFor()
     await input.fill('生图')
+    // Let the template index settle. Even with matching flows, Enter must create
+    // the exact tool, not silently expand a template containing that node type.
+    await page.locator('.search-results .search-hit[aria-label^="从节点流添加："]').first().waitFor()
+    assert.equal(await page.locator('.search-results .search-hit').first().getAttribute('aria-label'), '创建节点：生图')
     await input.press('Enter')
     await page.locator('textarea.gen-prompt').last().waitFor()
-    checks.push('常驻搜索框直接输入，Enter 创建')
+    const createdTypes = await page.evaluate(async () => {
+      const editor = (await import('/src/stores/editor.ts')).useEditorStore.getState().editor
+      return editor.getCurrentPageShapes().filter((shape) => shape.type === 'node-card').map((shape) => shape.props.nodeType)
+    })
+    assert.deepEqual(createdTypes, ['image-gen'])
+    checks.push('精确节点名优先于含该节点的多节点模板，Enter 只创建一个节点')
     await input.fill('生图')
     await page.locator('.search-results').waitFor()
     await input.press('Escape')

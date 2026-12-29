@@ -1,12 +1,14 @@
 import { randomUUID } from 'node:crypto'
 import { serializeCompositeInputEntries } from '../../shared/engine/composite-run-contract'
+import { resolveCompositeReceiptKeys, type CompositeInputReceipt } from '../../shared/composite/input-receipt'
 import type { CompositeManifest } from '../../shared/composite/manifest'
-import { validateCompositeManifest } from '../../shared/composite/validate'
+import { validateStoredCompositeRuntime } from './composite-runtime-version'
 import { HumanTaskNodeConfigSchema, HumanTaskValueSchema } from '../../shared/agent-flow/node-contracts'
 import { validCompositeJson } from '../../shared/composite/public-values'
 import { getDb } from '../store/db'
 import { getCompositeCapability, getVerifiedCompositeVersion } from '../store/composite.repo'
 import {
+  readCompositeInputReceipt,
   reserveCompositeRun,
   settleCompositeReservation,
   getCompositeRun,
@@ -51,35 +53,49 @@ function reserveExternalCompositeRun(
 }
 
 function restoreCompositeInputs(
-  values: Record<string, unknown>,
-  manifest: CompositeManifest
-): Array<{ portId: string; value: unknown }> {
-  const restored: Array<{ portId: string; value: unknown }> = []
-  for (const [portId, raw] of Object.entries(values)) {
-    const input = manifest.inputs.find(
-      (candidate) => portId === `in-${candidate.id}` || portId === candidate.id
-    )
-    if (!input) throw new AccessFailure('INVALID_INPUT', 'precheck', 'composite-input-port')
-    const candidates = input.cardinality === 'many' && Array.isArray(raw) ? raw : [raw]
-    for (const value of candidates) {
-      if (
-        value === null ||
-        typeof value !== 'object' ||
-        (!('kind' in value && value.kind === 'media') && !('mediaPath' in value))
-      ) {
-        restored.push({ portId, value })
-        continue
+  receipt: CompositeInputReceipt, manifest: CompositeManifest
+): { entries: Array<{portId:string; value:unknown}>; values:Record<string, unknown> } {
+  const resolved = resolveCompositeReceiptKeys(receipt, manifest.inputs.map(({ id }) => id))
+  if (!resolved.ok) throw new AccessFailure(resolved.code, 'precheck', 'composite-input-receipt')
+  const entries: Array<{portId:string; value:unknown}> = []
+  const stored: Array<{portId:string; value:unknown}> = []
+  for (const [portId, raw] of resolved.entries) {
+    const input = manifest.inputs.find((candidate) => portId === 'in-' + candidate.id)!
+    const values = Array.isArray(raw) ? raw : [raw]
+    if (!values.length || (Array.isArray(raw) && input.cardinality !== 'many'))
+      throw new AccessFailure('INVALID_INPUT', 'precheck', 'composite-input-cardinality')
+    for (const item of values) {
+      const value = receipt.format === 'legacy' && typeof item === 'string' &&
+        (input.type === 'text' || input.type === 'markdown') ? { kind: input.type, text: item } : item
+      if (!value || typeof value !== 'object' || !('kind' in value))
+        throw new AccessFailure('INVALID_INPUT', 'precheck', 'composite-input-value')
+      const kind = value.kind
+      if (kind === 'text' || kind === 'markdown') {
+        if (!['text','markdown','any'].includes(input.type) || !('text' in value) || typeof value.text !== 'string')
+          throw new AccessFailure('INVALID_INPUT', 'precheck', 'composite-input-type')
+        const text = {kind, text:value.text}
+        entries.push({portId,value:text})
+        stored.push({portId,value:text})
+      } else if (kind === 'json') {
+        if ((input.type !== 'json' && input.type !== 'any') || !('data' in value) || !validCompositeJson(input,value.data))
+          throw new AccessFailure('INVALID_INPUT', 'precheck', 'composite-input-schema')
+        const json = {kind,data:value.data}
+        entries.push({portId,value:json})
+        stored.push({portId,value:json})
+      } else {
+        if (!['media','image','audio','video','file'].some((k) => k === kind) ||
+          !('mediaId' in value) || typeof value.mediaId !== 'string')
+          throw new AccessFailure('INVALID_INPUT', 'precheck', 'composite-input-media')
+        const asset = getMediaAsset(value.mediaId)
+        if (!asset) throw new AccessFailure('NOT_FOUND','precheck','composite-input-media')
+        if ((kind !== 'media' && kind !== asset.kind) || (input.type !== 'any' && input.type !== asset.kind))
+          throw new AccessFailure('INVALID_INPUT','precheck','composite-input-type')
+        entries.push({portId,value:{kind:asset.kind, mediaId:asset.id, mediaPath:asset.path, mime:asset.mime}})
+        stored.push({portId,value:{kind:'media',mediaId:asset.id}})
       }
-      const mediaId = 'mediaId' in value && typeof value.mediaId === 'string' ? value.mediaId : ''
-      const asset = getMediaAsset(mediaId)
-      if (!asset) throw new AccessFailure('NOT_FOUND', 'precheck', `media:${mediaId}`)
-      restored.push({
-        portId,
-        value: { kind: asset.kind, mediaId: asset.id, mediaPath: asset.path, mime: asset.mime }
-      })
     }
   }
-  return restored
+  return {entries, values:serializeCompositeInputEntries(stored)}
 }
 
 export async function executeCompositeHeadlessOp(
@@ -100,10 +116,11 @@ export async function executeCompositeHeadlessOp(
   if (!version) throw new AccessFailure('NOT_FOUND', 'read', 'published-version')
   const record = getVerifiedCompositeVersion(capabilityId, version)
   if (!record) throw new AccessFailure('NOT_FOUND', 'read', 'published-version')
-  const validation = validateCompositeManifest(record.manifest)
-  if (!validation.ok) throw new AccessFailure('STORAGE_INCONSISTENT', 'read', 'manifest-invalid')
+  if (!validateStoredCompositeRuntime(record)) throw new AccessFailure('STORAGE_INCONSISTENT', 'read', 'manifest-invalid')
   const runId = randomUUID()
   const headlessScope = `headless-${runId}`
+  // Fresh submissions retain their normal per-run, queryable INPUT_* rejection.
+  // Only stored receipts use the stricter historical-format resolver before claiming a retry/recovery.
   const resolvedInputs: Array<{ portId: string; value: unknown }> = []
   const rawInputs =
     (input.inputs as Array<{ portId: string; value: { kind: string; mediaId?: string } }> | undefined) ??
@@ -220,11 +237,9 @@ export async function executeCompositeRunRetryOp(
       'precheck',
       'Previous effects are unconfirmed. Check the run and existing deliveries before starting another run.'
     )
-  const validation = validateCompositeManifest(record.manifest)
-  if (!validation.ok) throw new AccessFailure('STORAGE_INCONSISTENT', 'read', 'manifest-invalid')
-  if (!existing.inputValues)
-    throw new AccessFailure('INPUTS_NOT_RECORDED', 'precheck', 'run predates input persistence')
-  const resolvedInputs = restoreCompositeInputs(existing.inputValues, record.manifest)
+  if (!validateStoredCompositeRuntime(record)) throw new AccessFailure('STORAGE_INCONSISTENT', 'read', 'manifest-invalid')
+  const { entries: resolvedInputs, values: inputValues } =
+    restoreCompositeInputs(readCompositeInputReceipt(runId), record.manifest)
   const newRunId = randomUUID()
   const retriesUsed = reserveExternalCompositeRun(ctx, {
     id: newRunId,
@@ -232,7 +247,7 @@ export async function executeCompositeRunRetryOp(
     capabilityId: existing.capabilityId,
     capabilityVersion: existing.capabilityVersion,
     contentHash: existing.contentHash,
-    inputValues: existing.inputValues,
+    inputValues,
     retryOf: rootRunId
   })
   if (retriesUsed === null)
@@ -244,7 +259,7 @@ export async function executeCompositeRunRetryOp(
       compositeManifest: record.manifest,
       compositeInputs: resolvedInputs,
       ownRunId: newRunId,
-      compositeInputValues: existing.inputValues,
+      compositeInputValues: inputValues,
       compositeRetryOf: rootRunId
     })
   } catch (error) {
@@ -356,8 +371,7 @@ export async function executeCompositeRunResumeOp(
   const record = getVerifiedCompositeVersion(existing.capabilityId, existing.capabilityVersion)
   if (!record || record.contentHash !== existing.contentHash)
     throw new AccessFailure('VERSION_NOT_PUBLISHED', 'precheck', 'published-version')
-  const validation = validateCompositeManifest(record.manifest)
-  if (!validation.ok) throw new AccessFailure('STORAGE_INCONSISTENT', 'read', 'manifest-invalid')
+  if (!validateStoredCompositeRuntime(record)) throw new AccessFailure('STORAGE_INCONSISTENT', 'read', 'manifest-invalid')
   const wait = getLatestCompositeRunWait(runId)
   if (!wait || wait.state !== 'satisfied')
     throw new AccessFailure(
@@ -382,7 +396,7 @@ export async function executeCompositeRunResumeOp(
     throw new AccessFailure(
       'RUN_RECOVERY_REQUIRES_RECONCILIATION', 'precheck', 'human submission is not recoverable'
     )
-  const resolvedInputs = restoreCompositeInputs(existing.inputValues ?? {}, record.manifest)
+  const {entries: resolvedInputs} = restoreCompositeInputs(readCompositeInputReceipt(runId), record.manifest)
   const canvasResume = Boolean(existing.instanceNodeId)
   // The renderer claims the exact wait revision in one CAS. No intermediate waiting state.
   ctx.bindReservation?.(runId, () => 0)

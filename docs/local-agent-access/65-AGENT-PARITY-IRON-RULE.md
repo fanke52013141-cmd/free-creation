@@ -1,9 +1,10 @@
 # 铁律：功能变更必须同包同步 Agent 对接
 
 > status: active
-> last-verified: 2026-12-14
-> baseline-commit: cdef32cc
-> verification-evidence: [外部接入现行入口与分层证据](./README.md)
+> last-verified: 2026-12-29
+> verification-scope: 单元核对 CLI/MCP 共用目录、注册操作字段及同进程服务登记的一致性；仅当前候选具名单元/同进程回归，其余范围开放（见证据索引 gaps）。
+> baseline-commit: 00356d9284f08cbc7d27e40d172b295962e62ae0
+> verification-evidence: [当前候选具名断言及缺口索引](../spec-inventory.json)（旧凭据见索引 legacy）
 
 状态：**立即生效**（2026-11-08 用户明确要求）。本文件是行为规则，不是建议。
 上位规范：[AGENT_PARITY_SPEC.md](../../AGENT_PARITY_SPEC.md)。执行入口：`npm run guard:agent-parity`。

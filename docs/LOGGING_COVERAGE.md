@@ -747,7 +747,7 @@ project/run/node/request/task关联范围：
 
 分镜板表格与示例：尺寸、表格样式及静态示例不涉及新增日志。titles 经既有共享解析路径保留，执行终态和保存诊断复用公共执行器及项目保存路径；不记录列标题、镜头正文或复制内容。验证标题编辑/解析往返和长内容尺寸恢复，不涉及模型调用。
 
-AI 对话 TXT 输出：仅修改已保存对话的端口投影，不新增模型请求、文件导出或保存路径。模型执行和失败终态复用 chatExecutor/公共运行器诊断，输出校验由公共执行器完成；不记录回复正文。验证最近已完成回复、显式固定版本和文本端口兼容连线。固定/释放沿用 GUI 节点保存与 graph.patch 的既有访问、版本和幂等记录，不另发模型请求。不得在日志中记录会话正文、附件、工具实参/返回值或上游文本，来源变化仅以脱敏原因拒绝。
+AI 对话 TXT 输出：仅修改已保存对话的端口投影，不新增模型请求、文件导出或保存路径。模型执行和失败终态复用 chatExecutor/公共运行器诊断，输出校验由公共执行器完成；不记录回复正文。验证最近已完成回复、显式固定版本和文本端口兼容连线。新会话级 chat.output.freeze/auto 只在设置的下游输出项或 typed chat.patch 中操作，不接受旧 delivery 字段或旧操作；目录不含快照正文。固定/恢复沿用 GUI 节点保存与 graph.patch 的既有访问、版本和幂等记录，不另发模型请求。不得在日志中记录会话正文、附件、工具实参/返回值或上游文本，来源变化仅以脱敏原因拒绝。
 
 2026-10-06 节点审查整改：数据处理卡片与执行器复用 `resolveProcessorInput` / `processorInputIssue`；运行器已有输入/校验/终态诊断继续记录，未添加重复终态或回复/固定值日志。卡片即时校验是纯派生状态，不发模型/文件请求。顶栏层级、整理画布取景和恢复单选尺寸控件复用既有布局与快照保存路径，不新增业务日志。回归证据与未覆盖边界见 `NODE_REVIEW_REMEDIATION_2026_10_06.md`；尺寸控件新增后再次执行全量门禁。
 
@@ -1481,7 +1481,7 @@ GUI 节点流面板条目卡片移除「运行」按钮（运行走画布既有�
 - 费用预检未确认不开始任务；无外部输入、无稳定 ID、体版本不兼容等沿用 input/failed 通道；每项运行标识包含所属循环，成功记录保留原来源。元数据检查点走原画布保存路径，不新增网络、数据库或后台服务。用户看到的是生效并发上限，非对供应商实际排队状态的推断。
 - 离线证据：`test/iterate.test.ts`、`test/iteration-engine-regression.test.ts`、`test/topology.test.ts`；不覆盖真实供应商账单。
 
-- S06/S07：循环失败/取消保留按步骤验证的恢复记录，仅作为项目内执行数据，不写入事件。恢复不再产生重复 `node.started` 或供应商请求；失败原因沿用原节点/循环终态。`test/scheduler-concurrency.test.ts` 覆盖显式恢复、受理未知、损坏记录与项目媒体不匹配，未向外部供应商发送数据。
+- S06/S07：循环失败/取消保留按步骤验证的恢复记录，仅作为项目内执行数据，不写入事件。原单限定复用现有 model.request.failed/completed 与 task.control 原单恢复事件；不新增日志正文、凭据或参数字段；不支持原单恢复的驱动拒绝新提交。恢复不再产生重复 `node.started` 或供应商请求；失败原因沿用原节点/循环终态。`test/scheduler-concurrency.test.ts` 覆盖显式恢复、受理未知、损坏记录与项目媒体不匹配，未向外部供应商发送数据。
 
 ### 2026-12-13 模型、任务回执与媒体执行（GW01–GW18）
 
@@ -1760,3 +1760,33 @@ graph.get 复用已有读操作诊断，仅调整输出投影与分页，不新�
 模型编辑沿用配置存储和模型能力失效路径。GUI 和 CLI/MCP 复用模型验证运行时及其配置版本核对。独立检测使用连接、模型定义、能力项和已有验证阶段记录结果。运行前的能力拒绝走节点已有 capability 失败阶段或工作流提示。网关继续记录实际模型请求的开始、终态与稳定错误码。诊断只记录受控标识、能力项、状态与阶段，禁止记录测试回复、用户内容、凭据和供应商原文。真实网络检测由用户确认，自动化使用合成响应。
 
 模型供应商面板的折叠配置与本行模型一并经 `gateway.saveProvider` 保存并同步到模型目录，验证仍走 `models.validate`。复用供应商保存与模型验证诊断，折叠、展开不写日志。不记录配置值、模型输入、检测回复或凭据。
+
+- 固定节点流输入与发布：保持已有执行/发布开始及唯一终态；旧输入不可无歧义恢复时只返回结构化阶段与原因分类；默认值比较不向升级回执返回正文。不得打印存量输入包、媒体路径、默认字面值或重试请求体。
+
+- 多次调用同一固定子版时，输入预检失败的已有唯一终态以实例及节点稳定标识链定位，不记正文、素材地址或媒体字节。
+
+V2 重试：同一 AI 处理意图复用本地请求关联号；允许的退避只写边界代码、次数与延迟，不记录提示词、模型回复或原始 HTTP 错误正文。诊断号不证明远端已接单。未核对的原单不得通过日志触发新付费请求。
+
+### V2.0 基础规范整改（联合候选验收范围）
+
+- 输出权威与节点固定版本：复用节点执行开始、执行阶段、唯一终态及资产读取/持久化诊断；视图只读、固定媒体验证、可选输出缺席和撤销不另记生成终态。失败分类返回结构化原因，不写入正文、媒体内容、路径与用户配置。证据：`test/v2-output-authority.test.ts`、`test/independent-v2-saved-output-alias.test.ts`、`test/node-contract-panel-interactions.test.tsx`。
+- 路由、循环、汇合及命令：同一任务身份、轮次和执行回执核对后再决定可用、缺席、失效或阻塞。复用协调、命令台账与执行器事件，不把未执行分支或未获准命令记为成功；错误定位用稳定实例/端口 ID。证据：`test/flow-graph-router.test.ts`、`test/agent-flow-scoped-exits.test.ts`、`test/agent-flow-composite-target.test.ts`。
+- 人工采用与续跑：预览只读，不产生执行终态。采用、拒绝、冲突、重复事件和回执恢复走同一协调宿主及决策台账；GUI 回执恢复不再写业务命令，CLI/MCP 原意图重放不再次批准。诊断只记关联身份、修订、阶段与固定原因，不记候选正文或素材内容。证据：`test/agent-flow-coordinator.test.ts`、`test/local-agent-flow-agent-run-access.test.ts`、`test/v2-adoption-preview-ui.test.tsx`。
+- 上述为同源实现与本地合成定向证据范围；真实 Windows GUI/CLI/MCP 同候选对照、实际人审及具备原供应商任务号的远端恢复仍需独立逐项验收。不得将静态日志门通过当作这些端到端用例已完成。
+### V2.0 NF-4.4 历史缺端口固定版恢复
+- 外部 `composite.get / composite.execute / composite.run.retry / composite.run.resume` 的持久化预检与隔离执行器共用 `validateRecoveredPortBoundary`；未登记或摘要错误保留既有固定版本拒绝，不能恢复的端口边界以 `STORAGE_INCONSISTENT` 拒绝。外部沿用 `agent.access.*` 开始/拒绝、read/precheck 阶段，不认领任务；隔离宿主沿用 `composite.run.started / failed` 与 input 阶段台账，零内部步骤。没有新增事件类型、正文、默认值、媒体位置或密钥字段。
+- 验证只派生内存副本，不写 manifest、摘要、迁移或 checkpoint；已完成步骤沿用归属与 CAS 核对，不重新提交模型。测试在临时数据库使用本地素材、模拟输入等待和替代供应商计数；真实桌面与传输层、真人批准未替代验收。
+
+- 节点流恢复与输出权威交叉：隔离恢复将旧输入来源 ID 映射到本次独立编辑器 ID。已完成且还会被内部边/公开输出消费的指纹受控步骤，先按已认领运行和执行代读原步骤及 checkpoint 回执；按原端口/次序/值与固定契约回构旧指纹，完全相同才允许临时实例重映射。缺证、值变化和旧指纹不符以 `COMPOSITE_RESUME_INPUT_UNVERIFIED` / input 失败，沿用 `composite.run.failed`，不派发新步骤，不写回原 checkpoint，不记录原值或指纹正文。复用同一固定版与等待修订，不修改普通画布的陈旧输出规则。
+
+- NF-6.2 固定素材：按真实 source-only 端口和首条 mediaRef 的类型记录是否可消费，处理卡旧结果或错误 MIME 不能替代输入。确定缺席的必填消费方沿用 `REQUIRED_INPUT_UNBOUND / INPUT_REQUIRED`，显式坏引用沿用 `PORT_TYPE_MISMATCH`；复用发布拒绝及既有运行 input/failed 事件，错误只定位固定实例/端口，零内部步骤，不记录媒体路径、原 MIME 字符串或字节内容。
+
+### V2 图出口与审核返工的轮次区分
+
+- scoped-v2 的正式出口及历史回放区分图循环轮次与当前专家审核返工尝试；必须匹配持久审核任务、审核修订及固定产物。错误沿用 `AGENT_OUTPUT_UNVERIFIED` / `graph-exits` 与既有 `agent.coordination.*` 终态；审核、模型和命令继续复用现有生命周期，不新增日志字段、网络派发、授权或公开操作，正文不入日志。
+- 回归证据：`test/agent-flow-short-ad-acceptance.test.ts`「repairs a rejected character only」真实隔离主控、HTTP 模型替身、正式命令台账；保留角色两次、兄弟各一次，增加审核任务/轮次/固定版本错配拒绝与同请求/冷重启零新派发。无付费调用或真人批准；原生三入口及完整门禁独立验收。
+
+### V2 · external root receipt projection
+- CLI/MCP root completion uses the same renderer output validation, node-run diagnostics and save barrier as GUI. The projection never starts a model or tool call. Its trust boundary is the original project, node, task, wait revision and semantic revision; historical receipts do not repaint current output.
+- The external operation remains unconfirmed when the saved result cannot be independently read back; use the existing task for reconciliation. Do not log receipt contents, asset payloads or user paths. The V2 full gate's two formerly silent desktop failures report only fixed stage/check labels or numeric stack coordinates.
+- 已完成且身份匹配的原任务回读不再查询当前模型目录；仍校验节点配置和固定资产项目/版本，继续使用既有的 publication 与输出校验诊断。新执行及人工批准链路不变。

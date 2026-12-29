@@ -1,9 +1,10 @@
 # Free Creation 界面规范索引
 
 > status: active
-> last-verified: 2026-12-14
-> baseline-commit: 1f87e5a2
-> verification-scope: 规范与真实渲染入口的分工、旧稿引用和证据边界；不是整站复验或发布签字。
+> last-verified: 2026-12-29
+> verification-evidence: [当前候选具名断言及缺口索引](spec-inventory.json)（旧凭据见索引 legacy）
+> baseline-commit: 00356d9284f08cbc7d27e40d172b295962e62ae0
+> verification-scope: 既有公共隐藏滚动条入口和保留 overflow 的源码断言；仅当前候选具名单元/同进程回归，其余范围开放（见证据索引 gaps）。
 
 这是查找规范的入口，不另立一套视觉风格。新增或优化界面应先用现有公共组件、设计令牌和业务入口，保持 Studio Dark Minimalism。截图、设计候选和既往实现可用于对照，不能替代下表的现行规则；看到代码与规范不符时，登记实现偏差，不直接把偏差升格成规范。
 
@@ -23,7 +24,7 @@
 
 - 旧 [节点 UI 决定记录](./NODE_UI_SPEC.md)、[卡片历史章节](./archive/NODE_UI_STANDARD-history.md)、[早期整体优化方案](../UI_PLAN.md) 和 [视觉样例及候选令牌](../design/2026-11-node-visual-v2/DESIGN.md) 只供追溯。旧决定若未转入现行入口，不作为新实现依据。
 - 普通选择器用 `AppSelect`：显示值左对齐，展开箭头贴控件右侧；展开层默认相对触发器向下且左缘对齐，实际空间不足时避让。右侧箭头与菜单定位是两件事。
-- 全局默认隐藏滚动条但保留滚动。完整资源库页面的资源区是已登记专项例外，范围见节点 UI §6；不套用到画布抽屉、节点内、弹窗或时间轴。
+- 全局隐藏滚动条但保留滚动。完整资源库、画布抽屉、节点内、弹窗与时间轴均遵循节点 UI §6；资源库要实测滚轮和键盘可达底部。
 
 ## 交付验收
 

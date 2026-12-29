@@ -13,7 +13,10 @@ const supportedProtocols = new Set(['openai', 'openai-compatible', 'openrouter',
  * starting a workflow or saving a node run. Missing bindings are handled by the existing
  * task-state-aware guard so an already waiting task can still be explicitly continued.
  */
-export async function preflightAgentDecisionModels(configs: unknown[]): Promise<string | null> {
+export async function preflightAgentDecisionModels(
+  configs: unknown[],
+  mode: 'execute' | 'completed-root-readback' = 'execute'
+): Promise<string | null> {
   const modelIds: string[] = []
   for (const rawConfig of configs) {
     let value = rawConfig
@@ -29,7 +32,9 @@ export async function preflightAgentDecisionModels(configs: unknown[]): Promise<
     const modelId = parsed.data.modelDefinitionId?.trim()
     if (modelId) modelIds.push(modelId)
   }
-  if (modelIds.length === 0) return null
+  // An already committed host receipt needs a valid node configuration and a verified
+  // fixed output version, not a provider that may have been disabled since execution.
+  if (mode === 'completed-root-readback' || modelIds.length === 0) return null
 
   const modelApi = typeof window === 'undefined' ? undefined : window.api?.models
   // Non-Electron unit fixtures may not expose the model catalog. The packaged app and

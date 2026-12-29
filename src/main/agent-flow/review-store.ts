@@ -18,6 +18,7 @@ import { canonicalFlowJson } from '../../shared/agent-flow/semantic-revision'
 import { isLegacyArchivedExecutionResult } from '../../shared/engine/archived-execution-result'
 import { readCurrentReviewDecision } from '../../shared/agent-flow/review'
 import { readStoredNodeRunStatus } from '../../shared/engine/run-status'
+import { FlowAssetStore } from './asset-store'
 import { AgentRuntimeError } from '../../shared/agent-flow/runtime-contracts'
 
 export const reviewDigest = (value: unknown): string =>
@@ -131,6 +132,21 @@ export class FlowReviewStore {
       .prepare('INSERT INTO flow_reviews(project_id,node_id,request_id,body_json) VALUES (?,?,?,?)')
       .run(record.projectId, record.nodeId, record.requestId, JSON.stringify(record))
   }
+  /** Legacy public aliases have no attestation of who created them. Keep their original
+   * record queryable but do not reuse them as a new decision or authorize a downstream run. */
+  agentSubjectsCurrent(file: ProjectFile, binding: ReturnType<typeof reviewBinding>, record: ReviewRecord): boolean {
+    if (record.scopedInputPlan) return true // scoped receipts are validated against their own frozen plan
+    try {
+      const assets = new FlowAssetStore(this.db, id => id === file.meta.id ? file : null)
+      const snapshot = (file.tldrawSnapshot as {store:Record<string,NodeShape & {meta?:Record<string,unknown>}>}).store
+      return binding.config.subjectSources.every((source, index) => {
+        const card = snapshot[source.nodeId]
+        if (card?.props.nodeType !== 'agent' || typeof card.meta?.flowAssetRef === 'string') return true
+        const {reviewed} = assets.reviewAgentPort(file,source,record.nodeId,binding.signature,index)
+        return canonicalFlowJson(reviewed.ref) === canonicalFlowJson(record.decision.subjects[index])
+      })
+    } catch { return false }
+  }
   approval(file: ProjectFile, nodeId: string): ReviewRecord | null {
     try {
       const current = reviewBinding(file, nodeId),
@@ -142,7 +158,8 @@ export class FlowReviewStore {
         readStoredNodeRunStatus(current.shape.meta?.nodeRun) !== 'success'
       )
         return null
-      if (!assertReviewEvidenceForMode(this.db, file.meta.id, current.config.reviewMode, record.decision))
+      if (!this.agentSubjectsCurrent(file, current, record) ||
+          !assertReviewEvidenceForMode(this.db, file.meta.id, current.config.reviewMode, record.decision))
         return null
       const decision = readCurrentReviewDecision(current.shape)
       return decision && canonicalFlowJson(decision) === canonicalFlowJson(record.decision) ? record : null

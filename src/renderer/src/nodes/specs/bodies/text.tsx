@@ -8,7 +8,7 @@ import { currentTextResult } from '@shared/engine/deterministic-projections'
 import type { NodeBodyProps } from '../../registry'
 import { Icon } from '../../../components/Icon'
 
-export function TextBody({ shape }: NodeBodyProps): React.JSX.Element {
+export function TextBody({ shape, currentOutputs }: NodeBodyProps): React.JSX.Element {
   const editor = useEditor()
   const [editing, setEditing] = useState(false)
   const [draft, setDraft] = useState(shape.props.text)
@@ -67,7 +67,9 @@ export function TextBody({ shape }: NodeBodyProps): React.JSX.Element {
   }
 
   // 本次运行的合并结果（只读）：正文保持用户素材，结果单独呈现，超高内容内部滚动。
-  const runResult = currentTextResult(shape)
+  const recorded = currentTextResult(shape)
+  const visible = currentOutputs?.['out-text']
+  const runResult = recorded && (currentOutputs === undefined || (visible?.kind === 'text' && visible.text === recorded)) ? recorded : null
 
   if (editing) {
     return (

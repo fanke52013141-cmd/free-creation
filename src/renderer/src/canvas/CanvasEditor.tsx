@@ -1,3 +1,4 @@
+import { saveAgentRebinding } from '../composite/save-agent-rebinding'
 import { requestSnapshotProposal, readSnapshotProposal } from './agent-snapshot-proposals'
 import { ProjectSwitcher } from './ProjectSwitcher'
 import { useDockNodeOverlap } from './use-dock-node-overlap'
@@ -37,7 +38,7 @@ import { CarrierArrowUtil } from './CarrierArrowUtil'
 import { BackdropShapeUtil } from './BackdropShape'
 import { syncBackdropLayouts } from './backdrop-layout'
 import { applyBackdropAction } from './backdrop-actions'
-import { repairTldrawSnapshot } from './tldrawSnapshotRepair'
+import { repairTldrawSnapshot, loadInitialCanvasSnapshot } from './tldrawSnapshotRepair'
 import { migrateLegacyImageGenNodes } from './migrate-legacy-image-gen'
 import { migrateLegacyFlowTestInputs } from './flow-test-input-drafts'
 import { enterNodeGroup, navigateNodeGroup } from './node-menu-keyboard'
@@ -1658,17 +1659,29 @@ export function CanvasEditor({
                 return
               }
               let autoLayoutResult: { mode: 'flow' | 'lanes' | 'grid'; moved: number } | undefined
-              editor.run(() => {
-                replanned.plan.apply(editor)
-                // L2：autoLayout 与建图同一撤销步；布局只改坐标，不碰配置。
-                if (request.autoLayout)
-                  autoLayoutResult = applyFlowLayout(editor, 'auto', undefined, {
-                    undo: false,
-                    focus: false
-                  })
-              })
-              markUndoPoint(editor, 'agent-graph-patch')
-              await ensureCanvasSaved()
+              const applyPatch = (): void => {
+                editor.run(() => {
+                  replanned.plan.apply(editor)
+                  // L2：autoLayout 与建图同一撤销步；布局只改坐标，不碰配置。
+                  if (request.autoLayout)
+                    autoLayoutResult = applyFlowLayout(editor, 'auto', undefined, {
+                      undo: false,
+                      focus: false
+                    })
+                })
+                markUndoPoint(editor, 'agent-graph-patch')
+              }
+              // Only the standalone version binding has this isolated owner.
+              // Never attempt node-scoped rollback for layout or mixed patches.
+              const op = request.ops?.length === 1 ? request.ops[0] : undefined
+              if (!request.autoLayout && op?.action === 'node.update' &&
+                  Object.keys(op).every(k => ['action','nodeId','config'].includes(k)) &&
+                  request.compositeResolutions?.['node:' + op.nodeId]) {
+                await saveAgentRebinding(editor, op.nodeId as TLShapeId, applyPatch, () => ensureCanvasSaved(project.id))
+              } else {
+                applyPatch()
+                await ensureCanvasSaved()
+              }
               window.api.replyLocalAgentDesktop({
                 requestId: request.requestId,
                 projectId: project.id,
@@ -3403,8 +3416,7 @@ export function CanvasEditor({
       try {
         // 保留 running 状态：视频任务可能仍在主进程轮询；加载完成后由
         // recoverRunningNodes 按持久化 taskId 接回，无任务号的才标记中断。
-        const repairedSnapshot = repairTldrawSnapshot(initialSnapshot)
-        editor.store.loadStoreSnapshot(editor.store.migrateSnapshot(repairedSnapshot as never))
+        loadInitialCanvasSnapshot(editor, initialSnapshot)
       } catch {
         reportCanvasFailure(project.id, 'mount-restore')
         restoreFailedRef.current = true

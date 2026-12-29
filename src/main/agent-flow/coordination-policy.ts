@@ -20,7 +20,8 @@ export function coordinationStartDigest(input: FlowAgentRun): string {
 
 // The same event can be retried under a new transport ID. Preserve its actor, data and scope.
 export function coordinationResumeDigest(input: FlowAgentRun): string {
-  return digest({ ...input, requestId: undefined, traceId: undefined, spanId: undefined })
+  return digest({ ...input, requestId: undefined, traceId: undefined, spanId: undefined, humanConfirmed: undefined, adoptionDigest: undefined,
+    externalClientId: input.receiptActorScope && input.externalClientId?.startsWith('mcp') ? 'mcp' : input.externalClientId })
 }
 
 type StartRecord = Pick<CoordinationRun, 'projectId' | 'nodeId' | 'taskId'> & {

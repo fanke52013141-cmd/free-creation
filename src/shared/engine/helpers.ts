@@ -4,6 +4,7 @@
 // 不再直接访问 window.api 和 window.setInterval。
 import type { ChatMessage, ProviderSummary, VideoGenerationMode, VideoGenParams } from '../types'
 import type { GatewayClient } from './gateway-client'
+import { ChatRetryFact } from './retry'
 import { computeInputFingerprint, stableInputJson } from './input-fingerprint'
 import { videoParamsShapeIssue } from '../video-capabilities'
 import { modelsByModality, type ModelOption } from './models'
@@ -197,6 +198,7 @@ export function waitForChat(
     let taskId = ''
     let text = ''
     let reasoning = ''
+    let sawUpstream = false
     const steps: NonNullable<ChatMessage['agentSteps']> = []
     const images: import('../types').ChatImageAttachment[] = []
     // Electron events may reach the renderer before the invoke reply. Keep only
@@ -266,7 +268,8 @@ export function waitForChat(
         return
       }
       if (event.kind === 'chat-done') return finish()
-      if (event.kind === 'chat-error') return finish(new Error(event.error))
+      if (event.kind === 'chat-error') return finish(!sawUpstream && event.dispatchEvidence === 'local-not-sent'
+        ? new ChatRetryFact('local-not-sent', event.error) : new Error(event.error))
       if (event.kind === 'chat-delta') text += event.text
       else if (event.kind === 'chat-reasoning') reasoning += event.text
       else if (event.kind === 'chat-next-turn') {
@@ -280,6 +283,8 @@ export function waitForChat(
       } else if (event.kind === 'chat-image') {
         if (!images.some((image) => image.mediaId === event.image.mediaId)) images.push(event.image)
       } else return
+      // A matching streamed frame is monotonic evidence: no later event can un-send it.
+      sawUpstream = true
       armIdle()
       try {
         onProgress?.({

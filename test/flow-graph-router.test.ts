@@ -75,6 +75,31 @@ describe('O4-P3 条件分支路由', () => {
   })
 })
 
+describe('F04: skipped edges preserve their provenance', () => {
+  const edges = [dataEdge('a', 'b', eq('a', 'left')), dataEdge('b', 'c'),
+    dataEdge('c', 'd'), dataEdge('a', 'e', eq('a', 'right'))]
+  const required = (id: string, port: string) => id === 'c' && port === 'in-text'
+  for (const reverse of [false, true]) {
+    it(`dead branch cannot re-enter through an optional port (reverse=${reverse})`, () => {
+      const ids = ['a', 'b', 'c', 'd', 'e']
+      const g = graph((reverse ? ids.reverse() : ids).map(id => node(id)), edges, 'a', ['d', 'e'])
+      const r = nextReadyNodes(g, facts([delivery('a', 'right')]), new Set(['a']), {}, required)
+      expect(r.ready).toEqual(['e'])
+      expect(r.skipped.sort()).toEqual(['b', 'c', 'd'])
+    })
+  }
+  it('same-port pending alternative prevents premature closure; an actual terminal skip permits absence', () => {
+    const nodes = ['a','b','c','d','e'].map(id => node(id))
+    const g = graph(nodes, [...edges, dataEdge('e', 'c')], 'a', ['d'])
+    const r = nextReadyNodes(g, facts([delivery('a','right')]), new Set(['a']), {}, required)
+    expect(r.skipped).toEqual(['b'])
+    expect(r.ready).toEqual(['e'])
+    const skipped = nextReadyNodes(g, facts([delivery('a','right'),delivery('e','ok')]),
+      new Set(['a','e']), {}, required, new Set(['c']))
+    expect(skipped.ready).toEqual(['d'])
+    expect(skipped.skipped.sort()).toEqual(['b','c'])
+  })
+})
 describe('O4-P3 汇合路由', () => {
   const edges = [dataEdge('a', 'b'), dataEdge('a', 'c'), dataEdge('b', 'd'), dataEdge('c', 'd')]
   it('BL-14：跳过传播到依赖独立必填端口的下游，同端口替代来源仍可运行', () => {

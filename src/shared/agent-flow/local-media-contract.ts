@@ -41,8 +41,8 @@ const portsByType = new Map(
       description: port.description ?? '',
       ...(port.schema === 'voice.subtitle@1' ? { schema: subtitleSchema } : {}),
       ...(port.schema === 'list.items@1' ? { schema: { id: 'list.items', version: 1 } } : {}),
-      ...(record.typeId === 'asr-subtitle' && port.dir === 'in'
-        ? { exclusiveGroup: 'source-media' }
+      ...(port.exclusiveGroup
+        ? { exclusiveGroup: port.exclusiveGroup }
         : {})
     }))
   ])

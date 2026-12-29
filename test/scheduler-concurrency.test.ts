@@ -19,6 +19,7 @@ import {
   successfulInputFingerprint
 } from '@renderer/engine/resultFreshness'
 import { useEngineStore } from '@renderer/engine/store'
+import { fixedPorts } from './helpers/fixedCompositePorts'
 import { registerAllNodeTypes } from './helpers/registerNodes'
 import {
   approveAllConfirms,
@@ -104,6 +105,7 @@ const manifest = {
         id: 'n1',
         nodeType: 'text',
         contractVersion: 3,
+        ports: fixedPorts('text', 3),
         title: '子任务',
         dx: 0,
         dy: 0,
@@ -560,6 +562,7 @@ it('S07: 生图出口未绑定时两项均失败，图片供应商零调用', as
 it.each([
   ['GENERATION_REJECTED', 'valid', 2],
   ['TASK_RECOVERABLE', 'valid', 2],
+  ['TASK_RECOVERABLE', 'corrupt', 1],
   ['GENERATION_REJECTED', 'corrupt', 1],
   ['UPSTREAM_ERROR', 'unknown', 1],
   ['TASK_OUTCOME_UNKNOWN', 'unknown', 1]
@@ -585,6 +588,7 @@ it.each([
   expect(recovery.status).toBe('failed')
   expect(recovery?.partialOutputs?.ai?.['out-text']?.value?.text).toBe('model-output')
   expect(Boolean(recovery.remoteUnknown)).toBe(mode === 'unknown')
+  if (code === 'TASK_RECOVERABLE') expect(recovery.recoverableImageNode).toBe(node('pic')!.id)
   if (mode === 'corrupt') {
     recovery.partialOutputs.ai['out-text'].value.text = 'modified'
     node('loop')!.meta.nodeResult = JSON.stringify(persisted)
@@ -604,6 +608,55 @@ it.each([
   }
   expect(chat).toHaveBeenCalledTimes(1)
   expect(imageGenerate).toHaveBeenCalledTimes(expectedImages)
+  if (code === 'TASK_RECOVERABLE' && expectedImages === 2) {
+    const original = imageGenerate.mock.calls[0][0]
+    const recovery = imageGenerate.mock.calls[1][0]
+    // This remains a gateway invocation, not a new unqualified model submission.
+    expect(original.generation.recoveryOnly).toBeUndefined()
+    expect(recovery.generation.recoveryOnly).toBe(true)
+    expect(recovery.generation.iteration.itemId).toBe(original.generation.iteration.itemId)
+    expect(recovery.generation.nodeId).toBe(original.generation.nodeId)
+    expect(recovery.prompt).toBe(original.prompt)
+  }
+})
+
+it.each([
+  ['TASK_RECOVERABLE', true],
+  ['TASK_OUTCOME_UNKNOWN', false],
+  ['GENERATION_REJECTED', false]
+] as const)('S06/S07 batch: completed first image then %s preserves the correct recovery boundary', async (code, mayRead) => {
+  const gateway = makeChatGatewayApi({ reply: 'batch-input' }).gateway as any
+  const chat = vi.spyOn(gateway, 'chatStart')
+  const first = mediaEnvelopeOk('before', 'projects/p/media/before.png', 'image/png')
+  const second = mediaEnvelopeOk('after', 'projects/p/media/after.png', 'image/png')
+  const imageGenerate = vi.fn()
+    .mockResolvedValueOnce(first)
+    .mockResolvedValueOnce({ ok:false, error:{ code, message:'fixture' } })
+    .mockResolvedValueOnce({ok:true, data:{ ...first.data, generationRecovered:true } })
+    .mockResolvedValueOnce({ok:true, data:{ ...second.data, generationRecovered:true } })
+  api({ gateway:{ ...gateway, imageGenerate }, ...fullModelCatalogApi() })
+  const { editor, node } = buildFlowEditor(
+    [{ ...ls, text:'[{"id":"a","scene":"A"}]' }, loop, ai, {id:'pic',nodeType:'image-gen',config:{count:2}}],
+    [inlet,{from:'loop',to:'ai',fromPort:'out-item',toPort:'in-json'},
+      {from:'ai',to:'pic',fromPort:'out-text',toPort:'in-text'}]
+  )
+  expect(await runWorkflow(editor,'p',stubProviders())).toBe('failed')
+  const visible = (mediaId:string) => editor.getCurrentPageShapes().filter(card =>
+    card.type === 'node-card' && (card.props as {mediaId?:string}).mediaId === mediaId).map(card=>card.id)
+  const originalCard = visible('before')
+  expect(originalCard).toHaveLength(1)
+  const failed = JSON.parse(String(node('loop')!.meta.nodeResult)).items[0]
+  expect(failed.status).toBe('failed')
+  expect(Boolean(failed.remoteUnknown)).toBe(!mayRead)
+  expect(failed.recoverableImageNode ?? null).toBe(mayRead ? node('pic')!.id : null)
+  node('loop')!.props.config = JSON.stringify({...loop.config,runMode:'resume'})
+  const retry = await runNodeManually(editor,'p',stubProviders(),node('loop')!.id)
+  expect(retry.status).toBe(mayRead ? 'done' : 'failed')
+  expect(chat).toHaveBeenCalledTimes(1)
+  expect(imageGenerate.mock.calls.map(([r])=>[r.generation.index,Boolean(r.generation.recoveryOnly)]))
+    .toEqual(mayRead ? [[0,false],[1,false],[0,true],[1,true]] : [[0,false],[1,false]])
+  expect(visible('before')).toEqual(originalCard)
+  expect(visible('after')).toHaveLength(mayRead ? 1 : 0)
 })
 
 it.each([true, false])(
@@ -787,6 +840,7 @@ it('S02: 取消组合时移除排队子节点，释放模型名额后无新提�
           id: 'ai',
           nodeType: 'ai-process',
           contractVersion: 1,
+          ports: fixedPorts('ai-process', 1),
           title: '模型子任务',
           dx: 420,
           dy: 0,

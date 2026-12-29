@@ -14,6 +14,7 @@ import * as canvasGraph from '@renderer/canvas/graph'
 import * as topology from '@renderer/engine/topology'
 import { runCompositeIsolated } from '@renderer/composite/run-composite'
 import { compositeContentHash } from '@shared/composite/manifest'
+import { nodeContract } from '@shared/agent-access/node-contracts'
 import type { CompositeManifest } from '@shared/composite/manifest'
 import type { NodeValue, NodeValuePacket, ContractInputMap } from '@shared/engine/inputs'
 import {
@@ -102,6 +103,16 @@ function inputMap(entries: Array<[string, NodeValue[]]>): ContractInputMap {
   return new Map(entries.map(([id, values]) => [`in-${id}`, values.map(packet)]))
 }
 
+// Ordinary v2 topology tests represent complete contemporary node contracts. They
+// are deliberately in-memory fixtures, not the separately verified legacy recovery tests.
+function registeredSnapshot(type: string): NonNullable<CompositeManifest['graph']['nodes'][number]['ports']> {
+  const spec=nodeContract(type)!
+  return [...spec.ports.in,...spec.ports.out].map(p=>{
+    const [id,version]=p.schema?.split('@')??[]
+    return {id:p.id,name:p.name??p.id,dir:p.dir,type:p.type as NonNullable<CompositeManifest['graph']['nodes'][number]['ports']>[number]['type'],
+      cardinality:p.cardinality,required:p.required,...(id?{schemaRef:{id,version:Number(version)}}:{})}
+  })
+}
 function textNode(id: string, text = ''): CompositeManifest['graph']['nodes'][number] {
   return {
     id,
@@ -112,6 +123,7 @@ function textNode(id: string, text = ''): CompositeManifest['graph']['nodes'][nu
     dy: 0,
     w: 340,
     h: 260,
+    ports: registeredSnapshot('text'),
     text
   }
 }
@@ -119,6 +131,7 @@ function jsonNode(id: string): CompositeManifest['graph']['nodes'][number] {
   return {
     id,
     nodeType: 'json',
+    ports: registeredSnapshot('json'),
     contractVersion: 1,
     title: `JSON-${id}`,
     dx: 0,
@@ -132,6 +145,7 @@ function humanTaskNode(id: string): CompositeManifest['graph']['nodes'][number] 
   return {
     id,
     nodeType: 'human-task',
+    ports: registeredSnapshot('human-task'),
     contractVersion: 1,
     title: `人工-${id}`,
     dx: 0,
@@ -377,6 +391,10 @@ function nestedOuterManifest(
         {
           id: 'c1',
           nodeType: 'composite',
+          ports: [
+            {id:'in-msg',name:'msg',dir:'in',type:'text',required:true,cardinality:'one'},
+            {id:options.childOutputPort ?? 'out-echo',name:'output',dir:'out',type:'text',required:true,cardinality:'one'}
+          ],
           contractVersion: 1,
           title: '子流-echo',
           dx: 0,
@@ -496,6 +514,7 @@ describe('P2 · 串行组合（多节点依赖链）', () => {
           {
             id: 'n1',
             nodeType: 'processor',
+            ports: registeredSnapshot('processor'),
             contractVersion: 1,
             title: '数据处理',
             dx: 0,
@@ -508,6 +527,7 @@ describe('P2 · 串行组合（多节点依赖链）', () => {
             id: 'n2',
             // 使用受支持的必填输入节点验证 skipped 传播；迭代专用端口不允许封装。
             nodeType: 'image-crop',
+            ports: registeredSnapshot('image-crop'),
             contractVersion: 2,
             title: '裁剪',
             dx: 0,

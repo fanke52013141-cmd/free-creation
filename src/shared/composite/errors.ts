@@ -5,6 +5,7 @@
  * 不解析中文 message。message 仍保留给用户，但不进入诊断事件的 message 字段。
  */
 export const COMPOSITE_PUBLISH_ERROR_CODES = [
+  'STORAGE_INCONSISTENT',
   'VERSION_IMMUTABLE',
   'VERSION_NOT_NEWER',
   'DRAFT_REVISION_CONFLICT',

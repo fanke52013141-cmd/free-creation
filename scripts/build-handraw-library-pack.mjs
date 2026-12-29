@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+/* eslint-disable @typescript-eslint/explicit-function-return-type -- Plain Node ESM pack builder, with no TypeScript compilation step. */
 /**
  * 将开源项目 yang0/handraw-style 转换为 Canvas Studio 标准资产包（.canvaslib，v2 格式）。
  *
@@ -23,8 +24,6 @@ const AdmZip = require('adm-zip')
 const SOURCE_CREDIT = 'yang0/handraw-style（MIT License）https://github.com/yang0/handraw-style'
 const GRAPHIC_TEXT_SUFFIX = '【图片必须有文字。 如果主题直白包含画面元素那就按主题出图，文案由你来升华，但是不要直接描述画面。 如果主题比较概念化，那么文案和主题尽量保持一致，如果文案较长由你提炼，由你先设计画面隐喻（人类和非人类都行）再出图   。    文字参与构图，图文一体】'
 const LOGO_DESIGN_INSTRUCTION = '【高级logo设计，极具设计感】'
-const REFERENCE_ISOLATION_ZH = '所附图片仅用于参考画风。只提取参考图的风格特征，例如线条、笔触、媒介、材质、色彩倾向和整体视觉语言；不要使用、复制或延续参考图中的任何主体、人物、动物、服装、道具、动作、姿态、场景、背景、构图、布局、文字或故事。最终画面内容完全以用户提供的主题为准。'
-const REFERENCE_ISOLATION_EN = "Use the attached image only as a style reference. Extract only its stylistic qualities, such as linework, brushwork, medium, material texture, color tendencies, and overall visual language. Do not use, copy, or carry over any subject, person, animal, clothing, prop, action, pose, setting, background, composition, layout, text, or story from the reference image. The user's written theme is the sole source for the image content."
 const KEEP_RAW_TRAITS = new Set(['FE-048', 'FE-049', 'FE-051', 'FH-050', 'FD-042', '240', '242', '257', '259', '260'])
 
 function parseArgs(argv) {
@@ -64,7 +63,6 @@ function positiveTraits(traits) {
 }
 
 function createStyleResolver(styles, policy, aliasMap) {
-  const legacyToNew = aliasMap.legacy_to_new ?? {}
   const newToLegacy = aliasMap.new_to_legacy ?? {}
   const byNumber = new Map(styles.map((item) => [item.number, item]))
 
@@ -99,7 +97,6 @@ function createStyleResolver(styles, policy, aliasMap) {
       promptTraits = rawTraits
       activationSource = promptTraits ? 'name+style+traits+reference-image' : 'name+style+reference-image'
     }
-    void legacyToNew
     return { record, legacyNumber, nameActivation, traitsActivation, activationSource, useReferenceImage, promptTraits }
   }
 }
@@ -231,12 +228,6 @@ function shortStyleLabel(reference, generationName) {
   }
   if (clean && clean.length <= 26) return clean
   return generationName.length <= 26 ? generationName : generationName.slice(0, 26).trim()
-}
-
-function activationBadge(decision) {
-  if (decision.activationSource === 'name+style') return '纯名称激活'
-  if (decision.activationSource === 'name+style+traits') return '名称+特征激活'
-  return '需附参考垫图'
 }
 
 function buildStylesPack(sourceRoot, refDir, now) {

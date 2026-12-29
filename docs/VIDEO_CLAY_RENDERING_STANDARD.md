@@ -1,10 +1,10 @@
 # 白模视频渲染与验收规范 v2
 
 > status: active
-> last-verified: 2026-12-13
-> baseline-commit: fa54dd7d
-> verification-evidence: [复核分工、证据与未通过项](./VERIFICATION_2026_12_13.md)
-> verification-scope: video-clay 端口、渲染配置与算法边界的静态核对；未重跑真实视频渲染
+> last-verified: 2026-12-29
+> baseline-commit: 00356d9284f08cbc7d27e40d172b295962e62ae0
+> verification-evidence: [当前候选具名断言及缺口索引](spec-inventory.json)（旧凭据见索引 legacy）
+> verification-scope: 既有配置 v2、空/损坏/无版本旧配置、参数限制与三预设存取；仅当前候选具名单元/同进程回归，其余范围开放（见证据索引 gaps）。
 
 
 2026-10-06。适用于 video-clay，端口保持 in-video → out-video，契约版本仍为 1；渲染配置版本为 2。

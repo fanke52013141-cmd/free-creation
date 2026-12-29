@@ -119,7 +119,7 @@ function taskView(state: string): Record<string, unknown> {
   }
 }
 
-function call(operationId: string, input: unknown = {}, idempotencyKey?: string, clientId?: string) {
+function call(operationId: string, input: unknown = {}, idempotencyKey?: string, clientId?: string, actorScope = 'c'.repeat(64)) {
   return service.dispatch({
     apiVersion: 1,
     operationVersion: 1,
@@ -129,7 +129,7 @@ function call(operationId: string, input: unknown = {}, idempotencyKey?: string,
     expectedDataStoreId: service.dataStoreId,
     ...(clientId ? { clientId } : {}),
     ...(idempotencyKey ? { idempotencyKey } : {})
-  })
+  }, actorScope)
 }
 
 function write(operationId: string, input: unknown, idempotencyKey = key()) {
@@ -639,3 +639,49 @@ it.each([1, 2, 64, 65, 128, 129])(
     }
   }
 )
+
+it.each(['cli','mcp-0123456789abcdef'])('H04 %s replay before preflight, with exact actor scope and project',async clientId=>{
+  const p=createProject('fixture adoption receipt'),other=createProject('wrong project')
+  active=p.id
+  const task={...(taskView('waiting') as unknown as import('../src/shared/agent-flow/desktop-tasks').FlowAgentView),code:'HUMAN_ADOPTION_REQUIRED'}
+  const previewCalls:unknown[]=[],runs:unknown[]=[],asks:unknown[]=[]
+  const refs=[0,1].map(i=>({assetId:'a'+i,versionId:'v'+i,sourceNodeId:'shape:child',sourcePortId:'out-'+i}))
+  const oldTask={...task,state:'completed' as const,waitKind:null,waitRevision:3}
+  const history={task:oldTask,refs,outputs:{'out-text':{kind:'text' as const,text:'fixture'}}}
+  let prior:import('../src/shared/agent-flow/desktop-tasks').FlowAgentRun|undefined,preflights=0
+  const {coordinationResumeDigest}=await import('../src/main/agent-flow/coordination-policy')
+  service=new LocalAccessService({instanceId:randomUUID(),appVersion:'fixture',exportDirectory:join(getDataDir(),'agent-exports'),
+    activeProjectId:()=>active,desktop:{run:async()=>{throw Error('unexpected run')},ask:async data=>{asks.push(data);return {authorized:true}}}})
+  publishFlowAgentAccessPort({
+    assertAgentScopeToolCalling:async()=>{preflights++;if(prior)throw Error('must replay first')},
+    continuationReceipt:(input)=>{
+      if(!prior||input.eventId!==prior.eventId)return null
+      if(coordinationResumeDigest(input)!==coordinationResumeDigest(prior))throw new AgentRuntimeError('RESUME_CONFLICT','receipt')
+      return {...history,historicalReplay:true}
+    },
+    inspect:()=>task,previewAdoption:(input)=>{
+      previewCalls.push(input)
+      return {digest:'b'.repeat(64),binding:{projectId:p.id,coordinatorNodeId:'shape:coordinator',parentTaskId:task.taskId,
+        childNodeId:'shape:child',childTaskId:'child-task',waitRevision:2,round:1,reworkRound:0,scopeRevision:'fixture',
+        candidates:refs.map(ref=>({ref,digest:'digest'})),downstream:['shape:next']},
+        values:[{kind:'text',text:'exact first candidate'},{kind:'json',data:{second:'exact second candidate'}}]}
+    },
+    run:async input=>{runs.push(input);prior=input as typeof prior;return history}
+  } as import('../src/main/agent-access/flow-bridge').FlowAgentAccessPort)
+  const input={projectId:p.id,nodeId:'shape:coordinator',action:'continue',eventId:'fixture-event',
+    expectedTaskId:task.taskId,expectedWaitRevision:2}
+  const idem=key(),scope='a'.repeat(64)
+  const first=await call('flowAgent.run',input,idem,clientId,scope)
+  expect(first.status,JSON.stringify(first.error)).toBe('completed')
+  expect(asks).toHaveLength(1);expect(JSON.stringify(asks[0])).toContain('exact first candidate')
+  expect(JSON.stringify(asks[0])).toContain('exact second candidate')
+  const original=first.data as Record<string,unknown>
+  for(const newKey of [idem,key()])expect((await call('flowAgent.run',input,newKey,clientId,scope)).data)
+    .toEqual({...original,historicalReplay:true})
+  expect((await call('flowAgent.run',input,idem,clientId,'d'.repeat(64))).error?.code).toBe('IDEMPOTENCY_CONFLICT')
+  expect((await call('flowAgent.run',input,key(),clientId,'d'.repeat(64))).error?.code).toBe('RESUME_CONFLICT')
+  expect((await call('flowAgent.run',{...input,expectedWaitRevision:3},key(),clientId,scope)).error?.code).toBe('RESUME_CONFLICT')
+  active=other.id
+  expect((await call('flowAgent.run',input,idem,clientId,scope)).error?.code).toBe('ACTIVE_PROJECT_REQUIRED')
+  expect(runs).toHaveLength(1);expect(asks).toHaveLength(1);expect(previewCalls).toHaveLength(1);expect(preflights).toBe(1)
+})

@@ -1,10 +1,10 @@
 # 节点分类与图标颜色规范
 
 > status: active
-> last-verified: 2026-12-14
-> baseline-commit: 1f87e5a2
-> verification-evidence: [2026-12-13 历史复核基线](./VERIFICATION_2026_12_13.md)
-> verification-scope: 分类/色板静态核对；Chromium 138 以专用颜色脚本核对 35 类节点、六组菜单及入口同源；不是全主题与各状态视觉验收
+> last-verified: 2026-12-29
+> baseline-commit: 00356d9284f08cbc7d27e40d172b295962e62ae0
+> verification-evidence: [当前候选具名断言及缺口索引](spec-inventory.json)（旧凭据见索引 legacy）
+> verification-scope: 规范色板逐注册 ID/历史 ID 一致，六类主色及创建分类唯一；仅当前候选具名单元/同进程回归，其余范围开放（见证据索引 gaps）。
 
 
 > **v2.2 节点身份色与图形**：逐 ID 色板和六大分类不变；标题身份图标固定取 `spec.color`，不随连接来源改色。取消类型切角、底部色条、节点彩色阴影与静止端口光晕，按钮/输入/卡面统一中性材质。图形由公共 `Icon` 统一服务标题、空态和菜单。视觉审查及状态边界见 [审查记录](../design/2026-11-node-visual-v2/REVIEW.md)。

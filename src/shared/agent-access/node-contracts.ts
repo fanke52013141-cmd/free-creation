@@ -28,6 +28,7 @@ export interface NodePortContract {
   name?: string
   description?: string
   schema?: string
+  exclusiveGroup?: string
 }
 
 export interface NodeConfigGuide {

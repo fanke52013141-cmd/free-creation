@@ -10,7 +10,7 @@ vi.mock('../src/renderer/src/canvas/flow-asset-actions', () => ({ ensureCanvasSa
 vi.mock('../src/renderer/src/stores/toast', () => ({ toast: st.toast }))
 
 describe('节点流升级事务期间不重新预检', () => {
-  it('保存延迟失败时反转原绑定、只保存原图、保留弹窗可重试', async () => {
+  it.each([false,true])('保存延迟失败时反转原绑定、只保存原图、保留弹窗可重试 (concurrent=%s)', async (concurrent) => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
     const previous: CompositeManifest = {
       schemaVersion: 1,
@@ -69,6 +69,7 @@ describe('节点流升级事务期间不重新预检', () => {
       type: 'node-card',
       props: {
         nodeType: 'composite',
+        title: '原名',
         exec: 'idle',
         config: JSON.stringify({
           capabilityId: previous.capabilityId,
@@ -79,11 +80,14 @@ describe('节点流升级事务期间不重新预检', () => {
       meta: { compositeManifest: previous }
     }
     let shape = original
+    let epoch = 0
     const editor = {
+      store: {history:{get:()=>epoch},put:vi.fn(([value]:[typeof original])=>{shape=value;epoch++})},
       getShape: () => shape,
       getCurrentPageShapes: () => [shape],
       markHistoryStoppingPoint: vi.fn(() => 'apply'),
       updateShape: (patch: { props: object; meta: object }) => {
+        epoch++
         shape = {
           ...shape,
           props: { ...shape.props, ...patch.props },
@@ -136,10 +140,18 @@ describe('节点流升级事务期间不重新预检', () => {
       expect(version()).toBe('2.0')
       expect(synced).toEqual(['1.0', '2.0'])
       expect(preview).toHaveBeenCalledTimes(1)
+      if(concurrent) {
+        epoch++
+        shape={...shape,props:{...shape.props,title:'并发改名'}}
+      }
       await act(async () => fail(new Error('isolated disk write rejection')))
-      expect(shape).toBe(original)
+      if (concurrent) {
+        expect(shape).toEqual({...original,props:{...original.props,title:'并发改名'}})
+        expect(editor.store.put).toHaveBeenCalledOnce()
+      }else expect(shape).toBe(original)
       expect(synced).toEqual(['1.0', '2.0', '1.0'])
-      expect(editor.bailToMark).toHaveBeenCalledOnce()
+      if(concurrent) expect(editor.bailToMark).not.toHaveBeenCalled()
+      else expect(editor.bailToMark).toHaveBeenCalledOnce()
       expect(onClose).not.toHaveBeenCalled()
       expect(document.body.textContent).toContain('升级未保存')
       expect(confirm().disabled).toBe(false)

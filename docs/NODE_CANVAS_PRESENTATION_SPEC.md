@@ -1,10 +1,10 @@
 # 节点画布呈现与关系交互规范
 
 > status: active
-> last-verified: 2026-12-14
-> baseline-commit: 1f87e5a2
-> verification-evidence: [界面规范索引](./UI_DESIGN_GUIDE.md)；[前次结果与未通过项](./VERIFICATION_2026_12_13.md)
-> verification-scope: 画布关系、端口展示、持久顺序与样式归属的静态核对；未做全节点 UI 整改验收。
+> last-verified: 2026-12-29
+> baseline-commit: 00356d9284f08cbc7d27e40d172b295962e62ae0
+> verification-evidence: [当前候选具名断言及缺口索引](spec-inventory.json)（旧凭据见索引 legacy）
+> verification-scope: 连接点呈现、端口类型合并、选择边框等源码断言；关系动作的契约与吸附规则；仅当前候选具名单元/同进程回归，其余范围开放（见证据索引 gaps）。
 
 
 > **现行节点样式入口：** [NODE_UI_STANDARD.md](./NODE_UI_STANDARD.md) v3 §22–§27（几何/线宽数值以 §27 真值表为准）。本文件的旧最小高度 200、自动上限 960、身份图标 88/48、按钮跟随名称及其他冲突几何均被替代；关系交互、端口契约和设置面板的未冲突规则继续有效。历史“已验收”不表示已满足现行规则。

@@ -22,7 +22,8 @@ async function main() {
       w: 420,
       h: 260,
       color: '#D2DDFE',
-      fillOpacity: 0.5,
+      // Product default was changed to 25% in 6c88b33f. Check both persisted props and computed CSS.
+      fillOpacity: 0.25,
       title: '',
       memberIds: [],
       padding: { top: 48, right: 24, bottom: 24, left: 24 }
@@ -34,7 +35,7 @@ async function main() {
         const style = getComputedStyle(element)
         return [style.backgroundColor, style.opacity]
       }),
-      ['rgb(210, 221, 254)', '0.5']
+      ['rgb(210, 221, 254)', '0.25']
     )
 
     await page.waitForFunction((shapeId) => {
@@ -166,7 +167,7 @@ async function main() {
         c.y - a.maxY, d.y - c.y, c.x - a.x, d.x - b.x
       ]
     }, { ...layout, lowerRow })
-    assert.deepEqual(arrangement, ['图片参考', '#AABBCC', 0.35, 200, 200, 24, 24, 0, 0, 0])
+    assert.deepEqual(arrangement, ['图片参考', '#AABBCC', 0.35, 200, 200, 100, 100, 0, 0, 0])
     const boardId = await page.evaluate((second) => {
       const editor = window.__canvasEditor
       const id = editor.getOnlySelectedShape().id

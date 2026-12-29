@@ -1,12 +1,12 @@
 # 日志与运行诊断规范
 
 > status: active
-> last-verified: 2026-12-13
-> baseline-commit: fa54dd7d
-> verification-evidence: [复核分工、证据与未通过项](docs/VERIFICATION_2026_12_13.md)
-> verification-scope: 日志规范入口、事件注册表与覆盖清单的静态核对；不代表全部业务路径已覆盖
+> last-verified: 2026-12-29
+> baseline-commit: 00356d9284f08cbc7d27e40d172b295962e62ae0
+> verification-evidence: [当前候选具名断言及缺口索引](docs/spec-inventory.json)（旧凭据见索引 legacy）
+> verification-scope: 既有事件注册、脱敏、JSONL 写入与拒写降级、未完整会话；仅当前候选具名单元/同进程回归，其余范围开放（见证据索引 gaps）。
 >
-> 本次维护：补充已实现的事件注册/过滤/持久化边界与节点流对账语义；保留上方既有复核日期与证据，不代填未复跑的验收。
+> 历史基线来源保留在 legacy 索引；当前候选、具名断言与具体缺口按索引中的对应收据核对。
 
 
 

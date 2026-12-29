@@ -484,7 +484,8 @@ export const GENERATED_NODE_CONTRACTS: NodeContractRecord[] = [
           "required": false,
           "cardinality": "one",
           "name": "源视频",
-          "description": "源视频与音频二选一。"
+          "description": "源视频与音频二选一。",
+          "exclusiveGroup": "source-media"
         },
         {
           "id": "in-audio",
@@ -493,7 +494,8 @@ export const GENERATED_NODE_CONTRACTS: NodeContractRecord[] = [
           "required": false,
           "cardinality": "one",
           "name": "源音频",
-          "description": "连接独立音频进行剪取。"
+          "description": "连接独立音频进行剪取。",
+          "exclusiveGroup": "source-media"
         }
       ],
       "out": [
@@ -745,7 +747,8 @@ export const GENERATED_NODE_CONTRACTS: NodeContractRecord[] = [
           "required": false,
           "cardinality": "one",
           "name": "源音频",
-          "description": "连接一段音频，与源视频二选一。"
+          "description": "连接一段音频，与源视频二选一。",
+          "exclusiveGroup": "source-media"
         },
         {
           "id": "in-video",
@@ -754,7 +757,8 @@ export const GENERATED_NODE_CONTRACTS: NodeContractRecord[] = [
           "required": false,
           "cardinality": "one",
           "name": "源视频",
-          "description": "连接一段视频，与源音频二选一。"
+          "description": "连接一段视频，与源音频二选一。",
+          "exclusiveGroup": "source-media"
         }
       ],
       "out": [
@@ -845,7 +849,8 @@ export const GENERATED_NODE_CONTRACTS: NodeContractRecord[] = [
           "required": false,
           "cardinality": "one",
           "name": "源音频",
-          "description": "连接一段待识别的音频（与源视频二选一）。"
+          "description": "连接一段待识别的音频（与源视频二选一）。",
+          "exclusiveGroup": "source-media"
         },
         {
           "id": "in-video",
@@ -854,7 +859,8 @@ export const GENERATED_NODE_CONTRACTS: NodeContractRecord[] = [
           "required": false,
           "cardinality": "one",
           "name": "源视频",
-          "description": "连接一段待识别的视频，自动提取音轨识别（与源音频二选一）。"
+          "description": "连接一段待识别的视频，自动提取音轨识别（与源音频二选一）。",
+          "exclusiveGroup": "source-media"
         }
       ],
       "out": [

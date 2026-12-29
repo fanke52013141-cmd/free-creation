@@ -177,6 +177,8 @@ export function installBrowserMock(): void {
       input.action === 'list' ? { ok: true, data: [] } : notImplementedInDemo('外部建图预览'),
     reviewFlowAssets: async () => notImplementedInDemo('资产审核'),
     runFlowAgent: async () => notImplementedInDemo('画布 Agent 执行'),
+    previewFlowAdoption:async()=>notImplementedInDemo('人工采用预览'),
+    readFlowAdoptionReceipt:async()=>notImplementedInDemo('历史回执'),
     inspectFlowAgent: async () => ({ ok: true, data: null }),
     flowRunOverview: async ({ projectId }) => ({ ok: true, data: { projectId, overview: null } }),
     controlFlowDispatch: async () => ({

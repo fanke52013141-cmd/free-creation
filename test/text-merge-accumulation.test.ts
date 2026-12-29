@@ -49,10 +49,15 @@ describe('文本节点：结果只落运行记录，不改写正文（D-01 终�
 
   it('投影只认与 nodeRun 同 runId 的结果；残留结果回退正文', () => {
     const shape = (meta: Record<string, unknown>, body = 'B') => ({ props: { text: body }, meta }) as never
-    const fresh = { nodeResult: JSON.stringify({ kind: 'text', text: 'A\n$$$\nB', runId: 'r9' }), nodeRun: { runId: 'r9' } }
+    const fresh = { nodeResult: JSON.stringify({ kind: 'text', text: 'A\n$$$\nB', runId: 'r9' }), nodeRun: { runId: 'r9', status: 'success', startedAt: 1, inputs: {} } }
     expect(currentTextResult(shape(fresh))).toBe('A\n$$$\nB')
     expect(projectTextOutputs(shape(fresh))['out-text']).toEqual({ kind: 'text', text: 'A\n$$$\nB' })
-    const stale = { nodeResult: JSON.stringify({ kind: 'text', text: '旧结果', runId: 'old' }), nodeRun: { runId: 'r9' } }
+    for (const run of [{ runId: 'r9' }, ...['failed','cancelled','running','skipped'].map(status=>({runId:'r9',status,startedAt:1,inputs:{}}))]) {
+      const rejected = {...fresh,nodeRun:run}
+      expect(currentTextResult(shape(rejected))).toBeNull()
+      expect(projectTextOutputs(shape(rejected))['out-text']).toEqual({kind:'text',text:'B'})
+    }
+    const stale = { nodeResult: JSON.stringify({ kind: 'text', text: '旧结果', runId: 'old' }), nodeRun: { runId: 'r9', status: 'success', startedAt: 1, inputs: {} } }
     expect(currentTextResult(shape(stale))).toBeNull()
     expect(projectTextOutputs(shape(stale))['out-text']).toEqual({ kind: 'text', text: 'B' })
   })

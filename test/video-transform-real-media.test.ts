@@ -65,10 +65,6 @@ vi.mock('../src/main/store/media.repo', () => ({
 const ffmpeg = spawnSync('ffmpeg', ['-version'], { encoding: 'utf8' })
 const ffprobe = spawnSync('ffprobe', ['-version'], { encoding: 'utf8' })
 const toolsReady = ffmpeg.status === 0 && ffprobe.status === 0
-// 高质量模式会真的跑本地模型：装了分离器的机器上跳过这条，验收只覆盖缺失路径。
-const separator = spawnSync('audio-separator', ['--version'], { encoding: 'utf8' })
-const separatorReady = separator.status === 0
-
 /** 产物时长：由 ffprobe 独立读取，不复用被测代码的解析结果。 */
 function durationMs(file: string): number {
   const res = spawnSync(
@@ -476,14 +472,28 @@ describe.skipIf(!toolsReady)('真实 FFmpeg 媒体处理器', () => {
     expect(side, `纯反相内容没被削弱（${side} dBFS），滤镜方向仍是反的`).toBeLessThan(-60)
   })
 
-  it.skipIf(separatorReady)('人声分离（高质量）未安装分离器时给出可操作报错', async () => {
+  it('高质量分离缺模型或本机 Python 时给出可操作报错，不读取用户目录或保存伪产物', async () => {
     const { separateVocals } = await import('../src/main/media/video-transform')
-    const error = await separateVocals({
-      projectId: 'p1',
-      sourceMediaId: 'center-audio',
-      config: { version: 1, mode: 'quality', outputAccompaniment: false } as never
-    }).catch((e: unknown) => e)
-    expect(String(error)).toContain('audio-separator')
+    const before = h.saved.length
+    vi.stubEnv('CANVAS_STUDIO_DBS_DIR', join(h.dataDir, 'missing-model'))
+    try {
+      const python = process.platform === 'win32' ? 'python' : 'python3'
+      const pythonReady = spawnSync(python, ['--version']).status === 0
+      vi.stubEnv('CANVAS_STUDIO_DBS_PYTHON', pythonReady ? python : join(h.dataDir, 'missing-python'))
+      const error = await separateVocals({
+        projectId: 'p1',
+        sourceMediaId: 'center-audio',
+        config: { version: 1, mode: 'quality', outputAccompaniment: false } as never
+      }).catch((e: unknown) => e)
+      expect(error).toBeInstanceOf(Error)
+      expect(String(error)).toContain('DBS-TIGER')
+      expect(String(error)).toContain(pythonReady ? 'CANVAS_STUDIO_DBS_DIR' : '安装 Python')
+      expect(String(error)).not.toContain('Traceback')
+      expect(String(error)).not.toContain(h.dataDir)
+      expect(h.saved).toHaveLength(before)
+    } finally {
+      vi.unstubAllEnvs()
+    }
   })
 
   it('时间轴缩略图：按请求数量给图，每张都是可解码的 120 宽 JPEG', async () => {

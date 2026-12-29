@@ -1,10 +1,10 @@
 # GUI、CLI、MCP 业务能力一致性规范
 
 > status: active
-> last-verified: 2026-12-14
-> baseline-commit: cdef32cc
-> verification-evidence: [外部接入现行入口与分层证据](docs/local-agent-access/README.md)
-> verification-scope: 源码与机器契约核对、开发阶段专项证据；原生桌面、安装、授权和真实付费能力须另验
+> last-verified: 2026-12-29
+> baseline-commit: 00356d9284f08cbc7d27e40d172b295962e62ae0
+> verification-evidence: [当前候选具名断言及缺口索引](docs/spec-inventory.json)（旧凭据见索引 legacy）
+> verification-scope: 既有目录与操作同进程服务、外部语义约束专项，原生 O06 不纳入本收据；仅当前候选具名单元/同进程回归，其余范围开放（见证据索引 gaps）。
 
 版本：1.0。日期：2026-11-07。适用：Canvas Studio 本地单用户应用。
 
@@ -151,3 +151,7 @@ MCP ─────────┘                   │
 ## 9. 本次规范交付边界
 
 最初的计划及历史验证口径保留在原台账，不作为现行接口用法。操作/节点数量从机器清单取，不手写成规范常量。当前节点流的排序字段、M39 错误定位、等待回执和部分结果属于兼容性审查内容，使用指南和证据见[外部接入现行入口](docs/local-agent-access/README.md)。本次仅修订规范文本，不伪造额外验收。
+
+### V2：人工采用与历史事件回执（对应 §6）
+GUI、CLI、MCP 共享唯一宿主。公开 flowAgent.run 不增加可信标记或候选批准字段；外部只可请求呈现当前批，实际授权来自可信桌面。内部采用预览及历史读取映射至 flowAgent.inspect、flowAgent.run 的同一业务效果，不新增外部直接批准。
+续跑回执按接入层原键及宿主原事件分层核查，原身份、目标项目、等待修订、业务参数不可替换。CLI 本机作用域凭据独立于请求标识；MCP 进程身份默认隔离，可由可信启动器通过环境中的稳定凭据延续同一客户端。公共客户端自报身份或摘要不能证明批准。原签名不足或已接单未封存只允许核查，不能发起新事件试探；historicalReplay=true 为只读原回执而非当前任务。

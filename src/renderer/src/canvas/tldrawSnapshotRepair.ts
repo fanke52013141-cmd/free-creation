@@ -1,3 +1,4 @@
+import type { Editor } from 'tldraw'
 import type { NodeCardProps } from './NodeCardShape'
 import { appendNodeRunHistory, readNodeRunRecord } from '../engine/runRecord'
 
@@ -105,4 +106,10 @@ export function repairTldrawSnapshot(
   }
 
   return changed ? { ...snapshot, store: repairedStore } : snapshot
+}
+
+/** Hydration establishes the baseline, it is not a user edit in this session. */
+export function loadInitialCanvasSnapshot(editor: Editor, snapshot: unknown): void {
+  const migrated = editor.store.migrateSnapshot(repairTldrawSnapshot(snapshot) as never)
+  editor.run(() => editor.store.loadStoreSnapshot(migrated), { history: 'ignore' })
 }

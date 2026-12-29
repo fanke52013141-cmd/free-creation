@@ -87,6 +87,7 @@ export function placeFlowAsset(
     },
     meta: {
       pinnedOutput: JSON.stringify({ version: 1, outputs: { [portId]: version.value } }),
+      flowAssetProjectId: version.projectId,
       flowAssetRef: JSON.stringify(version.ref)
     }
   })

@@ -1862,3 +1862,46 @@ describe('local Agent vertical slice', () => {
     expect(existsSync(join(directory, 'projects', p.id))).toBe(true)
   })
 })
+
+it('G07/I09 live CLI and real MCP stdio: default contract is unchanged and opt-in exposes exclusive groups',async()=>{
+  server=await startLocalAccessServer({dataDirectory:directory,appVersion:'fixture',activeProjectId:()=>null}).catch(e=>rethrowNativeListenFailure(e,directory))
+  const cliPath=currentCli(), file=join(directory,'catalog.json')
+  const client=new Client({name:'v2-independent',version:'1'},{capabilities:{}})
+  const transport=new StdioClientTransport({command:process.execPath,args:[cliPath,'mcp','serve','--profile','full','--data-dir',directory],env:{ELECTRON_RUN_AS_NODE:'1'},stderr:'pipe'})
+  const cli=()=>new Promise<{data:{ports:{in:Array<{id:string;exclusiveGroup?:string}>}}}>((resolve,reject)=>{
+    const cp=spawn(process.execPath,[cliPath,'node','type','get','--data-dir',directory,'--input-file',file],{env:{...process.env,ELECTRON_RUN_AS_NODE:'1'},windowsHide:true,stdio:['ignore','pipe','pipe']})
+    let out='',err='';cp.stdout.on('data',s=>out+=s);cp.stderr.on('data',s=>err=(err+s).slice(-512));cp.on('error',reject)
+    cp.on('close',code=>{try{if(code!==0)throw Error('CLI '+code+' '+diagnostic(err||out));resolve(JSON.parse(out))}catch(e){reject(e)}})
+  })
+  try{
+    await client.connect(transport)
+    for(const include of [undefined,false,true]){
+      const input={typeId:'video-clip',...(include===undefined?{}:{includeInputContracts:include})}
+      writeFileSync(file,JSON.stringify({input}))
+      const [a,m]=await Promise.all([cli(),client.callTool({name:'node_type_get',arguments:{input}})])
+      expect(m.structuredContent).toMatchObject({data:a.data})
+      for(const id of ['in-audio','in-video']){
+        const port=a.data.ports.in.find(p=>p.id===id)
+        expect(port).toBeDefined()
+        if(include)expect(port!.exclusiveGroup).toBe('source-media')
+        else expect(port).not.toHaveProperty('exclusiveGroup')
+      }
+    }
+  }finally{await client.close()}
+},100000)
+
+it('G07/I09 real CLI and MCP deny wrong option and cannot report an open workspace when none is running',async()=>{
+  const cliPath=currentCli(),file=join(directory,'isolated-no-host.json')
+  const client=new Client({name:'v2-contract-offline',version:'1'},{capabilities:{}})
+  await client.connect(new StdioClientTransport({command:process.execPath,args:[cliPath,'mcp','serve','--profile','full','--data-dir',directory],env:{ELECTRON_RUN_AS_NODE:'1'},stderr:'pipe'}))
+  try{
+    for(const [value,code] of [['not-a-boolean','INVALID_INPUT'],[true,'APP_NOT_RUNNING']] as const){
+      const payload={input:{typeId:'video-clip',includeInputContracts:value}};writeFileSync(file,JSON.stringify(payload))
+      const response=spawnSync(process.execPath,[cliPath,'node','type','get','--input-file',file,'--data-dir',directory],{env:{...process.env,ELECTRON_RUN_AS_NODE:'1'},encoding:'utf8',windowsHide:true,timeout:30000})
+      expect(response.status).not.toBe(0)
+      expect(JSON.parse(response.stdout)).toMatchObject({error:{code}})
+      const m=await client.callTool({name:'node_type_get',arguments:payload})
+      expect(m.structuredContent).toMatchObject({error:{code}})
+    }
+  }finally{await client.close()}
+},100000)

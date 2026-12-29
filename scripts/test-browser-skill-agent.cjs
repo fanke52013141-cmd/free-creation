@@ -47,10 +47,14 @@ const path = require('node:path')
       name:'SKILL.md',mimeType:'text/markdown',
       buffer:Buffer.from('---\nname: '+name+'\ndescription: 按输入整理输出\nversion: v1\n---\n'+text)
     })
-    const openSettings = type => page.evaluate(async type => {
-      const {useNodePanelStore}=await import('/src/stores/nodePanel.ts')
-      useNodePanelStore.getState().open('contract', 'shape:skill-'+type, 'settings')
-    }, type)
+    const openSettings = async type => {
+      await page.evaluate(async type => {
+        const {useNodePanelStore}=await import('/src/stores/nodePanel.ts')
+        useNodePanelStore.getState().open('contract', 'shape:skill-'+type, 'settings')
+      }, type)
+      // Chat exposes its grants on the I/O tab; processing keeps them in Settings.
+      if(type==='chat') await page.getByRole('tab',{name:'输入输出',exact:true}).click()
+    }
     const savedConfig = type => page.evaluate(async type=>{
       const editor=(await import('/src/stores/editor.ts')).useEditorStore.getState().editor
       return JSON.parse(editor.getShape('shape:skill-'+type).props.config||'{}')
@@ -129,11 +133,21 @@ const path = require('node:path')
     const draft=chat.getByRole('textbox',{name:'输入消息',exact:true})
     await draft.fill('未发送的草稿')
     if(await chatSettings.getAttribute('aria-pressed')!=='true') await chatSettings.click()
-    await chat.locator('.cap-summary').click()
+    // Manage the same persisted chat node in its actual I/O surface, not a
+    // duplicate grants picker in the workbench; the unsent draft must survive.
+    assert.equal(await chat.locator('.cap-summary').count(),0)
+    await button('关闭对话',chat).click()
+    await chat.waitFor({state:'hidden'})
+    await openSettings('chat')
+    await summary.click()
     await legacy.check()
     await save('应用选择')
-    await chat.getByRole('button',{name:/选择节点能力：技能 1/}).waitFor()
-    await chatSettings.click()
+    await page.getByRole('button',{name:/选择节点能力：技能 1/}).waitFor()
+    assert.equal((await savedConfig('chat')).agent.skills.length,1)
+    await page.mouse.click(12,150)
+    await summary.waitFor({state:'hidden'})
+    await button('打开对话').click()
+    if(await chatSettings.getAttribute('aria-pressed')==='true') await chatSettings.click()
     assert.equal(await draft.inputValue(),'未发送的草稿')
     await page.keyboard.press('Escape')
     await chat.waitFor({state:'hidden'})

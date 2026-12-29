@@ -193,7 +193,9 @@ async function readRun(app, dir, taskId) {
         command: JSON.parse(command.command_json),
         receipt: JSON.parse(command.receipt_json)
       }))
-      return { run, commands }
+      const events=db.prepare('SELECT event_id,signature FROM flow_coordination_events WHERE project_id=? AND task_id=? ORDER BY event_id').all(run.projectId,run.taskId)
+      const versions=db.prepare('SELECT count(*) n FROM flow_asset_versions WHERE project_id=?').get(run.projectId).n
+      return {run,commands,events,versions}
     } finally {
       db.close()
     }
@@ -261,12 +263,19 @@ async function run() {
     await setupModel(dir, provider)
     await publishFixtures(dir)
 
-    const drive = async (mode, operation, input) => {
-      if (mode === 'cli') return ok(await cli(dir, operation.split('.'), input), `${mode}:${operation}`)
-      return mcpOk(await mcp.call(operation, input), `${mode}:${operation}`)
+    const drive = async (mode, operation, input, idem) => {
+      if (mode === 'cli') return ok(await cli(dir, operation.split('.'), input,idem), `${mode}:${operation}`)
+      return mcpOk(await mcp.call(operation, input,idem), `${mode}:${operation}`)
     }
+    const manual=process.env.CANVAS_ACCEPTANCE_HUMAN_REVIEW==='1'
+    receipt.humanDecisionEvidence=manual?'manual-desktop-pending':'synthetic-fixture-only'
     const confirm = async (buttonName) => {
-      await page.getByRole('button', { name: buttonName, exact: true }).click({ timeout: 60000 })
+      const button=page.getByRole('button',{name:buttonName,exact:true})
+      await button.waitFor({state:'visible',timeout:60000})
+      if(manual){
+        console.log('[真实人工验收] 核对所有内容后自行选择：'+buttonName)
+        await button.waitFor({state:'hidden',timeout:300000})
+      }else await button.click({timeout:60000})
     }
     const attachCanvas = async (mode, identity) => {
       const attached = await page.evaluate(async (projectId) =>
@@ -364,16 +373,26 @@ async function run() {
       // Submit the persisted adoption once, after its matching canvas is ready.
       // A failed write is evidence, not a reason to issue a fresh event ID.
       if (!restartAtAdoption) await attachCanvas(mode, identity)
-      const [done] = await Promise.all([
-        drive(mode, 'flowAgent.run', {
-          ...identity,
-          action: 'continue',
-          eventId: `adoption-${mode}`,
-          expectedTaskId: adoptedWait.task.taskId,
-          expectedWaitRevision: adoptedWait.task.waitRevision
-        }),
-        confirm('允许继续')
-      ])
+      const adoptedInput={...identity,action:'continue',eventId:'adoption-'+mode,
+        expectedTaskId:adoptedWait.task.taskId,expectedWaitRevision:adoptedWait.task.waitRevision}
+      const beforeDecline=await readRun(app,dir,adoptedWait.task.taskId)
+      const declined=drive(mode,'flowAgent.run',{...adoptedInput,eventId:'decline-'+mode}).then(()=>null,e=>String(e))
+      await confirm('取消')
+      assert((await declined)?.includes('HUMAN_DENIED'),mode+' 独立事件取消')
+      assert(JSON.stringify(await readRun(app,dir,adoptedWait.task.taskId))===JSON.stringify(beforeDecline),mode+' 取消后等待、事件、命令、资产不变')
+      const replayKey=Date.now()+':'+require('node:crypto').randomUUID()
+      const [done]=await Promise.all([drive(mode,'flowAgent.run',adoptedInput,replayKey),(async()=>{
+        const dialog=page.getByRole('dialog').filter({hasText:'份产出并继续流程'})
+        await dialog.waitFor({state:'visible',timeout:60000})
+        const body=await dialog.innerText()
+        assert(body.includes(MATERIAL)&&body.includes(VOICE.voice_id),mode+' 看到两份真实合成候选完整正文')
+        await confirm('采用并继续')
+      })()])
+      const adopted=await readRun(app,dir,adoptedWait.task.taskId)
+      for(const k of [replayKey,undefined]){
+        assert((await drive(mode,'flowAgent.run',adoptedInput,k)).historicalReplay===true,mode+' 原键及新键均读取历史')
+        assert(JSON.stringify(await readRun(app,dir,adoptedWait.task.taskId))===JSON.stringify(adopted),mode+' 历史回执不改变任务及账本')
+      }
       assert(done.task.state === 'completed', `${mode} 人工采用后流程完成`)
       assert(done.outputs?.['out-text']?.text === MATERIAL, `${mode} 最终公开文本来自真实补料`)
 
@@ -391,8 +410,8 @@ async function run() {
       const entries = mid.contextManifest?.entries ?? []
       receipt.diagnostics ??= {}
       Object.assign(receipt.diagnostics[mode] ??= {}, {
-        midContextManifestEntries: entries,
-        midCommandInputs: midCommand?.command.inputs ?? null,
+        midContextEntryCount: entries.length,
+        midCommandInputCount: midCommand?.command.inputs?.length ?? 0,
         deliveryOutputRefs: delivery.outputRefs
       })
       assert(entries.some((entry) => entry.sourceStageKey === 'human:context' && entry.value === MATERIAL),

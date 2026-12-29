@@ -1,3 +1,6 @@
+import { isIsolatedCapabilityReview } from './synthetic-capability-adoption'
+import { verifyV2Routes } from './v2-routing-native'
+import { prepareExtraImageFixture } from './v2-extra-native'
 import { videoReviewSurfaceProbe } from './video-review-checkpoint'
 import { verifyMandatoryHumanGate } from './mandatory-human-gate-acceptance'
 import { deriveFlowPhaseStateMachine } from '../../../src/shared/agent-flow/flow-graph-compiler'
@@ -397,6 +400,14 @@ if (
           checkedAt: new Date().toISOString(),
           verifiedAt: new Date().toISOString()
         })
+      let e6ImageFixture: Awaited<ReturnType<typeof prepareExtraImageFixture>> | undefined
+      if (process.env.CANVAS_V2_ROUTING_EXTRA === '1') {
+        if (!capabilityGraph || process.env.CANVAS_V2_ROUTING_NATIVE !== '1' ||
+            !isIsolatedCapabilityReview({real,phase:'execute',launcherFlag:true,providerUrl:process.env.CANVAS_AGENT_FIXTURE_BASE_URL,rendererUrl:process.env.CANVAS_AGENT_RENDERER_URL}) ||
+            process.env.CANVAS_AGENT_PROBE_KEY || process.env.CANVAS_AGENT_DESKTOP_BUILD_DIR || process.env.CANVAS_LOCAL_AGENT_INSTALL_ROOT)
+          throw new Error('V2_NATIVE_FIXTURE_ONLY')
+        if (phase==='execute') e6ImageFixture = await prepareExtraImageFixture(host, projectId)
+      }
       stage = 'setup-ipc'
       registerProjectIpc()
       registerLibraryIpc()
@@ -2434,7 +2445,23 @@ if (
           return {projectId,checks:['preview survives fresh process','public commit button saves complete graph','repeated commit creates no duplicates','built flow runs through public executors','two independent specialists','real transformed text output']};
         })()`)
         if (phase === 'execute') writeFileSync(statePath, JSON.stringify(report))
+      } else if (capabilityGraph && process.env.CANVAS_V2_ROUTING_NATIVE === '1') {
+        if (real) throw new Error('V2_NATIVE_FIXTURE_ONLY')
+        try {
+          report = await verifyV2Routes(active, projectId, directory, e6ImageFixture, process.env.CANVAS_V2_ROUTING_EXTRA==='1'&&phase==='reopen')
+          if(e6ImageFixture)writeFileSync(statePath,JSON.stringify({projectId}))
+        } finally { e6ImageFixture?.cleanup() }
       } else if (capabilityGraph) {
+        // An actual person must handle any real-model run. Only the dedicated
+        // freshly-created, loopback-only, deterministic fixture may exercise
+        // both dialog choices programmatically. This is NEVER E4 human evidence.
+        const fixtureReview = isIsolatedCapabilityReview({
+          real, phase, launcherFlag: process.argv.includes('--synthetic-capability-review'),
+          providerUrl: process.env.CANVAS_AGENT_FIXTURE_BASE_URL,
+          rendererUrl: process.env.CANVAS_AGENT_RENDERER_URL
+        })
+        if (!real && !fixtureReview) throw new Error('CG_SYNTHETIC_FIXTURE_NOT_AUTHORIZED')
+        if (real) active.show()
         report = await active.webContents.executeJavaScript(`(async()=>{
           const projectId=${JSON.stringify(projectId)};
           const editor=(await import('/src/stores/editor.ts')).useEditorStore.getState().editor;
@@ -2498,6 +2525,51 @@ if (
              currentWait.code!=='HUMAN_ADOPTION_REQUIRED'||!adoptButton.isConnected||adoptButton.disabled)throw new Error('CG_ADOPTION_WAIT_CHANGED');
           window.__reviewAcceptanceStage='capability-adopt-fixed-output';
           adoptButton.click();
+          if(${JSON.stringify(fixtureReview)}){
+            // Do not mistake the overview CTA for approval. Bind the visible
+            // fixed-version dialog to this exact, synthetic, one-child wait.
+            const query={projectId,nodeId:'shape:cg-root',expectedTaskId:currentWait.taskId,expectedWaitRevision:currentWait.waitRevision};
+            const checkPreview=async()=>{
+              const preview=value(await window.api.previewFlowAdoption(query));
+              if(preview.binding.projectId!==projectId||preview.binding.coordinatorNodeId!==query.nodeId||
+                 preview.binding.parentTaskId!==query.expectedTaskId||preview.binding.waitRevision!==query.expectedWaitRevision||
+                 preview.binding.childNodeId!=='shape:cg-cap'||preview.binding.childTaskId!==waitingChild.taskId||
+                 !preview.binding.candidates.length||preview.binding.candidates.length!==preview.values.length||
+                 !preview.values.every(v=>v.kind==='text'&&v.text==='隔离补料'))
+                throw Error('CG_SYNTHETIC_CANDIDATE_MISMATCH');
+              const modal=()=>[...document.querySelectorAll('.modal-shell-overlay--confirm [role="dialog"]')].find(dialog=>{
+                const body=dialog.querySelector('[data-adoption-preview]');
+                return body&&body.getAttribute('data-adoption-preview')===preview.digest&&
+                  preview.binding.candidates.every(({ref})=>body.textContent.includes(ref.versionId)&&body.textContent.includes(ref.assetId))&&
+                  body.textContent.includes('隔离补料');
+              });
+              let dialog;
+              for(let i=0;i<70&&!dialog;i++){dialog=modal();if(!dialog)await delay();}
+              if(!dialog)throw Error('CG_BOUND_PREVIEW_MISSING');
+              return {dialog,preview};
+            };
+            const first=await checkPreview();
+            const findAction=(dialog,text)=>[...dialog.querySelectorAll('button')].find(b=>b.textContent.trim()===text&&!b.disabled&&b.getClientRects().length);
+            const cancel=findAction(first.dialog,'取消');
+            if(!cancel)throw Error('CG_CANCEL_UNAVAILABLE');
+            cancel.click();
+            let repeat;
+            for(let i=0;i<70&&!repeat;i++){
+              const live=document.querySelector(adoptSelector);
+              if(!first.dialog.isConnected&&live&&!live.disabled&&live.getClientRects().length)repeat=live;
+              if(!repeat)await delay();
+            }
+            const preserved=await inspectRoot();
+            if(!repeat||preserved?.state!=='waiting'||preserved.code!=='HUMAN_ADOPTION_REQUIRED'||
+               preserved.taskId!==query.expectedTaskId||preserved.waitRevision!==query.expectedWaitRevision)
+              throw Error('CG_CANCEL_DID_NOT_PRESERVE_WAIT');
+            repeat.click();
+            const second=await checkPreview();
+            if(first.preview.digest!==second.preview.digest)throw Error('CG_CANDIDATE_CHANGED');
+            const fixtureAccept=findAction(second.dialog,'采用并继续');
+            if(!fixtureAccept)throw Error('CG_EXPLICIT_FIXTURE_ACCEPT_UNAVAILABLE');
+            fixtureAccept.click();
+          }
           for(let i=0;i<1800;i++){root=await inspectRoot();if(root?.state==='completed')break;if(root&&['blocked','failed'].includes(root.state))throw new Error(root.code||'CG_ROOT_FAILED');await delay();}
           if(root?.state!=='completed')throw new Error('CG_ROOT_TIMEOUT');
           await ensureCanvasSaved();
@@ -2508,7 +2580,7 @@ if (
           if(!capChild||capChild.state!=='completed')throw new Error('CG_CAP_CHILD_NOT_COMPLETED');
           if(!capShape.meta.nodeResult)throw new Error('CG_CAP_NO_OUTPUT');
           if(!String(capShape.meta.nodeResult||'').includes('隔离补料'))throw new Error('CG_CONTEXT_MATERIAL_NOT_INJECTED');
-          return {status:'pass',projectId,rootTaskId:root.taskId,capRunStatus:capRun.status,capChildState:capChild.state,checks:['capability graph node executes via the shared node.execute ledger port','capability AI output waits for human adoption before downstream','human continuation adopts the fixed delivery and resumes routing','graph routing adopts the capability delivery as final output','coordinator completes in graph mode']};
+          return {status:'pass',adoptionEvidence:${JSON.stringify(fixtureReview ? 'synthetic-protocol-only' : 'interactive-run')},projectId,rootTaskId:root.taskId,capRunStatus:capRun.status,capChildState:capChild.state,checks:['capability graph node executes via the shared node.execute ledger port','capability AI output waits for human adoption before downstream','explicit continuation adopts the reviewed fixed delivery and resumes routing','graph routing adopts the capability delivery as final output','coordinator completes in graph mode']};
         })()`)
         {
           const database = getDb()
@@ -2728,27 +2800,52 @@ if (
           const button=document.querySelector('[data-node-id="shape:e2-main"] .node-standard-primary');if(!button||button.disabled)throw new Error('E2_ROOT_BUTTON_UNAVAILABLE');button.click();
           const collaborate=async(action,text,accepted)=>{const task=await inspectNode('shape:e2-org');const view=value(await window.api.flowAgentCollaboration({projectId,nodeId:'shape:e2-org'}));return value(await window.api.cooperateFlowAgent({projectId,nodeId:'shape:e2-org',taskId:task.taskId,waitRevision:task.waitRevision,revision:view.revision,eventId:'e2-'+action+'-'+view.revision,text,action,...(accepted!==undefined?{accepted}:{})}));};
           let root=await inspectNode('shape:e2-main');let rounds=0;let discussed=false;
+          const submissions=new Set();
+          const failIfTerminal=(task,fallback)=>{if(task&&['blocked','failed','cancelled','unknown'].includes(task.state))throw Error(task.code||fallback)};
           for(let i=0;i<120&&root?.state!=='completed';i++){
-            if(root&&['blocked','failed'].includes(root.state))throw new Error(root.code||'E2_ROOT_FAILED');
+            failIfTerminal(root,'E2_ROOT_FAILED');
             const org=await inspectNode('shape:e2-org');
-            if(org?.state==='waiting'){
-              rounds++;
+            // A specialist can be waiting before the coordinator's matching wait has been saved.
+            // Starting that running parent again is not a continuation of the observed wait.
+            const gateKey=org?JSON.stringify([org.taskId,org.waitRevision]):undefined;
+            const parentOwnsWait=root?.state==='waiting'&&root.children?.some(c=>c.nodeId==='shape:e2-org'&&c.taskId===org?.taskId&&c.state==='waiting');
+            if(org?.state==='waiting' && org.waitKind==='human' && parentOwnsWait && !submissions.has(gateKey)){
               if(!discussed){await collaborate('note','private-e2-note');await collaborate('discuss','private-e2-discuss');discussed=true;}
               await collaborate('submit','明确接受整理成果',true);
+              submissions.add(gateKey);rounds++;
               root=await publicRun('shape:e2-main');
             } else if(org?.state==='ready'&&org?.prepared){
               value(await window.api.runFlowAgent({projectId,nodeId:'shape:e2-org',action:'start',requestId:org.taskId,expectedTaskId:org.taskId,traceId:'trace-e2-rework',spanId:'span-e2-rework'}));
               root=await publicRun('shape:e2-main');
-              for(let j=0;j<600;j++){const t=await inspectNode('shape:e2-org');if(t?.state==='waiting'||root?.state==='completed')break;if(t&&['blocked','failed'].includes(t.state))throw new Error(t.code||'E2_REWORK_FAILED');if(root&&['blocked','failed'].includes(root.state))throw new Error(root.code||'E2_ROOT_FAILED');await delay();}
+              for(let j=0;j<600;j++){
+                root=await inspectNode('shape:e2-main');
+                failIfTerminal(root,'E2_ROOT_FAILED');
+                if(root?.state==='completed')break;
+                const t=await inspectNode('shape:e2-org');
+                failIfTerminal(t,'E2_REWORK_FAILED');
+                if(t?.state==='waiting')break;
+                await delay();
+              }
             } else {await delay();root=await inspectNode('shape:e2-main');}
           }
-          if(root?.state!=='completed')throw new Error('E2_ROOT_TIMEOUT');
+          if(root?.state!=='completed'){
+            // Only fixture role names and allow-listed states leave the renderer. Never
+            // serialize a task, error body, project ID, user input or relation payload.
+            const stateOf=t=>!t?'absent':['ready','queued','running','waiting','completed','blocked','failed','skipped','cancelled'].includes(t.state)?t.state:'other';
+            const known=['FLOW_PUBLICATION_UNCONFIRMED','FLOW_CONTEXT_OVER_BUDGET','FLOW_REVIEW_NOT_READY','HUMAN_DECISION_REQUIRED','HUMAN_ADOPTION_REQUIRED','ASSET_OUTPUT_UNAVAILABLE','AGENT_OUTPUT_UNVERIFIED'];
+            const roles=['analysis','org','review','down'];
+            window.__reviewAcceptanceStage=['root:'+stateOf(root),'code:'+(known.includes(root?.code)?root.code:'other'),'submissions:'+rounds,
+              ...roles.map(role=>role+':'+stateOf(root?.children?.filter(c=>c.nodeId==='shape:e2-'+role).at(-1)))
+            ].join('|');
+            throw new Error('E2_ROOT_TIMEOUT');
+          }
           await ensureCanvasSaved();
           const decision=JSON.parse(editor.getShape('shape:e2-review').meta.nodeResult);
           if(!decision.passed||decision.reviewRevision!==1)throw new Error('E2_REVIEW_REWORK_INVALID');
           const downRun=editor.getShape('shape:e2-downp').meta.nodeRun;
           if(downRun?.status!=='success')throw new Error('E2_DOWNSTREAM_NOT_EXECUTED');
           const history=value(await window.api.flowAgentCollaboration({projectId,nodeId:'shape:e2-org'}));
+          if(rounds!==2)throw new Error('E2_DISTINCT_ORIGINAL_AND_REWORK_WAITS_REQUIRED');
           const actions=history.messages.map(m=>m.kind);
           if(!actions.includes('note')||!actions.includes('discuss')||!actions.includes('submit'))throw new Error('E2_COLLABORATION_HISTORY_MISSING');
           const outputs=(await import('/src/nodes/nodeValues.ts')).projectNodeOutputs(editor.getShape('shape:e2-main'));

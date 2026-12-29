@@ -42,7 +42,7 @@ afterAll(() => {
     rmSync(directory, { recursive: true, force: true })
   }
 })
-async function run(directory: string, boundary: string, kill = false): Promise<string> {
+async function run(directory: string, boundary: string, kill = false, beforeKill?: () => Promise<void>): Promise<string> {
   const child = spawn(process.execPath, [worker, directory, boundary], {
     env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', NODE_PATH: resolve('node_modules') },
     windowsHide: true,
@@ -58,7 +58,8 @@ async function run(directory: string, boundary: string, kill = false): Promise<s
         output += chunk
         if (kill && !terminated && output.includes('cut-ready\n')) {
           terminated = true
-          child.kill('SIGKILL')
+          if (!beforeKill) child.kill('SIGKILL')
+          else void beforeKill().catch(reject).finally(() => child.kill('SIGKILL'))
         }
       })
       child.stderr.on('data', (chunk) => {
@@ -129,6 +130,19 @@ describe('C4 main project save hard termination', () => {
     },
     45000
   )
+  it.each([['binding-promoted',1],['binding-committed',2]] as const)(
+    'V07 fixed binding at %s exposes only the committed revision to a live reader and after process death',
+    async (boundary, version) => {
+      const directory=isolated()
+      const check=async () => {
+        const observed=JSON.parse(await run(directory,'recover'))
+        expect(observed).toMatchObject({version,row:{graph_version:version},
+          snapshot:{material:version===1?'last-valid-edit':'new-valid-edit'}})
+      }
+      await run(directory,boundary,true,check)
+      await check()
+      await check()
+    },45000)
   it.each(['live', 'legacy', 'invalid', 'unprobeable'])(
     'handles aged %s locks conservatively',
     async (kind) => {

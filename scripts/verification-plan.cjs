@@ -1,6 +1,6 @@
 /* eslint-disable @typescript-eslint/no-require-imports, @typescript-eslint/explicit-function-return-type */
 const { spawnSync } = require('node:child_process')
-const { mkdirSync, mkdtempSync, writeFileSync } = require('node:fs')
+const { mkdirSync, mkdtempSync, writeFileSync, openSync, closeSync, readFileSync } = require('node:fs')
 const { join, resolve } = require('node:path')
 
 // Never let one failing family (for example, a stale spec) silently remove
@@ -101,19 +101,54 @@ function main() {
   mkdirSync(evidence, { recursive: true })
   const qaEdition = process.env.CANVAS_OWNER === '1' ? 'personal'
     : process.env.CANVAS_DISTRIBUTION === '1' ? 'distribution' : 'default'
+  // Only the Windows outer driver enables this for its real full gate. Do not
+  // inherit it into nested test programs or alter the normal verification plan.
+  const audit = process.env.CANVAS_V2_CAPTURE_FULL === '1'
+  const diag = audit ? require('./foundation-v2/full-diagnostics.cjs') : null
+  const sha=process.env.GITHUB_SHA
+  const diagnostic = audit ? diag.diagnosticSource(process.cwd(),sha) : null
+  let drift = false
+  const stage = new Map()
   const { results, exitCode } = runPlan((script) => {
     const env = { ...process.env, CANVAS_QA_OUTPUT_ROOT: evidence }
+    delete env.CANVAS_V2_CAPTURE_FULL
+    if(audit && drift) return 1 // never run a new gate on the contaminated checkout
     if (script === 'build:production') {
       delete env.CANVAS_OWNER
       delete env.CANVAS_DISTRIBUTION
     }
     process.stdout.write('\nCHECK ' + script + '\n')
-    const child = spawnSync(process.execPath, [manager, 'run', script], {
-      env, stdio: 'inherit', windowsHide: true
-    })
-    return child.status ?? 1
+    const args=[manager,'run',script]
+    if(!audit) return spawnSync(process.execPath,args,{env,stdio:'inherit',windowsHide:true}).status ?? 1
+    const before=diag.workState(process.cwd(),sha,diagnostic.files)
+    const state={before, attempted:false}
+    stage.set(script,state)
+    if(!before.matches){drift=true;return 1}
+    const log=join(evidence,'private-step-'+script.replaceAll(':','-')+'.log')
+    const json=join(evidence,'private-full.vitest.json')
+    if(script==='test') args.push('--reporter=default','--reporter=json','--outputFile.json='+json)
+    const fd=openSync(log,'wx')
+    let child
+    try {
+      state.attempted=true
+      child=spawnSync(process.execPath,args,{env,stdio:['inherit',fd,fd],windowsHide:true})
+    } finally {closeSync(fd)}
+    const raw=readFileSync(log,'utf8')
+    process.stdout.write(raw)
+    state.after=diag.workState(process.cwd(),sha,diagnostic.files)
+    drift=!state.after.matches
+    state.diagnostics=diag.stepErrors(raw,diagnostic.files)
+    if(child.status!==0) state.native=diag.nativeSteps(script,evidence,diagnostic.files)
+    state.childExit=child.status
+    return drift ? 1 : child.status ?? 1
   }, (results) => {
     const last = results.at(-1)
+    if(audit) {
+      last.transportEvidence=stage.get(last.script)??{attempted:false}
+      if(drift && !last.transportEvidence.attempted) {
+        last.status='blocked'; last.code=null;last.blockedBy='CANDIDATE_CHANGED'
+      }
+    }
     process.stdout.write('CHECK_RESULT ' + last.script + ': ' + last.status + '\n')
     writeFileSync(join(evidence, 'checks.json'), JSON.stringify({
       qaEdition, productionEdition: 'default', planned: steps.length, results

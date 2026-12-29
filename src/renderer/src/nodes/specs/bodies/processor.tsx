@@ -11,7 +11,7 @@ import {
   resolveProcessorInput
 } from '@shared/engine/executors/processor'
 
-export function ProcessorBody({ shape }: NodeBodyProps): React.JSX.Element {
+export function ProcessorBody({ shape, currentOutputs }: NodeBodyProps): React.JSX.Element {
   const editor = useEditor()
   const data = parseProcessor(readNodeConfig(shape))
   const input = readConnectedNodeInputs(editor, shape.id).find(
@@ -22,7 +22,7 @@ export function ProcessorBody({ shape }: NodeBodyProps): React.JSX.Element {
     ? effectiveInput.kind === 'json'
     : ['any', 'object', 'array'].includes(data.valueType)
   const issue = processorInputIssue(data, effectiveInput)
-  const result = projectNodeOutputs(shape)['out-value']
+  const result = (currentOutputs ?? projectNodeOutputs(shape))['out-value']
   const resultText =
     result?.kind === 'text' || result?.kind === 'markdown'
       ? result.text

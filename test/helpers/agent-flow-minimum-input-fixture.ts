@@ -595,6 +595,9 @@ async function mount(
       expectedTaskId: view.taskId,
       expectedWaitRevision: view.waitRevision,
       humanConfirmed: 'gui',
+      ...(view.code==='HUMAN_ADOPTION_REQUIRED'?{adoptionDigest:coordinator.previewAdoption({
+        projectId,nodeId:root,expectedTaskId:view.taskId,expectedWaitRevision:view.waitRevision
+      }).digest}:{}),
       ...options
     })
   const submit = async (

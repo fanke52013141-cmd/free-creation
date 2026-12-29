@@ -1,10 +1,10 @@
 # 分镜板表格特殊规范
 
 > status: active
-> last-verified: 2026-12-14
-> baseline-commit: 1f87e5a2
-> verification-evidence: [复核分工、证据与未通过项](./VERIFICATION_2026_12_13.md)
-> verification-scope: 分镜板表格、自动与手动尺寸、滚动及 JSON 输出契约的静态核对；未做真实 GUI 验收
+> last-verified: 2026-12-29
+> baseline-commit: 00356d9284f08cbc7d27e40d172b295962e62ae0
+> verification-evidence: [当前候选具名断言及缺口索引](spec-inventory.json)（旧凭据见索引 legacy）
+> verification-scope: 分镜表列、JSON 编辑往返保留标题与扩展字段，统一分镜/轨道尺寸令牌；仅当前候选具名单元/同进程回归，其余范围开放（见证据索引 gaps）。
 
 
 分镜板以 JSON 为数据源，以表格展示；不是普通媒体或表单节点。仅该表格与本规则明列行为优先于普通节点通则；其余选择器、按钮、弹窗及焦点沿用 [默认 UI 规则](./NODE_UI_STANDARD.md)。
