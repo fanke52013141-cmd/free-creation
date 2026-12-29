@@ -323,7 +323,7 @@
         "只证明原文件相应增量的隔离单元/同进程宿主回归，不代表整份规范或三入口、真实桌面、付费供应商已验收。",
         "外部真实 MCP/CLI 与打开原生工作台仍需 E3/E4。"
       ],
-      "receipt": "docs/spec-evidence/7bd85f6fcac3-20261229063738368/receipt.json"
+      "receipt": "docs/spec-evidence/36d64e0e8e3d-20261229084357623/receipt.json"
     },
     "AGENT_PARITY_SPEC.md": {
       "implementation": "partial",
@@ -354,6 +354,10 @@
         {
           "path": "test/cli-image-gateway-receipts.test.ts",
           "name": "CLI generation: public gateway, SQLite receipts, raster validation and real project files two-image original-only recovery uses two POSTs total, exact disk SQLite reopen, and two real PNG files over loopback HTTP"
+        },
+        {
+          "path": "test/daily-gate-plan.test.ts",
+          "name": "G01-G05/G08 真实 Git 规范维护反例 G05 an object present only in a developer clone cannot be a current baseline"
         }
       ],
       "gaps": [
@@ -362,7 +366,7 @@
         "O06 CLI/MCP socket 写入要求相同原生 Electron 运行版本的真实 IPC 收据。fixture 的 CLI/MCP schema 可达性不等于此验收。",
         "新增 O06 原生套接字写入，在 Linux 被独立 AF_UNIX listen EPERM 对照阻断；test/local-agent-chat-access.test.ts 保留完整 Windows 全文件验收，不能用当前单元收据代替。"
       ],
-      "receipt": "docs/spec-evidence/7bd85f6fcac3-20261229063738368/receipt.json"
+      "receipt": "docs/spec-evidence/36d64e0e8e3d-20261229084357623/receipt.json"
     },
     "NODE_CONTRACT_SPEC.md": {
       "implementation": "partial",
@@ -477,13 +481,21 @@
         {
           "path": "test/chat-executor-session.test.ts",
           "name": "O06 same-millisecond stream patches retain a concurrent freeze and persist the full completed reply"
+        },
+        {
+          "path": "test/video-transform-real-media.test.ts",
+          "name": "缺少 FFmpeg/FFprobe 的真实能力探测 给出可操作的缺失提示"
+        },
+        {
+          "path": "test/project-background-persistence.test.ts",
+          "name": "background generation: real project persistence / SQLite reopen, simulated editor and provider a loopback provider returns one image after leaving A; the original asset bytes and SQLite owner survive reopen"
         }
       ],
       "gaps": [
         "只证明原文件相应增量的隔离单元/同进程宿主回归，不代表整份规范或三入口、真实桌面、付费供应商已验收。",
         "N/O/I 全量逐端口和外部三入口未验证。"
       ],
-      "receipt": "docs/spec-evidence/7bd85f6fcac3-20261229063738368/receipt.json"
+      "receipt": "docs/spec-evidence/36d64e0e8e3d-20261229084357623/receipt.json"
     },
     "docs/AGENT_FLOW_SPEC.md": {
       "implementation": "partial",
@@ -656,7 +668,7 @@
         "只证明原文件相应增量的隔离单元/同进程宿主回归，不代表整份规范或三入口、真实桌面、付费供应商已验收。",
         "真人决定与 E4/E6/E7 全路径仍开放。"
       ],
-      "receipt": "docs/spec-evidence/7bd85f6fcac3-20261229063738368/receipt.json"
+      "receipt": "docs/spec-evidence/36d64e0e8e3d-20261229084357623/receipt.json"
     },
     "docs/NODE_FLOW_SPEC.md": {
       "implementation": "partial",
@@ -843,13 +855,21 @@
         {
           "path": "test/retry-persisted-command.test.ts",
           "name": "persists the original bridge receipt through real SQL reopen: host-ack-lost"
+        },
+        {
+          "path": "test/project-background-persistence.test.ts",
+          "name": "background generation: real project persistence / SQLite reopen, simulated editor and provider keeps the compare-and-swap guard: older background result may not replace a newer disk edit"
+        },
+        {
+          "path": "test/background-generation-admission.test.ts",
+          "name": "rechecks the original node immediately before dispatch after reserve: FLOW_CONTROL_OCCUPIED"
         }
       ],
       "gaps": [
         "只证明原文件相应增量的隔离单元/同进程宿主回归，不代表整份规范或三入口、真实桌面、付费供应商已验收。",
         "E2/E5 三入口、历史版本差异与重开仍需逐行核验。"
       ],
-      "receipt": "docs/spec-evidence/7bd85f6fcac3-20261229063738368/receipt.json"
+      "receipt": "docs/spec-evidence/36d64e0e8e3d-20261229084357623/receipt.json"
     },
     "docs/NODE_UI_STANDARD.md": {
       "implementation": "partial",
@@ -878,7 +898,7 @@
         "只证明原文件相应增量的隔离单元/同进程宿主回归，不代表整份规范或三入口、真实桌面、付费供应商已验收。",
         "全节点 GUI 未重跑。"
       ],
-      "receipt": "docs/spec-evidence/7bd85f6fcac3-20261229063738368/receipt.json"
+      "receipt": "docs/spec-evidence/36d64e0e8e3d-20261229084357623/receipt.json"
     },
     "docs/PI_AGENT_NODE_SPEC.md": {
       "implementation": "partial",
@@ -901,13 +921,29 @@
         {
           "path": "test/retry-persisted-composite.test.ts",
           "name": "runs through SQL-backed composite and checks original receipt without repurchasing: direct-unproven-ports"
+        },
+        {
+          "path": "test/retry-independent-card-grant.test.ts",
+          "name": "limits the extra-purchase prompt to the actual interactive single card: detached-before-confirm"
+        },
+        {
+          "path": "test/retry-independent-card-grant.test.ts",
+          "name": "limits the extra-purchase prompt to the actual interactive single card: detached-during-confirm"
+        },
+        {
+          "path": "test/retry-reopened-card-mount.test.ts",
+          "name": "requires the same mounted live editor for an uncertain request retry (reopened=false)"
+        },
+        {
+          "path": "test/retry-reopened-card-mount.test.ts",
+          "name": "requires the same mounted live editor for an uncertain request retry (reopened=true)"
         }
       ],
       "gaps": [
         "只证明原文件相应增量的隔离单元/同进程宿主回归，不代表整份规范或三入口、真实桌面、付费供应商已验收。",
         "真实付费测试禁止，使用本地替身。"
       ],
-      "receipt": "docs/spec-evidence/7bd85f6fcac3-20261229063738368/receipt.json"
+      "receipt": "docs/spec-evidence/36d64e0e8e3d-20261229084357623/receipt.json"
     },
     "docs/UI_MODAL_STANDARD.md": {
       "implementation": "partial",
@@ -928,7 +964,7 @@
         "只证明原文件相应增量的隔离单元/同进程宿主回归，不代表整份规范或三入口、真实桌面、付费供应商已验收。",
         "原生真人决定并未执行。"
       ],
-      "receipt": "docs/spec-evidence/7bd85f6fcac3-20261229063738368/receipt.json"
+      "receipt": "docs/spec-evidence/36d64e0e8e3d-20261229084357623/receipt.json"
     },
     "LOGGING_SPEC.md": {
       "implementation": "partial",
@@ -968,7 +1004,7 @@
       "gaps": [
         "隔离单元及同进程诊断服务，不是全部业务事件、真实原生桌面、三入口、供应商或用户数据验收。"
       ],
-      "receipt": "docs/spec-evidence/7bd85f6fcac3-20261229063738368/receipt.json"
+      "receipt": "docs/spec-evidence/36d64e0e8e3d-20261229084357623/receipt.json"
     },
     "docs/VIDEO_CLAY_RENDERING_STANDARD.md": {
       "implementation": "partial",
@@ -1004,7 +1040,7 @@
       "gaps": [
         "配置/兼容性测试不代表模型推理、真实样片视频/音轨、GPU 性能、真人画质评审或原生桌面节点验收。"
       ],
-      "receipt": "docs/spec-evidence/7bd85f6fcac3-20261229063738368/receipt.json"
+      "receipt": "docs/spec-evidence/36d64e0e8e3d-20261229084357623/receipt.json"
     },
     "docs/UI_DESIGN_GUIDE.md": {
       "implementation": "partial",
@@ -1024,7 +1060,7 @@
       "gaps": [
         "单元测试验证隐藏滚动条入口和 overflow 规则；Windows真实界面与全部设计规范须另行验收。"
       ],
-      "receipt": "docs/spec-evidence/7bd85f6fcac3-20261229063738368/receipt.json"
+      "receipt": "docs/spec-evidence/36d64e0e8e3d-20261229084357623/receipt.json"
     },
     "docs/DREAMINA_CLI_PARAMETERS.md": {
       "implementation": "partial",
@@ -1073,7 +1109,7 @@
         "未调官方发布入口或实际命令二进制、真实账号、供应商队列、价格和产物；历史官方目录版本不升级。",
         "本次仅隔离单元/同进程专项；未闭合全部条款、GUI、原生安装、CLI/MCP、真人审批或真实供应商，历史覆盖仅作追溯。"
       ],
-      "receipt": "docs/spec-evidence/7bd85f6fcac3-20261229063738368/receipt.json"
+      "receipt": "docs/spec-evidence/36d64e0e8e3d-20261229084357623/receipt.json"
     },
     "docs/GENERATION_LOADING.md": {
       "implementation": "partial",
@@ -1106,7 +1142,7 @@
         "星场 600ms 绘制、各界面挂载缩放、页面隐藏暂停与 reduced-motion 必须浏览器真实采样；本单元层不证明这些交互或实时性能。",
         "本次仅隔离单元/同进程专项；未闭合全部条款、GUI、原生安装、CLI/MCP、真人审批或真实供应商，历史覆盖仅作追溯。"
       ],
-      "receipt": "docs/spec-evidence/7bd85f6fcac3-20261229063738368/receipt.json"
+      "receipt": "docs/spec-evidence/36d64e0e8e3d-20261229084357623/receipt.json"
     },
     "docs/IMAGE_GENERATION_PROGRESS_PLAN.md": {
       "implementation": "partial",
@@ -1159,7 +1195,7 @@
         "只验证受控合成响应与测试 SQLite，不证明真实账号、供应商时延、所有模型计费或界面每帧。",
         "本次仅隔离单元/同进程专项；未闭合全部条款、GUI、原生安装、CLI/MCP、真人审批或真实供应商，历史覆盖仅作追溯。"
       ],
-      "receipt": "docs/spec-evidence/7bd85f6fcac3-20261229063738368/receipt.json"
+      "receipt": "docs/spec-evidence/36d64e0e8e3d-20261229084357623/receipt.json"
     },
     "docs/NODE_CANVAS_PRESENTATION_SPEC.md": {
       "implementation": "partial",
@@ -1196,7 +1232,7 @@
         "真实画布拖拽、缩放、组内关系、各类型节点几何、交互性与全窗口逐项验收仍须独立执行。",
         "本次仅隔离单元/同进程专项；未闭合全部条款、GUI、原生安装、CLI/MCP、真人审批或真实供应商，历史覆盖仅作追溯。"
       ],
-      "receipt": "docs/spec-evidence/7bd85f6fcac3-20261229063738368/receipt.json"
+      "receipt": "docs/spec-evidence/36d64e0e8e3d-20261229084357623/receipt.json"
     },
     "docs/NODE_COLOR_SPEC.md": {
       "implementation": "partial",
@@ -1217,7 +1253,7 @@
         "未重新逐档视口测实际颜色与状态、可辨识性、对比和各种视觉材质。",
         "本次仅隔离单元/同进程专项；未闭合全部条款、GUI、原生安装、CLI/MCP、真人审批或真实供应商，历史覆盖仅作追溯。"
       ],
-      "receipt": "docs/spec-evidence/7bd85f6fcac3-20261229063738368/receipt.json"
+      "receipt": "docs/spec-evidence/36d64e0e8e3d-20261229084357623/receipt.json"
     },
     "docs/NODE_COMPLIANCE_MATRIX.md": {
       "implementation": "partial",
@@ -1250,7 +1286,7 @@
         "表解析与注册契约不证明每节点正常和异常运行、真实安装或所有供应商。",
         "本次仅隔离单元/同进程专项；未闭合全部条款、GUI、原生安装、CLI/MCP、真人审批或真实供应商，历史覆盖仅作追溯。"
       ],
-      "receipt": "docs/spec-evidence/7bd85f6fcac3-20261229063738368/receipt.json"
+      "receipt": "docs/spec-evidence/36d64e0e8e3d-20261229084357623/receipt.json"
     },
     "docs/NODE_OVERVIEW_PANEL_STANDARD.md": {
       "implementation": "partial",
@@ -1279,7 +1315,7 @@
         "未实测网格宽高、字体、视觉、各窗口宽度、滚到末端和真实指针关闭；来源是当前源码与单元。",
         "本次仅隔离单元/同进程专项；未闭合全部条款、GUI、原生安装、CLI/MCP、真人审批或真实供应商，历史覆盖仅作追溯。"
       ],
-      "receipt": "docs/spec-evidence/7bd85f6fcac3-20261229063738368/receipt.json"
+      "receipt": "docs/spec-evidence/36d64e0e8e3d-20261229084357623/receipt.json"
     },
     "docs/NODE_REFERENCE_SPEC.md": {
       "implementation": "partial",
@@ -1324,7 +1360,7 @@
         "jsdom 与合成执行器，不证明真实窗口 hover Portal、媒体播放、复制触及和所有节点裁剪状态。",
         "本次仅隔离单元/同进程专项；未闭合全部条款、GUI、原生安装、CLI/MCP、真人审批或真实供应商，历史覆盖仅作追溯。"
       ],
-      "receipt": "docs/spec-evidence/7bd85f6fcac3-20261229063738368/receipt.json"
+      "receipt": "docs/spec-evidence/36d64e0e8e3d-20261229084357623/receipt.json"
     },
     "docs/STORYBOARD_TABLE_STANDARD.md": {
       "implementation": "partial",
@@ -1361,7 +1397,7 @@
         "未实测实际表格拖动、换行、最后单元格键盘焦点、双向滚动、恢复自动后原生保存重开。",
         "本次仅隔离单元/同进程专项；未闭合全部条款、GUI、原生安装、CLI/MCP、真人审批或真实供应商，历史覆盖仅作追溯。"
       ],
-      "receipt": "docs/spec-evidence/7bd85f6fcac3-20261229063738368/receipt.json"
+      "receipt": "docs/spec-evidence/36d64e0e8e3d-20261229084357623/receipt.json"
     },
     "docs/UI_DARK_COLOR_STANDARD.md": {
       "implementation": "partial",
@@ -1382,7 +1418,7 @@
         "未逐组件实测整套颜色 token、视觉对比度、资源详情、浮窗、禁用和错误态，不能称全站视觉验收。",
         "本次仅隔离单元/同进程专项；未闭合全部条款、GUI、原生安装、CLI/MCP、真人审批或真实供应商，历史覆盖仅作追溯。"
       ],
-      "receipt": "docs/spec-evidence/7bd85f6fcac3-20261229063738368/receipt.json"
+      "receipt": "docs/spec-evidence/36d64e0e8e3d-20261229084357623/receipt.json"
     },
     "docs/UI_ICON_SYSTEM.md": {
       "implementation": "partial",
@@ -1411,7 +1447,7 @@
         "未实测图标具体几何、像素对齐、不同背景/状态的视觉辨识及主题对比。",
         "本次仅隔离单元/同进程专项；未闭合全部条款、GUI、原生安装、CLI/MCP、真人审批或真实供应商，历史覆盖仅作追溯。"
       ],
-      "receipt": "docs/spec-evidence/7bd85f6fcac3-20261229063738368/receipt.json"
+      "receipt": "docs/spec-evidence/36d64e0e8e3d-20261229084357623/receipt.json"
     },
     "docs/VIDU_CLI_PARAMETERS.md": {
       "implementation": "partial",
@@ -1452,7 +1488,7 @@
         "未调官方发布入口或真实 Vidu 管线及当前账号、费用、队列、原生 CLI 实测；不升级历史 v0.2.47 官方版本事实。",
         "本次仅隔离单元/同进程专项；未闭合全部条款、GUI、原生安装、CLI/MCP、真人审批或真实供应商，历史覆盖仅作追溯。"
       ],
-      "receipt": "docs/spec-evidence/7bd85f6fcac3-20261229063738368/receipt.json"
+      "receipt": "docs/spec-evidence/36d64e0e8e3d-20261229084357623/receipt.json"
     },
     "docs/local-agent-access/65-AGENT-PARITY-IRON-RULE.md": {
       "implementation": "partial",
@@ -1485,7 +1521,7 @@
         "本铁律的全业务变化覆盖与原生桌面分层验收不得只凭目录宣称；本次还要保留实际 Windows 三入口回归和独立真人批准门禁。",
         "本次仅隔离单元/同进程专项；未闭合全部条款、GUI、原生安装、CLI/MCP、真人审批或真实供应商，历史覆盖仅作追溯。"
       ],
-      "receipt": "docs/spec-evidence/7bd85f6fcac3-20261229063738368/receipt.json"
+      "receipt": "docs/spec-evidence/36d64e0e8e3d-20261229084357623/receipt.json"
     }
   },
   "migrations": {}
