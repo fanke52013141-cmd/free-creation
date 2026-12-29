@@ -114,6 +114,8 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force qa/background-native | Out-Null
+          node --test --test-reporter=tap scripts/acceptance/lib/reveal-native-action.test.cjs 2>&1 | Tee-Object qa/background-native/pointer-contract.log
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           node scripts/acceptance/project-switch-background-all-e2e.cjs --fixture-self-test 2>&1 | Tee-Object qa/background-native/fixture-self-test.log
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Actual native Windows UI with loopback supplier and real SQLite
