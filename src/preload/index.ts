@@ -687,12 +687,13 @@ const api = {
   > => ipcRenderer.invoke(IPC.media.readClipboardImage),
   openMedia: (mediaId: string): Promise<IpcEnvelope<boolean>> =>
     ipcRenderer.invoke(IPC.media.open, mediaId),
-  // 批量导出：弹出目录选择，将项目所有或当前筛选出的媒体复制到目标目录。
+  // 批量导出：默认选择目录，画布选区可以直接复制指定媒体到桌面。
   batchExportMedia: (
     projectId: string,
-    mediaIds?: string[]
+    mediaIds?: string[],
+    destination?: 'desktop'
   ): Promise<IpcEnvelope<{ exported: number; failed: number; targetDir: string }>> =>
-    ipcRenderer.invoke(IPC.media.batchExport, { projectId, mediaIds }),
+    ipcRenderer.invoke(IPC.media.batchExport, { projectId, mediaIds, destination }),
   composite: {
     search: (
       input: CompositeSearchInput = {}

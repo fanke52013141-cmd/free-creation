@@ -32,6 +32,8 @@ export function CanvasTopHistory(): React.JSX.Element {
       <TopbarIconButton
         className="undo-redo-btn"
         aria-label="撤销"
+        aria-keyshortcuts="Control+Z Meta+Z"
+        tooltipLabel="撤销（Ctrl+Z）"
         disabled={!canUndo}
         onClick={() => editor?.undo()}
       >
@@ -40,6 +42,8 @@ export function CanvasTopHistory(): React.JSX.Element {
       <TopbarIconButton
         className="undo-redo-btn"
         aria-label="重做"
+        aria-keyshortcuts="Control+Shift+Z Control+Y Meta+Shift+Z Meta+Y"
+        tooltipLabel="重做（Ctrl+Shift+Z 或 Ctrl+Y）"
         disabled={!canRedo}
         onClick={() => editor?.redo()}
       >

@@ -938,7 +938,7 @@
     "ipc.media.batchExport": {
       "label": "素材批量导出",
       "channel": "media:batch-export",
-      "gui": "素材面板",
+      "gui": "素材面板、画布多选工具栏",
       "phase": "external",
       "external": [
         "media.batchExport"
@@ -1726,21 +1726,21 @@
     },
     "canvas.backdrop.create-delete": {
       "label": "创建和删除背景板",
-      "gui": "多选工具栏",
+      "gui": "画布选区浮动工具栏",
       "phase": "external",
       "external": [
         "graph.patch"
       ],
-      "note": "backdrop.create/delete 复用画布宿主规划器，调用方提供背景板 ID，删除背景板保留成员节点。"
+      "note": "backdrop.create/delete 复用画布宿主规划器。调用方提供背景板 ID，新建默认为 60% 不透明度，删除背景板保留成员节点。"
     },
     "canvas.backdrop.configure-arrange": {
-      "label": "背景板命名、配色和整理",
-      "gui": "背景板顶部",
+      "label": "背景板命名、配色、整理和成员调整",
+      "gui": "背景板顶部、节点拖入拖出、节点右键移出",
       "phase": "external",
       "external": [
         "graph.patch"
       ],
-      "note": "backdrop.update 与 backdrop.arrange 复用画布规划器，标题、颜色和透明度随快照保存，整理复用同一布局。"
+      "note": "backdrop.update 与 backdrop.arrange 复用画布规划器。removeNodeIds 解除成员关系并保留节点与连线，图版本和保存仍由画布宿主处理。"
     },
     "canvas.backdrop.move": {
       "label": "移动背景板及成员",
@@ -1762,7 +1762,7 @@
     },
     "canvas.history.undo-redo": {
       "label": "撤销/重做",
-      "gui": "历史坞",
+      "gui": "历史坞、画布撤销与重做快捷键",
       "phase": "external",
       "note": "F2：撤销/重做必须由权威宿主执行（历史栈在 editor 里，main 不复制历史）；只回滚画布编辑，**不会撤销已发生的模型调用或发布副作用**；执行后保存并返回新图版本",
       "external": [

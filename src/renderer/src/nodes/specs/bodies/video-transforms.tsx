@@ -17,6 +17,7 @@ import { runNodeManually } from '../../../engine/executor'
 import { guiWorkflowInputOptions } from '../../../stores/workflowInput'
 import { Icon } from '../../../components/Icon'
 import { ModalShell } from '../../../components/ModalShell'
+import { modalBtn } from '../../../components/modal-btn'
 import { AppSelect } from '../../../components/AppSelect'
 import { projectNodeOutputs } from '../../nodeValues'
 import {
@@ -417,9 +418,6 @@ function MediaTimeline({
       <div
         className="video-timeline-track"
         data-point={isPoint || undefined}
-        data-frame-time={
-          integrated && isPoint ? workbenchTimecode(Math.round(currentPoint)) : undefined
-        }
         style={
           {
             ...(isPoint
@@ -449,7 +447,7 @@ function MediaTimeline({
         )}
         {isPoint ? (
           <div
-            className="video-timeline-handle"
+            className={integrated ? 'video-operations-playhead' : 'video-timeline-handle'}
             data-handle="point"
             style={{ left: percent(currentPoint) }}
             role="slider"
@@ -684,17 +682,17 @@ export function VideoOperationsWorkbench({
   const savedPreview = savedClip?.preview
   const restoredTimeMs = savedPreview?.timeMs ?? savedClip?.startMs ?? 0
   const [currentTimeMs, setCurrentTimeMs] = useState(restoredTimeMs)
+  const [tags, setTags] = useState<number[]>([])
   const [previewBounds, setPreviewBounds] = useState({ width: 0, height: 0 })
   const [fps, setFps] = useState<number | null>(null)
   const [videoAspectRatio, setVideoAspectRatio] = useState<number | null>(null)
   const [isPlaying, setIsPlaying] = useState(false)
   const [isMuted, setIsMuted] = useState(savedPreview?.muted ?? false)
   const [volume, setVolume] = useState(savedPreview?.volume ?? 1)
-  const outputSettingsRef = useRef<HTMLDetailsElement>(null)
   const [isFullscreen, setIsFullscreen] = useState(false)
   const [clipCfg, setClipCfg] = useState<VideoClipConfig>(() => savedClip ?? ({
     ...parseVideoClipConfig(''),
-    quality: 'balanced'
+    audioSampleRate: 48000
   }))
   const [frameCfg, setFrameCfg] = useState<VideoFrameConfig>(() => parseVideoFrameConfig(''))
   const [clipOutput, setClipOutput] = useState<ClipOutput>(() => {
@@ -719,6 +717,8 @@ export function VideoOperationsWorkbench({
       ? thumbnailResult.thumbnails
       : []
   const hasVideoDuration = durationMs > 0
+  const tagTime = Math.round(clamp(currentTimeMs, durationMs))
+  const atTag = tags.includes(tagTime)
   const fittedPlayerWidth =
     videoAspectRatio && previewBounds.width > 0 && previewBounds.height > 0
       ? Math.min(previewBounds.width, previewBounds.height * videoAspectRatio)
@@ -885,7 +885,7 @@ export function VideoOperationsWorkbench({
           volume: videoRef.current?.volume ?? volume,
           muted: videoRef.current?.muted ?? isMuted,
           playing: videoRef.current ? !videoRef.current.paused && !videoRef.current.ended : false,
-          outputSettingsOpen: outputSettingsRef.current?.open ?? false
+          outputSettingsOpen: true
         },
         keepVideo: clipOutput !== 'audio-only',
         keepAudio: clipOutput === 'audio-only',
@@ -950,7 +950,7 @@ export function VideoOperationsWorkbench({
       >
         <header className="video-trim-workbench-head video-operations-head">
           <div className="video-operations-title">
-            <Icon name="video-asset" size={17} />
+            <Icon name="video-asset" size={20} />
             <span>视频操作</span>
             <span className={`video-operations-status ${ffmpegAvailable === false ? 'warn' : ''}`}>
               <i />
@@ -984,10 +984,10 @@ export function VideoOperationsWorkbench({
           >
             {(
               [
-                ['clip', '视频截取'],
-                ['frame', '抽帧']
+                ['clip', '视频截取', 'clip'],
+                ['frame', '抽帧', 'frame']
               ] as const
-            ).map(([value, label]) => (
+            ).map(([value, label, icon]) => (
               <button
                 key={value}
                 type="button"
@@ -1000,31 +1000,25 @@ export function VideoOperationsWorkbench({
                 className={mode === value ? 'active' : ''}
                 onClick={() => setMode(value)}
               >
-                <Icon name={value === 'clip' ? 'clip' : 'frame'} size={15} />
+                <Icon name={icon} size={16} />
                 {label}
               </button>
             ))}
           </div>
           <button
-            className="btn-ghost small video-operations-close"
+            type="button"
+            className="modal-shell-close video-operations-close"
             aria-label="关闭工作台"
-            onPointerDownCapture={(event) => {
-              stopEventPropagation(event)
-              onClose()
-            }}
             onClick={onClose}
           >
-            <Icon name="close" size={15} />
+            <Icon name="close" size={16} />
           </button>
         </header>
 
         <div className="video-operations-body">
           <div ref={playerRef} className="video-operations-workspace" aria-label="视频播放器">
             <div className="video-operations-player">
-              <div
-                ref={previewWrapRef}
-                className={`video-operations-preview-wrap ${videoAspectRatio !== null && videoAspectRatio < 1 ? 'portrait' : 'landscape'}`}
-              >
+              <div ref={previewWrapRef} className="video-operations-preview-wrap">
                 {sourceMediaPath ? (
                   <div className="video-operations-player-frame" style={playerFrameStyle}>
                     <video
@@ -1079,15 +1073,7 @@ export function VideoOperationsWorkbench({
                   disabled={durationMs <= 0}
                   onClick={() => jumpBy(-5000)}
                 >
-                  <svg
-                    width="17"
-                    height="17"
-                    viewBox="0 0 16 16"
-                    fill="currentColor"
-                    aria-hidden="true"
-                  >
-                    <path d="M3 2h2v12H3zm10 0L5 8l8 6z" />
-                  </svg>
+                  <Icon name="skip-back" size={18} />
                 </button>
                 <button
                   type="button"
@@ -1107,15 +1093,7 @@ export function VideoOperationsWorkbench({
                   disabled={durationMs <= 0}
                   onClick={() => jumpBy(5000)}
                 >
-                  <svg
-                    width="17"
-                    height="17"
-                    viewBox="0 0 16 16"
-                    fill="currentColor"
-                    aria-hidden="true"
-                  >
-                    <path d="M11 2h2v12h-2zM3 2l8 6-8 6z" />
-                  </svg>
+                  <Icon name="skip-forward" size={18} />
                 </button>
                 <div className="video-operations-timecode">
                   <span className="video-operations-player-time current">
@@ -1155,6 +1133,25 @@ export function VideoOperationsWorkbench({
                     }}
                   />
                 </div>
+                {mode === 'clip' && (
+                  <button
+                    type="button"
+                    className="video-operations-tag-button"
+                    aria-label="打标签"
+                    aria-pressed={atTag}
+                    title={atTag ? '移除当前标签' : '在播放位置打标签'}
+                    disabled={!hasVideoDuration}
+                    onClick={() => {
+                      const time = Math.round(clamp((videoRef.current?.currentTime ?? currentTimeMs / 1000) * 1000, durationMs))
+                      setTags((previous) => previous.includes(time)
+                        ? previous.filter((tag) => tag !== time)
+                        : [...previous, time].sort((a, b) => a - b))
+                    }}
+                  >
+                    <Icon name="bookmark" size={15} />
+                    打标签
+                  </button>
+                )}
                 <button
                   type="button"
                   className="video-operations-player-button"
@@ -1190,6 +1187,25 @@ export function VideoOperationsWorkbench({
                   />
                 </div>
                 <div className="video-operations-axis">
+                  {mode === 'clip' && tags.length > 0 && (
+                    <div className="video-operations-tag-lane" role="group" aria-label="时间轴标签">
+                      {tags.filter((time) => time <= max).map((time) => (
+                        <button
+                          key={time}
+                          type="button"
+                          className="video-operations-tag"
+                          aria-label={`跳转到标签 ${workbenchTimecode(time)}`}
+                          title={`${workbenchTimecode(time)} · 双击删除标签`}
+                          style={{ left: `${(time / max) * 100}%` }}
+                          onClick={() => seek(time)}
+                          onDoubleClick={(event) => {
+                            event.stopPropagation()
+                            setTags((previous) => previous.filter((tag) => tag !== time))
+                          }}
+                        />
+                      ))}
+                    </div>
+                  )}
                   {mode === 'frame' ? (
                     <MediaTimeline
                       durationMs={max}
@@ -1223,39 +1239,39 @@ export function VideoOperationsWorkbench({
                   )}
                 </div>
               </div>
-              {mode === 'clip' && (
-                <div className="video-operations-time-fields">
-                  <TimeInput
-                    key={`integrated-start-${clipCfg.startMs}`}
-                    full
-                    label="起始"
-                    valueMs={clipCfg.startMs}
-                    max={max}
-                    onCommit={(ms) => {
-                      const next = Math.min(ms, clipCfg.endMs - 1)
-                      saveRange(next, clipCfg.endMs)
-                      seek(next)
-                    }}
-                  />
-                  <TimeInput
-                    key={`integrated-end-${clipCfg.endMs}`}
-                    full
-                    label="截止"
-                    valueMs={clipCfg.endMs}
-                    max={max}
-                    onCommit={(ms) => {
-                      const next = Math.max(ms, clipCfg.startMs + 1)
-                      saveRange(clipCfg.startMs, next)
-                      seek(next)
-                    }}
-                  />
-                  <div className="video-operations-duration-badge">
-                    <span>时长</span>
-                    <output>{workbenchTimecode(clipCfg.endMs - clipCfg.startMs)}</output>
-                  </div>
-                </div>
-              )}
             </div>
+            {mode === 'clip' && (
+              <div className="video-operations-time-fields">
+                <TimeInput
+                  key={`integrated-start-${clipCfg.startMs}`}
+                  full
+                  label="起始"
+                  valueMs={clipCfg.startMs}
+                  max={max}
+                  onCommit={(ms) => {
+                    const next = Math.min(ms, clipCfg.endMs - 1)
+                    saveRange(next, clipCfg.endMs)
+                    seek(next)
+                  }}
+                />
+                <TimeInput
+                  key={`integrated-end-${clipCfg.endMs}`}
+                  full
+                  label="截止"
+                  valueMs={clipCfg.endMs}
+                  max={max}
+                  onCommit={(ms) => {
+                    const next = Math.max(ms, clipCfg.startMs + 1)
+                    saveRange(clipCfg.startMs, next)
+                    seek(next)
+                  }}
+                />
+                <div className="video-operations-duration-badge">
+                  <span>时长</span>
+                  <output>{workbenchTimecode(clipCfg.endMs - clipCfg.startMs)}</output>
+                </div>
+              </div>
+            )}
           </div>
 
           <section
@@ -1334,84 +1350,94 @@ export function VideoOperationsWorkbench({
                 </label>
               </div>
             ) : (
-              <div className="video-operations-clip-options">
-                <div className="video-operations-option-line">
-                  <span className="video-operations-option-label">保留内容</span>
-                  <div
-                    className="video-operations-output-choices"
-                    role="radiogroup"
-                    aria-label="保留内容"
-                  >
-                    {(
-                      [
-                        ['video-only', '仅画面'],
-                        ['audio-only', '仅音频'],
-                        ['video-with-audio', '画面 + 音频']
-                      ] as const
-                    ).map(([value, label]) => (
-                      <label key={value}>
-                        <input
-                          type="radio"
-                          name="video-operation-output"
-                          value={value}
-                          checked={clipOutput === value}
-                          onChange={() => {
-                            setClipOutput(value)
-                            if (value !== 'audio-only') setExtractVocals(false)
-                          }}
-                        />
-                        {label}
-                      </label>
-                    ))}
-                  </div>
-                </div>
-                {clipOutput === 'audio-only' && (
+              <>
+                <div className="video-operations-clip-choices">
                   <div className="video-operations-option-line">
-                    <span className="video-operations-option-label">音频处理</span>
-                    <div className="video-operations-choice-row" role="group" aria-label="音频处理">
-                      <button
-                        type="button"
-                        className={!extractVocals ? 'active' : ''}
-                        aria-pressed={!extractVocals}
-                        onClick={() => setExtractVocals(false)}
-                      >
-                        保留原音频
-                      </button>
-                      <button
-                        type="button"
-                        className={extractVocals ? 'active' : ''}
-                        aria-pressed={extractVocals}
-                        onClick={() => setExtractVocals(true)}
-                      >
-                        提取人声
-                      </button>
+                    <span className="video-operations-option-label">保留内容</span>
+                    <div
+                      className="video-operations-output-choices"
+                      role="radiogroup"
+                      aria-label="保留内容"
+                    >
+                      {(
+                        [
+                          ['video-only', '仅画面', 'video-asset'],
+                          ['audio-only', '仅音频', 'audio'],
+                          ['video-with-audio', '画面 + 音频', 'video-audio']
+                        ] as const
+                      ).map(([value, label, icon]) => (
+                        <label key={value}>
+                          <input
+                            type="radio"
+                            name="video-operation-output"
+                            value={value}
+                            checked={clipOutput === value}
+                            onChange={() => {
+                              setClipOutput(value)
+                              if (value !== 'audio-only') setExtractVocals(false)
+                            }}
+                          />
+                          <Icon name={icon} size={14} />
+                          {label}
+                        </label>
+                      ))}
                     </div>
                   </div>
-                )}
-                {needsVocalSeparation && (
-                  <div className="video-operations-option-line">
-                    <span className="video-operations-option-label">分离方式</span>
-                    <label className="video-operations-inline-select">
-                      <AppSelect
-                        value={vocalCfg.mode}
-                        onChange={(event) => {
-                          const nextMode = event.currentTarget.value as VocalMode
-                          setVocalCfg((previous) => ({ ...previous, mode: nextMode }))
+                  {clipOutput === 'audio-only' && (
+                    <div className="video-operations-option-line">
+                      <span className="video-operations-option-label">音频处理</span>
+                      <div
+                        className="video-operations-audio-tabs"
+                        role="tablist"
+                        aria-label="音频处理"
+                        onKeyDown={(event) => {
+                          const { key } = event
+                          if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(key)) return
+                          event.preventDefault()
+                          const next = key === 'End' || (key !== 'Home' && !extractVocals)
+                          setExtractVocals(next)
+                          event.currentTarget.querySelectorAll('button')[Number(next)]?.focus()
                         }}
                       >
-                        <option value="quality">高质量分离（DBS-TIGER）</option>
-                        <option value="fast">快速人声增强（效果有限）</option>
-                      </AppSelect>
-                    </label>
-                  </div>
-                )}
+                        {(['保留原音频', '提取人声'] as const).map((label, index) => {
+                          const vocals = index === 1
+                          const selected = extractVocals === vocals
+                          return (
+                            <button
+                              key={label}
+                              type="button"
+                              id={`video-operation-audio-tab-${index}`}
+                              role="tab"
+                              aria-selected={selected}
+                              aria-controls="video-operation-audio-parameters"
+                              tabIndex={selected ? 0 : -1}
+                              onClick={() => setExtractVocals(vocals)}
+                            >
+                              <Icon name={vocals ? 'mic' : 'audio'} size={14} />
+                              {label}
+                            </button>
+                          )
+                        })}
+                      </div>
+                    </div>
+                  )}
+                </div>
                 {separatorUnavailable && (
                   <div className="video-operations-capability" role="alert">
                     本机未配置 DBS-TIGER 对白分离。请配置本地模型，或选择快速人声增强。
                   </div>
                 )}
-                <details ref={outputSettingsRef} className="video-operations-output-settings" open={savedPreview?.outputSettingsOpen}>
-                  <summary className="video-operations-output-heading">输出参数设置</summary>
+                <div
+                  className="video-operations-output-settings"
+                  id={clipOutput === 'audio-only' ? 'video-operation-audio-parameters' : undefined}
+                  role={clipOutput === 'audio-only' ? 'tabpanel' : 'group'}
+                  aria-labelledby={clipOutput === 'audio-only' ? `video-operation-audio-tab-${Number(extractVocals)}` : undefined}
+                  aria-label={clipOutput === 'audio-only' ? undefined : '输出参数设置'}
+                >
+                  <h3 className="video-operations-output-heading">
+                    <Icon name="settings" size={15} />
+                    输出参数设置
+                  </h3>
                   {clipOutput !== 'audio-only' && (
                     <div className="video-operations-option-line">
                       <span className="video-operations-option-label">画面质量</span>
@@ -1439,7 +1465,15 @@ export function VideoOperationsWorkbench({
                       </div>
                     </div>
                   )}
-                  {clipOutput !== 'video-only' && (
+                  {clipOutput === 'video-with-audio' && (
+                    <div className="video-operations-option-line">
+                      <span className="video-operations-option-label">音轨</span>
+                      <span className="video-operations-output-value">
+                        {clipCfg.quality === 'fast' ? '原音轨（嵌入视频）' : 'AAC（嵌入视频）'}
+                      </span>
+                    </div>
+                  )}
+                  {clipOutput === 'audio-only' && (
                     <>
                       <div className="video-operations-option-line">
                         <span className="video-operations-option-label">音频格式</span>
@@ -1477,18 +1511,37 @@ export function VideoOperationsWorkbench({
                       </div>
                     </>
                   )}
-                </details>
-              </div>
+                  {needsVocalSeparation && (
+                    <div className="video-operations-option-line">
+                      <span className="video-operations-option-label">分离方式</span>
+                      <div className="video-operations-inline-select">
+                        <AppSelect
+                          aria-label="分离方式"
+                          value={vocalCfg.mode}
+                          onChange={(event) => {
+                            const nextMode = event.currentTarget.value as VocalMode
+                            setVocalCfg((previous) => ({ ...previous, mode: nextMode }))
+                          }}
+                        >
+                          <option value="quality">高质量分离（DBS-TIGER）</option>
+                          <option value="fast">快速人声增强（效果有限）</option>
+                        </AppSelect>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </>
             )}
           </section>
         </div>
 
         <footer className="video-operations-footer">
-          <button className="video-operations-cancel" onClick={onClose} disabled={submitting}>
+          <button type="button" className={modalBtn('secondary')} onClick={onClose} disabled={submitting}>
             取消
           </button>
           <button
-            className="btn-primary video-operations-submit"
+            type="button"
+            className={`${modalBtn('primary')} video-operations-submit`}
             onClick={makeOperation}
             disabled={
               submitting ||
@@ -1498,6 +1551,10 @@ export function VideoOperationsWorkbench({
               separatorUnavailable
             }
           >
+            <Icon
+              name={mode === 'frame' ? 'frame' : clipOutput !== 'audio-only' ? 'clip' : needsVocalSeparation ? 'mic' : 'audio'}
+              size={16}
+            />
             {submitting
               ? '正在创建…'
               : mode === 'frame'

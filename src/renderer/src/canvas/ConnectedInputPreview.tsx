@@ -216,17 +216,22 @@ type DetailState = { key: string | null; anchor: HTMLElement; rect: DOMRect }
 export function ConnectedInputPreview({
   editor,
   shape,
-  openPreview
+  openPreview,
+  previewedPort
 }: {
   editor: Editor
   shape: NodeCardShape
   openPreview: OpenPreview
+  previewedPort?: string
 }): React.JSX.Element | null {
   const inputs = useComputedValue(
     'connected node inputs',
-    () => readConnectedNodeInputs(editor, shape.id),
+    () => {
+      const connected = readConnectedNodeInputs(editor, shape.id)
+      return previewedPort ? connected.filter((input) => input.targetPortId !== previewedPort) : connected
+    },
     connectedInputsEqual,
-    [editor, shape.id]
+    [editor, shape.id, previewedPort]
   )
   const resolved = inputs.filter((input) => input.value !== null)
   const sourceIdsKey = resolved.map((input) => input.sourceNodeId).join(',')
@@ -266,6 +271,7 @@ export function ConnectedInputPreview({
   const visible = resolved.slice(0, layout.widths.length)
   const active = detail?.key ? resolved.find((input) => keyOf(input) === detail.key) : undefined
   const imagePreview = active?.value?.kind === 'image'
+  const videoAudioPreview = shape.props.nodeType === 'video' && active?.value?.kind === 'audio'
   const showing = Boolean(detail && (detail.key === null ? layout.hidden > 0 : active))
 
   useEffect(() => {
@@ -423,7 +429,7 @@ export function ConnectedInputPreview({
         createPortal(
           <div
             ref={panel}
-            className={imagePreview ? 'reference-fullview reference-fullview--image' : 'reference-fullview'}
+            className={`reference-fullview${imagePreview ? ' reference-fullview--image' : ''}${videoAudioPreview ? ' reference-fullview--video-audio' : ''}`}
             role="dialog"
             aria-label="引用详情"
             style={position}

@@ -157,6 +157,7 @@ const backdropUpdate = z.object({
   backdropId: accessNodeId,
   title: z.string().trim().max(100).optional(),
   addNodeIds: z.array(z.union([accessNodeId, accessClientRef])).min(1).max(GRAPH_PATCH_MAX_OPS).optional(),
+  removeNodeIds: z.array(z.union([accessNodeId, accessClientRef])).min(1).max(GRAPH_PATCH_MAX_OPS).optional(),
   color: z.string().regex(/^#[0-9a-f]{6}$/i).optional(),
   fillOpacity: z.number().min(0).max(1).optional()
 }).strict()
@@ -486,6 +487,11 @@ export function resolvePatchReferences(
       op.action === 'layout.align'
     ) {
       if (op.nodeIds.some((id) => !resolveTarget(id))) errors.push({ index, code: 'NODE_NOT_FOUND' })
+      continue
+    }
+    if (op.action === 'backdrop.update' &&
+        [...(op.addNodeIds ?? []), ...(op.removeNodeIds ?? [])].some((id) => !resolveTarget(id))) {
+      errors.push({ index, code: 'NODE_NOT_FOUND' })
       continue
     }
     if (op.action === 'edge.delete') {

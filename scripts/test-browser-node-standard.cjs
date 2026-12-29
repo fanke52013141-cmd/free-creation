@@ -149,9 +149,7 @@ function contrast(first, second) {
     assert.deepEqual(resized,{small:UI.height.min,large:UI.height.manualMax,mode:'manual',group:undefined})
     await page.waitForTimeout(150)
     assert.equal(await textCard.evaluate(el=>el.closest('.node-card-wrap').getBoundingClientRect().height),UI.height.autoMax)
-    await page.locator('[data-node-id="shape:standard-text"]').getByRole('button',{name:'恢复自动高度'}).click()
-    await page.waitForTimeout(250)
-    assert.equal(await textCard.evaluate(el=>el.closest('.node-card-wrap').getBoundingClientRect().height),UI.height.default)
+    assert.equal(await textCard.getByRole('button', { name: '恢复自动高度' }).count(), 0)
     const migration = await page.evaluate(async () => {
       const editor = (await import('/src/stores/editor.ts')).useEditorStore.getState().editor
       editor.updateShape({id:'shape:standard-text',type:'node-card',props:{h:900},meta:{nodeHeightMode:'manual'}})

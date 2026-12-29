@@ -10,6 +10,7 @@ import { beforeAll, describe, expect, it } from 'vitest'
 import type { Editor, TLShapeId } from 'tldraw'
 import { registerAllNodeTypes } from './helpers/registerNodes'
 import { planGraphPatch } from '@renderer/canvas/graph-patch'
+import { GraphPatchOpSchema, resolvePatchReferences } from '@shared/agent-access/graph-ops'
 
 beforeAll(() => {
   registerAllNodeTypes()
@@ -103,6 +104,38 @@ function mockEditor(shapes: MockShape[]) {
 }
 
 const bounds = (updated: any[], id: string) => updated.filter((entry) => String(entry.id) === `shape:${id}`)
+
+describe('backdrop.update membership', () => {
+  it('accepts removal through the external schema and updates only the board membership', () => {
+    const a = card('a')
+    const b = card('b')
+    const board: MockShape = {
+      id: 'shape:board', type: 'backdrop', x: 20, y: 30, index: 'a0',
+      props: { memberIds: [a.id, b.id] }
+    }
+    const op = GraphPatchOpSchema.parse({
+      action: 'backdrop.update', backdropId: board.id, removeNodeIds: [a.id]
+    })
+    expect(resolvePatchReferences([op], { nodes: [a, b], edges: [] })).toEqual({ ok: true })
+    const { editor, updated, deleted } = mockEditor([a, b, board])
+    const plan = planGraphPatch(editor, [op], [])
+    expect(plan.ok).toBe(true)
+    if (!plan.ok) return
+    plan.plan.apply(editor)
+    expect(updated).toEqual([{ id: board.id, type: 'backdrop', props: { memberIds: [b.id] } }])
+    expect(deleted).toEqual([])
+
+    const missing = GraphPatchOpSchema.parse({
+      action: 'backdrop.update', backdropId: board.id, removeNodeIds: ['shape:missing']
+    })
+    expect(resolvePatchReferences([missing], { nodes: [a, b], edges: [] })).toEqual({
+      ok: false, errors: [{ index: 0, code: 'NODE_NOT_FOUND' }]
+    })
+    expect(planGraphPatch(editor, [missing], [])).toMatchObject({
+      ok: false, issue: { code: 'NODE_NOT_FOUND', detail: 'removeNodeIds' }
+    })
+  })
+})
 
 describe('node.duplicate', () => {
   it('复制结构与位置偏移，但不带运行结果与运行状态', () => {

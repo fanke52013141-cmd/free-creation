@@ -4,7 +4,7 @@
 // 规范依据：modal-audit-20261121/弹窗统一规范-v1.0.md。
 import { useEffect, useId, useLayoutEffect, useRef, type ReactNode, type RefObject } from 'react'
 import { createPortal } from 'react-dom'
-import { Icon } from './Icon'
+import { Icon, type IconName } from './Icon'
 import { claimEscapeForPopup } from './escape-owner'
 
 export type ModalShellSize = 's' | 'm' | 'l' | 'xl' | 'fullscreen'
@@ -20,7 +20,7 @@ export interface ModalShellProps {
   /** 可选眉题（11px 青色大写，如 WORKFLOW） */
   eyebrow?: string
   /** 可选语义图标：danger 时建议 'warning'，普通确认用 'info' */
-  icon?: 'warning' | 'info'
+  icon?: IconName
   /** 危险语义：标题图标变红（主按钮是否红色由调用方选择 modal-btn-danger） */
   danger?: boolean
   onClose: () => void

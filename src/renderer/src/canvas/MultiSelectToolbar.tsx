@@ -1,6 +1,8 @@
 import { ungroupCanvasShapes } from './stack-collapse'
 import { createShapeId, type Editor, type TLShapeId } from 'tldraw'
+import { useState } from 'react'
 import { Icon } from '../components/Icon'
+import { projectNodeOutputs } from '../nodes/nodeValues'
 import { SaveNodesButton } from './SaveNodesButton'
 import { applyBackdropAction } from './backdrop-actions'
 import { useComputedValue } from './use-computed-value'
@@ -10,6 +12,7 @@ import { useEdgeSelectionStore } from '../stores/edgeSelection'
 
 interface MultiSelectToolbarProps {
   editor: Editor
+  projectId: string
   onRunFlow: (ids: TLShapeId[]) => void
   onSaveWorkflow: (ids: TLShapeId[]) => void
 }
@@ -26,13 +29,20 @@ interface ShapeBounds {
 
 export function MultiSelectToolbar({
   editor,
+  projectId,
   onRunFlow,
   onSaveWorkflow
 }: MultiSelectToolbarProps): React.JSX.Element | null {
+  const [downloading, setDownloading] = useState(false)
   const selection = useComputedValue(
     'multiselect toolbar state',
     () => {
       const selected = editor.getSelectedShapes()
+      const onlySelected = selected.length === 1 ? selected[0] : undefined
+      const selectedBackdropId =
+        onlySelected?.type === 'backdrop' && !onlySelected.isLocked && !editor.getIsReadonly()
+          ? onlySelected.id
+          : undefined
       const selectedIds = selected.filter((s) => s.type === 'node-card').map((s) => s.id)
       const selectedGroupIds = selected
         .filter(
@@ -43,16 +53,44 @@ export function MultiSelectToolbar({
               .some((id) => editor.getShape(id)?.type === 'node-card')
         )
         .map((s) => s.id)
-      const sig = `${selectedIds.join(',')}|${selectedGroupIds.join(',')}`
-      return { sig, selectedIds, selectedGroupIds }
+      const mediaIds = new Set<string>()
+      const shapeIds = editor.getShapeAndDescendantIds(selected.map((shape) => shape.id))
+      for (const id of shapeIds) {
+        const shape = editor.getShape(id)
+        if (shape?.type !== 'node-card') continue
+        for (const output of Object.values(projectNodeOutputs(shape))) {
+          if (output && 'mediaId' in output && output.mediaId) mediaIds.add(output.mediaId)
+        }
+      }
+      const sig = JSON.stringify([selectedIds, selectedGroupIds, selectedBackdropId, [...mediaIds]])
+      return { sig, selectedIds, selectedGroupIds, selectedBackdropId, mediaIds: [...mediaIds] }
     },
     (prev, next) => prev.sig === next.sig,
     [editor]
   )
-  const { selectedIds, selectedGroupIds } = selection
+  const { selectedIds, selectedGroupIds, selectedBackdropId, mediaIds } = selection
 
-  // 单选时工具栏没有任何可用操作，不能留下空的灰色圆角岛。
-  if (selectedIds.length < 2 && selectedGroupIds.length === 0) return null
+  if (selectedIds.length < 2 && selectedGroupIds.length === 0 && !selectedBackdropId) return null
+
+  const downloadSelected = async (): Promise<void> => {
+    if (downloading || mediaIds.length === 0) return
+    setDownloading(true)
+    try {
+      const result = await window.api.batchExportMedia(projectId, mediaIds, 'desktop')
+      if (!result.ok) return toast(`下载失败：${result.error.message}`)
+      if (!result.data.targetDir) return
+      const { exported } = result.data
+      if (exported === 0) return toast('下载失败：文件缺失或无法写入桌面')
+      const missing = mediaIds.length - exported
+      toast(missing > 0
+        ? `已下载 ${exported} 个文件到桌面，${missing} 个未能下载`
+        : `已下载 ${exported} 个文件到桌面`)
+    } catch {
+      toast('下载失败，请检查桌面目录')
+    } finally {
+      setDownloading(false)
+    }
+  }
 
   const disconnectSelected = (): void => {
     const ids = new Set(selectedIds)
@@ -160,6 +198,20 @@ export function MultiSelectToolbar({
     <div className="multiselect-toolbar">
       <div className="multiselect-toolbar__entrance">
         <div className="multiselect-toolbar__island">
+          {selectedBackdropId && (
+            <button
+              type="button"
+              className="ms-btn"
+              data-tool="delete-backdrop"
+              aria-label="删除背景板"
+              onClick={() => applyBackdropAction(editor, {
+                action: 'backdrop.delete',
+                backdropId: selectedBackdropId
+              })}
+            >
+              <Icon name="trash" size={16} />
+            </button>
+          )}
           {selectedIds.length > 1 && (
             <>
               <button
@@ -255,6 +307,19 @@ export function MultiSelectToolbar({
           )}
           {selectedIds.length > 1 && (
             <SaveNodesButton iconOnly onClick={() => onSaveWorkflow(selectedIds)} />
+          )}
+          {mediaIds.length > 0 && (
+            <button
+              type="button"
+              className="ms-btn"
+              data-tool="download"
+              aria-label="下载所选节点的文件"
+              title="下载所选节点的文件"
+              disabled={downloading}
+              onClick={() => void downloadSelected()}
+            >
+              <Icon name="download" size={16} />
+            </button>
           )}
           {selectedGroupIds.length > 0 && (
             <button

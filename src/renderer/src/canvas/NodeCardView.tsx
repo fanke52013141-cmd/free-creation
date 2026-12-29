@@ -961,6 +961,7 @@ export function NodeCardView({ shape }: { shape: NodeCardShape }): React.JSX.Ele
         const references = body.querySelector<HTMLElement>('.connected-inputs')?.offsetHeight ?? 0
         const fittedPreview =
           ['image', 'image-split', 'image-crop', 'video-asset'].includes(latest.props.nodeType) ||
+          (latest.props.nodeType === 'image-edit' && Boolean(body.querySelector('.image-edit-source'))) ||
           (latest.props.nodeType === 'video' && Boolean(latest.props.mediaPath))
         let next: number
         if (fittedPreview) {
@@ -1265,28 +1266,7 @@ export function NodeCardView({ shape }: { shape: NodeCardShape }): React.JSX.Ele
           }
         }}
       >
-        <div
-          className="node-header"
-          data-node-pointer={titleEditable ? 'control' : undefined}
-          onPointerDown={(event) => {
-            if (!titleEditable || event.button !== 0 || event.shiftKey || event.ctrlKey ||
-                event.metaKey ||
-                (event.target as Element).closest('button, a, input, select, [role="button"], [tabindex="0"]'))
-              return
-            event.stopPropagation()
-            if (editing) return
-            // Begin before the canvas can capture the pointer and retarget the click.
-            event.preventDefault()
-            beginTitleEditing()
-          }}
-          onClick={(event) => {
-            if (!titleEditable || editing || event.shiftKey || event.ctrlKey || event.metaKey ||
-                (event.target as Element).closest('button, a, input, select, [role="button"], [tabindex="0"]'))
-              return
-            event.stopPropagation()
-            beginTitleEditing()
-          }}
-        >
+        <div className="node-header">
           {/* 标题行布局：左侧依次为 序号 → 图标 → 名称 → 可选字数 → 查看输入输出说明；
                 状态灯保留在标题行，运行动作独立浮在卡片右上角，避免挤压标题。 */}
           <span className="node-seq" title={`节点序号 ${seq}`}>
@@ -1308,6 +1288,8 @@ export function NodeCardView({ shape }: { shape: NodeCardShape }): React.JSX.Ele
             className={`node-title ${titleEditable ? 'editable' : ''} ${editing ? 'editing' : ''}`}
             data-node-interactive="node-title"
             title={displayTitle}
+            role={editing ? 'textbox' : undefined}
+            aria-label={editing ? '节点名称' : undefined}
             contentEditable={editing}
             suppressContentEditableWarning
             spellCheck={false}
@@ -1391,26 +1373,6 @@ export function NodeCardView({ shape }: { shape: NodeCardShape }): React.JSX.Ele
               折叠组合的首位卡隐藏单节点状态与运行入口，组合级运行在右上角图标。 */}
           {!iterationSnapshot && (
             <>
-              {shape.meta.nodeHeightMode === 'manual' && (
-                <button
-                  className="node-info-btn"
-                  aria-label={
-                    shape.props.nodeType === 'storyboard' ? '恢复内容自适应' : '恢复自动高度'
-                  }
-                  title={shape.props.nodeType === 'storyboard' ? '恢复内容自适应' : '恢复自动高度'}
-                  onPointerDown={stopEventPropagation}
-                  onClick={(event) => {
-                    event.stopPropagation()
-                    editor.updateShape({
-                      id: shape.id,
-                      type: 'node-card',
-                      meta: { ...shape.meta, nodeHeightMode: 'auto' }
-                    })
-                  }}
-                >
-                  <Icon name="arrow" size={16} />
-                </button>
-              )}
               {compactStatus ? (
                 <Tooltip label={priorIssue ? priorIssue.detail : statusDescription}>
                   <span className="node-status-caption" tabIndex={0} aria-label={statusDescription}>
@@ -1512,6 +1474,7 @@ export function NodeCardView({ shape }: { shape: NodeCardShape }): React.JSX.Ele
                         editor={editor}
                         shape={shape}
                         openPreview={openMediaPreview}
+                        previewedPort={shape.props.nodeType === 'image-edit' ? 'in-image' : undefined}
                       />
                     )}
                     <div className="node-body-content">

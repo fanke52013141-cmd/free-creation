@@ -2,7 +2,7 @@ import { RangeInput } from '../../../components/RangeInput'
 import { NodeIdentity, NodePrimaryButton } from '../../../canvas/NodePresentation'
 import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { stopEventPropagation, useEditor, type Editor } from 'tldraw'
+import { stopEventPropagation, useEditor, useValue, type Editor } from 'tldraw'
 import {
   imageEditOutputIssue,
   parseImageEditConfig,
@@ -26,6 +26,7 @@ import {
   imageEditSendsMask
 } from '@shared/image-capabilities'
 import { gatherUpstreamMedia } from '../../../canvas/graph'
+import { useMediaDisplayUrl } from '../../../canvas/use-media-display-url'
 import type { NodeCardShape } from '../../../canvas/NodeCardShape'
 import { runNodeManually } from '../../../engine/executor'
 import { guiWorkflowInputOptions } from '../../../stores/workflowInput'
@@ -35,9 +36,11 @@ import { toast } from '../../../stores/toast'
 import { Icon } from '../../../components/Icon'
 import { ModalShell } from '../../../components/ModalShell'
 import { AppSelect } from '../../../components/AppSelect'
+import { parseMediaResultCollection } from '../../nodeValues'
 import './image-edit-model-row.css'
+import './image-edit-workbench.css'
 import { mediaUrl, type NodeBodyProps, type NodeSettingsProps } from '../../registry'
-import { ModelSelect, NoModelHint, useSourceWiringNotice, useStoredNodeConfig } from './shared'
+import { ModelSelect, NoModelHint, useClickGuard, useSourceWiringNotice, useStoredNodeConfig } from './shared'
 import './node-workbench.css'
 
 const COLORS: Array<{ id: ImageEditColor; label: string }> = [
@@ -60,16 +63,37 @@ const TOOLS: Array<{
   { id: 'text', label: '文字', icon: 'text' },
   { id: 'mask', label: '遮罩', icon: 'mask' }
 ]
-export function ImageEditBody({ shape }: NodeBodyProps): React.JSX.Element {
+export function ImageEditBody({ shape, openPreview }: NodeBodyProps): React.JSX.Element {
   const editor = useEditor()
   const noSourceLine = useSourceWiringNotice(editor, shape.id, 'in-image', '原图')
   const [workbenchOpen, setWorkbenchOpen] = useState(false)
+  const source = useValue('image edit input', () =>
+    gatherUpstreamMedia(editor, shape.id, 'in-image', 'image'), [editor, shape.id])
+  const displayUrl = useMediaDisplayUrl(source?.mediaPath ?? '', 680)
+  const guard = useClickGuard()
 
   return (
-    <NodeIdentity>
-      <span className="node-wiring warn">{noSourceLine}</span>
+    <>
+      {source ? (
+        <div className="node-media-wrap">
+          <div
+            className="node-media image-edit-source"
+            data-node-interactive="media-preview"
+            onPointerDown={guard.onPointerDown}
+            onDoubleClick={(event) => guard.onDoubleClick(event, () =>
+              openPreview({ kind: 'image', url: mediaUrl(source.mediaPath), title: source.name || '引用原图' })
+            )}
+          >
+            <img src={displayUrl} alt="已引用的原图预览" draggable={false} decoding="async" />
+          </div>
+        </div>
+      ) : (
+        <NodeIdentity>
+          <span className="node-wiring warn">{noSourceLine}</span>
+        </NodeIdentity>
+      )}
       <NodePrimaryButton
-        className="btn-ghost small"
+        variant="secondary"
         onPointerDown={stopEventPropagation}
         onClick={(event) => {
           stopEventPropagation(event)
@@ -77,12 +101,11 @@ export function ImageEditBody({ shape }: NodeBodyProps): React.JSX.Element {
         }}
       >
         打开工作台
-        <Icon name="edit" size={13} />
       </NodePrimaryButton>
       {workbenchOpen && (
         <ImageEditWorkbench shape={shape} editor={editor} onClose={() => setWorkbenchOpen(false)} />
       )}
-    </NodeIdentity>
+    </>
   )
 }
 
@@ -97,7 +120,7 @@ function pointFromEvent(event: React.PointerEvent, element: HTMLDivElement): Ima
 function arrowHead(
   points: ImageEditPoint[],
   strokeWidth = 3
-): { polygon: string; lineEnd: { x: number; y: number } } | null {
+): { polygon: string; curve: string } | null {
   const end = points[points.length - 1]
   const previous = points[points.length - 2]
   if (!end || !previous) return null
@@ -105,12 +128,15 @@ function arrowHead(
   const dy = (end.y - previous.y) * 100
   const dist = Math.hypot(dx, dy)
   if (dist < 0.2) return null
-  const angle = Math.atan2(dy, dx)
+  const start = { x: previous.x * 100, y: previous.y * 100 }
+  const bend = Math.min(dist * 0.1, 3.2)
+  const control = { x: start.x + dx / 2 + (dy / dist) * bend, y: start.y + dy / 2 - (dx / dist) * bend }
   // 流线型倒钩箭头：长度随画笔粗细自适应，夹角约 26°，尾部做内凹倒钩
-  const length = Math.min(dist * 0.42, Math.max(2.6, strokeWidth * 0.85 + 1.8))
+  const length = Math.min(dist * 0.42, 2 + strokeWidth * 0.55)
   const theta = (26 * Math.PI) / 180
   const indent = length * 0.26
   const tip = { x: end.x * 100, y: end.y * 100 }
+  const angle = Math.atan2(tip.y - control.y, tip.x - control.x)
   const left = {
     x: tip.x - length * Math.cos(angle - theta),
     y: tip.y - length * Math.sin(angle - theta)
@@ -126,7 +152,7 @@ function arrowHead(
   const polygon = [tip, left, notch, right]
     .map((p) => `${p.x.toFixed(2)},${p.y.toFixed(2)}`)
     .join(' ')
-  return { polygon, lineEnd: notch }
+  return { polygon, curve: `M ${start.x} ${start.y} Q ${control.x} ${control.y} ${notch.x} ${notch.y}` }
 }
 
 function normalizedRect(
@@ -226,10 +252,12 @@ function ImageEditEditorCore({
   editor,
   projectId,
   workbench = false,
+  resultPath,
   onRunSubmitted,
   onLabelEditing
 }: NodeSettingsProps & {
   workbench?: boolean
+  resultPath?: string
   onRunSubmitted?: () => void
   onLabelEditing?: (editing: boolean) => void
 }): React.JSX.Element {
@@ -258,7 +286,17 @@ function ImageEditEditorCore({
   const [textEntry, setTextEntry] = useState<{ point: ImageEditPoint; value: string } | null>(null)
   const [brushSize, setBrushSize] = useState(4)
   const [selectedMoveTarget, setSelectedMoveTarget] = useState<MoveTarget | null>(null)
+  const [comparing, setComparing] = useState(false)
+  const [split, setSplit] = useState(50)
   const source = gatherUpstreamMedia(editor, shape.id, 'in-image', 'image')
+  const latestResultPath = useValue('image edit comparison result', () => {
+    if (!workbench || resultPath) return ''
+    const saved = editor.getShape(shape.id)?.meta.nodeResult
+    const results = parseMediaResultCollection(typeof saved === 'string' ? saved : '')
+    return (results?.results.find((item) => item.mediaId === results.selectedMediaId) ??
+      results?.results.at(-1))?.mediaPath ?? ''
+  }, [editor, shape.id, workbench, resultPath])
+  const comparisonPath = resultPath || latestResultPath
   const aspect = loadedImage && loadedImage.path === source?.mediaPath ? loadedImage.aspect : null
   const noSourceLine = useSourceWiringNotice(editor, shape.id, 'in-image', '原图')
   const providers = useGatewayStore((s) => s.providers)
@@ -346,6 +384,7 @@ function ImageEditEditorCore({
     })
   }
   const start = (event: React.PointerEvent<HTMLDivElement>): void => {
+    if (comparing || event.button !== 0) return
     stopEventPropagation(event)
     const el = previewRef.current
     if (!el) return
@@ -547,10 +586,21 @@ function ImageEditEditorCore({
   const invalid = validationError
   return (
     <div className={`image-edit-settings ${workbench ? 'image-edit-settings-workbench' : ''}`}>
-      {!source ? (
-        <div className="crop-no-source">{noSourceLine}</div>
-      ) : (
-        <>
+      <section className="image-edit-stage" aria-label="图像标注画布">
+        {workbench && source && (
+          <div className="image-edit-view-switch" role="group" aria-label="图像视图">
+            <button type="button" aria-pressed={!comparing} onClick={() => setComparing(false)}>
+              标注视图
+            </button>
+            <button type="button" aria-pressed={comparing} disabled={!aspect} onClick={() => {
+              setSplit(50)
+              setComparing(true)
+            }}>
+              原图对比
+            </button>
+          </div>
+        )}
+        {source ? (
           <div
             className={`image-edit-preview tool-${tool}`}
             style={{ aspectRatio: aspect ?? 16 / 10 }}
@@ -580,10 +630,12 @@ function ImageEditEditorCore({
                   onPointerUp={finish}
                   onPointerCancel={finish}
                 >
-                  <svg
+                  {(!comparing || !comparisonPath) && <svg
                     className="image-edit-overlay"
                     viewBox="0 0 100 100"
                     preserveAspectRatio="none"
+                    aria-hidden="true"
+                    style={comparing ? { clipPath: `inset(0 0 0 ${split}%)` } : undefined}
                   >
                     {config.mask?.enabled &&
                       config.mask.strokes.map((stroke, index) => (
@@ -597,6 +649,7 @@ function ImageEditEditorCore({
                         />
                       ))}
                     {config.annotations.map((a) => {
+                      if (a.points.length === 0) return null
                       const pts = a.points.map((p) => `${p.x * 100},${p.y * 100}`).join(' ')
                       const selected = sameMoveTarget(selectedMoveTarget, {
                         kind: 'annotation',
@@ -606,14 +659,20 @@ function ImageEditEditorCore({
                         const rect = normalizedRect(a.points)
                         if (rect)
                           return (
-                            <rect
-                              key={a.id}
-                              {...rect}
-                              rx="1.5"
-                              ry="1.5"
-                              className={`image-edit-mark ${a.color} ${selected ? 'selected' : ''}`}
-                              style={{ fill: 'none', strokeWidth: a.strokeWidth ?? 3 }}
-                            />
+                            <g key={a.id} className="image-edit-rectangle">
+                              <rect
+                                {...rect}
+                                rx="0.8"
+                                className={`image-edit-mark ${a.color} ${selected ? 'selected' : ''}`}
+                                style={{ strokeWidth: a.strokeWidth ?? 3 }}
+                              />
+                              {[rect.x, rect.x + rect.width].flatMap((x, column) =>
+                                [rect.y, rect.y + rect.height].map((y, row) => (
+                                  <circle key={column * 2 + row} cx={x} cy={y} r="0.55"
+                                    className={`image-edit-mark image-edit-rect-corner ${a.color}`} />
+                                ))
+                              )}
+                            </g>
                           )
                       }
                       if (a.type === 'text') {
@@ -634,27 +693,14 @@ function ImageEditEditorCore({
                         const arrowInfo = arrowHead(a.points, a.strokeWidth ?? 3)
                         return (
                           <g key={a.id} className={selected ? 'selected' : ''}>
-                            <line
-                              x1={a.points[0].x * 100}
-                              y1={a.points[0].y * 100}
-                              x2={
-                                arrowInfo
-                                  ? arrowInfo.lineEnd.x
-                                  : a.points[a.points.length - 1].x * 100
-                              }
-                              y2={
-                                arrowInfo
-                                  ? arrowInfo.lineEnd.y
-                                  : a.points[a.points.length - 1].y * 100
-                              }
-                              className={`image-edit-mark ${a.color} ${selected ? 'selected' : ''}`}
-                              style={{ strokeWidth: a.strokeWidth ?? 3, strokeLinecap: 'round' }}
-                            />
                             {arrowInfo ? (
-                              <polygon
-                                points={arrowInfo.polygon}
-                                className={`image-edit-arrow-head ${a.color} ${selected ? 'selected' : ''}`}
-                              />
+                              <>
+                                <path d={arrowInfo.curve}
+                                  className={`image-edit-mark ${a.color} ${selected ? 'selected' : ''}`}
+                                  style={{ strokeWidth: a.strokeWidth ?? 3, strokeLinecap: 'round' }} />
+                                <polygon points={arrowInfo.polygon}
+                                  className={`image-edit-arrow-head ${a.color} ${selected ? 'selected' : ''}`} />
+                              </>
                             ) : null}
                           </g>
                         )
@@ -672,8 +718,25 @@ function ImageEditEditorCore({
                         />
                       )
                     })}
-                  </svg>
-                  {textEntry && (
+                  </svg>}
+                  {comparing && (
+                    <div className="image-edit-compare">
+                      {comparisonPath && (
+                        <img src={mediaUrl(comparisonPath)} alt="P图结果" draggable={false}
+                          style={{ clipPath: `inset(0 0 0 ${split}%)` }} />
+                      )}
+                      <span className="image-edit-compare-label">原图</span>
+                      <span className="image-edit-compare-label end">{comparisonPath ? '结果' : '标注'}</span>
+                      <div className="image-edit-compare-line" style={{ left: `${split}%` }} aria-hidden="true">
+                        <Icon name="compare" size={16} />
+                      </div>
+                      <input className="image-edit-compare-slider" type="range" min={0} max={100}
+                        value={split} aria-label="移动原图对比分隔线"
+                        onPointerDown={stopEventPropagation}
+                        onChange={(event) => setSplit(Number(event.currentTarget.value))} />
+                    </div>
+                  )}
+                  {!comparing && textEntry && (
                     <input
                       ref={textEntryRef}
                       className="image-edit-text-entry"
@@ -716,272 +779,295 @@ function ImageEditEditorCore({
               </div>
             )}
           </div>
-          <div className="image-edit-tools">
-            {visibleTools.map((item) => (
-              <button
-                key={item.id}
-                className={tool === item.id ? 'active' : ''}
-                aria-label={item.label}
-                aria-pressed={tool === item.id}
-                onPointerDown={stopEventPropagation}
-                onClick={() => {
-                  setStoredTool(item.id)
-                  if (item.id !== 'move') setSelectedMoveTarget(null)
-                }}
-              >
-                <Icon name={item.icon} size={13} />
-                {item.label}
-              </button>
-            ))}
-            <button
-              aria-label="撤销上一步标注"
-              disabled={!config.annotations.length}
-              onPointerDown={stopEventPropagation}
-              onClick={removeLast}
-            >
-              <Icon name="undo" size={14} />
-            </button>
-            <button
-              aria-label="重做上一步标注"
-              disabled={!redoAnnotations.length}
-              onPointerDown={stopEventPropagation}
-              onClick={restoreLast}
-            >
-              <Icon name="redo" size={14} />
-            </button>
-            <button
-              onPointerDown={stopEventPropagation}
-              onClick={() => save({ ...config, annotations: [] })}
-            >
-              清空
-              <Icon name="trash" size={13} />
-            </button>
-            {config.mask?.strokes.length ? (
-              <button
-                onPointerDown={stopEventPropagation}
-                onClick={() => save({ ...config, mask: { ...config.mask!, strokes: [] } })}
-              >
-                清空遮罩
-                <Icon name="trash" size={13} />
-              </button>
-            ) : null}
-          </div>
-          <div className="image-edit-colors">
-            {COLORS.map((item) => (
-              <button
-                key={item.id}
-                className={`image-edit-color ${item.id} ${color === item.id ? 'active' : ''}`}
-                onPointerDown={stopEventPropagation}
-                onClick={() => setColor(item.id)}
-              >
-                {item.label}
-              </button>
-            ))}
-          </div>
-          {(tool === 'brush' || tool === 'mask') && (
-            <label className="image-edit-size-control">
-              <span>{tool === 'mask' ? '遮罩大小' : '画笔粗细'}</span>
-              <RangeInput
-                min={tool === 'mask' ? '0.02' : '1'}
-                max={tool === 'mask' ? '0.3' : '12'}
-                step={tool === 'mask' ? '0.01' : '1'}
-                value={tool === 'mask' ? (config.mask?.brushSize ?? 0.08) : brushSize}
-                onPointerDown={(event) => event.stopPropagation()}
-                onChange={(event) => {
-                  const value = Number(event.target.value)
-                  if (tool === 'mask') {
-                    save({
-                      ...config,
-                      mask: {
-                        ...(config.mask ?? {
-                          enabled: true,
-                          strokes: [],
-                          brushSize: 0.08,
-                          invert: false
-                        }),
-                        brushSize: value
-                      }
-                    })
-                  } else {
-                    setBrushSize(value)
-                  }
-                }}
-              />
-              <output>
-                {tool === 'mask'
-                  ? `${Math.round((config.mask?.brushSize ?? 0.08) * 100)}%`
-                  : brushSize}
-              </output>
-            </label>
-          )}
-          {sendsMask && (
-            <div className="image-edit-mask-options">
-              <label>
-                <input
-                  type="checkbox"
-                  checked={config.mask?.enabled ?? false}
-                  onPointerDown={(e) => e.stopPropagation()}
-                  onChange={(event) =>
-                    save({
-                      ...config,
-                      mask: {
-                        enabled: event.target.checked,
-                        strokes: config.mask?.strokes ?? [],
-                        brushSize: config.mask?.brushSize ?? 0.08,
-                        invert: config.mask?.invert ?? false
-                      }
-                    })
-                  }
-                />
-                启用遮罩
-              </label>
-              <label>
-                <input
-                  type="checkbox"
-                  checked={config.mask?.invert ?? false}
-                  disabled={!config.mask?.enabled}
-                  onPointerDown={(e) => e.stopPropagation()}
-                  onChange={(event) =>
-                    save({
-                      ...config,
-                      mask: {
-                        ...(config.mask ?? { enabled: true, strokes: [], brushSize: 0.08 }),
-                        invert: event.target.checked
-                      }
-                    })
-                  }
-                />
-                反选区域
-              </label>
-            </div>
-          )}
-          {!sendsMask && config.mask?.strokes.length ? (
-            <p className="node-wiring warn">
-              已画遮罩，但当前模型通道不接收遮罩字段，这次运行只按标注与修改说明处理。
-            </p>
-          ) : null}
-        </>
-      )}
-      <div className="gen-row image-edit-model-row">
-        <ModelSelect
-          // 未显式选择模型时下拉直接落在解析出的默认模型上（ToAPIS 优先），
-          // 用户 2026-09-18 拍板：图片节点默认就是 TOAPIS。
-          ariaLabel="P图模型"
-          value={selectedOption?.key ?? config.modelKey}
-          options={options}
-          onChange={(modelKey) => {
-            const next = options.find((item) => item.key === modelKey)
-            if (!next) return
-            const caps = imageCapabilitiesFor(next.provider.specId, next.model.id, {
-              hasReferences: true
-            })
-            const keepFormat =
-              config.outputFormat && caps.outputFormats?.includes(config.outputFormat)
-            save({
-              ...config,
-              modelKey,
-              size: 'auto',
-              aspectRatio: caps.ratios.includes(config.aspectRatio ?? 'auto')
-                ? config.aspectRatio
-                : (caps.ratios[0] ?? 'auto'),
-              resolution:
-                config.resolution && caps.resolutions.includes(config.resolution)
-                  ? config.resolution
-                  : caps.defaultResolution,
-              ...(keepFormat ? {} : { outputFormat: undefined, gifPreset: undefined })
-            })
-          }}
-        />
-        {capabilities && selectedOption && (
-          <GenerationImageOptions
-            modelKey={selectedOption.key}
-            capabilities={capabilities}
-            value={config}
-            labelPrefix="P图"
-            onChange={(patch) =>
-              save({
-                ...config,
-                ...patch,
-                size: patch.size ?? 'auto',
-                aspectRatio: patch.aspectRatio ?? 'auto'
-              })
-            }
-          />
-        )}
-        {sendsRatio && !gif && (
-          <AppSelect
-            className="gen-select w92"
-            value={currentRatio}
-            onPointerDown={(e) => e.stopPropagation()}
-            onChange={(e) => {
-              const val = e.target.value as ImageEditAspectRatio
-              save({ ...config, aspectRatio: val })
-            }}
-            aria-label="选择画幅比例"
-          >
-            {ratioOptions.map((ratio) => (
-              <option key={ratio} value={ratio}>
-                {ratio === 'auto' ? '比例' : ratio}
-              </option>
-            ))}
-          </AppSelect>
-        )}
-        {capabilities && !gif && capabilities.resolutions.length > 0 && (
-          <AppSelect
-            className="gen-select w86"
-            value={config.resolution ?? capabilities.resolutions[0]}
-            onPointerDown={(e) => e.stopPropagation()}
-            onChange={(e) => save({ ...config, resolution: e.target.value as ImageEditResolution })}
-            aria-label="选择分辨率"
-          >
-            {capabilities.resolutions.map((res) => (
-              <option key={res} value={res}>
-                {capabilities.driver === 'vidu-cli' && res === '1k' ? '1080p' : res}
-              </option>
-            ))}
-          </AppSelect>
-        )}
-      </div>
-      <textarea
-        className="gen-prompt image-edit-instruction-input"
-        rows={5}
-        value={config.instruction}
-        placeholder="描述需要修改的内容…"
-        onPointerDown={(e) => e.stopPropagation()}
-        onChange={(e) => save({ ...config, instruction: e.target.value.slice(0, 4000) })}
-      />
-      {invalid && <p className="crop-invalid">{invalid}</p>}
-      {!options.length && <NoModelHint />}
-      <button
-        className="btn-primary small gen-go"
-        disabled={busy || !source || !options.length || Boolean(invalid)}
-        onPointerDown={stopEventPropagation}
-        onClick={(e) => {
-          e.stopPropagation()
-          void run()
-        }}
-      >
-        {busy ? (
-          '修改中…'
         ) : (
-          <>
-            <span>运行 P 图</span>
-            <Icon name="spark" size={14} />
-          </>
+          <div className="crop-no-source">{noSourceLine}</div>
         )}
-      </button>
+      </section>
+      <aside className="image-edit-sidebar" aria-label="标注与生成控制">
+        {source && (
+          <section className="image-edit-panel" aria-label="标注工具">
+            <div className="image-edit-panel-head">
+              {workbench && <h3>标注工具</h3>}
+              <div className="image-edit-tools image-edit-history">
+                <button
+                  aria-label="撤销上一步标注"
+                  disabled={!config.annotations.length}
+                  onPointerDown={stopEventPropagation}
+                  onClick={removeLast}
+                >
+                  <Icon name="undo" size={14} />
+                </button>
+                <button
+                  aria-label="重做上一步标注"
+                  disabled={!redoAnnotations.length}
+                  onPointerDown={stopEventPropagation}
+                  onClick={restoreLast}
+                >
+                  <Icon name="redo" size={14} />
+                </button>
+                <button
+                  onPointerDown={stopEventPropagation}
+                  onClick={() => save({ ...config, annotations: [] })}
+                >
+                  清空
+                  <Icon name="trash" size={13} />
+                </button>
+                {config.mask?.strokes.length ? (
+                  <button
+                    onPointerDown={stopEventPropagation}
+                    onClick={() => save({ ...config, mask: { ...config.mask!, strokes: [] } })}
+                  >
+                    清空遮罩
+                    <Icon name="trash" size={13} />
+                  </button>
+                ) : null}
+              </div>
+            </div>
+            <div className="image-edit-tools image-edit-drawing-tools" role="group" aria-label="绘制工具">
+              {visibleTools.map((item) => (
+                <button
+                  key={item.id}
+                  className={tool === item.id ? 'active' : ''}
+                  aria-label={item.label}
+                  aria-pressed={tool === item.id}
+                  onPointerDown={stopEventPropagation}
+                  onClick={() => {
+                    setStoredTool(item.id)
+                    if (item.id !== 'move') setSelectedMoveTarget(null)
+                  }}
+                >
+                  <Icon name={item.icon} size={13} />
+                  {item.label}
+                </button>
+              ))}
+            </div>
+            {workbench && <span className="image-edit-field-label">标注意图</span>}
+            <div className="image-edit-colors" role="group" aria-label="标注意图">
+              {COLORS.map((item) => (
+                <button
+                  key={item.id}
+                  className={`image-edit-color ${item.id} ${color === item.id ? 'active' : ''}`}
+                  onPointerDown={stopEventPropagation}
+                  onClick={() => setColor(item.id)}
+                >
+                  {item.label}
+                </button>
+              ))}
+            </div>
+            {(workbench || tool === 'brush' || tool === 'mask') && (
+              <label className="image-edit-size-control">
+                <span>{tool === 'mask' ? '遮罩大小' : '线条粗细'}</span>
+                <RangeInput
+                  min={tool === 'mask' ? '0.02' : '1'}
+                  max={tool === 'mask' ? '0.3' : '12'}
+                  step={tool === 'mask' ? '0.01' : '1'}
+                  value={tool === 'mask' ? (config.mask?.brushSize ?? 0.08) : brushSize}
+                  onPointerDown={(event) => event.stopPropagation()}
+                  onChange={(event) => {
+                    const value = Number(event.target.value)
+                    if (tool === 'mask') {
+                      save({
+                        ...config,
+                        mask: {
+                          ...(config.mask ?? {
+                            enabled: true,
+                            strokes: [],
+                            brushSize: 0.08,
+                            invert: false
+                          }),
+                          brushSize: value
+                        }
+                      })
+                    } else {
+                      setBrushSize(value)
+                    }
+                  }}
+                />
+                <output>
+                  {tool === 'mask'
+                    ? `${Math.round((config.mask?.brushSize ?? 0.08) * 100)}%`
+                    : brushSize}
+                </output>
+              </label>
+            )}
+            {sendsMask && (
+              <div className="image-edit-mask-options">
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={config.mask?.enabled ?? false}
+                    onPointerDown={(e) => e.stopPropagation()}
+                    onChange={(event) =>
+                      save({
+                        ...config,
+                        mask: {
+                          enabled: event.target.checked,
+                          strokes: config.mask?.strokes ?? [],
+                          brushSize: config.mask?.brushSize ?? 0.08,
+                          invert: config.mask?.invert ?? false
+                        }
+                      })
+                    }
+                  />
+                  启用遮罩
+                </label>
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={config.mask?.invert ?? false}
+                    disabled={!config.mask?.enabled}
+                    onPointerDown={(e) => e.stopPropagation()}
+                    onChange={(event) =>
+                      save({
+                        ...config,
+                        mask: {
+                          ...(config.mask ?? { enabled: true, strokes: [], brushSize: 0.08 }),
+                          invert: event.target.checked
+                        }
+                      })
+                    }
+                  />
+                  反选区域
+                </label>
+              </div>
+            )}
+            {!sendsMask && config.mask?.strokes.length ? (
+              <p className="node-wiring warn">
+                已画遮罩，但当前模型通道不接收遮罩字段，这次运行只按标注与修改说明处理。
+              </p>
+            ) : null}
+          </section>
+        )}
+        <section className="image-edit-panel" aria-label="生成配置">
+          {workbench && <h3>生成配置</h3>}
+          {workbench && <span className="image-edit-field-label">生成模型</span>}
+          <div className="gen-row image-edit-model-row">
+            <ModelSelect
+              // 未显式选择模型时下拉直接落在解析出的默认模型上（ToAPIS 优先），
+              // 用户 2026-09-18 拍板：图片节点默认就是 TOAPIS。
+              ariaLabel="P图模型"
+              value={selectedOption?.key ?? config.modelKey}
+              options={options}
+              onChange={(modelKey) => {
+                const next = options.find((item) => item.key === modelKey)
+                if (!next) return
+                const caps = imageCapabilitiesFor(next.provider.specId, next.model.id, {
+                  hasReferences: true
+                })
+                const keepFormat =
+                  config.outputFormat && caps.outputFormats?.includes(config.outputFormat)
+                save({
+                  ...config,
+                  modelKey,
+                  size: 'auto',
+                  aspectRatio: caps.ratios.includes(config.aspectRatio ?? 'auto')
+                    ? config.aspectRatio
+                    : (caps.ratios[0] ?? 'auto'),
+                  resolution:
+                    config.resolution && caps.resolutions.includes(config.resolution)
+                      ? config.resolution
+                      : caps.defaultResolution,
+                  ...(keepFormat ? {} : { outputFormat: undefined, gifPreset: undefined })
+                })
+              }}
+            />
+            {capabilities && selectedOption && (
+              <GenerationImageOptions
+                modelKey={selectedOption.key}
+                capabilities={capabilities}
+                value={config}
+                labelPrefix="P图"
+                onChange={(patch) =>
+                  save({
+                    ...config,
+                    ...patch,
+                    size: patch.size ?? 'auto',
+                    aspectRatio: patch.aspectRatio ?? 'auto'
+                  })
+                }
+              />
+            )}
+            {sendsRatio && !gif && !workbench && (
+              <AppSelect
+                className="gen-select w92"
+                value={currentRatio}
+                onPointerDown={(e) => e.stopPropagation()}
+                onChange={(e) => {
+                  const val = e.target.value as ImageEditAspectRatio
+                  save({ ...config, aspectRatio: val })
+                }}
+                aria-label="选择画幅比例"
+              >
+                {ratioOptions.map((ratio) => (
+                  <option key={ratio} value={ratio}>
+                    {ratio === 'auto' ? '比例' : ratio}
+                  </option>
+                ))}
+              </AppSelect>
+            )}
+            {capabilities && !gif && capabilities.resolutions.length > 0 && (
+              <AppSelect
+                className="gen-select w86"
+                value={config.resolution ?? capabilities.resolutions[0]}
+                onPointerDown={(e) => e.stopPropagation()}
+                onChange={(e) => save({ ...config, resolution: e.target.value as ImageEditResolution })}
+                aria-label="选择分辨率"
+              >
+                {capabilities.resolutions.map((res) => (
+                  <option key={res} value={res}>
+                    {capabilities.driver === 'vidu-cli' && res === '1k' ? '1080p' : res}
+                  </option>
+                ))}
+              </AppSelect>
+            )}
+          </div>
+          {workbench && <span className="image-edit-field-label">修改说明</span>}
+          <textarea
+            className="gen-prompt image-edit-instruction-input"
+            rows={5}
+            aria-label="修改说明"
+            value={config.instruction}
+            placeholder="描述需要修改的内容…"
+            onPointerDown={(e) => e.stopPropagation()}
+            onChange={(e) => save({ ...config, instruction: e.target.value.slice(0, 4000) })}
+          />
+        </section>
+        {invalid && <p className="crop-invalid">{invalid}</p>}
+        {!options.length && <NoModelHint />}
+        <button
+          type="button"
+          className="btn-primary small gen-go"
+          disabled={busy || !source || !options.length || Boolean(invalid)}
+          onPointerDown={stopEventPropagation}
+          onClick={(e) => {
+            e.stopPropagation()
+            void run()
+          }}
+        >
+          {busy ? (
+            '修改中…'
+          ) : (
+            <>
+              <span>运行 P 图</span>
+              <Icon name="spark" size={14} />
+            </>
+          )}
+        </button>
+      </aside>
     </div>
   )
 }
 
-/** P图工作台：全屏弹窗，复用标注编辑器核心。 */
-function ImageEditWorkbench({
+/** P 图工作台复用节点的标注配置和执行入口。 */
+export function ImageEditWorkbench({
   shape,
   editor,
+  resultPath,
   onClose
 }: {
   shape: NodeCardShape
   editor: Editor
+  resultPath?: string
   onClose: () => void
 }): React.JSX.Element {
   const projectId = useAppStore((s) => s.currentProject)?.id ?? ''
@@ -992,6 +1078,7 @@ function ImageEditWorkbench({
       size="xl"
       title="P图工作台"
       ariaLabel="P图工作台"
+      icon="image-edit"
       className="image-edit-workbench"
       bodyClassName="modal-shell-body--flush"
       closeOnEscape={!editingLabel}
@@ -1004,6 +1091,7 @@ function ImageEditWorkbench({
           editor={editor}
           projectId={projectId}
           workbench
+          resultPath={resultPath}
           onRunSubmitted={onClose}
           onLabelEditing={setEditingLabel}
         />

@@ -17,6 +17,8 @@ import { shouldMountNodeCardView } from './node-viewport-gate'
 import { NODE_UI } from './node-ui-tokens'
 import { getNodeType } from '../nodes/registry'
 import { planGraphPatch } from './graph-patch'
+import { syncBackdropLayouts } from './backdrop-layout'
+import type { BackdropShape } from './BackdropShape'
 import { toast } from '../stores/toast'
 
 // 声明合并：把 node-card 并入 tldraw 的 TLShape 联合类型（官方扩展点）
@@ -193,7 +195,7 @@ export class NodeCardUtil extends BaseBoxShapeUtil<NodeCardShape> {
         : 0
     const offset = info.scaleY >= 0 ? (height - clamped) * anchor : 0
 
-    // 所有节点共用高度边界；手动拖动后由用户控制高度，标题可恢复自动模式。
+    // 所有标准节点共用高度边界，手动拖动后由用户控制高度。
     // 该标记放在 shape meta，不参与节点业务配置或运行契约。
     return {
       ...(resized ?? {}),
@@ -212,8 +214,14 @@ export class NodeCardUtil extends BaseBoxShapeUtil<NodeCardShape> {
 
   /** 循环体容器拖动：框卡平移时带动成员（循环体节点 + 输入/输出圆点），不用 tldraw group。 */
   private templateDrag: Map<string, { x: number; y: number }> | null = null
+  private memberDrag = new Map<TLShapeId, BackdropShape[]>()
 
   override onTranslateStart(shape: NodeCardShape): void {
+    const boards = this.editor.getCurrentPageShapes().filter((board): board is BackdropShape =>
+      board.type === 'backdrop' && board.props.memberIds.includes(shape.id)
+    )
+    if (boards.length) this.memberDrag.set(shape.id, boards)
+    else this.memberDrag.delete(shape.id)
     const loopId = (shape.meta as Record<string, unknown>)?.iterationTemplateCard
     if (typeof loopId !== 'string') {
       this.templateDrag = null
@@ -246,6 +254,28 @@ export class NodeCardUtil extends BaseBoxShapeUtil<NodeCardShape> {
 
   override onTranslateEnd(initial: NodeCardShape, current: NodeCardShape): void {
     this.templateDrag = null
+    const originalBoards = this.memberDrag.get(current.id)
+    this.memberDrag.delete(current.id)
+    if (originalBoards) {
+      const bounds = this.editor.getShapePageBounds(current.id)
+      const moving = this.editor.getSelectedShapeIds()
+      const outside = bounds && (current.x !== initial.x || current.y !== initial.y)
+        ? originalBoards.filter((board) =>
+          !board.isLocked && !moving.includes(board.id) &&
+          (bounds.center.x <= board.x || bounds.center.x >= board.x + board.props.w ||
+            bounds.center.y <= board.y || bounds.center.y >= board.y + board.props.h)
+        )
+        : []
+      const result = outside.length && planGraphPatch(this.editor, outside.map((board) => ({
+        action: 'backdrop.update', backdropId: board.id, removeNodeIds: [current.id]
+      })), [])
+      this.editor.run(() => {
+        if (result && result.ok) result.plan.apply(this.editor)
+        if (!moving.some((id) => this.memberDrag.has(id))) syncBackdropLayouts(this.editor, true)
+      })
+      if (result && result.ok) toast('已移出背景板')
+      return
+    }
     if (current.parentId !== this.editor.getCurrentPageId() || initial.parentId !== current.parentId ||
         current.meta.iterationTemplateCard || current.meta.iterationBoundary) return
     const dx = current.x - initial.x
@@ -273,8 +303,9 @@ export class NodeCardUtil extends BaseBoxShapeUtil<NodeCardShape> {
     toast(`已加入背景板「${target.props.title || '背景板'}」`)
   }
 
-  override onTranslateCancel(): void {
+  override onTranslateCancel(initial: NodeCardShape): void {
     this.templateDrag = null
+    this.memberDrag.delete(initial.id)
   }
 
   /** 选中时不再绘制节点外框实线，只保留 tldraw 自带的圆形缩放手柄。 */

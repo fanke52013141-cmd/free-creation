@@ -224,35 +224,6 @@ export function AudioBody({ shape, openPreview }: NodeBodyProps): React.JSX.Elem
           onEnded={() => setPlaying(false)}
         />
 
-        <div className="audio-asset-heading">
-          <span className="audio-asset-mini-icon" aria-hidden="true">
-            <Icon name="audio" size={17} />
-          </span>
-          <button
-            type="button"
-            className="audio-asset-name"
-            data-node-pointer="surface"
-            data-node-interactive="media-preview"
-            title="双击打开音频预览"
-            onPointerDown={(event) => stopEventPropagation(event)}
-            onDoubleClick={(event) => guard.onDoubleClick(event, openAudioPreview)}
-            onClick={(event) => event.stopPropagation()}
-          >
-            {shape.props.title || '音频文件'}
-          </button>
-          {failedPath === shape.props.mediaPath ? (
-            <span className="audio-asset-timecode" role="status" title="请检查或替换文件">
-              音频预览不可用
-            </span>
-          ) : (
-            <span className="audio-asset-timecode" aria-label="当前播放时间与总时长">
-              <span>{formatAudioTime(currentTime)}</span>
-              <span className="audio-asset-time-divider">/</span>
-              <span className="audio-asset-duration">{formatAudioTime(duration)}</span>
-            </span>
-          )}
-        </div>
-
         <div className="audio-playback-panel">
           <div
             ref={waveformTrackRef}
@@ -286,6 +257,8 @@ export function AudioBody({ shape, openPreview }: NodeBodyProps): React.JSX.Elem
             onPointerCancel={() => {
               seekingRef.current = false
             }}
+            title="双击打开音频预览"
+            onDoubleClick={(event) => guard.onDoubleClick(event, openAudioPreview)}
             onKeyDown={handleWaveformKeyDown}
           >
             <div className="audio-waveform-bars" aria-hidden="true">
@@ -317,6 +290,17 @@ export function AudioBody({ shape, openPreview }: NodeBodyProps): React.JSX.Elem
             >
               <Icon name={playing ? 'pause' : 'play'} size={16} />
             </button>
+            {failedPath === shape.props.mediaPath ? (
+              <span className="audio-asset-timecode" role="status" title="请检查或替换文件">
+                音频预览不可用
+              </span>
+            ) : (
+              <span className="audio-asset-timecode" aria-label="当前播放时间与总时长">
+                <span>{formatAudioTime(currentTime)}</span>
+                <span className="audio-asset-time-divider">/</span>
+                <span className="audio-asset-duration">{formatAudioTime(duration)}</span>
+              </span>
+            )}
             <div className="audio-volume-control">
               <button
                 type="button"

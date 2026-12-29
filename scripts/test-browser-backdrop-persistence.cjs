@@ -22,7 +22,7 @@ async function main() {
       w: 420,
       h: 260,
       color: '#D2DDFE',
-      fillOpacity: 0.5,
+      fillOpacity: 0.6,
       title: '',
       memberIds: [],
       padding: { top: 48, right: 24, bottom: 24, left: 24 }
@@ -34,7 +34,7 @@ async function main() {
         const style = getComputedStyle(element)
         return [style.backgroundColor, style.opacity]
       }),
-      ['rgb(210, 221, 254)', '0.5']
+      ['rgb(210, 221, 254)', '0.6']
     )
 
     await page.waitForFunction((shapeId) => {
@@ -127,6 +127,7 @@ async function main() {
     await board.getByRole('textbox', { name: '背景板名称' }).fill('图片参考')
     await board.getByRole('textbox', { name: '背景板名称' }).press('Enter')
     await board.getByRole('button', { name: '背景板颜色' }).click()
+    assert.equal(await board.getByLabel('不透明度 %').inputValue(), '60')
     const swatchRows = await board.locator('.backdrop-swatches button').evaluateAll((buttons) => {
       const rows = new Map()
       for (const button of buttons) {
@@ -138,6 +139,7 @@ async function main() {
     assert.deepEqual(swatchRows, [8, 8])
     await board.getByRole('button', { name: '雾蓝' }).click()
     await board.getByRole('button', { name: '背景板颜色' }).click()
+    assert.equal(await board.getByLabel('不透明度 %').inputValue(), '60')
     await board.getByLabel('HEX').fill('#AABBCC')
     await board.getByLabel('不透明度 %').fill('35')
     await board.getByRole('button', { name: '应用' }).click()
@@ -166,7 +168,7 @@ async function main() {
         c.y - a.maxY, d.y - c.y, c.x - a.x, d.x - b.x
       ]
     }, { ...layout, lowerRow })
-    assert.deepEqual(arrangement, ['图片参考', '#AABBCC', 0.35, 200, 200, 24, 24, 0, 0, 0])
+    assert.deepEqual(arrangement, ['图片参考', '#AABBCC', 0.35, 200, 200, 100, 100, 0, 0, 0])
     const boardId = await page.evaluate((second) => {
       const editor = window.__canvasEditor
       const id = editor.getOnlySelectedShape().id
@@ -224,18 +226,72 @@ async function main() {
     assert.deepEqual(await readPositions(), beforeDrag.map(([x, y]) => [x - 24, y + 36]))
     await page.evaluate(() => { window.__canvasEditor.undo() })
     assert.deepEqual(await readPositions(), beforeDrag)
+
+    const drop = await page.evaluate(({ boardId, member }) => {
+      const editor = window.__canvasEditor
+      editor.selectNone()
+      editor.setCamera({ x: 300, y: 50, z: 0.8 }, { immediate: true })
+      const board = editor.getShapePageBounds(boardId)
+      const node = editor.getShapePageBounds(member)
+      const start = editor.pageToScreen({ x: node.x + 60, y: node.y + 12 })
+      const end = editor.pageToScreen({ x: node.x + 60 - (node.center.x - board.minX + 40), y: node.y + 12 })
+      return { start, end, board: [board.x, board.y, board.w, board.h] }
+    }, { boardId, member: layout.first })
+    const readBoard = () => page.evaluate((id) => {
+      const board = window.__canvasEditor.getShape(id)
+      return { bounds: [board.x, board.y, board.props.w, board.props.h], members: board.props.memberIds }
+    }, boardId)
+    await page.mouse.move(drop.start.x, drop.start.y)
+    await page.mouse.down()
+    await page.mouse.move(drop.end.x, drop.end.y, { steps: 8 })
+    assert.deepEqual((await readBoard()).bounds, drop.board, 'board stays fixed while dragging a member')
+    await page.mouse.up()
+    assert.ok(!(await readBoard()).members.includes(layout.first), 'drag outside removes membership')
+    assert.notDeepEqual((await readPositions())[1], beforeDrag[1])
+    await page.evaluate(() => { window.__canvasEditor.undo() })
+    assert.deepEqual(await readPositions(), beforeDrag)
+    assert.ok((await readBoard()).members.includes(layout.first))
+    const memberHeader = page.locator(`[data-node-id="${layout.first}"] .node-header`)
+    await memberHeader.click({ button: 'right', position: { x: 60, y: 12 } })
+    await page.getByRole('button', { name: '移出背景板', exact: true }).click()
+    assert.ok(!(await readBoard()).members.includes(layout.first), 'context menu removes membership')
+    assert.deepEqual((await readPositions())[1], beforeDrag[1], 'context menu leaves the node in place')
+    await page.waitForFunction(({ id, detached }) => {
+      const snapshot = JSON.parse(sessionStorage.getItem('canvas-studio.browser-demo.snapshot.v1') || 'null')
+      const members = snapshot?.store?.[id]?.props?.memberIds
+      return Array.isArray(members) && !members.includes(detached)
+    }, { id: boardId, detached: layout.first })
+    await page.evaluate(() => { window.__canvasEditor.undo() })
+    assert.ok((await readBoard()).members.includes(layout.first))
+
+    const deleteBackdrop = page.getByRole('button', { name: '删除背景板', exact: true })
+    assert.equal(await deleteBackdrop.count(), 0, 'a selected member does not show backdrop deletion')
+    const boardElement = page.locator(`[data-canvas-backdrop="${boardId}"]`)
+    const selectedRect = await boardElement.boundingBox()
+    assert.ok(selectedRect)
+    await page.mouse.click(selectedRect.x + selectedRect.width - 10, selectedRect.y + 70)
+    const floatingDelete = page.locator('.multiselect-toolbar').getByRole('button', { name: '删除背景板' })
+    await floatingDelete.waitFor()
+    assert.equal(await boardElement.getByRole('button', { name: '删除背景板' }).count(), 0)
+    assert.equal(await page.locator('.multiselect-toolbar .ms-btn').count(), 1)
+    await floatingDelete.click()
+    await page.waitForFunction((id) => !window.__canvasEditor.getShape(id), boardId)
+    const readMemberTypes = () => page.evaluate(({ first, second }) => {
+      const editor = window.__canvasEditor
+      return [editor.getShape(first)?.type, editor.getShape(second)?.type]
+    }, layout)
+    assert.deepEqual(await readMemberTypes(), ['node-card', 'node-card'])
+    await page.evaluate(() => { window.__canvasEditor.undo() })
+    assert.ok((await readBoard()).members.includes(layout.first))
+
     await page.evaluate((id) => {
       document.activeElement?.blur()
       window.__canvasEditor.select(id)
     }, boardId)
     await page.keyboard.press('Delete')
     await page.waitForFunction((id) => !window.__canvasEditor.getShape(id), boardId)
-    const retained = await page.evaluate(({ first, second }) => {
-      const editor = window.__canvasEditor
-      return [editor.getShape(first)?.type, editor.getShape(second)?.type]
-    }, layout)
-    assert.deepEqual(retained, ['node-card', 'node-card'])
-    process.stdout.write('PASS: backdrop controls, arrangement, drag, undo, member bounds and reload\n')
+    assert.deepEqual(await readMemberTypes(), ['node-card', 'node-card'])
+    process.stdout.write('PASS: backdrop controls, arrangement, drag, membership removal, undo and reload\n')
   } finally {
     await browser.close()
   }

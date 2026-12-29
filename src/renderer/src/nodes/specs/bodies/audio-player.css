@@ -38,46 +38,6 @@
   box-shadow: none;
 }
 
-/* ── 顶部紧凑信息行：小图标 + 名称 + 时间码 ─────────────────────── */
-.node-card.type-audio .audio-asset-heading {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-  padding: 0 2px;
-}
-
-.node-card.type-audio .audio-asset-mini-icon {
-  display: inline-flex;
-  flex: 0 0 auto;
-  align-items: center;
-  justify-content: center;
-  width: 18px;
-  height: 18px;
-  color: var(--node-identity-accent, var(--node-edge-strong));
-}
-
-.node-card.type-audio .audio-asset-mini-icon svg {
-  display: block;
-  width: 17px;
-  height: 17px;
-}
-
-.node-card.type-audio .audio-asset-name {
-  flex: 1 1 auto;
-  min-width: 0;
-  padding: 0;
-  border: 0;
-  background: transparent;
-  color: var(--node-text);
-  font-size: 13px;
-  font-weight: 600;
-  text-align: left;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  cursor: pointer;
-}
-
 .node-card.type-audio .audio-asset-timecode {
   display: inline-flex;
   flex: 0 0 auto;
@@ -116,7 +76,7 @@
   flex: 1 1 auto;
   width: 100%;
   min-width: 0;
-  min-height: 54px;
+  min-height: 68px;
   border-radius: 4px;
   cursor: pointer;
   touch-action: none;
@@ -181,13 +141,12 @@
     0 2px 6px rgb(0 0 0 / 55%);
 }
 
-/* ── 控制行：播放钮 + 音量 ─────────────────────────────────────── */
+/* ── 控制行：播放钮 + 时间 + 音量 ─────────────────────────────────────── */
 .node-card.type-audio .audio-playback-controls {
   display: flex;
   flex: 0 0 auto;
   align-items: center;
-  justify-content: space-between;
-  gap: 12px;
+  gap: 8px;
   min-width: 0;
 }
 
@@ -231,8 +190,9 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  width: min(52%, 176px);
-  min-width: 92px;
+  flex: 0 1 148px;
+  min-width: 0;
+  margin-inline-start: auto;
 }
 
 .node-card.type-audio .audio-mute-toggle {
@@ -262,5 +222,5 @@
 .node-card.type-audio .audio-volume-slider {
   flex: 1;
   width: 100%;
-  min-width: 48px;
+  min-width: 24px;
 }

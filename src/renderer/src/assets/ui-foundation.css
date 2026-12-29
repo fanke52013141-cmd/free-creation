@@ -56,7 +56,8 @@
      节点内部中性灰控件（--node-control-*）属节点视觉规范，不在此列。 */
   --flow-primary-gradient: linear-gradient(100deg, #6ad6eb, #84ead4 52%, #6cc6f1);
   --primary-ink: var(--canvas-surface);
-  --primary-grad: linear-gradient(100deg, #22d3ee, #5eead4 52%, #38bdf8);
+  --primary-accent: #22d3ee;
+  --primary-grad: linear-gradient(100deg, var(--primary-accent), #5eead4 52%, #38bdf8);
   --primary-grad-hover: linear-gradient(100deg, #67e8f9, #99f6e4 52%, #7dd3fc);
   --primary-glow: 0 2px 14px rgba(34, 211, 238, 0.3);
   --primary-glow-hover: 0 2px 18px rgba(34, 211, 238, 0.45);
@@ -459,15 +460,6 @@ body {
 .node-title {
   color: #c8d0da;
   line-height: 22px;
-}
-
-.node-title.editing {
-  padding: 0 4px;
-  border: 0;
-  border-radius: 0;
-  background: transparent;
-  box-shadow: none;
-  outline: none;
 }
 
 .node-status {

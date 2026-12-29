@@ -133,10 +133,12 @@ export function createBackdrop(editor: Editor, id: TLShapeId, memberIds: TLShape
 }
 
 /** Reconcile stored board geometry with its live, page-space member bounds. */
-export function syncBackdropLayouts(editor: Editor): void {
+export function syncBackdropLayouts(editor: Editor, finishMemberDrag = false): void {
+  const moving = editor.isIn('select.translating') ? new Set(editor.getSelectedShapeIds()) : null
   for (const shape of editor.getCurrentPageShapes()) {
     if (shape.type !== 'backdrop') continue
-    if (editor.isIn('select.translating') && editor.getSelectedShapeIds().includes(shape.id)) continue
+    if (moving?.has(shape.id) ||
+        (moving && !finishMemberDrag && shape.props.memberIds.some((id) => moving.has(id)))) continue
     const memberIds: BackdropShape['props']['memberIds'] = []
     let left = Infinity
     let top = Infinity

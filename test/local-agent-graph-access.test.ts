@@ -221,6 +221,43 @@ describe('local Agent graph access', () => {
     // 版本核对由权威宿主在保存未保存内容后执行（见 validated 失败与 renderer 规划器测试）。
   })
 
+  it('forwards backdrop member removal to the admitted desktop and exposes the saved members', async () => {
+    const p = createProject('移出背景板')
+    const nodes = [textNode('a', ''), textNode('b', '')]
+    const board = {
+      id: 'shape:board', typeName: 'shape', type: 'backdrop', x: 10, y: 11,
+      props: { w: 530, h: 300, title: '素材', color: '#AABBCC', fillOpacity: 0.25, memberIds: ['shape:a', 'shape:b'] }
+    }
+    const graph = { nodes, edges: [], groups: [] }
+    const snapshot = (memberIds: string[]) => ({
+      store: { [board.id]: { ...board, props: { ...board.props, memberIds } } }
+    })
+    const version = saveProject({ id: p.id, graph, tldrawSnapshot: snapshot(board.props.memberIds) })!.graphVersion
+    active = p.id
+    const op = { action: 'backdrop.update', backdropId: board.id, removeNodeIds: ['shape:a'] }
+    withDesktop({
+      run: async (request, commit) => {
+        desktopCalls += 1
+        expect(request).toMatchObject({ action: 'graph-patch', ops: [op] })
+        commit?.(version)
+        const saved = saveProject({
+          id: p.id, expectedGraphVersion: version, graph, tldrawSnapshot: snapshot(['shape:b'])
+        })!
+        return { graphVersion: saved.graphVersion }
+      }
+    })
+    const input = { projectId: p.id, expectedGraphVersion: version }
+    const rejected = await call('graph.patch', { ...input, ops: [{ ...op, removeNodeIds: ['shape:missing'] }] }, key())
+    expect(rejected.error?.code).toBe('PATCH_REFERENCE_INVALID')
+    expect(desktopCalls).toBe(0)
+    const applied = await call('graph.patch', { ...input, ops: [op] }, key())
+    expect(applied.status).toBe('completed')
+    expect(desktopCalls).toBe(1)
+    const read = await call('graph.get', { projectId: p.id })
+    expect(read.data).toMatchObject({ backdrops: [{ backdropId: board.id, nodeIds: ['shape:b'] }] })
+    expect(openProject(p.id)?.nodes.map((node) => node.id)).toEqual(['shape:a', 'shape:b'])
+  })
+
   it('applies a batch through the authoritative host, maps created ids and replays idempotently', async () => {
     const p = createProject('建图')
     seedGraph(p.id, [textNode('up', '上游文本')], [])

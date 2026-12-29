@@ -5,6 +5,8 @@ import { Icon } from '../components/Icon'
 import { duplicateNodes } from './node-clipboard'
 import { markUndoPoint } from './history'
 import { SaveNodesButton } from './SaveNodesButton'
+import { applyBackdropAction } from './backdrop-actions'
+import { toast } from '../stores/toast'
 
 interface NodeContextMenuProps {
   editor: Editor
@@ -31,6 +33,12 @@ export function NodeContextMenu({
 }: NodeContextMenuProps): React.JSX.Element {
   const ref = useRef<HTMLDivElement>(null)
   const { left, top } = useMenuBounds(ref, x, y)
+  const selected = new Set(ids)
+  const backdropRemovals = editor.getIsReadonly() ? [] : editor.getCurrentPageShapes().flatMap((shape) => {
+    if (shape.type !== 'backdrop' || shape.isLocked) return []
+    const removeNodeIds = shape.props.memberIds.filter((id) => selected.has(id))
+    return removeNodeIds.length ? [{ action: 'backdrop.update' as const, backdropId: shape.id, removeNodeIds }] : []
+  })
 
   useEffect(() => {
     const close = (event: MouseEvent): void => {
@@ -83,6 +91,17 @@ export function NodeContextMenu({
         复制
       </button>
       <SaveNodesButton onClick={() => run(() => onSaveWorkflow?.(ids))} />
+      {backdropRemovals.length > 0 && (
+        <button
+          className="node-menu-item"
+          onClick={() => run(() => {
+            if (applyBackdropAction(editor, backdropRemovals)) toast('已移出背景板')
+          })}
+        >
+          <Icon name="popout" size={16} />
+          移出背景板
+        </button>
+      )}
       {ids.length === 1 &&
         (editor.getShape(ids[0]) as { props?: { nodeType?: string } } | undefined)?.props
           ?.nodeType === 'composite' && (

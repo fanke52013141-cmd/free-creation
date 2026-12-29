@@ -885,7 +885,7 @@ describe('v1.2 §16.23 图片族：遮罩与画幅按网关真实发送字段呈
     )
     expect(editBody).toContain('const visibleTools = sendsMask ? TOOLS : TOOLS.filter(')
     expect(editBody).toContain('{sendsMask && (')
-    expect(editBody).toContain('{sendsRatio && !gif && (')
+    expect(editBody).toContain('{sendsRatio && !gif && !workbench && (')
     expect(editBody).toContain('{capabilities && !gif && capabilities.resolutions.length > 0 && (')
     expect(editBody).toContain('<GenerationImageOptions')
     // 隐藏控件不能把用户已经画好的遮罩变成静默失效。

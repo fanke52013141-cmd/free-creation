@@ -2,7 +2,7 @@ import { missingProjectImages } from './check-project-images'
 import { getDataDir } from '../store/db'
 import { emitDomainEvent } from '../diagnostics/ipc-domain-events'
 // 媒体 IPC：拖拽导入 + 系统对话框选择导入（见《技术框架与规范》§10）
-import { dialog, clipboard, shell, nativeImage } from 'electron'
+import { app, dialog, clipboard, shell, nativeImage } from 'electron'
 import { ipcMain } from '../security/license/business-ipc'
 import log from 'electron-log/main'
 import { constants as fsConstants } from 'fs'
@@ -1120,25 +1120,31 @@ export function registerMediaIpc(): void {
     IPC.media.batchExport,
     async (
       _e,
-      input: { projectId: string; mediaIds?: string[] }
+      input: { projectId: string; mediaIds?: string[]; destination?: 'desktop' }
     ): Promise<IpcEnvelope<{ exported: number; failed: number; targetDir: string }>> => {
       if (!input?.projectId) return err('INVALID_INPUT', '参数不完整')
+      if (input.destination === 'desktop' && (!Array.isArray(input.mediaIds) || !input.mediaIds.length))
+        return err('INVALID_INPUT', '请选择要下载的文件')
       emitDomainEvent('media.export_started', '媒体导出开始', {
         attributes: { projectId: input.projectId, count: input.mediaIds?.length ?? 0 }
       })
       try {
-        const result = await dialog.showOpenDialog({
-          title: '选择导出目录',
-          properties: ['openDirectory', 'createDirectory']
-        })
-        if (result.canceled || result.filePaths.length === 0) {
-          emitDomainEvent('media.export_cancelled', '媒体导出已取消', {
-            status: 'cancelled',
-            attributes: { projectId: input.projectId }
+        let targetDir = app.getPath('desktop')
+        if (input.destination !== 'desktop') {
+          const result = await dialog.showOpenDialog({
+            title: '选择导出目录',
+            defaultPath: targetDir,
+            properties: ['openDirectory', 'createDirectory']
           })
-          return ok({ exported: 0, failed: 0, targetDir: '' })
+          if (result.canceled || result.filePaths.length === 0) {
+            emitDomainEvent('media.export_cancelled', '媒体导出已取消', {
+              status: 'cancelled',
+              attributes: { projectId: input.projectId }
+            })
+            return ok({ exported: 0, failed: 0, targetDir: '' })
+          }
+          targetDir = result.filePaths[0]
         }
-        const targetDir = result.filePaths[0]
         const projectAssets = listMedia(input.projectId)
         const requestedIds = Array.isArray(input.mediaIds)
           ? new Set(

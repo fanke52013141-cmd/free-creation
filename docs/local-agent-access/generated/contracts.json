@@ -3184,6 +3184,23 @@
                         ]
                       }
                     },
+                    "removeNodeIds": {
+                      "minItems": 1,
+                      "maxItems": 200,
+                      "type": "array",
+                      "items": {
+                        "anyOf": [
+                          {
+                            "type": "string",
+                            "pattern": "^shape:[a-zA-Z0-9_-]{1,160}$"
+                          },
+                          {
+                            "type": "string",
+                            "pattern": "^[a-zA-Z0-9_-]{1,64}$"
+                          }
+                        ]
+                      }
+                    },
                     "color": {
                       "type": "string",
                       "pattern": "^#[0-9a-f]{6}$"
@@ -4363,6 +4380,23 @@
                       "maxLength": 100
                     },
                     "addNodeIds": {
+                      "minItems": 1,
+                      "maxItems": 200,
+                      "type": "array",
+                      "items": {
+                        "anyOf": [
+                          {
+                            "type": "string",
+                            "pattern": "^shape:[a-zA-Z0-9_-]{1,160}$"
+                          },
+                          {
+                            "type": "string",
+                            "pattern": "^[a-zA-Z0-9_-]{1,64}$"
+                          }
+                        ]
+                      }
+                    },
+                    "removeNodeIds": {
                       "minItems": 1,
                       "maxItems": 200,
                       "type": "array",

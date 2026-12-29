@@ -2594,7 +2594,11 @@ export function CanvasEditor({
     const onNodeDoubleClick = (event: MouseEvent): void => {
       const target = document.elementFromPoint(event.clientX, event.clientY) as HTMLElement | null
       if (!target) return
-      const nodeTitle = target.closest<HTMLElement>('[data-node-interactive="node-title"]')
+      const header = target.closest('.node-header')
+      const nodeTitle = target.closest<HTMLElement>('[data-node-interactive="node-title"]') ??
+        (header && !target.closest('button, a, input, select, textarea, [role="button"], [tabindex="0"]')
+          ? header.querySelector<HTMLElement>('.node-title.editable')
+          : null)
       if (nodeTitle) {
         if (nodeTitle.getAttribute('contenteditable') !== 'true') dispatchEditNodeTitle(nodeTitle, event)
         return
@@ -2773,6 +2777,17 @@ export function CanvasEditor({
         !e.shiftKey &&
         (e.key === 'v' || e.key === 'V') &&
         !(active instanceof HTMLElement && active.closest('[role="dialog"]'))
+      const key = e.key.toLowerCase()
+      const historyFocus = active instanceof HTMLElement && active.closest('.undo-redo-group')
+      if ((inCanvas || historyFocus) && mod && !e.altKey &&
+          (key === 'z' || (key === 'y' && !e.shiftKey))) {
+        e.preventDefault()
+        e.stopPropagation()
+        if (editor.getIsReadonly()) return
+        if (key === 'y' || e.shiftKey) editor.redo()
+        else editor.undo()
+        return
+      }
       if (!inCanvas && !pasteImageShortcut) return
       if (e.key === 'Delete' || e.key === 'Backspace') {
         // 专用连线选中态优先于画布历史选区：点选一条线后，Delete 必须只断开该线。
@@ -4081,6 +4096,7 @@ export function CanvasEditor({
       {editorInstance && (
         <MultiSelectToolbar
           editor={editorInstance}
+          projectId={project.id}
           onRunFlow={(ids) =>
             void runWorkflowForNodes(editorInstance, project.id, providers, ids, {
               requestInput: requestWorkflowInput,

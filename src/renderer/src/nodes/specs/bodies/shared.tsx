@@ -14,6 +14,7 @@ import {
   type TLShapeId
 } from 'tldraw'
 import { findNodeContinuationPlacement } from '../../../canvas/node-placement'
+import { useState } from 'react'
 import { canvasPerfPolicy } from '../../../canvas/canvas-performance-tier'
 import { modelsByModality, useGatewayStore } from '../../../stores/gateway'
 import type { NodeCardShape, NodeCardProps } from '../../../canvas/NodeCardShape'
@@ -29,6 +30,7 @@ import { useConfirmStore } from '../../../stores/confirm'
 import { useMediaStore } from '../../../stores/media'
 import type { MediaAsset, MediaImportResult } from '@shared/types'
 import { parseImageSplitConfig } from '@shared/image-split'
+import { ImageEditWorkbench } from './image-edit'
 import {
   clearMediaResultHistory,
   parseMediaResultCollection,
@@ -330,6 +332,7 @@ export function ImageContinuationActions({
   extra?: React.ReactNode
   variant?: 'default' | 'image-node'
 }): React.JSX.Element {
+  const [reopenEdit, setReopenEdit] = useState<{ producer: NodeCardShape; resultPath: string } | null>(null)
   const actions: Array<{
     type: 'image-crop' | 'image-split' | 'image-gen' | 'image-edit' | 'video'
     label: string
@@ -352,6 +355,13 @@ export function ImageContinuationActions({
         onPointerDown={stopEventPropagation}
         onClick={(event) => {
           stopEventPropagation(event)
+          if (action.type === 'image-edit' && typeof shape.meta.artifactProducerId === 'string') {
+            const producer = editor.getShape(shape.meta.artifactProducerId as TLShapeId)
+            if (producer?.type === 'node-card' && producer.props.nodeType === 'image-edit') {
+              setReopenEdit({ producer, resultPath: shape.props.mediaPath })
+              return
+            }
+          }
           createImageContinuation(editor, shape, action.type)
         }}
       >
@@ -393,6 +403,14 @@ export function ImageContinuationActions({
           {actionButtons}
           {extra}
         </>
+      )}
+      {reopenEdit && (
+        <ImageEditWorkbench
+          shape={reopenEdit.producer}
+          editor={editor}
+          resultPath={reopenEdit.resultPath}
+          onClose={() => setReopenEdit(null)}
+        />
       )}
     </div>
   )

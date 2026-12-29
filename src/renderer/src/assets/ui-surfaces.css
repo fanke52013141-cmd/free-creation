@@ -4549,9 +4549,10 @@ button {
   color: #f8fafc;
 }
 
-/* 组合操作保留实色底，脱离多选图标时也能清楚辨认。 */
+/* 组合、解组和背景板操作在单独显示时也保留按钮边界。 */
 .multiselect-toolbar .ms-group,
-.multiselect-toolbar .ms-ungroup {
+.multiselect-toolbar .ms-ungroup,
+.multiselect-toolbar .ms-btn[data-tool='delete-backdrop'] {
   border-color: var(--canvas-selection-edge);
   background: var(--node-surface, var(--canvas-raised-surface));
 }

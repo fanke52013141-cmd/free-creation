@@ -478,8 +478,14 @@ export function planGraphPatch(
         } else if (op.action === 'backdrop.update') {
           const { title, color, fillOpacity } = op
           const addedMembers = op.addNodeIds?.map((raw) => refToId.get(raw) ?? idOf(raw))
+          const removedMembers = op.removeNodeIds?.map((raw) => refToId.get(raw) ?? idOf(raw))
           if (addedMembers?.some((member) => !nodes.get(member)?.exists))
             return fail(index, 'NODE_NOT_FOUND', 'addNodeIds')
+          if (removedMembers?.some((member) => !nodes.get(member)?.exists))
+            return fail(index, 'NODE_NOT_FOUND', 'removeNodeIds')
+          if (removedMembers && existing?.type === 'backdrop' && existing.isLocked)
+            return fail(index, 'BACKDROP_LOCKED', op.backdropId)
+          const removed = new Set(removedMembers)
           const props = {
             ...(title !== undefined ? { title } : {}),
             ...(color !== undefined ? { color: color.toUpperCase() } : {}),
@@ -490,7 +496,9 @@ export function planGraphPatch(
             if (board?.type !== 'backdrop') return
             ed.updateShape({ id, type: 'backdrop', props: {
               ...props,
-              ...(addedMembers ? { memberIds: [...new Set([...board.props.memberIds, ...addedMembers])] } : {})
+              ...(addedMembers || removedMembers
+                ? { memberIds: [...new Set([...board.props.memberIds, ...(addedMembers ?? [])])].filter((id) => !removed.has(id)) }
+                : {})
             } })
           })
         } else {

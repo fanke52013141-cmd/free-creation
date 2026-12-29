@@ -1,12 +1,12 @@
 /* eslint-disable @typescript-eslint/no-require-imports, @typescript-eslint/explicit-function-return-type */
 // Run against the browser demo with isolated in-memory project data.
-const { chromium } = require('playwright')
+const { launchQaBrowser } = require('./qa-browser.cjs')
 const assert = require('node:assert/strict')
 const { readFileSync } = require('node:fs')
 const path = require('node:path')
 
 async function main() {
-  const browser = await chromium.launch({ headless: true })
+  const browser = await launchQaBrowser()
   try {
     const page = await browser.newPage({ viewport: { width: 1715, height: 917 } })
     await page.goto(process.env.BROWSER_ORIGIN || 'http://127.0.0.1:5202')
@@ -100,15 +100,26 @@ async function main() {
     assert.equal(await dialog.getByRole('button', { name: '截取画面', exact: true }).count(), 1)
     await dialog.getByRole('radio', { name: '画面 + 音频', exact: true }).check()
     assert.equal(await dialog.getByRole('button', { name: '截取画面和音频', exact: true }).count(), 1)
-    const settings = dialog.getByText('输出参数设置', { exact: true })
-    await settings.click()
+    const settings = dialog.locator('.video-operations-output-settings')
+    await settings.waitFor()
     await dialog.getByText('画面质量', { exact: true }).waitFor()
-    assert.equal(await dialog.getByRole('radio', { name: '平衡 · CRF 18' }).isChecked(), true)
-    await dialog.getByRole('radio', { name: '高质量 · CRF 14' }).check()
+    assert.equal(await dialog.getByRole('radio', { name: '高质量 · CRF 14' }).isChecked(), true)
+    assert.equal(await settings.getByText('AAC（嵌入视频）').count(), 1)
+    await dialog.getByRole('radio', { name: '仅音频', exact: true }).check()
+    assert.match(await settings.getByRole('combobox', { name: '音频格式' }).innerText(), /WAV/)
+    assert.match(await settings.getByRole('combobox', { name: '采样率' }).innerText(), /48 kHz/)
+    const vocalsTab = dialog.getByRole('tab', { name: '提取人声', exact: true })
+    const originalTab = dialog.getByRole('tab', { name: '保留原音频', exact: true })
+    await originalTab.press('ArrowRight')
+    assert.equal(await vocalsTab.getAttribute('aria-selected'), 'true')
+    assert.match(await settings.getByRole('combobox', { name: '分离方式' }).innerText(), /高质量/)
+    assert.equal(await settings.getByRole('combobox', { name: '音频格式' }).isDisabled(), true)
+    assert.equal(await dialog.getByRole('alert').count(), 1)
+    await originalTab.click()
     await dialog.getByRole('combobox', { name: '音频格式', exact: true }).click()
     await page.getByRole('option', { name: 'M4A（体积小）' }).click()
     assert.match(await dialog.getByRole('combobox', { name: '音频格式', exact: true }).innerText(), /M4A/)
-    await settings.click()
+    await dialog.getByRole('radio', { name: '画面 + 音频', exact: true }).check()
     const dialogTop = await shell.evaluate((element) =>
       element.getBoundingClientRect().top
     )
@@ -119,6 +130,46 @@ async function main() {
     await video.evaluate((element) => element.readyState >= 1 ? Promise.resolve() : new Promise((resolve) => element.addEventListener('loadedmetadata', resolve, { once: true })))
     const bounds = await dialog.locator('.video-operations-player-frame').boundingBox()
     assert.ok(bounds && Math.abs(bounds.width / bounds.height - 16 / 9) < 0.02, 'preview preserves video aspect ratio')
+    for (const [width, height, previousPreviewHeight] of [[1440, 900, 297], [1366, 768, 253], [1024, 650, 215]]) {
+      await page.setViewportSize({ width, height })
+      const preview = dialog.locator('.video-operations-player-frame')
+      await page.waitForFunction(
+        () => {
+          const stage = document.querySelector('.video-operations-preview-wrap').getBoundingClientRect()
+          const picture = document.querySelector('.video-operations-player-frame').getBoundingClientRect()
+          return Math.abs(picture.height - Math.min(stage.height, stage.width * 9 / 16)) < 1
+        }
+      )
+      const picture = await preview.boundingBox()
+      const modal = await shell.boundingBox()
+      const footer = await dialog.locator('.video-operations-footer').boundingBox()
+      const params = await settings.boundingBox()
+      assert.ok(Math.abs(modal.width - Math.min(width * 0.96, width - 48)) < 1)
+      assert.ok(Math.abs(modal.height - height * 0.92) < 1)
+      assert.ok(params.y + params.height <= footer.y, 'output settings fit above footer')
+      assert.ok(footer.y + footer.height <= height, 'footer stays inside the viewport')
+      assert.ok(picture.height > previousPreviewHeight + 15, 'preview is larger than the previous layout')
+      console.log(`Preview at ${width} × ${height}: ${Math.round(picture.width)} × ${Math.round(picture.height)}`)
+    }
+    await dialog.getByRole('radio', { name: '仅音频', exact: true }).check()
+    await vocalsTab.click()
+    const method = settings.getByRole('combobox', { name: '分离方式' })
+    await method.click()
+    const fastVocal = page.getByRole('option', { name: '快速人声增强（效果有限）' })
+    await fastVocal.waitFor()
+    await page.keyboard.press('Escape')
+    await fastVocal.waitFor({ state: 'hidden' })
+    assert.equal(await page.locator('.video-operations-dialog').isVisible(), true)
+    await dialog.waitFor()
+    const vocalOptions = await settings.boundingBox()
+    const compactFooter = await dialog.locator('.video-operations-footer').boundingBox()
+    assert.ok(vocalOptions.y + vocalOptions.height <= compactFooter.y, 'vocal settings fit above footer')
+    await dialog.getByRole('tab', { name: '抽帧' }).click()
+    await dialog.getByRole('radio', { name: '尾帧' }).check()
+    await dialog.getByRole('radio', { name: '首帧' }).check()
+    await dialog.getByRole('tab', { name: '视频截取' }).click()
+    await dialog.getByRole('radio', { name: '画面 + 音频', exact: true }).check()
+    await page.setViewportSize({ width: 1715, height: 917 })
     await dialog.locator('.video-operations-axis:last-child .video-timeline-thumbnails img').waitFor()
     const timeline = dialog.locator('.video-operations-timeline .video-timeline-track')
     assert.equal(await timeline.count(), 1)
@@ -136,9 +187,26 @@ async function main() {
     const clipPointerStyle = await timeline.locator('.video-operations-playhead').evaluate((element) => {
       const needle = getComputedStyle(element)
       const grip = getComputedStyle(element, '::before')
-      return { needle: needle.backgroundSize, width: grip.width, height: grip.height, background: grip.backgroundImage, radius: grip.borderRadius }
+      return { needle: needle.backgroundSize, width: grip.width, height: grip.height, color: grip.backgroundColor, radius: grip.borderRadius }
     })
     await dialog.getByRole('slider', { name: '播放进度' }).press('Home')
+    assert.equal(Number(await start.getAttribute('aria-valuenow')), editedStart)
+    const backward = dialog.getByRole('button', { name: '后退 5 秒' })
+    const forward = dialog.getByRole('button', { name: '快进 5 秒' })
+    for (const button of [backward, forward]) {
+      assert.equal(await button.locator('svg').count(), 1)
+      assert.equal(await button.innerText(), '')
+    }
+    const markButton = dialog.getByRole('button', { name: '打标签', exact: true })
+    await forward.click()
+    await markButton.click()
+    const mark = dialog.getByRole('button', { name: '跳转到标签 00:00:00.500' })
+    await mark.waitFor()
+    assert.equal(await mark.evaluate(el => getComputedStyle(el).color), clipPointerStyle.color)
+    await backward.click()
+    assert.equal(await dialog.getByRole('slider', { name: '播放进度' }).getAttribute('value'), '0')
+    await mark.click()
+    assert.equal(await dialog.getByRole('slider', { name: '播放进度' }).getAttribute('value'), '500')
     assert.equal(Number(await start.getAttribute('aria-valuenow')), editedStart)
     for (let iteration = 0; iteration < 15; iteration++) {
       for (const name of ['抽帧', '视频截取']) {
@@ -149,6 +217,7 @@ async function main() {
         assert.equal(size.height, initialSize.height)
         assert.equal(size.width, initialSize.width)
         assert.equal(await dialog.locator('.video-operations-axis:last-child .video-timeline-thumbnails img').count(), 1)
+        assert.equal(await mark.count(), name === '抽帧' ? 0 : 1)
       }
     }
     const clipTab = dialog.getByRole('tab', { name: '视频截取' })
@@ -159,29 +228,35 @@ async function main() {
     await frameTab.press('Home')
     assert.equal(await clipTab.getAttribute('aria-selected'), 'true')
     if (process.env.VIDEO_OPERATIONS_SCREENSHOT) await page.screenshot({ path: process.env.VIDEO_OPERATIONS_SCREENSHOT })
+    await backward.click()
+    await mark.dblclick()
+    assert.equal(await mark.count(), 0)
+    assert.equal(Number(await start.getAttribute('aria-valuenow')), editedStart)
     await dialog.getByRole('tab', { name: '抽帧' }).click()
-    assert.equal(await dialog.getByRole('radio', { name: '首帧', exact: true }).count(), 1)
+    for (const name of ['首帧', '尾帧', '指定时刻']) {
+      const radio = dialog.getByRole('radio', { name, exact: true })
+      assert.equal(await radio.locator('..').locator('svg').count(), 0)
+    }
     assert.equal(await dialog.getByRole('tab', { name: '抽帧' }).getAttribute('aria-selected'), 'true')
     assert.equal(await timeline.count(), 1)
-    assert.equal(await timeline.locator('.video-operations-playhead').count(), 0)
+    assert.equal(await timeline.locator('.video-operations-playhead').count(), 1)
+    assert.equal(await timeline.evaluate(el => getComputedStyle(el, '::before').content), 'none')
     await timeline.click({ position: { x: trackBox.width / 4, y: 15 } })
     const marker = timeline.getByRole('slider', { name: '取帧位置' })
     assert.ok(Number(await marker.getAttribute('aria-valuenow')) > 0)
     assert.equal(await dialog.getByRole('radio', { name: '指定时刻' }).isChecked(), true)
     const markerBox = await marker.boundingBox()
-    assert.ok(markerBox.width >= 28)
+    assert.ok(markerBox.width >= 28 && markerBox.height >= trackBox.height)
     const framePointerStyle = await marker.evaluate((element) => {
       const needle = getComputedStyle(element)
-      const grip = getComputedStyle(element, '::after')
-      return { needle: needle.backgroundSize, width: grip.width, height: grip.height, background: grip.backgroundImage, radius: grip.borderRadius }
+      const grip = getComputedStyle(element, '::before')
+      return { needle: needle.backgroundSize, width: grip.width, height: grip.height, color: grip.backgroundColor, radius: grip.borderRadius }
     })
     assert.equal(clipPointerStyle.width, clipPointerStyle.height, '播放针顶部使用等宽高圆点')
     assert.equal(clipPointerStyle.radius, '50%')
-    assert.equal(clipPointerStyle.background, 'none', '播放针无中段双线拖柄')
     assert.equal(parseFloat(clipPointerStyle.needle), 3)
     assert.equal(parseFloat(clipPointerStyle.width), 14)
-    assert.notEqual(framePointerStyle.background, 'none', '抽帧仍保留双线拖柄')
-    assert.ok(parseFloat(framePointerStyle.needle) <= 2, '针线保持纤细，拖动热区独立保留')
+    assert.deepEqual(framePointerStyle, clipPointerStyle, '抽帧和截取共用主题色圆点播放针')
     const frameBeforeDrag = Number(await marker.getAttribute('aria-valuenow'))
     await page.mouse.move(markerBox.x + 2, markerBox.y + markerBox.height / 2)
     await page.mouse.down()
@@ -214,9 +289,9 @@ async function main() {
           title: '已保存的人声截取',
           config: JSON.stringify({
             version: 3, startMs: 100, endMs: 400, keepVideo: false, keepAudio: true,
-            includeAudio: false, audioFormat: 'wav', audioSampleRate: 48000,
+            includeAudio: false, audioFormat: 'wav', audioSampleRate: 44100,
             extractVocals: true, vocalMode: 'quality', quality: 'balanced',
-            preview: { timeMs: 275, volume: 0.45, muted: true, playing: false, outputSettingsOpen: true }
+            preview: { timeMs: 275, volume: 0.45, muted: true, playing: false, outputSettingsOpen: false }
           })
         }
       })
@@ -226,6 +301,8 @@ async function main() {
     const savedClip = page.locator('[data-node-id="shape:saved-clip"]')
     await savedClip.locator('.node-seq').click()
     const titleEditor = savedClip.locator('.node-title[contenteditable="true"]')
+    assert.equal(await titleEditor.count(), 0)
+    await savedClip.locator('.node-seq').dblclick()
     await titleEditor.waitFor()
     await titleEditor.fill('重新命名的截取节点')
     await titleEditor.press('Enter')
@@ -236,8 +313,7 @@ async function main() {
     await savedClip.getByRole('button', { name: '配置视频截取' }).click()
     await dialog.waitFor()
     assert.equal(await dialog.getByRole('radio', { name: '仅音频', exact: true }).isChecked(), true)
-    assert.equal(await dialog.getByRole('group', { name: '音频处理' })
-      .getByRole('button', { name: '提取人声' }).getAttribute('aria-pressed'), 'true')
+    assert.equal(await vocalsTab.getAttribute('aria-selected'), 'true')
     assert.equal(await dialog.locator('video.video-operations-preview').getAttribute('src'), videoData)
     await dialog.locator('.video-operations-axis:last-child .video-timeline-thumbnails img').waitFor()
     assert.equal(await dialog.getByRole('slider', { name: '起始时间' }).getAttribute('aria-valuenow'), '100')
@@ -248,7 +324,8 @@ async function main() {
     assert.deepEqual(await preview.evaluate((video) => ({
       timeMs: Math.round(video.currentTime * 1000), volume: video.volume, muted: video.muted, paused: video.paused
     })), { timeMs: 275, volume: 0.45, muted: true, paused: true })
-    assert.equal(await dialog.locator('.video-operations-output-settings').evaluate((details) => details.open), true)
+    assert.equal(await settings.isVisible(), true)
+    assert.match(await settings.getByRole('combobox', { name: '采样率' }).innerText(), /44\.1 kHz/)
     const playhead = await dialog.locator('.video-operations-playhead').boundingBox()
     await page.mouse.move(playhead.x + playhead.width / 2, playhead.y + 2)
     await page.mouse.down()
@@ -260,7 +337,19 @@ async function main() {
     await dialog.getByRole('button', { name: '关闭工作台' }).click()
     await dialog.waitFor({ state: 'hidden' })
     assert.deepEqual(await page.evaluate(() => window.__videoFullscreenRequests), [true, false, true, false])
-    console.log('PASS: window fullscreen, caption clearance, tab navigation and saved clip reopening')
+    await page.locator('[data-node-id="shape:video-operation-test"]')
+      .getByRole('button', { name: '视频截取', exact: true }).click()
+    await dialog.getByRole('button', { name: '截取画面和音频', exact: true }).click()
+    await dialog.waitFor({ state: 'hidden' })
+    const submitted = await page.evaluate(async () => {
+      const editor = (await import('/src/stores/editor.ts')).useEditorStore.getState().editor
+      const created = editor.getCurrentPageShapes().find(shape =>
+        shape.props.nodeType === 'video-clip' && shape.id !== 'shape:saved-clip')
+      return JSON.parse(created.props.config)
+    })
+    assert.equal(submitted.quality, 'high')
+    assert.equal(submitted.includeAudio, true)
+    console.log('PASS: larger previews, visible output settings, high-quality defaults, saved clip reopening and submit')
   } finally {
     await browser.close()
   }

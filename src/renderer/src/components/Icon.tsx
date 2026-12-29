@@ -74,6 +74,9 @@ export type IconName =
   | 'send-back'
   | 'play'
   | 'pause'
+  | 'skip-back'
+  | 'skip-forward'
+  | 'bookmark'
   | 'volume'
   | 'volume-off'
   | 'fullscreen'
@@ -527,6 +530,9 @@ const PATHS: Record<IconName, React.ReactNode> = {
       <path d="M8 5v14M16 5v14" />
     </>
   ),
+  'skip-back': <path d="M5 5v14M18 6l-9 6 9 6V6Z" />,
+  'skip-forward': <path d="M19 5v14M6 6l9 6-9 6V6Z" />,
+  bookmark: <path d="M6 4h12v16l-6-4-6 4V4Z" />,
   volume: (
     <>
       <path d="M4 9v6h4l5 4V5L8 9H4Z" />

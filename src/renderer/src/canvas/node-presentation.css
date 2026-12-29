@@ -447,6 +447,7 @@
     .type-image-split,
     .type-image-crop,
     .type-image-gen,
+    .type-image-edit:has(.image-edit-source),
     .type-video-asset,
     .type-video:has(.video-thumbnail-wrap)
   )
@@ -456,6 +457,7 @@
     .type-image-split,
     .type-image-crop,
     .type-image-gen,
+    .type-image-edit:has(.image-edit-source),
     .type-video-asset,
     .type-video:has(.video-thumbnail-wrap)
   )
@@ -466,6 +468,7 @@
     .type-image-split,
     .type-image-crop,
     .type-image-gen,
+    .type-image-edit:has(.image-edit-source),
     .type-video-asset,
     .type-video:has(.video-thumbnail-wrap)
   )
@@ -481,13 +484,14 @@
     .type-image,
     .type-image-split,
     .type-image-crop,
+    .type-image-edit:has(.image-edit-source),
     .type-video-asset,
     .type-video:has(.video-thumbnail-wrap)
   )
   .node-standard-scroll {
   overflow: hidden;
 }
-.node-card:is(.type-image, .type-image-crop)
+.node-card:is(.type-image, .type-image-crop, .type-image-edit)
   .node-standard-shell
   .node-body-content
   > .node-media-wrap,
@@ -499,13 +503,18 @@
   gap: 8px;
   padding: 0;
 }
-.node-card.type-image .node-media {
+.node-card.type-image .node-media,
+.node-card .image-edit-source {
   overflow: hidden;
 }
-.node-card.type-image .node-media img {
+.node-card.type-image .node-media img,
+.node-card .image-edit-source img {
   width: 100%;
   height: 100%;
   object-fit: contain;
+}
+.node-card .image-edit-source {
+  border-radius: 8px;
 }
 .node-card.type-image-crop .crop-inline-workbench,
 .node-card.type-image-split .image-split-quick {
