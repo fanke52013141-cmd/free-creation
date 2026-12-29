@@ -95,6 +95,12 @@ async function main() {
       const del = row.locator('button').last()
       const mb = await mute.boundingBox(), db = await del.boundingBox()
       assert.ok(mb.width >= 24 && mb.height >= 24 && db.width >= 24 && db.height >= 24 && db.x - mb.x - mb.width >= 8)
+      assert.ok(Math.abs(mb.y - db.y) < 1, 'mute and delete stay on the same row')
+      const title = row.locator('.tl-row-title')
+      const tb = await title.boundingBox()
+      assert.ok(tb.width > 0 && tb.x + tb.width <= mb.x)
+      assert.ok(await title.evaluate(el => el.clientWidth >= el.scrollWidth),
+        'default track name must remain readable without truncation')
       await mute.focus()
       await page.keyboard.press('Tab')
       assert.ok(await del.evaluate(e => document.activeElement === e))

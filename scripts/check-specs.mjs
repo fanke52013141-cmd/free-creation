@@ -154,7 +154,8 @@ function inCandidateHistory(commit) {
 }
 const shallow = tryGit('rev-parse', '--is-shallow-repository')?.trim() === 'true'
 const baselineAvailable = resolveCommit(INITIAL_BASELINE) === INITIAL_BASELINE
-if (!baselineAvailable) fail(INVENTORY, shallow ? '浅克隆：无法核验原 active 集合；须补完整历史' : '原始评审基线 SHA 不可达')
+// A shallow/promisor clone can read a cached commit and still lack the path to HEAD.
+if (!baselineAvailable || !inCandidateHistory(INITIAL_BASELINE)) fail(INVENTORY, shallow ? '浅克隆：无法核验原 active 集合；须补完整历史' : '原始评审基线 SHA 不可达')
 const baseline = new Map((baselineAvailable ? activeIn(INITIAL_BASELINE) : []).map((path) => [path, treeFile(INITIAL_BASELINE, path)]))
 const targets = new Set([...EXTRA, ...baseline.keys()])
 const present = (tryGit('ls-files', '-z', '--cached', '--others', '--exclude-standard') ?? '').split('\0').filter(inScope)
@@ -202,7 +203,7 @@ function verifyNamedEvidence(path, row) {
       !/^[a-f0-9]{40}$/.test(receipt.sourceTree ?? '') || tryGit('rev-parse', `${commit}^{tree}`)?.trim() !== receipt.sourceTree ||
       receipt.exitCode !== 0 || receipt.startClean !== true || receipt.endClean !== true ||
       !Number.isFinite(Date.parse(receipt.startedAt)) || Date.parse(receipt.endedAt) < Date.parse(receipt.startedAt) || !Number.isFinite(Date.parse(receipt.endedAt))) return bad('缺同一干净候选、有效时间、零退出码的原始命令回执')
-  if (tryGit('merge-base', '--is-ancestor', commit, 'HEAD') === undefined) return bad('证据候选不在当前历史')
+  if (!inCandidateHistory(commit)) return bad(shallow ? '浅克隆：无法确认收据候选的祖先关系；须补完整历史' : '证据候选不在当前历史')
   if (!Array.isArray(receipt.command) || receipt.command.slice(0, 3).join(' ') !== 'node scripts/run-vitest.cjs run' || !Array.isArray(receipt.testFiles) ||
       !row.tests.every((t) => /^test\/.+\.test\.[cm]?[jt]sx?$/.test(t.path) && repoFile(t.path) && receipt.testFiles.includes(t.path) && receipt.command.includes(t.path) && treeFile(commit, t.path) === file(t.path))) return bad('测试路径、执行命令或测试源码与被证候选不符')
   if (report.success !== true || report.numFailedTests !== 0 || report.numPendingTests !== 0 || report.numTodoTests !== 0 ||
@@ -247,7 +248,7 @@ for (const path of [...targets].sort()) {
   const reachable = refCommit && inCandidateHistory(refCommit)
   const original = baseline.get(path)
   const unchanged = original === body
-  const row = { path, status: state ?? null, lastVerified: verified ?? null, baselineCommit: ref ?? null, baselineStatus: refCommit ? (reachable ? 'reachable' : 'outside-history') : (ref ? (shallow ? 'shallow-unresolved' : 'unreachable') : 'missing'), evidence: meta(body,'verification-evidence') ?? null, coverage: 'not-verified-here', legacy: Boolean(original) }
+  const row = { path, status: state ?? null, lastVerified: verified ?? null, baselineCommit: ref ?? null, baselineStatus: refCommit ? (reachable ? 'reachable' : (shallow ? 'shallow-unresolved' : 'outside-history')) : (ref ? (shallow ? 'shallow-unresolved' : 'unreachable') : 'missing'), evidence: meta(body,'verification-evidence') ?? null, coverage: 'not-verified-here', legacy: Boolean(original) }
   rows.push(row)
   if (!state) fail(path, '缺少合法的 status')
   if (state === 'active') {
@@ -256,7 +257,7 @@ for (const path of [...targets].sort()) {
     else if (Date.parse(today) - Date.parse(verified) > 14 * DAY) fail(path, `距上次验证超过 14 天（${verified}）`)
     const sameLegacyRef = Boolean(original) && ref === meta(original,'baseline-commit')
     if (!refCommit) (sameLegacyRef ? warn : fail)(path, ref ? `${shallow ? '浅克隆：' : ''}baseline-commit 无法解析 ${ref}${sameLegacyRef ? '（原历史缺口，待补验）' : ''}` : 'baseline-commit 缺失（历史缺口须登记）')
-    else if (!reachable) (sameLegacyRef ? warn : fail)(path, `baseline-commit 不在当前候选历史：${ref}`)
+    else if (!reachable) (sameLegacyRef ? warn : fail)(path, shallow ? `浅克隆：无法确认 baseline-commit 的祖先关系；须补完整历史：${ref}` : `baseline-commit 不在当前候选历史：${ref}`)
     const ev = meta(body,'verification-evidence')
     if (!ev) (original && ev === meta(original,'verification-evidence') ? warn : fail)(path, 'verification-evidence 缺失')
     else if (!ev.includes('](')) localLink(path, ev, (m) => fail(path, `verification-evidence ${m}`))

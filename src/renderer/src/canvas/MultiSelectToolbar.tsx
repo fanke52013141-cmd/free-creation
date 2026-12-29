@@ -1,6 +1,7 @@
 import { ungroupCanvasShapes } from './stack-collapse'
 import { createShapeId, type Editor, type TLShapeId } from 'tldraw'
 import { useState } from 'react'
+import { useBackdropToolbarPlacement } from './use-backdrop-toolbar-placement'
 import { Icon } from '../components/Icon'
 import { projectNodeOutputs } from '../nodes/nodeValues'
 import { SaveNodesButton } from './SaveNodesButton'
@@ -69,6 +70,8 @@ export function MultiSelectToolbar({
     [editor]
   )
   const { selectedIds, selectedGroupIds, selectedBackdropId, mediaIds } = selection
+
+  const toolbarRef = useBackdropToolbarPlacement(editor, selectedBackdropId)
 
   if (selectedIds.length < 2 && selectedGroupIds.length === 0 && !selectedBackdropId) return null
 
@@ -195,7 +198,7 @@ export function MultiSelectToolbar({
   }
 
   return (
-    <div className="multiselect-toolbar">
+    <div ref={toolbarRef} className="multiselect-toolbar">
       <div className="multiselect-toolbar__entrance">
         <div className="multiselect-toolbar__island">
           {selectedBackdropId && (

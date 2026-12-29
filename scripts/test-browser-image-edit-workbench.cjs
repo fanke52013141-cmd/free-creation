@@ -125,8 +125,21 @@ async function main() {
       await page.setViewportSize({ width, height })
       const bounds = await dialog.boundingBox()
       assert.ok(bounds.width <= 1152.5 && bounds.x >= 0 && bounds.y >= 0)
-      await dialog.getByRole('button', { name: '运行 P 图' }).scrollIntoViewIfNeeded()
-      assert.ok(await dialog.getByRole('button', { name: '运行 P 图' }).isVisible())
+      const plane = dialog.locator('.image-edit-plane')
+      const before = await plane.boundingBox()
+      for (const control of [
+        dialog.getByRole('button', { name: '运行 P 图' }),
+        dialog.getByRole('button', { name: '矩形', exact: true })
+      ]) {
+        await control.scrollIntoViewIfNeeded()
+        assert.ok(await control.isVisible())
+        assert.ok(await control.evaluate(el => {
+          const box = el.getBoundingClientRect()
+          return el.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2))
+        }), width + ': sidebar control must be reachable')
+      }
+      const after = await plane.boundingBox()
+      assert.ok(Math.abs(before.y - after.y) < 1, width + ': scrolling controls moved the image')
     }
     await dialog.getByRole('button', { name: '关闭', exact: true }).click()
     await dialog.waitFor({ state: 'hidden' })

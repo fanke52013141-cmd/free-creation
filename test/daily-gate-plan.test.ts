@@ -1,4 +1,5 @@
 import { createRequire } from 'node:module'
+import { pathToFileURL } from 'node:url'
 import { createHash } from 'node:crypto'
 import {
   copyFileSync,
@@ -563,4 +564,44 @@ describe('验收入口必需脚本预检', () => {
       rmSync(directory, { recursive: true, force: true })
     }
   })
+})
+
+it('G05 rejects a readable historical object across a real shallow boundary without calling it foreign', () => {
+  const fallback = mkdtempSync(join(tmpdir(), 'canvas-spec-depth-one-'))
+  try {
+    runSpecGate({}, (repo) => {
+      const baseline = fixtureGit(repo, 'rev-parse', 'HEAD^')
+      writeFixture(repo, 'docs/ANCESTRY_SPEC.md', [
+        '# Synthetic ancestry probe', '> status: active',
+        '> last-verified: ' + new Date().toISOString().slice(0, 10),
+        '> baseline-commit: ' + baseline
+      ].join('\n'))
+      fixtureGit(repo, 'add', '.')
+      fixtureGit(repo, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@invalid', 'commit', '-qm', 'probe')
+      const shallowRepo = join(fallback, 'shallow')
+      fixtureGit(fallback, 'clone', '--depth=1', '--no-local', pathToFileURL(repo).href, shallowRepo)
+      // A promisor remote or cached object can make the historical object readable
+      // without supplying the missing ancestry between it and the checked-out tip.
+      fixtureGit(shallowRepo, 'fetch', '--depth=1', '--no-tags', 'origin', baseline)
+      expect(fixtureGit(shallowRepo, 'rev-parse', '--is-shallow-repository')).toBe('true')
+      expect(fixtureGit(shallowRepo, 'rev-list', '--count', 'HEAD')).toBe('1')
+      expect(fixtureGit(shallowRepo, 'rev-parse', '--verify', baseline + '^{commit}')).toBe(baseline)
+      expect(spawnSync('git', ['merge-base', '--is-ancestor', baseline, 'HEAD'], { cwd: shallowRepo }).status).toBe(1)
+      expect(spawnSync('git', ['merge-base', '--is-ancestor', baseline, 'HEAD'], { cwd: repo }).status).toBe(0)
+      const result = spawnSync(process.execPath, ['scripts/check-specs.mjs', '--list'], { cwd: shallowRepo, encoding: 'utf8', windowsHide: true })
+      expect(result.status).toBe(1)
+      const list = JSON.parse(result.stdout) as {
+        shallow: boolean
+        rows: Array<{ path: string; baselineStatus: string }>
+        errors: Array<{ path: string; message: string }>
+      }
+      expect(list.shallow).toBe(true)
+      expect(list.rows.find((r) => r.path === 'docs/ANCESTRY_SPEC.md')?.baselineStatus).toBe('shallow-unresolved')
+      for (const path of ['docs/spec-inventory.json', 'docs/ANCESTRY_SPEC.md']) {
+        expect(list.errors.some((e) => e.path === path && /浅克隆.*完整历史/.test(e.message))).toBe(true)
+      }
+    })
+  } finally {
+    rmSync(fallback, { recursive: true, force: true })
+  }
 })

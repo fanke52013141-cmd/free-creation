@@ -218,8 +218,8 @@
 
 .tl-row-btn {
   display: inline-flex;
-  width: 18px;
-  height: 18px;
+  width: 24px;
+  height: 24px;
   flex: 0 0 auto;
   align-items: center;
   justify-content: center;
@@ -231,6 +231,7 @@
   cursor: pointer;
 }
 
+.tl-row-btn + .tl-row-btn { margin-inline-start: 4px; }
 .tl-row-btn:hover:not(:disabled) { color: var(--txt); background: rgb(255 255 255 / 10%); }
 .tl-row-btn:disabled { opacity: 0.3; cursor: not-allowed; }
 
