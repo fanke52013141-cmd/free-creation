@@ -11,10 +11,15 @@ import {
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { spawnSync } from 'node:child_process'
-import { describe, expect, it } from 'vitest'
+import { setImmediate as yieldIo } from 'node:timers/promises'
+import { afterEach, describe, expect, it } from 'vitest'
 
 // 源码级测试：只校验 daily-gate.cjs 的参数解析与计划生成，不启动任何真实命令、
 // 不创建 qa/ 证据。真实门禁运行由 `node scripts/daily-gate.cjs --list` 与人工/调度执行。
+// The real Git fixtures below use synchronous child processes. Yield a macrotask between
+// cases so the worker can acknowledge Vitest runner messages on slow machines.
+afterEach(async () => { await yieldIo() })
+
 const require = createRequire(import.meta.url)
 const {
   auditActions,
