@@ -294,7 +294,7 @@ function SearchPaletteInner({
         out.push({ type: spec.type, title: spec.label, snippet: spec.description ?? '' })
       }
     }
-    return out.slice(0, 30)
+    return out.sort((a, b) => Number(b.title.toLocaleLowerCase() === needle) - Number(a.title.toLocaleLowerCase() === needle)).slice(0, 30)
   }, [creatableSpecs, query])
 
   const matches = useMemo(() => {
@@ -511,6 +511,59 @@ function SearchPaletteInner({
     </button>
   )
 
+  // Enter follows the displayed DOM order. An exact tool name must not silently
+  // insert an entire template just because one of its nodes uses that tool.
+  const hasExactCreateHit = createHits.some((hit) => hit.title.toLocaleLowerCase() === query.trim().toLocaleLowerCase())
+  const createGroup = createHits.length > 0 && (
+    <section className="search-result-group" aria-label="创建工具">
+      <h3>创建工具</h3>
+      {createHits.map((hit) => (
+        <button
+          key={hit.type}
+          className="search-hit"
+          aria-label={`创建节点：${hit.title}`}
+          onClick={() =>
+            handleClick(() => {
+              onCreateNode?.(hit.type)
+              close()
+            })
+          }
+          onPointerDown={(event) =>
+            dragResult(
+              event,
+              hit.title,
+              getNodeType(hit.type)?.icon ?? 'help',
+              (x, y) => onDropNode(hit.type, x, y)
+            )
+          }
+        >
+          <span
+            className="search-hit-icon"
+            style={{
+              color: nodeIconColor(getNodeType(hit.type)?.color ?? '#94a3b8')
+            }}
+          >
+            <Icon name={getNodeType(hit.type)?.icon ?? 'help'} size={18} />
+          </span>
+          <div className="search-hit-info">
+            <span className="search-hit-title" title={`创建：${hit.title}`}>
+              创建：{hit.title}
+              <span className="search-hit-action">
+                {visibleNodeTypeIds && !visibleNodeTypeIds.includes(hit.type)
+                  ? '已隐藏，可本次添加'
+                  : '创建'}
+              </span>
+            </span>
+            {hit.snippet && (
+              <span className="search-hit-snippet" title={hit.snippet}>
+                {hit.snippet}
+              </span>
+            )}
+          </div>
+        </button>
+      ))}
+    </section>
+  )
   return (
     <div
       className="dock-search"
@@ -602,6 +655,7 @@ function SearchPaletteInner({
             <div className="search-empty">未找到匹配结果</div>
           ) : (
             <>
+              {hasExactCreateHit && createGroup}
               {matches.canvas.length > 0 && (
                 <section className="search-result-group" aria-label="画布">
                   <h3>画布</h3>
@@ -708,56 +762,7 @@ function SearchPaletteInner({
                   )}
                 </section>
               )}
-              {createHits.length > 0 && (
-                <section className="search-result-group" aria-label="创建工具">
-                  <h3>创建工具</h3>
-                  {createHits.map((hit) => (
-                    <button
-                      key={hit.type}
-                      className="search-hit"
-                      aria-label={`创建节点：${hit.title}`}
-                      onClick={() =>
-                        handleClick(() => {
-                          onCreateNode?.(hit.type)
-                          close()
-                        })
-                      }
-                      onPointerDown={(event) =>
-                        dragResult(
-                          event,
-                          hit.title,
-                          getNodeType(hit.type)?.icon ?? 'help',
-                          (x, y) => onDropNode(hit.type, x, y)
-                        )
-                      }
-                    >
-                      <span
-                        className="search-hit-icon"
-                        style={{
-                          color: nodeIconColor(getNodeType(hit.type)?.color ?? '#94a3b8')
-                        }}
-                      >
-                        <Icon name={getNodeType(hit.type)?.icon ?? 'help'} size={18} />
-                      </span>
-                      <div className="search-hit-info">
-                        <span className="search-hit-title" title={`创建：${hit.title}`}>
-                          创建：{hit.title}
-                          <span className="search-hit-action">
-                            {visibleNodeTypeIds && !visibleNodeTypeIds.includes(hit.type)
-                              ? '已隐藏，可本次添加'
-                              : '创建'}
-                          </span>
-                        </span>
-                        {hit.snippet && (
-                          <span className="search-hit-snippet" title={hit.snippet}>
-                            {hit.snippet}
-                          </span>
-                        )}
-                      </div>
-                    </button>
-                  ))}
-                </section>
-              )}
+              {!hasExactCreateHit && createGroup}
             </>
           )}
           {searchPending && <div className="search-empty">正在搜索…</div>}

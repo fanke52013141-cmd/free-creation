@@ -1,7 +1,9 @@
+import { effectiveCompositeInputIssues, fixedCompositeInput } from './effective-inputs'
 import type { CompositeManifest, CompositeManifestIssue } from './manifest'
 import { hasCompositeManualGate, parseCompositeManifest } from './manifest'
 import {
   compositeGraphCapabilityRefs,
+  compositeVersionKey,
   validateCompositeExpansion,
   type CompositeExpansionVersion
 } from './expansion'
@@ -30,7 +32,9 @@ export type CompositeValidationCode =
   | 'INPUT_NO_TARGET'
   | 'INPUT_TARGET_MISSING'
   | 'INPUT_DUPLICATE_TARGET'
+  | 'INPUT_REQUIRED'
   | 'REQUIRED_INPUT_UNBOUND'
+  | 'INPUT_EXCLUSIVE_GROUP'
   | 'OUTPUT_SOURCE_MISSING'
   | 'OUTPUT_TYPE_MISMATCH'
   | 'NO_BUSINESS_OUTPUT'
@@ -290,10 +294,11 @@ export function validateCompositeManifest(
       if (port.dir !== 'in' || !port.required) continue
       const key = `${node.id}:${port.id}`
       if (internalIncoming.has(key) || usedTargets.has(key)) continue
-      if (hasContractFixedInput(node, port)) continue
+      if (fixedCompositeInput(node, port)) continue
       issues.push(issue('REQUIRED_INPUT_UNBOUND', `graph.nodes.${node.id}`, `必填输入 ${port.id} 没有来源（内部连线、公开输入或节点固定输入）`))
     }
   }
+
 
   // 公开输出
   if (manifest.outputs.length === 0) issues.push(issue('NO_BUSINESS_OUTPUT', 'outputs', '至少要保留一个「对外输出」，否则发布后没法在别的项目里使用'))
@@ -367,6 +372,10 @@ export function validateCompositeManifest(
             : code
       if (!issues.some((existing) => existing.code === validationCode && existing.path === path))
         issues.push(issue(validationCode, path, message))
+    } else if (deps.publication && issues.length === 0) {
+      const lookup = (id:string,version:string):CompositeManifest|null =>
+        expanded.versions.get(compositeVersionKey(id,version))?.manifest ?? deps.getCapabilityVersion?.(id,version)?.manifest ?? deps.getCapability?.(id,version) ?? null
+      issues.push(...effectiveCompositeInputIssues(manifest,lookup))
     }
   }
   if (deps.publication && requiresManualGate && manifest.executionPolicy?.requiresManualGate !== true)
@@ -389,20 +398,6 @@ export function validateCompositeManifest(
  * 节点契约认可的固定输入：文本节点的正文可替代 `in-text` 上游；
  * 资产节点的固定媒体引用可替代对应媒体输入。未知类型一律不豁免。
  */
-function hasContractFixedInput(
-  node: CompositeManifest['graph']['nodes'][number],
-  port: NonNullable<CompositeManifest['graph']['nodes'][number]['ports']>[number]
-): boolean {
-  if (node.nodeType === 'text' && port.id === 'in-text' && (node.text ?? '').trim()) return true
-  return node.mediaRefs?.some(({ mime }) => {
-    if (port.type === 'file') return true
-    if (port.type === 'image' || port.type === 'video' || port.type === 'audio') {
-      return mime.toLowerCase().startsWith(`${port.type}/`)
-    }
-    return false
-  }) ?? false
-}
-
 function hasCycle(manifest: CompositeManifest): boolean {
   const adjacency = new Map<string, string[]>()
   const indegree = new Map<string, number>()

@@ -13,7 +13,7 @@ import {
 import { NodeCardUtil } from "@renderer/canvas/NodeCardShape";
 import { CarrierArrowUtil } from "@renderer/canvas/CarrierArrowUtil";
 import { createEdge, deriveGraph } from "@renderer/canvas/graph";
-import { repairTldrawSnapshot } from "@renderer/canvas/tldrawSnapshotRepair";
+import { repairTldrawSnapshot, loadInitialCanvasSnapshot } from "@renderer/canvas/tldrawSnapshotRepair";
 import { registerAllNodeTypes } from "./helpers/registerNodes";
 import { DatabaseSync } from "node:sqlite";
 import { mkdtempSync, rmSync, existsSync, readFileSync } from "node:fs";
@@ -60,7 +60,10 @@ afterEach(() => {
     }
   }
   db?.close();
+  db = undefined;
+  state.db = null;
   if (state.root) rmSync(state.root, { recursive: true, force: true });
+  state.root = "";
 });
 
 it("clones independent graph and media, keeps mounted page state usable, closes and reopens", async () => {
@@ -190,4 +193,19 @@ it("clones independent graph and media, keeps mounted page state usable, closes 
     mounted.dispose();
     editors.splice(editors.indexOf(mounted), 1);
   }
+});
+
+it("N05 loading a saved document is not an undoable edit in the next session", () => {
+  const first = newEditor(), next = newEditor();
+  editors.push(first, next);
+  const id = createShapeId("saved-json");
+  first.createShape({ id, type: "node-card", props: { nodeType:"json", text:'{"prior":"A"}' } });
+  first.markHistoryStoppingPoint("json-body");
+  first.updateShape({ id, type:"node-card", props:{ text:'{"next":"B"}' } });
+  first.undo();
+  expect((first.getShape(id)!.props as {text:string}).text).toBe('{"prior":"A"}');
+  first.redo();
+  loadInitialCanvasSnapshot(next, first.store.getStoreSnapshot("document"));
+  next.undo();
+  expect((next.getShape(id)!.props as {text:string}).text).toBe('{"next":"B"}');
 });

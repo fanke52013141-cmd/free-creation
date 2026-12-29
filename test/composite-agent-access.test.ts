@@ -213,9 +213,11 @@ describe('组合能力 Agent 契约（P1 对等）', () => {
           projectId: 'headless-test',
           capabilityId: record.manifest.capabilityId,
           capabilityVersion: record.manifest.version,
-          contentHash: record.contentHash,
-          inputValues: { requirements: '原始文本' }
+          contentHash: record.contentHash
         })
+        // An existing v0 row must remain readable; current writes use explicit instance keys.
+        getDb().prepare('UPDATE composite_runs SET input_values=? WHERE id=?')
+          .run(JSON.stringify({requirements:'原始文本'}),runId)
         if (runId === 'after-submission')
           recordCompositeRunStep({ runId, stepKey: 'n3', nodeType: 'image-gen', status: 'failed' })
         finishCompositeRun({ runId, status: 'failed', failurePhase: 'input' })
@@ -231,7 +233,7 @@ describe('组合能力 Agent 契约（P1 对等）', () => {
       })
       const allowed = await retry('before-execution')
       expect(allowed.error).toBeUndefined()
-      expect(calls).toMatchObject([{ compositeInputs: [{ portId: 'requirements', value: '原始文本' }] }])
+      expect(calls).toMatchObject([{ compositeInputs: [{ portId: 'in-requirements', value: {kind:'text',text:'原始文本'} }] }])
       const rejected = await retry('after-submission')
       expect(rejected.error?.code).toBe('RUN_RETRY_REQUIRES_RECONCILIATION')
       expect(calls).toHaveLength(1)
@@ -343,7 +345,7 @@ describe('组合能力 Agent 契约（P1 对等）', () => {
           capabilityId: record.manifest.capabilityId,
           capabilityVersion: record.manifest.version,
           contentHash: record.contentHash,
-          inputValues: { requirements: '原始文本' }
+          inputValues: { 'in-requirements': {kind:'text',text:'原始文本'} }
         })
 
       // execute.wait：输出键统一带 out- 前缀。
@@ -792,5 +794,68 @@ describe('组合能力 Agent 契约（P1 对等）', () => {
       else process.env.CANVAS_DATA_DIR = priorDirectory
       rmSync(directory, { recursive: true, force: true })
     }
+  })
+})
+
+describe('I08 real stored fixed inputs on host recovery',()=>{
+  it.each(['headless','canvas'] as const)('rejects missing, ambiguous, corrupt and unknown before desktop ownership; valid empty and canonical duplicate prefixes stay on fixed A (%s)', async(mode)=>{
+    const directory=mkdtempSync(join(tmpdir(),'foundation-i08-')), old=process.env.CANVAS_DATA_DIR
+    process.env.CANVAS_DATA_DIR=directory
+    try {
+      const m=textFlowManifest('frozen-i08-receipts')
+      const n=m.graph.nodes[0]!
+      n.ports!.unshift({id:'in-text',name:'文本',dir:'in',type:'text',required:false,cardinality:'many'})
+      m.graph.nodes.push({...structuredClone(n),id:'n2'})
+      m.inputs=['x','in-x'].map((id,index)=>({id,label:id,type:'text',required:false,cardinality:'many',targets:[{nodeId:index?'n2':'n1',portId:'in-text'}],defaultValue:'A'}))
+      const {record}=await publishCompositeVersion(m)
+      await publishCompositeVersion({...m,version:'1.1',inputs:m.inputs.map(i=>({...i,defaultValue:'B'}))})
+      const rows:Array<[string,string|null,string|null,unknown[]]>=[
+        ['legacy','{"x":[{"kind":"text","text":"1"},{"kind":"text","text":"1"},{"kind":"text","text":"2"}]}',null,
+          ['1','1','2'].map(text=>({portId:'in-x',value:{kind:'text',text}}))],
+        ['empty','{}',null,[]],['missing',null,'INPUTS_NOT_RECORDED',[]],
+        ['broken','[','INPUTS_NOT_RECORDED',[]],['ambiguous','{"in-x":"ambiguous"}','INVALID_INPUT',[]],
+        ['unknown','{"in-other":"no"}','INVALID_INPUT',[]],
+        ['absent-port','{"deleted-port":{"kind":"text","text":"X"}}','INVALID_INPUT',[]],
+        ['old-collision','{"x":{"kind":"text","text":"X"},"in-x":{"kind":"text","text":"Y"}}','INVALID_INPUT',[]],
+        ['modern','["instance-port-v1",{"in-x":{"kind":"text","text":"X"},"in-in-x":{"kind":"text","text":"Y"}}]',null,
+          [{portId:'in-x',value:{kind:'text',text:'X'}},{portId:'in-in-x',value:{kind:'text',text:'Y'}}]]
+      ]
+      for(const [runId,raw] of rows){
+        createCompositeRun({id:runId,projectId:'i08',capabilityId:m.capabilityId,capabilityVersion:m.version,contentHash:record.contentHash,...(mode==='canvas'?{instanceNodeId:'shape:fixed'}:{})})
+        getDb().prepare('UPDATE composite_runs SET input_values=? WHERE id=?').run(raw,runId)
+        expect(recordCompositeRunStep({runId,stepKey:'n2',nodeType:'text',status:'running'})).toBe(true)
+        expect(recordCompositeStepOutput({runId,nodeId:'n2',nodeResult:null,nodeRun:{status:'done'},nodeExtra:'{"out-text":{"kind":"text","text":"checkpoint"}}'})).toBe(true)
+        expect(recordCompositeRunStep({runId,stepKey:'n2',nodeType:'text',status:'completed'})).toBe(true)
+        waitCompositeRun({runId,stepKey:'input'})
+        openCompositeRunWait({requestId:'request-'+runId,runId,kind:'input',stepKey:'input',fields:[]})
+        // Synthetic input wait only; never call the human approval path.
+        getDb().prepare("UPDATE composite_run_waits SET state='satisfied' WHERE run_id=? AND kind='input'").run(runId)
+      }
+      closeDb()
+      const calls:Array<{action?:string;nodeId?:string;compositeManifest?:CompositeManifest;compositeInputs?:unknown;compositeResumeInputValues?:unknown;compositeCompletedSteps?:string[]}>=[]
+      const service=new LocalAccessService({instanceId:'reopened',appVersion:'qa',exportDirectory:join(directory,'export'),activeProjectId:()=>mode==='canvas'?'i08':null,
+        desktop:{probeWorkbench:async()=>true,run:async request=>{calls.push(request);return{}},ask:async()=>({authorized:false})}})
+      for(const [runId,raw,code,entries] of rows){
+        const prior=calls.length
+        const result=await service.dispatch({apiVersion:1,operationVersion:1,requestId:randomUUID(),operationId:'composite.run.resume',idempotencyKey:`${Date.now()}:${randomUUID()}`,expectedDataStoreId:service.dataStoreId,input:{runId}})
+        if(code){expect(result.error?.code,runId).toBe(code);expect(calls,runId).toHaveLength(prior)}
+        else {
+          expect(result.error,runId+': '+JSON.stringify(result.error)).toBeUndefined();expect(calls,runId).toHaveLength(prior+1)
+          const observed=calls[prior]!
+          expect(observed.compositeCompletedSteps,runId).toEqual(['n2'])
+          if(mode==='headless'){
+            expect(observed.action).toBe('execute-composite-headless')
+            expect(observed.compositeInputs,runId).toEqual(entries)
+            expect(observed.compositeManifest?.version,runId).toBe('1.0')
+            expect(observed.compositeManifest?.inputs[0]?.defaultValue,runId).toBe('A')
+          }else{
+            expect(observed.action).toBe('resume-composite-canvas')
+            expect(observed.nodeId).toBe('shape:fixed')
+            expect(observed.compositeResumeInputValues).toEqual(entries)
+          }
+        }
+        expect(getDb().prepare('SELECT input_values FROM composite_runs WHERE id=?').get(runId)).toEqual({input_values:raw})
+      }
+    } finally {closeDb();if(old===undefined)delete process.env.CANVAS_DATA_DIR;else process.env.CANVAS_DATA_DIR=old;rmSync(directory,{recursive:true,force:true})}
   })
 })

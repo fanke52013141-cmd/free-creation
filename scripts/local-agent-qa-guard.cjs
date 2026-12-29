@@ -210,7 +210,7 @@ async function runGuarded() {
   }
 }
 
-module.exports = { runGuarded, runWorker, supervise, bounded, closeDesktop, stopOwnedTree, withPausedClock }
+module.exports = { isQaStage: value => stages.has(value), runGuarded, runWorker, supervise, bounded, closeDesktop, stopOwnedTree, withPausedClock }
 
 if (require.main === module) {
   if (!process.send) throw new Error('QA_WORKER_REQUIRES_PARENT')

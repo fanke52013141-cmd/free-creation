@@ -187,6 +187,7 @@ export function flowRouteState(
   graph = flowBusinessGraph(graph)
   const settled = settledNodes(graph, facts, delivered, loopIterations)
   const skipped = new Set(executionSkipped)
+  // Only an actual completed execution skip authorizes absence. A dead path cannot.
   const skippedInputs = new Set(executionSkipped)
   const bodies = loopBodyInfo(graph)
   const carrierOf = new Map<string, string>()
@@ -245,7 +246,6 @@ export function flowRouteState(
       if (lostRequiredInput ||
           (incoming.length > 0 && incoming.every((edge) => edgeState(edge) === 'dead'))) {
         skipped.add(node.nodeId)
-        if (lostRequiredInput) skippedInputs.add(node.nodeId)
         changed = true
       }
     }

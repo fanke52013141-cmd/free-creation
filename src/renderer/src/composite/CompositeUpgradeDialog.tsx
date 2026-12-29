@@ -1,6 +1,8 @@
+import { rollbackOwnedBinding } from './rollback-binding'
+import { useSaveCoordinator } from '../stores/save-coordinator'
 import { useEffect, useMemo, useState } from 'react'
 import type { Editor, TLShapeId } from 'tldraw'
-import type { CompositeManifest } from '@shared/composite/manifest'
+import { canonicalCompositeJson, type CompositeManifest } from '@shared/composite/manifest'
 import {
   planCompositeUpgrade,
   type CompositeConnectedPort,
@@ -24,6 +26,12 @@ interface Props {
   projectId: string
   shapeId: TLShapeId
   onClose: () => void
+}
+
+function graphStamp(): string {
+  const state=useSaveCoordinator.getState()
+  return JSON.stringify([state.generation,state.dirtyVersion,state.persistedVersion,
+    state.deps?.projectId,state.deps?.getGraphVersion?.(),state.deps?.hasUncommittedDocument?.()])
 }
 
 function versionLabel(version: string): string {
@@ -65,6 +73,7 @@ export function CompositeUpgradeDialog({
   // 不在 effect 内同步 setState（避免级联渲染），也不会残留上一次的 busy。
   const [result, setResult] = useState<{
     key: string
+    stamp?: string
     preview: CompositeUpgradePreviewResult | null
     record: CompositeVersionRecord | null
     error: string
@@ -121,6 +130,7 @@ export function CompositeUpgradeDialog({
       }
       await ensureCanvasSaved(projectId)
       if (cancelled) return
+      const stamp=graphStamp()
       const previewResult = await window.api.composite.upgradePreview({
         projectId,
         nodeId: String(shapeId),
@@ -131,7 +141,7 @@ export function CompositeUpgradeDialog({
         setResult({ key, preview: null, record: null, error: previewResult.error.message })
         return
       }
-      setResult({ key, preview: previewResult.data, record: record.data, error: '' })
+      setResult({ key, stamp, preview: previewResult.data, record: record.data, error: '' })
     })().catch((cause) => {
       if (!cancelled)
         setResult({
@@ -150,6 +160,9 @@ export function CompositeUpgradeDialog({
   const diffSummary = useMemo(() => {
     if (!impact) return []
     const lines: string[] = []
+    for(const change of impact.defaultChanged ?? [])
+      lines.push(`${change.portId}：${change.change==='removed'?'移除':change.change==='added'?'新增':'替换'}默认值`)
+    for(const group of impact.narrowedGroups ?? []) lines.push(`互斥输入：${group.portIds.join('、')}`)
     if (impact.addedInputs.length) lines.push(`新增输入：${impact.addedInputs.join('、')}`)
     if (impact.addedOutputs.length) lines.push(`新增输出：${impact.addedOutputs.join('、')}`)
     if (impact.removedInputs.length) lines.push(`移除输入：${impact.removedInputs.join('、')}`)
@@ -192,6 +205,20 @@ export function CompositeUpgradeDialog({
     setApplying(true)
     setApplyError('')
     const next: CompositeManifest = targetRecord.manifest
+    try {
+      const currentRecord = await window.api.composite.versionGet({capabilityId:next.capabilityId,version:next.version})
+      if(!currentRecord.ok || !currentRecord.data || targetRecord.contentHash !== currentRecord.data.contentHash ||
+         next.capabilityId !== currentRecord.data.manifest.capabilityId || next.version !== currentRecord.data.manifest.version ||
+         canonicalCompositeJson(next)!==canonicalCompositeJson(currentRecord.data.manifest) || active?.stamp !== graphStamp()) {
+        setApplyError('画布或目标版本已变化，请重新预检。')
+        setApplying(false)
+        return
+      }
+    } catch {
+      setApplyError('未能重新核对目标版本，未修改画布。')
+      setApplying(false)
+      return
+    }
     const latest = editor.getShape<NodeCardShape>(shapeId)
     if (!latest || latest.props.config !== shape.props.config || isCompositeBindingBusy(latest)) {
       setApplying(false)
@@ -231,15 +258,30 @@ export function CompositeUpgradeDialog({
       return
     }
     const mark = editor.markHistoryStoppingPoint('composite-upgrade')
+    let applied: NodeCardShape | undefined
+    let afterMark: number | undefined
     try {
       editor.updateShape({
         id: shapeId,
         type: 'node-card',
         ...planCompositeInstanceBinding(latest, next, targetRecord.contentHash)
       } as never)
+      applied = editor.getShape<NodeCardShape>(shapeId)
+      afterMark = editor.store?.history.get()
       await ensureCanvasSaved(projectId)
     } catch {
-      editor.bailToMark(mark)
+      if (afterMark === editor.store?.history.get()) {
+        editor.bailToMark(mark)
+      } else {
+        const observed = editor.getShape<NodeCardShape>(shapeId)
+        const restored = observed && applied && !isCompositeBindingBusy(observed)
+          ? rollbackOwnedBinding(latest, applied, observed) : null
+        if (!restored) {
+          setApplyError('升级保存失败；画布已被其他操作修改，未覆盖后续修改。请重新核对绑定。')
+          return
+        }
+        editor.store.put([restored])
+      }
       await ensureCanvasSaved(projectId).catch(() => undefined)
       setApplyError('升级未保存，已恢复画布中的原版本。请重试。')
       return

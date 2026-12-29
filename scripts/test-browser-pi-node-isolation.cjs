@@ -167,7 +167,7 @@ async function probe(browser, viewport) {
   const input = page.locator('textarea[aria-label="输入消息"]')
   const mode = async () =>
     (await page.getByRole('combobox', { name: '发送方式', exact: true }).innerText()).trim()
-  const attachment = page.getByLabel('已添加的附件').getByRole('button', { name: '预览附件 脚本甲的附件.txt' })
+  const attachment = page.getByLabel('已添加的附件').getByRole('button', {name:'预览附件 脚本甲的附件.txt', exact:true})
   const projection = async () =>
     page.evaluate(async () => {
       const qa = window.__piQa

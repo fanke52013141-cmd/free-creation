@@ -62,6 +62,7 @@ export interface CompositeRunRequest {
   instanceNodeId?: string
   signal?: CancelSignal
   onRemoteSubmission?: () => void
+  onKnownOutcome?: (code?: string) => void
   /** 调用方节点流的祖先上下文；顶层调用缺省。 */
   parentContext?: CompositeRunContext
   /** 已准入的 Agent Flow 命令运行号；普通画布运行无此字段。 */
@@ -139,7 +140,9 @@ export function serializeCompositeInputValues(
 ): Record<string, unknown> {
   return serializeCompositeInputEntries(
     [...inputs.entries()].flatMap(([portId, packets]) =>
-      packets.map(({ value }) => ({ portId, value }))
+      packets.map(({ value }) => ({ portId, value: 'mediaId' in value
+        ? {kind:'media', mediaId:value.mediaId}
+        : value }))
     )
   )
 }

@@ -1,4 +1,6 @@
-"""Run the local DBS-TIGER-DnR speech/music/effects separator."""
+// Keep the embedded worker in the module graph for both Vite and standalone esbuild.
+// It is passed as one argv item, never interpolated into a shell command.
+export const dbsDialogueScript = String.raw`"""Run the local DBS-TIGER-DnR speech/music/effects separator."""
 
 import os
 from pathlib import Path
@@ -8,14 +10,24 @@ root = Path(sys.argv[1])
 sys.path.insert(0, str(root / "packages"))
 os.environ["HF_HUB_OFFLINE"] = "1"
 
-import numpy as np
-import soundfile as sf
-import torch
-from dbs.engine import separate
-from dbs.models import DBSTIGER
+# Only local weights are supported. Check before importing the heavy runtime, and
+# expose a stable setup failure to both the read-only probe and the executor.
+if not (root / "model" / "config.json").is_file():
+    sys.exit("FC_DBS_MODEL_UNAVAILABLE")
+try:
+    import numpy as np
+    import soundfile as sf
+    import torch
+    from dbs.engine import separate
+    from dbs.models import DBSTIGER
+except (ImportError, OSError):
+    sys.exit("FC_DBS_RUNTIME_UNAVAILABLE")
 
 torch.set_num_threads(min(6, os.cpu_count() or 1))
-model = DBSTIGER.from_pretrained(str(root / "model"), local_files_only=True).eval()
+try:
+    model = DBSTIGER.from_pretrained(str(root / "model"), local_files_only=True).eval()
+except Exception:
+    sys.exit("FC_DBS_MODEL_UNAVAILABLE")
 if len(sys.argv) == 2:
     sys.exit(0)
 
@@ -39,3 +51,4 @@ if not all(len(stem) == len(audio) and np.isfinite(stem).all()
 sf.write(vocals_path, speech, rate, subtype="PCM_24")
 if backing_path:
     sf.write(backing_path[0], music + effects, rate, subtype="PCM_24")
+`

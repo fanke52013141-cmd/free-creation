@@ -1,3 +1,7 @@
+import { useEffect, useMemo, useState } from 'react'
+import { AgentFlowAssetRefSchema } from '@shared/agent-flow/node-contracts'
+import { matchesPinnedAsset } from '@shared/engine/output-visibility'
+import { readPinnedOutputs } from '@shared/engine/deterministic-projections'
 import { useEditor } from 'tldraw'
 import { readFlowAssetSnapshot } from './flow-asset-snapshot'
 import type { NodeCardShape } from './NodeCardShape'
@@ -22,7 +26,37 @@ export function FixedFlowAssetBody({
   const projectId = useAppStore((state) => state.currentProject?.id)
   const value = readFlowAssetSnapshot(shape)
   const guard = useClickGuard()
-  if (!value) return null
+  // A snapshot is a display cache, not proof that this project still owns the version.
+  const rawRef = shape.meta?.flowAssetRef
+  const rawPin = shape.meta?.pinnedOutput
+  const owner = shape.meta?.flowAssetProjectId
+  // Switching away and back creates a new read, even for the same version ID.
+  const request = useMemo(() => ({ projectId, rawRef, rawPin, owner }), [projectId, rawRef, rawPin, owner])
+  const [proof, setProof] = useState<{ request: typeof request; valid: boolean } | null>(null)
+  useEffect(() => {
+    const { projectId, rawRef, rawPin, owner } = request
+    if (!projectId || !rawRef || typeof rawRef !== 'string' || (owner && owner !== projectId)) return
+    let active = true
+    const settle = (valid: boolean): void => {
+      if (active) setProof({ request, valid })
+    }
+    void (async (): Promise<void> => {
+      try {
+        const ref = AgentFlowAssetRefSchema.parse(JSON.parse(rawRef))
+        const response = await window.api.readFlowAsset({ projectId, versionId: ref.versionId })
+        const pinned = readPinnedOutputs(rawPin)
+        settle(Boolean(response.ok && pinned && matchesPinnedAsset(projectId,ref,pinned,response.data)))
+      } catch { settle(false) }
+    })()
+    return () => { active = false }
+  }, [request])
+  const current = proof?.request === request
+  const rejected = !value || !projectId || (owner && owner !== projectId) || (current && !proof.valid)
+  if (!value || rejected || !current) return (
+    <div className="node-text fixed-flow-asset-body" role="status">
+      {rejected ? '固定版本不可用' : '正在核对固定版本'}
+    </div>
+  )
   if (value.kind === 'audio')
     return (
       <div className="node-media-wrap">

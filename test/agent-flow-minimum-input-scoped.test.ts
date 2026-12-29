@@ -140,6 +140,37 @@ describe('Independent scoped-v2 transport and renderer acceptance', () => {
     expect(f.observed.map((item) => item.grant.command.targetNodeId)).not.toContain(shapeId(sink))
   })
 
+  it.each(['all', 'any'] as const)('F03 %s routing cannot authorize an absent required field', async (joinPolicy) => {
+    const base = scopedGraph()
+    const later = 'qa-later'
+    const graph = {
+      ...base,
+      nodes: [
+        ...base.nodes.map((n) => n.nodeId === agent ? { ...n, joinPolicy } : n),
+        {
+          nodeId: later, title: later, kind: 'capability', capability: 'text-pass@1',
+          goal: 'deliver public fixture only', completion: 'fixed result', participation: 'autonomous',
+          scopedInputs: { selectors: [{
+            sourceStageKey: base.entry, sourcePortId: 'out-json', path: 'public',
+            consumer: { kind: 'tool', nodeId: later, targetPortId: 'in-value' }, required: true, as: 'text'
+          }], budgetBytes: 2048, requestBudgetBytes: 32768 }
+        }
+      ],
+      edges: [...base.edges,
+        { kind:'data',from:{nodeId:base.entry,portId:'out-json'},to:{nodeId:later,portId:'in-value'} },
+        { kind:'data',from:{nodeId:later,portId:'out-value'},to:{nodeId:agent,portId:'in-text'} }
+      ]
+    }
+    const f = await mount(graph, { scopedModel: sdk })
+    const blocked = await f.submit({ kind: 'json', data: { public: 'safe' } })
+      .then((r) => r.task.code, (err: { code: string }) => err.code)
+    expect(blocked).toBe('AGENT_EFFECTIVE_INPUT_BLOCKED')
+    const grants = f.observed.map((c) => c.grant.command.targetNodeId)
+    expect(grants.filter((id) => id === shapeId(later))).toHaveLength(joinPolicy === 'all' ? 1 : 0)
+    expect(grants.filter((id) => id === shapeId(internal) || id === shapeId(sink))).toHaveLength(0)
+    expect(f.requests).toHaveLength(0)
+  })
+
   it('data edge and owner must be explicit; no compile-time permission from downstream/control proximity', () => {
     const valid = (raw: unknown) => {
       const graph = FlowGraphSchema.safeParse(raw)

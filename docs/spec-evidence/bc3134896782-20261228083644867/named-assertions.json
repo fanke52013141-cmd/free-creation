@@ -1,0 +1,850 @@
+{
+  "kind": "canvasspec-named-assertion-projection@1",
+  "rawReportSha256": "2d037161aa557ce1c725fff64ea25581070393d0c2b1b2c55a5ad4c07dc2e8f7",
+  "scope": "named assertions only, not full test output or a desktop/external/human claim",
+  "success": true,
+  "startTime": 1798447006154,
+  "numTotalTests": 588,
+  "numPassedTests": 588,
+  "numFailedTests": 0,
+  "numPendingTests": 0,
+  "numTodoTests": 0,
+  "testResults": [
+    {
+      "name": "test/agent-flow-coordinator.test.ts",
+      "status": "passed",
+      "assertionCount": 119,
+      "passedCount": 119,
+      "assertionResults": [
+        {
+          "fullName": "C3.3 coordinator sequential handoff gives two isolated specialists minimum fixed inputs across autosave, publishes real handoff and completes only with receipts",
+          "status": "passed",
+          "duration": 100.51954600000136
+        },
+        {
+          "fullName": "C3.3 coordinator sequential handoff does not repeat completed specialists while a collaborative child waits for a human",
+          "status": "passed",
+          "duration": 144.0736029999989
+        },
+        {
+          "fullName": "O4-P3 graph mode execution（声明式图路由，mock 模型） restores the frozen XOR receiver route after a real database close/reopen and a lost publication",
+          "status": "passed",
+          "duration": 111.30901499999891
+        }
+      ]
+    },
+    {
+      "name": "test/agent-flow-human-edited-output.test.ts",
+      "status": "passed",
+      "assertionCount": 13,
+      "passedCount": 13,
+      "assertionResults": [
+        {
+          "fullName": "Agent Flow human-edited fixed delivery resolves the exact event again after a real SQLite reopen; conflicting authorization or content fails closed",
+          "status": "passed",
+          "duration": 47.41129099999989
+        }
+      ]
+    },
+    {
+      "name": "test/agent-flow-human-gate-acceptance.test.ts",
+      "status": "passed",
+      "assertionCount": 13,
+      "passedCount": 13,
+      "assertionResults": [
+        {
+          "fullName": "H07 durable formal synthetic decision survives SQLite close/reopen and is consumed once",
+          "status": "passed",
+          "duration": 191.41492899999957
+        },
+        {
+          "fullName": "F10 fixed node humanRole determines the durable synthetic decision actor after canvas and SQLite reopen",
+          "status": "passed",
+          "duration": 248.9448000000002
+        }
+      ]
+    },
+    {
+      "name": "test/agent-flow-native-parallel-script.test.ts",
+      "status": "passed",
+      "assertionCount": 2,
+      "passedCount": 2,
+      "assertionResults": [
+        {
+          "fullName": "two native-script specialists await each other and the durable first task (forward)",
+          "status": "passed",
+          "duration": 572.8962849999998
+        },
+        {
+          "fullName": "two native-script specialists await each other and the durable first task (reverse)",
+          "status": "passed",
+          "duration": 277.6687189999998
+        }
+      ]
+    },
+    {
+      "name": "test/agent-flow-native-publication-route.test.ts",
+      "status": "passed",
+      "assertionCount": 10,
+      "passedCount": 10,
+      "assertionResults": [
+        {
+          "fullName": "publication of a previously dispatched specialist at a conditional join freezes only receiver wires in scene order; rejects swapped wires and changed explicit order",
+          "status": "passed",
+          "duration": 2.500415999999859
+        },
+        {
+          "fullName": "publication of a previously dispatched specialist at a conditional join uses only the admitted incoming edge to replay and publish the same completed task",
+          "status": "passed",
+          "duration": 15.144284000000425
+        }
+      ]
+    },
+    {
+      "name": "test/agent-flow-native-round-script.test.ts",
+      "status": "passed",
+      "assertionCount": 2,
+      "passedCount": 2,
+      "assertionResults": [
+        {
+          "fullName": "E6 genuine first-round skip, second-round distinct command and on-disk image provenance: owned",
+          "status": "passed",
+          "duration": 241.22798999999986
+        },
+        {
+          "fullName": "E6 genuine first-round skip, second-round distinct command and on-disk image provenance: foreign",
+          "status": "passed",
+          "duration": 139.01308199999994
+        }
+      ]
+    },
+    {
+      "name": "test/agent-flow-review.test.ts",
+      "status": "passed",
+      "assertionCount": 27,
+      "passedCount": 27,
+      "assertionResults": [
+        {
+          "fullName": "fixed-version AI review and bounded manual rework reviews a specialist projection by the exact originating asset, never by a same-value alias: current",
+          "status": "passed",
+          "duration": 24.52043999999978
+        },
+        {
+          "fullName": "fixed-version AI review and bounded manual rework reviews a specialist projection by the exact originating asset, never by a same-value alias: uncommitted",
+          "status": "passed",
+          "duration": 30.065317999999934
+        },
+        {
+          "fullName": "fixed-version AI review and bounded manual rework reviews a specialist projection by the exact originating asset, never by a same-value alias: changed-body",
+          "status": "passed",
+          "duration": 25.338056999999935
+        },
+        {
+          "fullName": "fixed-version AI review and bounded manual rework reviews a specialist projection by the exact originating asset, never by a same-value alias: substituted-ref",
+          "status": "passed",
+          "duration": 21.05787599999985
+        },
+        {
+          "fullName": "fixed-version AI review and bounded manual rework reviews a specialist projection by the exact originating asset, never by a same-value alias: wrong-task",
+          "status": "passed",
+          "duration": 51.540910999999596
+        },
+        {
+          "fullName": "fixed-version AI review and bounded manual rework binds an Agent review port only to identifiable originals without silently aliasing: markdown",
+          "status": "passed",
+          "duration": 28.05157599999984
+        },
+        {
+          "fullName": "fixed-version AI review and bounded manual rework binds an Agent review port only to identifiable originals without silently aliasing: ambiguous",
+          "status": "passed",
+          "duration": 20.61031899999989
+        },
+        {
+          "fullName": "fixed-version AI review and bounded manual rework binds an Agent review port only to identifiable originals without silently aliasing: distinct-ports",
+          "status": "passed",
+          "duration": 20.559882000000016
+        },
+        {
+          "fullName": "independent: public canvas asset receipt cannot pre-claim the exact immutable specialist review origin",
+          "status": "passed",
+          "duration": 20.811161999999968
+        }
+      ]
+    },
+    {
+      "name": "test/agent-flow-scoped-exits.test.ts",
+      "status": "passed",
+      "assertionCount": 6,
+      "passedCount": 6,
+      "assertionResults": [
+        {
+          "fullName": "scoped-v2 business exits skips only officially skipped exits, deduplicates one version, rejects stale, internal and incomplete receipts",
+          "status": "passed",
+          "duration": 179.04986000000008
+        }
+      ]
+    },
+    {
+      "name": "test/agent-flow-short-ad-acceptance.test.ts",
+      "status": "passed",
+      "assertionCount": 15,
+      "passedCount": 15,
+      "assertionResults": [
+        {
+          "fullName": "repairs a rejected character only; committed set and prop siblings each execute once",
+          "status": "passed",
+          "duration": 748.2144150000004
+        }
+      ]
+    },
+    {
+      "name": "test/c4-combined-recovery.test.ts",
+      "status": "passed",
+      "assertionCount": 6,
+      "passedCount": 6,
+      "assertionResults": [
+        {
+          "fullName": "C4 combined failure acceptance unknown + stopped prepared + save promoted crash + concurrent resume retains one result and editable snapshot",
+          "status": "passed",
+          "duration": 13363.874862999997
+        },
+        {
+          "fullName": "C4 combined failure acceptance unknown + stopped prepared + save tmp crash + concurrent resume retains one result and editable snapshot",
+          "status": "passed",
+          "duration": 11090.249231000002
+        },
+        {
+          "fullName": "C4 combined failure acceptance unknown + stopped prepared + save transaction crash + concurrent resume retains one result and editable snapshot",
+          "status": "passed",
+          "duration": 11756.146829999998
+        }
+      ]
+    },
+    {
+      "name": "test/chat-merge-retry-wire.test.ts",
+      "status": "passed",
+      "assertionCount": 2,
+      "passedCount": 2,
+      "assertionResults": [
+        {
+          "fullName": "merged legacy vision and no hidden POST retry (Pi: false)",
+          "status": "passed",
+          "duration": 343.0673740000002
+        },
+        {
+          "fullName": "merged legacy vision and no hidden POST retry (Pi: true)",
+          "status": "passed",
+          "duration": 553.028483
+        }
+      ]
+    },
+    {
+      "name": "test/cli-image-gateway-receipts.test.ts",
+      "status": "passed",
+      "assertionCount": 18,
+      "passedCount": 18,
+      "assertionResults": [
+        {
+          "fullName": "CLI generation: public gateway, SQLite receipts, raster validation and real project files original-only recovery never invokes a new dreamina submission",
+          "status": "passed",
+          "duration": 9.14135400000032
+        },
+        {
+          "fullName": "CLI generation: public gateway, SQLite receipts, raster validation and real project files original-only recovery never invokes a new vidu submission",
+          "status": "passed",
+          "duration": 8.287920000000213
+        },
+        {
+          "fullName": "CLI generation: public gateway, SQLite receipts, raster validation and real project files two-image original-only recovery uses two POSTs total, exact disk SQLite reopen, and two real PNG files over loopback HTTP",
+          "status": "passed",
+          "duration": 7603.671700000001
+        }
+      ]
+    },
+    {
+      "name": "test/clip-range-roundtrip.test.ts",
+      "status": "passed",
+      "assertionCount": 3,
+      "passedCount": 3,
+      "assertionResults": [
+        {
+          "fullName": "N01 explicit run B cannot expose audio, video, or a list from earlier A; a complete current batch is the adjacent positive",
+          "status": "passed",
+          "duration": 1.9609620000001087
+        }
+      ]
+    },
+    {
+      "name": "test/composite-agent-upgrade-save.test.ts",
+      "status": "passed",
+      "assertionCount": 3,
+      "passedCount": 3,
+      "assertionResults": [
+        {
+          "fullName": "V07 stand-alone external binding save fails-during-title-edit: pinned result & history protected",
+          "status": "passed",
+          "duration": 9.75604999999996
+        },
+        {
+          "fullName": "V07 stand-alone external binding save fails: pinned result & history protected",
+          "status": "passed",
+          "duration": 71.71327999999994
+        },
+        {
+          "fullName": "V07 stand-alone external binding save succeeds: pinned result & history protected",
+          "status": "passed",
+          "duration": 8.645246000000043
+        }
+      ]
+    },
+    {
+      "name": "test/composite-binding-scoped-rollback.test.ts",
+      "status": "passed",
+      "assertionCount": 2,
+      "passedCount": 2,
+      "assertionResults": [
+        {
+          "fullName": "V07 rollback after concurrent editing refuses to overwrite a replacement binding or refreshed output with stale data",
+          "status": "passed",
+          "duration": 0.21974599999998645
+        },
+        {
+          "fullName": "V07 rollback after concurrent editing restores only changed binding fields, preserves later shape movement, title, metadata and deleted unrelated annotations",
+          "status": "passed",
+          "duration": 1.55318299999999
+        }
+      ]
+    },
+    {
+      "name": "test/composite-concurrency.test.ts",
+      "status": "passed",
+      "assertionCount": 28,
+      "passedCount": 28,
+      "assertionResults": [
+        {
+          "fullName": "S03/S04: 先收敛并行模型，再开放人工等待；续跑恢复有序多值，已提交模型不重复",
+          "status": "passed",
+          "duration": 327.23089100000016
+        },
+        {
+          "fullName": "V2 recovery relocation denies changed-value before new internal steps or provider calls",
+          "status": "passed",
+          "duration": 46.676666999999725
+        }
+      ]
+    },
+    {
+      "name": "test/composite-dispatch-regression.test.ts",
+      "status": "passed",
+      "assertionCount": 21,
+      "passedCount": 21,
+      "assertionResults": [
+        {
+          "fullName": "F15 parent Agent Flow resumes its waiting composite once, denies standalone and stale revisions, and never reruns completed work",
+          "status": "passed",
+          "duration": 196.26115300000038
+        }
+      ]
+    },
+    {
+      "name": "test/composite-effective-input-v2-foundation.test.ts",
+      "status": "passed",
+      "assertionCount": 22,
+      "passedCount": 22,
+      "assertionResults": [
+        {
+          "fullName": "I01-I05 fixed real node inputs exclusive packet count rejects zero/two; repeated ASR instances each count one independently",
+          "status": "passed",
+          "duration": 1.2430049999999255
+        },
+        {
+          "fullName": "I01-I05 fixed real node inputs current ASR catalog exposes only actual grouped ports through explicit opt-in",
+          "status": "passed",
+          "duration": 4.026190000000042
+        }
+      ]
+    },
+    {
+      "name": "test/composite-manifest.test.ts",
+      "status": "passed",
+      "assertionCount": 18,
+      "passedCount": 18,
+      "assertionResults": [
+        {
+          "fullName": "组合能力 manifest（P1 契约） 按媒体 MIME 判断固定输入能否满足必填端口：真实资产源与真实处理端口",
+          "status": "passed",
+          "duration": 2.7263309999998455
+        },
+        {
+          "fullName": "组合能力 manifest（P1 契约） 同 MIME 不能让伪造的处理卡端口抵消必填缺口（旧 MIME 测试反例应保留）",
+          "status": "passed",
+          "duration": 0.5738699999997152
+        }
+      ]
+    },
+    {
+      "name": "test/composite-public-boundary.test.ts",
+      "status": "passed",
+      "assertionCount": 60,
+      "passedCount": 60,
+      "assertionResults": [
+        {
+          "fullName": "O04 isolated failed JSON step never delivers the authored document, with adjacent valid input and restart controls",
+          "status": "passed",
+          "duration": 54.01811000000089
+        },
+        {
+          "fullName": "NF-4.4 nested historical fixed proof derives only actual registered JSON/child ports; current version may not replace it",
+          "status": "passed",
+          "duration": 109.48063400000137
+        },
+        {
+          "fullName": "NF-4.4 historical recovery refuses bad-digest in isolated and external execution before any step",
+          "status": "passed",
+          "duration": 37.927520999999615
+        },
+        {
+          "fullName": "V07 async persistence rejects a late running owner, keeps old binding + edge + ledger across reopen",
+          "status": "passed",
+          "duration": 36.30040000000008
+        },
+        {
+          "fullName": "V07 async persistence rejects a late waiting-input owner, keeps old binding + edge + ledger across reopen",
+          "status": "passed",
+          "duration": 67.14510300000074
+        },
+        {
+          "fullName": "V07 async save fault, stale revision and successful re-open preserve historical result + actual asset + wire",
+          "status": "passed",
+          "duration": 50.98497700000007
+        },
+        {
+          "fullName": "V07 durable claim during asynchronous file write leaves the old graph and SQLite revision after reopen",
+          "status": "passed",
+          "duration": 39.76024899999902
+        },
+        {
+          "fullName": "V07 late running ownership denies the actual upgrade admission callback before commit",
+          "status": "passed",
+          "duration": 35.449392000000444
+        },
+        {
+          "fullName": "V07 late waiting-input ownership denies the actual upgrade admission callback before commit",
+          "status": "passed",
+          "duration": 38.62402300000031
+        },
+        {
+          "fullName": "V07 rejects stale top-level canvas runStart after a committed binding replacement; the current version still runs",
+          "status": "passed",
+          "duration": 35.34343499999886
+        },
+        {
+          "fullName": "V07 sync persistence rejects a late running owner, keeps old binding + edge + ledger across reopen",
+          "status": "passed",
+          "duration": 44.426242999999886
+        },
+        {
+          "fullName": "V07 sync persistence rejects a late waiting-input owner, keeps old binding + edge + ledger across reopen",
+          "status": "passed",
+          "duration": 30.5459809999993
+        },
+        {
+          "fullName": "V07 sync save fault, stale revision and successful re-open preserve historical result + actual asset + wire",
+          "status": "passed",
+          "duration": 40.0162650000002
+        },
+        {
+          "fullName": "V07 background canvas runs its own pinned version without saving the unrelated active project",
+          "status": "passed",
+          "duration": 66.21494699999857
+        }
+      ]
+    },
+    {
+      "name": "test/flow-professional-delivery.test.ts",
+      "status": "passed",
+      "assertionCount": 6,
+      "passedCount": 6,
+      "assertionResults": [
+        {
+          "fullName": "professional deliveries from persisted host evidence legacy professional review accepts only an origin-bound host receipt, never a preclaimed or stale alias",
+          "status": "passed",
+          "duration": 49.98565800000006
+        },
+        {
+          "fullName": "professional deliveries from persisted host evidence requires the exact persisted review job and renderer projection, not a cached verdict or equal bytes",
+          "status": "passed",
+          "duration": 50.10848499999997
+        }
+      ]
+    },
+    {
+      "name": "test/flow-transfer.test.ts",
+      "status": "passed",
+      "assertionCount": 33,
+      "passedCount": 33,
+      "assertionResults": [
+        {
+          "fullName": "portable immutable Flow assets and graph references round trips fixed image bytes, ports, snapshot and result with fresh media/version identities",
+          "status": "passed",
+          "duration": 54.51323900000011
+        },
+        {
+          "fullName": "portable immutable Flow assets and graph references round trips fixed video bytes, ports, snapshot and result with fresh media/version identities",
+          "status": "passed",
+          "duration": 72.47645799999987
+        },
+        {
+          "fullName": "portable immutable Flow assets and graph references round trips fixed audio bytes, ports, snapshot and result with fresh media/version identities",
+          "status": "passed",
+          "duration": 118.37307899999996
+        },
+        {
+          "fullName": "portable immutable Flow assets and graph references does not legitimize a fixed card that declares a different project owner",
+          "status": "passed",
+          "duration": 34.544680999999855
+        },
+        {
+          "fullName": "portable immutable Flow assets and graph references binds a legacy fixed card without an owner only after validating its bundled version",
+          "status": "passed",
+          "duration": 34.412663000000066
+        }
+      ]
+    },
+    {
+      "name": "test/independent-v2-saved-output-alias.test.ts",
+      "status": "passed",
+      "assertionCount": 5,
+      "passedCount": 5,
+      "assertionResults": [
+        {
+          "fullName": "O/H saved-card foreign-pin: preview is read-only, commit cannot resolve the wrong formal output",
+          "status": "passed",
+          "duration": 90.30250999999998
+        }
+      ]
+    },
+    {
+      "name": "test/node-scrollbars.test.ts",
+      "status": "passed",
+      "assertionCount": 2,
+      "passedCount": 2,
+      "assertionResults": [
+        {
+          "fullName": "全局隐藏滚动条规则 应用入口加载公共规则，未来区域自动继承",
+          "status": "passed",
+          "duration": 2.2419360000000097
+        },
+        {
+          "fullName": "全局隐藏滚动条规则 保留 overflow 和交互，不再创建可见阅读滑块",
+          "status": "passed",
+          "duration": 0.5789990000000103
+        }
+      ]
+    },
+    {
+      "name": "test/observability/diagnostics-storage.test.ts",
+      "status": "passed",
+      "assertionCount": 26,
+      "passedCount": 26,
+      "assertionResults": [
+        {
+          "fullName": "分片 writer（L02） 写入 JSONL、按大小轮转、读取可跳过尾部坏行",
+          "status": "passed",
+          "duration": 1.4274820000000545
+        },
+        {
+          "fullName": "分片 writer（L02） 拒写故障进入降级并计数；恢复后继续写入",
+          "status": "passed",
+          "duration": 1.2693960000000288
+        },
+        {
+          "fullName": "诊断服务端到端（L02） renderer 上游未确认时即使 main 队列落盘也保留未完整会话标记",
+          "status": "passed",
+          "duration": 1.5586720000000014
+        },
+        {
+          "fullName": "L05 诊断包导出 Agent failed diagnostic bundle preserves safe task context while excluding private prompt and credentials",
+          "status": "passed",
+          "duration": 19.671565999999984
+        }
+      ]
+    },
+    {
+      "name": "test/observability/schema.test.ts",
+      "status": "passed",
+      "assertionCount": 11,
+      "passedCount": 11,
+      "assertionResults": [
+        {
+          "fullName": "事件注册表与 producer 构造 注册表内每个事件都有 family/owner/attributes 定义，event 名不带动态值",
+          "status": "passed",
+          "duration": 26.20040700000004
+        },
+        {
+          "fullName": "事件注册表与 producer 构造 attributes 白名单之外的字段被丢弃并计数，不记录原值",
+          "status": "passed",
+          "duration": 1.7779780000000187
+        },
+        {
+          "fullName": "事件注册表与 producer 构造 message 中的密钥/Bearer/私有值在构造期被脱敏（最后一道防线）",
+          "status": "passed",
+          "duration": 0.24833300000000236
+        }
+      ]
+    },
+    {
+      "name": "test/project-save-crash-recovery.test.ts",
+      "status": "passed",
+      "assertionCount": 12,
+      "passedCount": 12,
+      "assertionResults": [
+        {
+          "fullName": "C4 main project save hard termination V07 fixed binding at binding-committed exposes only the committed revision to a live reader and after process death",
+          "status": "passed",
+          "duration": 2066.352311999999
+        },
+        {
+          "fullName": "C4 main project save hard termination V07 fixed binding at binding-promoted exposes only the committed revision to a live reader and after process death",
+          "status": "passed",
+          "duration": 1415.2856820000015
+        }
+      ]
+    },
+    {
+      "name": "test/provider-original-receipts.test.ts",
+      "status": "passed",
+      "assertionCount": 26,
+      "passedCount": 26,
+      "assertionResults": [
+        {
+          "fullName": "explicit original-only image receipt recovery actual loopback HTTP: restart then original GET; failed remote task does not authorize another POST or imply a refund",
+          "status": "passed",
+          "duration": 5063.917967
+        },
+        {
+          "fullName": "explicit original-only image receipt recovery never sends a second POST after a lost acknowledgement, or falls back to sync generation",
+          "status": "passed",
+          "duration": 1.7126140000000305
+        },
+        {
+          "fullName": "explicit original-only image receipt recovery ordinary or recovery call rejects same receipt ID with corrupt kind before any request",
+          "status": "passed",
+          "duration": 2.3429499999999734
+        },
+        {
+          "fullName": "explicit original-only image receipt recovery ordinary or recovery call rejects same receipt ID with corrupt model_id before any request",
+          "status": "passed",
+          "duration": 2.264472000000069
+        },
+        {
+          "fullName": "explicit original-only image receipt recovery ordinary or recovery call rejects same receipt ID with corrupt node_id before any request",
+          "status": "passed",
+          "duration": 14.528185000000121
+        },
+        {
+          "fullName": "explicit original-only image receipt recovery ordinary or recovery call rejects same receipt ID with corrupt project_id before any request",
+          "status": "passed",
+          "duration": 2.5306960000000345
+        },
+        {
+          "fullName": "explicit original-only image receipt recovery ordinary or recovery call rejects same receipt ID with corrupt provider_id before any request",
+          "status": "passed",
+          "duration": 6.466615999999931
+        },
+        {
+          "fullName": "explicit original-only image receipt recovery reads the completed first image and queries only the original second image after SQLite reopen",
+          "status": "passed",
+          "duration": 9.390195999999833
+        },
+        {
+          "fullName": "explicit original-only image receipt recovery rejects a mismatched explicit task ID in a terminal submission; recovery queries the original order only",
+          "status": "passed",
+          "duration": 3.4373250000001008
+        },
+        {
+          "fullName": "explicit original-only image receipt recovery rejects a mismatched explicit taskId nested inside a result array, keeps original receipt and accepts ordinary image ID",
+          "status": "passed",
+          "duration": 3.009845999999925
+        },
+        {
+          "fullName": "explicit original-only image receipt recovery rejects a mismatched explicit task_id nested inside a result array, keeps original receipt and accepts ordinary image ID",
+          "status": "passed",
+          "duration": 6.99127099999987
+        },
+        {
+          "fullName": "explicit original-only image receipt recovery requires the exact persisted request, denies missing/mismatched/unknown rows and recovers by original GET only after reopen",
+          "status": "passed",
+          "duration": 10.23534799999993
+        }
+      ]
+    },
+    {
+      "name": "test/retry-admission-wire.test.ts",
+      "status": "passed",
+      "assertionCount": 3,
+      "passedCount": 3,
+      "assertionResults": [
+        {
+          "fullName": "sends trusted local evidence only from real pre-dispatch admission: trust-local-refusal",
+          "status": "passed",
+          "duration": 713.5683730000003
+        }
+      ]
+    },
+    {
+      "name": "test/retry-independent-card-grant.test.ts",
+      "status": "passed",
+      "assertionCount": 7,
+      "passedCount": 7,
+      "assertionResults": [
+        {
+          "fullName": "limits the extra-purchase prompt to the actual interactive single card: admission-denied",
+          "status": "passed",
+          "duration": 3.177161999999953
+        }
+      ]
+    },
+    {
+      "name": "test/retry-persisted-command.test.ts",
+      "status": "passed",
+      "assertionCount": 6,
+      "passedCount": 6,
+      "assertionResults": [
+        {
+          "fullName": "persists the original bridge receipt through real SQL reopen: host-ack-lost",
+          "status": "passed",
+          "duration": 59.346997999999985
+        }
+      ]
+    },
+    {
+      "name": "test/retry-persisted-composite.test.ts",
+      "status": "passed",
+      "assertionCount": 7,
+      "passedCount": 7,
+      "assertionResults": [
+        {
+          "fullName": "runs through SQL-backed composite and checks original receipt without repurchasing: direct-unproven-ports",
+          "status": "passed",
+          "duration": 32.921490000000176
+        }
+      ]
+    },
+    {
+      "name": "test/retry-reopened-ordinary.test.ts",
+      "status": "passed",
+      "assertionCount": 4,
+      "passedCount": 4,
+      "assertionResults": [
+        {
+          "fullName": "does not resubmit a paid item after saving and reopening the real graph executor: loop-unknown",
+          "status": "passed",
+          "duration": 17.859542000000147
+        }
+      ]
+    },
+    {
+      "name": "test/scheduler-concurrency.test.ts",
+      "status": "passed",
+      "assertionCount": 39,
+      "passedCount": 39,
+      "assertionResults": [
+        {
+          "fullName": "S06/S07 batch: completed first image then GENERATION_REJECTED preserves the correct recovery boundary",
+          "status": "passed",
+          "duration": 5.230793999999605
+        },
+        {
+          "fullName": "S06/S07 batch: completed first image then TASK_OUTCOME_UNKNOWN preserves the correct recovery boundary",
+          "status": "passed",
+          "duration": 6.095225000000028
+        },
+        {
+          "fullName": "S06/S07 batch: completed first image then TASK_RECOVERABLE preserves the correct recovery boundary",
+          "status": "passed",
+          "duration": 9.396972000000005
+        },
+        {
+          "fullName": "S06/S07: TASK_RECOVERABLE corrupt，显式恢复只执行未完成的后缀",
+          "status": "passed",
+          "duration": 7.922221999999692
+        },
+        {
+          "fullName": "S06/S07: TASK_RECOVERABLE valid，显式恢复只执行未完成的后缀",
+          "status": "passed",
+          "duration": 11.168798000000152
+        }
+      ]
+    },
+    {
+      "name": "test/text-merge-accumulation.test.ts",
+      "status": "passed",
+      "assertionCount": 3,
+      "passedCount": 3,
+      "assertionResults": [
+        {
+          "fullName": "文本节点：结果只落运行记录，不改写正文（D-01 终版） 普通运行不触碰正文，合并结果进 nodeResult（含 runId）",
+          "status": "passed",
+          "duration": 2.1830549999999675
+        }
+      ]
+    },
+    {
+      "name": "test/v2-adoption-preview-ui.test.tsx",
+      "status": "passed",
+      "assertionCount": 2,
+      "passedCount": 2,
+      "assertionResults": [
+        {
+          "fullName": "H09 complete candidates, exact version, Escape cancels only review",
+          "status": "passed",
+          "duration": 43.72149300000001
+        },
+        {
+          "fullName": "H05 image load error never enables adoption",
+          "status": "passed",
+          "duration": 10.975461999999993
+        }
+      ]
+    },
+    {
+      "name": "test/video-clay-config.test.ts",
+      "status": "passed",
+      "assertionCount": 6,
+      "passedCount": 6,
+      "assertionResults": [
+        {
+          "fullName": "白模渲染配置与历史复跑 显式新配置使用标准 v2，空/损坏旧配置不静默升级",
+          "status": "passed",
+          "duration": 2.3393839999999955
+        },
+        {
+          "fullName": "白模渲染配置与历史复跑 旧版本及无版本存量参数继续走原渲染，不修改输出尺寸与光源",
+          "status": "passed",
+          "duration": 0.5292039999999929
+        },
+        {
+          "fullName": "白模渲染配置与历史复跑 拒绝空值与错误类型，限制参数范围",
+          "status": "passed",
+          "duration": 0.2348180000000184
+        },
+        {
+          "fullName": "白模渲染配置与历史复跑 soft 预设修改后稳定序列化与恢复",
+          "status": "passed",
+          "duration": 0.3087510000000293
+        },
+        {
+          "fullName": "白模渲染配置与历史复跑 studio 预设修改后稳定序列化与恢复",
+          "status": "passed",
+          "duration": 0.13589099999995824
+        },
+        {
+          "fullName": "白模渲染配置与历史复跑 structure 预设修改后稳定序列化与恢复",
+          "status": "passed",
+          "duration": 0.17094900000000735
+        }
+      ]
+    }
+  ]
+}

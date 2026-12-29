@@ -37,10 +37,10 @@ MCP 工具对应 `skill_install`、`skill_list`、`chat_skill_list`、`chat_skil
 - `npm run verify:agent-access`：机器契约已更新为25项；受保护源码另有并行修改，因此全局影响哈希检查仍阻断。只更新本轮实际审查的五个文件哈希，不替其他工作宣告通过。
 - 不调用收费供应商，不执行 Skill 脚本。日志脱敏断言包括技能正文、源路径、聊天记录不进入事件；复用既有 agent.access 与 skill.library 日志，没有新增日志协议。
 
-## 对话下游交付版本
+## 对话下游输出
 
-默认取活动会话最近已完成回复，不把自动更新视为人工采用。GUI 的「固定为下游输出」和「恢复自动输出」与 CLI/MCP 共用会话操作：
+默认输出当前会话最新的完整回复；工具过程、用户消息或流式残片不会成为输出。若需保持某个已完成回复，在「对话设置 → 下游输出」中选择该条消息（不在每条消息旁放按钮）。其他会话仍使用自己的选择。关闭工作台、重开项目或编辑历史不改写独立快照。
 
-1. 保存后调用 `chat.read` 取得活动会话 ID、其 `updatedAt`、图版本和可选 `delivery` 元数据（版本与会话 ID，不含正文）。调用 `chat.messages` 读取对应会话；仅来源会话可读固定正文，不存在的会话不能回退到其他会话。
-2. 使用已有 `graph.patch` 的 `chat.patch` 操作提交 `{"action":"chat.delivery.pin","sessionId":"…","index":1,"expectedUpdatedAt":123,"expectedVersion":null}`。索引为会话内从零起算的绝对消息序号，非助手序号。首次无固定版本用 null，替换时传当前版本 UUID。只能引用当前会话已完成、有正文的助手消息，不接受传入替代正文。
-3. 使用 `{"action":"chat.delivery.release","versionId":"当前版本 UUID"}` 解除。旧版本、已变化会话或不可交付消息返回 `CHAT_DELIVERY_STALE_OR_UNAVAILABLE`；删除固定来源会话返回 `CHAT_DELIVERY_IN_USE`。按原准入、版本与幂等要求提交，不触发模型调用。
+1. 保存画布，调用 `chat.read`。从活动会话条目读取 `id`、`updatedAt` 和可选 `outputPolicy.versionId`，并读取图版本。目录不含回复正文。对该会话调用 `chat.messages` 可读消息和这份会话自己的固定快照。
+2. 通过 `graph.patch` 的 `chat.patch` 子项提交 `{"action":"chat.output.freeze","sessionId":"s","index":1,"expectedUpdatedAt":123,"expectedVersion":null}`。索引从零起算，包括用户消息。无输出版本时填 null；已冻结或恢复过自动输出时填目录返回的当前版本。请求只引用已有回复，不能提供替代文字。
+3. 用 `{"action":"chat.output.auto","sessionId":"s","expectedVersion":"当前版本 UUID"}` 恢复自动。过期、串会话、无可用回复返回 `CHAT_OUTPUT_STALE_OR_UNAVAILABLE`；删除仍冻结的会话返回 `CHAT_OUTPUT_IN_USE`。与其他局部编辑一样需要图版本和幂等键，不调用模型。旧 `chat.delivery.pin/release` 不可用；旧项目的 `delivery/deliveryVersion` 不会变成新版本。

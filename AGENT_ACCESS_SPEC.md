@@ -1,10 +1,10 @@
 # 本地外部 Agent 接入规范
 
 > status: active
-> last-verified: 2026-12-16
-> baseline-commit: a9be61f
-> verification-evidence: [本地外部接入现行入口与证据](docs/local-agent-access/README.md)
-> verification-scope: 基线及本版 Agent Flow 接口增量、开发阶段专项证据；不代表原生传输、安装包、正式授权或付费供应商全链路通过
+> last-verified: 2026-12-29
+> baseline-commit: 7bd85f6fcac3c97f111c35601c3564f141177ee8
+> verification-evidence: [当前候选具名断言及缺口索引](docs/spec-inventory.json)（旧凭据见索引 legacy）
+> verification-scope: 既有具名外部接入增量和同进程服务单元；仅当前候选具名单元/同进程回归，其余范围开放（见证据索引 gaps）。
 
 本规范定义本地外部接入的协议和安全边界；[三入口一致性规范](AGENT_PARITY_SPEC.md) 定义必须同步维护和验收的业务范围，两者不替代[调用指南](docs/local-agent-access/EXTERNAL_AGENT_SKILL.md)。
 - **运行时**：在目标应用实例以 `capability.list` 发现 Registry 操作，`node.type.list` / `node.type.get` 查节点契约；开通、在线、授权、已发布版本和依赖由实际调用校验。
@@ -200,6 +200,8 @@ CLI/MCP 的业务信封为 `AccessResponse`：`apiVersion / requestId / traceId 
 - 启动、确认或续跑丢失响应，先核对原意图和原回执；`historicalReplay` 是历史读取，不是当前任务完成。具体授权、证据和恢复边界见 [Agent Flow 规范](docs/AGENT_FLOW_SPEC.md) §9–17。
 
 ## 7. 节点与产物一致性
+
+`output.get` 读取的是**已保存的指定项目和图修订**，不能拿另一项目的同名节点、未保存 UI 或历史成功当成本次交付。GUI 与 CLI/MCP 使用同一输出来源判断；可选端口本次确未产出，与过期、失败、取消、未运行不同。它是只读操作，无输出时返回空列表（未登记通用投影的类型返回 `UNSUPPORTED_CONTRACT`）。聊天历史走 `chat.read` / `chat.messages`。授权 Flow 的固定命令交接只在它自己的任务、租约和不可变版本证据内有效，不能据此回填公开画布输出。
 
 任何类型开放执行前，必须验证以下完整路径，而不是仅测调用返回成功：
 

@@ -123,7 +123,7 @@ function fixture(
     },
     publish: (decision: unknown) => {
       store.review.meta.nodeResult = JSON.stringify(decision)
-      store.review.meta.nodeRun = { runId: 'r', status: 'success', startedAt: 0, inputs: [] }
+      store.review.meta.nodeRun = { runId: 'r', status: 'success', startedAt: 0, inputs: {} }
     }
   }
 }

@@ -1141,6 +1141,25 @@ describe('ENG-02/06/07/10: recovery and incremental checkpoints', () => {
     expect(send).toHaveBeenCalledTimes(1)
   })
 
+  it.each(['resume', 'failed', 'changed'] as const)('does not buy another reply for a completed-invalid chat item after reopening %s', async runMode => {
+    const list = [{ id:'a' }]
+    let sends = 0
+    const send = async (request: any) => {
+      request.onRemoteSubmission(); sends++
+      throw Object.assign(new Error('invalid validated output'), { completedInvalid:true })
+    }
+    const first = makeCtx({list, text:'{"onFailure":"retry","maxRetries":2}', runSubflow:send})
+    await iterateExecutor(first.ctx)
+    expect(sends).toBe(1)
+    const checkpoint = JSON.parse(JSON.stringify(first.result.value!))
+    for (const input of [list, [{id:'a', amended:true}], [{id:'a'},{id:'a'}]]) {
+      const next = makeCtx({list:input, text:JSON.stringify({runMode}), previousResult:checkpoint, runSubflow:send})
+      expect((await iterateExecutor(next.ctx)).status).toBe('failed')
+      expect(sends).toBe(1)
+    }
+    expect(parseIterateResult(checkpoint)!.items[0]).toMatchObject({completedInvalid:true, status:'failed'})
+  })
+
   it('carries partial packets only within a compatible retry and never publishes them as outputs', async () => {
     const list = [{ id: 'a' }]
     const partial = packet('paid-step')

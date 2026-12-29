@@ -1,3 +1,4 @@
+import { FlowAssetStore } from '../agent-flow/asset-store'
 import { FlowSkillStore } from '../agent-flow/skill-store'
 import { accessSkillAgent, chatNodeAgent, installAccessSkill, skillSummary } from './skills'
 import { saveWorkflowTemplate } from '../store/workspace-state.repo'
@@ -123,7 +124,6 @@ import {
   requestExternalRunCancel
 } from './runs'
 import {
-  buildProjectionShape,
   canvasPlanDto,
   DETERMINISTIC_OUTPUT_SOURCES
 } from '../../shared/agent-access/run-ops'
@@ -264,7 +264,7 @@ export class LocalAccessService {
     recoverAbandonedPublishRequests()
   }
 
-  async dispatch(raw: unknown): Promise<AccessResponse> {
+  async dispatch(raw: unknown,receiptActorScope?:string): Promise<AccessResponse> {
     const parsed = AccessRequestSchema.safeParse(raw)
     const base: AccessResponse = {
       apiVersion: 1,
@@ -389,8 +389,14 @@ export class LocalAccessService {
         if (issued > Date.now() + 300000) throw new AccessFailure('INVALID_INPUT', 'validate')
         if (issued < Date.now() - ACCESS_KEY_TTL_MS)
           throw new AccessFailure('IDEMPOTENCY_EXPIRED', 'validate')
+        const scoped=checked.data as {projectId?:string;action?:string}
+        const continuation=operationId==='flowAgent.run'&&scoped.action==='continue'
+        if(continuation&&scoped.projectId!==this.options.activeProjectId())throw new AccessFailure('ACTIVE_PROJECT_REQUIRED','authorization')
+        if(continuation&&!receiptActorScope)throw new AccessFailure('ACTOR_SCOPE_REQUIRED','authorization')
+        const clientScope=request.clientId==='cli'||!request.clientId?'cli':'mcp'
         const intent = createHmac('sha256', this.hmacKey)
-          .update(JSON.stringify({ operationId, version: spec.operationVersion ?? 1, input: checked.data }))
+          .update(JSON.stringify({ operationId, version: spec.operationVersion ?? 1, input: checked.data,
+            ...(continuation?{receiptActorScope,clientScope}:{}) }))
           .digest('hex')
         const old = getDb()
           .prepare(
@@ -402,6 +408,8 @@ export class LocalAccessService {
             throw new AccessFailure('IDEMPOTENCY_CONFLICT', 'admission')
           const result = JSON.parse(old.receipt_json) as AccessResponse
           result.requestId = request.requestId
+          if(continuation&&old.status==='completed'&&result.data&&typeof result.data==='object')
+            result.data={...result.data,historicalReplay:true}
           if (old.status !== 'completed' && old.status !== 'failed') {
             result.status = 'unknown'
             result.error = {
@@ -840,7 +848,7 @@ export class LocalAccessService {
           onRunning: () => this.controllingNode.set(id!, input.nodeId as string),
           activeProjectId: this.options.activeProjectId,
           desktop: this.options.desktop,
-          clientId: request.clientId,
+          clientId: request.clientId,receiptActorScope,
           diagnostics: { requestId: request.requestId, traceId: base.traceId, spanId }
         })
       } else if (operationId === 'flowStateMachine.submitEvent') {
@@ -1575,9 +1583,7 @@ export class LocalAccessService {
             'output-projection',
             `${outputNode.type}: output projection lands with its node family package`
           )
-        const shape = buildProjectionShape(file, outputNode.id)
-        if (!shape) throw new AccessFailure('STORAGE_INCONSISTENT', 'output-projection')
-        const projected = projector(shape as Parameters<typeof projector>[0])
+        const projected=new FlowAssetStore(getDb(), projects.openProject).readSavedOutputs(file,outputNode.id)
         return {
           projectId: id,
           graphVersion: file.meta.graphVersion,
@@ -1646,7 +1652,13 @@ export class LocalAccessService {
         const contract = nodeContract(input.typeId as string, input.modelProfile as AgentModelProfileInput | undefined)
         if (input.modelProfile && !contract?.modelProfile) throw new AccessFailure('INVALID_INPUT', 'unsupported-node-model-profile')
         if (!contract) throw new AccessFailure('UNSUPPORTED_CONTRACT', 'node-type-read')
-        return contract
+        if (input.includeInputContracts === true) return contract
+        const legacyPort = (port: (typeof contract.ports.in)[number]): Omit<typeof port,'exclusiveGroup'> => {
+          const {exclusiveGroup: _group, ...legacy} = port
+          void _group
+          return legacy
+        }
+        return {...contract, ports:{in:contract.ports.in.map(legacyPort), out:contract.ports.out.map(legacyPort)}}
       }
       case 'project.list': {
         const all = projectDirectory(
@@ -1951,6 +1963,13 @@ export class LocalAccessService {
           conversations: conversations.slice(0, 50).map((conversation) => ({
             id: conversation.id.slice(0, 80),
             title: conversation.title.slice(0, 120),
+            ...(conversation.outputPolicy ? {
+              outputPolicy: {
+                mode: conversation.outputPolicy.mode, versionId: conversation.outputPolicy.versionId,
+                sessionId: conversation.id,
+                ...(conversation.outputPolicy.mode === 'frozen' ? { index: conversation.outputPolicy.index } : {})
+              }
+            } : {}),
             messageCount: conversation.messages.length,
             createdAt: conversation.createdAt,
             updatedAt: conversation.updatedAt,
@@ -1981,6 +2000,7 @@ export class LocalAccessService {
           projectId: id,
           nodeId: chatNode.id,
           sessionId: conversation.id,
+          ...(conversation.outputPolicy ? { outputPolicy: conversation.outputPolicy } : {}),
           total: conversation.messages.length,
           offset: input.offset as number,
           messages: messages.map((message) => ({

@@ -9,6 +9,7 @@ import {
   serializeChat,
   type ChatData
 } from '../../chatData'
+import { ChatOutputSettings } from '../../../canvas/ChatOutputSettings'
 import { NumberStepper } from '../../../components/NumberStepper'
 import { InlineNoModelHint, TextModelSelect, useTextModelState } from './shared'
 import { Icon } from '../../../components/Icon'
@@ -95,8 +96,9 @@ export function ChatSettings({ shape, editor }: NodeSettingsProps): React.JSX.El
       <p className="contract-settings-hint">
         本节点的上游文本经 <code>in-text</code> 按轮引用。<code>out-text</code> 与{' '}
         <code>out-markdown</code>
-        输出当前会话最新完成的回复。
+        同步使用当前会话的下游输出。
       </p>
+      <ChatOutputSettings session={activeChatConversation(data)} editor={editor} shapeId={shape.id} />
       <details className="chat-node-parameters">
         <summary>
           高级参数

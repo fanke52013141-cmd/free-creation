@@ -236,6 +236,8 @@ const api = {
     input: import('../shared/agent-flow/desktop-tasks').FlowAgentRun
   ): Promise<IpcEnvelope<import('../shared/agent-flow/desktop-tasks').FlowAgentReply>> =>
     ipcRenderer.invoke(IPC.flowAgents.run, input),
+  previewFlowAdoption:(input:import('../shared/agent-flow/coordination').AdoptionQuery):Promise<IpcEnvelope<import('../shared/agent-flow/coordination').AdoptionPreview>> =>ipcRenderer.invoke(IPC.flowAgents.adoptionPreview,input),
+  readFlowAdoptionReceipt:(input:import('../shared/agent-flow/coordination').AdoptionQuery&{eventId:string}):Promise<IpcEnvelope<import('../shared/agent-flow/desktop-tasks').FlowAgentReply|null>> =>ipcRenderer.invoke(IPC.flowAgents.adoptionReceipt,input),
   inspectFlowAgent: (input: {
     projectId: string
     nodeId: string
@@ -258,11 +260,11 @@ const api = {
   ): Promise<IpcEnvelope<import('../shared/agent-flow/desktop-tasks').FlowAgentView>> =>
     ipcRenderer.invoke(IPC.flowAgents.pause, input),
   onFlowAgentPublication: (
-    listener: (grant: import('../shared/agent-flow/coordination').AgentPublication) => void
+    listener: (grant: import('../shared/agent-flow/coordination').AgentPublication | import('../shared/agent-flow/external-root-projection').ExternalRootProjection) => void
   ): (() => void) => {
     const handler = (
       _event: Electron.IpcRendererEvent,
-      grant: import('../shared/agent-flow/coordination').AgentPublication
+      grant: import('../shared/agent-flow/coordination').AgentPublication | import('../shared/agent-flow/external-root-projection').ExternalRootProjection
     ): void => listener(grant)
     ipcRenderer.on(IPC.flowAgents.publication, handler)
     return () => {
@@ -370,6 +372,7 @@ const api = {
     projectId: string
     nodeId: string
     controlledRequestId?: string
+    queuedRun?: { runId: string; phase: 'reserve' | 'admit' | 'release' }
   }): Promise<IpcEnvelope<null>> => ipcRenderer.invoke(IPC.flowCommands.availability, input),
   dispatchFlowCommand: (
     input: NodeExecuteCommand

@@ -6,19 +6,19 @@ import { useResourceQueue } from '../engine/resource-queue'
 import { hasDesktopTask } from './desktop-routing'
 import { toast } from '../stores/toast'
 import { reportCanvasFailure } from './canvas-diagnostics'
-import { canLeaveDesktopImage, canLeaveImageTask, detachBackgroundImages, waitForBackgroundImageWrite } from '../engine/background-image-runs'
+import { canLeaveDesktopGeneration, canLeaveGenerationTask, detachBackgroundGenerations, waitForBackgroundGenerationWrite } from '../engine/background-image-runs'
 
 let leaving = false
 
 export function assertCanvasIdle(projectId: string): void {
   if (
-    hasDesktopTask(projectId, (signal) => canLeaveDesktopImage(projectId, signal)) ||
+    hasDesktopTask(projectId, (signal) => canLeaveDesktopGeneration(projectId, signal)) ||
     useEngineStore.getState().phase !== 'idle' ||
     useResourceQueue
       .getState()
       .tasks.some(
         (task) => task.projectId === projectId && !task.resource.startsWith('video-recovery:') &&
-          !canLeaveImageTask(projectId, task.ownerNodeId)
+          !canLeaveGenerationTask(projectId, task.ownerNodeId)
       )
   )
     throw new Error('当前画布仍有任务运行，请先停止或等待完成')
@@ -30,7 +30,7 @@ export function handOffCanvasRuns(projectId: string): void {
   if (!editor || deps?.projectId !== projectId || deps.hasUncommittedDocument?.())
     throw new Error('画布还有尚未保存的修改，请重试')
   assertCanvasIdle(projectId)
-  detachBackgroundImages(projectId, editor, deps.getGraphVersion?.() ?? 0)
+  detachBackgroundGenerations(projectId, editor, deps.getGraphVersion?.() ?? 0)
 }
 
 export async function prepareCanvasDeparture(projectId: string): Promise<() => Promise<void>> {
@@ -49,6 +49,9 @@ export async function prepareCanvasDeparture(projectId: string): Promise<() => P
     assertCanvasIdle(projectId)
   }
   const flush = async (): Promise<void> => {
+    validate()
+    // A reopened project may still be merging progress or a result from its detached run.
+    await waitForBackgroundGenerationWrite(projectId)
     validate()
     await waitForCanvasCommit(projectId)
     validate()
@@ -102,7 +105,7 @@ export async function switchCanvasProject(projectId: string, targetId: string): 
   if (targetId === projectId) return
   try {
     await leaveCanvas(projectId, async () => {
-      await waitForBackgroundImageWrite(targetId)
+      await waitForBackgroundGenerationWrite(targetId)
       const result = await window.api.openProject(targetId)
       if (!result.ok) throw new Error(result.error.message)
       const target = result.data?.meta

@@ -21,7 +21,6 @@ import { CoordinationStore, type CoordinationRun } from './coordination-store'
 import {
   FlowReviewStore,
   reviewBinding,
-  reviewDigest,
   assertReviewEvidenceForMode
 } from './review-store'
 import { FlowTaskStore, agentThread, type AgentTaskRecord } from './task-store'
@@ -369,23 +368,12 @@ export class ProfessionalDeliveryHost {
         if (candidateIndex < 0 || source.nodeId !== node.nodeId) return undefined
         const expected = binding.subjects[candidateIndex]
         const reviewed = review.subjects[index]
+        // Historical public projection receipts have no review-host identity. They
+        // remain inspectable history, not permission to release a different fixed version.
         if (same(expected.ref, reviewed)) continue
-        if (graph.inputProtocol === 'scoped-v2') return undefined
-        // A text/JSON review can use an Agent-port projection of a tool's fixed value.
-        // That alias must be the receipt created by this exact review signature, not a
-        // different version with the same bytes. The signature includes the Agent task.
-        const alias = this.assets.readSubmission(
-          run.projectId,
-          `review-${reviewDigest([cycle.nodeId, current.signature, index]).slice(0, 32)}`
-        )
-        if (
-          !alias ||
-          alias.ref.sourceNodeId !== node.nodeId ||
-          alias.ref.sourcePortId !== source.portId ||
-          !same(alias.ref, reviewed) ||
-          !same(alias.value, result.assets[candidateIndex].value)
-        )
-          return undefined
+        if (graph.inputProtocol==='scoped-v2') return undefined
+        const verified=this.assets.reviewAgentPort(file,source,cycle.nodeId,current.signature,index)
+        if (!same(verified.origin.ref,expected.ref) || !same(verified.reviewed.ref,reviewed)) return undefined
       }
       return {
         kind: 'ai-review',

@@ -92,6 +92,8 @@ export interface PreviewPayload {
 }
 
 export interface NodeBodyProps {
+  /** Current canvas projection, including edge and dependency freshness. */
+  currentOutputs?: import('@shared/engine/values').RawNodeOutputs
   shape: NodeCardShape
   openPreview: (p: PreviewPayload) => void
   /** 已由画布计算的阻断提示；节点不得自行重复计算运行准入。 */

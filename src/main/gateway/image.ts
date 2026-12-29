@@ -12,6 +12,7 @@ import {
   boundedBytes,
   decodeImageDataUrl,
   verifiedImage,
+  assertImageResultTaskIds,
   extractFirstImageValue,
   hasTerminalFailure,
   isComplete,
@@ -94,6 +95,9 @@ async function generateImageToAssetAfterAdmission(
     hasReferences: Boolean(input.referenceMediaId || input.referenceMediaIds?.length),
     outputFormat: input.outputFormat
   })
+  if (input.generation?.recoveryOnly &&
+      !['toapis-task', 'dreamina-cli', 'vidu-cli'].includes(capabilities.driver))
+    throw new GatewayError('TASK_OUTCOME_UNKNOWN', '当前图片模型没有可核验的原任务恢复入口，未重新提交')
   if (capabilities.referenceMode !== 'local-path' &&
       (input.outputFormat !== undefined || input.gifPreset !== undefined))
     throw new GatewayError('INVALID_INPUT', '当前图片模型不支持指定输出格式')
@@ -438,6 +442,7 @@ async function pollToapisTask(
       assertMatchingId(task, taskId)
       if (task.data && !Array.isArray(task.data) && typeof task.data === 'object')
         assertMatchingId(task.data as Record<string, unknown>, taskId)
+      assertImageResultTaskIds(task, taskId)
       const rawStatus = receiptState(task)
 
       pollCount += 1
@@ -703,6 +708,7 @@ async function submitToapis(
       }
     })
   }
+  if (taskId && isComplete(state)) assertImageResultTaskIds(task, taskId)
   // A queued receipt may contain status_url and echoed inputs; it is not an image result.
   const immediate =
     isComplete(state) || (!state && !taskId)
@@ -929,6 +935,8 @@ async function generateImageEditToAssetAfterAdmission(
   referenceImages: readonly Buffer[],
   maskImage?: Buffer
 ): Promise<MediaAsset> {
+  if (input.generation?.recoveryOnly)
+    throw new GatewayError('TASK_OUTCOME_UNKNOWN', '原生图任务恢复不允许发起图片编辑请求')
   const prompt = input.prompt?.trim() ?? ''
   if (!prompt) throw new GatewayError('INVALID_INPUT', '修改说明不能为空')
   if (Array.from(prompt).length > 8000) throw new GatewayError('INVALID_INPUT', '修改说明超过 8000 字')

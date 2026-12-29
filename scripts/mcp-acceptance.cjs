@@ -91,7 +91,7 @@ function toolName(operationId) {
 
 async function main() {
   const directory = await mkdtemp(join(tmpdir(), 'canvas-mcp-acceptance-'))
-  const evidence = join(appRoot, 'qa', 'local-agent-access', 'mcp-acceptance')
+  const evidence = join(process.env.CANVAS_ACCEPTANCE_BATCH_ROOT || join(appRoot, 'qa', 'local-agent-access'), 'mcp-acceptance')
   await mkdir(evidence, { recursive: true })
   const report = {
     startedAt: new Date().toISOString(),
@@ -369,7 +369,7 @@ async function main() {
       `\nMCP 验收：工具数=${report.toolCount} 检查=${report.checks.length} 通过=${report.passed} 失败=${report.failed}`
     )
     for (const failure of report.failures.slice(0, 20)) console.log('  FAIL ' + failure.name + ' :: ' + failure.detail)
-    console.log('报告：qa/local-agent-access/mcp-acceptance/report.json')
+    console.log('报告：'+join(evidence,'report.json'))
     process.exit(report.failed === 0 ? 0 : 1)
   }
 }

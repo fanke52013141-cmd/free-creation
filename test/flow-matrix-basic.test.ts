@@ -9,6 +9,7 @@ import { runNodeManually, runWorkflow, runWorkflowForNodes } from '@renderer/eng
 import { readNodeRunRecord } from '@renderer/engine/runRecord'
 import type { CompositeManifest } from '@shared/composite/manifest'
 import { currentTextResult } from '@shared/engine/deterministic-projections'
+import { fixedPorts } from './helpers/fixedCompositePorts'
 import { registerAllNodeTypes } from './helpers/registerNodes'
 import {
   approveAllConfirms,
@@ -223,6 +224,7 @@ describe('A · 单节点冒烟 · 纯逻辑', () => {
             id: 'h1',
             nodeType: 'human-task',
             contractVersion: 1,
+            ports: fixedPorts('human-task', 1),
             title: '人工',
             dx: 0,
             dy: 0,

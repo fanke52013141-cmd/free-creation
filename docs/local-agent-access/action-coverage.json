@@ -146,6 +146,26 @@
       "note": "F8：外部只经启动时创建的那一个宿主实例运行；start/continue 先做模型工具调用预检，预检失败时零模型请求；运行身份 requestId/trace/span 由 main 生成",
       "channel": "flow-agents:run"
     },
+    "ipc.flowAgents.adoptionPreview": {
+      "label": "人工采用候选预览",
+      "channel": "flow-agents:adoption-preview",
+      "gui": "Agent Flow 总览 / 人工采用确认",
+      "phase": "external",
+      "external": [
+        "flowAgent.run"
+      ],
+      "note": "外部 continue 同一宿主预览、校验固定版本、列出所有候选并请求真人确认；媒体或超长候选必须回到总览完整核对，不开放绕过确认的预览授权。"
+    },
+    "ipc.flowAgents.adoptionReceipt": {
+      "label": "人工采用续跑回执恢复",
+      "channel": "flow-agents:adoption-receipt",
+      "gui": "Agent Flow 总览 / 刷新及重启恢复",
+      "phase": "external",
+      "external": [
+        "flowAgent.run"
+      ],
+      "note": "GUI 按原决定事件读取固定回执；外部使用原请求身份重放同一 continue，由宿主读取同一回执，不再次确认或推进；不向任意调用者暴露事件回执。"
+    },
     "ipc.flowAgents.inspect": {
       "label": "Flow 查看",
       "channel": "flow-agents:inspect",
@@ -438,7 +458,7 @@
       "external": [
         "project.open"
       ],
-      "note": "画布切换先完成保存与生图交接。CLI/MCP 的 project.open 等待同一个桌面宿主确认。"
+      "note": "CLI/MCP 的 project.open 与 GUI 共用保存和项目内单节点生成交接；后台队列按原项目/节点/运行重新核对占用。未完成输入交互、Pi 授权或受控流程仍要求原画布。"
     },
     "ipc.project.save": {
       "label": "保存项目",
@@ -514,7 +534,7 @@
       "external": [
         "project.close"
       ],
-      "note": "保存并关闭当前画布回到项目列表。GUI 与 CLI/MCP 共用保存和交接屏障，已交接独立生图继续运行。"
+      "note": "保存并关闭当前画布回到项目列表。GUI 与 CLI/MCP 共用保存和交接屏障，已交接的独立生成任务在程序内继续，不转移受控流程，不表示应用退出后仍可运行。"
     },
     "ipc.project.export": {
       "label": "导出项目",
@@ -1837,6 +1857,13 @@
         "run.cancel"
       ],
       "note": "F6：与运行取消同一 run.cancel 协议（请求与确认分离）"
+    },
+    "canvas.chat.output-policy": {
+      "label": "固定已完成回复或恢复自动输出",
+      "gui": "对话设置 / 下游输出",
+      "phase": "external",
+      "external": ["chat.read", "chat.messages", "graph.patch"],
+      "note": "chat.patch 的 chat.output.freeze/auto 按来源会话和输出版本比较交换；冻结校验消息索引、完整状态和会话时间。目录不含正文；旧 delivery 操作不再支持。"
     },
     "canvas.chat.edit-message": {
       "label": "编辑/重新生成消息",

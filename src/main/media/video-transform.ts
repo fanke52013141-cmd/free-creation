@@ -30,7 +30,7 @@ import {
 } from '../../shared/video-transform'
 import type { MediaAsset } from '../../shared/types'
 import { parseSoundAdjustConfig, soundAdjustRate, soundAtempoFilters } from '../../shared/sound-adjust'
-import dbsDialogueScript from './dbs-dialogue.py?raw'
+import { dbsDialogueScript } from './dbs-dialogue-script'
 
 const dbsUnavailable = '本机未配置 DBS-TIGER 对白分离，请安装 Python 推理环境及模型。'
 
@@ -40,6 +40,23 @@ function dbsCommand(args: string[] = []): { binary: string; args: string[] } {
   return {
     binary: process.env.CANVAS_STUDIO_DBS_PYTHON?.trim() || (process.platform === 'win32' ? 'python' : 'python3'),
     args: ['-c', dbsDialogueScript, root, ...args]
+  }
+}
+
+async function runDbsDialogue(args: string[], timeoutMs?: number): Promise<string> {
+  const dbs = dbsCommand(args)
+  try {
+    return await runProcess(dbs.binary, dbs.args, dbsUnavailable, { timeoutMs })
+  } catch (error) {
+    const detail = error instanceof Error ? error.message : ''
+    // Match explicit setup markers only; do not mislabel cancellation or inference failures.
+    if (detail.split(/\r?\n/).includes('FC_DBS_MODEL_UNAVAILABLE')) {
+      throw new Error('DBS-TIGER 模型缺失或无法加载，请检查 CANVAS_STUDIO_DBS_DIR 的 model 目录。')
+    }
+    if (detail.split(/\r?\n/).includes('FC_DBS_RUNTIME_UNAVAILABLE')) {
+      throw new Error('DBS-TIGER 运行依赖不可用，请检查 CANVAS_STUDIO_DBS_PYTHON 环境中的 dbs、torch、numpy 和 soundfile。')
+    }
+    throw error
   }
 }
 
@@ -57,12 +74,11 @@ interface AudioSource {
  */
 export async function getLocalMediaCapabilities(): Promise<LocalMediaCapabilities> {
   const check = async (
-    binary: string,
-    args: string[],
+    run: () => Promise<string>,
     missingHint: string
   ): Promise<LocalToolCapability> => {
     try {
-      await runProcess(binary, args, missingHint, { timeoutMs: 30_000 })
+      await run()
       return { available: true, message: '已就绪' }
     } catch (error) {
       return {
@@ -72,16 +88,11 @@ export async function getLocalMediaCapabilities(): Promise<LocalMediaCapabilitie
     }
   }
   const ffmpegBinary = resolveFfmpegBinary()
-  const dbs = dbsCommand()
   const ffmpegHint = '未找到本机 FFmpeg。请安装并加入 PATH，或设置 CANVAS_STUDIO_FFMPEG_PATH。'
   return {
-    ffmpeg: await check(ffmpegBinary, ['-version'], ffmpegHint),
-    ffprobe: await check(resolveFfprobeBinary(), ['-version'], FFPROBE_MISSING_HINT),
-    audioSeparator: await check(
-      dbs.binary,
-      dbs.args,
-      dbsUnavailable
-    ),
+    ffmpeg: await check(() => runProcess(ffmpegBinary, ['-version'], ffmpegHint, { timeoutMs: 30_000 }), ffmpegHint),
+    ffprobe: await check(() => runProcess(resolveFfprobeBinary(), ['-version'], FFPROBE_MISSING_HINT, { timeoutMs: 30_000 }), FFPROBE_MISSING_HINT),
+    audioSeparator: await check(() => runDbsDialogue([], 30_000), dbsUnavailable),
     sileroVad: await sileroVadAvailable()
   }
 }
@@ -330,8 +341,7 @@ async function separateWithModel(input: VocalSeparateInput): Promise<VocalSepara
   const config = parseVocalSeparationConfig(JSON.stringify(input.config))
   try {
     await runFfmpeg(['-i', source.path, '-vn', '-c:a', 'pcm_s16le', '-ar', '44100', '-y', inputWav])
-    const dbs = dbsCommand([inputWav, vocalsPath, ...(config.outputAccompaniment ? [backingPath] : [])])
-    await runProcess(dbs.binary, dbs.args, dbsUnavailable)
+    await runDbsDialogue([inputWav, vocalsPath, ...(config.outputAccompaniment ? [backingPath] : [])])
     const vocals = await stat(vocalsPath).catch(() => null)
     if (!vocals?.isFile() || !vocals.size) throw new Error('DBS-TIGER 没有返回对白轨')
     if (config.outputAccompaniment) {

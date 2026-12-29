@@ -1,3 +1,4 @@
+import { rootIdentityMatches, savedRootMatches, terminalAgentResult, type ExternalRootProjection } from '@shared/agent-flow/external-root-projection'
 import type { Editor, TLShapeId } from 'tldraw'
 import {
   effectiveInputGrantMatches,
@@ -86,12 +87,28 @@ function data<T>(result: IpcEnvelope<T>): T {
 }
 
 /** Replays an authoritative child task through its public executor to publish saved outputs. */
-export async function publishFlowAgent(editor: Editor, grant: AgentPublication): Promise<void> {
+export async function publishFlowAgent(editor: Editor, grant: AgentPublication | ExternalRootProjection): Promise<void> {
   try {
     assertActiveProject(editor, grant.projectId)
     const file = data(await window.api.openProject(grant.projectId))
     if (!file || (await canvasSemanticRevision(editor, file)) !== grant.semanticRevision)
       throw new Error('FLOW_REVISION_CONFLICT')
+    if (grant.kind === 'external-root-receipt') {
+      const current = data(await window.api.inspectFlowAgent({ projectId: grant.projectId, nodeId: grant.nodeId }))
+      assertActiveProject(editor, grant.projectId)
+      const shape = editor.getShape<NodeCardShape>(grant.nodeId as TLShapeId)
+      const result = terminalAgentResult(grant.receipt)
+      if (!shape || shape.props.nodeType !== 'agent' || !rootIdentityMatches(current, grant.receipt) ||
+          !result || grant.taskId !== grant.receipt.task.taskId) throw new Error('FLOW_TASK_CONFLICT')
+      if (!savedRootMatches(shape.meta, grant.receipt)) {
+        const applied = await runNodeManually(editor, grant.projectId, [], shape.id, undefined, grant)
+        if (applied.status !== 'done') throw new Error('FLOW_PUBLICATION_UNCONFIRMED')
+        assertActiveProject(editor, grant.projectId)
+      }
+      // Normal output validation and materialization, with no second host or model admission.
+      await ensureCanvasSaved(grant.projectId)
+      return
+    }
     if (grant.kind === 'review') {
       const shape = editor.getShape<NodeCardShape>(grant.nodeId as TLShapeId)
       if (!shape || shape.props.nodeType !== 'ai-review') throw new Error('FLOW_NODE_MISSING')

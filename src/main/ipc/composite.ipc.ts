@@ -1,3 +1,4 @@
+import { startCanvasCompositeRun } from '../store/canvas-composite-run.repo'
 import { getDb } from '../store/db'
 import { ipcMain } from '../security/license/business-ipc'
 import { IPC } from '../../shared/contracts'
@@ -87,7 +88,7 @@ export function registerCompositeIpc(watcher?: ProjectFileWatcher): void {
     (_event, input: Parameters<typeof createCompositeRun>[0] & { resume?: boolean; supportsFailedStepReplay?: boolean }): IpcEnvelope<unknown> => {
       try {
         if (input.resume) return ok(claimCompositeResume(input))
-        const record = createCompositeRun(input)
+        const record = startCanvasCompositeRun(input)
         emitGatewayEvent(
           'composite.run.started',
           '节点流运行开始',

@@ -54,11 +54,17 @@ if (boundary === 'recover' || boundary === 'continue' || boundary === 'stale-edi
   )
   closeDb()
 } else {
+  // A version-rebinding save is a publication: unlike a plain edit, its promoted
+  // file isn't authoritative until the associated SQLite admission guard commits.
+  const bindingChange = boundary === 'binding-promoted' || boundary === 'binding-committed'
+  const graph = (version: string) => ({nodes: [{id:'shape:fixed', type:'composite',
+    params:{config:JSON.stringify({capabilityId:'c4-fixed',version})}}], edges:[], groups:[]})
   const project = createProject('测试：main 保存强杀')
   fs.writeFileSync(join(directory, 'project-id'), project.id)
   saveProject({
     id: project.id,
     expectedGraphVersion: 0,
+    ...(bindingChange ? {graph: graph('1.0')} : {}),
     tldrawSnapshot: { material: 'last-valid-edit' }
   })
   const path = join(getProjectsDir(), project.id, 'project.json')
@@ -77,7 +83,7 @@ if (boundary === 'recover' || boundary === 'continue' || boundary === 'stale-edi
   mutableFs.closeSync = ((fd) => {
     // The pending-file barrier also closes a descriptor before DB commit.
     // Only releasing this project's write lock is the committed cut point.
-    if (boundary === 'committed' && fd === lockFd) cut()
+    if ((boundary === 'committed' || boundary === 'binding-committed') && fd === lockFd) cut()
     close(fd)
   }) as typeof fs.closeSync
   mutableFs.fsyncSync = (fd) => {
@@ -92,7 +98,7 @@ if (boundary === 'recover' || boundary === 'continue' || boundary === 'stale-edi
     rename(from, to)
     if (
       (boundary === 'bak' && String(to) === path + '.bak') ||
-      (boundary === 'promoted' && String(to) === path)
+      ((boundary === 'promoted' || boundary === 'binding-promoted') && String(to) === path)
     )
       cut()
   }) as typeof fs.renameSync
@@ -105,6 +111,7 @@ if (boundary === 'recover' || boundary === 'continue' || boundary === 'stale-edi
   saveProject({
     id: project.id,
     expectedGraphVersion: 1,
+    ...(bindingChange ? {graph: graph('2.0')} : {}),
     tldrawSnapshot: { material: 'new-valid-edit' }
   })
   cut()

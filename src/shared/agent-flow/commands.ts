@@ -104,8 +104,13 @@ export type NodeExecuteCommand = z.infer<typeof NodeExecuteCommandSchema>
 
 export const CommandLookupSchema = z.object({ projectId: id, commandId: id }).strict()
 export const NodeAvailabilitySchema = z
-  .object({ projectId: id, nodeId: id, controlledRequestId: id.optional() })
+  .object({
+    projectId: id, nodeId: id, controlledRequestId: id.optional(),
+    // A read-only occupancy ticket is bound to one local manual run. It is not an execution grant.
+    queuedRun: z.object({ runId: z.string().uuid(), phase: z.enum(['reserve', 'admit', 'release']) }).strict().optional()
+  })
   .strict()
+  .refine((v) => !v.queuedRun || !v.controlledRequestId, 'A queued manual run is not a controlled command')
 export const FlowCanvasSchema = z.object({ projectId: id }).strict()
 export const CommandLeaseSchema = CommandLookupSchema.extend({ leaseId: id }).strict()
 export type CommandLookup = z.infer<typeof CommandLookupSchema>

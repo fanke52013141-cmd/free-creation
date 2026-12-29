@@ -164,7 +164,11 @@ async function main() {
       await page.mouse.wheel(0, 12000)
     }
     const change = async (query) => {
-      await page.getByLabel('搜索资源', { exact: true }).fill(query)
+      const search = button('搜索资源')
+      if (await search.getAttribute('aria-expanded') === 'false') await search.click()
+      const input = page.getByRole('textbox', { name: '搜索资源', exact: true })
+      await input.fill(query)
+      assert.equal(await input.inputValue(), query)
       await cards.nth(47).waitFor({ state: 'attached' })
     }
     const verifyPage = async (query, count) => {

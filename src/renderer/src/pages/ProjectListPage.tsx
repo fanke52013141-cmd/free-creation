@@ -5,6 +5,8 @@ import { useAppStore } from '../stores/app'
 import { useGatewayStore } from '../stores/gateway'
 import { useConfirmStore } from '../stores/confirm'
 import { useToastStore } from '../stores/toast'
+import { backgroundGenerationProjectName, hasDetachedGenerations } from '../engine/background-image-runs'
+import { useResourceQueue } from '../engine/resource-queue'
 import { useSaveCoordinator } from '../stores/save-coordinator'
 import type { DiagnosticsEventInput } from '@shared/observability'
 import { drainDiagnosticsEvents, emitDiagnosticsEvent } from '../engine/diagnosticsReporter'
@@ -24,6 +26,21 @@ function formatDate(ts: number): string {
 }
 
 export function ProjectListPage(): React.JSX.Element {
+  const tasks = useResourceQueue((state) => state.tasks)
+  const projectTasks = new Map<string, { running: number; waiting: number }>()
+  for (const task of tasks) {
+    if (!backgroundGenerationProjectName(task.projectId, task.ownerNodeId)) continue
+    const counts = projectTasks.get(task.projectId) ?? { running: 0, waiting: 0 }
+    if (task.status === 'running') counts.running++
+    else counts.waiting++
+    projectTasks.set(task.projectId, counts)
+  }
+  const generationStatus = (id: string): string | undefined => {
+    const counts = projectTasks.get(id)
+    if (!counts) return undefined
+    return [counts.running && `生成中 ${counts.running}`, counts.waiting && `排队中 ${counts.waiting}`]
+      .filter(Boolean).join(' · ')
+  }
   const [projects, setProjects] = useState<ProjectMeta[]>([])
   const [listState, setListState] = useState<'loading' | 'ready' | 'failed'>('loading')
   const listRequest = useRef(0)
@@ -94,6 +111,19 @@ export function ProjectListPage(): React.JSX.Element {
   }, [projects])
   const reloadRendererUi = useCallback((): void => {
     if (devReloading) return
+    // Reload destroys the renderer that owns detached runs. Recheck after the async
+    // probe/drain too: a different project could have opened in the meantime.
+    const safeToReload = (): boolean => {
+      if (useAppStore.getState().view !== 'home') return false
+      if (!hasDetachedGenerations()) return true
+      useToastStore.getState().show('后台生成尚未结束，暂时不能重载界面')
+      return false
+    }
+    const reloadIfSafe = (): void => {
+      if (safeToReload()) window.location.reload()
+      else setDevReloading(false)
+    }
+    if (!safeToReload()) return
     setDevReloading(true)
     // 主页通常没有未落盘改动；防御性冲刷一次保存协调器（无脏数据时是空操作）。
     useSaveCoordinator.getState().flush()
@@ -111,7 +141,7 @@ export function ProjectListPage(): React.JSX.Element {
         new Promise<'timeout'>((resolve) => {
           window.setTimeout(() => resolve('timeout'), 1500)
         })
-      ]).then(() => window.location.reload())
+      ]).then(reloadIfSafe)
       return
     }
     // 健康探测：dev server 已死（孤儿窗口）时不白屏刷新，给出诚实提示。
@@ -143,7 +173,7 @@ export function ProjectListPage(): React.JSX.Element {
             window.setTimeout(() => resolve('timeout'), 1500)
           })
         ])
-        window.location.reload()
+        reloadIfSafe()
       })
       .catch(() => {
         setDevReloading(false)
@@ -511,10 +541,13 @@ export function ProjectListPage(): React.JSX.Element {
                   <button
                     className="project-home-card-open"
                     aria-label={`打开项目 ${p.name}`}
+                    aria-describedby={projectTasks.has(p.id) ? `project-activity-${p.id}` : undefined}
                     onClick={() => handleOpen(p)}
                   >
                     <span className="project-home-name">{p.name}</span>
-                    <span className="project-home-time">{formatDate(p.updatedAt)}</span>
+                    <span className="project-home-time" id={`project-activity-${p.id}`}>
+                      {generationStatus(p.id) ?? formatDate(p.updatedAt)}
+                    </span>
                   </button>
                 )}
                 <div className="project-home-card-actions">

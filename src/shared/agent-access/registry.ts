@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { chatConversationDto, chatOutputBody } from './chat-ops'
 import { OPERATION_REQUIREMENTS } from './metadata'
 import { SkillCatalogRequestSchema, SkillCatalogSchema } from '../skill-catalog'
 import { ACTIVE_NODE_TYPE_IDS } from '../types'
@@ -1052,20 +1053,7 @@ export const ACCESS_OUTPUTS = {
       modelKey: z.string().max(200),
       system: z.string().max(2000),
       activeConversationId: z.string().max(80).nullable(),
-      conversations: z
-        .array(
-          z
-            .object({
-              id: z.string().max(80),
-              title: z.string().max(120),
-              messageCount: z.number().int().nonnegative(),
-              createdAt: z.number(),
-              updatedAt: z.number(),
-              active: z.boolean()
-            })
-            .strict()
-        )
-        .max(50)
+      conversations: z.array(chatConversationDto).max(50)
     })
     .strict(),
   'chat.messages': z
@@ -1073,6 +1061,7 @@ export const ACCESS_OUTPUTS = {
       projectId: identifier,
       nodeId,
       sessionId: z.string().max(80),
+      outputPolicy: chatOutputBody.optional(),
       total: z.number().int().nonnegative(),
       offset: z.number().int().nonnegative(),
       messages: z

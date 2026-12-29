@@ -63,11 +63,19 @@ async function clean(directory) {
     const picker = page.getByRole('dialog', { name: '节点能力', exact: true })
     const center = page.getByRole('dialog', { name: '能力中心', exact: true })
     const preview = page.getByRole('dialog', { name: '核对技能包', exact: true })
-    for (const type of ['chat', 'ai-process']) {
+    // Chat's one capability surface moved to the contract's I/O tab; AI
+    // processing keeps its independent picker under Settings. Use the public
+    // UI and scope the selector so a stale/hidden panel cannot satisfy it.
+    const openNodeCapabilities = async type => {
       const card = page.locator(`[data-node-type="${type}"]`).first()
       await card.locator('..').getByTitle('查看节点详情与设置', { exact: true }).click()
-      await page.getByRole('tab', { name: '设置', exact: true }).click()
-      await page.getByRole('button',{name:/^选择节点能力：/}).click()
+      const tab = type === 'chat' ? '输入输出' : '设置'
+      await page.getByRole('tab', { name: tab, exact: true }).click()
+      await page.getByRole('tabpanel').getByRole('button', { name: /^选择节点能力：/ }).click()
+      await picker.waitFor()
+    }
+    for (const type of ['chat', 'ai-process']) {
+      await openNodeCapabilities(type)
       if (type === 'chat') {
         await picker.getByRole('button',{name:'能力中心',exact:true}).click()
         await page.getByLabel('上传技能文件', { exact: true }).setInputFiles({ name: 'SKILL.md', mimeType: 'text/markdown',
@@ -104,7 +112,10 @@ async function clean(directory) {
     const settings=chat.getByRole('button',{name:'对话设置',exact:true})
     await settings.waitFor()
     if(await settings.getAttribute('aria-pressed')!=='true') await settings.click()
-    await chat.locator('.cap-summary').click()
+    await chat.getByRole('region', {name:'对话设置',exact:true}).waitFor()
+    await chat.getByRole('button',{name:'关闭对话',exact:true}).click()
+    await chat.waitFor({state:'hidden'})
+    await openNodeCapabilities('chat')
     await picker.getByRole('checkbox', { name: '验收整理 · v1', exact: true }).waitFor()
     assert.equal(await picker.getByRole('checkbox', { name: '验收整理 · v1', exact: true }).isChecked(), true)
     await page.keyboard.press('Escape')
@@ -144,7 +155,7 @@ async function clean(directory) {
     for (const start of starts)
       assert.equal(events.filter(event => event.traceId === start.traceId && ['skill.library.completed', 'skill.library.failed'].includes(event.event)).length, 1)
     await fs.cp(path.join(directory, 'diagnostics'), path.join(output, 'diagnostics'), { recursive: true })
-    await fs.writeFile(path.join(output, 'report.json'), JSON.stringify({ status: 'pass', mode: packageRoot ? 'packaged' : 'source-build', checks: ['manual project skill remains disabled and is not copied into nodes','production preload and IPC install', 'both settings without model configuration', 'public autosave', 'new Electron process reopens fixed skills and node config', 'real diagnostic lifecycle and redaction'], skillOperations: starts.length, paidCalls: 0 }, null, 2))
+    await fs.writeFile(path.join(output, 'report.json'), JSON.stringify({ status: 'pass', mode: packageRoot ? 'packaged' : 'source-build', checks: ['manual project skill remains disabled and is not copied into nodes','production preload and IPC install', 'chat I/O and AI-process Settings without model configuration', 'chat settings open and the canonical node picker retains its selection', 'public autosave', 'new Electron process reopens fixed skills and node config', 'real diagnostic lifecycle and redaction'], skillOperations: starts.length, paidCalls: 0 }, null, 2))
     process.stdout.write('Skill Agent production Electron install/save/reopen and diagnostics passed.\n')
   } catch (error) {
     if (app) await (await app.firstWindow()).screenshot({ path: path.join(output, 'failure.png') }).catch(() => {})

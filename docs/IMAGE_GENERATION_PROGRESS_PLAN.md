@@ -1,7 +1,10 @@
 # 生图、配音、视频：本地耗时统计与预计进度
 
 > status: active
-> last-verified: 2026-12-14
+> last-verified: 2026-12-29
+> verification-scope: 实际渲染适配/合成供应商路由到 SQLite 采样、去重、失败不采样和多类耗时估算；仅当前候选具名单元/同进程回归，其余范围开放（见证据索引 gaps）。
+> verification-evidence: [当前候选具名断言及缺口索引](spec-inventory.json)（旧凭据见索引 legacy）
+> baseline-commit: 7bd85f6fcac3c97f111c35601c3564f141177ee8
 > 这是现行实现约定，取代旧的“独立建表 / 30 条截尾均值 / 每 250ms 重绘”提案。预计进度不是供应商报告的完成比例，也不是交付时限。
 
 ## 记录的是什么

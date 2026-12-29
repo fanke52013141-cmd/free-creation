@@ -123,6 +123,10 @@ const messages: Record<string, string> = {
   AGENT_INPUT_NOT_FIXED: '输入引用与固定资产不一致，请重新选择有效的资产版本。',
   AGENT_BUDGET_EXHAUSTED: '已达到任务预算，请核对成果并停止旧任务，再调整目标或步数。',
   AGENT_SESSION_LOST: '上次执行已中断，请核对记录并停止旧任务后重新启动。',
+  FLOW_ADOPTION_RECHECK_REQUIRED:'待采用的任务或候选资产版本已变化，请通过总览核对全部候选。',
+  FLOW_ADOPTION_WORKBENCH_REQUIRED:'简短确认框无法完整呈现候选，请在流程总览核对。',
+  FLOW_CONTINUATION_RESULT_UNKNOWN:'原事件可能已受理，结果未封存，请核对原任务，不要重新提交。',
+  FLOW_CONTEXT_MATERIAL_WORKBENCH_REQUIRED:'材料无法完整显示，请在阶段工作台核对。',
   AGENT_CANCELLED: '任务已停止。',
   AGENT_CANCELLED_OR_TIMED_OUT: '执行已取消或超时，请核对记录后重新启动。',
   ...FLOW_PI_SKILL_ERRORS,
@@ -138,6 +142,8 @@ const messages: Record<string, string> = {
   ASSET_AUDIO_CHANGED: '固定参考音频不可用、内容已变化或超过 20 MiB，请检查原素材并核对任务记录。',
   ASSET_VIDEO_CHANGED:
     '固定参考视频不可用或内容发生变化（上限 20 MiB），请检查原素材并核对任务记录。',
+  FLOW_REVIEW_RECHECK_REQUIRED: '旧审核关联的是转存副本，无法证明对应原始交付；请重新发起审核。',
+  FLOW_REVIEW_SUBJECT_SELECTION_REQUIRED: '这个端口是多项结果或媒体摘要，请选择要审核的原始固定资产。',
   ASSET_OUTPUT_UNAVAILABLE: '输入尚无可提交的结果，请检查来源节点并保存。',
   ASSET_SOURCE_OCCUPIED: '输入节点有未确认执行，请先核对原运行记录。',
   // BL-03/04：图路由停滞与分支歧义（不再报成"等待人工"）。

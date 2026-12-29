@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import type { ProviderSummary } from '../src/shared/types'
 import type { NodeExecutionContext } from '../src/shared/engine/executor-types'
 import type { GatewayClient } from '../src/shared/engine/gateway-client'
+import { activeChatConversation, changeChatOutput, chatOutputText, mergeChatReply, parseChat, serializeChat } from '../src/shared/engine/chat-data'
 import { chatExecutor } from '../src/shared/engine/executors/chat'
 
 const provider = {
@@ -75,4 +76,32 @@ describe('对话执行器的当前会话', () => {
       { role: 'user', content: '旧会话问题' }
     ])
   })
+})
+
+it('O06 same-millisecond stream patches retain a concurrent freeze and persist the full completed reply', async()=>{
+  const original=JSON.stringify({modelKey:'provider-1::text-model',messages:[{role:'assistant',content:'原已完成回复'},{role:'user',content:'这次的问题'}]})
+  let current=original,previous=original,writing=true
+  let listener: ((event:{kind:string;taskId:string;text?:string})=>void)|undefined
+  const gateway={chatStart:async()=>({ok:true,data:{taskId:'race'}}),onEvent:(cb:typeof listener)=>{listener=cb;return ()=>{}},chatCancel:vi.fn()}
+  const ctx={shape:{props:{text:original}},inputs:new Map(),providers:[provider],signal:{cancelled:false},gateway,
+    updateProps:(patch:{text:string})=>{
+      if(!writing)return
+      const merged=mergeChatReply(current,previous,patch.text)
+      if(merged===null){writing=false;return}
+      previous=patch.text;current=merged
+    }} as unknown as NodeExecutionContext
+  const run=chatExecutor(ctx)
+  await vi.waitFor(()=>expect(listener).toBeTypeOf('function'))
+  const clock=vi.spyOn(Date,'now').mockReturnValue(100)
+  try{
+    current=serializeChat(changeChatOutput(parseChat(current),{action:'chat.output.freeze',sessionId:'legacy-current',index:0,expectedUpdatedAt:0,expectedVersion:null})!)
+    for(const text of ['甲','乙','丙'])listener!({kind:'chat-delta',taskId:'race',text})
+    listener!({kind:'chat-done',taskId:'race'})
+    expect(await run).toEqual({status:'done'})
+    expect(writing).toBe(true)
+    const data=parseChat(current),session=activeChatConversation(data)
+    expect(session.messages.at(-1)).toMatchObject({content:'甲乙丙',completion:'complete'})
+    expect(chatOutputText(data)).toBe('原已完成回复')
+    expect(chatOutputText(changeChatOutput(data,{action:'chat.output.auto',sessionId:session.id,expectedVersion:session.outputPolicy!.versionId})!)).toBe('甲乙丙')
+  }finally{clock.mockRestore()}
 })

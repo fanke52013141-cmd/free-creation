@@ -2216,6 +2216,16 @@ describe('production durable command ledger', () => {
     const waiting = await host.run(input)
     expect(waiting.task.state).toBe('waiting')
     expect(executions).toBe(2)
+    // Test-only explicit gate selection. A raw window marker alone cannot approve.
+    await expect(host.run({...input,requestId:'no-gate-proof',action:'continue',humanConfirmed:'gui',
+      expectedTaskId:waiting.task.taskId,expectedWaitRevision:waiting.task.waitRevision,eventId:'no-gate-proof'}))
+      .rejects.toMatchObject({code:'HUMAN_DECISION_REQUIRED'})
+    const view=host.collaboration({projectId:input.projectId,nodeId:input.nodeId})!
+    const gate=waiting.task.humanGate!
+    expect(gate).toBeTruthy()
+    await host.cooperate({projectId:input.projectId,nodeId:input.nodeId,taskId:waiting.task.taskId,
+      waitRevision:waiting.task.waitRevision,revision:view.revision,eventId:'fixture-exact-gate',
+      action:'submit',decision:'approve',gateId:gate.gateId,selectedOutputs:gate.proposalRefs,text:''})
     const result = await host.run({
       ...input,
       requestId: 'continue-run',
@@ -2419,6 +2429,32 @@ describe('production durable command ledger', () => {
     expect(() => f.ledger.prepare(command('in-text'))).toThrow('FLOW_CONTRACT_MISMATCH')
     node.ports = exact
     expect(f.ledger.prepare(command('in-text')).state).toBe('ready')
+  })
+
+  it.each([true, undefined, false] as const)('does not close or reissue admitted AI commands with unresolved dispatch %s', checked => {
+    const f=fixture()
+    f.target.props.nodeType='ai-process'
+    f.target.props.config='{"mode":"text"}'
+    const node=f.file.nodes.find(x=>x.id===f.target.id)!
+    node.type='ai-process'; node.params.config=f.target.props.config; node.ports=[]
+    node.ports=flowTargetPorts(node); f.file.edges[0].to.portId='in-text'
+    const cmd={...f.command(), inputs:[{targetPortId:'in-text',assets:[f.version.ref]}]}
+    const grant=f.prepare(cmd); f.savedRun(grant,'failed')
+    const record=f.target.meta.nodeRun as Record<string, any>
+    record.inputs={'in-text':record.inputs['in-value']}
+    record.inputFingerprint=computeInputFingerprint({contractVersion:1,config:f.target.props.config,text:'',
+      sources:[{portId:'in-text',nodeId:f.source.id,sourcePortId:'out-text',value:f.version.value}]})
+    if(checked !== undefined) record.requiresResultCheck=checked
+    const expected=checked===false?'failed':'unknown'
+    for(let i=0;i<2;i++) {
+      const reopened=new FlowCommandLedger(f.db,f.project)
+      const receipt=reopened.commit(lookup)
+      expect(receipt).toMatchObject({state:expected, outputRefs:[], runId:grant.runId})
+      if(checked !== false) {
+        expect(reopened.prepare(cmd).state).toBe('unknown')
+        expect(()=>reopened.prepare({...cmd,commandId:'another'})).toThrow('FLOW_NODE_OCCUPIED')
+      }
+    }
   })
 
   it('rejects same id/different intent, bad scope, stale revision, missing manifest and bad contract', () => {

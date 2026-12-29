@@ -1,3 +1,4 @@
+import { compositeDefaultInputValue } from '../../shared/composite/public-values'
 import type Database from 'better-sqlite3'
 import type { PortDecl, ProjectFile } from '../../shared/types'
 import { readCompositeInstanceRef } from '../../shared/composite/outputs'
@@ -58,7 +59,7 @@ export function scopedCompositePublicInputs(
   if (!target || (saved?.meta?.compositeManifest !== undefined &&
       canonicalFlowJson(saved.meta.compositeManifest) !== canonicalFlowJson(target.manifest)))
     throw new AgentRuntimeError('FLOW_CONTRACT_MISMATCH', 'effective-input-plan')
-  const defaulted = new Set(target.manifest.inputs.filter((p) => p.defaultValue !== undefined).map((p) => 'in-' + p.id))
+  const defaulted = new Set(target.manifest.inputs.filter((p) => compositeDefaultInputValue(p) !== null).map((p) => 'in-' + p.id))
   return target.inputs.map((p) => defaulted.has(p.id) ? { ...p, required: false } : p)
 }
 

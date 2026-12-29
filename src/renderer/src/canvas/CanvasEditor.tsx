@@ -1,3 +1,4 @@
+import { saveAgentRebinding } from '../composite/save-agent-rebinding'
 import { requestSnapshotProposal, readSnapshotProposal } from './agent-snapshot-proposals'
 import { ProjectSwitcher } from './ProjectSwitcher'
 import { useDockNodeOverlap } from './use-dock-node-overlap'
@@ -37,7 +38,7 @@ import { CarrierArrowUtil } from './CarrierArrowUtil'
 import { BackdropShapeUtil } from './BackdropShape'
 import { syncBackdropLayouts } from './backdrop-layout'
 import { applyBackdropAction } from './backdrop-actions'
-import { repairTldrawSnapshot } from './tldrawSnapshotRepair'
+import { repairTldrawSnapshot, loadInitialCanvasSnapshot } from './tldrawSnapshotRepair'
 import { migrateLegacyImageGenNodes } from './migrate-legacy-image-gen'
 import { migrateLegacyFlowTestInputs } from './flow-test-input-drafts'
 import { enterNodeGroup, navigateNodeGroup } from './node-menu-keyboard'
@@ -78,6 +79,7 @@ import {
   tryConnectFromInput,
   createEdge
 } from './graph'
+import { latestBackgroundGenerationVersion, observeBackgroundGenerationSaves } from '../engine/background-image-runs'
 import { mergeUnsavedLocalRecords, type StoreSnapshotLike } from './external-reload'
 import { CanvasSaveSession } from './canvas-save-session'
 import { leaveCanvas } from './canvas-navigation'
@@ -1180,8 +1182,11 @@ export function CanvasEditor({
     if (!editor) return
     const reloadId = ++saveSession.current.reloadId
     const isCurrent = (): boolean =>
-      editorRef.current === editor && reloadId === saveSession.current.reloadId &&
-      useAppStore.getState().currentProject?.id === project.id
+      editorRef.current === editor && useEditorStore.getState().editor === editor &&
+      reloadId === saveSession.current.reloadId && useAppStore.getState().currentProject?.id === project.id
+    // openProject also transfers main-process watcher ownership. Checking
+    // only after the await lets an obsolete A callback steal B's watcher.
+    if (!isCurrent()) return
     try {
       const res = await window.api.openProject(project.id)
       if (!isCurrent()) return
@@ -1658,17 +1663,29 @@ export function CanvasEditor({
                 return
               }
               let autoLayoutResult: { mode: 'flow' | 'lanes' | 'grid'; moved: number } | undefined
-              editor.run(() => {
-                replanned.plan.apply(editor)
-                // L2：autoLayout 与建图同一撤销步；布局只改坐标，不碰配置。
-                if (request.autoLayout)
-                  autoLayoutResult = applyFlowLayout(editor, 'auto', undefined, {
-                    undo: false,
-                    focus: false
-                  })
-              })
-              markUndoPoint(editor, 'agent-graph-patch')
-              await ensureCanvasSaved()
+              const applyPatch = (): void => {
+                editor.run(() => {
+                  replanned.plan.apply(editor)
+                  // L2：autoLayout 与建图同一撤销步；布局只改坐标，不碰配置。
+                  if (request.autoLayout)
+                    autoLayoutResult = applyFlowLayout(editor, 'auto', undefined, {
+                      undo: false,
+                      focus: false
+                    })
+                })
+                markUndoPoint(editor, 'agent-graph-patch')
+              }
+              // Only the standalone version binding has this isolated owner.
+              // Never attempt node-scoped rollback for layout or mixed patches.
+              const op = request.ops?.length === 1 ? request.ops[0] : undefined
+              if (!request.autoLayout && op?.action === 'node.update' &&
+                  Object.keys(op).every(k => ['action','nodeId','config'].includes(k)) &&
+                  request.compositeResolutions?.['node:' + op.nodeId]) {
+                await saveAgentRebinding(editor, op.nodeId as TLShapeId, applyPatch, () => ensureCanvasSaved(project.id))
+              } else {
+                applyPatch()
+                await ensureCanvasSaved()
+              }
               window.api.replyLocalAgentDesktop({
                 requestId: request.requestId,
                 projectId: project.id,
@@ -2189,7 +2206,7 @@ export function CanvasEditor({
                       executeNodeIds[0] as TLShapeId,
                       undefined, undefined, undefined,
                       { inputs: request.inputs, confirmPaidRerun: request.confirmPaidRerun, abortSignal: task.signal,
-                        onBackgroundImageCommitted: () => { backgroundSaved = true } }
+                        onBackgroundGenerationCommitted: () => { backgroundSaved = true } }
                     )
                     if (result.status === 'done') outcome = 'completed'
                     else if (result.cancelled || task.signal.aborted) outcome = 'cancelled'
@@ -2449,6 +2466,7 @@ export function CanvasEditor({
   useEffect(() => {
     useSaveCoordinator.getState().bind({
       projectId: project.id,
+      ownsReadyEditor: (candidate) => editorRef.current === candidate && saveSession.current.ready && !restoreFailedRef.current,
       getGraphVersion: () => graphVersionRef.current,
       hasUncommittedDocument: () => saveSession.current.hasUncommittedDocument(editorRef.current),
       save: async () => {
@@ -2551,15 +2569,25 @@ export function CanvasEditor({
   // externalChange 事件。有未保存的本地修改时先 flushSave（冲突走 REVISION_CONFLICT
   // 重载），否则直接重载最新数据。
   useEffect(() => {
-    const unsubscribe = window.api.onExternalProjectChange((payload) => {
-      if (payload.projectId !== project.id || isCanvasRestoreCommitting(project.id) || restoreQuarantinedRef.current === project.id) return
+    const loading = new Set<number>()
+    const reloadVersion = (version: number): void => {
+      if (loading.has(version) || isCanvasRestoreCommitting(project.id) || restoreQuarantinedRef.current === project.id) return
       if (saveTimerRef.current) clearTimeout(saveTimerRef.current)
       saveTimerRef.current = null
-      void reloadFromDisk()
+      loading.add(version)
+      void reloadFromDisk().finally(() => loading.delete(version))
+    }
+    const unsubscribe = window.api.onExternalProjectChange((payload) => {
+      if (payload.projectId === project.id) reloadVersion(payload.graphVersion)
     })
-    return unsubscribe
+    const observe = (version: number): void => {
+      if (editorInstance && version > graphVersionRef.current) reloadVersion(version)
+    }
+    const stop = observeBackgroundGenerationSaves(project.id, observe)
+    observe(latestBackgroundGenerationVersion(project.id))
+    return () => { unsubscribe(); stop() }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [project.id])
+  }, [project.id, editorInstance])
 
   // 双击必须等第二次点击完成，避免单击后拖动被提前当成双击。
   // tldraw 的指针捕获会重定向事件目标，用实际坐标恢复节点内命中区域。
@@ -3409,7 +3437,7 @@ export function CanvasEditor({
     const disposers: Array<() => void> = []
     editorRef.current = editor
     setEditorInstance(editor)
-    useEditorStore.getState().setEditor(editor)
+    useEditorStore.getState().setEditor(editor, project.id)
     // 不能恢复上一次 tldraw 会话遗留的画笔/文本工具；工作流画布始终从选择工具开始。
     editor.setCurrentTool('select')
     // LibTV 式深色画布（tldraw 默认浅色，与整体 UI 不符）
@@ -3418,8 +3446,7 @@ export function CanvasEditor({
       try {
         // 保留 running 状态：视频任务可能仍在主进程轮询；加载完成后由
         // recoverRunningNodes 按持久化 taskId 接回，无任务号的才标记中断。
-        const repairedSnapshot = repairTldrawSnapshot(initialSnapshot)
-        editor.store.loadStoreSnapshot(editor.store.migrateSnapshot(repairedSnapshot as never))
+        loadInitialCanvasSnapshot(editor, initialSnapshot)
       } catch {
         reportCanvasFailure(project.id, 'mount-restore')
         restoreFailedRef.current = true

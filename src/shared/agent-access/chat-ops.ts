@@ -27,6 +27,15 @@ const chatMessageIn = z
   .strict()
 
 export const ChatPatchOpSchema = z.discriminatedUnion('action', [
+  z.object({
+    action: z.literal('chat.output.freeze'), sessionId: z.string().min(1).max(80),
+    index: z.number().int().nonnegative().safe(), expectedUpdatedAt: z.number().int().nonnegative(),
+    expectedVersion: z.string().uuid().nullable()
+  }).strict(),
+  z.object({
+    action: z.literal('chat.output.auto'), sessionId: z.string().min(1).max(80),
+    expectedVersion: z.string().uuid()
+  }).strict(),
   // 新建会话；title 缺省为「对话 N」。
   z
     .object({
@@ -69,6 +78,16 @@ export const ChatPatchOpSchema = z.discriminatedUnion('action', [
 export type ChatPatchOp = z.infer<typeof ChatPatchOpSchema>
 export const ChatPatchOpsSchema = z.array(ChatPatchOpSchema).min(1).max(50)
 
+const outputRef = { sessionId: z.string().min(1).max(80), versionId: z.string().uuid() }
+export const chatOutputSummary = z.discriminatedUnion('mode', [
+  z.object({ mode: z.literal('auto'), ...outputRef }).strict(),
+  z.object({ mode: z.literal('frozen'), ...outputRef, index: z.number().int().nonnegative() }).strict()
+])
+export const chatOutputBody = z.discriminatedUnion('mode', [
+  z.object({ mode: z.literal('auto'), ...outputRef }).strict(),
+  z.object({ mode: z.literal('frozen'), ...outputRef, index: z.number().int().nonnegative(), content: z.string() }).strict()
+])
+
 /** 对话目录视图：消息正文默认不返回（显式经 chat.messages 读取）。 */
 export const chatConversationDto = z
   .object({
@@ -77,6 +96,7 @@ export const chatConversationDto = z
     messageCount: z.number().int().nonnegative(),
     createdAt: z.number(),
     updatedAt: z.number(),
-    active: z.boolean()
+    active: z.boolean(),
+    outputPolicy: chatOutputSummary.optional()
   })
   .strict()

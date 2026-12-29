@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import Database from 'better-sqlite3'
+import { createServer } from 'node:http'
 import { createCanvas } from '@napi-rs/canvas'
 import { generateImageToAsset, generateImageEditToAsset } from '../src/main/gateway/image'
 import { boundedBytes, verifiedImage } from '../src/main/gateway/image-protocol'
@@ -12,7 +13,8 @@ import type { MediaAsset, ProviderConfig } from '../src/shared/types'
 const state = vi.hoisted(() => ({
   db: null as unknown as Database.Database,
   files: new Map<string, Partial<MediaAsset>>(),
-  credential: 'private-credential'
+  credential: 'private-credential',
+  baseURL:'https://model.invalid'
 }))
 vi.mock('../src/main/store/db', () => ({ getDb: () => state.db }))
 vi.mock('../src/main/store/media.repo', () => ({
@@ -33,7 +35,7 @@ vi.mock('../src/main/gateway/providers.repo', () => ({
   getProvider: async (id: string) => ({
     id,
     specId: id,
-    baseURL: 'https://model.invalid',
+    baseURL: state.baseURL,
     apiKey: state.credential,
     models: []
   })
@@ -76,6 +78,7 @@ beforeEach(() => {
   )`)
   state.files.clear()
   state.credential = 'private-credential'
+  state.baseURL='https://model.invalid'
 })
 afterEach(() => {
   state.db.close()
@@ -378,5 +381,170 @@ describe('receipt recovery with the real gateway and SQLite', () => {
     expect(fileId).toBe('9007199254740993')
     const body = buildVoiceCloneBody(fileId, 'voice', DEFAULT_TTS_CONFIG)
     expect(JSON.stringify(body)).toContain('"file_id":9007199254740993')
+  })
+})
+
+describe('explicit original-only image receipt recovery', () => {
+  it('requires the exact persisted request, denies missing/mismatched/unknown rows and recovers by original GET only after reopen', async () => {
+    let posts = 0
+    let gets = 0
+    let readyNow = false
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit) => {
+      if (init.method === 'POST') {
+        posts++
+        return Response.json({ task_id: 'original-recovery', status: 'queued' })
+      }
+      gets++
+      expect(url).toContain('/images/generations/original-recovery')
+      return readyNow ? ready('original-recovery') : new Response('{}', { status: 503 })
+    }))
+    const scope = { nodeId: 'template', iteration:{ loopId:'loop',itemId:'shot-a',itemRunId:'first' } }
+    const request = { ...image, generation:scope }
+    const read = { ...request, generation: { ...scope, recoveryOnly:true as const, iteration:{ ...scope.iteration,itemRunId:'second' } } }
+    await expect(generateImageToAsset(read)).rejects.toMatchObject({ code:'TASK_OUTCOME_UNKNOWN' })
+    expect(posts).toBe(0)
+    await expect(settle(generateImageToAsset(request))).rejects.toMatchObject({ code:'TASK_RECOVERABLE' })
+    expect(posts).toBe(1)
+    const snapshot = state.db.serialize()
+    state.db.close(); state.db = new Database(snapshot)
+    const initialGets = gets
+    const mismatched = [
+      { ...read, prompt:'different prompt' },
+      { ...read, projectId:'other-project' },
+      { ...read, modelId:'gpt-image-2-official' },
+      { ...read, generation:{ ...read.generation,nodeId:'other-node' } },
+      { ...read, generation:{ ...read.generation,iteration:{ ...scope.iteration,itemId:'shot-b' } } },
+      { ...read, generation:{ ...read.generation,count:2,index:1 } },
+      { ...read, providerId:'not-toapis' }
+    ]
+    for (const entry of mismatched) await expect(generateImageToAsset(entry)).rejects.toThrow()
+    state.credential='changed-connection'
+    await expect(generateImageToAsset(read)).rejects.toMatchObject({code:'PROVIDER_DRIFTED'})
+    expect(posts).toBe(1); expect(gets).toBe(initialGets)
+    state.credential='private-credential'
+    readyNow=true
+    const recovered = await settle(generateImageToAsset(read))
+    expect(recovered.generationRecovered).toBe(true)
+    expect(posts).toBe(1)
+    expect(gets).toBe(initialGets + 1)
+    expect(state.files.size).toBe(1)
+    await expect(generateImageToAsset(read)).rejects.toMatchObject({code:'TASK_OUTCOME_UNKNOWN'})
+    expect(posts).toBe(1)
+  })
+  it('reads the completed first image and queries only the original second image after SQLite reopen', async () => {
+    const calls: string[] = []
+    let posts = 0
+    let resumed = false
+    vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit) => {
+      const method = init.method ?? 'GET'
+      calls.push(method+' '+new URL(url).pathname)
+      if (method === 'POST') return Response.json({task_id:'batch-'+ ++posts,status:'queued'})
+      const task = url.split('/').at(-1)!
+      return task === 'batch-2' && !resumed ? new Response('{}',{status:503}) : ready(task)
+    }))
+    const run = (index:number) => settle(generateImageToAsset({...image,generation:{
+      nodeId:'template',count:2,index,...(resumed ? {recoveryOnly:true as const} : {}),
+      iteration:{loopId:'loop',itemId:'a',itemRunId:resumed ? 'two' : 'one'}
+    }}))
+    const first = await run(0)
+    await expect(run(1)).rejects.toMatchObject({code:'TASK_RECOVERABLE'})
+    const snapshot=state.db.serialize()
+    state.db.close()
+    state.db = new Database(snapshot)
+    resumed = true
+    expect(await run(0)).toMatchObject({id:first.id,generationRecovered:true})
+    expect(await run(1)).toMatchObject({id:'output-1',generationRecovered:true})
+    expect(calls).toEqual(['POST /images/generations','GET /images/generations/batch-1',
+      'POST /images/generations','GET /images/generations/batch-2','GET /images/generations/batch-2'])
+    expect(state.files.size).toBe(2)
+    expect(state.db.prepare('SELECT * FROM tasks').all()).toHaveLength(0)
+  })
+
+  it.each(['task_id','taskId'] as const)('rejects a mismatched explicit %s nested inside a result array, keeps original receipt and accepts ordinary image ID', async (key) => {
+    const data = 'data:image/png;base64,' + png.toString('base64')
+    const fetcher = vi.fn()
+      .mockResolvedValueOnce(Response.json({task_id:'original',status:'queued'}))
+      .mockResolvedValueOnce(Response.json({task_id:'original',status:'completed',
+        data:[{id:'image-id',[key]:'another-original',url:data}]}))
+      .mockResolvedValueOnce(Response.json({task_id:'original',status:'completed',data:[{id:'ordinary-image-id',url:data}]}))
+    vi.stubGlobal('fetch',fetcher)
+    await expect(settle(generateImageToAsset(image))).rejects.toMatchObject({code:'TASK_RECOVERABLE',message:expect.stringContaining('不一致')})
+    expect(state.files.size).toBe(0)
+    expect(state.db.prepare('SELECT status FROM tasks').all()).toEqual([{status:'running'}])
+    const read={...image,generation:{...image.generation,recoveryOnly:true as const}}
+    expect(await settle(generateImageToAsset(read))).toMatchObject({id:'output-0',generationRecovered:true})
+    expect(fetcher.mock.calls.map(([u,i])=>[i.method ?? 'GET',new URL(u).pathname])).toEqual([
+      ['POST','/images/generations'],['GET','/images/generations/original'],['GET','/images/generations/original']])
+    expect(state.files.size).toBe(1)
+  })
+
+  it('rejects a mismatched explicit task ID in a terminal submission; recovery queries the original order only', async () => {
+    const data = 'data:image/png;base64,'+png.toString('base64')
+    const fetcher=vi.fn()
+      .mockResolvedValueOnce(Response.json({task_id:'original-post',status:'completed',
+        result:{images:[{taskId:'foreign',image_url:{url:data}}]}}))
+      .mockResolvedValueOnce(ready('original-post'))
+    vi.stubGlobal('fetch',fetcher)
+    await expect(settle(generateImageToAsset(image))).rejects.toMatchObject({code:'TASK_RECOVERABLE'})
+    expect(state.files.size).toBe(0)
+    await expect(settle(generateImageToAsset({...image,generation:{...image.generation,recoveryOnly:true}})))
+      .resolves.toMatchObject({id:'output-0',generationRecovered:true})
+    expect(fetcher.mock.calls.map(([u,i])=>[i.method ?? 'GET',new URL(u).pathname])).toEqual([
+      ['POST','/images/generations'],['GET','/images/generations/original-post']])
+  })
+
+  it.each(['provider_id','model_id','project_id','node_id','kind'] as const)('ordinary or recovery call rejects same receipt ID with corrupt %s before any request',async(column)=>{
+    const fetcher=vi.fn().mockResolvedValueOnce(Response.json({task_id:'ordinary-id',status:'queued'}))
+      .mockResolvedValueOnce(new Response('{}',{status:503}))
+    vi.stubGlobal('fetch',fetcher)
+    await expect(settle(generateImageToAsset(image))).rejects.toMatchObject({code:'TASK_RECOVERABLE'})
+    expect(fetcher).toHaveBeenCalledTimes(2)
+    state.db.prepare('UPDATE tasks SET '+column+'=?').run('wrong-owner')
+    await expect(generateImageToAsset(image)).rejects.toMatchObject({code:'TASK_OUTCOME_UNKNOWN'})
+    await expect(generateImageToAsset({...image,generation:{...image.generation,recoveryOnly:true}})).rejects.toMatchObject({code:'TASK_OUTCOME_UNKNOWN'})
+    expect(fetcher).toHaveBeenCalledTimes(2)
+    expect(state.files.size).toBe(0)
+    expect(state.db.prepare('SELECT id FROM tasks').all()).toHaveLength(1)
+  })
+  it('never sends a second POST after a lost acknowledgement, or falls back to sync generation', async () => {
+    const fetcher=vi.fn().mockRejectedValue(new Error('acknowledgement lost'))
+    vi.stubGlobal('fetch',fetcher)
+    await expect(generateImageToAsset(image)).rejects.toMatchObject({code:'TASK_OUTCOME_UNKNOWN'})
+    const read = { ...image,generation:{...image.generation,recoveryOnly:true as const} }
+    await expect(generateImageToAsset(read)).rejects.toMatchObject({code:'TASK_OUTCOME_UNKNOWN'})
+    await expect(generateImageToAsset({...read,providerId:'openrouter'})).rejects.toMatchObject({code:'TASK_OUTCOME_UNKNOWN'})
+    await expect(generateImageEditToAsset({...read,sourceMediaId:'source',config:{} as never},[png])).rejects.toMatchObject({code:'TASK_OUTCOME_UNKNOWN'})
+    await expect(generateSpeechToAsset({...speech,generation:{ ...speech.generation,recoveryOnly:true }})).rejects.toMatchObject({code:'TASK_OUTCOME_UNKNOWN'})
+    expect(fetcher).toHaveBeenCalledTimes(1)
+    expect(state.files.size).toBe(0)
+  })
+  it('actual loopback HTTP: restart then original GET; failed remote task does not authorize another POST or imply a refund',async()=>{
+    vi.useRealTimers()
+    const methods:string[]=[]
+    let failed=false
+    const server=createServer((req,res)=>{
+      methods.push(req.method+' '+req.url)
+      res.setHeader('Content-Type','application/json')
+      if(req.method==='POST')res.end(JSON.stringify({task_id:'one-original',status:'queued'}))
+      else if(!failed){res.statusCode=503;res.end('{}')}
+      else res.end(JSON.stringify({task_id:'one-original',status:'failed'}))
+    })
+    await new Promise<void>((resolve,reject)=>{server.once('error',reject);server.listen(0,'127.0.0.1',resolve)})
+    try {
+      const address=server.address()
+      if(!address || typeof address==='string')throw new Error('LOOPBACK_UNAVAILABLE')
+      state.baseURL='http://127.0.0.1:'+address.port+'/v1'
+      await expect(generateImageToAsset(image)).rejects.toMatchObject({code:'TASK_RECOVERABLE'})
+      const snapshot=state.db.serialize();state.db.close();state.db=new Database(snapshot)
+      failed=true
+      const input={...image,generation:{...image.generation,recoveryOnly:true as const}}
+      await expect(generateImageToAsset(input)).rejects.toMatchObject({code:'GENERATION_REJECTED'})
+      await expect(generateImageToAsset(input)).rejects.toMatchObject({code:'TASK_OUTCOME_UNKNOWN'})
+      expect(methods).toEqual(['POST /v1/images/generations','GET /v1/images/generations/one-original','GET /v1/images/generations/one-original'])
+      expect(state.files.size).toBe(0)
+    } finally {
+      server.closeAllConnections()
+      await new Promise<void>(resolve=>server.close(()=>resolve()))
+    }
   })
 })

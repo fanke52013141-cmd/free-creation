@@ -21,6 +21,10 @@ renderer 的 `emitDiagnosticsEvent` 和 main 的诊断入口。实际验收范�
 已有盲区按受影响路径迁移并登记，新增关键路径不能长期以“以后接入”跳过。
 交付说明必须列出日志覆盖、验证证据及未覆盖边界。
 
+## 统一执行入口
+
+公共不变条件的集中索引见[公共执行协议草案](docs/EXECUTION_PROTOCOL_SPEC.md)；实际仍由对应现行领域规范裁决。单卡和选区运行查[节点契约](NODE_CONTRACT_SPEC.md)，模板/固定组合查[节点流](docs/NODE_FLOW_SPEC.md)，主控查[Agent Flow](docs/AGENT_FLOW_SPEC.md)。发生冲突按所属领域与公共不变条件核对，不降低原来安全限制；实现差距、真实证据与历史缺口查[条款追踪索引](docs/protocol-trace.json)和[开发台账](docs/BACKLOG.md)。
+
 ## 节点是强制协议
 
 节点内部的空白、图标和字段标题必须可单击选中、拖动移动；可编辑输入控件单击直接聚焦编辑，只读正文和媒体保持双击动作（指针归属以 `src/renderer/src/canvas/node-pointer-policy.ts` 与 [节点 UI 统一规范](./docs/NODE_UI_STANDARD.md) §22 为准）。不要通过整个表单的 `stopPropagation` 保护单个控件；新控件须完成内部区域及拖动验收。
@@ -55,8 +59,7 @@ renderer 的 `emitDiagnosticsEvent` 和 main 的诊断入口。实际验收范�
 ## 旧 Agent 接入历史与当前接入
 
 2026-11-07：用户目标已升级为全软件 GUI／CLI／MCP 业务能力一致。当前维护要求见
-[一致性规范](AGENT_PARITY_SPEC.md)，实施见[完整开发计划](docs/local-agent-access/15-gui-cli-mcp-parity-plan.md)
-及[节点动作计划](docs/local-agent-access/16-node-action-coverage.md)。操作清单的机器真值是
+[一致性规范](AGENT_PARITY_SPEC.md)，实施见[外部接入地图](docs/local-agent-access/README.md)与[机器契约](docs/local-agent-access/generated/contracts.json)。操作清单的机器真值是
 [`docs/local-agent-access/generated/contracts.json`](docs/local-agent-access/generated/contracts.json)，运行时枚举以
 `capability.list` 为准；节点与操作数量不得手写为现状，旧最小包排除项不能继续作为永久不接入的依据。
 

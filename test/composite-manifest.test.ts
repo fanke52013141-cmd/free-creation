@@ -227,19 +227,40 @@ describe('组合能力 manifest（P1 契约）', () => {
     expect(issues()).toEqual([expect.objectContaining({ code: 'SCHEMA_INCOMPATIBLE' })])
   })
 
-  it('按媒体 MIME 判断固定输入能否满足必填端口', () => {
+  it('按媒体 MIME 判断固定输入能否满足必填端口：真实资产源与真实处理端口', () => {
     const manifest = characterDesign()
-    const node = manifest.graph.nodes[2]
-    node.ports = [{
-      id: 'in-audio', name: '音频', dir: 'in', type: 'audio',
-      required: true, cardinality: 'one'
-    }]
-    node.mediaRefs = [{ mediaId: 'asset-1', mediaPath: 'assets/asset-1', mime: 'audio/wav' }]
-    const missing = () => validateCompositeManifest(manifest).issues.some(({ code }) =>
-      code === 'REQUIRED_INPUT_UNBOUND'
-    )
+    manifest.inputs = []
+    manifest.graph.nodes = [
+      {id:'source',nodeType:'audio',contractVersion:3,title:'音频素材',dx:0,dy:0,w:340,h:260,
+        ports:[{id:'out-audio',name:'音频',dir:'out',type:'audio',required:true,cardinality:'one'}],
+        mediaRefs:[{mediaId:'asset-1',mediaPath:'assets/asset-1',mime:'audio/wav'}]},
+      {id:'trim',nodeType:'silence-trim',contractVersion:1,title:'去气口',dx:380,dy:0,w:340,h:260,
+        ports:[{id:'in-audio',name:'音频',dir:'in',type:'audio',required:true,cardinality:'one'},
+          {id:'out-audio',name:'结果',dir:'out',type:'audio',required:true,cardinality:'one'}]}
+    ]
+    manifest.dependencies=[{kind:'node',id:'audio',contractVersion:3},{kind:'node',id:'silence-trim',contractVersion:1}]
+    manifest.graph.edges=[{from:{nodeId:'source',portId:'out-audio'},to:{nodeId:'trim',portId:'in-audio'}}]
+    manifest.outputs=[{id:'audio',label:'结果',type:'audio',required:true,cardinality:'one',source:{nodeId:'trim',portId:'out-audio'}}]
+    const missing = () => validateCompositePublication(manifest).issues.some(({code})=>code==='REQUIRED_INPUT_UNBOUND')
+    // Preserve the original meaningful positive/negative contract, now using an
+    // actual immutable asset source feeding an actual registered required input.
     expect(missing()).toBe(false)
-    node.mediaRefs[0].mime = 'image/png'
+    expect(validateCompositePublication(manifest)).toEqual({ok:true,issues:[]})
+    manifest.graph.nodes[0]!.mediaRefs![0]!.mime='image/png'
+    expect(missing()).toBe(true)
+    expect(validateCompositePublication(manifest)).toMatchObject({ok:false,issues:expect.arrayContaining([
+      expect.objectContaining({code:'REQUIRED_INPUT_UNBOUND',nodeId:'trim',portId:'in-audio'})
+    ])})
+  })
+  it('同 MIME 不能让伪造的处理卡端口抵消必填缺口（旧 MIME 测试反例应保留）', () => {
+    const manifest=characterDesign()
+    const node=manifest.graph.nodes[2]!
+    node.ports=[{id:'in-audio',name:'音频',dir:'in',type:'audio',required:true,cardinality:'one'}]
+    node.mediaRefs=[{mediaId:'asset-1',mediaPath:'assets/asset-1',mime:'audio/wav'}]
+    // image-gen never consumes an in-audio port; its retained media is not input.
+    const missing=()=>validateCompositeManifest(manifest).issues.some(({code})=>code==='REQUIRED_INPUT_UNBOUND')
+    expect(missing()).toBe(true)
+    node.mediaRefs[0]!.mime='image/png'
     expect(missing()).toBe(true)
   })
   it('人物设计示例可解析，结构校验通过', () => {
@@ -366,4 +387,28 @@ describe('组合能力 manifest（P1 契约）', () => {
       expect.arrayContaining([expect.objectContaining({ code: 'DEPENDENCY_MISMATCH' })])
     )
   })
+})
+
+it('N02 fixed video-clip@5 remains readable history but cannot publish as v6; migration names both paths and preserves the old manifest', () => {
+  const contract = (version:number):CompositeManifest => ({
+    schemaVersion:1,runtimeVersion:2,capabilityId:'historical-video-clip',version:'1.0',name:'历史片段',
+    description:'离线兼容夹具',tags:[],
+    inputs:[{id:'source',label:'素材',type:'video',cardinality:'one',required:true,targets:[{nodeId:'clip',portId:'in-video'}]}],
+    outputs:[{id:'result',label:'画面',type:'video',cardinality:'one',required:false,source:{nodeId:'clip',portId:'out-video'}}],
+    graph:{nodes:[{id:'clip',nodeType:'video-clip',contractVersion:version,title:'片段',dx:0,dy:0,w:300,h:200,config:'{}',
+      ports:[
+        {id:'in-audio',name:'端口',dir:'in',type:'audio',required:false,cardinality:'one'},
+        {id:'in-video',name:'端口',dir:'in',type:'video',required:false,cardinality:'one'},
+        {id:'out-video',name:'端口',dir:'out',type:'video',required:false,cardinality:'one'},
+        {id:'out-audio',name:'端口',dir:'out',type:'audio',required:false,cardinality:'one'},
+        {id:'out-items',name:'端口',dir:'out',type:'json',required:false,cardinality:'one',schemaRef:{id:'list.items',version:1}}
+      ]}],edges:[]}, dependencies:[{kind:'node',id:'video-clip',contractVersion:version}],
+    executionPolicy:{timeoutMs:60_000,maxDepth:2,maxExpandedNodes:2,waitForInput:true}
+  })
+  const archived=contract(5),before=JSON.stringify(archived),current=contract(6)
+  expect(parseCompositeManifest(archived).ok).toBe(true)
+  const issues=validateCompositePublication(archived).issues
+  expect(issues).toEqual(expect.arrayContaining([expect.objectContaining({path:'graph.nodes[0].contractVersion',code:'NODE_CONTRACT_VERSION_UNAVAILABLE',message:expect.stringContaining('迁移')})]))
+  expect(JSON.stringify(archived)).toBe(before)
+  expect(validateCompositePublication(current).issues).toEqual([])
 })

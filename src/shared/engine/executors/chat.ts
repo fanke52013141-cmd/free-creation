@@ -78,6 +78,14 @@ export const chatExecutor = async (ctx: NodeExecutionContext): Promise<NodeExecu
   // mirrored in props.text. It never scans a different conversation or calls
   // the model from a React component.
   const activeConversation = activeChatConversation(savedData)
+  // Multiple deltas can be delivered in one clock tick. Give each write a
+  // monotonic session revision, even though each patch is built from savedData.
+  // Otherwise a concurrent output-policy edit can cause the final delta to be rejected.
+  let writeRevision = activeConversation.updatedAt
+  const withReply = (messages: ChatMessage[], summary = savedData.summary ?? ''): typeof savedData => {
+    writeRevision = Math.max(Date.now(), writeRevision + 1)
+    return updateActiveChatConversation(savedData, messages, summary, writeRevision)
+  }
   const data = {
     ...savedData,
     messages: activeConversation.messages,
@@ -151,7 +159,7 @@ export const chatExecutor = async (ctx: NodeExecutionContext): Promise<NodeExecu
     if (!result.ok) return { status: 'failed', reason: result.error.message }
     const image = result.data
     // Persist an accepted result before checking local cancellation; paid output must not disappear.
-    const next = updateActiveChatConversation(savedData, [
+    const next = withReply([
       ...messages,
       {
         role: 'assistant',
@@ -200,7 +208,7 @@ export const chatExecutor = async (ctx: NodeExecutionContext): Promise<NodeExecu
   let streamedReasoning = ''
   let streamedImages: ChatImageAttachment[] = []
   const persistStreamingReply = (): void => {
-    const next = updateActiveChatConversation(savedData, [
+    const next = withReply([
       ...messages,
       {
         role: 'assistant' as const,
@@ -332,7 +340,7 @@ export const chatExecutor = async (ctx: NodeExecutionContext): Promise<NodeExecu
       // 主回复已经成功；摘要失败时绝不丢历史，下一轮可重试压缩。
     }
   }
-  const next = updateActiveChatConversation(savedData, persistedMessages, summary)
+  const next = withReply(persistedMessages, summary)
   ctx.updateProps({ text: serializeChat(next) })
   return { status: 'done' }
 }

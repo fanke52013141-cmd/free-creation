@@ -9,6 +9,7 @@ import {
   settleCompositeReservation
 } from '../src/main/store/composite-run.repo'
 import { serializeCompositeInputEntries } from '@shared/engine/composite-run-contract'
+import { computeInputFingerprint } from '@shared/engine/input-fingerprint'
 import { resolve } from 'node:path'
 const fixture = vi.hoisted(() => ({ db: null as unknown as Database.Database }))
 vi.mock('../src/main/store/db', () => ({
@@ -28,7 +29,8 @@ import {
   recordCompositeRunStep,
   settleInterruptedCompositeRuns,
   recordCompositeStepOutput,
-  getCompositeStepOutputs
+  getCompositeStepOutputs,
+  readCompositeReceipt
 } from '../src/main/store/composite-run.repo'
 import {
   openCompositeRunWait,
@@ -198,6 +200,9 @@ function makeHarness(hold: ReturnType<typeof defer>, start: 'ok' | 'reject' | 'd
   const api = {
     runStart: (p: any) => (p.resume ? claimCompositeResume(p) : createCompositeRun(p)),
     runStep: recordCompositeRunStep,
+    // The existing lost-step-reply fault models a missing *readback* as well as
+    // the lost write response. Normal tests use the actual attempt-bound receipt.
+    ...(loseStepReceipt ? {} : { runGet: readCompositeReceipt }),
     runStepOutput: recordCompositeStepOutput,
     runFinish: finishCompositeRun,
     runWait: (p: any) =>
@@ -325,6 +330,55 @@ it('S03/S04: 先收敛并行模型，再开放人工等待；续跑恢复有序�
     'model-result-1'
   )
 })
+
+it.each(['changed-value','reversed-packets','missing-receipt-fields','wrong-transport-checkpoint','missing-checkpoint-record','wrong-fixed-version'] as const)(
+  'V2 recovery relocation denies %s before new internal steps or provider calls',async(mode)=>{
+    await publishCompositeVersion(manifest)
+    const hold=defer();hold.resolve()
+    const h=makeHarness(hold)
+    const {runId}=await executeCompositeHeadlessOp(h.ctx,{
+      confirmCost:true,capabilityId:manifest.capabilityId,version:'1.0',inputs:rawInputs
+    }) as {runId:string}
+    expect(await h.launches[0]).toMatchObject({status:'waiting'})
+    const old=getCompositeRun(runId)!
+    const stored=getCompositeStepOutputs(runId)
+    expect(stored.ai.nodeRun).toMatchObject({status:'success',inputFingerprint:expect.any(String)})
+    expect(old.steps.find(s=>s.stepKey==='ai')?.status).toBe('completed')
+    expect(h.starts).toHaveLength(1)
+    // Explicitly synthetic input wait transition only. This test never submits a
+    // human decision, no artificial human output can be treated as accepted.
+    fixture.db.prepare("UPDATE composite_run_waits SET kind='input',state='satisfied' WHERE run_id=?").run(runId)
+    if(mode==='missing-receipt-fields'){
+      const damaged=structuredClone(stored.ai)
+      delete (damaged.nodeRun as Record<string,unknown>).inputValues
+      const layout=fixture.db.prepare('SELECT checkpoint_layout FROM composite_runs WHERE id=?').pluck().get(runId)
+      if(layout===2)fixture.db.prepare('UPDATE composite_run_step_outputs SET checkpoint_json=? WHERE run_id=? AND step_key=?').run(JSON.stringify(damaged),runId,'ai')
+      else fixture.db.prepare('UPDATE composite_runs SET step_outputs=? WHERE id=?').run(JSON.stringify({...stored,ai:damaged}),runId)
+    }
+    const durable=getCompositeStepOutputs(runId)
+    const origin=h.ctx.desktop.run
+    h.ctx.desktop.run=async(request:any)=>{
+      const transport=structuredClone(request)
+      if(mode==='changed-value')transport.compositeInputs[0].value.text='REPLACED'
+      if(mode==='reversed-packets')transport.compositeInputs.reverse()
+      if(mode==='missing-checkpoint-record')transport.compositeStepOutputs.ai.nodeRun=null
+      if(mode==='wrong-transport-checkpoint')transport.compositeStepOutputs.ai.nodeResult='{"kind":"text","text":"forged"}'
+      if(mode==='wrong-fixed-version')transport.compositeManifest.version='9.9'
+      return origin(transport)
+    }
+    if(mode==='wrong-fixed-version'){
+      await expect(executeCompositeRunResumeOp(h.ctx,{runId})).rejects.toMatchObject({code:'COMPOSITE_START_UNCONFIRMED'})
+      expect(getCompositeRun(runId)!.run.status).toBe('waiting-input')
+    } else {
+      await executeCompositeRunResumeOp(h.ctx,{runId})
+      const terminal=await h.launches[1]
+      expect(terminal,JSON.stringify(terminal)).toMatchObject({status:'failed',failure:{code:'COMPOSITE_RESUME_INPUT_UNVERIFIED',phase:'input',nodeId:'ai'},stepCount:0})
+      expect(getCompositeRun(runId)!.run.outputValues).toBeNull()
+    }
+    expect(h.starts).toHaveLength(1)
+    expect(getCompositeRun(runId)!.steps).toEqual(old.steps)
+    expect(getCompositeStepOutputs(runId)).toEqual(durable)
+  },30000)
 
 it('S03: 旧执行代、旧等待修订、提交后的重复步骤和重复终态都被拒绝', () => {
   const run = {
@@ -758,6 +812,12 @@ if (process.env.FREE_CREATION_BENCH_RESUME === '1') {
           for (const nodeId of [...stepIds, 'ai']) {
             const nodeType = nodeId === 'ai' ? 'ai-process' : 'text'
             const text = nodeId === 'ai' ? aiText : priorNodeTexts[nodeId]
+            const fixedNode = newManifest.graph.nodes.find(n=>n.id===nodeId)!
+            const oldSources=nodeId==='ai'?rawInputs.map((_entry,i)=>({nodeId:'shape:original-input-'+i,portId:'out-text'})):[]
+            const inputSources=nodeId==='ai'?{'in-text':oldSources}:{}
+            const inputValues=nodeId==='ai'?{'in-text':rawInputs.map(entry=>entry.value)}:{}
+            const inputFingerprint=computeInputFingerprint({contractVersion:fixedNode.contractVersion,config:fixedNode.config??'',text:fixedNode.text??'',
+              sources:oldSources.map((source,i)=>({portId:'in-text',nodeId:source.nodeId,sourcePortId:source.portId,value:rawInputs[i]!.value}))})
             expect(
               recordCompositeRunStep({ ...lease, stepKey: nodeId, nodeType, status: 'running' })
             ).toBe(true)
@@ -771,7 +831,9 @@ if (process.env.FREE_CREATION_BENCH_RESUME === '1') {
                   status: 'success',
                   startedAt: 1,
                   finishedAt: 2,
-                  inputs: {},
+                  inputs: inputSources,
+                  inputValues,
+                  inputFingerprint,
                   outputPorts: [out.id],
                   outputValues: { [out.id]: [{ kind: 'text', text }] }
                 }

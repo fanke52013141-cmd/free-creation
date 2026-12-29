@@ -7,6 +7,7 @@ import {
   parseChat,
   updateChatDocuments,
   mergeChatReply,
+  changeChatOutput,
   chatOutputText,
   prepareChatRegeneration,
   selectChatConversation,
@@ -119,5 +120,51 @@ describe('会话边界与固定交付', () => {
     expect(serializeChat(data)).not.toMatch(/"delivery"|"deliveryVersion"/)
     raw.messages[3].completion = 'streaming'
     expect(chatOutputText(parseChat(JSON.stringify(raw)))).toBe('第一答')
+  })
+})
+
+describe('O06 会话级输出', () => {
+  const freeze = {action:'chat.output.freeze' as const,sessionId:'legacy-current',index:1,expectedUpdatedAt:0,expectedVersion:null}
+  it('只冻结已有完整消息；重新生成、改写、切换和重开不覆盖原版本，过期恢复和重放均拒绝',()=>{
+    const original=parseChat(legacyText), first=changeChatOutput(original,freeze)!
+    const version=activeChatConversation(first).outputPolicy!.versionId
+    expect(chatOutputText(first)).toBe('第一答')
+    expect(changeChatOutput(first,freeze)).toBeNull()
+    expect(chatOutputText(prepareChatRegeneration(first,1)!)).toBe('第一答')
+    const edited=editChatMessage(first,0,'全新分支')!
+    const other=parseChat(serializeChat(createChatConversation(edited,44)))
+    expect(chatOutputText(other)).toBe('')
+    expect(changeChatOutput(other,{action:'chat.output.auto',sessionId:freeze.sessionId,expectedVersion:version})).toBeNull()
+    expect(chatOutputText(selectChatConversation(other,freeze.sessionId))).toBe('第一答')
+    const second=changeChatOutput(first,{...freeze,index:3,expectedVersion:version})!
+    const nextVersion=activeChatConversation(second).outputPolicy!.versionId
+    expect(nextVersion).not.toBe(version)
+    expect(changeChatOutput(second,{action:'chat.output.auto',sessionId:freeze.sessionId,expectedVersion:version})).toBeNull()
+    const auto=changeChatOutput(second,{action:'chat.output.auto',sessionId:freeze.sessionId,expectedVersion:nextVersion})!
+    expect(chatOutputText(auto)).toBe('第二答')
+    expect(changeChatOutput(auto,freeze)).toBeNull()
+    expect(changeChatOutput(auto,{...freeze,expectedVersion:activeChatConversation(auto).outputPolicy!.versionId})).not.toBeNull()
+  })
+  it('排除用户、未完成回复、过期会话、旧修订和跨会话快照',()=>{
+    const current=parseChat(legacyText)
+    for(const change of [{index:0},{index:20},{index:-1},{sessionId:'other'},{expectedUpdatedAt:1}])
+      expect(changeChatOutput(current,{...freeze,...change})).toBeNull()
+    for(const partial of [{completion:'streaming'},{agentSteps:[{name:'lookup',status:'running'}]}]){
+      const raw=JSON.parse(legacyText);Object.assign(raw.messages[3],partial)
+      const data=parseChat(JSON.stringify(raw));expect(changeChatOutput(data,{...freeze,index:3})).toBeNull()
+      expect(chatOutputText(data)).toBe('第一答')
+    }
+    const snapshot=JSON.parse(serializeChat(changeChatOutput(current,freeze)!))
+    snapshot.conversations[0].outputPolicy.sessionId='other'
+    expect(chatOutputText(parseChat(JSON.stringify(snapshot)))).toBe('第二答')
+  })
+  it('晚到的同会话回复不会撤销新的下游选择，恢复自动后读取完成回复',()=>{
+    const current=parseChat(legacyText), frozen=changeChatOutput(current,freeze)!
+    const completed=updateActiveChatConversation(current,[...current.messages,{role:'assistant',content:'新回复',completion:'complete'}])
+    const merged=mergeChatReply(serializeChat(frozen),serializeChat(current),serializeChat(completed))
+    expect(merged).not.toBeNull()
+    const saved=parseChat(merged!), v=activeChatConversation(saved).outputPolicy!.versionId
+    expect(chatOutputText(saved)).toBe('第一答')
+    expect(chatOutputText(changeChatOutput(saved,{action:'chat.output.auto',sessionId:freeze.sessionId,expectedVersion:v})!)).toBe('新回复')
   })
 })

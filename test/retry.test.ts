@@ -4,6 +4,7 @@
 // 每次重试的真实等待约 100ms（backoffDelay 的 100ms 轮询粒度），保持测试快速。
 import { describe, it, expect } from 'vitest'
 import {
+  ChatRetryFact,
   parseRetryConfig,
   isRetryableError,
   withRetry,
@@ -34,18 +35,14 @@ describe('parseRetryConfig · 解析与钳制', () => {
 })
 
 describe('isRetryableError · 分类', () => {
-  it('模型随机性输出 → 可重试', () => {
-    expect(isRetryableError('模型返回为空')).toBe(true)
-    expect(isRetryableError('模型返回的不是合法 JSON')).toBe(true)
-    expect(isRetryableError('JSON 不符合 json.any@1：根值必须是对象')).toBe(true)
-  })
-
-  it('供应商 / 网络瞬时故障 → 可重试', () => {
-    expect(isRetryableError('Generation failed: task processing failed')).toBe(true)
-    expect(isRetryableError('request timeout after 30s')).toBe(true)
-    expect(isRetryableError('fetch failed')).toBe(true)
-    expect(isRetryableError('HTTP 502 Bad Gateway')).toBe(true)
-    expect(isRetryableError('rate limit exceeded, retry later')).toBe(true)
+  it('网络、已完成坏回复与供应商报错文案不能自行创建重试证明', () => {
+    for (const text of ['模型返回为空', '模型返回的不是合法 JSON', 'JSON 不符合', 'Generation failed: task processing failed',
+      'request timeout after 30s', 'fetch failed', 'HTTP 502 Bad Gateway', 'rate limit exceeded, retry later']) {
+      expect(isRetryableError(text)).toBe(false)
+      expect(isRetryableError(new Error(text))).toBe(false)
+    }
+    expect(isRetryableError(new ChatRetryFact('local-not-sent', 'local admission'))).toBe(true)
+    expect(isRetryableError(new ChatRetryFact('completed-invalid', 'invalid reply'))).toBe(true)
   })
 
   it('配置 / 契约 / 取消类 → 不可重试（即使文本看起来像失败）', () => {
@@ -81,7 +78,7 @@ describe('withRetry · 重试语义', () => {
     const result = await withRetry(
       async () => {
         calls += 1
-        if (calls < 3) throw new Error('模型返回为空')
+        if (calls < 3) throw new ChatRetryFact('local-not-sent', '本地未发出')
         return 'ok'
       },
       { retry: { maxRetries: 3, backoffMs: 1 }, signal: { cancelled: false } }
@@ -95,7 +92,7 @@ describe('withRetry · 重试语义', () => {
     const promise = withRetry(
       async () => {
         calls += 1
-        throw new Error(calls === 1 ? 'fetch failed' : '模型返回为空')
+        throw calls === 1 ? new ChatRetryFact('local-not-sent','本地繁忙') : new Error('模型返回为空')
       },
       { retry: { maxRetries: 1, backoffMs: 1 }, signal: { cancelled: false } }
     )
@@ -122,7 +119,7 @@ describe('withRetry · 重试语义', () => {
     const promise = withRetry(
       async () => {
         calls += 1
-        throw new Error('模型返回为空')
+        throw new ChatRetryFact('local-not-sent', '本地未发送')
       },
       {
         retry: { maxRetries: 5, backoffMs: 10000 },

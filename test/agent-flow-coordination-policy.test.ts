@@ -6,6 +6,7 @@ import {
 import {
   classifyCoordinationStart,
   coordinationStartDigest,
+  coordinationResumeDigest,
   fitsStepBudget,
   isCurrentAssignment,
   planHumanDispatch,
@@ -238,4 +239,13 @@ describe('Start request identity and assignment projection', () => {
       )
     ).toBe(false)
   })
+})
+
+it('V2 H04 confirmation is evidence, not retry intent', () => {
+  const input={projectId:'p',nodeId:'n',action:'continue' as const,requestId:'r',traceId:'t',spanId:'s',
+    eventId:'e',expectedTaskId:'task',expectedWaitRevision:1,humanConfirmed:'gui' as const}
+  const digest=coordinationResumeDigest(input)
+  expect(coordinationResumeDigest({...input,requestId:'later',humanConfirmed:undefined})).toBe(digest)
+  expect(coordinationResumeDigest({...input,expectedWaitRevision:2})).not.toBe(digest)
+  expect(coordinationResumeDigest({...input,contextMaterial:'different'})).not.toBe(digest)
 })

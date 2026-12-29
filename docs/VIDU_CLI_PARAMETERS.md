@@ -1,8 +1,10 @@
 # Vidu CLI：图片、视频节点与参数对照
 
 > status: active
-> last-verified: 2026-12-14
-> verification-scope: 官方 v0.2.47 参数、原生 Linux CLI 隔离回环、开发期测试。没有使用真实账号、额度和云端生成服务。
+> last-verified: 2026-12-29
+> verification-evidence: [当前候选具名断言及缺口索引](spec-inventory.json)（旧凭据见索引 legacy）
+> baseline-commit: 7bd85f6fcac3c97f111c35601c3564f141177ee8
+> verification-scope: Vidu 本地参数生成、首帧/双帧顺序和各操作、模型和时长/比例限制；仅当前候选具名单元/同进程回归，其余范围开放（见证据索引 gaps）。
 
 适用于 Free Creation 的 **Vidu 本机 CLI 通道**，不是网页或另一家代理 API。官方 [v0.2.47 发布版](https://github.com/shengshu-ai/vidu-cli/releases/tag/v0.2.47) 共 16 个不同的原始模型 ID，其中 `3.1` 同时可做图片和视频，故产品有 **8 个图片模型、9 个视频模型**。与[即梦 CLI](DREAMINA_CLI_PARAMETERS.md) 的同名模型按供应商、连接和模型分别识别；权限或验证状态不能互借。
 

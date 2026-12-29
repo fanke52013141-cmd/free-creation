@@ -57,7 +57,7 @@ let service: LocalAccessService
 const events: any[] = []
 const originalDirectory = process.env.CANVAS_DATA_DIR
 const originalFfmpegPath = process.env.CANVAS_STUDIO_FFMPEG_PATH
-const originalSeparatorPath = process.env.CANVAS_STUDIO_AUDIO_SEPARATOR_PATH
+const originalDbsPython = process.env.CANVAS_STUDIO_DBS_PYTHON
 const originalIndexTtsScanRoots = process.env.CANVAS_STUDIO_INDEXTTS_SCAN_ROOTS
 
 /** 假密钥标记：出现在任何响应/事件里都等于去敏失败。 */
@@ -184,8 +184,8 @@ afterEach(() => {
   if (originalDirectory === undefined) delete process.env.CANVAS_DATA_DIR
   if (originalFfmpegPath === undefined) delete process.env.CANVAS_STUDIO_FFMPEG_PATH
   else process.env.CANVAS_STUDIO_FFMPEG_PATH = originalFfmpegPath
-  if (originalSeparatorPath === undefined) delete process.env.CANVAS_STUDIO_AUDIO_SEPARATOR_PATH
-  else process.env.CANVAS_STUDIO_AUDIO_SEPARATOR_PATH = originalSeparatorPath
+  if (originalDbsPython === undefined) delete process.env.CANVAS_STUDIO_DBS_PYTHON
+  else process.env.CANVAS_STUDIO_DBS_PYTHON = originalDbsPython
   if (originalIndexTtsScanRoots === undefined) delete process.env.CANVAS_STUDIO_INDEXTTS_SCAN_ROOTS
   else process.env.CANVAS_STUDIO_INDEXTTS_SCAN_ROOTS = originalIndexTtsScanRoots
   if (
@@ -456,10 +456,10 @@ describe('F9 默认绑定解析（与 GUI 同一解析服务）', () => {
 })
 
 describe('F9 本机环境状态（只读）', () => {
-  it('缺 FFmpeg/audio-separator 时如实报告 unavailable，而不是让操作失败', async () => {
+  it('缺 FFmpeg/DBS-TIGER 解释器时如实报告 unavailable，而不是让操作失败', async () => {
     // 指向必然不存在的可执行文件：与"用户机器未装依赖"同一代码路径，结果确定。
     process.env.CANVAS_STUDIO_FFMPEG_PATH = 'canvas-test-missing-ffmpeg-binary'
-    process.env.CANVAS_STUDIO_AUDIO_SEPARATOR_PATH = 'canvas-test-missing-audio-separator-binary'
+    process.env.CANVAS_STUDIO_DBS_PYTHON = 'canvas-test-missing-dbs-python'
     const response = await call('environment.local')
     expect(response.status, JSON.stringify(response.error)).toBe('completed')
     const data = response.data as {
@@ -481,7 +481,9 @@ describe('F9 本机环境状态（只读）', () => {
     expect(data.ffprobe.available).toBe(false)
     expect(data.ffprobe.version).toBeUndefined()
     expect(data.audioSeparator.available).toBe(false)
-    expect(data.audioSeparator.message).toContain('audio-separator')
+    expect(data.audioSeparator.message).toContain('DBS-TIGER')
+    expect(data.audioSeparator.message).toContain('安装 Python')
+    expect(data.audioSeparator.message).not.toContain('Traceback')
     // 全新数据目录没有本地推理环境：ready 必须为 false，且不声称在安装。
     expect(data.videoEngine.ready).toBe(false)
     expect(data.videoEngine.installing).toBe(false)

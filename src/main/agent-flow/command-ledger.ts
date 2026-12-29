@@ -1,3 +1,4 @@
+import { compositeDefaultInputValue } from '../../shared/composite/public-values'
 import { getCompositeStepOutputs } from '../store/composite-run.repo'
 import { getSatisfiedHumanSubmissions } from '../store/composite-run-wait.repo'
 import { planCompositeInputBindings } from '../../shared/composite/runtime'
@@ -424,7 +425,7 @@ export class FlowCommandLedger {
       : incoming
     const defaultedInputPorts = new Set(
       composite?.manifest.inputs
-        .filter((port) => port.defaultValue !== undefined)
+        .filter((port) => compositeDefaultInputValue(port) !== null)
         .map((port) => `in-${port.id}`) ?? []
     )
     const requiredInputPorts = ports.filter(
@@ -570,6 +571,13 @@ export class FlowCommandLedger {
         )
           return edge.from
         const source = savedShape(project, edge.from.nodeId)
+        if (source.props.nodeType === 'agent' && !source.meta?.flowAssetRef) {
+          try {
+            const original = this.assets.publishedAgentPortVersion(project, edge.from.nodeId, edge.from.portId)
+            if (canonicalFlowJson(original.ref) === canonicalFlowJson(version.ref)) return edge.from
+          } catch { /* invalid, stale, aggregate or unverifiable publication: reject below */ }
+          fail('FLOW_INPUT_SOURCE_MISMATCH', 'input')
+        }
         let ref: unknown
         try {
           ref = JSON.parse(String(source.meta?.flowAssetRef ?? ''))
@@ -1095,6 +1103,7 @@ export class FlowCommandLedger {
               inputFingerprint?: string
               inputs?: unknown
               outputPorts?: string[]
+              requiresResultCheck?: boolean
               status?: string
             }
           | undefined
@@ -1132,6 +1141,16 @@ export class FlowCommandLedger {
           record.inputFingerprint !== fingerprint
         )
           fail('FLOW_SAVED_INPUT_MISMATCH', 'saved-input')
+        // A saved failure says nothing about whether a prior supplier accepted the purchase.
+        // Old/absent markers are ambiguous. Reconcile only the same admitted run and keep its lease.
+        if ((shape.props.nodeType === 'ai-process' || shape.props.nodeType === 'chat') &&
+            status !== 'success' && (row.admitted === 1 || row.ever_admitted === 1) &&
+            record.requiresResultCheck !== false) {
+          return this.update(row, {
+            ...previous, state: 'unknown', code: 'FLOW_RESULT_UNCONFIRMED', outputRefs: [],
+            nodeExecutionId: record.nodeExecutionId, inputFingerprint: record.inputFingerprint
+          })
+        }
         const receipt: FlowCommandReceipt = {
           ...previous,
           state,

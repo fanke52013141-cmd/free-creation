@@ -248,12 +248,14 @@ describe('C1：text 目标执行不写回正文（固定语义修订）', () => 
     const flowResult = JSON.stringify({ kind: 'text', text: '合并结果', runId: 'run-9' })
     const matched = projectTextOutputs({
       props: { text: '正文' },
-      meta: { nodeResult: flowResult, nodeRun: { runId: 'run-9' } }
+      meta: { nodeResult: flowResult, nodeRun: { runId: 'run-9', status:'success', startedAt:1, inputs:{} } }
     } as never)
     expect(matched['out-text']).toEqual({ kind: 'text', text: '合并结果' })
+    const partial = projectTextOutputs({props:{text:'正文'},meta:{nodeResult:flowResult,nodeRun:{runId:'run-9'}}} as never)
+    expect(partial['out-text']).toEqual({kind:'text',text:'正文'})
     const stale = projectTextOutputs({
       props: { text: '正文' },
-      meta: { nodeResult: flowResult, nodeRun: { runId: 'run-other' } }
+      meta: { nodeResult: flowResult, nodeRun: { runId: 'run-other', status:'success', startedAt:1, inputs:{} } }
     } as never)
     expect(stale['out-text']).toEqual({ kind: 'text', text: '正文' })
     const plain = projectTextOutputs({ props: { text: '正文' }, meta: {} } as never)

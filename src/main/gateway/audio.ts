@@ -157,6 +157,8 @@ async function generateSpeechToAssetAfterAdmission(
   input: SpeechGenerateInput,
   confirmUnacceptedSpeech?: ConfirmUnacceptedSpeech, signal?: AbortSignal
 ): Promise<SpeechGenerateResult> {
+  if (input.generation?.recoveryOnly)
+    throw new GatewayError('TASK_OUTCOME_UNKNOWN', '原生图任务恢复不允许发起配音请求')
   const text = input.text?.trim()
   if (!text) throw new GatewayError('INVALID_INPUT', '朗读文本不能为空')
 

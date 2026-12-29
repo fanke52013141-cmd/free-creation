@@ -8,6 +8,7 @@ export interface ConfirmOptions {
   cancelText?: string
   /** 危险操作（删除等）——确认按钮显示红色 */
   danger?: boolean
+  adoptionPreview?:import('@shared/agent-flow/coordination').AdoptionPreview
 }
 
 type PendingConfirm = {

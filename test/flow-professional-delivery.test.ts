@@ -15,6 +15,7 @@ import { CoordinationStore, type CoordinationRun } from '../src/main/agent-flow/
 import { ProfessionalDeliveryHost } from '../src/main/agent-flow/professional-delivery'
 import { FlowTaskStore, agentThread } from '../src/main/agent-flow/task-store'
 import { FlowReviewHost } from '../src/main/agent-flow/review-host'
+import { FlowReviewStore, reviewBinding, reviewDigest } from '../src/main/agent-flow/review-store'
 
 const dbs: Database.Database[] = []
 afterEach(() => dbs.splice(0).forEach((db) => db.close()))
@@ -467,6 +468,35 @@ describe('professional deliveries from persisted host evidence', () => {
     }
   )
 
+  it('legacy professional review accepts only an origin-bound host receipt, never a preclaimed or stale alias', async () => {
+    const f=fixture('ai-review')
+    f.startWriter(taskId,[f.original.ref]);f.setDone([f.original.ref])
+    const source={nodeId:writer,portId:'out-text'}
+    const signature=reviewBinding(f.file,reviewer).signature
+    const publicCopy=f.assets.submit({...source,projectId,expectedGraphVersion:1,traceId:'t',spanId:'s',
+      submissionId:'review-'+reviewDigest([reviewer,signature,0]).slice(0,32)})
+    const review=new FlowReviewHost(f.db,f.open,()=>true,async()=>({
+      decide:async()=>({kind:'wait'}),review:async()=>({passed:true,feedback:'valid',issues:[]})
+    }))
+    const report=await review.run({projectId,nodeId:reviewer,requestId,traceId:'t',spanId:'s'})
+    expect(report.subjects).not.toEqual([publicCopy.ref])
+    const history=new FlowReviewStore(f.db)
+    const stored=history.forRequest(projectId,requestId)!
+    const replace=(subjects:typeof report.subjects)=>{
+      const decision={...report,subjects}
+      f.db.prepare('UPDATE flow_reviews SET body_json=? WHERE project_id=? AND request_id=?').run(
+        JSON.stringify({...stored,decision}),projectId,requestId)
+      f.store[reviewer].meta={nodeRun:successful,nodeResult:JSON.stringify(decision)}
+      f.run.reviews![0].state='passed';f.run.reviews![0].decision=decision;f.runs.save(f.run)
+    }
+    replace([publicCopy.ref])
+    expect(f.host.finalize(f.identity)).toEqual({state:'pending',reason:'approval'})
+    expect(history.approval(f.file,reviewer)).toBeNull()
+    replace(report.subjects)
+    expect(f.host.finalize(f.identity)).toMatchObject({state:'accepted',evidenceId:report.reviewId})
+    f.setDone([f.fixed('different-original-same-content').ref])
+    expect(history.approval(f.file,reviewer)).toBeNull()
+  })
   it('requires the exact persisted review job and renderer projection, not a cached verdict or equal bytes', async () => {
     const f = fixture('ai-review')
     f.startWriter(taskId, [f.original.ref])

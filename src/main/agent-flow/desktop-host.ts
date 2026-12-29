@@ -565,7 +565,7 @@ export class FlowAgentDesktopHost {
         if (!pinned || canonicalFlowJson(pinned) !== canonicalFlowJson(value))
           throw new AgentRuntimeError('AGENT_INPUT_NOT_FIXED', 'admission')
       } else {
-        ref = this.assets.submit({
+        ref = this.assets.submitForFlow({
           projectId: raw.projectId,
           nodeId: from.nodeId,
           portId: from.portId,
@@ -1884,6 +1884,15 @@ export class FlowAgentDesktopHost {
     }
   }
 
+  previewAdoption(input:import('../../shared/agent-flow/coordination').AdoptionQuery):import('../../shared/agent-flow/coordination').AdoptionPreview {
+    if(!this.coordinator?.previewAdoption || agentRoleOf(this.saved(input).shape.props.config)!=='coordinator')
+      throw new AgentRuntimeError('FLOW_ADOPTION_RECHECK_REQUIRED','adoption')
+    return this.coordinator.previewAdoption(input)
+  }
+  continuationReceipt(input:FlowAgentRun):FlowAgentReply|null {
+    if(agentRoleOf(this.saved(input).shape.props.config)!=='coordinator')return null
+    return this.coordinator?.continuationReceipt?.(input)??null
+  }
   async run(raw: unknown, assigned?: AgentTaskSnapshot): Promise<FlowAgentReply> {
     const input = FlowAgentRunSchema.parse(raw)
     if (this.coordinator && agentRoleOf(this.saved(input).shape.props.config) === 'coordinator')
@@ -2005,15 +2014,10 @@ export class FlowAgentDesktopHost {
           : undefined
       const gate = old?.state === 'waiting' && old.waitKind === 'human' ? old.humanGate : undefined
       const explicitDecision = human?.humanDecision
-      let gateDecision: HumanGateDecision | undefined = explicitDecision
+      const gateDecision: HumanGateDecision | undefined = explicitDecision
       if (input.action === 'continue' && old?.waitKind === 'human') {
         if (gate) {
           this.gateParent(old)
-          if (!gateDecision && gate.legacyContinue && input.humanConfirmed && gate.proposalRefs.length) {
-            gateDecision = {
-              gateId: gate.gateId, action: 'approve', outputRefs: gate.proposalRefs, legacyContinue: true
-            }
-          }
           if (!gateDecision) throw new AgentRuntimeError('HUMAN_DECISION_REQUIRED', 'admission')
         } else if (!human && !input.humanConfirmed) {
           throw new AgentRuntimeError('HUMAN_DECISION_REQUIRED', 'admission')

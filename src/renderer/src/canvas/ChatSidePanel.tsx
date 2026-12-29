@@ -26,6 +26,7 @@ import {
   useChatEditFocus,
   useChatThreadScroll
 } from './chat-ui-interactions'
+import { ChatOutputSettings } from './ChatOutputSettings'
 import { GenerationLoadingOverlay } from './GenerationLoadingOverlay'
 import { MarkdownMessage, ReasoningBlock } from './chat-message-view'
 import userAvatar from '../assets/chat-user-avatar.jpg'
@@ -198,7 +199,7 @@ export function ChatSidePanel({ editor, shapeId, onClose }: ChatSidePanelProps):
         />
         {!model.loading && model.reason && <InlineNoModelHint text={model.reason} />}
       </div>
-      <p className="chat-output-policy">下游输出 · 当前会话最新完成的回复</p>
+      <ChatOutputSettings session={activeConversation} editor={editor} shapeId={shapeId} modal />
       <fieldset className="chat-dialog-image-settings" disabled={running}>
         <legend>生图技能</legend>
         <label className="chat-dialog-toggle">

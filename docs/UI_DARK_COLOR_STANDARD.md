@@ -1,8 +1,10 @@
 # Canvas Studio 整体 UI 颜色规范
 
 > status: active
-> last-verified: 2026-12-14
-> verification-scope: 通用配色变量、迁移映射与渲染层主题强调蓝引用。节点身份、状态和连线语义色由各自规范维护。
+> last-verified: 2026-12-29
+> verification-evidence: [当前候选具名断言及缺口索引](spec-inventory.json)（旧凭据见索引 legacy）
+> baseline-commit: 7bd85f6fcac3c97f111c35601c3564f141177ee8
+> verification-scope: 实际渲染器源码固定暗色与全 CSS 样式排除旧浅色覆盖；仅当前候选具名单元/同进程回归，其余范围开放（见证据索引 gaps）。
 
 版本 v1.3 · 2026-12-04
 

@@ -1,5 +1,6 @@
 import type { Editor, TLShape, TLShapeId } from 'tldraw'
 import type { CanvasNode } from '@shared/types'
+import type { ProducedArtifact } from '@shared/engine/executor-types'
 import type { IterationSlot } from '@shared/engine/executors/iterate'
 import type { NodeCardShape } from './NodeCardShape'
 import {
@@ -17,6 +18,7 @@ interface Lane extends IterationLaneCards {
 
 export interface IterationProjection {
   lanes: Map<number, Lane>
+  retainOriginalImage(nodeId: string, image: ProducedArtifact): boolean
   finish(): void
 }
 
@@ -95,8 +97,30 @@ export function prepareIterationProjection(
     lanes.set(index, { ...cards, runId, tailNodeId: tailNode?.id })
   })
 
+  // Index only the old projection, not user-created or newly emitted cards.
+  const originals = new Map<string, TLShapeId[]>()
+  for (const row of previous.values()) for (const shape of row) {
+    if (shape.type !== 'node-card' || !shape.meta.artifactOriginNodeId) continue
+    const mediaId = (shape as NodeCardShape).props.mediaId
+    if (!mediaId) continue
+    const ids = originals.get(mediaId) ?? []
+    ids.push(shape.id)
+    originals.set(mediaId, ids)
+  }
   return {
     lanes,
+    retainOriginalImage: (nodeId, image) => {
+      if (image.kind !== 'image') return false
+      const existing = originals.get(image.mediaId)?.some((id) => {
+        const card = editor.getShape<NodeCardShape>(id)
+        return card?.type === 'node-card' && card.meta.iterationLaneLoopId === loop.id &&
+          card.meta.artifactOriginNodeId === nodeId && card.meta.artifactOriginPortId === image.portId &&
+          card.props.mediaId === image.mediaId && card.props.mediaPath === image.mediaPath &&
+          card.props.mediaMime === image.mime
+      })
+      if (existing) retainedMedia.add(image.mediaId)
+      return Boolean(existing)
+    },
     finish: () => {
       const shapes = editor.getCurrentPageShapes()
       const linked = linkedCards(editor, shapes)

@@ -28,6 +28,8 @@ function getPublishChanges({ previous, next }: Props): { important: string[]; ad
   ]
   const important = [
     ...requiredChanges,
+    ...impact.defaultChanged.map(change => `「${label(change.portId)}」${change.change==='removed'?'移除':change.change==='added'?'新增':'替换'}默认值`),
+    ...impact.narrowedGroups.map(group => `互斥输入要求恰好一路：${group.portIds.map(label).join('、')}`),
     ...impact.removedInputs.map((id) => `移除输入「${label(id)}」`),
     ...impact.removedOutputs.map((id) => `移除产出「${label(id)}」`),
     ...impact.typeChanged.map((change) => `「${label(change.portId)}」的格式有变化`),
