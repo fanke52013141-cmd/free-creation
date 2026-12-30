@@ -1097,3 +1097,107 @@ it('V07 background canvas runs its own pinned version without saving the unrelat
     expect(useSaveCoordinator.getState().phase).toBe('dirty')
   }finally{bindSaveCoordinator()}
 })
+
+describe('E2 fixed-input validation across GUI IPC and both service adapters',()=>{
+  it('preserves business validation and bounded node coordinates in all three projections, rejects weakened publication, writes nothing',async()=>{
+    const weak=build('v2-e2-strict-dto',[node('shape:crop','image-crop')])
+    if(!weak.ok)throw Error('invalid test graph')
+    const m=weak.manifest, crop=m.graph.nodes[0]!
+    m.inputs=[{id:'source',label:'原图',type:'image',required:false,cardinality:'one',targets:[{nodeId:crop.id,portId:'in-image'}]}]
+    const before=getDb().prepare('SELECT count(*) AS n FROM composite_versions').get()
+    const gui=await callIpc('validate',{manifest:m});expect(gui.ok).toBe(true)
+    expect(gui.data.issues).toContainEqual(expect.objectContaining({code:'REQUIRED_INPUT_UNBOUND',nodeId:crop.id,portId:'in-image'}))
+    for(const route of ['cli','mcp']){
+      const validation=await success('composite.validate',{manifest:m},route)
+      expect(validation).toEqual(gui.data)
+      expect((await call('composite.publish',{manifest:m},route)).error?.code).toBe('PUBLISH_INVALID')
+    }
+    expect(getDb().prepare('SELECT count(*) AS n FROM composite_versions').get()).toEqual(before)
+    expect(launches).toBe(0)
+    m.inputs[0]!.required=true;for(const route of ['cli','mcp']){
+      expect(await success('composite.validate',{manifest:m},route)).toEqual({ok:true,issues:[]})
+    }
+  })
+  it('continues rejecting unidentified extra fields, invalid identifiers and overlong port identifiers',async()=>{
+    const {COMPOSITE_OUTPUTS}=await import('../src/shared/agent-access/ops/composite')
+    const status=COMPOSITE_OUTPUTS['composite.validate'],known={code:'REQUIRED_INPUT_UNBOUND',path:'graph.nodes.n1',message:'缺少图像'}
+    const issue=(extra:object)=>status.safeParse({ok:false,issues:[{...known,...extra}]}).success
+    expect(issue({})).toBe(true);expect(issue({nodeId:'n1',portId:'in-image'})).toBe(true)
+    for(const x of [{extra:'private'},{nodeId:'invalid/name'},{nodeId:'n'.repeat(81)},{portId:''},{portId:'x'.repeat(81)}])expect(issue(x)).toBe(false)
+  })
+})
+
+describe('E2 registered image into local crop through the public headless run',()=>{
+  it.each(['cli','mcp'])('cropping the single declared media via %s preserves source and output ownership; unrelated and terminal runs cannot borrow it',async(route)=>{
+    const built=build('e2-native-owned-image',[node('shape:crop','image-crop')])
+    if(!built.ok)throw Error('invalid test image-crop')
+    const m=built.manifest,crop=m.graph.nodes[0]!,outId=m.outputs[0]!.id
+    m.inputs=[{id:'source',label:'原图',type:'image',required:true,cardinality:'one',targets:[{nodeId:crop.id,portId:'in-image'}]}]
+    await success('composite.publish',{manifest:m},route)
+    const {parseImageCropConfig}=await import('../src/shared/image-crop')
+    const synthetic=createCanvas(5,5);synthetic.getContext('2d').fillRect(1,1,2,2);const bytes=synthetic.toBuffer('image/png')
+    const src=createProject('only this input is declared').id,other=createProject('not used in this run').id
+    const image=await saveBufferAsset(src,bytes,'.png','first'),hidden=await saveBufferAsset(other,bytes,'.png','other')
+    const fmt=(scope:string,id:string)=>transformImageCrop({projectId:scope,sourceMediaId:id,config:parseImageCropConfig('{}')})
+    await expect(fmt(other,image.id)).rejects.toThrow('不属于当前项目')
+    const inventory=(project:string)=>getDb().prepare("SELECT id,path FROM media WHERE substr(path,1,length(?))=? ORDER BY id").all('projects/'+project+'/media/','projects/'+project+'/media/')
+    const before=inventory(src),otherBefore=inventory(other)
+    let calls=0,unexpectedOutputs=0
+    const restoreCrop=installWindowApi({...window.api,cropImage:async(input:Parameters<typeof transformImageCrop>[0])=>{
+      calls++;expect(input.projectId).toMatch(/^headless-/);expect(input.sourceMediaId).toBe(image.id)
+      const count=inventory(input.projectId).length
+      await expect(fmt(input.projectId,hidden.id)).rejects.toThrow('不属于当前项目')
+      await expect(fmt('headless-'+randomUUID(),image.id)).rejects.toThrow('不属于当前项目')
+      unexpectedOutputs+=inventory(input.projectId).length-count
+      return {ok:true,data:await transformImageCrop(input)}
+    }})
+    try {
+      const {runId}=await success('composite.execute',{capabilityId:m.capabilityId,version:m.version,inputs:[{portId:'in-source',value:{kind:'media',mediaId:image.id}}],confirmCost:true},route)
+      await Promise.all(jobs)
+      const r=await success('composite.execute.wait',{runId,timeoutMs:100},route),scope='headless-'+runId
+      expect(r,JSON.stringify(r)).toMatchObject({status:'completed'})
+      const result=r.outputs['out-'+outId]
+      expect(result.kind).toBe('image');expect(result.mediaId).not.toBe(image.id)
+      expect(result.mediaPath.startsWith('projects/'+scope+'/media/')).toBe(true)
+      expect(inventory(scope)).toEqual([{id:result.mediaId,path:result.mediaPath}])
+      expect(readFileSync(join(dir,result.mediaPath)).subarray(0,8).toString('hex')).toBe('89504e470d0a1a0a')
+      expect(readFileSync(join(dir,image.path))).toEqual(bytes);expect(inventory(src)).toEqual(before);expect(inventory(other)).toEqual(otherBefore)
+      expect(getCompositeRun(runId)?.run.inputValues).toEqual({'in-source':{kind:'media',mediaId:image.id}})
+      expect(calls).toBe(1);expect(unexpectedOutputs).toBe(0)
+      await expect(fmt(scope,image.id)).rejects.toThrow('不属于当前项目')
+      closeDb()
+      await expect(fmt(scope,image.id)).rejects.toThrow('不属于当前项目')
+      expect(inventory(scope)).toHaveLength(1)
+    } finally {restoreCrop()}
+  },30000)
+})
+
+describe('E2 read authorizations are typed, local to the connection and active root run', () => {
+  it.each(['cancelled','failed'] as const)('typed any, explicit port, private run scope, replacement and %s', async (status) => {
+    const { bindHeadlessImageInputs, declaredHeadlessImageOwner } = await import('../src/main/media/headless-image-inputs')
+    const built = build('e2-source-lifecycle',[node('shape:crop','image-crop')])
+    if (!built.ok) throw Error('invalid fixture')
+    const manifest = built.manifest
+    manifest.inputs = [{ id:'source', label:'源', type:'any', cardinality:'one', required:true, targets:[{nodeId:manifest.graph.nodes[0]!.id,portId:'in-image'}] }]
+    const owner = createProject('single scoped source').id
+    const src = await saveBufferAsset(owner,createCanvas(3,3).toBuffer('image/png'),'.png','declared')
+    const runId = randomUUID(), scope = 'headless-'+runId, hash = await compositeContentHash(manifest)
+    const row = {id:runId,projectId:scope,capabilityId:manifest.capabilityId,capabilityVersion:manifest.version,contentHash:hash}
+    createCompositeRun(row)
+    const input = {portId:'in-source',value:{kind:'image',mediaId:src.id}}
+    const source = () => declaredHeadlessImageOwner(scope,src.id)
+    bindHeadlessImageInputs(runId,hash,manifest,[{...input,portId:'in-no-such-port'}]);expect(source()).toBeNull()
+    bindHeadlessImageInputs(runId,hash,manifest,[{portId:'in-source',value:{kind:'json',data:input.value}},{portId:'in-source',value:{kind:'text',text:src.id}}]);expect(source()).toBeNull()
+    bindHeadlessImageInputs(runId,hash+'different',manifest,[input]);expect(source()).toBeNull()
+    bindHeadlessImageInputs(runId,hash,manifest,[input]);expect(source()).toBe(owner)
+    bindHeadlessImageInputs(runId,hash,manifest,[]);expect(source()).toBeNull()
+    bindHeadlessImageInputs(runId,hash,manifest,[input]);expect(source()).toBe(owner)
+    const child = randomUUID()
+    createCompositeRun({...row,id:child,projectId:'headless-'+child,parentRunId:runId,instanceNodeId:'shape:embedded'})
+    bindHeadlessImageInputs(child,hash,manifest,[input]);expect(declaredHeadlessImageOwner('headless-'+child,src.id)).toBeNull()
+    closeDb();expect(source()).toBeNull() // test never reinstates a human approval or auto-resumes a run
+    bindHeadlessImageInputs(runId,hash,manifest,[input])
+    expect(finishCompositeRun({runId,status})).toBe(true)
+    expect(source()).toBeNull()
+  })
+})

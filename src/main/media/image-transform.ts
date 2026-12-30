@@ -1,3 +1,4 @@
+import { canonicalDeclaredImage, declaredHeadlessImageOwner } from './headless-image-inputs'
 import { createCanvas, loadImage } from '@napi-rs/canvas'
 import { readFile } from 'fs/promises'
 import { getDb } from '../store/db'
@@ -76,7 +77,9 @@ async function loadProjectImage(
 ): Promise<{ image: CanvasImage; sourceName: string }> {
   if (!projectId || !sourceMediaId) throw new Error('缺少项目或源图片')
   // 不使用 LIKE：projectId 来自 IPC，通配符不能被解释为跨项目匹配。
-  const projectPrefix = `projects/${projectId}/media/`
+  // The external dispatcher grants read-only access to precisely the images submitted to this active run.
+  const owner = declaredHeadlessImageOwner(projectId, sourceMediaId)
+  const projectPrefix = `projects/${owner ?? projectId}/media/`
   const source = getDb()
     .prepare(
       'SELECT path, mime, kind, size_bytes, name FROM media WHERE id = ? AND substr(path, 1, length(?)) = ? LIMIT 1'
@@ -90,7 +93,8 @@ async function loadProjectImage(
   if (source.size_bytes > 100 * 1024 * 1024) throw new Error('图片超过 100MB，暂不支持本地裁剪')
   const sourcePath = getMediaAbsPath(source.path)
   if (!sourcePath) throw new Error('输入图片路径无效')
-  const image = await loadImage(await readFile(sourcePath))
+  const image = await loadImage(await readFile(owner ? await canonicalDeclaredImage(owner,sourcePath) : sourcePath))
+  if(owner && declaredHeadlessImageOwner(projectId,sourceMediaId)!==owner) throw Error('图片输入所属运行已结束')
   if (!image.width || !image.height) throw new Error('无法读取图片尺寸')
   if (image.width * image.height > MAX_IMAGE_PIXELS) {
     throw new Error('图片解码后超过 6400 万像素，暂不支持本地裁剪')

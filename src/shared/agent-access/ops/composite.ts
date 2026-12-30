@@ -1,7 +1,7 @@
 import { HumanTaskValueSchema } from '../../agent-flow/node-contracts'
 import { z } from 'zod'
 import { CompositeSelectionInput, CompositeSelectionOutput } from '../composite-selection'
-import { compositeManifestSchema, compositeVersionSchema } from '../../composite/manifest'
+import { compositeManifestSchema, compositeTargetSchema, compositeVersionSchema } from '../../composite/manifest'
 
 const compositeWaitingFor = z
   .object({
@@ -47,6 +47,10 @@ const summary = z
 
 const validationIssue = z
   .object({
+    // Fixed-node checks include precise, already validated graph coordinates.
+    // Preserve them on the wire, without admitting any other diagnostic fields.
+    nodeId: compositeTargetSchema.shape.nodeId.optional(),
+    portId: compositeTargetSchema.shape.portId.optional(),
     code: z.string().max(60),
     path: z.string().max(200),
     message: z.string().max(500)

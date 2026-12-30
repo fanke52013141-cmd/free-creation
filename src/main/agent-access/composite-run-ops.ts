@@ -1,3 +1,4 @@
+import { bindHeadlessImageInputs } from '../media/headless-image-inputs'
 import { randomUUID } from 'node:crypto'
 import { serializeCompositeInputEntries } from '../../shared/engine/composite-run-contract'
 import { resolveCompositeReceiptKeys, type CompositeInputReceipt } from '../../shared/composite/input-receipt'
@@ -154,6 +155,7 @@ export async function executeCompositeHeadlessOp(
     inputValues
   })
   try {
+    bindHeadlessImageInputs(runId,record.contentHash,record.manifest,resolvedInputs)
     await desktop.run({
       action: 'execute-composite-headless',
       projectId: headlessScope,
@@ -253,6 +255,7 @@ export async function executeCompositeRunRetryOp(
   if (retriesUsed === null)
     throw new AccessFailure('RETRY_LIMIT_EXCEEDED', 'precheck', 'max 3 retries per root run')
   try {
+    bindHeadlessImageInputs(newRunId,record.contentHash,record.manifest,resolvedInputs)
     await desktop.run({
       action: 'execute-composite-headless',
       projectId: `headless-${newRunId}`,
@@ -401,6 +404,7 @@ export async function executeCompositeRunResumeOp(
   // The renderer claims the exact wait revision in one CAS. No intermediate waiting state.
   ctx.bindReservation?.(runId, () => 0)
   try {
+    if(!canvasResume && existing.projectId==='headless-'+runId)bindHeadlessImageInputs(runId,record.contentHash,record.manifest,resolvedInputs)
     await desktop.run({
       action: canvasResume ? 'resume-composite-canvas' : 'execute-composite-headless',
       projectId: existing.projectId,
