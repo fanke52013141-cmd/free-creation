@@ -293,7 +293,9 @@ machine-truth: src/shared/composite/*.ts · docs/local-agent-access/generated/co
 
 **NF-11.5【现行 · BL-34】** 桌面升级应用占**单个撤销步**，保存失败时回滚画布变更。升级不会自动重跑任务。GUI 与 Agent 同源置旧版输出为过期，保留历史记录及已物化资产，保留兼容连线。本轮下游不得把旧值或上次成功当作新版结果；需先显式运行升级后的实例。
 - 预检不占用实例。CLI/MCP 的桌面准入及三入口共用的持久化提交均须防止换绑正在运行或等待输入的实例，即使画布仍显示空闲；这不应阻断改名等不改变绑定的编辑。
-- 单实例升级保存失败时，只撤销本次拥有的绑定和结果字段，不覆盖稍后发生的无关编辑，也不复活已删除或已被新运行接管的实例。
+- 单实例升级（包括 `graph.patch` 的固定版本换绑）先从已发布固定契约和当前图修订派生隔离的候选快照与图，不将未提交的新绑定、结果清空或撤销步写入在线画布。成功保存回执必须属于同一保存槽、同一画布代际、同一项目，并确认精确的 `expectedGraphVersion + 1`；随后仅在当前实例绑定及关联连线/端口契约仍符合预检时，将换绑落入真实画布的一个撤销步。失败不创建升级撤销步；独立编辑及其撤销/重做历史保留，不复活已删除或被其他绑定、运行接管的实例。
+- 候选保存与普通保存共用一个协调槽。真正的独立文档编辑仍须保持 dirty 并完成普通后续保存。仅在该保存槽的确认回执属于同一宿主，已采用的落盘 baseline 与当前文档完全相同、没有 pending 或待初始化快照且同步检测无未提交文档时，才确认已被落盘覆盖的当前修改序号。纯升级或跨帧编辑最终还原原图的情形不重复保存；保留真实独立编辑。未确认、宿主切换或缺少证明时不吞掉 dirty、不以旧回执结束新宿主的保存任务。
+- 真实存储拒绝且经过同一请求、原画布和严格物理回滚证明后，CLI/MCP `composite.upgrade.apply` 可返回 `failed / COMPOSITE_UPGRADE_ROLLED_BACK / retryable=false`。证明必须在项目写入锁与恢复副本锁下核实主文件及 `.bak` 原始字节、完整项目 SQLite 索引行及提交 token 未变，并且无待决恢复副本、journal 或可提升临时文件；拒绝码不等于自动重试授权。不能建立证明，或回执丢失、并发绑定/连线冲突、切换宿主和重启后的不确定情况，仍按 `OUTCOME_UNKNOWN` 核对，不自动重放。
 - 固定版本换绑以 SQLite 准入检查和提交标记为界；不能仅因新图文件已转正就对外公布新绑定。提交前，其他进程和重开读取旧绑定；提交后只能按新绑定启动顶层实例。普通画布编辑的强退恢复语义不受影响。
 
 
@@ -358,6 +360,7 @@ machine-truth: src/shared/composite/*.ts · docs/local-agent-access/generated/co
 | 运行·输入/输出 | `INPUT_REQUIRED`、`INPUT_PORT_UNKNOWN`、`INPUT_TYPE_UNSUPPORTED`、`INPUT_VALUE_INVALID`、`REQUIRED_OUTPUT_MISSING`、`OUTPUT_TYPE_MISMATCH`、`OUTPUT_VALUE_INVALID` | 保留失败阶段和可定位端口，不把错值当作输出 |
 | 运行·准入 | `COMPOSITE_REF_NOT_RESOLVED`、`NESTED_MANUAL_GATE_UNSUPPORTED`、`RECURSIVE_COMPOSITE`、`DEPTH_EXCEEDED`、`EXPANSION_BUDGET_EXCEEDED`、`COST_CONFIRM_REQUIRED` | 拒绝时无内部步骤、无模型提交 |
 | 运行·结算 | `COMPOSITE_TIMEOUT`、`PARTIAL_BRANCH_FAILURE`、`COMPOSITE_*_UNCONFIRMED` | 后两类分别是有核验交付的部分完成和必须核对的回执不确定；不能以有摘要或有产物就认定整流完成 |
+| 实例升级 | `COMPOSITE_UPGRADE_ROLLED_BACK` | 仅满足 NF-11.5 严格原状态证明的显式存储拒绝；不能自动重试 |
 | 物理删除 | `CAPABILITY_IN_USE` | 有现存固定引用不得物理删除 |
 
 ---
@@ -375,7 +378,7 @@ machine-truth: src/shared/composite/*.ts · docs/local-agent-access/generated/co
 1. **契约正反例**：内部端口、动态快照、映射、注册 Schema、公开默认值、真实值、缺席、导出和生命周期（§6、NF-7.4）；`test/composite-manifest.test.ts`、`test/composite-public-boundary.test.ts`。验证画布、台账与 headless 交付一致，不能只比较 UI 成功字样。
 2. **组合与预算**：单节点、串联、广播、按序扇入（包括重复值及 `afterInternal` 左/中/右插入）、旧内嵌、固定引用、深层缺失/坏摘要、循环、边界等于/超过一、复用同版本不同输入。超预算及深层拒绝时断言内部步骤和模拟调用为零；合法图仍输出相同值。见 `test/node-flow-e2e-composition.test.ts`、`test/composite-budget-parity.test.ts`、`test/composite-input-plan.test.ts`。
 3. **调度与结算**：并发上限、独立分支、失败等待和取消、父子认领、失败后不发送未发任务、部分输出不越权投影、回执丢失取消/重入及检查点一次性。见 `test/composite-dispatch-regression.test.ts`、`test/composite-receipt-recovery.test.ts`、`test/composite-human-wait.test.ts`。
-4. **版本和恢复**：固定版本、发布规则与实例升级预检各用例，升级后旧值失效，并验证保存失败回滚、跨项目拆分中断重开和无重复。见 `test/composite-semver-access.test.ts`、`test/composite-upgrade.test.ts`、`test/composite-upgrade-dialog-rollback.test.ts`、`test/composite-unpack.test.ts`。
+4. **版本和恢复**：固定版本、发布规则与实例升级预检各用例，升级后旧值失效，并验证保存失败回滚、跨项目拆分中断重开和无重复。见 `test/composite-semver-access.test.ts`、`test/composite-upgrade.test.ts`、`test/composite-upgrade-dialog-rollback.test.ts`、`test/composite-unpack.test.ts`。单实例升级专项还须验证 `test/composite-projected-rebinding.test.ts`、`test/projected-save-slot.test.ts`、`test/composite-projected-save-count.test.ts`、`test/composite-public-boundary.test.ts`：真实保存拒绝时旧绑定/结果与用户 Undo/Redo 保持、成功只占一个升级撤销步，普通和跨帧净零升级各仅一次实际保存，独立标题编辑实际补发保存且重开内容正确；迟到、未确认回执、残留恢复/临时文件、主/备份或完整 SQLite 行/提交 token 变化一律保持不确定，不因测试夹具声称成功。对应 E2/V05/E5/V07 原生三入口与人工验收仍按原清单独立留证。
 5. 产品变更须通过 `npm run verify`、`guard:agent-parity`、`verify:logging`；纯文档复核运行 `npm run verify:specs`，另标引用的既有测试证据。替代供应商、真实 SQLite、服务 handler、跨进程客户端和实机装包的证据等级不可混用。
 
 ---

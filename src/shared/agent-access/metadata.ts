@@ -332,6 +332,8 @@ export const ACCESS_ERROR_CATALOG: readonly { code: string; meaning: string; hin
     meaning: '已准入但结果未知（不能假定失败）',
     hint: '用 run.get / list 核对真实结果'
   },
+  { code: 'COMPOSITE_UPGRADE_ROLLED_BACK', meaning: '节点流升级保存失败，已核实原图和存储索引未变',
+    hint: '处理存储故障，重新读取并预检；本次不可自动重试' },
   { code: 'PUBLISH_DENIED', meaning: '人工拒绝了发布', hint: '不要重放；征求新授权' },
   {
     code: 'VERSION_IMMUTABLE',

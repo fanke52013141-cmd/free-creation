@@ -158,6 +158,8 @@ CLI/MCP 的业务信封为 `AccessResponse`：`apiVersion / requestId / traceId 
 
 外层只有 `completed | failed | unknown`。提交长任务时 `completed` 只表示命令受理或完成了该操作；读取命令完成不代表读取到的任务成功。任务状态由各操作的 `data` 报告。失败以稳定的 `error.code / error.phase / error.retryable` 判断；`taskId`、当前图版本、安全详情等字段按需返回。传输正常而任务失败时，读取调用仍可 `completed`，任务失败阶段/端口以载荷的结构化字段为准。
 
+固定版本实例升级的专项存储拒绝语义见 [节点流规范](docs/NODE_FLOW_SPEC.md#11-版本升级与兼容)。仅 `composite.upgrade.apply` 在同一准入请求明确保存失败、同一真实宿主未改变原文档，并由 main 在项目写入锁与恢复副本锁下核实主/备份文件原始字节、完整项目 SQLite 索引行及提交 token 未变、无待决恢复/journal/可提升临时文件时，才返回 `status=failed / error.code=COMPOSITE_UPGRADE_ROLLED_BACK / error.retryable=false`。这不是重试许可，也不改变其他图修改准入后的 `OUTCOME_UNKNOWN` 核对规则；失联、回执不确定、宿主切换或证据不完整时不得宣称回滚成功或自动重放。
+
 结构化等待原因、可用动作、修订和核对提示应由有该状态的操作明示，不假定每种任务存在统一字段名。不要解析中文，也不要把 `HUMAN_REQUIRED`、占用或 `unknown` 当成无条件重试许可。客户端只应解析有声明的字段与枚举，对未来可选字段保持容忍。
 
 ### 5.3 幂等与并发

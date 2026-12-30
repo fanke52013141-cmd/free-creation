@@ -3,7 +3,7 @@ import { expect, it, vi } from 'vitest'
 import { Editor, createTLStore, createShapeId, defaultBindingUtils, defaultTools } from 'tldraw'
 import { NodeCardUtil, type NodeCardShape } from '@renderer/canvas/NodeCardShape'
 import { CarrierArrowUtil } from '@renderer/canvas/CarrierArrowUtil'
-import { saveAgentRebinding } from '@renderer/composite/save-agent-rebinding'
+import { commitProjectedRebinding } from '@renderer/composite/projected-rebinding'
 import { planGraphPatch } from '@renderer/canvas/graph-patch'
 import { registerAllNodeTypes } from './helpers/registerNodes'
 import type { CompositeManifest } from '@shared/composite/manifest'
@@ -25,21 +25,24 @@ it.each(['fails','fails-during-title-edit','succeeds'] as const)('V07 stand-alon
     const plan=planGraphPatch(e,[{action:'node.update',nodeId:id,config:cfgB}],[],undefined,{['node:'+id]:{manifest:b,contentHash:cfgB.contentHash}})
     if(!plan.ok)throw Error('fixture: '+JSON.stringify(plan.issue))
     e.markHistoryStoppingPoint('before-agent-upgrade')
-    const apply=()=>{e.run(()=>plan.plan.apply(e));e.markHistoryStoppingPoint('agent-graph-patch')}
     const save=vi.fn(async()=>{
-      if(mode==='succeeds')return
+      expect(read()).toEqual(snap)
+      if(mode==='succeeds')return {graphVersion:2}
       if(mode==='fails-during-title-edit')e.updateShape({id,type:'node-card',props:{title:'user edit'}})
       throw Error('fixture disk error')
     })
+    const result=await commitProjectedRebinding(e,id,b,cfgB.contentHash,1,{ownsCanvas:v=>v===1,persist:save,
+      recheckCompatibility:()=>planGraphPatch(e,[{action:'node.update',nodeId:id,config:cfgB}],[],undefined,{['node:'+id]:{manifest:b,contentHash:cfgB.contentHash}}).ok})
     if(mode==='succeeds'){
-      await saveAgentRebinding(e,id,apply,save)
+      expect(result.status).toBe('completed')
       expect(JSON.parse(read().props.config)).toEqual(cfgB)
       expect(read().meta).toMatchObject({compositeResultStale:true,compositeRunId:'',nodeResult:''})
       expect(read().props.mediaId).toBe('')
       e.undo();expect(read()).toEqual(snap)
     }else{
-      await expect(saveAgentRebinding(e,id,apply,save)).rejects.toThrow('fixture disk error')
+      expect(result).toEqual({status:'unknown',reason:'reply-lost'})
       expect(read()).toEqual(mode==='fails'?snap:{...snap,props:{...snap.props,title:'user edit'}})
+      if(mode==='fails-during-title-edit'){e.undo();expect(read()).toEqual(snap);e.redo();expect(read()).toEqual({...snap,props:{...snap.props,title:'user edit'}})}
     }
     expect(save).toHaveBeenCalledOnce()
   }finally{e.dispose()}

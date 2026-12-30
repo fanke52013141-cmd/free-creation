@@ -1201,3 +1201,110 @@ describe('E2 read authorizations are typed, local to the connection and active r
     expect(source()).toBeNull()
   })
 })
+
+it.each(['write-tmp-marker','write-tmp-lost','lost-after-save','false-marker-after-save','marker-with-journal','marker-with-tmp-file','marker-with-modified-file','marker-with-local-recovery','marker-with-recovery-tmp','marker-with-bak-tmp','marker-with-journal-tmp','marker-with-modified-backup','marker-with-commit-token','marker-active-changed','marker-index-mismatch','marker-index-name-change','stale-before-admission'] as const)('V07 exact public upgrade rollback proof / %s',async(mode)=>{
+ const {mkdirSync,rmdirSync,existsSync,writeFileSync}=await import('node:fs')
+ const {stageBatchSnapshot}=await import('../src/main/store/project-batch-journal')
+ const {DesktopAccessError}=await import('../src/main/agent-access/desktop')
+ const m=defaultFixture('triage-disk','text','fallback'),p=await persistedBoundProject(m,true)
+ const next={...m,version:'2.0'},record=(await publishCompositeVersion(next)).record
+ const base=openProject(p.id)!,nodes=base.nodes.map(n=>n.id!==p.nodeId?n:{...n,params:{...n.params,config:JSON.stringify({capabilityId:next.capabilityId,version:next.version,contentHash:record.contentHash})}})
+ const path=join(dir,'projects',p.id,'project.json'),deny=path+'.tmp',originalBytes=readFileSync(path),originalBackup=readFileSync(path+'.bak')
+ const events:string[]=[]
+ const sidecarSuffixes={ 'marker-with-local-recovery':'.local-recovery', 'marker-with-recovery-tmp':'.local-recovery.tmp', 'marker-with-bak-tmp':'.bak.restore-tmp', 'marker-with-journal-tmp':'.batch-rollback.restore-tmp' } as const
+ const sidecar=mode in sidecarSuffixes ? path + sidecarSuffixes[mode as keyof typeof sidecarSuffixes] : null
+ let active=p.id
+ app=new LocalAccessService({instanceId:'triage',appVersion:'qa',exportDirectory:join(dir,'exports'),activeProjectId:()=>active,
+ desktop:{probeWorkbench:async()=>true,async run(request,admit){
+  expect(request.action).toBe('graph-patch');const v=openProject(p.id)!.meta.graphVersion
+  if(request.expectedGraphVersion!==v)throw new DesktopAccessError('REVISION_CONFLICT',false,'stale',v)
+  expect(admit).toBeTypeOf('function');admit!(v);events.push('admitted')
+  if(mode==='marker-with-journal'){
+    stageBatchSnapshot(path,'unsettled-synthetic-writer',JSON.parse(originalBytes.toString('utf8')))
+    throw new DesktopAccessError('COMPOSITE_REBIND_ROLLBACK_CANDIDATE',true)
+  }
+  if(sidecar){
+    writeFileSync(sidecar,originalBytes)
+    throw new DesktopAccessError('COMPOSITE_REBIND_ROLLBACK_CANDIDATE',true)
+  }
+  if(mode==='marker-active-changed'){
+    active=createProject('unrelated project switched after admission').id
+    throw new DesktopAccessError('COMPOSITE_REBIND_ROLLBACK_CANDIDATE',true)
+  }
+  if(mode==='marker-with-modified-backup'){
+    const backup=JSON.parse(readFileSync(path+'.bak','utf8'));backup.meta.name='different backup'
+    writeFileSync(path+'.bak',JSON.stringify(backup))
+    throw new DesktopAccessError('COMPOSITE_REBIND_ROLLBACK_CANDIDATE',true)
+  }
+  if(mode==='marker-with-commit-token'){
+    getDb().prepare('INSERT INTO project_batch_commits (project_id,token) VALUES (?,?) ON CONFLICT(project_id) DO UPDATE SET token=excluded.token').run(p.id,'different-durable-commit')
+    throw new DesktopAccessError('COMPOSITE_REBIND_ROLLBACK_CANDIDATE',true)
+  }
+  if(mode==='marker-with-tmp-file'){
+    writeFileSync(deny, Buffer.from('unreconciled partial write'))
+    throw new DesktopAccessError('COMPOSITE_REBIND_ROLLBACK_CANDIDATE',true)
+  }
+  if(mode==='marker-with-modified-file'){
+    const modified=JSON.parse(originalBytes.toString('utf8'));modified.nodes[0].title='other durable mutation'
+    writeFileSync(path,JSON.stringify(modified))
+    throw new DesktopAccessError('COMPOSITE_REBIND_ROLLBACK_CANDIDATE',true)
+  }
+  if(mode==='marker-index-name-change'){
+    getDb().prepare('UPDATE projects SET name=? WHERE id=?').run('changed index name',p.id)
+    throw new DesktopAccessError('COMPOSITE_REBIND_ROLLBACK_CANDIDATE',true)
+  }
+  if(mode==='marker-index-mismatch'){
+    getDb().prepare('UPDATE projects SET graph_version=? WHERE id=?').run(v+1,p.id)
+    throw new DesktopAccessError('COMPOSITE_REBIND_ROLLBACK_CANDIDATE',true)
+  }
+  if(mode==='write-tmp-marker'||mode==='write-tmp-lost'){
+    mkdirSync(deny)
+    await expect(saveProjectAsync({id:p.id,expectedGraphVersion:v,graph:{nodes,edges:base.edges,groups:base.groups}})).rejects.toMatchObject({phase:'write-tmp'})
+    events.push('write-tmp-failed')
+    // Desktop reply is the boundary under test; storage and the service are real.
+    const code=mode==='write-tmp-marker'?'COMPOSITE_REBIND_ROLLBACK_CANDIDATE':'DESKTOP_LOST'
+    throw new DesktopAccessError(code,true)
+  }
+  await saveProjectAsync({id:p.id,expectedGraphVersion:v,graph:{nodes,edges:base.edges,groups:base.groups}})
+  events.push('saved');throw new DesktopAccessError(mode==='false-marker-after-save'?'COMPOSITE_REBIND_ROLLBACK_CANDIDATE':'DESKTOP_LOST',true)
+ }}})
+ const got=await call('composite.upgrade.apply',{projectId:p.id,nodeId:p.nodeId,nextManifest:next,expectedGraphVersion:mode==='stale-before-admission'?p.version-1:p.version})
+ if(mode==='write-tmp-marker'||mode==='write-tmp-lost')rmdirSync(deny)
+ expect(got.error?.retryable).toBe(false)
+ if(mode==='marker-with-journal'){
+   expect(events).toEqual(['admitted']);expect(existsSync(path+'.batch-rollback')).toBe(true);expect(readFileSync(path)).toEqual(originalBytes)
+   expect(got).toMatchObject({status:'unknown',error:{code:'OUTCOME_UNKNOWN'}})
+ } else if(sidecar||mode==='marker-active-changed'||mode==='marker-with-modified-backup'||mode==='marker-with-commit-token'){
+   expect(events).toEqual(['admitted']);expect(readFileSync(path)).toEqual(originalBytes)
+   if(sidecar)expect(readFileSync(sidecar)).toEqual(originalBytes)
+   if(mode==='marker-active-changed')expect(active).not.toBe(p.id)
+   if(mode==='marker-with-modified-backup')expect(JSON.parse(readFileSync(path+'.bak','utf8')).meta.name).toBe('different backup')
+   if(mode==='marker-with-commit-token')expect(getDb().prepare('SELECT token FROM project_batch_commits WHERE project_id=?').get(p.id)).toEqual({token:'different-durable-commit'})
+   expect(got).toMatchObject({status:'unknown',error:{code:'OUTCOME_UNKNOWN'}})
+ } else if(mode==='marker-with-tmp-file'){
+   expect(events).toEqual(['admitted']);expect(existsSync(deny)).toBe(true);expect(readFileSync(path)).toEqual(originalBytes)
+   expect(got).toMatchObject({status:'unknown',error:{code:'OUTCOME_UNKNOWN'}})
+ } else if(mode==='marker-with-modified-file'){
+   expect(events).toEqual(['admitted']);expect(readFileSync(path)).not.toEqual(originalBytes)
+   expect(getDb().prepare('SELECT graph_version FROM projects WHERE id=?').get(p.id)).toEqual({graph_version:p.version})
+   expect(got).toMatchObject({status:'unknown',error:{code:'OUTCOME_UNKNOWN'}})
+ } else if(mode==='marker-index-name-change'){
+   expect(events).toEqual(['admitted']);expect(readFileSync(path)).toEqual(originalBytes)
+   expect(getDb().prepare('SELECT name,graph_version FROM projects WHERE id=?').get(p.id)).toEqual({name:'changed index name',graph_version:p.version})
+   expect(got).toMatchObject({status:'unknown',error:{code:'OUTCOME_UNKNOWN'}})
+ } else if(mode==='marker-index-mismatch'){
+   expect(events).toEqual(['admitted']);expect(readFileSync(path)).toEqual(originalBytes)
+   expect(getDb().prepare('SELECT graph_version FROM projects WHERE id=?').get(p.id)).toEqual({graph_version:p.version+1})
+   expect(got).toMatchObject({status:'unknown',error:{code:'OUTCOME_UNKNOWN'}})
+ } else if(mode==='write-tmp-marker'||mode==='write-tmp-lost'){
+   expect(events).toEqual(['admitted','write-tmp-failed']);expect(readFileSync(path)).toEqual(originalBytes);expect(openProject(p.id)).toEqual(base)
+   expect(existsSync(path+'.batch-rollback')).toBe(false);expect(readFileSync(path+'.bak')).toEqual(originalBackup)
+   expect(got).toMatchObject(mode==='write-tmp-marker'?{status:'failed',error:{code:'COMPOSITE_UPGRADE_ROLLED_BACK',phase:'patch-verify'}}:{status:'unknown',error:{code:'OUTCOME_UNKNOWN'}})
+ } else if(mode==='lost-after-save'||mode==='false-marker-after-save'){
+   expect(events).toEqual(['admitted','saved']);expect(openProject(p.id)?.meta.graphVersion).toBe(p.version+1)
+   expect(readFileSync(path)).not.toEqual(originalBytes);expect(got).toMatchObject({status:'unknown',error:{code:'OUTCOME_UNKNOWN'}})
+ } else {
+   expect(events).toEqual([]);expect(readFileSync(path)).toEqual(originalBytes);expect(openProject(p.id)).toEqual(base)
+   expect(got).toMatchObject({status:'failed',error:{code:'REVISION_CONFLICT'}})
+ }
+})

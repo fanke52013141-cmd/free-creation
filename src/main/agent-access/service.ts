@@ -807,6 +807,8 @@ export class LocalAccessService {
           ? operationId === 'composite.upgrade.apply'
             ? await this.applyCompositeUpgrade(input, () => {
                 metadataCommitted = true
+              }, () => {
+                metadataCommitted = false
               })
             : await runCompositeOperation(operationId, input, {
                 diagnostics: f7Context.diagnostics,
@@ -1177,9 +1179,10 @@ export class LocalAccessService {
 
   private async applyCompositeUpgrade(
     input: Record<string, unknown>,
-    markCommitted: () => void
+    markCommitted: () => void,
+    markRolledBack: () => void
   ): Promise<unknown> {
-    return applyCompositeUpgradeOp(this.options, input, markCommitted)
+    return applyCompositeUpgradeOp(this.options, input, markCommitted, markRolledBack)
   }
 
   private async execute(

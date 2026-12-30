@@ -1,4 +1,5 @@
-import { saveAgentRebinding } from '../composite/save-agent-rebinding'
+import { commitProjectedRebinding, type RebindingProjection, type ProjectionOutcome } from '../composite/projected-rebinding'
+import { stableInputJson } from '@shared/engine/input-fingerprint'
 import { requestSnapshotProposal, readSnapshotProposal } from './agent-snapshot-proposals'
 import { ProjectSwitcher } from './ProjectSwitcher'
 import { useDockNodeOverlap } from './use-dock-node-overlap'
@@ -1681,7 +1682,17 @@ export function CanvasEditor({
               if (!request.autoLayout && op?.action === 'node.update' &&
                   Object.keys(op).every(k => ['action','nodeId','config'].includes(k)) &&
                   request.compositeResolutions?.['node:' + op.nodeId]) {
-                await saveAgentRebinding(editor, op.nodeId as TLShapeId, applyPatch, () => ensureCanvasSaved(project.id))
+                const resolution = request.compositeResolutions['node:' + op.nodeId]!
+                const run = useSaveCoordinator.getState().deps?.rebindComposite
+                if (!run || request.expectedGraphVersion === undefined) throw new Error('CANVAS_NOT_READY')
+                const outcome = await run(editor, op.nodeId as TLShapeId, resolution.manifest, resolution.contentHash,
+                  request.expectedGraphVersion, () => planGraphPatch(editor, request.ops, bindings,
+                    request.mediaResolutions, request.compositeResolutions).ok)
+                if (outcome.status === 'live-original-storage-failure') {
+                  replyFail(false, 'COMPOSITE_REBIND_ROLLBACK_CANDIDATE')
+                  return
+                }
+                if (outcome.status !== 'completed') throw new Error('COMPOSITE_REBIND_OUTCOME_UNKNOWN')
               } else {
                 applyPatch()
                 await ensureCanvasSaved()
@@ -2434,17 +2445,20 @@ export function CanvasEditor({
     // 检测恢复副本并弹出选择（见 openProject 后的 hasRecoveryCopy 流程）。
     const onBeforeUnload = (): void => {
       if (isCanvasRestoreCommitting(project.id) || restoreFailedRef.current || !editorRef.current || !saveSession.current.ready) return
-      if (!saveSession.current.pending && !saveSession.current.hasUncommittedDocument(editorRef.current)) return
+      const disposition = saveSession.current.closeDisposition(editorRef.current)
+      if (disposition === 'none') return
       if (saveTimerRef.current) clearTimeout(saveTimerRef.current)
       saveTimerRef.current = null
       const input = collectSaveInput()
       if (!input) return
-      try {
-        const res = window.api.saveProjectSync(input)
-        if (res?.ok && res.data && Number.isSafeInteger(res.data.graphVersion) &&
-            res.data.graphVersion > input.expectedGraphVersion) return
-      } catch {
-        // Preserve the unacknowledged view under a different filename.
+      if (disposition === 'normal') {
+        try {
+          const res = window.api.saveProjectSync(input)
+          if (res?.ok && res.data && Number.isSafeInteger(res.data.graphVersion) &&
+              res.data.graphVersion > input.expectedGraphVersion) return
+        } catch {
+          // Preserve the unacknowledged view under a different filename.
+        }
       }
       try {
         const copy = window.api.saveRecoveryCopySync(input)
@@ -2469,6 +2483,94 @@ export function CanvasEditor({
       ownsReadyEditor: (candidate) => editorRef.current === candidate && saveSession.current.ready && !restoreFailedRef.current,
       getGraphVersion: () => graphVersionRef.current,
       hasUncommittedDocument: () => saveSession.current.hasUncommittedDocument(editorRef.current),
+      hasCommittedDocument: () => saveSession.current.hasCommittedDocument(editorRef.current),
+      rebindComposite: async (editor, nodeId, next, hash, expectedVersion, recheckCompatibility): Promise<ProjectionOutcome> => {
+        const sourceSaver = useSaveCoordinator.getState()
+        let projection: RebindingProjection | undefined
+        let explicitSaveFailure = false
+        let projectionEpoch: number | undefined
+        let ownsProjection: () => boolean = () => false
+        let explicitOriginalAtFailure = false
+        let callFailure: unknown
+        try {
+          const value = await useSaveCoordinator.getState().commitProjection(editor, expectedVersion, async stillOwns => {
+            ownsProjection = stillOwns
+            let receipt: { graphVersion: number } | undefined
+            const outcome = await commitProjectedRebinding(editor, nodeId, next, hash, expectedVersion, {
+              ownsCanvas: expected => stillOwns() && graphVersionRef.current === expected && useAppStore.getState().currentProject?.id === project.id,
+              recheckCompatibility,
+              persist: async candidate => {
+                projection = candidate
+                // The pending baseline is the LIVE original, not the projected snapshot.
+                // Concurrent user changes remain visible and dirty while the disk write is in flight.
+                projectionEpoch = editor.store.history.lastChangedEpoch
+                saveSession.current.beginProjection(candidate.original)
+                try {
+                  const res = await window.api.saveProject({ id:project.id, tldrawSnapshot:candidate.snapshot,
+                    graph:candidate.graph, expectedGraphVersion:expectedVersion })
+                  if (!res.ok) {
+                    explicitSaveFailure = res.error.code === 'SAVE_FAILED'
+                    const diffs = projectionEpoch !== undefined ? editor.store.history.getDiffSince(projectionEpoch) : undefined
+                    explicitOriginalAtFailure = explicitSaveFailure && ownsProjection() && Array.isArray(diffs) &&
+                      diffs.every(diff => editor.store.filterChangesByScope(diff,'document') === null) &&
+                      graphVersionRef.current === expectedVersion
+                    throw Object.assign(new Error(res.error.message),{code:res.error.code})
+                  }
+                  if (!res.data || res.data.graphVersion !== expectedVersion + 1)
+                    throw new Error('投影保存回执无效')
+                  receipt = res.data
+                  return receipt
+                } catch (error) { callFailure = error; throw error }
+              }
+            })
+            if (!receipt || !projection || !stillOwns() || useAppStore.getState().currentProject?.id !== project.id) {
+              if (outcome.status === 'not-admitted')
+                throw Object.assign(new Error('投影保存前画布已变化'),{code:'REVISION_CONFLICT'})
+              throw callFailure ?? new Error('投影保存回执未核实')
+            }
+            graphVersionRef.current = receipt.graphVersion
+            // A real editor update may create structurally identical new record
+            // objects. Reuse their immutable identity only where equal to the
+            // actual persisted candidate. Independent dirty records still differ.
+            const live = editor.store.getStoreSnapshot('document').store
+            const persisted = Object.fromEntries(Object.entries(projection.snapshot.store).map(([id,data]) => {
+              const current = live[id as keyof typeof live]
+              return [id, current && stableInputJson(current) === stableInputJson(data) ? current : data]
+            }))
+            saveSession.current.baseline = { store: persisted }
+            saveSession.current.needsInitialization = false
+            // Normal follow-up saves from the slot must see the committed baseline.
+            saveSession.current.finishProjection(projection.original)
+            return { result: outcome, graphVersion: receipt.graphVersion }
+          })
+          // If independent edits arrived while the projection saved, the ordinary
+          // dirty follow-up must finish before we report a successful upgrade.
+          if (value.status === 'completed') {
+            await ensureCanvasSaved(project.id)
+            const current = editor.getShape<NodeCardShape>(nodeId)
+            if (editorRef.current !== editor || useAppStore.getState().currentProject?.id !== project.id ||
+                current?.props.config !== JSON.stringify({ capabilityId:next.capabilityId,version:next.version,contentHash:hash }))
+              return { status:'unknown', reason:'superseded' }
+          }
+          return value
+        } catch (error) {
+          const observedSaver = useSaveCoordinator.getState()
+          const sameOwner = observedSaver.deps === sourceSaver.deps && observedSaver.generation === sourceSaver.generation &&
+            !observedSaver.inFlight && editorRef.current === editor && !restoreFailedRef.current &&
+            useAppStore.getState().currentProject?.id === project.id && graphVersionRef.current === expectedVersion
+          const diffs = sameOwner && projectionEpoch !== undefined ? editor.store.history.getDiffSince(projectionEpoch) : undefined
+          const noConcurrentDocument = Array.isArray(diffs) && diffs.every(diff => editor.store.filterChangesByScope(diff,'document') === null)
+          const stillOriginal = projection && explicitOriginalAtFailure && noConcurrentDocument && sameOwner &&
+            stableInputJson(editor.store.getStoreSnapshot('document').store) === stableInputJson(projection.original.store)
+          if (explicitSaveFailure && stillOriginal) return { status:'live-original-storage-failure' }
+          if (!projection && (error as { code?:string }).code === 'REVISION_CONFLICT') return { status:'not-admitted', reason:'stale' }
+          return { status:'unknown', reason:'reply-lost' }
+        } finally {
+          // Only the same owner may clear its pending reservation, never the
+          // newer project/ordinary save's pending baseline.
+          if (projection) saveSession.current.finishProjection(projection.original)
+        }
+      },
       save: async () => {
         const input = collectSaveInput()
         const editor = editorRef.current

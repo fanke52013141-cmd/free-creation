@@ -5,6 +5,7 @@ import { listArtifactRecipes, saveArtifactRecipe } from './artifact-recipes.repo
 import { copyArtifactRecipe } from '../../shared/artifact-recipe'
 // 项目仓库：SQLite 索引 + project.json 图数据（见《技术框架与规范》§9）
 import { nanoid } from 'nanoid'
+import { createHash } from 'node:crypto'
 import {
   mkdirSync,
   readFileSync,
@@ -18,7 +19,8 @@ import {
   unlinkSync,
   statSync,
   lstatSync,
-  copyFileSync
+  copyFileSync,
+  type Stats
 } from 'fs'
 import { copyFile, open as openAsync, rename as renameAsync, rm as rmAsync } from 'fs/promises'
 import { basename, join } from 'path'
@@ -118,7 +120,7 @@ function acquireProjectFileLock(lockPath: string): number {
   throw new GraphWriteInProgressError()
 }
 
-function acquireProjectWriteLock(id: string, movingDirectory = false): () => void {
+function acquireProjectWriteLock(id: string, movingDirectory = false, reconcileJournal = true): () => void {
   const lockPath = projectJsonPath(id) + '.write-lock'
   const ownership = acquireProcessLock(`project:${lockPath}`)
   let fd: number
@@ -142,7 +144,7 @@ function acquireProjectWriteLock(id: string, movingDirectory = false): () => voi
     })
   }
   try {
-    resolveBatch(id, projectJsonPath(id))
+    if (reconcileJournal) resolveBatch(id, projectJsonPath(id))
     return release
   } catch (error) {
     release()
@@ -769,6 +771,54 @@ export function openProject(id: string): ProjectFile | null {
 export function inspectProjectForCompositeMutation(id: string): ProjectFile | null {
   const snapshot = readProjectSnapshot(id)
   return snapshot && !snapshot.fromBackup ? snapshot.file : null
+}
+
+/** The physical original, not openProject's fallback/reconciled view. Never
+ * clear a pending journal as part of claiming a proved rollback. Capture the
+ * same lock as a writer so partial writes and index races cannot pass. */
+export function captureProjectRollbackWitness(id: string, graphVersion: number): string | null {
+  let release: (() => void) | undefined
+  let releaseRecovery: (() => void) | undefined
+  const stat = (p: string): Stats | undefined => {
+    try { return lstatSync(p) }
+    catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined
+      throw error
+    }
+  }
+  try {
+    // The same order as recovery-copy application and project deletion.
+    release = acquireProjectWriteLock(id, false, false)
+    const recovery = acquireProcessLock('project-recovery:' + id)
+    releaseRecovery = () => recovery.release()
+    const path = projectJsonPath(id)
+    const unsettled = ['.batch-rollback', '.restore-tmp', '.bak.restore-tmp',
+      '.batch-rollback.restore-tmp', '.local-recovery', '.local-recovery.tmp']
+    if (unsettled.some(suffix => !!stat(path + suffix))) return null
+    // A directory at the temporary-file path can be the actual write failure
+    // (never a promotable snapshot). A surviving file/symlink is not proof of
+    // a settled rollback and must remain unknown, not a known refusal.
+    const pending = stat(path + '.tmp')
+    if (pending && (!pending.isDirectory() || pending.isSymbolicLink())) return null
+    const main = stat(path)
+    if (!main?.isFile() || main.isSymbolicLink()) return null
+    const bytes = readFileSync(path)
+    const file = JSON.parse(bytes.toString('utf-8')) as ProjectFile
+    const index = getDb().prepare(`SELECT p.*, b.token AS rollback_commit_token FROM projects p
+      LEFT JOIN project_batch_commits b ON b.project_id=p.id WHERE p.id=? AND p.deleted=0`).get(id) as (ProjectRow & { rollback_commit_token: string | null }) | undefined
+    if (!validSnapshot(file, id) || file.meta.graphVersion !== graphVersion ||
+        index?.graph_version !== graphVersion) return null
+    const backup = stat(path + '.bak')
+    if (backup && (!backup.isFile() || backup.isSymbolicLink())) return null
+    const backupBytes = backup ? readFileSync(path + '.bak') : undefined
+    if (backupBytes && !validSnapshot(JSON.parse(backupBytes.toString('utf-8')) as ProjectFile, id)) return null
+    const digest = (input: Buffer): string => createHash('sha256').update(input).digest('hex')
+    return digest(Buffer.from(JSON.stringify([digest(bytes), backupBytes ? digest(backupBytes) : null, index])))
+  } catch {
+    return null
+  } finally {
+    try { releaseRecovery?.() } finally { release?.() }
+  }
 }
 
 /**
