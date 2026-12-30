@@ -41,6 +41,20 @@ export const OPERATION_REQUIREMENTS: Record<string, readonly string[]> = {
   'project.generationConcurrency.set': ['project'],
   'flowAgent.catalog': ['openProject'],
   'flowAgent.inspect': ['openProject', 'agentNode'],
+  'flowStage.list': ['openProject', 'stageWorkspaceV1'],
+  'flowStage.get': ['openProject', 'stageWorkspaceV1'],
+  'flowStage.open': ['openProject', 'stageWorkspaceV1'],
+  'flowStage.save': ['openProject', 'stageWorkspaceV1'],
+  'flowStage.fork': ['openProject', 'stageWorkspaceV1'],
+  'flowStage.archive': ['openProject', 'stageWorkspaceV1'],
+  'flowStage.context': ['openProject', 'stageWorkspaceV1'],
+  'flowStage.discuss': ['openProject', 'stageWorkspaceV1'],
+  'flowStage.discussionScope': ['openProject', 'stageWorkspaceV1'],
+  'flowStage.authorizeDiscussion': ['openProject', 'stageWorkspaceV1', 'desktopConfirmation'],
+  'flowStage.revokeDiscussion': ['openProject', 'stageWorkspaceV1'],
+  'flowStage.requestAccess': ['openProject', 'stageWorkspaceV1', 'desktopConfirmation'],
+  'flowStage.revokeAccess': ['openProject', 'stageWorkspaceV1'],
+  'flowStage.feature': ['openProject'],
   'flowStage.context.preview': ['openProject', 'agentNode'],
   'flowStage.rework': ['openProject', 'agentNode'],
   'flowStage.reworkPreview': ['openProject', 'agentNode'],
@@ -130,7 +144,9 @@ export const OPERATION_REQUIREMENTS: Record<string, readonly string[]> = {
 }
 
 /** 业务错误码目录：code → 人读含义 + 调用方该做什么。 */
+import { WORKSPACE_ERRORS } from '../agent-flow/workspace-errors'
 export const ACCESS_ERROR_CATALOG: readonly { code: string; meaning: string; hint: string }[] = [
+  ...Object.entries(WORKSPACE_ERRORS).map(([code,meaning])=>({code,meaning,hint:'查看当前阶段和分支状态，必要时重新确认权限；不自动重发。'})),
   {
     code: 'SKILL_CATALOG_PROJECT_INACTIVE',
     meaning: '技能目录要求目标项目已在桌面打开且有可信本机保存',

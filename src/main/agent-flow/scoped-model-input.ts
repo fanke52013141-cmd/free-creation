@@ -1,3 +1,4 @@
+import { workspaceWireBoundary } from './workspace-wire'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import type { LanguageModel } from 'ai'
 import {
@@ -208,6 +209,7 @@ interface BudgetState {
 
 export interface ScopedAgentFetchTransport {
   readonly model: LanguageModel
+  readonly workspaceWire?: Pick<ReturnType<typeof workspaceWireBoundary>, 'send' | 'measure'>
   withBudget<T>(
     limitBytes: number,
     action: () => Promise<T>
@@ -224,8 +226,10 @@ export function createScopedAgentFetchTransport(
   createModel: (guardedFinalFetch: typeof fetch) => LanguageModel,
   finalFetch: typeof fetch
 ): ScopedAgentFetchTransport {
+  const workspaceWire = workspaceWireBoundary()
   const budget = new AsyncLocalStorage<BudgetState>()
   const guarded: typeof fetch = async (input, init) => {
+    workspaceWire.inspect(input, init)
     const current = budget.getStore()
     if (!current) return finalFetch(input, init)
     if (current.denied) throw current.denied
@@ -265,6 +269,7 @@ export function createScopedAgentFetchTransport(
   }
   return {
     model: createModel(guarded),
+    workspaceWire: { send: workspaceWire.send, measure: workspaceWire.measure },
     async withBudget<T>(
       limitBytes: number,
       action: () => Promise<T>

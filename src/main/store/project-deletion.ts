@@ -51,6 +51,10 @@ function removeExclusiveData(id: string): void {
     'external_runs',
     'director_publish_requests',
     'composite_runs',
+    'flow_stage_send_grants',
+    'flow_stage_operations',
+    'flow_stage_turns',
+    'flow_stage_branches',
     'flow_definitions',
     'pi_skills',
     'pi_servers',
@@ -63,6 +67,7 @@ function removeExclusiveData(id: string): void {
   ]) {
     db.prepare(`DELETE FROM ${table} WHERE project_id=?`).run(id)
   }
+  db.prepare('DELETE FROM settings WHERE key=?').run('stageWorkspaceV1:' + id)
   const prefix = `projects/${id}/media/`
   db.prepare('DELETE FROM media WHERE substr(path,1,length(?))=?').run(prefix, prefix)
   db.prepare("DELETE FROM settings WHERE key='lastProjectId' AND value=?").run(id)

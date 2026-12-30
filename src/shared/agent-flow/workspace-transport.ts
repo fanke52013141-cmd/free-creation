@@ -1,0 +1,72 @@
+import { z } from 'zod'
+import { WorkspaceInputs, WorkspaceOutputs, WorkspacePatchSchema } from './stage-workspace'
+import {
+  WorkspaceContextRequestSchema,
+  WorkspaceDiscussRequestSchema,
+  WorkspaceDiscussionPreviewSchema,
+  WorkspaceDiscussReplySchema,
+  DiscussionScopeRequestSchema,
+  DiscussionGrantScopeSchema,
+  AuthorizeDiscussionSchema,
+  RevokeDiscussionSchema,
+  RevokeDiscussionResultSchema
+} from './workspace-discussion'
+const versioned = WorkspaceInputs.get.extend({
+  expectedRevision: z.number().int().nonnegative().safe(),
+  operationId: z.string().min(1).max(128)
+})
+export const StageInputs = {
+  ...WorkspaceInputs,
+  context: WorkspaceContextRequestSchema,
+  discuss: WorkspaceDiscussRequestSchema,
+  discussionScope: DiscussionScopeRequestSchema,
+  authorizeDiscussion: AuthorizeDiscussionSchema,
+  revokeDiscussion: RevokeDiscussionSchema,
+  requestAccess: versioned.extend({ access: z.enum(['read', 'edit']) }),
+  revokeAccess: versioned,
+  feature: z.object({ projectId: z.string().min(1).max(256) }).strict()
+} as const
+export const StageOutputs = {
+  ...WorkspaceOutputs,
+  context: WorkspaceDiscussionPreviewSchema,
+  discuss: WorkspaceDiscussReplySchema,
+  discussionScope: DiscussionGrantScopeSchema,
+  authorizeDiscussion: DiscussionGrantScopeSchema,
+  revokeDiscussion: RevokeDiscussionResultSchema,
+  requestAccess: z
+    .object({ access: z.enum(['read', 'edit']), expiresAt: z.number().int().nonnegative() })
+    .strict(),
+  revokeAccess: z.object({ revoked: z.boolean() }).strict(),
+  feature: z.object({ enabled: z.boolean() }).strict()
+} as const
+export type StageAction = keyof typeof StageInputs
+export type StageInput<A extends StageAction> = z.input<(typeof StageInputs)[A]>
+export type StageResult<A extends StageAction> = z.output<(typeof StageOutputs)[A]>
+export const WorkspaceExternalInputs = {
+  ...StageInputs,
+  get: StageInputs.get.extend({ includeBody: z.literal(true).optional() }),
+  open: StageInputs.open.extend({ includeBody: z.literal(true).optional() }),
+  // Workspace edit authorizes shared draft fields, never the owner's unsent composer or private notes.
+  save: StageInputs.save.omit({ operationId: true }).extend({
+    patch: z
+      .object({
+        name: WorkspacePatchSchema.shape.name,
+        draft: WorkspacePatchSchema.shape.draft,
+        mode: WorkspacePatchSchema.shape.mode
+      })
+      .strict()
+      .refine((p) => Object.values(p).some((v) => v !== undefined), 'EMPTY_PATCH')
+  }),
+  archive: StageInputs.archive.omit({ operationId: true }),
+  fork: StageInputs.fork.omit({ operationId: true }),
+  authorizeDiscussion: StageInputs.authorizeDiscussion.omit({ operationId: true }),
+  revokeDiscussion: StageInputs.revokeDiscussion.omit({ operationId: true }),
+  discuss: StageInputs.discuss.omit({ operationId: true }).extend({ confirmCost: z.literal(true) }),
+  requestAccess: StageInputs.requestAccess.omit({ operationId: true }),
+  revokeAccess: StageInputs.revokeAccess.omit({ operationId: true })
+} as const
+export function stageActionFor(id: string): StageAction | undefined {
+  if (!id.startsWith('flowStage.')) return
+  const name = id.slice('flowStage.'.length)
+  return Object.hasOwn(StageInputs, name) ? (name as StageAction) : undefined
+}

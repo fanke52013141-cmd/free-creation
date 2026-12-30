@@ -62,6 +62,8 @@ import { registerPiCapabilityIpc } from './pi-capabilities.ipc'
 import { registerFlowPiSkillsIpc } from './flow-pi-skills.ipc'
 import { registerSkillLibraryIpc } from './skill-library.ipc'
 
+import {registerStageWorkspacesIpc} from './stage-workspaces.ipc'
+
 export function registerFlowAgentsIpc(
   window: () => BrowserWindow | null,
   desktop: FlowCommandDesktop,
@@ -77,6 +79,7 @@ export function registerFlowAgentsIpc(
 ): FlowAgentDesktopHost {
   const isSavedActiveProject = (projectId: string): boolean =>
     desktop.isActive(projectId) && hasSavedProjectSnapshot(projectId)
+  registerStageWorkspacesIpc(window,isSavedActiveProject)
   registerSkillLibraryIpc(window, isSavedActiveProject)
   registerFlowPiSkillsIpc(window, isSavedActiveProject)
   registerPiCapabilityIpc(window, (projectId) => desktop.isActive(projectId))

@@ -1,14 +1,14 @@
 {
   "schemaVersion": 1,
   "generatedFrom": {
-    "ipcChannels": 234,
+    "ipcChannels": 248,
     "canvasActions": 50,
-    "externalOperations": 211
+    "externalOperations": 225
   },
   "totals": {
-    "actions": 284,
+    "actions": 298,
     "byPhase": {
-      "external": 224,
+      "external": 238,
       "excluded": 60
     }
   },
@@ -2718,6 +2718,146 @@
       "phase": "excluded",
       "external": [],
       "note": "AF-07 运行器内部账本写入：持久化已完成节点运行结果供续跑回放，不是外部业务动作"
+    },
+    "ipc.flowStage.list": {
+      "label": "环节试稿 · 列出分支",
+      "channel": "flow-stage:list",
+      "gui": "环节工作台 / 桌面权限确认",
+      "phase": "external",
+      "external": [
+        "flowStage.list"
+      ],
+      "note": "复用同一桌面工作区；受活动项目、分支作用域与验收开关限制。业务或模型授权不得由调用者自行批准。"
+    },
+    "ipc.flowStage.get": {
+      "label": "环节试稿 · 读取指定分支",
+      "channel": "flow-stage:get",
+      "gui": "环节工作台 / 桌面权限确认",
+      "phase": "external",
+      "external": [
+        "flowStage.get"
+      ],
+      "note": "复用同一桌面工作区；受活动项目、分支作用域与验收开关限制。业务或模型授权不得由调用者自行批准。"
+    },
+    "ipc.flowStage.open": {
+      "label": "环节试稿 · 打开试稿",
+      "channel": "flow-stage:open",
+      "gui": "环节工作台 / 桌面权限确认",
+      "phase": "external",
+      "external": [
+        "flowStage.open"
+      ],
+      "note": "复用同一桌面工作区；受活动项目、分支作用域与验收开关限制。业务或模型授权不得由调用者自行批准。"
+    },
+    "ipc.flowStage.save": {
+      "label": "环节试稿 · 保存试稿",
+      "channel": "flow-stage:save",
+      "gui": "环节工作台 / 桌面权限确认",
+      "phase": "external",
+      "external": [
+        "flowStage.save"
+      ],
+      "note": "复用同一桌面工作区；受活动项目、分支作用域与验收开关限制。业务或模型授权不得由调用者自行批准。"
+    },
+    "ipc.flowStage.fork": {
+      "label": "环节试稿 · 历史另存",
+      "channel": "flow-stage:fork",
+      "gui": "环节工作台 / 桌面权限确认",
+      "phase": "external",
+      "external": [
+        "flowStage.fork"
+      ],
+      "note": "复用同一桌面工作区；受活动项目、分支作用域与验收开关限制。业务或模型授权不得由调用者自行批准。"
+    },
+    "ipc.flowStage.archive": {
+      "label": "环节试稿 · 归档分支",
+      "channel": "flow-stage:archive",
+      "gui": "环节工作台 / 桌面权限确认",
+      "phase": "external",
+      "external": [
+        "flowStage.archive"
+      ],
+      "note": "复用同一桌面工作区；受活动项目、分支作用域与验收开关限制。业务或模型授权不得由调用者自行批准。"
+    },
+    "ipc.flowStage.context": {
+      "label": "环节试稿 · 预览模型信息范围",
+      "channel": "flow-stage:context",
+      "gui": "环节工作台 / 桌面权限确认",
+      "phase": "external",
+      "external": [
+        "flowStage.context"
+      ],
+      "note": "复用同一桌面工作区；受活动项目、分支作用域与验收开关限制。业务或模型授权不得由调用者自行批准。"
+    },
+    "ipc.flowStage.discuss": {
+      "label": "环节试稿 · 仅讨论不采用",
+      "channel": "flow-stage:discuss",
+      "gui": "环节工作台 / 桌面权限确认",
+      "phase": "external",
+      "external": [
+        "flowStage.discuss"
+      ],
+      "note": "复用同一桌面工作区；受活动项目、分支作用域与验收开关限制。业务或模型授权不得由调用者自行批准。"
+    },
+    "ipc.flowStage.discussionScope": {
+      "label": "环节试稿 · 当前模型许可范围",
+      "channel": "flow-stage:discussionScope",
+      "gui": "环节工作台 / 桌面权限确认",
+      "phase": "external",
+      "external": [
+        "flowStage.discussionScope"
+      ],
+      "note": "复用同一桌面工作区；受活动项目、分支作用域与验收开关限制。业务或模型授权不得由调用者自行批准。"
+    },
+    "ipc.flowStage.authorizeDiscussion": {
+      "label": "环节试稿 · 申请模型发送许可",
+      "channel": "flow-stage:authorizeDiscussion",
+      "gui": "环节工作台 / 桌面权限确认",
+      "phase": "external",
+      "external": [
+        "flowStage.authorizeDiscussion"
+      ],
+      "note": "复用同一桌面工作区；受活动项目、分支作用域与验收开关限制。业务或模型授权不得由调用者自行批准。"
+    },
+    "ipc.flowStage.revokeDiscussion": {
+      "label": "环节试稿 · 撤销模型发送许可",
+      "channel": "flow-stage:revokeDiscussion",
+      "gui": "环节工作台 / 桌面权限确认",
+      "phase": "external",
+      "external": [
+        "flowStage.revokeDiscussion"
+      ],
+      "note": "复用同一桌面工作区；受活动项目、分支作用域与验收开关限制。业务或模型授权不得由调用者自行批准。"
+    },
+    "ipc.flowStage.requestAccess": {
+      "label": "环节试稿 · 请求本机外部主体访问",
+      "channel": "flow-stage:requestAccess",
+      "gui": "环节工作台 / 桌面权限确认",
+      "phase": "external",
+      "external": [
+        "flowStage.requestAccess"
+      ],
+      "note": "复用同一桌面工作区；受活动项目、分支作用域与验收开关限制。业务或模型授权不得由调用者自行批准。"
+    },
+    "ipc.flowStage.revokeAccess": {
+      "label": "环节试稿 · 撤销外部访问",
+      "channel": "flow-stage:revokeAccess",
+      "gui": "环节工作台 / 桌面权限确认",
+      "phase": "external",
+      "external": [
+        "flowStage.revokeAccess"
+      ],
+      "note": "复用同一桌面工作区；受活动项目、分支作用域与验收开关限制。业务或模型授权不得由调用者自行批准。"
+    },
+    "ipc.flowStage.feature": {
+      "label": "环节试稿 · 当前项目是否启用试稿",
+      "channel": "flow-stage:feature",
+      "gui": "环节工作台 / 桌面权限确认",
+      "phase": "external",
+      "external": [
+        "flowStage.feature"
+      ],
+      "note": "复用同一桌面工作区；受活动项目、分支作用域与验收开关限制。业务或模型授权不得由调用者自行批准。"
     }
   }
 }

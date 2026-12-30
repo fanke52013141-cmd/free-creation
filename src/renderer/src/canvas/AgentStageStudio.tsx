@@ -1,8 +1,13 @@
 import { isCurrentHumanWait } from '@shared/agent-flow/human-task-ownership'
 import { readCurrentReviewDecision } from '@shared/agent-flow/review'
+import type { WorkspaceTarget } from '@shared/agent-flow/stage-workspace'
+import { StageWorkspacePanel, type WorkspaceNavigation } from './StageWorkspacePanel'
+import { readStageMemory } from './stage-view-memory'
+import { stageWorkspaceApi } from './stage-workspace-client'
+import { useFlowRunReadout } from './use-flow-run-readout'
 import { AgentStageHistory } from './AgentStageHistory'
 import { useResourceQueue } from '../engine/resource-queue'
-import { useEffect, useLayoutEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from 'react'
 import { createShapeId, useValue, type Editor, type TLShapeId } from 'tldraw'
 import type { AgentFlowAssetRef } from '@shared/agent-flow/node-contracts'
 import type { FlowAgentCollaboration, FlowAgentCollaborationView } from '@shared/agent-flow/desktop-tasks'
@@ -155,12 +160,12 @@ function findCoordinatorForNode(editor: Editor, nodeId: string): string | null {
       const cfg = JSON.parse(card.props.config || '{}') as {
         role?: string
         allowedNodeIds?: string[]
-        stages?: Array<{ nodeId?: string }>
+        stages?: Array<{ nodeId?: string }>; graph?: {nodes?:Array<{nodeId?:string}>}
       }
       if (cfg.role !== 'coordinator') continue
       if (
         cfg.allowedNodeIds?.includes(nodeId) ||
-        cfg.stages?.some((stage) => stage.nodeId === nodeId)
+        cfg.stages?.some((stage) => stage.nodeId === nodeId) || cfg.graph?.nodes?.some(stage => stage.nodeId === nodeId)
       ) {
         return card.id
       }
@@ -269,7 +274,7 @@ export function AgentStageStudio({
       for (const s of editor.getCurrentPageShapes()) {
         if (s.type !== 'node-card') continue
         const card = s as NodeCardShape
-        if (['agent', 'human-task', 'ai-review'].includes(card.props.nodeType)) {
+        if (['agent', 'human-task', 'ai-review'].includes(card.props.nodeType) || findCoordinatorForNode(editor,card.id)) {
           try {
             if (
               card.props.nodeType === 'agent' &&
@@ -522,6 +527,49 @@ export function AgentStageStudio({
     'stage-studio-current-output',()=>shape ? currentCanvasOutputs(editor,shape,outputReadScope(projectId)) : {},
     [editor,shape,projectId]
   )
+  const coordinatorId = useValue('stage-workspace-coordinator', () => findCoordinatorForNode(editor,shapeId),[editor,shapeId])
+  const runRead = useFlowRunReadout(projectId,coordinatorId)
+  const coordinatorRun = runRead.refreshFailed ? undefined : runRead.overview
+  // A graph stage uses its frozen node ID. Never infer an identity from its business name.
+  const declaredStageKey=useValue('workspace-declared-stage-key',()=>{
+    if(!coordinatorId)return null
+    const owner=editor.getShape<NodeCardShape>(coordinatorId as TLShapeId)
+    try{
+      const cfg=JSON.parse(owner?.props.config||'null') as {
+        executionMode?:string; allowedNodeIds?:string[]; graph?:{nodes?:{nodeId:string}[]};
+        stages?:{stageKey:string;nodeId:string}[]
+      }|null
+      if(!cfg?.allowedNodeIds?.includes(shapeId))return null
+      if(cfg.executionMode==='fixed-order')return cfg.stages?.find(s=>s.nodeId===shapeId)?.stageKey??null
+      if(cfg.executionMode==='graph')return cfg.graph?.nodes?.find(s=>s.nodeId===shapeId)?.nodeId??null
+      return shapeId
+    }catch{return null}
+  },[editor,coordinatorId,shapeId])
+  const runId=coordinatorRun?.taskId
+  const hasCurrentChild=coordinatorRun?.children.some(c=>c.nodeId===shapeId)
+  const stageTarget=useMemo<WorkspaceTarget|null>(()=>{
+    if(!coordinatorId||!declaredStageKey||!runRead.loaded||runRead.refreshFailed)return null
+    return {projectId,coordinatorId,nodeId:shapeId,stageKey:declaredStageKey,identity:runId && hasCurrentChild?
+      {kind:'run',runId}:{kind:'preparation',preparationId:runId?'before:'+runId:'before-first-run'}}
+  },[projectId,coordinatorId,shapeId,declaredStageKey,runRead.loaded,runRead.refreshFailed,runId,hasCurrentChild])
+  const wsApi=stageWorkspaceApi(), wsKey=JSON.stringify([stageTarget,workbench?.scope.taskId,workbench?.scope.definitionRevision,delivery.refs.map(ref=>ref.versionId)])
+  const [workspaceEnabled,setWorkspaceEnabled]=useState('')
+  const [workspaceWanted,setWorkspaceWanted]=useState(false)
+  const workspaceNav=useRef<WorkspaceNavigation|null>(null)
+  const stageMemory=readStageMemory(editor,wsKey)
+  useEffect(()=>{
+    let current=true
+    if(wsApi && stageTarget){
+      // Host-enforced project feature gate. Reading never creates a branch or an AI task.
+      void wsApi.flowStageFeature({projectId}).then(v=>{if(current)setWorkspaceEnabled(v.ok && v.data.enabled?wsKey:'')}).catch(()=>{})
+    }
+    return ()=>{current=false}
+  },[wsApi,wsKey,stageTarget,projectId])
+  const inWorkspace=workspaceWanted && Boolean(stageTarget&&wsApi&&workspaceEnabled===wsKey)
+  const leaveWorkspace=async(next:()=>void):Promise<void>=>{
+    if(workspaceNav.current && !await workspaceNav.current.flush())return
+    next()
+  }
   if (!shape) return null
 
   const mode = detectStageMode(shape)
@@ -1035,12 +1083,12 @@ export function AgentStageStudio({
       className="ass-overlay"
       bodyClassName="modal-shell-body--flush ass-shell-body"
       hideHeader
-      onClose={onClose}
+      onClose={()=>void leaveWorkspace(onClose)}
     >
       {/* 44px 极简顶栏 */}
       <header className="ass-topbar">
         <div className="ass-topbar-left">
-          <button type="button" className="ass-ghost-btn" onClick={onClose}>
+          <button type="button" className="ass-ghost-btn" onClick={()=>void leaveWorkspace(onClose)}>
             <Icon name="fullscreen-exit" size={13} />
             <span>返回画布</span>
           </button>
@@ -1062,15 +1110,19 @@ export function AgentStageStudio({
                 aria-current={item.id === shape.id ? 'step' : undefined}
                 title={item.props.title || '环节'}
                 className={`ass-switch-pill${item.id === shape.id ? ' is-current' : ''}`}
-                onClick={() => switchStage(item.id)}
+                onClick={() => void leaveWorkspace(()=>switchStage(item.id))}
               >
                 <span>{item.props.title || '环节'}</span>
+                {workspaceEnabled===wsKey && coordinatorRun?.staleNodeIds?.includes(item.id) && <small>待更新</small>}
+                {workspaceEnabled===wsKey && coordinatorRun?.children.some(c=>c.nodeId===item.id&&c.state==='waiting'&&c.waitKind==='human') && <small>待决定</small>}
               </button>
             ))}
           </nav>
         )}
 
         <div className="ass-topbar-right">
+          {stageTarget && workspaceEnabled===wsKey && <button className="ass-ghost-btn" type="button" aria-pressed={inWorkspace}
+            onClick={()=>void leaveWorkspace(()=>setWorkspaceWanted(!workspaceWanted))}>{inWorkspace?'返回正式工作台':'打开环节试稿'}</button>}
           {archived.length > 0 && (
             <button
               type="button"
@@ -1086,7 +1138,7 @@ export function AgentStageStudio({
             type="button"
             className="ass-ghost-btn"
             disabled={configFrozen}
-            onClick={() => { if (!configFrozen) useNodePanelStore.getState().open('contract', shape.id, 'settings') }}
+            onClick={() => { if (!configFrozen) void leaveWorkspace(()=>useNodePanelStore.getState().open('contract', shape.id, 'settings')) }}
             title={configFrozen ? '本轮配置不可修改' : '高级设置'}
             aria-label="高级设置"
           >
@@ -1095,7 +1147,7 @@ export function AgentStageStudio({
           <button
             type="button"
             className="ass-ghost-btn"
-            disabled={busy || stageStatus.phase === 'external-unknown'}
+            disabled={inWorkspace || busy || stageStatus.phase === 'external-unknown'}
             title={stageStatus.phase === 'external-unknown' ? '请先核对外部结果，不要重复运行。' : undefined}
             onClick={() => void handleUpstreamRework()}
           >
@@ -1116,11 +1168,21 @@ export function AgentStageStudio({
       {showHistory && archived.length > 0 && (
         <AgentStageHistory items={archived} nodeType={shape.props.nodeType}
           draftType={!pending && !busy ? deliveryType : undefined}
-          onUse={(value) => void restoreArchivedDraft(value)} />
+          onUse={(value) => void restoreArchivedDraft(value)} onForkText={inWorkspace ? text=>void workspaceNav.current?.fromHistory(text) : undefined} />
       )}
 
       {/* 两栏主体：左 320px（上输入 / 下输出） + 右 ~72% 主工作台 */}
-      <div className="ass-body">
+      {inWorkspace && stageTarget && wsApi ? <StageWorkspacePanel key={wsKey} api={wsApi} target={stageTarget} memory={stageMemory} controlRef={workspaceNav}
+        fixed={<ScopedInputProjection view={collabView} scopedDeclared/>}
+        formal={<DeliveryVersions delivery={delivery} preview={ref=>{
+          const item=currentPreviews[previewKey(ref)]
+          return item?.status==='ready'?<MultimodalValueView value={item.value} compact/>:<p>正式版本正文尚未读取。</p>
+        }}/>}
+        formalText={(()=>{if(delivery.state!=='confirmed'||delivery.refs.length!==1)return
+          const item=currentPreviews[previewKey(delivery.refs[0])]
+          if(item?.status!=='ready')return
+          return item.value.kind==='text'||item.value.kind==='markdown'?item.value.text:item.value.kind==='json'?JSON.stringify(item.value.data,null,2):undefined})()}
+      /> : <div className="ass-body">
         {/* 左栏：契约 I/O 栏 */}
         <aside className="ass-io-rail" data-input-room={inputFixed && !pending && delivery.state === 'none' && !firstSelfOutput ? 'expanded' : undefined}>
           {/* 左上：输入 */}
@@ -1690,7 +1752,7 @@ export function AgentStageStudio({
             </div>
           )}
         </section>
-      </div>
+      </div>}
     </ModalShell>
   )
 }

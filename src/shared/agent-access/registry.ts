@@ -26,6 +26,7 @@ import {
   skillSummary,
   templateSummary
 } from './ops/common'
+import { STAGE_OPERATIONS, STAGE_OUTPUTS } from './ops/stage-workspace'
 import { FLOW_AGENTS_OPERATIONS, FLOW_AGENTS_OUTPUTS } from './ops/flow-agents'
 import { FLOW_ASSETS_OPERATIONS, FLOW_ASSETS_OUTPUTS } from './ops/flow-assets'
 import { FLOW_COMMANDS_OPERATIONS, FLOW_COMMANDS_OUTPUTS } from './ops/flow-commands'
@@ -567,6 +568,7 @@ export const ACCESS_OPERATIONS = {
   ...HISTORY_OPERATIONS,
   ...TRANSFER_OPERATIONS,
   ...FLOW_AGENTS_OPERATIONS,
+  ...STAGE_OPERATIONS,
   ...FLOW_COMMANDS_OPERATIONS,
   ...FLOW_ASSETS_OPERATIONS,
   ...SETTINGS_OPERATIONS,
@@ -1230,6 +1232,7 @@ export const ACCESS_OUTPUTS = {
   ...HISTORY_OUTPUTS,
   ...TRANSFER_OUTPUTS,
   ...FLOW_AGENTS_OUTPUTS,
+  ...STAGE_OUTPUTS,
   ...FLOW_COMMANDS_OUTPUTS,
   ...FLOW_ASSETS_OUTPUTS,
   ...SETTINGS_OUTPUTS,

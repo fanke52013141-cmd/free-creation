@@ -112,11 +112,13 @@ async function receiptOwner(clientId:string,directory:string):Promise<string> {
   if(!/^[a-f0-9]{64}$/.test(proof))throw Error('ACTOR_SCOPE_REQUIRED')
   return proof
 }
+import {stageActionFor} from '../shared/agent-flow/workspace-transport'
 export async function callLocalOperation(
   operationId: AccessOperationId,
   args: { input: unknown; requestId?: string; idempotencyKey?: string },
   dataDirectory: string | undefined = undefined,
-  clientId = 'cli'
+  clientId = 'cli',
+  workspaceMcpSession?: string
 ): Promise<AccessResponse> {
   const requestId = args.requestId ?? randomUUID()
   const failure = (code: string, unknown = false): AccessResponse => ({
@@ -148,8 +150,13 @@ export async function callLocalOperation(
     ...args
   }
   let actorProof:string|undefined
-  if(operationId==='flowAgent.run'&&(args.input as {action?:unknown}|null)?.action==='continue') {
-    try {actorProof=await receiptOwner(clientId,dataDirectory??defaultDataDirectory())}
+  if(stageActionFor(operationId)||(operationId==='flowAgent.run'&&(args.input as {action?:unknown}|null)?.action==='continue')) {
+    try {
+      if(stageActionFor(operationId)&&clientId!=='cli'){
+        if(!workspaceMcpSession||!/^[a-f0-9]{64}$/.test(workspaceMcpSession))return failure('ACTOR_SCOPE_REQUIRED')
+        actorProof=workspaceMcpSession
+      }else actorProof=await receiptOwner(clientId,dataDirectory??defaultDataDirectory())
+    }
     catch{return failure('ACTOR_SCOPE_REQUIRED')}
   }
   const payload =
@@ -211,4 +218,11 @@ export async function callLocalOperation(
       }
     })
   })
+}
+
+/** One closure per initialized SDK server. In SSE mode two sessions share a process but
+ * never a workspace identity, even when both clients self-report the exact same name. */
+export function createMcpOperationCaller(call:typeof callLocalOperation=callLocalOperation): typeof callLocalOperation {
+  const workspacePrincipal=randomBytes(32).toString('hex')
+  return (id,args,directory,clientId='mcp')=>call(id,args,directory,clientId,workspacePrincipal)
 }

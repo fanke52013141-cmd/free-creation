@@ -48,6 +48,22 @@ import type {
 } from '@free-creation/model-contracts'
 
 export const IPC = {
+  flowStage: {
+    list: 'flow-stage:list',
+    get: 'flow-stage:get',
+    open: 'flow-stage:open',
+    save: 'flow-stage:save',
+    fork: 'flow-stage:fork',
+    archive: 'flow-stage:archive',
+    context: 'flow-stage:context',
+    discuss: 'flow-stage:discuss',
+    discussionScope: 'flow-stage:discussionScope',
+    authorizeDiscussion: 'flow-stage:authorizeDiscussion',
+    revokeDiscussion: 'flow-stage:revokeDiscussion',
+    requestAccess: 'flow-stage:requestAccess',
+    revokeAccess: 'flow-stage:revokeAccess',
+    feature: 'flow-stage:feature',
+  },
   piCapabilities: { manage: 'pi-capabilities:manage' },
   skillLibrary: {
     catalog: 'skill-library:catalog',

@@ -3,7 +3,9 @@ import { FLOW_PI_SKILL_ERRORS } from './flow-pi-skill'
 export const FLOW_CHAT_UNAVAILABLE =
   'AI 对话暂不支持 Agent Flow 自动调度。请作为独立对话使用；需自动加工时，请改用流程中的 AI 处理节点。'
 
+import {WORKSPACE_ERRORS} from './workspace-errors'
 const messages: Record<string, string> = {
+  ...WORKSPACE_ERRORS,
   FLOW_CHAT_TARGET_UNSUPPORTED: FLOW_CHAT_UNAVAILABLE,
   AI_PROCESS_CONFIG_INVALID: 'AI 处理配置或输出格式无效，请核对并保存；尚未执行。',
   AI_PROCESS_CAPABILITY_INVALID: '节点能力无效，请检查 Skill 与 MCP 配置；尚未执行。',

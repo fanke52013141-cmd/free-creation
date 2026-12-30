@@ -9,7 +9,7 @@ export interface MigrationDatabase {
   prepare?(sql: string): { all(): unknown[] }
 }
 
-export const DB_SCHEMA_VERSION = 52
+export const DB_SCHEMA_VERSION = 53
 
 const migrations: ReadonlyArray<(database: MigrationDatabase) => void> = [
   (database) => {
@@ -805,6 +805,44 @@ const migrations: ReadonlyArray<(database: MigrationDatabase) => void> = [
   // M52: keep deleted default library categories from being seeded again.
   (database) => database.exec(`
     CREATE TABLE library_deleted_default_categories (category_id TEXT PRIMARY KEY NOT NULL);
+  `),
+  // M53: local stage drafts. Creation grants neither model access nor official write rights.
+  (database) => database.exec(`
+    CREATE TABLE flow_stage_branches (
+      project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE, branch_id TEXT NOT NULL,
+      binding_json TEXT NOT NULL, binding_key TEXT NOT NULL, name TEXT NOT NULL,
+      parent_branch_id TEXT, fork_seq INTEGER,
+      mode TEXT NOT NULL CHECK(mode IN ('selection','continuous')),
+      revision INTEGER NOT NULL CHECK(revision>0), draft TEXT NOT NULL, input_text TEXT NOT NULL,
+      archived INTEGER NOT NULL CHECK(archived IN (0,1)), saved_at INTEGER NOT NULL,
+      PRIMARY KEY(project_id,branch_id),
+      FOREIGN KEY(project_id,parent_branch_id) REFERENCES flow_stage_branches(project_id,branch_id)
+    );
+    CREATE INDEX idx_flow_stage_scope ON flow_stage_branches(project_id,binding_key,archived,saved_at);
+    CREATE TABLE flow_stage_turns (
+      project_id TEXT NOT NULL, branch_id TEXT NOT NULL, seq INTEGER NOT NULL CHECK(seq>0),
+      request_id TEXT NOT NULL, role TEXT NOT NULL CHECK(role IN ('user','assistant','note')),
+      body TEXT NOT NULL, state TEXT NOT NULL CHECK(state IN ('pending','complete','interrupted')),
+      scope_digest TEXT, source_revision INTEGER NOT NULL, origin_branch_id TEXT NOT NULL,
+      history_pairs TEXT NOT NULL, actor TEXT NOT NULL,
+      PRIMARY KEY(project_id,branch_id,seq), UNIQUE(project_id,branch_id,request_id,role),
+      FOREIGN KEY(project_id,branch_id) REFERENCES flow_stage_branches(project_id,branch_id) ON DELETE CASCADE
+    );
+    CREATE UNIQUE INDEX one_flow_stage_pending ON flow_stage_turns(project_id,branch_id)
+      WHERE role='user' AND state='pending';
+    CREATE TABLE flow_stage_send_grants (
+      project_id TEXT NOT NULL, branch_id TEXT NOT NULL, principal_id TEXT NOT NULL,
+      binding_digest TEXT NOT NULL, recipient_digest TEXT NOT NULL, scope_json TEXT NOT NULL,
+      grant_revision TEXT NOT NULL, PRIMARY KEY(project_id,branch_id,principal_id),
+      FOREIGN KEY(project_id,branch_id) REFERENCES flow_stage_branches(project_id,branch_id) ON DELETE CASCADE
+    );
+    CREATE TABLE flow_stage_operations (
+      project_id TEXT NOT NULL, operation_id TEXT NOT NULL, branch_id TEXT NOT NULL,
+      action TEXT NOT NULL, principal_id TEXT NOT NULL, intent_digest TEXT NOT NULL,
+      expected_revision INTEGER NOT NULL, result_revision INTEGER NOT NULL, saved_at INTEGER NOT NULL,
+      PRIMARY KEY(project_id,operation_id),
+      FOREIGN KEY(project_id,branch_id) REFERENCES flow_stage_branches(project_id,branch_id) ON DELETE CASCADE
+    );
   `)
 ]
 

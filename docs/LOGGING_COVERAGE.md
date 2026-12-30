@@ -1816,3 +1816,10 @@ V2 重试：同一 AI 处理意图复用本地请求关联号；允许的退避�
 - V2 复核与项目后台交接：允许原请求继续写原画布，已脱离的影子实例不再获得追加计费确认，即使原项目再次打开也不例外。确认中离开原画布取消本次额外支付对话，不取消原提交；不新增收费请求、审批或诊断正文。仅通过本地模拟验证交叉条件，参见 retry-independent-card-grant.test.ts。
 
 - 原请求待核对（requiresResultCheck）的交互确认也绑定实际挂载的同一画布 editor；切走或替换实例即撤回该确认。原项目重开不复用旧确认。回归使用 loopback 模拟实际原请求确认丢失，参见 retry-reopened-card-mount.test.ts。
+
+- 候选 `stageWorkspaceV1`：主进程六个工作区动作产生 `workspace.stage.started/completed/failed`，只记录操作类型、临时相关 ID 和结果。不记录分支名、草稿、输入框、消息、授权值或定义。诊断故障不得重试业务写入。验证：`test/flow-workspace-lifecycle.test.ts`；完整诊断导出、三端及原生验收须在同一集成候选另跑。
+
+### 环节试稿 workspace-v1
+外部调用沿用 agent.access.started/completed/failed/rejected/unknown，记录 operation、trace、阶段及稳定错误码；外部源码守卫先验请求主体。
+受控保存使用 workspace.stage.*，讨论与模型授权使用 workspace.discussion.*，临时外部授权和撤销使用 workspace.access.*；三类均发 started 和唯一终态。原始输入、草稿、回复、连接信息、文件路径、授权签名和密钥不得进入日志或通用外部回执。
+GUI/CLI/MCP 的授权拒绝都不能产生模型调用；浏览器替身不是原生验收。说明见 [stage-workspace](local-agent-access/stage-workspace.md)。

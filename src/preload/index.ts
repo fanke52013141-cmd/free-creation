@@ -146,7 +146,23 @@ import type {
   VideoTaskInfo
 } from '../shared/types'
 
+import type {StageInput,StageResult} from '../shared/agent-flow/workspace-transport'
 const api = {
+  flowStageList:(input:StageInput<'list'>):Promise<IpcEnvelope<StageResult<'list'>> >=>ipcRenderer.invoke(IPC.flowStage.list,input),
+  flowStageGet:(input:StageInput<'get'>):Promise<IpcEnvelope<StageResult<'get'>> >=>ipcRenderer.invoke(IPC.flowStage.get,input),
+  flowStageOpen:(input:StageInput<'open'>):Promise<IpcEnvelope<StageResult<'open'>> >=>ipcRenderer.invoke(IPC.flowStage.open,input),
+  flowStageSave:(input:StageInput<'save'>):Promise<IpcEnvelope<StageResult<'save'>> >=>ipcRenderer.invoke(IPC.flowStage.save,input),
+  flowStageFork:(input:StageInput<'fork'>):Promise<IpcEnvelope<StageResult<'fork'>> >=>ipcRenderer.invoke(IPC.flowStage.fork,input),
+  flowStageArchive:(input:StageInput<'archive'>):Promise<IpcEnvelope<StageResult<'archive'>> >=>ipcRenderer.invoke(IPC.flowStage.archive,input),
+  flowStageContext:(input:StageInput<'context'>):Promise<IpcEnvelope<StageResult<'context'>> >=>ipcRenderer.invoke(IPC.flowStage.context,input),
+  flowStageDiscuss:(input:StageInput<'discuss'>):Promise<IpcEnvelope<StageResult<'discuss'>> >=>ipcRenderer.invoke(IPC.flowStage.discuss,input),
+  flowStageDiscussionScope:(input:StageInput<'discussionScope'>):Promise<IpcEnvelope<StageResult<'discussionScope'>> >=>ipcRenderer.invoke(IPC.flowStage.discussionScope,input),
+  flowStageAuthorizeDiscussion:(input:StageInput<'authorizeDiscussion'>):Promise<IpcEnvelope<StageResult<'authorizeDiscussion'>> >=>ipcRenderer.invoke(IPC.flowStage.authorizeDiscussion,input),
+  flowStageRevokeDiscussion:(input:StageInput<'revokeDiscussion'>):Promise<IpcEnvelope<StageResult<'revokeDiscussion'>> >=>ipcRenderer.invoke(IPC.flowStage.revokeDiscussion,input),
+  flowStageRequestAccess:(input:StageInput<'requestAccess'>):Promise<IpcEnvelope<StageResult<'requestAccess'>> >=>ipcRenderer.invoke(IPC.flowStage.requestAccess,input),
+  flowStageRevokeAccess:(input:StageInput<'revokeAccess'>):Promise<IpcEnvelope<StageResult<'revokeAccess'>> >=>ipcRenderer.invoke(IPC.flowStage.revokeAccess,input),
+  flowStageFeature:(input:StageInput<'feature'>):Promise<IpcEnvelope<StageResult<'feature'>> >=>ipcRenderer.invoke(IPC.flowStage.feature,input),
+
   onLocalAgentDesktopRequest: (cb: (request: DesktopRequest) => void): (() => void) => {
     const listener = (_event: unknown, raw: unknown): void => {
       const parsed = DesktopRequestSchema.safeParse(raw)

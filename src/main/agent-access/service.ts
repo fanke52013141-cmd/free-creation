@@ -1,3 +1,5 @@
+import {stageActionFor} from '../../shared/agent-flow/workspace-transport'
+import {callExternalStage,publicStageReceipt} from './stage-workspace-ops'
 import { FlowAssetStore } from '../agent-flow/asset-store'
 import { FlowSkillStore } from '../agent-flow/skill-store'
 import { accessSkillAgent, chatNodeAgent, installAccessSkill, skillSummary } from './skills'
@@ -288,6 +290,7 @@ export class LocalAccessService {
     let started = false
     let ownsMutation = false
     let mutationLock: string | undefined
+    let workspaceEpoch:string|undefined
     let metadataCommitted = false
     let externalTaskId: string | undefined
     // Bind the operation receipt and reservation before a renderer can produce any effect.
@@ -367,6 +370,7 @@ export class LocalAccessService {
       if (!Object.hasOwn(ACCESS_OPERATIONS, request.operationId))
         throw new AccessFailure('UNSUPPORTED_OPERATION', 'validate')
       const operationId = request.operationId as AccessOperationId
+      const workspace=stageActionFor(operationId)
       const spec = operationSpec(operationId)
       if (request.operationVersion !== (spec.operationVersion ?? 1))
         throw new AccessFailure('UNSUPPORTED_OPERATION_VERSION', 'validate')
@@ -380,6 +384,10 @@ export class LocalAccessService {
           'validate',
           `${path}: ${issue?.message ?? 'invalid'}`.slice(0, 200)
         )
+      }
+      if(workspace){
+        if(!receiptActorScope)throw new AccessFailure('ACTOR_SCOPE_REQUIRED','authorization')
+        if((checked.data as {projectId:string}).projectId!==this.options.activeProjectId())throw new AccessFailure('ACTIVE_PROJECT_REQUIRED','authorization')
       }
       if (spec.effect !== 'read') {
         key = request.idempotencyKey
@@ -396,7 +404,7 @@ export class LocalAccessService {
         const clientScope=request.clientId==='cli'||!request.clientId?'cli':'mcp'
         const intent = createHmac('sha256', this.hmacKey)
           .update(JSON.stringify({ operationId, version: spec.operationVersion ?? 1, input: checked.data,
-            ...(continuation?{receiptActorScope,clientScope}:{}) }))
+            ...((continuation||workspace)?{receiptActorScope,clientScope}:{}) }))
           .digest('hex')
         const old = getDb()
           .prepare(
@@ -408,6 +416,14 @@ export class LocalAccessService {
             throw new AccessFailure('IDEMPOTENCY_CONFLICT', 'admission')
           const result = JSON.parse(old.receipt_json) as AccessResponse
           result.requestId = request.requestId
+          if(workspace&&old.status==='completed'){
+            diagnostic('started');started=true
+            const archived=result.data as {receipt?:unknown;epoch?:string}|null
+            result.data=await callExternalStage(workspace,checked.data as Record<string,unknown>,receiptActorScope,request.clientId,key,{receipt:archived?.receipt,epoch:archived?.epoch})
+            operationResponseSchema(operationId).parse(result)
+            diagnostic('completed')
+            return result
+          }
           if(continuation&&old.status==='completed'&&result.data&&typeof result.data==='object')
             result.data={...result.data,historicalReplay:true}
           if (old.status !== 'completed' && old.status !== 'failed') {
@@ -435,7 +451,9 @@ export class LocalAccessService {
       started = true
       const input = checked.data as Record<string, unknown>
       const id = input.projectId as string | undefined
-      if (spec.effect !== 'read') {
+      // Stage workspace transactions have per-branch CAS/leases. No formal graph or scheduler
+      // mutation occurs; a running business node must not prevent saving or revoking a draft.
+      if (spec.effect !== 'read'&&!workspace) {
         mutationLock =
           id && operationId === 'project.generationConcurrency.set'
             ? `generation-concurrency:${id}`
@@ -462,7 +480,7 @@ export class LocalAccessService {
       // 让人提交结果；pending 写入不占执行权（执行器按 expectedRevision 权威消费），
       // 与 GUI 提交按钮同一语义，若按占用拒绝则人工等待永远无法解锁。
       if (
-        id &&
+        id && !workspace &&
         spec.effect !== 'read' &&
         operationId !== 'run.cancel' &&
         operationId !== 'project.open' &&
@@ -486,7 +504,9 @@ export class LocalAccessService {
       let result: unknown
       if (operationId === 'chat.skill.bind' && (id !== active || !this.options.desktop))
         throw new AccessFailure('ACTIVE_PROJECT_REQUIRED', 'desktop-ownership')
-      if (operationId === 'graph.execute') {
+      if(workspace) {
+        result=await callExternalStage(workspace,input,receiptActorScope,request.clientId,key,undefined,epoch=>{workspaceEpoch=epoch})
+      } else if (operationId === 'graph.execute') {
         if (!id || !this.options.desktop || active !== id)
           throw new AccessFailure('ACTIVE_PROJECT_REQUIRED', 'desktop-ownership')
         // A stale token must not reserve a task. Re-plan the authoritative editor
@@ -967,7 +987,7 @@ export class LocalAccessService {
       // Repositories use optional undefined properties; the wire contract is JSON.
       base.data = JSON.parse(JSON.stringify(result)) as unknown
       operationResponseSchema(operationId).parse(base)
-      if (key) this.finish(key, base)
+      if (key) this.finish(key, workspace ? {...base,data:{receipt:publicStageReceipt(workspace,base.data),epoch:workspaceEpoch}} : base)
       diagnostic('completed')
       return base
     } catch (error) {

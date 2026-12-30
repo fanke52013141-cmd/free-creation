@@ -154,7 +154,23 @@ export function installBrowserMock(): void {
     }
   }
 
+  const desktopWorkspaceOnly=async():Promise<{ok:false;error:{code:string;message:string}}>=>({ok:false as const,error:{code:'WORKSPACE_DESKTOP_REQUIRED',message:'环节试稿需要真实桌面；浏览器不模拟授权、落盘或发送。'}})
   const mockApi: WindowApi = {
+    flowStageList:desktopWorkspaceOnly,
+    flowStageGet:desktopWorkspaceOnly,
+    flowStageOpen:desktopWorkspaceOnly,
+    flowStageSave:desktopWorkspaceOnly,
+    flowStageFork:desktopWorkspaceOnly,
+    flowStageArchive:desktopWorkspaceOnly,
+    flowStageContext:desktopWorkspaceOnly,
+    flowStageDiscuss:desktopWorkspaceOnly,
+    flowStageDiscussionScope:desktopWorkspaceOnly,
+    flowStageAuthorizeDiscussion:desktopWorkspaceOnly,
+    flowStageRevokeDiscussion:desktopWorkspaceOnly,
+    flowStageRequestAccess:desktopWorkspaceOnly,
+    flowStageRevokeAccess:desktopWorkspaceOnly,
+    flowStageFeature:desktopWorkspaceOnly,
+
     piCapabilities: async (input) =>
       input.action === 'list'
         ? { ok: true, data: { skills: [], servers: [], binding: { skills: [], tools: [] } } }

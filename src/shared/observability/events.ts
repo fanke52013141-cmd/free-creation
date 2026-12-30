@@ -41,6 +41,15 @@ const MODEL_ATTRS = {
 
 export const DIAGNOSTICS_EVENTS: Record<string, DiagnosticsEventDefinition> = Object.fromEntries(
   [
+    ...['discussion', 'access'].flatMap((family) =>
+      ['started', 'completed', 'failed'].map((phase) =>
+        def(`workspace.${family}.${phase}`, phase === 'failed' ? 'warn' : 'info',
+          family === 'discussion' ? 'main/agent-flow/workspace-audit' : 'main/ipc/stage-workspaces.ipc', { operation: 'short' }))
+    ),
+    ...['started', 'completed', 'failed'].map((phase) =>
+      def(`workspace.stage.${phase}`, phase === 'failed' ? 'warn' : 'info',
+        'main/agent-flow/stage-workspace-host', { operation: 'short' })
+    ),
     ...['started', 'completed', 'failed', 'cancelled'].map((stage) =>
       def(
         `provider.export.${stage}`,

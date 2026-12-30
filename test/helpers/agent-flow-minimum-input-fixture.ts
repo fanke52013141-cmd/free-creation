@@ -300,6 +300,8 @@ async function mount(
     respond?: Responder
     providers?: ProviderSummary[]
     resumeDirectory?: string
+    /** D0: construct through the real renderer+host, then run the very same persisted project/SQLite. */
+    buildPersistedProject?: (db:Database.Database,directory:string) => Promise<ProjectFile>
   } = {}
 ) {
   const graph = FlowGraphSchema.parse(raw)
@@ -321,7 +323,10 @@ async function mount(
   })
   db.pragma('foreign_keys=ON')
   migrateDatabase(db)
-  if (!opts.resumeDirectory)
+  if(opts.buildPersistedProject && opts.resumeDirectory) throw Error('Cannot combine new build with replay')
+  const built=await opts.buildPersistedProject?.(db,directory)
+  if(built && built.meta.id!==projectId) throw Error('Unexpected isolated project identity')
+  if (!opts.resumeDirectory && !built)
     db.prepare('INSERT INTO projects(id,name,created_at,updated_at) VALUES (?,?,0,0)').run(
       projectId,
       'Independent scope fixture'
@@ -332,7 +337,7 @@ async function mount(
     { id: string; type: 'arrow'; index: string; meta: { fromPort: string; toPort: string } }
   >()
   const bindings = new Map<string, Array<{ props: { terminal: 'start' | 'end' }; toId: string }>>()
-  for (const n of compiled.nodes) {
+  if (!built) for (const n of compiled.nodes) {
     cards.set(n.id as TLShapeId, {
       id: n.id as TLShapeId,
       type: 'node-card',
@@ -359,7 +364,7 @@ async function mount(
       meta: {}
     })
   }
-  for (const [i, connection] of compiled.edges.entries()) {
+  if (!built) for (const [i, connection] of compiled.edges.entries()) {
     const id = 'shape:qa-edge-' + i
     arrows.set(id, {
       id,
@@ -371,6 +376,27 @@ async function mount(
       { props: { terminal: 'start' }, toId: connection.from.nodeId },
       { props: { terminal: 'end' }, toId: connection.to.nodeId }
     ])
+  }
+  // Never synthesize a second graph on this path; hydrate actual tldraw records, including
+  // the real edge identifiers, exact port bindings, layout and builder metadata.
+  const rest:Record<string,unknown>={}
+  if (built) {
+    const snapshot=built.tldrawSnapshot as {store:Record<string,Record<string,unknown>>}
+    for(const [id,raw] of Object.entries(snapshot.store)){
+      const row=structuredClone(raw)
+      if(row.typeName==='shape' && row.type==='node-card')cards.set(id as TLShapeId,row as unknown as NodeCardShape)
+      else if(row.typeName==='shape' && row.type==='arrow')arrows.set(id,row as unknown as NonNullable<ReturnType<typeof arrows.get>>)
+      else {
+        rest[id]=row
+        if(row.typeName==='binding' && row.type==='arrow'){
+          const arrow=String(row.fromId), entries=bindings.get(arrow)??[]
+          entries.push(row as unknown as (typeof entries)[number]); bindings.set(arrow,entries)
+        }
+      }
+    }
+    expect([...cards.keys()].sort()).toEqual(compiled.nodes.map(n=>n.id).sort())
+    expect(arrows.size).toBe(built.edges.length)
+    expect([...bindings.values()].every(pair=>pair.length===2)).toBe(true)
   }
   const card = (id: string) => cards.get(id as TLShapeId)!
   const editor = {
@@ -386,14 +412,14 @@ async function mount(
     markHistoryStoppingPoint: () => {},
     store: {
       getStoreSnapshot: () => ({
-        store: Object.fromEntries([...cards.entries(), ...arrows.entries()])
+        store: { ...rest, ...Object.fromEntries([...cards.entries(), ...arrows.entries()]) }
       })
     }
   } as unknown as Editor
   const meta = {
     id: projectId,
-    name: 'Independent scope fixture',
-    graphVersion: 1,
+    name: built?.meta.name ?? 'Independent scope fixture',
+    graphVersion: built?.meta.graphVersion ?? 1,
     createdAt: 0,
     updatedAt: 0
   }
