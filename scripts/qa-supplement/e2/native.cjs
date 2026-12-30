@@ -1,6 +1,6 @@
 'use strict'
 // External fixture. No project or CI mutation; real CLI process / MCP stdio / GUI.
-// No retry for write operations: an ambiguous receipt must be reconciled, never resubmitted.
+// Scenario business writes are one-shot. Setup graph writes use a stable saved revision; ambiguous outcomes are never retried.
 const fs=require('node:fs'),path=require('node:path'),os=require('node:os'),crypto=require('node:crypto')
 const cp=require('node:child_process'),assert=require('node:assert/strict')
 const {HEAD,TREE,versions,one}=require('./fixtures.cjs')
@@ -47,7 +47,8 @@ async function milestone(label,action){
  try{await action();checks.push(label);persist({event:'CHECK_PASS',label})}catch(e){failures.push(label);persist({event:'CHECK_FAILED',label,error:e.stack});throw e}
 }
 const readGraph=()=>ok('graph.get',{projectId})
-async function patch(ops){const g=await readGraph();return ok('graph.patch',{projectId,expectedGraphVersion:g.graphVersion,ops})}
+async function patch(ops){return require('./setup-patch.cjs').setupPatch({projectId,ops,sleep,
+ read:view=>ok('graph.get',{projectId,view}),write:input=>op('graph.patch',input)})}
 async function bound(id,wire){
  const ops=[{action:'node.create',ref:'inst',nodeType:'composite',title:id,x:wire?520:80,y:80,config:{capabilityId:id,version:'1.0'}}]
  if(wire)ops.push({action:'node.create',ref:'src',nodeType:'text',title:'绑定输入',x:80,y:440,text:'explicit'})

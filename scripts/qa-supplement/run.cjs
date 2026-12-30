@@ -44,7 +44,7 @@ function completeV07(o,entry){
 // Expose only a reviewed diagnostic vocabulary and fixture source line. Never publish error text,
 // user data, raw assertions, working directories, or payloads.
 const publicCodes=new Set(['PUBLISH_INVALID','NOT_FOUND','UPGRADE_BLOCKED','REVISION_CONFLICT','STORAGE_UNAVAILABLE','OUTCOME_UNKNOWN','INPUT_REQUIRED','INPUT_DEFAULT_INVALID','RESOURCE_BUSY','NODE_FAILED','INPUT_EXCLUSIVE_GROUP','INVALID_INPUT','INVALID_ARGUMENT','INVALID_REQUEST','INVALID_SCHEMA','BAD_REQUEST','TIMEOUT','EISDIR','EPERM','EACCES','ENOENT','EEXIST','ERR_ASSERTION'])
-const publicOps=new Set(['project.create','project.open','node.type.get','composite.publish','composite.get','composite.draft.save','composite.validate','composite.upgrade.preview','composite.upgrade.apply','node.get','graph.get','graph.patch','media.import','composite.execute','composite.execute.wait','composite.run.get','composite.run.list','output.get'])
+const publicOps=new Set(['node.execute','run.wait','run.get','project.create','project.open','node.type.get','composite.publish','composite.get','composite.draft.save','composite.validate','composite.upgrade.preview','composite.upgrade.apply','node.get','graph.get','graph.patch','media.import','composite.execute','composite.execute.wait','composite.run.get','composite.run.list','output.get'])
 function safeCode(x){return typeof x==='string'&&publicCodes.has(x)?x:null}
 function safeFailure(raw,phase,variant){
  const value=typeof raw==='string'?raw:'';
@@ -53,7 +53,10 @@ function safeFailure(raw,phase,variant){
  const codes=[...publicCodes].filter(c=>new RegExp('(?:^|[^A-Z0-9_])'+c+'(?:$|[^A-Z0-9_])').test(value));
  const safeVariant=typeof variant==='string'&&['added','changed','removed','crop','gui-crop','asr-negative','startup','disk','stale','busy','success',...e3Measures].includes(variant)?variant:null;
  const safePhase=['check','scenario','entry','measurement'].includes(phase)?phase:'entry';
- return {kind,phase:safePhase,variant:safeVariant,line:line?Number(line[1]):null,column:line?Number(line[2]):null,codes};
+ const reasons=['NATIVE_ACTION_UNEXPECTED_POINTER_BLOCKER','NATIVE_ACTION_NOT_REVEALABLE_WITH_FOUR_ZOOM_STEPS','NATIVE_ACTION_CAMERA_NOT_STABLE','NATIVE_ACTION_ZOOM_CONTROL_MISSING','REOPEN_REVISION_MISMATCH','no same-project fresh storage diagnostic','failed upgrade must not add undo entry','visible canvas binding','read stable graph revision','RUN_TIMEOUT'].filter(k=>value.includes(k));
+ const match=value.match(/REOPEN_REVISION_MISMATCH:\{"stableBeforeClose":(\d{1,9}),"closedVersion":(\d{1,9}),"mountVersion":(\d{1,9}),"endVersion":(\d{1,9})\}/);
+ const op=value.match(/^(?:Error: )?(graph\.patch|node\.execute|project\.get|graph\.get|run\.wait|node\.get):/m);
+ return {kind,phase:safePhase,variant:safeVariant,line:line?Number(line[1]):null,column:line?Number(line[2]):null,codes,reasons,operation:op?.[1]??null,...(match?{revisions:match.slice(1).map(Number)}:{})};
 }
 function diagnosticE2(rows){
  let last=null;const list=[];
@@ -90,7 +93,7 @@ try{
    projection.rawDigest=h(p);projection.diagnostics=o.measurements.filter(r=>r.state!=='pass').map(r=>safeFailure(r.error,'measurement',r.name));projection.reported=o.measurements.map(r=>({checkpoint:key(r.name),observed:r.state==='pass'}));projection.fixtureRequests=Object.fromEntries(['text','image','validation'].map(k=>[k,Number.isSafeInteger(o.fixtureCounts?.[k])?o.fixtureCounts[k]:null]));good=completeE3(o);
  }else{
    const p=path.join(results,'report.json'),o=read(p);assert.equal(o.head,cfg.source);assert.equal(o.tree,cfg.tree);assert.equal(o.platform,'win32');assert.equal(o.nativePass,false)
-   projection.rawDigest=h(p);projection.diagnostics=o.rows.filter(r=>r.status!=='observed').map(r=>({...safeFailure(r.error,'scenario',r.scenario),lastCheckpoint:typeof r.steps?.at(-1)?.k==='string'?key(r.steps.at(-1).k):null}));projection.reported=o.rows.map(r=>({checkpoint:key(r.channel+':'+r.scenario),observed:r.status==='observed',observations:r.steps.length}));good=completeV07(o,entry);projection.limit='waiting-input-not-sustained-running'
+   projection.rawDigest=h(p);projection.diagnostics=o.rows.filter(r=>r.status!=='observed').map(r=>({...safeFailure(r.error,'scenario',r.scenario),diskRefusal:safeCode(r.steps?.find(x=>x.k==='disk failure')?.v?.code),lastBusinessCheckpoint:typeof r.steps?.filter(x=>x.k!=='screenshot').at(-1)?.k==='string'?key(r.steps.filter(x=>x.k!=='screenshot').at(-1).k):null,lastCheckpoint:typeof r.steps?.at(-1)?.k==='string'?key(r.steps.at(-1).k):null}));projection.reported=o.rows.map(r=>({checkpoint:key(r.channel+':'+r.scenario),observed:r.status==='observed',observations:r.steps.length}));good=completeV07(o,entry);projection.limit='waiting-input-not-sustained-running'
  }
  good=good&&code===0;projection.status=good?'targeted-observations-complete':'failed-or-incomplete'
 }catch{good=false;projection.status='blocked-or-failed';projection.stoppedAt=stage}
