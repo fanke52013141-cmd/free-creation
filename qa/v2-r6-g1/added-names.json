@@ -1,0 +1,517 @@
+[
+  [
+    "AGENT_ACCESS_SPEC.md",
+    "test/composite-public-boundary.test.ts",
+    "V07 exact public upgrade rollback proof / write-tmp-marker"
+  ],
+  [
+    "AGENT_ACCESS_SPEC.md",
+    "test/composite-public-boundary.test.ts",
+    "V07 exact public upgrade rollback proof / write-tmp-lost"
+  ],
+  [
+    "AGENT_ACCESS_SPEC.md",
+    "test/composite-public-boundary.test.ts",
+    "V07 exact public upgrade rollback proof / lost-after-save"
+  ],
+  [
+    "AGENT_ACCESS_SPEC.md",
+    "test/composite-public-boundary.test.ts",
+    "V07 exact public upgrade rollback proof / false-marker-after-save"
+  ],
+  [
+    "AGENT_ACCESS_SPEC.md",
+    "test/composite-public-boundary.test.ts",
+    "V07 exact public upgrade rollback proof / marker-with-journal"
+  ],
+  [
+    "AGENT_ACCESS_SPEC.md",
+    "test/composite-public-boundary.test.ts",
+    "V07 exact public upgrade rollback proof / marker-with-tmp-file"
+  ],
+  [
+    "AGENT_ACCESS_SPEC.md",
+    "test/composite-public-boundary.test.ts",
+    "V07 exact public upgrade rollback proof / marker-with-modified-file"
+  ],
+  [
+    "AGENT_ACCESS_SPEC.md",
+    "test/composite-public-boundary.test.ts",
+    "V07 exact public upgrade rollback proof / marker-with-local-recovery"
+  ],
+  [
+    "AGENT_ACCESS_SPEC.md",
+    "test/composite-public-boundary.test.ts",
+    "V07 exact public upgrade rollback proof / marker-with-recovery-tmp"
+  ],
+  [
+    "AGENT_ACCESS_SPEC.md",
+    "test/composite-public-boundary.test.ts",
+    "V07 exact public upgrade rollback proof / marker-with-bak-tmp"
+  ],
+  [
+    "AGENT_ACCESS_SPEC.md",
+    "test/composite-public-boundary.test.ts",
+    "V07 exact public upgrade rollback proof / marker-with-journal-tmp"
+  ],
+  [
+    "AGENT_ACCESS_SPEC.md",
+    "test/composite-public-boundary.test.ts",
+    "V07 exact public upgrade rollback proof / marker-with-modified-backup"
+  ],
+  [
+    "AGENT_ACCESS_SPEC.md",
+    "test/composite-public-boundary.test.ts",
+    "V07 exact public upgrade rollback proof / marker-with-commit-token"
+  ],
+  [
+    "AGENT_ACCESS_SPEC.md",
+    "test/composite-public-boundary.test.ts",
+    "V07 exact public upgrade rollback proof / marker-active-changed"
+  ],
+  [
+    "AGENT_ACCESS_SPEC.md",
+    "test/composite-public-boundary.test.ts",
+    "V07 exact public upgrade rollback proof / marker-index-mismatch"
+  ],
+  [
+    "AGENT_ACCESS_SPEC.md",
+    "test/composite-public-boundary.test.ts",
+    "V07 exact public upgrade rollback proof / marker-index-name-change"
+  ],
+  [
+    "AGENT_ACCESS_SPEC.md",
+    "test/composite-public-boundary.test.ts",
+    "V07 exact public upgrade rollback proof / stale-before-admission"
+  ],
+  [
+    "AGENT_PARITY_SPEC.md",
+    "test/composite-public-boundary.test.ts",
+    "V07 exact public upgrade rollback proof / write-tmp-marker"
+  ],
+  [
+    "AGENT_PARITY_SPEC.md",
+    "test/composite-public-boundary.test.ts",
+    "V07 exact public upgrade rollback proof / write-tmp-lost"
+  ],
+  [
+    "AGENT_PARITY_SPEC.md",
+    "test/composite-public-boundary.test.ts",
+    "V07 exact public upgrade rollback proof / lost-after-save"
+  ],
+  [
+    "AGENT_PARITY_SPEC.md",
+    "test/composite-public-boundary.test.ts",
+    "V07 exact public upgrade rollback proof / false-marker-after-save"
+  ],
+  [
+    "AGENT_PARITY_SPEC.md",
+    "test/composite-public-boundary.test.ts",
+    "V07 exact public upgrade rollback proof / marker-with-journal"
+  ],
+  [
+    "AGENT_PARITY_SPEC.md",
+    "test/composite-public-boundary.test.ts",
+    "V07 exact public upgrade rollback proof / marker-with-tmp-file"
+  ],
+  [
+    "AGENT_PARITY_SPEC.md",
+    "test/composite-public-boundary.test.ts",
+    "V07 exact public upgrade rollback proof / marker-with-modified-file"
+  ],
+  [
+    "AGENT_PARITY_SPEC.md",
+    "test/composite-public-boundary.test.ts",
+    "V07 exact public upgrade rollback proof / marker-with-local-recovery"
+  ],
+  [
+    "AGENT_PARITY_SPEC.md",
+    "test/composite-public-boundary.test.ts",
+    "V07 exact public upgrade rollback proof / marker-with-recovery-tmp"
+  ],
+  [
+    "AGENT_PARITY_SPEC.md",
+    "test/composite-public-boundary.test.ts",
+    "V07 exact public upgrade rollback proof / marker-with-bak-tmp"
+  ],
+  [
+    "AGENT_PARITY_SPEC.md",
+    "test/composite-public-boundary.test.ts",
+    "V07 exact public upgrade rollback proof / marker-with-journal-tmp"
+  ],
+  [
+    "AGENT_PARITY_SPEC.md",
+    "test/composite-public-boundary.test.ts",
+    "V07 exact public upgrade rollback proof / marker-with-modified-backup"
+  ],
+  [
+    "AGENT_PARITY_SPEC.md",
+    "test/composite-public-boundary.test.ts",
+    "V07 exact public upgrade rollback proof / marker-with-commit-token"
+  ],
+  [
+    "AGENT_PARITY_SPEC.md",
+    "test/composite-public-boundary.test.ts",
+    "V07 exact public upgrade rollback proof / marker-active-changed"
+  ],
+  [
+    "AGENT_PARITY_SPEC.md",
+    "test/composite-public-boundary.test.ts",
+    "V07 exact public upgrade rollback proof / marker-index-mismatch"
+  ],
+  [
+    "AGENT_PARITY_SPEC.md",
+    "test/composite-public-boundary.test.ts",
+    "V07 exact public upgrade rollback proof / marker-index-name-change"
+  ],
+  [
+    "AGENT_PARITY_SPEC.md",
+    "test/composite-public-boundary.test.ts",
+    "V07 exact public upgrade rollback proof / stale-before-admission"
+  ],
+  [
+    "AGENT_PARITY_SPEC.md",
+    "test/composite-projected-rebinding.test.ts",
+    "projection experiment real editor + SQLite + write / failure"
+  ],
+  [
+    "AGENT_PARITY_SPEC.md",
+    "test/composite-projected-rebinding.test.ts",
+    "projection experiment real editor + SQLite + write / net-zero-failure"
+  ],
+  [
+    "AGENT_PARITY_SPEC.md",
+    "test/composite-projected-rebinding.test.ts",
+    "projection experiment real editor + SQLite + write / success"
+  ],
+  [
+    "AGENT_PARITY_SPEC.md",
+    "test/composite-projected-rebinding.test.ts",
+    "projection experiment real editor + SQLite + write / lost-reply"
+  ],
+  [
+    "AGENT_PARITY_SPEC.md",
+    "test/composite-projected-rebinding.test.ts",
+    "projection experiment real editor + SQLite + write / superseded-binding"
+  ],
+  [
+    "AGENT_PARITY_SPEC.md",
+    "test/composite-projected-rebinding.test.ts",
+    "projection experiment real editor + SQLite + write / incident-edge-change"
+  ],
+  [
+    "AGENT_PARITY_SPEC.md",
+    "test/composite-projected-rebinding.test.ts",
+    "projection experiment real editor + SQLite + write / project-switch"
+  ],
+  [
+    "AGENT_PARITY_SPEC.md",
+    "test/projected-save-slot.test.ts",
+    "projection uses exact normal save slot / success"
+  ],
+  [
+    "AGENT_PARITY_SPEC.md",
+    "test/projected-save-slot.test.ts",
+    "projection uses exact normal save slot / failed"
+  ],
+  [
+    "AGENT_PARITY_SPEC.md",
+    "test/projected-save-slot.test.ts",
+    "projection uses exact normal save slot / switch"
+  ],
+  [
+    "AGENT_PARITY_SPEC.md",
+    "test/projected-save-slot.test.ts",
+    "projection uses exact normal save slot / unbatched-edit"
+  ],
+  [
+    "AGENT_PARITY_SPEC.md",
+    "test/projected-save-slot.test.ts",
+    "projection uses exact normal save slot / reset"
+  ],
+  [
+    "AGENT_PARITY_SPEC.md",
+    "test/projected-save-slot.test.ts",
+    "projection uses exact normal save slot / paused"
+  ],
+  [
+    "AGENT_PARITY_SPEC.md",
+    "test/projected-save-slot.test.ts",
+    "projection uses exact normal save slot / pause-resume"
+  ],
+  [
+    "AGENT_PARITY_SPEC.md",
+    "test/projected-save-slot.test.ts",
+    "late projected owner cannot clear new reservation after reload or new save"
+  ],
+  [
+    "AGENT_PARITY_SPEC.md",
+    "test/projected-save-slot.test.ts",
+    "close disposition never writes the provisional old graph into the committed projection"
+  ],
+  [
+    "AGENT_PARITY_SPEC.md",
+    "test/projected-save-slot.test.ts",
+    "a late projection receipt cannot consume a newly bound owner dirty watermark"
+  ],
+  [
+    "AGENT_PARITY_SPEC.md",
+    "test/projected-save-slot.test.ts",
+    "projection only consumes delivered dirty events with an acknowledged document baseline / committed"
+  ],
+  [
+    "AGENT_PARITY_SPEC.md",
+    "test/projected-save-slot.test.ts",
+    "projection only consumes delivered dirty events with an acknowledged document baseline / pending-only"
+  ],
+  [
+    "AGENT_PARITY_SPEC.md",
+    "test/projected-save-slot.test.ts",
+    "projection only consumes delivered dirty events with an acknowledged document baseline / missing-observer"
+  ],
+  [
+    "AGENT_PARITY_SPEC.md",
+    "test/projected-save-slot.test.ts",
+    "projection only consumes delivered dirty events with an acknowledged document baseline / uncommitted"
+  ],
+  [
+    "AGENT_PARITY_SPEC.md",
+    "test/composite-projected-save-count.test.ts",
+    "V07 real projection save count / unchanged"
+  ],
+  [
+    "AGENT_PARITY_SPEC.md",
+    "test/composite-projected-save-count.test.ts",
+    "V07 real projection save count / independent-title"
+  ],
+  [
+    "AGENT_PARITY_SPEC.md",
+    "test/composite-projected-save-count.test.ts",
+    "V07 real projection save count / net-zero-across-frames"
+  ],
+  [
+    "AGENT_PARITY_SPEC.md",
+    "test/composite-upgrade-dialog-rollback.test.ts",
+    "节点流升级事务期间不重新预检 保存延迟失败时真实画布始终保留原绑定、独立编辑和可重试弹窗 (concurrent=false)"
+  ],
+  [
+    "AGENT_PARITY_SPEC.md",
+    "test/composite-upgrade-dialog-rollback.test.ts",
+    "节点流升级事务期间不重新预检 保存延迟失败时真实画布始终保留原绑定、独立编辑和可重试弹窗 (concurrent=true)"
+  ],
+  [
+    "docs/NODE_FLOW_SPEC.md",
+    "test/composite-public-boundary.test.ts",
+    "V07 exact public upgrade rollback proof / write-tmp-marker"
+  ],
+  [
+    "docs/NODE_FLOW_SPEC.md",
+    "test/composite-public-boundary.test.ts",
+    "V07 exact public upgrade rollback proof / write-tmp-lost"
+  ],
+  [
+    "docs/NODE_FLOW_SPEC.md",
+    "test/composite-public-boundary.test.ts",
+    "V07 exact public upgrade rollback proof / lost-after-save"
+  ],
+  [
+    "docs/NODE_FLOW_SPEC.md",
+    "test/composite-public-boundary.test.ts",
+    "V07 exact public upgrade rollback proof / false-marker-after-save"
+  ],
+  [
+    "docs/NODE_FLOW_SPEC.md",
+    "test/composite-public-boundary.test.ts",
+    "V07 exact public upgrade rollback proof / marker-with-journal"
+  ],
+  [
+    "docs/NODE_FLOW_SPEC.md",
+    "test/composite-public-boundary.test.ts",
+    "V07 exact public upgrade rollback proof / marker-with-tmp-file"
+  ],
+  [
+    "docs/NODE_FLOW_SPEC.md",
+    "test/composite-public-boundary.test.ts",
+    "V07 exact public upgrade rollback proof / marker-with-modified-file"
+  ],
+  [
+    "docs/NODE_FLOW_SPEC.md",
+    "test/composite-public-boundary.test.ts",
+    "V07 exact public upgrade rollback proof / marker-with-local-recovery"
+  ],
+  [
+    "docs/NODE_FLOW_SPEC.md",
+    "test/composite-public-boundary.test.ts",
+    "V07 exact public upgrade rollback proof / marker-with-recovery-tmp"
+  ],
+  [
+    "docs/NODE_FLOW_SPEC.md",
+    "test/composite-public-boundary.test.ts",
+    "V07 exact public upgrade rollback proof / marker-with-bak-tmp"
+  ],
+  [
+    "docs/NODE_FLOW_SPEC.md",
+    "test/composite-public-boundary.test.ts",
+    "V07 exact public upgrade rollback proof / marker-with-journal-tmp"
+  ],
+  [
+    "docs/NODE_FLOW_SPEC.md",
+    "test/composite-public-boundary.test.ts",
+    "V07 exact public upgrade rollback proof / marker-with-modified-backup"
+  ],
+  [
+    "docs/NODE_FLOW_SPEC.md",
+    "test/composite-public-boundary.test.ts",
+    "V07 exact public upgrade rollback proof / marker-with-commit-token"
+  ],
+  [
+    "docs/NODE_FLOW_SPEC.md",
+    "test/composite-public-boundary.test.ts",
+    "V07 exact public upgrade rollback proof / marker-active-changed"
+  ],
+  [
+    "docs/NODE_FLOW_SPEC.md",
+    "test/composite-public-boundary.test.ts",
+    "V07 exact public upgrade rollback proof / marker-index-mismatch"
+  ],
+  [
+    "docs/NODE_FLOW_SPEC.md",
+    "test/composite-public-boundary.test.ts",
+    "V07 exact public upgrade rollback proof / marker-index-name-change"
+  ],
+  [
+    "docs/NODE_FLOW_SPEC.md",
+    "test/composite-public-boundary.test.ts",
+    "V07 exact public upgrade rollback proof / stale-before-admission"
+  ],
+  [
+    "docs/NODE_FLOW_SPEC.md",
+    "test/composite-projected-rebinding.test.ts",
+    "projection experiment real editor + SQLite + write / failure"
+  ],
+  [
+    "docs/NODE_FLOW_SPEC.md",
+    "test/composite-projected-rebinding.test.ts",
+    "projection experiment real editor + SQLite + write / net-zero-failure"
+  ],
+  [
+    "docs/NODE_FLOW_SPEC.md",
+    "test/composite-projected-rebinding.test.ts",
+    "projection experiment real editor + SQLite + write / success"
+  ],
+  [
+    "docs/NODE_FLOW_SPEC.md",
+    "test/composite-projected-rebinding.test.ts",
+    "projection experiment real editor + SQLite + write / lost-reply"
+  ],
+  [
+    "docs/NODE_FLOW_SPEC.md",
+    "test/composite-projected-rebinding.test.ts",
+    "projection experiment real editor + SQLite + write / superseded-binding"
+  ],
+  [
+    "docs/NODE_FLOW_SPEC.md",
+    "test/composite-projected-rebinding.test.ts",
+    "projection experiment real editor + SQLite + write / incident-edge-change"
+  ],
+  [
+    "docs/NODE_FLOW_SPEC.md",
+    "test/composite-projected-rebinding.test.ts",
+    "projection experiment real editor + SQLite + write / project-switch"
+  ],
+  [
+    "docs/NODE_FLOW_SPEC.md",
+    "test/projected-save-slot.test.ts",
+    "projection uses exact normal save slot / success"
+  ],
+  [
+    "docs/NODE_FLOW_SPEC.md",
+    "test/projected-save-slot.test.ts",
+    "projection uses exact normal save slot / failed"
+  ],
+  [
+    "docs/NODE_FLOW_SPEC.md",
+    "test/projected-save-slot.test.ts",
+    "projection uses exact normal save slot / switch"
+  ],
+  [
+    "docs/NODE_FLOW_SPEC.md",
+    "test/projected-save-slot.test.ts",
+    "projection uses exact normal save slot / unbatched-edit"
+  ],
+  [
+    "docs/NODE_FLOW_SPEC.md",
+    "test/projected-save-slot.test.ts",
+    "projection uses exact normal save slot / reset"
+  ],
+  [
+    "docs/NODE_FLOW_SPEC.md",
+    "test/projected-save-slot.test.ts",
+    "projection uses exact normal save slot / paused"
+  ],
+  [
+    "docs/NODE_FLOW_SPEC.md",
+    "test/projected-save-slot.test.ts",
+    "projection uses exact normal save slot / pause-resume"
+  ],
+  [
+    "docs/NODE_FLOW_SPEC.md",
+    "test/projected-save-slot.test.ts",
+    "late projected owner cannot clear new reservation after reload or new save"
+  ],
+  [
+    "docs/NODE_FLOW_SPEC.md",
+    "test/projected-save-slot.test.ts",
+    "close disposition never writes the provisional old graph into the committed projection"
+  ],
+  [
+    "docs/NODE_FLOW_SPEC.md",
+    "test/projected-save-slot.test.ts",
+    "a late projection receipt cannot consume a newly bound owner dirty watermark"
+  ],
+  [
+    "docs/NODE_FLOW_SPEC.md",
+    "test/projected-save-slot.test.ts",
+    "projection only consumes delivered dirty events with an acknowledged document baseline / committed"
+  ],
+  [
+    "docs/NODE_FLOW_SPEC.md",
+    "test/projected-save-slot.test.ts",
+    "projection only consumes delivered dirty events with an acknowledged document baseline / pending-only"
+  ],
+  [
+    "docs/NODE_FLOW_SPEC.md",
+    "test/projected-save-slot.test.ts",
+    "projection only consumes delivered dirty events with an acknowledged document baseline / missing-observer"
+  ],
+  [
+    "docs/NODE_FLOW_SPEC.md",
+    "test/projected-save-slot.test.ts",
+    "projection only consumes delivered dirty events with an acknowledged document baseline / uncommitted"
+  ],
+  [
+    "docs/NODE_FLOW_SPEC.md",
+    "test/composite-projected-save-count.test.ts",
+    "V07 real projection save count / unchanged"
+  ],
+  [
+    "docs/NODE_FLOW_SPEC.md",
+    "test/composite-projected-save-count.test.ts",
+    "V07 real projection save count / independent-title"
+  ],
+  [
+    "docs/NODE_FLOW_SPEC.md",
+    "test/composite-projected-save-count.test.ts",
+    "V07 real projection save count / net-zero-across-frames"
+  ],
+  [
+    "docs/NODE_FLOW_SPEC.md",
+    "test/composite-upgrade-dialog-rollback.test.ts",
+    "节点流升级事务期间不重新预检 保存延迟失败时真实画布始终保留原绑定、独立编辑和可重试弹窗 (concurrent=false)"
+  ],
+  [
+    "docs/NODE_FLOW_SPEC.md",
+    "test/composite-upgrade-dialog-rollback.test.ts",
+    "节点流升级事务期间不重新预检 保存延迟失败时真实画布始终保留原绑定、独立编辑和可重试弹窗 (concurrent=true)"
+  ]
+]
