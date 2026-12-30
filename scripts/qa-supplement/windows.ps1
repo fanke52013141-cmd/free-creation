@@ -2,12 +2,15 @@
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
 if (-not $IsWindows -or $env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
-    $env:GITHUB_REF -cnotmatch '^refs/heads/qa/business-probes-[A-Za-z0-9._-]+$' -or
+    $env:GITHUB_REF -cnotmatch '^refs/heads/qa/business-(?:probes|running)-[A-Za-z0-9._-]+$' -or
     $env:GITHUB_SHA -cnotmatch '^[a-f0-9]{40}$') { throw 'NOT_DEDICATED_HOSTED_QA_BRANCH' }
 $qa = Join-Path $env:GITHUB_WORKSPACE 'suite'
 $product = Join-Path $env:GITHUB_WORKSPACE 'product'
 $kind = $env:FC_QA_KIND
-if ($kind -notin @('e2-GUI','e2-CLI','e2-MCP','e3-all','v07-gui','v07-cli','v07-mcp')) {throw 'UNKNOWN_KIND'}
+$probeKinds = @('e2-GUI','e2-CLI','e2-MCP','e3-all','v07-gui','v07-cli','v07-mcp')
+$runningKinds = @('v07-running-gui','v07-running-cli','v07-running-mcp')
+if (($env:GITHUB_REF -cmatch '^refs/heads/qa/business-probes-' -and $kind -notin $probeKinds) -or
+    ($env:GITHUB_REF -cmatch '^refs/heads/qa/business-running-' -and $kind -notin $runningKinds)) { throw 'UNKNOWN_KIND_FOR_QA_BRANCH' }
 Set-Location -LiteralPath $qa
 $head = (git rev-parse HEAD).Trim()
 if ($LASTEXITCODE -ne 0 -or $head -cne $env:GITHUB_SHA -or (git status --porcelain -uall)) { throw 'CANDIDATE_NOT_CLEAN_EXACT_SHA' }

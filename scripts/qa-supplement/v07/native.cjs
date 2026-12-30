@@ -24,7 +24,7 @@ return d}
 async function rowCase(channel,scenario){
 const row={channel,scenario,status:'running',steps:[]};evidence.rows.push(row);dump()
 const d=fs.mkdtempSync(path.join(os.tmpdir(),'canvas-v07-'+channel+'-')),cap='v-seven-'+channel+'-'+scenario
-let ses=null,mcp=null,pid,id,aux,asset,oldRun,oldSig,oldEdges,oldAsset,oldReferenceCounts,anchor,beforeToken,shotNum=0
+let ses=null,mcp=null,pid,id,aux,asset,oldRun,oldSig,oldEdges,oldAsset,oldReferenceCounts,anchor,beforeToken,shotNum=0,heldProvider=null
 const cc=async(op,x)=>ok(await cli(d,op.split('.'),x),op)
 const raw=async(op,x)=>channel==='mcp'?await mcp.call(op,x):(await cli(d,op.split('.'),x)).response
 const read=async(op,x)=>channel==='mcp'?mcpOk(await mcp.call(op,x),op):await cc(op,x)
@@ -71,7 +71,29 @@ const undo=async()=>{if(channel==='gui'){await ses.page.keyboard.press('Control+
 try{await start();pid=(await cc('project.create',{name:'[TEST] V07 '+channel+' '+scenario})).meta.id;await cc('project.open',{projectId:pid});record(row,'synthetic project',pid)
 asset=await ses.page.evaluate(async pid=>{const c=document.createElement('canvas');c.width=c.height=16;const ctx=c.getContext('2d');ctx.fillStyle='#225588';ctx.fillRect(0,0,16,16);const blob=await new Promise(r=>c.toBlob(r,'image/png'));const ret=await window.api.importMediaBuffer({projectId:pid,name:'synthetic-v07.png',mime:'image/png',data:new Uint8Array(await blob.arrayBuffer())});if(!ret.ok)throw Error('media import failed');return ret.data},pid)
 const one=manifest(cap,'1.0',asset,false),two=manifest(cap,'2.0',asset,false),three=manifest(cap,'3.0',asset,false),wait=manifest(cap,'4.0',asset,true),waitNext=manifest(cap,'5.0',asset,true)
-for(const m of [one,two,three,...(scenario==='busy'?[wait,waitNext]:[])])await cc('composite.publish',{manifest:m})
+let runningManifest=null,runningNext=null
+if(scenario==='running'){
+ // Real local synthetic model service only, under the hosted firewall. The
+ // validation call uses no real key/provider, no real charge or human gate.
+ const {heldLocalProvider,TAG}=require('./held-local-provider.cjs');heldProvider=await heldLocalProvider()
+ const endpoint=new URL(heldProvider.baseURL);assert.equal(endpoint.protocol,'http:');assert.equal(endpoint.hostname,'127.0.0.1')
+ const saved=await ses.page.evaluate(input=>window.api.gateway.saveProvider(input),{name:'QA held localhost',specId:'relay',baseURL:heldProvider.baseURL,apiKey:heldProvider.apiKey,models:[{id:'gpt-4o-mini',name:'gpt-4o-mini',modality:'text'}]});assert(saved.ok);assert.equal(saved.data.baseURL,heldProvider.baseURL)
+ const defs=await ses.page.evaluate(providerId=>window.api.models.listDefinitions(providerId),'legacy-'+saved.data.id);assert(defs.ok);const definition=defs.data.find(x=>x.modelId==='gpt-4o-mini');assert(definition)
+ const validated=await ses.page.evaluate(input=>window.api.models.validate(input),{connectionId:definition.connectionId,modelDefinitionId:definition.id,operation:'text.generate',allowCost:true});assert(validated.ok);assert.equal(validated.data.status,'verified')
+ const binding=await ses.page.evaluate(input=>window.api.models.saveBinding(input),{featureKey:'text.process',connectionId:definition.connectionId,modelDefinitionId:definition.id,operation:'text.generate'});assert(binding.ok)
+ assert(heldProvider.counts().validation>0);assert.equal(heldProvider.counts().started,0);assert.equal(heldProvider.counts().errors,0)
+ const toNode=(spec,type,nid,x,extra)=>({id:nid,nodeType:type,contractVersion:spec.contractVersion,title:'QA '+nid,dx:x,dy:0,w:340,h:260,...extra,ports:[...spec.ports.in,...spec.ports.out].map(({id,name,dir,type,required,cardinality,schema})=>({id,name:name||id,dir,type,required,cardinality,...(schema?{schemaRef:{id:schema.split('@')[0],version:Number(schema.split('@')[1])}}:{})}))})
+ const txt=await cc('node.type.get',{typeId:'text',includeInputContracts:true}),ai=await cc('node.type.get',{typeId:'ai-process',includeInputContracts:true})
+ runningManifest=manifest(cap,'4.0',asset,false)
+ runningManifest.graph.nodes.push(toNode(txt,'text','held-input',400,{text:TAG}),toNode(ai,'ai-process','held-ai',800,{config:JSON.stringify({modelKey:saved.data.id+'::gpt-4o-mini',system:'Return the synthetic local response.',mode:'text'})}))
+ runningManifest.graph.edges.push({from:{nodeId:'held-input',portId:'out-text'},to:{nodeId:'held-ai',portId:'in-text'}})
+ runningManifest.outputs.push({id:'response',label:'Held response',type:'text',required:true,cardinality:'one',source:{nodeId:'held-ai',portId:'out-text'}})
+ runningManifest.dependencies.push({kind:'node',id:'text',contractVersion:txt.contractVersion},{kind:'node',id:'ai-process',contractVersion:ai.contractVersion})
+ runningManifest.executionPolicy={timeoutMs:120000,maxConcurrency:2,maxDepth:5,maxExpandedNodes:40,maxExpandedEdges:120}
+ runningNext={...structuredClone(runningManifest),version:'5.0'}
+ record(row,'synthetic localhost validated',{loopback:true,validationRequests:heldProvider.counts().validation,realCosts:false})
+}
+for(const m of [one,two,three,...(scenario==='busy'?[wait,waitNext]:scenario==='running'?[runningManifest,runningNext]:[])])await cc('composite.publish',{manifest:m})
 const created=await patch([{action:'node.create',ref:'src',nodeType:'composite',title:'V07 原实例',x:80,y:110,config:{capabilityId:cap,version:'1.0'}},{action:'node.create',ref:'sink',nodeType:'image-crop',title:'V07 下游',x:470,y:110,config:{mode:'rect',rect:{x:0,y:0,width:1,height:1}}},{action:'node.create',ref:'anchor',nodeType:'image',title:'V07 原资源引用',x:80,y:560,media:{mediaId:asset.id}},{action:'edge.create',from:{nodeId:'src',portId:'out-poster'},to:{nodeId:'sink',portId:'in-image'}}]);id=created.created.find(o=>o.ref==='src').nodeId;aux=created.created.find(o=>o.ref==='sink').nodeId;anchor=created.created.find(o=>o.ref==='anchor').nodeId
 const exec=async()=>await cc('node.execute',{projectId:pid,nodeIds:[id],mode:'single',expectedGraphVersion:await gv()})
 const t=await exec();assert.equal((await cc('run.wait',{projectId:pid,taskId:t.taskId,timeoutMs:60000})).state,'completed')
@@ -116,6 +138,31 @@ else{const oldApproved=await apply(waitNext,earlyBusyToken);record(row,'became b
 await verify('4.0','after waiting refusal')
 assert.equal((await cc('composite.run.get',{runId:active.id})).run.status,'waiting-input')
 record(row,'no human response submitted',true);await reopen('4.0')
+}else if(scenario==='running'){
+await cliUpgrade(runningManifest);await verify('4.0','before sustained running')
+const token=await preview(runningNext),submitted=await exec();assert(submitted.taskId)
+await poll(()=>heldProvider.isHolding(),Boolean,'actual localhost generation request held before any response',60000)
+const active=(await poll(runRows,rs=>rs.some(r=>r.instanceNodeId===id&&r.capabilityVersion==='4.0'&&r.status==='running'),'actual persisted running composite while HTTP response is held',30000)).find(r=>r.instanceNodeId===id&&r.capabilityVersion==='4.0'&&r.status==='running')
+assert(active);assert(heldProvider.isHolding());assert.equal(heldProvider.counts().started,1);assert.equal(heldProvider.counts().released,0)
+const ongoing=await cc('composite.run.get',{runId:active.id});assert.equal(ongoing.run.status,'running');assert(ongoing.steps.some(s=>s.nodeType==='ai-process'&&s.status==='running'),'must be the actual model step, not an unrelated wait')
+record(row,'sustained running before rejection',{status:ongoing.run.status,modelStepRunning:true,requests:heldProvider.counts().started,released:heldProvider.counts().released})
+if(channel==='gui'){
+ await apply(runningNext,token);await guiReject(/画布或目标版本已变化|仍在运行|等待人工|版本已变化/);await openModal('5.0');const m=modal(),issue=m.locator('.composite-issue-list.is-blocking');await issue.waitFor();assert(/运行|等待|忙碌/.test(await issue.innerText()));assert(await m.getByRole('button',{name:'确认升级'}).isDisabled());await ss('running-blocked');await m.getByRole('button',{name:'取消',exact:true}).click()
+}else{
+ const oldApproved=await apply(runningNext,token);record(row,'became running after preview',oldApproved?.error);assert.equal(oldApproved?.status,'failed');assert.equal(oldApproved?.error?.code,'UPGRADE_BLOCKED');assert(JSON.stringify(oldApproved.error).includes('RESOURCE_BUSY'))
+ const r=await read('composite.upgrade.preview',{projectId:pid,nodeId:id,nextManifest:runningNext});assert.equal(r.ok,false);assert(r.issues.some(i=>i.code==='RESOURCE_BUSY'))
+ const ans=await apply(runningNext,await gv());record(row,'running refusal',ans?.error);assert.equal(ans?.status,'failed');assert.equal(ans?.error?.code,'UPGRADE_BLOCKED');assert(JSON.stringify(ans.error).includes('RESOURCE_BUSY'))
+}
+await verify('4.0','after held running refusal');assert.equal((await cc('composite.run.get',{runId:active.id})).run.status,'running');assert(heldProvider.isHolding());assert.equal(heldProvider.counts().started,1);assert.equal(heldProvider.counts().released,0)
+assert(!(await runRows()).some(r=>r.instanceNodeId===id&&r.capabilityVersion==='5.0'))
+record(row,'running rejection while request still held',{status:'running',blocked:true,requests:1,released:0})
+heldProvider.release()
+assert.equal((await cc('run.wait',{projectId:pid,taskId:submitted.taskId,timeoutMs:60000})).state,'completed')
+const finished=await cc('composite.run.get',{runId:active.id}),{RESULT}=require('./held-local-provider.cjs');assert.equal(finished.run.status,'completed');assert.equal(finished.run.capabilityVersion,'4.0');assert(finished.steps.some(s=>s.nodeType==='ai-process'&&s.status==='completed'));assert.deepEqual(finished.run.outputValues['out-response'],{kind:'text',text:RESULT})
+const counts=heldProvider.counts();assert.equal(counts.started,1);assert.equal(counts.released,1);assert.equal(counts.closedBeforeRelease,0);assert.equal(counts.errors,0)
+record(row,'released running result',{status:'completed',version:'4.0',realOutput:true,requests:counts.started,released:counts.released,errors:counts.errors,closedBeforeRelease:counts.closedBeforeRelease})
+await reopen('4.0');const reread=await cc('composite.run.get',{runId:active.id});assert.equal(reread.run.status,'completed');assert.deepEqual(reread.run.outputValues['out-response'],{kind:'text',text:RESULT});assert(!(await runRows()).some(r=>r.instanceNodeId===id&&r.capabilityVersion==='5.0'));assert.deepEqual(heldProvider.counts(),counts)
+record(row,'reopened running result',{status:'completed',version:'4.0',realOutput:true,requests:counts.started,released:counts.released,noUpgradeRun:true,noHumanApproval:true})
 }else if(scenario==='success'){
 await expectSaved(two,await preview(two))
 let b=await verify('2.0','upgraded before executing new version');assert(!b.current.some(o=>o.mediaId===asset.id),'old result was exposed as new');await ses.page.locator('.node-card-wrap[data-node-id="'+id+'"]').getByText('版本已更新。请运行此节点以生成新版本的输出。').waitFor()
@@ -123,15 +170,15 @@ assert(!(await runRows()).some(o=>o.instanceNodeId===id&&o.capabilityVersion==='
 await ss('saved');await undo();await poll(node,n=>n.config?.version==='1.0','one and only one undo');await reopen('1.0')
 await expectSaved(two,await preview(two));await reopen('2.0');b=await verify('2.0','successful reopen before execution');assert(!b.current.some(o=>o.mediaId===asset.id));await ses.page.locator('.node-card-wrap[data-node-id="'+id+'"]').getByText('版本已更新。请运行此节点以生成新版本的输出。').waitFor()
 }else throw Error('unsupported scenario')
-row.status='observed';row.scope=scenario==='busy'?'actual waiting-input; sustained running barrier not exercised':'targeted source-bound fixture; independent adjudication required'
+row.status='observed';row.scope=scenario==='running'?'actual persisted running state during held synthetic localhost request; no human or paid service':scenario==='busy'?'actual waiting-input; sustained running barrier not exercised':'targeted source-bound fixture; independent adjudication required'
 }catch(e){row.status='failed-or-blocked';row.error=String(e?.stack||e).slice(0,3200);if(ses?.page&&!ses.page.isClosed())await ss('failure').catch(()=>{});throw e}
-finally{await stop().catch(()=>{});dump()}
+finally{await stop().catch(()=>{});await heldProvider?.close().catch(()=>{});dump()}
 }
 ;(async()=>{permitSyntheticEnv();dump()
 if(process.platform!=='win32')throw Error('WINDOWS_NATIVE_REQUIRED; refusing to call Chromium/Linux a Windows desktop test')
 const channels=process.env.V07_CHANNEL?[process.env.V07_CHANNEL]:['gui','cli','mcp'],scenarios=process.env.V07_SCENARIO?[process.env.V07_SCENARIO]:['disk','stale','busy','success']
-assert(channels.every(x=>['gui','cli','mcp'].includes(x)));assert(scenarios.every(x=>['disk','stale','busy','success'].includes(x)))
+assert(channels.every(x=>['gui','cli','mcp'].includes(x)));assert(scenarios.every(x=>['disk','stale','busy','success','running'].includes(x)))
 for(const c of channels)for(const s of scenarios){try{await rowCase(c,s)}catch(e){console.error(c,s,String(e.message));process.exitCode=1}}
-evidence.nativePass=false; // waiting covers a genuine wait, not an independently sustained running barrier or a human signoff.
+evidence.nativePass=false; // separate targeted running/waiting observations are not the full native or human signoff.
 evidence.observedCount=evidence.rows.filter(r=>r.status==='observed').length;evidence.finished=new Date().toISOString();dump()
 })().catch(e=>{evidence.blocker=String(e?.message||e);dump();process.exitCode=1;console.error(evidence.blocker)})

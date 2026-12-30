@@ -46,6 +46,14 @@ function v07Proof(row){
    const physical=p?.primaryUnchanged===true&&p?.backupUnchanged===true&&p?.indexAndTokenUnchanged===true&&p?.pendingCopies===0&&Number.isSafeInteger(p?.version)&&p?.explicitStorageRefusal===true;
    return {scenario:'disk',physical,definitive:validExplicit,undo:exactly('undo sentinel preserved')===true,storageDiagnostic:Array.isArray(exactly('fresh storage failure'))&&exactly('fresh storage failure').some(x=>x?.process==='main'&&x?.phase==='write-tmp')}
  }
+ if(row?.scenario==='running'){
+   const local=exactly('synthetic localhost validated'),before=exactly('sustained running before rejection'),during=exactly('running rejection while request still held'),released=exactly('released running result'),reopened=exactly('reopened running result');
+   const established=local?.loopback===true&&local?.realCosts===false&&Number.isSafeInteger(local?.validationRequests)&&local.validationRequests>0&&before?.status==='running'&&before?.modelStepRunning===true&&before?.requests===1&&before?.released===0;
+   const blocked=during?.status==='running'&&during?.blocked===true&&during?.requests===1&&during?.released===0;
+   const completed=released?.status==='completed'&&released?.version==='4.0'&&released?.realOutput===true&&released?.requests===1&&released?.released===1&&released?.errors===0&&released?.closedBeforeRelease===0;
+   const persists=reopened?.status==='completed'&&reopened?.version==='4.0'&&reopened?.realOutput===true&&reopened?.requests===1&&reopened?.released===1&&reopened?.noUpgradeRun===true&&reopened?.noHumanApproval===true;
+   return {scenario:'running',established,blocked,completed,persists,requests:Number.isSafeInteger(released?.requests)&&released.requests<=100?released.requests:null,released:Number.isSafeInteger(released?.released)&&released.released<=100?released.released:null}
+ }
  if(row?.scenario==='success'){
    const all=values('exact upgrade writes'),valid=all.length===2&&all.every(p=>Number.isSafeInteger(p?.from)&&p?.to===p.from+1&&p?.mainCompleted===1&&p?.settled===true);
    return {scenario:'success',exactWrites:valid,measuredUpgrades:all.length}
@@ -58,9 +66,12 @@ function completeV07(o,entry){
    sameNames(o.rows.map(r=>r.scenario),scenarios) && o.rows.every(r=>r.channel===entry&&r.status==='observed'&&Array.isArray(r.steps)&&r.steps.length>0&&
    Object.values(v07Proof(r)).filter(v=>typeof v==='boolean').every(v=>v===true))
 }
+function completeV07Running(o,entry){
+ return surfaces.map(s=>s.toLowerCase()).includes(entry)&&o.nativePass===false&&Array.isArray(o.rows)&&sameNames(o.rows.map(r=>r.scenario),['running'])&&o.rows.every(r=>r.channel===entry&&r.status==='observed'&&Array.isArray(r.steps)&&r.steps.length>0&&Object.values(v07Proof(r)).filter(v=>typeof v==='boolean').every(v=>v===true))
+}
 // Expose only a reviewed diagnostic vocabulary and fixture source line. Never publish error text,
 // user data, raw assertions, working directories, or payloads.
-const publicCodes=new Set(['PUBLISH_INVALID','NOT_FOUND','UPGRADE_BLOCKED','REVISION_CONFLICT','STORAGE_UNAVAILABLE','COMPOSITE_UPGRADE_ROLLED_BACK','OUTCOME_UNKNOWN','INPUT_REQUIRED','INPUT_DEFAULT_INVALID','RESOURCE_BUSY','NODE_FAILED','INPUT_EXCLUSIVE_GROUP','INVALID_INPUT','INVALID_ARGUMENT','INVALID_REQUEST','INVALID_SCHEMA','BAD_REQUEST','TIMEOUT','EISDIR','EPERM','EACCES','ENOENT','EEXIST','ERR_ASSERTION'])
+const publicCodes=new Set(['PUBLISH_INVALID','NOT_FOUND','UPGRADE_BLOCKED','REVISION_CONFLICT','STORAGE_UNAVAILABLE','COMPOSITE_UPGRADE_ROLLED_BACK','OUTCOME_UNKNOWN','COST_CONFIRM_REQUIRED','INPUT_REQUIRED','INPUT_DEFAULT_INVALID','RESOURCE_BUSY','NODE_FAILED','INPUT_EXCLUSIVE_GROUP','INVALID_INPUT','INVALID_ARGUMENT','INVALID_REQUEST','INVALID_SCHEMA','BAD_REQUEST','TIMEOUT','EISDIR','EPERM','EACCES','ENOENT','EEXIST','ERR_ASSERTION'])
 const publicOps=new Set(['node.execute','run.wait','run.get','project.create','project.open','node.type.get','composite.publish','composite.get','composite.draft.save','composite.validate','composite.upgrade.preview','composite.upgrade.apply','node.get','graph.get','graph.patch','media.import','composite.execute','composite.execute.wait','composite.run.get','composite.run.list','output.get'])
 function safeCode(x){return typeof x==='string'&&publicCodes.has(x)?x:null}
 function safeFailure(raw,phase,variant){
@@ -68,7 +79,7 @@ function safeFailure(raw,phase,variant){
  const line=value.match(/(?:[\\/])(?:qa-supplement[\\/])?(?:e2|e3|v07)[\\/]native\.cjs:(\d{1,4}):(\d{1,4})/)||value.match(/(?:[\\/])native\.cjs:(\d{1,4}):(\d{1,4})/);
  const kind=/^AssertionError/m.test(value)?'assertion':/^(?:TimeoutError|Error: TIMEOUT)/m.test(value)?'timeout':/^TypeError/m.test(value)?'type-error':/^Error/m.test(value)?'error':'unclassified';
  const codes=[...publicCodes].filter(c=>new RegExp('(?:^|[^A-Z0-9_])'+c+'(?:$|[^A-Z0-9_])').test(value));
- const safeVariant=typeof variant==='string'&&['added','changed','removed','crop','gui-crop','asr-negative','startup','disk','stale','busy','success',...e3Measures].includes(variant)?variant:null;
+ const safeVariant=typeof variant==='string'&&['added','changed','removed','crop','gui-crop','asr-negative','startup','disk','stale','busy','success','running',...e3Measures].includes(variant)?variant:null;
  const safePhase=['check','scenario','entry','measurement'].includes(phase)?phase:'entry';
  const reasons=['NATIVE_ACTION_UNEXPECTED_POINTER_BLOCKER','NATIVE_ACTION_NOT_REVEALABLE_WITH_FOUR_ZOOM_STEPS','NATIVE_ACTION_CAMERA_NOT_STABLE','NATIVE_ACTION_ZOOM_CONTROL_MISSING','REOPEN_REVISION_MISMATCH','no same-project fresh storage diagnostic','failed upgrade must not add undo entry','visible canvas binding','read stable graph revision','RUN_TIMEOUT','unexpected duplicate upgrade persistence','exactly one actual main project.save.completed event','failure must preserve exact primary, backup, full SQLite row and commit token','uncertain outcome or success cannot prove rollback'].filter(k=>value.includes(k));
  const match=value.match(/REOPEN_REVISION_MISMATCH:\{"stableBeforeClose":(\d{1,9}),"closedVersion":(\d{1,9}),"mountVersion":(\d{1,9}),"endVersion":(\d{1,9})\}/);
@@ -86,12 +97,12 @@ function diagnosticE2(rows){
  }
  return list;
 }
-module.exports={sameNames,e2Names,surfaces,e3Pairs,e3Measures,scenarios,completeE2,completeE3,completeV07,v07Proof,safeFailure,diagnosticE2}
+module.exports={sameNames,e2Names,surfaces,e3Pairs,e3Measures,scenarios,completeE2,completeE3,completeV07,completeV07Running,v07Proof,safeFailure,diagnosticE2}
 if(require.main===module) {
 const [root,pub,temp,kind]=process.argv.slice(2); const cfg=require('./product.json'); const read=(p)=>JSON.parse(fs.readFileSync(p)); const sha=b=>crypto.createHash('sha256').update(b).digest('hex'); const h=p=>sha(fs.readFileSync(p));const git=(...a)=>cp.execFileSync('git',['-C',root,...a],{encoding:'utf8'}).trim()
-const types=['e2-GUI','e2-CLI','e2-MCP','e3-all','v07-gui','v07-cli','v07-mcp']; assert(types.includes(kind))
+const types=['e2-GUI','e2-CLI','e2-MCP','e3-all','v07-gui','v07-cli','v07-mcp','v07-running-gui','v07-running-cli','v07-running-mcp']; assert(types.includes(kind))
 assert.equal(process.platform,'win32');assert.equal(process.env.RUNNER_ENVIRONMENT,'github-hosted');assert.equal(process.env.CANVAS_V2_ISOLATED_RUNNING,'1')
-const [work,entry]=kind.split('-'), pkg=path.join(__dirname,work,'native.cjs'), results=path.join(temp,'observations'), stamp=path.join(temp,'build')
+const runningKind=/^v07-running-(gui|cli|mcp)$/.exec(kind),[work,entry]=runningKind?['v07',runningKind[1]]:kind.split('-'), pkg=path.join(__dirname,work,'native.cjs'), results=path.join(temp,'observations'), stamp=path.join(temp,'build')
 const projection={version:1,kind,source:cfg.source,tree:cfg.tree,lock:cfg.lock_sha256,tooling:process.env.GITHUB_SHA,driver:h(pkg),formalAcceptance:false,paidServices:false,humanApproval:false,reported:[],status:'not-observed'}
 function snap(){const o={};const visit=r=>{const n=path.join(root,r),st=fs.lstatSync(n);assert(!st.isSymbolicLink());if(st.isDirectory())for(const s of fs.readdirSync(n))visit(path.join(r,s));else if(st.isFile())o[r.split(path.sep).join('/')]=h(n)};visit('out');return o}
 function identity(){assert.equal(git('rev-parse','HEAD'),cfg.source);assert.equal(git('rev-parse','HEAD^{tree}'),cfg.tree);assert.equal(git('status','--porcelain','--untracked-files=all'),'');assert.equal(h(path.join(root,'pnpm-lock.yaml')),cfg.lock_sha256)}
@@ -103,7 +114,7 @@ try{
  identity();stage='build'; assert.equal(run(path.join(__dirname,'e2','prepare-build.cjs'),[root,stamp,cfg.source,cfg.tree],'prepare-private.log'),0)
  stage='verify-build';const file=path.join(stamp,'BUILD.json'),st=read(file);assert.equal(st.head,cfg.source);assert.equal(st.tree,cfg.tree);assert.equal(st.sourceLock,cfg.lock_sha256);assert.equal(st.platform,process.platform);assert.equal(st.rawBuildLog,h(path.join(stamp,'build.log')));assert.deepEqual(snap(),st.files);projection.buildStamp=h(file)
  const args=work==='e2'?[root,results,entry,cfg.source,cfg.tree,file]:work==='e3'?[root,results,cfg.source,cfg.tree]:[root,results];
- stage='native-driver';const code=run(pkg,args,'probe-private.log',{V07_EXPECTED_HEAD:cfg.source,V07_EXPECTED_TREE:cfg.tree,...(work==='v07'?{V07_CHANNEL:entry}:{})});
+ stage='native-driver';const code=run(pkg,args,'probe-private.log',{V07_EXPECTED_HEAD:cfg.source,V07_EXPECTED_TREE:cfg.tree,...(work==='v07'?{V07_CHANNEL:entry,...(runningKind?{V07_SCENARIO:'running'}:{})}:{})});
  projection.driverExit=typeof code==='number'?code:null;stage='check-postrun-identity';identity();assert.deepEqual(snap(),st.files);stage='check-receipt'
  if(work==='e2'){
    const p=path.join(results,'observed.jsonl'),rows=fs.readFileSync(p,'utf8').trim().split(/\r?\n/).map(JSON.parse),connected=rows.some(r=>r.event==='connected'&&r.physical===true&&r.transport===entry),sameBuild=rows.some(r=>r.event==='candidate-build-verified'&&r.head===cfg.source&&r.tree===cfg.tree&&r.buildManifest===h(file));
@@ -113,7 +124,7 @@ try{
    projection.rawDigest=h(p);projection.diagnostics=o.measurements.filter(r=>r.state!=='pass').map(r=>safeFailure(r.error,'measurement',r.name));projection.reported=o.measurements.map(r=>({checkpoint:key(r.name),observed:r.state==='pass'}));projection.fixtureRequests=Object.fromEntries(['text','image','validation'].map(k=>[k,Number.isSafeInteger(o.fixtureCounts?.[k])?o.fixtureCounts[k]:null]));good=completeE3(o);
  }else{
    const p=path.join(results,'report.json'),o=read(p);assert.equal(o.head,cfg.source);assert.equal(o.tree,cfg.tree);assert.equal(o.platform,'win32');assert.equal(o.nativePass,false)
-   projection.rawDigest=h(p);projection.diagnostics=o.rows.filter(r=>r.status!=='observed').map(r=>({...safeFailure(r.error,'scenario',r.scenario),diskRefusal:safeCode(r.steps?.find(x=>x.k==='disk failure')?.v?.code),pointer:(r.steps?.filter(s=>s.k==='native-pointer-samples').at(-1)?.v||[]).slice(0,5).map(safePointer).filter(Boolean),lastBusinessCheckpoint:typeof r.steps?.filter(x=>x.k!=='screenshot').at(-1)?.k==='string'?key(r.steps.filter(x=>x.k!=='screenshot').at(-1).k):null,lastCheckpoint:typeof r.steps?.at(-1)?.k==='string'?key(r.steps.at(-1).k):null}));projection.reported=o.rows.map(r=>({checkpoint:key(r.channel+':'+r.scenario),observed:r.status==='observed',observations:r.steps.length}));projection.proofs=o.rows.map(v07Proof);good=completeV07(o,entry);projection.limit='waiting-input-not-sustained-running'
+   projection.rawDigest=h(p);projection.diagnostics=o.rows.filter(r=>r.status!=='observed').map(r=>({...safeFailure(r.error,'scenario',r.scenario),diskRefusal:safeCode(r.steps?.find(x=>x.k==='disk failure')?.v?.code),pointer:(r.steps?.filter(s=>s.k==='native-pointer-samples').at(-1)?.v||[]).slice(0,5).map(safePointer).filter(Boolean),lastBusinessCheckpoint:typeof r.steps?.filter(x=>x.k!=='screenshot').at(-1)?.k==='string'?key(r.steps.filter(x=>x.k!=='screenshot').at(-1).k):null,lastCheckpoint:typeof r.steps?.at(-1)?.k==='string'?key(r.steps.at(-1).k):null}));projection.reported=o.rows.map(r=>({checkpoint:key(r.channel+':'+r.scenario),observed:r.status==='observed',observations:r.steps.length}));projection.proofs=o.rows.map(v07Proof);good=runningKind?completeV07Running(o,entry):completeV07(o,entry);projection.limit=runningKind?'sustained-running-local-fixture-only-not-formal-acceptance':'waiting-input-not-sustained-running'
  }
  good=good&&code===0;projection.status=good?'targeted-observations-complete':'failed-or-incomplete'
 }catch{good=false;projection.status='blocked-or-failed';projection.stoppedAt=stage}

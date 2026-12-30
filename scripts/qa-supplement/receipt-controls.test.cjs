@@ -1,6 +1,6 @@
 'use strict'
 // Pure projection checker tests only: no Windows, UI, providers, actual data, or business evidence.
-const test=require('node:test'),a=require('node:assert/strict'),{completeV07,completeE2,e2Names}=require('./run.cjs')
+const test=require('node:test'),a=require('node:assert/strict'),{completeV07,completeV07Running,completeE2,e2Names}=require('./run.cjs')
 const step=(k,v)=>({k,v})
 function receipt(entry='cli'){
  const row=(scenario,steps)=>({channel:entry,scenario,status:'observed',steps})
@@ -26,3 +26,20 @@ for(const [name,mutate] of [
  ['omitted original scenario',r=>{r.rows.pop()}]
 ])test('reject '+name,()=>{const r=receipt();mutate(r);a.equal(completeV07(r,'cli'),false)})
 test('old GUI checkpoints plus real competing writer are mandatory',()=>{const checks=e2Names('GUI'),end={event:'end',formalSigning:false,failures:[],checks};const rows=[...checks.map(label=>({event:'CHECK_PASS',label})),end];a.equal(completeE2(rows,'GUI'),true);a.equal(completeE2(rows.filter(r=>r.label!=='E5/GUI/concurrent-wired-stale-preview'),'GUI'),false)})
+function runningReceipt(entry='cli'){
+ return {nativePass:false,rows:[{channel:entry,scenario:'running',status:'observed',steps:[
+   step('synthetic localhost validated',{loopback:true,validationRequests:1,realCosts:false}),
+   step('sustained running before rejection',{status:'running',modelStepRunning:true,requests:1,released:0}),
+   step('running rejection while request still held',{status:'running',blocked:true,requests:1,released:0}),
+   step('released running result',{status:'completed',version:'4.0',realOutput:true,requests:1,released:1,errors:0,closedBeforeRelease:0}),
+   step('reopened running result',{status:'completed',version:'4.0',realOutput:true,requests:1,released:1,noUpgradeRun:true,noHumanApproval:true})]}]}
+}
+for(const who of ['gui','cli','mcp'])test('positive sustained checker ONLY '+who,()=>{a.equal(completeV07Running(runningReceipt(who),who),true);a.equal(completeV07(runningReceipt(who),who),false)})
+for(const [name,mutate] of [
+ ['nonlocal',r=>{r.rows[0].steps[0].v.loopback=false}],['paid',r=>{r.rows[0].steps[0].v.realCosts=true}],
+ ['wait only',r=>{r.rows[0].steps[1].v.status='waiting-input'}],['no live model step',r=>{r.rows[0].steps[1].v.modelStepRunning=false}],
+ ['early released',r=>{r.rows[0].steps[2].v.released=1}],['upgrade not rejected',r=>{r.rows[0].steps[2].v.blocked=false}],
+ ['duplicate request',r=>{r.rows[0].steps[3].v.requests=2}],['early disconnect',r=>{r.rows[0].steps[3].v.closedBeforeRelease=1}],
+ ['no actual output',r=>{r.rows[0].steps[3].v.realOutput=false}],['wrong persisted version',r=>{r.rows[0].steps[4].v.version='5.0'}],
+ ['spawned new version',r=>{r.rows[0].steps[4].v.noUpgradeRun=false}],['human proxied',r=>{r.rows[0].steps[4].v.noHumanApproval=false}]
+])test('reject running '+name,()=>{const r=runningReceipt();mutate(r);a.equal(completeV07Running(r,'cli'),false)})
