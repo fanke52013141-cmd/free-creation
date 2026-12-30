@@ -41,7 +41,29 @@ function completeV07(o,entry){
  return surfaces.map(s=>s.toLowerCase()).includes(entry) && o.nativePass===false && Array.isArray(o.rows) &&
    sameNames(o.rows.map(r=>r.scenario),scenarios) && o.rows.every(r=>r.channel===entry&&r.status==='observed'&&Array.isArray(r.steps)&&r.steps.length>0)
 }
-module.exports={sameNames,e2Names,surfaces,e3Pairs,e3Measures,scenarios,completeE2,completeE3,completeV07}
+// Expose only a reviewed diagnostic vocabulary and fixture source line. Never publish error text,
+// user data, raw assertions, working directories, or payloads.
+const publicCodes=new Set(['PUBLISH_INVALID','NOT_FOUND','UPGRADE_BLOCKED','REVISION_CONFLICT','STORAGE_UNAVAILABLE','OUTCOME_UNKNOWN','INPUT_REQUIRED','INPUT_DEFAULT_INVALID','RESOURCE_BUSY','NODE_FAILED','INPUT_EXCLUSIVE_GROUP','INVALID_INPUT','INVALID_ARGUMENT','INVALID_REQUEST','INVALID_SCHEMA','BAD_REQUEST','TIMEOUT','EISDIR','EPERM','EACCES','ENOENT','EEXIST','ERR_ASSERTION'])
+const publicOps=new Set(['project.create','project.open','node.type.get','composite.publish','composite.get','composite.draft.save','composite.validate','composite.upgrade.preview','composite.upgrade.apply','node.get','graph.get','graph.patch','media.import','composite.execute','composite.execute.wait','composite.run.get','composite.run.list','output.get'])
+function safeCode(x){return typeof x==='string'&&publicCodes.has(x)?x:null}
+function safeFailure(raw,phase,variant){
+ const value=typeof raw==='string'?raw:'';
+ const line=value.match(/(?:[\\/])(?:qa-supplement[\\/])?(?:e2|e3|v07)[\\/]native\.cjs:(\d{1,4}):(\d{1,4})/)||value.match(/(?:[\\/])native\.cjs:(\d{1,4}):(\d{1,4})/);
+ const kind=/^AssertionError/m.test(value)?'assertion':/^(?:TimeoutError|Error: TIMEOUT)/m.test(value)?'timeout':/^TypeError/m.test(value)?'type-error':/^Error/m.test(value)?'error':'unclassified';
+ const codes=[...publicCodes].filter(c=>new RegExp('(?:^|[^A-Z0-9_])'+c+'(?:$|[^A-Z0-9_])').test(value));
+ const safeVariant=typeof variant==='string'&&['added','changed','removed','crop','gui-crop','asr-negative','startup','disk','stale','busy','success',...e3Measures].includes(variant)?variant:null;
+ const safePhase=['check','scenario','entry','measurement'].includes(phase)?phase:'entry';
+ return {kind,phase:safePhase,variant:safeVariant,line:line?Number(line[1]):null,column:line?Number(line[2]):null,codes};
+}
+function diagnosticE2(rows){
+ let last=null;const list=[];
+ for(const r of rows){
+  if(r.event==='operation')last=publicOps.has(r.op)?{operation:r.op,status:['completed','failed','accepted','running'].includes(r.receipt?.status)?r.receipt.status:null,code:safeCode(r.receipt?.error?.code)}:null;
+  if(['CHECK_FAILED','scenario_failed','blocked_or_failure'].includes(r.event))list.push({...safeFailure(r.error,r.event==='CHECK_FAILED'?'check':r.event==='scenario_failed'?'scenario':'entry',r.variant),checkpoint:typeof r.label==='string'?require('node:crypto').createHash('sha256').update(r.label).digest('hex').slice(0,16):null,lastOperation:last});
+ }
+ return list;
+}
+module.exports={sameNames,e2Names,surfaces,e3Pairs,e3Measures,scenarios,completeE2,completeE3,completeV07,safeFailure,diagnosticE2}
 if(require.main===module) {
 const [root,pub,temp,kind]=process.argv.slice(2); const cfg=require('./product.json'); const read=(p)=>JSON.parse(fs.readFileSync(p)); const sha=b=>crypto.createHash('sha256').update(b).digest('hex'); const h=p=>sha(fs.readFileSync(p));const git=(...a)=>cp.execFileSync('git',['-C',root,...a],{encoding:'utf8'}).trim()
 const types=['e2-GUI','e2-CLI','e2-MCP','e3-all','v07-gui','v07-cli','v07-mcp']; assert(types.includes(kind))
@@ -62,13 +84,13 @@ try{
  projection.driverExit=typeof code==='number'?code:null;stage='check-postrun-identity';identity();assert.deepEqual(snap(),st.files);stage='check-receipt'
  if(work==='e2'){
    const p=path.join(results,'observed.jsonl'),rows=fs.readFileSync(p,'utf8').trim().split(/\r?\n/).map(JSON.parse),connected=rows.some(r=>r.event==='connected'&&r.physical===true&&r.transport===entry),sameBuild=rows.some(r=>r.event==='candidate-build-verified'&&r.head===cfg.source&&r.tree===cfg.tree&&r.buildManifest===h(file));
-   projection.rawDigest=h(p);projection.reported=rows.filter(r=>r.event==='CHECK_PASS'||r.event==='CHECK_FAILED').map(r=>({checkpoint:key(r.label),observed:r.event==='CHECK_PASS'}));good=connected&&sameBuild&&completeE2(rows,entry);
+   projection.rawDigest=h(p);projection.diagnostics=diagnosticE2(rows);projection.reported=rows.filter(r=>r.event==='CHECK_PASS'||r.event==='CHECK_FAILED').map(r=>({checkpoint:key(r.label),observed:r.event==='CHECK_PASS'}));good=connected&&sameBuild&&completeE2(rows,entry);
  }else if(work==='e3'){
    const p=path.join(results,'results.json'),o=read(p);assert.equal(o.source.sha,cfg.source);assert.equal(o.source.tree,cfg.tree);assert.equal(o.source.lock,cfg.lock_sha256);
-   projection.rawDigest=h(p);projection.reported=o.measurements.map(r=>({checkpoint:key(r.name),observed:r.state==='pass'}));projection.fixtureRequests=Object.fromEntries(['text','image','validation'].map(k=>[k,Number.isSafeInteger(o.fixtureCounts?.[k])?o.fixtureCounts[k]:null]));good=completeE3(o);
+   projection.rawDigest=h(p);projection.diagnostics=o.measurements.filter(r=>r.state!=='pass').map(r=>safeFailure(r.error,'measurement',r.name));projection.reported=o.measurements.map(r=>({checkpoint:key(r.name),observed:r.state==='pass'}));projection.fixtureRequests=Object.fromEntries(['text','image','validation'].map(k=>[k,Number.isSafeInteger(o.fixtureCounts?.[k])?o.fixtureCounts[k]:null]));good=completeE3(o);
  }else{
    const p=path.join(results,'report.json'),o=read(p);assert.equal(o.head,cfg.source);assert.equal(o.tree,cfg.tree);assert.equal(o.platform,'win32');assert.equal(o.nativePass,false)
-   projection.rawDigest=h(p);projection.reported=o.rows.map(r=>({checkpoint:key(r.channel+':'+r.scenario),observed:r.status==='observed',observations:r.steps.length}));good=completeV07(o,entry);projection.limit='waiting-input-not-sustained-running'
+   projection.rawDigest=h(p);projection.diagnostics=o.rows.filter(r=>r.status!=='observed').map(r=>({...safeFailure(r.error,'scenario',r.scenario),lastCheckpoint:typeof r.steps?.at(-1)?.k==='string'?key(r.steps.at(-1).k):null}));projection.reported=o.rows.map(r=>({checkpoint:key(r.channel+':'+r.scenario),observed:r.status==='observed',observations:r.steps.length}));good=completeV07(o,entry);projection.limit='waiting-input-not-sustained-running'
  }
  good=good&&code===0;projection.status=good?'targeted-observations-complete':'failed-or-incomplete'
 }catch{good=false;projection.status='blocked-or-failed';projection.stoppedAt=stage}
