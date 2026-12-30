@@ -20,11 +20,13 @@ export function savedNodeOutputs(
     node: string,
     receipt: Record<string, unknown>,
     candidate: RawNodeOutputs
-  ) => readonly string[] | undefined
+  ) => readonly string[] | undefined,
+  isCurrent?: (nodeId: string) => boolean
 ): RawNodeOutputs {
   const seen = new Set<string>(),
     cache = new Map<string, RawNodeOutputs>()
   function read(nodeId: string): RawNodeOutputs {
+    if (isCurrent && !isCurrent(nodeId)) return {}
     if (cache.has(nodeId)) return cache.get(nodeId)!
     if (seen.has(nodeId)) return {}
     const n = file.nodes.find((p) => p.id === nodeId),

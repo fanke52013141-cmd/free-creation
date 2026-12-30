@@ -1173,6 +1173,30 @@ export function AgentStageStudio({
 
       {/* 两栏主体：左 320px（上输入 / 下输出） + 右 ~72% 主工作台 */}
       {inWorkspace && stageTarget && wsApi ? <StageWorkspacePanel key={wsKey} api={wsApi} target={stageTarget} memory={stageMemory} controlRef={workspaceNav}
+        stageNames={(()=>{
+          // Graph keys are node IDs; fixed-order stage keys are not necessarily node IDs.
+          const names:Record<string,string>=Object.fromEntries(stageList.map(n=>[n.id,n.props.title||n.id]))
+          for(const node of coordinatorRun?.graph?.nodes??[])names[node.nodeId]=node.title||names[node.nodeId]||node.nodeId
+          if(coordinatorId && coordinatorRun?.executionMode==='fixed-order'){
+            const owner=editor.getShape<NodeCardShape>(coordinatorId as TLShapeId)
+            try{
+              const stages=(JSON.parse(owner?.props.config||'{}') as {stages?:{stageKey:string;nodeId:string}[]}).stages??[]
+              for(const stage of stages)if(names[stage.nodeId])names[stage.stageKey]=names[stage.nodeId]
+            }catch{ /* unknown labels remain their real host keys */ }
+          }
+          return names
+        })()}
+        onReadFormal={refreshCurrentTask}
+        onContinueOriginal={decisionPending&&!busy?()=>void runThisStage():undefined}
+        adoptionBase={(()=>{
+          if(!scopedDiscussion||!collabView)return
+          const waiting=collabView.task.state==='waiting' && gate?.purpose==='adoption' && gate.allowed.includes('edit') && !decisionPending
+          const refs=waiting?gate.proposalRefs:delivery.state==='confirmed'?delivery.refs:[]
+          if(refs.length!==1)return
+          const loaded=currentPreviews[previewKey(refs[0])]
+          if(loaded?.status!=='ready'||(loaded.value.kind!=='text'&&loaded.value.kind!=='json'))return
+          return {versionId:refs[0].versionId}
+        })()}
         fixed={<ScopedInputProjection view={collabView} scopedDeclared/>}
         formal={<DeliveryVersions delivery={delivery} preview={ref=>{
           const item=currentPreviews[previewKey(ref)]

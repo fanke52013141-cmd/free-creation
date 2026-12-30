@@ -9,7 +9,7 @@ export interface MigrationDatabase {
   prepare?(sql: string): { all(): unknown[] }
 }
 
-export const DB_SCHEMA_VERSION = 53
+export const DB_SCHEMA_VERSION = 54
 
 const migrations: ReadonlyArray<(database: MigrationDatabase) => void> = [
   (database) => {
@@ -843,6 +843,19 @@ const migrations: ReadonlyArray<(database: MigrationDatabase) => void> = [
       PRIMARY KEY(project_id,operation_id),
       FOREIGN KEY(project_id,branch_id) REFERENCES flow_stage_branches(project_id,branch_id) ON DELETE CASCADE
     );
+  `),
+  // M54: revision intents and recoverable adoption receipts. No model/provider dispatch.
+  (database) => database.exec(`
+    CREATE TABLE flow_stage_revisions (
+      project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+      revision_id TEXT NOT NULL, run_id TEXT NOT NULL, stage_key TEXT NOT NULL,
+      branch_id TEXT NOT NULL, phase TEXT NOT NULL CHECK(phase IN (
+        'previewed','decision_saved','published','projected','cancelled','withdrawn'
+      )), body_json TEXT NOT NULL, PRIMARY KEY(project_id,revision_id)
+    );
+    CREATE INDEX idx_flow_stage_revision_branch ON flow_stage_revisions(project_id,branch_id,phase);
+    CREATE UNIQUE INDEX one_flow_stage_unsettled_adoption ON flow_stage_revisions(project_id,run_id)
+      WHERE phase IN ('decision_saved','published');
   `)
 ]
 

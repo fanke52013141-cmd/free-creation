@@ -1,4 +1,9 @@
-import { StageOutputs, type StageAction } from '../../shared/agent-flow/workspace-transport'
+import { revisionPreviewMetadata } from '../agent-flow/stage-revision-transport'
+import {
+  StageOutputs,
+  isRevisionAction,
+  type StageAction
+} from '../../shared/agent-flow/workspace-transport'
 import { workspaceFailure } from '../../shared/agent-flow/workspace-errors'
 import { AgentRuntimeError } from '../../shared/agent-flow/runtime-contracts'
 import { stageTransportPort } from './stage-workspace-bridge'
@@ -6,6 +11,9 @@ import { AccessFailure } from './access-failure'
 export function publicStageReceipt(action: StageAction, value: unknown): unknown {
   // requestAccess is session-scoped; authorizeDiscussion returns current recipient/field labels.
   // Never store these bodies in the generic receipt. The desktop authority resolves live on replay.
+  if (action === 'previewAdoption') return revisionPreviewMetadata(value) // remove all before/after text & JSON
+  if (action === 'cloneRevisionHistory') return StageOutputs.cloneRevisionHistory.parse(value) // receipt only; source reauthorization before every replay
+  if (isRevisionAction(action)) return null // get authorized current state from the authoritative ticket on replay
   if (action === 'requestAccess' || action === 'authorizeDiscussion') return null
   if (['save', 'fork', 'archive', 'discuss', 'revokeDiscussion', 'revokeAccess'].includes(action))
     return StageOutputs[action].parse(value)
@@ -30,7 +38,15 @@ export async function callExternalStage(
   try {
     const data = await port(
       action,
-      { ...intent, ...(key ? { operationId: key } : {}) },
+      {
+        ...intent,
+        ...(key &&
+        (!isRevisionAction(action) ||
+          action === 'previewAdoption' ||
+          action === 'cloneRevisionHistory')
+          ? { operationId: key }
+          : {})
+      },
       { id: actor, source: client === 'cli' || !client ? 'cli' : 'mcp' },
       {
         includeBody: includeBody === true,

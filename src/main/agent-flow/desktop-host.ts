@@ -223,7 +223,7 @@ export class FlowAgentDesktopHost {
   private latest(input: Identity): AgentTaskRecord | null {
     const row = this.db
       .prepare(
-        'SELECT thread FROM flow_agent_tasks WHERE project_id=? AND agent_node_id=? ORDER BY rowid DESC LIMIT 1'
+        "SELECT thread FROM flow_agent_tasks WHERE project_id=? AND agent_node_id=? AND NOT(state='cancelled' AND json_extract(snapshot_json,'$.revisionOf') IS NOT NULL) ORDER BY rowid DESC LIMIT 1"
       )
       .get(input.projectId, input.nodeId) as { thread: string } | undefined
     return row ? this.store.read(row.thread) : null
@@ -239,8 +239,11 @@ export class FlowAgentDesktopHost {
   }
 
   private currentRecord(input: Identity, parent = this.controllingRun(input)): AgentTaskRecord | null {
-    const record = this.latest(input)
+    const oldId=parent?.stageRevision?.oldTaskId
+    const historical=oldId?parent?.children.find(c=>c.nodeId===input.nodeId&&c.taskId===oldId):undefined
+    const record=historical?this.store.read(agentThread({projectId:input.projectId,agentNodeId:input.nodeId,taskId:historical.taskId})):this.latest(input)
     if (!record) return null
+    if(historical)return record
     if (parent) return isCurrentAssignment(parent, record.snapshot) ? record : null
     // An already-finished run may have skipped this branch and released its scope. Do not
     // resurrect a previous run's discussion just because there is no newer specialist thread.
@@ -413,6 +416,8 @@ export class FlowAgentDesktopHost {
     if (this.coordinator && agentRoleOf(this.saved(input).shape.props.config) === 'coordinator')
       return this.coordinator.stop(input)
     this.saved(input)
+    const pendingRevision=this.latest(input)
+    if(pendingRevision?.snapshot.revisionOf&&!['completed','cancelled'].includes(pendingRevision.state))throw new AgentRuntimeError('FLOW_STAGE_REVISION_BUSY','stage-revision')
     const controller = this.controllers.get(this.key(input))
     if (
       input.expectedRequestId !== undefined &&
@@ -1329,7 +1334,7 @@ export class FlowAgentDesktopHost {
       hasLegacyPublication: () => !!parent &&
         coordinator.hasEvent(parent, `${snapshot.taskId}:completed`, 'agent.completed'),
       humanAccepted: (refs) => this.store.humanAccepted(thread, refs),
-      outputsAvailable: () => outputMaterialized
+      outputsAvailable: () => outputMaterialized && this.assets.currentProjectionAvailable(input.projectId,input.nodeId)
     })
     return {
       task,
@@ -1433,6 +1438,17 @@ export class FlowAgentDesktopHost {
       return null
     }
   }
+  /** Main-only native-confirmed transaction; preserve exact original gate validation. */
+  submitStageRevisionEdit(input:FlowAgentCollaboration):FlowAgentReply['refs'] {
+    if(!this.db.inTransaction||input.action!=='submit'||input.decision!=='edit')throw new AgentRuntimeError('FLOW_STAGE_REVISION_UNSUPPORTED','stage-revision')
+    const record=this.latest(input)
+    if(!record?.humanGate||record.snapshot.taskId!==input.taskId)throw new AgentRuntimeError('RESUME_CONFLICT','human-gate')
+    const thread=agentThread(record.snapshot)
+    this.submitAtHumanGate(thread,input,{kind:'user',roleId:record.humanGate.roleId})
+    const event=new FlowCollaborationStore(this.db).read(thread).find(e=>e.eventId===input.eventId)
+    if(!event?.humanDecision||event.humanDecision.action!=='edit')throw new AgentRuntimeError('AGENT_OUTPUT_UNVERIFIED','stage-revision')
+    return event.humanDecision.outputRefs
+  }
   private submitAtHumanGate(
     thread: string,
     input: FlowAgentCollaboration,
@@ -1499,6 +1515,8 @@ export class FlowAgentDesktopHost {
       : FlowAgentCollaborationSchema.parse(raw)
     const origin = envelope.success ? envelope.data.origin : null
     this.saved(input)
+    const pending=this.latest(input)
+    if(pending?.snapshot.revisionOf&&!['completed','cancelled'].includes(pending.state))throw new AgentRuntimeError('FLOW_STAGE_REVISION_BUSY','stage-revision')
     // A saved note is inert and can coexist with an active task. It never changes
     // the model's fixed goal/inputs or supplies consent to an interrupt.
     if (input.action === 'note') {
@@ -1901,6 +1919,7 @@ export class FlowAgentDesktopHost {
     if (input.action === 'reconcile' || input.action === 'restore') return this.recover(input)
     const owner = new CoordinationStore(this.db).owner(input.projectId, input.nodeId)
     const prior = this.latest(input)
+    if(prior?.snapshot.revisionOf && !['completed','cancelled'].includes(prior.state)) throw new AgentRuntimeError('FLOW_STAGE_REVISION_BUSY','stage-revision')
     if (
       owner &&
       !assigned &&

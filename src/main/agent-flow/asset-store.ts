@@ -102,12 +102,32 @@ export class FlowAssetStore {
     private readonly project: (id: string) => ProjectFile | null
   ) {}
 
+  private isStaleProjection(projectId: string, nodeId: string): boolean {
+    return !!this.db.prepare(`SELECT 1 FROM flow_coordination_runs r JOIN json_each(r.body_json,'$.stageRefreshRequired') n
+      WHERE r.project_id=? AND n.value=? AND NOT EXISTS (
+        SELECT 1 FROM flow_coordination_runs x WHERE x.project_id=r.project_id AND x.node_id=r.node_id AND x.rowid>r.rowid)`).get(projectId,nodeId)
+  }
+
+  private hasUnprojectedRevision(projectId: string,nodeId: string): boolean {
+    return !!this.db.prepare(`SELECT 1 FROM flow_stage_revisions WHERE project_id=? AND phase='published'
+      AND json_extract(body_json,'$.input.nodeId')=?`).get(projectId,nodeId)
+  }
+
+  /** A fixed historical version may still be read, but must never masquerade as a live output. */
+  currentProjectionAvailable(projectId: string, nodeId: string): boolean {
+    return !this.isStaleProjection(projectId,nodeId) &&
+      !this.hasUnprojectedRevision(projectId,nodeId)
+  }
+
   readSavedOutputs(file:ProjectFile,nodeId:string):RawNodeOutputs {
-    return savedNodeOutputs(file,nodeId,id=>this.read(file.meta.id,id))
+    if (!this.currentProjectionAvailable(file.meta.id,nodeId)) return {}
+    return savedNodeOutputs(file,nodeId,id=>this.read(file.meta.id,id),undefined,
+      current => this.currentProjectionAvailable(file.meta.id,current))
   }
 
   private readRoutedOutputs(file:ProjectFile,nodeId:string):RawNodeOutputs {
     const projectId=file.meta.id
+    if (!this.currentProjectionAvailable(projectId,nodeId)) return {}
     return savedNodeOutputs(file,nodeId,id=>this.read(projectId,id),(node,r,outputs)=>{
       if(!r.commandId||!r.commandLeaseId||!r.runId||!r.nodeExecutionId||!r.inputFingerprint||r.effectiveInputPlanHash)return undefined
       const row=this.db.prepare("SELECT command_json,receipt_json FROM flow_commands WHERE project_id=? AND target_node_id=? AND command_id=? AND lease_id=? AND run_id=? AND admitted=1 AND state='committed'").get(projectId,node,r.commandId,r.commandLeaseId,r.runId) as {command_json:string;receipt_json:string}|undefined
@@ -123,7 +143,7 @@ export class FlowAssetStore {
         }
         return c.routedInputEdgeIds
       } catch{return undefined}
-    })
+    }, current => this.currentProjectionAvailable(projectId,current))
   }
 
   /** Explicitly privileged graph handoff. The ordinary IPC endpoint never takes this selector. */
@@ -139,6 +159,7 @@ export class FlowAssetStore {
 
   private agentPortOrigin(file: ProjectFile, nodeId: string, portId: string, legacyReviewId?: string):
     {origin: FlowAssetVersion; legacy: boolean} {
+    if (!this.currentProjectionAvailable(file.meta.id,nodeId)) fail('ASSET_OUTPUT_UNAVAILABLE')
     if (portId !== 'out-text' && portId !== 'out-json') fail('ASSET_PORT_INVALID')
     const record = buildProjectionShape(file, nodeId)
     const run = record?.meta.nodeRun as { runId?: string } | undefined
@@ -254,6 +275,10 @@ export class FlowAssetStore {
           fail('ASSET_REVISION_CONFLICT')
         phase = 'occupancy'
         this.assertWritable(input.projectId, input.nodeId, commandPermit)
+        // D4 retains the saved canvas for comparison. No new ordinary submission can
+        // use it while the latest owning flow marks this output stale or awaits projection.
+        if (!this.currentProjectionAvailable(input.projectId,input.nodeId))
+          fail('ASSET_OUTPUT_UNAVAILABLE')
         phase = 'source-projection'
         const card = savedCard(project, input.nodeId)
         if (card.invalid) fail('ASSET_OUTPUT_UNAVAILABLE')
@@ -777,6 +802,12 @@ export class FlowAssetStore {
       .prepare('SELECT * FROM flow_asset_versions WHERE project_id = ? AND version_id = ?')
       .get(projectId, versionId) as AssetRow | undefined
     if (!row) fail('ASSET_VERSION_MISSING')
+    if (this.db.prepare(`SELECT 1 FROM flow_stage_revisions WHERE project_id=?
+      AND json_extract(body_json,'$.newRef.versionId')=?
+      AND json_extract(body_json,'$.newRef.versionId') IS NOT json_extract(body_json,'$.oldRef.versionId')
+      AND (phase='withdrawn' OR (phase='decision_saved'
+        AND COALESCE(json_extract(body_json,'$.existingGate'),0)=0))`).get(projectId,versionId))
+      fail('ASSET_VERSION_MISSING')
     if (hash(row.value_json) !== row.digest) fail('ASSET_INTEGRITY_FAILED')
     const version = decode(row)
     if (version.value.kind === 'image') {
@@ -800,7 +831,15 @@ export class FlowAssetStore {
     if (!this.project(projectId)) fail('ASSET_PROJECT_MISSING')
     const rows = this.db
       .prepare(
-        'SELECT version_id, asset_id, project_id, node_id, port_id, ordinal, graph_version, created_at, digest FROM flow_asset_versions WHERE project_id = ? AND node_id = ? AND port_id = ? ORDER BY ordinal DESC LIMIT 100'
+        `SELECT v.version_id, v.asset_id, v.project_id, v.node_id, v.port_id, v.ordinal, v.graph_version, v.created_at, v.digest
+          FROM flow_asset_versions v
+          WHERE v.project_id = ? AND v.node_id = ? AND v.port_id = ?
+            AND NOT EXISTS (SELECT 1 FROM flow_stage_revisions r WHERE r.project_id=v.project_id
+              AND json_extract(r.body_json,'$.newRef.versionId')=v.version_id
+              AND json_extract(r.body_json,'$.newRef.versionId') IS NOT json_extract(r.body_json,'$.oldRef.versionId')
+              AND (r.phase='withdrawn' OR (r.phase='decision_saved'
+                AND COALESCE(json_extract(r.body_json,'$.existingGate'),0)=0)))
+          ORDER BY v.ordinal DESC LIMIT 100`
       )
       .all(projectId, nodeId, portId) as Omit<AssetRow, 'value_json'>[]
     return rows.map(summary)

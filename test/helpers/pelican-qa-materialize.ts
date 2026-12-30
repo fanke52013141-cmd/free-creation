@@ -18,7 +18,7 @@ import { registerAllNodeTypes } from './registerNodes'
 import { pelicanGraph, QA_STAGES } from '../harness/agent-flow/stage-workspace/pelican-graph'
 
 /** Build and re-open one synthetic project through real public host + renderer paths. */
-export async function materializePelican(reservedId?:string,beforeReopen:()=>void=()=>{}){
+export async function materializePelican(reservedId?:string,beforeReopen:()=>void=()=>{},graphOverride?:ReturnType<typeof pelicanGraph>){
   vi.stubGlobal('crypto',webcrypto)
   registerAllNodeTypes()
   const shapeUtils = [
@@ -45,7 +45,7 @@ export async function materializePelican(reservedId?:string,beforeReopen:()=>voi
         graph: deriveGraph(editor)
       })
     save()
-    const graph = pelicanGraph()
+    const graph = graphOverride ?? pelicanGraph()
     const validation = validateFlowGraph(graph)
     expect(validation.ok, JSON.stringify(validation)).toBe(true)
     const compiled = compileFlowGraph(graph)
@@ -95,9 +95,9 @@ export async function materializePelican(reservedId?:string,beforeReopen:()=>voi
     const names = new Set(saved.nodes.map((n) => n.id))
     for (const k of [...QA_STAGES, 'role-tool', 'scene-tool', 'prop-tool'])
       expect(names.has('shape:' + k)).toBe(true)
-    const inputs = saved.edges.filter(
-      (e) => e.to.nodeId === 'shape:board' && e.to.portId === 'in-text'
-    )
+    const variant=graph.graphId==='pelican-json-01'
+    const inputs=saved.edges.filter(e=>e.to.nodeId==='shape:board'&&(variant&&e.from.nodeId==='shape:role'?e.to.portId==='in-json':e.to.portId==='in-text'))
+    if(variant)expect(inputs.find(e=>e.from.nodeId==='shape:role')).toMatchObject({from:{nodeId:'shape:role',portId:'out-json'},to:{nodeId:'shape:board',portId:'in-json'}})
     expect(inputs.map((e) => e.from.nodeId).sort()).toEqual([
       'shape:prop',
       'shape:role',

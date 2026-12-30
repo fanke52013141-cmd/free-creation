@@ -166,6 +166,8 @@ export function compileHostedGraphStage(input: {
       throw new AgentRuntimeError('FLOW_INPUT_EDGE_BINDING_INVALID', 'effective-input-plan')
 
     const sourceId = graphEdge.from.nodeId
+    // A historical retained delivery cannot serve a new scoped input, even on private tool edges.
+    if (run.stageRefreshRequired?.includes(sourceId)) continue
     const sourceRound = roundOf(sourceId)
     const source = run.children.findLast((child) =>
       child.nodeId === sourceId && child.state === 'completed' &&

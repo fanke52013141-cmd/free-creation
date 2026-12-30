@@ -6,6 +6,7 @@ import { IPC, type IpcEnvelope } from '../../shared/contracts'
 import {
   StageInputs,
   StageOutputs,
+  isRevisionAction,
   type StageAction
 } from '../../shared/agent-flow/workspace-transport'
 import {
@@ -14,8 +15,15 @@ import {
   WorkspaceViewSchema
 } from '../../shared/agent-flow/stage-workspace'
 import { businessOperationAllowed, ipcMain } from '../security/license/business-ipc'
-import { hasSavedProjectSnapshot, openProject } from '../store/projects.repo'
+import { hasSavedProjectSnapshot, openProject, readStageRevisionProject } from '../store/projects.repo'
 import { getDb } from '../store/db'
+import type { FlowCoordinatorHost } from '../agent-flow/coordinator-host'
+import { StageRevisionHost } from '../agent-flow/stage-revision-host'
+import { stageRevisionTransport } from '../agent-flow/stage-revision-transport'
+import {
+  confirmNativeStageRevision,
+  confirmNativeHistoryCopy
+} from '../agent-flow/stage-revision-native-confirm'
 import { WorkspaceTransportAccess } from '../agent-flow/workspace-transport-access'
 import { StageWorkspaceHost, isStageWorkspaceEnabled } from '../agent-flow/stage-workspace-host'
 import { createWorkspaceDiscussionServices } from '../agent-flow/workspace-discussion-services'
@@ -75,7 +83,8 @@ function isSender(w: BrowserWindow | null, e: IpcMainInvokeEvent): boolean {
 }
 export function registerStageWorkspacesIpc(
   window: () => BrowserWindow | null,
-  isActive: (id: string) => boolean
+  isActive: (id: string) => boolean,
+  coordinator?: FlowCoordinatorHost
 ): void {
   const db = getDb()
   const entry = (): BrowserWindow | null => {
@@ -85,10 +94,26 @@ export function registerStageWorkspacesIpc(
   const rights = new WorkspaceTransportAccess(() => entry()?.webContents.mainFrame ?? null)
   const host = new StageWorkspaceHost(db, {
     readProject: openProject,
+    readRevisionProject: readStageRevisionProject,
     isActive: (id) =>
       businessOperationAllowed() && !!entry() && isActive(id) && hasSavedProjectSnapshot(id),
     authorize: (p, b, _action, branch) => rights.rights(p, b, branch)
   })
+  const revision = coordinator
+    ? new StageRevisionHost(db, {
+        workspace: host,
+        coordinator,
+        readProject: readStageRevisionProject,
+        confirmHistory: (prompt) =>
+          confirmNativeHistoryCopy(entry, trustedPages(), prompt, (w, opts) =>
+            dialog.showMessageBox(w, opts)
+          ),
+        confirm: (prompt) =>
+          confirmNativeStageRevision(entry, trustedPages(), prompt, (w, opts) =>
+            dialog.showMessageBox(w, opts)
+          )
+      })
+    : undefined
   const { discussion, grants } = createWorkspaceDiscussionServices(host, openProject, entry)
   const handlers = {
     list: host.list.bind(host),
@@ -114,6 +139,11 @@ export function registerStageWorkspacesIpc(
       !hasSavedProjectSnapshot(input.projectId)
     )
       fail('FLOW_PROJECT_INACTIVE')
+    if (isRevisionAction(action)) {
+      if (!isStageWorkspaceEnabled(db, input.projectId)) fail('WORKSPACE_DISABLED')
+      if (!revision) throw Error('WORKSPACE_DESKTOP_REQUIRED')
+      return stageRevisionTransport(action, input, p, flags, host, revision)
+    }
     if (action === 'feature') return { enabled: isStageWorkspaceEnabled(db, input.projectId) }
     if (action === 'requestAccess' || action === 'revokeAccess') {
       const t = StageInputs.revokeAccess.parse(
@@ -220,19 +250,38 @@ export function registerStageWorkspacesIpc(
     return StageOutputs[action].parse(result)
   }
   const dispatch: StageTransportPort = async (action, raw, p, flags) => {
-    if (action !== 'requestAccess' && action !== 'revokeAccess')
+    const adoption = isRevisionAction(action),
+      history = action === 'listRevisionHistory' || action === 'cloneRevisionHistory',
+      startedAt = performance.now()
+    if (!adoption && action !== 'requestAccess' && action !== 'revokeAccess')
       return invoke(action, raw, p, flags)
     const context = {
       traceId: randomUUID().replaceAll('-', ''),
       spanId: randomUUID().replaceAll('-', '').slice(0, 16)
     }
-    const log = (phase: 'started' | 'completed' | 'failed'): void => {
+    const log = (phase: 'started' | 'completed' | 'failed', code?: string): void => {
       try {
-        emitDomainEvent('workspace.access.' + phase, '外部试稿权限', {
-          context,
-          attributes: { operation: action },
-          ...(phase === 'started' ? {} : { status: phase === 'completed' ? 'success' : 'failed' })
-        })
+        emitDomainEvent(
+          (history
+            ? 'workspace.revision_history.'
+            : adoption
+              ? 'workspace.adoption.'
+              : 'workspace.access.') + phase,
+          history ? '历史正式稿' : adoption ? '采用试稿' : '外部试稿权限',
+          {
+            context,
+            attributes: adoption
+              ? {
+                  operation: action,
+                  source: p.source,
+                  phase,
+                  elapsedMs: Math.max(0, Math.round(performance.now() - startedAt)),
+                  ...(code ? { code } : {})
+                }
+              : { operation: action },
+            ...(phase === 'started' ? {} : { status: phase === 'completed' ? 'success' : 'failed' })
+          }
+        )
       } catch {
         /* Diagnostics must never change or repeat a permission decision. */
       }
@@ -243,7 +292,16 @@ export function registerStageWorkspacesIpc(
       log('completed')
       return out
     } catch (error) {
-      log('failed')
+      log(
+        'failed',
+        workspaceFailure(
+          error instanceof AgentRuntimeError
+            ? error.code
+            : error instanceof Error
+              ? error.message
+              : ''
+        )
+      )
       throw error
     }
   }

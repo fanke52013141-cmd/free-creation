@@ -212,6 +212,7 @@ export class StageWorkspaceStore {
       a.authorizationRevision ?? null,
       intent
     ])
+    if(this.db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='flow_stage_revisions'").get() && this.db.prepare('SELECT 1 FROM flow_stage_revisions WHERE project_id=? AND revision_id=?').get(b.projectId,t.operationId)) fail('WORKSPACE_INTENT_CONFLICT')
     const old = this.db
       .prepare('SELECT * FROM flow_stage_operations WHERE project_id=? AND operation_id=?')
       .get(b.projectId, t.operationId) as OpRow | undefined
@@ -390,6 +391,21 @@ export class StageWorkspaceStore {
       })
       .immediate()
   }
+  /** Verified official history -> independent selection draft. No turns or model grants inherit. */
+  cloneHistorical(b:WorkspaceBinding,a:WorkspaceAccess,t:Token,source:{versionId:string;taskId:string;draft:string}):WorkspaceReceipt {
+    return this.db.transaction(()=>{
+      const {hash,old}=this.receipt(b,a,'history-clone',t,[source.versionId,source.taskId,digest(source.draft)])
+      if(old)return old
+      const current=this.open(b,a,t.branchId)
+      if(current.archived||current.revision!==t.expectedRevision)fail('WORKSPACE_REVISION_CONFLICT')
+      const id='w_'+digest([b,t.operationId,'history-clone']),at=Date.now()
+      this.create(b,id,'历史正式稿试稿',this.row(b,t.branchId)?t.branchId:null,null,at)
+      const patch=WorkspacePatchSchema.parse({draft:source.draft})
+      this.db.prepare('UPDATE flow_stage_branches SET draft=? WHERE project_id=? AND branch_id=?').run(patch.draft,b.projectId,id)
+      this.append(b,id,{role:'note',body:`历史正式版本 ${source.versionId}；原任务 ${source.taskId}`,requestId:t.operationId,state:'complete',scopeDigest:null,sourceRevision:0,originBranchId:id,historyPairIds:[]},a.principalId)
+      return this.record(b,a,'history-clone',t,hash,{branchId:id,revision:1,savedAt:at})
+    }).immediate()
+  }
   archive(b: WorkspaceBinding, a: WorkspaceAccess, t: Token): WorkspaceReceipt {
     return this.db
       .transaction(() => {
@@ -402,8 +418,7 @@ export class StageWorkspaceStore {
             : this.db
                 .prepare(
                   "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='flow_stage_revisions'"
-                )
-                .get()
+                ).get() && this.db.prepare("SELECT 1 FROM flow_stage_revisions WHERE project_id=? AND branch_id=? AND (phase IN ('decision_saved','published') OR (phase='previewed' AND json_extract(body_json,'$.expiresAt')>?))").get(b.projectId,t.branchId,Date.now())
         )
           fail('WORKSPACE_ADOPTION_PENDING')
         this.interrupt(b.projectId, t.branchId)

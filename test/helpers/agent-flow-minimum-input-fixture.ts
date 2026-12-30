@@ -24,9 +24,11 @@ import { FlowCoordinatorHost } from '../../src/main/agent-flow/coordinator-host'
 import { FlowAgentDesktopHost } from '../../src/main/agent-flow/desktop-host'
 import { AgentSdkModel } from '../../src/main/agent-flow/runtime-model'
 import { migrateDatabase } from '../../src/main/store/db-migrations'
+import { canonicalFlowJson,semanticProjectPayload } from '../../src/shared/agent-flow/semantic-revision'
 import { deriveGraph } from '@renderer/canvas/graph'
 import type { NodeCardShape } from '@renderer/canvas/NodeCardShape'
-import { runPreparedFlowNodeCommand } from '@renderer/engine/flow-command-bridge'
+import { runPreparedFlowNodeCommand,publishFlowAgent } from '@renderer/engine/flow-command-bridge'
+import type { AgentPublication } from '../../src/shared/agent-flow/coordination'
 import { readNodeRunRecord } from '@renderer/engine/runRecord'
 import { useAppStore } from '@renderer/stores/app'
 import { useEditorStore } from '@renderer/stores/editor'
@@ -300,6 +302,8 @@ async function mount(
     respond?: Responder
     providers?: ProviderSummary[]
     resumeDirectory?: string
+    /** Test-only controlled race immediately before production revision projection. */
+    beforeRevisionProjection?: (shape:NodeCardShape,grant:AgentPublication)=>void
     /** D0: construct through the real renderer+host, then run the very same persisted project/SQLite. */
     buildPersistedProject?: (db:Database.Database,directory:string) => Promise<ProjectFile>
   } = {}
@@ -324,7 +328,14 @@ async function mount(
   db.pragma('foreign_keys=ON')
   migrateDatabase(db)
   if(opts.buildPersistedProject && opts.resumeDirectory) throw Error('Cannot combine new build with replay')
-  const built=await opts.buildPersistedProject?.(db,directory)
+  const savedCards=join(directory,'qa-saved-card-state.json')
+  const loaded=opts.resumeDirectory?JSON.parse(readFileSync(savedCards,'utf8')) as {
+    version:number;cards:NodeCardShape[];materializedFile?:ProjectFile
+  }:undefined
+  // A D0 materialized canvas has true tldraw arrow/binding IDs and shape order. Rehydrate
+  // those exact persisted records; recompiling would assign synthetic QA arrow IDs and
+  // change its scope revision. Compiled-only fixtures keep their earlier reopen path.
+  const built=loaded?.materializedFile ?? await opts.buildPersistedProject?.(db,directory)
   if(built && built.meta.id!==projectId) throw Error('Unexpected isolated project identity')
   if (!opts.resumeDirectory && !built)
     db.prepare('INSERT INTO projects(id,name,created_at,updated_at) VALUES (?,?,0,0)').run(
@@ -423,22 +434,21 @@ async function mount(
     createdAt: 0,
     updatedAt: 0
   }
-  // Simulate a runtime restart: close SQLite, discard hosts and editor objects, and
-  // read the serialized canvas cards into a newly compiled copy of the same graph.
-  const savedCards = join(directory, 'qa-saved-card-state.json')
-  if (opts.resumeDirectory) {
-    const loaded = JSON.parse(readFileSync(savedCards, 'utf8')) as {
-      version: number
-      cards: NodeCardShape[]
-    }
+  // Simulate a runtime restart: close SQLite, discard all host/editor objects, and
+  // load persisted state. Keep the original exact ordered identity assertion as well
+  // as the independently checked set and graph integrity.
+  if(loaded){
+    expect(new Set(loaded.cards.map(({id})=>id)).size).toBe(loaded.cards.length)
     expect(loaded.cards.map(({ id }) => id)).toEqual([...cards.keys()])
-    meta.graphVersion = loaded.version
-    for (const entry of loaded.cards) cards.set(entry.id, entry)
+    expect(loaded.cards.map(({id})=>id).sort()).toEqual(compiled.nodes.map(n=>n.id).sort())
+    if(loaded.materializedFile)expect(loaded.materializedFile.meta.graphVersion).toBe(loaded.version)
+    meta.graphVersion=loaded.version
+    for(const entry of loaded.cards)cards.set(entry.id,entry)
   }
   const closeForRestart = () => {
     writeFileSync(
       savedCards,
-      JSON.stringify({ version: meta.graphVersion, cards: [...cards.values()] })
+      JSON.stringify({version:meta.graphVersion,cards:[...cards.values()],...(built?{materializedFile:file()}: {})})
     )
     db.close()
     useEditorStore.getState().setEditor(null)
@@ -450,6 +460,21 @@ async function mount(
     ...deriveGraph(editor),
     tldrawSnapshot: editor.store.getStoreSnapshot('document')
   })
+  if(loaded?.materializedFile){
+    expect(file().tldrawSnapshot).toEqual(loaded.materializedFile.tldrawSnapshot)
+    // deriveCanvasNode creates a new *projection* meta.createdAt on every call (Date.now),
+    // not a persisted card property or semantic input. Verify that documented volatile
+    // field separately, and compare every other field in its canonical persisted form.
+    const actual=file(),expected=loaded.materializedFile
+    const fixed=(nodes:ProjectFile['nodes'])=>nodes.map(n=>{
+      const {createdAt,...meta}=n.meta
+      expect(Number.isFinite(createdAt)).toBe(true)
+      return {...n,meta}
+    })
+    expect(canonicalFlowJson(fixed(actual.nodes))).toBe(canonicalFlowJson(fixed(expected.nodes)))
+    expect(actual.edges).toEqual(expected.edges)
+    expect(canonicalFlowJson(semanticProjectPayload(actual))).toBe(canonicalFlowJson(semanticProjectPayload(expected)))
+  }
   const open = (id: string) => (id === projectId ? file() : null)
   vi.mocked(ensureCanvasSaved).mockImplementation(async () => {
     meta.graphVersion++
@@ -572,6 +597,12 @@ async function mount(
       throw new Error('Declarative graph invoked coordinator model')
     },
     async (grant) => {
+      if(grant.stageRevision){
+        Object.assign(window.api,{inspectFlowAgent:async(q:{projectId:string;nodeId:string})=>invoke(()=>host.inspect(q))})
+        opts.beforeRevisionProjection?.(card(grant.nodeId),grant)
+        await publishFlowAgent(editor,grant)
+        return
+      }
       if (grant.kind === 'review' && opts.scopedModel && (opts.reviews || opts.respond)) {
         const model = opts.scopedModel
         const reviewer = new FlowReviewHost(

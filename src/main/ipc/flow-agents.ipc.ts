@@ -1,3 +1,4 @@
+import { revisionProjectionMatches } from '../../shared/agent-flow/stage-revision-projection'
 import { runWithRootReadback } from '../agent-flow/external-root-projection'
 import { z } from 'zod'
 import { AdoptionQuerySchema } from '../../shared/agent-flow/coordination'
@@ -21,7 +22,7 @@ import { FlowAgentDesktopHost } from '../agent-flow/desktop-host'
 import { publishFlowAgentAccessPort } from '../agent-access/flow-bridge'
 import type { FlowCommandDesktop } from './flow-commands.ipc'
 import { getDb } from '../store/db'
-import { hasSavedProjectSnapshot, openProject, projectJsonPath } from '../store/projects.repo'
+import { hasSavedProjectSnapshot, openProject, projectJsonPath, readStageRevisionProject } from '../store/projects.repo'
 import { statSync } from 'node:fs'
 import { SqliteModelHost } from '../model-host/sqlite-model-host'
 import {
@@ -79,7 +80,6 @@ export function registerFlowAgentsIpc(
 ): FlowAgentDesktopHost {
   const isSavedActiveProject = (projectId: string): boolean =>
     desktop.isActive(projectId) && hasSavedProjectSnapshot(projectId)
-  registerStageWorkspacesIpc(window,isSavedActiveProject)
   registerSkillLibraryIpc(window, isSavedActiveProject)
   registerFlowPiSkillsIpc(window, isSavedActiveProject)
   registerPiCapabilityIpc(window, (projectId) => desktop.isActive(projectId))
@@ -226,8 +226,7 @@ export function registerFlowAgentsIpc(
   const host = new FlowAgentDesktopHost(getDb(), openProject, desktop, resolveModel)
   const builder = new FlowBuilderHost(getDb(), openProject, desktop.isActive, resolveModel)
   const review = new FlowReviewHost(getDb(), openProject, desktop.isActive, resolveModel)
-  host.setCoordinator(
-    new FlowCoordinatorHost(
+  const coordinator = new FlowCoordinatorHost(
       getDb(),
       openProject,
       desktop.isActive,
@@ -250,19 +249,34 @@ export function registerFlowAgentsIpc(
             const stat = statSync(snapshotPath)
             statKey = `${stat.ino}|${stat.size}|${stat.mtimeMs}`
           } catch {
-            /* Missing main file still falls back to .bak inside openProject. */
+            /* Ordinary publications may recover; D4 requires a committed primary. */
           }
           if (statKey === undefined || statKey !== lastStatKey) {
             lastStatKey = statKey
-            const file = openProject(grant.projectId)
+            const file = grant.stageRevision
+              ? readStageRevisionProject(grant.projectId)
+              : openProject(grant.projectId)
+            // A writer can finish its SQLite commit or remove its journal without changing
+            // the primary's stat key. Recheck an unresolved D4 primary on the next poll.
+            if (grant.stageRevision && !file) lastStatKey = undefined
             const shape = (
               file?.tldrawSnapshot as {
                 store?: Record<string, { meta?: { agentTask?: string; nodeResult?: string } }>
               }
             )?.store?.[grant.nodeId]
             try {
-              const task = JSON.parse(shape?.meta?.agentTask ?? '{}')
-              const result = JSON.parse(shape?.meta?.nodeResult ?? '{}')
+              if (grant.stageRevision) {
+                // A revision may advance only after the actual saved result matches the
+                // immutable CAS proof. Never fall through to the old taskId-only ack.
+                const meta = shape?.meta as Record<string, unknown> | undefined
+                if (
+                  file &&
+                  meta &&
+                  revisionProjectionMatches(meta, grant.taskId, grant.stageRevision.newRefs, grant.stageRevision.newOutputs)
+                ) return
+              } else {
+                const task = JSON.parse(shape?.meta?.agentTask ?? '{}')
+                const result = JSON.parse(shape?.meta?.nodeResult ?? '{}')
               if (grant.kind === 'review') {
                 const record =
                   new FlowReviewStore(getDb()).forRequest(grant.projectId, grant.taskId) ??
@@ -291,6 +305,7 @@ export function registerFlowAgentsIpc(
                   (task.state === 'completed' && result.taskId === grant.taskId))
               )
                 return
+              }
             } catch {
               /* Wait only for the saved public projection. */
             }
@@ -303,8 +318,9 @@ export function registerFlowAgentsIpc(
       async (projectId, stateNodeId, event, expectedRevision, eventId, phaseProjection) => {
         sendStateProjection?.({ projectId, stateNodeId, event, expectedRevision, eventId, phaseProjection })
       }
-    )
   )
+  host.setCoordinator(coordinator)
+  registerStageWorkspacesIpc(window,isSavedActiveProject,coordinator)
   // An in-flight model check is not a host run and cannot stop a different owner.
   const preflightAdmissions = new Map<string, { cancelled: boolean }>()
   const preflightKey = (projectId: string, nodeId: string, requestId: string): string =>

@@ -112,6 +112,7 @@ export function createAgentRuntime(options: {
   telemetry: AgentTelemetry
   diagnostics?: { traceId: string; spanId: string }
 }): AgentRuntime {
+  if(options.snapshot.revisionOf) throw new AgentRuntimeError('FLOW_STAGE_REVISION_BUSY','stage-revision-runtime')
   const { store, model, tools, assertRevision } = options
   const thread = agentThread(options.snapshot)
   const telemetry: AgentTelemetry = (...args) => {

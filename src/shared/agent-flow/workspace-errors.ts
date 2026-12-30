@@ -1,4 +1,20 @@
 export const WORKSPACE_ERRORS: Record<string, string> = {
+  FLOW_STAGE_REVISION_EXPIRED: '差异预览已到期；请核对最新版本后重新预览。',
+  FLOW_STAGE_REVISION_CONFLICT: '基版、试稿或影响范围已变化；未覆盖新内容。',
+  FLOW_STAGE_REVISION_INPUT_CHANGED: '固定输入与预览时不同，需重新预览。',
+  FLOW_STAGE_REVISION_BUSY: '这个修订已有决定在处理中，请查询状态。',
+  FLOW_STAGE_REVISION_INVALID_DRAFT: '试稿与该阶段所需的文字或 JSON 格式不符。',
+  FLOW_STAGE_REVISION_UNVERIFIED: '当前正式版本无法核实，未采用。',
+  FLOW_STAGE_REVISION_UNSUPPORTED: '该环节交付类型或状态暂不支持采用试稿。',
+  FLOW_STAGE_REVISION_PROJECTION_CONFLICT:
+    '正式修订已经发布，但画布上出现其他新结果；保留双方，不覆盖，请核对。',
+  FLOW_STAGE_REVISION_PROJECTION_PENDING:
+    '已保存决定，画布投影待核对；请查询或恢复，不要重复采用。',
+  FLOW_STAGE_REVISION_CANCEL_UNAVAILABLE: '当前状态不能再撤回；请先查看修订回执。',
+  WORKSPACE_HISTORY_SCOPE_INVALID: '不能在当前运行、阶段和分支中核对该正式历史稿。',
+  WORKSPACE_HISTORY_UNVERIFIED: '该版本缺少同一阶段的正式记录，未复制。',
+  WORKSPACE_HISTORY_LIMIT: '历史版本清单超出单次核对范围。',
+  WORKSPACE_OPERATION_CONFLICT: '该操作号已用于其他修订意图。',
   WORKSPACE_DISABLED: '当前项目未启用试稿工作区。',
   WORKSPACE_FORBIDDEN: '此客户端没有这条分支所需的权限。',
   WORKSPACE_NOT_FOUND: '工作区或分支不存在。',
@@ -22,6 +38,10 @@ export const WORKSPACE_ERRORS: Record<string, string> = {
 }
 const allowed = new Set([
   ...Object.keys(WORKSPACE_ERRORS),
+  'FLOW_COMMAND_OUTCOME_UNKNOWN',
+  'FLOW_CONTROL_OCCUPIED',
+  'PROFESSIONAL_OUTPUT_TYPE',
+  'PROFESSIONAL_SCHEMA_MISMATCH',
   'IDEMPOTENCY_EXPIRED',
   'INVALID_INPUT',
   'STORAGE_UNAVAILABLE',

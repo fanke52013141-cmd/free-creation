@@ -1,4 +1,15 @@
 import { z } from 'zod'
+import {
+  StageRevisionCloneInputSchema,
+  StageRevisionHistoryListInputSchema,
+  StageRevisionHistoryListOutputSchema,
+  StageRevisionInspectInputSchema,
+  StageRevisionInspectOutputSchema,
+  StageRevisionIntentSchema,
+  StageRevisionPreviewInputSchema,
+  StageRevisionPreviewOutputSchema,
+  StageRevisionReceiptSchema
+} from './stage-revision'
 import { WorkspaceInputs, WorkspaceOutputs, WorkspacePatchSchema } from './stage-workspace'
 import {
   WorkspaceContextRequestSchema,
@@ -17,6 +28,13 @@ const versioned = WorkspaceInputs.get.extend({
 })
 export const StageInputs = {
   ...WorkspaceInputs,
+  listRevisionHistory: StageRevisionHistoryListInputSchema,
+  cloneRevisionHistory: StageRevisionCloneInputSchema,
+  previewAdoption: StageRevisionPreviewInputSchema,
+  applyAdoption: StageRevisionIntentSchema,
+  inspectAdoption: StageRevisionInspectInputSchema,
+  recoverAdoption: StageRevisionIntentSchema,
+  cancelAdoption: StageRevisionIntentSchema,
   context: WorkspaceContextRequestSchema,
   discuss: WorkspaceDiscussRequestSchema,
   discussionScope: DiscussionScopeRequestSchema,
@@ -28,6 +46,13 @@ export const StageInputs = {
 } as const
 export const StageOutputs = {
   ...WorkspaceOutputs,
+  listRevisionHistory: StageRevisionHistoryListOutputSchema,
+  cloneRevisionHistory: WorkspaceOutputs.fork,
+  previewAdoption: StageRevisionPreviewOutputSchema,
+  applyAdoption: StageRevisionReceiptSchema,
+  inspectAdoption: StageRevisionInspectOutputSchema,
+  recoverAdoption: StageRevisionReceiptSchema,
+  cancelAdoption: StageRevisionReceiptSchema,
   context: WorkspaceDiscussionPreviewSchema,
   discuss: WorkspaceDiscussReplySchema,
   discussionScope: DiscussionGrantScopeSchema,
@@ -44,6 +69,10 @@ export type StageInput<A extends StageAction> = z.input<(typeof StageInputs)[A]>
 export type StageResult<A extends StageAction> = z.output<(typeof StageOutputs)[A]>
 export const WorkspaceExternalInputs = {
   ...StageInputs,
+  cloneRevisionHistory: StageInputs.cloneRevisionHistory.omit({ operationId: true }),
+  previewAdoption: StageInputs.previewAdoption
+    .omit({ operationId: true })
+    .extend({ includeBody: z.literal(true).optional() }),
   get: StageInputs.get.extend({ includeBody: z.literal(true).optional() }),
   open: StageInputs.open.extend({ includeBody: z.literal(true).optional() }),
   // Workspace edit authorizes shared draft fields, never the owner's unsent composer or private notes.
@@ -65,7 +94,29 @@ export const WorkspaceExternalInputs = {
   requestAccess: StageInputs.requestAccess.omit({ operationId: true }),
   revokeAccess: StageInputs.revokeAccess.omit({ operationId: true })
 } as const
+export type RevisionAction =
+  | 'listRevisionHistory'
+  | 'cloneRevisionHistory'
+  | 'previewAdoption'
+  | 'applyAdoption'
+  | 'inspectAdoption'
+  | 'recoverAdoption'
+  | 'cancelAdoption'
+export function isRevisionAction(action: StageAction): action is RevisionAction {
+  return (
+    action === 'listRevisionHistory' ||
+    action === 'cloneRevisionHistory' ||
+    action === 'previewAdoption' ||
+    action === 'applyAdoption' ||
+    action === 'inspectAdoption' ||
+    action === 'recoverAdoption' ||
+    action === 'cancelAdoption'
+  )
+}
 export function stageActionFor(id: string): StageAction | undefined {
+  if (id === 'flowStage.revisionHistory.list') return 'listRevisionHistory'
+  if (id === 'flowStage.revisionHistory.clone') return 'cloneRevisionHistory'
+  if (id === 'flowStage.listRevisionHistory' || id === 'flowStage.cloneRevisionHistory') return
   if (!id.startsWith('flowStage.')) return
   const name = id.slice('flowStage.'.length)
   return Object.hasOwn(StageInputs, name) ? (name as StageAction) : undefined

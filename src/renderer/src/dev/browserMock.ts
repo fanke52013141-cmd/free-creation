@@ -170,6 +170,13 @@ export function installBrowserMock(): void {
     flowStageRequestAccess:desktopWorkspaceOnly,
     flowStageRevokeAccess:desktopWorkspaceOnly,
     flowStageFeature:desktopWorkspaceOnly,
+    flowStageListRevisionHistory:desktopWorkspaceOnly,
+    flowStageCloneRevisionHistory:desktopWorkspaceOnly,
+    flowStagePreviewAdoption:desktopWorkspaceOnly,
+    flowStageApplyAdoption:desktopWorkspaceOnly,
+    flowStageInspectAdoption:desktopWorkspaceOnly,
+    flowStageRecoverAdoption:desktopWorkspaceOnly,
+    flowStageCancelAdoption:desktopWorkspaceOnly,
 
     piCapabilities: async (input) =>
       input.action === 'list'

@@ -1,14 +1,14 @@
 {
   "schemaVersion": 1,
   "generatedFrom": {
-    "ipcChannels": 248,
+    "ipcChannels": 255,
     "canvasActions": 50,
-    "externalOperations": 225
+    "externalOperations": 232
   },
   "totals": {
-    "actions": 298,
+    "actions": 305,
     "byPhase": {
-      "external": 238,
+      "external": 245,
       "excluded": 60
     }
   },
@@ -2858,6 +2858,76 @@
         "flowStage.feature"
       ],
       "note": "复用同一桌面工作区；受活动项目、分支作用域与验收开关限制。业务或模型授权不得由调用者自行批准。"
+    },
+    "ipc.flowStage.previewAdoption": {
+      "label": "环节试稿 · 核对采用预览",
+      "channel": "flow-stage:previewAdoption",
+      "gui": "环节工作台 / 桌面权限确认",
+      "phase": "external",
+      "external": [
+        "flowStage.previewAdoption"
+      ],
+      "note": "仅记当前精确凭据；外部默认不返回原稿与试稿"
+    },
+    "ipc.flowStage.applyAdoption": {
+      "label": "环节试稿 · 申请本人采用",
+      "channel": "flow-stage:applyAdoption",
+      "gui": "环节工作台 / 桌面权限确认",
+      "phase": "external",
+      "external": [
+        "flowStage.applyAdoption"
+      ],
+      "note": "原生对话框逐页核对原稿/试稿、版本与范围，默认拒绝；不自动继续"
+    },
+    "ipc.flowStage.inspectAdoption": {
+      "label": "环节试稿 · 查询修订",
+      "channel": "flow-stage:inspectAdoption",
+      "gui": "环节工作台 / 桌面权限确认",
+      "phase": "external",
+      "external": [
+        "flowStage.inspectAdoption"
+      ],
+      "note": "只读元数据；允许按授权的阶段定位未结回执"
+    },
+    "ipc.flowStage.recoverAdoption": {
+      "label": "环节试稿 · 恢复已决定的修订",
+      "channel": "flow-stage:recoverAdoption",
+      "gui": "环节工作台 / 桌面权限确认",
+      "phase": "external",
+      "external": [
+        "flowStage.recoverAdoption"
+      ],
+      "note": "不重做人工决定；不发模型请求"
+    },
+    "ipc.flowStage.cancelAdoption": {
+      "label": "环节试稿 · 取消或撤回未发布修订",
+      "channel": "flow-stage:cancelAdoption",
+      "gui": "环节工作台 / 桌面权限确认",
+      "phase": "external",
+      "external": [
+        "flowStage.cancelAdoption"
+      ],
+      "note": "已发布不可回滚，同一意图重放只读当前记录"
+    },
+    "ipc.flowStage.listRevisionHistory": {
+      "label": "环节试稿 · 核对已批准的历史正式稿",
+      "channel": "flow-stage:listRevisionHistory",
+      "gui": "环节工作台 / 历史正式版本",
+      "phase": "external",
+      "external": [
+        "flowStage.revisionHistory.list"
+      ],
+      "note": "仅同运行、阶段、原有权限下的版本元数据"
+    },
+    "ipc.flowStage.cloneRevisionHistory": {
+      "label": "环节试稿 · 从历史建立独立试稿",
+      "channel": "flow-stage:cloneRevisionHistory",
+      "gui": "环节工作台 / 历史正式版本",
+      "phase": "external",
+      "external": [
+        "flowStage.revisionHistory.clone"
+      ],
+      "note": "外部须本人核对历史稿；不改变正式稿，不执行，不继承新分支访问许可"
     }
   }
 }

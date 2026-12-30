@@ -15,7 +15,7 @@ function invalid(): never {
  */
 export function scopedExitRefs(run: CoordinationRun): AgentFlowAssetRef[] {
   const graph = run.config.graph
-  if (graph?.inputProtocol !== 'scoped-v2') return invalid()
+  if (graph?.inputProtocol !== 'scoped-v2' || run.stageRevision || run.stageRefreshRequired?.length) return invalid()
   const nodes = new Map(graph.nodes.map((node) => [node.nodeId, node]))
   const skipped = new Set(run.skippedNodeIds ?? [])
   const bodies = [...loopBodyInfo(graph).values()]

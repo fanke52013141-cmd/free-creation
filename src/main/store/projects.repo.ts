@@ -762,6 +762,43 @@ export function openProject(id: string): ProjectFile | null {
   return file
 }
 
+/** A revision acknowledgement is a publication proof, not a recovery read.
+ * Never reconcile SQLite from a promoted-but-uncommitted primary, accept a
+ * backup, or observe either side of an unfinished project batch as final.
+ * Ordinary openProject retains its independent user-facing recovery behavior.
+ */
+export function readStageRevisionProject(id: string): ProjectFile | null {
+  try {
+    const path = projectJsonPath(id)
+    const writing = (): boolean =>
+      existsSync(path + '.write-lock') || existsSync(path + '.batch-rollback')
+    if (writing()) return null
+    const meta = getProject(id)
+    if (!meta) return null
+    // Bypass the normal recovery/text cache; this must be the current primary.
+    const before = lstatSync(path)
+    if (!before.isFile()) return null
+    const file = JSON.parse(readFileSync(path, 'utf-8')) as ProjectFile
+    const after = lstatSync(path)
+    if (
+      !after.isFile() ||
+      before.ino !== after.ino ||
+      before.size !== after.size ||
+      before.mtimeMs !== after.mtimeMs ||
+      before.ctimeMs !== after.ctimeMs ||
+      !validSnapshot(file, id) ||
+      file.meta.graphVersion !== meta.graphVersion ||
+      getProject(id)?.graphVersion !== file.meta.graphVersion ||
+      writing()
+    )
+      return null
+    return file
+  } catch {
+    // Missing, unreadable, corrupt and in-progress primaries are not proof.
+    return null
+  }
+}
+
 /**
  * Destructive reference checks must not treat backup fallback as the latest graph.
  * Pending batch journals still expose the correct side of their transaction.

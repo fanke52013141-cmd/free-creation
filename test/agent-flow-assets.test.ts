@@ -64,6 +64,84 @@ function fixture(): {
   return { db, file, store, shape, input }
 }
 
+describe('D4 current output vs immutable history', () => {
+  const attachSavedTextNode = (f: ReturnType<typeof fixture>) => {
+    f.file.nodes = [{
+      id: f.input.nodeId, type: 'text', contractVersion: 1,
+      title: 'fixture', x: 0, y: 0, w: 340, h: 260, ports: [],
+      params: {}, content: { kind: 'text', text: 'v1' }, exec: { status: 'idle' },
+      meta: { source: 'input', createdAt: 0 }
+    }]
+  }
+  it('retained stale canvas has no live submission/preview/output while the exact historical receipt is readable', () => {
+    const f=fixture()
+    attachSavedTextNode(f)
+    const v1=f.store.submit(f.input)
+    expect(f.store.readSavedOutputs(f.file,f.input.nodeId)['out-text']).toEqual(v1.value)
+    f.db.prepare('INSERT INTO flow_coordination_runs VALUES (?,?,?,?)').run(
+      f.input.projectId,'shape:controller','run-a',JSON.stringify({
+        stageRefreshRequired:[f.input.nodeId]
+      }))
+    expect(f.store.readSavedOutputs(f.file,f.input.nodeId)).toEqual({})
+    expect(()=>f.store.previewSubmission({...f.input,submissionId:'preview-new'})).toThrow('ASSET_OUTPUT_UNAVAILABLE')
+    expect(()=>f.store.submit({...f.input,submissionId:'submit-new'})).toThrow('ASSET_OUTPUT_UNAVAILABLE')
+    expect(f.store.read(f.input.projectId,v1.ref.versionId)).toEqual(v1)
+    expect(f.store.readSubmission(f.input.projectId,f.input.submissionId)).toEqual(v1)
+    expect(f.store.list(f.input.projectId,f.input.nodeId,f.input.portId).map(v=>v.ref.versionId))
+      .toEqual([v1.ref.versionId])
+    expect(f.db.prepare('SELECT COUNT(*) AS n FROM flow_asset_versions').get()).toEqual({n:1})
+  })
+
+  it.each([false,true])('D4 provisional ref visibility follows exact phase, existingGate=%s',existingGate=>{
+    const f=fixture()
+    attachSavedTextNode(f)
+    const v1=f.store.submit(f.input)
+    f.shape.props.text='v2'
+    const v2=f.store.submit({...f.input,submissionId:'draft-fixed'})
+    const body=JSON.stringify({input:{nodeId:f.input.nodeId},oldRef:v1.ref,newRef:v2.ref,existingGate})
+    f.db.prepare(`INSERT INTO flow_stage_revisions(project_id,revision_id,run_id,stage_key,branch_id,phase,body_json)
+      VALUES (?,?,?,?,?,?,?)`).run(f.input.projectId,'revision-a','run-a',f.input.nodeId,'branch-a','decision_saved',body)
+    const current = ()=>f.store.list(f.input.projectId,f.input.nodeId,f.input.portId).map(v=>v.ref.versionId)
+    const readNew = ()=>f.store.read(f.input.projectId,v2.ref.versionId)
+    expect(f.store.read(f.input.projectId,v1.ref.versionId)).toEqual(v1)
+    if(existingGate){
+      expect(readNew()).toEqual(v2)
+      expect(current()).toEqual([v2.ref.versionId,v1.ref.versionId])
+    }else{
+      expect(readNew).toThrow('ASSET_VERSION_MISSING')
+      expect(current()).toEqual([v1.ref.versionId])
+      expect(()=>f.store.readSubmission(f.input.projectId,'draft-fixed')).toThrow('ASSET_VERSION_MISSING')
+    }
+
+    // A withdrawn candidate may never become current even when a caller retained the ID.
+    f.db.prepare("UPDATE flow_stage_revisions SET phase='withdrawn' WHERE revision_id=?").run('revision-a')
+    expect(readNew).toThrow('ASSET_VERSION_MISSING')
+    expect(current()).toEqual([v1.ref.versionId])
+    expect(f.store.read(f.input.projectId,v1.ref.versionId)).toEqual(v1)
+  })
+
+  it('a formally accepted version is fixed-readable before projection, but the canvas current view is blocked until ack',()=>{
+    const f=fixture()
+    attachSavedTextNode(f)
+    const v1=f.store.submit(f.input)
+    f.shape.props.text='v2'
+    const v2=f.store.submit({...f.input,submissionId:'fixed-new'})
+    const body=JSON.stringify({input:{nodeId:f.input.nodeId},oldRef:v1.ref,newRef:v2.ref})
+    f.db.prepare(`INSERT INTO flow_stage_revisions(project_id,revision_id,run_id,stage_key,branch_id,phase,body_json)
+      VALUES (?,?,?,?,?,?,?)`).run(f.input.projectId,'revision-a','run-a',f.input.nodeId,'branch-a','published',body)
+    // Simulate the canvas still showing the previous content until the trusted projection.
+    f.shape.props.text='v1'
+    expect(f.store.currentProjectionAvailable(f.input.projectId,f.input.nodeId)).toBe(false)
+    expect(f.store.readSavedOutputs(f.file,f.input.nodeId)).toEqual({})
+    expect(()=>f.store.submit({...f.input,submissionId:'wrong-current'})).toThrow('ASSET_OUTPUT_UNAVAILABLE')
+    expect(f.store.read(f.input.projectId,v1.ref.versionId)).toEqual(v1)
+    expect(f.store.read(f.input.projectId,v2.ref.versionId)).toEqual(v2)
+    f.shape.props.text='v2'
+    f.db.prepare("UPDATE flow_stage_revisions SET phase='projected' WHERE revision_id=?").run('revision-a')
+    expect(f.store.readSavedOutputs(f.file,f.input.nodeId)['out-text']).toEqual(v2.value)
+  })
+})
+
 describe('production immutable text/JSON asset versions', () => {
   it('SEC-05 cannot read an existing other project version even when node IDs are identical', () => {
     const f = fixture()

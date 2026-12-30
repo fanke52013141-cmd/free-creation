@@ -339,6 +339,7 @@ export class FlowCoordinatorHost {
     this.file(input)
     const run = this.store.latest(input.projectId, input.nodeId)
     if (!run || terminal(run)) return run ? this.view(run) : null
+    this.assertNoPendingStageRevision(run)
     run.paused = true
     this.store.save(run, false)
     return this.view(run)
@@ -351,6 +352,7 @@ export class FlowCoordinatorHost {
         run.taskId !== input.expectedTaskId || run.waitRevision !== input.expectedWaitRevision ||
         run.state !== input.expectedState)
       throw new AgentRuntimeError('RESUME_CONFLICT', 'dispatch-control')
+    this.assertNoPendingStageRevision(run)
     if (run.state === 'running' && !this.active.has(taskKey(run)))
       throw new AgentRuntimeError('AGENT_SESSION_LOST', 'dispatch-control')
     return run
@@ -373,6 +375,7 @@ export class FlowCoordinatorHost {
       (!controller || this.activeRequests.get(controller) !== input.expectedRequestId)
     ) return null
     if (!run || terminal(run)) return run ? this.view(run) : null
+    this.assertNoPendingStageRevision(run)
     const wasActive = !!controller
     run.state = 'cancelled'
     run.code = 'AGENT_CANCELLED'
@@ -701,6 +704,7 @@ export class FlowCoordinatorHost {
     const input = FlowAgentRunSchema.parse(raw)
     this.file(input)
     let run = this.store.latest(input.projectId, input.nodeId)
+    if(run){this.assertNoPendingStageRevision(run);if(run.stageRefreshRequired?.length)throw new AgentRuntimeError('FLOW_STAGE_REVISION_BUSY','stage-revision')}
     if (input.action === 'reconcile' || input.action === 'restore') return this.recover(input)
     if (input.action === 'start') {
       // A retry can refer to any earlier run, even while the next run is occupied.
@@ -2199,7 +2203,7 @@ export class FlowCoordinatorHost {
     const delivered = new Set(facts.deliveries.map((delivery) => delivery.nodeId))
     const executionSkipped = new Set<string>()
     for (const child of run.children) {
-      if (child.state !== 'skipped' || (child.round ?? 1) !== roundFor(child.nodeId)) continue
+      if (run.stageRefreshRequired?.includes(child.nodeId)||child.state !== 'skipped' || (child.round ?? 1) !== roundFor(child.nodeId)) continue
       if (!this.verifiedExecutionSkip(run, child))
         throw new AgentRuntimeError('FLOW_TASK_CHECKPOINT_UNCONFIRMED', 'graph-route')
       executionSkipped.add(child.nodeId)
@@ -2832,7 +2836,7 @@ export class FlowCoordinatorHost {
     const roundFor = scope && this.graphRoundFor(run, scope.bodies, scope.loopIterations)
     const latestByNode = new Map<string, (typeof run.children)[number]>()
     for (const child of run.children) {
-      if (child.state !== 'completed' || (roundFor && (child.round ?? 1) !== roundFor(child.nodeId))) continue
+      if (run.stageRefreshRequired?.includes(child.nodeId)||child.state !== 'completed' || (roundFor && (child.round ?? 1) !== roundFor(child.nodeId))) continue
       latestByNode.set(child.nodeId, child)
     }
     const deliveries: StageDeliveryFact[] = []
@@ -2861,6 +2865,7 @@ export class FlowCoordinatorHost {
     // 下游受控节点据此放行；驳回/待审不交付，下游边不触发。返工由 reviews.step 控制。
     const effectiveReviews: StageEntryFacts['reviews'] = []
     for (const review of run.reviews ?? []) {
+      if(run.stageRefreshRequired?.includes(review.nodeId))continue
       if (review.state !== 'passed') {
         effectiveReviews.push({nodeId: review.nodeId, state: review.state})
         continue
@@ -2891,7 +2896,7 @@ export class FlowCoordinatorHost {
     const deliveries: StageDeliveryFact[] = []
     for (const child of run.children) {
       const stage = stageByNode.get(child.nodeId)
-      if (!stage || child.state !== 'completed') continue
+      if (!stage || run.stageRefreshRequired?.includes(child.nodeId) || child.state !== 'completed') continue
       const versions = this.assets.resolveInputs(run.projectId, child.outputs)
       deliveries.push({
         stageKey: stage.stageKey,
@@ -2907,7 +2912,7 @@ export class FlowCoordinatorHost {
     }
     return {
       deliveries,
-      reviews: (run.reviews ?? []).map((review) => ({ nodeId: review.nodeId, state: review.state }))
+      reviews: (run.reviews ?? []).filter(review=>!run.stageRefreshRequired?.includes(review.nodeId)).map((review) => ({ nodeId: review.nodeId, state: review.state }))
     }
   }
 
@@ -2972,7 +2977,7 @@ export class FlowCoordinatorHost {
     const reviewsPassed = !(run.reviews ?? []).some((review) => review.state !== 'passed')
     for (const child of run.children) {
       const stage = stageByNode.get(child.nodeId)
-      if (!stage || child.state !== 'completed' || !child.outputs.length) continue
+      if (!stage||child.state!=='completed'||!child.outputs.length||run.children.findLast(x=>x.nodeId===child.nodeId)?.taskId!==child.taskId||run.stageRefreshRequired?.includes(child.nodeId)) continue
       if (run.config.graph?.nodes.some((node) => node.nodeId === child.nodeId && node.professional) &&
           !child.professionalDelivery) continue
       if (records.some((record) => record.taskId === child.taskId && !record.stale)) continue
@@ -3052,6 +3057,67 @@ export class FlowCoordinatorHost {
     }
   }
 
+  /** Read-only adoption assessment. Never call legacy rework, record deliveries, or dispatch. */
+  stageRevisionPlan(run:CoordinationRun,nodeId:string,newTaskId:string,existingGate:boolean):{
+    affected:string[];retained:string[];plan?:HostedEffectiveInputPlanReceipt
+  } {
+    this.assertNoPendingStageRevision(run)
+    const file=this.check(run),graph=run.config.graph,stage=graph?.nodes.find(n=>n.nodeId===nodeId)
+    if(!graph||graph.inputProtocol!=='scoped-v2'||run.config.executionMode!=='graph'||!stage||stage.kind!=='agent'||!stage.professional||stage.professional.approval!=='human'||stage.piSkillMethod||graph.exits.includes(nodeId)||run.stageRevision||this.active.has(taskKey(run)))
+      throw new AgentRuntimeError('FLOW_STAGE_REVISION_UNSUPPORTED','stage-revision')
+    if(this.store.latest(run.projectId,run.nodeId)?.taskId!==run.taskId||(existingGate?run.state!=='waiting':!['completed','waiting'].includes(run.state)&&!(run.state==='blocked'&&run.code==='FLOW_STAGE_REFRESH_REQUIRED'&&run.stageRefreshRequired?.length)))throw new AgentRuntimeError('FLOW_STAGE_REVISION_CONFLICT','stage-revision')
+    const child=run.children.findLast(c=>c.nodeId===nodeId)
+    if(!child||(existingGate?child.state!=='waiting':child.state!=='completed'))throw new AgentRuntimeError('FLOW_STAGE_REVISION_UNVERIFIED','stage-revision')
+    if(run.children.some(c=>!['completed','failed','cancelled','skipped'].includes(c.state)&&!(existingGate&&c.taskId===child.taskId)))throw new AgentRuntimeError('FLOW_STAGE_REVISION_BUSY','stage-revision')
+    this.assertRevisionCommandsKnown(run)
+    for(const id of run.scopeIds){const owner=this.store.owner(run.projectId,id);if(owner&&owner!==run.taskId||existingGate&&owner!==run.taskId)throw new AgentRuntimeError('FLOW_CONTROL_OCCUPIED','stage-revision')}
+    const scope=this.reworkTargets(run,nodeId);if(!scope)throw new AgentRuntimeError('FLOW_STAGE_REVISION_UNSUPPORTED','stage-revision')
+    const business=flowBusinessGraph(graph),affected=scope.affected.map(x=>x.nodeId).filter(id=>id!==nodeId&&business.nodes.some(n=>n.nodeId===id))
+    // Current text/JSON slice excludes loop dependencies and own AI-review; never guess approval.
+    if([...loopBodyInfo(graph).values()].some(x=>x.body.has(nodeId)||affected.some(id=>x.body.has(id)))||stage.loop||run.reviews?.some(x=>x.responsibleNodeId===nodeId))throw new AgentRuntimeError('FLOW_STAGE_REVISION_UNSUPPORTED','stage-revision')
+    const retained=business.nodes.map(n=>n.nodeId).filter(id=>id!==nodeId&&!affected.includes(id))
+    const blocker=reworkBudgetBlock(run,affected.length+1,Date.now())
+    if(blocker||(run.revisionOrdinal??0)>=10)throw new AgentRuntimeError(blocker??'FLOW_REWORK_BUDGET_EXHAUSTED','stage-revision')
+    if(existingGate)return {affected,retained}
+    const iterations=run.loopIterations??{},bodies=loopBodyInfo(business)
+    const {facts,delivered,executionSkipped}=this.graphRoutingSnapshot(run,bodies,iterations)
+    const {edgeState}=flowRouteState(business,facts,delivered,iterations,this.requiredGraphInput(file,business),executionSkipped)
+    const plan=this.compileScopedStage(run,file,stage,newTaskId,edgeState,child.round)
+    if(plan.receipt.blocking)throw new AgentRuntimeError('FLOW_STAGE_REVISION_INPUT_CHANGED','stage-revision')
+    return {affected,retained,plan}
+  }
+  assertRevisionCommandsKnown(run:CoordinationRun):void {
+    const stmt=this.db.prepare("SELECT 1 FROM flow_commands WHERE project_id=? AND task_id=? AND state IN ('pending','unknown') LIMIT 1")
+    if([run.taskId,...run.children.map(c=>c.taskId)].some(id=>stmt.get(run.projectId,id)))throw new AgentRuntimeError('FLOW_COMMAND_OUTCOME_UNKNOWN','stage-revision')
+  }
+  /** A reoccupies legal scope and compiles a new, exact task plan; existing formal refs stay live. */
+  prepareStageRevision(run:CoordinationRun,nodeId:string,taskId:string,revisionId:string,baseRef:AgentFlowAssetRef,baseDigest:string,expectedPlanHash:string):AgentTaskSnapshot {
+    if(!this.db.inTransaction)throw new AgentRuntimeError('FLOW_STAGE_REVISION_UNSUPPORTED','stage-revision')
+    const assessed=this.stageRevisionPlan(run,nodeId,taskId,false)
+    if(!assessed.plan||assessed.plan.hash!==expectedPlanHash)throw new AgentRuntimeError('FLOW_STAGE_REVISION_INPUT_CHANGED','stage-revision')
+    const old=run.children.findLast(c=>c.nodeId===nodeId)!,node=run.config.graph!.nodes.find(n=>n.nodeId===nodeId)!,round=(old.stageRevisionRound??1)+1
+    this.store.reoccupy(run,run.scopeIds)
+    const candidate=this.specialists.describeScopedAssignment({projectId:run.projectId,nodeId,requestId:taskId,traceId:run.traceId,spanId:run.spanId,action:'start'}, {coordinatorTaskId:run.taskId,plan:assessed.plan,requestBudgetBytes:node.scopedInputs!.requestBudgetBytes,observations:node.scopedInputs!.observations})
+    this.bindAssignmentHumanGate(run,candidate)
+    if(!candidate.humanGatePolicy?.allowed.includes('edit'))throw new AgentRuntimeError('HUMAN_DECISION_NOT_ALLOWED','stage-revision')
+    candidate.humanGatePolicy={allowed:['edit']}
+    candidate.revisionOf={revisionId,oldTaskId:old.taskId,round,baseRef,baseDigest}
+    const envelope=this.professional.prepare(node,candidate,run.nodeId)
+    run.children.push({nodeId,taskId,goal:old.goal,completion:old.completion,inputs:candidate.directInputs,state:'waiting',outputs:[],round:old.round,stageRevisionRound:round,effectiveInputPlan:assessed.plan,executionEnvelope:envelope,publicationInputEdges:old.publicationInputEdges})
+    run.stageRevision={revisionId,oldTaskId:old.taskId,newTaskId:taskId};run.revisionOrdinal=(run.revisionOrdinal??0)+1
+    run.state='waiting';run.waitRevision++
+    // Durable state event only: no renderer publication in transaction A.
+    this.store.event(run,`stage-revision:${revisionId}:A`,'flow.rework',run.revision,'system')
+    return candidate
+  }
+  submitWorkspaceEdit(input:import('../../shared/agent-flow/desktop-tasks').FlowAgentCollaboration):FlowAgentReply['refs']{
+    return this.specialists.submitStageRevisionEdit(input)
+  }
+  async publishStageRevision(grant:AgentPublication):Promise<void>{await this.publish(grant,AbortSignal.timeout(30000))}
+  private assertNoPendingStageRevision(run:CoordinationRun):void {
+    if(run.stageRevision||this.db.prepare("SELECT 1 FROM flow_stage_revisions WHERE project_id=? AND run_id=? AND phase='published'").get(run.projectId,run.taskId))throw new AgentRuntimeError('FLOW_STAGE_REVISION_BUSY','stage-revision')
+  }
+
   previewStageRework(input: Identity, stageKey: string): FlowStageReworkImpact | null {
     const run = this.store.latest(input.projectId, input.nodeId)
     if (!run) return null
@@ -3127,6 +3193,7 @@ export class FlowCoordinatorHost {
     const impact = this.previewStageRework(input, stageKey)
     if (!run || !impact)
       throw new AgentRuntimeError('FLOW_STAGE_REWORK_UNSUPPORTED', 'rework')
+    this.assertNoPendingStageRevision(run)
     if (!impact.canRework)
       throw new AgentRuntimeError(impact.blockedReason ?? 'FLOW_STAGE_REWORK_BUSY', 'rework')
     this.check(run)

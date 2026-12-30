@@ -28,11 +28,24 @@ const actions = [
   'revokeDiscussion',
   'requestAccess',
   'revokeAccess',
-  'feature'
+  'feature',
+  'previewAdoption',
+  'applyAdoption',
+  'inspectAdoption',
+  'recoverAdoption',
+  'cancelAdoption',
+  'listRevisionHistory',
+  'cloneRevisionHistory'
 ] as const
 describe('Stage workspace public transport registration on the same runtime registry as CLI and MCP', () => {
   it.each(actions)('publishes flowStage.%s as an explicit strict operation', (name) => {
-    const id = ('flowStage.' + name) as AccessOperationId
+    const id = (
+      name === 'listRevisionHistory'
+        ? 'flowStage.revisionHistory.list'
+        : name === 'cloneRevisionHistory'
+          ? 'flowStage.revisionHistory.clone'
+          : 'flowStage.' + name
+    ) as AccessOperationId
     expect(Object.hasOwn(ACCESS_OPERATIONS, id)).toBe(true)
     expect(operationSpec(id).input.safeParse({ ...target, humanConfirmed: true }).success).toBe(
       false

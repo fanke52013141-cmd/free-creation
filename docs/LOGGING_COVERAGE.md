@@ -1823,3 +1823,6 @@ V2 重试：同一 AI 处理意图复用本地请求关联号；允许的退避�
 外部调用沿用 agent.access.started/completed/failed/rejected/unknown，记录 operation、trace、阶段及稳定错误码；外部源码守卫先验请求主体。
 受控保存使用 workspace.stage.*，讨论与模型授权使用 workspace.discussion.*，临时外部授权和撤销使用 workspace.access.*；三类均发 started 和唯一终态。原始输入、草稿、回复、连接信息、文件路径、授权签名和密钥不得进入日志或通用外部回执。
 GUI/CLI/MCP 的授权拒绝都不能产生模型调用；浏览器替身不是原生验收。说明见 [stage-workspace](local-agent-access/stage-workspace.md)。
+
+D4 正式稿采用：GUI IPC、CLI 和 MCP 复用主进程同一个处理器；五个动作有 workspace.adoption.started 与 completed/failed 终态，含操作、入口、阶段、耗时和受限业务码，不含修订正文、原始素材路径、许可、输入、输出或密钥。提交、发布与投影是不同事实，不能由运行开始日志推断已发布。
+历史正式稿清单与独立复制分别按 workspace.revision_history.started 及 completed/failed 记录；日志不含历史正文，复制成功不代表采用或执行。

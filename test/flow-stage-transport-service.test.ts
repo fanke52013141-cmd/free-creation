@@ -22,7 +22,10 @@ vi.mock('electron', () => ({
   BrowserWindow: {}
 }))
 import { closeDb, getDb, getDataDir, setSetting } from '../src/main/store/db'
-import { createProject, saveProject } from '../src/main/store/projects.repo'
+import { FlowAgentDesktopHost } from '../src/main/agent-flow/desktop-host'
+import { FlowCoordinatorHost } from '../src/main/agent-flow/coordinator-host'
+import { FlowCommandLedger } from '../src/main/agent-flow/command-ledger'
+import { createProject, openProject, saveProject } from '../src/main/store/projects.repo'
 import { registerStageWorkspacesIpc } from '../src/main/ipc/stage-workspaces.ipc'
 import { LocalAccessService } from '../src/main/agent-access/service'
 import { setGatewayEventSink } from '../src/main/diagnostics/gateway-events'
@@ -334,4 +337,74 @@ describe('L2 actual typed desktop handler + authenticated LocalAccessService + d
     ])
       expect(receipts).not.toContain(needle)
   })
+})
+
+it('actual three entry adapters decline adoption in a preparation-only project, with no formal writes or approvals', async () => {
+  const never = vi.fn(async () => {
+    throw Error('no provider or projection')
+  })
+  const db = getDb(),
+    isActive = (id: string) => id === active
+  const desktop = { ledger: new FlowCommandLedger(db, openProject), isActive, deliver: never }
+  const main = new FlowAgentDesktopHost(db, openProject, desktop, never)
+  const coordinator = new FlowCoordinatorHost(db, openProject, isActive, main, never, never)
+  main.setCoordinator(coordinator)
+  registerStageWorkspacesIpc(() => win as unknown as BrowserWindow, isActive, coordinator)
+  setSetting(stageWorkspaceFlagKey(p), 'true')
+  const open = await gui('open', t()),
+    scope = { ...t(), branchId: open.data.branchId }
+  const v = await gui('save', {
+    ...scope,
+    expectedRevision: 0,
+    operationId: 'synth',
+    patch: { draft: 'DRAFT_ONLY' }
+  })
+  expect(v.ok).toBe(true)
+  const input = {
+      ...scope,
+      expectedRevision: v.data.revision,
+      baseVersionId: 'not-a-preparation-result'
+    },
+    ticket = key()
+  expect(await gui('previewAdoption', { ...input, operationId: ticket })).toMatchObject({
+    ok: false,
+    error: { code: 'FLOW_STAGE_REVISION_UNSUPPORTED' }
+  })
+  for (const [actor, client] of [
+    [cli, 'cli'],
+    [mcp, 'mcp']
+  ] as const) {
+    expect(await x('previewAdoption', input, actor, client, key())).toMatchObject({
+      error: { code: 'WORKSPACE_FORBIDDEN' }
+    })
+    expect(
+      await x(
+        'applyAdoption',
+        { projectId: p, revisionId: ticket, humanConfirmed: true },
+        actor,
+        client,
+        key()
+      )
+    ).toMatchObject({ error: { code: 'INVALID_INPUT' } })
+    expect(
+      await x('inspectAdoption', { projectId: p, revisionId: ticket }, actor, client)
+    ).toMatchObject({ error: { code: 'WORKSPACE_FORBIDDEN' } })
+  }
+  expect(fx.dialogs).toBe(0)
+  fx.confirm = true // fixture approves temporary branch edit only; no production human decision or model.
+  expect(
+    await x(
+      'requestAccess',
+      { ...scope, expectedRevision: v.data.revision, access: 'edit' },
+      cli,
+      'cli',
+      key()
+    )
+  ).toMatchObject({ status: 'completed' })
+  expect(
+    await x('previewAdoption', { ...input, includeBody: true }, cli, 'cli', key())
+  ).toMatchObject({ error: { code: 'FLOW_STAGE_REVISION_UNSUPPORTED' } })
+  expect(fx.dialogs).toBe(1)
+  expect(db.prepare('SELECT COUNT(*) AS n FROM flow_stage_revisions').get()).toEqual({ n: 0 })
+  expect(never).not.toHaveBeenCalled()
 })

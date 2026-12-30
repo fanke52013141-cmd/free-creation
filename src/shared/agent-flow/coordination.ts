@@ -157,6 +157,7 @@ export interface StageContextPreview {
   blocking: boolean
 }
 export interface AgentPublication {
+  stageRevision?: import('./stage-revision-projection').StageRevisionProjection
   /** Main-issued, receiver-specific route frozen when this child was admitted. */
   inputEdges?: import('../types').CanvasEdge[]
   kind?: 'review'

@@ -31,6 +31,8 @@ export interface StageWorkspacePrincipal {
 }
 export interface StageWorkspaceHostDeps {
   readProject: (projectId: string) => ProjectFile | null
+  /** Main-only stricter authority for D4; not a public scope override. */
+  readRevisionProject?: (projectId: string) => ProjectFile | null
   isActive: (projectId: string) => boolean
   authorize: (
     p: StageWorkspacePrincipal,
@@ -77,17 +79,12 @@ export class StageWorkspaceHost {
     this.runs = new CoordinationStore(db)
     this.store = new StageWorkspaceStore(db, deps.pendingAdoption)
   }
-  /** Main-only for the D2 sender; no scope, role, plan/digest or permission snapshot is taken from the wire. */
-  resolve(
-    target: WorkspaceTarget,
-    p: StageWorkspacePrincipal,
-    action: Action | 'context' | 'discuss',
-    branchId: string | null = null
-  ): { binding: WorkspaceBinding; access: WorkspaceAccess } {
+  private resolveBinding(target:WorkspaceTarget,revision=false):WorkspaceBinding {
     const t = WorkspaceTargetSchema.parse(target)
     if (!isStageWorkspaceEnabled(this.db, t.projectId)) deny('WORKSPACE_DISABLED')
     if (!this.deps.isActive(t.projectId)) deny('FLOW_PROJECT_INACTIVE')
-    const file = this.deps.readProject(t.projectId)
+    const reader = revision ? this.deps.readRevisionProject ?? this.deps.readProject : this.deps.readProject
+    const file = reader(t.projectId)
     if (!file || file.meta.id !== t.projectId) deny('WORKSPACE_NOT_FOUND')
     const nodes = (
       file.tldrawSnapshot as {
@@ -146,7 +143,8 @@ export class StageWorkspaceHost {
         'sha256:' + run.scopeRevision
       )
         deny('WORKSPACE_BINDING_CHANGED')
-      const child = run.children.findLast((c) => c.nodeId === t.nodeId)
+      const pending=run.stageRevision
+      const child=(pending?run.children.find(c=>c.nodeId===t.nodeId&&c.taskId===pending.oldTaskId):undefined)??run.children.findLast(c=>c.nodeId===t.nodeId)
       if (!child) deny('WORKSPACE_STAGE_NOT_STARTED')
       const delivery = run.stageDeliveries?.findLast(
         (d) =>
@@ -163,7 +161,7 @@ export class StageWorkspaceHost {
           kind: 'run',
           runId: run.taskId,
           taskId: child.taskId,
-          round: child.round ?? 1,
+          round: child.stageRevisionRound ?? child.round ?? 1,
           definitionRevision: delivery?.definitionRevision ?? 'sha256:' + run.scopeRevision,
           planId: child.effectiveInputPlan?.hash ?? null,
           baseRef: refs.length ? canonicalFlowJson(refs) : null,
@@ -171,6 +169,26 @@ export class StageWorkspaceHost {
         }
       }
     }
+    return binding
+  }
+  /** Main-only for D2 and D4; scope is reconstructed from the saved canvas/run. */
+  resolve(target:WorkspaceTarget,p:StageWorkspacePrincipal,action:Action|'context'|'discuss',branchId:string|null=null,revision=false):{binding:WorkspaceBinding;access:WorkspaceAccess} {
+    return this.authorizeBinding(this.resolveBinding(target,revision),p,action,branchId)
+  }
+  /** Main-only receipt recovery after B: the exact old branch grant does not become a new
+   * workspace grant merely because the authoritative task/version changed. Current graph/run
+   * must still match; the original persisted binding is used solely for the receipt. */
+  resolveRevisionReceipt(target:WorkspaceTarget,original:WorkspaceBinding,p:StageWorkspacePrincipal,branchId:string):{binding:WorkspaceBinding;access:WorkspaceAccess} {
+    const current=this.resolveBinding(target,true)
+    if(current.identity.kind!=='run'||original.identity.kind!=='run'||current.projectId!==original.projectId||current.nodeId!==original.nodeId||current.coordinatorId!==original.coordinatorId||current.stageKey!==original.stageKey||current.identity.runId!==original.identity.runId||current.identity.definitionRevision!==original.identity.definitionRevision)
+      return deny('WORKSPACE_BINDING_CHANGED')
+    if(this.runs.latest(current.projectId,current.coordinatorId)?.taskId!==current.identity.runId)return deny('WORKSPACE_BINDING_CHANGED')
+    const r=this.authorizeBinding(original,p,'save',branchId)
+    // This exact old branch is a real persisted branch, never an implicit new one.
+    this.store.get(original,r.access,branchId)
+    return r
+  }
+  private authorizeBinding(binding:WorkspaceBinding,p:StageWorkspacePrincipal,action:Action|'context'|'discuss',branchId:string|null):{binding:WorkspaceBinding;access:WorkspaceAccess} {
     const access = this.deps.authorize(p, binding, action, branchId)
     if (!access || !p.id || access.principalId !== p.id) deny('WORKSPACE_FORBIDDEN')
     // An external client cannot turn a branch-specific grant into a list or implicit open of its siblings.

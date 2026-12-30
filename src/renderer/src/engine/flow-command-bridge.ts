@@ -25,6 +25,7 @@ import { useAppStore } from '../stores/app'
 import { DiagnosticsProducer, newProducerId, newTraceId, newSpanId } from '@shared/observability'
 import { emitDiagnosticsEvent } from './diagnosticsReporter'
 import type { AgentPublication } from '@shared/agent-flow/coordination'
+import { prepareRevisionProjection } from '@shared/agent-flow/stage-revision-projection'
 
 const producer = new DiagnosticsProducer({
   process: 'renderer',
@@ -106,6 +107,20 @@ export async function publishFlowAgent(editor: Editor, grant: AgentPublication |
         assertActiveProject(editor, grant.projectId)
       }
       // Normal output validation and materialization, with no second host or model admission.
+      await ensureCanvasSaved(grant.projectId)
+      return
+    }
+    if(grant.stageRevision){
+      const task=data(await window.api.inspectFlowAgent({projectId:grant.projectId,nodeId:grant.nodeId}))
+      // Recheck current canvas and scope after the asynchronous inspection. Then use the
+      // exact live shape and CAS synchronously; never run the ordinary node executor.
+      assertActiveProject(editor,grant.projectId)
+      if(!task||task.taskId!==grant.taskId||currentIntent(editor,file)!==canonicalFlowJson(semanticProjectPayload(file)))throw Error('FLOW_REVISION_CONFLICT')
+      const shape=editor.getShape<NodeCardShape>(grant.nodeId as TLShapeId)
+      if(!shape||shape.props.nodeType!=='agent')throw Error('FLOW_NODE_MISSING')
+      const prepared=prepareRevisionProjection(shape.meta,task,grant.stageRevision)
+      if(prepared.state==='conflict')throw Error('FLOW_STAGE_REVISION_PROJECTION_CONFLICT')
+      if(prepared.state==='apply')editor.updateShape({id:shape.id,type:'node-card',meta:{...shape.meta,...prepared.patch} as NodeCardShape['meta']})
       await ensureCanvasSaved(grant.projectId)
       return
     }

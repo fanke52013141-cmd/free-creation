@@ -7,6 +7,45 @@ type Group = Record<string, AccessOperationSpec>
 const read = { effect: 'read', idempotent: true, destructive: false, cost: 'none' } as const
 const write = { effect: 'write', idempotent: false, destructive: false, cost: 'none' } as const
 export const STAGE_OPERATIONS = {
+  'flowStage.revisionHistory.list': {
+    ...read,
+    input: inputs.listRevisionHistory,
+    description: '仅读取同项目本次运行此阶段、已核实历史正式版本的清单。'
+  },
+  'flowStage.revisionHistory.clone': {
+    ...write,
+    interactive: true,
+    input: inputs.cloneRevisionHistory,
+    description:
+      '请求从已核实正式历史版本建立独立试稿，需本机确认；不采用、不运行、不继承新分支访问。'
+  },
+  'flowStage.previewAdoption': {
+    ...write,
+    input: inputs.previewAdoption,
+    description:
+      '申请当前试稿与原正式版本的预览凭据；不写正式结果。如获准且明确指定 includeBody 才展示完整差异。'
+  },
+  'flowStage.applyAdoption': {
+    ...write,
+    interactive: true,
+    input: inputs.applyAdoption,
+    description: '申请桌面本人核对精确版本、差异和影响并决定是否采用，不自动运行下游。'
+  },
+  'flowStage.inspectAdoption': {
+    ...read,
+    input: inputs.inspectAdoption,
+    description: '查询精确修订回执或同阶段未结决定的元数据，不执行、确认或恢复。'
+  },
+  'flowStage.recoverAdoption': {
+    ...write,
+    input: inputs.recoverAdoption,
+    description: '按持久决定核对及恢复修订，绝不发起新的人为批准或模型请求。'
+  },
+  'flowStage.cancelAdoption': {
+    ...write,
+    input: inputs.cancelAdoption,
+    description: '取消尚未采用的预览或撤回允许撤销的未发布决定；不删除已发布结果。'
+  },
   'flowStage.feature': {
     ...read,
     input: inputs.feature,
@@ -87,6 +126,13 @@ export const STAGE_OPERATIONS = {
   }
 } as const satisfies Group
 export const STAGE_OUTPUTS = {
+  'flowStage.revisionHistory.list': StageOutputs.listRevisionHistory,
+  'flowStage.revisionHistory.clone': StageOutputs.cloneRevisionHistory,
+  'flowStage.previewAdoption': StageOutputs.previewAdoption,
+  'flowStage.applyAdoption': StageOutputs.applyAdoption,
+  'flowStage.inspectAdoption': StageOutputs.inspectAdoption,
+  'flowStage.recoverAdoption': StageOutputs.recoverAdoption,
+  'flowStage.cancelAdoption': StageOutputs.cancelAdoption,
   'flowStage.feature': StageOutputs.feature,
   'flowStage.list': StageOutputs.list,
   'flowStage.get': StageOutputs.get,

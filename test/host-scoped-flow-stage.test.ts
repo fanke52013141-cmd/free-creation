@@ -54,7 +54,7 @@ function fixture(port = 'out-text', multiple = false, stale = false) {
     children: [{ nodeId: 'expert', taskId: 'approved-task', state: 'completed', outputs: refs }]
   } as unknown as CoordinationRun
   return {
-    ref, submit, resolve,
+    ref, submit, resolve, run,
     build: () => compileHostedGraphStage({
       run, file, stage, taskId: 'final-task',
       edgeSatisfied: () => true, requiredPort: () => true, assets: { resolveInputs: resolve, submit } as unknown as FlowAssetStore
@@ -78,6 +78,14 @@ describe('scoped Agent output binds logical port to exact original physical vers
   it('refuses a multi-result logical output as ambiguous instead of choosing/copying a version', () => {
     const f = fixture('out-json', true)
     expect(f.build).toThrow('FLOW_SCOPED_OUTPUT_BINDING_AMBIGUOUS')
+    expect(f.submit).not.toHaveBeenCalled()
+  })
+
+  it('refuses retained historical source on an otherwise valid scoped edge before resolving it', () => {
+    const f = fixture()
+    f.run.stageRefreshRequired = ['expert']
+    expect(f.build).toThrow('AGENT_EFFECTIVE_INPUT_BLOCKED')
+    expect(f.resolve).not.toHaveBeenCalled()
     expect(f.submit).not.toHaveBeenCalled()
   })
 

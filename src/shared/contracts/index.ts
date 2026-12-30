@@ -63,6 +63,13 @@ export const IPC = {
     requestAccess: 'flow-stage:requestAccess',
     revokeAccess: 'flow-stage:revokeAccess',
     feature: 'flow-stage:feature',
+    listRevisionHistory: 'flow-stage:listRevisionHistory',
+    cloneRevisionHistory: 'flow-stage:cloneRevisionHistory',
+    previewAdoption: 'flow-stage:previewAdoption',
+    applyAdoption: 'flow-stage:applyAdoption',
+    inspectAdoption: 'flow-stage:inspectAdoption',
+    recoverAdoption: 'flow-stage:recoverAdoption',
+    cancelAdoption: 'flow-stage:cancelAdoption',
   },
   piCapabilities: { manage: 'pi-capabilities:manage' },
   skillLibrary: {

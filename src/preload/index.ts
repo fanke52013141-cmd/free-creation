@@ -162,6 +162,13 @@ const api = {
   flowStageRequestAccess:(input:StageInput<'requestAccess'>):Promise<IpcEnvelope<StageResult<'requestAccess'>> >=>ipcRenderer.invoke(IPC.flowStage.requestAccess,input),
   flowStageRevokeAccess:(input:StageInput<'revokeAccess'>):Promise<IpcEnvelope<StageResult<'revokeAccess'>> >=>ipcRenderer.invoke(IPC.flowStage.revokeAccess,input),
   flowStageFeature:(input:StageInput<'feature'>):Promise<IpcEnvelope<StageResult<'feature'>> >=>ipcRenderer.invoke(IPC.flowStage.feature,input),
+  flowStageListRevisionHistory:(input:StageInput<'listRevisionHistory'>):Promise<IpcEnvelope<StageResult<'listRevisionHistory'>> >=>ipcRenderer.invoke(IPC.flowStage.listRevisionHistory,input),
+  flowStageCloneRevisionHistory:(input:StageInput<'cloneRevisionHistory'>):Promise<IpcEnvelope<StageResult<'cloneRevisionHistory'>> >=>ipcRenderer.invoke(IPC.flowStage.cloneRevisionHistory,input),
+  flowStagePreviewAdoption:(input:StageInput<'previewAdoption'>):Promise<IpcEnvelope<StageResult<'previewAdoption'>> >=>ipcRenderer.invoke(IPC.flowStage.previewAdoption,input),
+  flowStageApplyAdoption:(input:StageInput<'applyAdoption'>):Promise<IpcEnvelope<StageResult<'applyAdoption'>> >=>ipcRenderer.invoke(IPC.flowStage.applyAdoption,input),
+  flowStageInspectAdoption:(input:StageInput<'inspectAdoption'>):Promise<IpcEnvelope<StageResult<'inspectAdoption'>> >=>ipcRenderer.invoke(IPC.flowStage.inspectAdoption,input),
+  flowStageRecoverAdoption:(input:StageInput<'recoverAdoption'>):Promise<IpcEnvelope<StageResult<'recoverAdoption'>> >=>ipcRenderer.invoke(IPC.flowStage.recoverAdoption,input),
+  flowStageCancelAdoption:(input:StageInput<'cancelAdoption'>):Promise<IpcEnvelope<StageResult<'cancelAdoption'>> >=>ipcRenderer.invoke(IPC.flowStage.cancelAdoption,input),
 
   onLocalAgentDesktopRequest: (cb: (request: DesktopRequest) => void): (() => void) => {
     const listener = (_event: unknown, raw: unknown): void => {

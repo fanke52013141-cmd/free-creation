@@ -91,6 +91,8 @@ export interface CoordinationRun extends CoordinationTiming {
     /** BL-21：可信 continue 已采用该 task 的固定交付；随运行持久化并供下游条件/审计读取。 */
     humanDecided?: boolean
     round?: number
+    /** Manual revision attempt, separate from graph loop and review budgets. */
+    stageRevisionRound?: number
     contextManifest?: import('../../shared/agent-flow/stage-contracts').ContextManifest
     effectiveInputPlan?: import('../../shared/agent-flow/host-effective-input-contract').HostedEffectiveInputPlanReceipt
     piSkillTaskPin?: import('../../shared/agent-flow/flow-pi-skill').FlowPiSkillTaskPin
@@ -112,6 +114,10 @@ export interface CoordinationRun extends CoordinationTiming {
   recovery?: { reasons: string[]; canRestore: boolean }
   /** AF-05：阶段交付验收记录（按阶段身份索引；返工后下游标 stale）。 */
   stageDeliveries?: import('../../shared/agent-flow/stage-contracts').StageDeliveryRecord[]
+  /** Durable revision operation. Ordinary scheduler must never consume it. */
+  stageRevision?: { revisionId: string; oldTaskId: string; newTaskId: string }
+  stageRefreshRequired?: string[]
+  revisionOrdinal?: number
   /** AF-05：局部返工轮次（用于派生新子任务身份，旧历史不改写）。 */
   reworkRound?: number
   /** AF-05：返工保留的旧交付历史（只读事实）。 */

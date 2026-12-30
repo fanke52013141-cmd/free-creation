@@ -32,6 +32,9 @@ import { StageConversation } from './StageConversation'
 import { StageInputScope } from './StageInputScope'
 import { StageDiscussionGrant } from './StageDiscussionGrant'
 import { StageDraftPane } from './StageDraftPane'
+import { StageRevisionHistory } from './StageRevisionHistory'
+import { StageRevisionPanel } from './StageRevisionPanel'
+import { stageRevisionApi, stageHistoryApi, type RevisionBase } from './stage-revision-client'
 import './stage-workspace.css'
 
 import type { StageViewMemory, StageTab as Tab } from './stage-view-memory'
@@ -46,6 +49,10 @@ export interface PanelProps {
   controlRef: RefObject<WorkspaceNavigation | null>
   formal: ReactNode
   fixed: ReactNode
+  adoptionBase?: RevisionBase
+  stageNames?: Record<string, string>
+  onReadFormal?: () => void
+  onContinueOriginal?: () => void
   formalText?: string
 }
 function message(error: unknown): string {
@@ -78,6 +85,7 @@ export function StageWorkspacePanel(props: PanelProps): React.JSX.Element {
       let branch: WorkspaceView
       try {
         branch = unwrap(await api.flowStageOpen({ ...target, branchId: id }))
+        if (id && branch.branchId !== id) throw Error('返回的试稿方向不匹配，未切换。')
       } catch (e) {
         if (epoch.current === ticket) epoch.current = committed.current
         throw e
@@ -184,6 +192,10 @@ function StageWorkspaceContent({
   formal,
   fixed,
   formalText,
+  adoptionBase,
+  stageNames,
+  onReadFormal,
+  onContinueOriginal,
   loadProblem
 }: PanelProps & {
   session: StageDraftSession
@@ -194,6 +206,8 @@ function StageWorkspaceContent({
 }): React.JSX.Element {
   const view = useStageWorkspace(session),
     branchId = view.branchId
+  const revisionApi = stageRevisionApi(),
+    historyApi = stageHistoryApi()
   const restored = memory.panes.get(branchId)
   const [tab, setTab] = useState<Tab>(restored?.tab ?? 'chat')
   const root = useRef<HTMLElement>(null)
@@ -694,6 +708,30 @@ function StageWorkspaceContent({
             }
             disabled={busy || sending}
           />
+          {revisionApi && target.identity.kind === 'run' && (
+            <StageRevisionPanel
+              target={target}
+              api={revisionApi}
+              session={session}
+              view={view}
+              base={adoptionBase}
+              names={stageNames}
+              disabled={busy || sending}
+              stillCurrent={stillCurrent}
+              onReadFormal={onReadFormal}
+              onContinueOriginal={onContinueOriginal}
+            />
+          )}
+          {historyApi && target.identity.kind === 'run' && (
+            <StageRevisionHistory
+              target={target}
+              api={historyApi}
+              session={session}
+              disabled={busy || sending || view.archived}
+              stillCurrent={stillCurrent}
+              open={load}
+            />
+          )}
           {formalText && (
             <button type="button" disabled={editLocked} onClick={() => void take(formalText)}>
               从正式版试写
