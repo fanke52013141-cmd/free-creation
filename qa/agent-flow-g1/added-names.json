@@ -1,0 +1,112 @@
+[
+  [
+    "AGENT_ACCESS_SPEC.md",
+    "test/flow-stage-transport-access.test.ts",
+    "isolated access lifecycle, not human acceptance never inherits a grant across principal, branch, source, project, window, or expired lease"
+  ],
+  [
+    "AGENT_ACCESS_SPEC.md",
+    "test/flow-stage-transport-access.test.ts",
+    "isolated access lifecycle, not human acceptance refuses late positive confirmation at the client decision deadline"
+  ],
+  [
+    "AGENT_ACCESS_SPEC.md",
+    "test/flow-stage-transport-service.test.ts",
+    "L2 actual typed desktop handler + authenticated LocalAccessService + disk; renderer and consent are fixture ports, not native/human requires authentic frame, active opt-in and stable external actor before access"
+  ],
+  [
+    "AGENT_ACCESS_SPEC.md",
+    "test/flow-stage-transport-service.test.ts",
+    "L2 actual typed desktop handler + authenticated LocalAccessService + disk; renderer and consent are fixture ports, not native/human serves the same saved draft through mixed entries; rejects unauthorized and stale replays, never leaks body in receipts"
+  ],
+  [
+    "AGENT_PARITY_SPEC.md",
+    "test/flow-stage-transport-registry.test.ts",
+    "Stage workspace public transport registration on the same runtime registry as CLI and MCP does not revoke or rename old operations"
+  ],
+  [
+    "AGENT_PARITY_SPEC.md",
+    "test/flow-stage-transport-registry.test.ts",
+    "Stage workspace public transport registration on the same runtime registry as CLI and MCP takes mutation identity from the operation envelope only"
+  ],
+  [
+    "docs/AGENT_FLOW_SPEC.md",
+    "test/af-stage-workspace-pelican-build.test.ts",
+    "D0 pelican-01: actual validate → compile → propose → renderer apply/save → host confirm; reopen has 5 stages/3 private tools/9 wires"
+  ],
+  [
+    "docs/AGENT_FLOW_SPEC.md",
+    "test/af-stage-workspace-pelican-initial.test.ts",
+    "D0 initial run: a human task, three explicitly scoped agents, one collaborative gate, three actual receipts, and a text-only all-join"
+  ],
+  [
+    "docs/AGENT_FLOW_SPEC.md",
+    "test/flow-workspace-context.test.ts",
+    "workspace context scope and receiver projects only model fields and ≤4 complete same-branch successful pairs chronologically; omits notes/forks"
+  ],
+  [
+    "docs/AGENT_FLOW_SPEC.md",
+    "test/flow-workspace-context.test.ts",
+    "workspace context scope and receiver rejects missing/misbound grants, modified fixed source, explicit unavailable pairs and implicit ancestors"
+  ],
+  [
+    "docs/AGENT_FLOW_SPEC.md",
+    "test/flow-workspace-discussion-host.test.ts",
+    "real SQLite branches + actual workspace SDK loopback, synthetic local consent only production factory keeps preparation binding private, refuses missing plan, revoked access and rebound graph without sends"
+  ],
+  [
+    "docs/AGENT_FLOW_SPEC.md",
+    "test/flow-workspace-discussion-host.test.ts",
+    "real SQLite branches + actual workspace SDK loopback, synthetic local consent only never inherits sending; approved branch A continues, fork B stays isolated, strict mode emits no automatic history"
+  ],
+  [
+    "docs/AGENT_FLOW_SPEC.md",
+    "test/flow-workspace-lifecycle.test.ts",
+    "D1 lifecycle and actual workspace main host feature is project-opt-in, strict DTO does not accept role/permissions, inactive or revoked is denied on every access"
+  ],
+  [
+    "docs/AGENT_FLOW_SPEC.md",
+    "test/flow-workspace-lifecycle.test.ts",
+    "D1 lifecycle and actual workspace main host project clone, portable zip + import omit private rows/grants; actual deletion drops originals without affecting neighbor"
+  ],
+  [
+    "docs/AGENT_FLOW_SPEC.md",
+    "test/flow-workspace-native-confirm.test.ts",
+    "native consent lifecycle (synthetic window, not human approval) times out and aborts the native dialog; a subsequent affirmative result cannot revive permission"
+  ],
+  [
+    "docs/AGENT_FLOW_SPEC.md",
+    "test/flow-workspace-native-confirm.test.ts",
+    "native consent lifecycle (synthetic window, not human approval) declines on navigation, hidden or replaced windows, invalid frame/URL, process crash and dismissal"
+  ],
+  [
+    "docs/AGENT_FLOW_SPEC.md",
+    "test/flow-workspace-store.test.ts",
+    "D1 stage workspace open without write, then save atomically, retry same key, reject stale/conflicting writes"
+  ],
+  [
+    "docs/AGENT_FLOW_SPEC.md",
+    "test/flow-workspace-store.test.ts",
+    "D1 stage workspace scopes identity to project and actual node; metadata-only reader never receives input/draft"
+  ],
+  [
+    "docs/AGENT_FLOW_SPEC.md",
+    "test/flow-workspace-ui.test.tsx",
+    "Agent Flow stage workspace UI receipts does not mark dirty text saved before the matching durable reply; a newer edit survives an older reply"
+  ],
+  [
+    "docs/AGENT_FLOW_SPEC.md",
+    "test/flow-workspace-ui.test.tsx",
+    "Agent Flow stage workspace UI receipts rejects close/navigation after a conflict and keeps both drafts; never retries without a choice"
+  ],
+  [
+    "docs/AGENT_FLOW_SPEC.md",
+    "test/flow-workspace-wire.test.ts",
+    "workspace discussion at final serialized provider boundary measures without network and sends only the exact provider envelope at N−1/N/N+1"
+  ],
+  [
+    "docs/AGENT_FLOW_SPEC.md",
+    "test/flow-workspace-wire.test.ts",
+    "workspace discussion at final serialized provider boundary charges the real GLM rewrite in the final UTF-8 envelope, not just the device draft"
+  ]
+]
