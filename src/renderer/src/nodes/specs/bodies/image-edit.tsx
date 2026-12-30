@@ -71,7 +71,8 @@ export function ImageEditBody({ shape, openPreview }: NodeBodyProps): React.JSX.
   const [workbenchOpen, setWorkbenchOpen] = useState(false)
   const source = useValue('image edit input', () =>
     gatherUpstreamMedia(editor, shape.id, 'in-image', 'image'), [editor, shape.id])
-  const displayUrl = useMediaDisplayUrl(source?.mediaPath ?? '', 680)
+  const displayRef = useRef<HTMLImageElement>(null)
+  const displayUrl = useMediaDisplayUrl(source?.mediaPath ?? '', 680, displayRef)
   const guard = useClickGuard()
 
   return (
@@ -86,7 +87,7 @@ export function ImageEditBody({ shape, openPreview }: NodeBodyProps): React.JSX.
               openPreview({ kind: 'image', url: mediaUrl(source.mediaPath), title: source.name || '引用原图' })
             )}
           >
-            <img src={displayUrl} alt="已引用的原图预览" draggable={false} decoding="async" />
+            <img ref={displayRef} src={displayUrl} alt="已引用的原图预览" draggable={false} decoding="async" />
             <ImageSourceRemoveButton editor={editor} nodeId={shape.id} mediaId={source.mediaId} />
           </div>
         </div>

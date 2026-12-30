@@ -182,6 +182,7 @@ CLI/MCP 的业务信封为 `AccessResponse`：`apiVersion / requestId / traceId 
 
 | 业务入口 | 身份与查询路径 |
 | --- | --- |
+| 媒体交付核验 `run.verify` | 只读，输入 projectId、taskId 和执行前约定的 targets。核对同项目 external_runs 封存的本次正式媒体记录。仅 complete=true 证明所列目标在检查时数量与可读性一致。无证据返回 unknown，不依据节点当前显示推断，不触发重试。 |
 | 普通画布 `node.execute` | 返回 `taskId`；依 schema 使用 `run.get` / `run.wait` 查询，`output.get` 读取正式结果；取消/核对操作按适用的 `run.*` 声明。 |
 | 已发布的独立 `composite.execute` | 指定能力及发布版本；须显式 `confirmCost:true`，返回独立 `runId`。使用 `composite.execute.wait` / `composite.run.get`，不转用普通节点任务号或 `output.get`。 |
 | 画布上声明的 Agent Flow | 对应的 `flowAgent.*` / `flowRun.*` 等，遵守[协同规范](docs/AGENT_FLOW_SPEC.md)的范围、确认与任务账本；内部节点流受父任务约束。 |

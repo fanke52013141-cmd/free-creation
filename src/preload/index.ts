@@ -174,6 +174,7 @@ const api = {
   }): Promise<{ ok: boolean; meta?: ProjectMeta }> =>
     ipcRenderer.invoke(ACCESS_DESKTOP_COMMIT, input),
   reportLocalAgentTask: (input: {
+    witnesses?: import('../shared/agent-access/verify').RunWitness[]
     taskId: string
     projectId: string
     status: 'running' | 'completed' | 'failed' | 'cancelled' | 'handed-off'

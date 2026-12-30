@@ -27,6 +27,7 @@ export const OPERATION_REQUIREMENTS: Record<string, readonly string[]> = {
   'node.execute': ['openProject', 'verifiedModel'],
   'run.get': ['openProject'],
   'run.wait': ['openProject'],
+  'run.verify': ['openProject'],
   'run.cancel': ['openProject'],
   'output.get': ['openProject'],
   'canvas.history': ['openProject'],

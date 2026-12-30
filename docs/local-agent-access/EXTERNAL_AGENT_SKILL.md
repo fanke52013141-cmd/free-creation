@@ -53,6 +53,28 @@ MCP 直达工具也收 `{input, requestId?, idempotencyKey?}`；通过元工具�
 3. `node_execute` 返回 **taskId**；用该 ID 和所属项目调用 `run_wait` / `run_get`，再调用 `output_get`。按执行计划确认是否需要 `confirmPaidRerun:true`；本地纯处理不因用了普通画布入口就被视为收费。
 4. 等待超时、丢失应答或半完成时先核对原任务、持久结果与保存状态，不能把草稿或上一轮输出当作当前交付。
 
+### 核对本次任务的媒体文件
+
+需要区分本次产物与节点最新结果时，保留执行前的交付清单，先查 `run.get` / `run.wait`。已完成的普通画布任务用 CLI `run verify` 或 MCP full 的 `run_verify`。MCP core 通过 `canvas_ops_call` 传以下参数，替换真实 ID。CLI 的输入文件只保留外层 input。先用 capability.list 核对宿主版本。
+
+```json
+{
+  "operationId": "run.verify",
+  "input": {
+    "projectId": "project-id",
+    "taskId": "task-id",
+    "targets": [
+      {"nodeId":"shape:split","portId":"out-images","kind":"image","expected":4}
+    ]
+  }
+}
+```
+
+- 仅核验普通 single、subgraph、canvas 任务中有执行记录的媒体输出，包括拆图集合。每次 1–50 个不同节点端口，总计最多 200 件。单节点普通单图端口 expected=1。不要把集合和其中一张重复计入目标。多任务逐任务核验并按原计划汇总。
+- 仅 `complete=true` 表示指定清单核验通过。检查文件归属、内容摘要和首帧/首段解码。检查时刻以后文件仍可能被删除。媒体质量、供应商接单数及完整音视频无损性不在结论内。
+- `incomplete` 检查 results 中缺失、变更、重复或解码失败项。旧任务、超出历史保留范围、未封存、超时或工具不可用可能返回 `unknown` 和 null 计数。不可将未知当作数量为零。返回 pending、handed_off、cancelled、failed 时继续按原任务核对。任何状态均不授权自动重跑。
+- `output.get` 仍查节点最新投影。独立 composite、内部 Flow、文本、文档资产和未登记集合不套用该核验。
+
 ### 整张画布只提交一次
 
 **运行整张画布时不要拼接多个 `node.execute`。** 后者仍是最多 50 个显式目标及其上游的定点任务。整图范围由当前已打开的目标画布决定，不以选区或 `graph.get` 的某一页为准；与 GUI 一样，不接管 Agent Flow 管理的节点。

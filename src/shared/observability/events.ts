@@ -421,6 +421,10 @@ export const DIAGNOSTICS_EVENTS: Record<string, DiagnosticsEventDefinition> = Ob
     def('project.undelete.started', 'info', 'main/ipc/project.ipc.ts'),
     def('project.undelete.completed', 'info', 'main/ipc/project.ipc.ts'),
     def('project.undelete.failed', 'error', 'main/ipc/project.ipc.ts'),
+    ...['started', 'completed', 'failed'].map((stage) =>
+      def(`agent.evidence.${stage}`, stage === 'failed' ? 'warn' : 'info',
+        'main/agent-access/reports', { count: 'int' })
+    ),
     def('canvas.batch_flow.created', 'info', 'renderer/canvas/storyboard-batch-flow.ts', {
       itemCount: 'int'
     }),

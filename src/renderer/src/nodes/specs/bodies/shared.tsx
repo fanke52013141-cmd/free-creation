@@ -8,20 +8,19 @@
 import {
   createShapeId,
   stopEventPropagation,
-  useEditor,
   useValue,
   type Editor,
   type TLShapeId
 } from 'tldraw'
 import { findNodeContinuationPlacement } from '../../../canvas/node-placement'
-import { useState } from 'react'
-import { canvasPerfPolicy } from '../../../canvas/canvas-performance-tier'
+import { useRef, useState } from 'react'
+import { useMediaDisplayUrl } from '../../../canvas/use-media-display-url'
 import { modelsByModality, useGatewayStore } from '../../../stores/gateway'
 import type { NodeCardShape, NodeCardProps } from '../../../canvas/NodeCardShape'
 import { countIncomingConnections, createEdge } from '../../../canvas/graph'
 import { markUndoPoint } from '../../../canvas/history'
 import { readNodeConfig } from '../../../canvas/node-persistence'
-import { getNodeType, mediaThumbUrl, mediaUrl } from '../../registry'
+import { getNodeType, mediaUrl } from '../../registry'
 import { Icon } from '../../../components/Icon'
 import { AppSelect } from '../../../components/AppSelect'
 import { NodeHeaderActions, NodeIdentity, NodePrimaryButton } from '../../../canvas/NodePresentation'
@@ -636,6 +635,11 @@ export function MediaFileActions({ shape }: { shape: NodeCardShape }): React.JSX
   )
 }
 
+function ResultImage({ path }: { path: string }): React.JSX.Element {
+  const ref = useRef<HTMLImageElement>(null)
+  const src = useMediaDisplayUrl(path, 680, ref)
+  return <img ref={ref} src={src} alt="生成结果" draggable={false} decoding="async" loading="lazy" />
+}
 export function MediaResultGrid({
   shape,
   kind,
@@ -659,12 +663,6 @@ export function MediaResultGrid({
   /** 结果的业务位置标签，例如拆图的「R2 · C3」。 */
   itemLabel?: (index: number) => string | undefined
 }): React.JSX.Element | null {
-  const editor = useEditor()
-  const useThumb = useValue(
-    'media result grid thumb mode',
-    () => canvasPerfPolicy(editor).useMediaThumbnails && editor.getCamera().z <= 1.5,
-    [editor]
-  )
   // 滚轮由画布统一路由；结果网格不再自行截获事件。
   const collection = parseMediaResultCollection(
     typeof shape.meta?.nodeResult === 'string' ? shape.meta.nodeResult : ''
@@ -742,13 +740,7 @@ export function MediaResultGrid({
               }}
             >
               {kind === 'image' ? (
-                <img
-                  src={useThumb ? mediaThumbUrl(item.mediaPath, 680) : mediaUrl(item.mediaPath)}
-                  alt="生成结果"
-                  draggable={false}
-                  decoding="async"
-                  loading="lazy"
-                />
+                <ResultImage path={item.mediaPath} />
               ) : kind === 'video' ? (
                 <video src={mediaUrl(item.mediaPath)} preload="metadata" muted playsInline />
               ) : (

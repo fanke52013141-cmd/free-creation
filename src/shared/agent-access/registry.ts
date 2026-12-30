@@ -1,3 +1,4 @@
+import { verifyInput, verifyOutput } from './verify'
 import { z } from 'zod'
 import { MAX_VIDEO_MARKERS } from '../video-markers'
 import { OPERATION_REQUIREMENTS } from './metadata'
@@ -280,6 +281,15 @@ export const ACCESS_OPERATIONS = {
             message: 'single mode requires exactly one nodeId'
           })
       })
+  },
+  'run.verify': {
+    effect: 'read',
+    idempotent: true,
+    destructive: false,
+    cost: 'none',
+    responseTimeoutMs: 45000,
+    description: '只读核验本次任务指定端口的正式媒体产物及可读性；未知时不得盲目补跑。',
+    input: verifyInput
   },
   'run.wait': {
     effect: 'read',
@@ -1016,6 +1026,7 @@ export const ACCESS_OUTPUTS = {
       state: z.enum(['accepted', 'running'])
     })
     .strict(),
+  'run.verify': verifyOutput,
   'run.wait': nodeRunTaskDto,
   'run.cancel': z
     .object({

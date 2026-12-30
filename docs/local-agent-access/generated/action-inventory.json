@@ -3,7 +3,7 @@
   "generatedFrom": {
     "ipcChannels": 232,
     "canvasActions": 49,
-    "externalOperations": 211
+    "externalOperations": 212
   },
   "totals": {
     "actions": 281,
@@ -1993,9 +1993,10 @@
       "phase": "external",
       "external": [
         "run.get",
-        "run.wait"
+        "run.wait",
+        "run.verify"
       ],
-      "note": "F9 分母补齐：任务终态只由宿主报告回填；run.wait 只等待不重放"
+      "note": "任务终态只由宿主报告回填。run.wait 等待不重放，run.verify 只读核验保存后的任务产物，不调用模型。"
     },
     "canvas.model.catalog": {
       "label": "模型设置页读取本地模型与能力验证状态",

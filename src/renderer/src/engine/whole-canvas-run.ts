@@ -91,6 +91,7 @@ export async function planWholeCanvas(editor: Editor, projectId: string): Promis
 }
 
 type WholeCanvasAdmission = {
+  onExternalCommit?: import('@shared/agent-access/verify').RecordExternalCommit
   expectedGraphVersion: number
   expectedScopeHash: string
   getGraphVersion: () => number
@@ -126,7 +127,7 @@ export async function runAdmittedWholeCanvas(
     editor,
     projectId,
     providers,
-    { ...guiWorkflowInputOptions, abortSignal: args.abortSignal },
+    { ...guiWorkflowInputOptions, abortSignal: args.abortSignal, onExternalCommit: args.onExternalCommit },
     { graph: plan.graph, assertCurrent }
   )
 }

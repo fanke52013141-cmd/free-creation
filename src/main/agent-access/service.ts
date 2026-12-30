@@ -48,6 +48,8 @@ import { emitGatewayEvent } from '../diagnostics/gateway-events'
 import { ACCESS_ERROR_CATALOG } from '../../shared/agent-access/metadata'
 import { assertLicenseActive } from '../security/license/gate'
 import { DesktopAccessError, type AccessDesktop } from './desktop'
+import { verifyRun } from './run-verify'
+import { verifyInput } from '../../shared/agent-access/verify'
 import { AccessFailure } from './access-failure'
 import {
   applyCompositeUpgradeOp,
@@ -1548,6 +1550,10 @@ export class LocalAccessService {
         const task = new FlowTaskStore(getDb()).summary(id, input.taskId as string)
         if (!task) throw new AccessFailure('NOT_FOUND', 'flow-task-read')
         return task
+      }
+      case 'run.verify': {
+        if (!projects.getProject(id)) throw new AccessFailure('NOT_FOUND', 'read')
+        return verifyRun(verifyInput.parse(input))
       }
       case 'run.wait': {
         // 只等待 external_runs 任务；flow 任务用 run.get 轮询（终态拥有者不同）。

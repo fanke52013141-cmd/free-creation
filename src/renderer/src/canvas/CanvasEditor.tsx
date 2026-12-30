@@ -1,3 +1,4 @@
+import { collectWitnesses } from '../../../shared/agent-access/verify'
 import { requestSnapshotProposal, readSnapshotProposal } from './agent-snapshot-proposals'
 import { ProjectSwitcher } from './ProjectSwitcher'
 import { useDockNodeOverlap } from './use-dock-node-overlap'
@@ -1351,12 +1352,16 @@ export function CanvasEditor({
                 const taskId = request.taskId
                 const task = registerDesktopTask(project.id, taskId, true)
                 if (!task) throw new Error('TASK_ALREADY_RUNNING')
+                const evidence = collectWitnesses()
                 const report = (status: 'running' | 'completed' | 'failed' | 'cancelled' | 'handed-off', fields?: { error?: string; handoffNodeId?: string }): void => {
-                  window.api.reportLocalAgentTask({ taskId, projectId: project.id, status, ...fields })
+                  window.api.reportLocalAgentTask({
+                    taskId, projectId: project.id, status, ...fields,
+                    ...(status === 'completed' ? { witnesses: evidence.snapshot() } : {})
+                  })
                 }
                 report('running')
                 const result = runAdmittedWholeCanvas(editor, project.id, useGatewayStore.getState().providers,
-                  { ...admission, abortSignal: task.signal }, plan)
+                  { ...admission, abortSignal: task.signal, onExternalCommit: evidence.record }, plan)
                 reply(true)
                 void (async () => {
                   try {
@@ -2141,6 +2146,7 @@ export function CanvasEditor({
                 projectId: project.id,
                 status: 'running'
               })
+              const evidence = collectWitnesses()
               const reportTerminal = (
                 status: 'completed' | 'failed' | 'cancelled',
                 error?: string
@@ -2150,6 +2156,7 @@ export function CanvasEditor({
                   taskId,
                   projectId: project.id,
                   status,
+                  ...(status === 'completed' ? { witnesses: evidence.snapshot() } : {}),
                   ...(error ? { error: error.slice(0, 500) } : {})
                 })
               }
@@ -2168,7 +2175,7 @@ export function CanvasEditor({
                       useGatewayStore.getState().providers,
                       executeNodeIds[0] as TLShapeId,
                       undefined, undefined, undefined,
-                      { inputs: request.inputs, confirmPaidRerun: request.confirmPaidRerun, abortSignal: task.signal,
+                      { inputs: request.inputs, confirmPaidRerun: request.confirmPaidRerun, onExternalCommit: evidence.record, abortSignal: task.signal,
                         onBackgroundImageCommitted: () => { backgroundSaved = true } }
                     )
                     if (result.status === 'done') outcome = 'completed'
@@ -2184,7 +2191,7 @@ export function CanvasEditor({
                       // 同上：执行时新鲜读取，避免闭包陈旧 providers。
                       useGatewayStore.getState().providers,
                       executeNodeIds as TLShapeId[],
-                      { inputs: request.inputs, confirmPaidRerun: request.confirmPaidRerun, abortSignal: task.signal }
+                      { inputs: request.inputs, confirmPaidRerun: request.confirmPaidRerun, onExternalCommit: evidence.record, abortSignal: task.signal }
                     )
                     if (result === 'cancelled' || (result !== 'completed' && task.signal.aborted))
                       outcome = 'cancelled'

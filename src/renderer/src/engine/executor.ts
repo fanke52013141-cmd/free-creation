@@ -2190,6 +2190,13 @@ async function executeNodeUnscheduled(
       finishRunRecord(ctx, node, shapeId, record, 'success', {
         outputPorts: Object.keys(projected.value)
       })
+      const recordCommit = ctx.workflowInputs?.onExternalCommit
+      if (recordCommit && (Object.values(projected.value).some((packet) => packet?.value && 'mediaId' in packet.value) ||
+          (node.type === 'image-split' && projected.value['out-images']))) {
+        recordCommit(node.id, record.runId, ctx.itemRunId
+          ? { startedAt: record.startedAt, outputValues: record.outputValues }
+          : undefined)
+      }
       return { status: 'done' }
     }
     if (result.status === 'failed') {

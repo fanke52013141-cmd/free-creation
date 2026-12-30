@@ -4,7 +4,7 @@ import {
   NodePrimaryButton
 } from '../../../canvas/NodePresentation'
 // 图片资产节点 Body（路线图 R6：bodies.tsx 拆分）
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { useEditor } from 'tldraw'
 import { stopEventPropagation } from 'tldraw'
 import { mediaUrl, type NodeBodyProps } from '../../registry'
@@ -19,7 +19,8 @@ export function ImageBody({ shape, openPreview }: NodeBodyProps): React.JSX.Elem
   const guard = useClickGuard()
   const editor = useEditor()
   const project = useAppStore((s) => s.currentProject)
-  const displayUrl = useMediaDisplayUrl(shape.props.mediaPath, 680)
+  const displayRef = useRef<HTMLImageElement>(null)
+  const displayUrl = useMediaDisplayUrl(shape.props.mediaPath, 680, displayRef)
   const [failedUrl, setFailedUrl] = useState<string | null>(null)
 
   const chooseAsset = async (): Promise<void> => {
@@ -89,7 +90,7 @@ export function ImageBody({ shape, openPreview }: NodeBodyProps): React.JSX.Elem
         }
       >
         <img
-          src={displayUrl}
+          ref={displayRef} src={displayUrl}
           alt={shape.props.title}
           draggable={false}
           decoding="async"

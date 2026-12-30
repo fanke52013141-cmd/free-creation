@@ -9,7 +9,7 @@ export interface MigrationDatabase {
   prepare?(sql: string): { all(): unknown[] }
 }
 
-export const DB_SCHEMA_VERSION = 52
+export const DB_SCHEMA_VERSION = 53
 
 const migrations: ReadonlyArray<(database: MigrationDatabase) => void> = [
   (database) => {
@@ -805,6 +805,19 @@ const migrations: ReadonlyArray<(database: MigrationDatabase) => void> = [
   // M52: keep deleted default library categories from being seeded again.
   (database) => database.exec(`
     CREATE TABLE library_deleted_default_categories (category_id TEXT PRIMARY KEY NOT NULL);
+  `),
+  // M53: immutable media evidence, owned by the external task, never by a live node.
+  (database) => database.exec(`
+    CREATE TABLE external_run_evidence (
+      task_id TEXT PRIMARY KEY REFERENCES external_runs(id) ON DELETE CASCADE,
+      project_id TEXT NOT NULL, sealed_at INTEGER NOT NULL, version INTEGER NOT NULL
+    );
+    CREATE TABLE external_run_artifacts (
+      task_id TEXT NOT NULL REFERENCES external_run_evidence(task_id) ON DELETE CASCADE,
+      node_id TEXT NOT NULL, port_id TEXT NOT NULL, ordinal INTEGER NOT NULL,
+      run_id TEXT NOT NULL, kind TEXT NOT NULL, media_id TEXT NOT NULL, digest TEXT,
+      PRIMARY KEY(task_id,node_id,port_id,ordinal)
+    );
   `)
 ]
 

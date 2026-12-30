@@ -1,4 +1,5 @@
 import './image-split-controls.css'
+import { useMediaDisplayUrl } from '../../../canvas/use-media-display-url'
 import { useEffect, useRef, useState } from 'react'
 import { useEditor, useValue } from 'tldraw'
 import { nodePageIndex } from '../../../canvas/node-page-index'
@@ -30,6 +31,8 @@ export function ImageSplitBody({ shape, openPreview }: NodeBodyProps): React.JSX
   const editor = useEditor()
   const guard = useClickGuard()
   const source = gatherUpstreamMedia(editor, shape.id, 'in-image', 'image')
+  const displayRef = useRef<HTMLImageElement>(null)
+  const displayUrl = useMediaDisplayUrl(source?.mediaPath, 680, displayRef)
   const config = parseImageSplitConfig(readNodeConfig(shape))
   const running = ['queued', 'pending', 'running'].includes(shape.props.exec)
   const tiles = buildImageSplitTiles(config)
@@ -172,12 +175,13 @@ export function ImageSplitBody({ shape, openPreview }: NodeBodyProps): React.JSX
         >
           <img
             ref={(image) => {
+              displayRef.current = image
               if (image?.complete && image.naturalWidth && image.naturalHeight) {
                 const aspect = image.naturalWidth / image.naturalHeight
                 if (aspect !== previewAspect) setPreviewAspect(aspect)
               }
             }}
-            src={mediaUrl(source.mediaPath)}
+            src={displayUrl}
             alt="拆分范围预览"
             draggable={false}
             onLoad={(event) => {
