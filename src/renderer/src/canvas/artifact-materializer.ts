@@ -6,6 +6,8 @@ import type { NodeCardProps, NodeCardShape } from './NodeCardShape'
 import { assetNodeTypeFor } from './asset-node-type'
 import type { NodeValue } from '@shared/engine/values'
 import { findNodeContinuationPlacement } from './node-placement'
+import { gatherUpstreamMediaSources } from './graph'
+import { readVideoMarkers } from '@shared/video-markers'
 
 function pageBounds(
   editor: Editor,
@@ -144,6 +146,15 @@ function artifactCardShape(
   const position =
     options?.position ?? ordinaryMediaPosition(editor, producer, artifact, spec.defaultSize)
   const id = createShapeId()
+  const clipSource = artifact.videoClipSource
+  const videoSource = clipSource && gatherUpstreamMediaSources(editor, producer.id, 'in-video', 'video')
+    .find(({ value }) => value.mediaId === clipSource.mediaId)?.source
+  const markers = clipSource && videoSource
+    ? readVideoMarkers(videoSource.meta.videoMarkers)
+        .find(({ mediaId }) => mediaId === clipSource.mediaId)?.timesMs
+        .filter((time) => time >= clipSource.startMs && time <= clipSource.endMs)
+        .map((time) => time - clipSource.startMs)
+    : undefined
   return {
     id,
     type: 'node-card' as const,
@@ -164,6 +175,7 @@ function artifactCardShape(
       artifactRunId: runId,
       runGroupId: runId,
       artifactCreatedAt: Date.now(),
+      ...(markers?.length ? { videoMarkers: [{ mediaId: artifact.mediaId, timesMs: markers }] } : {}),
       ...(options?.extraMeta ?? {})
     }
   }

@@ -30,6 +30,7 @@ import {
 } from '@shared/subtitle-layout'
 import type { AsrBackendKind, FontListItem } from '@shared/contracts'
 import { importLocalFont, listAvailableFonts } from '../../../canvas/font-loader'
+import { ReferenceRemoveButton } from '../../../canvas/ReferenceRemoveButton'
 import { Icon } from '../../../components/Icon'
 import { mediaUrl } from '../../registry'
 import { toast } from '../../../stores/toast'
@@ -195,6 +196,7 @@ export interface TimelineEditorStageProps {
   onSelectClip?: (clipId: string) => void
   /** 左侧面板内容：与轨道线连接的引用素材（连线 + 本地/画布导入）。 */
   references: TimelineEditorAsset[]
+  onRemoveReference?: (mediaId: string) => boolean
   mediaTitles: Record<string, string>
   /** 多选素材按顺序落轨：assets 顺序即用户选择顺序；startMs 提供时依次紧挨着摆放。 */
   onAddAssets: (assets: TimelineEditorAsset[], trackId?: string, startMs?: number) => void
@@ -225,6 +227,7 @@ export function TimelineEditorStage({
   seekRevision = 0,
   onSelectClip,
   references,
+  onRemoveReference,
   mediaTitles,
   onAddAssets,
   onImportLocal,
@@ -1052,8 +1055,8 @@ export function TimelineEditorStage({
               visible.map((asset) => {
                 const order = orderOf(asset.mediaId)
                 return (
+                  <div className="tl-bin-reference reference-source-surface" key={`${asset.mediaId}-${asset.mediaPath}`}>
                   <button
-                    key={`${asset.mediaId}-${asset.mediaPath}`}
                     type="button"
                     className={`tl-asset is-${asset.kind}${order >= 0 ? ' is-selected' : ''}${draggingIds.includes(asset.mediaId) ? ' is-dragging' : ''}`}
                     data-media-id={asset.mediaId}
@@ -1083,6 +1086,10 @@ export function TimelineEditorStage({
                     </span>
                     <span className="tl-asset-name">{mediaTitles[asset.mediaId] ?? asset.name}</span>
                   </button>
+                    {onRemoveReference && <ReferenceRemoveButton overlay onRemove={() => {
+                      if (onRemoveReference(asset.mediaId)) setSelectedIds((ids) => ids.filter((id) => id !== asset.mediaId))
+                    }} />}
+                  </div>
                 )
               })
             )}

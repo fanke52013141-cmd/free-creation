@@ -4,6 +4,7 @@ const { launchQaBrowser } = require('./qa-browser.cjs')
 const { setSystemSchemeAndAssertDark } = require('./qa-dark-canvas.cjs')
 const assert = require('node:assert/strict')
 const fs = require('node:fs')
+const path = require('node:path')
 ;(async () => {
   const browser = await launchQaBrowser()
   try {
@@ -48,6 +49,17 @@ const fs = require('node:fs')
     await page.keyboard.press('Escape')
     await page.waitForTimeout(200)
     assert.equal(await page.locator('.reference-fullview').count(),0,'Escape 关闭')
+    const more = card.locator('.reference-more')
+    await more.press('Enter')
+    await page.locator('.reference-overflow-item').first().press('Enter')
+    const overflowRemove = page.locator('.reference-fullview').getByRole('button', { name: '取消引用' })
+    await overflowRemove.waitFor()
+    await page.waitForFunction(() => document.activeElement?.getAttribute('aria-label') === '取消引用')
+    await page.keyboard.press('Enter')
+    await page.waitForFunction(() => document.querySelector('.reference-more')?.textContent === '+4')
+    assert.ok(await page.evaluate(() => window.__canvasEditor.getShape('shape:reference-5')))
+    await page.keyboard.press('Control+z')
+    await page.waitForFunction(() => document.querySelector('.reference-more')?.textContent === '+5')
     await page.evaluate(async()=>{
       const e=(await import('/src/stores/editor.ts')).useEditorStore.getState().editor
       const {createEdge}=await import('/src/canvas/graph.ts')
@@ -70,6 +82,12 @@ const fs = require('node:fs')
       await page.waitForTimeout(100)
       assert.equal(await card.locator('.connected-input-list').evaluate(el=>el.offsetHeight),36)
     }
+    await card.locator('.connected-input-item').hover()
+    await page.locator('.reference-fullview').getByRole('button', { name: '取消引用' }).click()
+    await card.locator('.connected-input-item').waitFor({ state: 'detached' })
+    assert.ok(await page.evaluate(() => window.__canvasEditor.getShape('shape:long-text')))
+    await page.keyboard.press('Control+z')
+    await card.locator('.connected-input-item').waitFor()
     fs.mkdirSync(qaOutputPath('qa/reference-standard'),{recursive:true})
     await page.screenshot({path:qaOutputPath('qa/reference-standard/single-row.png')})
     await page.evaluate(async()=>{const e=(await import('/src/stores/editor.ts')).useEditorStore.getState().editor;e.deleteShape('shape:long-text')})
@@ -231,6 +249,11 @@ const fs = require('node:fs')
     assert.equal(await page.locator('.image-mention-mirror mark').count(), 0, '断线后取消高亮')
     assert.ok((await card.locator('textarea.gen-prompt').inputValue()).includes('@图片 1'))
     assert.ok((await video.locator('textarea.gen-prompt').inputValue()).includes('@图1'))
+    const motionReference = video.locator('.reference-thumb[data-reference-code$="V"]')
+    await motionReference.hover()
+    await page.locator('.reference-fullview').getByRole('button', { name: '取消引用' }).click()
+    await motionReference.waitFor({ state: 'detached' })
+    assert.ok(await page.evaluate(() => window.__canvasEditor.getShape('shape:mention-motion')))
     const title = page.locator('.node-card-wrap:has([data-node-type="image-gen"]) .node-title')
     const originalName = await title.textContent()
     await title.dblclick()
@@ -261,6 +284,102 @@ const fs = require('node:fs')
     assert.deepEqual(await audioDetail.evaluate(audio => ({ controls: audio.controls, paused: audio.paused })), { controls: true, paused: true })
     await page.keyboard.press('Escape')
     await audioDetail.waitFor({ state: 'detached' })
+    const remove = page.getByRole('button', { name: '取消引用', exact: true })
+    await audioReference.blur()
+    await audioReference.focus()
+    await remove.waitFor()
+    await page.keyboard.press('Tab')
+    assert.equal(await remove.evaluate(button => document.activeElement === button), true)
+    await page.keyboard.press('Enter')
+    await audioReference.waitFor({ state: 'detached' })
+    assert.ok(await page.evaluate(() => window.__canvasEditor.getShape('shape:reference-audio')))
+    await page.keyboard.press('Control+z')
+    await audioReference.waitFor()
+
+    await page.evaluate(async () => {
+      const editor = window.__canvasEditor
+      editor.updateShape({ id: 'shape:reference-sound', type: 'node-card', isLocked: true })
+    })
+    await audioReference.hover()
+    await audioDetail.waitFor()
+    assert.equal(await remove.count(), 0, '锁定节点仍可查看详情，取消引用不可用')
+    await page.keyboard.press('Escape')
+
+    await page.evaluate(async (timelineUrl) => {
+      const editor = window.__canvasEditor
+      const { createEdge } = await import('/src/canvas/graph.ts')
+      const { addClip, addReferences, createEmptyTimeline, serializeTimeline } = await import(timelineUrl)
+      const image = 'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><rect width="16" height="16" fill="gray"/></svg>')
+      const original = { kind: 'image', mediaId: 'removal-image', mediaPath: image, name: '同一个来源' }
+      editor.deleteShapes([...editor.getCurrentPageShapeIds()])
+      editor.createShape({ id: 'shape:removal-source', type: 'node-card', x: -500, y: 0, props: {
+        nodeType: 'image', title: original.name, mediaId: original.mediaId, mediaPath: image, mediaMime: 'image/svg+xml'
+      } })
+      editor.createShape({ id: 'shape:removal-gen', type: 'node-card', x: 350, y: 170, props: { nodeType: 'image-gen' } })
+      editor.createShape({ id: 'shape:removal-edit', type: 'node-card', x: 740, y: 170, props: { nodeType: 'image-edit' } })
+      for (const [target, port] of [['gen', 'in-images'], ['edit', 'in-image']]) {
+        assertEdge(createEdge(editor, { shapeId: 'shape:removal-source', portId: 'out-image' }, { shapeId: `shape:removal-${target}`, portId: port }))
+      }
+      const empty = createEmptyTimeline()
+      const withRef = addReferences(empty, [original])
+      if (!withRef.ok) throw new Error('轨道素材测试数据有误')
+      const withClip = addClip(withRef.data, { ...original, trackId: empty.tracks[0].id, startMs: 0, sourceDurationMs: 2000 })
+      if (!withClip.ok) throw new Error('轨道片段测试数据有误')
+      editor.createShape({ id: 'shape:removal-timeline', type: 'node-card', x: 150, y: 525,
+        props: { nodeType: 'timeline', text: serializeTimeline(withClip.data) } })
+      assertEdge(createEdge(editor, { shapeId: 'shape:removal-source', portId: 'out-image' }, { shapeId: 'shape:removal-timeline', portId: 'in-image' }))
+      editor.setCamera({ x: 0, y: 0, z: 1 }, { immediate: true })
+      function assertEdge(connected) { if (!connected) throw new Error('取消引用测试连线失败') }
+    }, '/@fs/' + path.resolve('src/shared/timeline.ts').replaceAll('\\', '/'))
+    await page.locator('[data-node-id="shape:removal-gen"] .reference-thumb').hover()
+    await page.locator('.reference-fullview').getByRole('button', { name: '取消引用' }).click()
+    await page.locator('[data-node-id="shape:removal-gen"] .connected-inputs').waitFor({ state: 'detached' })
+    const editSource = page.locator('[data-node-id="shape:removal-edit"] .image-edit-source')
+    await editSource.hover()
+    await editSource.getByRole('button', { name: '取消引用' }).click()
+    await editSource.waitFor({ state: 'detached' })
+    const strip = page.locator('[data-node-id="shape:removal-timeline"] .tl-ref-item')
+    await strip.hover()
+    await strip.getByRole('button', { name: '取消引用' }).click()
+    await strip.waitFor({ state: 'detached' })
+    assert.deepEqual(await page.evaluate(async () => {
+      const editor = window.__canvasEditor
+      const { readConnectedNodeInputs } = await import('/src/canvas/graph.ts')
+      const data = JSON.parse(editor.getShape('shape:removal-timeline').props.text)
+      return { source: Boolean(editor.getShape('shape:removal-source')), references: data.references,
+        clips: data.clips.length, edges: readConnectedNodeInputs(editor, 'shape:removal-timeline').length }
+    }), { source: true, references: [], clips: 1, edges: 0 })
+    await page.keyboard.press('Control+z')
+    await strip.waitFor()
+    const timelineCard = page.locator('[data-node-id="shape:removal-timeline"]')
+    await timelineCard.getByRole('button', { name: '全屏编辑' }).click()
+    const binReference = page.locator('.tl-modal .tl-bin-reference')
+    await binReference.hover()
+    await binReference.getByRole('button', { name: '取消引用' }).click()
+    await binReference.waitFor({ state: 'detached' })
+    assert.equal(await page.evaluate(() => JSON.parse(window.__canvasEditor.getShape('shape:removal-timeline').props.text).clips.length), 1)
+    await page.keyboard.press('Escape')
+    await binReference.waitFor({ state: 'detached' })
+    await page.locator('.tl-modal').waitFor({ state: 'hidden' })
+
+    await page.evaluate(async () => {
+      const editor = window.__canvasEditor
+      const { createEdge } = await import('/src/canvas/graph.ts')
+      for (const [i, type] of ['image-crop', 'image-split'].entries()) {
+        const id = `shape:removal-${type}`
+        editor.createShape({ id, type: 'node-card', x: 350 + i * 380, y: 170, props: { nodeType: type } })
+        if (!createEdge(editor, { shapeId: 'shape:removal-source', portId: 'out-image' }, { shapeId: id, portId: 'in-image' })) {
+          throw new Error('原图测试连线失败')
+        }
+      }
+    })
+    for (const type of ['image-crop', 'image-split']) {
+      const preview = page.locator(`[data-node-id="shape:removal-${type}"] .reference-source-surface`)
+      await preview.hover()
+      await preview.getByRole('button', { name: '取消引用' }).click()
+      await preview.waitFor({ state: 'detached' })
+    }
+    console.log('取消图片、文本、视频、音频和折叠项引用，保留源素材，支持撤销，轨道上的片段保留')
     console.log('音频引用复用单排和公共播放器，详情无自动播放')
     console.log('引用单排、多项折叠、真实连线、悬浮全文、移入、键盘关闭、缩放、高度回落、JSON 空值及音色 Schema 通过')
     console.log('图片悬浮 3/4 尺寸、生图与生视频引用高亮、断线清除高亮通过')

@@ -13,6 +13,7 @@ import {
   type ImageSplitConfig
 } from '@shared/image-split'
 import { gatherUpstreamMedia } from '../../../canvas/graph'
+import { ImageSourceRemoveButton } from '../../../canvas/ReferenceRemoveButton'
 import { markUndoPoint } from '../../../canvas/history'
 import { readNodeConfig } from '../../../canvas/node-persistence'
 import { mediaUrl, type NodeBodyProps, type NodeSettingsProps } from '../../registry'
@@ -129,6 +130,7 @@ export function ImageSplitBody({ shape, openPreview }: NodeBodyProps): React.JSX
         </label>
       </div>
       {source ? (
+        <div className="image-split-reference reference-source-surface">
         <div
           ref={previewContainerRef}
           className="image-split-quick-grid"
@@ -200,6 +202,8 @@ export function ImageSplitBody({ shape, openPreview }: NodeBodyProps): React.JSX
             </span>
           ))}
         </div>
+        </div>
+          <ImageSourceRemoveButton editor={editor} nodeId={shape.id} mediaId={source.mediaId} />
         </div>
       ) : (
         /* 2026-11-02 用户裁决：拆分空态不渲染网格预览，统一为居中大图标身份块。 */

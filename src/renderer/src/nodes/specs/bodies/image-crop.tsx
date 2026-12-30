@@ -11,6 +11,7 @@ import {
   validateImageCropConfig
 } from '@shared/image-crop'
 import { gatherUpstreamMedia } from '../../../canvas/graph'
+import { ImageSourceRemoveButton } from '../../../canvas/ReferenceRemoveButton'
 import { markUndoPoint } from '../../../canvas/history'
 import { mediaUrl, type NodeBodyProps, type NodeSettingsProps } from '../../registry'
 import { readNodeConfig } from '../../../canvas/node-persistence'
@@ -363,7 +364,7 @@ export function ImageCropBody({ shape, openPreview }: NodeBodyProps): React.JSX.
         </div>
         <div
           ref={previewContainerRef}
-          className="crop-inline-preview"
+          className="crop-inline-preview reference-source-surface"
           data-node-interactive="media-preview"
           onPointerDown={guard.onPointerDown}
           onDoubleClick={(event) =>
@@ -444,6 +445,7 @@ export function ImageCropBody({ shape, openPreview }: NodeBodyProps): React.JSX.
               </span>
             )}
           </div>
+          <ImageSourceRemoveButton editor={editor} nodeId={shape.id} mediaId={source.mediaId} />
         </div>
         <NodeFooterActions>
           <div className="crop-inline-actions">

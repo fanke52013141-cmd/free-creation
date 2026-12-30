@@ -1641,7 +1641,7 @@
         "graph.patch",
         "node.get"
       ],
-      "note": "F2 新增：node.update 文本/配置/尺寸/层次；动态端口变化预检不静默删边"
+      "note": "node.update 更新文本、配置、尺寸和层次。视频截取标签使用 videoMarker 更新，经 node.get 回读。动态端口变化预检不静默删边。"
     },
     "canvas.node.move-resize": {
       "label": "移动/调整节点",
@@ -1690,12 +1690,12 @@
     },
     "canvas.edge.delete": {
       "label": "删除连线",
-      "gui": "点选删除",
+      "gui": "点选删除、在引用详情或素材预览中取消引用",
       "phase": "external",
       "external": [
         "graph.patch"
       ],
-      "note": "F2 新增"
+      "note": "引用预览复用 graph.patch 的 edge.delete；轨道线的导入引用可用同批 node.update 更新轨道文档。"
     },
     "canvas.edge.retarget": {
       "label": "改接连线",
@@ -2574,7 +2574,7 @@
     },
     "canvas.flow_layout": {
       "label": "智能整理（流程分层/角色泳道/网格）",
-      "gui": "底部坞智能整理按钮 / Shift+Alt+F",
+      "gui": "Shift+Alt+F",
       "phase": "external",
       "note": "L2：经 graph.layout op 与 graph.patch autoLayout；与 GUI 同一 layoutGraph 纯函数，只改坐标、单撤销步、保存屏障；auto=agent flow→lanes/有边→flow/无边→grid",
       "external": [

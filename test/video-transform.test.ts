@@ -310,7 +310,7 @@ describe('视频处理执行器', () => {
       const item = context(type, '发布会录像')
       await executor(item.ctx)
       expect(item.artifacts[0]).toMatchObject({ title })
-      const serialized = JSON.stringify({ artifacts: item.artifacts, result: item.result.value })
+      const serialized = JSON.stringify({ title: item.artifacts[0].title, result: item.result.value })
       expect(serialized).not.toContain('source-video')
       expect(serialized).not.toContain('mode=')
     }

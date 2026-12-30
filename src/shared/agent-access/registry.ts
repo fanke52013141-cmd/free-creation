@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { MAX_VIDEO_MARKERS } from '../video-markers'
 import { OPERATION_REQUIREMENTS } from './metadata'
 import { SkillCatalogRequestSchema, SkillCatalogSchema } from '../skill-catalog'
 import { ACTIVE_NODE_TYPE_IDS } from '../types'
@@ -874,6 +875,10 @@ export const ACCESS_OUTPUTS = {
         mediaId: z.string().optional(),
         mediaPath: z.string().optional(),
         mediaMime: z.string().optional(),
+        videoMarkers: z.array(z.object({
+          mediaId: z.string().min(1).max(200),
+          timesMs: z.array(z.number().int().nonnegative()).max(MAX_VIDEO_MARKERS)
+        }).strict()).optional(),
         exec: z.string().max(40),
         edgesIn: z.array(graphEdgeDto).max(GRAPH_VIEW_MAX_EDGES),
         edgesOut: z.array(graphEdgeDto).max(GRAPH_VIEW_MAX_EDGES)

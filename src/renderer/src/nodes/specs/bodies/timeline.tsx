@@ -30,6 +30,7 @@ import {
   overlappingClips,
   parseTimeline,
   removeClip,
+  removeReference,
   removeTrack,
   resolveMoveStartMs,
   rulerStepMs,
@@ -62,6 +63,8 @@ import { nodeLifetime } from '../../../engine/node-lifetime'
 import { useConfirmStore } from '../../../stores/confirm'
 import { markUndoPoint } from '../../../canvas/history'
 import { readConnectedNodeInputs } from '../../../canvas/graph'
+import { ReferenceRemoveButton } from '../../../canvas/ReferenceRemoveButton'
+import { removeNodeReferences, useCanRemoveReferences } from '../../../canvas/reference-actions'
 import type { NodeValue } from '@shared/engine/values'
 import type { NodeBodyProps } from '../../registry'
 import { mediaUrl } from '../../registry'
@@ -793,12 +796,14 @@ function TimelineRefStrip({
   assets,
   mediaTitles,
   surfaceRef,
-  onAddAssets
+  onAddAssets,
+  onRemoveReference
 }: {
   assets: TimelineEditorAsset[]
   mediaTitles: Record<string, string>
   surfaceRef?: React.RefObject<HTMLDivElement | null>
   onAddAssets: (assets: TimelineEditorAsset[], trackId: string, startMs: number) => void
+  onRemoveReference?: (mediaId: string) => boolean
 }): React.JSX.Element | null {
   const beginGesture = useTimelineGesture()
   const [ghost, setGhost] = useState<{
@@ -925,8 +930,8 @@ function TimelineRefStrip({
       <span className="tl-refs-title">引用素材</span>
       <div className="tl-refs-list">
         {assets.map((asset) => (
+          <div className="tl-ref-item reference-source-surface" key={`${asset.mediaId}-${asset.mediaPath}`}>
           <button
-            key={`${asset.mediaId}-${asset.mediaPath}`}
             type="button"
             className={`tl-ref is-${asset.kind}${selectedIds.includes(asset.mediaId) ? ' is-selected' : ''}${draggingIds.includes(asset.mediaId) ? ' is-dragging' : ''}`}
             data-node-pointer="control"
@@ -945,6 +950,10 @@ function TimelineRefStrip({
             </span>
             <span className="tl-ref-name">{mediaTitles[asset.mediaId] ?? asset.name}</span>
           </button>
+            {onRemoveReference && <ReferenceRemoveButton overlay onRemove={() => {
+              if (onRemoveReference(asset.mediaId)) setSelectedIds((ids) => ids.filter((id) => id !== asset.mediaId))
+            }} />}
+          </div>
         ))}
       </div>
       {ghost
@@ -1435,6 +1444,23 @@ export function TimelineBody({ shape }: NodeBodyProps): React.JSX.Element {
     return out
   }, [data.references, connectedRefs, mediaTitles])
 
+  const canRemoveReferences = useCanRemoveReferences(editor, shape.id)
+  const removeTimelineReference = (mediaId: string): boolean => {
+    const latest = latestTimeline(nodeLifetime(editor, shape.id))
+    if (!latest) return false
+    const inputs = readConnectedNodeInputs(editor, shape.id)
+      .filter(({ value }) => mediaValueOf(value)?.mediaId === mediaId)
+    const removed = removeReference(latest.data, mediaId)
+    try {
+      const text = removed.ok ? serializeTimeline(removed.data) : undefined
+      if (removeNodeReferences(editor, shape.id, inputs, text)) return true
+    } catch {
+      if (project) reportCanvasFailure(project.id, 'timeline-write')
+    }
+    toast('当前引用无法取消')
+    return false
+  }
+
   const [recognizingSubtitles, setRecognizingSubtitles] = useState(false)
 
   const connectedSubtitles = useMemo<VoiceSubtitlePayload[]>(() => {
@@ -1757,6 +1783,7 @@ export function TimelineBody({ shape }: NodeBodyProps): React.JSX.Element {
           assets={allRefs}
           mediaTitles={mediaTitles}
           surfaceRef={surfaceRef}
+          onRemoveReference={canRemoveReferences ? removeTimelineReference : undefined}
           onAddAssets={(assets, trackId, startMs) =>
             void addAssetsToTrack(assets, trackId, startMs)
           }
@@ -1821,6 +1848,7 @@ export function TimelineBody({ shape }: NodeBodyProps): React.JSX.Element {
                     void addAssetsToTrack(assets, trackId, startMs)
                   }
                   references={allRefs}
+                  onRemoveReference={canRemoveReferences ? removeTimelineReference : undefined}
                   mediaTitles={mediaTitles}
                   onImportLocal={() => void importLocalReferences()}
                   onImportCanvas={importCanvasSelection}

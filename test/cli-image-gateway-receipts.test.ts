@@ -271,12 +271,14 @@ describe('CLI generation: public gateway, SQLite receipts, raster validation and
   })
   it('resumes original Dreamina account only and verifies a 1.5k edit with real reference files', async () => {
     useDreamina()
-    const ref = await saveBufferAsset('p', png, '.png', 'reference')
+    const portrait = createCanvas(90, 160).toBuffer('image/png')
+    const ref = await saveBufferAsset('p', portrait, '.png', 'reference')
     const paths: string[] = []
     dreamImage.mockImplementation(
       async (args, _signal, accepted, original, beforeSend, _rejected, identity) => {
         expect(identity).toBe('private-account')
         expect(args.resolution).toBe('1.5k')
+        expect(args.ratio).toBe('9:16')
         if (!original) {
           expect(args.referencePaths).toHaveLength(2)
           for (const file of args.referencePaths) {
@@ -310,7 +312,9 @@ describe('CLI generation: public gateway, SQLite receipts, raster validation and
     f.provider.dreaminaAccountFingerprint = 'new-account'
     await expect(transformImageEdit(request)).rejects.toMatchObject({ code: 'PROVIDER_DRIFTED' })
     f.provider.dreaminaAccountFingerprint = 'private-account'
-    expect((await transformImageEdit(request)).mime).toBe('image/png')
+    const asset = await transformImageEdit(request)
+    expect(asset.mime).toBe('image/png')
+    expect(await verifiedImage(readFileSync(join(f.dir, asset.path)))).toMatchObject({ width: 32, height: 57 })
     expect(dreamImage).toHaveBeenCalledTimes(2)
   })
 })

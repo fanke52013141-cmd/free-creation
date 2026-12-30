@@ -1,6 +1,6 @@
 import { inputMedia } from '../inputs'
 import type { MediaResultItem } from '../values'
-import type { NodeExecutionContext, NodeExecutionResult } from '../executor-types'
+import type { NodeExecutionContext, NodeExecutionResult, ProducedArtifact } from '../executor-types'
 import { readNodeConfig } from '../node-config'
 import {
   parseVideoFrameConfig,
@@ -143,6 +143,7 @@ export async function videoClipExecutor(ctx: NodeExecutionContext): Promise<Node
       modelKey: string
       data: { id: string; path: string; mime: string; name?: string }
       title?: string
+      videoClipSource?: ProducedArtifact['videoClipSource']
     }
     const produced: Produced[] = []
     let intermediateAudioId: string | null = null
@@ -189,7 +190,10 @@ export async function videoClipExecutor(ctx: NodeExecutionContext): Promise<Node
             kind: 'video',
             portId: 'out-video',
             modelKey: 'local:ffmpeg-clip',
-            data: result.data
+            data: result.data,
+            ...(config.quality !== 'fast' ? {
+              videoClipSource: { mediaId: source.mediaId, startMs: bounds.startMs, endMs: bounds.endMs }
+            } : {})
           })
         }
         if (config.keepAudio) {
@@ -334,6 +338,7 @@ export async function videoClipExecutor(ctx: NodeExecutionContext): Promise<Node
           mediaPath: item.data.path,
           mime: item.data.mime,
           portId: item.portId,
+          ...(item.videoClipSource ? { videoClipSource: item.videoClipSource } : {}),
           title: item.title ?? (item.kind === 'video' ? `（截）${videoName}` : `（音）${videoName}`)
         })
       }

@@ -2098,6 +2098,33 @@
                   "mediaMime": {
                     "type": "string"
                   },
+                  "videoMarkers": {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "mediaId": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 200
+                        },
+                        "timesMs": {
+                          "maxItems": 256,
+                          "type": "array",
+                          "items": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 9007199254740991
+                          }
+                        }
+                      },
+                      "required": [
+                        "mediaId",
+                        "timesMs"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
                   "exec": {
                     "type": "string",
                     "maxLength": 40
@@ -2647,6 +2674,34 @@
                       "required": [
                         "version",
                         "markers"
+                      ],
+                      "additionalProperties": false
+                    },
+                    "videoMarker": {
+                      "type": "object",
+                      "properties": {
+                        "action": {
+                          "type": "string",
+                          "enum": [
+                            "add",
+                            "remove"
+                          ]
+                        },
+                        "mediaId": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 200
+                        },
+                        "timeMs": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 9007199254740991
+                        }
+                      },
+                      "required": [
+                        "action",
+                        "mediaId",
+                        "timeMs"
                       ],
                       "additionalProperties": false
                     },
@@ -3859,6 +3914,34 @@
                       "required": [
                         "version",
                         "markers"
+                      ],
+                      "additionalProperties": false
+                    },
+                    "videoMarker": {
+                      "type": "object",
+                      "properties": {
+                        "action": {
+                          "type": "string",
+                          "enum": [
+                            "add",
+                            "remove"
+                          ]
+                        },
+                        "mediaId": {
+                          "type": "string",
+                          "minLength": 1,
+                          "maxLength": 200
+                        },
+                        "timeMs": {
+                          "type": "integer",
+                          "minimum": 0,
+                          "maximum": 9007199254740991
+                        }
+                      },
+                      "required": [
+                        "action",
+                        "mediaId",
+                        "timeMs"
                       ],
                       "additionalProperties": false
                     },

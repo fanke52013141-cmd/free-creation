@@ -423,7 +423,6 @@ export function CanvasEditor({
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const wrapRef = useRef<HTMLDivElement>(null)
   // 上传提示延迟隐藏定时器：HTML5 dragleave 会因进子元素误触发，用延迟避免闪烁
-  const dragHideTimer = useRef<number | null>(null)
   // 真实文件下落只允许触发一次导入。外部 drop 会同时经过 React 捕获层和画布内层，
   // 没有这道门闩时同一份图片/视频/音频会被创建出两份资产节点。
   const dropImportInFlightRef = useRef(false)
@@ -455,29 +454,10 @@ export function CanvasEditor({
   const [upgradeTarget, setUpgradeTarget] = useState<TLShapeId | null>(null)
   // 拉线到空白后的菜单锚点由实际 DOM 尺寸测得；不能再把鼠标松手点误当菜单左上角。
   const [menuAnchor, setMenuAnchor] = useState<{ x: number; y: number } | null>(null)
-  const [dragOver, setDragOver] = useState(false)
-  // 外部文件拖入时只在指针落点提供反馈，不能用整张画布的高亮边框抢走视觉焦点。
-  const [dropPoint, setDropPoint] = useState<{ x: number; y: number } | null>(null)
   // W8：自动保存被暂停（快照恢复失败）必须常驻可见——一次性 toast 消失后用户
   // 对「编辑不会落盘」毫无感知，实测会静默丢掉整轮工作。
   const [savePaused, setSavePaused] = useState(false)
 
-  // 外部文件的 drop/dragend 可能先被 tldraw 内层元素消费。无论导入是否成功，
-  // 只要松手或拖拽源结束，投放浮标都必须立即撤掉，绝不能滞留在画布上。
-  useEffect(() => {
-    const clearDropFeedback = (): void => {
-      if (dragHideTimer.current) clearTimeout(dragHideTimer.current)
-      dragHideTimer.current = null
-      setDragOver(false)
-      setDropPoint(null)
-    }
-    window.addEventListener('drop', clearDropFeedback, { capture: true })
-    window.addEventListener('dragend', clearDropFeedback, { capture: true })
-    return () => {
-      window.removeEventListener('drop', clearDropFeedback, { capture: true })
-      window.removeEventListener('dragend', clearDropFeedback, { capture: true })
-    }
-  }, [])
   // 在 React 状态中持有 editor，让右下角停靠簇能订阅画布变化（editorRef 变化不会触发重渲染）
   const [editorInstance, setEditorInstance] = useState<Editor | null>(null)
   const [perfPolicy, setPerfPolicy] = useState<CanvasPerfPolicy>(DEFAULT_POLICY)
@@ -3268,8 +3248,6 @@ export function CanvasEditor({
   const handleDrop = async (e: React.DragEvent): Promise<void> => {
     e.preventDefault()
     e.stopPropagation()
-    setDragOver(false)
-    setDropPoint(null)
     const files = Array.from(e.dataTransfer.files)
     if (files.length === 0) return
     if (dropImportInFlightRef.current) return
@@ -3728,7 +3706,7 @@ export function CanvasEditor({
 
   return (
     <div
-      className={`canvas-host canvas-theme-dark ${dragOver ? 'drag-over' : ''}`}
+      className="canvas-host canvas-theme-dark"
       data-perf-tier={perfPolicy.tier}
       ref={wrapRef}
       onPointerDownCapture={(event) => {
@@ -3791,43 +3769,10 @@ export function CanvasEditor({
         if (!target.closest('.data-edge-hit')) useEdgeSelectionStore.getState().clear()
       }}
       onContextMenu={handleContextMenu}
-      onDragEnter={(e) => {
-        // 只在拖入真实文件时提示上传；画布内拖动节点/框选等会冒泡 dragover，那些不提示
-        if (!e.dataTransfer.types.includes('Files')) return
-        e.preventDefault()
-        if (dragHideTimer.current) clearTimeout(dragHideTimer.current)
-        setDragOver(true)
-        const bounds = wrapRef.current?.getBoundingClientRect()
-        if (bounds) {
-          setDropPoint({
-            x: Math.min(Math.max(e.clientX - bounds.left, 122), bounds.width - 122),
-            y: Math.min(Math.max(e.clientY - bounds.top, 94), bounds.height - 36)
-          })
-        }
-      }}
       onDragOver={(e) => {
-        if (!e.dataTransfer.types.includes('Files')) return
-        e.preventDefault()
-        if (dragHideTimer.current) clearTimeout(dragHideTimer.current)
-        setDragOver(true)
-        const bounds = wrapRef.current?.getBoundingClientRect()
-        if (bounds) {
-          setDropPoint({
-            x: Math.min(Math.max(e.clientX - bounds.left, 122), bounds.width - 122),
-            y: Math.min(Math.max(e.clientY - bounds.top, 94), bounds.height - 36)
-          })
-        }
+        if (e.dataTransfer.types.includes('Files')) e.preventDefault()
       }}
-      onDragLeave={() => {
-        // HTML5 dragleave 在指针移入子元素时也会触发，延迟隐藏避免提示闪烁
-        if (dragHideTimer.current) clearTimeout(dragHideTimer.current)
-        dragHideTimer.current = window.setTimeout(() => {
-          setDragOver(false)
-          setDropPoint(null)
-        }, 120)
-      }}
-      // 捕获阶段先接住外部文件，避免画布内部组件 stopPropagation 后没有导入、
-      // 但投放浮标仍停留的假状态。
+      // 捕获阶段接收外部文件，避免内部组件拦截导入。
       onDropCapture={(e) => void handleDrop(e)}
       onPasteCapture={(e) => void handlePaste(e)}
     >
@@ -4191,21 +4136,6 @@ export function CanvasEditor({
         </div>
       )}
       <DragToCanvasGhost />
-      {dragOver && dropPoint && (
-        <div
-          className="drop-hint"
-          role="status"
-          aria-live="polite"
-          style={{ left: dropPoint.x, top: dropPoint.y }}
-        >
-          <span className="drop-hint-icon">
-            <Icon name="upload" size={18} />
-          </span>
-          <span>
-            <strong>松开以添加资产</strong>
-          </span>
-        </div>
-      )}
       <ConnectionLayer />
       {editorInstance && menu?.kind === 'create' && menu.source && menu.startPage && (
         <PendingConnectionLayer

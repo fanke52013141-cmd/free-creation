@@ -88,6 +88,25 @@ afterEach(() => {
 })
 
 describe('画布小地图：真实 tldraw + React', () => {
+  it.each([0.16, 2])('restores %s zoom to 100%% around the viewport center', (z) => {
+    editor.setCamera({ x: 35, y: -40, z }, { immediate: true })
+    editor.setSelectedShapes([a])
+    const before = canvasMinimapScene(editor)
+    const center = editor.getViewportPageBounds().center
+    renderDock()
+
+    act(() => {
+      host.querySelector<HTMLButtonElement>('button[aria-label="恢复缩放至 100%"]')!.click()
+    })
+
+    expect(editor.getZoomLevel()).toBe(1)
+    expect(host.querySelector('.dock-zoom-label')?.textContent).toBe('100%')
+    expect(editor.getViewportPageBounds().center.x).toBeCloseTo(center.x)
+    expect(editor.getViewportPageBounds().center.y).toBeCloseTo(center.y)
+    expect(editor.getSelectedShapeIds()).toEqual([a])
+    expect(canvasMinimapScene(editor)).toBe(before)
+  })
+
   it('does not rebuild content on camera moves inside graph, but refits when leaving it', () => {
     open()
     const original = canvasMinimapScene(editor)

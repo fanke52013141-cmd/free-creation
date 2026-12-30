@@ -1096,9 +1096,9 @@ export function NodeCardView({ shape }: { shape: NodeCardShape }): React.JSX.Ele
   // 拖线过程中，兼容端口额外浮出端口名标签：圆点本身无法回答“这个口收的是什么”，
   // 而用户正是在这里最容易松错手；不兼容的端口保持淡出，校验不因可发现性而放宽。
 
-  // 裁剪/拆图的主素材与轨道线的可拖入素材池由各自工作区承载。
+  // 裁剪/拆图的主素材由各自工作区承载，轨道线的媒体引用由拖放素材池承载。
   // AI 处理不再隐藏真实输入；沿用通用单行引用和自适应高度，不侵占结果阅读区。
-  const hasDedicatedInputSurface = ['image-crop', 'image-split', 'timeline'].includes(
+  const hasDedicatedInputSurface = ['image-crop', 'image-split'].includes(
     shape.props.nodeType
   )
 
@@ -1475,6 +1475,7 @@ export function NodeCardView({ shape }: { shape: NodeCardShape }): React.JSX.Ele
                         shape={shape}
                         openPreview={openMediaPreview}
                         previewedPort={shape.props.nodeType === 'image-edit' ? 'in-image' : undefined}
+                        excludeMedia={shape.props.nodeType === 'timeline'}
                       />
                     )}
                     <div className="node-body-content">

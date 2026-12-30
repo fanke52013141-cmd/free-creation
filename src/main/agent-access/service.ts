@@ -32,6 +32,7 @@ import {
 } from '../../shared/agent-access/registry'
 import { savedNodeMediaIds } from '../../shared/timeline-document'
 import { persistedBackdrops, toGraphView, type GraphRelationPages } from '../../shared/agent-access/graph-ops'
+import { persistedVideoMarkers } from '../../shared/video-markers'
 import {
   GraphVersionConflictError,
   GraphWriteInProgressError
@@ -1335,6 +1336,7 @@ export class LocalAccessService {
         if (!file) throw new AccessFailure('NOT_FOUND', 'read')
         const node = file.nodes.find((candidate) => candidate.id === input.nodeId)
         if (!node) throw new AccessFailure('NODE_NOT_FOUND', 'read')
+        const videoMarkers = persistedVideoMarkers(file.tldrawSnapshot, node.id)
         let config: unknown = null
         const rawConfig = node.params.config
         if (typeof rawConfig === 'string' && rawConfig.trim()) {
@@ -1393,6 +1395,7 @@ export class LocalAccessService {
                   : 'empty',
             text: node.content.kind === 'text' ? node.content.text : '',
             config,
+            ...(videoMarkers.length ? { videoMarkers } : {}),
             ...(node.content.kind === 'media' && node.content.mediaId
               ? { mediaId: node.content.mediaId }
               : {}),

@@ -2,6 +2,7 @@
 // 只验证驱动分发的提交体、轮询、解析与落盘契约。
 // ToAPIS 任务查询/上传端点的真实路径在验收阶段冒烟确认（docs/IMAGE_PROVIDER_GATEWAY_PLAN.md §10）。
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { createCanvas, loadImage } from '@napi-rs/canvas'
 import type { ImageGenerateInput } from '../src/shared/contracts'
 import type { ProviderConfig } from '../src/shared/types'
 
@@ -28,7 +29,8 @@ vi.mock('ai', () => ({
 
 import { createOpenAICompatible } from '@ai-sdk/openai-compatible'
 import { generateImage } from 'ai'
-import { generateImageToAsset, setImageNetworkFetch } from '../src/main/gateway/image'
+import { generateImageEditToAsset, generateImageToAsset, setImageNetworkFetch } from '../src/main/gateway/image'
+import { DEFAULT_IMAGE_EDIT_CONFIG } from '../src/shared/image-edit'
 import { readMediaBuffer, saveBufferAsset } from '../src/main/store/media.repo'
 import { createImageModel, requireProvider } from '../src/main/gateway/factory'
 import { setGatewayEventSink } from '../src/main/diagnostics/gateway-events'
@@ -105,6 +107,47 @@ describe('image gateway drivers', () => {
   })
 
   describe('toapis-task 驱动', () => {
+    it.each([['auto', '9:16', 32, 57], ['1:1', '1:1', 32, 32]] as const)(
+      'P 图比例 %s 提交 %s，落盘针对自动画幅保留原图比例',
+      async (aspectRatio, requestedRatio, outputWidth, outputHeight) => {
+        const portrait = createCanvas(90, 160).toBuffer('image/png')
+        const square = createCanvas(32, 32)
+        square.getContext('2d').fillRect(0, 0, 32, 32)
+        const result = square.toBuffer('image/png')
+        const resultUrl = 'data:image/png;base64,' + result.toString('base64')
+        const fetchMock = vi.fn(async (input: string | URL | Request, _init?: RequestInit) => {
+          const url = String(input)
+          if (url.endsWith('/uploads/images')) return jsonResponse({ url: 'https://cdn.example.com/portrait.png' })
+          return jsonResponse({ status: 'completed', data: [{ url: resultUrl }] })
+        })
+        vi.stubGlobal('fetch', fetchMock)
+        requireProviderMock.mockReturnValue(makeProvider('toapis'))
+
+        await generateImageEditToAsset({
+          projectId: 'proj-1', providerId: 'p1', modelId: 'gpt-image-2', sourceMediaId: 'portrait',
+          prompt: '把围巾换成蓝色', size: 'auto',
+          config: { ...DEFAULT_IMAGE_EDIT_CONFIG, instruction: '把围巾换成蓝色', aspectRatio }
+        }, [portrait], undefined, undefined, { width: 90, height: 160 })
+
+        const submission = fetchMock.mock.calls.find(([url]) => String(url).endsWith('/images/generations'))
+        const wire = JSON.parse(String(submission?.[1]?.body))
+        expect(wire.size).toBe(requestedRatio)
+        const stored = saveBufferAssetMock.mock.calls[0][1]
+        const image = await loadImage(stored)
+        expect([image.width, image.height]).toEqual([outputWidth, outputHeight])
+        if (aspectRatio === 'auto') {
+          expect(wire.prompt).toContain('保留第一张原图的画幅比例、取景')
+          const preview = createCanvas(image.width, image.height).getContext('2d')
+          preview.drawImage(image, 0, 0)
+          expect(preview.getImageData(16, 0, 1, 1).data[3]).toBe(0)
+          expect(preview.getImageData(0, 14, 1, 1).data[3]).toBe(255)
+        } else {
+          expect(wire.prompt).toBe('把围巾换成蓝色')
+          expect(stored.equals(result)).toBe(true)
+        }
+      }
+    )
+
     it('文生图：提交体只带文档化字段（比例串 size、分辨率、透明背景），轮询完成后下载落盘', async () => {
       const pollResponses = [
         { id: 'task_1', status: 'in_progress', progress: 40 },

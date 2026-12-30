@@ -119,6 +119,7 @@ MCP 直达工具也收 `{input, requestId?, idempotencyKey?}`；通过元工具�
 - 对 `image-gen` / `image-edit` / `video` 可附 `modelProfile`，例如 `{"typeId":"image-gen","modelProfile":{"provider":"vidu","modelId":"vidu-image-3.2_image_2_6_pro","outputFormat":"gif"}}`。返回本地适配器对该规格的选项，不读取密钥、不探测网络、不构成该模型已配置、可运行或费用已确认的证明。连接/模型是否已启用和验证须另查 model.list / model.binding.resolve。未知型号有的适配器会使用兼容规格，不能拿非空选项当作支持证明。
 - 对已登记字段，graph.patch 和 graph.patch.propose 都会在写画布前拒绝错误类型、已声明的越界值或不合法的拆图行列乘积，返回 CONFIG_INVALID、操作序号与字段路径；不改存量画布。动态端口最终仍读 node.get。未登记字段有意兼容旧项目，不以此承诺所有字段已经校验。
 - 移出背景板使用 `graph.patch` 的 `backdrop.update`，传入背景板 ID 和 `removeNodeIds`。节点、连线和节点坐标原样保留，背景板按剩余成员调整。该字段为可选项，原有更新调用兼容。
+- 视频截取标签通过 `graph.patch` 的 `node.update` 携带可选 `videoMarker: { action, mediaId, timeMs }` 保存，`action` 为 `add` 或 `remove`，时间为非负整数毫秒。使用视频来源节点的 ID，已保存的标签可通过 `node.get` 的 `videoMarkers` 读取。
 
 ### 外部文案、图片、视频按指定坐标整批落画布
 

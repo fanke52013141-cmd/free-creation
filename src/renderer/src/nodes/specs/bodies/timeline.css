@@ -1515,6 +1515,15 @@ body.tl-asset-dragging {
   overflow-y: hidden;
 }
 
+.tl-ref-item {
+  flex: 0 0 auto;
+  display: flex;
+}
+
+.tl-bin-reference > .tl-asset {
+  width: 100%;
+}
+
 .tl-ref {
   display: inline-flex;
   max-width: 160px;

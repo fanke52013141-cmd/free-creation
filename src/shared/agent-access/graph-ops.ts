@@ -62,6 +62,11 @@ const nodeUpdate = z
     /** 替换素材引用（null 清除素材字段）。 */
     media: z.object({ mediaId: z.string().regex(/^[a-zA-Z0-9_-]{1,40}$/) }).strict().optional(),
     timelineEditPlan: TimelineEditPlanSchema.optional(),
+    videoMarker: z.object({
+      action: z.enum(['add', 'remove']),
+      mediaId: z.string().min(1).max(200),
+      timeMs: z.number().int().nonnegative()
+    }).strict().optional(),
     order: z.enum(['front', 'back']).optional()
   })
   .strict()

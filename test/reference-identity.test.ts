@@ -5,6 +5,7 @@ import { referenceIdentity } from '../src/renderer/src/canvas/reference-identity
 import { referenceLayout } from '../src/renderer/src/canvas/reference-layout'
 
 const input: ConnectedNodeInput = {
+  edgeId: 'shape:edge',
   targetPortId: 'in-text', targetPortName: '提示词', targetPortCardinality: 'many',
   sourceNodeId: createShapeId('source'), sourceNodeName: '来源', sourcePortId: 'out-text',
   sourcePortName: '文本', sourcePortType: 'text', order: 1,

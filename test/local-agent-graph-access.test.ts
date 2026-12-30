@@ -143,6 +143,20 @@ describe('local Agent graph access', () => {
     expect(((page2.data as any).nodes[0] as any).nodeId).toBe('shape:b')
   })
 
+  it('reads persisted video markers through node.get', async () => {
+    const p = createProject('视频标签回读')
+    const node: CanvasNode = { ...textNode('video', ''), type: 'video-asset',
+      ports: [], content: { kind: 'media', mediaId: 'media_a' } }
+    const videoMarkers = [{ mediaId: 'media_a', timesMs: [100, 200] }]
+    saveProject({ id: p.id, graph: { nodes: [node], edges: [], groups: [] }, tldrawSnapshot: { store: {
+      [node.id]: { id: node.id, typeName: 'shape', type: 'node-card', meta: { videoMarkers } }
+    } } })
+
+    const result = await call('node.get', { projectId: p.id, nodeId: node.id })
+    expect(result.status).toBe('completed')
+    expect(result.data).toMatchObject({ node: { videoMarkers } })
+  })
+
   it('reads a saved backdrop via graph.get, returning only public fields', async () => {
     const p = createProject('背景板回读')
     const props = { w: 530, h: 300, title: '我的素材', color: '#AABBCC', fillOpacity: 0,

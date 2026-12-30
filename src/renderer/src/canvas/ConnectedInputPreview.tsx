@@ -14,6 +14,9 @@ import { NODE_UI } from './node-ui-tokens'
 import { nodePageIndex } from './node-page-index'
 import { referenceIdentity } from './reference-identity'
 import { useComputedValue } from './use-computed-value'
+import { ReferenceRemoveButton } from './ReferenceRemoveButton'
+import { removeNodeReferences, useCanRemoveReferences } from './reference-actions'
+import { toast } from '../stores/toast'
 
 function connectedInputsEqual(a: ConnectedNodeInput[], b: ConnectedNodeInput[]): boolean {
   if (a === b) return true
@@ -22,6 +25,7 @@ function connectedInputsEqual(a: ConnectedNodeInput[], b: ConnectedNodeInput[]):
     const left = a[i]
     const right = b[i]
     if (
+      left.edgeId !== right.edgeId ||
       left.targetPortId !== right.targetPortId ||
       left.sourceNodeId !== right.sourceNodeId ||
       left.sourceNodeName !== right.sourceNodeName ||
@@ -36,8 +40,7 @@ function connectedInputsEqual(a: ConnectedNodeInput[], b: ConnectedNodeInput[]):
 }
 
 type OpenPreview = (next: { url: string; kind: 'image' | 'video' | 'audio'; title: string }) => void
-const keyOf = (input: ConnectedNodeInput): string =>
-  `${input.targetPortId}:${input.sourceNodeId}:${input.sourcePortId}:${input.order}`
+const keyOf = (input: ConnectedNodeInput): string => input.edgeId
 const isMediaThumb = (input: ConnectedNodeInput): boolean =>
   input.value?.kind === 'image' || input.value?.kind === 'video'
 function voiceId(input: ConnectedNodeInput): string | null {
@@ -127,10 +130,12 @@ function ReferenceVisual({ input, sequence }: { input: ConnectedNodeInput; seque
 }
 function ReferenceDetail({
   input,
-  openPreview
+  openPreview,
+  onRemove
 }: {
   input: ConnectedNodeInput
   openPreview: OpenPreview
+  onRemove?: () => void
 }): React.JSX.Element {
   const [failed, setFailed] = useState(false)
   const value = input.value
@@ -149,7 +154,7 @@ function ReferenceDetail({
         {text !== null && (
           <button
             type="button"
-            className="reference-copy"
+            className="reference-action reference-copy"
             onClick={() => {
               void navigator.clipboard.writeText(voiceId(input) ?? text)
             }}
@@ -158,6 +163,7 @@ function ReferenceDetail({
             <Icon name="copy" size={14} />
           </button>
         )}
+        {onRemove && <ReferenceRemoveButton onRemove={onRemove} />}
       </header>
       {value?.kind === 'markdown' ? (
         <div className="reference-markdown">
@@ -212,26 +218,30 @@ function ReferenceDetail({
   )
 }
 
-type DetailState = { key: string | null; anchor: HTMLElement; rect: DOMRect }
+type DetailState = { key: string | null; anchor: HTMLElement; rect: DOMRect; focusPanel: boolean }
 export function ConnectedInputPreview({
   editor,
   shape,
   openPreview,
-  previewedPort
+  previewedPort,
+  excludeMedia
 }: {
   editor: Editor
   shape: NodeCardShape
   openPreview: OpenPreview
   previewedPort?: string
+  excludeMedia?: boolean
 }): React.JSX.Element | null {
+  const canRemove = useCanRemoveReferences(editor, shape.id)
   const inputs = useComputedValue(
     'connected node inputs',
     () => {
       const connected = readConnectedNodeInputs(editor, shape.id)
-      return previewedPort ? connected.filter((input) => input.targetPortId !== previewedPort) : connected
+      return connected.filter(({ targetPortId, value }) => targetPortId !== previewedPort &&
+        (!excludeMedia || (value?.kind !== 'image' && value?.kind !== 'video' && value?.kind !== 'audio')))
     },
     connectedInputsEqual,
-    [editor, shape.id, previewedPort]
+    [editor, shape.id, previewedPort, excludeMedia]
   )
   const resolved = inputs.filter((input) => input.value !== null)
   const sourceIdsKey = resolved.map((input) => input.sourceNodeId).join(',')
@@ -330,7 +340,8 @@ export function ConnectedInputPreview({
     const key = (event: KeyboardEvent): void => {
       if (event.key === 'Escape') {
         setDetail(null)
-        detail.anchor.focus()
+        const anchor = detail.anchor.isConnected ? detail.anchor : row.current?.querySelector<HTMLElement>('.reference-more')
+        anchor?.focus()
         if (openTimer.current) clearTimeout(openTimer.current)
       }
     }
@@ -338,7 +349,11 @@ export function ConnectedInputPreview({
     document.addEventListener('keydown', key)
     window.addEventListener('resize', place)
     window.addEventListener('scroll', place, true)
+    const focusFrame = detail.focusPanel
+      ? requestAnimationFrame(() => panel.current?.querySelector<HTMLButtonElement>('button')?.focus())
+      : undefined
     return () => {
+      if (focusFrame !== undefined) cancelAnimationFrame(focusFrame)
       observer.disconnect()
       document.removeEventListener('pointerdown', dismiss, true)
       document.removeEventListener('keydown', key)
@@ -354,11 +369,28 @@ export function ConnectedInputPreview({
     keep()
     closeTimer.current = setTimeout(() => setDetail(null), 150)
   }
-  const show = (anchor: HTMLElement, key: string | null, delay = 0): void => {
+  const show = (anchor: HTMLElement, key: string | null, delay = 0, focusPanel = false): void => {
     keep()
     if (openTimer.current) clearTimeout(openTimer.current)
     const rect = anchor.getBoundingClientRect()
-    openTimer.current = setTimeout(() => setDetail({ anchor, key, rect }), delay)
+    openTimer.current = setTimeout(() => setDetail({ anchor, key, rect, focusPanel }), delay)
+  }
+  const focusDetail = (event: React.KeyboardEvent<HTMLButtonElement>): void => {
+    if (event.key !== 'Tab' || event.shiftKey || detail?.anchor !== event.currentTarget) return
+    const firstAction = panel.current?.querySelector<HTMLButtonElement>('button')
+    if (!firstAction) return
+    event.preventDefault()
+    firstAction.focus()
+  }
+  const remove = (input: ConnectedNodeInput): void => {
+    if (!removeNodeReferences(editor, shape.id, [input])) {
+      toast('当前引用无法取消')
+      return
+    }
+    if (openTimer.current) clearTimeout(openTimer.current)
+    keep()
+    setDetail(null)
+    if (panel.current?.contains(document.activeElement)) row.current?.focus({ preventScroll: true })
   }
   if (!resolved.length) return null
   const variables = {
@@ -368,7 +400,7 @@ export function ConnectedInputPreview({
   } as CSSProperties
   return (
     <section className="connected-inputs" aria-label="已连接输入" style={variables}>
-      <div ref={row} className="connected-input-list">
+      <div ref={row} className="connected-input-list" tabIndex={-1}>
         {visible.map((input, index) => (
           <button
             type="button"
@@ -388,6 +420,7 @@ export function ConnectedInputPreview({
             onMouseLeave={hide}
             onFocus={(event) => show(event.currentTarget, keyOf(input))}
             onBlur={hide}
+            onKeyDown={focusDetail}
             onClick={(event) => {
               event.stopPropagation()
               const value = input.value
@@ -416,6 +449,7 @@ export function ConnectedInputPreview({
             onMouseLeave={hide}
             onFocus={(event) => show(event.currentTarget, null)}
             onBlur={hide}
+            onKeyDown={focusDetail}
             onClick={(event) => {
               event.stopPropagation()
               show(event.currentTarget, null)
@@ -443,7 +477,8 @@ export function ConnectedInputPreview({
             onWheel={(event) => event.stopPropagation()}
           >
             {active ? (
-              <ReferenceDetail key={keyOf(active)} input={active} openPreview={openPreview} />
+              <ReferenceDetail key={keyOf(active)} input={active} openPreview={openPreview}
+                onRemove={canRemove ? () => remove(active) : undefined} />
             ) : (
               <>
                 <strong className="reference-list-title">更多引用 · {layout.hidden}</strong>
@@ -453,7 +488,7 @@ export function ConnectedInputPreview({
                     className="reference-overflow-item"
                     key={keyOf(input)}
                     onMouseEnter={(event) => show(event.currentTarget, keyOf(input), 300)}
-                    onClick={(event) => show(event.currentTarget, keyOf(input))}
+                    onClick={(event) => show(event.currentTarget, keyOf(input), 0, event.detail === 0)}
                   >
                     <Icon name={iconOf(input)} size={16} />
                     <span>

@@ -186,12 +186,11 @@ describe('画布创建节点交互', () => {
     expect(canvasSurfaceSource).toContain('text-overflow: ellipsis;')
   })
 
-  it('外部视频、图片或文件拖入时只在落点显示投放提示，不给整张画布加虚线边框', () => {
-    expect(canvasEditorSource).toContain('const [dropPoint, setDropPoint]')
-    expect(canvasEditorSource).toContain('松开以添加资产')
-    expect(canvasSurfaceSource).toContain('.drop-hint-icon')
+  it('外部文件拖入时直接接收投放，画布不显示浮标或虚线边框', () => {
+    expect(canvasEditorSource).not.toContain('drop-hint')
+    expect(canvasSurfaceSource).not.toContain('.drop-hint')
     expect(canvasSurfaceSource).not.toContain('.canvas-host.drag-over::after')
-    expect(canvasEditorSource).toContain("window.addEventListener('dragend', clearDropFeedback")
+    expect(canvasEditorSource).toContain("if (e.dataTransfer.types.includes('Files')) e.preventDefault()")
     expect(canvasEditorSource).toContain('onDropCapture={(e) => void handleDrop(e)}')
     expect(canvasEditorSource).toContain('const dropImportInFlightRef = useRef(false)')
     expect(canvasEditorSource).toContain('e.stopPropagation()')

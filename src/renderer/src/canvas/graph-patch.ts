@@ -1,4 +1,5 @@
 import { agentNodeConfigIssue } from '@shared/agent-access/node-config-fields'
+import { MAX_VIDEO_MARKERS, readVideoMarkers } from '@shared/video-markers'
 import { isCompositeBindingBusy, planCompositeInstanceBinding } from '@shared/composite/instance-binding'
 import { ungroupCanvasShapes } from './stack-collapse'
 // 外部 graph.patch 的权威应用层（F2）。
@@ -168,6 +169,7 @@ export function planGraphPatch(
   const counts: GraphPatchApplyCounts = { nodeCreated: 0, nodeUpdated: 0, nodeDeleted: 0, edgeCreated: 0, edgeDeleted: 0 }
   const applySteps: Array<(editor: Editor) => void> = []
   const plannedBackdrops = new Map<TLShapeId, boolean>()
+  const plannedVideoMarkers = new Map<TLShapeId, ReturnType<typeof readVideoMarkers>>()
   const fail = (index: number, code: string, detail?: string): GraphPatchPlanResult => ({ ok: false, issue: { index, code, ...(detail ? { detail } : {}) } })
 
   const livePorts = (nodeType: string, config: string, h: number, compositeManifest?: CompositeManifest): { in: PortDecl[]; out: PortDecl[] } => {
@@ -272,6 +274,8 @@ export function planGraphPatch(
       if (!node || !node.exists) return fail(index, 'NODE_NOT_FOUND', op.nodeId)
       const spec = getNodeType(node.nodeType)
       if (!spec) return fail(index, 'NODE_TYPE_INVALID', node.nodeType)
+      if (op.videoMarker && !spec.ports.out.some((port) => port.type === 'video'))
+        return fail(index, 'NODE_TYPE_INVALID', 'videoMarker')
       const beforePorts = livePorts(node.nodeType, node.config, 260, node.compositeManifest)
       // W3：composite 实例升级为固定版本引用（整体替换实例绑定，快照放 meta）。
       const updateRef = node.nodeType === 'composite' ? compositeRefConfig(op.config) : null
@@ -324,6 +328,22 @@ export function planGraphPatch(
       if (op.text !== undefined) node.text = op.text
       const updateMedia = op.media ? resolutionOf(op.media.mediaId) : undefined
       if (op.media && !updateMedia) return fail(index, 'MEDIA_NOT_RESOLVED', op.media.mediaId)
+      if (op.videoMarker) {
+        const marker = op.videoMarker
+        // Plan successive marker changes on the same node and media atomically.
+        const current = editor.getShape(id)
+        const entries = plannedVideoMarkers.get(id) ?? readVideoMarkers(current?.meta.videoMarkers)
+        const times = entries.find((entry) => entry.mediaId === marker.mediaId)?.timesMs ?? []
+        if (marker.action === 'add' && !times.includes(marker.timeMs) && times.length >= MAX_VIDEO_MARKERS)
+          return fail(index, 'VIDEO_MARKER_LIMIT', marker.mediaId)
+        const next = marker.action === 'add'
+          ? [...new Set([...times, marker.timeMs])].sort((a, b) => a - b)
+          : times.filter((time) => time !== marker.timeMs)
+        const updated = entries.filter((entry) => entry.mediaId !== marker.mediaId)
+        if (next.length) updated.push({ mediaId: marker.mediaId, timesMs: next })
+        plannedVideoMarkers.set(id, updated)
+        applySteps.push((ed) => ed.updateShape({ id, type: 'node-card', meta: { videoMarkers: updated } }))
+      }
       counts.nodeUpdated += 1
       applySteps.push((ed) => {
         const props: Record<string, unknown> = {}

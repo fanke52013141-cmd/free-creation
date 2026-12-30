@@ -50,7 +50,8 @@ export async function transformImageEdit(input: ImageEditInput, signal?: AbortSi
     { ...input, config, size: config.size, prompt: input.prompt.trim() },
     [sourceBuffer, reference],
     mask,
-    ...(signal ? [signal] : [])
+    signal,
+    { width: image.width, height: image.height }
   )
 }
 
