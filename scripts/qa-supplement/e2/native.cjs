@@ -23,6 +23,7 @@ if(process.platform!=='win32'){persist({event:'BLOCKED',reason:'requires native 
 for(const key of Object.keys(process.env)) if(/API_KEY|AUTH_TOKEN|GITHUB_TOKEN|OPENAI|PROVIDER_SECRET/i.test(key)) delete process.env[key]
 const {launchApp,cli,startMcp,sleep}=require(path.join(source,'scripts/acceptance/lib/e2e-transport.cjs'))
 const {revealNativeAction}=require(path.join(source,'scripts/acceptance/lib/reveal-native-action.cjs'))
+const {physicalContextClick}=require('./physical-context-click.cjs')
 const stampFile=process.argv[7]
 assert(stampFile,'a freshly generated prepare-build.cjs BUILD.json is required')
 const rawStamp=fs.readFileSync(stampFile),stamp=JSON.parse(rawStamp),digest=b=>crypto.createHash('sha256').update(b).digest('hex')
@@ -112,12 +113,16 @@ async function versionCases(change){
  }
  await ok('composite.publish',{manifest:next})
  if(mode==='GUI'){
-   const open=async(id,v)=>{
+   const open=async(id,v,rehydratedPhysical=false)=>{
     const card=page.locator('.node-card-wrap[data-node-id="'+id+'"]');const samples=[]
     // Native pointer access is part of this check. Only normal zoom controls may
     // reveal an offscreen/dock-covered card; unexpected independent blockers
     // still fail. No force, DOM clicks, synthetic event or coordinate mutation.
-    try{await revealNativeAction(page,card,{samples});await card.click({button:'right',timeout:16000})}
+    try{
+      await revealNativeAction(page,card,{samples})
+      if(rehydratedPhysical)await physicalContextClick(page,card,proof=>persist({event:'rehydrated-context-pointer-proof',variant:change,proof}))
+      else await card.click({button:'right',timeout:16000})
+    }
     finally{persist({event:'native-pointer-samples',variant:change,samples})}
     await page.locator('.node-context-menu button:has-text("升级节点流")').click()
     const d=page.locator('.modal-shell[aria-label="升级节点流"]')
@@ -145,7 +150,7 @@ async function versionCases(change){
      assert.equal((await ref(wired)).version,'1.0');assert.equal((await ref(bare)).version,'1.0');assert.deepEqual((await readGraph()).edges,before)
     })
     await milestone('E5/GUI/concurrent-wired-stale-preview',async()=>{
-     const d=await open(wired,next.version),confirm=d.getByRole('button',{name:'确认升级',exact:true})
+     const d=await open(wired,next.version,true),confirm=d.getByRole('button',{name:'确认升级',exact:true})
      assert(await confirm.isEnabled());const fixed=await ref(wired),g=await readGraph()
      // A legitimate competing writer AFTER the actual GUI preview; never refresh the stale preview/retry.
      const winning=await patch([{action:'node.create',ref:'concurrent',nodeType:'text',title:'并发编辑',x:1050,y:480}])

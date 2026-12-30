@@ -26,7 +26,7 @@ function completeE2(rows,entry){
  if(!surfaces.includes(entry)||!Array.isArray(rows)||!rows.length)return false
  const marks=rows.filter(r=>['CHECK_PASS','CHECK_FAILED'].includes(r.event)),end=rows.at(-1),want=e2Names(entry)
  return end.event==='end' && end.formalSigning===false && Array.isArray(end.failures) && end.failures.length===0 &&
-   marks.every(r=>r.event==='CHECK_PASS') && sameNames(marks.map(r=>r.label),want) && sameNames(end.checks,want)
+   marks.every(r=>r.event==='CHECK_PASS') && sameNames(marks.map(r=>r.label),want) && sameNames(end.checks,want) && (entry!=='GUI'||rows.some(r=>r.event==='rehydrated-context-pointer-proof'&&r.variant==='removed'&&Number.isSafeInteger(r.proof?.stableFrames)&&r.proof.stableFrames>=4&&r.proof.samePosition===true&&r.proof.inside===true&&r.proof.hit===true))
 }
 const e3Pairs=[['E3','JSON失败与写回'],['E3','文本合并'],['E3','AI过期'],['O08','同版重开'],['O08','过期后仅运行下游']]
 const e3Measures=['provider-setup',...surfaces.flatMap(s=>['json','text','mode','schema'].map(n=>s+'-'+n))]
@@ -44,7 +44,8 @@ function v07Proof(row){
    const p=exactly('exact physical rollback'),r=exactly('disk failure');
    const validExplicit=row.channel==='gui'?p?.nonRetryable===null:r?.code==='COMPOSITE_UPGRADE_ROLLED_BACK'&&r?.phase==='patch-verify'&&r?.retryable===false&&p?.nonRetryable===true;
    const physical=p?.primaryUnchanged===true&&p?.backupUnchanged===true&&p?.indexAndTokenUnchanged===true&&p?.pendingCopies===0&&Number.isSafeInteger(p?.version)&&p?.explicitStorageRefusal===true;
-   return {scenario:'disk',physical,definitive:validExplicit,undo:exactly('undo sentinel preserved')===true,storageDiagnostic:Array.isArray(exactly('fresh storage failure'))&&exactly('fresh storage failure').some(x=>x?.process==='main'&&x?.phase==='write-tmp')}
+   const focus=exactly('GUI undo focus ready'),single=exactly('GUI single undo live observation');const guiKeyboard=row.channel!=='gui'||Boolean(focus&&(focus.canvasFocused===true||focus.historyFocused===true)&&focus.typing===false&&focus.modalOpen===false&&single?.keyboardPresses===1&&single?.toolbarClicks===0&&single?.restoredTitle===true);
+   return {scenario:'disk',physical,definitive:validExplicit,guiKeyboard,undo:exactly('undo sentinel preserved')===true,storageDiagnostic:Array.isArray(exactly('fresh storage failure'))&&exactly('fresh storage failure').some(x=>x?.process==='main'&&x?.phase==='write-tmp')}
  }
  if(row?.scenario==='running'){
    const local=exactly('synthetic localhost validated'),before=exactly('sustained running before rejection'),during=exactly('running rejection while request still held'),released=exactly('released running result'),reopened=exactly('reopened running result');
@@ -77,27 +78,39 @@ function safeCode(x){return typeof x==='string'&&publicCodes.has(x)?x:null}
 function safeFailure(raw,phase,variant){
  const value=typeof raw==='string'?raw:'';
  const line=value.match(/(?:[\\/])(?:qa-supplement[\\/])?(?:e2|e3|v07)[\\/]native\.cjs:(\d{1,4}):(\d{1,4})/)||value.match(/(?:[\\/])native\.cjs:(\d{1,4}):(\d{1,4})/);
- const kind=/^AssertionError/m.test(value)?'assertion':/^(?:TimeoutError|Error: TIMEOUT)/m.test(value)?'timeout':/^TypeError/m.test(value)?'type-error':/^Error/m.test(value)?'error':'unclassified';
+ const kind=/^AssertionError/m.test(value)?'assertion':/^(?:TimeoutError|Error: TIMEOUT)|(?:locator|page)\.[a-zA-Z]+: Timeout \d+ms exceeded/m.test(value)?'timeout':/^TypeError/m.test(value)?'type-error':/^Error/m.test(value)?'error':'unclassified';
  const codes=[...publicCodes].filter(c=>new RegExp('(?:^|[^A-Z0-9_])'+c+'(?:$|[^A-Z0-9_])').test(value));
  const safeVariant=typeof variant==='string'&&['added','changed','removed','crop','gui-crop','asr-negative','startup','disk','stale','busy','success','running',...e3Measures].includes(variant)?variant:null;
  const safePhase=['check','scenario','entry','measurement'].includes(phase)?phase:'entry';
- const reasons=['NATIVE_ACTION_UNEXPECTED_POINTER_BLOCKER','NATIVE_ACTION_NOT_REVEALABLE_WITH_FOUR_ZOOM_STEPS','NATIVE_ACTION_CAMERA_NOT_STABLE','NATIVE_ACTION_ZOOM_CONTROL_MISSING','REOPEN_REVISION_MISMATCH','no same-project fresh storage diagnostic','failed upgrade must not add undo entry','visible canvas binding','read stable graph revision','RUN_TIMEOUT','unexpected duplicate upgrade persistence','exactly one actual main project.save.completed event','failure must preserve exact primary, backup, full SQLite row and commit token','uncertain outcome or success cannot prove rollback'].filter(k=>value.includes(k));
+ const reasons=['NATIVE_ACTION_UNEXPECTED_POINTER_BLOCKER','NATIVE_ACTION_NOT_REVEALABLE_WITH_FOUR_ZOOM_STEPS','NATIVE_ACTION_CAMERA_NOT_STABLE','NATIVE_ACTION_ZOOM_CONTROL_MISSING','REOPEN_REVISION_MISMATCH','no same-project fresh storage diagnostic','failed upgrade must not add undo entry','visible canvas binding','read stable graph revision','RUN_TIMEOUT','unexpected duplicate upgrade persistence','exactly one actual main project.save.completed event','failure must preserve exact primary, backup, full SQLite row and commit token','uncertain outcome or success cannot prove rollback','CONTEXT_TARGET_DETACHED','CONTEXT_UNEXPECTED_POINTER_BLOCKER','CONTEXT_POINTER_NOT_STABLE','CONTEXT_POINTER_CHANGED_AFTER_HOVER','GUI no legal focus for Ctrl+Z','GUI no visible blank canvas focus target','GUI undo unavailable after failed upgrade','V07_HELD_FIXTURE_REJECTED_REQUEST','V07_LEDGER_TERMINAL_BEFORE_HOLD','V07_ACTUAL_HELD_REQUEST_AND_RUNNING_LEDGER'].filter(k=>value.includes(k));
  const match=value.match(/REOPEN_REVISION_MISMATCH:\{"stableBeforeClose":(\d{1,9}),"closedVersion":(\d{1,9}),"mountVersion":(\d{1,9}),"endVersion":(\d{1,9})\}/);
  const op=value.match(/^(?:Error: )?(graph\.patch|node\.execute|project\.get|graph\.get|run\.wait|node\.get):/m);
- return {kind,phase:safePhase,variant:safeVariant,line:line?Number(line[1]):null,column:line?Number(line[2]):null,codes,reasons,operation:op?.[1]??null,...(match?{revisions:match.slice(1).map(Number)}:{})};
+ const pointerActions=[['element is not stable','ACTIONABILITY_UNSTABLE'],['intercepts pointer events','ACTIONABILITY_INTERCEPTED'],['element was detached','ACTIONABILITY_DETACHED'],['Target page, context or browser has been closed','ACTIONABILITY_TARGET_CLOSED'],['element is not visible','ACTIONABILITY_INVISIBLE']].filter(([k])=>value.includes(k)).map(([,k])=>k);
+ return {kind,pointerActions,phase:safePhase,variant:safeVariant,line:line?Number(line[1]):null,column:line?Number(line[2]):null,codes,reasons,operation:op?.[1]??null,...(match?{revisions:match.slice(1).map(Number)}:{})};
 }
 const safePointer=sample=>{if(!sample||typeof sample!=='object')return null;const flags=['centerInViewport','fullyInside','hitsTarget','dockBlocked','actionDisabled'];const result=Object.fromEntries(flags.filter(k=>typeof sample[k]==='boolean').map(k=>[k,sample[k]]));return result};
+function safeRunningDiagnostic(row){
+ const r=row.steps?.filter(s=>s.k==='running phase diagnostic').at(-1)?.v;if(!r||typeof r!=='object')return null;
+ const integer=v=>Number.isSafeInteger(v)&&v>=0&&v<=100?v:null;
+ const oneOf=(v,allowed)=>allowed.includes(v)?v:null;
+ const statuses=['queued','accepted','running','waiting-input','completed','failed','cancelled','unknown','interrupted','skipped'];
+ const classifications=['NO_INPUT','MODEL_NOT_BOUND','EMPTY_REPLY','NODE_AGENT_POLICY','NODE_CAPABILITY_DENIED','PROVIDER_CONFIGURATION','REQUIRED_INPUT','NETWORK_OR_TIMEOUT'];
+ const fixture=Object.fromEntries(['validation','started','released','closedBeforeRelease','errors'].map(k=>[k,integer(r.fixture?.[k])]));fixture.rejected=Object.fromEntries(['remote','route','auth','payload','model','missingTag','sequence'].map(k=>[k,integer(r.fixture?.rejected?.[k])]));
+ return {taskState:oneOf(r.taskState,statuses),ledgerCount:integer(r.ledgerCount),ledgerState:oneOf(r.ledgerState,statuses),errorCode:safeCode(r.errorCode),errorClass:oneOf(r.errorClass,classifications),steps:Array.isArray(r.steps)?r.steps.slice(0,8).map(s=>({nodeType:oneOf(s.nodeType,['text','image','ai-process']),status:oneOf(s.status,statuses),reason:oneOf(s.reason,classifications)})):[],fixture,held:r.held===true}
+}
+function safeGuiUndoDiagnostic(row){const read=k=>row.steps?.filter(s=>s.k===k).at(-1)?.v;const before=read('GUI undo focus before'),ready=read('GUI undo focus ready'),single=read('GUI single undo live observation');const flags=(o,ks)=>o?Object.fromEntries(ks.map(k=>[k,o[k]===true])):null;return {before:flags(before,['canvasFocused','historyFocused','typing','modalOpen','undoEnabled']),ready:flags(ready,['canvasFocused','historyFocused','typing','modalOpen','restoredFocus']),single:single?{restoredTitle:single.restoredTitle===true,unsaved:single.unsaved===true,keyboardPresses:single.keyboardPresses===1?1:null,toolbarClicks:single.toolbarClicks===0?0:null}:null}}
 function diagnosticE2(rows){
- let last=null,pointer=null;const list=[];
+ let last=null,pointer=null,rehydratedPointer=null;const list=[];
 
  for(const r of rows){
+  if(r.event==='rehydrated-context-pointer-proof'){const p=r.proof;rehydratedPointer={stableFrames:Number.isSafeInteger(p?.stableFrames)&&p.stableFrames<=100?p.stableFrames:null,samePosition:p?.samePosition===true,inside:p?.inside===true,hit:p?.hit===true}}
   if(r.event==='native-pointer-samples')pointer=Array.isArray(r.samples)?r.samples.slice(0,5).map(safePointer).filter(Boolean):null;
   if(r.event==='operation')last=publicOps.has(r.op)?{operation:r.op,status:['completed','failed','accepted','running'].includes(r.receipt?.status)?r.receipt.status:null,code:safeCode(r.receipt?.error?.code)}:null;
-  if(['CHECK_FAILED','scenario_failed','blocked_or_failure'].includes(r.event))list.push({...safeFailure(r.error,r.event==='CHECK_FAILED'?'check':r.event==='scenario_failed'?'scenario':'entry',r.variant),checkpoint:typeof r.label==='string'?require('node:crypto').createHash('sha256').update(r.label).digest('hex').slice(0,16):null,lastOperation:last,...(pointer?{pointer}: {})});
+  if(['CHECK_FAILED','scenario_failed','blocked_or_failure'].includes(r.event))list.push({...safeFailure(r.error,r.event==='CHECK_FAILED'?'check':r.event==='scenario_failed'?'scenario':'entry',r.variant),checkpoint:typeof r.label==='string'?require('node:crypto').createHash('sha256').update(r.label).digest('hex').slice(0,16):null,lastOperation:last,...(pointer?{pointer}: {}),...(rehydratedPointer?{rehydratedPointer}:{})});
  }
  return list;
 }
-module.exports={sameNames,e2Names,surfaces,e3Pairs,e3Measures,scenarios,completeE2,completeE3,completeV07,completeV07Running,v07Proof,safeFailure,diagnosticE2}
+module.exports={sameNames,e2Names,surfaces,e3Pairs,e3Measures,scenarios,completeE2,completeE3,completeV07,completeV07Running,v07Proof,safeFailure,diagnosticE2,safeRunningDiagnostic,safeGuiUndoDiagnostic}
 if(require.main===module) {
 const [root,pub,temp,kind]=process.argv.slice(2); const cfg=require('./product.json'); const read=(p)=>JSON.parse(fs.readFileSync(p)); const sha=b=>crypto.createHash('sha256').update(b).digest('hex'); const h=p=>sha(fs.readFileSync(p));const git=(...a)=>cp.execFileSync('git',['-C',root,...a],{encoding:'utf8'}).trim()
 const types=['e2-GUI','e2-CLI','e2-MCP','e3-all','v07-gui','v07-cli','v07-mcp','v07-running-gui','v07-running-cli','v07-running-mcp']; assert(types.includes(kind))
@@ -124,7 +137,7 @@ try{
    projection.rawDigest=h(p);projection.diagnostics=o.measurements.filter(r=>r.state!=='pass').map(r=>safeFailure(r.error,'measurement',r.name));projection.reported=o.measurements.map(r=>({checkpoint:key(r.name),observed:r.state==='pass'}));projection.fixtureRequests=Object.fromEntries(['text','image','validation'].map(k=>[k,Number.isSafeInteger(o.fixtureCounts?.[k])?o.fixtureCounts[k]:null]));good=completeE3(o);
  }else{
    const p=path.join(results,'report.json'),o=read(p);assert.equal(o.head,cfg.source);assert.equal(o.tree,cfg.tree);assert.equal(o.platform,'win32');assert.equal(o.nativePass,false)
-   projection.rawDigest=h(p);projection.diagnostics=o.rows.filter(r=>r.status!=='observed').map(r=>({...safeFailure(r.error,'scenario',r.scenario),diskRefusal:safeCode(r.steps?.find(x=>x.k==='disk failure')?.v?.code),pointer:(r.steps?.filter(s=>s.k==='native-pointer-samples').at(-1)?.v||[]).slice(0,5).map(safePointer).filter(Boolean),lastBusinessCheckpoint:typeof r.steps?.filter(x=>x.k!=='screenshot').at(-1)?.k==='string'?key(r.steps.filter(x=>x.k!=='screenshot').at(-1).k):null,lastCheckpoint:typeof r.steps?.at(-1)?.k==='string'?key(r.steps.at(-1).k):null}));projection.reported=o.rows.map(r=>({checkpoint:key(r.channel+':'+r.scenario),observed:r.status==='observed',observations:r.steps.length}));projection.proofs=o.rows.map(v07Proof);good=runningKind?completeV07Running(o,entry):completeV07(o,entry);projection.limit=runningKind?'sustained-running-local-fixture-only-not-formal-acceptance':'waiting-input-not-sustained-running'
+   projection.rawDigest=h(p);projection.diagnostics=o.rows.filter(r=>r.status!=='observed').map(r=>({...safeFailure(r.error,'scenario',r.scenario),diskRefusal:safeCode(r.steps?.find(x=>x.k==='disk failure')?.v?.code),running:safeRunningDiagnostic(r),guiUndo:safeGuiUndoDiagnostic(r),pointer:(r.steps?.filter(s=>s.k==='native-pointer-samples').at(-1)?.v||[]).slice(0,5).map(safePointer).filter(Boolean),lastBusinessCheckpoint:typeof r.steps?.filter(x=>x.k!=='screenshot').at(-1)?.k==='string'?key(r.steps.filter(x=>x.k!=='screenshot').at(-1).k):null,lastCheckpoint:typeof r.steps?.at(-1)?.k==='string'?key(r.steps.at(-1).k):null}));projection.reported=o.rows.map(r=>({checkpoint:key(r.channel+':'+r.scenario),observed:r.status==='observed',observations:r.steps.length}));projection.proofs=o.rows.map(v07Proof);good=runningKind?completeV07Running(o,entry):completeV07(o,entry);projection.limit=runningKind?'sustained-running-local-fixture-only-not-formal-acceptance':'waiting-input-not-sustained-running'
  }
  good=good&&code===0;projection.status=good?'targeted-observations-complete':'failed-or-incomplete'
 }catch{good=false;projection.status='blocked-or-failed';projection.stoppedAt=stage}

@@ -81,7 +81,7 @@ if(scenario==='running'){
  const defs=await ses.page.evaluate(providerId=>window.api.models.listDefinitions(providerId),'legacy-'+saved.data.id);assert(defs.ok);const definition=defs.data.find(x=>x.modelId==='gpt-4o-mini');assert(definition)
  const validated=await ses.page.evaluate(input=>window.api.models.validate(input),{connectionId:definition.connectionId,modelDefinitionId:definition.id,operation:'text.generate',allowCost:true});assert(validated.ok);assert.equal(validated.data.status,'verified')
  const binding=await ses.page.evaluate(input=>window.api.models.saveBinding(input),{featureKey:'text.process',connectionId:definition.connectionId,modelDefinitionId:definition.id,operation:'text.generate'});assert(binding.ok)
- assert(heldProvider.counts().validation>0);assert.equal(heldProvider.counts().started,0);assert.equal(heldProvider.counts().errors,0)
+ assert(heldProvider.counts().validation>0);assert.equal(heldProvider.counts().started,0);assert.equal(heldProvider.counts().errors,0);heldProvider.sealValidation()
  const toNode=(spec,type,nid,x,extra)=>({id:nid,nodeType:type,contractVersion:spec.contractVersion,title:'QA '+nid,dx:x,dy:0,w:340,h:260,...extra,ports:[...spec.ports.in,...spec.ports.out].map(({id,name,dir,type,required,cardinality,schema})=>({id,name:name||id,dir,type,required,cardinality,...(schema?{schemaRef:{id:schema.split('@')[0],version:Number(schema.split('@')[1])}}:{})}))})
  const txt=await cc('node.type.get',{typeId:'text',includeInputContracts:true}),ai=await cc('node.type.get',{typeId:'ai-process',includeInputContracts:true})
  runningManifest=manifest(cap,'4.0',asset,false)
@@ -116,7 +116,29 @@ record(row,'exact physical rollback',{primaryUnchanged:true,backupUnchanged:true
 }
 finally{fs.rmdirSync(deny)}
 const latest=await cc('graph.get',{projectId:pid,view:'latest'});assert.equal(latest.view,'latest');assert.deepEqual(latest.edges.filter(e=>e.from.nodeId===id&&e.to.nodeId===aux),oldEdges);record(row,'live-vs-saved wire after refusal',{unsaved:latest.unsaved,edges:latest.edges});if(channel==='gui'){await openModal('2.0');await modal().getByText(/当前 v1\.0/).first().waitFor();await ss('live-original-binding');await modal().getByRole('button',{name:'取消',exact:true}).click()}const b=await verify('1.0','after disk failure');assert(b.current.some(x=>x.mediaId===asset.id));assert.equal((await cc('node.get',{projectId:pid,nodeId:aux})).node.title,'保留改名')
-await undo();await poll(()=>cc('node.get',{projectId:pid,nodeId:aux}),n=>n.node.title===origTitle,'failed upgrade must not add undo entry');record(row,'undo sentinel preserved',true)
+if(channel==='gui'){
+ // A cancelled modal may restore focus outside the canvas, where Ctrl+Z is
+ // intentionally not captured. Observe actual focus, restore it as a user
+ // would by one genuine blank-canvas click if necessary, then Ctrl+Z ONCE.
+ // Neither invoke an internal editor method nor try a second undo action.
+ await modal().waitFor({state:'detached'});
+ const focusSample=()=>ses.page.evaluate(()=>{const active=document.activeElement,c=document.querySelector('.tl-container');return {canvasFocused:!!c&&!!active&&c.contains(active),historyFocused:!!active?.closest('.undo-redo-group'),typing:!!active&&(active.matches('input,textarea,select')||active.isContentEditable),modalOpen:!!document.querySelector('[aria-modal="true"]')}})
+ const initialFocus=await focusSample();assert.equal(initialFocus.modalOpen,false)
+ const button=ses.page.locator('.undo-redo-group').getByRole('button',{name:'撤销',exact:true});await button.waitFor({state:'visible'});assert(await button.isEnabled(),'GUI undo unavailable after failed upgrade')
+ record(row,'GUI undo focus before',{...initialFocus,undoEnabled:true})
+ let restoredFocus=false
+ if(!initialFocus.canvasFocused&&!initialFocus.historyFocused||initialFocus.typing){
+  const prior=await cc('graph.get',{projectId:pid,view:'latest'})
+  const point=await ses.page.evaluate(()=>{const canvas=document.querySelector('.tl-canvas');if(!canvas)return null;const b=canvas.getBoundingClientRect(),reject='.node-card-wrap,.tl-shape,.tl-shape-indicator,.tl-handle,.tl-selection,.node-context-menu,button,input,textarea,select,[role="dialog"],.canvas-dock,.dock-controls';for(let y=Math.max(20,b.top+20);y<Math.min(innerHeight-20,b.bottom-20);y+=45)for(let x=Math.max(20,b.left+20);x<Math.min(innerWidth-20,b.right-20);x+=45){const hit=document.elementFromPoint(x,y);if(hit&&(hit===canvas||canvas.contains(hit))&&!hit.closest(reject)&&!hit.matches('.tl-hit-test-blocker:not(.tl-hit-test-blocker__hidden)'))return{x,y}}return null});assert(point,'GUI no visible blank canvas focus target')
+  await ses.page.mouse.click(point.x,point.y);restoredFocus=true
+  const after=await cc('graph.get',{projectId:pid,view:'latest'});assert.equal(after.graphVersion,prior.graphVersion);assert.deepEqual(after.nodes,prior.nodes);assert.deepEqual(after.edges,prior.edges)
+ }
+ const ready=await focusSample();record(row,'GUI undo focus ready',{...ready,restoredFocus});assert(!ready.modalOpen&&!ready.typing&&(ready.canvasFocused||ready.historyFocused),'GUI no legal focus for Ctrl+Z')
+ await ses.page.keyboard.press('Control+z')
+ const live=await cc('graph.get',{projectId:pid,view:'latest'});record(row,'GUI single undo live observation',{restoredTitle:live.nodes?.some(n=>n.id===aux&&n.title===origTitle)||false,unsaved:live.unsaved===true,keyboardPresses:1,toolbarClicks:0})
+ await ses.page.keyboard.press('Control+s')
+}else await undo()
+await poll(()=>cc('node.get',{projectId:pid,nodeId:aux}),n=>n.node.title===origTitle,'failed upgrade must not add undo entry');record(row,'undo sentinel preserved',true)
 await reopen('1.0')
 }else if(scenario==='stale'){
 // 1: sibling edit after preview, 2: winning writer changes the instance binding.
@@ -140,9 +162,25 @@ assert.equal((await cc('composite.run.get',{runId:active.id})).run.status,'waiti
 record(row,'no human response submitted',true);await reopen('4.0')
 }else if(scenario==='running'){
 await cliUpgrade(runningManifest);await verify('4.0','before sustained running')
-const token=await preview(runningNext),submitted=await exec();assert(submitted.taskId)
-await poll(()=>heldProvider.isHolding(),Boolean,'actual localhost generation request held before any response',60000)
-const active=(await poll(runRows,rs=>rs.some(r=>r.instanceNodeId===id&&r.capabilityVersion==='4.0'&&r.status==='running'),'actual persisted running composite while HTTP response is held',30000)).find(r=>r.instanceNodeId===id&&r.capabilityVersion==='4.0'&&r.status==='running')
+const token=await preview(runningNext),submitted=await exec();assert(submitted.taskId);record(row,'running task accepted',{accepted:true})
+const terminalStates=new Set(['completed','failed','cancelled','unknown','interrupted','waiting-input'])
+const generationRows=async()=>(await runRows()).filter(r=>r.instanceNodeId===id&&r.capabilityVersion==='4.0')
+function reasonClass(reason){const v=typeof reason==='string'?reason:'';for(const [pattern,tag] of [[/没有输入文本|没有输入 JSON/,'NO_INPUT'],[/尚未绑定已验证文本模型|未选择可用文本模型/,'MODEL_NOT_BOUND'],[/模型返回为空/,'EMPTY_REPLY'],[/节点 Agent 输入不符合执行策略/,'NODE_AGENT_POLICY'],[/无法启用节点能力/,'NODE_CAPABILITY_DENIED'],[/PROVIDER_NOT_FOUND|PROVIDER_NO_KEY|PROVIDER_NO_URL/,'PROVIDER_CONFIGURATION'],[/INPUT_REQUIRED|REQUIRED_INPUT/,'REQUIRED_INPUT'],[/HTTP|请求失败|网络|超时/,'NETWORK_OR_TIMEOUT']])if(pattern.test(v))return tag;return null}
+const diagnostic=async()=>{
+ const rows=await generationRows(),candidate=rows[0],detailed=candidate?await cc('composite.run.get',{runId:candidate.id}):null,task=await cc('run.get',{projectId:pid,taskId:submitted.taskId})
+ const step=(detailed?.steps||[]).map(s=>({nodeType:['text','image','ai-process'].includes(s.nodeType)?s.nodeType:null,status:['running','completed','failed','skipped','cancelled'].includes(s.status)?s.status:null,reason:reasonClass(s.reason)}))
+ const proof={taskState:task.state,ledgerCount:rows.length,ledgerState:detailed?.run.status??null,errorCode:detailed?.run.errorCode??null,errorClass:reasonClass(detailed?.run.errorMessage),steps:step,fixture:heldProvider.counts(),held:heldProvider.isHolding()};record(row,'running phase diagnostic',proof);return proof
+}
+let active
+try{
+ active=await poll(async()=>{
+  const rows=await generationRows();assert(rows.length<=1,'multiple active/terminal generation rows for one fixed binding');const candidate=rows[0]
+  if(heldProvider.counts().errors>0)throw Error('V07_HELD_FIXTURE_REJECTED_REQUEST')
+  if(candidate&&terminalStates.has(candidate.status))throw Error('V07_LEDGER_TERMINAL_BEFORE_HOLD')
+  if(candidate?.status==='running'&&heldProvider.isHolding())return candidate
+  return null
+ },Boolean,'V07_ACTUAL_HELD_REQUEST_AND_RUNNING_LEDGER',60000)
+}catch(e){await diagnostic().catch(()=>record(row,'running phase diagnostic',{fixture:heldProvider.counts(),held:heldProvider.isHolding()}));throw e}
 assert(active);assert(heldProvider.isHolding());assert.equal(heldProvider.counts().started,1);assert.equal(heldProvider.counts().released,0)
 const ongoing=await cc('composite.run.get',{runId:active.id});assert.equal(ongoing.run.status,'running');assert(ongoing.steps.some(s=>s.nodeType==='ai-process'&&s.status==='running'),'must be the actual model step, not an unrelated wait')
 record(row,'sustained running before rejection',{status:ongoing.run.status,modelStepRunning:true,requests:heldProvider.counts().started,released:heldProvider.counts().released})
@@ -171,7 +209,7 @@ await ss('saved');await undo();await poll(node,n=>n.config?.version==='1.0','one
 await expectSaved(two,await preview(two));await reopen('2.0');b=await verify('2.0','successful reopen before execution');assert(!b.current.some(o=>o.mediaId===asset.id));await ses.page.locator('.node-card-wrap[data-node-id="'+id+'"]').getByText('版本已更新。请运行此节点以生成新版本的输出。').waitFor()
 }else throw Error('unsupported scenario')
 row.status='observed';row.scope=scenario==='running'?'actual persisted running state during held synthetic localhost request; no human or paid service':scenario==='busy'?'actual waiting-input; sustained running barrier not exercised':'targeted source-bound fixture; independent adjudication required'
-}catch(e){row.status='failed-or-blocked';row.error=String(e?.stack||e).slice(0,3200);if(ses?.page&&!ses.page.isClosed())await ss('failure').catch(()=>{});throw e}
+}catch(e){row.status='failed-or-blocked';row.error=String(e?.stack||e).slice(0,3200);if(heldProvider&&!row.steps.some(x=>x.k==='running phase diagnostic'))record(row,'running phase diagnostic',{fixture:heldProvider.counts(),held:heldProvider.isHolding()});if(ses?.page&&!ses.page.isClosed())await ss('failure').catch(()=>{});throw e}
 finally{await stop().catch(()=>{});await heldProvider?.close().catch(()=>{});dump()}
 }
 ;(async()=>{permitSyntheticEnv();dump()

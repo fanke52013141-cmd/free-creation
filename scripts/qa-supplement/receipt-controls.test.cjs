@@ -6,6 +6,7 @@ function receipt(entry='cli'){
  const row=(scenario,steps)=>({channel:entry,scenario,status:'observed',steps})
  const disk=[step('exact physical rollback',{primaryUnchanged:true,backupUnchanged:true,indexAndTokenUnchanged:true,pendingCopies:0,version:5,explicitStorageRefusal:true,nonRetryable:entry==='gui'?null:true}),step('undo sentinel preserved',true),step('fresh storage failure',[{process:'main',phase:'write-tmp'}])]
  if(entry!=='gui')disk.push(step('disk failure',{code:'COMPOSITE_UPGRADE_ROLLED_BACK',phase:'patch-verify',retryable:false}))
+ else disk.push(step('GUI undo focus ready',{canvasFocused:true,historyFocused:false,typing:false,modalOpen:false}),step('GUI single undo live observation',{restoredTitle:true,keyboardPresses:1,toolbarClicks:0}))
  return {nativePass:false,rows:[row('disk',disk),row('stale',[step('unmodified graph',true)]),row('busy',[step('real wait',{status:'waiting-input'}),step('no human response submitted',true)]),row('success',[step('exact upgrade writes',{from:5,to:6,mainCompleted:1,settled:true}),step('exact upgrade writes',{from:6,to:7,mainCompleted:1,settled:true})])]}
 }
 for(const who of ['cli','mcp','gui'])test('positive checker ONLY '+who,()=>a.equal(completeV07(receipt(who),who),true))
@@ -25,7 +26,7 @@ for(const [name,mutate] of [
  ['false native signoff',r=>{r.nativePass=true}],
  ['omitted original scenario',r=>{r.rows.pop()}]
 ])test('reject '+name,()=>{const r=receipt();mutate(r);a.equal(completeV07(r,'cli'),false)})
-test('old GUI checkpoints plus real competing writer are mandatory',()=>{const checks=e2Names('GUI'),end={event:'end',formalSigning:false,failures:[],checks};const rows=[...checks.map(label=>({event:'CHECK_PASS',label})),end];a.equal(completeE2(rows,'GUI'),true);a.equal(completeE2(rows.filter(r=>r.label!=='E5/GUI/concurrent-wired-stale-preview'),'GUI'),false)})
+test('old GUI checkpoints plus real competing writer are mandatory',()=>{const checks=e2Names('GUI'),end={event:'end',formalSigning:false,failures:[],checks};const proof={event:'rehydrated-context-pointer-proof',variant:'removed',proof:{stableFrames:4,samePosition:true,inside:true,hit:true}},rows=[proof,...checks.map(label=>({event:'CHECK_PASS',label})),end];a.equal(completeE2(rows,'GUI'),true);a.equal(completeE2(rows.filter(r=>r.label!=='E5/GUI/concurrent-wired-stale-preview'),'GUI'),false)})
 function runningReceipt(entry='cli'){
  return {nativePass:false,rows:[{channel:entry,scenario:'running',status:'observed',steps:[
    step('synthetic localhost validated',{loopback:true,validationRequests:1,realCosts:false}),
@@ -43,3 +44,7 @@ for(const [name,mutate] of [
  ['no actual output',r=>{r.rows[0].steps[3].v.realOutput=false}],['wrong persisted version',r=>{r.rows[0].steps[4].v.version='5.0'}],
  ['spawned new version',r=>{r.rows[0].steps[4].v.noUpgradeRun=false}],['human proxied',r=>{r.rows[0].steps[4].v.noHumanApproval=false}]
 ])test('reject running '+name,()=>{const r=runningReceipt();mutate(r);a.equal(completeV07Running(r,'cli'),false)})
+
+test('E5 new physical proof omitted is rejected',()=>{const checks=e2Names('GUI');a.equal(completeE2([...checks.map(label=>({event:'CHECK_PASS',label})),{event:'end',formalSigning:false,failures:[],checks}],'GUI'),false)})
+test('GUI toolbar-only, wrong focus, or two Undo attempts cannot prove the original keyboard path',()=>{for(const mutate of [r=>r.rows[0].steps.at(-1).v.toolbarClicks=1,r=>r.rows[0].steps.at(-1).v.keyboardPresses=2,r=>r.rows[0].steps.at(-1).v.restoredTitle=false,r=>r.rows[0].steps.at(-2).v.canvasFocused=false,r=>r.rows[0].steps.at(-2).v.typing=true]){const r=receipt('gui');mutate(r);a.equal(completeV07(r,'gui'),false)}})
+test('running diagnostic cannot expose arbitrary error, fake path, response text or private values',()=>{const {safeRunningDiagnostic}=require('./run.cjs');const d=safeRunningDiagnostic({steps:[{k:'running phase diagnostic',v:{taskState:'private-task',ledgerCount:1,ledgerState:'failed',errorCode:'secret-token',errorClass:'private prompt',steps:[{nodeType:'ai-process',status:'failed',reason:'NO_INPUT',text:'private'}],fixture:{validation:1,started:0,errors:1,rejected:{missingTag:1,raw:'private'}}}}]});a.equal(d.taskState,null);a.equal(d.ledgerState,'failed');a.equal(d.errorCode,null);a.equal(d.errorClass,null);a.deepEqual(d.steps,[{nodeType:'ai-process',status:'failed',reason:'NO_INPUT'}]);a.equal(d.fixture.rejected.missingTag,1);a.equal(JSON.stringify(d).includes('private'),false)})
