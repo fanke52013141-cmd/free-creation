@@ -22,6 +22,7 @@ persist({base:HEAD,head:exactHead,tree:exactTree,mode,platform:process.platform,
 if(process.platform!=='win32'){persist({event:'BLOCKED',reason:'requires native Windows Electron; no execution credited'});process.exit(3)}
 for(const key of Object.keys(process.env)) if(/API_KEY|AUTH_TOKEN|GITHUB_TOKEN|OPENAI|PROVIDER_SECRET/i.test(key)) delete process.env[key]
 const {launchApp,cli,startMcp,sleep}=require(path.join(source,'scripts/acceptance/lib/e2e-transport.cjs'))
+const {revealNativeAction}=require(path.join(source,'scripts/acceptance/lib/reveal-native-action.cjs'))
 const stampFile=process.argv[7]
 assert(stampFile,'a freshly generated prepare-build.cjs BUILD.json is required')
 const rawStamp=fs.readFileSync(stampFile),stamp=JSON.parse(rawStamp),digest=b=>crypto.createHash('sha256').update(b).digest('hex')
@@ -112,7 +113,12 @@ async function versionCases(change){
  await ok('composite.publish',{manifest:next})
  if(mode==='GUI'){
    const open=async(id,v)=>{
-    await page.locator('.node-card-wrap[data-node-id="'+id+'"]').click({button:'right',timeout:16000})
+    const card=page.locator('.node-card-wrap[data-node-id="'+id+'"]');const samples=[]
+    // Native pointer access is part of this check. Only normal zoom controls may
+    // reveal an offscreen/dock-covered card; unexpected independent blockers
+    // still fail. No force, DOM clicks, synthetic event or coordinate mutation.
+    try{await revealNativeAction(page,card,{samples});await card.click({button:'right',timeout:16000})}
+    finally{persist({event:'native-pointer-samples',variant:change,samples})}
     await page.locator('.node-context-menu button:has-text("升级节点流")').click()
     const d=page.locator('.modal-shell[aria-label="升级节点流"]')
     await d.locator('select[aria-label="目标版本"]').selectOption(v)
@@ -137,6 +143,19 @@ async function versionCases(change){
      const temporary=(await ok('project.create',{name:'[TEST] reopen witness'})).meta.id
      await ok('project.open',{projectId:temporary});await ok('project.open',{projectId:project})
      assert.equal((await ref(wired)).version,'1.0');assert.equal((await ref(bare)).version,'1.0');assert.deepEqual((await readGraph()).edges,before)
+    })
+    await milestone('E5/GUI/concurrent-wired-stale-preview',async()=>{
+     const d=await open(wired,next.version),confirm=d.getByRole('button',{name:'确认升级',exact:true})
+     assert(await confirm.isEnabled());const fixed=await ref(wired),g=await readGraph()
+     // A legitimate competing writer AFTER the actual GUI preview; never refresh the stale preview/retry.
+     const winning=await patch([{action:'node.create',ref:'concurrent',nodeType:'text',title:'并发编辑',x:1050,y:480}])
+     const winner=winning.created.find(n=>n.ref==='concurrent').nodeId
+     assert((await readGraph()).graphVersion>g.graphVersion)
+     await confirm.click();await d.getByText(/画布或目标版本已变化|版本已变化|重新预检/).first().waitFor()
+     assert.deepEqual(await ref(wired),fixed);assert.equal((await ref(bare)).version,'1.0')
+     const after=await readGraph();assert.deepEqual(after.edges,g.edges)
+     assert.equal((await ok('node.get',{projectId,nodeId:winner})).node.title,'并发编辑')
+     await d.getByRole('button',{name:'取消',exact:true}).click();await d.waitFor({state:'detached'})
     })
    }else{
     await milestone('V05/GUI/'+change+'/execute-omitted-explicit',async()=>{

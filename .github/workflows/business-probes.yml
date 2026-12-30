@@ -69,6 +69,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'BROWSER_INSTALL_FAILED' }
           node scripts/foundation-v2/windows-ci.test.cjs
           if ($LASTEXITCODE -ne 0) { throw 'VERIFIER_SELF_TEST_FAILED' }
+          node --test ../suite/scripts/qa-supplement/e2/setup-patch.test.cjs ../suite/scripts/qa-supplement/receipt-controls.test.cjs
+          if ($LASTEXITCODE -ne 0) { throw 'QA_PROJECTION_SELF_TEST_FAILED' }
       - name: Prepare verified synthetic-fixture FFmpeg / FFprobe
         shell: pwsh
         run: |
