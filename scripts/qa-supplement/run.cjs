@@ -1,0 +1,76 @@
+'use strict'
+// Only publish anonymous synthetic observations. No raw response/path/profile/trace/screenshot leaves the runner.
+const fs=require('node:fs'), path=require('node:path'), cp=require('node:child_process'), assert=require('node:assert/strict'), crypto=require('node:crypto')
+
+// Validate the observed set, rather than trusting a count/summary or a subset.
+// Export pure receipt checks so adversarial *fixture* tests never need to impersonate Windows.
+function sameNames(values, expected) {
+ return Array.isArray(values) && values.length===expected.length && new Set(values).size===expected.length &&
+   values.every(x=>typeof x==='string' && expected.includes(x))
+}
+const surfaces=['GUI','CLI','MCP'],changes=['added','changed','removed'], scenarios=['disk','stale','busy','success']
+const e2Names=entry=>entry==='GUI'?[
+ ...changes.map(c=>'GUI/'+c+'/preview-and-binding'),'E5/GUI/one-undo-reopen-after-wired-upgrade',
+ ...changes.slice(0,2).map(c=>'V05/GUI/'+c+'/execute-omitted-explicit'),
+ 'E2/GUI/缺图: required image dialog blocks dispatch and leaves no run',
+ 'E2/GUI/合法图: actual second run with wired image and real output PNG'
+]:[
+ ...changes.slice(0,2).map(c=>'V05/'+c+'/redaction-real-fallback-override'),
+ 'E5/删默认: drafts cannot mutate published 1.0 or publish minor',
+ 'E5/不可应用候选: unpublished, invalid and same-version content; busy is not implied',
+ 'E5/新主版空实例','E5/并发改图','E5/连线实例','E2/弱化发布: validate,publish,not-stored',
+ 'E2/缺图: zero steps','E2/合法图: local image transform + input byte preservation',
+ 'E2/ASR互斥: only second has both; zero started/recorded steps'
+]
+function completeE2(rows,entry){
+ if(!surfaces.includes(entry)||!Array.isArray(rows)||!rows.length)return false
+ const marks=rows.filter(r=>['CHECK_PASS','CHECK_FAILED'].includes(r.event)),end=rows.at(-1),want=e2Names(entry)
+ return end.event==='end' && end.formalSigning===false && Array.isArray(end.failures) && end.failures.length===0 &&
+   marks.every(r=>r.event==='CHECK_PASS') && sameNames(marks.map(r=>r.label),want) && sameNames(end.checks,want)
+}
+const e3Pairs=[['E3','JSON失败与写回'],['E3','文本合并'],['E3','AI过期'],['O08','同版重开'],['O08','过期后仅运行下游']]
+const e3Measures=['provider-setup',...surfaces.flatMap(s=>['json','text','mode','schema'].map(n=>s+'-'+n))]
+function completeE3(o){
+ return o.windowsNative===true && o.ok===true && Array.isArray(o.rows) && Array.isArray(o.measurements) &&
+   sameNames(o.rows.map(r=>[r.entry,r.id,r.variant].join('/')),surfaces.flatMap(s=>e3Pairs.map(pair=>[s,...pair].join('/')))) &&
+   o.rows.every(r=>r.observed==='native-supplement-passed'&&r.notFormalSignoff===true) &&
+   sameNames(o.measurements.map(r=>r.name),e3Measures) && o.measurements.every(r=>r.state==='pass') &&
+   ['text','image','validation'].every(k=>Number.isSafeInteger(o.fixtureCounts?.[k])&&o.fixtureCounts[k]>0)
+}
+function completeV07(o,entry){
+ return surfaces.map(s=>s.toLowerCase()).includes(entry) && o.nativePass===false && Array.isArray(o.rows) &&
+   sameNames(o.rows.map(r=>r.scenario),scenarios) && o.rows.every(r=>r.channel===entry&&r.status==='observed'&&Array.isArray(r.steps)&&r.steps.length>0)
+}
+module.exports={sameNames,e2Names,surfaces,e3Pairs,e3Measures,scenarios,completeE2,completeE3,completeV07}
+if(require.main===module) {
+const [root,pub,temp,kind]=process.argv.slice(2); const cfg=require('./product.json'); const read=(p)=>JSON.parse(fs.readFileSync(p)); const sha=b=>crypto.createHash('sha256').update(b).digest('hex'); const h=p=>sha(fs.readFileSync(p));const git=(...a)=>cp.execFileSync('git',['-C',root,...a],{encoding:'utf8'}).trim()
+const types=['e2-GUI','e2-CLI','e2-MCP','e3-all','v07-gui','v07-cli','v07-mcp']; assert(types.includes(kind))
+assert.equal(process.platform,'win32');assert.equal(process.env.RUNNER_ENVIRONMENT,'github-hosted');assert.equal(process.env.CANVAS_V2_ISOLATED_RUNNING,'1')
+const [work,entry]=kind.split('-'), pkg=path.join(__dirname,work,'native.cjs'), results=path.join(temp,'observations'), stamp=path.join(temp,'build')
+const projection={version:1,kind,source:cfg.source,tree:cfg.tree,lock:cfg.lock_sha256,tooling:process.env.GITHUB_SHA,driver:h(pkg),formalAcceptance:false,paidServices:false,humanApproval:false,reported:[],status:'not-observed'}
+function snap(){const o={};const visit=r=>{const n=path.join(root,r),st=fs.lstatSync(n);assert(!st.isSymbolicLink());if(st.isDirectory())for(const s of fs.readdirSync(n))visit(path.join(r,s));else if(st.isFile())o[r.split(path.sep).join('/')]=h(n)};visit('out');return o}
+function identity(){assert.equal(git('rev-parse','HEAD'),cfg.source);assert.equal(git('rev-parse','HEAD^{tree}'),cfg.tree);assert.equal(git('status','--porcelain','--untracked-files=all'),'');assert.equal(h(path.join(root,'pnpm-lock.yaml')),cfg.lock_sha256)}
+function run(script,args,log,extra={}){const f=fs.openSync(path.join(temp,log),'wx');try{return cp.spawnSync(process.execPath,[script,...args],{cwd:root,env:{...process.env,...extra},stdio:['ignore',f,f],windowsHide:true,timeout:90*60*1000}).status}finally{fs.closeSync(f)}}
+function key(s){assert.equal(typeof s,'string');return sha(Buffer.from(s)).slice(0,16)}
+let good=false
+let stage='source-identity'
+try{
+ identity();stage='build'; assert.equal(run(path.join(__dirname,'e2','prepare-build.cjs'),[root,stamp,cfg.source,cfg.tree],'prepare-private.log'),0)
+ stage='verify-build';const file=path.join(stamp,'BUILD.json'),st=read(file);assert.equal(st.head,cfg.source);assert.equal(st.tree,cfg.tree);assert.equal(st.sourceLock,cfg.lock_sha256);assert.equal(st.platform,process.platform);assert.equal(st.rawBuildLog,h(path.join(stamp,'build.log')));assert.deepEqual(snap(),st.files);projection.buildStamp=h(file)
+ const args=work==='e2'?[root,results,entry,cfg.source,cfg.tree,file]:work==='e3'?[root,results,cfg.source,cfg.tree]:[root,results];
+ stage='native-driver';const code=run(pkg,args,'probe-private.log',{V07_EXPECTED_HEAD:cfg.source,V07_EXPECTED_TREE:cfg.tree,...(work==='v07'?{V07_CHANNEL:entry}:{})});
+ projection.driverExit=typeof code==='number'?code:null;stage='check-postrun-identity';identity();assert.deepEqual(snap(),st.files);stage='check-receipt'
+ if(work==='e2'){
+   const p=path.join(results,'observed.jsonl'),rows=fs.readFileSync(p,'utf8').trim().split(/\r?\n/).map(JSON.parse),connected=rows.some(r=>r.event==='connected'&&r.physical===true&&r.transport===entry),sameBuild=rows.some(r=>r.event==='candidate-build-verified'&&r.head===cfg.source&&r.tree===cfg.tree&&r.buildManifest===h(file));
+   projection.rawDigest=h(p);projection.reported=rows.filter(r=>r.event==='CHECK_PASS'||r.event==='CHECK_FAILED').map(r=>({checkpoint:key(r.label),observed:r.event==='CHECK_PASS'}));good=connected&&sameBuild&&completeE2(rows,entry);
+ }else if(work==='e3'){
+   const p=path.join(results,'results.json'),o=read(p);assert.equal(o.source.sha,cfg.source);assert.equal(o.source.tree,cfg.tree);assert.equal(o.source.lock,cfg.lock_sha256);
+   projection.rawDigest=h(p);projection.reported=o.measurements.map(r=>({checkpoint:key(r.name),observed:r.state==='pass'}));projection.fixtureRequests=Object.fromEntries(['text','image','validation'].map(k=>[k,Number.isSafeInteger(o.fixtureCounts?.[k])?o.fixtureCounts[k]:null]));good=completeE3(o);
+ }else{
+   const p=path.join(results,'report.json'),o=read(p);assert.equal(o.head,cfg.source);assert.equal(o.tree,cfg.tree);assert.equal(o.platform,'win32');assert.equal(o.nativePass,false)
+   projection.rawDigest=h(p);projection.reported=o.rows.map(r=>({checkpoint:key(r.channel+':'+r.scenario),observed:r.status==='observed',observations:r.steps.length}));good=completeV07(o,entry);projection.limit='waiting-input-not-sustained-running'
+ }
+ good=good&&code===0;projection.status=good?'targeted-observations-complete':'failed-or-incomplete'
+}catch{good=false;projection.status='blocked-or-failed';projection.stoppedAt=stage}
+finally{fs.writeFileSync(path.join(pub,'observations.json'),JSON.stringify(projection,null,2),{flag:'wx'});if(!good)process.exitCode=1}
+}

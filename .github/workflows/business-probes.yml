@@ -1,0 +1,103 @@
+# Isolated native verification, not a release workflow. Only an explicitly pushed QA branch.
+name: Native business observations (not acceptance)
+on:
+  push:
+    branches:
+      - 'qa/business-probes-*'
+permissions:
+  contents: read
+concurrency:
+  group: business-probes-${{ github.sha }}
+  cancel-in-progress: false
+jobs:
+  verify-windows:
+    runs-on: windows-2025
+    timeout-minutes: 160
+    strategy:
+      fail-fast: false
+      matrix:
+        kind: [e2-GUI, e2-CLI, e2-MCP, e3-all, v07-gui, v07-cli, v07-mcp]
+    env:
+      FC_QA_KIND: ${{ matrix.kind }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+          ref: ${{ github.sha }}
+          path: suite
+      - name: Read independently pinned product revision
+        id: target
+        shell: pwsh
+        run: |
+          $v = Get-Content -Raw suite/scripts/qa-supplement/product.json | ConvertFrom-Json
+          if ($v.source -cnotmatch '^[a-f0-9]{40}$' -or $v.tree -cnotmatch '^[a-f0-9]{40}$' -or $v.lock_sha256 -cnotmatch '^[a-f0-9]{64}$') {throw 'BAD_PIN'}
+          "source=$($v.source)" >> $env:GITHUB_OUTPUT
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+          ref: ${{ steps.target.outputs.source }}
+          path: product
+      - uses: pnpm/action-setup@v4
+        with:
+          package_json_file: product/package.json
+          run_install: false
+      - name: Prepare the standalone retry Node runtime
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Pin the standalone Node 24 executable
+        shell: pwsh
+        run: |
+          $node24 = (Get-Command node.exe -ErrorAction Stop).Source
+          $version = & $node24 --version
+          if ($LASTEXITCODE -ne 0 -or $version -notmatch '^v24\.') { throw 'NODE24_NOT_AVAILABLE' }
+          "CANVAS_V2_NODE24_PATH=$node24" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: product/pnpm-lock.yaml
+      - name: Install locked QA dependencies (before egress isolation)
+        shell: pwsh
+        run: |
+          Set-Location product
+          pnpm install --frozen-lockfile
+          if ($LASTEXITCODE -ne 0) { throw 'INSTALL_FAILED' }
+          pnpm exec playwright install chromium
+          if ($LASTEXITCODE -ne 0) { throw 'BROWSER_INSTALL_FAILED' }
+          node scripts/foundation-v2/windows-ci.test.cjs
+          if ($LASTEXITCODE -ne 0) { throw 'VERIFIER_SELF_TEST_FAILED' }
+      - name: Prepare verified synthetic-fixture FFmpeg / FFprobe
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $zip = Join-Path $env:RUNNER_TEMP 'ffmpeg-7.1.1.zip'
+          $folder = Join-Path $env:RUNNER_TEMP 'canvas-media-tools'
+          Invoke-WebRequest -Uri 'https://github.com/GyanD/codexffmpeg/releases/download/7.1.1/ffmpeg-7.1.1-essentials_build.zip' -OutFile $zip
+          if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne '04861D3339C5EBE38B56C19A15CF2C0CC97F5DE4FA8910E4D47E5E6404E4A2D4') {
+            throw 'CI_MEDIA_ARCHIVE_DIGEST_MISMATCH'
+          }
+          Expand-Archive -Path $zip -DestinationPath $folder
+          $bin = Join-Path $folder 'ffmpeg-7.1.1-essentials_build/bin'
+          foreach ($name in 'ffmpeg', 'ffprobe') {
+            $log = & (Join-Path $bin "$name.exe") -version
+            if ($LASTEXITCODE -ne 0 -or $log[0] -notmatch "^$name version 7\.1\.1(?:-|\s)") {
+              throw "CI_MEDIA_VERSION_MISMATCH:$name"
+            }
+          }
+          $bin | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+      - name: Targeted Windows observations on pinned product (not the full gate)
+        shell: pwsh
+        run: .\suite\scripts\qa-supplement\windows.ps1
+      - name: Upload only sanitized synthetic observation projections
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: observations-${{ matrix.kind }}-${{ github.sha }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/business-probe-projection/isolation.json
+            ${{ runner.temp }}/business-probe-projection/observations.json
+          if-no-files-found: error
+          retention-days: 14
