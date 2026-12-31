@@ -258,7 +258,7 @@ export function TtsBody({ shape }: NodeBodyProps): React.JSX.Element {
             </option>
           ))}
         </AppSelect>
-        {loaded && !models.length && <InlineNoModelHint text={backend === 'qianwen' ? '尚未配置已验证「语音克隆」的千问模型，请到模型设置中添加千问连接并验证' : '尚未配置 MiniMax 模型'} />}
+        {loaded && !models.length && <InlineNoModelHint text={backend === 'qianwen' ? '请在模型设置中验证千问语音克隆。' : '尚未配置 MiniMax 模型'} />}
         <input
           className="gen-input"
           aria-label={backend === 'qianwen' ? '音色前缀（可选）' : '自定义音色 ID'}
@@ -308,7 +308,7 @@ export function TtsBody({ shape }: NodeBodyProps): React.JSX.Element {
         )}
         {backend === 'qianwen' && (
           <small className="tts-upload-hint">
-            参考音频：WAV/MP3/M4A，≤10MB、≤60 秒（建议 10–20 秒），含至少 5 秒连续清晰人声，避免背景音乐/噪声，采样率 ≥16kHz。创建音色免费，合成时才按目标模型计费；复刻与设计共享 1000 个自定义音色配额，1 年未使用自动清理。
+            WAV、MP3 或 M4A，≤10 MB、≤60 秒、≥16 kHz。需连续清晰人声至少 5 秒。创建免费，合成计费。克隆与设计共享 1000 个音色名额，闲置 1 年自动清理。
           </small>
         )}
       </div>
@@ -350,9 +350,7 @@ export function TtsBody({ shape }: NodeBodyProps): React.JSX.Element {
               复制
             </button>
           </div>
-          <small>{backend === 'qianwen'
-            ? `将右侧音色档案端口连接到千问「语音合成」节点，并将合成模型选为 ${config.modelId}、使用同一千问连接。`
-            : '将右侧音色档案端口连接到“语音合成”节点，再输入要朗读的文字。'}</small>
+          {backend === 'qianwen' && <small>合成时请使用同一连接和模型。</small>}
         </div>
       )}
     </div>

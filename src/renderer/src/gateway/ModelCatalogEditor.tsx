@@ -79,9 +79,11 @@ const makeQianwenCapabilities = (ops: readonly ModelOperation[]): Capability[] =
 type ListedConnection = Pick<Connection, 'id' | 'name' | 'protocol' | 'baseUrl'>
 export function ModelCatalogEditor({
   requestedConnection,
+  onCatalogSaved,
   onConnectionDeleted
 }: {
   requestedConnection: string
+  onCatalogSaved?: () => void
   onConnectionDeleted: () => void
 }): React.JSX.Element {
   const [connections, setConnections] = useState<ListedConnection[]>([])
@@ -222,7 +224,7 @@ export function ModelCatalogEditor({
       return
     }
     if (connectionId && ((protocol === 'qianwen') !== (next === 'qianwen'))) {
-      toast('千问语音使用原生语音接口，请新建独立的千问连接，避免覆盖已有连接的密钥与模型')
+      toast('请新建千问连接，避免覆盖现有密钥和模型。')
       return
     }
     setApiKey('')
@@ -294,6 +296,7 @@ export function ModelCatalogEditor({
       if (!result.ok) return toast('保存连接失败：' + result.error.message)
       chooseConnection(result.data)
       await Promise.all([refresh(), useGatewayStore.getState().load(true)])
+      onCatalogSaved?.()
       toast('连接已保存')
     } catch {
       toast('保存连接结果未确认，请重新读取后核对。')
@@ -331,7 +334,7 @@ export function ModelCatalogEditor({
       return toast('当前连接已有这个模型，请直接在下方验证或编辑')
     const effectiveQianwenOps = protocol === 'qianwen' ? qianwenSupportedOps(effectiveModelId, qianwenOps) : []
     if (protocol === 'qianwen' && effectiveQianwenOps.length === 0)
-      return toast('请至少勾选一项该模型支持的千问能力（语音合成 / 语音克隆 / 音色设计；实时 live/realtime 型号不在本接口范围）')
+      return toast('请选择非实时型号，并勾选至少一项语音能力。')
     const checkedControls = ChatControlsSchema.safeParse(advanced)
     if (category === 'text' && protocol !== 'qianwen' && !checkedControls.success) return toast(checkedControls.error.issues[0].message)
     const capabilities = relayImage ? [relayImageCapability()] : selectedCliModel
@@ -354,7 +357,11 @@ export function ModelCatalogEditor({
         metadata: { category: relayImage ? 'image' : selectedCliModel?.modality ?? categoryMeta }
       })
       if (!result.ok) return toast(`保存模型失败：${result.error.message}`)
-      const wasEditing = Boolean(editingModelId); resetModel(); await Promise.all([refresh(), useGatewayStore.getState().load(true)]); toast(wasEditing ? '模型已更新' : '模型已添加')
+      const wasEditing = Boolean(editingModelId)
+      resetModel()
+      await Promise.all([refresh(), useGatewayStore.getState().load(true)])
+      onCatalogSaved?.()
+      toast(wasEditing ? '模型已更新' : '模型已添加')
     } catch {
       toast('操作结果未确认，请重新读取后核对。')
     } finally {
@@ -420,18 +427,18 @@ export function ModelCatalogEditor({
     const includesAudioInput = model.capabilities.some((capability) => capability.operation === 'text.generate' && capability.acceptedAssetKinds.includes('audio'))
     const confirmationMessage = protocol === 'qianwen'
       ? [
-          `即将对千问模型 ${model.modelId} 真实验证：${operations.map((op) => operationLabels[op] ?? op).join('、')}。`,
+          `千问 ${model.modelId} 将发起真实请求：${operations.map((op) => operationLabels[op] ?? op).join('、')}。`,
           operations.includes('speech.synthesize')
-            ? '· 语音合成：发送一次真实短文本合成并下载音频；若该型号无系统音色（如 cosyvoice-v3.5），会先临时设计一个测试音色再合成。合成按目标模型字符计费。'
+            ? '· 合成短音频，按字符计费。无内置音色时会先创建临时音色并尝试自动清理。'
             : '',
           operations.includes('voice.clone')
-            ? '· 语音克隆：先用目标模型系统音色（无系统音色时改用 qwen-audio-3.0-tts-flash）合成约 70 字普通话参考语音（产生少量字符计费），再创建临时复刻音色、轮询审核就绪（最长 90 秒），并用克隆音色完成一次真实合成。'
+            ? '· 克隆会合成约 70 字参考语音，再用临时音色合成一次，两次均按字符计费。无内置音色时用 qwen-audio-3.0-tts-flash 生成参考语音。审核最长等待 90 秒。'
             : '',
           operations.includes('voice.design')
-            ? '· 音色设计：在北京地域创建一次临时音色并校验返回的 Base64 试听音频（创建音色本身免费，仅北京地域支持）。'
+            ? '· 音色设计仅限北京地域，将免费创建临时音色并检查试听音频。'
             : '',
           operations.includes('voice.clone') || operations.includes('voice.design')
-            ? '验证产生的临时音色会在结束后自动调用删除接口清理；若清理未成功，回执会明确提示手动删除，避免占用 1000 个自定义音色配额。'
+            ? '临时音色会自动清理。若清理失败，请按提示手动删除，以免占用配额。'
             : ''
         ].filter(Boolean).join('\n')
       : cli && single
@@ -539,6 +546,7 @@ export function ModelCatalogEditor({
       if (!result.ok) return toast('删除模型失败：' + result.error.message)
       resetModel()
       await Promise.all([refresh(), useGatewayStore.getState().load(true)])
+      onCatalogSaved?.()
       toast('已删除 ' + result.data + ' 个模型')
     } catch {
       toast('删除结果未确认，请重新读取后核对。')
@@ -603,16 +611,16 @@ export function ModelCatalogEditor({
         <div className="gw-card-head">
           <div>
             <h2>{editingModelId ? '编辑模型' : '添加模型'}</h2>
-            <p>{cli ? '清单仅表示版本支持，实际可用性取决于登录、额度和模型权限。' : '按输出类型选择分类。文本模型还可接收图片和音频。'}</p>
+            {cli && <p>使用前请确认登录状态、额度和模型权限。</p>}
           </div>
           <button className="btn-ghost small" onClick={resetModel}>取消</button>
         </div>
         <div className="gw-grid gw-model-fields">
           {protocol === 'qianwen' && (
             <label className="wide">
-              <span>千问官方型号预设</span>
+              <span>型号预设</span>
               <AppSelect className="gw-input" value={QIANWEN_MODEL_PRESETS.some((item) => item.modelId === modelId) ? modelId : ''} disabled={!canEdit || !!editingModelId} aria-label="千问官方型号预设" onChange={(e) => { if (e.target.value) selectQianwenPreset(e.target.value) }}>
-                <option value="">{modelId ? '自定义 / 手填型号（从列表选择可自动带出能力）' : '选择官方型号（自动带出支持的能力组合）'}</option>
+                <option value="">{modelId ? '自定义型号' : '选择型号'}</option>
                 {QIANWEN_MODEL_PRESETS.map((preset) => <option key={preset.modelId} value={preset.modelId}>{preset.label}</option>)}
               </AppSelect>
             </label>
@@ -629,19 +637,19 @@ export function ModelCatalogEditor({
                   {cliMediaCatalog(cli).map((entry) =>
                     <option key={entry.id} value={entry.id}>{entry.modality === 'image' ? '图片 · ' : '视频 · '}{entry.name}</option>)}
                 </AppSelect>
-              : <input className="gw-input" disabled={!canEdit} value={modelId} placeholder={protocol === 'qianwen' ? '例如 qwen-audio-3.0-tts-flash / cosyvoice-v3.5-plus' : '例如 gpt-image-1'} onChange={(e) => setModelId(e.target.value)} />}
+              : <input className="gw-input" disabled={!canEdit} value={modelId} placeholder={protocol === 'qianwen' ? '例如 qwen-audio-3.0-tts-flash' : '例如 gpt-image-1'} onChange={(e) => setModelId(e.target.value)} />}
           </label>
           <label><span>显示名称</span><input className="gw-input" disabled={!canEdit} value={modelName} placeholder="默认使用模型 ID" onChange={(e) => setModelName(e.target.value)} /></label>
           {protocol === 'qianwen' && (
-            <div className="wide">
-              <span className="gw-label">声明的语音能力（每项独立验证，验证通过后开放给节点与 Agent）</span>
-              <div style={{ display: 'flex', gap: 16, flexWrap: 'wrap', marginTop: 6 }}>
+            <div className="wide gw-voice-options">
+              <span className="gw-label">语音能力</span>
+              <div className="gw-voice-checks">
                 <label className="gw-check"><input type="checkbox" disabled={!canEdit || !qianwenSupportsSpeech(modelId)} checked={effectiveQianwenOps.includes('speech.synthesize')} onChange={(e) => setQianwenOps((prev) => e.target.checked ? [...prev.filter((x) => x !== 'speech.synthesize'), 'speech.synthesize'] : prev.filter((x) => x !== 'speech.synthesize'))} />语音合成</label>
-                <label className="gw-check"><input type="checkbox" disabled={!canEdit || !qianwenSupportsClone(modelId)} checked={effectiveQianwenOps.includes('voice.clone')} onChange={(e) => setQianwenOps((prev) => e.target.checked ? [...prev.filter((x) => x !== 'voice.clone'), 'voice.clone'] : prev.filter((x) => x !== 'voice.clone'))} />语音克隆（复刻）</label>
+                <label className="gw-check"><input type="checkbox" disabled={!canEdit || !qianwenSupportsClone(modelId)} checked={effectiveQianwenOps.includes('voice.clone')} onChange={(e) => setQianwenOps((prev) => e.target.checked ? [...prev.filter((x) => x !== 'voice.clone'), 'voice.clone'] : prev.filter((x) => x !== 'voice.clone'))} />语音克隆</label>
                 <label className="gw-check"><input type="checkbox" disabled={!canEdit || !qianwenSupportsDesign(modelId)} checked={effectiveQianwenOps.includes('voice.design')} onChange={(e) => setQianwenOps((prev) => e.target.checked ? [...prev.filter((x) => x !== 'voice.design'), 'voice.design'] : prev.filter((x) => x !== 'voice.design'))} />音色设计</label>
               </div>
               {modelId.trim() && !qianwenHasSystemVoice(modelId.trim()) && qianwenSupportsSpeech(modelId.trim()) && (
-                <p className="gw-capability">提示：该型号无系统音色，正式合成时必须填写自定义音色 ID 或连接上游音色档案；自动验证会通过临时设计音色完成并在结束后自动清理。</p>
+                <p className="gw-capability">无内置音色。合成时请填写音色 ID 或连接音色档案。</p>
               )}
             </div>
           )}
@@ -659,19 +667,18 @@ export function ModelCatalogEditor({
             {category === 'image' && <label className="gw-check"><input type="checkbox" disabled={!canEdit} checked={imageEdit} onChange={(e) => setImageEdit(e.target.checked)} />同时支持图片编辑</label>}
           </>}
         </div>
-        {(!cli || selectedCliModel) && <p className="gw-capability" title={declaredOperations.join('、')}>
+        {protocol === 'qianwen' ? (declaredOperations.length === 0 && <p className="gw-capability">请填写支持的模型 ID 并勾选语音能力。</p>) : (!cli || selectedCliModel) && <p className="gw-capability" title={declaredOperations.join('、')}>
           声明能力：{declaredOperations.map((operation) => operationLabels[operation] ?? operation).join('、')}
-          {protocol !== 'qianwen' && category === 'text' && imageInput ? ' · 可接收图片（需真实验证）' : ''}
-          {protocol !== 'qianwen' && category === 'text' && audioInput ? ' · 可接收音频（需真实验证）' : ''}
+          {category === 'text' && imageInput ? ' · 可接收图片（需真实验证）' : ''}
+          {category === 'text' && audioInput ? ' · 可接收音频（需真实验证）' : ''}
           {selectedCliModel?.operations.includes('image.edit') && ' · 带参考图还需验证图片编辑'}
-          {!declaredOperations.length && protocol === 'qianwen' ? ' · 请先输入支持的模型 ID 并勾选能力' : ''}
         </p>}
         <button className="btn-primary" disabled={!canEdit || (!!cli && !selectedCliModel)} onClick={() => void saveModel()}>{editingModelId ? '保存模型' : '添加模型'}</button>
       </section>}
       {connectionId && discovered.length > 0 && <section className="gw-discovered">
         <div className="gw-card-head">
           <div><h2>{cli ? '版本支持清单' : '可使用模型'}</h2>
-            <p>{cli ? '选择后保存到此连接。未发起生成，不代表已验证。' : '从当前 URL 拉取；点击“使用”后补充分类并保存。'}</p>
+            {cli && <p>添加后仍需验证。</p>}
           </div>
           <button className="btn-ghost small" onClick={() => setDiscovered([])}>收起</button>
         </div>
@@ -680,7 +687,7 @@ export function ModelCatalogEditor({
             <span>{cli ? (cliMediaEntry(cli, x.id)?.modality === 'image' ? '图片 · ' : '视频 · ') : ''}{x.name}</span><em>使用</em>
           </button>)}</div>
       </section>}
-     {connectionId && <section className="gw-model-section">{connectionModels.length > 0 && <div className="gw-model-column-head"><span>模型名称</span><span>显示名称</span><span>类别</span></div>}<div className="gw-models">{connectionModels.map((x) => {
+     {connectionId && <section className="gw-model-section">{connectionModels.length > 0 && <div className="gw-model-column-head"><span>模型 ID</span><span>显示名称</span><span>类别</span></div>}<div className="gw-models">{connectionModels.map((x) => {
   const imageInput = x.capabilities.some((capability) => capability.operation === 'text.generate' && capability.acceptedAssetKinds.includes('image'))
   const audioInput = x.capabilities.some((capability) => capability.operation === 'text.generate' && capability.acceptedAssetKinds.includes('audio'))
   const status = x.capabilities.every((capability) =>
@@ -721,23 +728,23 @@ export function ModelCatalogEditor({
       <div className="gw-model-row">
         <span className="gw-input" title={x.modelId}>{x.modelId}</span>
         <span className="gw-input" title={x.name}>{x.name}</span>
-        <span className="gw-input">{categories.find((item) => item.value === categoryOf(x))?.label}</span>
+        <span className="gw-input">{protocol === 'qianwen' ? '音频' : categories.find((item) => item.value === categoryOf(x))?.label}</span>
         <button className="gw-icon-action" title="编辑" aria-label={`编辑模型 ${x.name}`} disabled={!canEdit} onClick={() => editModel(x)}><Icon name="edit" size={15} /></button>
       </div>
       <div className="gw-provider-model-actions">
-        <span className={`gw-status gw-status-${status}`}>{status === 'verified' ? '已验证' : status === 'failed' ? '验证失败' : '待验证'}</span>
+        {protocol !== 'qianwen' && <span className={`gw-status gw-status-${status}`}>{status === 'verified' ? '已验证' : status === 'failed' ? '验证失败' : '待验证'}</span>}
         {capabilityActions}
         {actions}
       </div>
       {checkButtons}
     </article>
   )
-})}{!connectionModels.length && <div className="gw-empty big">{cli ? '请选择并添加模型，然后按需验证。' : '还没有模型。可手动添加，或从 URL 拉取可用模型。'}</div>}</div></section>}
+})}{!connectionModels.length && !modelFormOpen && <div className="gw-empty big">暂无模型</div>}</div></section>}
       <div className="gw-foot">
         {protocol !== 'qianwen' && <button className="btn-ghost" disabled={!canEdit} onClick={() => void discover()}>{cli ? '查看支持清单' : '拉取可用模型'}</button>}
         {cli && <button className="btn-ghost" disabled={!canEdit} onClick={() => void probeCli()}>检测本机 CLI</button>}
         <div className="gw-foot-right">
-          <button className="btn-ghost danger" disabled={!canEdit} onClick={() => void deleteConnection()}>删除供应商</button>
+          <button className="btn-ghost danger-text gw-delete-provider" disabled={!canEdit} onClick={() => void deleteConnection()}>删除供应商</button>
           <button className="btn-primary" disabled={!canEdit} onClick={() => void saveConnection()}>保存</button>
         </div>
       </div></>}</main>

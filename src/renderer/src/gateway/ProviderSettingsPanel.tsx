@@ -74,7 +74,7 @@ const modalitiesForSpec = (specId: ProviderSpecId): GatewayModelInfo['modality']
   if (specId === 'minimax') return ['video', 'audio']
   // 即梦一个实例同时提供图片模型（5.0 / 5.0Pro / 4.x）与视频模型（seedance*）。
   if (cliProtocolForSpec(specId)) return ['image', 'video']
-  if (specId === 'volc-speech') return ['audio']
+  if (specId === 'volc-speech' || specId === 'qianwen') return ['audio']
   return ['text']
 }
 
@@ -96,6 +96,7 @@ const normalizeModelsForSpec = (
 const categoryLabel = (modality: GatewayModelInfo['modality'], specId: ProviderSpecId): string => {
   if (modality !== 'audio')
     return modality === 'text' ? '文本' : modality === 'image' ? '图片' : '视频'
+  if (specId === 'qianwen') return '音频'
   return specId === 'volc-speech' ? '语音合成' : '音频（合成/设计/克隆）'
 }
 
@@ -106,7 +107,7 @@ function draftFromConfig(p: ProviderSummary): Draft {
     specId: p.specId,
     baseURL: p.baseURL,
     apiKey: '',
-    models: cliProtocolForSpec(p.specId) ? normalizeModelsForSpec(p.models, p.specId) : p.models.map((model) => ({ ...model })),
+    models: cliProtocolForSpec(p.specId) || p.specId === 'qianwen' ? normalizeModelsForSpec(p.models, p.specId) : p.models.map((model) => ({ ...model })),
     createdAt: p.createdAt,
     catalogManaged: p.catalogManaged,
     hasApiKey: p.hasApiKey,
@@ -448,7 +449,7 @@ export function ProviderSettingsPanel(): React.JSX.Element | null {
             apiKey: '',
             hasApiKey: false,
             apiKeyPreview: undefined,
-            models: cliProtocolForSpec(specId) || cliProtocolForSpec(d.specId) || !d.models.length
+            models: specId === 'qianwen' || d.specId === 'qianwen' || cliProtocolForSpec(specId) || cliProtocolForSpec(d.specId) || !d.models.length
               ? newDraft(specId).models
               : normalizeModelsForSpec(d.models, specId)
           }
@@ -840,6 +841,7 @@ export function ProviderSettingsPanel(): React.JSX.Element | null {
             <ModelCatalogEditor
               key={draft.id}
               requestedConnection={draft.id}
+              onCatalogSaved={() => void loadSettingsProviders()}
               onConnectionDeleted={() => {
                 setDraft(null)
                 void refreshSettingsProviders()
@@ -921,7 +923,7 @@ export function ProviderSettingsPanel(): React.JSX.Element | null {
                       {draft.hasApiKey && (
                         <p className="gw-key-preview">
                           已保存：<b>{draft.apiKeyPreview ?? '•••••…•••••'}</b>
-                          <span>（首尾各 5 位，中间已隐藏；留空保持不变）</span>
+                          <span>（留空不变）</span>
                         </p>
                       )}
                     </>
@@ -953,7 +955,7 @@ export function ProviderSettingsPanel(): React.JSX.Element | null {
                   {draft.models.some((model) => !model.id) ? '请先选完当前空行。' : '该 CLI 的可选模型已全部添加。'}
                 </p>}
                 <div className="gw-model-column-head">
-                  <span>模型名称</span>
+                  <span>模型 ID</span>
                   <span>显示名称</span>
                   <span>类别</span>
                 </div>
@@ -1006,7 +1008,7 @@ export function ProviderSettingsPanel(): React.JSX.Element | null {
                         value={m.id}
                         spellCheck={false}
                         aria-label={`模型 ID（第 ${i + 1} 行）`}
-                        placeholder="模型 ID（发给 API 的名字）"
+                        placeholder="模型 ID"
                         onChange={(e) =>
                           patch({
                             models: draft.models.map((x, j) =>
@@ -1088,7 +1090,7 @@ export function ProviderSettingsPanel(): React.JSX.Element | null {
                     </div>
                   })}
                   {!draft.models.length && (
-                    <div className="gw-empty">还没有模型，点击“添加”或使用下方“测试并拉取”</div>
+                    <div className="gw-empty">暂无模型</div>
                   )}
                 </div>
 

@@ -262,10 +262,10 @@ export function VoiceDesignBody({ shape, openPreview }: NodeBodyProps): React.JS
           </AppSelect>
         </div>
         {providersLoaded && !activeTargets.length && (
-          <InlineNoModelHint text={channel === 'qianwen' ? '尚未配置已验证「音色设计」的千问模型，请到模型设置添加千问连接并验证' : '尚未配置 MiniMax 供应商'} />
+          <InlineNoModelHint text={channel === 'qianwen' ? '请在模型设置中验证千问音色设计。' : '尚未配置 MiniMax 供应商'} />
         )}
         {channel === 'qianwen' && (
-          <small className="tts-upload-hint">官方仅北京地域支持音色设计；音色绑定目标模型 {config.modelId || '未选择'}，下游合成须使用同一模型与同一连接。</small>
+          <small className="tts-upload-hint">合成时请使用同一连接和模型。</small>
         )}
       </div>
 
@@ -376,11 +376,6 @@ export function VoiceDesignBody({ shape, openPreview }: NodeBodyProps): React.JS
             >
               复制
             </button>
-          </div>
-          <div className="gen-capability-note">
-            {channel === 'qianwen'
-              ? `已通过 out-json 输出给下游语音合成节点；请连接千问「音色档案」输入，并将合成模型选为 ${config.modelId}、使用同一千问连接。`
-              : '已通过 out-json 输出给下游语音合成节点；连接「音色档案」输入即可直接使用。'}
           </div>
         </div>
       )}

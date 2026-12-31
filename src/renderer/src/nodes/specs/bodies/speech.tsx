@@ -455,7 +455,7 @@ export function SpeechBody({ shape, openPreview }: NodeBodyProps): React.JSX.Ele
               </AppSelect>
             </div>
             {providersLoaded && options.length === 0 && (
-              <InlineNoModelHint text={config.backend === 'qianwen' ? '尚未配置已验证的千问语音模型，请到模型设置添加千问连接并验证「语音合成」能力' : '尚未配置可用语音模型'} />
+              <InlineNoModelHint text={config.backend === 'qianwen' ? '请在模型设置中验证千问语音合成。' : '尚未配置可用语音模型'} />
             )}
           </>
         )}
@@ -490,18 +490,12 @@ export function SpeechBody({ shape, openPreview }: NodeBodyProps): React.JSX.Ele
             aria-label="音色 ID"
             spellCheck={false}
             value={config.voiceId}
-            placeholder={config.backend === 'minimax' ? '音色 ID' : config.backend === 'qianwen' ? (defaultVoice ? `音色 ID（留空默认 ${defaultVoice}）` : '必填复刻/设计的音色 ID，或连接上游音色档案') : 'speaker 音色 ID（可选）'}
+            placeholder={config.backend === 'minimax' ? '音色 ID' : config.backend === 'qianwen' ? (defaultVoice ? `音色 ID（留空默认 ${defaultVoice}）` : '填写音色 ID 或连接音色档案') : 'speaker 音色 ID（可选）'}
             onPointerDown={(e) => e.stopPropagation()}
             onChange={(e) => updateConfig({ voiceId: e.target.value })}
           />
-          {config.backend === 'qianwen' && (
-            <small className="tts-upload-hint">
-              {incomingVoiceProfiles > 0
-                ? '已连接上游音色档案，运行优先使用上游音色（须与当前千问连接、目标模型一致）。'
-                : !defaultVoice
-                  ? '该型号无系统音色，请填写音色 ID 或连接上游「音色设计 / 语音克隆」节点的音色档案。'
-                  : '支持手填复刻/设计得到的 voice_id，或连接上游音色档案。'}
-            </small>
+          {config.backend === 'qianwen' && incomingVoiceProfiles > 0 && (
+            <small className="tts-upload-hint">优先使用上游音色，请保持连接和模型一致。</small>
           )}
         </div>
       )}
@@ -836,7 +830,7 @@ export function SpeechBody({ shape, openPreview }: NodeBodyProps): React.JSX.Ele
                   ))}
                 </AppSelect>
               </div>
-              <small className="tts-upload-hint">Qwen3-TTS 非流式单次最多 600 字，不支持语速/音量/音调与语气指令参数。</small>
+              <small className="tts-upload-hint">每次最多 600 字。</small>
             </>
           )}
         </div>

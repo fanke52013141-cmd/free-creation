@@ -188,6 +188,26 @@ it('race with a CLI or MCP validation is shown as in progress, not a failure', a
 })
 
 
+it('uses the MiniMax model grid for native Qianwen voice presets without text controls', async () => {
+  await act(async () => {
+    useGatewayStore.getState().openSettings()
+    root.render(<ProviderSettingsPanel />)
+  })
+  await click('新建')
+  await click('千问 AI 平台（语音）')
+  const rows = document.querySelectorAll('.gw-main .gw-model-row')
+  expect(rows.length).toBeGreaterThan(0)
+  for (const row of rows) {
+    expect(row.querySelector('input')?.value).toMatch(/^qwen-|^cosyvoice/)
+    expect(row.textContent).toContain('音频')
+  }
+  expect(document.querySelector('.gw-main')?.textContent).not.toContain('高级')
+  await click('添加')
+  const last = document.querySelectorAll('.gw-main .gw-model-row')
+  expect(last).toHaveLength(rows.length + 1)
+  expect(last[last.length - 1].textContent).toContain('音频')
+})
+
 it('the model picker owns its backdrop and returns focus without closing provider settings', async () => {
   const provider = {
     id: 'catalog-picker-test',
