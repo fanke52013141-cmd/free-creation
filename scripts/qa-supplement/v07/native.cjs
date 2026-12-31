@@ -143,7 +143,13 @@ if(channel==='gui'){
  }
  const ready=await focusSample();record(row,'GUI undo focus ready',{...ready,restoredFocus});assert(!ready.modalOpen&&!ready.typing&&(ready.canvasFocused||ready.historyFocused),'GUI no legal focus for Ctrl+Z')
  await ses.page.keyboard.press('Control+z')
- const live=await cc('graph.get',{projectId:pid,view:'latest'});record(row,'GUI single undo live observation',{restoredTitle:live.nodes?.some(n=>n.id===aux&&n.title===origTitle)||false,unsaved:live.unsaved===true,keyboardPresses:1,toolbarClicks:0})
+ // The Electron-to-access-service projection may lag the one real key press.
+ // Check the actual latest view read-only within the existing 24-second
+ // observation budget, BEFORE Ctrl+S or any other write. No undo retry.
+ const {observeLatestUndo}=require('./undo-live-witness.cjs')
+ const live=await observeLatestUndo({read:()=>cc('graph.get',{projectId:pid,view:'latest'}),projectId:pid,nodeId:aux,originalTitle:origTitle,sleep,onFirst:sample=>record(row,'GUI single undo initial read',sample)})
+ record(row,'GUI single undo live observation',{...live,keyboardPresses:1,toolbarClicks:0,beforeSave:true})
+ assert.equal(live.restoredTitle,true,'single real Ctrl+Z must restore the live title before save')
  await ses.page.keyboard.press('Control+s')
 }else await undo()
 await poll(()=>cc('node.get',{projectId:pid,nodeId:aux}),n=>n.node.title===origTitle,'failed upgrade must not add undo entry');record(row,'undo sentinel preserved',true)

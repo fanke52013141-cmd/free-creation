@@ -120,11 +120,16 @@ async function versionCases(change){
     // still fail. No force, DOM clicks, synthetic event or coordinate mutation.
     try{
       await revealNativeAction(page,card,{samples})
-      if(rehydratedPhysical)await physicalContextClick(page,card,proof=>persist({event:'rehydrated-context-pointer-proof',variant:change,proof}))
-      else await card.click({button:'right',timeout:16000})
+      // Use the same actual stationary-target pointer path both before and
+      // after a real project reopen. Playwright locator actionability can
+      // continually report animation instability despite the real target hit.
+      // The physical helper still requires 4 stable frames within 2 seconds,
+      // revalidates after hover, and performs ONE ordinary right-click.
+      const target=id===bare?'bare':id===wired?'wired':null;assert(target)
+      await physicalContextClick(page,card,proof=>persist({event:rehydratedPhysical?'rehydrated-context-pointer-proof':'ordinary-context-pointer-proof',variant:change,target,proof}))
     }
     finally{persist({event:'native-pointer-samples',variant:change,samples})}
-    await page.locator('.node-context-menu button:has-text("升级节点流")').click()
+    const menu=page.locator('.node-context-menu button:has-text("升级节点流")');await menu.waitFor({state:'visible'});await menu.click()
     const d=page.locator('.modal-shell[aria-label="升级节点流"]')
     await d.locator('select[aria-label="目标版本"]').selectOption(v)
     await d.locator('.composite-modal-pass,.composite-issue-list.is-blocking').waitFor({timeout:20000});return d

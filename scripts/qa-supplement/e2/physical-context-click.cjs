@@ -8,7 +8,7 @@ async function physicalContextClick(page,card,observe){
  const point=await card.evaluate(async element=>{
   const frame=()=>new Promise(r=>requestAnimationFrame(r));let last=null,stable=0;const until=performance.now()+2000
   while(performance.now()<until){
-   await frame();if(!element.isConnected)throw Error('CONTEXT_TARGET_DETACHED')
+   await frame();if(performance.now()>until)break;if(!element.isConnected)throw Error('CONTEXT_TARGET_DETACHED')
    const b=element.getBoundingClientRect(),x=b.left+b.width/2,y=b.top+b.height/2,hit=document.elementFromPoint(x,y)
    const current={left:b.left,top:b.top,right:b.right,bottom:b.bottom,x,y,inside:b.left>=0&&b.top>=0&&b.right<=innerWidth&&b.bottom<=innerHeight,hit:!!hit&&(hit===element||element.contains(hit))}
    if(current.inside&&!current.hit){const dock=hit?.closest('.palette-utility,.dock-search,.dock-controls,.canvas-dock');const mask=hit?.matches('.tl-hit-test-blocker:not(.tl-hit-test-blocker__hidden)');if(!dock&&!mask)throw Error('CONTEXT_UNEXPECTED_POINTER_BLOCKER')}
