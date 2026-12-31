@@ -12,6 +12,7 @@ import { streamText } from 'ai'
 import { createCanvas } from '@napi-rs/canvas'
 import type { GatewayModelInfo, ProviderConfig, ProviderSummary } from '../shared/types'
 import { DEFAULT_SPEECH_CONFIG, type SpeechBackend, type SpeechConfig } from '../shared/speech'
+import { defaultQianwenVoice } from '../shared/qianwen-tts'
 import { DEFAULT_TTS_CONFIG } from '../shared/tts'
 import { DEFAULT_VOICE_DESIGN_CONFIG } from '../shared/voice-design'
 import { DEFAULT_IMAGE_EDIT_CONFIG } from '../shared/image-edit'
@@ -119,6 +120,7 @@ export function collectSmokeTargets(providers: ProviderSummary[]): SmokeTarget[]
       if (
         model.modality === 'audio' &&
         provider.specId !== 'minimax' &&
+        provider.specId !== 'qianwen' &&
         provider.specId !== 'volc-speech'
       ) {
         continue
@@ -152,15 +154,18 @@ function errorDetail(error: unknown, provider: ProviderConfig): string {
 
 function speechBackendFor(provider: ProviderConfig): SpeechBackend {
   if (provider.specId === 'minimax') return 'minimax'
+  if (provider.specId === 'qianwen') return 'qianwen'
   return 'volc'
 }
 
 function speechConfigFor(provider: ProviderConfig, modelId: string): SpeechConfig {
+  const backend = speechBackendFor(provider)
   return {
     ...DEFAULT_SPEECH_CONFIG,
-    backend: speechBackendFor(provider),
+    backend,
     providerId: provider.id,
-    modelId
+    modelId,
+    ...(backend === 'qianwen' ? { voiceId: defaultQianwenVoice(modelId) } : {})
   }
 }
 

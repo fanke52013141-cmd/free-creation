@@ -176,7 +176,7 @@ function validateVoiceProfile(value: unknown): string[] {
   if (!data) return ['根值必须是对象']
   const errors: string[] = []
   requiredString(data, 'voice_id', errors)
-  for (const field of ['provider', 'source', 'label', 'preview_media_id'] as const)
+  for (const field of ['provider', 'source', 'label', 'preview_media_id', 'provider_id', 'target_model', 'status'] as const)
     optionalString(data, field, errors)
   return errors
 }

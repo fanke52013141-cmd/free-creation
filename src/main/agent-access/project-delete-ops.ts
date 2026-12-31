@@ -3,6 +3,33 @@ import { getDb } from '../store/db'
 import * as projects from '../store/projects.repo'
 import { AccessFailure } from './access-failure'
 import { isGuiRunBusy } from './gui-busy'
+import { isGenerationReceiptTaskActive } from '../gateway/generation-receipts'
+
+function hasOccupyingTaskRows(
+  db: ReturnType<typeof getDb>,
+  id: string,
+  allowImageHandoff: boolean
+): boolean {
+  if (
+    db
+      .prepare(
+        `SELECT 1 FROM tasks WHERE project_id=? AND status NOT IN ('completed','done','success','failed','cancelled')
+         AND NOT (kind = 'speech.synthesize' AND status = 'submitted' AND output IS NULL)
+         AND (? = 0 OR kind <> 'image.generate') LIMIT 1`
+      )
+      .get(id, allowImageHandoff ? 1 : 0)
+  )
+    return true
+  // 配音回执占位（withGenerationReceipt）只在本进程仍飞行时占用项目；5xx/断网后残留的
+  // submitted 占位是待人工核对事实，交由 withGenerationReceipt 对同一意图精确拦截并经主进程
+  // 原生弹窗（confirmUnacceptedSpeech）由人确认解除，避免外部 CLI/MCP 前置占用检查永久锁死。
+  const speechPlaceholders = db
+    .prepare(
+      "SELECT id FROM tasks WHERE project_id=? AND kind='speech.synthesize' AND status='submitted' AND output IS NULL"
+    )
+    .all(id) as Array<{ id: string }>
+  return speechPlaceholders.some((row) => isGenerationReceiptTaskActive(row.id))
+}
 
 export function isProjectTaskOccupied(id: string, allowImageHandoff = false): boolean {
   const db = getDb()
@@ -18,12 +45,7 @@ export function isProjectTaskOccupied(id: string, allowImageHandoff = false): bo
       )
       .get(id) ||
     db.prepare('SELECT 1 FROM flow_coordination_scope WHERE project_id=? LIMIT 1').get(id) ||
-    db
-      .prepare(
-        `SELECT 1 FROM tasks WHERE project_id=? AND status NOT IN ('completed','done','success','failed','cancelled')
-         AND (? = 0 OR kind <> 'image.generate') LIMIT 1`
-      )
-      .get(id, allowImageHandoff ? 1 : 0) ||
+    hasOccupyingTaskRows(db, id, allowImageHandoff) ||
     db
       .prepare(
         `SELECT 1 FROM external_runs WHERE project_id=? AND status IN ('accepted','running','cancel-requested')

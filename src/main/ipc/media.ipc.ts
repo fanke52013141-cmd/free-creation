@@ -925,7 +925,8 @@ export function registerMediaIpc(): void {
         input?.config?.promptText ?? '',
         input?.config?.voiceId ?? '',
         input?.referenceAudioId ?? '',
-        input?.config?.promptMediaId ?? ''
+        input?.config?.promptMediaId ?? '',
+        input?.config?.qianwenLanguageHint ?? ''
       ]
       const logEvent = (level: 'info' | 'error', message: string): void => {
         const event = {

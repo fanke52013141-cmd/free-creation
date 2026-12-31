@@ -16,9 +16,11 @@ export interface VoiceDesignConfig {
   modelId: string
   /** 试听文本，≤500 字符；决定试听音频读什么。 */
   previewText: string
-  /** 可选自定义 voice_id；留空时由服务端生成。 */
+  /** 可选自定义 voice_id（MiniMax 音色 ID / 千问 1～10 位字母数字前缀）；留空时由系统或服务端生成。 */
   voiceId: string
   aigcWatermark: boolean
+  /** 千问音色设计语言提示：'zh'、'en' 或空串（空串不传，由服务端默认 zh）。 */
+  qianwenLanguageHint?: string
 }
 
 /** 服务端对 preview_text 的硬上限。 */
@@ -30,7 +32,8 @@ export const DEFAULT_VOICE_DESIGN_CONFIG: VoiceDesignConfig = {
   modelId: '',
   previewText: '你好，很高兴认识你。',
   voiceId: '',
-  aigcWatermark: false
+  aigcWatermark: false,
+  qianwenLanguageHint: ''
 }
 
 export function parseVoiceDesignConfig(text: string): VoiceDesignConfig {
@@ -46,7 +49,8 @@ export function parseVoiceDesignConfig(text: string): VoiceDesignConfig {
       modelId: typeof raw.modelId === 'string' ? raw.modelId : '',
       previewText,
       voiceId: typeof raw.voiceId === 'string' ? raw.voiceId : '',
-      aigcWatermark: raw.aigcWatermark === true
+      aigcWatermark: raw.aigcWatermark === true,
+      qianwenLanguageHint: raw.qianwenLanguageHint === 'zh' || raw.qianwenLanguageHint === 'en' ? raw.qianwenLanguageHint : ''
     }
   } catch {
     return { ...DEFAULT_VOICE_DESIGN_CONFIG }
@@ -71,6 +75,12 @@ export interface VoiceProfile {
   label?: string
   /** 试听音频在本地图库中的 mediaId（如有）。 */
   preview_media_id?: string
+  /** 创建该音色的供应商连接 ID（用于跨账号/跨地域一致性核对）。 */
+  provider_id?: string
+  /** 千问音色绑定的目标合成模型（合成时必须与创建时的 target_model 一致）。 */
+  target_model?: string
+  /** 音色审核/部署状态（如 OK、DEPLOYING）。 */
+  status?: string
 }
 
 export function parseVoiceProfile(value: unknown): VoiceProfile | null {
@@ -85,6 +95,15 @@ export function parseVoiceProfile(value: unknown): VoiceProfile | null {
     ...(typeof data.label === 'string' ? { label: data.label } : {}),
     ...(typeof data.preview_media_id === 'string'
       ? { preview_media_id: data.preview_media_id }
+      : {}),
+    ...(typeof data.provider_id === 'string' && data.provider_id
+      ? { provider_id: data.provider_id }
+      : {}),
+    ...(typeof data.target_model === 'string' && data.target_model
+      ? { target_model: data.target_model }
+      : {}),
+    ...(typeof data.status === 'string' && data.status
+      ? { status: data.status }
       : {})
   }
 }

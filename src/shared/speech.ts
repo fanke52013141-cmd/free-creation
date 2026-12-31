@@ -10,6 +10,8 @@
  *   volc    → 火山引擎语音合成 1.0 POST /api/v3/tts/create
  */
 
+import { QIANWEN_LANGUAGE_TYPES, QIANWEN_SAMPLE_RATES } from './qianwen-tts'
+
 export function arkAudioPromptPrefix(mode: 'speech' | 'sound-design' | undefined, totalReferences: number): string {
   if (mode === 'sound-design') return ''
   const mentions = Array.from({ length: totalReferences }, (_, i) => '@音频' + (i + 1)).join('、')
@@ -18,7 +20,7 @@ export function arkAudioPromptPrefix(mode: 'speech' | 'sound-design' | undefined
 
 export const ARK_AUDIO_PROMPT_LIMIT = 10000
 export const ARK_AUDIO_MODEL = 'doubao-seed-audio-1-5-261128'
-export type SpeechBackend = 'minimax' | 'volc' | 'indextts'
+export type SpeechBackend = 'minimax' | 'volc' | 'indextts' | 'qianwen'
 
 export type SpeechFormat =
   'mp3' | 'wav' | 'pcm' | 'flac' | 'pcmu_raw' | 'pcmu_wav' | 'opus' | 'ogg_opus'
@@ -129,6 +131,20 @@ export interface SpeechConfig {
 
   // ── 水印 ──
   aigcWatermark: boolean
+
+  // ── 千问 AI 平台（Qwen-Audio-TTS / CosyVoice / Qwen3-TTS）──
+  /** 千问音量，整数 [0, 100]，默认 50（与 MiniMax 的 0～10 音量刻度独立存放）。 */
+  qianwenVolume?: number
+  /** 千问音调倍率，[0.5, 2.0]，默认 1.0（与 MiniMax 的半音 pitch 独立存放）。 */
+  qianwenPitch?: number
+  /** 千问采样率（SpeechSynthesizer 支持 8000～48000 七档），默认 24000。 */
+  qianwenSampleRate?: number
+  /** SpeechSynthesizer language_hints（如 zh / en / zh-sh），空串不传。 */
+  qianwenLanguageHint?: string
+  /** Qwen3-TTS language_type（默认 Auto，仅非 Auto 时发送）。 */
+  qianwenLanguageType?: string
+  /** 语气/情感/角色指令（instruction），空串不传。 */
+  qianwenInstruction?: string
 }
 
 export const SPEECH_BACKENDS: ReadonlyArray<{
@@ -146,6 +162,10 @@ export const SPEECH_BACKENDS: ReadonlyArray<{
   {
     value: 'indextts',
     label: '本地 · IndexTTS 2.5（参考音频克隆）'
+  },
+  {
+    value: 'qianwen',
+    label: '千问 AI 平台 · Qwen TTS / 复刻音色'
   }
 ]
 
@@ -276,6 +296,8 @@ export function defaultSpeechSampleRate(backend: SpeechBackend, format: SpeechFo
   }
   // 本地 IndexTTS 固定输出 22.05kHz 单声道 wav。
   if (backend === 'indextts') return 22050
+  // 千问非实时 SpeechSynthesizer 默认采样率给 24000（官方默认 22050 的 cosyvoice 同样接受 24000）。
+  if (backend === 'qianwen') return 24000
   return 32000
 }
 
@@ -284,7 +306,8 @@ export const SPEECH_FORMATS_BY_BACKEND: Record<SpeechBackend, ReadonlyArray<Spee
   minimax: ['mp3', 'pcm', 'flac', 'wav', 'pcmu_raw', 'pcmu_wav', 'opus'],
   volc: ['mp3', 'wav', 'pcm', 'ogg_opus'],
   // 本地 IndexTTS 只输出 22050Hz 单声道 wav。
-  indextts: ['wav']
+  indextts: ['wav'],
+  qianwen: ['mp3', 'wav', 'pcm', 'opus']
 }
 
 /** 配音节点固定使用的默认输出格式；高级接口字段不在节点 UI 中暴露。 */
@@ -316,7 +339,17 @@ export const SPEECH_TEXT_LIMITS: Record<SpeechBackend, number> = {
   minimax: 50000,
   volc: 3000,
   // 本地模型长文按段合成，但一次请求仍限制在 3000 字，避免过长的单次等待。
-  indextts: 3000
+  indextts: 3000,
+  // 千问 Qwen-Audio / CosyVoice 官方未声明固定字符上限，由服务端校验；Qwen3-TTS 见下方 speechTextLimit 的 600 字上限。
+  qianwen: 100000
+}
+
+/** 按后端与模型给出文本上限：千问 Qwen3-TTS 官方限制 600 字符，其余千问型号由服务端校验。 */
+export function speechTextLimit(backend: SpeechBackend, modelId?: string): number {
+  if (backend === 'qianwen' && (modelId ?? '').trim().startsWith('qwen3-tts')) {
+    return 600
+  }
+  return SPEECH_TEXT_LIMITS[backend]
 }
 
 export const DEFAULT_SPEECH_CONFIG: SpeechConfig = {
@@ -353,7 +386,13 @@ export const DEFAULT_SPEECH_CONFIG: SpeechConfig = {
   loudnessRate: 0,
   pitchRate: 0,
   enableSubtitle: false,
-  aigcWatermark: false
+  aigcWatermark: false,
+  qianwenVolume: 50,
+  qianwenPitch: 1,
+  qianwenSampleRate: 24000,
+  qianwenLanguageHint: '',
+  qianwenLanguageType: 'Auto',
+  qianwenInstruction: ''
 }
 
 const EMOTION_VALUES = new Set(SPEECH_EMOTIONS.map((item) => item.value))
@@ -374,20 +413,27 @@ export function parseSpeechConfig(text: string): SpeechConfig {
   }
 
   const backend: SpeechBackend =
-    raw.backend === 'volc' ? 'volc' : raw.backend === 'indextts' ? 'indextts' : 'minimax'
+    raw.backend === 'volc' ? 'volc' : raw.backend === 'indextts' ? 'indextts' : raw.backend === 'qianwen' ? 'qianwen' : 'minimax'
   // 不把已移除通道保存的供应商/模型 ID 带入 MiniMax，避免误发给其他供应商。
   const validBackend = raw.backend === undefined || raw.backend === backend
   const merged = validBackend ? raw : { ...raw, providerId: '', modelId: '' }
   const modelId =
     typeof merged.modelId === 'string' && merged.modelId
       ? merged.modelId
-      : DEFAULT_SPEECH_CONFIG.modelId
+      : backend === 'qianwen' ? 'qwen-audio-3.0-tts-flash' : DEFAULT_SPEECH_CONFIG.modelId
   const parsedEmotion = EMOTION_VALUES.has(merged.emotion as SpeechEmotion)
     ? (merged.emotion as SpeechEmotion)
     : ''
   const emotion = isSpeechEmotionSupported(modelId, parsedEmotion) ? parsedEmotion : ''
   // 配音节点隐藏格式与采样率选项，始终按供应商默认输出值请求；也收敛旧配置中的自定义值。
   const format = defaultSpeechFormat(backend)
+  const qianwenSrRaw = clamp(merged.qianwenSampleRate, 8000, 48000, 24000)
+  const qianwenSr = QIANWEN_SAMPLE_RATES.includes(qianwenSrRaw as (typeof QIANWEN_SAMPLE_RATES)[number])
+    ? qianwenSrRaw
+    : 24000
+  const qianwenLangType = typeof merged.qianwenLanguageType === 'string' && (QIANWEN_LANGUAGE_TYPES as readonly string[]).includes(merged.qianwenLanguageType)
+    ? merged.qianwenLanguageType
+    : 'Auto'
 
   return {
     version: 1,
@@ -445,8 +491,14 @@ export function parseSpeechConfig(text: string): SpeechConfig {
     speechRate: clamp(merged.speechRate, -50, 100, 0),
     loudnessRate: clamp(merged.loudnessRate, -50, 100, 0),
     pitchRate: clamp(merged.pitchRate, -12, 12, 0),
-    enableSubtitle: merged.enableSubtitle === true,
-    aigcWatermark: merged.aigcWatermark === true
+    enableSubtitle: backend === 'qianwen' ? false : merged.enableSubtitle === true,
+    aigcWatermark: merged.aigcWatermark === true,
+    qianwenVolume: Math.round(clamp(merged.qianwenVolume, 0, 100, 50)),
+    qianwenPitch: clamp(merged.qianwenPitch, 0.5, 2, 1),
+    qianwenSampleRate: qianwenSr,
+    qianwenLanguageHint: typeof merged.qianwenLanguageHint === 'string' ? merged.qianwenLanguageHint.trim().slice(0, 16) : '',
+    qianwenLanguageType: qianwenLangType,
+    qianwenInstruction: typeof merged.qianwenInstruction === 'string' ? merged.qianwenInstruction.trim().slice(0, 500) : ''
   }
 }
 

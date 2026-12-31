@@ -23,6 +23,12 @@ import { STRUCTURED_SCHEMA_OPTIONS } from '../structured-data'
 import { DEFAULT_TTS_CONFIG, isValidMiniMaxVoiceId, TTS_LANGUAGE_BOOSTS } from '../tts'
 import { DEFAULT_VIDEO_CLAY_CONFIG, DEFAULT_VIDEO_DEPTH_CONFIG } from '../video-conversion'
 import { DEFAULT_VOICE_DESIGN_CONFIG, VOICE_DESIGN_PREVIEW_LIMIT } from '../voice-design'
+import {
+  QIANWEN_DESIGN_TARGET_MODELS,
+  QIANWEN_LANGUAGE_TYPES,
+  QIANWEN_SAMPLE_RATES,
+  isValidQianwenPrefix
+} from '../qianwen-tts'
 import { normalizeWebsiteUrl } from '../website-link'
 import { DEFAULT_SOUND_ADJUST_CONFIG } from '../sound-adjust'
 import { ARK_AUDIO_MODEL, DEFAULT_SPEECH_CONFIG, SPEECH_BACKENDS, isSpeechLanguageBoostSupported } from '../speech'
@@ -113,22 +119,24 @@ const schemaByType: Readonly<Partial<Record<string, z.ZodType>>> = {
   }),
   'voice-design': opt({
     ...voiceRouting,
-    previewText: string.max(VOICE_DESIGN_PREVIEW_LIMIT),
-    aigcWatermark: bool
+    previewText: string.max(VOICE_DESIGN_PREVIEW_LIMIT).describe('试听文本；MiniMax 1–500 字符，千问 15–200 字符（与所选目标模型一致）'),
+    aigcWatermark: bool,
+    qianwenLanguageHint: z.enum(['zh', 'en', '']).describe('千问音色设计预览语种提示（zh/en，空为自动；仅千问生效）')
   }),
   tts: opt({
     ...voiceRouting,
     voiceId: string.describe(
-      'Empty means automatic; otherwise 8–256 ASCII letters/digits/-/_, first a letter, last alphanumeric.'
+      'MiniMax: 留空自动，或 8–256 位 ASCII 字母/数字/-/_（首字母、尾字母数字）；千问: 留空自动，或 1–10 位字母数字前缀。'
     ),
-    backend: z.literal('minimax'),
+    backend: z.enum(['minimax', 'qianwen']),
     needNoiseReduction: bool,
     needVolumeNormalization: bool,
     aigcWatermark: bool,
     textValidation: string.max(200),
     accuracy: fraction,
     languageBoost: z.enum(TTS_LANGUAGE_BOOSTS.map(({ value }) => value)),
-    promptText: string
+    promptText: string,
+    qianwenLanguageHint: string.max(20).describe('千问复刻参考音频语种提示（如 zh、en；cosyvoice-v2 与 qwen-audio-4-tts 不支持会自动忽略）')
   }),
   processor: opt({
     operation: z.enum(['pass', 'pick', 'template']),
@@ -216,6 +224,15 @@ const schemaByType: Readonly<Partial<Record<string, z.ZodType>>> = {
     speed: z.number().min(0.5).max(2),
     volume: z.number().min(0.01).max(10),
     pitch: z.number().min(-12).max(12),
+    qianwenVolume: z.int().min(0).max(100).describe('千问音量 0–100（默认 50；Qwen3-TTS 不支持）'),
+    qianwenPitch: z.number().min(0.5).max(2).describe('千问音调倍率 0.5–2.0（默认 1.0；Qwen3-TTS 不支持）'),
+    qianwenSampleRate: z.number().int().refine(
+      (value) => (QIANWEN_SAMPLE_RATES as readonly number[]).includes(value),
+      'expected one of 8000, 12000, 16000, 22050, 24000, 44100, 48000'
+    ).describe('千问采样率（Qwen3-TTS 不支持）'),
+    qianwenLanguageHint: string.max(20).describe('千问语言提示代码（如 zh、en、zh-sh 方言；Qwen3-TTS 请改用 qianwenLanguageType）'),
+    qianwenLanguageType: z.enum(QIANWEN_LANGUAGE_TYPES).describe('千问 Qwen3-TTS 语种（Auto/Chinese/English 等）'),
+    qianwenInstruction: string.max(500).describe('千问语气与情感自然语言指令（≤500 字符；Qwen3-TTS 非流式不支持）'),
     localDevice: z.enum(['cpu', 'cuda']),
     localFp16: bool,
     durationFactor: z.number().min(0.5).max(2)
@@ -447,24 +464,39 @@ export function agentNodeConfigIssue(
     !normalizeWebsiteUrl(patch.url)
   )
     return 'config.url: expected an HTTP(S) address without userinfo'
-  if (
-    typeId === 'tts' &&
-    typeof patch.voiceId === 'string' &&
-    patch.voiceId.trim() &&
-    !isValidMiniMaxVoiceId(patch.voiceId.trim())
-  )
-    return 'config.voiceId: expected a valid MiniMax voice id'
-  if (typeId === 'tts' && ('languageBoost' in patch || 'modelId' in patch)) {
-    const effective = JSON.parse(effectiveJson) as Record<string, unknown>
+  const effectiveObj = JSON.parse(effectiveJson) as Record<string, unknown>
+  const ttsQianwen = typeId === 'tts' && effectiveObj.backend === 'qianwen'
+  if (typeId === 'tts' && typeof patch.voiceId === 'string' && patch.voiceId.trim()) {
+    const id = patch.voiceId.trim()
+    if (ttsQianwen) {
+      if (!isValidQianwenPrefix(id)) return 'config.voiceId: expected 1–10 alphanumeric characters for Qianwen voice prefix'
+    } else if (!isValidMiniMaxVoiceId(id)) {
+      return 'config.voiceId: expected a valid MiniMax voice id'
+    }
+  }
+  if (typeId === 'tts' && !ttsQianwen && ('languageBoost' in patch || 'modelId' in patch || 'backend' in patch)) {
     const modelId =
-      typeof effective.modelId === 'string' && effective.modelId
-        ? effective.modelId
+      typeof effectiveObj.modelId === 'string' && effectiveObj.modelId
+        ? effectiveObj.modelId
         : DEFAULT_TTS_CONFIG.modelId
     if (
-      typeof effective.languageBoost === 'string' &&
-      !isSpeechLanguageBoostSupported(modelId, effective.languageBoost)
+      typeof effectiveObj.languageBoost === 'string' &&
+      !isSpeechLanguageBoostSupported(modelId, effectiveObj.languageBoost)
     )
       return 'config.languageBoost: not available for the selected clone model'
+  }
+  if (typeId === 'voice-design' && ('previewText' in patch || 'modelId' in patch || 'voiceId' in patch)) {
+    const modelId = typeof effectiveObj.modelId === 'string' ? effectiveObj.modelId : ''
+    if ((QIANWEN_DESIGN_TARGET_MODELS as readonly string[]).includes(modelId)) {
+      const preview = typeof effectiveObj.previewText === 'string' ? effectiveObj.previewText : ''
+      if (preview.length < 15 || preview.length > 200) {
+        return 'config.previewText: 千问音色设计的试听文本须为 15–200 字符（切换千问目标模型时请同包设置 15–200 字的 previewText）'
+      }
+      const voiceId = typeof effectiveObj.voiceId === 'string' ? effectiveObj.voiceId.trim() : ''
+      if (voiceId && !isValidQianwenPrefix(voiceId)) {
+        return 'config.voiceId: 千问音色设计的前缀须为 1–10 位字母或数字'
+      }
+    }
   }
   if (typeId === 'image-crop') {
     if (patch.rect) {

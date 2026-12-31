@@ -5,8 +5,8 @@ import {
   isSpeechLanguageBoostSupported
 } from './speech'
 
-export type TtsBackend = 'minimax'
-/** MiniMax 异步语音合成输出格式。 */
+export type TtsBackend = 'minimax' | 'qianwen'
+/** 语音克隆/试听输出格式（千问复刻仅登记音色，不消费此格式）。 */
 export type TtsFormat = 'wav' | 'mp3' | 'flac' | 'pcm' | 'pcmu_raw' | 'pcmu_wav' | 'opus'
 
 export const MINIMAX_VOICE_CLONE_MODELS: ReadonlyArray<string> = MINIMAX_ASYNC_SPEECH_MODELS
@@ -36,8 +36,10 @@ export interface TtsConfig {
   textValidation: string
   /** 原文校验阈值，[0, 1]；仅在填写 textValidation 时生效。 */
   accuracy: number
-  /** 语言增强（language_boost）；空串表示不传。 */
+  /** 语言增强（language_boost）；空串表示不传（仅 MiniMax）。 */
   languageBoost: string
+  /** 千问复刻参考音频语种提示（language_hints，仅支持的目标模型且非空时发送）。 */
+  qianwenLanguageHint?: string
   /** 克隆提示音在本地图库的 mediaId（可选；对应 clone_prompt.prompt_audio）。 */
   promptMediaId: string
   promptMediaPath: string
@@ -90,7 +92,8 @@ export function formatReferenceAudioDurationIssue(seconds: number): string {
  * 避免出现「下拉里根本没有、却仍是当前值」的格式。
  */
 export const TTS_FORMATS_BY_BACKEND: Record<TtsBackend, ReadonlyArray<TtsFormat>> = {
-  minimax: ['mp3', 'wav', 'pcm', 'flac', 'pcmu_raw', 'pcmu_wav', 'opus']
+  minimax: ['mp3', 'wav', 'pcm', 'flac', 'pcmu_raw', 'pcmu_wav', 'opus'],
+  qianwen: ['mp3', 'wav']
 }
 
 export const DEFAULT_TTS_CONFIG: TtsConfig = {
@@ -105,6 +108,7 @@ export const DEFAULT_TTS_CONFIG: TtsConfig = {
   textValidation: '',
   accuracy: 0.7,
   languageBoost: '',
+  qianwenLanguageHint: '',
   promptMediaId: '',
   promptMediaPath: '',
   promptMediaMime: '',
@@ -127,19 +131,23 @@ export function parseTtsConfig(text: string): TtsConfig {
   try {
     const raw = JSON.parse(text) as Partial<TtsConfig>
     const backend: TtsBackend = 'minimax'
-    const formats = TTS_FORMATS_BY_BACKEND.minimax
+    const resolvedBackend: TtsBackend = raw.backend === 'qianwen' ? 'qianwen' : backend
+    const formats = TTS_FORMATS_BY_BACKEND[resolvedBackend]
     const format: TtsFormat = formats.includes(raw.format as TtsFormat)
       ? (raw.format as TtsFormat)
       : formats[0]
-    const modelId = typeof raw.modelId === 'string' && raw.modelId ? raw.modelId : 'speech-2.8-turbo'
+    const modelId = typeof raw.modelId === 'string' && raw.modelId
+      ? raw.modelId
+      : resolvedBackend === 'qianwen' ? 'qwen-audio-3.0-tts-flash' : 'speech-2.8-turbo'
     const languageBoost =
+      resolvedBackend === 'minimax' &&
       TTS_LANGUAGE_BOOSTS.some((item) => item.value === raw.languageBoost) &&
       isSpeechLanguageBoostSupported(modelId, String(raw.languageBoost))
         ? (raw.languageBoost as string)
         : ''
     return {
       version: 1,
-      backend,
+      backend: resolvedBackend,
       providerId: typeof raw.providerId === 'string' ? raw.providerId : '',
       modelId,
       voiceId: typeof raw.voiceId === 'string' ? raw.voiceId : '',
@@ -149,6 +157,7 @@ export function parseTtsConfig(text: string): TtsConfig {
       textValidation: typeof raw.textValidation === 'string' ? raw.textValidation.slice(0, 200) : '',
       accuracy: clampNumber(raw.accuracy, 0, 1, 0.7),
       languageBoost,
+      qianwenLanguageHint: typeof raw.qianwenLanguageHint === 'string' ? raw.qianwenLanguageHint.trim().slice(0, 16) : '',
       promptMediaId: typeof raw.promptMediaId === 'string' ? raw.promptMediaId : '',
       promptMediaPath: typeof raw.promptMediaPath === 'string' ? raw.promptMediaPath : '',
       promptMediaMime: typeof raw.promptMediaMime === 'string' ? raw.promptMediaMime : '',

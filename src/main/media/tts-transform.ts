@@ -14,15 +14,100 @@ import {
   formatReferenceAudioDurationIssue,
   isValidMiniMaxVoiceId
 } from '../../shared/tts'
+import { qianwenSupportsClone } from '../../shared/qianwen-tts'
 import { emitGatewayEvent } from '../diagnostics/gateway-events'
 import { getDb } from '../store/db'
 import { getMediaAbsPath } from '../store/media.repo'
 import { getProvider } from '../gateway/providers.repo'
 import { cloneMiniMaxVoice } from '../gateway/voice'
+import { registerQianwenCloneVoice } from '../gateway/qianwen-voice'
+import { probeMedia } from './media-probe'
 import { probeMediaDurationMs } from './video-transform'
 import { GatewayError } from '../gateway/factory'
 export async function transformTts(input: TtsGenerateInput, signal?: AbortSignal): Promise<VoiceCloneResult> {
+  if (input.config.backend === 'qianwen') return transformQianwenTts(input, signal)
   return transformMiniMaxTts(input, signal)
+}
+
+/**
+ * 千问音色复刻：参考音频 Base64 Data URI 直传 customization → 轮询 query_voice 状态。
+ * 日志沿用与 MiniMax 相同的 node.stage 阶段事件与私有值脱敏，不记录 voice_id、prompt、音频原文或 Base64。
+ */
+async function transformQianwenTts(input: TtsGenerateInput, signal?: AbortSignal): Promise<VoiceCloneResult> {
+  const config = input.config
+  let phase = 'configuration'
+  const privateValues = [config.voiceId, input.referenceAudioId, config.qianwenLanguageHint ?? '']
+  const report = (level: 'info' | 'error', message: string, fields: Record<string, unknown> = {}): void => {
+    emitGatewayEvent('node.stage', message, {
+      runId: input.runId,
+      nodeId: input.nodeId,
+      ...(input.traceId ? { traceId: input.traceId } : {}),
+      ...(!input.traceId ? { correlationMissing: true } : {})
+    }, {
+      level,
+      phase,
+      privateValues,
+      attributes: { operation: 'voice.clone', ...fields }
+    })
+  }
+  report('info', '开始千问音色复刻', {
+    providerId: config.providerId,
+    modelId: config.modelId
+  })
+  try {
+    if (!config.providerId) throw new GatewayError('INVALID_INPUT', '请选择千问供应商连接')
+    if (!qianwenSupportsClone(config.modelId)) {
+      throw new GatewayError('INVALID_INPUT', `千问音色复刻不支持目标模型 ${config.modelId || '未选择'}`)
+    }
+    const provider = await getProvider(config.providerId)
+    if (!provider) throw new GatewayError('PROVIDER_NOT_FOUND', '千问供应商连接不存在')
+    if (provider.specId !== 'qianwen') {
+      throw new GatewayError('INVALID_INPUT', '千问音色复刻只能选择千问 AI 平台协议供应商')
+    }
+    if (!provider.apiKey) throw new GatewayError('PROVIDER_NO_KEY', '千问 API Key 不可用，请在模型设置中重新配置密钥')
+
+    phase = 'reference-audio'
+    report('info', '开始读取千问复刻参考音频')
+    const reference = await readReferenceAudio(input.referenceAudioId)
+    const probed = await probeMedia(reference.abs).catch(() => null)
+    const durationMs = probed && probed.ok ? probed.meta.durationMs : await probeMediaDurationMs(reference.abs).catch(() => 0)
+    const sampleRate = probed && probed.ok ? probed.meta.sampleRate : null
+    report('info', '参考音频已读取', {
+      mime: reference.mime,
+      bytes: reference.buf.length,
+      extension: extname(reference.path).toLowerCase() || 'unknown',
+      ...(durationMs ? { durationMs } : {})
+    })
+
+    phase = 'voice-registration'
+    report('info', '开始向千问提交音色复刻创建', { modelId: config.modelId })
+    const result = await generationAdmission.run(
+      { projectId: input.projectId, providerId: provider.id, signal },
+      () => registerQianwenCloneVoice({
+        provider,
+        reference: {
+          buf: reference.buf,
+          mime: reference.mime,
+          fileName: reference.path,
+          durationMs: durationMs || null,
+          sampleRate
+        },
+        config,
+        signal,
+        onStage: (nextPhase, message) => {
+          phase = nextPhase
+          report('info', message, { modelId: config.modelId })
+        }
+      })
+    )
+    report('info', result.voiceStatus === 'OK' ? '千问参考音色登记成功且已可用' : '千问参考音色已登记，当前仍在审核部署中（稍后即可用于对应目标模型合成）', {
+      modelId: result.targetModel
+    })
+    return result
+  } catch (error) {
+    report('error', error instanceof Error ? error.message : String(error))
+    throw error
+  }
 }
 
 /**

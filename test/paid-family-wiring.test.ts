@@ -992,7 +992,7 @@ describe('voice-design 接线（不产生真实请求）', () => {
         gateway: nonMinimax.gateway
       })
     )
-    expect(rejected).toEqual({ status: 'failed', reason: '音色设计功能必须绑定 MiniMax 模型' })
+    expect(rejected).toEqual({ status: 'failed', reason: '音色设计功能仅支持 MiniMax 或千问模型' })
     expect(nonMinimax.countOf('voiceDesign')).toBe(0)
 
     const spyNever = spyGateway({

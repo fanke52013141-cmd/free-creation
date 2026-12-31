@@ -951,6 +951,10 @@ export interface TtsGenerateInput {
 /** 语音复刻结果，包含可复用的 MiniMax voice_id。 */
 export interface VoiceCloneResult {
   voiceId: string
+  /** 千问音色绑定的目标合成模型（target_model）。 */
+  targetModel?: string
+  /** 音色审核/部署状态（如 OK、DEPLOYING）。 */
+  voiceStatus?: string
 }
 
 // ── 本地工作区状态（模板与手动历史版本）──
@@ -1319,10 +1323,14 @@ export interface VoiceDesignInput {
 }
 
 export interface VoiceDesignResult {
-  /** 试听音频（服务端 hex 解码后落盘的本地资产）。 */
+  /** 试听音频（MiniMax 服务端 hex / 千问 Base64 解码后落盘的本地资产）。 */
   asset: import('../types').MediaAsset
   /** 设计出的 voice_id，可直接被下游配音节点引用。 */
   voiceId: string
+  /** 千问音色绑定的目标合成模型（target_model）。 */
+  targetModel?: string
+  /** 音色审核/部署状态（如 OK、DEPLOYING）。 */
+  voiceStatus?: string
 }
 
 /** 主进程 → 渲染进程的网关事件（聊天流式分片 / 视频任务进度） */

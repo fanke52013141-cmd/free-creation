@@ -53,6 +53,7 @@ const catalogSpec = (protocol: string): ProviderConfig['specId'] => {
   if (protocol === 'vidu-cli') return 'vidu'
   if (protocol === 'dreamina-cli') return 'dreamina'
   if (protocol === 'minimax') return 'minimax'
+  if (protocol === 'qianwen') return 'qianwen'
   if (protocol === 'toapis') return 'toapis'
   if (protocol === 'volcengine') return 'volc-speech'
   if (protocol === 'openrouter') return 'openrouter'
@@ -207,6 +208,7 @@ const protocolFor = (specId: ProviderConfig['specId']): Connection['protocol'] =
   const cli = cliProtocolForSpec(specId)
   if (cli) return cli
   if (specId === 'minimax') return 'minimax'
+  if (specId === 'qianwen') return 'qianwen'
   if (specId === 'toapis') return 'toapis'
   if (specId === 'volc-speech') return 'volcengine'
   if (specId === 'openrouter') return 'openrouter'
@@ -323,7 +325,7 @@ export async function bootstrapLegacyProvidersToCatalog(
     if (model.modality === 'image')
       return provider.specId === 'toapis' ? ['image.generate', 'image.edit'] : ['image.generate']
     if (model.modality === 'audio') {
-      return provider.specId === 'minimax'
+      return provider.specId === 'minimax' || provider.specId === 'qianwen'
         ? ['speech.synthesize', 'voice.design', 'voice.clone']
         : ['speech.synthesize']
     }

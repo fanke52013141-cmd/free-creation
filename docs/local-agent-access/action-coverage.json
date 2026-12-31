@@ -2524,7 +2524,7 @@
         "run.wait",
         "output.get"
       ],
-      "note": "F5/F4 路由：GUI 该动作就是「声音复刻」节点执行，外部等价路径为 node.execute + 任务族（run.get/run.wait）+ output.get。**付费/供应商执行从未实测**（无预算授权，且用户要求语音克隆/音色设计/视频生成由本人自测）：当前只验证了参数接线与\"缺依赖时在调用前如实拒绝、零计费请求\"，不得宣称供应商已验收"
+      "note": "F5/F4 路由：GUI 该动作就是「声音复刻/音色克隆」节点（tts）执行，外部等价路径为 node.execute + 任务族（run.get/run.wait）+ output.get。2026-12-31 起 tts 节点 config.backend 支持 minimax 与 qianwen：外部经 model.connection.save（protocol=qianwen）→ model.definition.save（voice.clone 能力）→ model.validate（confirmNetwork+confirmCost 双确认）→ 将参考音频入项目媒体库后 node.execute（config 指定 backend=qianwen、providerId、modelId、合法音色前缀 voiceId）同源调用；千问参考音频预检 WAV/MP3/M4A、≤10MB、5–60s、采样率 ≥16kHz，out-json 返回 provider=qianwen、provider_id、target_model、voice_id。千问远端真实复刻因本机无 API Key 尚未实测，不得宣称远端已验收。"
     },
     "ipc.gateway.speechGenerate": {
       "label": "语音合成",
@@ -2538,7 +2538,7 @@
         "run.wait",
         "output.get"
       ],
-      "note": "F5/F4 路由：GUI 该动作就是「语音合成」节点执行，外部等价路径为 node.execute + 任务族（run.get/run.wait）+ output.get。**付费/供应商执行从未实测**（无预算授权，且用户要求语音克隆/音色设计/视频生成由本人自测）：当前只验证了参数接线与\"缺依赖时在调用前如实拒绝、零计费请求\"，不得宣称供应商已验收"
+      "note": "F5/F4 路由：GUI 该动作就是「语音合成」节点执行，外部等价路径为 node.execute + 任务族（run.get/run.wait）+ output.get。2026-12-31 起 speech 节点支持 backend=qianwen（独立连接协议 qianwen，北京 cn-beijing.maas.qianwenaiapi.com / 新加坡 ap-southeast-1.maas.qianwenaiapi.com）：外部可通过 model.connection.save（protocol=qianwen）→ model.definition.save（声明 speech.synthesize 能力）→ model.validate（须 confirmNetwork+confirmCost 双确认，与 GUI 同一 HttpValidationAdapter）→ node.execute（config 指定 backend=qianwen、providerId、modelId 或经已验证绑定的 featureKey）同源调用；上游音色档案经 in-voice 接入时会预检跨供应商/跨连接/target_model 不一致并零请求拒绝。千问远端真实付费合成因本机无 API Key 尚未实测，不得宣称远端已验收。"
     },
     "ipc.gateway.voiceDesign": {
       "label": "音色设计",
@@ -2552,7 +2552,7 @@
         "run.wait",
         "output.get"
       ],
-      "note": "F5/F4 路由：GUI 该动作就是「音色设计」节点执行，外部等价路径为 node.execute + 任务族（run.get/run.wait）+ output.get。**付费/供应商执行从未实测**（无预算授权，且用户要求语音克隆/音色设计/视频生成由本人自测）：当前只验证了参数接线与\"缺依赖时在调用前如实拒绝、零计费请求\"，不得宣称供应商已验收"
+      "note": "F5/F4 路由：GUI 该动作就是「音色设计」节点执行，外部等价路径为 node.execute + 任务族（run.get/run.wait）+ output.get。2026-12-31 起 voice-design 节点支持 MiniMax 与千问（config.backend=qianwen）：外部经 model.connection.save（protocol=qianwen）→ model.definition.save（voice.design 能力）→ model.validate（confirmNetwork+confirmCost 双确认）→ node.execute（config 指定 backend=qianwen、providerId、modelId、previewText 15–200 字、可选 voiceId 前缀）同源调用，预览文本长度/描述 500 字/前缀合法性在 node.config.set 与共享执行器双重前置校验，违规零上游请求失败；out-json 输出 voice_id/target_model/provider_id。千问远端真实设计调用因本机无 API Key 尚未实测，不得宣称远端已验收。"
     },
     "ipc.gateway.event": {
       "label": "网关流事件",
