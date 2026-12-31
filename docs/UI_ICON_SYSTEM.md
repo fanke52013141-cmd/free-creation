@@ -101,6 +101,8 @@
 
 `upload`（向上箭头落入托盘）、`assets`（立方体/资产盒）、`workflow`（一进二出的关系图）、`history`（时钟回箭头）、`search`（放大镜）、`settings`（齿轮）、`home`（房屋）、`minimap`（小画布）、`fit`（四角收束）、`zoom-in` / `zoom-out`、`undo` / `redo`、`play` / `pause` / `send` / `close` 等应优先使用国际通用形状。
 
+画布底部的 `zoom-actual-size` 使用 `1:1` 轮廓，点击后围绕当前视口中心恢复至 100%。
+
 > 2026-11-03 用户裁决：时间轴缩放的 `zoom-in` / `zoom-out` 不再画放大镜（13px 下太小太碎），改为干净的 − / +，
 > 按钮尺寸 24px、图标 16px；其余场景仍优先使用放大镜形状。
 

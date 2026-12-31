@@ -49,6 +49,7 @@ export type RequestWorkflowInputs = (request: {
 }) => Promise<readonly FormInput[] | null>
 
 export interface WorkflowInputOptions {
+  onExternalCommit?: import('@shared/agent-access/verify').RecordExternalCommit
   /** The detached run already acknowledged its own project save. */
   onBackgroundGenerationCommitted?: () => void
   /** @deprecated Use the generation-wide receipt. */

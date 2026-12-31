@@ -7,7 +7,7 @@ import { focusCanvas } from './focus-canvas'
 import type { NodeCardShape } from './NodeCardShape'
 
 /**
- * 智能整理应用层（L2）：GUI 底部坞按钮、graph.layout op、graph.patch autoLayout
+ * 智能整理应用层（L2）：GUI Shift+Alt+F、graph.layout op、graph.patch autoLayout
  * 共用本函数 → 同一 layoutGraph 纯函数，满足三入口 parity。
  * 只改 shape x/y（视图操作），不碰 config/meta/业务语义；单撤销步可回退。
  */

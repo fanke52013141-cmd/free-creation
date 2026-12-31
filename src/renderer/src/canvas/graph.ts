@@ -1096,6 +1096,7 @@ export function deriveGraph(editor: Editor): {
  * 猜测数据；失效输出仍保留为 `null`，让 UI 可以如实提示“已连接，等待上游输出”。
  */
 export interface ConnectedNodeInput {
+  edgeId: TLShapeId
   targetPortId: string
   targetPortName: string
   targetPortCardinality: PortDecl['cardinality']
@@ -1128,7 +1129,7 @@ export function readConnectedNodeInputs(
 
   for (const edge of incoming) {
     const { startId, endId, fromPort: sourcePortId, toPort: targetPortId } = edge
-    if (!startId || !endId || !sourcePortId || !targetPortId || endId !== targetNodeId) continue
+    if (edge.iterationProvenance || !startId || !endId || !sourcePortId || !targetPortId || endId !== targetNodeId) continue
     const connectionKey = `${startId}:${sourcePortId}->${endId}:${targetPortId}`
     if (seenConnections.has(connectionKey)) continue
     seenConnections.add(connectionKey)
@@ -1143,6 +1144,7 @@ export function readConnectedNodeInputs(
     const order = (perPortOrder.get(targetPort.id) ?? 0) + 1
     perPortOrder.set(targetPort.id, order)
     connected.push({
+      edgeId: edge.arrowId,
       targetPortId: targetPort.id,
       targetPortName: targetPort.name,
       targetPortCardinality: targetPort.cardinality,

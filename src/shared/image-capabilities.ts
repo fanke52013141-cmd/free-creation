@@ -464,6 +464,24 @@ export function imageAspectRatioForSize(
   return capabilities.sizeOptions.find((item) => item.value === size)?.ratio ?? 'auto'
 }
 
+export function closestImageAspectRatio(
+  ratios: readonly ImageAspectRatio[],
+  sourceAspect: number
+): Exclude<ImageAspectRatio, 'auto'> | undefined {
+  let closest: Exclude<ImageAspectRatio, 'auto'> | undefined
+  let smallestDifference = Infinity
+  for (const ratio of ratios) {
+    if (ratio === 'auto') continue
+    const [width, height] = ratio.split(':').map(Number)
+    const difference = Math.abs(Math.log(width / height / sourceAspect))
+    if (difference < smallestDifference) {
+      closest = ratio
+      smallestDifference = difference
+    }
+  }
+  return closest
+}
+
 function defaultImageAspectRatio(capabilities: ImageCapabilities): ImageAspectRatio {
   const ratios = imageGenerationRatios(capabilities)
   return DEFAULT_IMAGE_ASPECT_RATIOS.find((ratio) => ratios.includes(ratio)) ?? ratios[0] ?? 'auto'

@@ -1,9 +1,12 @@
 import { useDesktopWorkbenchFullscreen } from '../../../canvas/use-desktop-workbench-fullscreen'
 import { RangeInput } from '../../../components/RangeInput'
 import { NodeIdentity, NodePrimaryButton } from '../../../canvas/NodePresentation'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState, type RefObject } from 'react'
 import { createPortal } from 'react-dom'
-import { stopEventPropagation, useEditor, type Editor, type TLShapeId } from 'tldraw'
+import { stopEventPropagation, useEditor, useValue, type Editor, type TLShapeId } from 'tldraw'
+import { MAX_VIDEO_MARKERS, readVideoMarkers, resolveVideoMarkerSnap } from '@shared/video-markers'
+import { useVideoScrubPreview } from './use-video-scrub-preview'
+import { planGraphPatch } from '../../../canvas/graph-patch'
 import type { NodeBodyProps, NodeSettingsProps } from '../../registry'
 import { mediaUrl } from '../../registry'
 import { gatherUpstreamMedia, gatherUpstreamMediaSources, countIncomingConnections } from '../../../canvas/graph'
@@ -238,12 +241,31 @@ function Waveform({
   return <canvas ref={canvasRef} className="video-timeline-waveform" />
 }
 
+interface TimelineScrub {
+  trackRef: RefObject<HTMLDivElement | null>
+  start: () => void
+  preview: (timeMs: number) => void
+  finish: (timeMs: number | null) => void
+}
+
+interface TimelineDrag {
+  pointerId: number
+  kind: 'point' | 'start' | 'end' | 'playhead'
+  offsetMs: number
+  snappedMs: number | null
+  bounds: DOMRect
+  handle: HTMLElement | null
+  pendingX: number | null
+  positionMs: number | null
+}
+
 function MediaTimeline({
   durationMs,
   pointMs,
   startMs,
   endMs,
   progressMs,
+  markers,
   integrated = false,
   fps,
   thumbnails,
@@ -253,6 +275,7 @@ function MediaTimeline({
   onSeek,
   onPoint,
   onRange,
+  scrub,
   onCommit,
   onPlayPause,
   onToggleLoop
@@ -265,6 +288,7 @@ function MediaTimeline({
   endMs?: number
   /** 播放时间轴上的进度 */
   progressMs?: number
+  markers?: readonly number[]
   /** 紧凑播放器模式：进度与截取范围共用轨道，控制项由调用方渲染 */
   integrated?: boolean
   fps: number | null
@@ -279,6 +303,7 @@ function MediaTimeline({
   onSeek: (timeMs: number) => void
   onPoint?: (timeMs: number) => void
   onRange?: (startMs: number, endMs: number) => void
+  scrub?: TimelineScrub
   onCommit: () => void
   /** 播放/暂停回调 */
   onPlayPause?: () => void
@@ -319,15 +344,13 @@ function MediaTimeline({
     onCommit()
   }
 
-  const drag = useRef<{
-    pointerId: number
-    kind: 'point' | 'start' | 'end' | 'playhead'
-    offsetMs: number
-  } | null>(null)
+  const drag = useRef<TimelineDrag | null>(null)
+  const dragFrame = useRef(0)
 
-  const clientXToMs = (event: React.PointerEvent<HTMLDivElement>): number => {
-    const rect = event.currentTarget.getBoundingClientRect()
-    return rect.width > 0 ? ((event.clientX - rect.left) / rect.width) * max : 0
+  useEffect(() => () => cancelAnimationFrame(dragFrame.current), [])
+
+  const clientXToMs = (x: number, bounds: DOMRect): number => {
+    return bounds.width > 0 ? ((x - bounds.left) / bounds.width) * max : 0
   }
 
   const applyDrag = (kind: 'point' | 'start' | 'end' | 'playhead', timeMs: number): void => {
@@ -348,40 +371,102 @@ function MediaTimeline({
     }
   }
 
+  const resolveDragTime = (active: TimelineDrag, x: number): number => {
+    const timeMs = clientXToMs(x, active.bounds) - active.offsetMs
+    const min = active.kind === 'end' ? currentStart + 1 : 0
+    const limit = active.kind === 'start' ? currentEnd - 1 : max
+    if (markers?.length && active.bounds.width > 0) {
+      active.snappedMs = resolveVideoMarkerSnap(timeMs, markers, max / active.bounds.width, active.snappedMs, min, limit)
+    }
+    return Math.max(min, Math.min(limit, Math.round(active.snappedMs ?? timeMs)))
+  }
+
+  const paintScrub = (active: TimelineDrag, track: HTMLDivElement, timeMs: number): void => {
+    active.positionMs = timeMs
+    if (active.kind === 'start' || active.kind === 'end') {
+      track.style.setProperty(`--${active.kind}`, percent(timeMs))
+      active.handle?.setAttribute('aria-valuenow', String(timeMs))
+    }
+  }
+
   const handleTrackPointerDown = (event: React.PointerEvent<HTMLDivElement>): void => {
     if (event.button !== 0 || drag.current) return
     event.preventDefault()
     stopEventPropagation(event)
-    const ms = clientXToMs(event)
+    const track = event.currentTarget
+    const bounds = track.getBoundingClientRect()
+    const ms = clientXToMs(event.clientX, bounds)
     const handle = (event.target as Element).closest<HTMLElement>('[data-handle]')
-    if (handle?.dataset.handle === 'playhead') {
-      drag.current = { pointerId: event.pointerId, kind: 'playhead', offsetMs: ms - (progressMs ?? 0) }
-      event.currentTarget.setPointerCapture(event.pointerId)
-      return
-    }
-    const kind = isPoint
+    const kind = handle?.dataset.handle === 'playhead'
+      ? 'playhead'
+      : isPoint
       ? 'point'
       : handle?.dataset.handle === 'start' ||
           (!handle && Math.abs(ms - currentStart) <= Math.abs(ms - currentEnd))
         ? 'start'
         : 'end'
-    const handleMs = kind === 'point' ? currentPoint : kind === 'start' ? currentStart : currentEnd
-    drag.current = { pointerId: event.pointerId, kind, offsetMs: handle ? ms - handleMs : 0 }
-    event.currentTarget.setPointerCapture(event.pointerId)
-    if (!handle) applyDrag(kind, ms)
+    const handleMs = kind === 'playhead' ? progressMs ?? 0 :
+      kind === 'point' ? currentPoint : kind === 'start' ? currentStart : currentEnd
+    const active: TimelineDrag = {
+      pointerId: event.pointerId, kind, offsetMs: handle ? ms - handleMs : 0, snappedMs: null, bounds,
+      handle: handle ?? track.querySelector<HTMLElement>(`[data-handle="${kind}"]`),
+      pendingX: null, positionMs: null
+    }
+    drag.current = active
+    track.setPointerCapture(event.pointerId)
+    if (scrub) {
+      scrub.start()
+      if (!handle) {
+        const timeMs = resolveDragTime(active, event.clientX)
+        paintScrub(active, track, timeMs)
+        scrub.preview(timeMs)
+      }
+    } else if (!handle) {
+      applyDrag(kind, ms)
+    }
   }
 
   const handleTrackPointerMove = (event: React.PointerEvent<HTMLDivElement>): void => {
     const active = drag.current
     if (!active || active.pointerId !== event.pointerId) return
     stopEventPropagation(event)
-    applyDrag(active.kind, clientXToMs(event) - active.offsetMs)
+    if (!scrub) {
+      applyDrag(active.kind, clientXToMs(event.clientX, active.bounds) - active.offsetMs)
+      return
+    }
+    active.pendingX = event.clientX
+    if (dragFrame.current) return
+    const track = event.currentTarget
+    dragFrame.current = requestAnimationFrame(() => {
+      dragFrame.current = 0
+      if (drag.current !== active || active.pendingX === null) return
+      const timeMs = resolveDragTime(active, active.pendingX)
+      active.pendingX = null
+      if (active.positionMs !== timeMs) {
+        paintScrub(active, track, timeMs)
+        scrub.preview(timeMs)
+      }
+    })
   }
 
   const finishTrackDrag = (event: React.PointerEvent<HTMLDivElement>): void => {
-    if (drag.current?.pointerId !== event.pointerId) return
+    const active = drag.current
+    if (!active || active.pointerId !== event.pointerId) return
     stopEventPropagation(event)
     drag.current = null
+    if (scrub) {
+      cancelAnimationFrame(dragFrame.current)
+      dragFrame.current = 0
+      const moved = active.pendingX !== null || active.positionMs !== null
+      const finalX = event.type === 'pointerup' && moved ? event.clientX : active.pendingX
+      const timeMs = finalX === null ? active.positionMs : resolveDragTime(active, finalX)
+      if (timeMs !== null) {
+        paintScrub(active, event.currentTarget, timeMs)
+        if (active.kind === 'start') onRange?.(timeMs, currentEnd)
+        if (active.kind === 'end') onRange?.(currentStart, timeMs)
+      }
+      scrub.finish(timeMs)
+    }
     onCommit()
   }
 
@@ -416,6 +501,7 @@ function MediaTimeline({
 
       {/* 滑块轨道：手柄与粉色柱共用同一百分比坐标系 */}
       <div
+        ref={scrub?.trackRef}
         className="video-timeline-track"
         data-point={isPoint || undefined}
         style={
@@ -461,7 +547,7 @@ function MediaTimeline({
             <div
               className="video-timeline-handle"
               data-handle="start"
-              style={{ left: percent(currentStart) }}
+              style={{ left: 'var(--start)' }}
               role="slider"
               aria-label="起始时间"
               aria-valuemin={0}
@@ -471,7 +557,7 @@ function MediaTimeline({
             <div
               className="video-timeline-handle"
               data-handle="end"
-              style={{ left: percent(currentEnd) }}
+              style={{ left: 'var(--end)' }}
               role="slider"
               aria-label="结束时间"
               aria-valuemin={0}
@@ -660,6 +746,17 @@ export function VideoOperationsWorkbench({
   const videoRef = useRef<HTMLVideoElement>(null)
   const previewWrapRef = useRef<HTMLDivElement>(null)
   const playerRef = useRef<HTMLDivElement>(null)
+  const clipTrackRef = useRef<HTMLDivElement>(null)
+  const rulerRef = useRef<HTMLInputElement>(null)
+  const timeLabelRef = useRef<HTMLSpanElement>(null)
+  const rulerDrag = useRef<{
+    msPerPixel: number
+    snappedMs: number | null
+    pendingMs: number | null
+    positionMs: number | null
+  } | null>(null)
+  const rulerFrame = useRef(0)
+  const scrubPreview = useVideoScrubPreview(videoRef)
   const project = useAppStore((state) => state.currentProject)
   const providers = useGatewayStore((state) => state.providers)
   const videoOutput = projectNodeOutputs(source)['out-video']
@@ -682,7 +779,9 @@ export function VideoOperationsWorkbench({
   const savedPreview = savedClip?.preview
   const restoredTimeMs = savedPreview?.timeMs ?? savedClip?.startMs ?? 0
   const [currentTimeMs, setCurrentTimeMs] = useState(restoredTimeMs)
-  const [tags, setTags] = useState<number[]>([])
+  const savedMarkers = useValue('video timeline markers', () => editor.getShape(source.id)?.meta.videoMarkers,
+    [editor, source.id])
+  const tags = readVideoMarkers(savedMarkers).find((entry) => entry.mediaId === sourceMediaId)?.timesMs ?? []
   const [previewBounds, setPreviewBounds] = useState({ width: 0, height: 0 })
   const [fps, setFps] = useState<number | null>(null)
   const [videoAspectRatio, setVideoAspectRatio] = useState<number | null>(null)
@@ -719,6 +818,17 @@ export function VideoOperationsWorkbench({
   const hasVideoDuration = durationMs > 0
   const tagTime = Math.round(clamp(currentTimeMs, durationMs))
   const atTag = tags.includes(tagTime)
+  const updateMarker = (action: 'add' | 'remove', timeMs: number): void => {
+    if (!sourceMediaId || editor.getIsReadonly() || (action === 'add' && tags.includes(timeMs))) return
+    const result = planGraphPatch(editor, [{
+      action: 'node.update', nodeId: source.id, videoMarker: { action, mediaId: sourceMediaId, timeMs }
+    }], [])
+    if (!result.ok) {
+      toast(result.issue.code === 'VIDEO_MARKER_LIMIT' ? `最多可添加 ${MAX_VIDEO_MARKERS} 个标签` : '无法更新视频标签')
+      return
+    }
+    editor.run(() => result.plan.apply(editor), { history: 'ignore' })
+  }
   const fittedPlayerWidth =
     videoAspectRatio && previewBounds.width > 0 && previewBounds.height > 0
       ? Math.min(previewBounds.width, previewBounds.height * videoAspectRatio)
@@ -749,7 +859,7 @@ export function VideoOperationsWorkbench({
       ...previous,
       timeMs: Math.min(previous.timeMs, Math.max(0, nextDurationMs - 1))
     }))
-  }, [])
+  }, [setClipCfg, setFrameCfg])
 
   useEffect(() => {
     let active = true
@@ -816,8 +926,49 @@ export function VideoOperationsWorkbench({
   const seek = (timeMs: number): void => {
     const safeTime = clamp(Math.round(timeMs), Math.max(0, durationMs))
     const video = videoRef.current
-    if (video) video.currentTime = safeTime / 1000
+    if (video && video.currentTime !== safeTime / 1000) video.currentTime = safeTime / 1000
     setCurrentTimeMs(safeTime)
+  }
+  useEffect(() => {
+    if (rulerRef.current && !rulerDrag.current) rulerRef.current.value = String(Math.min(currentTimeMs, durationMs))
+  }, [currentTimeMs, durationMs])
+  useEffect(() => () => cancelAnimationFrame(rulerFrame.current), [])
+
+  // The timeline moves at display refresh rate even when the decoder has an outstanding seek.
+  const paintPlaybackTime = (timeMs: number): void => {
+    clipTrackRef.current?.style.setProperty('--played', `${(timeMs / max) * 100}%`)
+    if (rulerRef.current) rulerRef.current.value = String(timeMs)
+    if (timeLabelRef.current) timeLabelRef.current.textContent = workbenchTimecode(timeMs)
+  }
+  const previewPlaybackTime = (timeMs: number): void => {
+    paintPlaybackTime(timeMs)
+    scrubPreview.preview(timeMs)
+  }
+  const startScrub = (): void => {
+    const focused = document.activeElement
+    if (focused instanceof HTMLInputElement && focused.closest('.video-operations-time-fields')) focused.blur()
+    scrubPreview.start()
+  }
+  const finishScrub = (timeMs: number | null): void => {
+    scrubPreview.finish()
+    if (timeMs !== null) {
+      paintPlaybackTime(timeMs)
+      seek(timeMs)
+    } else {
+      handleTimeUpdate()
+    }
+  }
+  const resolveRulerTime = (active: NonNullable<typeof rulerDrag.current>, timeMs: number): number => {
+    active.snappedMs = resolveVideoMarkerSnap(timeMs, tags, active.msPerPixel, active.snappedMs, 0, durationMs)
+    return active.snappedMs ?? timeMs
+  }
+  const finishRulerDrag = (): void => {
+    const active = rulerDrag.current
+    if (!active) return
+    rulerDrag.current = null
+    cancelAnimationFrame(rulerFrame.current)
+    rulerFrame.current = 0
+    finishScrub(active.pendingMs === null ? active.positionMs : resolveRulerTime(active, active.pendingMs))
   }
   const saveRange = (startMs: number, endMs: number): void => {
     const start = Math.round(clamp(startMs, Math.max(0, max - 1)))
@@ -832,7 +983,7 @@ export function VideoOperationsWorkbench({
     }))
   const handleTimeUpdate = (): void => {
     const video = videoRef.current
-    if (!video) return
+    if (!video || scrubPreview.active.current || video.seeking) return
     setCurrentTimeMs(Math.round(video.currentTime * 1000))
   }
   const jumpBy = (deltaMs: number): void => {
@@ -1046,9 +1197,9 @@ export function VideoOperationsWorkbench({
                       onPlay={() => setIsPlaying(true)}
                       onPause={() => setIsPlaying(false)}
                       onTimeUpdate={handleTimeUpdate}
-                      onSeeked={(event) => {
-                        const timeMs = Math.round(event.currentTarget.currentTime * 1000)
-                        setCurrentTimeMs(timeMs)
+                      onSeeked={() => {
+                        if (scrubPreview.active.current) scrubPreview.flush()
+                        else handleTimeUpdate()
                       }}
                       onVolumeChange={(event) => {
                         setVolume(event.currentTarget.volume)
@@ -1096,7 +1247,7 @@ export function VideoOperationsWorkbench({
                   <Icon name="skip-forward" size={18} />
                 </button>
                 <div className="video-operations-timecode">
-                  <span className="video-operations-player-time current">
+                  <span className="video-operations-player-time current" ref={timeLabelRef}>
                     {workbenchTimecode(currentTimeMs)}
                   </span>
                   <span className="video-operations-player-time-separator">/</span>
@@ -1139,13 +1290,11 @@ export function VideoOperationsWorkbench({
                     className="video-operations-tag-button"
                     aria-label="打标签"
                     aria-pressed={atTag}
-                    title={atTag ? '移除当前标签' : '在播放位置打标签'}
-                    disabled={!hasVideoDuration}
+                    title={atTag ? '当前位置已有标签，双击轨道标签可删除' : '在播放位置打标签'}
+                    disabled={!hasVideoDuration || editor.getIsReadonly()}
                     onClick={() => {
                       const time = Math.round(clamp((videoRef.current?.currentTime ?? currentTimeMs / 1000) * 1000, durationMs))
-                      setTags((previous) => previous.includes(time)
-                        ? previous.filter((tag) => tag !== time)
-                        : [...previous, time].sort((a, b) => a - b))
+                      updateMarker('add', time)
                     }}
                   >
                     <Icon name="bookmark" size={15} />
@@ -1175,15 +1324,44 @@ export function VideoOperationsWorkbench({
                     })}
                   </div>
                   <input
+                    ref={rulerRef}
                     className="video-operations-ruler-seek"
                     type="range"
                     aria-label="播放进度"
                     min={0}
                     max={Math.max(1, durationMs)}
                     step={1}
-                    value={Math.min(currentTimeMs, Math.max(1, durationMs))}
+                    defaultValue={Math.min(currentTimeMs, Math.max(1, durationMs))}
                     disabled={durationMs <= 0}
-                    onChange={(event) => seek(Number(event.currentTarget.value))}
+                    onPointerDown={(event) => {
+                      if (mode !== 'clip' || event.button !== 0 || scrubPreview.active.current) return
+                      const width = event.currentTarget.getBoundingClientRect().width
+                      if (!width) return
+                      rulerDrag.current = { msPerPixel: durationMs / width, snappedMs: null, pendingMs: null, positionMs: null }
+                      startScrub()
+                    }}
+                    onPointerUp={finishRulerDrag}
+                    onPointerCancel={finishRulerDrag}
+                    onLostPointerCapture={finishRulerDrag}
+                    onBlur={finishRulerDrag}
+                    onChange={(event) => {
+                      const timeMs = Number(event.currentTarget.value)
+                      const active = rulerDrag.current
+                      if (!active) {
+                        seek(timeMs)
+                        return
+                      }
+                      active.pendingMs = timeMs
+                      if (rulerFrame.current) return
+                      rulerFrame.current = requestAnimationFrame(() => {
+                        rulerFrame.current = 0
+                        if (rulerDrag.current !== active || active.pendingMs === null) return
+                        const previewMs = resolveRulerTime(active, active.pendingMs)
+                        active.pendingMs = null
+                        active.positionMs = previewMs
+                        previewPlaybackTime(previewMs)
+                      })
+                    }}
                   />
                 </div>
                 <div className="video-operations-axis">
@@ -1200,7 +1378,7 @@ export function VideoOperationsWorkbench({
                           onClick={() => seek(time)}
                           onDoubleClick={(event) => {
                             event.stopPropagation()
-                            setTags((previous) => previous.filter((tag) => tag !== time))
+                            updateMarker('remove', time)
                           }}
                         />
                       ))}
@@ -1229,11 +1407,13 @@ export function VideoOperationsWorkbench({
                       startMs={clipCfg.startMs}
                       endMs={clipCfg.endMs}
                       progressMs={currentTimeMs}
+                      markers={tags}
                       integrated
                       thumbnails={thumbnails}
                       fps={fps}
                       onSeek={seek}
                       onRange={saveRange}
+                      scrub={{ trackRef: clipTrackRef, start: startScrub, preview: previewPlaybackTime, finish: finishScrub }}
                       onCommit={() => undefined}
                     />
                   )}
@@ -1243,7 +1423,6 @@ export function VideoOperationsWorkbench({
             {mode === 'clip' && (
               <div className="video-operations-time-fields">
                 <TimeInput
-                  key={`integrated-start-${clipCfg.startMs}`}
                   full
                   label="起始"
                   valueMs={clipCfg.startMs}
@@ -1255,7 +1434,6 @@ export function VideoOperationsWorkbench({
                   }}
                 />
                 <TimeInput
-                  key={`integrated-end-${clipCfg.endMs}`}
                   full
                   label="截止"
                   valueMs={clipCfg.endMs}

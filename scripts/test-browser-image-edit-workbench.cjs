@@ -12,10 +12,10 @@ async function main() {
       const { createEdge } = await import('/src/canvas/graph.ts')
       const { materializeArtifact } = await import('/src/canvas/artifact-materializer.ts')
       const editor = window.__canvasEditor
-      const image = (color) => {
+      const image = (color, width, height) => {
         const canvas = document.createElement('canvas')
-        canvas.width = 640
-        canvas.height = 420
+        canvas.width = width
+        canvas.height = height
         const context = canvas.getContext('2d')
         context.fillStyle = color
         context.fillRect(0, 0, canvas.width, canvas.height)
@@ -31,7 +31,7 @@ async function main() {
       })
       editor.createShapes([
         { id: 'shape:edit-source', type: 'node-card', x: 80, y: 200, props: {
-          nodeType: 'image', mediaId: 'qa-source', mediaPath: image('#6b7f75'), mediaMime: 'image/png'
+          nodeType: 'image', mediaId: 'qa-source', mediaPath: image('#6b7f75', 360, 640), mediaMime: 'image/png'
         } },
         { id: 'shape:image-edit-producer', type: 'node-card', x: 480, y: 200, props: {
           nodeType: 'image-edit', title: 'P图原节点', config
@@ -45,7 +45,7 @@ async function main() {
       if (!createEdge(editor, { shapeId: 'shape:edit-instructions', portId: 'out-text' },
         { shapeId: 'shape:image-edit-producer', portId: 'in-text' })) throw new Error('Missing text input')
       materializeArtifact(editor, editor.getShape('shape:image-edit-producer'), {
-        kind: 'image', mediaId: 'qa-result', mediaPath: image('#8aa3c4'),
+        kind: 'image', mediaId: 'qa-result', mediaPath: image('#8aa3c4', 640, 640),
         mime: 'image/png', portId: 'out-image', title: 'P图结果'
       }, 'qa-image-edit')
       const artifact = editor.getCurrentPageShapes().find((shape) => shape.props.mediaId === 'qa-result')
@@ -103,9 +103,11 @@ async function main() {
     assert.equal(await dialog.locator('.image-edit-text-group').textContent(), '原批注')
     await dialog.getByRole('button', { name: '原图对比' }).click()
     await dialog.getByRole('img', { name: 'P图结果' }).waitFor()
+    assert.deepEqual(await dialog.locator('.image-edit-compare-label').allTextContents(), ['原图'])
     const slider = dialog.getByRole('slider', { name: '移动原图对比分隔线' })
     assert.equal(await slider.inputValue(), '50')
     const track = await slider.boundingBox()
+    assert.ok(Math.abs(track.width / track.height - 9 / 16) < 0.002, 'the comparison uses the original portrait ratio')
     await page.mouse.move(track.x + track.width / 2, track.y + track.height / 2)
     await page.mouse.down()
     await page.mouse.move(track.x + track.width * 0.72, track.y + track.height / 2, { steps: 6 })
@@ -121,10 +123,30 @@ async function main() {
     assert.equal(await dialog.locator('.image-edit-text').count(), 2)
     await dialog.getByRole('textbox', { name: '修改说明' }).fill('继续调整光线')
     if (process.env.IMAGE_EDIT_SCREENSHOT) await dialog.screenshot({ path: process.env.IMAGE_EDIT_SCREENSHOT })
-    for (const [width, height] of [[1440, 900], [1366, 768], [1024, 650]]) {
+    for (const [width, height] of [[1440, 900], [1366, 768], [1024, 650], [700, 650]]) {
       await page.setViewportSize({ width, height })
       const bounds = await dialog.boundingBox()
-      assert.ok(bounds.width <= 1152.5 && bounds.x >= 0 && bounds.y >= 0)
+      assert.ok(bounds.width <= Math.min(1320, width - 48) + 0.5 && bounds.x >= 0 && bounds.y >= 0)
+      assert.ok(bounds.height <= Math.min(800, height - 48) + 0.5 && bounds.y + bounds.height <= height)
+      if (width === 1440) assert.ok(bounds.width >= 1319 && bounds.height >= 799)
+      const settings = dialog.locator('.image-edit-sidebar')
+      const imageRegion = dialog.locator('.image-edit-preview')
+      const before = await imageRegion.boundingBox()
+      assert.ok(before.height > 150)
+      const imagePlane = await dialog.locator('.image-edit-plane').boundingBox()
+      assert.ok(Math.abs(imagePlane.width / imagePlane.height - 9 / 16) < 0.002, 'resizing never stretches the portrait')
+      if (width === 1440) {
+        const instruction = await dialog.getByRole('textbox', { name: '修改说明' }).boundingBox()
+        assert.ok(instruction.y > bounds.y + bounds.height / 2, 'instructions are placed in the lower part of the workbench')
+      }
+      await imageRegion.hover()
+      await page.mouse.wheel(0, 600)
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))))
+      assert.deepEqual(await imageRegion.boundingBox(), before, 'wheel on the image does not scroll its workspace')
+      await dialog.getByRole('button', { name: '运行 P 图' }).scrollIntoViewIfNeeded()
+      assert.ok(await dialog.getByRole('button', { name: '运行 P 图' }).isVisible())
+      if (width === 700) assert.ok(await settings.evaluate(element => element.scrollHeight > element.clientHeight && element.scrollTop > 0))
+      assert.deepEqual(await imageRegion.boundingBox(), before, 'scrolling the settings does not move the image')
       const plane = dialog.locator('.image-edit-plane')
       const before = await plane.boundingBox()
       for (const control of [
@@ -155,6 +177,20 @@ async function main() {
       .filter((shape) => shape.props.nodeType === 'image-edit'))
     assert.equal(producers.length, 1)
     assert.equal(JSON.parse(producers[0].props.config).instruction, '继续调整光线')
+    await dialog.getByRole('button', { name: '关闭', exact: true }).click()
+    await page.evaluate(() => {
+      const editor = window.__canvasEditor
+      editor.updateShape({ id: 'shape:image-edit-producer', type: 'node-card', props: { config: '{}' } })
+      editor.select('shape:image-edit-producer')
+      editor.zoomToSelection({ animation: { duration: 0 } })
+    })
+    await producer.getByRole('button', { name: '打开工作台' }).click()
+    await dialog.locator('.image-edit-plane').waitFor()
+    assert.equal(await dialog.getByRole('textbox', { name: '修改说明' }).inputValue(), '')
+    assert.equal(await dialog.getByText('请填写修改说明或添加至少一个标注', { exact: true }).count(), 0)
+    assert.ok(await dialog.getByRole('button', { name: '运行 P 图' }).isDisabled())
+    await dialog.getByRole('button', { name: '原图对比' }).click()
+    assert.deepEqual(await dialog.locator('.image-edit-compare-label').allTextContents(), ['原图'])
     console.log('PASS: image edit layout, title drag and double-click, comparison drag, and reopening saved annotations')
   } finally {
     await browser.close()

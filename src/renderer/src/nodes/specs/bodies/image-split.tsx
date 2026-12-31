@@ -1,4 +1,5 @@
 import './image-split-controls.css'
+import { useMediaDisplayUrl } from '../../../canvas/use-media-display-url'
 import { useEffect, useRef, useState } from 'react'
 import { useEditor, useValue } from 'tldraw'
 import { nodePageIndex } from '../../../canvas/node-page-index'
@@ -13,6 +14,7 @@ import {
   type ImageSplitConfig
 } from '@shared/image-split'
 import { gatherUpstreamMedia } from '../../../canvas/graph'
+import { ImageSourceRemoveButton } from '../../../canvas/ReferenceRemoveButton'
 import { markUndoPoint } from '../../../canvas/history'
 import { readNodeConfig } from '../../../canvas/node-persistence'
 import { mediaUrl, type NodeBodyProps, type NodeSettingsProps } from '../../registry'
@@ -29,6 +31,8 @@ export function ImageSplitBody({ shape, openPreview }: NodeBodyProps): React.JSX
   const editor = useEditor()
   const guard = useClickGuard()
   const source = gatherUpstreamMedia(editor, shape.id, 'in-image', 'image')
+  const displayRef = useRef<HTMLImageElement>(null)
+  const displayUrl = useMediaDisplayUrl(source?.mediaPath, 680, displayRef)
   const config = parseImageSplitConfig(readNodeConfig(shape))
   const running = ['queued', 'pending', 'running'].includes(shape.props.exec)
   const tiles = buildImageSplitTiles(config)
@@ -129,6 +133,7 @@ export function ImageSplitBody({ shape, openPreview }: NodeBodyProps): React.JSX
         </label>
       </div>
       {source ? (
+        <div className="image-split-reference reference-source-surface">
         <div
           ref={previewContainerRef}
           className="image-split-quick-grid"
@@ -170,12 +175,13 @@ export function ImageSplitBody({ shape, openPreview }: NodeBodyProps): React.JSX
         >
           <img
             ref={(image) => {
+              displayRef.current = image
               if (image?.complete && image.naturalWidth && image.naturalHeight) {
                 const aspect = image.naturalWidth / image.naturalHeight
                 if (aspect !== previewAspect) setPreviewAspect(aspect)
               }
             }}
-            src={mediaUrl(source.mediaPath)}
+            src={displayUrl}
             alt="拆分范围预览"
             draggable={false}
             onLoad={(event) => {
@@ -200,6 +206,8 @@ export function ImageSplitBody({ shape, openPreview }: NodeBodyProps): React.JSX
             </span>
           ))}
         </div>
+        </div>
+          <ImageSourceRemoveButton editor={editor} nodeId={shape.id} mediaId={source.mediaId} />
         </div>
       ) : (
         /* 2026-11-02 用户裁决：拆分空态不渲染网格预览，统一为居中大图标身份块。 */

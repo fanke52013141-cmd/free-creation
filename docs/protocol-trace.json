@@ -373,11 +373,17 @@
       "status": "open",
       "tests": [
         "test/composite-upgrade.test.ts",
-        "test/composite-semver-access.test.ts"
+        "test/composite-semver-access.test.ts",
+        "test/composite-projected-rebinding.test.ts",
+        "test/projected-save-slot.test.ts",
+        "test/composite-projected-save-count.test.ts",
+        "test/composite-public-boundary.test.ts",
+        "test/composite-upgrade-dialog-rollback.test.ts"
       ],
       "evidence": [],
       "gaps": [
-        "现有定向回归与最终同候选逐项验收尚须关联；真实桌面/CLI/MCP 与对应 E 组以逐行实测为准。"
+        "现有定向回归与最终同候选逐项验收尚须关联；真实桌面/CLI/MCP 与对应 E 组以逐行实测为准。",
+        "新增 V07 原状态物理回滚证明、净零/独立编辑 Undo/Redo、保存次数和迟到宿主的同候选具名断言；须另行完成 GUI/CLI/MCP 原生验证，旧候选或单元收据不代证。"
       ]
     },
     {

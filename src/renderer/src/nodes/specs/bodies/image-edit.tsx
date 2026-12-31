@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { stopEventPropagation, useEditor, useValue, type Editor } from 'tldraw'
 import {
+  IMAGE_EDIT_MISSING_EDIT,
   imageEditOutputIssue,
   parseImageEditConfig,
   serializeImageEditConfig,
@@ -26,6 +27,7 @@ import {
   imageEditSendsMask
 } from '@shared/image-capabilities'
 import { gatherUpstreamMedia } from '../../../canvas/graph'
+import { ImageSourceRemoveButton } from '../../../canvas/ReferenceRemoveButton'
 import { useMediaDisplayUrl } from '../../../canvas/use-media-display-url'
 import type { NodeCardShape } from '../../../canvas/NodeCardShape'
 import { runNodeManually } from '../../../engine/executor'
@@ -69,7 +71,8 @@ export function ImageEditBody({ shape, openPreview }: NodeBodyProps): React.JSX.
   const [workbenchOpen, setWorkbenchOpen] = useState(false)
   const source = useValue('image edit input', () =>
     gatherUpstreamMedia(editor, shape.id, 'in-image', 'image'), [editor, shape.id])
-  const displayUrl = useMediaDisplayUrl(source?.mediaPath ?? '', 680)
+  const displayRef = useRef<HTMLImageElement>(null)
+  const displayUrl = useMediaDisplayUrl(source?.mediaPath ?? '', 680, displayRef)
   const guard = useClickGuard()
 
   return (
@@ -77,14 +80,15 @@ export function ImageEditBody({ shape, openPreview }: NodeBodyProps): React.JSX.
       {source ? (
         <div className="node-media-wrap">
           <div
-            className="node-media image-edit-source"
+            className="node-media image-edit-source reference-source-surface"
             data-node-interactive="media-preview"
             onPointerDown={guard.onPointerDown}
             onDoubleClick={(event) => guard.onDoubleClick(event, () =>
               openPreview({ kind: 'image', url: mediaUrl(source.mediaPath), title: source.name || '引用原图' })
             )}
           >
-            <img src={displayUrl} alt="已引用的原图预览" draggable={false} decoding="async" />
+            <img ref={displayRef} src={displayUrl} alt="已引用的原图预览" draggable={false} decoding="async" />
+            <ImageSourceRemoveButton editor={editor} nodeId={shape.id} mediaId={source.mediaId} />
           </div>
         </div>
       ) : (
@@ -726,7 +730,6 @@ function ImageEditEditorCore({
                           style={{ clipPath: `inset(0 0 0 ${split}%)` }} />
                       )}
                       <span className="image-edit-compare-label">原图</span>
-                      <span className="image-edit-compare-label end">{comparisonPath ? '结果' : '标注'}</span>
                       <div className="image-edit-compare-line" style={{ left: `${split}%` }} aria-hidden="true">
                         <Icon name="compare" size={16} />
                       </div>
@@ -938,7 +941,7 @@ function ImageEditEditorCore({
             ) : null}
           </section>
         )}
-        <section className="image-edit-panel" aria-label="生成配置">
+        <section className="image-edit-panel image-edit-generation-panel" aria-label="生成配置">
           {workbench && <h3>生成配置</h3>}
           {workbench && <span className="image-edit-field-label">生成模型</span>}
           <div className="gen-row image-edit-model-row">
@@ -1021,18 +1024,20 @@ function ImageEditEditorCore({
               </AppSelect>
             )}
           </div>
-          {workbench && <span className="image-edit-field-label">修改说明</span>}
-          <textarea
-            className="gen-prompt image-edit-instruction-input"
-            rows={5}
-            aria-label="修改说明"
-            value={config.instruction}
-            placeholder="描述需要修改的内容…"
-            onPointerDown={(e) => e.stopPropagation()}
-            onChange={(e) => save({ ...config, instruction: e.target.value.slice(0, 4000) })}
-          />
+          <label className="image-edit-instruction-field">
+            {workbench && <span className="image-edit-field-label">修改说明</span>}
+            <textarea
+              className="gen-prompt image-edit-instruction-input"
+              rows={5}
+              aria-label="修改说明"
+              value={config.instruction}
+              placeholder="描述需要修改的内容…"
+              onPointerDown={(e) => e.stopPropagation()}
+              onChange={(e) => save({ ...config, instruction: e.target.value.slice(0, 4000) })}
+            />
+          </label>
         </section>
-        {invalid && <p className="crop-invalid">{invalid}</p>}
+        {invalid && (!workbench || invalid !== IMAGE_EDIT_MISSING_EDIT) && <p className="crop-invalid">{invalid}</p>}
         {!options.length && <NoModelHint />}
         <button
           type="button"

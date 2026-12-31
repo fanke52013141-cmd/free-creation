@@ -1,4 +1,6 @@
-import { saveAgentRebinding } from '../composite/save-agent-rebinding'
+import { commitProjectedRebinding, type RebindingProjection, type ProjectionOutcome } from '../composite/projected-rebinding'
+import { stableInputJson } from '@shared/engine/input-fingerprint'
+import { collectWitnesses } from '../../../shared/agent-access/verify'
 import { requestSnapshotProposal, readSnapshotProposal } from './agent-snapshot-proposals'
 import { ProjectSwitcher } from './ProjectSwitcher'
 import { useDockNodeOverlap } from './use-dock-node-overlap'
@@ -94,7 +96,7 @@ import { useConfirmStore } from '../stores/confirm'
 import { projectBackdrops, toGraphView } from '@shared/agent-access/graph-ops'
 import { watchCanvasActivity, installNodeRemoval } from './canvas-lifecycle'
 import type { AiProcessConfig } from '../engine/executors/aiProcess'
-import { markUndoPoint } from './history'
+import { markUndoPoint, applyCanvasDocumentHistory } from './history'
 import { collapseSelection } from './stack-collapse'
 import {
   getNodeType,
@@ -425,7 +427,6 @@ export function CanvasEditor({
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const wrapRef = useRef<HTMLDivElement>(null)
   // 上传提示延迟隐藏定时器：HTML5 dragleave 会因进子元素误触发，用延迟避免闪烁
-  const dragHideTimer = useRef<number | null>(null)
   // 真实文件下落只允许触发一次导入。外部 drop 会同时经过 React 捕获层和画布内层，
   // 没有这道门闩时同一份图片/视频/音频会被创建出两份资产节点。
   const dropImportInFlightRef = useRef(false)
@@ -457,29 +458,10 @@ export function CanvasEditor({
   const [upgradeTarget, setUpgradeTarget] = useState<TLShapeId | null>(null)
   // 拉线到空白后的菜单锚点由实际 DOM 尺寸测得；不能再把鼠标松手点误当菜单左上角。
   const [menuAnchor, setMenuAnchor] = useState<{ x: number; y: number } | null>(null)
-  const [dragOver, setDragOver] = useState(false)
-  // 外部文件拖入时只在指针落点提供反馈，不能用整张画布的高亮边框抢走视觉焦点。
-  const [dropPoint, setDropPoint] = useState<{ x: number; y: number } | null>(null)
   // W8：自动保存被暂停（快照恢复失败）必须常驻可见——一次性 toast 消失后用户
   // 对「编辑不会落盘」毫无感知，实测会静默丢掉整轮工作。
   const [savePaused, setSavePaused] = useState(false)
 
-  // 外部文件的 drop/dragend 可能先被 tldraw 内层元素消费。无论导入是否成功，
-  // 只要松手或拖拽源结束，投放浮标都必须立即撤掉，绝不能滞留在画布上。
-  useEffect(() => {
-    const clearDropFeedback = (): void => {
-      if (dragHideTimer.current) clearTimeout(dragHideTimer.current)
-      dragHideTimer.current = null
-      setDragOver(false)
-      setDropPoint(null)
-    }
-    window.addEventListener('drop', clearDropFeedback, { capture: true })
-    window.addEventListener('dragend', clearDropFeedback, { capture: true })
-    return () => {
-      window.removeEventListener('drop', clearDropFeedback, { capture: true })
-      window.removeEventListener('dragend', clearDropFeedback, { capture: true })
-    }
-  }, [])
   // 在 React 状态中持有 editor，让右下角停靠簇能订阅画布变化（editorRef 变化不会触发重渲染）
   const [editorInstance, setEditorInstance] = useState<Editor | null>(null)
   const [perfPolicy, setPerfPolicy] = useState<CanvasPerfPolicy>(DEFAULT_POLICY)
@@ -1376,12 +1358,16 @@ export function CanvasEditor({
                 const taskId = request.taskId
                 const task = registerDesktopTask(project.id, taskId, true)
                 if (!task) throw new Error('TASK_ALREADY_RUNNING')
+                const evidence = collectWitnesses()
                 const report = (status: 'running' | 'completed' | 'failed' | 'cancelled' | 'handed-off', fields?: { error?: string; handoffNodeId?: string }): void => {
-                  window.api.reportLocalAgentTask({ taskId, projectId: project.id, status, ...fields })
+                  window.api.reportLocalAgentTask({
+                    taskId, projectId: project.id, status, ...fields,
+                    ...(status === 'completed' ? { witnesses: evidence.snapshot() } : {})
+                  })
                 }
                 report('running')
                 const result = runAdmittedWholeCanvas(editor, project.id, useGatewayStore.getState().providers,
-                  { ...admission, abortSignal: task.signal }, plan)
+                  { ...admission, abortSignal: task.signal, onExternalCommit: evidence.record }, plan)
                 reply(true)
                 void (async () => {
                   try {
@@ -1681,7 +1667,17 @@ export function CanvasEditor({
               if (!request.autoLayout && op?.action === 'node.update' &&
                   Object.keys(op).every(k => ['action','nodeId','config'].includes(k)) &&
                   request.compositeResolutions?.['node:' + op.nodeId]) {
-                await saveAgentRebinding(editor, op.nodeId as TLShapeId, applyPatch, () => ensureCanvasSaved(project.id))
+                const resolution = request.compositeResolutions['node:' + op.nodeId]!
+                const run = useSaveCoordinator.getState().deps?.rebindComposite
+                if (!run || request.expectedGraphVersion === undefined) throw new Error('CANVAS_NOT_READY')
+                const outcome = await run(editor, op.nodeId as TLShapeId, resolution.manifest, resolution.contentHash,
+                  request.expectedGraphVersion, () => planGraphPatch(editor, request.ops, bindings,
+                    request.mediaResolutions, request.compositeResolutions).ok)
+                if (outcome.status === 'live-original-storage-failure') {
+                  replyFail(false, 'COMPOSITE_REBIND_ROLLBACK_CANDIDATE')
+                  return
+                }
+                if (outcome.status !== 'completed') throw new Error('COMPOSITE_REBIND_OUTCOME_UNKNOWN')
               } else {
                 applyPatch()
                 await ensureCanvasSaved()
@@ -2178,6 +2174,7 @@ export function CanvasEditor({
                 projectId: project.id,
                 status: 'running'
               })
+              const evidence = collectWitnesses()
               const reportTerminal = (
                 status: 'completed' | 'failed' | 'cancelled',
                 error?: string
@@ -2187,6 +2184,7 @@ export function CanvasEditor({
                   taskId,
                   projectId: project.id,
                   status,
+                  ...(status === 'completed' ? { witnesses: evidence.snapshot() } : {}),
                   ...(error ? { error: error.slice(0, 500) } : {})
                 })
               }
@@ -2205,7 +2203,7 @@ export function CanvasEditor({
                       useGatewayStore.getState().providers,
                       executeNodeIds[0] as TLShapeId,
                       undefined, undefined, undefined,
-                      { inputs: request.inputs, confirmPaidRerun: request.confirmPaidRerun, abortSignal: task.signal,
+                      { inputs: request.inputs, confirmPaidRerun: request.confirmPaidRerun, onExternalCommit: evidence.record, abortSignal: task.signal,
                         onBackgroundGenerationCommitted: () => { backgroundSaved = true } }
                     )
                     if (result.status === 'done') outcome = 'completed'
@@ -2221,7 +2219,7 @@ export function CanvasEditor({
                       // 同上：执行时新鲜读取，避免闭包陈旧 providers。
                       useGatewayStore.getState().providers,
                       executeNodeIds as TLShapeId[],
-                      { inputs: request.inputs, confirmPaidRerun: request.confirmPaidRerun, abortSignal: task.signal }
+                      { inputs: request.inputs, confirmPaidRerun: request.confirmPaidRerun, onExternalCommit: evidence.record, abortSignal: task.signal }
                     )
                     if (result === 'cancelled' || (result !== 'completed' && task.signal.aborted))
                       outcome = 'cancelled'
@@ -2372,8 +2370,7 @@ export function CanvasEditor({
               // 撤销/重做改变画布内容：先取消待执行保存，执行后立刻走保存屏障。
               if (saveTimerRef.current) clearTimeout(saveTimerRef.current)
               saveTimerRef.current = null
-              if (request.direction === 'undo') editor.undo()
-              else editor.redo()
+              applyCanvasDocumentHistory(editor, request.direction)
               await ensureCanvasSaved()
               replyHistory(true)
               return
@@ -2434,17 +2431,20 @@ export function CanvasEditor({
     // 检测恢复副本并弹出选择（见 openProject 后的 hasRecoveryCopy 流程）。
     const onBeforeUnload = (): void => {
       if (isCanvasRestoreCommitting(project.id) || restoreFailedRef.current || !editorRef.current || !saveSession.current.ready) return
-      if (!saveSession.current.pending && !saveSession.current.hasUncommittedDocument(editorRef.current)) return
+      const disposition = saveSession.current.closeDisposition(editorRef.current)
+      if (disposition === 'none') return
       if (saveTimerRef.current) clearTimeout(saveTimerRef.current)
       saveTimerRef.current = null
       const input = collectSaveInput()
       if (!input) return
-      try {
-        const res = window.api.saveProjectSync(input)
-        if (res?.ok && res.data && Number.isSafeInteger(res.data.graphVersion) &&
-            res.data.graphVersion > input.expectedGraphVersion) return
-      } catch {
-        // Preserve the unacknowledged view under a different filename.
+      if (disposition === 'normal') {
+        try {
+          const res = window.api.saveProjectSync(input)
+          if (res?.ok && res.data && Number.isSafeInteger(res.data.graphVersion) &&
+              res.data.graphVersion > input.expectedGraphVersion) return
+        } catch {
+          // Preserve the unacknowledged view under a different filename.
+        }
       }
       try {
         const copy = window.api.saveRecoveryCopySync(input)
@@ -2469,6 +2469,94 @@ export function CanvasEditor({
       ownsReadyEditor: (candidate) => editorRef.current === candidate && saveSession.current.ready && !restoreFailedRef.current,
       getGraphVersion: () => graphVersionRef.current,
       hasUncommittedDocument: () => saveSession.current.hasUncommittedDocument(editorRef.current),
+      hasCommittedDocument: () => saveSession.current.hasCommittedDocument(editorRef.current),
+      rebindComposite: async (editor, nodeId, next, hash, expectedVersion, recheckCompatibility): Promise<ProjectionOutcome> => {
+        const sourceSaver = useSaveCoordinator.getState()
+        let projection: RebindingProjection | undefined
+        let explicitSaveFailure = false
+        let projectionEpoch: number | undefined
+        let ownsProjection: () => boolean = () => false
+        let explicitOriginalAtFailure = false
+        let callFailure: unknown
+        try {
+          const value = await useSaveCoordinator.getState().commitProjection(editor, expectedVersion, async stillOwns => {
+            ownsProjection = stillOwns
+            let receipt: { graphVersion: number } | undefined
+            const outcome = await commitProjectedRebinding(editor, nodeId, next, hash, expectedVersion, {
+              ownsCanvas: expected => stillOwns() && graphVersionRef.current === expected && useAppStore.getState().currentProject?.id === project.id,
+              recheckCompatibility,
+              persist: async candidate => {
+                projection = candidate
+                // The pending baseline is the LIVE original, not the projected snapshot.
+                // Concurrent user changes remain visible and dirty while the disk write is in flight.
+                projectionEpoch = editor.store.history.lastChangedEpoch
+                saveSession.current.beginProjection(candidate.original)
+                try {
+                  const res = await window.api.saveProject({ id:project.id, tldrawSnapshot:candidate.snapshot,
+                    graph:candidate.graph, expectedGraphVersion:expectedVersion })
+                  if (!res.ok) {
+                    explicitSaveFailure = res.error.code === 'SAVE_FAILED'
+                    const diffs = projectionEpoch !== undefined ? editor.store.history.getDiffSince(projectionEpoch) : undefined
+                    explicitOriginalAtFailure = explicitSaveFailure && ownsProjection() && Array.isArray(diffs) &&
+                      diffs.every(diff => editor.store.filterChangesByScope(diff,'document') === null) &&
+                      graphVersionRef.current === expectedVersion
+                    throw Object.assign(new Error(res.error.message),{code:res.error.code})
+                  }
+                  if (!res.data || res.data.graphVersion !== expectedVersion + 1)
+                    throw new Error('投影保存回执无效')
+                  receipt = res.data
+                  return receipt
+                } catch (error) { callFailure = error; throw error }
+              }
+            })
+            if (!receipt || !projection || !stillOwns() || useAppStore.getState().currentProject?.id !== project.id) {
+              if (outcome.status === 'not-admitted')
+                throw Object.assign(new Error('投影保存前画布已变化'),{code:'REVISION_CONFLICT'})
+              throw callFailure ?? new Error('投影保存回执未核实')
+            }
+            graphVersionRef.current = receipt.graphVersion
+            // A real editor update may create structurally identical new record
+            // objects. Reuse their immutable identity only where equal to the
+            // actual persisted candidate. Independent dirty records still differ.
+            const live = editor.store.getStoreSnapshot('document').store
+            const persisted = Object.fromEntries(Object.entries(projection.snapshot.store).map(([id,data]) => {
+              const current = live[id as keyof typeof live]
+              return [id, current && stableInputJson(current) === stableInputJson(data) ? current : data]
+            }))
+            saveSession.current.baseline = { store: persisted }
+            saveSession.current.needsInitialization = false
+            // Normal follow-up saves from the slot must see the committed baseline.
+            saveSession.current.finishProjection(projection.original)
+            return { result: outcome, graphVersion: receipt.graphVersion }
+          })
+          // If independent edits arrived while the projection saved, the ordinary
+          // dirty follow-up must finish before we report a successful upgrade.
+          if (value.status === 'completed') {
+            await ensureCanvasSaved(project.id)
+            const current = editor.getShape<NodeCardShape>(nodeId)
+            if (editorRef.current !== editor || useAppStore.getState().currentProject?.id !== project.id ||
+                current?.props.config !== JSON.stringify({ capabilityId:next.capabilityId,version:next.version,contentHash:hash }))
+              return { status:'unknown', reason:'superseded' }
+          }
+          return value
+        } catch (error) {
+          const observedSaver = useSaveCoordinator.getState()
+          const sameOwner = observedSaver.deps === sourceSaver.deps && observedSaver.generation === sourceSaver.generation &&
+            !observedSaver.inFlight && editorRef.current === editor && !restoreFailedRef.current &&
+            useAppStore.getState().currentProject?.id === project.id && graphVersionRef.current === expectedVersion
+          const diffs = sameOwner && projectionEpoch !== undefined ? editor.store.history.getDiffSince(projectionEpoch) : undefined
+          const noConcurrentDocument = Array.isArray(diffs) && diffs.every(diff => editor.store.filterChangesByScope(diff,'document') === null)
+          const stillOriginal = projection && explicitOriginalAtFailure && noConcurrentDocument && sameOwner &&
+            stableInputJson(editor.store.getStoreSnapshot('document').store) === stableInputJson(projection.original.store)
+          if (explicitSaveFailure && stillOriginal) return { status:'live-original-storage-failure' }
+          if (!projection && (error as { code?:string }).code === 'REVISION_CONFLICT') return { status:'not-admitted', reason:'stale' }
+          return { status:'unknown', reason:'reply-lost' }
+        } finally {
+          // Only the same owner may clear its pending reservation, never the
+          // newer project/ordinary save's pending baseline.
+          if (projection) saveSession.current.finishProjection(projection.original)
+        }
+      },
       save: async () => {
         const input = collectSaveInput()
         const editor = editorRef.current
@@ -2812,8 +2900,7 @@ export function CanvasEditor({
         e.preventDefault()
         e.stopPropagation()
         if (editor.getIsReadonly()) return
-        if (key === 'y' || e.shiftKey) editor.redo()
-        else editor.undo()
+        applyCanvasDocumentHistory(editor, key === 'y' || e.shiftKey ? 'redo' : 'undo')
         return
       }
       if (!inCanvas && !pasteImageShortcut) return
@@ -3296,8 +3383,6 @@ export function CanvasEditor({
   const handleDrop = async (e: React.DragEvent): Promise<void> => {
     e.preventDefault()
     e.stopPropagation()
-    setDragOver(false)
-    setDropPoint(null)
     const files = Array.from(e.dataTransfer.files)
     if (files.length === 0) return
     if (dropImportInFlightRef.current) return
@@ -3755,7 +3840,7 @@ export function CanvasEditor({
 
   return (
     <div
-      className={`canvas-host canvas-theme-dark ${dragOver ? 'drag-over' : ''}`}
+      className="canvas-host canvas-theme-dark"
       data-perf-tier={perfPolicy.tier}
       ref={wrapRef}
       onPointerDownCapture={(event) => {
@@ -3818,43 +3903,10 @@ export function CanvasEditor({
         if (!target.closest('.data-edge-hit')) useEdgeSelectionStore.getState().clear()
       }}
       onContextMenu={handleContextMenu}
-      onDragEnter={(e) => {
-        // 只在拖入真实文件时提示上传；画布内拖动节点/框选等会冒泡 dragover，那些不提示
-        if (!e.dataTransfer.types.includes('Files')) return
-        e.preventDefault()
-        if (dragHideTimer.current) clearTimeout(dragHideTimer.current)
-        setDragOver(true)
-        const bounds = wrapRef.current?.getBoundingClientRect()
-        if (bounds) {
-          setDropPoint({
-            x: Math.min(Math.max(e.clientX - bounds.left, 122), bounds.width - 122),
-            y: Math.min(Math.max(e.clientY - bounds.top, 94), bounds.height - 36)
-          })
-        }
-      }}
       onDragOver={(e) => {
-        if (!e.dataTransfer.types.includes('Files')) return
-        e.preventDefault()
-        if (dragHideTimer.current) clearTimeout(dragHideTimer.current)
-        setDragOver(true)
-        const bounds = wrapRef.current?.getBoundingClientRect()
-        if (bounds) {
-          setDropPoint({
-            x: Math.min(Math.max(e.clientX - bounds.left, 122), bounds.width - 122),
-            y: Math.min(Math.max(e.clientY - bounds.top, 94), bounds.height - 36)
-          })
-        }
+        if (e.dataTransfer.types.includes('Files')) e.preventDefault()
       }}
-      onDragLeave={() => {
-        // HTML5 dragleave 在指针移入子元素时也会触发，延迟隐藏避免提示闪烁
-        if (dragHideTimer.current) clearTimeout(dragHideTimer.current)
-        dragHideTimer.current = window.setTimeout(() => {
-          setDragOver(false)
-          setDropPoint(null)
-        }, 120)
-      }}
-      // 捕获阶段先接住外部文件，避免画布内部组件 stopPropagation 后没有导入、
-      // 但投放浮标仍停留的假状态。
+      // 捕获阶段接收外部文件，避免内部组件拦截导入。
       onDropCapture={(e) => void handleDrop(e)}
       onPasteCapture={(e) => void handlePaste(e)}
     >
@@ -4218,21 +4270,6 @@ export function CanvasEditor({
         </div>
       )}
       <DragToCanvasGhost />
-      {dragOver && dropPoint && (
-        <div
-          className="drop-hint"
-          role="status"
-          aria-live="polite"
-          style={{ left: dropPoint.x, top: dropPoint.y }}
-        >
-          <span className="drop-hint-icon">
-            <Icon name="upload" size={18} />
-          </span>
-          <span>
-            <strong>松开以添加资产</strong>
-          </span>
-        </div>
-      )}
       <ConnectionLayer />
       {editorInstance && menu?.kind === 'create' && menu.source && menu.startPage && (
         <PendingConnectionLayer

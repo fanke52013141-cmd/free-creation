@@ -1,5 +1,7 @@
+import { verifyInput, verifyOutput } from './verify'
 import { z } from 'zod'
 import { chatConversationDto, chatOutputBody } from './chat-ops'
+import { MAX_VIDEO_MARKERS } from '../video-markers'
 import { OPERATION_REQUIREMENTS } from './metadata'
 import { SkillCatalogRequestSchema, SkillCatalogSchema } from '../skill-catalog'
 import { ACTIVE_NODE_TYPE_IDS } from '../types'
@@ -281,6 +283,15 @@ export const ACCESS_OPERATIONS = {
             message: 'single mode requires exactly one nodeId'
           })
       })
+  },
+  'run.verify': {
+    effect: 'read',
+    idempotent: true,
+    destructive: false,
+    cost: 'none',
+    responseTimeoutMs: 45000,
+    description: '只读核验本次任务指定端口的正式媒体产物及可读性；未知时不得盲目补跑。',
+    input: verifyInput
   },
   'run.wait': {
     effect: 'read',
@@ -877,6 +888,10 @@ export const ACCESS_OUTPUTS = {
         mediaId: z.string().optional(),
         mediaPath: z.string().optional(),
         mediaMime: z.string().optional(),
+        videoMarkers: z.array(z.object({
+          mediaId: z.string().min(1).max(200),
+          timesMs: z.array(z.number().int().nonnegative()).max(MAX_VIDEO_MARKERS)
+        }).strict()).optional(),
         exec: z.string().max(40),
         edgesIn: z.array(graphEdgeDto).max(GRAPH_VIEW_MAX_EDGES),
         edgesOut: z.array(graphEdgeDto).max(GRAPH_VIEW_MAX_EDGES)
@@ -1014,6 +1029,7 @@ export const ACCESS_OUTPUTS = {
       state: z.enum(['accepted', 'running'])
     })
     .strict(),
+  'run.verify': verifyOutput,
   'run.wait': nodeRunTaskDto,
   'run.cancel': z
     .object({

@@ -105,6 +105,29 @@ function mockEditor(shapes: MockShape[]) {
 
 const bounds = (updated: any[], id: string) => updated.filter((entry) => String(entry.id) === `shape:${id}`)
 
+describe('node.update video markers', () => {
+  it('composes add and remove operations and rejects non-video targets', () => {
+    const video = card('video', 0, 0, { nodeType: 'video-asset', mediaId: 'media_a' })
+    const text = card('text')
+    const { editor, updated } = mockEditor([video, text])
+    const markerOp = (action: 'add' | 'remove', timeMs: number, nodeId = video.id) =>
+      GraphPatchOpSchema.parse({ action: 'node.update', nodeId, videoMarker: { action, timeMs, mediaId: 'media_a' } })
+
+    expect(planGraphPatch(editor, [markerOp('add', 100), markerOp('add', 200, text.id)], [])).toMatchObject({
+      ok: false, issue: { index: 1, code: 'NODE_TYPE_INVALID' }
+    })
+    expect(updated).toEqual([])
+
+    const result = planGraphPatch(editor, [markerOp('add', 100), markerOp('add', 200), markerOp('remove', 100)], [])
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    result.plan.apply(editor)
+    expect(updated.at(-1)).toEqual({ id: video.id, type: 'node-card',
+      meta: { videoMarkers: [{ mediaId: 'media_a', timesMs: [200] }] }
+    })
+  })
+})
+
 describe('backdrop.update membership', () => {
   it('accepts removal through the external schema and updates only the board membership', () => {
     const a = card('a')

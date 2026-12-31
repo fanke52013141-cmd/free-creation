@@ -35,6 +35,7 @@ import {
 } from '../../shared/agent-access/registry'
 import { savedNodeMediaIds } from '../../shared/timeline-document'
 import { persistedBackdrops, toGraphView, type GraphRelationPages } from '../../shared/agent-access/graph-ops'
+import { persistedVideoMarkers } from '../../shared/video-markers'
 import {
   GraphVersionConflictError,
   GraphWriteInProgressError
@@ -50,6 +51,8 @@ import { emitGatewayEvent } from '../diagnostics/gateway-events'
 import { ACCESS_ERROR_CATALOG } from '../../shared/agent-access/metadata'
 import { assertLicenseActive } from '../security/license/gate'
 import { DesktopAccessError, type AccessDesktop } from './desktop'
+import { verifyRun } from './run-verify'
+import { verifyInput } from '../../shared/agent-access/verify'
 import { AccessFailure } from './access-failure'
 import {
   applyCompositeUpgradeOp,
@@ -495,8 +498,11 @@ export class LocalAccessService {
         // cooperate 的作用对象就是既有 waiting 任务；宿主仍核对 task/revision/waitKind。
         operationId !== 'flowAgent.cooperate' &&
         operationId !== 'humanTask.submit'
-      )
-        this.assertNoActiveTasks(id)
+      ) {
+        const upgrade = operationId === 'composite.upgrade.apply' && this.options.activeProjectId() === id
+          ? { nodeId: input.nodeId as string, phase: 'precheck' as const } : undefined
+        assertProjectHasNoActiveTasks(id, upgrade)
+      }
       const active = this.options.activeProjectId()
       // The desktop must never have its open canvas deleted from underneath it.
       if (operationId === 'project.delete' && id === active)
@@ -827,6 +833,8 @@ export class LocalAccessService {
           ? operationId === 'composite.upgrade.apply'
             ? await this.applyCompositeUpgrade(input, () => {
                 metadataCommitted = true
+              }, () => {
+                metadataCommitted = false
               })
             : await runCompositeOperation(operationId, input, {
                 diagnostics: f7Context.diagnostics,
@@ -1197,9 +1205,10 @@ export class LocalAccessService {
 
   private async applyCompositeUpgrade(
     input: Record<string, unknown>,
-    markCommitted: () => void
+    markCommitted: () => void,
+    markRolledBack: () => void
   ): Promise<unknown> {
-    return applyCompositeUpgradeOp(this.options, input, markCommitted)
+    return applyCompositeUpgradeOp(this.options, input, markCommitted, markRolledBack)
   }
 
   private async execute(
@@ -1363,6 +1372,7 @@ export class LocalAccessService {
         if (!file) throw new AccessFailure('NOT_FOUND', 'read')
         const node = file.nodes.find((candidate) => candidate.id === input.nodeId)
         if (!node) throw new AccessFailure('NODE_NOT_FOUND', 'read')
+        const videoMarkers = persistedVideoMarkers(file.tldrawSnapshot, node.id)
         let config: unknown = null
         const rawConfig = node.params.config
         if (typeof rawConfig === 'string' && rawConfig.trim()) {
@@ -1421,6 +1431,7 @@ export class LocalAccessService {
                   : 'empty',
             text: node.content.kind === 'text' ? node.content.text : '',
             config,
+            ...(videoMarkers.length ? { videoMarkers } : {}),
             ...(node.content.kind === 'media' && node.content.mediaId
               ? { mediaId: node.content.mediaId }
               : {}),
@@ -1573,6 +1584,10 @@ export class LocalAccessService {
         const task = new FlowTaskStore(getDb()).summary(id, input.taskId as string)
         if (!task) throw new AccessFailure('NOT_FOUND', 'flow-task-read')
         return task
+      }
+      case 'run.verify': {
+        if (!projects.getProject(id)) throw new AccessFailure('NOT_FOUND', 'read')
+        return verifyRun(verifyInput.parse(input))
       }
       case 'run.wait': {
         // 只等待 external_runs 任务；flow 任务用 run.get 轮询（终态拥有者不同）。

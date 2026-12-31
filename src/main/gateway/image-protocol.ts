@@ -1,4 +1,4 @@
-import { loadImage } from '@napi-rs/canvas'
+import { createCanvas, loadImage } from '@napi-rs/canvas'
 import { assertMatchingId, opaqueId } from './protocol-ids'
 import type { ImageGifPreset, ImageOutputFormat } from '../../shared/image-capabilities'
 import { VIDU_DEFAULT_GIF_PRESET } from '../../shared/vidu-models'
@@ -111,10 +111,18 @@ export async function boundedBytes(res: Response, maxBytes = MAX_IMAGE_BYTES): P
 }
 
 /** Enforce agreement between payload, declared type, file extension and actual decoder. */
-export async function verifiedImage(
-  buf: Buffer,
-  claimedType?: string
-): Promise<{ buf: Buffer; mime: string; ext: string }> {
+export interface ImageFrame {
+  width: number
+  height: number
+}
+
+interface VerifiedImage extends ImageFrame {
+  buf: Buffer
+  mime: string
+  ext: string
+}
+
+export async function verifiedImage(buf: Buffer, claimedType?: string): Promise<VerifiedImage> {
   if (!buf.length || buf.length > MAX_IMAGE_BYTES) throw new Error('生成图片为空或超过大小上限')
   const mime = buf.subarray(0, 8).equals(Buffer.from('89504e470d0a1a0a', 'hex'))
     ? 'image/png'
@@ -140,7 +148,41 @@ export async function verifiedImage(
   const image = await loadImage(buf)
   if (!(image.width > 0 && image.height > 0) || image.width * image.height > 64_000_000)
     throw new Error('图片尺寸无效或超过上限')
-  return { buf, mime, ext: EXTENSIONS[mime] }
+  return { buf, mime, ext: EXTENSIONS[mime], width: image.width, height: image.height }
+}
+
+function isAnimatedImage({ buf, mime }: VerifiedImage): boolean {
+  if (mime === 'image/gif') return true
+  if (mime === 'image/webp') return buf.toString('ascii', 12, 16) === 'VP8X' && (buf[20] & 2) !== 0
+  if (mime !== 'image/png') return false
+  for (let offset = 8; offset + 8 <= buf.length;) {
+    const type = buf.toString('ascii', offset + 4, offset + 8)
+    if (type === 'acTL') return true
+    if (type === 'IDAT') break
+    offset += 12 + buf.readUInt32BE(offset)
+  }
+  return false
+}
+
+/** Fit an off-ratio still into the requested frame without losing or stretching its content. */
+export async function fitImageToFrame(image: VerifiedImage, source?: ImageFrame): Promise<VerifiedImage> {
+  if (!source) return image
+  const ratio = source.width / source.height
+  const { width, height } = image
+  if (Math.abs(width - height * ratio) <= Math.max(1, ratio) || isAnimatedImage(image)) return image
+
+  const frameWidth = Math.max(width, height * ratio)
+  const frameHeight = Math.max(height, width / ratio)
+  const scale = Math.min(1, 4096 / Math.max(frameWidth, frameHeight))
+  const canvas = createCanvas(Math.max(1, Math.round(frameWidth * scale)), Math.max(1, Math.round(frameHeight * scale)))
+  const drawScale = Math.min(canvas.width / width, canvas.height / height)
+  const drawWidth = width * drawScale
+  const drawHeight = height * drawScale
+  const content = await loadImage(image.buf)
+  canvas.getContext('2d').drawImage(content, (canvas.width - drawWidth) / 2, (canvas.height - drawHeight) / 2, drawWidth, drawHeight)
+  const buf = canvas.toBuffer('image/png')
+  if (buf.length > MAX_IMAGE_BYTES) throw new Error('匹配原图比例后的图片超过大小上限，未入库')
+  return { buf, mime: 'image/png', ext: '.png', width: canvas.width, height: canvas.height }
 }
 
 export async function decodeImageDataUrl(url: string): ReturnType<typeof verifiedImage> {

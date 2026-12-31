@@ -761,54 +761,6 @@ select:focus-visible {
   filter: drop-shadow(0 1px 3px rgba(0, 0, 0, 0.3));
 }
 
-.drop-hint {
-  position: absolute;
-  display: inline-flex;
-  align-items: center;
-  gap: 10px;
-  min-width: 196px;
-  padding: 10px 13px;
-  border: 1px solid rgba(107, 216, 255, 0.88);
-  border-radius: 12px;
-  background: rgba(17, 34, 47, 0.96);
-  color: #e9f7ff;
-  font-size: 13px;
-  z-index: var(--z-overlay-hint);
-  pointer-events: none;
-  transform: translate(-50%, -50%);
-  box-shadow:
-    0 12px 28px rgba(0, 0, 0, 0.28),
-    0 0 0 4px rgba(67, 190, 244, 0.1);
-}
-
-.drop-hint-icon {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 32px;
-  height: 32px;
-  flex: 0 0 auto;
-  border-radius: 9px;
-  background: rgba(58, 184, 240, 0.2);
-  color: #69d9ff;
-}
-
-.drop-hint > span:last-child {
-  display: grid;
-  gap: 2px;
-}
-
-.drop-hint strong {
-  font-weight: 700;
-  line-height: 18px;
-}
-
-.drop-hint small {
-  color: rgba(218, 238, 250, 0.65);
-  font-size: 11px;
-  line-height: 14px;
-}
-
 /* ── 左侧悬浮图标条 ── */
 .node-palette {
   position: absolute;
@@ -1691,7 +1643,7 @@ select:focus-visible {
 .reference-detail small {
   color: var(--muted);
 }
-.reference-copy {
+.reference-action {
   flex: 0 0 auto;
   width: 24px;
   height: 24px;
@@ -1703,9 +1655,34 @@ select:focus-visible {
   color: var(--muted);
   cursor: pointer;
 }
-.reference-copy:hover {
+.reference-action:hover {
   color: var(--txt);
   border-color: var(--node-edge);
+}
+.reference-action:focus-visible {
+  outline: 2px solid var(--control-focus);
+  outline-offset: 1px;
+}
+.reference-source-surface {
+  position: relative;
+}
+.reference-remove--overlay {
+  position: absolute;
+  z-index: 4;
+  top: 4px;
+  right: 4px;
+  opacity: 0;
+  pointer-events: none;
+}
+.reference-source-surface:is(:hover, :focus-within) > .reference-remove--overlay {
+  opacity: 1;
+  pointer-events: auto;
+}
+@media (hover: none) {
+  .reference-remove--overlay {
+    opacity: 1;
+    pointer-events: auto;
+  }
 }
 .reference-detail pre {
   margin: 0;
@@ -2844,6 +2821,11 @@ select:focus-visible {
   align-items: center;
   justify-content: center;
   aspect-ratio: auto !important;
+}
+.image-split-reference {
+  flex: 1 1 auto;
+  min-height: 0;
+  width: 100%;
 }
 
 .image-split-canvas {

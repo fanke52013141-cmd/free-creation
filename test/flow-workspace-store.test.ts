@@ -263,7 +263,7 @@ it('new run, changed grant/intention and actor never match another branch or rep
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-it('old schema52 migration fault rolls back M53, reopens twice and never redispatches a pending request', () => {
+it('old schema52 migration fault rolls back M54 after published M53, reopens twice and never redispatches a pending request', () => {
   const root = mkdtempSync(join(tmpdir(), 'workspace-d1-'))
   let disk = new Database(join(root, 'app.db'))
   try {
@@ -280,7 +280,14 @@ it('old schema52 migration fault rolls back M53, reopens twice and never redispa
         prepare: (sql) => disk.prepare(sql)
       })
     ).toThrow('injected-D1')
-    expect(disk.pragma('user_version', { simple: true })).toBe(52)
+    expect(disk.pragma('user_version', { simple: true })).toBe(53)
+    expect(
+      disk
+        .prepare(
+          "SELECT name FROM sqlite_schema WHERE name IN ('external_run_evidence','external_run_artifacts') ORDER BY name"
+        )
+        .all()
+    ).toEqual([{ name: 'external_run_artifacts' }, { name: 'external_run_evidence' }])
     expect(
       disk
         .prepare(

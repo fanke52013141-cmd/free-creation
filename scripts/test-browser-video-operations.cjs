@@ -21,6 +21,7 @@ async function main() {
       }
       window.api.getLocalMediaCapabilities = async () => ({ ok: true, data: { ffmpeg: { available: true }, audioSeparator: { available: false } } })
       window.api.generateVideoThumbnails = async () => ({ ok: true, data: { thumbnails: ['data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42nP4z3D4PwQGAQ8Ai/1+GQAAAABJRU5ErkJggg=='] } })
+      window.api.clipVideo = async () => ({ ok: true, data: { id: 'qa-trim-result', path: videoData, mime: 'video/mp4' } })
       window.__revealedVideoIds = []
       window.api.revealMedia = async (id) => {
         window.__revealedVideoIds.push(id)
@@ -339,6 +340,62 @@ async function main() {
     assert.deepEqual(await page.evaluate(() => window.__videoFullscreenRequests), [true, false, true, false])
     await page.locator('[data-node-id="shape:video-operation-test"]')
       .getByRole('button', { name: '视频截取', exact: true }).click()
+    const ruler = dialog.getByRole('slider', { name: '播放进度' })
+    const rulerBox = await ruler.boundingBox()
+    const rulerY = rulerBox.y + rulerBox.height / 2
+    await page.mouse.move(rulerBox.x + rulerBox.width * 0.2, rulerY)
+    await page.mouse.down()
+    await page.mouse.move(rulerBox.x + rulerBox.width * 0.7, rulerY)
+    await page.mouse.up()
+    const rulerPosition = Number(await ruler.inputValue())
+    assert.ok(rulerPosition > 300 && rulerPosition < 400, 'native ruler reaches the release position')
+    await page.waitForFunction((timeMs) => {
+      const video = document.querySelector('video.video-operations-preview')
+      return video && !video.seeking && Math.round(video.currentTime * 1000) === timeMs
+    }, rulerPosition)
+    await ruler.press('Home')
+    for (let i = 0; i < 5; i += 1) await ruler.press('PageUp')
+    const markerMs = Number(await ruler.inputValue())
+    assert.equal(markerMs, 250)
+    const savedMarker = dialog.getByRole('button', { name: '跳转到标签 00:00:00.250' })
+    await markButton.click()
+    await markButton.click()
+    assert.equal(await savedMarker.count(), 1, 'adding at the same position keeps the marker')
+    await backward.click()
+    const end = timeline.getByRole('slider', { name: '结束时间' })
+    const track = await timeline.boundingBox()
+    const markerX = track.x + track.width / 2
+    for (const handle of [timeline.locator('[data-handle="playhead"]'), start, end]) {
+      const box = await handle.boundingBox()
+      const field = handle === start || handle === end
+        ? dialog.locator('.video-operations-time-fields input').nth(handle === start ? 0 : 1)
+        : null
+      const committedTime = field ? await field.inputValue() : null
+      const read = handle === start || handle === end
+        ? async () => Number(await handle.getAttribute('aria-valuenow'))
+        : async () => Number(await ruler.inputValue())
+      const centerY = handle === start || handle === end ? box.y + box.height / 2 : box.y + 3
+      await page.mouse.move(box.x + box.width / 2, centerY)
+      await page.mouse.down()
+      await page.mouse.move(markerX - 5, centerY)
+      assert.equal(await read(), markerMs, 'snap to nearby label')
+      await page.mouse.move(markerX + 10, centerY)
+      assert.equal(await read(), markerMs, 'continue holding until the release threshold')
+      if (field) assert.equal(await field.inputValue(), committedTime, 'range field commits only after release')
+      const releaseX = handle === start ? markerX - 62 : markerX + 62
+      await page.mouse.move(releaseX, centerY)
+      await page.mouse.up()
+      assert.notEqual(await read(), markerMs, 'release when dragged further')
+      const releasedMs = await read()
+      await page.waitForFunction(({ timeMs, fieldIndex }) => {
+        const video = document.querySelector('video.video-operations-preview')
+        if (!video || video.seeking || Math.round(video.currentTime * 1000) !== timeMs) return false
+        if (fieldIndex === null) return true
+        const value = document.querySelectorAll('.video-operations-time-fields input')[fieldIndex]?.value
+        return value && Math.round(value.split(':').reduce((seconds, part) => seconds * 60 + Number(part), 0) * 1000) === timeMs
+      }, { timeMs: releasedMs, fieldIndex: field ? (handle === start ? 0 : 1) : null })
+    }
+    const trimStart = Number(await start.getAttribute('aria-valuenow'))
     await dialog.getByRole('button', { name: '截取画面和音频', exact: true }).click()
     await dialog.waitFor({ state: 'hidden' })
     const submitted = await page.evaluate(async () => {
@@ -349,7 +406,33 @@ async function main() {
     })
     assert.equal(submitted.quality, 'high')
     assert.equal(submitted.includeAudio, true)
-    console.log('PASS: larger previews, visible output settings, high-quality defaults, saved clip reopening and submit')
+    const resultNodeId = await page.waitForFunction(() => window.__canvasEditor.getCurrentPageShapes()
+      .find((shape) => shape.type === 'node-card' && shape.props.mediaId === 'qa-trim-result')?.id)
+    const resultId = await resultNodeId.jsonValue()
+    const carriedMarkers = await page.evaluate((id) => window.__canvasEditor.getShape(id).meta.videoMarkers, resultId)
+    assert.deepEqual(carriedMarkers, [{ mediaId: 'qa-trim-result', timesMs: [markerMs - trimStart] }])
+    const sourceButton = page.locator('[data-node-id="shape:video-operation-test"]')
+      .getByRole('button', { name: '视频截取', exact: true })
+    await sourceButton.click()
+    await savedMarker.waitFor()
+    await dialog.getByRole('button', { name: '关闭工作台' }).click()
+    await page.waitForFunction(() => {
+      const saved = JSON.parse(sessionStorage.getItem('canvas-studio.browser-demo.snapshot.v1') || 'null')
+      return saved?.store?.['shape:video-operation-test']?.meta?.videoMarkers?.[0]?.timesMs?.includes(250)
+    })
+    await page.reload()
+    await sourceButton.click()
+    await savedMarker.waitFor()
+    await dialog.locator('video.video-operations-preview').evaluate((video) =>
+      video.readyState >= 1 ? undefined : new Promise(resolve => video.addEventListener('loadedmetadata', resolve, { once: true }))
+    )
+    await savedMarker.dblclick()
+    assert.equal(await savedMarker.count(), 0)
+    await dialog.getByRole('button', { name: '关闭工作台' }).click()
+    await sourceButton.click()
+    await dialog.waitFor()
+    assert.equal(await savedMarker.count(), 0)
+    console.log('PASS: clip operation layout, drag snapping and release, and persisted marker lifecycle')
   } finally {
     await browser.close()
   }

@@ -9,7 +9,7 @@ export interface MigrationDatabase {
   prepare?(sql: string): { all(): unknown[] }
 }
 
-export const DB_SCHEMA_VERSION = 54
+export const DB_SCHEMA_VERSION = 55
 
 const migrations: ReadonlyArray<(database: MigrationDatabase) => void> = [
   (database) => {
@@ -755,11 +755,13 @@ const migrations: ReadonlyArray<(database: MigrationDatabase) => void> = [
   },
   ...integrationSql().map((sql) => (database: MigrationDatabase) => database.exec(sql)),
   // M47: old/ambiguous failures cannot acquire a recovery proof retroactively.
-  (database) => database.exec(`ALTER TABLE composite_run_steps ADD COLUMN confirmed_failure INTEGER NOT NULL
+  (database) =>
+    database.exec(`ALTER TABLE composite_run_steps ADD COLUMN confirmed_failure INTEGER NOT NULL
     DEFAULT 0 CHECK (confirmed_failure IN (0,1))`),
   // M48: durable canvas restore intents. Content remains in project.json and history_snapshots.
-  (database) => database.exec(
-    `
+  (database) =>
+    database.exec(
+      `
       CREATE TABLE canvas_restore_receipts (
         project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
         restore_id TEXT NOT NULL,
@@ -773,11 +775,12 @@ const migrations: ReadonlyArray<(database: MigrationDatabase) => void> = [
         PRIMARY KEY (project_id, restore_id)
       );
     `
-  ),
+    ),
   // M49: official definitions ship with the application. Keep only local, version-bound
   // edits or hiding decisions so a newer official definition is never overwritten by stale data.
-  (database) => database.exec(
-    `
+  (database) =>
+    database.exec(
+      `
       CREATE TABLE official_flow_overrides (
         template_id TEXT NOT NULL,
         template_version INTEGER NOT NULL,
@@ -788,26 +791,44 @@ const migrations: ReadonlyArray<(database: MigrationDatabase) => void> = [
         PRIMARY KEY (template_id, template_version)
       );
     `
-  ),
+    ),
   // M50: operation time is independent of automated snapshot writes.
-  (database) => database.exec(`
+  (database) =>
+    database.exec(`
     ALTER TABLE projects ADD COLUMN last_operated_at INTEGER;
     UPDATE projects SET last_operated_at = updated_at;
   `),
   // M51: 本地资源收藏星标（可空时间戳，默认 NULL=未收藏）。
   // 属于用户库内筛选状态，不改 updated_at、不生成修订、不写入 .canvaslib 资产包。
-  (database) => database.exec(
-    `
+  (database) =>
+    database.exec(
+      `
       ALTER TABLE library_resources ADD COLUMN favorite_at INTEGER;
       CREATE INDEX IF NOT EXISTS idx_library_resources_favorite ON library_resources(archived_at, favorite_at);
     `
-  ),
+    ),
   // M52: keep deleted default library categories from being seeded again.
-  (database) => database.exec(`
+  (database) =>
+    database.exec(`
     CREATE TABLE library_deleted_default_categories (category_id TEXT PRIMARY KEY NOT NULL);
   `),
-  // M53: local stage drafts. Creation grants neither model access nor official write rights.
-  (database) => database.exec(`
+  // M53: immutable media evidence, owned by the external task, never by a live node.
+  (database) =>
+    database.exec(`
+    CREATE TABLE external_run_evidence (
+      task_id TEXT PRIMARY KEY REFERENCES external_runs(id) ON DELETE CASCADE,
+      project_id TEXT NOT NULL, sealed_at INTEGER NOT NULL, version INTEGER NOT NULL
+    );
+    CREATE TABLE external_run_artifacts (
+      task_id TEXT NOT NULL REFERENCES external_run_evidence(task_id) ON DELETE CASCADE,
+      node_id TEXT NOT NULL, port_id TEXT NOT NULL, ordinal INTEGER NOT NULL,
+      run_id TEXT NOT NULL, kind TEXT NOT NULL, media_id TEXT NOT NULL, digest TEXT,
+      PRIMARY KEY(task_id,node_id,port_id,ordinal)
+    );
+  `),
+  // M54: local stage drafts. Creation grants neither model access nor official write rights.
+  (database) =>
+    database.exec(`
     CREATE TABLE flow_stage_branches (
       project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE, branch_id TEXT NOT NULL,
       binding_json TEXT NOT NULL, binding_key TEXT NOT NULL, name TEXT NOT NULL,
@@ -844,8 +865,9 @@ const migrations: ReadonlyArray<(database: MigrationDatabase) => void> = [
       FOREIGN KEY(project_id,branch_id) REFERENCES flow_stage_branches(project_id,branch_id) ON DELETE CASCADE
     );
   `),
-  // M54: revision intents and recoverable adoption receipts. No model/provider dispatch.
-  (database) => database.exec(`
+  // M55: revision intents and recoverable adoption receipts. No model/provider dispatch.
+  (database) =>
+    database.exec(`
     CREATE TABLE flow_stage_revisions (
       project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
       revision_id TEXT NOT NULL, run_id TEXT NOT NULL, stage_key TEXT NOT NULL,
@@ -1051,6 +1073,43 @@ export function migrateDatabase(database: MigrationDatabase): number {
   if (currentVersion > DB_SCHEMA_VERSION) {
     throw new Error(`数据库版本 v${currentVersion} 高于当前应用支持的 v${DB_SCHEMA_VERSION}`)
   }
+  // M53 was published on main as external run evidence. The Agent Flow QA-only
+  // preview assigned the same number to stage drafts. Check the real installed
+  // version under the migration lock; never guess or mutate the preview layout.
+  function assertPublishedStageSchema(installed: number): void {
+    if (!database.prepare || installed < 53) return
+    const names = new Set(
+      (
+        database
+          .prepare(
+            "SELECT name FROM main.sqlite_schema WHERE type='table' AND name IN ('external_run_evidence','external_run_artifacts','flow_stage_branches','flow_stage_revisions')"
+          )
+          .all() as Array<{ name: string }>
+      ).map((row) => row.name)
+    )
+    if (
+      !names.has('external_run_evidence') ||
+      !names.has('external_run_artifacts') ||
+      names.has('flow_stage_branches') !== installed >= 54 ||
+      names.has('flow_stage_revisions') !== installed >= 55
+    ) {
+      throw new Error('SQLite stage preview schema conflicts with the published M53 lineage')
+    }
+  }
+  if (database.prepare && currentVersion === DB_SCHEMA_VERSION) {
+    database.exec('BEGIN IMMEDIATE')
+    try {
+      assertPublishedStageSchema(Number(database.pragma('user_version', { simple: true })))
+      database.exec('COMMIT')
+    } catch (error) {
+      try {
+        database.exec('ROLLBACK')
+      } catch {
+        /* no transaction remains */
+      }
+      throw error
+    }
+  }
   let lastCanonical = -1
   for (let version = currentVersion + 1; version <= DB_SCHEMA_VERSION; version += 1) {
     database.exec('BEGIN IMMEDIATE')
@@ -1058,6 +1117,7 @@ export function migrateDatabase(database: MigrationDatabase): number {
       const installed = Number(database.pragma('user_version', { simple: true }) ?? 0)
       if (!Number.isInteger(installed) || installed < 0 || installed > DB_SCHEMA_VERSION)
         throw new Error('SQLite migration version changed unexpectedly')
+      assertPublishedStageSchema(installed)
       if (installed >= version) {
         database.exec('COMMIT')
         continue

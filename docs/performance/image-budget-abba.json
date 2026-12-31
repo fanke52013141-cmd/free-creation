@@ -1,0 +1,1479 @@
+{
+  "environment": "Windows Electron QA owner isolated profiles. Cold is initial navigation after graph seeding. Warm is repeat motion in same session. Private samples every 250 ms. Concurrent repository QA.",
+  "summary": [
+    {
+      "count": 200,
+      "cache": "cold",
+      "name": "control",
+      "n": 4,
+      "requests": 12,
+      "peakMiB": 393.96,
+      "gpuMiB": 676.82,
+      "p95": 16.8,
+      "p99": 16.85,
+      "broken": 0
+    },
+    {
+      "count": 200,
+      "cache": "cold",
+      "name": "check",
+      "n": 4,
+      "requests": 2,
+      "peakMiB": 379.19,
+      "gpuMiB": 784.69,
+      "p95": 16.8,
+      "p99": 16.8,
+      "broken": 0
+    },
+    {
+      "count": 200,
+      "cache": "warm",
+      "name": "control",
+      "n": 4,
+      "requests": 24,
+      "peakMiB": 366.85,
+      "gpuMiB": 810.74,
+      "p95": 16.8,
+      "p99": 16.85,
+      "broken": 0
+    },
+    {
+      "count": 200,
+      "cache": "warm",
+      "name": "check",
+      "n": 4,
+      "requests": 2,
+      "peakMiB": 298.82,
+      "gpuMiB": 856.8,
+      "p95": 16.8,
+      "p99": 16.9,
+      "broken": 0
+    },
+    {
+      "count": 500,
+      "cache": "cold",
+      "name": "control",
+      "n": 4,
+      "requests": 12,
+      "peakMiB": 377.02,
+      "gpuMiB": 674.81,
+      "p95": 16.8,
+      "p99": 16.9,
+      "broken": 0
+    },
+    {
+      "count": 500,
+      "cache": "cold",
+      "name": "check",
+      "n": 4,
+      "requests": 2,
+      "peakMiB": 380.45,
+      "gpuMiB": 787.4,
+      "p95": 16.8,
+      "p99": 16.9,
+      "broken": 0
+    },
+    {
+      "count": 500,
+      "cache": "warm",
+      "name": "control",
+      "n": 4,
+      "requests": 20,
+      "peakMiB": 317.86,
+      "gpuMiB": 826.31,
+      "p95": 16.8,
+      "p99": 16.9,
+      "broken": 0
+    },
+    {
+      "count": 500,
+      "cache": "warm",
+      "name": "check",
+      "n": 4,
+      "requests": 2,
+      "peakMiB": 312.74,
+      "gpuMiB": 825.54,
+      "p95": 16.85,
+      "p99": 16.9,
+      "broken": 0
+    }
+  ],
+  "rows": [
+    {
+      "arm": "control",
+      "count": 200,
+      "cache": "cold",
+      "start": {
+        "screenWidth": 315,
+        "mounted": 36,
+        "visible": 12,
+        "broken": 0,
+        "original": 0,
+        "controlled": 0,
+        "maxWidth": 680,
+        "privateKiB": 398772
+      },
+      "detail": {
+        "screenWidth": 1259,
+        "mounted": 36,
+        "visible": 1,
+        "broken": 0,
+        "original": 36,
+        "controlled": 0,
+        "maxWidth": 3840,
+        "privateKiB": 315020
+      },
+      "back": {
+        "screenWidth": 169,
+        "mounted": 56,
+        "visible": 24,
+        "broken": 0,
+        "original": 0,
+        "controlled": 0,
+        "maxWidth": 680,
+        "privateKiB": 315820
+      },
+      "requests": 12,
+      "motion": {
+        "samples": 1799,
+        "p95": 16.800000000000182,
+        "p99": 16.80000000000291
+      },
+      "peakPrivateKiB": 402892,
+      "peakGpuKiB": 692104
+    },
+    {
+      "arm": "control",
+      "count": 200,
+      "cache": "warm",
+      "start": {
+        "screenWidth": 169,
+        "mounted": 56,
+        "visible": 24,
+        "broken": 0,
+        "original": 0,
+        "controlled": 0,
+        "maxWidth": 680,
+        "privateKiB": 315412
+      },
+      "detail": {
+        "screenWidth": 872,
+        "mounted": 40,
+        "visible": 2,
+        "broken": 0,
+        "original": 40,
+        "controlled": 0,
+        "maxWidth": 3840,
+        "privateKiB": 294588
+      },
+      "back": {
+        "screenWidth": 117,
+        "mounted": 72,
+        "visible": 35,
+        "broken": 0,
+        "original": 0,
+        "controlled": 0,
+        "maxWidth": 680,
+        "privateKiB": 294056
+      },
+      "requests": 24,
+      "motion": {
+        "samples": 1798,
+        "p95": 16.80000000000291,
+        "p99": 16.80000000000291
+      },
+      "peakPrivateKiB": 392064,
+      "peakGpuKiB": 838384
+    },
+    {
+      "arm": "check",
+      "count": 200,
+      "cache": "cold",
+      "start": {
+        "screenWidth": 315,
+        "mounted": 36,
+        "visible": 12,
+        "broken": 0,
+        "original": 0,
+        "controlled": 36,
+        "maxWidth": 680,
+        "privateKiB": 390388
+      },
+      "detail": {
+        "screenWidth": 1259,
+        "mounted": 36,
+        "visible": 1,
+        "broken": 0,
+        "original": 1,
+        "controlled": 35,
+        "maxWidth": 3840,
+        "privateKiB": 307504
+      },
+      "back": {
+        "screenWidth": 169,
+        "mounted": 56,
+        "visible": 24,
+        "broken": 0,
+        "original": 0,
+        "controlled": 56,
+        "maxWidth": 680,
+        "privateKiB": 307928
+      },
+      "requests": 2,
+      "motion": {
+        "samples": 1799,
+        "p95": 16.800000000000182,
+        "p99": 16.80000000000291
+      },
+      "peakPrivateKiB": 390528,
+      "peakGpuKiB": 808056
+    },
+    {
+      "arm": "check",
+      "count": 200,
+      "cache": "warm",
+      "start": {
+        "screenWidth": 169,
+        "mounted": 56,
+        "visible": 24,
+        "broken": 0,
+        "original": 0,
+        "controlled": 56,
+        "maxWidth": 680,
+        "privateKiB": 308020
+      },
+      "detail": {
+        "screenWidth": 872,
+        "mounted": 40,
+        "visible": 2,
+        "broken": 0,
+        "original": 2,
+        "controlled": 38,
+        "maxWidth": 3840,
+        "privateKiB": 287724
+      },
+      "back": {
+        "screenWidth": 117,
+        "mounted": 72,
+        "visible": 35,
+        "broken": 0,
+        "original": 0,
+        "controlled": 72,
+        "maxWidth": 680,
+        "privateKiB": 289132
+      },
+      "requests": 2,
+      "motion": {
+        "samples": 1798,
+        "p95": 16.80000000000291,
+        "p99": 16.80000000000291
+      },
+      "peakPrivateKiB": 308896,
+      "peakGpuKiB": 867296
+    },
+    {
+      "arm": "check",
+      "count": 200,
+      "cache": "cold",
+      "start": {
+        "screenWidth": 315,
+        "mounted": 36,
+        "visible": 12,
+        "broken": 0,
+        "original": 0,
+        "controlled": 36,
+        "maxWidth": 680,
+        "privateKiB": 386456
+      },
+      "detail": {
+        "screenWidth": 1259,
+        "mounted": 36,
+        "visible": 1,
+        "broken": 0,
+        "original": 1,
+        "controlled": 35,
+        "maxWidth": 3840,
+        "privateKiB": 304084
+      },
+      "back": {
+        "screenWidth": 169,
+        "mounted": 56,
+        "visible": 24,
+        "broken": 0,
+        "original": 0,
+        "controlled": 56,
+        "maxWidth": 680,
+        "privateKiB": 304760
+      },
+      "requests": 2,
+      "motion": {
+        "samples": 1798,
+        "p95": 16.799999999999272,
+        "p99": 16.80000000000291
+      },
+      "peakPrivateKiB": 386672,
+      "peakGpuKiB": 807492
+    },
+    {
+      "arm": "check",
+      "count": 200,
+      "cache": "warm",
+      "start": {
+        "screenWidth": 169,
+        "mounted": 56,
+        "visible": 24,
+        "broken": 0,
+        "original": 0,
+        "controlled": 56,
+        "maxWidth": 680,
+        "privateKiB": 304452
+      },
+      "detail": {
+        "screenWidth": 872,
+        "mounted": 40,
+        "visible": 2,
+        "broken": 0,
+        "original": 2,
+        "controlled": 38,
+        "maxWidth": 3840,
+        "privateKiB": 284856
+      },
+      "back": {
+        "screenWidth": 117,
+        "mounted": 72,
+        "visible": 35,
+        "broken": 0,
+        "original": 0,
+        "controlled": 72,
+        "maxWidth": 680,
+        "privateKiB": 287824
+      },
+      "requests": 2,
+      "motion": {
+        "samples": 1798,
+        "p95": 16.80000000000291,
+        "p99": 16.89999999999418
+      },
+      "peakPrivateKiB": 306068,
+      "peakGpuKiB": 887440
+    },
+    {
+      "arm": "control",
+      "count": 200,
+      "cache": "cold",
+      "start": {
+        "screenWidth": 315,
+        "mounted": 36,
+        "visible": 12,
+        "broken": 0,
+        "original": 0,
+        "controlled": 0,
+        "maxWidth": 680,
+        "privateKiB": 398260
+      },
+      "detail": {
+        "screenWidth": 1259,
+        "mounted": 36,
+        "visible": 1,
+        "broken": 0,
+        "original": 36,
+        "controlled": 0,
+        "maxWidth": 3840,
+        "privateKiB": 314852
+      },
+      "back": {
+        "screenWidth": 169,
+        "mounted": 56,
+        "visible": 24,
+        "broken": 0,
+        "original": 0,
+        "controlled": 0,
+        "maxWidth": 680,
+        "privateKiB": 314888
+      },
+      "requests": 12,
+      "motion": {
+        "samples": 1798,
+        "p95": 16.800000000000182,
+        "p99": 16.899999999997817
+      },
+      "peakPrivateKiB": 402936,
+      "peakGpuKiB": 697788
+    },
+    {
+      "arm": "control",
+      "count": 200,
+      "cache": "warm",
+      "start": {
+        "screenWidth": 169,
+        "mounted": 56,
+        "visible": 24,
+        "broken": 0,
+        "original": 0,
+        "controlled": 0,
+        "maxWidth": 680,
+        "privateKiB": 314968
+      },
+      "detail": {
+        "screenWidth": 872,
+        "mounted": 40,
+        "visible": 2,
+        "broken": 0,
+        "original": 40,
+        "controlled": 0,
+        "maxWidth": 3840,
+        "privateKiB": 292960
+      },
+      "back": {
+        "screenWidth": 117,
+        "mounted": 72,
+        "visible": 35,
+        "broken": 0,
+        "original": 0,
+        "controlled": 0,
+        "maxWidth": 680,
+        "privateKiB": 293456
+      },
+      "requests": 24,
+      "motion": {
+        "samples": 1798,
+        "p95": 16.80000000000291,
+        "p99": 16.80000000000291
+      },
+      "peakPrivateKiB": 423808,
+      "peakGpuKiB": 821380
+    },
+    {
+      "arm": "control",
+      "count": 200,
+      "cache": "cold",
+      "start": {
+        "screenWidth": 315,
+        "mounted": 36,
+        "visible": 12,
+        "broken": 0,
+        "original": 0,
+        "controlled": 0,
+        "maxWidth": 680,
+        "privateKiB": 399196
+      },
+      "detail": {
+        "screenWidth": 1259,
+        "mounted": 36,
+        "visible": 1,
+        "broken": 0,
+        "original": 36,
+        "controlled": 0,
+        "maxWidth": 3840,
+        "privateKiB": 315528
+      },
+      "back": {
+        "screenWidth": 169,
+        "mounted": 56,
+        "visible": 24,
+        "broken": 0,
+        "original": 0,
+        "controlled": 0,
+        "maxWidth": 680,
+        "privateKiB": 316004
+      },
+      "requests": 12,
+      "motion": {
+        "samples": 1798,
+        "p95": 16.800000000000182,
+        "p99": 16.80000000000291
+      },
+      "peakPrivateKiB": 403936,
+      "peakGpuKiB": 694028
+    },
+    {
+      "arm": "control",
+      "count": 200,
+      "cache": "warm",
+      "start": {
+        "screenWidth": 169,
+        "mounted": 56,
+        "visible": 24,
+        "broken": 0,
+        "original": 0,
+        "controlled": 0,
+        "maxWidth": 680,
+        "privateKiB": 315856
+      },
+      "detail": {
+        "screenWidth": 872,
+        "mounted": 40,
+        "visible": 2,
+        "broken": 0,
+        "original": 40,
+        "controlled": 0,
+        "maxWidth": 3840,
+        "privateKiB": 292764
+      },
+      "back": {
+        "screenWidth": 117,
+        "mounted": 72,
+        "visible": 35,
+        "broken": 0,
+        "original": 0,
+        "controlled": 0,
+        "maxWidth": 680,
+        "privateKiB": 295328
+      },
+      "requests": 24,
+      "motion": {
+        "samples": 1799,
+        "p95": 16.80000000000291,
+        "p99": 16.900000000001455
+      },
+      "peakPrivateKiB": 323436,
+      "peakGpuKiB": 822020
+    },
+    {
+      "arm": "check",
+      "count": 200,
+      "cache": "cold",
+      "start": {
+        "screenWidth": 315,
+        "mounted": 36,
+        "visible": 12,
+        "broken": 0,
+        "original": 0,
+        "controlled": 36,
+        "maxWidth": 680,
+        "privateKiB": 387192
+      },
+      "detail": {
+        "screenWidth": 1259,
+        "mounted": 36,
+        "visible": 1,
+        "broken": 0,
+        "original": 1,
+        "controlled": 35,
+        "maxWidth": 3840,
+        "privateKiB": 304180
+      },
+      "back": {
+        "screenWidth": 169,
+        "mounted": 56,
+        "visible": 24,
+        "broken": 0,
+        "original": 0,
+        "controlled": 56,
+        "maxWidth": 680,
+        "privateKiB": 304536
+      },
+      "requests": 2,
+      "motion": {
+        "samples": 1799,
+        "p95": 16.800000000000182,
+        "p99": 16.899999999999636
+      },
+      "peakPrivateKiB": 387192,
+      "peakGpuKiB": 719796
+    },
+    {
+      "arm": "check",
+      "count": 200,
+      "cache": "warm",
+      "start": {
+        "screenWidth": 169,
+        "mounted": 56,
+        "visible": 24,
+        "broken": 0,
+        "original": 0,
+        "controlled": 56,
+        "maxWidth": 680,
+        "privateKiB": 304192
+      },
+      "detail": {
+        "screenWidth": 872,
+        "mounted": 40,
+        "visible": 2,
+        "broken": 0,
+        "original": 2,
+        "controlled": 38,
+        "maxWidth": 3840,
+        "privateKiB": 283940
+      },
+      "back": {
+        "screenWidth": 117,
+        "mounted": 72,
+        "visible": 35,
+        "broken": 0,
+        "original": 0,
+        "controlled": 72,
+        "maxWidth": 680,
+        "privateKiB": 286400
+      },
+      "requests": 2,
+      "motion": {
+        "samples": 1799,
+        "p95": 16.89999999999418,
+        "p99": 16.90000000000873
+      },
+      "peakPrivateKiB": 305912,
+      "peakGpuKiB": 821656
+    },
+    {
+      "arm": "check",
+      "count": 200,
+      "cache": "cold",
+      "start": {
+        "screenWidth": 315,
+        "mounted": 36,
+        "visible": 12,
+        "broken": 0,
+        "original": 0,
+        "controlled": 36,
+        "maxWidth": 680,
+        "privateKiB": 389268
+      },
+      "detail": {
+        "screenWidth": 1259,
+        "mounted": 36,
+        "visible": 1,
+        "broken": 0,
+        "original": 1,
+        "controlled": 35,
+        "maxWidth": 3840,
+        "privateKiB": 305000
+      },
+      "back": {
+        "screenWidth": 169,
+        "mounted": 56,
+        "visible": 24,
+        "broken": 0,
+        "original": 0,
+        "controlled": 56,
+        "maxWidth": 680,
+        "privateKiB": 305348
+      },
+      "requests": 2,
+      "motion": {
+        "samples": 1799,
+        "p95": 16.800000000000182,
+        "p99": 16.80000000000291
+      },
+      "peakPrivateKiB": 389384,
+      "peakGpuKiB": 799552
+    },
+    {
+      "arm": "check",
+      "count": 200,
+      "cache": "warm",
+      "start": {
+        "screenWidth": 169,
+        "mounted": 56,
+        "visible": 24,
+        "broken": 0,
+        "original": 0,
+        "controlled": 56,
+        "maxWidth": 680,
+        "privateKiB": 305116
+      },
+      "detail": {
+        "screenWidth": 872,
+        "mounted": 40,
+        "visible": 2,
+        "broken": 0,
+        "original": 2,
+        "controlled": 38,
+        "maxWidth": 3840,
+        "privateKiB": 286092
+      },
+      "back": {
+        "screenWidth": 117,
+        "mounted": 72,
+        "visible": 35,
+        "broken": 0,
+        "original": 0,
+        "controlled": 72,
+        "maxWidth": 680,
+        "privateKiB": 289688
+      },
+      "requests": 2,
+      "motion": {
+        "samples": 1799,
+        "p95": 16.80000000000291,
+        "p99": 16.900000000001455
+      },
+      "peakPrivateKiB": 305500,
+      "peakGpuKiB": 887684
+    },
+    {
+      "arm": "control",
+      "count": 200,
+      "cache": "cold",
+      "start": {
+        "screenWidth": 315,
+        "mounted": 36,
+        "visible": 12,
+        "broken": 0,
+        "original": 0,
+        "controlled": 0,
+        "maxWidth": 680,
+        "privateKiB": 399400
+      },
+      "detail": {
+        "screenWidth": 1259,
+        "mounted": 36,
+        "visible": 1,
+        "broken": 0,
+        "original": 36,
+        "controlled": 0,
+        "maxWidth": 3840,
+        "privateKiB": 315216
+      },
+      "back": {
+        "screenWidth": 169,
+        "mounted": 56,
+        "visible": 24,
+        "broken": 0,
+        "original": 0,
+        "controlled": 0,
+        "maxWidth": 680,
+        "privateKiB": 315212
+      },
+      "requests": 12,
+      "motion": {
+        "samples": 1799,
+        "p95": 16.80000000000109,
+        "p99": 16.900000000000546
+      },
+      "peakPrivateKiB": 403892,
+      "peakGpuKiB": 681780
+    },
+    {
+      "arm": "control",
+      "count": 200,
+      "cache": "warm",
+      "start": {
+        "screenWidth": 169,
+        "mounted": 56,
+        "visible": 24,
+        "broken": 0,
+        "original": 0,
+        "controlled": 0,
+        "maxWidth": 680,
+        "privateKiB": 315212
+      },
+      "detail": {
+        "screenWidth": 872,
+        "mounted": 40,
+        "visible": 2,
+        "broken": 0,
+        "original": 40,
+        "controlled": 0,
+        "maxWidth": 3840,
+        "privateKiB": 290976
+      },
+      "back": {
+        "screenWidth": 117,
+        "mounted": 72,
+        "visible": 35,
+        "broken": 0,
+        "original": 0,
+        "controlled": 0,
+        "maxWidth": 680,
+        "privateKiB": 293188
+      },
+      "requests": 24,
+      "motion": {
+        "samples": 1798,
+        "p95": 16.80000000000291,
+        "p99": 16.900000000001455
+      },
+      "peakPrivateKiB": 359252,
+      "peakGpuKiB": 847712
+    },
+    {
+      "arm": "control",
+      "count": 500,
+      "cache": "cold",
+      "start": {
+        "screenWidth": 315,
+        "mounted": 25,
+        "visible": 12,
+        "broken": 0,
+        "original": 0,
+        "controlled": 0,
+        "maxWidth": 680,
+        "privateKiB": 388248
+      },
+      "detail": {
+        "screenWidth": 1259,
+        "mounted": 16,
+        "visible": 1,
+        "broken": 0,
+        "original": 16,
+        "controlled": 0,
+        "maxWidth": 3840,
+        "privateKiB": 316644
+      },
+      "back": {
+        "screenWidth": 169,
+        "mounted": 42,
+        "visible": 24,
+        "broken": 0,
+        "original": 0,
+        "controlled": 0,
+        "maxWidth": 680,
+        "privateKiB": 320348
+      },
+      "requests": 12,
+      "motion": {
+        "samples": 1798,
+        "p95": 16.80000000000109,
+        "p99": 16.899999999999636
+      },
+      "peakPrivateKiB": 389016,
+      "peakGpuKiB": 682864
+    },
+    {
+      "arm": "control",
+      "count": 500,
+      "cache": "warm",
+      "start": {
+        "screenWidth": 169,
+        "mounted": 42,
+        "visible": 24,
+        "broken": 0,
+        "original": 0,
+        "controlled": 0,
+        "maxWidth": 680,
+        "privateKiB": 320412
+      },
+      "detail": {
+        "screenWidth": 872,
+        "mounted": 20,
+        "visible": 2,
+        "broken": 0,
+        "original": 20,
+        "controlled": 0,
+        "maxWidth": 3840,
+        "privateKiB": 298652
+      },
+      "back": {
+        "screenWidth": 117,
+        "mounted": 63,
+        "visible": 35,
+        "broken": 0,
+        "original": 0,
+        "controlled": 0,
+        "maxWidth": 680,
+        "privateKiB": 299624
+      },
+      "requests": 20,
+      "motion": {
+        "samples": 1798,
+        "p95": 16.80000000000291,
+        "p99": 17
+      },
+      "peakPrivateKiB": 320504,
+      "peakGpuKiB": 843276
+    },
+    {
+      "arm": "check",
+      "count": 500,
+      "cache": "cold",
+      "start": {
+        "screenWidth": 315,
+        "mounted": 25,
+        "visible": 12,
+        "broken": 0,
+        "original": 0,
+        "controlled": 25,
+        "maxWidth": 680,
+        "privateKiB": 384468
+      },
+      "detail": {
+        "screenWidth": 1259,
+        "mounted": 16,
+        "visible": 1,
+        "broken": 0,
+        "original": 1,
+        "controlled": 15,
+        "maxWidth": 3840,
+        "privateKiB": 318584
+      },
+      "back": {
+        "screenWidth": 169,
+        "mounted": 42,
+        "visible": 24,
+        "broken": 0,
+        "original": 0,
+        "controlled": 42,
+        "maxWidth": 680,
+        "privateKiB": 321092
+      },
+      "requests": 2,
+      "motion": {
+        "samples": 1799,
+        "p95": 16.80000000000109,
+        "p99": 16.899999999999636
+      },
+      "peakPrivateKiB": 384976,
+      "peakGpuKiB": 821200
+    },
+    {
+      "arm": "check",
+      "count": 500,
+      "cache": "warm",
+      "start": {
+        "screenWidth": 169,
+        "mounted": 42,
+        "visible": 24,
+        "broken": 0,
+        "original": 0,
+        "controlled": 42,
+        "maxWidth": 680,
+        "privateKiB": 321012
+      },
+      "detail": {
+        "screenWidth": 872,
+        "mounted": 20,
+        "visible": 2,
+        "broken": 0,
+        "original": 2,
+        "controlled": 18,
+        "maxWidth": 3840,
+        "privateKiB": 290488
+      },
+      "back": {
+        "screenWidth": 117,
+        "mounted": 63,
+        "visible": 35,
+        "broken": 0,
+        "original": 0,
+        "controlled": 63,
+        "maxWidth": 680,
+        "privateKiB": 292512
+      },
+      "requests": 2,
+      "motion": {
+        "samples": 1799,
+        "p95": 16.80000000000291,
+        "p99": 16.900000000001455
+      },
+      "peakPrivateKiB": 321120,
+      "peakGpuKiB": 836380
+    },
+    {
+      "arm": "check",
+      "count": 500,
+      "cache": "cold",
+      "start": {
+        "screenWidth": 315,
+        "mounted": 25,
+        "visible": 12,
+        "broken": 0,
+        "original": 0,
+        "controlled": 25,
+        "maxWidth": 680,
+        "privateKiB": 389868
+      },
+      "detail": {
+        "screenWidth": 1259,
+        "mounted": 16,
+        "visible": 1,
+        "broken": 0,
+        "original": 1,
+        "controlled": 15,
+        "maxWidth": 3840,
+        "privateKiB": 322972
+      },
+      "back": {
+        "screenWidth": 169,
+        "mounted": 42,
+        "visible": 24,
+        "broken": 0,
+        "original": 0,
+        "controlled": 42,
+        "maxWidth": 680,
+        "privateKiB": 322952
+      },
+      "requests": 2,
+      "motion": {
+        "samples": 1799,
+        "p95": 16.80000000000291,
+        "p99": 16.900000000001455
+      },
+      "peakPrivateKiB": 389972,
+      "peakGpuKiB": 798292
+    },
+    {
+      "arm": "check",
+      "count": 500,
+      "cache": "warm",
+      "start": {
+        "screenWidth": 169,
+        "mounted": 42,
+        "visible": 24,
+        "broken": 0,
+        "original": 0,
+        "controlled": 42,
+        "maxWidth": 680,
+        "privateKiB": 322936
+      },
+      "detail": {
+        "screenWidth": 872,
+        "mounted": 20,
+        "visible": 2,
+        "broken": 0,
+        "original": 2,
+        "controlled": 18,
+        "maxWidth": 3840,
+        "privateKiB": 295212
+      },
+      "back": {
+        "screenWidth": 117,
+        "mounted": 63,
+        "visible": 35,
+        "broken": 0,
+        "original": 0,
+        "controlled": 63,
+        "maxWidth": 680,
+        "privateKiB": 298240
+      },
+      "requests": 2,
+      "motion": {
+        "samples": 1798,
+        "p95": 16.80000000000291,
+        "p99": 16.89999999999418
+      },
+      "peakPrivateKiB": 322976,
+      "peakGpuKiB": 850792
+    },
+    {
+      "arm": "control",
+      "count": 500,
+      "cache": "cold",
+      "start": {
+        "screenWidth": 315,
+        "mounted": 25,
+        "visible": 12,
+        "broken": 0,
+        "original": 0,
+        "controlled": 0,
+        "maxWidth": 680,
+        "privateKiB": 381772
+      },
+      "detail": {
+        "screenWidth": 1259,
+        "mounted": 16,
+        "visible": 1,
+        "broken": 0,
+        "original": 16,
+        "controlled": 0,
+        "maxWidth": 3840,
+        "privateKiB": 310984
+      },
+      "back": {
+        "screenWidth": 169,
+        "mounted": 42,
+        "visible": 24,
+        "broken": 0,
+        "original": 0,
+        "controlled": 0,
+        "maxWidth": 680,
+        "privateKiB": 313548
+      },
+      "requests": 12,
+      "motion": {
+        "samples": 1799,
+        "p95": 16.80000000000291,
+        "p99": 16.900000000001455
+      },
+      "peakPrivateKiB": 382192,
+      "peakGpuKiB": 691688
+    },
+    {
+      "arm": "control",
+      "count": 500,
+      "cache": "warm",
+      "start": {
+        "screenWidth": 169,
+        "mounted": 42,
+        "visible": 24,
+        "broken": 0,
+        "original": 0,
+        "controlled": 0,
+        "maxWidth": 680,
+        "privateKiB": 313420
+      },
+      "detail": {
+        "screenWidth": 872,
+        "mounted": 20,
+        "visible": 2,
+        "broken": 0,
+        "original": 20,
+        "controlled": 0,
+        "maxWidth": 3840,
+        "privateKiB": 287320
+      },
+      "back": {
+        "screenWidth": 117,
+        "mounted": 63,
+        "visible": 35,
+        "broken": 0,
+        "original": 0,
+        "controlled": 0,
+        "maxWidth": 680,
+        "privateKiB": 292896
+      },
+      "requests": 20,
+      "motion": {
+        "samples": 1798,
+        "p95": 16.80000000000291,
+        "p99": 16.900000000001455
+      },
+      "peakPrivateKiB": 323492,
+      "peakGpuKiB": 816204
+    },
+    {
+      "arm": "control",
+      "count": 500,
+      "cache": "cold",
+      "start": {
+        "screenWidth": 315,
+        "mounted": 25,
+        "visible": 12,
+        "broken": 0,
+        "original": 0,
+        "controlled": 0,
+        "maxWidth": 680,
+        "privateKiB": 384788
+      },
+      "detail": {
+        "screenWidth": 1259,
+        "mounted": 16,
+        "visible": 1,
+        "broken": 0,
+        "original": 16,
+        "controlled": 0,
+        "maxWidth": 3840,
+        "privateKiB": 314776
+      },
+      "back": {
+        "screenWidth": 169,
+        "mounted": 42,
+        "visible": 24,
+        "broken": 0,
+        "original": 0,
+        "controlled": 0,
+        "maxWidth": 680,
+        "privateKiB": 317096
+      },
+      "requests": 12,
+      "motion": {
+        "samples": 1799,
+        "p95": 16.80000000000109,
+        "p99": 16.900000000001455
+      },
+      "peakPrivateKiB": 384868,
+      "peakGpuKiB": 690320
+    },
+    {
+      "arm": "control",
+      "count": 500,
+      "cache": "warm",
+      "start": {
+        "screenWidth": 169,
+        "mounted": 42,
+        "visible": 24,
+        "broken": 0,
+        "original": 0,
+        "controlled": 0,
+        "maxWidth": 680,
+        "privateKiB": 317096
+      },
+      "detail": {
+        "screenWidth": 872,
+        "mounted": 20,
+        "visible": 2,
+        "broken": 0,
+        "original": 20,
+        "controlled": 0,
+        "maxWidth": 3840,
+        "privateKiB": 295464
+      },
+      "back": {
+        "screenWidth": 117,
+        "mounted": 63,
+        "visible": 35,
+        "broken": 0,
+        "original": 0,
+        "controlled": 0,
+        "maxWidth": 680,
+        "privateKiB": 297468
+      },
+      "requests": 20,
+      "motion": {
+        "samples": 1799,
+        "p95": 16.80000000000291,
+        "p99": 16.900000000001455
+      },
+      "peakPrivateKiB": 327488,
+      "peakGpuKiB": 849008
+    },
+    {
+      "arm": "check",
+      "count": 500,
+      "cache": "cold",
+      "start": {
+        "screenWidth": 315,
+        "mounted": 25,
+        "visible": 12,
+        "broken": 0,
+        "original": 0,
+        "controlled": 25,
+        "maxWidth": 680,
+        "privateKiB": 390596
+      },
+      "detail": {
+        "screenWidth": 1259,
+        "mounted": 16,
+        "visible": 1,
+        "broken": 0,
+        "original": 1,
+        "controlled": 15,
+        "maxWidth": 3840,
+        "privateKiB": 314572
+      },
+      "back": {
+        "screenWidth": 169,
+        "mounted": 42,
+        "visible": 24,
+        "broken": 0,
+        "original": 0,
+        "controlled": 42,
+        "maxWidth": 680,
+        "privateKiB": 315368
+      },
+      "requests": 2,
+      "motion": {
+        "samples": 1799,
+        "p95": 16.80000000000109,
+        "p99": 16.899999999999636
+      },
+      "peakPrivateKiB": 390796,
+      "peakGpuKiB": 814308
+    },
+    {
+      "arm": "check",
+      "count": 500,
+      "cache": "warm",
+      "start": {
+        "screenWidth": 169,
+        "mounted": 42,
+        "visible": 24,
+        "broken": 0,
+        "original": 0,
+        "controlled": 42,
+        "maxWidth": 680,
+        "privateKiB": 315456
+      },
+      "detail": {
+        "screenWidth": 872,
+        "mounted": 20,
+        "visible": 2,
+        "broken": 0,
+        "original": 2,
+        "controlled": 18,
+        "maxWidth": 3840,
+        "privateKiB": 300128
+      },
+      "back": {
+        "screenWidth": 117,
+        "mounted": 63,
+        "visible": 35,
+        "broken": 0,
+        "original": 0,
+        "controlled": 63,
+        "maxWidth": 680,
+        "privateKiB": 303964
+      },
+      "requests": 2,
+      "motion": {
+        "samples": 1799,
+        "p95": 16.89999999999418,
+        "p99": 17
+      },
+      "peakPrivateKiB": 315880,
+      "peakGpuKiB": 862304
+    },
+    {
+      "arm": "check",
+      "count": 500,
+      "cache": "cold",
+      "start": {
+        "screenWidth": 315,
+        "mounted": 25,
+        "visible": 12,
+        "broken": 0,
+        "original": 0,
+        "controlled": 25,
+        "maxWidth": 680,
+        "privateKiB": 389112
+      },
+      "detail": {
+        "screenWidth": 1259,
+        "mounted": 16,
+        "visible": 1,
+        "broken": 0,
+        "original": 1,
+        "controlled": 15,
+        "maxWidth": 3840,
+        "privateKiB": 318464
+      },
+      "back": {
+        "screenWidth": 169,
+        "mounted": 42,
+        "visible": 24,
+        "broken": 0,
+        "original": 0,
+        "controlled": 42,
+        "maxWidth": 680,
+        "privateKiB": 319500
+      },
+      "requests": 2,
+      "motion": {
+        "samples": 1798,
+        "p95": 16.80000000000291,
+        "p99": 16.900000000001455
+      },
+      "peakPrivateKiB": 389188,
+      "peakGpuKiB": 741872
+    },
+    {
+      "arm": "check",
+      "count": 500,
+      "cache": "warm",
+      "start": {
+        "screenWidth": 169,
+        "mounted": 42,
+        "visible": 24,
+        "broken": 0,
+        "original": 0,
+        "controlled": 42,
+        "maxWidth": 680,
+        "privateKiB": 319168
+      },
+      "detail": {
+        "screenWidth": 872,
+        "mounted": 20,
+        "visible": 2,
+        "broken": 0,
+        "original": 2,
+        "controlled": 18,
+        "maxWidth": 3840,
+        "privateKiB": 297248
+      },
+      "back": {
+        "screenWidth": 117,
+        "mounted": 63,
+        "visible": 35,
+        "broken": 0,
+        "original": 0,
+        "controlled": 63,
+        "maxWidth": 680,
+        "privateKiB": 298396
+      },
+      "requests": 2,
+      "motion": {
+        "samples": 1799,
+        "p95": 16.89999999999418,
+        "p99": 16.90000000000873
+      },
+      "peakPrivateKiB": 319380,
+      "peakGpuKiB": 839908
+    },
+    {
+      "arm": "control",
+      "count": 500,
+      "cache": "cold",
+      "start": {
+        "screenWidth": 315,
+        "mounted": 25,
+        "visible": 12,
+        "broken": 0,
+        "original": 0,
+        "controlled": 0,
+        "maxWidth": 680,
+        "privateKiB": 387212
+      },
+      "detail": {
+        "screenWidth": 1259,
+        "mounted": 16,
+        "visible": 1,
+        "broken": 0,
+        "original": 16,
+        "controlled": 0,
+        "maxWidth": 3840,
+        "privateKiB": 318216
+      },
+      "back": {
+        "screenWidth": 169,
+        "mounted": 42,
+        "visible": 24,
+        "broken": 0,
+        "original": 0,
+        "controlled": 0,
+        "maxWidth": 680,
+        "privateKiB": 317420
+      },
+      "requests": 12,
+      "motion": {
+        "samples": 1799,
+        "p95": 16.80000000000291,
+        "p99": 16.900000000001455
+      },
+      "peakPrivateKiB": 387276,
+      "peakGpuKiB": 698752
+    },
+    {
+      "arm": "control",
+      "count": 500,
+      "cache": "warm",
+      "start": {
+        "screenWidth": 169,
+        "mounted": 42,
+        "visible": 24,
+        "broken": 0,
+        "original": 0,
+        "controlled": 0,
+        "maxWidth": 680,
+        "privateKiB": 317368
+      },
+      "detail": {
+        "screenWidth": 872,
+        "mounted": 20,
+        "visible": 2,
+        "broken": 0,
+        "original": 20,
+        "controlled": 0,
+        "maxWidth": 3840,
+        "privateKiB": 295428
+      },
+      "back": {
+        "screenWidth": 117,
+        "mounted": 63,
+        "visible": 35,
+        "broken": 0,
+        "original": 0,
+        "controlled": 0,
+        "maxWidth": 680,
+        "privateKiB": 297992
+      },
+      "requests": 20,
+      "motion": {
+        "samples": 1798,
+        "p95": 16.80000000000291,
+        "p99": 16.900000000001455
+      },
+      "peakPrivateKiB": 360560,
+      "peakGpuKiB": 863780
+    }
+  ]
+}

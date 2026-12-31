@@ -1,6 +1,6 @@
 .modal-shell.image-edit-workbench[data-size='xl'] {
-  width: 1152px;
-  height: min(680px, calc(100dvh - 48px));
+  width: 1320px;
+  height: min(800px, calc(100dvh - 48px));
 }
 
 .image-edit-workbench .modal-shell-title-icon {
@@ -8,18 +8,22 @@
 }
 
 .image-edit-workbench-body {
+  display: flex;
+  flex-direction: column;
   flex: 1;
   min-width: 0;
   min-height: 0;
-  overflow: auto;
+  overflow: clip;
   padding: 14px;
 }
 
 .image-edit-settings-workbench {
   display: grid;
+  flex: 1;
   grid-template-columns: minmax(0, 1.9fr) minmax(310px, 1fr);
+  grid-template-rows: minmax(0, 1fr);
   gap: 12px;
-  min-height: 100%;
+  min-height: 0;
 }
 
 .image-edit-stage,
@@ -39,12 +43,23 @@
 }
 
 .image-edit-settings-workbench .image-edit-stage {
+  min-height: 0;
   background: var(--sunk);
+}
+
+.image-edit-settings-workbench .image-edit-sidebar {
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.image-edit-settings-workbench .image-edit-sidebar > * {
+  flex-shrink: 0;
 }
 
 .image-edit-settings-workbench .image-edit-preview {
   flex: 1 1 0;
-  min-height: 290px;
+  min-height: 0;
 }
 
 .image-edit-settings-workbench .image-edit-preview > img {
@@ -152,6 +167,21 @@
   font-size: 11px;
 }
 
+.image-edit-instruction-field {
+  display: grid;
+  gap: 9px;
+  min-width: 0;
+}
+
+.image-edit-settings-workbench .image-edit-generation-panel {
+  flex-grow: 1;
+}
+
+.image-edit-settings-workbench .image-edit-instruction-field {
+  margin-top: auto;
+  padding-top: 12px;
+}
+
 .image-edit-settings-workbench .image-edit-size-control {
   padding-top: 8px;
   border-top: 1px solid var(--line);
@@ -219,11 +249,6 @@
   pointer-events: none;
 }
 
-.image-edit-compare-label.end {
-  right: 8px;
-  left: auto;
-}
-
 .image-edit-compare-line {
   position: absolute;
   inset-block: 0;
@@ -268,11 +293,7 @@
 
 @media (max-width: 760px) {
   .image-edit-settings-workbench {
-    display: flex;
-    flex-direction: column;
-  }
-
-  .image-edit-settings-workbench .image-edit-preview {
-    min-height: min(38vh, 320px);
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1.15fr) minmax(0, 1fr);
   }
 }

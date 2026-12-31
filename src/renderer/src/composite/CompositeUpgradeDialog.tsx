@@ -1,4 +1,3 @@
-import { rollbackOwnedBinding } from './rollback-binding'
 import { useSaveCoordinator } from '../stores/save-coordinator'
 import { useEffect, useMemo, useState } from 'react'
 import type { Editor, TLShapeId } from 'tldraw'
@@ -12,8 +11,7 @@ import { deriveGraph } from '../canvas/graph'
 import type { CompositeVersionRecord } from '@shared/composite/types'
 import { readCompositeInstanceManifest } from '@shared/composite/outputs'
 import {
-  isCompositeBindingBusy,
-  planCompositeInstanceBinding
+  isCompositeBindingBusy
 } from '@shared/composite/instance-binding'
 import { ensureCanvasSaved } from '../canvas/flow-asset-actions'
 import type { NodeCardShape } from '../canvas/NodeCardShape'
@@ -257,33 +255,25 @@ export function CompositeUpgradeDialog({
       setApplyError('当前连线与目标版本不兼容，请重新打开升级检查。')
       return
     }
-    const mark = editor.markHistoryStoppingPoint('composite-upgrade')
-    let applied: NodeCardShape | undefined
-    let afterMark: number | undefined
     try {
-      editor.updateShape({
-        id: shapeId,
-        type: 'node-card',
-        ...planCompositeInstanceBinding(latest, next, targetRecord.contentHash)
-      } as never)
-      applied = editor.getShape<NodeCardShape>(shapeId)
-      afterMark = editor.store?.history.get()
-      await ensureCanvasSaved(projectId)
-    } catch {
-      if (afterMark === editor.store?.history.get()) {
-        editor.bailToMark(mark)
-      } else {
-        const observed = editor.getShape<NodeCardShape>(shapeId)
-        const restored = observed && applied && !isCompositeBindingBusy(observed)
-          ? rollbackOwnedBinding(latest, applied, observed) : null
-        if (!restored) {
-          setApplyError('升级保存失败；画布已被其他操作修改，未覆盖后续修改。请重新核对绑定。')
-          return
-        }
-        editor.store.put([restored])
+      const deps = useSaveCoordinator.getState().deps
+      const version = deps?.getGraphVersion?.()
+      if (!deps?.rebindComposite || version === undefined || !deps.ownsReadyEditor?.(editor)) {
+        setApplyError('当前画布不可用，请重新预检。')
+        return
       }
-      await ensureCanvasSaved(projectId).catch(() => undefined)
-      setApplyError('升级未保存，已恢复画布中的原版本。请重试。')
+      const outcome = await deps.rebindComposite(editor, shapeId, next, targetRecord.contentHash, version)
+      if (outcome.status === 'live-original-storage-failure') {
+        setApplyError('升级未保存，已恢复画布中的原版本。请重试。')
+        return
+      }
+      if (outcome.status !== 'completed') {
+        setApplyError(outcome.status === 'not-admitted' ? '画布或目标版本已变化，请重新预检。' :
+          '升级结果未确认，已保留后续画布操作，请重新核对已保存版本。')
+        return
+      }
+    } catch {
+      setApplyError('升级结果未确认，请重新核对已保存版本。')
       return
     } finally {
       setApplying(false)

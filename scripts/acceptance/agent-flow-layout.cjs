@@ -236,7 +236,7 @@ function relative(nodes) {
     receipt.outputs.canonicalLanes = canonical
     check('CLI graph.layout mode=lanes：基准坐标记录')
 
-    // ── 3. GUI 智能整理：打乱 → 点击按钮 → 与 CLI 基准 parity → 单步撤销 ──
+    // ── 3. GUI 智能整理：打乱 → 按快捷键 → 与 CLI 基准 parity → 单步撤销 ──
     const scrambleOps = nodesOf(graph).map((n, i) => ({
       action: 'node.update', nodeId: n.nodeId, x: ((i * 313) % 1100) - 300, y: ((i * 197) % 800) - 150
     }))
@@ -245,7 +245,7 @@ function relative(nodes) {
     )
     await sleep(1500) // 等外部变更 reload 到画布
     await shot(page, 'gui-before-scrambled')
-    await page.click('button[aria-label="智能整理画布"]')
+    await page.keyboard.press('Shift+Alt+F')
     await sleep(1500)
     await shot(page, 'gui-after-smart-organize')
     graph = ok2(await cli(dir, ['graph', 'get'], { projectId, limit: 100 }), 'GRAPH_GUI')
@@ -255,7 +255,7 @@ function relative(nodes) {
       if (!b || Math.abs(a.x - b.x) > 2 || Math.abs(a.y - b.y) > 2)
         throw new Error(`GUI_PARITY_DRIFT:${title}:${JSON.stringify({ canonical: a, gui: b })}`)
     }
-    check('GUI 智能整理按钮：与 CLI lanes 基准坐标一致（平移无关 parity）')
+    check('GUI 智能整理快捷键：与 CLI lanes 基准坐标一致（平移无关 parity）')
     // 单步撤销恢复打乱坐标
     await page.keyboard.press('Control+z')
     await sleep(800)

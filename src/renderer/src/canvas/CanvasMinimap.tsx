@@ -339,13 +339,13 @@ export function CanvasBottomDock({ editor }: DockProps): React.JSX.Element {
               <Icon name="zoom-out" size={16} />
             </button>
           </Tooltip>
-          <Tooltip label="智能整理（流程分层/角色泳道）Shift+Alt+F">
+          <Tooltip label="恢复缩放至 100%">
             <button
               className="dock-btn"
-              aria-label="智能整理画布"
-              onClick={() => editor && organizeCanvas(editor)}
+              aria-label="恢复缩放至 100%"
+              onClick={() => editor?.resetZoom()}
             >
-              <Icon name="auto-layout" size={16} />
+              <Icon name="zoom-actual-size" size={16} />
             </button>
           </Tooltip>
           <Tooltip label="定位画布内容">

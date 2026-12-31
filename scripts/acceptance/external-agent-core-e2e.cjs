@@ -360,6 +360,20 @@ async function main() {
       Boolean(outImg?.mediaId) && Array.isArray(outImages?.json) && outImages.json.length === 4,
       `CHAIN2_OUTPUT:${JSON.stringify(out2.structuredContent)}`
     )
+    const verifyInput = {
+      projectId, taskId: exec2.structuredContent.data.taskId,
+      targets: [{nodeId:splitNodeId,portId:'out-images',kind:'image',expected:4}]
+    }
+    const verified = await client.callTool({name:'canvas_ops_call',arguments:{operationId:'run.verify',input:verifyInput}})
+    const verifiedData = verified.structuredContent?.data
+    check(verifiedData?.complete && verifiedData.verifiedCount===4, 'VERIFY_MCP_'+JSON.stringify(verified.structuredContent))
+    const receipt=join(dataDir,'verify-input.json')
+    await writeFile(receipt,JSON.stringify({input:verifyInput}))
+    const cli = JSON.parse(require('node:child_process').execFileSync(electron,[cliPath,'run','verify','--input-file',receipt,'--data-dir',dataDir],{
+      env:{...env,ELECTRON_RUN_AS_NODE:'1'},windowsHide:true,encoding:'utf8',timeout:45000
+    }))
+    check(cli.data?.complete && JSON.stringify(cli.data.results)===JSON.stringify(verifiedData.results),'VERIFY_CLI_MISMATCH')
+    checks.push('run.verify matched all four task-bound media outputs via MCP core and CLI')
     checks.push('Chain 2 (media_import -> image -> crop -> split): BL-01 confirm + free-local execute + 4-tile output_get')
 
     // 5. 链 3：修改/删除幽灵差异框 + discard
@@ -422,6 +436,26 @@ async function main() {
     )
     checks.push('Chain 4: progressive disclosure (search -> schema -> call node.runPlan)')
 
+    // Repeat the same delivery with both remaining run modes. Old receipts must still point to the first four files.
+    const call = async (operationId, input) => {
+      const result = (await client.callTool({name:'canvas_ops_call',arguments:{operationId,input,idempotencyKey:key()}})).structuredContent
+      check(result?.status === 'completed', operationId+':'+JSON.stringify(result?.error))
+      return result.data
+    }
+    for (const mode of ['single','canvas']) {
+      const plan = await call('graph.runPlan',{projectId})
+      const next = mode==='single'
+        ? await call('node.execute',{projectId,expectedGraphVersion:plan.graphVersion,nodeIds:[splitNodeId],mode})
+        : await call('graph.execute',{projectId,expectedGraphVersion:plan.graphVersion,expectedScopeHash:plan.scopeHash})
+      const state = await call('run.wait',{projectId,taskId:next.taskId,timeoutMs:20000})
+      check(state.state==='completed',mode+':'+JSON.stringify(state))
+      const current = await call('run.verify',{...verifyInput,taskId:next.taskId})
+      check(current.complete && current.verifiedCount===4,mode+':'+JSON.stringify(current))
+      check(JSON.stringify(current.results)!==JSON.stringify(verifiedData.results),'OLD_RESULT_REUSED')
+      const old = await call('run.verify',verifyInput)
+      check(JSON.stringify(old.results)===JSON.stringify(verifiedData.results),'OLD_RECEIPT_CHANGED')
+      checks.push(mode+' verified four new files, original task retained original media IDs')
+    }
     console.log(JSON.stringify({ ok: true, checks }, null, 2))
   } finally {
     if (client) await client.close().catch(() => {})

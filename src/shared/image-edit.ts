@@ -76,6 +76,7 @@ export const MAX_IMAGE_EDIT_INSTRUCTION = 4000
 export const MAX_IMAGE_EDIT_ANNOTATION_TEXT = 500
 export const MAX_IMAGE_EDIT_MASK_STROKES = 64
 export const MAX_IMAGE_EDIT_MASK_POINTS = 512
+export const IMAGE_EDIT_MISSING_EDIT = '请填写修改说明或添加至少一个标注'
 
 export const DEFAULT_IMAGE_EDIT_CONFIG: ImageEditConfig = {
   version: 1,
@@ -263,7 +264,7 @@ export function validateImageEditConfig(config: ImageEditConfig): string | null 
     config.annotations.length === 0 &&
     !(config.mask?.enabled && config.mask.strokes.length > 0)
   )
-    return '请填写修改说明或添加至少一个标注'
+    return IMAGE_EDIT_MISSING_EDIT
   if (config.mask?.enabled && config.mask.strokes.length === 0)
     return '已启用遮罩，请至少绘制一个遮罩区域'
   if ((config.mask?.strokes.length ?? 0) > MAX_IMAGE_EDIT_MASK_STROKES)

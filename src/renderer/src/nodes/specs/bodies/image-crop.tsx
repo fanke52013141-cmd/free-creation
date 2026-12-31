@@ -1,4 +1,5 @@
 import { NodeFooterActions, NodeIdentity } from '../../../canvas/NodePresentation'
+import { useMediaDisplayUrl } from '../../../canvas/use-media-display-url'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { stopEventPropagation, useEditor } from 'tldraw'
 import type { ImageCropAspectRatio, ImageCropConfig, NormalizedPoint } from '@shared/image-crop'
@@ -11,6 +12,7 @@ import {
   validateImageCropConfig
 } from '@shared/image-crop'
 import { gatherUpstreamMedia } from '../../../canvas/graph'
+import { ImageSourceRemoveButton } from '../../../canvas/ReferenceRemoveButton'
 import { markUndoPoint } from '../../../canvas/history'
 import { mediaUrl, type NodeBodyProps, type NodeSettingsProps } from '../../registry'
 import { readNodeConfig } from '../../../canvas/node-persistence'
@@ -213,6 +215,8 @@ export function ImageCropBody({ shape, openPreview }: NodeBodyProps): React.JSX.
   const source = gatherUpstreamMedia(editor, shape.id, 'in-image', 'image')
   const config = parseImageCropConfig(readNodeConfig(shape))
   const [previewAspect, setPreviewAspect] = useState(1)
+  const resultRef = useRef<HTMLImageElement>(null)
+  const resultUrl = useMediaDisplayUrl(shape.props.mediaPath, 680, resultRef)
   const previewContainerRef = useRef<HTMLDivElement>(null)
   const [containerSize, setContainerSize] = useState<{ w: number; h: number } | null>(null)
   const inlineDrag = useRef<InlineCropDrag | null>(null)
@@ -363,7 +367,7 @@ export function ImageCropBody({ shape, openPreview }: NodeBodyProps): React.JSX.
         </div>
         <div
           ref={previewContainerRef}
-          className="crop-inline-preview"
+          className="crop-inline-preview reference-source-surface"
           data-node-interactive="media-preview"
           onPointerDown={guard.onPointerDown}
           onDoubleClick={(event) =>
@@ -444,6 +448,7 @@ export function ImageCropBody({ shape, openPreview }: NodeBodyProps): React.JSX.
               </span>
             )}
           </div>
+          <ImageSourceRemoveButton editor={editor} nodeId={shape.id} mediaId={source.mediaId} />
         </div>
         <NodeFooterActions>
           <div className="crop-inline-actions">
@@ -478,7 +483,7 @@ export function ImageCropBody({ shape, openPreview }: NodeBodyProps): React.JSX.
           )
         }
       >
-        <img src={mediaUrl(shape.props.mediaPath)} alt={shape.props.title} draggable={false} />
+        <img ref={resultRef} src={resultUrl} alt={shape.props.title} draggable={false} />
       </div>
       <div className="node-media-actions">
         <button

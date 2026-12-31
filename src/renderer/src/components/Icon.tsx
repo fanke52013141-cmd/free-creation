@@ -51,7 +51,7 @@ export type IconName =
   | 'minimap'
   | 'fit'
   | 'focus-canvas'
-  | 'auto-layout'
+  | 'zoom-actual-size'
   | 'zoom-in'
   | 'zoom-out'
   | 'reset'
@@ -410,12 +410,7 @@ const PATHS: Record<IconName, React.ReactNode> = {
       <rect x="8.5" y="8.5" width="7" height="7" rx="1.5" />
     </>
   ),
-  'auto-layout': (
-    <>
-      <path d="M3 12a9 9 0 1 0 3-6.7L3 8" />
-      <path d="M3 3v5h5" />
-    </>
-  ),
+  'zoom-actual-size': <path d="M4 9l3-2v10M4 17h6M14 9l3-2v10M14 17h6M12 10h.01M12 14h.01" />,
   // 2026-11-03 用户裁决：缩放按钮不用放大镜（太小太丑），改成干净的 − / +，16px 下清晰可辨。
   'zoom-in': <path d="M12 5v14M5 12h14" strokeWidth={2} />,
   'zoom-out': <path d="M5 12h14" strokeWidth={2} />,

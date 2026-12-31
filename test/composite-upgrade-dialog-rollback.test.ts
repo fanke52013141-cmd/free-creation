@@ -3,6 +3,7 @@ import { act, createElement } from 'react'
 import { createRoot } from 'react-dom/client'
 import { describe, expect, it, vi } from 'vitest'
 import type { CompositeManifest } from '../src/shared/composite/manifest'
+import { useSaveCoordinator } from '../src/renderer/src/stores/save-coordinator'
 import { CompositeUpgradeDialog } from '../src/renderer/src/composite/CompositeUpgradeDialog'
 
 const st = vi.hoisted(() => ({ save: vi.fn(), toast: vi.fn() }))
@@ -10,7 +11,7 @@ vi.mock('../src/renderer/src/canvas/flow-asset-actions', () => ({ ensureCanvasSa
 vi.mock('../src/renderer/src/stores/toast', () => ({ toast: st.toast }))
 
 describe('节点流升级事务期间不重新预检', () => {
-  it.each([false,true])('保存延迟失败时反转原绑定、只保存原图、保留弹窗可重试 (concurrent=%s)', async (concurrent) => {
+  it.each([false,true])('保存延迟失败时真实画布始终保留原绑定、独立编辑和可重试弹窗 (concurrent=%s)', async (concurrent) => {
     vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
     const previous: CompositeManifest = {
       schemaVersion: 1,
@@ -110,6 +111,19 @@ describe('节点流升级事务期间不重新预检', () => {
     st.save.mockReset().mockImplementation(async () => {
       synced.push(version())
     })
+    // Boundary test: the real projection host is covered separately using
+    // Editor+SQLite; this dialog must not write optimistic shapes itself.
+    const oldDeps=useSaveCoordinator.getState().deps
+    const projectedVersions: string[]=[]
+    useSaveCoordinator.getState().bind({projectId:'test',ownsReadyEditor:()=>true,getGraphVersion:()=>1,
+      hasUncommittedDocument:()=>false,save:async()=>({graphVersion:1}),onConflict:()=>{},onFailure:()=>{},
+      rebindComposite:async(_editor,_node,manifest,hash)=>{
+        projectedVersions.push(manifest.version)
+        try{await st.save()}catch{return concurrent?{status:'unknown',reason:'reply-lost'}:{status:'live-original-storage-failure'}}
+        shape={...shape,props:{...shape.props,config:JSON.stringify({capabilityId:manifest.capabilityId,version:manifest.version,contentHash:hash})},meta:{...shape.meta,compositeManifest:manifest}}
+        return {status:'completed',graphVersion:2,projection:{} as never}
+      }
+    })
     st.toast.mockReset()
     const onClose = vi.fn()
     const container = document.createElement('div')
@@ -137,8 +151,9 @@ describe('节点流升级事务期间不重新预检', () => {
         })
       })
       await act(async () => confirm().click())
-      expect(version()).toBe('2.0')
-      expect(synced).toEqual(['1.0', '2.0'])
+      expect(version()).toBe('1.0')
+      expect(projectedVersions).toEqual(['2.0'])
+      expect(synced).toEqual(['1.0', '1.0'])
       expect(preview).toHaveBeenCalledTimes(1)
       if(concurrent) {
         epoch++
@@ -147,21 +162,23 @@ describe('节点流升级事务期间不重新预检', () => {
       await act(async () => fail(new Error('isolated disk write rejection')))
       if (concurrent) {
         expect(shape).toEqual({...original,props:{...original.props,title:'并发改名'}})
-        expect(editor.store.put).toHaveBeenCalledOnce()
+        expect(editor.store.put).not.toHaveBeenCalled()
       }else expect(shape).toBe(original)
-      expect(synced).toEqual(['1.0', '2.0', '1.0'])
-      if(concurrent) expect(editor.bailToMark).not.toHaveBeenCalled()
-      else expect(editor.bailToMark).toHaveBeenCalledOnce()
+      expect(synced).toEqual(['1.0', '1.0'])
+      expect(editor.bailToMark).not.toHaveBeenCalled()
       expect(onClose).not.toHaveBeenCalled()
-      expect(document.body.textContent).toContain('升级未保存')
+      expect(document.body.textContent).toContain(concurrent?'升级结果未确认':'升级未保存')
       expect(confirm().disabled).toBe(false)
       await act(async () => confirm().click())
-      expect(synced).toEqual(['1.0', '2.0', '1.0', '2.0'])
+      expect(synced).toEqual(['1.0', '1.0', '1.0'])
+      expect(projectedVersions).toEqual(['2.0','2.0'])
+      expect(version()).toBe('2.0')
       expect(preview).toHaveBeenCalledTimes(1)
       expect(onClose).toHaveBeenCalledOnce()
     } finally {
       await act(async () => root.unmount())
       container.remove()
+      useSaveCoordinator.setState({deps:oldDeps})
       vi.unstubAllGlobals()
     }
   })

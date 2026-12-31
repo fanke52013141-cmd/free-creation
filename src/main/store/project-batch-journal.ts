@@ -2,6 +2,7 @@ import {
   closeSync,
   existsSync,
   fsyncSync,
+  lstatSync,
   openSync,
   readFileSync,
   renameSync,
@@ -84,6 +85,22 @@ export function pendingBatch(id: string, path: string): BatchJournal | null {
   return committed ? null : entry
 }
 
+/** A pre-promotion failure can leave both verified snapshots untouched. Keep
+ * their exact original bytes (including legacy indentation) when their parsed
+ * contents already match this validated journal. Never skip a symlink,
+ * corrupt file, or different semantic snapshot. Flush before removing journal. */
+function restoreSnapshot(path: string, data: ProjectFile): void {
+  let matches = false
+  try {
+    const stat = lstatSync(path)
+    matches = stat.isFile() && !stat.isSymbolicLink() &&
+      JSON.stringify(JSON.parse(readFileSync(path, 'utf-8'))) === JSON.stringify(data)
+  } catch { /* replacement below handles missing/corrupt snapshots */ }
+  if (!matches) { replace(path, data); return }
+  const fd = openSync(path, 'r+')
+  try { fsyncSync(fd) } finally { closeSync(fd) }
+}
+
 /** Idempotent across failure of either copy. Only the holder of the project's
  * write lock may change these files. Markers are removed last.
  */
@@ -92,8 +109,8 @@ export function resolveBatch(id: string, path: string): void {
   if (!existsSync(journal)) return
   const entry = pendingBatch(id, path)
   if (entry) {
-    replace(path + '.bak', entry.backup)
-    replace(path, entry.original)
+    restoreSnapshot(path + '.bak', entry.backup)
+    restoreSnapshot(path, entry.original)
   }
   unlinkSync(journal)
 }

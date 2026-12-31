@@ -11,6 +11,8 @@ import {
   assertImageOutput,
   boundedBytes,
   decodeImageDataUrl,
+  fitImageToFrame,
+  type ImageFrame,
   verifiedImage,
   assertImageResultTaskIds,
   extractFirstImageValue,
@@ -29,7 +31,7 @@ import { join } from 'node:path'
 import log from 'electron-log/main'
 import type { ImageEditInput, ImageGenerateInput } from '../../shared/contracts'
 import { IMAGE_EDIT_SIZES } from '../../shared/image-edit'
-import { imageCapabilitiesFor, imageCapabilityIssues, type ImageCapabilities } from '../../shared/image-capabilities'
+import { closestImageAspectRatio, imageCapabilitiesFor, imageCapabilityIssues, type ImageAspectRatio, type ImageCapabilities } from '../../shared/image-capabilities'
 import type { MediaAsset, ProviderConfig } from '../../shared/types'
 import { describeUpstreamHttpError } from '../../shared/upstream-error'
 import { readMediaBuffer, saveBufferAsset } from '../store/media.repo'
@@ -53,6 +55,12 @@ const imageFetch: typeof globalThis.fetch = (input, init) =>
 
 const deadlineSignal = (ms: number, signal?: AbortSignal): AbortSignal =>
   signal ? AbortSignal.any([signal, AbortSignal.timeout(ms)]) : AbortSignal.timeout(ms)
+
+interface ImageEditFraming {
+  sourceFrame: ImageFrame
+  ratio?: ImageAspectRatio
+  prompt: string
+}
 
 /** 读取图库原始文件；图生图输入始终引用本地媒体，主进程负责按驱动转换格式。 */
 async function readReferenceMedia(mediaId: string): Promise<{ buf: Buffer; mime: string }> {
@@ -236,7 +244,8 @@ async function generateImageWithReference(
   maskImage?: Buffer,
   capabilities?: ImageCapabilities,
   diagnostics?: GatewayDiagnosticsContext,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  sourceFrame?: ImageFrame
 ): Promise<MediaAsset> {
   const prompt = input.prompt.trim()
   // P 图的存量配置里 size 可能存的是比例串（旧版把画幅镜像进 size），同步接口只接受像素尺寸。
@@ -286,7 +295,8 @@ async function generateImageWithReference(
     if (imageUrl) {
       return downloadImageAsAsset(input.projectId, imageUrl, prompt.slice(0, 24), {
         diagnostics,
-        signal
+        signal,
+        sourceFrame
       })
     }
     throw error
@@ -295,7 +305,9 @@ async function generateImageWithReference(
   }
   if (!images?.length) throw new GatewayError('EMPTY_RESULT', '模型未返回图片')
   const img = images[0]
-  const { buf, ext } = await verifiedImage(Buffer.from(img.uint8Array), img.mediaType)
+  const verified = await verifiedImage(Buffer.from(img.uint8Array), img.mediaType)
+  const { buf, ext } = await fitImageToFrame(verified, sourceFrame)
+  signal?.throwIfAborted()
   return saveBufferAsset(input.projectId, buf, ext, prompt.slice(0, 24))
 }
 
@@ -515,6 +527,7 @@ interface MediaDiag {
   diagnostics?: GatewayDiagnosticsContext
   taskId?: string
   signal?: AbortSignal
+  sourceFrame?: ImageFrame
 }
 
 async function downloadImageAsAsset(
@@ -532,8 +545,9 @@ async function downloadImageAsAsset(
     try {
       const verified = await decodeImageDataUrl(url)
       assertImageOutput(verified, diag?.outputFormat, diag?.gifPreset)
+      const output = await fitImageToFrame(verified, diag?.sourceFrame)
       diag?.signal?.throwIfAborted()
-      asset = await saveBufferAsset(projectId, verified.buf, verified.ext, name)
+      asset = await saveBufferAsset(projectId, output.buf, output.ext, name)
     } catch (error) {
       emitGatewayEvent('media.persist_failed', '生成结果入库失败', diag?.diagnostics, {
         ...(diag?.taskId ? { upstreamTaskId: diag.taskId } : {}),
@@ -548,9 +562,7 @@ async function downloadImageAsAsset(
     })
     return asset
   }
-  let buf: Buffer
-  let mime: string
-  let ext: string
+  let verified: Awaited<ReturnType<typeof verifiedImage>>
   try {
     const res = await imageFetch(url, {
       signal: deadlineSignal(IMAGE_DOWNLOAD_TIMEOUT_MS, diag?.signal)
@@ -564,15 +576,12 @@ async function downloadImageAsAsset(
     if (!res.ok) {
       throw new GatewayError('DOWNLOAD_FAILED', `生成图片下载失败：HTTP ${res.status}`)
     }
-    const verified = await verifiedImage(
+    verified = await verifiedImage(
       await boundedBytes(res),
       res.headers.get('content-type') ?? undefined
     )
     assertImageOutput(verified, diag?.outputFormat, diag?.gifPreset)
     diag?.signal?.throwIfAborted()
-    buf = verified.buf
-    mime = verified.mime
-    ext = verified.ext
   } catch (error) {
     emitGatewayEvent('media.download_failed', '生成结果下载失败', diag?.diagnostics, {
       ...(diag?.taskId ? { upstreamTaskId: diag.taskId } : {}),
@@ -583,14 +592,16 @@ async function downloadImageAsAsset(
   }
   emitGatewayEvent('media.download_completed', '生成结果下载完成', diag?.diagnostics, {
     ...(diag?.taskId ? { upstreamTaskId: diag.taskId } : {}),
-    attributes: { ...mediaAttributes, byteSize: buf.length, mime }
+    attributes: { ...mediaAttributes, byteSize: verified.buf.length, mime: verified.mime }
   })
   emitGatewayEvent('media.persist_started', '开始写入媒体库', diag?.diagnostics, {
     ...(diag?.taskId ? { upstreamTaskId: diag.taskId } : {}),
-    attributes: { ...mediaAttributes, mime }
+    attributes: { ...mediaAttributes, mime: verified.mime }
   })
   try {
-    const asset = await saveBufferAsset(projectId, buf, ext, name)
+    const output = await fitImageToFrame(verified, diag?.sourceFrame)
+    diag?.signal?.throwIfAborted()
+    const asset = await saveBufferAsset(projectId, output.buf, output.ext, name)
     emitGatewayEvent('media.persist_completed', '生成结果已入库', diag?.diagnostics, {
       ...(diag?.taskId ? { upstreamTaskId: diag.taskId } : {}),
       attributes: { ...mediaAttributes, mediaId: asset.id, mime: asset.mime }
@@ -658,7 +669,8 @@ async function submitToapis(
   referenceUrls: string[],
   journal?: GenerationJournal,
   diagnostics?: GatewayDiagnosticsContext,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  sourceFrame?: ImageFrame
 ): Promise<MediaAsset> {
   const base = provider.baseURL.replace(/\/+$/, '')
   signal?.throwIfAborted()
@@ -717,10 +729,11 @@ async function submitToapis(
   if (immediate)
     return downloadImageAsAsset(input.projectId, immediate, input.prompt.trim().slice(0, 24), {
       diagnostics,
-      signal
+      signal,
+      sourceFrame
     })
   if (!taskId) throw new GatewayError('EMPTY_RESULT', 'TOAPIS 未返回有效的任务 ID 或图片结果')
-  return retrieveToapisResult(provider, input, taskId, journal, diagnostics, signal, referenceUrls)
+  return retrieveToapisResult(provider, input, taskId, journal, diagnostics, signal, referenceUrls, sourceFrame)
 }
 
 async function retrieveToapisResult(
@@ -730,7 +743,8 @@ async function retrieveToapisResult(
   journal?: GenerationJournal,
   diagnostics?: GatewayDiagnosticsContext,
   signal?: AbortSignal,
-  referenceUrls: string[] = []
+  referenceUrls: string[] = [],
+  sourceFrame?: ImageFrame
 ): Promise<MediaAsset> {
   const finished = await pollToapisTask(provider, taskId, { diagnostics, taskId }, signal).catch(
     (error) => {
@@ -744,7 +758,8 @@ async function retrieveToapisResult(
   return downloadImageAsAsset(input.projectId, imageUrl, input.prompt.trim().slice(0, 24), {
     diagnostics,
     taskId,
-    signal
+    signal,
+    sourceFrame
   })
 }
 
@@ -767,7 +782,8 @@ async function generateWithImageCli(
   capabilities: ImageCapabilities,
   diagnostics?: GatewayDiagnosticsContext,
   signal?: AbortSignal,
-  editReferences?: readonly Buffer[]
+  editReferences?: readonly Buffer[],
+  framing?: ImageEditFraming
 ): Promise<MediaAsset> {
   const edit = 'sourceMediaId' in input
   const operation = edit ? 'image.edit' : 'image.generate'
@@ -786,11 +802,12 @@ async function generateWithImageCli(
   if (edit && !refCount) throw new GatewayError('INVALID_INPUT', '图片修改需要有效的原图')
   const ratio = settings.aspectRatio && settings.aspectRatio !== 'auto'
     ? settings.aspectRatio
-    : input.size && input.size !== 'auto' ? input.size : undefined
+    : input.size && input.size !== 'auto' ? input.size : framing?.ratio
+  const prompt = framing?.prompt ?? input.prompt.trim()
   if (!edit && ratio && input.size && input.size !== 'auto' && input.size !== ratio)
     throw new GatewayError('INVALID_INPUT', '图片画幅和尺寸参数不一致')
   const issues = imageCapabilityIssues(capabilities, {
-    prompt: input.prompt,
+    prompt,
     resolution: settings.resolution,
     aspectRatio: ratio,
     referenceImageCount: refCount,
@@ -845,7 +862,7 @@ async function generateWithImageCli(
       }
       const args = {
         modelId: input.modelId,
-        prompt: input.prompt.trim(),
+        prompt,
         ...(ratio ? { ratio } : {}),
         resolution: settings.resolution ?? capabilities.defaultResolution!,
         referencePaths
@@ -860,6 +877,7 @@ async function generateWithImageCli(
       const name = (vidu ? 'Vidu' : '即梦') + (edit ? '修改图片' : '生成图片')
       return await downloadImageAsAsset(input.projectId, imageUrl, name, {
         diagnostics, signal, taskId: original,
+        sourceFrame: framing?.sourceFrame,
         outputFormat: settings.outputFormat ?? (vidu && isViduImage26(input.modelId) ? 'png' : undefined),
         gifPreset: settings.gifPreset
       })
@@ -925,15 +943,19 @@ export async function generateImageEditToAsset(
   input: ImageEditInput,
   referenceImages: readonly Buffer[],
   maskImage?: Buffer,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  sourceFrame?: ImageFrame
 ): Promise<MediaAsset> {
-  return generationAdmission.run({ projectId: input.projectId, providerId: input.providerId, signal }, () => generateImageEditToAssetAfterAdmission(input, referenceImages, maskImage))
+  return generationAdmission.run({ projectId: input.projectId, providerId: input.providerId, signal }, () =>
+    generateImageEditToAssetAfterAdmission(input, referenceImages, maskImage, signal, sourceFrame))
 }
 
 async function generateImageEditToAssetAfterAdmission(
   input: ImageEditInput,
   referenceImages: readonly Buffer[],
-  maskImage?: Buffer
+  maskImage?: Buffer,
+  signal?: AbortSignal,
+  sourceFrame?: ImageFrame
 ): Promise<MediaAsset> {
   if (input.generation?.recoveryOnly)
     throw new GatewayError('TASK_OUTCOME_UNKNOWN', '原生图任务恢复不允许发起图片编辑请求')
@@ -948,8 +970,18 @@ async function generateImageEditToAssetAfterAdmission(
     hasReferences: true, outputFormat: input.config.outputFormat
   })
   if (capabilities.driver === 'relay-text-images') throw new GatewayError('INVALID_INPUT', '该连接不提供图片编辑或参考图')
+  const autoFrame = sourceFrame && (!input.size || input.size === 'auto') &&
+    (!input.config.aspectRatio || input.config.aspectRatio === 'auto') && input.config.outputFormat !== 'gif'
+    ? sourceFrame : undefined
+  const framingNote = '保留第一张原图的画幅比例、取景、主体位置和大小。按修改要求编辑所指定的内容，其余构图保持原样。'
+  const promptWithFraming = `${framingNote}\n\n${prompt}`
+  const framing: ImageEditFraming | undefined = autoFrame ? {
+    sourceFrame: autoFrame,
+    ratio: closestImageAspectRatio(capabilities.ratios, autoFrame.width / autoFrame.height),
+    prompt: Array.from(promptWithFraming).length <= 8000 ? promptWithFraming : prompt
+  } : undefined
   if (capabilities.referenceMode === 'local-path')
-    return generateWithImageCli(provider, input, capabilities, undefined, undefined, referenceImages)
+    return generateWithImageCli(provider, input, capabilities, undefined, signal, referenceImages, framing)
   if (input.config.outputFormat !== undefined || input.config.gifPreset !== undefined)
     throw new GatewayError('INVALID_INPUT', '当前图片编辑模型不支持指定输出格式')
 
@@ -958,21 +990,21 @@ async function generateImageEditToAssetAfterAdmission(
   if (capabilities.driver === 'toapis-task') {
     return withGenerationReceipt('image.edit', input, provider, async (journal) => {
       if (journal?.original?.taskId)
-        return retrieveToapisResult(provider, input, journal.original.taskId, journal)
+        return retrieveToapisResult(provider, input, journal.original.taskId, journal, undefined, signal, [], autoFrame)
       const referenceUrls: string[] = []
       for (const buf of referenceImages) {
-        referenceUrls.push(await toapisUploadReference(provider, { buf, mime: 'image/png' }))
+        referenceUrls.push(await toapisUploadReference(provider, { buf, mime: 'image/png' }, signal))
       }
       const size =
         input.config?.aspectRatio && input.config.aspectRatio !== 'auto'
           ? input.config.aspectRatio
           : input.size && input.size !== 'auto'
             ? input.size
-            : undefined
+            : framing?.ratio
 
       const body: Record<string, unknown> = {
         model: input.modelId,
-        prompt,
+        prompt: framing?.prompt ?? prompt,
         n: 1,
         response_format: 'url'
       }
@@ -984,19 +1016,19 @@ async function generateImageEditToAssetAfterAdmission(
         body.quality = 'low'
       }
       if (referenceUrls.length > 0) body.reference_images = referenceUrls
-      return submitToapis(provider, input, body, referenceUrls, journal)
+      return submitToapis(provider, input, body, referenceUrls, journal, undefined, signal, autoFrame)
     })
   }
 
   // 非 TOAPIS 通道：遮罩与画幅都要真正写进请求，否则节点上就不该出现这两个控件。
   const providerOptions: Record<string, string | number | boolean> = {}
-  if (
-    capabilities.forwardsAspectRatio &&
-    input.config?.aspectRatio &&
-    input.config.aspectRatio !== 'auto'
-  ) {
-    providerOptions.aspectRatio = input.config.aspectRatio
+  const ratio = framing?.ratio ?? input.config.aspectRatio
+  if (capabilities.forwardsAspectRatio && ratio && ratio !== 'auto') {
+    providerOptions.aspectRatio = ratio
   }
+  const pixelSize = framing && !capabilities.forwardsAspectRatio
+    ? capabilities.sizeOptions.find((option) => option.ratio === framing.ratio)?.value
+    : undefined
   const diagnostics = { projectId: input.projectId, requestId: ensureRequestId(undefined) }
   const attributes = {
     operation: 'image.edit',
@@ -1007,12 +1039,14 @@ async function generateImageEditToAssetAfterAdmission(
   emitGatewayEvent('model.request.started', '图片修改请求开始', diagnostics, { attributes })
   try {
     const asset = await generateImageWithReference(
-      input,
+      { ...input, prompt: framing?.prompt ?? prompt, size: pixelSize ?? input.size },
       referenceImages,
       Object.keys(providerOptions).length > 0 ? providerOptions : undefined,
       maskImage,
       capabilities,
-      diagnostics
+      diagnostics,
+      signal,
+      autoFrame
     )
     emitGatewayEvent('model.request.completed', '图片修改请求完成', diagnostics, {
       status: 'success',
