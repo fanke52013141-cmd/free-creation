@@ -1,0 +1,31 @@
+{
+  "schema": 1,
+  "commit": "d30b80d3e10547e8ac4387e2b03f9a4c601c2de1",
+  "tree": "b6e5dfd18a9050ea1cf45559a02c8eb6042685c5",
+  "productBlobs": {
+    "pnpm-lock.yaml": "debda60a33e3639ce2ee8bbe9c36aaf8ecfc3379",
+    "scripts/run-vitest.cjs": "a7e23adaddf52331eeb19905a595890423991707",
+    ".github/workflows/foundation-v2-windows.yml": "646a49b11fa7be865c3cd9b5184c5643e9d790ab",
+    "scripts/foundation-v2/windows-ci.ps1": "51a0ac0d9a4ea54de1c188ff235c38bdca8bbd20",
+    "scripts/acceptance/lib/e2e-transport.cjs": "b537fea4e9a32a11bc14e0b3382e19603fbdab51",
+    "test/flow-method-start.test.ts": "5f4a510edd69f0b6a3b84d46506ca39f9c1231be",
+    "src/main/store/projects.repo.ts": "4bac2d924a28e6e99569c13beb72aa9e160c72b1",
+    "src/main/store/project-batch-journal.ts": "ec27a6abae916e3b612c57c325eb4dce166ff4ff",
+    "src/main/agent-access/service.ts": "1191d55faa3c3df6e5e7216f0a5bd953fa44e5e9",
+    "src/main/agent-flow/method-package-host.ts": "d26acf276a99d372ea86732bb4b45c468814da28",
+    "src/main/agent-flow/method-package.ts": "c53052cda33e0abf6e81e0cea6f7c074166dc7af",
+    "src/main/agent-flow/method-reuse.ts": "00babdcefb1965d7e668f81a2609b52aa02301fd",
+    "src/main/agent-flow/method-target-policy.ts": "7d8873956b3f867ab947b7f0d4cd0d829eef6184",
+    "src/main/ipc/flow-method-gui.ipc.ts": "bf85b7e5476ef10b9924547d6dd263ed7a24bd8a",
+    "src/renderer/src/canvas/FlowOverviewPanel.tsx": "71eb5cce246d43a4516e31b6b4c948cca2ec93a2",
+    "src/shared/agent-flow/method-contracts.ts": "86b36f3c670ed27a8a2f6eddf5d5127bdd8fabdf"
+  },
+  "qaContentSha256": {
+    "scripts/qa-d7-method-native.cjs": "930b3edbb1f0bdb9c7fc1353c73f2635035b794f576a62b288445f02727c3c72",
+    "scripts/qa-d7-native/isolate.ps1": "7e6a03cca5cd3915da6df40a153f4fa7075d51b5dcbf9316b1a0204b64d70f32",
+    "scripts/qa-d7-native/run-safe.cjs": "de6992f8da6e725222bf003fe261a591e175d1afe8d63a1221bbda63e2bbffae",
+    "scripts/acceptance/agent-flow-method-native-seed.ts": "57a1579afcc83a2d9fd46fa4c4f4388e41cf845492647177aeb84b626a2cf027",
+    "scripts/acceptance/agent-flow-method-native.cjs": "1c512f58aefc5ec0d9391efad67047d2b946464a0c98e2bde18c864c32a5289a",
+    ".github/workflows/qa-d7-native-method.yml": "e46965f2b533193d65570463668185a64ebcacd6ae027b83276f09211c0c693b"
+  }
+}

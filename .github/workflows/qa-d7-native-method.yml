@@ -1,0 +1,78 @@
+# Isolated native verification, not a release workflow. Only an explicitly pushed QA branch.
+name: D7 source-bound Windows native method preview and journal refusal
+on:
+  push:
+    branches:
+      - 'qa/d7-native-method-valid-fixture-*'
+permissions:
+  contents: read
+concurrency:
+  group: d7-native-method-${{ github.sha }}
+  cancel-in-progress: false
+jobs:
+  verify-windows:
+    runs-on: windows-2025
+    timeout-minutes: 210
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+          ref: ${{ github.sha }}
+      - uses: pnpm/action-setup@v4
+        with:
+          run_install: false
+      - name: Prepare the standalone retry Node runtime
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Pin the standalone Node 24 executable
+        shell: pwsh
+        run: |
+          $node24 = (Get-Command node.exe -ErrorAction Stop).Source
+          $version = & $node24 --version
+          if ($LASTEXITCODE -ne 0 -or $version -notmatch '^v24\.') { throw 'NODE24_NOT_AVAILABLE' }
+          "CANVAS_V2_NODE24_PATH=$node24" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - name: Install locked QA dependencies (before egress isolation)
+        shell: pwsh
+        run: |
+          pnpm install --frozen-lockfile
+          if ($LASTEXITCODE -ne 0) { throw 'INSTALL_FAILED' }
+          pnpm exec playwright install chromium
+          if ($LASTEXITCODE -ne 0) { throw 'BROWSER_INSTALL_FAILED' }
+          node scripts/foundation-v2/windows-ci.test.cjs
+          if ($LASTEXITCODE -ne 0) { throw 'VERIFIER_SELF_TEST_FAILED' }
+      - name: Prepare verified synthetic-fixture FFmpeg / FFprobe
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $zip = Join-Path $env:RUNNER_TEMP 'ffmpeg-7.1.1.zip'
+          $folder = Join-Path $env:RUNNER_TEMP 'canvas-media-tools'
+          Invoke-WebRequest -Uri 'https://github.com/GyanD/codexffmpeg/releases/download/7.1.1/ffmpeg-7.1.1-essentials_build.zip' -OutFile $zip
+          if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne '04861D3339C5EBE38B56C19A15CF2C0CC97F5DE4FA8910E4D47E5E6404E4A2D4') {
+            throw 'CI_MEDIA_ARCHIVE_DIGEST_MISMATCH'
+          }
+          Expand-Archive -Path $zip -DestinationPath $folder
+          $bin = Join-Path $folder 'ffmpeg-7.1.1-essentials_build/bin'
+          foreach ($name in 'ffmpeg', 'ffprobe') {
+            $log = & (Join-Path $bin "$name.exe") -version
+            if ($LASTEXITCODE -ne 0 -or $log[0] -notmatch "^$name version 7\.1\.1(?:-|\s)") {
+              throw "CI_MEDIA_VERSION_MISMATCH:$name"
+            }
+          }
+          $bin | Out-File -FilePath $env:GITHUB_PATH -Encoding utf8 -Append
+      - name: D7 native method GUI, authenticated CLI/MCP and exact journal negative
+        shell: pwsh
+        run: .\scripts\qa-d7-native\isolate.ps1
+      - name: Upload only reviewed synthetic receipts and case IDs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: d7-native-method-${{ github.sha }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/foundation-v2-public-evidence/
+          if-no-files-found: warn
+          retention-days: 14
