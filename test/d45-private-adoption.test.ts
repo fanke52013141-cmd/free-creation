@@ -9,6 +9,8 @@ import { StageWorkspaceHost,stageWorkspaceFlagKey } from '../src/main/agent-flow
 import { FlowTaskStore,agentThread } from '../src/main/agent-flow/task-store'
 import type { StageRevisionConfirmation } from '../src/main/agent-flow/stage-revision-host'
 import { createHash } from 'node:crypto'
+import { existsSync } from 'node:fs'
+import { join } from 'node:path'
 import { verifyD4EntryAdoption } from './helpers/flow-revision-entry-evidence'
 import { verifyD4HistoryEntries } from './helpers/flow-revision-history-entry-evidence'
 import { materializePelican } from './helpers/pelican-qa-materialize'
@@ -31,12 +33,26 @@ import { pelicanGraph, QA_CARD } from './harness/agent-flow/stage-workspace/peli
 import { FlowGraphSchema,validateFlowGraph } from '../src/shared/agent-flow/flow-graph'
 
 const state = vi.hoisted(() => ({ db: null as Database.Database | null, root: '' }))
+function fixtureDb(): Database.Database {
+  if (!state.db) throw Error('fixture not mounted')
+  return state.db
+}
 vi.mock('../src/main/store/db', async (original) => ({
   ...(await original<typeof import('../src/main/store/db')>()),
   getDataDir: () => state.root,
-  getDb: () => {
-    if (!state.db) throw Error('fixture not mounted')
-    return state.db
+  getDb: fixtureDb,
+  // db.ts's exported settings helpers close over its module-private getDb.
+  // Keep settings and operation receipts on the same real temporary SQLite,
+  // not a second app.db/WAL handle invisible to the fixture's teardown.
+  getSetting: (key: string): string | null => {
+    const row = fixtureDb().prepare('SELECT value FROM settings WHERE key = ?').get(key) as
+      { value: string } | undefined
+    return row?.value ?? null
+  },
+  setSetting: (key: string, value: string): void => {
+    fixtureDb().prepare(
+      'INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value'
+    ).run(key, value)
   }
 }))
 beforeEach(useNodeFetchAbortSignals)
@@ -473,6 +489,13 @@ it.each(['A','afterA','afterB','afterProjection','race','history','current_gate'
     expect(restored.state).toBe('projected');expect(restored.versionId).not.toBe(req.baseVersionId);expect(restored.versionId).not.toBe(newVersion)
     expect(f.assets.read(projectId,restored.versionId!).value).toEqual({kind:'text',text:QA_CARD.proposal.role})
     expect(f.assets.read(projectId,newVersion).value).toEqual({kind:'text',text:'第二版角色：银色月亮'})
+    // Both real LocalAccessService instances used this database. Do not leak
+    // the generated key into assertion messages; no sidecar is allowed.
+    expect(f.db.prepare(
+      'SELECT count(*) FROM settings WHERE key IN (?, ?) AND length(value) > 0'
+    ).pluck().get('local-agent-data-store-id', 'local-agent-intent-key')).toBe(2)
+    for (const name of ['app.db', 'app.db-wal', 'app.db-shm'])
+      expect(existsSync(join(f.directory, name))).toBe(false)
     verifyNoNewCalls();return
   }
   // Close the real SQLite and remount a fresh host/editor from the persisted snapshot.
