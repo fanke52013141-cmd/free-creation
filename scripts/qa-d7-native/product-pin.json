@@ -1,0 +1,38 @@
+{
+  "schema": 1,
+  "commit": "a3d4894a37c084362c4381b63e26556c4cdeca7f",
+  "tree": "6d01c60688f6753dd04335fc9df76f760e82d636",
+  "productBlobs": {
+    "pnpm-lock.yaml": "debda60a33e3639ce2ee8bbe9c36aaf8ecfc3379",
+    "scripts/run-vitest.cjs": "a7e23adaddf52331eeb19905a595890423991707",
+    ".github/workflows/foundation-v2-windows.yml": "646a49b11fa7be865c3cd9b5184c5643e9d790ab",
+    "scripts/foundation-v2/windows-ci.ps1": "51a0ac0d9a4ea54de1c188ff235c38bdca8bbd20",
+    "scripts/acceptance/lib/e2e-transport.cjs": "b537fea4e9a32a11bc14e0b3382e19603fbdab51",
+    "test/flow-method-start.test.ts": "5f4a510edd69f0b6a3b84d46506ca39f9c1231be",
+    "src/main/store/projects.repo.ts": "4bac2d924a28e6e99569c13beb72aa9e160c72b1",
+    "src/main/store/project-batch-journal.ts": "ec27a6abae916e3b612c57c325eb4dce166ff4ff",
+    "src/main/agent-access/service.ts": "1191d55faa3c3df6e5e7216f0a5bd953fa44e5e9",
+    "src/main/agent-flow/method-package-host.ts": "d26acf276a99d372ea86732bb4b45c468814da28",
+    "src/main/agent-flow/method-package.ts": "c53052cda33e0abf6e81e0cea6f7c074166dc7af",
+    "src/main/agent-flow/method-reuse.ts": "00babdcefb1965d7e668f81a2609b52aa02301fd",
+    "src/main/agent-flow/method-target-policy.ts": "7d8873956b3f867ab947b7f0d4cd0d829eef6184",
+    "src/main/ipc/flow-method-gui.ipc.ts": "2cab3f3c88cd6d8d5e95a19f188939341da494b9",
+    "src/renderer/src/canvas/FlowOverviewPanel.tsx": "71eb5cce246d43a4516e31b6b4c948cca2ec93a2",
+    "src/shared/agent-flow/method-contracts.ts": "86b36f3c670ed27a8a2f6eddf5d5127bdd8fabdf",
+    "src/main/index.ts": "b0fefff75dbd606e595eaf446e19290965acad05",
+    "src/main/agent-flow/flow-renderer-trust.ts": "58c262cb0bed72c9c31f071f9bf0750b4bf56fc3",
+    "src/main/agent-flow/workspace-discussion-services.ts": "b99ae53d2b096b4cba6662ea49ac2048081de46e",
+    "src/main/ipc/flow-agents.ipc.ts": "a444e5a6d821e5dd1f24216d1874ead96d8a4160",
+    "src/main/ipc/stage-workspaces.ipc.ts": "64cf46ada7d15137dfe85860b986509f03e33ee7",
+    "src/preload/index.ts": "f410c4990520eb85fe669b50679be0fb1dcff754",
+    "src/renderer/src/canvas/FlowMethodTransfer.tsx": "069e487023e643a9333bf3ecef7db2c8736fe7a1"
+  },
+  "qaContentSha256": {
+    "scripts/qa-d7-method-native.cjs": "87a355af28d80206bc7f8d0a94f8c12b8fcc3334a2da499768cdc0e78c752d95",
+    "scripts/qa-d7-native/isolate.ps1": "9457af3f060d6aaeba1bee4474fbd13c5b3d842db05f4b63432a8f7971d07eef",
+    "scripts/qa-d7-native/run-safe.cjs": "ab91278eb566dcc2e59cc63845cd5763265cb116b3d4f49784d16c88bea5899c",
+    "scripts/acceptance/agent-flow-method-native-seed.ts": "57a1579afcc83a2d9fd46fa4c4f4388e41cf845492647177aeb84b626a2cf027",
+    "scripts/acceptance/agent-flow-method-native.cjs": "249ab28e79e9bea9fd4fc64743e67ffdd95b2350eb010f17a6420661020502d2",
+    ".github/workflows/qa-d7-native-method.yml": "288033a88bc07ec586552cd9b3495b84e2fe11972a5a63b52abf2c9876c982c7"
+  }
+}
