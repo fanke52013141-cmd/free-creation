@@ -19,6 +19,7 @@ import { emitDomainEvent } from './diagnostics/ipc-domain-events'
 import { registerFlowAssetsIpc } from './ipc/flow-assets.ipc'
 import { registerFlowCommandsIpc } from './ipc/flow-commands.ipc'
 import { registerFlowAgentsIpc } from './ipc/flow-agents.ipc'
+import { createFlowRendererTrust, type FlowRendererEntry } from './agent-flow/flow-renderer-trust'
 import { IPC } from '../shared/contracts'
 import { recoverProjectDeletions } from './store/project-deletion'
 import { ProjectFileWatcher } from './ipc/project-watcher'
@@ -288,6 +289,16 @@ function registerMediaProtocol(): void {
   })
 }
 
+// The main entry owns both navigation and the exact URL authority. Vite can split IPC
+// implementation into out/main/chunks, so no IPC module may infer this path from its own dirname.
+const mainRendererFile = join(__dirname, '../renderer/index.html')
+const mainDevelopmentRendererUrl = is.dev ? process.env['ELECTRON_RENDERER_URL'] : undefined
+function mainRendererEntry(session?: CommercialDesktop): FlowRendererEntry {
+  return !session && mainDevelopmentRendererUrl
+    ? { kind: 'development', url: mainDevelopmentRendererUrl }
+    : { kind: 'file', path: mainRendererFile }
+}
+
 function createWindow(session?: CommercialDesktop): BrowserWindow {
   // Keep native edit roles for Ctrl+C/X/V/A. Only the paid profile adds the offline menu.
   const entries: Electron.MenuItemConstructorOptions[] = [{
@@ -435,10 +446,11 @@ function createWindow(session?: CommercialDesktop): BrowserWindow {
     return { action: 'deny' }
   })
 
-  if (!session && is.dev && process.env['ELECTRON_RENDERER_URL']) {
-    mainWindow.loadURL(process.env['ELECTRON_RENDERER_URL'])
+  const entry = mainRendererEntry(session)
+  if (entry.kind === 'development') {
+    mainWindow.loadURL(entry.url)
   } else {
-    mainWindow.loadFile(join(__dirname, '../renderer/index.html'))
+    mainWindow.loadFile(entry.path)
   }
   return mainWindow
 }
@@ -866,7 +878,7 @@ async function onDesktopReady(): Promise<void> {
       vault,
       currentWindow: () => mainWindow,
       currentProject: () => projectWatcher.activeProjectId,
-      expectedPage: pathToFileURL(join(__dirname, '../renderer/index.html')).href,
+      expectedPage: pathToFileURL(mainRendererFile).href,
       quitting: () => quitting,
       stopLocalAccess: () => localAccess?.disable(),
       restartLocalAccess: () => {
@@ -993,7 +1005,7 @@ async function onDesktopReady(): Promise<void> {
         const active = mainWindow
         if (active && !active.isDestroyed())
           active.webContents.send(IPC.flowAgents.stateProjection, projection)
-      })
+      }, createFlowRendererTrust(mainRendererEntry(commercialDesktop)))
   )
 
   const localAccessEnabled = process.argv.includes('--local-agent-access')

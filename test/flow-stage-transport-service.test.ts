@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { randomUUID } from 'node:crypto'
 import { EventEmitter } from 'node:events'
 import type { BrowserWindow, IpcMainInvokeEvent } from 'electron'
@@ -26,6 +27,7 @@ import { FlowAgentDesktopHost } from '../src/main/agent-flow/desktop-host'
 import { FlowCoordinatorHost } from '../src/main/agent-flow/coordinator-host'
 import { FlowCommandLedger } from '../src/main/agent-flow/command-ledger'
 import { createProject, openProject, saveProject } from '../src/main/store/projects.repo'
+import { createFlowRendererTrust } from '../src/main/agent-flow/flow-renderer-trust'
 import { registerStageWorkspacesIpc } from '../src/main/ipc/stage-workspaces.ipc'
 import { LocalAccessService } from '../src/main/agent-access/service'
 import { setGatewayEventSink } from '../src/main/diagnostics/gateway-events'
@@ -156,7 +158,7 @@ beforeEach(() => {
   })
   registerStageWorkspacesIpc(
     () => win as unknown as BrowserWindow,
-    (id) => id === active
+    (id) => id === active, undefined, undefined, createFlowRendererTrust({kind:'development',url:origin})
   )
 })
 afterEach(() => {
@@ -307,7 +309,7 @@ describe('L2 actual typed desktop handler + authenticated LocalAccessService + d
     closeDb()
     registerStageWorkspacesIpc(
       () => win as unknown as BrowserWindow,
-      (id) => id === active
+      (id) => id === active, undefined, undefined, createFlowRendererTrust({kind:'development',url:origin})
     )
     expect(await x('get', { ...scope, includeBody: true })).toMatchObject({
       error: { code: 'WORKSPACE_FORBIDDEN' }
@@ -349,7 +351,7 @@ it('actual three entry adapters decline adoption in a preparation-only project, 
   const main = new FlowAgentDesktopHost(db, openProject, desktop, never)
   const coordinator = new FlowCoordinatorHost(db, openProject, isActive, main, never, never)
   main.setCoordinator(coordinator)
-  registerStageWorkspacesIpc(() => win as unknown as BrowserWindow, isActive, coordinator)
+  registerStageWorkspacesIpc(() => win as unknown as BrowserWindow, isActive, coordinator, undefined, createFlowRendererTrust({kind:'development',url:origin}))
   setSetting(stageWorkspaceFlagKey(p), 'true')
   const open = await gui('open', t()),
     scope = { ...t(), branchId: open.data.branchId }
@@ -417,4 +419,69 @@ it('actual three entry adapters decline adoption in a preparation-only project, 
   expect(fx.dialogs).toBe(1)
   expect(db.prepare('SELECT COUNT(*) AS n FROM flow_stage_revisions').get()).toEqual({ n: 0 })
   expect(never).not.toHaveBeenCalled()
+})
+
+it('trusted main load entry accepts the actual compiled renderer, not a chunk-relative sibling', async () => {
+  const rendererFile = join(dir, 'product/out/renderer/index.html')
+  const correct = pathToFileURL(rendererFile).href
+  registerStageWorkspacesIpc(() => win as unknown as BrowserWindow, id => id === active,
+    undefined, undefined, createFlowRendererTrust({kind:'file',path:rendererFile}))
+  frame.url = correct
+  expect(await gui('feature', { projectId: p })).toMatchObject({ ok: true, data: { enabled: false } })
+  setSetting(stageWorkspaceFlagKey(p), 'true')
+  frame.url = correct + '#/workspace'
+  expect(await gui('feature', { projectId: p })).toMatchObject({ ok: true, data: { enabled: true } })
+  const blocked = { ok: false, error: { code: 'WORKSPACE_FORBIDDEN' } }
+  expect(await gui('feature', { projectId: p }, {
+    ...event, senderFrame: { url: correct }
+  } as unknown as IpcMainInvokeEvent)).toMatchObject(blocked)
+  expect(await gui('feature', { projectId: p }, {
+    ...event, sender: { mainFrame: frame }
+  } as unknown as IpcMainInvokeEvent)).toMatchObject(blocked)
+  for (const url of [
+    pathToFileURL(join(dir, 'product/out/main/renderer/index.html')).href,
+    pathToFileURL(join(dir, 'other/renderer/index.html')).href,
+    correct + '?different=entry',
+    origin,
+    'https://example.invalid/'
+  ]) {
+    frame.url = url
+    expect(await gui('feature', { projectId: p })).toMatchObject(blocked)
+  }
+  frame.url = correct
+  registerStageWorkspacesIpc(() => win as unknown as BrowserWindow, id => id === active)
+  expect(await gui('feature', { projectId: p })).toMatchObject(blocked)
+  expect(fx.dialogs).toBe(0)
+})
+
+it('trusted development entry is exact, locally configured and cannot be reused by another frame', async () => {
+  const approved = 'http://127.0.0.1:5173/qa?entry=flow'
+  const invoke = () => gui('feature', { projectId: p })
+  registerStageWorkspacesIpc(() => win as unknown as BrowserWindow, id => id === active,
+    undefined, undefined, createFlowRendererTrust({kind:'development',url:approved}))
+  frame.url = approved + '#route'
+  expect(await invoke()).toMatchObject({ ok: true, data: { enabled: false } })
+  const blocked = { ok: false, error: { code: 'WORKSPACE_FORBIDDEN' } }
+  for (const url of [
+    'http://localhost:5173/qa?entry=flow',
+    'http://127.0.0.1:5174/qa?entry=flow',
+    'http://127.0.0.1:5173/other?entry=flow',
+    'http://127.0.0.1:5173/qa',
+    'http://user:pass@127.0.0.1:5173/qa?entry=flow',
+    pathToFileURL(join(dir, 'product/out/renderer/index.html')).href
+  ]) {
+    frame.url = url
+    expect(await invoke()).toMatchObject(blocked)
+  }
+  for (const url of ['https://example.invalid/','http://user@localhost:5173/','file:///renderer/index.html','invalid']) {
+    registerStageWorkspacesIpc(() => win as unknown as BrowserWindow, id => id === active,
+      undefined, undefined, createFlowRendererTrust({kind:'development',url}))
+    frame.url = url
+    expect(await invoke()).toMatchObject(blocked)
+  }
+  frame.url = approved
+  registerStageWorkspacesIpc(() => null, id => id === active,
+    undefined, undefined, createFlowRendererTrust({kind:'development',url:approved}))
+  expect(await invoke()).toMatchObject(blocked)
+  expect(fx.dialogs).toBe(0)
 })

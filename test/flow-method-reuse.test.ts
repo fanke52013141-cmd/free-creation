@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { createHash, randomUUID } from 'node:crypto'
 import { IPC } from '../src/shared/contracts'
 import { setGatewayEventSink } from '../src/main/diagnostics/gateway-events'
@@ -9,6 +9,8 @@ import type {DiagnosticsEventInput} from '../src/shared/observability'
 import { ipcMain } from 'electron'
 import { SqliteModelHost } from '../src/main/model-host/sqlite-model-host'
 import { FlowCommandLedger } from '../src/main/agent-flow/command-ledger'
+import { pathToFileURL } from 'node:url'
+import { createFlowRendererTrust } from '../src/main/agent-flow/flow-renderer-trust'
 import { registerFlowAgentsIpc } from '../src/main/ipc/flow-agents.ipc'
 import { resetFlowAgentAccessPortForTest } from '../src/main/agent-access/flow-bridge'
 import { LocalAccessService } from '../src/main/agent-access/service'
@@ -415,13 +417,13 @@ describe('D7 installed method host and common external access service',()=>{
   it('desktop main-frame export/inspect/import match the registry output; target catalog metadata has no secrets and preview never edits canvas',async()=>{
     const f=fixture()
     let active=f.src
-    vi.stubEnv('ELECTRON_RENDERER_URL','http://127.0.0.1:4173/')
-    const frame={url:'http://127.0.0.1:4173/'},wc={mainFrame:frame,getURL:()=>frame.url}
+    const rendererFile=resolve('synthetic/out/renderer/index.html'), rendererUrl=pathToFileURL(rendererFile).href
+    const frame={url:rendererUrl},wc={mainFrame:frame,getURL:()=>frame.url}
     const w={webContents:wc,isDestroyed:()=>false}
     const events:DiagnosticsEventInput[]=[]
     setGatewayEventSink({emit(e){if(e)events.push(e)}})
     try{
-      registerFlowAgentsIpc(()=>w as never,{ledger:new FlowCommandLedger(f.db,openProject),isActive:id=>id===active,deliver:async()=>{throw Error('unexpected command')}})
+      registerFlowAgentsIpc(()=>w as never,{ledger:new FlowCommandLedger(f.db,openProject),isActive:id=>id===active,deliver:async()=>{throw Error('unexpected command')}}, undefined, createFlowRendererTrust({kind:'file',path:rendererFile}))
       const invoke=(channel:string,raw:unknown,source:unknown={sender:wc,senderFrame:frame})=>{
         const row=vi.mocked(ipcMain.handle).mock.calls.findLast(([c])=>c===channel)
         expect(row).toBeDefined()
@@ -433,6 +435,13 @@ describe('D7 installed method host and common external access service',()=>{
       expect(pkg).toEqual(f.host.exportVersion(f.selector))
       expect(JSON.stringify(pkg)).not.toContain(PRIVATE)
       expect(await invoke(IPC.flowAgents.methodExport,f.selector,{sender:wc,senderFrame:{url:frame.url}})).toMatchObject({ok:false,error:{code:'FLOW_SENDER_REJECTED'}})
+      for (const invalidPage of [pathToFileURL(resolve('synthetic/out/main/renderer/index.html')).href,rendererUrl+'?different','http://127.0.0.1:4173/']) {
+        frame.url=invalidPage
+        expect(await invoke(IPC.flowAgents.methodExport,f.selector)).toMatchObject({ok:false,error:{code:'FLOW_SENDER_REJECTED'}})
+      }
+      frame.url=rendererUrl+'#route'
+      expect(await invoke(IPC.flowAgents.methodExport,f.selector,{sender:{mainFrame:frame},senderFrame:frame})).toMatchObject({ok:false,error:{code:'FLOW_SENDER_REJECTED'}})
+      expect(await invoke(IPC.flowAgents.methodExport,f.selector)).toMatchObject({ok:true})
       active=f.dst
       const catalog=new SqliteModelHost(f.db)
       await catalog.saveConnection({id:'target',name:'Synthetic target',protocol:'openai-compatible',baseUrl:'http://127.0.0.1:9/v1'})

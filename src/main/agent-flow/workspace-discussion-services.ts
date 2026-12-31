@@ -1,5 +1,4 @@
-import { join } from 'node:path'
-import { pathToFileURL } from 'node:url'
+import { denyFlowRendererTrust, type FlowRendererTrust } from './flow-renderer-trust'
 import { nativeWorkspaceConfirmation } from './workspace-native-confirm'
 import type { BrowserWindow } from 'electron'
 import type { ProjectFile } from '../../shared/types'
@@ -132,7 +131,8 @@ function audience(f: Fact): RecipientScope {
 export function createWorkspaceDiscussionServices(
   host: StageWorkspaceHost,
   project: (projectId: string) => ProjectFile | null,
-  window: () => BrowserWindow | null
+  window: () => BrowserWindow | null,
+  trust: FlowRendererTrust = denyFlowRendererTrust
 ): { grants: WorkspaceSendGrants; discussion: StageWorkspaceDiscussionHost } {
   const db = host.db,
     facts = workspaceFacts(host, project),
@@ -142,27 +142,10 @@ export function createWorkspaceDiscussionServices(
     host,
     (b) => audience(facts.read(b)),
     async (s) => {
-      const { dialog, app } = await import('electron')
-      const pages = [pathToFileURL(join(__dirname, '../renderer/index.html')).href]
-      // Match startup's locally configured development renderer, never use an arbitrary current frame URL.
-      const dev = process.env['ELECTRON_RENDERER_URL']
-      if (!app.isPackaged && dev) {
-        try {
-          const u = new URL(dev)
-          if (
-            ['http:', 'https:'].includes(u.protocol) &&
-            ['localhost', '127.0.0.1', '[::1]'].includes(u.hostname) &&
-            !u.username &&
-            !u.password
-          )
-            pages.push(u.href)
-        } catch {
-          /* no trusted development renderer */
-        }
-      }
+      const { dialog } = await import('electron')
       return nativeWorkspaceConfirmation(
         window,
-        pages,
+        trust.pages,
         {
           title: '工作区模型发送许可',
           message: '允许这个试稿分支发送到指定文本模型？',

@@ -1,12 +1,15 @@
 import { EventEmitter } from 'node:events'
+import { resolve } from 'node:path'
+import { pathToFileURL } from 'node:url'
+import { createFlowRendererTrust } from '../src/main/agent-flow/flow-renderer-trust'
 import type { BrowserWindow } from 'electron'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { nativeWorkspaceConfirmation } from '../src/main/agent-flow/workspace-native-confirm'
 import { HUMAN_DECISION_TIMEOUT_MS } from '../src/shared/agent-access/ops/common'
 
 const trustedPage = 'file:///tmp/synthetic-workspace/renderer/index.html'
-function fixture() {
-  let liveUrl = trustedPage
+function fixture(pages: readonly string[] = [trustedPage], initialUrl = trustedPage) {
+  let liveUrl = initialUrl
   const frame = {
     get url() {
       return liveUrl
@@ -27,7 +30,7 @@ function fixture() {
   const invoke = () =>
     nativeWorkspaceConfirmation(
       () => current,
-      [trustedPage],
+      pages,
       { title: 'synthetic', message: 'QA only' },
       async (_parent, opts) => {
         calls++
@@ -101,4 +104,25 @@ describe('native consent lifecycle (synthetic window, not human approval)', () =
     expect(await pending).toBe(true)
     expect(f.wc.listenerCount('did-start-navigation')).toBe(0)
   })
+})
+
+it('same selected main file protects the native discussion confirmation from old chunk sibling and other pages', async () => {
+  const path = resolve('synthetic/out/renderer/index.html')
+  const exact = pathToFileURL(path).href
+  const trust = createFlowRendererTrust({kind:'file',path})
+  const allowed = fixture(trust.pages, exact + '#route')
+  const pending = allowed.invoke()
+  expect(allowed.calls()).toBe(1)
+  allowed.reply(0)
+  await expect(pending).resolves.toBe(false)
+  for (const bad of [pathToFileURL(resolve('synthetic/out/main/renderer/index.html')).href,
+    pathToFileURL(resolve('other/out/renderer/index.html')).href,exact+'?other', 'http://localhost:5173/']) {
+    const rejected = fixture(trust.pages,bad)
+    await expect(rejected.invoke()).resolves.toBe(false)
+    expect(rejected.calls()).toBe(0)
+  }
+  const badDevelopment = createFlowRendererTrust({kind:'development',url:'https://example.invalid/'})
+  const rejected = fixture(badDevelopment.pages,'https://example.invalid/')
+  await expect(rejected.invoke()).resolves.toBe(false)
+  expect(rejected.calls()).toBe(0)
 })

@@ -26,6 +26,7 @@ import { cpus, tmpdir, totalmem } from 'node:os'
 import { appendFileSync, readFileSync, writeFileSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import { registerFlowCommandsIpc } from '../../../src/main/ipc/flow-commands.ipc'
+import { createFlowRendererTrust } from '../../../src/main/agent-flow/flow-renderer-trust'
 import { registerFlowAgentsIpc } from '../../../src/main/ipc/flow-agents.ipc'
 import { registerFlowAssetsIpc } from '../../../src/main/ipc/flow-assets.ipc'
 import { drainInFlightProjectSaves, registerProjectIpc } from '../../../src/main/ipc/project.ipc'
@@ -439,6 +440,7 @@ if (
       if (flowOverviewVisual) active.showInactive()
       registerGatewayIpc(active)
       registerFlowAssetsIpc(() => active)
+      const rendererUrl = process.env.CANVAS_AGENT_RENDERER_URL || 'http://127.0.0.1:5199'
       registerFlowCommandsIpc(
         () => active,
         (desktop) => registerFlowAgentsIpc(
@@ -446,11 +448,12 @@ if (
           desktop,
           endToEndGraph
             ? (projection) => active.webContents.send(IPC.flowAgents.stateProjection, projection)
-            : undefined
+            : undefined,
+          createFlowRendererTrust({kind:'development',url:rendererUrl})
         )
       )
       stage = 'setup-load'
-      await active.loadURL(process.env.CANVAS_AGENT_RENDERER_URL || 'http://127.0.0.1:5199')
+      await active.loadURL(rendererUrl)
       if (pointerSize) {
         stage = 'setup-pointer-window'
         nativePointerWindow = await activateNativePointerWindow(active, pointerSize, directory)

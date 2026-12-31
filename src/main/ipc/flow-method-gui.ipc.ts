@@ -9,6 +9,7 @@ import type { SqliteModelHost } from '../model-host/sqlite-model-host'
 import { flowChatProtocolSupported,resolveFlowToolModelBinding } from '../model-host/flow-model-binding'
 import { ipcMain,businessOperationAllowed } from '../security/license/business-ipc'
 import { isTrustedFlowBusinessSender } from './stage-workspaces.ipc'
+import type { FlowRendererTrust } from '../agent-flow/flow-renderer-trust'
 import { emitGatewayEvent } from '../diagnostics/gateway-events'
 import { newTraceId, newSpanId } from '../../shared/observability'
 
@@ -32,11 +33,11 @@ async function options(h:SqliteModelHost, db:Database.Database,slots:readonly Sl
     pin:{id:s.id,version:s.version,contentHash:s.contentHash,load:'required-core' as const}}))
   return {agents,processors,features,methods}
 }
-export function registerFlowMethodGui(window:()=>BrowserWindow|null, host:MethodPackageHost, catalog:SqliteModelHost, db:Database.Database):void{
+export function registerFlowMethodGui(window:()=>BrowserWindow|null, host:MethodPackageHost, catalog:SqliteModelHost, db:Database.Database, trust:FlowRendererTrust):void{
   for(const [phase,channel] of [['export',IPC.flowAgents.methodExport],['inspect',IPC.flowAgents.methodInspect],['import',IPC.flowAgents.methodImportPreview]] as const)
     ipcMain.handle(channel,async(e,raw):Promise<IpcEnvelope<unknown>>=>{
       const frame=e.senderFrame
-      const trusted=()=>businessOperationAllowed()&&!!frame&&frame===e.senderFrame&&isTrustedFlowBusinessSender(window(),e)
+      const trusted=()=>businessOperationAllowed()&&!!frame&&frame===e.senderFrame&&isTrustedFlowBusinessSender(window(),e,trust)
       const ctx={traceId:newTraceId(),spanId:newSpanId()}
       const start=Date.now()
       emitGatewayEvent('agent.desktop.started','流程方法操作开始',ctx,{attributes:{phase:'method-'+phase}})
